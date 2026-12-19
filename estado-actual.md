@@ -54,14 +54,14 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [ ] Aleatorización de los espacios de usuario
 
 ### 4. Turnos
-- [~] Investigación (I-010)
+- [x] Investigación (I-010)
 - [ ] Procesos, hilos, grupos
 - [ ] Planificador por CPU con clases y prioridades, equilibrio, SMT
 - [ ] Esperar y despertar, herencia de prioridad
 - [ ] Futex
 
 ### 5. Comunicación
-- [~] Investigación (I-011)
+- [x] Investigación (I-011); ajustes aplicados a la interfaz
 - [ ] Llamadas al kernel y copia segura
 - [ ] Objetos, señales y manijas
 - [ ] Canales, puertos, eventos, temporizadores de usuario

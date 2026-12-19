@@ -268,9 +268,8 @@ pub enum Llamada {
     /// (*ElementoEspera, cantidad, plazo) -> índice del primero satisfecho.
     /// Cada elemento recibe sus señales observadas.
     ObjetoEsperarVarios = 5,
-    /// (objeto, puerto, clave, senales, opciones) -> 0. Espera asíncrona: al
-    /// activarse las señales se encola un `Paquete` en el puerto.
-    /// `opciones`: `ESPERA_UNA_VEZ` o `ESPERA_PERSISTENTE`.
+    /// (objeto, puerto, clave, senales, modo) -> 0. Espera asíncrona: al
+    /// cumplirse se encola un `Paquete` en el puerto. `modo`: `modo_espera::*`.
     ObjetoEsperarAsincrono = 6,
     /// (puerto, clave) -> 0. Cancela las esperas asíncronas con esa clave.
     ObjetoCancelarEspera = 7,
@@ -304,18 +303,25 @@ pub enum Llamada {
     RelojParedAjustar = 27,
     /// (plazo) -> 0. Duerme hasta el plazo.
     Dormir = 28,
-    /// (opciones) -> manija temporizador.
+    /// (opciones, hilo, numero_aviso) -> manija temporizador. Con
+    /// `TEMPORIZADOR_AVISA`, cada vencimiento envía el aviso `numero_aviso` al
+    /// hilo (manija con derecho `AVISAR`) además de activar `VENCIDO`.
     TemporizadorCrear = 29,
     /// (temporizador, plazo, holgura_ns) -> 0.
     TemporizadorArmar = 30,
     /// (temporizador) -> 0.
     TemporizadorCancelar = 31,
-    /// () -> dirección de la página de tiempo de solo lectura de este proceso.
+    /// () -> dirección de la página de tiempo de solo lectura de este proceso;
+    /// rdx = manija de memoria de solo lectura con esa página, para mapearla en
+    /// otra parte (por ejemplo en la zona huésped).
+    ///
+    /// El núcleo además deja en `IA32_TSC_AUX` el número de CPU (lo leen
+    /// `rdtscp` y `rdpid`), permite `rdtsc` en modo usuario y habilita
+    /// `rdfsbase`/`wrfsbase` y sus pares de GS.
     PaginaTiempo = 32,
 
     // --- Procesos, hilos y grupos ------------------------------------------
-    /// (grupo, *nombre, largo, opciones) -> manija proceso; rdx = manija espacio raíz.
-    /// `opciones`: `PROCESO_CON_HUESPED` reserva la zona huésped.
+    /// (grupo, *ArgumentosProceso) -> manija proceso; rdx = manija espacio raíz.
     ProcesoCrear = 40,
     /// (proceso, hilo, entrada, pila, arg0, arg1) -> 0. Arranca el primer hilo.
     ProcesoIniciar = 41,
@@ -330,7 +336,11 @@ pub enum Llamada {
     /// (proceso, memoria, desplazamiento, largo) -> 0. Registra el ELF del
     /// programa para traducir direcciones a nombres al mostrar sus fallos.
     ProcesoSimbolos = 46,
-    /// (proceso) -> manija canal de excepciones (para depuradores y personalidades).
+    /// (proceso, opciones) -> manija canal de excepciones del proceso.
+    /// `opciones`: `EXCEPCIONES_DEPURADOR` toma el canal de depurador, que ve
+    /// cada excepción antes que cualquier otro manejador. Orden de entrega: manejador de avisos del
+    /// propio hilo (si lo tiene), depurador, hilo, proceso, grupos de adentro hacia afuera.
+    /// Si nadie la resuelve, el proceso termina y su fallo se muestra completo.
     ProcesoCanalExcepciones = 47,
     /// (proceso, *InfoProceso) -> 0.
     ProcesoInfo = 48,
@@ -360,6 +370,8 @@ pub enum Llamada {
     HiloActual = 66,
     /// () -> manija del proceso actual.
     ProcesoActual = 67,
+    /// (hilo) -> manija canal de excepciones de ese hilo.
+    HiloCanalExcepciones = 68,
 
     /// (padre, opciones) -> manija grupo.
     GrupoCrear = 72,
@@ -369,10 +381,20 @@ pub enum Llamada {
     GrupoTerminar = 74,
     /// (grupo, *InfoGrupo) -> 0.
     GrupoInfo = 75,
+    /// (grupo) -> manija canal de excepciones de los procesos del grupo.
+    GrupoCanalExcepciones = 76,
 
     // --- Avisos asíncronos y modo huésped ---------------------------------
     /// (entrada, pila_alterna, tamano_pila) -> 0. Instala el manejador de
-    /// avisos del hilo actual. `entrada == 0` lo quita.
+    /// avisos del hilo actual. `entrada == 0` lo quita: entonces los avisos
+    /// quedan pendientes, interrumpen las esperas con `Interrumpido` y se leen
+    /// con `AvisoPendientes` y `AvisoTomar`.
+    ///
+    /// Todas las esperas del núcleo (`Dormir`, `FutexEsperar`, `ObjetoEsperar*`,
+    /// `PuertoEsperar`, `CanalLlamar`, `InterrupcionEsperar`) terminan con
+    /// `Interrumpido` si llega un aviso no enmascarado; la comprobación se hace
+    /// bajo el candado de la cola de espera, así que ningún aviso se pierde.
+    /// Los hilos nacen con todos los avisos enmascarados.
     AvisoConfigurar = 80,
     /// (bloquear, desbloquear) -> máscara anterior. Máscaras de 64 bits.
     AvisoMascara = 81,
@@ -384,13 +406,38 @@ pub enum Llamada {
     AvisoVolver = 84,
     /// () -> máscara de avisos pendientes del hilo.
     AvisoPendientes = 85,
-    /// (*EstadoHuesped) -> no vuelve normalmente. Entra en modo huésped con
-    /// los registros del estado; al salir del modo huésped (llamada, excepción
-    /// o aviso) el hilo vuelve a la instrucción siguiente a esta llamada con
+    /// (*EstadoHuesped, opciones) -> `SalidaHuesped`. Entra en modo huésped con
+    /// los registros del estado; al salir (llamada, excepción, aviso o
+    /// expulsión) el hilo vuelve a la instrucción siguiente a esta llamada con
     /// `rax` = `SalidaHuesped` y el estado huésped guardado en la misma estructura.
+    ///
+    /// Reglas:
+    /// - Si al entrar hay un aviso no enmascarado o una expulsión pendientes,
+    ///   sale al instante sin correr el huésped.
+    /// - Mientras corre el huésped solo está mapeada la zona huésped del espacio
+    ///   (más el núcleo); la zona anfitriona no existe para él.
+    /// - Las excepciones del huésped que el núcleo no resuelve solo (fallos de
+    ///   página por demanda, copia al escribir y paginadores sí los resuelve)
+    ///   salen siempre al anfitrión; nunca van al canal de excepciones.
+    /// - En `Llamada`, `rip` ya apunta a la instrucción siguiente a `syscall`
+    ///   y `rflags` es el valor que la instrucción dejó en `r11`.
+    /// - `opciones`: `HUESPED_VECTORIAL_PROPIO` hace que el núcleo guarde y
+    ///   restaure el estado vectorial del huésped en `area_vectorial`; sin ella,
+    ///   anfitrión y huésped comparten los registros vectoriales.
     HuespedEntrar = 86,
-    /// (hilo) -> 0. Obliga a un hilo en modo huésped a salir (con `SalidaHuesped::Expulsado`).
+    /// (hilo) -> 0. Obliga a un hilo en modo huésped a salir (con
+    /// `SalidaHuesped::Expulsado`). Si el hilo no está en modo huésped, la
+    /// expulsión queda pendiente y su próxima entrada sale al instante.
     HuespedExpulsar = 87,
+    /// (mascara) -> número de aviso. Consume de forma atómica el aviso
+    /// pendiente de menor número dentro de `mascara` (aunque esté bloqueado);
+    /// `NoEncontrado` si no hay. `rdx` = dato del aviso.
+    AvisoTomar = 88,
+    /// (inicio, fin, reparo) -> 0. Registra un rango de código del proceso: si
+    /// una instrucción en `[inicio, fin)` produce un fallo de página que no se
+    /// puede resolver, el núcleo continúa en `reparo` con `rax = -DireccionInvalida`
+    /// en vez de entregar una excepción. Hasta 16 rangos por proceso; `reparo == 0` quita el rango.
+    RangoReparo = 89,
 
     // --- Memoria ------------------------------------------------------------
     /// (tamano, opciones) -> manija memoria. `opciones`: `MEMORIA_REDIMENSIONABLE`.
@@ -456,16 +503,20 @@ pub enum Llamada {
     // --- Canales, puertos y eventos ---------------------------------------
     /// () -> manija; rdx = manija del otro extremo.
     CanalCrear = 136,
-    /// (canal, *bytes, largo, *manijas, cantidad_manijas) -> 0.
+    /// (canal, *bytes, largo, *ManijaEnMensaje, cantidad_manijas) -> 0.
+    /// Las manijas se verifican todas antes de enviar: o viajan todas o ninguna.
     CanalEscribir = 137,
-    /// (canal, *bytes, capacidad, *manijas, capacidad_manijas) -> bytes; rdx = manijas.
+    /// (canal, *bytes, capacidad, *ManijaEnMensaje, capacidad_manijas) -> bytes; rdx = manijas.
+    /// Cada `ManijaEnMensaje` recibida trae la manija nueva, su tipo y sus derechos.
+    /// Si la capacidad no alcanza, devuelve `BuferChico` sin consumir el mensaje
+    /// y rdx = (manijas << 32) | bytes necesarios.
     CanalLeer = 138,
     /// (canal, *LlamadaCanal, plazo) -> bytes recibidos; rdx = manijas recibidas.
     /// Escribe y espera la respuesta con el mismo identificador de transacción.
     CanalLlamar = 139,
     /// (opciones) -> manija puerto.
     PuertoCrear = 144,
-    /// (puerto, *Paquete, plazo) -> 0.
+    /// (puerto, *Paquete, capacidad, plazo) -> cantidad de paquetes (al menos 1).
     PuertoEsperar = 145,
     /// (puerto, *Paquete) -> 0. Encola un paquete de usuario.
     PuertoEncolar = 146,
@@ -585,12 +636,46 @@ impl Llamada {
     }
 }
 
-/// Opciones de `ObjetoEsperarAsincrono`.
-pub const ESPERA_UNA_VEZ: u32 = 0;
-pub const ESPERA_PERSISTENTE: u32 = 1;
+/// Modos de `ObjetoEsperarAsincrono`.
+pub mod modo_espera {
+    /// Un solo paquete, la primera vez que alguna señal pedida está activa; luego se borra.
+    pub const UNA_VEZ: u32 = 0;
+    /// Nivel: hay un paquete encolado mientras alguna señal pedida siga activa.
+    /// Al sacarlo del puerto, si las señales siguen activas, se vuelve a encolar.
+    pub const NIVEL: u32 = 1;
+    /// Borde: un paquete en cada transición de ninguna señal pedida activa a alguna activa.
+    pub const BORDE: u32 = 2;
+    /// Actividad: un paquete en cada activación de una señal pedida, aunque ya
+    /// estuviera activa (cada mensaje nuevo en un canal, cada disparo). Si ya hay
+    /// un paquete de esta espera sin sacar, se suma en `datos[1]` (cuenta).
+    pub const ACTIVIDAD: u32 = 3;
+}
 
 /// Opciones de `ProcesoCrear`.
 pub const PROCESO_CON_HUESPED: u32 = 1 << 0;
+/// La zona anfitriona se comparte con el proceso `anfitrion` (mismas tablas de
+/// esa zona): todos los procesos huésped de una personalidad ven la misma.
+pub const PROCESO_ANFITRION_COMPARTIDO: u32 = 1 << 1;
+
+/// Argumentos de `ProcesoCrear`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ArgumentosProceso {
+    /// Nombre UTF-8 (puntero y largo, hasta 32 bytes).
+    pub nombre: u64,
+    pub largo_nombre: u64,
+    pub opciones: u32,
+    /// Manija del proceso cuya zona anfitriona se comparte (`PROCESO_ANFITRION_COMPARTIDO`).
+    pub anfitrion: Manija,
+    /// Zona huésped en entradas del nivel superior de la tabla de páginas
+    /// (cada una cubre 512 GiB): `[ranura_inicio, ranura_fin)` dentro de 0..256.
+    /// Ambas en 0 = la mitad baja del espacio de usuario (`disposicion::HUESPED_FIN`).
+    pub ranura_huesped_inicio: u32,
+    pub ranura_huesped_fin: u32,
+}
+
+/// Opciones de `TemporizadorCrear`.
+pub const TEMPORIZADOR_AVISA: u32 = 1 << 0;
 
 /// Opciones de `MemoriaCrear`.
 pub const MEMORIA_REDIMENSIONABLE: u32 = 1 << 0;
@@ -796,7 +881,9 @@ pub enum MotivoAviso {
 #[derive(Clone, Copy, Debug)]
 pub struct MarcoAviso {
     pub motivo: MotivoAviso,
-    /// Número de aviso (1..=63) si `motivo == Aviso`; vector si es una excepción.
+    /// Número de aviso (1..=63; las máscaras son de 64 bits y el bit 0 no se
+    /// usa) si `motivo == Aviso`; vector si es una excepción. Una personalidad
+    /// con más señales usa un número como despertador y lleva sus propias colas.
     pub numero: u32,
     /// Dato del remitente (aviso), código de error (excepción).
     pub dato: u64,
@@ -826,6 +913,24 @@ pub enum SalidaHuesped {
     Expulsado = 3,
 }
 
+/// Opciones de `HuespedEntrar`.
+pub const HUESPED_VECTORIAL_PROPIO: u32 = 1 << 0;
+/// Carga `depuracion` mientras corre el huésped (y devuelve `dr6` al salir).
+pub const HUESPED_DEPURACION: u32 = 1 << 1;
+
+/// Motivo de un fallo de página que sale del huésped.
+pub mod motivo_fallo {
+    pub const NINGUNO: u32 = 0;
+    /// No hay región mapeada en la dirección.
+    pub const NO_MAPEADO: u32 = 1;
+    /// La región no permite el acceso.
+    pub const PERMISO: u32 = 2;
+    /// No hubo memoria para resolverlo.
+    pub const SIN_MEMORIA: u32 = 3;
+    /// El paginador no pudo proveer la página.
+    pub const PAGINADOR: u32 = 4;
+}
+
 /// Estado de un huésped. Vive en memoria del anfitrión; `HuespedEntrar` lo lee
 /// y, al salir, el núcleo escribe ahí el estado del huésped.
 #[repr(C)]
@@ -834,10 +939,16 @@ pub struct EstadoHuesped {
     pub registros: RegistrosGenerales,
     /// Vector de la excepción si la salida fue por excepción.
     pub vector: u32,
-    pub _relleno: u32,
+    /// `motivo_fallo::*` en fallos de página.
+    pub motivo_fallo: u32,
     pub codigo_error: u64,
     /// CR2 en fallos de página.
     pub direccion_fallo: u64,
+    /// Registros de depuración del huésped (con `HUESPED_DEPURACION`).
+    pub depuracion: RegistrosDepuracion,
+    /// Área XSAVE del huésped, alineada a 64 (con `HUESPED_VECTORIAL_PROPIO`).
+    pub area_vectorial: u64,
+    pub tamano_area_vectorial: u64,
 }
 
 /// Elemento de `ObjetoEsperarVarios`.
@@ -880,11 +991,31 @@ pub struct Paquete {
     pub datos: [u64; 4],
 }
 
+/// Manija que viaja en un mensaje de canal.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ManijaEnMensaje {
+    pub manija: Manija,
+    /// Al escribir: `MANIJA_MOVER` o `MANIJA_DUPLICAR`. Al leer: 0.
+    pub operacion: u32,
+    /// Al escribir: derechos con los que llega (`derechos::MISMOS` = los mismos;
+    /// nunca más de los que tiene). Al leer: derechos recibidos.
+    pub derechos: u32,
+    /// Al escribir: tipo esperado (`TipoObjeto` como u32, 0 = cualquiera; si no
+    /// coincide, la escritura falla con `TipoIncorrecto`). Al leer: tipo recibido.
+    pub tipo: u32,
+}
+/// La manija sale del proceso emisor.
+pub const MANIJA_MOVER: u32 = 0;
+/// El emisor conserva su manija y viaja una copia (requiere `DUPLICAR`).
+pub const MANIJA_DUPLICAR: u32 = 1;
+
 /// Argumentos de `CanalLlamar`. Los primeros 4 bytes de cada mensaje son el
 /// identificador de transacción, que el núcleo pone al enviar.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LlamadaCanal {
+    /// Punteros: bytes y `ManijaEnMensaje` de envío y de recibo.
     pub bytes_envio: u64,
     pub manijas_envio: u64,
     pub bytes_recibo: u64,
@@ -947,7 +1078,10 @@ pub struct InfoHilo {
     pub id: u64,
     pub estado: u32,
     pub cpu: u32,
+    /// Tiempo en modo usuario, sin contar el del huésped.
     pub tiempo_usuario_ns: u64,
+    /// Tiempo corriendo código en modo huésped.
+    pub tiempo_huesped_ns: u64,
     pub tiempo_nucleo_ns: u64,
     pub cambios_contexto: u64,
     pub clase: u32,
@@ -1009,6 +1143,11 @@ pub struct MensajeExcepcion {
 }
 /// Propiedad de una manija de excepción: 1 = resuelta, el hilo continúa.
 pub const PROPIEDAD_EXCEPCION_RESUELTA: u32 = 100;
+/// Propiedad de una manija de excepción (solo lectura): 1 = primera
+/// oportunidad (la ve el depurador antes que nadie), 2 = segunda.
+pub const PROPIEDAD_EXCEPCION_OPORTUNIDAD: u32 = 101;
+/// Opción de `ProcesoCanalExcepciones`.
+pub const EXCEPCIONES_DEPURADOR: u32 = 1 << 0;
 
 /// Información de un aparato PCI.
 #[repr(C)]
