@@ -128,14 +128,25 @@ pub fn desde_segundos(segundos: i64) -> FechaHora {
 
 /// Lee un registro del CMOS. Quien llama tiene `CMOS` tomado.
 fn leer_registro(registro: u8) -> u8 {
-    salida_puerto_8(PUERTO_INDICE, registro & 0x7F);
-    entrada_puerto_8(PUERTO_DATO)
+    // SEGURIDAD: 0x70/0x71 son el par índice/dato del CMOS, que solo maneja
+    // esta pieza con `CMOS` tomado (nadie cambia el índice entre las dos
+    // operaciones); el bit 7 del índice (NMI) se escribe siempre en 0 y leer
+    // un registro del RTC no tiene efectos salvo en C, que se lee a propósito.
+    unsafe {
+        salida_puerto_8(PUERTO_INDICE, registro & 0x7F);
+        entrada_puerto_8(PUERTO_DATO)
+    }
 }
 
 /// Escribe un registro del CMOS. Quien llama tiene `CMOS` tomado.
 fn escribir_registro(registro: u8, valor: u8) {
-    salida_puerto_8(PUERTO_INDICE, registro & 0x7F);
-    salida_puerto_8(PUERTO_DATO, valor);
+    // SEGURIDAD: el mismo par índice/dato del CMOS con `CMOS` tomado y el bit
+    // de las NMI en 0; quien llama elige un registro del RTC y un valor válido
+    // para él (hora, alarma o control).
+    unsafe {
+        salida_puerto_8(PUERTO_INDICE, registro & 0x7F);
+        salida_puerto_8(PUERTO_DATO, valor);
+    }
 }
 
 fn comprobar_presente() -> Result<(), Error> {

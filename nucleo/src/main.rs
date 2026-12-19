@@ -1,0 +1,184 @@
+//! Núcleo de Nuvarok: entrada desde el cargador y orden de arranque.
+//!
+//! El cargador UEFI salta a `entrada_nucleo` con la imagen ya reubicada, el
+//! bss en cero, la tabla de páginas propia cargada, las interrupciones
+//! apagadas, `rdi` = `InfoArranque` (en el mapa directo) y una pila de
+//! `DatosArranque` (ver la declaración `arranque`). Este archivo solo ordena:
+//! cada pieza hace su trabajo en su módulo.
+//!
+//! Todo fallo del arranque que deja al núcleo sin poder seguir termina en
+//! `panic!` con la pieza y el error: la pantalla de fallos lo muestra completo
+//! (D-035). Lo que el núcleo puede seguir sin tener (intérprete AML, energía,
+//! recuperación de páginas) se registra con su error y el arranque sigue, como
+//! lo haría un Linux normal.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+pub mod acpi;
+pub mod aparatos;
+pub mod avisos;
+pub mod azar;
+pub mod consola;
+pub mod cpu;
+pub mod energia;
+pub mod fallos;
+pub mod llamadas;
+pub mod medicion;
+pub mod memoria;
+pub mod objetos;
+pub mod opciones;
+pub mod programas;
+pub mod registro;
+pub mod reloj;
+pub mod sinc;
+pub mod tareas;
+pub mod virtualizacion;
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use comun::arranque::InfoArranque;
+use comun::llamadas::Error;
+
+use crate::cpu::registros;
+use crate::memoria::DirFisica;
+
+/// CPU secundarias que terminaron su parte del arranque (reloj sincronizado,
+/// cola del planificador lista) y están por entrar al planificador.
+static SECUNDARIAS_LISTAS: AtomicUsize = AtomicUsize::new(0);
+
+/// Devuelve el valor o detiene el arranque mostrando qué pieza falló y por qué.
+#[track_caller]
+fn exigir<T>(pieza: &str, resultado: Result<T, Error>) -> T {
+    match resultado {
+        Ok(valor) => valor,
+        Err(error) => panic!("arranque: {} falló con {} ({:?})", pieza, error.nombre(), error),
+    }
+}
+
+/// Registra el error de una pieza que el núcleo puede no tener, y sigue.
+fn tolerar(pieza: &str, resultado: Result<(), Error>) {
+    if let Err(error) = resultado {
+        crate::error!("arranque: {} falló con {}; el núcleo sigue sin ella", pieza, error.nombre());
+    }
+}
+
+/// Entrada del núcleo en la CPU de arranque.
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entrada")]
+pub extern "C" fn entrada_nucleo(info: &'static InfoArranque) -> ! {
+    // Lo primero: traducir direcciones físicas (lo usan la consola y el registro).
+    memoria::fijar_mapa_directo(info);
+    // Pantalla y registro desde el primer instante: desde aquí todo fallo se ve.
+    opciones::iniciar(info);
+    consola::iniciar(info);
+    registro::iniciar(info);
+    crate::info!("nuvarok: núcleo en {:#x}, comenzando el arranque", info.nucleo_virtual);
+
+    // Procesador: tablas propias, excepciones, protecciones y `syscall`.
+    exigir("cpu (temprano)", cpu::iniciar_bsp_temprano());
+    azar::iniciar(&info.semilla);
+
+    // Memoria: física, tabla maestra, zona del núcleo y montón; desde aquí hay `alloc`.
+    exigir("memoria", memoria::iniciar(info));
+    memoria::por_cpu_listo();
+    // El ELF del núcleo se queda para siempre: de él salen los símbolos de las
+    // cadenas de llamadas de la pantalla de fallos.
+    exigir(
+        "memoria (retener el ELF del núcleo)",
+        memoria::retener_rango(DirFisica(info.nucleo_elf_fisica), info.nucleo_elf_tamano),
+    );
+    // Sin símbolos la pantalla de fallos muestra direcciones; `fallos` ya lo registró.
+    let _ = fallos::iniciar(info);
+
+    // Tablas ACPI, APIC local, pilas IST con guarda y relojes.
+    exigir("acpi", acpi::iniciar(info.rsdp));
+    exigir("cpu", cpu::iniciar_bsp());
+    exigir("reloj", reloj::iniciar());
+    exigir("reloj (CPU de arranque)", reloj::iniciar_cpu());
+    medicion::iniciar(info);
+    medicion::iniciar_cpu();
+    fallos::vigilante::iniciar_cpu();
+    exigir("ioapic", cpu::ioapic::iniciar());
+
+    // Intérprete AML: apagado, suspensión, rutas de interrupción PCI y estados
+    // del procesador. Las tablas ACPI quedan mapeadas donde las dejó el
+    // firmware (el intérprete y las demás piezas las leen ahí), así que
+    // `AcpiRecuperable` no se libera.
+    match acpi::aml::iniciar() {
+        Ok(()) => {
+            if let Err(error) = acpi::aml::modo_interrupciones_apic() {
+                crate::error!("arranque: \\_PIC(1) falló: {}", error);
+            }
+        }
+        Err(error) => crate::error!("arranque: el intérprete AML no arrancó: {}; sin apagado ni suspensión por ACPI", error),
+    }
+
+    // Tareas en la CPU de arranque; virtualización en esta CPU.
+    exigir("tareas", tareas::iniciar());
+    exigir("tareas (CPU de arranque)", tareas::iniciar_cpu());
+    virtualizacion::iniciar_cpu();
+
+    // Las demás CPU. Cada una mide el desfase de su TSC contra esta, que
+    // atiende esas mediciones hasta que todas terminan su parte.
+    let resumen = exigir("smp", cpu::smp::arrancar_secundarias(info.trampolin_fisica));
+    let secundarias = resumen.en_linea.saturating_sub(1);
+    while SECUNDARIAS_LISTAS.load(Ordering::Acquire) < secundarias {
+        if !reloj::atender_sincronizacion_tsc() {
+            registros::pausa();
+        }
+    }
+    crate::info!(
+        "smp: {} CPU en línea ({} no arrancaron, {} omitidas)",
+        resumen.en_linea,
+        resumen.fallidas,
+        resumen.omitidas
+    );
+
+    // Aparatos: PCIe, IOMMU y reasignación de interrupciones.
+    exigir("aparatos", aparatos::iniciar());
+
+    // El resto necesita hilos (esperas, llamadas a todas las CPU) y salir de
+    // la pila de arranque antes de liberar los datos del cargador: lo hace un
+    // hilo del núcleo.
+    exigir(
+        "arranque (hilo final)",
+        tareas::hilo_del_nucleo("arranque", arranque_final, info as *const InfoArranque as usize),
+    );
+    tareas::comenzar()
+}
+
+/// Última parte del arranque, en un hilo del núcleo de la CPU de arranque.
+fn arranque_final(dato: usize) {
+    // SEGURIDAD: `dato` es el `InfoArranque` que el cargador dejó en datos del
+    // arranque; sigue mapeado y sin cambios hasta `liberar_datos_arranque`,
+    // que se llama al final de esta función y después no se lee más.
+    let info: &InfoArranque = unsafe { &*(dato as *const InfoArranque) };
+
+    tolerar("energia", energia::iniciar());
+    tolerar("memoria (recuperación de páginas)", memoria::presion::iniciar());
+
+    // El primer programa: lee el paquete de arranque, así que va antes de
+    // liberar los datos del cargador.
+    exigir("programas", programas::iniciar(info));
+
+    memoria::liberar_datos_arranque();
+    medicion::marcar_nucleo_listo();
+    crate::info!("nuvarok: arranque terminado");
+}
+
+/// Entrada de cada CPU secundaria, con su `DatosCpu`, sus tablas y su APIC
+/// local listos (`cpu::smp`). No vuelve.
+pub fn entrada_secundaria(indice: usize) -> ! {
+    memoria::iniciar_cpu();
+    exigir("reloj (CPU secundaria)", reloj::iniciar_cpu());
+    medicion::iniciar_cpu();
+    fallos::vigilante::iniciar_cpu();
+    exigir("tareas (CPU secundaria)", tareas::iniciar_cpu());
+    virtualizacion::iniciar_cpu();
+    crate::depurar!("smp: CPU {} lista para planificar", indice);
+    SECUNDARIAS_LISTAS.fetch_add(1, Ordering::Release);
+    tareas::comenzar()
+}

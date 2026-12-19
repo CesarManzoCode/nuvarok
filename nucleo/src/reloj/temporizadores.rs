@@ -156,7 +156,10 @@ impl Temporizador {
             if cpu == SIN_COLA {
                 return false;
             }
-            let candado = COLAS.de(cpu);
+            // `cola_cpu` solo guarda el índice de una CPU o `SIN_COLA`.
+            let Some(candado) = COLAS.de(cpu) else {
+                panic!("temporizadores: un temporizador dice estar en la cola de la CPU {}, que no existe", cpu);
+            };
             let mut cola = candado.lock();
             if self.cola_cpu.load(Ordering::Acquire) != cpu {
                 // Se disparó o se movió mientras esperábamos el candado.
@@ -429,18 +432,12 @@ pub fn proximo_limite() -> Option<Instante> {
 
 /// Cuántas interrupciones del temporizador atendió la CPU `cpu`.
 pub fn interrupciones_atendidas(cpu: usize) -> u64 {
-    if cpu >= MAX_CPUS {
-        return 0;
-    }
-    INTERRUPCIONES.de(cpu).load(Ordering::Relaxed)
+    INTERRUPCIONES.de(cpu).map_or(0, |cuenta| cuenta.load(Ordering::Relaxed))
 }
 
 /// Cuántos temporizadores se dispararon en la CPU `cpu`.
 pub fn disparos(cpu: usize) -> u64 {
-    if cpu >= MAX_CPUS {
-        return 0;
-    }
-    DISPAROS.de(cpu).load(Ordering::Relaxed)
+    DISPAROS.de(cpu).map_or(0, |cuenta| cuenta.load(Ordering::Relaxed))
 }
 
 /// Cuántos temporizadores se dispararon en total.

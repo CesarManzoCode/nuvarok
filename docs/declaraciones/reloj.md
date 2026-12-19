@@ -38,6 +38,9 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
 3. En cada CPU, con su APIC local ya iniciado, `reloj::iniciar_cpu()` (la de
    arranque primero). Mientras espera a una secundaria, la de arranque llama en
    bucle a `reloj::atender_sincronizacion_tsc()`.
+4. Suspensión a RAM (S3): `reloj::suspender()` al dormir, `reloj::reanudar()`
+   en la CPU de arranque al despertar y `reloj::reanudar_cpu()` en cada
+   secundaria (ver «Suspensión y reanudación»).
 
 ### Monotónico y pared (`reloj`)
 - `monotonico() -> Instante`: ns desde que arrancó el reloj; nunca retrocede.
@@ -70,13 +73,22 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
   `leer_corregido` resta; en ese caso los programas no pueden leer el TSC
   directo (`tsc_confiable = 0`). En Zen 3 no hay TSC_ADJUST
   ([I-008](../investigacion/externa/I-008.md)).
+- Al volver de S3 (solo para `reloj::suspension`): `continuar_desde(objetivo)`
+  hace que el TSC de la CPU de arranque siga desde un valor (TSC_ADJUST si
+  existe, si no escribiendo IA32_TSC, MSR 0x10) y comprueba que la lectura
+  siguiente quede entre ese valor y 1 ms más; `sincronizar_al_reanudar()`
+  alinea una secundaria con la de arranque por hardware (ver abajo).
 - `tsc_confiable` es 1 solo si el TSC es invariante, ninguna comprobación
   halló un problema y todas las CPU secundarias ya se verificaron.
 
 ### HPET (`reloj::hpet`)
 Mapeado sin caché, contador en cero y corriendo, comparadores sin interrupciones
 y modo heredado apagado. `leer_contador()`, `periodo_fs()`, `frecuencia_hz()`,
-`nanosegundos()`, `disponible()`, `contador_64()`, `mascara_contador()`.
+`nanosegundos()`, `disponible()`, `contador_64()`, `mascara_contador()`. Al
+volver de S3, `reanudar(ns)` (solo para el reloj) repite la misma
+configuración con el contador cargado con el equivalente a `ns` redondeado
+hacia arriba; si el HPET ya no responde, cambió de periodo o no avanza, queda
+detenido y sin usar (`disponible()` da `false`).
 
 ### RTC (`reloj::rtc`)
 Puertos 0x70/0x71; nunca se toca el bit que apaga las NMI. Espera a que baje
@@ -120,6 +132,60 @@ confianza del TSC. `marco_fisico() -> DirFisica` es lo que cada proceso mapea de
 solo lectura. La página lleva el desplazamiento de pared sin la corrección fina
 del último segundo.
 
+### Suspensión y reanudación (`reloj::suspension`)
+Escrito el 2026-12-19. Contrato que pide `energia` (ver su declaración). En
+S3 el TSC de todas las CPU, el HPET y el APIC local vuelven a su estado de
+encendido. El monotónico no cuenta el tiempo dormido: sigue desde lo anotado
+al dormir, igual que el TSC que ve el núcleo, para que ningún plazo medido con
+él vea un salto hacia atrás (la vigilancia de los candados de `sinc` y las
+esperas que cruzan la suspensión, como la de una CPU en `ipi::llamar_en`).
+Ninguna de las tres funciones hace llamadas remotas ni duerme.
+
+- `suspender()`: en la CPU de arranque, con IF = 0 y las demás estacionadas.
+  Solo anota el TSC de esa CPU y el mayor monotónico que pudo haber visto
+  cualquier CPU (el valor actual calculado sin tocar los últimos devueltos y
+  el máximo de los últimos por CPU y global). No cambia nada: si al final no
+  se duerme, el reloj sigue igual. Antes de `iniciar` no hace nada.
+- `reanudar() -> Result<(), Error>`: en la CPU de arranque, con IF = 0, el
+  APIC local ya iniciado y las demás todavía dormidas.
+  1. El HPET, si estaba en uso, vuelve con el contador en el monotónico
+     anotado. Si no vuelve se registra el error y se deja de usar.
+  2. El TSC sigue desde lo anotado (`tsc::continuar_desde`) y la escala se
+     ancla ahí (`tsc_base` = TSC anotado, `ns_base` = monotónico anotado,
+     mismo multiplicador): el monotónico sigue desde lo anotado. Si la CPU no
+     deja escribir el TSC, se registra el error y la escala se ancla en el
+     TSC actual: el monotónico sigue igual, pero lo que el núcleo midió con
+     el TSC crudo a través de la suspensión no vale.
+  3. La fuente del monotónico se vuelve a decidir con la regla de `iniciar`:
+     sin HPET, sale del TSC aunque no sea invariante (se avisa).
+  4. Las CPU verificadas vuelven a 0: los programas no leen el TSC directo
+     hasta que cada secundaria se alinee de nuevo.
+  5. La hora de pared se vuelve a leer del RTC, pero nunca queda antes de la
+     que había al dormir (lo dormido no puede ser negativo). La corrección de
+     velocidad sigue. Si el RTC no se puede leer, se avisa y la hora sigue
+     desde la de antes de dormir, sin contar lo dormido.
+  6. Se vuelve a publicar la página de tiempo y se rearma el temporizador del
+     APIC de esa CPU (`temporizadores::iniciar_cpu`, que reutiliza la frecuencia medida al
+     arrancar) para
+     sus temporizadores pendientes, cuyos plazos siguen valiendo.
+  Falla con `EstadoIncorrecto` sin `suspender` previo o fuera de la CPU de
+  arranque, y con el error del temporizador del APIC si no se pudo rearmar.
+- `reanudar_cpu() -> Result<(), Error>`: en cada secundaria al volver, IF = 0,
+  APIC local ya iniciado, mientras la de arranque llama en bucle a
+  `atender_sincronizacion_tsc`. Mide el desfase con el protocolo del arranque
+  (sobre el TSC corregido: el desfase por software del arranque se conserva,
+  así el TSC crudo vuelve a la misma relación con la de arranque y no
+  retrocede) y lo corrige por hardware: con TSC_ADJUST si existe; si no,
+  escribiendo IA32_TSC con `TSC − desfase + sesgo`, donde el sesgo (lo que
+  la escritura tarda en surtir efecto) se estima con lo que queda tras cada
+  escritura; hasta 4 escrituras. Si sigue por encima de `UMBRAL_DESFASE`, se
+  suma al desfase por software y el TSC deja de ser confiable. Se alinea
+  aunque el TSC no sea invariante. Después cuenta la CPU como verificada,
+  rearma su temporizador del APIC y vuelve a publicar la página. Falla con
+  `EstadoIncorrecto` en la CPU de arranque o antes de `iniciar`, y con el
+  error de la medición si nadie atendió en 50 ms (sin alinear, su TSC
+  quedaría horas atrás de lo que el núcleo ya vio).
+
 ## Se toca libremente
 Los cuerpos de las funciones, mientras cumplan estos contratos y los de
 [nucleo](nucleo.md): los umbrales, el número de ventanas y de rondas.
@@ -144,8 +210,15 @@ Los cuerpos de las funciones, mientras cumplan estos contratos y los de
 - Suposiciones sobre otras piezas: la CPU de arranque es el índice 0 de
   `percpu`; `temporizador_divisor(1)` pone divisor 1; `leer_tsc()` es ordenado;
   `percpu::cantidad()` cuenta las CPU que participan.
-- Tras salir de la suspensión S3 el TSC se reinicia; esta pieza no cubre la
-  reanudación y `iniciar` no se puede repetir (devuelve `YaExiste`).
+- `iniciar` no se puede repetir (devuelve `YaExiste`); al volver de S3 se usa
+  `reanudar` y `reanudar_cpu`, nunca `iniciar` ni `iniciar_cpu` desde fuera.
+- Escribir IA32_TSC es válido en anillo 0 en todo x86_64; bajo un hipervisor
+  que no lo permita daría #GP al despertar. Si la escritura no surte efecto
+  entera, la CPU de arranque lo detecta (`Hardware`, se registra) y las
+  secundarias caen en el desfase por software.
+- Al volver de S3, entre `reanudar` y la última `reanudar_cpu` solo corre la
+  CPU de arranque (y la secundaria que se está reponiendo); el TSC no es
+  confiable para los programas en ese tramo.
 
 ## Pruebas
 - `inicio` muestra en pantalla la frecuencia del TSC, el HPET, la hora UTC, el
@@ -155,3 +228,10 @@ Los cuerpos de las funciones, mientras cumplan estos contratos y los de
 - Comparar `monotonico()` en dos CPU a la vez: la diferencia no debe pasar de
   unos cientos de nanosegundos.
 - Fijar la hora, apagar la máquina, y comprobar al encender que el RTC la guardó.
+- Suspender a RAM y despertar: el monotónico sigue desde el valor de antes de
+  dormir en todas las CPU, el TSC crudo de cada CPU no retrocede, el desfase
+  medido de cada secundaria queda bajo 256 ciclos (en Zen 3, con IA32_TSC),
+  la hora de pared salta lo dormido, los temporizadores pendientes se
+  disparan y ninguna espera vigilada da un bloqueo falso.
+
+Fecha de esta declaración: 2026-12-19.
