@@ -1,0 +1,108 @@
+---
+id: llamadas
+tipo: declaracion
+capa: base
+codigo: nucleo/src/llamadas/
+depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola]
+decisiones: [D-016, D-029, D-031, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: nucleo/src/llamadas/despacho.rs
+    huella: ""
+    motivo: "Despacho: la puerta de todo lo que pide un programa; decide si la llamada es del huésped, acota el número contra ejecución especulativa y elige el manejador."
+---
+
+# llamadas
+
+La puerta única desde modo usuario: despacho, copias seguras entre usuario y
+núcleo, y los manejadores de los dominios de manijas, objetos, tiempo,
+comunicación y avisos. La interfaz es `comun::llamadas`.
+
+## Qué hace y qué promete
+
+Se construye según [D-029](../decisiones/D-029.md), con principios de Zircon y
+seL4 y sin su código ([D-045](../decisiones/D-045.md)); ninguna llamada es
+propia de Linux ([D-031](../decisiones/D-031.md)) y la personalidad Linux se
+arma encima ([D-016](../decisiones/D-016.md)). Todo error vuelve al programa con
+su código ([D-035](../decisiones/D-035.md)).
+
+### Base (`llamadas`)
+- `Salida { Valores(rax, rdx), MarcoCambiado }`, `Resultado`, `Manejador`,
+  `argumentos`, `a_u32`, `a_largo`, `dejar_resultado` (tras un error deja
+  `rdx` como lo puso el manejador: solo `BuferChico` le da sentido).
+- `acotar_indice(indice, largo) -> usize`: `indice` si es menor que `largo`,
+  0 si no, sin salto (`cmp`/`sbb`); se usa tras comprobar un índice de usuario.
+- `usuario`: ver la declaración de [nucleo](nucleo.md).
+
+### Despacho (`llamadas::despacho`)
+- `despachar(&mut MarcoInterrupcion)`: cuenta la llamada en la CPU; si el
+  hilo está en modo huésped, sale al anfitrión con `SalidaHuesped::Llamada`
+  sin ejecutarla; si no, `NoSoportado` para números fuera de la tabla, acota
+  el número y llama al manejador con un `match` de llamadas directas.
+- La tabla nombra el manejador de cada `Llamada`
+  (`dominio::nombre_en_serpiente`); `cubre_todas` hace que una `Llamada` sin
+  manejador no compile.
+- `cantidad(cpu) -> u64`: llamadas atendidas por esa CPU.
+
+### Manejadores de esta pieza
+- `objetos.rs`: `ManijaCerrar`, `ManijaDuplicar`, `ManijaReemplazar`,
+  `ManijaInfo`, `ObjetoEsperar`, `ObjetoEsperarVarios` (1..=64; escribe las
+  observadas también tras plazo vencido o interrupción),
+  `ObjetoEsperarAsincrono` (objeto con `ESPERAR`, puerto con `ESCRIBIR`),
+  `ObjetoCancelarEspera`, `ObjetoSenalar` (`SENALAR`), `ObjetoSenalarPar`
+  (`SENALAR_PAR`), `ObjetoLeerPropiedad`, `ObjetoEscribirPropiedad`,
+  `ConsolaEscribir` (hasta 4096 bytes; consola y una entrada de registro de
+  nivel depurar por línea con el proceso), `RegistroLeer` (recurso
+  `Registro`), `AzarObtener` (en trozos de 256 bytes que se borran),
+  `AzarAgregar` (hasta 4096 bytes), `RecursoDerivar`.
+  Ayudantes para otros dominios: `proceso_actual()`, `con_manijas(f)`,
+  `agregar_manija(objeto)` (con sus derechos por defecto).
+- Propiedades: `NOMBRE` (proceso o hilo; solo lectura: lo fija quien lo
+  crea), `CODIGO_SALIDA` (proceso terminado; i64; solo lectura), `BASE_FS` y
+  `BASE_GS` (hilo; u64: del hilo actual, las de la CPU; de otro, solo si está
+  detenido, si no `EstadoIncorrecto`),
+  `ID` (cualquier objeto; solo lectura), `PROPIEDAD_EXCEPCION_RESUELTA` (u32,
+  0 o 1) y `PROPIEDAD_EXCEPCION_OPORTUNIDAD` (u32, solo lectura). Leer con
+  búfer chico: `BuferChico` y el tamaño en `rdx`; escribir exige el tamaño
+  exacto. Las de solo lectura dan `NoSoportado` al escribirse.
+- `tiempo.rs`: `RelojMonotonico`, `RelojPared` (0 si el reloj marca antes de
+  1970), `RelojParedFijar` y `RelojParedAjustar` (recurso `Reloj`), `Dormir`
+  (plazo absoluto; interrumpible), `TemporizadorCrear` (con
+  `TEMPORIZADOR_AVISA` pide el hilo con `AVISAR` y un número 1..=63),
+  `TemporizadorArmar`, `TemporizadorCancelar` (`ESCRIBIR`).
+- `comunicacion.rs`: `CanalCrear`, `CanalEscribir` (`ESCRIBIR`),
+  `CanalLeer` (`LEER`; si la copia a usuario falla el mensaje vuelve a la
+  cola y las manijas salen de la tabla), `CanalLlamar` (`LEER|ESCRIBIR`;
+  al menos 4 bytes; una respuesta que no cabe se descarta con `BuferChico`),
+  `PuertoCrear` (opciones 0), `PuertoEsperar` (`LEER`; comprueba el búfer
+  antes de sacar paquetes), `PuertoEncolar` (`ESCRIBIR`; el tipo queda
+  `USUARIO`), `EventoCrear`, `ParEventosCrear`.
+- `avisos.rs`: `AvisoConfigurar`, `AvisoMascara`, `AvisoEnviar` y
+  `AvisoEnviarProceso` (`AVISAR`; remitente = hilo actual), `AvisoVolver`,
+  `AvisoPendientes`, `AvisoTomar`, `HuespedEntrar`, `HuespedExpulsar`
+  (`AVISAR`), `RangoReparo`, `ProcesoCanalExcepciones` (depurador: `DEPURAR`;
+  normal: `ADMINISTRAR`), `HiloCanalExcepciones` y `GrupoCanalExcepciones`
+  (`ADMINISTRAR`).
+
+## Se toca libremente
+Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
+contratos.
+
+## No tocar sin revisar
+- `despacho.rs`: la salida del huésped va antes de mirar el número; el
+  número se compara con `CANTIDAD_LLAMADAS` y después se acota con
+  `acotar_indice`; la tabla cubre todas las llamadas.
+
+## Dónde tener más cuidado
+- Ninguna copia a usuario con un `Candado` tomado.
+- Un manejador que devuelve `BuferChico` escribe `marco.rdx` antes.
+- Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
+  vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
+
+## Pruebas
+`inicio` llama cada número de la interfaz con argumentos buenos y malos
+(manijas cerradas, de otro tipo, sin derechos, punteros no mapeados, números
+fuera de la tabla) y muestra en pantalla lo que devuelve cada una y la cuenta
+de llamadas por CPU.
+
+Fecha de esta declaración: 2026-12-19.

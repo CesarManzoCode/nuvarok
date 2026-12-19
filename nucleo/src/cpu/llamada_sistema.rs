@@ -24,9 +24,15 @@
 //! programa que logre esa RIP toma el núcleo (CVE-2012-0217). En AMD el #GP
 //! ocurre ya en anillo 3 y no hay riesgo, pero el núcleo no depende de eso:
 //! solo sale por SYSRET si RIP está dentro del espacio de usuario, CS y SS son
-//! los de usuario y RFLAGS no tiene TF ni RF. En cualquier otro caso (un aviso
-//! o el modo huésped cambiaron el marco) sale por IRETQ, cuyo marco ya está
-//! saneado (`MarcoInterrupcion::sanear_para_usuario`).
+//! los de usuario y RFLAGS no tiene TF ni RF. En cualquier otro caso sale por
+//! IRETQ, cuyo marco ya está saneado (`MarcoInterrupcion::sanear_para_usuario`).
+//!
+//! # SYSRET destruye rcx y r11
+//! SYSRET carga RIP desde rcx y RFLAGS desde r11, así que solo devuelve bien
+//! un marco en el que rcx ya vale RIP y r11 ya vale RFLAGS, que es lo que deja
+//! `syscall` en una llamada normal. Un marco reemplazado entero (entrada o
+//! salida del modo huésped, `AvisoVolver`, la entrega de un aviso) trae otros
+//! valores en rcx y r11 que el programa espera recuperar: esos vuelven por IRETQ.
 
 use core::arch::{asm, global_asm};
 
@@ -81,12 +87,15 @@ extern "C" fn atender_llamada(marco: &mut MarcoInterrupcion) -> u8 {
     }
 }
 
-/// SYSRET solo con el marco intacto y RIP de usuario (ver la trampa arriba).
+/// SYSRET solo con RIP de usuario (ver la trampa arriba) y con rcx y r11 que
+/// ya valen RIP y RFLAGS (ver "SYSRET destruye rcx y r11").
 fn puede_volver_con_sysret(marco: &MarcoInterrupcion) -> bool {
     marco.rip_de_usuario()
         && marco.cs == u64::from(SELECTOR_CODIGO_USUARIO)
         && marco.ss == u64::from(SELECTOR_DATOS_USUARIO)
         && marco.rflags & (rflags::TF | rflags::RF) == 0
+        && marco.rcx == marco.rip
+        && marco.r11 == marco.rflags
 }
 
 global_asm!(

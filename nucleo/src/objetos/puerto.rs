@@ -243,6 +243,10 @@ impl Puerto {
         rearmar.try_reserve_exact(maximo).map_err(|_| Error::SinMemoria)?;
         let mut retiradas: Vec<Arc<EsperaAsincrona>> = Vec::new();
         retiradas.try_reserve_exact(maximo).map_err(|_| Error::SinMemoria)?;
+        // Las reservas sacadas se sueltan sin el candado: si su dueño ya la
+        // soltó, esta es la última referencia y su `Drop` toma el candado.
+        let mut soltar: Vec<Arc<ReservaPaquete>> = Vec::new();
+        soltar.try_reserve_exact(maximo).map_err(|_| Error::SinMemoria)?;
         {
             let mut estado = self.interno.lock();
             while salida.len() < maximo {
@@ -265,6 +269,7 @@ impl Puerto {
                     Pendiente::Reserva(reserva) => {
                         reserva.en_cola.store(false, Ordering::Release);
                         salida.push(*reserva.paquete.lock());
+                        soltar.push(reserva);
                     }
                     Pendiente::Espera(espera) => {
                         espera.en_cola.store(false, Ordering::Release);
@@ -304,6 +309,7 @@ impl Puerto {
         for espera in &retiradas {
             espera.objeto.senales().quitar_observador(&espera.observador);
         }
+        drop(soltar);
         Ok(salida)
     }
 
@@ -493,7 +499,8 @@ fn comprobar_anidamiento(fuente: &Arc<Puerto>, destino: &Arc<Puerto>) -> Result<
     let mut visitados = 0usize;
     let arriba = profundidad_destinos(destino, fuente, 1, &mut visitados)?;
     let abajo = profundidad_fuentes(fuente, 1, &mut visitados)?;
-    if arriba + abajo + 1 > MAX_ANIDAMIENTO {
+    // La cadena nueva tiene `arriba + abajo + 1` enlaces, uno más de puertos.
+    if arriba + abajo + 2 > MAX_ANIDAMIENTO {
         return Err(Error::FueraDeRango);
     }
     Ok(())
@@ -618,8 +625,20 @@ impl ReservaPaquete {
         self.clave
     }
 
+    pub fn activa(&self) -> bool {
+        self.activa.load(Ordering::Acquire)
+    }
+
     pub fn puerto(&self) -> &Arc<Puerto> {
         &self.puerto
+    }
+}
+
+impl Drop for ReservaPaquete {
+    fn drop(&mut self) {
+        // Si estuviera en la cola, la cola tendría una referencia y esto no
+        // correría; `retirar` solo libera su lugar si su dueño no lo hizo.
+        self.retirar();
     }
 }
 
@@ -639,11 +658,11 @@ impl Objeto for Puerto {
     /// Cancela todas las esperas asíncronas y descarta los paquetes. Las
     /// reservas siguen contadas hasta que sus dueños las retiran.
     fn al_cerrar_ultima_manija(&self) {
-        let retiradas = {
+        let (retiradas, ranuras) = {
             let mut estado = self.interno.lock();
             estado.cerrado = true;
             estado.valores.clear();
-            for (_, pendiente) in estado.ranuras.drain(..) {
+            for (_, pendiente) in &estado.ranuras {
                 match pendiente {
                     Pendiente::Espera(espera) => espera.en_cola.store(false, Ordering::Release),
                     Pendiente::Reserva(reserva) => reserva.en_cola.store(false, Ordering::Release),
@@ -653,8 +672,10 @@ impl Objeto for Puerto {
                 espera.activa.store(false, Ordering::Release);
             }
             self.senales.limpiar(senales::LEGIBLE);
-            core::mem::take(&mut estado.registros)
+            (core::mem::take(&mut estado.registros), core::mem::take(&mut estado.ranuras))
         };
+        // Sin el candado: soltar una reserva puede ser soltar la última referencia.
+        drop(ranuras);
         for espera in &retiradas {
             espera.objeto.senales().quitar_observador(&espera.observador);
         }
