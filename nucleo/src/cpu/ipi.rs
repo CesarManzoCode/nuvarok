@@ -99,7 +99,7 @@ pub fn llamar_en(mascara: &MascaraCpus, funcion: fn(usize), dato: usize, esperar
             if let Some(destino) = percpu::de(cpu) {
                 apic::enviar_ipi(destino.id_apic(), VECTOR_LLAMADA_REMOTA);
             }
-        }
+        }        crate::medicion::contar_n(crate::medicion::Contador::Ipis, u64::from(cantidad));
     }
 
     if mascara.contiene(yo) {
@@ -163,6 +163,7 @@ pub fn reprogramar(cpu_indice: usize) {
     datos.reprogramar_pendiente().store(true, Ordering::Release);
     if cpu_indice != percpu::indice() && datos.en_linea() {
         apic::enviar_ipi(datos.id_apic(), VECTOR_REPROGRAMAR);
+        crate::medicion::contar(crate::medicion::Contador::Ipis);
     }
 }
 

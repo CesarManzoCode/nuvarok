@@ -104,6 +104,9 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
   interrupciones atendidas, SPEC_CTRL, `en_linea`, `reprogramar_pendiente`,
   pilas IST y su GDT y TSS. Todo en ceros es válido (se reserva con
   `alloc_zeroed`).
+- `DatosCpu::pila_ist(indice) -> u64`: tope de la pila IST `indice` (0 doble
+  fallo, 1 NMI, 2 machine check, 3 depuración; 0 si no existe). Lo usa `fallos`
+  para reconocer en qué pila está una cadena de llamadas.
 - `actual()`, `indice()`, `cantidad()`, `de(i)`, `todas()` (iterador),
   `interrupciones_atendidas(i)`, `id_para_candado()`,
   `fijar_pila_nucleo(tope)` (gs:[8] y RSP0 del TSS; la llama `tareas` en cada
@@ -157,7 +160,10 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
 - La entrada arma el mismo `MarcoInterrupcion` (vector 0x100), habilita
   interrupciones, llama a `llamadas::despachar` y a
   `tareas::al_volver_a_usuario`, y vuelve por SYSRET solo con RIP de usuario,
-  CS/SS de usuario y sin TF ni RF; si no, por IRETQ.
+  CS/SS de usuario, sin TF ni RF y con rcx = RIP y r11 = RFLAGS (SYSRET
+  destruye rcx y r11: un marco reemplazado entero, como la entrada o salida
+  del modo huésped o `AvisoVolver`, trae en ellos valores del programa); si
+  no, por IRETQ.
 - `unsafe entrar_usuario(&RegistrosGenerales) -> !`.
 
 ### `contexto`

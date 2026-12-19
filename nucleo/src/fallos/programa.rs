@@ -322,7 +322,6 @@ pub fn fallo_de_programa(hilo: &Arc<Hilo>, marco: &MarcoInterrupcion, excepcion:
     let mut bloque = Bloque { texto: String::new(), completo: true };
     if componer(&mut bloque, hilo, marco, excepcion, elf.as_ref()).is_err() {
         // Sin memoria o más largo de lo previsto: se muestra lo que alcanzó.
-        let _ = bloque.texto.try_reserve(0);
         crate::aviso!("programa: el informe del fallo quedó incompleto (sin memoria o demasiado largo)");
     }
     crate::consola::escribir(&bloque.texto);

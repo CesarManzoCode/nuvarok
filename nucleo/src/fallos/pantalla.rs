@@ -200,7 +200,10 @@ pub const BLOQUES: [(&str, Bloque); 22] = [
 ];
 
 /// Avisa en pantalla que un bloque falló y se siguió con el siguiente.
-pub fn avisar_bloque_fallido(datos: &Datos, s: &mut Salida, bloque: usize) -> fmt::Result {
+pub fn avisar_bloque_fallido(_: &Datos, s: &mut Salida, bloque: usize) -> fmt::Result {
+    // SEGURIDAD: esta es la CPU dueña y `ANIDADO` solo se escribe en un fallo
+    // anidado, que no está en curso mientras se imprime.
+    let anidado = unsafe { super::ANIDADO.leer() };
     let nombre = BLOQUES.get(bloque).map_or("?", |b| b.0);
     s.bloque(2);
     writeln!(
@@ -208,7 +211,7 @@ pub fn avisar_bloque_fallido(datos: &Datos, s: &mut Salida, bloque: usize) -> fm
         "\x1b[91m[el bloque «{}» (n.º {}) falló al imprimirse y se omitió: {}]\x1b[97m",
         nombre,
         bloque,
-        datos.anidado.texto()
+        anidado.texto()
     )
 }
 
