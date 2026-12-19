@@ -114,31 +114,39 @@ fn deshabilitar_pic() {
     const ESCLAVO_DATOS: u16 = 0xA1;
     const PUERTO_ESPERA: u16 = 0x80;
 
-    let esperar = || salida_puerto_8(PUERTO_ESPERA, 0);
+    // SEGURIDAD: 0x80 es el puerto de diagnóstico POST; escribirlo no cambia
+    // nada del sistema, solo deja pasar el tiempo de una operación de E/S.
+    let esperar = || unsafe { salida_puerto_8(PUERTO_ESPERA, 0) };
     sin_interrupciones(|| {
-        // ICW1: inicialización con ICW4.
-        salida_puerto_8(MAESTRO_ORDEN, 0x11);
-        esperar();
-        salida_puerto_8(ESCLAVO_ORDEN, 0x11);
-        esperar();
-        // ICW2: base de vectores.
-        salida_puerto_8(MAESTRO_DATOS, 0x20);
-        esperar();
-        salida_puerto_8(ESCLAVO_DATOS, 0x28);
-        esperar();
-        // ICW3: el esclavo cuelga de la línea 2 del maestro.
-        salida_puerto_8(MAESTRO_DATOS, 0x04);
-        esperar();
-        salida_puerto_8(ESCLAVO_DATOS, 0x02);
-        esperar();
-        // ICW4: modo 8086.
-        salida_puerto_8(MAESTRO_DATOS, 0x01);
-        esperar();
-        salida_puerto_8(ESCLAVO_DATOS, 0x01);
-        esperar();
-        // Todas las líneas enmascaradas.
-        salida_puerto_8(MAESTRO_DATOS, 0xFF);
-        salida_puerto_8(ESCLAVO_DATOS, 0xFF);
+        // SEGURIDAD: 0x20/0x21 y 0xA0/0xA1 son los puertos del PIC 8259, que
+        // solo maneja el núcleo; se escribe la secuencia de inicio que define
+        // el 8259 (ICW1 a ICW4) y después las máscaras, con las interrupciones
+        // apagadas para que nada lo use a medio programar.
+        unsafe {
+            // ICW1: inicialización con ICW4.
+            salida_puerto_8(MAESTRO_ORDEN, 0x11);
+            esperar();
+            salida_puerto_8(ESCLAVO_ORDEN, 0x11);
+            esperar();
+            // ICW2: base de vectores.
+            salida_puerto_8(MAESTRO_DATOS, 0x20);
+            esperar();
+            salida_puerto_8(ESCLAVO_DATOS, 0x28);
+            esperar();
+            // ICW3: el esclavo cuelga de la línea 2 del maestro.
+            salida_puerto_8(MAESTRO_DATOS, 0x04);
+            esperar();
+            salida_puerto_8(ESCLAVO_DATOS, 0x02);
+            esperar();
+            // ICW4: modo 8086.
+            salida_puerto_8(MAESTRO_DATOS, 0x01);
+            esperar();
+            salida_puerto_8(ESCLAVO_DATOS, 0x01);
+            esperar();
+            // Todas las líneas enmascaradas.
+            salida_puerto_8(MAESTRO_DATOS, 0xFF);
+            salida_puerto_8(ESCLAVO_DATOS, 0xFF);
+        }
     });
 }
 

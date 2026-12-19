@@ -11,11 +11,14 @@
 //!   reloj sin entrar al núcleo.
 //!
 //! Orden de uso: `iniciar()` en la CPU de arranque (después de ACPI y de la
-//! memoria), luego `iniciar_cpu()` en cada CPU, la de arranque primero.
+//! memoria), luego `iniciar_cpu()` en cada CPU, la de arranque primero. Para
+//! la suspensión a RAM: `suspender()` al dormir, `reanudar()` en la CPU de
+//! arranque y `reanudar_cpu()` en cada secundaria al despertar (`suspension`).
 
 pub mod hpet;
 pub mod pagina_tiempo;
 pub mod rtc;
+mod suspension;
 pub mod temporizadores;
 pub mod tsc;
 
@@ -24,6 +27,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsiz
 
 use comun::llamadas::{Error, Instante};
 
+pub use suspension::{reanudar, reanudar_cpu, suspender};
 pub use temporizadores::Temporizador;
 pub use tsc::{esperar_ns, frecuencia_tsc, ns_a_tsc};
 

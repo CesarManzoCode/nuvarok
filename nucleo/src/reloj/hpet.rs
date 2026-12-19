@@ -81,41 +81,13 @@ pub fn iniciar() -> Result<(), Error> {
     }
     let comparadores = ((capacidades >> 8) & 0x1F) + 1;
 
-    // Detener el contador y apagar el reemplazo heredado.
-    escribir_registro(base, REG_CONFIGURACION, 0);
-    // Ningún comparador debe interrumpir.
-    for n in 0..comparadores as usize {
-        let desplazamiento = REG_COMPARADORES + LARGO_COMPARADOR * n;
-        let configuracion = leer_registro(base, desplazamiento);
-        escribir_registro(
-            base,
-            desplazamiento,
-            configuracion & !(COMPARADOR_INT_HABILITADA | COMPARADOR_PERIODICO),
-        );
-    }
-    // Estado de interrupciones: escribir 1 limpia.
-    escribir_registro(base, REG_ESTADO_INTERRUPCIONES, u64::MAX);
-    // Con el contador detenido se puede poner en cero.
-    escribir_registro(base, REG_CONTADOR, 0);
+    detener_y_cargar(base, capacidades, 0);
 
     PERIODO_FS.store(periodo, Ordering::Relaxed);
     CONTADOR_64.store(capacidades & CAPACIDAD_CONTADOR_64 != 0, Ordering::Relaxed);
     BASE.store(base, Ordering::Release);
 
-    let configuracion = leer_registro(base, REG_CONFIGURACION) & !CONFIG_REEMPLAZO_HEREDADO;
-    escribir_registro(base, REG_CONFIGURACION, configuracion | CONFIG_HABILITAR);
-
-    // Comprobar que el contador avanza.
-    let inicial = leer_contador();
-    let mut avanza = false;
-    for _ in 0..INTENTOS_AVANCE {
-        if leer_contador() != inicial {
-            avanza = true;
-            break;
-        }
-        core::hint::spin_loop();
-    }
-    if !avanza {
+    if !arrancar(base) {
         // Se deja el HPET detenido y se vuelve a declarar sin iniciar.
         escribir_registro(base, REG_CONFIGURACION, 0);
         BASE.store(0, Ordering::Release);
@@ -130,6 +102,81 @@ pub fn iniciar() -> Result<(), Error> {
         periodo,
         frecuencia_hz()
     );
+    Ok(())
+}
+
+/// Deja el HPET detenido, con el reemplazo heredado apagado, ningún
+/// comparador que interrumpa, el estado de interrupciones limpio y el contador
+/// principal en `contador`.
+fn detener_y_cargar(base: usize, capacidades: u64, contador: u64) {
+    // Detener el contador y apagar el reemplazo heredado.
+    escribir_registro(base, REG_CONFIGURACION, 0);
+    // Ningún comparador debe interrumpir.
+    let comparadores = ((capacidades >> 8) & 0x1F) + 1;
+    for n in 0..comparadores as usize {
+        let desplazamiento = REG_COMPARADORES + LARGO_COMPARADOR * n;
+        let configuracion = leer_registro(base, desplazamiento);
+        escribir_registro(
+            base,
+            desplazamiento,
+            configuracion & !(COMPARADOR_INT_HABILITADA | COMPARADOR_PERIODICO),
+        );
+    }
+    // Estado de interrupciones: escribir 1 limpia.
+    escribir_registro(base, REG_ESTADO_INTERRUPCIONES, u64::MAX);
+    // Con el contador detenido se puede cargar.
+    escribir_registro(base, REG_CONTADOR, contador);
+}
+
+/// Hace correr el contador (sin reemplazo heredado) y comprueba que avanza.
+/// `BASE` y `CONTADOR_64` ya tienen que estar puestos: se lee con `leer_contador`.
+fn arrancar(base: usize) -> bool {
+    let configuracion = leer_registro(base, REG_CONFIGURACION) & !CONFIG_REEMPLAZO_HEREDADO;
+    escribir_registro(base, REG_CONFIGURACION, configuracion | CONFIG_HABILITAR);
+    let inicial = leer_contador();
+    for _ in 0..INTENTOS_AVANCE {
+        if leer_contador() != inicial {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+/// Vuelve a poner en marcha el HPET al despertar de S3, cuando el firmware
+/// lo dejó detenido y con sus registros en el estado de encendido: misma
+/// configuración que `iniciar` y el contador cargado con el equivalente a
+/// `nanosegundos` (redondeado hacia arriba), para que `nanosegundos()` siga
+/// desde ahí y no retroceda.
+///
+/// Falla con `EstadoIncorrecto` si el HPET no estaba iniciado y con `Hardware`
+/// si ya no responde, cambió de periodo o su contador no avanza; en ese caso
+/// queda detenido y declarado sin iniciar (`disponible()` da `false`).
+pub(super) fn reanudar(nanosegundos: u64) -> Result<(), Error> {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return Err(Error::EstadoIncorrecto);
+    }
+    let periodo = periodo_fs();
+    let capacidades = leer_registro(base, REG_CAPACIDADES);
+    if capacidades == u64::MAX || capacidades >> 32 != periodo {
+        BASE.store(0, Ordering::Release);
+        crate::error!(
+            "HPET: al despertar de S3 sus capacidades son {:#x} (antes, periodo {} fs); queda sin usar",
+            capacidades,
+            periodo
+        );
+        return Err(Error::Hardware);
+    }
+    let ticks = (u128::from(nanosegundos) * 1_000_000).div_ceil(u128::from(periodo));
+    let contador = u64::try_from(ticks).unwrap_or(u64::MAX) & mascara_contador();
+    detener_y_cargar(base, capacidades, contador);
+    if !arrancar(base) {
+        escribir_registro(base, REG_CONFIGURACION, 0);
+        BASE.store(0, Ordering::Release);
+        crate::error!("HPET: al despertar de S3 el contador no avanza; queda sin usar");
+        return Err(Error::Hardware);
+    }
     Ok(())
 }
 

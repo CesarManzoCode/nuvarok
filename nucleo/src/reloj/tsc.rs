@@ -9,6 +9,11 @@
 //! de la ronda con menor ida y vuelta. Si supera el umbral se corrige con el
 //! MSR TSC_ADJUST cuando existe, y si no se guarda un desfase por CPU que
 //! `leer_corregido` resta.
+//!
+//! Al volver de S3 el TSC de todas las CPU empezó de nuevo: la de arranque lo
+//! hace seguir desde lo anotado al dormir (`continuar_desde`) y cada
+//! secundaria se alinea con ella por hardware (`sincronizar_al_reanudar`),
+//! con TSC_ADJUST o, si no existe, escribiendo IA32_TSC.
 
 use core::arch::asm;
 use core::hint::spin_loop;
@@ -23,6 +28,8 @@ use crate::cpu::registros::{self, escribir_msr, leer_msr, sin_interrupciones};
 
 /// MSR `IA32_TSC_ADJUST`.
 const MSR_TSC_ADJUST: u32 = 0x3B;
+/// MSR `IA32_TIME_STAMP_COUNTER`: el propio TSC, de lectura y escritura.
+const MSR_TSC: u32 = 0x10;
 /// Frecuencia del temporizador PM de ACPI.
 const FRECUENCIA_PM_HZ: u64 = 3_579_545;
 const FEMTOSEGUNDOS_POR_SEGUNDO: u128 = 1_000_000_000_000_000;
@@ -43,6 +50,12 @@ pub const UMBRAL_DESFASE: i64 = 256;
 const RONDAS: u64 = 64;
 /// Plazo de una sesión de sincronía y de cada espera dentro de ella.
 const PLAZO_SESION_NS: u64 = 50_000_000;
+/// Correcciones por hardware que intenta una CPU secundaria al volver de S3
+/// antes de quedarse con un desfase por software.
+const INTENTOS_REANUDACION: u32 = 4;
+/// Tras hacer seguir el TSC desde un valor, la lectura siguiente tiene que
+/// quedar entre ese valor y este tiempo después.
+const TOLERANCIA_CONTINUAR_NS: u64 = 1_000_000;
 
 static FRECUENCIA: AtomicU64 = AtomicU64::new(0);
 static INVARIANTE: AtomicBool = AtomicBool::new(false);
@@ -69,10 +82,7 @@ pub fn leer_corregido() -> u64 {
 
 /// Desfase por software de la CPU `cpu` (0 si se corrigió por hardware o no hizo falta).
 pub fn desfase_de_cpu(cpu: usize) -> i64 {
-    if cpu >= MAX_CPUS {
-        return 0;
-    }
-    DESFASE.de(cpu).load(Ordering::Relaxed)
+    DESFASE.de(cpu).map_or(0, |desfase| desfase.load(Ordering::Relaxed))
 }
 
 /// Mayor desfase residual medido, en ciclos.
@@ -509,7 +519,12 @@ pub fn sincronizar_con_arranque() -> Result<(), Error> {
     if primero.unsigned_abs() > UMBRAL_DESFASE as u64 {
         if tiene_tsc_adjust() {
             let actual = leer_msr(MSR_TSC_ADJUST);
-            escribir_msr(MSR_TSC_ADJUST, actual.wrapping_sub(primero as u64));
+            // SEGURIDAD: la CPU anuncia IA32_TSC_ADJUST (CPUID 7, EBX bit 1);
+            // cambiarlo solo desplaza el TSC de esta CPU, que se está
+            // iniciando con las interrupciones apagadas y no tiene ninguna
+            // medida del TSC en curso; el desplazamiento la alinea con la de
+            // arranque y se mide de nuevo enseguida.
+            unsafe { escribir_msr(MSR_TSC_ADJUST, actual.wrapping_sub(primero as u64)) };
             residual = medir_o_marcar()?;
             crate::info!("TSC: CPU {} corregida con TSC_ADJUST: {} ciclos", yo, primero);
         } else {
@@ -529,6 +544,131 @@ pub fn sincronizar_con_arranque() -> Result<(), Error> {
     if residual.unsigned_abs() > UMBRAL_DESFASE as u64 {
         NO_CONFIABLE.store(true, Ordering::Relaxed);
         crate::aviso!("TSC: la CPU {} queda con {} ciclos de desfase residual", yo, residual);
+    }
+    Ok(())
+}
+
+// --- Vuelta de S3 ----------------------------------------------------------------------------
+
+/// Hace que el TSC de esta CPU siga desde `objetivo`: con TSC_ADJUST si existe
+/// (se le suma lo que falta) y si no escribiendo IA32_TSC. La llama el reloj
+/// en la CPU de arranque al volver de S3, con las interrupciones apagadas y
+/// las demás CPU paradas, para que el TSC que ve el núcleo no retroceda.
+///
+/// Falla con `EstadoIncorrecto` antes de calibrar y con `Hardware` si después
+/// de escribir el TSC no quedó entre `objetivo` y un milisegundo más (la CPU o
+/// un hipervisor no dejaron escribirlo entero).
+pub(super) fn continuar_desde(objetivo: u64) -> Result<(), Error> {
+    if frecuencia_tsc() == 0 {
+        return Err(Error::EstadoIncorrecto);
+    }
+    if tiene_tsc_adjust() {
+        let ajuste = leer_msr(MSR_TSC_ADJUST);
+        let falta = objetivo.wrapping_sub(leer());
+        // SEGURIDAD: la CPU anuncia IA32_TSC_ADJUST; cambiarlo solo desplaza el
+        // TSC de esta CPU. Corre con las interrupciones apagadas y las demás
+        // CPU paradas, así que nada tiene una medida del TSC en curso, y el
+        // valor lo deja en lo anotado al dormir: el TSC no retrocede.
+        unsafe { escribir_msr(MSR_TSC_ADJUST, ajuste.wrapping_add(falta)) };
+    } else {
+        // SEGURIDAD: IA32_TSC existe y se puede escribir en anillo 0 en todo
+        // x86_64; escribirlo solo cambia el TSC de esta CPU. Mismas
+        // condiciones que con TSC_ADJUST: nada tiene una medida en curso y
+        // el valor es lo anotado al dormir.
+        unsafe { escribir_msr(MSR_TSC, objetivo) };
+    }
+    let adelanto = leer().wrapping_sub(objetivo);
+    if (adelanto as i64) < 0 || adelanto > ns_a_tsc(TOLERANCIA_CONTINUAR_NS) {
+        return Err(Error::Hardware);
+    }
+    Ok(())
+}
+
+/// Alinea el TSC de esta CPU secundaria con el de la de arranque al volver de
+/// S3, mientras la de arranque atiende con `atender_sincronizacion`.
+///
+/// El TSC de esta CPU empezó de nuevo al despertar y la de arranque ya sigue
+/// desde lo anotado al dormir: se mide el desfase con el mismo protocolo del
+/// arranque y se corrige por hardware, con TSC_ADJUST si existe y si no
+/// escribiendo IA32_TSC. Escribir IA32_TSC deja el TSC atrasado en lo que
+/// tarda la escritura en surtir efecto; ese sesgo se estima con lo que queda
+/// tras cada escritura y se compensa en la siguiente, hasta
+/// `INTENTOS_REANUDACION` veces. Si aun así queda por encima de
+/// `UMBRAL_DESFASE`, se suma al desfase por software (que `leer_corregido`
+/// resta) y los programas dejan de leer el TSC directo.
+///
+/// Se mide y se corrige el TSC corregido: el desfase por software que esta CPU
+/// tuviera del arranque se conserva, así su TSC crudo vuelve a la misma
+/// relación con el de la de arranque que antes de dormir y no retrocede para
+/// nada que lo mida crudo (la vigilancia de los candados).
+///
+/// Se alinea aunque el TSC no sea invariante: el núcleo mide plazos con el TSC
+/// de cada CPU y no debe verlo retroceder. Falla si la medición no se puede
+/// hacer (nadie atiende en 50 ms).
+pub(super) fn sincronizar_al_reanudar() -> Result<(), Error> {
+    if frecuencia_tsc() == 0 {
+        return Err(Error::EstadoIncorrecto);
+    }
+    let yo = indice();
+    let con_ajuste = tiene_tsc_adjust();
+    let inicial = medir_o_marcar()?;
+    let mut residual = inicial;
+    let mut sesgo = 0i64;
+    let mut intentos = 0u32;
+    while residual.unsigned_abs() > UMBRAL_DESFASE as u64 && intentos < INTENTOS_REANUDACION {
+        if con_ajuste {
+            let ajuste = leer_msr(MSR_TSC_ADJUST);
+            // SEGURIDAD: la CPU anuncia IA32_TSC_ADJUST; cambiarlo solo
+            // desplaza el TSC de esta CPU, que vuelve de S3 con las
+            // interrupciones apagadas y sin ninguna medida del TSC en curso.
+            // Lo lleva hacia el de la de arranque, que va por delante de todo
+            // lo que esta CPU vio antes de dormir.
+            unsafe { escribir_msr(MSR_TSC_ADJUST, ajuste.wrapping_sub(residual as u64)) };
+        } else {
+            let valor = leer().wrapping_sub(residual as u64).wrapping_add(sesgo as u64);
+            // SEGURIDAD: IA32_TSC se puede escribir en anillo 0 en todo x86_64
+            // y escribirlo solo cambia el TSC de esta CPU; mismas condiciones
+            // que con TSC_ADJUST.
+            unsafe { escribir_msr(MSR_TSC, valor) };
+        }
+        let despues = medir_o_marcar()?;
+        if !con_ajuste {
+            sesgo = sesgo.saturating_sub(despues);
+        }
+        residual = despues;
+        intentos += 1;
+    }
+    let metodo = if con_ajuste { "TSC_ADJUST" } else { "IA32_TSC" };
+    if residual.unsigned_abs() > UMBRAL_DESFASE as u64 {
+        DESFASE.actual().fetch_add(residual, Ordering::Relaxed);
+        // Los programas no pueden restar un desfase por CPU al leer el TSC.
+        NO_CONFIABLE.store(true, Ordering::Relaxed);
+        let sin_corregir = residual;
+        residual = medir_o_marcar()?;
+        crate::aviso!(
+            "TSC: al volver de S3 la CPU {} quedó a {} ciclos de la de arranque tras {} escrituras de {}; se guarda el desfase por software",
+            yo,
+            sin_corregir,
+            intentos,
+            metodo
+        );
+    } else if intentos > 0 {
+        crate::info!(
+            "TSC: CPU {} alineada al volver de S3 con {} ({} ciclos de desfase, {} escrituras)",
+            yo,
+            metodo,
+            inicial,
+            intentos
+        );
+    }
+    DESFASE_MAXIMO.fetch_max(residual.unsigned_abs(), Ordering::Relaxed);
+    if residual.unsigned_abs() > UMBRAL_DESFASE as u64 {
+        NO_CONFIABLE.store(true, Ordering::Relaxed);
+        crate::aviso!(
+            "TSC: la CPU {} queda con {} ciclos de desfase residual al volver de S3",
+            yo,
+            residual
+        );
     }
     Ok(())
 }
