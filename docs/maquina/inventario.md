@@ -1,6 +1,6 @@
-# 05 · Máquina de César
+# Inventario de la máquina de César
 
-Nuvarok empieza en esta máquina (D-012). Datos leídos desde su Arch Linux el 2026-12-18, sin modificar nada.
+Nuvarok empieza en esta máquina ([D-012](../decisiones/D-012.md)). Datos leídos desde su Arch Linux el 2026-12-18, sin modificar nada.
 
 | Pieza | Modelo | Identificador PCI/USB |
 |---|---|---|
