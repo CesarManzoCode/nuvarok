@@ -9,12 +9,14 @@
 pub mod avisos;
 pub mod comunicacion;
 pub mod despacho;
+pub mod energia;
 pub mod medicion;
 pub mod memoria;
 pub mod objetos;
 pub mod tareas;
 pub mod tiempo;
 pub mod usuario;
+pub mod virtualizacion;
 
 pub use despacho::despachar;
 

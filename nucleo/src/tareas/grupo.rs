@@ -396,13 +396,13 @@ impl Grupo {
     }
 
     /// Indica si la cadena está limitada por su cuota en `ahora`.
-    pub(super) fn limitado(&self, ahora: i64) -> bool {
+    pub(crate) fn limitado(&self, ahora: i64) -> bool {
         self.limitante(ahora).is_some()
     }
 
     /// Detiene al hilo actual hasta que la cuota de su cadena vuelva a
     /// alcanzar (o se quite). Solo se interrumpe por terminación.
-    pub(super) fn esperar_cuota(&self) {
+    pub(crate) fn esperar_cuota(&self) {
         loop {
             let ahora = crate::reloj::monotonico();
             let Some((grupo, hasta)) = self.limitante(ahora) else {
