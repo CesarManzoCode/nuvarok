@@ -50,7 +50,7 @@ Orden que sigue el integrador en la CPU de arranque:
 4. `iniciar_cpu()`: en cada CPU secundaria, con su por-CPU listo y la tabla
    maestra (`paginas::raiz_nucleo()`) ya cargada en CR3.
 5. `retener_rango(DirFisica, largo)` por cada dato del arranque que sigue en
-   uso (ELF del núcleo, programas del paquete) y luego
+   uso (ELF del núcleo; los programas del paquete los retiene y devuelve `programas::iniciar`, que va antes) y luego
    `liberar_datos_arranque()`, que libera `Recuperable` y `DatosArranque` y
    quita de la maestra la mitad baja heredada del cargador. Después no se lee
    más `InfoArranque`. `liberar_rango_retenido` devuelve lo retenido;
