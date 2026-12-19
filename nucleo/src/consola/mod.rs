@@ -15,7 +15,7 @@ use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use comun::arranque::InfoArranque;
+use comun::arranque::{InfoArranque, Pantalla};
 pub use comun::texto::Color;
 use comun::texto::{Celda, Consola, Lienzo, escala_del_cargador};
 
@@ -69,6 +69,11 @@ fn tomar_celdas(cantidad: usize) -> Option<&'static mut [Celda]> {
 
 struct Estado {
     pantalla: Option<Consola<'static>>,
+    /// Framebuffer que entregó el firmware, para darlo a un programa.
+    firmware: Option<Pantalla>,
+    /// Un programa tomó la pantalla: la consola sigue por el puerto serie y el
+    /// registro, y vuelve a dibujar solo para la pantalla de fallos.
+    cedida: bool,
     columnas: usize,
     filas: usize,
     serie: Serie,
@@ -81,6 +86,8 @@ unsafe impl Send for Estado {}
 impl Estado {
     const VACIO: Estado = Estado {
         pantalla: None,
+        firmware: None,
+        cedida: false,
         columnas: 0,
         filas: 0,
         serie: Serie::AUSENTE,
@@ -89,7 +96,9 @@ impl Estado {
 
 impl fmt::Write for Estado {
     fn write_str(&mut self, texto: &str) -> fmt::Result {
-        if let Some(pantalla) = self.pantalla.as_mut() {
+        if !self.cedida
+            && let Some(pantalla) = self.pantalla.as_mut()
+        {
             let _ = pantalla.write_str(texto);
         }
         self.serie.enviar(texto.as_bytes());
@@ -119,6 +128,9 @@ pub fn iniciar(info: &InfoArranque) {
     }
 
     let pantalla = info.pantalla;
+    if pantalla.fisica != 0 && pantalla.tamano != 0 {
+        estado.firmware = Some(pantalla);
+    }
     if info.pantalla_virtual == 0 || pantalla.ancho == 0 || pantalla.alto == 0 {
         return;
     }
@@ -185,6 +197,21 @@ pub fn serie_activa() -> bool {
     CONSOLA.lock().serie.activo()
 }
 
+/// El framebuffer que entregó el firmware (GOP), si hubo.
+pub fn pantalla_firmware() -> Option<Pantalla> {
+    CONSOLA.lock().firmware
+}
+
+/// Un programa tomó la pantalla (`PantallaObtener`): la consola deja de
+/// dibujar en ella (la barra incluida) y sigue por el puerto serie y el
+/// registro. Solo la pantalla de fallos vuelve a dibujar.
+pub fn ceder_pantalla() {
+    let ya = core::mem::replace(&mut CONSOLA.lock().cedida, true);
+    if !ya {
+        crate::info!("consola: un programa tomó la pantalla; el núcleo sigue por el puerto serie y el registro");
+    }
+}
+
 /// Escribe texto en la pantalla y en el puerto serie.
 pub fn escribir(texto: &str) {
     let mut estado = CONSOLA.lock();
@@ -213,6 +240,9 @@ pub fn barra_escribir(fila: usize, texto: &str, frente: Color, fondo: Color) -> 
     let Some(mut estado) = CONSOLA.try_lock() else {
         return false;
     };
+    if estado.cedida {
+        return false;
+    }
     let columnas = estado.columnas;
     let Some(pantalla) = estado.pantalla.as_mut() else {
         return false;
@@ -274,6 +304,8 @@ pub fn modo_panico() {
 /// arriba a la izquierda del área de texto, para la pantalla de pánico.
 pub fn limpiar_para_panico() {
     let mut estado = CONSOLA.lock();
+    // La pantalla de fallos se dibuja aunque un programa tuviera la pantalla.
+    estado.cedida = false;
     if let Some(pantalla) = estado.pantalla.as_mut() {
         // Colores ANSI estándar: texto blanco brillante sobre fondo azul.
         let _ = pantalla.write_str("\x1b[0;97;44m");

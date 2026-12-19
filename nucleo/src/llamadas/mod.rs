@@ -6,6 +6,7 @@
 //! `comun::llamadas`). Cada llamada tiene un manejador con la firma
 //! `Manejador`, escrito en el módulo de su dominio.
 
+pub mod aparatos;
 pub mod avisos;
 pub mod comunicacion;
 pub mod despacho;

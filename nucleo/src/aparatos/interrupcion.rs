@@ -1,0 +1,1057 @@
+//! Interrupciones entregadas a modo usuario.
+//!
+//! Al arrancar se reservan hasta `VECTORES_POR_CPU` vectores de aparatos de la
+//! IDT; cada uno tiene una ranura por CPU, así que el mismo vector sirve a
+//! interrupciones distintas en CPU distintas. Una ranura apunta a lo que la
+//! recibe: una interrupción de mensaje (MSI o MSI-X) o una línea del IOAPIC,
+//! que puede tener varios INTx (compartida) o una sola interrupción de la
+//! plataforma (exclusiva).
+//!
+//! Al dispararse, la interrupción anota el instante, activa `LEGIBLE` y, si
+//! está vinculada a un puerto, encola su paquete reservado: nada pide memoria
+//! dentro de la interrupción. Lo que es por nivel queda apagado en su origen
+//! (INTx con el bit del comando, línea de la plataforma con la máscara del
+//! IOAPIC, GPE con su habilitación) hasta que el dueño confirma.
+//!
+//! Orden de candados: estado de la función → estado de la interrupción →
+//! líneas → asignación de ranuras → ranura → candado de acceso de la función
+//! → IOAPIC. La interrupción solo toma: ranura, miembros de la línea, acceso
+//! (y lo suelta), IOAPIC (y lo suelta), estado de la interrupción, puerto.
+
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use comun::llamadas::{
+    Error, Instante, ModoInterrupcion, PlataformaInterrupcion, TipoObjeto, derechos, paquete, senales,
+};
+
+use super::aparato::EstadoFuncion;
+use super::msi::{self, Mensaje, TablaMsix};
+use super::pci::{Funcion, comando, reg};
+use super::{funcion, iommu};
+use crate::acpi::{Disparo, Polaridad};
+use crate::cpu::{MAX_CPUS, MarcoInterrupcion, idt, ioapic, percpu};
+use crate::objetos::{Objeto, Puerto, ReservaPaquete, Senales, nuevo_id};
+use crate::sinc::{Candado, Una};
+
+/// Vectores que se reservan para interrupciones de usuario.
+pub const VECTORES_POR_CPU: usize = 128;
+/// Interrupciones seguidas de una línea por nivel que nadie reclama antes de
+/// enmascararla.
+const LIMITE_SIN_RECLAMAR: u32 = 10_000;
+
+// --- Vectores y ranuras ------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Receptor {
+    Mensaje(Arc<InterrupcionUsuario>),
+    Linea(Arc<LineaGsi>),
+}
+
+struct Ranura {
+    receptor: Candado<Option<Receptor>>,
+    /// Ejecuciones en curso (para que liberar espere).
+    en_curso: AtomicU32,
+}
+
+/// Vector de cada índice local.
+static VECTORES: Una<Vec<u8>> = Una::new();
+/// Ranuras de cada CPU (se arman la primera vez que la CPU recibe una).
+static RANURAS: [Una<Vec<Ranura>>; MAX_CPUS] = [const { Una::new() }; MAX_CPUS];
+/// Ranuras ocupadas por CPU (para repartir).
+static OCUPADAS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+/// Serializa la búsqueda y ocupación de ranuras libres.
+static ASIGNACION: Candado<()> = Candado::new(());
+
+/// Una ranura ocupada: CPU, índice local, vector y APIC de destino.
+#[derive(Clone, Copy, Debug)]
+struct Destino {
+    cpu: usize,
+    local: usize,
+    vector: u8,
+    apic: u32,
+}
+
+/// Reserva los vectores. Devuelve cuántos.
+pub(super) fn iniciar() -> usize {
+    let mut vectores = Vec::new();
+    if vectores.try_reserve_exact(VECTORES_POR_CPU).is_err() {
+        crate::error!("aparatos: sin memoria para la tabla de vectores");
+        return 0;
+    }
+    while vectores.len() < VECTORES_POR_CPU {
+        let Ok(v) = idt::reservar_vector() else {
+            break;
+        };
+        if let Err(e) = idt::registrar(v, atender, vectores.len()) {
+            crate::error!("aparatos: no se pudo registrar el vector {:#04x}: {:?}", v, e);
+            idt::liberar_vector(v);
+            break;
+        }
+        vectores.push(v);
+    }
+    let cantidad = vectores.len();
+    if VECTORES.iniciar(vectores).is_err() {
+        crate::error!("aparatos: los vectores ya estaban reservados");
+    }
+    cantidad
+}
+
+fn ranuras_de(cpu: usize) -> Option<&'static [Ranura]> {
+    let cantidad = VECTORES.intentar_obtener()?.len();
+    let una = RANURAS.get(cpu)?;
+    Some(
+        una.obtener_o_iniciar(|| {
+            (0..cantidad).map(|_| Ranura { receptor: Candado::new(None), en_curso: AtomicU32::new(0) }).collect()
+        })
+        .as_slice(),
+    )
+}
+
+/// Manejador de todos los vectores reservados.
+fn atender(_marco: &mut MarcoInterrupcion, local: usize) {
+    let cpu = percpu::indice();
+    let Some(ranura) = RANURAS.get(cpu).and_then(Una::intentar_obtener).and_then(|r| r.get(local)) else {
+        return;
+    };
+    let receptor = {
+        let r = ranura.receptor.lock();
+        let receptor = r.clone();
+        if receptor.is_some() {
+            ranura.en_curso.fetch_add(1, Ordering::Acquire);
+        }
+        receptor
+    };
+    let Some(receptor) = receptor else {
+        // Llegó por un vector ya liberado (un mensaje en vuelo al mover o
+        // soltar la interrupción): no hay a quién avisar.
+        return;
+    };
+    match &receptor {
+        Receptor::Mensaje(i) => i.disparar(),
+        Receptor::Linea(l) => l.atender(),
+    }
+    // La referencia se suelta antes de bajar la cuenta: la última siempre la
+    // suelta `liberar`, nunca la interrupción.
+    drop(receptor);
+    ranura.en_curso.fetch_sub(1, Ordering::Release);
+}
+
+/// CPU elegibles: en línea y con APIC ID de 8 bits (lo que entienden el
+/// IOAPIC, MSI sin remapeo y la tabla de remapeo de 32 bits).
+fn elegible(cpu: usize) -> Option<u32> {
+    let datos = percpu::de(cpu)?;
+    let apic = datos.id_apic();
+    (cpu < percpu::cantidad() && datos.en_linea() && apic < 0xFF).then_some(apic)
+}
+
+/// Ocupa una ranura libre en la CPU menos cargada de `permitidas` (o de
+/// todas si `None`).
+fn ocupar(receptor: Receptor, permitidas: Option<&[bool]>) -> Result<Destino, Error> {
+    let vectores = VECTORES.intentar_obtener().ok_or(Error::NoSoportado)?;
+    let _asignacion = ASIGNACION.lock();
+    let mut candidatas: Vec<(u32, usize, u32)> = Vec::new();
+    for cpu in 0..percpu::cantidad().min(MAX_CPUS) {
+        if permitidas.is_some_and(|p| !p.get(cpu).copied().unwrap_or(false)) {
+            continue;
+        }
+        if let Some(apic) = elegible(cpu) {
+            candidatas.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            candidatas.push((OCUPADAS[cpu].load(Ordering::Relaxed), cpu, apic));
+        }
+    }
+    if candidatas.is_empty() {
+        return Err(if permitidas.is_some() { Error::ArgumentoInvalido } else { Error::NoSoportado });
+    }
+    candidatas.sort_unstable();
+    for (_, cpu, apic) in candidatas {
+        let Some(ranuras) = ranuras_de(cpu) else {
+            continue;
+        };
+        for (local, ranura) in ranuras.iter().enumerate() {
+            let mut r = ranura.receptor.lock();
+            if r.is_none() && ranura.en_curso.load(Ordering::Acquire) == 0 {
+                *r = Some(receptor);
+                OCUPADAS[cpu].fetch_add(1, Ordering::Relaxed);
+                return Ok(Destino { cpu, local, vector: vectores[local], apic });
+            }
+        }
+    }
+    Err(Error::SinRecursos)
+}
+
+/// Libera una ranura y espera a que su manejador termine en otra CPU.
+fn liberar(d: Destino) {
+    let Some(ranura) = ranuras_de(d.cpu).and_then(|r| r.get(d.local)) else {
+        return;
+    };
+    let viejo = ranura.receptor.lock().take();
+    while ranura.en_curso.load(Ordering::Acquire) != 0 {
+        crate::cpu::registros::pausa();
+    }
+    if viejo.is_some() {
+        OCUPADAS[d.cpu].fetch_sub(1, Ordering::Relaxed);
+    }
+    drop(viejo);
+}
+
+// --- Interrupción de usuario --------------------------------------------------------------
+
+/// De dónde viene una interrupción.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fuente {
+    Msi { funcion: usize, indice: u16 },
+    MsiX { funcion: usize, indice: u16 },
+    Intx { funcion: usize },
+    Gsi { gsi: u32 },
+    Gpe { numero: u32 },
+}
+
+struct EstadoInterrupcion {
+    /// Disparos sin retirar (sin puerto vinculado).
+    disparos: u64,
+    instante: Instante,
+    vinculo: Option<Arc<ReservaPaquete>>,
+    esperando_confirmacion: bool,
+    revocada: bool,
+    /// Ranura (mensajes).
+    destino: Option<Destino>,
+    /// Línea del IOAPIC (INTx y GSI).
+    linea: Option<Arc<LineaGsi>>,
+}
+
+/// Objeto `Interrupcion`.
+pub struct InterrupcionUsuario {
+    id: u64,
+    senales: Senales,
+    fuente: Fuente,
+    /// Hay que confirmar cada disparo (por nivel).
+    nivel: bool,
+    estado: Candado<EstadoInterrupcion>,
+}
+
+impl InterrupcionUsuario {
+    fn nueva(fuente: Fuente, nivel: bool) -> Arc<InterrupcionUsuario> {
+        Arc::new(InterrupcionUsuario {
+            id: nuevo_id(),
+            senales: Senales::new(0),
+            fuente,
+            nivel,
+            estado: Candado::new(EstadoInterrupcion {
+                disparos: 0,
+                instante: 0,
+                vinculo: None,
+                esperando_confirmacion: false,
+                revocada: false,
+                destino: None,
+                linea: None,
+            }),
+        })
+    }
+
+    pub fn fuente(&self) -> Fuente {
+        self.fuente
+    }
+
+    /// Registra un disparo. Corre dentro de la interrupción.
+    fn disparar(&self) {
+        let ahora = crate::reloj::monotonico();
+        let mut e = self.estado.lock();
+        if e.revocada {
+            return;
+        }
+        if self.nivel {
+            e.esperando_confirmacion = true;
+        }
+        e.instante = ahora;
+        match &e.vinculo {
+            Some(reserva) => {
+                // Si el paquete anterior sigue en la cola, se conserva: el
+                // dueño ya sabe que hay algo que atender.
+                if let Err(error) = reserva.encolar(0, [ahora as u64, 0, 0, 0]) {
+                    crate::depurar!("aparatos: no se pudo encolar el paquete de una interrupción: {:?}", error);
+                }
+            }
+            None => e.disparos = e.disparos.saturating_add(1),
+        }
+        self.senales.activar(senales::LEGIBLE);
+    }
+
+    /// `InterrupcionEsperar`: espera un disparo hasta `plazo`. Devuelve el
+    /// instante del último y cuántos hubo desde la espera anterior.
+    pub fn esperar(&self, plazo: Instante) -> Result<(Instante, u64), Error> {
+        loop {
+            {
+                let mut e = self.estado.lock();
+                if e.vinculo.is_some() {
+                    return Err(Error::EstadoIncorrecto);
+                }
+                if e.disparos > 0 {
+                    let resultado = (e.instante, e.disparos);
+                    e.disparos = 0;
+                    self.senales.limpiar(senales::LEGIBLE);
+                    return Ok(resultado);
+                }
+                if e.revocada {
+                    return Err(Error::ParCerrado);
+                }
+                self.senales.limpiar(senales::LEGIBLE);
+            }
+            self.senales.esperar(senales::LEGIBLE | senales::PAR_CERRADO, plazo)?;
+        }
+    }
+
+    /// `InterrupcionConfirmar`: vuelve a abrir el origen de una interrupción
+    /// por nivel. En una de mensaje no hace nada (siempre está abierta).
+    pub fn confirmar(&self) -> Result<(), Error> {
+        let mut e = self.estado.lock();
+        if e.revocada {
+            return Err(Error::ParCerrado);
+        }
+        if !core::mem::take(&mut e.esperando_confirmacion) {
+            return Ok(());
+        }
+        // Se abre con el estado tomado: así no se cruza con `revocar`, que
+        // cierra el origen después de marcarla revocada.
+        match self.fuente {
+            Fuente::Intx { funcion: i } => {
+                if let Some(f) = funcion(i) {
+                    f.modificar16(reg::COMANDO, comando::SIN_INTX, 0);
+                }
+                Ok(())
+            }
+            Fuente::Gsi { gsi } => ioapic::desenmascarar(gsi),
+            Fuente::Gpe { numero } => gpe::rearmar(numero),
+            Fuente::Msi { .. } | Fuente::MsiX { .. } => Ok(()),
+        }
+    }
+
+    /// `InterrupcionVincular`: cada disparo encola un paquete en `puerto` con
+    /// `clave` (tipo `INTERRUPCION`, `datos[0]` = instante). Lo que estaba
+    /// pendiente se entrega por el puerto.
+    pub fn vincular(&self, puerto: &Arc<Puerto>, clave: u64) -> Result<(), Error> {
+        let reserva = puerto.reservar(clave, paquete::INTERRUPCION)?;
+        let viejo = {
+            let mut e = self.estado.lock();
+            if e.revocada {
+                drop(e);
+                reserva.retirar();
+                return Err(Error::ParCerrado);
+            }
+            if e.disparos > 0 {
+                let _ = reserva.encolar(0, [e.instante as u64, 0, 0, 0]);
+                e.disparos = 0;
+            }
+            e.vinculo.replace(reserva)
+        };
+        if let Some(v) = viejo {
+            v.retirar();
+        }
+        Ok(())
+    }
+
+    /// `InterrupcionAfinidad`: mueve la interrupción a una de las CPU de la
+    /// máscara (la menos cargada).
+    pub fn afinidad(&self, permitidas: &[bool]) -> Result<(), Error> {
+        match self.fuente {
+            Fuente::Msi { funcion: i, indice } | Fuente::MsiX { funcion: i, indice } => {
+                let f = funcion(i).ok_or(Error::Interno)?;
+                let mut est = f.estado.lock();
+                self.mover_mensaje(f, &mut est, indice, permitidas)
+            }
+            Fuente::Intx { .. } | Fuente::Gsi { .. } => self.mover_linea(permitidas),
+            Fuente::Gpe { .. } => Err(Error::NoSoportado),
+        }
+    }
+
+    fn mover_mensaje(&self, f: &Funcion, est: &mut EstadoFuncion, indice: u16, permitidas: &[bool]) -> Result<(), Error> {
+        let propia = est
+            .interrupciones
+            .activas
+            .iter()
+            .find(|(i, _)| *i == indice)
+            .and_then(|(_, w)| w.upgrade())
+            .ok_or(Error::ParCerrado)?;
+        let mut e = self.estado.lock();
+        if e.revocada {
+            return Err(Error::ParCerrado);
+        }
+        let viejo = e.destino.ok_or(Error::Interno)?;
+        if let Fuente::Msi { .. } = self.fuente
+            && est.interrupciones.remapeo.is_none()
+            && !f.caps.msi_mascara
+        {
+            // Sin remapeo ni máscara por vector, reescribir el mensaje con
+            // MSI encendido puede mandar uno a medias.
+            return Err(Error::NoSoportado);
+        }
+        let nuevo = ocupar(Receptor::Mensaje(propia), Some(permitidas))?;
+        if let Err(error) = programar_mensaje(f, est, self.fuente, nuevo) {
+            liberar(nuevo);
+            return Err(error);
+        }
+        e.destino = Some(nuevo);
+        drop(e);
+        liberar(viejo);
+        Ok(())
+    }
+
+    fn mover_linea(&self, permitidas: &[bool]) -> Result<(), Error> {
+        // El estado de la interrupción no se tiene tomado mientras se toman
+        // los miembros de la línea: la interrupción los toma al revés.
+        let linea = {
+            let e = self.estado.lock();
+            if e.revocada {
+                return Err(Error::ParCerrado);
+            }
+            e.linea.clone().ok_or(Error::Interno)?
+        };
+        if linea.miembros.lock().len() > 1 {
+            // La línea es compartida: moverla movería a los demás.
+            return Err(Error::Ocupado);
+        }
+        let mut ranura = linea.destino.lock();
+        let viejo = *ranura;
+        let nuevo = ocupar(Receptor::Linea(linea.clone()), Some(permitidas))?;
+        // `enrutar` deja la línea enmascarada; se abre después, con el estado
+        // tomado, para no cruzarse con `confirmar`.
+        let programada = linea.programar(nuevo);
+        if programada.is_ok() {
+            *ranura = nuevo;
+        } else {
+            let _ = linea.programar(viejo);
+        }
+        drop(ranura);
+        {
+            let e = self.estado.lock();
+            linea.abrir_si_corresponde(e.esperando_confirmacion);
+        }
+        match programada {
+            Ok(()) => {
+                liberar(viejo);
+                Ok(())
+            }
+            Err(error) => {
+                liberar(nuevo);
+                Err(error)
+            }
+        }
+    }
+
+    /// Revoca la interrupción: cierra su origen, suelta su ranura y su
+    /// vínculo, y despierta a quien espera (`PAR_CERRADO`). Si es de una
+    /// función, `est` es el estado de esa función ya tomado.
+    pub(super) fn revocar_con(&self, est: Option<&mut EstadoFuncion>) {
+        let (destino, vinculo, linea) = {
+            let mut e = self.estado.lock();
+            if e.revocada {
+                return;
+            }
+            e.revocada = true;
+            e.esperando_confirmacion = false;
+            (e.destino.take(), e.vinculo.take(), e.linea.take())
+        };
+        self.senales.activar(senales::PAR_CERRADO);
+        match (self.fuente, est) {
+            (Fuente::MsiX { funcion: i, indice }, Some(est)) => {
+                if let Some(f) = funcion(i) {
+                    if let Some(t) = f.tabla_msix.intentar_obtener() {
+                        let _ = t.enmascarar(indice, true);
+                    }
+                    cerrar_remapeo(f, est, indice);
+                    quitar_activa(f, est, indice);
+                }
+            }
+            (Fuente::Msi { funcion: i, indice }, Some(est)) => {
+                if let Some(f) = funcion(i) {
+                    msi::msi_enmascarar(f, indice, true);
+                    cerrar_remapeo(f, est, indice);
+                    quitar_activa(f, est, indice);
+                }
+            }
+            (Fuente::Intx { funcion: i }, Some(est)) => {
+                if let Some(f) = funcion(i) {
+                    f.modificar16(reg::COMANDO, 0, comando::SIN_INTX);
+                    quitar_activa(f, est, 0);
+                }
+            }
+            (Fuente::Gpe { numero }, _) => gpe::soltar(numero),
+            _ => {}
+        }
+        if let Some(l) = linea {
+            l.quitar(self);
+        }
+        if let Some(d) = destino {
+            liberar(d);
+        }
+        if let Some(v) = vinculo {
+            v.retirar();
+        }
+    }
+
+    /// Revoca tomando el estado de la función si hace falta. Para quien creó
+    /// la interrupción y no pudo entregarla (sin manija nunca se cerraría).
+    pub fn revocar(&self) {
+        match self.fuente {
+            Fuente::Msi { funcion: i, .. } | Fuente::MsiX { funcion: i, .. } | Fuente::Intx { funcion: i } => {
+                match funcion(i) {
+                    Some(f) => {
+                        let mut est = f.estado.lock();
+                        self.revocar_con(Some(&mut *est));
+                    }
+                    None => self.revocar_con(None),
+                }
+            }
+            Fuente::Gsi { .. } | Fuente::Gpe { .. } => self.revocar_con(None),
+        }
+    }
+}
+
+impl Objeto for InterrupcionUsuario {
+    fn tipo(&self) -> TipoObjeto {
+        TipoObjeto::Interrupcion
+    }
+
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn senales(&self) -> &Senales {
+        &self.senales
+    }
+
+    fn al_cerrar_ultima_manija(&self) {
+        self.revocar();
+    }
+
+    fn derechos_por_defecto(&self) -> u32 {
+        derechos::DUPLICAR
+            | derechos::TRANSFERIR
+            | derechos::LEER
+            | derechos::ESCRIBIR
+            | derechos::ESPERAR
+            | derechos::LEER_PROPIEDADES
+    }
+}
+
+// --- Interrupciones de una función ---------------------------------------------------------
+
+/// Interrupciones en uso de una función entregada.
+#[derive(Default)]
+pub(super) struct EstadoInterrupciones {
+    pub modo: Option<ModoInterrupcion>,
+    pub activas: Vec<(u16, Weak<InterrupcionUsuario>)>,
+    /// Tabla de remapeo mientras hay un modo de mensajes en uso.
+    pub remapeo: Option<iommu::TablaInterrupciones>,
+}
+
+/// Vectores que la función admite en `modo` (lo que `AparatoInterrupcion`
+/// acepta como índice).
+pub fn capacidad(f: &Funcion, modo: ModoInterrupcion) -> u16 {
+    match modo {
+        ModoInterrupcion::Linea => u16::from(f.pin != 0 && f.intx.is_some()),
+        ModoInterrupcion::Msi => match f.caps.msi {
+            None => 0,
+            // Sin remapeo, varios mensajes MSI necesitan vectores contiguos
+            // en una CPU: se ofrece uno solo.
+            Some(_) if !remapea(f) => 1,
+            Some(_) => f.caps.msi_vectores,
+        },
+        ModoInterrupcion::MsiX => {
+            if f.caps.msix.is_some() {
+                f.caps.msix_vectores
+            } else {
+                0
+            }
+        }
+    }
+}
+
+/// La función usa tabla de remapeo propia. Una función cuyo DeviceID
+/// comparte otra no puede: las dos usarían la misma tabla.
+fn remapea(f: &Funcion) -> bool {
+    iommu::remapea(f) && !f.comparte_solicitante
+}
+
+fn quitar_activa(f: &Funcion, est: &mut EstadoFuncion, indice: u16) {
+    est.interrupciones.activas.retain(|(i, w)| *i != indice && w.strong_count() > 0);
+    if est.interrupciones.activas.is_empty() {
+        desactivar_modo(f, est);
+    }
+}
+
+fn cerrar_remapeo(f: &Funcion, est: &mut EstadoFuncion, indice: u16) {
+    if let Some(t) = &est.interrupciones.remapeo {
+        let _ = t.limpiar(indice);
+        if let Err(e) = iommu::invalidar_interrupciones(f) {
+            crate::error!("aparatos: {}: no se confirmó la invalidación de su tabla de remapeo ({:?})", f.direccion, e);
+        }
+    }
+}
+
+/// Apaga el modo de interrupciones en uso de la función.
+pub(super) fn desactivar_modo(f: &Funcion, est: &mut EstadoFuncion) {
+    match est.interrupciones.modo.take() {
+        Some(ModoInterrupcion::MsiX) => {
+            if let Some(t) = f.tabla_msix.intentar_obtener() {
+                t.enmascarar_todas();
+            }
+            msi::msix_habilitar(f, false);
+        }
+        Some(ModoInterrupcion::Msi) => msi::msi_habilitar(f, false, 0),
+        Some(ModoInterrupcion::Linea) | None => {}
+    }
+    f.modificar16(reg::COMANDO, 0, comando::SIN_INTX);
+    if let Some(t) = est.interrupciones.remapeo.take() {
+        match iommu::poner_interrupciones(f, None) {
+            Ok(()) => drop(t),
+            Err(e) => {
+                // La unidad puede seguir leyendo la tabla: no se reutiliza.
+                crate::error!(
+                    "aparatos: {}: no se confirmó el retiro de su tabla de remapeo ({:?}); se deja sin liberar",
+                    f.direccion,
+                    e
+                );
+                core::mem::forget(t);
+            }
+        }
+    }
+}
+
+/// Revoca todas las interrupciones de la función (al soltarla o reiniciarla).
+pub(super) fn revocar_todas(f: &Funcion, est: &mut EstadoFuncion) {
+    let activas = core::mem::take(&mut est.interrupciones.activas);
+    for (_, w) in activas {
+        if let Some(i) = w.upgrade() {
+            i.revocar_con(Some(&mut *est));
+        }
+    }
+    desactivar_modo(f, est);
+}
+
+/// Programa el mensaje de una interrupción hacia `d`.
+fn programar_mensaje(f: &Funcion, est: &mut EstadoFuncion, fuente: Fuente, d: Destino) -> Result<(), Error> {
+    let (indice, es_msix) = match fuente {
+        Fuente::Msi { indice, .. } => (indice, false),
+        Fuente::MsiX { indice, .. } => (indice, true),
+        _ => return Err(Error::Interno),
+    };
+    let mensaje = match &est.interrupciones.remapeo {
+        Some(t) => {
+            t.fijar(indice, d.vector, d.apic)?;
+            iommu::invalidar_interrupciones(f)?;
+            // MSI: el aparato suma el número de mensaje al dato base 0.
+            Mensaje::remapeado(if es_msix { indice } else { 0 })
+        }
+        None => Mensaje::directo(d.apic, d.vector),
+    };
+    if es_msix {
+        let t = f.tabla_msix.intentar_obtener().ok_or(Error::Interno)?;
+        t.escribir(indice, mensaje)?;
+        t.enmascarar(indice, false)?;
+    } else {
+        let o = f.caps.msi.ok_or(Error::Interno)?;
+        let cambiar_mensaje = est.interrupciones.remapeo.is_none() || !msi_encendido(f);
+        if cambiar_mensaje {
+            let enmascarado = msi::msi_enmascarar(f, indice, true);
+            msi::msi_escribir(f.direccion, o, f.caps.msi_64, mensaje);
+            if enmascarado {
+                msi::msi_enmascarar(f, indice, false);
+            }
+        }
+        if !msi_encendido(f) {
+            let log2 = if est.interrupciones.remapeo.is_some() {
+                f.caps.msi_vectores.trailing_zeros() as u8
+            } else {
+                0
+            };
+            // Con máscara por vector, se abren solo los pedidos.
+            if f.caps.msi_mascara {
+                for i in 0..f.caps.msi_vectores.min(32) {
+                    msi::msi_enmascarar(f, i, i != indice);
+                }
+            }
+            msi::msi_habilitar(f, true, log2);
+        } else {
+            msi::msi_enmascarar(f, indice, false);
+        }
+    }
+    Ok(())
+}
+
+fn msi_encendido(f: &Funcion) -> bool {
+    f.caps.msi.is_some_and(|o| f.leer16(o + 2) & 1 != 0)
+}
+
+/// `AparatoInterrupcion`: interrupción `indice` del `modo` de la función
+/// `fi`, que debe seguir entregada con la entrega `aparato`.
+pub(super) fn crear(
+    fi: usize,
+    aparato: u64,
+    modo: ModoInterrupcion,
+    indice: u16,
+) -> Result<Arc<InterrupcionUsuario>, Error> {
+    let f = funcion(fi).ok_or(Error::NoEncontrado)?;
+    if indice >= capacidad(f, modo) {
+        return Err(if capacidad(f, modo) == 0 { Error::NoSoportado } else { Error::FueraDeRango });
+    }
+    if modo != ModoInterrupcion::Linea && iommu::remapea(f) && f.comparte_solicitante {
+        crate::aviso!(
+            "aparatos: {} comparte su DeviceID ante la IOMMU con otra función; sus mensajes no se pueden remapear",
+            f.direccion
+        );
+        return Err(Error::NoSoportado);
+    }
+    // La tabla MSI-X se mapea antes de tomar el estado (mapear puede tardar).
+    if modo == ModoInterrupcion::MsiX && f.tabla_msix.intentar_obtener().is_none() {
+        let t = TablaMsix::mapear(f)?;
+        let _ = f.tabla_msix.iniciar(t);
+    }
+    let mut est = f.estado.lock();
+    est.vigente(aparato)?;
+    est.interrupciones.activas.retain(|(_, w)| w.strong_count() > 0);
+    if est.interrupciones.modo.is_some_and(|m| m != modo) {
+        if !est.interrupciones.activas.is_empty() {
+            return Err(Error::Ocupado);
+        }
+        desactivar_modo(f, &mut est);
+    }
+    if est.interrupciones.activas.iter().any(|(i, _)| *i == indice) {
+        return Err(Error::YaExiste);
+    }
+    est.interrupciones.activas.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+    if est.interrupciones.modo.is_none() {
+        activar_modo(f, &mut est, modo)?;
+    }
+    let resultado = match modo {
+        ModoInterrupcion::Linea => crear_intx(fi, f),
+        ModoInterrupcion::Msi | ModoInterrupcion::MsiX => {
+            let fuente = if modo == ModoInterrupcion::Msi {
+                Fuente::Msi { funcion: fi, indice }
+            } else {
+                Fuente::MsiX { funcion: fi, indice }
+            };
+            crear_mensaje(f, &mut est, fuente)
+        }
+    };
+    match resultado {
+        Ok(i) => {
+            est.interrupciones.activas.push((indice, Arc::downgrade(&i)));
+            Ok(i)
+        }
+        Err(e) => {
+            if est.interrupciones.activas.is_empty() {
+                desactivar_modo(f, &mut est);
+            }
+            Err(e)
+        }
+    }
+}
+
+fn activar_modo(f: &Funcion, est: &mut EstadoFuncion, modo: ModoInterrupcion) -> Result<(), Error> {
+    if modo != ModoInterrupcion::Linea {
+        // Con mensajes, el INTx queda apagado.
+        f.modificar16(reg::COMANDO, 0, comando::SIN_INTX);
+        if remapea(f) {
+            let t = iommu::TablaInterrupciones::nueva(capacidad(f, modo))?;
+            if let Err(e) = iommu::poner_interrupciones(f, Some(&t)) {
+                // Si tampoco se puede sacar, la unidad puede seguir leyéndola.
+                match iommu::poner_interrupciones(f, None) {
+                    Ok(()) => drop(t),
+                    Err(_) => core::mem::forget(t),
+                }
+                return Err(e);
+            }
+            est.interrupciones.remapeo = Some(t);
+        }
+        if modo == ModoInterrupcion::MsiX {
+            let t = f.tabla_msix.intentar_obtener().ok_or(Error::Interno)?;
+            t.enmascarar_todas();
+            msi::msix_habilitar(f, true);
+            msi::msix_mascara_funcion(f, false);
+        }
+    }
+    est.interrupciones.modo = Some(modo);
+    Ok(())
+}
+
+fn crear_mensaje(f: &Funcion, est: &mut EstadoFuncion, fuente: Fuente) -> Result<Arc<InterrupcionUsuario>, Error> {
+    let i = InterrupcionUsuario::nueva(fuente, false);
+    let d = ocupar(Receptor::Mensaje(i.clone()), None)?;
+    if let Err(e) = programar_mensaje(f, est, fuente, d) {
+        liberar(d);
+        return Err(e);
+    }
+    i.estado.lock().destino = Some(d);
+    Ok(i)
+}
+
+fn crear_intx(fi: usize, f: &Funcion) -> Result<Arc<InterrupcionUsuario>, Error> {
+    let l = f.intx.ok_or(Error::NoSoportado)?;
+    let i = InterrupcionUsuario::nueva(Fuente::Intx { funcion: fi }, true);
+    let linea = unir_a_linea(&i, l.gsi, l.nivel, l.baja, false)?;
+    i.estado.lock().linea = Some(linea);
+    f.modificar16(reg::COMANDO, comando::SIN_INTX, 0);
+    Ok(i)
+}
+
+// --- Líneas del IOAPIC ---------------------------------------------------------------------
+
+/// Una línea del IOAPIC con sus miembros.
+pub struct LineaGsi {
+    gsi: u32,
+    nivel: bool,
+    baja: bool,
+    /// Una interrupción de la plataforma: no se comparte.
+    exclusiva: bool,
+    destino: Candado<Destino>,
+    miembros: Candado<Vec<Arc<InterrupcionUsuario>>>,
+    sin_reclamar: AtomicU32,
+    /// Se enmascaró por interrupciones que nadie reclamó.
+    cortada: AtomicBool,
+}
+
+static LINEAS: Candado<Vec<Arc<LineaGsi>>> = Candado::new(Vec::new());
+
+impl LineaGsi {
+    fn programar(&self, d: Destino) -> Result<(), Error> {
+        ioapic::enrutar(
+            self.gsi,
+            d.vector,
+            d.apic,
+            if self.nivel { Disparo::Nivel } else { Disparo::Flanco },
+            if self.baja { Polaridad::Baja } else { Polaridad::Alta },
+        )
+    }
+
+    /// Abre la línea salvo que su única interrupción espere confirmación.
+    fn abrir_si_corresponde(&self, esperando: bool) {
+        let exclusiva_esperando = self.exclusiva && self.nivel && esperando;
+        if !exclusiva_esperando && !self.cortada.load(Ordering::Acquire) {
+            let _ = ioapic::desenmascarar(self.gsi);
+        }
+    }
+
+    /// Dentro de la interrupción: ve qué miembro la pidió.
+    fn atender(&self) {
+        let mut reclamada = false;
+        {
+            let miembros = self.miembros.lock();
+            for m in miembros.iter() {
+                match m.fuente {
+                    Fuente::Intx { funcion: i } => {
+                        if funcion(i).is_some_and(Funcion::tomar_intx) {
+                            m.disparar();
+                            reclamada = true;
+                        }
+                    }
+                    Fuente::Gsi { .. } => {
+                        if self.nivel {
+                            let _ = ioapic::enmascarar(self.gsi);
+                        }
+                        m.disparar();
+                        reclamada = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if reclamada || !self.nivel {
+            self.sin_reclamar.store(0, Ordering::Relaxed);
+            return;
+        }
+        if self.sin_reclamar.fetch_add(1, Ordering::Relaxed) + 1 == LIMITE_SIN_RECLAMAR {
+            let _ = ioapic::enmascarar(self.gsi);
+            self.cortada.store(true, Ordering::Release);
+            crate::error!(
+                "aparatos: la línea GSI {} se disparó {} veces seguidas sin que ningún aparato entregado la pidiera; queda enmascarada hasta que se le sume otro",
+                self.gsi,
+                LIMITE_SIN_RECLAMAR
+            );
+        }
+    }
+
+    /// Saca a `i` de la línea; si queda vacía, la cierra y la suelta.
+    fn quitar(&self, i: &InterrupcionUsuario) {
+        let vacia = {
+            let mut miembros = self.miembros.lock();
+            miembros.retain(|m| !core::ptr::eq(Arc::as_ptr(m), i));
+            miembros.is_empty()
+        };
+        if !vacia {
+            return;
+        }
+        let mut lineas = LINEAS.lock();
+        // Otra CPU pudo sumarse a la línea mientras tanto.
+        if !self.miembros.lock().is_empty() {
+            return;
+        }
+        let _ = ioapic::enmascarar(self.gsi);
+        let destino = *self.destino.lock();
+        lineas.retain(|l| !core::ptr::eq(Arc::as_ptr(l), self));
+        drop(lineas);
+        liberar(destino);
+    }
+}
+
+/// Suma `i` a la línea `gsi` (creándola si no existe) y la abre.
+fn unir_a_linea(i: &Arc<InterrupcionUsuario>, gsi: u32, nivel: bool, baja: bool, exclusiva: bool) -> Result<Arc<LineaGsi>, Error> {
+    let mut lineas = LINEAS.lock();
+    let linea = match lineas.iter().find(|l| l.gsi == gsi) {
+        Some(l) => {
+            if exclusiva || l.exclusiva {
+                return Err(Error::Ocupado);
+            }
+            if l.nivel != nivel || l.baja != baja {
+                crate::error!(
+                    "aparatos: la línea GSI {} ya está programada con otro disparo o polaridad; no se comparte",
+                    gsi
+                );
+                return Err(Error::Ocupado);
+            }
+            l.clone()
+        }
+        None => {
+            lineas.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            let d = Destino { cpu: 0, local: 0, vector: 0, apic: 0 };
+            let l = Arc::new(LineaGsi {
+                gsi,
+                nivel,
+                baja,
+                exclusiva,
+                destino: Candado::new(d),
+                miembros: Candado::new(Vec::new()),
+                sin_reclamar: AtomicU32::new(0),
+                cortada: AtomicBool::new(false),
+            });
+            let d = ocupar(Receptor::Linea(l.clone()), None)?;
+            *l.destino.lock() = d;
+            if let Err(e) = l.programar(d) {
+                liberar(d);
+                return Err(e);
+            }
+            lineas.push(l.clone());
+            l
+        }
+    };
+    {
+        let mut miembros = linea.miembros.lock();
+        miembros.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+        miembros.push(i.clone());
+    }
+    linea.cortada.store(false, Ordering::Release);
+    linea.sin_reclamar.store(0, Ordering::Relaxed);
+    drop(lineas);
+    let _ = ioapic::desenmascarar(gsi);
+    Ok(linea)
+}
+
+// --- Interrupciones de la plataforma ------------------------------------------------------
+
+/// GSI de la SCI (la usa el núcleo).
+fn gsi_sci() -> Option<u32> {
+    let sci = crate::acpi::fadt::fadt()?.sci_int;
+    Some(if sci < 16 { ioapic::gsi_de_irq_isa(sci as u8).0 } else { u32::from(sci) })
+}
+
+/// `InterrupcionPlataforma`: una línea del IOAPIC (exclusiva) o un GPE.
+pub fn plataforma(p: &PlataformaInterrupcion) -> Result<Arc<InterrupcionUsuario>, Error> {
+    match p.tipo {
+        0 => {
+            let gsi = p.numero;
+            if gsi_sci() == Some(gsi) {
+                return Err(Error::Ocupado);
+            }
+            let sobrescritura = crate::acpi::madt::sobrescrituras().find(|s| s.gsi == gsi);
+            let nivel = match p.disparo {
+                0 => match sobrescritura.map(|s| s.disparo) {
+                    Some(Disparo::Nivel) => true,
+                    Some(Disparo::Flanco) => false,
+                    _ => gsi >= 16,
+                },
+                1 => false,
+                2 => true,
+                _ => return Err(Error::ArgumentoInvalido),
+            };
+            let baja = match p.polaridad {
+                0 => match sobrescritura.map(|s| s.polaridad) {
+                    Some(Polaridad::Baja) => true,
+                    Some(Polaridad::Alta) => false,
+                    _ => gsi >= 16,
+                },
+                1 => false,
+                2 => true,
+                _ => return Err(Error::ArgumentoInvalido),
+            };
+            let i = InterrupcionUsuario::nueva(Fuente::Gsi { gsi }, nivel);
+            let linea = unir_a_linea(&i, gsi, nivel, baja, true)?;
+            i.estado.lock().linea = Some(linea);
+            Ok(i)
+        }
+        1 => {
+            if p.disparo != 0 || p.polaridad != 0 {
+                return Err(Error::ArgumentoInvalido);
+            }
+            let i = InterrupcionUsuario::nueva(Fuente::Gpe { numero: p.numero }, true);
+            gpe::tomar(p.numero, &i)?;
+            Ok(i)
+        }
+        _ => Err(Error::ArgumentoInvalido),
+    }
+}
+
+/// GPE de ACPI entregados a modo usuario. `energia` los reclama para esta
+/// pieza: su SCI deshabilita el GPE activo y llama a `atender`; el dueño lo
+/// vuelve a abrir con `InterrupcionConfirmar` (`rearmar_gpe`).
+mod gpe {
+    use super::*;
+    use crate::energia;
+
+    static TOMADOS: Candado<Vec<(u32, Arc<InterrupcionUsuario>)>> = Candado::new(Vec::new());
+
+    pub(super) fn tomar(numero: u32, i: &Arc<InterrupcionUsuario>) -> Result<(), Error> {
+        {
+            let mut tomados = TOMADOS.lock();
+            if tomados.iter().any(|(n, _)| *n == numero) {
+                return Err(Error::Ocupado);
+            }
+            tomados.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            tomados.push((numero, i.clone()));
+        }
+        if let Err(e) = energia::reclamar_gpe(numero, atender, 0) {
+            quitar(numero);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Lo llama la SCI (interrupciones apagadas) con el GPE ya deshabilitado.
+    fn atender(numero: u32, _dato: usize) {
+        let i = TOMADOS.lock().iter().find(|(n, _)| *n == numero).map(|(_, i)| i.clone());
+        if let Some(i) = i {
+            i.disparar();
+        }
+    }
+
+    pub(super) fn rearmar(numero: u32) -> Result<(), Error> {
+        energia::rearmar_gpe(numero)
+    }
+
+    /// Devuelve el GPE a `energia` y lo saca de la lista.
+    pub(super) fn soltar(numero: u32) {
+        if let Err(e) = energia::soltar_gpe(numero) {
+            crate::aviso!("aparatos: no se pudo devolver el GPE {:#x} a energia: {:?}", numero, e);
+        }
+        quitar(numero);
+    }
+
+    fn quitar(numero: u32) {
+        let quitado = {
+            let mut tomados = TOMADOS.lock();
+            tomados.iter().position(|(n, _)| *n == numero).map(|p| tomados.swap_remove(p))
+        };
+        // La referencia se suelta fuera del candado.
+        drop(quitado);
+    }
+}
