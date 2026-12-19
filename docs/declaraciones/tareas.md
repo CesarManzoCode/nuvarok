@@ -1,0 +1,194 @@
+---
+id: tareas
+tipo: declaracion
+capa: base
+codigo: nucleo/src/tareas/
+depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, fallos, medicion, llamadas]
+decisiones: [D-029, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: nucleo/src/tareas/planificador.rs#cambiar
+    huella: ""
+    motivo: "Cambia de hilo: raíz de páginas y PCID, pila del núcleo, estado vectorial perezoso, FS y GS, registros de depuración, puertos y SSBD. Un error deja a un hilo correr con el estado o la memoria de otro."
+  - ruta: nucleo/src/tareas/planificador.rs#antes_de_entrar_usuario
+    huella: ""
+    motivo: "Último paso antes de IRETQ o SYSRET: carga FS, GS, estado vectorial y DR7 del hilo. Un error filtra estado entre procesos."
+  - ruta: nucleo/src/tareas/planificador.rs#aplicar_puertos_y_ssbd
+    huella: ""
+    motivo: "Carga el mapa de puertos de E/S del proceso en la TSS y la mitigación SSBD; un error da puertos de aparatos a un proceso que no los tiene."
+  - ruta: nucleo/src/tareas/hilo.rs#inicio_hilo
+    huella: ""
+    motivo: "Primer código de todo hilo; arma el marco de usuario inicial y entra a usuario. Un error arranca hilos con registros del núcleo."
+  - ruta: nucleo/src/tareas/futex.rs#esperar
+    huella: ""
+    motivo: "Lee memoria de usuario con un candado tomado y deja un nodo en la pila enlazado en una tabla global; un error es uso tras liberar o un despertar perdido."
+  - ruta: nucleo/src/tareas/herencia.rs#ColaConDueno
+    huella: ""
+    motivo: "Cadenas de donación de prioridad entre hilos, con nodos en pilas ajenas; un error deja punteros colgando o prioridades donadas para siempre."
+  - ruta: nucleo/src/tareas/depuracion.rs#validar
+    huella: ""
+    motivo: "Filtra los registros de depuración que pide un programa; dejar pasar un punto sobre el núcleo o un bit reservado da fallos en el núcleo."
+---
+
+# tareas
+
+Procesos, hilos, grupos, planificador, esperas, herencia de prioridad y
+futex del núcleo, escritos el 2026-12-19. Investigación de base:
+[I-010](../investigacion/externa/I-010.md) (todas sus secciones) e
+[I-011](../investigacion/externa/I-011.md) (sección 5, modo huésped).
+
+Escrito en Rust sin dependencias ([D-029](../decisiones/D-029.md)); se tomaron
+principios de los grandes, no código ([D-045](../decisiones/D-045.md)). Todo
+bloqueo y todo invariante roto se muestran completos con su mensaje
+([D-035](../decisiones/D-035.md)).
+
+## Qué hace y qué promete
+
+### Arranque
+- `tareas::iniciar()` una vez en la CPU de arranque, con memoria, objetos y
+  reloj listos: crea el grupo raíz y el proceso del núcleo (dueño de los
+  hilos del núcleo; nunca termina).
+- `tareas::iniciar_cpu()` en cada CPU (también en la de arranque, después de
+  `iniciar`) con su APIC y sus temporizadores listos: crea su cola y su hilo
+  inactivo. La primera llamada crea además los hilos del núcleo
+  «recolector» (libera hilos muertos) y «rcu» (corre lo diferido de RCU).
+- `tareas::comenzar() -> !` en cada CPU: empieza a planificar.
+- `hilo_del_nucleo(nombre, fn(usize), dato) -> Result<Arc<Hilo>, Error>`:
+  crea y arranca un hilo del núcleo; al volver la función, muere.
+
+### Objetos
+- `Proceso` (`TipoObjeto::Proceso`): espacio, tabla de manijas, grupo,
+  hilos, símbolos del programa, mapa de puertos, SSBD, futex compartidos,
+  código de salida. `Proceso::nuevo(grupo, nombre, espacio)`. Termina con
+  `terminar(codigo)` o cuando muere su último hilo arrancado; al finalizar
+  cierra todas sus manijas, suelta puertos, símbolos y futex compartidos,
+  sale de su grupo y activa `TERMINADO`. Un proceso nunca arrancado termina
+  al cerrarse su última manija. Nombres de hasta 32 bytes.
+- `Hilo` (`TipoObjeto::Hilo`): `Hilo::nuevo(&proceso, nombre)`,
+  `iniciar_usuario`, `iniciar_primero` (el primero del proceso), prioridad,
+  afinidad, suspensión (`Suspension`, el hilo sigue suspendido mientras
+  exista alguna), estado detenido para depuradores (`con_detenido`) y en
+  excepción (`detenido_en_excepcion`, lo usa `avisos`). Pila del núcleo de 4
+  páginas. Estados: NUEVO, LISTO, CORRIENDO, BLOQUEADO, MUERTO (la interfaz
+  agrega SUSPENDIDO y EN_EXCEPCION).
+- `Grupo` (`TipoObjeto::Grupo`): árbol de hasta 8 niveles bajo el grupo
+  raíz. Límites jerárquicos (`limite::*` de `comun`): memoria blando (activa
+  `PRESION_MEMORIA`) y duro, hilos, manijas, procesos, cuota de CPU en
+  partes por mil por periodo de 100 ms, y peso 1..=10000 (1024 por omisión)
+  que escala el peso de sus hilos. `terminar(codigo)` termina sus procesos y
+  sus hijos.
+
+### Planificador (I-010, secciones 2 a 7)
+- Una cola por CPU con tres bandas: tiempo real (64 niveles, FIFO o
+  rotativo con turnos de 100 ms), justa (EEVDF con árbol aumentado, clases
+  Normal con rebanada de 3 ms y Lotes con 12 ms; pesos por amabilidad
+  -20..=19, 1024 en 0) e Inactivo (solo cuando no hay nada más).
+- El tiempo real no pasa de 950 ms por cada segundo en una CPU
+  (`planificador::fijar_limite_tiempo_real(Option<u64>)`; `None` lo quita).
+- Sin tic periódico: un temporizador por CPU vence al fin del turno. La
+  expropiación entre CPU usa la IPI de reprogramación.
+- Equilibrio: al despertar se elige CPU por afinidad, caché y núcleo libre
+  (SMT); las CPU que se quedan sin trabajo roban, y cada 4..64 ms la más
+  cargada empuja a la menos cargada.
+- Contabilidad con el TSC en cada transición (usuario, huésped, núcleo,
+  inactivo): por hilo, por proceso y por grupo, y a `medicion::contabilizar`
+  por CPU. Utilización y carga como promedios que decaen (32 ms de media
+  vida); latencia de despertar a correr en histograma por CPU
+  (`planificador::latencias(cpu) -> [p50, p90, p99, máx]` en ns).
+- En cada cambio de hilo: `fallos::vigilante::latido()`,
+  `medicion::al_cambiar_hilo(saliente, entrante)` y
+  `medicion::contar(CambiosContexto)`; el bucle inactivo también late.
+- El bucle inactivo duerme con `energia::reposo(esperado_ns)` y suelta el
+  espacio del último proceso si nadie más lo tiene.
+- Los hilos que se quedan sin cuota de su grupo esperan el próximo periodo
+  al volver a usuario.
+
+### Esperas y despertares
+- `espera::ColaEspera`: `esperar`, `esperar_mientras(condicion, plazo,
+  modo)`, `despertar_uno`, `despertar_todos`, `despertar_con(error)`. La
+  condición se evalúa ya encolado, así que un despertar entre la comprobación
+  y el sueño no se pierde.
+- `Interrumpible::{Si, No, SoloTerminar}`: `Si` vuelve con `Interrumpido` si
+  el hilo debe terminar, suspenderse o tiene un aviso sin máscara; `SoloTerminar`
+  solo si debe terminar.
+- `espera::dormir_hasta(plazo, modo)` y `dormir_ns(ns)`.
+- `planificador::despertar(&Arc<Hilo>)`: hace que el hilo revise su estado
+  (lo usa `avisos`).
+
+### Herencia de prioridad (I-010, sección 9)
+- Quien espera un `Cerrojo` o un futex con dueño le dona su prioridad al
+  dueño, y en cadena hasta 64 eslabones. Un ciclo de esperas se detecta: en
+  `Cerrojo` es pánico con mensaje (error del núcleo); en un futex devuelve
+  `EstadoIncorrecto`. Un hilo que muere suelta todo lo que recibía.
+
+### Futex (I-010, sección 10)
+- Tabla fija de 4096 cubetas. Clave privada (espacio + dirección) o
+  compartida (objeto de memoria + desplazamiento) para direcciones
+  registradas con `FutexCompartido`.
+- `FutexEsperar` compara el valor con la cubeta tomada; si la página no está,
+  suelta la cubeta, la trae y reintenta. `ValorDistinto` si no coincide,
+  `PlazoVencido`, `Interrumpido`.
+- `FutexDespertar` con `nuevo_dueno` pasa la donación de los que siguen
+  esperando a ese hilo. `FutexMover` despierta y mueve en un solo paso,
+  comprobando el valor.
+
+### Vuelta a usuario
+`tareas::al_volver_a_usuario(marco)` (con interrupciones apagadas) repite
+hasta que no quede nada: reprogramación pendiente, terminación pedida,
+suspensión, cuota del grupo agotada, `avisos::al_volver_a_usuario`; después
+carga el estado de usuario del hilo. Pasa por el estado quieto de RCU.
+
+### Llamadas al sistema (`nucleo/src/llamadas/tareas.rs`)
+ProcesoCrear, ProcesoIniciar, ProcesoSalir, ProcesoTerminar,
+ProcesoSimbolos, ProcesoInfo, ProcesoActual, HiloCrear, HiloIniciar,
+HiloSalir, HiloCeder, HiloPrioridad, HiloAfinidad, HiloLeerEstado,
+HiloEscribirEstado, HiloSuspender, HiloInfo, HiloActual, GrupoCrear,
+GrupoLimite, GrupoTerminar, GrupoInfo, FutexEsperar, FutexDespertar,
+FutexMover, FutexCompartido. Derechos que pide cada una: al principio de ese
+archivo.
+
+## Se toca libremente
+Constantes de rebanadas, periodos de equilibrio, holguras de temporizador y
+el reparto de trabajo entre CPU, mientras se conserven los contratos de
+arriba. El texto de los mensajes de pánico.
+
+## No tocar sin revisar
+- `planificador.rs#cambiar`: el orden es raíz y PCID, pila del núcleo en la
+  TSS, estado vectorial (perezoso por CPU), FS y GS, depuración, puertos y
+  SSBD, `huesped().al_sacar_de_cpu` del saliente y `al_poner_en_cpu` del
+  entrante. El espacio viejo se suelta después, con interrupciones
+  habilitadas (soltarlo hace trabajo de TLB).
+- `planificador.rs#antes_de_entrar_usuario` y `#aplicar_puertos_y_ssbd`: ver
+  los motivos arriba.
+- `hilo.rs#inicio_hilo`: el hilo arrancado se sostiene a sí mismo (una
+  referencia que suelta el recolector); `inicio_hilo` no vuelve nunca.
+- `futex.rs#esperar`: los nodos viven en la pila de quien espera; nadie
+  sale de la espera sin tomar la cubeta en la que está su nodo (que puede
+  cambiar con `FutexMover`).
+- `herencia.rs#ColaConDueno` y `depuracion.rs#validar`: ver los motivos.
+
+## Dónde tener más cuidado
+- Orden de candados, de afuera hacia adentro: `Cerrojo` → cubetas de futex
+  (por índice) → lista de hilos de un proceso → llave de herencia →
+  `ColaEspera` / señales de objetos → `Hilo.planif` → colas de listos (por
+  índice de CPU) → cola de temporizadores → hojas (cuotas de grupo, puertos
+  del proceso). La lista de muertos no tiene candado.
+- Nunca se duerme con un `Candado` tomado ni dentro de una lectura RCU
+  (`bloquear` lo comprueba).
+- Con un candado tomado no se resuelven fallos de página: la lectura de
+  usuario falla y se reintenta sin el candado (futex).
+- Un hilo que corre no se libera: lo sostiene su propia referencia hasta que
+  el recolector la suelta, después de que otra CPU ya no esté sobre su pila.
+- El integrador llama a `tareas::entrada_desde_usuario()` al principio de
+  cada entrada al núcleo con marco de usuario (llamada al sistema,
+  interrupción, excepción), antes de habilitar interrupciones: apaga DR7 del
+  programa mientras corre el núcleo.
+
+## Pruebas
+No hay pruebas automáticas ([D-038](../decisiones/D-038.md)). La prueba real
+es el arranque en la máquina de César: `inicio` corre como primer proceso;
+las mediciones de cada CPU (utilización, latencias, hilos listos) muestran
+el planificador funcionando; un bloqueo o un invariante roto aparece como
+pantalla de fallo completa.
+
+Fecha de esta declaración: 2026-12-19.
