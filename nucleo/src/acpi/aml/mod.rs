@@ -58,7 +58,7 @@ pub use ayudantes::{
 };
 pub use errores::{ClaseErrorAml, ErrorAml, Ubicacion};
 pub use objetos::TipoObjeto;
-pub use regiones::{ManejadorRegion, espacios};
+pub use regiones::{AccesoRegion, ManejadorRegion, espacios};
 pub use valor::{Valor, deserializar_argumentos};
 
 use crate::sinc::{Candado, Cerrojo};

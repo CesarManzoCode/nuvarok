@@ -1,13 +1,15 @@
-//! ACPI: tablas estáticas.
+//! ACPI: tablas estáticas e intérprete AML.
 //!
 //! Esta pieza lee y valida las tablas que deja el firmware (RSDP, XSDT o RSDT,
 //! FADT, MADT, HPET, MCFG, IVRS, DSDT, FACS…) y las expone como bytes o como
-//! estructuras ya interpretadas. El intérprete AML es otra pieza; aquí no se
-//! ejecuta nada del firmware.
+//! estructuras ya interpretadas. El código del firmware (DSDT, SSDT) lo
+//! ejecuta el intérprete de `aml`.
 //!
 //! Orden de uso: `iniciar(rsdp)` una vez, en la CPU de arranque, después de
 //! `memoria::iniciar`. Antes de eso, todas las consultas devuelven vacío.
+//! `aml::iniciar()` va después, cuando ya andan el reloj y los hilos.
 
+pub mod aml;
 pub mod fadt;
 pub mod madt;
 pub mod otras;

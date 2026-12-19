@@ -147,6 +147,14 @@ impl DatosCpu {
         self.pila_nucleo.load(Ordering::Relaxed)
     }
 
+    /// Tope de la pila IST `indice` (0 = IST1 doble fallo, 1 = IST2 NMI,
+    /// 2 = IST3 machine check, 3 = IST4 depuración), o 0 si no existe. Lo usa
+    /// `fallos` para reconocer en qué pila está un marco al recorrer la cadena
+    /// de llamadas.
+    pub fn pila_ist(&self, indice: usize) -> u64 {
+        self.pilas_ist.get(indice).map_or(0, |tope| tope.load(Ordering::Relaxed))
+    }
+
     /// Profundidad de interrupciones en curso (0 = código normal).
     pub fn anidamiento(&self) -> u32 {
         self.anidamiento.load(Ordering::Relaxed)

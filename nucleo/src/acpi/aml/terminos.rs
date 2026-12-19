@@ -742,7 +742,7 @@ impl Interprete {
     }
 
     /// Un SuperName o Target que debe existir.
-    fn destino(&mut self, m: &mut Marco, invocar: bool) -> Result<Destino, ErrorAml> {
+    pub(super) fn destino(&mut self, m: &mut Marco, invocar: bool) -> Result<Destino, ErrorAml> {
         match self.supernombre(m, invocar)? {
             Super::Destino(d) => Ok(d),
             Super::Ausente(nombre) => Err(fallo!(
@@ -1089,6 +1089,9 @@ impl Interprete {
             .filter(|&c| c <= MAX_ELEMENTOS_PAQUETE)
             .ok_or_else(|| fallo!(Limite, "paquete de {} elementos (el máximo es {})", cantidad, MAX_ELEMENTOS_PAQUETE))?;
         let mut elementos = Vec::new();
+        elementos
+            .try_reserve_exact(cantidad)
+            .map_err(|_| fallo!(SinMemoria, "no hay memoria para un paquete de {} elementos", cantidad))?;
         let mut sobrantes = 0usize;
         while m.pc < fin {
             let elemento = if empieza_nombre(m.mirar()?) {

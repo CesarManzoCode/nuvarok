@@ -3,8 +3,8 @@ id: acpi
 tipo: declaracion
 capa: base
 codigo: nucleo/src/acpi/
-depende_de: [nucleo, memoria, sinc, registro]
-decisiones: [D-029, D-035, D-045]
+depende_de: [nucleo, memoria, sinc, registro, cpu, reloj]
+decisiones: [D-011, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
   - ruta: nucleo/src/acpi/fadt.rs#direccion-generica
@@ -17,10 +17,11 @@ zonas_protegidas:
 
 # acpi
 
-Tablas estáticas de ACPI: se leen, se validan y se exponen. Esta pieza no
-ejecuta nada del firmware; el intérprete AML es otra pieza. Investigación de
-base: [I-006](../investigacion/externa/I-006.md) (parte 6) e
-[I-008](../investigacion/externa/I-008.md) (partes 8, 9 y 12).
+Tablas estáticas de ACPI: se leen, se validan y se exponen; y el intérprete
+AML (`acpi::aml`), que ejecuta el código del firmware (DSDT y SSDT).
+Investigación de base: [I-006](../investigacion/externa/I-006.md) (parte 6),
+[I-008](../investigacion/externa/I-008.md) (partes 8, 9 y 12) e
+[I-013](../investigacion/externa/I-013.md) (estados de reposo, `_CST`, GPE).
 
 ## Qué hace y qué promete
 
@@ -93,6 +94,118 @@ dan `NoSoportado`.
 - `resumen()`: registra con `info!` cada tabla y lo principal de la FADT, la
   MADT, el HPET, la ECAM y el FACS.
 
+### Intérprete AML (`acpi::aml`)
+Escrito desde la especificación ACPI 6.x (capítulos 5, 19 y 20), sin código de
+nadie: ni ACPICA, ni el crate `aml`, ni Linux ([D-011](../decisiones/D-011.md)).
+
+**Forma.** El AML se interpreta directo sobre los bytes de la tabla: cada
+término se decodifica y se ejecuta en el mismo paso; los cuerpos de `If`,
+`While` y de los métodos se saltan con su largo de paquete, y los nombres se
+buscan al ejecutar (así se resuelven las referencias hacia adelante). Un solo
+hilo ejecuta AML a la vez: todo el estado vive detrás de un `Cerrojo` y por eso
+usa `Rc`/`RefCell` por dentro; hacia afuera solo sale un `Valor` copiado. El
+intérprete corre en una pila propia de 256 KiB (las de los hilos del núcleo
+son de 16 KiB) y comprueba en cada nivel de anidamiento que queden 32 KiB.
+
+**Inicio: `aml::iniciar() -> Result<(), ErrorAml>`.** Una vez, después de
+`acpi::iniciar`, de la memoria, del reloj y de los hilos; nunca desde una
+interrupción. Carga la DSDT y todas las SSDT y PSDT (la revisión de la DSDT
+menor que 2 pone los enteros en 32 bits); ejecuta `_REG(espacio, 1)` de
+SystemMemory, SystemIO y PCI_Config en cada aparato con regiones de ese
+espacio; después `\_INI`, `\_SB._INI` y, del padre a los hijos en el orden de
+definición, el `_INI` de cada aparato presente según `_STA` (sin `_STA` vale
+0x0F; ausente pero funcional: se recorren sus hijos sin `_INI`; ni presente ni
+funcional: no se entra). Un error en una tabla, un `_STA` o un `_INI` se
+registra y no detiene el resto; dentro de una tabla, el error de un bloque
+(`Scope`, `Device`…) se registra y la carga sigue después del bloque. Falla
+solo si no hay DSDT o no hay memoria para la pila.
+
+**Interfaz.**
+- `evaluar(ruta: &str, argumentos: &[Valor]) -> Result<Valor, ErrorAml>`: ruta
+  absoluta (`\` opcional; cada segmento de 1 a 4 letras se completa con `_`).
+  Un método se ejecuta; un dato se devuelve; un campo se lee; otro objeto
+  vuelve como `Valor::Referencia` con su ruta. Si no existe es `NoEncontrado`
+  sin registrar nada; cualquier otro error se registra completo.
+- `evaluar_serializado(ruta: &str, argumentos: &[u8]) -> Result<Vec<u8>, ErrorAml>`:
+  lo mismo con argumentos y resultado serializados (para `AcpiEvaluar`).
+- `existe(ruta: &str) -> bool`; `recorrer(f: impl FnMut(&str, TipoObjeto))`:
+  todo el espacio de nombres en orden (padre antes que hijos), con el
+  intérprete ya soltado (`f` puede evaluar).
+- `notificaciones() -> Vec<Notificacion { ruta, valor }>`: saca los `Notify`
+  del firmware (cola de 256; al llenarse se descarta el más viejo con aviso).
+- `instalar_manejador(espacio: u8, Box<dyn ManejadorRegion>)`: atiende un
+  espacio que el núcleo no atiende (EmbeddedControl, SMBus, CMOS, GPIO…) y
+  ejecuta los `_REG` de ese espacio. `ManejadorRegion` tiene `leer`,
+  `escribir` (accesos de 8 a 64 bits con `AccesoRegion { espacio, direccion,
+  ancho_bits, atributo, largo_acceso, conexion, dueno }`) y `transferir` (los
+  espacios de búfer: SMBus, IPMI, GenericSerialBus, PCC, PRM).
+- `aml::recursos::decodificar(&[u8]) -> Result<Vec<Recurso>, ErrorAml>`:
+  plantillas de recursos (`_CRS`, `_PRS`): IRQ, DMA, I/O, Fixed I/O, Fixed
+  DMA, Memory24, Memory32, Memory32Fixed, Word/DWord/QWord/Extended Address
+  Space, Extended Interrupt, Generic Register; lo demás como `Otro`.
+- Ayudas para el núcleo (cada una registra sus errores):
+  - `estado_reposo(n: u8) -> Option<(u8, u8)>`: `(SLP_TYPa, SLP_TYPb)` de
+    `\_Sn_` (también la forma vieja de un solo entero).
+  - `preparar_reposo(n)` (`\_PTS`), `al_despertar(n)` (`\_WAK`, avisa si su
+    estado no es 0), `modo_interrupciones_apic()` (`\_PIC(1)`, antes de leer
+    `_PRT`): `Result<(), ErrorAml>`; si el objeto no existe, no hacen nada.
+  - `rutas_pci(segmento: u16, bus: u8) -> Vec<RutaPci { dispositivo, pin, gsi }>`:
+    el `_PRT` del aparato de ese bus (el puente raíz PNP0A03/PNP0A08 con ese
+    `_SEG` y `_BBN` —o el inicio del rango de buses de su `_CRS`—, o el puente
+    PCI cuyo bus secundario es ese). Una entrada con aparato de enlace toma la
+    interrupción del `_CRS` del enlace; si es un descriptor IRQ, `gsi` es la
+    IRQ ISA tal cual, sin las sobrescrituras de la MADT.
+  - `estados_c(cpu_uid: u32) -> Vec<EstadoC { registro, tipo, latencia_us, potencia_mw }>`
+    y `cppc(cpu_uid: u32) -> Option<Cpc>` (entradas 2 a 22 de `_CPC`, cada una
+    `EntradaCpc::{Entero, Registro, Ausente}`). El procesador es el `Device`
+    ACPI0007 con ese `_UID` o el `Processor` con ese ProcessorID o `_UID`.
+
+**`Valor` y su formato serializado** (`comun::llamadas::valor_acpi`): little
+endian, sin relleno. Tipo `u32` y después: `NINGUNO` nada; `ENTERO` `u64`;
+`CADENA` y `BUFER` largo `u32` y los bytes (la cadena sin cero final);
+`PAQUETE` cantidad `u32` y cada elemento; `REFERENCIA` largo `u32` y la ruta
+absoluta. Los argumentos de `AcpiEvaluar` son una cantidad `u32` (0 a 7) y
+cada argumento; como la llamada no lleva su largo, el formato se delimita
+solo. Al leer: anidamiento hasta 16, largos acotados por lo que queda y
+cadenas en UTF-8 válido.
+
+**Lenguaje.** Todo el AML de ACPI 6.x: espacio de nombres (`Scope`, `Device`,
+`Processor`, `PowerResource`, `ThermalZone`, `Method`, `Name`, `Alias`;
+`External` se ignora), datos, `OperationRegion` de todo espacio, `Field`,
+`IndexField`, `BankField` (AccessType, LockRule con el candado global,
+UpdateRule, `AccessAs`, `Connection`), `CreateXField`, `Mutex`, `Event`,
+Arg0–6 y Local0–7, todas las expresiones y el control de flujo, conversiones
+implícitas de `Store` y de los operandos (ACPI 19.3.5), `Load`, `LoadTable`,
+`Unload`, `DataTableRegion`, `Notify` (a la cola y al registro), `Fatal`
+(error registrado), `Sleep`/`Stall` con `reloj::esperar_ns`. Búsqueda de
+nombres: hacia arriba para un segmento solo, `\`, `^`, nombres dobles y
+múltiples. `\_OS` = "Microsoft Windows NT", `\_REV` = 2, `\_GL`, y `\_OSI`
+responde que sí a Windows 2000 a Windows 2022 y a "Module Device",
+"Processor Device", "3.0 Thermal Model" y "Extended Address Space Descriptor"
+(cada cadena preguntada se registra una vez). Un `Name` repetido avisa y queda
+el primero; un `Device` repetido reúsa el nodo.
+
+**Regiones.** SystemMemory por el mapa directo si lo cubre, si no con
+`mapear_mmio(página, 4096, Cache::SinCache)` (cada página se mapea una vez y
+se conserva); accesos volátiles del ancho del campo, alineados (sin alinear,
+de a un byte). SystemIO con `in`/`out` (QWord en dos accesos de 32 bits).
+PCI_Config por la ECAM de la MCFG, o por 0xCF8/0xCFC en el segmento 0 y los
+primeros 256 bytes; la dirección sale del `_SEG` y `_BBN` del puente raíz y
+del `_ADR` de cada aparato hacia abajo, siguiendo el bus secundario de cada
+puente PCI intermedio, y se calcula una vez por región. Un acceso se acepta si
+no pasa del largo de la región redondeado al ancho del acceso. Un espacio sin
+manejador es un error `SinManejador` que se registra.
+
+**Límites** (constantes públicas de `aml`): 64 llamadas anidadas;
+`While` de hasta 0xFFFF_FFFF vueltas y 30 s; búferes y cadenas de 4 MiB;
+paquetes de 65 536 elementos; 64 niveles de anidamiento de paquetes y
+referencias; `Sleep`/`Stall` de 2 s como mucho; 30 s de espera por el candado
+global cuando el AML pide esperar para siempre.
+
+**Errores.** `ErrorAml { clase: ClaseErrorAml, detalle, ubicacion: Option<Ubicacion { tabla, desplazamiento, metodo }> }`;
+se convierte en `comun::llamadas::Error`. Nunca hay pánico por culpa del
+firmware.
+
 ## Se toca libremente
 Los cuerpos de las funciones, mientras se cumplan los contratos de esta hoja y
 los de [nucleo](nucleo.md). Agregar campos de la FADT o entradas de la MADT.
@@ -104,6 +217,13 @@ los de [nucleo](nucleo.md). Agregar campos de la FADT o entradas de la MADT.
 - `otras.rs#facs`: el protocolo del candado global (pendiente y poseído) es el
   de ACPI; al soltar, si el firmware esperaba, quien llama debe activar
   GBL_RLS en PM1. Aquí no se hace porque PM1 es de energía.
+- `aml/pila.rs`: cambia la pila con ensamblador (guarda `rsp` en `r12`, salta
+  a la pila del intérprete, llama y vuelve). Un cambio ahí corrompe la pila
+  del hilo que llama.
+- `aml/regiones.rs`: es la única parte del intérprete que toca el hardware
+  (memoria física, puertos, configuración PCI).
+- `aml/interprete.rs`: la afirmación `unsafe impl Send for Interprete` vale
+  solo porque ningún `Rc` sale del intérprete y todo uso pasa por el cerrojo.
 
 ## Dónde tener más cuidado
 - Las tablas viejas son más cortas: toda lectura de un campo pasa por
@@ -113,8 +233,30 @@ los de [nucleo](nucleo.md). Agregar campos de la FADT o entradas de la MADT.
 - Una suma mala se acepta a propósito: muchas máquinas reales lo traen.
 - El tamaño del índice es fijo; si hay más de 128 tablas se avisa y se ignoran
   las demás.
+- AML: orden de candados: el cerrojo del intérprete, después `NOTIFICACIONES`,
+  después el registro. Ninguna función de `aml` se llama con un candado
+  giratorio tomado ni desde una interrupción (las GPE se atienden en un hilo).
+- AML: el candado global del firmware se toma con el protocolo del FACS; al
+  soltarlo, si el firmware esperaba, el intérprete activa GBL_RLS (bit 2) en
+  PM1a/PM1b_CNT con leer-modificar-escribir que deja SLP_EN (bit 13) en 0.
+- AML: los mutex los tiene la evaluación en curso; si al terminar quedan
+  tomados (o el candado global), se sueltan con aviso. Los niveles de
+  sincronización no se hacen cumplir (hay un solo hilo de AML).
+- AML: los objetos que crea un método se borran al salir; los nodos llevan
+  generación, así que un `IdNodo` viejo nunca apunta a otro objeto.
+- AML: ningún `Rc` ni `RefCell` sale del intérprete; todo préstamo pasa por
+  `prestar`/`prestar_mut`, que devuelven error en vez de pánico.
+- AML: lo que cuelga de `Load` se carga desde la raíz; `Unload` quita los
+  nodos de esa tabla.
 
 ## Pruebas
 - El programa `inicio` imprime el `resumen()` en la máquina real: deben salir
   la MADT con las CPU y el IOAPIC, la FADT, el HPET, la ECAM y el FACS.
 - Una suma mala se ve como `aviso` en el registro y no impide el arranque.
+- AML en la máquina real: `aml::iniciar()` debe registrar la carga de la DSDT
+  y de cada SSDT con su cantidad de objetos, y el resumen de `_INI`.
+  `estado_reposo(5)` debe dar `(5, 0)` y `estado_reposo(3)` `(3, 0)`
+  ([I-013](../investigacion/externa/I-013.md)); `estados_c` de cada hilo, C1
+  FFixedHW con latencia 1, C2 en el puerto 0x414 con 18 y C3 en 0x415 con 350.
+- `recorrer` debe listar `\_SB_.PCI0` (o el nombre del puente raíz) y
+  `rutas_pci(0, 0)` las rutas del bus 0 después de `modo_interrupciones_apic()`.

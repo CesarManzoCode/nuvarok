@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::ErrorAml;
 use super::espacio::IdNodo;
-use super::nombres::{NombreAml, Segmento, es_letra, es_letra_inicial};
+use super::nombres::{NombreAml, Segmento, es_letra_inicial, segmento_valido};
 use super::objetos::{Celda, Dato};
 
 /// Bytes de código: una tabla del firmware o una cargada con `Load`.
@@ -157,15 +157,6 @@ impl Marco {
         self.entero_le(8)
     }
 
-    /// `n` bytes desde la posición actual.
-    pub(super) fn bytes(&mut self, n: usize) -> Result<Vec<u8>, ErrorAml> {
-        let fin = self.pc.checked_add(n).ok_or_else(Self::fin_prematuro)?;
-        let trozo = self.codigo.bytes().get(self.pc..fin).ok_or_else(Self::fin_prematuro)?;
-        let copia = trozo.to_vec();
-        self.pc = fin;
-        Ok(copia)
-    }
-
     /// Valor crudo de un PkgLength (ACPI 6.x, 20.2.4): bits 7:6 del primer
     /// byte dicen cuántos bytes siguen; con 0 el largo son los bits 5:0, si
     /// no, los bits 3:0 son los bajos y cada byte siguiente aporta 8 bits más.
@@ -208,7 +199,7 @@ impl Marco {
         let fin = inicio.checked_add(4).ok_or_else(Self::fin_prematuro)?;
         let trozo = self.codigo.bytes().get(inicio..fin).ok_or_else(Self::fin_prematuro)?;
         let segmento = [trozo[0], trozo[1], trozo[2], trozo[3]];
-        if !es_letra_inicial(segmento[0]) || !segmento[1..].iter().all(|&c| es_letra(c)) {
+        if !segmento_valido(&segmento) {
             return Err(fallo!(
                 Formato,
                 "segmento de nombre no válido {:02x?} en {:#x}",
@@ -228,7 +219,7 @@ impl Marco {
             self.pc += 1;
         } else {
             while self.mirar()? == PREFIJO_PADRE {
-                nombre.subir += 1;
+                nombre.subir = nombre.subir.saturating_add(1);
                 self.pc += 1;
             }
         }

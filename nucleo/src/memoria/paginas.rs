@@ -629,6 +629,89 @@ impl TablaPaginas {
         podar(self.raiz, 3, 0, inicio.0, fin, lote);
     }
 
+    /// Como `liberar_tablas_vacias`, pero nunca quita entradas del PML4: las
+    /// tablas de nivel 3 se quedan (pueden estar compartidas con otras raíces,
+    /// ver `compartir_entrada_raiz`) y solo se podan las de nivel 2 y 1.
+    pub fn liberar_tablas_vacias_bajo_raiz(&mut self, inicio: DirVirtual, fin: DirVirtual, lote: &mut LoteTlb) {
+        let fin = fin.0.min(disposicion::USUARIO_FIN);
+        let raiz = tabla(self.raiz);
+        for (i, celda) in raiz[..ENTRADAS / 2].iter().enumerate() {
+            let desde = (i as u64) << 39;
+            let ultimo = desde + ((1u64 << 39) - 1);
+            if ultimo < inicio.0 || desde >= fin {
+                continue;
+            }
+            let e = celda.load(Ordering::Acquire);
+            if e & PRESENTE == 0 || e & GRANDE != 0 {
+                continue;
+            }
+            podar(DirFisica(e & DIRECCION), 2, desde, inicio.0, fin, lote);
+        }
+    }
+
+    /// Entrada `indice` (0..256, mitad baja) del PML4, tal como está.
+    pub fn entrada_raiz(&self, indice: usize) -> u64 {
+        assert!(indice < ENTRADAS / 2, "memoria: ranura {indice} del PML4 fuera de la mitad baja");
+        tabla(self.raiz)[indice].load(Ordering::Acquire)
+    }
+
+    /// Crea, si falta, la tabla de nivel 3 de la ranura `indice` (mitad baja)
+    /// y devuelve la entrada del PML4 que la apunta, para compartir esa tabla
+    /// con otras raíces (`compartir_entrada_raiz`).
+    pub fn preparar_entrada_raiz(&mut self, indice: usize) -> Result<u64, Error> {
+        assert!(
+            !self.nucleo && indice < ENTRADAS / 2,
+            "memoria: preparar la ranura {indice} del PML4 solo vale en la mitad baja de una tabla de usuario"
+        );
+        let ranura = &tabla(self.raiz)[indice];
+        let e = ranura.load(Ordering::Acquire);
+        if e & PRESENTE != 0 {
+            return Ok(e);
+        }
+        let nueva = nueva_tabla()?;
+        let e = nueva.0 | bits_intermedios(true);
+        ranura.store(e, Ordering::Release);
+        Ok(e)
+    }
+
+    /// Pone en la ranura `indice` (mitad baja) una entrada que apunta a la
+    /// tabla de nivel 3 de otra raíz. Desde ahí, todo mapeo bajo esa ranura
+    /// hecho en cualquiera de las dos se ve en ambas.
+    ///
+    /// # Seguridad
+    /// `entrada` la devolvió `preparar_entrada_raiz` de otra tabla de usuario,
+    /// que mantiene viva esa tabla de nivel 3 mientras esta la apunte; antes
+    /// de destruir cualquiera de las dos que no sea la dueña, la ranura se
+    /// suelta con `soltar_entrada_raiz` (si no, `destruir` liberaría tablas
+    /// ajenas).
+    pub unsafe fn compartir_entrada_raiz(&mut self, indice: usize, entrada: u64) {
+        assert!(
+            !self.nucleo && indice < ENTRADAS / 2,
+            "memoria: compartir la ranura {indice} del PML4 solo vale en la mitad baja de una tabla de usuario"
+        );
+        assert!(
+            entrada & PRESENTE != 0 && entrada & GRANDE == 0 && entrada & USUARIO != 0,
+            "memoria: entrada {entrada:#x} para compartir en el PML4 no apunta a una tabla de usuario"
+        );
+        let ranura = &tabla(self.raiz)[indice];
+        let previa = ranura.load(Ordering::Acquire);
+        assert!(
+            previa == 0 || previa == entrada,
+            "memoria: la ranura {indice} del PML4 ya apuntaba a otra tabla ({previa:#x})"
+        );
+        ranura.store(entrada, Ordering::Release);
+    }
+
+    /// Quita la ranura `indice` (mitad baja) del PML4 sin liberar la tabla de
+    /// nivel 3, que es de otra raíz. No vacía el TLB. Devuelve la entrada que había.
+    pub fn soltar_entrada_raiz(&mut self, indice: usize) -> u64 {
+        assert!(
+            !self.nucleo && indice < ENTRADAS / 2,
+            "memoria: soltar la ranura {indice} del PML4 solo vale en la mitad baja de una tabla de usuario"
+        );
+        tabla(self.raiz)[indice].swap(0, Ordering::AcqRel)
+    }
+
     /// Libera las tablas intermedias de la mitad baja y el PML4. Las hojas no
     /// se tocan: sus marcos son de sus dueños, que ya debieron soltarlos.
     /// Ninguna CPU puede tener esta tabla cargada.
