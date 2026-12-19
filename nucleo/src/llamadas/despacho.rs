@@ -177,6 +177,7 @@ tabla_de_llamadas! {
     EnergiaInfo => energia::energia_info,
     EnergiaEventosObtener => energia::energia_eventos_obtener,
     EnergiaEventos => energia::energia_eventos,
+    EnergiaNotificaciones => energia::energia_notificaciones,
     MedicionesCpu => medicion::mediciones_cpu,
     MedicionesSistema => medicion::mediciones_sistema,
     ContadoresCrear => medicion::contadores_crear,
