@@ -1,0 +1,16 @@
+//! Las pruebas de cada mecanismo del núcleo, por área.
+
+pub mod aparatos;
+pub mod arranque;
+pub mod avisos;
+pub mod comunicacion;
+pub mod excepciones;
+pub mod huesped;
+pub mod manijas;
+pub mod mediciones;
+pub mod memoria;
+pub mod plataforma;
+pub mod sincronizacion;
+pub mod tareas;
+pub mod tiempo;
+pub mod virtualizacion;

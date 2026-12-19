@@ -1,0 +1,260 @@
+//! Mediciones: sistema y CPU, contadores de rendimiento (PMU), trazas del
+//! núcleo, registro del núcleo, y bytes aleatorios.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::arch::asm;
+
+use biblioteca as nv;
+use nv::interfaz::ConfigContadores;
+use nv::llamada;
+use nv::tiempo::{Duracion, Instante};
+use nv::Hilo;
+
+use crate::apoyo::mib;
+use crate::ctx::Ctx;
+use crate::informe::{Con, Informe, R, dice, exigir};
+
+pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
+    informe.seccion("mediciones y registro");
+    informe.probar("MedicionesSistema", || sistema(ctx));
+    informe.probar_con("MedicionesCpu (cada CPU)", |detalle| por_cpu(ctx, detalle));
+    informe.probar("Contadores de rendimiento (instrucciones y ciclos)", || contadores(ctx));
+    informe.probar("TrazaControlar y TrazaLeer", || trazas(ctx));
+    informe.probar_con("RegistroLeer (registro del núcleo)", |detalle| registro(ctx, detalle));
+    informe.probar("AzarObtener y AzarAgregar", azar);
+}
+
+fn sistema(ctx: &Ctx) -> R {
+    let inicio = Instante::ahora();
+    let m = ctx.raiz()?.mediciones_sistema().en("MedicionesSistema")?;
+    let tardo = inicio.transcurrido();
+    exigir(m.cpus >= 1, || "el sistema dice tener 0 CPU".into())?;
+    exigir(m.memoria_libre <= m.memoria_total && m.memoria_total > 0, || {
+        format!("memoria libre {} sobre total {}", m.memoria_libre, m.memoria_total)
+    })?;
+    exigir(m.procesos >= 1 && m.hilos >= 1, || {
+        format!("{} procesos y {} hilos", m.procesos, m.hilos)
+    })?;
+    Ok(dice(
+        "leyó las mediciones del sistema",
+        format!(
+            "encendido {}, {} CPU, {} procesos, {} hilos, memoria {} libres de {} (núcleo {}, recuperable {}), arranque: cargador {} ms y núcleo {} ms; leído en {}",
+            Duracion::desde_ns(m.tiempo_encendido_ns),
+            m.cpus,
+            m.procesos,
+            m.hilos,
+            mib(m.memoria_libre),
+            mib(m.memoria_total),
+            mib(m.memoria_nucleo),
+            mib(m.memoria_recuperable),
+            m.arranque_cargador_ns / 1_000_000,
+            m.arranque_nucleo_ns / 1_000_000,
+            tardo
+        ),
+    ))
+}
+
+fn por_cpu(ctx: &Ctx, detalle: &mut Vec<String>) -> R {
+    let raiz = ctx.raiz()?;
+    let mut llamadas = 0u64;
+    let mut interrupciones = 0u64;
+    for cpu in 0..ctx.cpus {
+        let m = raiz.mediciones_cpu(cpu).en("MedicionesCpu")?;
+        exigir(m.cpu == cpu, || format!("pidió la CPU {} y recibió la {}", cpu, m.cpu))?;
+        llamadas += m.llamadas;
+        interrupciones += m.interrupciones;
+        detalle.push(format!(
+            "CPU {} (APIC {}): {} MHz, estado C{}, usuario {} ms, núcleo {} ms, inactiva {} ms, interrupciones {} ms; {} cambios de contexto, {} interrupciones, {} llamadas, {} fallos de página, {} IPI, {} vaciados de TLB, {} hilos listos; latencia de despertar p50 {} µs, p90 {} µs, p99 {} µs, máx {} µs",
+            m.cpu,
+            m.apic,
+            m.frecuencia_mhz,
+            m.estado_c,
+            m.tiempo_usuario_ns / 1_000_000,
+            m.tiempo_nucleo_ns / 1_000_000,
+            m.tiempo_inactivo_ns / 1_000_000,
+            m.tiempo_interrupciones_ns / 1_000_000,
+            m.cambios_contexto,
+            m.interrupciones,
+            m.llamadas,
+            m.fallos_pagina,
+            m.ipis,
+            m.vaciados_tlb,
+            m.hilos_listos,
+            m.latencia_ns[0] / 1000,
+            m.latencia_ns[1] / 1000,
+            m.latencia_ns[2] / 1000,
+            m.latencia_ns[3] / 1000
+        ));
+    }
+    exigir(llamadas > 0 && interrupciones > 0, || {
+        format!("ninguna CPU cuenta llamadas ({}) o interrupciones ({})", llamadas, interrupciones)
+    })?;
+    Ok(dice(
+        format!("leyó las mediciones de las {} CPU", ctx.cpus),
+        format!("{} llamadas y {} interrupciones en total (detalle debajo)", llamadas, interrupciones),
+    ))
+}
+
+/// Bucle de `n` vueltas de tres instrucciones (`sub`, `nop`, `jnz`): el `nop`
+/// impide que el procesador funda `sub` con `jnz`, así que cada vuelta retira
+/// exactamente tres instrucciones.
+fn bucle_medido(vueltas: u64) {
+    // SEGURIDAD: solo usa el registro de la cuenta y los indicadores; no toca
+    // memoria ni la pila.
+    unsafe {
+        asm!(
+            "2:",
+            "sub {n}, 1",
+            "nop",
+            "jnz 2b",
+            n = inout(reg) vueltas => _,
+            options(nomem, nostack),
+        );
+    }
+}
+
+fn contadores(ctx: &Ctx) -> R {
+    const VUELTAS: u64 = 5_000_000;
+    let raiz = ctx.raiz()?;
+    let yo = Hilo::actual().en("HiloActual")?;
+    let mut configuracion = ConfigContadores::default();
+    configuracion.hilo = yo.en_bruto();
+    configuracion.cantidad = 2;
+    // Ciclos sin detener (evento 0x76) e instrucciones retiradas (evento 0xC0).
+    configuracion.eventos[0] = 0x76;
+    configuracion.eventos[1] = 0xC0;
+    let contadores = raiz.crear_contadores(&configuracion).en("ContadoresCrear")?;
+    let mut valores = [0u64; 2];
+    contadores.controlar(true).en("ContadoresControlar(habilitar)")?;
+    let inicio = Instante::ahora();
+    bucle_medido(VUELTAS);
+    let tardo = inicio.transcurrido();
+    contadores.controlar(false).en("ContadoresControlar(detener)")?;
+    contadores.leer(&mut valores).en("ContadoresLeer")?;
+    let (ciclos, instrucciones) = (valores[0], valores[1]);
+    let esperadas = VUELTAS * 3;
+    exigir(instrucciones >= esperadas / 100 * 95, || {
+        format!(
+            "el bucle retira {} instrucciones y el contador contó {} (menos del 95%)",
+            esperadas, instrucciones
+        )
+    })?;
+    exigir(instrucciones <= esperadas / 2 * 3, || {
+        format!(
+            "el bucle retira {} instrucciones y el contador contó {} (más del 150%)",
+            esperadas, instrucciones
+        )
+    })?;
+    exigir(ciclos >= VUELTAS / 10 * 9, || {
+        format!("{} ciclos para {} vueltas de un bucle de al menos 1 ciclo por vuelta", ciclos, VUELTAS)
+    })?;
+    let frecuencia_mhz = ciclos * 1000 / tardo.como_ns().max(1);
+    Ok(dice(
+        format!("midió un bucle de {} vueltas (3 instrucciones cada una) con la PMU", VUELTAS),
+        format!(
+            "{} instrucciones (esperadas {}), {} ciclos, {}.{:02} instrucciones por ciclo, ≈{} MHz efectivos, {} de reloj",
+            instrucciones,
+            esperadas,
+            ciclos,
+            instrucciones / ciclos.max(1),
+            (instrucciones * 100 / ciclos.max(1)) % 100,
+            frecuencia_mhz,
+            tardo
+        ),
+    ))
+}
+
+fn trazas(ctx: &Ctx) -> R {
+    let raiz = ctx.raiz()?;
+    let categorias = match raiz.traza_controlar(u64::MAX) {
+        Ok(()) => u64::MAX,
+        Err(_) => {
+            raiz.traza_controlar(1).en("TrazaControlar(categoría 1)")?;
+            1
+        }
+    };
+    // Actividad que el núcleo pueda trazar.
+    for _ in 0..50 {
+        nv::hilo::dormir(Duracion::desde_us(100));
+        Hilo::ceder().en("HiloCeder")?;
+    }
+    let mut buffer = vec![0u8; 16 * 1024];
+    let mut total = 0usize;
+    let mut con_datos = 0u32;
+    for cpu in 0..ctx.cpus {
+        let leidos = raiz.traza_leer(cpu, &mut buffer).en("TrazaLeer")?;
+        exigir(leidos <= buffer.len(), || format!("TrazaLeer devolvió {} bytes en un búfer de {}", leidos, buffer.len()))?;
+        total += leidos;
+        if leidos > 0 {
+            con_datos += 1;
+        }
+    }
+    raiz.traza_controlar(0).en("TrazaControlar(desactivar)")?;
+    exigir(total > 0, || "con trazas activas y actividad no se leyó ningún evento de ninguna CPU".into())?;
+    Ok(dice(
+        format!("activó las categorías {:#x}, generó actividad, leyó cada CPU y desactivó", categorias),
+        format!("{} bytes de eventos en {} CPU de {}", total, con_datos, ctx.cpus),
+    ))
+}
+
+fn registro(ctx: &Ctx, detalle: &mut Vec<String>) -> R {
+    const COLA: usize = 2048;
+    let raiz = ctx.raiz()?;
+    let mut secuencia = 0u64;
+    let mut total = 0usize;
+    let mut cola: Vec<u8> = Vec::new();
+    let mut buffer = vec![0u8; 4096];
+    for _ in 0..4096 {
+        let (leidos, siguiente) = raiz.registro_leer(secuencia, &mut buffer).en("RegistroLeer")?;
+        if leidos == 0 {
+            break;
+        }
+        total += leidos;
+        cola.extend_from_slice(&buffer[..leidos]);
+        if cola.len() > COLA {
+            let sobra = cola.len() - COLA;
+            cola.drain(..sobra);
+        }
+        exigir(siguiente > secuencia, || {
+            format!("la secuencia no avanza ({} → {})", secuencia, siguiente)
+        })?;
+        secuencia = siguiente;
+    }
+    exigir(total > 0, || "el registro del núcleo está vacío".into())?;
+    let texto = String::from_utf8_lossy(&cola).into_owned();
+    let lineas: Vec<&str> = texto.lines().collect();
+    let desde = lineas.len().saturating_sub(8);
+    for linea in &lineas[desde..] {
+        detalle.push(format!("registro: {}", linea));
+    }
+    Ok(dice(
+        "leyó el registro del núcleo completo de a 4 KiB",
+        format!("{} bytes en total hasta la secuencia {}; últimas líneas debajo", total, secuencia),
+    ))
+}
+
+fn azar() -> R {
+    let mut a = [0u8; 64];
+    let mut b = [0u8; 64];
+    llamada::azar_obtener(&mut a).en("AzarObtener")?;
+    llamada::azar_obtener(&mut b).en("AzarObtener")?;
+    exigir(a != b, || "dos lecturas de 64 bytes aleatorios salieron iguales".into())?;
+    exigir(a.iter().any(|x| *x != 0) && b.iter().any(|x| *x != 0), || {
+        "una lectura de bytes aleatorios salió toda en ceros".into()
+    })?;
+    llamada::azar_agregar(&a).en("AzarAgregar")?;
+    let mut c = [0u8; 64];
+    llamada::azar_obtener(&mut c).en("AzarObtener")?;
+    exigir(c != a && c != b, || "tras agregar entropía se repitió una lectura anterior".into())?;
+    let bits: u32 = a.iter().map(|x| x.count_ones()).sum();
+    exigir((200..=312).contains(&bits), || {
+        format!("{} bits en uno de 512: demasiado lejos de la mitad", bits)
+    })?;
+    Ok(dice(
+        "pidió 64 bytes dos veces, agregó entropía y pidió otra vez",
+        format!("las tres lecturas son distintas y no nulas; {} bits en uno de 512", bits),
+    ))
+}
