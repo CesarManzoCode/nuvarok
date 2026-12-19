@@ -116,7 +116,7 @@ todavía no tienen declaración propia. Los nombres son exactos.
   `a_u32`, `a_largo`, `dejar_resultado`.
 - Cada llamada `Llamada::NombreEnCamello` tiene su manejador `pub fn nombre_en_serpiente(marco: &mut MarcoInterrupcion) -> Resultado`
   en el archivo de su dominio:
-  - `llamadas/objetos.rs`: `Manija*`, `Objeto*`, `ConsolaEscribir`, `RegistroLeer`, `AzarObtener`, `AzarAgregar`.
+  - `llamadas/objetos.rs`: `Manija*`, `Objeto*`, `ConsolaEscribir`, `RegistroLeer`, `AzarObtener`, `AzarAgregar`, `RecursoDerivar`.
   - `llamadas/tiempo.rs`: `Reloj*`, `Dormir`, `Temporizador*`.
   - `llamadas/comunicacion.rs`: `Canal*`, `Puerto*`, `Evento*`, `ParEventosCrear`.
   - `llamadas/avisos.rs`: `Aviso*`, `Huesped*`, `RangoReparo`, `ProcesoCanalExcepciones`, `HiloCanalExcepciones`, `GrupoCanalExcepciones`.
