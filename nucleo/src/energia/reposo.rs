@@ -1,0 +1,416 @@
+//! Reposo de las CPU: elección y entrada a los estados C.
+//!
+//! Los estados salen del `_CST` de cada procesador (intérprete AML): C1 por
+//! MWAIT con su pista (registro de hardware fijo, clase 2) o por HLT (clase
+//! 1), y los más hondos por lectura del puerto que da `_CST`. Sin `_CST`
+//! queda un solo C1 (MWAIT 0 si la CPU tiene MONITOR/MWAIT, si no HLT).
+//! [I-013](../../../docs/investigacion/externa/I-013.md), sección 2.
+//!
+//! # Elección
+//! Cada estado tiene latencia de salida (la del firmware) y residencia
+//! objetivo (el doble de la latencia): no conviene entrar si se va a dormir
+//! menos que eso. El candidato es el estado más hondo cuya residencia cabe en
+//! el tiempo esperado hasta el próximo temporizador, que da `tareas` exacto
+//! (no hay tic). Después se corrige con lo que pasó de verdad: cada despertar
+//! suma su duración real al cubo del estado que le correspondía, en un
+//! historial que decae (cada muestra pesa 1024 y todo se reduce un octavo por
+//! muestra). Si más de la mitad de los despertares recientes cayó en cubos
+//! más someros que el candidato (despertares antes de lo esperado:
+//! «intercepciones»), se elige el cubo de la mediana de esos despertares.
+//!
+//! # Sin perder interrupciones
+//! Se entra con las interrupciones apagadas y se vuelve con ellas
+//! habilitadas:
+//! - MWAIT con «interrupción despierta» (CPUID 5 ECX bit 1): MONITOR sobre la
+//!   marca de reprogramar de la CPU, se revisa la marca y MWAIT con ECX = 1,
+//!   que sale ante una interrupción aunque IF = 0; después `sti`, que la atiende.
+//! - MWAIT sin esa extensión y HLT: `sti; mwait` o `sti; hlt`: `sti` deja
+//!   pasar una instrucción antes de aceptar interrupciones.
+//! - Puerto de E/S: la lectura con IF = 0, como lo pide ACPI: la salida la
+//!   dan los eventos de la plataforma, no IF. Le sigue una lectura del
+//!   temporizador PM para que el procesador ya esté detenido antes de seguir.
+//!
+//! # C3
+//! En AMD de la familia 17h en adelante las cachés se comparten y C3 no pide
+//! vaciarlas ni ARB_DIS; sí se mira BM_STS: si un aparato usó el bus desde la
+//! última vez, se baja al estado más hondo que no sea C3. En otros
+//! procesadores se vacía la caché (`wbinvd`) antes de C3.
+
+use core::arch::asm;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use super::registros_acpi;
+use crate::acpi::aml;
+use crate::acpi::fadt::ESPACIO_PUERTOS;
+use crate::cpu::caracteristicas::{self, Caracteristicas};
+use crate::cpu::percpu::{self, MAX_CPUS, PorCpu};
+use crate::cpu::registros;
+use crate::sinc::Una;
+
+/// Estados C que se guardan por CPU.
+pub const MAX_ESTADOS_C: usize = 8;
+
+/// Espacio de dirección «hardware fijo» (FFixedHW) de un registro de `_CST`.
+const ESPACIO_FFH: u8 = 0x7F;
+/// Clases de FFixedHW (campo de desplazamiento de bits): 1 = C1 por HLT,
+/// 2 = instrucción nativa (MWAIT con la pista en la dirección).
+const CLASE_FFH_HLT: u8 = 1;
+const CLASE_FFH_MWAIT: u8 = 2;
+/// Residencia objetivo = latencia × este factor.
+const FACTOR_RESIDENCIA: u64 = 2;
+/// Peso de una muestra del historial y cuánto decae (un octavo por muestra).
+const PESO_MUESTRA: u32 = 1024;
+const DECAIMIENTO: u32 = 3;
+/// MWAIT: salir ante una interrupción aunque IF = 0.
+const MWAIT_ROMPER_CON_INTERRUPCION: u32 = 1;
+/// Latencia de C1 cuando no hay `_CST` (µs).
+const LATENCIA_C1_SIN_CST_US: u64 = 1;
+
+/// Cómo se entra a un estado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entrada {
+    Hlt,
+    /// MWAIT con la pista (EAX).
+    Mwait(u32),
+    /// Leer este puerto de 8 bits entra al estado.
+    Puerto(u16),
+}
+
+/// Un estado C de una CPU.
+#[derive(Clone, Copy, Debug)]
+pub struct EstadoC {
+    /// 1 = C1, 2 = C2, 3 = C3.
+    pub tipo: u8,
+    pub entrada: Entrada,
+    pub latencia_ns: u64,
+    pub residencia_ns: u64,
+    pub potencia_mw: u32,
+}
+
+impl EstadoC {
+    const VACIO: EstadoC = EstadoC { tipo: 0, entrada: Entrada::Hlt, latencia_ns: 0, residencia_ns: 0, potencia_mw: 0 };
+}
+
+/// Estados de una CPU, del más somero al más hondo.
+struct Tabla {
+    estados: [EstadoC; MAX_ESTADOS_C],
+    cantidad: usize,
+    /// Mirar BM_STS antes de C3 (AMD Zen).
+    revisar_bus: bool,
+    /// Vaciar la caché antes de C3 (los demás).
+    vaciar_cache_c3: bool,
+    /// MWAIT sale con IF = 0.
+    mwait_con_if_apagado: bool,
+}
+
+/// Cuentas de una CPU. Solo las escribe su CPU; las demás las leen.
+struct Cuentas {
+    entradas: [AtomicU64; MAX_ESTADOS_C],
+    tiempo_ns: [AtomicU64; MAX_ESTADOS_C],
+    intercepciones: [AtomicU64; MAX_ESTADOS_C],
+    historial: [AtomicU32; MAX_ESTADOS_C],
+    /// Tipo del estado en que está ahora (0 = trabajando).
+    actual: AtomicU32,
+}
+
+impl Cuentas {
+    const NUEVAS: Cuentas = Cuentas {
+        entradas: [const { AtomicU64::new(0) }; MAX_ESTADOS_C],
+        tiempo_ns: [const { AtomicU64::new(0) }; MAX_ESTADOS_C],
+        intercepciones: [const { AtomicU64::new(0) }; MAX_ESTADOS_C],
+        historial: [const { AtomicU32::new(0) }; MAX_ESTADOS_C],
+        actual: AtomicU32::new(0),
+    };
+}
+
+static TABLAS: PorCpu<Una<Tabla>> = PorCpu([const { Una::new() }; MAX_CPUS]);
+static CUENTAS: PorCpu<Cuentas> = PorCpu([const { Cuentas::NUEVAS }; MAX_CPUS]);
+
+/// Lo que se publica de un estado para las mediciones.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EstadisticaEstadoC {
+    /// 1 = C1, 2 = C2, 3 = C3.
+    pub tipo: u8,
+    pub latencia_ns: u64,
+    /// Veces que se entró.
+    pub entradas: u64,
+    /// Tiempo total dentro, medido con el TSC.
+    pub tiempo_ns: u64,
+    /// Veces que se despertó antes de la residencia del estado.
+    pub intercepciones: u64,
+}
+
+/// Convierte un elemento de `_CST` en un estado utilizable.
+fn convertir(e: &aml::EstadoC, c: &Caracteristicas, uid: u32) -> Option<EstadoC> {
+    let entrada = match e.registro.espacio {
+        ESPACIO_FFH => match e.registro.desplazamiento_bits {
+            CLASE_FFH_MWAIT if c.mwait => Entrada::Mwait(e.registro.direccion as u32),
+            CLASE_FFH_MWAIT => {
+                crate::aviso!("energía: _CST del procesador {} pide MWAIT y la CPU no lo tiene; se omite C{}", uid, e.tipo);
+                return None;
+            }
+            CLASE_FFH_HLT => Entrada::Hlt,
+            clase => {
+                crate::aviso!("energía: _CST del procesador {}: clase de hardware fijo {} desconocida; se omite C{}", uid, clase, e.tipo);
+                return None;
+            }
+        },
+        ESPACIO_PUERTOS => match u16::try_from(e.registro.direccion) {
+            Ok(puerto) => Entrada::Puerto(puerto),
+            Err(_) => {
+                crate::aviso!("energía: _CST del procesador {}: puerto {:#x} fuera de rango; se omite", uid, e.registro.direccion);
+                return None;
+            }
+        },
+        espacio => {
+            crate::aviso!("energía: _CST del procesador {}: espacio {} no soportado; se omite C{}", uid, espacio, e.tipo);
+            return None;
+        }
+    };
+    if !(1..=3).contains(&e.tipo) {
+        crate::aviso!("energía: _CST del procesador {}: tipo C{} inválido; se omite", uid, e.tipo);
+        return None;
+    }
+    let latencia_ns = u64::from(e.latencia_us).max(1) * 1000;
+    Some(EstadoC {
+        tipo: e.tipo,
+        entrada,
+        latencia_ns,
+        residencia_ns: latencia_ns * FACTOR_RESIDENCIA,
+        potencia_mw: e.potencia_mw,
+    })
+}
+
+/// Arma la tabla de estados de un procesador desde su `_CST`.
+fn construir(uid: u32, c: &Caracteristicas) -> Tabla {
+    let mut tabla = Tabla {
+        estados: [EstadoC::VACIO; MAX_ESTADOS_C],
+        cantidad: 0,
+        revisar_bus: c.es_amd() && c.familia >= 0x17,
+        vaciar_cache_c3: !(c.es_amd() && c.familia >= 0x17),
+        mwait_con_if_apagado: c.mwait_interrupcion_despierta,
+    };
+    for e in aml::estados_c(uid) {
+        let Some(estado) = convertir(&e, c, uid) else { continue };
+        if tabla.cantidad == MAX_ESTADOS_C {
+            crate::aviso!("energía: el procesador {} declara más de {} estados C; se ignoran los demás", uid, MAX_ESTADOS_C);
+            break;
+        }
+        tabla.estados[tabla.cantidad] = estado;
+        tabla.cantidad += 1;
+    }
+    // Del más somero al más hondo por residencia (y tipo, si empatan).
+    tabla.estados[..tabla.cantidad].sort_unstable_by_key(|e| (e.residencia_ns, e.tipo));
+    if tabla.cantidad == 0 || tabla.estados[0].tipo != 1 {
+        // Sin C1 propio: se agrega el de siempre al principio.
+        let latencia_ns = LATENCIA_C1_SIN_CST_US * 1000;
+        let c1 = EstadoC {
+            tipo: 1,
+            entrada: if c.mwait { Entrada::Mwait(0) } else { Entrada::Hlt },
+            latencia_ns,
+            residencia_ns: latencia_ns * FACTOR_RESIDENCIA,
+            potencia_mw: 0,
+        };
+        let fin = tabla.cantidad.min(MAX_ESTADOS_C - 1);
+        tabla.estados.copy_within(0..fin, 1);
+        tabla.estados[0] = c1;
+        tabla.cantidad = fin + 1;
+    }
+    tabla
+}
+
+fn nombre_entrada(entrada: Entrada) -> (&'static str, u32) {
+    match entrada {
+        Entrada::Hlt => ("HLT", 0),
+        Entrada::Mwait(pista) => ("MWAIT", pista),
+        Entrada::Puerto(puerto) => ("puerto", u32::from(puerto)),
+    }
+}
+
+/// Lee el `_CST` de cada CPU en línea y arma sus tablas. En la CPU de
+/// arranque, con el intérprete AML listo (lo llama `energia::iniciar`).
+pub fn iniciar() {
+    let c = caracteristicas::caracteristicas();
+    for datos in percpu::todas() {
+        let indice = datos.indice();
+        let Some(una) = TABLAS.de(indice) else { continue };
+        if una.esta_iniciada() {
+            continue;
+        }
+        let tabla = construir(datos.uid_acpi(), c);
+        if indice == 0 {
+            for e in &tabla.estados[..tabla.cantidad] {
+                let (nombre, valor) = nombre_entrada(e.entrada);
+                crate::info!(
+                    "energía: C{} por {} {:#x}, salida {} µs, residencia {} µs, {} mW",
+                    e.tipo,
+                    nombre,
+                    valor,
+                    e.latencia_ns / 1000,
+                    e.residencia_ns / 1000,
+                    e.potencia_mw
+                );
+            }
+        }
+        let _ = una.iniciar(tabla);
+    }
+}
+
+/// Cantidad de estados C de la CPU `cpu` (0 si todavía no hay tabla).
+pub fn cantidad_estados(cpu: usize) -> usize {
+    TABLAS.de(cpu).and_then(Una::intentar_obtener).map_or(0, |t| t.cantidad)
+}
+
+/// Índice del estado más hondo cuya residencia cabe en `ns`.
+fn cubo(tabla: &Tabla, ns: u64) -> usize {
+    let mut elegido = 0;
+    for (i, e) in tabla.estados[..tabla.cantidad].iter().enumerate() {
+        if e.residencia_ns <= ns {
+            elegido = i;
+        }
+    }
+    elegido
+}
+
+/// Elige el estado (ver la documentación del módulo).
+fn elegir(tabla: &Tabla, cuentas: &Cuentas, esperado_ns: u64) -> usize {
+    let candidato = cubo(tabla, esperado_ns);
+    if candidato == 0 {
+        return 0;
+    }
+    let peso = |i: usize| u64::from(cuentas.historial[i].load(Ordering::Relaxed));
+    let total: u64 = (0..tabla.cantidad).map(peso).sum();
+    let cortos: u64 = (0..candidato).map(peso).sum();
+    if total == 0 || cortos * 2 <= total {
+        return candidato;
+    }
+    let mut acumulado = 0u64;
+    for i in 0..candidato {
+        acumulado += peso(i);
+        if acumulado * 2 >= cortos {
+            return i;
+        }
+    }
+    candidato
+}
+
+/// Anota un despertar: entradas, tiempo, intercepción e historial.
+fn anotar(tabla: &Tabla, cuentas: &Cuentas, elegido: usize, dormido_ns: u64) {
+    cuentas.entradas[elegido].fetch_add(1, Ordering::Relaxed);
+    cuentas.tiempo_ns[elegido].fetch_add(dormido_ns, Ordering::Relaxed);
+    let real = cubo(tabla, dormido_ns);
+    if real < elegido {
+        cuentas.intercepciones[elegido].fetch_add(1, Ordering::Relaxed);
+    }
+    for (i, h) in cuentas.historial[..tabla.cantidad].iter().enumerate() {
+        let viejo = h.load(Ordering::Relaxed);
+        let mut nuevo = viejo - (viejo >> DECAIMIENTO);
+        if i == real {
+            nuevo = nuevo.saturating_add(PESO_MUESTRA);
+        }
+        h.store(nuevo, Ordering::Relaxed);
+    }
+}
+
+/// MONITOR sobre `direccion`.
+fn monitor(direccion: u64) {
+    // SEGURIDAD: MONITOR solo arma la vigilancia de la línea de `direccion`,
+    // que es memoria del núcleo mapeada; ECX y EDX en 0 (sin extensiones ni pistas).
+    unsafe {
+        asm!("monitor", in("rax") direccion, in("ecx") 0u32, in("edx") 0u32, options(nostack, preserves_flags));
+    }
+}
+
+/// Entra al estado. Devuelve `true` si las interrupciones ya quedaron habilitadas.
+fn entrar(tabla: &Tabla, estado: &EstadoC) -> bool {
+    match estado.entrada {
+        Entrada::Hlt => {
+            // SEGURIDAD: es el hilo inactivo, sin candados tomados; `sti; hlt`
+            // no pierde la interrupción que llegue entre las dos.
+            unsafe { registros::habilitar_y_detener() };
+            true
+        }
+        Entrada::Mwait(pista) => {
+            let marca = percpu::actual().reprogramar_pendiente();
+            monitor(core::ptr::from_ref(marca) as u64);
+            if marca.load(Ordering::Acquire) {
+                return false;
+            }
+            if tabla.mwait_con_if_apagado {
+                // SEGURIDAD: MWAIT con ECX = 1 sale ante cualquier
+                // interrupción aunque IF = 0 (CPUID 5 ECX bit 1 lo anuncia); la
+                // pista es la de `_CST`.
+                unsafe {
+                    asm!("mwait", in("eax") pista, in("ecx") MWAIT_ROMPER_CON_INTERRUPCION, options(nostack, preserves_flags));
+                }
+                false
+            } else {
+                // SEGURIDAD: hilo inactivo sin candados; `sti` deja pasar
+                // MWAIT antes de aceptar interrupciones, así que ninguna se pierde.
+                unsafe { asm!("sti", "mwait", in("eax") pista, in("ecx") 0u32, options(nostack)) };
+                true
+            }
+        }
+        Entrada::Puerto(puerto) => {
+            if estado.tipo >= 3 && tabla.vaciar_cache_c3 {
+                registros::wbinvd();
+            }
+            // SEGURIDAD: leer el puerto P_LVLx que da `_CST` es la forma que
+            // ACPI define para entrar al estado; no tiene otro efecto.
+            let _ = unsafe { registros::entrada_puerto_8(puerto) };
+            registros_acpi::leer_temporizador_pm();
+            false
+        }
+    }
+}
+
+/// Duerme esta CPU hasta la próxima interrupción, en el estado C que conviene
+/// para dormir `esperado_ns`. La llama el hilo inactivo de cada CPU con las
+/// interrupciones apagadas; vuelve con ellas habilitadas.
+pub fn reposo(esperado_ns: u64) {
+    let cpu = percpu::indice();
+    let Some(tabla) = TABLAS.de(cpu).and_then(Una::intentar_obtener) else {
+        // Antes de `energia::iniciar`: C1 por HLT.
+        // SEGURIDAD: hilo inactivo, sin candados; `sti; hlt` no pierde interrupciones.
+        unsafe { registros::habilitar_y_detener() };
+        return;
+    };
+    let cuentas = &CUENTAS.0[cpu];
+    let mut elegido = elegir(tabla, cuentas, esperado_ns);
+    if tabla.estados[elegido].tipo >= 3 && tabla.revisar_bus && registros_acpi::actividad_bus_maestro() {
+        while elegido > 0 && tabla.estados[elegido].tipo >= 3 {
+            elegido -= 1;
+        }
+    }
+    let estado = &tabla.estados[elegido];
+    cuentas.actual.store(u32::from(estado.tipo), Ordering::Relaxed);
+    let inicio = registros::leer_tsc();
+    let habilitadas = entrar(tabla, estado);
+    let fin = registros::leer_tsc();
+    cuentas.actual.store(0, Ordering::Relaxed);
+    anotar(tabla, cuentas, elegido, crate::reloj::tsc_a_ns(fin.wrapping_sub(inicio)));
+    super::frecuencia::al_salir_de_reposo();
+    if !habilitadas {
+        // SEGURIDAD: el hilo inactivo no tiene candados tomados; el contrato
+        // de `reposo` es volver con las interrupciones habilitadas.
+        unsafe { registros::habilitar_interrupciones() };
+    }
+}
+
+/// Estadísticas de los estados C de la CPU `cpu`: los estados, cuántos hay y
+/// en cuál está ahora (0 = trabajando).
+pub fn estadisticas(cpu: usize) -> Option<([EstadisticaEstadoC; MAX_ESTADOS_C], usize, u8)> {
+    let tabla = TABLAS.de(cpu)?.intentar_obtener()?;
+    let cuentas = CUENTAS.de(cpu)?;
+    let mut salida = [EstadisticaEstadoC::default(); MAX_ESTADOS_C];
+    for (i, e) in tabla.estados[..tabla.cantidad].iter().enumerate() {
+        salida[i] = EstadisticaEstadoC {
+            tipo: e.tipo,
+            latencia_ns: e.latencia_ns,
+            entradas: cuentas.entradas[i].load(Ordering::Relaxed),
+            tiempo_ns: cuentas.tiempo_ns[i].load(Ordering::Relaxed),
+            intercepciones: cuentas.intercepciones[i].load(Ordering::Relaxed),
+        };
+    }
+    Some((salida, tabla.cantidad, cuentas.actual.load(Ordering::Relaxed) as u8))
+}

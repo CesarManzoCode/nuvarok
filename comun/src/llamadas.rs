@@ -603,6 +603,10 @@ pub enum Llamada {
     EnergiaEventosObtener = 197,
     /// (recurso) -> máscara de `evento_energia` pendientes (y los limpia).
     EnergiaEventos = 198,
+    /// (recurso, puerto, clave) -> 0. Las notificaciones del AML que no son botones
+    /// ni tapa llegan a ese puerto como paquetes `NOTIFICACION_ACPI` con esa clave.
+    /// Un nuevo registro reemplaza al anterior.
+    EnergiaNotificaciones = 199,
 
     // --- Mediciones, contadores y depuración --------------------------------
     /// (recurso, cpu, *MedicionesCpu) -> 0.
@@ -993,6 +997,10 @@ pub mod paquete {
     pub const PAGINADOR_SUCIAS: u32 = 6;
     /// Acceso de un invitado atrapado por `MaquinaTrampa`.
     pub const TRAMPA_INVITADO: u32 = 7;
+    /// Notificación del AML (`EnergiaNotificaciones`): `datos[0]` = valor |
+    /// segmentos << 8 | truncada << 16; `datos[1..4]` = los últimos segmentos de
+    /// la ruta, 4 bytes cada uno, de izquierda a derecha.
+    pub const NOTIFICACION_ACPI: u32 = 8;
 }
 
 /// Paquete de un puerto.
@@ -1288,6 +1296,10 @@ pub mod evento_energia {
     pub const ALARMA_RELOJ: u32 = 1 << 2;
     pub const REANUDADO: u32 = 1 << 3;
     pub const TAPA: u32 = 1 << 4;
+    /// El sistema va a suspender: el programa se prepara y da su conformidad con
+    /// su siguiente `EnergiaEventos`. Si alguno no responde en 5 s, la suspensión
+    /// se cancela (`PlazoVencido`) y llega `REANUDADO`.
+    pub const SUSPENDIENDO: u32 = 1 << 5;
 }
 
 /// Mediciones de una CPU.

@@ -1,0 +1,236 @@
+---
+id: energia
+tipo: declaracion
+capa: base
+codigo: nucleo/src/energia/
+depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro]
+decisiones: [D-011, D-029, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: nucleo/src/energia/suspension.rs#ensamblador
+    huella: ""
+    motivo: "`nuvarok_energia_guardar_y_llamar` y `nuvarok_energia_reanudar_64` dependen de la disposición de `ContextoCpu` (registros en los desplazamientos 0 a 48, primer campo) y del contrato de entrada del trampolín de `cpu`; un desplazamiento mal puesto despierta con la pila de otro."
+  - ruta: nucleo/src/energia/suspension.rs#secuencia
+    huella: ""
+    motivo: "El orden de `suspender`, `coordinar`, `entrar_s3`, `reanudar_en_rust` y `reanudar_secundarias` es el que exige ACPI y la arquitectura: `_PTS` antes de estacionar, caché vaciada antes de SLP_EN, `cpu::reanudar_esta_cpu` antes de tocar GS, XCR0 después de CR4, la CR3 con PCID al final, `_WAK` después de despertar las secundarias. Cualquier cambio de orden se prueba con una suspensión real."
+  - ruta: nucleo/src/energia/reposo.rs#entrar
+    huella: ""
+    motivo: "Entrar a un estado C sin perder la interrupción que despierta: `sti` justo antes de `hlt`/`mwait`, MWAIT con ECX = 1 solo si la CPU lo anuncia, y la lectura del puerto con IF = 0 seguida de la del temporizador PM."
+---
+
+# energia
+
+Reposo de las CPU (estados C), frecuencia del procesador (CPPC o estados P),
+apagado (S5), reinicio, suspensión a RAM (S3), eventos de ACPI (SCI, eventos
+fijos, GPE, notificaciones) y temperatura. Investigación de base:
+[I-013](../investigacion/externa/I-013.md).
+
+## Qué hace y qué promete
+
+Se construye según [D-029](../decisiones/D-029.md), con principios de los
+grandes y sin su código ([D-011](../decisiones/D-011.md),
+[D-045](../decisiones/D-045.md)). Todo fallo se registra completo
+([D-035](../decisiones/D-035.md)): los que pasan con las demás CPU detenidas o
+después de despertar de S3 se muestran con la pantalla de fallo.
+
+### Orden de uso
+1. `acpi::iniciar` y el intérprete AML, la memoria, `reloj::iniciar` (y
+   `reloj::iniciar_cpu` en cada CPU), `cpu::ioapic::iniciar`, el arranque de
+   las secundarias y `tareas::iniciar`.
+2. `energia::iniciar()` en la CPU de arranque, en contexto de hilo (no de
+   interrupción): registros de la FADT, apagado, tablas de estados C de cada
+   CPU, forma de control de frecuencia, temperatura, IOAPIC para S3,
+   contextos de suspensión, eventos (modo ACPI, GPE, SCI, hilo «energia») y
+   `iniciar_cpu` en todas las CPU por llamada remota. Si una parte falla la
+   registra, sigue y devuelve el primer error.
+3. `energia::reposo(esperado_ns)` funciona desde antes de `iniciar` (C1 por HLT).
+
+### Archivos
+- `mod.rs`: `iniciar`, `iniciar_cpu`, `estadisticas`, `info`, reexportes.
+- `registros_acpi.rs`: PM1 (estado, habilitación, control), bloques GPE,
+  temporizador PM, registros de hardware reducido, paso a modo ACPI y
+  escritura del estado de reposo. Las direcciones derivadas se arman una vez
+  y se leen al iniciar (quedan mapeadas antes de usarlas en una interrupción).
+- `reposo.rs`: estados C desde `_CST`; elección por tiempo esperado e
+  historial de despertares; entrada sin perder interrupciones; cuentas por CPU.
+- `frecuencia.rs`: CPPC por MSR o estados P de AMD; política del usuario;
+  gobernador por CPU con temporizador de 1 ms; impulso por `HWCR.CpbDis`.
+- `apagado.rs`: S5 y reinicio.
+- `suspension.rs`: S3 completo.
+- `plataforma.rs`: copia de los IOAPIC y participantes de la suspensión.
+- `eventos.rs`: SCI, eventos fijos, GPE, notificaciones del AML, suscripciones.
+- `temperatura.rs`: Tctl por SMN y el único acceso del núcleo al par
+  índice/dato SMN de la raíz (`leer_smn`).
+
+### Interfaz con el resto del núcleo
+- `reposo(esperado_ns: u64)`: la llama el hilo inactivo con las
+  interrupciones apagadas; vuelve con ellas habilitadas.
+- `estadisticas(cpu) -> Option<EstadisticasCpu>`: estados C (tipo, latencia,
+  entradas, tiempo, intercepciones), estado actual, último pedido del
+  gobernador y temperatura.
+- `info() -> InfoEnergia`; `politica()`, `fijar_politica(PoliticaFrecuencia)`.
+- `apagar() -> Result<Infallible, Error>`, `reiniciar() -> !`,
+  `suspender(Suspension) -> Result<(), Error>`.
+- `suscribir() -> Result<Arc<Evento>, Error>`, `leer_eventos() -> Result<u32, Error>`.
+- `reclamar_gpe(n, fn(u32, usize), dato)`, `rearmar_gpe(n)`, `soltar_gpe(n)`:
+  un GPE de una pieza del núcleo (controlador embebido). La función de la
+  dueña corre en la interrupción con el GPE deshabilitado.
+- `revisar_notificaciones()`: quien evalúe AML fuera de energía la llama
+  para que el hilo «energia» saque las notificaciones (energía es la única
+  que llama a `aml::notificaciones`).
+- `registrar_puerto_notificaciones(Arc<Puerto>, clave)`: puerto que recibe
+  las notificaciones del AML que no son de botones ni tapa.
+- `registrar_participante(&'static Participante)`: una pieza con estado de
+  hardware que se pierde en S3 (IOMMU, aparatos del núcleo). Sus funciones
+  corren en la CPU de arranque, con las interrupciones apagadas y las demás
+  CPU estacionadas; no pueden dormir, tomar cerrojos, pedir llamadas remotas
+  ni registrar participantes.
+- `leer_smn(direccion) -> Result<u32, Error>`, `temperatura_mc()`.
+
+### Llamadas
+`llamadas/energia.rs` atiende `EnergiaApagar`, `EnergiaReiniciar`,
+`EnergiaSuspender`, `EnergiaFrecuencia`, `EnergiaInfo`,
+`EnergiaEventosObtener` y `EnergiaEventos`; todas exigen un recurso con la
+parte `Energia`. `InfoEnergia.estados_reposo` tiene solo lo que el núcleo
+hace: S0, S3 y S5 si el firmware los declara.
+
+### Estados C
+Residencia objetivo = 2 × latencia de `_CST`. Candidato: el más hondo cuya
+residencia cabe en el tiempo hasta el próximo temporizador. Historial por CPU
+de la duración real de cada reposo, que decae un octavo por muestra; si más
+de la mitad de lo reciente cayó en estados más someros que el candidato, se
+elige el de la mediana. Antes de C3, en AMD 17h en adelante se mira BM_STS
+(si hubo actividad de bus se baja a C2); en los demás se vacía la caché. Sin
+`_CST` hay un solo C1 (MWAIT 0 o HLT). Monitor de MWAIT: la marca de
+reprogramar de la CPU.
+
+### Frecuencia
+Política (`PoliticaFrecuencia.modo`): 0 equilibrado (gobernador con margen
+5/4 entre el «más bajo no lineal» y el más alto, con impulso), 1 rendimiento
+(todo en el más alto, con impulso), 2 ahorro (gobernador sin margen, tope en
+el nominal, sin impulso), 3 fija (el valor pedido; con CPPC el impulso queda
+encendido si el valor pasa del nominal). La preferencia de energía (EPP) es
+la que pide el programa. El gobernador sube de inmediato y baja de a un
+octavo; sin trabajo y en el piso no se rearma, y la salida del reposo lo
+vuelve a armar. Al despertar de S3 cada CPU vuelve a activar CPPC y escribe
+lo último pedido.
+
+### Eventos
+La SCI va a la CPU de arranque (línea de la FADT, nivel y activa en bajo
+salvo sobrescritura de la MADT). El manejador limpia y anota los eventos
+fijos, deshabilita y anota cada GPE activo (por flanco además lo limpia) y
+despierta al hilo «energia», que evalúa `\_GPE._Lxx`/`_Exx`, limpia el estado
+(nivel) y vuelve a habilitar. En marcha se habilitan los GPE con método que
+no son de despertar, más los de botones y tapa (PNP0C0C, PNP0C0E, PNP0C0D).
+Botón de encendido (fijo o notificación 0x80 de PNP0C0C): se entrega a los
+programas suscritos; si no hay ninguno escuchando, apagado en orden (D-029).
+Botón de reposo y tapa se entregan; la alarma del reloj también.
+
+Cada proceso suscrito tiene un evento con `senales::ENERGIA` y una máscara de
+pendientes. `EnergiaEventos` limpia la señal y después toma la máscara.
+`evento_energia::SUSPENDIENDO` (bit 5, en `comun::llamadas`) avisa que se va a suspender; la siguiente
+`EnergiaEventos` del proceso después de leerlo es su conformidad.
+
+Notificaciones del AML que no son de botones ni tapa: al puerto registrado con
+`EnergiaNotificaciones(recurso, puerto, clave)`, un paquete de tipo
+`paquete::NOTIFICACION_ACPI` (8, en `comun::llamadas`) con `datos[0]` = valor |
+segmentos << 8 | truncada << 16 y `datos[1..4]` = los últimos 6 segmentos de
+la ruta (4 bytes cada uno).
+
+### Apagado y reinicio
+S5: `_PTS(5)` (si falla se registra y se apaga igual), demás CPU detenidas,
+interrupciones apagadas, GPE apagados y limpios, solo el botón de encendido
+habilitado, caché vaciada y SLP_TYP de `\_S5` con SLP_EN. A los 3 s sin
+apagarse, pantalla de fallo con cada paso. Reinicio: demás CPU detenidas,
+caché vaciada (el registro sobrevive al reinicio en caliente); registro de
+reinicio de la FADT si lo anuncia, 0xCF9 (0x02 y 0x06), 8042 (0xFE) y triple
+falta, cada uno con 500 ms.
+
+### Suspensión a RAM (S3)
+Solo S3; otro estado devuelve `NoSoportado`. Secuencia:
+1. Hilo que pide: aviso `EVENTO_SUSPENDIENDO` a todos los que escuchan salvo
+   su propio proceso y espera de su conformidad (5 s). Si vence, se cancela
+   con `PlazoVencido`, se registran los procesos que no respondieron y se
+   entrega `REANUDADO`.
+2. Alarma del reloj si `despertar_segundos` > 0; `_DSW`/`_PSW` de botones y
+   tapa; `_PTS(3)`.
+3. Llamada remota a todas las CPU: cada secundaria guarda CR0/CR3/CR4/CR8,
+   XCR0, EFER, STAR, LSTAR, CSTAR, SFMASK, FS, GS de usuario, TSC_AUX, PAT,
+   SPEC_CTRL, XSS, VM_HSAVE_PA (los que existen), DR0–DR3, DR6, DR7, MTRR y
+   el estado vectorial vivo; se estaciona (avisa, vacía su caché, gira). La
+   de arranque guarda lo mismo, espera a todas (5 s), corre los
+   participantes, copia los IOAPIC, llama a `reloj::suspender`, deja
+   habilitado solo lo que despierta, instala el trampolín con su entrada,
+   pone el vector de 32 bits de la FACS (el de 64 en 0), vacía la caché y
+   escribe SLP_TYP y SLP_EN. Si a los 3 s sigue despierta, no durmió.
+4. Al despertar: CR3, pila guardada, `cpu::reanudar_esta_cpu`, reposición
+   de lo guardado (lo que no coincide se reescribe; las MTRR con su
+   procedimiento), frecuencia. Después PIC enmascarado, IOAPIC,
+   `reloj::reanudar`, participantes, modo ACPI, eventos en marcha (la causa
+   queda en PM1) y cada secundaria con INIT-SIPI-SIPI hacia la misma entrada
+   y su contexto (`reloj::reanudar_cpu` en cada una).
+5. Hilo: `_WAK(3)`, desarmado de aparatos, alarma cancelada, fin del aviso y
+   `REANUDADO` (más `ALARMA_RELOJ` si despertó por el reloj).
+
+Si falla antes de dormir: se deshace en orden inverso, `_WAK(3)` y la llamada
+devuelve el error (`PlazoVencido` si una CPU no se estacionó, el del
+participante, `Hardware` si la máquina no durmió…) con el detalle en el
+registro. Si falla después de despertar: pantalla de fallo.
+
+## Se toca libremente
+- Mensajes del registro.
+- Las constantes de tiempo del gobernador (periodo, holgura, margen,
+  velocidad de bajada) y del historial de estados C.
+- La lista de aparatos que despiertan de S3 (hoy botones y tapa).
+
+## No tocar sin revisar
+- `suspension.rs#ensamblador`: las rutinas dependen del primer campo de
+  `ContextoCpu` (rbx, rbp, r12–r15, rsp en 0..48) y del contrato de entrada
+  del trampolín (`rdi` = contexto, `rsi` = CR3, la pila no se usa antes de
+  cargar la CR3). `reanudar_en_rust` no puede tocar GS, candados ni el
+  registro antes de `cpu::reanudar_esta_cpu`.
+- `suspension.rs#secuencia`: ver el motivo arriba; cada paso de la sección
+  «Suspensión a RAM» tiene su lugar por una regla de ACPI o de la arquitectura.
+- `reposo.rs#entrar`: perder la interrupción que despierta deja una CPU
+  dormida hasta el próximo evento ajeno.
+
+## Dónde tener más cuidado
+- Requisitos sobre otras piezas: `reloj::suspender()` (solo anota; nada
+  cambia), `reloj::reanudar() -> Result<(), Error>` (CPU de arranque,
+  interrupciones apagadas: HPET, escala, TSC que no retrocede respecto de lo
+  anotado, hora de pared del RTC, página de tiempo, temporizador del APIC) y
+  `reloj::reanudar_cpu() -> Result<(), Error>` (cada secundaria: sincroniza
+  su TSC con la de arranque, que mientras tanto llama a
+  `atender_sincronizacion_tsc`, y rearma su temporizador del APIC). Ninguna
+  de las tres puede pedir llamadas remotas. Si el TSC retrocede, las esperas
+  vigiladas (`sinc::Vigilancia`) que cruzan la suspensión dan un bloqueo falso.
+- `tareas::planificador::utilizacion(cpu)` se llama desde el temporizador
+  del gobernador, en interrupción: tiene que ser una lectura sin candados
+  durmientes.
+- `ColaEspera::despertar_todos` se llama desde la SCI y desde la llamada
+  remota de la suspensión (interrupciones apagadas).
+- La SCI es de energía: `aparatos` no debe reclamar su GSI.
+- `leer_smn` es el único acceso al par índice/dato SMN de 00:00.0; otra
+  pieza que lo use sin pasar por aquí rompe la lectura de ambas.
+- Una CPU en `ipi::llamar_en` esperando a la CPU de arranque mientras ésta
+  coordina la suspensión se estaciona dentro de su espera; vuelve a esperar
+  al despertar (su vigilancia depende del TSC continuo de arriba).
+- `EVENTO_SUSPENDIENDO` (bit 5) y `PAQUETE_NOTIFICACION_ACPI` (8) están
+  definidos en energía y no en `comun`; no hay llamada para registrar el
+  puerto de notificaciones ni campo de impulso en `PoliticaFrecuencia`.
+- Los participantes corren con el candado de la lista tomado.
+
+## Pruebas
+Pendientes; ninguna escrita todavía. Lo que hay que verificar en la máquina
+real, arrancando desde USB:
+- Estados C: las cuentas de `estadisticas` crecen en C1, C2 y C3 con la
+  máquina inactiva y el tiempo dentro se acerca al tiempo inactivo.
+- Frecuencia: con carga, el pedido sube al más alto; sin carga baja al piso
+  y el temporizador deja de rearmarse; `fija` y `rendimiento` se reflejan en
+  APERF/MPERF.
+- Botón de encendido con y sin programa suscrito.
+- S5 y reinicio desde una llamada.
+- S3 con el botón y con la alarma del reloj: todas las CPU vuelven, el
+  reloj sigue, las interrupciones de aparatos llegan y los programas reciben
+  `REANUDADO`.
+- Temperatura coherente con la de la placa.
