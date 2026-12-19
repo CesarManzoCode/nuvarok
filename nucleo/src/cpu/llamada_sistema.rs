@@ -74,6 +74,7 @@ pub(super) unsafe fn activar_en_esta_cpu() {
 extern "C" fn atender_llamada(marco: &mut MarcoInterrupcion) -> u8 {
     // SEGURIDAD: se entra desde usuario sin candados tomados y con la pila del
     // núcleo del hilo; el núcleo atiende llamadas con interrupciones habilitadas.
+    crate::tareas::entrada_desde_usuario();
     unsafe { registros::habilitar_interrupciones() };
     crate::llamadas::despachar(marco);
     registros::deshabilitar_interrupciones();

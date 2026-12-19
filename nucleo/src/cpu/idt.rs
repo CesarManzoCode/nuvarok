@@ -126,6 +126,10 @@ pub(super) unsafe fn cargar() {
 
 /// Destino de la entrada común (todos los vectores salvo los paranoicos).
 pub(super) extern "C" fn despachar_interrupcion(marco: &mut MarcoInterrupcion) {
+    if marco.es_usuario() {
+        // Antes de que el manejador habilite interrupciones (la puerta las apagó).
+        crate::tareas::entrada_desde_usuario();
+    }
     match marco.vector {
         EXCEPCION_FALLO_PAGINA => crate::memoria::fallo::fallo_de_pagina(marco),
         0..=31 => crate::fallos::excepcion(marco),

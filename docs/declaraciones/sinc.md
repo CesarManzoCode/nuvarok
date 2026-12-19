@@ -3,7 +3,7 @@ id: sinc
 tipo: declaracion
 capa: base
 codigo: nucleo/src/sinc/
-depende_de: [nucleo, cpu, reloj, fallos]
+depende_de: [nucleo, cpu, reloj, fallos, tareas]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: []
 zonas_protegidas: []
@@ -11,9 +11,11 @@ zonas_protegidas: []
 
 # sinc
 
-Sincronización del núcleo: candados giratorios e inicialización única.
-Investigación de base: [I-006](../investigacion/externa/I-006.md) (parte 11) e
-[I-008](../investigacion/externa/I-008.md) (secciones 10 y 11).
+Sincronización del núcleo: candados giratorios, inicialización única,
+cerrojo durmiente con herencia de prioridad y RCU.
+Investigación de base: [I-006](../investigacion/externa/I-006.md) (parte 11),
+[I-008](../investigacion/externa/I-008.md) (secciones 10 y 11) e
+[I-010](../investigacion/externa/I-010.md) (sección 9).
 
 ## Qué hace y qué promete
 
@@ -51,14 +53,41 @@ colgar la máquina en silencio ([D-035](../decisiones/D-035.md)).
   `intentar_obtener() -> Option<&T>`, `esta_iniciada()`.
 - Después de iniciada se lee sin candado.
 
-### Lo que falta en esta pieza
-`Cerrojo<T>` (durmiente, con herencia de prioridad) y `Rcu` dependen de los
-hilos y del planificador; se escriben junto con `tareas`.
+### `Cerrojo<T>` (durmiente, con herencia de prioridad)
+Escrito el 2026-12-19 junto con `tareas`, de cuyos hilos depende.
+- `Cerrojo::new(T)` (constante), `lock() -> GuardaCerrojo<T>` (`Deref` y
+  `DerefMut`), `try_lock()`, `get_mut`, `into_inner`, `esta_tomado()`.
+  `Sync` si `T: Send`.
+- Sin competencia, tomar y soltar son una comparación e intercambio sobre
+  una palabra (dueño + bit de «hay quien espera»).
+- Con competencia, el que espera se encola por prioridad, le dona su
+  prioridad al dueño y a la cadena de dueños (`tareas::herencia`) y duerme;
+  al soltar, el dueño entrega el cerrojo directamente al primero de la cola.
+- La espera no se interrumpe. Tomarlo dos veces desde el mismo hilo, o un
+  ciclo de esperas entre cerrojos, es pánico con el motivo.
+- Antes de que haya hilos (arranque) gira en lugar de dormir, con la misma
+  vigilancia de 5 s que los candados.
+- No se toma con interrupciones apagadas ni con un `Candado` tomado: si
+  tuviera que esperar, es pánico con el motivo.
+
+### `rcu` (lectura sin candados)
+Escrito el 2026-12-19 junto con `tareas`.
+- `rcu::leer(|| …)` o `rcu::abrir_lectura() -> GuardaRcu`: el lector no
+  toma nada; mientras lee no puede dormir ni ceder la CPU.
+- `rcu::sincronizar()`: duerme hasta que termina un periodo de gracia
+  (toda CPU en línea pasó por un estado quieto sin lectores: cambio de
+  hilo, vuelta a usuario o vuelta del bucle inactivo); manda la IPI de
+  revisión a las que faltan.
+- `rcu::diferir(Box<dyn FnOnce() + Send>)`: corre el trabajo después de un
+  periodo, en el hilo del núcleo «rcu», en tandas.
+- `rcu::lectores_en_esta_cpu()` (diagnóstico; `tareas` no deja dormir
+  dentro de una lectura).
 
 ## Se toca libremente
 Los cuerpos de las funciones, mientras se conserven los contratos de arriba
 (nombres, orden de llegada, interrupciones apagadas mientras se tiene un
-candado, vigilancia de 5 s).
+candado, vigilancia de 5 s, entrega directa del `Cerrojo`, periodos de
+gracia de RCU).
 
 ## No tocar sin revisar
 Nada de esta pieza es zona protegida. El protocolo de tickets y de
@@ -73,6 +102,10 @@ liberar al soltar) en cualquier cambio.
 - `forzar_desbloqueo` solo con las demás CPU detenidas.
 - Las CPU secundarias no toman candados antes de cargar su GS
   (`cpu::reanudar_esta_cpu` lo hace primero).
+- `Cerrojo` va siempre por fuera de los `Candado` en el orden de candados
+  (ver la declaración `tareas`).
+- `rcu::diferir` despierta al hilo «rcu»: no se llama con candados del
+  planificador tomados.
 
 ## Pruebas
 No hay pruebas automáticas ([D-038](../decisiones/D-038.md)). La prueba real es
