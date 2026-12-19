@@ -14,6 +14,18 @@
 //!   registros generales, las banderas aritméticas y el estado vectorial se
 //!   conservan.
 //!
+//! # Arranque de hilos y programas
+//! `ProcesoIniciar` y `HiloIniciar` arrancan el hilo en `entrada` con
+//! `rdi = arg0`, `rsi = arg1`, el resto de los registros generales en 0, el
+//! estado vectorial limpio y `rsp = (pila & !15) - 8`, con un 0 en `[rsp]`
+//! como dirección de retorno: la entrada puede ser una función normal
+//! `extern "C" fn(u64, u64) -> !`. Todos los programas son ELF
+//! independientes de posición (static-pie); el cargador del núcleo los pone en
+//! una base aleatoria y aplica sus reubicaciones `R_X86_64_RELATIVE`.
+//!
+//! El primer programa (`inicio`) recibe en `rdi` la manija de un canal con el
+//! `MensajeInicial` y en `rsi` la base donde quedó cargado.
+//!
 //! # Tiempo
 //! Todos los plazos son instantes absolutos del reloj monotónico, en
 //! nanosegundos desde el arranque (`Instante`). `PLAZO_INFINITO` nunca vence.
