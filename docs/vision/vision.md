@@ -1,4 +1,4 @@
-# 00 · Visión y origen
+# Visión y origen
 
 ## De dónde nace
 

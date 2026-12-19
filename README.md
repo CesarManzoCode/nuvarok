@@ -8,11 +8,8 @@ Todo lo decide el usuario, y lo que no se decida es lo normal en una máquina Li
 
 ## Documentación
 
-| # | Documento |
-|---|-----------|
-| 00 | [Visión y origen](docs/00-vision.md) |
-| 01 | [Principios](docs/01-principios.md) |
-| 02 | [Registro de decisiones](docs/02-decisiones.md) |
-| 03 | [Alcance](docs/03-alcance.md) |
-| 04 | [Código de Linux y licencia GPL](docs/04-codigo-ajeno-y-licencias.md) |
-| 05 | [Máquina de César](docs/05-maquina-objetivo.md) |
+Todo empieza en el [mapa](docs/mapa.md).
+
+## Licencia
+
+[MIT](LICENSE).
