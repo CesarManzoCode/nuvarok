@@ -1,0 +1,1953 @@
+//! Llamadas al núcleo: la capa más baja de la biblioteca.
+//!
+//! `syscall0` … `syscall6` ejecutan la instrucción `syscall` con la convención
+//! de `comun::llamadas` (número en `rax`; argumentos en `rdi`, `rsi`, `rdx`,
+//! `r10`, `r8`, `r9`; resultado en `rax` y segundo valor en `rdx`; `rcx` y `r11`
+//! se destruyen). Encima hay una función tipada por cada `Llamada`, que
+//! devuelve `Result<_, Error>` y toma referencias y slices en lugar de punteros
+//! y largos. Las que no se pueden hacer seguras (porque el efecto recae sobre
+//! el código o la memoria del propio proceso) son `unsafe fn` y dicen en
+//! `# Seguridad` lo que exigen.
+//!
+//! Las manijas se pasan aquí en bruto (`Bruta`, un `u32`); la propiedad y el
+//! cierre automático los da `manija::Manija`.
+
+use core::arch::asm;
+use core::mem::MaybeUninit;
+use core::sync::atomic::AtomicU32;
+
+pub use comun::llamadas::Error;
+use comun::llamadas::{
+    self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores,
+    ElementoEspera, EstadoHuesped, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo, InfoManija,
+    InfoPantalla, InfoProceso, InfoRegion, Instante, Llamada, LlamadaCanal, ManijaEnMensaje,
+    MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria,
+    OperacionPaginador, Paquete, PlataformaInterrupcion, PoliticaFrecuencia, SalidaHuesped,
+    SalidaInvitado, Suspension, TipoRecurso, resultado,
+};
+
+/// Manija en bruto, tal como la ve el núcleo.
+pub type Bruta = interfaz::Manija;
+
+/// Lo que devuelve una llamada: `rax` (con signo) y `rdx`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retorno {
+    pub rax: i64,
+    pub rdx: u64,
+}
+
+impl Retorno {
+    /// `rax` como resultado.
+    pub const fn valor(self) -> Result<u64, Error> {
+        resultado(self.rax)
+    }
+
+    /// `rax` y `rdx` como resultado.
+    pub const fn par(self) -> Result<(u64, u64), Error> {
+        match resultado(self.rax) {
+            Ok(v) => Ok((v, self.rdx)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Solo importa si hubo error.
+    pub const fn nada(self) -> Result<(), Error> {
+        match resultado(self.rax) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Un valor de `rax` que es una manija.
+    pub fn manija(self) -> Result<Bruta, Error> {
+        let v = self.valor()?;
+        Bruta::try_from(v).map_err(|_| Error::Interno)
+    }
+
+    /// Un valor de `rax` que es un tamaño o una cuenta.
+    pub fn tamano(self) -> Result<usize, Error> {
+        let v = self.valor()?;
+        usize::try_from(v).map_err(|_| Error::Interno)
+    }
+}
+
+/// Error de una llamada que escribe en un búfer del llamador. Cuando el error
+/// es `BuferChico`, `extra` trae lo que el núcleo dejó en `rdx` (el tamaño
+/// necesario; en los canales, `(manijas << 32) | bytes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorBufer {
+    pub error: Error,
+    pub extra: u64,
+}
+
+impl ErrorBufer {
+    fn desde(error: Error, rdx: u64) -> ErrorBufer {
+        ErrorBufer {
+            error,
+            extra: if error == Error::BuferChico { rdx } else { 0 },
+        }
+    }
+
+    /// `true` si el búfer no alcanzó.
+    pub const fn es_bufer_chico(&self) -> bool {
+        matches!(self.error, Error::BuferChico)
+    }
+
+    /// Bytes necesarios cuando la llamada es de canal.
+    pub const fn bytes_canal(&self) -> usize {
+        (self.extra & 0xffff_ffff) as usize
+    }
+
+    /// Manijas necesarias cuando la llamada es de canal.
+    pub const fn manijas_canal(&self) -> usize {
+        (self.extra >> 32) as usize
+    }
+}
+
+impl From<Error> for ErrorBufer {
+    fn from(error: Error) -> ErrorBufer {
+        ErrorBufer { error, extra: 0 }
+    }
+}
+
+impl From<ErrorBufer> for Error {
+    fn from(e: ErrorBufer) -> Error {
+        e.error
+    }
+}
+
+// ---------------------------------------------------------------------------
+// La instrucción `syscall`
+// ---------------------------------------------------------------------------
+
+/// Llamada sin argumentos.
+///
+/// # Seguridad
+/// Quien llama responde de que la llamada, con estos argumentos, no rompe las
+/// garantías de Rust (punteros válidos durante la llamada, direcciones y
+/// código del propio proceso que no se invalidan).
+#[inline(always)]
+pub unsafe fn syscall0(numero: Llamada) -> Retorno {
+    let rax: u64;
+    let rdx: u64;
+    // SEGURIDAD: la convención de llamada del núcleo conserva todos los
+    // registros salvo rax, rdx, rcx y r11, que se declaran como salidas.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") numero.numero() => rax,
+            lateout("rdx") rdx,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    Retorno {
+        rax: rax as i64,
+        rdx,
+    }
+}
+
+/// Llamada con un argumento. Ver `syscall0`.
+///
+/// # Seguridad
+/// Igual que `syscall0`.
+#[inline(always)]
+pub unsafe fn syscall1(numero: Llamada, a0: u64) -> Retorno {
+    let rax: u64;
+    let rdx: u64;
+    // SEGURIDAD: ver `syscall0`; `rdi` solo se lee.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") numero.numero() => rax,
+            in("rdi") a0,
+            lateout("rdx") rdx,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    Retorno {
+        rax: rax as i64,
+        rdx,
+    }
+}
+
+/// Llamada con dos argumentos. Ver `syscall0`.
+///
+/// # Seguridad
+/// Igual que `syscall0`.
+#[inline(always)]
+pub unsafe fn syscall2(numero: Llamada, a0: u64, a1: u64) -> Retorno {
+    let rax: u64;
+    let rdx: u64;
+    // SEGURIDAD: ver `syscall0`; `rdi` y `rsi` solo se leen.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") numero.numero() => rax,
+            in("rdi") a0,
+            in("rsi") a1,
+            lateout("rdx") rdx,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    Retorno {
+        rax: rax as i64,
+        rdx,
+    }
+}
+
+/// Llamada con tres argumentos. Ver `syscall0`.
+///
+/// # Seguridad
+/// Igual que `syscall0`.
+#[inline(always)]
+pub unsafe fn syscall3(numero: Llamada, a0: u64, a1: u64, a2: u64) -> Retorno {
+    let rax: u64;
+    let rdx: u64;
+    // SEGURIDAD: ver `syscall0`; `rdx` entra como argumento y sale como segundo valor.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") numero.numero() => rax,
+            in("rdi") a0,
+            in("rsi") a1,
+            inlateout("rdx") a2 => rdx,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    Retorno {
+        rax: rax as i64,
+        rdx,
+    }
+}
+
+/// Llamada con cuatro argumentos. Ver `syscall0`.
+///
+/// # Seguridad
+/// Igual que `syscall0`.
+#[inline(always)]
+pub unsafe fn syscall4(numero: Llamada, a0: u64, a1: u64, a2: u64, a3: u64) -> Retorno {
+    let rax: u64;
+    let rdx: u64;
+    // SEGURIDAD: ver `syscall3`; `r10` solo se lee.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") numero.numero() => rax,
+            in("rdi") a0,
+            in("rsi") a1,
+            inlateout("rdx") a2 => rdx,
+            in("r10") a3,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    Retorno {
+        rax: rax as i64,
+        rdx,
+    }
+}
+
+/// Llamada con cinco argumentos. Ver `syscall0`.
+///
+/// # Seguridad
+/// Igual que `syscall0`.
+#[inline(always)]
+pub unsafe fn syscall5(numero: Llamada, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> Retorno {
+    let rax: u64;
+    let rdx: u64;
+    // SEGURIDAD: ver `syscall3`; `r10` y `r8` solo se leen.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") numero.numero() => rax,
+            in("rdi") a0,
+            in("rsi") a1,
+            inlateout("rdx") a2 => rdx,
+            in("r10") a3,
+            in("r8") a4,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    Retorno {
+        rax: rax as i64,
+        rdx,
+    }
+}
+
+/// Llamada con seis argumentos. Ver `syscall0`.
+///
+/// # Seguridad
+/// Igual que `syscall0`.
+#[inline(always)]
+pub unsafe fn syscall6(
+    numero: Llamada,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+) -> Retorno {
+    let rax: u64;
+    let rdx: u64;
+    // SEGURIDAD: ver `syscall3`; `r10`, `r8` y `r9` solo se leen.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") numero.numero() => rax,
+            in("rdi") a0,
+            in("rsi") a1,
+            inlateout("rdx") a2 => rdx,
+            in("r10") a3,
+            in("r8") a4,
+            in("r9") a5,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    Retorno {
+        rax: rax as i64,
+        rdx,
+    }
+}
+
+/// Atajo interno: elige `syscallN` según la cantidad de argumentos.
+macro_rules! sys {
+    ($l:expr) => {
+        // SEGURIDAD: las funciones tipadas de este módulo solo pasan punteros
+        // sacados de referencias o slices vivos durante la llamada, con el
+        // largo de lo apuntado; las que no pueden garantizarlo son `unsafe fn`.
+        unsafe { syscall0($l) }
+    };
+    ($l:expr, $a:expr) => {
+        // SEGURIDAD: ver el primer brazo.
+        unsafe { syscall1($l, $a) }
+    };
+    ($l:expr, $a:expr, $b:expr) => {
+        // SEGURIDAD: ver el primer brazo.
+        unsafe { syscall2($l, $a, $b) }
+    };
+    ($l:expr, $a:expr, $b:expr, $c:expr) => {
+        // SEGURIDAD: ver el primer brazo.
+        unsafe { syscall3($l, $a, $b, $c) }
+    };
+    ($l:expr, $a:expr, $b:expr, $c:expr, $d:expr) => {
+        // SEGURIDAD: ver el primer brazo.
+        unsafe { syscall4($l, $a, $b, $c, $d) }
+    };
+    ($l:expr, $a:expr, $b:expr, $c:expr, $d:expr, $e:expr) => {
+        // SEGURIDAD: ver el primer brazo.
+        unsafe { syscall5($l, $a, $b, $c, $d, $e) }
+    };
+    ($l:expr, $a:expr, $b:expr, $c:expr, $d:expr, $e:expr, $f:expr) => {
+        // SEGURIDAD: ver el primer brazo.
+        unsafe { syscall6($l, $a, $b, $c, $d, $e, $f) }
+    };
+}
+
+/// Dirección de un valor como argumento de llamada.
+fn dir<T>(p: &T) -> u64 {
+    p as *const T as u64
+}
+
+/// Dirección de un valor mutable como argumento de llamada.
+fn dir_mut<T>(p: &mut T) -> u64 {
+    p as *mut T as u64
+}
+
+/// Dirección de un slice como argumento de llamada.
+fn dir_s<T>(s: &[T]) -> u64 {
+    s.as_ptr() as u64
+}
+
+/// Dirección de un slice mutable como argumento de llamada.
+fn dir_s_mut<T>(s: &mut [T]) -> u64 {
+    s.as_mut_ptr() as u64
+}
+
+// ---------------------------------------------------------------------------
+// Manijas y objetos
+// ---------------------------------------------------------------------------
+
+/// Cierra una manija.
+pub fn manija_cerrar(manija: Bruta) -> Result<(), Error> {
+    sys!(Llamada::ManijaCerrar, manija as u64).nada()
+}
+
+/// Duplica una manija con los derechos pedidos (`derechos::MISMOS` = los mismos).
+pub fn manija_duplicar(manija: Bruta, derechos: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::ManijaDuplicar, manija as u64, derechos as u64).manija()
+}
+
+/// Reemplaza una manija por otra con los derechos pedidos; cierra la original.
+pub fn manija_reemplazar(manija: Bruta, derechos: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::ManijaReemplazar, manija as u64, derechos as u64).manija()
+}
+
+/// Tipo, derechos e identificadores de una manija.
+pub fn manija_info(manija: Bruta) -> Result<InfoManija, Error> {
+    let mut info = MaybeUninit::<InfoManija>::uninit();
+    sys!(Llamada::ManijaInfo, manija as u64, info.as_mut_ptr() as u64).nada()?;
+    // SEGURIDAD: con éxito el núcleo escribió la estructura completa.
+    Ok(unsafe { info.assume_init() })
+}
+
+/// Espera a que alguna de las señales esté activa; devuelve las observadas.
+pub fn objeto_esperar(manija: Bruta, senales: u32, plazo: Instante) -> Result<u32, Error> {
+    let v = sys!(
+        Llamada::ObjetoEsperar,
+        manija as u64,
+        senales as u64,
+        plazo as u64
+    )
+    .valor()?;
+    Ok(v as u32)
+}
+
+/// Espera sobre varios objetos; devuelve el índice del primero satisfecho. Cada
+/// elemento recibe en `observadas` sus señales.
+pub fn objeto_esperar_varios(
+    elementos: &mut [ElementoEspera],
+    plazo: Instante,
+) -> Result<usize, Error> {
+    sys!(
+        Llamada::ObjetoEsperarVarios,
+        dir_s_mut(elementos),
+        elementos.len() as u64,
+        plazo as u64
+    )
+    .tamano()
+}
+
+/// Espera asíncrona: al cumplirse se encola un `Paquete` en el puerto.
+pub fn objeto_esperar_asincrono(
+    objeto: Bruta,
+    puerto: Bruta,
+    clave: u64,
+    senales: u32,
+    modo: u32,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::ObjetoEsperarAsincrono,
+        objeto as u64,
+        puerto as u64,
+        clave,
+        senales as u64,
+        modo as u64
+    )
+    .nada()
+}
+
+/// Cancela las esperas asíncronas con esa clave en el puerto.
+pub fn objeto_cancelar_espera(puerto: Bruta, clave: u64) -> Result<(), Error> {
+    sys!(Llamada::ObjetoCancelarEspera, puerto as u64, clave).nada()
+}
+
+/// Cambia señales de usuario de un objeto.
+pub fn objeto_senalar(manija: Bruta, limpiar: u32, poner: u32) -> Result<(), Error> {
+    sys!(
+        Llamada::ObjetoSenalar,
+        manija as u64,
+        limpiar as u64,
+        poner as u64
+    )
+    .nada()
+}
+
+/// Cambia señales de usuario del otro extremo de un par.
+pub fn objeto_senalar_par(manija: Bruta, limpiar: u32, poner: u32) -> Result<(), Error> {
+    sys!(
+        Llamada::ObjetoSenalarPar,
+        manija as u64,
+        limpiar as u64,
+        poner as u64
+    )
+    .nada()
+}
+
+/// Lee una propiedad (ver `interfaz::propiedad`); devuelve los bytes escritos.
+pub fn objeto_leer_propiedad(
+    manija: Bruta,
+    propiedad: u32,
+    destino: &mut [u8],
+) -> Result<usize, Error> {
+    sys!(
+        Llamada::ObjetoLeerPropiedad,
+        manija as u64,
+        propiedad as u64,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .tamano()
+}
+
+/// Escribe una propiedad.
+pub fn objeto_escribir_propiedad(manija: Bruta, propiedad: u32, valor: &[u8]) -> Result<(), Error> {
+    sys!(
+        Llamada::ObjetoEscribirPropiedad,
+        manija as u64,
+        propiedad as u64,
+        dir_s(valor),
+        valor.len() as u64
+    )
+    .nada()
+}
+
+// ---------------------------------------------------------------------------
+// Consola, registro y azar
+// ---------------------------------------------------------------------------
+
+/// Escribe en la consola del núcleo y en su registro.
+pub fn consola_escribir(texto: &str) -> Result<(), Error> {
+    sys!(
+        Llamada::ConsolaEscribir,
+        texto.as_ptr() as u64,
+        texto.len() as u64
+    )
+    .nada()
+}
+
+/// Lee el registro del núcleo desde una secuencia. Devuelve los bytes leídos y
+/// la siguiente secuencia.
+pub fn registro_leer(
+    recurso: Bruta,
+    desde_secuencia: u64,
+    destino: &mut [u8],
+) -> Result<(usize, u64), Error> {
+    let (n, siguiente) = sys!(
+        Llamada::RegistroLeer,
+        recurso as u64,
+        desde_secuencia,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .par()?;
+    Ok((usize::try_from(n).map_err(|_| Error::Interno)?, siguiente))
+}
+
+/// Llena el búfer con bytes del generador aleatorio criptográfico del núcleo.
+pub fn azar_obtener(destino: &mut [u8]) -> Result<(), Error> {
+    sys!(
+        Llamada::AzarObtener,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .nada()
+}
+
+/// Agrega entropía al generador del núcleo.
+pub fn azar_agregar(datos: &[u8]) -> Result<(), Error> {
+    sys!(Llamada::AzarAgregar, dir_s(datos), datos.len() as u64).nada()
+}
+
+// ---------------------------------------------------------------------------
+// Tiempo
+// ---------------------------------------------------------------------------
+
+/// Nanosegundos monotónicos desde el arranque.
+pub fn reloj_monotonico() -> Result<Instante, Error> {
+    Ok(sys!(Llamada::RelojMonotonico).valor()? as Instante)
+}
+
+/// Nanosegundos desde 1970-01-01 00:00:00 UTC.
+pub fn reloj_pared() -> Result<i64, Error> {
+    Ok(sys!(Llamada::RelojPared).valor()? as i64)
+}
+
+/// Fija la hora de pared.
+pub fn reloj_pared_fijar(recurso: Bruta, nanosegundos_desde_1970: i64) -> Result<(), Error> {
+    sys!(
+        Llamada::RelojParedFijar,
+        recurso as u64,
+        nanosegundos_desde_1970 as u64
+    )
+    .nada()
+}
+
+/// Corrige la velocidad del reloj de pared en partes por mil millones.
+pub fn reloj_pared_ajustar(recurso: Bruta, ppb: i64) -> Result<(), Error> {
+    sys!(Llamada::RelojParedAjustar, recurso as u64, ppb as u64).nada()
+}
+
+/// Duerme hasta el plazo (instante monotónico absoluto).
+pub fn dormir(plazo: Instante) -> Result<(), Error> {
+    sys!(Llamada::Dormir, plazo as u64).nada()
+}
+
+/// Crea un temporizador. Con `TEMPORIZADOR_AVISA`, cada vencimiento envía el
+/// aviso `numero_aviso` al hilo `hilo` (manija con derecho `AVISAR`).
+pub fn temporizador_crear(opciones: u32, hilo: Bruta, numero_aviso: u32) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::TemporizadorCrear,
+        opciones as u64,
+        hilo as u64,
+        numero_aviso as u64
+    )
+    .manija()
+}
+
+/// Arma el temporizador para el plazo, con holgura en nanosegundos.
+pub fn temporizador_armar(
+    temporizador: Bruta,
+    plazo: Instante,
+    holgura_ns: u64,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::TemporizadorArmar,
+        temporizador as u64,
+        plazo as u64,
+        holgura_ns
+    )
+    .nada()
+}
+
+/// Cancela el temporizador.
+pub fn temporizador_cancelar(temporizador: Bruta) -> Result<(), Error> {
+    sys!(Llamada::TemporizadorCancelar, temporizador as u64).nada()
+}
+
+/// Dirección de la página de tiempo de este proceso y manija de memoria de
+/// solo lectura con esa página.
+pub fn pagina_tiempo() -> Result<(usize, Bruta), Error> {
+    let (direccion, manija) = sys!(Llamada::PaginaTiempo).par()?;
+    Ok((
+        usize::try_from(direccion).map_err(|_| Error::Interno)?,
+        Bruta::try_from(manija).map_err(|_| Error::Interno)?,
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Procesos, hilos y grupos
+// ---------------------------------------------------------------------------
+
+/// Crea un proceso en un grupo. Devuelve su manija y la de su espacio raíz.
+pub fn proceso_crear(
+    grupo: Bruta,
+    argumentos: &ArgumentosProceso,
+) -> Result<(Bruta, Bruta), Error> {
+    let (proceso, espacio) = sys!(Llamada::ProcesoCrear, grupo as u64, dir(argumentos)).par()?;
+    Ok((
+        Bruta::try_from(proceso).map_err(|_| Error::Interno)?,
+        Bruta::try_from(espacio).map_err(|_| Error::Interno)?,
+    ))
+}
+
+/// Arranca el primer hilo de un proceso recién creado.
+pub fn proceso_iniciar(
+    proceso: Bruta,
+    hilo: Bruta,
+    entrada: u64,
+    pila: u64,
+    arg0: u64,
+    arg1: u64,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::ProcesoIniciar,
+        proceso as u64,
+        hilo as u64,
+        entrada,
+        pila,
+        arg0,
+        arg1
+    )
+    .nada()
+}
+
+/// Termina el proceso actual. No vuelve.
+pub fn proceso_salir(codigo: i64) -> ! {
+    // SEGURIDAD: `ProcesoSalir` no recibe punteros y no vuelve.
+    unsafe {
+        syscall1(Llamada::ProcesoSalir, codigo as u64);
+    }
+    // El núcleo no vuelve de esta llamada; si lo hiciera, no hay nada más que hacer.
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Termina otro proceso.
+pub fn proceso_terminar(proceso: Bruta, codigo: i64) -> Result<(), Error> {
+    sys!(Llamada::ProcesoTerminar, proceso as u64, codigo as u64).nada()
+}
+
+/// Lee memoria de otro proceso (derecho `DEPURAR`). Devuelve los bytes leídos.
+pub fn proceso_leer_memoria(
+    proceso: Bruta,
+    direccion: u64,
+    destino: &mut [u8],
+) -> Result<usize, Error> {
+    sys!(
+        Llamada::ProcesoLeerMemoria,
+        proceso as u64,
+        direccion,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .tamano()
+}
+
+/// Escribe memoria de otro proceso (derecho `DEPURAR`). Devuelve los bytes escritos.
+pub fn proceso_escribir_memoria(
+    proceso: Bruta,
+    direccion: u64,
+    datos: &[u8],
+) -> Result<usize, Error> {
+    sys!(
+        Llamada::ProcesoEscribirMemoria,
+        proceso as u64,
+        direccion,
+        dir_s(datos),
+        datos.len() as u64
+    )
+    .tamano()
+}
+
+/// Registra el ELF del programa para traducir direcciones a nombres en sus fallos.
+pub fn proceso_simbolos(
+    proceso: Bruta,
+    memoria: Bruta,
+    desplazamiento: u64,
+    largo: u64,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::ProcesoSimbolos,
+        proceso as u64,
+        memoria as u64,
+        desplazamiento,
+        largo
+    )
+    .nada()
+}
+
+/// Canal de excepciones de un proceso (`EXCEPCIONES_DEPURADOR` en `opciones`
+/// toma el canal de depurador).
+pub fn proceso_canal_excepciones(proceso: Bruta, opciones: u32) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::ProcesoCanalExcepciones,
+        proceso as u64,
+        opciones as u64
+    )
+    .manija()
+}
+
+/// Información de un proceso.
+pub fn proceso_info(proceso: Bruta) -> Result<InfoProceso, Error> {
+    let mut info = InfoProceso::default();
+    sys!(Llamada::ProcesoInfo, proceso as u64, dir_mut(&mut info)).nada()?;
+    Ok(info)
+}
+
+/// Crea un hilo (sin arrancar) en un proceso.
+pub fn hilo_crear(proceso: Bruta, nombre: &str) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::HiloCrear,
+        proceso as u64,
+        nombre.as_ptr() as u64,
+        nombre.len() as u64
+    )
+    .manija()
+}
+
+/// Arranca un hilo en `entrada` con `rdi = arg0`, `rsi = arg1` y la pila dada.
+///
+/// # Seguridad
+/// `entrada` debe ser una `extern "C" fn(u64, u64) -> !` válida del proceso
+/// (o del proceso del hilo) y `pila` el extremo alto de una pila mapeada,
+/// escribible y de uso exclusivo del hilo.
+pub unsafe fn hilo_iniciar(
+    hilo: Bruta,
+    entrada: u64,
+    pila: u64,
+    arg0: u64,
+    arg1: u64,
+) -> Result<(), Error> {
+    // SEGURIDAD: la exige quien llama (ver `# Seguridad`).
+    unsafe { syscall5(Llamada::HiloIniciar, hilo as u64, entrada, pila, arg0, arg1) }.nada()
+}
+
+/// Termina el hilo actual. No vuelve.
+pub fn hilo_salir() -> ! {
+    // SEGURIDAD: `HiloSalir` no recibe punteros y no vuelve.
+    unsafe {
+        syscall0(Llamada::HiloSalir);
+    }
+    // El núcleo no vuelve de esta llamada; si lo hiciera, no hay nada más que hacer.
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Cede el procesador.
+pub fn hilo_ceder() -> Result<(), Error> {
+    sys!(Llamada::HiloCeder).nada()
+}
+
+/// Cambia la clase de planificación y su valor.
+pub fn hilo_prioridad(hilo: Bruta, clase: ClasePlanificacion, valor: i32) -> Result<(), Error> {
+    sys!(
+        Llamada::HiloPrioridad,
+        hilo as u64,
+        clase as u32 as u64,
+        valor as i64 as u64
+    )
+    .nada()
+}
+
+/// Fija la afinidad de CPU: bit n de la máscara = CPU n. El largo que recibe
+/// el núcleo es el de la máscara en bytes.
+pub fn hilo_afinidad(hilo: Bruta, mascara: &[u64]) -> Result<(), Error> {
+    sys!(
+        Llamada::HiloAfinidad,
+        hilo as u64,
+        dir_s(mascara),
+        core::mem::size_of_val(mascara) as u64
+    )
+    .nada()
+}
+
+/// Lee un tipo de estado (`ESTADO_*`) de un hilo suspendido o detenido.
+pub fn hilo_leer_estado(hilo: Bruta, tipo_estado: u32, destino: &mut [u8]) -> Result<(), Error> {
+    sys!(
+        Llamada::HiloLeerEstado,
+        hilo as u64,
+        tipo_estado as u64,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .nada()
+}
+
+/// Escribe un tipo de estado (`ESTADO_*`) de un hilo suspendido o detenido.
+pub fn hilo_escribir_estado(hilo: Bruta, tipo_estado: u32, origen: &[u8]) -> Result<(), Error> {
+    sys!(
+        Llamada::HiloEscribirEstado,
+        hilo as u64,
+        tipo_estado as u64,
+        dir_s(origen),
+        origen.len() as u64
+    )
+    .nada()
+}
+
+/// Suspende un hilo mientras exista la manija devuelta.
+pub fn hilo_suspender(hilo: Bruta) -> Result<Bruta, Error> {
+    sys!(Llamada::HiloSuspender, hilo as u64).manija()
+}
+
+/// Información de un hilo.
+pub fn hilo_info(hilo: Bruta) -> Result<InfoHilo, Error> {
+    let mut info = InfoHilo::default();
+    sys!(Llamada::HiloInfo, hilo as u64, dir_mut(&mut info)).nada()?;
+    Ok(info)
+}
+
+/// Manija nueva del hilo actual, con todos los derechos.
+pub fn hilo_actual() -> Result<Bruta, Error> {
+    sys!(Llamada::HiloActual).manija()
+}
+
+/// Manija nueva del proceso actual.
+pub fn proceso_actual() -> Result<Bruta, Error> {
+    sys!(Llamada::ProcesoActual).manija()
+}
+
+/// Canal de excepciones de un hilo.
+pub fn hilo_canal_excepciones(hilo: Bruta) -> Result<Bruta, Error> {
+    sys!(Llamada::HiloCanalExcepciones, hilo as u64).manija()
+}
+
+/// Crea un grupo dentro de otro.
+pub fn grupo_crear(padre: Bruta, opciones: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::GrupoCrear, padre as u64, opciones as u64).manija()
+}
+
+/// Cambia un límite del grupo (ver `interfaz::limite`).
+pub fn grupo_limite(grupo: Bruta, limite: u32, valor: u64) -> Result<(), Error> {
+    sys!(Llamada::GrupoLimite, grupo as u64, limite as u64, valor).nada()
+}
+
+/// Termina todos los procesos del grupo y de sus hijos.
+pub fn grupo_terminar(grupo: Bruta, codigo: i64) -> Result<(), Error> {
+    sys!(Llamada::GrupoTerminar, grupo as u64, codigo as u64).nada()
+}
+
+/// Información de un grupo.
+pub fn grupo_info(grupo: Bruta) -> Result<InfoGrupo, Error> {
+    let mut info = InfoGrupo::default();
+    sys!(Llamada::GrupoInfo, grupo as u64, dir_mut(&mut info)).nada()?;
+    Ok(info)
+}
+
+/// Canal de excepciones de los procesos de un grupo.
+pub fn grupo_canal_excepciones(grupo: Bruta) -> Result<Bruta, Error> {
+    sys!(Llamada::GrupoCanalExcepciones, grupo as u64).manija()
+}
+
+// ---------------------------------------------------------------------------
+// Avisos asíncronos y modo huésped
+// ---------------------------------------------------------------------------
+
+/// Instala (o con `entrada == 0`, quita) el manejador de avisos del hilo actual.
+///
+/// # Seguridad
+/// `entrada` debe ser código que cumpla el contrato de entrega de avisos
+/// (recibe `*mut MarcoAviso` en `rdi` y termina con `AvisoVolver`), y la pila
+/// alterna, si se da, una región mapeada y escribible de `tamano_pila` bytes
+/// que siga mapeada mientras el manejador esté instalado.
+pub unsafe fn aviso_configurar(
+    entrada: u64,
+    pila_alterna: u64,
+    tamano_pila: u64,
+) -> Result<(), Error> {
+    // SEGURIDAD: la exige quien llama (ver `# Seguridad`).
+    unsafe { syscall3(Llamada::AvisoConfigurar, entrada, pila_alterna, tamano_pila) }.nada()
+}
+
+/// Bloquea y desbloquea avisos; devuelve la máscara anterior.
+pub fn aviso_mascara(bloquear: u64, desbloquear: u64) -> Result<u64, Error> {
+    sys!(Llamada::AvisoMascara, bloquear, desbloquear).valor()
+}
+
+/// Envía un aviso a un hilo (derecho `AVISAR`).
+pub fn aviso_enviar(hilo: Bruta, numero: u32, dato: u64) -> Result<(), Error> {
+    sys!(Llamada::AvisoEnviar, hilo as u64, numero as u64, dato).nada()
+}
+
+/// Envía un aviso a un proceso; lo recibe un hilo que no lo bloquee.
+pub fn aviso_enviar_proceso(proceso: Bruta, numero: u32, dato: u64) -> Result<(), Error> {
+    sys!(
+        Llamada::AvisoEnviarProceso,
+        proceso as u64,
+        numero as u64,
+        dato
+    )
+    .nada()
+}
+
+/// Restaura el estado guardado en el marco y continúa allí. No vuelve.
+///
+/// # Seguridad
+/// `marco` debe ser el marco que el núcleo entregó al manejador actual (con
+/// los registros guardados, quizá modificados con cuidado).
+pub unsafe fn aviso_volver(marco: *mut MarcoAviso) -> ! {
+    // SEGURIDAD: la exige quien llama (ver `# Seguridad`).
+    unsafe {
+        syscall1(Llamada::AvisoVolver, marco as u64);
+    }
+    // El núcleo no vuelve de esta llamada; si lo hiciera, no hay nada más que hacer.
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Máscara de avisos pendientes del hilo actual.
+pub fn aviso_pendientes() -> Result<u64, Error> {
+    sys!(Llamada::AvisoPendientes).valor()
+}
+
+/// Entra en modo huésped con los registros del estado. Al salir devuelve el
+/// motivo y el estado del huésped queda en `estado`.
+pub fn huesped_entrar(estado: &mut EstadoHuesped, opciones: u32) -> Result<SalidaHuesped, Error> {
+    let v = sys!(Llamada::HuespedEntrar, dir_mut(estado), opciones as u64).valor()?;
+    match v {
+        0 => Ok(SalidaHuesped::Llamada),
+        1 => Ok(SalidaHuesped::Excepcion),
+        2 => Ok(SalidaHuesped::Aviso),
+        3 => Ok(SalidaHuesped::Expulsado),
+        _ => Err(Error::Interno),
+    }
+}
+
+/// Obliga a un hilo en modo huésped a salir.
+pub fn huesped_expulsar(hilo: Bruta) -> Result<(), Error> {
+    sys!(Llamada::HuespedExpulsar, hilo as u64).nada()
+}
+
+/// Consume el aviso pendiente de menor número dentro de la máscara. Devuelve
+/// su número y su dato; `NoEncontrado` si no hay.
+pub fn aviso_tomar(mascara: u64) -> Result<(u32, u64), Error> {
+    let (numero, dato) = sys!(Llamada::AvisoTomar, mascara).par()?;
+    Ok((numero as u32, dato))
+}
+
+/// Registra un rango de código con un reparo para fallos de página sin resolver.
+/// `reparo == 0` quita el rango.
+///
+/// # Seguridad
+/// `[inicio, fin)` y `reparo` deben ser código del proceso que tolere continuar
+/// en `reparo` con `rax = -DireccionInvalida` desde cualquier instrucción del rango.
+pub unsafe fn rango_reparo(inicio: u64, fin: u64, reparo: u64) -> Result<(), Error> {
+    // SEGURIDAD: la exige quien llama (ver `# Seguridad`).
+    unsafe { syscall3(Llamada::RangoReparo, inicio, fin, reparo) }.nada()
+}
+
+// ---------------------------------------------------------------------------
+// Memoria
+// ---------------------------------------------------------------------------
+
+/// Crea un objeto de memoria anónima.
+pub fn memoria_crear(tamano: u64, opciones: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::MemoriaCrear, tamano, opciones as u64).manija()
+}
+
+/// Lee de un objeto de memoria.
+pub fn memoria_leer(memoria: Bruta, destino: &mut [u8], desplazamiento: u64) -> Result<(), Error> {
+    sys!(
+        Llamada::MemoriaLeer,
+        memoria as u64,
+        dir_s_mut(destino),
+        desplazamiento,
+        destino.len() as u64
+    )
+    .nada()
+}
+
+/// Escribe en un objeto de memoria.
+pub fn memoria_escribir(memoria: Bruta, origen: &[u8], desplazamiento: u64) -> Result<(), Error> {
+    sys!(
+        Llamada::MemoriaEscribir,
+        memoria as u64,
+        dir_s(origen),
+        desplazamiento,
+        origen.len() as u64
+    )
+    .nada()
+}
+
+/// Tamaño de un objeto de memoria.
+pub fn memoria_tamano(memoria: Bruta) -> Result<u64, Error> {
+    sys!(Llamada::MemoriaTamano, memoria as u64).valor()
+}
+
+/// Cambia el tamaño de un objeto de memoria redimensionable.
+pub fn memoria_redimensionar(memoria: Bruta, tamano: u64) -> Result<(), Error> {
+    sys!(Llamada::MemoriaRedimensionar, memoria as u64, tamano).nada()
+}
+
+/// Opera sobre un rango de un objeto de memoria.
+pub fn memoria_operar(
+    memoria: Bruta,
+    operacion: OperacionMemoria,
+    desplazamiento: u64,
+    largo: u64,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::MemoriaOperar,
+        memoria as u64,
+        operacion as u32 as u64,
+        desplazamiento,
+        largo
+    )
+    .nada()
+}
+
+/// Clona un rango de un objeto de memoria (`CLON_*`).
+pub fn memoria_clonar(
+    memoria: Bruta,
+    opciones: u32,
+    desplazamiento: u64,
+    largo: u64,
+) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::MemoriaClonar,
+        memoria as u64,
+        opciones as u64,
+        desplazamiento,
+        largo
+    )
+    .manija()
+}
+
+/// Fija la política de caché de un objeto de memoria.
+pub fn memoria_cache(memoria: Bruta, politica: Cache) -> Result<(), Error> {
+    sys!(
+        Llamada::MemoriaCache,
+        memoria as u64,
+        politica as u32 as u64
+    )
+    .nada()
+}
+
+/// Objeto de memoria sobre memoria física (MMIO, framebuffer).
+pub fn memoria_fisica(recurso: Bruta, fisica: u64, largo: u64) -> Result<Bruta, Error> {
+    sys!(Llamada::MemoriaFisica, recurso as u64, fisica, largo).manija()
+}
+
+/// Objeto de memoria físicamente contigua para un dominio DMA.
+pub fn memoria_contigua(dominio: Bruta, largo: u64, opciones: u32) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::MemoriaContigua,
+        dominio as u64,
+        largo,
+        opciones as u64
+    )
+    .manija()
+}
+
+/// Mapea un rango de un objeto de memoria en un espacio. Devuelve la dirección.
+///
+/// # Seguridad
+/// Si el espacio es el del propio proceso, el mapeo (sobre todo con
+/// `mapeo::FIJA_REEMPLAZAR`) no debe pisar memoria que el programa use, y
+/// quien lo use responde de respetar los permisos y el alias con otras
+/// referencias.
+pub unsafe fn espacio_mapear(
+    espacio: Bruta,
+    opciones: u32,
+    desplazamiento_en_espacio: u64,
+    memoria: Bruta,
+    desplazamiento: u64,
+    largo: u64,
+) -> Result<usize, Error> {
+    // SEGURIDAD: la exige quien llama (ver `# Seguridad`).
+    let r = unsafe {
+        syscall6(
+            Llamada::EspacioMapear,
+            espacio as u64,
+            opciones as u64,
+            desplazamiento_en_espacio,
+            memoria as u64,
+            desplazamiento,
+            largo,
+        )
+    };
+    r.tamano()
+}
+
+/// Desmapea un rango de un espacio.
+///
+/// # Seguridad
+/// Si el espacio es el propio, nada vivo (referencias, pilas, código) puede
+/// quedar apuntando al rango.
+pub unsafe fn espacio_desmapear(espacio: Bruta, direccion: u64, largo: u64) -> Result<(), Error> {
+    // SEGURIDAD: la exige quien llama (ver `# Seguridad`).
+    unsafe { syscall3(Llamada::EspacioDesmapear, espacio as u64, direccion, largo) }.nada()
+}
+
+/// Cambia los permisos (`mapeo::LEER/ESCRIBIR/EJECUTAR`) de un rango.
+///
+/// # Seguridad
+/// Si el espacio es el propio, los nuevos permisos deben ser compatibles con
+/// lo que el programa hace con el rango (referencias, código en ejecución).
+pub unsafe fn espacio_proteger(
+    espacio: Bruta,
+    direccion: u64,
+    largo: u64,
+    permisos: u32,
+) -> Result<(), Error> {
+    // SEGURIDAD: la exige quien llama (ver `# Seguridad`).
+    unsafe {
+        syscall4(
+            Llamada::EspacioProteger,
+            espacio as u64,
+            direccion,
+            largo,
+            permisos as u64,
+        )
+    }
+    .nada()
+}
+
+/// Opera sobre un rango de un espacio (descartar, bloquear, precargar…).
+///
+/// # Seguridad
+/// Si el espacio es el propio, operaciones como `Descartar` o `Cero` destruyen
+/// el contenido del rango: nada vivo puede depender de él.
+pub unsafe fn espacio_operar(
+    espacio: Bruta,
+    operacion: OperacionMemoria,
+    direccion: u64,
+    largo: u64,
+) -> Result<(), Error> {
+    // SEGURIDAD: la exige quien llama (ver `# Seguridad`).
+    unsafe {
+        syscall4(
+            Llamada::EspacioOperar,
+            espacio as u64,
+            operacion as u32 as u64,
+            direccion,
+            largo,
+        )
+    }
+    .nada()
+}
+
+/// Región del espacio que contiene la dirección.
+pub fn espacio_consultar(espacio: Bruta, direccion: u64) -> Result<InfoRegion, Error> {
+    let mut info = InfoRegion::default();
+    sys!(
+        Llamada::EspacioConsultar,
+        espacio as u64,
+        direccion,
+        dir_mut(&mut info)
+    )
+    .nada()?;
+    Ok(info)
+}
+
+/// Crea un paginador.
+pub fn paginador_crear(opciones: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::PaginadorCrear, opciones as u64).manija()
+}
+
+/// Crea un objeto de memoria cuyo contenido provee el paginador.
+pub fn paginador_crear_memoria(
+    paginador: Bruta,
+    puerto: Bruta,
+    clave: u64,
+    tamano: u64,
+    opciones: u32,
+) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::PaginadorCrearMemoria,
+        paginador as u64,
+        puerto as u64,
+        clave,
+        tamano,
+        opciones as u64
+    )
+    .manija()
+}
+
+/// Entrega páginas a una memoria paginada, tomadas de una memoria fuente.
+pub fn paginador_proveer(
+    paginador: Bruta,
+    memoria: Bruta,
+    desplazamiento: u64,
+    largo: u64,
+    memoria_fuente: Bruta,
+    desplazamiento_fuente: u64,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::PaginadorProveer,
+        paginador as u64,
+        memoria as u64,
+        desplazamiento,
+        largo,
+        memoria_fuente as u64,
+        desplazamiento_fuente
+    )
+    .nada()
+}
+
+/// Operación del paginador sobre un rango de una memoria paginada.
+pub fn paginador_operar(
+    paginador: Bruta,
+    memoria: Bruta,
+    operacion: OperacionPaginador,
+    desplazamiento: u64,
+    largo: u64,
+    dato: u64,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::PaginadorOperar,
+        paginador as u64,
+        memoria as u64,
+        operacion as u32 as u64,
+        desplazamiento,
+        largo,
+        dato
+    )
+    .nada()
+}
+
+// ---------------------------------------------------------------------------
+// Esperas rápidas sobre una dirección
+// ---------------------------------------------------------------------------
+
+/// Duerme si `*direccion == valor_esperado`. `dueno` es la manija del hilo que
+/// tiene el candado (0 = ninguno) y activa la herencia de prioridad.
+pub fn futex_esperar(
+    direccion: &AtomicU32,
+    valor_esperado: u32,
+    plazo: Instante,
+    dueno: Bruta,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::FutexEsperar,
+        direccion as *const AtomicU32 as u64,
+        valor_esperado as u64,
+        plazo as u64,
+        dueno as u64
+    )
+    .nada()
+}
+
+/// Despierta hasta `cantidad` hilos. Con `nuevo_dueno != 0` transfiere la
+/// herencia de prioridad al hilo despertado. Devuelve los despertados.
+pub fn futex_despertar(
+    direccion: &AtomicU32,
+    cantidad: u32,
+    nuevo_dueno: Bruta,
+) -> Result<usize, Error> {
+    sys!(
+        Llamada::FutexDespertar,
+        direccion as *const AtomicU32 as u64,
+        cantidad as u64,
+        nuevo_dueno as u64
+    )
+    .tamano()
+}
+
+/// Despierta `despertar` hilos de `direccion` y mueve hasta `mover` a
+/// `destino`, si `*direccion == valor_esperado`. Devuelve despertados + movidos.
+pub fn futex_mover(
+    direccion: &AtomicU32,
+    despertar: u32,
+    destino: &AtomicU32,
+    mover: u32,
+    valor_esperado: u32,
+) -> Result<usize, Error> {
+    sys!(
+        Llamada::FutexMover,
+        direccion as *const AtomicU32 as u64,
+        despertar as u64,
+        destino as *const AtomicU32 as u64,
+        mover as u64,
+        valor_esperado as u64
+    )
+    .tamano()
+}
+
+/// Marca la dirección como compartida entre procesos.
+pub fn futex_compartido(direccion: &AtomicU32) -> Result<(), Error> {
+    sys!(
+        Llamada::FutexCompartido,
+        direccion as *const AtomicU32 as u64
+    )
+    .nada()
+}
+
+// ---------------------------------------------------------------------------
+// Canales, puertos y eventos
+// ---------------------------------------------------------------------------
+
+/// Crea un canal. Devuelve las manijas de sus dos extremos.
+pub fn canal_crear() -> Result<(Bruta, Bruta), Error> {
+    let (a, b) = sys!(Llamada::CanalCrear).par()?;
+    Ok((
+        Bruta::try_from(a).map_err(|_| Error::Interno)?,
+        Bruta::try_from(b).map_err(|_| Error::Interno)?,
+    ))
+}
+
+/// Escribe un mensaje con manijas. Las manijas se verifican todas antes de
+/// enviar: o viajan todas o ninguna.
+pub fn canal_escribir(
+    canal: Bruta,
+    bytes: &[u8],
+    manijas: &[ManijaEnMensaje],
+) -> Result<(), Error> {
+    sys!(
+        Llamada::CanalEscribir,
+        canal as u64,
+        dir_s(bytes),
+        bytes.len() as u64,
+        dir_s(manijas),
+        manijas.len() as u64
+    )
+    .nada()
+}
+
+/// Lee un mensaje sin esperar. Devuelve los bytes y las manijas recibidos. Si
+/// el búfer es chico, el error es `BuferChico` y trae lo necesario; el mensaje
+/// no se consume. Sin mensajes, el error es `DebeEsperar`.
+pub fn canal_leer(
+    canal: Bruta,
+    bytes: &mut [u8],
+    manijas: &mut [ManijaEnMensaje],
+) -> Result<(usize, usize), ErrorBufer> {
+    let r = sys!(
+        Llamada::CanalLeer,
+        canal as u64,
+        dir_s_mut(bytes),
+        bytes.len() as u64,
+        dir_s_mut(manijas),
+        manijas.len() as u64
+    );
+    match r.par() {
+        Ok((b, m)) => Ok((b as usize, m as usize)),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Escribe y espera la respuesta con el mismo identificador de transacción.
+/// Los primeros 4 bytes de cada mensaje son el identificador (lo pone el
+/// núcleo al enviar). Devuelve los bytes y las manijas recibidos.
+pub fn canal_llamar(
+    canal: Bruta,
+    bytes_envio: &[u8],
+    manijas_envio: &[ManijaEnMensaje],
+    bytes_recibo: &mut [u8],
+    manijas_recibo: &mut [ManijaEnMensaje],
+    plazo: Instante,
+) -> Result<(usize, usize), ErrorBufer> {
+    let argumentos = LlamadaCanal {
+        bytes_envio: dir_s(bytes_envio),
+        manijas_envio: dir_s(manijas_envio),
+        bytes_recibo: dir_s_mut(bytes_recibo),
+        manijas_recibo: dir_s_mut(manijas_recibo),
+        largo_envio: bytes_envio.len() as u32,
+        cantidad_manijas_envio: manijas_envio.len() as u32,
+        capacidad_recibo: bytes_recibo.len() as u32,
+        capacidad_manijas_recibo: manijas_recibo.len() as u32,
+    };
+    let r = sys!(
+        Llamada::CanalLlamar,
+        canal as u64,
+        dir(&argumentos),
+        plazo as u64
+    );
+    match r.par() {
+        Ok((b, m)) => Ok((b as usize, m as usize)),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Crea un puerto.
+pub fn puerto_crear(opciones: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::PuertoCrear, opciones as u64).manija()
+}
+
+/// Espera paquetes; devuelve cuántos llegaron (al menos 1).
+pub fn puerto_esperar(
+    puerto: Bruta,
+    paquetes: &mut [Paquete],
+    plazo: Instante,
+) -> Result<usize, Error> {
+    sys!(
+        Llamada::PuertoEsperar,
+        puerto as u64,
+        dir_s_mut(paquetes),
+        paquetes.len() as u64,
+        plazo as u64
+    )
+    .tamano()
+}
+
+/// Encola un paquete de usuario.
+pub fn puerto_encolar(puerto: Bruta, paquete: &Paquete) -> Result<(), Error> {
+    sys!(Llamada::PuertoEncolar, puerto as u64, dir(paquete)).nada()
+}
+
+/// Crea un evento.
+pub fn evento_crear() -> Result<Bruta, Error> {
+    sys!(Llamada::EventoCrear).manija()
+}
+
+/// Crea un par de eventos.
+pub fn par_eventos_crear() -> Result<(Bruta, Bruta), Error> {
+    let (a, b) = sys!(Llamada::ParEventosCrear).par()?;
+    Ok((
+        Bruta::try_from(a).map_err(|_| Error::Interno)?,
+        Bruta::try_from(b).map_err(|_| Error::Interno)?,
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Aparatos y plataforma
+// ---------------------------------------------------------------------------
+
+/// Enumera los aparatos PCI por índice.
+pub fn aparato_enumerar(recurso: Bruta, indice: u32) -> Result<InfoAparato, Error> {
+    let mut info = InfoAparato::default();
+    sys!(
+        Llamada::AparatoEnumerar,
+        recurso as u64,
+        indice as u64,
+        dir_mut(&mut info)
+    )
+    .nada()?;
+    Ok(info)
+}
+
+/// Obtiene un aparato en exclusiva. `direccion` = segmento << 16 | bus << 8 | dispositivo << 3 | función.
+pub fn aparato_obtener(recurso: Bruta, direccion: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::AparatoObtener, recurso as u64, direccion as u64).manija()
+}
+
+/// Lee el espacio de configuración (`ancho` en bytes: 1, 2 o 4).
+pub fn aparato_config_leer(aparato: Bruta, desplazamiento: u32, ancho: u32) -> Result<u64, Error> {
+    sys!(
+        Llamada::AparatoConfigLeer,
+        aparato as u64,
+        desplazamiento as u64,
+        ancho as u64
+    )
+    .valor()
+}
+
+/// Escribe el espacio de configuración.
+pub fn aparato_config_escribir(
+    aparato: Bruta,
+    desplazamiento: u32,
+    ancho: u32,
+    valor: u64,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::AparatoConfigEscribir,
+        aparato as u64,
+        desplazamiento as u64,
+        ancho as u64,
+        valor
+    )
+    .nada()
+}
+
+/// Memoria MMIO de un BAR y su tamaño. Para un BAR de puertos E/S habilita los
+/// puertos al proceso y devuelve la manija 0.
+pub fn aparato_bar(aparato: Bruta, numero_bar: u32) -> Result<(Bruta, u64), Error> {
+    let (manija, tamano) = sys!(Llamada::AparatoBar, aparato as u64, numero_bar as u64).par()?;
+    Ok((Bruta::try_from(manija).map_err(|_| Error::Interno)?, tamano))
+}
+
+/// Interrupción de un aparato.
+pub fn aparato_interrupcion(
+    aparato: Bruta,
+    modo: ModoInterrupcion,
+    indice: u32,
+) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::AparatoInterrupcion,
+        aparato as u64,
+        modo as u32 as u64,
+        indice as u64
+    )
+    .manija()
+}
+
+/// Dominio DMA de un aparato.
+pub fn aparato_dominio_dma(aparato: Bruta) -> Result<Bruta, Error> {
+    sys!(Llamada::AparatoDominioDma, aparato as u64).manija()
+}
+
+/// Habilita o quita el acceso del aparato al bus (bus master).
+pub fn aparato_bus_maestro(aparato: Bruta, habilitar: bool) -> Result<(), Error> {
+    sys!(Llamada::AparatoBusMaestro, aparato as u64, habilitar as u64).nada()
+}
+
+/// Reinicia el aparato.
+pub fn aparato_reiniciar(aparato: Bruta) -> Result<(), Error> {
+    sys!(Llamada::AparatoReiniciar, aparato as u64).nada()
+}
+
+/// Cantidad de vectores disponibles en un modo de interrupción.
+pub fn aparato_capacidad_interrupciones(
+    aparato: Bruta,
+    modo: ModoInterrupcion,
+) -> Result<u32, Error> {
+    Ok(sys!(
+        Llamada::AparatoCapacidadInterrupciones,
+        aparato as u64,
+        modo as u32 as u64
+    )
+    .valor()? as u32)
+}
+
+/// Fija páginas para DMA y las mapea en la IOMMU; escribe en `direcciones_bus`
+/// una dirección por página (o una sola con `FIJAR_CONTIGUO`).
+///
+/// La interfaz da siete datos y la convención solo tiene seis registros, así
+/// que `permisos` (`mapeo::LEER/ESCRIBIR`, bits 0..8), `opciones` (`FIJAR_*`,
+/// bits 8..32) y la capacidad de `direcciones_bus` (bits 32..64) viajan juntos
+/// en el quinto argumento (`r8`) y el puntero a las direcciones en el sexto (`r9`).
+pub fn dominio_fijar(
+    dominio: Bruta,
+    memoria: Bruta,
+    desplazamiento: u64,
+    largo: u64,
+    permisos: u32,
+    opciones: u32,
+    direcciones_bus: &mut [u64],
+) -> Result<Bruta, Error> {
+    let empaquetado = (permisos as u64 & 0xff)
+        | ((opciones as u64 & 0x00ff_ffff) << 8)
+        | ((direcciones_bus.len() as u64 & 0xffff_ffff) << 32);
+    sys!(
+        Llamada::DominioFijar,
+        dominio as u64,
+        memoria as u64,
+        desplazamiento,
+        largo,
+        empaquetado,
+        dir_s_mut(direcciones_bus)
+    )
+    .manija()
+}
+
+/// Espera el disparo de una interrupción; devuelve el instante del disparo.
+pub fn interrupcion_esperar(interrupcion: Bruta, plazo: Instante) -> Result<Instante, Error> {
+    Ok(sys!(
+        Llamada::InterrupcionEsperar,
+        interrupcion as u64,
+        plazo as u64
+    )
+    .valor()? as Instante)
+}
+
+/// Confirma la interrupción y la vuelve a habilitar.
+pub fn interrupcion_confirmar(interrupcion: Bruta) -> Result<(), Error> {
+    sys!(Llamada::InterrupcionConfirmar, interrupcion as u64).nada()
+}
+
+/// Cada disparo encola un paquete en el puerto.
+pub fn interrupcion_vincular(interrupcion: Bruta, puerto: Bruta, clave: u64) -> Result<(), Error> {
+    sys!(
+        Llamada::InterrupcionVincular,
+        interrupcion as u64,
+        puerto as u64,
+        clave
+    )
+    .nada()
+}
+
+/// Afinidad del vector: bit n de la máscara = CPU n (largo en bytes).
+pub fn interrupcion_afinidad(interrupcion: Bruta, mascara: &[u64]) -> Result<(), Error> {
+    sys!(
+        Llamada::InterrupcionAfinidad,
+        interrupcion as u64,
+        dir_s(mascara),
+        core::mem::size_of_val(mascara) as u64
+    )
+    .nada()
+}
+
+/// Interrupción de la plataforma (líneas ISA, SCI, GPE…).
+pub fn interrupcion_plataforma(
+    recurso: Bruta,
+    descripcion: &PlataformaInterrupcion,
+) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::InterrupcionPlataforma,
+        recurso as u64,
+        dir(descripcion)
+    )
+    .manija()
+}
+
+/// Habilita o quita puertos E/S para este proceso.
+pub fn puertos_es(
+    recurso: Bruta,
+    puerto_inicio: u16,
+    cantidad: u32,
+    habilitar: bool,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::PuertosEs,
+        recurso as u64,
+        puerto_inicio as u64,
+        cantidad as u64,
+        habilitar as u64
+    )
+    .nada()
+}
+
+/// Memoria del framebuffer del firmware y su descripción.
+pub fn pantalla_obtener(recurso: Bruta) -> Result<(Bruta, InfoPantalla), Error> {
+    let mut info = InfoPantalla::default();
+    let manija = sys!(Llamada::PantallaObtener, recurso as u64, dir_mut(&mut info)).manija()?;
+    Ok((manija, info))
+}
+
+/// Copia una tabla ACPI (por firma e índice) en el búfer. Devuelve los bytes
+/// escritos; si no cabe, el error trae en `extra` el tamaño necesario.
+pub fn acpi_tabla(
+    recurso: Bruta,
+    firma: &[u8; 4],
+    indice: u32,
+    destino: &mut [u8],
+) -> Result<usize, ErrorBufer> {
+    let r = sys!(
+        Llamada::AcpiTabla,
+        recurso as u64,
+        dir(firma),
+        indice as u64,
+        dir_s_mut(destino),
+        destino.len() as u64
+    );
+    match r.tamano() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Evalúa un objeto del espacio de nombres ACPI. `argumentos` es un `ValorAcpi`
+/// serializado (tipo `u32` y dato, ver `interfaz::valor_acpi`) o `None`. El
+/// resultado vuelve serializado igual; se devuelven los bytes escritos y, si
+/// no caben, el error trae en `extra` el tamaño necesario.
+pub fn acpi_evaluar(
+    recurso: Bruta,
+    ruta: &str,
+    argumentos: Option<&[u8]>,
+    resultado: &mut [u8],
+) -> Result<usize, ErrorBufer> {
+    let direccion_argumentos = match argumentos {
+        Some(a) => dir_s(a),
+        None => 0,
+    };
+    let r = sys!(
+        Llamada::AcpiEvaluar,
+        recurso as u64,
+        ruta.as_ptr() as u64,
+        ruta.len() as u64,
+        direccion_argumentos,
+        dir_s_mut(resultado),
+        resultado.len() as u64
+    );
+    match r.tamano() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Deriva un recurso con solo una parte del raíz.
+pub fn recurso_derivar(recurso: Bruta, tipo: TipoRecurso) -> Result<Bruta, Error> {
+    sys!(Llamada::RecursoDerivar, recurso as u64, tipo as u32 as u64).manija()
+}
+
+// ---------------------------------------------------------------------------
+// Energía
+// ---------------------------------------------------------------------------
+
+/// Apaga el equipo. Solo vuelve si falla, y devuelve el error.
+pub fn energia_apagar(recurso: Bruta) -> Error {
+    match sys!(Llamada::EnergiaApagar, recurso as u64).nada() {
+        Ok(()) => Error::Interno,
+        Err(e) => e,
+    }
+}
+
+/// Reinicia el equipo. Solo vuelve si falla, y devuelve el error.
+pub fn energia_reiniciar(recurso: Bruta) -> Error {
+    match sys!(Llamada::EnergiaReiniciar, recurso as u64).nada() {
+        Ok(()) => Error::Interno,
+        Err(e) => e,
+    }
+}
+
+/// Suspende el equipo; vuelve al reanudar.
+pub fn energia_suspender(recurso: Bruta, peticion: &Suspension) -> Result<(), Error> {
+    sys!(Llamada::EnergiaSuspender, recurso as u64, dir(peticion)).nada()
+}
+
+/// Fija la política de frecuencia.
+pub fn energia_frecuencia(recurso: Bruta, politica: &PoliticaFrecuencia) -> Result<(), Error> {
+    sys!(Llamada::EnergiaFrecuencia, recurso as u64, dir(politica)).nada()
+}
+
+/// Información de energía.
+pub fn energia_info(recurso: Bruta) -> Result<InfoEnergia, Error> {
+    let mut info = InfoEnergia::default();
+    sys!(Llamada::EnergiaInfo, recurso as u64, dir_mut(&mut info)).nada()?;
+    Ok(info)
+}
+
+/// Evento con `senales::ENERGIA`; los eventos se leen con `energia_eventos`.
+pub fn energia_eventos_obtener(recurso: Bruta) -> Result<Bruta, Error> {
+    sys!(Llamada::EnergiaEventosObtener, recurso as u64).manija()
+}
+
+/// Máscara de `evento_energia` pendientes (y los limpia).
+pub fn energia_eventos(recurso: Bruta) -> Result<u32, Error> {
+    Ok(sys!(Llamada::EnergiaEventos, recurso as u64).valor()? as u32)
+}
+
+// ---------------------------------------------------------------------------
+// Mediciones, contadores y depuración
+// ---------------------------------------------------------------------------
+
+/// Mediciones de una CPU.
+pub fn mediciones_cpu(recurso: Bruta, cpu: u32) -> Result<MedicionesCpu, Error> {
+    let mut m = MedicionesCpu::default();
+    sys!(
+        Llamada::MedicionesCpu,
+        recurso as u64,
+        cpu as u64,
+        dir_mut(&mut m)
+    )
+    .nada()?;
+    Ok(m)
+}
+
+/// Mediciones del sistema.
+pub fn mediciones_sistema(recurso: Bruta) -> Result<MedicionesSistema, Error> {
+    let mut m = MedicionesSistema::default();
+    sys!(Llamada::MedicionesSistema, recurso as u64, dir_mut(&mut m)).nada()?;
+    Ok(m)
+}
+
+/// Contadores de rendimiento (PMU) de un hilo o CPU.
+pub fn contadores_crear(recurso: Bruta, configuracion: &ConfigContadores) -> Result<Bruta, Error> {
+    sys!(Llamada::ContadoresCrear, recurso as u64, dir(configuracion)).manija()
+}
+
+/// Lee los valores de los contadores.
+pub fn contadores_leer(contadores: Bruta, valores: &mut [u64]) -> Result<(), Error> {
+    sys!(
+        Llamada::ContadoresLeer,
+        contadores as u64,
+        dir_s_mut(valores),
+        valores.len() as u64
+    )
+    .nada()
+}
+
+/// Habilita o detiene los contadores.
+pub fn contadores_controlar(contadores: Bruta, habilitar: bool) -> Result<(), Error> {
+    sys!(
+        Llamada::ContadoresControlar,
+        contadores as u64,
+        habilitar as u64
+    )
+    .nada()
+}
+
+/// Activa puntos de traza del núcleo.
+pub fn traza_controlar(recurso: Bruta, categorias: u64) -> Result<(), Error> {
+    sys!(Llamada::TrazaControlar, recurso as u64, categorias).nada()
+}
+
+/// Lee eventos de traza de una CPU; devuelve los bytes escritos.
+pub fn traza_leer(recurso: Bruta, cpu: u32, destino: &mut [u8]) -> Result<usize, Error> {
+    sys!(
+        Llamada::TrazaLeer,
+        recurso as u64,
+        cpu as u64,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .tamano()
+}
+
+// ---------------------------------------------------------------------------
+// Virtualización
+// ---------------------------------------------------------------------------
+
+/// Crea una máquina virtual.
+pub fn maquina_crear(recurso: Bruta) -> Result<Bruta, Error> {
+    sys!(Llamada::MaquinaCrear, recurso as u64).manija()
+}
+
+/// Mapea memoria en el espacio del invitado.
+pub fn maquina_mapear(
+    maquina: Bruta,
+    memoria: Bruta,
+    desplazamiento: u64,
+    direccion_invitado: u64,
+    largo: u64,
+    permisos: u32,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::MaquinaMapear,
+        maquina as u64,
+        memoria as u64,
+        desplazamiento,
+        direccion_invitado,
+        largo,
+        permisos as u64
+    )
+    .nada()
+}
+
+/// Quita un rango del espacio del invitado.
+pub fn maquina_desmapear(maquina: Bruta, direccion_invitado: u64, largo: u64) -> Result<(), Error> {
+    sys!(
+        Llamada::MaquinaDesmapear,
+        maquina as u64,
+        direccion_invitado,
+        largo
+    )
+    .nada()
+}
+
+/// Atrapa accesos del invitado a un rango y los entrega como paquetes del puerto.
+pub fn maquina_trampa(
+    maquina: Bruta,
+    tipo_trampa: u32,
+    direccion: u64,
+    largo: u64,
+    puerto: Bruta,
+    clave: u64,
+) -> Result<(), Error> {
+    sys!(
+        Llamada::MaquinaTrampa,
+        maquina as u64,
+        tipo_trampa as u64,
+        direccion,
+        largo,
+        puerto as u64,
+        clave
+    )
+    .nada()
+}
+
+/// Crea un procesador virtual ligado al hilo que lo crea.
+pub fn procesador_virtual_crear(maquina: Bruta, entrada: u64) -> Result<Bruta, Error> {
+    sys!(Llamada::ProcesadorVirtualCrear, maquina as u64, entrada).manija()
+}
+
+/// Corre el invitado hasta su próxima salida.
+pub fn procesador_virtual_correr(procesador: Bruta) -> Result<SalidaInvitado, Error> {
+    let mut salida = SalidaInvitado::default();
+    sys!(
+        Llamada::ProcesadorVirtualCorrer,
+        procesador as u64,
+        dir_mut(&mut salida)
+    )
+    .nada()?;
+    Ok(salida)
+}
+
+/// Lee un tipo de estado del procesador virtual.
+pub fn procesador_virtual_leer_estado(
+    procesador: Bruta,
+    tipo_estado: u32,
+    destino: &mut [u8],
+) -> Result<(), Error> {
+    sys!(
+        Llamada::ProcesadorVirtualLeerEstado,
+        procesador as u64,
+        tipo_estado as u64,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .nada()
+}
+
+/// Escribe un tipo de estado del procesador virtual.
+pub fn procesador_virtual_escribir_estado(
+    procesador: Bruta,
+    tipo_estado: u32,
+    origen: &[u8],
+) -> Result<(), Error> {
+    sys!(
+        Llamada::ProcesadorVirtualEscribirEstado,
+        procesador as u64,
+        tipo_estado as u64,
+        dir_s(origen),
+        origen.len() as u64
+    )
+    .nada()
+}
+
+/// Inyecta una interrupción en el invitado.
+pub fn procesador_virtual_interrumpir(procesador: Bruta, vector: u32) -> Result<(), Error> {
+    sys!(
+        Llamada::ProcesadorVirtualInterrumpir,
+        procesador as u64,
+        vector as u64
+    )
+    .nada()
+}

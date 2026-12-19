@@ -105,84 +105,97 @@ el estado de cada parte está en `estado-actual.md`.
 
 ## Contratos entre piezas
 
-Lo que una pieza ofrece a las demás. Los nombres son exactos.
+La API exacta de cada pieza ya escrita está en su propia declaración: `sinc`,
+`cpu`, `memoria`, `reloj`, `acpi`, `ioapic`, `consola`, `registro`, `azar`,
+`comun` y `arranque`. Aquí van los contratos que cruzan piezas y los que
+todavía no tienen declaración propia. Los nombres son exactos.
 
-### `sinc`
-- `Candado<T>`: `new(T)`, `lock() -> GuardaCandado<T>` (apaga interrupciones y
-  las restaura al soltar), `try_lock()`, `forzar_desbloqueo()` (solo pánico).
-  Candado de tickets. Detecta esperas de más de 5 s y llama a `fallos::bloqueo_candado`.
-- `Una<T>`: inicialización única: `new()`, `iniciar(T)`, `obtener() -> &T`,
-  `intentar_obtener() -> Option<&T>`.
-- `Cerrojo<T>`: exclusión mutua durmiente, con herencia de prioridad.
-- `Rcu`: lectura sin candado; `rcu::leer(|| ...)`, `rcu::sincronizar()`,
-  `rcu::diferir(Box<dyn FnOnce()>)`. Un periodo de gracia termina cuando cada
-  CPU pasó por un estado quieto (vuelta a usuario, inactividad o cambio de hilo).
+### Llamadas (`nucleo/src/llamadas/`)
+- `llamadas::Salida { Valores(rax, rdx), MarcoCambiado }`, `Resultado = Result<Salida, Error>`,
+  `Manejador = fn(&mut MarcoInterrupcion) -> Resultado`, `argumentos(&marco) -> [u64; 6]`,
+  `a_u32`, `a_largo`, `dejar_resultado`.
+- Cada llamada `Llamada::NombreEnCamello` tiene su manejador `pub fn nombre_en_serpiente(marco: &mut MarcoInterrupcion) -> Resultado`
+  en el archivo de su dominio:
+  - `llamadas/objetos.rs`: `Manija*`, `Objeto*`, `ConsolaEscribir`, `RegistroLeer`, `AzarObtener`, `AzarAgregar`.
+  - `llamadas/tiempo.rs`: `Reloj*`, `Dormir`, `Temporizador*`.
+  - `llamadas/comunicacion.rs`: `Canal*`, `Puerto*`, `Evento*`, `ParEventosCrear`.
+  - `llamadas/avisos.rs`: `Aviso*`, `Huesped*`, `RangoReparo`, `ProcesoCanalExcepciones`, `HiloCanalExcepciones`, `GrupoCanalExcepciones`.
+  - `llamadas/tareas.rs`: `Proceso*` (salvo los de memoria y excepciones), `Hilo*`, `Grupo*`, `Futex*`.
+  - `llamadas/memoria.rs`: `Memoria*`, `Espacio*`, `Paginador*`, `PaginaTiempo`, `ProcesoLeerMemoria`, `ProcesoEscribirMemoria`.
+  - `llamadas/aparatos.rs`: `Aparato*`, `DominioFijar`, `Interrupcion*`, `PuertosEs`, `PantallaObtener`, `Acpi*`, `RecursoDerivar`.
+  - `llamadas/energia.rs`: `Energia*`.
+  - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`.
+  - `llamadas/virtualizacion.rs`: `Maquina*`, `ProcesadorVirtual*`.
+- `llamadas::despachar(&mut MarcoInterrupcion)` (en `llamadas/despacho.rs`): si el hilo
+  está en modo huésped, la llamada es del huésped y sale con `avisos::huesped::salir(marco, SalidaHuesped::Llamada)`;
+  si no, enmascara el número contra especulación, llama al manejador con un `match` de llamadas directas,
+  deja el resultado y cuenta la llamada por CPU.
+- `llamadas::usuario`: `leer::<T: Plano>`, `escribir`, `leer_arreglo`, `escribir_arreglo`,
+  `leer_bytes`, `leer_en`, `escribir_bytes`, `leer_texto`, `poner_cero`, `leer_u32`,
+  `comparar_intercambiar_u32`. Nunca con un `Candado` tomado.
 
-### `cpu`
-- `registros`: `leer_msr(u32) -> u64`, `escribir_msr(u32, u64)`, `cpuid(hoja, subhoja) -> Cpuid`,
-  `leer_cr0/2/3/4`, `escribir_cr0/3/4`, `leer_tsc()`, `entrada_puerto_8/16/32`, `salida_puerto_8/16/32`,
-  `interrupciones_habilitadas()`, `sin_interrupciones(|| ..)`, `detener()` (hlt), `pausa()`.
-- `percpu`: `struct DatosCpu` (desplazamientos fijos usados por el ensamblador:
-  `0` = puntero a sí mismo, `8` = pila del núcleo para `syscall`, `16` = rsp de
-  usuario guardado, `24` = hilo actual), `actual() -> &'static DatosCpu`,
-  `indice() -> usize`, `cantidad() -> usize`, `todas() -> &[&DatosCpu]`.
-- `interrupciones`: `MarcoInterrupcion` (registros guardados por la entrada),
-  `registrar(vector, fn(&mut MarcoInterrupcion))`, `reservar_vector() -> Result<u8>`,
-  `liberar_vector(u8)`; vectores fijos: `0x20..0x2f` libres (PIC enmascarado),
-  `0x30..0xdf` aparatos, `0xe0` temporizador APIC, `0xf0` reprogramar,
-  `0xf1` vaciar TLB, `0xf2` llamada remota, `0xf3` parada, `0xfe` error APIC, `0xff` espurio.
-- `apic`: `iniciar_local()`, `eoi()`, `id_local() -> u32`, `enviar_ipi(destino: u32, vector: u8)`,
-  `enviar_ipi_todas_excepto_yo(vector)`, `enviar_nmi(destino)`, `enviar_init(destino)`, `enviar_sipi(destino, pagina)`,
-  `temporizador_una_vez(ns)`, `temporizador_detener()`.
-- `ioapic`: `enrutar(gsi, vector, apic_destino, Disparo, Polaridad)`, `enmascarar(gsi)`, `desenmascarar(gsi)`.
-- `contexto`: `ContextoNucleo` (rsp guardado), `unsafe fn cambiar(de: *mut ContextoNucleo, a: *const ContextoNucleo)`.
-- `fpu`: `AreaVectorial` (XSAVE alineada a 64, tamaño de CPUID 0xD), `guardar(&mut)`, `restaurar(&)`, `inicial()`.
-- `smp`: `arrancar_secundarias(rutina_por_cpu)`.
-- Entrada a modo usuario: `unsafe fn entrar_usuario(&RegistrosGenerales) -> !`.
-- Gancho de llamadas: el ensamblador de `syscall` guarda un `MarcoLlamada` y llama a
-  `llamadas::despachar(&mut MarcoLlamada)`; al volver revisa avisos pendientes y
-  reprogramación (`tareas::al_volver_a_usuario`).
+### Objetos (`nucleo/src/objetos/`)
+- `trait Objeto: Any + Send + Sync`: `tipo() -> TipoObjeto`, `id() -> u64`, `senales() -> &Senales`,
+  `id_relacionado() -> u64` (0 por defecto), `al_cerrar_ultima_manija(&self)` (nada por defecto),
+  `derechos_por_defecto() -> u32`.
+- `objetos::nuevo_id() -> u64` (único, nunca se repite).
+- `objetos::como<T: Objeto>(Arc<dyn Objeto>) -> Result<Arc<T>, Error>` (`TipoIncorrecto` si no lo es).
+- `Senales`: `new(iniciales)`, `estado() -> u32`, `cambiar(limpiar, poner)`, `activar(bits)`, `limpiar(bits)`,
+  `pulsar(bits)` (actividad sin cambio de estado), `esperar(mascara, plazo) -> Result<u32, Error>`
+  (interrumpible por avisos), `agregar_observador`, `quitar_observador` (para esperas asíncronas y múltiples).
+- `TablaManijas`: `new()`, `agregar(Arc<dyn Objeto>, derechos) -> Result<Manija, Error>`,
+  `obtener(Manija) -> Result<(Arc<dyn Objeto>, u32), Error>`,
+  `obtener_como::<T>(Manija, derechos_requeridos) -> Result<Arc<T>, Error>`,
+  `quitar(Manija) -> Result<(Arc<dyn Objeto>, u32), Error>`, `cerrar_todas()`, `cantidad()`.
+  La manija lleva índice y generación; al cerrar la última manija de un objeto se llama a `al_cerrar_ultima_manija`.
+- Objetos de comunicación: `Canal`, `Puerto` (`encolar(Paquete) -> Result<(), Error>` que usan
+  interrupciones, paginadores y esperas asíncronas), `Evento`, `ParEventos`, `TemporizadorUsuario`, `Excepcion`.
 
-### `reloj`
-- `monotonico() -> Instante` (ns desde el arranque), `pared() -> i64` (ns desde 1970),
-  `tsc_a_ns(u64)`, `ns_a_tsc(u64)`, `frecuencia_tsc() -> u64`.
-- `temporizadores`: `Temporizador::new(fn(&Temporizador, dato), dato)`,
-  `armar(plazo, holgura)`, `cancelar() -> bool`. Cola por CPU; el APIC se programa
-  para el plazo más cercano (sin tic periódico).
-- `pagina_tiempo`: marco físico de la `PaginaTiempo` que se mapea de solo lectura en cada proceso.
+### Tareas (`nucleo/src/tareas/`)
+- `Proceso` (implementa `Objeto`): `id()`, `nombre()`, `espacio() -> &Arc<memoria::Espacio>`,
+  `manijas() -> &TablaManijas`, `grupo() -> &Arc<Grupo>`, `terminar(codigo)`, `esta_terminado()`,
+  `hilos()`, `mapa_puertos()` (permisos E/S), `rangos_reparo()`, `simbolos()`.
+- `Hilo` (implementa `Objeto`): `id()`, `proceso() -> &Arc<Proceso>`, `nombre()`, `estado()`,
+  `avisos() -> &EstadoAvisos` (máscara, pendientes, manejador, expulsión pendiente: lo llena `avisos`),
+  `huesped() -> &EstadoHuesped` (lo usa `avisos::huesped`), `area_vectorial()`, `cpu_actual()`.
+- `tareas::hilo_actual() -> Arc<Hilo>` (pánico si no hay), `tareas::hilo_actual_opcional() -> Option<Arc<Hilo>>`,
+  `tareas::proceso_actual() -> Option<Arc<Proceso>>`.
+- `tareas::al_volver_a_usuario(&mut MarcoInterrupcion)`: con interrupciones apagadas; atiende la
+  reprogramación pendiente, llama a `avisos::al_volver_a_usuario(marco)` y termina el hilo si se le pidió.
+- `planificador`: `bloquear()`, `despertar(&Arc<Hilo>)`, `ceder()`, `punto_de_preferencia()`, `bucle_inactivo() -> !`.
+- `espera::ColaEspera`: `esperar(plazo, Interrumpible) -> Result<(), Error>`, `esperar_mientras(condición, plazo, modo)`,
+  `despertar_uno()`, `despertar_todos()`, `despertar_con(motivo)`. `Interrumpible::{Si, No, SoloTerminar}`.
+  Interrupción por aviso: `Error::Interrumpido`; por plazo: `Error::PlazoVencido`.
+- `sinc::Cerrojo<T>` (durmiente, con herencia de prioridad) y `sinc::rcu` los escribe `tareas`.
+- `futex`: tabla de esperas por clave (privada: espacio + dirección; compartida: objeto de memoria + desplazamiento).
 
-### `memoria`
-- Tipos: `DirFisica(u64)`, `DirVirtual(u64)`, `NumeroMarco(u64)`.
-- `fisica_a_virtual(DirFisica) -> *mut u8` (mapa directo).
-- `fisica`: `reservar(orden, Zona) -> Result<DirFisica>`, `liberar(DirFisica, orden)`,
-  `reservar_pagina() -> Result<DirFisica>` (rápida, por CPU), `marco(DirFisica) -> &Marco`,
-  `memoria_libre() -> u64`. Zonas: `Dma32` (bajo 4 GiB), `Normal`.
-- `paginas`: `TablaPaginas` con `mapear(virt, fis, Permisos, Cache) -> Result`,
-  `desmapear(virt) -> Option<DirFisica>`, `traducir(virt)`, `proteger`; `Permisos`
-  (`LEER`, `ESCRIBIR`, `EJECUTAR`, `USUARIO`, `GLOBAL`), `Cache` (de `comun::llamadas::Cache`).
-- `monton`: el asignador global (`alloc` funciona tras `memoria::iniciar`).
-- `zona_nucleo`: `reservar_pila(paginas) -> Result<PilaNucleo>` (con guarda),
-  `mapear_mmio(DirFisica, largo, Cache) -> Result<DirVirtual>`.
-- `tlb`: `vaciar_rango(espacio, inicio, fin)` con IPI a las CPU que usan el espacio.
-- `ObjetoMemoria`, `Espacio`, `atender_fallo_pagina(marco, cr2, codigo)`, paginadores y presión: ver la declaración `memoria`.
+### Memoria, segunda mitad
+- `ObjetoMemoria` (implementa `Objeto`), `Espacio` (implementa `Objeto`), `Paginador`.
+- `Espacio::nuevo(con_huesped: Option<(u32, u32)>) -> Result<Arc<Espacio>, Error>`,
+  `Espacio::activar_en_esta_cpu(&self, huesped: bool)` (carga CR3 con PCID: raíz unificada o raíz huésped),
+  `Espacio::desactivar_en_esta_cpu(&self)`, `mapear(...)`, `desmapear`, `proteger`, `consultar`,
+  `leer(dir, &mut [u8])`, `escribir(dir, &[u8])` (para depuradores, sin pasar por el espacio actual).
+- `memoria::fallo::fallo_de_pagina(&mut MarcoInterrupcion)`: resuelve demanda, copia al escribir y paginadores;
+  si no se puede en modo usuario, llama a `avisos::excepcion_de_usuario(marco, Excepcion)`;
+  en modo núcleo, busca recuperación (`cpu::usuario::buscar_recuperacion`) o llama a `fallos::fallo_nucleo`.
+- `memoria::presion`: niveles, avisos a grupos, reserva de emergencia.
 
-### `tareas`
-- `Hilo`, `Proceso`, `Grupo` (en `Arc`). `hilo_actual() -> Arc<Hilo>`.
-- `planificador`: `bloquear(estado)`, `despertar(&Arc<Hilo>)`, `ceder()`,
-  `punto_de_preferencia()`, `al_volver_a_usuario(&mut RegistrosGenerales)`.
-- `espera::ColaEspera`: `esperar(plazo, interrumpible) -> Result<()>`, `despertar_uno()`, `despertar_todos()`.
+### Avisos y modo huésped (`nucleo/src/avisos/`)
+- `avisos::Excepcion { vector: u8, codigo: u64, direccion: u64, motivo_fallo: u32 }`.
+- `avisos::excepcion_de_usuario(&mut MarcoInterrupcion, Excepcion)`: orden de entrega:
+  salida del huésped → manejador de avisos del hilo → canal de depurador → canal del hilo → del proceso
+  → de los grupos → el proceso termina y `fallos::fallo_de_programa` lo muestra completo.
+- `avisos::al_volver_a_usuario(&mut MarcoInterrupcion)`: entrega avisos pendientes (arma el `MarcoAviso`)
+  o sale del huésped por aviso o expulsión.
+- `avisos::enviar(&Arc<Hilo>, numero, dato, remitente)`: marca pendiente y despierta esperas interrumpibles.
+- `avisos::huesped::{entrar, salir, expulsar}`.
 
-### `objetos`
-- `trait Objeto: Send + Sync` con `tipo()`, `senales() -> &Senales`, `como_any()`,
-  `al_cerrar_ultima_manija()`.
-- `Senales`: estado de bits + observadores; `activar(bits)`, `limpiar(bits)`, `esperar(...)`.
-- `TablaManijas`: `agregar(Arc<dyn Objeto>, derechos) -> Result<Manija>`,
-  `obtener::<T>(Manija, derechos) -> Result<Arc<T>>`, `quitar(Manija)`.
-
-### `fallos`
-- `panico(info)`, `fallo_nucleo(marco, motivo) -> !`, `fallo_usuario(hilo, marco, motivo)`.
-- `simbolos::nombre_de(direccion) -> Option<(&str, desplazamiento)>`.
-- `pila::recorrer(rbp, rip, |direccion| ...)` por punteros de marco.
+### Fallos (`nucleo/src/fallos/`)
+- `fallos::excepcion(&mut MarcoInterrupcion)`: excepción del procesador que no es fallo de página;
+  si vino de usuario, la pasa a `avisos::excepcion_de_usuario`; si vino del núcleo, `fallo_nucleo`.
+- `fallos::nmi`, `fallos::machine_check`, `fallos::bloqueo_candado(direccion, cpu) -> !`,
+  `fallos::fallo_nucleo(&MarcoInterrupcion, &str) -> !`, `fallos::fallo_de_programa(&Arc<Hilo>, &MarcoInterrupcion, &Excepcion)`,
+  `#[panic_handler]`.
 
 ## Se toca libremente
 Los cuerpos de las funciones de cada pieza, mientras cumplan los contratos de

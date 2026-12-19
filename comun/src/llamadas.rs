@@ -560,9 +560,11 @@ pub enum Llamada {
     /// (aparato, modo) -> cantidad de vectores disponibles en ese modo.
     AparatoCapacidadInterrupciones = 169,
 
-    /// (dominio, memoria, desplazamiento, largo, permisos, *direcciones_bus, capacidad) -> manija fijación.
-    /// Fija las páginas, las mapea en la IOMMU y devuelve las direcciones de bus (una por página
-    /// o una sola si `FIJAR_CONTIGUO`).
+    /// (dominio, memoria, desplazamiento, largo, permisos_opciones_capacidad, *direcciones_bus) -> manija fijación.
+    /// `r8` empaca: bits 0..8 = permisos (`mapeo::LEER|ESCRIBIR`), bits 8..32 =
+    /// opciones (`FIJAR_CONTIGUO`), bits 32..64 = capacidad del arreglo de
+    /// direcciones. Fija las páginas, las mapea en la IOMMU y escribe las
+    /// direcciones de bus (una por página, o una sola si `FIJAR_CONTIGUO`).
     DominioFijar = 170,
     /// (interrupcion, plazo) -> instante del disparo.
     InterrupcionEsperar = 176,
@@ -1371,12 +1373,18 @@ pub struct MensajeInicial {
 
 /// Papel de cada manija del mensaje inicial.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ManijaInicial {
     pub papel: u32,
     /// Para `PROGRAMA`: índice en el paquete de arranque.
     pub indice: u32,
     pub nombre: [u8; 48],
+}
+
+impl Default for ManijaInicial {
+    fn default() -> Self {
+        ManijaInicial { papel: 0, indice: 0, nombre: [0; 48] }
+    }
 }
 
 pub mod papel {
