@@ -378,9 +378,9 @@ impl TablaManijas {
     ) -> Result<Vec<ManijaEnVuelo>, Error> {
         let mut salida: Vec<ManijaEnVuelo> = Vec::new();
         salida.try_reserve_exact(pedidas.len()).map_err(|_| Error::SinMemoria)?;
-        let mut interno = self.interno.escribir();
         let mut entradas: Vec<Entrada> = Vec::new();
         entradas.try_reserve_exact(pedidas.len()).map_err(|_| Error::SinMemoria)?;
+        let mut interno = self.interno.escribir();
         for (i, pedida) in pedidas.iter().enumerate() {
             if pedidas[..i].iter().any(|otra| otra.manija == pedida.manija) {
                 return Err(Error::ArgumentoInvalido);

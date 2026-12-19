@@ -26,12 +26,12 @@ use alloc::sync::Arc;
 use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use comun::llamadas::{Error, TipoObjeto};
+use comun::llamadas::{Error, TipoObjeto, senales};
 
-pub use canal::{Canal, FalloLectura, Mensaje};
+pub use canal::{Canal, FalloLectura, Lectura, Mensaje, ReservaEnvio};
 pub use evento::{Evento, ParEventos};
 pub use excepcion::Excepcion;
-pub use manijas::{ManijaEnVuelo, TablaManijas};
+pub use manijas::{ManijaEnVuelo, TablaManijas, TipoYDerechos};
 pub use puerto::{Puerto, ReservaPaquete};
 pub use recurso::Recurso;
 pub use senales::{Observador, Senales};
@@ -90,10 +90,35 @@ pub fn como<T: Objeto>(objeto: Arc<dyn Objeto>) -> Result<Arc<T>, Error> {
     Ok(unsafe { Arc::from_raw(crudo) })
 }
 
-/// Indica si dos objetos son el mismo (misma reserva), sin importar el tipo
-/// con que se los ve.
-pub fn mismo_objeto(a: &Arc<dyn Objeto>, b: *const ()) -> bool {
-    Arc::as_ptr(a).cast::<()>() == b
+/// Señales que un programa puede cambiar en un objeto con `ObjetoSenalar` u
+/// `ObjetoSenalarPar`: las de usuario en todos, y además `SENALADO` en eventos
+/// y pares de eventos.
+pub fn senales_de_usuario(tipo: TipoObjeto) -> u32 {
+    match tipo {
+        TipoObjeto::Evento | TipoObjeto::ParEventos => senales::USUARIO_TODAS | senales::SENALADO,
+        _ => senales::USUARIO_TODAS,
+    }
+}
+
+/// El otro extremo de un objeto con par (canal o par de eventos).
+/// `NoSoportado` si el objeto no tiene par; `ParCerrado` si ya no existe.
+pub fn par_de(objeto: &Arc<dyn Objeto>) -> Result<Arc<dyn Objeto>, Error> {
+    match objeto.tipo() {
+        TipoObjeto::Canal => {
+            let canal = como::<Canal>(objeto.clone())?;
+            if canal.senales().estado() & senales::PAR_CERRADO != 0 {
+                return Err(Error::ParCerrado);
+            }
+            let par: Arc<dyn Objeto> = canal.par().ok_or(Error::ParCerrado)?;
+            Ok(par)
+        }
+        TipoObjeto::ParEventos => {
+            let lado = como::<ParEventos>(objeto.clone())?;
+            let par: Arc<dyn Objeto> = lado.par()?;
+            Ok(par)
+        }
+        _ => Err(Error::NoSoportado),
+    }
 }
 
 /// Suma una manija abierta al objeto.
