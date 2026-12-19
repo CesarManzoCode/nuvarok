@@ -1,0 +1,257 @@
+---
+id: cpu
+tipo: declaracion
+capa: base
+codigo: nucleo/src/cpu/
+depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas]
+decisiones: [D-011, D-029, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: nucleo/src/cpu/entradas.rs#ensamblador-de-entradas
+    huella: ""
+    motivo: "Trozos por vector, entrada común, entrada paranoica y salida a usuario: un error en SWAPGS, en las pilas IST o en el formato del marco entrega el núcleo a un programa o lo cuelga sin dejar rastro."
+  - ruta: nucleo/src/cpu/llamada_sistema.rs#entrada-syscall
+    huella: ""
+    motivo: "Entrada de syscall y vuelta por SYSRET: corre con la pila del usuario hasta cambiarla y SYSRET con RIP no canónica es una escalada de privilegios conocida."
+  - ruta: nucleo/src/cpu/trampolin.rs#trampolin
+    huella: ""
+    motivo: "Código de modo real, protegido y largo copiado bajo 1 MiB y parchado; arranca las CPU secundarias y despierta de S3. Un byte mal y la CPU no arranca o se reinicia la máquina."
+  - ruta: nucleo/src/cpu/percpu.rs#desplazamientos-datoscpu
+    huella: ""
+    motivo: "Los desplazamientos 0, 8, 16, 24 y 32 de DatosCpu, el TSS dentro de DatosCpu y la tabla TODAS los lee el ensamblador de las entradas."
+---
+
+# cpu
+
+El procesador x86_64 tal como lo usa el núcleo: registros e instrucciones
+privilegiadas, características y su activación, datos por CPU, GDT y TSS,
+IDT y entradas en ensamblador, `syscall`, cambio de contexto, estado
+vectorial, APIC local, IPI, copias seguras de memoria de usuario y arranque
+de las demás CPU. El IOAPIC tiene su propia declaración (`ioapic`).
+Investigación de base: [I-008](../investigacion/externa/I-008.md) (todo) e
+[I-006](../investigacion/externa/I-006.md) (partes 2, 11 y 12).
+
+## Qué hace y qué promete
+
+Escrito en Rust estable sin dependencias ([D-029](../decisiones/D-029.md)),
+con el ensamblador a mano porque la ABI `x86-interrupt` es inestable y no sabe
+de SWAPGS. Se tomaron principios de Linux, FreeBSD, NT, XNU y Zircon, nunca
+código ([D-045](../decisiones/D-045.md), [D-011](../decisiones/D-011.md)). Todo
+fallo se lleva lo más lejos posible para mostrarlo completo
+([D-035](../decisiones/D-035.md)): espera de IPI de más de 5 s, CPU que no
+arranca (con la etapa del trampolín a la que llegó), errores del APIC,
+interrupciones sin manejador, RIP no canónica al volver a usuario.
+
+### Orden de arranque (en `cpu/mod.rs`)
+1. `iniciar_bsp_temprano() -> Result<(), Error>`: lo primero del núcleo, antes
+   de la memoria. CPUID, requisitos (APIC, PAT, PGE, FXSR, SYSCALL, RDTSCP, NX;
+   si falta alguno, registra cuál y devuelve `NoSoportado`), `DatosCpu`
+   estático con pilas IST estáticas en `.bss`, GDT, segmentos, TSS, GS_BASE,
+   TSC_AUX, IDT, CR0/CR4/EFER/PAT/XCR0, mitigaciones y SYSCALL. Deja las
+   interrupciones apagadas.
+2. `iniciar_bsp() -> Result<(), Error>`: con memoria y ACPI. PIC 8259
+   reubicado a 0x20..0x2F y enmascarado, APIC local, y pilas IST con página de
+   guarda en lugar de las estáticas.
+3. `reloj` calibra el TSC y el temporizador del APIC.
+4. `smp::arrancar_secundarias(trampolin_fisica) -> Result<ResumenSmp, Error>`.
+5. `unsafe reanudar_esta_cpu(&'static DatosCpu) -> Result<(), Error>`: lo que
+   hace cada CPU secundaria y cualquier CPU al volver de S3.
+
+### `registros`
+MSR (`leer_msr` seguro, `escribir_msr` `unsafe`), CR0/2/3/4/8, XCR0, `cpuid`
+(`Cpuid {eax, ebx, ecx, edx}`), TSC (`leer_tsc` ordenado con `lfence`,
+`leer_tsc_sin_orden`, `leer_tscp` con TSC_AUX), puertos de 8/16/32 bits,
+RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
+`restaurar_interrupciones`, `sin_interrupciones`, `deshabilitar_interrupciones`,
+`habilitar_interrupciones` (`unsafe`), `detener`, `habilitar_y_detener`,
+`pausa`, `invlpg`, `invpcid`, `wbinvd`, `stac`/`clac`, `lfence`, `mfence`,
+`rdrand64`/`rdseed64`. Constantes de MSR y de bits en `msr`, `efer`, `cr0`,
+`cr4`, `rflags`, `tipo_invpcid`.
+
+### `caracteristicas`
+- `detectar()` una sola vez; `caracteristicas()` / `intentar_caracteristicas()`;
+  `tiene_rdrand()`, `tiene_rdseed()`, `tsc_invariante()`, `id_apic_por_cpuid()`,
+  `requisitos_faltantes()`.
+- Detecta x2APIC, NX, páginas de 1 GiB, PCID, INVPCID, SMEP, SMAP, UMIP,
+  FSGSBASE, XSAVE/XSAVEOPT/XSAVEC/XSAVES, AVX/AVX2, PKU, TSC invariante y
+  TSC-deadline, ARAT, RDRAND, RDSEED, RDTSCP, RDPID, MWAIT con sus subestados
+  por estado C y MONITORX, CPPC (0x80000008 EBX 27), SVM (tablas anidadas,
+  ASID), topología AMD (0x8000001E y 0x80000008), anchos de dirección,
+  fabricante, marca, familia, modelo y paso, y bits de mitigación.
+- `activar_en_esta_cpu()`: CR0 (WP, NE, MP; sin EM, TS, AM), EFER (SCE, NXE),
+  PAT = `comun::arranque::pat::VALOR_MSR`, CR4 (PGE, OSFXSR, OSXMMEXCPT,
+  OSXSAVE, FSGSBASE, SMEP, SMAP, UMIP, PKE, cada uno si existe; PCIDE si hay
+  PCID, limpiando antes CR3[11:0]), XCR0, LFENCE serializante y STIBP.
+- Mitigaciones de Zen 3:
+  - Se mitiga: Spectre v2 entre procesos con `barrera_prediccion()` (IBPB, la
+    llama `tareas` al cambiar de espacio); entre hermanos SMT con STIBP activo
+    en todas las CPU; Spectre v1 sobre SWAPGS y en copias de usuario con
+    `lfence`; Speculative Store Bypass por hilo con `fijar_ssbd(bool)` (lo
+    aplica `tareas`); TSA con `verw` al volver a usuario si la CPU lo pide
+    (familia 19h, `VERW_CLEAR` y sin `TSA_SQ_NO`/`TSA_L1_NO` en CPUID
+    0x80000021); LFENCE serializante forzado por DE_CFG si CPUID no lo anuncia.
+  - No se mitiga aquí: retpolines (Spectre v2 dentro del núcleo) y Safe RET
+    (SRSO), porque exigen que el compilador reescriba saltos indirectos y
+    retornos y Rust estable no lo ofrece; el nivel de mitigación queda a
+    decisión de César (I-008). Zen 3 no está afectado por Meltdown, L1TF, MDS,
+    TAA ni Retbleed, y no tiene IBRS automático.
+
+### `percpu`
+- `MAX_CPUS = 256`. `DatosCpu` (`repr(C)`, alineado a 64): 0 = puntero a sí
+  mismo, 8 = tope de la pila del núcleo del hilo actual, 16 = rsp de usuario de
+  `syscall`, 24 = hilo actual (`AtomicPtr<()>`, opaco, de `tareas`), 32 =
+  índice; después ID de APIC, UID ACPI, anidamiento de interrupciones,
+  interrupciones atendidas, SPEC_CTRL, `en_linea`, `reprogramar_pendiente`,
+  pilas IST y su GDT y TSS. Todo en ceros es válido (se reserva con
+  `alloc_zeroed`).
+- `actual()`, `indice()`, `cantidad()`, `de(i)`, `todas()` (iterador),
+  `interrupciones_atendidas(i)`, `id_para_candado()`,
+  `fijar_pila_nucleo(tope)` (gs:[8] y RSP0 del TSS; la llama `tareas` en cada
+  cambio de hilo, con interrupciones apagadas).
+- `PorCpu<T>(pub [T; MAX_CPUS])` con `actual()` y `de(i)`.
+- `MascaraCpus` (256 bits atómicos): `vacia`, `en_linea`, `solo`, `poner`,
+  `quitar`, `quitar_si_estaba`, `contiene`, `esta_vacia`, `cantidad`,
+  `vaciar`, `instantanea`, `iterar`.
+- TSC_AUX de cada CPU = su índice; `TODAS[índice]` = su `DatosCpu`.
+
+### `gdt`
+- Orden fijo: 0x00 nulo, 0x08 código núcleo 64, 0x10 datos núcleo, 0x18 datos
+  usuario, 0x20 código usuario 64, 0x28 TSS (16 bytes). STAR[63:48] = 0x10.
+- TSS por CPU: IST1 doble fallo, IST2 NMI, IST3 machine check, IST4
+  depuración (16 KiB con guarda; la CPU de arranque usa pilas estáticas hasta
+  `iniciar_bsp`), mapa de puertos de 8 KiB y byte final 0xFF.
+- `fijar_mapa_puertos(&[u8; 8192])` y `puertos_cerrados()`, que llama `tareas`
+  al cambiar de proceso. Cerrar es barato: se pone la base del mapa fuera del
+  límite del TSS (efecto igual a acortar el límite, sin recargar TR), y si ya
+  estaba cerrado no hace nada.
+
+### `idt` y `entradas`
+- Una IDT de 256 puertas compartida. Trozos de 16 bytes por vector que
+  empujan 0 si la CPU no pone código de error (con código: 8, 10, 11, 12, 13,
+  14, 17, 21, 29, 30) y el número de vector.
+- `MarcoInterrupcion` `repr(C)`: r15, r14, r13, r12, r11, r10, r9, r8, rbp,
+  rdi, rsi, rdx, rcx, rbx, rax, vector, codigo_error, rip, cs, rflags, rsp, ss.
+  `es_usuario()`, `es_llamada_sistema()`, `a_registros(fs, gs)`,
+  `desde_registros(&RegistrosGenerales)`, `sanear_para_usuario()`,
+  `rip_de_usuario()`.
+- RFLAGS que elige un programa (`BANDERAS_USUARIO`): CF, PF, AF, ZF, SF, TF,
+  DF, OF e ID. Siempre IF = 1 e IOPL = 0; nunca NT, RF, VM, AC, VIF ni VIP.
+- Despacho: 14 → `memoria::fallo::fallo_de_pagina`; NMI → `fallos::nmi`;
+  18 → `fallos::machine_check`; demás excepciones → `fallos::excepcion`;
+  0xE0 → `reloj::temporizadores::interrupcion`; 0xF0 solo marca
+  `reprogramar_pendiente`; 0xF1 lo registra `memoria`; 0xF2 llamada remota;
+  0xF3 parada; 0xF4 no hace nada (fuerza el paso por
+  `tareas::al_volver_a_usuario`); 0xFE registra el error del APIC; 0xFF sin
+  EOI; 0x30..0xDF manejadores registrados. EOI después del manejador.
+- `reservar_vector() -> Result<u8>`, `liberar_vector(u8)`,
+  `registrar(vector, fn(&mut MarcoInterrupcion, usize), dato) -> Result<()>`,
+  `quitar(vector) -> Result<()>` (espera a que terminen las ejecuciones en
+  curso), `interrupciones_atendidas(cpu)`. Todo esto también en
+  `cpu::interrupciones`.
+- Antes de volver a usuario desde cualquier entrada se llama a
+  `tareas::al_volver_a_usuario(&mut MarcoInterrupcion)` y se sanea el marco.
+
+### `llamada_sistema`
+- STAR, LSTAR, CSTAR (misma entrada: no hay código de 32 bits), SFMASK = IF |
+  TF | DF | AC | NT.
+- La entrada arma el mismo `MarcoInterrupcion` (vector 0x100), habilita
+  interrupciones, llama a `llamadas::despachar` y a
+  `tareas::al_volver_a_usuario`, y vuelve por SYSRET solo con RIP de usuario,
+  CS/SS de usuario y sin TF ni RF; si no, por IRETQ.
+- `unsafe entrar_usuario(&RegistrosGenerales) -> !`.
+
+### `contexto`
+`ContextoNucleo { rsp }`, `unsafe ContextoNucleo::nuevo(tope, entrada:
+extern "C" fn(usize) -> !, argumento)` (el hilo empieza con interrupciones
+apagadas), `unsafe extern "C" fn cambiar(de, a)` (rbx, rbp, r12–r15, RFLAGS).
+
+### `fpu`
+Ansioso con XSAVE: XCR0 = x87 | SSE | AVX (+ PKRU si hay PKU), tamaño de
+CPUID 0xD; `XSAVEOPT` si existe, si no `XSAVE`, y `FXSAVE` sin XSAVE.
+`tamano_area()`, `xcr0()`, `area_inicial()` (FCW 0x37F, MXCSR 0x1F80),
+`unsafe guardar(*mut u8)`, `unsafe restaurar(*const u8)`, `validar(&[u8])`
+para estados que vienen de programas, y `AreaVectorial` (`nueva`, `guardar`,
+`restaurar`, `reiniciar`, `bytes`, `cargar`), memoria del montón alineada a 64.
+
+### `apic`
+x2APIC por MSR si existe, si no xAPIC por MMIO sin caché. `iniciar_local()`
+(SVR 0xFF, LVT de error 0xFE, temporizador enmascarado con 0xE0, LINT0/LINT1
+según las NMI locales de la MADT, TPR 0), `enmascarar_pic()`, `eoi()`,
+`id_local()`, `en_servicio(v)`, `leer_y_limpiar_error()`, `describir_error()`,
+`enviar_ipi`, `enviar_ipi_todas_excepto_yo`, `enviar_auto_ipi`, `enviar_nmi`,
+`enviar_nmi_todas_excepto_yo`, `enviar_init`, `enviar_sipi`, y el temporizador
+en bruto: `temporizador_una_vez(cuenta)`, `temporizador_detener()`,
+`temporizador_cuenta_actual()`, `temporizador_divisor(1..=128)`.
+
+### `ipi`
+`llamar_en(&MascaraCpus, fn(usize), dato, esperar)` con casilla por CPU (sin
+memoria dinámica; en la CPU actual se llama directo; mientras espera atiende
+las peticiones que le llegan), `llamar_en_todas`, `reprogramar(cpu)`,
+`parar_las_demas()` (IPI 0xF3 y NMI de respaldo), `parada_solicitada()`,
+`detener_esta_cpu()`.
+
+### `usuario`
+`unsafe copiar_desde_usuario`, `unsafe copiar_a_usuario`, `leer_u32_usuario`,
+`comparar_intercambiar_u32_usuario`, `poner_cero_usuario`,
+`rango_de_usuario`, `buscar_recuperacion(rip)`. Rango comprobado en
+`[USUARIO_INICIO, USUARIO_FIN)` sin desborde, STAC/CLAC, `lfence`, y entrada en
+`.tabla_recuperacion` (pares relativos de 32 bits).
+
+### `smp` y `trampolin`
+- `arrancar_secundarias`: de a una, INIT, 10 ms, SIPI, 200 µs, SIPI, hasta 1 s
+  de espera; registra cada CPU que arrancó (y cuánto tardó) y cada una que no,
+  con la etapa del trampolín a la que llegó; a la que falla se le envía INIT.
+- El trampolín se copia a `InfoArranque.trampolin_fisica`, con una tabla de
+  páginas temporal bajo 4 GiB (identidad de la página y mitad alta del
+  núcleo). `instalar_trampolin(entrada_64, cr3, pila, datos_cpu)` sirve también
+  para S3: `energia` instala su entrada y pone `pagina_trampolin()` como vector
+  de despertar; la entrada recibe `rdi = datos_cpu`, `rsi = cr3`, carga la CR3
+  final y después llama a `reanudar_esta_cpu`.
+
+## Se toca libremente
+Los cuerpos en Rust de las funciones, los registros de diagnóstico y los
+plazos de espera, mientras se cumplan los contratos de arriba y los de la
+declaración `nucleo`.
+
+## No tocar sin revisar
+- **Ensamblador de entradas** (`entradas.rs`): decisión de SWAPGS por CS en la
+  entrada común y por comparación de GS_BASE contra `TODAS[TSC_AUX]` en la
+  paranoica; `lfence` tras la decisión; el ajuste de IST2 para NMI anidadas; el
+  formato del marco y la salida con `verw`.
+- **Entrada de `syscall`** (`llamada_sistema.rs`): se corre con la pila de
+  usuario hasta cargar `gs:[8]`; la vuelta por SYSRET depende de las
+  comprobaciones de `puede_volver_con_sysret`.
+- **Trampolín** (`trampolin.rs`): modos real, protegido y largo; desplazamientos
+  parchados; la CR3 temporal bajo 4 GiB.
+- **Desplazamientos de `DatosCpu`** (`percpu.rs`): 0, 8, 16, 24, 32, el TSS
+  dentro de `DatosCpu` y el arreglo `TODAS`; están comprobados en tiempo de
+  compilación, pero cambiarlos exige revisar todo el ensamblador.
+
+## Dónde tener más cuidado
+- El manejador de NMI (`fallos::nmi`) debe usar menos de 8 KiB de pila: si
+  dentro de él ocurre una excepción, una segunda NMI usa la mitad de abajo de
+  la pila IST2; una tercera cae en la página de guarda (doble fallo visible).
+- `fallos::nmi` debe llamar a `ipi::detener_esta_cpu()` si
+  `ipi::parada_solicitada()`.
+- `tareas::al_volver_a_usuario` se llama con interrupciones apagadas y debe
+  devolver con ellas apagadas, después de revisar otra vez lo pendiente.
+- `tareas` fija la pila del núcleo con `percpu::fijar_pila_nucleo` antes de
+  entrar a usuario y en cada cambio de hilo; guarda y restaura FS_BASE,
+  KERNEL_GS_BASE y el estado vectorial del hilo.
+- `memoria::fallo` debe leer CR2 antes de habilitar interrupciones y, ante un
+  fallo en modo núcleo que no se pueda resolver, consultar
+  `usuario::buscar_recuperacion(marco.rip)`.
+- Las CPU secundarias no toman candados antes de cargar su GS.
+- Las funciones de llamada remota corren con interrupciones apagadas y no
+  hacen otra llamada remota.
+- La memoria de una CPU que no arrancó no se libera (ya fue publicada).
+
+## Pruebas
+No hay pruebas automáticas ([D-038](../decisiones/D-038.md)). La prueba real es
+el arranque en la máquina de César: el registro muestra la CPU detectada, sus
+características y mitigaciones, el modo del APIC, cada CPU secundaria en línea
+con su tiempo de arranque (o el motivo y la etapa si no arrancó), y el
+programa `inicio` ejercita llamadas al sistema, excepciones de usuario, copias
+de usuario con direcciones inválidas y llamadas remotas.
+
+Fecha de esta declaración: 2026-12-19.

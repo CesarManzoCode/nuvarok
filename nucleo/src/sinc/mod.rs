@@ -20,5 +20,6 @@ mod una;
 
 pub use candado::{Candado, GuardaCandado};
 pub use espera::LIMITE_ESPERA_NS;
+pub(crate) use espera::Vigilancia;
 pub use lectura::{CandadoLectura, GuardaEscritura, GuardaLectura};
 pub use una::Una;
