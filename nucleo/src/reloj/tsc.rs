@@ -1,0 +1,534 @@
+//! TSC: calibración, sincronía entre CPU, conversión y esperas.
+//!
+//! La frecuencia se mide contra el HPET (o, si no hay, contra el temporizador
+//! PM de ACPI a 3.579545 MHz) en varias ventanas de unos 10 ms con las
+//! interrupciones apagadas, y se toma la mediana. El desfase de cada CPU contra
+//! la de arranque se mide con un protocolo de ida y vuelta entre las dos CPU: la
+//! de destino anota su TSC (t1), avisa, la de origen anota el suyo (t2) y
+//! responde, y el destino anota otra vez (t3); el desfase es `(t1 + t3)/2 − t2`
+//! de la ronda con menor ida y vuelta. Si supera el umbral se corrige con el
+//! MSR TSC_ADJUST cuando existe, y si no se guarda un desfase por CPU que
+//! `leer_corregido` resta.
+
+use core::arch::asm;
+use core::hint::spin_loop;
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+
+use comun::llamadas::Error;
+
+use super::hpet;
+use crate::acpi::fadt::{DireccionGenerica, fadt};
+use crate::cpu::percpu::{MAX_CPUS, PorCpu, indice};
+use crate::cpu::registros::{self, escribir_msr, leer_msr, sin_interrupciones};
+
+/// MSR `IA32_TSC_ADJUST`.
+const MSR_TSC_ADJUST: u32 = 0x3B;
+/// Frecuencia del temporizador PM de ACPI.
+const FRECUENCIA_PM_HZ: u64 = 3_579_545;
+const FEMTOSEGUNDOS_POR_SEGUNDO: u128 = 1_000_000_000_000_000;
+const NS_POR_SEGUNDO: u128 = 1_000_000_000;
+
+/// Ventanas de calibración y su duración.
+const VENTANAS: usize = 7;
+const VENTANA_NS: u64 = 10_000_000;
+/// Una ventana que tarda más que esto (en ciclos) está rota: el contador de
+/// referencia no avanza. A 10 GHz son 1 s; a 1 GHz, 10 s.
+const LIMITE_CICLOS_VENTANA: u64 = 10_000_000_000;
+/// Dispersión (en milésimas) a partir de la cual se avisa de una calibración ruidosa.
+const DISPERSION_AVISO_MILESIMAS: u128 = 1;
+
+/// Desfase (en ciclos) por debajo del cual no se corrige ni se desconfía.
+pub const UMBRAL_DESFASE: i64 = 256;
+/// Rondas de ida y vuelta por medición.
+const RONDAS: u64 = 64;
+/// Plazo de una sesión de sincronía y de cada espera dentro de ella.
+const PLAZO_SESION_NS: u64 = 50_000_000;
+
+static FRECUENCIA: AtomicU64 = AtomicU64::new(0);
+static INVARIANTE: AtomicBool = AtomicBool::new(false);
+/// Se pone en `true` ante cualquier hallazgo que impida a los programas leer el TSC directo.
+static NO_CONFIABLE: AtomicBool = AtomicBool::new(false);
+static DESFASE_MAXIMO: AtomicU64 = AtomicU64::new(0);
+/// Desfase por software de cada CPU (positivo: su TSC va adelantada).
+static DESFASE: PorCpu<AtomicI64> = PorCpu([const { AtomicI64::new(0) }; MAX_CPUS]);
+
+// --- Lectura -------------------------------------------------------------------------
+
+/// Lee el TSC de esta CPU, ordenado respecto de las instrucciones anteriores.
+#[inline]
+pub fn leer() -> u64 {
+    registros::leer_tsc()
+}
+
+/// Lee el TSC de esta CPU restándole su desfase por software, para que todas
+/// las CPU compartan la misma escala de tiempo.
+#[inline]
+pub fn leer_corregido() -> u64 {
+    leer().wrapping_sub(DESFASE.actual().load(Ordering::Relaxed) as u64)
+}
+
+/// Desfase por software de la CPU `cpu` (0 si se corrigió por hardware o no hizo falta).
+pub fn desfase_de_cpu(cpu: usize) -> i64 {
+    if cpu >= MAX_CPUS {
+        return 0;
+    }
+    DESFASE.de(cpu).load(Ordering::Relaxed)
+}
+
+/// Mayor desfase residual medido, en ciclos.
+pub fn desfase_maximo() -> u64 {
+    DESFASE_MAXIMO.load(Ordering::Relaxed)
+}
+
+/// Frecuencia del TSC en Hz (0 hasta calibrar).
+pub fn frecuencia_tsc() -> u64 {
+    FRECUENCIA.load(Ordering::Relaxed)
+}
+
+/// Anota si el TSC es invariante (lo decide `caracteristicas` en el arranque).
+pub(super) fn fijar_invariante(invariante: bool) {
+    INVARIANTE.store(invariante, Ordering::Relaxed);
+}
+
+/// `true` si el TSC es invariante.
+pub fn invariante() -> bool {
+    INVARIANTE.load(Ordering::Relaxed)
+}
+
+/// `true` si el TSC es invariante y ninguna comprobación halló un problema.
+pub fn sin_incidentes() -> bool {
+    invariante() && !NO_CONFIABLE.load(Ordering::Relaxed)
+}
+
+/// Convierte una duración en nanosegundos a ciclos de TSC (0 antes de calibrar).
+pub fn ns_a_tsc(ns: u64) -> u64 {
+    let ciclos = u128::from(ns) * u128::from(frecuencia_tsc()) / NS_POR_SEGUNDO;
+    u64::try_from(ciclos).unwrap_or(u64::MAX)
+}
+
+/// Calcula `(multiplicador, desplazamiento)` tales que
+/// `ns = (ciclos * multiplicador) >> desplazamiento`.
+///
+/// Se elige el mayor desplazamiento (máxima precisión) con multiplicador menor
+/// que 2⁶³: el producto cabe en 128 bits para cualquier cantidad de ciclos de
+/// 64 bits, y el resultado cabe en 64 bits durante décadas de encendido.
+pub fn calcular_escala(frecuencia_hz: u64) -> Result<(u64, u32), Error> {
+    if frecuencia_hz == 0 {
+        return Err(Error::ArgumentoInvalido);
+    }
+    let frecuencia = u128::from(frecuencia_hz);
+    let mut desplazamiento = 63u32;
+    loop {
+        let multiplicador = ((NS_POR_SEGUNDO << desplazamiento) + frecuencia / 2) / frecuencia;
+        if multiplicador != 0 && multiplicador < (1u128 << 63) {
+            return Ok((multiplicador as u64, desplazamiento));
+        }
+        if desplazamiento == 0 {
+            return Err(Error::FueraDeRango);
+        }
+        desplazamiento -= 1;
+    }
+}
+
+// --- Fuente de referencia -----------------------------------------------------------
+
+/// Contador de referencia para calibrar y para esperar antes de tener TSC.
+#[derive(Clone, Copy)]
+pub(super) enum Fuente {
+    Hpet,
+    TemporizadorPm { gas: &'static DireccionGenerica, mascara: u64 },
+}
+
+impl Fuente {
+    /// El HPET si está iniciado; si no, el temporizador PM de la FADT.
+    pub(super) fn actual() -> Option<Fuente> {
+        if hpet::disponible() {
+            return Some(Fuente::Hpet);
+        }
+        let tabla = fadt()?;
+        let gas = tabla.pm_tmr_blk.as_ref()?;
+        let mascara = if tabla.temporizador_pm_32_bits() { 0xFFFF_FFFF } else { 0x00FF_FFFF };
+        Some(Fuente::TemporizadorPm { gas, mascara })
+    }
+
+    pub(super) fn nombre(&self) -> &'static str {
+        match self {
+            Fuente::Hpet => "HPET",
+            Fuente::TemporizadorPm { .. } => "temporizador PM de ACPI",
+        }
+    }
+
+    pub(super) fn leer(&self) -> u64 {
+        match self {
+            Fuente::Hpet => hpet::leer_contador(),
+            Fuente::TemporizadorPm { gas, mascara } => gas.leer().unwrap_or(0) & mascara,
+        }
+    }
+
+    pub(super) fn mascara(&self) -> u64 {
+        match self {
+            Fuente::Hpet => hpet::mascara_contador(),
+            Fuente::TemporizadorPm { mascara, .. } => *mascara,
+        }
+    }
+
+    /// Comprueba que el contador se puede leer y avanza.
+    fn verificar_avance(&self) -> Result<(), Error> {
+        let inicial = self.leer();
+        for _ in 0..200_000 {
+            if self.leer() != inicial {
+                return Ok(());
+            }
+            spin_loop();
+        }
+        Err(Error::Hardware)
+    }
+
+    /// Duración de `ticks` en femtosegundos.
+    fn ticks_a_fs(&self, ticks: u64) -> u128 {
+        match self {
+            Fuente::Hpet => u128::from(ticks) * u128::from(hpet::periodo_fs()),
+            Fuente::TemporizadorPm { .. } => {
+                u128::from(ticks) * FEMTOSEGUNDOS_POR_SEGUNDO / u128::from(FRECUENCIA_PM_HZ)
+            }
+        }
+    }
+
+    /// Ticks que dura `ns` nanosegundos, redondeado hacia arriba.
+    pub(super) fn ns_a_ticks(&self, ns: u64) -> u64 {
+        let ticks = match self {
+            Fuente::Hpet => {
+                let periodo = u128::from(hpet::periodo_fs().max(1));
+                (u128::from(ns) * 1_000_000).div_ceil(periodo)
+            }
+            Fuente::TemporizadorPm { .. } => (u128::from(ns) * u128::from(FRECUENCIA_PM_HZ)).div_ceil(NS_POR_SEGUNDO),
+        };
+        u64::try_from(ticks).unwrap_or(u64::MAX)
+    }
+}
+
+// --- Calibración -----------------------------------------------------------------------
+
+/// (TSC antes, contador de referencia, TSC después).
+fn muestra(fuente: &Fuente) -> (u64, u64, u64) {
+    let antes = leer();
+    let referencia = fuente.leer();
+    let despues = leer();
+    (antes, referencia, despues)
+}
+
+/// Mide la frecuencia del TSC durante una ventana, con interrupciones apagadas.
+fn medir_ventana(fuente: &Fuente) -> Result<u64, Error> {
+    let ticks_ventana = fuente.ns_a_ticks(VENTANA_NS);
+    let mascara = fuente.mascara();
+    sin_interrupciones(|| {
+        let (a0, r0, b0) = muestra(fuente);
+        loop {
+            let (a1, r1, b1) = muestra(fuente);
+            let transcurrido = r1.wrapping_sub(r0) & mascara;
+            if transcurrido >= ticks_ventana {
+                // El instante de cada lectura de referencia se toma como el
+                // punto medio de los dos TSC que la rodean.
+                let t0 = (u128::from(a0) + u128::from(b0)) / 2;
+                let t1 = (u128::from(a1) + u128::from(b1)) / 2;
+                let duracion_fs = fuente.ticks_a_fs(transcurrido);
+                if t1 <= t0 || duracion_fs == 0 {
+                    return Err(Error::Hardware);
+                }
+                let hz = (t1 - t0) * FEMTOSEGUNDOS_POR_SEGUNDO / duracion_fs;
+                return u64::try_from(hz).map_err(|_| Error::Hardware);
+            }
+            if b1.wrapping_sub(a0) > LIMITE_CICLOS_VENTANA {
+                return Err(Error::Hardware);
+            }
+            spin_loop();
+        }
+    })
+}
+
+/// Calibra la frecuencia del TSC y la guarda. Devuelve los Hz.
+///
+/// Usa el HPET si está iniciado y, si no, el temporizador PM. Falla con
+/// `NoSoportado` si no hay ninguno y con `Hardware` si no salen al menos tres
+/// ventanas válidas.
+pub fn calibrar() -> Result<u64, Error> {
+    let fuente = Fuente::actual().ok_or(Error::NoSoportado)?;
+    fuente.verificar_avance()?;
+    let mut medidas = [0u64; VENTANAS];
+    let mut validas = 0usize;
+    for _ in 0..VENTANAS {
+        match medir_ventana(&fuente) {
+            Ok(hz) => {
+                medidas[validas] = hz;
+                validas += 1;
+            }
+            Err(e) => crate::aviso!("TSC: una ventana de calibración falló ({:?})", e),
+        }
+    }
+    if validas < 3 {
+        crate::error!("TSC: solo {} ventanas de calibración válidas de {}", validas, VENTANAS);
+        return Err(Error::Hardware);
+    }
+    let medidas = &mut medidas[..validas];
+    medidas.sort_unstable();
+    let mediana = medidas[validas / 2];
+    let dispersion = u128::from(medidas[validas - 1] - medidas[0]);
+    if mediana == 0 {
+        return Err(Error::Hardware);
+    }
+    if dispersion * 1000 > u128::from(mediana) * DISPERSION_AVISO_MILESIMAS {
+        crate::aviso!(
+            "TSC: la calibración es ruidosa: de {} a {} Hz entre ventanas",
+            medidas[0],
+            medidas[validas - 1]
+        );
+    }
+    FRECUENCIA.store(mediana, Ordering::Release);
+    crate::info!(
+        "TSC: {} Hz medidos contra el {} ({} ventanas)",
+        mediana,
+        fuente.nombre(),
+        validas
+    );
+    Ok(mediana)
+}
+
+// --- Esperas ---------------------------------------------------------------------------------
+
+/// Espera activa de `ns` nanosegundos, con pausa entre lecturas.
+///
+/// Con el TSC calibrado usa el TSC; antes usa el contador de referencia (HPET
+/// o temporizador PM). Sin ninguna fuente espera de más, nunca de menos:
+/// supone un TSC de como máximo 10 GHz.
+pub fn esperar_ns(ns: u64) {
+    if ns == 0 {
+        return;
+    }
+    if frecuencia_tsc() != 0 {
+        let ciclos = ns_a_tsc(ns).max(1);
+        let inicio = leer();
+        while leer().wrapping_sub(inicio) < ciclos {
+            spin_loop();
+        }
+        return;
+    }
+    if let Some(fuente) = Fuente::actual() {
+        let ticks = fuente.ns_a_ticks(ns).max(1);
+        let mascara = fuente.mascara();
+        let inicio = fuente.leer();
+        while (fuente.leer().wrapping_sub(inicio) & mascara) < ticks {
+            spin_loop();
+        }
+        return;
+    }
+    let ciclos = ns.saturating_mul(10);
+    let inicio = leer();
+    while leer().wrapping_sub(inicio) < ciclos {
+        spin_loop();
+    }
+}
+
+// --- Sincronía entre CPU -----------------------------------------------------------------------
+
+const SESION_LIBRE: u64 = 0;
+const SESION_SOLICITADA: u64 = 1;
+const SESION_ACEPTADA: u64 = 2;
+
+/// Estado de la sesión: bits 63:8 = generación, 7:0 = estado.
+static SESION: AtomicU64 = AtomicU64::new(0);
+static PING: AtomicU64 = AtomicU64::new(0);
+static PONG: AtomicU64 = AtomicU64::new(0);
+static MARCA_ORIGEN: AtomicU64 = AtomicU64::new(0);
+
+/// Lado de origen del protocolo: la CPU de arranque lo llama mientras espera a
+/// que cada CPU secundaria termine de iniciarse. Si hay una CPU pidiendo
+/// medir su desfase, la atiende y devuelve `true`; si no, devuelve `false` al
+/// instante.
+pub fn atender_sincronizacion() -> bool {
+    let actual = SESION.load(Ordering::Acquire);
+    if actual & 0xFF != SESION_SOLICITADA {
+        return false;
+    }
+    let aceptada = (actual & !0xFF) | SESION_ACEPTADA;
+    if SESION
+        .compare_exchange(actual, aceptada, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    let generacion = actual >> 8;
+    let plazo = ns_a_tsc(PLAZO_SESION_NS);
+    sin_interrupciones(|| {
+        for ronda in 1..=RONDAS {
+            let marca = (generacion << 8) | ronda;
+            let inicio = leer();
+            while PING.load(Ordering::Acquire) != marca {
+                if leer().wrapping_sub(inicio) > plazo {
+                    // El destino no siguió: él cerrará la sesión por su plazo.
+                    return;
+                }
+                spin_loop();
+            }
+            MARCA_ORIGEN.store(leer_corregido(), Ordering::Relaxed);
+            PONG.store(marca, Ordering::Release);
+        }
+    });
+    true
+}
+
+/// Lado de destino: mide el desfase (en ciclos, positivo si el TSC de esta CPU
+/// va adelantado) contra la CPU que atienda la sesión.
+fn medir_desfase() -> Result<i64, Error> {
+    let plazo = ns_a_tsc(PLAZO_SESION_NS);
+    sin_interrupciones(|| {
+        let inicio = leer();
+        // 1. Tomar la sesión (solo una a la vez).
+        let generacion = loop {
+            let actual = SESION.load(Ordering::Acquire);
+            if actual & 0xFF == SESION_LIBRE {
+                let nuevo = ((actual >> 8).wrapping_add(1) << 8) | SESION_SOLICITADA;
+                if SESION
+                    .compare_exchange(actual, nuevo, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    break nuevo >> 8;
+                }
+                continue;
+            }
+            if leer().wrapping_sub(inicio) > plazo {
+                return Err(Error::PlazoVencido);
+            }
+            spin_loop();
+        };
+        let solicitada = (generacion << 8) | SESION_SOLICITADA;
+        let aceptada = (generacion << 8) | SESION_ACEPTADA;
+        let libre = (generacion << 8) | SESION_LIBRE;
+
+        // 2. Esperar a que alguien la acepte.
+        loop {
+            if SESION.load(Ordering::Acquire) == aceptada {
+                break;
+            }
+            if leer().wrapping_sub(inicio) > plazo {
+                if SESION
+                    .compare_exchange(solicitada, libre, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Err(Error::PlazoVencido);
+                }
+                // La aceptaron en este mismo instante.
+                break;
+            }
+            spin_loop();
+        }
+
+        // 3. Rondas de ida y vuelta; se queda la de menor ida y vuelta.
+        let mut mejor_ida_y_vuelta = u64::MAX;
+        let mut desfase = 0i64;
+        for ronda in 1..=RONDAS {
+            let marca = (generacion << 8) | ronda;
+            let t1 = leer_corregido();
+            PING.store(marca, Ordering::Release);
+            let espera = leer();
+            while PONG.load(Ordering::Acquire) != marca {
+                if leer().wrapping_sub(espera) > plazo {
+                    SESION.store(libre, Ordering::Release);
+                    return Err(Error::PlazoVencido);
+                }
+                spin_loop();
+            }
+            let t3 = leer_corregido();
+            let t2 = MARCA_ORIGEN.load(Ordering::Relaxed);
+            let ida_y_vuelta = t3.wrapping_sub(t1);
+            if ida_y_vuelta < mejor_ida_y_vuelta {
+                mejor_ida_y_vuelta = ida_y_vuelta;
+                let medio = t1.wrapping_add(ida_y_vuelta / 2);
+                desfase = medio.wrapping_sub(t2) as i64;
+            }
+        }
+        SESION.store(libre, Ordering::Release);
+        Ok(desfase)
+    })
+}
+
+fn medir_o_marcar() -> Result<i64, Error> {
+    medir_desfase().inspect_err(|_| NO_CONFIABLE.store(true, Ordering::Relaxed))
+}
+
+/// Resultado del CPUID: (eax, ebx, ecx, edx).
+fn cpuid(hoja: u32, subhoja: u32) -> (u32, u32, u32, u32) {
+    let eax: u32;
+    let ecx: u32;
+    let edx: u32;
+    let ebx: u64;
+    // SEGURIDAD: CPUID existe en todo x86_64 y no toca memoria ni la pila. RBX
+    // está reservado por el compilador, por eso se guarda en otro registro
+    // antes y se intercambia después para devolverlo intacto.
+    unsafe {
+        asm!(
+            "mov {guardado:r}, rbx",
+            "cpuid",
+            "xchg {guardado:r}, rbx",
+            guardado = out(reg) ebx,
+            inout("eax") hoja => eax,
+            inout("ecx") subhoja => ecx,
+            out("edx") edx,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    (eax, ebx as u32, ecx, edx)
+}
+
+/// `true` si la CPU tiene el MSR `IA32_TSC_ADJUST` (CPUID 7, EBX bit 1).
+fn tiene_tsc_adjust() -> bool {
+    let (maxima, _, _, _) = cpuid(0, 0);
+    if maxima < 7 {
+        return false;
+    }
+    let (_, ebx, _, _) = cpuid(7, 0);
+    ebx & (1 << 1) != 0
+}
+
+/// Mide el desfase del TSC de esta CPU contra la de arranque y lo corrige si
+/// supera `UMBRAL_DESFASE`. Se llama en cada CPU secundaria, después de
+/// calibrar y mientras la CPU de arranque atiende con `atender_sincronizacion`.
+///
+/// Si la medición no se puede hacer (nadie atiende en 50 ms), devuelve el error
+/// y el TSC deja de considerarse confiable para los programas.
+pub fn sincronizar_con_arranque() -> Result<(), Error> {
+    if frecuencia_tsc() == 0 {
+        return Err(Error::EstadoIncorrecto);
+    }
+    if !invariante() {
+        // Sin TSC invariante no hay nada que sincronizar: el reloj usa el HPET.
+        return Ok(());
+    }
+    let yo = indice();
+    let primero = medir_o_marcar()?;
+    let mut residual = primero;
+    if primero.unsigned_abs() > UMBRAL_DESFASE as u64 {
+        if tiene_tsc_adjust() {
+            let actual = leer_msr(MSR_TSC_ADJUST);
+            escribir_msr(MSR_TSC_ADJUST, actual.wrapping_sub(primero as u64));
+            residual = medir_o_marcar()?;
+            crate::info!("TSC: CPU {} corregida con TSC_ADJUST: {} ciclos", yo, primero);
+        } else {
+            DESFASE.actual().store(primero, Ordering::Relaxed);
+            // Los programas no pueden restar un desfase por CPU al leer el TSC.
+            NO_CONFIABLE.store(true, Ordering::Relaxed);
+            residual = medir_o_marcar()?;
+            crate::aviso!(
+                "TSC: la CPU {} va {} ciclos {}; se guarda el desfase por software",
+                yo,
+                primero.unsigned_abs(),
+                if primero > 0 { "adelantada" } else { "atrasada" }
+            );
+        }
+    }
+    DESFASE_MAXIMO.fetch_max(residual.unsigned_abs(), Ordering::Relaxed);
+    if residual.unsigned_abs() > UMBRAL_DESFASE as u64 {
+        NO_CONFIABLE.store(true, Ordering::Relaxed);
+        crate::aviso!("TSC: la CPU {} queda con {} ciclos de desfase residual", yo, residual);
+    }
+    Ok(())
+}

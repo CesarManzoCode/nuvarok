@@ -1,0 +1,88 @@
+---
+id: consola
+tipo: declaracion
+capa: base
+codigo: nucleo/src/consola/
+depende_de: [comun, sinc, cpu, registro]
+decisiones: [D-011, D-029, D-035]
+errores: []
+zonas_protegidas:
+  - ruta: nucleo/src/consola/serie.rs
+    huella: ""
+    motivo: "Secuencia de registros del UART 16550 y detección de COM1: un cambio puede dejar el puerto mudo o colgar la espera."
+---
+
+# consola
+
+Texto del núcleo sobre el framebuffer temprano y el puerto serie COM1.
+Investigación base: [I-007](../investigacion/externa/I-007.md) (partes 4 y 5) e
+[I-006](../investigacion/externa/I-006.md) (partes 1 y 9).
+
+## Qué hace y qué promete
+
+- Escribe texto en la pantalla (`InfoArranque.pantalla_virtual`, ya mapeada con
+  combinación de escrituras por el cargador) y, a la vez, en COM1 si existe.
+  El dibujo es el de `comun::texto`, el mismo del cargador.
+- Continúa donde dejó el cargador (`InfoArranque.consola`), nunca dentro de la
+  barra ni fuera de la rejilla.
+- Las dos primeras filas son de la barra de mediciones (`FILAS_BARRA`) y no se
+  desplazan. `barra_escribir` dibuja en ellas sin mover el cursor.
+- Sin memoria dinámica en ningún camino: las celdas viven en un búfer estático
+  para hasta 240 × 67 celdas (1920 × 1080 con escala 1). Una pantalla mayor
+  sube la escala hasta que quepa. El texto que dejó el cargador no está en las
+  celdas, así que desaparece de la pantalla cuando el desplazamiento lo redibuja.
+- Todo pasa por un solo `Candado`; la pantalla y el puerto serie reciben
+  exactamente el mismo texto en el mismo orden.
+- COM1: 115200 baudios 8N1, por sondeo. Detección por registro de borrador y
+  por bucle interno. Cada espera tiene un tope de intentos; si se agota, el
+  puerto se desactiva solo y no vuelve a frenar a nadie. `\n` sale como `\r\n`.
+- Si no hay pantalla utilizable o no hay UART, la parte que falta se omite en
+  silencio; la otra sigue funcionando.
+
+### Interfaz (`crate::consola`)
+
+| Elemento | Qué hace |
+|---|---|
+| `iniciar(&InfoArranque)` | Lee `escala` y `serie`, detecta COM1, arma la consola |
+| `escribir(&str)` | Pantalla y serie |
+| `escribir_fmt(fmt::Arguments)` | Igual, con formato; el candado se toma una sola vez |
+| `barra_escribir(fila, texto, frente, fondo)` | Fila 0 o 1 de la barra; recorta al ancho y rellena con el fondo; solo pantalla |
+| `dimensiones() -> Option<(columnas, filas)>` | Rejilla total, incluida la barra |
+| `serie_activa() -> bool` | Si COM1 quedó activo |
+| `modo_panico()` | Toma la consola aunque otra CPU detenida tuviera el candado |
+| `limpiar_para_panico()` | Fondo azul oscuro, texto blanco brillante, cursor arriba del área de texto |
+| `rgb(r, g, b) -> Color`, `Color`, `FILAS_BARRA` | Ayudas para quien dibuja en la barra |
+
+Opciones que lee (ver la declaración `registro`): `escala=2`, `serie=no`.
+
+### Reglas
+
+- No imprimir con esta consola desde dentro de un `Display` que ya se esté
+  imprimiendo con ella: el candado no es recursivo.
+- Orden de candados: el del registro se toma antes que el de la consola; la
+  consola no llama al registro.
+- `modo_panico` solo se llama con las demás CPU detenidas.
+
+## Se toca libremente
+Los cuerpos de las funciones, el aspecto de la barra y el de la pantalla de
+pánico, mientras se cumplan las promesas de arriba.
+
+## No tocar sin revisar
+- `nucleo/src/consola/serie.rs`: la secuencia de registros del 16550
+  (borrador, divisor, FCR, bucle interno, MCR) y los topes de espera. Un orden
+  distinto puede dejar el puerto sin detectar en la máquina real, o una espera
+  sin tope que cuelgue el núcleo si el puerto no existe.
+
+## Dónde tener más cuidado
+- Sin UART el bus devuelve `0xFF`: el estado «THR vacío» parece cierto aunque
+  nada salga. Por eso la detección va primero y la espera tiene tope.
+- La base `0x3F8` no está confirmada en la placa de César
+  ([I-007](../investigacion/externa/I-007.md), «Por investigar»).
+- Un fallo en el pánico: lo que una CPU detenida dejó a medias en la pantalla
+  puede verse mal; el estado en sí siempre se puede seguir usando.
+
+## Pruebas
+Prueba real en la máquina de César (arranque desde USB): el texto del cargador
+sigue en la misma posición; la barra no se desplaza; con un cable serie, los
+mismos mensajes salen por COM1; en el pánico la pantalla se pone azul y se
+muestra el estado completo.
