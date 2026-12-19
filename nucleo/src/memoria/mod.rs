@@ -1,6 +1,7 @@
-//! Memoria del núcleo (primera mitad de la pieza `memoria`): memoria física,
-//! tablas de páginas, PCID, TLB, montón, zona virtual del núcleo y protección
-//! de la imagen. Declaración: `docs/declaraciones/memoria.md`; principios
+//! Memoria: física, tablas de páginas, PCID, TLB, montón, zona virtual del
+//! núcleo y protección de la imagen (primera mitad); objetos de memoria,
+//! espacios de usuario, fallos de página, paginadores y presión de memoria
+//! (segunda mitad). Declaración: `docs/declaraciones/memoria.md`; principios
 //! tomados de I-009.
 //!
 //! # Orden de iniciación (CPU de arranque)
@@ -16,14 +17,26 @@
 //! 5. `retener_rango(...)` por cada dato del arranque que siga en uso (ELF del
 //!    núcleo, programas del paquete) y después `liberar_datos_arranque()`. Tras
 //!    eso no se vuelve a leer `InfoArranque`.
+//! 6. `presion::iniciar()`: cuando `tareas` ya puede crear hilos del núcleo
+//!    (arranca el hilo de recuperación de páginas).
 
+pub mod arbol;
+pub mod espacio;
+pub mod fallo;
 pub mod fisica;
 pub mod monton;
+pub mod objeto;
+pub mod paginador;
 pub mod paginas;
 pub mod pcid;
+pub mod presion;
 pub mod proteccion;
 pub mod tlb;
 pub mod zona_nucleo;
+
+pub use espacio::Espacio;
+pub use objeto::{Fijacion, ObjetoMemoria};
+pub use paginador::Paginador;
 
 use core::cell::UnsafeCell;
 use core::fmt;

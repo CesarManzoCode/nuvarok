@@ -3,7 +3,7 @@ id: memoria
 tipo: declaracion
 capa: base
 codigo: nucleo/src/memoria/
-depende_de: [nucleo, comun, cpu, sinc, registro]
+depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion]
 decisiones: [D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -20,11 +20,11 @@ zonas_protegidas:
 
 # memoria
 
-Memoria del núcleo. Esta hoja cubre la primera mitad, escrita el 2026-12-19:
+Memoria del núcleo, escrita el 2026-12-19 en dos mitades. La primera:
 memoria física, tablas de páginas, PCID, TLB, montón, zona virtual del núcleo
-y protección de la imagen. La segunda mitad (objetos de memoria, espacios,
-fallos de página de usuario, copia al escribir, paginadores y presión) se
-agrega sobre esta base; lo que necesita está en la última sección.
+y protección de la imagen. La segunda, sobre esa base: objetos de memoria,
+espacios de usuario, fallos de página, copia al escribir, paginadores y
+presión de memoria (sección «Segunda mitad»).
 Investigación de base: [I-009](../investigacion/externa/I-009.md) e
 [I-006](../investigacion/externa/I-006.md) (parte 3).
 
@@ -55,6 +55,8 @@ Orden que sigue el integrador en la CPU de arranque:
    quita de la maestra la mitad baja heredada del cargador. Después no se lee
    más `InfoArranque`. `liberar_rango_retenido` devuelve lo retenido;
    `liberar_acpi_recuperable()` libera `AcpiRecuperable` cuando `acpi` termina.
+6. `presion::iniciar() -> Result<(), Error>`: cuando `tareas` ya crea hilos
+   del núcleo; arranca el hilo de recuperación de páginas.
 
 Tipos y funciones: `DirFisica(u64)`, `DirVirtual(u64)`, `NumeroMarco(u64)`
 con alineaciones y conversiones; `PAGINA`; `fisica_a_virtual`,
@@ -96,6 +98,13 @@ en bytes).
   `proteger`, `entrada_mut` (bits accedida y sucia, y estados propios en
   entradas no presentes), `dividir`, `recorrer`, `liberar_tablas_vacias`
   (con un `LoteTlb`) y `destruir` (también al soltarla).
+- Ranuras del PML4 compartidas entre raíces (zonas de un espacio, ver
+  «Espacios»): `entrada_raiz(i)`, `preparar_entrada_raiz(i)` (crea la tabla
+  de nivel 3 si falta y devuelve la entrada), `compartir_entrada_raiz(i,
+  entrada)` (`unsafe`: apunta la tabla de nivel 3 de otra raíz),
+  `soltar_entrada_raiz(i)` (la quita sin liberarla) y
+  `liberar_tablas_vacias_bajo_raiz` (poda solo los niveles 2 y 1: las
+  entradas del PML4 de la mitad baja nunca se quitan).
 - La maestra es una copia propia de las tablas del cargador con las 256
   entradas de la mitad alta siempre presentes; cada tabla de usuario las copia
   al nacer. Una tabla de usuario no puede tocar la mitad alta.
@@ -147,7 +156,9 @@ Corrige y cuenta cada corrección; la zona UEFI solo se informa.
 Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de
 `nucleo`; las constantes de ajuste (`LOTE_CPU`, `MAXIMO_CPU`,
 `RESERVA_EMERGENCIA`, `CAPACIDAD`, `LOTE`, `MAX_VACIAS`, `UMBRAL_PAGINAS`,
-`RANURAS`) según lo que digan las mediciones.
+`RANURAS`; en la segunda mitad `RAFAGA_PAGINADOR`, `PAGINAS_POR_TRAMO`,
+`GUARDA`, `MAX_REGIONES`, `INTENTOS_AZAR`, `TRAMO_PROVEER` y las de
+`presion.rs`) según lo que digan las mediciones.
 
 ## No tocar sin revisar
 - `Marco` (`fisica.rs`): 32 bytes y el uso de cada campo por estado; el
@@ -157,6 +168,10 @@ Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de
 - `paginas::iniciar`: la maestra tiene las 256 entradas de la mitad alta y
   nunca cambian; si faltara una, un mapeo del núcleo no se vería en todos los
   espacios.
+- El formato de las entradas del árbol de un objeto (`objeto::entrada`) y el
+  uso de `Marco::referencias` (cantidad de árboles de objetos que tienen el
+  marco): la copia al escribir, la recuperación y `PaginadorProveer` dependen
+  de que un marco con una sola referencia sea solo de un objeto.
 
 ## Dónde tener más cuidado
 - **Orden de candados:** rangos de la zona del núcleo → tabla maestra (o tabla
@@ -194,33 +209,185 @@ En el arranque en la máquina de César:
   de reservar y liberar pilas, mapeos MMIO y objetos del montón: todo vuelve a
   su valor.
 
-## Lo que agrega la segunda mitad
-- **Objetos de memoria** (estilo VMO, I-009 sección 6): páginas en estado
-  `ObjetoMemoria` con `dueno` = puntero opaco al objeto y `desplazamiento` =
-  página dentro del objeto (por eso un objeto tiene a lo sumo 2^32 páginas).
-  `referencias` cuenta referencias o mapeos y `fijaciones` las fijaciones para
-  DMA (`Marco::fijar`/`soltar_fijacion`; liberar un marco fijado se detiene).
-  Las banderas 0..14 son del dueño (sucia, accedida, esperando al paginador,
-  copia al escribir). Los enlaces del `Marco` sirven para sus listas de
-  recuperación con `ListaMarcos`; un marco está en una sola lista a la vez y
-  debe salir de ella antes de `LoteTlb::liberar_despues`.
-- **Espacios:** cada `Espacio` es dueño de una `TablaPaginas::nueva_usuario()`
-  detrás de su candado (durmiente, o se suelta antes de vaciar el TLB), lleva
-  una `MascaraCpus` de las CPU que lo tienen cargado y un `id_espacio` único.
-  Al cambiar de proceso, `tareas` pone la CPU en la máscara, llama a
-  `pcid::cargar_espacio` y quita la CPU de la máscara del espacio anterior.
-  Para quitar o restringir mapeos usa `LoteTlb` con
-  `ejecutar_espacio(mascara, raiz, id)`; al destruir el espacio, después de
-  sacarlo de todas las CPU, `TablaPaginas::destruir`.
-- **Fallos de página de usuario:** `entrada_mut` y `traducir` para resolver;
-  `mapear` para instalar; una entrada nueva no necesita vaciar el TLB.
-  `es_guarda_de_pila` para informar desbordes del núcleo.
-- **Copia al escribir y clonar un espacio:** `recorrer` sobre la mitad baja,
-  `proteger` para pasar a solo lectura y un `LoteTlb` por espacio.
-- **Recuperación y presión:** `EntradaHoja::limpiar_accedida`/`limpiar_sucia`
-  y `recorrer` para envejecer páginas; `fisica::estadisticas()` y
-  `memoria::estadisticas()` para los niveles; `reservar_pagina_emergencia`
-  para el manejador de falta de memoria y los paginadores.
-- **Puntos de preferencia:** cuando exista `tareas`, las operaciones largas de
-  la segunda mitad (recorrer o destruir espacios grandes, poner a cero mucha
-  memoria) llaman a `tareas::planificador::punto_de_preferencia()`.
+## Segunda mitad
+
+### Objetos de memoria (`objeto.rs`, `arbol.rs`)
+- `ObjetoMemoria` (implementa `Objeto`, tipo `Memoria`) estilo VMO (I-009
+  sección 6). Clases: **anónima** (páginas en cero por demanda,
+  `nueva_anonima(tamano, redimensionable)`), **paginada** (contenido de un
+  `Paginador`), **física** (`nueva_fisica(DirFisica, largo)`, rango que no es
+  RAM administrada, MMIO o framebuffer; `nueva_fisica_nucleo` para marcos que
+  el núcleo garantiza, como la página de tiempo), **contigua**
+  (`nueva_contigua(largo)`, en cero, para DMA, cargada entera al crearla) y
+  **rebanada** (vista de un rango de otra, comparte sus páginas).
+- Páginas por número en un árbol radix propio (`ArbolPaginas`): nodos de una
+  página física (512 entradas, hasta 4 niveles, 2^32 páginas por objeto)
+  pedidos con `reservar_pagina`, así una falta de memoria es `SinMemoria` y no
+  un pánico (un `BTreeMap` reserva sin poder fallar); recorrer rangos salta
+  subárboles vacíos. Cada entrada guarda el marco y su estado: presente,
+  copiar (compartido con otro objeto), sucia, en escritura de vuelta, pedida
+  al paginador, bloqueada, fallida (con el código de error).
+- Contabilidad: cada página con entrada (también las compartidas por copia
+  al escribir) y cada nodo del árbol se cargan al `Grupo` del proceso que
+  creó el objeto (`cargar_memoria`; sobre el límite duro, `SinMemoria`).
+- `Marco` en estado `ObjetoMemoria`: `referencias` = árboles de objetos que lo
+  tienen, `dueno` = el objeto que lo creó o se lo apropió, `desplazamiento` =
+  su página en ese objeto, bandera 0 del dueño = está en la lista activa de
+  recuperación. Las entradas de las tablas no cuentan referencias: un objeto
+  quita sus mapeos (y vacía el TLB) antes de soltar un marco.
+- **Copia al escribir sin cadenas de sombra:** `clonar_copia(desplazamiento,
+  largo)` reparte los marcos presentes (los dos marcan copiar; los mapeos del
+  original pasan a solo lectura). Al escribir: con una sola referencia el
+  objeto se apropia del marco; si no, lo copia. Las páginas fijadas o
+  bloqueadas se copian al clonar. Un clon solo mira a un padre cuando el
+  original es paginado, y ese padre es siempre la raíz paginada: las páginas
+  que el clon todavía no tocó siguen al paginador.
+- `rebanar(desplazamiento, largo)`, `leer`/`escribir` del núcleo (esperan al
+  paginador sin cerrojos), `tamano`, `redimensionar` (solo anónimas o
+  paginadas redimensionables; achicar falla si hay páginas fijadas en lo que
+  se quita), `fijar_cache` (solo sin mapeos ni fijaciones; la RAM solo admite
+  `Normal`, porque el mapa directo la ve con caché normal), `operar`
+  (`OperacionMemoria`: confirmar, descartar, bloquear/desbloquear, precargar,
+  no necesario, vaciar caché con `clflush`, poner a cero; poner a cero páginas
+  enteras de una anónima las descarta).
+- `fijar(desplazamiento, largo) -> Fijacion` para la pieza de aparatos: suma
+  una fijación a cada marco (`Marco::fijar`) y devuelve sus direcciones; las
+  páginas fijadas no se recuperan, no se mueven ni se comparten por copia al
+  escribir; en una paginada quedan sucias (el aparato puede escribirlas). Se
+  sueltan al soltar la `Fijacion` (toma el cerrojo del objeto: desde un hilo).
+  `paginas_fisicas(desplazamiento, largo)` solo para físicas y contiguas.
+- Página cero global de solo lectura para leer páginas anónimas ausentes; al
+  escribir se cambia por una propia y se quitan los mapeos que la veían.
+- Derechos por omisión: leer, escribir, ejecutar (anónimas y paginadas; W^X
+  se cumple en cada mapeo), mapear, duplicar, transferir, esperar y
+  propiedades; las físicas no traen ejecutar y las de solo lectura tampoco
+  escribir.
+
+### Espacios (`espacio.rs`)
+- `Espacio` (implementa `Objeto`, tipo `Espacio`). `Espacio::nuevo(None)`:
+  una zona única `[USUARIO_INICIO, USUARIO_FIN)` con raíz U.
+  `Espacio::nuevo(Some((inicio, fin)))`: zona huésped en esas ranuras del
+  PML4 (`(0, 0)` = hasta `HUESPED_FIN`) con dos raíces, U (núcleo +
+  anfitriona + huésped) y G (núcleo + huésped), que comparten las tablas de
+  nivel 3 de la zona huésped (son de G); y una zona anfitriona con el resto,
+  con raíz propia R_A (nunca se carga) dueña de sus tablas de nivel 3, que la
+  U de cada espacio que la usa apunta (I-011 sección 7).
+  `Espacio::nuevo_con_anfitriona(ranuras, &otro)` comparte la zona anfitriona
+  de `otro` (`PROCESO_ANFITRION_COMPARTIDO`; mismas ranuras huésped): mismas
+  regiones y tablas, y cada cambio vacía el TLB de todos los que la usan.
+  Las entradas del PML4 de la mitad baja se crean por demanda y no se quitan.
+- Regiones en un vector ordenado por dirección con búsqueda binaria (inserción
+  con `try_reserve`; un `BTreeMap` no puede fallar al insertar), como mucho
+  `MAX_REGIONES` por zona. Región: inicio, largo, permisos, máximos (de los
+  derechos de la manija de memoria), opciones (`CRECE_ABAJO`), objeto,
+  desplazamiento. Sin `FIJA` la dirección se elige al azar
+  (`azar::u64_aleatorio`) dejando una página de guarda a cada lado; si 64
+  intentos fallan, el primer hueco.
+- `mapear(opciones, direccion, &memoria, derechos_memoria, desplazamiento,
+  largo) -> dirección` (`FIJA`, `FIJA_REEMPLAZAR`, `CONFIRMAR` que deshace el
+  mapeo si no pudo llenarlo, `CRECE_ABAJO`, `ZONA_HUESPED`), `desmapear`,
+  `proteger` (dentro de una zona y de los máximos; restringir cambia las
+  tablas enseguida, ampliar en el próximo fallo), `operar`, `consultar ->
+  InfoRegion`, `leer`/`escribir` de otro espacio (todo o error) y
+  `leer_parcial`/`escribir_parcial` (bytes hasta el primer hueco; escribir
+  solo donde la manija de memoria tenía escritura), `clave_compartida(dir)`
+  (objeto raíz y desplazamiento, para esperas rápidas compartidas),
+  `direccion_pagina_tiempo()`, `bytes_residentes()`, `fallos_de_pagina()`,
+  `marcar_critico_memoria()`.
+- Permisos: W^X (escribir y ejecutar juntos es `ArgumentoInvalido`), ejecutar
+  pide el derecho `EJECUTAR` de la manija de memoria, escribir el derecho
+  `ESCRIBIR`, y todo mapeo accesible es legible (el hardware no tiene
+  escritura ni ejecución sin lectura).
+- `CRECE_ABAJO`: un fallo justo debajo de la región la agranda hacia abajo
+  usando las páginas anteriores del objeto, mientras quede una página de
+  guarda con la región de abajo.
+- `activar_en_esta_cpu(huesped)` pone la CPU en la máscara y carga U o G con
+  su PCID (cada raíz tiene su identificador, que nunca se reutiliza);
+  `desactivar_en_esta_cpu()` carga la maestra si el espacio seguía cargado y
+  quita la CPU. Con interrupciones apagadas.
+- `memoria_pagina_tiempo()`: memoria física de solo lectura con la página de
+  tiempo (la misma para todos), para la segunda salida de `PaginaTiempo`.
+
+### Fallos de página (`fallo.rs`)
+- `fallo_de_pagina(&mut MarcoInterrupcion)` sigue el orden de I-009: CR2
+  primero; bits reservados → `fallos::fallo_nucleo`; modo núcleo en dirección
+  del núcleo (con aviso aparte para la guarda de una pila del núcleo) →
+  `fallo_nucleo`; modo núcleo en dirección de usuario solo se resuelve desde
+  una rutina de copia con recuperación y en contexto válido (IF en el marco,
+  fuera de interrupciones, con proceso), y si no se resuelve sigue en la
+  recuperación; sin recuperación → `fallo_nucleo`.
+- La resolución corre con interrupciones habilitadas: región, permisos,
+  demanda, copia al escribir, paginador (espera interrumpible; si la
+  interrumpe un aviso, el acceso se repite después), crecimiento de pilas e
+  instalación. Sin memoria: una recuperación directa y otro intento. Con la
+  raíz G cargada la zona anfitriona no existe.
+- Fallo de usuario sin resolver: primero un rango de reparo del proceso
+  (`avisos::buscar_reparo`, sigue con `rax = -DireccionInvalida`; no en la
+  raíz G), si no `avisos::excepcion_de_usuario` con vector 14, el código de
+  error, CR2 y `motivo_fallo` (`NO_MAPEADO`, `PERMISO`, `SIN_MEMORIA`,
+  `PAGINADOR`). Se cuenta cada fallo en `medicion` (`FallosPagina`) y por
+  espacio. Vuelve con las interrupciones apagadas.
+
+### Paginadores (`paginador.rs`)
+- `Paginador` (implementa `Objeto`, tipo `Paginador`). `crear_memoria(puerto,
+  clave, tamano, opciones)`. Paquetes: `PAGINADOR_LEER` (hasta 16 páginas
+  juntas), `PAGINADOR_ESCRIBIR` (primera escritura de una página limpia, no
+  detiene), `PAGINADOR_SUCIAS` (un paquete por tramo tras `ConsultarSucias`),
+  `PAGINADOR_CERRADA` (una vez, cuando no quedan manijas, mapeos ni clones).
+- `proveer` mueve páginas desde una memoria anónima (sin copiar si son solo
+  de ella) y despierta a los que esperan; `operar`: `Fallar` (las páginas
+  pedidas fallan con ese error hasta que se provean o invaliden), `Escrito`,
+  `ConsultarSucias`, `Invalidar` (descarta las limpias).
+- Sucias: limpia (mapeada sin escritura) → al escribir, sucia → consultada,
+  en escritura de vuelta y otra vez sin escritura → `Escrito`, limpia; si se
+  escribe en medio, vuelve a sucia. La escritura se detecta atrapándola y no
+  con el bit D: se avisa enseguida y una página nunca figura limpia mientras
+  un mapeo la puede cambiar.
+- Al cerrarse el paginador, lo pedido falla con `ParCerrado`. `PaginadorCrear`
+  marca al proceso como crítico para la memoria (reserva de emergencia).
+
+### Presión de memoria (`presion.rs`)
+- Niveles sobre la memoria libre: presión bajo el 5 % (al menos 1024
+  páginas, se sale con 25 % de margen), crítica bajo el 2 % (al menos 256) o
+  con la reserva de emergencia en uso. Los grupos registrados reciben
+  `PRESION_MEMORIA` y, en crítica, `MEMORIA_CRITICA`; al volver a normal se
+  limpian (`PRESION_MEMORIA` sigue en los grupos sobre su límite blando).
+- El núcleo nunca elige a quién terminar ([D-029](../decisiones/D-029.md)):
+  la pieza de política del usuario decide; ella y los paginadores pueden usar
+  la reserva de emergencia.
+- Recuperación de páginas limpias de memorias paginadas con listas activa e
+  inactiva y segunda oportunidad (bit ACCEDIDA de cada mapeo; sin vaciar el
+  TLB, a lo sumo cuesta un fallo de más). La hace un hilo del núcleo
+  (`iniciar`) y, una vez, el fallo que se quedó sin memoria. Las anónimas no
+  se recuperan (no hay dónde guardarlas).
+
+### Orden de candados de la segunda mitad
+`Zona::regiones` (cerrojo) → cerrojo del objeto (un clon antes que su raíz
+paginada) → `Zona::tablas` (la anfitriona antes que la principal) →
+candados giratorios (listas de recuperación, puerto, grupos, memoria
+física). El vaciado de TLB se hace con cerrojos tomados y ningún candado.
+Un fallo copia lo que necesita de la región, suelta el cerrojo de regiones y
+solo instala si la secuencia de la zona no cambió; quien quita o restringe
+regiones sube la secuencia y limpia las tablas antes de cambiar los registros
+de mapeo de los objetos. Soltar una zona o un objeto no toma cerrojos de
+otros objetos vivos.
+
+### Cuidados de la segunda mitad
+- Nunca se copia memoria de usuario ni se espera al paginador con un cerrojo
+  de memoria tomado: un fallo dentro de la copia tomaría el mismo cerrojo.
+- Toda reserva que pide un programa puede fallar (`try_reserve`, árbol de
+  páginas, regiones); las operaciones largas llaman a
+  `tareas::planificador::punto_de_preferencia()`.
+- Un marco en las listas de recuperación tiene como `dueno` un objeto vivo que
+  lo tiene; el objeto lo saca de las listas antes de soltarlo, y la
+  recuperación lee el dueño con el candado de las listas tomado.
+- Un espacio se destruye sin ninguna CPU en su máscara; primero limpia las
+  tablas de sus tramos y después suelta las regiones.
+
+### Pruebas de la segunda mitad
+Sin comprobaciones automáticas ([D-038](../decisiones/D-038.md)). En la
+máquina de César: los fallos por CPU y por proceso en las mediciones; un
+programa que mapea, escribe, clona con copia al escribir, desmapea y compara
+`memoria::estadisticas()` antes y después (todo vuelve a su valor); cada
+invariante rota (árbol sin vaciar, marco liberado en una lista, espacio
+cargado al destruirse) se detiene con su estado completo.

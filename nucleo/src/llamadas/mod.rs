@@ -9,6 +9,8 @@
 pub mod avisos;
 pub mod comunicacion;
 pub mod despacho;
+pub mod medicion;
+pub mod memoria;
 pub mod objetos;
 pub mod tiempo;
 pub mod usuario;
