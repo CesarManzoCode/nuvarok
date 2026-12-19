@@ -197,6 +197,31 @@ todavía no tienen declaración propia. Los nombres son exactos.
   `fallos::fallo_nucleo(&MarcoInterrupcion, &str) -> !`, `fallos::fallo_de_programa(&Arc<Hilo>, &MarcoInterrupcion, &Excepcion)`,
   `#[panic_handler]`.
 
+### Enlaces entre tareas, avisos, objetos y memoria
+- `avisos` define `avisos::EstadoAvisos` (`const fn nuevo()`: todos los avisos enmascarados;
+  `hay_pendiente_no_enmascarado() -> bool`, `expulsion_pendiente() -> bool`) y
+  `avisos::huesped::EstadoHuespedHilo` (`const fn nuevo()`, `en_huesped() -> bool`).
+  `tareas::Hilo` los guarda como campos y los expone con `avisos()` y `huesped()`.
+  `ColaEspera` consulta `hay_pendiente_no_enmascarado()` bajo su candado antes de dormir y al despertar.
+- `avisos` define `avisos::CanalesExcepcion` (`const fn nuevo()`; ranuras de canal de depurador y normal)
+  y `avisos::RangosReparo` (`const fn nuevo()`; hasta 16 rangos). `Proceso` guarda
+  `canales_excepcion()` y `rangos_reparo()`; `Hilo` y `Grupo` guardan `canales_excepcion()`.
+- `objetos::Canal::escribir_nucleo(bytes: Vec<u8>, manijas: Vec<(Arc<dyn Objeto>, u32)>) -> Result<(), Error>`
+  para mensajes que arma el núcleo (excepciones, mensaje inicial).
+- `objetos::Recurso` (tipo `TipoRecurso`) es el recurso privilegiado; `Recurso::raiz()` crea el raíz;
+  `objetos::recurso::exigir(manija, TipoRecurso) -> Result<Arc<Recurso>, Error>` lo comprueba para cada llamada
+  privilegiada (vale el raíz o uno derivado de ese tipo). `RecursoDerivar` está en `llamadas/objetos.rs`.
+- `tareas::Grupo`: `cargar_memoria(bytes) -> Result<(), Error>` (`SinMemoria` sobre el límite duro;
+  activa `PRESION_MEMORIA` sobre el blando), `descargar_memoria(bytes)`, `senales()`. `memoria` carga cada
+  página confirmada al grupo del proceso que creó el objeto.
+- Cambio de hilo: `tareas` llama a `proceso.espacio().activar_en_esta_cpu(hilo.huesped().en_huesped())`
+  y `desactivar_en_esta_cpu()` del anterior; guarda y restaura `AreaVectorial`, `FS_BASE`, `KERNEL_GS_BASE`;
+  pone `percpu::fijar_pila_nucleo`; aplica `barrera_prediccion()` al cambiar de espacio y el mapa de puertos.
+- Una interrupción del temporizador mientras corre código huésped no lo saca del modo huésped: el hilo
+  vuelve después al huésped. Solo salen del huésped `syscall`, excepciones, avisos y expulsiones.
+- `tareas::Proceso::simbolos() -> &Candado<Option<SimbolosPrograma>>` con
+  `SimbolosPrograma { memoria: Arc<ObjetoMemoria>, desplazamiento: u64, largo: u64, base: u64 }`.
+
 ## Se toca libremente
 Los cuerpos de las funciones de cada pieza, mientras cumplan los contratos de
 arriba y la declaración de su pieza.
