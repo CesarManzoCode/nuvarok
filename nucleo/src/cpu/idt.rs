@@ -167,7 +167,10 @@ fn atender_interrupcion(marco: &mut MarcoInterrupcion, vector: u8, datos: &percp
         VECTOR_TEMPORIZADOR => crate::reloj::temporizadores::interrupcion(),
         VECTOR_REPROGRAMAR => datos.reprogramar_pendiente().store(true, Ordering::Release),
         VECTOR_LLAMADA_REMOTA => ipi::atender_llamadas(),
-        VECTOR_PARADA => ipi::detener_esta_cpu(),
+        VECTOR_PARADA => {
+            crate::fallos::registrar_parada(marco);
+            ipi::detener_esta_cpu()
+        }
         VECTOR_REVISAR => {}
         VECTOR_ERROR_APIC => {
             let estado = apic::leer_y_limpiar_error();

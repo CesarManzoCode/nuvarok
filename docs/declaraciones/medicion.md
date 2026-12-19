@@ -1,0 +1,106 @@
+---
+id: medicion
+tipo: declaracion
+capa: base
+codigo: nucleo/src/medicion/
+depende_de: [comun, sinc, cpu, memoria, reloj, consola, opciones, tareas, objetos, llamadas, fallos]
+decisiones: [D-029, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: nucleo/src/medicion/pmu.rs#cargar_aqui
+    huella: ""
+    motivo: "Programa los MSR de la PMU de Zen (PERF_CTL y PERF_CTR): un valor fuera de la máscara permitida puede generar interrupciones por desborde que el núcleo no atiende, o #GP."
+  - ruta: nucleo/src/medicion/traza.rs#registrar
+    huella: ""
+    motivo: "Camino caliente de las trazas: apagadas deben costar una lectura atómica; el protocolo de secuencia del evento es lo que permite leerlos sin candado."
+---
+
+# medicion
+
+Tiempos y cuentas por CPU, contadores de rendimiento del procesador (PMU),
+trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
+[I-014](../investigacion/externa/I-014.md).
+
+## Qué hace y qué promete
+
+- **Tiempos por CPU**: `contabilizar(cpu, Modo, ns)` suma al acumulador del
+  modo (`Usuario`, `Nucleo`, `Interrupcion`, `Inactivo`, `Huesped`; el huésped
+  cuenta como usuario hacia afuera). **Cuentas**: `contar(Contador)` con
+  `CambiosContexto`, `FallosPagina`, `Ipis`, `VaciadosTlb`. Llamadas e
+  interrupciones se leen de donde ya se cuentan (`llamadas::despacho::cantidad`,
+  `percpu::interrupciones_atendidas`).
+- **Muestreador**: cada CPU tiene un temporizador de 1 s con holgura de 500 ms.
+  Compara sus acumuladores con la vez anterior y publica ocupación y reparto en
+  milésimas, frecuencia efectiva (`APERF`/`MPERF` por la frecuencia del TSC; solo
+  si CPUID 6 ECX bit 0) y tasas por segundo. Si nadie contabiliza tiempo,
+  la ocupación sale de `planificador::utilizacion`.
+- **Barra** (`barra`): las dos filas de arriba, dibujadas por la CPU 0 al
+  final de su muestreo (ver el texto de cada fila en el módulo). Mide y muestra su
+  propio costo. No dibuja si hay un fallo en curso ni con `barra=no`.
+- **PMU** (`pmu`): hasta seis contadores de Zen 3 como objeto `Contadores`
+  (`TipoObjeto::Contadores`) de una CPU o de un hilo. El núcleo agrega `EN`,
+  deja `INT` en 0 y, si no se pidió ni `USR` ni `OS`, cuenta ambos. Exclusividad:
+  `Ocupado` si dos conjuntos comparten los mismos registros. Se pliegan las
+  lecturas módulo 2⁴⁸ en cada lectura, cambio de hilo y segundo.
+- **Trazas** (`traza`): un anillo de 2048 eventos de 32 bytes por CPU, solo
+  escrito por su CPU, que se lee sin candados. Nueve categorías con una máscara
+  global (opción de arranque `traza=N`, llamada `TrazaControlar`); apagadas, un
+  evento cuesta una lectura atómica relajada.
+- **Llamadas** (`llamadas/medicion.rs`): `MedicionesCpu`, `MedicionesSistema`,
+  `ContadoresCrear`, `ContadoresLeer`, `ContadoresControlar`, `TrazaControlar`,
+  `TrazaLeer`; todas exigen un recurso `Mediciones`.
+
+### Interfaz (`crate::medicion`)
+
+| Elemento | Qué hace |
+|---|---|
+| `iniciar(&InfoArranque)` | Guarda los TSC del cargador, lee `barra` y `traza`, comprueba la PMU y APERF |
+| `iniciar_cpu()` | En cada CPU: anillo de trazas, PMU detenida, muestreador |
+| `marcar_nucleo_listo()` | Fija el fin del arranque del núcleo |
+| `contabilizar(cpu, Modo, ns)` | Suma tiempo en un modo |
+| `contar(Contador)`, `contar_n(Contador, n)` | Cuenta eventos en esta CPU |
+| `al_cambiar_hilo(saliente_id: u64, entrante_id: u64)` | Descarga y carga los contadores de hilo; una lectura atómica si no hay |
+| `mediciones_cpu(cpu) -> Option<MedicionesCpu>`, `mediciones_sistema() -> MedicionesSistema` | Lo que entregan las llamadas |
+| `arranque_cargador_ns()`, `arranque_nucleo_ns()` | Tiempos de arranque (0 si no se sabe) |
+| `tiempos::{tiempo, cuenta, derivados}` | Lectura de acumuladores y derivados por CPU |
+| `traza::{registrar, controlar, activas, volcar_cpu, leer, categoria, tipo}` | Trazas |
+| `pmu::{Contadores, disponible, plegar_periodico}` | PMU |
+| `barra::{dibujar, activa}` | Barra |
+
+Formato de un evento de traza al leerlo con `TrazaLeer` (32 bytes, `u64` en
+orden de la máquina): secuencia, TSC, metadatos (bits 0-7 índice de categoría,
+8-15 tipo, 16-31 CPU, 32-63 dato extra), dato.
+
+### Reglas
+- `contabilizar`, `contar` y `traza::registrar` no toman candados ni piden
+  memoria: se pueden llamar desde interrupciones.
+- `al_cambiar_hilo` corre con interrupciones apagadas y toma el registro de
+  conjuntos antes que el estado de cada uno; nadie espera una llamada remota
+  con alguno de ellos tomado.
+- `TrazaLeer` consume lo que entrega aunque la copia al programa falle.
+- La barra usa un color por fila (límite de `consola::barra_escribir`).
+
+## Se toca libremente
+Los textos y el formato de la barra, los tipos de evento de traza, el periodo
+del muestreador, mientras se cumplan las promesas de arriba.
+
+## No tocar sin revisar
+- `medicion/pmu.rs` (`cargar_aqui`) y `medicion/traza.rs` (`registrar`): ver los
+  motivos arriba.
+
+## Dónde tener más cuidado
+- Un conjunto de contadores de hilo empieza a contar la próxima vez que el hilo
+  entra a una CPU; uno de CPU, de inmediato.
+- Los contadores de 48 bits dan la vuelta en horas a frecuencias altas; el
+  plegado por segundo del muestreador evita perder una vuelta.
+- Sin quien llame a `contabilizar`, la ocupación sale de la utilización del
+  planificador y el reparto usuario/núcleo/interrupciones queda en 0.
+- El estado C de `MedicionesCpu` queda en 0: lo conoce la pieza de energía.
+
+## Pruebas
+Prueba real en la máquina de César (arranque desde USB): la barra aparece, se
+actualiza cada segundo y su costo es de decenas de µs; un programa lee
+`MedicionesCpu` y `MedicionesSistema` y los valores concuerdan con la barra;
+crea un conjunto de contadores de ciclos e instrucciones sobre su propio hilo y
+la razón instrucciones/ciclo es verosímil; activa las trazas del planificador y
+lee los eventos de cada CPU.

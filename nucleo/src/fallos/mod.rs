@@ -30,7 +30,7 @@
 //! - Nivel 3 (un fallo al escribir esa línea mínima, o demasiados bloques
 //!   fallidos): solo bytes crudos al puerto serie y detención.
 
-mod buffer;
+pub(crate) mod buffer;
 mod machine_check;
 mod pantalla;
 mod pila;
@@ -213,8 +213,6 @@ struct Datos {
     archivo: Buf<160>,
     linea: u32,
     columna: u32,
-    /// Texto del último fallo anidado (nivel 2).
-    anidado: Buf<256>,
 }
 
 impl Datos {
@@ -225,11 +223,14 @@ impl Datos {
         archivo: Buf::nuevo(),
         linea: 0,
         columna: 0,
-        anidado: Buf::nuevo(),
     };
 }
 
 static DATOS: SoloDuena<Datos> = SoloDuena::new(Datos::VACIO);
+
+/// Texto del último fallo anidado (nivel 2). Aparte de `DATOS` porque se
+/// escribe mientras la pantalla de fallo mantiene una referencia a `DATOS`.
+static ANIDADO: SoloDuena<Buf<256>> = SoloDuena::new(Buf::nuevo());
 
 // --- Instantáneas de las CPU detenidas -----------------------------------------------------
 
@@ -514,7 +515,6 @@ fn fallo(contexto: Contexto, tipo: Tipo, mensaje: fmt::Arguments<'_>, ubicacion:
                 datos.tipo = tipo;
                 datos.mensaje.limpiar();
                 datos.archivo.limpiar();
-                datos.anidado.limpiar();
                 datos.linea = 0;
                 datos.columna = 0;
             }
@@ -566,12 +566,11 @@ fn reentrada(contexto: &Contexto, mensaje: fmt::Arguments<'_>) -> ! {
             FASE.store(FASE_LINEA_MINIMA, Ordering::Release);
             let bloque = BLOQUE.load(Ordering::Relaxed);
             {
-                // SEGURIDAD: esta es la CPU dueña; el fallo anidado ocurrió
-                // mientras se leían `DATOS`, pero nadie los modifica (la
-                // referencia mutable de `fallo` ya no existe).
-                let datos = unsafe { DATOS.tomar() };
-                datos.anidado.limpiar();
-                let _ = datos.anidado.write_fmt(mensaje);
+                // SEGURIDAD: esta es la CPU dueña; `ANIDADO` solo lo escribe ella y
+                // la pantalla lo lee únicamente al terminar este fallo anidado.
+                let anidado = unsafe { ANIDADO.tomar() };
+                anidado.limpiar();
+                let _ = anidado.write_fmt(mensaje);
             }
             let fallidos = FALLIDOS.fetch_add(1, Ordering::Relaxed) + 1;
             ULTIMO_FALLIDO.store(bloque, Ordering::Relaxed);
@@ -595,10 +594,10 @@ fn linea_minima(bloque: usize, fallidos: u32, contexto: &Contexto) {
         "\n!! FALLO ANIDADO nivel 2 (bloque {} de la pantalla, fallo {}): rip={:#x} rsp={:#x}\n",
         bloque, fallidos, contexto.marco.rip, contexto.marco.rsp
     );
-    // SEGURIDAD: esta CPU es la dueña; `DATOS` no se modifica mientras se lee.
-    let datos = unsafe { DATOS.leer() };
+    // SEGURIDAD: esta CPU es la dueña; `ANIDADO` no se modifica mientras se lee.
+    let anidado = unsafe { ANIDADO.leer() };
     serie_cruda::escribir("   ");
-    serie_cruda::escribir(datos.anidado.texto());
+    serie_cruda::escribir(anidado.texto());
     serie_cruda::escribir("\n");
 }
 

@@ -201,14 +201,21 @@ pub fn escribir_fmt(argumentos: fmt::Arguments<'_>) {
 /// Escribe `texto` en una fila de la barra (0 o 1) sin mover el cursor y
 /// rellena el resto de la fila con el color de fondo. El texto se recorta al
 /// ancho de la pantalla. Solo pantalla, nada al puerto serie.
-pub fn barra_escribir(fila: usize, texto: &str, frente: Color, fondo: Color) {
+///
+/// Se llama desde un temporizador (contexto de interrupción): si la consola
+/// está tomada (quizá por el mismo código que la interrupción cortó), no
+/// dibuja y devuelve `false`; la barra se vuelve a dibujar en el siguiente
+/// segundo.
+pub fn barra_escribir(fila: usize, texto: &str, frente: Color, fondo: Color) -> bool {
     if fila >= FILAS_BARRA {
-        return;
+        return false;
     }
-    let mut estado = CONSOLA.lock();
+    let Some(mut estado) = CONSOLA.try_lock() else {
+        return false;
+    };
     let columnas = estado.columnas;
     let Some(pantalla) = estado.pantalla.as_mut() else {
-        return;
+        return false;
     };
     let fin = texto
         .char_indices()
@@ -225,6 +232,7 @@ pub fn barra_escribir(fila: usize, texto: &str, frente: Color, fondo: Color) {
         pantalla.escribir_fuera(fila, columna, &ESPACIOS[..cuantas], frente, fondo);
         columna += cuantas;
     }
+    true
 }
 
 fn limpiar_barra(estado: &mut Estado) {

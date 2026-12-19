@@ -32,14 +32,12 @@ pub fn habilitar(activo: bool) {
     PERDIDOS_SEGUIDOS.store(0, Ordering::Relaxed);
 }
 
-#[allow(unused_unsafe)]
 fn leer(registro: u16) -> u8 {
     // SEGURIDAD: leer un registro del UART en 0x3F8..0x3FF no toca memoria ni
     // rompe invariantes del núcleo.
     unsafe { entrada_puerto_8(BASE + registro) }
 }
 
-#[allow(unused_unsafe)]
 fn escribir_registro(registro: u16, valor: u8) {
     // SEGURIDAD: escribir en el UART en 0x3F8..0x3FF solo afecta a ese aparato,
     // que durante un fallo tiene como único escritor a la CPU dueña del fallo.
