@@ -1,0 +1,187 @@
+---
+id: inicio
+tipo: declaracion
+capa: usuario
+codigo: usuario/inicio
+depende_de: [comun, biblioteca, nucleo]
+decisiones: [D-029, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/inicio/src/ensamblador.rs#codificacion
+    huella: ""
+    motivo: "Cada instrucción de los programas de los procesos hijos está codificada a mano byte a byte; un byte mal puesto no falla al compilar, hace que el hijo ejecute otra cosa y las pruebas de excepciones, huésped y memoria dejen de decir la verdad."
+  - ruta: usuario/inicio/src/hijos.rs#Pagina
+    huella: ""
+    motivo: "La disposición de la página compartida (offsets de `ir`, `hecho`, `salida`, `estado`, `orden`, `respuesta`, `listo`, `dato`, `texto`) la comparten el programa del padre y los programas de código de máquina de los hijos, que calculan sus direcciones con `offset_of!`; cambiarla sin regenerar ambos lados rompe las pruebas entre procesos."
+  - ruta: usuario/inicio/src/pruebas/avisos.rs#inicio_leer_reparado
+    huella: ""
+    motivo: "Función en ensamblador cuyo rango y reparo se registran con `RangoReparo`: el rango debe cubrir solo la instrucción de lectura y el reparo debe ser un `ret` que devuelva `rax` tal como lo dejó el núcleo."
+  - ruta: usuario/inicio/src/pruebas/aparatos.rs#elegir
+    huella: ""
+    motivo: "Decide qué aparato PCI se abre. Está escrita para no tocar nunca almacenamiento, pantalla ni USB (ni los aparatos que comparten grupo de aislamiento con ellos); aflojarla pone en riesgo el disco o el USB de arranque."
+---
+
+# inicio
+
+El primer programa de usuario de Nuvarok (`usuario/inicio`, crate `inicio`).
+Lo carga el núcleo y lo arranca con el mensaje inicial y las manijas iniciales
+(grupo raíz, recurso raíz, su proceso y su hilo). Su trabajo es **ejercitar en
+la máquina real cada mecanismo del núcleo y mostrarlo en pantalla**, una línea
+por prueba, para probar el núcleo arrancando desde USB y ver sin adivinar qué
+funciona y qué no ([D-035](../decisiones/D-035.md)). Es una de las piezas de
+usuario que corren encima de la base ([D-029](../decisiones/D-029.md)).
+
+## Qué hace y qué promete
+
+Código en Rust `#![no_std]` con `alloc`, sin dependencias fuera del
+espacio de trabajo, para `x86_64-unknown-none`, como ejecutable estático
+independiente de la posición. Usa la biblioteca (`use biblioteca as nv;`) y,
+donde la biblioteca no envuelve una llamada, la usa directo con `nv::llamada`.
+
+**Formato de cada línea.** Antes de correr cada prueba escribe su nombre; así,
+si el núcleo la deja colgada, queda en pantalla cuál fue. Al terminar escribe
+qué hizo, lo medido (tiempos, cuentas, direcciones) y `bien` con su duración, o
+`FALLO:` con la llamada, el error del núcleo tal cual y su nombre. Un error
+`NoSoportado` se cuenta aparte y se muestra como `no soportado`. Bajo la línea
+pueden salir líneas de detalle en gris.
+
+**Nunca se detiene en una falla.** Cada prueba devuelve su resultado y el
+informe sigue. Al final escribe el resumen (cuántas bien, cuántas con fallo,
+cuántas no soportadas y cuáles), provoca el fallo no atendido de un hijo y se
+queda escribiendo una línea por segundo, con cadencia fija, con el tiempo
+encendido y la memoria libre.
+
+**Procesos hijos sin programa en disco.** No existe forma de pasarle manijas
+iniciales a un proceso hijo (`ProcesoIniciar` solo entrega dos valores), así
+que los hijos que necesitan las pruebas son programas diminutos de código de
+máquina, armados por un ensamblador mínimo propio (`ensamblador.rs`) y
+cargados por el padre con `ProcesoCrear`, `MemoriaCrear`/`MemoriaEscribir` y
+`EspacioMapear` en direcciones fijas. Padre e hijo se hablan por una página de
+memoria compartida (`hijos.rs`, `Pagina`) con palabras de futex compartido, y
+por el código de salida del hijo.
+
+**Áreas y llamadas que ejercita** (módulos de `src/pruebas/`):
+
+- `arranque`: mensaje inicial, versión de la interfaz, manijas iniciales y
+  paquete de arranque.
+- `manijas`: `ManijaInfo`, `ManijaDuplicar` con menos derechos (`SinDerechos`),
+  `ManijaReemplazar`, `ManijaCerrar` (`ManijaInvalida`), `TipoIncorrecto`,
+  propiedades `NOMBRE` e `ID`.
+- `tiempo`: `RelojMonotonico`, `RelojPared`, página de tiempo (coherencia con
+  la llamada y costo por lectura), `Dormir` con plazos de 1, 5, 20 y 100 ms
+  midiendo cuánto se pasa, plazo vencido, `TemporizadorCrear/Armar/Cancelar`,
+  holgura y puerto.
+- `memoria`: `MemoriaCrear/Leer/Escribir/Tamano/Redimensionar`,
+  `EspacioMapear/Proteger`, ejecución de una página mapeada, W^X rechazado al
+  mapear y al proteger, fallos de página por demanda, `MemoriaOperar` y
+  `EspacioOperar` (todas las operaciones), `EspacioConsultar`, `MemoriaClonar`
+  (copia al escribir y rebanada), `MemoriaCache`, paginador de usuario
+  (lectura servida desde otro hilo, escrito, sucias, invalidar), memoria
+  compartida y copia al escribir entre dos procesos, `ProcesoLeerMemoria` y
+  `ProcesoEscribirMemoria`, presión de memoria con límite blando y límite duro
+  del grupo.
+- `tareas`: hilos y unión, `HiloPrioridad` leída de vuelta, nice -10 contra
+  +10 en una CPU, `HiloAfinidad` con un hilo por CPU (comparando `HiloInfo` con
+  `RDTSCP`), `HiloCeder`, contabilidad de tiempo, proceso hijo con código de
+  salida, `ProcesoTerminar`, `HiloSuspender` con lectura y escritura de
+  registros, límites de procesos e hilos y cuota de CPU de un grupo,
+  `GrupoTerminar`.
+- `sincronizacion`: `FutexEsperar/Despertar` (latencia), `ValorDistinto` y
+  `PlazoVencido`, `FutexMover`, `FutexCompartido` entre dos procesos, `Mutex`,
+  `Condvar` y `Semaforo` de la biblioteca con varios hilos.
+- `comunicacion`: canales (bytes, mensaje del tamaño máximo, `ParCerrado`,
+  ida y vuelta), manijas duplicadas y movidas con derechos reducidos, tipo
+  esperado y envío de todo o nada, `CanalLlamar`, puertos con paquetes de
+  usuario y esperas asíncronas en los modos `UNA_VEZ`, `NIVEL`, `BORDE` y
+  `ACTIVIDAD`, cancelación, eventos, pares de eventos, `ObjetoEsperarVarios`.
+- `avisos`: manejador con pila alterna, envío a un hilo y a un proceso,
+  máscaras, pendientes y `AvisoTomar`, entrega a un hilo que corre,
+  `Interrumpido` en cada tipo de espera, `AvisoVolver` con `rax` cambiado,
+  temporizador con aviso, `RangoReparo`, quitar el manejador.
+- `excepciones`: un hijo que divide entre cero y accede a la dirección 0, con
+  el padre mostrando vector, dirección y registros y continuando en otra
+  instrucción; terminar al hijo desde el canal; canal de grupo, de hilo y de
+  depurador (oportunidades 1 y 2). Al final de todo, `fallo_no_atendido`
+  provoca el fallo de un hijo que nadie atiende para ver la pantalla de fallo
+  del núcleo.
+- `huesped`: proceso con `PROCESO_CON_HUESPED`, hilo anfitrión que entra con
+  `HuespedEntrar`, huésped que ejecuta y hace `syscall`, excepciones #UD y #PF
+  del huésped, `HuespedExpulsar` desde otro hilo, tiempo en modo huésped.
+- `plataforma`: `AcpiTabla` (cabeceras y sumas), `AcpiEvaluar` de `\_S5`,
+  `\_S3` y otros objetos, `EnergiaInfo`, `EnergiaFrecuencia` (cambia y
+  restaura), `RelojParedAjustar` sin corrección, eventos de energía.
+- `mediciones`: `MedicionesSistema`, `MedicionesCpu` de cada CPU, contadores
+  de rendimiento (instrucciones y ciclos de un bucle conocido), trazas
+  (activar, leer cada CPU, desactivar), `RegistroLeer` con las últimas líneas,
+  `AzarObtener` y `AzarAgregar`.
+- `virtualizacion`: máquina virtual y procesador virtual que ejecuta `hlt`,
+  esperando el código de salida de SVM de la intercepción de `hlt`; si la
+  plataforma responde `NoSoportado`, se muestra como tal.
+- `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
+  grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
+  aislado, lee su configuración (sin escribirla), mapea un BAR de memoria en
+  solo lectura, crea y vincula una interrupción y fija páginas en un dominio
+  DMA; `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
+  `PuertosEs` con el puerto 0x80.
+
+**Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
+USB de arranque (solo los muestra), no escribe la configuración de ningún
+aparato, no les da acceso de maestro de bus ni los reinicia, no llama a
+`Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa
+`MaquinaTrampa` (la interfaz no define los tipos de trampa) ni
+`MemoriaFisica`. La interfaz de energía no trae temperatura, así que no se
+mide.
+
+## Se toca libremente
+
+- El texto de las líneas, los tiempos de espera y los tamaños de las pruebas.
+- Agregar pruebas nuevas en un módulo de `src/pruebas/` con `informe.probar`.
+- El orden de las secciones en `main.rs`, salvo que `aparatos` va último antes
+  del fallo final (ver abajo) y `arranque` va antes de tomar las manijas.
+
+## No tocar sin revisar
+
+- `ensamblador.rs` (codificación): ver la zona protegida; toda instrucción
+  nueva se verifica byte a byte contra el manual del procesador.
+- `hijos.rs#Pagina`: la disposición se comparte con los programas de los hijos
+  por `offset_of!`; cualquier cambio de campos pide revisar `programas.rs`.
+- `pruebas/avisos.rs#inicio_leer_reparado`: el rango y el reparo.
+- `pruebas/aparatos.rs#elegir`: la regla que protege el almacenamiento.
+
+## Dónde tener más cuidado
+
+- **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
+  concedido produce una excepción del procesador que mata el proceso; si
+  pasara antes, las demás pruebas no correrían.
+- **El fallo no atendido va después del resumen.** Su pantalla de fallo la
+  muestra el núcleo y puede tapar lo escrito antes; el resumen ya está dicho
+  y el registro del núcleo lo conserva.
+- **La línea por segundo hace subir lo anterior fuera de la pantalla.** Para
+  releer una prueba, el registro del núcleo conserva todo lo escrito por la
+  consola.
+- **Los hijos no tienen memoria dinámica ni biblioteca**: son código de
+  máquina. Un hijo que haga más que lo ya hecho debe armarse con el
+  ensamblador, no con funciones de Rust.
+- **Nada de coma flotante** (el objetivo no la tiene por hardware) ni
+  desbordes aritméticos (la compilación de producción los comprueba): se usan
+  operaciones saturantes.
+- **La construcción de usuario** debe producir un ejecutable independiente de
+  la posición con el modelo de código pequeño; `build.rs` pasa las opciones de
+  enlace (`-pie`, sin cargador dinámico, páginas de 4 KiB, segmentos
+  separados), pero el modelo de código lo fija quien compila.
+- **Valores que el programa supone del núcleo** y que una prueba fallida
+  señala si no se cumplen: `Dormir` devuelve bien al llegar el plazo; la
+  escritura sobre una página limpia de un paginador no bloquea al escritor;
+  `ConsultarSucias` produce paquetes de sucias; los límites de hilos de un
+  grupo se cuentan al crear el hilo; `RangoReparo` deja `rax = -DireccionInvalida`;
+  la intercepción de `hlt` sale con el código 0x78 de SVM; `PuertosEs`
+  habilita de verdad `in` y `out`; `procesador_virtual_crear` recibe la
+  dirección de invitado en la que empieza a correr.
+
+## Pruebas
+
+Este programa es la prueba: se corre arrancando desde USB en la máquina real
+([D-012](../decisiones/D-012.md), [D-035](../decisiones/D-035.md)). No tiene
+pruebas automáticas propias; cada línea del informe es una comprobación que
+termina en `bien` o en el error exacto. El resumen final cuenta las bien, las
+que fallaron y las no soportadas, y nombra cada una de las dos últimas.
