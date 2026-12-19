@@ -6,7 +6,16 @@
 //! `comun::llamadas`). Cada llamada tiene un manejador con la firma
 //! `Manejador`, escrito en el módulo de su dominio.
 
+pub mod avisos;
+pub mod comunicacion;
+pub mod despacho;
+pub mod objetos;
+pub mod tiempo;
 pub mod usuario;
+
+pub use despacho::despachar;
+
+use core::arch::asm;
 
 use comun::llamadas::Error;
 
@@ -58,6 +67,31 @@ pub fn a_u32(valor: u64) -> Result<u32, Error> {
 #[inline]
 pub fn a_largo(valor: u64) -> Result<usize, Error> {
     usize::try_from(valor).map_err(|_| Error::ArgumentoInvalido)
+}
+
+/// Devuelve `indice` si es menor que `largo` y 0 si no, sin un salto que el
+/// procesador pueda predecir mal: un índice que viene de un programa y ya se
+/// comprobó contra `largo` se pasa por aquí antes de usarlo para leer memoria,
+/// para que una ejecución especulativa con un índice fuera de rango lea el
+/// elemento 0 y no memoria ajena.
+#[inline(always)]
+pub fn acotar_indice(indice: usize, largo: usize) -> usize {
+    let mascara: usize;
+    // SEGURIDAD: solo compara dos registros y arma una máscara en un tercero
+    // (`cmp` deja CF = 1 si `indice < largo` sin signo; `sbb m, m` da todos
+    // los bits en 1 con CF y 0 sin él). No toca memoria ni la pila; cambia las
+    // banderas, que `asm!` da por perdidas salvo `preserves_flags`.
+    unsafe {
+        asm!(
+            "cmp {indice}, {largo}",
+            "sbb {mascara}, {mascara}",
+            indice = in(reg) indice,
+            largo = in(reg) largo,
+            mascara = out(reg) mascara,
+            options(pure, nomem, nostack),
+        );
+    }
+    indice & mascara
 }
 
 /// Deja el resultado en el marco con la convención de la interfaz.

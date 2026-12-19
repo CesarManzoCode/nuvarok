@@ -187,7 +187,7 @@ impl Interprete {
     }
 
     /// Suelta los mutex y el candado global que una evaluación dejó tomados.
-    fn terminar_evaluacion(&mut self) {
+    pub(super) fn terminar_evaluacion(&mut self) {
         let tomados = core::mem::take(&mut self.mutex_tomados);
         for id in tomados {
             if let Some(Objeto::Mutex(m)) = self.espacio.nodo_mut(id).map(|n| &mut n.objeto) {
@@ -369,10 +369,20 @@ impl Interprete {
 
     /// Ejecuta un método desde la raíz de una evaluación (una llamada del
     /// núcleo, un `_INI`, un `_REG`), con los argumentos dados.
+    /// Si ya hay un método en curso (un `_REG` que dispara un `Load`), no se
+    /// suelta nada al terminar: lo hace la evaluación de afuera.
     pub(super) fn ejecutar_metodo(&mut self, id: IdNodo, argumentos: Vec<Dato>) -> Result<Dato, ErrorAml> {
+        let es_raiz = self.profundidad == 0;
         let resultado = self.invocar(id, argumentos);
-        self.terminar_evaluacion();
+        if es_raiz {
+            self.terminar_evaluacion();
+        }
         resultado
+    }
+
+    /// `true` si no hay ningún método en curso.
+    pub(super) fn sin_metodo_en_curso(&self) -> bool {
+        self.profundidad == 0
     }
 
     // --- Llamadas ------------------------------------------------------------------

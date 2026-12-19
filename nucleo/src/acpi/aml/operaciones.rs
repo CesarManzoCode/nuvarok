@@ -350,7 +350,9 @@ pub(super) fn a_bcd(mut v: u64, entero_32: bool) -> Result<u64, ErrorAml> {
 pub(super) fn extraer_bits(origen: &[u8], inicio: u64, cantidad: u32) -> u64 {
     let mut valor = 0u64;
     for i in 0..u64::from(cantidad.min(64)) {
-        let bit = inicio + i;
+        let Some(bit) = inicio.checked_add(i) else {
+            break;
+        };
         let byte = usize::try_from(bit / 8)
             .ok()
             .and_then(|indice| origen.get(indice))
@@ -366,7 +368,9 @@ pub(super) fn extraer_bits(origen: &[u8], inicio: u64, cantidad: u32) -> u64 {
 /// Escribe los `cantidad` bits bajos de `valor` en `destino` desde el bit `inicio`.
 pub(super) fn insertar_bits(destino: &mut [u8], inicio: u64, valor: u64, cantidad: u32) {
     for i in 0..u64::from(cantidad.min(64)) {
-        let bit = inicio + i;
+        let Some(bit) = inicio.checked_add(i) else {
+            return;
+        };
         let Some(byte) = usize::try_from(bit / 8).ok().and_then(|indice| destino.get_mut(indice)) else {
             return;
         };
