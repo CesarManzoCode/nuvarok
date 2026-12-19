@@ -1,0 +1,15 @@
+[package]
+name = "inicio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "inicio"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }

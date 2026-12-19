@@ -1,0 +1,17 @@
+//! Lo que comparten el cargador, el núcleo y los programas de Nuvarok.
+//!
+//! - `arranque`: la información que el cargador entrega al núcleo.
+//! - `llamadas`: la interfaz estable entre los programas y el núcleo.
+//! - `fuente` y `texto`: la tipografía propia y el dibujo de texto sobre un
+//!   framebuffer, iguales en el cargador, en el núcleo y en el pánico.
+//! - `elf`: lectura de archivos ELF de 64 bits (cargar programas y símbolos).
+//! - `nombres`: traducción de nombres de símbolos de Rust a forma legible.
+
+#![no_std]
+
+pub mod arranque;
+pub mod elf;
+pub mod fuente;
+pub mod llamadas;
+pub mod nombres;
+pub mod texto;
