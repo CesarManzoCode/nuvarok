@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/acpi/
 depende_de: [nucleo, memoria, sinc, registro, cpu, reloj]
 decisiones: [D-011, D-029, D-035, D-045]
-errores: []
+errores: [E-003]
 zonas_protegidas:
   - ruta: nucleo/src/acpi/fadt.rs#direccion-generica
     huella: ""
@@ -226,6 +226,7 @@ los de [nucleo](nucleo.md). Agregar campos de la FADT o entradas de la MADT.
   solo porque ningún `Rc` sale del intérprete y todo uso pasa por el cerrojo.
 
 ## Dónde tener más cuidado
+- Dirección ECAM ([E-003](../errores/E-003.md)): `base + (bus << 20) + …` con el número de bus absoluto; la base de la MCFG es la del bus 0 del segmento.
 - Las tablas viejas son más cortas: toda lectura de un campo pasa por
   `leer_u8/16/32/64`, que devuelven 0 fuera del largo.
 - Las tablas se usan con `&'static [u8]` porque nadie las escribe; el FACS es
