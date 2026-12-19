@@ -157,10 +157,10 @@ puede hacer lo dice en el registro y lo devuelve como error
 - `maquina`: `Maquina`.
 - `procesador`: `ProcesadorVirtual`.
 - `decodificar`: escrituras `MOV` a MMIO.
-- `interfaz`: números y estructuras de la frontera con los programas que
-  `comun::llamadas` todavía no tiene (tipos de trampa y de estado, valores
+- `interfaz`: reexporta `comun::llamadas::virtualizacion` (tipos de trampa y de estado, valores
   de interrupción, `control::*`, `RegistrosInvitado`, `SegmentoInvitado`,
-  `SistemaInvitado`, `ControlInvitado`, `EventosInvitado`, `DetalleSalida`).
+  `SistemaInvitado`, `ControlInvitado`, `EventosInvitado`, `DetalleSalida`)
+  y las marca como `Plano`.
 - Manejadores en `nucleo/src/llamadas/virtualizacion.rs`.
 
 ## Se toca libremente

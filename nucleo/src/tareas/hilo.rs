@@ -623,7 +623,7 @@ impl Hilo {
         }
     }
 
-    pub(super) fn suspendido(&self) -> bool {
+    pub(crate) fn suspendido(&self) -> bool {
         self.suspensiones.load(Ordering::Acquire) > 0
     }
 

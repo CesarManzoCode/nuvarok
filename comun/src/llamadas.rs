@@ -1442,3 +1442,243 @@ pub const fn resultado(valor: i64) -> Result<u64, Error> {
         }
     }
 }
+
+/// Números y estructuras de la virtualización (`Maquina*`, `ProcesadorVirtual*`):
+/// tipos de trampa, tipos de estado del procesador virtual, valores especiales
+/// de `ProcesadorVirtualInterrumpir` y las estructuras de cada estado. Todas son
+/// `repr(C)` formadas solo por enteros.
+pub mod virtualizacion {
+    /// Tipos de trampa de `MaquinaTrampa(maquina, tipo, direccion, largo, puerto, clave)`.
+    ///
+    /// Una trampa entrega como paquete al `puerto` (con `clave`) las escrituras
+    /// del invitado en el rango, sin detener al procesador virtual: el núcleo
+    /// decodifica la escritura, encola un paquete `paquete::TRAMPA_INVITADO` y
+    /// sigue con la instrucción siguiente. Las lecturas, las instrucciones que el
+    /// núcleo no sabe decodificar y las escrituras que no caben en el puerto salen
+    /// como cualquier otro acceso: `ProcesadorVirtualCorrer` vuelve con la salida.
+    /// Con `puerto = 0` se quitan las trampas de ese tipo contenidas en el rango.
+    pub mod trampa {
+        /// Memoria del invitado: `direccion` y `largo` en bytes, alineados a 4 KiB,
+        /// en direcciones físicas del invitado que no estén mapeadas.
+        pub const MMIO: u32 = 1;
+        /// Puertos de E/S: `direccion` es el primer puerto y `largo` la cantidad.
+        pub const PUERTOS: u32 = 2;
+    }
+
+    /// Datos de un paquete `paquete::TRAMPA_INVITADO`:
+    /// - `datos[0]`: dirección física del invitado (MMIO) o número de puerto.
+    /// - `datos[1]`: valor escrito (en los bytes bajos según el tamaño).
+    /// - `datos[2]`: tamaño en bytes (1, 2, 4 u 8) en los bits 0..8 y el tipo de
+    ///   trampa (`trampa::*`) en los bits 8..16.
+    /// - `datos[3]`: identificador del procesador virtual que escribió.
+    pub const DESPLAZAMIENTO_TIPO_PAQUETE: u32 = 8;
+
+    /// Valores especiales de `ProcesadorVirtualInterrumpir(procesador, vector)`.
+    /// Los vectores 16..=255 piden una interrupción externa con ese vector (los
+    /// 0..16 son de excepciones y no se aceptan).
+    pub mod interrupcion {
+        /// Mayor vector de interrupción externa.
+        pub const VECTOR_MAXIMO: u64 = 255;
+        /// Interrupción no enmascarable.
+        pub const NMI: u64 = 0x100;
+        /// Saca al procesador virtual de la ejecución: el `ProcesadorVirtualCorrer`
+        /// en curso (o el próximo) vuelve con `Error::Cancelado`.
+        pub const EXPULSAR: u64 = 0x101;
+    }
+
+    /// Tipos de estado de `ProcesadorVirtualLeerEstado` y `ProcesadorVirtualEscribirEstado`.
+    /// El largo tiene que ser exactamente el tamaño del estado (al leer, uno
+    /// menor da `BuferChico` con el tamaño en `rdx`).
+    pub mod estado {
+        /// `RegistrosInvitado`.
+        pub const GENERAL: u32 = 1;
+        /// `SistemaInvitado`.
+        pub const SISTEMA: u32 = 2;
+        /// Área XSAVE en formato estándar, del tamaño del área vectorial del núcleo.
+        pub const VECTORIAL: u32 = 3;
+        /// `ControlInvitado`.
+        pub const CONTROL: u32 = 4;
+        /// Mapa de MSR de 8 KiB con el formato del MSRPM de SVM: dos bits por MSR
+        /// (lectura, escritura); 1 = el acceso sale al usuario. Al leer se ve el
+        /// mapa efectivo (lo pedido más lo que el núcleo intercepta siempre).
+        pub const MSR: u32 = 5;
+        /// `EventosInvitado`.
+        pub const EVENTOS: u32 = 6;
+        /// `DetalleSalida` de la última salida (solo lectura).
+        pub const SALIDA: u32 = 7;
+    }
+
+    /// Tamaño del mapa de MSR (`estado::MSR`).
+    pub const TAMANO_MAPA_MSR: usize = 8192;
+
+    /// Instrucciones que salen al usuario según `ControlInvitado::instrucciones`.
+    pub mod control {
+        pub const CPUID: u32 = 1 << 0;
+        pub const HLT: u32 = 1 << 1;
+        pub const RDTSC: u32 = 1 << 2;
+        pub const RDTSCP: u32 = 1 << 3;
+        /// Sale siempre, pedido o no: el núcleo no deja leer al invitado los
+        /// contadores de rendimiento del anfitrión.
+        pub const RDPMC: u32 = 1 << 4;
+        pub const PAUSE: u32 = 1 << 5;
+        pub const INVLPG: u32 = 1 << 6;
+        /// `INT n`.
+        pub const INTN: u32 = 1 << 7;
+        /// Lecturas de IDTR, GDTR, LDTR y TR.
+        pub const LECTURA_TABLAS: u32 = 1 << 8;
+        /// Escrituras de IDTR, GDTR, LDTR y TR.
+        pub const ESCRITURA_TABLAS: u32 = 1 << 9;
+        /// Escrituras de CR0 que cambian algo más que TS o MP.
+        pub const CR0_SELECTIVO: u32 = 1 << 10;
+        pub const TODAS: u32 = (1 << 11) - 1;
+        /// Lo que sale al usuario en un procesador virtual nuevo.
+        pub const INICIAL: u32 = CPUID | HLT;
+    }
+
+    /// Registros generales del invitado (`estado::GENERAL`).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct RegistrosInvitado {
+        pub rax: u64,
+        pub rbx: u64,
+        pub rcx: u64,
+        pub rdx: u64,
+        pub rsi: u64,
+        pub rdi: u64,
+        pub rbp: u64,
+        pub rsp: u64,
+        pub r8: u64,
+        pub r9: u64,
+        pub r10: u64,
+        pub r11: u64,
+        pub r12: u64,
+        pub r13: u64,
+        pub r14: u64,
+        pub r15: u64,
+        pub rip: u64,
+        pub rflags: u64,
+    }
+
+    /// Registro de segmento del invitado con su parte oculta. `atributos` es el
+    /// formato de 12 bits de la VMCB: bits 55:52 y 47:40 del descriptor.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct SegmentoInvitado {
+        pub selector: u16,
+        pub atributos: u16,
+        pub limite: u32,
+        pub base: u64,
+    }
+
+    /// Estado de sistema del invitado (`estado::SISTEMA`).
+    ///
+    /// `efer` se ve sin `SVME` (el núcleo lo pone en la VMCB, que lo exige).
+    /// `dr7` no puede habilitar puntos de parada (bits 0..8): el invitado no usa
+    /// los registros de depuración del hardware y todo acceso a DR0–DR7 sale al
+    /// usuario. `xcr0`, `tsc_aux`, `spec_ctrl` y `pat` se validan al escribir.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct SistemaInvitado {
+        pub es: SegmentoInvitado,
+        pub cs: SegmentoInvitado,
+        pub ss: SegmentoInvitado,
+        pub ds: SegmentoInvitado,
+        pub fs: SegmentoInvitado,
+        pub gs: SegmentoInvitado,
+        pub gdtr: SegmentoInvitado,
+        pub ldtr: SegmentoInvitado,
+        pub idtr: SegmentoInvitado,
+        pub tr: SegmentoInvitado,
+        pub cr0: u64,
+        pub cr2: u64,
+        pub cr3: u64,
+        pub cr4: u64,
+        /// CR8 del invitado (V_TPR, 4 bits).
+        pub cr8: u64,
+        pub efer: u64,
+        pub dr6: u64,
+        pub dr7: u64,
+        pub star: u64,
+        pub lstar: u64,
+        pub cstar: u64,
+        pub sfmask: u64,
+        pub kernel_gs_base: u64,
+        pub sysenter_cs: u64,
+        pub sysenter_esp: u64,
+        pub sysenter_eip: u64,
+        /// PAT del invitado (G_PAT).
+        pub pat: u64,
+        pub xcr0: u64,
+        pub tsc_aux: u64,
+        pub spec_ctrl: u64,
+        /// Nivel de privilegio actual (0..=3).
+        pub cpl: u32,
+        pub _relleno: u32,
+    }
+
+    /// Qué sale al usuario (`estado::CONTROL`).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct ControlInvitado {
+        /// Bit n: la excepción n sale al usuario. Los bits 2 y 9 no existen; la 18
+        /// (#MC) la atiende siempre el núcleo. Sin su bit, #DB (1) y #AC (17) los
+        /// intercepta igual el núcleo y los devuelve al invitado.
+        pub excepciones: u32,
+        /// `control::*`.
+        pub instrucciones: u32,
+        /// Bit n: las lecturas de CRn salen al usuario.
+        pub lecturas_cr: u16,
+        /// Bit n: las escrituras de CRn salen al usuario.
+        pub escrituras_cr: u16,
+        pub _relleno: u32,
+        /// Se suma al TSC que lee el invitado.
+        pub desplazamiento_tsc: u64,
+    }
+
+    /// Eventos del invitado (`estado::EVENTOS`).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct EventosInvitado {
+        /// Evento que se inyecta en la próxima entrada, con el formato de EVENTINJ
+        /// (0 = ninguno). Tras una salida que interrumpió la entrega de un evento,
+        /// el núcleo deja aquí ese evento (EXITINTINFO) para completarla.
+        pub inyectar: u64,
+        /// Interrupciones externas pendientes (bit n = vector n).
+        pub pendientes: [u64; 4],
+        /// Hay una NMI pendiente.
+        pub nmi_pendiente: u32,
+        /// El invitado está atendiendo una NMI (no recibe otra hasta su IRET).
+        pub nmi_bloqueadas: u32,
+        /// El invitado está en la sombra de interrupciones de una instrucción.
+        pub sombra: u32,
+        pub _relleno: u32,
+    }
+
+    /// Detalle de la última salida (`estado::SALIDA`).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct DetalleSalida {
+        /// Código de salida de SVM (`u64::MAX` = estado inválido).
+        pub codigo: u64,
+        pub info1: u64,
+        pub info2: u64,
+        /// EXITINTINFO: evento que el invitado estaba entregando.
+        pub info_interrupcion: u64,
+        /// Instrucción siguiente (0 si la salida no la da).
+        pub rip_siguiente: u64,
+        /// Dirección física del invitado en fallos de la tabla anidada.
+        pub direccion_fisica: u64,
+        /// Bytes de la instrucción que leyó la decodificación asistida (0..=15).
+        pub bytes_instruccion: u32,
+        pub _relleno: u32,
+        pub instruccion: [u8; 16],
+    }
+
+    const _: () = {
+        assert!(core::mem::size_of::<RegistrosInvitado>() == 18 * 8);
+        assert!(core::mem::size_of::<SegmentoInvitado>() == 16);
+        assert!(core::mem::size_of::<SistemaInvitado>() == 10 * 16 + 20 * 8 + 8);
+        assert!(core::mem::size_of::<ControlInvitado>() == 24);
+        assert!(core::mem::size_of::<EventosInvitado>() == 8 + 32 + 16);
+        assert!(core::mem::size_of::<DetalleSalida>() == 6 * 8 + 8 + 16);
+    };}
