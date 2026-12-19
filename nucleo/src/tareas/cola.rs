@@ -43,7 +43,7 @@ use comun::llamadas::{Instante, PLAZO_INFINITO};
 
 use super::arbol::{self, Nodo, antes};
 use super::hilo::{self, Hilo};
-use super::medicion::{Histograma, Pelt};
+use super::estadistica::{Histograma, Pelt};
 use super::prioridad::{self, Banda, Efectivos, NIVELES_TIEMPO_REAL};
 use crate::memoria::Espacio;
 use crate::reloj::temporizadores::Temporizador;
@@ -156,6 +156,17 @@ fn ent<'a>(h: Nodo) -> &'a mut Entidad {
     // SEGURIDAD: contrato del módulo: `h` es un hilo vivo de esta cola y el
     // candado de la cola está tomado; nadie más tiene una referencia a su
     // `Entidad` mientras dura esta.
+    unsafe { &mut *Hilo::entidad(h) }
+}
+
+/// Datos de cola de un hilo, para el planificador.
+///
+/// # Seguridad
+/// Con el candado de la cola del hilo tomado (o con el hilo fuera de toda
+/// cola y su `planif` tomado), sin otra referencia viva a su entidad.
+#[inline]
+pub(super) unsafe fn entidad_de<'a>(h: Nodo) -> &'a mut Entidad {
+    // SEGURIDAD: lo exige la función.
     unsafe { &mut *Hilo::entidad(h) }
 }
 
@@ -642,9 +653,14 @@ impl Cola {
     /// El hilo en curso se duerme. Si es justo y no es elegible, se queda en
     /// el árbol como diferido; si no, sale con su rezago.
     pub(super) fn dormir_actual(&mut self, h: Nodo) {
-        let en = ent(h);
-        en.pendientes = None;
-        let banda = en.banda();
+        if let Some(nuevos) = ent(h).pendientes.take() {
+            // Parámetros nuevos: sale con su rezago y los carga para cuando
+            // despierte.
+            self.retirar_actual(h);
+            ent(h).cargar(nuevos);
+            return;
+        }
+        let banda = ent(h).banda();
         if banda != Banda::TiempoReal && !self.eevdf(banda).elegible(ent(h).v) {
             let en = ent(h);
             en.donde = if banda == Banda::Inactiva { Donde::Inactiva } else { Donde::Justa };
@@ -656,10 +672,13 @@ impl Cola {
         self.retirar_actual(h);
     }
 
-    /// El hilo en curso muere: sale de toda cuenta.
+    /// El hilo en curso sale de esta cola (muere o se va a otra CPU).
     pub(super) fn sacar_actual(&mut self, h: Nodo) {
-        ent(h).pendientes = None;
+        let pendientes = ent(h).pendientes.take();
         self.retirar_actual(h);
+        if let Some(nuevos) = pendientes {
+            ent(h).cargar(nuevos);
+        }
     }
 
     /// Un hilo diferido despertó antes de salir: vuelve a ser ejecutable.
@@ -860,6 +879,9 @@ pub(super) struct Local {
     /// Espacio cargado en CR3 (se sostiene mientras está cargado).
     pub espacio: Option<Arc<Espacio>>,
     pub espacio_huesped: bool,
+    /// Espacio que se dejó de usar en el último cambio, para soltarlo con
+    /// interrupciones habilitadas.
+    pub soltar: Option<Arc<Espacio>>,
     /// FS y GS de usuario cargados en los MSR.
     pub fs: u64,
     pub gs: u64,
@@ -891,11 +913,10 @@ pub(super) struct ColaCpu {
     pub util_desde_ns: AtomicU64,
     pub util_ocupada: AtomicBool,
     pub latencias: Histograma,
-    pub cambios: AtomicU64,
-    pub tiempo_usuario: AtomicU64,
-    pub tiempo_nucleo: AtomicU64,
-    pub tiempo_huesped: AtomicU64,
-    pub tiempo_inactivo: AtomicU64,
+    /// Hilos listos esperando CPU (sin el actual).
+    pub listos: AtomicU32,
+    /// Prioridad codificada del hilo en curso (0 si está inactiva).
+    pub prioridad_actual: AtomicU64,
     /// Último despertar remoto que pidió armar el reparto (para no repetir IPI).
     pub ultimo_aviso_reparto: AtomicI64,
 }
@@ -916,6 +937,7 @@ impl ColaCpu {
                 anterior: ptr::null(),
                 espacio: None,
                 espacio_huesped: false,
+                soltar: None,
                 fs: 0,
                 gs: 0,
                 vectorial_de: ptr::null(),
@@ -934,11 +956,8 @@ impl ColaCpu {
             util_desde_ns: AtomicU64::new(0),
             util_ocupada: AtomicBool::new(false),
             latencias: Histograma::nuevo(),
-            cambios: AtomicU64::new(0),
-            tiempo_usuario: AtomicU64::new(0),
-            tiempo_nucleo: AtomicU64::new(0),
-            tiempo_huesped: AtomicU64::new(0),
-            tiempo_inactivo: AtomicU64::new(0),
+            listos: AtomicU32::new(0),
+            prioridad_actual: AtomicU64::new(0),
             ultimo_aviso_reparto: AtomicI64::new(0),
         }
     }
@@ -958,5 +977,6 @@ impl ColaCpu {
     pub(super) fn publicar(&self, cola: &Cola) {
         let ejecutables = cola.listos() + u32::from(cola.ocupada());
         self.ejecutables.store(ejecutables, Ordering::Relaxed);
+        self.listos.store(cola.listos(), Ordering::Relaxed);
     }
 }
