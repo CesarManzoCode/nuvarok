@@ -109,7 +109,7 @@ Todas las decisiones de este registro son de César.
 - **Fecha:** 2026-12-18
 - **Decisión:** Si algo se rompe, si se puede volver atrás o no también lo decide el usuario. Cuando el usuario ordena destruir algo de forma permanente, se destruye de forma permanente.
 
-### D-027 · Gestor de paquetes: pacman, descargado por la instalación
+### D-027 · Gestor de paquetes: pacman, descargado por la instalación — REEMPLAZADA por D-034
 - **Fecha:** 2026-12-18
 - **Decisión:** El gestor de paquetes es pacman. La instalación lo descarga; Nuvarok no lo trae incluido.
 
@@ -136,3 +136,13 @@ Todas las decisiones de este registro son de César.
 ### D-033 · Configuración en texto, documentada para la IA
 - **Fecha:** 2026-12-18
 - **Decisión:** Todo lo que el usuario decide vive en un solo lugar que puede leer y cambiar cuando quiera, y los cambios se aplican sin reconstruir el sistema. Es de texto, para que se pueda hacer con asistencia de IA fácilmente (con interfaz gráfica sería muy tedioso), y está muy bien documentada, para que la IA sepa bien qué hace cada cosa.
+
+### D-034 · La instalación descarga el gestor elegido
+- **Fecha:** 2026-12-18
+- **Decisión:** El usuario elige su gestor de paquetes y la instalación descarga el elegido; Nuvarok no trae ninguno incluido. Solo se ofrecen gestores que permitan eso sin imponernos licencias, como pacman.
+- **Reemplaza:** D-027.
+
+### D-035 · Construcción en la máquina de César y fallos llevados lo más lejos posible
+- **Fecha:** 2026-12-18
+- **Decisión:** Mientras Nuvarok no pueda construirse a sí mismo, el código se escribe en Arch y César reinicia desde una memoria USB para probarlo. Cuando algo falla, el sistema lo muestra completo; esto se lleva tan lejos como se pueda, porque es algo que los kernels y sistemas no hacen tan bien y evita arreglar a ciegas.
+
