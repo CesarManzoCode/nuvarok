@@ -116,3 +116,23 @@ Todas las decisiones de este registro son de César.
 ### D-028 · Varios gestores de paquetes
 - **Fecha:** 2026-12-18
 - **Decisión:** Se pueden tener varios gestores de paquetes; limitarlo a uno rompería la ideología. Hay una guarda de seguridad que requiere super sudo para pasársela. El usuario sabrá si quiere pelearse con los conflictos de tener dos gestores.
+
+### D-029 · La base solo reparte; se escribe en Rust
+- **Fecha:** 2026-12-18
+- **Decisión:** El kernel solo reparte los turnos del procesador, la memoria y los aparatos; no decide nada más. Se escribe en Rust, porque evita por sí solo muchos de los errores que más tumban sistemas. Todo se escribe por nosotros, sin copiar código de nadie.
+
+### D-030 · Piezas ya hechas
+- **Fecha:** 2026-12-18
+- **Decisión:** Encima de la base hay piezas listas (archivos, programas corriendo, permisos, red, pantalla, sonido, usuarios). Cualquier personalidad puede tomar una pieza tal cual, cambiarla o ignorarla y hacer la suya.
+
+### D-031 · La personalidad Linux no ata el diseño
+- **Fecha:** 2026-12-18
+- **Decisión:** La personalidad Linux se arma con las piezas y les habla a los programas de Linux en su idioma para que corran tal cual. Es la de por defecto. Solo se ata a sí misma a seguir a Linux; nada de Linux entra a la base ni a las piezas generales.
+
+### D-032 · El ancla: como un Linux permisivo tipo Arch
+- **Fecha:** 2026-12-18
+- **Decisión:** El ancla es más o menos la de un Linux muy permisivo tipo Arch: lo suficiente para que el usuario no rompa la máquina tan fácil, pero permisiva desde la entrada. El super sudo es la llave del dueño, se define al instalar y levanta cualquier protección, incluida la base.
+
+### D-033 · Configuración en texto, documentada para la IA
+- **Fecha:** 2026-12-18
+- **Decisión:** Todo lo que el usuario decide vive en un solo lugar que puede leer y cambiar cuando quiera, y los cambios se aplican sin reconstruir el sistema. Es de texto, para que se pueda hacer con asistencia de IA fácilmente (con interfaz gráfica sería muy tedioso), y está muy bien documentada, para que la IA sepa bien qué hace cada cosa.
