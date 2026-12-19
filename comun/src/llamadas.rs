@@ -1,0 +1,1268 @@
+//! Interfaz estable entre los programas y el núcleo de Nuvarok.
+//!
+//! Es lo único del núcleo que ven los programas. Todo número y toda estructura
+//! que cruza la frontera está fijado aquí; el núcleo y la biblioteca de usuario
+//! usan este mismo archivo, de modo que no pueden diferir.
+//!
+//! # Convención de llamada
+//! - Instrucción `syscall`.
+//! - `rax` = número de llamada (`Llamada`).
+//! - Argumentos en `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
+//! - Resultado en `rax`: un valor `>= 0` es éxito; un valor negativo es
+//!   `-(Error as i64)`. Un segundo valor, cuando lo hay, vuelve en `rdx`.
+//! - `rcx` y `r11` se destruyen (los usa la instrucción); el resto de los
+//!   registros generales, las banderas aritméticas y el estado vectorial se
+//!   conservan.
+//!
+//! # Tiempo
+//! Todos los plazos son instantes absolutos del reloj monotónico, en
+//! nanosegundos desde el arranque (`Instante`). `PLAZO_INFINITO` nunca vence.
+//!
+//! # Manijas
+//! Cada objeto del núcleo se nombra, dentro de un proceso, con una manija
+//! (`u32`, nunca 0) que lleva derechos. Las manijas se pueden duplicar con
+//! menos derechos y transferir por canales.
+
+/// Versión de esta interfaz. Un cambio incompatible la incrementa.
+pub const VERSION_INTERFAZ: u32 = 1;
+
+/// Instante del reloj monotónico en nanosegundos.
+pub type Instante = i64;
+/// Plazo que nunca vence.
+pub const PLAZO_INFINITO: Instante = i64::MAX;
+
+/// Manija de un objeto del núcleo dentro de un proceso. 0 no es válida.
+pub type Manija = u32;
+pub const MANIJA_INVALIDA: Manija = 0;
+
+/// Errores que devuelve el núcleo (en `rax` como valor negativo).
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Error interno del núcleo: siempre va acompañado de un registro completo.
+    Interno = 1,
+    /// La llamada no existe o no se puede usar en este contexto.
+    NoSoportado = 2,
+    /// Algún argumento no es válido.
+    ArgumentoInvalido = 3,
+    /// La manija no existe en este proceso.
+    ManijaInvalida = 4,
+    /// La manija es de otro tipo de objeto.
+    TipoIncorrecto = 5,
+    /// La manija no tiene los derechos que pide la operación.
+    SinDerechos = 6,
+    /// No hay memoria.
+    SinMemoria = 7,
+    /// Se alcanzó un límite del grupo o del núcleo (manijas, hilos, vectores…).
+    SinRecursos = 8,
+    /// Una dirección de usuario no es válida o no se pudo leer o escribir.
+    DireccionInvalida = 9,
+    /// Fuera del rango permitido.
+    FueraDeRango = 10,
+    /// El objeto está en un estado que no permite la operación.
+    EstadoIncorrecto = 11,
+    /// La operación tendría que esperar y se pidió no esperar.
+    DebeEsperar = 12,
+    /// Venció el plazo.
+    PlazoVencido = 13,
+    /// La espera fue interrumpida por un aviso.
+    Interrumpido = 14,
+    /// El otro extremo del canal ya está cerrado.
+    ParCerrado = 15,
+    /// Ya existe.
+    YaExiste = 16,
+    /// No se encontró lo pedido.
+    NoEncontrado = 17,
+    /// El búfer es demasiado chico; el tamaño necesario vuelve en `rdx`.
+    BuferChico = 18,
+    /// El recurso está ocupado por otro.
+    Ocupado = 19,
+    /// La operación fue cancelada.
+    Cancelado = 20,
+    /// El valor de la dirección no era el esperado (futex).
+    ValorDistinto = 21,
+    /// Error del hardware (el registro del núcleo tiene el detalle).
+    Hardware = 22,
+    /// Los datos de un archivo o tabla no tienen el formato esperado.
+    FormatoInvalido = 23,
+}
+
+impl Error {
+    pub const fn desde_codigo(codigo: i64) -> Option<Error> {
+        Some(match -codigo {
+            1 => Error::Interno,
+            2 => Error::NoSoportado,
+            3 => Error::ArgumentoInvalido,
+            4 => Error::ManijaInvalida,
+            5 => Error::TipoIncorrecto,
+            6 => Error::SinDerechos,
+            7 => Error::SinMemoria,
+            8 => Error::SinRecursos,
+            9 => Error::DireccionInvalida,
+            10 => Error::FueraDeRango,
+            11 => Error::EstadoIncorrecto,
+            12 => Error::DebeEsperar,
+            13 => Error::PlazoVencido,
+            14 => Error::Interrumpido,
+            15 => Error::ParCerrado,
+            16 => Error::YaExiste,
+            17 => Error::NoEncontrado,
+            18 => Error::BuferChico,
+            19 => Error::Ocupado,
+            20 => Error::Cancelado,
+            21 => Error::ValorDistinto,
+            22 => Error::Hardware,
+            23 => Error::FormatoInvalido,
+            _ => return None,
+        })
+    }
+
+    pub const fn nombre(self) -> &'static str {
+        match self {
+            Error::Interno => "error interno",
+            Error::NoSoportado => "no soportado",
+            Error::ArgumentoInvalido => "argumento inválido",
+            Error::ManijaInvalida => "manija inválida",
+            Error::TipoIncorrecto => "tipo de objeto incorrecto",
+            Error::SinDerechos => "sin derechos",
+            Error::SinMemoria => "sin memoria",
+            Error::SinRecursos => "sin recursos",
+            Error::DireccionInvalida => "dirección inválida",
+            Error::FueraDeRango => "fuera de rango",
+            Error::EstadoIncorrecto => "estado incorrecto",
+            Error::DebeEsperar => "debe esperar",
+            Error::PlazoVencido => "plazo vencido",
+            Error::Interrumpido => "interrumpido",
+            Error::ParCerrado => "el otro extremo está cerrado",
+            Error::YaExiste => "ya existe",
+            Error::NoEncontrado => "no encontrado",
+            Error::BuferChico => "búfer chico",
+            Error::Ocupado => "ocupado",
+            Error::Cancelado => "cancelado",
+            Error::ValorDistinto => "valor distinto",
+            Error::Hardware => "error de hardware",
+            Error::FormatoInvalido => "formato inválido",
+        }
+    }
+}
+
+/// Tipos de objeto del núcleo.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipoObjeto {
+    Proceso = 1,
+    Hilo = 2,
+    /// Espacio de direcciones de un proceso.
+    Espacio = 3,
+    /// Objeto de memoria (páginas anónimas, físicas o provistas por un paginador).
+    Memoria = 4,
+    Canal = 5,
+    Puerto = 6,
+    Evento = 7,
+    /// Par de eventos: señalar uno se ve en el otro.
+    ParEventos = 8,
+    Temporizador = 9,
+    /// Interrupción de un aparato o de la plataforma, entregada a modo usuario.
+    Interrupcion = 10,
+    /// Aparato PCI entregado a un manejador de modo usuario.
+    Aparato = 11,
+    /// Dominio de acceso directo a memoria de un aparato (traducido por la IOMMU).
+    DominioDma = 12,
+    /// Páginas fijadas para acceso directo a memoria.
+    Fijacion = 13,
+    /// Grupo de procesos con contabilidad y límites.
+    Grupo = 14,
+    /// Paginador: provee el contenido de objetos de memoria.
+    Paginador = 15,
+    /// Recurso privilegiado (raíz o una parte: puertos E/S, energía, aparatos…).
+    Recurso = 16,
+    /// Excepción pendiente de un hilo, entregada por un canal de excepciones.
+    Excepcion = 17,
+    /// Hilo suspendido: mientras exista la manija, el hilo no corre.
+    Suspension = 18,
+    /// Máquina virtual (virtualización con AMD-V).
+    MaquinaVirtual = 19,
+    /// Procesador virtual de una máquina virtual.
+    ProcesadorVirtual = 20,
+    /// Contadores de rendimiento del procesador asignados a un hilo o CPU.
+    Contadores = 21,
+}
+
+/// Derechos de una manija (bits).
+pub mod derechos {
+    pub const DUPLICAR: u32 = 1 << 0;
+    pub const TRANSFERIR: u32 = 1 << 1;
+    pub const LEER: u32 = 1 << 2;
+    pub const ESCRIBIR: u32 = 1 << 3;
+    pub const EJECUTAR: u32 = 1 << 4;
+    pub const MAPEAR: u32 = 1 << 5;
+    pub const ESPERAR: u32 = 1 << 6;
+    pub const SENALAR: u32 = 1 << 7;
+    pub const SENALAR_PAR: u32 = 1 << 8;
+    pub const LEER_PROPIEDADES: u32 = 1 << 9;
+    pub const ESCRIBIR_PROPIEDADES: u32 = 1 << 10;
+    /// Administrar: crear hijos, terminar, cambiar límites, suspender.
+    pub const ADMINISTRAR: u32 = 1 << 11;
+    /// Leer y escribir memoria y registros de otro proceso o hilo.
+    pub const DEPURAR: u32 = 1 << 12;
+    /// Enviar avisos asíncronos a un hilo o proceso.
+    pub const AVISAR: u32 = 1 << 13;
+    /// Todos los derechos.
+    pub const TODOS: u32 = u32::MAX;
+    /// Indica en `manija_duplicar` que se conservan los mismos derechos.
+    pub const MISMOS: u32 = 1 << 31;
+}
+
+/// Señales de un objeto (bits). Cada tipo usa las que le corresponden.
+pub mod senales {
+    /// Hay datos para leer (canal, puerto, interrupción disparada).
+    pub const LEGIBLE: u32 = 1 << 0;
+    /// Se puede escribir (canal con espacio).
+    pub const ESCRIBIBLE: u32 = 1 << 1;
+    /// El otro extremo se cerró (canal, par de eventos).
+    pub const PAR_CERRADO: u32 = 1 << 2;
+    /// El proceso o hilo terminó; el grupo quedó sin procesos.
+    pub const TERMINADO: u32 = 1 << 3;
+    /// Evento señalado.
+    pub const SENALADO: u32 = 1 << 4;
+    /// El temporizador venció.
+    pub const VENCIDO: u32 = 1 << 5;
+    /// El hilo está suspendido.
+    pub const SUSPENDIDO: u32 = 1 << 6;
+    /// El hilo está corriendo (no suspendido ni bloqueado en excepción).
+    pub const CORRIENDO: u32 = 1 << 7;
+    /// El grupo alcanzó su límite blando de memoria; el sistema está bajo presión.
+    pub const PRESION_MEMORIA: u32 = 1 << 8;
+    /// Falta de memoria crítica (límite duro alcanzado o reserva del núcleo en uso).
+    pub const MEMORIA_CRITICA: u32 = 1 << 9;
+    /// Evento de energía pendiente (botón, suspensión, reanudación).
+    pub const ENERGIA: u32 = 1 << 10;
+    /// Bits libres para que los programas los usen en eventos y canales.
+    pub const USUARIO_0: u32 = 1 << 24;
+    pub const USUARIO_1: u32 = 1 << 25;
+    pub const USUARIO_2: u32 = 1 << 26;
+    pub const USUARIO_3: u32 = 1 << 27;
+    pub const USUARIO_4: u32 = 1 << 28;
+    pub const USUARIO_5: u32 = 1 << 29;
+    pub const USUARIO_6: u32 = 1 << 30;
+    pub const USUARIO_7: u32 = 1 << 31;
+    pub const USUARIO_TODAS: u32 = 0xff00_0000;
+}
+
+/// Números de las llamadas al núcleo.
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Llamada {
+    // --- Manijas y objetos -------------------------------------------------
+    /// (manija) -> 0
+    ManijaCerrar = 0,
+    /// (manija, derechos) -> nueva manija. `derechos::MISMOS` conserva los derechos.
+    ManijaDuplicar = 1,
+    /// (manija, derechos) -> nueva manija; cierra la original.
+    ManijaReemplazar = 2,
+    /// (manija, *InfoManija) -> 0
+    ManijaInfo = 3,
+    /// (manija, senales, plazo) -> señales observadas. Espera a que alguna de
+    /// las señales pedidas esté activa.
+    ObjetoEsperar = 4,
+    /// (*ElementoEspera, cantidad, plazo) -> índice del primero satisfecho.
+    /// Cada elemento recibe sus señales observadas.
+    ObjetoEsperarVarios = 5,
+    /// (objeto, puerto, clave, senales, opciones) -> 0. Espera asíncrona: al
+    /// activarse las señales se encola un `Paquete` en el puerto.
+    /// `opciones`: `ESPERA_UNA_VEZ` o `ESPERA_PERSISTENTE`.
+    ObjetoEsperarAsincrono = 6,
+    /// (puerto, clave) -> 0. Cancela las esperas asíncronas con esa clave.
+    ObjetoCancelarEspera = 7,
+    /// (manija, limpiar, poner) -> 0. Cambia señales de usuario de un objeto.
+    ObjetoSenalar = 8,
+    /// (manija, limpiar, poner) -> 0. Cambia señales de usuario del par.
+    ObjetoSenalarPar = 9,
+    /// (manija, propiedad, *buf, largo) -> bytes. Ver `propiedad`.
+    ObjetoLeerPropiedad = 10,
+    /// (manija, propiedad, *buf, largo) -> 0.
+    ObjetoEscribirPropiedad = 11,
+
+    // --- Consola, registro y azar ------------------------------------------
+    /// (*texto, largo) -> 0. Escribe en la consola del núcleo y en su registro.
+    ConsolaEscribir = 16,
+    /// (recurso, desde_secuencia, *buf, largo) -> bytes leídos; rdx = siguiente secuencia.
+    RegistroLeer = 17,
+    /// (*buf, largo) -> 0. Bytes del generador aleatorio criptográfico del núcleo.
+    AzarObtener = 18,
+    /// (*datos, largo) -> 0. Agrega entropía al generador.
+    AzarAgregar = 19,
+
+    // --- Tiempo -------------------------------------------------------------
+    /// () -> nanosegundos monotónicos.
+    RelojMonotonico = 24,
+    /// () -> nanosegundos desde 1970-01-01 00:00:00 UTC.
+    RelojPared = 25,
+    /// (recurso, nanosegundos_desde_1970) -> 0. Fija la hora de pared.
+    RelojParedFijar = 26,
+    /// (recurso, ppb) -> 0. Corrige la velocidad del reloj de pared en partes por mil millones.
+    RelojParedAjustar = 27,
+    /// (plazo) -> 0. Duerme hasta el plazo.
+    Dormir = 28,
+    /// (opciones) -> manija temporizador.
+    TemporizadorCrear = 29,
+    /// (temporizador, plazo, holgura_ns) -> 0.
+    TemporizadorArmar = 30,
+    /// (temporizador) -> 0.
+    TemporizadorCancelar = 31,
+    /// () -> dirección de la página de tiempo de solo lectura de este proceso.
+    PaginaTiempo = 32,
+
+    // --- Procesos, hilos y grupos ------------------------------------------
+    /// (grupo, *nombre, largo, opciones) -> manija proceso; rdx = manija espacio raíz.
+    /// `opciones`: `PROCESO_CON_HUESPED` reserva la zona huésped.
+    ProcesoCrear = 40,
+    /// (proceso, hilo, entrada, pila, arg0, arg1) -> 0. Arranca el primer hilo.
+    ProcesoIniciar = 41,
+    /// (codigo) -> no vuelve.
+    ProcesoSalir = 42,
+    /// (proceso, codigo) -> 0. Termina otro proceso.
+    ProcesoTerminar = 43,
+    /// (proceso, direccion, *buf, largo) -> bytes. Requiere DEPURAR.
+    ProcesoLeerMemoria = 44,
+    /// (proceso, direccion, *buf, largo) -> bytes. Requiere DEPURAR.
+    ProcesoEscribirMemoria = 45,
+    /// (proceso, memoria, desplazamiento, largo) -> 0. Registra el ELF del
+    /// programa para traducir direcciones a nombres al mostrar sus fallos.
+    ProcesoSimbolos = 46,
+    /// (proceso) -> manija canal de excepciones (para depuradores y personalidades).
+    ProcesoCanalExcepciones = 47,
+    /// (proceso, *InfoProceso) -> 0.
+    ProcesoInfo = 48,
+
+    /// (proceso, *nombre, largo) -> manija hilo (creado, sin arrancar).
+    HiloCrear = 56,
+    /// (hilo, entrada, pila, arg0, arg1) -> 0.
+    HiloIniciar = 57,
+    /// () -> no vuelve.
+    HiloSalir = 58,
+    /// () -> 0. Cede el procesador.
+    HiloCeder = 59,
+    /// (hilo, clase, valor) -> 0. Ver `ClasePlanificacion`.
+    HiloPrioridad = 60,
+    /// (hilo, *mascara_cpus, largo) -> 0.
+    HiloAfinidad = 61,
+    /// (hilo, tipo_estado, *buf, largo) -> 0. El hilo debe estar suspendido o
+    /// detenido en una excepción. `tipo_estado`: `ESTADO_GENERAL`, `ESTADO_VECTORIAL`, `ESTADO_DEPURACION`.
+    HiloLeerEstado = 62,
+    /// (hilo, tipo_estado, *buf, largo) -> 0.
+    HiloEscribirEstado = 63,
+    /// (hilo) -> manija Suspension. El hilo queda suspendido mientras exista.
+    HiloSuspender = 64,
+    /// (hilo, *InfoHilo) -> 0.
+    HiloInfo = 65,
+    /// () -> manija del hilo actual con todos los derechos (nueva manija).
+    HiloActual = 66,
+    /// () -> manija del proceso actual.
+    ProcesoActual = 67,
+
+    /// (padre, opciones) -> manija grupo.
+    GrupoCrear = 72,
+    /// (grupo, limite, valor) -> 0. Ver `limite`.
+    GrupoLimite = 73,
+    /// (grupo, codigo) -> 0. Termina todos los procesos del grupo y sus hijos.
+    GrupoTerminar = 74,
+    /// (grupo, *InfoGrupo) -> 0.
+    GrupoInfo = 75,
+
+    // --- Avisos asíncronos y modo huésped ---------------------------------
+    /// (entrada, pila_alterna, tamano_pila) -> 0. Instala el manejador de
+    /// avisos del hilo actual. `entrada == 0` lo quita.
+    AvisoConfigurar = 80,
+    /// (bloquear, desbloquear) -> máscara anterior. Máscaras de 64 bits.
+    AvisoMascara = 81,
+    /// (hilo, numero, dato) -> 0. Envía un aviso a un hilo. Requiere AVISAR.
+    AvisoEnviar = 82,
+    /// (proceso, numero, dato) -> 0. Lo entrega a un hilo del proceso que no lo bloquee.
+    AvisoEnviarProceso = 83,
+    /// (*MarcoAviso) -> no vuelve: restaura el estado guardado en el marco.
+    AvisoVolver = 84,
+    /// () -> máscara de avisos pendientes del hilo.
+    AvisoPendientes = 85,
+    /// (*EstadoHuesped) -> no vuelve normalmente. Entra en modo huésped con
+    /// los registros del estado; al salir del modo huésped (llamada, excepción
+    /// o aviso) el hilo vuelve a la instrucción siguiente a esta llamada con
+    /// `rax` = `SalidaHuesped` y el estado huésped guardado en la misma estructura.
+    HuespedEntrar = 86,
+    /// (hilo) -> 0. Obliga a un hilo en modo huésped a salir (con `SalidaHuesped::Expulsado`).
+    HuespedExpulsar = 87,
+
+    // --- Memoria ------------------------------------------------------------
+    /// (tamano, opciones) -> manija memoria. `opciones`: `MEMORIA_REDIMENSIONABLE`.
+    MemoriaCrear = 96,
+    /// (memoria, *buf, desplazamiento, largo) -> 0.
+    MemoriaLeer = 97,
+    /// (memoria, *buf, desplazamiento, largo) -> 0.
+    MemoriaEscribir = 98,
+    /// (memoria) -> tamaño.
+    MemoriaTamano = 99,
+    /// (memoria, tamano) -> 0.
+    MemoriaRedimensionar = 100,
+    /// (memoria, operacion, desplazamiento, largo) -> 0. Ver `OperacionMemoria`.
+    MemoriaOperar = 101,
+    /// (memoria, opciones, desplazamiento, largo) -> manija memoria hija.
+    /// `opciones`: `CLON_COPIA_AL_ESCRIBIR` o `CLON_REBANADA` (comparte páginas).
+    MemoriaClonar = 102,
+    /// (memoria, politica_cache) -> 0. Ver `Cache`.
+    MemoriaCache = 103,
+    /// (recurso, fisica, largo) -> manija memoria sobre memoria física (MMIO, framebuffer).
+    MemoriaFisica = 104,
+    /// (dominio, largo, opciones) -> manija memoria físicamente contigua.
+    MemoriaContigua = 105,
+
+    /// (espacio, opciones, desplazamiento_en_espacio, memoria, desplazamiento, largo) -> dirección.
+    /// `opciones` combina `mapeo::*`. Sin `mapeo::FIJA`, el núcleo elige la
+    /// dirección (aleatoria) y `desplazamiento_en_espacio` es una sugerencia (0 = ninguna).
+    EspacioMapear = 112,
+    /// (espacio, direccion, largo) -> 0.
+    EspacioDesmapear = 113,
+    /// (espacio, direccion, largo, permisos) -> 0. `permisos` combina `mapeo::LEER/ESCRIBIR/EJECUTAR`.
+    EspacioProteger = 114,
+    /// (espacio, operacion, direccion, largo) -> 0. Ver `OperacionMemoria`.
+    EspacioOperar = 115,
+    /// (espacio, direccion, *InfoRegion) -> 0. Región que contiene la dirección.
+    EspacioConsultar = 116,
+
+    /// (opciones) -> manija paginador.
+    PaginadorCrear = 120,
+    /// (paginador, puerto, clave, tamano, opciones) -> manija memoria cuyo
+    /// contenido provee el paginador. Las peticiones llegan como paquetes al puerto.
+    PaginadorCrearMemoria = 121,
+    /// (paginador, memoria, desplazamiento, largo, memoria_fuente, desplazamiento_fuente) -> 0.
+    /// Entrega páginas: las mueve de la memoria fuente a la memoria paginada.
+    PaginadorProveer = 122,
+    /// (paginador, memoria, operacion, desplazamiento, largo, dato) -> 0. Ver `OperacionPaginador`.
+    PaginadorOperar = 123,
+
+    // --- Esperas rápidas sobre una dirección --------------------------------
+    /// (direccion, valor_esperado, plazo, dueno) -> 0. Duerme si `*direccion == valor_esperado`.
+    /// `dueno` es la manija del hilo que tiene el candado (0 = ninguno) y
+    /// activa la herencia de prioridad.
+    FutexEsperar = 128,
+    /// (direccion, cantidad, nuevo_dueno) -> despertados. Con `nuevo_dueno` != 0
+    /// transfiere la herencia al hilo despertado.
+    FutexDespertar = 129,
+    /// (direccion, despertar, direccion_destino, mover, valor_esperado) -> despertados + movidos.
+    FutexMover = 130,
+    /// (direccion) -> 0. Marca la dirección como compartida entre procesos:
+    /// las esperas sobre ella se identifican por objeto de memoria y desplazamiento.
+    FutexCompartido = 131,
+
+    // --- Canales, puertos y eventos ---------------------------------------
+    /// () -> manija; rdx = manija del otro extremo.
+    CanalCrear = 136,
+    /// (canal, *bytes, largo, *manijas, cantidad_manijas) -> 0.
+    CanalEscribir = 137,
+    /// (canal, *bytes, capacidad, *manijas, capacidad_manijas) -> bytes; rdx = manijas.
+    CanalLeer = 138,
+    /// (canal, *LlamadaCanal, plazo) -> bytes recibidos; rdx = manijas recibidas.
+    /// Escribe y espera la respuesta con el mismo identificador de transacción.
+    CanalLlamar = 139,
+    /// (opciones) -> manija puerto.
+    PuertoCrear = 144,
+    /// (puerto, *Paquete, plazo) -> 0.
+    PuertoEsperar = 145,
+    /// (puerto, *Paquete) -> 0. Encola un paquete de usuario.
+    PuertoEncolar = 146,
+    /// () -> manija evento.
+    EventoCrear = 152,
+    /// () -> manija; rdx = manija del par.
+    ParEventosCrear = 153,
+
+    // --- Aparatos y plataforma ---------------------------------------------
+    /// (recurso, indice, *InfoAparato) -> 0. Enumera los aparatos PCI.
+    AparatoEnumerar = 160,
+    /// (recurso, segmento_bus_disp_func) -> manija aparato. Lo entrega en exclusiva.
+    AparatoObtener = 161,
+    /// (aparato, desplazamiento, ancho) -> valor. Lee el espacio de configuración.
+    AparatoConfigLeer = 162,
+    /// (aparato, desplazamiento, ancho, valor) -> 0.
+    AparatoConfigEscribir = 163,
+    /// (aparato, numero_bar) -> manija memoria (MMIO); rdx = tamaño. Para BAR de
+    /// puertos E/S habilita esos puertos al proceso y devuelve 0.
+    AparatoBar = 164,
+    /// (aparato, modo, indice) -> manija interrupción. `modo`: `ModoInterrupcion`.
+    AparatoInterrupcion = 165,
+    /// (aparato) -> manija dominio DMA (aislado por la IOMMU).
+    AparatoDominioDma = 166,
+    /// (aparato, habilitar) -> 0. Habilita o quita el acceso del aparato al bus (bus master).
+    AparatoBusMaestro = 167,
+    /// (aparato) -> 0. Reinicia el aparato (reinicio a nivel de función si lo admite).
+    AparatoReiniciar = 168,
+    /// (aparato, modo) -> cantidad de vectores disponibles en ese modo.
+    AparatoCapacidadInterrupciones = 169,
+
+    /// (dominio, memoria, desplazamiento, largo, permisos, *direcciones_bus, capacidad) -> manija fijación.
+    /// Fija las páginas, las mapea en la IOMMU y devuelve las direcciones de bus (una por página
+    /// o una sola si `FIJAR_CONTIGUO`).
+    DominioFijar = 170,
+    /// (interrupcion, plazo) -> instante del disparo.
+    InterrupcionEsperar = 176,
+    /// (interrupcion) -> 0. Confirma la interrupción y la vuelve a habilitar.
+    InterrupcionConfirmar = 177,
+    /// (interrupcion, puerto, clave) -> 0. Cada disparo encola un paquete.
+    InterrupcionVincular = 178,
+    /// (interrupcion, *mascara_cpus, largo) -> 0. Afinidad del vector.
+    InterrupcionAfinidad = 179,
+    /// (recurso, *PlataformaInterrupcion) -> manija interrupción (líneas ISA, SCI, GPE…).
+    InterrupcionPlataforma = 180,
+    /// (recurso, puerto_inicio, cantidad, habilitar) -> 0. Puertos E/S para este proceso.
+    PuertosEs = 184,
+    /// (recurso, *InfoPantalla) -> manija memoria del framebuffer del firmware.
+    PantallaObtener = 185,
+    /// (recurso, *firma4, indice, *buf, largo) -> bytes de la tabla ACPI (o `BuferChico` con el tamaño en rdx).
+    AcpiTabla = 186,
+    /// (recurso, *ruta, largo_ruta, *argumentos, *resultado, largo_resultado) -> bytes.
+    /// Evalúa un objeto del espacio de nombres ACPI. Ver `ValorAcpi`.
+    AcpiEvaluar = 187,
+    /// (recurso, tipo) -> manija recurso derivado con solo esa parte. Ver `TipoRecurso`.
+    RecursoDerivar = 188,
+
+    // --- Energía --------------------------------------------------------------
+    /// (recurso) -> no vuelve.
+    EnergiaApagar = 192,
+    /// (recurso) -> no vuelve.
+    EnergiaReiniciar = 193,
+    /// (recurso, *Suspension) -> 0 tras reanudar.
+    EnergiaSuspender = 194,
+    /// (recurso, *PoliticaFrecuencia) -> 0.
+    EnergiaFrecuencia = 195,
+    /// (recurso, *InfoEnergia) -> 0.
+    EnergiaInfo = 196,
+    /// (recurso) -> manija evento con `senales::ENERGIA`; los eventos se leen con `EnergiaEventos`.
+    EnergiaEventosObtener = 197,
+    /// (recurso) -> máscara de `evento_energia` pendientes (y los limpia).
+    EnergiaEventos = 198,
+
+    // --- Mediciones, contadores y depuración --------------------------------
+    /// (recurso, cpu, *MedicionesCpu) -> 0.
+    MedicionesCpu = 208,
+    /// (recurso, *MedicionesSistema) -> 0.
+    MedicionesSistema = 209,
+    /// (recurso, *ConfigContadores) -> manija contadores (PMU) de un hilo o CPU.
+    ContadoresCrear = 210,
+    /// (contadores, *valores, cantidad) -> 0.
+    ContadoresLeer = 211,
+    /// (contadores, habilitar) -> 0.
+    ContadoresControlar = 212,
+    /// (recurso, categorias) -> 0. Activa puntos de traza del núcleo.
+    TrazaControlar = 213,
+    /// (recurso, cpu, *buf, largo) -> bytes de eventos de traza.
+    TrazaLeer = 214,
+
+    // --- Virtualización --------------------------------------------------------
+    /// (recurso) -> manija máquina virtual.
+    MaquinaCrear = 224,
+    /// (maquina, memoria, desplazamiento, direccion_invitado, largo, permisos) -> 0.
+    MaquinaMapear = 225,
+    /// (maquina, direccion_invitado, largo) -> 0.
+    MaquinaDesmapear = 226,
+    /// (maquina, tipo_trampa, direccion, largo, puerto, clave) -> 0. Accesos que salen a modo usuario.
+    MaquinaTrampa = 227,
+    /// (maquina, entrada) -> manija procesador virtual (ligado al hilo que lo crea).
+    ProcesadorVirtualCrear = 228,
+    /// (procesador, *SalidaInvitado) -> 0. Corre el invitado hasta la próxima salida.
+    ProcesadorVirtualCorrer = 229,
+    /// (procesador, tipo_estado, *buf, largo) -> 0.
+    ProcesadorVirtualLeerEstado = 230,
+    /// (procesador, tipo_estado, *buf, largo) -> 0.
+    ProcesadorVirtualEscribirEstado = 231,
+    /// (procesador, vector) -> 0. Inyecta una interrupción.
+    ProcesadorVirtualInterrumpir = 232,
+}
+
+/// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
+pub const CANTIDAD_LLAMADAS: usize = 233;
+
+impl Llamada {
+    pub const fn numero(self) -> u64 {
+        self as u64
+    }
+}
+
+/// Opciones de `ObjetoEsperarAsincrono`.
+pub const ESPERA_UNA_VEZ: u32 = 0;
+pub const ESPERA_PERSISTENTE: u32 = 1;
+
+/// Opciones de `ProcesoCrear`.
+pub const PROCESO_CON_HUESPED: u32 = 1 << 0;
+
+/// Opciones de `MemoriaCrear`.
+pub const MEMORIA_REDIMENSIONABLE: u32 = 1 << 0;
+
+/// Opciones de `MemoriaClonar`.
+pub const CLON_COPIA_AL_ESCRIBIR: u32 = 1 << 0;
+pub const CLON_REBANADA: u32 = 1 << 1;
+
+/// Opciones de `DominioFijar`.
+pub const FIJAR_CONTIGUO: u32 = 1 << 0;
+
+/// Opciones y permisos de `EspacioMapear` / `EspacioProteger`.
+pub mod mapeo {
+    pub const LEER: u32 = 1 << 0;
+    pub const ESCRIBIR: u32 = 1 << 1;
+    pub const EJECUTAR: u32 = 1 << 2;
+    /// La dirección es exacta; falla si se pisa otra región.
+    pub const FIJA: u32 = 1 << 3;
+    /// La dirección es exacta y reemplaza lo que hubiera.
+    pub const FIJA_REEMPLAZAR: u32 = 1 << 4;
+    /// Confirma (llena) todas las páginas al mapear.
+    pub const CONFIRMAR: u32 = 1 << 5;
+    /// La región crece hacia abajo con los fallos justo debajo de ella (pilas).
+    pub const CRECE_ABAJO: u32 = 1 << 6;
+    /// Mapear en la zona huésped (procesos con huésped).
+    pub const ZONA_HUESPED: u32 = 1 << 7;
+    pub const PERMISOS: u32 = LEER | ESCRIBIR | EJECUTAR;
+}
+
+/// Operaciones sobre rangos de memoria (`MemoriaOperar`, `EspacioOperar`).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperacionMemoria {
+    /// Llena las páginas del rango.
+    Confirmar = 1,
+    /// Descarta el contenido: las páginas vuelven a leerse como cero (o del paginador).
+    Descartar = 2,
+    /// Fija las páginas en memoria (no se recuperan).
+    Bloquear = 3,
+    /// Quita la fijación.
+    Desbloquear = 4,
+    /// Pide al núcleo que precargue el rango (sugerencia).
+    Precargar = 5,
+    /// Avisa que el rango no se usará pronto: sus páginas limpias se pueden recuperar.
+    NoNecesario = 6,
+    /// Vacía la caché de datos del rango (para aparatos sin coherencia).
+    VaciarCache = 7,
+    /// Pone a cero el rango.
+    Cero = 8,
+}
+
+/// Política de caché de un objeto de memoria.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cache {
+    /// Memoria normal con caché de escritura diferida.
+    Normal = 0,
+    /// Sin caché (registros de aparatos).
+    SinCache = 1,
+    /// Combinación de escrituras (framebuffer).
+    CombinarEscrituras = 2,
+    /// Escritura directa.
+    EscrituraDirecta = 3,
+}
+
+/// Operaciones de `PaginadorOperar`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperacionPaginador {
+    /// El paginador no pudo proveer el rango: los hilos que esperan reciben un error
+    /// (`dato` = código de `Error`).
+    Fallar = 1,
+    /// El rango quedó escrito en su respaldo: sus páginas vuelven a estar limpias.
+    Escrito = 2,
+    /// Pide la lista de páginas sucias (llegan como paquetes `PAGINADOR_SUCIAS`).
+    ConsultarSucias = 3,
+    /// Descarta páginas limpias del rango (el respaldo cambió).
+    Invalidar = 4,
+}
+
+/// Clases de planificación (`HiloPrioridad`).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClasePlanificacion {
+    /// Tiempo real con prioridad fija, primero en llegar primero en salir.
+    /// `valor` = prioridad 1..=99 (mayor gana).
+    TiempoRealFifo = 0,
+    /// Tiempo real con prioridad fija y turnos rotativos. `valor` = 1..=99.
+    TiempoRealRotativo = 1,
+    /// Reparto proporcional. `valor` = amabilidad -20..=19 (menor recibe más).
+    Normal = 2,
+    /// Por lotes: reparto proporcional sin preferencia de latencia. `valor` = amabilidad.
+    Lotes = 3,
+    /// Solo cuando no hay nada más que correr.
+    Inactivo = 4,
+}
+
+/// Límites de un grupo (`GrupoLimite`).
+pub mod limite {
+    /// Bytes de memoria: al pasar el límite blando el grupo recibe `PRESION_MEMORIA`.
+    pub const MEMORIA_BLANDO: u32 = 1;
+    /// Bytes de memoria: no se entrega memoria por encima (los fallos reciben un aviso de falta).
+    pub const MEMORIA_DURO: u32 = 2;
+    pub const HILOS: u32 = 3;
+    pub const MANIJAS: u32 = 4;
+    pub const PROCESOS: u32 = 5;
+    /// Tiempo de procesador por periodo, en partes por mil de una CPU (1000 = una CPU entera).
+    pub const CPU_CUOTA: u32 = 6;
+    /// Peso relativo del grupo en el reparto proporcional (por defecto 1024).
+    pub const CPU_PESO: u32 = 7;
+}
+
+/// Tipos de estado de hilo (`HiloLeerEstado` / `HiloEscribirEstado`).
+pub const ESTADO_GENERAL: u32 = 0;
+pub const ESTADO_VECTORIAL: u32 = 1;
+pub const ESTADO_DEPURACION: u32 = 2;
+
+/// Modos de interrupción de un aparato.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModoInterrupcion {
+    /// Línea INTx compartida (por el IOAPIC).
+    Linea = 0,
+    Msi = 1,
+    MsiX = 2,
+}
+
+/// Partes del recurso raíz (`RecursoDerivar`).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipoRecurso {
+    Raiz = 0,
+    Aparatos = 1,
+    PuertosEs = 2,
+    MemoriaFisica = 3,
+    Energia = 4,
+    Acpi = 5,
+    Reloj = 6,
+    Registro = 7,
+    Mediciones = 8,
+    Interrupciones = 9,
+    Virtualizacion = 10,
+    Pantalla = 11,
+}
+
+/// Registros generales de un hilo de x86_64.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RegistrosGenerales {
+    pub rax: u64,
+    pub rbx: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub rbp: u64,
+    pub rsp: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r11: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub rip: u64,
+    pub rflags: u64,
+    pub fs_base: u64,
+    pub gs_base: u64,
+}
+
+/// Registros de depuración de un hilo.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RegistrosDepuracion {
+    pub dr0: u64,
+    pub dr1: u64,
+    pub dr2: u64,
+    pub dr3: u64,
+    pub dr6: u64,
+    pub dr7: u64,
+}
+
+/// Motivo de un aviso entregado al manejador de avisos.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotivoAviso {
+    /// Aviso enviado por `AvisoEnviar` o `AvisoEnviarProceso`.
+    Aviso = 0,
+    /// Excepción del procesador en el propio hilo.
+    Excepcion = 1,
+    /// Falta de memoria al resolver un fallo de página.
+    SinMemoria = 2,
+    /// El paginador no pudo proveer una página.
+    PaginadorFallo = 3,
+}
+
+/// Marco que el núcleo deja en la pila (o en la pila alterna) al entregar un
+/// aviso. El manejador recibe su dirección en `rdi`. Para volver, se llama a
+/// `AvisoVolver` con la dirección del marco (el programa puede modificar los
+/// registros guardados antes de volver).
+#[repr(C, align(64))]
+#[derive(Clone, Copy, Debug)]
+pub struct MarcoAviso {
+    pub motivo: MotivoAviso,
+    /// Número de aviso (1..=63) si `motivo == Aviso`; vector si es una excepción.
+    pub numero: u32,
+    /// Dato del remitente (aviso), código de error (excepción).
+    pub dato: u64,
+    /// Dirección del fallo (CR2) en fallos de página.
+    pub direccion: u64,
+    /// Identificador del hilo que envió el aviso (0 si lo generó el núcleo).
+    pub remitente: u64,
+    /// Máscara de avisos que estaba activa antes de entrar al manejador.
+    pub mascara_anterior: u64,
+    pub registros: RegistrosGenerales,
+    /// Tamaño del área de estado vectorial (XSAVE) que sigue al marco, alineada a 64.
+    pub tamano_vectorial: u32,
+    pub _relleno: u32,
+}
+
+/// Motivo de salida del modo huésped (`HuespedEntrar` vuelve con este valor en `rax`).
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SalidaHuesped {
+    /// El huésped ejecutó `syscall`.
+    Llamada = 0,
+    /// El huésped produjo una excepción (vector y código en el estado).
+    Excepcion = 1,
+    /// Llegó un aviso al hilo.
+    Aviso = 2,
+    /// Otro hilo lo expulsó con `HuespedExpulsar`.
+    Expulsado = 3,
+}
+
+/// Estado de un huésped. Vive en memoria del anfitrión; `HuespedEntrar` lo lee
+/// y, al salir, el núcleo escribe ahí el estado del huésped.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EstadoHuesped {
+    pub registros: RegistrosGenerales,
+    /// Vector de la excepción si la salida fue por excepción.
+    pub vector: u32,
+    pub _relleno: u32,
+    pub codigo_error: u64,
+    /// CR2 en fallos de página.
+    pub direccion_fallo: u64,
+}
+
+/// Elemento de `ObjetoEsperarVarios`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ElementoEspera {
+    pub manija: Manija,
+    pub senales: u32,
+    pub observadas: u32,
+    pub _relleno: u32,
+}
+
+/// Tipos de paquete de un puerto.
+pub mod paquete {
+    /// Encolado por un programa con `PuertoEncolar`.
+    pub const USUARIO: u32 = 0;
+    /// Una espera asíncrona se cumplió (`datos[0]` = señales observadas, `datos[1]` = cuenta).
+    pub const SENAL: u32 = 1;
+    /// Disparo de una interrupción vinculada (`datos[0]` = instante).
+    pub const INTERRUPCION: u32 = 2;
+    /// Petición de un paginador: leer (`datos[0]` = memoria, `[1]` = desplazamiento, `[2]` = largo).
+    pub const PAGINADOR_LEER: u32 = 3;
+    /// Primera escritura sobre páginas limpias de un paginador (mismos datos).
+    pub const PAGINADOR_ESCRIBIR: u32 = 4;
+    /// La memoria paginada ya no tiene manijas ni mapeos (`datos[0]` = memoria).
+    pub const PAGINADOR_CERRADA: u32 = 5;
+    /// Rango sucio informado tras `ConsultarSucias`.
+    pub const PAGINADOR_SUCIAS: u32 = 6;
+    /// Acceso de un invitado atrapado por `MaquinaTrampa`.
+    pub const TRAMPA_INVITADO: u32 = 7;
+}
+
+/// Paquete de un puerto.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Paquete {
+    pub clave: u64,
+    pub tipo: u32,
+    pub estado: i32,
+    pub datos: [u64; 4],
+}
+
+/// Argumentos de `CanalLlamar`. Los primeros 4 bytes de cada mensaje son el
+/// identificador de transacción, que el núcleo pone al enviar.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LlamadaCanal {
+    pub bytes_envio: u64,
+    pub manijas_envio: u64,
+    pub bytes_recibo: u64,
+    pub manijas_recibo: u64,
+    pub largo_envio: u32,
+    pub cantidad_manijas_envio: u32,
+    pub capacidad_recibo: u32,
+    pub capacidad_manijas_recibo: u32,
+}
+
+/// Máximo de bytes por mensaje de canal.
+pub const MAX_BYTES_MENSAJE: usize = 64 * 1024;
+/// Máximo de manijas por mensaje de canal.
+pub const MAX_MANIJAS_MENSAJE: usize = 64;
+
+/// Información de una manija (`ManijaInfo`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct InfoManija {
+    pub tipo: TipoObjeto,
+    pub derechos: u32,
+    /// Identificador único del objeto en todo el sistema (nunca se repite).
+    pub id: u64,
+    /// Identificador del objeto relacionado (otro extremo, proceso del hilo…), 0 si no hay.
+    pub id_relacionado: u64,
+}
+
+/// Propiedades de objeto (`ObjetoLeerPropiedad` / `ObjetoEscribirPropiedad`).
+pub mod propiedad {
+    /// Nombre (texto UTF-8, hasta 32 bytes).
+    pub const NOMBRE: u32 = 1;
+    /// Código de salida de un proceso terminado (i64).
+    pub const CODIGO_SALIDA: u32 = 2;
+    /// Base de FS de un hilo (u64).
+    pub const BASE_FS: u32 = 3;
+    /// Base de GS de un hilo (u64).
+    pub const BASE_GS: u32 = 4;
+    /// Identificador de proceso o hilo (u64).
+    pub const ID: u32 = 5;
+}
+
+/// Información de un proceso.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoProceso {
+    pub id: u64,
+    pub terminado: u32,
+    pub hilos: u32,
+    pub codigo_salida: i64,
+    pub memoria_residente: u64,
+    pub tiempo_usuario_ns: u64,
+    pub tiempo_nucleo_ns: u64,
+    pub fallos_pagina: u64,
+}
+
+/// Información de un hilo.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoHilo {
+    pub id: u64,
+    pub estado: u32,
+    pub cpu: u32,
+    pub tiempo_usuario_ns: u64,
+    pub tiempo_nucleo_ns: u64,
+    pub cambios_contexto: u64,
+    pub clase: u32,
+    pub valor_prioridad: i32,
+}
+
+/// Estados de hilo (`InfoHilo::estado`).
+pub mod estado_hilo {
+    pub const NUEVO: u32 = 0;
+    pub const LISTO: u32 = 1;
+    pub const CORRIENDO: u32 = 2;
+    pub const BLOQUEADO: u32 = 3;
+    pub const SUSPENDIDO: u32 = 4;
+    pub const EN_EXCEPCION: u32 = 5;
+    pub const TERMINADO: u32 = 6;
+}
+
+/// Información de un grupo.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoGrupo {
+    pub id: u64,
+    pub procesos: u32,
+    pub hilos: u32,
+    pub memoria: u64,
+    pub memoria_maxima: u64,
+    pub tiempo_cpu_ns: u64,
+    pub limitaciones_cpu: u64,
+}
+
+/// Información de una región de un espacio (`EspacioConsultar`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoRegion {
+    pub inicio: u64,
+    pub largo: u64,
+    pub permisos: u32,
+    pub opciones: u32,
+    pub id_memoria: u64,
+    pub desplazamiento: u64,
+    pub residente: u64,
+}
+
+/// Mensaje del canal de excepciones de un proceso. Viaja con dos manijas:
+/// la del hilo y la de la excepción. El hilo sigue detenido hasta que se cierra
+/// la manija de la excepción; la propiedad `RESUELTA` de la excepción decide si
+/// el hilo continúa (con su estado, quizá modificado) o si la excepción pasa al
+/// siguiente manejador.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MensajeExcepcion {
+    pub id_proceso: u64,
+    pub id_hilo: u64,
+    pub vector: u32,
+    pub _relleno: u32,
+    pub codigo_error: u64,
+    pub direccion: u64,
+    pub registros: RegistrosGenerales,
+}
+/// Propiedad de una manija de excepción: 1 = resuelta, el hilo continúa.
+pub const PROPIEDAD_EXCEPCION_RESUELTA: u32 = 100;
+
+/// Información de un aparato PCI.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoAparato {
+    /// segmento << 16 | bus << 8 | dispositivo << 3 | función.
+    pub direccion: u32,
+    pub fabricante: u16,
+    pub aparato: u16,
+    pub clase: u8,
+    pub subclase: u8,
+    pub interfaz: u8,
+    pub revision: u8,
+    pub subsistema_fabricante: u16,
+    pub subsistema: u16,
+    pub bars: [InfoBar; 6],
+    /// Vectores MSI y MSI-X que admite (0 si no tiene esa capacidad).
+    pub vectores_msi: u16,
+    pub vectores_msix: u16,
+    /// 1 si ya fue entregado a un proceso.
+    pub entregado: u8,
+    /// Línea INTx (1..=4, 0 si no usa).
+    pub pin_interrupcion: u8,
+    pub _relleno: [u8; 2],
+    /// Identificador de la IOMMU que lo traduce (0 si ninguna).
+    pub iommu: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoBar {
+    pub direccion: u64,
+    pub tamano: u64,
+    /// 0 = no existe, 1 = memoria de 32 bits, 2 = memoria de 64 bits, 3 = puertos E/S.
+    pub tipo: u8,
+    pub precargable: u8,
+    pub _relleno: [u8; 6],
+}
+
+/// Interrupción de la plataforma (`InterrupcionPlataforma`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlataformaInterrupcion {
+    /// 0 = línea global del IOAPIC (GSI), 1 = evento de propósito general de ACPI (GPE).
+    pub tipo: u32,
+    pub numero: u32,
+    /// 0 = por defecto del firmware; 1 = flanco; 2 = nivel.
+    pub disparo: u8,
+    /// 0 = por defecto; 1 = alto; 2 = bajo.
+    pub polaridad: u8,
+    pub _relleno: [u8; 6],
+}
+
+/// Información de la pantalla del firmware.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoPantalla {
+    pub ancho: u32,
+    pub alto: u32,
+    pub pixeles_por_linea: u32,
+    /// 0 = RGB, 1 = BGR, 2 = máscaras.
+    pub formato: u32,
+    pub mascaras: [u32; 4],
+    pub tamano: u64,
+}
+
+/// Valor de ACPI (`AcpiEvaluar`), serializado: tipo (u32) y después el dato.
+pub mod valor_acpi {
+    pub const NINGUNO: u32 = 0;
+    pub const ENTERO: u32 = 1;
+    pub const CADENA: u32 = 2;
+    pub const BUFER: u32 = 3;
+    pub const PAQUETE: u32 = 4;
+    pub const REFERENCIA: u32 = 5;
+}
+
+/// Petición de suspensión.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Suspension {
+    /// Estado de reposo de ACPI (3 = S3).
+    pub estado: u32,
+    /// Segundos hasta despertar por la alarma del reloj (0 = solo por evento).
+    pub despertar_segundos: u32,
+}
+
+/// Política de frecuencia del procesador.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PoliticaFrecuencia {
+    /// 0 = según la carga, 1 = máximo rendimiento, 2 = ahorro, 3 = fija.
+    pub modo: u32,
+    /// Para `fija`: rendimiento 0..=255 (escala CPPC) o índice de estado P.
+    pub valor: u32,
+    /// Preferencia rendimiento/energía 0 (rendimiento)..=255 (energía).
+    pub preferencia: u32,
+    pub _relleno: u32,
+}
+
+/// Información de energía.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoEnergia {
+    /// Estados de reposo de ACPI disponibles (bit n = Sn).
+    pub estados_reposo: u32,
+    /// 1 si el control de frecuencia es CPPC, 2 si son estados P, 0 ninguno.
+    pub control_frecuencia: u32,
+    pub frecuencia_minima_mhz: u32,
+    pub frecuencia_nominal_mhz: u32,
+    pub frecuencia_maxima_mhz: u32,
+    pub estados_c: u32,
+    pub politica: PoliticaFrecuencia,
+}
+
+/// Eventos de energía (bits de `EnergiaEventos`).
+pub mod evento_energia {
+    pub const BOTON_ENCENDIDO: u32 = 1 << 0;
+    pub const BOTON_REPOSO: u32 = 1 << 1;
+    pub const ALARMA_RELOJ: u32 = 1 << 2;
+    pub const REANUDADO: u32 = 1 << 3;
+    pub const TAPA: u32 = 1 << 4;
+}
+
+/// Mediciones de una CPU.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MedicionesCpu {
+    pub cpu: u32,
+    pub apic: u32,
+    pub frecuencia_mhz: u32,
+    pub estado_c: u32,
+    pub tiempo_usuario_ns: u64,
+    pub tiempo_nucleo_ns: u64,
+    pub tiempo_inactivo_ns: u64,
+    pub tiempo_interrupciones_ns: u64,
+    pub cambios_contexto: u64,
+    pub interrupciones: u64,
+    pub llamadas: u64,
+    pub fallos_pagina: u64,
+    pub ipis: u64,
+    pub vaciados_tlb: u64,
+    pub hilos_listos: u32,
+    pub _relleno: u32,
+    /// Latencia de despertar a correr: percentiles 50, 90, 99 y máximo, en ns.
+    pub latencia_ns: [u64; 4],
+}
+
+/// Mediciones del sistema.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MedicionesSistema {
+    pub tiempo_encendido_ns: u64,
+    pub cpus: u32,
+    pub procesos: u32,
+    pub hilos: u32,
+    pub _relleno: u32,
+    pub memoria_total: u64,
+    pub memoria_libre: u64,
+    pub memoria_nucleo: u64,
+    pub memoria_paginas_tablas: u64,
+    pub memoria_recuperable: u64,
+    pub arranque_cargador_ns: u64,
+    pub arranque_nucleo_ns: u64,
+}
+
+/// Configuración de contadores de rendimiento (PMU).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConfigContadores {
+    /// Manija de hilo a medir (0 = toda la CPU indicada).
+    pub hilo: Manija,
+    pub cpu: u32,
+    pub cantidad: u32,
+    pub _relleno: u32,
+    /// Selector de evento de cada contador (formato PERF_CTL de AMD sin los bits de habilitación).
+    pub eventos: [u64; 6],
+}
+
+/// Salida de un invitado (`ProcesadorVirtualCorrer`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SalidaInvitado {
+    /// Código de salida de SVM.
+    pub codigo: u64,
+    pub info1: u64,
+    pub info2: u64,
+    pub rip_siguiente: u64,
+    pub direccion_fisica: u64,
+}
+
+/// Mensaje inicial que recibe el primer programa (`inicio`) por el canal que
+/// le pasa el núcleo en `rdi`. Lo sigue una lista de `ManijaInicial`; las
+/// manijas viajan en el mismo mensaje en ese orden.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MensajeInicial {
+    pub version: u32,
+    pub cantidad_manijas: u32,
+    /// Dirección de la página de tiempo en el espacio del programa.
+    pub pagina_tiempo: u64,
+    /// Base donde quedó cargado el programa.
+    pub base_programa: u64,
+}
+
+/// Papel de cada manija del mensaje inicial.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ManijaInicial {
+    pub papel: u32,
+    /// Para `PROGRAMA`: índice en el paquete de arranque.
+    pub indice: u32,
+    pub nombre: [u8; 48],
+}
+
+pub mod papel {
+    pub const PROCESO_PROPIO: u32 = 1;
+    pub const HILO_PROPIO: u32 = 2;
+    pub const ESPACIO_PROPIO: u32 = 3;
+    pub const GRUPO_RAIZ: u32 = 4;
+    pub const RECURSO_RAIZ: u32 = 5;
+    /// Memoria de solo lectura con un archivo del paquete de arranque.
+    pub const PROGRAMA: u32 = 6;
+    /// Memoria con el registro persistente del arranque anterior.
+    pub const REGISTRO_PREVIO: u32 = 7;
+}
+
+/// Página de tiempo: el núcleo la publica de solo lectura en cada proceso.
+/// Para leerla: repetir mientras `secuencia` sea impar o cambie entre el
+/// principio y el fin de la lectura.
+#[repr(C)]
+#[derive(Debug)]
+pub struct PaginaTiempo {
+    pub secuencia: u32,
+    /// 1 si el TSC es invariante y está sincronizado entre CPUs (si es 0, usar `RelojMonotonico`).
+    pub tsc_confiable: u32,
+    /// ns = ((tsc - tsc_base) * multiplicador) >> desplazamiento + ns_base.
+    pub tsc_base: u64,
+    pub ns_base: u64,
+    pub multiplicador: u64,
+    pub desplazamiento: u32,
+    pub _relleno: u32,
+    /// Hora de pared = monotónico + desplazamiento_pared_ns.
+    pub desplazamiento_pared_ns: i64,
+    pub frecuencia_tsc_hz: u64,
+}
+
+/// Convierte el valor de `rax` en un resultado.
+pub const fn resultado(valor: i64) -> Result<u64, Error> {
+    if valor >= 0 {
+        Ok(valor as u64)
+    } else {
+        match Error::desde_codigo(valor) {
+            Some(e) => Err(e),
+            None => Err(Error::Interno),
+        }
+    }
+}
