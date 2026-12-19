@@ -1,0 +1,210 @@
+---
+id: aparatos
+tipo: declaracion
+capa: base
+codigo: nucleo/src/aparatos/ y nucleo/src/llamadas/aparatos.rs
+depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas]
+decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045]
+errores: [E-003]
+zonas_protegidas:
+  - ruta: nucleo/src/aparatos/ecam.rs#mapear_bus
+    huella: ""
+    motivo: "La dirección de configuración usa el bus absoluto: `base + (bus << 20) + (dispositivo << 15) + (función << 12) + registro`; la base de la MCFG es la del bus 0 del segmento, no la del primer bus del rango (E-003)."
+  - ruta: nucleo/src/aparatos/iommu/mod.rs#iniciar
+    huella: ""
+    motivo: "Orden de encendido de la IOMMU: todas las entradas de la tabla de aparatos escritas (bloqueadas salvo lo que pide el firmware) antes de encender la unidad, y después invalidar todo. Encender antes deja pasar DMA sin traducir o con entradas viejas del firmware."
+  - ruta: nucleo/src/aparatos/iommu/mod.rs#poner_dominio
+    huella: ""
+    motivo: "Cambiar el dominio de un aparato es escribir la entrada y después invalidar la entrada y las páginas del dominio anterior, esperando COMPLETION_WAIT. Si se suelta el dominio viejo antes de esa espera, la IOMMU puede seguir usando tablas ya liberadas."
+  - ruta: nucleo/src/aparatos/iommu/tablas.rs#drop
+    huella: ""
+    motivo: "Un dominio se invalida entero antes de liberar sus tablas y su número; si la invalidación falla, se pierden a propósito (es preferible a que la IOMMU lea memoria reutilizada)."
+  - ruta: nucleo/src/aparatos/iommu/unidad.rs#ejecutar
+    huella: ""
+    motivo: "Cada lote de comandos termina con COMPLETION_WAIT y su semáforo en memoria; sin esa espera, una invalidación no garantiza nada."
+  - ruta: nucleo/src/aparatos/interrupcion.rs#liberar
+    huella: ""
+    motivo: "Una ranura se libera quitando su receptor y esperando a que `en_curso` llegue a cero: la última referencia al receptor nunca se suelta dentro de la interrupción. El orden de candados de la cabecera del archivo evita el abrazo mortal con la interrupción."
+  - ruta: nucleo/src/aparatos/aparato.rs#soltar
+    huella: ""
+    motivo: "Al soltar un aparato: bus maestro apagado, interrupciones revocadas, entrada de la IOMMU devuelta y recién después se suelta el dominio. Cambiar el orden deja una ventana en la que el aparato hace DMA a páginas que ya no son suyas."
+  - ruta: nucleo/src/aparatos/aparato.rs#bits_del_nucleo
+    huella: ""
+    motivo: "Lo que el dueño de un aparato no puede escribir en su configuración: decodificación, bus maestro e INTx del comando, BAR y ROM, MSI y MSI-X, inicio de FLR, ACS, ATS, PRI, PASID, SR-IOV y BAR redimensionables. Abrir cualquiera de estos deja al aparato saltarse la IOMMU o tomar interrupciones ajenas."
+---
+
+# aparatos
+
+PCI Express, IOMMU AMD-Vi, interrupciones, DMA, puertos de E/S, pantalla del
+firmware y acceso a ACPI, para que los manejadores de aparatos vivan en modo
+usuario. Investigación de base:
+[I-012](../investigacion/externa/I-012.md).
+
+## Qué hace y qué promete
+
+La base no maneja aparatos: los reparte
+([D-029](../decisiones/D-029.md), [D-021](../decisiones/D-021.md)). Nada de
+esta pieza es propio de Linux ([D-031](../decisiones/D-031.md)); se escribe
+con principios de los grandes y sin su código
+([D-011](../decisiones/D-011.md), [D-045](../decisiones/D-045.md)). Todo fallo
+del hardware se registra completo y el arranque sigue con lo que haya
+([D-035](../decisiones/D-035.md)).
+
+### Orden de uso
+1. Antes: `acpi::iniciar`, el intérprete AML con `\_PIC(1)`, la memoria, la
+   IDT y el APIC, `cpu::ioapic::iniciar`, el reloj, `tareas::iniciar` y las
+   CPU secundarias en línea.
+2. `aparatos::iniciar() -> Result<(), Error>` en la CPU de arranque, antes del
+   primer programa. No duerme. Solo falla si ya se había iniciado; lo demás
+   se registra y se sigue: sin MCFG no hay aparatos PCI; sin IVRS, los
+   aparatos hacen DMA sin aislamiento (se avisa).
+3. Hace, en este orden: mapa ECAM por bus, enumeración recursiva (puentes
+   sin número reciben un bus libre de la ventana de su padre; BAR del
+   firmware se respetan y solo se asignan los que faltan, dentro de las
+   ventanas del puente), INTx apagado en todo lo que no es puente, rutas de
+   INTx por `_PRT` (con giro por puente) y sobrescrituras de la MADT, marca de
+   lo que es del sistema (puentes, ISA, IOMMU), ACS de aislamiento, lectura
+   de la IVRS y DeviceID de cada función, grupos de aislamiento, registro
+   fijo de funciones, IOMMU encendida, vectores de interrupción para
+   programas, puertos del núcleo y una línea en el registro por función
+   (dirección, identificadores, clase legible, BAR, INTx y su GSI, MSI y
+   MSI-X, grupo, IOMMU).
+
+### PCI
+- Dirección ECAM: ver «Dónde tener más cuidado».
+- `aparatos::funciones()`, `funcion(i)`, `buscar(Direccion)`,
+  `funcion_por_id(segmento, id)` (sin candados, sirve en una interrupción),
+  `grupo(numero)`, `info(i) -> InfoAparato`.
+- El registro de funciones no cambia después del arranque.
+
+### IOMMU AMD-Vi
+- Todo aparato arranca bloqueado (entrada válida sin traducción ni
+  permisos) salvo lo que el firmware necesita: los rangos IVMD se mapean en
+  identidad en un dominio propio, y solo lo que la IVRS marca como no
+  traducible pasa directo. La IOMMU misma se ve con identidad.
+- Cada aparato entregado que pide `AparatoDominioDma` tiene su dominio
+  (tablas de 4 niveles, 48 bits). Las funciones que la IOMMU ve con el mismo
+  DeviceID (alias de puentes PCIe a PCI) comparten dominio.
+- Remapeo de interrupciones solo si cada IOAPIC de la MADT figura en la IVRS;
+  si no, se avisa y los mensajes van directos.
+- Eventos de fallo al registro del núcleo, por interrupción MSI de la IOMMU
+  o, si no tiene, sondeo cada 250 ms. Un aparato con más de 256 fallos por
+  segundo queda con el bus maestro apagado.
+
+### Grupos de aislamiento
+Las funciones de un grupo pueden hacer DMA entre sí sin pasar por la IOMMU
+(puentes sin ACS completo, multifunción sin ACS, alias de DeviceID). Solo se
+entregan todas al mismo proceso. `InfoAparato.grupo` lo muestra.
+
+### Objetos
+- `Aparato` (`TipoObjeto::Aparato`): uno por función entregada; exclusivo.
+  Derechos por defecto: duplicar, transferir, leer, escribir, mapear, leer
+  propiedades, administrar.
+- `DominioDma` (`aparatos::dma::DominioDma`) y `FijacionDma`
+  (`TipoObjeto::Fijacion`): `DominioFijar` fija memoria y devuelve
+  direcciones de bus (sin IOMMU, las físicas; contiguas solo si la memoria
+  ya lo es). Cerrar la fijación la desmapea; la memoria se suelta cuando la
+  IOMMU confirmó.
+- `InterrupcionUsuario` (`TipoObjeto::Interrupcion`): MSI, MSI-X, INTx
+  (línea compartida), GSI de la plataforma (exclusiva) o GPE de ACPI.
+  Cada disparo anota el instante y activa `LEGIBLE`, o encola un paquete
+  `INTERRUPCION` si está vinculada a un puerto. Lo que es por nivel queda
+  cerrado en su origen hasta `InterrupcionConfirmar`. Revocada: `PAR_CERRADO`.
+
+### Entrega y devolución de un aparato
+- `AparatoObtener` niega lo del sistema (`SinDerechos`), un grupo de otro
+  proceso, una función ya entregada o con memoria de BAR todavía viva
+  (`Ocupado`). Si ya estuvo entregada se reinicia antes (FLR, D3→D0 o
+  reinicio del bus secundario si todo lo de ese bus está libre o es del
+  mismo proceso; si no hay forma, se avisa y se entrega igual). Queda con
+  decodificación encendida, sin bus maestro y sin INTx.
+- El bus maestro solo se enciende con `AparatoBusMaestro` y, si la IOMMU
+  cubre al aparato, después de `AparatoDominioDma`.
+- Al cerrar la última manija (sin dormir): bus maestro apagado,
+  interrupciones revocadas, entrada de la IOMMU al estado de arranque (o al
+  dominio de su alias entregado), puertos quitados.
+- `AparatoConfigEscribir` conserva los bits del núcleo (ver zona protegida)
+  y deja el resto. Pasar de D3 a D0 con reinicio suave revoca sus
+  interrupciones y restaura su configuración.
+- `AparatoBar`: un BAR de memoria es memoria física (combinación de
+  escrituras si es precargable, sin caché si no); uno menor que una página
+  solo si nadie más tiene registros en esa página. Un BAR de E/S habilita
+  sus puertos al proceso que lo pide.
+
+### Puertos de E/S
+`PuertosEs` niega los del núcleo (bloques ACPI de la FADT, SMI, registro de
+reinicio, PIC, PIT, RTC, COM1, 0xCF8–0xCFF) y los de un BAR de E/S (van por
+`AparatoBar`). Un rango es de un solo proceso a la vez.
+
+### Pantalla
+`PantallaObtener` entrega el framebuffer del firmware como memoria física
+con combinación de escrituras; desde entonces la consola deja de dibujar.
+
+### ACPI
+`AcpiTabla` copia una tabla (incluida la DSDT); `AcpiEvaluar` evalúa un
+objeto del espacio de nombres con argumentos y resultado serializados
+(`comun::llamadas::valor_acpi`).
+
+### Recursos que exige cada llamada
+`Aparatos`: `AparatoEnumerar`, `AparatoObtener`. `Interrupciones`:
+`InterrupcionPlataforma`. `PuertosEs`, `Pantalla`, `Acpi`: las suyas. Las
+demás obran sobre objetos que solo se consiguen con esos recursos y piden los
+derechos de la manija.
+
+### Lo que pide a otras piezas
+- `consola::pantalla_firmware() -> Option<comun::arranque::Pantalla>` y
+  `consola::ceder_pantalla()`.
+- `energia::reclamar_gpe`, `rearmar_gpe`, `soltar_gpe` para los GPE.
+- `cpu::idt::{reservar_vector, registrar}`, `cpu::ioapic::{enrutar,
+  enmascarar, desenmascarar}`, `memoria::ObjetoMemoria::nueva_fisica`,
+  `tareas::Proceso::fijar_puertos`, `acpi::aml::evaluar_serializado`.
+
+## Se toca libremente
+- `clases.rs` (nombres legibles de clases).
+- Los textos del registro.
+- El límite de fallos de DMA por segundo (`iommu/eventos.rs`) y el periodo de
+  sondeo.
+- La cantidad de vectores por CPU para programas (`VECTORES_POR_CPU`).
+
+## No tocar sin revisar
+- `ecam.rs#mapear_bus`: bus absoluto (E-003); `puntero` suma solo dispositivo, función y registro a lo ya mapeado.
+- `iommu/mod.rs#iniciar`: entradas antes de encender, invalidar todo
+  después.
+- `iommu/mod.rs#poner_dominio`: escribir, invalidar, esperar, y recién
+  entonces soltar lo viejo.
+- `iommu/tablas.rs#drop`: invalidar antes de liberar; si falla, perder.
+- `iommu/unidad.rs#ejecutar`: cada lote termina con COMPLETION_WAIT.
+- `interrupcion.rs#liberar`: quitar receptor y esperar `en_curso`; orden de
+  candados.
+- `aparato.rs#soltar`: el orden de la devolución.
+- `aparato.rs#bits_del_nucleo`: lo que el dueño no puede escribir.
+
+## Dónde tener más cuidado
+- **ECAM (E-003).** La dirección de configuración usa siempre el número de
+  bus absoluto: `base + (bus << 20) + (dispositivo << 15) + (función << 12) +
+  registro`. La base de cada entrada de la MCFG es la del bus 0 del
+  segmento; el bus inicial del rango solo dice qué parte existe y se mapea.
+  En la máquina de César el rango empieza en el bus 0 y el error no se
+  vería.
+- **Sin remapeo de interrupciones** un aparato con bus maestro puede escribir
+  cualquier mensaje MSI (es una escritura de DMA a 0xFEE0_0000) y el dueño
+  puede reescribir la tabla MSI-X mapeando su BAR. Con remapeo, solo llega a
+  las entradas de su propia tabla.
+- **Sin IVRS** no hay aislamiento de DMA: se avisa al arrancar y
+  `InfoAparato.iommu` es 0.
+- **Al soltar no se duerme** (`al_cerrar_ultima_manija`): el reinicio de la
+  función queda para la próxima entrega.
+- **Candados.** Estado de la función → estado de la interrupción → líneas →
+  asignación → ranura → acceso de la función → IOAPIC. La interrupción nunca
+  toma el estado de la función. El dueño de un grupo se toma antes que el
+  estado de la función.
+- **Reinicios.** Duermen; nunca con un candado tomado. Mientras dura, la
+  función (y las del mismo bus, si es reinicio de bus) queda marcada y nadie
+  la toma ni la usa.
+
+## Pruebas
+Todavía no hay pruebas propias de esta pieza; se prueba arrancando en la
+máquina de César ([D-035](../decisiones/D-035.md)): la lista de funciones del
+registro debe coincidir con la del firmware, sin fallos de la IOMMU al
+arrancar, y un manejador de modo usuario debe poder tomar un aparato,
+mapear su BAR, recibir sus interrupciones y hacer DMA por su dominio.

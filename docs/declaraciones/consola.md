@@ -63,6 +63,13 @@ Opciones que lee (ver la declaración `registro`): `escala=2`, `serie=no`.
   consola no llama al registro.
 - `modo_panico` solo se llama con las demás CPU detenidas.
 
+- `pantalla_firmware() -> Option<Pantalla>`: el framebuffer del GOP, para que
+  `aparatos` lo entregue con `PantallaObtener`.
+- `ceder_pantalla()`: un programa tomó la pantalla; desde ahí la consola y la
+  barra no dibujan y todo sigue por el puerto serie y el registro.
+  `limpiar_para_panico` la recupera: la pantalla de fallos siempre se dibuja
+  (D-035).
+
 ## Se toca libremente
 Los cuerpos de las funciones, el aspecto de la barra y el de la pantalla de
 pánico, mientras se cumplan las promesas de arriba.

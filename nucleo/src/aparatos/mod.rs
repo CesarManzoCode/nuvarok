@@ -1,0 +1,248 @@
+//! Aparatos: PCI Express, IOMMU, interrupciones, DMA, puertos de E/S y
+//! pantalla del firmware, para entregarlos a manejadores de modo usuario.
+//!
+//! La base no maneja aparatos: los reparte. Enumera el árbol PCI, lo aísla
+//! con la IOMMU (todo bloqueado hasta que se entregue), y entrega a quien
+//! tenga el recurso `Aparatos` cada función con su configuración, sus BAR
+//! como memoria física, sus interrupciones como objetos y un dominio de DMA
+//! propio. Ver `docs/declaraciones/aparatos.md`.
+
+pub mod aparato;
+pub mod clases;
+pub mod dma;
+pub mod ecam;
+mod enumeracion;
+pub mod grupos;
+pub mod interrupcion;
+pub mod iommu;
+pub mod msi;
+pub mod pantalla;
+pub mod pci;
+pub mod puertos;
+
+use alloc::vec::Vec;
+
+use comun::llamadas::{Error, InfoAparato, InfoBar};
+
+pub use aparato::Aparato;
+pub use dma::{DominioDma, FijacionDma};
+pub use interrupcion::InterrupcionUsuario;
+
+use grupos::Grupo;
+use pci::{Direccion, Funcion, Tamano, TipoBar};
+use crate::sinc::Una;
+
+/// Lo que dejó la enumeración. No cambia después del arranque.
+struct Registro {
+    funciones: Vec<Funcion>,
+    /// `(dirección, índice)` ordenado por dirección.
+    orden: Vec<(Direccion, usize)>,
+    grupos: Vec<Grupo>,
+}
+
+static REGISTRO: Una<Registro> = Una::new();
+
+/// Todas las funciones enumeradas.
+pub fn funciones() -> &'static [Funcion] {
+    match REGISTRO.intentar_obtener() {
+        Some(r) => &r.funciones,
+        None => &[],
+    }
+}
+
+/// La función `indice`.
+pub fn funcion(indice: usize) -> Option<&'static Funcion> {
+    funciones().get(indice)
+}
+
+/// Índice de la función con esa dirección.
+pub fn buscar(d: Direccion) -> Option<usize> {
+    let r = REGISTRO.intentar_obtener()?;
+    r.orden.binary_search_by_key(&d, |&(x, _)| x).ok().map(|p| r.orden[p].1)
+}
+
+/// La función con DeviceID `id` del segmento. Se puede llamar desde una
+/// interrupción (no toma candados).
+pub fn funcion_por_id(segmento: u16, id: u16) -> Option<&'static Funcion> {
+    buscar(Direccion::desde_id(segmento, id)).and_then(funcion)
+}
+
+/// El grupo de aislamiento `numero`.
+pub fn grupo(numero: u32) -> Option<&'static Grupo> {
+    let indice = usize::try_from(numero).ok()?.checked_sub(1)?;
+    REGISTRO.intentar_obtener()?.grupos.get(indice)
+}
+
+/// Inicia la pieza. Va después de ACPI (tablas, AML y `\_PIC(1)`), la
+/// memoria, la IDT, el APIC, los IOAPIC, el reloj, las tareas y las CPU
+/// secundarias, y antes del primer programa. No duerme. Lo que falla en el
+/// hardware se registra y se sigue con lo que haya: sin MCFG no hay aparatos
+/// PCI; sin IVRS, los aparatos hacen DMA sin aislamiento. Solo falla si ya
+/// se había iniciado.
+pub fn iniciar() -> Result<(), Error> {
+    if REGISTRO.intentar_obtener().is_some() {
+        return Err(Error::EstadoIncorrecto);
+    }
+    let regiones = ecam::iniciar();
+    let mut lista = if regiones == 0 {
+        crate::aviso!("aparatos: la MCFG no tiene regiones ECAM; no hay aparatos PCI");
+        Vec::new()
+    } else {
+        enumeracion::enumerar()
+    };
+    grupos::habilitar_acs(&lista);
+    for f in lista.iter_mut() {
+        f.del_sistema = es_del_sistema(f);
+    }
+    let preparacion = iommu::preparar(&mut lista);
+    let calculados = match grupos::calcular(&mut lista) {
+        Ok(g) => g,
+        Err(e) => {
+            crate::error!("aparatos: no se pudieron calcular los grupos de aislamiento ({:?}); no se entrega ningún aparato", e);
+            for f in lista.iter_mut() {
+                f.del_sistema = true;
+            }
+            Vec::new()
+        }
+    };
+    let mut orden: Vec<(Direccion, usize)> = lista.iter().enumerate().map(|(i, f)| (f.direccion, i)).collect();
+    orden.sort_unstable();
+    for par in orden.windows(2) {
+        if par[0].0 == par[1].0 {
+            crate::error!("aparatos: la función {} apareció dos veces en la enumeración", par[0].0);
+        }
+    }
+    if REGISTRO.iniciar(Registro { funciones: lista, orden, grupos: calculados }).is_err() {
+        return Err(Error::EstadoIncorrecto);
+    }
+    if let Some(p) = preparacion {
+        iommu::iniciar(p);
+    }
+    let vectores = interrupcion::iniciar();
+    puertos::iniciar();
+    registrar();
+    crate::info!(
+        "aparatos: {} funciones PCI en {} grupos; {} vectores para interrupciones de programas",
+        funciones().len(),
+        REGISTRO.intentar_obtener().map_or(0, |r| r.grupos.len()),
+        vectores
+    );
+    Ok(())
+}
+
+/// Infraestructura que nunca se entrega: puentes (del anfitrión, ISA, PCI a
+/// PCI, CardBus) y la IOMMU.
+fn es_del_sistema(f: &Funcion) -> bool {
+    f.tipo_cabecera != 0
+        || (f.clase == 0x06 && matches!(f.subclase, 0x00 | 0x01))
+        || (f.clase == 0x08 && f.subclase == 0x06)
+        || f.caps.iommu
+}
+
+/// Escribe en el registro cada función con lo que se sabe de ella.
+fn registrar() {
+    for f in funciones() {
+        crate::info!(
+            "pci {} {:04x}:{:04x} {} ({:02x}:{:02x}:{:02x}) rev {:02x}, grupo {}{}{}",
+            f.direccion,
+            f.fabricante,
+            f.aparato,
+            f.nombre_clase(),
+            f.clase,
+            f.subclase,
+            f.interfaz,
+            f.revision,
+            f.grupo,
+            match f.unidad_iommu.and_then(iommu::unidad) {
+                Some(u) => alloc::format!(", IOMMU {}", u.indice + 1),
+                None => alloc::string::String::from(", sin IOMMU"),
+            },
+            if f.del_sistema { ", del sistema" } else { "" }
+        );
+        for (k, b) in f.bars[..f.cantidad_bars()].iter().enumerate() {
+            let tipo = match b.tipo {
+                TipoBar::Memoria32 => "memoria 32",
+                TipoBar::Memoria64 => "memoria 64",
+                TipoBar::Es => "E/S",
+                TipoBar::Ninguno | TipoBar::Superior => continue,
+            };
+            crate::info!(
+                "    BAR{} {}{} en {:#x} ({}){}",
+                k,
+                tipo,
+                if b.precargable { " precargable" } else { "" },
+                b.direccion,
+                Tamano(b.tamano),
+                if b.direccion == 0 { ", sin asignar" } else { "" }
+            );
+        }
+        let mut interrupciones = alloc::string::String::new();
+        if f.pin != 0 {
+            let pin = match f.pin {
+                1..=4 => char::from(b'A' + f.pin - 1),
+                _ => '?',
+            };
+            match f.intx {
+                Some(l) => interrupciones.push_str(&alloc::format!(
+                    " INT{} → GSI {} ({}, activa {})",
+                    pin,
+                    l.gsi,
+                    if l.nivel { "nivel" } else { "flanco" },
+                    if l.baja { "baja" } else { "alta" }
+                )),
+                None => interrupciones.push_str(&alloc::format!(" INT{} sin ruta", pin)),
+            }
+        }
+        if f.caps.msi.is_some() {
+            interrupciones.push_str(&alloc::format!(" MSI ×{}", f.caps.msi_vectores));
+        }
+        if f.caps.msix.is_some() {
+            interrupciones.push_str(&alloc::format!(" MSI-X ×{}", f.caps.msix_vectores));
+        }
+        if !interrupciones.is_empty() {
+            crate::info!("    interrupciones:{}", interrupciones);
+        }
+        if f.id_solicitante != f.direccion.id_aparato() {
+            crate::info!(
+                "    la IOMMU lo ve como {}",
+                Direccion::desde_id(f.direccion.segmento, f.id_solicitante)
+            );
+        }
+    }
+}
+
+/// `InfoAparato` de la función `indice`.
+pub fn info(indice: usize) -> Option<InfoAparato> {
+    let f = funcion(indice)?;
+    let mut bars = [InfoBar::default(); 6];
+    for (k, b) in f.bars[..f.cantidad_bars()].iter().enumerate() {
+        bars[k] = InfoBar {
+            direccion: b.direccion,
+            tamano: b.tamano,
+            tipo: b.tipo_interfaz(),
+            precargable: u8::from(b.precargable),
+            _relleno: [0; 6],
+        };
+    }
+    let entregado = f.estado.lock().entregado;
+    Some(InfoAparato {
+        direccion: f.direccion.empacada(),
+        fabricante: f.fabricante,
+        aparato: f.aparato,
+        clase: f.clase,
+        subclase: f.subclase,
+        interfaz: f.interfaz,
+        revision: f.revision,
+        subsistema_fabricante: f.subsistema_fabricante,
+        subsistema: f.subsistema,
+        bars,
+        vectores_msi: if f.caps.msi.is_some() { f.caps.msi_vectores } else { 0 },
+        vectores_msix: if f.caps.msix.is_some() { f.caps.msix_vectores } else { 0 },
+        entregado: u8::from(entregado),
+        pin_interrupcion: f.pin,
+        _relleno: [0; 2],
+        iommu: f.unidad_iommu.and_then(iommu::unidad).map_or(0, |u| u.indice as u32 + 1),
+        grupo: f.grupo,
+        _relleno2: 0,
+    })
+}
