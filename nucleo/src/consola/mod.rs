@@ -15,9 +15,9 @@ use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use comun::arranque::{EstadoConsola, InfoArranque};
+use comun::arranque::InfoArranque;
 pub use comun::texto::Color;
-use comun::texto::{Celda, Consola, Lienzo};
+use comun::texto::{Celda, Consola, Lienzo, escala_del_cargador};
 
 use crate::opciones;
 use crate::sinc::Candado;
@@ -32,11 +32,11 @@ const ALTO_GLIFO: usize = 16;
 /// Celdas que caben en 1920×1080 con escala 1 (240 columnas × 67 filas).
 const MAX_CELDAS: usize = 240 * 67;
 /// Mayor escala que se prueba al ajustar pantallas grandes al búfer.
-const ESCALA_MAXIMA: usize = 8;
+const ESCALA_MAXIMA: usize = comun::texto::ESCALA_MAXIMA;
 
 /// Crea un color a partir de sus componentes.
 pub fn rgb(rojo: u8, verde: u8, azul: u8) -> Color {
-    Color::rgb(rojo, verde, azul)
+    Color(rojo, verde, azul)
 }
 
 // ---------------------------------------------------------------------------
@@ -49,7 +49,7 @@ struct AlmacenCeldas(UnsafeCell<[Celda; MAX_CELDAS]>);
 // consola global (ver `tomar_celdas`); nadie más lo toca.
 unsafe impl Sync for AlmacenCeldas {}
 
-static CELDAS: AlmacenCeldas = AlmacenCeldas(UnsafeCell::new([Celda::VACIA; MAX_CELDAS]));
+static CELDAS: AlmacenCeldas = AlmacenCeldas(UnsafeCell::new([Celda::vacia(Color::TEXTO, Color::FONDO); MAX_CELDAS]));
 static CELDAS_TOMADAS: AtomicBool = AtomicBool::new(false);
 
 /// Entrega las primeras `cantidad` celdas, una sola vez en la vida del núcleo.
@@ -146,16 +146,26 @@ pub fn iniciar(info: &InfoArranque) {
         return;
     };
 
-    let lienzo = Lienzo::new(&pantalla, info.pantalla_virtual);
-    let mut consola = Consola::new(lienzo, celdas, FILAS_BARRA, filas - FILAS_BARRA, escala);
-
-    // Seguir justo donde quedó el cargador, nunca dentro de la barra ni fuera
-    // de la rejilla.
-    let cursor = EstadoConsola {
-        fila: (info.consola.fila as usize).clamp(FILAS_BARRA, filas - 1) as u32,
-        columna: (info.consola.columna as usize).min(columnas - 1) as u32,
+    // SEGURIDAD: el cargador mapeó el framebuffer completo (`pantalla.tamano`
+    // bytes) en `pantalla_virtual` con escritura y caché WC, y ese mapeo es
+    // parte de la mitad alta que el núcleo conserva para siempre.
+    let lienzo = match unsafe { Lienzo::nuevo(&pantalla, info.pantalla_virtual as *mut u8) } {
+        Ok(lienzo) => lienzo,
+        Err(_) => return,
     };
-    consola.restaurar(cursor);
+    // Seguir justo donde quedó el cargador (que pudo usar otra escala).
+    let escala_cargador = escala_del_cargador(ancho);
+    let Ok(consola) = Consola::reconstruir(
+        lienzo,
+        escala,
+        celdas,
+        FILAS_BARRA,
+        filas - FILAS_BARRA,
+        info.consola,
+        escala_cargador,
+    ) else {
+        return;
+    };
 
     estado.columnas = columnas;
     estado.filas = filas;
@@ -205,14 +215,14 @@ pub fn barra_escribir(fila: usize, texto: &str, frente: Color, fondo: Color) {
         .nth(columnas)
         .map_or(texto.len(), |(posicion, _)| posicion);
     let visible = &texto[..fin];
-    pantalla.escribir_en(fila, 0, visible, frente, fondo);
+    pantalla.escribir_fuera(fila, 0, visible, frente, fondo);
 
     // Relleno con espacios hasta el borde derecho.
     const ESPACIOS: &str = "                                ";
     let mut columna = visible.chars().count();
     while columna < columnas {
         let cuantas = (columnas - columna).min(ESPACIOS.len());
-        pantalla.escribir_en(fila, columna, &ESPACIOS[..cuantas], frente, fondo);
+        pantalla.escribir_fuera(fila, columna, &ESPACIOS[..cuantas], frente, fondo);
         columna += cuantas;
     }
 }
@@ -229,7 +239,7 @@ fn limpiar_barra(estado: &mut Estado) {
         let mut columna = 0;
         while columna < columnas {
             let cuantas = (columnas - columna).min(ESPACIOS.len());
-            pantalla.escribir_en(fila, columna, &ESPACIOS[..cuantas], gris, negro);
+            pantalla.escribir_fuera(fila, columna, &ESPACIOS[..cuantas], gris, negro);
             columna += cuantas;
         }
     }
