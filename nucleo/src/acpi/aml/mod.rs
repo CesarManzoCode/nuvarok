@@ -121,7 +121,7 @@ fn con_interprete<R>(f: impl FnOnce(&mut Interprete) -> Result<R, ErrorAml>) -> 
 
 /// Encola una notificación del firmware. Si la cola está llena se descarta la
 /// más vieja y se avisa.
-pub(super) fn encolar_notificacion(notificacion: Notificacion) {
+fn encolar_notificacion(notificacion: Notificacion) {
     let descartada = {
         let mut cola = NOTIFICACIONES.lock();
         let descartada = if cola.len() >= MAX_NOTIFICACIONES { cola.pop_front() } else { None };
