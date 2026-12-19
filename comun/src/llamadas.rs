@@ -1174,6 +1174,11 @@ pub struct InfoAparato {
     pub _relleno: [u8; 2],
     /// Identificador de la IOMMU que lo traduce (0 si ninguna).
     pub iommu: u32,
+    /// Grupo de aislamiento: los aparatos de un mismo grupo pueden hacer DMA
+    /// entre sí sin pasar por la IOMMU, así que el núcleo solo los entrega
+    /// todos al mismo proceso.
+    pub grupo: u32,
+    pub _relleno2: u32,
 }
 
 #[repr(C)]
