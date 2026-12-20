@@ -33,6 +33,26 @@
 
 extern crate alloc;
 
+// Los módulos del servicio nombran a su propio crate como `sonido::…` (los
+// usaba `main.rs`, que es otro crate).
+extern crate self as sonido;
+
+mod codec;
+mod controlador;
+mod fallo;
+mod flujo;
+mod hdmi;
+mod informe;
+mod manejador;
+mod memoria_dma;
+mod peticiones;
+mod registros;
+mod ruta;
+mod servicio;
+
+pub use manejador::servir;
+pub use servicio::usa;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::size_of;

@@ -28,6 +28,13 @@ const INTERFAZ_AHCI: u8 = 0x01;
 /// Tamaño de página: lo que pide el núcleo para fijar memoria.
 const PAGINA: u64 = 4096;
 
+/// `true` si este servicio maneja el aparato: un controlador SATA con
+/// interfaz AHCI que el administrador conoce. La usa el `anfitrion` para saber
+/// qué grupos de aislamiento toca el servicio.
+pub fn usa(e: &administrador::EntradaAparato) -> bool {
+    e.clase == CLASE_ALMACENAMIENTO && e.subclase == SUBCLASE_SATA && e.interfaz == INTERFAZ_AHCI && !e.desconocido()
+}
+
 /// Una conexión con un cliente.
 struct Conexion {
     clave: u64,

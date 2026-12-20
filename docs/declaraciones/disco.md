@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/disco
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-050]
-errores: []
+errores: [E-045, E-046]
 zonas_protegidas:
   - ruta: usuario/disco/src/servicio.rs#escribir_sectores
     huella: ""
@@ -36,10 +36,22 @@ El código es propio, sin copiar nada de otro sistema
 ## Qué hace y qué promete
 
 ### Arranque
-Lo lanza `inicio` con `biblioteca::lanzar` y le entrega dos canales:
-`papel::CANAL` `disco` (donde atiende) y `papel::CANAL` `administrador` (una
-conexión con el [administrador](administrador.md), abierta con
-`conectar_canal`). Si falta alguno, escribe qué faltó y termina. Pide la lista
+Todo el servicio es la función de biblioteca `disco::servir(canal,
+administrador) -> i64` (`manejador.rs`); no vuelve mientras el servicio viva y,
+si no puede arrancar, escribe el fallo completo y devuelve `-(Error)`. La
+llama `main.rs` (el programa `disco.elf`) o, cuando los aparatos del servicio
+comparten grupo de aislamiento con los de otro manejador, el
+[anfitrion](anfitrion.md), que lo corre en un hilo ([E-045](../errores/E-045.md),
+[E-046](../errores/E-046.md)). `disco::usa` dice qué aparatos maneja (los
+controladores SATA con interfaz AHCI que el administrador conoce); la usa el
+anfitrión para saber qué grupos toca.
+
+Como programa propio lo lanza `inicio` con `biblioteca::lanzar` y le entrega
+dos canales: `papel::CANAL` `disco` (donde atiende) y `papel::CANAL`
+`administrador` (una conexión con el [administrador](administrador.md), abierta
+con `conectar_canal`). Si falta alguno, `main.rs` escribe qué faltó y termina.
+En el anfitrión recibe esos dos canales de él (la conexión con el
+administrador, abierta con `conectar_canal_mismo_dueno`). Pide la lista
 de aparatos, se queda con los de clase 0x01, subclase 0x06 e interfaz 0x01
 (AHCI) que no están entregados y los obtiene por su nombre. Un controlador que
 no se puede obtener (`Ocupado`, `SinDerechos`) o abrir queda anotado con su
@@ -178,9 +190,12 @@ pantalla; la escritura que falló puede haber quedado a medias.
 - **Interrupciones.** No se vinculan a un puerto; si el modo de interrupción
   falla, el servicio funciona por sondeo, más lento.
 - **Grupo de aislamiento.** El controlador 1022:43b8 comparte grupo con el
-  USB y la red; el [administrador](administrador.md) da todo el grupo a una
-  sola conexión, así que el servicio de disco y otro manejador de ese grupo
-  no pueden correr a la vez.
+  USB y la red; el [administrador](administrador.md) da todo el grupo a un solo
+  dueño. Por eso el servicio de disco corre, en esa máquina, dentro del
+  [anfitrion](anfitrion.md) junto con `usb` y `red`: un proceso, un dueño. Un
+  servicio de disco como programa propio con otro manejador del mismo grupo en
+  otro proceso recibiría `Ocupado` para sus controladores de ese grupo
+  ([E-045](../errores/E-045.md)).
 - **No se probó en la máquina.** Esta declaración dice lo que hace el código;
   la prueba en la máquina real (ADATA SU630 de 447 GiB, controladores
   1022:43b8 y 1022:7901) está por hacerse y no existe aún resultado de ella.

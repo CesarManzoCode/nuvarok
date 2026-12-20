@@ -14,23 +14,21 @@
 //! - Cuando algo falla, lo escribe completo en la consola (D-035) y también lo
 //!   deja en el registro del disco (`ERRORES`). Fuera de eso no escribe.
 //!
-//! Los controladores y la memoria de DMA se explican en `ahci.rs`; el
-//! protocolo, en la biblioteca del crate.
+//! Todo el servicio es `disco::servir` (la biblioteca del crate); este
+//! programa solo lee su mensaje inicial y lo llama. Si un grupo de aislamiento
+//! lo comparte con otro manejador, lo corre el `anfitrion` en su lugar. Los
+//! controladores y la memoria de DMA se explican en `ahci.rs`; el protocolo,
+//! en la biblioteca del crate.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
-mod ahci;
-mod servicio;
-
 use biblioteca as nv;
-use disco::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR};
+use disco::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, servir};
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
-
-use servicio::Servicio;
 
 nv::programa!(principal);
 
@@ -51,11 +49,5 @@ fn principal(mut inicio: Inicio) -> i64 {
     let Some(administrador) = canal_inicial(&mut inicio, NOMBRE_CANAL_ADMINISTRADOR) else {
         return -(Error::NoEncontrado as i64);
     };
-    match Servicio::iniciar(canal, administrador) {
-        Ok(mut servicio) => servicio.atender(),
-        Err((que, e)) => {
-            eprintln!("disco: {}: {} ({:?})", que, e.nombre(), e);
-            -(e as i64)
-        }
-    }
+    servir(canal, administrador)
 }

@@ -220,9 +220,23 @@ pub struct Salida {
 /// `None` = la respuesta sale después (un ping).
 pub type Resultado = Result<Option<Salida>, Fallo>;
 
+/// `true` si este servicio maneja el aparato: la Ethernet Realtek
+/// RTL8168/8111 que el administrador conoce. La usa el `anfitrion` para saber
+/// qué grupos de aislamiento toca el servicio.
+pub fn usa(e: &EntradaAparato) -> bool {
+    !e.desconocido() && e.fabricante == rtl8168::FABRICANTE && e.aparato == rtl8168::DISPOSITIVO
+}
+
+/// Dice si una función del mismo grupo de aislamiento que la Ethernet la
+/// maneja otro manejador del mismo proceso (el `anfitrion`): entonces el dueño
+/// del grupo es uno solo y un DMA entre ellas no cruza a un dueño distinto.
+pub type VecinoPropio = Box<dyn Fn(&EntradaAparato) -> bool + Send>;
+
 pub struct Servicio {
     pub puerto: Puerto,
     pub administrador: Option<ClienteAdmin>,
+    /// Qué funciones del grupo maneja este mismo proceso (`None`: ninguna).
+    pub vecino_propio: Option<VecinoPropio>,
     pub interfaces: Vec<Interfaz>,
     pub conexiones: Vec<Conexion>,
     pub suscriptores: Vec<Canal>,
@@ -263,12 +277,17 @@ pub fn mascara_valida(m: &Ip4) -> bool {
 }
 
 impl Servicio {
-    pub fn nuevo(canal: Canal, canal_administrador: Option<Canal>) -> Result<Servicio, (&'static str, Error)> {
+    pub fn nuevo(
+        canal: Canal,
+        canal_administrador: Option<Canal>,
+        vecino_propio: Option<VecinoPropio>,
+    ) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         let ahora = monotonico();
         let mut s = Servicio {
             puerto,
             administrador: canal_administrador.map(ClienteAdmin::nuevo),
+            vecino_propio,
             interfaces: Vec::new(),
             conexiones: Vec::new(),
             suscriptores: Vec::new(),
@@ -375,7 +394,7 @@ impl Servicio {
         };
         let candidatos: Vec<&EntradaAparato> = lista
             .iter()
-            .filter(|e| !e.desconocido() && e.fabricante == rtl8168::FABRICANTE && e.aparato == rtl8168::DISPOSITIVO)
+            .filter(|e| usa(e))
             .collect();
         if candidatos.is_empty() {
             self.anotar(format!(
@@ -399,9 +418,11 @@ impl Servicio {
                 e.grupo
             ));
             // Mientras el chip comparta grupo de aislamiento con almacenamiento,
-            // pantalla o USB, un DMA suyo podría alcanzarlos sin pasar por la
-            // IOMMU: no se toca.
-            if let Err(motivo) = grupo_seguro(&lista, e) {
+            // pantalla o USB que maneja otro dueño, un DMA suyo podría
+            // alcanzarlos sin pasar por la IOMMU: no se toca.
+            // Lo que maneja este mismo proceso (el `anfitrion`) no cuenta: el
+            // grupo tiene un solo dueño.
+            if let Err(motivo) = grupo_seguro(&lista, e, self.vecino_propio.as_deref()) {
                 eprintln!("red: {}: {}", self.interfaces[idx].nombre, motivo);
                 self.interfaces[idx].anotar(motivo);
                 continue;
@@ -974,13 +995,22 @@ impl Servicio {
     }
 }
 
-/// Un Ethernet comparte grupo de aislamiento con algo que no se puede arriesgar.
-fn grupo_seguro(lista: &[EntradaAparato], e: &EntradaAparato) -> Result<(), String> {
+/// Un Ethernet comparte grupo de aislamiento con algo que no se puede arriesgar:
+/// almacenamiento, pantalla o USB que no maneja este mismo proceso.
+fn grupo_seguro(
+    lista: &[EntradaAparato],
+    e: &EntradaAparato,
+    propio: Option<&(dyn Fn(&EntradaAparato) -> bool + Send)>,
+) -> Result<(), String> {
     if e.grupo == 0 {
         return Ok(());
     }
     for otro in lista {
-        if otro.direccion != e.direccion && otro.grupo == e.grupo && matches!(otro.clase, 0x01 | 0x03 | 0x0c) {
+        if otro.direccion != e.direccion
+            && otro.grupo == e.grupo
+            && matches!(otro.clase, 0x01 | 0x03 | 0x0c)
+            && !propio.is_some_and(|p| p(otro))
+        {
             return Err(format!(
                 "no se toca: comparte el grupo de aislamiento {} con «{}» (clase {:02x}, {}); un DMA suyo podría alcanzarlo sin pasar por la IOMMU",
                 e.grupo,
