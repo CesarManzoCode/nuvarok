@@ -165,3 +165,6 @@ USB, la sección «cargador dinámico» de `inicio` (ver `inicio` y
 - `prueba-dinamica.elf` arranca con `biblioteca::lanzar` y comprueba desde adentro cada
   tipo de enlace, el TLS (también en un hilo nuevo), RELRO, W^X, el orden de
   iniciadores y el de finalizadores.
+
+Novena prueba en la máquina real de César (2026-12-20): 158 pruebas, 158
+bien y 0 con fallo.
