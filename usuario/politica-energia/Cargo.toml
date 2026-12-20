@@ -1,0 +1,20 @@
+[package]
+name = "politica-energia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "politica-energia"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }

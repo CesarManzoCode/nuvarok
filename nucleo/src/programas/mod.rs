@@ -1,4 +1,5 @@
-//! Carga del primer programa (`inicio`) desde el paquete de arranque.
+//! Carga de programas: el primero (`inicio`) desde el paquete de arranque, y
+//! los que pide un programa con `ProgramaCargar` desde un objeto de memoria.
 //! Declaración: `docs/declaraciones/programas.md`.
 //!
 //! `iniciar` toma el primer archivo del paquete (`inicio.elf`, que el cargador
@@ -31,12 +32,16 @@ mod carga;
 mod imagen;
 mod mensaje;
 
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use comun::arranque::{InfoArranque, LARGO_NOMBRE, MAX_PROGRAMAS, Programa};
 use comun::llamadas::Error;
 
 use crate::memoria::{self, DirFisica, PAGINA};
+use crate::objetos::ManijaEnVuelo;
+use crate::tareas::{Grupo, Proceso};
 
 /// Nombre que el cargador da al primer programa del paquete.
 pub const NOMBRE_INICIO: &str = "inicio.elf";
@@ -75,6 +80,30 @@ pub fn iniciar(info: &InfoArranque) -> Result<(), Error> {
         }
     }
     preparado.arrancar()
+}
+
+/// Carga un programa pedido con `ProgramaCargar`: valida el ELF de `datos`,
+/// arma su proceso `nombre` en `grupo` y le entrega, después de su proceso,
+/// su hilo y su espacio, las manijas que saca `tomar` (se llama solo cuando
+/// el ELF ya se validó y el proceso está armado). `antes_de_arrancar` recibe
+/// el proceso listo y puede impedir el arranque devolviendo un error (quien
+/// llama pone ahí la manija del proceso en su tabla). Todo rechazo queda en
+/// el registro con su motivo.
+pub fn cargar(
+    datos: &[u8],
+    nombre: &str,
+    grupo: &Arc<Grupo>,
+    tomar: impl FnOnce() -> Result<Vec<ManijaEnVuelo>, Error>,
+    antes_de_arrancar: impl FnOnce(&Arc<Proceso>) -> Result<(), Error>,
+) -> Result<Arc<Proceso>, Error> {
+    let preparado = carga::preparar_programa(datos, nombre, grupo, tomar)?;
+    let proceso = preparado.proceso().clone();
+    if let Err(error) = antes_de_arrancar(&proceso) {
+        preparado.descartar(error);
+        return Err(error);
+    }
+    preparado.arrancar()?;
+    Ok(proceso)
 }
 
 /// Bytes que el cargador reservó para un archivo del paquete: páginas

@@ -1,7 +1,8 @@
-//! Armado del proceso `inicio`: espacio, imagen en una base aleatoria con sus
-//! reubicaciones, pila, página de tiempo, símbolos, hilo principal, canal
-//! inicial y mensaje inicial. El hilo se arranca aparte (`Preparado::arrancar`),
-//! cuando el paquete de arranque ya se devolvió.
+//! Armado del proceso de un programa (`inicio` o uno de `ProgramaCargar`):
+//! espacio, imagen en una base aleatoria con sus reubicaciones, pila, página
+//! de tiempo, símbolos, hilo principal, canal inicial y mensaje inicial. El
+//! hilo se arranca aparte (`Preparado::arrancar`): en `inicio`, cuando el
+//! paquete de arranque ya se devolvió.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -14,8 +15,8 @@ use super::Paquete;
 use super::imagen::{self, Plan, Segmento};
 use super::mensaje::{self, Entrega};
 use crate::memoria::{Espacio, ObjetoMemoria, PAGINA, alinear_arriba};
-use crate::objetos::{Canal, Objeto, Recurso};
-use crate::tareas::{self, Hilo, MAX_NOMBRE, Proceso, SimbolosPrograma};
+use crate::objetos::{Canal, ManijaEnVuelo, Objeto, Recurso};
+use crate::tareas::{self, Grupo, Hilo, MAX_NOMBRE, Proceso, SimbolosPrograma};
 
 /// Tamaño de la pila del hilo principal.
 pub(super) const TAMANO_PILA: u64 = 1 << 20;
@@ -28,7 +29,7 @@ fn codigo_de_salida(error: Error) -> i64 {
     -(error as i64)
 }
 
-/// `inicio` armado y con su mensaje inicial escrito; falta arrancar su hilo.
+/// Un programa armado y con su mensaje inicial escrito; falta arrancar su hilo.
 pub(super) struct Preparado {
     proceso: Arc<Proceso>,
     hilo: Arc<Hilo>,
@@ -45,6 +46,7 @@ pub(super) struct Preparado {
     pagina_tiempo: u64,
     manijas: usize,
     programas: usize,
+    entregadas: usize,
     con_registro_previo: bool,
 }
 
@@ -75,17 +77,23 @@ impl Preparado {
             self.entrada
         );
         crate::info!(
-            "programas: «{}»: pila {:#x}..{:#x}, página de tiempo en {:#x}, {} manijas en el mensaje inicial ({} archivos del paquete, registro previo: {}) y el canal inicial en la manija {}",
+            "programas: «{}»: pila {:#x}..{:#x}, página de tiempo en {:#x}, {} manijas en el mensaje inicial ({} archivos del paquete, {} entregadas por quien lo cargó, registro previo: {}) y el canal inicial en la manija {}",
             self.proceso.nombre(),
             self.pila,
             self.tope_pila,
             self.pagina_tiempo,
             self.manijas,
             self.programas,
+            self.entregadas,
             if self.con_registro_previo { "sí" } else { "no" },
             self.manija_canal
         );
         Ok(())
+    }
+
+    /// El proceso armado.
+    pub(super) fn proceso(&self) -> &Arc<Proceso> {
+        &self.proceso
     }
 
     /// Deshace lo armado sin arrancar: termina el proceso (que nunca corrió).
@@ -99,14 +107,59 @@ impl Preparado {
 pub(super) fn preparar(paquete: &Paquete<'_>) -> Result<Preparado, Error> {
     let archivo = paquete.nombre(0);
     let datos = paquete.contenido(0);
+    // Sin hilo actual: como hasta ahora, la memoria de `inicio` no se carga a ningún grupo.
+    preparar_imagen(datos, archivo, nombre_de_proceso(archivo), &tareas::grupo_raiz(), None, |proceso, hilo, espacio| {
+        armar_entregas(paquete, proceso, hilo, espacio)
+    })
+}
+
+/// Valida el ELF de un programa de `ProgramaCargar` y arma su proceso en
+/// `grupo`, sin arrancarlo. `tomar` saca de la tabla del llamador las
+/// manijas que se le entregan; se llama al final, cuando el ELF ya se validó
+/// y el proceso está armado, para que un rechazo no le cueste las manijas.
+pub(super) fn preparar_programa(
+    datos: &[u8],
+    nombre: &str,
+    grupo: &Arc<Grupo>,
+    tomar: impl FnOnce() -> Result<Vec<ManijaEnVuelo>, Error>,
+) -> Result<Preparado, Error> {
+    // La memoria del programa la paga su grupo, no el de quien lo carga.
+    preparar_imagen(datos, nombre, nombre, grupo, Some(grupo.clone()), |proceso, hilo, espacio| {
+        let entregadas = tomar()?;
+        let mut lista: Vec<Entrega> = Vec::new();
+        lista
+            .try_reserve_exact(mensaje::MANIJAS_PROPIAS + entregadas.len())
+            .map_err(|_| Error::SinMemoria)?;
+        lista.push(Entrega::nueva(proceso.clone(), papel::PROCESO_PROPIO, 0, proceso.nombre()));
+        lista.push(Entrega::nueva(hilo.clone(), papel::HILO_PROPIO, 0, hilo.nombre()));
+        lista.push(Entrega::nueva(espacio.clone(), papel::ESPACIO_PROPIO, 0, ""));
+        for (i, manija) in entregadas.into_iter().enumerate() {
+            lista.push(Entrega::en_vuelo(manija, papel::ENTREGADA, i as u32));
+        }
+        Ok(lista)
+    })
+}
+
+/// Valida un ELF y arma su proceso en `grupo`, sin arrancarlo. La memoria
+/// de la imagen, la pila y los símbolos se carga a `cargo`. `entregas` arma
+/// las manijas del mensaje inicial cuando el proceso, su hilo y su espacio ya
+/// existen. Si algo falla, el proceso a medio armar se termina y se devuelve
+/// el error.
+fn preparar_imagen(
+    datos: &[u8],
+    archivo: &str,
+    nombre: &str,
+    grupo: &Arc<Grupo>,
+    cargo: Option<Arc<Grupo>>,
+    entregas: impl FnOnce(&Arc<Proceso>, &Arc<Hilo>, &Arc<Espacio>) -> Result<Vec<Entrega>, Error>,
+) -> Result<Preparado, Error> {
     let elf = Elf::leer(datos).map_err(|e| imagen::invalido(archivo, format_args!("no es un ELF válido: {e}")))?;
     let plan = imagen::validar(&elf, archivo)?;
-    let nombre = nombre_de_proceso(archivo);
     let espacio = Espacio::nuevo(None)
         .inspect_err(|e| crate::error!("programas: no se pudo crear el espacio de «{nombre}»: {}", e.nombre()))?;
-    let proceso = Proceso::nuevo(&tareas::grupo_raiz(), nombre, espacio.clone())
+    let proceso = Proceso::nuevo(grupo, nombre, espacio.clone())
         .inspect_err(|e| crate::error!("programas: no se pudo crear el proceso «{nombre}»: {}", e.nombre()))?;
-    armar(paquete, &plan, &proceso, &espacio).inspect_err(|&error| proceso.terminar(codigo_de_salida(error)))
+    armar(&plan, &proceso, &espacio, cargo, entregas).inspect_err(|&error| proceso.terminar(codigo_de_salida(error)))
 }
 
 /// Nombre del proceso: el del archivo sin `.elf`, recortado a `MAX_NOMBRE`
@@ -120,7 +173,13 @@ fn nombre_de_proceso(archivo: &str) -> &str {
     &nombre[..largo]
 }
 
-fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio: &Arc<Espacio>) -> Result<Preparado, Error> {
+fn armar(
+    plan: &Plan<'_>,
+    proceso: &Arc<Proceso>,
+    espacio: &Arc<Espacio>,
+    cargo: Option<Arc<Grupo>>,
+    entregas: impl FnOnce(&Arc<Proceso>, &Arc<Hilo>, &Arc<Espacio>) -> Result<Vec<Entrega>, Error>,
+) -> Result<Preparado, Error> {
     let nombre = proceso.nombre();
     let base = elegir_base(plan.tamano_imagen, plan.alineacion).inspect_err(|_| {
         crate::error!(
@@ -135,7 +194,7 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
     let mut objetos: Vec<Arc<ObjetoMemoria>> = Vec::new();
     objetos.try_reserve_exact(plan.segmentos.len()).map_err(|_| Error::SinMemoria)?;
     for segmento in &plan.segmentos {
-        let objeto = llenar_segmento(segmento).inspect_err(|e| {
+        let objeto = llenar_segmento(segmento, cargo.clone()).inspect_err(|e| {
             crate::error!(
                 "programas: no se pudo llenar el segmento {:#x}..{:#x} de «{nombre}»: {}",
                 segmento.direccion,
@@ -173,7 +232,7 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
     // página de guarda sin mapear a cada lado (`Espacio::mapear` sin `FIJA`).
     // Cubre el objeto desde el desplazamiento 0, así que `CRECE_ABAJO` no la
     // agranda: la marca como pila en `EspacioConsultar`.
-    let objeto_pila = ObjetoMemoria::nueva_anonima(TAMANO_PILA, false)?;
+    let objeto_pila = ObjetoMemoria::nueva_anonima_de(TAMANO_PILA, false, cargo.clone())?;
     let pila = espacio
         .mapear(
             mapeo::LEER | mapeo::ESCRIBIR | mapeo::CRECE_ABAJO,
@@ -192,7 +251,7 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
         .inspect_err(|e| crate::error!("programas: no se pudo mapear la página de tiempo de «{nombre}»: {}", e.nombre()))?;
 
     // Símbolos: copia del ELF completo, que solo lee la pantalla de fallos.
-    let copia_elf = copiar_a_memoria(plan.datos())
+    let copia_elf = copiar_a_memoria(plan.datos(), cargo)
         .inspect_err(|e| crate::error!("programas: no se pudo copiar el ELF de «{nombre}» para sus símbolos: {}", e.nombre()))?;
     let simbolos = SimbolosPrograma { memoria: copia_elf, desplazamiento: 0, largo: plan.datos().len() as u64, base };
     let anteriores = proceso.simbolos().lock().replace(simbolos);
@@ -201,9 +260,10 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
     let hilo = Hilo::nuevo(proceso, NOMBRE_HILO)
         .inspect_err(|e| crate::error!("programas: no se pudo crear el hilo de «{nombre}»: {}", e.nombre()))?;
 
-    let entregas = armar_entregas(paquete, proceso, &hilo, espacio)?;
+    let entregas = entregas(proceso, &hilo, espacio)?;
     let cantidad_manijas = entregas.len();
     let programas = entregas.iter().filter(|e| e.papel() == papel::PROGRAMA).count();
+    let entregadas = entregas.iter().filter(|e| e.papel() == papel::ENTREGADA).count();
     let con_registro_previo = entregas.iter().any(|e| e.papel() == papel::REGISTRO_PREVIO);
     let bytes = mensaje::bytes(pagina_tiempo, base, &entregas)?;
     let manijas = mensaje::manijas(entregas)?;
@@ -218,7 +278,7 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
         .agregar(extremo_programa, derechos_canal)
         .inspect_err(|e| crate::error!("programas: no se pudo dar a «{nombre}» la manija del canal inicial: {}", e.nombre()))?;
     extremo_nucleo
-        .escribir_nucleo(bytes, manijas)
+        .escribir_nucleo_en_vuelo(bytes, manijas)
         .inspect_err(|e| crate::error!("programas: no se pudo escribir el mensaje inicial de «{nombre}»: {}", e.nombre()))?;
     drop(extremo_nucleo);
 
@@ -238,6 +298,7 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
         pagina_tiempo,
         manijas: cantidad_manijas,
         programas,
+        entregadas,
         con_registro_previo,
     })
 }
@@ -274,8 +335,8 @@ fn aleatorio_menor_que(n: u64) -> u64 {
 }
 
 /// Objeto anónimo del tamaño del segmento en páginas, con su contenido.
-fn llenar_segmento(segmento: &Segmento<'_>) -> Result<Arc<ObjetoMemoria>, Error> {
-    let objeto = ObjetoMemoria::nueva_anonima(segmento.largo(), false)?;
+fn llenar_segmento(segmento: &Segmento<'_>, cargo: Option<Arc<Grupo>>) -> Result<Arc<ObjetoMemoria>, Error> {
+    let objeto = ObjetoMemoria::nueva_anonima_de(segmento.largo(), false, cargo)?;
     if !segmento.contenido.is_empty() {
         objeto.escribir(segmento.desplazamiento_contenido(), segmento.contenido)?;
     }
@@ -335,12 +396,12 @@ fn derechos_maximos(permisos: u32) -> u32 {
     d
 }
 
-/// Copia `datos` (no vacío) en una memoria anónima nueva.
-fn copiar_a_memoria(datos: &[u8]) -> Result<Arc<ObjetoMemoria>, Error> {
+/// Copia `datos` (no vacío) en una memoria anónima nueva cargada a `cargo`.
+fn copiar_a_memoria(datos: &[u8], cargo: Option<Arc<Grupo>>) -> Result<Arc<ObjetoMemoria>, Error> {
     if datos.is_empty() {
         return Err(Error::ArgumentoInvalido);
     }
-    let memoria = ObjetoMemoria::nueva_anonima(datos.len() as u64, false)?;
+    let memoria = ObjetoMemoria::nueva_anonima_de(datos.len() as u64, false, cargo)?;
     memoria.escribir(0, datos)?;
     Ok(memoria)
 }
@@ -364,13 +425,13 @@ fn armar_entregas(
     if let Some(previo) = crate::registro::registro_previo()
         && !previo.is_empty()
     {
-        let memoria = copiar_a_memoria(previo)
+        let memoria = copiar_a_memoria(previo, None)
             .inspect_err(|e| crate::error!("programas: no se pudo copiar el registro del arranque anterior: {}", e.nombre()))?;
         lista.push(Entrega::solo_lectura(memoria, papel::REGISTRO_PREVIO, 0, ""));
     }
     for i in 1..paquete.cantidad() {
         let archivo = paquete.nombre(i);
-        let memoria = copiar_a_memoria(paquete.contenido(i))
+        let memoria = copiar_a_memoria(paquete.contenido(i), None)
             .inspect_err(|e| crate::error!("programas: no se pudo copiar «{archivo}» del paquete de arranque: {}", e.nombre()))?;
         lista.push(Entrega::solo_lectura(memoria, papel::PROGRAMA, i as u32, archivo));
     }

@@ -26,11 +26,20 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+ "politica-energia",
 ]
 
 [[package]]
 name = "nucleo"
 version = "0.1.0"
 dependencies = [
+ "comun",
+]
+
+[[package]]
+name = "politica-energia"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "comun",
 ]

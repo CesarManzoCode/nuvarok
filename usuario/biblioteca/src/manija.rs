@@ -662,6 +662,41 @@ impl Hilo {
 // ---------------------------------------------------------------------------
 
 impl Grupo {
+    /// Carga en este grupo el programa ELF que ocupa `[desplazamiento,
+    /// desplazamiento + largo)` de `memoria` y arranca su hilo principal
+    /// (`ProgramaCargar`). El programa recibe en su `Inicio`, además de su
+    /// proceso, su hilo y su espacio, una copia de cada manija de `adjuntas`
+    /// en ese orden (`Inicio::entregadas`); quien carga conserva las suyas.
+    pub fn cargar_programa(
+        &self,
+        memoria: &Memoria,
+        desplazamiento: u64,
+        largo: u64,
+        nombre: &str,
+        adjuntas: &[crate::canal::Adjunto<'_>],
+    ) -> Result<Proceso, Error> {
+        let manijas: Vec<interfaz::ManijaEnMensaje> = adjuntas
+            .iter()
+            .map(|a| interfaz::ManijaEnMensaje {
+                manija: a.manija.en_bruto(),
+                operacion: interfaz::MANIJA_DUPLICAR,
+                derechos: a.derechos,
+                tipo: 0,
+            })
+            .collect();
+        let argumentos = interfaz::ArgumentosPrograma {
+            memoria: memoria.en_bruto(),
+            _relleno: 0,
+            desplazamiento,
+            largo,
+            nombre: nombre.as_ptr() as u64,
+            largo_nombre: nombre.len() as u64,
+            manijas: manijas.as_ptr() as u64,
+            cantidad_manijas: manijas.len() as u64,
+        };
+        Ok(Proceso(envolver(llamada::programa_cargar(self.en_bruto(), &argumentos)?)))
+    }
+
     /// Crea un grupo dentro de este.
     pub fn crear_hijo(&self, opciones: u32) -> Result<Grupo, Error> {
         Ok(Grupo(envolver(llamada::grupo_crear(

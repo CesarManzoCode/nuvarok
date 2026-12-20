@@ -75,7 +75,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `efi.rs` | `efi` | servicios de ejecución de UEFI (`ResetSystem`) como respaldo del reinicio y del apagado |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
-| `programas/` | `programas` | carga del primer programa y paquete de arranque |
+| `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de programas pedida con `ProgramaCargar` |
 | `azar.rs` | `azar` | generador aleatorio criptográfico |
 | `virtualizacion/` | `virtualizacion` | AMD-V con tablas anidadas |
 
@@ -208,7 +208,12 @@ todavía no tienen declaración propia. Los nombres son exactos.
   y `avisos::RangosReparo` (`const fn nuevo()`; hasta 16 rangos). `Proceso` guarda
   `canales_excepcion()` y `rangos_reparo()`; `Hilo` y `Grupo` guardan `canales_excepcion()`.
 - `objetos::Canal::escribir_nucleo(bytes: Vec<u8>, manijas: Vec<(Arc<dyn Objeto>, u32)>) -> Result<(), Error>`
-  para mensajes que arma el núcleo (excepciones, mensaje inicial).
+  para mensajes que arma el núcleo (excepciones, mensaje inicial), y
+  `escribir_nucleo_en_vuelo(bytes, Vec<ManijaEnVuelo>)` cuando las manijas ya
+  están en vuelo (las que entrega `ProgramaCargar`).
+- `memoria::ObjetoMemoria::nueva_anonima_de(tamano, redimensionable, Option<Arc<Grupo>>)`:
+  memoria anónima cargada a un grupo dado y no al del proceso actual (la usa
+  `programas` para que la imagen de un programa cargado la pague su grupo).
 - `objetos::Recurso` (tipo `TipoRecurso`) es el recurso privilegiado; `Recurso::raiz()` crea el raíz;
   `objetos::recurso::exigir(manija, TipoRecurso) -> Result<Arc<Recurso>, Error>` lo comprueba para cada llamada
   privilegiada (vale el raíz o uno derivado de ese tipo). `RecursoDerivar` está en `llamadas/objetos.rs`.

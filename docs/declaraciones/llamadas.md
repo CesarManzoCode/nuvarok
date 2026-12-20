@@ -3,7 +3,7 @@ id: llamadas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
-depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola]
+depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, programas]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -78,6 +78,11 @@ su código ([D-035](../decisiones/D-035.md)).
   `PuertoCrear` (opciones 0), `PuertoEsperar` (`LEER`; comprueba el búfer
   antes de sacar paquetes), `PuertoEncolar` (`ESCRIBIR`; el tipo queda
   `USUARIO`), `EventoCrear`, `ParEventosCrear`.
+- `programas.rs`: `ProgramaCargar` (grupo con `ADMINISTRAR`, memoria con
+  `LEER`; lee y valida los argumentos y copia el ELF antes de cargar; la
+  carga la hace `programas`, ver su declaración). La manija del proceso entra
+  en la tabla del llamador antes de arrancar el hilo; si no cabe, el programa
+  no corre.
 - `avisos.rs`: `AvisoConfigurar`, `AvisoMascara` (máscara anterior en
   `rdx`), `AvisoEnviar` y
   `AvisoEnviarProceso` (`AVISAR`; remitente = hilo actual), `AvisoVolver`,
