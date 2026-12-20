@@ -23,6 +23,7 @@ pub mod avisos;
 pub mod azar;
 pub mod consola;
 pub mod cpu;
+pub mod efi;
 pub mod energia;
 pub mod fallos;
 pub mod llamadas;
@@ -92,6 +93,9 @@ pub extern "C" fn entrada_nucleo(info: &'static InfoArranque) -> ! {
     );
     // Sin símbolos la pantalla de fallos muestra direcciones; `fallos` ya lo registró.
     let _ = fallos::iniciar(info);
+    // Servicios de ejecución de UEFI (respaldo del reinicio y del apagado):
+    // leen la zona EFI de la tabla maestra y `InfoArranque`.
+    tolerar("efi", efi::iniciar(info));
 
     // Tablas ACPI, APIC local, pilas IST con guarda y relojes.
     exigir("acpi", acpi::iniciar(info.rsdp));

@@ -39,6 +39,44 @@ impl Mapa {
         // la lectura no exige alineación.
         unsafe { (self.base.add(indice * self.info.tam_descriptor) as *const Descriptor).read_unaligned() }
     }
+
+    /// Deja en el búfer solo los descriptores con `EFI_MEMORY_RUNTIME` (y al
+    /// menos una página), cada uno con `VirtualStart = virtual_de(PhysicalStart)`,
+    /// y recorta el tamaño del mapa a ellos. Es el mapa que se entrega a
+    /// `SetVirtualAddressMap`; después ya no describe toda la memoria.
+    /// Devuelve cuántos descriptores quedaron.
+    pub fn quedarse_con_ejecucion(&mut self, virtual_de: impl Fn(u64) -> u64) -> usize {
+        let tam = self.info.tam_descriptor;
+        let base = self.base as *mut u8;
+        let mut quedan = 0usize;
+        for i in 0..self.cantidad() {
+            let d = self.descriptor(i);
+            if d.atributos & ATRIBUTO_EJECUCION == 0 || d.paginas == 0 {
+                continue;
+            }
+            // SEGURIDAD: el búfer es propio (páginas reservadas por el cargador) y
+            // mide al menos `info.tamano` bytes; `quedan <= i`, así que origen y
+            // destino están dentro de él, y `copy` admite que se solapen. El
+            // campo `VirtualStart` está en el desplazamiento 16 de cada descriptor
+            // (comprobado al compilar) y la escritura no exige alineación.
+            unsafe {
+                let destino = base.add(quedan * tam);
+                if quedan != i {
+                    core::ptr::copy(base.add(i * tam), destino, tam);
+                }
+                let campo_virtual = destino.add(core::mem::offset_of!(Descriptor, virtual_)) as *mut u64;
+                campo_virtual.write_unaligned(virtual_de(d.fisica));
+            }
+            quedan += 1;
+        }
+        self.info.tamano = quedan * tam;
+        quedan
+    }
+
+    /// Primer descriptor del búfer, para entregarlo al firmware.
+    pub fn puntero(&self) -> *mut Descriptor {
+        self.base as *mut Descriptor
+    }
 }
 
 /// Reserva un búfer para el mapa con holgura. `minimo` es el tamaño que ya se
@@ -97,12 +135,15 @@ pub fn es_memoria_directa(tipo: TipoRegion) -> bool {
     !matches!(tipo, TipoRegion::Mmio | TipoRegion::Pantalla | TipoRegion::Reservada)
 }
 
+/// EFI_MEMORY_RUNTIME dentro de `RegionMemoria::atributos_efi`.
+const ATRIBUTO_EJECUCION_32: u32 = 1 << 31;
+
 /// Atributos de UEFI en 32 bits: los 32 bajos tal cual y EFI_MEMORY_RUNTIME
 /// (bit 63) en el bit 31.
 fn comprimir_atributos(atributos: u64) -> u32 {
     let mut valor = atributos as u32 & 0x7fff_ffff;
     if atributos & ATRIBUTO_EJECUCION != 0 {
-        valor |= 1 << 31;
+        valor |= ATRIBUTO_EJECUCION_32;
     }
     valor
 }
@@ -163,7 +204,8 @@ impl<'a> Regiones<'a> {
             return false;
         }
         a.atributos_efi == b.atributos_efi
-            || !matches!(a.tipo, TipoRegion::ServiciosEjecucion | TipoRegion::Mmio | TipoRegion::Pantalla)
+            || (!matches!(a.tipo, TipoRegion::ServiciosEjecucion | TipoRegion::Mmio | TipoRegion::Pantalla)
+                && (a.atributos_efi | b.atributos_efi) & ATRIBUTO_EJECUCION_32 == 0)
     }
 
     fn insertar_en(&mut self, posicion: usize, region: RegionMemoria) -> Result<(), Fallo> {
@@ -253,6 +295,17 @@ impl<'a> Regiones<'a> {
             }
         }
         self.agregar(nueva)
+    }
+
+    /// Pone `virtual_efi = virtual_de(inicio)` en cada región con
+    /// EFI_MEMORY_RUNTIME. `virtual_de` debe ser un desplazamiento fijo, para
+    /// que valga también en las regiones fusionadas.
+    pub fn asignar_virtual_efi(&mut self, virtual_de: impl Fn(u64) -> u64) {
+        for region in self.regiones[..self.cantidad].iter_mut() {
+            if region.atributos_efi & ATRIBUTO_EJECUCION_32 != 0 {
+                region.virtual_efi = virtual_de(region.inicio);
+            }
+        }
     }
 
     /// Traduce el mapa de UEFI a regiones ordenadas y fusionadas.

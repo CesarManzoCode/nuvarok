@@ -9,9 +9,8 @@ arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nuc
 ## Dónde va
 
 Todas las piezas del núcleo están escritas, integradas en `nucleo/src/main.rs`
-y compiladas en `imagen/nuvarok.img`. En curso: los servicios de ejecución UEFI
-como respaldo del reinicio y del apagado. Falta la primera prueba en la máquina
-real de César (D-012, D-035).
+y compiladas en `imagen/nuvarok.img`. Falta la primera prueba en la máquina
+real de César, arrancando desde la memoria USB (D-012, D-035).
 
 ## Hecho
 
@@ -38,7 +37,7 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Tipografía propia 8×16 y consola de texto sobre el framebuffer desde el primer instante
 - [x] Puerto serie si existe
 - [x] Opciones del núcleo
-- [~] Servicios de ejecución UEFI (reinicio de respaldo)
+- [x] Servicios de ejecución UEFI (reinicio y apagado de respaldo)
 
 ### 2. Procesador
 - [x] GDT, TSS con IST, IDT, entradas en ensamblador, excepciones

@@ -72,6 +72,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `aparatos/` | `aparatos` | PCI, MSI/MSI-X, interrupciones a usuario, DMA |
 | `iommu/` | `iommu` | IOMMU AMD (AMD-Vi) |
 | `energia/` | `energia` | reposo de CPU, frecuencia, suspensión, apagado, reinicio |
+| `efi.rs` | `efi` | servicios de ejecución de UEFI (`ResetSystem`) como respaldo del reinicio y del apagado |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
 | `programas/` | `programas` | carga del primer programa y paquete de arranque |

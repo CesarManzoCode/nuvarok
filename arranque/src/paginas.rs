@@ -10,6 +10,8 @@
 //!   de cada segmento (R+X, R, R+W; NX donde no hay X).
 //! - Pantalla: el framebuffer completo en `PANTALLA_TEMPRANA` con combinación de
 //!   escrituras (PWT=1, índice 1 del PAT), NX y escritura.
+//! - Servicios de ejecución de UEFI en la zona EFI (`ejecucion.rs`), con
+//!   W^X: código R+X, datos RW sin ejecución y MMIO sin caché.
 //! - Una identidad temporal de las páginas de la rutina de salto, para
 //!   sobrevivir al cambio de CR3. Cae en PML4[0], la mitad baja: el núcleo debe
 //!   borrarla en cuanto pasa al primer código suyo.
@@ -34,6 +36,9 @@ const PRESENTE: u64 = 1;
 const ESCRIBIBLE: u64 = 1 << 1;
 /// PWT: con el PAT del núcleo (`arranque::pat`) elige el índice 1 = combinar escrituras.
 const PWT: u64 = 1 << 3;
+/// PCD: con PWT elige el índice 3 del PAT = sin caché (igual en el PAT del
+/// firmware y en el del núcleo).
+const PCD: u64 = 1 << 4;
 const GRANDE: u64 = 1 << 7;
 const NO_EJECUTAR: u64 = 1 << 63;
 const DIRECCION: u64 = 0x000f_ffff_ffff_f000;
@@ -48,12 +53,14 @@ pub struct Permisos {
     pub ejecutar: bool,
     /// Combinación de escrituras (para la pantalla).
     pub combinar: bool,
+    /// Sin caché (registros de aparatos). Prevalece sobre `combinar`.
+    pub sin_cache: bool,
 }
 
 impl Permisos {
-    const DATOS: Permisos = Permisos { escribir: true, ejecutar: false, combinar: false };
-    const CODIGO: Permisos = Permisos { escribir: false, ejecutar: true, combinar: false };
-    const PANTALLA: Permisos = Permisos { escribir: true, ejecutar: false, combinar: true };
+    const DATOS: Permisos = Permisos { escribir: true, ejecutar: false, combinar: false, sin_cache: false };
+    const CODIGO: Permisos = Permisos { escribir: false, ejecutar: true, combinar: false, sin_cache: false };
+    const PANTALLA: Permisos = Permisos { escribir: true, ejecutar: false, combinar: true, sin_cache: false };
 
     fn bits(&self) -> u64 {
         let mut bits = PRESENTE;
@@ -63,7 +70,9 @@ impl Permisos {
         if !self.ejecutar {
             bits |= NO_EJECUTAR;
         }
-        if self.combinar {
+        if self.sin_cache {
+            bits |= PCD | PWT;
+        } else if self.combinar {
             bits |= PWT;
         }
         bits
@@ -101,7 +110,8 @@ impl ErrorPaginas {
 }
 
 /// Cota de páginas para las tablas: raíz, 256 de la mitad alta, el mapa directo,
-/// la imagen, la pantalla y la identidad del salto.
+/// la imagen, la pantalla y la identidad del salto. La zona EFI suma la suya
+/// (`ejecucion::paginas_de_tablas`).
 pub fn paginas_necesarias(
     tramos_directos: usize,
     gib_cubiertos: u64,
@@ -313,7 +323,7 @@ impl Constructor {
         if escribir && ejecutar {
             return Err(ErrorPaginas::SegmentoEscribibleYEjecutable(segmento.direccion_virtual));
         }
-        let permisos = Permisos { escribir, ejecutar, combinar: false };
+        let permisos = Permisos { escribir, ejecutar, combinar: false, sin_cache: false };
         let inicio = segmento.direccion_virtual & !(PAGINA - 1);
         let fin = (segmento.direccion_virtual + segmento.tamano_memoria + PAGINA - 1) & !(PAGINA - 1);
         let mut direccion = inicio;

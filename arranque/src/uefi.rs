@@ -113,9 +113,14 @@ pub const GUID_RNG: Guid =
     Guid::nuevo(0x3152BCA5, 0xEADE, 0x433D, [0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44]);
 pub const GUID_TCG2: Guid =
     Guid::nuevo(0x607F766C, 0x7455, 0x42BE, [0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F]);
+/// EFI_MEMORY_ATTRIBUTES_TABLE_GUID.
+pub const GUID_ATRIBUTOS_MEMORIA: Guid =
+    Guid::nuevo(0xDCFA911D, 0x26EB, 0x469F, [0xA2, 0x20, 0x38, 0xB7, 0xDC, 0x46, 0x12, 0x20]);
 
 /// Firma de la tabla del sistema: "IBI SYST".
 pub const FIRMA_TABLA_SISTEMA: u64 = 0x5453_5953_2049_4249;
+/// Firma de la tabla de servicios de ejecución: "RUNTSERV".
+pub const FIRMA_SERVICIOS_EJECUCION: u64 = 0x5652_4553_544E_5552;
 
 /// Tipos de memoria de UEFI.
 pub const MEM_CARGADOR_CODIGO: u32 = 1;
@@ -142,6 +147,12 @@ pub const MEM_PROPIA_TRAMPOLIN: u32 = 0x8000_0004;
 
 /// Atributo EFI_MEMORY_RUNTIME.
 pub const ATRIBUTO_EJECUCION: u64 = 1 << 63;
+/// Atributo EFI_MEMORY_WB (la región admite caché de escritura diferida).
+pub const ATRIBUTO_WB: u64 = 1 << 3;
+/// Atributo EFI_MEMORY_XP (no ejecutar).
+pub const ATRIBUTO_SIN_EJECUCION: u64 = 1 << 14;
+/// Atributo EFI_MEMORY_RO (solo lectura).
+pub const ATRIBUTO_SOLO_LECTURA: u64 = 1 << 17;
 
 pub const RESERVA_CUALQUIERA: u32 = 0;
 pub const RESERVA_HASTA: u32 = 1;
@@ -181,7 +192,7 @@ pub struct TablaSistema {
     pub salida: *mut SalidaTexto,
     pub manija_error: Manija,
     pub error: *mut SalidaTexto,
-    pub servicios_ejecucion: *mut c_void,
+    pub servicios_ejecucion: *mut ServiciosEjecucion,
     pub servicios_arranque: *mut ServiciosArranque,
     pub cantidad_configuracion: usize,
     pub configuracion: *mut EntradaConfiguracion,
@@ -228,6 +239,38 @@ const _: () = {
     assert!(offset_of!(ServiciosArranque, perro_guardian) == 256);
     assert!(offset_of!(ServiciosArranque, abrir_protocolo) == 280);
     assert!(offset_of!(ServiciosArranque, localizar_protocolo) == 320);
+};
+
+/// Servicios de ejecución (solo hasta `SetVirtualAddressMap`, lo único que usa
+/// el cargador). La función se guarda como número: se comprueba que caiga en
+/// código de servicios de ejecución antes de llamarla.
+#[repr(C)]
+pub struct ServiciosEjecucion {
+    pub cabecera: CabeceraTabla,
+    _hora: [usize; 4],
+    pub fijar_mapa_virtual: usize,
+}
+
+/// `SetVirtualAddressMap(MemoryMapSize, DescriptorSize, DescriptorVersion, VirtualMap)`.
+pub type FijarMapaVirtual = unsafe extern "efiapi" fn(usize, usize, u32, *mut Descriptor) -> Estado;
+
+const _: () = {
+    assert!(offset_of!(ServiciosEjecucion, fijar_mapa_virtual) == 56);
+};
+
+/// Cabecera de EFI_MEMORY_ATTRIBUTES_TABLE; le siguen `cantidad` descriptores
+/// de `tam_descriptor` bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CabeceraAtributos {
+    pub version: u32,
+    pub cantidad: u32,
+    pub tam_descriptor: u32,
+    pub banderas: u32,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<CabeceraAtributos>() == 16);
 };
 
 /// Imagen cargada (solo los campos que usa el cargador).
@@ -344,12 +387,22 @@ pub struct Descriptor {
     pub atributos: u64,
 }
 
+const _: () = {
+    assert!(offset_of!(Descriptor, fisica) == 8);
+    assert!(offset_of!(Descriptor, virtual_) == 16);
+    assert!(offset_of!(Descriptor, paginas) == 24);
+    assert!(offset_of!(Descriptor, atributos) == 32);
+    assert!(core::mem::size_of::<Descriptor>() == 40);
+};
+
 /// Mapa de memoria que devolvió `obtener_mapa`.
 #[derive(Clone, Copy)]
 pub struct InfoMapa {
     pub tamano: usize,
     pub llave: usize,
     pub tam_descriptor: usize,
+    /// Versión de los descriptores (la que pide `SetVirtualAddressMap`).
+    pub version: u32,
 }
 
 /// Servicios de arranque de UEFI. Vive solo hasta `salir_de_servicios`, que lo
@@ -473,7 +526,7 @@ impl Firmware {
         if e != EXITO {
             return Err((e, tamano));
         }
-        Ok(InfoMapa { tamano, llave, tam_descriptor })
+        Ok(InfoMapa { tamano, llave, tam_descriptor, version })
     }
 
     /// Sale de los servicios de arranque. Consume el firmware: después no se

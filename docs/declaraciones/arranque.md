@@ -45,11 +45,18 @@ Arranca desde la memoria USB y deja al núcleo corriendo. En orden:
 6. Reserva el trampolín bajo 1 MiB, el registro persistente (1 MiB, en la
    primera de `0x0F000000`, `0x1F000000`, `0x3F000000` que se pueda), la pila
    inicial (64 KiB) y las páginas de `InfoArranque`.
-7. Sale de los servicios de arranque: pide el mapa y sale sin nada entre
-   medias; si la llave quedó vieja, repite. El mapa que entrega es el del
-   último `GetMemoryMap`.
-8. Arma las tablas de páginas, llena `InfoArranque`, reprograma el PAT, y
-   salta al núcleo con la dirección virtual de `InfoArranque` en RDI.
+7. Busca en la tabla de configuración el RSDP, SMBIOS 3 y la tabla de
+   atributos de memoria (`EFI_MEMORY_ATTRIBUTES_TABLE`). Sale de los
+   servicios de arranque: pide el mapa y sale sin nada entre medias; si la
+   llave quedó vieja, repite. El mapa que entrega es el del último
+   `GetMemoryMap`.
+8. Arma las tablas de páginas. Lo último que mapea son los servicios de
+   ejecución en la zona EFI; con esas tablas aún sin cargar (CR3 sigue siendo
+   la identidad del firmware) llama a `SetVirtualAddressMap`. Si algo de ese
+   paso falla, lo dice en pantalla en amarillo y sigue sin servicios de
+   ejecución (`tabla_sistema_efi` = 0).
+9. Llena `InfoArranque`, reprograma el PAT, y salta al núcleo con la
+   dirección virtual de `InfoArranque` en RDI.
 
 Si algo falla, muestra el error completo en rojo (qué paso, causa, código de
 estado de UEFI con su nombre) y se detiene con `hlt`. No reinicia
@@ -74,9 +81,12 @@ Conventional es `Libre`, ACPI reclaim es `AcpiRecuperable`, ACPI NVS es
 `Mmio`, Unusable es `Defectuosa`, Persistent es `Persistente` y el resto es
 `Reservada`. La región del framebuffer se superpone como `Pantalla`. Las
 regiones se ordenan y se fusionan si son contiguas y del mismo tipo (las de
-servicios de ejecución y MMIO, solo si además tienen los mismos atributos).
+servicios de ejecución y MMIO, y las que tienen `EFI_MEMORY_RUNTIME`, solo si
+además tienen los mismos atributos).
 `atributos_efi` lleva los 32 bits bajos de los atributos de UEFI, y el bit 31
-vale 1 si la región tiene `EFI_MEMORY_RUNTIME` (bit 63 en UEFI).
+vale 1 si la región tiene `EFI_MEMORY_RUNTIME` (bit 63 en UEFI). Si
+`SetVirtualAddressMap` aceptó el mapa, cada región con ese bit lleva en
+`virtual_efi` su dirección en la zona EFI; si no, 0.
 
 ### Tablas de páginas que deja
 - **Mapa directo** en `MAPA_DIRECTO_MIN + k·1 GiB` (k aleatorio, de modo que
@@ -92,6 +102,25 @@ vale 1 si la región tiene `EFI_MEMORY_RUNTIME` (bit 63 en UEFI).
 - **Pantalla temprana**: el framebuffer completo en `PANTALLA_TEMPRANA` (más
   el desplazamiento dentro de la página) con PWT=1 (índice 1 del PAT, combinación
   de escrituras), NX y escritura. Esa dirección va en `pantalla_virtual`.
+- **Servicios de ejecución de UEFI** (`ejecucion.rs`): cada región con
+  `EFI_MEMORY_RUNTIME` en `ZONA_EFI_INICIO + (física − base)`, con `base` la
+  menor dirección física de esas regiones bajada a 1 GiB (un solo
+  desplazamiento: las regiones conservan entre sí distancia y alineación,
+  como supone el firmware que reubica una imagen con un solo delta). Si no
+  caben en la zona (1 TiB), no hay servicios de ejecución. Páginas de 4 KiB
+  con W^X: MMIO RW sin ejecución y sin caché (PCD+PWT, índice 3 del PAT);
+  las páginas que describe la tabla de atributos de memoria, sin escritura
+  con `EFI_MEMORY_RO` y sin ejecución con `EFI_MEMORY_XP` (una entrada sin
+  ninguno de los dos se trata por su tipo); lo demás por el tipo del
+  descriptor: código R+X, datos y otros RW sin ejecución. Caché normal si el
+  descriptor admite WB; si no, sin caché. Antes de mapear se comprueba que la
+  tabla del sistema, la de servicios de ejecución y `SetVirtualAddressMap`
+  estén en regiones de ejecución (esta última en código), y que la tabla de
+  atributos, si existe, esté bien formada y describa solo regiones de
+  ejecución. A `SetVirtualAddressMap` se le entrega el mapa final reducido a
+  los descriptores de ejecución, con `VirtualStart` puesto. Tras el éxito,
+  `tabla_sistema_efi` es la dirección virtual de la tabla del sistema (el
+  firmware convierte sus punteros internos).
 - **Identidad temporal** de dos páginas de la rutina de salto, en la mitad
   baja (PML4[0]). El núcleo debe borrar esa entrada pronto.
 - **Mitad alta compartida**: las entradas 256 a 511 de la raíz existen todas
@@ -124,8 +153,17 @@ la pila.
 ## Dónde tener más cuidado
 - Entre el último `GetMemoryMap` y `ExitBootServices` no puede haber nada
   que reserve memoria ni llame al firmware.
-- Después de `ExitBootServices` no se llama a UEFI. Imprimir sigue siendo
-  posible porque la consola solo escribe en el framebuffer.
+- Después de `ExitBootServices` solo se llama a `SetVirtualAddressMap`, una
+  vez, con las interrupciones apagadas y la identidad del firmware en CR3.
+  Imprimir sigue siendo posible porque la consola solo escribe en el
+  framebuffer.
+- La cota de tablas de la zona EFI sale del mapa previo
+  (`ejecucion::paginas_de_tablas`). Si el firmware creara regiones de
+  ejecución entre ese mapa y el final y no alcanzaran, el paso de servicios de
+  ejecución falla solo (es lo último que se mapea) y el arranque sigue.
+- Sin tabla de atributos de memoria, una imagen de ejecución entera queda
+  como código R+X: si el firmware escribe en sus datos, el núcleo lo verá
+  como fallo de página al llamarlo (declaración `efi`).
 - Los `Archivo` abiertos se cierran al soltarlos: tienen que soltarse antes
   de salir de los servicios de arranque.
 - Los datos de UEFI (GUID, desplazamientos) se escribieron de la
