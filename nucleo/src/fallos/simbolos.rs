@@ -165,3 +165,43 @@ pub fn es_interno(direccion: u64) -> bool {
         None => false,
     }
 }
+
+/// Compara un texto que se va escribiendo con uno esperado, sin guardarlo.
+struct Comparador<'a> {
+    esperado: &'a [u8],
+    posicion: usize,
+    distinto: bool,
+}
+
+impl Write for Comparador<'_> {
+    fn write_str(&mut self, texto: &str) -> fmt::Result {
+        let fin = self.posicion + texto.len();
+        if self.distinto || self.esperado.get(self.posicion..fin) != Some(texto.as_bytes()) {
+            self.distinto = true;
+            // Cortar la traducción: ya no puede coincidir.
+            return Err(fmt::Error);
+        }
+        self.posicion = fin;
+        Ok(())
+    }
+}
+
+/// Dirección en ejecución del símbolo cuyo nombre legible (o crudo) es
+/// exactamente `nombre`. Recorre la tabla entera; sin memoria dinámica ni
+/// candados. Para el depurador del núcleo (`b nucleo::tareas::ceder`).
+pub fn direccion_de(nombre: &str) -> Option<u64> {
+    let tabla = TABLA.intentar_obtener()?;
+    for simbolo in tabla.simbolos.iter() {
+        let crudo = cadena(tabla.cadenas, simbolo.nombre);
+        let coincide = crudo == nombre || {
+            let mut comparador = Comparador { esperado: nombre.as_bytes(), posicion: 0, distinto: false };
+            comun::nombres::escribir_legible(crudo, &mut comparador).is_ok()
+                && !comparador.distinto
+                && comparador.posicion == nombre.len()
+        };
+        if coincide {
+            return tabla.base.checked_add(simbolo.valor);
+        }
+    }
+    None
+}

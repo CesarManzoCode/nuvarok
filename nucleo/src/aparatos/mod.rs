@@ -19,11 +19,12 @@ pub mod iommu;
 pub mod msi;
 pub mod pantalla;
 pub mod pci;
+pub mod presencia;
 pub mod puertos;
 
 use alloc::vec::Vec;
 
-use comun::llamadas::{Error, InfoAparato, InfoBar};
+use comun::llamadas::{Error, InfoAparato, InfoBar, SIN_PADRE};
 
 pub use aparato::Aparato;
 pub use dma::{DominioDma, FijacionDma};
@@ -33,7 +34,8 @@ use grupos::Grupo;
 use pci::{Direccion, Funcion, Tamano, TipoBar};
 use crate::sinc::Una;
 
-/// Lo que dejó la enumeración. No cambia después del arranque.
+/// Lo que dejó la enumeración. No cambia después del arranque (lo que
+/// aparece o desaparece después lo observa y lo avisa `presencia`).
 struct Registro {
     funciones: Vec<Funcion>,
     /// `(dirección, índice)` ordenado por dirección.
@@ -123,6 +125,9 @@ pub fn iniciar() -> Result<(), Error> {
     let vectores = interrupcion::iniciar();
     puertos::iniciar();
     registrar();
+    if let Err(e) = presencia::iniciar() {
+        crate::error!("aparatos: sin vigilancia de presencia ({:?}): no se avisará lo que aparezca o desaparezca", e);
+    }
     crate::info!(
         "aparatos: {} funciones PCI en {} grupos; {} vectores para interrupciones de programas",
         funciones().len(),
@@ -226,7 +231,10 @@ pub fn info(indice: usize) -> Option<InfoAparato> {
             _relleno: [0; 6],
         };
     }
-    let entregado = f.estado.lock().entregado;
+    let (entregado, retirado) = {
+        let est = f.estado.lock();
+        (est.entregado, est.retirado)
+    };
     Some(InfoAparato {
         direccion: f.direccion.empacada(),
         fabricante: f.fabricante,
@@ -242,9 +250,10 @@ pub fn info(indice: usize) -> Option<InfoAparato> {
         vectores_msix: if f.caps.msix.is_some() { f.caps.msix_vectores } else { 0 },
         entregado: u8::from(entregado),
         pin_interrupcion: f.pin,
-        _relleno: [0; 2],
+        retirado: u8::from(retirado),
+        _relleno: 0,
         iommu: f.unidad_iommu.and_then(iommu::unidad).map_or(0, |u| u.indice as u32 + 1),
         grupo: f.grupo,
-        _relleno2: 0,
+        padre: f.padre.and_then(funcion).map_or(SIN_PADRE, |p| p.direccion.empacada()),
     })
 }

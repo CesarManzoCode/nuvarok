@@ -19,11 +19,12 @@ use core::sync::atomic::AtomicU32;
 pub use comun::llamadas::Error;
 use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores,
-    ElementoEspera, EstadoHuesped, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo, InfoManija,
-    InfoPantalla, InfoProceso, InfoRegion, Instante, Llamada, LlamadaCanal, ManijaEnMensaje,
-    MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria,
-    OperacionPaginador, Paquete, PlataformaInterrupcion, PoliticaFrecuencia, SalidaHuesped,
-    SalidaInvitado, Suspension, TipoRecurso, resultado,
+    ElementoEspera, EstadoHuesped, GuidEfi, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo,
+    InfoManija, InfoPantalla, InfoProceso, InfoRegion, InfoVariablesEfi, Instante, Llamada,
+    LlamadaCanal, ManijaEnMensaje, MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion,
+    NombreVariableEfi, OperacionMemoria, OperacionPaginador, Paquete, PlataformaInterrupcion,
+    PoliticaFrecuencia, ProgramaCargado, PruebaDepurador, SalidaHuesped, SalidaInvitado, Suspension,
+    TipoRecurso, resultado,
 };
 
 /// Manija en bruto, tal como la ve el núcleo.
@@ -1814,6 +1815,14 @@ pub fn contadores_controlar(contadores: Bruta, habilitar: bool) -> Result<(), Er
     .nada()
 }
 
+/// Pone, dispara y quita puntos de parada del núcleo en la CPU actual, sin
+/// detener la máquina.
+pub fn depurador_probar(recurso: Bruta) -> Result<PruebaDepurador, Error> {
+    let mut prueba = PruebaDepurador::default();
+    sys!(Llamada::DepuradorProbar, recurso as u64, dir_mut(&mut prueba)).nada()?;
+    Ok(prueba)
+}
+
 /// Activa puntos de traza del núcleo.
 pub fn traza_controlar(recurso: Bruta, categorias: u64) -> Result<(), Error> {
     sys!(Llamada::TrazaControlar, recurso as u64, categorias).nada()
@@ -1950,4 +1959,163 @@ pub fn procesador_virtual_interrumpir(procesador: Bruta, vector: u32) -> Result<
         vector as u64
     )
     .nada()
+}
+
+// ---------------------------------------------------------------------------
+// Variables de UEFI (NVRAM)
+
+/// El `NombreVariableEfi` que espera el núcleo para `nombre` (unidades UTF-16
+/// sin el 0 final) y `guid`.
+fn nombre_variable(nombre: &[u16], guid: &GuidEfi) -> NombreVariableEfi {
+    NombreVariableEfi {
+        nombre: nombre.as_ptr() as u64,
+        largo_nombre: nombre.len() as u64,
+        guid: *guid,
+    }
+}
+
+/// Lee una variable de UEFI en el búfer. Devuelve los bytes escritos y sus
+/// atributos (`variable_efi::*`); si no cabe, el error trae en `extra` el
+/// tamaño necesario.
+pub fn efi_variable_leer(
+    recurso: Bruta,
+    nombre: &[u16],
+    guid: &GuidEfi,
+    destino: &mut [u8],
+) -> Result<(usize, u32), ErrorBufer> {
+    let pedido = nombre_variable(nombre, guid);
+    let r = sys!(
+        Llamada::EfiVariableLeer,
+        recurso as u64,
+        dir(&pedido),
+        dir_s_mut(destino),
+        destino.len() as u64
+    );
+    match r.par() {
+        Ok((n, atributos)) => Ok((n as usize, atributos as u32)),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Crea, reemplaza o (con `variable_efi::AGREGAR`) agrega datos a una
+/// variable de UEFI. Sin datos y sin `AGREGAR`, el firmware la borra.
+pub fn efi_variable_escribir(
+    recurso: Bruta,
+    nombre: &[u16],
+    guid: &GuidEfi,
+    atributos: u32,
+    datos: &[u8],
+) -> Result<(), Error> {
+    let pedido = nombre_variable(nombre, guid);
+    sys!(
+        Llamada::EfiVariableEscribir,
+        recurso as u64,
+        dir(&pedido),
+        atributos as u64,
+        dir_s(datos),
+        datos.len() as u64
+    )
+    .nada()
+}
+
+/// La variable de UEFI que sigue a `anterior` (`None` = la primera): escribe
+/// su nombre en `destino` (unidades UTF-16 sin el 0 final) y devuelve cuántas
+/// unidades y su GUID. `NoEncontrado` al terminar; si no cabe, el error trae
+/// en `extra` las unidades necesarias.
+pub fn efi_variable_siguiente(
+    recurso: Bruta,
+    anterior: Option<(&[u16], &GuidEfi)>,
+    destino: &mut [u16],
+) -> Result<(usize, GuidEfi), ErrorBufer> {
+    let pedido = match anterior {
+        Some((nombre, guid)) => nombre_variable(nombre, guid),
+        None => NombreVariableEfi::default(),
+    };
+    let mut guid = GuidEfi::default();
+    let r = sys!(
+        Llamada::EfiVariableSiguiente,
+        recurso as u64,
+        dir(&pedido),
+        dir_s_mut(destino),
+        destino.len() as u64,
+        dir_mut(&mut guid)
+    );
+    match r.tamano() {
+        Ok(n) => Ok((n, guid)),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Borra una variable de UEFI.
+pub fn efi_variable_borrar(recurso: Bruta, nombre: &[u16], guid: &GuidEfi) -> Result<(), Error> {
+    let pedido = nombre_variable(nombre, guid);
+    sys!(Llamada::EfiVariableBorrar, recurso as u64, dir(&pedido)).nada()
+}
+
+/// Espacio del almacén de variables de UEFI para variables con `atributos`.
+pub fn efi_variables_info(recurso: Bruta, atributos: u32) -> Result<InfoVariablesEfi, Error> {
+    let mut info = InfoVariablesEfi::default();
+    sys!(
+        Llamada::EfiVariablesInfo,
+        recurso as u64,
+        atributos as u64,
+        dir_mut(&mut info)
+    )
+    .nada()?;
+    Ok(info)
+}
+
+// ---------------------------------------------------------------------------
+// Carga de programas y paso de manijas
+// ---------------------------------------------------------------------------
+
+/// Carga en el espacio de `proceso` el ELF static-pie que ocupa
+/// `[desplazamiento, desplazamiento + largo)` de `memoria` (base aleatoria,
+/// reubicaciones, pila, página de tiempo y símbolos; la memoria la paga el
+/// grupo de `proceso`). No crea ni arranca hilos.
+pub fn proceso_cargar(
+    proceso: Bruta,
+    memoria: Bruta,
+    desplazamiento: u64,
+    largo: u64,
+) -> Result<ProgramaCargado, Error> {
+    let mut cargado = ProgramaCargado::default();
+    sys!(
+        Llamada::ProcesoCargar,
+        proceso as u64,
+        memoria as u64,
+        desplazamiento,
+        largo,
+        dir_mut(&mut cargado)
+    )
+    .nada()?;
+    Ok(cargado)
+}
+
+/// Mueve `manija` a la tabla de `proceso` con `derechos` (o
+/// `derechos::MISMOS`) y devuelve cómo se llama allí. Si falla, la manija
+/// sigue siendo de este proceso con el mismo valor.
+pub fn proceso_dar_manija(proceso: Bruta, manija: Bruta, derechos: u32) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::ProcesoDarManija,
+        proceso as u64,
+        manija as u64,
+        derechos as u64
+    )
+    .manija()
+}
+
+// ---------------------------------------------------------------------------
+// Avisos de aparatos
+// ---------------------------------------------------------------------------
+
+/// Suscribe un puerto a los avisos de aparatos. Devuelve la generación actual.
+pub fn aparato_eventos(recurso: Bruta, puerto: Bruta, clave: u64) -> Result<u64, Error> {
+    sys!(
+        Llamada::AparatoEventos,
+        recurso as u64,
+        puerto as u64,
+        clave
+    )
+    .valor()
 }

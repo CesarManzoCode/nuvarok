@@ -1,0 +1,24 @@
+[package]
+name = "cargador-dinamico"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# La biblioteca (`cargador_dinamico`) lee la parte dinámica de un ELF. El
+# ejecutable (`cargador-dinamico`) es el cargador dinámico en sí, el
+# intérprete que corre dentro del proceso del programa.
+[lib]
+name = "cargador_dinamico"
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "cargador-dinamico"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }

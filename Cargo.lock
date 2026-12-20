@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "administrador"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
 name = "arranque"
 version = "0.1.0"
 dependencies = [
@@ -17,15 +25,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "cargador-dinamico"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
 name = "comun"
 version = "0.1.0"
+
+[[package]]
+name = "fat"
+version = "0.1.0"
+dependencies = [
+ "comun",
+]
 
 [[package]]
 name = "inicio"
 version = "0.1.0"
 dependencies = [
+ "administrador",
  "biblioteca",
  "comun",
+ "fat",
+ "politica-energia",
 ]
 
 [[package]]
@@ -34,3 +60,23 @@ version = "0.1.0"
 dependencies = [
  "comun",
 ]
+
+[[package]]
+name = "politica-energia"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
+name = "prueba-dinamica"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
+name = "prueba-dinamica-biblioteca"
+version = "0.1.0"

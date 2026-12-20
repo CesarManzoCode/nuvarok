@@ -449,8 +449,18 @@ impl ObjetoMemoria {
     /// Memoria anónima de `tamano` bytes (redondeado a páginas), en cero por
     /// demanda, cargada al grupo del proceso actual.
     pub fn nueva_anonima(tamano: u64, redimensionable: bool) -> Result<Arc<ObjetoMemoria>, Error> {
+        Self::nueva_anonima_de(tamano, redimensionable, grupo_actual())
+    }
+
+    /// Como `nueva_anonima`, cargada a `grupo` (`None`: a ninguno). La usa
+    /// quien arma memoria para otro proceso (`programas` con `ProcesoCargar`),
+    /// para que la pague el grupo de ese proceso y no el de quien llama.
+    pub fn nueva_anonima_de(
+        tamano: u64,
+        redimensionable: bool,
+        grupo: Option<Arc<Grupo>>,
+    ) -> Result<Arc<ObjetoMemoria>, Error> {
         let paginas = paginas_de(tamano)?;
-        let grupo = grupo_actual();
         if let Some(g) = &grupo {
             presion::registrar_grupo(g)?;
         }

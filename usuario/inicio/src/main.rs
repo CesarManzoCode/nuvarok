@@ -46,14 +46,21 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::tareas::ejecutar(&mut informe, &ctx);
     pruebas::sincronizacion::ejecutar(&mut informe, &ctx);
     pruebas::comunicacion::ejecutar(&mut informe);
+    pruebas::dinamico::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::avisos::ejecutar(&mut informe);
     pruebas::excepciones::ejecutar(&mut informe, &ctx);
     pruebas::huesped::ejecutar(&mut informe, &ctx);
     pruebas::plataforma::ejecutar(&mut informe, &ctx);
+    pruebas::efi::ejecutar(&mut informe, &ctx);
+    pruebas::politica_energia::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
     pruebas::mediciones::ejecutar(&mut informe, &ctx);
     pruebas::virtualizacion::ejecutar(&mut informe, &ctx);
+    pruebas::fat::ejecutar(&mut informe, &inicio);
+    // El administrador de aparatos queda corriendo; la prueba de aparatos le
+    // pide a él el aparato que toma y después se comprueban sus avisos.
+    let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
-    pruebas::aparatos::ejecutar(&mut informe, &ctx);
+    pruebas::aparatos::ejecutar(&mut informe, &ctx, administrador.as_mut());
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.

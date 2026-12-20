@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, fallos, medicion, llamadas]
 decisiones: [D-029, D-035, D-045]
-errores: [E-004, E-008]
+errores: [E-004, E-008, E-024]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
@@ -144,8 +144,25 @@ ProcesoSimbolos, ProcesoInfo, ProcesoActual, HiloCrear, HiloIniciar,
 HiloSalir, HiloCeder, HiloPrioridad, HiloAfinidad, HiloLeerEstado,
 HiloEscribirEstado, HiloSuspender, HiloInfo, HiloActual, GrupoCrear,
 GrupoLimite, GrupoTerminar, GrupoInfo, FutexEsperar, FutexDespertar,
-FutexMover, FutexCompartido. Derechos que pide cada una: al principio de ese
-archivo.
+FutexMover, FutexCompartido, ProcesoCargar, ProcesoDarManija. Derechos que
+pide cada una: al principio de ese archivo.
+
+Estas dos últimas son, con `ProcesoCrear`, `HiloCrear` y `ProcesoIniciar`, el
+único mecanismo con que un programa arranca otro (en la biblioteca,
+`lanzar`; D-017, E-002):
+- `ProcesoCargar(proceso, memoria, desplazamiento, largo, *ProgramaCargado)`
+  pide `ESCRIBIR` sobre el proceso y `LEER` sobre la memoria, rechaza un
+  proceso terminado (`EstadoIncorrecto`), comprueba el destino antes de
+  cargar y carga con `programas::cargar_en` (ver [programas](programas.md)),
+  con la memoria cargada al grupo del proceso cargado.
+- `ProcesoDarManija(proceso, manija, derechos) -> manija en ese proceso` pide
+  `ESCRIBIR` sobre el proceso y `TRANSFERIR` sobre la manija, que se mueve
+  con los derechos pedidos (`derechos::MISMOS` para no cambiarlos; si no son
+  un subconjunto, `SinDerechos`): primero se agrega en la tabla del otro
+  proceso y después se quita de la propia, así el objeto nunca queda sin
+  manija en el medio. Si la manija cambió de objeto entre los dos pasos, se
+  deshace todo (`ManijaInvalida`). Si falla, la manija sigue en la tabla
+  propia con el mismo valor; nada vuelve en `rdx` (E-024).
 
 ## Se toca libremente
 Constantes de rebanadas, periodos de equilibrio, holguras de temporizador y

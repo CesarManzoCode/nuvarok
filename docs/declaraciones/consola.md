@@ -3,7 +3,7 @@ id: consola
 tipo: declaracion
 capa: base
 codigo: nucleo/src/consola/
-depende_de: [comun, sinc, cpu, registro]
+depende_de: [comun, sinc, cpu, registro, reloj]
 decisiones: [D-011, D-029, D-035]
 errores: []
 zonas_protegidas:
@@ -68,6 +68,18 @@ Opciones que lee (ver la declaración `registro`): `escala=2`, `serie=no`.
 - `ceder_pantalla()`: un programa tomó la pantalla; desde ahí la consola y la
   barra no dibujan, el texto sigue entrando a las celdas y todo sigue por el
   puerto serie y el registro.
+- Para el depurador del núcleo (declaración `depurador`):
+  `serie_presente()` (copia sin candado de si COM1 está activo),
+  `serie_recibir() -> Option<u8>` y `serie_enviar_crudo(&[u8])` (bytes crudos
+  sin candado, con el mismo tope de espera; `serie::recibir` y
+  `serie::enviar_crudo` no cambian la secuencia de detección),
+  `reservar_serie(bool)` (con el depurador remoto la consola deja de escribir
+  en el serie; la pantalla y el registro siguen; `limpiar_para_panico` lo
+  devuelve, la pantalla de fallos siempre sale por el serie) y
+  `tomar_para_depurador(espera_ns) -> Option<ConsolaDepurador>` (toma la
+  consola con espera acotada por el TSC, sin esperar si esta misma CPU la
+  tiene; mientras la tiene dibuja aunque un programa tuviera la pantalla y al
+  soltarla se la devuelve).
 - `recuperar_pantalla()`: el programa la soltó; la consola redibuja toda su
   región desde las celdas (con lo escrito mientras no la tenía) y la barra
   vuelve (E-014). `limpiar_para_panico` también la recupera: la pantalla de

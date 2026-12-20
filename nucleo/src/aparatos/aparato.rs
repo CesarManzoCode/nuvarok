@@ -22,7 +22,8 @@ use comun::llamadas::{Cache, Error, ModoInterrupcion, TipoObjeto, derechos};
 use super::dma::DominioDma;
 use super::interrupcion::{self, EstadoInterrupciones, InterrupcionUsuario};
 use super::pci::{Funcion, TipoBar, comando, control_puente, pcie, pm, reg};
-use super::{funcion, funciones, grupo, grupos, iommu, puertos};
+use super::{funcion, funciones, grupo, grupos, iommu, presencia, puertos};
+use comun::llamadas::evento_aparato;
 use crate::memoria::{DirFisica, ObjetoMemoria, PAGINA, alinear_arriba};
 use crate::objetos::{Objeto, Senales, nuevo_id};
 use crate::tareas::Proceso;
@@ -60,6 +61,10 @@ pub(super) struct EstadoFuncion {
     pub bars: [Option<Weak<ObjetoMemoria>>; 6],
     /// Puertos de BAR de E/S habilitados (a quien los pidió con el aparato).
     pub puertos: Vec<PuertosEntregados>,
+    /// Dejó de responder (ver `presencia`): no se entrega hasta que vuelva.
+    pub retirado: bool,
+    /// El objeto `Aparato` de la entrega en curso (para su señal `RETIRADO`).
+    pub objeto: Option<Weak<Aparato>>,
 }
 
 impl EstadoFuncion {
@@ -74,6 +79,8 @@ impl EstadoFuncion {
             dominio: None,
             bars: [const { None }; 6],
             puertos: Vec::new(),
+            retirado: false,
+            objeto: None,
         }
     }
 
@@ -473,6 +480,9 @@ pub(crate) fn entregar(indice: usize, proceso: &Arc<Proceso>) -> Result<Arc<Apar
             return Err(Error::Ocupado);
         }
         let mut est = f.estado.lock();
+        if est.retirado {
+            return Err(Error::NoEncontrado);
+        }
         if est.entregado || est.reiniciando {
             return Err(Error::Ocupado);
         }
@@ -516,7 +526,20 @@ pub(crate) fn entregar(indice: usize, proceso: &Arc<Proceso>) -> Result<Arc<Apar
         f.decodificacion_necesaria() | comando::SIN_INTX,
     );
     crate::info!("aparatos: {} entregado al proceso {}", f.direccion, proceso.id());
-    Ok(Arc::new(Aparato { id, senales: Senales::new(0), indice }))
+    let aparato = Arc::new(Aparato { id, senales: Senales::new(0), indice });
+    {
+        let mut est = f.estado.lock();
+        if est.aparato == id {
+            est.objeto = Some(Arc::downgrade(&aparato));
+        }
+    }
+    presencia::avisar(evento_aparato::ENTREGADO, f.direccion, ids(f), 0, proceso.id());
+    Ok(aparato)
+}
+
+/// Identificadores de la función como en los avisos.
+fn ids(f: &Funcion) -> u32 {
+    u32::from(f.fabricante) | (u32::from(f.aparato) << 16)
 }
 
 /// Suelta la entrega `aparato` de la función (al cerrarse la última manija
@@ -531,6 +554,7 @@ fn soltar(f: &'static Funcion, aparato: u64) {
         interrupcion::revocar_todas(f, &mut est);
         est.entregado = false;
         est.sucio = true;
+        est.objeto = None;
         (core::mem::take(&mut est.puertos), est.dominio.take(), est.proceso)
     };
     // La entrada de la IOMMU vuelve a lo de arranque, o al dominio de otra
@@ -561,12 +585,14 @@ fn soltar(f: &'static Funcion, aparato: u64) {
         dueno.entregadas = dueno.entregadas.saturating_sub(1);
     }
     crate::info!("aparatos: {} soltado por el proceso {}", f.direccion, proceso);
+    presencia::avisar(evento_aparato::SOLTADO, f.direccion, ids(f), 0, proceso);
 }
 
 // --- Reinicio ----------------------------------------------------------------------------
 
-/// Configuración que un reinicio borra.
-struct ConfigGuardada {
+/// Configuración que un reinicio borra (también la que `presencia` guarda
+/// al arrancar para una función que vuelve).
+pub(super) struct ConfigGuardada {
     cabecera: [u32; 16],
     control_aparato: u16,
     control_enlace: u16,
@@ -574,7 +600,7 @@ struct ConfigGuardada {
 }
 
 impl ConfigGuardada {
-    fn de(f: &Funcion) -> ConfigGuardada {
+    pub(super) fn de(f: &Funcion) -> ConfigGuardada {
         let mut cabecera = [0u32; 16];
         for (i, c) in cabecera.iter_mut().enumerate() {
             *c = f.leer32(4 * i as u16);
@@ -592,7 +618,7 @@ impl ConfigGuardada {
 
     /// Vuelve a escribir BAR, ROM, línea de caché, latencia, línea de
     /// interrupción y controles PCIe; el comando al final.
-    fn restaurar(&self, f: &Funcion) {
+    pub(super) fn restaurar(&self, f: &Funcion) {
         for i in 4..16usize {
             f.escribir32(4 * i as u16, self.cabecera[i]);
         }

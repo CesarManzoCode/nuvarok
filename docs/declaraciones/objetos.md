@@ -77,7 +77,8 @@ arma sobre esto sus descriptores, epoll y señales
   ninguna, devuelve las manijas si falla) y `retirar_en_vuelo` (deshace sin
   pedir memoria).
 - Los derechos solo se reducen: `MISMOS` conserva; otro valor debe ser un
-  subconjunto (`SinDerechos`).
+  subconjunto (`SinDerechos`). Esa regla es `manijas::reducir`, visible en el
+  núcleo para que `ProcesoDarManija` la aplique igual que los mensajes.
 - Lecturas con candado de lectores; ningún objeto se cierra con el candado tomado.
 - El índice de la manija se acota contra ejecución especulativa
   (`llamadas::acotar_indice`).
@@ -86,7 +87,7 @@ arma sobre esto sus descriptores, epoll y señales
 - `Canal::crear_par()`, `par()`, `reservar_envio(largo, manijas, grupo) -> ReservaEnvio`,
   `ReservaEnvio::{prohibidos, enviar, llamar}`, `leer(capacidad, capacidad_manijas) -> Lectura`
   (`Lectura::{mensaje, mensaje_mut, confirmar}`; soltarla sin confirmar
-  devuelve el mensaje al frente), `escribir_nucleo(bytes, manijas)`.
+  devuelve el mensaje al frente) y `escribir_nucleo(bytes, manijas)`.
 - Cola por extremo: `MAX_MENSAJES_COLA` (1024) mensajes y `MAX_BYTES_COLA`
   (4 MiB) contados con `COSTO_FIJO` (64) + bytes + `COSTO_MANIJA` (16) por
   manija, cargados al grupo del proceso que escribe hasta que el mensaje se
@@ -110,7 +111,9 @@ arma sobre esto sus descriptores, epoll y señales
   (`ReservaPaquete::{encolar(estado, datos), retirar, clave, puerto, activa}`;
   encolar una reserva no pide memoria; soltarla la retira),
   `esperar_asincrono(objeto, clave, mascara, modo)`, `cancelar_esperas(clave)`,
-  `esperar(capacidad, plazo)` (lote de hasta `MAX_LOTE`).
+  `esperar(capacidad, plazo)` (lote de hasta `MAX_LOTE`), `esta_cerrado()`
+  (ya no tiene manijas: quien guarda un `Arc<Puerto>` para avisar lo usa
+  para soltarlo).
 - Modos: `UNA_VEZ` (se retira al entregarse), `NIVEL` (se reevalúa al sacar y
   se vuelve a encolar si sigue activo), `BORDE` (al pasar de inactivo a
   activo), `ACTIVIDAD` (cada activación, aunque ya estuviera activa). Todos

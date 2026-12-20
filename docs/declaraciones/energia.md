@@ -25,6 +25,10 @@ apagado (S5), reinicio, suspensión a RAM (S3), eventos de ACPI (SCI, eventos
 fijos, GPE, notificaciones) y temperatura. Investigación de base:
 [I-013](../investigacion/externa/I-013.md).
 
+Son los mecanismos. La política (qué perfil de frecuencia, qué hacer con los
+botones, la tapa y la inactividad) vive en modo usuario, en el servicio
+[politica-energia](politica-energia.md), que usa las llamadas de abajo.
+
 ## Qué hace y qué promete
 
 Se construye según [D-029](../decisiones/D-029.md), con principios de los
@@ -124,6 +128,8 @@ despierta al hilo «energia», que evalúa `\_GPE._Lxx`/`_Exx`, limpia el estado
 no son de despertar, más los de botones y tapa (PNP0C0C, PNP0C0E, PNP0C0D).
 Botón de encendido (fijo o notificación 0x80 de PNP0C0C): se entrega a los
 programas suscritos; si no hay ninguno escuchando, apagado en orden (D-029).
+Desde que `inicio` arranca `politica-energia`, el que escucha es ese
+servicio y el apagado lo decide él (por omisión, apagar).
 Botón de reposo y tapa se entregan; la alarma del reloj también.
 
 Cada proceso suscrito tiene un evento con `senales::ENERGIA` y una máscara de
@@ -136,6 +142,10 @@ Notificaciones del AML que no son de botones ni tapa: al puerto registrado con
 `paquete::NOTIFICACION_ACPI` (8, en `comun::llamadas`) con `datos[0]` = valor |
 segmentos << 8 | truncada << 16 y `datos[1..4]` = los últimos 6 segmentos de
 la ruta (4 bytes cada uno).
+Las notificaciones 0x00 (comprobar bus), 0x01 (comprobar aparato) y 0x03
+(expulsión) de cualquier objeto piden además una revisión de presencia a
+`aparatos::presencia::pedir_revision()` (declaración [aparatos](aparatos.md)),
+antes de entregarse como siempre; no se evalúa `_EJ0`.
 
 ### Apagado y reinicio
 S5: `_PTS(5)` (si falla se registra y se apaga igual), demás CPU detenidas,
