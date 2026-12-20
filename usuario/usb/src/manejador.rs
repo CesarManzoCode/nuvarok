@@ -32,6 +32,7 @@ use usb::{
     EntradaUsb, EventoUsb, MAX_ENTRADAS_RESPUESTA, Peticion, Respuesta, bytes_de, leer, mascara, operacion, tipo_evento,
 };
 
+use crate::clases;
 use crate::registro;
 use crate::xhci::Controlador;
 
@@ -72,10 +73,12 @@ struct Servicio {
 
 /// Corre el servicio USB en el hilo que lo llama: pide a `administrador` (una
 /// conexión con el administrador de aparatos) cada controlador xHCI y atiende
-/// a los clientes por `canal` (su primera conexión). No vuelve mientras el
-/// servicio viva. Si no puede arrancar o el puerto falla, lo escribe completo
+/// a los clientes por `canal` (su primera conexión). `red` es, si la hay, una
+/// conexión con el servicio `red`, donde se registran las interfaces RNDIS del
+/// celular; sin ella las interfaces RNDIS se listan pero no se registran en la
+/// red. No vuelve mientras el servicio viva. Si no puede arrancar o el puerto falla, lo escribe completo
 /// en pantalla y devuelve `-(Error)`.
-pub fn servir(canal: Canal, administrador: Canal) -> i64 {
+pub fn servir(canal: Canal, administrador: Canal, red: Option<Canal>) -> i64 {
     let puerto = match Puerto::crear() {
         Ok(p) => p,
         Err(e) => {
@@ -93,6 +96,13 @@ pub fn servir(canal: Canal, administrador: Canal) -> i64 {
     if let Err(e) = servicio.agregar_conexion(canal) {
         eprintln!("usb: no se pudo observar el canal del servicio: {} ({:?})", e.nombre(), e);
         return -(e as i64);
+    }
+    match red {
+        Some(c) => {
+            clases::rndis::fijar_red(red::Cliente::nuevo(c));
+            nota!("conexión con el servicio red recibida: las interfaces RNDIS se registran en la red");
+        }
+        None => nota!("sin conexión con el servicio red: las interfaces RNDIS se listan pero no se registran en la red"),
     }
     servicio.buscar_controladores(ClienteAdministrador::nuevo(administrador));
     servicio.atender()
@@ -179,11 +189,22 @@ impl Servicio {
                             c.interrupcion_pendiente = true;
                         }
                     }
-                    paquete::SENAL => self.atender_conexion(p.clave),
+                    paquete::SENAL => match clases::manejador_de_clave(p.clave) {
+                        Some((controlador, ranura, manejador)) => self.despertar_manejador(p.clave, controlador, ranura, manejador),
+                        None => self.atender_conexion(p.clave),
+                    },
                     _ => {}
                 }
             }
             self.servir_controladores();
+        }
+    }
+
+    /// Un canal que observa un manejador de clase (el de tramas de una interfaz
+    /// RNDIS) tiene algo que atender.
+    fn despertar_manejador(&mut self, clave: u64, controlador: usize, ranura: u8, manejador: usize) {
+        if let Some(c) = self.controladores.get_mut(controlador) {
+            c.llamar_manejador(ranura, manejador, |obj, ctx| obj.senal(ctx, clave));
         }
     }
 

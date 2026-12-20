@@ -20,6 +20,7 @@ pub mod mediciones;
 pub mod memoria;
 pub mod plataforma;
 pub mod politica_energia;
+pub mod rndis;
 pub mod sonido;
 pub mod red;
 pub mod seguridad;

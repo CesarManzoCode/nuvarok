@@ -51,7 +51,9 @@ con `red::servir_en_anfitrion` cuando los aparatos de otro manejador comparten
 grupo de aislamiento con la Ethernet ([E-045](../errores/E-045.md),
 [E-046](../errores/E-046.md)); ésta recibe además `VecinoPropio`, un predicado
 que dice qué funciones del grupo maneja el mismo proceso (ver
-`servicio.rs#grupo_seguro`). `red::usa` dice qué aparatos maneja
+`servicio.rs#grupo_seguro`), y `conexiones_propias`: extremos de canal que el
+anfitrión le da de otros manejadores de su proceso (`usb`), que atiende como
+una conexión más (`servir` las deja vacías). `red::usa` dice qué aparatos maneja
 (`10ec:8168`). Como programa propio, su mensaje inicial trae dos
 manijas, las dos `papel::CANAL`; el anfitrión le da lo mismo con otros medios:
 - con nombre `red`: la primera conexión con el servicio (obligatoria; si
@@ -76,9 +78,10 @@ contadores y un diario. Dos tipos (`protocolo::tipo_interfaz`):
 - **Integrada** (1): la Ethernet de la máquina, con el manejador `rtl8168`.
 - **Externa** (2): la entrega otro programa por un canal de tramas
   (`REGISTRAR`). Nombre pedido por quien la registra (`externa` si viene
-  vacío; si el nombre ya existe se le agrega un número). Es el mecanismo para
-  el manejador RNDIS del teléfono Samsung (04e8:6864), que se escribe aparte
-  dentro de `usuario/usb`, y para cualquier otro medio.
+  vacío; si el nombre ya existe se le agrega un número). Es el mecanismo del
+  manejador RNDIS del teléfono Samsung (04e8:6864), que vive en
+  `usuario/usb` (clase `rndis`, declaración [usb](usb.md)) y registra su
+  interfaz con el nombre `rndis`, y sirve para cualquier otro medio.
 
 Hasta que el medio informa el enlace, la interfaz cuenta como sin enlace y no
 se envía nada por ella. La máquina de César no tiene cable en la Ethernet: el
@@ -106,6 +109,18 @@ extremo de canal nuevo; el otro extremo es el del proveedor
 El proveedor se escribe con `Cliente::registrar_externa(nombre, mac, mtu)` →
 `InterfazExterna` (`entregar_trama`, `informar_enlace`, `esperar_trama`,
 `leer_trama`, `canal`).
+
+**El proveedor RNDIS del celular** (`usb`, [I-031](../investigacion/externa/I-031.md)):
+recibe una conexión con `red`: de `inicio` (canal `red` en su mensaje inicial,
+`usb::NOMBRE_CANAL_RED`) si corre como programa propio, o del
+[anfitrion](anfitrion.md) (un par de canales, uno de cuyos extremos atiende
+`red` como conexión) si corren en el mismo proceso; por eso `red` se lanza
+antes que `usb`. Registra la
+interfaz cuando el celular ya contestó su MAC y su MTU (el MTU lo acota a
+1500), informa el enlace con la velocidad que dijo el celular y dúplex
+completo, entrega cada trama que le llega por USB y lee las tramas que `red`
+quiere sacar. Cuando se desconecta el celular suelta el canal y `red` quita la
+interfaz como en cualquier proveedor. `red` no sabe nada de RNDIS ni de USB.
 
 ### Protocolo del servicio (`red::protocolo`)
 Por un canal, con `CanalLlamar` (la biblioteca pone el identificador de
@@ -267,6 +282,13 @@ quien las use).
   quita esa interfaz.
 - **Direcciones propias a `127.x`** solo las contesta el ping local; no hay
   interfaz de bucle.
+- **Un proveedor que vuelve rápido rechaza su MAC.** Si el celular se
+  desconecta y se vuelve a conectar antes de que `red` vea el canal cerrado,
+  el nuevo registro da `YaExiste` (MAC repetida); el proveedor RNDIS
+  reintenta cada 500 ms. Una interfaz externa con otra MAC no tiene ese caso.
+- **Una interfaz externa sin su proveedor atento.** Mientras el proveedor no
+  lea su canal, las tramas que `red` le escribe se acumulan hasta llenar la
+  cola y entonces se descartan y se cuentan; ninguna espera por ella.
 - **Suscriptor lento.** Si su canal se llena, deja de estar suscrito sin
   aviso; tiene que volver a suscribirse y leer las interfaces.
 
@@ -292,6 +314,12 @@ Lanza el servicio con la conexión al administrador, y:
   ocupado, liberación al cerrar o soltar); dirección fija con rutas, DNS, ARP
   y ping local, y vuelta a DHCP; caída y regreso del enlace con sus avisos; y
   el retiro de la interfaz al cerrar su canal.
+
+La sección «Red por el celular (RNDIS por USB)» de `inicio` usa este servicio
+con el celular real: espera la interfaz externa `rndis` (MAC, MTU, enlace), le
+pide `DHCP`, muestra dirección, máscara, puerta de enlace y DNS (con
+`INTERFACES` y `DNS`) y hace `PING` a la puerta de enlace; si el celular no
+está conectado, lo dice.
 
 No toca ningún disco. Lo que no puede comprobar sin cable es el chip enviando
 y recibiendo por el medio real; la prueba dice «sin enlace» en ese caso.

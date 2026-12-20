@@ -135,6 +135,22 @@ impl Manejadores {
         administrador: Option<&Administrador>,
         nombre: &str,
     ) -> Result<Entregado, Falla> {
+        self.tomar_con_servicio(ctx, programas, administrador, nombre, &mut || Ok(None))
+    }
+
+    /// Como `tomar`, para un manejador que es cliente de otro (`Manejador::cliente_de`,
+    /// `usb` de `red`): `conectar_servicio` abre una conexión con el servicio de
+    /// ese otro, y solo se llama si el manejador corre como programa propio (se la
+    /// pasa en su mensaje inicial). Si corre en un anfitrión con el otro, el
+    /// anfitrión los une él mismo y no se llama.
+    pub fn tomar_con_servicio(
+        &mut self,
+        ctx: &Ctx,
+        programas: &[ProgramaInicial],
+        administrador: Option<&Administrador>,
+        nombre: &str,
+        conectar_servicio: &mut dyn FnMut() -> Result<Option<Canal>, Falla>,
+    ) -> Result<Entregado, Falla> {
         let indice = anfitrion::indice_de(nombre).ok_or_else(|| Falla::texto(format!("«{}» no es un manejador conocido", nombre)))?;
         if let Some(k) = self.canales.iter().position(|(i, _)| *i == indice) {
             let (_, canal) = self.canales.remove(k);
@@ -156,7 +172,11 @@ impl Manejadores {
             .find(|c| c.contains(&indice))
             .cloned()
             .ok_or_else(|| Falla::texto(format!("«{}» no está en el reparto de manejadores", nombre)))?;
-        if conjunto.len() == 1 { self.lanzar_solo(ctx, programas, administrador, indice) } else { self.lanzar_anfitrion(ctx, programas, administrador, indice, conjunto) }
+        if conjunto.len() == 1 {
+            self.lanzar_solo(ctx, programas, administrador, indice, conectar_servicio)
+        } else {
+            self.lanzar_anfitrion(ctx, programas, administrador, indice, conjunto)
+        }
     }
 
     fn lanzar_solo(
@@ -165,6 +185,7 @@ impl Manejadores {
         programas: &[ProgramaInicial],
         administrador: Option<&Administrador>,
         indice: usize,
+        conectar_servicio: &mut dyn FnMut() -> Result<Option<Canal>, Falla>,
     ) -> Result<Entregado, Falla> {
         let m = &MANEJADORES[indice];
         let programa = programas
@@ -182,6 +203,14 @@ impl Manejadores {
             }
             None => false,
         };
+        // La conexión con el servicio del que es cliente (`usb` de `red`), si la hay.
+        let con_servicio = match (m.cliente_de, conectar_servicio()?) {
+            (Some(servicio), Some(canal)) => {
+                entregas.push(Entrega { manija: canal.en_manija(), papel: papel::CANAL, indice: 2, nombre: String::from(servicio) });
+                m.cliente_de
+            }
+            _ => None,
+        };
         let inicio = Instante::ahora();
         let archivo = Archivo { nombre: m.archivo, memoria: &programa.memoria, desplazamiento: 0, largo };
         let lanzado = lanzar(ctx.grupo()?, m.nombre, &archivo, &[], entregas)
@@ -189,13 +218,17 @@ impl Manejadores {
         let tardo = inicio.transcurrido();
         let proceso = lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")?;
         let medido = format!(
-            "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF; programa propio{}",
+            "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF; programa propio{}{}",
             proceso,
             lanzado.cargado.base,
             lanzado.cargado.entrada,
             tardo,
             largo / 1024,
-            if con_admin { "" } else { ", sin conexión con el administrador" }
+            if con_admin { "" } else { ", sin conexión con el administrador" },
+            match con_servicio {
+                Some(s) => format!(", con conexión al servicio {}", s),
+                None => String::new(),
+            }
         );
         self.lanzados.push(Corriendo { manejadores: vec![indice], lanzado });
         Ok(Entregado {
