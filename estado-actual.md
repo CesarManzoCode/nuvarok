@@ -9,8 +9,10 @@ arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nuc
 ## Dónde va
 
 Todas las piezas del núcleo están escritas, integradas en `nucleo/src/main.rs`
-y compiladas en `imagen/nuvarok.img`. Falta la primera prueba en la máquina
-real de César, arrancando desde la memoria USB (D-012, D-035).
+y compiladas en `imagen/nuvarok.img`. Primera prueba en la máquina real de
+César (2026-12-19): el cargador se congeló al salir de los servicios de
+arranque (E-006). La imagen lleva marcas en pantalla en ese tramo; falta la
+siguiente prueba para saber en qué llamada se detiene.
 
 ## Hecho
 
@@ -21,7 +23,7 @@ real de César, arrancando desde la memoria USB (D-012, D-035).
 - Investigación de turnos (I-010), comunicación y modo huésped (I-011), aparatos e IOMMU (I-012), energía (I-013), fallos y mediciones (I-014).
 - Todas las piezas de la base con su declaración: cargador, procesador, sincronización, memoria (física, del núcleo, objetos, espacios, fallos de página, paginador, presión), relojes, ACPI con intérprete AML, consola, registro, azar, tareas y planificador, objetos y comunicación, avisos y modo huésped, llamadas y su despacho, aparatos con IOMMU, energía, virtualización, fallos, mediciones, carga de programas.
 - Biblioteca de usuario y el primer programa `inicio`, que ejercita y muestra en pantalla cada mecanismo.
-- Errores registrados de esta etapa: E-003, E-004, E-005.
+- Errores registrados de esta etapa: E-003, E-004, E-005, E-006.
 - Esqueleto: espacio de trabajo de Cargo (`comun`, `arranque`, `nucleo`,
   `usuario/biblioteca`, `usuario/inicio`), guion de enlace del núcleo,
   `construir.sh` (genera `imagen/nuvarok.img`), contrato de arranque

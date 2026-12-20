@@ -330,19 +330,38 @@ impl<'a> Regiones<'a> {
 pub fn salir_de_servicios(firmware: Firmware, mut buffer: BufferMapa) -> Result<Mapa, Fallo> {
     const PASO: &str = "Salir de los servicios de arranque";
     let mut firmware = firmware;
-    for _ in 0..INTENTOS_SALIDA {
+    // Cada llamada al firmware se anuncia antes y su resultado se muestra después
+    // (D-035, E-006): si la máquina se detiene, la última línea dice dónde. La
+    // consola escribe solo en el framebuffer, así que imprimir entre
+    // `GetMemoryMap` y `ExitBootServices` no cambia el mapa ni la llave.
+    for intento in 1..=INTENTOS_SALIDA {
+        imprimir!("  - intento {}: GetMemoryMap ... ", intento);
         let mapa = match leer_mapa(&firmware, &buffer) {
             Ok(mapa) => mapa,
             Err((BUFFER_CORTO, necesario)) => {
+                imprimirln!("búfer corto (necesita {} bytes)", necesario);
                 // El mapa creció: se reserva un búfer mayor y se vuelve a empezar.
                 buffer = reservar_buffer(&firmware, necesario, PASO)?;
                 continue;
             }
             Err((e, _)) => return Err(Fallo::nuevo(PASO, Causa::UefiEn("pedir el mapa de memoria", e))),
         };
+        imprimirln!(
+            "listo ({} descriptores de {} bytes, llave {:#x})",
+            mapa.cantidad(),
+            mapa.info.tam_descriptor,
+            mapa.info.llave
+        );
+        imprimir!("  - intento {}: ExitBootServices ... ", intento);
         match firmware.salir_de_servicios(mapa.info.llave) {
-            Ok(()) => return Ok(mapa),
-            Err((devuelto, PARAMETRO_INVALIDO)) => firmware = devuelto,
+            Ok(()) => {
+                imprimirln!("volvió con éxito");
+                return Ok(mapa);
+            }
+            Err((devuelto, PARAMETRO_INVALIDO)) => {
+                imprimirln!("rechazó la llave (parámetro inválido); se repite");
+                firmware = devuelto;
+            }
             Err((_, e)) => return Err(Fallo::nuevo(PASO, Causa::UefiEn("ExitBootServices", e))),
         }
     }

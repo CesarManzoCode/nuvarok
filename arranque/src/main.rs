@@ -204,8 +204,10 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
     imprimirln!("Saliendo de los servicios de arranque de UEFI...");
     let tablas_firmware = buscar_tablas(&firmware);
     let mut mapa = memoria::salir_de_servicios(firmware, buffer_mapa)?;
+    imprimir!("  - apagando interrupciones ... ");
     cpu::sin_interrupciones();
     pantalla::firmware_terminado();
+    imprimirln!("hecho");
     imprimirln!("\x1b[92mServicios de arranque terminados.\x1b[0m {} descriptores en el mapa final.", mapa.cantidad());
 
     // A partir de aquí solo se llama a `SetVirtualAddressMap` (servicios de ejecución).
