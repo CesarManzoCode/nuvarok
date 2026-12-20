@@ -36,6 +36,14 @@ nv::programa!(principal);
 const PILA_MANEJADOR: usize = 1 << 20;
 
 fn principal(mut inicio: Inicio) -> i64 {
+    // Una sola suscripción de energía para todo el proceso; cada manejador pide
+    // su oyente (`biblioteca::energia`). Se toma antes que las demás manijas.
+    if !nv::energia::iniciar_desde(&mut inicio) {
+        eprintln!(
+            "anfitrion: el mensaje inicial no trae el recurso de energía «{}» (papel::RECURSO): los manejadores no sabrán cuándo reanudar",
+            nv::energia::NOMBRE_ENTREGA
+        );
+    }
     let mut administrador: Option<ClienteAdministrador> = None;
     // (índice en la tabla, canal de servicio)
     let mut servicios: Vec<(usize, Canal)> = Vec::new();

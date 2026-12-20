@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use administrador::{Cliente as ClienteAparatos, EntradaAparato};
 use biblioteca as nv;
+use nv::energia::Oyente;
 use nv::{Canal, Error, Puerto, eprintln};
 use sonido::{EventoSalida, conexion, poner_texto};
 
@@ -30,6 +31,10 @@ pub fn usa(e: &EntradaAparato) -> bool {
 pub const VOLUMEN_INICIAL: u32 = 50;
 /// Las conexiones con clientes usan claves desde aquí; las de los controladores van de 1 a 15.
 pub const PRIMERA_CLAVE_CONEXION: u64 = 16;
+/// La clave del evento de energía en el puerto (la 0 no la usa nada más).
+pub const CLAVE_ENERGIA: u64 = 0;
+/// El nombre con que el servicio se registra como oyente de energía.
+const NOMBRE_ENERGIA: &str = "sonido";
 
 /// Lo que se dice cuando el audio de HDMI/DP no tiene monitor ni ELD.
 pub const SIN_VIDEO: &str = "Sin presencia ni ELD válido la GPU no le está anunciando monitor a este pin. El manejador de video está pausado (D-050) y la pantalla la dejó puesta el firmware: nada programó el bloque de audio de la GPU (ELD, reloj de muestras, paquetes de audio), así que el audio por HDMI/DP no puede sonar mientras no haya manejador de video.";
@@ -102,6 +107,13 @@ pub struct Servicio {
     pub fallos: Vec<String>,
     /// Controladores que el administrador listó y qué pasó con cada uno.
     pub candidatos: Vec<String>,
+    /// Los eventos de energía de este proceso (`biblioteca::energia`); `None`
+    /// si el proceso no recibió el recurso de energía.
+    pub energia: Option<Oyente>,
+    /// Entre `SUSPENDIENDO` y `REANUDADO`: el servicio no toca el hardware.
+    pub en_reposo: bool,
+    /// Lo que pasó con la energía (SUSPENDIENDO y REANUDADO), del más viejo al más nuevo.
+    pub registro_energia: Vec<String>,
 }
 
 fn mostrar(fallos: &mut Vec<String>, texto: String) {
@@ -126,9 +138,17 @@ impl Servicio {
             siguiente_clave: PRIMERA_CLAVE_CONEXION,
             fallos: Vec::new(),
             candidatos: Vec::new(),
+            energia: None,
+            en_reposo: false,
+            registro_energia: Vec::new(),
         };
+        s.energia = s.oyente_de_energia();
         s.agregar_conexion(canal).map_err(|e| ("PuertoObservar", e))?;
         s.tomar_controladores(&admin);
+        let oye = s.energia.is_some();
+        for c in s.controladores.iter_mut() {
+            c.oye_energia = oye;
+        }
         for i in 0..s.controladores.len() {
             s.recorrer_codecs(i);
         }
@@ -139,6 +159,33 @@ impl Servicio {
             c.habilitar_interrupciones();
         }
         Ok(s)
+    }
+
+    /// Se suscribe a los eventos de energía y los observa en el puerto. Sin
+    /// recurso de energía (el proceso no lo recibió) o sin poder observarlo, el
+    /// servicio corre igual y lo dice: no sabrá cuándo reanudar.
+    fn oyente_de_energia(&mut self) -> Option<Oyente> {
+        use nv::interfaz::{modo_espera, senales};
+        match nv::energia::oyente(NOMBRE_ENERGIA) {
+            Ok(o) => match self.puerto.observar(o.evento(), CLAVE_ENERGIA, senales::SENALADO, modo_espera::NIVEL) {
+                Ok(()) => Some(o),
+                Err(e) => {
+                    let t = format!("no se pudo observar los eventos de energía: {} ({:?}); no sabrá cuándo reanudar", e.nombre(), e);
+                    mostrar(&mut self.fallos, t);
+                    None
+                }
+            },
+            Err(Error::NoEncontrado) => {
+                let t = String::from("el proceso no tiene el recurso de energía: no recibe SUSPENDIENDO ni REANUDADO y no volverá a tomar los controladores tras dormir o hibernar");
+                mostrar(&mut self.fallos, t);
+                None
+            }
+            Err(e) => {
+                let t = format!("no se pudo crear su oyente de energía: {} ({:?}); no sabrá cuándo reanudar", e.nombre(), e);
+                mostrar(&mut self.fallos, t);
+                None
+            }
+        }
     }
 
     pub fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {

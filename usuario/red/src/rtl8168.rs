@@ -24,6 +24,21 @@
 //!    y reinicia la autonegociación.
 //! 9. Lee el estado del enlace y habilita las interrupciones.
 //!
+//! # Dormir, hibernar y reanudar
+//! `suspender` deja el chip quieto antes de dormir (interrupciones fuera, los
+//! envíos en curso terminados o contados, bus maestro apagado: ningún DMA) y
+//! mientras dura no toca ningún registro (`suspendido`). `reanudar` vuelve a
+//! encender el bus maestro y comprueba que el chip conserva lo que se le
+//! programó (ChipCmd con transmisor y receptor, las direcciones de los dos
+//! anillos, la MAC y el modo C+). Si lo conserva, solo pide de nuevo la
+//! interrupción (el aparato pierde su MSI al reiniciarse) y habilita los avisos.
+//! Si no, lo vuelve a tomar con los mismos pasos de `iniciar` sobre la memoria
+//! de DMA que ya tenía fijada: reinicio, MAC, interrupción nueva, anillos
+//! armados otra vez (los envíos que estaban en la cola se pierden y se cuentan:
+//! una trama en vuelo no se da por enviada), registros de operación y PHY con la
+//! autonegociación otra vez; el enlace queda como «sin enlace» hasta que el PHY
+//! lo vuelva a ver, y así la pila descarta su dirección y pide otra por DHCP.
+//!
 //! Arranca igual sin cable: el enlace queda en «sin enlace» y se atiende
 //! cuando aparece, por la interrupción de cambio de enlace (`LinkChg`) y por
 //! una lectura de `PHYstatus` cada segundo que hace el servicio por si esa
@@ -178,6 +193,9 @@ pub enum ErrorTx {
     Ausente,
     /// La cola de envío del chip está llena.
     ColaLlena,
+    /// El sistema está durmiendo o acaba de despertar y el chip no se ha
+    /// vuelto a tomar.
+    Suspendido,
 }
 
 impl ErrorTx {
@@ -186,6 +204,7 @@ impl ErrorTx {
             ErrorTx::Medida => "la trama mide menos que una cabecera Ethernet o más de 1514 bytes",
             ErrorTx::Ausente => "el chip no responde",
             ErrorTx::ColaLlena => "la cola de envío del chip está llena",
+            ErrorTx::Suspendido => "el chip está quieto por una suspensión",
         }
     }
 }
@@ -216,6 +235,17 @@ impl ModoIrq {
             ModoIrq::Linea => "línea (INTx)",
         }
     }
+}
+
+/// Lo que pasó al reanudar el chip.
+#[derive(Clone, Debug)]
+pub struct Reanudacion {
+    /// Hubo que volver a tomarlo (reinicio, anillos y PHY otra vez).
+    pub retomado: bool,
+    /// Envíos que estaban en la cola y se perdieron al volver a tomarlo.
+    pub perdidas: usize,
+    /// Lo que se comprobó y lo que se hizo.
+    pub notas: Vec<String>,
 }
 
 /// Lo que se sabe de la versión del chip.
@@ -368,7 +398,12 @@ pub struct Contadores {
 pub struct Rtl8168 {
     mmio: Mmio,
     dma: Dma,
-    irq: Interrupcion,
+    /// `None` solo mientras `reanudar` pide la interrupción nueva.
+    irq: Option<Interrupcion>,
+    /// La clave del puerto con que se vincula la interrupción.
+    clave_irq: u64,
+    /// El chip está quieto por una suspensión: no se toca ningún registro.
+    suspendido: bool,
     pub modo_irq: ModoIrq,
     pub version: Version,
     pub mac: [u8; 6],
@@ -490,7 +525,9 @@ impl Rtl8168 {
         let mut r = Rtl8168 {
             mmio,
             dma,
-            irq,
+            irq: Some(irq),
+            clave_irq,
+            suspendido: false,
             modo_irq,
             version,
             mac,
@@ -644,6 +681,138 @@ impl Rtl8168 {
             diario.push(String::from("aviso: la dirección de bus del bloque es 0"));
         }
         Ok(Dma { base, largo: LARGO_DMA, bus, _fijacion: fijacion, _memoria: memoria })
+    }
+
+    // --- Dormir y reanudar --------------------------------------------------------------------
+
+    /// Deja el chip quieto antes de dormir: avisos fuera, los envíos que estaban
+    /// en la cola terminados (hasta 50 ms) o contados como perdidos, y el bus
+    /// maestro apagado, así que no hay DMA. Hasta `reanudar` no se toca ningún
+    /// registro. Devuelve lo que hizo, para el diario de la interfaz.
+    pub fn suspender(&mut self) -> Vec<String> {
+        let mut notas = Vec::new();
+        if self.suspendido {
+            notas.push(String::from("ya estaba quieto"));
+            return notas;
+        }
+        if self.ausente {
+            self.suspendido = true;
+            notas.push(String::from("el chip ya no respondía: nada que dejar quieto"));
+            return notas;
+        }
+        self.mmio.e16(INTR_MASK, 0);
+        let vaciada = esperar(50_000, || {
+            self.reclamar_envios();
+            self.tx_actual == self.tx_sucio
+        });
+        let en_cola = self.tx_actual.wrapping_sub(self.tx_sucio);
+        notas.push(if vaciada {
+            String::from("avisos fuera; cola de envío vacía")
+        } else {
+            format!("avisos fuera; {} envíos siguen en la cola tras 50 ms (se pierden si el chip no los conserva)", en_cola)
+        });
+        self.suspendido = true;
+        match self.aparato.bus_maestro(false) {
+            Ok(()) => notas.push(String::from("bus maestro apagado: sin DMA mientras duerme")),
+            Err(e) => notas.push(format!("AparatoBusMaestro(false) falló: {} ({:?}); el chip puede seguir con DMA", e.nombre(), e)),
+        }
+        notas
+    }
+
+    /// Después de dormir, de restaurar una hibernación o de cancelar una u otra:
+    /// vuelve a encender el bus maestro y comprueba que el chip conserva lo que
+    /// se le programó; si no, lo vuelve a tomar (ver el comienzo del archivo). Un
+    /// `Err` trae el texto completo de lo que falló: quien llama suelta el
+    /// manejador y vuelve a pedir el aparato.
+    pub fn reanudar(&mut self, puerto: &Puerto) -> Result<Reanudacion, String> {
+        let mut notas: Vec<String> = Vec::new();
+        self.suspendido = false;
+        if self.ausente {
+            return Err(String::from("el chip ya no respondía antes de dormir"));
+        }
+        self.aparato.bus_maestro(true).map_err(|e| format!("AparatoBusMaestro(true) al reanudar: {} ({:?})", e.nombre(), e))?;
+        let tx_config = self.mmio.l32(TX_CONFIG);
+        if tx_config == 0xffff_ffff {
+            self.ausente = true;
+            return Err(String::from(
+                "TxConfig leyó todo unos al reanudar: el chip no responde por el BAR (¿sin decodificación de memoria, en D3 o fuera del bus?)",
+            ));
+        }
+        // ¿Conserva lo que se le programó?
+        let rx = self.dma.bus + DESPL_RX_DESC as u64;
+        let tx = self.dma.bus + DESPL_TX_DESC as u64;
+        let m = &self.mmio;
+        let rx_leido = (u64::from(m.l32(RDSAR_ALTO)) << 32) | u64::from(m.l32(RDSAR_BAJO));
+        let tx_leido = (u64::from(m.l32(TNPDS_ALTO)) << 32) | u64::from(m.l32(TNPDS_BAJO));
+        let mut razones: Vec<String> = Vec::new();
+        if m.l8(CHIP_CMD) & (CMD_TX | CMD_RX) != (CMD_TX | CMD_RX) {
+            razones.push(format!("ChipCmd {:#04x} sin transmisor y receptor", m.l8(CHIP_CMD)));
+        }
+        if rx_leido != rx || tx_leido != tx {
+            razones.push(format!("anillos en {:#x}/{:#x} (eran {:#x}/{:#x})", rx_leido, tx_leido, rx, tx));
+        }
+        let mut mac = [0u8; 6];
+        for (i, b) in mac.iter_mut().enumerate() {
+            *b = m.l8(IDR0 + i);
+        }
+        if mac != self.mac {
+            razones.push(format!(
+                "MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} (era {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x})",
+                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], self.mac[0], self.mac[1], self.mac[2], self.mac[3], self.mac[4], self.mac[5]
+            ));
+        }
+        if m.l16(C_PLUS_CMD) & CPLUS_ESCRITURA_MULTIPLE == 0 {
+            razones.push(format!("C+ {:#06x} sin escritura múltiple", m.l16(C_PLUS_CMD)));
+        }
+        let xid = (tx_config >> 20) & 0xfcf;
+        if xid != self.version.xid {
+            razones.push(format!("XID {:#05x} (era {:#05x})", xid, self.version.xid));
+        }
+        let retomado = !razones.is_empty();
+        let mut perdidas = 0usize;
+        if !retomado {
+            notas.push(String::from("conserva su configuración (ChipCmd, anillos, MAC y C+ como se le programaron): no se reinicia"));
+            self.pedir_interrupcion_nueva(puerto, &mut notas)?;
+        } else {
+            notas.push(format!("no conserva su configuración: {}", razones.join("; ")));
+            perdidas = self.tx_actual.wrapping_sub(self.tx_sucio);
+            if perdidas > 0 {
+                notas.push(format!("{} envíos que estaban en la cola no se dan por enviados: se pierden", perdidas));
+            }
+            let version = self.version;
+            Self::reiniciar_chip(&self.mmio, &version, &mut notas)?;
+            if mac != self.mac {
+                // La MAC es la que se leyó al arrancar; si el chip la perdió se le devuelve.
+                let m = &self.mmio;
+                m.e8(CFG9346, CFG9346_ABRIR);
+                m.e32(IDR0, u32::from_le_bytes([self.mac[0], self.mac[1], self.mac[2], self.mac[3]]));
+                m.e32(IDR0 + 4, u32::from(self.mac[4]) | (u32::from(self.mac[5]) << 8));
+                m.e8(CFG9346, CFG9346_CERRAR);
+                notas.push(String::from("MAC devuelta a IDR0..5"));
+            }
+            self.pedir_interrupcion_nueva(puerto, &mut notas)?;
+            self.preparar_anillos();
+            self.programar(&mut notas);
+            self.iniciar_phy(&mut notas);
+            // Hasta que el PHY vuelva a ver el enlace, cuenta como sin enlace:
+            // la pila descarta su dirección y pide otra (DHCP).
+            self.enlace = EstadoEnlace::default();
+            notas.push(String::from("anillos armados otra vez, PHY con la autonegociación pedida; enlace «sin enlace» hasta que vuelva"));
+            self.contadores.cambios_enlace += 1;
+        }
+        self.mmio.e16(INTR_STATUS, 0xffff);
+        self.mmio.e16(INTR_MASK, INTR_HABILITADAS);
+        notas.push(format!("interrupciones habilitadas: máscara {:#06x}", INTR_HABILITADAS));
+        Ok(Reanudacion { retomado, perdidas, notas })
+    }
+
+    /// Suelta la interrupción que tenía (el aparato perdió su MSI) y pide otra.
+    fn pedir_interrupcion_nueva(&mut self, puerto: &Puerto, notas: &mut Vec<String>) -> Result<(), String> {
+        self.irq = None;
+        let (irq, modo) = Self::pedir_interrupcion(&self.aparato, puerto, self.clave_irq, notas)?;
+        self.irq = Some(irq);
+        self.modo_irq = modo;
+        Ok(())
     }
 
     // --- Descriptores -----------------------------------------------------------------------
@@ -836,6 +1005,9 @@ impl Rtl8168 {
 
     /// Vuelve a leer el enlace. Devuelve el nuevo estado si cambió.
     pub fn revisar_enlace(&mut self) -> Option<EstadoEnlace> {
+        if self.suspendido || self.ausente {
+            return None;
+        }
         let nuevo = self.leer_enlace();
         if nuevo == self.enlace {
             return None;
@@ -852,6 +1024,13 @@ impl Rtl8168 {
     /// interrupción. Devuelve las tramas y si cambió el enlace.
     pub fn atender_interrupcion(&mut self) -> (Vec<Vec<u8>>, Option<EstadoEnlace>) {
         self.contadores.interrupciones += 1;
+        if self.suspendido {
+            // Sin registros mientras duerme; se confirma para no dejarla cerrada.
+            if let Some(i) = &self.irq {
+                let _ = i.confirmar();
+            }
+            return (Vec::new(), None);
+        }
         let estado = self.mmio.l16(INTR_STATUS);
         let mut tramas = Vec::new();
         let mut enlace = None;
@@ -872,7 +1051,9 @@ impl Rtl8168 {
             }
         }
         // Lo que es por nivel queda cerrado hasta confirmar.
-        let _ = self.irq.confirmar();
+        if let Some(i) = &self.irq {
+            let _ = i.confirmar();
+        }
         (tramas, enlace)
     }
 
@@ -943,6 +1124,9 @@ impl Rtl8168 {
         if self.ausente {
             return Err(ErrorTx::Ausente);
         }
+        if self.suspendido {
+            return Err(ErrorTx::Suspendido);
+        }
         self.reclamar_envios();
         if self.tx_actual.wrapping_sub(self.tx_sucio) >= ANILLO_TX {
             self.contadores.tx_llenos += 1;
@@ -992,6 +1176,10 @@ impl Rtl8168 {
         t.push_str(&format!("enlace: {}\n", self.texto_enlace()));
         if self.ausente {
             t.push_str("el chip dejó de responder (lecturas de todo unos)\n");
+            return t;
+        }
+        if self.suspendido {
+            t.push_str("el chip está quieto por una suspensión: no se leen sus registros\n");
             return t;
         }
         t.push_str(&format!(

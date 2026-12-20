@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use anfitrion::{MANEJADORES, aparatos_de, planificar};
 use biblioteca as nv;
 use nv::entrada::ProgramaInicial;
-use nv::interfaz::papel;
+use nv::interfaz::{TipoRecurso, papel};
 use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::Instante;
 use nv::{Canal, Error};
@@ -115,6 +115,25 @@ impl Manejadores {
         m
     }
 
+    /// El proceso lanzado que corre el manejador `nombre` (el suyo, o el
+    /// `anfitrion` si comparte grupo de aislamiento con otros); `None` si todavía
+    /// no se lanzó. Es el que hay que dejar sin congelar al hibernar (`hibernar`
+    /// con `NO_CONGELAR`): congelar el proceso congela a todos los manejadores
+    /// que corren en él.
+    pub fn lanzado_de(&self, nombre: &str) -> Option<&Lanzado> {
+        let indice = anfitrion::indice_de(nombre)?;
+        self.lanzados.iter().find(|c| c.manejadores.contains(&indice)).map(|c| &c.lanzado)
+    }
+
+    /// Los nombres de todos los manejadores que corren en el mismo proceso que `nombre`.
+    pub fn con_quien_corre(&self, nombre: &str) -> Vec<&'static str> {
+        let Some(indice) = anfitrion::indice_de(nombre) else { return Vec::new() };
+        match self.lanzados.iter().find(|c| c.manejadores.contains(&indice)) {
+            Some(c) => c.manejadores.iter().map(|&i| MANEJADORES[i].nombre).collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// El proceso donde corre un manejador ya lanzado.
     fn proceso_de(&self, indice: usize) -> Result<u64, Falla> {
         let c = self
@@ -195,6 +214,15 @@ impl Manejadores {
         let largo = programa.memoria.tamano().en("MemoriaTamano")?;
         let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
         let mut entregas = vec![Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(m.nombre) }];
+        // El recurso de energía: el manejador se suscribe a los eventos
+        // (`biblioteca::energia`) para volver a tomar su aparato al reanudar.
+        let energia = ctx.raiz()?.derivar(TipoRecurso::Energia).en("RecursoDerivar(Energia)")?;
+        entregas.push(Entrega {
+            manija: energia.en_manija(),
+            papel: papel::RECURSO,
+            indice: TipoRecurso::Energia as u32,
+            nombre: String::from(nv::energia::NOMBRE_ENTREGA),
+        });
         let con_admin = match administrador {
             Some(a) => {
                 let canal = a.conexion_para_otro()?;
@@ -268,6 +296,15 @@ impl Manejadores {
                 nombre: String::from(anfitrion::NOMBRE_CANAL_ADMINISTRADOR),
             });
         }
+        // Una sola suscripción de energía para todo el proceso: el anfitrión
+        // reparte los eventos a sus manejadores (`biblioteca::energia`).
+        let energia = ctx.raiz()?.derivar(TipoRecurso::Energia).en("RecursoDerivar(Energia)")?;
+        entregas.push(Entrega {
+            manija: energia.en_manija(),
+            papel: papel::RECURSO,
+            indice: TipoRecurso::Energia as u32,
+            nombre: String::from(nv::energia::NOMBRE_ENTREGA),
+        });
         let inicio = Instante::ahora();
         let archivo = Archivo { nombre: anfitrion::ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
         let lanzado = lanzar(ctx.grupo()?, anfitrion::NOMBRE_PROCESO, &archivo, &[], entregas)

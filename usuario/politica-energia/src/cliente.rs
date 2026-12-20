@@ -134,6 +134,15 @@ impl Cliente {
         Ok(Suscripcion { canal: propio })
     }
 
+    /// Le da al servicio la conexión con el servicio `hibernar` (el extremo
+    /// `canal`, que se entrega): con `ESTADO_SUSPENSION` = 4, suspender hiberna
+    /// por ella.
+    pub fn hibernador(&self, canal: Canal) -> Result<(), Error> {
+        self.llamar(orden::HIBERNADOR, 0, 0, &[Adjunto::igual(&canal)])?;
+        drop(canal);
+        Ok(())
+    }
+
     /// Abre otro canal con el servicio, para dárselo a otro programa.
     pub fn conectar(&self) -> Result<Cliente, Error> {
         let (propio, para_servicio) = Canal::crear()?;

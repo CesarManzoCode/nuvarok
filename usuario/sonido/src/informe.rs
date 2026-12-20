@@ -206,6 +206,9 @@ pub fn generar(s: &Servicio) -> String {
     for f in &s.flujos {
         let _ = writeln!(t, "flujo {} de la salida {}: {}; aceptados {} bytes, reproducidos {}, vacíos {}", f.id, f.salida, f.hw.descripcion(), f.hw.aceptados, f.hw.reproducidos, f.hw.vacios);
     }
+    for r in &s.registro_energia {
+        let _ = writeln!(t, "energía: {}", r);
+    }
     for f in &s.fallos {
         let _ = writeln!(t, "FALLO: {}", f);
     }

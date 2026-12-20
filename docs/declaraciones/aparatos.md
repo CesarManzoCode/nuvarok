@@ -103,7 +103,14 @@ tomarlos; declaración [hibernacion](hibernacion.md)).
   registro debe seguir respondiendo (si no, error en el registro); los
   puentes deben tener los mismos buses (si no, error: no se renumera); cada BAR
   que el firmware de ese arranque dejó en otra dirección vuelve a la del
-  registro. Devuelve cuántos BAR reescribió y cuántos puentes no coinciden.
+  registro. Después de los BAR vuelve a encender la decodificación de
+  memoria y de puertos que corresponde a los BAR asignados
+  (`Funcion::decodificacion_necesaria`; son bits del núcleo en el registro de
+  comando, que un programa no puede escribir): sin ella el manejador lee todo
+  unos en su BAR aunque la dirección sea la de siempre. El bus maestro no lo
+  enciende el núcleo: lo pide de nuevo cada manejador al reanudar
+  ([E-048](../errores/E-048.md)). Devuelve cuántos BAR reescribió y cuántos
+  puentes no coinciden.
 - `iommu::reencender() -> Result<usize, Error>`: cada unidad que el firmware
   apagó vuelve a recibir su tabla de aparatos y su anillo de comandos, se
   enciende, se invalida todo y se reprograma su MSI de eventos con el mismo

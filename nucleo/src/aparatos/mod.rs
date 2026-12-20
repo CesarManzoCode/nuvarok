@@ -154,6 +154,10 @@ pub fn quitar_controladores_del_firmware() {
 /// (los programas tienen mapeada esa); un puente con otros buses no se puede
 /// arreglar sin mover todo lo de abajo y se informa como error. Devuelve
 /// (BAR reescritos, puentes distintos).
+/// También vuelve a encender la decodificación de memoria y de puertos que
+/// corresponde a sus BAR (`Funcion::decodificacion_necesaria`, bits del
+/// núcleo en el registro de comando): sin ella el programa que maneja el
+/// aparato lee todo unos en su BAR aunque la dirección sea la de siempre.
 pub fn revisar_tras_restaurar() -> (usize, usize) {
     let mut reescritos = 0;
     let mut puentes = 0;
@@ -200,6 +204,19 @@ pub fn revisar_tras_restaurar() -> (usize, usize) {
                 pci::escribir_bar(f.direccion, k, b);
                 reescritos += 1;
             }
+        }
+        // La decodificación va después de los BAR: encenderla con un BAR
+        // distinto pondría el aparato en una dirección que no es la suya.
+        let necesaria = f.decodificacion_necesaria();
+        let comando_actual = f.leer16(pci::reg::COMANDO);
+        if comando_actual & necesaria != necesaria {
+            crate::aviso!(
+                "aparatos: {} quedó con el comando {:#06x} y sus BAR piden {:#06x}; se vuelve a encender la decodificación",
+                f.direccion,
+                comando_actual,
+                necesaria
+            );
+            f.modificar16(pci::reg::COMANDO, 0, necesaria);
         }
     }
     (reescritos, puentes)

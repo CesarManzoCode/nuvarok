@@ -149,14 +149,15 @@ cliente salen como `ErrorRed`.
 | `DNS` (11) | — | `EntradaDns` (8 bytes) por servidor, en el orden en que se consultan |
 | `SUSCRIBIR` (12) | manija de canal | vacía; desde entonces un `EventoRed` (16 bytes) por mensaje |
 | `DETALLE` (13) | `interfaz` | texto UTF-8: chip, versión, registros, anillos, interrupción, contadores y el diario del arranque |
+| `ENERGIA` (14) | — | los 40 bytes de `biblioteca::energia::InformeEnergia`: si el servicio oye los eventos de energía y cuántas veces los recibió y volvió a tomar la Ethernet |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
 dirección como u32 en orden de red, 0 si se perdió). Un suscriptor que no
 recibe un aviso (cola llena o canal cerrado) deja de estar suscrito.
 
-El cliente (`red::Cliente`) envuelve las trece operaciones: `interfaces`,
-`interfaz(nombre)`, `detalle`, `registrar_externa`, `abrir_udp`, `enviar_udp`,
+El cliente (`red::Cliente`) envuelve las catorce operaciones: `interfaces`,
+`interfaz(nombre)`, `detalle`, `energia`, `registrar_externa`, `abrir_udp`, `enviar_udp`,
 `cerrar_udp`, `ping`, `dhcp`, `fijar`, `quitar_fija`, `rutas`, `dns`,
 `suscribir` → `Suscripcion` (`esperar(plazo)`), `conectar` y `conectar_canal`.
 Espera cada respuesta hasta 5 segundos (más el plazo de un ping).
@@ -231,6 +232,43 @@ programa los anillos, inicia el PHY con autonegociación 10/100/1000 y lee el
 enlace. Al soltarlo, detiene el chip y el bus maestro. Muestra todos los pasos
 y el error completo si uno falla.
 
+### Dormir, hibernar y reanudar
+El servicio se suscribe a los eventos de energía con un oyente de
+`biblioteca::energia` (la central del proceso reparte `SUSPENDIENDO` y
+`REANUDADO`; en el [anfitrion](anfitrion.md) comparte la suscripción con los
+demás manejadores). Recibe el recurso de energía en su mensaje inicial (nombre
+`energia`, `papel::RECURSO`) y lo observa en su puerto con la clave
+`BASE_ENERGIA`. Sin ese recurso corre igual y lo dice: no sabrá cuándo
+reanudar.
+- `SUSPENDIENDO`: cada Ethernet integrada queda quieta (`Rtl8168::suspender`):
+  avisos fuera, la cola de envío terminada (hasta 50 ms; lo que siga en ella
+  se anota) y bus maestro apagado, así que no hay DMA. Mientras duerme, el
+  manejador no toca ningún registro: no sondea el enlace, no atiende
+  interrupciones y rechaza los envíos (`ErrorTx::Suspendido`). Luego da la
+  conformidad. Las interfaces externas (RNDIS de `usb`) no tienen aparato
+  propio y no se tocan.
+- `REANUDADO` (despertó de S3 o de S4, o se canceló una suspensión o una
+  hibernación, así que el chip puede estar intacto o reiniciado): `Rtl8168::reanudar`
+  vuelve a encender el bus maestro y compara con lo programado el `ChipCmd`
+  (transmisor y receptor), las direcciones de los dos anillos, la MAC, el modo
+  C+ y la versión (`TxConfig`). Si el chip lo conserva, solo pide de nuevo la
+  interrupción (el aparato pierde su MSI al reiniciarse) y habilita los avisos;
+  el servicio recoge lo que ya había llegado y relee el enlace. Si no lo
+  conserva, lo vuelve a tomar sobre la memoria de DMA que ya tenía fijada:
+  reinicio, MAC devuelta a `IDR0..5` si faltaba, interrupción nueva, anillos
+  armados otra vez, registros de operación y PHY con la autonegociación. Los
+  envíos que estaban en la cola no se dan por enviados: se pierden, se cuentan
+  y se dicen. El enlace queda «sin enlace» hasta que el PHY lo vuelva a ver y
+  el servicio lo anuncia como caída (`cambio_enlace`), así que la pila descarta
+  la dirección y los vecinos y pide otra por DHCP al volver, igual que cuando
+  se desconecta y se conecta el cable. Lo que pasa queda en el diario de la
+  interfaz (`DETALLE`); volver a tomar el chip, y cualquier fallo, además
+  completo en pantalla.
+- Si el chip no responde al reanudar (lecturas de todo unos) o no se puede
+  volver a tomar, el servicio suelta el manejador y vuelve a pedir el aparato al
+  administrador cada 2 s, como cuando un aparato se retira.
+- `ENERGIA` informa de la suscripción y de los contadores.
+
 **Lo que no hace, a propósito:** ahorro de energía (ASPM, EEE), parches del PHY
 que Linux carga como firmware, las ventanas ERI/OCP de las versiones G y H,
 sumas de comprobación por hardware, VLAN, tramas grandes (jumbo),
@@ -267,6 +305,16 @@ quien las use).
 - **El chip puede necesitar lo que no se hizo** (parches del PHY, ERI/OCP de
   la versión H). Si con cable no hay enlace o no pasan tramas, el `DETALLE`
   de la interfaz trae los registros y el diario completos para saber por qué.
+- **Después de dormir o hibernar no se ha visto en la máquina real.** La
+  comprobación de lo que el chip conserva usa lo que se le programó (anillos,
+  `ChipCmd`, MAC, C+); si algún registro no se lee de vuelta igual, el chip se
+  vuelve a tomar de más (la red cae unos segundos y vuelve a pedir DHCP), no de
+  menos. La decodificación de memoria del chip tras restaurar una hibernación
+  es del núcleo (`aparatos`); si no la deja puesta, el manejador lo dice con
+  todo unos en `TxConfig`.
+- **Un manejador que oye energía cuenta como receptor** del evento de botón
+  de encendido: si `politica-energia` no corre, el botón ya no apaga en orden
+  porque este proceso lo oye (ver [anfitrion](anfitrion.md)).
 - **Un solo hilo.** El servicio atiende todo en un bucle: una petición lenta
   frena a las demás. El ping y el DHCP no bloquean: sus respuestas salen
   cuando llegan.
@@ -301,6 +349,9 @@ Lanza el servicio con la conexión al administrador, y:
   interrupción, enlace) y exige que el manejador haya arrancado y tenga MAC;
   sin cable dice «sin enlace»; con cable espera la dirección por DHCP y hace
   ping a la puerta de enlace;
+- comprueba que el servicio está **suscrito a los eventos de energía**
+  (`ENERGIA`: `suscrito` = 1) y muestra sus contadores; no duerme la máquina
+  ni manda tramas;
 - registra una **interfaz externa** y hace de la red de enfrente (servidor
   DHCP, puerta de enlace que contesta ARP y eco, par UDP), sin que nada salga
   a la red real: rechazos del registro (MAC repetida, MAC de grupo, MTU

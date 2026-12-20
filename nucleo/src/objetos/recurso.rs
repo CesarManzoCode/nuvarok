@@ -100,6 +100,12 @@ impl Objeto for Recurso {
         &self.senales
     }
 
+    /// Si con este recurso se tomó una imagen de hibernación que sigue sin
+    /// terminar, el núcleo la cancela (ver la declaración `hibernacion`).
+    fn al_cerrar_ultima_manija(&self) {
+        crate::energia::hibernacion::recurso_cerrado(self.id);
+    }
+
     fn derechos_por_defecto(&self) -> u32 {
         derechos::DUPLICAR | derechos::TRANSFERIR | derechos::LEER_PROPIEDADES
     }

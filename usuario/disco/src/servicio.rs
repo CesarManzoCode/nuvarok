@@ -14,13 +14,19 @@ use administrador::Cliente as Administrador;
 use biblioteca as nv;
 use disco::{MAX_BYTES_DATOS, Peticion, Respuesta, SIN_PARTICION, bytes_de, gpt, leer, opciones, operacion, tipo_disco};
 use nv::canal::{ManijaRecibida, Peticion as PeticionCanal};
+use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{PLAZO_INFINITO, TipoObjeto, mapeo, modo_espera, paquete, senales};
 use nv::{Canal, Error, Memoria, Puerto, eprintln};
 
 use crate::ahci::{Controlador, Fallo, PuertoSata, Tramo};
 
+/// La clave del evento de energía en el puerto (las de las conexiones empiezan
+/// en `PRIMERA_CLAVE`).
+const CLAVE_ENERGIA: u64 = 1;
 /// Las conexiones usan claves desde aquí.
 const PRIMERA_CLAVE: u64 = 16;
+/// El nombre con que el servicio se registra como oyente de energía.
+const NOMBRE_ENERGIA: &str = "disco";
 /// Clase y subclase PCI de un controlador SATA y su interfaz AHCI.
 const CLASE_ALMACENAMIENTO: u8 = 0x01;
 const SUBCLASE_SATA: u8 = 0x06;
@@ -51,6 +57,9 @@ struct Disco {
 
 pub struct Servicio {
     puerto: Puerto,
+    /// Los eventos de energía de este proceso (`biblioteca::energia`); `None`
+    /// si el proceso no recibió el recurso de energía.
+    energia: Option<Oyente>,
     conexiones: Vec<Conexion>,
     siguiente_clave: u64,
     controladores: Vec<Controlador>,
@@ -70,8 +79,10 @@ impl Servicio {
     /// no detiene a los demás.
     pub fn iniciar(canal: Canal, administrador: Canal) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
+        let energia = Self::oyente_de_energia(&puerto);
         let mut servicio = Servicio {
             puerto,
+            energia,
             conexiones: Vec::new(),
             siguiente_clave: PRIMERA_CLAVE,
             controladores: Vec::new(),
@@ -80,6 +91,29 @@ impl Servicio {
         servicio.agregar_conexion(canal, false).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         servicio.abrir_controladores(&Administrador::nuevo(administrador));
         Ok(servicio)
+    }
+
+    /// Se suscribe a los eventos de energía y los observa en el puerto. Sin
+    /// recurso de energía (el proceso no lo recibió) o sin poder observarlo, el
+    /// servicio corre igual y lo dice: no sabrá cuándo reanudar.
+    fn oyente_de_energia(puerto: &Puerto) -> Option<Oyente> {
+        match energia::oyente(NOMBRE_ENERGIA) {
+            Ok(o) => match puerto.observar(o.evento(), CLAVE_ENERGIA, senales::SENALADO, modo_espera::NIVEL) {
+                Ok(()) => Some(o),
+                Err(e) => {
+                    eprintln!("disco: no se pudo observar los eventos de energía: {} ({:?}); no sabrá cuándo reanudar", e.nombre(), e);
+                    None
+                }
+            },
+            Err(Error::NoEncontrado) => {
+                eprintln!("disco: el proceso no tiene el recurso de energía: no recibe SUSPENDIENDO ni REANUDADO y no volverá a tomar los controladores tras dormir o hibernar");
+                None
+            }
+            Err(e) => {
+                eprintln!("disco: no se pudo crear su oyente de energía: {} ({:?}); no sabrá cuándo reanudar", e.nombre(), e);
+                None
+            }
+        }
     }
 
     fn abrir_controladores(&mut self, administrador: &Administrador) {
@@ -179,8 +213,103 @@ impl Servicio {
             };
             for p in paquetes {
                 if p.tipo == paquete::SENAL {
-                    self.atender_conexion(p.clave);
+                    if p.clave == CLAVE_ENERGIA {
+                        self.atender_energia();
+                    } else {
+                        self.atender_conexion(p.clave);
+                    }
                 }
+            }
+        }
+    }
+
+    // --- Energía --------------------------------------------------------------------------
+
+    /// Lo que llegó de los eventos de energía: `SUSPENDIENDO` (llevar al medio
+    /// lo escrito y dar la conformidad) y `REANUDADO` (volver a tomar los
+    /// controladores que no conservan lo que se les programó).
+    fn atender_energia(&mut self) {
+        let mascara = match &self.energia {
+            Some(o) => o.leer(),
+            None => return,
+        };
+        if mascara & SUSPENDIENDO != 0 {
+            self.preparar_suspension();
+            if let Some(o) = &self.energia {
+                o.confirmar();
+            }
+        }
+        if mascara & REANUDADO != 0 {
+            self.reanudar();
+        }
+    }
+
+    /// El sistema va a dormir: la caché de escritura de cada disco al que se
+    /// escribió desde el último vaciado se lleva al medio (FLUSH CACHE EXT),
+    /// porque dormir puede cortarle la corriente. El servicio atiende de a una
+    /// petición, así que a esta altura no hay ninguna a medias. Un fallo se
+    /// muestra completo; no impide la conformidad (el vaciado no se puede
+    /// repetir con el sistema dormido) pero queda en el registro del disco.
+    fn preparar_suspension(&mut self) {
+        for d in 0..self.discos.len() {
+            let puerto = self.puerto_de(d);
+            if !puerto.usable() || !puerto.sucio {
+                continue;
+            }
+            match puerto.vaciar() {
+                Ok(()) => puerto.anotar_externo(String::from("antes de dormir: caché de escritura llevada al medio (FLUSH CACHE EXT)")),
+                Err(f) => {
+                    eprintln!("disco: {}: no se pudo vaciar la caché antes de dormir: {}", puerto.nombre(), f);
+                    puerto.anotar_externo(format!("antes de dormir: el vaciado de la caché falló: {}", f));
+                }
+            }
+        }
+    }
+
+    /// Despertó (de S3 o de S4), o se canceló una suspensión o una hibernación:
+    /// cada controlador comprueba que conserva lo que se le programó y, si no,
+    /// se vuelve a tomar. Lo que pasa queda en el registro de cada disco
+    /// (`ERRORES`) y en las notas del controlador; lo que falla, completo en
+    /// la consola.
+    fn reanudar(&mut self) {
+        let mut retomados = 0u32;
+        let mut fallidos = 0u32;
+        for i in 0..self.controladores.len() {
+            let nombre = self.controladores[i].comp.nombre.clone();
+            match self.controladores[i].reanudar() {
+                Ok(r) => {
+                    let resumen = if r.retomado { "reanudado: volvió a tomar el controlador" } else { "reanudado: conserva su configuración" };
+                    for n in &r.notas {
+                        self.controladores[i].notas.push(format!("al reanudar: {}", n));
+                    }
+                    for p in &mut self.controladores[i].puertos {
+                        p.anotar_externo(String::from(resumen));
+                    }
+                    if r.retomado {
+                        retomados += 1;
+                        eprintln!("disco: {}: {}: {}", nombre, resumen, r.notas.join("; "));
+                    }
+                    for f in &r.fallos {
+                        fallidos += 1;
+                        eprintln!("disco: {}: un puerto no volvió al reanudar: {}", nombre, f);
+                    }
+                }
+                Err(f) => {
+                    fallidos += 1;
+                    eprintln!("disco: {}: no se pudo reanudar el controlador: {}", nombre, f);
+                    self.controladores[i].notas.push(format!("al reanudar falló: {}", f));
+                }
+            }
+        }
+        if let Some(o) = &self.energia {
+            for _ in 0..retomados {
+                o.anotar_reanudado(true, false);
+            }
+            for _ in 0..fallidos {
+                o.anotar_reanudado(false, true);
+            }
+            if retomados == 0 && fallidos == 0 {
+                o.anotar_reanudado(false, false);
             }
         }
     }
@@ -240,6 +369,7 @@ impl Servicio {
             operacion::LEER_MEMORIA => self.por_memoria(posicion, id, &cabecera, p.manijas, false),
             operacion::ESCRIBIR_MEMORIA => self.por_memoria(posicion, id, &cabecera, p.manijas, true),
             operacion::ERRORES => self.errores(posicion, id, cabecera.disco),
+            operacion::ENERGIA => self.informe_energia(posicion, id),
             _ => Err(Error::NoSoportado),
         };
         if let Err(e) = resultado {
@@ -467,6 +597,17 @@ impl Servicio {
         }
         let r = Respuesta { valor: largo, ..Respuesta::default() };
         self.responder(posicion, id, &r, &[]);
+        Ok(())
+    }
+
+    /// `ENERGIA`: si el servicio oye los eventos de energía y lo que ha hecho con
+    /// ellos (`biblioteca::energia::InformeEnergia`).
+    fn informe_energia(&mut self, posicion: usize, id: u32) -> Result<(), Error> {
+        let informe = match &self.energia {
+            Some(o) => o.informe(),
+            None => energia::InformeEnergia::default(),
+        };
+        self.responder(posicion, id, &Respuesta::default(), &informe.a_bytes());
         Ok(())
     }
 
