@@ -1,6 +1,8 @@
 //! Servicio de sonido (manejador de Intel HD Audio en modo usuario): se
-//! lanza desde el paquete de arranque con `biblioteca::lanzar`, con una
-//! conexión al administrador de aparatos y su propio canal; se listan los
+//! lanza desde el paquete de arranque con `biblioteca::lanzar` (como programa
+//! propio o, si comparte grupo de aislamiento con otros manejadores, dentro
+//! del `anfitrion`; ver `manejadores`), con una conexión al administrador de
+//! aparatos y su propio canal; se listan los
 //! controladores, códecs, widgets y pines con su conexión (informe del
 //! servicio), las salidas, y se reproduce un tono de un segundo en cada
 //! salida conectada. El audio por HDMI/DP se prueba si el monitor está
@@ -10,30 +12,30 @@
 
 use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use administrador::NOMBRE_CANAL as CANAL_APARATOS;
 use biblioteca as nv;
+use nv::Error;
 use nv::entrada::ProgramaInicial;
-use nv::interfaz::papel;
-use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
-use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error};
+use nv::tiempo::Duracion;
 use sonido::{Cliente, ErrorSonido, FormatoPcm, NOMBRE_CANAL, Salida, conexion, tipo_salida, tono};
 
 use super::administrador::Prueba as Administrador;
+use super::manejadores::Manejadores;
 use crate::ctx::Ctx;
 use crate::informe::{Falla, Informe, R, dice, exigir};
-
-/// Nombre del archivo del servicio en el paquete de arranque.
-const ARCHIVO: &str = "sonido.elf";
 
 fn falla(que: &str, e: ErrorSonido) -> Falla {
     Falla::con_error(format!("{}: {}", que, e.texto), e.error)
 }
 
-pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial], admin: Option<&Administrador>) {
+pub fn ejecutar(
+    informe: &mut Informe,
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    admin: Option<&Administrador>,
+    manejadores: &mut Manejadores,
+) {
     informe.seccion("sonido (HD Audio)");
     let Some(admin) = admin else {
         informe.probar("Lanzar el servicio de sonido", || {
@@ -41,11 +43,11 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial],
         });
         return;
     };
-    let mut lanzamiento: Option<(Lanzado, Cliente)> = None;
+    let mut lanzamiento: Option<Cliente> = None;
     informe.probar("Lanzar el servicio de sonido (ProcesoCrear, ProcesoCargar, ProcesoDarManija, ProcesoIniciar)", || {
-        lanzar_servicio(ctx, programas, admin, &mut lanzamiento)
+        lanzar_servicio(ctx, programas, admin, manejadores, &mut lanzamiento)
     });
-    let Some((_lanzado, cliente)) = lanzamiento else { return };
+    let Some(cliente) = lanzamiento else { return };
 
     let mut informe_texto = String::new();
     informe.probar_con("Controladores, códecs, widgets y pines con su conexión", |detalle| {
@@ -121,33 +123,16 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial],
     }
 }
 
-fn lanzar_servicio(ctx: &Ctx, programas: &[ProgramaInicial], admin: &Administrador, salida: &mut Option<(Lanzado, Cliente)>) -> R {
-    let programa = programas
-        .iter()
-        .find(|p| p.nombre == ARCHIVO)
-        .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", ARCHIVO), Error::NoEncontrado))?;
-    let largo = programa.memoria.tamano().map_err(|e| Falla::con_error("MemoriaTamano", e))?;
-    let aparatos = admin.conexion_nueva()?;
-    let (nuestro, suyo) = Canal::crear().map_err(|e| Falla::con_error("CanalCrear", e))?;
-    let entregas = vec![
-        Entrega { manija: aparatos.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(CANAL_APARATOS) },
-        Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 1, nombre: String::from(NOMBRE_CANAL) },
-    ];
-    let inicio = Instante::ahora();
-    let archivo = Archivo { nombre: ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
-    let lanzado = lanzar(ctx.grupo()?, "sonido", &archivo, &[], entregas)
-        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
-    let id = lanzado.proceso.id().map_err(|e| Falla::con_error("ObjetoLeerPropiedad(ID)", e))?;
-    let medido = format!(
-        "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF",
-        id,
-        lanzado.cargado.base,
-        lanzado.cargado.entrada,
-        inicio.transcurrido(),
-        largo / 1024
-    );
-    *salida = Some((lanzado, Cliente::nuevo(nuestro)));
-    Ok(dice("cargó sonido.elf con una conexión al administrador de aparatos y su canal de servicio, y lo arrancó", medido))
+fn lanzar_servicio(
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    admin: &Administrador,
+    manejadores: &mut Manejadores,
+    salida: &mut Option<Cliente>,
+) -> R {
+    let entregado = manejadores.tomar(ctx, programas, Some(admin), NOMBRE_CANAL)?;
+    *salida = Some(Cliente::nuevo(entregado.canal));
+    Ok(dice(entregado.que, entregado.medido))
 }
 
 /// Un tono de 440 Hz de un segundo, a 48 kHz, 16 bits y dos canales.

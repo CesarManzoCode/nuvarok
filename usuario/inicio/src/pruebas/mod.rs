@@ -13,6 +13,7 @@ pub mod errores;
 pub mod excepciones;
 pub mod fat;
 pub mod huesped;
+pub mod manejadores;
 pub mod manijas;
 pub mod mediciones;
 pub mod memoria;

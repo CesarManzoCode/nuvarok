@@ -61,21 +61,26 @@ fn principal(mut inicio: Inicio) -> i64 {
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
     // pide a él el aparato que toma y después se comprueban sus avisos.
     let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
+    // Los manejadores cuyos aparatos comparten grupo de aislamiento de la IOMMU
+    // corren juntos en un `anfitrión`; los demás, como programa propio. Cada
+    // sección de un manejador le pide su canal de servicio a este reparto, que
+    // lanza lo que haga falta en el lugar de esa sección.
+    let mut manejadores = pruebas::manejadores::Manejadores::planificar(&mut informe, administrador.as_ref());
     // El servicio de disco toma los controladores SATA por el administrador y
     // solo lee: en esta sección solo lee.
-    pruebas::disco::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    pruebas::disco::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
     // El servicio de red pide su Ethernet al administrador (por eso va después
     // de él y antes de la prueba de aparatos, que salta los ya entregados).
-    let _red = pruebas::red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    let _red = pruebas::red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
     pruebas::aparatos::ejecutar(&mut informe, &ctx, administrador.as_mut());
     // El servicio de sonido pide sus controladores al administrador, así que va
     // después de la prueba de aparatos (que entrega y devuelve el suyo).
-    pruebas::sonido::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    pruebas::sonido::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
     // El servicio USB toma los controladores xHCI por el administrador; va
     // después de la prueba de avisos, que cuenta las entregas del núcleo. Queda
     // corriendo hasta el final.
-    let _usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    let _usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.

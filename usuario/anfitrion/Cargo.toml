@@ -1,0 +1,25 @@
+[package]
+name = "anfitrion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "anfitrion"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+administrador = { path = "../administrador" }
+disco = { path = "../disco" }
+usb = { path = "../usb" }
+red = { path = "../red" }
+sonido = { path = "../sonido" }

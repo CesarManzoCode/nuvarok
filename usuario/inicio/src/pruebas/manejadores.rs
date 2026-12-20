@@ -1,0 +1,275 @@
+//! Cómo se lanzan los manejadores de aparatos (`disco`, `usb`, `red`,
+//! `sonido`): los que manejan aparatos de un mismo grupo de aislamiento de la
+//! IOMMU corren juntos en un `anfitrion`, que es el único dueño del grupo; los
+//! demás corren como programa propio.
+//!
+//! El reparto sale de la lista del administrador (`anfitrion::planificar`):
+//! cada manejador dice qué aparatos maneja (por clase: AHCI, xHCI, Ethernet
+//! Realtek, HD Audio) y los que comparten algún grupo quedan en el mismo
+//! proceso. Cada sección de pruebas de un manejador pide aquí su canal de
+//! servicio con `tomar`: si el manejador corre en un anfitrión que todavía no
+//! se lanzó, se lanza entonces con todos los de su conjunto (cada sección
+//! conserva el lugar que tenía en el orden de las pruebas); si ya corre, se le
+//! entrega el canal que quedó guardado. Las secciones siguen ejercitando cada
+//! manejador por su canal de servicio, igual que cuando corría solo.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use anfitrion::{MANEJADORES, aparatos_de, planificar};
+use biblioteca as nv;
+use nv::entrada::ProgramaInicial;
+use nv::interfaz::papel;
+use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
+use nv::tiempo::Instante;
+use nv::{Canal, Error};
+
+use super::administrador::Prueba as Administrador;
+use crate::ctx::Ctx;
+use crate::informe::{Con, Falla, Informe, dice, exigir};
+
+/// Un proceso lanzado y los manejadores (índices de `MANEJADORES`) que corren
+/// en él.
+struct Corriendo {
+    manejadores: Vec<usize>,
+    lanzado: Lanzado,
+}
+
+/// El reparto de los manejadores en procesos y lo que ya se lanzó.
+pub struct Manejadores {
+    /// Conjuntos de manejadores por proceso (`anfitrion::planificar`).
+    plan: Vec<Vec<usize>>,
+    lanzados: Vec<Corriendo>,
+    /// Extremos de cliente de los canales de servicio de manejadores que
+    /// ya corren (en un anfitrión) y cuya sección todavía no los pidió.
+    canales: Vec<(usize, Canal)>,
+}
+
+/// Lo que recibe una sección cuando pide su manejador.
+pub struct Entregado {
+    /// El extremo de cliente del canal de servicio del manejador.
+    pub canal: Canal,
+    /// El proceso donde corre (el del manejador o el de su anfitrión).
+    pub proceso: u64,
+    /// Qué se hizo para tenerlo corriendo.
+    pub que: String,
+    /// Lo medido al lanzar.
+    pub medido: String,
+}
+
+fn direccion(d: u32) -> String {
+    format!("{:04x}:{:02x}:{:02x}.{}", d >> 16, (d >> 8) & 0xff, (d >> 3) & 0x1f, d & 7)
+}
+
+fn nombres(plan_de: &[usize]) -> String {
+    let n: Vec<&str> = plan_de.iter().map(|&i| MANEJADORES[i].nombre).collect();
+    n.join(", ")
+}
+
+impl Manejadores {
+    /// Pide la lista al administrador y reparte los manejadores en procesos.
+    /// Sin administrador cada manejador queda solo (y su sección dirá que sin
+    /// administrador no tiene de dónde tomar sus aparatos).
+    pub fn planificar(informe: &mut Informe, administrador: Option<&Administrador>) -> Manejadores {
+        informe.seccion("manejadores de aparatos: qué comparte grupo de aislamiento");
+        let mut m = Manejadores { plan: (0..MANEJADORES.len()).map(|i| vec![i]).collect(), lanzados: Vec::new(), canales: Vec::new() };
+        informe.probar_con("Reparto de los manejadores en procesos (grupos de aislamiento de sus aparatos)", |detalle| {
+            let admin = administrador.ok_or_else(|| {
+                Falla::con_error(
+                    "el administrador de aparatos no está corriendo: sin su lista no se sabe qué grupos comparten los manejadores; cada uno queda solo",
+                    Error::EstadoIncorrecto,
+                )
+            })?;
+            let (lista, _) = admin.listar_actual()?;
+            for (i, manejador) in MANEJADORES.iter().enumerate() {
+                let suyos = aparatos_de(&lista, i);
+                if suyos.is_empty() {
+                    detalle.push(format!("{}: ningún aparato en la lista del administrador", manejador.nombre));
+                    continue;
+                }
+                let texto: Vec<String> = suyos
+                    .iter()
+                    .map(|a| format!("{} {} ({:04x}:{:04x}, grupo {})", a.nombre(), direccion(a.direccion), a.fabricante, a.aparato, a.grupo))
+                    .collect();
+                detalle.push(format!("{}: {}", manejador.nombre, texto.join("; ")));
+            }
+            m.plan = planificar(&lista);
+            let mut juntos = 0;
+            for conjunto in &m.plan {
+                if conjunto.len() > 1 {
+                    juntos += 1;
+                    detalle.push(format!("anfitrión con {}: comparten grupo de aislamiento", nombres(conjunto)));
+                } else {
+                    detalle.push(format!("{}: programa propio", nombres(conjunto)));
+                }
+            }
+            let total: usize = m.plan.iter().map(|c| c.len()).sum();
+            exigir(total == MANEJADORES.len(), || format!("el reparto cubre {} de {} manejadores", total, MANEJADORES.len()))?;
+            Ok(dice(
+                "comparó los grupos de aislamiento de los aparatos de cada manejador",
+                format!("{} procesos para {} manejadores, {} anfitriones", m.plan.len(), MANEJADORES.len(), juntos),
+            ))
+        });
+        m
+    }
+
+    /// El proceso donde corre un manejador ya lanzado.
+    fn proceso_de(&self, indice: usize) -> Result<u64, Falla> {
+        let c = self
+            .lanzados
+            .iter()
+            .find(|c| c.manejadores.contains(&indice))
+            .ok_or_else(|| Falla::texto(format!("{} no está corriendo", MANEJADORES[indice].nombre)))?;
+        c.lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")
+    }
+
+    /// El canal de servicio del manejador `nombre`, lanzando lo que haga falta:
+    /// su programa propio, o el anfitrión con todos los manejadores de su
+    /// conjunto si comparte grupo con otros.
+    pub fn tomar(
+        &mut self,
+        ctx: &Ctx,
+        programas: &[ProgramaInicial],
+        administrador: Option<&Administrador>,
+        nombre: &str,
+    ) -> Result<Entregado, Falla> {
+        let indice = anfitrion::indice_de(nombre).ok_or_else(|| Falla::texto(format!("«{}» no es un manejador conocido", nombre)))?;
+        if let Some(k) = self.canales.iter().position(|(i, _)| *i == indice) {
+            let (_, canal) = self.canales.remove(k);
+            let proceso = self.proceso_de(indice)?;
+            let anfitrion = self.lanzados.iter().find(|c| c.manejadores.contains(&indice)).map(|c| nombres(&c.manejadores)).unwrap_or_default();
+            return Ok(Entregado {
+                canal,
+                proceso,
+                que: format!("tomó su canal de servicio del anfitrión que ya lo corre ({})", anfitrion),
+                medido: format!("proceso {}", proceso),
+            });
+        }
+        if self.lanzados.iter().any(|c| c.manejadores.contains(&indice)) {
+            return Err(Falla::texto(format!("el canal de servicio de «{}» ya se entregó", nombre)));
+        }
+        let conjunto: Vec<usize> = self
+            .plan
+            .iter()
+            .find(|c| c.contains(&indice))
+            .cloned()
+            .ok_or_else(|| Falla::texto(format!("«{}» no está en el reparto de manejadores", nombre)))?;
+        if conjunto.len() == 1 { self.lanzar_solo(ctx, programas, administrador, indice) } else { self.lanzar_anfitrion(ctx, programas, administrador, indice, conjunto) }
+    }
+
+    fn lanzar_solo(
+        &mut self,
+        ctx: &Ctx,
+        programas: &[ProgramaInicial],
+        administrador: Option<&Administrador>,
+        indice: usize,
+    ) -> Result<Entregado, Falla> {
+        let m = &MANEJADORES[indice];
+        let programa = programas
+            .iter()
+            .find(|p| p.nombre == m.archivo)
+            .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", m.archivo), Error::NoEncontrado))?;
+        let largo = programa.memoria.tamano().en("MemoriaTamano")?;
+        let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
+        let mut entregas = vec![Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(m.nombre) }];
+        let con_admin = match administrador {
+            Some(a) => {
+                let canal = a.conexion_para_otro()?;
+                entregas.push(Entrega { manija: canal.en_manija(), papel: papel::CANAL, indice: 1, nombre: String::from(m.canal_administrador) });
+                true
+            }
+            None => false,
+        };
+        let inicio = Instante::ahora();
+        let archivo = Archivo { nombre: m.archivo, memoria: &programa.memoria, desplazamiento: 0, largo };
+        let lanzado = lanzar(ctx.grupo()?, m.nombre, &archivo, &[], entregas)
+            .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
+        let tardo = inicio.transcurrido();
+        let proceso = lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")?;
+        let medido = format!(
+            "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF; programa propio{}",
+            proceso,
+            lanzado.cargado.base,
+            lanzado.cargado.entrada,
+            tardo,
+            largo / 1024,
+            if con_admin { "" } else { ", sin conexión con el administrador" }
+        );
+        self.lanzados.push(Corriendo { manejadores: vec![indice], lanzado });
+        Ok(Entregado {
+            canal: nuestro,
+            proceso,
+            que: format!("cargó {} con su canal de servicio y una conexión con el administrador, y lo arrancó", m.archivo),
+            medido,
+        })
+    }
+
+    fn lanzar_anfitrion(
+        &mut self,
+        ctx: &Ctx,
+        programas: &[ProgramaInicial],
+        administrador: Option<&Administrador>,
+        indice: usize,
+        conjunto: Vec<usize>,
+    ) -> Result<Entregado, Falla> {
+        let programa = programas
+            .iter()
+            .find(|p| p.nombre == anfitrion::ARCHIVO)
+            .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", anfitrion::ARCHIVO), Error::NoEncontrado))?;
+        let largo = programa.memoria.tamano().en("MemoriaTamano")?;
+        let mut entregas: Vec<Entrega> = Vec::new();
+        let mut nuestros: Vec<(usize, Canal)> = Vec::new();
+        for (k, &i) in conjunto.iter().enumerate() {
+            let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
+            entregas.push(Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: k as u32, nombre: String::from(MANEJADORES[i].nombre) });
+            nuestros.push((i, nuestro));
+        }
+        if let Some(a) = administrador {
+            let canal = a.conexion_para_otro()?;
+            entregas.push(Entrega {
+                manija: canal.en_manija(),
+                papel: papel::CANAL,
+                indice: conjunto.len() as u32,
+                nombre: String::from(anfitrion::NOMBRE_CANAL_ADMINISTRADOR),
+            });
+        }
+        let inicio = Instante::ahora();
+        let archivo = Archivo { nombre: anfitrion::ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
+        let lanzado = lanzar(ctx.grupo()?, anfitrion::NOMBRE_PROCESO, &archivo, &[], entregas)
+            .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
+        let tardo = inicio.transcurrido();
+        let proceso = lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")?;
+        let medido = format!(
+            "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF; anfitrión de {}",
+            proceso,
+            lanzado.cargado.base,
+            lanzado.cargado.entrada,
+            tardo,
+            largo / 1024,
+            nombres(&conjunto)
+        );
+        let lista = nombres(&conjunto);
+        self.lanzados.push(Corriendo { manejadores: conjunto, lanzado });
+        let mut pedido: Option<Canal> = None;
+        for (i, canal) in nuestros {
+            if i == indice {
+                pedido = Some(canal);
+            } else {
+                self.canales.push((i, canal));
+            }
+        }
+        let canal = pedido.ok_or_else(|| Falla::texto("el conjunto del anfitrión no trae el manejador pedido"))?;
+        Ok(Entregado {
+            canal,
+            proceso,
+            que: format!(
+                "cargó {} con los canales de servicio de {} y una conexión con el administrador (comparten grupo de aislamiento: un solo dueño), y lo arrancó",
+                anfitrion::ARCHIVO,
+                lista
+            ),
+            medido,
+        })
+    }
+}
