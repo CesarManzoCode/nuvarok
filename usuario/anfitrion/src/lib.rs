@@ -49,6 +49,18 @@ pub const ARCHIVO: &str = "anfitrion.elf";
 /// Dice si un manejador maneja un aparato de la lista del administrador.
 pub type Usa = fn(&EntradaAparato) -> bool;
 
+/// Las conexiones que el anfitrión da a un manejador de las que lo unen con
+/// otro manejador de su mismo proceso.
+#[derive(Default)]
+pub struct Enlaces {
+    /// Para un manejador que es cliente de otro (`Manejador::cliente_de`): su
+    /// conexión con el servicio de ese otro, si corre en este proceso.
+    pub servicio: Option<Canal>,
+    /// Para un manejador que es servidor de otros: los extremos de las
+    /// conexiones que sus clientes del mismo proceso usan con él.
+    pub clientes: Vec<Canal>,
+}
+
 /// Un manejador que el anfitrión sabe correr.
 pub struct Manejador {
     /// Nombre de su canal de servicio (`papel::CANAL`), el mismo con que lo
@@ -62,11 +74,18 @@ pub struct Manejador {
     pub canal_administrador: &'static str,
     /// Qué aparatos de la lista maneja.
     pub usa: Usa,
+    /// Nombre del canal de servicio de otro manejador del que este es cliente
+    /// (`usb` lo es de `red`, para registrar las interfaces RNDIS). Si ese
+    /// otro corre en el mismo proceso, el anfitrión los une con un par de
+    /// canales (`Enlaces`); si no, `inicio` le pasa el canal a su programa
+    /// propio.
+    pub cliente_de: Option<&'static str>,
     /// Lo corre en el hilo que lo llama: canal de servicio, conexión con el
-    /// administrador (si la hay) y qué aparatos maneja el proceso entero
-    /// (la unión de los `usa` de todos los manejadores que corren juntos).
-    /// Solo vuelve si el servicio termina.
-    pub servir: fn(Canal, Option<Canal>, Vec<Usa>) -> i64,
+    /// administrador (si la hay), qué aparatos maneja el proceso entero
+    /// (la unión de los `usa` de todos los manejadores que corren juntos) y
+    /// sus enlaces con otros manejadores del proceso. Solo vuelve si el
+    /// servicio termina.
+    pub servir: fn(Canal, Option<Canal>, Vec<Usa>, Enlaces) -> i64,
 }
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
@@ -77,6 +96,7 @@ pub static MANEJADORES: [Manejador; 4] = [
         archivo: "disco.elf",
         canal_administrador: disco::NOMBRE_CANAL_ADMINISTRADOR,
         usa: disco::usa,
+        cliente_de: None,
         servir: servir_disco,
     },
     Manejador {
@@ -84,6 +104,7 @@ pub static MANEJADORES: [Manejador; 4] = [
         archivo: "usb.elf",
         canal_administrador: usb::NOMBRE_CANAL_ADMINISTRADOR,
         usa: usb::usa,
+        cliente_de: Some(red::NOMBRE_CANAL),
         servir: servir_usb,
     },
     Manejador {
@@ -91,6 +112,7 @@ pub static MANEJADORES: [Manejador; 4] = [
         archivo: "red.elf",
         canal_administrador: red::NOMBRE_CANAL_ADMINISTRADOR,
         usa: red::usa,
+        cliente_de: None,
         servir: servir_red,
     },
     Manejador {
@@ -98,6 +120,7 @@ pub static MANEJADORES: [Manejador; 4] = [
         archivo: "sonido.elf",
         canal_administrador: sonido::NOMBRE_CANAL_APARATOS,
         usa: sonido::usa,
+        cliente_de: None,
         servir: servir_sonido,
     },
 ];
@@ -115,21 +138,21 @@ fn sin_administrador(nombre: &str) -> i64 {
     -(nv::Error::NoEncontrado as i64)
 }
 
-fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>) -> i64 {
+fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, _enlaces: Enlaces) -> i64 {
     match administrador {
         Some(a) => disco::servir(canal, a),
         None => sin_administrador("disco"),
     }
 }
 
-fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>) -> i64 {
+fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => usb::servir(canal, a),
+        Some(a) => usb::servir(canal, a, enlaces.servicio),
         None => sin_administrador("usb"),
     }
 }
 
-fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>) -> i64 {
+fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, _enlaces: Enlaces) -> i64 {
     match administrador {
         Some(a) => sonido::servir(canal, a),
         None => sin_administrador("sonido"),
@@ -138,9 +161,9 @@ fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>)
 
 /// La Ethernet no se toca si su grupo tiene almacenamiento, pantalla o USB que
 /// maneja otro dueño; lo que maneja este proceso no cuenta.
-fn servir_red(canal: Canal, administrador: Option<Canal>, propios: Vec<Usa>) -> i64 {
+fn servir_red(canal: Canal, administrador: Option<Canal>, propios: Vec<Usa>, enlaces: Enlaces) -> i64 {
     let vecino: red::VecinoPropio = Box::new(move |e: &EntradaAparato| propios.iter().any(|usa| usa(e)));
-    red::servir_en_anfitrion(canal, administrador, Some(vecino))
+    red::servir_en_anfitrion(canal, administrador, Some(vecino), enlaces.clientes)
 }
 
 /// Los aparatos de la lista que maneja el manejador `indice` (por la tabla).

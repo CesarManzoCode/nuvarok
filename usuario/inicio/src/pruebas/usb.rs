@@ -16,7 +16,7 @@ use biblioteca as nv;
 use nv::consola::color;
 use nv::entrada::ProgramaInicial;
 use nv::tiempo::{Duracion, Instante};
-use nv::{Error, println};
+use nv::{Canal, Error, println};
 use usb::{
     Cliente, EntradaUsb, NOMBRE_CANAL, estado_tecla, mascara, nombre_clase, nombre_tecla, nombre_velocidad, tipo_entrada,
     tipo_evento,
@@ -24,6 +24,7 @@ use usb::{
 
 use super::administrador::Prueba as Administrador;
 use super::manejadores::Manejadores;
+use super::red::Prueba as PruebaRed;
 use crate::apoyo::plazo_ms;
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
@@ -40,17 +41,26 @@ pub struct Prueba {
     cliente: Cliente,
 }
 
+impl Prueba {
+    /// La conexión de esta sección con el servicio (la usan las pruebas del
+    /// celular por RNDIS).
+    pub fn cliente(&self) -> &Cliente {
+        &self.cliente
+    }
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,
     programas: &[ProgramaInicial],
     administrador: Option<&Administrador>,
+    red: Option<&PruebaRed>,
     manejadores: &mut Manejadores,
 ) -> Option<Prueba> {
     informe.seccion("USB (servicio en modo usuario)");
     let mut lanzamiento: Option<Cliente> = None;
     informe.probar("Lanzar el servicio USB (xHCI en modo usuario, con DMA por la IOMMU)", || {
-        lanzar_servicio(ctx, programas, administrador, manejadores, &mut lanzamiento)
+        lanzar_servicio(ctx, programas, administrador, red, manejadores, &mut lanzamiento)
     });
     let mut cliente = lanzamiento?;
     cliente.espera = Duracion::desde_s(20);
@@ -69,11 +79,21 @@ fn lanzar_servicio(
     ctx: &Ctx,
     programas: &[ProgramaInicial],
     administrador: Option<&Administrador>,
+    red: Option<&PruebaRed>,
     manejadores: &mut Manejadores,
     salida: &mut Option<Cliente>,
 ) -> R {
     let administrador = administrador.ok_or_else(|| Falla::texto("el administrador de aparatos no está corriendo: el servicio USB no puede pedirle los controladores"))?;
-    let entregado = manejadores.tomar(ctx, programas, Some(administrador), NOMBRE_CANAL)?;
+    // La conexión con `red` es opcional: sin ella las interfaces RNDIS se listan y no se
+    // registran. Solo se abre si `usb` corre como programa propio; en un anfitrión con
+    // `red`, el anfitrión los une él mismo.
+    let mut conectar_red = || -> Result<Option<Canal>, Falla> {
+        match red {
+            Some(r) => Ok(Some(r.conectar_canal()?)),
+            None => Ok(None),
+        }
+    };
+    let entregado = manejadores.tomar_con_servicio(ctx, programas, Some(administrador), NOMBRE_CANAL, &mut conectar_red)?;
     *salida = Some(Cliente::nuevo(entregado.canal));
     Ok(dice(entregado.que, entregado.medido))
 }

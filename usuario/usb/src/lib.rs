@@ -68,6 +68,10 @@ pub const NOMBRE_CANAL: &str = "usb";
 /// Nombre del canal que lleva a una conexión con el administrador de aparatos
 /// en el mensaje inicial (`papel::CANAL`).
 pub const NOMBRE_CANAL_ADMINISTRADOR: &str = "administrador";
+/// Nombre del canal que lleva a una conexión con el servicio `red` en el
+/// mensaje inicial (`papel::CANAL`). Es opcional: sin él, las interfaces
+/// RNDIS se listan pero no se registran en la red.
+pub const NOMBRE_CANAL_RED: &str = "red";
 
 /// Operaciones.
 pub mod operacion {

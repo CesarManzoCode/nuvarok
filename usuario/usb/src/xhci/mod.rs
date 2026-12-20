@@ -256,6 +256,9 @@ pub struct Controlador {
     pub siguiente_td: u64,
     /// Una interrupción llegó desde la última vez que se sirvió.
     pub interrupcion_pendiente: bool,
+    /// Otra manija del puerto del servicio: los manejadores de clase observan
+    /// por ella sus canales (`ContextoClase::observar`).
+    pub puerto_servicio: Puerto,
 }
 
 /// Duerme `us` microsegundos.
@@ -365,6 +368,7 @@ impl Controlador {
         let cmd_anillo = Anillo::nuevo(&mut pool, TRB_ANILLO_GRANDE).map_err(|e| e.en("anillo de órdenes"))?;
         let eventos = AnilloEventos::nuevo(&mut pool, TRB_ANILLO_GRANDE).map_err(|e| e.en("anillo de eventos"))?;
 
+        let puerto_servicio = Puerto::desde_manija(puerto.duplicar_igual().en("ObjetoDuplicar (puerto del servicio)")?);
         let mut c = Controlador {
             indice,
             nombre,
@@ -405,6 +409,7 @@ impl Controlador {
             en_marcha: false,
             siguiente_td: 1,
             interrupcion_pendiente: false,
+            puerto_servicio,
         };
         c.reiniciar()?;
         c.programar(puerto, clave)?;

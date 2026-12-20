@@ -175,10 +175,11 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] USB 2 y USB 3 en modo usuario: controladores xHCI, concentradores, HID (teclado y ratón) y capa de clases para las que vengan (`usb`, I-027); compilado y probado en `inicio`, falta su primera prueba en la máquina real
 - [x] Ahorro de energía de los enlaces PCIe (ASPM) con política elegida desde `politica-energia` (`aspm`, I-024)
 - [x] Hibernación (S4): instantánea en el núcleo, formato compartido y restauración en el cargador UEFI; falta el programa que escribe la imagen en el disco (`hibernacion`, I-024)
-- [x] Anfitrión de manejadores: `disco`, `usb`, `red` y `sonido` exponen su servicio como `servir` y los que comparten grupo de aislamiento corren juntos en `anfitrion.elf`, que es el único dueño del grupo; el administrador acepta conexiones del mismo dueño (`anfitrion`, I-012, E-045, E-046); compila, sin probar en la máquina real
 - [x] Pila sombra del procesador (CET) del núcleo y de los hilos de usuario, con #CP mostrado completo (`pila-sombra`, I-022)
 - [x] Registro de eventos de seguridad con lectura y avisos por paquete, y canarios de pila del compilador y al pie de cada pila del núcleo (`seguridad`, I-022)
 - [x] Volcado de memoria del fallo del núcleo, entregado a `inicio` en el arranque siguiente (`volcado`, I-022)
+- [x] Anfitrión de manejadores: `disco`, `usb`, `red` y `sonido` exponen su servicio como `servir` y los que comparten grupo de aislamiento corren juntos en `anfitrion.elf`, que es el único dueño del grupo; el administrador acepta conexiones del mismo dueño; da a `usb` su conexión con `red` cuando corren juntos (`anfitrion`, I-012, E-045, E-046); compila, sin probar en la máquina real
+- [x] Red por el celular Samsung (RNDIS por USB, `04e8:6864`): clase `rndis` en el servicio `usb` que registra su interfaz en el servicio `red`, y sección de pruebas en `inicio` (DHCP y ping a la puerta de enlace); `usb` recibe su conexión con `red` del anfitrión (si comparten proceso) o de `inicio` (`usb`, `red`, `anfitrion`, `inicio`, I-031, E-042, E-043); compila, sin probar con el celular
 
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU

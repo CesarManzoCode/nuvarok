@@ -46,7 +46,11 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   `sonido`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-  constantes: `disco::usa`, `usb::usa`, `red::usa`, `sonido::usa`) y `servir`.
+  constantes: `disco::usa`, `usb::usa`, `red::usa`, `sonido::usa`), `cliente_de` (el
+  nombre del canal de servicio de otro manejador del que este es cliente:
+  `usb` lo es de `red`, para registrar las interfaces RNDIS) y `servir`, que
+  además de su canal, su conexión con el administrador y los aparatos del
+  proceso recibe sus `Enlaces`.
   Un manejador nuevo se agrega aquí y queda cubierto por el reparto.
 - `planificar(lista)`: reparte los manejadores en conjuntos. Dos manejadores
   quedan juntos si algún aparato de uno y alguno del otro son el mismo o
@@ -55,6 +59,10 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   primer índice. Uno de un solo manejador corre como programa propio; uno de
   varios, en un anfitrión. Un manejador sin aparatos en la lista queda solo.
   `aparatos_de` da los aparatos de un manejador.
+- `Enlaces`: las conexiones que el anfitrión da a un manejador de las que lo
+  unen con otro de su proceso: `servicio` (para un cliente: su conexión con el
+  servicio de aquel) y `clientes` (para un servidor: los extremos que sus
+  clientes del mismo proceso usan con él).
 - `NOMBRE_CANAL_ADMINISTRADOR` (`administrador`), `NOMBRE_PROCESO`
   (`anfitrion`) y `ARCHIVO` (`anfitrion.elf`).
 
@@ -74,15 +82,25 @@ el administrador, abre con `CONECTAR_MISMO_DUENO` una conexión por manejador
 corre cada manejador en un hilo con 1 MiB de pila (la del hilo principal de
 cualquier programa), con la función `servir` de su biblioteca: el mismo código
 que cada uno corre como programa propio. Cada manejador recibe además la lista
-de aparatos que maneja el proceso entero. El hilo principal espera a todos: el
+de aparatos que maneja el proceso entero. Si un manejador con `cliente_de`
+(`usb`) corre junto con el servidor que nombra (`red`), crea un par de canales
+y da un extremo al cliente (como su conexión con ese servicio) y el otro al
+servidor, que lo atiende como una conexión más; si el servidor no está en el
+proceso, el cliente no recibe conexión y sigue sin ella (`inicio` se la pasa
+solo cuando el cliente corre como programa propio). El hilo principal espera a todos: el
 proceso vive mientras viva algún manejador y termina con el primer código
 distinto de 0 (o 0). Cada manejador escribe sus propios fallos; el anfitrión
 escribe cuál terminó y con qué código.
 
 ### Qué cambia para cada manejador
-- `disco`, `usb`, `sonido`: nada. Es el mismo `servir`.
+- `disco`, `sonido`: nada. Es el mismo `servir`.
+- `usb`: recibe, si `red` corre en el mismo anfitrión, su conexión con `red`
+  (`usb::servir(canal, administrador, Some(red))`); con ella registra las
+  interfaces RNDIS del celular. Sin `red` en el proceso, `servir(.., None)`.
 - `red`: recibe `VecinoPropio` (`red::servir_en_anfitrion`), que dice si una
-  función del grupo de la Ethernet la maneja este proceso (`servir_red`).
+  función del grupo de la Ethernet la maneja este proceso (`servir_red`), y
+  los extremos de las conexiones de `usb` (`Enlaces::clientes`), que atiende
+  como cualquier otro cliente.
   Su regla de `grupo_seguro` no cuenta esas funciones; las demás de
   almacenamiento, pantalla o USB siguen impidiéndole tomar la Ethernet.
 - Las secciones de prueba de cada manejador en `inicio` siguen hablándole por

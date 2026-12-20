@@ -281,6 +281,7 @@ impl Servicio {
         canal: Canal,
         canal_administrador: Option<Canal>,
         vecino_propio: Option<VecinoPropio>,
+        conexiones_propias: Vec<Canal>,
     ) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         let ahora = monotonico();
@@ -304,6 +305,11 @@ impl Servicio {
             diario: Vec::new(),
         };
         s.agregar_conexion(canal).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
+        // Las conexiones que el anfitrión le da de otros manejadores de su
+        // proceso (por ejemplo `usb`) son clientes como cualquier otro.
+        for propia in conexiones_propias {
+            s.agregar_conexion(propia).map_err(|e| ("ObjetoEsperarAsincrono (conexión del anfitrión)", e))?;
+        }
         s.descubrir_integradas();
         Ok(s)
     }
