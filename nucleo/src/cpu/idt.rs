@@ -167,6 +167,10 @@ fn atender_interrupcion(marco: &mut MarcoInterrupcion, vector: u8, datos: &percp
         return;
     }
     datos.interrupciones_atendidas.fetch_add(1, Ordering::Relaxed);
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::INTERRUPCIONES, crate::medicion::traza::tipo::INTERRUPCION, u64::from(vector), 0);
+    if matches!(vector, VECTOR_REPROGRAMAR | VECTOR_LLAMADA_REMOTA | VECTOR_PARADA | VECTOR_REVISAR) {
+        crate::medicion::traza::registrar(crate::medicion::traza::categoria::IPIS, crate::medicion::traza::tipo::IPI_RECIBIDA, u64::from(vector), 0);
+    }
     match vector {
         VECTOR_TEMPORIZADOR => crate::reloj::temporizadores::interrupcion(),
         VECTOR_REPROGRAMAR => datos.reprogramar_pendiente().store(true, Ordering::Release),

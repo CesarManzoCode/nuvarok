@@ -384,6 +384,7 @@ pub fn reposo(esperado_ns: u64) {
     }
     let estado = &tabla.estados[elegido];
     cuentas.actual.store(u32::from(estado.tipo), Ordering::Relaxed);
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::ENERGIA, crate::medicion::traza::tipo::CAMBIO_DE_ESTADO, u64::from(estado.tipo), 0);
     let inicio = registros::leer_tsc();
     let habilitadas = entrar(tabla, estado);
     let fin = registros::leer_tsc();

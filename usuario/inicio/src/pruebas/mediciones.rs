@@ -15,7 +15,7 @@ use nv::Hilo;
 
 use crate::apoyo::mib;
 use crate::ctx::Ctx;
-use crate::informe::{Con, Informe, R, dice, exigir};
+use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
 pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
     informe.seccion("mediciones y registro");
@@ -200,12 +200,68 @@ fn trazas(ctx: &Ctx) -> R {
     ))
 }
 
+/// Una entrada del registro del núcleo ya separada (formato de `RegistroLeer`:
+/// secuencia u64, instante i64, CPU u16, nivel u8, reservado u8, largo u32 y
+/// el texto UTF-8).
+struct Entrada {
+    secuencia: u64,
+    instante_ns: i64,
+    cpu: u16,
+    nivel: u8,
+    texto: String,
+}
+
+const CABECERA_ENTRADA: usize = 24;
+const LARGO_MAXIMO_TEXTO: usize = 512;
+
+/// Separa las entradas de un bloque leído. Falla si alguna no respeta el formato.
+fn separar(bloque: &[u8], entradas: &mut Vec<Entrada>) -> Result<usize, Falla> {
+    let mut posicion = 0usize;
+    let mut cuantas = 0usize;
+    while posicion < bloque.len() {
+        exigir(bloque.len() - posicion >= CABECERA_ENTRADA, || {
+            format!("quedan {} bytes sueltos al final del bloque, menos que una cabecera", bloque.len() - posicion)
+        })?;
+        let cabecera = &bloque[posicion..posicion + CABECERA_ENTRADA];
+        let palabra = |desde: usize| {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&cabecera[desde..desde + 8]);
+            b
+        };
+        let secuencia = u64::from_le_bytes(palabra(0));
+        let instante_ns = i64::from_le_bytes(palabra(8));
+        let cpu = u16::from_le_bytes([cabecera[16], cabecera[17]]);
+        let nivel = cabecera[18];
+        let largo = u32::from_le_bytes([cabecera[20], cabecera[21], cabecera[22], cabecera[23]]) as usize;
+        exigir(nivel <= 3, || format!("la entrada {} tiene nivel {}", secuencia, nivel))?;
+        exigir(largo <= LARGO_MAXIMO_TEXTO, || format!("la entrada {} dice medir {} bytes", secuencia, largo))?;
+        let inicio_texto = posicion + CABECERA_ENTRADA;
+        exigir(inicio_texto + largo <= bloque.len(), || {
+            format!("la entrada {} se corta en el borde del bloque", secuencia)
+        })?;
+        let texto = core::str::from_utf8(&bloque[inicio_texto..inicio_texto + largo])
+            .map_err(|_| Falla::texto(format!("el texto de la entrada {} no es UTF-8", secuencia)))?;
+        if let Some(anterior) = entradas.last() {
+            exigir(secuencia > anterior.secuencia, || {
+                format!("la entrada {} viene después de la {}", secuencia, anterior.secuencia)
+            })?;
+        }
+        entradas.push(Entrada { secuencia, instante_ns, cpu, nivel, texto: String::from(texto) });
+        if entradas.len() > 8 {
+            entradas.remove(0);
+        }
+        posicion = inicio_texto + largo;
+        cuantas += 1;
+    }
+    Ok(cuantas)
+}
+
 fn registro(ctx: &Ctx, detalle: &mut Vec<String>) -> R {
-    const COLA: usize = 2048;
     let raiz = ctx.raiz()?;
     let mut secuencia = 0u64;
     let mut total = 0usize;
-    let mut cola: Vec<u8> = Vec::new();
+    let mut cuantas = 0usize;
+    let mut ultimas: Vec<Entrada> = Vec::new();
     let mut buffer = vec![0u8; 4096];
     for _ in 0..4096 {
         let (leidos, siguiente) = raiz.registro_leer(secuencia, &mut buffer).en("RegistroLeer")?;
@@ -213,26 +269,36 @@ fn registro(ctx: &Ctx, detalle: &mut Vec<String>) -> R {
             break;
         }
         total += leidos;
-        cola.extend_from_slice(&buffer[..leidos]);
-        if cola.len() > COLA {
-            let sobra = cola.len() - COLA;
-            cola.drain(..sobra);
-        }
+        cuantas += separar(&buffer[..leidos], &mut ultimas)?;
         exigir(siguiente > secuencia, || {
             format!("la secuencia no avanza ({} → {})", secuencia, siguiente)
         })?;
         secuencia = siguiente;
     }
     exigir(total > 0, || "el registro del núcleo está vacío".into())?;
-    let texto = String::from_utf8_lossy(&cola).into_owned();
-    let lineas: Vec<&str> = texto.lines().collect();
-    let desde = lineas.len().saturating_sub(8);
-    for linea in &lineas[desde..] {
-        detalle.push(format!("registro: {}", linea));
+    for entrada in &ultimas {
+        let nivel = match entrada.nivel {
+            0 => "error",
+            1 => "aviso",
+            2 => "info",
+            _ => "depurar",
+        };
+        let primera_linea = entrada.texto.lines().next().unwrap_or("");
+        detalle.push(format!(
+            "registro #{} [{} cpu{} {}] {}",
+            entrada.secuencia,
+            Duracion::desde_ns(entrada.instante_ns.max(0) as u64),
+            entrada.cpu,
+            nivel,
+            primera_linea
+        ));
     }
     Ok(dice(
-        "leyó el registro del núcleo completo de a 4 KiB",
-        format!("{} bytes en total hasta la secuencia {}; últimas líneas debajo", total, secuencia),
+        "leyó el registro del núcleo completo de a 4 KiB y separó cada entrada",
+        format!(
+            "{} entradas bien formadas, {} bytes en total hasta la secuencia {}; las últimas debajo",
+            cuantas, total, secuencia
+        ),
     ))
 }
 

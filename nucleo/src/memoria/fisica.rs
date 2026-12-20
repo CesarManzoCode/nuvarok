@@ -828,6 +828,7 @@ pub fn reservar(orden: u32, zona: Zona) -> Result<DirFisica, Error> {
     for intento in 0..2 {
         if let Some(indice) = tomar_de_zonas(orden, zona) {
             marcar_entregado(indice, orden, EstadoMarco::Nucleo);
+            crate::medicion::traza::registrar(crate::medicion::traza::categoria::MEMORIA, crate::medicion::traza::tipo::RESERVA_PAGINAS, 1 << orden, orden);
             return Ok(direccion_de_indice(indice));
         }
         if intento == 0 {
@@ -860,6 +861,7 @@ pub fn reservar_pagina() -> Result<DirFisica, Error> {
         }
     };
     marcar_entregado(indice, 0, EstadoMarco::Nucleo);
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::MEMORIA, crate::medicion::traza::tipo::RESERVA_PAGINAS, 1, 0);
     Ok(direccion_de_indice(indice))
 }
 
@@ -1067,6 +1069,7 @@ fn validar_liberacion(dir: DirFisica, orden: u8) -> (u32, EstadoMarco) {
 pub fn liberar_pagina(dir: DirFisica) {
     let (indice, estado) = validar_liberacion(dir, 0);
     contar(estado, -1);
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::MEMORIA, crate::medicion::traza::tipo::LIBERACION_PAGINAS, 1, 0);
     let m = marco_de_indice(indice);
 
     if FALTAN_EMERGENCIA.load(Ordering::Relaxed) > 0 {
@@ -1100,6 +1103,7 @@ pub fn liberar(dir: DirFisica, orden: u32) {
     }
     let (_, estado) = validar_liberacion(dir, orden as u8);
     contar(estado, -(1i64 << orden));
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::MEMORIA, crate::medicion::traza::tipo::LIBERACION_PAGINAS, 1 << orden, orden);
     let pfn = dir.0 / PAGINA;
     marcar_libres(pfn, pfn + (1u64 << orden));
     let zona = zona_de_pfn(pfn);

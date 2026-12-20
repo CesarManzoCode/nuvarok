@@ -46,10 +46,10 @@ qué hizo, lo medido (tiempos, cuentas, direcciones) y `bien` con su duración, 
 pueden salir líneas de detalle en gris.
 
 **Nunca se detiene en una falla.** Cada prueba devuelve su resultado y el
-informe sigue. Al final escribe el resumen (cuántas bien, cuántas con fallo,
-cuántas no soportadas y cuáles), provoca el fallo no atendido de un hijo y se
-queda escribiendo una línea por segundo, con cadencia fija, con el tiempo
-encendido y la memoria libre.
+informe sigue. Al final provoca el fallo no atendido de un hijo (como una
+prueba más), escribe el resumen (cuántas bien, cuántas con fallo, cuántas no
+soportadas y cuáles) y se queda reescribiendo cada segundo, con cadencia fija
+y en el mismo renglón, el tiempo encendido y la memoria libre (E-016).
 
 **Procesos hijos sin programa en disco.** No existe forma de pasarle manijas
 iniciales a un proceso hijo (`ProcesoIniciar` solo entrega dos valores), así
@@ -112,7 +112,8 @@ por el código de salida del hijo.
   restaura), `RelojParedAjustar` sin corrección, eventos de energía.
 - `mediciones`: `MedicionesSistema`, `MedicionesCpu` de cada CPU, contadores
   de rendimiento (instrucciones y ciclos de un bucle conocido), trazas
-  (activar, leer cada CPU, desactivar), `RegistroLeer` con las últimas líneas,
+  (activar, leer cada CPU, desactivar), `RegistroLeer` separando cada entrada
+  con su formato y mostrando las últimas,
   `AzarObtener` y `AzarAgregar`.
 - `virtualizacion`: máquina virtual y procesador virtual que ejecuta `hlt`,
   esperando el código de salida de SVM de la intercepción de `hlt`; si la
@@ -153,12 +154,14 @@ mide.
 - **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.
-- **El fallo no atendido va después del resumen.** Su pantalla de fallo la
-  muestra el núcleo y puede tapar lo escrito antes; el resumen ya está dicho
-  y el registro del núcleo lo conserva.
-- **La línea por segundo hace subir lo anterior fuera de la pantalla.** Para
-  releer una prueba, el registro del núcleo conserva todo lo escrito por la
-  consola.
+- **El resumen va al final de todo (E-016).** La consola no tiene retroceso:
+  lo que sale después del resumen lo empuja fuera de la pantalla. Por eso el
+  fallo no atendido, cuya pantalla de fallo ocupa muchas líneas, va antes, y
+  la línea por segundo se reescribe en el mismo renglón con `\r`.
+- **`PantallaObtener` suelta la pantalla al terminar** (cierra la manija y
+  desmapea): mientras el programa la tiene, la consola no dibuja (E-014).
+- **`RegistroLeer` entrega entradas con cabecera binaria**: se separan con su
+  formato antes de mostrar el texto (E-015).
 - **Los hijos no tienen memoria dinámica ni biblioteca**: son código de
   máquina. Un hijo que haga más que lo ya hecho debe armarse con el
   ensamblador, no con funciones de Rust.

@@ -11,8 +11,8 @@
 //! - **una CPU**: cuenta todo lo que pasa en ella mientras esté habilitado;
 //! - **un hilo**: cuenta solo mientras ese hilo corre; el planificador avisa
 //!   cada cambio de hilo con `al_cambiar_hilo` y los contadores se descargan y
-//!   cargan ahí. Un conjunto de hilo habilitado empieza a contar la próxima vez
-//!   que el hilo entra a una CPU.
+//!   cargan ahí. Al habilitar un conjunto de hilo se carga enseguida en la CPU
+//!   donde ese hilo corre, si corre en alguna; si no, cuando entre a una.
 //!
 //! # Reglas
 //! - Un evento es el campo `PERF_CTL` sin sus bits de control: solo se admiten
@@ -173,7 +173,7 @@ impl Contadores {
     }
 
     /// Activa o detiene la cuenta. Un conjunto de CPU empieza ya; uno de hilo,
-    /// la próxima vez que el hilo entre a una CPU.
+    /// ya si su hilo corre ahora en alguna CPU, o cuando entre a una.
     pub fn controlar(&self, habilitar: bool) -> Result<(), Error> {
         let (cargado, era_habilitado) = {
             let mut estado = self.estado.lock();
@@ -186,6 +186,13 @@ impl Contadores {
         }
         match (habilitar, self.objetivo) {
             (true, Objetivo::Cpu(cpu)) => self.en_cpu(cpu, remoto_cargar),
+            // El hilo puede estar corriendo ya (por ejemplo, el mismo que
+            // habilita): se carga en la CPU donde corre. Si no corre en
+            // ninguna, lo carga `al_cambiar_hilo` cuando entre.
+            (true, Objetivo::Hilo(_)) => {
+                ipi::llamar_en_todas(remoto_cargar_si_corre, core::ptr::from_ref(self) as usize, true);
+                Ok(())
+            }
             (false, _) if cargado != SIN_CPU => self.en_cpu(cargado, remoto_descargar),
             _ => Ok(()),
         }
@@ -260,6 +267,25 @@ fn conjunto_de(dato: usize) -> &'static Contadores {
 
 fn remoto_cargar(dato: usize) {
     let conjunto = conjunto_de(dato);
+    let mut estado = conjunto.estado.lock();
+    if estado.habilitado && estado.cargado_en == SIN_CPU {
+        conjunto.cargar_aqui(&mut estado);
+    }
+}
+
+/// Carga un conjunto de hilo en esta CPU si su hilo es el que corre aquí.
+/// Con interrupciones apagadas el hilo actual no cambia mientras se mira.
+fn remoto_cargar_si_corre(dato: usize) {
+    let conjunto = conjunto_de(dato);
+    let Objetivo::Hilo(id) = conjunto.objetivo else {
+        return;
+    };
+    let actual = crate::tareas::hilo_actual_crudo();
+    // SEGURIDAD: el hilo actual vive mientras corre en esta CPU, y con las
+    // interrupciones apagadas no deja de correr aquí.
+    if actual.is_null() || unsafe { &*actual }.id() != id {
+        return;
+    }
     let mut estado = conjunto.estado.lock();
     if estado.habilitado && estado.cargado_en == SIN_CPU {
         conjunto.cargar_aqui(&mut estado);

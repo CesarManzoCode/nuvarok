@@ -71,8 +71,9 @@ struct Estado {
     pantalla: Option<Consola<'static>>,
     /// Framebuffer que entregó el firmware, para darlo a un programa.
     firmware: Option<Pantalla>,
-    /// Un programa tomó la pantalla: la consola sigue por el puerto serie y el
-    /// registro, y vuelve a dibujar solo para la pantalla de fallos.
+    /// Un programa tomó la pantalla: la consola guarda el texto en sus celdas
+    /// sin dibujarlo, sigue por el puerto serie y el registro, y vuelve a
+    /// dibujar cuando el programa la suelta o para la pantalla de fallos.
     cedida: bool,
     columnas: usize,
     filas: usize,
@@ -96,9 +97,8 @@ impl Estado {
 
 impl fmt::Write for Estado {
     fn write_str(&mut self, texto: &str) -> fmt::Result {
-        if !self.cedida
-            && let Some(pantalla) = self.pantalla.as_mut()
-        {
+        if let Some(pantalla) = self.pantalla.as_mut() {
+            // Cedida, la consola está oculta: el texto queda en las celdas.
             let _ = pantalla.write_str(texto);
         }
         self.serie.enviar(texto.as_bytes());
@@ -203,12 +203,39 @@ pub fn pantalla_firmware() -> Option<Pantalla> {
 }
 
 /// Un programa tomó la pantalla (`PantallaObtener`): la consola deja de
-/// dibujar en ella (la barra incluida) y sigue por el puerto serie y el
-/// registro. Solo la pantalla de fallos vuelve a dibujar.
+/// dibujar en ella (la barra incluida); lo que se escribe queda en sus celdas
+/// y sigue por el puerto serie y el registro. Vuelve a dibujar con
+/// `recuperar_pantalla` o para la pantalla de fallos.
 pub fn ceder_pantalla() {
-    let ya = core::mem::replace(&mut CONSOLA.lock().cedida, true);
+    let ya = {
+        let mut estado = CONSOLA.lock();
+        let ya = core::mem::replace(&mut estado.cedida, true);
+        if let Some(pantalla) = estado.pantalla.as_mut() {
+            pantalla.ocultar(true);
+        }
+        ya
+    };
     if !ya {
         crate::info!("consola: un programa tomó la pantalla; el núcleo sigue por el puerto serie y el registro");
+    }
+}
+
+/// El programa soltó la pantalla: la consola la recupera y la redibuja
+/// entera desde sus celdas, con lo escrito mientras no la tenía.
+pub fn recuperar_pantalla() {
+    let era = {
+        let mut estado = CONSOLA.lock();
+        let era = core::mem::replace(&mut estado.cedida, false);
+        if let Some(pantalla) = estado.pantalla.as_mut() {
+            pantalla.ocultar(false);
+        }
+        if era {
+            limpiar_barra(&mut estado);
+        }
+        era
+    };
+    if era {
+        crate::info!("consola: el programa soltó la pantalla; el núcleo vuelve a dibujar en ella");
     }
 }
 
@@ -307,6 +334,7 @@ pub fn limpiar_para_panico() {
     // La pantalla de fallos se dibuja aunque un programa tuviera la pantalla.
     estado.cedida = false;
     if let Some(pantalla) = estado.pantalla.as_mut() {
+        pantalla.ocultar(false);
         // Colores ANSI estándar: texto blanco brillante sobre fondo azul.
         let _ = pantalla.write_str("\x1b[0;97;44m");
         pantalla.limpiar();

@@ -171,6 +171,11 @@ arriba. El texto de los mensajes de pánico.
 - **RFLAGS iniciales (E-008).** Todo hilo de usuario arranca con
   `banderas_seguras(0)`: solo IF y el bit reservado 1. `BANDERAS_USUARIO` es
   la máscara de lo que un programa puede elegir, nunca un valor inicial.
+- **Bases de FS y GS antes de arrancar (E-013).** Un hilo creado y sin
+  arrancar acepta que se lean y fijen sus bases (`con_bases_sin_arrancar`);
+  `arrancar` las toma con el mismo candado y son las del hilo en su primera
+  instrucción. La biblioteca fija la base de FS de cada hilo antes de
+  arrancarlo.
 - Constantes calculadas al compilar ([E-004](../errores/E-004.md)): cada una lleva una comprobación `const` de su rango esperado; si la comprobación falla, se revisa el cálculo, no el rango.
 - Orden de candados, de afuera hacia adentro: `Cerrojo` → cubetas de futex
   (por índice) → lista de hilos de un proceso → llave de herencia →

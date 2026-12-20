@@ -209,6 +209,7 @@ pub fn despachar(marco: &mut MarcoInterrupcion) {
         return;
     }
     let numero = marco.rax;
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::LLAMADAS, crate::medicion::traza::tipo::LLAMADA, numero, 0);
     let resultado = if numero >= CANTIDAD_LLAMADAS as u64 {
         Err(Error::NoSoportado)
     } else {

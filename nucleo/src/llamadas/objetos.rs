@@ -271,11 +271,15 @@ pub fn objeto_leer_propiedad(marco: &mut MarcoInterrupcion) -> Resultado {
     }
 }
 
-/// Bases de FS y GS de `hilo`: las de la CPU si es el actual; si no, las
-/// guardadas, con el hilo detenido (`EstadoIncorrecto` si no lo está).
+/// Bases de FS y GS de `hilo`: las de la CPU si es el actual; las fijadas
+/// si todavía no arrancó; si no, las guardadas, con el hilo detenido
+/// (`EstadoIncorrecto` si no lo está).
 fn bases_de(hilo: &Arc<Hilo>) -> Result<(u64, u64), Error> {
     if Arc::ptr_eq(hilo, &tareas::hilo_actual()) {
         return Ok(crate::avisos::bases_actuales());
+    }
+    if let Some(bases) = hilo.con_bases_sin_arrancar(|fs, gs| (fs.load(Ordering::Acquire), gs.load(Ordering::Acquire))) {
+        return Ok(bases);
     }
     hilo.con_detenido(|estado| {
         (estado.fs_base.load(Ordering::Acquire), estado.gs_base.load(Ordering::Acquire))
@@ -293,6 +297,13 @@ fn fijar_base_de(hilo: &Arc<Hilo>, fs: bool, base: u64) -> Result<(), Error> {
         } else {
             crate::avisos::fijar_bases_actuales(fs_base, base)
         };
+    }
+    let sin_arrancar = hilo.con_bases_sin_arrancar(|fs_base, gs_base| {
+        let destino = if fs { fs_base } else { gs_base };
+        destino.store(base, Ordering::Release);
+    });
+    if sin_arrancar.is_some() {
+        return Ok(());
     }
     hilo.con_detenido(|estado| {
         let destino = if fs { estado.fs_base } else { estado.gs_base };
