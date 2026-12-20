@@ -45,8 +45,7 @@ pub fn cargar(firmware: &Firmware, elf: &Elf<'_>, azar: &mut Azar) -> Result<Nuc
 
     // Páginas físicas contiguas, en cero (así el bss y los huecos quedan en 0).
     let paginas = tamano / PAGINA;
-    let fisica = firmware
-        .reservar_en_cero(MEM_PROPIA_NUCLEO, paginas as usize)
+    let fisica = crate::memoria::reservar_propia_en_cero(firmware, comun::arranque::TipoRegion::Nucleo, paginas as usize)
         .map_err(|e| Fallo::nuevo(PASO, Causa::UefiEn("reservar la memoria de la imagen", e)))?;
 
     // Segmentos.

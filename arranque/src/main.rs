@@ -148,7 +148,9 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
     paso!("Registro persistente");
     let mut registro = 0u64;
     for direccion in DIRECCIONES_REGISTRO {
-        if firmware.reservar_paginas(RESERVA_EXACTA, MEM_PROPIA_REGISTRO, REGISTRO_PAGINAS, direccion).is_ok() {
+        if memoria::reservar_propia(&firmware, RESERVA_EXACTA, TipoRegion::RegistroPersistente, REGISTRO_PAGINAS, direccion)
+            .is_ok()
+        {
             registro = direccion;
             break;
         }
@@ -161,19 +163,16 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
 
     // Trampolín bajo 1 MiB.
     paso!("Página para el trampolín bajo 1 MiB");
-    let trampolin = firmware
-        .reservar_paginas(RESERVA_HASTA, MEM_PROPIA_TRAMPOLIN, 1, 0xF_FFFF)
+    let trampolin = memoria::reservar_propia(&firmware, RESERVA_HASTA, TipoRegion::Reservada, 1, 0xF_FFFF)
         .map_err(|e| Fallo::nuevo("Reservar el trampolín", Causa::UefiEn("página bajo 1 MiB", e)))?;
     hecho!("{:#x}", trampolin);
 
     // Pila e InfoArranque.
     paso!("Pila inicial e información de arranque");
-    let pila = firmware
-        .reservar_en_cero(MEM_PROPIA_DATOS, (PILA_BYTES / PAGINA) as usize)
+    let pila = memoria::reservar_propia_en_cero(&firmware, TipoRegion::DatosArranque, (PILA_BYTES / PAGINA) as usize)
         .map_err(|e| Fallo::nuevo("Reservar la pila", Causa::UefiEn("pila inicial", e)))?;
     let paginas_info = size_of::<InfoArranque>().div_ceil(PAGINA as usize);
-    let info_fisica = firmware
-        .reservar_en_cero(MEM_PROPIA_DATOS, paginas_info)
+    let info_fisica = memoria::reservar_propia_en_cero(&firmware, TipoRegion::DatosArranque, paginas_info)
         .map_err(|e| Fallo::nuevo("Reservar InfoArranque", Causa::UefiEn("estructura de información", e)))?;
     hecho!("pila {:#x}, información {:#x} ({} páginas)", pila, info_fisica, paginas_info);
 
@@ -195,8 +194,7 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
         paginas_pantalla,
     ) + ejecucion::paginas_de_tablas(&mapa_previo);
     paso!("Tablas de páginas");
-    let tablas_fisica = firmware
-        .reservar_en_cero(MEM_PROPIA_DATOS, paginas_tablas)
+    let tablas_fisica = memoria::reservar_propia_en_cero(&firmware, TipoRegion::DatosArranque, paginas_tablas)
         .map_err(|e| Fallo::nuevo("Reservar las tablas de páginas", Causa::UefiEn("tablas", e)))?;
     hecho!("{} páginas reservadas en {:#x}", paginas_tablas, tablas_fisica);
 
@@ -403,7 +401,7 @@ fn leer_paquete(firmware: &Firmware) -> Result<Paquete, Fallo> {
             let largo = copiar_opciones(leido.bytes(), &mut opciones)?;
             // El archivo ya no hace falta: se devuelven sus páginas.
             let paginas = (leido.tamano as usize).div_ceil(PAGINA as usize).max(1);
-            let _ = firmware.liberar_paginas(leido.fisica, paginas);
+            let _ = memoria::liberar_propia(firmware, leido.fisica, paginas);
             hecho!("{} bytes de opciones", largo);
         }
     }

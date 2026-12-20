@@ -11,8 +11,9 @@ arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nuc
 Todas las piezas del núcleo están escritas, integradas en `nucleo/src/main.rs`
 y compiladas en `imagen/nuvarok.img`. Primera prueba en la máquina real de
 César (2026-12-19): el cargador se congeló al salir de los servicios de
-arranque (E-006). La imagen lleva marcas en pantalla en ese tramo; falta la
-siguiente prueba para saber en qué llamada se detiene.
+arranque (E-006). Segunda prueba: el congelamiento está dentro de
+`ExitBootServices`, que no vuelve. La imagen actual pide toda la memoria propia
+del cargador como `LoaderData` en lugar de tipos propios; falta probarla.
 
 ## Hecho
 

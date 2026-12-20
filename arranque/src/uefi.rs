@@ -137,14 +137,6 @@ pub const MEM_MMIO: u32 = 11;
 pub const MEM_MMIO_PUERTOS: u32 = 12;
 pub const MEM_PERSISTENTE: u32 = 14;
 
-/// Tipos de memoria propios del cargador (el rango 0x80000000 en adelante lo
-/// reserva UEFI para cargadores de sistemas operativos). Así el mapa de memoria
-/// que devuelve el firmware ya distingue lo que el núcleo debe tratar distinto.
-pub const MEM_PROPIA_DATOS: u32 = 0x8000_0001;
-pub const MEM_PROPIA_NUCLEO: u32 = 0x8000_0002;
-pub const MEM_PROPIA_REGISTRO: u32 = 0x8000_0003;
-pub const MEM_PROPIA_TRAMPOLIN: u32 = 0x8000_0004;
-
 /// Atributo EFI_MEMORY_RUNTIME.
 pub const ATRIBUTO_EJECUCION: u64 = 1 << 63;
 /// Atributo EFI_MEMORY_WB (la región admite caché de escritura diferida).
@@ -466,15 +458,6 @@ impl Firmware {
         let e = unsafe { (self.servicios().reservar_paginas)(tipo_reserva, tipo_memoria, paginas, &mut obtenida) };
         resultado(e)?;
         Ok(obtenida)
-    }
-
-    /// Como `reservar_paginas` con cualquier dirección, y deja la memoria en cero.
-    pub fn reservar_en_cero(&self, tipo_memoria: u32, paginas: usize) -> Result<u64, Estado> {
-        let direccion = self.reservar_paginas(RESERVA_CUALQUIERA, tipo_memoria, paginas, 0)?;
-        // SEGURIDAD: el firmware acaba de entregar `paginas` páginas en `direccion`,
-        // mapeadas en identidad mientras duran los servicios de arranque.
-        unsafe { core::ptr::write_bytes(direccion as *mut u8, 0, paginas * PAGINA as usize) };
-        Ok(direccion)
     }
 
     pub fn liberar_paginas(&self, direccion: u64, paginas: usize) -> Result<(), Estado> {

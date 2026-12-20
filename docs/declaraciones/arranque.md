@@ -64,16 +64,25 @@ estado de UEFI con su nombre) y se detiene con `hlt`. No reinicia
 muestra completo.
 
 ### Tipos de memoria propios
-El cargador reserva con tipos de memoria de UEFI del rango de cargadores
-(`0x80000001` en adelante). Así el mapa que devuelve el firmware ya separa
-lo propio y se traduce sin tablas auxiliares:
+El cargador pide al firmware toda su memoria propia como `LoaderData`, un tipo
+estándar de UEFI ([E-006](../errores/E-006.md)): antes usaba tipos del rango
+de cargadores (`0x80000001` en adelante) y en la máquina real de César
+`ExitBootServices` no volvió. Cada reserva propia se anota en una lista del
+cargador (`memoria::reservar_propia`, `reservar_propia_en_cero`,
+`liberar_propia`) con el tipo de región que le toca, y al traducir el mapa los
+tramos de los descriptores `LoaderData` que son reservas propias toman ese
+tipo; el resto del descriptor conserva el suyo y los atributos son los del
+descriptor:
 
-| Tipo UEFI | Tipo de región |
+| Reserva propia | Tipo de región |
 |---|---|
-| `0x80000001` | `DatosArranque` (archivos, `InfoArranque`, tablas, pila) |
-| `0x80000002` | `Nucleo` |
-| `0x80000003` | `RegistroPersistente` |
-| `0x80000004` | `Reservada` (trampolín bajo 1 MiB) |
+| Archivos, `InfoArranque`, tablas de páginas, pila | `DatosArranque` |
+| Imagen del núcleo | `Nucleo` |
+| Registro persistente | `RegistroPersistente` |
+| Trampolín bajo 1 MiB | `Reservada` |
+
+| Tipo UEFI (fuera de las reservas propias) | Tipo de región |
+|---|---|
 | LoaderCode, LoaderData, BootServices\* | `Recuperable` |
 
 Conventional es `Libre`, ACPI reclaim es `AcpiRecuperable`, ACPI NVS es

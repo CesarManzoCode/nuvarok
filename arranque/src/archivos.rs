@@ -3,7 +3,7 @@
 
 use crate::fallo::{Causa, Fallo};
 use crate::uefi::*;
-use comun::arranque::{LARGO_NOMBRE, MAX_PROGRAMAS};
+use comun::arranque::{TipoRegion, LARGO_NOMBRE, MAX_PROGRAMAS};
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
@@ -126,13 +126,12 @@ impl Leido {
     }
 }
 
-/// Lee un archivo abierto completo a páginas de tipo `MEM_PROPIA_DATOS`.
+/// Lee un archivo abierto completo a páginas propias de tipo `DatosArranque`.
 pub fn leer_completo(firmware: &Firmware, archivo: &Archivo, paso: &'static str) -> Result<Leido, Fallo> {
     let tamano = archivo.tamano().map_err(|e| Fallo::nuevo(paso, Causa::UefiEn("tamaño del archivo", e)))?;
     let tamano_usize = usize::try_from(tamano).map_err(|_| Fallo::mensaje(paso, "archivo demasiado grande"))?;
     let paginas = tamano_usize.div_ceil(PAGINA as usize).max(1);
-    let fisica = firmware
-        .reservar_en_cero(MEM_PROPIA_DATOS, paginas)
+    let fisica = crate::memoria::reservar_propia_en_cero(firmware, TipoRegion::DatosArranque, paginas)
         .map_err(|e| Fallo::nuevo(paso, Causa::UefiEn("reservar memoria para el archivo", e)))?;
     let mut leido = 0usize;
     while leido < tamano_usize {
