@@ -70,6 +70,10 @@ pub mod orden {
     pub const INHIBIR: u32 = 6;
     pub const SUSCRIBIR: u32 = 7;
     pub const CONECTAR: u32 = 8;
+    /// Con el extremo de un canal conectado al servicio `hibernar`: la
+    /// conexión por donde se hiberna (`ESTADO_SUSPENSION` = 4). Reemplaza a la
+    /// anterior.
+    pub const HIBERNADOR: u32 = 9;
 }
 
 /// Perfiles de energía: ahorro, equilibrado y rendimiento, más uno fijo.
@@ -111,7 +115,9 @@ pub mod accion {
     pub const NINGUNA: u64 = 0;
     pub const APAGAR: u64 = 1;
     pub const REINICIAR: u64 = 2;
-    /// Suspender a RAM (el estado de `clave::ESTADO_SUSPENSION`).
+    /// Suspender en el estado de `clave::ESTADO_SUSPENSION`: a RAM (S3) por el
+    /// núcleo, o hibernar (4) por el servicio `hibernar` si se le dio la
+    /// conexión (`orden::HIBERNADOR`).
     pub const SUSPENDER: u64 = 3;
     /// Avisar a los suscritos que bloqueen la sesión (no duerme nada).
     pub const BLOQUEAR: u64 = 4;
@@ -217,7 +223,8 @@ pub mod clave {
     pub const ACCION_INACTIVIDAD: u32 = 7;
     /// Milisegundos sin actividad antes de la acción por inactividad (≥ 1).
     pub const PLAZO_INACTIVIDAD_MS: u32 = 8;
-    /// Estado de ACPI con que se suspende (1..=4; el núcleo hoy hace S3).
+    /// Estado de ACPI con que se suspende (1..=4; el núcleo hace S3; 4 se
+    /// pide al servicio `hibernar`).
     pub const ESTADO_SUSPENSION: u32 = 9;
     /// Segundos hasta despertar por la alarma del reloj al suspender (0 = no).
     pub const DESPERTAR_SEGUNDOS: u32 = 10;

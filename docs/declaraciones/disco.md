@@ -144,7 +144,8 @@ implementa `comun::bloques::AparatoBloques` (así [fat](fat.md) se monta sobre
 una partición real). `Objetivo::disco(n)` y `Objetivo::particion(n, p)`
 eligen el disco o una partición.
 
-**Escribir** (lo que usará la imagen de hibernación): con un `Cliente` de
+**Escribir** (lo que usa el servicio [hibernar](hibernar.md) para la imagen
+de hibernación): con un `Cliente` de
 todos los derechos, `escribir(Objetivo::particion(disco, p), lba, datos,
 fua)` o `escribir_memoria` para imágenes grandes, y después **`vaciar`**; la
 escritura solo está en el medio permanente cuando `vaciar` vuelve (o si se usó
@@ -152,6 +153,13 @@ escritura solo está en el medio permanente cuando `vaciar` vuelve (o si se usó
 que una partición ajena o el espacio fuera de ella no se alcanzan por
 equivocación. Un error de escritura se devuelve y el detalle sale en
 pantalla; la escritura que falló puede haber quedado a medias.
+
+### Quién escribe
+Hoy el único cliente que escribe es [hibernar](hibernar.md), por una conexión
+con todos los derechos que `inicio` abre de la conexión del lanzamiento, y
+solo en la partición GPT de hibernación de Nuvarok. Durante una hibernación
+este servicio queda sin congelar (`hibernar` lo nombra en `NO_CONGELAR`) y
+atiende las escrituras de la imagen mientras todo lo demás está congelado.
 
 ## Se toca libremente
 - Los textos de los mensajes y de los registros de error.
@@ -186,6 +194,13 @@ pantalla; la escritura que falló puede haber quedado a medias.
   1022:43b8 y 1022:7901) está por hacerse y no existe aún resultado de ella.
 - **Sin escritura probada.** Ninguna prueba escribe por este servicio: la ruta de
   escritura se revisó pero no se ejecutó contra un disco.
+- **Después de una hibernación.** El servicio no atiende los eventos de
+  energía: tras restaurar desde S4 (o despertar de S3) el firmware reinició
+  el controlador AHCI y el servicio no lo vuelve a poner en marcha; sus
+  pedidos fallarán hasta reiniciarlo. Falta que vuelva a abrir sus
+  controladores al recibir `REANUDADO`.
+- **Durante una hibernación** no debe pedir nada a otro proceso (por
+  ejemplo al administrador) para escribir: los demás están congelados.
 
 ## Pruebas
 Sección «discos AHCI» de `inicio` (declaración [inicio](inicio.md)): lanza el
@@ -196,6 +211,8 @@ valida la GPT, lee sectores (extremos, repetidos, por mensajes, por memoria,
 por partición y por disco entero), monta la partición EFI por `Bloques`,
 comprueba que una conexión de solo lectura rechaza escribir y vaciar, y
 muestra las cuentas y los registros de error. **Todo se hace por una conexión
-de solo lectura: ninguna prueba escribe ni vacía el disco.** Las funciones
+de solo lectura: ninguna prueba escribe ni vacía el disco.** El servicio queda
+corriendo; la sección de [hibernar](hibernar.md) le pide una conexión con
+escritura para ese servicio (que en la prueba solo lee la GPT). Las funciones
 puras (`ata::fis_registro`, `ata::interpretar`, `gpt::leer_tabla`, `crc32`)
 están hechas sin dependencias para poder probarse aparte.

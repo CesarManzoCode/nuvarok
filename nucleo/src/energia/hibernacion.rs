@@ -38,6 +38,15 @@
 //! controladores USB al firmware, revisa los BAR, vuelve a aplicar la política
 //! de ASPM, deja de usar los servicios de ejecución si el cargador avisó que
 //! no valen, libera el depósito, descongela y entrega `REANUDADO`.
+//!
+//! # Si el dueño desaparece
+//! La imagen tomada tiene dueño: el proceso que la preparó y el recurso con
+//! que la pidió. Si ese proceso termina, o se cierra la última manija de ese
+//! recurso, sin `HibernacionTerminar`, el hilo del núcleo «hibernacion»
+//! (`hilo_vigia`) cancela la imagen y descongela todo, como `CANCELAR`. Los
+//! avisos (`proceso_terminado`, `recurso_cerrado`) solo comparan un número y
+//! despiertan al hilo: corren desde el final de un proceso y desde el cierre
+//! de una manija, donde no se puede dormir.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -48,7 +57,7 @@ use comun::arranque::InfoArranque;
 use comun::hibernacion::{
     self as formato, Buzon, ENTRADAS_POR_PAGINA, Encabezado, EntradaIndice, PantallaImagen, TramoMapa, bandera, buzon,
 };
-use comun::llamadas::{Error, InfoHibernacion, estado_hibernacion, evento_energia, modo_hibernacion};
+use comun::llamadas::{Error, InfoHibernacion, PLAZO_INFINITO, estado_hibernacion, evento_energia, modo_hibernacion};
 
 use super::eventos::{self, SinConformidad};
 use super::registros_acpi;
@@ -57,7 +66,9 @@ use crate::acpi::aml;
 use crate::cpu::registros;
 use crate::memoria::fisica::{self, EstadoMarco, MAX_ORDEN, Zona};
 use crate::memoria::{DirFisica, PAGINA, PAGINA_USIZE, fisica_a_virtual};
+use crate::objetos::{Objeto, Recurso};
 use crate::sinc::{Cerrojo, Una};
+use crate::tareas::espera::{ColaEspera, Interrumpible};
 use crate::tareas::{self, Proceso, Suspension};
 
 const ESTADO_S4: u8 = 4;
@@ -306,9 +317,98 @@ struct Imagen {
     encabezado: Encabezado,
     /// Mayor byte que se leyó (la imagen se leyó entera cuando llega al total).
     leido_hasta: u64,
+    /// El proceso que la preparó.
+    dueno: Arc<Proceso>,
+    /// El recurso con que la preparó.
+    recurso: Arc<Recurso>,
+    /// `ENTRAR` o `APAGAR` en curso: el vigía no la cancela.
+    entrando: bool,
 }
 
 static IMAGEN: Cerrojo<Option<Imagen>> = Cerrojo::new(None);
+
+// --- El vigía del dueño ---------------------------------------------------------------------
+
+/// Id del proceso dueño de la imagen tomada (0 si no hay imagen).
+static DUENO_PROCESO: AtomicU64 = AtomicU64::new(0);
+/// Id del recurso con que se tomó la imagen (0 si no hay imagen).
+static DUENO_RECURSO: AtomicU64 = AtomicU64::new(0);
+/// Hay que revisar si el dueño sigue.
+static REVISAR_DUENO: AtomicBool = AtomicBool::new(false);
+/// Cola donde duerme el hilo «hibernacion».
+static VIGIA: ColaEspera = ColaEspera::nueva();
+/// El hilo «hibernacion» ya existe.
+static VIGIA_CREADO: AtomicBool = AtomicBool::new(false);
+
+/// Crea el hilo «hibernacion» la primera vez que hace falta.
+fn asegurar_vigia() -> Result<(), Error> {
+    if VIGIA_CREADO.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    if let Err(e) = tareas::hilo_del_nucleo("hibernacion", hilo_vigia, 0) {
+        VIGIA_CREADO.store(false, Ordering::Release);
+        crate::error!(
+            "hibernación: no se pudo crear el hilo que cancela la imagen si su dueño desaparece ({:?}); no se hiberna",
+            e
+        );
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn despertar_vigia() {
+    REVISAR_DUENO.store(true, Ordering::Release);
+    VIGIA.despertar_todos();
+}
+
+/// Aviso de `tareas` al finalizar el proceso `id`. No duerme ni toma candados
+/// que duerman.
+pub fn proceso_terminado(id: u64) {
+    if id != 0 && DUENO_PROCESO.load(Ordering::Acquire) == id {
+        despertar_vigia();
+    }
+}
+
+/// Aviso de `objetos` al cerrarse la última manija del recurso `id`. No
+/// duerme ni toma candados que duerman.
+pub fn recurso_cerrado(id: u64) {
+    if id != 0 && DUENO_RECURSO.load(Ordering::Acquire) == id {
+        despertar_vigia();
+    }
+}
+
+fn hilo_vigia(_dato: usize) {
+    loop {
+        let _ = VIGIA.esperar_mientras(|| !REVISAR_DUENO.load(Ordering::Acquire), PLAZO_INFINITO, Interrumpible::No);
+        REVISAR_DUENO.store(false, Ordering::Release);
+        revisar_dueno();
+    }
+}
+
+/// Si el dueño de la imagen terminó o cerró su recurso sin terminarla, la
+/// cancela y descongela todo.
+fn revisar_dueno() {
+    let mut guarda = IMAGEN.lock();
+    let Some(imagen) = guarda.as_ref() else { return };
+    if imagen.entrando {
+        return;
+    }
+    let terminado = imagen.dueno.esta_terminado();
+    let manijas = imagen.recurso.senales().manijas_abiertas();
+    if !terminado && manijas != 0 {
+        return;
+    }
+    let Some(imagen) = guarda.take() else { return };
+    drop(guarda);
+    crate::error!(
+        "hibernación: el proceso «{}» ({}) que preparó la imagen {:#x} {} sin HibernacionTerminar; se cancela sola y se descongela todo",
+        imagen.dueno.nombre(),
+        imagen.dueno.id(),
+        imagen.encabezado.identificador,
+        if terminado { "terminó" } else { "cerró su recurso de hibernación" }
+    );
+    cancelar(imagen);
+}
 
 /// Congela los hilos de todos los procesos salvo los de `quedan` y los del
 /// núcleo. Devuelve las suspensiones (soltarlas descongela) y cuántos
@@ -361,7 +461,10 @@ pub fn disponible() -> bool {
 
 /// `HibernacionPreparar`. `quedan` son los id de los procesos que no se
 /// congelan (además del que llama).
-pub fn preparar(capacidad: u64, quedan: &[u64]) -> Result<InfoHibernacion, Error> {
+/// `recurso` es el recurso con que se pidió: si el proceso que llama termina,
+/// o se cierra la última manija de `recurso`, sin `terminar`, la imagen se
+/// cancela sola (ver «Si el dueño desaparece»).
+pub fn preparar(capacidad: u64, quedan: &[u64], recurso: Arc<Recurso>) -> Result<InfoHibernacion, Error> {
     if capacidad == 0 {
         crate::error!("hibernación: no hay partición de hibernación de Nuvarok; no se hiberna");
         return Err(Error::NoEncontrado);
@@ -370,6 +473,8 @@ pub fn preparar(capacidad: u64, quedan: &[u64]) -> Result<InfoHibernacion, Error
         crate::error!("hibernación: la máquina no puede tomar la instantánea (contextos de CPU, trampolín o registros de ACPI)");
         return Err(Error::NoSoportado);
     }
+    let dueno = tareas::proceso_actual().ok_or(Error::EstadoIncorrecto)?;
+    asegurar_vigia()?;
     let arranque = ARRANQUE.intentar_obtener().ok_or(Error::NoSoportado)?;
     let turno = suspension::tomar_turno()?;
     if IMAGEN.lock().is_some() {
@@ -541,7 +646,23 @@ pub fn preparar(capacidad: u64, quedan: &[u64]) -> Result<InfoHibernacion, Error
                 encabezado.bytes_totales >> 20,
                 detenido_ns / 1_000_000
             );
-            *IMAGEN.lock() = Some(Imagen { _turno: turno, plan, suspensiones, buzon: buzon_pagina, encabezado, leido_hasta: 0 });
+            let (id_proceso, id_recurso) = (dueno.id(), recurso.id());
+            *IMAGEN.lock() = Some(Imagen {
+                _turno: turno,
+                plan,
+                suspensiones,
+                buzon: buzon_pagina,
+                encabezado,
+                leido_hasta: 0,
+                dueno,
+                recurso,
+                entrando: false,
+            });
+            DUENO_PROCESO.store(id_proceso, Ordering::Release);
+            DUENO_RECURSO.store(id_recurso, Ordering::Release);
+            // Por si el dueño terminó o cerró el recurso antes de que la
+            // imagen quedara guardada.
+            despertar_vigia();
             Ok(info)
         }
     }
@@ -665,6 +786,8 @@ pub fn leer(desplazamiento: u64, largo: u64, mut copiar: impl FnMut(&[u8], u64) 
 
 /// Libera la imagen y descongela.
 fn cancelar(imagen: Imagen) {
+    DUENO_PROCESO.store(0, Ordering::Release);
+    DUENO_RECURSO.store(0, Ordering::Release);
     let Imagen { _turno, plan, suspensiones, buzon, .. } = imagen;
     plan.deposito.liberar();
     fisica::liberar_pagina(buzon);
@@ -684,7 +807,7 @@ pub fn terminar(modo: u32) -> Result<(), Error> {
             Ok(())
         }
         modo_hibernacion::ENTRAR | modo_hibernacion::APAGAR => {
-            let imagen = guarda.as_ref().ok_or(Error::EstadoIncorrecto)?;
+            let imagen = guarda.as_mut().ok_or(Error::EstadoIncorrecto)?;
             if imagen.leido_hasta < imagen.encabezado.bytes_totales {
                 crate::error!(
                     "hibernación: se pidió entrar con la imagen leída hasta el byte {} de {}; no se apaga",
@@ -693,8 +816,9 @@ pub fn terminar(modo: u32) -> Result<(), Error> {
                 );
                 return Err(Error::EstadoIncorrecto);
             }
+            imagen.entrando = true;
             drop(guarda);
-            if modo == modo_hibernacion::ENTRAR && let Some(tipos) = aml::estado_reposo(ESTADO_S4) {
+            let fallo = if modo == modo_hibernacion::ENTRAR && let Some(tipos) = aml::estado_reposo(ESTADO_S4) {
                 entrar_s4(tipos)
             } else {
                 if modo == modo_hibernacion::ENTRAR {
@@ -702,7 +826,14 @@ pub fn terminar(modo: u32) -> Result<(), Error> {
                 }
                 let Err(e) = super::apagado::apagar();
                 Err(e)
+            };
+            // No se entró: la imagen sigue tomada y vuelve a quedar a cargo
+            // del vigía (por si el dueño desapareció mientras tanto).
+            if let Some(imagen) = IMAGEN.lock().as_mut() {
+                imagen.entrando = false;
             }
+            despertar_vigia();
+            fallo
         }
         _ => Err(Error::ArgumentoInvalido),
     }
