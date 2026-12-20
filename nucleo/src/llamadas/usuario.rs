@@ -59,6 +59,7 @@ plano!(
     comun::llamadas::LlamadaCanal,
     comun::llamadas::ManijaEnMensaje,
     comun::llamadas::ArgumentosProceso,
+    comun::llamadas::ArgumentosPrograma,
     comun::llamadas::InfoProceso,
     comun::llamadas::InfoHilo,
     comun::llamadas::InfoGrupo,
