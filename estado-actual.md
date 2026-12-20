@@ -59,6 +59,19 @@ biblioteca, con un solo juego de papeles de manija. Todo compila y está en
 hechas y probadas en la máquina real; lo que sigue lo dice César
 ([D-049](docs/decisiones/D-049.md)).
 
+El 2026-12-20 se agregaron las piezas de la lista de César de ese día, cada
+una con su declaración y su sección en `inicio`: pila sombra, volcado de
+fallos, registro de seguridad y canarios (`pila-sombra`, `volcado`,
+`seguridad`, I-022); errores de PCIe y de memoria (`errores`, `aparatos`,
+I-023); ASPM e hibernación (`aspm`, `hibernacion`, `hibernar`, I-024);
+árbol de estadísticas y depuración por red o por USB (`estadisticas`,
+`depuracion-red`, `puente-depuracion`, I-025, I-030); disco AHCI (`disco`,
+I-026); USB 3 con concentradores y HID (`usb`, I-027); red por el Ethernet
+RTL8111H y por el celular con RNDIS (`red`, `usb`, I-028, I-031); sonido HD
+Audio y HDMI/DP (`sonido`, I-029). Los manejadores que comparten grupo de
+aislamiento corren en un mismo proceso (`anfitrion`, I-012). Todo compila y
+está en `imagen/nuvarok.img`; falta su primera prueba en la máquina real.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.
