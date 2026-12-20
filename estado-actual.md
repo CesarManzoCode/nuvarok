@@ -27,7 +27,14 @@ rendimiento de un hilo (E-011), las trazas (E-012), la creación de hilos de
 la biblioteca (E-013) y la elección de un aparato aislado (E-010); la consola
 quedó sin dibujar tras `PantallaObtener` (E-014), `RegistroLeer` se mostró
 como bytes crudos (E-015) y el resumen quedaba fuera de la pantalla (E-016).
-La imagen actual corrige los siete; falta probarla.
+La imagen de entonces corrigió los siete. Sexta prueba: `inicio` terminó
+todas sus pruebas y mostró el resumen al final (108 pruebas, 92 bien, 16 con
+fallo). Nueve fallos de avisos venían de `AvisoMascara`, que devolvía en `rax`
+una máscara con el bit 63 y se leía como error (E-017); cuatro de excepciones,
+del tamaño de las propiedades de excepción (E-018); `MemoriaCache` pedía sobre
+RAM lo que la memoria declara rechazado (E-019); la contabilidad de `HiloInfo`
+contaba solo el tiempo de usuario (E-020). El fallo número 16 no se leyó en la
+pantalla. La imagen actual corrige los cuatro; falta probarla.
 
 ## Hecho
 
@@ -38,7 +45,7 @@ La imagen actual corrige los siete; falta probarla.
 - Investigación de turnos (I-010), comunicación y modo huésped (I-011), aparatos e IOMMU (I-012), energía (I-013), fallos y mediciones (I-014).
 - Todas las piezas de la base con su declaración: cargador, procesador, sincronización, memoria (física, del núcleo, objetos, espacios, fallos de página, paginador, presión), relojes, ACPI con intérprete AML, consola, registro, azar, tareas y planificador, objetos y comunicación, avisos y modo huésped, llamadas y su despacho, aparatos con IOMMU, energía, virtualización, fallos, mediciones, carga de programas.
 - Biblioteca de usuario y el primer programa `inicio`, que ejercita y muestra en pantalla cada mecanismo.
-- Errores registrados de esta etapa: E-003 a E-016.
+- Errores registrados de esta etapa: E-003 a E-020.
 - Esqueleto: espacio de trabajo de Cargo (`comun`, `arranque`, `nucleo`,
   `usuario/biblioteca`, `usuario/inicio`), guion de enlace del núcleo,
   `construir.sh` (genera `imagen/nuvarok.img`), contrato de arranque

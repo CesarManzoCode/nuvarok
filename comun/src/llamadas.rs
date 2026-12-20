@@ -10,6 +10,9 @@
 //! - Argumentos en `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
 //! - Resultado en `rax`: un valor `>= 0` es éxito; un valor negativo es
 //!   `-(Error as i64)`. Un segundo valor, cuando lo hay, vuelve en `rdx`.
+//!   Por eso un valor de éxito en `rax` nunca usa el bit 63: un valor que
+//!   puede ocupar los 64 bits (las máscaras de avisos) vuelve en `rdx`, con
+//!   `rax = 0`.
 //! - `rcx` y `r11` se destruyen (los usa la instrucción); el resto de los
 //!   registros generales, las banderas aritméticas y el estado vectorial se
 //!   conservan.
@@ -408,7 +411,7 @@ pub enum Llamada {
     /// bajo el candado de la cola de espera, así que ningún aviso se pierde.
     /// Los hilos nacen con todos los avisos enmascarados.
     AvisoConfigurar = 80,
-    /// (bloquear, desbloquear) -> máscara anterior. Máscaras de 64 bits.
+    /// (bloquear, desbloquear) -> 0; rdx = máscara anterior. Máscaras de 64 bits.
     AvisoMascara = 81,
     /// (hilo, numero, dato) -> 0. Envía un aviso a un hilo. Requiere AVISAR.
     AvisoEnviar = 82,
@@ -416,7 +419,7 @@ pub enum Llamada {
     AvisoEnviarProceso = 83,
     /// (*MarcoAviso) -> no vuelve: restaura el estado guardado en el marco.
     AvisoVolver = 84,
-    /// () -> máscara de avisos pendientes del hilo.
+    /// () -> 0; rdx = máscara de avisos pendientes del hilo.
     AvisoPendientes = 85,
     /// (*EstadoHuesped, opciones) -> `SalidaHuesped`. Entra en modo huésped con
     /// los registros del estado; al salir (llamada, excepción, aviso o
@@ -1163,9 +1166,10 @@ pub struct MensajeExcepcion {
     pub direccion: u64,
     pub registros: RegistrosGenerales,
 }
-/// Propiedad de una manija de excepción: 1 = resuelta, el hilo continúa.
+/// Propiedad de una manija de excepción, de 8 bytes como toda propiedad
+/// numérica: 1 = resuelta, el hilo continúa; 0 = no resuelta.
 pub const PROPIEDAD_EXCEPCION_RESUELTA: u32 = 100;
-/// Propiedad de una manija de excepción (solo lectura): 1 = primera
+/// Propiedad de una manija de excepción (solo lectura, 8 bytes): 1 = primera
 /// oportunidad (la ve el depurador antes que nadie), 2 = segunda.
 pub const PROPIEDAD_EXCEPCION_OPORTUNIDAD: u32 = 101;
 /// Opción de `ProcesoCanalExcepciones`.

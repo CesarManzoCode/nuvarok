@@ -297,24 +297,25 @@ fn contabilidad() -> R {
     exigir(info.estado == estado_hilo::TERMINADO, || {
         format!("tras terminar el hilo está en el estado {}", info.estado)
     })?;
-    exigir(info.tiempo_usuario_ns >= 40_000_000, || {
-        format!(
-            "el hilo giró 60 ms y HiloInfo cuenta {} ms de usuario",
-            info.tiempo_usuario_ns / 1_000_000
-        )
+    // El hilo gira mirando el reloj: si el reloj no se lee de la página de
+    // tiempo, cada mirada es una llamada y parte del giro es tiempo de núcleo.
+    // Lo que se comprueba es el tiempo en CPU (usuario + núcleo).
+    let reloj = if tiempo::por_pagina() { "página de tiempo" } else { "llamada al núcleo" };
+    let en_cpu = info.tiempo_usuario_ns.saturating_add(info.tiempo_nucleo_ns);
+    let detalle = format!(
+        "usuario {} µs, núcleo {} µs, {} cambios de contexto, reloj por {}",
+        info.tiempo_usuario_ns / 1000,
+        info.tiempo_nucleo_ns / 1000,
+        info.cambios_contexto,
+        reloj
+    );
+    exigir(en_cpu >= 40_000_000, || {
+        format!("el hilo giró 60 ms y HiloInfo cuenta {} ms en CPU ({})", en_cpu / 1_000_000, detalle)
     })?;
-    exigir(info.tiempo_usuario_ns < 200_000_000, || {
-        format!("HiloInfo cuenta {} ms de usuario para 60 ms", info.tiempo_usuario_ns / 1_000_000)
+    exigir(en_cpu < 200_000_000, || {
+        format!("HiloInfo cuenta {} ms en CPU para 60 ms ({})", en_cpu / 1_000_000, detalle)
     })?;
-    Ok(dice(
-        "un hilo gira 60 ms y se lee lo que el núcleo le contó",
-        format!(
-            "usuario {} µs, núcleo {} µs, {} cambios de contexto",
-            info.tiempo_usuario_ns / 1000,
-            info.tiempo_nucleo_ns / 1000,
-            info.cambios_contexto
-        ),
-    ))
+    Ok(dice("un hilo gira 60 ms y se lee lo que el núcleo le contó", detalle))
 }
 
 fn hijo_con_codigo(ctx: &Ctx) -> R {

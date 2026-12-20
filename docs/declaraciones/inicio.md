@@ -75,14 +75,16 @@ por el código de salida del hijo.
   `EspacioMapear/Proteger`, ejecución de una página mapeada, W^X rechazado al
   mapear y al proteger, fallos de página por demanda, `MemoriaOperar` y
   `EspacioOperar` (todas las operaciones), `EspacioConsultar`, `MemoriaClonar`
-  (copia al escribir y rebanada), `MemoriaCache`, paginador de usuario
+  (copia al escribir y rebanada), `MemoriaCache` (normal sobre RAM; las
+  demás políticas sobre RAM, rechazadas, E-019), paginador de usuario
   (lectura servida desde otro hilo, escrito, sucias, invalidar), memoria
   compartida y copia al escribir entre dos procesos, `ProcesoLeerMemoria` y
   `ProcesoEscribirMemoria`, presión de memoria con límite blando y límite duro
   del grupo.
 - `tareas`: hilos y unión, `HiloPrioridad` leída de vuelta, nice -10 contra
   +10 en una CPU, `HiloAfinidad` con un hilo por CPU (comparando `HiloInfo` con
-  `RDTSCP`), `HiloCeder`, contabilidad de tiempo, proceso hijo con código de
+  `RDTSCP`), `HiloCeder`, contabilidad de tiempo (tiempo en CPU, con usuario, núcleo,
+  cambios de contexto y forma de leer el reloj, E-020), proceso hijo con código de
   salida, `ProcesoTerminar`, `HiloSuspender` con lectura y escritura de
   registros, límites de procesos e hilos y cuota de CPU de un grupo,
   `GrupoTerminar`.
@@ -162,6 +164,11 @@ mide.
   desmapea): mientras el programa la tiene, la consola no dibuja (E-014).
 - **`RegistroLeer` entrega entradas con cabecera binaria**: se separan con su
   formato antes de mostrar el texto (E-015).
+- **Un hilo auxiliar que falla al prepararse lo anota** (paso y error) y la
+  prueba lo muestra; nunca termina en silencio dejando a la prueba esperando
+  (E-017).
+- **Cada prueba se escribe contra la declaración de la pieza que ejercita**
+  (E-019): si la declaración rechaza algo, la prueba comprueba el rechazo.
 - **Los hijos no tienen memoria dinámica ni biblioteca**: son código de
   máquina. Un hijo que haga más que lo ya hecho debe armarse con el
   ensamblador, no con funciones de Rust.

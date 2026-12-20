@@ -154,6 +154,8 @@ sin reservar memoria, y termina el proceso con código -1.
     inmediato.
   - El largo de las máscaras de CPU (`HiloAfinidad`, `InterrupcionAfinidad`) se
     pasa en bytes.
+  - `AvisoMascara` y `AvisoPendientes` devuelven la máscara en `rdx` (con
+    `rax = 0`), porque usa los 64 bits y en `rax` se leería como error (E-017).
   - `DominioFijar` tiene siete datos y la convención solo seis registros: la
     biblioteca empaqueta `permisos` (bits 0 a 7), las opciones `FIJAR_*` (bits 8
     a 31) y la capacidad de `direcciones_bus` (bits 32 a 63) en el quinto
@@ -164,6 +166,8 @@ sin reservar memoria, y termina el proceso con código -1.
   - El primer programa recibe `rdi` = canal con el `MensajeInicial` y `rsi` =
     base de carga; la biblioteca solo lee el canal si la base está alineada a
     página y contiene a `_start`.
+- `tiempo::por_pagina()` dice si los relojes se leen de la página de tiempo o
+  por llamada al núcleo (la usa `inicio` para explicar la contabilidad, E-020).
 - La lectura de la página de tiempo y el cálculo de nanosegundos deben cambiar
   junto con `nucleo/src/reloj/pagina_tiempo.rs` (ver `reloj`).
 - El asignador y `Mutex` se usan antes que casi todo lo demás: no pueden

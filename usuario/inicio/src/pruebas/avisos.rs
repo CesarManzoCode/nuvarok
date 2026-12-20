@@ -71,6 +71,65 @@ fn esperar_entrega(numero: u32, veces: u32, ms: u64) -> bool {
     true
 }
 
+/// Estado de preparación de un hilo receptor: 0 = preparándose, 1 = listo;
+/// si falla, el paso que falló (2 = AvisoConfigurar, 3 = AvisoMascara) y el
+/// error, para mostrarlos completos.
+struct Preparacion {
+    estado: AtomicU32,
+    error: AtomicI64,
+}
+
+impl Preparacion {
+    fn nueva() -> Arc<Preparacion> {
+        Arc::new(Preparacion { estado: AtomicU32::new(0), error: AtomicI64::new(0) })
+    }
+
+    /// En el hilo receptor: registra el manejador, lo activa con pila alterna
+    /// de `pila` bytes y desbloquea todos los avisos. Devuelve `false` si algo
+    /// falló (queda anotado).
+    fn preparar(&self, pila: usize) -> bool {
+        avisos::registrar(manejador);
+        let (paso, resultado) = match avisos::activar(pila) {
+            Err(e) => (2, Err(e)),
+            Ok(()) => (3, avisos::desbloquear(avisos::TODOS).map(|_| ())),
+        };
+        match resultado {
+            Ok(()) => {
+                self.estado.store(1, Ordering::Release);
+                true
+            }
+            Err(e) => {
+                self.error.store(e as i64, Ordering::Release);
+                self.estado.store(paso, Ordering::Release);
+                false
+            }
+        }
+    }
+
+    /// Espera hasta `ms` a que el receptor quede listo; si falló, devuelve su
+    /// paso y su error.
+    fn esperar(&self, quien: &str, ms: u64) -> Result<(), Falla> {
+        let limite = Instante::ahora().mas(Duracion::desde_ms(ms));
+        loop {
+            match self.estado.load(Ordering::Acquire) {
+                0 => {}
+                1 => return Ok(()),
+                paso => {
+                    let codigo = self.error.load(Ordering::Acquire);
+                    let llamada = if paso == 2 { "AvisoConfigurar" } else { "AvisoMascara" };
+                    let texto = format!("{} falló al prepararse: {}", quien, llamada);
+                    return Err(match Error::desde_codigo(-codigo) {
+                        Some(error) => Falla::con_error(texto, error),
+                        None => Falla::texto(format!("{} (código {})", texto, codigo)),
+                    });
+                }
+            }
+            exigir(!limite.vencido(), || format!("{} no quedó listo en {} ms", quien, ms))?;
+            hilo::ceder();
+        }
+    }
+}
+
 // Función en ensamblador que lee un byte y lo copia; si la lectura falla, el
 // núcleo continúa en `reparo` con `rax = -DireccionInvalida`.
 global_asm!(
@@ -215,19 +274,14 @@ fn asincrono() -> R {
     for n in PRIMERO..=ULTIMO {
         reiniciar(n);
     }
-    let lista = Arc::new(AtomicU32::new(0));
+    let lista = Preparacion::nueva();
     let l = Arc::clone(&lista);
     let girando = Arc::new(AtomicBool::new(true));
     let g = Arc::clone(&girando);
     let trabajador = hilo::lanzar("recibe-avisos", move || {
-        avisos::registrar(manejador);
-        if avisos::activar(32 * 1024).is_err() {
+        if !l.preparar(32 * 1024) {
             return -1;
         }
-        if avisos::desbloquear(avisos::TODOS).is_err() {
-            return -2;
-        }
-        l.store(1, Ordering::Release);
         let mut vueltas = 0u64;
         while g.load(Ordering::Acquire) {
             vueltas = vueltas.wrapping_add(1);
@@ -236,11 +290,7 @@ fn asincrono() -> R {
         (vueltas & 0xff) as i64
     })
     .en("HiloCrear")?;
-    let limite = Instante::ahora().mas(Duracion::desde_ms(1000));
-    while lista.load(Ordering::Acquire) == 0 {
-        exigir(!limite.vencido(), || "el hilo receptor no quedó listo".into())?;
-        hilo::ceder();
-    }
+    lista.esperar("el hilo receptor", 1000)?;
     let inicio = tiempo::monotonico();
     for n in PRIMERO..=ULTIMO {
         avisos::enviar(trabajador.hilo(), n, u64::from(n) * 3).en("AvisoEnviar")?;
@@ -276,17 +326,12 @@ enum Caso {
 /// de la espera.
 fn espera_con_aviso(caso: Caso, numero: u32) -> Result<(Option<Error>, i64), Falla> {
     reiniciar(numero);
-    let lista = Arc::new(AtomicU32::new(0));
+    let lista = Preparacion::nueva();
     let l = Arc::clone(&lista);
     let trabajador = hilo::lanzar("espera-con-aviso", move || {
-        avisos::registrar(manejador);
-        if avisos::activar(32 * 1024).is_err() {
+        if !l.preparar(32 * 1024) {
             return -1;
         }
-        if avisos::desbloquear(avisos::TODOS).is_err() {
-            return -2;
-        }
-        l.store(1, Ordering::Release);
         let plazo = plazo_ms(3000);
         let resultado: Result<(), Error> = match caso {
             Caso::Dormir => llamada::dormir(plazo),
@@ -329,11 +374,7 @@ fn espera_con_aviso(caso: Caso, numero: u32) -> Result<(Option<Error>, i64), Fal
         }
     })
     .en("HiloCrear")?;
-    let limite = Instante::ahora().mas(Duracion::desde_ms(1000));
-    while lista.load(Ordering::Acquire) == 0 {
-        exigir(!limite.vencido(), || "el hilo de la espera no quedó listo".into())?;
-        hilo::ceder();
-    }
+    lista.esperar("el hilo de la espera", 1000)?;
     hilo::dormir(Duracion::desde_ms(20));
     let enviado = tiempo::monotonico();
     avisos::enviar(trabajador.hilo(), numero, 0x1).en("AvisoEnviar")?;

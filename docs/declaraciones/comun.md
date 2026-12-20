@@ -70,6 +70,9 @@ el nombre tal cual.
 - Los píxeles son de 4 bytes en los tres formatos.
 - El esquema v0 de `nombres` solo cubre rutas, genéricos y tipos sencillos;
   lo demás se escribe sin traducir.
+- Convención de llamada: un valor de éxito en `rax` nunca usa el bit 63; lo
+  que puede ocupar los 64 bits vuelve en `rdx` con `rax = 0` (E-017). Toda
+  propiedad numérica mide 8 bytes y la interfaz lo dice en cada una (E-018).
 
 ## Pruebas
 Las comprobaciones automáticas están apagadas ([D-038](../decisiones/D-038.md)).

@@ -20,11 +20,12 @@ pub fn aviso_configurar(marco: &mut MarcoInterrupcion) -> Resultado {
     Ok(Salida::NADA)
 }
 
-/// `AvisoMascara(bloquear, desbloquear) -> máscara anterior`.
+/// `AvisoMascara(bloquear, desbloquear) -> 0; rdx = máscara anterior`. La
+/// máscara usa los 64 bits y no cabe en `rax` (ver la convención de llamada).
 pub fn aviso_mascara(marco: &mut MarcoInterrupcion) -> Resultado {
     let [bloquear, desbloquear, ..] = argumentos(marco);
     let anterior = tareas::hilo_actual().avisos().cambiar_mascara(bloquear, desbloquear);
-    Ok(Salida::uno(anterior))
+    Ok(Salida::dos(0, anterior))
 }
 
 /// `AvisoEnviar(hilo, numero, dato) -> 0`.
@@ -54,9 +55,9 @@ pub fn aviso_volver(marco: &mut MarcoInterrupcion) -> Resultado {
     Ok(Salida::MarcoCambiado)
 }
 
-/// `AvisoPendientes() -> máscara de pendientes`.
+/// `AvisoPendientes() -> 0; rdx = máscara de pendientes` (como en `AvisoMascara`).
 pub fn aviso_pendientes(_marco: &mut MarcoInterrupcion) -> Resultado {
-    Ok(Salida::uno(tareas::hilo_actual().avisos().pendientes()))
+    Ok(Salida::dos(0, tareas::hilo_actual().avisos().pendientes()))
 }
 
 /// `AvisoTomar(mascara) -> número; rdx = dato`.

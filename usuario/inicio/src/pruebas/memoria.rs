@@ -370,29 +370,39 @@ fn rebanada() -> R {
     ))
 }
 
+/// La RAM solo admite caché normal, porque el mapa directo del núcleo la ve
+/// así (declaración `memoria`, `fijar_cache`); las demás políticas son para
+/// memoria física que no es RAM (registros de aparatos, framebuffer), y las
+/// ejercitan las pruebas de aparatos y de pantalla.
 fn cache() -> R {
-    let mut texto = String::new();
-    let politicas = [
-        (Cache::Normal, "normal"),
+    let memoria = Memoria::crear(16384).en("MemoriaCrear")?;
+    memoria.cache(Cache::Normal).en("MemoriaCache(normal)")?;
+    let mapa = Mapeo::de(&memoria, 16384, mapeo::LEER | mapeo::ESCRIBIR)?;
+    let inicio = Instante::ahora();
+    mapa.llenar(0x3C);
+    let tardo = inicio.transcurrido();
+    exigir(mapa.contar(0x3C) == 16384, || "con caché normal lo escrito no se lee".into())?;
+    drop(mapa);
+    let mut texto = format!("normal: aceptada, {} por 16 KiB", tardo);
+    let rechazadas = [
         (Cache::SinCache, "sin caché"),
         (Cache::CombinarEscrituras, "combinar escrituras"),
         (Cache::EscrituraDirecta, "escritura directa"),
     ];
-    for (politica, nombre) in politicas {
-        let memoria = Memoria::crear(16384).en("MemoriaCrear")?;
-        memoria.cache(politica).en("MemoriaCache")?;
-        let mapa = Mapeo::de(&memoria, 16384, mapeo::LEER | mapeo::ESCRIBIR)?;
-        let inicio = Instante::ahora();
-        mapa.llenar(0x3C);
-        let tardo = inicio.transcurrido();
-        exigir(mapa.contar(0x3C) == 16384, || {
-            format!("con caché «{}» lo escrito no se lee", nombre)
+    for (politica, nombre) in rechazadas {
+        let ram = Memoria::crear(16384).en("MemoriaCrear")?;
+        let resultado = ram.cache(politica);
+        exigir(resultado == Err(Error::ArgumentoInvalido), || {
+            format!(
+                "la política «{}» sobre RAM devolvió {:?} y debía rechazarse con ArgumentoInvalido",
+                nombre, resultado
+            )
         })?;
-        texto.push_str(&format!("{}: {} por 16 KiB; ", nombre, tardo));
+        texto.push_str(&format!("; {}: rechazada sobre RAM", nombre));
     }
     Ok(dice(
-        "fijó cuatro políticas de caché y llenó 16 KiB con cada una",
-        texto.trim_end_matches("; "),
+        "fijó la caché normal en RAM y llenó 16 KiB; pidió las otras tres políticas sobre RAM",
+        texto,
     ))
 }
 
