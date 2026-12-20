@@ -5,6 +5,7 @@ pub mod arranque;
 pub mod avisos;
 pub mod comunicacion;
 pub mod excepciones;
+pub mod fat;
 pub mod huesped;
 pub mod manijas;
 pub mod mediciones;

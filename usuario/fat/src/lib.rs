@@ -1,0 +1,1392 @@
+//! Sistema de archivos FAT (FAT12, FAT16 y FAT32, con nombres largos) en modo
+//! usuario, sobre cualquier aparato de bloques (`comun::bloques`).
+//!
+//! Lee, crea, escribe, trunca, renombra, mueve y borra archivos y
+//! directorios. No guarda nada en memoria intermedia salvo un sector de la
+//! FAT: cada operación queda escrita en el aparato al volver, y `sincronizar`
+//! escribe FSInfo y pide al aparato que vacíe lo suyo.
+//!
+//! Las rutas usan `/` como separador, empiezan o no con `/`, y no admiten los
+//! componentes `.` ni `..` (resolverlos es del árbol de nombres de encima).
+//! Los nombres se comparan sin distinguir mayúsculas, como en FAT; se busca
+//! tanto por nombre largo como por nombre corto.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod nombres;
+pub mod volumen;
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::fmt;
+
+pub use comun::bloques::{AparatoBloques, DiscoMemoria, ErrorBloques};
+pub use volumen::{Geometria, TipoFat};
+
+/// Bits de atributo de una entrada.
+pub mod atributo {
+    pub const SOLO_LECTURA: u8 = 0x01;
+    pub const OCULTO: u8 = 0x02;
+    pub const SISTEMA: u8 = 0x04;
+    pub const ETIQUETA: u8 = 0x08;
+    pub const DIRECTORIO: u8 = 0x10;
+    pub const ARCHIVO: u8 = 0x20;
+    /// Combinación que marca una entrada de nombre largo.
+    pub const NOMBRE_LARGO: u8 = 0x0F;
+}
+
+/// Lo más que puede medir un archivo en FAT.
+pub const TAMANO_MAXIMO: u64 = u32::MAX as u64;
+/// Lo más que puede tener un directorio, en entradas de 32 bytes.
+const RANURAS_MAXIMAS: usize = 65536;
+
+/// Por qué falló una operación.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorFat {
+    /// El aparato de bloques falló.
+    Aparato(ErrorBloques),
+    /// El volumen no es un FAT válido; dice qué regla no cumple.
+    Formato(&'static str),
+    NoEncontrado,
+    YaExiste,
+    NoEsDirectorio,
+    EsDirectorio,
+    DirectorioNoVacio,
+    /// Nombre vacío, `.`, `..`, con caracteres prohibidos, terminado en punto
+    /// o espacio, de más de 255 unidades UTF-16, o la raíz donde no se puede.
+    NombreInvalido,
+    /// No quedan clústeres libres.
+    SinEspacio,
+    /// El directorio no admite más entradas (raíz fija de FAT12/16, 65536
+    /// entradas, o se acabaron los nombres cortos con cola).
+    DirectorioLleno,
+    /// El archivo pasaría de 4 GiB menos 1 byte.
+    ArchivoDemasiadoGrande,
+    /// Una cadena de clústeres sale del volumen, se corta, se cierra sobre sí
+    /// misma o es más corta que el tamaño del archivo; lleva el clúster donde
+    /// se vio.
+    CadenaRota(u32),
+    /// Se quiso mover un directorio dentro de sí mismo.
+    DentroDeSiMismo,
+    /// El aparato es de solo lectura.
+    SoloLectura,
+}
+
+impl ErrorFat {
+    pub fn nombre(&self) -> &'static str {
+        match self {
+            ErrorFat::Aparato(_) => "fallo del aparato de bloques",
+            ErrorFat::Formato(_) => "no es un volumen FAT válido",
+            ErrorFat::NoEncontrado => "no existe",
+            ErrorFat::YaExiste => "ya existe",
+            ErrorFat::NoEsDirectorio => "no es un directorio",
+            ErrorFat::EsDirectorio => "es un directorio",
+            ErrorFat::DirectorioNoVacio => "el directorio no está vacío",
+            ErrorFat::NombreInvalido => "nombre inválido",
+            ErrorFat::SinEspacio => "no queda espacio",
+            ErrorFat::DirectorioLleno => "el directorio está lleno",
+            ErrorFat::ArchivoDemasiadoGrande => "el archivo pasaría de 4 GiB",
+            ErrorFat::CadenaRota(_) => "cadena de clústeres rota",
+            ErrorFat::DentroDeSiMismo => "un directorio no puede ir dentro de sí mismo",
+            ErrorFat::SoloLectura => "el aparato es de solo lectura",
+        }
+    }
+}
+
+impl fmt::Display for ErrorFat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErrorFat::Aparato(e) => write!(f, "{}: {:?}", self.nombre(), e),
+            ErrorFat::Formato(m) => write!(f, "{}: {}", self.nombre(), m),
+            ErrorFat::CadenaRota(c) => write!(f, "{} en el clúster {}", self.nombre(), c),
+            _ => f.write_str(self.nombre()),
+        }
+    }
+}
+
+impl From<ErrorBloques> for ErrorFat {
+    fn from(e: ErrorBloques) -> ErrorFat {
+        match e {
+            ErrorBloques::SoloLectura => ErrorFat::SoloLectura,
+            otro => ErrorFat::Aparato(otro),
+        }
+    }
+}
+
+type R<T> = Result<T, ErrorFat>;
+
+/// Fecha y hora como las guarda FAT (de 1980 a 2107, segundos pares).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fecha {
+    pub anio: u16,
+    pub mes: u8,
+    pub dia: u8,
+    pub hora: u8,
+    pub minuto: u8,
+    pub segundo: u8,
+}
+
+impl Fecha {
+    /// 1980-01-01 00:00:00, la que se pone si no hay reloj.
+    pub const ORIGEN: Fecha = Fecha { anio: 1980, mes: 1, dia: 1, hora: 0, minuto: 0, segundo: 0 };
+
+    /// (fecha, hora, centésimas sobre los segundos pares).
+    fn a_fat(self) -> (u16, u16, u8) {
+        let anio = self.anio.clamp(1980, 2107) - 1980;
+        let mes = self.mes.clamp(1, 12) as u16;
+        let dia = self.dia.clamp(1, 31) as u16;
+        let fecha = anio << 9 | mes << 5 | dia;
+        let hora = (self.hora.min(23) as u16) << 11 | (self.minuto.min(59) as u16) << 5 | (self.segundo.min(59) / 2) as u16;
+        (fecha, hora, (self.segundo.min(59) % 2) * 100)
+    }
+
+    fn de_fat(fecha: u16, hora: u16) -> Fecha {
+        Fecha {
+            anio: 1980 + (fecha >> 9),
+            mes: ((fecha >> 5) & 0x0F) as u8,
+            dia: (fecha & 0x1F) as u8,
+            hora: (hora >> 11) as u8,
+            minuto: ((hora >> 5) & 0x3F) as u8,
+            segundo: ((hora & 0x1F) * 2) as u8,
+        }
+    }
+}
+
+impl fmt::Display for Fecha {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            self.anio, self.mes, self.dia, self.hora, self.minuto, self.segundo
+        )
+    }
+}
+
+/// Lo que se sabe de una entrada de directorio.
+#[derive(Clone, Debug)]
+pub struct Entrada {
+    /// El nombre largo, o el corto si no tiene largo.
+    pub nombre: String,
+    /// El nombre corto 8.3.
+    pub nombre_corto: String,
+    pub atributos: u8,
+    pub tamano: u32,
+    pub primer_cluster: u32,
+    pub creado: Fecha,
+    pub modificado: Fecha,
+}
+
+impl Entrada {
+    pub fn es_directorio(&self) -> bool {
+        self.atributos & atributo::DIRECTORIO != 0
+    }
+}
+
+/// Resultado de recorrer todo el volumen comparando directorios y FAT.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Revision {
+    pub archivos: u32,
+    pub directorios: u32,
+    /// Clústeres alcanzados desde algún directorio.
+    pub clusteres_en_uso: u32,
+    /// Clústeres no libres en la FAT (sin contar los marcados malos).
+    pub clusteres_ocupados: u32,
+    pub clusteres_libres: u32,
+    pub clusteres_malos: u32,
+    /// Ocupados en la FAT que ningún directorio alcanza.
+    pub perdidos: u32,
+    /// Clústeres alcanzados por más de una cadena.
+    pub cruzados: u32,
+    /// Archivos cuya cadena no tiene los clústeres que pide su tamaño.
+    pub largos_incoherentes: u32,
+    /// Cadenas que salen del volumen, se cortan o se cierran sobre sí.
+    pub cadenas_rotas: u32,
+}
+
+impl Revision {
+    /// Sin clústeres perdidos, cruzados, cadenas rotas ni largos incoherentes.
+    pub fn sana(&self) -> bool {
+        self.perdidos == 0 && self.cruzados == 0 && self.largos_incoherentes == 0 && self.cadenas_rotas == 0
+    }
+}
+
+/// Un directorio: la raíz fija de FAT12/16 o una cadena de clústeres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dir {
+    RaizFija,
+    Cadena(u32),
+}
+
+/// Dónde está una entrada de 32 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pos {
+    sector: u64,
+    desplazamiento: usize,
+}
+
+/// Una entrada encontrada: su nombre, sus 32 bytes cortos y dónde están todas
+/// sus ranuras (las largas y al final la corta).
+#[derive(Clone)]
+struct Hallada {
+    nombre: String,
+    crudo: [u8; 32],
+    ranuras: Vec<Pos>,
+}
+
+impl Hallada {
+    fn atributos(&self) -> u8 {
+        self.crudo[11]
+    }
+    fn es_dir(&self) -> bool {
+        self.atributos() & atributo::DIRECTORIO != 0
+    }
+    fn corto(&self) -> [u8; 11] {
+        let mut c = [0u8; 11];
+        c.copy_from_slice(&self.crudo[..11]);
+        c
+    }
+    fn tamano(&self) -> u32 {
+        leer32(&self.crudo, 28)
+    }
+    fn poner_tamano(&mut self, t: u32) {
+        self.crudo[28..32].copy_from_slice(&t.to_le_bytes());
+    }
+}
+
+fn leer16(b: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([b[i], b[i + 1]])
+}
+
+fn leer32(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+/// Todas las ranuras de un directorio, en orden, y lo que se halló en ellas.
+struct Listado {
+    hallados: Vec<Hallada>,
+    /// Cada ranura y si está libre.
+    ranuras: Vec<(Pos, bool)>,
+    etiqueta: Option<[u8; 11]>,
+}
+
+enum Objetivo {
+    Raiz,
+    Entrada { padre: Dir, h: Hallada },
+}
+
+/// Un volumen FAT montado sobre un aparato de bloques.
+pub struct Fat<A: AparatoBloques> {
+    aparato: A,
+    g: Geometria,
+    /// Un sector de la FAT activa: (índice dentro de la FAT, bytes).
+    cache_fat: Option<(u32, Vec<u8>)>,
+    /// Clústeres libres, si ya se contaron.
+    libres: Option<u32>,
+    /// Dónde empezar a buscar un clúster libre.
+    proximo: u32,
+    libres_fsinfo: Option<u32>,
+    fsinfo_pendiente: bool,
+    etiqueta: [u8; 11],
+    reloj: Option<fn() -> Fecha>,
+}
+
+impl<A: AparatoBloques> Fat<A> {
+    /// Lee el sector de arranque, valida la geometría y lee FSInfo y la
+    /// etiqueta. No escribe nada.
+    pub fn montar(mut aparato: A) -> R<Fat<A>> {
+        let tamano = aparato.tamano_bloque();
+        let bloques = aparato.cantidad_bloques();
+        if tamano < 512 || bloques == 0 {
+            return Err(ErrorFat::Formato("el aparato no tiene bloques de al menos 512 bytes"));
+        }
+        let mut sector = vec![0u8; tamano];
+        aparato.leer(0, &mut sector)?;
+        let g = Geometria::leer(&sector, tamano, bloques)?;
+        let mut fat = Fat {
+            aparato,
+            proximo: 2,
+            g,
+            cache_fat: None,
+            libres: None,
+            libres_fsinfo: None,
+            fsinfo_pendiente: false,
+            etiqueta: [b' '; 11],
+            reloj: None,
+        };
+        fat.etiqueta = fat.g.etiqueta_bpb;
+        if let Some(s) = fat.g.sector_fsinfo {
+            fat.leer_sector(s, &mut sector)?;
+            if fsinfo_valida(&sector) {
+                let libres = leer32(&sector, 488);
+                if libres <= fat.g.clusteres {
+                    fat.libres_fsinfo = Some(libres);
+                }
+                let proximo = leer32(&sector, 492);
+                if fat.g.es_cluster(proximo) {
+                    fat.proximo = proximo;
+                }
+            }
+        }
+        let raiz = fat.raiz();
+        let listado = fat.listar_dir(raiz)?;
+        if let Some(e) = listado.etiqueta {
+            fat.etiqueta = e;
+        }
+        Ok(fat)
+    }
+
+    /// Fija de dónde salen las fechas de lo que se crea o modifica. Sin reloj
+    /// se pone `Fecha::ORIGEN`.
+    pub fn poner_reloj(&mut self, reloj: fn() -> Fecha) {
+        self.reloj = Some(reloj);
+    }
+
+    pub fn tipo(&self) -> TipoFat {
+        self.g.tipo
+    }
+
+    pub fn geometria(&self) -> &Geometria {
+        &self.g
+    }
+
+    /// La etiqueta del volumen (la del directorio raíz o la del sector de
+    /// arranque), sin relleno.
+    pub fn etiqueta(&self) -> String {
+        let fin = self.etiqueta.iter().rposition(|&b| b != b' ').map_or(0, |p| p + 1);
+        self.etiqueta[..fin].iter().map(|&b| if b < 0x80 { b as char } else { '?' }).collect()
+    }
+
+    /// Clústeres libres según FSInfo al montar, si la había y era creíble.
+    pub fn libres_segun_fsinfo(&self) -> Option<u32> {
+        self.libres_fsinfo
+    }
+
+    /// Clústeres libres contados en la FAT (se cuentan una vez y luego se
+    /// llevan al día).
+    pub fn clusteres_libres(&mut self) -> R<u32> {
+        if let Some(n) = self.libres {
+            return Ok(n);
+        }
+        let mut n = 0;
+        for c in 2..=self.g.ultimo_cluster() {
+            if self.entrada_fat(c)? == 0 {
+                n += 1;
+            }
+        }
+        self.libres = Some(n);
+        Ok(n)
+    }
+
+    /// Bytes libres.
+    pub fn bytes_libres(&mut self) -> R<u64> {
+        Ok(self.clusteres_libres()? as u64 * self.g.bytes_cluster() as u64)
+    }
+
+    /// El aparato de debajo.
+    pub fn aparato(&self) -> &A {
+        &self.aparato
+    }
+
+    /// Escribe FSInfo (FAT32) y vacía el aparato.
+    pub fn sincronizar(&mut self) -> R<()> {
+        if self.aparato.solo_lectura() {
+            return Ok(());
+        }
+        if self.fsinfo_pendiente {
+            if let Some(s) = self.g.sector_fsinfo {
+                let libres = self.clusteres_libres()?;
+                let mut sector = vec![0u8; self.g.bytes_sector as usize];
+                self.leer_sector(s, &mut sector)?;
+                if fsinfo_valida(&sector) {
+                    sector[488..492].copy_from_slice(&libres.to_le_bytes());
+                    sector[492..496].copy_from_slice(&self.proximo.to_le_bytes());
+                    self.escribir_sector(s, &sector)?;
+                }
+            }
+            self.fsinfo_pendiente = false;
+        }
+        self.aparato.vaciar()?;
+        Ok(())
+    }
+
+    /// Sincroniza y devuelve el aparato.
+    pub fn desmontar(mut self) -> R<A> {
+        self.sincronizar()?;
+        Ok(self.aparato)
+    }
+
+    // ---- Consultas ----
+
+    /// Las entradas de un directorio, sin `.` ni `..` ni la etiqueta.
+    pub fn listar(&mut self, ruta: &str) -> R<Vec<Entrada>> {
+        let d = self.dir_de_ruta(ruta)?;
+        let listado = self.listar_dir(d)?;
+        Ok(listado.hallados.iter().map(|h| self.entrada_de(h)).collect())
+    }
+
+    /// Lo que se sabe de una ruta. La raíz da una entrada de directorio sin
+    /// nombre.
+    pub fn info(&mut self, ruta: &str) -> R<Entrada> {
+        match self.resolver(ruta)? {
+            Objetivo::Raiz => Ok(Entrada {
+                nombre: String::new(),
+                nombre_corto: String::new(),
+                atributos: atributo::DIRECTORIO,
+                tamano: 0,
+                primer_cluster: if self.g.tipo == TipoFat::Fat32 { self.g.cluster_raiz } else { 0 },
+                creado: Fecha::ORIGEN,
+                modificado: Fecha::ORIGEN,
+            }),
+            Objetivo::Entrada { h, .. } => Ok(self.entrada_de(&h)),
+        }
+    }
+
+    /// Si la ruta existe.
+    pub fn existe(&mut self, ruta: &str) -> R<bool> {
+        match self.resolver(ruta) {
+            Ok(_) => Ok(true),
+            Err(ErrorFat::NoEncontrado) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Lee desde `desplazamiento`; devuelve cuántos bytes leyó (0 al final).
+    pub fn leer(&mut self, ruta: &str, desplazamiento: u64, destino: &mut [u8]) -> R<usize> {
+        let h = self.archivo(ruta)?;
+        self.leer_datos(&h, desplazamiento, destino)
+    }
+
+    /// Lee el archivo entero.
+    pub fn leer_todo(&mut self, ruta: &str) -> R<Vec<u8>> {
+        let h = self.archivo(ruta)?;
+        let mut datos = vec![0u8; h.tamano() as usize];
+        let n = self.leer_datos(&h, 0, &mut datos)?;
+        datos.truncate(n);
+        Ok(datos)
+    }
+
+    // ---- Cambios ----
+
+    /// Crea un archivo vacío. Falla si ya existe.
+    pub fn crear_archivo(&mut self, ruta: &str) -> R<()> {
+        self.modificable()?;
+        self.crear_archivo_h(ruta).map(|_| ())
+    }
+
+    /// Crea un directorio vacío (con `.` y `..`). Falla si ya existe.
+    pub fn crear_directorio(&mut self, ruta: &str) -> R<()> {
+        self.modificable()?;
+        let (padre, nombre) = self.resolver_padre(ruta)?;
+        nombres::validar(&nombre).ok_or(ErrorFat::NombreInvalido)?;
+        if self.buscar(padre, &nombre)?.is_some() {
+            return Err(ErrorFat::YaExiste);
+        }
+        let c = self.asignar(None)?;
+        let resultado = self.armar_directorio(c, padre).and_then(|_| {
+            let corta = self.nueva_corta(atributo::DIRECTORIO, c);
+            self.insertar(padre, &nombre, corta)
+        });
+        if let Err(e) = resultado {
+            let _ = self.liberar(c);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Escribe `datos` en `desplazamiento`, alargando el archivo si hace
+    /// falta; lo que quede entre el final anterior y `desplazamiento` se
+    /// llena con ceros.
+    pub fn escribir(&mut self, ruta: &str, desplazamiento: u64, datos: &[u8]) -> R<()> {
+        self.modificable()?;
+        let mut h = self.archivo(ruta)?;
+        self.escribir_datos(&mut h, desplazamiento, datos)
+    }
+
+    /// Deja el archivo con exactamente `datos`, creándolo si no existe.
+    pub fn escribir_todo(&mut self, ruta: &str, datos: &[u8]) -> R<()> {
+        self.modificable()?;
+        let mut h = match self.archivo(ruta) {
+            Ok(h) => {
+                let mut h = h;
+                self.truncar_h(&mut h, 0)?;
+                h
+            }
+            Err(ErrorFat::NoEncontrado) => self.crear_archivo_h(ruta)?,
+            Err(e) => return Err(e),
+        };
+        self.escribir_datos(&mut h, 0, datos)
+    }
+
+    /// Cambia el tamaño del archivo: corta y libera los clústeres de más, o
+    /// alarga con ceros.
+    pub fn truncar(&mut self, ruta: &str, largo: u64) -> R<()> {
+        self.modificable()?;
+        let mut h = self.archivo(ruta)?;
+        self.truncar_h(&mut h, largo)
+    }
+
+    /// Renombra o mueve un archivo o directorio. El destino no debe existir,
+    /// salvo que sea la misma entrada (cambio de mayúsculas). Un directorio
+    /// movido apunta su `..` al padre nuevo.
+    pub fn renombrar(&mut self, origen: &str, destino: &str) -> R<()> {
+        self.modificable()?;
+        let (padre_origen, h) = match self.resolver(origen)? {
+            Objetivo::Raiz => return Err(ErrorFat::NombreInvalido),
+            Objetivo::Entrada { padre, h } => (padre, h),
+        };
+        let (padre_destino, nombre) = self.resolver_padre(destino)?;
+        nombres::validar(&nombre).ok_or(ErrorFat::NombreInvalido)?;
+        let cluster = self.cluster_de(&h.crudo);
+        if h.es_dir() && self.esta_dentro(padre_destino, cluster)? {
+            return Err(ErrorFat::DentroDeSiMismo);
+        }
+        let misma = match self.buscar(padre_destino, &nombre)? {
+            Some(otra) if otra.ranuras.last() == h.ranuras.last() => true,
+            Some(_) => return Err(ErrorFat::YaExiste),
+            None => false,
+        };
+        if misma {
+            // Mismo nombre salvo mayúsculas: las ranuras que se liberan
+            // alcanzan para el nombre nuevo, que mide lo mismo.
+            self.borrar_ranuras(&h)?;
+            self.insertar(padre_destino, &nombre, h.crudo)?;
+        } else {
+            self.insertar(padre_destino, &nombre, h.crudo)?;
+            self.borrar_ranuras(&h)?;
+        }
+        if h.es_dir() && padre_origen != padre_destino {
+            let s = self.g.sector_de(cluster);
+            let mut sector = vec![0u8; self.g.bytes_sector as usize];
+            self.leer_sector(s, &mut sector)?;
+            if &sector[32..43] != b"..         " {
+                return Err(ErrorFat::CadenaRota(cluster));
+            }
+            let arriba = self.cluster_de_dir(padre_destino);
+            poner_cluster(&mut sector[32..64], arriba);
+            self.escribir_sector(s, &sector)?;
+        }
+        Ok(())
+    }
+
+    /// Borra un archivo o un directorio vacío y libera sus clústeres.
+    pub fn borrar(&mut self, ruta: &str) -> R<()> {
+        self.modificable()?;
+        let h = match self.resolver(ruta)? {
+            Objetivo::Raiz => return Err(ErrorFat::NombreInvalido),
+            Objetivo::Entrada { h, .. } => h,
+        };
+        let cluster = self.cluster_de(&h.crudo);
+        if h.es_dir() {
+            let d = self.dir_de(&h)?;
+            if !self.listar_dir(d)?.hallados.is_empty() {
+                return Err(ErrorFat::DirectorioNoVacio);
+            }
+        }
+        let cadena = self.cadena(cluster)?;
+        // Primero la entrada: si algo se corta en medio, quedan clústeres
+        // perdidos y no una entrada que apunta a clústeres libres.
+        self.borrar_ranuras(&h)?;
+        for c in cadena {
+            self.liberar(c)?;
+        }
+        Ok(())
+    }
+
+    /// Recorre todos los directorios y la FAT y dice si coinciden.
+    pub fn comprobar(&mut self) -> R<Revision> {
+        let mut r = Revision::default();
+        let n = self.g.ultimo_cluster() as usize + 1;
+        let mut alcanzado = vec![false; n];
+        let mut pendientes: Vec<Dir> = Vec::new();
+        let raiz = self.raiz();
+        if let Dir::Cadena(c) = raiz {
+            match self.cadena(c) {
+                Ok(cadena) => {
+                    for x in cadena {
+                        alcanzado[x as usize] = true;
+                    }
+                }
+                Err(ErrorFat::CadenaRota(_)) => r.cadenas_rotas += 1,
+                Err(e) => return Err(e),
+            }
+        }
+        pendientes.push(raiz);
+        while let Some(d) = pendientes.pop() {
+            let listado = match self.listar_dir(d) {
+                Ok(l) => l,
+                Err(ErrorFat::CadenaRota(_)) => {
+                    r.cadenas_rotas += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            for h in &listado.hallados {
+                let c = self.cluster_de(&h.crudo);
+                let cadena = match self.cadena(c) {
+                    Ok(v) => v,
+                    Err(ErrorFat::CadenaRota(_)) => {
+                        r.cadenas_rotas += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                let ya_visto = cadena.first().is_some_and(|&x| alcanzado[x as usize]);
+                for &x in &cadena {
+                    if alcanzado[x as usize] {
+                        r.cruzados += 1;
+                    } else {
+                        alcanzado[x as usize] = true;
+                    }
+                }
+                if h.es_dir() {
+                    r.directorios += 1;
+                    if c == 0 {
+                        r.cadenas_rotas += 1;
+                    } else if !ya_visto {
+                        pendientes.push(Dir::Cadena(c));
+                    }
+                } else {
+                    r.archivos += 1;
+                    let esperados = (h.tamano() as u64).div_ceil(self.g.bytes_cluster() as u64);
+                    if cadena.len() as u64 != esperados {
+                        r.largos_incoherentes += 1;
+                    }
+                }
+            }
+        }
+        let malo = self.g.fin_de_cadena() - 8;
+        for c in 2..=self.g.ultimo_cluster() {
+            let v = self.entrada_fat(c)?;
+            if v == 0 {
+                r.clusteres_libres += 1;
+            } else if v == malo {
+                r.clusteres_malos += 1;
+            } else {
+                r.clusteres_ocupados += 1;
+                if !alcanzado[c as usize] {
+                    r.perdidos += 1;
+                }
+            }
+        }
+        r.clusteres_en_uso = alcanzado.iter().filter(|&&x| x).count() as u32;
+        Ok(r)
+    }
+
+    // ---- Sectores ----
+
+    fn leer_sector(&mut self, s: u64, destino: &mut [u8]) -> R<()> {
+        self.aparato.leer(s, destino)?;
+        Ok(())
+    }
+
+    fn escribir_sector(&mut self, s: u64, origen: &[u8]) -> R<()> {
+        self.aparato.escribir(s, origen)?;
+        Ok(())
+    }
+
+    fn modificable(&self) -> R<()> {
+        if self.aparato.solo_lectura() { Err(ErrorFat::SoloLectura) } else { Ok(()) }
+    }
+
+    // ---- FAT ----
+
+    fn fat_inicio(&self, copia: u32) -> u64 {
+        self.g.sectores_reservados as u64 + copia as u64 * self.g.sectores_fat as u64
+    }
+
+    /// Carga en la caché el sector `indice` de la FAT activa.
+    fn cargar_fat(&mut self, indice: u32) -> R<()> {
+        if matches!(&self.cache_fat, Some((i, _)) if *i == indice) {
+            return Ok(());
+        }
+        let mut datos = match self.cache_fat.take() {
+            Some((_, d)) => d,
+            None => vec![0u8; self.g.bytes_sector as usize],
+        };
+        let s = self.fat_inicio(self.g.fat_activa.unwrap_or(0)) + indice as u64;
+        self.leer_sector(s, &mut datos)?;
+        self.cache_fat = Some((indice, datos));
+        Ok(())
+    }
+
+    fn fat_byte(&mut self, desplazamiento: u64) -> R<u8> {
+        let bps = self.g.bytes_sector as u64;
+        self.cargar_fat((desplazamiento / bps) as u32)?;
+        let (_, datos) = self.cache_fat.as_ref().expect("caché de la FAT cargada");
+        Ok(datos[(desplazamiento % bps) as usize])
+    }
+
+    /// Escribe bytes de la FAT en la caché y en cada copia que se usa.
+    fn fat_poner(&mut self, desplazamiento: u64, bytes: &[u8]) -> R<()> {
+        let bps = self.g.bytes_sector as u64;
+        let mut i = 0;
+        while i < bytes.len() {
+            let pos = desplazamiento + i as u64;
+            let indice = (pos / bps) as u32;
+            self.cargar_fat(indice)?;
+            let (_, datos) = self.cache_fat.as_mut().expect("caché de la FAT cargada");
+            let mut p = (pos % bps) as usize;
+            while i < bytes.len() && p < bps as usize {
+                datos[p] = bytes[i];
+                p += 1;
+                i += 1;
+            }
+            let datos = datos.clone();
+            let copias: Vec<u32> = match self.g.fat_activa {
+                Some(n) => vec![n],
+                None => (0..self.g.cantidad_fats).collect(),
+            };
+            for copia in copias {
+                let s = self.fat_inicio(copia) + indice as u64;
+                self.escribir_sector(s, &datos)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn entrada_fat(&mut self, c: u32) -> R<u32> {
+        match self.g.tipo {
+            TipoFat::Fat12 => {
+                let d = c as u64 + c as u64 / 2;
+                let v = u16::from_le_bytes([self.fat_byte(d)?, self.fat_byte(d + 1)?]) as u32;
+                Ok(if c & 1 == 1 { v >> 4 } else { v & 0xFFF })
+            }
+            TipoFat::Fat16 => {
+                let d = c as u64 * 2;
+                Ok(u16::from_le_bytes([self.fat_byte(d)?, self.fat_byte(d + 1)?]) as u32)
+            }
+            TipoFat::Fat32 => {
+                let d = c as u64 * 4;
+                let b = [self.fat_byte(d)?, self.fat_byte(d + 1)?, self.fat_byte(d + 2)?, self.fat_byte(d + 3)?];
+                Ok(u32::from_le_bytes(b) & 0x0FFF_FFFF)
+            }
+        }
+    }
+
+    fn poner_fat(&mut self, c: u32, v: u32) -> R<()> {
+        match self.g.tipo {
+            TipoFat::Fat12 => {
+                let d = c as u64 + c as u64 / 2;
+                let viejo = u16::from_le_bytes([self.fat_byte(d)?, self.fat_byte(d + 1)?]);
+                let v = v as u16 & 0xFFF;
+                let nuevo = if c & 1 == 1 { (viejo & 0x000F) | v << 4 } else { (viejo & 0xF000) | v };
+                self.fat_poner(d, &nuevo.to_le_bytes())
+            }
+            TipoFat::Fat16 => self.fat_poner(c as u64 * 2, &(v as u16).to_le_bytes()),
+            TipoFat::Fat32 => {
+                let d = c as u64 * 4;
+                // Los 4 bits altos de cada entrada de FAT32 se conservan.
+                let alto = self.fat_byte(d + 3)? as u32 & 0xF0;
+                let nuevo = (v & 0x0FFF_FFFF) | alto << 24;
+                self.fat_poner(d, &nuevo.to_le_bytes())
+            }
+        }
+    }
+
+    /// La cadena que empieza en `primero` (vacía si es 0).
+    fn cadena(&mut self, primero: u32) -> R<Vec<u32>> {
+        let mut cadena = Vec::new();
+        if primero == 0 {
+            return Ok(cadena);
+        }
+        let mut c = primero;
+        loop {
+            if !self.g.es_cluster(c) || cadena.len() > self.g.clusteres as usize {
+                return Err(ErrorFat::CadenaRota(c));
+            }
+            cadena.push(c);
+            let v = self.entrada_fat(c)?;
+            if self.g.es_fin(v) {
+                return Ok(cadena);
+            }
+            if !self.g.es_cluster(v) {
+                return Err(ErrorFat::CadenaRota(c));
+            }
+            c = v;
+        }
+    }
+
+    /// Toma un clúster libre, lo marca fin de cadena y lo engancha a `previo`.
+    fn asignar(&mut self, previo: Option<u32>) -> R<u32> {
+        if self.libres == Some(0) {
+            return Err(ErrorFat::SinEspacio);
+        }
+        let ultimo = self.g.ultimo_cluster();
+        let mut c = if self.g.es_cluster(self.proximo) { self.proximo } else { 2 };
+        for _ in 0..self.g.clusteres {
+            if self.entrada_fat(c)? == 0 {
+                let fin = self.g.fin_de_cadena();
+                self.poner_fat(c, fin)?;
+                if let Some(p) = previo {
+                    self.poner_fat(p, c)?;
+                }
+                if let Some(n) = self.libres.as_mut() {
+                    *n -= 1;
+                }
+                self.proximo = if c == ultimo { 2 } else { c + 1 };
+                self.fsinfo_pendiente = true;
+                return Ok(c);
+            }
+            c = if c == ultimo { 2 } else { c + 1 };
+        }
+        self.libres = Some(0);
+        Err(ErrorFat::SinEspacio)
+    }
+
+    fn liberar(&mut self, c: u32) -> R<()> {
+        self.poner_fat(c, 0)?;
+        if let Some(n) = self.libres.as_mut() {
+            *n += 1;
+        }
+        self.fsinfo_pendiente = true;
+        Ok(())
+    }
+
+    /// Deja la cadena con `quedan` clústeres y libera el resto. Si no queda
+    /// ninguno, la entrada se queda sin primer clúster.
+    fn recortar(&mut self, h: &mut Hallada, cadena: &[u32], quedan: usize) -> R<()> {
+        if quedan >= cadena.len() {
+            return Ok(());
+        }
+        if quedan == 0 {
+            poner_cluster(&mut h.crudo, 0);
+            self.escribir_corta(h)?;
+        } else {
+            let fin = self.g.fin_de_cadena();
+            self.poner_fat(cadena[quedan - 1], fin)?;
+        }
+        for &c in &cadena[quedan..] {
+            self.liberar(c)?;
+        }
+        Ok(())
+    }
+
+    fn poner_en_cero(&mut self, c: u32) -> R<()> {
+        let cero = vec![0u8; self.g.bytes_sector as usize];
+        let s = self.g.sector_de(c);
+        for i in 0..self.g.sectores_cluster as u64 {
+            self.escribir_sector(s + i, &cero)?;
+        }
+        Ok(())
+    }
+
+    // ---- Directorios ----
+
+    fn raiz(&self) -> Dir {
+        if self.g.tipo == TipoFat::Fat32 { Dir::Cadena(self.g.cluster_raiz) } else { Dir::RaizFija }
+    }
+
+    /// El directorio al que apunta un número de clúster de `..` (0 es la raíz).
+    fn dir_de_cluster(&self, c: u32) -> Dir {
+        if c == 0 { self.raiz() } else { Dir::Cadena(c) }
+    }
+
+    /// El número de clúster que se guarda para referirse a `d` (0 la raíz).
+    fn cluster_de_dir(&self, d: Dir) -> u32 {
+        match d {
+            Dir::RaizFija => 0,
+            Dir::Cadena(c) if self.g.tipo == TipoFat::Fat32 && c == self.g.cluster_raiz => 0,
+            Dir::Cadena(c) => c,
+        }
+    }
+
+    fn cluster_de(&self, e: &[u8]) -> u32 {
+        let bajo = leer16(e, 26) as u32;
+        let alto = if self.g.tipo == TipoFat::Fat32 { leer16(e, 20) as u32 } else { 0 };
+        alto << 16 | bajo
+    }
+
+    fn dir_de(&self, h: &Hallada) -> R<Dir> {
+        if !h.es_dir() {
+            return Err(ErrorFat::NoEsDirectorio);
+        }
+        let c = self.cluster_de(&h.crudo);
+        if !self.g.es_cluster(c) {
+            return Err(ErrorFat::CadenaRota(c));
+        }
+        Ok(Dir::Cadena(c))
+    }
+
+    fn sectores_dir(&mut self, d: Dir) -> R<Vec<u64>> {
+        match d {
+            Dir::RaizFija => Ok((self.g.inicio_raiz..self.g.inicio_raiz + self.g.sectores_raiz as u64).collect()),
+            Dir::Cadena(c) => {
+                let mut sectores = Vec::new();
+                for x in self.cadena(c)? {
+                    let s = self.g.sector_de(x);
+                    sectores.extend(s..s + self.g.sectores_cluster as u64);
+                }
+                Ok(sectores)
+            }
+        }
+    }
+
+    fn listar_dir(&mut self, d: Dir) -> R<Listado> {
+        let sectores = self.sectores_dir(d)?;
+        let bps = self.g.bytes_sector as usize;
+        let mut sector = vec![0u8; bps];
+        let mut l = Listado { hallados: Vec::new(), ranuras: Vec::new(), etiqueta: None };
+        let mut fin = false;
+        // Nombre largo en curso: partes por orden, suma, próximo orden esperado.
+        let mut partes: Vec<[u16; 13]> = Vec::new();
+        let mut pos_largas: Vec<Pos> = Vec::new();
+        let mut suma_larga = 0u8;
+        let mut esperado = 0u8;
+        for s in sectores {
+            self.leer_sector(s, &mut sector)?;
+            for desplazamiento in (0..bps).step_by(32) {
+                let pos = Pos { sector: s, desplazamiento };
+                let mut e = [0u8; 32];
+                e.copy_from_slice(&sector[desplazamiento..desplazamiento + 32]);
+                if fin || e[0] == 0x00 {
+                    fin = true;
+                    l.ranuras.push((pos, true));
+                    continue;
+                }
+                if e[0] == 0xE5 {
+                    l.ranuras.push((pos, true));
+                    partes.clear();
+                    continue;
+                }
+                l.ranuras.push((pos, false));
+                if e[11] & 0x3F == atributo::NOMBRE_LARGO {
+                    let orden = e[0] & 0x1F;
+                    if e[0] & 0x40 != 0 && (1..=20).contains(&orden) {
+                        partes = vec![[0u16; 13]; orden as usize];
+                        partes[orden as usize - 1] = nombres::unidades_de(&e);
+                        pos_largas = vec![pos];
+                        suma_larga = e[13];
+                        esperado = orden - 1;
+                    } else if !partes.is_empty() && orden >= 1 && orden == esperado && e[13] == suma_larga {
+                        partes[orden as usize - 1] = nombres::unidades_de(&e);
+                        pos_largas.push(pos);
+                        esperado -= 1;
+                    } else {
+                        partes.clear();
+                    }
+                    continue;
+                }
+                if e[11] & atributo::ETIQUETA != 0 {
+                    let mut etiqueta = [0u8; 11];
+                    etiqueta.copy_from_slice(&e[..11]);
+                    l.etiqueta = Some(etiqueta);
+                    partes.clear();
+                    continue;
+                }
+                let mut corto = [0u8; 11];
+                corto.copy_from_slice(&e[..11]);
+                if corto[0] == b'.' {
+                    partes.clear();
+                    continue;
+                }
+                let mut ranuras = Vec::new();
+                let mut nombre = String::new();
+                if !partes.is_empty() && esperado == 0 && nombres::suma(&corto) == suma_larga {
+                    let unidades = partes.iter().flatten().copied().take_while(|&u| u != 0);
+                    nombre = char::decode_utf16(unidades).map(|r| r.unwrap_or('\u{FFFD}')).collect();
+                    ranuras.extend_from_slice(&pos_largas);
+                }
+                if nombre.is_empty() {
+                    nombre = nombres::corto_a_texto(&corto, e[12]);
+                    ranuras.clear();
+                }
+                ranuras.push(pos);
+                partes.clear();
+                l.hallados.push(Hallada { nombre, crudo: e, ranuras });
+            }
+        }
+        Ok(l)
+    }
+
+    fn buscar(&mut self, d: Dir, nombre: &str) -> R<Option<Hallada>> {
+        let l = self.listar_dir(d)?;
+        Ok(l.hallados.into_iter().find(|h| coincide(h, nombre)))
+    }
+
+    fn componentes(ruta: &str) -> R<Vec<&str>> {
+        let partes: Vec<&str> = ruta.split('/').filter(|p| !p.is_empty()).collect();
+        if partes.iter().any(|&p| p == "." || p == "..") {
+            return Err(ErrorFat::NombreInvalido);
+        }
+        Ok(partes)
+    }
+
+    fn recorrer(&mut self, componentes: &[&str]) -> R<Dir> {
+        let mut d = self.raiz();
+        for c in componentes {
+            let h = self.buscar(d, c)?.ok_or(ErrorFat::NoEncontrado)?;
+            d = self.dir_de(&h)?;
+        }
+        Ok(d)
+    }
+
+    fn resolver(&mut self, ruta: &str) -> R<Objetivo> {
+        let partes = Self::componentes(ruta)?;
+        let Some((ultimo, antes)) = partes.split_last() else {
+            return Ok(Objetivo::Raiz);
+        };
+        let padre = self.recorrer(antes)?;
+        let h = self.buscar(padre, ultimo)?.ok_or(ErrorFat::NoEncontrado)?;
+        Ok(Objetivo::Entrada { padre, h })
+    }
+
+    fn resolver_padre(&mut self, ruta: &str) -> R<(Dir, String)> {
+        let partes = Self::componentes(ruta)?;
+        let (ultimo, antes) = partes.split_last().ok_or(ErrorFat::NombreInvalido)?;
+        let padre = self.recorrer(antes)?;
+        Ok((padre, String::from(*ultimo)))
+    }
+
+    fn dir_de_ruta(&mut self, ruta: &str) -> R<Dir> {
+        match self.resolver(ruta)? {
+            Objetivo::Raiz => Ok(self.raiz()),
+            Objetivo::Entrada { h, .. } => self.dir_de(&h),
+        }
+    }
+
+    fn archivo(&mut self, ruta: &str) -> R<Hallada> {
+        match self.resolver(ruta)? {
+            Objetivo::Raiz => Err(ErrorFat::EsDirectorio),
+            Objetivo::Entrada { h, .. } if h.es_dir() => Err(ErrorFat::EsDirectorio),
+            Objetivo::Entrada { h, .. } => Ok(h),
+        }
+    }
+
+    /// Si `d` es el directorio de clúster `c` o está debajo de él.
+    fn esta_dentro(&mut self, d: Dir, c: u32) -> R<bool> {
+        let mut actual = d;
+        let mut sector = vec![0u8; self.g.bytes_sector as usize];
+        for _ in 0..=self.g.clusteres {
+            let x = match actual {
+                Dir::RaizFija => return Ok(false),
+                Dir::Cadena(x) if x == c => return Ok(true),
+                Dir::Cadena(_) if self.cluster_de_dir(actual) == 0 => return Ok(false),
+                Dir::Cadena(x) => x,
+            };
+            self.leer_sector(self.g.sector_de(x), &mut sector)?;
+            if &sector[32..43] != b"..         " {
+                return Err(ErrorFat::CadenaRota(x));
+            }
+            actual = self.dir_de_cluster(self.cluster_de(&sector[32..64]));
+        }
+        Err(ErrorFat::CadenaRota(c))
+    }
+
+    fn ahora(&self) -> Fecha {
+        self.reloj.map_or(Fecha::ORIGEN, |r| r())
+    }
+
+    /// Una entrada corta nueva con las fechas de ahora (el nombre lo pone
+    /// `insertar`).
+    fn nueva_corta(&self, atributos: u8, cluster: u32) -> [u8; 32] {
+        let mut e = [0u8; 32];
+        e[11] = atributos;
+        let (fecha, hora, centesimas) = self.ahora().a_fat();
+        e[13] = centesimas;
+        e[14..16].copy_from_slice(&hora.to_le_bytes());
+        e[16..18].copy_from_slice(&fecha.to_le_bytes());
+        e[18..20].copy_from_slice(&fecha.to_le_bytes());
+        e[22..24].copy_from_slice(&hora.to_le_bytes());
+        e[24..26].copy_from_slice(&fecha.to_le_bytes());
+        poner_cluster(&mut e, cluster);
+        e
+    }
+
+    /// Marca la entrada como modificada ahora.
+    fn tocar(&self, e: &mut [u8; 32]) {
+        let (fecha, hora, _) = self.ahora().a_fat();
+        e[18..20].copy_from_slice(&fecha.to_le_bytes());
+        e[22..24].copy_from_slice(&hora.to_le_bytes());
+        e[24..26].copy_from_slice(&fecha.to_le_bytes());
+        e[11] |= atributo::ARCHIVO;
+    }
+
+    /// Escribe `.` y `..` en el clúster nuevo de un directorio.
+    fn armar_directorio(&mut self, c: u32, padre: Dir) -> R<()> {
+        self.poner_en_cero(c)?;
+        let mut sector = vec![0u8; self.g.bytes_sector as usize];
+        let mut punto = self.nueva_corta(atributo::DIRECTORIO, c);
+        punto[..11].copy_from_slice(b".          ");
+        let arriba = self.cluster_de_dir(padre);
+        let mut dos = self.nueva_corta(atributo::DIRECTORIO, arriba);
+        dos[..11].copy_from_slice(b"..         ");
+        sector[..32].copy_from_slice(&punto);
+        sector[32..64].copy_from_slice(&dos);
+        self.escribir_sector(self.g.sector_de(c), &sector)
+    }
+
+    fn escribir_ranura(&mut self, pos: Pos, e: &[u8; 32]) -> R<()> {
+        let mut sector = vec![0u8; self.g.bytes_sector as usize];
+        self.leer_sector(pos.sector, &mut sector)?;
+        sector[pos.desplazamiento..pos.desplazamiento + 32].copy_from_slice(e);
+        self.escribir_sector(pos.sector, &sector)
+    }
+
+    fn escribir_corta(&mut self, h: &Hallada) -> R<()> {
+        let pos = *h.ranuras.last().expect("toda entrada tiene su ranura corta");
+        self.escribir_ranura(pos, &h.crudo)
+    }
+
+    fn borrar_ranuras(&mut self, h: &Hallada) -> R<()> {
+        let mut sector = vec![0u8; self.g.bytes_sector as usize];
+        let mut cargado: Option<u64> = None;
+        for &pos in &h.ranuras {
+            if cargado != Some(pos.sector) {
+                if let Some(s) = cargado {
+                    self.escribir_sector(s, &sector)?;
+                }
+                self.leer_sector(pos.sector, &mut sector)?;
+                cargado = Some(pos.sector);
+            }
+            sector[pos.desplazamiento] = 0xE5;
+        }
+        if let Some(s) = cargado {
+            self.escribir_sector(s, &sector)?;
+        }
+        Ok(())
+    }
+
+    /// Pone una entrada nueva llamada `nombre` en `d`, con nombre corto
+    /// propio y entradas largas si hace falta, y agranda el directorio si no
+    /// hay ranuras libres seguidas.
+    fn insertar(&mut self, d: Dir, nombre: &str, mut corta: [u8; 32]) -> R<Hallada> {
+        let utf16 = nombres::validar(nombre).ok_or(ErrorFat::NombreInvalido)?;
+        let mut l = self.listar_dir(d)?;
+        if l.hallados.iter().any(|h| coincide(h, nombre)) {
+            return Err(ErrorFat::YaExiste);
+        }
+        let corto_usado = |l: &Listado, c: &[u8; 11]| l.hallados.iter().any(|h| &h.corto() == c);
+        let (corto, nt, largas) = match nombres::como_corto(nombre) {
+            Some((c, nt)) if !corto_usado(&l, &c) => (c, nt, Vec::new()),
+            _ => {
+                let (base, nb, ext, _) = nombres::base_corta(nombre);
+                let mut elegido = None;
+                for n in 1..=999_999u32 {
+                    let c = nombres::con_cola(&base, nb, &ext, n);
+                    if !corto_usado(&l, &c) {
+                        elegido = Some(c);
+                        break;
+                    }
+                }
+                let c = elegido.ok_or(ErrorFat::DirectorioLleno)?;
+                (c, 0, nombres::armar_largas(&utf16, nombres::suma(&c)))
+            }
+        };
+        corta[..11].copy_from_slice(&corto);
+        corta[12] = nt;
+        let necesarias = largas.len() + 1;
+        let inicio = loop {
+            if let Some(i) = ranuras_libres(&l.ranuras, necesarias) {
+                break i;
+            }
+            let Dir::Cadena(primero) = d else {
+                return Err(ErrorFat::DirectorioLleno);
+            };
+            let por_cluster = self.g.bytes_cluster() as usize / 32;
+            if l.ranuras.len() + por_cluster > RANURAS_MAXIMAS {
+                return Err(ErrorFat::DirectorioLleno);
+            }
+            let ultimo = *self.cadena(primero)?.last().expect("un directorio tiene al menos un clúster");
+            let nuevo = self.asignar(Some(ultimo))?;
+            self.poner_en_cero(nuevo)?;
+            l = self.listar_dir(d)?;
+        };
+        let posiciones: Vec<Pos> = l.ranuras[inicio..inicio + necesarias].iter().map(|&(p, _)| p).collect();
+        for (i, e) in largas.iter().enumerate() {
+            self.escribir_ranura(posiciones[i], e)?;
+        }
+        self.escribir_ranura(posiciones[necesarias - 1], &corta)?;
+        let nombre_final = if largas.is_empty() { nombres::corto_a_texto(&corto, nt) } else { String::from(nombre) };
+        Ok(Hallada { nombre: nombre_final, crudo: corta, ranuras: posiciones })
+    }
+
+    fn crear_archivo_h(&mut self, ruta: &str) -> R<Hallada> {
+        let (padre, nombre) = self.resolver_padre(ruta)?;
+        let corta = self.nueva_corta(atributo::ARCHIVO, 0);
+        self.insertar(padre, &nombre, corta)
+    }
+
+    fn entrada_de(&self, h: &Hallada) -> Entrada {
+        let e = &h.crudo;
+        Entrada {
+            nombre: h.nombre.clone(),
+            nombre_corto: nombres::corto_a_texto(&h.corto(), e[12]),
+            atributos: e[11],
+            tamano: h.tamano(),
+            primer_cluster: self.cluster_de(e),
+            creado: Fecha::de_fat(leer16(e, 16), leer16(e, 14)),
+            modificado: Fecha::de_fat(leer16(e, 24), leer16(e, 22)),
+        }
+    }
+
+    // ---- Datos de archivos ----
+
+    fn leer_datos(&mut self, h: &Hallada, desplazamiento: u64, destino: &mut [u8]) -> R<usize> {
+        let tamano = h.tamano() as u64;
+        if desplazamiento >= tamano || destino.is_empty() {
+            return Ok(0);
+        }
+        let n = (tamano - desplazamiento).min(destino.len() as u64) as usize;
+        let primero = self.cluster_de(&h.crudo);
+        let cadena = self.cadena(primero)?;
+        let bc = self.g.bytes_cluster() as u64;
+        if (cadena.len() as u64) < tamano.div_ceil(bc) {
+            return Err(ErrorFat::CadenaRota(cadena.last().copied().unwrap_or(primero)));
+        }
+        let bps = self.g.bytes_sector as u64;
+        let mut sector = vec![0u8; bps as usize];
+        let mut hecho = 0usize;
+        while hecho < n {
+            let pos = desplazamiento + hecho as u64;
+            let c = cadena[(pos / bc) as usize];
+            let dentro = pos % bc;
+            let s = self.g.sector_de(c) + dentro / bps;
+            let off = (dentro % bps) as usize;
+            let cuanto = (bps as usize - off).min(n - hecho);
+            if cuanto == bps as usize {
+                self.leer_sector(s, &mut destino[hecho..hecho + cuanto])?;
+            } else {
+                self.leer_sector(s, &mut sector)?;
+                destino[hecho..hecho + cuanto].copy_from_slice(&sector[off..off + cuanto]);
+            }
+            hecho += cuanto;
+        }
+        Ok(n)
+    }
+
+    fn escribir_datos(&mut self, h: &mut Hallada, desplazamiento: u64, datos: &[u8]) -> R<()> {
+        if h.es_dir() {
+            return Err(ErrorFat::EsDirectorio);
+        }
+        if datos.is_empty() {
+            return Ok(());
+        }
+        let fin = desplazamiento.checked_add(datos.len() as u64).ok_or(ErrorFat::ArchivoDemasiadoGrande)?;
+        if fin > TAMANO_MAXIMO {
+            return Err(ErrorFat::ArchivoDemasiadoGrande);
+        }
+        let tamano = h.tamano() as u64;
+        if desplazamiento > tamano {
+            self.llenar_ceros(h, desplazamiento)?;
+        }
+        let bc = self.g.bytes_cluster() as u64;
+        let primero = self.cluster_de(&h.crudo);
+        let mut cadena = self.cadena(primero)?;
+        let habia = cadena.len();
+        let necesarios = fin.div_ceil(bc) as usize;
+        while cadena.len() < necesarios {
+            match self.asignar(cadena.last().copied()) {
+                Ok(c) => cadena.push(c),
+                Err(e) => {
+                    // Lo recién tomado se devuelve; el archivo queda como estaba.
+                    let nuevos: Vec<u32> = cadena[habia..].to_vec();
+                    if habia > 0 && !nuevos.is_empty() {
+                        let fin_cadena = self.g.fin_de_cadena();
+                        self.poner_fat(cadena[habia - 1], fin_cadena)?;
+                    }
+                    for c in nuevos {
+                        self.liberar(c)?;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        if habia == 0 {
+            poner_cluster(&mut h.crudo, cadena[0]);
+        }
+        let bps = self.g.bytes_sector as u64;
+        let mut sector = vec![0u8; bps as usize];
+        let mut hecho = 0usize;
+        while hecho < datos.len() {
+            let pos = desplazamiento + hecho as u64;
+            let c = cadena[(pos / bc) as usize];
+            let dentro = pos % bc;
+            let s = self.g.sector_de(c) + dentro / bps;
+            let off = (dentro % bps) as usize;
+            let cuanto = (bps as usize - off).min(datos.len() - hecho);
+            if cuanto == bps as usize {
+                self.escribir_sector(s, &datos[hecho..hecho + cuanto])?;
+            } else {
+                self.leer_sector(s, &mut sector)?;
+                sector[off..off + cuanto].copy_from_slice(&datos[hecho..hecho + cuanto]);
+                self.escribir_sector(s, &sector)?;
+            }
+            hecho += cuanto;
+        }
+        if fin > h.tamano() as u64 {
+            h.poner_tamano(fin as u32);
+        }
+        let mut crudo = h.crudo;
+        self.tocar(&mut crudo);
+        h.crudo = crudo;
+        self.escribir_corta(h)
+    }
+
+    /// Alarga el archivo con ceros hasta `hasta`.
+    fn llenar_ceros(&mut self, h: &mut Hallada, hasta: u64) -> R<()> {
+        let ceros = vec![0u8; 4096];
+        let mut actual = h.tamano() as u64;
+        while actual < hasta {
+            let n = (hasta - actual).min(ceros.len() as u64) as usize;
+            self.escribir_datos(h, actual, &ceros[..n])?;
+            actual += n as u64;
+        }
+        Ok(())
+    }
+
+    fn truncar_h(&mut self, h: &mut Hallada, largo: u64) -> R<()> {
+        if largo > TAMANO_MAXIMO {
+            return Err(ErrorFat::ArchivoDemasiadoGrande);
+        }
+        let tamano = h.tamano() as u64;
+        if largo > tamano {
+            return self.llenar_ceros(h, largo);
+        }
+        let primero = self.cluster_de(&h.crudo);
+        let cadena = self.cadena(primero)?;
+        let quedan = largo.div_ceil(self.g.bytes_cluster() as u64) as usize;
+        h.poner_tamano(largo as u32);
+        let mut crudo = h.crudo;
+        self.tocar(&mut crudo);
+        h.crudo = crudo;
+        if quedan == 0 && !cadena.is_empty() {
+            // `recortar` escribe la entrada sin clúster antes de liberar.
+            self.recortar(h, &cadena, 0)
+        } else {
+            self.escribir_corta(h)?;
+            self.recortar(h, &cadena, quedan)
+        }
+    }
+}
+
+fn fsinfo_valida(s: &[u8]) -> bool {
+    s.len() >= 512 && leer32(s, 0) == 0x4161_5252 && leer32(s, 484) == 0x6141_7272 && leer32(s, 508) == 0xAA55_0000
+}
+
+fn poner_cluster(e: &mut [u8], c: u32) {
+    e[20..22].copy_from_slice(&((c >> 16) as u16).to_le_bytes());
+    e[26..28].copy_from_slice(&(c as u16).to_le_bytes());
+}
+
+fn coincide(h: &Hallada, nombre: &str) -> bool {
+    nombres::iguales(&h.nombre, nombre) || nombres::iguales(&nombres::corto_a_texto(&h.corto(), 0), nombre)
+}
+
+/// Primera ranura de una serie de `n` libres seguidas.
+fn ranuras_libres(ranuras: &[(Pos, bool)], n: usize) -> Option<usize> {
+    let mut seguidas = 0;
+    for (i, &(_, libre)) in ranuras.iter().enumerate() {
+        if libre {
+            seguidas += 1;
+            if seguidas == n {
+                return Some(i + 1 - n);
+            }
+        } else {
+            seguidas = 0;
+        }
+    }
+    None
+}

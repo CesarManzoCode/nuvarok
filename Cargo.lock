@@ -21,11 +21,19 @@ name = "comun"
 version = "0.1.0"
 
 [[package]]
+name = "fat"
+version = "0.1.0"
+dependencies = [
+ "comun",
+]
+
+[[package]]
 name = "inicio"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+ "fat",
 ]
 
 [[package]]
