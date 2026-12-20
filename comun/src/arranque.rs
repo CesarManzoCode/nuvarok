@@ -67,8 +67,9 @@ pub struct InfoArranque {
     pub rsdp: u64,
     /// Dirección física de la tabla SMBIOS 3 (punto de entrada), 0 si no hay.
     pub smbios: u64,
-    /// Dirección física de la tabla del sistema EFI, para los servicios de
-    /// ejecución.
+    /// Dirección virtual (en `disposicion::ZONA_EFI_INICIO..ZONA_EFI_FIN`) de
+    /// la tabla del sistema EFI después de `SetVirtualAddressMap`, para los
+    /// servicios de ejecución; 0 si el cargador no los dejó listos.
     pub tabla_sistema_efi: u64,
 
     /// Marca del TSC tomada por el cargador al empezar, para medir el arranque.
@@ -171,8 +172,8 @@ pub struct RegionMemoria {
     pub tipo: TipoRegion,
     /// Atributos UEFI originales (EFI_MEMORY_UC, WC, WB, RUNTIME...).
     pub atributos_efi: u32,
-    /// Dirección virtual que el núcleo asigna a la región si es de servicios
-    /// de ejecución (0 mientras no se asigne).
+    /// Dirección virtual en la zona EFI que el cargador dio a la región si
+    /// tiene EFI_MEMORY_RUNTIME y `SetVirtualAddressMap` la aceptó (0 si no).
     pub virtual_efi: u64,
 }
 
@@ -244,7 +245,8 @@ pub mod disposicion {
     pub const ZONA_NUCLEO_FIN: u64 = 0xffff_d000_0000_0000;
     /// Framebuffer del firmware mapeado por el cargador con caché WC (índice PAT 1).
     pub const PANTALLA_TEMPRANA: u64 = 0xffff_d000_0000_0000;
-    /// Ventana de los servicios de ejecución UEFI.
+    /// Ventana de los servicios de ejecución UEFI: el cargador mapea ahí cada
+    /// región con EFI_MEMORY_RUNTIME, a `ZONA_EFI_INICIO + (física − base)`.
     pub const ZONA_EFI_INICIO: u64 = 0xffff_e000_0000_0000;
     pub const ZONA_EFI_FIN: u64 = 0xffff_e100_0000_0000;
     /// La imagen del núcleo se coloca en `IMAGEN_MIN + k * 2 MiB`.

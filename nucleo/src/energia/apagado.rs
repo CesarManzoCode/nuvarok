@@ -11,13 +11,16 @@
 //! `_PTS(5)`; con las interrupciones apagadas, todos los GPE deshabilitados y
 //! los estados limpios (solo el botón de encendido queda habilitado); caché
 //! vaciada; y el `SLP_TYP` de `\_S5` escrito en PM1a/PM1b con SLP_EN. Si a
-//! los 3 s la máquina sigue encendida, es un fallo.
+//! los 3 s la máquina sigue encendida, se intenta `ResetSystem` de UEFI
+//! (`efi::apagar`); si también vuelve, es un fallo.
 //!
 //! # Reinicio
 //! En orden, cada forma con 500 ms para surtir efecto: el registro de
 //! reinicio de la FADT (si la FADT lo anuncia), el puerto 0xCF9 (reinicio
-//! completo), el controlador de teclado 8042 (0xFE al puerto 0x64) y, si
-//! nada funcionó, una triple falta (IDT vacía y una excepción).
+//! completo), el controlador de teclado 8042 (0xFE al puerto 0x64),
+//! `ResetSystem` de UEFI en caliente (si el cargador dejó los servicios de
+//! ejecución; va después del hardware porque depende del código del firmware)
+//! y, si nada funcionó, una triple falta (IDT vacía y una excepción).
 
 use core::arch::asm;
 use core::convert::Infallible;
@@ -77,9 +80,14 @@ pub fn apagar() -> Result<Infallible, Error> {
     if escrito.is_ok() {
         crate::reloj::esperar_ns(ESPERA_APAGADO_NS);
     }
+    // S5 no apagó: respaldo de UEFI. Solo vuelve si no lo hay o si falló.
+    let uefi = match crate::efi::apagar() {
+        Ok(nunca) => match nunca {},
+        Err(e) => e,
+    };
     panic!(
-        "energía: la máquina no se apagó (S5, SLP_TYP {}/{}): escritura {:?}; GPE apagados {:?}, limpios {:?}; PM1 habilitado {:?}, limpio {:?}; CPU que no se detuvieron: {}",
-        tipo_a, tipo_b, escrito, gpe_apagados, gpe_limpios, pm1_habilitado, pm1_limpio, quedan
+        "energía: la máquina no se apagó (S5, SLP_TYP {}/{}): escritura {:?}; GPE apagados {:?}, limpios {:?}; PM1 habilitado {:?}, limpio {:?}; CPU que no se detuvieron: {}; ResetSystem de UEFI: {:?}",
+        tipo_a, tipo_b, escrito, gpe_apagados, gpe_limpios, pm1_habilitado, pm1_limpio, quedan, uefi
     );
 }
 
@@ -107,9 +115,11 @@ fn esperar_8042() -> bool {
 pub fn reiniciar() -> ! {
     let fadt = fadt::fadt();
     let registro_fadt = fadt.filter(|f| f.reset_soportado()).and_then(|f| f.reset_reg.as_ref().map(|r| (r, f.reset_valor)));
+    let uefi = crate::efi::disponible();
     crate::info!(
-        "energía: reiniciando ({})",
-        if registro_fadt.is_some() { "registro de la FADT, 0xCF9, 8042" } else { "0xCF9, 8042" }
+        "energía: reiniciando ({}0xCF9, 8042{})",
+        if registro_fadt.is_some() { "registro de la FADT, " } else { "" },
+        if uefi { ", UEFI" } else { "" }
     );
     crate::cpu::ipi::parar_las_demas();
     registros::deshabilitar_interrupciones();
@@ -136,6 +146,12 @@ pub fn reiniciar() -> ! {
         // SEGURIDAD: 0xFE al puerto de órdenes del 8042 pulsa la línea de
         // reinicio del procesador; el 8042 aceptaba órdenes.
         unsafe { registros::salida_puerto_8(PUERTO_ESTADO_8042, ORDEN_8042_REINICIO) };
+        crate::reloj::esperar_ns(ESPERA_REINICIO_NS);
+    }
+
+    // `ResetSystem` en caliente, después de las formas del hardware: depende
+    // del código del firmware, que puede fallar; si vuelve, queda la triple falta.
+    if uefi && crate::efi::reiniciar(false).is_err() {
         crate::reloj::esperar_ns(ESPERA_REINICIO_NS);
     }
 

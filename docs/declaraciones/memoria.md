@@ -150,7 +150,9 @@ en bytes).
 Al iniciar: imagen con texto R+X, solo lectura R y datos RW sin ejecución
 (partiendo hojas grandes si hace falta), mapa directo sin ejecución, ninguna
 hoja W+X en la mitad alta, GLOBAL en toda la mitad alta y CR0.WP encendido.
-Corrige y cuenta cada corrección; la zona UEFI solo se informa.
+Corrige y cuenta cada corrección. En la zona UEFI (la mapea el cargador con
+W^X; la usa `efi`) solo se pone GLOBAL; sus permisos no se tocan y una hoja
+W+X ahí solo se informa.
 
 ## Se toca libremente
 Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de

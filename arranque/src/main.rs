@@ -17,6 +17,7 @@ mod archivos;
 mod azar;
 mod cargar;
 mod cpu;
+mod ejecucion;
 mod fallo;
 mod memoria;
 mod paginas;
@@ -192,7 +193,7 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
         usa_gib,
         nucleo.paginas,
         paginas_pantalla,
-    );
+    ) + ejecucion::paginas_de_tablas(&mapa_previo);
     paso!("Tablas de páginas");
     let tablas_fisica = firmware
         .reservar_en_cero(MEM_PROPIA_DATOS, paginas_tablas)
@@ -201,14 +202,13 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
 
     // Salida del firmware.
     imprimirln!("Saliendo de los servicios de arranque de UEFI...");
-    let tabla_sistema_efi = sistema as u64;
-    let (rsdp, smbios) = buscar_tablas(&firmware);
-    let mapa = memoria::salir_de_servicios(firmware, buffer_mapa)?;
+    let tablas_firmware = buscar_tablas(&firmware);
+    let mut mapa = memoria::salir_de_servicios(firmware, buffer_mapa)?;
     cpu::sin_interrupciones();
     pantalla::firmware_terminado();
     imprimirln!("\x1b[92mServicios de arranque terminados.\x1b[0m {} descriptores en el mapa final.", mapa.cantidad());
 
-    // A partir de aquí no se llama a nada de UEFI.
+    // A partir de aquí solo se llama a `SetVirtualAddressMap` (servicios de ejecución).
     // SEGURIDAD: `info_fisica` son `paginas_info` páginas propias, en cero, mapeadas en
     // identidad por el firmware (que sigue siendo el que tiene CR3); todo cero es un
     // valor válido de `InfoArranque` (enteros, arreglos y enums con discriminante 0).
@@ -269,6 +269,33 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
         .map_err(|e| e.a_fallo("Identidad del salto"))?;
     hecho!("mapa directo en {:#x} ({} GiB), identidad del salto en {:#x}", base_directa, gib_directos, pagina_del_salto);
 
+    // Servicios de ejecución: lo último que se mapea, para que si se acaban
+    // las tablas no falte nada de lo anterior. Sin ellos el núcleo sigue.
+    paso!("Servicios de ejecución de UEFI");
+    // SEGURIDAD: ya se salió de los servicios de arranque, las interrupciones
+    // están apagadas y CR3 sigue siendo el del firmware; `sistema` es la tabla
+    // que recibió `efi_main`, la tabla de atributos salió de su tabla de
+    // configuración y `mapa` es el del último `GetMemoryMap`, ya traducido.
+    let tabla_sistema_efi =
+        match unsafe { ejecucion::preparar(sistema, tablas_firmware.atributos_memoria, &mut mapa, &mut tablas) } {
+            Ok(listos) => {
+                regiones.asignar_virtual_efi(|fisica| listos.virtual_de(fisica));
+                hecho!(
+                    "{} regiones, {} páginas en {:#x}; tabla de atributos de memoria: {}; tabla del sistema en {:#x}",
+                    listos.regiones,
+                    listos.paginas,
+                    listos.virtual_de(listos.base_fisica),
+                    si_no(listos.con_tabla_atributos),
+                    listos.sistema_virtual
+                );
+                listos.sistema_virtual
+            }
+            Err(fallo) => {
+                aviso!("{}; el núcleo sigue sin servicios de ejecución", fallo.causa);
+                0
+            }
+        };
+
     // InfoArranque.
     info.firma = FIRMA_INFO;
     info.version = VERSION_INFO;
@@ -284,8 +311,8 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
     info.trampolin_fisica = trampolin;
     info.pantalla = pantalla_datos;
     info.pantalla_virtual = PANTALLA_TEMPRANA + desplazamiento_pantalla;
-    info.rsdp = rsdp;
-    info.smbios = smbios;
+    info.rsdp = tablas_firmware.rsdp;
+    info.smbios = tablas_firmware.smbios;
     info.tabla_sistema_efi = tabla_sistema_efi;
     info.tsc_inicio_cargador = tsc_inicio;
     info.semilla = azar.semilla();
@@ -432,8 +459,17 @@ fn medir_en_tpm(firmware: &Firmware, paquete: &Paquete) {
     }
 }
 
-/// Busca el RSDP de ACPI (2.0 y, si no, 1.0) y la tabla SMBIOS 3 en la tabla de configuración.
-fn buscar_tablas(firmware: &Firmware) -> (u64, u64) {
+/// Direcciones físicas de tablas del firmware (0 si no está).
+struct TablasFirmware {
+    rsdp: u64,
+    smbios: u64,
+    /// EFI_MEMORY_ATTRIBUTES_TABLE: permisos finos de los servicios de ejecución.
+    atributos_memoria: u64,
+}
+
+/// Busca el RSDP de ACPI (2.0 y, si no, 1.0), la tabla SMBIOS 3 y la tabla de
+/// atributos de memoria en la tabla de configuración.
+fn buscar_tablas(firmware: &Firmware) -> TablasFirmware {
     // SEGURIDAD: la tabla del sistema y su tabla de configuración las mantiene el
     // firmware y valen mientras duran los servicios de arranque; se lee solo
     // `cantidad_configuracion` entradas.
@@ -444,6 +480,7 @@ fn buscar_tablas(firmware: &Firmware) -> (u64, u64) {
     let mut acpi_2 = 0u64;
     let mut acpi_1 = 0u64;
     let mut smbios = 0u64;
+    let mut atributos_memoria = 0u64;
     if !entradas.is_null() {
         for i in 0..cantidad {
             // SEGURIDAD: `i < cantidad` y la tabla tiene `cantidad` entradas.
@@ -455,17 +492,21 @@ fn buscar_tablas(firmware: &Firmware) -> (u64, u64) {
                 acpi_1 = direccion;
             } else if entrada.guid == GUID_SMBIOS_3 {
                 smbios = direccion;
+            } else if entrada.guid == GUID_ATRIBUTOS_MEMORIA {
+                atributos_memoria = direccion;
             }
         }
     }
-    paso!("Tablas ACPI y SMBIOS");
+    paso!("Tablas ACPI, SMBIOS y atributos de memoria");
     let rsdp = if acpi_2 != 0 { acpi_2 } else { acpi_1 };
     hecho!(
-        "RSDP {} ({:#x}), SMBIOS 3 {} ({:#x})",
+        "RSDP {} ({:#x}), SMBIOS 3 {} ({:#x}), atributos de memoria {} ({:#x})",
         if acpi_2 != 0 { "2.0" } else if acpi_1 != 0 { "1.0" } else { "no encontrado" },
         rsdp,
         si_no(smbios != 0),
-        smbios
+        smbios,
+        si_no(atributos_memoria != 0),
+        atributos_memoria
     );
-    (rsdp, smbios)
+    TablasFirmware { rsdp, smbios, atributos_memoria }
 }

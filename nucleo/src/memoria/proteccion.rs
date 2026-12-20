@@ -4,8 +4,10 @@
 //! alta, y toda hoja de la mitad alta GLOBAL (lo que `tlb` supone).
 //!
 //! Comprueba y corrige; cada corrección se cuenta en el informe para que
-//! quede a la vista si el cargador dejó algo mal. La zona de servicios de
-//! ejecución UEFI no se toca: es de la pieza que los llame, y solo se informa.
+//! quede a la vista si el cargador dejó algo mal. En la zona de servicios de
+//! ejecución UEFI solo se pone GLOBAL: el cargador ya la mapeó con W^X según
+//! el firmware (`efi`), y cambiarle los permisos rompería al firmware a mitad
+//! de una llamada; una hoja W+X ahí solo se informa.
 
 use comun::arranque::disposicion;
 use comun::llamadas::Error;
@@ -103,7 +105,8 @@ pub struct InformeProteccion {
     pub hojas_wx: u64,
     /// Hojas de la mitad alta a las que se puso GLOBAL.
     pub hojas_globales: u64,
-    /// Hojas escribibles y ejecutables en la zona UEFI (no se tocan).
+    /// Hojas escribibles y ejecutables en la zona UEFI (no se tocan; el
+    /// cargador no debería dejar ninguna).
     pub hojas_efi_wx: u64,
     /// CR0.WP estaba apagado y se encendió.
     pub wp_encendido: bool,
@@ -160,9 +163,7 @@ fn revisar_mitad_alta(maestra: &mut TablaPaginas, img: &Imagen, informe: &mut In
             if escribible && ejecutable {
                 informe.hojas_efi_wx += 1;
             }
-            return;
-        }
-        if ejecutable && v.0 >= base_directo && v.0 < fin_directo {
+        } else if ejecutable && v.0 >= base_directo && v.0 < fin_directo {
             hoja.poner_bits(bits::NO_EJECUTAR);
             informe.hojas_mapa_directo += 1;
         } else if escribible && ejecutable {

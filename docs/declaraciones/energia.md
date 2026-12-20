@@ -3,7 +3,7 @@ id: energia
 tipo: declaracion
 capa: base
 codigo: nucleo/src/energia/
-depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro]
+depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -55,7 +55,7 @@ después de despertar de S3 se muestran con la pantalla de fallo.
   historial de despertares; entrada sin perder interrupciones; cuentas por CPU.
 - `frecuencia.rs`: CPPC por MSR o estados P de AMD; política del usuario;
   gobernador por CPU con temporizador de 1 ms; impulso por `HWCR.CpbDis`.
-- `apagado.rs`: S5 y reinicio.
+- `apagado.rs`: S5 y reinicio (con `efi` de respaldo).
 - `suspension.rs`: S3 completo.
 - `plataforma.rs`: copia de los IOAPIC y participantes de la suspensión.
 - `eventos.rs`: SCI, eventos fijos, GPE, notificaciones del AML, suscripciones.
@@ -141,10 +141,17 @@ la ruta (4 bytes cada uno).
 S5: `_PTS(5)` (si falla se registra y se apaga igual), demás CPU detenidas,
 interrupciones apagadas, GPE apagados y limpios, solo el botón de encendido
 habilitado, caché vaciada y SLP_TYP de `\_S5` con SLP_EN. A los 3 s sin
-apagarse, pantalla de fallo con cada paso. Reinicio: demás CPU detenidas,
+apagarse, `efi::apagar()` (`ResetSystem(EfiResetShutdown)` de UEFI, si el
+cargador dejó los servicios de ejecución); si también vuelve, pantalla de
+fallo con cada paso y el error de UEFI. Reinicio: demás CPU detenidas,
 caché vaciada (el registro sobrevive al reinicio en caliente); registro de
-reinicio de la FADT si lo anuncia, 0xCF9 (0x02 y 0x06), 8042 (0xFE) y triple
-falta, cada uno con 500 ms.
+reinicio de la FADT si lo anuncia, 0xCF9 (0x02 y 0x06), 8042 (0xFE),
+`efi::reiniciar(false)` (`ResetSystem` en caliente) si hay servicios de
+ejecución, y triple falta, cada uno con 500 ms. UEFI va después del hardware
+porque depende del código del firmware: sin la tabla de atributos de memoria,
+una escritura de `ResetSystem` en sus datos daría un fallo de página antes de
+llegar a las formas del hardware. Las llamadas a UEFI pierden el estado
+vectorial del hilo de usuario de esa CPU, que ya no vuelve a correr.
 
 ### Suspensión a RAM (S3)
 Solo S3; otro estado devuelve `NoSoportado`. Secuencia:
