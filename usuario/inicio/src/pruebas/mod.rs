@@ -19,6 +19,7 @@ pub mod memoria;
 pub mod plataforma;
 pub mod politica_energia;
 pub mod sonido;
+pub mod red;
 pub mod sincronizacion;
 pub mod tareas;
 pub mod tiempo;

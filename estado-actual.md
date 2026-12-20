@@ -171,6 +171,7 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Sonido Intel HD Audio en modo usuario: controladores `1022:15e3` y `1002:1637`, códecs, rutas, PCM y audio HDMI/DP (`sonido`, I-029); compila, sin probar en la máquina real
 - [x] Errores de hardware: machine check SMCA, memoria (UMC, ECC) y contadores (`errores`, I-023)
 - [x] Errores de PCIe (AER) con `_OSC`, avisos y reinicio del enlace (`aparatos`, I-023)
+- [x] Red en modo usuario: manejador del Ethernet Realtek RTL8168/8111, pila IPv4 (ARP, ICMP, UDP, DHCP), servicio con sockets UDP e interfaces externas (`red`, I-028)
 
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU

@@ -7,8 +7,8 @@
 #   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
-#                             DISCO.ELF y SONIDO.ELF, el cargador dinámico
-#                             y su prueba)
+#                             DISCO.ELF, SONIDO.ELF y RED.ELF, el cargador
+#                             dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
 #
@@ -33,7 +33,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel" \
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p sonido -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p sonido -p red -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -54,6 +54,7 @@ politica_energia="$usuario/politica-energia"
 administrador="$usuario/administrador"
 disco="$usuario/disco"
 sonido="$usuario/sonido"
+red="$usuario/red"
 
 echo "== imágenes FAT de prueba"
 # Volúmenes pequeños con archivos conocidos para la prueba de usuario/fat en
@@ -109,6 +110,7 @@ mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
 mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
 mcopy -i "$part" "$disco" ::/NUVAROK/PROGRAMAS/DISCO.ELF
 mcopy -i "$part" "$sonido" ::/NUVAROK/PROGRAMAS/SONIDO.ELF
+mcopy -i "$part" "$red" ::/NUVAROK/PROGRAMAS/RED.ELF
 # Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
 mcopy -i "$part" "$usuario/cargador-dinamico" ::/NUVAROK/PROGRAMAS/cargador-dinamico.elf
 mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PROGRAMAS/libprueba.so

@@ -11,6 +11,7 @@ members = [
     "usuario/administrador",
     "usuario/disco",
     "usuario/sonido",
+    "usuario/red",
     "usuario/cargador-dinamico",
     "usuario/prueba-dinamica/biblioteca",
     "usuario/prueba-dinamica/programa",
