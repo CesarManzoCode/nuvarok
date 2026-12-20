@@ -38,8 +38,10 @@ pantalla. La imagen de entonces corrigió los cuatro. Séptima prueba: 108
 pruebas, 107 bien y 1 con fallo; los cuatro arreglos salieron bien. El fallo
 fue de la prueba del canal del depurador, que esperaba la segunda
 oportunidad en el canal del proceso y no en el depurador, como fija la
-declaración de avisos (E-021). La imagen actual corrige la prueba; falta
-probarla.
+declaración de avisos (E-021). La imagen actual corrige la prueba. Octava
+prueba: 108 pruebas, 108 bien, 0 con fallo, 0 no soportadas. Con eso, todas las
+partes de la lista están hechas y probadas en la máquina real; lo que sigue lo
+dice César ([D-049](docs/decisiones/D-049.md)).
 
 ## Hecho
 
