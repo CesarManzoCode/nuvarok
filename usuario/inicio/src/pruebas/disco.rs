@@ -84,6 +84,7 @@ pub fn ejecutar(
     informe.probar_con("FAT de la partición EFI por disco::Bloques (solo lectura)", |d| fat_efi(&e, d));
     informe.probar_con("Solo lectura: escribir, vaciar y conectar con escritura se rechazan", |d| rechazos(&e, d));
     informe.probar_con("Sin errores ni recuperaciones en los discos", |d| sin_errores(&e, d));
+    informe.probar_con("Suscrito a los eventos de energía (al reanudar vuelve a tomar los controladores)", |d| energia(&e, d));
     match (e.completa, e.lectura) {
         (Some(completa), Some(lectura)) => Some(Servicio { completa, lectura }),
         _ => None,
@@ -478,6 +479,25 @@ fn rechazos(e: &Estado, detalle: &mut Vec<String>) -> R {
     hechos.push("la conexión hija lee");
     detalle.push(format!("{}", hechos.join(", ")));
     Ok(dice("pidió por la conexión de solo lectura lo que escribe o vacía", "todo rechazado con SinDerechos sin llegar al disco; ningún sector se escribió"))
+}
+
+/// El servicio de disco debe estar suscrito a los eventos de energía: sin eso no
+/// sabe cuándo el firmware dejó reiniciado el controlador AHCI (dormir, restaurar
+/// una hibernación) y sus pedidos fallarían. Solo lee su informe.
+fn energia(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let i = lectura(e)?.energia().en("disco: ENERGIA")?;
+    detalle.push(format!(
+        "suscrito {}; {} suspensiones y {} reanudaciones recibidas; {} veces volvió a tomar sus controladores; {} fallos al reanudar",
+        i.suscrito, i.suspensiones, i.reanudaciones, i.retomados, i.fallidos
+    ));
+    exigir(i.suscrito == 1, || {
+        String::from("el servicio de disco no oye los eventos de energía (el proceso no recibió el recurso de energía o la central no arrancó): no volvería a tomar los controladores tras dormir o hibernar")
+    })?;
+    exigir(i.fallidos == 0, || format!("el servicio de disco falló {} veces al reanudar", i.fallidos))?;
+    Ok(dice(
+        "pidió al servicio su informe de energía",
+        format!("suscrito; {} reanudaciones, {} veces volvió a tomar sus controladores", i.reanudaciones, i.retomados),
+    ))
 }
 
 fn sin_errores(e: &Estado, detalle: &mut Vec<String>) -> R {

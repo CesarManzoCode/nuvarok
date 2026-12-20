@@ -56,7 +56,18 @@ impl Servicio {
             }
         };
         let cuerpo = &p.datos[size_of::<Peticion>()..];
-        let resultado = match cabecera.operacion {
+        // Entre SUSPENDIENDO y REANUDADO nada toca los controladores.
+        let usa_hardware = matches!(
+            cabecera.operacion,
+            operacion::ABRIR
+                | operacion::ESCRIBIR
+                | operacion::VOLUMEN
+                | operacion::SILENCIO
+                | operacion::POSICION
+                | operacion::VACIAR
+                | operacion::CERRAR
+        );
+        let resultado = if self.en_reposo && usa_hardware { Err(self.error_en_reposo()) } else { match cabecera.operacion {
             operacion::LISTAR => self.listar(posicion, id),
             operacion::ABRIR => self.op_abrir(posicion, id, clave, &cabecera),
             operacion::ESCRIBIR => self.op_escribir(posicion, id, clave, &cabecera, cuerpo),
@@ -68,14 +79,15 @@ impl Servicio {
             operacion::INFORME => self.op_informe(posicion, id, &cabecera),
             operacion::SUSCRIBIR => self.op_suscribir(posicion, id, p.manijas),
             operacion::CONECTAR => self.op_conectar(posicion, id, p.manijas),
+            operacion::ENERGIA => self.op_energia(posicion, id),
             otra => Err(Fallo::nuevo(Error::NoSoportado, format!("la operación {} no existe", otra))),
-        };
+        } };
         if let Err(f) = resultado {
             self.responder_fallo(posicion, id, &f);
         }
     }
 
-    fn responder(&self, posicion: usize, id: u32, mut r: Respuesta, texto: &str, resto: &[u8]) -> Result<(), Fallo> {
+    pub(crate) fn responder(&self, posicion: usize, id: u32, mut r: Respuesta, texto: &str, resto: &[u8]) -> Result<(), Fallo> {
         r.texto_largo = texto.len() as u32;
         let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + texto.len() + resto.len());
         bytes.extend_from_slice(bytes_de(&r));
@@ -413,6 +425,11 @@ impl Servicio {
 
     /// Atiende un controlador por su interrupción (o por sondeo si `confirmar` es falso).
     pub fn atender_controlador(&mut self, i: usize, confirmar: bool) {
+        if self.en_reposo {
+            // Entre SUSPENDIENDO y REANUDADO no se toca el hardware; la
+            // interrupción se vuelve a pedir al reanudar.
+            return;
+        }
         let Some(ctl) = self.controladores.get_mut(i) else { return };
         let a = ctl.atender();
         ctl.interrupciones += u64::from(confirmar);
@@ -448,7 +465,7 @@ impl Servicio {
     }
 
     /// Un pin avisó (respuesta no solicitada): se vuelve a medir y se avisa a los suscriptores si cambió.
-    fn atender_no_solicitadas(&mut self, i: usize) {
+    pub(crate) fn atender_no_solicitadas(&mut self, i: usize) {
         let pendientes = core::mem::take(&mut self.controladores[i].no_solicitadas);
         if pendientes.is_empty() {
             return;

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/biblioteca
 depende_de: [comun, nucleo, reloj]
 decisiones: [D-029, D-030]
-errores: []
+errores: [E-048]
 zonas_protegidas:
   - ruta: usuario/biblioteca/src/llamada.rs#syscall
     huella: ""
@@ -164,6 +164,27 @@ dinámico) y lo puede usar cualquier servicio.
   herencia de prioridad. Nunca reserva memoria. `Condvar`, `Una<T>`,
   `Semaforo`.
 
+### `energia`
+Eventos de energía repartidos entre los hilos de un proceso
+([E-048](../errores/E-048.md)). El núcleo los entrega por proceso (una
+suscripción y una máscara que se limpia al leerla), así que lo hace una
+**central** por proceso: `energia::iniciar_desde(&mut Inicio)` toma del mensaje
+inicial el recurso de energía (`papel::RECURSO`, nombre `energia`), se suscribe
+y crea el hilo «energia», que lee la máscara y la entrega a los **oyentes**
+(`energia::oyente(nombre)`, uno por manejador). Cada oyente tiene su propio
+evento (`SENALADO`) para observarlo en el puerto del manejador con
+`modo_espera::NIVEL`, `leer()` (lo que llegó: `SUSPENDIENDO` y `REANUDADO`; limpia
+el evento), `confirmar()` y `anotar_reanudado(retomado, fallido)`, y `informe()`
+(`InformeEnergia`, 40 bytes: suscrito, suspensiones, reanudaciones, retomados,
+fallidos; `a_bytes` y `desde_bytes` para llevarlo en mensajes). Sin recurso
+en el mensaje no hay central y `oyente` da `NoEncontrado`.
+- La conformidad del núcleo con una suspensión es la lectura siguiente a
+  haber leído `SUSPENDIENDO`. La central la da por el proceso solo cuando
+  todos los oyentes llamaron a `confirmar`, con un plazo de 4 s; si alguno no
+  lo hizo lo nombra en pantalla y **no** lee otra vez, para que el núcleo
+  cancele la suspensión a los 5 s.
+- Un oyente que se suelta deja de contar para la conformidad.
+
 ### `hilo`
 - El bloque del hilo principal va en `dinamico::tp_principal()` si el
   programa es dinámico (el cargador reservó ahí 512 bytes en cero, con el TLS
@@ -241,6 +262,10 @@ sin reservar memoria, y termina el proceso con código -1.
 - `avisos.rs#nuvarok_entrada_aviso`: la entrada de avisos.
 
 ## Dónde tener más cuidado
+- **`energia`: mientras un proceso tenga la central, el núcleo lo cuenta como
+  receptor de eventos de energía.** Si `politica-energia` no corre, el botón de
+  encendido ya no apaga en orden por sí solo (el núcleo lo hace solo cuando
+  ningún programa escucha) mientras haya manejadores suscritos.
 - **Lo que la biblioteca supone de la interfaz y el núcleo debe cumplir:**
   - Un objeto de memoria sigue vivo mientras tenga mapeos aunque se cierre su
     manija (la biblioteca cierra la manija justo después de mapear).

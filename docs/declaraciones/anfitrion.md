@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/anfitrion
 depende_de: [comun, biblioteca, administrador, disco, usb, red, sonido, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-045, E-046]
+errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
   - ruta: usuario/anfitrion/src/lib.rs#planificar
     huella: ""
@@ -67,7 +67,8 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   (`anfitrion`) y `ARCHIVO` (`anfitrion.elf`).
 
 ### Programa (`main.rs`)
-Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae, todas
+Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae un
+`papel::RECURSO` `energia` (un recurso de energía, opcional) y, todas
 `papel::CANAL`:
 - `administrador`: una conexión con el administrador. Opcional: sin ella los
   manejadores que necesitan al administrador (todos menos `red`) no arrancan y
@@ -76,7 +77,13 @@ Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae, todas
   atiende a sus clientes. Solo corren los manejadores cuyo canal llega. Un
   canal con otro nombre se cierra y se avisa.
 
-Sin ningún canal de servicio termina con `-(NoEncontrado)`. Si hay conexión con
+Antes que nada toma el recurso de energía y pone en marcha la central de
+`biblioteca::energia` del proceso: el núcleo entrega los eventos de energía por
+proceso, así que el anfitrión se suscribe una sola vez y reparte `SUSPENDIENDO`
+y `REANUDADO` a un oyente por manejador (cada manejador pide el suyo en su
+`servir`; [E-048](../errores/E-048.md)). Sin el recurso lo dice y los
+manejadores corren sin saber cuándo reanudar. Sin ningún canal de servicio
+termina con `-(NoEncontrado)`. Si hay conexión con
 el administrador, abre con `CONECTAR_MISMO_DUENO` una conexión por manejador
 (todas cuentan como un solo dueño para la regla del grupo del administrador) y
 corre cada manejador en un hilo con 1 MiB de pila (la del hilo principal de
@@ -93,7 +100,10 @@ distinto de 0 (o 0). Cada manejador escribe sus propios fallos; el anfitrión
 escribe cuál terminó y con qué código.
 
 ### Qué cambia para cada manejador
-- `disco`, `sonido`: nada. Es el mismo `servir`.
+- Todos: cada uno se registra como oyente de energía en su `servir` (el mismo
+  código que como programa propio, que también recibe el recurso de energía
+  de `inicio`); el anfitrión no sabe de qué trata cada reanudación.
+- `disco`, `sonido`: nada más. Es el mismo `servir`.
 - `usb`: recibe, si `red` corre en el mismo anfitrión, su conexión con `red`
   (`usb::servir(canal, administrador, Some(red))`); con ella registra las
   interfaces RNDIS del celular. Sin `red` en el proceso, `servir(.., None)`.
@@ -132,6 +142,12 @@ escribe cuál terminó y con qué código.
   juntos, en el momento en que `inicio` lanza el primero de su conjunto. Un
   manejador cuyas pruebas esperaban otro momento (sonido va después de la
   prueba de aparatos) arranca antes si comparte conjunto; ver [inicio](inicio.md).
+- **Hibernar no congela al anfitrión.** El servicio `hibernar` escribe la
+  imagen por el servicio de disco, que corre aquí, y le pide al núcleo que no
+  congele este proceso (`inicio` toma el proceso del reparto de manejadores,
+  [E-047](../errores/E-047.md)). Por eso `usb` y `red` tampoco se congelan
+  mientras se escribe la imagen: siguen atendiendo (con sus aparatos quietos
+  desde `SUSPENDIENDO`) y dependen de que `energia` les avise `REANUDADO`.
 - **`CONECTAR_MISMO_DUENO` solo se da dentro del proceso.** Las conexiones que
   abre el anfitrión nunca se entregan a otro proceso (ver
   [administrador](administrador.md)).

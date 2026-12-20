@@ -5,8 +5,8 @@
 //! aparatos (de ahí sale cada controlador xHCI) y le pide el árbol USB, su registro y,
 //! durante unos segundos, las teclas y los movimientos del ratón que llegan.
 //!
-//! No escribe en ningún disco ni en ningún aparato de almacenamiento. El servicio queda
-//! corriendo hasta el final.
+//! No escribe en ningún disco ni en ningún aparato de almacenamiento.
+//! El servicio queda corriendo hasta el final.
 
 use alloc::format;
 use alloc::string::String;
@@ -71,6 +71,7 @@ pub fn ejecutar(
         listar(&prueba, &mut arbol, detalle)
     });
     informe.probar_con("Registro del servicio USB (REGISTRO)", |detalle| registro(&prueba, detalle));
+    informe.probar_con("Servicio suscrito a los eventos de energía (ENERGIA)", |detalle| energia(&prueba, detalle));
     informe.probar_con("Entrada USB en vivo: teclas, ratón y conexiones", |detalle| entrada(&prueba, detalle));
     Some(prueba)
 }
@@ -224,6 +225,24 @@ fn registro(prueba: &Prueba, detalle: &mut Vec<String>) -> R {
         return Err(Falla::texto(texto));
     }
     Ok(dice("leyó el registro del servicio", format!("{} líneas, ningún error (siguiente {})", lineas.len(), siguiente)))
+}
+
+/// El servicio oye los eventos de energía: sin ellos no sabría cuándo volver a
+/// tomar sus controladores xHCI tras dormir o hibernar. Solo lee.
+fn energia(prueba: &Prueba, detalle: &mut Vec<String>) -> R {
+    let e = prueba.cliente.energia().en("usb: ENERGIA")?;
+    detalle.push(format!(
+        "suscrito {}, SUSPENDIENDO recibidos {}, REANUDADO recibidos {}, controladores vueltos a tomar {}, fallidos {}",
+        e.suscrito, e.suspensiones, e.reanudaciones, e.retomados, e.fallidos
+    ));
+    exigir(e.suscrito == 1, || {
+        String::from("el servicio usb no está suscrito a los eventos de energía: no sabría cuándo volver a tomar sus controladores al reanudar (¿se le dio el recurso de energía en su mensaje inicial?)")
+    })?;
+    exigir(e.fallidos == 0, || format!("el servicio usb no pudo reanudar {} veces; el detalle está en su registro", e.fallidos))?;
+    Ok(dice(
+        "preguntó al servicio si oye los eventos de energía",
+        format!("suscrito; {} suspensiones y {} reanudaciones vistas, {} retomas, {} fallos", e.suspensiones, e.reanudaciones, e.retomados, e.fallidos),
+    ))
 }
 
 fn entrada(prueba: &Prueba, detalle: &mut Vec<String>) -> R {

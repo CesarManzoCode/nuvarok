@@ -3,7 +3,7 @@ id: sonido
 tipo: declaracion
 capa: pieza
 codigo: usuario/sonido
-depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas]
+depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-050]
 errores: [E-009, E-023, E-045, E-046]
 zonas_protegidas:
@@ -141,6 +141,53 @@ video, el servicio lo detecta y lo dice completo, de dos maneras:
 Lo que esto significa en la máquina real todavía no se ha medido
 ([I-029](../investigacion/externa/I-029.md)).
 
+### Energía (`reposo.rs`, `controlador.rs#retomar`, `flujo.rs#reprogramar`)
+El servicio se suscribe a los eventos de energía con
+`biblioteca::energia::oyente("sonido")` al arrancar (`main.rs` llama antes a
+`energia::iniciar_desde`; en el [anfitrion](anfitrion.md) lo hace el
+anfitrión una vez y cada servicio su oyente). El oyente se observa en el
+puerto del servicio con la clave `CLAVE_ENERGIA` (0; las de los controladores
+son 1..=15 y las de las conexiones empiezan en 16). Sin recurso de energía el
+servicio corre igual, lo dice en su informe y en la consola, y no se
+suscribe (`suscrito` = 0).
+- **`SUSPENDIENDO`**: detiene los flujos que corren (`RUN` = 0, cada uno queda
+  pausado con lo que le falta por sonar), deja de tocar los controladores
+  (las peticiones que los usarían reciben `Ocupado` con la causa; las
+  interrupciones se ignoran) y da su conformidad (`confirmar`).
+- **`REANUDADO`** (S3, S4 o suspensión o hibernación cancelada: no hay forma
+  de saber si el firmware reinició el aparato, así que se comprueba). Por
+  cada controlador, `razon_para_retomar` revisa `GCTL.CRST`, el CORB y el RIRB
+  en la memoria de DMA propia y encendidos, y `INTCTL.GIE`:
+  - si lo conserva, pide otra interrupción (la del aparato se pierde con su
+    configuración PCI), enciende las interrupciones y arranca los flujos
+    pausados donde iban;
+  - si no, lo vuelve a tomar (`retomar`): bus maestro, reinicio (CRST), CORB y
+    RIRB en la memoria de DMA que ya tenía fijada, interrupción nueva y prueba
+    de verbos, y exige que los códecs de antes sigan en `STATESTS`. Cada códec
+    vuelve a D0 y debe decir el mismo vendedor (`Codec::reponer`). Se repite lo
+    que el servicio había hecho en los códecs: el aviso de presencia de cada
+    pin, las rutas de salida y de entrada que estaban preparadas (con el
+    volumen y el silencio de cada salida) y, por cada flujo abierto, el
+    conversor (potencia, formato, número de flujo y canal, digital, audio
+    HDMI/DP) comprobando que lo escrito quedó. Cada flujo se vuelve a
+    programar (descriptor, BDL en su memoria, `flujo.rs#reprogramar`), se pone
+    al comienzo del anillo lo que le faltaba por sonar (`realinear`; los
+    contadores del cliente no cambian) y se arranca si corría. Al final se
+    vuelven a medir los pines con aviso para avisar a los suscriptores lo que
+    cambió.
+  - Lo que no se pudo reponer deja el flujo detenido con su avería completa
+    (la recibe el cliente en su próxima petición) y el controlador, con su
+    causa en el informe (`energía:` y `FALLO:`) y en la consola
+    ([D-035](../decisiones/D-035.md)); el servicio no cae.
+- Un verbo en vuelo cuando el controlador pierde su configuración no se da por
+  respondido: `verbo_corb` comprueba `GCTL.CRST` y `CORBLBASE` antes y durante
+  la espera y falla con la causa; un flujo que corría y ya no tiene `RUN` se
+  marca interrumpido y espera a `REANUDADO` en lugar de declararse atascado.
+- El registro de energía (`SUSPENDIENDO`, `REANUDADO` por controlador, qué se
+  repuso y qué falló; hasta 64 renglones) sale en el informe como líneas
+  `energía:`. `anotar_reanudado` cuenta en el `InformeEnergia` si hubo que
+  volver a tomar algún controlador y si algo falló.
+
 ### Protocolo (`sonido::{Peticion, Respuesta, Salida, …}`)
 Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion` (32
 bytes) y, en `ESCRIBIR`, las muestras (hasta 16 KiB). Cada respuesta con
@@ -161,10 +208,12 @@ bytes) y, en `ESCRIBIR`, las muestras (hasta 16 KiB). Cada respuesta con
 | `INFORME` (9) | `valor` = byte desde el que seguir | trozo de hasta 12 KiB; `total` = largo del informe |
 | `SUSCRIBIR` (10) | una manija de canal | —; un `EventoSalida` por cambio de conexión |
 | `CONECTAR` (11) | una manija de canal | —; otra conexión |
+| `ENERGIA` (12) | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera (`suscrito`, suspensiones, reanudaciones, retomados, fallidos) |
 
 Errores del servicio: `NoEncontrado` (salida o flujo), `Ocupado` (salida o
 conversor en uso), `NoSoportado` (formato, o HDMI/DP sin lo que necesita),
-`SinRecursos` (no quedan flujos de salida), `SinDerechos` (flujo de otra
+`SinRecursos` (no quedan flujos de salida), `Ocupado` también entre
+`SUSPENDIENDO` y `REANUDADO` (pedir de nuevo), `SinDerechos` (flujo de otra
 conexión), `Hardware` (el aparato no respondió o no guardó lo escrito), todos
 con el texto completo. Un flujo queda ligado a la conexión que lo abrió: al
 cerrarse, se cierran sus flujos.
@@ -172,12 +221,12 @@ cerrarse, se cierran sus flujos.
 El **informe** (`informe.rs`) lista controladores (GCAP, interrupción
 usada, verbos enviados y sin respuesta, notas del arranque), códecs, una línea
 por widget (con la conexión de cada pin y su sensor), salidas con su ruta,
-ELD, avisos, entradas, flujos abiertos y cada `FALLO` del arranque.
+ELD, avisos, entradas, flujos abiertos, el registro de energía y cada `FALLO`.
 
 ### Cliente (`sonido::Cliente`)
 `salidas`, `informe`, `volumen`, `silencio`, `abrir` → `Flujo` (con
 `escribir`, `escribir_todo`, `posicion`, `vaciar`, `cerrar`; al soltarlo se
-cierra), `suscribir` → `Suscripcion`, `conectar`, `en_canal`; `tono` genera un
+cierra), `suscribir` → `Suscripcion`, `conectar`, `energia`, `en_canal`; `tono` genera un
 tono senoidal en el formato pedido.
 
 ## Se toca libremente
@@ -211,6 +260,18 @@ tono senoidal en el formato pedido.
 - **Sin captura.** Las rutas de entrada se arman y su conexión se mide, pero
   no hay flujos de entrada: el encargo pedía flujos de salida.
 - **Los códecs no se vuelven a recorrer** si `STATESTS` cambia (se anota).
+- **La reanudación no está probada en la máquina real.** Que el firmware
+  deje el HDA reiniciado o intacto tras S3 o S4 y que cada códec conserve o
+  pierda su estado se verá al dormir de verdad; hasta entonces `retomar` y
+  `reponer_flujos` son lo más cerca de lo que dice la especificación. El
+  núcleo conserva los bits de mando PCI que él fijó (memoria, bus maestro):
+  si tras restaurar el aparato tiene la decodificación de memoria apagada el
+  servicio lo ve como `GCTL` = `0xffffffff` y lo dice, no puede encenderla.
+- **Los flujos sobreviven al reinicio con un hueco de sonido**: lo sonado
+  durante la pausa se pierde (el DMA estuvo parado) y la posición se
+  realinea; un flujo cuyo conversor no guarda lo escrito queda con avería.
+- **`CLAVE_ENERGIA` (0)** no puede coincidir con la de un controlador
+  (`1 + índice`) ni con la de una conexión (desde 16).
 - **El audio por HDMI/DP depende del manejador de video** (D-050); hasta que
   exista, lo normal es verlo no utilizable o atascado, con su explicación.
 - **El administrador reparte por grupo de aislamiento.** Las dos funciones de
@@ -225,6 +286,8 @@ después de la de aparatos: lanza `sonido.elf` con una conexión al
 administrador y su canal; pide el informe y lo muestra completo (controladores,
 códecs, widgets y pines con su conexión); exige al menos un controlador y
 ningún `FALLO` del arranque; lista las salidas con su conexión y aviso; fija
+«Suscrito a los eventos de energía» (`ENERGIA`: `suscrito` = 1 y ningún fallo al
+reanudar; solo lee el informe, no reproduce nada); fija
 volumen y silencio en la primera salida conectada; y en cada salida conectada
 (y en cada HDMI/DP, aunque no esté conectada) abre un flujo de 48 kHz, 16 bits,
 estéreo, escribe un segundo de 440 Hz, lo vacía, comprueba bytes aceptados y
