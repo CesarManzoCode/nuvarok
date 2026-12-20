@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/hibernar
 depende_de: [comun, biblioteca, disco, hibernacion, llamadas, programas]
 decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045]
-errores: []
+errores: [E-047, E-048]
 zonas_protegidas:
   - ruta: usuario/hibernar/src/main.rs#escribir_imagen
     huella: ""
@@ -67,8 +67,9 @@ los extra; little endian.
   intentadas y restauradas, bytes escritos, identificador de la última
   imagen, procesos sin congelar y si tiene conexión con el disco.
 - `NO_CONGELAR` con la manija de un proceso (`LEER`): ese proceso no se
-  congela al preparar la instantánea. Para el manejador de disco y el
-  proceso que lo hospede si corre dentro de otro. Solo por la conexión de
+  congela al preparar la instantánea. Para el proceso que corre el servicio
+  de disco (el `anfitrion`, si el disco va dentro de uno, con lo que `usb` y
+  `red` tampoco se congelan). Solo por la conexión de
   control (`SinDerechos` si no); otro tipo de objeto, `TipoIncorrecto`; el
   mismo proceso dos veces cuenta una; hasta `MAX_PROCESOS_HIBERNACION` (32).
   Devuelve cuántos hay.
@@ -147,14 +148,23 @@ reintenta a los 100 ms. Nunca termina por su cuenta.
 - **En la máquina de César no hay partición de hibernación de Nuvarok.**
   Hasta que César cree una, `HIBERNAR` responde `NoEncontrado` y nada se
   escribe. El servicio nunca crea particiones ni toca la tabla.
-- **El disco después de restaurar.** El firmware reinició el controlador
-  AHCI; el servicio de disco hoy no vuelve a iniciarlo al recibir
-  `REANUDADO` (ver [disco](disco.md)). Tras una restauración el disco no se
-  puede usar hasta reiniciar su servicio.
+- **El disco después de restaurar.** El firmware dejó el controlador AHCI
+  reiniciado (o como él lo usó); el servicio de disco está suscrito a los
+  eventos de energía y, al recibir `REANUDADO`, comprueba el controlador y lo
+  vuelve a tomar si no conserva lo que se le programó (ver
+  [disco](disco.md), [E-048](../errores/E-048.md)). `hibernar` no espera nada
+  de él después de restaurar: el programa que lo pide ya corre en el sistema
+  restaurado y ve el resultado en `ESTADO` (`restauradas`).
 - **Quién no se congela.** El núcleo congela todo proceso salvo este y los de
-  `NO_CONGELAR`. Si el disco necesitara otro proceso para escribir (por
-  ejemplo el administrador), la escritura se trabaría hasta su plazo (120 s
-  por pedido) y se cancelaría. Hoy el disco escribe sin pedir nada a nadie.
+  `NO_CONGELAR`. Se nombra el proceso que **de verdad corre el servicio de
+  disco** (`inicio` lo toma del reparto de manejadores): el suyo si va como
+  programa propio, o el `anfitrion` si el disco comparte grupo de aislamiento
+  con otros manejadores, y entonces `usb` y `red`, que van en el mismo
+  proceso, tampoco se congelan mientras se escribe la imagen
+  ([E-047](../errores/E-047.md)). Si el disco necesitara otro proceso para
+  escribir (por ejemplo el administrador), la escritura se trabaría hasta su
+  plazo (120 s por pedido) y se cancelaría. Hoy el disco escribe sin pedir
+  nada a nadie.
 - **Mientras hiberna, el ciclo está detenido**; una segunda orden espera.
 - **La imagen es la memoria tal cual** (sin compresión ni cifrado): la
   partición debe medir al menos la memoria en uso más el índice.
@@ -166,7 +176,9 @@ Las comprobaciones automáticas vienen apagadas
 hibernar (sin hibernar ni escribir)» (`usuario/inicio/src/pruebas/hibernar.rs`,
 ver [inicio](inicio.md)), **no hiberna ni escribe en ningún disco**:
 - lanza el servicio con el recurso y una conexión con escritura con el disco,
-  y le pasa el proceso del disco a `NO_CONGELAR` dos veces (debe quedar 1);
+  y le pasa a `NO_CONGELAR` dos veces el proceso que corre el servicio de disco
+  (el del reparto de manejadores: el `anfitrion` si el disco va en uno; debe
+  quedar 1);
 - `BUSCAR`: dice si halló la partición (con todos sus datos) o que no hay;
 - sin partición, `HIBERNAR` debe responder `NoEncontrado`, sin un solo sector
   escrito en ningún disco (cuentas del servicio de disco antes y después), sin

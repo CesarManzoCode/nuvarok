@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/energia/hibernacion.rs, arranque/src/hibernacion.rs y comun/src/hibernacion.rs
 depende_de: [nucleo, comun, arranque, energia, acpi, cpu, memoria, tareas, objetos, aparatos, efi, reloj, sinc, registro, azar, llamadas]
 decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045]
-errores: []
+errores: [E-047, E-048]
 zonas_protegidas:
   - ruta: comun/src/hibernacion.rs#Encabezado
     huella: ""
@@ -143,7 +143,13 @@ grandes y sin su código ([D-011](../decisiones/D-011.md),
   aplicar la política de ASPM (`aspm::reaplicar`), libera el depósito y el
   buzón, descongela y entrega `REANUDADO`. Los manejadores de modo usuario
   deben volver a iniciar sus aparatos al recibirlo: el firmware los
-  reinició.
+  reinició. Los de `disco`, `usb`, `red` y `sonido` lo hacen (suscritos con
+  `biblioteca::energia`, [E-048](../errores/E-048.md)): comprueban que su
+  aparato conserva lo que se le programó y, si no, lo vuelven a tomar; ver
+  [disco](disco.md), [usb](usb.md), [red](red.md) y [sonido](sonido.md).
+  Antes de congelar, `preparar` avisa `SUSPENDIENDO` a todo proceso suscrito
+  y espera su conformidad (5 s), como en S3: los manejadores dejan su aparato
+  quieto (el disco lleva a su medio lo escrito) antes de la instantánea.
 
 ### Dueño de la imagen (cancelación automática)
 La imagen tomada tiene dueño: el proceso que llamó `HibernacionPreparar` y el
@@ -254,7 +260,12 @@ restaura ni se arranca normal.
   todo tipo de recurso que no avise al cerrarse, deja una imagen sin dueño y
   los procesos congelados.
 - Los manejadores de modo usuario reciben `REANUDADO` pero no saben si fue
-  S3 o S4; tras S4 el firmware reinició todos los aparatos.
+  S3, S4 o la cancelación de una suspensión o de una hibernación (donde el
+  aparato no se reinició); tras S4 el firmware reinició todos los aparatos.
+  Por eso comprueban antes de volver a tomar su aparato. Los procesos
+  `NO_CONGELAR` (el que corre el servicio de disco, que es el `anfitrion` si
+  el disco comparte grupo de aislamiento) siguen vivos durante la escritura de
+  la imagen y reciben los mismos avisos.
 - La firma de hardware de la FACS cambia cuando cambia el hardware o la
   configuración del firmware: en ese caso no se restaura (ACPI lo exige).
 

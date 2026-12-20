@@ -98,6 +98,23 @@ pub fn ejecutar(
         ))
     });
 
+    informe.probar_con("Suscrito a los eventos de energía (al reanudar vuelve a tomar los controladores)", |detalle| {
+        // Solo lee su informe de energía: no reproduce ni toca nada.
+        let i = cliente.energia().map_err(|e| falla("ENERGIA", e))?;
+        detalle.push(format!(
+            "suscrito {}; {} suspensiones y {} reanudaciones recibidas; {} veces volvió a tomar sus controladores; {} fallos al reanudar",
+            i.suscrito, i.suspensiones, i.reanudaciones, i.retomados, i.fallidos
+        ));
+        exigir(i.suscrito == 1, || {
+            String::from("el servicio de sonido no oye los eventos de energía (el proceso no recibió el recurso de energía o la central no arrancó): no volvería a tomar los controladores de audio tras dormir o hibernar")
+        })?;
+        exigir(i.fallidos == 0, || format!("el servicio de sonido falló {} veces al reanudar", i.fallidos))?;
+        Ok(dice(
+            "pidió al servicio su informe de energía",
+            format!("suscrito; {} reanudaciones, {} veces volvió a tomar sus controladores", i.reanudaciones, i.retomados),
+        ))
+    });
+
     informe.probar("Volumen y silencio de la primera salida conectada", || {
         let s = salidas
             .iter()

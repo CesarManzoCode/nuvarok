@@ -250,6 +250,15 @@ impl Cliente {
         Ok(String::from_utf8_lossy(&m.datos[size_of::<Respuesta>()..]).into_owned())
     }
 
+    /// Si el servicio oye los eventos de energía (`suscrito`) y cuántas veces los
+    /// recibió y volvió a tomar la Ethernet integrada.
+    pub fn energia(&self) -> Result<nv::energia::InformeEnergia, ErrorRed> {
+        let p = Peticion { operacion: operacion::ENERGIA, ..Peticion::default() };
+        let (_, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        let cuerpo = m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?;
+        nv::energia::InformeEnergia::desde_bytes(cuerpo).ok_or(ErrorRed::Formato)
+    }
+
     /// Le entrega al servicio una interfaz que maneja quien llama. Devuelve
     /// el extremo del canal de tramas (ver `protocolo`, «Protocolo de
     /// tramas»). Hasta que se informe el enlace (`informar_enlace`), la

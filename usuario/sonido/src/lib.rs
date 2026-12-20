@@ -25,6 +25,7 @@
 //! | `INFORME` | `valor` = desde (byte) | `total` = bytes del informe, texto del trozo |
 //! | `SUSCRIBIR` | una manija de canal (copia) | —; un `EventoSalida` por mensaje |
 //! | `CONECTAR` | una manija de canal (copia) | —; ese canal queda como otra conexión |
+//! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera |
 //!
 //! El flujo queda ligado a la conexión que lo abrió: al cerrarse la conexión,
 //! el servicio cierra sus flujos.
@@ -47,6 +48,7 @@ mod manejador;
 mod memoria_dma;
 mod peticiones;
 mod registros;
+mod reposo;
 mod ruta;
 mod servicio;
 
@@ -82,6 +84,9 @@ pub mod operacion {
     pub const INFORME: u32 = 9;
     pub const SUSCRIBIR: u32 = 10;
     pub const CONECTAR: u32 = 11;
+    /// Si el servicio oye los eventos de energía y lo que ha hecho con ellos
+    /// (`biblioteca::energia::InformeEnergia`, 40 bytes tras la cabecera).
+    pub const ENERGIA: u32 = 12;
 }
 
 /// `Salida::tipo`.
@@ -499,6 +504,14 @@ impl Cliente {
         let (nuestro, suyo) = Canal::crear()?;
         self.llamar(&Peticion { operacion: operacion::SUSCRIBIR, ..Peticion::default() }, &[], Some(&suyo))?;
         Ok(Suscripcion { canal: nuestro })
+    }
+
+    /// Si el servicio oye los eventos de energía (`suscrito`) y cuántas veces
+    /// los recibió y volvió a tomar sus controladores.
+    pub fn energia(&self) -> Result<nv::energia::InformeEnergia, ErrorSonido> {
+        let c = self.llamar(&Peticion { operacion: operacion::ENERGIA, ..Peticion::default() }, &[], None)?;
+        nv::energia::InformeEnergia::desde_bytes(&c.resto)
+            .ok_or_else(|| ErrorSonido { error: Error::FormatoInvalido, texto: String::from("la respuesta de ENERGIA es más corta que el informe") })
     }
 
     /// Abre otra conexión con el servicio.

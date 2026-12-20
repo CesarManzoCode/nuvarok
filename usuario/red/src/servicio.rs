@@ -18,6 +18,7 @@ use core::mem::size_of;
 use administrador::{Cliente as ClienteAdmin, EntradaAparato, bytes_de, fijar_texto, leer};
 use biblioteca as nv;
 use nv::canal::{ManijaRecibida, Peticion as PeticionCanal};
+use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{TipoObjeto, modo_espera, senales};
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Manija, Puerto, eprintln};
@@ -36,6 +37,10 @@ pub const BASE_IRQ: u64 = 1 << 16;
 pub const BASE_RETIRO: u64 = 2 << 16;
 pub const BASE_EXTERNA: u64 = 3 << 16;
 pub const BASE_SOCKET: u64 = 4 << 16;
+/// El evento de energía (un solo oyente por servicio).
+pub const BASE_ENERGIA: u64 = 5 << 16;
+/// El nombre con que el servicio se registra como oyente de energía.
+const NOMBRE_ENERGIA: &str = "red";
 
 pub const SEGUNDO: i64 = 1_000_000_000;
 /// Cada cuánto se lee el estado del enlace de las Ethernet integradas aunque
@@ -234,6 +239,9 @@ pub type VecinoPropio = Box<dyn Fn(&EntradaAparato) -> bool + Send>;
 
 pub struct Servicio {
     pub puerto: Puerto,
+    /// Los eventos de energía de este proceso (`biblioteca::energia`); `None` si
+    /// el proceso no recibió el recurso de energía.
+    pub energia: Option<Oyente>,
     pub administrador: Option<ClienteAdmin>,
     /// Qué funciones del grupo maneja este mismo proceso (`None`: ninguna).
     pub vecino_propio: Option<VecinoPropio>,
@@ -285,8 +293,10 @@ impl Servicio {
     ) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         let ahora = monotonico();
+        let energia = Self::oyente_de_energia(&puerto);
         let mut s = Servicio {
             puerto,
+            energia,
             administrador: canal_administrador.map(ClienteAdmin::nuevo),
             vecino_propio,
             interfaces: Vec::new(),
@@ -377,6 +387,29 @@ impl Servicio {
             intentos: 0,
         });
         self.interfaces.len() - 1
+    }
+
+    /// Se suscribe a los eventos de energía y los observa en el puerto. Sin
+    /// recurso de energía, o sin poder observarlo, el servicio corre igual y lo
+    /// dice: no sabrá cuándo reanudar.
+    fn oyente_de_energia(puerto: &Puerto) -> Option<Oyente> {
+        match energia::oyente(NOMBRE_ENERGIA) {
+            Ok(o) => match puerto.observar(o.evento(), BASE_ENERGIA, senales::SENALADO, modo_espera::NIVEL) {
+                Ok(()) => Some(o),
+                Err(e) => {
+                    eprintln!("red: no se pudo observar los eventos de energía: {} ({:?}); no sabrá cuándo reanudar", e.nombre(), e);
+                    None
+                }
+            },
+            Err(Error::NoEncontrado) => {
+                eprintln!("red: el proceso no tiene el recurso de energía: no recibe SUSPENDIENDO ni REANUDADO y no volverá a tomar la Ethernet tras dormir o hibernar");
+                None
+            }
+            Err(e) => {
+                eprintln!("red: no se pudo crear su oyente de energía: {} ({:?}); no sabrá cuándo reanudar", e.nombre(), e);
+                None
+            }
+        }
     }
 
     /// Busca en la lista del administrador los Ethernet que sabe manejar y
@@ -526,7 +559,110 @@ impl Servicio {
             2 => self.atender_retiro(id),
             3 => self.atender_externa(id),
             4 => self.atender_socket(id),
+            5 => self.atender_energia(),
             _ => {}
+        }
+    }
+
+    // --- Energía --------------------------------------------------------------------------
+
+    /// Lo que llegó de los eventos de energía: `SUSPENDIENDO` (dejar quietas las
+    /// Ethernet integradas y dar la conformidad) y `REANUDADO` (comprobar que
+    /// conservan lo que se les programó y, si no, volver a tomarlas).
+    fn atender_energia(&mut self) {
+        let mascara = match &self.energia {
+            Some(o) => o.leer(),
+            None => return,
+        };
+        if mascara & SUSPENDIENDO != 0 {
+            self.preparar_suspension();
+            if let Some(o) = &self.energia {
+                o.confirmar();
+            }
+        }
+        if mascara & REANUDADO != 0 {
+            self.reanudar();
+        }
+    }
+
+    /// El sistema va a dormir: cada Ethernet integrada queda quieta (sin
+    /// avisos, sin DMA). Las interfaces externas no tienen aparato propio: su
+    /// medio es de quien las entregó.
+    fn preparar_suspension(&mut self) {
+        for idx in 0..self.interfaces.len() {
+            let notas = match &mut self.interfaces[idx].medio {
+                Medio::Integrada(r) => r.suspender(),
+                _ => continue,
+            };
+            self.interfaces[idx].anotar(format!("antes de dormir: {}", notas.join("; ")));
+        }
+    }
+
+    /// Despertó (de S3 o de S4), o se canceló una suspensión o una hibernación.
+    /// Cada Ethernet integrada comprueba que conserva lo que se le programó y,
+    /// si no, se vuelve a tomar; el enlace se vuelve a leer y la pila se entera.
+    /// Si no se puede, se muestra completo, se suelta el manejador y se vuelve a
+    /// pedir el aparato al administrador cada 2 s (`retirar_integrada`).
+    fn reanudar(&mut self) {
+        let mut retomadas = 0u32;
+        let mut fallidas = 0u32;
+        for idx in 0..self.interfaces.len() {
+            let id = self.interfaces[idx].id;
+            let resultado = match &mut self.interfaces[idx].medio {
+                Medio::Integrada(r) => r.reanudar(&self.puerto),
+                _ => continue,
+            };
+            let nombre = self.interfaces[idx].nombre.clone();
+            match resultado {
+                Ok(r) => {
+                    self.interfaces[idx].anotar(format!(
+                        "reanudado: {}{}",
+                        if r.retomado { "volvió a tomar la Ethernet; " } else { "" },
+                        r.notas.join("; ")
+                    ));
+                    if r.retomado {
+                        retomadas += 1;
+                        eprintln!(
+                            "red: {}: reanudó y volvió a tomar la Ethernet ({} envíos perdidos): {}",
+                            nombre,
+                            r.perdidas,
+                            r.notas.join("; ")
+                        );
+                        // La pila se entera de que el enlace cayó: descarta su
+                        // dirección y vecinos, y los vuelve a pedir al volver.
+                        self.cambio_enlace(idx, EstadoEnlace::default());
+                    }
+                    // Lo que ya llegó, y el enlace como está ahora.
+                    self.atender_irq(id);
+                    if let Some(idx) = self.indice_de(id) {
+                        let cambio = match &mut self.interfaces[idx].medio {
+                            Medio::Integrada(r) => r.revisar_enlace(),
+                            _ => None,
+                        };
+                        if let Some(e) = cambio {
+                            self.cambio_enlace(idx, e);
+                        }
+                    }
+                }
+                Err(texto) => {
+                    fallidas += 1;
+                    eprintln!("red: {}: no se pudo reanudar la Ethernet:\n{}", nombre, texto);
+                    self.interfaces[idx].anotar(format!("al reanudar falló:\n{}", texto));
+                    // Se suelta el manejador y se vuelve a pedir el aparato.
+                    self.retirar_integrada(idx);
+                }
+            }
+        }
+        if let Some(o) = &self.energia {
+            for _ in 0..retomadas {
+                o.anotar_reanudado(true, false);
+            }
+            for _ in 0..fallidas {
+                o.anotar_reanudado(false, true);
+            }
+            if retomadas == 0 && fallidas == 0 {
+                o.anotar_reanudado(false, false);
+            }
         }
     }
 
@@ -719,6 +855,7 @@ impl Servicio {
             operacion::DNS => self.op_dns(),
             operacion::SUSCRIBIR => self.op_suscribir(manijas),
             operacion::DETALLE => self.op_detalle(cabecera.interfaz),
+            operacion::ENERGIA => self.op_energia(),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         };
         match resultado {
@@ -960,6 +1097,16 @@ impl Servicio {
         Ok(Some(Salida::default()))
     }
 
+    /// `ENERGIA`: si el servicio oye los eventos de energía y lo que ha hecho con
+    /// ellos (`biblioteca::energia::InformeEnergia`).
+    fn op_energia(&mut self) -> Resultado {
+        let informe = match &self.energia {
+            Some(o) => o.informe(),
+            None => energia::InformeEnergia::default(),
+        };
+        Ok(Some(Salida { cuerpo: informe.a_bytes().to_vec(), ..Salida::default() }))
+    }
+
     fn op_detalle(&mut self, interfaz: u32) -> Resultado {
         let ahora = monotonico();
         let mut t = String::new();
@@ -973,6 +1120,16 @@ impl Servicio {
                 self.conexiones.len(),
                 self.suscriptores.len()
             ));
+            match &self.energia {
+                Some(o) => {
+                    let e = o.informe();
+                    t.push_str(&format!(
+                        "energía: suscrito; {} suspensiones, {} reanudaciones, {} veces volvió a tomar la Ethernet, {} fallos al reanudar\n",
+                        e.suspensiones, e.reanudaciones, e.retomados, e.fallidos
+                    ));
+                }
+                None => t.push_str("energía: sin suscripción (el proceso no recibió el recurso de energía)\n"),
+            }
             for l in &self.diario {
                 t.push_str(l);
                 t.push('\n');

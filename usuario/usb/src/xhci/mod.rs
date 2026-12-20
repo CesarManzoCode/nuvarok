@@ -37,6 +37,7 @@ mod ctxclase;
 pub mod enumeracion;
 mod puertos;
 pub mod regs;
+pub mod reanudar;
 mod transferencias;
 
 use anillo::{Anillo, AnilloEventos, Trb};
@@ -491,6 +492,16 @@ impl Controlador {
         self.mmio.escribir64(i + regs::INT_ERDP, self.eventos.segmento.bus);
         self.mmio.escribir64(i + regs::INT_ERSTBA, self.eventos.tabla.bus);
 
+        self.pedir_interrupcion(puerto, clave);
+        Ok(())
+    }
+
+    /// Pide la mejor interrupción que dé el aparato (MSI-X, MSI o INTx) y la
+    /// vincula al puerto con `clave`; sin ninguna, el controlador se sondea.
+    /// Suelta antes la que tuviera (el aparato la pierde al dormir o hibernar).
+    fn pedir_interrupcion(&mut self, puerto: &Puerto, clave: u64) {
+        self.interrupcion = None;
+        self.modo_interrupcion = "sin interrupciones (se sondea)";
         let mut errores: Vec<String> = Vec::new();
         for (modo, nombre) in [(ModoInterrupcion::MsiX, "MSI-X"), (ModoInterrupcion::Msi, "MSI"), (ModoInterrupcion::Linea, "INTx")] {
             let vectores = match self.aparato.capacidad_interrupciones(modo) {
@@ -519,7 +530,6 @@ impl Controlador {
             crate::nota!("{}: interrupción no disponible: {}", self.nombre, e);
         }
         crate::nota!("{}: interrupciones por {}", self.nombre, self.modo_interrupcion);
-        Ok(())
     }
 
     /// Enciende el bus maestro y pone a correr el controlador.
@@ -565,13 +575,18 @@ impl Controlador {
     /// El controlador dejó de responder o avisó un error del sistema.
     fn revisar_estado(&mut self) {
         let estado = self.leer_op(regs::OP_STS);
-        if estado == u32::MAX || estado & (sts::ERROR_SISTEMA | sts::ERROR_CONTROLADOR) != 0 {
+        // Un controlador que se detuvo sin que se le pidiera (`en_marcha` sigue
+        // en alto) es uno que se reinició: lo que está en vuelo no vale. Si el
+        // servicio recibe `REANUDADO`, `reanudar` lo vuelve a tomar.
+        let detenido = estado != u32::MAX && estado & sts::DETENIDO != 0;
+        if estado == u32::MAX || detenido || estado & (sts::ERROR_SISTEMA | sts::ERROR_CONTROLADOR) != 0 {
             if !self.muerto {
                 crate::error!(
-                    "{}: el controlador falló (USBSTS {:#010x}: {}{}{}); se deja de atender",
+                    "{}: el controlador falló (USBSTS {:#010x}: {}{}{}{}); se deja de atender hasta reanudarlo",
                     self.nombre,
                     estado,
                     if estado == u32::MAX { "lee todo unos, ya no está " } else { "" },
+                    if detenido { "detenido sin que se le pidiera (¿se reinició al dormir o hibernar?) " } else { "" },
                     if estado & sts::ERROR_SISTEMA != 0 { "error del sistema " } else { "" },
                     if estado & sts::ERROR_CONTROLADOR != 0 { "error del controlador" } else { "" }
                 );

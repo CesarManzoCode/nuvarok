@@ -36,6 +36,9 @@ use sonido::{NOMBRE_CANAL, NOMBRE_CANAL_APARATOS, servir};
 nv::programa!(principal);
 
 fn principal(mut inicio: Inicio) -> i64 {
+    // La suscripción a los eventos de energía (si el mensaje trae el recurso):
+    // el servicio vuelve a tomar los controladores al reanudar.
+    nv::energia::iniciar_desde(&mut inicio);
     let aparatos = match inicio.tomar_papel(papel::CANAL, Some(NOMBRE_CANAL_APARATOS)) {
         Some(m) if m.tipo == Some(TipoObjeto::Canal) => Canal::desde_manija(m.manija),
         _ => {

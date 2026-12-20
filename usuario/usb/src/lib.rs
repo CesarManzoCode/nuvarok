@@ -16,6 +16,7 @@
 //! | `SUSCRIBIR` | `mascara` de `mascara::*` y una manija de canal (copia) | — ; el servicio escribe un `EventoUsb` por mensaje en ese canal |
 //! | `CONECTAR` | una manija de canal (copia) | — ; ese canal queda como otra conexión |
 //! | `REGISTRO` | `desde` = número de la primera línea | `total` = número de la línea siguiente, `cantidad` líneas y su texto |
+//! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` (si el servicio oye los eventos de energía y cuántas veces suspendió, reanudó y volvió a tomar sus controladores) |
 //!
 //! # Lo que se ve
 //! - `LISTAR` da el árbol: primero cada controlador (`tipo_entrada::CONTROLADOR`)
@@ -79,6 +80,9 @@ pub mod operacion {
     pub const SUSCRIBIR: u32 = 2;
     pub const CONECTAR: u32 = 3;
     pub const REGISTRO: u32 = 4;
+    /// Si el servicio oye los eventos de energía y lo que ha hecho con ellos
+    /// (`biblioteca::energia::InformeEnergia`, 40 bytes tras la `Respuesta`).
+    pub const ENERGIA: u32 = 5;
 }
 
 /// Qué avisos pide un suscriptor (`Peticion::mascara`).
@@ -557,6 +561,15 @@ impl Cliente {
         let peticion = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
         self.llamar(&peticion, Some(&suyo))?;
         Ok(Cliente::nuevo(nuestro))
+    }
+
+    /// Si el servicio oye los eventos de energía (`suscrito`) y cuántas veces
+    /// los recibió y volvió a tomar sus controladores.
+    pub fn energia(&self) -> Result<nv::energia::InformeEnergia, Error> {
+        let peticion = Peticion { operacion: operacion::ENERGIA, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, None)?;
+        let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
+        nv::energia::InformeEnergia::desde_bytes(cuerpo).ok_or(Error::FormatoInvalido)
     }
 
     /// Las líneas del registro del servicio desde la número `desde` (el

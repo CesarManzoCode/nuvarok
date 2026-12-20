@@ -83,6 +83,10 @@ pub struct Controlador {
     pub interrupciones: u64,
     pub verbos: u64,
     pub verbos_sin_respuesta: u64,
+    /// El servicio oye los eventos de energía: si el controlador pierde su
+    /// configuración (dormir, hibernar) sabe que `REANUDADO` va a llegar y lo
+    /// espera en lugar de dar el flujo por averiado.
+    pub oye_energia: bool,
 }
 
 impl Controlador {
@@ -140,6 +144,7 @@ impl Controlador {
             interrupciones: 0,
             verbos: 0,
             verbos_sin_respuesta: 0,
+            oye_energia: false,
         };
         if c.oss == 0 && c.bss == 0 {
             return Err(Fallo::hardware(format!("GCAP = {:#06x}: el controlador no tiene flujos de salida ni bidireccionales", gcap)));
@@ -305,6 +310,89 @@ impl Controlador {
         }
     }
 
+    // --- Reanudar -----------------------------------------------------------------------------
+
+    /// Dice qué falta si el controlador ya no tiene lo que se le programó para
+    /// los verbos: fuera de reinicio (`GCTL.CRST`) y con el CORB y el RIRB en
+    /// la memoria de DMA propia. Solo lee. Un reinicio del firmware (dormir,
+    /// hibernar) o del propio controlador lo borra.
+    pub fn config_perdida(&self) -> Option<String> {
+        let g = self.r32(GCTL);
+        if g == u32::MAX {
+            return Some(String::from("el BAR 0 no responde (GCTL = 0xffffffff)"));
+        }
+        if g & gctl::CRST == 0 {
+            return Some(format!("GCTL.CRST apagado (GCTL = {:#010x}): el controlador está en reinicio", g));
+        }
+        let corb = (u64::from(self.r32(CORBUBASE)) << 32) | u64::from(self.r32(CORBLBASE));
+        let rirb = (u64::from(self.r32(RIRBUBASE)) << 32) | u64::from(self.r32(RIRBLBASE));
+        let (corb_mio, rirb_mio) = (self.general.bus() + CORB_EN_PAGINA as u64, self.general.bus() + RIRB_EN_PAGINA as u64);
+        if corb != corb_mio || rirb != rirb_mio {
+            return Some(format!(
+                "CORB en {:#x} (era {:#x}), RIRB en {:#x} (era {:#x})",
+                corb, corb_mio, rirb, rirb_mio
+            ));
+        }
+        None
+    }
+
+    /// Lo de `config_perdida` y, además, que sigan encendidos el CORB, el RIRB
+    /// y las interrupciones. `None` si el controlador conserva todo lo que se
+    /// le programó.
+    pub fn razon_para_retomar(&self) -> Option<String> {
+        if let Some(r) = self.config_perdida() {
+            return Some(r);
+        }
+        let (corb, rirb, int) = (self.r8(CORBCTL), self.r8(RIRBCTL), self.r32(INTCTL));
+        if corb & corbctl::RUN == 0 || rirb & rirbctl::DMA == 0 || int & intctl::GIE == 0 {
+            return Some(format!("CORBCTL = {:#04x}, RIRBCTL = {:#04x}, INTCTL = {:#010x}: el CORB, el RIRB o las interrupciones están apagados", corb, rirb, int));
+        }
+        None
+    }
+
+    /// Vuelve a tomar el controlador tras perder su configuración: bus
+    /// maestro, reinicio (CRST), CORB y RIRB en la memoria de DMA que ya tenía
+    /// fijada, interrupción nueva y prueba de los verbos. Los códecs que
+    /// había deben volver a responder. No enciende las interrupciones del
+    /// controlador (`habilitar_interrupciones`): quien lo llama lo hace
+    /// cuando repuso lo demás.
+    pub fn retomar(&mut self, puerto: &Puerto, clave: u64) -> Result<(), Fallo> {
+        self.acotar_notas();
+        self.aparato.bus_maestro(true).con("AparatoBusMaestro(true)")?;
+        self.irq = None;
+        let antes = self.codecs;
+        self.reiniciar().map_err(|f| f.en("reinicio (CRST)"))?;
+        self.mascara_flujos = 0;
+        self.armar_corb_rirb().map_err(|f| f.en("CORB y RIRB"))?;
+        self.no_solicitadas.clear();
+        self.armar_interrupcion(puerto, clave);
+        let perdidos = antes & !self.codecs;
+        if perdidos != 0 {
+            return Err(Fallo::hardware(format!(
+                "tras reiniciar, los códecs {:#06x} ya no aparecen en STATESTS ({:#06x}; antes {:#06x})",
+                perdidos, self.codecs, antes
+            )));
+        }
+        self.probar_comandos();
+        Ok(())
+    }
+
+    /// Pide otra interrupción (la del aparato se perdió con el reinicio de su
+    /// configuración PCI) sin tocar lo demás.
+    pub fn renovar_interrupcion(&mut self, puerto: &Puerto, clave: u64) {
+        self.acotar_notas();
+        self.irq = None;
+        self.armar_interrupcion(puerto, clave);
+    }
+
+    /// Las notas de arranque no crecen sin límite con cada reanudación.
+    fn acotar_notas(&mut self) {
+        if self.notas.len() > 64 {
+            let sobran = self.notas.len() - 48;
+            self.notas.drain(..sobran);
+        }
+    }
+
     // --- Interrupción -----------------------------------------------------------------------------
 
     fn armar_interrupcion(&mut self, puerto: &Puerto, clave: u64) {
@@ -457,11 +545,23 @@ impl Controlador {
     }
 
     fn verbo_corb(&mut self, orden: u32) -> Result<u32, Fallo> {
+        if let Some(p) = self.config_perdida() {
+            return Err(Fallo::hardware(format!("el controlador perdió su configuración antes del verbo ({}); falta que se vuelva a tomar al reanudar", p)));
+        }
         let escritura = ((self.r16(CORBWP) as usize & 0xff) + 1) % self.corb_entradas;
         self.general.escribir(CORB_EN_PAGINA + escritura * 4, &orden.to_le_bytes());
         self.w16(CORBWP, escritura as u16);
         let fin = Instante::ahora().mas(Duracion::desde_us(PLAZO_VERBO_US));
         loop {
+            // Un controlador reiniciado deja `RIRBWP` en 0: lo que hubiera en el
+            // RIRB no es una respuesta a este verbo.
+            if self.r32(GCTL) & gctl::CRST == 0 || self.r32(CORBLBASE) != self.general.bus() as u32 + CORB_EN_PAGINA as u32 {
+                return Err(Fallo::hardware(format!(
+                    "el controlador perdió su configuración con el verbo en curso (GCTL = {:#010x}, CORBLBASE = {:#010x}): no se da por respondido",
+                    self.r32(GCTL),
+                    self.r32(CORBLBASE)
+                )));
+            }
             if let Some(r) = self.recoger_respuestas() {
                 return Ok(r);
             }

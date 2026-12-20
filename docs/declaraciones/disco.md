@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/disco
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-050]
-errores: [E-045, E-046]
+errores: [E-045, E-046, E-048]
 zonas_protegidas:
   - ruta: usuario/disco/src/servicio.rs#escribir_sectores
     huella: ""
@@ -16,6 +16,12 @@ zonas_protegidas:
   - ruta: usuario/disco/src/ahci.rs#correr
     huella: ""
     motivo: "Emisión de órdenes, espera con plazo, detección de errores y recuperación con COMRESET con todo el detalle de registros en pantalla (D-035). Un error mal tratado deja el puerto detenido o repite una escritura sin saberlo."
+  - ruta: usuario/disco/src/ahci.rs#reanudar
+    huella: ""
+    motivo: "Vuelve a tomar un controlador que dormió o se restauró de una hibernación, sobre la memoria de DMA que ya tenía fijada. Conserva el orden de `abrir` (los puertos se detienen antes de reiniciar el controlador y no vuelven a arrancar hasta tener su lista de comandos y sus FIS recibidos) y comprueba con IDENTIFY que el disco del puerto es el mismo: si la comparación se afloja, un disco cambiado mientras no se miraba se usaría con la tabla de particiones y los datos del anterior."
+  - ruta: usuario/disco/src/ahci.rs#configuracion_perdida
+    huella: ""
+    motivo: "Lo único que impide dar por terminada una orden en vuelo cuando el controlador se reinició (dormir, hibernar): un controlador reiniciado deja `CI` en 0, que se parece a «terminó». Compara `GHC.AE`, `CLB` y `FB` con lo programado en cada vuelta de `correr`. Quitar la comprobación devuelve datos de un búfer que el disco no llenó como si se hubieran leído."
   - ruta: usuario/disco/src/ahci.rs#disposicion-dma
     huella: ""
     motivo: "Disposición del bloque DMA de cada puerto (lista de órdenes, FIS recibido, 32 tablas de órdenes, búfer de 64 KiB): sus desplazamientos cumplen las alineaciones que exige AHCI (1 KiB, 256 B, 128 B) y el servicio los usa para armar las tablas."
@@ -76,6 +82,56 @@ Memoria DMA de cada puerto: un bloque contiguo de 0x51000 bytes (lista de
 0x1000 y un búfer de 64 KiB en 0x41000), fijado en el dominio DMA del
 controlador. Con la IOMMU el controlador solo alcanza lo que el dominio fijó.
 
+### Reanudar (`ahci.rs`, `Controlador::reanudar`) y energía (`servicio.rs`)
+El servicio se suscribe a los eventos de energía con
+`biblioteca::energia::oyente("disco")` (una central por proceso: si corre en el
+[anfitrion](anfitrion.md) la comparte con los demás manejadores) y observa su
+evento en el mismo puerto de las conexiones. Lo recibe de `inicio` como un
+recurso de energía en su mensaje inicial (`papel::RECURSO`, nombre `energia`);
+sin él corre igual, lo dice en pantalla y no sabrá cuándo reanudar.
+- **`SUSPENDIENDO`** (el sistema va a dormir, S3, o a tomar la instantánea de
+  la hibernación, S4: el núcleo lo avisa en los dos casos): el servicio atiende de a una
+  petición, así que no hay ninguna a medias; a cada disco al que se escribió
+  desde el último vaciado le manda FLUSH CACHE EXT (dormir puede cortarle la
+  corriente), anota el resultado en su registro y da la conformidad (el núcleo
+  espera 5 s la de todo el proceso: un vaciado más largo cancela la suspensión
+  o la hibernación, que es lo correcto). Un fallo del vaciado se muestra
+  completo y no impide la conformidad. Sin escrituras desde el último vaciado
+  (el caso de las pruebas, que solo leen) no manda nada al disco.
+- **`REANUDADO`** (despertó de S3 o de S4, o se canceló una suspensión o una
+  hibernación; el servicio no sabe cuál): por cada controlador
+  1. vuelve a pedir el bus maestro y mira que ABAR responda (si no, error
+     completo con el registro de comando PCI: la decodificación de memoria la
+     enciende el núcleo);
+  2. comprueba que conserva lo programado: `GHC.AE` e `IE`, y en cada puerto
+     `CLB` y `FB` iguales a su memoria de DMA y `ST`, `FRE`, `CR` y `FR`
+     encendidos;
+  3. si algo falta, **vuelve a tomarlo** con los pasos de `abrir` sobre la
+     memoria que ya tenía fijada en el dominio de DMA (no se vuelve a pedir al
+     administrador): detiene los puertos, traspaso del firmware, reinicio
+     (`GHC.HR`) y `AE`; en cada puerto `COMRESET`, enlace, firma de ATA,
+     lista de comandos y FIS recibidos, arranque, e IDENTIFY, que debe dar el
+     mismo modelo, serie y capacidad (un disco distinto deja el puerto caído
+     con el error completo);
+  4. pide la interrupción otra vez siempre (el aparato pierde su MSI con el
+     reinicio) y enciende `GHC.IE`.
+  Lo que pasó queda en el registro de cada disco (`ERRORES`) y en las notas de
+  su controlador; si hubo que volver a tomarlo o falló, también completo en
+  pantalla. Si el controlador no vuelve, sus puertos quedan caídos y cada
+  pedido da `Hardware` con el detalle en pantalla.
+- **Lo que estaba en curso.** `correr` mira `GHC.AE`, `CLB` y `FB` antes de
+  emitir y en cada vuelta de espera: si el controlador perdió su
+  configuración con la orden en vuelo (la instantánea de la hibernación se
+  tomó con una orden en curso, o el controlador se reinició con una orden
+  puesta), devuelve error en vez de darla por terminada, la recuperación
+  (`recuperar`) vuelve a dar la lista de comandos y los FIS recibidos
+  (`reasegurar_configuracion`) y la orden se repite de a una, sin cola, como
+  con cualquier otro error.
+- **`ENERGIA`**: devuelve `biblioteca::energia::InformeEnergia` (40 bytes tras
+  la `Respuesta`): si está suscrito, cuántas suspensiones y reanudaciones
+  recibió, cuántas veces volvió a tomar sus controladores y cuántas no pudo.
+  Lo usa la sección de pruebas de `inicio`.
+
 ### Órdenes
 - Una orden a la vez por puerto, desde un solo hilo; el servicio no
   concurre. Las lecturas y escrituras usan READ/WRITE FPDMA QUEUED (NCQ)
@@ -131,6 +187,7 @@ cada respuesta con `Respuesta` (24 bytes: `estado` = 0 o `-(Error)`, `valor`,
 | `LEER` | hasta `MAX_BYTES_DATOS` (32 KiB) por mensaje |
 | `ESCRIBIR` | ídem, con `FUA` opcional |
 | `VACIAR` | FLUSH CACHE EXT |
+| `ENERGIA` | informe de energía del servicio (`InformeEnergia`, 40 bytes) |
 | `LEER_MEMORIA`, `ESCRIBIR_MEMORIA` | directo entre el disco y una `Memoria` del cliente, de cualquier largo |
 | `CONECTAR` | otro canal como otra conexión, con o sin derecho de escritura |
 | `ERRORES` | texto con los últimos errores del disco |
@@ -150,7 +207,7 @@ deriva conexiones de solo lectura. El primer canal que se entrega al
 lanzarlo tiene todos los derechos.
 
 **Cliente.** `Cliente::nuevo(canal)`, `listar`, `identificar`, `particiones`,
-`leer`, `escribir`, `vaciar`, `leer_memoria`, `escribir_memoria`, `errores`,
+`leer`, `escribir`, `vaciar`, `leer_memoria`, `escribir_memoria`, `errores`, `energia`,
 `conectar(solo_lectura)` y `bloques(objetivo)`, que da un `Bloques` que
 implementa `comun::bloques::AparatoBloques` (así [fat](fat.md) se monta sobre
 una partición real). `Objetivo::disco(n)` y `Objetivo::particion(n, p)`
@@ -184,6 +241,7 @@ atiende las escrituras de la imagen mientras todo lo demás está congelado.
   toda ruta nueva que escriba pasa por la comprobación de derechos y de rango.
 - `ahci.rs#abrir`: el orden de puesta en marcha.
 - `ahci.rs#correr`: la emisión, la espera y la recuperación.
+- `ahci.rs#reanudar` y `ahci.rs#configuracion_perdida`: ver las zonas protegidas.
 - `ahci.rs#disposicion-dma`: los desplazamientos del bloque DMA.
 - Las disposiciones de `Peticion`, `Respuesta`, `InfoDisco`, `InfoGpt` e
   `InfoParticion` (tamaños comprobados al compilar): las comparten el servicio
@@ -209,11 +267,25 @@ atiende las escrituras de la imagen mientras todo lo demás está congelado.
   1022:43b8 y 1022:7901) está por hacerse y no existe aún resultado de ella.
 - **Sin escritura probada.** Ninguna prueba escribe por este servicio: la ruta de
   escritura se revisó pero no se ejecutó contra un disco.
-- **Después de una hibernación.** El servicio no atiende los eventos de
-  energía: tras restaurar desde S4 (o despertar de S3) el firmware reinició
-  el controlador AHCI y el servicio no lo vuelve a poner en marcha; sus
-  pedidos fallarán hasta reiniciarlo. Falta que vuelva a abrir sus
-  controladores al recibir `REANUDADO`.
+- **Después de dormir o de una hibernación.** Lo hecho para volver a tomar
+  los controladores se escribió leyendo la especificación AHCI y el código
+  del servicio, no se ha probado en la máquina: lo que el firmware deja de
+  los controladores `1022:43b8` y `1022:7901` después de restaurar la imagen
+  (si los deja reiniciados o en marcha con su propia memoria) es lo que la
+  primera prueba debe mirar. Si el firmware dejó un puerto corriendo con sus
+  propias listas, `reanudar` lo detiene (`ST` y `FRE` en 0) antes de
+  programarle las suyas.
+- **El servicio no sabe si el aparato se reinició** (`REANUDADO` llega también
+  al cancelar una suspensión o una hibernación): por eso comprueba y solo
+  entonces vuelve a tomarlo; la interrupción sí se pide otra vez siempre.
+- **Una petición entre la conformidad y el sueño.** Después de dar la
+  conformidad el servicio sigue atendiendo conexiones (si dejara de leerlas, su
+  evento de nivel haría girar el ciclo). Una orden que llegue en ese
+  intervalo puede quedar en vuelo cuando el sistema duerme; al despertar la
+  detecta `configuracion_perdida` y se repite.
+- **Si `inicio` no le da el recurso de energía**, el servicio funciona como
+  antes y no se entera de nada: la sección de pruebas lo comprueba
+  (`suscrito`).
 - **Durante una hibernación** no debe pedir nada a otro proceso (por
   ejemplo al administrador) para escribir: los demás están congelados.
 
@@ -224,8 +296,9 @@ discos, muestra y verifica el IDENTIFY (modelo, serie, capacidad, sector, NCQ,
 TRIM, velocidad, interrupción) contra su propia interpretación, muestra y
 valida la GPT, lee sectores (extremos, repetidos, por mensajes, por memoria,
 por partición y por disco entero), monta la partición EFI por `Bloques`,
-comprueba que una conexión de solo lectura rechaza escribir y vaciar, y
-muestra las cuentas y los registros de error. **Todo se hace por una conexión
+comprueba que una conexión de solo lectura rechaza escribir y vaciar,
+muestra las cuentas y los registros de error y comprueba que el servicio
+está suscrito a los eventos de energía (`ENERGIA`, solo lee su informe). **Todo se hace por una conexión
 de solo lectura: ninguna prueba escribe ni vacía el disco.** El servicio queda
 corriendo; la sección de [hibernar](hibernar.md) le pide una conexión con
 escritura para ese servicio (que en la prueba solo lee la GPT). Las funciones

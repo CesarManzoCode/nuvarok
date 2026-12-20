@@ -110,6 +110,10 @@ pub mod operacion {
     /// interfaz: chip, versión, registros, anillos, interrupción, contadores y
     /// el diario de su arranque.
     pub const DETALLE: u32 = 13;
+    /// Si el servicio oye los eventos de energía y lo que ha hecho con ellos.
+    /// Respuesta: los 40 bytes de `biblioteca::energia::InformeEnergia` tras la
+    /// `Respuesta`.
+    pub const ENERGIA: u32 = 14;
 }
 
 /// Motivos del servicio (`Respuesta::motivo`): dicen más que el `Error` del
