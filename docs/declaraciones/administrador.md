@@ -3,13 +3,13 @@ id: administrador
 tipo: declaracion
 capa: pieza
 codigo: usuario/administrador
-depende_de: [comun, biblioteca, aparatos, programas, llamadas]
+depende_de: [comun, biblioteca, aparatos, programas, llamadas, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-035, D-045, D-009]
 errores: [E-023]
 zonas_protegidas:
   - ruta: usuario/administrador/src/main.rs#obtener
     huella: ""
-    motivo: "Política de entrega: niega almacenamiento (clase 0x01) antes de pedirlo al núcleo, y da todas las funciones de un mismo grupo de aislamiento a una sola conexión. El núcleo ve al servicio como dueño de todo lo que obtiene, así que la regla del grupo solo la cumple este servicio."
+    motivo: "Política de entrega: el almacenamiento (clase 0x01) se entrega como cualquier otro aparato, y da todas las funciones de un mismo grupo de aislamiento a una sola conexión. El núcleo ve al servicio como dueño de todo lo que obtiene, así que la regla del grupo solo la cumple este servicio. Quien reciba un controlador de almacenamiento puede escribir en sus discos: por eso la declaración disco manda que solo ella lo pida."
   - ruta: usuario/administrador/src/lib.rs#rutas
     huella: ""
     motivo: "La ruta y el nombre de cada aparato salen de aquí y los usan el servicio y sus clientes. Si cambia la forma de calcularlos, cambian los nombres de los aparatos de todos los programas que los guardaron."
@@ -64,7 +64,9 @@ y la entrada del aparato tal como quedó.
 El cliente (`administrador::Cliente`) envuelve las cuatro operaciones:
 `listar` (pide por páginas hasta tener `total`), `suscribir` → `Suscripcion`
 (`esperar(plazo)`), `obtener(nombre)` → `Aparato`, `conectar` → otro
-`Cliente`.
+`Cliente` y `conectar_canal` → el otro extremo de la conexión nueva (`Canal`),
+para dárselo a otro programa; así `inicio` le da al servicio [disco](disco.md)
+su propia conexión.
 
 ### Nombres estables
 - **Ruta** (`rutas`): `pci<segmento>/<dd>.<f>/<dd>.<f>/…`, desde el bus
@@ -94,8 +96,9 @@ el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
 
 ### Entrega (`OBTENER`)
 - Por nombre o por ruta; un desconocido o retirado da `NoEncontrado`.
-- **Almacenamiento (clase 0x01): `SinDerechos` sin pedirlo al núcleo**
-  ([D-012](../decisiones/D-012.md), [D-035](../decisiones/D-035.md)).
+- **Almacenamiento (clase 0x01): se entrega como lo demás.** Los controladores
+  SATA los pide el servicio [disco](disco.md), que solo escribe cuando un
+  cliente con derecho de escritura se lo pide.
 - Si otra conexión tiene una función del mismo grupo de aislamiento:
   `Ocupado`.
 - Lo demás lo decide el núcleo (`AparatoObtener`: lo del sistema
@@ -112,9 +115,9 @@ el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
 - Los textos de los fallos.
 
 ## No tocar sin revisar
-- `main.rs#obtener`: almacenamiento negado antes de llamar al núcleo, y la
-  regla del grupo. Aflojarla deja a dos manejadores
-  hacerse DMA entre sí.
+- `main.rs#obtener`: la regla del grupo (aflojarla deja a dos manejadores
+  hacerse DMA entre sí) y que el almacenamiento solo se entregue a la pieza
+  del disco: quien lo recibe puede escribir en los discos.
 - `lib.rs#rutas` y `nombres`: la forma del nombre estable.
 - Las disposiciones de `Peticion`, `Respuesta`, `EntradaAparato` y
   `EventoAparato` (tamaños comprobados al compilar): las comparten el
@@ -138,8 +141,10 @@ Sección «administrador de aparatos» de `inicio` (declaración
 [inicio](inicio.md)): lanza el servicio, se suscribe a los avisos del núcleo,
 compara la lista del servicio con `AparatoEnumerar`, comprueba que nombres y
 rutas son únicos y estables (dos lecturas, otra conexión, cálculo propio),
-se suscribe al servicio, comprueba la política (almacenamiento `SinDerechos`
-sin tocarlo, puente del anfitrión negado por el núcleo, nombre inexistente `NoEncontrado`).
+se suscribe al servicio, comprueba la política (el almacenamiento figura en la
+lista, libre y sin negarse: lo pide después el servicio de disco, sección
+«discos AHCI»; puente del anfitrión negado por el núcleo, nombre inexistente
+`NoEncontrado`).
 La prueba de aparatos pide su aparato por el servicio, y después se
 comprueban los avisos `ENTREGADO` y `SOLTADO` del núcleo (generaciones
 seguidas, proceso del servicio) y del servicio (con el nombre).

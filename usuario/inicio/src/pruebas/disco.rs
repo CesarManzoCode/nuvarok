@@ -1,0 +1,498 @@
+//! Discos AHCI (servicio de modo usuario `disco`): se lanza desde el paquete
+//! de arranque con `biblioteca::lanzar`, entregándole una conexión con el
+//! administrador de aparatos (de donde toma los controladores SATA) y su canal
+//! de servicio; después se lista, identifica, lee la tabla GPT y se lee.
+//!
+//! **Esta sección solo lee.** Ninguna prueba escribe ni manda un vaciado: todo pedido se hace por una conexión de solo lectura, y
+//! las escrituras que se prueban son las que el servicio debe rechazar con
+//! `SinDerechos` antes de tocar el disco.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use disco::gpt::{guid_a_texto, nombre_de_tipo};
+use disco::{Cliente, InfoDisco, InfoGpt, InfoParticion, Objetivo, ata, bandera, estado_gpt, interrupcion, tipo_disco};
+use fat::{AparatoBloques, Fat};
+use nv::entrada::ProgramaInicial;
+use nv::interfaz::papel;
+use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
+use nv::tiempo::Instante;
+use nv::{Canal, Error, Memoria};
+
+use super::administrador;
+use crate::ctx::Ctx;
+use crate::informe::{Con, Falla, Informe, R, dice, exigir};
+
+/// Nombre del archivo del servicio en el paquete de arranque.
+const ARCHIVO: &str = "disco.elf";
+/// GUID de tipo de la partición de sistema EFI, en el orden de bytes del disco.
+const TIPO_EFI: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
+/// Bytes que se leen por el camino directo a memoria para medir.
+const BYTES_MEDIDA: u64 = 8 << 20;
+
+/// Lo que comparten las pruebas de esta sección.
+struct Estado {
+    lanzado: Option<Lanzado>,
+    /// Conexión de solo lectura: la que usan todas las pruebas.
+    lectura: Option<Cliente>,
+    /// Conexión con todos los derechos: se guarda sin usarla (la tomará quien
+    /// escriba la imagen de hibernación).
+    _completa: Option<Cliente>,
+    discos: Vec<InfoDisco>,
+    gpt: Vec<(u32, InfoGpt, Vec<InfoParticion>)>,
+}
+
+pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial], administrador: Option<&administrador::Prueba>) {
+    informe.seccion("discos AHCI (servicio de modo usuario; solo lectura)");
+    let Some(admin) = administrador else {
+        informe.probar("Lanzar disco", || {
+            Err(Falla::con_error("el administrador de aparatos no está corriendo: el servicio de disco no tiene de dónde tomar los controladores", Error::EstadoIncorrecto))
+        });
+        return;
+    };
+    let mut e = Estado { lanzado: None, lectura: None, _completa: None, discos: Vec::new(), gpt: Vec::new() };
+    informe.probar("Lanzar disco (ProcesoCargar, canal propio y conexión con el administrador)", || lanzar_servicio(ctx, programas, admin, &mut e));
+    if e.lectura.is_none() {
+        return;
+    }
+    informe.probar_con("Controladores SATA entregados por el administrador", |d| controladores(admin, &e, d));
+    informe.probar_con("LISTAR discos", |d| listar(&mut e, d));
+    informe.probar_con("IDENTIFICAR (IDENTIFY DEVICE: modelo, serie, capacidad, sector, NCQ, TRIM)", |d| identificar(&e, d));
+    informe.probar_con("PARTICIONES (tabla GPT)", |d| particiones(&mut e, d));
+    informe.probar_con("LEER (mensajes), lecturas repetidas y por partición", |d| lecturas(&e, d));
+    informe.probar_con("LEER_MEMORIA (DMA directo a la memoria del cliente) y velocidad", |d| lectura_directa(&e, d));
+    informe.probar_con("FAT de la partición EFI por disco::Bloques (solo lectura)", |d| fat_efi(&e, d));
+    informe.probar_con("Solo lectura: escribir, vaciar y conectar con escritura se rechazan", |d| rechazos(&e, d));
+    informe.probar_con("Sin errores ni recuperaciones en los discos", |d| sin_errores(&e, d));
+}
+
+fn lectura(e: &Estado) -> Result<&Cliente, Falla> {
+    e.lectura.as_ref().ok_or_else(|| Falla::con_error("el servicio de disco no se lanzó", Error::EstadoIncorrecto))
+}
+
+fn lanzar_servicio(ctx: &Ctx, programas: &[ProgramaInicial], admin: &administrador::Prueba, e: &mut Estado) -> R {
+    let programa = programas
+        .iter()
+        .find(|p| p.nombre == ARCHIVO)
+        .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", ARCHIVO), Error::NoEncontrado))?;
+    let largo = programa.memoria.tamano().en("MemoriaTamano")?;
+    let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
+    let con_admin = admin.conexion_para_otro()?;
+    let entregas = vec![
+        Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(disco::NOMBRE_CANAL) },
+        Entrega {
+            manija: con_admin.en_manija(),
+            papel: papel::CANAL,
+            indice: 0,
+            nombre: String::from(disco::NOMBRE_CANAL_ADMINISTRADOR),
+        },
+    ];
+    let inicio = Instante::ahora();
+    let archivo = Archivo { nombre: ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
+    let lanzado = lanzar(ctx.grupo()?, "disco", &archivo, &[], entregas)
+        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
+    let tardo = inicio.transcurrido();
+    let id = lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")?;
+    let medido = format!("proceso {} cargado en {:#x} en {}; {} KiB de ELF", id, lanzado.cargado.base, tardo, largo / 1024);
+    let completa = Cliente::nuevo(nuestro);
+    // La primera respuesta llega cuando el servicio terminó de abrir los
+    // controladores; todo lo que sigue va por una conexión de solo lectura.
+    let lectura = completa.conectar(true).en("disco: CONECTAR (solo lectura)")?;
+    e.lanzado = Some(lanzado);
+    e.lectura = Some(lectura);
+    e._completa = Some(completa);
+    Ok(dice("cargó disco.elf con su canal y una conexión con el administrador, y abrió una conexión de solo lectura", medido))
+}
+
+fn direccion(d: u32) -> String {
+    format!("{:04x}:{:02x}:{:02x}.{}", d >> 16, (d >> 8) & 0xff, (d >> 3) & 0x1f, d & 7)
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{}.{:02} GiB", bytes >> 30, ((bytes & ((1 << 30) - 1)) * 100) >> 30)
+}
+
+fn controladores(admin: &administrador::Prueba, e: &Estado, detalle: &mut Vec<String>) -> R {
+    let (lista, _) = admin.listar_actual()?;
+    let sata: Vec<_> = lista.iter().filter(|a| a.clase == 0x01 && a.subclase == 0x06 && !a.desconocido()).collect();
+    exigir(!sata.is_empty(), || "el administrador no lista ningún controlador SATA (clase 0x01, subclase 0x06)".into())?;
+    let mut entregados = 0;
+    for a in &sata {
+        detalle.push(format!(
+            "{} {} {:04x}:{:04x} interfaz {:#04x}{}",
+            a.nombre(),
+            direccion(a.direccion),
+            a.fabricante,
+            a.aparato,
+            a.interfaz,
+            if a.entregado() { format!(" entregado al proceso {}", a.proceso) } else { String::from(" libre") }
+        ));
+        if a.interfaz == 0x01 && a.entregado() {
+            entregados += 1;
+        }
+    }
+    let ahci = sata.iter().filter(|a| a.interfaz == 0x01).count();
+    exigir(entregados == ahci, || format!("de {} controladores AHCI, el servicio de disco tomó {}", ahci, entregados))?;
+    // Una conexión ya respondió, así que el servicio terminó de abrirlos.
+    let _ = lectura(e)?;
+    Ok(dice(
+        "comparó la lista del administrador con lo que tomó el servicio",
+        format!("{} controladores SATA, {} AHCI, todos entregados", sata.len(), ahci),
+    ))
+}
+
+fn nombre_interrupcion(modo: u32) -> &'static str {
+    match modo {
+        interrupcion::MSIX => "MSI-X",
+        interrupcion::MSI => "MSI",
+        interrupcion::LINEA => "línea",
+        _ => "sondeo",
+    }
+}
+
+fn nombre_tipo(tipo: u32) -> &'static str {
+    match tipo {
+        tipo_disco::ATA => "ATA",
+        tipo_disco::ATAPI => "ATAPI",
+        _ => "otro",
+    }
+}
+
+fn listar(e: &mut Estado, detalle: &mut Vec<String>) -> R {
+    let inicio = Instante::ahora();
+    let discos = lectura(e)?.listar().en("disco: LISTAR")?;
+    let tardo = inicio.transcurrido();
+    exigir(!discos.is_empty(), || "el servicio no encontró ningún disco".into())?;
+    for (k, d) in discos.iter().enumerate() {
+        exigir(d.indice as usize == k, || format!("el disco {} dice ser el {}", k, d.indice))?;
+        detalle.push(format!(
+            "disco {}: controlador {} puerto {} · {} · {}{}",
+            d.indice,
+            direccion(d.controlador),
+            d.puerto,
+            nombre_tipo(d.tipo),
+            if d.tipo == tipo_disco::ATA && d.sectores > 0 { format!("{} ({} sectores de {} B)", gib(d.bytes()), d.sectores, d.tamano_sector) } else { String::from("sin capacidad") },
+            if d.tiene(bandera::CAIDO) { " · CAÍDO" } else { "" }
+        ));
+    }
+    let usables = discos.iter().filter(|d| d.tipo == tipo_disco::ATA && !d.tiene(bandera::CAIDO) && d.sectores > 0).count();
+    exigir(usables > 0, || "ningún disco ATA quedó en condiciones (ver «Sin errores» y el registro en pantalla)".into())?;
+    let total = discos.len();
+    e.discos = discos;
+    Ok(dice("pidió la lista al servicio", format!("{} discos, {} ATA utilizables, en {}", total, usables, tardo)))
+}
+
+fn usables(e: &Estado) -> impl Iterator<Item = &InfoDisco> {
+    e.discos.iter().filter(|d| d.tipo == tipo_disco::ATA && !d.tiene(bandera::CAIDO) && d.sectores > 0)
+}
+
+fn identificar(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let c = lectura(e)?;
+    let mut cuenta = 0;
+    for d in usables(e) {
+        let (info, crudo) = c.identificar(d.indice).en("disco: IDENTIFICAR")?;
+        let id = ata::interpretar(&crudo)
+            .map_err(|er| Falla::texto(format!("disco {}: los 512 bytes de IDENTIFY no se interpretan: {:?}", d.indice, er)))?;
+        exigir(id.sectores == info.sectores && id.tamano_logico == info.tamano_sector, || {
+            format!("disco {}: IDENTIFY dice {} sectores de {} B y el servicio {} de {}", d.indice, id.sectores, id.tamano_logico, info.sectores, info.tamano_sector)
+        })?;
+        exigir(info.modelo() == id.modelo && info.serie() == id.serie && !info.modelo().is_empty(), || {
+            format!("disco {}: el modelo o la serie del servicio no coinciden con IDENTIFY", d.indice)
+        })?;
+        exigir(info.tamano_sector.is_power_of_two() && info.tamano_sector >= 512 && info.tamano_fisico >= info.tamano_sector, || {
+            format!("disco {}: tamaños de sector incoherentes ({} lógico, {} físico)", d.indice, info.tamano_sector, info.tamano_fisico)
+        })?;
+        exigir(info.profundidad >= 1 && info.profundidad <= 32, || format!("disco {}: profundidad de cola {}", d.indice, info.profundidad))?;
+        detalle.push(format!("disco {}: «{}» serie «{}» firmware «{}»", info.indice, info.modelo(), info.serie(), info.firmware()));
+        detalle.push(format!(
+            "  {} · sector lógico {} B, físico {} B, alineación {} · ATA-{} · enlace {} Mb/s · {}",
+            gib(info.bytes()),
+            info.tamano_sector,
+            info.tamano_fisico,
+            info.alineacion,
+            info.version_ata,
+            info.velocidad,
+            match info.rotacion {
+                0 => String::from("rotación no declarada"),
+                1 => String::from("no rotatorio (SSD)"),
+                r => format!("{} rpm", r),
+            }
+        ));
+        detalle.push(format!(
+            "  NCQ {} (profundidad {}, {}) · TRIM {} · caché de escritura {} · lectura anticipada {} · FLUSH CACHE EXT {} · seguridad {}{} · interrupción {} · suma de IDENTIFY {}",
+            if info.tiene(bandera::NCQ) { "sí" } else { "no" },
+            info.profundidad,
+            if info.tiene(bandera::USA_NCQ) { "en uso" } else { "sin usar: DMA EXT de a una" },
+            if info.tiene(bandera::TRIM) { "sí" } else { "no" },
+            if info.tiene(bandera::CACHE_ESCRITURA) { "activa" } else { "no" },
+            if info.tiene(bandera::CACHE_LECTURA) { "activa" } else { "no" },
+            if info.tiene(bandera::VACIAR_EXT) { "sí" } else { "no" },
+            if id.seguridad & 1 != 0 { "admitida" } else { "no admitida" },
+            if info.tiene(bandera::SEGURIDAD_BLOQUEADA) { ", BLOQUEADO" } else { "" },
+            nombre_interrupcion(info.interrupcion),
+            if id.suma_comprobada { "comprobada" } else { "sin firma" }
+        ));
+        cuenta += 1;
+    }
+    exigir(cuenta > 0, || "no hay discos ATA que identificar".into())?;
+    match c.identificar(0xFFFF) {
+        Err(Error::NoEncontrado) => {}
+        otro => return Err(Falla::texto(format!("identificar un disco que no existe debía dar NoEncontrado y dio {:?}", otro.map(|_| ())))),
+    }
+    Ok(dice("pidió IDENTIFICAR de cada disco ATA y comparó el texto con la interpretación propia de los 512 bytes", format!("{} discos; un disco inexistente da NoEncontrado", cuenta)))
+}
+
+fn particiones(e: &mut Estado, detalle: &mut Vec<String>) -> R {
+    let c = lectura(e)?;
+    let mut leidas = Vec::new();
+    let mut resumen = Vec::new();
+    for d in usables(e) {
+        let (info, lista) = c.particiones(d.indice).en("disco: PARTICIONES")?;
+        let estado = match info.estado {
+            estado_gpt::VALIDA => "válida",
+            estado_gpt::SOLO_RESPALDO => "solo la copia de respaldo (la primaria no sirve)",
+            estado_gpt::INVALIDA => "INVÁLIDA",
+            _ => "sin GPT",
+        };
+        detalle.push(format!(
+            "disco {}: GPT {} · MBR {} · GUID {} · usable {}..{} · tabla de {} entradas de {} B · respaldo en {} {}",
+            d.indice,
+            estado,
+            match info.mbr {
+                1 => "protector",
+                2 => "con particiones propias",
+                _ => "ninguno",
+            },
+            guid_a_texto(&info.disco_guid),
+            info.primer_usable,
+            info.ultimo_usable,
+            info.entradas,
+            info.tamano_entrada,
+            info.lba_respaldo,
+            if info.banderas & 1 != 0 { "(válido)" } else { "" }
+        ));
+        exigir(info.estado != estado_gpt::INVALIDA, || format!("disco {}: tiene firma de GPT pero ninguna copia pasa la comprobación", d.indice))?;
+        exigir(info.cantidad as usize == lista.len(), || format!("disco {}: la GPT dice {} particiones y llegaron {}", d.indice, info.cantidad, lista.len()))?;
+        for (k, p) in lista.iter().enumerate() {
+            detalle.push(format!(
+                "  partición {} «{}» · {} · {}..{} ({}) · tipo {}",
+                p.indice,
+                p.nombre(),
+                guid_a_texto(&p.unica),
+                p.primer_lba,
+                p.ultimo_lba,
+                gib(p.sectores() * u64::from(d.tamano_sector)),
+                nombre_de_tipo(&p.tipo).map(String::from).unwrap_or_else(|| guid_a_texto(&p.tipo))
+            ));
+            exigir(p.primer_lba <= p.ultimo_lba && p.primer_lba >= info.primer_usable && p.ultimo_lba <= info.ultimo_usable, || {
+                format!("disco {}: la partición {} ({}..{}) se sale del área usable", d.indice, p.indice, p.primer_lba, p.ultimo_lba)
+            })?;
+            for o in &lista[..k] {
+                exigir(p.ultimo_lba < o.primer_lba || o.ultimo_lba < p.primer_lba, || {
+                    format!("disco {}: las particiones {} y {} se pisan", d.indice, o.indice, p.indice)
+                })?;
+            }
+        }
+        resumen.push(format!("disco {}: {} {} particiones", d.indice, estado, lista.len()));
+        leidas.push((d.indice, info, lista));
+    }
+    exigir(!leidas.is_empty(), || "no hay discos ATA con tabla que leer".into())?;
+    e.gpt = leidas;
+    Ok(dice("pidió la tabla GPT de cada disco (el servicio la vuelve a leer y verifica sus CRC-32)", resumen.join("; ")))
+}
+
+fn lecturas(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let c = lectura(e)?;
+    let mut hechas = 0u64;
+    for d in usables(e) {
+        let tam = d.tamano_sector as usize;
+        let obj = Objetivo::disco(d.indice);
+        // El primer y el último sector, dos veces cada uno.
+        for lba in [0u64, d.sectores - 1] {
+            let mut a = vec![0u8; tam];
+            let mut b = vec![0u8; tam];
+            c.leer(obj, lba, &mut a).en("disco: LEER")?;
+            c.leer(obj, lba, &mut b).en("disco: LEER (repetida)")?;
+            exigir(a == b, || format!("disco {}: dos lecturas seguidas del sector {} difieren", d.indice, lba))?;
+            hechas += 2;
+        }
+        // Un bloque largo (varios mensajes) igual a sus pedazos.
+        let sectores = (64 * 1024 / tam) as u64;
+        let mut largo = vec![0u8; 64 * 1024];
+        c.leer(obj, 0, &mut largo).en("disco: LEER (64 KiB)")?;
+        let mut pedazo = vec![0u8; 4096.max(tam)];
+        let por = (pedazo.len() / tam) as u64;
+        for k in (0..sectores).step_by(por as usize).take(4) {
+            c.leer(obj, k, &mut pedazo).en("disco: LEER (pedazo)")?;
+            let desde = (k as usize) * tam;
+            exigir(largo[desde..desde + pedazo.len()] == pedazo[..], || {
+                format!("disco {}: el pedazo desde el sector {} no coincide con la lectura larga", d.indice, k)
+            })?;
+        }
+        // La cabecera de la GPT, si hay.
+        if let Some((_, info, lista)) = e.gpt.iter().find(|(i, _, _)| *i == d.indice) {
+            if info.estado != estado_gpt::SIN_GPT {
+                let mut cabecera = vec![0u8; tam];
+                c.leer(obj, info.lba_cabecera, &mut cabecera).en("disco: LEER (cabecera GPT)")?;
+                exigir(&cabecera[0..8] == b"EFI PART", || format!("disco {}: en el sector {} no está la firma de GPT", d.indice, info.lba_cabecera))?;
+                detalle.push(format!("disco {}: firma «EFI PART» en el sector {}", d.indice, info.lba_cabecera));
+            }
+            // Lo mismo por la partición y por el disco entero.
+            if let Some(p) = lista.first() {
+                let mut por_particion = vec![0u8; 8 * tam];
+                let mut por_disco = vec![0u8; 8 * tam];
+                c.leer(Objetivo::particion(d.indice, p.indice), 0, &mut por_particion).en("disco: LEER (partición)")?;
+                c.leer(obj, p.primer_lba, &mut por_disco).en("disco: LEER (disco, en la partición)")?;
+                exigir(por_particion == por_disco, || format!("disco {}: la partición {} leída por ella y por el disco difiere", d.indice, p.indice))?;
+                // Rechazos que no tocan el disco.
+                match c.leer(Objetivo::particion(d.indice, p.indice), p.sectores(), &mut por_particion[..tam]) {
+                    Err(Error::FueraDeRango) => {}
+                    otro => return Err(Falla::texto(format!("leer pasado el final de la partición debía dar FueraDeRango y dio {:?}", otro))),
+                }
+                match c.leer(Objetivo::particion(d.indice, 0xFFFF), 0, &mut por_particion[..tam]) {
+                    Err(Error::NoEncontrado) => {}
+                    otro => return Err(Falla::texto(format!("leer una partición que no existe debía dar NoEncontrado y dio {:?}", otro))),
+                }
+                hechas += 2;
+            }
+        }
+        match c.leer(obj, d.sectores, &mut vec![0u8; tam]) {
+            Err(Error::FueraDeRango) => {}
+            otro => return Err(Falla::texto(format!("leer pasado el final del disco debía dar FueraDeRango y dio {:?}", otro))),
+        }
+    }
+    exigir(hechas > 0, || "no hay discos que leer".into())?;
+    Ok(dice(
+        "leyó los extremos del disco (dos veces), un bloque de 64 KiB contra sus pedazos, la cabecera GPT y una partición por ella y por el disco",
+        format!("{} lecturas iguales; los pedidos fuera del disco o de la partición se rechazan", hechas),
+    ))
+}
+
+fn lectura_directa(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let c = lectura(e)?;
+    let mut cuenta = 0;
+    for d in usables(e) {
+        if d.bytes() < 2 * BYTES_MEDIDA {
+            detalle.push(format!("disco {}: demasiado chico para medir ({} bytes)", d.indice, d.bytes()));
+            continue;
+        }
+        let tam = u64::from(d.tamano_sector);
+        let obj = Objetivo::disco(d.indice);
+        let memoria = Memoria::crear(BYTES_MEDIDA).en("MemoriaCrear")?;
+        let inicio = Instante::ahora();
+        c.leer_memoria(obj, 0, &memoria, 0, BYTES_MEDIDA as u32).en("disco: LEER_MEMORIA")?;
+        let tardo = inicio.transcurrido();
+        // Lo mismo por mensajes, en dos trozos para comprobarlo.
+        let mut directo = vec![0u8; 64 * 1024];
+        memoria.leer(0, &mut directo).en("MemoriaLeer")?;
+        let mut por_mensajes = vec![0u8; 64 * 1024];
+        c.leer(obj, 0, &mut por_mensajes).en("disco: LEER")?;
+        exigir(directo == por_mensajes, || format!("disco {}: los primeros 64 KiB leídos por DMA directo y por mensajes difieren", d.indice))?;
+        let mut final_directo = vec![0u8; 64 * 1024];
+        memoria.leer(BYTES_MEDIDA - 64 * 1024, &mut final_directo).en("MemoriaLeer")?;
+        let mut final_mensajes = vec![0u8; 64 * 1024];
+        c.leer(obj, (BYTES_MEDIDA - 64 * 1024) / tam, &mut final_mensajes).en("disco: LEER")?;
+        exigir(final_directo == final_mensajes, || format!("disco {}: los últimos 64 KiB del bloque difieren", d.indice))?;
+        // Una segunda lectura directa, con un desplazamiento en la memoria.
+        let otra = Memoria::crear(2 * BYTES_MEDIDA).en("MemoriaCrear")?;
+        c.leer_memoria(obj, 0, &otra, 4096, 64 * 1024).en("disco: LEER_MEMORIA (con desplazamiento)")?;
+        let mut con_desplazamiento = vec![0u8; 64 * 1024];
+        otra.leer(4096, &mut con_desplazamiento).en("MemoriaLeer")?;
+        exigir(con_desplazamiento == por_mensajes, || format!("disco {}: la lectura directa con desplazamiento difiere", d.indice))?;
+        match c.leer_memoria(obj, 0, &memoria, 100, 4096) {
+            Err(Error::ArgumentoInvalido) => {}
+            otro => return Err(Falla::texto(format!("un desplazamiento que no es de página debía dar ArgumentoInvalido y dio {:?}", otro))),
+        }
+        let micros = tardo.como_us().max(1);
+        let mb_s = BYTES_MEDIDA * 1_000_000 / micros / (1 << 20);
+        detalle.push(format!("disco {}: {} MiB leídos directo a memoria en {} ({} MiB/s)", d.indice, BYTES_MEDIDA >> 20, tardo, mb_s));
+        cuenta += 1;
+    }
+    exigir(cuenta > 0, || "ningún disco bastante grande para medir".into())?;
+    Ok(dice(
+        "leyó directo a la memoria del cliente (el disco hace DMA sobre sus páginas) y comparó con la lectura por mensajes",
+        format!("{} discos; extremos iguales, con y sin desplazamiento", cuenta),
+    ))
+}
+
+fn fat_efi(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let c = lectura(e)?;
+    let mut montados = 0;
+    for (disco, _, lista) in &e.gpt {
+        let Some(p) = lista.iter().find(|p| p.tipo == TIPO_EFI) else {
+            detalle.push(format!("disco {}: sin partición de sistema EFI", disco));
+            continue;
+        };
+        let bloques = c.bloques(Objetivo::particion(*disco, p.indice)).en("disco: bloques")?;
+        let mut fat = Fat::montar(bloques).map_err(|er| Falla::texto(format!("disco {}: montar la partición EFI «{}»: {}", disco, p.nombre(), er)))?;
+        let raiz = fat.listar("/").map_err(|er| Falla::texto(format!("disco {}: listar la raíz de la partición EFI: {}", disco, er)))?;
+        let nombres: Vec<&str> = raiz.iter().map(|x| x.nombre.as_str()).collect();
+        detalle.push(format!("disco {}: partición EFI «{}» montada como {:?}, etiqueta «{}», raíz: {}", disco, p.nombre(), fat.tipo(), fat.etiqueta(), nombres.join(", ")));
+        exigir(fat.aparato().solo_lectura(), || "el aparato de bloques de una conexión de solo lectura debía serlo".into())?;
+        montados += 1;
+    }
+    Ok(dice(
+        "montó la partición EFI con el sistema de archivos FAT sobre disco::Bloques y listó su raíz, sin escribir",
+        format!("{} volúmenes", montados),
+    ))
+}
+
+fn rechazos(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let c = lectura(e)?;
+    let mut hechos = Vec::new();
+    let d = usables(e).next().ok_or_else(|| Falla::texto("no hay discos ATA para probar"))?;
+    let tam = d.tamano_sector as usize;
+    let obj = Objetivo::disco(d.indice);
+    // El servicio las rechaza antes de tocar el disco: ninguna llega al medio.
+    match c.escribir(obj, 0, &vec![0u8; tam], false) {
+        Err(Error::SinDerechos) => hechos.push("ESCRIBIR"),
+        otro => return Err(Falla::texto(format!("ESCRIBIR por una conexión de solo lectura debía dar SinDerechos y dio {:?}", otro))),
+    }
+    match c.vaciar(d.indice) {
+        Err(Error::SinDerechos) => hechos.push("VACIAR"),
+        otro => return Err(Falla::texto(format!("VACIAR por una conexión de solo lectura debía dar SinDerechos y dio {:?}", otro))),
+    }
+    let memoria = Memoria::crear(4096).en("MemoriaCrear")?;
+    match c.escribir_memoria(obj, 0, &memoria, 0, tam as u32, false) {
+        Err(Error::SinDerechos) => hechos.push("ESCRIBIR_MEMORIA"),
+        otro => return Err(Falla::texto(format!("ESCRIBIR_MEMORIA por una conexión de solo lectura debía dar SinDerechos y dio {:?}", otro))),
+    }
+    match c.conectar(false) {
+        Err(Error::SinDerechos) => hechos.push("CONECTAR(escritura)"),
+        otro => return Err(Falla::texto(format!("conectar con escritura desde solo lectura debía dar SinDerechos y dio {:?}", otro.map(|_| ())))),
+    }
+    let hija = c.conectar(true).en("disco: CONECTAR (solo lectura)")?;
+    exigir(hija.es_solo_lectura(), || "la conexión hija de una de solo lectura debía ser de solo lectura".into())?;
+    let mut sector = vec![0u8; tam];
+    hija.leer(obj, 0, &mut sector).en("disco: LEER por la conexión hija")?;
+    hechos.push("la conexión hija lee");
+    detalle.push(format!("{}", hechos.join(", ")));
+    Ok(dice("pidió por la conexión de solo lectura lo que escribe o vacía", "todo rechazado con SinDerechos sin llegar al disco; ningún sector se escribió"))
+}
+
+fn sin_errores(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let c = lectura(e)?;
+    let discos = c.listar().en("disco: LISTAR")?;
+    let mut problemas = Vec::new();
+    for d in discos.iter().filter(|d| d.tipo == tipo_disco::ATA) {
+        detalle.push(format!(
+            "disco {}: {} órdenes bien, {} errores, {} recuperaciones, {} sectores leídos, {} escritos",
+            d.indice, d.comandos, d.errores, d.recuperaciones, d.sectores_leidos, d.sectores_escritos
+        ));
+        if d.errores != 0 || d.recuperaciones != 0 || d.tiene(bandera::CAIDO) {
+            problemas.push(format!("disco {}: {} errores, {} recuperaciones{}", d.indice, d.errores, d.recuperaciones, if d.tiene(bandera::CAIDO) { ", caído" } else { "" }));
+        }
+        exigir(d.sectores_escritos == 0, || format!("disco {}: se escribieron {} sectores en una sección que solo lee", d.indice, d.sectores_escritos))?;
+    }
+    for d in &discos {
+        let texto = c.errores(d.indice).en("disco: ERRORES")?;
+        for linea in texto.lines() {
+            detalle.push(format!("  {}", linea));
+        }
+    }
+    exigir(problemas.is_empty(), || format!("{} (el detalle completo salió en pantalla y está arriba)", problemas.join("; ")))?;
+    Ok(dice("miró las cuentas de cada disco y pidió sus registros", "ningún error, ninguna recuperación y ningún sector escrito"))
+}

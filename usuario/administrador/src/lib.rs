@@ -427,11 +427,17 @@ impl Cliente {
         Ok(Aparato::desde_manija(recibida.manija))
     }
 
-    /// Abre otra conexión con el servicio (para darla a otro programa).
-    pub fn conectar(&self) -> Result<Cliente, Error> {
+    /// Abre otra conexión con el servicio y devuelve su otro extremo, para
+    /// dárselo a otro programa (que lo envuelve con `Cliente::nuevo`).
+    pub fn conectar_canal(&self) -> Result<Canal, Error> {
         let (nuestro, suyo) = Canal::crear()?;
         let peticion = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
         self.llamar(&peticion, Some(&suyo))?;
-        Ok(Cliente::nuevo(nuestro))
+        Ok(nuestro)
+    }
+
+    /// Abre otra conexión con el servicio (para usarla aquí).
+    pub fn conectar(&self) -> Result<Cliente, Error> {
+        Ok(Cliente::nuevo(self.conectar_canal()?))
     }
 }

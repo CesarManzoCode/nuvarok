@@ -57,8 +57,7 @@ el nombre tal cual.
 
 ### `bloques`
 Interfaz general de un aparato de bloques, sin memoria dinámica ni nada del
-núcleo. La implementan los manejadores de almacenamiento (la pieza del disco,
-cuando exista) y la usan los sistemas de archivos ([fat](fat.md)).
+núcleo. La implementan los manejadores de almacenamiento (la pieza [disco](disco.md)) y la usan los sistemas de archivos ([fat](fat.md)).
 - `AparatoBloques`: `tamano_bloque` (potencia de dos, al menos 512, fijo),
   `cantidad_bloques` (fija), `leer` y `escribir` de bloques enteros desde un
   número de bloque, `vaciar` (vuelve con todo lo escrito en el medio

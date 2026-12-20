@@ -37,6 +37,15 @@ name = "comun"
 version = "0.1.0"
 
 [[package]]
+name = "disco"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
 name = "fat"
 version = "0.1.0"
 dependencies = [
@@ -50,6 +59,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "disco",
  "fat",
  "politica-energia",
 ]

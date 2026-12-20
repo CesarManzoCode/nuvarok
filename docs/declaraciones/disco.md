@@ -1,0 +1,201 @@
+---
+id: disco
+tipo: declaracion
+capa: pieza
+codigo: usuario/disco
+depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
+decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-050]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/disco/src/servicio.rs#escribir_sectores
+    huella: ""
+    motivo: "Con `por_memoria` (cuando escribe) es lo único del servicio que manda una orden de escritura a un disco. Comprueba antes que la conexión no sea de solo lectura y que el pedido cabe en el disco o en la partición. Aflojarla deja a un cliente sin derecho escribir en el disco, o fuera de su partición."
+  - ruta: usuario/disco/src/ahci.rs#abrir
+    huella: ""
+    motivo: "Orden de puesta en marcha del controlador: traspaso BIOS/SO, reinicio, memoria DMA dada al controlador antes de arrancar cada puerto, bus maestro encendido solo con el dominio DMA creado, y GHC.IE al final. Un orden distinto hace que el controlador escriba por DMA en memoria que no se le dio."
+  - ruta: usuario/disco/src/ahci.rs#correr
+    huella: ""
+    motivo: "Emisión de órdenes, espera con plazo, detección de errores y recuperación con COMRESET con todo el detalle de registros en pantalla (D-035). Un error mal tratado deja el puerto detenido o repite una escritura sin saberlo."
+  - ruta: usuario/disco/src/ahci.rs#disposicion-dma
+    huella: ""
+    motivo: "Disposición del bloque DMA de cada puerto (lista de órdenes, FIS recibido, 32 tablas de órdenes, búfer de 64 KiB): sus desplazamientos cumplen las alineaciones que exige AHCI (1 KiB, 256 B, 128 B) y el servicio los usa para armar las tablas."
+---
+
+# disco
+
+Manejador de disco SATA de modo usuario (`usuario/disco`, crate `disco`,
+programa `disco.elf` del paquete de arranque): el controlador AHCI y sus
+discos, la tabla de particiones GPT y el servicio `disco` por canal. Como
+todo manejador vive en modo usuario
+([D-021](../decisiones/D-021.md), [D-031](../decisiones/D-031.md)) sobre los
+mecanismos de [aparatos](aparatos.md) (BAR, dominio DMA con IOMMU, bus
+maestro, interrupciones). Investigación: [I-026](../investigacion/externa/I-026.md).
+El código es propio, sin copiar nada de otro sistema
+([D-011](../decisiones/D-011.md)).
+
+## Qué hace y qué promete
+
+### Arranque
+Lo lanza `inicio` con `biblioteca::lanzar` y le entrega dos canales:
+`papel::CANAL` `disco` (donde atiende) y `papel::CANAL` `administrador` (una
+conexión con el [administrador](administrador.md), abierta con
+`conectar_canal`). Si falta alguno, escribe qué faltó y termina. Pide la lista
+de aparatos, se queda con los de clase 0x01, subclase 0x06 e interfaz 0x01
+(AHCI) que no están entregados y los obtiene por su nombre. Un controlador que
+no se puede obtener (`Ocupado`, `SinDerechos`) o abrir queda anotado con su
+error completo en pantalla y el resto sigue. Solo se manejan controladores
+AHCI y discos ATA; los demás (ATAPI, otras interfaces) se listan sin tocarlos.
+No toca ningún controlador que nadie le haya entregado.
+
+### Controlador (`ahci.rs`, `Controlador::abrir`)
+1. Mapea el BAR de AHCI (`AparatoBar`) y crea el dominio DMA con IOMMU
+   (`AparatoDominioDma`); enciende el bus maestro solo después.
+2. Activa AHCI (`GHC.AE`), hace el traspaso BIOS/SO (`CAP2.BOH`, `BOHC`) con
+   plazo y reinicia el controlador (`GHC.HR`).
+3. Elige la interrupción: MSI-X, si no MSI, si no línea, si no sondeo.
+4. Por cada puerto del `PI` con un dispositivo presente (`SSTS.DET` = 3) y la
+   firma de ATA, detiene el motor, le da su memoria DMA contigua, arranca
+   `FRE` y `ST`, y lo identifica con IDENTIFY DEVICE. Si el enlace no sube se
+   reintenta con COMRESET y se escribe lo que falló.
+5. Al final enciende `GHC.IE`.
+
+Memoria DMA de cada puerto: un bloque contiguo de 0x51000 bytes (lista de
+órdenes 1 KiB en 0, FIS recibido en 0x400, 32 tablas de 0x2000 bytes desde
+0x1000 y un búfer de 64 KiB en 0x41000), fijado en el dominio DMA del
+controlador. Con la IOMMU el controlador solo alcanza lo que el dominio fijó.
+
+### Órdenes
+- Una orden a la vez por puerto, desde un solo hilo; el servicio no
+  concurre. Las lecturas y escrituras usan READ/WRITE FPDMA QUEUED (NCQ)
+  cuando el disco lo declara, en tandas de hasta la profundidad de su cola
+  (≤ 32 etiquetas), y READ/WRITE DMA EXT si no. `FUA` pide WRITE FPDMA con
+  FUA (o WRITE DMA FUA EXT) y no pasa por la caché de escritura del disco.
+- Cada orden lleva hasta `MAX_SECTORES_ORDEN` (2048) sectores y las tablas de
+  PRD parten el pedido en tramos de a lo más 4 MiB; un pedido se parte en
+  tantas órdenes como haga falta.
+- `vaciar` manda FLUSH CACHE EXT (plazo de 60 s). Quien escribe sin `FUA` y
+  quiere que quede en el medio llama a `vaciar` al final.
+- Espera con plazo: 30 s por orden, 5 s para IDENTIFY, 60 s para vaciar. La
+  interrupción **no** se vincula a un puerto del núcleo: el servicio espera
+  su disparo 2 ms y luego mira los registros, así que una interrupción
+  perdida solo cuesta latencia. Sin interrupción duerme 100 µs entre miradas.
+- **Errores.** Ante `PxIS` fatal (`TFES`, `HBFS`, `HBDS`, `IFS`, `OFS`), un
+  plazo vencido o `PxTFD.ERR`, el servicio escribe en pantalla todo lo que
+  sabe: el puerto, `IS` (el leído y el acumulado por la interrupción),
+  `SERR`, `TFD` (estado y error), `CI`, `SACT`, `CMD`, `SSTS`, `SCTL` y el
+  último FIS de dispositivo a host ([D-035](../decisiones/D-035.md)). Después
+  detiene y recupera el puerto con COMRESET (`SCTL.DET` = 1 y luego 0, sin
+  ahorro de energía) y repite la tanda fallida orden por orden y sin NCQ
+  (una sola vez; repetir una lectura o una escritura completa del mismo
+  rango es inocuo). Si falla otra vez el pedido da error. Si la
+  recuperación no logra subir el enlace, el disco queda `CAIDO`, y el
+  siguiente pedido intenta recuperarlo de nuevo. Los últimos errores quedan
+  guardados por disco (`ERRORES`) y las cuentas de órdenes, errores y
+  recuperaciones salen en `InfoDisco`.
+- Lo que identifica y no usa: TRIM (se informa), la caché de lectura y los
+  niveles de seguridad. No hay hot-plug: un disco que llega después no se ve
+  hasta reiniciar el servicio.
+
+### GPT (`gpt.rs`)
+Lee el MBR protector y la cabecera de LBA 1, comprueba su firma, su CRC-32 y
+el de la tabla de entradas, y la copia de respaldo del último LBA; si la
+primaria no sirve usa la de respaldo (`estado_gpt::SOLO_RESPALDO`); si
+ninguna sirve el estado es `INVALIDA` y no hay particiones; sin firma, `SIN_GPT`.
+Las particiones son las entradas con tipo distinto de cero, comprobadas contra
+el área usable. El servicio vuelve a leer la tabla en `PARTICIONES` y después
+de toda escritura al disco entero.
+
+### Protocolo (`disco::{Peticion, Respuesta, …}`) y `disco::Cliente`
+Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion`
+(40 bytes: operación, disco, partición, opciones, lba, largo, desplazamiento);
+cada respuesta con `Respuesta` (24 bytes: `estado` = 0 o `-(Error)`, `valor`,
+`cantidad`). Ver la tabla en el comentario de `usuario/disco/src/lib.rs`.
+
+| Operación | Qué hace |
+|---|---|
+| `LISTAR` | `InfoDisco` (168 bytes) de cada disco: puerto, capacidad, sectores lógico y físico, banderas, cuentas y textos |
+| `IDENTIFICAR` | `InfoDisco` y los 512 bytes de IDENTIFY DEVICE |
+| `PARTICIONES` | `InfoGpt` y las `InfoParticion` |
+| `LEER` | hasta `MAX_BYTES_DATOS` (32 KiB) por mensaje |
+| `ESCRIBIR` | ídem, con `FUA` opcional |
+| `VACIAR` | FLUSH CACHE EXT |
+| `LEER_MEMORIA`, `ESCRIBIR_MEMORIA` | directo entre el disco y una `Memoria` del cliente, de cualquier largo |
+| `CONECTAR` | otro canal como otra conexión, con o sin derecho de escritura |
+| `ERRORES` | texto con los últimos errores del disco |
+
+Direcciones: `lba` cuenta sectores lógicos del disco o, si `particion` no es
+`SIN_PARTICION`, de la partición; el servicio comprueba que el pedido cabe y
+da `FueraDeRango` si no. `largo` es múltiplo del sector; el desplazamiento de
+las operaciones por memoria y su largo, múltiplo de página. En las
+operaciones por memoria el servicio fija la `Memoria` del cliente en el
+dominio DMA del controlador y el disco hace DMA sobre ella (sin copiar); si no
+cabe en las tablas se parte en pedidos.
+
+**Conexiones y derechos.** Cada conexión tiene derecho de escritura o es de
+solo lectura (`SOLO_LECTURA`). Una conexión de solo lectura rechaza `ESCRIBIR`,
+`ESCRIBIR_MEMORIA` y `VACIAR` con `SinDerechos` sin tocar el disco, y solo
+deriva conexiones de solo lectura. El primer canal que se entrega al
+lanzarlo tiene todos los derechos.
+
+**Cliente.** `Cliente::nuevo(canal)`, `listar`, `identificar`, `particiones`,
+`leer`, `escribir`, `vaciar`, `leer_memoria`, `escribir_memoria`, `errores`,
+`conectar(solo_lectura)` y `bloques(objetivo)`, que da un `Bloques` que
+implementa `comun::bloques::AparatoBloques` (así [fat](fat.md) se monta sobre
+una partición real). `Objetivo::disco(n)` y `Objetivo::particion(n, p)`
+eligen el disco o una partición.
+
+**Escribir** (lo que usará la imagen de hibernación): con un `Cliente` de
+todos los derechos, `escribir(Objetivo::particion(disco, p), lba, datos,
+fua)` o `escribir_memoria` para imágenes grandes, y después **`vaciar`**; la
+escritura solo está en el medio permanente cuando `vaciar` vuelve (o si se usó
+`FUA` en cada pedido). Las direcciones se comprueban contra la partición, así
+que una partición ajena o el espacio fuera de ella no se alcanzan por
+equivocación. Un error de escritura se devuelve y el detalle sale en
+pantalla; la escritura que falló puede haber quedado a medias.
+
+## Se toca libremente
+- Los textos de los mensajes y de los registros de error.
+- Los plazos de espera y `MAX_REGISTRO`.
+- `MAX_BYTES_DATOS` (cabe en un mensaje de canal de 64 KiB).
+- El nombre y el formato de `ERRORES`.
+
+## No tocar sin revisar
+- `servicio.rs#escribir_sectores` (con `por_memoria`): ver zona protegida;
+  toda ruta nueva que escriba pasa por la comprobación de derechos y de rango.
+- `ahci.rs#abrir`: el orden de puesta en marcha.
+- `ahci.rs#correr`: la emisión, la espera y la recuperación.
+- `ahci.rs#disposicion-dma`: los desplazamientos del bloque DMA.
+- Las disposiciones de `Peticion`, `Respuesta`, `InfoDisco`, `InfoGpt` e
+  `InfoParticion` (tamaños comprobados al compilar): las comparten el servicio
+  y sus clientes.
+
+## Dónde tener más cuidado
+- **Quien recibe un controlador de almacenamiento puede escribir en sus
+  discos.** Por eso el [administrador](administrador.md) lo entrega, pero
+  solo este servicio lo pide.
+- **Un solo hilo.** Una orden lenta (un `vaciar` de 60 s, una recuperación)
+  detiene a todos los clientes mientras dura.
+- **Interrupciones.** No se vinculan a un puerto; si el modo de interrupción
+  falla, el servicio funciona por sondeo, más lento.
+- **Grupo de aislamiento.** El controlador 1022:43b8 comparte grupo con el
+  USB y la red; el [administrador](administrador.md) da todo el grupo a una
+  sola conexión, así que el servicio de disco y otro manejador de ese grupo
+  no pueden correr a la vez.
+- **No se probó en la máquina.** Esta declaración dice lo que hace el código;
+  la prueba en la máquina real (ADATA SU630 de 447 GiB, controladores
+  1022:43b8 y 1022:7901) está por hacerse y no existe aún resultado de ella.
+- **Sin escritura probada.** Ninguna prueba escribe por este servicio: la ruta de
+  escritura se revisó pero no se ejecutó contra un disco.
+
+## Pruebas
+Sección «discos AHCI» de `inicio` (declaración [inicio](inicio.md)): lanza el
+servicio, comprueba que el administrador entregó los controladores, lista los
+discos, muestra y verifica el IDENTIFY (modelo, serie, capacidad, sector, NCQ,
+TRIM, velocidad, interrupción) contra su propia interpretación, muestra y
+valida la GPT, lee sectores (extremos, repetidos, por mensajes, por memoria,
+por partición y por disco entero), monta la partición EFI por `Bloques`,
+comprueba que una conexión de solo lectura rechaza escribir y vaciar, y
+muestra las cuentas y los registros de error. **Todo se hace por una conexión
+de solo lectura: ninguna prueba escribe ni vacía el disco.** Las funciones
+puras (`ata::fis_registro`, `ata::interpretar`, `gpt::leer_tabla`, `crc32`)
+están hechas sin dependencias para poder probarse aparte.
