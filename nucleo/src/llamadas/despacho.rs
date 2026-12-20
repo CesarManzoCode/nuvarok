@@ -194,6 +194,8 @@ tabla_de_llamadas! {
     ProcesadorVirtualLeerEstado => virtualizacion::procesador_virtual_leer_estado,
     ProcesadorVirtualEscribirEstado => virtualizacion::procesador_virtual_escribir_estado,
     ProcesadorVirtualInterrumpir => virtualizacion::procesador_virtual_interrumpir,
+    ProcesoCargar => tareas::proceso_cargar,
+    ProcesoDarManija => tareas::proceso_dar_manija,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

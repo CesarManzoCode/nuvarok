@@ -29,6 +29,15 @@
 //! El primer programa (`inicio`) recibe en `rdi` la manija de un canal con el
 //! `MensajeInicial` y en `rsi` la base donde quedó cargado.
 //!
+//! Un programa puede arrancar otro igual: `ProcesoCargar` pone un static-pie
+//! en el espacio del hijo, `ProcesoDarManija` le entrega el extremo de un
+//! canal y `ProcesoIniciar` lo arranca con ese canal en `rdi` y la base en
+//! `rsi`. Un programa enlazado dinámicamente (con `PT_INTERP` y
+//! `DT_NEEDED`) no lo carga el núcleo: se carga su intérprete, el cargador
+//! dinámico de modo usuario, que recibe el programa y sus bibliotecas como
+//! memorias en el mensaje inicial (`papel::EJECUTABLE`, `papel::BIBLIOTECA`)
+//! y arranca el programa con `rdx` = `EntornoDinamico`.
+//!
 //! # Tiempo
 //! Todos los plazos son instantes absolutos del reloj monotónico, en
 //! nanosegundos desde el arranque (`Instante`). `PLAZO_INFINITO` nunca vence.
@@ -646,10 +655,26 @@ pub enum Llamada {
     ProcesadorVirtualEscribirEstado = 231,
     /// (procesador, vector) -> 0. Inyecta una interrupción.
     ProcesadorVirtualInterrumpir = 232,
+
+    // --- Carga de programas --------------------------------------------------
+    /// (proceso, memoria, largo, *ProgramaCargado) -> 0. Carga en el espacio
+    /// del proceso el ELF static-pie que ocupa los primeros `largo` bytes de
+    /// `memoria`, con las mismas reglas con que el núcleo carga `inicio`:
+    /// base aleatoria, reubicaciones `R_X86_64_RELATIVE` aplicadas, W^X, RELRO,
+    /// pila de 1 MiB y página de tiempo; registra el ELF como sus símbolos.
+    /// No crea ni arranca hilos. Pide `ESCRIBIR` sobre el proceso y `LEER`
+    /// sobre la memoria. Un ELF que no se puede cargar es `FormatoInvalido`
+    /// (el motivo queda en el registro del núcleo).
+    ProcesoCargar = 233,
+    /// (proceso, manija) -> manija dentro de ese proceso. Mueve la manija,
+    /// con sus derechos, de la tabla propia a la del proceso (que puede no
+    /// haber arrancado). Pide `ESCRIBIR` sobre el proceso y `TRANSFERIR`
+    /// sobre la manija; si falla, la manija sigue en la tabla propia.
+    ProcesoDarManija = 234,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 233;
+pub const CANTIDAD_LLAMADAS: usize = 235;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -1413,6 +1438,71 @@ pub mod papel {
     pub const PROGRAMA: u32 = 6;
     /// Memoria con el registro persistente del arranque anterior.
     pub const REGISTRO_PREVIO: u32 = 7;
+    /// Memoria de solo lectura con el ELF que carga el cargador dinámico
+    /// (nombre = nombre del archivo).
+    pub const EJECUTABLE: u32 = 8;
+    /// Memoria de solo lectura con una biblioteca compartida que el cargador
+    /// dinámico puede usar para cumplir un `DT_NEEDED` (nombre = nombre con
+    /// que se la pide).
+    pub const BIBLIOTECA: u32 = 9;
+    /// Canal que quien arranca el programa le da para hablar con él (el
+    /// nombre dice para qué).
+    pub const CANAL: u32 = 10;
+}
+
+/// Resultado de `ProcesoCargar`: dónde quedó el programa en el espacio del
+/// proceso. Para arrancarlo: `ProcesoIniciar(proceso, hilo, entrada,
+/// tope_pila, canal, base)` según «Arranque de hilos y programas».
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProgramaCargado {
+    /// Base de carga (la imagen empieza aquí).
+    pub base: u64,
+    /// Dirección absoluta del punto de entrada.
+    pub entrada: u64,
+    /// Bytes de la imagen en páginas enteras.
+    pub tamano_imagen: u64,
+    /// Primera dirección de la pila.
+    pub pila: u64,
+    /// Fin de la pila (exclusivo): lo que se pasa como pila a `ProcesoIniciar`.
+    pub tope_pila: u64,
+    /// Dirección de la página de tiempo en ese espacio.
+    pub pagina_tiempo: u64,
+}
+
+/// Versión de `EntornoDinamico`.
+pub const VERSION_ENTORNO_DINAMICO: u32 = 1;
+/// Bytes en cero, desde el puntero de hilo hacia arriba, que el cargador
+/// dinámico deja al hilo principal para el bloque propio del hilo (el
+/// primer campo es el propio puntero de hilo, como pide la convención de
+/// TLS de x86-64).
+pub const RESERVA_BLOQUE_HILO: u64 = 512;
+
+/// Entorno que el cargador dinámico entrega a un programa enlazado
+/// dinámicamente. La entrada del programa recibe `rdi` = canal con el
+/// `MensajeInicial`, `rsi` = base de carga del programa y `rdx` = dirección
+/// de este entorno (un programa static-pie arrancado por el núcleo recibe
+/// `rdx = 0`). La base de FS del hilo principal ya apunta a `tp_principal`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntornoDinamico {
+    pub version: u32,
+    pub _relleno: u32,
+    /// `extern "C" fn()`: corre los finalizadores de todos los módulos (una
+    /// sola vez). El programa la llama antes de salir.
+    pub finalizar: u64,
+    /// Bytes bajo el puntero de hilo que ocupan los bloques de TLS estáticos
+    /// de todos los módulos (múltiplo de `tls_alineacion`; 0 si no hay TLS).
+    pub tls_tamano: u64,
+    /// Alineación que pide el puntero de hilo (potencia de 2, al menos 64).
+    pub tls_alineacion: u64,
+    /// `extern "C" fn(tp: u64)`: llena los bloques de TLS bajo `tp` con sus
+    /// imágenes iniciales y escribe `tp` en `[tp]`. La memoria de
+    /// `[tp - tls_tamano, tp + RESERVA_BLOQUE_HILO)` debe estar en cero.
+    pub tls_iniciar: u64,
+    /// Puntero de hilo del hilo principal; deja `RESERVA_BLOQUE_HILO` bytes
+    /// propios desde ahí.
+    pub tp_principal: u64,
 }
 
 /// Página de tiempo: el núcleo la publica de solo lectura en cada proceso.

@@ -77,6 +77,7 @@ plano!(
     comun::llamadas::SalidaInvitado,
     comun::llamadas::MensajeInicial,
     comun::llamadas::ManijaInicial,
+    comun::llamadas::ProgramaCargado,
 );
 
 /// Largo máximo de un texto que se acepta de usuario (nombres, rutas ACPI…).

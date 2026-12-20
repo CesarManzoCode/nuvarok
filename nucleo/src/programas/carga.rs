@@ -120,7 +120,26 @@ fn nombre_de_proceso(archivo: &str) -> &str {
     &nombre[..largo]
 }
 
-fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio: &Arc<Espacio>) -> Result<Preparado, Error> {
+/// Dónde quedó una imagen cargada en un espacio.
+pub(crate) struct Imagen {
+    /// Base de carga.
+    pub(crate) base: u64,
+    /// Dirección absoluta del punto de entrada.
+    pub(crate) entrada: u64,
+    /// Bytes de la imagen en páginas enteras.
+    pub(crate) tamano_imagen: u64,
+    /// Primera dirección de la pila y su fin (exclusivo).
+    pub(crate) pila: u64,
+    pub(crate) tope_pila: u64,
+    /// Dirección de la página de tiempo en ese espacio.
+    pub(crate) pagina_tiempo: u64,
+}
+
+/// Pone la imagen de `plan` en `espacio` (base aleatoria, segmentos,
+/// reubicaciones, RELRO), su pila y la página de tiempo, y registra el ELF
+/// como símbolos de `proceso`. La usan `armar` (para `inicio`) y
+/// `ProcesoCargar` (para cualquier proceso).
+pub(super) fn cargar_imagen(plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio: &Arc<Espacio>) -> Result<Imagen, Error> {
     let nombre = proceso.nombre();
     let base = elegir_base(plan.tamano_imagen, plan.alineacion).inspect_err(|_| {
         crate::error!(
@@ -198,6 +217,14 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
     let anteriores = proceso.simbolos().lock().replace(simbolos);
     drop(anteriores);
 
+    let entrada = base.checked_add(plan.entrada).ok_or(Error::Interno)?;
+    Ok(Imagen { base, entrada, tamano_imagen: plan.tamano_imagen, pila, tope_pila, pagina_tiempo })
+}
+
+fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio: &Arc<Espacio>) -> Result<Preparado, Error> {
+    let nombre = proceso.nombre();
+    let Imagen { base, entrada, pila, tope_pila, pagina_tiempo, .. } = cargar_imagen(plan, proceso, espacio)?;
+
     let hilo = Hilo::nuevo(proceso, NOMBRE_HILO)
         .inspect_err(|e| crate::error!("programas: no se pudo crear el hilo de «{nombre}»: {}", e.nombre()))?;
 
@@ -222,7 +249,6 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
         .inspect_err(|e| crate::error!("programas: no se pudo escribir el mensaje inicial de «{nombre}»: {}", e.nombre()))?;
     drop(extremo_nucleo);
 
-    let entrada = base.checked_add(plan.entrada).ok_or(Error::Interno)?;
     Ok(Preparado {
         proceso: proceso.clone(),
         hilo,

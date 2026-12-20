@@ -6,6 +6,9 @@ members = [
     "nucleo",
     "usuario/biblioteca",
     "usuario/inicio",
+    "usuario/cargador-dinamico",
+    "usuario/prueba-dinamica/biblioteca",
+    "usuario/prueba-dinamica/programa",
 ]
 
 [workspace.package]

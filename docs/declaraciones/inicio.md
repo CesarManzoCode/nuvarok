@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo]
+depende_de: [comun, biblioteca, nucleo, cargador-dinamico, prueba-dinamica]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -96,6 +96,13 @@ por el código de salida del hijo.
   esperado y envío de todo o nada, `CanalLlamar`, puertos con paquetes de
   usuario y esperas asíncronas en los modos `UNA_VEZ`, `NIVEL`, `BORDE` y
   `ACTIVIDAD`, cancelación, eventos, pares de eventos, `ObjetoEsperarVarios`.
+- `cargador dinámico`: `ProcesoCargar` del cargador dinámico en un proceso
+  vacío (y el rechazo de un programa con intérprete), `ProcesoDarManija` (y el
+  rechazo sin `TRANSFERIR`), y `prueba-dinamica.elf` arrancado con
+  `cargador_dinamico::lanzar` junto con `libprueba.so` y un canal de informe:
+  muestra cada comprobación que el programa hizo desde adentro, exige que
+  todas digan `bien`, código de salida 0 y los finalizadores en orden
+  (`fin programa` y después `fin biblioteca`). Ver `prueba-dinamica`.
 - `avisos`: manejador con pila alterna, envío a un hilo y a un proceso,
   máscaras, pendientes y `AvisoTomar`, entrega a un hilo que corre,
   `Interrumpido` en cada tipo de espera, `AvisoVolver` con `rax` cambiado,

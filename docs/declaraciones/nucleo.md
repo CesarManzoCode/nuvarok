@@ -229,6 +229,11 @@ arriba y la declaración de su pieza.
 
 ## No tocar sin revisar
 - `comun/src/llamadas.rs`: interfaz estable; cambiarla cambia a todos los programas.
+  El 2026-12-19 se agregaron al final, sin mover nada: `ProcesoCargar` (233) y
+  `ProcesoDarManija` (234), `ProgramaCargado`, los papeles `EJECUTABLE` (8),
+  `BIBLIOTECA` (9) y `CANAL` (10), `EntornoDinamico` con
+  `VERSION_ENTORNO_DINAMICO` y `RESERVA_BLOQUE_HILO` (ver `programas`,
+  `tareas` y `cargador-dinamico`).
 - `comun/src/arranque.rs`: contrato cargador-núcleo.
 - `nucleo/enlace.ld`: el cargador lee sus segmentos y símbolos.
 - Los desplazamientos de `DatosCpu` usados por el ensamblador.

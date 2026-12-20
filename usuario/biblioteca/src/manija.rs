@@ -457,6 +457,25 @@ impl Proceso {
         llamada::proceso_escribir_memoria(self.en_bruto(), direccion, datos)
     }
 
+    /// Carga en el espacio de este proceso el ELF static-pie que ocupa los
+    /// primeros `largo` bytes de `memoria` (`ProcesoCargar`).
+    pub fn cargar(&self, memoria: &Memoria, largo: u64) -> Result<interfaz::ProgramaCargado, Error> {
+        llamada::proceso_cargar(self.en_bruto(), memoria.en_bruto(), largo)
+    }
+
+    /// Mueve `manija` a la tabla de este proceso (`ProcesoDarManija`) y
+    /// devuelve su número allí. Si falla, devuelve la manija sin cerrarla.
+    pub fn dar_manija(&self, manija: Manija) -> Result<Bruta, (Error, Manija)> {
+        match llamada::proceso_dar_manija(self.en_bruto(), manija.en_bruto()) {
+            Ok(nueva) => {
+                // La manija ya no es de este proceso: no se cierra al soltarla.
+                let _ = manija.soltar_sin_cerrar();
+                Ok(nueva)
+            }
+            Err(error) => Err((error, manija)),
+        }
+    }
+
     /// Registra el ELF del programa para traducir direcciones a nombres en sus fallos.
     pub fn registrar_simbolos(
         &self,
