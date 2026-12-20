@@ -1,0 +1,699 @@
+//! Disco: el protocolo del servicio `disco` (manejador AHCI de modo usuario)
+//! y el cliente que lo habla.
+//!
+//! El servicio (`main.rs`) toma del `administrador` los controladores SATA
+//! (clase 0x01, subclase 0x06), los pone en marcha, identifica cada disco,
+//! lee la tabla GPT y atiende por un canal: listar discos, identificar,
+//! particiones, leer, escribir y vaciar. Esta parte la comparten el servicio
+//! y sus clientes. Declaración: `docs/declaraciones/disco.md`.
+//!
+//! # Protocolo
+//! Por un canal con el servicio, con `CanalLlamar` (la biblioteca pone el
+//! identificador de transacción). Cada petición empieza con `Peticion`; cada
+//! respuesta con `Respuesta` (`estado` = 0 o `-(Error)`).
+//!
+//! | Operación | Petición | Respuesta |
+//! |---|---|---|
+//! | `LISTAR` | — | `cantidad` × `InfoDisco` |
+//! | `IDENTIFICAR` | `disco` | `InfoDisco` y los 512 bytes de IDENTIFY DEVICE |
+//! | `PARTICIONES` | `disco` | `InfoGpt` y `cantidad` × `InfoParticion` (se vuelve a leer la tabla) |
+//! | `LEER` | `disco`, `particion`, `lba`, `largo` | los `largo` bytes |
+//! | `ESCRIBIR` | `disco`, `particion`, `lba`, los bytes tras la cabecera; `opciones::FUA` | `valor` = bytes escritos |
+//! | `VACIAR` | `disco` | — (FLUSH CACHE EXT) |
+//! | `CONECTAR` | una manija de canal; `opciones::SOLO_LECTURA` | — ; ese canal queda como otra conexión |
+//! | `LEER_MEMORIA` | `disco`, `particion`, `lba`, `largo`, `desplazamiento` y una manija de memoria | `valor` = bytes leídos |
+//! | `ESCRIBIR_MEMORIA` | ídem; `opciones::FUA` | `valor` = bytes escritos |
+//! | `ERRORES` | `disco` | texto con los últimos errores del disco |
+//!
+//! `lba` cuenta sectores lógicos del disco, o de la partición si `particion`
+//! no es `SIN_PARTICION` (el servicio comprueba que el pedido cabe en ella).
+//! `largo` es un múltiplo del tamaño de sector. `LEER`, `ESCRIBIR` mueven a
+//! lo más `MAX_BYTES_DATOS` por mensaje; `LEER_MEMORIA` y `ESCRIBIR_MEMORIA`
+//! mueven cualquier largo directamente entre el disco y la memoria del
+//! cliente (el desplazamiento y el largo en múltiplos de página).
+//!
+//! Una conexión `SOLO_LECTURA` (la que derivan `Cliente::conectar` con ese
+//! indicador) rechaza con `SinDerechos`, sin tocar el disco, `ESCRIBIR`,
+//! `ESCRIBIR_MEMORIA` y `VACIAR`; y solo puede derivar conexiones de solo
+//! lectura.
+//!
+//! `Cliente::bloques` da un `AparatoBloques` (`comun::bloques`) sobre un disco
+//! o una partición, para montar un sistema de archivos encima.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod ata;
+pub mod gpt;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use core::mem::size_of;
+
+use biblioteca as nv;
+use comun::bloques::{AparatoBloques, ErrorBloques, comprobar_pedido};
+use nv::canal::Adjunto;
+use nv::{Canal, Error, Memoria};
+
+pub use administrador::{Plano, bytes_de, fijar_texto, leer, texto};
+
+/// Nombre del canal del servicio en el mensaje inicial (`papel::CANAL`).
+pub const NOMBRE_CANAL: &str = "disco";
+/// Nombre del canal por el que el servicio le habla al `administrador`
+/// (`papel::CANAL` de su mensaje inicial).
+pub const NOMBRE_CANAL_ADMINISTRADOR: &str = "administrador";
+
+/// Operaciones.
+pub mod operacion {
+    pub const LISTAR: u32 = 1;
+    pub const IDENTIFICAR: u32 = 2;
+    pub const PARTICIONES: u32 = 3;
+    pub const LEER: u32 = 4;
+    pub const ESCRIBIR: u32 = 5;
+    pub const VACIAR: u32 = 6;
+    pub const CONECTAR: u32 = 7;
+    pub const LEER_MEMORIA: u32 = 8;
+    pub const ESCRIBIR_MEMORIA: u32 = 9;
+    pub const ERRORES: u32 = 10;
+}
+
+/// Bits de `Peticion::opciones`.
+pub mod opciones {
+    /// `CONECTAR`: la nueva conexión no puede escribir ni vaciar.
+    pub const SOLO_LECTURA: u32 = 1 << 0;
+    /// `ESCRIBIR`, `ESCRIBIR_MEMORIA`: no vuelve hasta que lo escrito está en
+    /// el medio (FUA).
+    pub const FUA: u32 = 1 << 1;
+}
+
+/// `Peticion::particion` cuando el pedido es sobre el disco entero.
+pub const SIN_PARTICION: u32 = u32::MAX;
+
+/// Bytes de datos como mucho en un mensaje de `LEER` o `ESCRIBIR`. Divide a
+/// 512 y a 4096, así que es un número entero de sectores de cualquier disco.
+pub const MAX_BYTES_DATOS: usize = 32 * 1024;
+
+/// Tipos de aparato (`InfoDisco::tipo`).
+pub mod tipo_disco {
+    /// Disco ATA (SATA): se maneja.
+    pub const ATA: u32 = 1;
+    /// ATAPI (lector óptico, cinta): solo se lista.
+    pub const ATAPI: u32 = 2;
+    /// Multiplicador de puerto, bahía de gabinete u otra firma: solo se lista.
+    pub const OTRO: u32 = 3;
+}
+
+/// Bits de `InfoDisco::banderas`.
+pub mod bandera {
+    pub const NCQ: u32 = 1 << 0;
+    pub const TRIM: u32 = 1 << 1;
+    pub const LBA48: u32 = 1 << 2;
+    pub const NO_ROTATORIO: u32 = 1 << 3;
+    pub const CACHE_ESCRITURA: u32 = 1 << 4;
+    pub const CACHE_LECTURA: u32 = 1 << 5;
+    pub const VACIAR_EXT: u32 = 1 << 6;
+    pub const SEGURIDAD_BLOQUEADA: u32 = 1 << 7;
+    pub const RECORTE_DA_CEROS: u32 = 1 << 8;
+    pub const RECORTE_DETERMINADO: u32 = 1 << 9;
+    /// El puerto no está en condiciones de recibir órdenes (falló su
+    /// recuperación); se vuelve a intentar con el próximo pedido.
+    pub const CAIDO: u32 = 1 << 10;
+    /// Las órdenes van con cola NCQ (si no, DMA EXT de a una).
+    pub const USA_NCQ: u32 = 1 << 11;
+}
+
+/// Cómo llegan las interrupciones del controlador (`InfoDisco::interrupcion`).
+pub mod interrupcion {
+    /// Ninguna: el servicio sondea los registros.
+    pub const SONDEO: u32 = 0;
+    pub const LINEA: u32 = 1;
+    pub const MSI: u32 = 2;
+    pub const MSIX: u32 = 3;
+}
+
+/// Estado de la tabla GPT (`InfoGpt::estado`).
+pub mod estado_gpt {
+    /// No hay GPT (disco sin tabla, o con MBR).
+    pub const SIN_GPT: u32 = 0;
+    /// La cabecera primaria y su tabla son válidas.
+    pub const VALIDA: u32 = 1;
+    /// La primaria no sirve; se usó la de respaldo.
+    pub const SOLO_RESPALDO: u32 = 2;
+    /// Hay firma de GPT pero ninguna de las dos copias pasa la comprobación.
+    pub const INVALIDA: u32 = 3;
+}
+
+/// Cabecera de una petición.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Peticion {
+    pub operacion: u32,
+    /// Número de disco (`InfoDisco::indice`).
+    pub disco: u32,
+    /// Índice de la entrada en la tabla GPT (`InfoParticion::indice`) o
+    /// `SIN_PARTICION`.
+    pub particion: u32,
+    /// `opciones::*`.
+    pub opciones: u32,
+    /// Primer sector lógico (del disco o de la partición).
+    pub lba: u64,
+    /// Bytes que se piden.
+    pub largo: u32,
+    pub _relleno: u32,
+    /// `LEER_MEMORIA`, `ESCRIBIR_MEMORIA`: desplazamiento en la memoria.
+    pub desplazamiento: u64,
+}
+
+/// Cabecera de una respuesta.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Respuesta {
+    /// 0 bien; `-(Error as i32)` si no.
+    pub estado: i32,
+    /// Entradas en total (`LISTAR`, `PARTICIONES`).
+    pub total: u32,
+    /// Entradas en esta respuesta.
+    pub cantidad: u32,
+    pub _relleno: u32,
+    /// Bytes movidos (`LEER`, `ESCRIBIR` y sus variantes de memoria).
+    pub valor: u64,
+}
+
+/// Un disco que el servicio encontró.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct InfoDisco {
+    /// Sectores lógicos.
+    pub sectores: u64,
+    /// Órdenes terminadas bien.
+    pub comandos: u64,
+    /// Órdenes que fallaron.
+    pub errores: u64,
+    /// Recuperaciones del puerto (COMRESET) hechas.
+    pub recuperaciones: u64,
+    pub sectores_leidos: u64,
+    pub sectores_escritos: u64,
+    /// Número de disco (el que se usa en las peticiones).
+    pub indice: u32,
+    /// Dirección PCI del controlador (como `InfoAparato::direccion`).
+    pub controlador: u32,
+    /// Puerto del controlador.
+    pub puerto: u32,
+    /// `tipo_disco::*`.
+    pub tipo: u32,
+    /// Bytes de un sector lógico.
+    pub tamano_sector: u32,
+    /// Bytes de un sector físico.
+    pub tamano_fisico: u32,
+    /// Sectores lógicos de desfase del primer sector físico alineado.
+    pub alineacion: u32,
+    /// Órdenes que puede tener en vuelo (profundidad de la cola NCQ, o 1).
+    pub profundidad: u32,
+    /// `bandera::*`.
+    pub banderas: u32,
+    /// Velocidad del enlace en Mb/s (1500, 3000, 6000); 0 si no se sabe.
+    pub velocidad: u32,
+    /// Revoluciones por minuto (1 = no rotatorio; 0 = no lo dice).
+    pub rotacion: u32,
+    /// Versión mayor de ATA que declara.
+    pub version_ata: u32,
+    /// `interrupcion::*`.
+    pub interrupcion: u32,
+    pub modelo: [u8; 40],
+    pub serie: [u8; 20],
+    pub firmware: [u8; 8],
+}
+
+impl InfoDisco {
+    pub fn modelo(&self) -> &str {
+        texto(&self.modelo)
+    }
+
+    pub fn serie(&self) -> &str {
+        texto(&self.serie)
+    }
+
+    pub fn firmware(&self) -> &str {
+        texto(&self.firmware)
+    }
+
+    /// Bytes de capacidad.
+    pub fn bytes(&self) -> u64 {
+        self.sectores.saturating_mul(u64::from(self.tamano_sector))
+    }
+
+    pub fn tiene(&self, bandera: u32) -> bool {
+        self.banderas & bandera != 0
+    }
+}
+
+/// Lo que se sabe de la tabla GPT de un disco.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct InfoGpt {
+    pub primer_usable: u64,
+    pub ultimo_usable: u64,
+    /// Sector de la cabecera que se usó.
+    pub lba_cabecera: u64,
+    /// Sector de la otra copia, según la cabecera.
+    pub lba_respaldo: u64,
+    /// `estado_gpt::*`.
+    pub estado: u32,
+    /// Entradas que caben en la tabla.
+    pub entradas: u32,
+    /// Bytes de cada entrada.
+    pub tamano_entrada: u32,
+    /// Particiones en uso.
+    pub cantidad: u32,
+    /// MBR: 0 ninguno, 1 protector de GPT, 2 con particiones propias.
+    pub mbr: u32,
+    /// Bit 0: la copia de respaldo también es válida.
+    pub banderas: u32,
+    pub disco_guid: [u8; 16],
+}
+
+/// Una partición de la tabla GPT.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct InfoParticion {
+    pub primer_lba: u64,
+    pub ultimo_lba: u64,
+    pub atributos: u64,
+    /// Posición en la tabla (el que se usa en `Peticion::particion`).
+    pub indice: u32,
+    pub _relleno: u32,
+    /// GUID de tipo, en el orden de bytes del disco.
+    pub tipo: [u8; 16],
+    /// GUID único de la partición.
+    pub unica: [u8; 16],
+    /// Nombre (UTF-8).
+    pub nombre: [u8; 72],
+}
+
+impl InfoParticion {
+    pub fn nombre(&self) -> &str {
+        texto(&self.nombre)
+    }
+
+    /// Sectores lógicos de la partición.
+    pub fn sectores(&self) -> u64 {
+        self.ultimo_lba.saturating_sub(self.primer_lba).saturating_add(1)
+    }
+}
+
+macro_rules! en_ceros {
+    ($($t:ty),*) => {$(
+        impl Default for $t {
+            fn default() -> $t {
+                // SEGURIDAD: el tipo es `repr(C)` y solo tiene enteros y
+                // arreglos de enteros; todo en ceros es un valor válido.
+                unsafe { core::mem::zeroed() }
+            }
+        }
+        // SEGURIDAD: `repr(C)`, solo enteros, sin relleno implícito (los
+        // campos `_relleno` lo declaran y el tamaño se comprueba abajo).
+        unsafe impl Plano for $t {}
+    )*};
+}
+
+en_ceros!(Peticion, Respuesta, InfoDisco, InfoGpt, InfoParticion);
+
+const _: () = {
+    assert!(size_of::<Peticion>() == 40);
+    assert!(size_of::<Respuesta>() == 24);
+    assert!(size_of::<InfoDisco>() == 168);
+    assert!(size_of::<InfoGpt>() == 72);
+    assert!(size_of::<InfoParticion>() == 136);
+};
+
+// --- Cliente ----------------------------------------------------------------------------
+
+/// A qué se apunta un pedido: un disco entero o una partición suya.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Objetivo {
+    pub disco: u32,
+    /// Índice de la entrada de la GPT, o `None` para el disco entero.
+    pub particion: Option<u32>,
+}
+
+impl Objetivo {
+    /// El disco entero.
+    pub const fn disco(disco: u32) -> Objetivo {
+        Objetivo { disco, particion: None }
+    }
+
+    /// Una partición del disco (índice de su entrada en la GPT).
+    pub const fn particion(disco: u32, particion: u32) -> Objetivo {
+        Objetivo { disco, particion: Some(particion) }
+    }
+
+    fn peticion(&self, operacion: u32) -> Peticion {
+        Peticion {
+            operacion,
+            disco: self.disco,
+            particion: self.particion.unwrap_or(SIN_PARTICION),
+            ..Peticion::default()
+        }
+    }
+}
+
+/// Una conexión con el servicio.
+///
+/// # Escribir
+/// `escribir` y `escribir_memoria` escriben de verdad en el disco: el
+/// servicio solo comprueba que el pedido cabe en el disco o, si se nombró una
+/// partición, dentro de ella, y que la conexión no es de solo lectura. Quien
+/// escribe una imagen (por ejemplo la de hibernación) lo hace sobre su propia
+/// partición (`Objetivo::particion`), con `FUA` en la última escritura o con
+/// `vaciar` al final, y vuelve a leer lo escrito para comprobarlo.
+#[derive(Debug)]
+pub struct Cliente {
+    canal: Canal,
+    /// Cuánto se espera cada respuesta.
+    pub espera: nv::tiempo::Duracion,
+    solo_lectura: bool,
+    /// Bytes de sector de cada disco ya consultado.
+    sectores: RefCell<Vec<(u32, u32)>>,
+}
+
+fn estado_a_resultado(estado: i32) -> Result<(), Error> {
+    if estado == 0 {
+        return Ok(());
+    }
+    match nv::interfaz::resultado(i64::from(estado)) {
+        Ok(_) => Err(Error::FormatoInvalido),
+        Err(e) => Err(e),
+    }
+}
+
+impl Cliente {
+    /// Cliente sobre el canal que el servicio dio como suyo (con todos los
+    /// derechos).
+    pub fn nuevo(canal: Canal) -> Cliente {
+        Cliente {
+            canal,
+            espera: nv::tiempo::Duracion::desde_s(30),
+            solo_lectura: false,
+            sectores: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Cliente sobre un canal que el servicio trató como de solo lectura
+    /// (`conectar_canal(true)`).
+    pub fn nuevo_solo_lectura(canal: Canal) -> Cliente {
+        Cliente { solo_lectura: true, ..Cliente::nuevo(canal) }
+    }
+
+    /// Si esta conexión no puede escribir.
+    pub fn es_solo_lectura(&self) -> bool {
+        self.solo_lectura
+    }
+
+    fn llamar(
+        &self,
+        peticion: &Peticion,
+        datos: &[u8],
+        adjunta: Option<&nv::Manija>,
+        capacidad: usize,
+    ) -> Result<(Respuesta, nv::canal::Mensaje), Error> {
+        let mut bytes = Vec::with_capacity(size_of::<Peticion>() + datos.len());
+        bytes.extend_from_slice(bytes_de(peticion));
+        bytes.extend_from_slice(datos);
+        let plazo = nv::tiempo::plazo_en(self.espera);
+        let mensaje = match adjunta {
+            Some(m) => self.canal.llamar_con_capacidad(&bytes, &[Adjunto::igual(m)], capacidad, 4, plazo)?,
+            None => self.canal.llamar_con_capacidad(&bytes, &[], capacidad, 4, plazo)?,
+        };
+        let respuesta = leer::<Respuesta>(&mensaje.datos)?;
+        estado_a_resultado(respuesta.estado)?;
+        Ok((respuesta, mensaje))
+    }
+
+    /// Todos los discos que encontró el servicio.
+    pub fn listar(&self) -> Result<Vec<InfoDisco>, Error> {
+        let peticion = Peticion { operacion: operacion::LISTAR, ..Peticion::default() };
+        let (respuesta, mensaje) = self.llamar(&peticion, &[], None, 16 * 1024)?;
+        let cuerpo = &mensaje.datos[size_of::<Respuesta>()..];
+        let mut lista = Vec::new();
+        for k in 0..respuesta.cantidad as usize {
+            let desde = k * size_of::<InfoDisco>();
+            lista.push(leer::<InfoDisco>(cuerpo.get(desde..).ok_or(Error::FormatoInvalido)?)?);
+        }
+        let mut cache = self.sectores.borrow_mut();
+        cache.clear();
+        cache.extend(lista.iter().map(|d| (d.indice, d.tamano_sector)));
+        Ok(lista)
+    }
+
+    /// Un disco con todo lo que dice y los 512 bytes de su IDENTIFY DEVICE.
+    pub fn identificar(&self, disco: u32) -> Result<(InfoDisco, [u8; ata::LARGO_IDENTIFICAR]), Error> {
+        let peticion = Peticion { operacion: operacion::IDENTIFICAR, disco, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, &[], None, 16 * 1024)?;
+        let cuerpo = &mensaje.datos[size_of::<Respuesta>()..];
+        let info = leer::<InfoDisco>(cuerpo)?;
+        let crudo = cuerpo
+            .get(size_of::<InfoDisco>()..size_of::<InfoDisco>() + ata::LARGO_IDENTIFICAR)
+            .ok_or(Error::FormatoInvalido)?;
+        let mut datos = [0u8; ata::LARGO_IDENTIFICAR];
+        datos.copy_from_slice(crudo);
+        Ok((info, datos))
+    }
+
+    /// La tabla GPT del disco y sus particiones en uso (el servicio la vuelve
+    /// a leer del disco).
+    pub fn particiones(&self, disco: u32) -> Result<(InfoGpt, Vec<InfoParticion>), Error> {
+        let peticion = Peticion { operacion: operacion::PARTICIONES, disco, ..Peticion::default() };
+        let (respuesta, mensaje) = self.llamar(&peticion, &[], None, 48 * 1024)?;
+        let cuerpo = &mensaje.datos[size_of::<Respuesta>()..];
+        let info = leer::<InfoGpt>(cuerpo)?;
+        let mut lista = Vec::new();
+        for k in 0..respuesta.cantidad as usize {
+            let desde = size_of::<InfoGpt>() + k * size_of::<InfoParticion>();
+            lista.push(leer::<InfoParticion>(cuerpo.get(desde..).ok_or(Error::FormatoInvalido)?)?);
+        }
+        Ok((info, lista))
+    }
+
+    /// Bytes de un sector lógico del disco.
+    pub fn tamano_sector(&self, disco: u32) -> Result<u32, Error> {
+        if let Some(&(_, t)) = self.sectores.borrow().iter().find(|(d, _)| *d == disco) {
+            return Ok(t);
+        }
+        self.listar()?
+            .iter()
+            .find(|d| d.indice == disco)
+            .map(|d| d.tamano_sector)
+            .ok_or(Error::NoEncontrado)
+    }
+
+    /// Lee `destino.len()` bytes (un número entero de sectores) desde `lba`,
+    /// en pedazos de `MAX_BYTES_DATOS`.
+    pub fn leer(&self, objetivo: Objetivo, lba: u64, destino: &mut [u8]) -> Result<(), Error> {
+        let sector = u64::from(self.tamano_sector(objetivo.disco)?);
+        if destino.is_empty() || destino.len() as u64 % sector != 0 {
+            return Err(Error::ArgumentoInvalido);
+        }
+        let mut hecho = 0usize;
+        while hecho < destino.len() {
+            let n = (destino.len() - hecho).min(MAX_BYTES_DATOS);
+            let peticion = Peticion {
+                lba: lba + hecho as u64 / sector,
+                largo: n as u32,
+                ..objetivo.peticion(operacion::LEER)
+            };
+            let (_, mensaje) = self.llamar(&peticion, &[], None, size_of::<Respuesta>() + n)?;
+            let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
+            if cuerpo.len() != n {
+                return Err(Error::FormatoInvalido);
+            }
+            destino[hecho..hecho + n].copy_from_slice(cuerpo);
+            hecho += n;
+        }
+        Ok(())
+    }
+
+    /// Escribe `origen` (un número entero de sectores) desde `lba`, en
+    /// pedazos de `MAX_BYTES_DATOS`. Con `fua`, cada pedazo vuelve cuando
+    /// está en el medio. Ver «Escribir» en `Cliente`.
+    pub fn escribir(&self, objetivo: Objetivo, lba: u64, origen: &[u8], fua: bool) -> Result<(), Error> {
+        let sector = u64::from(self.tamano_sector(objetivo.disco)?);
+        if origen.is_empty() || origen.len() as u64 % sector != 0 {
+            return Err(Error::ArgumentoInvalido);
+        }
+        let mut hecho = 0usize;
+        while hecho < origen.len() {
+            let n = (origen.len() - hecho).min(MAX_BYTES_DATOS);
+            let peticion = Peticion {
+                lba: lba + hecho as u64 / sector,
+                largo: n as u32,
+                opciones: if fua { opciones::FUA } else { 0 },
+                ..objetivo.peticion(operacion::ESCRIBIR)
+            };
+            let (respuesta, _) = self.llamar(&peticion, &origen[hecho..hecho + n], None, 1024)?;
+            if respuesta.valor != n as u64 {
+                return Err(Error::Hardware);
+            }
+            hecho += n;
+        }
+        Ok(())
+    }
+
+    /// Lleva a su medio permanente todo lo escrito en el disco (FLUSH CACHE
+    /// EXT).
+    pub fn vaciar(&self, disco: u32) -> Result<(), Error> {
+        let peticion = Peticion { operacion: operacion::VACIAR, disco, ..Peticion::default() };
+        self.llamar(&peticion, &[], None, 1024)?;
+        Ok(())
+    }
+
+    /// Lee `largo` bytes desde `lba` directamente a `memoria` (a partir de
+    /// `desplazamiento`): el disco hace DMA sobre las páginas del cliente, sin
+    /// pasar por mensajes. `desplazamiento` debe ser múltiplo de página y
+    /// `largo` un número entero de sectores. La manija de `memoria` debe
+    /// tener derechos de leer y escribir.
+    pub fn leer_memoria(
+        &self,
+        objetivo: Objetivo,
+        lba: u64,
+        memoria: &Memoria,
+        desplazamiento: u64,
+        largo: u32,
+    ) -> Result<(), Error> {
+        let peticion = Peticion { lba, largo, desplazamiento, ..objetivo.peticion(operacion::LEER_MEMORIA) };
+        let (respuesta, _) = self.llamar(&peticion, &[], Some(memoria), 1024)?;
+        if respuesta.valor != u64::from(largo) {
+            return Err(Error::Hardware);
+        }
+        Ok(())
+    }
+
+    /// Escribe `largo` bytes de `memoria` (a partir de `desplazamiento`) desde
+    /// `lba`, con DMA directo desde las páginas del cliente. Mismas reglas que
+    /// `leer_memoria`; con `fua`, vuelve cuando está en el medio. Ver
+    /// «Escribir» en `Cliente`.
+    pub fn escribir_memoria(
+        &self,
+        objetivo: Objetivo,
+        lba: u64,
+        memoria: &Memoria,
+        desplazamiento: u64,
+        largo: u32,
+        fua: bool,
+    ) -> Result<(), Error> {
+        let peticion = Peticion {
+            lba,
+            largo,
+            desplazamiento,
+            opciones: if fua { opciones::FUA } else { 0 },
+            ..objetivo.peticion(operacion::ESCRIBIR_MEMORIA)
+        };
+        let (respuesta, _) = self.llamar(&peticion, &[], Some(memoria), 1024)?;
+        if respuesta.valor != u64::from(largo) {
+            return Err(Error::Hardware);
+        }
+        Ok(())
+    }
+
+    /// Los últimos errores del disco, un renglón cada uno (vacío si no hubo).
+    pub fn errores(&self, disco: u32) -> Result<String, Error> {
+        let peticion = Peticion { operacion: operacion::ERRORES, disco, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, &[], None, 40 * 1024)?;
+        let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
+        Ok(String::from_utf8_lossy(cuerpo).into_owned())
+    }
+
+    /// Abre otra conexión con el servicio y devuelve su otro extremo ya
+    /// conectado, para dárselo a otro programa (que lo envuelve con
+    /// `Cliente::nuevo` o `Cliente::nuevo_solo_lectura`).
+    pub fn conectar_canal(&self, solo_lectura: bool) -> Result<Canal, Error> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let peticion = Peticion {
+            operacion: operacion::CONECTAR,
+            opciones: if solo_lectura { opciones::SOLO_LECTURA } else { 0 },
+            ..Peticion::default()
+        };
+        self.llamar(&peticion, &[], Some(&suyo), 1024)?;
+        Ok(nuestro)
+    }
+
+    /// Abre otra conexión con el servicio. Una conexión de solo lectura solo
+    /// puede abrir conexiones de solo lectura (`SinDerechos` si no).
+    pub fn conectar(&self, solo_lectura: bool) -> Result<Cliente, Error> {
+        let canal = self.conectar_canal(solo_lectura)?;
+        Ok(if solo_lectura || self.solo_lectura { Cliente::nuevo_solo_lectura(canal) } else { Cliente::nuevo(canal) })
+    }
+
+    /// El disco o la partición como aparato de bloques (`comun::bloques`),
+    /// por ejemplo para montar un sistema de archivos.
+    pub fn bloques(&self, objetivo: Objetivo) -> Result<Bloques<'_>, Error> {
+        let info = self
+            .listar()?
+            .into_iter()
+            .find(|d| d.indice == objetivo.disco)
+            .ok_or(Error::NoEncontrado)?;
+        let cantidad = match objetivo.particion {
+            None => info.sectores,
+            Some(p) => {
+                let (_, lista) = self.particiones(objetivo.disco)?;
+                lista.iter().find(|x| x.indice == p).ok_or(Error::NoEncontrado)?.sectores()
+            }
+        };
+        Ok(Bloques { cliente: self, objetivo, tamano: info.tamano_sector as usize, cantidad })
+    }
+}
+
+/// Un disco o una partición como `AparatoBloques`.
+///
+/// Los códigos de `ErrorBloques::Aparato` son los números de `Error` del
+/// núcleo (`Error as u64`): `Hardware` (22) es un fallo del disco, que el
+/// servicio muestra completo en pantalla y en `Cliente::errores`. Una
+/// conexión de solo lectura responde `SoloLectura` a `escribir`.
+pub struct Bloques<'a> {
+    cliente: &'a Cliente,
+    objetivo: Objetivo,
+    tamano: usize,
+    cantidad: u64,
+}
+
+fn a_error_bloques(e: Error) -> ErrorBloques {
+    match e {
+        Error::SinDerechos => ErrorBloques::SoloLectura,
+        otro => ErrorBloques::Aparato(otro as u64),
+    }
+}
+
+impl AparatoBloques for Bloques<'_> {
+    fn tamano_bloque(&self) -> usize {
+        self.tamano
+    }
+
+    fn cantidad_bloques(&self) -> u64 {
+        self.cantidad
+    }
+
+    fn leer(&mut self, bloque: u64, destino: &mut [u8]) -> Result<(), ErrorBloques> {
+        comprobar_pedido(self.tamano, self.cantidad, bloque, destino.len())?;
+        self.cliente.leer(self.objetivo, bloque, destino).map_err(a_error_bloques)
+    }
+
+    fn escribir(&mut self, bloque: u64, origen: &[u8]) -> Result<(), ErrorBloques> {
+        if self.cliente.solo_lectura {
+            return Err(ErrorBloques::SoloLectura);
+        }
+        comprobar_pedido(self.tamano, self.cantidad, bloque, origen.len())?;
+        self.cliente.escribir(self.objetivo, bloque, origen, false).map_err(a_error_bloques)
+    }
+
+    fn vaciar(&mut self) -> Result<(), ErrorBloques> {
+        if self.cliente.solo_lectura {
+            return Ok(());
+        }
+        self.cliente.vaciar(self.objetivo.disco).map_err(a_error_bloques)
+    }
+
+    fn solo_lectura(&self) -> bool {
+        self.cliente.solo_lectura
+    }
+}

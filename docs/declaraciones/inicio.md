@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -176,10 +176,28 @@ por el código de salida del hijo.
   únicos, padres presentes; una línea de detalle por aparato con nombre,
   ruta, dirección, ids, grupo y estado), comprueba nombres estables (otra
   lectura por otra conexión y el cálculo propio con `rutas`/`nombres`), se
-  suscribe al servicio y comprueba su política (almacenamiento:
-  `SinDerechos` sin tocarlo; puente del anfitrión: negado por el núcleo;
-  nombre inexistente: `NoEncontrado`). El servicio queda corriendo para la
-  sección siguiente.
+  suscribe al servicio y comprueba su política (almacenamiento: figura en la
+  lista, libre y sin negarse; puente del anfitrión: negado por el núcleo;
+  nombre inexistente: `NoEncontrado`). El servicio queda corriendo para las
+  secciones siguientes.
+- `disco`: lanza `disco.elf` del paquete de arranque con `biblioteca::lanzar`
+  (canal `disco` propio y una conexión con el administrador, abierta con
+  `conectar_canal`, de donde el servicio toma los controladores SATA) y abre
+  por el servicio una conexión **de solo lectura**: todas las pruebas usan
+  esa. Comprueba que el administrador entregó los controladores AHCI; lista
+  los discos; muestra el IDENTIFY de cada uno (modelo, serie, firmware,
+  capacidad, sector lógico y físico, NCQ, TRIM, velocidad del enlace, modo de
+  interrupción) y lo compara con su propia interpretación de los 512 bytes;
+  muestra las particiones de la GPT con sus comprobaciones (en el área
+  usable, sin pisarse); lee sectores (extremos del disco, repetidos, por
+  mensajes y por partición, comparando contra la lectura del disco entero),
+  lee 8 MiB directo a memoria del cliente y mide la velocidad; monta la
+  partición EFI con `fat` sobre `disco::Bloques` y lista su raíz; comprueba
+  que escribir, vaciar y conectar con escritura por la conexión de solo
+  lectura dan `SinDerechos`; y muestra las cuentas y los registros de error
+  de cada disco. La sección no escribe ni vacía ningún disco. La
+  conexión con todos los derechos se guarda sin usar para quien escriba la
+  imagen de hibernación.
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
   aislado (pidiéndolo al administrador si está corriendo, si no a
@@ -191,8 +209,10 @@ por el código de salida del hijo.
   `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
   `PuertosEs` con el puerto 0x80.
 
-**Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
-USB de arranque (solo los muestra), no escribe la configuración de ningún
+**Lo que no hace, a propósito.** No escribe ni vacía ningún disco (el servicio
+`disco` se usa solo con una conexión de solo lectura), no toca el USB de
+arranque (solo lo muestra) ni abre por su cuenta el controlador SATA (lo hace
+el servicio), no escribe la configuración de ningún
 aparato, no les da acceso de maestro de bus ni los reinicia, no deja
 variables de UEFI nuevas (la única que escribe la borra), no llama a
 `Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa
@@ -216,6 +236,8 @@ mide.
   por `offset_of!`; cualquier cambio de campos pide revisar `programas.rs`.
 - `pruebas/avisos.rs#inicio_leer_reparado`: el rango y el reparo.
 - `pruebas/aparatos.rs#elegir`: la regla que protege el almacenamiento.
+- `pruebas/disco.rs`: toda petición va por la conexión de solo lectura; una
+  prueba que escriba va en la zona de pruebas.
 
 ## Dónde tener más cuidado
 
@@ -223,8 +245,8 @@ mide.
   de `plataforma` cambia y restaura la política del núcleo antes de que el
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
-  usan, por nombre, `cargador dinámico`, `politica_energia`, `fat` y
-  `administrador`; ninguna sección los toma.
+  usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`,
+  `administrador` y `disco`; ninguna sección los toma.
 - **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.

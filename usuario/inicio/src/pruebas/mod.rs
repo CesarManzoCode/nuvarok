@@ -6,6 +6,7 @@ pub mod arranque;
 pub mod avisos;
 pub mod comunicacion;
 pub mod dinamico;
+pub mod disco;
 pub mod efi;
 pub mod estadisticas;
 pub mod excepciones;
