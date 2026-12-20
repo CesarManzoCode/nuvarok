@@ -64,7 +64,9 @@ y la entrada del aparato tal como quedó.
 El cliente (`administrador::Cliente`) envuelve las cuatro operaciones:
 `listar` (pide por páginas hasta tener `total`), `suscribir` → `Suscripcion`
 (`esperar(plazo)`), `obtener(nombre)` → `Aparato`, `conectar` → otro
-`Cliente`.
+`Cliente`. `en_canal` entrega el canal de una conexión (consume al cliente):
+`inicio` lo usa para darle al servicio [usb](usb.md) su propia conexión con el
+administrador, de donde el servicio USB pide cada controlador xHCI.
 
 ### Nombres estables
 - **Ruta** (`rutas`): `pci<segmento>/<dd>.<f>/<dd>.<f>/…`, desde el bus
@@ -130,6 +132,10 @@ el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
   `duenos` del servicio.
 - **Un solo hilo.** Una petición lenta (por ejemplo `AparatoObtener` que
   reinicia la función) frena a los demás clientes mientras dura.
+- **El servicio [usb](usb.md) es cliente.** Pide por una sola conexión todos
+  los controladores xHCI; si dos comparten grupo de aislamiento, la regla del
+  grupo los deja en esa misma conexión. Mientras el servicio USB tiene un
+  controlador, el núcleo lo ve entregado al servicio del administrador.
 - **Suscriptor lento.** Si su canal se llena, deja de estar suscrito sin
   aviso; tiene que volver a suscribirse y leer la lista.
 

@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, usb, cargador-dinamico, prueba-dinamica]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -184,6 +184,18 @@ por el código de salida del hijo.
   nombre) y que la lista del servicio lo muestra libre;
   `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
   `PuertosEs` con el puerto 0x80.
+- `usb`: lanza `usb.elf` del paquete de arranque con `biblioteca::lanzar` (una
+  conexión nueva con el administrador, obtenida con `conectar` y `en_canal`,
+  y el canal `usb` del servicio), pide el árbol hasta que deja de cambiar
+  (hasta 12 s) y lo muestra con sangría (controladores, concentradores y
+  aparatos con ids, clase, velocidad, versión, puerto raíz, ruta, producto,
+  interfaces y manejador); lee el registro del servicio y falla, con todas las
+  líneas `ERROR`, si el servicio anotó alguna; se suscribe a las teclas, el
+  ratón y las conexiones y durante 10 s, con un aviso en pantalla, muestra
+  cada tecla, movimiento y conexión que llega. Va después de `aparatos` (y de
+  la comprobación de sus avisos): al pedir los controladores xHCI el
+  administrador genera avisos del núcleo que esa comprobación cuenta. El
+  servicio queda corriendo hasta el final. Nunca toca un disco.
 
 **Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
 USB de arranque (solo los muestra), no escribe la configuración de ningún
@@ -219,7 +231,10 @@ mide.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
   usan, por nombre, `cargador dinámico`, `politica_energia`, `fat` y
   `administrador`; ninguna sección los toma.
-- **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
+- **`usb` va justo después de `aparatos`.** Cada controlador que el servicio
+  USB pide al administrador es un aviso `ENTREGADO` del núcleo; la prueba de
+  avisos de `aparatos` espera consecutivos y solo los suyos.
+- **`aparatos` va al final, solo seguido de `usb` y del fallo no atendido.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.
 - **El resumen va al final de todo (E-016).** La consola no tiene retroceso:

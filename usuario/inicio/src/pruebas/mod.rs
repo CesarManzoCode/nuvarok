@@ -18,4 +18,5 @@ pub mod politica_energia;
 pub mod sincronizacion;
 pub mod tareas;
 pub mod tiempo;
+pub mod usb;
 pub mod virtualizacion;
