@@ -62,7 +62,9 @@ dependencies = [
  "disco",
  "fat",
  "politica-energia",
+ "red",
  "sonido",
+ "usb",
 ]
 
 [[package]]
@@ -93,7 +95,25 @@ name = "prueba-dinamica-biblioteca"
 version = "0.1.0"
 
 [[package]]
+name = "red"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
 name = "sonido"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
+name = "usb"
 version = "0.1.0"
 dependencies = [
  "administrador",
