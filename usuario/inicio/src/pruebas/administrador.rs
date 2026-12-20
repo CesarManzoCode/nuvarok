@@ -1,6 +1,6 @@
 //! Administrador de aparatos (servicio de modo usuario): se lanza desde el
-//! paquete de arranque con `biblioteca::lanzar` (`ProcesoCargar`,
-//! `ProcesoManijaDar`, `ProcesoIniciar`), se le pide la lista de aparatos de
+//! paquete de arranque con `biblioteca::lanzar` (`ProcesoCrear`,
+//! `ProcesoCargar`, `HiloCrear`, `ProcesoDarManija`, `ProcesoIniciar`), se le pide la lista de aparatos de
 //! la máquina, se comprueba que los nombres son estables, se suscribe a sus
 //! avisos y a los del núcleo (`AparatoEventos`) y se comprueba su política
 //! (almacenamiento rechazado sin tocarlo). La entrega de un aparato por el
@@ -18,7 +18,7 @@ use administrador::{Cliente, EntradaAparato, EventoAparato, NOMBRE_CANAL, Suscri
 use biblioteca as nv;
 use nv::entrada::ProgramaInicial;
 use nv::interfaz::{InfoAparato, SIN_PADRE, TipoRecurso, evento_aparato, papel, paquete};
-use nv::lanzar::{Entrega, Lanzado, lanzar};
+use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::Instante;
 use nv::{Aparato, Canal, Error, Puerto};
 
@@ -59,7 +59,7 @@ impl Prueba {
 pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial]) -> Option<Prueba> {
     informe.seccion("administrador de aparatos");
     let mut lanzamiento: Option<(Lanzado, Cliente)> = None;
-    informe.probar("Lanzar el administrador (ProcesoCargar, ProcesoManijaDar, ProcesoIniciar)", || {
+    informe.probar("Lanzar el administrador (ProcesoCrear, ProcesoCargar, ProcesoDarManija, ProcesoIniciar)", || {
         lanzar_servicio(ctx, programas, &mut lanzamiento)
     });
     let (lanzado, cliente) = lanzamiento?;
@@ -86,18 +86,25 @@ fn lanzar_servicio(ctx: &Ctx, programas: &[ProgramaInicial], salida: &mut Option
     let recurso = ctx.raiz()?.derivar(TipoRecurso::Aparatos).en("RecursoDerivar(Aparatos)")?;
     let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
     let entregas = vec![
-        Entrega { manija: recurso.en_manija(), papel: papel::RECURSO, indice: TipoRecurso::Aparatos as u32, nombre: "aparatos" },
-        Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: NOMBRE_CANAL },
+        Entrega {
+            manija: recurso.en_manija(),
+            papel: papel::RECURSO,
+            indice: TipoRecurso::Aparatos as u32,
+            nombre: String::from("aparatos"),
+        },
+        Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(NOMBRE_CANAL) },
     ];
     let inicio = Instante::ahora();
-    let lanzado = lanzar(ctx.grupo()?, &programa.memoria, largo, "administrador", entregas).en("lanzar")?;
+    let archivo = Archivo { nombre: ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
+    let lanzado = lanzar(ctx.grupo()?, "administrador", &archivo, &[], entregas)
+        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
     let tardo = inicio.transcurrido();
     let id = lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")?;
     let medido = format!(
         "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF",
         id,
-        lanzado.base,
-        lanzado.entrada,
+        lanzado.cargado.base,
+        lanzado.cargado.entrada,
         tardo,
         largo / 1024
     );

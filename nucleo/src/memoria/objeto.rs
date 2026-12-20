@@ -453,7 +453,7 @@ impl ObjetoMemoria {
     }
 
     /// Como `nueva_anonima`, cargada a `grupo` (`None`: a ninguno). La usa
-    /// quien arma memoria para otro proceso (`programas` con `ProgramaCargar`),
+    /// quien arma memoria para otro proceso (`programas` con `ProcesoCargar`),
     /// para que la pague el grupo de ese proceso y no el de quien llama.
     pub fn nueva_anonima_de(
         tamano: u64,

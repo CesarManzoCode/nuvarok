@@ -1,10 +1,11 @@
 //! Protocolo del servicio `politica-energia`.
 //!
 //! # Conexión
-//! Quien carga el servicio (`ProgramaCargar`) le entrega, en este orden
-//! (`entregada`): el canal de control (el primer cliente), un recurso con la
-//! parte `Energia` y, si quiere, un recurso con la parte `Acpi` (solo para
-//! leer el estado de la tapa). Cada cliente habla por su propio canal con
+//! Quien lanza el servicio (`biblioteca::lanzar`) le entrega en su mensaje
+//! inicial (`entrega`): el canal de control (`papel::CANAL`, el primer
+//! cliente), un recurso con la parte `Energia` (`papel::RECURSO`) y, si
+//! quiere, un recurso con la parte `Acpi` (`papel::RECURSO`, solo para leer
+//! el estado de la tapa). Cada cliente habla por su propio canal con
 //! `CanalLlamar`; un cliente puede abrir otro canal para otro programa
 //! (`orden::CONECTAR`).
 //!
@@ -47,14 +48,16 @@ pub const NOMBRE_ARCHIVO: &str = "politica-energia.elf";
 /// Nombre del proceso del servicio.
 pub const NOMBRE_PROCESO: &str = "politica-energia";
 
-/// Índices de las manijas que recibe el servicio al cargarse (`papel::ENTREGADA`).
-pub mod entregada {
-    /// Canal de control: el primer cliente.
-    pub const CONTROL: u32 = 0;
-    /// Recurso con la parte `Energia`.
-    pub const ENERGIA: u32 = 1;
-    /// Recurso con la parte `Acpi` (opcional): estado de la tapa.
-    pub const ACPI: u32 = 2;
+/// Nombres de las manijas que recibe el servicio en su mensaje inicial.
+pub mod entrega {
+    /// Canal de control (`papel::CANAL`): el primer cliente.
+    pub const CONTROL: &str = "control";
+    /// Recurso con la parte `Energia` (`papel::RECURSO`, índice
+    /// `TipoRecurso::Energia`).
+    pub const ENERGIA: &str = "energia";
+    /// Recurso con la parte `Acpi` (`papel::RECURSO`, índice
+    /// `TipoRecurso::Acpi`; opcional): estado de la tapa.
+    pub const ACPI: &str = "acpi";
 }
 
 /// Órdenes de un cliente.

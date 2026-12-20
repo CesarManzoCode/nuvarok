@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/aparatos/ y nucleo/src/llamadas/aparatos.rs
 depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas]
 decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-003, E-009, E-NUEVO-aparatos-1]
+errores: [E-003, E-009, E-023]
 zonas_protegidas:
   - ruta: nucleo/src/aparatos/ecam.rs#mapear_bus
     huella: ""
@@ -154,7 +154,7 @@ política (nombres, a quién avisar, qué hacer) vive en modo usuario
   `datos[1]` = generación, `datos[2]` = fabricante | aparato << 16 |
   detalle << 32, `datos[3]` = proceso (en `ENTREGADO`). Se encola con
   `encolar_usuario` (crece); un salto de generación dice que se perdió algo
-  (E-NUEVO-aparatos-1).
+  (E-023).
 - **Eventos** (`comun::llamadas::evento_aparato`): `RETIRADO` 1, `REGRESO` 2,
   `ENTREGADO` 3 (por `AparatoObtener`), `SOLTADO` 4 (al cerrar la última
   manija), `RANURA` 5, `DESCONOCIDO` 6, `DESCONOCIDO_RETIRADO` 7.

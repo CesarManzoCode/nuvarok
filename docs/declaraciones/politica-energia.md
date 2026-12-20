@@ -38,11 +38,14 @@ y sin código ajeno ([D-011](../decisiones/D-011.md),
 ### Arranque
 - Va en el paquete de arranque como `\NUVAROK\PROGRAMAS\POLITICA-ENERGIA.ELF`
   (`construir.sh`); el cargador lo entrega a `inicio` como
-  `politica-energia.elf`. `inicio` lo carga con `ProgramaCargar`
-  ([programas](programas.md)) y le entrega, en este orden
-  (`protocolo::entregada`): 0, el canal de control (su primer cliente); 1, un
-  recurso con la parte `Energia`; 2, opcional, un recurso con la parte
-  `Acpi`, solo para leer la tapa.
+  `politica-energia.elf`. `inicio` lo arranca con `biblioteca::lanzar` (el
+  mecanismo único de carga; [biblioteca](biblioteca.md),
+  [programas](programas.md)) y le entrega en su mensaje inicial
+  (`protocolo::entrega`): el canal de control, su primer cliente
+  (`papel::CANAL`, nombre `control`); un recurso con la parte `Energia`
+  (`papel::RECURSO`, nombre `energia`); y, opcional, un recurso con la parte
+  `Acpi` (`papel::RECURSO`, nombre `acpi`), solo para leer la tapa. Las toma
+  con `Inicio::tomar_papel`.
 - Sin el canal o sin el recurso de energía escribe en la consola qué falta y
   termina con `-NoEncontrado`.
 - Al arrancar: se suscribe a los eventos de energía (`EnergiaEventosObtener`)

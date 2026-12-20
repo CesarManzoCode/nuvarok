@@ -114,9 +114,9 @@ Los manejadores están en `nucleo/src/llamadas/efi.rs` (declaración
 recurso `TipoRecurso::VariablesEfi` o el raíz (`objetos::recurso::exigir`;
 `SinDerechos` con un recurso de otra parte), como el resto de las partes
 privilegiadas: quien no recibió esa parte no toca la NVRAM.
-- `EfiVariableLeer` (233), `EfiVariableEscribir` (234),
-  `EfiVariableSiguiente` (235), `EfiVariableBorrar` (236),
-  `EfiVariablesInfo` (237).
+- `EfiVariableLeer`, `EfiVariableEscribir`, `EfiVariableSiguiente`,
+  `EfiVariableBorrar` y `EfiVariablesInfo` (sus números, en la declaración
+  [nucleo](nucleo.md)).
 - El nombre viaja en `NombreVariableEfi` (puntero y largo en unidades
   UTF-16, y `GuidEfi`). Los datos y el nombre se copian a búferes del núcleo
   antes de llamar al firmware y el resultado se copia a usuario después: el

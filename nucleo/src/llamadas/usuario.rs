@@ -59,8 +59,6 @@ plano!(
     comun::llamadas::LlamadaCanal,
     comun::llamadas::ManijaEnMensaje,
     comun::llamadas::ArgumentosProceso,
-    comun::llamadas::ArgumentosPrograma,
-    comun::llamadas::ArgumentosCarga,
     comun::llamadas::InfoProceso,
     comun::llamadas::InfoHilo,
     comun::llamadas::InfoGrupo,
@@ -83,6 +81,7 @@ plano!(
     comun::llamadas::GuidEfi,
     comun::llamadas::NombreVariableEfi,
     comun::llamadas::InfoVariablesEfi,
+    comun::llamadas::ProgramaCargado,
 );
 
 /// Largo máximo de un texto que se acepta de usuario (nombres, rutas ACPI…).

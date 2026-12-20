@@ -1,0 +1,13 @@
+//! Enlaza el cargador dinámico como ejecutable estático independiente de su
+//! posición (static-pie), igual que `inicio`: lo carga el núcleo con
+//! `ProcesoCargar` en una base aleatoria y aplica sus reubicaciones
+//! `R_X86_64_RELATIVE`, así que no pide intérprete y sus segmentos se separan
+//! por página para poder mapearse con W^X.
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-link-arg-bins=-pie");
+    println!("cargo:rustc-link-arg-bins=--no-dynamic-linker");
+    println!("cargo:rustc-link-arg-bins=-zmax-page-size=4096");
+    println!("cargo:rustc-link-arg-bins=-zseparate-loadable-segments");
+}

@@ -1,5 +1,5 @@
-//! Política de energía en modo usuario: carga el servicio `politica-energia`
-//! del paquete de arranque con `ProgramaCargar` y lo ejercita por su canal
+//! Política de energía en modo usuario: lanza el servicio `politica-energia`
+//! del paquete de arranque con `biblioteca::lanzar` y lo ejercita por su canal
 //! (perfiles, claves, inactividad, inhibiciones, avisos, otro cliente).
 //!
 //! Nunca suspende, apaga ni reinicia: las únicas acciones que pide o provoca
@@ -10,17 +10,18 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
-use nv::canal::Adjunto;
 use nv::entrada::ProgramaInicial;
-use nv::interfaz::TipoRecurso;
+use nv::interfaz::{ArgumentosProceso, TipoRecurso, derechos, papel};
+use nv::lanzar::{Archivo, Entrega, lanzar};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, Memoria, Proceso};
 
 use politica_energia::protocolo::{
-    self, Config, NOMBRE_ARCHIVO, NOMBRE_PROCESO, accion, aviso, clave, inhibe, origen, perfil,
+    self, Config, NOMBRE_ARCHIVO, NOMBRE_PROCESO, accion, aviso, clave, entrega, inhibe, origen, perfil,
 };
 use politica_energia::{Cliente, Suscripcion};
 
@@ -43,8 +44,8 @@ struct Estado {
 pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial]) {
     informe.seccion("política de energía (servicio de modo usuario)");
     let mut estado = Estado { cliente: None, proceso: None, control: 0 };
-    informe.probar("ProgramaCargar (rechazos)", || rechazos(ctx));
-    informe.probar_con("ProgramaCargar(politica-energia)", |detalle| cargar(ctx, programas, &mut estado, detalle));
+    informe.probar("Lanzar y ProcesoCargar (rechazos)", || rechazos(ctx));
+    informe.probar_con("Lanzar politica-energia", |detalle| cargar(ctx, programas, &mut estado, detalle));
     informe.probar_con("Estado inicial (lo no elegido: como una máquina Linux normal)", |detalle| inicial(ctx, &estado, detalle));
     informe.probar_con("Perfiles", |detalle| perfiles(ctx, &estado, detalle));
     informe.probar_con("Claves (leer, fijar, rechazar, restaurar)", |detalle| claves(ctx, &estado, detalle));
@@ -57,7 +58,7 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial])
 
 fn cliente(estado: &Estado) -> Result<&Cliente, Falla> {
     estado.cliente.as_ref().ok_or_else(|| {
-        Falla::con_error("el servicio no se cargó (ver «ProgramaCargar(politica-energia)»)", Error::EstadoIncorrecto)
+        Falla::con_error("el servicio no se lanzó (ver «Lanzar politica-energia»)", Error::EstadoIncorrecto)
     })
 }
 
@@ -81,25 +82,48 @@ fn rechazos(ctx: &Ctx) -> R {
     let grupo = ctx.grupo()?;
     let memoria = Memoria::crear(4096).en("MemoriaCrear")?;
     memoria.escribir(0, b"esto no es un ELF").en("MemoriaEscribir")?;
+    let archivo = Archivo { nombre: "no-es-elf", memoria: &memoria, desplazamiento: 0, largo: 64 };
     let (a, b) = Canal::crear().en("CanalCrear")?;
-    let invalido = grupo.cargar_programa(&memoria, 0, 64, "no-es-elf", &[Adjunto::igual(&b)]);
-    exigir(matches!(invalido, Err(Error::FormatoInvalido)), || {
-        format!("un ELF inválido debía rechazarse con FormatoInvalido y dio {:?}", invalido.as_ref().map(|_| ()))
-    })?;
-    // El rechazo no le cuesta las manijas: el canal sigue entero.
+    // Al programa va una copia: el rechazo no le cuesta el canal al llamador.
+    let copia = b.duplicar(derechos::MISMOS).en("ManijaDuplicar")?;
+    let entregas = vec![Entrega { manija: copia, papel: papel::CANAL, indice: 0, nombre: String::from("prueba") }];
+    let invalido = lanzar(grupo, "no-es-elf", &archivo, &[], entregas);
+    exigir(
+        matches!(&invalido, Err(f) if f.error == Error::FormatoInvalido && f.paso == "ProcesoCargar"),
+        || format!("un ELF inválido debía rechazarse en ProcesoCargar con FormatoInvalido y dio {:?}", invalido),
+    )?;
     a.escribir(b"sigue").en("CanalEscribir tras el rechazo")?;
     b.leer().en("CanalLeer tras el rechazo")?;
-    let fuera = grupo.cargar_programa(&memoria, 0, 8192, "fuera", &[]);
-    exigir(matches!(fuera, Err(Error::FueraDeRango)), || {
-        format!("un largo mayor que la memoria debía dar FueraDeRango y dio {:?}", fuera.as_ref().map(|_| ()))
+
+    // Las reglas de rango de `ProcesoCargar`, en un proceso vacío.
+    let nombre = "rechazos";
+    let argumentos = ArgumentosProceso {
+        nombre: nombre.as_ptr() as u64,
+        largo_nombre: nombre.len() as u64,
+        ..Default::default()
+    };
+    let (proceso, _espacio) = Proceso::crear(grupo, &argumentos).en("ProcesoCrear")?;
+    let fuera = proceso.cargar(&memoria, 0, 8192).map(|_| ());
+    let desplazado = proceso.cargar(&memoria, 4090, 64).map(|_| ());
+    let vacio = proceso.cargar(&memoria, 0, 0).map(|_| ());
+    let _ = proceso.terminar(0);
+    exigir(fuera == Err(Error::FueraDeRango), || {
+        format!("un largo mayor que la memoria debía dar FueraDeRango y dio {:?}", fuera)
     })?;
-    let sin_nombre = grupo.cargar_programa(&memoria, 0, 64, "", &[]);
-    exigir(matches!(sin_nombre, Err(Error::ArgumentoInvalido)), || {
-        format!("un nombre vacío debía dar ArgumentoInvalido y dio {:?}", sin_nombre.as_ref().map(|_| ()))
+    exigir(desplazado == Err(Error::FueraDeRango), || {
+        format!("un desplazamiento que deja el ELF fuera de la memoria debía dar FueraDeRango y dio {:?}", desplazado)
+    })?;
+    exigir(vacio == Err(Error::ArgumentoInvalido), || {
+        format!("un largo 0 debía dar ArgumentoInvalido y dio {:?}", vacio)
+    })?;
+
+    let sin_nombre = lanzar(grupo, "", &archivo, &[], Vec::new());
+    exigir(matches!(&sin_nombre, Err(f) if f.error == Error::ArgumentoInvalido), || {
+        format!("un nombre vacío debía dar ArgumentoInvalido y dio {:?}", sin_nombre)
     })?;
     Ok(dice(
-        "pidió cargar un ELF inválido (con un canal adjunto), un largo fuera de la memoria y un nombre vacío",
-        "FormatoInvalido (el canal adjunto sigue del llamador), FueraDeRango y ArgumentoInvalido; el núcleo registra el motivo del primero",
+        "lanzó un ELF inválido (con una copia de un canal), cargó un largo y un desplazamiento fuera de la memoria y un largo 0, y lanzó con nombre vacío",
+        "FormatoInvalido en ProcesoCargar (el canal sigue del llamador), FueraDeRango, FueraDeRango, ArgumentoInvalido y ArgumentoInvalido; el núcleo registra el motivo del primero",
     ))
 }
 
@@ -114,22 +138,33 @@ fn cargar(ctx: &Ctx, programas: &[ProgramaInicial], estado: &mut Estado, detalle
     let acpi = raiz.derivar(TipoRecurso::Acpi).en("RecursoDerivar(Acpi)")?;
     estado.control = raiz.info_energia().en("EnergiaInfo")?.control_frecuencia;
     let (propio, del_servicio) = Canal::crear().en("CanalCrear")?;
+    // Solo el servicio queda con su extremo y sus recursos: se le dan movidos.
+    let entregas = vec![
+        Entrega {
+            manija: del_servicio.en_manija(),
+            papel: papel::CANAL,
+            indice: 0,
+            nombre: String::from(entrega::CONTROL),
+        },
+        Entrega {
+            manija: energia.en_manija(),
+            papel: papel::RECURSO,
+            indice: TipoRecurso::Energia as u32,
+            nombre: String::from(entrega::ENERGIA),
+        },
+        Entrega {
+            manija: acpi.en_manija(),
+            papel: papel::RECURSO,
+            indice: TipoRecurso::Acpi as u32,
+            nombre: String::from(entrega::ACPI),
+        },
+    ];
+    let archivo = Archivo { nombre: NOMBRE_ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
     let antes = Instante::ahora();
-    let proceso = ctx
-        .grupo()?
-        .cargar_programa(
-            &programa.memoria,
-            0,
-            largo,
-            NOMBRE_PROCESO,
-            &[Adjunto::igual(&del_servicio), Adjunto::igual(&energia), Adjunto::igual(&acpi)],
-        )
-        .en("ProgramaCargar")?;
+    let lanzado = lanzar(ctx.grupo()?, NOMBRE_PROCESO, &archivo, &[], entregas)
+        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
     let cargado = antes.transcurrido();
-    // Solo el servicio queda con su extremo y sus recursos.
-    drop(del_servicio);
-    drop(energia);
-    drop(acpi);
+    let proceso = lanzado.proceso;
     let cliente = Cliente::nuevo(propio);
     let primera = cliente.estado().en("orden ESTADO (primera respuesta)")?;
     let responde = antes.transcurrido();
@@ -138,10 +173,11 @@ fn cargar(ctx: &Ctx, programas: &[ProgramaInicial], estado: &mut Estado, detalle
         format!("el servicio terminó con código {}", info.codigo_salida)
     })?;
     detalle.push(format!(
-        "{} de {} bytes ({} KiB de memoria del paquete); proceso {} con {} hilos",
+        "{} de {} bytes ({} KiB de memoria del paquete) en {:#x}; proceso {} con {} hilos",
         NOMBRE_ARCHIVO,
         largo,
         programa.memoria.tamano().unwrap_or(0) >> 10,
+        lanzado.cargado.base,
         info.id,
         info.hilos
     ));
@@ -153,8 +189,8 @@ fn cargar(ctx: &Ctx, programas: &[ProgramaInicial], estado: &mut Estado, detalle
     estado.cliente = Some(cliente);
     estado.proceso = Some(proceso);
     Ok(dice(
-        "cargó el servicio desde el paquete con su canal y los recursos de energía y ACPI, y le pidió su estado",
-        format!("ProgramaCargar en {}, primera respuesta a los {}", cargado, responde),
+        "lanzó el servicio desde el paquete con su canal de control y los recursos de energía y ACPI, y le pidió su estado",
+        format!("lanzado en {}, primera respuesta a los {}", cargado, responde),
     ))
 }
 

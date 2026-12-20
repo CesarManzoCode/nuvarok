@@ -43,6 +43,20 @@ prueba: 108 pruebas, 108 bien, 0 con fallo, 0 no soportadas. Con eso, todas las
 partes de la lista están hechas y probadas en la máquina real; lo que sigue lo
 dice César ([D-049](docs/decisiones/D-049.md)).
 
+Después de la octava prueba (2026-12-19) se agregaron seis piezas, cada una
+con su declaración y su sección en `inicio`: el sistema de archivos FAT
+(`fat`, I-021), las variables de UEFI (`efi`, I-016), el depurador del núcleo
+(`depurador`, I-017, E-022), el servicio de política de energía
+(`politica-energia`, I-018), el administrador de aparatos (`administrador`,
+con la vigilancia de presencia del núcleo; I-020, E-023, E-024) y el
+cargador dinámico con su programa de prueba (`cargador-dinamico`,
+`prueba-dinamica`, I-019). Al juntarlas, las tres formas que traían de cargar
+un programa y pasarle manijas quedaron en un solo mecanismo (D-017, E-002):
+`ProcesoCargar` y `ProcesoDarManija` en el núcleo y `lanzar` en la
+biblioteca, con un solo juego de papeles de manija. Todo compila y está en
+`imagen/nuvarok.img`, pero **nada de esto se ha probado todavía en la
+máquina real**: la próxima prueba es la primera de estas piezas.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.
@@ -52,7 +66,9 @@ dice César ([D-049](docs/decisiones/D-049.md)).
 - Investigación de turnos (I-010), comunicación y modo huésped (I-011), aparatos e IOMMU (I-012), energía (I-013), fallos y mediciones (I-014).
 - Todas las piezas de la base con su declaración: cargador, procesador, sincronización, memoria (física, del núcleo, objetos, espacios, fallos de página, paginador, presión), relojes, ACPI con intérprete AML, consola, registro, azar, tareas y planificador, objetos y comunicación, avisos y modo huésped, llamadas y su despacho, aparatos con IOMMU, energía, virtualización, fallos, mediciones, carga de programas.
 - Biblioteca de usuario y el primer programa `inicio`, que ejercita y muestra en pantalla cada mecanismo.
-- Errores registrados de esta etapa: E-003 a E-021.
+- Investigación de las piezas agregadas: variables de UEFI (I-016), depuración del núcleo (I-017), política de energía (I-018), cargador dinámico (I-019), administración de aparatos (I-020), FAT (I-021).
+- Piezas agregadas el 2026-12-19, sin probar aún en la máquina real: `fat`, `efi` (variables), `depurador`, `politica-energia`, `administrador`, `cargador-dinamico` y `prueba-dinamica`; mecanismo único de carga (`ProcesoCargar`, `ProcesoDarManija`, `lanzar`).
+- Errores registrados de esta etapa: E-003 a E-024.
 - Esqueleto: espacio de trabajo de Cargo (`comun`, `arranque`, `nucleo`,
   `usuario/biblioteca`, `usuario/inicio`), guion de enlace del núcleo,
   `construir.sh` (genera `imagen/nuvarok.img`), contrato de arranque
@@ -137,6 +153,15 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Carga del primer programa y paquete de arranque
 - [x] Biblioteca de usuario
 - [x] Programa `inicio` que ejercita y muestra cada mecanismo
+- [~] Mecanismo único de carga y paso de manijas (`ProcesoCargar`, `ProcesoDarManija`, `lanzar`): escrito, sin probar en la máquina real
+- [~] Cargador dinámico de modo usuario y `prueba-dinamica`: escritos, sin probar en la máquina real
+
+### Piezas agregadas el 2026-12-19 (escritas y compiladas, sin probar en la máquina real)
+- [~] Sistema de archivos FAT sobre un disco en memoria (`fat`, I-021)
+- [~] Variables de UEFI en tiempo de ejecución (`efi`, I-016)
+- [~] Depurador del núcleo: monitor mínimo y gdb remoto por el serie (`depurador`, I-017, E-022)
+- [~] Política de energía en modo usuario (`politica-energia`, I-018)
+- [~] Administrador de aparatos y vigilancia de presencia (`administrador`, `aparatos`, I-020, E-023, E-024)
 
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU

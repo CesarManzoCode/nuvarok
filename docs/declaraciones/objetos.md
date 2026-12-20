@@ -77,7 +77,8 @@ arma sobre esto sus descriptores, epoll y señales
   ninguna, devuelve las manijas si falla) y `retirar_en_vuelo` (deshace sin
   pedir memoria).
 - Los derechos solo se reducen: `MISMOS` conserva; otro valor debe ser un
-  subconjunto (`SinDerechos`).
+  subconjunto (`SinDerechos`). Esa regla es `manijas::reducir`, visible en el
+  núcleo para que `ProcesoDarManija` la aplique igual que los mensajes.
 - Lecturas con candado de lectores; ningún objeto se cierra con el candado tomado.
 - El índice de la manija se acota contra ejecución especulativa
   (`llamadas::acotar_indice`).
@@ -86,10 +87,7 @@ arma sobre esto sus descriptores, epoll y señales
 - `Canal::crear_par()`, `par()`, `reservar_envio(largo, manijas, grupo) -> ReservaEnvio`,
   `ReservaEnvio::{prohibidos, enviar, llamar}`, `leer(capacidad, capacidad_manijas) -> Lectura`
   (`Lectura::{mensaje, mensaje_mut, confirmar}`; soltarla sin confirmar
-  devuelve el mensaje al frente), `escribir_nucleo(bytes, manijas)` y
-  `escribir_nucleo_en_vuelo(bytes, Vec<ManijaEnVuelo>)` (manijas ya en vuelo,
-  por ejemplo sacadas de la tabla de un programa con `sacar_para_mensaje`;
-  si falla, se cierran).
+  devuelve el mensaje al frente) y `escribir_nucleo(bytes, manijas)`.
 - Cola por extremo: `MAX_MENSAJES_COLA` (1024) mensajes y `MAX_BYTES_COLA`
   (4 MiB) contados con `COSTO_FIJO` (64) + bytes + `COSTO_MANIJA` (16) por
   manija, cargados al grupo del proceso que escribe hasta que el mensaje se

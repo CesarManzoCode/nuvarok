@@ -9,6 +9,9 @@ members = [
     "usuario/inicio",
     "usuario/politica-energia",
     "usuario/administrador",
+    "usuario/cargador-dinamico",
+    "usuario/prueba-dinamica/biblioteca",
+    "usuario/prueba-dinamica/programa",
 ]
 
 [workspace.package]

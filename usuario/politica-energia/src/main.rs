@@ -24,13 +24,13 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::canal::Peticion;
 use nv::interfaz::{
-    ElementoEspera, PLAZO_INFINITO, Suspension, TipoObjeto, evento_energia, senales, valor_acpi,
+    ElementoEspera, PLAZO_INFINITO, Suspension, TipoObjeto, evento_energia, papel, senales, valor_acpi,
 };
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, Evento, Inicio, Manija, Recurso, eprintln};
 
 use politica_energia::protocolo::{
-    self, Aviso, Config, Estado, Vivo, accion, aviso, clave, entregada, inhibe, numero_error,
+    self, Aviso, Config, Estado, Vivo, accion, aviso, clave, entrega, inhibe, numero_error,
     orden, origen,
 };
 
@@ -80,22 +80,22 @@ struct Servicio {
 
 fn principal(mut inicio: Inicio) -> i64 {
     let control = inicio
-        .tomar_entregada(entregada::CONTROL)
+        .tomar_papel(papel::CANAL, Some(entrega::CONTROL))
         .filter(|m| m.tipo == Some(TipoObjeto::Canal))
         .map(|m| Canal::desde_manija(m.manija));
     let energia = inicio
-        .tomar_entregada(entregada::ENERGIA)
+        .tomar_papel(papel::RECURSO, Some(entrega::ENERGIA))
         .filter(|m| m.tipo == Some(TipoObjeto::Recurso))
         .map(|m| Recurso::desde_manija(m.manija));
     let acpi = inicio
-        .tomar_entregada(entregada::ACPI)
+        .tomar_papel(papel::RECURSO, Some(entrega::ACPI))
         .filter(|m| m.tipo == Some(TipoObjeto::Recurso))
         .map(|m| Recurso::desde_manija(m.manija));
     let (Some(control), Some(energia)) = (control, energia) else {
         eprintln!(
-            "politica-energia: no arranca: faltan el canal de control (entregada {}) o el recurso de energía (entregada {})",
-            entregada::CONTROL,
-            entregada::ENERGIA
+            "politica-energia: no arranca: faltan el canal de control (papel::CANAL «{}») o el recurso de energía (papel::RECURSO «{}»)",
+            entrega::CONTROL,
+            entrega::ENERGIA
         );
         return -(Error::NoEncontrado as i64);
     };

@@ -14,6 +14,7 @@
 //! - `llamada`: `syscall0` … `syscall6` y una función tipada por cada llamada.
 //! - `manija`: `Manija` con dueño y un tipo envoltorio por tipo de objeto.
 //! - `entrada`: `programa!`, `Inicio` y el arranque del programa.
+//! - `dinamico`: lo que entrega el cargador dinámico (finalizadores y TLS).
 //! - `memoria`: asignador global, `mapear`, `desmapear`, `proteger`.
 //! - `sinc`: `Mutex`, `Condvar`, `Una`, `Semaforo` sobre futex.
 //! - `hilo`: crear y unir hilos, dormir, ceder, almacenamiento local.
@@ -21,7 +22,8 @@
 //! - `avisos`: manejador de avisos asíncronos, máscaras y envío.
 //! - `consola`: `escribir`, `print!`, `println!`, `eprint!`, `eprintln!`, colores.
 //! - `canal`, `puerto`: mensajes con manijas, llamadas con respuesta y paquetes.
-//! - `lanzar`: arranca otro programa desde su ELF en memoria, con mensaje inicial.
+//! - `lanzar`: arranca otro programa desde su ELF en memoria, con mensaje
+//!   inicial (también uno que pide el cargador dinámico como intérprete).
 //!
 //! El manejador de pánico (en `panico`) imprime el pánico completo en rojo y
 //! termina el proceso con código -1.
@@ -37,6 +39,7 @@ pub use comun::llamadas as interfaz;
 pub mod avisos;
 pub mod canal;
 pub mod consola;
+pub mod dinamico;
 pub mod entrada;
 pub mod hilo;
 pub mod lanzar;

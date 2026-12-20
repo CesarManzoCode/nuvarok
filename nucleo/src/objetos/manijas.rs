@@ -117,7 +117,7 @@ const fn partir(manija: Manija) -> (u32, u32) {
 
 /// Derechos resultantes de pedir `pedidos` desde una manija con `tiene`.
 /// `MISMOS` conserva los mismos; si no, deben ser un subconjunto.
-fn reducir(tiene: u32, pedidos: u32) -> Result<u32, Error> {
+pub(crate) fn reducir(tiene: u32, pedidos: u32) -> Result<u32, Error> {
     if pedidos == derechos::MISMOS {
         return Ok(tiene);
     }

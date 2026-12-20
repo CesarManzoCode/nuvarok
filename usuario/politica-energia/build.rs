@@ -1,6 +1,6 @@
 //! Enlaza el servicio `politica-energia` como ejecutable estático
 //! independiente de su posición (static-pie), igual que `inicio`: el cargador
-//! del núcleo (`ProgramaCargar`) lo pone en una base aleatoria y aplica sus
+//! del núcleo (`ProcesoCargar`) lo pone en una base aleatoria y aplica sus
 //! reubicaciones `R_X86_64_RELATIVE`, así que no debe pedir intérprete
 //! dinámico y sus segmentos se separan por página para poder mapearse con W^X.
 //! Solo afecta al ejecutable; la biblioteca del protocolo (que usan los

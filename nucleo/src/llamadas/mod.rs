@@ -15,7 +15,6 @@ pub mod energia;
 pub mod medicion;
 pub mod memoria;
 pub mod objetos;
-pub mod programas;
 pub mod tareas;
 pub mod tiempo;
 pub mod usuario;
