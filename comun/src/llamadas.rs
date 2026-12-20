@@ -1298,6 +1298,12 @@ pub mod paquete {
     /// sistema, o `error_memoria::SIN_DIRECCION` si no se pudo traducir;
     /// `datos[3]` = `MCA_STATUS` (o `MCA_DESTAT`) crudo.
     pub const ERROR_MEMORIA: u32 = 10;
+    /// Evento de seguridad (`SeguridadSuscribir`): `datos[0]` = `evento_seguridad::*`
+    /// | cpu << 32; `datos[1]` = secuencia del evento (crece de a uno: un salto
+    /// dice que se perdieron paquetes; el evento completo se lee con
+    /// `SeguridadLeer`); `datos[2]` = identificador del proceso (0 si fue el
+    /// núcleo); `datos[3]` = `EventoSeguridad::datos[0]`.
+    pub const SEGURIDAD: u32 = 11;
 }
 
 /// Errores de memoria y de machine check (`paquete::ERROR_MEMORIA`, `ContadoresErrores`).
@@ -1430,12 +1436,6 @@ pub struct EstadoAer {
     pub fatales_vistos: u64,
     pub recuperaciones: u64,
     pub perdidas: u64,
-    /// Evento de seguridad (`SeguridadSuscribir`): `datos[0]` = `evento_seguridad::*`
-    /// | cpu << 32; `datos[1]` = secuencia del evento (crece de a uno: un salto
-    /// dice que se perdieron paquetes; el evento completo se lee con
-    /// `SeguridadLeer`); `datos[2]` = identificador del proceso (0 si fue el
-    /// núcleo); `datos[3]` = `EventoSeguridad::datos[0]`.
-    pub const SEGURIDAD: u32 = 11;
 }
 
 /// Avisos de aparatos (`paquete::APARATO`).
