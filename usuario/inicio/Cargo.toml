@@ -16,3 +16,4 @@ biblioteca = { path = "../biblioteca" }
 fat = { path = "../fat" }
 politica-energia = { path = "../politica-energia" }
 administrador = { path = "../administrador" }
+red = { path = "../red" }

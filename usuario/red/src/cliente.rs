@@ -1,0 +1,566 @@
+//! Cliente del servicio `red`: cada operación del protocolo como una función,
+//! sobre un canal con el servicio; más los tipos que usa quien le entrega una
+//! interfaz externa (`InterfazExterna`) y quien abre sockets UDP (`Socket`).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt;
+use core::mem::size_of;
+
+use administrador::{bytes_de, fijar_texto, leer};
+use biblioteca as nv;
+use nv::canal::{Adjunto, Mensaje};
+use nv::interfaz::Instante;
+use nv::tiempo::{Duracion, plazo_en};
+use nv::{Canal, Error};
+
+use crate::protocolo::{
+    CabeceraDatagrama, CabeceraTrama, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar, EntradaDns, EntradaRuta,
+    EventoRed, InfoInterfaz, MAX_CARGA_UDP, Peticion, Respuesta, motivo, operacion, tipo_datagrama, tipo_trama,
+};
+use crate::trama::{Ip4, Mac};
+
+/// Por qué falló una operación: el motivo del servicio si lo hay, o el error
+/// del núcleo (del canal, de la memoria…).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorRed {
+    /// Un error del núcleo (el canal se cerró, venció la espera…).
+    Sistema(Error),
+    /// La interfaz no tiene enlace.
+    SinEnlace,
+    /// La interfaz no tiene dirección IPv4.
+    SinDireccion,
+    /// Ninguna ruta lleva al destino.
+    SinRuta,
+    /// El destino no contestó a ARP.
+    ArpSinRespuesta,
+    /// Venció el plazo del ping.
+    SinRespuesta,
+    /// Ya hay un socket en ese puerto.
+    PuertoOcupado,
+    SocketInexistente,
+    InterfazInexistente,
+    /// La carga no cabe en un datagrama sin fragmentar.
+    DatagramaGrande,
+    /// Un router dijo que el destino no se alcanza.
+    Inalcanzable,
+    /// La cola de la interfaz o del canal está llena.
+    ColaLlena,
+    /// El medio de la interfaz falló al enviar.
+    FalloDeEnvio,
+    /// Demasiadas interfaces, sockets o pings pendientes.
+    Limite,
+    /// El servicio contestó algo que este cliente no entiende.
+    Formato,
+    /// Un motivo que esta versión del cliente no conoce.
+    Otro(u32),
+}
+
+impl ErrorRed {
+    pub fn nombre(&self) -> &'static str {
+        match self {
+            ErrorRed::Sistema(e) => e.nombre(),
+            ErrorRed::SinEnlace => "SinEnlace",
+            ErrorRed::SinDireccion => "SinDireccion",
+            ErrorRed::SinRuta => "SinRuta",
+            ErrorRed::ArpSinRespuesta => "ArpSinRespuesta",
+            ErrorRed::SinRespuesta => "SinRespuesta",
+            ErrorRed::PuertoOcupado => "PuertoOcupado",
+            ErrorRed::SocketInexistente => "SocketInexistente",
+            ErrorRed::InterfazInexistente => "InterfazInexistente",
+            ErrorRed::DatagramaGrande => "DatagramaGrande",
+            ErrorRed::Inalcanzable => "Inalcanzable",
+            ErrorRed::ColaLlena => "ColaLlena",
+            ErrorRed::FalloDeEnvio => "FalloDeEnvio",
+            ErrorRed::Limite => "Limite",
+            ErrorRed::Formato => "Formato",
+            ErrorRed::Otro(_) => "Otro",
+        }
+    }
+
+    /// El motivo del servicio (`protocolo::motivo`) como error.
+    pub fn desde_motivo(m: u32) -> ErrorRed {
+        match m {
+            motivo::SIN_ENLACE => ErrorRed::SinEnlace,
+            motivo::SIN_DIRECCION => ErrorRed::SinDireccion,
+            motivo::SIN_RUTA => ErrorRed::SinRuta,
+            motivo::ARP_SIN_RESPUESTA => ErrorRed::ArpSinRespuesta,
+            motivo::SIN_RESPUESTA => ErrorRed::SinRespuesta,
+            motivo::PUERTO_OCUPADO => ErrorRed::PuertoOcupado,
+            motivo::SOCKET_INEXISTENTE => ErrorRed::SocketInexistente,
+            motivo::INTERFAZ_INEXISTENTE => ErrorRed::InterfazInexistente,
+            motivo::DATAGRAMA_GRANDE => ErrorRed::DatagramaGrande,
+            motivo::INALCANZABLE => ErrorRed::Inalcanzable,
+            motivo::COLA_LLENA => ErrorRed::ColaLlena,
+            motivo::FALLO_DE_ENVIO => ErrorRed::FalloDeEnvio,
+            motivo::LIMITE => ErrorRed::Limite,
+            otro => ErrorRed::Otro(otro),
+        }
+    }
+}
+
+impl From<Error> for ErrorRed {
+    fn from(e: Error) -> ErrorRed {
+        ErrorRed::Sistema(e)
+    }
+}
+
+impl fmt::Display for ErrorRed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErrorRed::Sistema(e) => write!(f, "{} ({:?})", e.nombre(), e),
+            ErrorRed::Otro(m) => write!(f, "motivo {} desconocido", m),
+            otro => f.write_str(otro.nombre()),
+        }
+    }
+}
+
+/// Una dirección IPv4 como texto (`192.168.1.2`).
+pub fn texto_ip(ip: &Ip4) -> String {
+    alloc::format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+}
+
+/// Una dirección Ethernet como texto (`02:00:5e:00:00:01`).
+pub fn texto_mac(mac: &Mac) -> String {
+    alloc::format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5])
+}
+
+/// Dirección fija de una interfaz (`Cliente::fijar`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConfigFija {
+    pub direccion: Ip4,
+    pub mascara: Ip4,
+    /// `[0; 4]` si no hay puerta de enlace.
+    pub puerta: Ip4,
+    /// Servidores DNS; los `[0; 4]` no cuentan.
+    pub dns: [Ip4; 3],
+}
+
+/// Qué pedir en un ping.
+#[derive(Clone, Copy, Debug)]
+pub struct OpcionesPing {
+    /// Cuánto se espera el eco.
+    pub plazo: Duracion,
+    pub identificador: u16,
+    pub secuencia: u16,
+    /// Bytes de carga del eco.
+    pub largo: u16,
+}
+
+impl Default for OpcionesPing {
+    fn default() -> OpcionesPing {
+        OpcionesPing { plazo: Duracion::desde_s(2), identificador: 0x4e56, secuencia: 1, largo: 32 }
+    }
+}
+
+/// El eco que volvió.
+#[derive(Clone, Copy, Debug)]
+pub struct RespuestaPing {
+    /// Tiempo entre enviar la solicitud y recibir la respuesta.
+    pub ida_y_vuelta: Duracion,
+    /// TTL del paquete de respuesta.
+    pub ttl: u8,
+    /// Bytes de carga del eco.
+    pub bytes: u16,
+}
+
+/// Una conexión con el servicio.
+#[derive(Debug)]
+pub struct Cliente {
+    canal: Canal,
+    /// Cuánto se espera cada respuesta (los pings suman su propio plazo).
+    pub espera: Duracion,
+}
+
+fn quitar_respuesta(mensaje: &Mensaje) -> Result<Respuesta, ErrorRed> {
+    leer::<Respuesta>(&mensaje.datos).map_err(|_| ErrorRed::Formato)
+}
+
+impl Cliente {
+    pub fn nuevo(canal: Canal) -> Cliente {
+        Cliente { canal, espera: Duracion::desde_s(5) }
+    }
+
+    /// Hace una operación: la petición, su cuerpo y, si hay, una manija de
+    /// canal (copia). Devuelve la respuesta y el mensaje entero (la respuesta
+    /// va al principio de `datos`).
+    fn llamar(
+        &self,
+        peticion: &Peticion,
+        cuerpo: &[u8],
+        adjunta: Option<&Canal>,
+        extra: Duracion,
+    ) -> Result<(Respuesta, Mensaje), ErrorRed> {
+        let mut bytes = Vec::with_capacity(size_of::<Peticion>() + cuerpo.len());
+        bytes.extend_from_slice(bytes_de(peticion));
+        bytes.extend_from_slice(cuerpo);
+        let plazo = plazo_en(self.espera.suma_saturada(extra));
+        let mensaje = match adjunta {
+            Some(c) => self.canal.llamar_con_manijas(&bytes, &[Adjunto::igual(c)], plazo)?,
+            None => self.canal.llamar(&bytes, plazo)?,
+        };
+        let respuesta = quitar_respuesta(&mensaje)?;
+        if respuesta.estado != 0 {
+            if respuesta.motivo != motivo::NINGUNO {
+                return Err(ErrorRed::desde_motivo(respuesta.motivo));
+            }
+            return Err(match nv::interfaz::resultado(i64::from(respuesta.estado)) {
+                Ok(_) => ErrorRed::Formato,
+                Err(e) => ErrorRed::Sistema(e),
+            });
+        }
+        Ok((respuesta, mensaje))
+    }
+
+    fn simple(&self, operacion: u32, interfaz: u32, socket: u32, valor: u32) -> Result<Respuesta, ErrorRed> {
+        let p = Peticion { operacion, interfaz, socket, valor };
+        Ok(self.llamar(&p, &[], None, Duracion::CERO)?.0)
+    }
+
+    /// Todas las interfaces.
+    pub fn interfaces(&self) -> Result<Vec<InfoInterfaz>, ErrorRed> {
+        let mut lista: Vec<InfoInterfaz> = Vec::new();
+        loop {
+            let p = Peticion { operacion: operacion::INTERFACES, valor: lista.len() as u32, ..Peticion::default() };
+            let (r, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+            let cuerpo = &m.datos[size_of::<Respuesta>()..];
+            let cantidad = r.cantidad as usize;
+            if cuerpo.len() < cantidad * size_of::<InfoInterfaz>() {
+                return Err(ErrorRed::Formato);
+            }
+            for k in 0..cantidad {
+                lista.push(leer::<InfoInterfaz>(&cuerpo[k * size_of::<InfoInterfaz>()..]).map_err(|_| ErrorRed::Formato)?);
+            }
+            if cantidad == 0 || lista.len() >= r.total as usize {
+                return Ok(lista);
+            }
+        }
+    }
+
+    /// Una interfaz por su nombre (`ethernet0`, `rndis0`…).
+    pub fn interfaz(&self, nombre: &str) -> Result<Option<InfoInterfaz>, ErrorRed> {
+        Ok(self.interfaces()?.into_iter().find(|i| i.nombre() == nombre))
+    }
+
+    /// El texto de detalle de una interfaz: chip, versión, registros,
+    /// anillos, interrupción, contadores y el diario de su arranque.
+    pub fn detalle(&self, interfaz: u32) -> Result<String, ErrorRed> {
+        let p = Peticion { operacion: operacion::DETALLE, interfaz, ..Peticion::default() };
+        let (_, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        Ok(String::from_utf8_lossy(&m.datos[size_of::<Respuesta>()..]).into_owned())
+    }
+
+    /// Le entrega al servicio una interfaz que maneja quien llama. Devuelve
+    /// el extremo del canal de tramas (ver `protocolo`, «Protocolo de
+    /// tramas»). Hasta que se informe el enlace (`informar_enlace`), la
+    /// interfaz cuenta como sin enlace.
+    pub fn registrar_externa(&self, nombre: &str, mac: Mac, mtu: u16) -> Result<InterfazExterna, ErrorRed> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let mut cuerpo = CuerpoRegistrar { mac, mtu, ..CuerpoRegistrar::default() };
+        fijar_texto(&mut cuerpo.nombre, nombre);
+        let p = Peticion { operacion: operacion::REGISTRAR, ..Peticion::default() };
+        let (r, _) = self.llamar(&p, bytes_de(&cuerpo), Some(&suyo), Duracion::CERO)?;
+        Ok(InterfazExterna { id: r.a as u32, canal: nuestro })
+    }
+
+    /// Abre un socket UDP en `puerto` (0 = uno libre). Con `interfaz` ≠ 0 solo
+    /// recibe lo que llega por esa interfaz y envía por ella.
+    pub fn abrir_udp(&self, puerto: u16, interfaz: u32) -> Result<Socket, ErrorRed> {
+        let p = Peticion { operacion: operacion::ABRIR_UDP, interfaz, valor: u32::from(puerto), ..Peticion::default() };
+        let (r, mut m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        let recibida = m.manijas.pop().ok_or(ErrorRed::Formato)?;
+        if recibida.tipo != Some(nv::interfaz::TipoObjeto::Canal) {
+            return Err(ErrorRed::Sistema(Error::TipoIncorrecto));
+        }
+        Ok(Socket { id: r.a as u32, puerto: r.b as u16, canal: Canal::desde_manija(recibida.manija) })
+    }
+
+    /// Envía un datagrama por el servicio y espera su resultado: a diferencia
+    /// de `Socket::enviar_a`, dice por qué no salió.
+    pub fn enviar_udp(&self, socket: &Socket, destino: Ip4, puerto: u16, datos: &[u8]) -> Result<(), ErrorRed> {
+        if datos.len() > MAX_CARGA_UDP {
+            return Err(ErrorRed::DatagramaGrande);
+        }
+        let p = Peticion { operacion: operacion::ENVIAR_UDP, socket: socket.id, ..Peticion::default() };
+        let cuerpo = CuerpoEnviar { direccion: destino, puerto, _relleno: 0 };
+        let mut bytes = Vec::with_capacity(size_of::<CuerpoEnviar>() + datos.len());
+        bytes.extend_from_slice(bytes_de(&cuerpo));
+        bytes.extend_from_slice(datos);
+        self.llamar(&p, &bytes, None, Duracion::CERO)?;
+        Ok(())
+    }
+
+    /// Cierra un socket y libera su puerto antes de volver.
+    pub fn cerrar_udp(&self, socket: Socket) -> Result<(), ErrorRed> {
+        self.simple(operacion::CERRAR_UDP, 0, socket.id, 0)?;
+        Ok(())
+    }
+
+    /// Un eco ICMP a `destino`: espera hasta `opciones.plazo`.
+    pub fn ping(&self, destino: Ip4, opciones: &OpcionesPing) -> Result<RespuestaPing, ErrorRed> {
+        let p = Peticion { operacion: operacion::PING, ..Peticion::default() };
+        let cuerpo = CuerpoPing {
+            direccion: destino,
+            plazo_ms: opciones.plazo.como_ms().min(u64::from(u32::MAX)) as u32,
+            identificador: opciones.identificador,
+            secuencia: opciones.secuencia,
+            largo: opciones.largo,
+            _relleno: 0,
+        };
+        let (r, _) = self.llamar(&p, bytes_de(&cuerpo), None, opciones.plazo)?;
+        Ok(RespuestaPing {
+            ida_y_vuelta: Duracion::desde_ns(r.a),
+            ttl: (r.b & 0xff) as u8,
+            bytes: ((r.b >> 16) & 0xffff) as u16,
+        })
+    }
+
+    /// Descarta la dirección de la interfaz y la vuelve a pedir por DHCP.
+    pub fn dhcp(&self, interfaz: u32) -> Result<(), ErrorRed> {
+        self.simple(operacion::DHCP, interfaz, 0, 0)?;
+        Ok(())
+    }
+
+    /// Le pone a la interfaz una dirección fija (y deja el DHCP).
+    pub fn fijar(&self, interfaz: u32, config: &ConfigFija) -> Result<(), ErrorRed> {
+        let cuerpo = CuerpoFijar { direccion: config.direccion, mascara: config.mascara, puerta: config.puerta, dns: config.dns };
+        let p = Peticion { operacion: operacion::FIJAR, interfaz, ..Peticion::default() };
+        self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        Ok(())
+    }
+
+    /// Quita la dirección fija y vuelve a pedirla por DHCP.
+    pub fn quitar_fija(&self, interfaz: u32) -> Result<(), ErrorRed> {
+        self.fijar(interfaz, &ConfigFija::default())
+    }
+
+    /// La tabla de rutas.
+    pub fn rutas(&self) -> Result<Vec<EntradaRuta>, ErrorRed> {
+        let p = Peticion { operacion: operacion::RUTAS, ..Peticion::default() };
+        let (r, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        let cuerpo = &m.datos[size_of::<Respuesta>()..];
+        let mut rutas = Vec::new();
+        for k in 0..r.cantidad as usize {
+            let desde = k * size_of::<EntradaRuta>();
+            if cuerpo.len() < desde + size_of::<EntradaRuta>() {
+                return Err(ErrorRed::Formato);
+            }
+            rutas.push(leer::<EntradaRuta>(&cuerpo[desde..]).map_err(|_| ErrorRed::Formato)?);
+        }
+        Ok(rutas)
+    }
+
+    /// Los servidores DNS recibidos, en el orden en que se consultan (primero
+    /// los de la interfaz de la mejor ruta por defecto).
+    pub fn dns(&self) -> Result<Vec<EntradaDns>, ErrorRed> {
+        let p = Peticion { operacion: operacion::DNS, ..Peticion::default() };
+        let (r, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        let cuerpo = &m.datos[size_of::<Respuesta>()..];
+        let mut lista = Vec::new();
+        for k in 0..r.cantidad as usize {
+            let desde = k * size_of::<EntradaDns>();
+            if cuerpo.len() < desde + size_of::<EntradaDns>() {
+                return Err(ErrorRed::Formato);
+            }
+            lista.push(leer::<EntradaDns>(&cuerpo[desde..]).map_err(|_| ErrorRed::Formato)?);
+        }
+        Ok(lista)
+    }
+
+    /// Se suscribe a los avisos de cambios (interfaces, enlace, direcciones).
+    pub fn suscribir(&self) -> Result<Suscripcion, ErrorRed> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let p = Peticion { operacion: operacion::SUSCRIBIR, ..Peticion::default() };
+        self.llamar(&p, &[], Some(&suyo), Duracion::CERO)?;
+        Ok(Suscripcion { canal: nuestro })
+    }
+
+    /// Abre otra conexión con el servicio.
+    pub fn conectar(&self) -> Result<Cliente, ErrorRed> {
+        Ok(Cliente::nuevo(self.conectar_canal()?))
+    }
+
+    /// Abre otra conexión con el servicio y devuelve su extremo de canal, para
+    /// dárselo a otro programa (que lo envuelve con `Cliente::nuevo`).
+    pub fn conectar_canal(&self) -> Result<Canal, ErrorRed> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let p = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
+        self.llamar(&p, &[], Some(&suyo), Duracion::CERO)?;
+        Ok(nuestro)
+    }
+}
+
+/// Una suscripción: el canal por el que llegan los `EventoRed`.
+#[derive(Debug)]
+pub struct Suscripcion {
+    canal: Canal,
+}
+
+impl Suscripcion {
+    /// Espera el próximo aviso hasta el plazo (instante monotónico absoluto).
+    pub fn esperar(&self, plazo: Instante) -> Result<EventoRed, ErrorRed> {
+        let m = self.canal.esperar_mensaje(plazo)?;
+        leer::<EventoRed>(&m.datos).map_err(|_| ErrorRed::Formato)
+    }
+
+    /// El canal (para esperarlo junto con otras cosas en un puerto).
+    pub fn canal(&self) -> &Canal {
+        &self.canal
+    }
+}
+
+/// Un datagrama UDP recibido.
+#[derive(Clone, Debug)]
+pub struct Datagrama {
+    /// De quién vino.
+    pub direccion: Ip4,
+    pub puerto: u16,
+    /// A qué dirección propia iba.
+    pub local: Ip4,
+    pub puerto_local: u16,
+    /// Por qué interfaz llegó.
+    pub interfaz: u16,
+    pub datos: Vec<u8>,
+}
+
+/// Un socket UDP: el extremo de canal que entrega el servicio. Soltarlo lo
+/// cierra (el servicio lo nota al ver el canal cerrado); `Cliente::cerrar_udp`
+/// lo cierra y espera a que el puerto quede libre.
+#[derive(Debug)]
+pub struct Socket {
+    id: u32,
+    puerto: u16,
+    canal: Canal,
+}
+
+fn leer_datagrama(m: Mensaje) -> Result<Datagrama, ErrorRed> {
+    let cabecera = leer::<CabeceraDatagrama>(&m.datos).map_err(|_| ErrorRed::Formato)?;
+    match cabecera.tipo {
+        tipo_datagrama::RECIBIDO => Ok(Datagrama {
+            direccion: cabecera.direccion,
+            puerto: cabecera.puerto,
+            local: cabecera.local,
+            puerto_local: cabecera.puerto_local,
+            interfaz: cabecera.interfaz,
+            datos: m.datos[size_of::<CabeceraDatagrama>()..].to_vec(),
+        }),
+        tipo_datagrama::ERROR => Err(ErrorRed::desde_motivo(cabecera.valor)),
+        _ => Err(ErrorRed::Formato),
+    }
+}
+
+impl Socket {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// El puerto propio (el elegido si se pidió 0).
+    pub fn puerto(&self) -> u16 {
+        self.puerto
+    }
+
+    /// El canal del socket (para esperarlo junto con otras cosas en un
+    /// puerto: es `LEGIBLE` cuando hay un datagrama).
+    pub fn canal(&self) -> &Canal {
+        &self.canal
+    }
+
+    /// Envía un datagrama sin esperar su resultado. Si no se pudo enviar (sin
+    /// enlace, sin ruta…), el motivo llega después como error de la próxima
+    /// lectura (`recibir`/`leer`). Para saberlo al momento, `Cliente::enviar_udp`.
+    pub fn enviar_a(&self, destino: Ip4, puerto: u16, datos: &[u8]) -> Result<(), ErrorRed> {
+        self.enviar_por(0, destino, puerto, datos)
+    }
+
+    /// Como `enviar_a`, forzando la interfaz (`0` = por ruta).
+    pub fn enviar_por(&self, interfaz: u16, destino: Ip4, puerto: u16, datos: &[u8]) -> Result<(), ErrorRed> {
+        if datos.len() > MAX_CARGA_UDP {
+            return Err(ErrorRed::DatagramaGrande);
+        }
+        let cabecera = CabeceraDatagrama {
+            tipo: tipo_datagrama::ENVIAR,
+            puerto,
+            direccion: destino,
+            interfaz,
+            ..CabeceraDatagrama::default()
+        };
+        let mut bytes = Vec::with_capacity(size_of::<CabeceraDatagrama>() + datos.len());
+        bytes.extend_from_slice(bytes_de(&cabecera));
+        bytes.extend_from_slice(datos);
+        self.canal.escribir(&bytes).map_err(ErrorRed::from)
+    }
+
+    /// Espera un datagrama hasta el plazo (instante monotónico absoluto).
+    /// Un aviso de error de un envío anterior sale como `Err`.
+    pub fn recibir(&self, plazo: Instante) -> Result<Datagrama, ErrorRed> {
+        leer_datagrama(self.canal.esperar_mensaje(plazo)?)
+    }
+
+    /// Lee un datagrama si ya llegó (`Sistema(DebeEsperar)` si no).
+    pub fn leer(&self) -> Result<Datagrama, ErrorRed> {
+        leer_datagrama(self.canal.leer()?)
+    }
+}
+
+/// Una interfaz que maneja quien la registró: el extremo del canal de tramas.
+#[derive(Debug)]
+pub struct InterfazExterna {
+    id: u32,
+    canal: Canal,
+}
+
+impl InterfazExterna {
+    /// El id que le dio el servicio (el de `InfoInterfaz::id`).
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// El canal de tramas (para esperarlo junto con otras cosas en un puerto).
+    pub fn canal(&self) -> &Canal {
+        &self.canal
+    }
+
+    /// Entrega al servicio una trama Ethernet que llegó por el medio.
+    pub fn entregar_trama(&self, trama: &[u8]) -> Result<(), ErrorRed> {
+        let cabecera = CabeceraTrama { tipo: tipo_trama::TRAMA, ..CabeceraTrama::default() };
+        let mut bytes = Vec::with_capacity(size_of::<CabeceraTrama>() + trama.len());
+        bytes.extend_from_slice(bytes_de(&cabecera));
+        bytes.extend_from_slice(trama);
+        self.canal.escribir(&bytes).map_err(ErrorRed::from)
+    }
+
+    /// Informa el estado del enlace del medio: `duplex` 0 no se sabe, 1
+    /// medio, 2 completo; velocidad en Mbit/s (0 si no se sabe).
+    pub fn informar_enlace(&self, arriba: bool, velocidad: u16, duplex: u8) -> Result<(), ErrorRed> {
+        let valor = u32::from(arriba) | (u32::from(duplex & 3) << 8) | (u32::from(velocidad) << 16);
+        let cabecera = CabeceraTrama { tipo: tipo_trama::ENLACE, _relleno: 0, valor };
+        self.canal.escribir(bytes_de(&cabecera)).map_err(ErrorRed::from)
+    }
+
+    fn trama_de(m: Mensaje) -> Result<Option<Vec<u8>>, ErrorRed> {
+        let cabecera = leer::<CabeceraTrama>(&m.datos).map_err(|_| ErrorRed::Formato)?;
+        if cabecera.tipo != tipo_trama::TRAMA {
+            return Ok(None);
+        }
+        Ok(Some(m.datos[size_of::<CabeceraTrama>()..].to_vec()))
+    }
+
+    /// Espera una trama que el servicio quiere sacar por el medio.
+    pub fn esperar_trama(&self, plazo: Instante) -> Result<Vec<u8>, ErrorRed> {
+        loop {
+            if let Some(t) = Self::trama_de(self.canal.esperar_mensaje(plazo)?)? {
+                return Ok(t);
+            }
+        }
+    }
+
+    /// La próxima trama para el medio si ya hay una (`Sistema(DebeEsperar)`
+    /// si no).
+    pub fn leer_trama(&self) -> Result<Vec<u8>, ErrorRed> {
+        loop {
+            if let Some(t) = Self::trama_de(self.canal.leer()?)? {
+                return Ok(t);
+            }
+        }
+    }
+}

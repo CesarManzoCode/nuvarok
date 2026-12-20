@@ -1,0 +1,30 @@
+//! Red de modo usuario: el protocolo del servicio `red`, su cliente, los
+//! formatos de la red y el manejador del Ethernet Realtek RTL8168/8111.
+//!
+//! El servicio (`main.rs`, `servicio.rs`, `pila.rs`) maneja el Ethernet
+//! integrado, acepta interfaces que le entregue otro programa por un canal de
+//! tramas (el celular por RNDIS, en `usuario/usb`), corre una pila IPv4 mínima
+//! (ARP, IPv4, ICMP eco, UDP y cliente DHCP, con tabla de rutas y DNS recibido
+//! por DHCP) y atiende a sus clientes por un canal de nombre `red`.
+//! Declaración: `docs/declaraciones/red.md`.
+//!
+//! - `protocolo`: operaciones, motivos y la forma en bytes de todo lo que
+//!   viaja por los canales (conexión, tramas de una interfaz externa y
+//!   sockets UDP).
+//! - `cliente`: `Cliente` sobre un canal con el servicio, `Socket`,
+//!   `InterfazExterna`, `Suscripcion` y `ErrorRed`.
+//! - `trama`: Ethernet, ARP, IPv4, ICMP, UDP y DHCP como funciones puras
+//!   sobre bytes.
+//! - `rtl8168`: el manejador del Ethernet (lo usa el servicio).
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod cliente;
+pub mod protocolo;
+pub mod rtl8168;
+pub mod trama;
+
+pub use cliente::{Cliente, ConfigFija, Datagrama, ErrorRed, InterfazExterna, OpcionesPing, RespuestaPing, Socket, Suscripcion};
+pub use protocolo::{InfoInterfaz, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR};

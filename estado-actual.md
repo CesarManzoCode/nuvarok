@@ -165,6 +165,9 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Política de energía en modo usuario (`politica-energia`, I-018)
 - [x] Administrador de aparatos y vigilancia de presencia (`administrador`, `aparatos`, I-020, E-023, E-024)
 
+### Piezas agregadas el 2026-12-20
+- [x] Red en modo usuario: manejador del Ethernet Realtek RTL8168/8111, pila IPv4 (ARP, ICMP, UDP, DHCP), servicio con sockets UDP e interfaces externas (`red`, I-028)
+
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU
 - [x] RCU
