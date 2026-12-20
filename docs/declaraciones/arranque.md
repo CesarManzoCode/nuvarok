@@ -157,6 +157,11 @@ la pila.
   vez, con las interrupciones apagadas y la identidad del firmware en CR3.
   Imprimir sigue siendo posible porque la consola solo escribe en el
   framebuffer.
+- Cada llamada al firmware del tramo final (`GetMemoryMap`, `ExitBootServices`
+  y el apagado de interrupciones) se anuncia en pantalla antes y muestra su
+  resultado después, para que un congelamiento diga dónde ocurrió
+  ([E-006](../errores/E-006.md)). Esas líneas no cambian el mapa ni la llave
+  porque la consola solo escribe en el framebuffer.
 - La cota de tablas de la zona EFI sale del mapa previo
   (`ejecucion::paginas_de_tablas`). Si el firmware creara regiones de
   ejecución entre ese mapa y el final y no alcanzaran, el paso de servicios de
