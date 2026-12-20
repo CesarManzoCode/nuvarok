@@ -23,6 +23,7 @@ pub mod avisos;
 pub mod azar;
 pub mod consola;
 pub mod cpu;
+pub mod depurador;
 pub mod efi;
 pub mod energia;
 pub mod fallos;
@@ -105,6 +106,8 @@ pub extern "C" fn entrada_nucleo(info: &'static InfoArranque) -> ! {
     medicion::iniciar(info);
     medicion::iniciar_cpu();
     fallos::vigilante::iniciar_cpu();
+    // Depurador del núcleo, solo si la opción `depurador` lo pide.
+    depurador::iniciar(info);
     exigir("ioapic", cpu::ioapic::iniciar());
 
     // Intérprete AML: apagado, suspensión, rutas de interrupción PCI y estados
@@ -180,6 +183,7 @@ pub fn entrada_secundaria(indice: usize) -> ! {
     exigir("reloj (CPU secundaria)", reloj::iniciar_cpu());
     medicion::iniciar_cpu();
     fallos::vigilante::iniciar_cpu();
+    depurador::iniciar_cpu();
     exigir("tareas (CPU secundaria)", tareas::iniciar_cpu());
     virtualizacion::iniciar_cpu();
     crate::depurar!("smp: CPU {} lista para planificar", indice);

@@ -199,6 +199,7 @@ tabla_de_llamadas! {
     EfiVariableSiguiente => efi::efi_variable_siguiente,
     EfiVariableBorrar => efi::efi_variable_borrar,
     EfiVariablesInfo => efi::efi_variables_info,
+    DepuradorProbar => medicion::depurador_probar,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

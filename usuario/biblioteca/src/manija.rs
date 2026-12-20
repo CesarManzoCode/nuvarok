@@ -20,7 +20,7 @@ use core::slice;
 use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores, InfoAparato,
     InfoEnergia, InfoGrupo, InfoHilo, InfoManija, InfoPantalla, InfoProceso, InfoRegion, Instante,
-    MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria, OperacionPaginador,
+    MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria, OperacionPaginador,
     PlataformaInterrupcion, PoliticaFrecuencia, RegistrosDepuracion, RegistrosGenerales,
     SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad, GuidEfi, InfoVariablesEfi,
 };
@@ -1341,6 +1341,12 @@ impl Recurso {
     /// Lee eventos de traza de una CPU; devuelve los bytes escritos.
     pub fn traza_leer(&self, cpu: u32, destino: &mut [u8]) -> Result<usize, Error> {
         llamada::traza_leer(self.en_bruto(), cpu, destino)
+    }
+
+    /// Pone, dispara y quita puntos de parada del núcleo en la CPU actual,
+    /// sin detener la máquina.
+    pub fn depurador_probar(&self) -> Result<PruebaDepurador, Error> {
+        llamada::depurador_probar(self.en_bruto())
     }
 
     /// Crea una máquina virtual.

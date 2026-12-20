@@ -196,7 +196,11 @@ en bruto: `temporizador_una_vez(cuenta)`, `temporizador_detener()`,
 memoria dinámica; en la CPU actual se llama directo; mientras espera atiende
 las peticiones que le llegan), `llamar_en_todas`, `reprogramar(cpu)`,
 `parar_las_demas()` (IPI 0xF3 y NMI de respaldo), `parada_solicitada()`,
-`detener_esta_cpu()`.
+`detener_esta_cpu()`. Pausa reanudable para el depurador del núcleo:
+`pausar_las_demas() -> usize` (NMI a cada CPU en línea, espera 100 ms,
+devuelve cuántas no llegaron), `reanudar_las_demas()`, `pausa_activa()`,
+`tomar_pausa_pedida()` (la usa `fallos::nmi`), `marcar_en_pausa(bool)`,
+`esta_en_pausa(cpu)`.
 
 ### `usuario`
 `unsafe copiar_desde_usuario`, `unsafe copiar_a_usuario`, `leer_u32_usuario`,

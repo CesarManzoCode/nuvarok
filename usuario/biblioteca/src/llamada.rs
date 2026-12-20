@@ -21,7 +21,7 @@ use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores,
     ElementoEspera, EstadoHuesped, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo, InfoManija,
     InfoPantalla, InfoProceso, InfoRegion, Instante, Llamada, LlamadaCanal, ManijaEnMensaje,
-    MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria,
+    MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria,
     OperacionPaginador, Paquete, PlataformaInterrupcion, PoliticaFrecuencia, SalidaHuesped,
     SalidaInvitado, Suspension, TipoRecurso, resultado, GuidEfi, InfoVariablesEfi, NombreVariableEfi,
 };
@@ -1812,6 +1812,14 @@ pub fn contadores_controlar(contadores: Bruta, habilitar: bool) -> Result<(), Er
         habilitar as u64
     )
     .nada()
+}
+
+/// Pone, dispara y quita puntos de parada del núcleo en la CPU actual, sin
+/// detener la máquina.
+pub fn depurador_probar(recurso: Bruta) -> Result<PruebaDepurador, Error> {
+    let mut prueba = PruebaDepurador::default();
+    sys!(Llamada::DepuradorProbar, recurso as u64, dir_mut(&mut prueba)).nada()?;
+    Ok(prueba)
 }
 
 /// Activa puntos de traza del núcleo.

@@ -440,7 +440,7 @@ fn cadena(d: &Datos, s: &mut Salida) -> fmt::Result {
 
 /// Escribe la cadena de llamadas desde `inicio`. Con `saltar_internos` omite los marcos
 /// iniciales del propio camino de fallos.
-fn escribir_cadena(w: &mut dyn Write, inicio: &Inicio, maximo: usize, saltar_internos: bool) -> fmt::Result {
+pub(super) fn escribir_cadena(w: &mut dyn Write, inicio: &Inicio, maximo: usize, saltar_internos: bool) -> fmt::Result {
     let hay_simbolos = simbolos::disponible();
     let mut internos = saltar_internos;
     let mut visibles = 0usize;
