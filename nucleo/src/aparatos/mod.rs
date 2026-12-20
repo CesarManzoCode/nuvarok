@@ -12,6 +12,7 @@ pub mod clases;
 pub mod dma;
 pub mod ecam;
 mod enumeracion;
+mod firmware;
 pub mod grupos;
 pub mod interrupcion;
 pub mod iommu;
@@ -94,6 +95,7 @@ pub fn iniciar() -> Result<(), Error> {
     for f in lista.iter_mut() {
         f.del_sistema = es_del_sistema(f);
     }
+    firmware::quitar_controladores(&lista);
     let preparacion = iommu::preparar(&mut lista);
     let calculados = match grupos::calcular(&mut lista) {
         Ok(g) => g,
