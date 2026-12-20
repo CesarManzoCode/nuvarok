@@ -61,6 +61,10 @@ fn principal(mut inicio: Inicio) -> i64 {
     let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
     pruebas::aparatos::ejecutar(&mut informe, &ctx, administrador.as_mut());
+    // El servicio USB toma los controladores xHCI por el administrador; va
+    // después de la prueba de avisos, que cuenta las entregas del núcleo. Queda
+    // corriendo hasta el final.
+    let _usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.

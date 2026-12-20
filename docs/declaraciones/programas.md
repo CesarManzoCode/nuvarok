@@ -21,8 +21,8 @@ Carga del primer programa (`inicio`) desde el paquete de arranque, escrita el
 2026-12-19, y carga de un static-pie en el espacio de cualquier proceso
 pedida desde modo usuario con `ProcesoCargar` (el mismo día, para que
 `inicio` arranque los servicios del paquete, como
-[politica-energia](politica-energia.md) y [administrador](administrador.md),
-y el [cargador-dinamico](cargador-dinamico.md)); las dos usan el mismo
+[politica-energia](politica-energia.md), [administrador](administrador.md) y
+[usb](usb.md), y el [cargador-dinamico](cargador-dinamico.md)); las dos usan el mismo
 cargador. `ProcesoCargar` es la parte del núcleo del mecanismo único con que
 un programa arranca otro ([D-017](../decisiones/D-017.md),
 [E-002](../errores/E-002.md)); el resto (proceso, hilo, mensaje inicial,
@@ -222,6 +222,6 @@ USB:
   desplazamiento fuera de la memoria (`FueraDeRango`) y un largo 0
   (`ArgumentoInvalido`); `politica-energia.elf` se lanza con su canal y dos
   recursos y responde por su canal.
-- `inicio`, secciones «cargador dinámico» y «administrador de aparatos»:
+- `inicio`, secciones «cargador dinámico», «administrador de aparatos» y «USB»:
   `ProcesoCargar` en un proceso vacío (y el rechazo de un programa con
-  intérprete), y los dos servicios lanzados con `lanzar`.
+  intérprete), y los servicios lanzados con `lanzar`.

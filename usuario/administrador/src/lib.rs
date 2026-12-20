@@ -427,6 +427,12 @@ impl Cliente {
         Ok(Aparato::desde_manija(recibida.manija))
     }
 
+    /// Entrega el canal de la conexión (para dárselo a otro programa que
+    /// hable con el servicio, como el servicio USB).
+    pub fn en_canal(self) -> Canal {
+        self.canal
+    }
+
     /// Abre otra conexión con el servicio (para darla a otro programa).
     pub fn conectar(&self) -> Result<Cliente, Error> {
         let (nuestro, suyo) = Canal::crear()?;

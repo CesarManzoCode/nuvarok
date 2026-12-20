@@ -1,0 +1,159 @@
+//! Capa de clases USB: lo que sabe de una clase de aparato (HID, y después lo
+//! que se agregue: el RNDIS del celular, almacenamiento…) vive aquí, separado
+//! del controlador. La capa del controlador (`xhci`) enumera, direcciona y
+//! configura; esta capa decide qué interfaces atiende cada clase y qué hace
+//! con lo que llega por sus endpoints.
+//!
+//! # Cómo se agrega una clase
+//! 1. Un módulo nuevo en `clases/` con un tipo que implemente `Clase`
+//!    (`reconocer` dice qué interfaces reclama; `crear` arma su manejador) y
+//!    otro que implemente `Manejador` (lo que hace con cada transferencia).
+//! 2. Una línea en `registro()` de este archivo.
+//!
+//! Nada más cambia: el controlador agrega los endpoints de las interfaces
+//! reclamadas a la configuración, pone la configuración en el aparato y llama
+//! `Manejador::iniciar`.
+//!
+//! # Contrato
+//! - Todo corre en el hilo del servicio. Un manejador no debe quedarse
+//!   esperando: `ContextoClase::control` bloquea (con plazo) pero es lo único
+//!   que lo hace; bulk e interrupción son asíncronas y terminan en
+//!   `Manejador::completada`.
+//! - `ContextoClase::armar_periodica` deja una transferencia de entrada de
+//!   interrupción (o bulk) armada para siempre: cada vez que termina, llega
+//!   `completada` con los datos y el controlador la vuelve a armar solo.
+//!   `recibir` y `enviar` arman una sola transferencia; terminan con la
+//!   `id` que se les dio.
+//! - Al desconectar el aparato se llama `desconectado` una vez; después no
+//!   llega nada más. Las transferencias que seguían armadas se descartan.
+//! - Los eventos de entrada (`ContextoClase::publicar`) llegan a los
+//!   suscriptores del servicio.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use biblioteca::tiempo::Instante;
+use usb::EventoUsb;
+
+use crate::descriptores::{ConfiguracionUsb, SolicitudControl};
+use crate::error::R;
+
+pub mod hid;
+pub mod hid_reporte;
+
+/// Lo que se sabe de un aparato al ofrecérselo a las clases.
+#[derive(Clone, Debug, Default)]
+pub struct InfoDispositivo {
+    /// `EntradaUsb::id`.
+    pub id: u32,
+    pub controlador: u8,
+    pub ranura: u8,
+    /// `usb::velocidad::*`.
+    pub velocidad: u8,
+    pub fabricante: u16,
+    pub producto: u16,
+    pub bcd_usb: u16,
+    pub bcd_dispositivo: u16,
+    pub clase: u8,
+    pub subclase: u8,
+    pub protocolo: u8,
+    pub cadena_producto: String,
+    pub cadena_fabricante: String,
+}
+
+/// Lo que una clase reclama: las interfaces de un manejador, cada una con su
+/// configuración alterna. El controlador agrega sus endpoints.
+#[derive(Clone, Debug, Default)]
+pub struct Reclamo {
+    /// `(número de interfaz, configuración alterna)`.
+    pub interfaces: Vec<(u8, u8)>,
+}
+
+impl Reclamo {
+    pub fn de_una(numero: u8) -> Reclamo {
+        Reclamo { interfaces: vec![(numero, 0)] }
+    }
+}
+
+/// Una transferencia asíncrona que terminó.
+#[derive(Clone, Debug)]
+pub struct Completada {
+    /// `bEndpointAddress` del endpoint.
+    pub endpoint: u8,
+    /// La que se dio al armarla (0 en las periódicas).
+    pub id: u64,
+    /// Código de finalización del controlador (`xhci::regs::codigo`).
+    pub codigo: u8,
+    /// Entrada: los bytes recibidos. Salida: vacío.
+    pub datos: Vec<u8>,
+    /// Bytes que se transfirieron.
+    pub transferidos: usize,
+}
+
+impl Completada {
+    /// Terminó bien (con éxito o con un paquete corto).
+    pub fn bien(&self) -> bool {
+        self.codigo == crate::xhci::regs::codigo::EXITO || self.codigo == crate::xhci::regs::codigo::PAQUETE_CORTO
+    }
+}
+
+/// Lo que el controlador da a un manejador para actuar sobre su aparato.
+pub trait ContextoClase {
+    /// El aparato.
+    fn aparato(&self) -> &InfoDispositivo;
+    /// Una transferencia de control en el endpoint 0; espera su fin (3 s como
+    /// mucho). Si `solicitud` es de entrada, `max_entrada` es lo máximo que se
+    /// pide y se devuelve lo recibido; si es de salida, `salida` son los datos.
+    fn control(&mut self, solicitud: SolicitudControl, salida: &[u8], max_entrada: usize) -> R<Vec<u8>>;
+    /// Deja armada una transferencia de entrada en el endpoint (de
+    /// interrupción o bulk) que se vuelve a armar cada vez que termina.
+    fn armar_periodica(&mut self, endpoint: u8, largo: usize) -> R<()>;
+    /// Arma una transferencia de salida (interrupción o bulk).
+    fn enviar(&mut self, endpoint: u8, datos: &[u8], id: u64) -> R<()>;
+    /// Arma una transferencia de entrada, una sola vez.
+    fn recibir(&mut self, endpoint: u8, largo: usize, id: u64) -> R<()>;
+    /// Cancela lo armado en el endpoint (y deja de rearmar la periódica).
+    fn cancelar(&mut self, endpoint: u8) -> R<()>;
+    /// Manda un evento a los suscriptores.
+    fn publicar(&mut self, evento: EventoUsb);
+    /// Anota una línea en el registro del servicio.
+    fn anotar(&mut self, texto: String);
+}
+
+/// Una clase de aparato.
+pub trait Clase {
+    /// Nombre corto, para el registro.
+    fn nombre(&self) -> &'static str;
+    /// Qué interfaces de la configuración reclama (un `Reclamo` por manejador).
+    fn reconocer(&self, aparato: &InfoDispositivo, configuracion: &ConfiguracionUsb) -> Vec<Reclamo>;
+    /// Arma el manejador de un reclamo. Todavía no hay endpoints configurados:
+    /// lo que haga falta pedirle al aparato va en `Manejador::iniciar`.
+    fn crear(&self, aparato: &InfoDispositivo, configuracion: &ConfiguracionUsb, reclamo: &Reclamo) -> R<Box<dyn Manejador>>;
+}
+
+/// Lo que atiende un aparato (una o más interfaces).
+pub trait Manejador {
+    /// Nombre para mostrar (`hid-teclado`).
+    fn nombre(&self) -> String;
+    /// El aparato ya está configurado y sus endpoints andan: se arman las
+    /// transferencias. Si devuelve un error, el manejador se descarta.
+    fn iniciar(&mut self, ctx: &mut dyn ContextoClase) -> R<()>;
+    /// Terminó una transferencia armada por este manejador.
+    fn completada(&mut self, ctx: &mut dyn ContextoClase, completada: Completada);
+    /// Cuándo quiere que se lo llame (`tic`), si quiere.
+    fn plazo(&self) -> Option<Instante> {
+        None
+    }
+    /// Pasó el plazo de `plazo()`.
+    fn tic(&mut self, _ctx: &mut dyn ContextoClase, _ahora: Instante) {}
+    /// El aparato se desconectó.
+    fn desconectado(&mut self, _ctx: &mut dyn ContextoClase) {}
+}
+
+/// Las clases que el servicio conoce, en orden de preferencia. Aquí se
+/// agrega la próxima (por ejemplo `rndis::ClaseRndis`).
+pub fn registro() -> Vec<Box<dyn Clase>> {
+    vec![Box::new(hid::ClaseHid)]
+}

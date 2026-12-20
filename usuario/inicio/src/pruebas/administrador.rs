@@ -43,6 +43,11 @@ pub struct Prueba {
 }
 
 impl Prueba {
+    /// Abre otra conexión con el servicio (para dársela a otro programa).
+    pub fn conectar(&self) -> Result<Cliente, Falla> {
+        self.cliente.conectar().en("administrador: CONECTAR")
+    }
+
     /// Pide al servicio el aparato con esa dirección, por su nombre.
     pub fn obtener(&self, direccion: u32) -> Result<(Aparato, String), Falla> {
         let e = self
