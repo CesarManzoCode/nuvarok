@@ -1,8 +1,8 @@
 //! Interfaz general de un aparato de bloques: algo que guarda una cantidad
 //! fija de bloques del mismo tamaño y los lee y escribe enteros por número.
 //!
-//! La implementan los manejadores de almacenamiento (la pieza del disco, que
-//! aún no existe) y `DiscoMemoria`, un disco hecho de memoria. La usan los
+//! La implementan los manejadores de almacenamiento (la pieza del disco,
+//! `disco::Bloques`) y `DiscoMemoria`, un disco hecho de memoria. La usan los
 //! sistemas de archivos (`usuario/fat`), que no saben qué hay debajo.
 //!
 //! No reserva memoria ni depende de nada del núcleo: sirve igual dentro de un

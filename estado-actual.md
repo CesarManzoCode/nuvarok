@@ -165,6 +165,9 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Política de energía en modo usuario (`politica-energia`, I-018)
 - [x] Administrador de aparatos y vigilancia de presencia (`administrador`, `aparatos`, I-020, E-023, E-024)
 
+### Piezas agregadas el 2026-12-20
+- [x] Manejador del disco SATA/AHCI de modo usuario, con GPT y servicio `disco` (`disco`, I-026); el administrador entrega el almacenamiento; sección de pruebas de solo lectura en `inicio`, aún sin probar en la máquina real
+
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU
 - [x] RCU

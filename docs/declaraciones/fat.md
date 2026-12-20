@@ -41,7 +41,7 @@ dé un aparato de bloques.
 
 ### Aparato de bloques (`comun::bloques`)
 La interfaz general sobre la que trabaja, definida en `comun` para que la
-implementen la pieza del disco (cuando exista) y cualquier otro aparato:
+implementen la pieza [disco](disco.md) (`disco::Bloques`) y cualquier otro aparato:
 `AparatoBloques` con `tamano_bloque`, `cantidad_bloques`, `leer`, `escribir`,
 `vaciar` y `solo_lectura`, y su contrato (bloques enteros, potencia de dos de
 al menos 512, rangos comprobados sin tocar nada, `vaciar` vuelve con todo en
@@ -129,8 +129,9 @@ clústeres que tomó se devuelven y el archivo queda como estaba.
 - No lleva fechas de acceso al leer, no marca el volumen como «sucio» en la
   FAT, no interpreta el atributo de solo lectura de una entrada (lo guarda y
   lo devuelve) y no encoge directorios al borrar.
-- No toca ningún disco por su cuenta: solo se usa sobre
-  `DiscoMemoria`.
+- No toca ningún disco por su cuenta: la sección `fat` de `inicio` solo usa
+  `DiscoMemoria`, y la sección `disco` monta la partición EFI con
+  `disco::Bloques` de una conexión de solo lectura, que rechaza toda escritura.
 
 ## Se toca libremente
 - Los cuerpos de las funciones, mientras cumplan esta hoja.

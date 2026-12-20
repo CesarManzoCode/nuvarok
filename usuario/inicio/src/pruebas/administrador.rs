@@ -3,11 +3,13 @@
 //! `ProcesoCargar`, `HiloCrear`, `ProcesoDarManija`, `ProcesoIniciar`), se le pide la lista de aparatos de
 //! la máquina, se comprueba que los nombres son estables, se suscribe a sus
 //! avisos y a los del núcleo (`AparatoEventos`) y se comprueba su política
-//! (almacenamiento rechazado sin tocarlo). La entrega de un aparato por el
+//! (el puente del anfitrión y un nombre inexistente no se entregan; el
+//! almacenamiento solo se lista). La entrega de un aparato por el
 //! servicio la hace la prueba de aparatos (`uno_seguro`), y sus avisos de
 //! entrega y devolución se comprueban después con `avisos_de_la_entrega`: así
 //! ningún aparato se entrega dos veces y el núcleo no reinicia ninguno.
-//! Nunca se pide un aparato de almacenamiento ([D-012]).
+//! Esta sección no pide aparatos de almacenamiento: los toma el servicio
+//! `disco` por una conexión con el administrador (sección `disco`).
 
 use alloc::format;
 use alloc::string::String;
@@ -43,6 +45,17 @@ pub struct Prueba {
 }
 
 impl Prueba {
+    /// Abre otra conexión con el servicio y devuelve su extremo, para dárselo
+    /// a otro programa (por ejemplo, el servicio de disco).
+    pub fn conexion_para_otro(&self) -> Result<Canal, Falla> {
+        self.cliente.conectar_canal().en("administrador: CONECTAR")
+    }
+
+    /// La lista de aparatos del servicio tal como está ahora y su generación.
+    pub fn listar_actual(&self) -> Result<(Vec<EntradaAparato>, u64), Falla> {
+        self.cliente.listar().en("administrador: LISTAR")
+    }
+
     /// Pide al servicio el aparato con esa dirección, por su nombre.
     pub fn obtener(&self, direccion: u32) -> Result<(Aparato, String), Falla> {
         let e = self
@@ -73,7 +86,7 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial])
         prueba.suscripcion = Some(s);
         Ok(dice("le dio al servicio un extremo de canal para sus avisos", "aceptado"))
     });
-    informe.probar("Política: almacenamiento y puente del anfitrión no se entregan", || politica(&prueba));
+    informe.probar("Política: el almacenamiento se lista; puente del anfitrión y nombre inexistente no se entregan", || politica(&prueba));
     Some(prueba)
 }
 
@@ -233,14 +246,18 @@ fn estables(ctx: &Ctx, prueba: &Prueba) -> R {
 
 fn politica(prueba: &Prueba) -> R {
     let mut hechos: Vec<String> = Vec::new();
-    match prueba.lista.iter().find(|e| e.clase == CLASE_ALMACENAMIENTO && !e.desconocido()) {
-        Some(e) => match prueba.cliente.obtener(e.nombre()) {
-            Err(Error::SinDerechos) => hechos.push(format!("{} rechazado con SinDerechos sin tocarlo", e.nombre())),
-            Ok(_) => return Err(Falla::texto(format!("el servicio entregó {}, de almacenamiento", e.nombre()))),
-            Err(otro) => return Err(Falla::con_error(format!("OBTENER({}) debía dar SinDerechos", e.nombre()), otro)),
-        },
-        None => hechos.push(String::from("no hay aparatos de almacenamiento")),
+    // Del almacenamiento aquí
+    // solo se comprueba que figura en la lista y que no se entregó a nadie; lo
+    // pide el servicio `disco` en su sección.
+    let almacenamiento: Vec<&EntradaAparato> =
+        prueba.lista.iter().filter(|e| e.clase == CLASE_ALMACENAMIENTO && !e.desconocido()).collect();
+    for e in &almacenamiento {
+        exigir(!e.entregado(), || format!("{} ya estaba entregado antes de lanzar el servicio de disco", e.nombre()))?;
     }
+    hechos.push(format!(
+        "{} aparatos de almacenamiento listados y libres, sin negarse (los toma el servicio de disco)",
+        almacenamiento.len()
+    ));
     // Solo el puente del anfitrión (06:00), que el núcleo siempre trata como
     // del sistema y niega antes de tocar nada.
     if let Some(p) = prueba.lista.iter().find(|e| e.clase == 0x06 && e.subclase == 0x00 && !e.desconocido()) {

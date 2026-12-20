@@ -59,6 +59,9 @@ fn principal(mut inicio: Inicio) -> i64 {
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
     // pide a él el aparato que toma y después se comprueban sus avisos.
     let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
+    // El servicio de disco toma los controladores SATA por el administrador y
+    // solo lee: en esta sección solo lee.
+    pruebas::disco::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
     pruebas::aparatos::ejecutar(&mut informe, &ctx, administrador.as_mut());
 

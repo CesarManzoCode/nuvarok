@@ -9,7 +9,7 @@
 //! los pida por una conexión con el servicio.
 //!
 //! # Lo que decide este servicio (política de modo usuario)
-//! - No entrega aparatos de almacenamiento: todavía no hay quien los atienda.
+//! - Entrega los aparatos de almacenamiento a quien los pide: el servicio `disco`.
 //! - Las funciones de un mismo grupo de aislamiento van a una misma conexión:
 //!   el núcleo ve al servicio como dueño de todo lo que obtiene, así que la
 //!   regla del grupo (DMA entre ellas sin pasar por la IOMMU) la cumple aquí.
@@ -44,8 +44,6 @@ nv::programa!(principal);
 const CLAVE_NUCLEO: u64 = 1;
 /// Las conexiones usan claves desde aquí.
 const PRIMERA_CLAVE_CONEXION: u64 = 16;
-/// Clase PCI de almacenamiento.
-const CLASE_ALMACENAMIENTO: u8 = 0x01;
 
 /// Una conexión con un cliente.
 struct Conexion {
@@ -408,10 +406,6 @@ impl Servicio {
         let e = self.lista[i];
         if e.retirado() {
             return Err(Error::NoEncontrado);
-        }
-        // Todavía no hay quien atienda el almacenamiento.
-        if e.clase == CLASE_ALMACENAMIENTO {
-            return Err(Error::SinDerechos);
         }
         let ajeno = self.lista.iter().zip(&self.duenos).any(|(otro, &dueno)| {
             e.grupo != 0 && otro.grupo == e.grupo && dueno != 0 && dueno != clave
