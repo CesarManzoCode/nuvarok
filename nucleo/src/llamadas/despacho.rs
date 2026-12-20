@@ -203,6 +203,10 @@ tabla_de_llamadas! {
     ProcesoCargar => tareas::proceso_cargar,
     ProcesoDarManija => tareas::proceso_dar_manija,
     AparatoEventos => aparatos::aparato_eventos,
+    EnergiaAspm => energia::energia_aspm,
+    HibernacionPreparar => energia::hibernacion_preparar,
+    HibernacionLeer => energia::hibernacion_leer,
+    HibernacionTerminar => energia::hibernacion_terminar,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

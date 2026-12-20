@@ -96,6 +96,13 @@ su código ([D-035](../decisiones/D-035.md)).
   datos se copian al núcleo antes de llamar a `efi` (declaración `efi`).
   Escribir mira el largo contra `variable_efi::MAX_DATOS` antes de copiar.
 
+- `energia.rs`: sus llamadas están en la declaración [energia](energia.md);
+  `EnergiaAspm` (252) en [aspm](aspm.md) y `HibernacionPreparar`,
+  `HibernacionLeer` y `HibernacionTerminar` (253 a 255, recurso
+  `Hibernacion`, `TipoRecurso` 15) en [hibernacion](hibernacion.md).
+  `EnlaceAspm`, `PeticionHibernacion` e `InfoHibernacion` están en la lista
+  de `Plano`. Con ellas la tabla queda llena: `CANTIDAD_LLAMADAS` = 256.
+
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
 contratos.
@@ -126,4 +133,4 @@ contratos.
 fuera de la tabla) y muestra en pantalla lo que devuelve cada una y la cuenta
 de llamadas por CPU.
 
-Fecha de esta declaración: 2026-12-19.
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20.

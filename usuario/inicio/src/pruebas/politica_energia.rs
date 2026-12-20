@@ -201,7 +201,7 @@ fn describir(config: &Config) -> String {
         format!("{}", config.preferencia)
     };
     format!(
-        "perfil {}, preferencia {}, botón de encendido → {}, botón de reposo → {}, tapa → {}, inactividad → {} a los {} ms, suspensión S{}",
+        "perfil {}, preferencia {}, botón de encendido → {}, botón de reposo → {}, tapa → {}, inactividad → {} a los {} ms, suspensión S{}, enlaces PCIe: {}",
         perfil::nombre(config.perfil),
         preferencia,
         accion::nombre(config.accion_boton_encendido),
@@ -209,7 +209,8 @@ fn describir(config: &Config) -> String {
         accion::nombre(config.accion_tapa),
         accion::nombre(config.accion_inactividad),
         config.plazo_inactividad_ms,
-        config.estado_suspension
+        config.estado_suspension,
+        protocolo::aspm::nombre(config.aspm)
     )
 }
 
@@ -318,7 +319,7 @@ fn claves(ctx: &Ctx, estado: &Estado, detalle: &mut Vec<String>) -> R {
     let por_omision = Config::POR_OMISION;
     // Valor distinto, válido e inofensivo para cada clave (la acción por
     // inactividad es `bloquear`, que solo avisa, con el plazo por omisión).
-    let otros: [(u32, u64); 11] = [
+    let otros: [(u32, u64); 12] = [
         (clave::PREFERENCIA, 200),
         (clave::FRECUENCIA_FIJA, 100),
         (clave::ACCION_BOTON_ENCENDIDO, accion::BLOQUEAR),
@@ -330,6 +331,8 @@ fn claves(ctx: &Ctx, estado: &Estado, detalle: &mut Vec<String>) -> R {
         (clave::DESPERTAR_SEGUNDOS, 60),
         (clave::TAPA_IGNORA_INHIBICIONES, 0),
         (clave::BOTONES_IGNORAN_INHIBICIONES, 1),
+        // Apaga ASPM en todos los enlaces y al restaurar vuelve lo del firmware.
+        (clave::ASPM, protocolo::aspm::RENDIMIENTO),
     ];
     let mut fallo = None;
     for (c, otro) in otros {
@@ -374,12 +377,13 @@ fn claves(ctx: &Ctx, estado: &Estado, detalle: &mut Vec<String>) -> R {
     if let Some(f) = fallo {
         return Err(f);
     }
-    let rechazos: [(u32, u64, Error); 5] = [
+    let rechazos: [(u32, u64, Error); 6] = [
         (99, 1, Error::NoEncontrado),
         (clave::ACCION_TAPA, 7, Error::FueraDeRango),
         (clave::PLAZO_INACTIVIDAD_MS, 0, Error::FueraDeRango),
         (clave::PREFERENCIA, 300, Error::FueraDeRango),
         (clave::ESTADO_SUSPENSION, 0, Error::FueraDeRango),
+        (clave::ASPM, 4, Error::FueraDeRango),
     ];
     for (c, valor, esperado) in rechazos {
         let resultado = cliente.fijar(c, valor);
@@ -395,7 +399,7 @@ fn claves(ctx: &Ctx, estado: &Estado, detalle: &mut Vec<String>) -> R {
     exigir(config == por_omision, || format!("al terminar no quedó la por omisión: {}", describir(&config)))?;
     Ok(dice(
         "fijó cada clave en otro valor, la leyó y la restauró; pidió valores y claves inválidos",
-        "todas cambian y vuelven; 5 rechazos con su error y nada cambiado",
+        "todas cambian y vuelven; 6 rechazos con su error y nada cambiado",
     ))
 }
 

@@ -9,6 +9,7 @@ pub mod dinamico;
 pub mod efi;
 pub mod excepciones;
 pub mod fat;
+pub mod hibernacion;
 pub mod huesped;
 pub mod manijas;
 pub mod mediciones;

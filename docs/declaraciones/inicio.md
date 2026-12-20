@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, aspm, hibernacion]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -143,7 +143,19 @@ por el código de salida del hijo.
   (`CONECTAR`) que se cuenta y se quita al cerrarse. Termina con la
   configuración por omisión y deja el servicio corriendo: desde ahí atiende
   los botones de energía. Las únicas acciones que pide o configura son
-  `bloquear` y `ninguna`.
+  `bloquear` y `ninguna`. La prueba de claves también fija `ASPM` en
+  rendimiento y la vuelve a firmware.
+- `hibernacion` (sección «energía: enlaces PCIe (ASPM) e hibernación (sin
+  hibernar)», después de `politica_energia`): con recursos `Energia` y
+  `Hibernacion` derivados del raíz, `EnergiaAspm` para consultar cada enlace,
+  aplicar «rendimiento» y «ahorro» devolviendo cada vez lo del firmware
+  (todo queda como al empezar) y sus rechazos; los rechazos de las llamadas
+  de hibernación; y una instantánea preparada con un hijo en bucle que
+  queda suspendido, su encabezado, índice y dos páginas de datos leídos y
+  comprobados con `comun::hibernacion`, y la cancelación con el hijo
+  corriendo otra vez. Nunca pide `ENTRAR` ni `APAGAR` y no escribe en ningún
+  disco. Detalle en las declaraciones [aspm](aspm.md) e
+  [hibernacion](hibernacion.md).
 - `mediciones`: `MedicionesSistema`, `MedicionesCpu` de cada CPU, contadores
   de rendimiento (instrucciones y ciclos de un bucle conocido), trazas
   (activar, leer cada CPU, desactivar), `DepuradorProbar` (int3, punto de
@@ -219,6 +231,11 @@ mide.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
   usan, por nombre, `cargador dinámico`, `politica_energia`, `fat` y
   `administrador`; ninguna sección los toma.
+- **`hibernacion` congela y descongela todos los procesos menos `inicio`**,
+  incluido el servicio `politica-energia` (que da su conformidad al aviso de
+  suspensión al leer sus eventos). Una falla entre preparar y cancelar
+  igual cancela: si la cancelación fallara, los procesos quedarían
+  congelados y el informe lo dice.
 - **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.

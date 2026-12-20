@@ -122,6 +122,13 @@ fn principal(mut inicio: Inicio) -> i64 {
             e
         ),
     }
+    // ASPM: si el usuario no eligió, los enlaces quedan como los dejó el
+    // firmware y no se pide nada al núcleo.
+    if servicio.config.aspm != protocolo::aspm::FIRMWARE
+        && let Err(e) = servicio.aplicar_aspm()
+    {
+        eprintln!("politica-energia: no se pudo aplicar el ahorro de los enlaces PCIe: {} ({:?})", e.nombre(), e);
+    }
     if let Err(e) = servicio.aplicar_politica() {
         if e != Error::NoSoportado {
             eprintln!(
@@ -216,6 +223,25 @@ impl Servicio {
         resultado
     }
 
+    /// Pide al núcleo la política de ASPM de la configuración y anota el
+    /// resultado. `Hardware` (algún enlace quedó distinto) cuenta como hecho:
+    /// el registro del núcleo dice cuál.
+    fn aplicar_aspm(&mut self) -> Result<(), Error> {
+        let resultado = self.energia.aspm(self.config.aspm as u32, &mut []);
+        let r = match resultado {
+            Ok(enlaces) => {
+                self.vivo.aspm_enlaces = enlaces as u64;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        self.vivo.aspm_error = numero_error(r);
+        match r {
+            Err(Error::Hardware) => Ok(()),
+            otro => otro,
+        }
+    }
+
     /// Cambia una clave. Si toca la frecuencia, la aplica; si el núcleo la
     /// rechaza, la configuración vuelve a como estaba y se reaplica.
     fn fijar(&mut self, clave_pedida: u32, valor: u64) -> Result<(), Error> {
@@ -229,6 +255,13 @@ impl Servicio {
             if let Err(e) = self.aplicar_politica() {
                 self.config = anterior;
                 let _ = self.aplicar_politica();
+                return Err(e);
+            }
+        }
+        if clave_pedida == clave::ASPM && valor != anterior.aspm {
+            if let Err(e) = self.aplicar_aspm() {
+                self.config = anterior;
+                let _ = self.aplicar_aspm();
                 return Err(e);
             }
         }

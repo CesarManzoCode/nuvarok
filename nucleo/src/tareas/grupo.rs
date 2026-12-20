@@ -492,6 +492,27 @@ impl Grupo {
         vivos
     }
 
+    /// Todos los procesos vivos del grupo y de sus descendientes, para
+    /// recorrer toda la máquina (congelar para hibernar). Sin memoria para
+    /// las listas devuelve `SinMemoria`: nunca una lista incompleta.
+    pub fn procesos_de_todo(self: &Arc<Self>) -> Result<Vec<Arc<Proceso>>, Error> {
+        let mut resultado: Vec<Arc<Proceso>> = Vec::new();
+        let mut pendientes: Vec<Arc<Grupo>> = Vec::new();
+        pendientes.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+        pendientes.push(self.clone());
+        while let Some(g) = pendientes.pop() {
+            {
+                let lista = g.lista_procesos.lock();
+                resultado.try_reserve(lista.len()).map_err(|_| Error::SinMemoria)?;
+                resultado.extend(lista.iter().filter_map(Weak::upgrade));
+            }
+            let hijos = g.hijos.lock();
+            pendientes.try_reserve(hijos.len()).map_err(|_| Error::SinMemoria)?;
+            pendientes.extend(hijos.iter().filter_map(Weak::upgrade));
+        }
+        Ok(resultado)
+    }
+
     /// Termina todos los procesos del grupo y de sus descendientes; desde
     /// ahora no acepta procesos nuevos.
     pub fn terminar(&self, codigo: i64) {

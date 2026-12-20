@@ -165,6 +165,10 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Política de energía en modo usuario (`politica-energia`, I-018)
 - [x] Administrador de aparatos y vigilancia de presencia (`administrador`, `aparatos`, I-020, E-023, E-024)
 
+### Piezas agregadas el 2026-12-20
+- [x] Ahorro de energía de los enlaces PCIe (ASPM) con política elegida desde `politica-energia` (`aspm`, I-024)
+- [x] Hibernación (S4): instantánea en el núcleo, formato compartido y restauración en el cargador UEFI; falta el programa que escribe la imagen en el disco (`hibernacion`, I-024)
+
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU
 - [x] RCU

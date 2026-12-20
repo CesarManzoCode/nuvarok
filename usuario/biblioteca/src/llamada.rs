@@ -1755,6 +1755,48 @@ pub fn energia_info(recurso: Bruta) -> Result<InfoEnergia, Error> {
     Ok(info)
 }
 
+/// `EnergiaAspm`: aplica `politica` (`politica_aspm::*`; `CONSULTAR` solo
+/// lee) y escribe el estado de cada enlace en `destino`. Devuelve cuántos
+/// enlaces hay (pueden ser más que `destino.len()`). `Hardware` si algún
+/// enlace quedó distinto de lo pedido (los datos igual se escriben).
+pub fn energia_aspm(recurso: Bruta, politica: u32, destino: &mut [interfaz::EnlaceAspm]) -> Result<usize, Error> {
+    sys!(
+        Llamada::EnergiaAspm,
+        recurso as u64,
+        politica as u64,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .tamano()
+}
+
+/// `HibernacionPreparar`: congela, toma la instantánea y la deja lista para
+/// leer. Vuelve con `estado_hibernacion::TOMADA`, o con `RESTAURADA` en el
+/// sistema restaurado desde la imagen.
+pub fn hibernacion_preparar(recurso: Bruta, peticion: &interfaz::PeticionHibernacion) -> Result<interfaz::InfoHibernacion, Error> {
+    let mut info = interfaz::InfoHibernacion::default();
+    sys!(Llamada::HibernacionPreparar, recurso as u64, dir(peticion), dir_mut(&mut info)).nada()?;
+    Ok(info)
+}
+
+/// `HibernacionLeer`: copia la imagen desde `desplazamiento`; 0 al final.
+pub fn hibernacion_leer(recurso: Bruta, desplazamiento: u64, destino: &mut [u8]) -> Result<usize, Error> {
+    sys!(
+        Llamada::HibernacionLeer,
+        recurso as u64,
+        desplazamiento,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .tamano()
+}
+
+/// `HibernacionTerminar`: `modo_hibernacion::CANCELAR`, `ENTRAR` o `APAGAR`
+/// (estos dos no vuelven si funcionan).
+pub fn hibernacion_terminar(recurso: Bruta, modo: u32) -> Result<(), Error> {
+    sys!(Llamada::HibernacionTerminar, recurso as u64, modo as u64).nada()
+}
+
 /// Evento con `senales::ENERGIA`; los eventos se leen con `energia_eventos`.
 pub fn energia_eventos_obtener(recurso: Bruta) -> Result<Bruta, Error> {
     sys!(Llamada::EnergiaEventosObtener, recurso as u64).manija()

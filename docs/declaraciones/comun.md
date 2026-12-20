@@ -19,7 +19,8 @@ zonas_protegidas:
 
 Código que comparten el cargador, el núcleo y los programas. Esta declaración
 cubre `fuente`, `texto`, `elf`, `nombres` y `bloques`. `arranque` y `llamadas` están
-declaradas con el núcleo (ver `nucleo`).
+declaradas con el núcleo (ver `nucleo`); `hibernacion`, en la declaración
+[hibernacion](hibernacion.md).
 
 ## Qué hace y qué promete
 
@@ -74,6 +75,17 @@ cuando exista) y la usan los sistemas de archivos ([fat](fat.md)).
   `AsRef<[u8]> + AsMut<[u8]>`), de lectura y escritura o de solo lectura
   (`nuevo_solo_lectura`, cuyas escrituras son `SoloLectura`), con cuenta de
   bloques leídos y escritos; `en_datos` devuelve la memoria.
+
+### `hibernacion`
+Formato de la imagen de hibernación y de su partición, sin memoria dinámica
+ni nada del núcleo: lo comparten el núcleo, el cargador y el programa que
+escribe la imagen. `GUID_PARTICION`, firmas, `Encabezado` (`leer`,
+`como_bytes`, `crc_calculado`, `sellar`, `validar`), `EntradaIndice`,
+`Buzon`, CRC32 (`crc32_iniciar`, `crc32_continuar`, `crc32_terminar`,
+`crc32`), `suma_pagina`, `TramoMapa` con las huellas del mapa de memoria
+(`huella_acpi`, `huella_ejecucion`, `huella_reservada`) y
+`paginas_de_pantalla`. Detalle y zona protegida en
+[hibernacion](hibernacion.md).
 
 ## Se toca libremente
 - Los dibujos de glifos, mientras sigan en la geometría de 8×16.
