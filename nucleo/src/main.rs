@@ -97,6 +97,8 @@ pub extern "C" fn entrada_nucleo(info: &'static InfoArranque) -> ! {
     // Servicios de ejecución de UEFI (respaldo del reinicio y del apagado):
     // leen la zona EFI de la tabla maestra y `InfoArranque`.
     tolerar("efi", efi::iniciar(info));
+    // Lo del arranque que debe ser igual al restaurar una imagen de hibernación.
+    energia::hibernacion::anotar_arranque(info);
 
     // Tablas ACPI, APIC local, pilas IST con guarda y relojes.
     exigir("acpi", acpi::iniciar(info.rsdp));

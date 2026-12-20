@@ -3,7 +3,7 @@ id: politica-energia
 tipo: declaracion
 capa: pieza
 codigo: usuario/politica-energia
-depende_de: [comun, biblioteca, nucleo, energia, programas]
+depende_de: [comun, biblioteca, nucleo, energia, aspm, programas]
 decisiones: [D-009, D-011, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -68,6 +68,7 @@ y sin código ajeno ([D-011](../decisiones/D-011.md),
 | `DESPERTAR_SEGUNDOS` | 0..=u32 (0 = sin alarma) | 0 |
 | `TAPA_IGNORA_INHIBICIONES` | 0 o 1 | 1 |
 | `BOTONES_IGNORAN_INHIBICIONES` | 0 o 1 | 0 |
+| `ASPM` (13) | firmware 0, rendimiento 1, ahorro 2, ahorro máximo 3 (`protocolo::aspm`) | firmware |
 
 Perfil → `PoliticaFrecuencia` (modo, preferencia): ahorro (2, 255),
 equilibrado (0, 128), rendimiento (1, 0), fijo (3, 128) con
@@ -75,7 +76,16 @@ equilibrado (0, 128), rendimiento (1, 0), fijo (3, 128) con
 perfil. Cambiar `PERFIL`, `PREFERENCIA` o `FRECUENCIA_FIJA` pide al núcleo la
 política nueva solo si cambia; si el núcleo la rechaza, la configuración
 vuelve a la anterior, se vuelve a pedir la anterior y la orden devuelve el
-error del núcleo. Una clave que no existe da `NoEncontrado`; un valor fuera de
+error del núcleo. `ASPM` (ahorro de energía de los enlaces PCIe,
+declaración [aspm](aspm.md)) se pide al núcleo con `EnergiaAspm` al
+cambiar; si el núcleo la rechaza, vuelve la anterior igual que la
+frecuencia. `Hardware` (algún enlace quedó distinto; el registro del núcleo
+dice cuál) cuenta como hecho. Con `firmware` (lo de una máquina Linux
+normal sin elección, [D-009](../decisiones/D-009.md),
+[I-024](../investigacion/externa/I-024.md)) el servicio no pide nada al
+arrancar: los enlaces quedan como los dejó el firmware.
+`Vivo.aspm_error` y `Vivo.aspm_enlaces` guardan el último resultado. Una
+clave que no existe da `NoEncontrado`; un valor fuera de
 su rango, `FueraDeRango`, y nada cambia. Nada se guarda entre arranques (no
 hay disco todavía).
 

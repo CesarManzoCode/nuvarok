@@ -378,6 +378,23 @@ fn marco_de_indice(indice: u32) -> &'static Marco {
     g.marco(g.pfn_inicio + (indice - g.indice_base) as u64)
 }
 
+/// Recorre los tramos de RAM administrada, en orden de dirección:
+/// `f(primer_pfn, paginas)`. Sin candados ni memoria dinámica: sirve con las
+/// interrupciones apagadas y las demás CPU detenidas (la instantánea de la
+/// hibernación).
+pub fn recorrer_tramos(mut f: impl FnMut(u64, u64)) {
+    if let Some(tabla) = SEGMENTOS.leer() {
+        for g in tabla.lista() {
+            f(g.pfn_inicio, g.paginas);
+        }
+    }
+}
+
+/// Estado del marco `pfn`; `None` si no es RAM administrada. Sin candados.
+pub fn estado_pfn(pfn: u64) -> Option<EstadoMarco> {
+    marco_pfn(pfn).map(Marco::estado)
+}
+
 /// Metadatos del marco que contiene `dir`; `None` si no es RAM administrada.
 pub fn marco(dir: DirFisica) -> Option<&'static Marco> {
     marco_pfn(dir.0 / PAGINA)

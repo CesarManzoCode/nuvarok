@@ -8,6 +8,7 @@
 //! propio. Ver `docs/declaraciones/aparatos.md`.
 
 pub mod aparato;
+pub mod aspm;
 pub mod clases;
 pub mod dma;
 pub mod ecam;
@@ -93,6 +94,7 @@ pub fn iniciar() -> Result<(), Error> {
     } else {
         enumeracion::enumerar()
     };
+    aspm::iniciar(&lista);
     grupos::habilitar_acs(&lista);
     for f in lista.iter_mut() {
         f.del_sistema = es_del_sistema(f);
@@ -135,6 +137,71 @@ pub fn iniciar() -> Result<(), Error> {
         vectores
     );
     Ok(())
+}
+
+/// Vuelve a quitarle al firmware los controladores USB (traspaso de
+/// BIOS a sistema operativo). Para el núcleo restaurado desde una imagen de
+/// hibernación: el firmware que arrancó antes de restaurarlo los tomó otra vez.
+pub fn quitar_controladores_del_firmware() {
+    firmware::quitar_controladores(funciones());
+}
+
+/// Revisa, después de restaurar una imagen de hibernación, que el firmware
+/// del arranque que la restauró dejó cada función como la conocía el
+/// núcleo: los números de bus de cada puente y la dirección de cada BAR
+/// asignado. Un BAR distinto se vuelve a escribir con la dirección conocida
+/// (los programas tienen mapeada esa); un puente con otros buses no se puede
+/// arreglar sin mover todo lo de abajo y se informa como error. Devuelve
+/// (BAR reescritos, puentes distintos).
+pub fn revisar_tras_restaurar() -> (usize, usize) {
+    let mut reescritos = 0;
+    let mut puentes = 0;
+    for f in funciones() {
+        if f.leer16(pci::reg::FABRICANTE) == 0xFFFF {
+            crate::error!("aparatos: {} no responde después de restaurar la imagen", f.direccion);
+            continue;
+        }
+        if let Some((secundario, subordinado)) = f.buses_puente {
+            let s = f.leer8(pci::reg::BUS_SECUNDARIO);
+            let u = f.leer8(pci::reg::BUS_SUBORDINADO);
+            if (s, u) != (secundario, subordinado) {
+                crate::error!(
+                    "aparatos: el puente {} quedó con buses {}..{} y el núcleo lo conocía con {}..{}; lo de abajo puede no responder",
+                    f.direccion,
+                    s,
+                    u,
+                    secundario,
+                    subordinado
+                );
+                puentes += 1;
+            }
+        }
+        for (k, b) in f.bars[..f.cantidad_bars()].iter().enumerate() {
+            if !b.asignado() {
+                continue;
+            }
+            let registro = Funcion::registro_bar(k);
+            let bajo = u64::from(f.leer32(registro));
+            let actual = match b.tipo {
+                TipoBar::Es => bajo & !0b11,
+                TipoBar::Memoria32 => bajo & !0xF,
+                TipoBar::Memoria64 => (bajo & !0xF) | (u64::from(f.leer32(registro + 4)) << 32),
+                TipoBar::Ninguno | TipoBar::Superior => continue,
+            };
+            if actual != b.direccion {
+                crate::aviso!(
+                    "aparatos: {} BAR{} quedó en {:#x}; se vuelve a {:#x}",
+                    f.direccion,
+                    k,
+                    actual,
+                    b.direccion
+                );
+                pci::escribir_bar(f.direccion, k, b);
+                reescritos += 1;
+            }
+        }
+    }
+    (reescritos, puentes)
 }
 
 /// Infraestructura que nunca se entrega: puentes (del anfitrión, ISA, PCI a

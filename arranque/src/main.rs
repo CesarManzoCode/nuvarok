@@ -1,6 +1,7 @@
 //! Cargador UEFI de Nuvarok (`BOOTX64.EFI`).
 //!
-//! Lee el núcleo y los programas del volumen desde el que arrancó, los coloca
+//! Primero busca una imagen de hibernación y, si la hay, restaura el sistema
+//! (`hibernacion`). Si no, lee el núcleo y los programas del volumen desde el que arrancó, los coloca
 //! en memoria con posiciones aleatorias, arma las tablas de páginas, sale del
 //! firmware y salta al núcleo con la dirección de `InfoArranque` en RDI.
 //! Muestra cada paso en pantalla desde el primer instante; si algo falla,
@@ -19,6 +20,7 @@ mod cargar;
 mod cpu;
 mod ejecucion;
 mod fallo;
+mod hibernacion;
 mod memoria;
 mod paginas;
 mod tpm;
@@ -105,6 +107,10 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
     }
     let usa_gib = cpu::tiene_paginas_de_1_gib();
     hecho!("PAT disponible, páginas de 1 GiB: {}", si_no(usa_gib));
+
+    // Una imagen de hibernación válida se restaura aquí y no se vuelve; sin
+    // imagen (o si no se puede restaurar) se sigue con el arranque normal.
+    let firmware = hibernacion::intentar(firmware, sistema, tsc_inicio)?;
 
     paso!("Reuniendo entropía");
     let mut azar = Azar::reunir(&firmware);

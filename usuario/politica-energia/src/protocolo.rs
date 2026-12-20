@@ -129,6 +129,31 @@ pub mod accion {
     }
 }
 
+/// Ahorro de energía de los enlaces PCIe (`clave::ASPM`): los mismos números
+/// que `politica_aspm` del núcleo.
+pub mod aspm {
+    /// Lo que dejó el firmware (lo de una máquina Linux normal sin elección:
+    /// la política `default` de ASPM). El servicio no pide nada al núcleo.
+    pub const FIRMWARE: u64 = 0;
+    /// Sin ahorro en ningún enlace.
+    pub const RENDIMIENTO: u64 = 1;
+    /// L0s y L1 donde caben las latencias.
+    pub const AHORRO: u64 = 2;
+    /// L0s, L1 y los subestados L1.1 y L1.2.
+    pub const AHORRO_MAXIMO: u64 = 3;
+    pub const ULTIMA: u64 = AHORRO_MAXIMO;
+
+    pub const fn nombre(valor: u64) -> &'static str {
+        match valor {
+            FIRMWARE => "firmware",
+            RENDIMIENTO => "rendimiento",
+            AHORRO => "ahorro",
+            AHORRO_MAXIMO => "ahorro máximo",
+            _ => "desconocida",
+        }
+    }
+}
+
 /// Qué impide una inhibición (bits).
 pub mod inhibe {
     /// Apagar y reiniciar.
@@ -200,8 +225,10 @@ pub mod clave {
     pub const TAPA_IGNORA_INHIBICIONES: u32 = 11;
     /// 1: los botones actúan aunque haya inhibiciones de apagar o suspender.
     pub const BOTONES_IGNORAN_INHIBICIONES: u32 = 12;
+    /// `aspm::*`: ahorro de energía de los enlaces PCIe.
+    pub const ASPM: u32 = 13;
     pub const PRIMERA: u32 = PERFIL;
-    pub const ULTIMA: u32 = BOTONES_IGNORAN_INHIBICIONES;
+    pub const ULTIMA: u32 = ASPM;
 
     pub const fn nombre(clave: u32) -> &'static str {
         match clave {
@@ -217,6 +244,7 @@ pub mod clave {
             DESPERTAR_SEGUNDOS => "despertar (s)",
             TAPA_IGNORA_INHIBICIONES => "la tapa ignora inhibiciones",
             BOTONES_IGNORAN_INHIBICIONES => "los botones ignoran inhibiciones",
+            ASPM => "ahorro de los enlaces PCIe",
             _ => "desconocida",
         }
     }
@@ -296,6 +324,7 @@ campos_u64! {
         pub despertar_segundos,
         pub tapa_ignora_inhibiciones,
         pub botones_ignoran_inhibiciones,
+        pub aspm,
     }
 }
 
@@ -305,7 +334,8 @@ impl Config {
     /// preferencia 128; botón de encendido → apagar; botón de reposo y tapa →
     /// suspender a RAM (S3); sin acción por inactividad, con 30 min de plazo
     /// si se elige una; la tapa actúa aunque haya inhibiciones y los botones
-    /// las respetan. De dónde sale cada valor: investigación I-018.
+    /// las respetan; los enlaces PCIe como los dejó el firmware. De dónde
+    /// sale cada valor: investigaciones I-018 e I-024.
     pub const POR_OMISION: Config = Config {
         perfil: perfil::EQUILIBRADO,
         preferencia: PREFERENCIA_DEL_PERFIL,
@@ -319,6 +349,7 @@ impl Config {
         despertar_segundos: 0,
         tapa_ignora_inhibiciones: 1,
         botones_ignoran_inhibiciones: 0,
+        aspm: aspm::FIRMWARE,
     };
 
     /// Valor de una clave; `None` si la clave no existe.
@@ -336,6 +367,7 @@ impl Config {
             clave::DESPERTAR_SEGUNDOS => self.despertar_segundos,
             clave::TAPA_IGNORA_INHIBICIONES => self.tapa_ignora_inhibiciones,
             clave::BOTONES_IGNORAN_INHIBICIONES => self.botones_ignoran_inhibiciones,
+            clave::ASPM => self.aspm,
             _ => return None,
         })
     }
@@ -355,6 +387,7 @@ impl Config {
             clave::ESTADO_SUSPENSION => (1..=4).contains(&valor),
             clave::DESPERTAR_SEGUNDOS => valor <= u64::from(u32::MAX),
             clave::TAPA_IGNORA_INHIBICIONES | clave::BOTONES_IGNORAN_INHIBICIONES => valor <= 1,
+            clave::ASPM => valor <= aspm::ULTIMA,
             _ => return Err(Error::NoEncontrado),
         };
         if !valido {
@@ -372,6 +405,7 @@ impl Config {
             clave::ESTADO_SUSPENSION => &mut self.estado_suspension,
             clave::DESPERTAR_SEGUNDOS => &mut self.despertar_segundos,
             clave::TAPA_IGNORA_INHIBICIONES => &mut self.tapa_ignora_inhibiciones,
+            clave::ASPM => &mut self.aspm,
             _ => &mut self.botones_ignoran_inhibiciones,
         };
         *campo = valor;
@@ -422,6 +456,10 @@ campos_u64! {
         pub lecturas_eventos,
         /// Avisos que no se pudieron entregar a un suscrito.
         pub avisos_perdidos,
+        /// Resultado de pedir al núcleo la política de ASPM: 0 o el número del
+        /// `Error`; y cuántos enlaces PCIe dijo que hay.
+        pub aspm_error,
+        pub aspm_enlaces,
     }
 }
 

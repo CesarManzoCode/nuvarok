@@ -3,7 +3,7 @@ id: energia
 tipo: declaracion
 capa: base
 codigo: nucleo/src/energia/
-depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi]
+depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi, aparatos, azar]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -12,7 +12,7 @@ zonas_protegidas:
     motivo: "`nuvarok_energia_guardar_y_llamar` y `nuvarok_energia_reanudar_64` dependen de la disposición de `ContextoCpu` (registros en los desplazamientos 0 a 48, primer campo) y del contrato de entrada del trampolín de `cpu`; un desplazamiento mal puesto despierta con la pila de otro."
   - ruta: nucleo/src/energia/suspension.rs#secuencia
     huella: ""
-    motivo: "El orden de `suspender`, `coordinar`, `entrar_s3`, `reanudar_en_rust` y `reanudar_secundarias` es el que exige ACPI y la arquitectura: `_PTS` antes de estacionar, caché vaciada antes de SLP_EN, `cpu::reanudar_esta_cpu` antes de tocar GS, XCR0 después de CR4, la CR3 con PCID al final, `_WAK` después de despertar las secundarias. Cualquier cambio de orden se prueba con una suspensión real."
+    motivo: "El orden de `suspender`, `coordinar`, `entrar_s3`, `reanudar_en_rust` y `reanudar_secundarias` es el que exige ACPI y la arquitectura: `_PTS` antes de estacionar, caché vaciada antes de SLP_EN, `cpu::reanudar_esta_cpu` antes de tocar GS, XCR0 después de CR4, la CR3 con PCID al final, `_WAK` después de despertar las secundarias. Cualquier cambio de orden se prueba con una suspensión real. Revisada el 2026-12-20 al agregar el modo S4 (`secuencia_instantanea`): en S4 la misma secuencia llama a `hibernacion::tomar_instantanea` en vez de `entrar_s3`, no arma la alarma y, al volver por la imagen restaurada, marca `RESTAURADA` y vuelve a encender la IOMMU después de `reloj::reanudar`; el orden de S3 no cambió."
   - ruta: nucleo/src/energia/reposo.rs#entrar
     huella: ""
     motivo: "Entrar a un estado C sin perder la interrupción que despierta: `sti` justo antes de `hlt`/`mwait`, MWAIT con ECX = 1 solo si la CPU lo anuncia, y la lectura del puerto con IF = 0 seguida de la del temporizador PM."
@@ -21,8 +21,9 @@ zonas_protegidas:
 # energia
 
 Reposo de las CPU (estados C), frecuencia del procesador (CPPC o estados P),
-apagado (S5), reinicio, suspensión a RAM (S3), eventos de ACPI (SCI, eventos
-fijos, GPE, notificaciones) y temperatura. Investigación de base:
+apagado (S5), reinicio, suspensión a RAM (S3), hibernación (S4, con su
+propia declaración: [hibernacion](hibernacion.md)), eventos de ACPI (SCI,
+eventos fijos, GPE, notificaciones) y temperatura. Investigación de base:
 [I-013](../investigacion/externa/I-013.md).
 
 Son los mecanismos. La política (qué perfil de frecuencia, qué hacer con los
@@ -60,7 +61,10 @@ después de despertar de S3 se muestran con la pantalla de fallo.
 - `frecuencia.rs`: CPPC por MSR o estados P de AMD; política del usuario;
   gobernador por CPU con temporizador de 1 ms; impulso por `HWCR.CpbDis`.
 - `apagado.rs`: S5 y reinicio (con `efi` de respaldo).
-- `suspension.rs`: S3 completo.
+- `suspension.rs`: S3 completo, y la misma secuencia en modo S4 para la
+  instantánea de la hibernación (`tomar_turno`, `nueva_generacion`,
+  `secuencia_instantanea`, `datos_reanudacion`, `instantanea_disponible`).
+- `hibernacion.rs`: S4 (declaración [hibernacion](hibernacion.md)).
 - `plataforma.rs`: copia de los IOAPIC y participantes de la suspensión.
 - `eventos.rs`: SCI, eventos fijos, GPE, notificaciones del AML, suscripciones.
 - `temperatura.rs`: Tctl por SMN y el único acceso del núcleo al par
@@ -94,9 +98,13 @@ después de despertar de S3 se muestran con la pantalla de fallo.
 ### Llamadas
 `llamadas/energia.rs` atiende `EnergiaApagar`, `EnergiaReiniciar`,
 `EnergiaSuspender`, `EnergiaFrecuencia`, `EnergiaInfo`,
-`EnergiaEventosObtener` y `EnergiaEventos`; todas exigen un recurso con la
-parte `Energia`. `InfoEnergia.estados_reposo` tiene solo lo que el núcleo
-hace: S0, S3 y S5 si el firmware los declara.
+`EnergiaEventosObtener`, `EnergiaEventos` y `EnergiaAspm` (252, ahorro de
+los enlaces PCIe: declaración [aspm](aspm.md)); todas exigen un recurso con
+la parte `Energia`. `HibernacionPreparar`, `HibernacionLeer` y
+`HibernacionTerminar` (253 a 255) exigen la parte `Hibernacion` (declaración
+[hibernacion](hibernacion.md)). `InfoEnergia.estados_reposo` tiene solo lo
+que el núcleo hace: S0, S3 y S5 si el firmware los declara, y S4 si además
+la máquina puede tomar la instantánea (`hibernacion::disponible`).
 
 ### Estados C
 Residencia objetivo = 2 × latencia de `_CST`. Candidato: el más hondo cuya
@@ -164,7 +172,9 @@ llegar a las formas del hardware. Las llamadas a UEFI pierden el estado
 vectorial del hilo de usuario de esa CPU, que ya no vuelve a correr.
 
 ### Suspensión a RAM (S3)
-Solo S3; otro estado devuelve `NoSoportado`. Secuencia:
+`EnergiaSuspender` solo hace S3; otro estado devuelve `NoSoportado` (S4 va
+por las llamadas de hibernación). Una suspensión y una hibernación no corren
+a la vez: las dos toman el mismo turno. Secuencia:
 1. Hilo que pide: aviso `EVENTO_SUSPENDIENDO` a todos los que escuchan salvo
    su propio proceso y espera de su conformidad (5 s). Si vence, se cancela
    con `PlazoVencido`, se registran los procesos que no respondieron y se
@@ -236,6 +246,9 @@ registro. Si falla después de despertar: pantalla de fallo.
   definidos en energía y no en `comun`; no hay llamada para registrar el
   puerto de notificaciones ni campo de impulso en `PoliticaFrecuencia`.
 - Los participantes corren con el candado de la lista tomado.
+- La IOMMU no se vuelve a encender al despertar de S3: solo al restaurar una
+  imagen de hibernación (`aparatos::iommu::reencender`). Tras S3 la unidad
+  queda como la deje el firmware.
 
 ## Pruebas
 Pendientes; ninguna escrita todavía. Lo que hay que verificar en la máquina

@@ -721,10 +721,8 @@ fn configurar_eventos(u: &'static Unidad) {
         match crate::cpu::idt::reservar_vector() {
             Ok(vector) => match crate::cpu::idt::registrar(vector, atender_eventos, u.indice) {
                 Ok(()) => {
-                    let destino = crate::cpu::percpu::de(0).map_or_else(crate::cpu::apic::id_local, |c| c.id_apic());
-                    msi::msi_escribir(d, o, f.caps.msi_64, Mensaje::directo(destino, vector));
-                    msi::msi_habilitar(f, true, 0);
-                    u.interrupcion_eventos(true);
+                    u.vector_eventos.store(vector, Ordering::Relaxed);
+                    programar_msi_eventos(u, f, o, vector);
                     return;
                 }
                 Err(e) => {
@@ -743,6 +741,55 @@ fn configurar_eventos(u: &'static Unidad) {
         eventos::PERIODO_SONDEO_NS / 1_000_000
     );
     sondear(u.indice);
+}
+
+fn programar_msi_eventos(u: &Unidad, f: &Funcion, o: u16, vector: u8) {
+    let destino = crate::cpu::percpu::de(0).map_or_else(crate::cpu::apic::id_local, |c| c.id_apic());
+    msi::msi_escribir(f.direccion, o, f.caps.msi_64, Mensaje::directo(destino, vector));
+    msi::msi_habilitar(f, true, 0);
+    u.interrupcion_eventos(true);
+}
+
+/// Vuelve a encender cada unidad que el firmware apagó (después de que la
+/// máquina se restauró desde una imagen de hibernación: el firmware del
+/// arranque que la restauró reinició las unidades). Las tablas de aparatos,
+/// dominios e interrupciones están en memoria y siguen valiendo; se vuelven
+/// a dar a la unidad, se invalida todo lo que pudo guardar y se reprograma
+/// el MSI de eventos con el mismo vector. Corre en la CPU de arranque en el
+/// camino de despertar de la secuencia de suspensión, con las interrupciones
+/// apagadas y las demás CPU estacionadas: las esperas de la unidad giran
+/// mirando el reloj y no duermen. Devuelve cuántas unidades volvió a encender.
+pub fn reencender() -> Result<usize, Error> {
+    let Some(estado) = ESTADO.intentar_obtener() else {
+        return Ok(0);
+    };
+    let coherente = !NO_COHERENTE.load(Ordering::Relaxed);
+    let mut cuenta = 0;
+    let mut resultado = Ok(());
+    for u in &estado.unidades {
+        if u.encendida() {
+            continue;
+        }
+        let Some(s) = estado.segmentos.iter().find(|s| s.numero == u.segmento) else {
+            continue;
+        };
+        u.volver_a_encender(s.tabla, coherente);
+        if let Err(e) = invalidar_todo(u, estado) {
+            crate::error!("iommu: la unidad {:04x}:{:#06x} no confirmó la invalidación al volver a encenderla ({:?})", u.segmento, u.id_aparato, e);
+            resultado = Err(e);
+        }
+        let vector = u.vector_eventos.load(Ordering::Relaxed);
+        if vector != 0
+            && let Some(f) = crate::aparatos::funcion_por_id(u.segmento, u.id_aparato)
+            && let Some(o) = f.caps.msi
+        {
+            f.modificar16(reg::COMANDO, 0, comando::MEMORIA | comando::BUS_MAESTRO);
+            programar_msi_eventos(u, f, o, vector);
+        }
+        crate::info!("iommu: unidad {} encendida otra vez", Direccion::desde_id(u.segmento, u.id_aparato));
+        cuenta += 1;
+    }
+    resultado.map(|()| cuenta)
 }
 
 fn atender_eventos(_marco: &mut crate::cpu::MarcoInterrupcion, indice: usize) {

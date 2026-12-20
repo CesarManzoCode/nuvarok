@@ -68,6 +68,12 @@ EFI con la tabla maestra) y antes de `memoria::liberar_datos_arranque` (lee
   variables (el reinicio y el apagado quedan). El registro dice si hay
   variables y si hay `QueryVariableInfo`.
 - `disponible() -> bool`.
+- `olvidar_servicios()`: el núcleo deja de llamar al firmware para siempre
+  en este arranque (`disponible()` pasa a `false`). La usa la hibernación
+  cuando, al restaurar una imagen, el cargador avisa que
+  `SetVirtualAddressMap` no aceptó el mismo mapa virtual de antes
+  (declaración [hibernacion](hibernacion.md)): las entradas copiadas al
+  iniciar apuntarían a código que ya no está donde se espera.
 - `reiniciar(frio: bool) -> Result<Infallible, Error>`: `ResetSystem` frío o
   caliente.
 - `apagar() -> Result<Infallible, Error>`: `ResetSystem(EfiResetShutdown)`.
@@ -232,4 +238,4 @@ derivado del raíz:
 - Estado vectorial: pone una marca en xmm15 y un MXCSR con otro redondeo,
   llama a `EfiVariableLeer` (que entra al firmware) y exige los dos intactos.
 
-Fecha de esta declaración: 2026-12-19.
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20.

@@ -55,6 +55,8 @@ use crate::tareas::espera::{ColaEspera, Interrumpible};
 
 /// Estado de reposo de ACPI que se implementa.
 const ESTADO_S3: u8 = 3;
+/// Hibernación: la instantánea usa la misma secuencia (ver `hibernacion`).
+const ESTADO_S4: u8 = 4;
 /// Plazo para que las demás CPU se estacionen.
 const ESPERA_ESTACIONAR_NS: u64 = 5_000_000_000;
 /// Si tras escribir SLP_EN la CPU sigue despierta este tiempo, no durmió.
@@ -168,6 +170,15 @@ static CAUSA: AtomicU32 = AtomicU32::new(0);
 static FALLO: Candado<Option<Fallo>> = Candado::new(None);
 /// Avisos de la reposición que no detienen el sistema (se informan en el hilo).
 static AVISO_MODO_ACPI: Candado<Option<Error>> = Candado::new(None);
+/// La secuencia en curso es la instantánea de la hibernación (S4): la CPU de
+/// arranque llama a `hibernacion::tomar_instantanea` en vez de `entrar_s3`.
+static MODO_S4: AtomicBool = AtomicBool::new(false);
+/// La CPU de arranque volvió por `nuvarok_energia_reanudar_64` en modo S4: la
+/// máquina se restauró desde la imagen. Se escribe después de la instantánea,
+/// así que en la imagen siempre vale `false`.
+static RESTAURADA: AtomicBool = AtomicBool::new(false);
+/// Unidades de la IOMMU vueltas a encender al restaurar (o el error).
+static IOMMU_RESTAURADA: Candado<Option<Result<usize, Error>>> = Candado::new(None);
 
 /// Por qué no se durmió.
 #[derive(Clone, Copy, Debug)]
@@ -543,7 +554,9 @@ fn coordinar(ctx: &ContextoCpu, generacion: u64) {
     }
     plataforma::guardar_ioapics();
     crate::reloj::suspender();
-    if let Err(e) = eventos::habilitar_solo_despertar(ESTADO_S3, CON_ALARMA.load(Ordering::Relaxed)) {
+    let s4 = MODO_S4.load(Ordering::Acquire);
+    let estado = if s4 { ESTADO_S4 } else { ESTADO_S3 };
+    if let Err(e) = eventos::habilitar_solo_despertar(estado, !s4 && CON_ALARMA.load(Ordering::Relaxed)) {
         fallar(Fallo::Registros(e));
         let _ = eventos::volver_a_marcha();
         plataforma::participantes_al_despertar();
@@ -551,8 +564,9 @@ fn coordinar(ctx: &ContextoCpu, generacion: u64) {
         return;
     }
 
-    // SEGURIDAD: `ctx` es el contexto de esta CPU y `entrar_s3` es `extern "C"`.
-    let resultado = unsafe { nuvarok_energia_guardar_y_llamar(ctx.registros.get(), entrar_s3, generacion as usize) };
+    let accion: extern "C" fn(usize) -> u64 = if s4 { super::hibernacion::tomar_instantanea } else { entrar_s3 };
+    // SEGURIDAD: `ctx` es el contexto de esta CPU y `accion` es `extern "C"`.
+    let resultado = unsafe { nuvarok_energia_guardar_y_llamar(ctx.registros.get(), accion, generacion as usize) };
     if resultado != 0 {
         // No durmió: el hardware no perdió nada.
         let _ = eventos::volver_a_marcha();
@@ -561,11 +575,21 @@ fn coordinar(ctx: &ContextoCpu, generacion: u64) {
         return;
     }
 
-    // Despertó: `reanudar_en_rust` ya repuso esta CPU.
+    // Despertó (o, en S4, el cargador restauró la imagen y saltó aquí):
+    // `reanudar_en_rust` ya repuso esta CPU.
+    if s4 {
+        RESTAURADA.store(true, Ordering::Release);
+    }
     apic::enmascarar_pic();
     plataforma::restaurar_ioapics();
     if let Err(e) = crate::reloj::reanudar() {
-        panic!("energía: el reloj no se pudo reponer al despertar de S3: {:?}", e);
+        panic!("energía: el reloj no se pudo reponer al despertar de S{}: {:?}", estado, e);
+    }
+    if s4 {
+        // El firmware del arranque que restauró la imagen reinició la IOMMU:
+        // se vuelve a encender antes de habilitar interrupciones (las
+        // entradas del IOAPIC ya están en el formato remapeado).
+        *IOMMU_RESTAURADA.lock() = Some(crate::aparatos::iommu::reencender());
     }
     plataforma::participantes_al_despertar();
     if let Err(e) = registros_acpi::activar_modo_acpi() {
@@ -840,4 +864,95 @@ pub fn suspender(peticion: Suspension) -> Result<(), Error> {
             Err(f.error())
         }
     }
+}
+
+// --- Instantánea de la hibernación (S4) -----------------------------------------------------
+
+/// Turno exclusivo de suspensión o hibernación: mientras exista, nadie más
+/// puede suspender ni hibernar.
+pub(super) struct Turno(EnCurso);
+
+/// Toma el turno, o `Ocupado` si hay una suspensión o hibernación en curso.
+pub(super) fn tomar_turno() -> Result<Turno, Error> {
+    if EN_CURSO.swap(true, Ordering::AcqRel) {
+        return Err(Error::Ocupado);
+    }
+    Ok(Turno(EnCurso))
+}
+
+/// Nueva generación (para avisar a los programas y para la secuencia).
+pub(super) fn nueva_generacion(_turno: &Turno) -> u64 {
+    GENERACION.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// Puede tomarse la instantánea: contextos de todas las CPU, trampolín para
+/// despertar las secundarias y registros de ACPI.
+pub(super) fn instantanea_disponible() -> bool {
+    CONTEXTOS.esta_iniciada() && trampolin::pagina_trampolin().is_some() && registros_acpi::listos() && percpu::cantidad() <= contextos().len()
+}
+
+/// Cómo terminó la secuencia de la instantánea.
+pub(super) enum FinInstantanea {
+    /// Se tomó y la máquina sigue (las CPU volvieron sin dormir).
+    Tomada,
+    /// Esta vuelta es la del sistema restaurado desde la imagen.
+    Restaurada { iommu: Option<Result<usize, Error>> },
+}
+
+/// Corre la secuencia de S3 en modo S4 con `generacion`: todas las CPU
+/// guardan su estado y se estacionan, la de arranque corre los
+/// participantes, copia los IOAPIC, anota el reloj y llama a
+/// `hibernacion::tomar_instantanea` dentro de `nuvarok_energia_guardar_y_llamar`.
+/// Si esa función vuelve, todo sigue como si no se hubiera dormido; si la
+/// máquina se restaura desde la imagen, la misma secuencia sigue por el camino
+/// de despertar de S3 (IOAPIC, reloj, IOMMU, participantes, modo ACPI,
+/// secundarias) y esta función vuelve con `Restaurada`.
+pub(super) fn secuencia_instantanea(_turno: &Turno, generacion: u64) -> Result<FinInstantanea, Error> {
+    *FALLO.lock() = None;
+    *AVISO_MODO_ACPI.lock() = None;
+    *IOMMU_RESTAURADA.lock() = None;
+    RESTAURADA.store(false, Ordering::Release);
+    CON_ALARMA.store(false, Ordering::Relaxed);
+    CAUSA.store(0, Ordering::Relaxed);
+    MODO_S4.store(true, Ordering::Release);
+    crate::cpu::ipi::llamar_en(&MascaraCpus::en_linea(), fase, generacion as usize, false);
+    let _ = TERMINO.esperar_mientras(|| TERMINADA.load(Ordering::Acquire) < generacion, PLAZO_INFINITO, Interrumpible::No);
+    MODO_S4.store(false, Ordering::Release);
+
+    if let Some(e) = AVISO_MODO_ACPI.lock().take() {
+        crate::error!("energía: al restaurar la imagen el firmware no volvió a modo ACPI ({:?}); no habrá eventos de ACPI", e);
+    }
+    for ctx in contextos() {
+        let correcciones = ctx.correcciones.swap(0, Ordering::Relaxed);
+        if correcciones != 0 {
+            crate::info!(
+                "energía: la CPU {} volvió con estado distinto y se corrigió:{}{}{}",
+                ctx.datos.indice(),
+                if correcciones & CORREGIDO_CR != 0 { " registros de control" } else { "" },
+                if correcciones & CORREGIDO_MSR != 0 { " MSR" } else { "" },
+                if correcciones & CORREGIDO_MTRR != 0 { " MTRR" } else { "" }
+            );
+        }
+    }
+    if RESTAURADA.load(Ordering::Acquire) {
+        return Ok(FinInstantanea::Restaurada { iommu: IOMMU_RESTAURADA.lock().take() });
+    }
+    match FALLO.lock().take() {
+        None => Ok(FinInstantanea::Tomada),
+        Some(f) => {
+            crate::error!("energía: no se tomó la instantánea: {:?}", f);
+            Err(f.error())
+        }
+    }
+}
+
+/// Lo que el cargador necesita para saltar al núcleo restaurado, leído del
+/// contexto de la CPU de arranque después de la instantánea: (entrada de 64
+/// bits, dirección del contexto, CR3 sin PCID, ID de APIC).
+pub(super) fn datos_reanudacion() -> Option<(u64, u64, u64, u32)> {
+    let ctx = contextos().first()?;
+    // SEGURIDAD: la CPU de arranque escribió su estado en la secuencia, que ya
+    // terminó (adquirido sobre `TERMINADA`); nadie lo escribe ahora.
+    let cr3 = unsafe { (*ctx.estado.get()).cr3 } & MASCARA_CR3;
+    Some(((&raw const nuvarok_energia_reanudar_64) as u64, core::ptr::from_ref(ctx) as u64, cr3, ctx.datos.id_apic()))
 }
