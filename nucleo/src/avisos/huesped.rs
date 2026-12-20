@@ -289,6 +289,9 @@ pub fn entrar(marco: &mut MarcoInterrupcion, direccion: u64, opciones: u32) -> R
             cargar_depuracion(registros_depuracion);
         }
         marco.desde_registros(&registros);
+        // El huésped corre sin pila sombra de usuario: su código no promete
+        // respetarla. La del anfitrión se aparta y vuelve al salir (I-022).
+        hilo.cet().entrar_huesped();
         estado_hilo_huesped.en_huesped.store(true, Ordering::Release);
         espacio.activar_en_esta_cpu(true);
         // Validadas arriba con `validar_bases`: no pueden fallar.
@@ -369,6 +372,7 @@ fn salir_interno(marco: &mut MarcoInterrupcion, motivo: SalidaHuesped, excepcion
             }
         }
         estado_hilo_huesped.en_huesped.store(false, Ordering::Release);
+        hilo.cet().salir_huesped();
         // La raíz unificada va antes de cualquier escritura en el anfitrión.
         espacio.activar_en_esta_cpu(false);
         // Las bases del anfitrión eran las de la CPU al entrar: ya válidas.

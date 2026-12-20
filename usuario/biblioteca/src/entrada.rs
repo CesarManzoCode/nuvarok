@@ -88,6 +88,7 @@ pub struct Inicio {
     recurso_raiz: Option<Recurso>,
     programas: Vec<ProgramaInicial>,
     registro_previo: Option<Memoria>,
+    volcado_previo: Option<Memoria>,
     otras: Vec<ManijaSuelta>,
 }
 
@@ -103,6 +104,7 @@ impl Inicio {
             recurso_raiz: None,
             programas: Vec::new(),
             registro_previo: None,
+            volcado_previo: None,
             otras: Vec::new(),
         }
     }
@@ -139,6 +141,11 @@ impl Inicio {
                 if self.registro_previo.is_none() =>
             {
                 self.registro_previo = Some(Memoria::desde_manija(manija));
+            }
+            (papel::VOLCADO_PREVIO, Some(TipoObjeto::Memoria))
+                if self.volcado_previo.is_none() =>
+            {
+                self.volcado_previo = Some(Memoria::desde_manija(manija));
             }
             _ => self.otras.push(ManijaSuelta {
                 papel: descriptor.papel,
@@ -228,6 +235,12 @@ impl Inicio {
         self.registro_previo.as_ref()
     }
 
+    /// La memoria con el volcado del fallo del núcleo en que terminó el
+    /// arranque anterior (formato `comun::volcado`), si lo hubo.
+    pub fn volcado_previo(&self) -> Option<&Memoria> {
+        self.volcado_previo.as_ref()
+    }
+
     /// Manijas iniciales sin papel conocido.
     pub fn otras(&self) -> &[ManijaSuelta] {
         &self.otras
@@ -266,6 +279,11 @@ impl Inicio {
     /// Toma el registro previo.
     pub fn tomar_registro_previo(&mut self) -> Option<Memoria> {
         self.registro_previo.take()
+    }
+
+    /// Toma el volcado previo.
+    pub fn tomar_volcado_previo(&mut self) -> Option<Memoria> {
+        self.volcado_previo.take()
     }
 
     /// Saca de `otras` la primera manija con ese papel (y ese nombre, si se da).

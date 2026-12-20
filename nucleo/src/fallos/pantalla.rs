@@ -174,7 +174,7 @@ impl Write for Salida {
 type Bloque = fn(&Datos, &mut Salida) -> fmt::Result;
 
 /// Los bloques en orden, con su nombre para el aviso de bloque fallido.
-pub const BLOQUES: [(&str, Bloque); 22] = [
+pub const BLOQUES: [(&str, Bloque); 23] = [
     ("parar las demás CPU", parar_cpus),
     ("tomar consola y registro", tomar_consola),
     ("registrar la causa", registrar_causa),
@@ -196,6 +196,7 @@ pub const BLOQUES: [(&str, Bloque); 22] = [
     ("contaminación", contaminacion_previa),
     ("trazas", trazas),
     ("registro", registro),
+    ("volcado", volcado),
     ("pie", pie),
 ];
 
@@ -282,6 +283,7 @@ fn escribir_causa_corta(d: &Datos, w: &mut dyn Write) -> fmt::Result {
             write!(w, "la CPU {cpu_trabada} lleva {segundos} s sin avanzar")
         }
         Tipo::MachineCheck => write!(w, "machine check fatal: {}", d.mensaje.texto()),
+        Tipo::Proteccion => write!(w, "protección del núcleo violada: {}", d.mensaje.texto()),
     }
 }
 
@@ -323,6 +325,13 @@ fn que_paso(d: &Datos, s: &mut Salida) -> fmt::Result {
         Tipo::MachineCheck => {
             machine_check::escribir_detalle(s)?;
         }
+        Tipo::Proteccion => {
+            writeln!(s, "  protección del núcleo violada: {}", d.mensaje.texto())?;
+            writeln!(
+                s,
+                "  una escritura fuera de lugar pisó memoria de una pila del núcleo; el núcleo se detiene antes de usar lo pisado"
+            )?;
+        }
     }
     Ok(())
 }
@@ -342,6 +351,7 @@ fn codigo_de_error(d: &Datos, s: &mut Salida) -> fmt::Result {
     write!(s, "{ROJO}CÓDIGO DE ERROR{NORMAL} {:#x}: ", marco.codigo_error)?;
     match marco.vector {
         14 => texto::escribir_codigo_pf(s, marco.codigo_error)?,
+        21 => texto::escribir_codigo_cp(s, marco.codigo_error)?,
         10..=13 => texto::escribir_codigo_selector(s, marco.codigo_error)?,
         _ => {}
     }
@@ -548,7 +558,19 @@ fn registros_cpu(d: &Datos, s: &mut Salida) -> fmt::Result {
     writeln!(s)?;
     write!(s, "  efer={efer:#x} ")?;
     texto::escribir_efer(s, efer)?;
-    writeln!(s)
+    writeln!(s)?;
+    let (encendida, ssp, s_cet, pl0) = crate::cpu::pila_sombra::estado_cpu();
+    if crate::cpu::pila_sombra::nucleo_elegida() {
+        writeln!(
+            s,
+            "  pila sombra del núcleo {} · ssp={:#018x} s_cet={:#x} pl0_ssp={:#018x} (la del momento del fallo, no la del marco)",
+            if encendida { "encendida" } else { "apagada" },
+            ssp,
+            s_cet,
+            pl0
+        )?;
+    }
+    Ok(())
 }
 
 fn bytes_en_rip(d: &Datos, s: &mut Salida) -> fmt::Result {
@@ -730,6 +752,21 @@ fn registro(_: &Datos, s: &mut Salida) -> fmt::Result {
     s.bloque(LINEAS_REGISTRO + 2);
     writeln!(s, "{ROJO}ÚLTIMAS LÍNEAS DEL REGISTRO{NORMAL}")?;
     crate::registro::ultimas_lineas(LINEAS_REGISTRO, s)
+}
+
+/// Guarda el volcado de memoria en la región persistente y dice cómo salió.
+fn volcado(d: &Datos, s: &mut Salida) -> fmt::Result {
+    s.bloque(2);
+    let mut causa: Buf<256> = Buf::nuevo();
+    escribir_causa_corta(d, &mut causa)?;
+    match super::volcado::guardar_en_fallo(d, causa.texto()) {
+        Some(bytes) => writeln!(
+            s,
+            "{ROJO}VOLCADO{NORMAL} {} bytes guardados en la región persistente: el próximo arranque se los entrega a inicio",
+            bytes
+        ),
+        None => writeln!(s, "{ROJO}VOLCADO{NORMAL} no hay región persistente para el volcado (el cargador no la reservó)"),
+    }
 }
 
 fn pie(_: &Datos, s: &mut Salida) -> fmt::Result {

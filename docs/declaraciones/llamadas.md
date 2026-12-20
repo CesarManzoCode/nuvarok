@@ -3,7 +3,7 @@ id: llamadas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
-depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas]
+depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, seguridad, pila-sombra, volcado]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: [E-024]
 zonas_protegidas:
@@ -96,6 +96,14 @@ su código ([D-035](../decisiones/D-035.md)).
   datos se copian al núcleo antes de llamar a `efi` (declaración `efi`).
   Escribir mira el largo contra `variable_efi::MAX_DATOS` antes de copiar.
 
+- `seguridad.rs`: `SeguridadLeer` (242), `SeguridadSuscribir` (243),
+  `SeguridadInfo` (244), `SeguridadProbar` (245) con el recurso `Seguridad`
+  (13) o el raíz, y `HiloPilaSombra` (246, hilo con `LEER`). Detalle en la
+  declaración [seguridad](seguridad.md).
+- `despacho` anota en el registro de seguridad cada llamada que termina en
+  `SinDerechos` (`SIN_DERECHOS`) y cada llamada correcta de la lista
+  `PRIVILEGIADAS` (`CAMBIO_PRIVILEGIADO`), con su número, rdi y rsi.
+
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
 contratos.
@@ -120,10 +128,15 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
+- `CANTIDAD_LLAMADAS` = 247. Una llamada nueva que cambie algo con un
+  recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
+
 ## Pruebas
 `inicio` llama cada número de la interfaz con argumentos buenos y malos
 (manijas cerradas, de otro tipo, sin derechos, punteros no mapeados, números
 fuera de la tabla) y muestra en pantalla lo que devuelve cada una y la cuenta
 de llamadas por CPU.
 
-Fecha de esta declaración: 2026-12-19.
+La sección «seguridad» de `inicio` usa las llamadas 242 a 246.
+
+Fecha de esta declaración: 2026-12-20.

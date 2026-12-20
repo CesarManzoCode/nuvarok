@@ -3,7 +3,7 @@ id: depurador
 tipo: declaracion
 capa: base
 codigo: nucleo/src/depurador/
-depende_de: [comun, sinc, cpu, memoria, reloj, consola, registro, opciones, fallos]
+depende_de: [comun, sinc, cpu, memoria, reloj, consola, registro, opciones, fallos, pila-sombra]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: [E-022]
 zonas_protegidas:
@@ -170,6 +170,11 @@ contestan, mientras se cumplan las promesas de arriba y el protocolo de
 - La NMI de pausa que llega tarde (la pausa ya terminó) se consume sin hacer
   nada; si llega a una CPU que ya está dentro de otra NMI, queda bloqueada
   hasta que esa termine y la CPU no llega a la pausa.
+
+- Cambiar el `rip` de un marco del núcleo (continuar en otra dirección,
+  saltar un `int3`) se hace con `pila_sombra::cambiar_rip_de_marco`: con la
+  pila sombra del núcleo encendida, el `iretq` compara el rip con su copia
+  en la pila sombra ([pila-sombra](pila-sombra.md)).
 
 ## Pruebas
 - `inicio`, sección `mediciones`: «DepuradorProbar (puntos de parada del

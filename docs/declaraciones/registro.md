@@ -3,7 +3,7 @@ id: registro
 tipo: declaracion
 capa: base
 codigo: nucleo/src/registro.rs
-depende_de: [comun, sinc, cpu, reloj, memoria, consola]
+depende_de: [comun, sinc, cpu, reloj, memoria, consola, volcado]
 decisiones: [D-011, D-029, D-035]
 errores: []
 zonas_protegidas:
@@ -22,7 +22,8 @@ que forma parte de esta pieza). Investigación base:
 ## Qué hace y qué promete
 
 - Anillo de mensajes de 1 MiB en la región física de registro persistente que
-  deja el cargador (`InfoArranque.registro_previo`). Si no hay, un anillo
+  deja el cargador (`InfoArranque.registro_previo`); usa solo el primer MiB
+  de la región: el resto es del volcado de fallos ([volcado](volcado.md)). Si no hay, un anillo
   estático de 256 KiB (sin supervivencia a reinicios).
 - Sobrevive a un reinicio en caliente: dos cabeceras alternadas con firma,
   versión, secuencia, posición y suma de verificación; la de mayor generación
@@ -108,6 +109,9 @@ no cambie el formato de entrada ni las promesas de arriba.
   que se esté imprimiendo con la consola.
 - La supervivencia depende de que la memoria de la región no la borre el
   firmware ni la máquina al reiniciar; hay que confirmarlo en la máquina real.
+
+- Las últimas líneas del registro entran también en el volcado de un fallo
+  del núcleo (sección `REGISTRO`).
 
 ## Pruebas
 Prueba real: reiniciar en caliente tras un pánico y comprobar que

@@ -72,6 +72,8 @@ pub struct Caracteristicas {
     pub umip: bool,
     pub fsgsbase: bool,
     pub pku: bool,
+    /// Pila sombra de CET (CPUID 7.0 ECX bit 7, CET_SS).
+    pub pila_sombra: bool,
     pub bits_fisicos: u8,
     pub bits_virtuales: u8,
 
@@ -287,6 +289,7 @@ fn leer_cpuid() -> Caracteristicas {
         umip: bit(h7.ecx, 2),
         fsgsbase: bit(h7.ebx, 0),
         pku: bit(h7.ecx, 3),
+        pila_sombra: bit(h7.ecx, 7),
         bits_fisicos: if he8.eax != 0 { (he8.eax & 0xFF) as u8 } else { 36 },
         bits_virtuales: if he8.eax != 0 { ((he8.eax >> 8) & 0xFF) as u8 } else { 48 },
 
@@ -425,7 +428,14 @@ pub unsafe fn activar_en_esta_cpu() {
     if c.pku {
         valor_cr4 |= cr4::PKE;
     }
-    // SEGURIDAD: cada bit se pone solo si CPUID anuncia la característica.
+    // CET solo habilita las instrucciones y los MSR de la pila sombra: nada
+    // la enciende hasta que S_CET o U_CET lo digan (`cpu::pila_sombra`).
+    // Exige CR0.WP, que ya se puso arriba.
+    if super::pila_sombra::alguna_elegida() {
+        valor_cr4 |= cr4::CET;
+    }
+    // SEGURIDAD: cada bit se pone solo si CPUID anuncia la característica
+    // (CET solo si se eligió la pila sombra, que exige CET_SS en CPUID).
     unsafe { registros::escribir_cr4(valor_cr4) };
 
     if c.pcid && registros::leer_cr4() & cr4::PCIDE == 0 {
@@ -504,6 +514,11 @@ pub fn fijar_ssbd(activo: bool) -> Result<(), comun::llamadas::Error> {
         }
     });
     Ok(())
+}
+
+/// Indica si SMAP está activo (las copias de usuario abren su ventana).
+pub fn smap_activo() -> bool {
+    SMAP_ACTIVO.load(Ordering::Relaxed)
 }
 
 /// Indica si las entradas limpian búferes con `verw` al volver a usuario.

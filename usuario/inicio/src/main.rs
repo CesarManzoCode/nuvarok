@@ -56,6 +56,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::mediciones::ejecutar(&mut informe, &ctx);
     pruebas::virtualizacion::ejecutar(&mut informe, &ctx);
     pruebas::fat::ejecutar(&mut informe, &inicio);
+    pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
     // pide a él el aparato que toma y después se comprueban sus avisos.
     let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
@@ -73,6 +74,9 @@ fn principal(mut inicio: Inicio) -> i64 {
     });
 
     informe.resumen();
+    // Solo con la opción de arranque `probar_fallo`: el núcleo se detiene a
+    // propósito y el arranque siguiente muestra su volcado.
+    pruebas::seguridad::fallo_a_proposito(&ctx);
     vigilar(&ctx)
 }
 

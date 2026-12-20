@@ -29,6 +29,7 @@ pub mod ioapic;
 pub mod ipi;
 pub mod llamada_sistema;
 pub mod percpu;
+pub mod pila_sombra;
 pub mod registros;
 pub mod smp;
 pub mod trampolin;
@@ -93,6 +94,10 @@ pub fn iniciar_bsp_temprano() -> Result<(), Error> {
     if faltan {
         return Err(Error::NoSoportado);
     }
+
+    // Qué partes de la pila sombra se usan: antes de `activar_en_esta_cpu`
+    // (CR4.CET) y de reservar cualquier pila del núcleo.
+    pila_sombra::decidir();
 
     let topes = core::array::from_fn(|i| PILAS_IST_ARRANQUE[i].tope());
     // SEGURIDAD: primera y única preparación del `DatosCpu` de arranque, con
@@ -161,6 +166,12 @@ pub fn iniciar_bsp() -> Result<(), Error> {
         });
         datos.pilas_ist[n - 1].store(tope, Ordering::Relaxed);
     }
+    // Pilas sombra de las IST (vienen con sus pilas): tabla ISST y su MSR.
+    let topes: [u64; percpu::CANTIDAD_IST] = core::array::from_fn(|i| datos.pila_ist(i));
+    pila_sombra::preparar_isst(datos, &topes, smp::PAGINAS_IST);
+    // SEGURIDAD: interrupciones apagadas en la CPU dueña de `datos`, con la
+    // tabla recién llenada; CR4.CET está puesto si hay pila sombra.
+    registros::sin_interrupciones(|| unsafe { pila_sombra::activar_en_esta_cpu(datos) });
     crate::info!(
         "cpu: APIC local {} en modo {}; pilas IST con guarda",
         apic::id_local(),
@@ -183,6 +194,7 @@ pub unsafe fn reanudar_esta_cpu(datos: &'static DatosCpu) -> Result<(), Error> {
         idt::cargar();
         caracteristicas::activar_en_esta_cpu();
         llamada_sistema::activar_en_esta_cpu();
+        pila_sombra::activar_en_esta_cpu(datos);
     }
     apic::iniciar_local()
 }

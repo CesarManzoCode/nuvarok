@@ -3,7 +3,7 @@ id: memoria
 tipo: declaracion
 capa: base
 codigo: nucleo/src/memoria/
-depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion]
+depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad]
 decisiones: [D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -154,6 +154,22 @@ Corrige y cuenta cada corrección. En la zona UEFI (la mapea el cargador con
 W^X; la usa `efi`) solo se pone GLOBAL; sus permisos no se tocan y una hoja
 W+X ahí solo se informa.
 
+### Pila sombra, canario del pie y eventos de seguridad
+- `zona_nucleo::reservar_pila`: si la pila sombra del núcleo está elegida,
+  la pila lleva debajo su pila sombra del mismo tamaño
+  (`[guarda][pila sombra][guarda][pila]`), mapeada con `Permisos::PILA_SOMBRA`
+  y con el testigo del supervisor en su última palabra
+  (`PilaNucleo::token_sombra`, `rango_sombra`). La palabra más baja de toda
+  pila lleva el canario del pie (`canario_intacto`, `valor_pie`). Ver
+  [pila-sombra](pila-sombra.md) y [seguridad](seguridad.md).
+- `paginas`: `Permisos::PILA_SOMBRA` se traduce a R/W = 0 y D = 1.
+- `espacio`: `mapear_pila_sombra` y `desmapear_pila_sombra` para la pila
+  sombra de usuario (la opción `OPCION_PILA_SOMBRA` del mapeo); un pedido
+  escribible y ejecutable a la vez se niega y anota el evento `W_X`.
+- `fallo`: los fallos de página por NX, SMEP y SMAP anotan su evento de
+  seguridad; la recuperación de copias de usuario cambia el `rip` con
+  `pila_sombra::cambiar_rip_de_marco`.
+
 ## Se toca libremente
 Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de
 `nucleo`; las constantes de ajuste (`LOTE_CPU`, `MAXIMO_CPU`,
@@ -197,6 +213,10 @@ Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de
   ranura de PCID vieja podría darle a un espacio nuevo traducciones de otro.
 - `reservar_contiguas` de más de 4 MiB recorre metadatos con la zona tomada y
   las interrupciones apagadas: se pide temprano.
+
+- Una página de pila sombra no puede tener el bit de escritura: cualquier
+  camino que cambie permisos (proteger, copia en escritura, paginadores) debe
+  respetar `PILA_SOMBRA` y no tratarla como página de datos.
 
 ## Pruebas
 Las comprobaciones automáticas vienen apagadas ([D-038](../decisiones/D-038.md)).

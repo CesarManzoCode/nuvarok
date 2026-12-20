@@ -569,7 +569,7 @@ pub(super) fn atender(marco: &mut MarcoInterrupcion, razon: Razon, salida: &mut 
             b'c' | b's' => {
                 let mut i = 0;
                 if let Some(direccion) = leer_numero(resto, &mut i) {
-                    marco.rip = direccion;
+                    crate::cpu::pila_sombra::cambiar_rip_de_marco(marco, direccion);
                 }
                 return if orden == b'c' { Accion::Seguir } else { Accion::Paso };
             }

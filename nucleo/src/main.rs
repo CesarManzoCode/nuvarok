@@ -35,6 +35,7 @@ pub mod opciones;
 pub mod programas;
 pub mod registro;
 pub mod reloj;
+pub mod seguridad;
 pub mod sinc;
 pub mod tareas;
 pub mod virtualizacion;
@@ -67,10 +68,66 @@ fn tolerar(pieza: &str, resultado: Result<(), Error>) {
     }
 }
 
-/// Entrada del núcleo en la CPU de arranque.
+/// Entrada del núcleo en la CPU de arranque: lo primero de todo es elegir al
+/// azar el canario del protector de pila (`seguridad::canario`), antes de
+/// que corra ninguna función protegida, mezclando la semilla del cargador,
+/// RDRAND (si CPUID lo declara; hasta 32 intentos) y el TSC. El byte bajo
+/// queda en 0; si todo da 0 se usa un valor fijo distinto de 0. Después
+/// salta a `arrancar_nucleo` con `rdi` (el `InfoArranque`) intacto y la
+/// pila como la dejó el cargador.
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entrada")]
-pub extern "C" fn entrada_nucleo(info: &'static InfoArranque) -> ! {
+#[unsafe(naked)]
+pub extern "C" fn entrada_nucleo(_info: &'static InfoArranque) -> ! {
+    core::arch::naked_asm!(
+        "mov r8, qword ptr [rdi + {semilla}]",
+        "xor r8, qword ptr [rdi + {semilla} + 8]",
+        "rdtsc",
+        "shl rdx, 32",
+        "or rax, rdx",
+        "xor r8, rax",
+        "mov r9, rdi",
+        "mov eax, 1",
+        "xor ecx, ecx",
+        "cpuid",
+        "bt ecx, 30",
+        "jnc 3f",
+        "mov ecx, 32",
+        "2:",
+        "rdrand rax",
+        "jc 4f",
+        "dec ecx",
+        "jnz 2b",
+        "jmp 3f",
+        "4:",
+        "xor r8, rax",
+        "or byte ptr [rip + {fuentes}], {con_rdrand}",
+        "3:",
+        "mov rdi, r9",
+        "mov rax, r8",
+        "mov rcx, 0x9E3779B97F4A7C15",
+        "imul rax, rcx",
+        "mov rdx, rax",
+        "shr rdx, 29",
+        "xor rax, rdx",
+        "and rax, -256",
+        "jnz 5f",
+        "mov rax, 0x5A17C3E9D2B48600",
+        "5:",
+        "mov qword ptr [rip + {guarda}], rax",
+        "or byte ptr [rip + {fuentes}], {elegido}",
+        "jmp {arrancar}",
+        semilla = const seguridad::canario::DESPLAZAMIENTO_SEMILLA,
+        fuentes = sym seguridad::canario::FUENTES,
+        guarda = sym seguridad::canario::__stack_chk_guard,
+        con_rdrand = const seguridad::canario::FUENTE_RDRAND,
+        elegido = const seguridad::canario::FUENTE_ELEGIDO,
+        arrancar = sym arrancar_nucleo,
+    )
+}
+
+/// El arranque del núcleo en la CPU de arranque, después de elegir el canario.
+extern "C" fn arrancar_nucleo(info: &'static InfoArranque) -> ! {
     // Lo primero: traducir direcciones físicas (lo usan la consola y el registro).
     memoria::fijar_mapa_directo(info);
     // Pantalla y registro desde el primer instante: desde aquí todo fallo se ve.
@@ -164,6 +221,7 @@ fn arranque_final(dato: usize) {
     // que se llama al final de esta función y después no se lee más.
     let info: &InfoArranque = unsafe { &*(dato as *const InfoArranque) };
 
+    tolerar("seguridad", seguridad::iniciar());
     tolerar("energia", energia::iniciar());
     tolerar("memoria (recuperación de páginas)", memoria::presion::iniciar());
 
