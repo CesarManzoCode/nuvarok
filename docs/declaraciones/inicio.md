@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -51,9 +51,8 @@ prueba más), escribe el resumen (cuántas bien, cuántas con fallo, cuántas no
 soportadas y cuáles) y se queda reescribiendo cada segundo, con cadencia fija
 y en el mismo renglón, el tiempo encendido y la memoria libre (E-016).
 
-**Procesos hijos sin programa en disco.** No existe forma de pasarle manijas
-iniciales a un proceso hijo (`ProcesoIniciar` solo entrega dos valores), así
-que los hijos que necesitan las pruebas son programas diminutos de código de
+**Procesos hijos sin programa en disco.** Los hijos que necesitan las
+pruebas son programas diminutos de código de
 máquina, armados por un ensamblador mínimo propio (`ensamblador.rs`) y
 cargados por el padre con `ProcesoCrear`, `MemoriaCrear`/`MemoriaEscribir` y
 `EspacioMapear` en direcciones fijas. Padre e hijo se hablan por una página de
@@ -96,6 +95,14 @@ por el código de salida del hijo.
   esperado y envío de todo o nada, `CanalLlamar`, puertos con paquetes de
   usuario y esperas asíncronas en los modos `UNA_VEZ`, `NIVEL`, `BORDE` y
   `ACTIVIDAD`, cancelación, eventos, pares de eventos, `ObjetoEsperarVarios`.
+- `cargador dinámico`: `ProcesoCargar` del cargador dinámico en un proceso
+  vacío (y el rechazo de un programa con intérprete), `ProcesoDarManija` (y el
+  rechazo sin `TRANSFERIR`), y `prueba-dinamica.elf` arrancado con
+  `biblioteca::lanzar` (que carga el intérprete que pide) junto con
+  `libprueba.so` y un canal de informe:
+  muestra cada comprobación que el programa hizo desde adentro, exige que
+  todas digan `bien`, código de salida 0 y los finalizadores en orden
+  (`fin programa` y después `fin biblioteca`). Ver `prueba-dinamica`.
 - `avisos`: manejador con pila alterna, envío a un hilo y a un proceso,
   máscaras, pendientes y `AvisoTomar`, entrega a un hilo que corre,
   `Interrumpido` en cada tipo de espera, `AvisoVolver` con `rax` cambiado,
@@ -113,27 +120,79 @@ por el código de salida del hijo.
 - `plataforma`: `AcpiTabla` (cabeceras y sumas), `AcpiEvaluar` de `\_S5`,
   `\_S3` y otros objetos, `EnergiaInfo`, `EnergiaFrecuencia` (cambia y
   restaura), `RelojParedAjustar` sin corrección, eventos de energía.
+- `efi`: variables de UEFI con un recurso `VariablesEfi` derivado:
+  `EfiVariablesInfo`, enumeración completa, lectura de cinco variables
+  globales, la variable propia `NuvarokPrueba` escrita, leída, agrandada y
+  borrada (siempre, aunque falle algo en medio), los errores de la interfaz y
+  el estado vectorial intacto a través del firmware. Detalle en la
+  declaración `efi`.
+- `politica_energia`: rechazos de `lanzar` y `ProcesoCargar` (ELF inválido
+  con la copia de un canal, que sigue siendo del llamador; largo y
+  desplazamiento fuera de la memoria; largo 0; nombre vacío); lanza
+  `politica-energia.elf` del paquete con `biblioteca::lanzar` en el grupo
+  raíz, entregándole su canal de control (`papel::CANAL`) y recursos
+  derivados de `Energia` y `Acpi` (`papel::RECURSO`), y lo ejercita por su canal: configuración inicial igual a
+  `Config::POR_OMISION` y política del núcleo igual a la que pidió; cada
+  perfil (ahorro, rendimiento, fijo, equilibrado) leído de vuelta en
+  `EnergiaInfo` y un perfil inválido rechazado; cada clave fijada, leída y
+  restaurada, y valores y claves inválidos rechazados; acción por
+  inactividad `bloquear` con 150 ms de plazo (aviso a tiempo y una sola vez);
+  inhibición de la inactividad (sin aviso mientras vive, aviso al soltarla);
+  `bloquear` pedido, `ninguna` y una acción inválida con apagar y suspender
+  inhibidos, y el aviso de cambio de perfil; un segundo cliente
+  (`CONECTAR`) que se cuenta y se quita al cerrarse. Termina con la
+  configuración por omisión y deja el servicio corriendo: desde ahí atiende
+  los botones de energía. Las únicas acciones que pide o configura son
+  `bloquear` y `ninguna`.
 - `mediciones`: `MedicionesSistema`, `MedicionesCpu` de cada CPU, contadores
   de rendimiento (instrucciones y ciclos de un bucle conocido), trazas
-  (activar, leer cada CPU, desactivar), `RegistroLeer` separando cada entrada
+  (activar, leer cada CPU, desactivar), `DepuradorProbar` (int3, punto de
+  ejecución y de escritura del núcleo con sus disparos exactos, byte
+  original restaurado, al menos 10 pasos con TF y el mismo resultado con y
+  sin puntos; muestra el modo del depurador y si hay serie; declaración
+  `depurador`), `RegistroLeer` separando cada entrada
   con su formato y mostrando las últimas,
   `AzarObtener` y `AzarAgregar`.
 - `virtualizacion`: máquina virtual y procesador virtual que ejecuta `hlt`,
   esperando el código de salida de SVM de la intercepción de `hlt`; si la
   plataforma responde `NoSoportado`, se muestra como tal.
+- `fat`: el sistema de archivos [fat](fat.md) sobre un disco en memoria. Las
+  imágenes `fat12.img`, `fat16.img` y `fat32.img` que `construir.sh` genera
+  con mtools llegan en el paquete de arranque; cada una se copia del objeto de
+  memoria de solo lectura a memoria propia y se monta como `DiscoMemoria`.
+  Por imagen: montar, leer lo conocido, listar, crear y escribir, renombrar y
+  mover, borrar y volver a montar (detalle en la declaración de `fat`). Nunca
+  toca un disco ni un aparato de almacenamiento.
+- `administrador`: lanza `administrador.elf` del paquete de arranque con
+  `biblioteca::lanzar` (recurso de aparatos y canal `aparatos`), suscribe un
+  puerto propio con `AparatoEventos` (sin avisos si nada cambia), pide la
+  lista al servicio y la compara con `AparatoEnumerar` (nombres y rutas
+  únicos, padres presentes; una línea de detalle por aparato con nombre,
+  ruta, dirección, ids, grupo y estado), comprueba nombres estables (otra
+  lectura por otra conexión y el cálculo propio con `rutas`/`nombres`), se
+  suscribe al servicio y comprueba su política (almacenamiento:
+  `SinDerechos` sin tocarlo; puente del anfitrión: negado por el núcleo;
+  nombre inexistente: `NoEncontrado`). El servicio queda corriendo para la
+  sección siguiente.
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
-  aislado, lee su configuración (sin escribirla), mapea un BAR de memoria en
+  aislado (pidiéndolo al administrador si está corriendo, si no a
+  `AparatoObtener`), lee su configuración (sin escribirla), mapea un BAR de memoria en
   solo lectura, crea y vincula una interrupción y fija páginas en un dominio
-  DMA; `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
+  DMA; al soltarlo, comprueba los avisos `ENTREGADO` y `SOLTADO` del núcleo
+  (generaciones seguidas, proceso del servicio) y del administrador (con el
+  nombre) y que la lista del servicio lo muestra libre;
+  `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
   `PuertosEs` con el puerto 0x80.
 
 **Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
 USB de arranque (solo los muestra), no escribe la configuración de ningún
-aparato, no les da acceso de maestro de bus ni los reinicia, no llama a
+aparato, no les da acceso de maestro de bus ni los reinicia, no deja
+variables de UEFI nuevas (la única que escribe la borra), no llama a
 `Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa
 `MaquinaTrampa` (la interfaz no define los tipos de trampa) ni
-`MemoriaFisica`. La interfaz de energía no trae temperatura, así que no se
+`MemoriaFisica`. Al servicio `politica-energia` nunca le pide ni le
+configura `apagar`, `reiniciar` ni `suspender`. La interfaz de energía no trae temperatura, así que no se
 mide.
 
 ## Se toca libremente
@@ -154,6 +213,12 @@ mide.
 
 ## Dónde tener más cuidado
 
+- **`politica_energia` va después de `plataforma`**: la prueba de frecuencia
+  de `plataforma` cambia y restaura la política del núcleo antes de que el
+  servicio la tome; desde que el servicio corre, la política la pide él.
+  Los archivos del paquete se quedan en el `Inicio` todo el programa: los
+  usan, por nombre, `cargador dinámico`, `politica_energia`, `fat` y
+  `administrador`; ninguna sección los toma.
 - **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.

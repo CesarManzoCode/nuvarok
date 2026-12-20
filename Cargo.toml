@@ -5,7 +5,13 @@ members = [
     "arranque",
     "nucleo",
     "usuario/biblioteca",
+    "usuario/fat",
     "usuario/inicio",
+    "usuario/politica-energia",
+    "usuario/administrador",
+    "usuario/cargador-dinamico",
+    "usuario/prueba-dinamica/biblioteca",
+    "usuario/prueba-dinamica/programa",
 ]
 
 [workspace.package]

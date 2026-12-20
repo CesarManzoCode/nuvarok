@@ -4,7 +4,12 @@
 # La imagen es un disco GPT con una sola partición de sistema EFI (FAT32):
 #   \EFI\BOOT\BOOTX64.EFI     cargador UEFI (arranque)
 #   \NUVAROK\NUCLEO.ELF       núcleo
-#   \NUVAROK\PROGRAMAS\*.ELF  programas del paquete de arranque (inicio primero)
+#   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
+#                             después los servicios que inicio carga, como
+#                             POLITICA-ENERGIA.ELF y ADMINISTRADOR.ELF, el
+#                             cargador dinámico y su prueba)
+#   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
+#                             inicio monta sobre un disco en memoria
 #
 # Solo usa herramientas del sistema anfitrión: cargo, sfdisk y mtools.
 set -euo pipefail
@@ -27,12 +32,54 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel" \
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p cargador-dinamico --target x86_64-unknown-none \
+    --target-dir target/usuario
+
+usuario="target/usuario/x86_64-unknown-none/$perfil"
+
+echo "== prueba del cargador dinámico"
+# Primero la biblioteca compartida: el programa se enlaza contra ella.
+RUSTFLAGS="$banderas_comunes" \
+    cargo build --profile "$perfil" -p prueba-dinamica-biblioteca --target x86_64-unknown-none \
+    --target-dir target/usuario
+NUVAROK_LIBPRUEBA="$raiz/$usuario/libprueba" RUSTFLAGS="$banderas_comunes" \
+    cargo build --profile "$perfil" -p prueba-dinamica --target x86_64-unknown-none \
     --target-dir target/usuario
 
 efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
 nucleo="target/nucleo/x86_64-unknown-none/$perfil/nucleo"
-inicio="target/usuario/x86_64-unknown-none/$perfil/inicio"
+inicio="$usuario/inicio"
+politica_energia="$usuario/politica-energia"
+administrador="$usuario/administrador"
+
+echo "== imágenes FAT de prueba"
+# Volúmenes pequeños con archivos conocidos para la prueba de usuario/fat en
+# inicio. Viajan como archivos del paquete de arranque; nunca son un disco.
+export MTOOLS_SKIP_CHECK=1
+fat_dir="target/fat-prueba"
+rm -rf "$fat_dir"
+mkdir -p "$fat_dir/contenido"
+printf 'Nuvarok: volumen FAT de prueba.\n' > "$fat_dir/contenido/leeme.txt"
+printf 'contenido del archivo de nombre largo\n' > "$fat_dir/contenido/largo.txt"
+seq -f "linea %05g" 0 1999 > "$fat_dir/contenido/lineas.txt"
+: > "$fat_dir/contenido/vacio.dat"
+# imagen_fat <archivo> <MiB> <sectores por clúster> <etiqueta> [opciones de mformat]
+imagen_fat() {
+    local archivo="$fat_dir/$1" mib=$2 cluster=$3 etiqueta=$4
+    shift 4
+    truncate -s "${mib}M" "$archivo"
+    mformat -i "$archivo" "$@" -T $((mib * 2048)) -h 4 -s 32 -c "$cluster" -v "$etiqueta" ::
+    mcopy -i "$archivo" "$fat_dir/contenido/leeme.txt" ::/LEEME.TXT
+    mmd -i "$archivo" "::/Documentos con nombre largo"
+    mcopy -i "$archivo" "$fat_dir/contenido/largo.txt" \
+        "::/Documentos con nombre largo/Archivo de prueba con un nombre bastante largo.txt"
+    mcopy -i "$archivo" "$fat_dir/contenido/lineas.txt" "::/Documentos con nombre largo/lineas.txt"
+    mcopy -i "$archivo" "$fat_dir/contenido/vacio.dat" ::/VACIO.DAT
+}
+# Cantidades de clústeres: FAT12 < 4085 ≤ FAT16 < 65525 ≤ FAT32.
+imagen_fat fat12.img 1 4 PRUEBA12
+imagen_fat fat16.img 8 2 PRUEBA16
+imagen_fat fat32.img 34 1 PRUEBA32 -F
 
 echo "== imagen"
 mkdir -p imagen
@@ -47,11 +94,19 @@ start=2048, size=$sectores_particion, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B,
 GPT
 
 part="$img@@1M"
-export MTOOLS_SKIP_CHECK=1
 mformat -i "$part" -F -T "$sectores_particion" -h 64 -s 32 -v NUVAROK ::
 mmd -i "$part" ::/EFI ::/EFI/BOOT ::/NUVAROK ::/NUVAROK/PROGRAMAS
 mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$part" "$nucleo" ::/NUVAROK/NUCLEO.ELF
 mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
+for f in fat12 fat16 fat32; do
+    mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
+done
+mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
+mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
+# Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
+mcopy -i "$part" "$usuario/cargador-dinamico" ::/NUVAROK/PROGRAMAS/cargador-dinamico.elf
+mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PROGRAMAS/libprueba.so
+mcopy -i "$part" "$usuario/prueba-dinamica" ::/NUVAROK/PROGRAMAS/prueba-dinamica.elf
 
 echo "== listo: $raiz/$img"

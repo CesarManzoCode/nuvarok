@@ -18,7 +18,15 @@ zonas_protegidas:
 # programas
 
 Carga del primer programa (`inicio`) desde el paquete de arranque, escrita el
-2026-12-19. Sigue la convención «Arranque de hilos y programas» de
+2026-12-19, y carga de un static-pie en el espacio de cualquier proceso
+pedida desde modo usuario con `ProcesoCargar` (el mismo día, para que
+`inicio` arranque los servicios del paquete, como
+[politica-energia](politica-energia.md) y [administrador](administrador.md),
+y el [cargador-dinamico](cargador-dinamico.md)); las dos usan el mismo
+cargador. `ProcesoCargar` es la parte del núcleo del mecanismo único con que
+un programa arranca otro ([D-017](../decisiones/D-017.md),
+[E-002](../errores/E-002.md)); el resto (proceso, hilo, mensaje inicial,
+canal y arranque) lo arma la biblioteca de usuario, `lanzar`. Sigue la convención «Arranque de hilos y programas» de
 `comun/src/llamadas.rs`. Escrita en Rust sin dependencias
 ([D-029](../decisiones/D-029.md)), con principios generales de los cargadores
 de los grandes (validar todo antes de crear nada, reubicar desde el cargador,
@@ -33,6 +41,11 @@ RELRO de solo lectura, base aleatoria) y sin copiar código
 |---|---|
 | `iniciar(&InfoArranque) -> Result<(), Error>` | Carga `inicio.elf` y arranca su hilo principal. Una sola vez: la segunda llamada devuelve `EstadoIncorrecto`. |
 | `NOMBRE_INICIO` | `"inicio.elf"`, el nombre que el cargador da al primer archivo del paquete. |
+| `cargar_en(&Arc<Proceso>, &ObjetoMemoria, desplazamiento, largo) -> Result<Imagen, Error>` | Lo que hace `ProcesoCargar`: carga un static-pie en el espacio de otro proceso. Ver «Carga en otro proceso». |
+| `Imagen` | `{ base, entrada, tamano_imagen, pila, tope_pila, pagina_tiempo }`: dónde quedó una imagen cargada. |
+
+El mayor ELF que acepta `cargar_en` es `comun::llamadas::MAX_BYTES_PROGRAMA`
+(256 MiB).
 
 ### Orden en el arranque (lo hace el integrador)
 1. Después de `tareas::iniciar()` y de `tareas::iniciar_cpu()` en la CPU de
@@ -106,6 +119,28 @@ RELRO de solo lectura, base aleatoria) y sin copiar código
 - Si algo falla después de crear el proceso, se termina con código
   `-(error)` (nunca corrió) y se devuelve el error.
 
+### Carga en otro proceso (`cargar_en`, llamada `ProcesoCargar`)
+- La carga de la imagen es una sola, `carga::cargar_imagen(plan, proceso,
+  espacio, cargo) -> Imagen`: base aleatoria, segmentos, reubicaciones, mapeo
+  con W^X y RELRO, pila, página de tiempo y símbolos, todo como arriba. La
+  usan `inicio` (`armar`, sin cargo) y `cargar_en`.
+- `cargar_en` copia `[desplazamiento, desplazamiento + largo)` de la memoria
+  (`largo` 0: `ArgumentoInvalido`; un rango fuera de la memoria o de más de
+  `MAX_BYTES_PROGRAMA`: `FueraDeRango`; reserva con `try_reserve`,
+  `SinMemoria` si no hay), pasa `Elf::leer` e `imagen::validar` (las mismas
+  reglas que `inicio`: un programa con intérprete o con bibliotecas se
+  rechaza con `FormatoInvalido`) y carga.
+- La memoria de la imagen, de la pila y de la copia del ELF se carga al grupo
+  del proceso cargado (`ObjetoMemoria::nueva_anonima_de`), no al de quien
+  llama: la paga el programa cargado.
+- No crea hilos, canales ni manijas: eso lo hace quien llama (modelo de crear
+  el proceso vacío y llenarlo desde afuera; en la biblioteca, `lanzar`). Si
+  falla a medias, lo mapeado queda en el espacio del proceso y quien llama
+  decide si lo termina. El resultado y cada rechazo quedan en el registro.
+- Así el núcleo carga solo static-pie; los programas con bibliotecas los
+  carga el cargador dinámico de modo usuario, que el núcleo carga como
+  cualquier static-pie (como su intérprete, `PT_INTERP`).
+
 ### Mensaje inicial (`mensaje.rs`)
 `MensajeInicial { version: VERSION_INTERFAZ, cantidad_manijas, pagina_tiempo,
 base_programa }` y un `ManijaInicial` por manija, en este orden, que es el de
@@ -120,6 +155,9 @@ las manijas del mensaje:
 | `RECURSO_RAIZ` | `Recurso::raiz()` | por defecto | — |
 | `REGISTRO_PREVIO` | copia de `registro::registro_previo()`, si sobrevivió y no está vacío | sin escribir ni ejecutar | — |
 | `PROGRAMA` | copia de cada otro archivo del paquete (índice 1 en adelante) | sin escribir ni ejecutar | nombre del archivo, índice en el paquete |
+
+Un programa que arranca otro con `lanzar` arma el mensaje del mismo modo en
+modo usuario (ver la declaración [biblioteca](biblioteca.md)).
 
 Las memorias tienen el tamaño en páginas enteras; los bytes de más son cero.
 Los bytes se arman campo por campo en little endian; una comprobación al
@@ -157,8 +195,12 @@ menos de 1 GiB de la base).
 - Mientras el mensaje no se lee, el proceso se sostiene en un ciclo (su canal
   guarda el mensaje con la manija del propio proceso); si el proceso termina
   antes de leerlo, cerrar su tabla cierra el canal y rompe el ciclo.
-- Los objetos de memoria se crean sin hilo actual, así que no se cargan a
-  ningún grupo.
+- Los objetos de memoria de `inicio` se crean sin hilo actual y se piden
+  con `nueva_anonima_de(…, None)`: no se cargan a ningún grupo. Los de
+  `ProcesoCargar` se cargan al grupo del proceso cargado; si se pidieran con
+  `nueva_anonima`, los pagaría el grupo de quien llama.
+- `ProcesoCargar` copia el ELF entero al montón del núcleo mientras carga
+  (hasta `MAX_BYTES_PROGRAMA`), además de la copia para los símbolos.
 
 ## Pruebas
 Las comprobaciones automáticas vienen apagadas
@@ -174,3 +216,12 @@ USB:
   otro tipo o enlazado con intérprete detiene el arranque con la pantalla de
   fallo y el motivo exacto en el registro.
 - Un fallo de `inicio` en modo usuario se muestra con sus símbolos.
+- `inicio`, sección «política de energía»: `lanzar` de un ELF inválido falla
+  en `ProcesoCargar` con `FormatoInvalido` (y el canal cuya copia se
+  entregaba sigue del llamador); `ProcesoCargar` rechaza un largo y un
+  desplazamiento fuera de la memoria (`FueraDeRango`) y un largo 0
+  (`ArgumentoInvalido`); `politica-energia.elf` se lanza con su canal y dos
+  recursos y responde por su canal.
+- `inicio`, secciones «cargador dinámico» y «administrador de aparatos»:
+  `ProcesoCargar` en un proceso vacío (y el rechazo de un programa con
+  intérprete), y los dos servicios lanzados con `lanzar`.

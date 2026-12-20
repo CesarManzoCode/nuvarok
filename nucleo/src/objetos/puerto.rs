@@ -180,6 +180,11 @@ impl Puerto {
         Ok(())
     }
 
+    /// La última manija se cerró: ya no se encola nada.
+    pub fn esta_cerrado(&self) -> bool {
+        self.interno.lock().cerrado
+    }
+
     /// Encola un paquete de un programa (`PuertoEncolar`): puede hacer crecer
     /// la cola hasta `MAX_PAQUETES`. Solo desde una llamada al núcleo.
     pub fn encolar_usuario(&self, paquete: Paquete) -> Result<(), Error> {

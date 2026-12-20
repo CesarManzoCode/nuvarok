@@ -334,9 +334,16 @@ pub fn en_curso() -> bool {
     DUENA.load(Ordering::Acquire) != NINGUNA
 }
 
-/// Excepción del procesador que no es fallo de página. Si vino de modo usuario
-/// se entrega al programa por `avisos`; si vino del núcleo es un fallo del núcleo.
+/// Excepción del procesador que no es fallo de página. Primero la mira el
+/// depurador del núcleo (#DB y #BP suyos); si no es suya y vino de modo
+/// usuario se entrega al programa por `avisos`; si vino del núcleo es un
+/// fallo del núcleo.
 pub fn excepcion(marco: &mut MarcoInterrupcion) {
+    if crate::depurador::excepcion(marco) {
+        // Un punto de parada, un paso o un `int3` que el depurador del
+        // núcleo reconoció y atendió: el núcleo sigue.
+        return;
+    }
     if marco.es_usuario() {
         let aviso = Excepcion {
             vector: marco.vector as u8,
@@ -350,6 +357,36 @@ pub fn excepcion(marco: &mut MarcoInterrupcion) {
     } else {
         fallo_nucleo(marco, "excepción del procesador en modo núcleo");
     }
+}
+
+// --- Para el depurador del núcleo ---------------------------------------------------------
+
+/// Escribe la cadena de llamadas que empieza en `rip`/`rsp`/`rbp` de la CPU
+/// `cpu`, con símbolos, igual que la pantalla de fallo. Sin memoria dinámica
+/// ni candados.
+pub fn escribir_cadena(w: &mut dyn Write, rip: u64, rsp: u64, rbp: u64, cpu: usize) -> fmt::Result {
+    pantalla::escribir_cadena(w, &pila::Inicio { rip, rsp, rbp, cpu }, pila::PROFUNDIDAD_MAXIMA, false)
+}
+
+/// Copia memoria de la mitad alta sin riesgo de fallo (para la página que no
+/// está mapeada o no es memoria normal, se detiene). Devuelve los bytes copiados.
+pub fn leer_memoria_nucleo(direccion: u64, destino: &mut [u8]) -> usize {
+    region::leer_nucleo(direccion, destino)
+}
+
+/// Escribe qué región del espacio virtual es `direccion`.
+pub fn describir_region(w: &mut dyn Write, direccion: u64) -> fmt::Result {
+    region::describir(w, direccion)
+}
+
+/// `true` si `direccion` cae en el código del núcleo.
+pub fn es_texto_nucleo(direccion: u64) -> bool {
+    region::es_texto(direccion)
+}
+
+/// Escribe RFLAGS con el nombre de cada bit encendido.
+pub fn escribir_rflags(w: &mut dyn Write, valor: u64) -> fmt::Result {
+    texto::escribir_rflags(w, valor)
 }
 
 /// Fallo del núcleo con el marco del procesador al momento de fallar. No vuelve.
@@ -375,6 +412,12 @@ pub fn nmi(marco: &mut MarcoInterrupcion) {
     if ipi::parada_solicitada() {
         guardar_instantanea(marco, Razon::ParadaNmi);
         ipi::detener_esta_cpu();
+    }
+    if ipi::tomar_pausa_pedida() {
+        // Pausa del depurador del núcleo (o una NMI de pausa que llegó tarde,
+        // con la pausa ya terminada: no hay nada más que hacer).
+        crate::depurador::en_pausa(marco);
+        return;
     }
     if let Some((detector, segundos)) = vigilante::tomar_pedido_nmi() {
         let cpu = percpu::indice();

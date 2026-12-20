@@ -74,9 +74,14 @@ plano!(
     comun::llamadas::MedicionesCpu,
     comun::llamadas::MedicionesSistema,
     comun::llamadas::ConfigContadores,
+    comun::llamadas::PruebaDepurador,
     comun::llamadas::SalidaInvitado,
     comun::llamadas::MensajeInicial,
     comun::llamadas::ManijaInicial,
+    comun::llamadas::GuidEfi,
+    comun::llamadas::NombreVariableEfi,
+    comun::llamadas::InfoVariablesEfi,
+    comun::llamadas::ProgramaCargado,
 );
 
 /// Largo máximo de un texto que se acepta de usuario (nombres, rutas ACPI…).

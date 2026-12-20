@@ -1,0 +1,145 @@
+---
+id: administrador
+tipo: declaracion
+capa: pieza
+codigo: usuario/administrador
+depende_de: [comun, biblioteca, aparatos, programas, llamadas]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-035, D-045, D-009]
+errores: [E-023]
+zonas_protegidas:
+  - ruta: usuario/administrador/src/main.rs#obtener
+    huella: ""
+    motivo: "Política de entrega: niega almacenamiento (clase 0x01) antes de pedirlo al núcleo, y da todas las funciones de un mismo grupo de aislamiento a una sola conexión. El núcleo ve al servicio como dueño de todo lo que obtiene, así que la regla del grupo solo la cumple este servicio."
+  - ruta: usuario/administrador/src/lib.rs#rutas
+    huella: ""
+    motivo: "La ruta y el nombre de cada aparato salen de aquí y los usan el servicio y sus clientes. Si cambia la forma de calcularlos, cambian los nombres de los aparatos de todos los programas que los guardaron."
+---
+
+# administrador
+
+Administrador de aparatos de modo usuario (`usuario/administrador`, crate
+`administrador`, programa `administrador.elf` del paquete de arranque). Es
+la pieza lista de aparatos ([D-030](../decisiones/D-030.md)): lo que en
+Linux hace udev. Recorre el árbol de aparatos del núcleo, le da a cada uno
+un nombre estable, lleva la lista al día cuando un aparato aparece o
+desaparece, avisa a quien se suscriba y entrega la manija de un aparato al
+manejador que la pide. La política vive aquí y no en la base
+([D-021](../decisiones/D-021.md)); el mecanismo (avisos de presencia,
+`AparatoEventos`) está en la declaración [aparatos](aparatos.md).
+Investigación: [I-020](../investigacion/externa/I-020.md).
+
+## Qué hace y qué promete
+
+### Arranque
+Lo lanza `inicio` con `biblioteca::lanzar` (`ProcesoCrear`, `ProcesoCargar`,
+`HiloCrear`, `ProcesoDarManija`, `ProcesoIniciar`). Su mensaje inicial trae, además de lo
+propio, dos manijas:
+- `papel::RECURSO` (índice `TipoRecurso::Aparatos`): el recurso de aparatos.
+- `papel::CANAL` con nombre `aparatos`: su primera conexión.
+
+Si falta alguna, escribe qué faltó y termina con `-(NoEncontrado)`. Al
+arrancar se suscribe primero a los avisos del núcleo (`AparatoEventos`,
+clave 1) y después lee la lista (`AparatoEnumerar`): lo que cambie en medio
+llega como aviso. No obtiene ni toca ningún aparato por su cuenta.
+
+### Protocolo (`administrador::{Peticion, Respuesta, …}`)
+Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion`
+(72 bytes: `operacion`, `desde`, `nombre[64]`); cada respuesta con
+`Respuesta` (24 bytes: `estado` = 0 o `-(Error)`, `total`, `cantidad`,
+`generacion` del último aviso aplicado).
+
+| Operación | Petición | Respuesta |
+|---|---|---|
+| `LISTAR` (1) | `desde` | hasta 128 `EntradaAparato` desde ahí |
+| `SUSCRIBIR` (2) | una manija de canal | vacía; desde entonces, un `EventoAparato` por mensaje en ese canal |
+| `OBTENER` (3) | `nombre`: nombre o ruta | la manija del `Aparato` (movida) |
+| `CONECTAR` (4) | una manija de canal | vacía; ese canal queda como otra conexión |
+
+`EntradaAparato` (112 bytes): dirección, padre (`SIN_PADRE`), ids, clase,
+grupo, `estado` (`ENTREGADO`, `RETIRADO`, `DESCONOCIDO`), proceso al que el
+núcleo lo entregó, nombre y ruta. `EventoAparato` (136 bytes): generación,
+evento (`comun::llamadas::evento_aparato`, o `RESINCRONIZADO` = 100), detalle
+y la entrada del aparato tal como quedó.
+
+El cliente (`administrador::Cliente`) envuelve las cuatro operaciones:
+`listar` (pide por páginas hasta tener `total`), `suscribir` → `Suscripcion`
+(`esperar(plazo)`), `obtener(nombre)` → `Aparato`, `conectar` → otro
+`Cliente`.
+
+### Nombres estables
+- **Ruta** (`rutas`): `pci<segmento>/<dd>.<f>/<dd>.<f>/…`, desde el bus
+  raíz hasta la función, siguiendo `InfoAparato.padre`. No lleva números de
+  bus (los reparte el firmware y cambian si se agrega una tarjeta); cambia
+  solo si el aparato cambia de lugar. Si la cadena de padres no llega al bus
+  raíz, la ruta termina en `/?`.
+- **Nombre** (`nombres`): prefijo por clase (`prefijo_clase`:
+  `almacenamiento`, `red`, `pantalla`, `multimedia`, `memoria`, `puente`,
+  `comunicacion`, `sistema`, `entrada`, `usb`, `smbus`, `serie`,
+  `inalambrico`, `cifrado`, `adquisicion`, `acelerador`, `aparato`) y un
+  número por clase, repartido en el orden de las rutas. Con el mismo equipo,
+  el mismo aparato tiene el mismo nombre en cada arranque.
+- Un aparato que no está en el registro del núcleo (llegó por hot-plug) se
+  llama `desconocido<n>`, con la ruta de la función del registro que estaba
+  en ese lugar o, si no, `pci<seg>/bus<bb>/<dd>.<f>`.
+
+### Lista al día
+Cada aviso del núcleo trae su generación. Si es la siguiente a la última
+aplicada, se aplica: `RETIRADO`/`REGRESO` cambian el estado, `ENTREGADO`
+anota el proceso, `SOLTADO` lo borra y libera al dueño, `DESCONOCIDO` agrega
+(o actualiza) una entrada desconocida y `DESCONOCIDO_RETIRADO` la quita. Si
+falta alguna generación, vuelve a leer la lista entera y manda
+`RESINCRONIZADO` a los suscriptores antes del aviso. Un aviso de generación
+ya reflejada se descarta. Cada aviso aplicado se reenvía a cada suscriptor;
+el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
+
+### Entrega (`OBTENER`)
+- Por nombre o por ruta; un desconocido o retirado da `NoEncontrado`.
+- **Almacenamiento (clase 0x01): `SinDerechos` sin pedirlo al núcleo**
+  ([D-012](../decisiones/D-012.md), [D-035](../decisiones/D-035.md)).
+- Si otra conexión tiene una función del mismo grupo de aislamiento:
+  `Ocupado`.
+- Lo demás lo decide el núcleo (`AparatoObtener`: lo del sistema
+  `SinDerechos`, lo ya entregado `Ocupado`). El error del núcleo vuelve tal
+  cual al cliente.
+- La manija se mueve en la respuesta: el servicio no se queda con ella. Si
+  la respuesta no sale, la manija se cierra y el núcleo suelta el aparato
+  (y avisa `SOLTADO`).
+
+## Se toca libremente
+- Los prefijos de `prefijo_clase` mientras no se hayan dado nombres a
+  programas que los guarden.
+- `MAX_ENTRADAS_RESPUESTA` (cabe en un mensaje de canal).
+- Los textos de los fallos.
+
+## No tocar sin revisar
+- `main.rs#obtener`: almacenamiento negado antes de llamar al núcleo, y la
+  regla del grupo. Aflojarla deja a dos manejadores
+  hacerse DMA entre sí.
+- `lib.rs#rutas` y `nombres`: la forma del nombre estable.
+- Las disposiciones de `Peticion`, `Respuesta`, `EntradaAparato` y
+  `EventoAparato` (tamaños comprobados al compilar): las comparten el
+  servicio y sus clientes.
+
+## Dónde tener más cuidado
+- **Lo que llega por hot-plug no se entrega.** El registro del núcleo es fijo
+  desde el arranque: una función que no estaba sale como `DESCONOCIDO` y no
+  se puede obtener. El núcleo tampoco enciende ranuras ni atiende `_EJ0`
+  (ver [aparatos](aparatos.md)).
+- **El dueño para el núcleo es el servicio.** `ENTREGADO` dice el proceso del
+  servicio, no el del cliente que recibió la manija; el cliente se anota en
+  `duenos` del servicio.
+- **Un solo hilo.** Una petición lenta (por ejemplo `AparatoObtener` que
+  reinicia la función) frena a los demás clientes mientras dura.
+- **Suscriptor lento.** Si su canal se llena, deja de estar suscrito sin
+  aviso; tiene que volver a suscribirse y leer la lista.
+
+## Pruebas
+Sección «administrador de aparatos» de `inicio` (declaración
+[inicio](inicio.md)): lanza el servicio, se suscribe a los avisos del núcleo,
+compara la lista del servicio con `AparatoEnumerar`, comprueba que nombres y
+rutas son únicos y estables (dos lecturas, otra conexión, cálculo propio),
+se suscribe al servicio, comprueba la política (almacenamiento `SinDerechos`
+sin tocarlo, puente del anfitrión negado por el núcleo, nombre inexistente `NoEncontrado`).
+La prueba de aparatos pide su aparato por el servicio, y después se
+comprueban los avisos `ENTREGADO` y `SOLTADO` del núcleo (generaciones
+seguidas, proceso del servicio) y del servicio (con el nombre).

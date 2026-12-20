@@ -64,6 +64,17 @@ fn entregar_interrupcion(i: Arc<InterrupcionUsuario>) -> Resultado {
 
 // --- Aparatos ------------------------------------------------------------------------------
 
+/// `AparatoEventos(recurso, puerto, clave) -> generación actual`. Suscribe el
+/// puerto (`ESCRIBIR`) a los avisos de aparatos (`paquete::APARATO`).
+pub fn aparato_eventos(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [r, puerto, clave, ..] = argumentos(marco);
+    recurso::exigir(manija(r)?, TipoRecurso::Aparatos)?;
+    let puerto = proceso_actual()?.manijas().obtener_como::<Puerto>(manija(puerto)?, derechos::ESCRIBIR)?;
+    let generacion = aparatos::presencia::suscribir(puerto, clave)?;
+    // La generación crece de a uno por aviso: nunca llega al bit 63.
+    Ok(Salida::uno(generacion & (u64::MAX >> 1)))
+}
+
 /// `AparatoEnumerar(recurso, indice, *InfoAparato) -> 0`; `rdx` = cantidad de
 /// aparatos. Fuera de rango: `NoEncontrado` con la cantidad en `rdx`.
 pub fn aparato_enumerar(marco: &mut MarcoInterrupcion) -> Resultado {

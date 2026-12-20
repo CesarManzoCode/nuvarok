@@ -14,8 +14,10 @@
 //! nv::programa!(principal);
 //! ```
 //!
-//! `programa!` define `_start(canal: u64, base: u64) -> !`, que el núcleo
-//! arranca con `rdi` = manija de un canal y `rsi` = base de carga del programa.
+//! `programa!` define `_start(canal: u64, base: u64, entorno: u64) -> !`, que
+//! el núcleo arranca con `rdi` = manija de un canal, `rsi` = base de carga del
+//! programa y `rdx = 0`; el cargador dinámico, igual pero con `rdx` = su
+//! `EntornoDinamico` (ver `dinamico`).
 //! Si esos dos valores corresponden a un arranque con mensaje inicial (la base
 //! es una dirección alineada a página que contiene a `_start`), `_start` lee
 //! del canal el `MensajeInicial` y sus `ManijaInicial`, deja la manija del
@@ -41,6 +43,7 @@ use comun::llamadas::{
 };
 
 use crate::consola;
+use crate::dinamico;
 use crate::hilo;
 use crate::llamada::{self, Bruta};
 use crate::manija::{Espacio, Grupo, Hilo, Manija, Memoria, Proceso, Recurso, tipo_desde_u32};
@@ -265,6 +268,15 @@ impl Inicio {
         self.registro_previo.take()
     }
 
+    /// Saca de `otras` la primera manija con ese papel (y ese nombre, si se da).
+    pub fn tomar_papel(&mut self, papel: u32, nombre: Option<&str>) -> Option<ManijaSuelta> {
+        let posicion = self
+            .otras
+            .iter()
+            .position(|m| m.papel == papel && nombre.is_none_or(|n| m.nombre == n))?;
+        Some(self.otras.remove(posicion))
+    }
+
     /// Toma las manijas sin papel conocido.
     pub fn tomar_otras(&mut self) -> Vec<ManijaSuelta> {
         mem::take(&mut self.otras)
@@ -423,26 +435,38 @@ fn iniciar_hilo_principal() {
     }
 }
 
-/// Arranque de un programa; lo llama `_start` (ver `programa!`).
+/// Arranque de un programa; lo llama `_start` (ver `programa!`). `entorno`
+/// es el `rdx` de la entrada: 0 en un programa static-pie, la dirección del
+/// `EntornoDinamico` en uno que arrancó el cargador dinámico.
 #[doc(hidden)]
-pub fn arrancar(canal: u64, base: u64, direccion_start: usize, principal: fn(Inicio) -> i64) -> ! {
+pub fn arrancar(
+    canal: u64,
+    base: u64,
+    entorno: u64,
+    direccion_start: usize,
+    principal: fn(Inicio) -> i64,
+) -> ! {
+    // Antes que nada: el bloque del hilo principal depende del entorno.
+    dinamico::fijar(entorno);
     let inicio = preparar(canal, base, direccion_start);
     let codigo = principal(inicio);
+    dinamico::finalizar();
     llamada::proceso_salir(codigo)
 }
 
 /// Define el punto de entrada del programa.
 ///
-/// `programa!(principal)` define `_start(canal: u64, base: u64) -> !`, que
-/// prepara la biblioteca y llama a `principal(inicio: Inicio) -> i64`; el valor
-/// que devuelve es el código de salida del proceso. El programa debe ser
-/// `#![no_std]` y `#![no_main]`.
+/// `programa!(principal)` define `_start(canal: u64, base: u64, entorno: u64) -> !`,
+/// que prepara la biblioteca y llama a `principal(inicio: Inicio) -> i64`; el
+/// valor que devuelve es el código de salida del proceso (antes de salir
+/// corren los finalizadores, si el programa lo cargó el cargador dinámico).
+/// El programa debe ser `#![no_std]` y `#![no_main]`.
 #[macro_export]
 macro_rules! programa {
     ($principal:path) => {
         #[unsafe(no_mangle)]
-        pub extern "C" fn _start(canal: u64, base: u64) -> ! {
-            $crate::entrada::arrancar(canal, base, _start as usize, $principal)
+        pub extern "C" fn _start(canal: u64, base: u64, entorno: u64) -> ! {
+            $crate::entrada::arrancar(canal, base, entorno, _start as usize, $principal)
         }
     };
 }

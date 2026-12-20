@@ -25,6 +25,6 @@ pub mod rcu;
 pub use candado::{Candado, GuardaCandado};
 pub use cerrojo::{Cerrojo, GuardaCerrojo};
 pub use espera::LIMITE_ESPERA_NS;
-pub(crate) use espera::Vigilancia;
+pub(crate) use espera::{Vigilancia, contar_parada};
 pub use lectura::{CandadoLectura, GuardaEscritura, GuardaLectura};
 pub use una::Una;

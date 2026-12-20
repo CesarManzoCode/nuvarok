@@ -72,10 +72,11 @@ el estado de cada parte está en `estado-actual.md`.
 | `aparatos/` | `aparatos` | PCI, MSI/MSI-X, interrupciones a usuario, DMA |
 | `iommu/` | `iommu` | IOMMU AMD (AMD-Vi) |
 | `energia/` | `energia` | reposo de CPU, frecuencia, suspensión, apagado, reinicio |
-| `efi.rs` | `efi` | servicios de ejecución de UEFI (`ResetSystem`) como respaldo del reinicio y del apagado |
+| `efi.rs` | `efi` | servicios de ejecución de UEFI: `ResetSystem` como respaldo del reinicio y del apagado, y variables del firmware (NVRAM) |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
-| `programas/` | `programas` | carga del primer programa y paquete de arranque |
+| `depurador/` | `depurador` | paradas con monitor mínimo o gdb remoto por el serie, puntos de parada de software y de hardware, paso a paso |
+| `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de un static-pie en otro proceso (`ProcesoCargar`) |
 | `azar.rs` | `azar` | generador aleatorio criptográfico |
 | `virtualizacion/` | `virtualizacion` | AMD-V con tablas anidadas |
 
@@ -123,10 +124,11 @@ todavía no tienen declaración propia. Los nombres son exactos.
   - `llamadas/avisos.rs`: `Aviso*`, `Huesped*`, `RangoReparo`, `ProcesoCanalExcepciones`, `HiloCanalExcepciones`, `GrupoCanalExcepciones`.
   - `llamadas/tareas.rs`: `Proceso*` (salvo los de memoria y excepciones), `Hilo*`, `Grupo*`, `Futex*`.
   - `llamadas/memoria.rs`: `Memoria*`, `Espacio*`, `Paginador*`, `PaginaTiempo`, `ProcesoLeerMemoria`, `ProcesoEscribirMemoria`.
-  - `llamadas/aparatos.rs`: `Aparato*`, `DominioFijar`, `Interrupcion*`, `PuertosEs`, `PantallaObtener`, `Acpi*`.
+  - `llamadas/aparatos.rs`: `Aparato*` (con `AparatoEventos`), `DominioFijar`, `Interrupcion*`, `PuertosEs`, `PantallaObtener`, `Acpi*`.
   - `llamadas/energia.rs`: `Energia*`.
-  - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`.
+  - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`, `DepuradorProbar`.
   - `llamadas/virtualizacion.rs`: `Maquina*`, `ProcesadorVirtual*`.
+  - `llamadas/efi.rs`: `EfiVariable*`, `EfiVariablesInfo`.
 - `llamadas::despachar(&mut MarcoInterrupcion)` (en `llamadas/despacho.rs`): si el hilo
   está en modo huésped, la llamada es del huésped y sale con `avisos::huesped::salir(marco, SalidaHuesped::Llamada)`;
   si no, enmascara el número contra especulación, llama al manejador con un `match` de llamadas directas,
@@ -193,7 +195,9 @@ todavía no tienen declaración propia. Los nombres son exactos.
 
 ### Fallos (`nucleo/src/fallos/`)
 - `fallos::excepcion(&mut MarcoInterrupcion)`: excepción del procesador que no es fallo de página;
-  si vino de usuario, la pasa a `avisos::excepcion_de_usuario`; si vino del núcleo, `fallo_nucleo`.
+  primero `depurador::excepcion` (sus #DB y #BP); si no es suya y vino de usuario, la pasa a
+  `avisos::excepcion_de_usuario`; si vino del núcleo, `fallo_nucleo`.
+- `fallos::nmi` entrega la NMI de pausa a `depurador::en_pausa`.
 - `fallos::nmi`, `fallos::machine_check`, `fallos::bloqueo_candado(direccion, cpu) -> !`,
   `fallos::fallo_nucleo(&MarcoInterrupcion, &str) -> !`, `fallos::fallo_de_programa(&Arc<Hilo>, &MarcoInterrupcion, &Excepcion)`,
   `#[panic_handler]`.
@@ -209,6 +213,10 @@ todavía no tienen declaración propia. Los nombres son exactos.
   `canales_excepcion()` y `rangos_reparo()`; `Hilo` y `Grupo` guardan `canales_excepcion()`.
 - `objetos::Canal::escribir_nucleo(bytes: Vec<u8>, manijas: Vec<(Arc<dyn Objeto>, u32)>) -> Result<(), Error>`
   para mensajes que arma el núcleo (excepciones, mensaje inicial).
+- `memoria::ObjetoMemoria::nueva_anonima_de(tamano, redimensionable, Option<Arc<Grupo>>)`:
+  memoria anónima cargada a un grupo dado y no al del proceso actual (la usa
+  `programas` para que la imagen que pone `ProcesoCargar` la pague el grupo
+  del proceso cargado).
 - `objetos::Recurso` (tipo `TipoRecurso`) es el recurso privilegiado; `Recurso::raiz()` crea el raíz;
   `objetos::recurso::exigir(manija, TipoRecurso) -> Result<Arc<Recurso>, Error>` lo comprueba para cada llamada
   privilegiada (vale el raíz o uno derivado de ese tipo). `RecursoDerivar` está en `llamadas/objetos.rs`.
@@ -229,6 +237,18 @@ arriba y la declaración de su pieza.
 
 ## No tocar sin revisar
 - `comun/src/llamadas.rs`: interfaz estable; cambiarla cambia a todos los programas.
+  El 2026-12-19 se agregaron al final, sin mover nada, las llamadas
+  `EfiVariableLeer` (233), `EfiVariableEscribir` (234), `EfiVariableSiguiente`
+  (235), `EfiVariableBorrar` (236), `EfiVariablesInfo` (237) (ver `efi`),
+  `DepuradorProbar` (238) (ver `depurador`), `ProcesoCargar` (239) y
+  `ProcesoDarManija` (240) (el mecanismo único de carga y paso de manijas; ver
+  `programas` y `tareas`) y `AparatoEventos` (241) (ver `aparatos`), con
+  `CANTIDAD_LLAMADAS` = 242; el recurso `TipoRecurso::VariablesEfi` (12); la
+  señal `senales::RETIRADO` (bit 11); el paquete `paquete::APARATO` (9); los
+  papeles `CANAL` (8), `RECURSO` (9), `EJECUTABLE` (10) y `BIBLIOTECA` (11);
+  `ProgramaCargado`, `MAX_BYTES_PROGRAMA`, `EntornoDinamico` con
+  `VERSION_ENTORNO_DINAMICO` y `RESERVA_BLOQUE_HILO` (ver
+  `cargador-dinamico`), y los campos `retirado` y `padre` de `InfoAparato`.
 - `comun/src/arranque.rs`: contrato cargador-núcleo.
 - `nucleo/enlace.ld`: el cargador lee sus segmentos y símbolos.
 - Los desplazamientos de `DatosCpu` usados por el ensamblador.

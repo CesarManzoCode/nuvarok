@@ -15,7 +15,7 @@ use super::imagen::{self, Plan, Segmento};
 use super::mensaje::{self, Entrega};
 use crate::memoria::{Espacio, ObjetoMemoria, PAGINA, alinear_arriba};
 use crate::objetos::{Canal, Objeto, Recurso};
-use crate::tareas::{self, Hilo, MAX_NOMBRE, Proceso, SimbolosPrograma};
+use crate::tareas::{self, Grupo, Hilo, MAX_NOMBRE, Proceso, SimbolosPrograma};
 
 /// Tamaño de la pila del hilo principal.
 pub(super) const TAMANO_PILA: u64 = 1 << 20;
@@ -120,7 +120,33 @@ fn nombre_de_proceso(archivo: &str) -> &str {
     &nombre[..largo]
 }
 
-fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio: &Arc<Espacio>) -> Result<Preparado, Error> {
+/// Dónde quedó una imagen cargada en un espacio.
+pub(crate) struct Imagen {
+    /// Base de carga.
+    pub(crate) base: u64,
+    /// Dirección absoluta del punto de entrada.
+    pub(crate) entrada: u64,
+    /// Bytes de la imagen en páginas enteras.
+    pub(crate) tamano_imagen: u64,
+    /// Primera dirección de la pila y su fin (exclusivo).
+    pub(crate) pila: u64,
+    pub(crate) tope_pila: u64,
+    /// Dirección de la página de tiempo en ese espacio.
+    pub(crate) pagina_tiempo: u64,
+}
+
+/// Pone la imagen de `plan` en `espacio` (base aleatoria, segmentos,
+/// reubicaciones, RELRO), su pila y la página de tiempo, y registra el ELF
+/// como símbolos de `proceso`. La memoria de la imagen, de la pila y de la
+/// copia del ELF se carga a `cargo` (`None`: a ninguno). La usan `armar`
+/// (para `inicio`, sin cargo) y `ProcesoCargar` (para cualquier proceso, con
+/// el grupo de ese proceso: la paga el programa cargado, no quien lo carga).
+pub(super) fn cargar_imagen(
+    plan: &Plan<'_>,
+    proceso: &Arc<Proceso>,
+    espacio: &Arc<Espacio>,
+    cargo: Option<Arc<Grupo>>,
+) -> Result<Imagen, Error> {
     let nombre = proceso.nombre();
     let base = elegir_base(plan.tamano_imagen, plan.alineacion).inspect_err(|_| {
         crate::error!(
@@ -135,7 +161,7 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
     let mut objetos: Vec<Arc<ObjetoMemoria>> = Vec::new();
     objetos.try_reserve_exact(plan.segmentos.len()).map_err(|_| Error::SinMemoria)?;
     for segmento in &plan.segmentos {
-        let objeto = llenar_segmento(segmento).inspect_err(|e| {
+        let objeto = llenar_segmento(segmento, cargo.clone()).inspect_err(|e| {
             crate::error!(
                 "programas: no se pudo llenar el segmento {:#x}..{:#x} de «{nombre}»: {}",
                 segmento.direccion,
@@ -173,7 +199,7 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
     // página de guarda sin mapear a cada lado (`Espacio::mapear` sin `FIJA`).
     // Cubre el objeto desde el desplazamiento 0, así que `CRECE_ABAJO` no la
     // agranda: la marca como pila en `EspacioConsultar`.
-    let objeto_pila = ObjetoMemoria::nueva_anonima(TAMANO_PILA, false)?;
+    let objeto_pila = ObjetoMemoria::nueva_anonima_de(TAMANO_PILA, false, cargo.clone())?;
     let pila = espacio
         .mapear(
             mapeo::LEER | mapeo::ESCRIBIR | mapeo::CRECE_ABAJO,
@@ -192,11 +218,19 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
         .inspect_err(|e| crate::error!("programas: no se pudo mapear la página de tiempo de «{nombre}»: {}", e.nombre()))?;
 
     // Símbolos: copia del ELF completo, que solo lee la pantalla de fallos.
-    let copia_elf = copiar_a_memoria(plan.datos())
+    let copia_elf = copiar_a_memoria(plan.datos(), cargo)
         .inspect_err(|e| crate::error!("programas: no se pudo copiar el ELF de «{nombre}» para sus símbolos: {}", e.nombre()))?;
     let simbolos = SimbolosPrograma { memoria: copia_elf, desplazamiento: 0, largo: plan.datos().len() as u64, base };
     let anteriores = proceso.simbolos().lock().replace(simbolos);
     drop(anteriores);
+
+    let entrada = base.checked_add(plan.entrada).ok_or(Error::Interno)?;
+    Ok(Imagen { base, entrada, tamano_imagen: plan.tamano_imagen, pila, tope_pila, pagina_tiempo })
+}
+
+fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio: &Arc<Espacio>) -> Result<Preparado, Error> {
+    let nombre = proceso.nombre();
+    let Imagen { base, entrada, pila, tope_pila, pagina_tiempo, .. } = cargar_imagen(plan, proceso, espacio, None)?;
 
     let hilo = Hilo::nuevo(proceso, NOMBRE_HILO)
         .inspect_err(|e| crate::error!("programas: no se pudo crear el hilo de «{nombre}»: {}", e.nombre()))?;
@@ -222,7 +256,6 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
         .inspect_err(|e| crate::error!("programas: no se pudo escribir el mensaje inicial de «{nombre}»: {}", e.nombre()))?;
     drop(extremo_nucleo);
 
-    let entrada = base.checked_add(plan.entrada).ok_or(Error::Interno)?;
     Ok(Preparado {
         proceso: proceso.clone(),
         hilo,
@@ -274,8 +307,8 @@ fn aleatorio_menor_que(n: u64) -> u64 {
 }
 
 /// Objeto anónimo del tamaño del segmento en páginas, con su contenido.
-fn llenar_segmento(segmento: &Segmento<'_>) -> Result<Arc<ObjetoMemoria>, Error> {
-    let objeto = ObjetoMemoria::nueva_anonima(segmento.largo(), false)?;
+fn llenar_segmento(segmento: &Segmento<'_>, cargo: Option<Arc<Grupo>>) -> Result<Arc<ObjetoMemoria>, Error> {
+    let objeto = ObjetoMemoria::nueva_anonima_de(segmento.largo(), false, cargo)?;
     if !segmento.contenido.is_empty() {
         objeto.escribir(segmento.desplazamiento_contenido(), segmento.contenido)?;
     }
@@ -335,12 +368,12 @@ fn derechos_maximos(permisos: u32) -> u32 {
     d
 }
 
-/// Copia `datos` (no vacío) en una memoria anónima nueva.
-fn copiar_a_memoria(datos: &[u8]) -> Result<Arc<ObjetoMemoria>, Error> {
+/// Copia `datos` (no vacío) en una memoria anónima nueva cargada a `cargo`.
+fn copiar_a_memoria(datos: &[u8], cargo: Option<Arc<Grupo>>) -> Result<Arc<ObjetoMemoria>, Error> {
     if datos.is_empty() {
         return Err(Error::ArgumentoInvalido);
     }
-    let memoria = ObjetoMemoria::nueva_anonima(datos.len() as u64, false)?;
+    let memoria = ObjetoMemoria::nueva_anonima_de(datos.len() as u64, false, cargo)?;
     memoria.escribir(0, datos)?;
     Ok(memoria)
 }
@@ -364,13 +397,13 @@ fn armar_entregas(
     if let Some(previo) = crate::registro::registro_previo()
         && !previo.is_empty()
     {
-        let memoria = copiar_a_memoria(previo)
+        let memoria = copiar_a_memoria(previo, None)
             .inspect_err(|e| crate::error!("programas: no se pudo copiar el registro del arranque anterior: {}", e.nombre()))?;
         lista.push(Entrega::solo_lectura(memoria, papel::REGISTRO_PREVIO, 0, ""));
     }
     for i in 1..paquete.cantidad() {
         let archivo = paquete.nombre(i);
-        let memoria = copiar_a_memoria(paquete.contenido(i))
+        let memoria = copiar_a_memoria(paquete.contenido(i), None)
             .inspect_err(|e| crate::error!("programas: no se pudo copiar «{archivo}» del paquete de arranque: {}", e.nombre()))?;
         lista.push(Entrega::solo_lectura(memoria, papel::PROGRAMA, i as u32, archivo));
     }

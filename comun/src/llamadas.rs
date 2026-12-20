@@ -29,6 +29,17 @@
 //! El primer programa (`inicio`) recibe en `rdi` la manija de un canal con el
 //! `MensajeInicial` y en `rsi` la base donde quedó cargado.
 //!
+//! Un programa arranca otro igual, con un solo mecanismo: crea el proceso
+//! (`ProcesoCrear`) en el grupo que lo va a pagar, `ProcesoCargar` pone un
+//! static-pie en su espacio (la memoria la paga el grupo del hijo),
+//! `HiloCrear` le crea el hilo principal, `ProcesoDarManija` le entrega el
+//! extremo de un canal con su `MensajeInicial` y `ProcesoIniciar` lo arranca
+//! con ese canal en `rdi` y la base en `rsi`. Un programa enlazado dinámicamente (con `PT_INTERP` y
+//! `DT_NEEDED`) no lo carga el núcleo: se carga su intérprete, el cargador
+//! dinámico de modo usuario, que recibe el programa y sus bibliotecas como
+//! memorias en el mensaje inicial (`papel::EJECUTABLE`, `papel::BIBLIOTECA`)
+//! y arranca el programa con `rdx` = `EntornoDinamico`.
+//!
 //! # Tiempo
 //! Todos los plazos son instantes absolutos del reloj monotónico, en
 //! nanosegundos desde el arranque (`Instante`). `PLAZO_INFINITO` nunca vence.
@@ -252,6 +263,9 @@ pub mod senales {
     pub const MEMORIA_CRITICA: u32 = 1 << 9;
     /// Evento de energía pendiente (botón, suspensión, reanudación).
     pub const ENERGIA: u32 = 1 << 10;
+    /// El aparato dejó de responder (se quitó de su ranura o perdió el enlace).
+    /// Se limpia si vuelve el mismo aparato.
+    pub const RETIRADO: u32 = 1 << 11;
     /// Bits libres para que los programas los usen en eventos y canales.
     pub const USUARIO_0: u32 = 1 << 24;
     pub const USUARIO_1: u32 = 1 << 25;
@@ -646,10 +660,64 @@ pub enum Llamada {
     ProcesadorVirtualEscribirEstado = 231,
     /// (procesador, vector) -> 0. Inyecta una interrupción.
     ProcesadorVirtualInterrumpir = 232,
+
+    // --- Variables de UEFI (NVRAM) ---------------------------------------------
+    // Todas piden un recurso `TipoRecurso::VariablesEfi` (o el raíz) y pasan por
+    // los servicios de ejecución de UEFI. Ver `NombreVariableEfi` y `variable_efi`.
+    /// (recurso, *NombreVariableEfi, *buf, largo) -> bytes; rdx = atributos.
+    /// Si no cabe: `BuferChico` con el tamaño en rdx.
+    EfiVariableLeer = 233,
+    /// (recurso, *NombreVariableEfi, atributos, *datos, largo) -> 0. Crea o
+    /// reemplaza (o agrega, con `variable_efi::AGREGAR`) la variable.
+    EfiVariableEscribir = 234,
+    /// (recurso, *NombreVariableEfi anterior, *nombre_u16, capacidad_u16, *GuidEfi) -> largo del nombre.
+    /// Enumera: con `largo_nombre = 0` en la anterior da la primera; escribe el
+    /// nombre siguiente (en unidades UTF-16, sin el 0 final) y su GUID.
+    /// `NoEncontrado` al terminar; si no cabe, `BuferChico` con las unidades en rdx.
+    EfiVariableSiguiente = 235,
+    /// (recurso, *NombreVariableEfi) -> 0. Borra la variable.
+    EfiVariableBorrar = 236,
+    /// (recurso, atributos, *InfoVariablesEfi) -> 0. Espacio del almacén para
+    /// variables con esos atributos (`QueryVariableInfo`).
+    EfiVariablesInfo = 237,
+
+    // --- Depuración del núcleo -------------------------------------------------
+    /// (recurso, *PruebaDepurador) -> 0. Pone, dispara y quita en la CPU que
+    /// llama puntos de parada del núcleo (de software, de ejecución y de
+    /// escritura) y un paso a paso, sobre una función y un dato propios de la
+    /// prueba, sin detener la máquina. Exige un recurso `Mediciones`.
+    DepuradorProbar = 238,
+
+    // --- Carga de programas y paso de manijas ------------------------------------
+    /// (proceso, memoria, desplazamiento, largo, *ProgramaCargado) -> 0. Carga en
+    /// el espacio del proceso el ELF static-pie que ocupa `[desplazamiento,
+    /// desplazamiento + largo)` de `memoria`, con las mismas reglas con que el
+    /// núcleo carga `inicio`: base aleatoria, reubicaciones `R_X86_64_RELATIVE`
+    /// aplicadas, W^X, RELRO, pila de 1 MiB y página de tiempo; registra el ELF
+    /// como sus símbolos. La memoria que ocupa la paga el grupo del proceso
+    /// cargado, no el de quien llama. No crea ni arranca hilos. Pide `ESCRIBIR`
+    /// sobre el proceso y `LEER` sobre la memoria. `largo` 0 es
+    /// `ArgumentoInvalido`; un rango fuera de la memoria o de más de
+    /// `MAX_BYTES_PROGRAMA`, `FueraDeRango`; un ELF que no se puede cargar (también
+    /// uno con intérprete o bibliotecas), `FormatoInvalido` (el motivo queda en el
+    /// registro del núcleo). Ver la convención «Arranque de hilos y programas».
+    ProcesoCargar = 239,
+    /// (proceso, manija, derechos) -> manija dentro de ese proceso. Mueve una
+    /// manija propia (`TRANSFERIR`) a la tabla del proceso (`ESCRIBIR`; puede no
+    /// haber arrancado), con los mismos derechos (`derechos::MISMOS`) o menos
+    /// (si no son un subconjunto, `SinDerechos`). Si falla, la manija sigue en
+    /// la tabla propia con el mismo valor.
+    ProcesoDarManija = 240,
+
+    // --- Avisos de aparatos -------------------------------------------------------
+    /// (recurso, puerto, clave) -> generación actual. Suscribe el puerto a los
+    /// avisos de aparatos (paquetes `paquete::APARATO`). La suscripción dura lo
+    /// que dura el puerto.
+    AparatoEventos = 241,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 233;
+pub const CANTIDAD_LLAMADAS: usize = 242;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -694,6 +762,10 @@ pub struct ArgumentosProceso {
     pub ranura_huesped_inicio: u32,
     pub ranura_huesped_fin: u32,
 }
+
+/// Mayor tamaño del ELF que acepta `ProcesoCargar` (el núcleo lo copia
+/// entero a su memoria mientras lo valida y lo carga).
+pub const MAX_BYTES_PROGRAMA: u64 = 256 << 20;
 
 /// Opciones de `TemporizadorCrear`.
 pub const TEMPORIZADOR_AVISA: u32 = 1 << 0;
@@ -840,6 +912,94 @@ pub enum TipoRecurso {
     Interrupciones = 9,
     Virtualizacion = 10,
     Pantalla = 11,
+    /// Variables de UEFI (NVRAM): `EfiVariable*`.
+    VariablesEfi = 12,
+}
+
+/// GUID de proveedor de una variable de UEFI, con la disposición de
+/// `EFI_GUID` (los tres primeros campos en little-endian, como en memoria).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuidEfi {
+    pub datos1: u32,
+    pub datos2: u16,
+    pub datos3: u16,
+    pub datos4: [u8; 8],
+}
+
+impl GuidEfi {
+    pub const fn nuevo(datos1: u32, datos2: u16, datos3: u16, datos4: [u8; 8]) -> GuidEfi {
+        GuidEfi { datos1, datos2, datos3, datos4 }
+    }
+}
+
+/// Nombre completo de una variable de UEFI: el nombre en UTF-16 (puntero a
+/// `u16` y largo en unidades, sin el 0 final, que lo pone el núcleo) y el GUID
+/// del proveedor.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NombreVariableEfi {
+    pub nombre: u64,
+    pub largo_nombre: u64,
+    pub guid: GuidEfi,
+}
+
+/// Espacio del almacén de variables (`EfiVariablesInfo`), en bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoVariablesEfi {
+    /// Espacio total para variables con esos atributos.
+    pub almacen_maximo: u64,
+    /// Lo que queda libre.
+    pub almacen_libre: u64,
+    /// Tamaño máximo de una sola variable (nombre y datos).
+    pub variable_maxima: u64,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<GuidEfi>() == 16);
+    assert!(core::mem::size_of::<NombreVariableEfi>() == 32);
+    assert!(core::mem::size_of::<InfoVariablesEfi>() == 24);
+};
+
+/// Variables de UEFI: atributos, GUID conocidos y límites de la interfaz.
+pub mod variable_efi {
+    use super::GuidEfi;
+
+    /// `EFI_VARIABLE_NON_VOLATILE`: se guarda en la memoria del firmware y
+    /// sobrevive al apagado.
+    pub const NO_VOLATIL: u32 = 0x01;
+    /// `EFI_VARIABLE_BOOTSERVICE_ACCESS`.
+    pub const ACCESO_ARRANQUE: u32 = 0x02;
+    /// `EFI_VARIABLE_RUNTIME_ACCESS`: visible después de salir del firmware.
+    /// Sin este atributo la variable no se puede leer ni escribir desde aquí.
+    pub const ACCESO_EJECUCION: u32 = 0x04;
+    /// `EFI_VARIABLE_HARDWARE_ERROR_RECORD`.
+    pub const REGISTRO_ERROR_HARDWARE: u32 = 0x08;
+    /// `EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS` (obsoleto en UEFI).
+    pub const ESCRITURA_AUTENTICADA: u32 = 0x10;
+    /// `EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS`: los datos llevan
+    /// delante la firma que exige el firmware.
+    pub const ESCRITURA_AUTENTICADA_TIEMPO: u32 = 0x20;
+    /// `EFI_VARIABLE_APPEND_WRITE`: agrega los datos al final en vez de reemplazar.
+    pub const AGREGAR: u32 = 0x40;
+    /// `EFI_VARIABLE_ENHANCED_AUTHENTICATED_ACCESS`.
+    pub const ACCESO_AUTENTICADO_MEJORADO: u32 = 0x80;
+    /// Atributos que define UEFI; el núcleo rechaza los demás bits.
+    pub const CONOCIDOS: u32 = 0xFF;
+    /// Atributos de una variable común de los programas: no volátil y visible
+    /// en el arranque y después.
+    pub const COMUN: u32 = NO_VOLATIL | ACCESO_ARRANQUE | ACCESO_EJECUCION;
+
+    /// Largo máximo de un nombre, en unidades UTF-16 sin el 0 final.
+    pub const MAX_NOMBRE: usize = 1024;
+    /// Tamaño máximo de los datos de una variable que se acepta.
+    pub const MAX_DATOS: usize = 128 * 1024;
+
+    /// `EFI_GLOBAL_VARIABLE`: variables que define UEFI (`BootOrder`, `Boot####`,
+    /// `Timeout`, `SecureBoot`…).
+    pub const GUID_GLOBAL: GuidEfi =
+        GuidEfi::nuevo(0x8BE4_DF61, 0x93CA, 0x11D2, [0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C]);
 }
 
 /// Registros generales de un hilo de x86_64.
@@ -1004,6 +1164,34 @@ pub mod paquete {
     /// segmentos << 8 | truncada << 16; `datos[1..4]` = los últimos segmentos de
     /// la ruta, 4 bytes cada uno, de izquierda a derecha.
     pub const NOTIFICACION_ACPI: u32 = 8;
+    /// Aviso de aparatos (`AparatoEventos`): `datos[0]` = `evento_aparato::*` |
+    /// dirección << 32 (como `InfoAparato::direccion`); `datos[1]` = generación
+    /// (crece de a uno con cada aviso: un salto dice que se perdieron avisos);
+    /// `datos[2]` = fabricante | aparato << 16 | detalle << 32; `datos[3]` =
+    /// identificador del proceso (`ENTREGADO`, `SOLTADO`) o 0.
+    pub const APARATO: u32 = 9;
+}
+
+/// Avisos de aparatos (`paquete::APARATO`).
+pub mod evento_aparato {
+    /// Una función del registro dejó de responder: se quitó o perdió el enlace.
+    pub const RETIRADO: u32 = 1;
+    /// Volvió a responder la misma función (mismos identificadores); el núcleo
+    /// le restauró la configuración del arranque.
+    pub const REGRESO: u32 = 2;
+    /// La función se entregó a un proceso (`datos[3]`).
+    pub const ENTREGADO: u32 = 3;
+    /// El proceso que la tenía la soltó (`datos[3]`).
+    pub const SOLTADO: u32 = 4;
+    /// Cambió una ranura con conexión en caliente (la dirección es la del puerto):
+    /// detalle bit 0 = hay tarjeta, bit 1 = enlace activo.
+    pub const RANURA: u32 = 5;
+    /// Responde una función que no está en el registro (o otra distinta donde
+    /// estaba una retirada), con sus identificadores. El núcleo no la entrega:
+    /// el registro de funciones se arma al arrancar.
+    pub const DESCONOCIDO: u32 = 6;
+    /// Dejó de responder una función desconocida avisada antes.
+    pub const DESCONOCIDO_RETIRADO: u32 = 7;
 }
 
 /// Paquete de un puerto.
@@ -1197,15 +1385,22 @@ pub struct InfoAparato {
     pub entregado: u8,
     /// Línea INTx (1..=4, 0 si no usa).
     pub pin_interrupcion: u8,
-    pub _relleno: [u8; 2],
+    /// 1 si dejó de responder (se quitó de su ranura o perdió el enlace).
+    pub retirado: u8,
+    pub _relleno: u8,
     /// Identificador de la IOMMU que lo traduce (0 si ninguna).
     pub iommu: u32,
     /// Grupo de aislamiento: los aparatos de un mismo grupo pueden hacer DMA
     /// entre sí sin pasar por la IOMMU, así que el núcleo solo los entrega
     /// todos al mismo proceso.
     pub grupo: u32,
-    pub _relleno2: u32,
+    /// Dirección del puente del que cuelga (mismo formato que `direccion`), o
+    /// `SIN_PADRE` si cuelga de un puente del anfitrión (bus raíz).
+    pub padre: u32,
 }
+
+/// `InfoAparato::padre` de una función del bus raíz.
+pub const SIN_PADRE: u32 = u32::MAX;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1348,6 +1543,49 @@ pub struct MedicionesSistema {
     pub arranque_nucleo_ns: u64,
 }
 
+/// Modo del depurador del núcleo (opción `depurador`).
+pub mod modo_depurador {
+    /// Sin depurador: el arranque y las excepciones del núcleo son los de siempre.
+    pub const APAGADO: u32 = 0;
+    /// Monitor mínimo por el puerto serie y la pantalla.
+    pub const MONITOR: u32 = 1;
+    /// Depurador remoto (protocolo de gdb) por el puerto serie.
+    pub const GDB: u32 = 2;
+}
+
+/// Resultado de `DepuradorProbar`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PruebaDepurador {
+    /// `modo_depurador` según las opciones del núcleo.
+    pub modo: u32,
+    /// 1 si hay puerto serie COM1.
+    pub serie: u32,
+    /// Veces que se llamó a la función de prueba con cada punto puesto.
+    pub llamadas: u32,
+    /// Disparos del punto de software (`int3`) puesto al inicio de la función.
+    pub disparos_software: u32,
+    /// Disparos del punto de hardware de ejecución sobre la función.
+    pub disparos_ejecucion: u32,
+    /// Escrituras hechas sobre el dato vigilado.
+    pub escrituras: u32,
+    /// Disparos del punto de hardware de escritura sobre el dato.
+    pub disparos_escritura: u32,
+    /// Pasos atrapados con TF sobre la secuencia de prueba.
+    pub pasos: u32,
+    /// Pasos que debe atrapar la secuencia de prueba.
+    pub pasos_esperados: u32,
+    /// Ranura de DR0..DR3 usada para los puntos de hardware (`u32::MAX`: no había libre).
+    pub ranura: u32,
+    /// Suma de los resultados de la función con los puntos puestos.
+    pub resultado_con_puntos: u64,
+    /// La misma suma calculada sin puntos.
+    pub resultado_esperado: u64,
+    /// 1 si, al quitar el punto de software, el byte original quedó en su lugar.
+    pub restaurado: u32,
+    pub _relleno: u32,
+}
+
 /// Configuración de contadores de rendimiento (PMU).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1413,6 +1651,73 @@ pub mod papel {
     pub const PROGRAMA: u32 = 6;
     /// Memoria con el registro persistente del arranque anterior.
     pub const REGISTRO_PREVIO: u32 = 7;
+    /// Canal que quien arranca el programa le da para hablar con él o con un
+    /// servicio; `nombre` dice para qué.
+    pub const CANAL: u32 = 8;
+    /// Recurso derivado (`indice` = `TipoRecurso`).
+    pub const RECURSO: u32 = 9;
+    /// Memoria de solo lectura con el ELF que carga el cargador dinámico
+    /// (nombre = nombre del archivo).
+    pub const EJECUTABLE: u32 = 10;
+    /// Memoria de solo lectura con una biblioteca compartida que el cargador
+    /// dinámico puede usar para cumplir un `DT_NEEDED` (nombre = nombre con
+    /// que se la pide).
+    pub const BIBLIOTECA: u32 = 11;
+}
+
+/// Resultado de `ProcesoCargar`: dónde quedó el programa en el espacio del
+/// proceso. Para arrancarlo: `ProcesoIniciar(proceso, hilo, entrada,
+/// tope_pila, canal, base)` según «Arranque de hilos y programas».
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProgramaCargado {
+    /// Base de carga (la imagen empieza aquí).
+    pub base: u64,
+    /// Dirección absoluta del punto de entrada.
+    pub entrada: u64,
+    /// Bytes de la imagen en páginas enteras.
+    pub tamano_imagen: u64,
+    /// Primera dirección de la pila.
+    pub pila: u64,
+    /// Fin de la pila (exclusivo): lo que se pasa como pila a `ProcesoIniciar`.
+    pub tope_pila: u64,
+    /// Dirección de la página de tiempo en ese espacio.
+    pub pagina_tiempo: u64,
+}
+
+/// Versión de `EntornoDinamico`.
+pub const VERSION_ENTORNO_DINAMICO: u32 = 1;
+/// Bytes en cero, desde el puntero de hilo hacia arriba, que el cargador
+/// dinámico deja al hilo principal para el bloque propio del hilo (el
+/// primer campo es el propio puntero de hilo, como pide la convención de
+/// TLS de x86-64).
+pub const RESERVA_BLOQUE_HILO: u64 = 512;
+
+/// Entorno que el cargador dinámico entrega a un programa enlazado
+/// dinámicamente. La entrada del programa recibe `rdi` = canal con el
+/// `MensajeInicial`, `rsi` = base de carga del programa y `rdx` = dirección
+/// de este entorno (un programa static-pie arrancado por el núcleo recibe
+/// `rdx = 0`). La base de FS del hilo principal ya apunta a `tp_principal`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntornoDinamico {
+    pub version: u32,
+    pub _relleno: u32,
+    /// `extern "C" fn()`: corre los finalizadores de todos los módulos (una
+    /// sola vez). El programa la llama antes de salir.
+    pub finalizar: u64,
+    /// Bytes bajo el puntero de hilo que ocupan los bloques de TLS estáticos
+    /// de todos los módulos (múltiplo de `tls_alineacion`; 0 si no hay TLS).
+    pub tls_tamano: u64,
+    /// Alineación que pide el puntero de hilo (potencia de 2, al menos 64).
+    pub tls_alineacion: u64,
+    /// `extern "C" fn(tp: u64)`: llena los bloques de TLS bajo `tp` con sus
+    /// imágenes iniciales y escribe `tp` en `[tp]`. La memoria de
+    /// `[tp - tls_tamano, tp + RESERVA_BLOQUE_HILO)` debe estar en cero.
+    pub tls_iniciar: u64,
+    /// Puntero de hilo del hilo principal; deja `RESERVA_BLOQUE_HILO` bytes
+    /// propios desde ahí.
+    pub tp_principal: u64,
 }
 
 /// Página de tiempo: el núcleo la publica de solo lectura en cada proceso.

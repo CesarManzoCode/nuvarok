@@ -20,9 +20,9 @@ use core::slice;
 use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores, InfoAparato,
     InfoEnergia, InfoGrupo, InfoHilo, InfoManija, InfoPantalla, InfoProceso, InfoRegion, Instante,
-    MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria, OperacionPaginador,
+    MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria, OperacionPaginador,
     PlataformaInterrupcion, PoliticaFrecuencia, RegistrosDepuracion, RegistrosGenerales,
-    SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad,
+    SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad, GuidEfi, InfoVariablesEfi,
 };
 
 use crate::llamada::{self, Bruta, Error};
@@ -455,6 +455,33 @@ impl Proceso {
     /// Escribe memoria del proceso (requiere `DEPURAR`). Devuelve los bytes escritos.
     pub fn escribir_memoria(&self, direccion: u64, datos: &[u8]) -> Result<usize, Error> {
         llamada::proceso_escribir_memoria(self.en_bruto(), direccion, datos)
+    }
+
+    /// Carga en el espacio de este proceso el ELF static-pie que ocupa
+    /// `[desplazamiento, desplazamiento + largo)` de `memoria`
+    /// (`ProcesoCargar`); la memoria la paga el grupo de este proceso.
+    pub fn cargar(
+        &self,
+        memoria: &Memoria,
+        desplazamiento: u64,
+        largo: u64,
+    ) -> Result<interfaz::ProgramaCargado, Error> {
+        llamada::proceso_cargar(self.en_bruto(), memoria.en_bruto(), desplazamiento, largo)
+    }
+
+    /// Mueve `manija` a la tabla de este proceso con `derechos` (o
+    /// `derechos::MISMOS`) (`ProcesoDarManija`; requiere `ESCRIBIR` sobre el
+    /// proceso y `TRANSFERIR` sobre la manija) y devuelve su número allí. Si
+    /// falla, devuelve el error y la manija, que sigue siendo de este proceso.
+    pub fn dar_manija(&self, manija: Manija, derechos: u32) -> Result<Bruta, (Error, Manija)> {
+        match llamada::proceso_dar_manija(self.en_bruto(), manija.en_bruto(), derechos) {
+            Ok(nueva) => {
+                // La manija ya no es de este proceso: no se cierra al soltarla.
+                let _ = manija.soltar_sin_cerrar();
+                Ok(nueva)
+            }
+            Err(error) => Err((error, manija)),
+        }
     }
 
     /// Registra el ELF del programa para traducir direcciones a nombres en sus fallos.
@@ -994,6 +1021,12 @@ impl Aparato {
         llamada::aparato_enumerar(recurso.en_bruto(), indice)
     }
 
+    /// Suscribe el puerto a los avisos de aparatos (`paquete::APARATO`) con
+    /// esa clave. Devuelve la generación actual.
+    pub fn suscribir_eventos(recurso: &Recurso, puerto: &Puerto, clave: u64) -> Result<u64, Error> {
+        llamada::aparato_eventos(recurso.en_bruto(), puerto.en_bruto(), clave)
+    }
+
     /// Obtiene el aparato en exclusiva. `direccion` = segmento << 16 | bus << 8 | dispositivo << 3 | función.
     pub fn obtener(recurso: &Recurso, direccion: u32) -> Result<Aparato, Error> {
         Ok(Aparato(envolver(llamada::aparato_obtener(
@@ -1147,7 +1180,85 @@ fn con_bufer_creciente(
     }
 }
 
+/// Nombre completo de una variable de UEFI, como lo da `Recurso::variables_efi`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariableEfi {
+    /// Nombre en unidades UTF-16, sin el 0 final.
+    pub nombre: Vec<u16>,
+    pub guid: GuidEfi,
+}
+
+impl VariableEfi {
+    /// El nombre como texto (lo que no es UTF-16 válido sale como �).
+    pub fn texto(&self) -> String {
+        String::from_utf16_lossy(&self.nombre)
+    }
+}
+
+/// Un nombre de variable de texto en unidades UTF-16.
+fn utf16(nombre: &str) -> Vec<u16> {
+    nombre.encode_utf16().collect()
+}
+
 impl Recurso {
+    /// Lee una variable de UEFI: sus datos y sus atributos (`variable_efi::*`).
+    /// Pide el recurso `VariablesEfi` (o el raíz).
+    pub fn variable_efi_leer(&self, nombre: &str, guid: &GuidEfi) -> Result<(Vec<u8>, u32), Error> {
+        let recurso = self.en_bruto();
+        let nombre = utf16(nombre);
+        let mut atributos = 0;
+        let datos = con_bufer_creciente(|bufer| {
+            let (n, a) = llamada::efi_variable_leer(recurso, &nombre, guid, bufer)?;
+            atributos = a;
+            Ok(n)
+        })?;
+        Ok((datos, atributos))
+    }
+
+    /// Crea o reemplaza una variable de UEFI con `atributos`
+    /// (`variable_efi::COMUN` para una variable común que sobrevive al apagado).
+    pub fn variable_efi_escribir(
+        &self,
+        nombre: &str,
+        guid: &GuidEfi,
+        atributos: u32,
+        datos: &[u8],
+    ) -> Result<(), Error> {
+        llamada::efi_variable_escribir(self.en_bruto(), &utf16(nombre), guid, atributos, datos)
+    }
+
+    /// Borra una variable de UEFI.
+    pub fn variable_efi_borrar(&self, nombre: &str, guid: &GuidEfi) -> Result<(), Error> {
+        llamada::efi_variable_borrar(self.en_bruto(), &utf16(nombre), guid)
+    }
+
+    /// Todas las variables de UEFI visibles, en el orden del firmware.
+    pub fn variables_efi(&self) -> Result<Vec<VariableEfi>, Error> {
+        let recurso = self.en_bruto();
+        let mut todas: Vec<VariableEfi> = Vec::new();
+        let mut bufer = vec![0u16; 256];
+        loop {
+            let anterior = todas.last().map(|v| (v.nombre.as_slice(), &v.guid));
+            match llamada::efi_variable_siguiente(recurso, anterior, &mut bufer) {
+                Ok((n, guid)) => todas.push(VariableEfi { nombre: bufer[..n].to_vec(), guid }),
+                Err(e) if e.es_bufer_chico() => {
+                    let necesario = usize::try_from(e.extra).map_err(|_| Error::SinMemoria)?;
+                    if necesario <= bufer.len() {
+                        return Err(Error::BuferChico);
+                    }
+                    bufer.resize(necesario, 0);
+                }
+                Err(e) if e.error == Error::NoEncontrado => return Ok(todas),
+                Err(e) => return Err(e.error),
+            }
+        }
+    }
+
+    /// Espacio del almacén de variables de UEFI para variables con `atributos`.
+    pub fn variables_efi_info(&self, atributos: u32) -> Result<InfoVariablesEfi, Error> {
+        llamada::efi_variables_info(self.en_bruto(), atributos)
+    }
+
     /// Deriva un recurso con solo una parte del raíz.
     pub fn derivar(&self, tipo: TipoRecurso) -> Result<Recurso, Error> {
         Ok(Recurso(envolver(llamada::recurso_derivar(
@@ -1263,6 +1374,12 @@ impl Recurso {
     /// Lee eventos de traza de una CPU; devuelve los bytes escritos.
     pub fn traza_leer(&self, cpu: u32, destino: &mut [u8]) -> Result<usize, Error> {
         llamada::traza_leer(self.en_bruto(), cpu, destino)
+    }
+
+    /// Pone, dispara y quita puntos de parada del núcleo en la CPU actual,
+    /// sin detener la máquina.
+    pub fn depurador_probar(&self) -> Result<PruebaDepurador, Error> {
+        llamada::depurador_probar(self.en_bruto())
     }
 
     /// Crea una máquina virtual.

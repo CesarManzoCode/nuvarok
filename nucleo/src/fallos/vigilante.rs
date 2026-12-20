@@ -70,6 +70,17 @@ pub fn iniciar_cpu() {
     TEMPORIZADORES.0[yo].armar(reloj::monotonico().saturating_add(PERIODO_NS), HOLGURA_NS, tic, yo);
 }
 
+/// La máquina estuvo detenida por el depurador del núcleo: ninguna CPU tuvo
+/// latidos mientras tanto. Se da a todas por vistas ahora, para que el
+/// tiempo detenido no cuente como CPU trabada.
+pub fn tras_parada() {
+    let ahora = registros::leer_tsc().max(1);
+    for cpu in 0..percpu::cantidad() {
+        VISTO.0[cpu].store(LATIDOS.0[cpu].load(Ordering::Acquire), Ordering::Relaxed);
+        VISTO_TSC.0[cpu].store(ahora, Ordering::Relaxed);
+    }
+}
+
 /// Si el vigilante pidió el estado de esta CPU, lo consume y devuelve quién lo
 /// detectó y cuántos segundos llevaba sin latidos. Lo llama `fallos::nmi`.
 pub(super) fn tomar_pedido_nmi() -> Option<(usize, u64)> {
@@ -84,7 +95,9 @@ pub(super) fn tomar_pedido_nmi() -> Option<(usize, u64)> {
 fn tic(yo: usize) {
     LATIDOS.0[yo].fetch_add(1, Ordering::Relaxed);
     TEMPORIZADORES.0[yo].armar(reloj::monotonico().saturating_add(PERIODO_NS), HOLGURA_NS, tic, yo);
-    if super::en_curso() {
+    if super::en_curso() || crate::depurador::en_parada() {
+        // Con la máquina detenida por el depurador, una CPU sin latidos no
+        // está trabada: está detenida a pedido.
         return;
     }
     super::informar_pendientes();
