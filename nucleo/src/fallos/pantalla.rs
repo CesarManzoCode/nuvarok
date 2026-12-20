@@ -1,6 +1,6 @@
 //! La pantalla de fallo del núcleo (I-014, parte A; D-035).
 //!
-//! Son 22 bloques que se imprimen en orden de utilidad: primero lo que explica
+//! Son 24 bloques que se imprimen en orden de utilidad: primero lo que explica
 //! el fallo (qué pasó, dónde, quién) y al final lo que ayuda a investigar. Los
 //! cuatro primeros no imprimen: detienen las demás CPU, toman la consola y el
 //! registro y limpian la pantalla.
@@ -174,7 +174,7 @@ impl Write for Salida {
 type Bloque = fn(&Datos, &mut Salida) -> fmt::Result;
 
 /// Los bloques en orden, con su nombre para el aviso de bloque fallido.
-pub const BLOQUES: [(&str, Bloque); 23] = [
+pub const BLOQUES: [(&str, Bloque); 24] = [
     ("parar las demás CPU", parar_cpus),
     ("tomar consola y registro", tomar_consola),
     ("registrar la causa", registrar_causa),
@@ -194,6 +194,7 @@ pub const BLOQUES: [(&str, Bloque); 23] = [
     ("memoria", memoria),
     ("tiempo", tiempo),
     ("contaminación", contaminacion_previa),
+    ("depurador", depurador),
     ("trazas", trazas),
     ("registro", registro),
     ("volcado", volcado),
@@ -740,6 +741,13 @@ fn contaminacion_previa(_: &Datos, s: &mut Salida) -> fmt::Result {
         }
     }
     Ok(())
+}
+
+/// Si había un transporte del depurador en modo usuario, dice que quedó
+/// caído y que el depurador vuelve al puerto serie.
+fn depurador(_: &Datos, s: &mut Salida) -> fmt::Result {
+    s.bloque(2);
+    crate::depurador::escribir_caida(s)
 }
 
 fn trazas(d: &Datos, s: &mut Salida) -> fmt::Result {

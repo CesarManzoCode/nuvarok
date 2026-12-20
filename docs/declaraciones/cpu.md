@@ -211,7 +211,10 @@ está desenmascarada con otro vector; las usa `errores` en cada CPU.
 ### `ipi`
 `llamar_en(&MascaraCpus, fn(usize), dato, esperar)` con casilla por CPU (sin
 memoria dinámica; en la CPU actual se llama directo; mientras espera atiende
-las peticiones que le llegan), `llamar_en_todas`, `reprogramar(cpu)`,
+las peticiones que le llegan), `llamar_en_todas`,
+`atender_llamadas_pendientes()` (atiende fuera de la IPI las peticiones
+dirigidas a esta CPU; la usa el depurador mientras una CPU espera detenida con
+interrupciones apagadas), `llamada_en_curso_aqui()`, `reprogramar(cpu)`,
 `parar_las_demas()` (IPI 0xF3 y NMI de respaldo), `parada_solicitada()`,
 `detener_esta_cpu()`. Pausa reanudable para el depurador del núcleo:
 `pausar_las_demas() -> usize` (NMI a cada CPU en línea, espera 100 ms,

@@ -170,6 +170,20 @@ pub(super) fn atender_llamadas() {
     }
 }
 
+/// Atiende desde fuera de la IPI las llamadas remotas dirigidas a esta CPU.
+/// La usa el depurador del núcleo mientras una CPU espera detenida con las
+/// interrupciones apagadas (una parada por el transporte de modo usuario):
+/// así una invalidación de TLB u otra llamada remota que le pidan las CPU que
+/// siguen corriendo no las deja esperando. Se llama con interrupciones apagadas.
+pub fn atender_llamadas_pendientes() {
+    atender_llamadas();
+}
+
+/// Si esta CPU está dentro de un `llamar_en` (no puede empezar otro).
+pub fn llamada_en_curso_aqui() -> bool {
+    percpu::actual().llamada_en_curso.load(Ordering::Acquire)
+}
+
 /// Pide a la CPU `cpu_indice` que replanifique: marca su bandera y, si es otra
 /// CPU, le envía la IPI 0xF0 (que también la despierta de `hlt`).
 pub fn reprogramar(cpu_indice: usize) {

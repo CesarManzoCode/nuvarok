@@ -1,0 +1,16 @@
+# Herramienta del lado de Arch: puente entre gdb (TCP local) y el programa
+# depuracion-red de Nuvarok (UDP). No entra a la imagen. Es su propio espacio
+# de trabajo: se compila para el anfitrión, con std y sin dependencias.
+[package]
+name = "puente-depuracion"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "puente-depuracion"
+path = "src/main.rs"
+
+[dependencies]
+
+[workspace]

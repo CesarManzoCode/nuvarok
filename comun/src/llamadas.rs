@@ -212,6 +212,11 @@ pub enum TipoObjeto {
     ProcesadorVirtual = 20,
     /// Contadores de rendimiento del procesador asignados a un hilo o CPU.
     Contadores = 21,
+    /// Transporte del depurador del núcleo entregado a modo usuario
+    /// (`DepuracionConectar`): por él pasan los bytes del protocolo remoto de
+    /// gdb o del monitor. Se ve `LEGIBLE` cuando el núcleo tiene bytes para
+    /// entregar.
+    TransporteDepuracion = 23,
 }
 
 /// Derechos de una manija (bits).
@@ -816,10 +821,45 @@ pub enum Llamada {
     /// (`estadisticas::tipo_valor`: nada, entero, texto o lista). Mismos errores
     /// que `EstadisticasListar`; un nodo sin valor devuelve el valor `Nada`.
     EstadisticasLeer = 257,
+
+    // --- Transporte del depurador del núcleo en modo usuario -----------------------
+    // Un programa con un recurso `TipoRecurso::Depuracion` (o el raíz) se vuelve
+    // el transporte del depurador del núcleo: los bytes del protocolo remoto de
+    // gdb o del monitor pasan por él además del puerto serie. Ver
+    // `modo_depurador` y la declaración `depurador`.
+    /// (recurso, modo, *clave, capacidad_clave) -> manija
+    /// `TransporteDepuracion`. `modo` es `modo_depurador::MONITOR` o
+    /// `modo_depurador::GDB` (otro valor: `ArgumentoInvalido`), con el bit
+    /// `modo_depurador::RED` si el transporte va a salir por la red: entonces
+    /// solo se conecta si el usuario encendió la depuración por red con la
+    /// opción de arranque `depuracion_red=<clave>` (si no, `NoEncontrado`), la
+    /// clave se escribe en `*clave` (`capacidad_clave` de al menos
+    /// `MAX_CLAVE_DEPURACION_RED`; si no, `ArgumentoInvalido`) y su largo
+    /// vuelve en `rdx`. Sin el bit los dos últimos argumentos no se usan y
+    /// `rdx` vale 0. Un solo transporte a la vez: si ya hay uno, `YaExiste`;
+    /// si el núcleo ya cayó, `EstadoIncorrecto`. Cerrar la última manija lo
+    /// desconecta (y quita los puntos de parada si el depurador no estaba
+    /// encendido por opción).
+    DepuracionConectar = 258,
+    /// (transporte, *entrada, largo_entrada, *salida, capacidad_salida,
+    /// espera_ns) -> bytes escritos en `salida`; rdx = bytes de `entrada` que
+    /// el núcleo tomó. Entrega al depurador los bytes de `entrada` (hasta
+    /// `MAX_INTERCAMBIO_DEPURACION`; lo que no cabe se vuelve a mandar) y saca
+    /// los que el depurador tiene para el otro lado. Con la máquina en marcha
+    /// el núcleo atiende ahí mismo los paquetes completos; durante una parada
+    /// por el transporte los atiende la CPU detenida. Si no hay salida espera
+    /// hasta `espera_ns` (a lo más 100 ms) a que la haya. Cada llamada cuenta
+    /// como señal de vida: durante una parada, 3 s sin ninguna hacen que el
+    /// depurador vuelva al puerto serie. Pide `LEER` y `ESCRIBIR` sobre el
+    /// transporte; si ya no es el transporte conectado, `ParCerrado`.
+    DepuracionIntercambiar = 259,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 258;
+pub const CANTIDAD_LLAMADAS: usize = 260;
+
+/// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
+pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -1024,6 +1064,8 @@ pub enum TipoRecurso {
     Hibernacion = 15,
     /// Estadísticas del núcleo: `EstadisticasListar` y `EstadisticasLeer`.
     Estadisticas = 16,
+    /// Transporte del depurador del núcleo: `DepuracionConectar`.
+    Depuracion = 17,
 }
 
 /// GUID de proveedor de una variable de UEFI, con la disposición de
@@ -1956,11 +1998,23 @@ pub struct MedicionesSistema {
 pub mod modo_depurador {
     /// Sin depurador: el arranque y las excepciones del núcleo son los de siempre.
     pub const APAGADO: u32 = 0;
-    /// Monitor mínimo por el puerto serie y la pantalla.
+    /// Monitor mínimo por el puerto serie y la pantalla (o por el transporte
+    /// de modo usuario, `DepuracionConectar`).
     pub const MONITOR: u32 = 1;
-    /// Depurador remoto (protocolo de gdb) por el puerto serie.
+    /// Depurador remoto (protocolo de gdb) por el puerto serie (o por el
+    /// transporte de modo usuario).
     pub const GDB: u32 = 2;
+    /// Bit de `DepuracionConectar`: el transporte sale por la red. Solo se
+    /// acepta con la opción de arranque `depuracion_red=<clave>`, y entrega
+    /// la clave con la que se autentica cada datagrama.
+    pub const RED: u32 = 1 << 8;
 }
+
+/// Largo mínimo de la clave de la opción de arranque `depuracion_red`.
+pub const MIN_CLAVE_DEPURACION_RED: usize = 16;
+/// Largo máximo de la clave de la opción de arranque `depuracion_red` (y
+/// capacidad que pide `DepuracionConectar` con `modo_depurador::RED`).
+pub const MAX_CLAVE_DEPURACION_RED: usize = 64;
 
 /// Resultado de `DepuradorProbar`.
 #[repr(C)]

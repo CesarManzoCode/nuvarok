@@ -15,6 +15,7 @@ members = [
     "usuario/red",
     "usuario/usb",
     "usuario/anfitrion",
+    "usuario/depuracion-red",
     "usuario/cargador-dinamico",
     "usuario/prueba-dinamica/biblioteca",
     "usuario/prueba-dinamica/programa",
