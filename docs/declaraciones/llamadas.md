@@ -3,7 +3,7 @@ id: llamadas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
-depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola]
+depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -85,6 +85,16 @@ su código ([D-035](../decisiones/D-035.md)).
   (`AVISAR`), `RangoReparo`, `ProcesoCanalExcepciones` (depurador: `DEPURAR`;
   normal: `ADMINISTRAR`), `HiloCanalExcepciones` y `GrupoCanalExcepciones`
   (`ADMINISTRAR`).
+- `efi.rs`: `EfiVariableLeer` (233; bytes en `rax`, atributos en `rdx`; si no
+  cabe, `BuferChico` con el tamaño en `rdx`), `EfiVariableEscribir` (234),
+  `EfiVariableSiguiente` (235; anterior con `largo_nombre = 0` da la
+  primera; unidades del nombre en `rax`, GUID escrito aparte; si no cabe,
+  `BuferChico` con las unidades en `rdx`; `NoEncontrado` al terminar),
+  `EfiVariableBorrar` (236) y `EfiVariablesInfo` (237). Todas exigen el
+  recurso `VariablesEfi` antes de leer nada de usuario; el nombre llega en
+  `NombreVariableEfi` (largo en unidades UTF-16, sin el 0 final), y nombre y
+  datos se copian al núcleo antes de llamar a `efi` (declaración `efi`).
+  Escribir mira el largo contra `variable_efi::MAX_DATOS` antes de copiar.
 
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
