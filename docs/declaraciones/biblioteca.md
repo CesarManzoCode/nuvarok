@@ -43,7 +43,8 @@ y lleva su comentario `// SEGURIDAD:`.
   `aviso_volver`, `rango_reparo`, `espacio_mapear`, `espacio_desmapear`,
   `espacio_proteger`, `espacio_operar`.
 - Las llamadas que escriben en un búfer y pueden responder `BuferChico`
-  (`canal_leer`, `canal_llamar`, `acpi_tabla`, `acpi_evaluar`) devuelven
+  (`canal_leer`, `canal_llamar`, `acpi_tabla`, `acpi_evaluar`,
+  `efi_variable_leer`, `efi_variable_siguiente`) devuelven
   `ErrorBufer`, que además lleva lo que el núcleo dejó en `rdx`.
 - Las llamadas que no vuelven (`proceso_salir`, `hilo_salir`, `aviso_volver`)
   devuelven `!`; `energia_apagar` y `energia_reiniciar` devuelven el `Error`
@@ -61,6 +62,10 @@ y lleva su comentario `// SEGURIDAD:`.
   `ProcesadorVirtual`). Cada uno se comporta como `Manija` (`Deref`) y trae los
   métodos de sus llamadas; los objetos que se reciben como argumento van por
   referencia (`&Hilo`, `&Memoria`…).
+- `Recurso` trae las variables de UEFI con nombres de texto:
+  `variable_efi_leer` (datos y atributos, con búfer que crece),
+  `variable_efi_escribir`, `variable_efi_borrar`, `variables_efi` (todas,
+  como `VariableEfi { nombre, guid }` con `texto()`) y `variables_efi_info`.
 
 ### `entrada`
 - `programa!(principal)` define `_start(canal, base) -> !`. Si `rdi` y `rsi`

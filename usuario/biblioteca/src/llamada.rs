@@ -23,7 +23,7 @@ use comun::llamadas::{
     InfoPantalla, InfoProceso, InfoRegion, Instante, Llamada, LlamadaCanal, ManijaEnMensaje,
     MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria,
     OperacionPaginador, Paquete, PlataformaInterrupcion, PoliticaFrecuencia, SalidaHuesped,
-    SalidaInvitado, Suspension, TipoRecurso, resultado,
+    SalidaInvitado, Suspension, TipoRecurso, resultado, GuidEfi, InfoVariablesEfi, NombreVariableEfi,
 };
 
 /// Manija en bruto, tal como la ve el núcleo.
@@ -1950,4 +1950,108 @@ pub fn procesador_virtual_interrumpir(procesador: Bruta, vector: u32) -> Result<
         vector as u64
     )
     .nada()
+}
+
+// ---------------------------------------------------------------------------
+// Variables de UEFI (NVRAM)
+
+/// El `NombreVariableEfi` que espera el núcleo para `nombre` (unidades UTF-16
+/// sin el 0 final) y `guid`.
+fn nombre_variable(nombre: &[u16], guid: &GuidEfi) -> NombreVariableEfi {
+    NombreVariableEfi {
+        nombre: nombre.as_ptr() as u64,
+        largo_nombre: nombre.len() as u64,
+        guid: *guid,
+    }
+}
+
+/// Lee una variable de UEFI en el búfer. Devuelve los bytes escritos y sus
+/// atributos (`variable_efi::*`); si no cabe, el error trae en `extra` el
+/// tamaño necesario.
+pub fn efi_variable_leer(
+    recurso: Bruta,
+    nombre: &[u16],
+    guid: &GuidEfi,
+    destino: &mut [u8],
+) -> Result<(usize, u32), ErrorBufer> {
+    let pedido = nombre_variable(nombre, guid);
+    let r = sys!(
+        Llamada::EfiVariableLeer,
+        recurso as u64,
+        dir(&pedido),
+        dir_s_mut(destino),
+        destino.len() as u64
+    );
+    match r.par() {
+        Ok((n, atributos)) => Ok((n as usize, atributos as u32)),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Crea, reemplaza o (con `variable_efi::AGREGAR`) agrega datos a una
+/// variable de UEFI. Sin datos y sin `AGREGAR`, el firmware la borra.
+pub fn efi_variable_escribir(
+    recurso: Bruta,
+    nombre: &[u16],
+    guid: &GuidEfi,
+    atributos: u32,
+    datos: &[u8],
+) -> Result<(), Error> {
+    let pedido = nombre_variable(nombre, guid);
+    sys!(
+        Llamada::EfiVariableEscribir,
+        recurso as u64,
+        dir(&pedido),
+        atributos as u64,
+        dir_s(datos),
+        datos.len() as u64
+    )
+    .nada()
+}
+
+/// La variable de UEFI que sigue a `anterior` (`None` = la primera): escribe
+/// su nombre en `destino` (unidades UTF-16 sin el 0 final) y devuelve cuántas
+/// unidades y su GUID. `NoEncontrado` al terminar; si no cabe, el error trae
+/// en `extra` las unidades necesarias.
+pub fn efi_variable_siguiente(
+    recurso: Bruta,
+    anterior: Option<(&[u16], &GuidEfi)>,
+    destino: &mut [u16],
+) -> Result<(usize, GuidEfi), ErrorBufer> {
+    let pedido = match anterior {
+        Some((nombre, guid)) => nombre_variable(nombre, guid),
+        None => NombreVariableEfi::default(),
+    };
+    let mut guid = GuidEfi::default();
+    let r = sys!(
+        Llamada::EfiVariableSiguiente,
+        recurso as u64,
+        dir(&pedido),
+        dir_s_mut(destino),
+        destino.len() as u64,
+        dir_mut(&mut guid)
+    );
+    match r.tamano() {
+        Ok(n) => Ok((n, guid)),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Borra una variable de UEFI.
+pub fn efi_variable_borrar(recurso: Bruta, nombre: &[u16], guid: &GuidEfi) -> Result<(), Error> {
+    let pedido = nombre_variable(nombre, guid);
+    sys!(Llamada::EfiVariableBorrar, recurso as u64, dir(&pedido)).nada()
+}
+
+/// Espacio del almacén de variables de UEFI para variables con `atributos`.
+pub fn efi_variables_info(recurso: Bruta, atributos: u32) -> Result<InfoVariablesEfi, Error> {
+    let mut info = InfoVariablesEfi::default();
+    sys!(
+        Llamada::EfiVariablesInfo,
+        recurso as u64,
+        atributos as u64,
+        dir_mut(&mut info)
+    )
+    .nada()?;
+    Ok(info)
 }

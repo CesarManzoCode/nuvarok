@@ -77,6 +77,9 @@ plano!(
     comun::llamadas::SalidaInvitado,
     comun::llamadas::MensajeInicial,
     comun::llamadas::ManijaInicial,
+    comun::llamadas::GuidEfi,
+    comun::llamadas::NombreVariableEfi,
+    comun::llamadas::InfoVariablesEfi,
 );
 
 /// Largo máximo de un texto que se acepta de usuario (nombres, rutas ACPI…).

@@ -22,7 +22,7 @@ use comun::llamadas::{
     InfoEnergia, InfoGrupo, InfoHilo, InfoManija, InfoPantalla, InfoProceso, InfoRegion, Instante,
     MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria, OperacionPaginador,
     PlataformaInterrupcion, PoliticaFrecuencia, RegistrosDepuracion, RegistrosGenerales,
-    SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad,
+    SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad, GuidEfi, InfoVariablesEfi,
 };
 
 use crate::llamada::{self, Bruta, Error};
@@ -1147,7 +1147,85 @@ fn con_bufer_creciente(
     }
 }
 
+/// Nombre completo de una variable de UEFI, como lo da `Recurso::variables_efi`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariableEfi {
+    /// Nombre en unidades UTF-16, sin el 0 final.
+    pub nombre: Vec<u16>,
+    pub guid: GuidEfi,
+}
+
+impl VariableEfi {
+    /// El nombre como texto (lo que no es UTF-16 válido sale como �).
+    pub fn texto(&self) -> String {
+        String::from_utf16_lossy(&self.nombre)
+    }
+}
+
+/// Un nombre de variable de texto en unidades UTF-16.
+fn utf16(nombre: &str) -> Vec<u16> {
+    nombre.encode_utf16().collect()
+}
+
 impl Recurso {
+    /// Lee una variable de UEFI: sus datos y sus atributos (`variable_efi::*`).
+    /// Pide el recurso `VariablesEfi` (o el raíz).
+    pub fn variable_efi_leer(&self, nombre: &str, guid: &GuidEfi) -> Result<(Vec<u8>, u32), Error> {
+        let recurso = self.en_bruto();
+        let nombre = utf16(nombre);
+        let mut atributos = 0;
+        let datos = con_bufer_creciente(|bufer| {
+            let (n, a) = llamada::efi_variable_leer(recurso, &nombre, guid, bufer)?;
+            atributos = a;
+            Ok(n)
+        })?;
+        Ok((datos, atributos))
+    }
+
+    /// Crea o reemplaza una variable de UEFI con `atributos`
+    /// (`variable_efi::COMUN` para una variable común que sobrevive al apagado).
+    pub fn variable_efi_escribir(
+        &self,
+        nombre: &str,
+        guid: &GuidEfi,
+        atributos: u32,
+        datos: &[u8],
+    ) -> Result<(), Error> {
+        llamada::efi_variable_escribir(self.en_bruto(), &utf16(nombre), guid, atributos, datos)
+    }
+
+    /// Borra una variable de UEFI.
+    pub fn variable_efi_borrar(&self, nombre: &str, guid: &GuidEfi) -> Result<(), Error> {
+        llamada::efi_variable_borrar(self.en_bruto(), &utf16(nombre), guid)
+    }
+
+    /// Todas las variables de UEFI visibles, en el orden del firmware.
+    pub fn variables_efi(&self) -> Result<Vec<VariableEfi>, Error> {
+        let recurso = self.en_bruto();
+        let mut todas: Vec<VariableEfi> = Vec::new();
+        let mut bufer = vec![0u16; 256];
+        loop {
+            let anterior = todas.last().map(|v| (v.nombre.as_slice(), &v.guid));
+            match llamada::efi_variable_siguiente(recurso, anterior, &mut bufer) {
+                Ok((n, guid)) => todas.push(VariableEfi { nombre: bufer[..n].to_vec(), guid }),
+                Err(e) if e.es_bufer_chico() => {
+                    let necesario = usize::try_from(e.extra).map_err(|_| Error::SinMemoria)?;
+                    if necesario <= bufer.len() {
+                        return Err(Error::BuferChico);
+                    }
+                    bufer.resize(necesario, 0);
+                }
+                Err(e) if e.error == Error::NoEncontrado => return Ok(todas),
+                Err(e) => return Err(e.error),
+            }
+        }
+    }
+
+    /// Espacio del almacén de variables de UEFI para variables con `atributos`.
+    pub fn variables_efi_info(&self, atributos: u32) -> Result<InfoVariablesEfi, Error> {
+        llamada::efi_variables_info(self.en_bruto(), atributos)
+    }
+
     /// Deriva un recurso con solo una parte del raíz.
     pub fn derivar(&self, tipo: TipoRecurso) -> Result<Recurso, Error> {
         Ok(Recurso(envolver(llamada::recurso_derivar(

@@ -113,6 +113,12 @@ por el código de salida del hijo.
 - `plataforma`: `AcpiTabla` (cabeceras y sumas), `AcpiEvaluar` de `\_S5`,
   `\_S3` y otros objetos, `EnergiaInfo`, `EnergiaFrecuencia` (cambia y
   restaura), `RelojParedAjustar` sin corrección, eventos de energía.
+- `efi`: variables de UEFI con un recurso `VariablesEfi` derivado:
+  `EfiVariablesInfo`, enumeración completa, lectura de cinco variables
+  globales, la variable propia `NuvarokPrueba` escrita, leída, agrandada y
+  borrada (siempre, aunque falle algo en medio), los errores de la interfaz y
+  el estado vectorial intacto a través del firmware. Detalle en la
+  declaración `efi`.
 - `mediciones`: `MedicionesSistema`, `MedicionesCpu` de cada CPU, contadores
   de rendimiento (instrucciones y ciclos de un bucle conocido), trazas
   (activar, leer cada CPU, desactivar), `RegistroLeer` separando cada entrada
@@ -137,7 +143,8 @@ por el código de salida del hijo.
 
 **Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
 USB de arranque (solo los muestra), no escribe la configuración de ningún
-aparato, no les da acceso de maestro de bus ni los reinicia, no llama a
+aparato, no les da acceso de maestro de bus ni los reinicia, no deja
+variables de UEFI nuevas (la única que escribe la borra), no llama a
 `Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa
 `MaquinaTrampa` (la interfaz no define los tipos de trampa) ni
 `MemoriaFisica`. La interfaz de energía no trae temperatura, así que no se
