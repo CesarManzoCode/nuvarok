@@ -108,6 +108,8 @@ pub struct Unidad {
     pub(super) fisica_comandos: DirFisica,
     /// Revisión periódica del registro de eventos si no hay interrupción.
     pub(super) sondeo: Temporizador,
+    /// Vector de la interrupción de eventos (0 si se revisan por sondeo).
+    pub(super) vector_eventos: core::sync::atomic::AtomicU8,
 }
 
 impl Unidad {
@@ -158,6 +160,7 @@ impl Unidad {
             eventos: Candado::new(Eventos { anillo: fisica_a_virtual(eventos) as u64, fisica: eventos }),
             fisica_comandos: comandos,
             sondeo: Temporizador::new(),
+            vector_eventos: core::sync::atomic::AtomicU8::new(0),
         };
         unidad.apagar();
         Ok(unidad)
@@ -223,6 +226,21 @@ impl Unidad {
             c |= control::COHERENTE;
         }
         self.escribir(registro::CONTROL, c);
+    }
+
+    /// Vuelve a encender una unidad que perdió su estado (el firmware la
+    /// reinició: S3 o un arranque antes de restaurar una imagen de
+    /// hibernación). Las tablas en memoria siguen valiendo; los anillos
+    /// empiezan de cero.
+    pub(super) fn volver_a_encender(&self, tabla_aparatos: DirFisica, coherente: bool) {
+        self.apagar();
+        self.comandos.lock().cola = 0;
+        self.encender(tabla_aparatos, coherente);
+    }
+
+    /// Está encendida (el bit de la IOMMU de su registro de control).
+    pub fn encendida(&self) -> bool {
+        self.leer(registro::CONTROL) & control::IOMMU != 0
     }
 
     /// Prende o apaga la interrupción del registro de eventos.

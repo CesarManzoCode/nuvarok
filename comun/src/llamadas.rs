@@ -734,6 +734,44 @@ pub enum Llamada {
     /// `ERROR_NO_CORREGIBLE` y `RECUPERACION`). Pide `LEER` sobre el aparato.
     /// Dura lo que dura la entrega.
     AparatoErrores = 251,
+    // --- Ahorro de energía de los enlaces PCIe (ASPM) ------------------------------
+    /// (recurso, politica, *EnlaceAspm, capacidad) -> cantidad de enlaces. Pide
+    /// un recurso con la parte `Energia`. Con `politica_aspm::CONSULTAR` solo lee;
+    /// con otra política la aplica a todos los enlaces PCIe (los dos extremos de
+    /// cada uno) y después lee. Escribe hasta `capacidad` `EnlaceAspm` (el estado
+    /// ya aplicado) y devuelve cuántos enlaces hay. Una política desconocida es
+    /// `ArgumentoInvalido`; si un enlace no se pudo dejar como se pedía, la
+    /// llamada termina igual con todos y devuelve `Hardware` (el registro del
+    /// núcleo dice cuál y por qué).
+    EnergiaAspm = 252,
+
+    // --- Hibernación (S4) ------------------------------------------------------------
+    // Todas piden un recurso con la parte `Hibernacion`. El formato de la imagen
+    // y de su partición está en `comun::hibernacion`; el orden de uso, en la
+    // declaración `hibernacion`.
+    /// (recurso, *PeticionHibernacion, *InfoHibernacion) -> 0. Avisa a los
+    /// programas (`evento_energia::SUSPENDIENDO`), congela todos los procesos
+    /// salvo el que llama y los de `PeticionHibernacion::procesos`, toma la
+    /// instantánea atómica de toda la memoria en uso con las CPU detenidas y
+    /// vuelve con `estado_hibernacion::TOMADA` y la imagen lista para
+    /// `HibernacionLeer`. Si la máquina se restaura desde esa imagen, la misma
+    /// llamada vuelve otra vez, en el sistema restaurado, con
+    /// `estado_hibernacion::RESTAURADA` (todo ya descongelado y la imagen
+    /// liberada). `capacidad` 0 (no hay partición de hibernación) es
+    /// `NoEncontrado`; una imagen que no cabe, `FueraDeRango`; poca memoria
+    /// libre para la copia, `SinMemoria`; otra hibernación o una suspensión
+    /// en curso, `Ocupado`.
+    HibernacionPreparar = 253,
+    /// (recurso, desplazamiento, *buf, largo) -> bytes copiados de la imagen
+    /// desde `desplazamiento` (0 al llegar al final). Solo con una imagen tomada.
+    HibernacionLeer = 254,
+    /// (recurso, modo) -> 0. `modo_hibernacion::CANCELAR` libera la imagen y
+    /// descongela todo; `ENTRAR` entra a S4 (o apaga si el firmware no declara
+    /// `\_S4`) y `APAGAR` apaga (S5): esas dos no vuelven si funcionan y exigen
+    /// que la imagen se haya leído entera al menos una vez (`EstadoIncorrecto`
+    /// si no).
+    HibernacionTerminar = 255,
+
     // --- Estadísticas del núcleo ----------------------------------------------------
     // Árbol de nodos con nombre que reúne las mediciones del núcleo; los valores
     // se calculan al leer. Piden un recurso `TipoRecurso::Estadisticas` (o el
@@ -954,6 +992,8 @@ pub enum TipoRecurso {
     VariablesEfi = 12,
     /// Errores de hardware: `ErroresContadores`, `ErroresSuscribir`, `ErroresAer`.
     ErroresHardware = 14,
+    /// Hibernación (S4): `Hibernacion*`.
+    Hibernacion = 15,
     /// Estadísticas del núcleo: `EstadisticasListar` y `EstadisticasLeer`.
     Estadisticas = 16,
 }
@@ -1693,6 +1733,136 @@ pub mod evento_energia {
     /// su siguiente `EnergiaEventos`. Si alguno no responde en 5 s, la suspensión
     /// se cancela (`PlazoVencido`) y llega `REANUDADO`.
     pub const SUSPENDIENDO: u32 = 1 << 5;
+}
+
+/// Políticas de ahorro de energía de los enlaces PCIe (`EnergiaAspm`).
+pub mod politica_aspm {
+    /// Lo que dejó el firmware, tal cual (lo que se hace si el usuario no elige).
+    pub const FIRMWARE: u32 = 0;
+    /// Sin ahorro: L0s, L1 y sus subestados apagados en todos los enlaces.
+    pub const RENDIMIENTO: u32 = 1;
+    /// L0s y L1 donde los dos extremos los admiten y la latencia de salida
+    /// cabe en lo aceptable de cada punto final de abajo; sin subestados.
+    pub const AHORRO: u32 = 2;
+    /// Lo de `AHORRO` más los subestados L1.1 y L1.2 de ASPM donde los dos
+    /// extremos los admiten (L1.2 solo con LTR encendido en los dos).
+    pub const AHORRO_MAXIMO: u32 = 3;
+    /// No cambia nada: solo lee.
+    pub const CONSULTAR: u32 = u32::MAX;
+}
+
+/// Estados de ahorro de un enlace PCIe (bits de `EnlaceAspm`).
+pub mod estado_aspm {
+    pub const L0S: u32 = 1 << 0;
+    pub const L1: u32 = 1 << 1;
+    /// Subestado L1.1 de ASPM.
+    pub const L1_1: u32 = 1 << 2;
+    /// Subestado L1.2 de ASPM.
+    pub const L1_2: u32 = 1 << 3;
+}
+
+/// Por qué un estado que los dos extremos admiten no se permite (bits de
+/// `EnlaceAspm::motivos`).
+pub mod motivo_aspm {
+    /// La salida de L0s pasa de lo aceptable de algún punto final de abajo.
+    pub const LATENCIA_L0S: u32 = 1 << 0;
+    /// La salida de L1 (más 1 µs por conmutador) pasa de lo aceptable.
+    pub const LATENCIA_L1: u32 = 1 << 1;
+    /// L1.2 pide LTR encendido en los dos extremos.
+    pub const SIN_LTR: u32 = 1 << 2;
+    /// Algún extremo es anterior a PCIe 1.1 (sin informe de errores por
+    /// papel): no se le cambia nada.
+    pub const ANTERIOR_A_1_1: u32 = 1 << 3;
+    /// Un extremo no tiene la capacidad PCIe o no se pudo leer.
+    pub const SIN_CAPACIDAD: u32 = 1 << 4;
+}
+
+/// Un enlace PCIe: el puerto de abajo de un puente (raíz o conmutador) y el
+/// componente que cuelga de él.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EnlaceAspm {
+    /// Dirección empacada (como `InfoAparato::direccion`) del puerto de arriba del enlace.
+    pub puerto: u32,
+    /// Dirección empacada de la función 0 del componente de abajo.
+    pub aparato: u32,
+    /// Funciones del componente de abajo.
+    pub funciones: u32,
+    /// `estado_aspm` que admiten los dos extremos.
+    pub admitidos: u32,
+    /// `estado_aspm` que además pasan las comprobaciones (latencias, LTR).
+    pub permitidos: u32,
+    /// `estado_aspm` que había dejado el firmware.
+    pub firmware: u32,
+    /// `estado_aspm` encendidos ahora, leídos del hardware (el puerto y todas
+    /// las funciones de abajo; si no coinciden, solo los que tienen todos).
+    pub activos: u32,
+    /// `motivo_aspm` de lo admitido que no se permite.
+    pub motivos: u32,
+    /// Salida de L0s: la mayor de los dos extremos, en ns.
+    pub salida_l0s_ns: u32,
+    /// Salida de L1: la mayor de los dos extremos más 1 µs por cada
+    /// conmutador entre el enlace y el punto final más exigente, en ns.
+    pub salida_l1_ns: u32,
+    /// Lo aceptable de los puntos finales de abajo (el menor), en ns;
+    /// `u32::MAX` si ninguno pone límite.
+    pub aceptable_l0s_ns: u32,
+    pub aceptable_l1_ns: u32,
+}
+
+/// Lo que pide `HibernacionPreparar`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PeticionHibernacion {
+    /// Bytes de la partición de hibernación de Nuvarok que encontró quien
+    /// escribe (`comun::hibernacion::GUID_PARTICION`); 0 si no hay.
+    pub capacidad: u64,
+    /// Dirección de un arreglo de `cantidad_procesos` manijas de procesos
+    /// (`LEER`) que no se congelan: los manejadores que necesita quien escribe.
+    pub procesos: u64,
+    pub cantidad_procesos: u32,
+    pub _relleno: u32,
+}
+
+/// Procesos que puede nombrar `PeticionHibernacion` (sin contar al que llama).
+pub const MAX_PROCESOS_HIBERNACION: usize = 32;
+
+/// Lo que devuelve `HibernacionPreparar`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoHibernacion {
+    /// `estado_hibernacion`.
+    pub estado: u32,
+    pub procesos_congelados: u32,
+    pub hilos_congelados: u32,
+    pub _relleno: u32,
+    /// Bytes de la imagen (todo lo que hay que escribir).
+    pub bytes_totales: u64,
+    pub paginas_datos: u64,
+    pub paginas_indice: u64,
+    /// `Encabezado::identificador`.
+    pub identificador: u64,
+    /// Tiempo con las CPU detenidas para la instantánea, en ns.
+    pub detenido_ns: u64,
+}
+
+/// Estados de `InfoHibernacion::estado`.
+pub mod estado_hibernacion {
+    /// La instantánea está tomada y lista para leerse y escribirse.
+    pub const TOMADA: u32 = 1;
+    /// Esta llamada vuelve en el sistema restaurado desde la imagen: no se
+    /// escribe nada; todo ya está descongelado.
+    pub const RESTAURADA: u32 = 2;
+}
+
+/// Modos de `HibernacionTerminar`.
+pub mod modo_hibernacion {
+    /// Libera la imagen y descongela todo.
+    pub const CANCELAR: u32 = 0;
+    /// Entra a S4 (`\_S4`); sin S4, apaga (S5).
+    pub const ENTRAR: u32 = 1;
+    /// Apaga (S5).
+    pub const APAGAR: u32 = 2;
 }
 
 /// Mediciones de una CPU.

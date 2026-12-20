@@ -32,6 +32,10 @@ Arranca desde la memoria USB y deja al núcleo corriendo. En orden:
    resolución con framebuffer lineal; si no se puede cambiar, se queda con el
    actual. Enciende la consola de `comun::texto` y muestra cada paso con su
    resultado desde ese instante.
+   Comprueba la CPU (PAT, páginas de 1 GiB) y busca una imagen de
+   hibernación (`hibernacion::intentar`, declaración
+   [hibernacion](hibernacion.md)): si hay una válida y la máquina es la misma,
+   la restaura y no vuelve; si no, sigue con el arranque normal.
 3. Lee del volumen de arranque `\NUVAROK\NUCLEO.ELF`, todos los archivos de
    `\NUVAROK\PROGRAMAS\` (`inicio.elf` primero, el resto alfabético, nombres en
    minúsculas con extensión) y `\NUVAROK\OPCIONES.TXT` si existe (solo su
@@ -152,6 +156,8 @@ la pila.
 - Las cotas de reserva de páginas de tablas, mientras alcancen.
 
 ## No tocar sin revisar
+- `arranque/src/hibernacion.rs`: sus zonas protegidas (la rutina final y
+  `invalidar`) están en la declaración [hibernacion](hibernacion.md).
 - `arranque/src/cpu.rs#saltar_al_nucleo`: no puede crecer más de las dos
   páginas que se mapean en identidad, y no debe leer memoria después de `mov cr3`.
 - `arranque/src/paginas.rs#mitad-alta`: si una entrada de la mitad alta
@@ -164,6 +170,19 @@ la pila.
   que reserve memoria ni llame al firmware.
 - Después de `ExitBootServices` solo se llama a `SetVirtualAddressMap`, una
   vez, con las interrupciones apagadas y la identidad del firmware en CR3.
+  Al restaurar una imagen de hibernación es `ejecucion::fijar_mismo_mapa`,
+  que pide el mismo mapa virtual que calcula `ejecucion::preparar` en un
+  arranque normal (sin armar tablas: las del núcleo restaurado ya mapean la
+  zona EFI) y devuelve la dirección virtual de la tabla del sistema, que
+  debe ser la que tenía el núcleo.
+- Lectura de discos: solo `hibernacion` usa Block I/O
+  (`Firmware::localizar_manijas`, `ProtocoloBloques`, `MedioBloques`). Lee
+  la GPT de cada disco entero y nada más; la única escritura posible es el
+  primer bloque de una partición de tipo `comun::hibernacion::GUID_PARTICION`
+  con imagen válida (para marcarla usada).
+- Reinicio desde el cargador: solo `hibernacion`, si falla después de
+  reservar la memoria de la imagen (`ResetSystem` en frío, desplazamiento 104
+  de los servicios de ejecución, todavía con los servicios de arranque).
   Imprimir sigue siendo posible porque la consola solo escribe en el
   framebuffer.
 - Cada llamada al firmware del tramo final (`GetMemoryMap`, `ExitBootServices`

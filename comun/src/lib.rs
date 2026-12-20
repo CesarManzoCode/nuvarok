@@ -8,6 +8,7 @@
 //! - `elf`: lectura de archivos ELF de 64 bits (cargar programas y símbolos).
 //! - `nombres`: traducción de nombres de símbolos de Rust a forma legible.
 //! - `bloques`: interfaz general de un aparato de bloques y un disco en memoria.
+//! - `hibernacion`: formato de la imagen de hibernación (S4) y de su partición.
 
 #![no_std]
 
@@ -16,6 +17,7 @@ pub mod bloques;
 pub mod elf;
 pub mod estadisticas;
 pub mod fuente;
+pub mod hibernacion;
 pub mod llamadas;
 pub mod nombres;
 pub mod texto;

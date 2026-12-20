@@ -138,6 +138,24 @@ struct Servicios {
 }
 
 static SERVICIOS: Una<Servicios> = Una::new();
+/// Los servicios dejaron de valer (la máquina se restauró desde una imagen
+/// de hibernación y el firmware no aceptó el mismo mapa virtual): desde
+/// entonces todo responde como si no los hubiera.
+static PERDIDOS: AtomicBool = AtomicBool::new(false);
+
+fn servicios() -> Option<&'static Servicios> {
+    if PERDIDOS.load(Ordering::Acquire) {
+        return None;
+    }
+    SERVICIOS.intentar_obtener()
+}
+
+/// Deja de usar los servicios de ejecución para siempre (ver `PERDIDOS`).
+pub fn olvidar_servicios() {
+    if !PERDIDOS.swap(true, Ordering::AcqRel) && SERVICIOS.esta_iniciada() {
+        crate::aviso!("efi: los servicios de ejecución de UEFI ya no valen; se dejan de usar");
+    }
+}
 /// Una llamada al firmware en curso: los servicios de ejecución no admiten
 /// dos a la vez.
 static EN_USO: AtomicBool = AtomicBool::new(false);
@@ -383,13 +401,13 @@ pub fn iniciar(info: &InfoArranque) -> Result<(), Error> {
 
 /// ¿Hay servicios de ejecución para reiniciar y apagar?
 pub fn disponible() -> bool {
-    SERVICIOS.esta_iniciada()
+    servicios().is_some()
 }
 
 /// Llama a `ResetSystem(tipo)`. Solo vuelve si no hay servicios, si ya hay
 /// una llamada en curso o si el firmware volvió (`Hardware`).
 fn restablecer(tipo: u32) -> Result<Infallible, Error> {
-    let servicios = SERVICIOS.intentar_obtener().ok_or(Error::NoSoportado)?;
+    let servicios = servicios().ok_or(Error::NoSoportado)?;
     if EN_USO.swap(true, Ordering::Acquire) {
         return Err(Error::Ocupado);
     }
@@ -495,7 +513,7 @@ fn bufer(largo: usize) -> Result<Vec<u8>, Error> {
 ///
 /// Zona protegida (`efi.rs#con_firmware`): ver la declaración.
 fn con_firmware<R>(pedido: impl FnOnce(&Variables) -> R) -> Result<R, Error> {
-    let variables = SERVICIOS.intentar_obtener().and_then(|s| s.variables.as_ref()).ok_or(Error::NoSoportado)?;
+    let variables = servicios().and_then(|s| s.variables.as_ref()).ok_or(Error::NoSoportado)?;
     let pila = PILA.intentar_obtener().ok_or(Error::NoSoportado)?;
     let _turno = TURNO.lock();
     if EN_USO.swap(true, Ordering::Acquire) {

@@ -173,6 +173,8 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Errores de PCIe (AER) con `_OSC`, avisos y reinicio del enlace (`aparatos`, I-023)
 - [x] Red en modo usuario: manejador del Ethernet Realtek RTL8168/8111, pila IPv4 (ARP, ICMP, UDP, DHCP), servicio con sockets UDP e interfaces externas (`red`, I-028)
 - [x] USB 2 y USB 3 en modo usuario: controladores xHCI, concentradores, HID (teclado y ratón) y capa de clases para las que vengan (`usb`, I-027); compilado y probado en `inicio`, falta su primera prueba en la máquina real
+- [x] Ahorro de energía de los enlaces PCIe (ASPM) con política elegida desde `politica-energia` (`aspm`, I-024)
+- [x] Hibernación (S4): instantánea en el núcleo, formato compartido y restauración en el cargador UEFI; falta el programa que escribe la imagen en el disco (`hibernacion`, I-024)
 
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU

@@ -176,6 +176,29 @@ pub unsafe fn preparar(
     })
 }
 
+/// Para restaurar una imagen de hibernación: llama a `SetVirtualAddressMap`
+/// con el mismo mapa virtual que calcula `preparar` (sin armar tablas: las
+/// del núcleo restaurado ya mapean la zona EFI). Devuelve la dirección
+/// virtual de la tabla del sistema, que debe ser la que tenía el núcleo; o el
+/// estado de UEFI del rechazo (`Err(Ok(estado))`) o el fallo de la
+/// validación (`Err(Err(fallo))`), y en ese caso los servicios no valen.
+///
+/// # Seguridad
+/// La de `preparar`.
+pub unsafe fn fijar_mismo_mapa(sistema: *mut TablaSistema, mapa: &mut Mapa) -> Result<u64, Result<Estado, Fallo>> {
+    // SEGURIDAD: lo garantiza quien llama.
+    let plan = unsafe { planear(sistema, 0, mapa) }.map_err(Err)?;
+    mapa.quedarse_con_ejecucion(|fisica| plan.virtual_de(fisica));
+    // SEGURIDAD: como en `preparar`.
+    let estado = unsafe {
+        (plan.fijar_mapa_virtual)(mapa.info.tamano, mapa.info.tam_descriptor, mapa.info.version, mapa.puntero())
+    };
+    if estado != EXITO {
+        return Err(Ok(estado));
+    }
+    Ok(plan.virtual_de(plan.sistema_fisica))
+}
+
 /// ¿Está `[inicio, inicio + largo)` dentro de un solo descriptor de ejecución
 /// del tipo pedido (cualquiera si `tipo` es `None`)?
 fn dentro_de_ejecucion(mapa: &Mapa, inicio: u64, largo: u64, tipo: Option<u32>) -> bool {

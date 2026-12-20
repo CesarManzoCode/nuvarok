@@ -73,7 +73,9 @@ del hardware se registra completo y el arranque sigue con lo que haya
    ventanas del puente), INTx apagado en todo lo que no es puente, rutas de
    INTx por `_PRT` (con giro por puente) y sobrescrituras de la MADT, marca de
    lo que es del sistema (puentes, ISA, IOMMU), controladores USB quitados al
-   firmware y detenidos (ver «Controladores del firmware»), ACS de aislamiento, lectura
+   firmware y detenidos (ver «Controladores del firmware»), copia del ASPM
+   que dejó el firmware en cada enlace (`aspm::iniciar`, declaración
+   [aspm](aspm.md)), ACS de aislamiento, lectura
    de la IVRS y DeviceID de cada función, grupos de aislamiento, registro
    fijo de funciones, IOMMU encendida, vectores de interrupción para
    programas, puertos del núcleo y una línea en el registro por función
@@ -92,6 +94,21 @@ lo suelta en 1 s, a la fuerza), se le apagan las SMI, se detiene (xHCI y EHCI
 sin Run/Stop ni interrupciones, OHCI en reinicio, UHCI parado) y se le apaga
 el bus maestro. Una línea en el registro por controlador: traspaso, si
 corría y si se detuvo (en rojo si no se detuvo en el plazo).
+`aparatos::quitar_controladores_del_firmware()` repite lo mismo después de
+restaurar una imagen de hibernación (el firmware de ese arranque volvió a
+tomarlos; declaración [hibernacion](hibernacion.md)).
+
+### Después de restaurar una imagen de hibernación
+- `aparatos::revisar_tras_restaurar() -> (bar, puentes)`: cada función del
+  registro debe seguir respondiendo (si no, error en el registro); los
+  puentes deben tener los mismos buses (si no, error: no se renumera); cada BAR
+  que el firmware de ese arranque dejó en otra dirección vuelve a la del
+  registro. Devuelve cuántos BAR reescribió y cuántos puentes no coinciden.
+- `iommu::reencender() -> Result<usize, Error>`: cada unidad que el firmware
+  apagó vuelve a recibir su tabla de aparatos y su anillo de comandos, se
+  enciende, se invalida todo y se reprograma su MSI de eventos con el mismo
+  vector (`Unidad::volver_a_encender`, `Unidad::encendida`). Corre en el
+  camino de despertar, con interrupciones apagadas.
 
 ### PCI
 - Dirección ECAM: ver «Dónde tener más cuidado».
@@ -315,6 +332,7 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
   entonces soltar lo viejo.
 - `iommu/tablas.rs#drop`: invalidar antes de liberar; si falla, perder.
 - `iommu/unidad.rs#ejecutar`: cada lote termina con COMPLETION_WAIT.
+- `aspm.rs#aplicar_enlace`: ver la declaración [aspm](aspm.md).
 - `interrupcion.rs#liberar`: quitar receptor y esperar `en_curso`; orden de
   candados.
 - `aparato.rs#soltar`: el orden de la devolución.
@@ -355,6 +373,9 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
   registro de AER. La interrupción 0xF5 no toma candados de funciones. El
   hilo nunca duerme con candados tomados; `avisar` va sin el estado de la
   función tomado.
+- **IOMMU tras S3.** Solo se vuelve a encender al restaurar una imagen de
+  hibernación; tras una suspensión a RAM no (no hay participante de
+  suspensión de la IOMMU).
 - **Reinicios.** Duermen; nunca con un candado tomado. Mientras dura, la
   función (y las del mismo bus, si es reinicio de bus) queda marcada y nadie
   la toma ni la usa.

@@ -77,6 +77,11 @@ y lleva su comentario `// SEGURIDAD:`.
   `variable_efi_leer` (datos y atributos, con búfer que crece),
   `variable_efi_escribir`, `variable_efi_borrar`, `variables_efi` (todas,
   como `VariableEfi { nombre, guid }` con `texto()`) y `variables_efi_info`.
+- `Recurso::aspm(politica, &mut [EnlaceAspm]) -> Result<usize, Error>`
+  (`EnergiaAspm`; la cantidad de enlaces, que puede pasar del largo dado) y
+  `hibernacion_preparar`, `hibernacion_leer`, `hibernacion_terminar`
+  (`HibernacionPreparar`, `HibernacionLeer`, `HibernacionTerminar`;
+  declaración [hibernacion](hibernacion.md)).
 
 ### `entrada`
 - `programa!(principal)` define `_start(canal, base, entorno) -> !`. Primero
