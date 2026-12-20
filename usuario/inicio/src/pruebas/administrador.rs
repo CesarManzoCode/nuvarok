@@ -61,6 +61,15 @@ impl Prueba {
     pub fn conexion_nueva(&self) -> Result<Canal, Falla> {
         let otra = self.cliente.conectar().en("administrador: CONECTAR")?;
         Ok(otra.en_canal())
+    /// Abre otra conexión con el servicio y devuelve su extremo de canal, para
+    /// entregárselo a otro programa (el servicio `red` pide así su aparato).
+    pub fn conectar_canal(&self) -> Result<Canal, Falla> {
+        self.cliente.conectar_canal().en("administrador: CONECTAR")
+    }
+
+    /// `true` si el administrador lista un aparato con ese fabricante y modelo.
+    pub fn tiene_aparato(&self, fabricante: u16, aparato: u16) -> bool {
+        self.lista.iter().any(|e| e.fabricante == fabricante && e.aparato == aparato && !e.desconocido())
     }
 
     /// Pide al servicio el aparato con esa dirección, por su nombre.

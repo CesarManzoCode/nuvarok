@@ -70,6 +70,9 @@ su propia conexión), y `en_canal` entrega el canal de una conexión para dárse
 programa, que lo usa con `Cliente::nuevo`. Lo usa el servicio
 [sonido](sonido.md), que pide así sus controladores de audio (clase 0x04,
 subclase 0x03).
+`Cliente`; `conectar_canal` hace lo mismo y devuelve solo el extremo del
+canal, para entregárselo a otro programa en su mensaje inicial (así recibe su
+conexión el servicio [red](red.md), que le pide su Ethernet).
 
 ### Nombres estables
 - **Ruta** (`rutas`): `pci<segmento>/<dd>.<f>/<dd>.<f>/…`, desde el bus

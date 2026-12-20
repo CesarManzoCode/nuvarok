@@ -1,0 +1,1107 @@
+//! El servicio `red`: estado, bucle de eventos, conexiones con sus clientes y
+//! las operaciones del protocolo. La pila (ARP, IPv4, ICMP, UDP, DHCP, rutas)
+//! está en `pila.rs`, que agrega más funciones a `Servicio`.
+//!
+//! Un solo hilo. Todo lo que pasa llega por un puerto con una clave que dice
+//! de dónde viene (ver `BASE_*`): la interrupción de cada Ethernet integrada,
+//! la señal de retiro de su aparato, el canal de cada interfaz externa, el
+//! canal de cada socket UDP y cada conexión con un cliente. Entre eventos, el
+//! servicio duerme hasta el plazo más próximo (ARP, DHCP, pings, sondeo del
+//! enlace).
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::mem::size_of;
+
+use administrador::{Cliente as ClienteAdmin, EntradaAparato, bytes_de, fijar_texto, leer};
+use biblioteca as nv;
+use nv::canal::{ManijaRecibida, Peticion as PeticionCanal};
+use nv::interfaz::{TipoObjeto, modo_espera, senales};
+use nv::tiempo::monotonico;
+use nv::{Canal, Error, Manija, Puerto, eprintln};
+
+use red::protocolo::{
+    CabeceraDatagrama, CabeceraTrama, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar, EntradaDns, EntradaRuta,
+    EventoRed, InfoInterfaz, MAX_CARGA_UDP, MAX_ENTRADAS_RESPUESTA, MAX_INTERFACES, Peticion, Respuesta, configuracion,
+    error_de_motivo, estado_dhcp, evento, motivo, operacion, tipo_datagrama, tipo_interfaz, tipo_trama,
+};
+use red::rtl8168::{self, EstadoEnlace, Rtl8168};
+use red::trama::{Ip4, Mac, MensajeDhcp};
+
+/// Claves del puerto: la clase en los bits altos y el id en los bajos.
+pub const BASE_CONEXION: u64 = 0;
+pub const BASE_IRQ: u64 = 1 << 16;
+pub const BASE_RETIRO: u64 = 2 << 16;
+pub const BASE_EXTERNA: u64 = 3 << 16;
+pub const BASE_SOCKET: u64 = 4 << 16;
+
+pub const SEGUNDO: i64 = 1_000_000_000;
+/// Cada cuánto se lee el estado del enlace de las Ethernet integradas aunque
+/// no haya llegado ninguna interrupción.
+pub const PERIODO_SONDEO: i64 = SEGUNDO;
+/// Sockets y pings pendientes como mucho.
+pub const MAX_SOCKETS: usize = 64;
+pub const MAX_PINGS: usize = 32;
+/// Líneas del diario de una interfaz como mucho.
+const MAX_DIARIO: usize = 64;
+/// Lo más largo que puede ser el texto de `DETALLE` (cabe en la respuesta).
+const MAX_DETALLE: usize = 14_000;
+
+/// El medio por el que una interfaz envía y recibe tramas.
+pub enum Medio {
+    /// Ethernet RTL8168 manejada por el propio servicio.
+    Integrada(Box<Rtl8168>),
+    /// Otro programa maneja el medio y habla por este canal de tramas.
+    Externa(Canal),
+    /// La Ethernet integrada que no está (no arrancó, o se retiró).
+    Ausente,
+}
+
+/// Una entrada de la caché ARP.
+pub struct EntradaArp {
+    pub ip: Ip4,
+    pub mac: Mac,
+    pub expira: i64,
+}
+
+/// Quién espera que salga un paquete (para decirle si no se pudo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origen {
+    Ninguno,
+    /// Un ping (su identificador interno).
+    Ping(u32),
+    /// Un socket UDP (su id).
+    Udp(u32),
+}
+
+/// Paquetes IPv4 que esperan la respuesta ARP de un salto.
+pub struct EsperaArp {
+    pub salto: Ip4,
+    pub paquetes: Vec<(Vec<u8>, Origen)>,
+    pub intentos: u8,
+    pub proximo: i64,
+}
+
+/// La dirección y lo que viene con ella.
+#[derive(Clone, Debug)]
+pub struct ConfigIp {
+    pub direccion: Ip4,
+    pub mascara: Ip4,
+    /// `[0; 4]` si no hay.
+    pub puerta: Ip4,
+    pub dns: Vec<Ip4>,
+    /// Servidor DHCP que la dio.
+    pub servidor: Ip4,
+    /// Instante en que vence el arrendamiento (0 = no vence).
+    pub hasta: i64,
+}
+
+/// Estado del cliente DHCP de una interfaz.
+pub struct Dhcp {
+    /// `estado_dhcp::*`.
+    pub estado: u8,
+    pub xid: u32,
+    pub oferta: Option<MensajeDhcp>,
+    /// Cuándo hay que hacer algo (0 = nunca).
+    pub proximo: i64,
+    pub intentos: u32,
+    /// Cuándo empezó la gestión actual.
+    pub inicio: i64,
+    /// Instantes T1 y T2 del arrendamiento vigente.
+    pub t1: i64,
+    pub t2: i64,
+}
+
+impl Dhcp {
+    pub fn nuevo(estado: u8) -> Dhcp {
+        Dhcp { estado, xid: 0, oferta: None, proximo: 0, intentos: 0, inicio: 0, t1: 0, t2: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Estadisticas {
+    pub rx_tramas: u64,
+    pub rx_bytes: u64,
+    pub tx_tramas: u64,
+    pub tx_bytes: u64,
+    pub errores_tx: u32,
+    pub descartadas: u32,
+    pub sin_socket: u32,
+    pub datagramas_perdidos: u32,
+}
+
+/// Una interfaz de red.
+pub struct Interfaz {
+    pub id: u32,
+    pub nombre: String,
+    pub tipo: u32,
+    pub mac: Mac,
+    pub mtu: u16,
+    pub medio: Medio,
+    pub enlace: EstadoEnlace,
+    pub cambios_enlace: u32,
+    /// `configuracion::*`.
+    pub configuracion: u8,
+    pub config: Option<ConfigIp>,
+    pub dhcp: Dhcp,
+    pub arp: Vec<EntradaArp>,
+    pub espera_arp: Vec<EsperaArp>,
+    pub est: Estadisticas,
+    pub controlador: &'static str,
+    pub chip: String,
+    pub diario: Vec<String>,
+    /// Nombre del aparato en el administrador (de las integradas).
+    pub aparato: Option<String>,
+    /// `true` mientras se reintenta tomar el aparato.
+    pub reintentar: bool,
+    pub proximo_reintento: i64,
+    pub intentos: u32,
+}
+
+impl Interfaz {
+    pub fn anotar(&mut self, linea: String) {
+        if self.diario.len() >= MAX_DIARIO {
+            self.diario.remove(0);
+        }
+        self.diario.push(linea);
+    }
+}
+
+/// Un socket UDP abierto.
+pub struct SocketUdp {
+    pub id: u32,
+    pub canal: Canal,
+    pub puerto: u16,
+    /// 0 = cualquiera.
+    pub interfaz: u32,
+    /// Conexión que lo abrió.
+    pub conexion: u64,
+}
+
+/// Un ping esperando su eco.
+pub struct PingPendiente {
+    pub id: u32,
+    pub conexion: u64,
+    pub peticion: u32,
+    pub destino: Ip4,
+    pub identificador: u16,
+    pub secuencia: u16,
+    pub enviado: i64,
+    pub limite: i64,
+}
+
+pub struct Conexion {
+    pub clave: u64,
+    pub canal: Canal,
+}
+
+/// Por qué falla una operación.
+pub enum Fallo {
+    Sistema(Error),
+    Motivo(u32),
+}
+
+impl From<Error> for Fallo {
+    fn from(e: Error) -> Fallo {
+        Fallo::Sistema(e)
+    }
+}
+
+/// Lo que devuelve una operación que sale bien.
+#[derive(Default)]
+pub struct Salida {
+    pub respuesta: Respuesta,
+    pub cuerpo: Vec<u8>,
+    pub manijas: Vec<Manija>,
+}
+
+/// `None` = la respuesta sale después (un ping).
+pub type Resultado = Result<Option<Salida>, Fallo>;
+
+pub struct Servicio {
+    pub puerto: Puerto,
+    pub administrador: Option<ClienteAdmin>,
+    pub interfaces: Vec<Interfaz>,
+    pub conexiones: Vec<Conexion>,
+    pub suscriptores: Vec<Canal>,
+    pub sockets: Vec<SocketUdp>,
+    pub pings: Vec<PingPendiente>,
+    pub siguiente_interfaz: u32,
+    pub siguiente_socket: u32,
+    pub siguiente_conexion: u64,
+    pub siguiente_ping: u32,
+    pub puerto_libre: u16,
+    pub id_ip: u16,
+    pub azar: u64,
+    pub proximo_sondeo: i64,
+    /// Lo que pasó al buscar las Ethernet integradas.
+    pub diario: Vec<String>,
+}
+
+fn cuerpo_de<T: administrador::Plano>(p: &PeticionCanal) -> Result<T, Fallo> {
+    let desde = size_of::<Peticion>();
+    if p.datos.len() < desde {
+        return Err(Fallo::Sistema(Error::FormatoInvalido));
+    }
+    leer::<T>(&p.datos[desde..]).map_err(Fallo::Sistema)
+}
+
+fn canal_recibido(manijas: Vec<ManijaRecibida>) -> Result<Canal, Fallo> {
+    let recibida = manijas.into_iter().next().ok_or(Fallo::Sistema(Error::ArgumentoInvalido))?;
+    if recibida.tipo != Some(TipoObjeto::Canal) {
+        return Err(Fallo::Sistema(Error::TipoIncorrecto));
+    }
+    Ok(Canal::desde_manija(recibida.manija))
+}
+
+/// Una máscara válida: unos seguidos de ceros.
+pub fn mascara_valida(m: &Ip4) -> bool {
+    let v = u32::from_be_bytes(*m);
+    v.leading_ones() + v.trailing_zeros() == 32 || v == 0
+}
+
+impl Servicio {
+    pub fn nuevo(canal: Canal, canal_administrador: Option<Canal>) -> Result<Servicio, (&'static str, Error)> {
+        let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
+        let ahora = monotonico();
+        let mut s = Servicio {
+            puerto,
+            administrador: canal_administrador.map(ClienteAdmin::nuevo),
+            interfaces: Vec::new(),
+            conexiones: Vec::new(),
+            suscriptores: Vec::new(),
+            sockets: Vec::new(),
+            pings: Vec::new(),
+            siguiente_interfaz: 1,
+            siguiente_socket: 1,
+            siguiente_conexion: 1,
+            siguiente_ping: 1,
+            puerto_libre: 49152,
+            id_ip: (ahora as u16) ^ 0x4e56,
+            azar: (ahora as u64) | 1,
+            proximo_sondeo: ahora + PERIODO_SONDEO,
+            diario: Vec::new(),
+        };
+        s.agregar_conexion(canal).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
+        s.descubrir_integradas();
+        Ok(s)
+    }
+
+    pub fn anotar(&mut self, linea: String) {
+        if self.diario.len() >= MAX_DIARIO {
+            self.diario.remove(0);
+        }
+        self.diario.push(linea);
+    }
+
+    /// Un número pseudoaleatorio (xorshift64*): sirve para identificadores de
+    /// transacción y puertos, nunca para secretos.
+    pub fn numero_azar(&mut self) -> u64 {
+        let mut x = self.azar;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.azar = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    pub fn indice_de(&self, id: u32) -> Option<usize> {
+        self.interfaces.iter().position(|i| i.id == id)
+    }
+
+    fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+        let clave = BASE_CONEXION + self.siguiente_conexion;
+        self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
+        self.siguiente_conexion += 1;
+        self.conexiones.push(Conexion { clave, canal });
+        Ok(())
+    }
+
+    // --- Ethernet integradas ----------------------------------------------------------------------
+
+    fn nueva_interfaz(&mut self, nombre: String, tipo: u32, mac: Mac, mtu: u16, medio: Medio) -> usize {
+        let id = self.siguiente_interfaz;
+        self.siguiente_interfaz += 1;
+        let (controlador, chip) = match tipo {
+            tipo_interfaz::INTEGRADA => ("rtl8168", String::from("RTL8168/8111")),
+            _ => ("externa", String::from("interfaz externa")),
+        };
+        self.interfaces.push(Interfaz {
+            id,
+            nombre,
+            tipo,
+            mac,
+            mtu,
+            medio,
+            enlace: EstadoEnlace::default(),
+            cambios_enlace: 0,
+            configuracion: configuracion::NINGUNA,
+            config: None,
+            dhcp: Dhcp::nuevo(estado_dhcp::SIN_ENLACE),
+            arp: Vec::new(),
+            espera_arp: Vec::new(),
+            est: Estadisticas::default(),
+            controlador,
+            chip,
+            diario: Vec::new(),
+            aparato: None,
+            reintentar: false,
+            proximo_reintento: 0,
+            intentos: 0,
+        });
+        self.interfaces.len() - 1
+    }
+
+    /// Busca en la lista del administrador los Ethernet que sabe manejar y
+    /// los toma. Una que no arranca queda en la lista, sin enlace, con el
+    /// motivo en su diario.
+    fn descubrir_integradas(&mut self) {
+        let lista: Vec<EntradaAparato> = match &self.administrador {
+            None => {
+                self.anotar(String::from("el mensaje inicial no trajo la conexión con el administrador de aparatos: sin Ethernet integrada"));
+                return;
+            }
+            Some(a) => match a.listar() {
+                Ok((l, _)) => l,
+                Err(e) => {
+                    let texto = format!("no se pudo pedir la lista de aparatos al administrador: {} ({:?})", e.nombre(), e);
+                    eprintln!("red: {}", texto);
+                    self.anotar(texto);
+                    return;
+                }
+            },
+        };
+        let candidatos: Vec<&EntradaAparato> = lista
+            .iter()
+            .filter(|e| !e.desconocido() && e.fabricante == rtl8168::FABRICANTE && e.aparato == rtl8168::DISPOSITIVO)
+            .collect();
+        if candidatos.is_empty() {
+            self.anotar(format!(
+                "ningún aparato {:04x}:{:04x} en la lista del administrador ({} aparatos)",
+                rtl8168::FABRICANTE,
+                rtl8168::DISPOSITIVO,
+                lista.len()
+            ));
+            return;
+        }
+        for (n, e) in candidatos.iter().enumerate() {
+            let nombre = format!("ethernet{}", n);
+            let idx = self.nueva_interfaz(nombre, tipo_interfaz::INTEGRADA, [0; 6], 1500, Medio::Ausente);
+            self.interfaces[idx].aparato = Some(String::from(e.nombre()));
+            self.interfaces[idx].anotar(format!(
+                "aparato «{}» ({}), ids {:04x}:{:04x}, grupo de aislamiento {}",
+                e.nombre(),
+                e.ruta(),
+                e.fabricante,
+                e.aparato,
+                e.grupo
+            ));
+            // Mientras el chip comparta grupo de aislamiento con almacenamiento,
+            // pantalla o USB, un DMA suyo podría alcanzarlos sin pasar por la
+            // IOMMU: no se toca.
+            if let Err(motivo) = grupo_seguro(&lista, e) {
+                eprintln!("red: {}: {}", self.interfaces[idx].nombre, motivo);
+                self.interfaces[idx].anotar(motivo);
+                continue;
+            }
+            self.tomar_integrada(idx);
+        }
+    }
+
+    /// Pide el aparato al administrador y arranca el chip. Si no sale, deja el
+    /// motivo en el diario de la interfaz.
+    pub fn tomar_integrada(&mut self, idx: usize) {
+        let Some(nombre) = self.interfaces[idx].aparato.clone() else { return };
+        let id = self.interfaces[idx].id;
+        let aparato = match self.administrador.as_ref().map(|a| a.obtener(&nombre)) {
+            Some(Ok(a)) => a,
+            Some(Err(e)) => {
+                let texto = format!("el administrador no entregó «{}»: {} ({:?})", nombre, e.nombre(), e);
+                // Un aparato retirado vuelve solo: se reintenta sin escándalo.
+                if e != Error::NoEncontrado && self.interfaces[idx].intentos == 0 {
+                    eprintln!("red: {}: {}", self.interfaces[idx].nombre, texto);
+                }
+                self.interfaces[idx].anotar(texto);
+                return;
+            }
+            None => return,
+        };
+        let r = match Rtl8168::iniciar(aparato, &self.puerto, BASE_IRQ + u64::from(id)) {
+            Ok(r) => r,
+            Err(texto) => {
+                if self.interfaces[idx].intentos == 0 {
+                    eprintln!("red: {}: el manejador RTL8168 no arrancó:\n{}", self.interfaces[idx].nombre, texto);
+                }
+                self.interfaces[idx].anotar(format!("el manejador no arrancó:\n{}", texto));
+                return;
+            }
+        };
+        if let Err(e) = self.puerto.observar(r.aparato(), BASE_RETIRO + u64::from(id), senales::RETIRADO, modo_espera::NIVEL) {
+            eprintln!("red: no se pudo vigilar el retiro del aparato: {} ({:?})", e.nombre(), e);
+        }
+        let enlace = r.enlace;
+        let i = &mut self.interfaces[idx];
+        i.mac = r.mac;
+        i.chip = String::from(r.version.nombre);
+        for linea in &r.diario {
+            i.anotar(linea.clone());
+        }
+        i.medio = Medio::Integrada(Box::new(r));
+        i.reintentar = false;
+        i.anotar(format!("manejador arrancado: MAC {}", red::cliente::texto_mac(&i.mac)));
+        self.cambio_enlace(idx, enlace);
+    }
+
+    /// El aparato dejó de responder: se suelta el manejador y se reintenta.
+    pub fn retirar_integrada(&mut self, idx: usize) {
+        let id = self.interfaces[idx].id;
+        let _ = self.puerto.cancelar_espera(BASE_RETIRO + u64::from(id));
+        let _ = self.puerto.cancelar_espera(BASE_IRQ + u64::from(id));
+        let ahora = monotonico();
+        let i = &mut self.interfaces[idx];
+        // Soltar el manejador detiene el chip y devuelve el aparato.
+        i.medio = Medio::Ausente;
+        i.anotar(String::from("el aparato dejó de responder: se soltó el manejador; se vuelve a pedir cada 2 s"));
+        i.reintentar = true;
+        i.intentos = 0;
+        i.proximo_reintento = ahora + 2 * SEGUNDO;
+        self.cambio_enlace(idx, EstadoEnlace::default());
+    }
+
+    // --- Bucle ---------------------------------------------------------------------------------
+
+    /// El bucle del servicio. No vuelve salvo que el puerto falle.
+    pub fn atender(&mut self) -> i64 {
+        loop {
+            let plazo = self.proximo_plazo();
+            let paquetes = match self.puerto.esperar_varios(64, plazo) {
+                Ok(p) => p,
+                Err(Error::PlazoVencido) | Err(Error::Interrumpido) => Vec::new(),
+                Err(e) => {
+                    eprintln!("red: PuertoEsperar falló: {} ({:?}); el servicio termina", e.nombre(), e);
+                    return -(e as i64);
+                }
+            };
+            for p in paquetes {
+                self.atender_clave(p.clave);
+            }
+            self.tareas_de_tiempo();
+        }
+    }
+
+    fn atender_clave(&mut self, clave: u64) {
+        let id = (clave & 0xffff) as u32;
+        match clave >> 16 {
+            0 => self.atender_conexion(clave),
+            1 => self.atender_irq(id),
+            2 => self.atender_retiro(id),
+            3 => self.atender_externa(id),
+            4 => self.atender_socket(id),
+            _ => {}
+        }
+    }
+
+    fn atender_irq(&mut self, id: u32) {
+        let Some(idx) = self.indice_de(id) else { return };
+        let (tramas, enlace) = match &mut self.interfaces[idx].medio {
+            Medio::Integrada(r) => r.atender_interrupcion(),
+            _ => return,
+        };
+        for t in tramas {
+            self.recibir_trama(idx, &t);
+        }
+        if let Some(e) = enlace {
+            self.cambio_enlace(idx, e);
+        }
+        self.revisar_ausencia(idx);
+    }
+
+    fn atender_retiro(&mut self, id: u32) {
+        let Some(idx) = self.indice_de(id) else { return };
+        if matches!(self.interfaces[idx].medio, Medio::Integrada(_)) {
+            self.retirar_integrada(idx);
+        }
+    }
+
+    /// Si el manejador vio que el chip salió del bus, se retira.
+    pub fn revisar_ausencia(&mut self, idx: usize) {
+        let ausente = match &self.interfaces[idx].medio {
+            Medio::Integrada(r) => r.ausente,
+            _ => false,
+        };
+        if ausente {
+            self.retirar_integrada(idx);
+        }
+    }
+
+    fn atender_externa(&mut self, id: u32) {
+        let Some(mut idx) = self.indice_de(id) else { return };
+        loop {
+            let mensaje = match &self.interfaces[idx].medio {
+                Medio::Externa(c) => c.leer(),
+                _ => return,
+            };
+            match mensaje {
+                Ok(m) => {
+                    let Ok(cab) = leer::<CabeceraTrama>(&m.datos) else {
+                        self.interfaces[idx].est.descartadas += 1;
+                        continue;
+                    };
+                    match cab.tipo {
+                        tipo_trama::TRAMA => {
+                            let trama = m.datos[size_of::<CabeceraTrama>()..].to_vec();
+                            self.recibir_trama(idx, &trama);
+                        }
+                        tipo_trama::ENLACE => {
+                            let arriba = cab.valor & 1 != 0;
+                            let nuevo = EstadoEnlace {
+                                arriba,
+                                velocidad: if arriba { (cab.valor >> 16) as u16 } else { 0 },
+                                duplex: if arriba { ((cab.valor >> 8) & 3) as u8 } else { 0 },
+                            };
+                            if nuevo != self.interfaces[idx].enlace {
+                                self.cambio_enlace(idx, nuevo);
+                            }
+                        }
+                        _ => self.interfaces[idx].est.descartadas += 1,
+                    }
+                }
+                Err(Error::DebeEsperar) => return,
+                Err(Error::ParCerrado) => {
+                    self.quitar_externa(id);
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("red: no se pudo leer el canal de la interfaz {}: {} ({:?})", id, e.nombre(), e);
+                    return;
+                }
+            }
+            match self.indice_de(id) {
+                Some(i) => idx = i,
+                None => return,
+            }
+        }
+    }
+
+    /// El proveedor cerró su extremo: la interfaz se quita.
+    fn quitar_externa(&mut self, id: u32) {
+        let Some(idx) = self.indice_de(id) else { return };
+        let _ = self.puerto.cancelar_espera(BASE_EXTERNA + u64::from(id));
+        // Cae su enlace primero, para que se vayan su dirección y sus esperas.
+        self.cambio_enlace(idx, EstadoEnlace::default());
+        if let Some(idx) = self.indice_de(id) {
+            self.interfaces.remove(idx);
+        }
+        for s in self.sockets.iter_mut() {
+            if s.interfaz == id {
+                s.interfaz = 0;
+            }
+        }
+        self.emitir(evento::INTERFAZ_QUITADA, id, 0);
+    }
+
+    fn atender_socket(&mut self, id: u32) {
+        loop {
+            let Some(pos) = self.sockets.iter().position(|s| s.id == id) else { return };
+            let leido = self.sockets[pos].canal.leer();
+            match leido {
+                Ok(m) => {
+                    let Ok(cab) = leer::<CabeceraDatagrama>(&m.datos) else { continue };
+                    if cab.tipo != tipo_datagrama::ENVIAR {
+                        continue;
+                    }
+                    let datos = &m.datos[size_of::<CabeceraDatagrama>()..];
+                    if let Err(motivo) = self.enviar_udp(id, u32::from(cab.interfaz), cab.direccion, cab.puerto, datos) {
+                        self.error_socket(id, motivo, cab.direccion, cab.puerto);
+                    }
+                }
+                Err(Error::DebeEsperar) => return,
+                Err(Error::ParCerrado) => {
+                    self.cerrar_socket(id);
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("red: no se pudo leer el socket {}: {} ({:?})", id, e.nombre(), e);
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn cerrar_socket(&mut self, id: u32) {
+        let _ = self.puerto.cancelar_espera(BASE_SOCKET + u64::from(id));
+        self.sockets.retain(|s| s.id != id);
+    }
+
+    /// Le avisa a un socket que no se pudo enviar algo. Si su canal no recibe
+    /// el aviso (cola llena o cerrado), el aviso se pierde.
+    pub fn error_socket(&mut self, id: u32, motivo: u32, direccion: Ip4, puerto: u16) {
+        let Some(s) = self.sockets.iter().find(|s| s.id == id) else { return };
+        let cab = CabeceraDatagrama { tipo: tipo_datagrama::ERROR, puerto, direccion, valor: motivo, ..CabeceraDatagrama::default() };
+        let _ = s.canal.escribir(bytes_de(&cab));
+    }
+
+    // --- Conexiones -------------------------------------------------------------------------------
+
+    fn atender_conexion(&mut self, clave: u64) {
+        loop {
+            let Some(pos) = self.conexiones.iter().position(|c| c.clave == clave) else { return };
+            let peticion = match self.conexiones[pos].canal.leer_peticion() {
+                Ok(p) => p,
+                Err(Error::DebeEsperar) => return,
+                Err(Error::FormatoInvalido) => continue,
+                Err(Error::ParCerrado) => {
+                    self.conexiones.remove(pos);
+                    let _ = self.puerto.cancelar_espera(clave);
+                    // Los pings que esperaban a esta conexión ya no tienen a quién responder.
+                    self.pings.retain(|p| p.conexion != clave);
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("red: no se pudo leer una petición: {} ({:?})", e.nombre(), e);
+                    return;
+                }
+            };
+            self.atender_peticion(clave, peticion);
+        }
+    }
+
+    fn atender_peticion(&mut self, clave: u64, mut p: PeticionCanal) {
+        let id = p.id;
+        let manijas = core::mem::take(&mut p.manijas);
+        let cabecera = match leer::<Peticion>(&p.datos) {
+            Ok(c) => c,
+            Err(e) => {
+                self.responder_fallo(clave, id, Fallo::Sistema(e));
+                return;
+            }
+        };
+        let resultado = match cabecera.operacion {
+            operacion::INTERFACES => self.op_interfaces(cabecera.valor),
+            operacion::REGISTRAR => self.op_registrar(&p, manijas),
+            operacion::ABRIR_UDP => self.op_abrir_udp(clave, cabecera.interfaz, cabecera.valor),
+            operacion::ENVIAR_UDP => self.op_enviar_udp(clave, cabecera.socket, &p),
+            operacion::CERRAR_UDP => self.op_cerrar_udp(clave, cabecera.socket),
+            operacion::PING => self.op_ping(clave, id, &p),
+            operacion::CONECTAR => self.op_conectar(manijas),
+            operacion::DHCP => self.op_dhcp(cabecera.interfaz),
+            operacion::FIJAR => self.op_fijar(cabecera.interfaz, &p),
+            operacion::RUTAS => self.op_rutas(),
+            operacion::DNS => self.op_dns(),
+            operacion::SUSCRIBIR => self.op_suscribir(manijas),
+            operacion::DETALLE => self.op_detalle(cabecera.interfaz),
+            _ => Err(Fallo::Sistema(Error::NoSoportado)),
+        };
+        match resultado {
+            Ok(Some(salida)) => self.responder(clave, id, salida),
+            Ok(None) => {}
+            Err(f) => self.responder_fallo(clave, id, f),
+        }
+    }
+
+    pub fn responder(&mut self, clave: u64, id: u32, salida: Salida) {
+        let Some(c) = self.conexiones.iter().find(|c| c.clave == clave) else { return };
+        let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + salida.cuerpo.len());
+        bytes.extend_from_slice(bytes_de(&salida.respuesta));
+        bytes.extend_from_slice(&salida.cuerpo);
+        if salida.manijas.is_empty() {
+            let _ = c.canal.responder(id, &bytes);
+        } else {
+            // Si no sale, las manijas vuelven en el error y se cierran al soltarlas.
+            let _ = c.canal.responder_con_manijas(id, &bytes, salida.manijas);
+        }
+    }
+
+    pub fn responder_fallo(&mut self, clave: u64, id: u32, f: Fallo) {
+        let (error, motivo) = match f {
+            Fallo::Sistema(e) => (e, motivo::NINGUNO),
+            Fallo::Motivo(m) => (error_de_motivo(m), m),
+        };
+        let respuesta = Respuesta { estado: -(error as i32), motivo, ..Respuesta::default() };
+        self.responder(clave, id, Salida { respuesta, ..Salida::default() });
+    }
+
+    fn op_interfaces(&mut self, desde: u32) -> Resultado {
+        let ahora = monotonico();
+        let desde = (desde as usize).min(self.interfaces.len());
+        let hasta = (desde + MAX_ENTRADAS_RESPUESTA).min(self.interfaces.len());
+        let mut cuerpo = Vec::with_capacity((hasta - desde) * size_of::<InfoInterfaz>());
+        for i in &self.interfaces[desde..hasta] {
+            cuerpo.extend_from_slice(bytes_de(&info_de(i, ahora)));
+        }
+        let respuesta = Respuesta { total: self.interfaces.len() as u32, cantidad: (hasta - desde) as u32, ..Respuesta::default() };
+        Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
+    }
+
+    fn op_registrar(&mut self, p: &PeticionCanal, manijas: Vec<ManijaRecibida>) -> Resultado {
+        let cuerpo: CuerpoRegistrar = cuerpo_de(p)?;
+        if self.interfaces.len() >= MAX_INTERFACES {
+            return Err(Fallo::Motivo(motivo::LIMITE));
+        }
+        if cuerpo.mac == [0; 6] || cuerpo.mac[0] & 1 != 0 {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        if self.interfaces.iter().any(|i| i.mac == cuerpo.mac) {
+            return Err(Fallo::Sistema(Error::YaExiste));
+        }
+        let mtu = if cuerpo.mtu == 0 { 1500 } else { cuerpo.mtu };
+        if !(576..=1500).contains(&mtu) {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        let canal = canal_recibido(manijas)?;
+        let base = administrador::texto(&cuerpo.nombre);
+        let base = if base.is_empty() { "externa" } else { base };
+        let mut nombre = String::from(base);
+        let mut n = 0;
+        while self.interfaces.iter().any(|i| i.nombre == nombre) {
+            nombre = format!("{}{}", base, n);
+            n += 1;
+        }
+        let idx = self.nueva_interfaz(nombre, tipo_interfaz::EXTERNA, cuerpo.mac, mtu, Medio::Ausente);
+        let id = self.interfaces[idx].id;
+        if let Err(e) = self.puerto.observar(&canal, BASE_EXTERNA + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL) {
+            self.interfaces.remove(idx);
+            return Err(Fallo::Sistema(e));
+        }
+        self.interfaces[idx].medio = Medio::Externa(canal);
+        self.interfaces[idx].anotar(String::from("interfaz externa registrada; sin enlace hasta que su proveedor lo informe"));
+        self.emitir(evento::INTERFAZ_NUEVA, id, u64::from(tipo_interfaz::EXTERNA));
+        Ok(Some(Salida { respuesta: Respuesta { a: u64::from(id), ..Respuesta::default() }, ..Salida::default() }))
+    }
+
+    fn op_abrir_udp(&mut self, conexion: u64, interfaz: u32, puerto: u32) -> Resultado {
+        if puerto > 65535 {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        if interfaz != 0 && self.indice_de(interfaz).is_none() {
+            return Err(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE));
+        }
+        if self.sockets.len() >= MAX_SOCKETS {
+            return Err(Fallo::Motivo(motivo::LIMITE));
+        }
+        let puerto = if puerto == 0 {
+            self.puerto_efimero().ok_or(Fallo::Motivo(motivo::LIMITE))?
+        } else {
+            let p = puerto as u16;
+            if self.sockets.iter().any(|s| s.puerto == p) {
+                return Err(Fallo::Motivo(motivo::PUERTO_OCUPADO));
+            }
+            p
+        };
+        let (nuestro, suyo) = Canal::crear()?;
+        let id = self.siguiente_socket;
+        self.siguiente_socket += 1;
+        self.puerto.observar(&nuestro, BASE_SOCKET + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
+        self.sockets.push(SocketUdp { id, canal: nuestro, puerto, interfaz, conexion });
+        Ok(Some(Salida {
+            respuesta: Respuesta { a: u64::from(id), b: u64::from(puerto), ..Respuesta::default() },
+            cuerpo: Vec::new(),
+            manijas: alloc::vec![suyo.en_manija()],
+        }))
+    }
+
+    fn puerto_efimero(&mut self) -> Option<u16> {
+        for _ in 0..16384 {
+            let p = self.puerto_libre;
+            self.puerto_libre = if p == 65535 { 49152 } else { p + 1 };
+            if !self.sockets.iter().any(|s| s.puerto == p) {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    fn op_enviar_udp(&mut self, conexion: u64, socket: u32, p: &PeticionCanal) -> Resultado {
+        let cuerpo: CuerpoEnviar = cuerpo_de(p)?;
+        let propio = self.sockets.iter().any(|s| s.id == socket && s.conexion == conexion);
+        if !propio {
+            return Err(Fallo::Motivo(motivo::SOCKET_INEXISTENTE));
+        }
+        let desde = size_of::<Peticion>() + size_of::<CuerpoEnviar>();
+        let datos = p.datos.get(desde..).unwrap_or(&[]);
+        self.enviar_udp(socket, 0, cuerpo.direccion, cuerpo.puerto, datos).map_err(Fallo::Motivo)?;
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_cerrar_udp(&mut self, conexion: u64, socket: u32) -> Resultado {
+        if !self.sockets.iter().any(|s| s.id == socket && s.conexion == conexion) {
+            return Err(Fallo::Motivo(motivo::SOCKET_INEXISTENTE));
+        }
+        self.cerrar_socket(socket);
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_ping(&mut self, conexion: u64, peticion: u32, p: &PeticionCanal) -> Resultado {
+        let cuerpo: CuerpoPing = cuerpo_de(p)?;
+        if self.pings.len() >= MAX_PINGS {
+            return Err(Fallo::Motivo(motivo::LIMITE));
+        }
+        if cuerpo.largo as usize > MAX_CARGA_UDP - 8 {
+            return Err(Fallo::Motivo(motivo::DATAGRAMA_GRANDE));
+        }
+        // Un ping a una dirección propia (o a 127.x) no sale por ningún medio:
+        // se contesta aquí mismo, con la dirección que tenga alguna interfaz.
+        let propia = cuerpo.direccion[0] == 127
+            || self.interfaces.iter().any(|i| i.config.as_ref().is_some_and(|c| c.direccion == cuerpo.direccion));
+        if propia {
+            let respuesta = Respuesta { a: 1000, b: 64 | (u64::from(cuerpo.largo) << 16), ..Respuesta::default() };
+            return Ok(Some(Salida { respuesta, ..Salida::default() }));
+        }
+        let plazo = i64::from(cuerpo.plazo_ms.max(1)) * 1_000_000;
+        let id = self.siguiente_ping;
+        self.siguiente_ping += 1;
+        self.enviar_eco(id, cuerpo.direccion, cuerpo.identificador, cuerpo.secuencia, cuerpo.largo).map_err(Fallo::Motivo)?;
+        let ahora = monotonico();
+        self.pings.push(PingPendiente {
+            id,
+            conexion,
+            peticion,
+            destino: cuerpo.direccion,
+            identificador: cuerpo.identificador,
+            secuencia: cuerpo.secuencia,
+            enviado: ahora,
+            limite: ahora + plazo,
+        });
+        Ok(None)
+    }
+
+    fn op_conectar(&mut self, manijas: Vec<ManijaRecibida>) -> Resultado {
+        let canal = canal_recibido(manijas)?;
+        self.agregar_conexion(canal)?;
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_dhcp(&mut self, interfaz: u32) -> Resultado {
+        let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
+        self.descartar_direccion(idx);
+        self.interfaces[idx].configuracion = configuracion::NINGUNA;
+        self.dhcp_iniciar(idx);
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_fijar(&mut self, interfaz: u32, p: &PeticionCanal) -> Resultado {
+        let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
+        let c: CuerpoFijar = cuerpo_de(p)?;
+        if c.direccion == [0; 4] && c.mascara == [0; 4] && c.puerta == [0; 4] && c.dns == [[0; 4]; 3] {
+            // Todo en cero: se quita la dirección fija y se vuelve a DHCP.
+            if self.interfaces[idx].configuracion == configuracion::FIJA {
+                self.descartar_direccion(idx);
+                self.interfaces[idx].configuracion = configuracion::NINGUNA;
+            }
+            self.dhcp_iniciar(idx);
+            return Ok(Some(Salida::default()));
+        }
+        if c.direccion == [0; 4] || c.direccion == [255; 4] || c.direccion[0] >= 224 || c.direccion[0] == 127 {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        if !mascara_valida(&c.mascara) || c.mascara == [0; 4] {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        let dns: Vec<Ip4> = c.dns.iter().copied().filter(|d| *d != [0; 4]).collect();
+        self.descartar_direccion(idx);
+        let config = ConfigIp { direccion: c.direccion, mascara: c.mascara, puerta: c.puerta, dns, servidor: [0; 4], hasta: 0 };
+        self.poner_direccion(idx, config, configuracion::FIJA);
+        self.interfaces[idx].dhcp = Dhcp::nuevo(estado_dhcp::NINGUNO);
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_rutas(&mut self) -> Resultado {
+        let rutas: Vec<EntradaRuta> = self.calcular_rutas();
+        let mut cuerpo = Vec::with_capacity(rutas.len() * size_of::<EntradaRuta>());
+        for r in &rutas {
+            cuerpo.extend_from_slice(bytes_de(r));
+        }
+        let respuesta = Respuesta { total: rutas.len() as u32, cantidad: rutas.len() as u32, ..Respuesta::default() };
+        Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
+    }
+
+    fn op_dns(&mut self) -> Resultado {
+        let lista: Vec<EntradaDns> = self.calcular_dns();
+        let mut cuerpo = Vec::with_capacity(lista.len() * size_of::<EntradaDns>());
+        for d in &lista {
+            cuerpo.extend_from_slice(bytes_de(d));
+        }
+        let respuesta = Respuesta { total: lista.len() as u32, cantidad: lista.len() as u32, ..Respuesta::default() };
+        Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
+    }
+
+    fn op_suscribir(&mut self, manijas: Vec<ManijaRecibida>) -> Resultado {
+        let canal = canal_recibido(manijas)?;
+        self.suscriptores.push(canal);
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_detalle(&mut self, interfaz: u32) -> Resultado {
+        let ahora = monotonico();
+        let mut t = String::new();
+        if interfaz == 0 {
+            t.push_str("servicio red\n");
+            t.push_str(&format!(
+                "interfaces {}, sockets UDP {}, pings pendientes {}, conexiones {}, suscriptores {}\n",
+                self.interfaces.len(),
+                self.sockets.len(),
+                self.pings.len(),
+                self.conexiones.len(),
+                self.suscriptores.len()
+            ));
+            for l in &self.diario {
+                t.push_str(l);
+                t.push('\n');
+            }
+        } else {
+            let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
+            t = detalle_de(&self.interfaces[idx], ahora);
+        }
+        if t.len() > MAX_DETALLE {
+            let mut corte = MAX_DETALLE;
+            while !t.is_char_boundary(corte) {
+                corte -= 1;
+            }
+            t.truncate(corte);
+            t.push_str("\n… (recortado)\n");
+        }
+        Ok(Some(Salida { cuerpo: t.into_bytes(), ..Salida::default() }))
+    }
+
+    // --- Avisos ---------------------------------------------------------------------------------
+
+    /// Un aviso a cada suscriptor; el que no lo recibe deja de estar suscrito.
+    pub fn emitir(&mut self, tipo: u32, interfaz: u32, valor: u64) {
+        let e = EventoRed { tipo, interfaz, valor };
+        self.suscriptores.retain(|c| c.escribir(bytes_de(&e)).is_ok());
+    }
+}
+
+/// Un Ethernet comparte grupo de aislamiento con algo que no se puede arriesgar.
+fn grupo_seguro(lista: &[EntradaAparato], e: &EntradaAparato) -> Result<(), String> {
+    if e.grupo == 0 {
+        return Ok(());
+    }
+    for otro in lista {
+        if otro.direccion != e.direccion && otro.grupo == e.grupo && matches!(otro.clase, 0x01 | 0x03 | 0x0c) {
+            return Err(format!(
+                "no se toca: comparte el grupo de aislamiento {} con «{}» (clase {:02x}, {}); un DMA suyo podría alcanzarlo sin pasar por la IOMMU",
+                e.grupo,
+                otro.nombre(),
+                otro.clase,
+                otro.ruta()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// La `InfoInterfaz` de una interfaz.
+pub fn info_de(i: &Interfaz, ahora: i64) -> InfoInterfaz {
+    let mut info = InfoInterfaz {
+        id: i.id,
+        tipo: i.tipo,
+        mac: i.mac,
+        mtu: i.mtu,
+        enlace: u8::from(i.enlace.arriba),
+        duplex: i.enlace.duplex,
+        velocidad: i.enlace.velocidad,
+        configuracion: i.configuracion,
+        estado_dhcp: i.dhcp.estado,
+        cambios_enlace: i.cambios_enlace,
+        tramas_rx: i.est.rx_tramas,
+        tramas_tx: i.est.tx_tramas,
+        bytes_rx: i.est.rx_bytes,
+        bytes_tx: i.est.tx_bytes,
+        errores_tx: i.est.errores_tx,
+        descartadas: i.est.descartadas,
+        ..InfoInterfaz::default()
+    };
+    fijar_texto(&mut info.nombre, &i.nombre);
+    fijar_texto(&mut info.controlador, i.controlador);
+    fijar_texto(&mut info.chip, &i.chip);
+    if let Medio::Integrada(r) = &i.medio {
+        info.errores_rx = r.contadores.rx_errores + r.contadores.rx_fragmentadas;
+        info.errores_tx = info.errores_tx.max(r.contadores.tx_llenos);
+    }
+    if let Some(c) = &i.config {
+        info.direccion = c.direccion;
+        info.mascara = c.mascara;
+        info.puerta = c.puerta;
+        info.servidor_dhcp = c.servidor;
+        for (k, d) in c.dns.iter().take(3).enumerate() {
+            info.dns[k] = *d;
+        }
+        if c.hasta > 0 {
+            info.arrendamiento_s = ((c.hasta - ahora).max(0) / SEGUNDO) as u32;
+        }
+    }
+    info
+}
+
+/// El texto de detalle de una interfaz.
+fn detalle_de(i: &Interfaz, ahora: i64) -> String {
+    use red::cliente::{texto_ip, texto_mac};
+    let mut t = String::new();
+    t.push_str(&format!(
+        "interfaz {} (id {}): {}, MAC {}, MTU {}\n",
+        i.nombre,
+        i.id,
+        if i.tipo == tipo_interfaz::INTEGRADA { "Ethernet integrada" } else { "externa" },
+        texto_mac(&i.mac),
+        i.mtu
+    ));
+    t.push_str(&format!("controlador {}, chip {}\n", i.controlador, i.chip));
+    t.push_str(&format!("enlace: {} (cambió {} veces)\n", rtl8168::texto_enlace(&i.enlace), i.cambios_enlace));
+    match &i.config {
+        Some(c) => t.push_str(&format!(
+            "dirección {} máscara {} puerta {} DNS {:?} servidor {} ({})\n",
+            texto_ip(&c.direccion),
+            texto_ip(&c.mascara),
+            texto_ip(&c.puerta),
+            c.dns.iter().map(texto_ip).collect::<Vec<_>>(),
+            texto_ip(&c.servidor),
+            if i.configuracion == configuracion::FIJA { "fija" } else { "DHCP" }
+        )),
+        None => t.push_str("sin dirección IPv4\n"),
+    }
+    t.push_str(&format!(
+        "DHCP: estado {}, intentos {}{}\n",
+        i.dhcp.estado,
+        i.dhcp.intentos,
+        if i.dhcp.proximo > 0 { format!(", próxima acción en {} ms", (i.dhcp.proximo - ahora) / 1_000_000) } else { String::new() }
+    ));
+    t.push_str(&format!(
+        "tramas: recibidas {} ({} bytes), enviadas {} ({} bytes), errores de envío {}, descartadas {}, sin socket {}\n",
+        i.est.rx_tramas, i.est.rx_bytes, i.est.tx_tramas, i.est.tx_bytes, i.est.errores_tx, i.est.descartadas, i.est.sin_socket
+    ));
+    t.push_str(&format!("ARP: {} entradas", i.arp.len()));
+    for e in i.arp.iter().take(8) {
+        t.push_str(&format!(" [{} → {}]", texto_ip(&e.ip), texto_mac(&e.mac)));
+    }
+    t.push('\n');
+    if let Medio::Integrada(r) = &i.medio {
+        t.push_str(&r.describir());
+    }
+    if !i.diario.is_empty() {
+        t.push_str("diario:\n");
+        for l in &i.diario {
+            for linea in l.lines() {
+                t.push_str("  ");
+                t.push_str(linea);
+                t.push('\n');
+            }
+        }
+    }
+    t
+}
+
+/// La dirección de difusión de la red de una dirección.
+pub fn difusion_dirigida(direccion: &Ip4, mascara: &Ip4) -> Ip4 {
+    let d = u32::from_be_bytes(*direccion);
+    let m = u32::from_be_bytes(*mascara);
+    (d | !m).to_be_bytes()
+}
+
+/// `true` si `ip` está en la red de `direccion`/`mascara`.
+pub fn en_la_red(direccion: &Ip4, mascara: &Ip4, ip: &Ip4) -> bool {
+    let m = u32::from_be_bytes(*mascara);
+    u32::from_be_bytes(*direccion) & m == u32::from_be_bytes(*ip) & m
+}
