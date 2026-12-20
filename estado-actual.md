@@ -173,6 +173,7 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Errores de PCIe (AER) con `_OSC`, avisos y reinicio del enlace (`aparatos`, I-023)
 - [x] Red en modo usuario: manejador del Ethernet Realtek RTL8168/8111, pila IPv4 (ARP, ICMP, UDP, DHCP), servicio con sockets UDP e interfaces externas (`red`, I-028)
 - [x] USB 2 y USB 3 en modo usuario: controladores xHCI, concentradores, HID (teclado y ratón) y capa de clases para las que vengan (`usb`, I-027); compilado y probado en `inicio`, falta su primera prueba en la máquina real
+- [x] Red por el celular Samsung (RNDIS por USB, `04e8:6864`): clase `rndis` en el servicio `usb` que registra su interfaz en el servicio `red`, y sección de pruebas en `inicio` (DHCP y ping a la puerta de enlace) (`usb`, `red`, `inicio`, I-031, E-042, E-043); compila, sin probar con el celular
 
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU

@@ -19,11 +19,12 @@ use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, println};
 use usb::{
-    Cliente, EntradaUsb, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, estado_tecla, mascara, nombre_clase, nombre_tecla,
-    nombre_velocidad, tipo_entrada, tipo_evento,
+    Cliente, EntradaUsb, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, NOMBRE_CANAL_RED, estado_tecla, mascara, nombre_clase,
+    nombre_tecla, nombre_velocidad, tipo_entrada, tipo_evento,
 };
 
 use super::administrador::Prueba as Administrador;
+use super::red::Prueba as PruebaRed;
 use crate::apoyo::plazo_ms;
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
@@ -43,16 +44,25 @@ pub struct Prueba {
     cliente: Cliente,
 }
 
+impl Prueba {
+    /// La conexión de esta sección con el servicio (la usan las pruebas del
+    /// celular por RNDIS).
+    pub fn cliente(&self) -> &Cliente {
+        &self.cliente
+    }
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,
     programas: &[ProgramaInicial],
     administrador: Option<&Administrador>,
+    red: Option<&PruebaRed>,
 ) -> Option<Prueba> {
     informe.seccion("USB (servicio en modo usuario)");
     let mut lanzamiento: Option<(Lanzado, Cliente)> = None;
     informe.probar("Lanzar el servicio USB (xHCI en modo usuario, con DMA por la IOMMU)", || {
-        lanzar_servicio(ctx, programas, administrador, &mut lanzamiento)
+        lanzar_servicio(ctx, programas, administrador, red, &mut lanzamiento)
     });
     let (lanzado, mut cliente) = lanzamiento?;
     cliente.espera = Duracion::desde_s(20);
@@ -71,6 +81,7 @@ fn lanzar_servicio(
     ctx: &Ctx,
     programas: &[ProgramaInicial],
     administrador: Option<&Administrador>,
+    red: Option<&PruebaRed>,
     salida: &mut Option<(Lanzado, Cliente)>,
 ) -> R {
     let administrador = administrador.ok_or_else(|| Falla::texto("el administrador de aparatos no está corriendo: el servicio USB no puede pedirle los controladores"))?;
@@ -81,7 +92,7 @@ fn lanzar_servicio(
     let largo = programa.memoria.tamano().en("MemoriaTamano")?;
     let conexion = administrador.conectar()?.en_canal();
     let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
-    let entregas = vec![
+    let mut entregas = vec![
         Entrega {
             manija: conexion.en_manija(),
             papel: papel::CANAL,
@@ -90,6 +101,15 @@ fn lanzar_servicio(
         },
         Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 1, nombre: String::from(NOMBRE_CANAL) },
     ];
+    // La conexión con `red` es opcional: sin ella las interfaces RNDIS se listan y no se registran.
+    let con_red = match red {
+        Some(r) => {
+            let canal = r.conectar_canal()?;
+            entregas.push(Entrega { manija: canal.en_manija(), papel: papel::CANAL, indice: 2, nombre: String::from(NOMBRE_CANAL_RED) });
+            true
+        }
+        None => false,
+    };
     let inicio = Instante::ahora();
     let archivo = Archivo { nombre: ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
     let lanzado = lanzar(ctx.grupo()?, "usb", &archivo, &[], entregas)
@@ -97,15 +117,19 @@ fn lanzar_servicio(
     let tardo = inicio.transcurrido();
     let id = lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")?;
     let medido = format!(
-        "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF",
+        "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF; {}",
         id,
         lanzado.cargado.base,
         lanzado.cargado.entrada,
         tardo,
-        largo / 1024
+        largo / 1024,
+        if con_red { "con conexión al servicio red" } else { "sin servicio red: las interfaces RNDIS no se registran" }
     );
     *salida = Some((lanzado, Cliente::nuevo(nuestro)));
-    Ok(dice("cargó usb.elf con su mensaje inicial (conexión con el administrador y canal del servicio) y lo arrancó", medido))
+    Ok(dice(
+        "cargó usb.elf con su mensaje inicial (conexión con el administrador, canal del servicio y conexión con red) y lo arrancó",
+        medido,
+    ))
 }
 
 /// Una línea del árbol: sangría por nivel, ids, clase, velocidad y quién lo atiende.

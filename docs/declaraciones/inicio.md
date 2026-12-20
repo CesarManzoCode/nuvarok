@@ -3,8 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red]
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, usb, cargador-dinamico, prueba-dinamica]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, usb]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -237,8 +236,12 @@ por el código de salida del hijo.
   de video, D-050, se muestra como «no soportado» con la explicación). Detalle
   en la declaración [sonido](sonido.md).
 - `usb`: lanza `usb.elf` del paquete de arranque con `biblioteca::lanzar` (una
-  conexión nueva con el administrador, obtenida con `conectar` y `en_canal`,
-  y el canal `usb` del servicio), pide el árbol hasta que deja de cambiar
+  conexión nueva con el administrador, obtenida con `conectar` y `en_canal`;
+  el canal `usb` del servicio; y una conexión nueva con el servicio `red`,
+  obtenida con `conectar_canal` de la sección `red`, con el nombre `red`: ahí
+  se registran las interfaces RNDIS del celular. Si la sección `red` no dejó
+  su servicio corriendo, `usb` se lanza sin ese canal y sus interfaces RNDIS se
+  listan pero no se registran), pide el árbol hasta que deja de cambiar
   (hasta 12 s) y lo muestra con sangría (controladores, concentradores y
   aparatos con ids, clase, velocidad, versión, puerto raíz, ruta, producto,
   interfaces y manejador); lee el registro del servicio y falla, con todas las
@@ -248,6 +251,21 @@ por el código de salida del hijo.
   la comprobación de sus avisos): al pedir los controladores xHCI el
   administrador genera avisos del núcleo que esa comprobación cuenta. El
   servicio queda corriendo hasta el final. Nunca toca un disco.
+- `rndis`: justo después de `usb`, la red por el celular Samsung
+  (`04e8:6864`, «conexión compartida por USB»), que es el internet de César
+  (detalle en las declaraciones [usb](usb.md) y [red](red.md)). Mira el árbol
+  del servicio `usb`: si el celular **no está conectado**, lo dice (y no es un
+  fallo) y termina; si está conectado y ningún manejador atiende su función
+  RNDIS (por ejemplo, el uso de internet por USB está apagado en el celular),
+  falla diciéndolo, con el registro del servicio `usb`. Con RNDIS atendido:
+  (1) espera hasta 20 s la interfaz externa `rndis` en el servicio `red` y
+  muestra su nombre, MAC, MTU, enlace (espera hasta 15 s a que lo tenga), el
+  diario del manejador y los contadores; (2) pide DHCP por el servicio `red`
+  (`dhcp`), espera hasta 40 s la dirección y muestra dirección, máscara,
+  puerta de enlace, servidores DNS, servidor y arrendamiento (falla si no
+  hay dirección, puerta o DNS); (3) hace hasta 4 pings a la puerta de enlace y
+  muestra el tiempo de ida y vuelta. Las tramas del DHCP, del ARP y del eco
+  salen de verdad por la red del celular; no se manda nada más.
 
 **Lo que no hace, a propósito.** No escribe ni vacía ningún disco (el servicio
 `disco` se usa solo con una conexión de solo lectura), no toca el USB de
@@ -296,7 +314,16 @@ mide.
 - **`usb` va justo después de `aparatos`.** Cada controlador que el servicio
   USB pide al administrador es un aviso `ENTREGADO` del núcleo; la prueba de
   avisos de `aparatos` espera consecutivos y solo los suyos.
-- **`aparatos` va al final, solo seguido de `sonido`, `usb` y del fallo no atendido.** Habilitar un puerto de entrada y salida mal
+- **`red` se lanza antes que `usb` y queda corriendo**: `usb` recibe de él una
+  conexión (canal `red`) para registrar las interfaces RNDIS. La sección
+  `red` conserva su servicio y su conexión hasta el final precisamente para
+  eso y para la sección `rndis`.
+- **`rndis` va después de `usb`** y lee de él el árbol y el registro, y de
+  `red` las interfaces. Lo que depende del celular (que esté conectado, que
+  tenga activo el uso de internet por USB y que su red dé DHCP) no lo
+  controla este programa: la sección dice qué pasó, y si algo falla, deja
+  debajo el registro del servicio `usb` y el diario de la interfaz.
+- **`aparatos` va al final, solo seguido de `sonido`, `usb`, `rndis` y del fallo no atendido.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.
 - **El resumen va al final de todo (E-016).** La consola no tiene retroceso:

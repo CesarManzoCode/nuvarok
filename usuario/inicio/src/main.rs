@@ -66,7 +66,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::disco::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
     // El servicio de red pide su Ethernet al administrador (por eso va después
     // de él y antes de la prueba de aparatos, que salta los ya entregados).
-    let _red = pruebas::red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    let red = pruebas::red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
     pruebas::aparatos::ejecutar(&mut informe, &ctx, administrador.as_mut());
     // El servicio de sonido pide sus controladores al administrador, así que va
@@ -75,7 +75,11 @@ fn principal(mut inicio: Inicio) -> i64 {
     // El servicio USB toma los controladores xHCI por el administrador; va
     // después de la prueba de avisos, que cuenta las entregas del núcleo. Queda
     // corriendo hasta el final.
-    let _usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    // Recibe del servicio `red` (que ya corre) una conexión para registrar ahí
+    // las interfaces RNDIS del celular.
+    let usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), red.as_ref());
+    // La red por el celular: la interfaz RNDIS que el servicio `usb` registró en `red`.
+    pruebas::rndis::ejecutar(&mut informe, usb.as_ref(), red.as_ref());
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.
