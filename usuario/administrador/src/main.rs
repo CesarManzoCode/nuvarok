@@ -1,0 +1,446 @@
+//! Servicio administrador de aparatos (modo usuario).
+//!
+//! Lo arranca `inicio` con `biblioteca::lanzar`, con dos manijas en su
+//! mensaje inicial: el recurso `Aparatos` (`papel::RECURSO`) y el canal del
+//! servicio (`papel::CANAL`, nombre `aparatos`). Recorre el árbol de aparatos
+//! del núcleo, le da a cada uno su ruta y su nombre estables (ver la
+//! biblioteca del crate), se suscribe a los avisos de aparatos del núcleo y
+//! lleva la lista al día, avisa a sus suscriptores y entrega aparatos a quien
+//! los pida por una conexión con el servicio.
+//!
+//! # Lo que decide este servicio (política de modo usuario)
+//! - No entrega aparatos de almacenamiento: todavía no hay quien los atienda.
+//! - Las funciones de un mismo grupo de aislamiento van a una misma conexión:
+//!   el núcleo ve al servicio como dueño de todo lo que obtiene, así que la
+//!   regla del grupo (DMA entre ellas sin pasar por la IOMMU) la cumple aquí.
+//! - No obtiene ni toca ningún aparato por su cuenta: solo cuando se lo piden.
+//!
+//! El servicio no escribe en la consola salvo para mostrar un fallo.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::mem::size_of;
+
+use administrador::{
+    EntradaAparato, EventoAparato, LARGO_RUTA, MAX_ENTRADAS_RESPUESTA, NOMBRE_CANAL, Peticion, RESINCRONIZADO,
+    Respuesta, bytes_de, estado, fijar_texto, leer, nombres, operacion, rutas, texto,
+};
+use biblioteca as nv;
+use nv::canal::Peticion as PeticionCanal;
+use nv::interfaz::{
+    InfoAparato, PLAZO_INFINITO, Paquete, TipoObjeto, evento_aparato, modo_espera, paquete, papel, senales,
+};
+use nv::{Aparato, Canal, Error, Inicio, Manija, Puerto, Recurso, eprintln};
+
+nv::programa!(principal);
+
+/// Clave de los avisos del núcleo en el puerto.
+const CLAVE_NUCLEO: u64 = 1;
+/// Las conexiones usan claves desde aquí.
+const PRIMERA_CLAVE_CONEXION: u64 = 16;
+/// Clase PCI de almacenamiento.
+const CLASE_ALMACENAMIENTO: u8 = 0x01;
+
+/// Una conexión con un cliente.
+struct Conexion {
+    clave: u64,
+    canal: Canal,
+}
+
+struct Servicio {
+    recurso: Recurso,
+    puerto: Puerto,
+    /// Aparatos del registro del núcleo y, al final, los desconocidos.
+    lista: Vec<EntradaAparato>,
+    /// Conexión (clave) que pidió cada aparato, 0 si ninguna.
+    duenos: Vec<u64>,
+    conexiones: Vec<Conexion>,
+    suscriptores: Vec<Canal>,
+    /// Generación del último aviso del núcleo aplicado.
+    generacion: u64,
+    siguiente_clave: u64,
+    desconocidos: u32,
+}
+
+fn principal(mut inicio: Inicio) -> i64 {
+    let recurso = match inicio.tomar_papel(papel::RECURSO, None) {
+        Some(m) if m.tipo == Some(TipoObjeto::Recurso) => Recurso::desde_manija(m.manija),
+        _ => {
+            eprintln!("administrador: el mensaje inicial no trae el recurso de aparatos (papel::RECURSO)");
+            return -(Error::NoEncontrado as i64);
+        }
+    };
+    let canal = match inicio.tomar_papel(papel::CANAL, Some(NOMBRE_CANAL)) {
+        Some(m) if m.tipo == Some(TipoObjeto::Canal) => Canal::desde_manija(m.manija),
+        _ => {
+            eprintln!("administrador: el mensaje inicial no trae el canal «{}» (papel::CANAL)", NOMBRE_CANAL);
+            return -(Error::NoEncontrado as i64);
+        }
+    };
+    match Servicio::iniciar(recurso, canal) {
+        Ok(mut servicio) => servicio.atender(),
+        Err((que, e)) => {
+            eprintln!("administrador: {}: {} ({:?})", que, e.nombre(), e);
+            -(e as i64)
+        }
+    }
+}
+
+impl Servicio {
+    fn iniciar(recurso: Recurso, canal: Canal) -> Result<Servicio, (&'static str, Error)> {
+        let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
+        // Primero la suscripción y después la lista: lo que cambie entre medio
+        // llega como aviso.
+        let generacion = Aparato::suscribir_eventos(&recurso, &puerto, CLAVE_NUCLEO).map_err(|e| ("AparatoEventos", e))?;
+        let mut servicio = Servicio {
+            recurso,
+            puerto,
+            lista: Vec::new(),
+            duenos: Vec::new(),
+            conexiones: Vec::new(),
+            suscriptores: Vec::new(),
+            generacion,
+            siguiente_clave: PRIMERA_CLAVE_CONEXION,
+            desconocidos: 0,
+        };
+        servicio.leer_lista().map_err(|e| ("AparatoEnumerar", e))?;
+        servicio.agregar_conexion(canal).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
+        Ok(servicio)
+    }
+
+    /// Lee la lista del núcleo y le pone rutas y nombres. Conserva los dueños
+    /// por dirección y los aparatos desconocidos.
+    fn leer_lista(&mut self) -> Result<(), Error> {
+        let mut infos: Vec<InfoAparato> = Vec::new();
+        let mut indice = 0u32;
+        loop {
+            match Aparato::enumerar(&self.recurso, indice) {
+                Ok(info) => infos.push(info),
+                Err(Error::NoEncontrado) => break,
+                Err(e) => return Err(e),
+            }
+            indice += 1;
+        }
+        let rutas = rutas(&infos);
+        let nombres = nombres(&infos, &rutas);
+        let mut lista = Vec::with_capacity(infos.len());
+        let mut duenos = Vec::with_capacity(infos.len());
+        for (k, info) in infos.iter().enumerate() {
+            let mut e = EntradaAparato {
+                direccion: info.direccion,
+                padre: info.padre,
+                fabricante: info.fabricante,
+                aparato: info.aparato,
+                clase: info.clase,
+                subclase: info.subclase,
+                interfaz: info.interfaz,
+                estado: 0,
+                grupo: info.grupo,
+                ..EntradaAparato::default()
+            };
+            if info.entregado != 0 {
+                e.estado |= estado::ENTREGADO;
+            }
+            if info.retirado != 0 {
+                e.estado |= estado::RETIRADO;
+            }
+            fijar_texto(&mut e.nombre, &nombres[k]);
+            fijar_texto(&mut e.ruta, &rutas[k]);
+            let anterior = self.buscar_direccion(info.direccion, false);
+            let dueno = match anterior {
+                Some(i) if info.entregado != 0 => {
+                    e.proceso = self.lista[i].proceso;
+                    self.duenos[i]
+                }
+                _ => 0,
+            };
+            lista.push(e);
+            duenos.push(dueno);
+        }
+        for (i, e) in self.lista.iter().enumerate() {
+            if e.desconocido() {
+                lista.push(*e);
+                duenos.push(self.duenos.get(i).copied().unwrap_or(0));
+            }
+        }
+        self.lista = lista;
+        self.duenos = duenos;
+        Ok(())
+    }
+
+    fn buscar_direccion(&self, direccion: u32, desconocido: bool) -> Option<usize> {
+        self.lista.iter().position(|e| e.direccion == direccion && e.desconocido() == desconocido)
+    }
+
+    fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+        let clave = self.siguiente_clave;
+        self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
+        self.siguiente_clave += 1;
+        self.conexiones.push(Conexion { clave, canal });
+        Ok(())
+    }
+
+    /// El bucle del servicio. No vuelve salvo que el puerto falle.
+    fn atender(&mut self) -> i64 {
+        loop {
+            let paquetes = match self.puerto.esperar_varios(64, PLAZO_INFINITO) {
+                Ok(p) => p,
+                Err(Error::Interrumpido) => continue,
+                Err(e) => {
+                    eprintln!("administrador: PuertoEsperar falló: {} ({:?}); el servicio termina", e.nombre(), e);
+                    return -(e as i64);
+                }
+            };
+            for p in paquetes {
+                match p.tipo {
+                    paquete::APARATO if p.clave == CLAVE_NUCLEO => self.aviso_del_nucleo(&p),
+                    paquete::SENAL => self.atender_conexion(p.clave),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // --- Avisos del núcleo --------------------------------------------------------------
+
+    fn aviso_del_nucleo(&mut self, p: &Paquete) {
+        let evento = p.datos[0] as u32;
+        let direccion = (p.datos[0] >> 32) as u32;
+        let generacion = p.datos[1];
+        let ids = p.datos[2] as u32;
+        let detalle = (p.datos[2] >> 32) as u32;
+        let proceso = p.datos[3];
+        if generacion <= self.generacion {
+            // Ya reflejado por una lectura completa.
+            return;
+        }
+        if generacion != self.generacion + 1 {
+            // Se perdieron avisos: la lista se vuelve a leer entera.
+            if let Err(e) = self.leer_lista() {
+                eprintln!("administrador: no se pudo volver a leer la lista tras perder avisos: {} ({:?})", e.nombre(), e);
+            }
+            let resumen = EventoAparato { generacion: 0, evento: RESINCRONIZADO, ..EventoAparato::default() };
+            self.repartir(&resumen);
+        }
+        self.generacion = generacion;
+        let indice = self.aplicar(evento, direccion, ids, proceso);
+        let aparato = match indice.and_then(|i| self.lista.get(i)) {
+            Some(e) => *e,
+            None => {
+                let mut e = EntradaAparato { direccion, fabricante: ids as u16, aparato: (ids >> 16) as u16, ..EntradaAparato::default() };
+                fijar_texto(&mut e.ruta, &ruta_sin_registro(direccion));
+                e
+            }
+        };
+        if evento == evento_aparato::DESCONOCIDO_RETIRADO
+            && let Some(i) = indice
+        {
+            self.lista.remove(i);
+            self.duenos.remove(i);
+        }
+        let aviso = EventoAparato { generacion, evento, detalle, aparato, ..EventoAparato::default() };
+        self.repartir(&aviso);
+    }
+
+    /// Aplica un aviso a la lista; devuelve el índice del aparato afectado.
+    fn aplicar(&mut self, evento: u32, direccion: u32, ids: u32, proceso: u64) -> Option<usize> {
+        match evento {
+            evento_aparato::RETIRADO => {
+                let i = self.buscar_direccion(direccion, false)?;
+                self.lista[i].estado |= estado::RETIRADO;
+                Some(i)
+            }
+            evento_aparato::REGRESO => {
+                let i = self.buscar_direccion(direccion, false)?;
+                self.lista[i].estado &= !estado::RETIRADO;
+                Some(i)
+            }
+            evento_aparato::ENTREGADO => {
+                let i = self.buscar_direccion(direccion, false)?;
+                self.lista[i].estado |= estado::ENTREGADO;
+                self.lista[i].proceso = proceso;
+                Some(i)
+            }
+            evento_aparato::SOLTADO => {
+                let i = self.buscar_direccion(direccion, false)?;
+                self.lista[i].estado &= !estado::ENTREGADO;
+                self.lista[i].proceso = 0;
+                self.duenos[i] = 0;
+                Some(i)
+            }
+            evento_aparato::RANURA => self.buscar_direccion(direccion, false),
+            evento_aparato::DESCONOCIDO => {
+                if let Some(i) = self.buscar_direccion(direccion, true) {
+                    self.lista[i].fabricante = ids as u16;
+                    self.lista[i].aparato = (ids >> 16) as u16;
+                    return Some(i);
+                }
+                let mut e = EntradaAparato {
+                    direccion,
+                    fabricante: ids as u16,
+                    aparato: (ids >> 16) as u16,
+                    estado: estado::DESCONOCIDO,
+                    ..EntradaAparato::default()
+                };
+                // Donde estaba una función del registro, la misma ruta; si no,
+                // la ruta por bus (el puente de la ranura no dice su bus).
+                let ruta = match self.buscar_direccion(direccion, false) {
+                    Some(k) => String::from(self.lista[k].ruta()),
+                    None => ruta_sin_registro(direccion),
+                };
+                fijar_texto(&mut e.ruta, &ruta);
+                fijar_texto(&mut e.nombre, &format!("desconocido{}", self.desconocidos));
+                self.desconocidos += 1;
+                self.lista.push(e);
+                self.duenos.push(0);
+                Some(self.lista.len() - 1)
+            }
+            evento_aparato::DESCONOCIDO_RETIRADO => self.buscar_direccion(direccion, true),
+            _ => None,
+        }
+    }
+
+    /// Escribe un aviso a cada suscriptor; el que no lo recibe (cerró o tiene
+    /// la cola llena) deja de estar suscrito.
+    fn repartir(&mut self, aviso: &EventoAparato) {
+        self.suscriptores.retain(|c| c.escribir(bytes_de(aviso)).is_ok());
+    }
+
+    // --- Conexiones ---------------------------------------------------------------------
+
+    fn atender_conexion(&mut self, clave: u64) {
+        let Some(posicion) = self.conexiones.iter().position(|c| c.clave == clave) else { return };
+        loop {
+            let peticion = match self.conexiones[posicion].canal.leer_peticion() {
+                Ok(p) => p,
+                Err(Error::DebeEsperar) => return,
+                Err(Error::FormatoInvalido) => continue,
+                Err(Error::ParCerrado) => {
+                    let conexion = self.conexiones.remove(posicion);
+                    let _ = self.puerto.cancelar_espera(conexion.clave);
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("administrador: no se pudo leer una petición: {} ({:?})", e.nombre(), e);
+                    return;
+                }
+            };
+            self.atender_peticion(posicion, peticion);
+        }
+    }
+
+    fn atender_peticion(&mut self, posicion: usize, p: PeticionCanal) {
+        let id = p.id;
+        let clave = self.conexiones[posicion].clave;
+        let cabecera = match leer::<Peticion>(&p.datos) {
+            Ok(c) => c,
+            Err(e) => {
+                self.responder_error(posicion, id, e);
+                return;
+            }
+        };
+        let resultado = match cabecera.operacion {
+            operacion::LISTAR => self.listar(posicion, id, cabecera.desde),
+            operacion::SUSCRIBIR => self.suscribir(posicion, id, p.manijas),
+            operacion::CONECTAR => self.conectar(posicion, id, p.manijas),
+            operacion::OBTENER => self.obtener(posicion, id, clave, &cabecera.nombre),
+            _ => Err(Error::NoSoportado),
+        };
+        if let Err(e) = resultado {
+            self.responder_error(posicion, id, e);
+        }
+    }
+
+    fn respuesta(&self) -> Respuesta {
+        Respuesta { generacion: self.generacion, ..Respuesta::default() }
+    }
+
+    fn responder_error(&self, posicion: usize, id: u32, error: Error) {
+        let r = Respuesta { estado: -(error as i32), ..self.respuesta() };
+        let _ = self.conexiones[posicion].canal.responder(id, bytes_de(&r));
+    }
+
+    fn listar(&self, posicion: usize, id: u32, desde: u32) -> Result<(), Error> {
+        let desde = (desde as usize).min(self.lista.len());
+        let parte = &self.lista[desde..(desde + MAX_ENTRADAS_RESPUESTA).min(self.lista.len())];
+        let r = Respuesta { total: self.lista.len() as u32, cantidad: parte.len() as u32, ..self.respuesta() };
+        let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + parte.len() * size_of::<EntradaAparato>());
+        bytes.extend_from_slice(bytes_de(&r));
+        for e in parte {
+            bytes.extend_from_slice(bytes_de(e));
+        }
+        self.conexiones[posicion].canal.responder(id, &bytes)
+    }
+
+    fn canal_recibido(manijas: Vec<nv::canal::ManijaRecibida>) -> Result<Canal, Error> {
+        let recibida = manijas.into_iter().next().ok_or(Error::ArgumentoInvalido)?;
+        if recibida.tipo != Some(TipoObjeto::Canal) {
+            return Err(Error::TipoIncorrecto);
+        }
+        Ok(Canal::desde_manija(recibida.manija))
+    }
+
+    fn suscribir(&mut self, posicion: usize, id: u32, manijas: Vec<nv::canal::ManijaRecibida>) -> Result<(), Error> {
+        let canal = Self::canal_recibido(manijas)?;
+        self.suscriptores.push(canal);
+        self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
+    }
+
+    fn conectar(&mut self, posicion: usize, id: u32, manijas: Vec<nv::canal::ManijaRecibida>) -> Result<(), Error> {
+        let canal = Self::canal_recibido(manijas)?;
+        self.agregar_conexion(canal)?;
+        self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
+    }
+
+    fn obtener(&mut self, posicion: usize, id: u32, clave: u64, nombre: &[u8; LARGO_RUTA]) -> Result<(), Error> {
+        let pedido = texto(nombre);
+        let i = self
+            .lista
+            .iter()
+            .position(|e| !e.desconocido() && (e.nombre() == pedido || e.ruta() == pedido))
+            .ok_or(Error::NoEncontrado)?;
+        let e = self.lista[i];
+        if e.retirado() {
+            return Err(Error::NoEncontrado);
+        }
+        // Todavía no hay quien atienda el almacenamiento.
+        if e.clase == CLASE_ALMACENAMIENTO {
+            return Err(Error::SinDerechos);
+        }
+        let ajeno = self.lista.iter().zip(&self.duenos).any(|(otro, &dueno)| {
+            e.grupo != 0 && otro.grupo == e.grupo && dueno != 0 && dueno != clave
+        });
+        if ajeno {
+            return Err(Error::Ocupado);
+        }
+        let aparato = Aparato::obtener(&self.recurso, e.direccion)?;
+        self.duenos[i] = clave;
+        let manija: Manija = aparato.en_manija();
+        match self.conexiones[posicion].canal.responder_con_manijas(id, bytes_de(&self.respuesta()), alloc::vec![manija]) {
+            Ok(()) => Ok(()),
+            Err(envio) => {
+                // La manija volvió: al soltarla el núcleo la suelta y avisa.
+                self.duenos[i] = 0;
+                drop(envio.manijas);
+                Err(envio.error)
+            }
+        }
+    }
+}
+
+/// Ruta de una función que no está en el registro: por número de bus.
+fn ruta_sin_registro(direccion: u32) -> String {
+    format!(
+        "pci{:04x}/bus{:02x}/{:02x}.{}",
+        direccion >> 16,
+        (direccion >> 8) & 0xff,
+        (direccion >> 3) & 0x1f,
+        direccion & 7
+    )
+}

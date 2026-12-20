@@ -136,6 +136,10 @@ Notificaciones del AML que no son de botones ni tapa: al puerto registrado con
 `paquete::NOTIFICACION_ACPI` (8, en `comun::llamadas`) con `datos[0]` = valor |
 segmentos << 8 | truncada << 16 y `datos[1..4]` = los últimos 6 segmentos de
 la ruta (4 bytes cada uno).
+Las notificaciones 0x00 (comprobar bus), 0x01 (comprobar aparato) y 0x03
+(expulsión) de cualquier objeto piden además una revisión de presencia a
+`aparatos::presencia::pedir_revision()` (declaración [aparatos](aparatos.md)),
+antes de entregarse como siempre; no se evalúa `_EJ0`.
 
 ### Apagado y reinicio
 S5: `_PTS(5)` (si falla se registra y se apaga igual), demás CPU detenidas,

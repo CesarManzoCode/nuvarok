@@ -437,6 +437,22 @@ impl Proceso {
         llamada::proceso_iniciar(self.en_bruto(), hilo.en_bruto(), entrada, pila, arg0, arg1)
     }
 
+    /// Mueve una manija propia a la tabla de este proceso (requiere `ESCRIBIR`
+    /// sobre él y `TRANSFERIR` sobre la manija). Devuelve su valor en este
+    /// proceso. Si falla, devuelve el error y la manija, que volvió a la
+    /// tabla propia (`None` si tampoco cupo y se cerró).
+    pub fn dar_manija(&self, manija: Manija, derechos: u32) -> Result<u32, (Error, Option<Manija>)> {
+        let bruta = manija.soltar_sin_cerrar();
+        llamada::proceso_manija_dar(self.en_bruto(), bruta, derechos).map_err(|(e, devuelta)| {
+            let devuelta = (devuelta != 0).then(|| {
+                // SEGURIDAD: el núcleo acaba de devolver la manija a la tabla
+                // de este proceso con este valor y nadie más lo conoce.
+                unsafe { Manija::desde_bruto(devuelta) }
+            });
+            (e, devuelta)
+        })
+    }
+
     /// Termina el proceso actual con un código. No vuelve.
     pub fn salir(codigo: i64) -> ! {
         llamada::proceso_salir(codigo)
@@ -992,6 +1008,12 @@ impl Aparato {
     /// Información del aparato PCI número `indice` (desde 0); `NoEncontrado` al terminar.
     pub fn enumerar(recurso: &Recurso, indice: u32) -> Result<InfoAparato, Error> {
         llamada::aparato_enumerar(recurso.en_bruto(), indice)
+    }
+
+    /// Suscribe el puerto a los avisos de aparatos (`paquete::APARATO`) con
+    /// esa clave. Devuelve la generación actual.
+    pub fn suscribir_eventos(recurso: &Recurso, puerto: &Puerto, clave: u64) -> Result<u64, Error> {
+        llamada::aparato_eventos(recurso.en_bruto(), puerto.en_bruto(), clave)
     }
 
     /// Obtiene el aparato en exclusiva. `direccion` = segmento << 16 | bus << 8 | dispositivo << 3 | función.

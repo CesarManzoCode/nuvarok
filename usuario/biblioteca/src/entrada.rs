@@ -265,6 +265,15 @@ impl Inicio {
         self.registro_previo.take()
     }
 
+    /// Saca de `otras` la primera manija con ese papel (y ese nombre, si se da).
+    pub fn tomar_papel(&mut self, papel: u32, nombre: Option<&str>) -> Option<ManijaSuelta> {
+        let posicion = self
+            .otras
+            .iter()
+            .position(|m| m.papel == papel && nombre.is_none_or(|n| m.nombre == n))?;
+        Some(self.otras.remove(posicion))
+    }
+
     /// Toma las manijas sin papel conocido.
     pub fn tomar_otras(&mut self) -> Vec<ManijaSuelta> {
         mem::take(&mut self.otras)

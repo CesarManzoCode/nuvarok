@@ -54,6 +54,9 @@ y lleva su comentario `// SEGURIDAD:`.
   `reemplazar`, `info`, `esperar`, `senalar`, `senalar_par`,
   `esperar_asincrono`, propiedades, `en_bruto`, `desde_bruto`,
   `soltar_sin_cerrar`.
+- `Proceso::dar_manija(manija, derechos)` (`ProcesoManijaDar`; si falla
+  devuelve la manija recuperada) y `Aparato::suscribir_eventos(recurso,
+  puerto, clave)` (`AparatoEventos`).
 - Un tipo por cada `TipoObjeto` (`Proceso`, `Hilo`, `Espacio`, `Memoria`,
   `Canal`, `Puerto`, `Evento`, `ParEventos`, `Temporizador`, `Interrupcion`,
   `Aparato`, `DominioDma`, `Fijacion`, `Grupo`, `Paginador`, `Recurso`,
@@ -75,6 +78,20 @@ y lleva su comentario `// SEGURIDAD:`.
 - `Inicio` da las manijas por papel (`proceso`, `hilo`, `espacio`,
   `grupo_raiz`, `recurso_raiz`, `registro_previo`, `programas`), las toma
   (`tomar_*`) y conserva las de papel desconocido en `otras`.
+  `tomar_papel(papel, nombre)` saca de `otras` la primera con ese papel (y
+  ese nombre, si se da): así recibe un servicio las manijas `papel::RECURSO`
+  y `papel::CANAL` que le da quien lo lanza.
+
+### `lanzar`
+- `lanzar(grupo, elf, largo_elf, nombre, entregas) -> Lanzado`: carga el
+  programa con `ProcesoCargar`, arma su `MensajeInicial` (proceso, hilo y
+  espacio propios, después cada `Entrega { manija, papel, indice, nombre }`
+  movida), lo escribe en un canal nuevo, le da el otro extremo con
+  `ProcesoManijaDar` y arranca el hilo con `ProcesoIniciar` (`rdi` = canal,
+  `rsi` = base), igual que el núcleo con `inicio`. Si algo falla, termina el
+  proceso. `Lanzado` trae el proceso, el hilo, la base y la entrada.
+- Los tamaños de `MensajeInicial` y `ManijaInicial` se comprueban al
+  compilar contra los que lee `programa!`.
 
 ### `memoria`
 - `#[global_allocator]` propio: pide regiones de 1 MiB al núcleo

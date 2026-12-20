@@ -75,7 +75,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `efi.rs` | `efi` | servicios de ejecución de UEFI (`ResetSystem`) como respaldo del reinicio y del apagado |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
-| `programas/` | `programas` | carga del primer programa y paquete de arranque |
+| `programas/` | `programas` | carga del primer programa, paquete de arranque y `ProcesoCargar` |
 | `azar.rs` | `azar` | generador aleatorio criptográfico |
 | `virtualizacion/` | `virtualizacion` | AMD-V con tablas anidadas |
 
@@ -123,7 +123,7 @@ todavía no tienen declaración propia. Los nombres son exactos.
   - `llamadas/avisos.rs`: `Aviso*`, `Huesped*`, `RangoReparo`, `ProcesoCanalExcepciones`, `HiloCanalExcepciones`, `GrupoCanalExcepciones`.
   - `llamadas/tareas.rs`: `Proceso*` (salvo los de memoria y excepciones), `Hilo*`, `Grupo*`, `Futex*`.
   - `llamadas/memoria.rs`: `Memoria*`, `Espacio*`, `Paginador*`, `PaginaTiempo`, `ProcesoLeerMemoria`, `ProcesoEscribirMemoria`.
-  - `llamadas/aparatos.rs`: `Aparato*`, `DominioFijar`, `Interrupcion*`, `PuertosEs`, `PantallaObtener`, `Acpi*`.
+  - `llamadas/aparatos.rs`: `Aparato*` (con `AparatoEventos`), `DominioFijar`, `Interrupcion*`, `PuertosEs`, `PantallaObtener`, `Acpi*`.
   - `llamadas/energia.rs`: `Energia*`.
   - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`.
   - `llamadas/virtualizacion.rs`: `Maquina*`, `ProcesadorVirtual*`.

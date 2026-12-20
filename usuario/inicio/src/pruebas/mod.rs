@@ -1,5 +1,6 @@
 //! Las pruebas de cada mecanismo del núcleo, por área.
 
+pub mod administrador;
 pub mod aparatos;
 pub mod arranque;
 pub mod avisos;

@@ -6,6 +6,7 @@ members = [
     "nucleo",
     "usuario/biblioteca",
     "usuario/inicio",
+    "usuario/administrador",
 ]
 
 [workspace.package]

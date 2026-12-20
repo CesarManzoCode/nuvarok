@@ -14,6 +14,7 @@ use nv::interfaz::{InfoAparato, ModoInterrupcion, mapeo};
 use nv::tiempo::Instante;
 use nv::{Aparato, Error, Memoria, Puerto};
 
+use super::administrador;
 use crate::apoyo::{Mapeo, plazo_ms};
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
@@ -23,15 +24,28 @@ const CLASE_ALMACENAMIENTO: u8 = 0x01;
 const CLASE_PANTALLA: u8 = 0x03;
 const CLASE_SERIE: u8 = 0x0c;
 
-pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
+/// Si el administrador de aparatos está corriendo, el aparato elegido se le
+/// pide a él (que llama a `AparatoObtener`) y después se comprueban sus avisos
+/// de entrega y devolución; si no, se obtiene directo del núcleo.
+pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, mut servicio: Option<&mut administrador::Prueba>) {
     informe.seccion("aparatos y entrada/salida");
     let mut aparatos: Vec<InfoAparato> = Vec::new();
     informe.probar_con("AparatoEnumerar (bus PCI)", |detalle| {
         enumerar(ctx, detalle, &mut aparatos)
     });
-    informe.probar_con("AparatoObtener, configuración, BAR, interrupciones y DMA", |detalle| {
-        uno_seguro(ctx, &aparatos, detalle)
+    let elegido = elegir(&aparatos).map(|a| a.direccion);
+    let titulo = if servicio.is_some() {
+        "AparatoObtener (por el administrador de aparatos), configuración, BAR, interrupciones y DMA"
+    } else {
+        "AparatoObtener, configuración, BAR, interrupciones y DMA"
+    };
+    informe.probar_con(titulo, |detalle| {
+        uno_seguro(ctx, &aparatos, servicio.as_deref(), detalle)
     });
+    if let Some(s) = servicio.as_deref_mut() {
+        administrador::avisos_de_la_entrega(informe, s, elegido);
+        informe.seccion("aparatos y entrada/salida (fin)");
+    }
     informe.probar("PantallaObtener (framebuffer del firmware)", || pantalla(ctx));
     informe.probar("PuertosEs (puerto 0x80)", || puertos(ctx));
 }
@@ -145,12 +159,24 @@ fn elegir(aparatos: &[InfoAparato]) -> Option<&InfoAparato> {
     })
 }
 
-fn uno_seguro(ctx: &Ctx, aparatos: &[InfoAparato], detalle: &mut Vec<String>) -> R {
+fn uno_seguro(
+    ctx: &Ctx,
+    aparatos: &[InfoAparato],
+    servicio: Option<&administrador::Prueba>,
+    detalle: &mut Vec<String>,
+) -> R {
     let info = elegir(aparatos).ok_or_else(|| {
         Falla::texto("ningún aparato de red o multimedia libre y aislado de almacenamiento, pantalla y USB: no se toca ninguno")
     })?;
     let raiz = ctx.raiz()?;
-    let aparato = Aparato::obtener(raiz, info.direccion).en("AparatoObtener")?;
+    let aparato = match servicio {
+        Some(s) => {
+            let (aparato, nombre) = s.obtener(info.direccion)?;
+            detalle.push(format!("{}: lo entregó el administrador de aparatos como «{}»", direccion(info), nombre));
+            aparato
+        }
+        None => Aparato::obtener(raiz, info.direccion).en("AparatoObtener")?,
+    };
     let ids = aparato.config_leer(0, 4).en("AparatoConfigLeer(ids)")?;
     let fabricante = (ids & 0xffff) as u16;
     let dispositivo = (ids >> 16) as u16;

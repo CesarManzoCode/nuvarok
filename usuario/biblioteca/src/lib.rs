@@ -21,6 +21,7 @@
 //! - `avisos`: manejador de avisos asíncronos, máscaras y envío.
 //! - `consola`: `escribir`, `print!`, `println!`, `eprint!`, `eprintln!`, colores.
 //! - `canal`, `puerto`: mensajes con manijas, llamadas con respuesta y paquetes.
+//! - `lanzar`: arranca otro programa desde su ELF en memoria, con mensaje inicial.
 //!
 //! El manejador de pánico (en `panico`) imprime el pánico completo en rojo y
 //! termina el proceso con código -1.
@@ -38,6 +39,7 @@ pub mod canal;
 pub mod consola;
 pub mod entrada;
 pub mod hilo;
+pub mod lanzar;
 pub mod llamada;
 pub mod manija;
 pub mod memoria;
