@@ -1,5 +1,5 @@
-//! Capa de clases USB: lo que sabe de una clase de aparato (HID, y después lo
-//! que se agregue: el RNDIS del celular, almacenamiento…) vive aquí, separado
+//! Capa de clases USB: lo que sabe de una clase de aparato (HID, RNDIS del
+//! celular, y después lo que se agregue: almacenamiento…) vive aquí, separado
 //! del controlador. La capa del controlador (`xhci`) enumera, direcciona y
 //! configura; esta capa decide qué interfaces atiende cada clase y qué hace
 //! con lo que llega por sus endpoints.
@@ -34,6 +34,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use biblioteca::Canal;
 use biblioteca::tiempo::Instante;
 use usb::EventoUsb;
 
@@ -42,6 +43,7 @@ use crate::error::R;
 
 pub mod hid;
 pub mod hid_reporte;
+pub mod rndis;
 
 /// Lo que se sabe de un aparato al ofrecérselo a las clases.
 #[derive(Clone, Debug, Default)]
@@ -120,6 +122,32 @@ pub trait ContextoClase {
     fn publicar(&mut self, evento: EventoUsb);
     /// Anota una línea en el registro del servicio.
     fn anotar(&mut self, texto: String);
+    /// Pide que el servicio despierte a este manejador (`Manejador::senal`)
+    /// cuando `canal` tenga un mensaje o su otro extremo se cierre. Devuelve
+    /// la clave con la que se despierta. Cada manejador puede observar un solo
+    /// canal; la observación termina con `dejar_de_observar` o al quitarse el
+    /// aparato.
+    fn observar(&mut self, canal: &Canal) -> R<u64>;
+    /// Termina la observación de `observar`.
+    fn dejar_de_observar(&mut self, clave: u64);
+}
+
+/// Las claves con las que el servicio despierta a un manejador (`observar`)
+/// empiezan en esta; las de las conexiones con clientes y las de las
+/// interrupciones de los controladores son menores.
+pub const BASE_CLAVE_MANEJADOR: u64 = 1 << 32;
+
+/// La clave de un manejador: controlador, ranura y posición en la ranura.
+pub fn clave_de_manejador(controlador: usize, ranura: u8, manejador: usize) -> u64 {
+    BASE_CLAVE_MANEJADOR | ((controlador as u64 & 0xff) << 24) | (u64::from(ranura) << 16) | (manejador as u64 & 0xffff)
+}
+
+/// Lo contrario de `clave_de_manejador`: `(controlador, ranura, manejador)`.
+pub fn manejador_de_clave(clave: u64) -> Option<(usize, u8, usize)> {
+    if clave < BASE_CLAVE_MANEJADOR {
+        return None;
+    }
+    Some((((clave >> 24) & 0xff) as usize, ((clave >> 16) & 0xff) as u8, (clave & 0xffff) as usize))
 }
 
 /// Una clase de aparato.
@@ -150,10 +178,13 @@ pub trait Manejador {
     fn tic(&mut self, _ctx: &mut dyn ContextoClase, _ahora: Instante) {}
     /// El aparato se desconectó.
     fn desconectado(&mut self, _ctx: &mut dyn ContextoClase) {}
+    /// Pasó algo en el canal que el manejador pidió observar
+    /// (`ContextoClase::observar`): llegó un mensaje o se cerró el otro extremo.
+    fn senal(&mut self, _ctx: &mut dyn ContextoClase, _clave: u64) {}
 }
 
 /// Las clases que el servicio conoce, en orden de preferencia. Aquí se
-/// agrega la próxima (por ejemplo `rndis::ClaseRndis`).
+/// agrega la próxima.
 pub fn registro() -> Vec<Box<dyn Clase>> {
-    vec![Box::new(hid::ClaseHid)]
+    vec![Box::new(hid::ClaseHid), Box::new(rndis::ClaseRndis)]
 }

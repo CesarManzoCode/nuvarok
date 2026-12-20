@@ -75,6 +75,19 @@ pub struct Prueba {
     par: Option<Par>,
 }
 
+impl Prueba {
+    /// La conexión de esta sección con el servicio (la usan las pruebas del
+    /// celular por RNDIS).
+    pub fn cliente(&self) -> &Cliente {
+        &self.cliente
+    }
+
+    /// Otra conexión con el servicio, para dársela a otro programa.
+    pub fn conectar_canal(&self) -> Result<Canal, Falla> {
+        r(self.cliente.conectar_canal(), "red: CONECTAR")
+    }
+}
+
 /// La interfaz externa y el nombre con el que quedó registrada.
 struct Par {
     ext: InterfazExterna,
@@ -140,7 +153,7 @@ fn duplex(d: u8) -> &'static str {
     }
 }
 
-fn describir(i: &InfoInterfaz) -> String {
+pub fn describir(i: &InfoInterfaz) -> String {
     let enlace = if i.enlace != 0 {
         format!("con enlace {} Mbit/s {}", i.velocidad, duplex(i.duplex))
     } else {

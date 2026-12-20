@@ -3,9 +3,9 @@ id: usb
 tipo: declaracion
 capa: pieza
 codigo: usuario/usb
-depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas]
+depende_de: [comun, biblioteca, aparatos, administrador, red, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045]
-errores: [E-009, E-023]
+errores: [E-009, E-023, E-042, E-043]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
     huella: ""
@@ -21,7 +21,13 @@ zonas_protegidas:
     motivo: "Orden de arranque: detener, reiniciar (HCRST), programar los registros y solo después dar el bus maestro y poner a correr (`arrancar`). Con el bus maestro encendido antes de tener los anillos armados el controlador hace DMA hacia donde no debe."
   - ruta: usuario/usb/src/clases/mod.rs#ContextoClase
     huella: ""
-    motivo: "Es la interfaz que usan las clases presentes y las que se agreguen (el RNDIS del celular). Cambiarla rompe cada clase; agregar a ella es libre si no cambia lo que ya promete."
+    motivo: "Es la interfaz que usan las clases presentes (HID y el RNDIS del celular) y las que se agreguen. Cambiarla rompe cada clase; agregar a ella es libre si no cambia lo que ya promete."
+  - ruta: usuario/usb/src/clases/rndis.rs#mensajes
+    huella: ""
+    motivo: "La forma en bytes de cada mensaje RNDIS (tipo, largo, desplazamientos contados desde el campo del identificador de la orden, y qué mensajes no llevan identificador, como `RESET_CMPLT`) y de los OID. Un desplazamiento errado no falla al compilar: el aparato contesta bien y el manejador lee otro campo, y la interfaz se rinde o toma por MAC lo que no lo es (E-043)."
+  - ruta: usuario/usb/src/clases/rndis.rs#plazo
+    huella: ""
+    motivo: "Todo plazo que `Rndis::plazo` informa debe consumirse o reprogramarse en `Rndis::tic` bajo la misma condición. Un plazo vencido que `tic` no apaga hace que el servicio, que despierta en cada plazo, gire sin dormir y deje sin tiempo a los controladores, que es lo que mueve la red del celular (E-042)."
   - ruta: usuario/usb/src/lib.rs#EntradaUsb
     huella: ""
     motivo: "Las disposiciones de `Peticion`, `Respuesta`, `EntradaUsb` y `EventoUsb` (tamaños comprobados al compilar: 16, 24, 160 y 208 bytes) las comparten el servicio y sus clientes."
@@ -32,23 +38,30 @@ zonas_protegidas:
 Servicio USB de modo usuario (`usuario/usb`, crate `usb`, programa `usb.elf`
 del paquete de arranque). Maneja los controladores xHCI de la máquina (USB 2
 y USB 3), enumera lo que cuelga de sus puertos (también detrás de
-concentradores), atiende teclados y ratones HID y sirve el árbol y los
-eventos por un canal. Es una pieza de modo usuario encima de los mecanismos
+concentradores), atiende teclados y ratones HID y la red del celular por RNDIS
+(que entrega al servicio [red](red.md)) y sirve el árbol y los eventos por un
+canal. Es una pieza de modo usuario encima de los mecanismos
 que el núcleo ya da (BAR, interrupciones MSI/MSI-X/INTx, dominios DMA con la
 IOMMU; ver [aparatos](aparatos.md)): el núcleo solo reparte aparatos y esta
 pieza pone la política y el protocolo ([D-021](../decisiones/D-021.md),
 [D-031](../decisiones/D-031.md)). Pide cada controlador al
 [administrador](administrador.md). Código propio, escrito contra las
 especificaciones y sin copiar código de otro sistema
-([D-011](../decisiones/D-011.md)). Investigación: [I-027](../investigacion/externa/I-027.md).
+([D-011](../decisiones/D-011.md)). Investigación: [I-027](../investigacion/externa/I-027.md)
+(xHCI, concentradores y HID) e [I-031](../investigacion/externa/I-031.md) (RNDIS).
 
 ## Qué hace y qué promete
 
 ### Arranque
-Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae dos
+Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae tres
 canales (`papel::CANAL`): `administrador` (una conexión con el administrador
-de aparatos, de donde salen los controladores) y `usb` (el canal del
-servicio). Si falta alguno, escribe cuál y termina con `-(NoEncontrado)`.
+de aparatos, de donde salen los controladores), `usb` (el canal del
+servicio) y, **opcional**, `red` (una conexión con el servicio [red](red.md),
+donde se registran las interfaces RNDIS; `usb::NOMBRE_CANAL_RED`). Si falta
+alguno de los dos primeros, escribe cuál y termina con `-(NoEncontrado)`. Si
+falta `red`, lo anota en el registro y sigue: las interfaces RNDIS se listan
+(con su manejador, y su MAC, su MTU y su enlace en el registro) y no se
+registran en ninguna red. `inicio` lanza `red` antes que `usb`.
 
 Pide la lista al administrador y toma cada aparato de clase `0x0C`, subclase
 `0x03`, interfaz `0x30` (xHCI) que no sea desconocido ni retirado. El servicio
@@ -164,11 +177,10 @@ concentradores.
   Las completadas se entregan después, desde `servir`.
 
 ### Capa de clases (`clases/`) — interfaz para clases nuevas
-Cada clase vive en su módulo de `clases/` y no sabe nada de xHCI. Para
-agregar una (por ejemplo RNDIS, para el celular `04e8:6864`, por transferencias
-bulk y de interrupción) se escribe un tipo que implemente `Clase` y otro que
-implemente `Manejador`, y se agrega una línea en `clases::registro()`. Nada
-más cambia.
+Cada clase vive en su módulo de `clases/` y no sabe nada de xHCI. Hoy hay dos,
+en este orden: HID y RNDIS. Para agregar otra se escribe un tipo que
+implemente `Clase` y otro que implemente `Manejador`, y se agrega una línea en
+`clases::registro()`. Nada más cambia.
 
 ```text
 trait Clase {
@@ -185,6 +197,7 @@ trait Manejador {
     fn plazo(&self) -> Option<Instante>;                               // cuándo quiere un tic (opcional)
     fn tic(&mut self, ctx, ahora: Instante);                           // venció el plazo (opcional)
     fn desconectado(&mut self, ctx);                                   // el aparato se fue (opcional)
+    fn senal(&mut self, ctx, clave: u64);                              // pasó algo en el canal observado (opcional)
 }
 trait ContextoClase {   // lo que el controlador da al manejador
     fn aparato(&self) -> &InfoDispositivo;                             // ids, clase, velocidad, cadenas
@@ -195,6 +208,8 @@ trait ContextoClase {   // lo que el controlador da al manejador
     fn cancelar(&mut self, endpoint: u8) -> R<()>;
     fn publicar(&mut self, EventoUsb);                                  // a los suscriptores
     fn anotar(&mut self, String);                                       // al registro del servicio
+    fn observar(&mut self, &Canal) -> R<u64>;                           // despierta a Manejador::senal
+    fn dejar_de_observar(&mut self, clave: u64);
 }
 ```
 - `Reclamo { interfaces: Vec<(número, alterna)> }`: un manejador puede
@@ -212,6 +227,15 @@ trait ContextoClase {   // lo que el controlador da al manejador
   elige configuraciones. La que se usa es la primera donde alguien reclame.
 - Un aparato con interfaces de varias clases puede tener varios manejadores
   (un `Reclamo` por manejador, sin repetir interfaces).
+- `observar(canal)` pone el canal en el puerto del servicio (`LEGIBLE` o
+  `PAR_CERRADO`, por nivel) y devuelve la clave con la que se despierta al
+  manejador: cuando el canal tiene algo, el servicio llama `senal(ctx, clave)`.
+  La clave (`clases::clave_de_manejador`: controlador, ranura y posición del
+  manejador, desde `1 << 32`) es propia de cada manejador, así que cada uno
+  observa **un solo canal**. Mientras el canal siga legible, el servicio
+  seguirá despertando al manejador: debe leerlo hasta vaciarlo o dejar de
+  observarlo (`dejar_de_observar`). Al quitarse el aparato, el manejador debe
+  dejar de observar en `desconectado`.
 
 ### HID (`clases/hid.rs`, `clases/hid_reporte.rs`)
 Por cada interfaz de clase 3 con endpoint de interrupción de entrada:
@@ -234,6 +258,82 @@ teclas `0xE0`–`0xE7`) y el movimiento y los botones del ratón (`RATON`:
 repetición automática la hace el servicio: 500 ms de espera y 30 por segundo
 para la última tecla presionada, con estado `REPETIDA`. Al desconectar se
 sueltan las teclas retenidas.
+
+### RNDIS (`clases/rndis.rs`) — la red del celular
+Para el celular Samsung `04e8:6864` («conexión compartida por USB»), por la
+especificación MS-RNDIS ([I-031](../investigacion/externa/I-031.md)). Un
+manejador `rndis` por función.
+
+**Qué reconoce.** Una interfaz de control `0xE0/0x01/0x03` o
+`0x02/0x02/0xFF` (en la configuración alterna 0) con un endpoint de
+interrupción de entrada, y su interfaz de datos: la que dice el descriptor
+funcional «Union» de CDC o, si no hay, la de número siguiente; se prefiere
+la de clase `0x0A` (datos CDC) y, si ninguna lo es, la primera que traiga un
+bulk de entrada y uno de salida; los bulk pueden estar en la alterna 0 o, si
+ahí no, en la primera alterna que los traiga (el controlador hace entonces
+`SET_INTERFACE`). El reclamo lleva las dos interfaces. La configuración que
+se usa es la primera en la que alguna clase reclama algo, así que un celular
+con varias (almacenamiento, depuración, RNDIS) queda en la que trae RNDIS.
+
+**Cómo habla.** Las órdenes van por `SEND_ENCAPSULATED_COMMAND` y las
+respuestas se piden con `GET_ENCAPSULATED_RESPONSE` (1025 bytes) cuando el
+aparato avisa `RESPONSE_AVAILABLE` por el endpoint de interrupción; si el aviso
+no llega, se pregunta cada 300 ms. Una sola orden espera respuesta a la vez
+(5 s como mucho); el manejador no espera: avanza por pasos desde `completada`
+y `tic`.
+1. `INITIALIZE` (versión 1.0, mensaje de hasta 16384 bytes). Sin respuesta en
+   5 s: `RESET` y otra vez.
+2. `QUERY` de la MAC (`OID_802_3_PERMANENT_ADDRESS`; si no la da,
+   `OID_802_3_CURRENT_ADDRESS`), del MTU (`OID_GEN_MAXIMUM_FRAME_SIZE`), del
+   estado del enlace (`OID_GEN_MEDIA_CONNECT_STATUS`) y de la velocidad
+   (`OID_GEN_LINK_SPEED`, en unidades de 100 bps). Sin MAC, o con una MAC
+   cero o de grupo, la interfaz no arranca. Lo que no se contesta de lo demás se
+   anota y se sigue: MTU 1500 (un MTU de menos de 576 se cambia por 1500 y uno
+   mayor que 1500 se acota a 1500, el máximo de una interfaz externa), con
+   enlace, velocidad desconocida.
+3. `SET` del filtro de paquetes (`OID_GEN_CURRENT_PACKET_FILTER`) a directos,
+   difusión y toda la multidifusión. Si el aparato lo rechaza, la interfaz no
+   arranca.
+4. Se arma la recepción por el bulk de entrada (búfer de 32 KiB), se registra
+   la interfaz en `red` y se le informa el enlace.
+
+Todo lo que no arranca queda en el registro con `ERROR`, su paso y su causa
+completa, y la interfaz queda sin enlace (D-035).
+
+**En marcha.**
+- *Tramas que salen.* `red` escribe cada trama en el canal de la interfaz; el
+  servicio despierta al manejador (`observar`/`senal`), que las junta (hasta 128
+  esperando; con el enlace caído se descartan y se cuentan) y las manda de a una
+  en un `RNDIS_PACKET_MSG` (44 bytes de cabecera, sin datos fuera de banda) por
+  el bulk de salida, hasta 8 transferencias en vuelo. Si el mensaje mide un
+  múltiplo del paquete máximo del endpoint se le agrega un byte cero que el
+  campo de largo no cuenta.
+- *Tramas que entran.* Una transferencia por el bulk de entrada puede traer
+  varios mensajes seguidos; cada `RNDIS_PACKET_MSG` bien formado (de 14 a 1522
+  bytes de trama) se entrega a `red` por el canal. Un mensaje malo corta la
+  transferencia y se cuenta; si el aparato alinea los mensajes y el siguiente no
+  empieza donde acaba el anterior, se busca en el siguiente límite de
+  alineación que declaró.
+- *Enlace.* `INDICATE_STATUS` con `NDIS_STATUS_MEDIA_CONNECT` o
+  `…_DISCONNECT`, por el endpoint 0 o por el bulk; se informa a `red` (dúplex
+  completo, con la velocidad que dijo el aparato; el USB tiene un canal por
+  sentido).
+- *Mantenimiento.* Contesta el `KEEPALIVE` del aparato y manda el suyo cada 5
+  s. Tres sin respuesta seguidos, o cinco errores de recepción seguidos, hacen
+  un `RESET` y se repite la secuencia (la interfaz conserva su registro en `red`
+  y queda sin enlace mientras tanto); tras tres reinicios se rinde.
+- *Desconexión en caliente.* `desconectado` imprime los contadores (tramas y
+  bytes que entraron y salieron, descartes, errores) y suelta el canal de
+  tramas: `red` ve el par cerrado y quita la interfaz con su dirección y sus
+  rutas. Al volver a conectar el celular, la interfaz se registra otra vez; si
+  `red` aún no retiró la anterior y rechaza la MAC repetida, se reintenta cada
+  500 ms hasta 10 veces.
+
+**Con `red`.** La interfaz se registra con el nombre `rndis` (`red` agrega un
+número si ya hay una), la MAC y el MTU del aparato, por la conexión que trajo
+el mensaje inicial. Es lo único que este servicio le pide a `red`; la espera de
+cada registro es la de su cliente (hasta 5 s) y bloquea al servicio mientras
+tanto.
 
 ### Protocolo (`usb::{Peticion, Respuesta, …}`)
 Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion` (16
@@ -278,6 +378,9 @@ la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
 - Los tiempos de espera (debounce, reinicio, energía de los puertos) mientras
   no pasen del mínimo de la especificación.
 - El orden y el contenido de `clases::registro()` (agregar clases).
+- Los tiempos y los límites del RNDIS (sondeo de 300 ms, plazo de 5 s, período
+  del `KEEPALIVE`, reinicios, tramas en espera y en vuelo, tamaño de los
+  búferes) mientras se cumpla lo prometido arriba.
 - Agregar campos a `ContextoClase` con valor por omisión o métodos nuevos.
 - Los nombres de teclas de `nombre_tecla`.
 - El tamaño del bloque DMA y de los anillos mientras sigan siendo potencias de
@@ -293,10 +396,35 @@ la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
 - `xhci/mod.rs#reiniciar` y `arrancar`: el orden detener → reiniciar →
   programar → bus maestro → correr.
 - `clases/mod.rs#ContextoClase`: la comparten todas las clases.
+- `clases/rndis.rs#mensajes` y `#plazo`: ver las zonas protegidas.
 - Las disposiciones de `Peticion`, `Respuesta`, `EntradaUsb` y `EventoUsb`
   (tamaños comprobados al compilar).
 
 ## Dónde tener más cuidado
+- **El RNDIS no se ha probado todavía con el celular.** Está escrito contra
+  MS-RNDIS y el comportamiento conocido del RNDIS de Android
+  ([I-031](../investigacion/externa/I-031.md)); lo que el Samsung hace de más
+  o de menos (qué configuración trae con el uso de internet por USB activo, qué
+  contesta a cada OID, el filtro de paquetes que acepta, si anuncia varios
+  paquetes por mensaje) solo se ve conectándolo. Lo primero que se mira es el
+  registro del servicio, que lleva cada mensaje de la secuencia de arranque, y
+  la sección `rndis` de `inicio`.
+- **Cada mensaje RNDIS tiene su propia disposición** (E-043): los
+  desplazamientos de los datos se cuentan desde el campo del identificador de
+  la orden, y `RESET_CMPLT` e `INDICATE_STATUS` no llevan identificador.
+- **Plazos de un manejador** (E-042): un plazo que `plazo()` informa y `tic`
+  no consume hace que el servicio gire sin dormir.
+- **La recepción se arma antes de informar el enlace a `red`**: lo primero que
+  sale por una interfaz con enlace es un DHCP y su respuesta no debe perderse.
+- **El servicio espera a `red` mientras registra la interfaz** (hasta 5 s por
+  intento): en ese tiempo no atiende controladores. Es corto si `red` está
+  viva; si `red` se colgó, el celular tarda en arrancar y el resto del USB se
+  atrasa.
+- **Un solo canal observado por manejador** (`observar`): el RNDIS usa el de
+  tramas de `red`. Mientras ese canal tenga mensajes sin leer, el servicio
+  despierta al manejador una y otra vez; por eso se lee hasta vaciarlo (con
+  un tope por aviso, que el nivel vuelve a despertar) y se deja de observar
+  si el canal falla.
 - **Todavía no se ha corrido en la máquina real.** El código está escrito
   contra las especificaciones y compila, pero lo que cada controlador de la
   máquina hace de más o de menos (el 1022:43bc del chipset, los dos
@@ -347,3 +475,16 @@ Sección «USB (servicio en modo usuario)» de `inicio` (declaración
    con un aviso, cada tecla (nombre, estado, página y código HID,
    modificadores), cada movimiento del ratón y cada conexión; cuenta lo que
    llega. Que nadie toque nada no es un fallo: lo dice.
+
+El lanzamiento le da, además, una conexión con el servicio `red` (canal
+`red`), obtenida con `conectar_canal` del servicio que la sección `red` dejó
+corriendo; si esa sección no lo dejó, se lanza sin ella.
+
+Después, la sección «Red por el celular (RNDIS por USB)» de `inicio` (declaración
+[inicio](inicio.md)), en la máquina real con el celular conectado y el uso de
+internet por USB activo: ve el celular `04e8:6864` en el árbol y su manejador
+`rndis`; ve en `red` la interfaz `rndis` con su MAC, su MTU y su enlace; pide
+DHCP por `red` y muestra dirección, puerta de enlace y DNS; y hace ping a la
+puerta de enlace. Si el celular no está conectado, lo dice y termina sin
+fallo; si lo está pero ningún manejador atiende su RNDIS, falla con el
+registro del servicio.
