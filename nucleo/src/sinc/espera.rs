@@ -8,8 +8,24 @@
 //! El reloj se mira cada `VUELTAS_ENTRE_LECTURAS` vueltas para que la
 //! vigilancia no encarezca la espera, y el plazo se mide con el TSC, que no
 //! necesita candados ni memoria.
+//!
+//! El tiempo en que el depurador del núcleo tuvo la máquina detenida no
+//! cuenta: cada parada sube `PARADAS` y una espera que lo ve cambiar empieza
+//! su plazo de nuevo (una CPU pausada a mitad de una espera no debe creer que
+//! esperó segundos que pasó detenida).
+
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cpu::registros;
+
+/// Paradas del depurador del núcleo terminadas desde el arranque.
+static PARADAS: AtomicU64 = AtomicU64::new(0);
+
+/// La máquina estuvo detenida por el depurador: los plazos de las esperas en
+/// curso vuelven a empezar. Lo llama `depurador` al reanudar.
+pub(crate) fn contar_parada() {
+    PARADAS.fetch_add(1, Ordering::Release);
+}
 
 /// Plazo de una espera giratoria antes de considerarla un bloqueo: 5 s.
 pub const LIMITE_ESPERA_NS: u64 = 5_000_000_000;
@@ -29,11 +45,13 @@ pub(crate) struct Vigilancia {
     /// Ciclos del TSC que equivalen a `LIMITE_ESPERA_NS`; 0 = aún sin leer.
     limite_ciclos: u64,
     vueltas: u32,
+    /// `PARADAS` cuando empezó el plazo.
+    paradas: u64,
 }
 
 impl Vigilancia {
     pub(crate) const fn nueva() -> Vigilancia {
-        Vigilancia { inicio: 0, limite_ciclos: 0, vueltas: 0 }
+        Vigilancia { inicio: 0, limite_ciclos: 0, vueltas: 0, paradas: 0 }
     }
 
     /// Una vuelta de espera: le avisa a la CPU que está girando (`pause`) y,
@@ -46,9 +64,11 @@ impl Vigilancia {
             return false;
         }
         let ahora = registros::leer_tsc();
-        if self.limite_ciclos == 0 {
+        let paradas = PARADAS.load(Ordering::Acquire);
+        if self.limite_ciclos == 0 || paradas != self.paradas {
             self.inicio = ahora;
             self.limite_ciclos = ciclos_del_limite();
+            self.paradas = paradas;
             return false;
         }
         ahora.wrapping_sub(self.inicio) > self.limite_ciclos

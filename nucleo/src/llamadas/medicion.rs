@@ -1,4 +1,5 @@
-//! Llamadas de mediciones, contadores de rendimiento y trazas.
+//! Llamadas de mediciones, contadores de rendimiento, trazas y la prueba del
+//! depurador del núcleo.
 //!
 //! Todas exigen un recurso `Mediciones` (el raíz o uno derivado de ese tipo).
 //! Los contadores de rendimiento son un objeto con manija: `ContadoresLeer`
@@ -133,4 +134,15 @@ pub fn traza_leer(marco: &mut MarcoInterrupcion) -> Resultado {
     let escritos = traza::leer(cpu, &mut bytes)?;
     usuario::escribir_bytes(destino, &bytes[..escritos])?;
     Ok(Salida::uno(escritos as u64))
+}
+
+/// `DepuradorProbar(recurso, *PruebaDepurador) -> 0`: pone, dispara y quita en
+/// esta CPU los puntos de parada del núcleo sobre la función y el dato de la
+/// prueba (`depurador::probar`), sin detener la máquina.
+pub fn depurador_probar(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [recurso, destino, ..] = argumentos(marco);
+    exigir(a_u32(recurso)?, TipoRecurso::Mediciones)?;
+    let resultado = crate::depurador::probar()?;
+    usuario::escribir(destino, &resultado)?;
+    Ok(Salida::NADA)
 }
