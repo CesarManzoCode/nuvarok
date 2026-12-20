@@ -110,7 +110,9 @@ arma sobre esto sus descriptores, epoll y señales
   (`ReservaPaquete::{encolar(estado, datos), retirar, clave, puerto, activa}`;
   encolar una reserva no pide memoria; soltarla la retira),
   `esperar_asincrono(objeto, clave, mascara, modo)`, `cancelar_esperas(clave)`,
-  `esperar(capacidad, plazo)` (lote de hasta `MAX_LOTE`).
+  `esperar(capacidad, plazo)` (lote de hasta `MAX_LOTE`), `esta_cerrado()`
+  (ya no tiene manijas: quien guarda un `Arc<Puerto>` para avisar lo usa
+  para soltarlo).
 - Modos: `UNA_VEZ` (se retira al entregarse), `NIVEL` (se reevalúa al sacar y
   se vuelve a encolar si sigue activo), `BORDE` (al pasar de inactivo a
   activo), `ACTIVIDAD` (cada activación, aunque ya estuviera activa). Todos

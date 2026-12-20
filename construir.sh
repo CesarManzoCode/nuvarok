@@ -4,7 +4,8 @@
 # La imagen es un disco GPT con una sola partición de sistema EFI (FAT32):
 #   \EFI\BOOT\BOOTX64.EFI     cargador UEFI (arranque)
 #   \NUVAROK\NUCLEO.ELF       núcleo
-#   \NUVAROK\PROGRAMAS\*.ELF  programas del paquete de arranque (inicio primero)
+#   \NUVAROK\PROGRAMAS\*.ELF  programas del paquete de arranque (inicio primero;
+#                             después el administrador de aparatos)
 #
 # Solo usa herramientas del sistema anfitrión: cargo, sfdisk y mtools.
 set -euo pipefail
@@ -27,12 +28,13 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel" \
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p administrador --target x86_64-unknown-none \
     --target-dir target/usuario
 
 efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
 nucleo="target/nucleo/x86_64-unknown-none/$perfil/nucleo"
 inicio="target/usuario/x86_64-unknown-none/$perfil/inicio"
+administrador="target/usuario/x86_64-unknown-none/$perfil/administrador"
 
 echo "== imagen"
 mkdir -p imagen
@@ -53,5 +55,6 @@ mmd -i "$part" ::/EFI ::/EFI/BOOT ::/NUVAROK ::/NUVAROK/PROGRAMAS
 mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$part" "$nucleo" ::/NUVAROK/NUCLEO.ELF
 mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
+mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
 
 echo "== listo: $raiz/$img"

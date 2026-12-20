@@ -252,6 +252,9 @@ pub mod senales {
     pub const MEMORIA_CRITICA: u32 = 1 << 9;
     /// Evento de energía pendiente (botón, suspensión, reanudación).
     pub const ENERGIA: u32 = 1 << 10;
+    /// El aparato dejó de responder (se quitó de su ranura o perdió el enlace).
+    /// Se limpia si vuelve el mismo aparato.
+    pub const RETIRADO: u32 = 1 << 11;
     /// Bits libres para que los programas los usen en eventos y canales.
     pub const USUARIO_0: u32 = 1 << 24;
     pub const USUARIO_1: u32 = 1 << 25;
@@ -646,10 +649,29 @@ pub enum Llamada {
     ProcesadorVirtualEscribirEstado = 231,
     /// (procesador, vector) -> 0. Inyecta una interrupción.
     ProcesadorVirtualInterrumpir = 232,
+
+    // --- Programas y avisos de aparatos ------------------------------------------
+    /// (grupo, memoria, *ArgumentosCarga) -> manija proceso; rdx = manija del hilo
+    /// principal. Carga un ELF independiente de posición desde la memoria (`LEER`)
+    /// en un proceso nuevo del grupo (`ADMINISTRAR`), con las mismas reglas que el
+    /// primer programa, sin arrancarlo. Escribe en `ArgumentosCarga` la base, la
+    /// entrada, el tope de la pila, la página de tiempo y la manija del espacio.
+    ProcesoCargar = 233,
+    /// (proceso, manija, derechos) -> manija en ese proceso. Mueve una manija
+    /// propia (`TRANSFERIR`) a la tabla de otro proceso (`ESCRIBIR`), con los
+    /// mismos derechos (`derechos::MISMOS`) o menos. Si el otro no la puede
+    /// recibir, vuelve a la tabla propia con el valor nuevo en `rdx` (0 si se cerró).
+    /// Ante un error anterior a moverla, `rdx` es la misma manija (0 si el valor
+    /// no era una manija).
+    ProcesoManijaDar = 234,
+    /// (recurso, puerto, clave) -> generación actual. Suscribe el puerto a los
+    /// avisos de aparatos (paquetes `paquete::APARATO`). La suscripción dura lo
+    /// que dura el puerto.
+    AparatoEventos = 235,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 233;
+pub const CANTIDAD_LLAMADAS: usize = 236;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -693,6 +715,29 @@ pub struct ArgumentosProceso {
     /// Ambas en 0 = la mitad baja del espacio de usuario (`disposicion::HUESPED_FIN`).
     pub ranura_huesped_inicio: u32,
     pub ranura_huesped_fin: u32,
+}
+
+/// Argumentos de `ProcesoCargar`: lo de entrada lo llena quien llama; lo de
+/// salida, el núcleo.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ArgumentosCarga {
+    /// Entrada: nombre UTF-8 del proceso (puntero y largo, hasta 32 bytes).
+    pub nombre: u64,
+    pub largo_nombre: u64,
+    /// Entrada: bytes del ELF dentro de la memoria, desde el desplazamiento 0.
+    pub largo_elf: u64,
+    /// Salida: base donde quedó la imagen.
+    pub base: u64,
+    /// Salida: dirección absoluta del punto de entrada.
+    pub entrada: u64,
+    /// Salida: tope de la pila del hilo principal (ya mapeada).
+    pub pila: u64,
+    /// Salida: dirección de la página de tiempo en el espacio del proceso.
+    pub pagina_tiempo: u64,
+    /// Salida: manija del espacio del proceso.
+    pub espacio: Manija,
+    pub _relleno: u32,
 }
 
 /// Opciones de `TemporizadorCrear`.
@@ -1004,6 +1049,34 @@ pub mod paquete {
     /// segmentos << 8 | truncada << 16; `datos[1..4]` = los últimos segmentos de
     /// la ruta, 4 bytes cada uno, de izquierda a derecha.
     pub const NOTIFICACION_ACPI: u32 = 8;
+    /// Aviso de aparatos (`AparatoEventos`): `datos[0]` = `evento_aparato::*` |
+    /// dirección << 32 (como `InfoAparato::direccion`); `datos[1]` = generación
+    /// (crece de a uno con cada aviso: un salto dice que se perdieron avisos);
+    /// `datos[2]` = fabricante | aparato << 16 | detalle << 32; `datos[3]` =
+    /// identificador del proceso (`ENTREGADO`, `SOLTADO`) o 0.
+    pub const APARATO: u32 = 9;
+}
+
+/// Avisos de aparatos (`paquete::APARATO`).
+pub mod evento_aparato {
+    /// Una función del registro dejó de responder: se quitó o perdió el enlace.
+    pub const RETIRADO: u32 = 1;
+    /// Volvió a responder la misma función (mismos identificadores); el núcleo
+    /// le restauró la configuración del arranque.
+    pub const REGRESO: u32 = 2;
+    /// La función se entregó a un proceso (`datos[3]`).
+    pub const ENTREGADO: u32 = 3;
+    /// El proceso que la tenía la soltó (`datos[3]`).
+    pub const SOLTADO: u32 = 4;
+    /// Cambió una ranura con conexión en caliente (la dirección es la del puerto):
+    /// detalle bit 0 = hay tarjeta, bit 1 = enlace activo.
+    pub const RANURA: u32 = 5;
+    /// Responde una función que no está en el registro (o otra distinta donde
+    /// estaba una retirada), con sus identificadores. El núcleo no la entrega:
+    /// el registro de funciones se arma al arrancar.
+    pub const DESCONOCIDO: u32 = 6;
+    /// Dejó de responder una función desconocida avisada antes.
+    pub const DESCONOCIDO_RETIRADO: u32 = 7;
 }
 
 /// Paquete de un puerto.
@@ -1197,15 +1270,22 @@ pub struct InfoAparato {
     pub entregado: u8,
     /// Línea INTx (1..=4, 0 si no usa).
     pub pin_interrupcion: u8,
-    pub _relleno: [u8; 2],
+    /// 1 si dejó de responder (se quitó de su ranura o perdió el enlace).
+    pub retirado: u8,
+    pub _relleno: u8,
     /// Identificador de la IOMMU que lo traduce (0 si ninguna).
     pub iommu: u32,
     /// Grupo de aislamiento: los aparatos de un mismo grupo pueden hacer DMA
     /// entre sí sin pasar por la IOMMU, así que el núcleo solo los entrega
     /// todos al mismo proceso.
     pub grupo: u32,
-    pub _relleno2: u32,
+    /// Dirección del puente del que cuelga (mismo formato que `direccion`), o
+    /// `SIN_PADRE` si cuelga de un puente del anfitrión (bus raíz).
+    pub padre: u32,
 }
+
+/// `InfoAparato::padre` de una función del bus raíz.
+pub const SIN_PADRE: u32 = u32::MAX;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1413,6 +1493,10 @@ pub mod papel {
     pub const PROGRAMA: u32 = 6;
     /// Memoria con el registro persistente del arranque anterior.
     pub const REGISTRO_PREVIO: u32 = 7;
+    /// Recurso derivado (`indice` = `TipoRecurso`).
+    pub const RECURSO: u32 = 8;
+    /// Canal hacia o desde un servicio; `nombre` dice cuál.
+    pub const CANAL: u32 = 9;
 }
 
 /// Página de tiempo: el núcleo la publica de solo lectura en cada proceso.

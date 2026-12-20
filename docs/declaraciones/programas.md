@@ -33,6 +33,8 @@ RELRO de solo lectura, base aleatoria) y sin copiar código
 |---|---|
 | `iniciar(&InfoArranque) -> Result<(), Error>` | Carga `inicio.elf` y arranca su hilo principal. Una sola vez: la segunda llamada devuelve `EstadoIncorrecto`. |
 | `NOMBRE_INICIO` | `"inicio.elf"`, el nombre que el cargador da al primer archivo del paquete. |
+| `cargar(datos, nombre, grupo) -> Result<Cargado, Error>` | Carga otro programa para `ProcesoCargar`: valida, crea proceso y espacio en `grupo` y arma la imagen (ver «Otros programas»). |
+| `MAX_ELF_CARGA` | 64 MiB: el ELF más grande que acepta `ProcesoCargar`. |
 
 ### Orden en el arranque (lo hace el integrador)
 1. Después de `tareas::iniciar()` y de `tareas::iniciar_cpu()` en la CPU de
@@ -105,6 +107,23 @@ RELRO de solo lectura, base aleatoria) y sin copiar código
   `PAR_CERRADO` después de leerlo).
 - Si algo falla después de crear el proceso, se termina con código
   `-(error)` (nunca corrió) y se devuelve el error.
+
+La parte común (segmentos, reubicaciones, mapeos, pila, página de tiempo,
+símbolos e hilo `principal`) está en `carga.rs#armar_imagen` y la usan
+`inicio` y `ProcesoCargar`; el canal y el mensaje inicial son solo de
+`inicio`.
+
+### Otros programas (`ProcesoCargar`)
+`programas::cargar` hace con un ELF que le da un programa lo mismo que con
+`inicio.elf`: misma validación (todo antes de crear nada), base al azar,
+segmentos, reubicaciones, pila, página de tiempo, símbolos e hilo
+`principal` sin arrancar. El proceso queda en el grupo que se pide y se
+llama como `nombre`. No arma canal ni mensaje inicial: eso lo hace quien
+carga (la biblioteca, `lanzar`), y el hilo lo arranca él con
+`ProcesoIniciar`. Si algo falla después de crear el proceso, se termina con
+`-(error)` y se registra. La llamada (en `llamadas/tareas.rs`) pide el grupo
+con `ADMINISTRAR` y la memoria con `LEER`, y copia el ELF (hasta
+`MAX_ELF_CARGA` y no más que la memoria) antes de validarlo.
 
 ### Mensaje inicial (`mensaje.rs`)
 `MensajeInicial { version: VERSION_INTERFAZ, cantidad_manijas, pagina_tiempo,

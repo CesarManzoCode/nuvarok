@@ -18,7 +18,7 @@ use core::sync::atomic::AtomicU32;
 
 pub use comun::llamadas::Error;
 use comun::llamadas::{
-    self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores,
+    self as interfaz, ArgumentosCarga, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores,
     ElementoEspera, EstadoHuesped, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo, InfoManija,
     InfoPantalla, InfoProceso, InfoRegion, Instante, Llamada, LlamadaCanal, ManijaEnMensaje,
     MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria,
@@ -1950,4 +1950,60 @@ pub fn procesador_virtual_interrumpir(procesador: Bruta, vector: u32) -> Result<
         vector as u64
     )
     .nada()
+}
+
+// ---------------------------------------------------------------------------
+// Programas y avisos de aparatos
+// ---------------------------------------------------------------------------
+
+/// Carga un ELF de una memoria en un proceso nuevo del grupo, sin arrancarlo.
+/// Devuelve el proceso y su hilo principal; el núcleo llena la salida de
+/// `argumentos` (base, entrada, pila, página de tiempo y espacio).
+pub fn proceso_cargar(
+    grupo: Bruta,
+    memoria: Bruta,
+    argumentos: &mut ArgumentosCarga,
+) -> Result<(Bruta, Bruta), Error> {
+    let (proceso, hilo) = sys!(
+        Llamada::ProcesoCargar,
+        grupo as u64,
+        memoria as u64,
+        dir_mut(argumentos)
+    )
+    .par()?;
+    Ok((
+        Bruta::try_from(proceso).map_err(|_| Error::Interno)?,
+        Bruta::try_from(hilo).map_err(|_| Error::Interno)?,
+    ))
+}
+
+/// Mueve una manija propia a la tabla de otro proceso. Devuelve su valor allá.
+/// Si falla, el error trae el valor nuevo con que la manija volvió a la tabla
+/// propia (0 si se cerró).
+pub fn proceso_manija_dar(
+    proceso: Bruta,
+    manija: Bruta,
+    derechos: u32,
+) -> Result<Bruta, (Error, Bruta)> {
+    let r = sys!(
+        Llamada::ProcesoManijaDar,
+        proceso as u64,
+        manija as u64,
+        derechos as u64
+    );
+    match r.manija() {
+        Ok(m) => Ok(m),
+        Err(e) => Err((e, Bruta::try_from(r.rdx).unwrap_or(0))),
+    }
+}
+
+/// Suscribe un puerto a los avisos de aparatos. Devuelve la generación actual.
+pub fn aparato_eventos(recurso: Bruta, puerto: Bruta, clave: u64) -> Result<u64, Error> {
+    sys!(
+        Llamada::AparatoEventos,
+        recurso as u64,
+        puerto as u64,
+        clave
+    )
+    .valor()
 }

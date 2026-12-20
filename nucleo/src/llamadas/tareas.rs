@@ -1,15 +1,18 @@
 //! Llamadas de procesos, hilos, grupos y futex.
 //!
 //! Derechos que pide cada una sobre sus manijas:
-//! - Proceso: `ESCRIBIR` para crearle hilos y arrancarlo, `ADMINISTRAR` para
+//! - Proceso: `ESCRIBIR` para crearle hilos, arrancarlo y darle manijas
+//!   (`ProcesoManijaDar`), `ADMINISTRAR` para
 //!   terminarlo o compartir su zona anfitriona, `ESCRIBIR_PROPIEDADES` para
 //!   registrar sus símbolos, `LEER_PROPIEDADES` para su información.
 //! - Hilo: `ESCRIBIR` para arrancarlo, `ESCRIBIR_PROPIEDADES` para prioridad
 //!   y afinidad, `DEPURAR` para leer o escribir su estado, `ADMINISTRAR` para
 //!   suspenderlo, `LEER_PROPIEDADES` para su información. Como dueño de un
 //!   futex basta tener la manija.
-//! - Grupo: `ADMINISTRAR` para crear hijos y procesos, fijar límites y
-//!   terminarlo; `LEER_PROPIEDADES` para su información.
+//! - Grupo: `ADMINISTRAR` para crear hijos y procesos (también con
+//!   `ProcesoCargar`), fijar límites y terminarlo; `LEER_PROPIEDADES` para su
+//!   información.
+//! - Memoria de `ProcesoCargar`: `LEER`.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -17,7 +20,7 @@ use core::mem::size_of;
 use core::sync::atomic::Ordering;
 
 use comun::llamadas::{
-    ArgumentosProceso, ESTADO_DEPURACION, ESTADO_GENERAL, ESTADO_VECTORIAL, Error, PROCESO_ANFITRION_COMPARTIDO,
+    ArgumentosCarga, ArgumentosProceso, ESTADO_DEPURACION, ManijaEnMensaje, MANIJA_MOVER, ESTADO_GENERAL, ESTADO_VECTORIAL, Error, PROCESO_ANFITRION_COMPARTIDO,
     PROCESO_CON_HUESPED, RegistrosDepuracion, RegistrosGenerales, derechos,
 };
 
@@ -109,6 +112,114 @@ pub fn proceso_iniciar(marco: &mut MarcoInterrupcion) -> Resultado {
     }
     hilo.iniciar_primero(entrada, pila, arg0, arg1)?;
     Ok(Salida::NADA)
+}
+
+/// `ProcesoCargar(grupo, memoria, *ArgumentosCarga) -> proceso; rdx = hilo`.
+/// Carga el ELF de la memoria en un proceso nuevo sin arrancarlo
+/// (`programas::cargar`) y escribe en los argumentos lo que hace falta para
+/// arrancarlo. Si algo falla después de crear el proceso, el proceso termina
+/// sin haber corrido.
+pub fn proceso_cargar(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [grupo, memoria, direccion, ..] = argumentos(marco);
+    let grupo = obtener::<Grupo>(grupo, derechos::ADMINISTRAR)?;
+    let memoria = obtener::<ObjetoMemoria>(memoria, derechos::LEER)?;
+    let mut args: ArgumentosCarga = usuario::leer(direccion)?;
+    let nombre = leer_nombre(args.nombre, args.largo_nombre)?;
+    if nombre.is_empty() || args.largo_elf == 0 || args.largo_elf > crate::programas::MAX_ELF_CARGA {
+        return Err(Error::ArgumentoInvalido);
+    }
+    if args.largo_elf > memoria.tamano() {
+        return Err(Error::FueraDeRango);
+    }
+    let largo = a_largo(args.largo_elf)?;
+    let mut datos: Vec<u8> = Vec::new();
+    datos.try_reserve_exact(largo).map_err(|_| Error::SinMemoria)?;
+    datos.resize(largo, 0);
+    memoria.leer(0, &mut datos)?;
+    let cargado = crate::programas::cargar(&datos, &nombre, &grupo)?;
+    drop(datos);
+    let terminar = |error: Error| {
+        cargado.proceso.terminar(-(error as i64));
+        error
+    };
+    let objeto_proceso: Arc<dyn Objeto> = cargado.proceso.clone();
+    let objeto_hilo: Arc<dyn Objeto> = cargado.hilo.clone();
+    let objeto_espacio: Arc<dyn Objeto> = cargado.espacio.clone();
+    let manija_proceso = agregar_manija(objeto_proceso).map_err(terminar)?;
+    let quitar = |manijas: &[u32]| {
+        for &m in manijas {
+            let quitada = con_manijas(|tabla| tabla.quitar(m));
+            drop(quitada);
+        }
+    };
+    let manija_hilo = match agregar_manija(objeto_hilo) {
+        Ok(m) => m,
+        Err(error) => {
+            quitar(&[manija_proceso]);
+            return Err(terminar(error));
+        }
+    };
+    let manija_espacio = match agregar_manija(objeto_espacio) {
+        Ok(m) => m,
+        Err(error) => {
+            quitar(&[manija_hilo, manija_proceso]);
+            return Err(terminar(error));
+        }
+    };
+    args.base = cargado.base;
+    args.entrada = cargado.entrada;
+    args.pila = cargado.tope_pila;
+    args.pagina_tiempo = cargado.pagina_tiempo;
+    args.espacio = manija_espacio;
+    if let Err(error) = usuario::escribir(direccion, &args) {
+        quitar(&[manija_espacio, manija_hilo, manija_proceso]);
+        return Err(terminar(error));
+    }
+    Ok(Salida::dos(u64::from(manija_proceso), u64::from(manija_hilo)))
+}
+
+/// `ProcesoManijaDar(proceso, manija, derechos) -> manija en ese proceso`.
+/// Mueve una manija propia (`TRANSFERIR`) a la tabla del proceso (`ESCRIBIR`
+/// sobre él), con los mismos derechos o menos. Si el otro no puede recibirla
+/// (terminó, llegó a su límite), la manija vuelve a la tabla propia con un
+/// valor nuevo que va en `rdx` (0 si tampoco cupo y se cerró) y la llamada
+/// falla. Un error anterior deja en `rdx` la misma manija.
+pub fn proceso_manija_dar(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [proceso, manija_dada, derechos_pedidos, ..] = argumentos(marco);
+    // Ante cualquier error antes de moverla, la manija sigue en la tabla
+    // propia con su mismo valor, y eso dice `rdx` (0 si el valor no es una
+    // manija). Sin esto, `rdx` conservaría el tercer argumento.
+    marco.rdx = 0;
+    let valor = manija(manija_dada)?;
+    marco.rdx = manija_dada;
+    let destino = obtener::<Proceso>(proceso, derechos::ESCRIBIR)?;
+    let derechos_pedidos = a_u32(derechos_pedidos).map_err(|_| Error::ArgumentoInvalido)?;
+    let pedida = ManijaEnMensaje {
+        manija: valor,
+        operacion: MANIJA_MOVER,
+        derechos: derechos_pedidos,
+        tipo: 0,
+    };
+    let propio = proceso_del_hilo()?;
+    if destino.esta_terminado() {
+        return Err(Error::EstadoIncorrecto);
+    }
+    let en_vuelo = propio.manijas().sacar_para_mensaje(core::slice::from_ref(&pedida), &[])?;
+    match destino.manijas().poner_en_vuelo(en_vuelo) {
+        Ok(puestas) => match puestas.first() {
+            Some(&(nueva, _)) => Ok(Salida::uno(u64::from(nueva))),
+            None => Err(Error::Interno),
+        },
+        Err((error, devueltas)) => {
+            // Vuelve a la tabla propia con otro valor, que va en `rdx`; si ni
+            // eso se puede, se cierra al soltarse y `rdx` queda en 0.
+            marco.rdx = match propio.manijas().poner_en_vuelo(devueltas) {
+                Ok(puestas) => puestas.first().map_or(0, |&(m, _)| u64::from(m)),
+                Err(_) => 0,
+            };
+            Err(error)
+        }
+    }
 }
 
 /// `ProcesoSalir(codigo)`: no vuelve.

@@ -20,6 +20,13 @@
 //! paquete pasa a un objeto de memoria: al volver de `iniciar` no queda nada
 //! del paquete retenido.
 //!
+//! # Otros programas (`ProcesoCargar`)
+//! `cargar` arma con las mismas reglas (misma validación, base aleatoria,
+//! reubicaciones, pila, página de tiempo y símbolos) un programa cuyo ELF le
+//! da un programa en memoria, en el grupo que este elija, sin mensaje inicial
+//! y sin arrancarlo: quien llama arma el mensaje inicial que quiera, le da el
+//! canal con `ProcesoManijaDar` y lo arranca con `ProcesoIniciar`.
+//!
 //! # Orden en el arranque
 //! Después de `tareas::iniciar()` y de `tareas::iniciar_cpu()` en la CPU de
 //! arranque (crea procesos e hilos y pone el hilo en una cola), con el reloj,
@@ -31,12 +38,69 @@ mod carga;
 mod imagen;
 mod mensaje;
 
+use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use comun::arranque::{InfoArranque, LARGO_NOMBRE, MAX_PROGRAMAS, Programa};
+use comun::elf::Elf;
 use comun::llamadas::Error;
 
-use crate::memoria::{self, DirFisica, PAGINA};
+use crate::memoria::{self, DirFisica, Espacio, PAGINA};
+use crate::tareas::{Grupo, Hilo, Proceso};
+
+/// Tamaño máximo del ELF que acepta `cargar`.
+pub const MAX_ELF_CARGA: u64 = 64 << 20;
+
+/// Un programa cargado por `cargar`, sin arrancar.
+pub struct Cargado {
+    pub proceso: Arc<Proceso>,
+    pub espacio: Arc<Espacio>,
+    pub hilo: Arc<Hilo>,
+    pub base: u64,
+    /// Dirección absoluta del punto de entrada.
+    pub entrada: u64,
+    /// Tope de la pila del hilo principal.
+    pub tope_pila: u64,
+    pub pagina_tiempo: u64,
+}
+
+/// Valida el ELF `datos` y arma con él un proceso `nombre` en `grupo`, sin
+/// arrancarlo (`ProcesoCargar`). Cada rechazo queda en el registro con su
+/// motivo; si algo falla después de crear el proceso, el proceso se termina.
+pub fn cargar(datos: &[u8], nombre: &str, grupo: &Arc<Grupo>) -> Result<Cargado, Error> {
+    let elf = Elf::leer(datos).map_err(|e| imagen::invalido(nombre, format_args!("no es un ELF válido: {e}")))?;
+    let plan = imagen::validar(&elf, nombre)?;
+    let espacio = Espacio::nuevo(None)
+        .inspect_err(|e| crate::error!("programas: no se pudo crear el espacio de «{nombre}»: {}", e.nombre()))?;
+    let proceso = Proceso::nuevo(grupo, nombre, espacio.clone())
+        .inspect_err(|e| crate::error!("programas: no se pudo crear el proceso «{nombre}»: {}", e.nombre()))?;
+    let imagen = match carga::armar_imagen(&plan, &proceso, &espacio) {
+        Ok(imagen) => imagen,
+        Err(error) => {
+            proceso.terminar(-(error as i64));
+            return Err(error);
+        }
+    };
+    crate::info!(
+        "programas: «{}» cargado en {:#x} a pedido de un programa: imagen de {} KiB en {} segmentos, {} reubicaciones, entrada {:#x}, pila hasta {:#x}",
+        nombre,
+        imagen.base,
+        plan.tamano_imagen >> 10,
+        plan.segmentos.len(),
+        plan.reubicaciones,
+        imagen.entrada,
+        imagen.tope_pila
+    );
+    Ok(Cargado {
+        proceso,
+        espacio,
+        hilo: imagen.hilo,
+        base: imagen.base,
+        entrada: imagen.entrada,
+        tope_pila: imagen.tope_pila,
+        pagina_tiempo: imagen.pagina_tiempo,
+    })
+}
 
 /// Nombre que el cargador da al primer programa del paquete.
 pub const NOMBRE_INICIO: &str = "inicio.elf";

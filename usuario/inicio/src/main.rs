@@ -39,6 +39,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     // Lo que dice el mensaje inicial se comprueba antes de tomar las manijas.
     pruebas::arranque::ejecutar(&mut informe, &inicio);
     let ctx = Ctx::nuevo(inicio.tomar_grupo_raiz(), inicio.tomar_recurso_raiz());
+    let programas = inicio.tomar_programas();
 
     pruebas::manijas::ejecutar(&mut informe);
     pruebas::tiempo::ejecutar(&mut informe);
@@ -52,8 +53,11 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::plataforma::ejecutar(&mut informe, &ctx);
     pruebas::mediciones::ejecutar(&mut informe, &ctx);
     pruebas::virtualizacion::ejecutar(&mut informe, &ctx);
+    // El administrador de aparatos queda corriendo; la prueba de aparatos le
+    // pide a él el aparato que toma y después se comprueban sus avisos.
+    let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, &programas);
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
-    pruebas::aparatos::ejecutar(&mut informe, &ctx);
+    pruebas::aparatos::ejecutar(&mut informe, &ctx, administrador.as_mut());
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.
