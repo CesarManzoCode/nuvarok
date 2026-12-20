@@ -124,7 +124,7 @@ todavía no tienen declaración propia. Los nombres son exactos.
   - `llamadas/avisos.rs`: `Aviso*`, `Huesped*`, `RangoReparo`, `ProcesoCanalExcepciones`, `HiloCanalExcepciones`, `GrupoCanalExcepciones`.
   - `llamadas/tareas.rs`: `Proceso*` (salvo los de memoria y excepciones), `Hilo*`, `Grupo*`, `Futex*`.
   - `llamadas/memoria.rs`: `Memoria*`, `Espacio*`, `Paginador*`, `PaginaTiempo`, `ProcesoLeerMemoria`, `ProcesoEscribirMemoria`.
-  - `llamadas/aparatos.rs`: `Aparato*`, `DominioFijar`, `Interrupcion*`, `PuertosEs`, `PantallaObtener`, `Acpi*`.
+  - `llamadas/aparatos.rs`: `Aparato*` (con `AparatoEventos`), `DominioFijar`, `Interrupcion*`, `PuertosEs`, `PantallaObtener`, `Acpi*`.
   - `llamadas/energia.rs`: `Energia*`.
   - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`, `DepuradorProbar`.
   - `llamadas/virtualizacion.rs`: `Maquina*`, `ProcesadorVirtual*`.

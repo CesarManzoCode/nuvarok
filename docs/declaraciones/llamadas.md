@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/llamadas/
 depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
-errores: []
+errores: [E-NUEVO-aparatos-2]
 zonas_protegidas:
   - ruta: nucleo/src/llamadas/despacho.rs
     huella: ""
@@ -29,7 +29,9 @@ su código ([D-035](../decisiones/D-035.md)).
 ### Base (`llamadas`)
 - `Salida { Valores(rax, rdx), MarcoCambiado }`, `Resultado`, `Manejador`,
   `argumentos`, `a_u32`, `a_largo`, `dejar_resultado` (tras un error deja
-  `rdx` como lo puso el manejador: solo `BuferChico` le da sentido).
+  `rdx` como lo puso el manejador: `BuferChico` le da sentido, y también
+  `ProcesoManijaDar`, que ahí deja el valor nuevo de la manija que no pudo
+  dar).
 - `acotar_indice(indice, largo) -> usize`: `indice` si es menor que `largo`,
   0 si no, sin salto (`cmp`/`sbb`); se usa tras comprobar un índice de usuario.
 - `usuario`: ver la declaración de [nucleo](nucleo.md).
@@ -112,7 +114,12 @@ contratos.
 
 ## Dónde tener más cuidado
 - Ninguna copia a usuario con un `Candado` tomado.
-- Un manejador que devuelve `BuferChico` escribe `marco.rdx` antes.
+- Un manejador que devuelve `BuferChico` escribe `marco.rdx` antes. Todo
+  manejador cuyo error dice algo en `rdx` lo escribe antes del primer `?`: en
+  la entrada, `rdx` es el tercer argumento (E-NUEVO-aparatos-2).
+- Una estructura nueva de la interfaz que se copia entre usuario y núcleo
+  (como `ArgumentosCarga`) entra en la lista de `Plano` de
+  `llamadas/usuario.rs`; si no, `usuario::leer`/`escribir` no compilan.
 - Un valor de éxito en `rax` nunca usa el bit 63 (se leería como error); lo
   que puede ocupar los 64 bits, como las máscaras de avisos, vuelve en `rdx`
   con `rax = 0`. `dejar_resultado` muestra en el registro la llamada que

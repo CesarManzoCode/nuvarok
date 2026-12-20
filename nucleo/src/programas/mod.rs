@@ -21,6 +21,13 @@
 //! paquete pasa a un objeto de memoria: al volver de `iniciar` no queda nada
 //! del paquete retenido.
 //!
+//! # Otros programas (`ProcesoCargar`)
+//! `cargar` arma con las mismas reglas (misma validación, base aleatoria,
+//! reubicaciones, pila, página de tiempo y símbolos) un programa cuyo ELF le
+//! da un programa en memoria, en el grupo que este elija, sin mensaje inicial
+//! y sin arrancarlo: quien llama arma el mensaje inicial que quiera, le da el
+//! canal con `ProcesoManijaDar` y lo arranca con `ProcesoIniciar`.
+//!
 //! # Orden en el arranque
 //! Después de `tareas::iniciar()` y de `tareas::iniciar_cpu()` en la CPU de
 //! arranque (crea procesos e hilos y pone el hilo en una cola), con el reloj,
@@ -37,6 +44,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use comun::arranque::{InfoArranque, LARGO_NOMBRE, MAX_PROGRAMAS, Programa};
+use comun::elf::Elf;
 use comun::llamadas::Error;
 
 use crate::memoria::{self, DirFisica, PAGINA};

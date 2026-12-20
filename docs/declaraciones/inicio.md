@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -51,9 +51,8 @@ prueba más), escribe el resumen (cuántas bien, cuántas con fallo, cuántas no
 soportadas y cuáles) y se queda reescribiendo cada segundo, con cadencia fija
 y en el mismo renglón, el tiempo encendido y la memoria libre (E-016).
 
-**Procesos hijos sin programa en disco.** No existe forma de pasarle manijas
-iniciales a un proceso hijo (`ProcesoIniciar` solo entrega dos valores), así
-que los hijos que necesitan las pruebas son programas diminutos de código de
+**Procesos hijos sin programa en disco.** Los hijos que necesitan las
+pruebas son programas diminutos de código de
 máquina, armados por un ensamblador mínimo propio (`ensamblador.rs`) y
 cargados por el padre con `ProcesoCrear`, `MemoriaCrear`/`MemoriaEscribir` y
 `EspacioMapear` en direcciones fijas. Padre e hijo se hablan por una página de
@@ -155,11 +154,26 @@ por el código de salida del hijo.
   Por imagen: montar, leer lo conocido, listar, crear y escribir, renombrar y
   mover, borrar y volver a montar (detalle en la declaración de `fat`). Nunca
   toca un disco ni un aparato de almacenamiento.
+- `administrador`: lanza `administrador.elf` del paquete de arranque con
+  `biblioteca::lanzar` (recurso de aparatos y canal `aparatos`), suscribe un
+  puerto propio con `AparatoEventos` (sin avisos si nada cambia), pide la
+  lista al servicio y la compara con `AparatoEnumerar` (nombres y rutas
+  únicos, padres presentes; una línea de detalle por aparato con nombre,
+  ruta, dirección, ids, grupo y estado), comprueba nombres estables (otra
+  lectura por otra conexión y el cálculo propio con `rutas`/`nombres`), se
+  suscribe al servicio y comprueba su política (almacenamiento:
+  `SinDerechos` sin tocarlo; puente del anfitrión: negado por el núcleo;
+  nombre inexistente: `NoEncontrado`). El servicio queda corriendo para la
+  sección siguiente.
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
-  aislado, lee su configuración (sin escribirla), mapea un BAR de memoria en
+  aislado (pidiéndolo al administrador si está corriendo, si no a
+  `AparatoObtener`), lee su configuración (sin escribirla), mapea un BAR de memoria en
   solo lectura, crea y vincula una interrupción y fija páginas en un dominio
-  DMA; `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
+  DMA; al soltarlo, comprueba los avisos `ENTREGADO` y `SOLTADO` del núcleo
+  (generaciones seguidas, proceso del servicio) y del administrador (con el
+  nombre) y que la lista del servicio lo muestra libre;
+  `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
   `PuertosEs` con el puerto 0x80.
 
 **Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el

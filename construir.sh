@@ -6,7 +6,7 @@
 #   \NUVAROK\NUCLEO.ELF       núcleo
 #   \NUVAROK\PROGRAMAS\*.ELF  programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
-#                             POLITICA-ENERGIA.ELF)
+#                             POLITICA-ENERGIA.ELF, y el administrador de aparatos)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
 #
@@ -31,13 +31,14 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel" \
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador --target x86_64-unknown-none \
     --target-dir target/usuario
 
 efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
 nucleo="target/nucleo/x86_64-unknown-none/$perfil/nucleo"
 inicio="target/usuario/x86_64-unknown-none/$perfil/inicio"
 politica_energia="target/usuario/x86_64-unknown-none/$perfil/politica-energia"
+administrador="target/usuario/x86_64-unknown-none/$perfil/administrador"
 
 echo "== imágenes FAT de prueba"
 # Volúmenes pequeños con archivos conocidos para la prueba de usuario/fat en
@@ -90,5 +91,6 @@ for f in fat12 fat16 fat32; do
     mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
 done
 mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
+mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
 
 echo "== listo: $raiz/$img"

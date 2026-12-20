@@ -164,7 +164,7 @@ fn preparar_imagen(
 
 /// Nombre del proceso: el del archivo sin `.elf`, recortado a `MAX_NOMBRE`
 /// bytes sin partir un carácter.
-fn nombre_de_proceso(archivo: &str) -> &str {
+pub(super) fn nombre_de_proceso(archivo: &str) -> &str {
     let nombre = archivo.strip_suffix(".elf").unwrap_or(archivo);
     let mut largo = nombre.len().min(MAX_NOMBRE);
     while !nombre.is_char_boundary(largo) {
@@ -180,6 +180,55 @@ fn armar(
     cargo: Option<Arc<Grupo>>,
     entregas: impl FnOnce(&Arc<Proceso>, &Arc<Hilo>, &Arc<Espacio>) -> Result<Vec<Entrega>, Error>,
 ) -> Result<Preparado, Error> {
+    let nombre = proceso.nombre();
+    let imagen = armar_imagen(plan, proceso, espacio)?;
+    let Imagen { hilo, base, entrada, pila, tope_pila, pagina_tiempo } = imagen;
+
+    let entregas = armar_entregas(paquete, proceso, &hilo, espacio)?;
+    let cantidad_manijas = entregas.len();
+    let programas = entregas.iter().filter(|e| e.papel() == papel::PROGRAMA).count();
+    let con_registro_previo = entregas.iter().any(|e| e.papel() == papel::REGISTRO_PREVIO);
+    let bytes = mensaje::bytes(pagina_tiempo, base, &entregas)?;
+    let manijas = mensaje::manijas(entregas)?;
+
+    // Canal inicial: el extremo del programa entra en su tabla y el del núcleo
+    // escribe el mensaje y se suelta (el programa ve `PAR_CERRADO`).
+    let (extremo_nucleo, extremo_programa) = Canal::crear_par()
+        .inspect_err(|e| crate::error!("programas: no se pudo crear el canal inicial de «{nombre}»: {}", e.nombre()))?;
+    let derechos_canal = extremo_programa.derechos_por_defecto();
+    let manija_canal = proceso
+        .manijas()
+        .agregar(extremo_programa, derechos_canal)
+        .inspect_err(|e| crate::error!("programas: no se pudo dar a «{nombre}» la manija del canal inicial: {}", e.nombre()))?;
+    extremo_nucleo
+        .escribir_nucleo(bytes, manijas)
+        .inspect_err(|e| crate::error!("programas: no se pudo escribir el mensaje inicial de «{nombre}»: {}", e.nombre()))?;
+    drop(extremo_nucleo);
+
+    Ok(Preparado {
+        proceso: proceso.clone(),
+        hilo,
+        entrada,
+        pila,
+        tope_pila,
+        manija_canal,
+        base,
+        tamano_imagen: plan.tamano_imagen,
+        tamano_archivo: plan.datos().len() as u64,
+        segmentos: plan.segmentos.len(),
+        reubicaciones: plan.reubicaciones,
+        pagina_tiempo,
+        manijas: cantidad_manijas,
+        programas,
+        con_registro_previo,
+    })
+}
+
+/// Arma en `proceso` la imagen validada por `plan`: segmentos en una base
+/// aleatoria con sus reubicaciones, pila, página de tiempo, símbolos y el
+/// hilo principal (sin arrancar). Lo comparten el primer programa y
+/// `ProcesoCargar`.
+pub(super) fn armar_imagen(plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio: &Arc<Espacio>) -> Result<Imagen, Error> {
     let nombre = proceso.nombre();
     let base = elegir_base(plan.tamano_imagen, plan.alineacion).inspect_err(|_| {
         crate::error!(

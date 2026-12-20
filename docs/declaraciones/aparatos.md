@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/aparatos/ y nucleo/src/llamadas/aparatos.rs
 depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas]
 decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-003, E-009]
+errores: [E-003, E-009, E-NUEVO-aparatos-1]
 zonas_protegidas:
   - ruta: nucleo/src/aparatos/ecam.rs#mapear_bus
     huella: ""
@@ -28,6 +28,9 @@ zonas_protegidas:
   - ruta: nucleo/src/aparatos/aparato.rs#soltar
     huella: ""
     motivo: "Al soltar un aparato: bus maestro apagado, interrupciones revocadas, entrada de la IOMMU devuelta y recién después se suelta el dominio. Cambiar el orden deja una ventana en la que el aparato hace DMA a páginas que ya no son suyas."
+  - ruta: nucleo/src/aparatos/presencia.rs#revisar
+    huella: ""
+    motivo: "La vigilancia de presencia solo lee: el núcleo nunca escribe los registros de ranura (no enciende, no apaga, no reinicia el enlace) ni toca una función que no es del registro. Al regresar una función restaura la configuración de arranque; si estaba entregada, revoca antes sus interrupciones. Orden de candados: vigilancia → estado de la función → acceso; `avisar` nunca se llama con alguno tomado."
   - ruta: nucleo/src/aparatos/aparato.rs#bits_del_nucleo
     huella: ""
     motivo: "Lo que el dueño de un aparato no puede escribir en su configuración: decodificación, bus maestro e INTx del comando, BAR y ROM, MSI y MSI-X, inicio de FLR, ACS, ATS, PRI, PASID, SR-IOV y BAR redimensionables. Abrir cualquiera de estos deja al aparato saltarse la IOMMU o tomar interrupciones ajenas."
@@ -70,6 +73,10 @@ del hardware se registra completo y el arranque sigue con lo que haya
    programas, puertos del núcleo y una línea en el registro por función
    (dirección, identificadores, clase legible, BAR, INTx y su GSI, MSI y
    MSI-X, grupo, IOMMU).
+4. Después del registro, `presencia::iniciar()`: guarda la configuración y
+   los ids de arranque de cada función, busca las ranuras con hot-plug y
+   arranca el hilo del núcleo «aparatos» (ver «Presencia»). Si falla, se
+   registra y se sigue sin avisos de presencia.
 
 ### Controladores del firmware (E-009)
 `aparatos/firmware.rs#quitar_controladores`, antes de encender la IOMMU: cada
@@ -85,7 +92,11 @@ corría y si se detuvo (en rojo si no se detuvo en el plazo).
 - `aparatos::funciones()`, `funcion(i)`, `buscar(Direccion)`,
   `funcion_por_id(segmento, id)` (sin candados, sirve en una interrupción),
   `grupo(numero)`, `info(i) -> InfoAparato`.
-- El registro de funciones no cambia después del arranque.
+- `InfoAparato.padre`: dirección empacada del puente del que cuelga la
+  función, o `SIN_PADRE` si está en un bus raíz. `InfoAparato.retirado`: 1 si
+  la función dejó de responder (ver «Presencia»).
+- El registro de funciones no cambia después del arranque: una función
+  retirada sigue en él (marcada) y una nueva no entra.
 
 ### IOMMU AMD-Vi
 - Todo aparato arranca bloqueado (entrada válida sin traducción ni
@@ -109,6 +120,48 @@ ACS que la función no admite en su capacidad cuenta como habilitado (la
 especificación PCIe lo exige a quien hace ese tráfico entre pares); sin
 capacidad ACS no cuenta nada (E-010).
 
+### Presencia (`aparatos/presencia.rs`)
+Mecanismo general para saber que un aparato apareció o desapareció; la
+política (nombres, a quién avisar, qué hacer) vive en modo usuario
+([administrador](administrador.md)).
+- **Qué vigila.** Hilo del núcleo «aparatos». Si hay ranuras con hot-plug
+  (puerto raíz o de bajada con ranura implementada y HPC en la capacidad de
+  ranura), revisa cada 1 s; si no, solo cuando se le pide
+  (`pedir_revision()`, que llama `energia` ante las notificaciones ACPI 0x00
+  comprobar bus, 0x01 comprobar aparato y 0x03 expulsión).
+- **Qué revisa** (solo lecturas de configuración):
+  1. Cada ranura: tarjeta presente (estado de ranura, PDS) y enlace activo
+     (estado de enlace, DLLLA, si la capacidad lo informa). Un cambio avisa
+     `RANURA` (detalle: bit 0 tarjeta, bit 1 enlace).
+  2. Cada función del registro: los ids en 0x00. Todo unos → la función se
+     marca retirada, se activa `senales::RETIRADO` en su `Aparato` entregado
+     (si hay) y se avisa `RETIRADO`. Otra vez los mismos ids → se restaura su
+     configuración de arranque (si estaba entregada: interrupciones
+     revocadas y decodificación encendida), se limpia la señal y se avisa
+     `REGRESO`. Ids distintos → `DESCONOCIDO` una vez (no se toca).
+  3. Bajo cada ranura con enlace: el dispositivo 0 del bus secundario. Una
+     función que responde y no está en el registro → `DESCONOCIDO`; cuando
+     deja de responder → `DESCONOCIDO_RETIRADO`.
+- **Mientras está retirada**: `AparatoObtener` da `NoEncontrado`; el dueño
+  sigue con su manija y la cierra cuando quiera (la devolución es la de
+  siempre).
+- **Avisos** (`AparatoEventos(recurso, puerto, clave)`, recurso `Aparatos`,
+  puerto con `ESCRIBIR`; devuelve la generación actual): hasta 64
+  suscripciones; las de puertos cerrados se quitan al suscribir otra o al
+  fallar la entrega. Cada aviso suma 1 a la generación (bajo el candado de
+  las suscripciones, así todas ven el mismo orden) y encola en cada puerto
+  un paquete `paquete::APARATO` (9): `datos[0]` = evento | dirección << 32,
+  `datos[1]` = generación, `datos[2]` = fabricante | aparato << 16 |
+  detalle << 32, `datos[3]` = proceso (en `ENTREGADO`). Se encola con
+  `encolar_usuario` (crece); un salto de generación dice que se perdió algo
+  (E-NUEVO-aparatos-1).
+- **Eventos** (`comun::llamadas::evento_aparato`): `RETIRADO` 1, `REGRESO` 2,
+  `ENTREGADO` 3 (por `AparatoObtener`), `SOLTADO` 4 (al cerrar la última
+  manija), `RANURA` 5, `DESCONOCIDO` 6, `DESCONOCIDO_RETIRADO` 7.
+- **Lo que no hace.** No enciende ni apaga ranuras, no reinicia enlaces, no
+  evalúa `_EJ0` ni `_OST`, no agrega funciones nuevas al registro (no se
+  pueden entregar), no asigna buses ni ventanas a lo que llega.
+
 ### Objetos
 - `Aparato` (`TipoObjeto::Aparato`): uno por función entregada; exclusivo.
   Derechos por defecto: duplicar, transferir, leer, escribir, mapear, leer
@@ -123,6 +176,7 @@ capacidad ACS no cuenta nada (E-010).
   Cada disparo anota el instante y activa `LEGIBLE`, o encola un paquete
   `INTERRUPCION` si está vinculada a un puerto. Lo que es por nivel queda
   cerrado en su origen hasta `InterrupcionConfirmar`. Revocada: `PAR_CERRADO`.
+- El `Aparato` activa `senales::RETIRADO` mientras su función está retirada.
 
 ### Entrega y devolución de un aparato
 - `AparatoObtener` niega lo del sistema (`SinDerechos`), un grupo de otro
@@ -131,6 +185,8 @@ capacidad ACS no cuenta nada (E-010).
   reinicio del bus secundario si todo lo de ese bus está libre o es del
   mismo proceso; si no hay forma, se avisa y se entrega igual). Queda con
   decodificación encendida, sin bus maestro y sin INTx.
+- Entregar avisa `ENTREGADO` con el proceso; soltar avisa `SOLTADO`. Una
+  función retirada da `NoEncontrado`.
 - El bus maestro solo se enciende con `AparatoBusMaestro` y, si la IOMMU
   cubre al aparato, después de `AparatoDominioDma`.
 - Al cerrar la última manija (sin dormir): bus maestro apagado,
@@ -162,7 +218,7 @@ objeto del espacio de nombres con argumentos y resultado serializados
 (`comun::llamadas::valor_acpi`).
 
 ### Recursos que exige cada llamada
-`Aparatos`: `AparatoEnumerar`, `AparatoObtener`. `Interrupciones`:
+`Aparatos`: `AparatoEnumerar`, `AparatoObtener`, `AparatoEventos`. `Interrupciones`:
 `InterrupcionPlataforma`. `PuertosEs`, `Pantalla`, `Acpi`: las suyas. Las
 demás obran sobre objetos que solo se consiguen con esos recursos y piden los
 derechos de la manija.
@@ -175,6 +231,10 @@ derechos de la manija.
 - `cpu::idt::{reservar_vector, registrar}`, `cpu::ioapic::{enrutar,
   enmascarar, desenmascarar}`, `memoria::ObjetoMemoria::nueva_fisica`,
   `tareas::Proceso::fijar_puertos`, `acpi::aml::evaluar_serializado`.
+- `tareas::hilo_del_nucleo` y `sinc::ColaEspera` para el hilo de presencia;
+  `objetos::Puerto::{encolar_usuario, esta_cerrado}` para los avisos.
+- De `energia`: que llame `presencia::pedir_revision()` ante las
+  notificaciones ACPI 0x00, 0x01 y 0x03.
 
 ## Se toca libremente
 - `clases.rs` (nombres legibles de clases).
@@ -195,6 +255,8 @@ derechos de la manija.
   candados.
 - `aparato.rs#soltar`: el orden de la devolución.
 - `aparato.rs#bits_del_nucleo`: lo que el dueño no puede escribir.
+- `presencia.rs#revisar`: solo lecturas; restaurar al regresar; orden de
+  candados.
 
 ## Dónde tener más cuidado
 - **ECAM (E-003).** La dirección de configuración usa siempre el número de
@@ -215,6 +277,12 @@ derechos de la manija.
   asignación → ranura → acceso de la función → IOAPIC. La interrupción nunca
   toma el estado de la función. El dueño de un grupo se toma antes que el
   estado de la función.
+- **Presencia.** Candados: vigilancia → estado de la función → acceso. Los
+  avisos se juntan y se mandan después de soltar todo. `entregar` y
+  `soltar` avisan sin candados de la función tomados. Una función que no
+  está en el registro solo se lee en 0x00, nunca se escribe.
+- **Hot-plug real.** Lo que se agrega después del arranque no se puede
+  entregar (registro fijo); lo que se retira y vuelve al mismo lugar sí.
 - **Reinicios.** Duermen; nunca con un candado tomado. Mientras dura, la
   función (y las del mismo bus, si es reinicio de bus) queda marcada y nadie
   la toma ni la usa.
@@ -224,4 +292,7 @@ Todavía no hay pruebas propias de esta pieza; se prueba arrancando en la
 máquina de César ([D-035](../decisiones/D-035.md)): la lista de funciones del
 registro debe coincidir con la del firmware, sin fallos de la IOMMU al
 arrancar, y un manejador de modo usuario debe poder tomar un aparato,
-mapear su BAR, recibir sus interrupciones y hacer DMA por su dominio.
+mapear su BAR, recibir sus interrupciones y hacer DMA por su dominio. La
+sección del [administrador](administrador.md) en `inicio` comprueba
+`AparatoEventos`: ningún aviso sin cambios, y `ENTREGADO`/`SOLTADO` con
+generaciones seguidas y el proceso que pidió el aparato.
