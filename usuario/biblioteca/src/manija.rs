@@ -437,22 +437,6 @@ impl Proceso {
         llamada::proceso_iniciar(self.en_bruto(), hilo.en_bruto(), entrada, pila, arg0, arg1)
     }
 
-    /// Mueve una manija propia a la tabla de este proceso (requiere `ESCRIBIR`
-    /// sobre él y `TRANSFERIR` sobre la manija). Devuelve su valor en este
-    /// proceso. Si falla, devuelve el error y la manija, que volvió a la
-    /// tabla propia (`None` si tampoco cupo y se cerró).
-    pub fn dar_manija(&self, manija: Manija, derechos: u32) -> Result<u32, (Error, Option<Manija>)> {
-        let bruta = manija.soltar_sin_cerrar();
-        llamada::proceso_manija_dar(self.en_bruto(), bruta, derechos).map_err(|(e, devuelta)| {
-            let devuelta = (devuelta != 0).then(|| {
-                // SEGURIDAD: el núcleo acaba de devolver la manija a la tabla
-                // de este proceso con este valor y nadie más lo conoce.
-                unsafe { Manija::desde_bruto(devuelta) }
-            });
-            (e, devuelta)
-        })
-    }
-
     /// Termina el proceso actual con un código. No vuelve.
     pub fn salir(codigo: i64) -> ! {
         llamada::proceso_salir(codigo)
@@ -471,6 +455,33 @@ impl Proceso {
     /// Escribe memoria del proceso (requiere `DEPURAR`). Devuelve los bytes escritos.
     pub fn escribir_memoria(&self, direccion: u64, datos: &[u8]) -> Result<usize, Error> {
         llamada::proceso_escribir_memoria(self.en_bruto(), direccion, datos)
+    }
+
+    /// Carga en el espacio de este proceso el ELF static-pie que ocupa
+    /// `[desplazamiento, desplazamiento + largo)` de `memoria`
+    /// (`ProcesoCargar`); la memoria la paga el grupo de este proceso.
+    pub fn cargar(
+        &self,
+        memoria: &Memoria,
+        desplazamiento: u64,
+        largo: u64,
+    ) -> Result<interfaz::ProgramaCargado, Error> {
+        llamada::proceso_cargar(self.en_bruto(), memoria.en_bruto(), desplazamiento, largo)
+    }
+
+    /// Mueve `manija` a la tabla de este proceso con `derechos` (o
+    /// `derechos::MISMOS`) (`ProcesoDarManija`; requiere `ESCRIBIR` sobre el
+    /// proceso y `TRANSFERIR` sobre la manija) y devuelve su número allí. Si
+    /// falla, devuelve el error y la manija, que sigue siendo de este proceso.
+    pub fn dar_manija(&self, manija: Manija, derechos: u32) -> Result<Bruta, (Error, Manija)> {
+        match llamada::proceso_dar_manija(self.en_bruto(), manija.en_bruto(), derechos) {
+            Ok(nueva) => {
+                // La manija ya no es de este proceso: no se cierra al soltarla.
+                let _ = manija.soltar_sin_cerrar();
+                Ok(nueva)
+            }
+            Err(error) => Err((error, manija)),
+        }
     }
 
     /// Registra el ELF del programa para traducir direcciones a nombres en sus fallos.
@@ -678,41 +689,6 @@ impl Hilo {
 // ---------------------------------------------------------------------------
 
 impl Grupo {
-    /// Carga en este grupo el programa ELF que ocupa `[desplazamiento,
-    /// desplazamiento + largo)` de `memoria` y arranca su hilo principal
-    /// (`ProgramaCargar`). El programa recibe en su `Inicio`, además de su
-    /// proceso, su hilo y su espacio, una copia de cada manija de `adjuntas`
-    /// en ese orden (`Inicio::entregadas`); quien carga conserva las suyas.
-    pub fn cargar_programa(
-        &self,
-        memoria: &Memoria,
-        desplazamiento: u64,
-        largo: u64,
-        nombre: &str,
-        adjuntas: &[crate::canal::Adjunto<'_>],
-    ) -> Result<Proceso, Error> {
-        let manijas: Vec<interfaz::ManijaEnMensaje> = adjuntas
-            .iter()
-            .map(|a| interfaz::ManijaEnMensaje {
-                manija: a.manija.en_bruto(),
-                operacion: interfaz::MANIJA_DUPLICAR,
-                derechos: a.derechos,
-                tipo: 0,
-            })
-            .collect();
-        let argumentos = interfaz::ArgumentosPrograma {
-            memoria: memoria.en_bruto(),
-            _relleno: 0,
-            desplazamiento,
-            largo,
-            nombre: nombre.as_ptr() as u64,
-            largo_nombre: nombre.len() as u64,
-            manijas: manijas.as_ptr() as u64,
-            cantidad_manijas: manijas.len() as u64,
-        };
-        Ok(Proceso(envolver(llamada::programa_cargar(self.en_bruto(), &argumentos)?)))
-    }
-
     /// Crea un grupo dentro de este.
     pub fn crear_hijo(&self, opciones: u32) -> Result<Grupo, Error> {
         Ok(Grupo(envolver(llamada::grupo_crear(

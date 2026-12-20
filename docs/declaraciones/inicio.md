@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -95,6 +95,14 @@ por el código de salida del hijo.
   esperado y envío de todo o nada, `CanalLlamar`, puertos con paquetes de
   usuario y esperas asíncronas en los modos `UNA_VEZ`, `NIVEL`, `BORDE` y
   `ACTIVIDAD`, cancelación, eventos, pares de eventos, `ObjetoEsperarVarios`.
+- `cargador dinámico`: `ProcesoCargar` del cargador dinámico en un proceso
+  vacío (y el rechazo de un programa con intérprete), `ProcesoDarManija` (y el
+  rechazo sin `TRANSFERIR`), y `prueba-dinamica.elf` arrancado con
+  `biblioteca::lanzar` (que carga el intérprete que pide) junto con
+  `libprueba.so` y un canal de informe:
+  muestra cada comprobación que el programa hizo desde adentro, exige que
+  todas digan `bien`, código de salida 0 y los finalizadores en orden
+  (`fin programa` y después `fin biblioteca`). Ver `prueba-dinamica`.
 - `avisos`: manejador con pila alterna, envío a un hilo y a un proceso,
   máscaras, pendientes y `AvisoTomar`, entrega a un hilo que corre,
   `Interrumpido` en cada tipo de espera, `AvisoVolver` con `rax` cambiado,
@@ -118,11 +126,12 @@ por el código de salida del hijo.
   borrada (siempre, aunque falle algo en medio), los errores de la interfaz y
   el estado vectorial intacto a través del firmware. Detalle en la
   declaración `efi`.
-- `politica_energia`: `ProgramaCargar` con rechazos (ELF inválido con un
-  canal adjunto que sigue siendo del llamador, largo fuera de la memoria,
-  nombre vacío); carga `politica-energia.elf` del paquete en el grupo raíz
-  entregándole su canal de control y recursos derivados de `Energia` y
-  `Acpi`, y lo ejercita por su canal: configuración inicial igual a
+- `politica_energia`: rechazos de `lanzar` y `ProcesoCargar` (ELF inválido
+  con la copia de un canal, que sigue siendo del llamador; largo y
+  desplazamiento fuera de la memoria; largo 0; nombre vacío); lanza
+  `politica-energia.elf` del paquete con `biblioteca::lanzar` en el grupo
+  raíz, entregándole su canal de control (`papel::CANAL`) y recursos
+  derivados de `Energia` y `Acpi` (`papel::RECURSO`), y lo ejercita por su canal: configuración inicial igual a
   `Config::POR_OMISION` y política del núcleo igual a la que pidió; cada
   perfil (ahorro, rendimiento, fijo, equilibrado) leído de vuelta en
   `EnergiaInfo` y un perfil inválido rechazado; cada clave fijada, leída y
@@ -207,8 +216,9 @@ mide.
 - **`politica_energia` va después de `plataforma`**: la prueba de frecuencia
   de `plataforma` cambia y restaura la política del núcleo antes de que el
   servicio la tome; desde que el servicio corre, la política la pide él.
-  `inicio` toma los archivos del paquete (`tomar_programas`) después de la
-  sección `arranque`, que los lista.
+  Los archivos del paquete se quedan en el `Inicio` todo el programa: los
+  usan, por nombre, `cargador dinámico`, `politica_energia`, `fat` y
+  `administrador`; ninguna sección los toma.
 - **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.

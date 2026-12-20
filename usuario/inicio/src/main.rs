@@ -39,7 +39,6 @@ fn principal(mut inicio: Inicio) -> i64 {
     // Lo que dice el mensaje inicial se comprueba antes de tomar las manijas.
     pruebas::arranque::ejecutar(&mut informe, &inicio);
     let ctx = Ctx::nuevo(inicio.tomar_grupo_raiz(), inicio.tomar_recurso_raiz());
-    let programas = inicio.tomar_programas();
 
     pruebas::manijas::ejecutar(&mut informe);
     pruebas::tiempo::ejecutar(&mut informe);
@@ -47,6 +46,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::tareas::ejecutar(&mut informe, &ctx);
     pruebas::sincronizacion::ejecutar(&mut informe, &ctx);
     pruebas::comunicacion::ejecutar(&mut informe);
+    pruebas::dinamico::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::avisos::ejecutar(&mut informe);
     pruebas::excepciones::ejecutar(&mut informe, &ctx);
     pruebas::huesped::ejecutar(&mut informe, &ctx);

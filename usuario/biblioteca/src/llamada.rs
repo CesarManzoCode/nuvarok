@@ -18,12 +18,13 @@ use core::sync::atomic::AtomicU32;
 
 pub use comun::llamadas::Error;
 use comun::llamadas::{
-    self as interfaz, ArgumentosCarga, ArgumentosProceso, ArgumentosPrograma, Cache, ClasePlanificacion, ConfigContadores,
-    ElementoEspera, EstadoHuesped, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo, InfoManija,
-    InfoPantalla, InfoProceso, InfoRegion, Instante, Llamada, LlamadaCanal, ManijaEnMensaje,
-    MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria,
-    OperacionPaginador, Paquete, PlataformaInterrupcion, PoliticaFrecuencia, SalidaHuesped,
-    SalidaInvitado, Suspension, TipoRecurso, resultado, GuidEfi, InfoVariablesEfi, NombreVariableEfi,
+    self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores,
+    ElementoEspera, EstadoHuesped, GuidEfi, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo,
+    InfoManija, InfoPantalla, InfoProceso, InfoRegion, InfoVariablesEfi, Instante, Llamada,
+    LlamadaCanal, ManijaEnMensaje, MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion,
+    NombreVariableEfi, OperacionMemoria, OperacionPaginador, Paquete, PlataformaInterrupcion,
+    PoliticaFrecuencia, ProgramaCargado, PruebaDepurador, SalidaHuesped, SalidaInvitado, Suspension,
+    TipoRecurso, resultado,
 };
 
 /// Manija en bruto, tal como la ve el núcleo.
@@ -2065,59 +2066,48 @@ pub fn efi_variables_info(recurso: Bruta, atributos: u32) -> Result<InfoVariable
 }
 
 // ---------------------------------------------------------------------------
-// Programas
+// Carga de programas y paso de manijas
 // ---------------------------------------------------------------------------
 
-/// Carga un programa ELF desde una memoria y arranca su hilo principal con un
-/// `MensajeInicial` (`ProgramaCargar`). Devuelve la manija del proceso.
-pub fn programa_cargar(grupo: Bruta, argumentos: &ArgumentosPrograma) -> Result<Bruta, Error> {
-    sys!(Llamada::ProgramaCargar, grupo as u64, dir(argumentos)).manija()
-}
-
-// ---------------------------------------------------------------------------
-// Programas y avisos de aparatos
-// ---------------------------------------------------------------------------
-
-/// Carga un ELF de una memoria en un proceso nuevo del grupo, sin arrancarlo.
-/// Devuelve el proceso y su hilo principal; el núcleo llena la salida de
-/// `argumentos` (base, entrada, pila, página de tiempo y espacio).
+/// Carga en el espacio de `proceso` el ELF static-pie que ocupa
+/// `[desplazamiento, desplazamiento + largo)` de `memoria` (base aleatoria,
+/// reubicaciones, pila, página de tiempo y símbolos; la memoria la paga el
+/// grupo de `proceso`). No crea ni arranca hilos.
 pub fn proceso_cargar(
-    grupo: Bruta,
+    proceso: Bruta,
     memoria: Bruta,
-    argumentos: &mut ArgumentosCarga,
-) -> Result<(Bruta, Bruta), Error> {
-    let (proceso, hilo) = sys!(
+    desplazamiento: u64,
+    largo: u64,
+) -> Result<ProgramaCargado, Error> {
+    let mut cargado = ProgramaCargado::default();
+    sys!(
         Llamada::ProcesoCargar,
-        grupo as u64,
+        proceso as u64,
         memoria as u64,
-        dir_mut(argumentos)
+        desplazamiento,
+        largo,
+        dir_mut(&mut cargado)
     )
-    .par()?;
-    Ok((
-        Bruta::try_from(proceso).map_err(|_| Error::Interno)?,
-        Bruta::try_from(hilo).map_err(|_| Error::Interno)?,
-    ))
+    .nada()?;
+    Ok(cargado)
 }
 
-/// Mueve una manija propia a la tabla de otro proceso. Devuelve su valor allá.
-/// Si falla, el error trae el valor nuevo con que la manija volvió a la tabla
-/// propia (0 si se cerró).
-pub fn proceso_manija_dar(
-    proceso: Bruta,
-    manija: Bruta,
-    derechos: u32,
-) -> Result<Bruta, (Error, Bruta)> {
-    let r = sys!(
-        Llamada::ProcesoManijaDar,
+/// Mueve `manija` a la tabla de `proceso` con `derechos` (o
+/// `derechos::MISMOS`) y devuelve cómo se llama allí. Si falla, la manija
+/// sigue siendo de este proceso con el mismo valor.
+pub fn proceso_dar_manija(proceso: Bruta, manija: Bruta, derechos: u32) -> Result<Bruta, Error> {
+    sys!(
+        Llamada::ProcesoDarManija,
         proceso as u64,
         manija as u64,
         derechos as u64
-    );
-    match r.manija() {
-        Ok(m) => Ok(m),
-        Err(e) => Err((e, Bruta::try_from(r.rdx).unwrap_or(0))),
-    }
+    )
+    .manija()
 }
+
+// ---------------------------------------------------------------------------
+// Avisos de aparatos
+// ---------------------------------------------------------------------------
 
 /// Suscribe un puerto a los avisos de aparatos. Devuelve la generación actual.
 pub fn aparato_eventos(recurso: Bruta, puerto: Bruta, clave: u64) -> Result<u64, Error> {

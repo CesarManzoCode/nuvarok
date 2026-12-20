@@ -1,0 +1,15 @@
+[package]
+name = "prueba-dinamica-biblioteca"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Biblioteca compartida de prueba del cargador dinámico (`libprueba.so`).
+# Cargo no sabe producir bibliotecas compartidas para `x86_64-unknown-none`,
+# así que se compila como ejecutable sin entrada y `build.rs` le pide al
+# enlazador un objeto compartido (ver la declaración `prueba-dinamica`).
+[[bin]]
+name = "libprueba"
+path = "src/main.rs"
+test = false
+bench = false

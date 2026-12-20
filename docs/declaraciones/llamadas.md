@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/llamadas/
 depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
-errores: [E-NUEVO-aparatos-2]
+errores: [E-024]
 zonas_protegidas:
   - ruta: nucleo/src/llamadas/despacho.rs
     huella: ""
@@ -29,9 +29,7 @@ su código ([D-035](../decisiones/D-035.md)).
 ### Base (`llamadas`)
 - `Salida { Valores(rax, rdx), MarcoCambiado }`, `Resultado`, `Manejador`,
   `argumentos`, `a_u32`, `a_largo`, `dejar_resultado` (tras un error deja
-  `rdx` como lo puso el manejador: `BuferChico` le da sentido, y también
-  `ProcesoManijaDar`, que ahí deja el valor nuevo de la manija que no pudo
-  dar).
+  `rdx` como lo puso el manejador: solo `BuferChico` le da sentido).
 - `acotar_indice(indice, largo) -> usize`: `indice` si es menor que `largo`,
   0 si no, sin salto (`cmp`/`sbb`); se usa tras comprobar un índice de usuario.
 - `usuario`: ver la declaración de [nucleo](nucleo.md).
@@ -80,11 +78,6 @@ su código ([D-035](../decisiones/D-035.md)).
   `PuertoCrear` (opciones 0), `PuertoEsperar` (`LEER`; comprueba el búfer
   antes de sacar paquetes), `PuertoEncolar` (`ESCRIBIR`; el tipo queda
   `USUARIO`), `EventoCrear`, `ParEventosCrear`.
-- `programas.rs`: `ProgramaCargar` (grupo con `ADMINISTRAR`, memoria con
-  `LEER`; lee y valida los argumentos y copia el ELF antes de cargar; la
-  carga la hace `programas`, ver su declaración). La manija del proceso entra
-  en la tabla del llamador antes de arrancar el hilo; si no cabe, el programa
-  no corre.
 - `avisos.rs`: `AvisoConfigurar`, `AvisoMascara` (máscara anterior en
   `rdx`), `AvisoEnviar` y
   `AvisoEnviarProceso` (`AVISAR`; remitente = hilo actual), `AvisoVolver`,
@@ -92,12 +85,12 @@ su código ([D-035](../decisiones/D-035.md)).
   (`AVISAR`), `RangoReparo`, `ProcesoCanalExcepciones` (depurador: `DEPURAR`;
   normal: `ADMINISTRAR`), `HiloCanalExcepciones` y `GrupoCanalExcepciones`
   (`ADMINISTRAR`).
-- `efi.rs`: `EfiVariableLeer` (233; bytes en `rax`, atributos en `rdx`; si no
-  cabe, `BuferChico` con el tamaño en `rdx`), `EfiVariableEscribir` (234),
-  `EfiVariableSiguiente` (235; anterior con `largo_nombre = 0` da la
+- `efi.rs`: `EfiVariableLeer` (bytes en `rax`, atributos en `rdx`; si no
+  cabe, `BuferChico` con el tamaño en `rdx`), `EfiVariableEscribir`,
+  `EfiVariableSiguiente` (anterior con `largo_nombre = 0` da la
   primera; unidades del nombre en `rax`, GUID escrito aparte; si no cabe,
   `BuferChico` con las unidades en `rdx`; `NoEncontrado` al terminar),
-  `EfiVariableBorrar` (236) y `EfiVariablesInfo` (237). Todas exigen el
+  `EfiVariableBorrar` y `EfiVariablesInfo`. Todas exigen el
   recurso `VariablesEfi` antes de leer nada de usuario; el nombre llega en
   `NombreVariableEfi` (largo en unidades UTF-16, sin el 0 final), y nombre y
   datos se copian al núcleo antes de llamar a `efi` (declaración `efi`).
@@ -116,9 +109,9 @@ contratos.
 - Ninguna copia a usuario con un `Candado` tomado.
 - Un manejador que devuelve `BuferChico` escribe `marco.rdx` antes. Todo
   manejador cuyo error dice algo en `rdx` lo escribe antes del primer `?`: en
-  la entrada, `rdx` es el tercer argumento (E-NUEVO-aparatos-2).
+  la entrada, `rdx` es el tercer argumento (E-024).
 - Una estructura nueva de la interfaz que se copia entre usuario y núcleo
-  (como `ArgumentosCarga`) entra en la lista de `Plano` de
+  (como `ProgramaCargado`) entra en la lista de `Plano` de
   `llamadas/usuario.rs`; si no, `usuario::leer`/`escribir` no compilan.
 - Un valor de éxito en `rax` nunca usa el bit 63 (se leería como error); lo
   que puede ocupar los 64 bits, como las máscaras de avisos, vuelve en `rdx`

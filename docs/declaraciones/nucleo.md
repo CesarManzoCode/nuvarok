@@ -76,7 +76,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
 | `depurador/` | `depurador` | paradas con monitor mínimo o gdb remoto por el serie, puntos de parada de software y de hardware, paso a paso |
-| `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de programas pedida con `ProgramaCargar` |
+| `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de un static-pie en otro proceso (`ProcesoCargar`) |
 | `azar.rs` | `azar` | generador aleatorio criptográfico |
 | `virtualizacion/` | `virtualizacion` | AMD-V con tablas anidadas |
 
@@ -212,12 +212,11 @@ todavía no tienen declaración propia. Los nombres son exactos.
   y `avisos::RangosReparo` (`const fn nuevo()`; hasta 16 rangos). `Proceso` guarda
   `canales_excepcion()` y `rangos_reparo()`; `Hilo` y `Grupo` guardan `canales_excepcion()`.
 - `objetos::Canal::escribir_nucleo(bytes: Vec<u8>, manijas: Vec<(Arc<dyn Objeto>, u32)>) -> Result<(), Error>`
-  para mensajes que arma el núcleo (excepciones, mensaje inicial), y
-  `escribir_nucleo_en_vuelo(bytes, Vec<ManijaEnVuelo>)` cuando las manijas ya
-  están en vuelo (las que entrega `ProgramaCargar`).
+  para mensajes que arma el núcleo (excepciones, mensaje inicial).
 - `memoria::ObjetoMemoria::nueva_anonima_de(tamano, redimensionable, Option<Arc<Grupo>>)`:
   memoria anónima cargada a un grupo dado y no al del proceso actual (la usa
-  `programas` para que la imagen de un programa cargado la pague su grupo).
+  `programas` para que la imagen que pone `ProcesoCargar` la pague el grupo
+  del proceso cargado).
 - `objetos::Recurso` (tipo `TipoRecurso`) es el recurso privilegiado; `Recurso::raiz()` crea el raíz;
   `objetos::recurso::exigir(manija, TipoRecurso) -> Result<Arc<Recurso>, Error>` lo comprueba para cada llamada
   privilegiada (vale el raíz o uno derivado de ese tipo). `RecursoDerivar` está en `llamadas/objetos.rs`.
@@ -238,6 +237,18 @@ arriba y la declaración de su pieza.
 
 ## No tocar sin revisar
 - `comun/src/llamadas.rs`: interfaz estable; cambiarla cambia a todos los programas.
+  El 2026-12-19 se agregaron al final, sin mover nada, las llamadas
+  `EfiVariableLeer` (233), `EfiVariableEscribir` (234), `EfiVariableSiguiente`
+  (235), `EfiVariableBorrar` (236), `EfiVariablesInfo` (237) (ver `efi`),
+  `DepuradorProbar` (238) (ver `depurador`), `ProcesoCargar` (239) y
+  `ProcesoDarManija` (240) (el mecanismo único de carga y paso de manijas; ver
+  `programas` y `tareas`) y `AparatoEventos` (241) (ver `aparatos`), con
+  `CANTIDAD_LLAMADAS` = 242; el recurso `TipoRecurso::VariablesEfi` (12); la
+  señal `senales::RETIRADO` (bit 11); el paquete `paquete::APARATO` (9); los
+  papeles `CANAL` (8), `RECURSO` (9), `EJECUTABLE` (10) y `BIBLIOTECA` (11);
+  `ProgramaCargado`, `MAX_BYTES_PROGRAMA`, `EntornoDinamico` con
+  `VERSION_ENTORNO_DINAMICO` y `RESERVA_BLOQUE_HILO` (ver
+  `cargador-dinamico`), y los campos `retirado` y `padre` de `InfoAparato`.
 - `comun/src/arranque.rs`: contrato cargador-núcleo.
 - `nucleo/enlace.ld`: el cargador lee sus segmentos y símbolos.
 - Los desplazamientos de `DatosCpu` usados por el ensamblador.

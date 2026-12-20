@@ -1,6 +1,6 @@
 //! Carga de programas: el primero (`inicio`) desde el paquete de arranque, y
-//! los que pide un programa con `ProgramaCargar` desde un objeto de memoria.
-//! Declaración: `docs/declaraciones/programas.md`.
+//! cualquier otro en el espacio de un proceso que pide un programa con
+//! `ProcesoCargar` (`cargar_en`). Declaración: `docs/declaraciones/programas.md`.
 //!
 //! `iniciar` toma el primer archivo del paquete (`inicio.elf`, que el cargador
 //! pone siempre primero), valida su ELF (`imagen`), arma su proceso en el
@@ -22,11 +22,12 @@
 //! del paquete retenido.
 //!
 //! # Otros programas (`ProcesoCargar`)
-//! `cargar` arma con las mismas reglas (misma validación, base aleatoria,
-//! reubicaciones, pila, página de tiempo y símbolos) un programa cuyo ELF le
-//! da un programa en memoria, en el grupo que este elija, sin mensaje inicial
-//! y sin arrancarlo: quien llama arma el mensaje inicial que quiera, le da el
-//! canal con `ProcesoManijaDar` y lo arranca con `ProcesoIniciar`.
+//! `cargar_en` pone un static-pie en el espacio de un proceso ya creado con
+//! las mismas reglas (misma validación, base aleatoria, reubicaciones, pila,
+//! página de tiempo y símbolos), con la memoria cargada al grupo de ese
+//! proceso. No crea hilos, canales ni manijas: quien carga arma el mensaje
+//! inicial, se lo da con `ProcesoDarManija` y arranca el hilo con
+//! `ProcesoIniciar` (en la biblioteca de usuario, `lanzar`).
 //!
 //! # Orden en el arranque
 //! Después de `tareas::iniciar()` y de `tareas::iniciar_cpu()` en la CPU de
@@ -45,11 +46,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use comun::arranque::{InfoArranque, LARGO_NOMBRE, MAX_PROGRAMAS, Programa};
 use comun::elf::Elf;
-use comun::llamadas::Error;
+use comun::llamadas::{Error, MAX_BYTES_PROGRAMA};
 
-use crate::memoria::{self, DirFisica, PAGINA};
-use crate::objetos::ManijaEnVuelo;
-use crate::tareas::{Grupo, Proceso};
+use crate::memoria::{self, DirFisica, ObjetoMemoria, PAGINA};
+use crate::tareas::Proceso;
+
+pub(crate) use carga::Imagen;
 
 /// Nombre que el cargador da al primer programa del paquete.
 pub const NOMBRE_INICIO: &str = "inicio.elf";
@@ -90,28 +92,49 @@ pub fn iniciar(info: &InfoArranque) -> Result<(), Error> {
     preparado.arrancar()
 }
 
-/// Carga un programa pedido con `ProgramaCargar`: valida el ELF de `datos`,
-/// arma su proceso `nombre` en `grupo` y le entrega, después de su proceso,
-/// su hilo y su espacio, las manijas que saca `tomar` (se llama solo cuando
-/// el ELF ya se validó y el proceso está armado). `antes_de_arrancar` recibe
-/// el proceso listo y puede impedir el arranque devolviendo un error (quien
-/// llama pone ahí la manija del proceso en su tabla). Todo rechazo queda en
-/// el registro con su motivo.
-pub fn cargar(
-    datos: &[u8],
-    nombre: &str,
-    grupo: &Arc<Grupo>,
-    tomar: impl FnOnce() -> Result<Vec<ManijaEnVuelo>, Error>,
-    antes_de_arrancar: impl FnOnce(&Arc<Proceso>) -> Result<(), Error>,
-) -> Result<Arc<Proceso>, Error> {
-    let preparado = carga::preparar_programa(datos, nombre, grupo, tomar)?;
-    let proceso = preparado.proceso().clone();
-    if let Err(error) = antes_de_arrancar(&proceso) {
-        preparado.descartar(error);
-        return Err(error);
+/// Carga en el espacio de `proceso` el ELF static-pie que ocupa
+/// `[desplazamiento, desplazamiento + largo)` de `memoria` (`ProcesoCargar`),
+/// con las mismas reglas y la misma carga que `inicio` (`imagen::validar`,
+/// `carga::cargar_imagen`): base aleatoria, reubicaciones, W^X, RELRO, pila,
+/// página de tiempo y símbolos. La memoria que ocupa la paga el grupo del
+/// proceso cargado. No crea hilos. `largo` 0 es `ArgumentoInvalido`; un rango
+/// fuera de la memoria o más largo que `MAX_BYTES_PROGRAMA`, `FueraDeRango`.
+/// Si falla, lo ya mapeado queda en el espacio del proceso (quien llama decide
+/// si lo termina) y el motivo queda en el registro.
+pub(crate) fn cargar_en(
+    proceso: &Arc<Proceso>,
+    memoria: &ObjetoMemoria,
+    desplazamiento: u64,
+    largo: u64,
+) -> Result<Imagen, Error> {
+    let nombre = proceso.nombre();
+    let fin = desplazamiento.checked_add(largo);
+    if largo == 0 || largo > MAX_BYTES_PROGRAMA || fin.is_none_or(|fin| fin > memoria.tamano()) {
+        crate::error!(
+            "programas: ProcesoCargar para «{nombre}» con {largo} bytes desde {desplazamiento} (la memoria tiene {}, el máximo es {MAX_BYTES_PROGRAMA})",
+            memoria.tamano()
+        );
+        return Err(if largo == 0 { Error::ArgumentoInvalido } else { Error::FueraDeRango });
     }
-    preparado.arrancar()?;
-    Ok(proceso)
+    // `largo <= MAX_BYTES_PROGRAMA`, que cabe en `usize`.
+    let mut datos: Vec<u8> = Vec::new();
+    datos.try_reserve_exact(largo as usize).map_err(|_| Error::SinMemoria)?;
+    datos.resize(largo as usize, 0);
+    memoria.leer(desplazamiento, &mut datos)?;
+    let elf = Elf::leer(&datos).map_err(|e| imagen::invalido(nombre, format_args!("no es un ELF válido: {e}")))?;
+    let plan = imagen::validar(&elf, nombre)?;
+    let cargada = carga::cargar_imagen(&plan, proceso, proceso.espacio(), Some(proceso.grupo().clone()))?;
+    crate::info!(
+        "programas: ProcesoCargar puso «{nombre}» en {:#x}: imagen de {} KiB en {} segmentos, {} reubicaciones, entrada {:#x}, pila {:#x}..{:#x}",
+        cargada.base,
+        cargada.tamano_imagen >> 10,
+        plan.segmentos.len(),
+        plan.reubicaciones,
+        cargada.entrada,
+        cargada.pila,
+        cargada.tope_pila
+    );
+    Ok(cargada)
 }
 
 /// Bytes que el cargador reservó para un archivo del paquete: páginas

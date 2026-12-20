@@ -17,6 +17,16 @@
 //!
 //! El hilo principal usa un bloque estático que `entrada` instala al arrancar.
 //!
+//! En un programa que arrancó el cargador dinámico (`dinamico`), el bloque
+//! del hilo principal va en el puntero de hilo que preparó el cargador, y en
+//! cada hilo nuevo se reservan bajo el bloque los bloques de TLS de todos los
+//! módulos (convención de TLS de x86-64: el puntero de hilo apunta al bloque,
+//! `fs:[0]` lo contiene y los datos locales de cada módulo quedan debajo):
+//!
+//! ```text
+//! | guarda | pila ... | TLS de los módulos | bloque | (resto de la alineación)
+//! ```
+//!
 //! # Almacenamiento local
 //! `Local<T>` da un valor de `T` por hilo, creado la primera vez que el hilo
 //! lo usa y destruido cuando el hilo termina. Cada hilo dispone de `RANURAS`
@@ -35,6 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsiz
 use comun::llamadas::{Error, Llamada, PLAZO_INFINITO, mapeo, propiedad, senales};
 
 use crate::avisos;
+use crate::dinamico;
 use crate::llamada::{self, Bruta};
 use crate::manija::Hilo;
 use crate::memoria::{self, TAMANO_PAGINA};
@@ -83,8 +94,11 @@ impl Bloque {
     }
 }
 
-/// Bloque del hilo principal.
+/// Bloque del hilo principal (sin cargador dinámico).
 static BLOQUE_PRINCIPAL: Bloque = Bloque::nuevo();
+
+// El bloque cabe en lo que el cargador dinámico deja sobre el puntero de hilo.
+const _: () = assert!(mem::size_of::<Bloque>() <= dinamico::RESERVA);
 
 /// `true` cuando el hilo principal ya instaló su bloque (y, por tanto, todos
 /// los hilos de la biblioteca tienen el suyo).
@@ -98,12 +112,29 @@ pub(crate) fn iniciar_principal() -> Result<(), Error> {
         return Ok(());
     }
     let manija = llamada::hilo_actual()?;
-    let direccion = &BLOQUE_PRINCIPAL as *const Bloque as usize;
-    BLOQUE_PRINCIPAL.propio.store(direccion, Ordering::Relaxed);
-    BLOQUE_PRINCIPAL.manija.store(manija, Ordering::Relaxed);
+    // Con cargador dinámico, el bloque va en el puntero de hilo que él
+    // preparó (los bloques de TLS de los módulos quedan debajo); si no, en el
+    // bloque estático.
+    let bloque: &Bloque = match dinamico::tp_principal() {
+        Some(tp) => {
+            // SEGURIDAD: el cargador dinámico deja `RESERVA_BLOQUE_HILO` bytes
+            // en cero desde `tp`, alineados a 64, para el bloque del hilo
+            // principal (cabe: ver la comprobación al compilar de abajo); el
+            // hilo principal es el único que corre todavía y el bloque vive
+            // todo el proceso.
+            unsafe {
+                ptr::write(tp as *mut Bloque, Bloque::nuevo());
+                &*(tp as *const Bloque)
+            }
+        }
+        None => &BLOQUE_PRINCIPAL,
+    };
+    let direccion = bloque as *const Bloque as usize;
+    bloque.propio.store(direccion, Ordering::Relaxed);
+    bloque.manija.store(manija, Ordering::Relaxed);
     let base = (direccion as u64).to_ne_bytes();
     if let Err(e) = llamada::objeto_escribir_propiedad(manija, propiedad::BASE_FS, &base) {
-        BLOQUE_PRINCIPAL.manija.store(0, Ordering::Relaxed);
+        bloque.manija.store(0, Ordering::Relaxed);
         let _ = llamada::manija_cerrar(manija);
         return Err(e);
     }
@@ -278,7 +309,19 @@ pub fn crear(
         .max(PILA_MINIMA)
         .checked_next_multiple_of(TAMANO_PAGINA)
         .ok_or(Error::FueraDeRango)?;
-    let total = util.checked_add(GUARDA).ok_or(Error::FueraDeRango)?;
+    // Con cargador dinámico, bajo el bloque van los bloques de TLS de los
+    // módulos y el bloque se alinea a lo que pide el TLS.
+    let (tls_tamano, tls_alineacion) = dinamico::tls();
+    let tamano_bloque = mem::size_of::<Bloque>().next_multiple_of(64);
+    let extra = tls_tamano
+        .checked_add(tamano_bloque)
+        .and_then(|n| n.checked_add(tls_alineacion))
+        .and_then(|n| n.checked_next_multiple_of(TAMANO_PAGINA))
+        .ok_or(Error::FueraDeRango)?;
+    let total = util
+        .checked_add(GUARDA)
+        .and_then(|n| n.checked_add(extra))
+        .ok_or(Error::FueraDeRango)?;
 
     let region = memoria::mapear_anonima(total, mapeo::LEER | mapeo::ESCRIBIR)?;
     let base = region.direccion();
@@ -286,13 +329,17 @@ pub fn crear(
     // nadie la usa; quitarle los permisos no invalida ninguna referencia.
     unsafe { memoria::proteger(base, GUARDA, 0)? };
 
-    let tamano_bloque = mem::size_of::<Bloque>().next_multiple_of(64);
-    let bloque = base + total - tamano_bloque;
+    let bloque = (base + total - tamano_bloque) & !(tls_alineacion - 1);
+    let tope_pila = bloque - tls_tamano;
+    // SEGURIDAD: `[tope_pila, bloque + 8)` está dentro de la región recién
+    // mapeada (se reservó `extra` para el TLS, el bloque y la alineación), en
+    // cero, y nadie más la conoce; `bloque` está alineado a `tls_alineacion`.
+    unsafe { dinamico::tls_iniciar(bloque) };
     let contenido = Bloque::nuevo();
     contenido.propio.store(bloque, Ordering::Relaxed);
     // SEGURIDAD: `bloque` está dentro de la región recién mapeada con lectura y
-    // escritura, alineado a 64 (la base y el total son múltiplos de página y
-    // el tamaño del bloque lo es de 64), y ningún otro código la conoce todavía.
+    // escritura, alineado a 64 (al menos), con `tamano_bloque` bytes hasta el
+    // final de la región, y ningún otro código lo conoce todavía.
     unsafe { ptr::write(bloque as *mut Bloque, contenido) };
 
     // SEGURIDAD: la manija que devuelve `hilo_crear` es nueva y nadie más la cierra.
@@ -311,12 +358,12 @@ pub fn crear(
         compartido: Arc::clone(&compartido),
     }));
     // SEGURIDAD: `entrada_hilo` es una `extern "C" fn(u64, u64) -> !` de este
-    // programa; la pila termina justo bajo el bloque del hilo y es de uso
-    // exclusivo suyo; `arg0` es el puntero que `entrada_hilo` reconstruye.
+    // programa; la pila termina justo bajo el TLS y el bloque del hilo y es de
+    // uso exclusivo suyo; `arg0` es el puntero que `entrada_hilo` reconstruye.
     let inicio = unsafe {
         hilo.iniciar(
             entrada_hilo as *const () as u64,
-            bloque as u64,
+            tope_pila as u64,
             lanzamiento as u64,
             0,
         )

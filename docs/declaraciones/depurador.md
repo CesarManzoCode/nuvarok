@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/depurador/
 depende_de: [comun, sinc, cpu, memoria, reloj, consola, registro, opciones, fallos]
 decisiones: [D-011, D-029, D-035, D-045]
-errores: [E-NUEVO-depuracion-1]
+errores: [E-022]
 zonas_protegidas:
   - ruta: nucleo/src/depurador/mod.rs#parar
     huella: ""
@@ -63,7 +63,7 @@ Escrito aquí, sin código de Linux ni de gdb ([D-011](../decisiones/D-011.md),
   reconoce como fin del paso y la parada termina (no se entrega al programa).
   Regla general: todo lo que el depurador enciende (TF, puntos, la pausa) lo
   apaga él mismo en cualquier modo en que termine
-  ([E-NUEVO-depuracion-1](../errores/E-NUEVO-depuracion-1.md)).
+  ([E-022](../errores/E-022.md)).
 - **Monitor**: órdenes de una línea por el serie, con eco; respuestas en la
   pantalla y en el serie. Al detenerse muestra la razón, `rip` con símbolo,
   registros (más CR0, CR2, CR3, CR4 y los puntos de hardware), la cadena de

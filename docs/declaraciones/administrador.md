@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/administrador
 depende_de: [comun, biblioteca, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-035, D-045, D-009]
-errores: [E-NUEVO-aparatos-1]
+errores: [E-023]
 zonas_protegidas:
   - ruta: usuario/administrador/src/main.rs#obtener
     huella: ""
@@ -31,8 +31,8 @@ Investigación: [I-020](../investigacion/externa/I-020.md).
 ## Qué hace y qué promete
 
 ### Arranque
-Lo lanza `inicio` con `biblioteca::lanzar` (`ProcesoCargar`,
-`ProcesoManijaDar`, `ProcesoIniciar`). Su mensaje inicial trae, además de lo
+Lo lanza `inicio` con `biblioteca::lanzar` (`ProcesoCrear`, `ProcesoCargar`,
+`HiloCrear`, `ProcesoDarManija`, `ProcesoIniciar`). Su mensaje inicial trae, además de lo
 propio, dos manijas:
 - `papel::RECURSO` (índice `TipoRecurso::Aparatos`): el recurso de aparatos.
 - `papel::CANAL` con nombre `aparatos`: su primera conexión.

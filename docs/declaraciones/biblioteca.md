@@ -46,6 +46,11 @@ y lleva su comentario `// SEGURIDAD:`.
   (`canal_leer`, `canal_llamar`, `acpi_tabla`, `acpi_evaluar`,
   `efi_variable_leer`, `efi_variable_siguiente`) devuelven
   `ErrorBufer`, que además lleva lo que el núcleo dejó en `rdx`.
+- `proceso_cargar(proceso, memoria, desplazamiento, largo)` (`ProcesoCargar`,
+  devuelve `ProgramaCargado`) y `proceso_dar_manija(proceso, manija,
+  derechos)` (`ProcesoDarManija`); en `manija`, `Proceso::cargar` y
+  `Proceso::dar_manija(manija, derechos)`, que si el núcleo la rechaza
+  devuelve el error y la manija sin cerrar (sigue siendo de este proceso).
 - Las llamadas que no vuelven (`proceso_salir`, `hilo_salir`, `aviso_volver`)
   devuelven `!`; `energia_apagar` y `energia_reiniciar` devuelven el `Error`
   porque solo vuelven si fallan.
@@ -55,9 +60,7 @@ y lleva su comentario `// SEGURIDAD:`.
   `reemplazar`, `info`, `esperar`, `senalar`, `senalar_par`,
   `esperar_asincrono`, propiedades, `en_bruto`, `desde_bruto`,
   `soltar_sin_cerrar`.
-- `Proceso::dar_manija(manija, derechos)` (`ProcesoManijaDar`; si falla
-  devuelve la manija recuperada) y `Aparato::suscribir_eventos(recurso,
-  puerto, clave)` (`AparatoEventos`).
+- `Aparato::suscribir_eventos(recurso, puerto, clave)` (`AparatoEventos`).
 - Un tipo por cada `TipoObjeto` (`Proceso`, `Hilo`, `Espacio`, `Memoria`,
   `Canal`, `Puerto`, `Evento`, `ParEventos`, `Temporizador`, `Interrupcion`,
   `Aparato`, `DominioDma`, `Fijacion`, `Grupo`, `Paginador`, `Recurso`,
@@ -69,46 +72,68 @@ y lleva su comentario `// SEGURIDAD:`.
   `variable_efi_leer` (datos y atributos, con búfer que crece),
   `variable_efi_escribir`, `variable_efi_borrar`, `variables_efi` (todas,
   como `VariableEfi { nombre, guid }` con `texto()`) y `variables_efi_info`.
-- `Grupo::cargar_programa(memoria, desplazamiento, largo, nombre, adjuntas)
-  -> Proceso` (`ProgramaCargar`): envía una copia de cada manija de
-  `adjuntas` (`canal::Adjunto`), así que quien carga conserva las suyas pase
-  lo que pase; si quiere que solo el programa tenga una, suelta la suya
-  después. `llamada::programa_cargar(grupo, &ArgumentosPrograma)` es la
-  llamada en bruto.
 
 ### `entrada`
-- `programa!(principal)` define `_start(canal, base) -> !`. Si `rdi` y `rsi`
+- `programa!(principal)` define `_start(canal, base, entorno) -> !`. Primero
+  fija el `EntornoDinamico` si `rdx` no es 0 (ver `dinamico`). Si `rdi` y `rsi`
   tienen la forma de un arranque con mensaje inicial, lee del canal el
   `MensajeInicial` y las `ManijaInicial`, le deja la manija del espacio propio
   al asignador, instala el bloque del hilo principal y arma el `Inicio`.
-  Después llama a `principal(Inicio) -> i64` y termina el proceso con ese
+  Después llama a `principal(Inicio) -> i64`, corre los finalizadores de un
+  programa dinámico (`dinamico::finalizar`) y termina el proceso con ese
   código (`ProcesoSalir`).
 - Una incoherencia en el mensaje inicial (versión distinta, cantidades que no
   cuadran, falta el espacio propio) termina el programa con un pánico que dice
   qué se esperaba y qué llegó.
 - `Inicio` da las manijas por papel (`proceso`, `hilo`, `espacio`,
-  `grupo_raiz`, `recurso_raiz`, `registro_previo`, `programas`,
-  `entregadas`), las toma (`tomar_*`; `tomar_entregada(indice)` la entregada
-  con ese índice) y conserva las de papel desconocido en `otras`. Las de
-  `papel::ENTREGADA` (las que pasa quien carga el programa con
-  `ProgramaCargar`) llegan con cualquier tipo, en `ManijaSuelta`, por su
-  índice; una repetida va a `otras`.
   `grupo_raiz`, `recurso_raiz`, `registro_previo`, `programas`), las toma
   (`tomar_*`) y conserva las de papel desconocido en `otras`.
   `tomar_papel(papel, nombre)` saca de `otras` la primera con ese papel (y
-  ese nombre, si se da): así recibe un servicio las manijas `papel::RECURSO`
-  y `papel::CANAL` que le da quien lo lanza.
+  ese nombre, si se da): así recibe un programa las manijas que le da quien
+  lo lanza (`papel::CANAL`, `papel::RECURSO`…).
 
 ### `lanzar`
-- `lanzar(grupo, elf, largo_elf, nombre, entregas) -> Lanzado`: carga el
-  programa con `ProcesoCargar`, arma su `MensajeInicial` (proceso, hilo y
-  espacio propios, después cada `Entrega { manija, papel, indice, nombre }`
-  movida), lo escribe en un canal nuevo, le da el otro extremo con
-  `ProcesoManijaDar` y arranca el hilo con `ProcesoIniciar` (`rdi` = canal,
-  `rsi` = base), igual que el núcleo con `inicio`. Si algo falla, termina el
-  proceso. `Lanzado` trae el proceso, el hilo, la base y la entrada.
-- Los tamaños de `MensajeInicial` y `ManijaInicial` se comprueban al
-  compilar contra los que lee `programa!`.
+El único mecanismo con que un programa arranca otro (D-017, E-002); lo usan
+`inicio` (para `politica-energia`, `administrador` y el programa de prueba
+dinámico) y lo puede usar cualquier servicio.
+- `lanzar(grupo, nombre, programa: &Archivo, disponibles: &[Archivo],
+  entregas: Vec<Entrega>) -> Result<Lanzado, Fallo>`: crea el proceso en
+  `grupo`, que paga su memoria (`ProcesoCrear`); carga con `ProcesoCargar`
+  el programa o, si pide intérprete (`PT_INTERP`, leído con
+  `interprete_de`), el archivo de `disponibles` con ese nombre; crea el hilo
+  `principal` (`HiloCrear`); arma su `MensajeInicial` (proceso, hilo y
+  espacio propios; con intérprete, el programa con `papel::EJECUTABLE` y cada
+  otro disponible con `papel::BIBLIOTECA`, con derechos de solo leer y pasar;
+  después cada `Entrega { manija, papel, indice, nombre }` movida, en su
+  orden); lo escribe en un canal nuevo, le da el otro extremo con
+  `ProcesoDarManija` y arranca el hilo con `ProcesoIniciar` (`rdi` = canal,
+  `rsi` = base), igual que el núcleo con `inicio`.
+- `Archivo { nombre, memoria, desplazamiento, largo }` (`Archivo::entero`
+  toma la memoria entera). Con intérprete, el programa tiene que empezar en
+  el byte 0 de su memoria (si no, `ArgumentoInvalido`): se entrega entero.
+- Un nombre vacío es `ArgumentoInvalido` antes de crear nada. Si algo falla
+  después de crear el proceso, el proceso se termina sin haber corrido (con
+  el error, negativo, como código) y las entregas se cierran: quien quiera
+  conservar una manija entrega una copia.
+- `Lanzado { proceso, hilo, cargado: ProgramaCargado, interprete, manijas }`;
+  `Fallo { paso, error, detalle }` dice qué llamada falló y con qué.
+- `bytes_mensaje(pagina_tiempo, base, &[(papel, indice, nombre)])` arma los
+  bytes de un mensaje inicial (también lo usa el cargador dinámico para el
+  programa que carga) y `leer_archivo(memoria)` lee una memoria entera. Los
+  tamaños de `MensajeInicial` y `ManijaInicial` se comprueban al compilar
+  contra los que lee `programa!`.
+
+### `dinamico`
+- Lo que el cargador dinámico le pasa a un programa enlazado con bibliotecas
+  (`EntornoDinamico` de `comun::llamadas`, en `rdx` al arrancar; un
+  static-pie recibe 0). `fijar` lo valida (versión, alineación potencia de
+  dos de al menos 64, tamaño múltiplo de la alineación, puntero de hilo
+  alineado) y termina con un pánico que dice qué no cuadra.
+- `presente()`, `tp_principal()`, `tls() -> (tamaño, alineación)` (`(0, 64)`
+  sin entorno), `tls_iniciar(tp)` (`unsafe`: copia las imágenes iniciales de
+  TLS bajo `tp`), `finalizar()` (corre los finalizadores de todos los
+  módulos una sola vez) y `RESERVA` (= `RESERVA_BLOQUE_HILO`, 512 bytes; una
+  comprobación al compilar exige que el bloque del hilo quepa).
 
 ### `memoria`
 - `#[global_allocator]` propio: pide regiones de 1 MiB al núcleo
@@ -129,8 +154,13 @@ y lleva su comentario `// SEGURIDAD:`.
   `Semaforo`.
 
 ### `hilo`
+- El bloque del hilo principal va en `dinamico::tp_principal()` si el
+  programa es dinámico (el cargador reservó ahí 512 bytes en cero, con el TLS
+  debajo) y en una variable estática si no.
 - `crear(nombre, pila_bytes, cierre)` mapea la pila con una página de guarda
-  debajo y el bloque del hilo en la cima, fija la base de FS del hilo con la
+  debajo y el bloque del hilo en la cima; en un programa dinámico, el bloque
+  queda alineado a la alineación del TLS, los bloques de TLS justo debajo
+  (`dinamico::tls_iniciar`) y la pila debajo de ellos. Fija la base de FS del hilo con la
   propiedad `BASE_FS` (no se usa `wrfsbase`), y lo arranca. `HiloUnido::unir`
   espera `TERMINADO`, lee el código y libera la pila; si se suelta sin unir, el
   hilo libera su propia pila al terminar.
@@ -199,7 +229,12 @@ sin reservar memoria, y termina el proceso con código -1.
     (`(manijas << 32) | bytes`).
   - El primer programa recibe `rdi` = canal con el `MensajeInicial` y `rsi` =
     base de carga; la biblioteca solo lee el canal si la base está alineada a
-    página y contiene a `_start`.
+    página y contiene a `_start`. `rdx` es 0 o la dirección de un
+    `EntornoDinamico`: el núcleo arranca los hilos con `rdx` en 0.
+- **Un programa dinámico tiene dos bibliotecas**: la suya y la del cargador
+  dinámico, cada una con su asignador y sus candados. Las funciones del
+  `EntornoDinamico` son código del cargador que corre con el bloque de hilo
+  del programa: no pueden reservar memoria ni tomar candados.
 - `tiempo::por_pagina()` dice si los relojes se leen de la página de tiempo o
   por llamada al núcleo (la usa `inicio` para explicar la contabilidad, E-020).
 - La lectura de la página de tiempo y el cálculo de nanosegundos deben cambiar
