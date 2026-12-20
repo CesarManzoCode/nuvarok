@@ -72,6 +72,10 @@ fn principal(mut inicio: Inicio) -> i64 {
     // El servicio de sonido pide sus controladores al administrador, así que va
     // después de la prueba de aparatos (que entrega y devuelve el suyo).
     pruebas::sonido::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    // El servicio USB toma los controladores xHCI por el administrador; va
+    // después de la prueba de avisos, que cuenta las entregas del núcleo. Queda
+    // corriendo hasta el final.
+    let _usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.
