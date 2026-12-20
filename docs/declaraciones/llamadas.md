@@ -3,7 +3,7 @@ id: llamadas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
-depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, estadisticas]
+depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, estadisticas, errores, aparatos]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: [E-024, E-031]
 zonas_protegidas:
@@ -102,6 +102,11 @@ su código ([D-035](../decisiones/D-035.md)).
   núcleo de hasta 256 KiB y se copia a usuario sin candado tomado; si no
   cabe, `BuferChico` con los bytes necesarios en `rdx`. Los argumentos se
   leen antes de poner `rdx` en 0 (E-031). Ver `estadisticas`.
+- `errores.rs`: `ErroresContadores` (248), `ErroresSuscribir` (249; puerto
+  con `ESCRIBIR`; generación sin el bit 63) y `ErroresAer` (250), que exigen
+  el recurso `ErroresHardware` antes de leer nada de usuario, y
+  `AparatoErrores` (251; aparato con `LEER`, puerto con `ESCRIBIR`).
+  Detalle en las declaraciones `errores` y `aparatos`.
 
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos

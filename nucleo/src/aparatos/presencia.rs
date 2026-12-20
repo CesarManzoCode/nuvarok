@@ -120,8 +120,9 @@ pub fn suscribir(puerto: Arc<Puerto>, clave: u64) -> Result<u64, Error> {
 }
 
 /// Avisa un cambio a cada suscripción. `ids` = fabricante | aparato << 16.
-/// Nunca con el estado de una función tomado; no duerme.
-pub(super) fn avisar(evento: u32, direccion: Direccion, ids: u32, detalle: u32, proceso: u64) {
+/// Nunca con el estado de una función tomado; no duerme. Devuelve los datos
+/// del paquete (con su generación), para quien deba repetirlo a otro puerto.
+pub(super) fn avisar(evento: u32, direccion: Direccion, ids: u32, detalle: u32, proceso: u64) -> [u64; 4] {
     let mut lista = SUSCRIPCIONES.lock();
     // La generación avanza bajo el mismo candado que reparte: cada puerto ve
     // las generaciones en orden.
@@ -142,6 +143,7 @@ pub(super) fn avisar(evento: u32, direccion: Direccion, ids: u32, detalle: u32, 
             Err(_) => true,
         }
     });
+    datos
 }
 
 /// Generación del último aviso.
@@ -379,6 +381,27 @@ fn regreso(vigilancia: &Candado<Vigilancia>, i: usize, f: &'static Funcion) {
     if let Some(a) = objeto {
         a.senales().limpiar(senales::RETIRADO);
     }
+}
+
+/// Tras un reinicio del enlace (`errores_pcie`): escribe la configuración del
+/// arranque de la función `i` (con el bus maestro apagado). No toca su estado
+/// de entrega. Devuelve `false` si no hay copia del arranque.
+pub(super) fn restaurar_arranque(i: usize, f: &Funcion) -> bool {
+    let Some(vigilancia) = VIGILANCIA.intentar_obtener() else { return false };
+    let v = vigilancia.lock();
+    match v.arranque.get(i) {
+        Some(c) => {
+            f.apagar_bus_maestro();
+            c.restaurar(f);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Identificadores de la función `i` al arrancar (fabricante | aparato << 16).
+pub(super) fn ids_arranque(i: usize) -> Option<u32> {
+    VIGILANCIA.intentar_obtener()?.lock().ids.get(i).copied()
 }
 
 fn revisar_desconocidas(v: &mut Vigilancia, avisos: &mut Vec<Pendiente>) {

@@ -13,6 +13,7 @@ pub mod despacho;
 pub mod efi;
 pub mod energia;
 pub mod estadisticas;
+pub mod errores;
 pub mod medicion;
 pub mod memoria;
 pub mod objetos;

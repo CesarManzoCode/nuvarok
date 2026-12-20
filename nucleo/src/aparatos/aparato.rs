@@ -420,6 +420,13 @@ fn bits_del_nucleo(f: &Funcion, registro: u16) -> u8 {
                     return 0b1000_0000;
                 }
             }
+            // AER: estados, máscaras y severidad (0x04..0x18) y, en un puerto
+            // raíz, comando y estado de errores (0x2C..0x34): los atiende el
+            // núcleo (`errores_pcie`); el dueño los lee y los avisos le llegan
+            // por `AparatoErrores`.
+            if en(f.caps.aer.map(|o| o + 4), 0x14) || en(f.caps.aer.map(|o| o + 0x2C), 8) {
+                return 0xFF;
+            }
             // ACS, ATS, PRI y PASID: sus controles; SR-IOV y BAR
             // redimensionables: todo (la de BAR redimensionables tiene 4
             // bytes de cabecera y 8 por BAR).
@@ -746,7 +753,7 @@ fn reiniciar_bus(f: &'static Funcion) -> Result<(), Error> {
     resultado
 }
 
-fn desciende_de(mut i: usize, ancestro: usize) -> bool {
+pub(super) fn desciende_de(mut i: usize, ancestro: usize) -> bool {
     while let Some(f) = funcion(i) {
         match f.padre {
             Some(p) if p == ancestro => return true,

@@ -169,6 +169,15 @@ por el código de salida del hijo.
   Por imagen: montar, leer lo conocido, listar, crear y escribir, renombrar y
   mover, borrar y volver a montar (detalle en la declaración de `fat`). Nunca
   toca un disco ni un aparato de almacenamiento.
+- `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
+  lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
+  un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y
+  totales de AER; lee `ErroresAer` de cada puerto raíz (puentes clase 0604
+  de `AparatoEnumerar`) y, si el núcleo lo atiende con interrupción, exige
+  el comando de raíz con los 3 bits; suscribe un puerto a `ErroresSuscribir`
+  y a `AparatoEventos` y exige que no llegue nada que no sea un aviso de
+  error bien formado; `SinDerechos` con un recurso `Reloj` y `NoEncontrado`
+  con una dirección sin aparato. Solo lee.
 - `administrador`: lanza `administrador.elf` del paquete de arranque con
   `biblioteca::lanzar` (recurso de aparatos y canal `aparatos`), suscribe un
   puerto propio con `AparatoEventos` (sin avisos si nada cambia), pide la

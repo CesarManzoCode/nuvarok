@@ -27,6 +27,7 @@ pub mod depurador;
 pub mod efi;
 pub mod energia;
 pub mod estadisticas;
+pub mod errores;
 pub mod fallos;
 pub mod llamadas;
 pub mod medicion;
@@ -167,6 +168,10 @@ fn arranque_final(dato: usize) {
 
     tolerar("energia", energia::iniciar());
     tolerar("memoria (recuperación de páginas)", memoria::presion::iniciar());
+    // Errores de hardware: machine check en todas las CPU (llamadas remotas)
+    // y AER de PCIe (pide control por `_OSC`); antes del primer programa.
+    tolerar("errores de memoria y machine check", errores::iniciar());
+    tolerar("errores de PCIe (AER)", aparatos::errores_pcie::iniciar());
 
     // El primer programa: lee el paquete de arranque, así que va antes de
     // liberar los datos del cargador.
