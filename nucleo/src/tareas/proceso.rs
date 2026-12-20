@@ -361,6 +361,9 @@ impl Proceso {
             PROCESOS_VIVOS.fetch_sub(1, Ordering::Relaxed);
         }
         self.senales.cambiar(0, senales::TERMINADO);
+        // Si era el dueño de una imagen de hibernación sin terminar, el núcleo
+        // la cancela y descongela todo (solo despierta a un hilo).
+        crate::energia::hibernacion::proceso_terminado(self.id);
     }
 
     // --- Puertos de E/S -----------------------------------------------------------

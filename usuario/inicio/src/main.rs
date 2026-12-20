@@ -52,7 +52,9 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::huesped::ejecutar(&mut informe, &ctx);
     pruebas::plataforma::ejecutar(&mut informe, &ctx);
     pruebas::efi::ejecutar(&mut informe, &ctx);
-    pruebas::politica_energia::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
+    // El servicio queda corriendo; su conexión de control se guarda para darle
+    // después la conexión con el servicio `hibernar`.
+    let politica = pruebas::politica_energia::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
     pruebas::hibernacion::ejecutar(&mut informe, &ctx);
     pruebas::mediciones::ejecutar(&mut informe, &ctx);
     pruebas::estadisticas::ejecutar(&mut informe, &ctx);
@@ -64,7 +66,16 @@ fn principal(mut inicio: Inicio) -> i64 {
     let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
     // El servicio de disco toma los controladores SATA por el administrador y
     // solo lee: en esta sección solo lee.
-    pruebas::disco::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    let disco = pruebas::disco::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    // El servicio de hibernación escribe por el de disco: va después de él y
+    // queda corriendo. Su sección no hiberna ni escribe en ningún disco.
+    let _hibernar = pruebas::hibernar::ejecutar(
+        &mut informe,
+        &ctx,
+        inicio.programas_con_indice(),
+        disco.as_ref(),
+        politica.as_ref(),
+    );
     // El servicio de red pide su Ethernet al administrador (por eso va después
     // de él y antes de la prueba de aparatos, que salta los ya entregados).
     let _red = pruebas::red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());

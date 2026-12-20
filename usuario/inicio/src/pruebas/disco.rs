@@ -38,25 +38,39 @@ struct Estado {
     lanzado: Option<Lanzado>,
     /// Conexión de solo lectura: la que usan todas las pruebas.
     lectura: Option<Cliente>,
-    /// Conexión con todos los derechos: se guarda sin usarla (la tomará quien
-    /// escriba la imagen de hibernación).
-    _completa: Option<Cliente>,
+    /// Conexión con todos los derechos: no se usa aquí; de ella sale la
+    /// conexión que se le da al servicio `hibernar`.
+    completa: Option<Cliente>,
     discos: Vec<InfoDisco>,
     gpt: Vec<(u32, InfoGpt, Vec<InfoParticion>)>,
 }
 
-pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial], administrador: Option<&administrador::Prueba>) {
+/// El servicio de disco que queda corriendo tras la sección.
+pub struct Servicio {
+    pub lanzado: Lanzado,
+    /// Conexión con todos los derechos (no la usa ninguna prueba).
+    pub completa: Cliente,
+    /// Conexión de solo lectura.
+    pub lectura: Cliente,
+}
+
+pub fn ejecutar(
+    informe: &mut Informe,
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    administrador: Option<&administrador::Prueba>,
+) -> Option<Servicio> {
     informe.seccion("discos AHCI (servicio de modo usuario; solo lectura)");
     let Some(admin) = administrador else {
         informe.probar("Lanzar disco", || {
             Err(Falla::con_error("el administrador de aparatos no está corriendo: el servicio de disco no tiene de dónde tomar los controladores", Error::EstadoIncorrecto))
         });
-        return;
+        return None;
     };
-    let mut e = Estado { lanzado: None, lectura: None, _completa: None, discos: Vec::new(), gpt: Vec::new() };
+    let mut e = Estado { lanzado: None, lectura: None, completa: None, discos: Vec::new(), gpt: Vec::new() };
     informe.probar("Lanzar disco (ProcesoCargar, canal propio y conexión con el administrador)", || lanzar_servicio(ctx, programas, admin, &mut e));
     if e.lectura.is_none() {
-        return;
+        return None;
     }
     informe.probar_con("Controladores SATA entregados por el administrador", |d| controladores(admin, &e, d));
     informe.probar_con("LISTAR discos", |d| listar(&mut e, d));
@@ -67,6 +81,10 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial],
     informe.probar_con("FAT de la partición EFI por disco::Bloques (solo lectura)", |d| fat_efi(&e, d));
     informe.probar_con("Solo lectura: escribir, vaciar y conectar con escritura se rechazan", |d| rechazos(&e, d));
     informe.probar_con("Sin errores ni recuperaciones en los discos", |d| sin_errores(&e, d));
+    match (e.lanzado, e.completa, e.lectura) {
+        (Some(lanzado), Some(completa), Some(lectura)) => Some(Servicio { lanzado, completa, lectura }),
+        _ => None,
+    }
 }
 
 fn lectura(e: &Estado) -> Result<&Cliente, Falla> {
@@ -103,7 +121,7 @@ fn lanzar_servicio(ctx: &Ctx, programas: &[ProgramaInicial], admin: &administrad
     let lectura = completa.conectar(true).en("disco: CONECTAR (solo lectura)")?;
     e.lanzado = Some(lanzado);
     e.lectura = Some(lectura);
-    e._completa = Some(completa);
+    e.completa = Some(completa);
     Ok(dice("cargó disco.elf con su canal y una conexión con el administrador, y abrió una conexión de solo lectura", medido))
 }
 

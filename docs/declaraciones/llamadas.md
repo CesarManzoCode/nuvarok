@@ -111,7 +111,9 @@ su código ([D-035](../decisiones/D-035.md)).
 - `energia.rs`: sus llamadas están en la declaración [energia](energia.md);
   `EnergiaAspm` (252) en [aspm](aspm.md) y `HibernacionPreparar`,
   `HibernacionLeer` y `HibernacionTerminar` (253 a 255, recurso
-  `Hibernacion`, `TipoRecurso` 15) en [hibernacion](hibernacion.md).
+  `Hibernacion`, `TipoRecurso` 15) en [hibernacion](hibernacion.md); una
+  imagen cuyo proceso dueño termina o cuyo recurso se cierra sin
+  `HibernacionTerminar` la cancela el núcleo solo.
   `EnlaceAspm`, `PeticionHibernacion` e `InfoHibernacion` están en la lista
   de `Plano`. Con ellas la tabla queda llena: `CANTIDAD_LLAMADAS` = 256.
 

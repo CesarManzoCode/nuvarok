@@ -53,6 +53,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hibernar"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "disco",
+]
+
+[[package]]
 name = "inicio"
 version = "0.1.0"
 dependencies = [
@@ -61,6 +70,7 @@ dependencies = [
  "comun",
  "disco",
  "fat",
+ "hibernar",
  "politica-energia",
  "red",
  "sonido",
@@ -80,6 +90,7 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+ "hibernar",
 ]
 
 [[package]]
