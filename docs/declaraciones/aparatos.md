@@ -236,6 +236,13 @@ derechos de la manija.
 - De `energia`: que llame `presencia::pedir_revision()` ante las
   notificaciones ACPI 0x00, 0x01 y 0x03.
 
+### Contadores por función para estadísticas
+Cada `Funcion` cuenta las interrupciones que se le dispararon (`disparar` suma
+según sea MSI, MSI-X o INTx) y los fallos de DMA que informó la IOMMU
+(`iommu::eventos::informar`); `entrega_sin_esperar()` dice si está entregada o
+retirada sin esperar. `interrupcion::vectores_reservados()` y
+`ranuras_ocupadas(cpu)` cuentan lo asignado. Los usa [estadisticas](estadisticas.md).
+
 ## Se toca libremente
 - `clases.rs` (nombres legibles de clases).
 - Los textos del registro.

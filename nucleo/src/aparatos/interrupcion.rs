@@ -98,6 +98,18 @@ pub(super) fn iniciar() -> usize {
     cantidad
 }
 
+/// Vectores reservados para interrupciones de usuario en cada CPU (0 si no
+/// se reservó ninguno). No toma candados.
+pub fn vectores_reservados() -> usize {
+    VECTORES.intentar_obtener().map_or(0, Vec::len)
+}
+
+/// Ranuras de interrupciones de usuario ocupadas en la CPU `cpu` (0 si no
+/// existe). No toma candados.
+pub fn ranuras_ocupadas(cpu: usize) -> u32 {
+    OCUPADAS.get(cpu).map_or(0, |ocupadas| ocupadas.load(Ordering::Relaxed))
+}
+
 fn ranuras_de(cpu: usize) -> Option<&'static [Ranura]> {
     let cantidad = VECTORES.intentar_obtener()?.len();
     let una = RANURAS.get(cpu)?;
@@ -256,6 +268,12 @@ impl InterrupcionUsuario {
 
     /// Registra un disparo. Corre dentro de la interrupción.
     fn disparar(&self) {
+        if let Fuente::Msi { funcion: indice, .. } | Fuente::MsiX { funcion: indice, .. } | Fuente::Intx { funcion: indice } =
+            self.fuente
+            && let Some(f) = funcion(indice)
+        {
+            f.interrupciones.fetch_add(1, Ordering::Relaxed);
+        }
         let ahora = crate::reloj::monotonico();
         let mut e = self.estado.lock();
         if e.revocada {

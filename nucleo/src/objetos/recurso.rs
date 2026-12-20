@@ -3,7 +3,7 @@
 //! El recurso raíz da acceso a todo lo privilegiado (aparatos, puertos E/S,
 //! memoria física, energía, ACPI, reloj de pared, registro, mediciones,
 //! interrupciones de la plataforma, virtualización, pantalla, variables de
-//! UEFI). Se entrega solo
+//! UEFI, estadísticas del núcleo). Se entrega solo
 //! al primer programa; de él se derivan recursos de una sola parte
 //! (`RecursoDerivar`) para repartir a cada manejador lo que necesita y nada
 //! más. Cada llamada privilegiada lo comprueba con `exigir`.
@@ -67,6 +67,7 @@ pub fn tipo_desde(numero: u32) -> Result<TipoRecurso, Error> {
         10 => TipoRecurso::Virtualizacion,
         11 => TipoRecurso::Pantalla,
         12 => TipoRecurso::VariablesEfi,
+        16 => TipoRecurso::Estadisticas,
         _ => return Err(Error::ArgumentoInvalido),
     })
 }

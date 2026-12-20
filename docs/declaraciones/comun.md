@@ -55,6 +55,13 @@ Traduce nombres de símbolos de Rust (esquema «legacy» y esquema v0) a forma
 legible escribiendo en un `core::fmt::Write`. Si no reconoce el formato, escribe
 el nombre tal cual.
 
+### `estadisticas`
+Formato de las estadísticas del núcleo, sin memoria dinámica ni nada del
+núcleo: constantes (`MAX_RUTA`, `MAX_SEGMENTOS`, `MAX_NOMBRE`,
+`MAX_PROFUNDIDAD`), `tipo_valor`, `bandera_hijo`, `partir_ruta`, `Escritor`
+(cuenta los bytes necesarios aunque no quepan) y `Lector`. Lo escribe el
+núcleo y lo lee la biblioteca de usuario; ver [estadisticas](estadisticas.md).
+
 ### `bloques`
 Interfaz general de un aparato de bloques, sin memoria dinámica ni nada del
 núcleo. La implementan los manejadores de almacenamiento (la pieza del disco,

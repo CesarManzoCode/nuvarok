@@ -26,6 +26,7 @@ pub mod cpu;
 pub mod depurador;
 pub mod efi;
 pub mod energia;
+pub mod estadisticas;
 pub mod fallos;
 pub mod llamadas;
 pub mod medicion;

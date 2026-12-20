@@ -81,6 +81,11 @@ orden de la máquina): secuencia, TSC, metadatos (bits 0-7 índice de categoría
 - `TrazaLeer` consume lo que entrega aunque la copia al programa falle.
 - La barra usa un color por fila (límite de `consola::barra_escribir`).
 
+### Anillo de trazas para estadísticas
+`traza::estadisticas_anillo(cpu)` da si la CPU tiene anillo y cuántos eventos
+se escribieron, leyeron y pisaron, sin esperar candados. Lo usa
+[estadisticas](estadisticas.md), que también lee `tiempos` y el planificador.
+
 ## Se toca libremente
 Los textos y el formato de la barra, los tipos de evento de traza, el periodo
 del muestreador, mientras se cumplan las promesas de arriba.
