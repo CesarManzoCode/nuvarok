@@ -74,6 +74,7 @@ plano!(
     comun::llamadas::MedicionesCpu,
     comun::llamadas::MedicionesSistema,
     comun::llamadas::ConfigContadores,
+    comun::llamadas::PruebaDepurador,
     comun::llamadas::SalidaInvitado,
     comun::llamadas::MensajeInicial,
     comun::llamadas::ManijaInicial,

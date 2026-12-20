@@ -646,10 +646,17 @@ pub enum Llamada {
     ProcesadorVirtualEscribirEstado = 231,
     /// (procesador, vector) -> 0. Inyecta una interrupción.
     ProcesadorVirtualInterrumpir = 232,
+
+    // --- Depuración del núcleo -------------------------------------------------
+    /// (recurso, *PruebaDepurador) -> 0. Pone, dispara y quita en la CPU que
+    /// llama puntos de parada del núcleo (de software, de ejecución y de
+    /// escritura) y un paso a paso, sobre una función y un dato propios de la
+    /// prueba, sin detener la máquina. Exige un recurso `Mediciones`.
+    DepuradorProbar = 233,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 233;
+pub const CANTIDAD_LLAMADAS: usize = 234;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -1346,6 +1353,49 @@ pub struct MedicionesSistema {
     pub memoria_recuperable: u64,
     pub arranque_cargador_ns: u64,
     pub arranque_nucleo_ns: u64,
+}
+
+/// Modo del depurador del núcleo (opción `depurador`).
+pub mod modo_depurador {
+    /// Sin depurador: el arranque y las excepciones del núcleo son los de siempre.
+    pub const APAGADO: u32 = 0;
+    /// Monitor mínimo por el puerto serie y la pantalla.
+    pub const MONITOR: u32 = 1;
+    /// Depurador remoto (protocolo de gdb) por el puerto serie.
+    pub const GDB: u32 = 2;
+}
+
+/// Resultado de `DepuradorProbar`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PruebaDepurador {
+    /// `modo_depurador` según las opciones del núcleo.
+    pub modo: u32,
+    /// 1 si hay puerto serie COM1.
+    pub serie: u32,
+    /// Veces que se llamó a la función de prueba con cada punto puesto.
+    pub llamadas: u32,
+    /// Disparos del punto de software (`int3`) puesto al inicio de la función.
+    pub disparos_software: u32,
+    /// Disparos del punto de hardware de ejecución sobre la función.
+    pub disparos_ejecucion: u32,
+    /// Escrituras hechas sobre el dato vigilado.
+    pub escrituras: u32,
+    /// Disparos del punto de hardware de escritura sobre el dato.
+    pub disparos_escritura: u32,
+    /// Pasos atrapados con TF sobre la secuencia de prueba.
+    pub pasos: u32,
+    /// Pasos que debe atrapar la secuencia de prueba.
+    pub pasos_esperados: u32,
+    /// Ranura de DR0..DR3 usada para los puntos de hardware (`u32::MAX`: no había libre).
+    pub ranura: u32,
+    /// Suma de los resultados de la función con los puntos puestos.
+    pub resultado_con_puntos: u64,
+    /// La misma suma calculada sin puntos.
+    pub resultado_esperado: u64,
+    /// 1 si, al quitar el punto de software, el byte original quedó en su lugar.
+    pub restaurado: u32,
+    pub _relleno: u32,
 }
 
 /// Configuración de contadores de rendimiento (PMU).

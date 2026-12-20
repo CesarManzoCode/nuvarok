@@ -48,7 +48,8 @@ trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
   evento cuesta una lectura atómica relajada.
 - **Llamadas** (`llamadas/medicion.rs`): `MedicionesCpu`, `MedicionesSistema`,
   `ContadoresCrear`, `ContadoresLeer`, `ContadoresControlar`, `TrazaControlar`,
-  `TrazaLeer`; todas exigen un recurso `Mediciones`.
+  `TrazaLeer`, y `DepuradorProbar` (la prueba de la declaración `depurador`);
+  todas exigen un recurso `Mediciones`.
 
 ### Interfaz (`crate::medicion`)
 

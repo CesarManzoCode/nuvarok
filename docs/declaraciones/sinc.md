@@ -36,7 +36,10 @@ colgar la máquina en silencio ([D-035](../decisiones/D-035.md)).
 - Registra la CPU dueña. Si la espera supera 5 s, o si una CPU pide un
   candado que ya tiene, llama a `fallos::bloqueo_candado(direccion, cpu_duena)`.
   La espera mira el TSC cada 1024 vueltas con `reloj::frecuencia_tsc()`; si
-  todavía vale 0, supone 3 GHz.
+  todavía vale 0, supone 3 GHz. El tiempo en que el depurador del núcleo tuvo
+  la máquina detenida no cuenta: `contar_parada()` (lo llama `depurador` al
+  reanudar) sube un contador y toda espera que lo ve cambiar empieza su plazo
+  de nuevo.
 - La dueña vale `u32::MAX` mientras GS no esté listo (antes de
   `cpu::iniciar_bsp_temprano`).
 

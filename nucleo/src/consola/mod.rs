@@ -20,7 +20,7 @@ pub use comun::texto::Color;
 use comun::texto::{Celda, Consola, Lienzo, escala_del_cargador};
 
 use crate::opciones;
-use crate::sinc::Candado;
+use crate::sinc::{Candado, GuardaCandado};
 
 use serie::Serie;
 
@@ -101,12 +101,22 @@ impl fmt::Write for Estado {
             // Cedida, la consola está oculta: el texto queda en las celdas.
             let _ = pantalla.write_str(texto);
         }
-        self.serie.enviar(texto.as_bytes());
+        if !SERIE_RESERVADA.load(Ordering::Acquire) {
+            self.serie.enviar(texto.as_bytes());
+            SERIE_PRESENTE.store(self.serie.activo(), Ordering::Release);
+        }
         Ok(())
     }
 }
 
 static CONSOLA: Candado<Estado> = Candado::new(Estado::VACIO);
+
+/// COM1 quedó activo (copia sin candado de `Estado::serie`, para quien lee o
+/// escribe bytes crudos: el depurador del núcleo).
+static SERIE_PRESENTE: AtomicBool = AtomicBool::new(false);
+/// El puerto serie lo usa el depurador remoto: la consola deja de escribir en
+/// él (la pantalla y el registro siguen). La pantalla de fallos lo recupera.
+static SERIE_RESERVADA: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // API
@@ -125,6 +135,7 @@ pub fn iniciar(info: &InfoArranque) {
 
     if opciones::opcion("serie") != Some("no") {
         estado.serie = Serie::iniciar();
+        SERIE_PRESENTE.store(estado.serie.activo(), Ordering::Release);
     }
 
     let pantalla = info.pantalla;
@@ -339,6 +350,103 @@ pub fn limpiar_para_panico() {
         let _ = pantalla.write_str("\x1b[0;97;44m");
         pantalla.limpiar();
     }
+    // La pantalla de fallos sale también por el serie aunque el depurador
+    // remoto lo tuviera (D-035).
+    SERIE_RESERVADA.store(false, Ordering::Release);
     // Al puerto serie solo se le marca el límite, sin borrar el historial.
     estado.serie.enviar(b"\r\n");
+}
+
+// ---------------------------------------------------------------------------
+// Para el depurador del núcleo
+// ---------------------------------------------------------------------------
+
+/// Si hay un COM1 activo para leer y escribir bytes crudos. Sin candado.
+pub fn serie_presente() -> bool {
+    SERIE_PRESENTE.load(Ordering::Acquire)
+}
+
+/// Reserva (o devuelve) el puerto serie para el depurador remoto: mientras
+/// está reservado la consola no escribe en él.
+pub fn reservar_serie(reservada: bool) {
+    SERIE_RESERVADA.store(reservada, Ordering::Release);
+}
+
+/// Un byte recibido por COM1, si hay uno. Sin candado ni espera.
+pub fn serie_recibir() -> Option<u8> {
+    if !serie_presente() {
+        return None;
+    }
+    serie::recibir()
+}
+
+/// Envía bytes crudos por COM1, sin convertir `\n` y sin candado. Si el
+/// puerto se atasca se da por perdido (como en la consola).
+pub fn serie_enviar_crudo(bytes: &[u8]) {
+    if !serie_presente() {
+        return;
+    }
+    if !serie::enviar_crudo(bytes) {
+        SERIE_PRESENTE.store(false, Ordering::Release);
+    }
+}
+
+/// La consola tomada por el depurador del núcleo durante una parada: escribe
+/// en la pantalla (aunque un programa la tuviera) y en el serie si no está
+/// reservado. Al soltarla, si un programa tenía la pantalla, se la devuelve.
+pub struct ConsolaDepurador {
+    guarda: GuardaCandado<'static, Estado>,
+    cedida_antes: bool,
+}
+
+impl ConsolaDepurador {
+    /// Escribe solo en la pantalla.
+    pub fn escribir_pantalla(&mut self, texto: &str) {
+        if let Some(pantalla) = self.guarda.pantalla.as_mut() {
+            let _ = pantalla.write_str(texto);
+        }
+    }
+}
+
+impl fmt::Write for ConsolaDepurador {
+    fn write_str(&mut self, texto: &str) -> fmt::Result {
+        self.guarda.write_str(texto)
+    }
+}
+
+impl Drop for ConsolaDepurador {
+    fn drop(&mut self) {
+        if self.cedida_antes {
+            self.guarda.cedida = true;
+            if let Some(pantalla) = self.guarda.pantalla.as_mut() {
+                pantalla.ocultar(true);
+            }
+        }
+    }
+}
+
+/// Toma la consola para el depurador, esperando hasta `espera_ns` a que se
+/// suelte (medido con el TSC). Devuelve `None` si no se pudo: quien la tiene
+/// es esta misma CPU (el punto de parada cayó dentro de la consola) o una CPU
+/// que no la suelta; el depurador sigue entonces solo por el serie crudo.
+pub fn tomar_para_depurador(espera_ns: u64) -> Option<ConsolaDepurador> {
+    let yo = crate::cpu::percpu::id_para_candado();
+    let inicio = crate::cpu::registros::leer_tsc();
+    let limite = match crate::reloj::frecuencia_tsc() {
+        0 => espera_ns.saturating_mul(3),
+        _ => crate::reloj::ns_a_tsc(espera_ns),
+    };
+    loop {
+        if let Some(mut guarda) = CONSOLA.try_lock() {
+            let cedida_antes = core::mem::replace(&mut guarda.cedida, false);
+            if cedida_antes && let Some(pantalla) = guarda.pantalla.as_mut() {
+                pantalla.ocultar(false);
+            }
+            return Some(ConsolaDepurador { guarda, cedida_antes });
+        }
+        if CONSOLA.duena() == Some(yo) || crate::cpu::registros::leer_tsc().wrapping_sub(inicio) > limite {
+            return None;
+        }
+        crate::cpu::registros::pausa();
+    }
 }

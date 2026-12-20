@@ -86,6 +86,10 @@ o pares `clave=valor`. Si una clave se repite, gana la última. API:
 | `cpus=N` | Cantidad máxima de CPU que se arrancan | `cpu` |
 | `sin_iommu` | No se activa el IOMMU | `iommu` |
 | `escala=2` | Texto de la consola al doble de tamaño | `consola` |
+| `depurador`, `depurador=monitor` | Depurador del núcleo con monitor mínimo por el serie y la pantalla | `depurador` |
+| `depurador=gdb` | Depurador del núcleo con el protocolo remoto de gdb por el serie (la consola deja el serie) | `depurador` |
+| `depurador_parar` | Con el depurador activo, detenerse al arrancar | `depurador` |
+| `depurador_espera=N` | Segundos que una parada espera a que alguien la atienda antes de seguir sola (0 = sin límite con serie; por omisión 30) | `depurador` |
 
 ## Se toca libremente
 Los cuerpos de las funciones y la forma en que se muestra cada línea, mientras

@@ -19,6 +19,13 @@
 //! `parar_las_demas` envía 0xF3 a todas; las que no se detienen en 100 ms
 //! reciben una NMI, y `fallos::nmi` debe llamar a `detener_esta_cpu` si
 //! `parada_solicitada()` (I-008, sección 11).
+//!
+//! # Pausa (depurador del núcleo)
+//! `pausar_las_demas` detiene a las demás CPU de forma reanudable: marca la
+//! pausa y le manda una NMI a cada una (entra aunque tengan las interrupciones
+//! apagadas). `fallos::nmi` reconoce la NMI con `tomar_pausa_pedida` y la CPU
+//! gira dentro del manejador (`depurador::en_pausa`) hasta que
+//! `reanudar_las_demas` quita la marca.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
@@ -55,6 +62,13 @@ static REMITENTES_ACTIVOS: MascaraCpus = MascaraCpus::vacia();
 
 /// Se pidió detener todas las CPU (pánico).
 static PARADA_SOLICITADA: AtomicBool = AtomicBool::new(false);
+
+/// Las demás CPU deben quedarse en pausa (depurador del núcleo).
+static PAUSA_ACTIVA: AtomicBool = AtomicBool::new(false);
+/// A esta CPU se le mandó la NMI de pausa y todavía no la atendió.
+static PAUSA_PEDIDA: PorCpu<AtomicBool> = PorCpu([const { AtomicBool::new(false) }; MAX_CPUS]);
+/// Esta CPU está girando en pausa.
+static EN_PAUSA: PorCpu<AtomicBool> = PorCpu([const { AtomicBool::new(false) }; MAX_CPUS]);
 
 /// Ejecuta `funcion(dato)` en cada CPU en línea de `mascara`. En esta misma
 /// CPU se llama directo. Las CPU de la máscara que no están en línea se
@@ -203,6 +217,57 @@ pub fn parar_las_demas() -> usize {
     }
     esperar_hasta(100_000_000, || otras_en_linea() == 0);
     otras_en_linea()
+}
+
+/// Pausa a las demás CPU en línea (depurador del núcleo): NMI a cada una y
+/// espera hasta 100 ms a que todas giren en pausa. Devuelve cuántas no
+/// llegaron a la pausa (siguen corriendo).
+pub fn pausar_las_demas() -> usize {
+    PAUSA_ACTIVA.store(true, Ordering::Release);
+    if !apic::esta_listo() {
+        return 0;
+    }
+    let yo = percpu::indice();
+    let otras = || percpu::todas().filter(|d| d.indice() != yo && d.en_linea());
+    for datos in otras() {
+        PAUSA_PEDIDA.0[datos.indice()].store(true, Ordering::Release);
+        apic::enviar_nmi(datos.id_apic());
+    }
+    let sin_pausa = || otras().filter(|d| !EN_PAUSA.0[d.indice()].load(Ordering::Acquire)).count();
+    esperar_hasta(100_000_000, || sin_pausa() == 0);
+    sin_pausa()
+}
+
+/// Termina la pausa: las CPU que giran en ella vuelven a lo que hacían.
+/// Espera hasta 100 ms a que salgan, para que una pausa nueva no las
+/// encuentre todavía dentro de la anterior.
+pub fn reanudar_las_demas() {
+    PAUSA_ACTIVA.store(false, Ordering::Release);
+    let yo = percpu::indice();
+    esperar_hasta(100_000_000, || {
+        percpu::todas().all(|d| d.indice() == yo || !EN_PAUSA.0[d.indice()].load(Ordering::Acquire))
+    });
+}
+
+/// Si la pausa sigue en pie.
+pub fn pausa_activa() -> bool {
+    PAUSA_ACTIVA.load(Ordering::Acquire)
+}
+
+/// Consume la marca de NMI de pausa de esta CPU. `true` si la NMI era de
+/// pausa (aunque la pausa ya haya terminado: entonces no hay nada que hacer).
+pub fn tomar_pausa_pedida() -> bool {
+    PAUSA_PEDIDA.actual().swap(false, Ordering::AcqRel)
+}
+
+/// Marca si esta CPU está girando en pausa.
+pub fn marcar_en_pausa(en_pausa: bool) {
+    EN_PAUSA.actual().store(en_pausa, Ordering::Release);
+}
+
+/// Si la CPU `cpu` está girando en pausa.
+pub fn esta_en_pausa(cpu: usize) -> bool {
+    EN_PAUSA.de(cpu).is_some_and(|marca| marca.load(Ordering::Acquire))
 }
 
 /// Espera hasta que `listo()` o hasta `ns`, medido con el TSC (sin depender
