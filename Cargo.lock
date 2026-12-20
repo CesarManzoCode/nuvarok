@@ -133,4 +133,5 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "red",
 ]

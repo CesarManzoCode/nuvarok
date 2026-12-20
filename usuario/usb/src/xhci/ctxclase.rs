@@ -6,19 +6,24 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use biblioteca::interfaz::{modo_espera, senales};
 use biblioteca::tiempo::Instante;
+use biblioteca::Canal;
 use usb::{EntradaUsb, EventoUsb, estado_entrada, fijar_texto, tipo_entrada, tipo_evento};
 
 use super::{Controlador, Dispositivo};
 use crate::clases::{Completada, ContextoClase, InfoDispositivo};
 use crate::descriptores::SolicitudControl;
-use crate::error::{Causa, ErrorUsb, R};
+use crate::error::{Causa, ConLugar, ErrorUsb, R};
 
 /// El contexto que recibe un manejador: el controlador y su aparato.
 pub struct CtxDisp<'a> {
     pub ctl: &'a mut Controlador,
     pub ranura: u8,
     pub info: InfoDispositivo,
+    /// Posición del manejador en la ranura (`usize::MAX` si el contexto no es
+    /// de un manejador).
+    pub manejador: usize,
 }
 
 impl<'a> CtxDisp<'a> {
@@ -29,7 +34,7 @@ impl<'a> CtxDisp<'a> {
             .and_then(|d| d.as_ref())
             .map(|d| d.info.clone())
             .unwrap_or_default();
-        CtxDisp { ctl, ranura, info }
+        CtxDisp { ctl, ranura, info, manejador: usize::MAX }
     }
 }
 
@@ -64,6 +69,22 @@ impl ContextoClase for CtxDisp<'_> {
 
     fn anotar(&mut self, texto: String) {
         crate::nota!("{} ranura {}: {}", self.ctl.nombre, self.ranura, texto);
+    }
+
+    fn observar(&mut self, canal: &Canal) -> R<u64> {
+        if self.manejador == usize::MAX {
+            return Err(ErrorUsb::nuevo("observar un canal fuera de un manejador", Causa::NoSoportado));
+        }
+        let clave = crate::clases::clave_de_manejador(self.ctl.indice, self.ranura, self.manejador);
+        self.ctl
+            .puerto_servicio
+            .observar(canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)
+            .en("PuertoObservar (canal de un manejador)")?;
+        Ok(clave)
+    }
+
+    fn dejar_de_observar(&mut self, clave: u64) {
+        let _ = self.ctl.puerto_servicio.cancelar_espera(clave);
     }
 }
 
@@ -253,6 +274,7 @@ impl Controlador {
         };
         {
             let mut ctx = CtxDisp::nuevo(self, ranura);
+            ctx.manejador = indice;
             f(&mut *objeto, &mut ctx);
         }
         if let Some(m) = self
