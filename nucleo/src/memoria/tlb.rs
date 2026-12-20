@@ -41,6 +41,7 @@ const MAX_RANGOS: usize = 8;
 /// Vacía en esta CPU todo el TLB de todos los contextos, globales incluidas.
 pub fn vaciar_todo_con_globales_local() {
     crate::medicion::contar(crate::medicion::Contador::VaciadosTlb);
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::TLB, crate::medicion::traza::tipo::VACIADO_TLB, 0, 0);
     if cpu_tiene(|c| c.invpcid) {
         // SEGURIDAD: la CPU tiene INVPCID; invalidar solo obliga a releer tablas.
         unsafe { registros::invpcid(tipo_invpcid::TODO_CON_GLOBALES, 0, 0) };
@@ -53,6 +54,7 @@ pub fn vaciar_todo_con_globales_local() {
 /// si se puede (con INVPCID); sin INVPCID se vacía todo.
 pub(super) fn vaciar_todos_los_contextos_local() {
     crate::medicion::contar(crate::medicion::Contador::VaciadosTlb);
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::TLB, crate::medicion::traza::tipo::VACIADO_TLB, 0, 0);
     if cpu_tiene(|c| c.invpcid) {
         // SEGURIDAD: como arriba.
         unsafe { registros::invpcid(tipo_invpcid::TODO_SIN_GLOBALES, 0, 0) };
@@ -105,6 +107,12 @@ pub fn vaciar_local(inicio: DirVirtual, fin: DirVirtual) {
         return;
     }
     crate::medicion::contar(crate::medicion::Contador::VaciadosTlb);
+    crate::medicion::traza::registrar(
+        crate::medicion::traza::categoria::TLB,
+        crate::medicion::traza::tipo::VACIADO_TLB,
+        inicio.0,
+        (fin.0.saturating_sub(inicio.0) / PAGINA).min(u64::from(u32::MAX)) as u32,
+    );
     match alinear_rango(inicio.0, fin.0) {
         Some((a, b)) if (b - a) / PAGINA <= UMBRAL_PAGINAS => invalidar_paginas(a, b),
         _ if fin.0 > disposicion::MITAD_ALTA => vaciar_todo_con_globales_local(),

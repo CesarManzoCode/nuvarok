@@ -3,20 +3,30 @@
 //! `PantallaObtener` entrega el framebuffer lineal que dejó el firmware como
 //! memoria física con combinación de escrituras, más su descripción. Desde
 //! ese momento la consola del núcleo deja de dibujar en la pantalla (sigue por
-//! el puerto serie y en el registro): el dueño de la pantalla es el programa.
-//! El objeto de memoria es uno solo; cada pedido da otra manija del mismo.
+//! el puerto serie y en el registro, y guarda el texto en sus celdas): el
+//! dueño de la pantalla es el programa. Mientras el objeto de memoria viva es
+//! uno solo y cada pedido da otra manija del mismo; cuando desaparece (sin
+//! manijas ni mapeos) la consola recupera la pantalla y la redibuja.
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 
 use comun::arranque::FormatoPixel;
 use comun::llamadas::{Cache, Error, InfoPantalla};
 
 use crate::memoria::{DirFisica, ObjetoMemoria, PAGINA, alinear_arriba};
-use crate::sinc::{Candado, Una};
+use crate::sinc::Candado;
 
-static MEMORIA: Una<Arc<ObjetoMemoria>> = Una::new();
-/// Serializa la creación del objeto.
-static CREANDO: Candado<()> = Candado::new(());
+/// El objeto de memoria entregado, mientras viva.
+static MEMORIA: Candado<Option<Weak<ObjetoMemoria>>> = Candado::new(None);
+
+/// Corre cuando el objeto de memoria de la pantalla desaparece. Si mientras
+/// tanto se entregó otro (vivo), la pantalla sigue siendo de su dueño.
+fn al_soltar_pantalla() {
+    let hay_otra = MEMORIA.lock().as_ref().is_some_and(|debil| debil.strong_count() > 0);
+    if !hay_otra {
+        crate::consola::recuperar_pantalla();
+    }
+}
 
 /// La memoria del framebuffer y su descripción.
 pub fn obtener() -> Result<(Arc<ObjetoMemoria>, InfoPantalla), Error> {
@@ -29,21 +39,17 @@ pub fn obtener() -> Result<(Arc<ObjetoMemoria>, InfoPantalla), Error> {
         );
         return Err(Error::NoSoportado);
     }
-    let memoria = match MEMORIA.intentar_obtener() {
-        Some(m) => m.clone(),
-        None => {
-            let largo = alinear_arriba(p.tamano, PAGINA).ok_or(Error::FueraDeRango)?;
-            let nueva = ObjetoMemoria::nueva_fisica(DirFisica(p.fisica), largo)?;
-            nueva.fijar_cache(Cache::CombinarEscrituras)?;
-            let _creando = CREANDO.lock();
-            match MEMORIA.intentar_obtener() {
-                Some(m) => m.clone(),
-                None => {
-                    if MEMORIA.iniciar(nueva.clone()).is_err() {
-                        return Err(Error::Interno);
-                    }
-                    nueva
-                }
+    let memoria = {
+        let mut registro = MEMORIA.lock();
+        match registro.as_ref().and_then(Weak::upgrade) {
+            Some(viva) => viva,
+            None => {
+                let largo = alinear_arriba(p.tamano, PAGINA).ok_or(Error::FueraDeRango)?;
+                let nueva = ObjetoMemoria::nueva_fisica(DirFisica(p.fisica), largo)?;
+                nueva.fijar_cache(Cache::CombinarEscrituras)?;
+                nueva.al_desaparecer(al_soltar_pantalla)?;
+                *registro = Some(Arc::downgrade(&nueva));
+                nueva
             }
         }
     };

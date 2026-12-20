@@ -1,8 +1,9 @@
 //! Primer programa de usuario de Nuvarok: ejercita en la máquina real cada
 //! mecanismo del núcleo y escribe en pantalla una línea por prueba (qué
 //! mecanismo, qué hizo, lo medido y «bien» o el error exacto). Ninguna falla
-//! detiene las pruebas. Al final muestra el resumen y se queda escribiendo una
-//! línea por segundo con el tiempo encendido y la memoria libre.
+//! detiene las pruebas. Al final muestra el resumen con cada falla y se queda
+//! reescribiendo cada segundo un renglón con el tiempo encendido y la memoria
+//! libre.
 
 #![no_std]
 #![no_main]
@@ -12,7 +13,8 @@ extern crate alloc;
 use biblioteca as nv;
 use nv::consola::color;
 use nv::tiempo::{Duracion, Instante};
-use nv::{Inicio, println};
+use alloc::format;
+use nv::{Inicio, print, println};
 
 mod apoyo;
 mod ctx;
@@ -53,31 +55,22 @@ fn principal(mut inicio: Inicio) -> i64 {
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
     pruebas::aparatos::ejecutar(&mut informe, &ctx);
 
-    informe.resumen();
-
-    println!();
-    println!(
-        "{}== fallo no atendido =={}",
-        color::CIAN_VIVO,
-        color::REINICIAR
-    );
+    // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
+    // resumen para que el resumen quede a la vista al final.
+    informe.seccion("fallo no atendido");
     println!(
         "un hijo lee la dirección 0 sin que nadie atienda su excepción: el núcleo debe mostrar su pantalla de fallo"
     );
-    match pruebas::excepciones::fallo_no_atendido(&ctx) {
-        Ok(texto) => println!("{}{}{}", color::AMARILLO_VIVO, texto, color::REINICIAR),
-        Err(falla) => println!(
-            "{}FALLO: fallo no atendido: {}{}",
-            color::ROJO_VIVO,
-            falla,
-            color::REINICIAR
-        ),
-    }
+    informe.probar("Fallo de programa sin quien lo atienda", || {
+        pruebas::excepciones::fallo_no_atendido(&ctx)
+    });
+
+    informe.resumen();
     vigilar(&ctx)
 }
 
-/// Escribe una línea por segundo, con cadencia fija: tiempo encendido y
-/// memoria libre. No vuelve.
+/// Reescribe cada segundo, en un mismo renglón, el tiempo encendido y la
+/// memoria libre, para que el resumen de arriba no se desplace. No vuelve.
 fn vigilar(ctx: &Ctx) -> ! {
     println!();
     let mut proximo = Instante::ahora();
@@ -89,8 +82,8 @@ fn vigilar(ctx: &Ctx) -> ! {
                 .map_err(|e| informe::Falla::con_error("MedicionesSistema", e)),
             Err(falla) => Err(falla),
         };
-        match medicion {
-            Ok(m) => println!(
+        let texto = match medicion {
+            Ok(m) => format!(
                 "encendido {} · memoria libre {} de {} · {} procesos · {} hilos",
                 Duracion::desde_ns(m.tiempo_encendido_ns),
                 apoyo::mib(m.memoria_libre),
@@ -98,8 +91,10 @@ fn vigilar(ctx: &Ctx) -> ! {
                 m.procesos,
                 m.hilos
             ),
-            Err(falla) => println!("{}vigilante: {}{}", color::ROJO_VIVO, falla, color::REINICIAR),
-        }
+            Err(falla) => format!("{}vigilante: {}{}", color::ROJO_VIVO, falla, color::REINICIAR),
+        };
+        // Retorno de carro y espacios al final: tapa lo que quedara del renglón anterior.
+        print!("\r{}{:16}", texto, "");
         // Un aviso o un error al dormir solo adelantan la siguiente línea.
         let _ = nv::llamada::dormir(proximo.plazo());
     }

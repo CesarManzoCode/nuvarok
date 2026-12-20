@@ -248,7 +248,9 @@ En el arranque en la máquina de César:
   paginador sin cerrojos), `tamano`, `redimensionar` (solo anónimas o
   paginadas redimensionables; achicar falla si hay páginas fijadas en lo que
   se quita), `fijar_cache` (solo sin mapeos ni fijaciones; la RAM solo admite
-  `Normal`, porque el mapa directo la ve con caché normal), `operar`
+  `Normal`, porque el mapa directo la ve con caché normal), `al_desaparecer`
+  (una función que corre una sola vez cuando el objeto desaparece: sin
+  manijas, mapeos ni referencias del núcleo; la usa la pantalla, E-014), `operar`
   (`OperacionMemoria`: confirmar, descartar, bloquear/desbloquear, precargar,
   no necesario, vaciar caché con `clflush`, poner a cero; poner a cero páginas
   enteras de una anónima las descarta).

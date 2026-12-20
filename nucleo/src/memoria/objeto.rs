@@ -53,7 +53,7 @@ use super::fisica::{self, EstadoMarco};
 use super::paginador::Paginador;
 use super::{DirFisica, PAGINA, PAGINA_USIZE, esta_en_mapa_directo, fisica_a_virtual, presion, toca_mapa_directo};
 use crate::objetos::{Objeto, Puerto, Senales};
-use crate::sinc::Cerrojo;
+use crate::sinc::{Cerrojo, Una};
 use crate::tareas::Grupo;
 use crate::tareas::espera::{ColaEspera, Interrumpible};
 
@@ -383,6 +383,9 @@ pub struct ObjetoMemoria {
     dependientes: AtomicU64,
     sin_manijas: AtomicBool,
     cerrada_enviada: AtomicBool,
+    /// Lo que el núcleo corre cuando el objeto desaparece (sin manijas,
+    /// mapeos ni referencias del núcleo). Lo fija quien lo creó.
+    al_desaparecer: Una<fn()>,
 }
 
 fn cache_a_u32(cache: Cache) -> u32 {
@@ -432,7 +435,15 @@ impl ObjetoMemoria {
             dependientes: AtomicU64::new(0),
             sin_manijas: AtomicBool::new(false),
             cerrada_enviada: AtomicBool::new(false),
+            al_desaparecer: Una::new(),
         })
+    }
+
+    /// Fija lo que el núcleo corre cuando este objeto desaparece: ya no le
+    /// quedan manijas, mapeos ni referencias del núcleo. Una sola vez por
+    /// objeto; `funcion` corre sin candados tomados de este objeto.
+    pub fn al_desaparecer(&self, funcion: fn()) -> Result<(), Error> {
+        self.al_desaparecer.iniciar(funcion).map_err(|_| Error::EstadoIncorrecto)
     }
 
     /// Memoria anónima de `tamano` bytes (redondeado a páginas), en cero por
@@ -2083,6 +2094,9 @@ impl Drop for ObjetoMemoria {
             self.mapeos_vivos.store(0, Ordering::Release);
             self.dependientes.store(0, Ordering::Release);
             self.revisar_cerrada();
+        }
+        if let Some(funcion) = self.al_desaparecer.intentar_obtener() {
+            funcion();
         }
     }
 }

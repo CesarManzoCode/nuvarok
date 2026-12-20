@@ -299,6 +299,7 @@ pub(crate) fn despertar_crudo(h: *const Hilo) -> bool {
     if h.estado_interno() != hilo::estado::BLOQUEADO {
         return false;
     }
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::PLANIFICADOR, crate::medicion::traza::tipo::DESPERTAR, h.id(), 0);
     let ahora = registros::leer_tsc();
     let (cc, mut cola) = bloquear_cola_de(h);
     let crudo = ptr::from_ref(h);
@@ -664,6 +665,7 @@ fn cambiar(cc: &ColaCpu, previo: *const Hilo, siguiente: *const Hilo, entra_inac
     crate::medicion::contar(crate::medicion::Contador::CambiosContexto);
     crate::fallos::vigilante::latido();
     crate::medicion::al_cambiar_hilo(p.id(), s.id());
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::PLANIFICADOR, crate::medicion::traza::tipo::CAMBIO_DE_HILO, s.id(), 0);
     entrar_a(cc, siguiente);
     // SEGURIDAD: `previo` es el hilo actual (su contexto es escribible);
     // `siguiente` tiene un contexto válido y no corre en ninguna CPU (si

@@ -500,6 +500,13 @@ impl Hilo {
             return Err(Error::EstadoIncorrecto);
         }
         self.proceso.arrancar_hilo(primero)?;
+        let mut arranque = arranque;
+        if let Arranque::Usuario(regs) = &mut arranque {
+            // Las bases que se fijaron antes de arrancar (`con_bases_sin_arrancar`)
+            // son las que el hilo ve en su primera instrucción.
+            regs.fs_base = self.fs_base.load(Ordering::Acquire);
+            regs.gs_base = self.gs_base.load(Ordering::Acquire);
+        }
         *ranura = Some(arranque);
         drop(ranura);
         // SEGURIDAD: la pila es propia del hilo, mapeada y sin usar; el hilo
@@ -659,6 +666,17 @@ impl Hilo {
             super::planificador::recargar_estado_usuario(self);
         }
         self.senales.cambiar(senales::SUSPENDIDO, senales::CORRIENDO);
+    }
+
+    /// Corre `f` con las bases de FS y GS de este hilo si todavía no arrancó
+    /// (`None` si ya arrancó). Lo que se fije aquí es lo que el hilo tiene al
+    /// arrancar: `arrancar` las lee con el mismo candado.
+    pub fn con_bases_sin_arrancar<R>(&self, f: impl FnOnce(&AtomicU64, &AtomicU64) -> R) -> Option<R> {
+        let ranura = self.arranque.lock();
+        if self.estado_interno() != estado::NUEVO || ranura.is_some() {
+            return None;
+        }
+        Some(f(&self.fs_base, &self.gs_base))
     }
 
     /// Corre `f` con el estado de este hilo detenido (suspendido o en una

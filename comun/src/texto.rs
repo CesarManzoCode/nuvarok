@@ -318,6 +318,9 @@ pub struct Consola<'a> {
     cantidad_parametros: usize,
     parametro_actual: u16,
     hay_parametro: bool,
+    /// Mientras sea `true` el texto se guarda en las celdas pero no se dibuja
+    /// (la pantalla la tiene otro dueño).
+    oculta: bool,
 }
 
 impl<'a> Consola<'a> {
@@ -376,6 +379,7 @@ impl<'a> Consola<'a> {
             cantidad_parametros: 0,
             parametro_actual: 0,
             hay_parametro: false,
+            oculta: false,
         })
     }
 
@@ -464,7 +468,31 @@ impl<'a> Consola<'a> {
         self.fila_inicial * ALTO * self.escala
     }
 
+    /// Deja de dibujar (`true`) o vuelve a dibujar (`false`). Mientras está
+    /// oculta el texto sigue entrando a las celdas; al mostrarla de nuevo se
+    /// redibuja la región entera desde ellas.
+    pub fn ocultar(&mut self, oculta: bool) {
+        let mostrar = self.oculta && !oculta;
+        self.oculta = oculta;
+        if mostrar {
+            for fila in 0..self.filas {
+                for columna in 0..self.columnas {
+                    self.dibujar(fila, columna);
+                }
+            }
+            self.lienzo.sincronizar();
+        }
+    }
+
+    /// `true` mientras no dibuja.
+    pub fn esta_oculta(&self) -> bool {
+        self.oculta
+    }
+
     fn dibujar(&self, fila: usize, columna: usize) {
+        if self.oculta {
+            return;
+        }
         let celda = self.celdas[fila * self.columnas + columna];
         self.lienzo.dibujar_glifo(
             columna * ANCHO * self.escala,
@@ -482,6 +510,9 @@ impl<'a> Consola<'a> {
     /// dibuja ahí vuelve a dibujar la fila completa cada vez. Lo que caiga
     /// dentro de la región o fuera de la pantalla se descarta.
     pub fn escribir_fuera(&self, fila_pantalla: usize, columna: usize, texto: &str, frente: Color, fondo: Color) {
+        if self.oculta {
+            return;
+        }
         if fila_pantalla >= self.fila_inicial && fila_pantalla < self.fila_inicial + self.filas {
             return;
         }
@@ -507,6 +538,11 @@ impl<'a> Consola<'a> {
         let vacia = Celda::vacia(self.frente, self.fondo);
         for celda in self.celdas[..self.columnas * self.filas].iter_mut() {
             *celda = vacia;
+        }
+        self.fila = 0;
+        self.columna = 0;
+        if self.oculta {
+            return;
         }
         self.lienzo.rellenar(
             0,

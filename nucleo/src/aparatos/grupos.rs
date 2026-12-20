@@ -15,6 +15,10 @@
 //!   todo lo que cuelga de él con él mismo.
 //! - Las funciones de un mismo aparato multifunción se unen, salvo que todas
 //!   tengan ACS con redirección de pedidos y de terminaciones.
+//! - En las dos reglas de arriba, un control que la capacidad ACS de la
+//!   función no admite cuenta como habilitado: la especificación PCIe obliga
+//!   a implementarlo a quien hace ese tráfico entre pares, así que si no lo
+//!   admite ese tráfico no existe. Sin capacidad ACS no se cumple nada.
 //! - Las funciones que la IOMMU ve con el mismo identificador (alias de la
 //!   IVRS o del puente PCIe a PCI) se unen, y también con la dueña de ese
 //!   identificador.
@@ -60,8 +64,16 @@ pub(super) fn habilitar_acs(funciones: &[Funcion]) {
     }
 }
 
+/// `true` si la función tiene ACS y cada bit de `bits` que admite está
+/// habilitado. Un bit que la capacidad no admite cuenta como cumplido: la
+/// especificación PCIe exige implementar cada control a la función que hace
+/// ese tráfico entre pares, así que no admitirlo quiere decir que ese camino
+/// no existe en ella.
 fn acs_habilitado(f: &Funcion, bits: u16) -> bool {
-    f.caps.acs.is_some_and(|o| f.leer16(o + 6) & bits == bits)
+    f.caps.acs.is_some_and(|o| {
+        let exigidos = bits & f.leer16(o + 4);
+        f.leer16(o + 6) & exigidos == exigidos
+    })
 }
 
 /// `true` si el puente obliga a todo lo de abajo a pasar por la IOMMU.

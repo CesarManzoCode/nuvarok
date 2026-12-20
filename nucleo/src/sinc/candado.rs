@@ -88,6 +88,12 @@ impl<T: ?Sized> Candado<T> {
             // nunca lo va a soltar mientras gira: el bloqueo es seguro.
             crate::fallos::bloqueo_candado(self.direccion(), yo);
         }
+        crate::medicion::traza::registrar(
+            crate::medicion::traza::categoria::CANDADOS,
+            crate::medicion::traza::tipo::ESPERA_DE_CANDADO,
+            self.direccion() as u64,
+            0,
+        );
         let mut vigilancia = Vigilancia::nueva();
         while self.atendiendo.load(Ordering::Acquire) != ticket {
             if vigilancia.vuelta() {

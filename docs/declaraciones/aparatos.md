@@ -104,7 +104,10 @@ corría y si se detuvo (en rojo si no se detuvo en el plazo).
 ### Grupos de aislamiento
 Las funciones de un grupo pueden hacer DMA entre sí sin pasar por la IOMMU
 (puentes sin ACS completo, multifunción sin ACS, alias de DeviceID). Solo se
-entregan todas al mismo proceso. `InfoAparato.grupo` lo muestra.
+entregan todas al mismo proceso. `InfoAparato.grupo` lo muestra. Un control
+ACS que la función no admite en su capacidad cuenta como habilitado (la
+especificación PCIe lo exige a quien hace ese tráfico entre pares); sin
+capacidad ACS no cuenta nada (E-010).
 
 ### Objetos
 - `Aparato` (`TipoObjeto::Aparato`): uno por función entregada; exclusivo.
@@ -149,6 +152,9 @@ reinicio, PIC, PIT, RTC, COM1, 0xCF8–0xCFF) y los de un BAR de E/S (van por
 ### Pantalla
 `PantallaObtener` entrega el framebuffer del firmware como memoria física
 con combinación de escrituras; desde entonces la consola deja de dibujar.
+Mientras el objeto de memoria vive, cada pedido da otra manija del mismo;
+cuando desaparece (sin manijas ni mapeos) la consola recupera la pantalla
+(E-014).
 
 ### ACPI
 `AcpiTabla` copia una tabla (incluida la DSDT); `AcpiEvaluar` evalúa un
@@ -162,8 +168,9 @@ demás obran sobre objetos que solo se consiguen con esos recursos y piden los
 derechos de la manija.
 
 ### Lo que pide a otras piezas
-- `consola::pantalla_firmware() -> Option<comun::arranque::Pantalla>` y
-  `consola::ceder_pantalla()`.
+- `consola::pantalla_firmware() -> Option<comun::arranque::Pantalla>`,
+  `consola::ceder_pantalla()` y `consola::recuperar_pantalla()`;
+  `ObjetoMemoria::al_desaparecer`.
 - `energia::reclamar_gpe`, `rearmar_gpe`, `soltar_gpe` para los GPE.
 - `cpu::idt::{reservar_vector, registrar}`, `cpu::ioapic::{enrutar,
   enmascarar, desenmascarar}`, `memoria::ObjetoMemoria::nueva_fisica`,

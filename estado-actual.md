@@ -21,7 +21,13 @@ dos fallos: `inicio` arrancaba con TF y DF encendidas y se detuvo con `#DB`
 en su primera instrucción (E-008), y el controlador USB 3 `07:00.3` seguía
 haciendo DMA del firmware cuando la IOMMU lo bloqueó (E-009). La imagen
 actual arranca los hilos con RFLAGS limpias y quita los controladores USB al
-firmware antes de encender la IOMMU; falta probarla.
+firmware antes de encender la IOMMU. Quinta prueba: ya no hubo `#DB` ni
+fallo de DMA, e `inicio` corrió sus pruebas; fallaron los contadores de
+rendimiento de un hilo (E-011), las trazas (E-012), la creación de hilos de
+la biblioteca (E-013) y la elección de un aparato aislado (E-010); la consola
+quedó sin dibujar tras `PantallaObtener` (E-014), `RegistroLeer` se mostró
+como bytes crudos (E-015) y el resumen quedaba fuera de la pantalla (E-016).
+La imagen actual corrige los siete; falta probarla.
 
 ## Hecho
 
@@ -32,7 +38,7 @@ firmware antes de encender la IOMMU; falta probarla.
 - Investigación de turnos (I-010), comunicación y modo huésped (I-011), aparatos e IOMMU (I-012), energía (I-013), fallos y mediciones (I-014).
 - Todas las piezas de la base con su declaración: cargador, procesador, sincronización, memoria (física, del núcleo, objetos, espacios, fallos de página, paginador, presión), relojes, ACPI con intérprete AML, consola, registro, azar, tareas y planificador, objetos y comunicación, avisos y modo huésped, llamadas y su despacho, aparatos con IOMMU, energía, virtualización, fallos, mediciones, carga de programas.
 - Biblioteca de usuario y el primer programa `inicio`, que ejercita y muestra en pantalla cada mecanismo.
-- Errores registrados de esta etapa: E-003, E-004, E-005, E-006, E-007, E-008, E-009.
+- Errores registrados de esta etapa: E-003 a E-016.
 - Esqueleto: espacio de trabajo de Cargo (`comun`, `arranque`, `nucleo`,
   `usuario/biblioteca`, `usuario/inicio`), guion de enlace del núcleo,
   `construir.sh` (genera `imagen/nuvarok.img`), contrato de arranque

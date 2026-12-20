@@ -89,8 +89,16 @@ del muestreador, mientras se cumplan las promesas de arriba.
   motivos arriba.
 
 ## Dónde tener más cuidado
-- Un conjunto de contadores de hilo empieza a contar la próxima vez que el hilo
-  entra a una CPU; uno de CPU, de inmediato.
+- Un conjunto de contadores de hilo empieza a contar de inmediato si su hilo
+  corre ahora en alguna CPU (se carga allí con una llamada a todas las CPU),
+  o cuando entre a una; uno de CPU, de inmediato (E-011).
+- Cada categoría de traza tiene sus puntos de registro en la pieza que la
+  produce (E-012): planificador (cambio de hilo, despertar), `cpu::idt`
+  (interrupción e IPI recibida), `cpu::ipi` (IPI enviada), `llamadas::despacho`
+  (llamada), `memoria::fallo` (fallo de página), `memoria::tlb` (vaciado),
+  `memoria::fisica` (reserva y liberación), `sinc::candado` (espera por el
+  camino lento) y `energia::reposo` (estado C). Una categoría nueva no se
+  agrega sin su punto de registro.
 - Los contadores de 48 bits dan la vuelta en horas a frecuencias altas; el
   plegado por segundo del muestreador evita perder una vuelta.
 - Sin quien llame a `contabilizar`, la ocupación sale de la utilización del

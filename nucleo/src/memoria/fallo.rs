@@ -55,6 +55,7 @@ pub fn fallo_de_pagina(marco: &mut MarcoInterrupcion) {
     let cr2 = registros::leer_cr2();
     crate::medicion::contar(crate::medicion::Contador::FallosPagina);
     let error = marco.codigo_error;
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::FALLOS_PAGINA, crate::medicion::traza::tipo::FALLO_DE_PAGINA, cr2, error as u32);
 
     if error & codigo::RESERVADO != 0 {
         crate::fallos::fallo_nucleo(marco, "fallo de página por bits reservados en una entrada de las tablas de páginas");
