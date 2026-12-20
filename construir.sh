@@ -7,7 +7,8 @@
 #   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
-#                             DISCO.ELF, SONIDO.ELF, RED.ELF, USB.ELF y ANFITRION.ELF, el
+#                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, RED.ELF, USB.ELF y
+#                             ANFITRION.ELF, el
 #                             cargador dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
@@ -38,7 +39,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p sonido -p red -p usb -p anfitrion -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p usb -p anfitrion -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -58,6 +59,7 @@ inicio="$usuario/inicio"
 politica_energia="$usuario/politica-energia"
 administrador="$usuario/administrador"
 disco="$usuario/disco"
+hibernar="$usuario/hibernar"
 sonido="$usuario/sonido"
 red="$usuario/red"
 usb="$usuario/usb"
@@ -116,6 +118,7 @@ done
 mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
 mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
 mcopy -i "$part" "$disco" ::/NUVAROK/PROGRAMAS/DISCO.ELF
+mcopy -i "$part" "$hibernar" ::/NUVAROK/PROGRAMAS/HIBERNAR.ELF
 mcopy -i "$part" "$sonido" ::/NUVAROK/PROGRAMAS/SONIDO.ELF
 mcopy -i "$part" "$red" ::/NUVAROK/PROGRAMAS/RED.ELF
 mcopy -i "$part" "$usb" ::/NUVAROK/PROGRAMAS/USB.ELF

@@ -18,6 +18,7 @@ politica-energia = { path = "../politica-energia" }
 administrador = { path = "../administrador" }
 anfitrion = { path = "../anfitrion" }
 disco = { path = "../disco" }
+hibernar = { path = "../hibernar" }
 sonido = { path = "../sonido" }
 red = { path = "../red" }
 usb = { path = "../usb" }

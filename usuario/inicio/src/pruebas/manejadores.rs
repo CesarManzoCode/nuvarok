@@ -115,6 +115,25 @@ impl Manejadores {
         m
     }
 
+    /// El proceso lanzado que corre el manejador `nombre` (el suyo, o el
+    /// `anfitrion` si comparte grupo de aislamiento con otros); `None` si todavía
+    /// no se lanzó. Es el que hay que dejar sin congelar al hibernar (`hibernar`
+    /// con `NO_CONGELAR`): congelar el proceso congela a todos los manejadores
+    /// que corren en él.
+    pub fn lanzado_de(&self, nombre: &str) -> Option<&Lanzado> {
+        let indice = anfitrion::indice_de(nombre)?;
+        self.lanzados.iter().find(|c| c.manejadores.contains(&indice)).map(|c| &c.lanzado)
+    }
+
+    /// Los nombres de todos los manejadores que corren en el mismo proceso que `nombre`.
+    pub fn con_quien_corre(&self, nombre: &str) -> Vec<&'static str> {
+        let Some(indice) = anfitrion::indice_de(nombre) else { return Vec::new() };
+        match self.lanzados.iter().find(|c| c.manejadores.contains(&indice)) {
+            Some(c) => c.manejadores.iter().map(|&i| MANEJADORES[i].nombre).collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// El proceso donde corre un manejador ya lanzado.
     fn proceso_de(&self, indice: usize) -> Result<u64, Falla> {
         let c = self
