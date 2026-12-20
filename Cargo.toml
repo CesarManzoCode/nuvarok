@@ -9,6 +9,7 @@ members = [
     "usuario/inicio",
     "usuario/politica-energia",
     "usuario/administrador",
+    "usuario/sonido",
     "usuario/cargador-dinamico",
     "usuario/prueba-dinamica/biblioteca",
     "usuario/prueba-dinamica/programa",

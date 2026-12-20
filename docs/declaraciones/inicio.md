@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, sonido, cargador-dinamico, prueba-dinamica]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -184,6 +184,14 @@ por el código de salida del hijo.
   nombre) y que la lista del servicio lo muestra libre;
   `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
   `PuertosEs` con el puerto 0x80.
+- `sonido`: después de `aparatos`, lanza `sonido.elf` del paquete de arranque con
+  `biblioteca::lanzar` (una conexión nueva con el administrador, `papel::CANAL`
+  `aparatos`, y su canal `sonido`), pide su informe y lo muestra completo
+  (controladores, códecs, widgets y pines con su conexión), lista las salidas,
+  prueba volumen y silencio y reproduce un tono de 440 Hz de un segundo en cada
+  salida conectada (y en cada HDMI/DP, que si no puede sonar sin el manejador
+  de video, D-050, se muestra como «no soportado» con la explicación). Detalle
+  en la declaración [sonido](sonido.md).
 
 **Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
 USB de arranque (solo los muestra), no escribe la configuración de ningún
@@ -217,8 +225,11 @@ mide.
   de `plataforma` cambia y restaura la política del núcleo antes de que el
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
-  usan, por nombre, `cargador dinámico`, `politica_energia`, `fat` y
-  `administrador`; ninguna sección los toma.
+  usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`,
+  `administrador` y `sonido`; ninguna sección los toma.
+- **`sonido` va después de `aparatos`**: pide sus controladores al
+  administrador y la prueba de aparatos puede haber entregado y devuelto uno
+  de la misma clase; el servicio queda corriendo.
 - **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.
