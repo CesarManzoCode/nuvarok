@@ -30,7 +30,7 @@ use biblioteca as nv;
 use nv::entrada::ProgramaInicial;
 use nv::hilo;
 use nv::tiempo::{Duracion, Instante};
-use nv::Error;
+use nv::{Canal, Error};
 
 use red::cliente::{texto_ip, texto_mac};
 use red::protocolo::{InfoInterfaz, MAX_CARGA_UDP, NOMBRE_CANAL, configuracion, estado_dhcp, evento, tipo_interfaz};
@@ -71,6 +71,19 @@ pub struct Prueba {
     proceso: u64,
     cliente: Cliente,
     par: Option<Par>,
+}
+
+impl Prueba {
+    /// La conexión de esta sección con el servicio (la usan las pruebas del
+    /// celular por RNDIS).
+    pub fn cliente(&self) -> &Cliente {
+        &self.cliente
+    }
+
+    /// Otra conexión con el servicio, para dársela a otro programa.
+    pub fn conectar_canal(&self) -> Result<Canal, Falla> {
+        r(self.cliente.conectar_canal(), "red: CONECTAR")
+    }
 }
 
 /// La interfaz externa y el nombre con el que quedó registrada.
@@ -139,7 +152,7 @@ fn duplex(d: u8) -> &'static str {
     }
 }
 
-fn describir(i: &InfoInterfaz) -> String {
+pub fn describir(i: &InfoInterfaz) -> String {
     let enlace = if i.enlace != 0 {
         format!("con enlace {} Mbit/s {}", i.velocidad, duplex(i.duplex))
     } else {

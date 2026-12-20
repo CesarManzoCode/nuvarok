@@ -19,3 +19,4 @@ bench = false
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 administrador = { path = "../administrador" }
+red = { path = "../red" }

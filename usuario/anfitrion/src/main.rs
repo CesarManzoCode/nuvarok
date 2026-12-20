@@ -24,7 +24,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use administrador::Cliente as ClienteAdministrador;
-use anfitrion::{MANEJADORES, NOMBRE_CANAL_ADMINISTRADOR, Usa, indice_de};
+use anfitrion::{Enlaces, MANEJADORES, NOMBRE_CANAL_ADMINISTRADOR, Usa, indice_de};
 use biblioteca as nv;
 use nv::hilo::{self, HiloUnido};
 use nv::interfaz::{TipoObjeto, papel};
@@ -68,8 +68,32 @@ fn principal(mut inicio: Inicio) -> i64 {
     // Qué aparatos maneja el proceso entero: se lo dicen a cada manejador.
     let propios: Vec<Usa> = servicios.iter().map(|(i, _)| MANEJADORES[*i].usa).collect();
 
+    // Los manejadores que son clientes de otro que corre aquí mismo (`usb` de
+    // `red`) reciben una conexión con él: un par de canales, un extremo para
+    // el cliente y el otro para que el servidor lo atienda como una conexión más.
+    let mut enlaces: Vec<Enlaces> = servicios.iter().map(|_| Enlaces::default()).collect();
+    for k in 0..servicios.len() {
+        let Some(servidor) = MANEJADORES[servicios[k].0].cliente_de else { continue };
+        let Some(s) = servicios.iter().position(|(i, _)| MANEJADORES[*i].nombre == servidor) else {
+            continue;
+        };
+        match Canal::crear() {
+            Ok((del_cliente, del_servidor)) => {
+                enlaces[k].servicio = Some(del_cliente);
+                enlaces[s].clientes.push(del_servidor);
+            }
+            Err(e) => eprintln!(
+                "anfitrion: {}: no se pudo crear su conexión con «{}»: {} ({:?}); sigue sin ella",
+                MANEJADORES[servicios[k].0].nombre,
+                servidor,
+                e.nombre(),
+                e
+            ),
+        }
+    }
+
     let mut hilos: Vec<(&'static str, HiloUnido)> = Vec::new();
-    for (i, canal) in servicios {
+    for ((i, canal), enlaces) in servicios.into_iter().zip(enlaces) {
         let m = &MANEJADORES[i];
         // Una conexión propia por manejador, del mismo dueño que las demás.
         let conexion = match administrador.as_ref().map(|a| a.conectar_canal_mismo_dueno()) {
@@ -87,7 +111,7 @@ fn principal(mut inicio: Inicio) -> i64 {
         };
         let propios = propios.clone();
         let servir = m.servir;
-        match hilo::crear(m.nombre, PILA_MANEJADOR, Box::new(move || servir(canal, conexion, propios))) {
+        match hilo::crear(m.nombre, PILA_MANEJADOR, Box::new(move || servir(canal, conexion, propios, enlaces))) {
             Ok(h) => hilos.push((m.nombre, h)),
             Err(e) => eprintln!("anfitrion: {}: no se pudo crear su hilo: {} ({:?})", m.nombre, e.nombre(), e),
         }
