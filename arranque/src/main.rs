@@ -161,9 +161,11 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
         aviso!("no se pudo reservar en ninguna de las direcciones; no habrá registro entre arranques");
     }
 
-    // Trampolín bajo 1 MiB.
+    // Trampolín bajo 1 MiB. Va como `DatosArranque` para que quede en el mapa
+    // directo, por donde el núcleo lo escribe; el núcleo retiene su marco para
+    // siempre (E-007).
     paso!("Página para el trampolín bajo 1 MiB");
-    let trampolin = memoria::reservar_propia(&firmware, RESERVA_HASTA, TipoRegion::Reservada, 1, 0xF_FFFF)
+    let trampolin = memoria::reservar_propia(&firmware, RESERVA_HASTA, TipoRegion::DatosArranque, 1, 0xF_FFFF)
         .map_err(|e| Fallo::nuevo("Reservar el trampolín", Causa::UefiEn("página bajo 1 MiB", e)))?;
     hecho!("{:#x}", trampolin);
 

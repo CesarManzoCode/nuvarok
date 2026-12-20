@@ -79,7 +79,7 @@ descriptor:
 | Archivos, `InfoArranque`, tablas de páginas, pila | `DatosArranque` |
 | Imagen del núcleo | `Nucleo` |
 | Registro persistente | `RegistroPersistente` |
-| Trampolín bajo 1 MiB | `Reservada` |
+| Trampolín bajo 1 MiB | `DatosArranque` (el núcleo retiene su marco para siempre; E-007) |
 
 | Tipo UEFI (fuera de las reservas propias) | Tipo de región |
 |---|---|
