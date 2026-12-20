@@ -158,15 +158,26 @@ fn depurador(ctx: &Ctx) -> R {
     let primera = esperar(&canal_depurador)?;
     let oportunidad = primera.excepcion.oportunidad().en("propiedad OPORTUNIDAD")?;
     exigir(oportunidad == 1, || format!("el depurador vio la oportunidad {} y debía ser la 1", oportunidad))?;
-    // El depurador no la resuelve: pasa al manejador normal del proceso.
+    // El depurador no la resuelve: pasa al canal del proceso (declaración
+    // avisos: depurador → hilo → proceso → grupos → depurador otra vez).
     drop(primera);
-    let segunda = esperar(&canal_proceso)?;
+    let del_proceso = esperar(&canal_proceso)?;
+    exigir(del_proceso.mensaje.vector == 0, || {
+        format!("la excepción pasada al proceso es el vector {}", del_proceso.mensaje.vector)
+    })?;
+    let oportunidad_proceso = del_proceso.excepcion.oportunidad().en("propiedad OPORTUNIDAD")?;
+    // El proceso tampoco la resuelve: vuelve al depurador como segunda oportunidad.
+    drop(del_proceso);
+    let segunda = esperar(&canal_depurador)?;
     let oportunidad2 = segunda.excepcion.oportunidad().en("propiedad OPORTUNIDAD")?;
     exigir(oportunidad2 == 2, || {
-        format!("el proceso vio la oportunidad {} y debía ser la 2", oportunidad2)
+        format!(
+            "el depurador vio otra vez la oportunidad {} y debía ser la 2 (el proceso la vio con {})",
+            oportunidad2, oportunidad_proceso
+        )
     })?;
     exigir(segunda.mensaje.vector == 0, || {
-        format!("la excepción pasada al proceso es el vector {}", segunda.mensaje.vector)
+        format!("la segunda oportunidad del depurador es el vector {}", segunda.mensaje.vector)
     })?;
     continuar_en(segunda, BASE_CODIGO + programa.tras_division)?;
     // La siguiente excepción también pasa primero por el depurador, que ahora la resuelve.
@@ -178,8 +189,8 @@ fn depurador(ctx: &Ctx) -> R {
     let codigo = hijo.esperar_fin(2000)?;
     exigir(codigo == 0, || format!("el hijo salió con {}", codigo))?;
     Ok(dice(
-        "un depurador y el proceso reciben la excepción: el depurador primero (oportunidad 1) y el proceso después (2)",
-        "el depurador la dejó pasar, el proceso la resolvió; la siguiente la resolvió el depurador",
+        "el depurador ve la excepción primero (oportunidad 1), después el proceso, y si nadie la resuelve el depurador otra vez (oportunidad 2)",
+        "el depurador y el proceso la dejaron pasar, el depurador la resolvió en la segunda oportunidad; la siguiente la resolvió en la primera",
     ))
 }
 

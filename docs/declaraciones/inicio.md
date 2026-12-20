@@ -103,7 +103,8 @@ por el código de salida del hijo.
 - `excepciones`: un hijo que divide entre cero y accede a la dirección 0, con
   el padre mostrando vector, dirección y registros y continuando en otra
   instrucción; terminar al hijo desde el canal; canal de grupo, de hilo y de
-  depurador (oportunidades 1 y 2). Al final de todo, `fallo_no_atendido`
+  depurador (oportunidad 1 al depurador, luego el canal del proceso, y
+  oportunidad 2 otra vez al depurador, E-021). Al final de todo, `fallo_no_atendido`
   provoca el fallo de un hijo que nadie atiende para ver la pantalla de fallo
   del núcleo.
 - `huesped`: proceso con `PROCESO_CON_HUESPED`, hilo anfitrión que entra con
@@ -168,7 +169,8 @@ mide.
   prueba lo muestra; nunca termina en silencio dejando a la prueba esperando
   (E-017).
 - **Cada prueba se escribe contra la declaración de la pieza que ejercita**
-  (E-019): si la declaración rechaza algo, la prueba comprueba el rechazo.
+  (E-019): si la declaración rechaza algo, la prueba comprueba el rechazo; si
+  fija un orden, la prueba sigue ese orden (E-021).
 - **Los hijos no tienen memoria dinámica ni biblioteca**: son código de
   máquina. Un hijo que haga más que lo ya hecho debe armarse con el
   ensamblador, no con funciones de Rust.
