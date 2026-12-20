@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/aparatos/ y nucleo/src/llamadas/aparatos.rs
 depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas]
 decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-003]
+errores: [E-003, E-009]
 zonas_protegidas:
   - ruta: nucleo/src/aparatos/ecam.rs#mapear_bus
     huella: ""
@@ -63,12 +63,22 @@ del hardware se registra completo y el arranque sigue con lo que haya
    firmware se respetan y solo se asignan los que faltan, dentro de las
    ventanas del puente), INTx apagado en todo lo que no es puente, rutas de
    INTx por `_PRT` (con giro por puente) y sobrescrituras de la MADT, marca de
-   lo que es del sistema (puentes, ISA, IOMMU), ACS de aislamiento, lectura
+   lo que es del sistema (puentes, ISA, IOMMU), controladores USB quitados al
+   firmware y detenidos (ver «Controladores del firmware»), ACS de aislamiento, lectura
    de la IVRS y DeviceID de cada función, grupos de aislamiento, registro
    fijo de funciones, IOMMU encendida, vectores de interrupción para
    programas, puertos del núcleo y una línea en el registro por función
    (dirección, identificadores, clase legible, BAR, INTx y su GSI, MSI y
    MSI-X, grupo, IOMMU).
+
+### Controladores del firmware (E-009)
+`aparatos/firmware.rs#quitar_controladores`, antes de encender la IOMMU: cada
+controlador USB que no es del sistema (xHCI, EHCI, OHCI, UHCI) se le quita al
+firmware por su traspaso (semáforo del sistema operativo; si el firmware no
+lo suelta en 1 s, a la fuerza), se le apagan las SMI, se detiene (xHCI y EHCI
+sin Run/Stop ni interrupciones, OHCI en reinicio, UHCI parado) y se le apaga
+el bus maestro. Una línea en el registro por controlador: traspaso, si
+corría y si se detuvo (en rojo si no se detuvo en el plazo).
 
 ### PCI
 - Dirección ECAM: ver «Dónde tener más cuidado».

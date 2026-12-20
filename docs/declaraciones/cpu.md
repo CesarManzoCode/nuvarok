@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/cpu/
 depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas]
 decisiones: [D-011, D-029, D-035, D-045]
-errores: []
+errores: [E-008]
 zonas_protegidas:
   - ruta: nucleo/src/cpu/entradas.rs#ensamblador-de-entradas
     huella: ""
@@ -139,6 +139,8 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
   `rip_de_usuario()`.
 - RFLAGS que elige un programa (`BANDERAS_USUARIO`): CF, PF, AF, ZF, SF, TF,
   DF, OF e ID. Siempre IF = 1 e IOPL = 0; nunca NT, RF, VM, AC, VIF ni VIP.
+  Es una máscara, no un valor inicial: el valor inicial es
+  `banderas_seguras(0)` (E-008).
 - Despacho: 14 → `memoria::fallo::fallo_de_pagina`; NMI → `fallos::nmi`;
   18 → `fallos::machine_check`; demás excepciones → `fallos::excepcion`;
   0xE0 → `reloj::temporizadores::interrupcion`; 0xF0 solo marca

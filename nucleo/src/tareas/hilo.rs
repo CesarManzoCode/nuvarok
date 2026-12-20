@@ -481,7 +481,7 @@ impl Hilo {
             rsp,
             rdi: arg0,
             rsi: arg1,
-            rflags: crate::cpu::interrupciones::BANDERAS_USUARIO,
+            rflags: crate::cpu::interrupciones::banderas_seguras(0),
             ..RegistrosGenerales::default()
         };
         // El valor de retorno falso: 0 en [rsp], escrito antes de arrancar.

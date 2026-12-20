@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, fallos, medicion, llamadas]
 decisiones: [D-029, D-035, D-045]
-errores: [E-004]
+errores: [E-004, E-008]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
@@ -168,6 +168,9 @@ arriba. El texto de los mensajes de pánico.
 - `herencia.rs#ColaConDueno` y `depuracion.rs#validar`: ver los motivos.
 
 ## Dónde tener más cuidado
+- **RFLAGS iniciales (E-008).** Todo hilo de usuario arranca con
+  `banderas_seguras(0)`: solo IF y el bit reservado 1. `BANDERAS_USUARIO` es
+  la máscara de lo que un programa puede elegir, nunca un valor inicial.
 - Constantes calculadas al compilar ([E-004](../errores/E-004.md)): cada una lleva una comprobación `const` de su rango esperado; si la comprobación falla, se revisa el cálculo, no el rango.
 - Orden de candados, de afuera hacia adentro: `Cerrojo` → cubetas de futex
   (por índice) → lista de hilos de un proceso → llave de herencia →
