@@ -102,8 +102,20 @@ pub fn acotar_indice(indice: usize, largo: usize) -> usize {
 
 /// Deja el resultado en el marco con la convención de la interfaz.
 #[inline]
-pub fn dejar_resultado(marco: &mut MarcoInterrupcion, resultado: Resultado) {
+pub fn dejar_resultado(marco: &mut MarcoInterrupcion, numero: u64, resultado: Resultado) {
     match resultado {
+        Ok(Salida::Valores(rax, rdx)) if (rax as i64) < 0 => {
+            // Un valor de éxito con el bit 63 se leería como error: es un
+            // error del núcleo (el valor debía ir en `rdx`). Se muestra y la
+            // llamada devuelve `Interno` en vez de un valor falso.
+            crate::aviso!(
+                "llamadas: la llamada {} devolvió {:#x} en rax, que se lee como error; vuelve Interno",
+                numero,
+                rax
+            );
+            marco.rax = (-(Error::Interno as i64)) as u64;
+            marco.rdx = rdx;
+        }
         Ok(Salida::Valores(rax, rdx)) => {
             marco.rax = rax;
             marco.rdx = rdx;

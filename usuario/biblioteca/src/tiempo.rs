@@ -150,6 +150,12 @@ pub fn monotonico() -> i64 {
     llamada::reloj_monotonico().unwrap_or(0)
 }
 
+/// `true` si los relojes se leen de la página de tiempo (TSC confiable);
+/// `false` si cada lectura es una llamada al núcleo.
+pub fn por_pagina() -> bool {
+    pagina().and_then(Muestra::leer).is_some()
+}
+
 /// Nanosegundos desde 1970-01-01 00:00:00 UTC.
 pub fn pared() -> i64 {
     if let Some(muestra) = pagina().and_then(Muestra::leer) {

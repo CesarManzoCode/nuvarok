@@ -917,7 +917,7 @@ pub unsafe fn aviso_configurar(
 
 /// Bloquea y desbloquea avisos; devuelve la máscara anterior.
 pub fn aviso_mascara(bloquear: u64, desbloquear: u64) -> Result<u64, Error> {
-    sys!(Llamada::AvisoMascara, bloquear, desbloquear).valor()
+    sys!(Llamada::AvisoMascara, bloquear, desbloquear).par().map(|(_, mascara)| mascara)
 }
 
 /// Envía un aviso a un hilo (derecho `AVISAR`).
@@ -954,7 +954,7 @@ pub unsafe fn aviso_volver(marco: *mut MarcoAviso) -> ! {
 
 /// Máscara de avisos pendientes del hilo actual.
 pub fn aviso_pendientes() -> Result<u64, Error> {
-    sys!(Llamada::AvisoPendientes).valor()
+    sys!(Llamada::AvisoPendientes).par().map(|(_, mascara)| mascara)
 }
 
 /// Entra en modo huésped con los registros del estado. Al salir devuelve el

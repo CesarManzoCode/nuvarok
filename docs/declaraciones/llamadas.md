@@ -61,8 +61,9 @@ su código ([D-035](../decisiones/D-035.md)).
   crea), `CODIGO_SALIDA` (proceso terminado; i64; solo lectura), `BASE_FS` y
   `BASE_GS` (hilo; u64: del hilo actual, las de la CPU; de otro, solo si está
   detenido, si no `EstadoIncorrecto`),
-  `ID` (cualquier objeto; solo lectura), `PROPIEDAD_EXCEPCION_RESUELTA` (u32,
-  0 o 1) y `PROPIEDAD_EXCEPCION_OPORTUNIDAD` (u32, solo lectura). Leer con
+  `ID` (cualquier objeto; solo lectura), `PROPIEDAD_EXCEPCION_RESUELTA` (u64,
+  0 o 1) y `PROPIEDAD_EXCEPCION_OPORTUNIDAD` (u64, solo lectura). Toda
+  propiedad numérica mide 8 bytes (E-018). Leer con
   búfer chico: `BuferChico` y el tamaño en `rdx`; escribir exige el tamaño
   exacto. Las de solo lectura dan `NoSoportado` al escribirse.
 - `tiempo.rs`: `RelojMonotonico`, `RelojPared` (0 si el reloj marca antes de
@@ -77,9 +78,10 @@ su código ([D-035](../decisiones/D-035.md)).
   `PuertoCrear` (opciones 0), `PuertoEsperar` (`LEER`; comprueba el búfer
   antes de sacar paquetes), `PuertoEncolar` (`ESCRIBIR`; el tipo queda
   `USUARIO`), `EventoCrear`, `ParEventosCrear`.
-- `avisos.rs`: `AvisoConfigurar`, `AvisoMascara`, `AvisoEnviar` y
+- `avisos.rs`: `AvisoConfigurar`, `AvisoMascara` (máscara anterior en
+  `rdx`), `AvisoEnviar` y
   `AvisoEnviarProceso` (`AVISAR`; remitente = hilo actual), `AvisoVolver`,
-  `AvisoPendientes`, `AvisoTomar`, `HuespedEntrar`, `HuespedExpulsar`
+  `AvisoPendientes` (máscara en `rdx`), `AvisoTomar`, `HuespedEntrar`, `HuespedExpulsar`
   (`AVISAR`), `RangoReparo`, `ProcesoCanalExcepciones` (depurador: `DEPURAR`;
   normal: `ADMINISTRAR`), `HiloCanalExcepciones` y `GrupoCanalExcepciones`
   (`ADMINISTRAR`).
@@ -96,6 +98,10 @@ contratos.
 ## Dónde tener más cuidado
 - Ninguna copia a usuario con un `Candado` tomado.
 - Un manejador que devuelve `BuferChico` escribe `marco.rdx` antes.
+- Un valor de éxito en `rax` nunca usa el bit 63 (se leería como error); lo
+  que puede ocupar los 64 bits, como las máscaras de avisos, vuelve en `rdx`
+  con `rax = 0`. `dejar_resultado` muestra en el registro la llamada que
+  rompa esta regla y devuelve `Interno` (E-017).
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 

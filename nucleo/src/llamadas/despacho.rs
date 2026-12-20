@@ -217,5 +217,5 @@ pub fn despachar(marco: &mut MarcoInterrupcion) {
         let acotado = acotar_indice(numero as usize, CANTIDAD_LLAMADAS) as u64;
         llamar(acotado, marco)
     };
-    dejar_resultado(marco, resultado);
+    dejar_resultado(marco, numero, resultado);
 }

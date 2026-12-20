@@ -261,11 +261,11 @@ pub fn objeto_leer_propiedad(marco: &mut MarcoInterrupcion) -> Resultado {
         propiedad::ID => devolver_bytes(marco, destino, largo, &objeto.id().to_le_bytes()),
         PROPIEDAD_EXCEPCION_RESUELTA => {
             let excepcion = objetos::como::<objetos::Excepcion>(objeto)?;
-            devolver_bytes(marco, destino, largo, &u32::from(excepcion.resuelta()).to_le_bytes())
+            devolver_bytes(marco, destino, largo, &u64::from(excepcion.resuelta()).to_le_bytes())
         }
         PROPIEDAD_EXCEPCION_OPORTUNIDAD => {
             let excepcion = objetos::como::<objetos::Excepcion>(objeto)?;
-            devolver_bytes(marco, destino, largo, &excepcion.oportunidad().to_le_bytes())
+            devolver_bytes(marco, destino, largo, &u64::from(excepcion.oportunidad()).to_le_bytes())
         }
         _ => Err(Error::ArgumentoInvalido),
     }
@@ -325,7 +325,7 @@ pub fn objeto_escribir_propiedad(marco: &mut MarcoInterrupcion) -> Resultado {
         }
         PROPIEDAD_EXCEPCION_RESUELTA => {
             let excepcion = objetos::como::<objetos::Excepcion>(objeto)?;
-            match u32::from_le_bytes(leer_exacto::<4>(origen, largo)?) {
+            match u64::from_le_bytes(leer_exacto::<8>(origen, largo)?) {
                 0 => excepcion.fijar_resuelta(false),
                 1 => excepcion.fijar_resuelta(true),
                 _ => return Err(Error::ArgumentoInvalido),
