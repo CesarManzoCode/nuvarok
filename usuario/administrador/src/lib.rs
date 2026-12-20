@@ -375,6 +375,12 @@ impl Cliente {
         Cliente { canal, espera: nv::tiempo::Duracion::desde_s(5) }
     }
 
+    /// El canal de esta conexión (para entregarlo a otro programa, que lo
+    /// usa con `Cliente::nuevo`).
+    pub fn en_canal(self) -> Canal {
+        self.canal
+    }
+
     fn llamar(&self, peticion: &Peticion, adjunta: Option<&Canal>) -> Result<(Respuesta, nv::canal::Mensaje), Error> {
         let plazo = nv::tiempo::plazo_en(self.espera);
         let mensaje = match adjunta {

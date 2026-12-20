@@ -43,6 +43,13 @@ pub struct Prueba {
 }
 
 impl Prueba {
+    /// Abre otra conexión con el servicio y devuelve su canal, para dárselo
+    /// a otro programa (el servicio de sonido pide sus controladores por ahí).
+    pub fn conexion_nueva(&self) -> Result<Canal, Falla> {
+        let otra = self.cliente.conectar().en("administrador: CONECTAR")?;
+        Ok(otra.en_canal())
+    }
+
     /// Pide al servicio el aparato con esa dirección, por su nombre.
     pub fn obtener(&self, direccion: u32) -> Result<(Aparato, String), Falla> {
         let e = self
