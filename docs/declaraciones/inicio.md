@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo]
+depende_de: [comun, biblioteca, nucleo, fat]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -121,6 +121,13 @@ por el código de salida del hijo.
 - `virtualizacion`: máquina virtual y procesador virtual que ejecuta `hlt`,
   esperando el código de salida de SVM de la intercepción de `hlt`; si la
   plataforma responde `NoSoportado`, se muestra como tal.
+- `fat`: el sistema de archivos [fat](fat.md) sobre un disco en memoria. Las
+  imágenes `fat12.img`, `fat16.img` y `fat32.img` que `construir.sh` genera
+  con mtools llegan en el paquete de arranque; cada una se copia del objeto de
+  memoria de solo lectura a memoria propia y se monta como `DiscoMemoria`.
+  Por imagen: montar, leer lo conocido, listar, crear y escribir, renombrar y
+  mover, borrar y volver a montar (detalle en la declaración de `fat`). Nunca
+  toca un disco ni un aparato de almacenamiento.
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
   aislado, lee su configuración (sin escribirla), mapea un BAR de memoria en
