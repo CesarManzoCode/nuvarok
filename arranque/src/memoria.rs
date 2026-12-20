@@ -3,7 +3,8 @@
 
 use crate::fallo::{Causa, Fallo};
 use crate::uefi::*;
-use comun::arranque::{RegionMemoria, TipoRegion, MAX_REGIONES, PAGINA as PAGINA_NUCLEO};
+use comun::arranque::{RegionMemoria, TipoRegion, MAX_PROGRAMAS, MAX_REGIONES, PAGINA as PAGINA_NUCLEO};
+use core::cell::UnsafeCell;
 
 /// Descriptores de holgura que se dejan al reservar el búfer del mapa: reservar
 /// memoria parte descriptores, y entre la reserva y la salida no hay otra.
@@ -12,6 +13,89 @@ const HOLGURA_DESCRIPTORES: usize = 64;
 const DESCRIPTOR_MAXIMO: usize = 64;
 /// Intentos de `GetMemoryMap` + `ExitBootServices` antes de rendirse.
 const INTENTOS_SALIDA: usize = 16;
+
+/// Máximo de reservas propias que se recuerdan: los archivos (núcleo, programas
+/// y opciones) más la imagen, el registro, el trampolín, la pila, la información
+/// y las tablas, con holgura.
+const MAX_PROPIAS: usize = MAX_PROGRAMAS + 16;
+
+/// Una reserva propia del cargador y el tipo de región que le toca en el mapa
+/// que recibe el núcleo.
+#[derive(Clone, Copy)]
+struct Propia {
+    inicio: u64,
+    paginas: u64,
+    tipo: TipoRegion,
+}
+
+impl Propia {
+    const VACIA: Propia = Propia { inicio: 0, paginas: 0, tipo: TipoRegion::Reservada };
+
+    fn fin(&self) -> u64 {
+        self.inicio + self.paginas * PAGINA
+    }
+}
+
+struct ListaPropias {
+    reservas: [Propia; MAX_PROPIAS],
+    cantidad: usize,
+}
+
+struct Global(UnsafeCell<ListaPropias>);
+
+// SEGURIDAD: el cargador corre en un solo hilo y no atiende interrupciones que
+// toquen esta lista.
+unsafe impl Sync for Global {}
+
+/// Reservas propias. Todas se piden al firmware como `LoaderData`, un tipo
+/// estándar (E-006); el tipo de región de cada una se aplica al traducir el mapa.
+static PROPIAS: Global = Global(UnsafeCell::new(ListaPropias { reservas: [Propia::VACIA; MAX_PROPIAS], cantidad: 0 }));
+
+fn propias() -> &'static mut ListaPropias {
+    // SEGURIDAD: un solo hilo (ver `Global`) y ninguna función conserva la
+    // referencia mientras llama a otra que la vuelva a pedir.
+    unsafe { &mut *PROPIAS.0.get() }
+}
+
+/// Reserva páginas propias del cargador como `LoaderData` y recuerda que en el
+/// mapa del núcleo son de tipo `tipo`. `direccion` cuenta como en
+/// `Firmware::reservar_paginas`.
+pub fn reservar_propia(
+    firmware: &Firmware,
+    tipo_reserva: u32,
+    tipo: TipoRegion,
+    paginas: usize,
+    direccion: u64,
+) -> Result<u64, Estado> {
+    if propias().cantidad >= MAX_PROPIAS {
+        return Err(SIN_RECURSOS);
+    }
+    let inicio = firmware.reservar_paginas(tipo_reserva, MEM_CARGADOR_DATOS, paginas, direccion)?;
+    let lista = propias();
+    lista.reservas[lista.cantidad] = Propia { inicio, paginas: paginas as u64, tipo };
+    lista.cantidad += 1;
+    Ok(inicio)
+}
+
+/// Como `reservar_propia` en cualquier dirección, y deja la memoria en cero.
+pub fn reservar_propia_en_cero(firmware: &Firmware, tipo: TipoRegion, paginas: usize) -> Result<u64, Estado> {
+    let inicio = reservar_propia(firmware, RESERVA_CUALQUIERA, tipo, paginas, 0)?;
+    // SEGURIDAD: el firmware acaba de entregar `paginas` páginas en `inicio`,
+    // mapeadas en identidad mientras duran los servicios de arranque.
+    unsafe { core::ptr::write_bytes(inicio as *mut u8, 0, paginas * PAGINA as usize) };
+    Ok(inicio)
+}
+
+/// Devuelve al firmware una reserva propia y la olvida.
+pub fn liberar_propia(firmware: &Firmware, inicio: u64, paginas: usize) -> Result<(), Estado> {
+    firmware.liberar_paginas(inicio, paginas)?;
+    let lista = propias();
+    if let Some(i) = lista.reservas[..lista.cantidad].iter().position(|p| p.inicio == inicio) {
+        lista.reservas.copy_within(i + 1..lista.cantidad, i);
+        lista.cantidad -= 1;
+    }
+    Ok(())
+}
 
 /// Búfer donde se pide el mapa de memoria.
 pub struct BufferMapa {
@@ -123,9 +207,6 @@ pub fn tipo_de_region(tipo_efi: u32) -> TipoRegion {
         MEM_MMIO | MEM_MMIO_PUERTOS => TipoRegion::Mmio,
         MEM_INUTILIZABLE => TipoRegion::Defectuosa,
         MEM_PERSISTENTE => TipoRegion::Persistente,
-        MEM_PROPIA_DATOS => TipoRegion::DatosArranque,
-        MEM_PROPIA_NUCLEO => TipoRegion::Nucleo,
-        MEM_PROPIA_REGISTRO => TipoRegion::RegistroPersistente,
         _ => TipoRegion::Reservada,
     }
 }
@@ -308,17 +389,50 @@ impl<'a> Regiones<'a> {
         }
     }
 
-    /// Traduce el mapa de UEFI a regiones ordenadas y fusionadas.
+    /// Traduce el mapa de UEFI a regiones ordenadas y fusionadas. Los tramos de
+    /// los descriptores `LoaderData` que son reservas propias toman el tipo de su
+    /// reserva; el resto de cada descriptor conserva el suyo. Los atributos son
+    /// los del descriptor.
     pub fn traducir(&mut self, mapa: &Mapa) -> Result<(), Fallo> {
+        // Reservas propias ordenadas por inicio (no se solapan: las entregó el firmware).
+        let lista = propias();
+        let mut ordenadas = [Propia::VACIA; MAX_PROPIAS];
+        let cantidad = lista.cantidad;
+        ordenadas[..cantidad].copy_from_slice(&lista.reservas[..cantidad]);
+        ordenadas[..cantidad].sort_unstable_by_key(|p| p.inicio);
+        let ordenadas = &ordenadas[..cantidad];
+
         for i in 0..mapa.cantidad() {
             let d = mapa.descriptor(i);
-            self.agregar(RegionMemoria {
-                inicio: d.fisica,
-                paginas: d.paginas,
-                tipo: tipo_de_region(d.tipo),
-                atributos_efi: comprimir_atributos(d.atributos),
+            let atributos_efi = comprimir_atributos(d.atributos);
+            let tipo_base = tipo_de_region(d.tipo);
+            let region = |inicio: u64, fin: u64, tipo: TipoRegion| RegionMemoria {
+                inicio,
+                paginas: (fin - inicio) / PAGINA_NUCLEO,
+                tipo,
+                atributos_efi,
                 virtual_efi: 0,
-            })?;
+            };
+            let fin = d.fisica + d.paginas * PAGINA;
+            if d.tipo != MEM_CARGADOR_DATOS {
+                self.agregar(region(d.fisica, fin, tipo_base))?;
+                continue;
+            }
+            let mut cursor = d.fisica;
+            for p in ordenadas.iter().filter(|p| p.inicio < fin && p.fin() > d.fisica) {
+                let desde = p.inicio.max(cursor);
+                let hasta = p.fin().min(fin);
+                if desde > cursor {
+                    self.agregar(region(cursor, desde, tipo_base))?;
+                }
+                if hasta > desde {
+                    self.agregar(region(desde, hasta, p.tipo))?;
+                    cursor = hasta;
+                }
+            }
+            if cursor < fin {
+                self.agregar(region(cursor, fin, tipo_base))?;
+            }
         }
         Ok(())
     }
