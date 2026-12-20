@@ -45,6 +45,9 @@ struct Usado {
     inicio: u64,
     paginas: u64,
     uso: Uso,
+    /// Páginas de pila sombra al principio del rango (0 = sin pila sombra);
+    /// si hay, les sigue una segunda página de guarda antes de la pila.
+    sombra: u64,
 }
 
 struct Rangos {
@@ -70,6 +73,11 @@ impl Rangos {
     /// Reserva `utiles` páginas más una de guarda delante. Devuelve la
     /// dirección de la primera página útil.
     fn reservar(&mut self, utiles: u64, uso: Uso) -> Result<u64, Error> {
+        self.reservar_con_sombra(utiles, uso, 0)
+    }
+
+    /// Como `reservar`, anotando cuántas de las páginas útiles son de pila sombra.
+    fn reservar_con_sombra(&mut self, utiles: u64, uso: Uso, sombra: u64) -> Result<u64, Error> {
         let paginas = utiles.checked_add(1).ok_or(Error::ArgumentoInvalido)?;
         let largo = paginas.checked_mul(PAGINA).ok_or(Error::ArgumentoInvalido)?;
         self.usados.try_reserve(1).map_err(|_| Error::SinMemoria)?;
@@ -85,7 +93,7 @@ impl Rangos {
             self.libres[i].0 = a + largo;
         }
         let posicion = self.usados.partition_point(|u| u.inicio < a);
-        self.usados.insert(posicion, Usado { inicio: a, paginas, uso });
+        self.usados.insert(posicion, Usado { inicio: a, paginas, uso, sombra });
         Ok(a + PAGINA)
     }
 
@@ -161,9 +169,23 @@ fn quitar_registro(rangos: &Candado<Rangos>, base: u64) -> Usado {
 
 /// Pila del núcleo: `paginas` páginas físicas sueltas mapeadas de forma
 /// contigua, con una página de guarda sin mapear debajo. Se libera al soltarla.
+///
+/// Si la pila sombra del núcleo está elegida (`cpu::pila_sombra`), el mismo
+/// rango lleva debajo su pila sombra, del mismo tamaño, con su propia guarda:
+///
+/// ```text
+/// [guarda][pila sombra: `sombra` páginas][guarda][pila: `paginas` páginas]
+/// ```
+///
+/// La pila sombra se mapea como tal (solo lectura y sucia, `Permisos::PILA_SOMBRA`)
+/// y nace con el testigo del supervisor en su última palabra (`token_sombra`).
+/// La primera palabra de la pila (la más baja) lleva el canario del pie
+/// (`seguridad::canario`), que el cambio de hilo comprueba.
 pub struct PilaNucleo {
     base: DirVirtual,
     paginas: usize,
+    /// Páginas de pila sombra (0 = sin pila sombra).
+    sombra: usize,
 }
 
 impl PilaNucleo {
@@ -189,22 +211,90 @@ impl PilaNucleo {
     pub fn es_guarda(&self, dir: DirVirtual) -> bool {
         dir.0 >= self.base.0 - PAGINA && dir.0 < self.base.0
     }
+
+    /// Dirección del testigo del supervisor de la pila sombra (su última
+    /// palabra), o `None` si la pila no tiene pila sombra.
+    pub fn token_sombra(&self) -> Option<u64> {
+        (self.sombra > 0).then(|| self.base.0 - PAGINA - 8)
+    }
+
+    /// Rango `[base, tope)` de la pila sombra, si tiene.
+    pub fn rango_sombra(&self) -> Option<(u64, u64)> {
+        (self.sombra > 0).then(|| {
+            let tope = self.base.0 - PAGINA;
+            (tope - self.sombra as u64 * PAGINA, tope)
+        })
+    }
+
+    /// Indica si el canario del pie de la pila sigue intacto.
+    pub fn canario_intacto(&self) -> bool {
+        // SEGURIDAD: la primera palabra de la pila está mapeada mientras
+        // exista `self`; se lee volátil porque la escribe código ajeno.
+        let valor = unsafe { core::ptr::read_volatile(self.base.0 as *const u64) };
+        valor == crate::seguridad::canario::valor_pie()
+    }
+
+    /// Valor que hay en el pie de la pila (para mostrarlo si el canario se rompió).
+    pub fn valor_pie(&self) -> u64 {
+        // SEGURIDAD: igual que `canario_intacto`.
+        unsafe { core::ptr::read_volatile(self.base.0 as *const u64) }
+    }
+
+    /// Primera página del rango reservado (la guarda de abajo de todo).
+    fn inicio_registro(&self) -> u64 {
+        if self.sombra > 0 {
+            self.base.0 - (self.sombra as u64 + 1) * PAGINA
+        } else {
+            self.base.0
+        }
+    }
 }
 
 impl Drop for PilaNucleo {
     fn drop(&mut self) {
-        let usado = quitar_registro(&PILAS, self.base.0);
-        deshacer(self.base.0, self.paginas as u64, true, &PILAS, usado);
+        let inicio = self.inicio_registro();
+        let paginas = self.paginas as u64 + if self.sombra > 0 { self.sombra as u64 + 1 } else { 0 };
+        if self.sombra > 0 {
+            crate::seguridad::pila_sombra_nucleo_soltada();
+        }
+        let usado = quitar_registro(&PILAS, inicio);
+        deshacer(inicio, paginas, true, &PILAS, usado);
     }
 }
 
-/// Reserva una pila del núcleo de `paginas` páginas (1..=`MAX_PAGINAS_PILA`).
+/// Reserva una pila del núcleo de `paginas` páginas (1..=`MAX_PAGINAS_PILA`),
+/// con su pila sombra si la pila sombra del núcleo está elegida, y el
+/// canario en su pie.
 pub fn reservar_pila(paginas: usize) -> Result<PilaNucleo, Error> {
     if paginas == 0 || paginas > MAX_PAGINAS_PILA {
         return Err(Error::ArgumentoInvalido);
     }
-    let base = PILAS.lock().reservar(paginas as u64, Uso::Pila)?;
+    let sombra = if crate::cpu::pila_sombra::nucleo_elegida() { paginas } else { 0 };
+    // Con pila sombra: sus páginas, la guarda del medio y la pila.
+    let utiles = paginas as u64 + if sombra > 0 { sombra as u64 + 1 } else { 0 };
+    let inicio = PILAS.lock().reservar_con_sombra(utiles, Uso::Pila, sombra as u64)?;
+    let base = inicio + if sombra > 0 { (sombra as u64 + 1) * PAGINA } else { 0 };
     let mapeo = TablaPaginas::nucleo(|maestra| -> Result<(), Error> {
+        for i in 0..sombra as u64 {
+            let marco = fisica::reservar_pagina()?;
+            let virt = inicio + i * PAGINA;
+            if i + 1 == sombra as u64 {
+                // Testigo del supervisor en la última palabra: su propia
+                // dirección, sin el bit de ocupado. Se escribe por el mapa
+                // directo porque la página es de solo lectura para escrituras
+                // normales.
+                let token = virt + PAGINA - 8;
+                // SEGURIDAD: marco recién reservado y propio; el mapa directo lo
+                // cubre; la palabra queda dentro de la página.
+                unsafe {
+                    super::fisica_a_virtual(marco).add(PAGINA as usize - 8).cast::<u64>().write_volatile(token);
+                }
+            }
+            if let Err(e) = maestra.mapear(DirVirtual(virt), marco, Permisos::PILA_SOMBRA, Cache::Normal) {
+                fisica::liberar_pagina(marco);
+                return Err(e);
+            }
+        }
         for i in 0..paginas as u64 {
             let marco = fisica::reservar_pagina()?;
             if let Err(e) = maestra.mapear(DirVirtual(base + i * PAGINA), marco, Permisos::ESCRIBIR, Cache::Normal) {
@@ -215,17 +305,22 @@ pub fn reservar_pila(paginas: usize) -> Result<PilaNucleo, Error> {
         Ok(())
     });
     if let Err(e) = mapeo {
-        let usado = quitar_registro(&PILAS, base);
-        deshacer(base, paginas as u64, true, &PILAS, usado);
+        let usado = quitar_registro(&PILAS, inicio);
+        deshacer(inicio, utiles, true, &PILAS, usado);
         return Err(e);
     }
-    Ok(PilaNucleo { base: DirVirtual(base), paginas })
+    // SEGURIDAD: la primera palabra de la pila está mapeada y es escribible.
+    unsafe { core::ptr::write_volatile(base as *mut u64, crate::seguridad::canario::valor_pie()) };
+    if sombra > 0 {
+        crate::seguridad::pila_sombra_nucleo_creada();
+    }
+    Ok(PilaNucleo { base: DirVirtual(base), paginas, sombra })
 }
 
-/// Indica si `dir` es la página de guarda de alguna pila del núcleo (para que
-/// un fallo ahí se informe como desborde de pila). Sirve desde un manejador de
-/// fallos: si el candado de las pilas está tomado, decide por la parte de la
-/// zona y porque la página no esté mapeada.
+/// Indica si `dir` es la página de guarda de alguna pila del núcleo (o de su
+/// pila sombra), para que un fallo ahí se informe como desborde de pila.
+/// Sirve desde un manejador de fallos: si el candado de las pilas está
+/// tomado, decide por la parte de la zona y porque la página no esté mapeada.
 pub fn es_guarda_de_pila(dir: DirVirtual) -> bool {
     if dir.0 < ZONA_PILAS_INICIO || dir.0 >= ZONA_PILAS_FIN {
         return false;
@@ -234,10 +329,33 @@ pub fn es_guarda_de_pila(dir: DirVirtual) -> bool {
     match PILAS.try_lock() {
         Some(r) => {
             let i = r.usados.partition_point(|u| u.inicio <= pagina);
-            i > 0 && r.usados[i - 1].inicio == pagina && r.usados[i - 1].uso == Uso::Pila
+            if i == 0 {
+                return false;
+            }
+            let u = r.usados[i - 1];
+            u.uso == Uso::Pila
+                && (u.inicio == pagina || (u.sombra > 0 && u.inicio + (u.sombra + 1) * PAGINA == pagina))
         }
         None => traducir_en(raiz_nucleo(), dir).is_none(),
     }
+}
+
+/// Indica si `dir` cae en la pila sombra de alguna pila del núcleo (para
+/// decir en la pantalla de fallos qué es esa dirección). Igual de seguro
+/// que `es_guarda_de_pila` desde un manejador de fallos.
+pub fn es_pila_sombra(dir: DirVirtual) -> bool {
+    if dir.0 < ZONA_PILAS_INICIO || dir.0 >= ZONA_PILAS_FIN {
+        return false;
+    }
+    let Some(r) = PILAS.try_lock() else {
+        return false;
+    };
+    let i = r.usados.partition_point(|u| u.inicio <= dir.0);
+    if i == 0 {
+        return false;
+    }
+    let u = r.usados[i - 1];
+    u.uso == Uso::Pila && u.sombra > 0 && dir.0 >= u.inicio + PAGINA && dir.0 < u.inicio + (u.sombra + 1) * PAGINA
 }
 
 // ---------------------------------------------------------------------------

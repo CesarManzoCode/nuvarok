@@ -3,7 +3,7 @@ id: cpu
 tipo: declaracion
 capa: base
 codigo: nucleo/src/cpu/
-depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas, aparatos, errores]
+depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas, aparatos, errores, pila-sombra, seguridad]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: [E-008]
 zonas_protegidas:
@@ -19,6 +19,12 @@ zonas_protegidas:
   - ruta: nucleo/src/cpu/percpu.rs#desplazamientos-datoscpu
     huella: ""
     motivo: "Los desplazamientos 0, 8, 16, 24 y 32 de DatosCpu, el TSS dentro de DatosCpu y la tabla TODAS los lee el ensamblador de las entradas."
+  - ruta: nucleo/src/cpu/contexto.rs#cambiar
+    huella: ""
+    motivo: "Cambia rsp y la pila sombra del núcleo (RSTORSSP/SAVEPREVSSP); ContextoNucleo tiene rsp en 0 y ssp en 8, leídos por el ensamblador."
+  - ruta: nucleo/src/cpu/contexto.rs#cambiar_primero
+    huella: ""
+    motivo: "Primer hilo de cada CPU: enciende S_CET y carga su pila sombra; ver la declaración pila-sombra."
 ---
 
 # cpu
@@ -171,9 +177,14 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
 - `unsafe entrar_usuario(&RegistrosGenerales) -> !`.
 
 ### `contexto`
-`ContextoNucleo { rsp }`, `unsafe ContextoNucleo::nuevo(tope, entrada:
-extern "C" fn(usize) -> !, argumento)` (el hilo empieza con interrupciones
-apagadas), `unsafe extern "C" fn cambiar(de, a)` (rbx, rbp, r12–r15, RFLAGS).
+`ContextoNucleo { rsp, ssp }`, `unsafe ContextoNucleo::nuevo(tope,
+token_sombra: Option<u64>, entrada: extern "C" fn(usize) -> !, argumento)`
+(el hilo empieza con interrupciones apagadas; con testigo, su pila sombra
+nace preparada para volver a `inicio_hilo`), `unsafe extern "C" fn
+cambiar(de, a)` (rbx, rbp, r12–r15, RFLAGS y, con la pila sombra del núcleo
+encendida, la pila sombra) y `unsafe extern "C" fn cambiar_primero(a) -> !`
+(abandona el contexto de arranque; enciende S_CET si la pila sombra del
+núcleo está elegida). Ver [pila-sombra](pila-sombra.md).
 
 ### `fpu`
 Ansioso con XSAVE: XCR0 = x87 | SSE | AVX (+ PKRU si hay PKU), tamaño de
@@ -226,6 +237,25 @@ devuelve cuántas no llegaron), `reanudar_las_demas()`, `pausa_activa()`,
   de despertar; la entrada recibe `rdi = datos_cpu`, `rsi = cr3`, carga la CR3
   final y después llama a `reanudar_esta_cpu`.
 
+### `pila_sombra`
+Pila sombra del procesador (CET) del núcleo y de usuario: detección por
+CPUID, opción `pila_sombra`, CR4.CET, ISST por CPU, `PL0_SSP`/`PL3_SSP`,
+`U_CET`, `sin_pila_sombra` y `cambiar_rip_de_marco`. Todo lo describe la
+declaración [pila-sombra](pila-sombra.md) ([I-022](../investigacion/externa/I-022.md)). Además, en esta pieza:
+- `caracteristicas` detecta CET_SS (`pila_sombra`) y pone CR4.CET si alguna
+  parte está elegida; `registros::msr` tiene `U_CET`, `S_CET`, `PL0_SSP`,
+  `PL3_SSP` e `ISST_ADDR`.
+- `percpu`: `DatosCpu` tiene la tabla ISST (`TablaIsst`, `DESPL_ISST`) y el
+  byte `pila_sombra_encendida` (`DESPL_PILA_SOMBRA`) que lee el ensamblador;
+  `gs_listo()` dice si la CPU ya cargó su GS.
+- `entradas`: la entrada paranoica de NMI baja la entrada 2 de la ISST en
+  `MARGEN_SOMBRA_NMI` mientras atiende (igual que la pila IST2).
+- `llamada_sistema`: `SETSSBSY` tras cargar la pila del núcleo y `CLRSSBSY`
+  antes de `sysret`, solo si la pila sombra está encendida en la CPU;
+  `entrar_usuario` libera y vuelve a tomar el testigo antes de saltar.
+- `usuario`: `escribir_pila_sombra_usuario` (`WRUSS` con recuperación, como
+  las demás copias de usuario).
+
 ## Se toca libremente
 Los cuerpos en Rust de las funciones, los registros de diagnóstico y los
 plazos de espera, mientras se cumplan los contratos de arriba y los de la
@@ -243,7 +273,9 @@ declaración `nucleo`.
   parchados; la CR3 temporal bajo 4 GiB.
 - **Desplazamientos de `DatosCpu`** (`percpu.rs`): 0, 8, 16, 24, 32, el TSS
   dentro de `DatosCpu` y el arreglo `TODAS`; están comprobados en tiempo de
-  compilación, pero cambiarlos exige revisar todo el ensamblador.
+  compilación, pero cambiarlos exige revisar todo el ensamblador. Los de la
+  pila sombra (`DESPL_PILA_SOMBRA`, `DESPL_ISST`) se calculan con
+  `offset_of!` y el ensamblador los recibe como constantes.
 
 ## Dónde tener más cuidado
 - El manejador de NMI (`fallos::nmi`) debe usar menos de 8 KiB de pila: si
@@ -264,6 +296,12 @@ declaración `nucleo`.
   hacen otra llamada remota.
 - La memoria de una CPU que no arrancó no se libera (ya fue publicada).
 
+- Con la pila sombra del núcleo encendida, nada puede cambiar el `rip` de un
+  marco de interrupción del núcleo con una asignación directa: se usa
+  `pila_sombra::cambiar_rip_de_marco`. Ni `call` sin `ret` (llenado del RSB),
+  ni código ajeno (UEFI, `VMRUN`, S3) corren sin `sin_pila_sombra`.
+- CR4.CET exige CR0.WP; con CR4.CET puesto, CR0.WP ya no se puede quitar.
+
 ## Pruebas
 No hay pruebas automáticas ([D-038](../decisiones/D-038.md)). La prueba real es
 el arranque en la máquina de César: el registro muestra la CPU detectada, sus
@@ -272,4 +310,7 @@ con su tiempo de arranque (o el motivo y la etapa si no arrancó), y el
 programa `inicio` ejercita llamadas al sistema, excepciones de usuario, copias
 de usuario con direcciones inválidas y llamadas remotas.
 
-Fecha de esta declaración: 2026-12-19.
+Las de la pila sombra están en la declaración [pila-sombra](pila-sombra.md)
+y en la sección «seguridad» de `inicio`.
+
+Fecha de esta declaración: 2026-12-20.

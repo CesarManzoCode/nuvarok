@@ -26,6 +26,16 @@
 //!    salir: la NMI anidada usa la mitad de abajo de la pila, y una tercera
 //!    llegaría a la página de guarda (doble fallo visible, nunca corrupción
 //!    silenciosa). Exige que el manejador de NMI use menos de `MARGEN_NMI` de pila.
+//!    Con pila sombra del núcleo, lo mismo con la entrada 2 de la tabla ISST:
+//!    baja `pila_sombra::MARGEN_SOMBRA_NMI` hasta el segundo testigo de la pila
+//!    sombra de NMI, porque el primero está ocupado mientras dura la primera NMI.
+//! 5. **Pila sombra (I-022):** las interrupciones y excepciones no necesitan
+//!    nada propio: el procesador cambia de pila sombra con `PL0_SSP` (desde
+//!    usuario) o con la ISST (IST), guarda cs, rip y el puntero anterior en
+//!    las tomadas en el núcleo y los compara en `iretq`. Como toda la entrada
+//!    está equilibrada (cada `call` tiene su `ret`), al llegar a `iretq` el
+//!    puntero de la pila sombra vuelve a estar en el testigo y el procesador
+//!    lo libera.
 
 use core::arch::global_asm;
 
@@ -373,6 +383,7 @@ nuvarok_cpu_entrada_paranoica:
     cmpq $2, {despl_vector}(%rsp)
     jne 4f
     subq ${margen_nmi}, %gs:{despl_ist2}
+    subq ${margen_sombra_nmi}, %gs:{despl_isst2}
 4:
     movq %rsp, %rdi
     movq %rsp, %rbx
@@ -382,6 +393,7 @@ nuvarok_cpu_entrada_paranoica:
     cmpq $2, {despl_vector}(%rsp)
     jne 5f
     addq ${margen_nmi}, %gs:{despl_ist2}
+    addq ${margen_sombra_nmi}, %gs:{despl_isst2}
 5:
     testl %r14d, %r14d
     jz 6f
@@ -414,5 +426,7 @@ nuvarok_cpu_entrada_paranoica:
     despl_vector = const DESPL_VECTOR,
     despl_ist2 = const percpu::DESPL_TSS + gdt::despl_ist(2),
     margen_nmi = const MARGEN_NMI,
+    despl_isst2 = const percpu::DESPL_ISST + 2 * 8,
+    margen_sombra_nmi = const super::pila_sombra::MARGEN_SOMBRA_NMI,
     options(att_syntax)
 );

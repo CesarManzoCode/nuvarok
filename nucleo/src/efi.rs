@@ -575,7 +575,10 @@ fn en_pila<R>(tope: usize, f: impl FnOnce() -> R) -> R {
     // `call` y se restaura rsp. r12 se declara como salida para que el
     // compilador no ponga ahí ninguna entrada; lo que la llamada puede romper
     // lo cubre `clobber_abi`.
-    unsafe {
+    //
+    // El firmware corre con la pila sombra del núcleo apagada (no promete
+    // respetarla; I-022): `sin_pila_sombra` la apaga y la reanuda donde estaba.
+    crate::cpu::pila_sombra::sin_pila_sombra(|| unsafe {
         asm!(
             "mov r12, rsp",
             "mov rsp, {tope}",
@@ -587,7 +590,7 @@ fn en_pila<R>(tope: usize, f: impl FnOnce() -> R) -> R {
             out("r12") _,
             clobber_abi("C"),
         );
-    }
+    });
 
     match resultado {
         Some(r) => r,

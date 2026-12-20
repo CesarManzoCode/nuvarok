@@ -12,3 +12,8 @@ bench = false
 
 [dependencies]
 comun = { path = "../comun" }
+
+[lints.rust]
+# `construir.sh` compila el núcleo con el protector de pila del compilador y
+# lo avisa con esta configuración (`seguridad::canario`).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nuvarok_protector_pila)'] }

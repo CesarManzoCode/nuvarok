@@ -174,10 +174,21 @@ fn componer(
         write!(b, "código de error: ")?;
         match vector {
             14 => texto::escribir_codigo_pf(b, excepcion.codigo)?,
+            21 => texto::escribir_codigo_cp(b, excepcion.codigo)?,
             10..=13 => texto::escribir_codigo_selector(b, excepcion.codigo)?,
             _ => write!(b, "{:#x}", excepcion.codigo)?,
         }
         writeln!(b)?;
+    }
+    if vector == 21 {
+        let info = hilo.cet().info(core::ptr::eq(Arc::as_ptr(hilo), crate::tareas::hilo_actual_crudo()));
+        writeln!(
+            b,
+            "pila sombra de usuario: puntero {:#018x} en la región {:#x}..{:#x}",
+            info.ssp,
+            info.base,
+            info.base + info.tamano
+        )?;
     }
     if vector == 14 {
         write!(b, "dirección del fallo: {:#018x} → ", excepcion.direccion)?;
@@ -306,6 +317,12 @@ pub fn fallo_de_programa(hilo: &Arc<Hilo>, marco: &MarcoInterrupcion, excepcion:
     super::contaminar(super::contaminacion::FALLO_DE_PROGRAMA);
     let proceso = hilo.proceso();
     let vector = u64::from(excepcion.vector);
+    crate::seguridad::registrar_para(
+        comun::llamadas::evento_seguridad::FALLO_PROGRAMA,
+        proceso.id(),
+        hilo.id(),
+        [vector, marco.rip, excepcion.direccion],
+    );
     let info = texto::excepcion(vector);
     crate::error!(
         "programa: el proceso {} «{}» (hilo {} «{}») falló con {} ({}) en rip {:#x}, dirección {:#x}",

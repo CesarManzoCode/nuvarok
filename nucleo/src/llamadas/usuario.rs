@@ -88,6 +88,9 @@ plano!(
     comun::llamadas::ContadoresErrores,
     comun::llamadas::ContadorCanal,
     comun::llamadas::EstadoAer,
+    comun::llamadas::EventoSeguridad,
+    comun::llamadas::InfoSeguridad,
+    comun::llamadas::InfoPilaSombra,
 );
 
 /// Largo máximo de un texto que se acepta de usuario (nombres, rutas ACPI…).

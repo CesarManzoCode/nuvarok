@@ -20,6 +20,7 @@ pub use comun::llamadas::Error;
 use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores, ContadoresErrores, EstadoAer,
     ElementoEspera, EstadoHuesped, GuidEfi, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo,
+    EventoSeguridad, InfoPilaSombra, InfoSeguridad,
     InfoManija, InfoPantalla, InfoProceso, InfoRegion, InfoVariablesEfi, Instante, Llamada,
     LlamadaCanal, ManijaEnMensaje, MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion,
     NombreVariableEfi, OperacionMemoria, OperacionPaginador, Paquete, PlataformaInterrupcion,
@@ -2235,4 +2236,47 @@ pub fn errores_aer(recurso: Bruta, direccion: u32) -> Result<EstadoAer, Error> {
 /// El dueño de un aparato suscribe un puerto a los errores de PCIe del aparato.
 pub fn aparato_errores(aparato: Bruta, puerto: Bruta, clave: u64) -> Result<u64, Error> {
     sys!(Llamada::AparatoErrores, aparato as u64, puerto as u64, clave).valor()
+}
+
+// ---------------------------------------------------------------------------
+// Seguridad
+// ---------------------------------------------------------------------------
+
+/// Copia eventos del registro de seguridad del núcleo desde la secuencia
+/// `desde`. Devuelve (eventos copiados, secuencia desde la que seguir).
+pub fn seguridad_leer(recurso: Bruta, desde: u64, destino: &mut [EventoSeguridad]) -> Result<(usize, u64), Error> {
+    let (n, siguiente) = sys!(
+        Llamada::SeguridadLeer,
+        recurso as u64,
+        desde,
+        dir_s_mut(destino),
+        destino.len() as u64
+    )
+    .par()?;
+    Ok((usize::try_from(n).map_err(|_| Error::Interno)?, siguiente))
+}
+
+/// Suscribe un puerto a los eventos de seguridad (`paquete::SEGURIDAD`).
+/// Devuelve la secuencia del próximo evento.
+pub fn seguridad_suscribir(recurso: Bruta, puerto: Bruta, clave: u64) -> Result<u64, Error> {
+    sys!(Llamada::SeguridadSuscribir, recurso as u64, puerto as u64, clave).valor()
+}
+
+/// Estado de las protecciones del núcleo.
+pub fn seguridad_info(recurso: Bruta) -> Result<InfoSeguridad, Error> {
+    let mut info = InfoSeguridad::default();
+    sys!(Llamada::SeguridadInfo, recurso as u64, dir_mut(&mut info)).nada()?;
+    Ok(info)
+}
+
+/// Corre una prueba de protección del núcleo (`prueba_seguridad::*`).
+pub fn seguridad_probar(recurso: Bruta, prueba: u32, argumento: u64) -> Result<u64, Error> {
+    sys!(Llamada::SeguridadProbar, recurso as u64, u64::from(prueba), argumento).valor()
+}
+
+/// Pila sombra de usuario de un hilo.
+pub fn hilo_pila_sombra(hilo: Bruta) -> Result<InfoPilaSombra, Error> {
+    let mut info = InfoPilaSombra::default();
+    sys!(Llamada::HiloPilaSombra, hilo as u64, dir_mut(&mut info)).nada()?;
+    Ok(info)
 }

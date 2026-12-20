@@ -3,7 +3,7 @@ id: energia
 tipo: declaracion
 capa: base
 codigo: nucleo/src/energia/
-depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi, aparatos, azar]
+depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi, aparatos, azar, pila-sombra]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -255,6 +255,13 @@ registro. Si falla después de despertar: pantalla de fallo.
 - La IOMMU no se vuelve a encender al despertar de S3: solo al restaurar una
   imagen de hibernación (`aparatos::iommu::reencender`). Tras S3 la unidad
   queda como la deje el firmware.
+
+- La suspensión a S3 corre dentro de `pila_sombra::sin_pila_sombra` (al
+  despertar la CPU viene con S_CET en 0). Los MSR de CET (`U_CET`,
+  `PL0_SSP`, `PL3_SSP`, `ISST_ADDR`) se guardan y reponen con los demás, solo
+  si la parte de la pila sombra que los usa está elegida, y no cuentan como
+  correcciones; `cpu::reanudar_esta_cpu` vuelve a escribir la ISST. Ver
+  [pila-sombra](pila-sombra.md).
 
 ## Pruebas
 Pendientes; ninguna escrita todavía. Lo que hay que verificar en la máquina

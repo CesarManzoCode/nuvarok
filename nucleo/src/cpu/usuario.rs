@@ -30,6 +30,9 @@ unsafe extern "C" {
     fn nuvarok_cpu_cmpxchg_u32_usuario(direccion: u64, esperado: u32, nuevo: u32, previo: *mut u32) -> u32;
     /// Pone `largo` bytes en cero desde `direccion`; 0 = bien, 1 = fallo.
     fn nuvarok_cpu_poner_cero_usuario(direccion: u64, largo: usize) -> u32;
+    /// `wrussq`: escribe `valor` en la palabra `direccion` de una pila sombra
+    /// de usuario; 0 = bien, 1 = fallo (no es pila sombra o no está).
+    fn nuvarok_cpu_escribir_pila_sombra_usuario(direccion: u64, valor: u64) -> u32;
 }
 
 /// Abre la ventana de acceso a usuario si hay SMAP, y espera a que todo lo
@@ -150,11 +153,45 @@ nuvarok_cpu_poner_cero_usuario:
     cerrar_y_volver!(),
     entrada_recuperacion!(),
     r#"
+    .balign 16
+    .globl nuvarok_cpu_escribir_pila_sombra_usuario
+nuvarok_cpu_escribir_pila_sombra_usuario:
+    "#,
+    abrir_ventana!(),
+    r#"
+3:
+    wrussq %rsi, (%rdi)
+    xorl %eax, %eax
+    jmp 6f
+4:
+    movl $1, %eax
+6:
+    "#,
+    cerrar_y_volver!(),
+    entrada_recuperacion!(),
+    r#"
     .popsection
     "#,
     smap = sym SMAP_ACTIVO,
     options(att_syntax)
 );
+
+/// Escribe `valor` en la palabra `direccion` (de usuario, alineada a 8) de una
+/// pila sombra de usuario con `WRUSS`, la única escritura que el procesador
+/// permite ahí. Un fallo de página se resuelve como el de cualquier copia de
+/// usuario; si la página no es de pila sombra, `DireccionInvalida`.
+pub fn escribir_pila_sombra_usuario(direccion: u64, valor: u64) -> Result<(), comun::llamadas::Error> {
+    if direccion % 8 != 0 || !rango_de_usuario(direccion, 8) {
+        return Err(comun::llamadas::Error::DireccionInvalida);
+    }
+    // SEGURIDAD: dirección de usuario comprobada; la rutina tiene su entrada
+    // en la tabla de recuperación y CR4.CET está puesto (lo exige `wrussq`;
+    // quien llama comprobó que la pila sombra de usuario está elegida).
+    match unsafe { nuvarok_cpu_escribir_pila_sombra_usuario(direccion, valor) } {
+        0 => Ok(()),
+        _ => Err(comun::llamadas::Error::DireccionInvalida),
+    }
+}
 
 /// Indica si `[direccion, direccion + largo)` está entero en el espacio de
 /// usuario, sin desbordar.

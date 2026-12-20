@@ -96,7 +96,8 @@ y lleva su comentario `// SEGURIDAD:`.
   cuadran, falta el espacio propio) termina el programa con un pánico que dice
   qué se esperaba y qué llegó.
 - `Inicio` da las manijas por papel (`proceso`, `hilo`, `espacio`,
-  `grupo_raiz`, `recurso_raiz`, `registro_previo`, `programas`), las toma
+  `grupo_raiz`, `recurso_raiz`, `registro_previo`, `volcado_previo`,
+  `programas`), las toma
   (`tomar_*`) y conserva las de papel desconocido en `otras`.
   `tomar_papel(papel, nombre)` saca de `otras` la primera con ese papel (y
   ese nombre, si se da): así recibe un programa las manijas que le da quien
@@ -214,6 +215,20 @@ núcleo: `estadisticas_listar`, `estadisticas_leer` (`Valor`: `Nada`,
 ### Pánico
 Imprime hilo, archivo, línea, columna y mensaje en rojo con `ConsolaEscribir`,
 sin reservar memoria, y termina el proceso con código -1.
+
+### Seguridad y pila sombra
+- `llamada`: `seguridad_leer`, `seguridad_suscribir`, `seguridad_info`,
+  `seguridad_probar` y `hilo_pila_sombra` (llamadas 242 a 246).
+- `Recurso::{seguridad_leer, seguridad_suscribir, seguridad_info,
+  seguridad_probar, seguridad_volcado_prueba}` y `Hilo::pila_sombra`.
+- `biblioteca::volcado` reexporta `comun::volcado` para leer el volcado
+  previo ([volcado](volcado.md)).
+- Los hilos de la biblioteca no hacen nada para tener pila sombra: el núcleo
+  la crea al arrancar cada hilo. La entrada de avisos
+  (`nuvarok_entrada_aviso`) llama a `AvisoVolver` desde el marco más externo;
+  el núcleo busca su testigo hacia arriba ([pila-sombra](pila-sombra.md)).
+- Un programa que reemplace su pila a mano o salte sin `ret` (corrutinas,
+  `longjmp`) debe usar las instrucciones de pila sombra o recibirá #CP.
 
 ## Se toca libremente
 - Los cuerpos de las funciones, mientras cumplan la interfaz de

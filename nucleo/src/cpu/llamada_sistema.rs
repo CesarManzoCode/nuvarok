@@ -108,6 +108,13 @@ nuvarok_cpu_entrada_syscall:
     swapgs
     movq %rsp, %gs:{rsp_usuario}
     movq %gs:{pila_nucleo}, %rsp
+    /* Pila sombra del núcleo: SYSCALL dejó SSP en 0; SETSSBSY toma el
+       testigo de PL0_SSP (el del hilo), lo marca ocupado y lo carga. Antes
+       de cualquier `call`. */
+    cmpb $0, %gs:{sombra}
+    je 1f
+    setssbsy
+1:
     pushq ${ss_usuario}
     pushq %gs:{rsp_usuario}
     pushq %r11
@@ -126,6 +133,15 @@ nuvarok_cpu_entrada_syscall:
     movq %rbx, %rsp
     testb %al, %al
     jz nuvarok_cpu_volver_a_usuario
+    /* SYSRET no libera el testigo del supervisor (IRETQ sí): se libera
+       aquí, con SSP de vuelta en el testigo; queda SSP = 0 hasta SYSRET,
+       que carga el de usuario. rax se repone abajo desde el marco. */
+    cmpb $0, %gs:{sombra}
+    je 3f
+    xorl %eax, %eax
+    rdsspq %rax
+    clrssbsy (%rax)
+3:
     "#,
     entradas::restaurar_generales!(),
     r#"
@@ -143,6 +159,7 @@ nuvarok_cpu_entrada_syscall:
     ss_usuario = const SELECTOR_DATOS_USUARIO as u64,
     cs_usuario = const SELECTOR_CODIGO_USUARIO as u64,
     vector = const VECTOR_LLAMADA_SISTEMA,
+    sombra = const percpu::DESPL_PILA_SOMBRA,
     atender = sym atender_llamada,
     verw = sym LIMPIAR_CON_VERW,
     selector_verw = sym SELECTOR_VERW,
@@ -180,11 +197,28 @@ pub unsafe fn entrar_usuario(regs: &RegistrosGenerales) -> ! {
     // SEGURIDAD: `marco` es un `MarcoInterrupcion` completo de usuario en la
     // pila actual; la salida común lo saca con POP/IRETQ desde `rsp`, con
     // interrupciones apagadas y GS del núcleo, que es lo que espera.
+    //
+    // Con pila sombra del núcleo, el `iretq` libera el testigo del supervisor
+    // solo si el puntero de la pila sombra está en él, y aquí está en medio
+    // de la cadena de llamadas que se abandona: se libera el testigo de
+    // `PL0_SSP` (si lo estaba, por ejemplo desde una llamada) y se vuelve a
+    // tomar con SETSSBSY, que deja el puntero en él.
     unsafe {
         asm!(
-            "mov rsp, {marco}",
+            "cmp byte ptr gs:[{sombra}], 0",
+            "je 2f",
+            "mov ecx, {pl0}",
+            "rdmsr",
+            "shl rdx, 32",
+            "or rax, rdx",
+            "clrssbsy [rax]",
+            "setssbsy",
+            "2:",
+            "mov rsp, rdi",
             "jmp {salida}",
-            marco = in(reg) &raw const marco,
+            sombra = const percpu::DESPL_PILA_SOMBRA,
+            pl0 = const msr::PL0_SSP,
+            in("rdi") &raw const marco,
             salida = sym entradas::nuvarok_cpu_volver_a_usuario,
             options(noreturn)
         );

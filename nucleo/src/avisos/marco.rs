@@ -21,12 +21,13 @@ use alloc::sync::Arc;
 use core::mem::{offset_of, size_of};
 
 use comun::arranque::disposicion::USUARIO_INICIO;
-use comun::llamadas::{Error, MarcoAviso, MotivoAviso, RegistrosGenerales, motivo_fallo};
+use comun::llamadas::{Error, MarcoAviso, MotivoAviso, RegistrosGenerales, TESTIGO_AVISO_PILA_SOMBRA, motivo_fallo};
 
 use super::{Excepcion, Manejador, bases_actuales, fijar_bases_actuales, validar_bases};
 use crate::cpu::MarcoInterrupcion;
 use crate::cpu::entradas::banderas_seguras;
 use crate::cpu::fpu::{self, AreaVectorial};
+use crate::cpu::pila_sombra;
 use crate::llamadas::usuario::{self, Plano};
 use crate::tareas::Hilo;
 
@@ -142,11 +143,27 @@ pub(super) fn armar(
     usuario::escribir(base, &plano)?;
     usuario::escribir_bytes(base + TAMANO_MARCO, area.bytes())?;
     usuario::escribir(rsp_nuevo, &0u64)?;
+    // Pila sombra de usuario (I-022): un testigo de aviso debajo del puntero
+    // actual; `AvisoVolver` solo vuelve si lo encuentra intacto arriba de
+    // todo (el manejador, equilibrado, deja el puntero en él). Así un marco
+    // de aviso falsificado no puede volver a cualquier lado con otra pila sombra.
+    let testigo = if hilo.cet().activa() {
+        let ssp = pila_sombra::leer_pl3();
+        let direccion = ssp.checked_sub(8).ok_or(Error::DireccionInvalida)?;
+        pila_sombra::escribir_usuario(direccion, ssp | TESTIGO_AVISO_PILA_SOMBRA)?;
+        Some(direccion)
+    } else {
+        None
+    };
 
     // El manejador empieza con el estado vectorial inicial.
     area.reiniciar();
     area.restaurar();
     avisos.fijar_mascara(entrega.mascara_nueva);
+    if let Some(direccion) = testigo {
+        // SEGURIDAD: hilo actual; el testigo quedó escrito en su pila sombra.
+        unsafe { pila_sombra::fijar_pl3(direccion) };
+    }
     marco.rip = manejador.entrada;
     marco.rsp = rsp_nuevo;
     marco.rdi = base;
@@ -205,10 +222,42 @@ pub(super) fn volver(hilo: &Arc<Hilo>, marco: &mut MarcoInterrupcion, direccion:
     area.cargar(&bytes)?;
     let registros = plano.registros;
     validar_bases(registros.fs_base, registros.gs_base)?;
+    // Pila sombra: el testigo del aviso más interno está en el puntero (si el
+    // manejador vuelve desde su entrada) o más arriba (si vuelve desde una
+    // función que llamó). Se busca hacia arriba hasta el tope de la pila
+    // sombra del hilo; las palabras de en medio son direcciones de retorno,
+    // que nunca tienen el bit 63.
+    let testigo = if hilo.cet().activa() {
+        Some(buscar_testigo_aviso(pila_sombra::leer_pl3(), hilo.cet().fin())?)
+    } else {
+        None
+    };
     // Todo validado: desde aquí nada falla.
     fijar_bases_actuales(registros.fs_base, registros.gs_base)?;
     area.restaurar();
     marco.desde_registros(&registros);
     hilo.avisos().fijar_mascara(plano.mascara_anterior);
+    if let Some(ssp) = testigo {
+        // El testigo se borra (no sirve dos veces) y la pila sombra vuelve
+        // a donde estaba al entregar el aviso.
+        let _ = pila_sombra::escribir_usuario(ssp, 0);
+        // SEGURIDAD: hilo actual; `ssp + 8` es el puntero de antes del aviso.
+        unsafe { pila_sombra::fijar_pl3(ssp + 8) };
+    }
     Ok(())
+}
+
+/// Busca hacia arriba desde `ssp` (sin llegar a `fin`) el testigo de aviso de
+/// la pila sombra de usuario: la palabra `x` que vale `(x + 8) |
+/// TESTIGO_AVISO_PILA_SOMBRA`. `ArgumentoInvalido` si no está.
+fn buscar_testigo_aviso(ssp: u64, fin: u64) -> Result<u64, Error> {
+    let mut x = ssp & !7;
+    while x + 8 <= fin {
+        let valor: u64 = usuario::leer(x)?;
+        if valor & TESTIGO_AVISO_PILA_SOMBRA != 0 {
+            return if valor == (x + 8) | TESTIGO_AVISO_PILA_SOMBRA { Ok(x) } else { Err(Error::ArgumentoInvalido) };
+        }
+        x += 8;
+    }
+    Err(Error::ArgumentoInvalido)
 }

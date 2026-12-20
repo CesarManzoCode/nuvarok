@@ -99,6 +99,24 @@ pub fn escribir_codigo_pf(w: &mut dyn Write, codigo: u64) -> fmt::Result {
     Ok(())
 }
 
+/// Código de error de #CP (protección de flujo de control, vector 21): qué
+/// comprobación de la pila sombra falló (I-022).
+pub fn escribir_codigo_cp(w: &mut dyn Write, codigo: u64) -> fmt::Result {
+    write!(w, "{codigo:#06x} = ")?;
+    w.write_str(match codigo & 0x7FFF {
+        1 => "NEAR-RET: un `ret` encontró en la pila sombra otra dirección de retorno (dirección de retorno pisada)",
+        2 => "FAR-RET/IRET: un `iret` o `ret` lejano no coincide con el cs/rip/ssp guardados en la pila sombra",
+        3 => "ENDBRANCH: salto indirecto a un destino sin ENDBR",
+        4 => "RSTORSSP: el testigo de restauración no es válido",
+        5 => "SETSSBSY: el testigo del supervisor no es válido o ya está ocupado",
+        _ => "código de #CP desconocido",
+    })?;
+    if codigo & 0x8000 != 0 {
+        w.write_str(" · en un enclave (ENCL)")?;
+    }
+    Ok(())
+}
+
 /// Código de error de #GP, #SS, #NP y #TS: el selector que lo causó.
 pub fn escribir_codigo_selector(w: &mut dyn Write, codigo: u64) -> fmt::Result {
     if codigo == 0 {
@@ -199,6 +217,7 @@ pub fn escribir_cr4(w: &mut dyn Write, valor: u64) -> fmt::Result {
             (cr4::SMEP, "SMEP"),
             (cr4::SMAP, "SMAP"),
             (cr4::PKE, "PKE"),
+            (cr4::CET, "CET"),
         ],
     )?;
     w.write_str("]")

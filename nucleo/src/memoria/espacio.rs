@@ -193,8 +193,23 @@ fn libre(regiones: &[Region], a: u64, b: u64) -> bool {
     i == regiones.len() || regiones[i].inicio >= b
 }
 
-/// Permisos de hoja para una región con `permisos` (`mapeo::*`).
-fn permisos_hoja(permisos: u32, escribible: bool) -> Permisos {
+/// Opción interna de región (no es de `mapeo::*` ni la puede pedir un
+/// programa): la región es la pila sombra de usuario de un hilo. Sus páginas
+/// se instalan como pila sombra (`Permisos::PILA_SOMBRA`) y solo las
+/// resuelven los accesos de pila sombra o las lecturas.
+pub const OPCION_PILA_SOMBRA: u32 = 1 << 31;
+
+/// Permisos de hoja para una región con `permisos` (`mapeo::*`) y `opciones`.
+fn permisos_hoja(permisos: u32, opciones: u32, escribible: bool) -> Permisos {
+    if opciones & OPCION_PILA_SOMBRA != 0 {
+        // Una página de pila sombra tiene que ser privada (escribible por el
+        // objeto): la página de ceros compartida nunca es pila sombra.
+        return if escribible {
+            Permisos::PILA_SOMBRA | Permisos::USUARIO
+        } else {
+            Permisos::LEER | Permisos::USUARIO
+        };
+    }
     let mut p = Permisos::LEER | Permisos::USUARIO;
     if permisos & mapeo::ESCRIBIR != 0 && escribible {
         p |= Permisos::ESCRIBIR;
@@ -631,6 +646,9 @@ pub(super) enum Pedido {
     Leer,
     Escribir,
     Ejecutar,
+    /// Acceso de pila sombra (bit SS del código de error de #PF): solo lo
+    /// resuelve una región de pila sombra.
+    PilaSombra,
     /// Llenar según los permisos de la región.
     Confirmar,
 }
@@ -829,6 +847,9 @@ impl Espacio {
         }
         let permisos = opciones & mapeo::PERMISOS;
         let maximos = maximos_de_derechos(derechos_memoria);
+        if permisos & (mapeo::ESCRIBIR | mapeo::EJECUTAR) == mapeo::ESCRIBIR | mapeo::EJECUTAR {
+            crate::seguridad::registrar_w_x(u64::from(permisos), direccion, largo);
+        }
         validar_permisos(permisos, maximos)?;
         let largo = alinear_arriba(largo, PAGINA).ok_or(Error::FueraDeRango)?;
         let fin_objeto = desplazamiento.checked_add(largo).ok_or(Error::FueraDeRango)?;
@@ -897,7 +918,7 @@ impl Espacio {
                 largo,
                 permisos: opciones & mapeo::PERMISOS,
                 maximos,
-                opciones: opciones & (mapeo::CRECE_ABAJO | mapeo::ZONA_HUESPED),
+                opciones: opciones & (mapeo::CRECE_ABAJO | mapeo::ZONA_HUESPED | OPCION_PILA_SOMBRA),
                 memoria: memoria.clone(),
                 desplazamiento,
                 pagina_raiz,
@@ -925,6 +946,43 @@ impl Espacio {
         Ok(())
     }
 
+    /// Mapea `memoria` entera como pila sombra de usuario de un hilo (lo usa
+    /// `tareas` al arrancar un hilo de usuario) en una dirección elegida por
+    /// el espacio, con guardas a los lados. Las páginas se llenan por demanda
+    /// con los accesos de pila sombra; el programa solo puede leerlas.
+    pub fn mapear_pila_sombra(&self, memoria: &Arc<ObjetoMemoria>) -> Result<u64, Error> {
+        let largo = alinear_arriba(memoria.tamano(), PAGINA).ok_or(Error::FueraDeRango)?;
+        if largo == 0 {
+            return Err(Error::ArgumentoInvalido);
+        }
+        let zona = self.anfitriona.as_ref().unwrap_or(&self.principal);
+        self.mapear_en(zona, mapeo::LEER | OPCION_PILA_SOMBRA, false, 0, memoria, mapeo::LEER, 0, largo)
+    }
+
+    /// Quita la pila sombra de usuario que `mapear_pila_sombra` puso en
+    /// `direccion`, solo si sigue ahí la misma (el programa pudo quitarla y
+    /// mapear otra cosa en su lugar).
+    pub fn desmapear_pila_sombra(&self, direccion: u64, memoria: &Arc<ObjetoMemoria>) {
+        for zona in [Some(&self.principal), self.anfitriona.as_ref()].into_iter().flatten() {
+            let sacadas = {
+                let mut regiones = zona.regiones.lock();
+                let Some(i) = buscar(&regiones, direccion) else {
+                    continue;
+                };
+                let r = &regiones[i];
+                if r.inicio != direccion || r.opciones & OPCION_PILA_SOMBRA == 0 || !Arc::ptr_eq(&r.memoria, memoria) {
+                    continue;
+                }
+                let fin = r.fin();
+                match zona.quitar_rango(&mut regiones, direccion, fin) {
+                    Ok(sacadas) => sacadas,
+                    Err(_) => continue,
+                }
+            };
+            soltar_regiones(sacadas);
+        }
+    }
+
     /// Cambia los permisos de `[direccion, direccion + largo)`, que debe estar
     /// cubierto por regiones de una sola zona. Restringir actualiza las tablas
     /// enseguida; ampliar se aplica en el próximo fallo.
@@ -932,6 +990,9 @@ impl Espacio {
         let fin = Self::rango(direccion, largo)?;
         if permisos & !mapeo::PERMISOS != 0 {
             return Err(Error::ArgumentoInvalido);
+        }
+        if permisos & (mapeo::ESCRIBIR | mapeo::EJECUTAR) == mapeo::ESCRIBIR | mapeo::EJECUTAR {
+            crate::seguridad::registrar_w_x(u64::from(permisos), direccion, largo);
         }
         let zona = self.zona_de(direccion).ok_or(Error::NoEncontrado)?;
         if !zona.contiene(direccion, fin) {
@@ -1043,7 +1104,7 @@ impl Espacio {
     }
 
     fn resolver_en(&self, zona: &Arc<Zona>, dir: u64, pedido: Pedido, emergencia: bool) -> Resolucion {
-        let (raiz, pagina, permisos, secuencia) = {
+        let (raiz, pagina, permisos, opciones, secuencia) = {
             let mut regiones = zona.regiones.lock();
             let i = match buscar(&regiones, dir) {
                 Some(i) => i,
@@ -1054,19 +1115,24 @@ impl Espacio {
             };
             let r = &regiones[i];
             let p = r.permisos;
+            let sombra = r.opciones & OPCION_PILA_SOMBRA != 0;
             let permitido = match pedido {
                 Pedido::Leer | Pedido::Confirmar => p != 0,
-                Pedido::Escribir => p & mapeo::ESCRIBIR != 0,
-                Pedido::Ejecutar => p & mapeo::EJECUTAR != 0,
+                // En una pila sombra solo escribe el procesador (accesos de pila sombra).
+                Pedido::Escribir => p & mapeo::ESCRIBIR != 0 && !sombra,
+                Pedido::Ejecutar => p & mapeo::EJECUTAR != 0 && !sombra,
+                Pedido::PilaSombra => sombra && p != 0,
             };
             if !permitido {
                 return Resolucion::Permiso;
             }
             let pagina = r.pagina_raiz + (dir - r.inicio) / PAGINA;
-            (r.raiz().clone(), pagina, p, zona.secuencia.load(Ordering::Acquire))
+            (r.raiz().clone(), pagina, p, r.opciones, zona.secuencia.load(Ordering::Acquire))
         };
         let acceso = match pedido {
             Pedido::Escribir => Acceso::Escribir,
+            // La página de una pila sombra es siempre privada (ver `permisos_hoja`).
+            _ if opciones & OPCION_PILA_SOMBRA != 0 => Acceso::Escribir,
             // Confirmar una región escribible de memoria anónima reserva sus
             // páginas; en una paginada solo las trae (escribir las ensuciaría).
             Pedido::Confirmar if permisos & mapeo::ESCRIBIR != 0 && !raiz.es_paginada() => Acceso::Escribir,
@@ -1079,7 +1145,7 @@ impl Espacio {
                 // La región cambió mientras tanto: el acceso se repite y vuelve a fallar si hace falta.
                 return Ok(());
             }
-            zona.instalar(&mut t, dir, lista.fisica, permisos_hoja(permisos, lista.escribible), cache)
+            zona.instalar(&mut t, dir, lista.fisica, permisos_hoja(permisos, opciones, lista.escribible), cache)
         };
         match raiz.resolver_e_instalar(pagina, acceso, emergencia, &mut instalar) {
             Ok(()) => Resolucion::Resuelta,

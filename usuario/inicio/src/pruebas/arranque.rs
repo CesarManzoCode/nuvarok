@@ -47,6 +47,12 @@ pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
                 previo.tamano().unwrap_or(0)
             ));
         }
+        if let Some(volcado) = inicio.volcado_previo() {
+            detalle.push(format!(
+                "volcado del fallo del arranque anterior: {} bytes (se resume en la sección de seguridad)",
+                volcado.tamano().unwrap_or(0)
+            ));
+        }
         for suelta in inicio.otras() {
             detalle.push(format!(
                 "manija sin papel conocido: papel {} {:?} «{}»",

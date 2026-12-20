@@ -3,7 +3,7 @@ id: tareas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/tareas/
-depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, fallos, medicion, llamadas]
+depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, fallos, medicion, llamadas, pila-sombra, seguridad]
 decisiones: [D-029, D-035, D-045]
 errores: [E-004, E-008, E-024]
 zonas_protegidas:
@@ -172,6 +172,22 @@ Estas dos últimas son, con `ProcesoCrear`, `HiloCrear` y `ProcesoIniciar`, el
 `tareas::grupos_sin_esperar` y `tareas::procesos_sin_esperar` toman los
 candados con `try_lock` y, si están tomados, dan `DebeEsperar`; copian las
 listas reservando fuera del candado. Los usa [estadisticas](estadisticas.md).
+### Pila sombra y canarios
+- Cada hilo tiene `cet: CetHilo` (`tareas/pila_sombra.rs`, declaración
+  [pila-sombra](pila-sombra.md)): `iniciar_usuario_con` crea la pila sombra
+  de usuario (1 MiB) antes de arrancar el hilo; `preparar_muerte` la
+  desmapea; el planificador guarda `U_CET`/`PL3_SSP` al sacar el hilo de la
+  CPU (`guardar_de_cpu`) y los repone al entrar (`cargar_en_cpu`), y en
+  `entrar_a` fija `PL0_SSP` al testigo de la pila del núcleo del hilo.
+- `ContextoNucleo::nuevo` recibe el testigo de la pila sombra de la pila del
+  núcleo del hilo (`PilaNucleo::token_sombra`); `comenzar` usa
+  `contexto::cambiar_primero`.
+- `planificador::cambiar` comprueba el canario al pie de la pila del hilo
+  que sale, del que entra y de las IST de la CPU
+  (`seguridad::canario::comprobar_al_cambiar`) antes de cambiar de contexto.
+- Lista global de hilos para el volcado de fallos (`hilo::anotar`,
+  `borrar_anotacion`, `para_cada_hilo_en_fallo`, que usa `try_lock` y nunca
+  espera) y `Hilo::datos_volcado` (estado, CPU, rsp y tope de su pila).
 
 ## Se toca libremente
 Constantes de rebanadas, periodos de equilibrio, holguras de temporizador y
@@ -219,6 +235,13 @@ arriba. El texto de los mensajes de pánico.
   interrupción, excepción), antes de habilitar interrupciones: apaga DR7 del
   programa mientras corre el núcleo.
 
+- El orden en `cambiar`: guardar el estado CET del hilo que sale después de
+  `al_sacar_de_cpu` del huésped, comprobar canarios y recién ahí
+  `contexto::cambiar`; `entrar_a` fija `PL0_SSP` antes de que el hilo pueda
+  volver a usuario.
+- La pila sombra de usuario se desmapea solo con interrupciones encendidas
+  (`CetHilo::soltar` no hace nada con ellas apagadas: la suelta el objeto).
+
 ## Pruebas
 No hay pruebas automáticas ([D-038](../decisiones/D-038.md)). La prueba real
 es el arranque en la máquina de César: `inicio` corre como primer proceso;
@@ -227,3 +250,8 @@ el planificador funcionando; un bloqueo o un invariante roto aparece como
 pantalla de fallo completa.
 
 Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20.
+La sección «seguridad» de `inicio` comprueba la pila sombra de usuario
+de un hilo (`HiloPilaSombra`), el #CP de un hijo y los canarios al pie que
+comprueba cada cambio de hilo.
+
+Fecha de esta declaración: 2026-12-20.
