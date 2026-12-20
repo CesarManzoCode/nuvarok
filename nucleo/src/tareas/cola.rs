@@ -36,7 +36,7 @@
 
 use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use alloc::sync::Arc;
 use comun::llamadas::{Instante, PLAZO_INFINITO};
@@ -917,8 +917,6 @@ pub(super) struct ColaCpu {
     pub listos: AtomicU32,
     /// Prioridad codificada del hilo en curso (0 si está inactiva).
     pub prioridad_actual: AtomicU64,
-    /// Último despertar remoto que pidió armar el reparto (para no repetir IPI).
-    pub ultimo_aviso_reparto: AtomicI64,
 }
 
 // SEGURIDAD: `cola` va con su candado; `local` solo lo toca su propia CPU con
@@ -958,7 +956,6 @@ impl ColaCpu {
             latencias: Histograma::nuevo(),
             listos: AtomicU32::new(0),
             prioridad_actual: AtomicU64::new(0),
-            ultimo_aviso_reparto: AtomicI64::new(0),
         }
     }
 

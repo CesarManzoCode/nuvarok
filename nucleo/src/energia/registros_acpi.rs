@@ -243,11 +243,6 @@ fn modo_acpi_de(fadt: &Fadt) -> bool {
     }
 }
 
-/// `true` si el sistema está en modo ACPI (SCI_EN puesto, o hardware reducido).
-pub fn modo_acpi_activo() -> bool {
-    registros().is_ok_and(|r| modo_acpi_de(r.fadt))
-}
-
 /// Pasa a modo ACPI si el firmware no lo dejó así: escribe `ACPI_ENABLE` en
 /// `SMI_CMD` y espera hasta 3 s a que suba SCI_EN.
 pub fn activar_modo_acpi() -> Result<(), Error> {
@@ -353,20 +348,6 @@ pub fn gpe_activos(mut f: impl FnMut(u32)) -> Result<(), Error> {
     for b in &r.gpe {
         let activos = (b.estado.leer()? & b.habilitacion.leer()?) as u8;
         let mut resto = activos;
-        while resto != 0 {
-            let bit = resto.trailing_zeros();
-            resto &= resto - 1;
-            f(b.primero + bit);
-        }
-    }
-    Ok(())
-}
-
-/// Llama a `f` con cada GPE que tiene el estado en 1 (habilitado o no).
-pub fn gpe_con_estado(mut f: impl FnMut(u32)) -> Result<(), Error> {
-    let r = registros()?;
-    for b in &r.gpe {
-        let mut resto = b.estado.leer()? as u8;
         while resto != 0 {
             let bit = resto.trailing_zeros();
             resto &= resto - 1;

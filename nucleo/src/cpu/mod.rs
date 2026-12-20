@@ -150,7 +150,7 @@ pub fn iniciar_bsp() -> Result<(), Error> {
     let datos = percpu::actual();
     for n in 1..=percpu::CANTIDAD_IST {
         let pila = crate::memoria::zona_nucleo::reservar_pila(smp::PAGINAS_IST)?;
-        let tope = pila.tope();
+        let tope = pila.tope().0;
         // La pila es de la CPU para siempre.
         core::mem::forget(pila);
         registros::sin_interrupciones(|| {

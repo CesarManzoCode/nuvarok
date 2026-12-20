@@ -34,9 +34,7 @@ use crate::tareas::Proceso;
 
 /// Bits del código de error de #PF.
 mod codigo {
-    pub const PRESENTE: u64 = 1 << 0;
     pub const ESCRITURA: u64 = 1 << 1;
-    pub const USUARIO: u64 = 1 << 2;
     pub const RESERVADO: u64 = 1 << 3;
     pub const INSTRUCCION: u64 = 1 << 4;
     pub const CLAVE: u64 = 1 << 5;

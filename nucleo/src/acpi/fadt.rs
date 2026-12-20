@@ -183,10 +183,14 @@ impl DireccionGenerica {
         match self.espacio {
             ESPACIO_PUERTOS => {
                 let puerto = self.puerto(bytes)?;
-                Ok(match ancho {
-                    8 => u64::from(entrada_puerto_8(puerto)),
-                    16 => u64::from(entrada_puerto_16(puerto)),
-                    _ => u64::from(entrada_puerto_32(puerto)),
+                // SEGURIDAD: el puerto es un registro de la plataforma descrito
+                // por la FADT (un bloque ACPI), con su ancho comprobado.
+                Ok(unsafe {
+                    match ancho {
+                        8 => u64::from(entrada_puerto_8(puerto)),
+                        16 => u64::from(entrada_puerto_16(puerto)),
+                        _ => u64::from(entrada_puerto_32(puerto)),
+                    }
                 })
             }
             ESPACIO_MEMORIA => {
@@ -212,10 +216,14 @@ impl DireccionGenerica {
         match self.espacio {
             ESPACIO_PUERTOS => {
                 let puerto = self.puerto(bytes)?;
-                match ancho {
-                    8 => salida_puerto_8(puerto, valor as u8),
-                    16 => salida_puerto_16(puerto, valor as u16),
-                    _ => salida_puerto_32(puerto, valor as u32),
+                // SEGURIDAD: como en `crudo_leer`; escribir en un registro ACPI
+                // es lo que pide quien llama.
+                unsafe {
+                    match ancho {
+                        8 => salida_puerto_8(puerto, valor as u8),
+                        16 => salida_puerto_16(puerto, valor as u16),
+                        _ => salida_puerto_32(puerto, valor as u32),
+                    }
                 }
                 Ok(())
             }

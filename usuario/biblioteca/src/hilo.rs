@@ -315,7 +315,7 @@ pub fn crear(
     // exclusivo suyo; `arg0` es el puntero que `entrada_hilo` reconstruye.
     let inicio = unsafe {
         hilo.iniciar(
-            entrada_hilo as usize as u64,
+            entrada_hilo as *const () as u64,
             bloque as u64,
             lanzamiento as u64,
             0,

@@ -97,9 +97,6 @@ impl NodoHerencia {
         self.hilo
     }
 
-    pub(crate) fn enlazado(&self, _llave: &Llave) -> bool {
-        self.enlazado
-    }
 }
 
 struct Interior {
@@ -142,10 +139,6 @@ impl ColaConDueno {
         // SEGURIDAD: con la llave nadie más toca el interior, y quien llama
         // no guarda dos referencias a la vez (cada función la pide de nuevo).
         unsafe { &mut *self.interior.get() }
-    }
-
-    pub(crate) fn dueno(&self, llave: &Llave) -> *const Hilo {
-        self.int(llave).dueno
     }
 
     pub(crate) fn primero(&self, llave: &Llave) -> *mut NodoHerencia {

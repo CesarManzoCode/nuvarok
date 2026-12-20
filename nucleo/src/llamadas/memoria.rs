@@ -178,14 +178,14 @@ pub fn memoria_escribir(marco: &mut MarcoInterrupcion) -> Resultado {
 /// `MemoriaTamano(memoria) -> tamaño`.
 pub fn memoria_tamano(marco: &mut MarcoInterrupcion) -> Resultado {
     let [m, ..] = argumentos(marco);
-    let memoria = memoria_con(&proceso()?, m, derechos::LEER_PROPIEDADES)?;
+    let memoria = memoria_con(&*proceso()?, m, derechos::LEER_PROPIEDADES)?;
     Ok(Salida::uno(memoria.tamano()))
 }
 
 /// `MemoriaRedimensionar(memoria, tamano) -> 0`.
 pub fn memoria_redimensionar(marco: &mut MarcoInterrupcion) -> Resultado {
     let [m, tamano, ..] = argumentos(marco);
-    let memoria = memoria_con(&proceso()?, m, derechos::ESCRIBIR)?;
+    let memoria = memoria_con(&*proceso()?, m, derechos::ESCRIBIR)?;
     memoria.redimensionar(tamano)?;
     Ok(Salida::NADA)
 }
@@ -194,7 +194,7 @@ pub fn memoria_redimensionar(marco: &mut MarcoInterrupcion) -> Resultado {
 pub fn memoria_operar(marco: &mut MarcoInterrupcion) -> Resultado {
     let [m, operacion, desplazamiento, largo, ..] = argumentos(marco);
     let operacion = operacion_memoria(operacion)?;
-    let memoria = memoria_con(&proceso()?, m, derechos_operacion(operacion))?;
+    let memoria = memoria_con(&*proceso()?, m, derechos_operacion(operacion))?;
     memoria.operar(operacion, desplazamiento, largo)?;
     Ok(Salida::NADA)
 }
@@ -230,7 +230,7 @@ pub fn memoria_clonar(marco: &mut MarcoInterrupcion) -> Resultado {
 pub fn memoria_cache(marco: &mut MarcoInterrupcion) -> Resultado {
     let [m, politica, ..] = argumentos(marco);
     let politica = politica_cache(politica)?;
-    let memoria = memoria_con(&proceso()?, m, derechos::ESCRIBIR_PROPIEDADES)?;
+    let memoria = memoria_con(&*proceso()?, m, derechos::ESCRIBIR_PROPIEDADES)?;
     memoria.fijar_cache(politica)?;
     Ok(Salida::NADA)
 }
@@ -287,7 +287,7 @@ pub fn espacio_mapear(marco: &mut MarcoInterrupcion) -> Resultado {
 /// `EspacioDesmapear(espacio, direccion, largo) -> 0`.
 pub fn espacio_desmapear(marco: &mut MarcoInterrupcion) -> Resultado {
     let [e, direccion, largo, ..] = argumentos(marco);
-    let espacio = espacio_con(&proceso()?, e, derechos::MAPEAR)?;
+    let espacio = espacio_con(&*proceso()?, e, derechos::MAPEAR)?;
     espacio.desmapear(direccion, largo)?;
     Ok(Salida::NADA)
 }
@@ -296,7 +296,7 @@ pub fn espacio_desmapear(marco: &mut MarcoInterrupcion) -> Resultado {
 pub fn espacio_proteger(marco: &mut MarcoInterrupcion) -> Resultado {
     let [e, direccion, largo, permisos, ..] = argumentos(marco);
     let permisos = a_u32(permisos)?;
-    let espacio = espacio_con(&proceso()?, e, derechos::MAPEAR)?;
+    let espacio = espacio_con(&*proceso()?, e, derechos::MAPEAR)?;
     espacio.proteger(direccion, largo, permisos)?;
     Ok(Salida::NADA)
 }
@@ -305,7 +305,7 @@ pub fn espacio_proteger(marco: &mut MarcoInterrupcion) -> Resultado {
 pub fn espacio_operar(marco: &mut MarcoInterrupcion) -> Resultado {
     let [e, operacion, direccion, largo, ..] = argumentos(marco);
     let operacion = operacion_memoria(operacion)?;
-    let espacio = espacio_con(&proceso()?, e, derechos::MAPEAR)?;
+    let espacio = espacio_con(&*proceso()?, e, derechos::MAPEAR)?;
     espacio.operar(operacion, direccion, largo)?;
     Ok(Salida::NADA)
 }
@@ -313,7 +313,7 @@ pub fn espacio_operar(marco: &mut MarcoInterrupcion) -> Resultado {
 /// `EspacioConsultar(espacio, direccion, *InfoRegion) -> 0`.
 pub fn espacio_consultar(marco: &mut MarcoInterrupcion) -> Resultado {
     let [e, direccion, destino, ..] = argumentos(marco);
-    let espacio = espacio_con(&proceso()?, e, derechos::LEER)?;
+    let espacio = espacio_con(&*proceso()?, e, derechos::LEER)?;
     let info: InfoRegion = espacio.consultar(direccion)?;
     usuario::escribir(destino, &info)?;
     Ok(Salida::NADA)

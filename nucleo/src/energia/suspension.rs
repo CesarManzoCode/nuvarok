@@ -200,10 +200,11 @@ fn fallar(fallo: Fallo) {
 // --- Ensamblador ----------------------------------------------------------------------------
 
 unsafe extern "C" {
-    /// Guarda rbx, rbp, r12–r15 y rsp en `contexto.registros` y llama a
+    /// Guarda rbx, rbp, r12–r15 y rsp en `registros` (el primer campo del
+    /// `ContextoCpu`, así que su dirección es la del contexto) y llama a
     /// `funcion(dato)`. Vuelve con lo que devuelva `funcion` o, si la CPU
     /// durmió y entró por `nuvarok_energia_reanudar_64`, con 0.
-    fn nuvarok_energia_guardar_y_llamar(contexto: *const ContextoCpu, funcion: extern "C" fn(usize) -> u64, dato: usize) -> u64;
+    fn nuvarok_energia_guardar_y_llamar(registros: *mut [u64; 7], funcion: extern "C" fn(usize) -> u64, dato: usize) -> u64;
     /// Entrada de 64 bits al despertar (contrato del trampolín: `rdi` =
     /// contexto, `rsi` = CR3).
     safe static nuvarok_energia_reanudar_64: u8;
@@ -487,7 +488,7 @@ fn estacionar(ctx: &ContextoCpu, generacion: u64) {
     guardar_estado(ctx);
     // SEGURIDAD: `ctx` es el contexto de esta CPU (su primer campo son los
     // registros que espera la rutina) y `esperar_estacionada` es `extern "C"`.
-    let _ = unsafe { nuvarok_energia_guardar_y_llamar(ctx, esperar_estacionada, generacion as usize) };
+    let _ = unsafe { nuvarok_energia_guardar_y_llamar(ctx.registros.get(), esperar_estacionada, generacion as usize) };
     ctx.reanudada.store(generacion, Ordering::Release);
 }
 
@@ -551,7 +552,7 @@ fn coordinar(ctx: &ContextoCpu, generacion: u64) {
     }
 
     // SEGURIDAD: `ctx` es el contexto de esta CPU y `entrar_s3` es `extern "C"`.
-    let resultado = unsafe { nuvarok_energia_guardar_y_llamar(ctx, entrar_s3, generacion as usize) };
+    let resultado = unsafe { nuvarok_energia_guardar_y_llamar(ctx.registros.get(), entrar_s3, generacion as usize) };
     if resultado != 0 {
         // No durmió: el hardware no perdió nada.
         let _ = eventos::volver_a_marcha();

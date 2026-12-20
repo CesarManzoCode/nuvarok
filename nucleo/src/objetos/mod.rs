@@ -26,7 +26,8 @@ use alloc::sync::Arc;
 use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use comun::llamadas::{Error, TipoObjeto, senales};
+use comun::llamadas::senales as bits;
+use comun::llamadas::{Error, TipoObjeto};
 
 pub use canal::{Canal, FalloLectura, Lectura, Mensaje, ReservaEnvio};
 pub use evento::{Evento, ParEventos};
@@ -95,8 +96,8 @@ pub fn como<T: Objeto>(objeto: Arc<dyn Objeto>) -> Result<Arc<T>, Error> {
 /// y pares de eventos.
 pub fn senales_de_usuario(tipo: TipoObjeto) -> u32 {
     match tipo {
-        TipoObjeto::Evento | TipoObjeto::ParEventos => senales::USUARIO_TODAS | senales::SENALADO,
-        _ => senales::USUARIO_TODAS,
+        TipoObjeto::Evento | TipoObjeto::ParEventos => bits::USUARIO_TODAS | bits::SENALADO,
+        _ => bits::USUARIO_TODAS,
     }
 }
 
@@ -106,7 +107,7 @@ pub fn par_de(objeto: &Arc<dyn Objeto>) -> Result<Arc<dyn Objeto>, Error> {
     match objeto.tipo() {
         TipoObjeto::Canal => {
             let canal = como::<Canal>(objeto.clone())?;
-            if canal.senales().estado() & senales::PAR_CERRADO != 0 {
+            if canal.senales().estado() & bits::PAR_CERRADO != 0 {
                 return Err(Error::ParCerrado);
             }
             let par: Arc<dyn Objeto> = canal.par().ok_or(Error::ParCerrado)?;

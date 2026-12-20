@@ -25,7 +25,7 @@ const fn producto(a: u64, b: u64) -> u64 {
     ((a as u128 * b as u128) >> 32) as u64
 }
 
-/// `y` en punto fijo 0.32: el mayor valor con `y³² ≥ ½`.
+/// `y` en punto fijo 0.32: el menor valor con `y³² ≥ ½` (`y³²` crece con `y`).
 const fn calcular_y() -> u64 {
     let mut bajo: u64 = 1 << 31;
     let mut alto: u64 = 1 << 32;
@@ -38,12 +38,12 @@ const fn calcular_y() -> u64 {
             i += 1;
         }
         if p >= (1 << 31) {
-            bajo = medio;
-        } else {
             alto = medio;
+        } else {
+            bajo = medio;
         }
     }
-    bajo
+    alto
 }
 
 const fn calcular_potencias() -> [u64; 32] {

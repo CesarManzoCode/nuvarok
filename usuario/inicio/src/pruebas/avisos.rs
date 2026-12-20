@@ -394,9 +394,9 @@ fn temporizador_con_aviso() -> R {
 }
 
 fn rango_reparo() -> R {
-    let inicio = inicio_leer_reparado as usize as u64;
-    let fin = inicio_leer_reparado_fin as usize as u64;
-    let reparo = inicio_leer_reparado_reparo as usize as u64;
+    let inicio = inicio_leer_reparado as *const () as u64;
+    let fin = inicio_leer_reparado_fin as *const () as u64;
+    let reparo = inicio_leer_reparado_reparo as *const () as u64;
     // SEGURIDAD: el rango es una sola instrucción de lectura y el reparo es un
     // `ret` que devuelve `rax` tal como lo deja el núcleo; ambos son código de
     // este programa que tolera continuar en el reparo desde esa instrucción.

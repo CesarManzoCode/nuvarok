@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo]
 decisiones: [D-029, D-035, D-045]
-errores: []
+errores: [E-005]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -165,10 +165,14 @@ mide.
 - **Nada de coma flotante** (el objetivo no la tiene por hardware) ni
   desbordes aritméticos (la compilación de producción los comprueba): se usan
   operaciones saturantes.
-- **La construcción de usuario** debe producir un ejecutable independiente de
-  la posición con el modelo de código pequeño; `build.rs` pasa las opciones de
-  enlace (`-pie`, sin cargador dinámico, páginas de 4 KiB, segmentos
-  separados), pero el modelo de código lo fija quien compila.
+- **La construcción de usuario** produce un ejecutable independiente de la
+  posición con el modelo de código por defecto del objetivo
+  `x86_64-unknown-none` (el mismo con que vienen compilados `core` y `alloc`;
+  otro modelo choca con ellos en la optimización entre crates, ver
+  [E-005](../errores/E-005.md)). Al ser PIE todo el código usa direcciones
+  relativas a RIP, y el enlazador rechazaría cualquier reubicación absoluta de
+  32 bits. `build.rs` pasa las opciones de enlace (`-pie`, sin cargador
+  dinámico, páginas de 4 KiB, segmentos separados).
 - **Valores que el programa supone del núcleo** y que una prueba fallida
   señala si no se cumplen: `Dormir` devuelve bien al llegar el plazo; la
   escritura sobre una página limpia de un paginador no bloquea al escritor;
