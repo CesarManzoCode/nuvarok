@@ -1358,6 +1358,27 @@ impl Recurso {
         llamada::energia_info(self.en_bruto())
     }
 
+    /// Ahorro de energía de los enlaces PCIe: aplica `politica`
+    /// (`politica_aspm::*`; `CONSULTAR` solo lee) y llena `destino`.
+    pub fn aspm(&self, politica: u32, destino: &mut [interfaz::EnlaceAspm]) -> Result<usize, Error> {
+        llamada::energia_aspm(self.en_bruto(), politica, destino)
+    }
+
+    /// Hibernación: congela y toma la instantánea (`HibernacionPreparar`).
+    pub fn hibernacion_preparar(&self, peticion: &interfaz::PeticionHibernacion) -> Result<interfaz::InfoHibernacion, Error> {
+        llamada::hibernacion_preparar(self.en_bruto(), peticion)
+    }
+
+    /// Hibernación: lee la imagen desde `desplazamiento`.
+    pub fn hibernacion_leer(&self, desplazamiento: u64, destino: &mut [u8]) -> Result<usize, Error> {
+        llamada::hibernacion_leer(self.en_bruto(), desplazamiento, destino)
+    }
+
+    /// Hibernación: cancela, entra a S4 o apaga (`modo_hibernacion::*`).
+    pub fn hibernacion_terminar(&self, modo: u32) -> Result<(), Error> {
+        llamada::hibernacion_terminar(self.en_bruto(), modo)
+    }
+
     /// Evento con `senales::ENERGIA`; los eventos se leen con `eventos_energia`.
     pub fn evento_energia(&self) -> Result<Evento, Error> {
         Ok(Evento(envolver(llamada::energia_eventos_obtener(

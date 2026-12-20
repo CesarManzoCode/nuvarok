@@ -88,6 +88,12 @@ en bytes).
   `liberar_contiguas(dir, paginas)`, `cambiar_estado(dir, paginas, estado)`,
   `marco(dir) -> Option<&'static Marco>`, `drenar_listas_cpu()`,
   `memoria_total()`, `memoria_libre()`, `estadisticas()`.
+- Para la instantánea de la hibernación (CPU detenidas, sin candados):
+  `recorrer_tramos(f(primer_pfn, paginas))` recorre los tramos de RAM
+  administrada y `estado_pfn(pfn) -> Option<EstadoMarco>` lee el estado de un
+  marco sin candados (declaración [hibernacion](hibernacion.md)). Un estado
+  nuevo de `Marco` que guarde datos debe agregarse a la lista de estados que
+  copia la hibernación.
 - `ListaMarcos`: lista doble de marcos sin memoria propia, con los enlaces del
   `Marco`; la usan el asignador, el montón y la usa la segunda mitad.
 

@@ -76,7 +76,8 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   `PRESION_MEMORIA`) y duro, hilos, manijas, procesos, cuota de CPU en
   partes por mil por periodo de 100 ms, y peso 1..=10000 (1024 por omisión)
   que escala el peso de sus hilos. `terminar(codigo)` termina sus procesos y
-  sus hijos.
+  sus hijos. `procesos_de_todo()` da los procesos del grupo y de todos sus
+  descendientes (la hibernación congela así los del grupo raíz).
 
 ### Planificador (I-010, secciones 2 a 7)
 - Una cola por CPU con tres bandas: tiempo real (64 niveles, FIFO o
@@ -225,4 +226,4 @@ las mediciones de cada CPU (utilización, latencias, hilos listos) muestran
 el planificador funcionando; un bloqueo o un invariante roto aparece como
 pantalla de fallo completa.
 
-Fecha de esta declaración: 2026-12-19.
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20.

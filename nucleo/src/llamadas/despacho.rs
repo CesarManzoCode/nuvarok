@@ -212,6 +212,10 @@ tabla_de_llamadas! {
     ErroresSuscribir => errores::errores_suscribir,
     ErroresAer => errores::errores_aer,
     AparatoErrores => errores::aparato_errores,
+    EnergiaAspm => energia::energia_aspm,
+    HibernacionPreparar => energia::hibernacion_preparar,
+    HibernacionLeer => energia::hibernacion_leer,
+    HibernacionTerminar => energia::hibernacion_terminar,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

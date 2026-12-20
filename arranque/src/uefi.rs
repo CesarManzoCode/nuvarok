@@ -113,6 +113,9 @@ pub const GUID_RNG: Guid =
     Guid::nuevo(0x3152BCA5, 0xEADE, 0x433D, [0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44]);
 pub const GUID_TCG2: Guid =
     Guid::nuevo(0x607F766C, 0x7455, 0x42BE, [0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F]);
+/// EFI_BLOCK_IO_PROTOCOL_GUID.
+pub const GUID_BLOQUES: Guid =
+    Guid::nuevo(0x964E5B21, 0x6459, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 /// EFI_MEMORY_ATTRIBUTES_TABLE_GUID.
 pub const GUID_ATRIBUTOS_MEMORIA: Guid =
     Guid::nuevo(0xDCFA911D, 0x26EB, 0x469F, [0xA2, 0x20, 0x38, 0xB7, 0xDC, 0x46, 0x12, 0x20]);
@@ -211,7 +214,8 @@ pub struct ServiciosArranque {
     pub abrir_protocolo:
         unsafe extern "efiapi" fn(Manija, *const Guid, *mut *mut c_void, Manija, Manija, u32) -> Estado,
     pub cerrar_protocolo: unsafe extern "efiapi" fn(Manija, *const Guid, Manija, Manija) -> Estado,
-    _informacion: [usize; 3],
+    _informacion: [usize; 2],
+    pub localizar_manijas: unsafe extern "efiapi" fn(u32, *const Guid, *mut c_void, *mut usize, *mut *mut Manija) -> Estado,
     pub localizar_protocolo: unsafe extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Estado,
 }
 
@@ -230,8 +234,12 @@ const _: () = {
     assert!(offset_of!(ServiciosArranque, esperar) == 248);
     assert!(offset_of!(ServiciosArranque, perro_guardian) == 256);
     assert!(offset_of!(ServiciosArranque, abrir_protocolo) == 280);
+    assert!(offset_of!(ServiciosArranque, localizar_manijas) == 312);
     assert!(offset_of!(ServiciosArranque, localizar_protocolo) == 320);
 };
+
+/// `LocateHandleBuffer` por protocolo.
+pub const BUSCAR_POR_PROTOCOLO: u32 = 2;
 
 /// Servicios de ejecución (solo hasta `SetVirtualAddressMap`, lo único que usa
 /// el cargador). La función se guarda como número: se comprueba que caiga en
@@ -242,6 +250,11 @@ pub struct ServiciosEjecucion {
     _hora: [usize; 4],
     pub fijar_mapa_virtual: usize,
 }
+
+/// `ResetSystem(ResetType, ResetStatus, DataSize, ResetData)`: desplazamiento
+/// en la tabla de servicios de ejecución.
+pub const SERVICIOS_EJECUCION_REINICIAR: usize = 104;
+pub type ReiniciarSistema = unsafe extern "efiapi" fn(u32, Estado, usize, *const c_void);
 
 /// `SetVirtualAddressMap(MemoryMapSize, DescriptorSize, DescriptorVersion, VirtualMap)`.
 pub type FijarMapaVirtual = unsafe extern "efiapi" fn(usize, usize, u32, *mut Descriptor) -> Estado;
@@ -263,6 +276,43 @@ pub struct CabeceraAtributos {
 
 const _: () = {
     assert!(core::mem::size_of::<CabeceraAtributos>() == 16);
+};
+
+/// Aparato de bloques (EFI_BLOCK_IO_PROTOCOL).
+#[repr(C)]
+pub struct ProtocoloBloques {
+    pub revision: u64,
+    pub medio: *const MedioBloques,
+    pub reiniciar: usize,
+    pub leer: unsafe extern "efiapi" fn(*mut ProtocoloBloques, u32, u64, usize, *mut c_void) -> Estado,
+    pub escribir: unsafe extern "efiapi" fn(*mut ProtocoloBloques, u32, u64, usize, *const c_void) -> Estado,
+    pub vaciar: unsafe extern "efiapi" fn(*mut ProtocoloBloques) -> Estado,
+}
+
+/// EFI_BLOCK_IO_MEDIA (los campos de la revisión 1).
+#[repr(C)]
+pub struct MedioBloques {
+    pub id: u32,
+    pub removible: u8,
+    pub presente: u8,
+    pub particion_logica: u8,
+    pub solo_lectura: u8,
+    pub cache_escritura: u8,
+    pub tamano_bloque: u32,
+    pub alineacion: u32,
+    pub ultimo_bloque: u64,
+}
+
+const _: () = {
+    assert!(offset_of!(ProtocoloBloques, medio) == 8);
+    assert!(offset_of!(ProtocoloBloques, leer) == 24);
+    assert!(offset_of!(ProtocoloBloques, escribir) == 32);
+    assert!(offset_of!(ProtocoloBloques, vaciar) == 40);
+    assert!(offset_of!(MedioBloques, presente) == 5);
+    assert!(offset_of!(MedioBloques, particion_logica) == 6);
+    assert!(offset_of!(MedioBloques, tamano_bloque) == 12);
+    assert!(offset_of!(MedioBloques, alineacion) == 16);
+    assert!(offset_of!(MedioBloques, ultimo_bloque) == 24);
 };
 
 /// Imagen cargada (solo los campos que usa el cargador).
@@ -482,6 +532,17 @@ impl Firmware {
         let e = unsafe { (self.servicios().localizar_protocolo)(guid, null_mut(), &mut interfaz) };
         resultado(e)?;
         if interfaz.is_null() { Err(NO_ENCONTRADO) } else { Ok(interfaz) }
+    }
+
+    /// Manijas que tienen el protocolo `guid`: (arreglo del firmware, cantidad).
+    /// El arreglo se devuelve con `liberar_pool`.
+    pub fn localizar_manijas(&self, guid: &Guid) -> Result<(*mut Manija, usize), Estado> {
+        let mut cantidad = 0usize;
+        let mut manijas: *mut Manija = null_mut();
+        // SEGURIDAD: `guid`, `cantidad` y `manijas` son válidos durante la llamada.
+        let e = unsafe { (self.servicios().localizar_manijas)(BUSCAR_POR_PROTOCOLO, guid, null_mut(), &mut cantidad, &mut manijas) };
+        resultado(e)?;
+        if manijas.is_null() { Err(NO_ENCONTRADO) } else { Ok((manijas, cantidad)) }
     }
 
     /// Interfaz de un protocolo en una manija concreta.

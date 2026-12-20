@@ -12,6 +12,7 @@ pub mod estadisticas;
 pub mod errores;
 pub mod excepciones;
 pub mod fat;
+pub mod hibernacion;
 pub mod huesped;
 pub mod manijas;
 pub mod mediciones;

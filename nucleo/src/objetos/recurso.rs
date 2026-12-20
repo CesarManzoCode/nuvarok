@@ -69,6 +69,7 @@ pub fn tipo_desde(numero: u32) -> Result<TipoRecurso, Error> {
         12 => TipoRecurso::VariablesEfi,
         14 => TipoRecurso::ErroresHardware,
         16 => TipoRecurso::Estadisticas,
+        15 => TipoRecurso::Hibernacion,
         _ => return Err(Error::ArgumentoInvalido),
     })
 }

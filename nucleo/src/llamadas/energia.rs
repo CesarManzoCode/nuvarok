@@ -1,8 +1,14 @@
 //! Llamadas de energía: apagar, reiniciar, suspender, política de
-//! frecuencia, información y eventos. Todas piden una manija de recurso con
-//! la parte `Energia`.
+//! frecuencia, ahorro de los enlaces PCIe, información y eventos. Todas piden
+//! una manija de recurso con la parte `Energia`, salvo las de hibernación, que
+//! piden la parte `Hibernacion`.
 
-use comun::llamadas::{Error, InfoEnergia, PoliticaFrecuencia, Suspension, TipoRecurso, derechos};
+use alloc::vec::Vec;
+
+use comun::llamadas::{
+    EnlaceAspm, Error, InfoEnergia, InfoHibernacion, MAX_PROCESOS_HIBERNACION, PeticionHibernacion, PoliticaFrecuencia,
+    Suspension, TipoRecurso, derechos,
+};
 
 use super::objetos::{agregar_manija, con_manijas};
 use super::{Resultado, Salida, a_u32, argumentos, usuario};
@@ -82,5 +88,68 @@ pub fn energia_notificaciones(marco: &mut MarcoInterrupcion) -> Resultado {
     let puerto = a_u32(puerto).map_err(|_| Error::ManijaInvalida)?;
     let puerto = con_manijas(|tabla| tabla.obtener_como::<crate::objetos::Puerto>(puerto, derechos::ESCRIBIR))?;
     energia::registrar_puerto_notificaciones(puerto, clave);
+    Ok(Salida::NADA)
+}
+
+/// `EnergiaAspm(recurso, politica, *EnlaceAspm, capacidad) -> enlaces`.
+pub fn energia_aspm(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [manija, politica, destino, capacidad, ..] = argumentos(marco);
+    exigir_energia(manija)?;
+    let politica = a_u32(politica)?;
+    let capacidad = usize::try_from(capacidad).map_err(|_| Error::ArgumentoInvalido)?;
+    let mut enlaces: Vec<EnlaceAspm> = Vec::new();
+    let (cantidad, distinto) = crate::aparatos::aspm::aplicar(politica, &mut enlaces)?;
+    let n = enlaces.len().min(capacidad);
+    if n > 0 {
+        usuario::escribir_arreglo(destino, &enlaces[..n])?;
+    }
+    if distinto {
+        return Err(Error::Hardware);
+    }
+    Ok(Salida::uno(cantidad as u64))
+}
+
+/// Exige que `manija` sea un recurso con la parte `Hibernacion`.
+fn exigir_hibernacion(manija: u64) -> Result<(), Error> {
+    recurso::exigir(a_u32(manija).map_err(|_| Error::ManijaInvalida)?, TipoRecurso::Hibernacion)?;
+    Ok(())
+}
+
+/// `HibernacionPreparar(recurso, *PeticionHibernacion, *InfoHibernacion) -> 0`.
+pub fn hibernacion_preparar(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [manija, peticion, destino, ..] = argumentos(marco);
+    exigir_hibernacion(manija)?;
+    let peticion: PeticionHibernacion = usuario::leer(peticion)?;
+    let cantidad = peticion.cantidad_procesos as usize;
+    if cantidad > MAX_PROCESOS_HIBERNACION {
+        return Err(Error::ArgumentoInvalido);
+    }
+    let manijas: Vec<u32> = if cantidad == 0 { Vec::new() } else { usuario::leer_arreglo(peticion.procesos, cantidad)? };
+    let mut quedan: Vec<u64> = Vec::new();
+    quedan.try_reserve_exact(cantidad).map_err(|_| Error::SinMemoria)?;
+    for m in manijas {
+        let p = con_manijas(|t| t.obtener_como::<crate::tareas::Proceso>(m, derechos::LEER))?;
+        quedan.push(p.id());
+    }
+    let info: InfoHibernacion = energia::hibernacion::preparar(peticion.capacidad, &quedan)?;
+    usuario::escribir(destino, &info)?;
+    Ok(Salida::NADA)
+}
+
+/// `HibernacionLeer(recurso, desplazamiento, *buf, largo) -> bytes`.
+pub fn hibernacion_leer(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [manija, desplazamiento, destino, largo, ..] = argumentos(marco);
+    exigir_hibernacion(manija)?;
+    let copiados = energia::hibernacion::leer(desplazamiento, largo, |trozo, posicion| {
+        usuario::escribir_bytes(destino.wrapping_add(posicion), trozo)
+    })?;
+    Ok(Salida::uno(copiados))
+}
+
+/// `HibernacionTerminar(recurso, modo) -> 0`. `ENTRAR` y `APAGAR` no vuelven si funcionan.
+pub fn hibernacion_terminar(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [manija, modo, ..] = argumentos(marco);
+    exigir_hibernacion(manija)?;
+    energia::hibernacion::terminar(a_u32(modo)?)?;
     Ok(Salida::NADA)
 }

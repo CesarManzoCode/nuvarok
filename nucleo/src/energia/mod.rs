@@ -15,6 +15,7 @@
 mod apagado;
 mod eventos;
 mod frecuencia;
+pub mod hibernacion;
 mod plataforma;
 mod registros_acpi;
 mod reposo;
@@ -70,6 +71,9 @@ pub fn info() -> InfoEnergia {
     let mut estados_reposo = 1u32;
     if suspension::disponible() {
         estados_reposo |= 1 << 3;
+    }
+    if hibernacion::disponible() && crate::acpi::aml::estado_reposo(4).is_some() {
+        estados_reposo |= 1 << 4;
     }
     if crate::acpi::aml::estado_reposo(5).is_some() && registros_acpi::listos() {
         estados_reposo |= 1 << 5;

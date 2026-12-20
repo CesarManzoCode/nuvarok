@@ -53,6 +53,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::plataforma::ejecutar(&mut informe, &ctx);
     pruebas::efi::ejecutar(&mut informe, &ctx);
     pruebas::politica_energia::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
+    pruebas::hibernacion::ejecutar(&mut informe, &ctx);
     pruebas::mediciones::ejecutar(&mut informe, &ctx);
     pruebas::estadisticas::ejecutar(&mut informe, &ctx);
     pruebas::errores::ejecutar(&mut informe, &ctx);
