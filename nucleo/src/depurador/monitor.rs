@@ -4,18 +4,22 @@
 //! Las órdenes (`ejecutar`) también las usa gdb con `monitor …` (`qRcmd`).
 //! Sin puerto serie no hay por dónde recibir órdenes (el teclado es de modo
 //! usuario): la parada se muestra en pantalla y sigue sola.
+//!
+//! Por el transporte de modo usuario las órdenes llegan por su anillo y las
+//! respuestas salen por él (además de la pantalla); con la máquina en marcha
+//! las atiende `en_marcha` desde la llamada del transporte.
 
 use core::fmt::{self, Write};
 use core::sync::atomic::Ordering;
 
-use crate::consola;
 use crate::cpu::MarcoInterrupcion;
 use crate::cpu::percpu;
 use crate::cpu::registros;
 use crate::fallos::simbolos;
 
 use super::puntos::{self, TipoHardware};
-use super::{Accion, ESPERA_NS, Plazo, Razon, Salida, esperar_tsc, marco_de, espera_sin_serie, escribir_cpus, Segundos};
+use super::transporte;
+use super::{EscritorCanal, Accion, ESPERA_NS, Plazo, Razon, Salida, esperar_tsc, marco_de, espera_sin_serie, escribir_cpus, Segundos};
 
 /// Largo máximo de una línea de órdenes.
 const LARGO_LINEA: usize = 160;
@@ -42,11 +46,11 @@ const AYUDA: &str = "\
 /// Atiende una parada con el monitor.
 pub(super) fn atender(marco: &mut MarcoInterrupcion, razon: Razon, salida: &mut Salida) -> Accion {
     let _ = informe(salida, marco, razon);
-    if !consola::serie_presente() {
+    if !super::canal_presente() {
         let espera = espera_sin_serie();
         let _ = writeln!(salida, "sin puerto serie no se reciben órdenes: la máquina sigue en {}", Segundos(espera));
         esperar_tsc(espera);
-        return Accion::Seguir;
+        return Accion::SinRespuesta;
     }
     let _ = writeln!(salida, "escriba ? para ver las órdenes");
     let mut primera = true;
@@ -54,31 +58,46 @@ pub(super) fn atender(marco: &mut MarcoInterrupcion, razon: Razon, salida: &mut 
     loop {
         let _ = write!(salida, "nvdb> ");
         let plazo = if primera { Plazo::nuevo(ESPERA_NS.load(Ordering::Relaxed)) } else { Plazo::sin_limite() };
-        let Some(largo) = leer_linea(&mut linea, &plazo) else {
-            let _ = writeln!(salida, "\nnadie escribió en {}: la máquina sigue", Segundos(ESPERA_NS.load(Ordering::Relaxed)));
-            return Accion::Seguir;
+        let largo = match leer_linea(&mut linea, &plazo) {
+            Linea::Lista(largo) => largo,
+            Linea::Plazo => {
+                let _ = writeln!(salida, "\nnadie escribió en {}: la máquina sigue", Segundos(ESPERA_NS.load(Ordering::Relaxed)));
+                return Accion::SinRespuesta;
+            }
+            Linea::Perdido => return Accion::VolverAlSerie,
         };
         primera = false;
         // La línea ya salió por el serie como eco; en la pantalla se escribe ahora.
         let texto = core::str::from_utf8(&linea[..largo]).unwrap_or("");
         salida.pantalla(texto);
         salida.pantalla("\n");
-        consola::serie_enviar_crudo(b"\r\n");
+        super::canal_enviar(b"\r\n");
         if let Some(accion) = ejecutar(texto, marco, salida) {
             return accion;
         }
     }
 }
 
-/// Lee una línea del serie con eco. `None` si venció el plazo sin que llegara
-/// ningún byte.
-fn leer_linea(linea: &mut [u8; LARGO_LINEA], plazo: &Plazo) -> Option<usize> {
+/// Lo que dio `leer_linea`.
+enum Linea {
+    Lista(usize),
+    /// Venció el plazo sin que llegara ningún byte.
+    Plazo,
+    /// El transporte de modo usuario se perdió en medio de la parada.
+    Perdido,
+}
+
+/// Lee una línea del canal con eco.
+fn leer_linea(linea: &mut [u8; LARGO_LINEA], plazo: &Plazo) -> Linea {
     let mut largo = 0usize;
     let mut recibido = false;
     loop {
-        let Some(byte) = consola::serie_recibir() else {
+        let Some(byte) = super::canal_recibir() else {
+            if super::canal_perdido() {
+                return Linea::Perdido;
+            }
             if !recibido && plazo.vencido() {
-                return None;
+                return Linea::Plazo;
             }
             registros::pausa();
             continue;
@@ -87,26 +106,86 @@ fn leer_linea(linea: &mut [u8; LARGO_LINEA], plazo: &Plazo) -> Option<usize> {
         match byte {
             b'\r' | b'\n' => {
                 if largo > 0 || byte == b'\r' {
-                    return Some(largo);
+                    return Linea::Lista(largo);
                 }
             }
             0x08 | 0x7F => {
                 if largo > 0 {
                     largo -= 1;
-                    consola::serie_enviar_crudo(b"\x08 \x08");
+                    super::canal_enviar(b"\x08 \x08");
                 }
             }
             super::CTRL_C => {
                 largo = 0;
-                consola::serie_enviar_crudo(b"^C\r\nnvdb> ");
+                super::canal_enviar(b"^C\r\nnvdb> ");
             }
             0x20..=0x7E if largo < LARGO_LINEA => {
                 linea[largo] = byte;
                 largo += 1;
-                consola::serie_enviar_crudo(&[byte]);
+                super::canal_enviar(&[byte]);
             }
             _ => {}
         }
+    }
+}
+
+/// Con la máquina en marcha: atiende las líneas completas que hay en el
+/// anillo del transporte (sin eco), con las respuestas por él. Ctrl-C detiene
+/// otra CPU; `c`, `s` no tienen parada que seguir; `gdb` cambia el protocolo
+/// del transporte.
+pub(super) fn en_marcha(marco: &mut MarcoInterrupcion) {
+    let anillo = &transporte::ENTRADA;
+    let mut salida = EscritorCanal;
+    loop {
+        if transporte::libre_salida() < 32 * 1024 {
+            return;
+        }
+        let ocupado = anillo.ocupado();
+        if ocupado == 0 {
+            return;
+        }
+        if anillo.mirar(0) == Some(super::CTRL_C) {
+            anillo.descartar(1);
+            let _ = match transporte::pedir_parada_remota() {
+                Some(cpu) => writeln!(salida, "^C: se detiene la CPU {cpu}"),
+                None => writeln!(salida, "^C sin efecto: no hay otra CPU en línea que corra el transporte"),
+            };
+            continue;
+        }
+        let Some(fin) = (0..ocupado).find(|&i| matches!(anillo.mirar(i), Some(b'\r' | b'\n'))) else {
+            if ocupado >= LARGO_LINEA {
+                anillo.descartar(ocupado);
+                let _ = writeln!(salida, "línea demasiado larga: se descartó");
+            }
+            return;
+        };
+        let mut linea = [0u8; LARGO_LINEA];
+        let mut largo = 0usize;
+        for i in 0..fin {
+            if let Some(byte @ 0x20..=0x7E) = anillo.mirar(i)
+                && largo < LARGO_LINEA
+            {
+                linea[largo] = byte;
+                largo += 1;
+            }
+        }
+        anillo.descartar(fin + 1);
+        let texto = core::str::from_utf8(&linea[..largo]).unwrap_or("");
+        if texto.trim().is_empty() {
+            continue;
+        }
+        let _ = writeln!(salida, "(la máquina sigue en marcha; registros de la CPU {} dentro de la llamada del transporte)", percpu::indice());
+        match ejecutar(texto, marco, &mut salida) {
+            Some(Accion::CambiarAGdb) => {
+                transporte::cambiar_modo(comun::llamadas::modo_depurador::GDB);
+                return;
+            }
+            Some(_) => {
+                let _ = writeln!(salida, "no hay parada que seguir: la máquina ya está en marcha (Ctrl-C detiene una CPU)");
+            }
+            None => {}
+        }
+        let _ = write!(salida, "nvdb> ");
     }
 }
 
@@ -204,10 +283,13 @@ pub(super) fn ejecutar(linea: &str, marco: &mut MarcoInterrupcion, w: &mut dyn W
         "c" => return Some(Accion::Seguir),
         "s" => return Some(Accion::Paso),
         "gdb" => {
-            if !consola::serie_presente() {
+            if !super::canal_presente() {
                 writeln!(w, "no hay puerto serie para gdb")
-            } else {
+            } else if super::nombre_canal() == "el puerto serie" {
                 let _ = writeln!(w, "la parada sigue con gdb por el puerto serie (la consola deja de escribir en él)");
+                return Some(Accion::CambiarAGdb);
+            } else {
+                let _ = writeln!(w, "desde ahora el transporte de modo usuario habla el protocolo de gdb");
                 return Some(Accion::CambiarAGdb);
             }
         }

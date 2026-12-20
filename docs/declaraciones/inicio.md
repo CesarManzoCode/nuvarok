@@ -3,9 +3,9 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045]
+errores: [E-005, E-045, E-041, E-044]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -243,6 +243,47 @@ por el código de salida del hijo.
   sentidos, sockets UDP, dirección fija, caída y regreso del enlace, retiro
   (detalle en la declaración [red](red.md)). Ninguna trama simulada sale a la
   red real. El servicio queda corriendo.
+- `depuracion_red` (va justo después de `red`): el transporte del depurador
+  en modo usuario y el programa que lo expone por UDP, **sin detener nunca la
+  máquina** (ningún pedido pone puntos, pide Ctrl-C, `c` ni `s`). Conecta el
+  transporte con un recurso `Depuracion` derivado del raíz y comprueba los
+  rechazos (modo 7: `ArgumentoInvalido`; recurso de estadísticas:
+  `SinDerechos`; segundo transporte: `YaExiste`) y el tipo del objeto; el
+  candado de la red: sin la opción de arranque `depuracion_red=<clave>`,
+  `DepuracionConectar` con `modo_depurador::RED` da `NoEncontrado` y no deja
+  nada conectado (uno normal entra enseguida); con ella entrega una clave de
+  16 a 64 bytes (que no se muestra) y mientras está conectado otro da
+  `YaExiste`; sin lugar para la clave, `NoEncontrado` sin la opción y
+  `ArgumentoInvalido` con ella; por el
+  transporte, con la máquina en marcha, pide `qOffsets` (base del núcleo en
+  la mitad alta), `g` (registros de la CPU que atiende: `rip` y `rsp` del
+  núcleo, `cs` de anillo 0, los generales «no disponibles»), `m` en ese `rip`
+  dos veces (los mismos bytes: el código es de solo lectura), `m` en una
+  dirección de usuario (error `E…`), `?` (`T00…`) y `qfThreadInfo`, y exige
+  en cada respuesta el acuse `+` y la suma correcta; suelta el transporte y
+  lo vuelve a conectar dos veces; comprueba SHA-256 (FIPS 180-2: «abc», el
+  vacío, el de 448 bits y un millón de «a» en trozos de 997) y HMAC-SHA-256
+  (RFC 4231, casos 1, 2 y 6), la comparación en tiempo constante y la
+  ventana contra repeticiones; prueba en el mismo proceso el protocolo de
+  paquetes numerados y autenticados sobre UDP con pérdidas, repeticiones y
+  desorden simulados (todo llega, en orden, todo queda con acuse, ningún
+  datagrama propio se rechaza por la etiqueta y las repeticiones del medio sí
+  se rechazan) y sus rechazos: formato (corto, magia, versión 1, largo), otra
+  clave, un bit cambiado en tipo, sesión, secuencia, acuse, contador, carga y
+  etiqueta, el mismo datagrama otra vez, un datagrama devuelto a quien lo
+  mandó, uno de una sesión anterior, datos con la clave del saludo, un
+  contador fuera de la ventana, un saludo con otra clave, la respuesta a otro
+  saludo y un `HOLA` tomado por `HOLA_OK`; y lanza `depuracion-red.elf` con
+  una conexión con `red` pedida al servicio (`Prueba::conectar_canal`, sirve
+  esté `red` solo o dentro del `anfitrion`), el recurso `Depuracion` y un
+  canal `estado`, y espera su aviso (hasta 5 s). **Sin la opción
+  `depuracion_red`**: el aviso es `NoEncontrado` con puerto 0, el puerto UDP
+  20054 se puede abrir (y se cierra enseguida) y el transporte se puede
+  conectar (y se suelta): el depurador no quedó expuesto. **Con la
+  opción**: aviso de listo; el transporte y el puerto UDP 20054 quedaron
+  suyos (otro `DepuracionConectar` da `YaExiste`; `ABRIR_UDP` de ese puerto,
+  `PuertoOcupado`) y el proceso sigue vivo; el programa queda corriendo
+  (declaración [depuracion-red](depuracion-red.md)).
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
   aislado (pidiéndolo al administrador si está corriendo, si no a
@@ -350,13 +391,18 @@ mide.
   prueba que escriba va en la zona de pruebas.
 
 ## Dónde tener más cuidado
+- **Recursos de un solo dueño** (el transporte del depurador, un puerto
+  UDP, un aparato): para saber si un programa lanzado ya los tomó se espera
+  su aviso (canal `estado` de `depuracion-red`); intentar tomarlos antes
+  compite con él y se los puede robar ([E-041](../errores/E-041.md)).
 
 - **`politica_energia` va después de `plataforma`**: la prueba de frecuencia
   de `plataforma` cambia y restaura la política del núcleo antes de que el
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
   usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`,
-  `administrador`, `disco`, `sonido`, `red`, `usb` y `anfitrion`; ninguna sección los toma.
+  `administrador`, `disco`, `sonido`, `red`, `usb`, `anfitrion` y
+  `depuracion_red`; ninguna sección los toma.
 - **`sonido` va después de `aparatos`**: pide sus controladores al
   administrador y la prueba de aparatos puede haber entregado y devuelto uno
   de la misma clase; el servicio queda corriendo.

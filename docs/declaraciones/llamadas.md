@@ -107,6 +107,26 @@ su código ([D-035](../decisiones/D-035.md)).
   el recurso `ErroresHardware` antes de leer nada de usuario, y
   `AparatoErrores` (251; aparato con `LEER`, puerto con `ESCRIBIR`).
   Detalle en las declaraciones `errores` y `aparatos`.
+- `depuracion.rs`: `DepuracionConectar` (258; recurso, modo, *clave,
+  capacidad → manija `TransporteDepuracion`, tipo de objeto 23; `rdx` =
+  largo de la clave) exige el recurso `Depuracion` (17) antes de todo; modo
+  `modo_depurador::MONITOR` o `GDB` (otro: `ArgumentoInvalido`), con el bit
+  `modo_depurador::RED` si el transporte sale por la red: entonces, sin la
+  opción de arranque `depuracion_red=<clave>`, `NoEncontrado` sin conectar
+  nada; con capacidad menor que `MAX_CLAVE_DEPURACION_RED` (64),
+  `ArgumentoInvalido` sin conectar nada; si no, conecta, escribe la clave en
+  `*clave` (si la copia falla, suelta el transporte y devuelve el error) y
+  su largo en `rdx`. Sin `RED`, los dos últimos argumentos no se leen y
+  `rdx` = 0. Un solo transporte (`YaExiste`); tras una caída del núcleo,
+  `EstadoIncorrecto`. Si agregar la manija falla, suelta el transporte. `DepuracionIntercambiar` (259; transporte con `LEER` y
+  `ESCRIBIR`, entrada, salida, espera en ns): bytes escritos en la salida en
+  `rax` y bytes de entrada tomados en `rdx`; copia la entrada al núcleo y
+  reserva la salida antes de entrar a la parte sin interrupciones del
+  depurador, y copia la salida a usuario después, sin nada tomado; a lo más
+  `MAX_INTERCAMBIO_DEPURACION` (8192) bytes por sentido y 100 ms de espera;
+  dos llamadas a la vez: `DebeEsperar`; un transporte que ya no es el
+  conectado: `ParCerrado`. Lo que pasa con los bytes: declaración
+  `depurador`.
 
 - `energia.rs`: sus llamadas están en la declaración [energia](energia.md);
   `EnergiaAspm` (252) en [aspm](aspm.md) y `HibernacionPreparar`,
@@ -122,6 +142,8 @@ su código ([D-035](../decisiones/D-035.md)).
 - `despacho` anota en el registro de seguridad cada llamada que termina en
   `SinDerechos` (`SIN_DERECHOS`) y cada llamada correcta de la lista
   `PRIVILEGIADAS` (`CAMBIO_PRIVILEGIADO`), con su número, rdi y rsi.
+  `DepuracionConectar` está en la lista: cada transporte del depurador que
+  se conecta queda en el registro de seguridad.
 
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
@@ -148,7 +170,7 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 247. Una llamada nueva que cambie algo con un
+- `CANTIDAD_LLAMADAS` = 260 (la última es `DepuracionIntercambiar`, 259). Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
 ## Pruebas
@@ -157,7 +179,7 @@ contratos.
 fuera de la tabla) y muestra en pantalla lo que devuelve cada una y la cuenta
 de llamadas por CPU.
 
-Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20.
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20 (transporte del depurador, 258 y 259).
 La sección «seguridad» de `inicio` usa las llamadas 242 a 246.
 
 Fecha de esta declaración: 2026-12-20.

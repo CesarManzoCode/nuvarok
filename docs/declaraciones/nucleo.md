@@ -80,7 +80,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `errores/` | `errores` | errores de hardware fuera de #MC: bancos de machine check (SMCA), memoria (UMC, ECC), contadores y avisos |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
-| `depurador/` | `depurador` | paradas con monitor mínimo o gdb remoto por el serie, puntos de parada de software y de hardware, paso a paso |
+| `depurador/` | `depurador` | paradas con monitor mínimo o gdb remoto por el serie o por un transporte de modo usuario (paradas parciales), puntos de parada de software y de hardware, paso a paso |
 | `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de un static-pie en otro proceso (`ProcesoCargar`) |
 | `azar.rs` | `azar` | generador aleatorio criptográfico |
 | `virtualizacion/` | `virtualizacion` | AMD-V con tablas anidadas |
@@ -139,6 +139,7 @@ todavía no tienen declaración propia. Los nombres son exactos.
   - `llamadas/efi.rs`: `EfiVariable*`, `EfiVariablesInfo`.
   - `llamadas/estadisticas.rs`: `EstadisticasListar`, `EstadisticasLeer`.
   - `llamadas/errores.rs`: `Errores*`, `AparatoErrores`.
+  - `llamadas/depuracion.rs`: `DepuracionConectar`, `DepuracionIntercambiar` (transporte del depurador; ver `depurador`).
 - `llamadas::despachar(&mut MarcoInterrupcion)` (en `llamadas/despacho.rs`): si el hilo
   está en modo huésped, la llamada es del huésped y sale con `avisos::huesped::salir(marco, SalidaHuesped::Llamada)`;
   si no, enmascara el número contra especulación, llama al manejador con un `match` de llamadas directas,
@@ -208,6 +209,10 @@ todavía no tienen declaración propia. Los nombres son exactos.
   primero `depurador::excepcion` (sus #DB y #BP); si no es suya y vino de usuario, la pasa a
   `avisos::excepcion_de_usuario`; si vino del núcleo, `fallo_nucleo`.
 - `fallos::nmi` entrega la NMI de pausa a `depurador::en_pausa`.
+- La pantalla de fallo tiene el bloque «depurador» (`depurador::escribir_caida`: si había un
+  transporte de modo usuario, dice que quedó caído y que el depurador vuelve al serie) y, al
+  terminar los bloques, llama una vez a `depurador::tras_caida` (sesión por el serie sobre el
+  marco del fallo si el depurador estaba activo).
 - `fallos::nmi`, `fallos::machine_check`, `fallos::bloqueo_candado(direccion, cpu) -> !`,
   `fallos::fallo_nucleo(&MarcoInterrupcion, &str) -> !`, `fallos::fallo_de_programa(&Arc<Hilo>, &MarcoInterrupcion, &Excepcion)`,
   `#[panic_handler]`.
@@ -278,6 +283,12 @@ arriba y la declaración de su pieza.
   El 2026-12-20 se agregaron `EstadisticasListar` (256) y `EstadisticasLeer`
   (257), con `CANTIDAD_LLAMADAS` = 258, el recurso `TipoRecurso::Estadisticas`
   (16) y el módulo `comun::estadisticas` (ver `estadisticas`).
+
+  El 2026-12-20 se agregaron `DepuracionConectar` (258) y
+  `DepuracionIntercambiar` (259), con `CANTIDAD_LLAMADAS` = 260, el recurso
+  `TipoRecurso::Depuracion` (17), el tipo de objeto
+  `TipoObjeto::TransporteDepuracion` (23) y `MAX_INTERCAMBIO_DEPURACION`
+  (ver `depurador`).
 
 }
 

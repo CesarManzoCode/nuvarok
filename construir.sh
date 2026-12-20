@@ -7,7 +7,8 @@
 #   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
-#                             DISCO.ELF, SONIDO.ELF, RED.ELF, USB.ELF y ANFITRION.ELF, el
+#                             DISCO.ELF, SONIDO.ELF, RED.ELF, USB.ELF,
+#                             ANFITRION.ELF y DEPURACION-RED.ELF, el
 #                             cargador dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
@@ -38,7 +39,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p sonido -p red -p usb -p anfitrion -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p sonido -p red -p usb -p anfitrion -p depuracion-red -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -62,6 +63,7 @@ sonido="$usuario/sonido"
 red="$usuario/red"
 usb="$usuario/usb"
 anfitrion="$usuario/anfitrion"
+depuracion_red="$usuario/depuracion-red"
 
 echo "== imágenes FAT de prueba"
 # Volúmenes pequeños con archivos conocidos para la prueba de usuario/fat en
@@ -120,9 +122,18 @@ mcopy -i "$part" "$sonido" ::/NUVAROK/PROGRAMAS/SONIDO.ELF
 mcopy -i "$part" "$red" ::/NUVAROK/PROGRAMAS/RED.ELF
 mcopy -i "$part" "$usb" ::/NUVAROK/PROGRAMAS/USB.ELF
 mcopy -i "$part" "$anfitrion" ::/NUVAROK/PROGRAMAS/ANFITRION.ELF
+mcopy -i "$part" "$depuracion_red" ::/NUVAROK/PROGRAMAS/DEPURACION-RED.ELF
 # Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
 mcopy -i "$part" "$usuario/cargador-dinamico" ::/NUVAROK/PROGRAMAS/cargador-dinamico.elf
 mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PROGRAMAS/libprueba.so
 mcopy -i "$part" "$usuario/prueba-dinamica" ::/NUVAROK/PROGRAMAS/prueba-dinamica.elf
 
+echo "== herramienta del lado de Arch: puente-depuracion"
+# No entra a la imagen: corre en la computadora con Arch y hace de puente
+# entre gdb (TCP local) y depuracion-red (UDP). Se compila para el anfitrión,
+# con su propio Cargo.toml y su propio directorio de salida.
+cargo build --release --manifest-path herramientas/puente-depuracion/Cargo.toml \
+    --target-dir target/herramientas
+
 echo "== listo: $raiz/$img"
+echo "   puente de depuración: $raiz/target/herramientas/release/puente-depuracion"
