@@ -70,7 +70,7 @@ const MASCARA_CR3: u64 = 0x000F_FFFF_FFFF_F000;
 
 // MSR que se guardan y reponen en cada CPU.
 const MSR_VM_HSAVE_PA: u32 = 0xC001_0117;
-const MSRS: [u32; 12] = [
+const MSRS: [u32; 16] = [
     msr::EFER,
     msr::STAR,
     msr::LSTAR,
@@ -83,6 +83,12 @@ const MSRS: [u32; 12] = [
     msr::SPEC_CTRL,
     msr::XSS,
     MSR_VM_HSAVE_PA,
+    // Pila sombra (I-022). S_CET no va: la vuelve a encender `sin_pila_sombra`
+    // al volver de la rutina de suspensión, en el punto exacto donde estaba.
+    msr::U_CET,
+    msr::PL0_SSP,
+    msr::PL3_SSP,
+    msr::ISST_ADDR,
 ];
 
 // MTRR.
@@ -274,6 +280,8 @@ fn msr_presente(numero: u32) -> bool {
         msr::XSS => c.xsaves,
         msr::TSC_AUX => c.rdtscp || c.rdpid,
         MSR_VM_HSAVE_PA => c.svm,
+        msr::U_CET | msr::PL3_SSP => crate::cpu::pila_sombra::usuario_activa(),
+        msr::PL0_SSP | msr::ISST_ADDR => crate::cpu::pila_sombra::nucleo_elegida(),
         _ => true,
     }
 }
@@ -432,8 +440,12 @@ fn reponer_estado(ctx: &ContextoCpu) {
                 && registros::leer_msr(numero) != valor
             {
                 registros::escribir_msr(numero, valor);
-                // FS y GS de usuario cambian siempre; no son correcciones.
-                if numero != msr::FS_BASE && numero != msr::KERNEL_GS_BASE {
+                // FS y GS de usuario y los punteros de la pila sombra son
+                // del hilo que corre (la CPU despierta sin ellos): no son correcciones.
+                if !matches!(
+                    numero,
+                    msr::FS_BASE | msr::KERNEL_GS_BASE | msr::U_CET | msr::PL0_SSP | msr::PL3_SSP | msr::ISST_ADDR
+                ) {
                     correcciones |= CORREGIDO_MSR;
                 }
             }
@@ -499,7 +511,11 @@ fn estacionar(ctx: &ContextoCpu, generacion: u64) {
     guardar_estado(ctx);
     // SEGURIDAD: `ctx` es el contexto de esta CPU (su primer campo son los
     // registros que espera la rutina) y `esperar_estacionada` es `extern "C"`.
-    let _ = unsafe { nuvarok_energia_guardar_y_llamar(ctx.registros.get(), esperar_estacionada, generacion as usize) };
+    // Con la pila sombra del núcleo apagada: al despertar, la CPU viene con
+    // S_CET en 0 y `sin_pila_sombra` la reanuda donde estaba (I-022).
+    let _ = crate::cpu::pila_sombra::sin_pila_sombra(|| unsafe {
+        nuvarok_energia_guardar_y_llamar(ctx.registros.get(), esperar_estacionada, generacion as usize)
+    });
     ctx.reanudada.store(generacion, Ordering::Release);
 }
 
@@ -566,7 +582,11 @@ fn coordinar(ctx: &ContextoCpu, generacion: u64) {
 
     let accion: extern "C" fn(usize) -> u64 = if s4 { super::hibernacion::tomar_instantanea } else { entrar_s3 };
     // SEGURIDAD: `ctx` es el contexto de esta CPU y `accion` es `extern "C"`.
-    let resultado = unsafe { nuvarok_energia_guardar_y_llamar(ctx.registros.get(), accion, generacion as usize) };
+    // Con la pila sombra del núcleo apagada (ver `estacionar`): la instantánea
+    // de S4 y el regreso de S3 vuelven por aquí sin la pila sombra de antes.
+    let resultado = crate::cpu::pila_sombra::sin_pila_sombra(|| unsafe {
+        nuvarok_energia_guardar_y_llamar(ctx.registros.get(), accion, generacion as usize)
+    });
     if resultado != 0 {
         // No durmió: el hardware no perdió nada.
         let _ = eventos::volver_a_marcha();

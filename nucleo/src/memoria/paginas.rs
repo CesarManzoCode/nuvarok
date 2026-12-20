@@ -129,6 +129,10 @@ impl Permisos {
     pub const EJECUTAR: Permisos = Permisos(1 << 2);
     pub const USUARIO: Permisos = Permisos(1 << 3);
     pub const GLOBAL: Permisos = Permisos(1 << 4);
+    /// Página de pila sombra (CET): solo lectura para accesos normales y
+    /// escribible solo por las instrucciones de pila sombra. En la hoja es
+    /// R/W = 0 con D = 1 (I-022). Nunca va con `ESCRIBIR` ni `EJECUTAR`.
+    pub const PILA_SOMBRA: Permisos = Permisos(1 << 5);
 
     pub const fn bits(self) -> u8 {
         self.0
@@ -161,6 +165,10 @@ impl Permisos {
         if !self.contiene(Permisos::EJECUTAR) {
             e |= NO_EJECUTAR;
         }
+        if self.contiene(Permisos::PILA_SOMBRA) {
+            // R/W = 0 y D = 1 es lo que marca una página de pila sombra.
+            e = (e & !ESCRIBIBLE) | SUCIA;
+        }
         e
     }
 
@@ -177,6 +185,9 @@ impl Permisos {
         }
         if e & GLOBAL != 0 {
             p |= Permisos::GLOBAL.0;
+        }
+        if e & (ESCRIBIBLE | SUCIA) == SUCIA {
+            p |= Permisos::PILA_SOMBRA.0;
         }
         Permisos(p)
     }
@@ -200,12 +211,13 @@ impl fmt::Debug for Permisos {
         let letra = |p: Permisos, c: char| if self.contiene(p) { c } else { '-' };
         write!(
             f,
-            "{}{}{}{}{}",
+            "{}{}{}{}{}{}",
             letra(Permisos::LEER, 'r'),
             letra(Permisos::ESCRIBIR, 'w'),
             letra(Permisos::EJECUTAR, 'x'),
             letra(Permisos::USUARIO, 'u'),
-            letra(Permisos::GLOBAL, 'g')
+            letra(Permisos::GLOBAL, 'g'),
+            letra(Permisos::PILA_SOMBRA, 's')
         )
     }
 }
@@ -396,7 +408,12 @@ impl EntradaHoja<'_> {
         self.celda.fetch_or(bits, Ordering::AcqRel);
     }
 
+    /// Quita bits de la hoja. Quitar `ESCRIBIBLE` quita también `SUCIA`: una
+    /// hoja de solo lectura con D = 1 es una página de pila sombra para el
+    /// procesador (I-022), y una página que fue escribible no debe volverse
+    /// pila sombra con lo que el programa dejó escrito.
     pub fn quitar_bits(&self, bits: u64) {
+        let bits = if bits & ESCRIBIBLE != 0 { bits | SUCIA } else { bits };
         self.celda.fetch_and(!bits, Ordering::AcqRel);
     }
 
@@ -473,6 +490,14 @@ impl TablaPaginas {
             }
             if permisos.contiene(Permisos::USUARIO)
                 || permisos.contiene(Permisos::ESCRIBIR.union(Permisos::EJECUTAR))
+            {
+                if permisos.contiene(Permisos::ESCRIBIR.union(Permisos::EJECUTAR)) {
+                    crate::seguridad::registrar_w_x(permisos.bits() as u64, virt.0, tamano.bytes());
+                }
+                return Err(Error::ArgumentoInvalido);
+            }
+            if permisos.contiene(Permisos::PILA_SOMBRA)
+                && (permisos.contiene(Permisos::ESCRIBIR) || permisos.contiene(Permisos::EJECUTAR))
             {
                 return Err(Error::ArgumentoInvalido);
             }
@@ -568,8 +593,24 @@ impl TablaPaginas {
         let (ranura, tamano) = buscar_hoja(self.raiz, virt.0).ok_or(Error::NoEncontrado)?;
         let mascara = ESCRIBIBLE | USUARIO | GLOBAL | NO_EJECUTAR;
         let nuevos = permisos.a_entrada() & mascara;
+        // Sin escritura, D se limpia (salvo en pila sombra, que lo necesita):
+        // una hoja de solo lectura con D = 1 sería una pila sombra (I-022).
+        let sucia = if permisos.contiene(Permisos::PILA_SOMBRA) {
+            Some(true)
+        } else if !permisos.contiene(Permisos::ESCRIBIR) {
+            Some(false)
+        } else {
+            None
+        };
         // El cierre siempre devuelve `Some`: `fetch_update` no puede fallar.
-        let _ = ranura.fetch_update(Ordering::AcqRel, Ordering::Acquire, |e| Some((e & !mascara) | nuevos));
+        let _ = ranura.fetch_update(Ordering::AcqRel, Ordering::Acquire, |e| {
+            let e = (e & !mascara) | nuevos;
+            Some(match sucia {
+                Some(true) => e | SUCIA,
+                Some(false) => e & !SUCIA,
+                None => e,
+            })
+        });
         Ok(tamano)
     }
 

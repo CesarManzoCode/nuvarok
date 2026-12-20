@@ -715,6 +715,30 @@ pub enum Llamada {
     /// que dura el puerto.
     AparatoEventos = 241,
 
+    // --- Seguridad ---------------------------------------------------------------
+    // `SeguridadLeer`, `SeguridadSuscribir`, `SeguridadInfo` y `SeguridadProbar`
+    // piden un recurso `TipoRecurso::Seguridad` (o el raíz). Ver
+    // `EventoSeguridad`, `evento_seguridad`, `InfoSeguridad` y `prueba_seguridad`.
+    /// (recurso, desde, *EventoSeguridad, capacidad) -> eventos copiados; rdx =
+    /// secuencia desde la que seguir. Copia los eventos del anillo de seguridad
+    /// del núcleo con secuencia `>= desde`, del más viejo al más nuevo; si
+    /// `desde` es más viejo que lo que queda, empieza por el más viejo que queda
+    /// (el salto de secuencia dice cuántos se perdieron).
+    SeguridadLeer = 242,
+    /// (recurso, puerto, clave) -> secuencia del próximo evento. Suscribe el
+    /// puerto (`ESCRIBIR`) a los eventos de seguridad: un paquete
+    /// `paquete::SEGURIDAD` por evento. La suscripción dura lo que dura el puerto.
+    SeguridadSuscribir = 243,
+    /// (recurso, *InfoSeguridad) -> 0. Estado de las protecciones del núcleo
+    /// (pila sombra, canarios, volcado) y de los contadores de eventos.
+    SeguridadInfo = 244,
+    /// (recurso, prueba, argumento) -> resultado de la prueba (`prueba_seguridad::*`).
+    /// Comprueba en la máquina real una protección del núcleo sin detenerla;
+    /// las pruebas que provocan un fallo del núcleo a propósito exigen además
+    /// la opción de arranque `probar_fallo`.
+    SeguridadProbar = 245,
+    /// (hilo, *InfoPilaSombra) -> 0. Pila sombra de usuario del hilo (`LEER`).
+    HiloPilaSombra = 246,
     // --- Errores de hardware (memoria, MCA y PCIe) ---------------------------------
     /// (recurso, *ContadoresErrores) -> 0. Contadores de errores de memoria
     /// (por canal y DIMM), de los demás bancos de machine check y de PCIe (AER),
@@ -990,6 +1014,8 @@ pub enum TipoRecurso {
     Pantalla = 11,
     /// Variables de UEFI (NVRAM): `EfiVariable*`.
     VariablesEfi = 12,
+    /// Registro de eventos de seguridad y pruebas de las protecciones: `Seguridad*`.
+    Seguridad = 13,
     /// Errores de hardware: `ErroresContadores`, `ErroresSuscribir`, `ErroresAer`.
     ErroresHardware = 14,
     /// Hibernación (S4): `Hibernacion*`.
@@ -1136,10 +1162,21 @@ pub enum MotivoAviso {
     PaginadorFallo = 3,
 }
 
+/// Bit del testigo de aviso que el núcleo deja en la pila sombra de usuario
+/// al entregar un aviso: en la palabra `ssp - 8` escribe `ssp |
+/// TESTIGO_AVISO_PILA_SOMBRA` (`ssp` = puntero de la pila sombra del código
+/// interrumpido) y el manejador empieza con el puntero en el testigo. El bit
+/// 63 hace que no sea una dirección de retorno válida. `AvisoVolver` exige
+/// encontrar el testigo arriba de todo (el manejador debe estar equilibrado:
+/// cada `call` con su `ret`), lo borra y deja el puntero en `ssp`; si no
+/// está, `ArgumentoInvalido`. Solo con la pila sombra de usuario encendida.
+pub const TESTIGO_AVISO_PILA_SOMBRA: u64 = 1 << 63;
+
 /// Marco que el núcleo deja en la pila (o en la pila alterna) al entregar un
 /// aviso. El manejador recibe su dirección en `rdi`. Para volver, se llama a
 /// `AvisoVolver` con la dirección del marco (el programa puede modificar los
-/// registros guardados antes de volver).
+/// registros guardados antes de volver). Con pila sombra de usuario, ver
+/// `TESTIGO_AVISO_PILA_SOMBRA`.
 #[repr(C, align(64))]
 #[derive(Clone, Copy, Debug)]
 pub struct MarcoAviso {
@@ -1393,6 +1430,12 @@ pub struct EstadoAer {
     pub fatales_vistos: u64,
     pub recuperaciones: u64,
     pub perdidas: u64,
+    /// Evento de seguridad (`SeguridadSuscribir`): `datos[0]` = `evento_seguridad::*`
+    /// | cpu << 32; `datos[1]` = secuencia del evento (crece de a uno: un salto
+    /// dice que se perdieron paquetes; el evento completo se lee con
+    /// `SeguridadLeer`); `datos[2]` = identificador del proceso (0 si fue el
+    /// núcleo); `datos[3]` = `EventoSeguridad::datos[0]`.
+    pub const SEGURIDAD: u32 = 11;
 }
 
 /// Avisos de aparatos (`paquete::APARATO`).
@@ -2027,6 +2070,10 @@ pub mod papel {
     /// dinámico puede usar para cumplir un `DT_NEEDED` (nombre = nombre con
     /// que se la pide).
     pub const BIBLIOTECA: u32 = 11;
+    /// Memoria de solo lectura con el volcado que dejó el núcleo al caer en
+    /// la pantalla de fallos en el arranque anterior (formato en
+    /// `comun::volcado`). Se entrega una sola vez.
+    pub const VOLCADO_PREVIO: u32 = 12;
 }
 
 /// Resultado de `ProcesoCargar`: dónde quedó el programa en el espacio del
@@ -2355,3 +2402,180 @@ pub mod virtualizacion {
         assert!(core::mem::size_of::<EventosInvitado>() == 8 + 32 + 16);
         assert!(core::mem::size_of::<DetalleSalida>() == 6 * 8 + 8 + 16);
     };}
+
+// --- Seguridad -------------------------------------------------------------------
+
+/// Un evento del registro de seguridad del núcleo (`SeguridadLeer`). 64 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventoSeguridad {
+    /// Número del evento: crece de a uno desde 0 en cada arranque.
+    pub secuencia: u64,
+    /// Instante monotónico en nanosegundos.
+    pub instante_ns: i64,
+    /// `evento_seguridad::*`.
+    pub tipo: u32,
+    /// CPU donde ocurrió.
+    pub cpu: u32,
+    /// Identificador del proceso involucrado (0 = el núcleo).
+    pub proceso: u64,
+    /// Identificador del hilo involucrado (0 = ninguno).
+    pub hilo: u64,
+    /// Detalle según el tipo (ver `evento_seguridad`).
+    pub datos: [u64; 3],
+}
+
+/// Tipos de `EventoSeguridad` y qué lleva cada uno en `datos`.
+pub mod evento_seguridad {
+    /// Bit de `datos[0]` que dice que la violación ocurrió en modo núcleo.
+    pub const EN_NUCLEO: u64 = 1 << 32;
+
+    /// Excepción de protección de flujo de control (#CP, vector 21): la pila
+    /// sombra no coincidió. `datos[0]` = código de error | `EN_NUCLEO`;
+    /// `datos[1]` = rip; `datos[2]` = puntero de la pila sombra.
+    pub const PILA_SOMBRA: u32 = 1;
+    /// El núcleo intentó ejecutar una página de usuario (SMEP). `datos[0]` =
+    /// código del fallo de página | `EN_NUCLEO`; `datos[1]` = rip; `datos[2]` = CR2.
+    pub const SMEP: u32 = 2;
+    /// El núcleo tocó datos de usuario fuera de una ventana de copia (SMAP).
+    /// Mismos datos que `SMEP`.
+    pub const SMAP: u32 = 3;
+    /// Ejecución en una página sin permiso de ejecutar (NX). `datos[0]` =
+    /// código del fallo de página (| `EN_NUCLEO`); `datos[1]` = rip; `datos[2]` = CR2.
+    pub const NX: u32 = 4;
+    /// Se negó un mapeo o un cambio de permisos que pedía escribir y ejecutar a
+    /// la vez (W^X). `datos[0]` = permisos pedidos (`mapeo::*`); `datos[1]` =
+    /// dirección; `datos[2]` = largo.
+    pub const W_X: u32 = 5;
+    /// Una llamada terminó en `SinDerechos` (manija sin el derecho pedido o
+    /// recurso de otra parte). `datos[0]` = número de llamada; `datos[1]` y
+    /// `datos[2]` = sus dos primeros argumentos.
+    pub const SIN_DERECHOS: u32 = 6;
+    /// Un proceso terminó por un fallo que nadie atendió. `datos[0]` = vector;
+    /// `datos[1]` = rip; `datos[2]` = dirección del fallo.
+    pub const FALLO_PROGRAMA: u32 = 7;
+    /// Un recurso privilegiado se usó para cambiar algo (derivar recursos,
+    /// tomar aparatos o puertos, energía, variables de UEFI, máquinas
+    /// virtuales, depuración del núcleo, suscripciones de seguridad).
+    /// `datos[0]` = número de llamada; `datos[1]` y `datos[2]` = sus dos
+    /// primeros argumentos.
+    pub const CAMBIO_PRIVILEGIADO: u32 = 8;
+    /// Un canario de pila del núcleo apareció roto (el núcleo cae en la
+    /// pantalla de fallos). `datos[0]` = 1 protector del compilador, 2 canario
+    /// al pie de una pila; `datos[1]` = dirección de retorno o base de la pila;
+    /// `datos[2]` = valor encontrado.
+    pub const CANARIO: u32 = 9;
+    /// Evento de prueba (`SeguridadProbar` con `prueba_seguridad::EVENTO`).
+    /// `datos[0]` = argumento de la prueba.
+    pub const PRUEBA: u32 = 10;
+    /// Mayor tipo conocido (`InfoSeguridad::por_tipo` tiene una cuenta por tipo).
+    pub const MAXIMO: u32 = 10;
+}
+
+/// Bits de `InfoSeguridad::banderas`.
+pub mod info_seguridad {
+    /// El procesador declara pila sombra (CPUID 7.0 ECX bit 7, CET_SS).
+    pub const CPU_PILA_SOMBRA: u64 = 1 << 0;
+    /// Pilas sombra del núcleo encendidas (S_CET.SH_STK_EN).
+    pub const PILA_SOMBRA_NUCLEO: u64 = 1 << 1;
+    /// Pilas sombra de los hilos de usuario encendidas (U_CET.SH_STK_EN).
+    pub const PILA_SOMBRA_USUARIO: u64 = 1 << 2;
+    /// El núcleo se compiló con el protector de pila del compilador.
+    pub const PROTECTOR_PILA: u64 = 1 << 3;
+    /// El canario del protector de pila se eligió al azar en este arranque.
+    pub const CANARIO_ELEGIDO: u64 = 1 << 4;
+    /// Cada pila del núcleo lleva un canario al pie que se comprueba al cambiar de hilo.
+    pub const CANARIO_PIE_PILAS: u64 = 1 << 5;
+    /// Hay región persistente para el volcado de memoria.
+    pub const VOLCADO_REGION: u64 = 1 << 6;
+    /// En este arranque se entregó un volcado del arranque anterior.
+    pub const VOLCADO_PREVIO: u64 = 1 << 7;
+    /// La opción de arranque `probar_fallo=canario` está puesta.
+    pub const PROBAR_FALLO_CANARIO: u64 = 1 << 8;
+    /// La opción de arranque `probar_fallo=pila_sombra` está puesta.
+    pub const PROBAR_FALLO_PILA_SOMBRA: u64 = 1 << 9;
+    /// La pila sombra se apagó con la opción de arranque `pila_sombra=no`.
+    pub const PILA_SOMBRA_APAGADA: u64 = 1 << 10;
+}
+
+/// Estado de las protecciones del núcleo (`SeguridadInfo`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoSeguridad {
+    /// `info_seguridad::*`.
+    pub banderas: u64,
+    /// Secuencia del próximo evento (= eventos registrados en este arranque).
+    pub proximo_evento: u64,
+    /// Eventos que el anillo ya descartó por viejos.
+    pub eventos_descartados: u64,
+    /// Capacidad del anillo, en eventos.
+    pub capacidad_anillo: u32,
+    /// Suscripciones vivas (`SeguridadSuscribir`).
+    pub suscripciones: u32,
+    /// Veces que se comprobaron canarios al pie de las pilas al cambiar de hilo.
+    pub comprobaciones_canario: u64,
+    /// Pilas sombra del núcleo vivas (de hilos y de las IST).
+    pub pilas_sombra_nucleo: u64,
+    /// Pilas sombra de usuario creadas desde el arranque.
+    pub pilas_sombra_usuario: u64,
+    /// Bytes de la región persistente reservados para el volcado (0 = sin volcado).
+    pub volcado_capacidad: u64,
+    /// Bytes del volcado del arranque anterior entregado a `inicio` (0 = ninguno).
+    pub volcado_previo: u64,
+    /// Eventos registrados por tipo (índice = `evento_seguridad::*`; el 0 no se usa).
+    pub por_tipo: [u64; 16],
+}
+
+/// Pruebas de `SeguridadProbar`.
+pub mod prueba_seguridad {
+    /// Llama a una función del núcleo con protector de pila y busca el canario
+    /// en su marco. Devuelve cuántas palabras del marco tienen el canario (>= 1
+    /// si el protector está activo; 0 si no). `NoSoportado` si el núcleo se
+    /// compiló sin protector.
+    pub const CANARIO: u32 = 1;
+    /// Comprueba el canario al pie de la pila del núcleo de cada hilo vivo y de
+    /// las pilas IST de la CPU. Devuelve cuántos comprobó (uno roto detiene el
+    /// núcleo con la pantalla de fallos).
+    pub const CANARIO_PILAS: u32 = 2;
+    /// En una función del núcleo lee el puntero de la pila sombra y comprueba
+    /// que la entrada de arriba sea su propia dirección de retorno. Devuelve el
+    /// puntero de la pila sombra. `NoSoportado` si la pila sombra del núcleo
+    /// está apagada.
+    pub const PILA_SOMBRA_NUCLEO: u32 = 3;
+    /// Arma un volcado de prueba (igual al del fallo, con la causa «prueba»)
+    /// en memoria nueva y devuelve una manija de memoria de solo lectura con él.
+    pub const VOLCADO: u32 = 4;
+    /// Registra un evento `evento_seguridad::PRUEBA` con el argumento.
+    /// Devuelve su secuencia.
+    pub const EVENTO: u32 = 5;
+    /// Rompe a propósito el canario de una función del núcleo: el núcleo debe
+    /// caer en la pantalla de fallos por canario roto y dejar el volcado. Exige
+    /// la opción de arranque `probar_fallo=canario`; si no, `SinDerechos`.
+    pub const FALLO_CANARIO: u32 = 6;
+    /// Rompe a propósito una dirección de retorno del núcleo: el núcleo debe
+    /// caer en la pantalla de fallos por #CP y dejar el volcado. Exige
+    /// `probar_fallo=pila_sombra` y la pila sombra del núcleo encendida.
+    pub const FALLO_PILA_SOMBRA: u32 = 7;
+}
+
+/// Pila sombra de usuario de un hilo (`HiloPilaSombra`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoPilaSombra {
+    /// Primera dirección de la región de la pila sombra (0 si no tiene).
+    pub base: u64,
+    /// Tamaño de la región en bytes.
+    pub tamano: u64,
+    /// Puntero de la pila sombra guardado del hilo (el de la CPU si es el que
+    /// llama: al entrar al núcleo queda en `IA32_PL3_SSP`).
+    pub ssp: u64,
+    /// 1 si el hilo corre con la pila sombra encendida.
+    pub activa: u32,
+    pub _relleno: u32,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<EventoSeguridad>() == 64);
+    assert!(core::mem::size_of::<InfoSeguridad>() == 72 + 16 * 8);
+    assert!(core::mem::size_of::<InfoPilaSombra>() == 32);
+};

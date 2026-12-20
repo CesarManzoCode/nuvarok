@@ -176,6 +176,9 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Ahorro de energía de los enlaces PCIe (ASPM) con política elegida desde `politica-energia` (`aspm`, I-024)
 - [x] Hibernación (S4): instantánea en el núcleo, formato compartido y restauración en el cargador UEFI; falta el programa que escribe la imagen en el disco (`hibernacion`, I-024)
 - [x] Anfitrión de manejadores: `disco`, `usb`, `red` y `sonido` exponen su servicio como `servir` y los que comparten grupo de aislamiento corren juntos en `anfitrion.elf`, que es el único dueño del grupo; el administrador acepta conexiones del mismo dueño (`anfitrion`, I-012, E-045, E-046); compila, sin probar en la máquina real
+- [x] Pila sombra del procesador (CET) del núcleo y de los hilos de usuario, con #CP mostrado completo (`pila-sombra`, I-022)
+- [x] Registro de eventos de seguridad con lectura y avisos por paquete, y canarios de pila del compilador y al pie de cada pila del núcleo (`seguridad`, I-022)
+- [x] Volcado de memoria del fallo del núcleo, entregado a `inicio` en el arranque siguiente (`volcado`, I-022)
 
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU

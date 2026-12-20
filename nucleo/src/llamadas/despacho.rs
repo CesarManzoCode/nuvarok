@@ -15,7 +15,8 @@ use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
 use super::{
-    aparatos, avisos, comunicacion, efi, energia, errores, estadisticas, medicion, memoria, objetos, tareas, tiempo,
+    aparatos, avisos, comunicacion, efi, energia, errores, estadisticas, medicion, memoria, objetos, seguridad, tareas,
+    tiempo,
     virtualizacion,
 };
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion, PorCpu};
@@ -206,6 +207,11 @@ tabla_de_llamadas! {
     ProcesoCargar => tareas::proceso_cargar,
     ProcesoDarManija => tareas::proceso_dar_manija,
     AparatoEventos => aparatos::aparato_eventos,
+    SeguridadLeer => seguridad::seguridad_leer,
+    SeguridadSuscribir => seguridad::seguridad_suscribir,
+    SeguridadInfo => seguridad::seguridad_info,
+    SeguridadProbar => seguridad::seguridad_probar,
+    HiloPilaSombra => seguridad::hilo_pila_sombra,
     EstadisticasListar => estadisticas::estadisticas_listar,
     EstadisticasLeer => estadisticas::estadisticas_leer,
     ErroresContadores => errores::errores_contadores,
@@ -232,6 +238,7 @@ pub fn despachar(marco: &mut MarcoInterrupcion) {
     }
     let numero = marco.rax;
     crate::medicion::traza::registrar(crate::medicion::traza::categoria::LLAMADAS, crate::medicion::traza::tipo::LLAMADA, numero, 0);
+    let (a0, a1) = (marco.rdi, marco.rsi);
     let resultado = if numero >= CANTIDAD_LLAMADAS as u64 {
         Err(Error::NoSoportado)
     } else {
@@ -239,5 +246,48 @@ pub fn despachar(marco: &mut MarcoInterrupcion) {
         let acotado = acotar_indice(numero as usize, CANTIDAD_LLAMADAS) as u64;
         llamar(acotado, marco)
     };
+    anotar_seguridad(numero, a0, a1, &resultado);
     dejar_resultado(marco, numero, resultado);
+}
+
+/// Llamadas que cambian algo con un recurso privilegiado: cada una que
+/// termina bien queda en el registro de seguridad.
+const PRIVILEGIADAS: &[Llamada] = &[
+    Llamada::RecursoDerivar,
+    Llamada::AparatoObtener,
+    Llamada::AparatoConfigEscribir,
+    Llamada::AparatoDominioDma,
+    Llamada::AparatoBusMaestro,
+    Llamada::AparatoReiniciar,
+    Llamada::DominioFijar,
+    Llamada::InterrupcionPlataforma,
+    Llamada::PuertosEs,
+    Llamada::PantallaObtener,
+    Llamada::AcpiEvaluar,
+    Llamada::MemoriaFisica,
+    Llamada::RelojParedFijar,
+    Llamada::RelojParedAjustar,
+    Llamada::EnergiaApagar,
+    Llamada::EnergiaReiniciar,
+    Llamada::EnergiaSuspender,
+    Llamada::EnergiaFrecuencia,
+    Llamada::TrazaControlar,
+    Llamada::MaquinaCrear,
+    Llamada::EfiVariableEscribir,
+    Llamada::EfiVariableBorrar,
+    Llamada::DepuradorProbar,
+    Llamada::SeguridadSuscribir,
+];
+
+/// Anota en el registro de seguridad las negaciones de derechos y los
+/// cambios con recursos privilegiados.
+fn anotar_seguridad(numero: u64, a0: u64, a1: u64, resultado: &Resultado) {
+    use comun::llamadas::evento_seguridad::{CAMBIO_PRIVILEGIADO, SIN_DERECHOS};
+    match resultado {
+        Err(Error::SinDerechos) => crate::seguridad::registrar_llamada(SIN_DERECHOS, numero, a0, a1),
+        Ok(_) if PRIVILEGIADAS.iter().any(|l| *l as u64 == numero) => {
+            crate::seguridad::registrar_llamada(CAMBIO_PRIVILEGIADO, numero, a0, a1)
+        }
+        _ => {}
+    }
 }

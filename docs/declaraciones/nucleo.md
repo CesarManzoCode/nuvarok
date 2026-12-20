@@ -16,6 +16,9 @@ zonas_protegidas:
   - ruta: nucleo/enlace.ld
     huella: ""
     motivo: "El cargador depende de los segmentos y de los símbolos que define."
+  - ruta: nucleo/src/main.rs#entrada_nucleo
+    huella: ""
+    motivo: "Primera instrucción del núcleo, desnuda: elige el canario de pila antes de cualquier función protegida (declaración seguridad). Una función de Rust con marco protegido antes, o un cambio del canario después, detiene el núcleo al volver."
 ---
 
 # nucleo
@@ -57,7 +60,7 @@ el estado de cada parte está en `estado-actual.md`.
 
 | Módulo | Pieza | Qué contiene |
 |---|---|---|
-| `main.rs` | — | `entrada_nucleo`, orden de arranque |
+| `main.rs` | — | `entrada_nucleo` (desnuda: elige el canario de pila y salta a `arrancar_nucleo`), orden de arranque |
 | `sinc/` | `sinc` | `Candado<T>`, `Una<T>`, `Cerrojo<T>`, `Rcu` |
 | `registro.rs` | `registro` | registro del núcleo en memoria, persistente entre arranques; macros `info!`, `aviso!`, `error!`, `depurar!` |
 | `consola/` | `consola` | texto sobre el framebuffer y puerto serie |
@@ -81,6 +84,9 @@ el estado de cada parte está en `estado-actual.md`.
 | `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de un static-pie en otro proceso (`ProcesoCargar`) |
 | `azar.rs` | `azar` | generador aleatorio criptográfico |
 | `virtualizacion/` | `virtualizacion` | AMD-V con tablas anidadas |
+| `seguridad/` | `seguridad` | registro de eventos de seguridad, canarios de pila, pruebas de protección |
+| `cpu/pila_sombra.rs`, `tareas/pila_sombra.rs` | `pila-sombra` | pila sombra del procesador (CET) del núcleo y de usuario |
+| `fallos/volcado.rs` | `volcado` | volcado de memoria de un fallo del núcleo |
 
 ## Reglas del código
 
@@ -253,6 +259,14 @@ arriba y la declaración de su pieza.
   `ProgramaCargado`, `MAX_BYTES_PROGRAMA`, `EntornoDinamico` con
   `VERSION_ENTORNO_DINAMICO` y `RESERVA_BLOQUE_HILO` (ver
   `cargador-dinamico`), y los campos `retirado` y `padre` de `InfoAparato`.
+  El 2026-12-20 se agregaron al final las llamadas `SeguridadLeer` (242),
+  `SeguridadSuscribir` (243), `SeguridadInfo` (244), `SeguridadProbar` (245)
+  y `HiloPilaSombra` (246), con `CANTIDAD_LLAMADAS` = 247; el recurso
+  `TipoRecurso::Seguridad` (13); el paquete `paquete::SEGURIDAD` (11); el
+  papel `VOLCADO_PREVIO` (12); `EventoSeguridad`, `InfoSeguridad`,
+  `InfoPilaSombra` y `TESTIGO_AVISO_PILA_SOMBRA` (ver `seguridad` y
+  `pila-sombra`), y el módulo `comun::volcado` (ver `volcado`).
+
   El 2026-12-20 se agregaron al final, sin mover nada, `ErroresContadores`
   (248), `ErroresSuscribir` (249), `ErroresAer` (250) y `AparatoErrores`
   (251) (ver `errores` y `aparatos`), con `CANTIDAD_LLAMADAS` = 252; el
@@ -271,12 +285,20 @@ arriba y la declaración de su pieza.
 pub const CANTIDAD_LLAMADAS: usize = 259;
 - `comun/src/arranque.rs`: contrato cargador-núcleo.
 - `nucleo/enlace.ld`: el cargador lee sus segmentos y símbolos.
+- `nucleo/src/main.rs#entrada_nucleo`: en ensamblador, sin pila propia de
+  Rust; elige el canario de pila y salta a `arrancar_nucleo` ([seguridad](seguridad.md)).
 - Los desplazamientos de `DatosCpu` usados por el ensamblador.
 
 ## Dónde tener más cuidado
 - El ensamblador de entrada (SWAPGS, pilas IST, SYSRET con RIP no canónico).
 - El orden de los candados entre memoria, tareas y objetos.
 - Liberar marcos físicos solo después de vaciar el TLB en todas las CPU.
+
+- `construir.sh` compila el núcleo con `-Z stack-protector=strong`
+  (`RUSTC_BOOTSTRAP=1`) y `--cfg nuvarok_protector_pila`; el canario lo elige
+  `entrada_nucleo` antes de cualquier función de Rust ([seguridad](seguridad.md)).
+- La pila sombra del núcleo ([pila-sombra](pila-sombra.md)): todo
+  ensamblador que cambie de pila, de `rip` o salte sin `ret` debe respetarla.
 
 ## Pruebas
 Las comprobaciones automáticas son opcionales y vienen apagadas

@@ -9,6 +9,7 @@
 //! - `nombres`: traducción de nombres de símbolos de Rust a forma legible.
 //! - `bloques`: interfaz general de un aparato de bloques y un disco en memoria.
 //! - `hibernacion`: formato de la imagen de hibernación (S4) y de su partición.
+//! - `volcado`: formato del volcado de memoria de un fallo del núcleo.
 
 #![no_std]
 
@@ -21,3 +22,4 @@ pub mod hibernacion;
 pub mod llamadas;
 pub mod nombres;
 pub mod texto;
+pub mod volcado;

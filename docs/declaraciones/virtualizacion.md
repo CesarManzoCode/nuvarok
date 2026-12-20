@@ -3,7 +3,7 @@ id: virtualizacion
 tipo: declaracion
 capa: base
 codigo: nucleo/src/virtualizacion/
-depende_de: [nucleo, comun, cpu, memoria, sinc, objetos, tareas, avisos, llamadas, registro]
+depende_de: [nucleo, comun, cpu, memoria, sinc, objetos, tareas, avisos, llamadas, registro, pila-sombra]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -202,6 +202,9 @@ puede hacer lo dice en el registro y lo devuelve como error
   anfitrión).
 - `ProcesadorVirtual` es `Sync` porque su estado solo lo toca el hilo dueño
   con `en_uso` tomado; cualquier acceso nuevo al estado pasa por `tomar`.
+
+- `nuvarok_svm_correr` (con `VMRUN` y el llenado del RSB) corre dentro de
+  `pila_sombra::sin_pila_sombra` ([pila-sombra](pila-sombra.md)).
 
 ## Pruebas
 No hay pruebas automáticas ([D-038](../decisiones/D-038.md)). La prueba real

@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, usb, aspm, hibernacion, anfitrion]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005, E-045]
 zonas_protegidas:
@@ -279,6 +279,28 @@ por el código de salida del hijo.
 `disco` se usa solo con una conexión de solo lectura), no toca el USB de
 arranque (solo lo muestra) ni abre por su cuenta el controlador SATA (lo hace
 el servicio), no escribe la configuración de ningún
+- `seguridad` (después de `fat`): estado de las protecciones con un recurso
+  `Seguridad` derivado del raíz (`SeguridadInfo`: protector compilado,
+  canario elegido al azar, canario al pie, pila sombra del núcleo y de
+  usuario encendidas si la CPU la declara); `SinDerechos` con un recurso de
+  otro tipo y su evento; lectura ordenada del anillo; suscripción con un
+  puerto y paquete del evento de prueba; RWX negado con su evento `W_X`;
+  canario en el marco de una función protegida del núcleo; canarios al pie
+  de todas las pilas; pila sombra del núcleo; pila sombra de usuario del
+  hilo propio (`HiloPilaSombra`); un hijo que pisa su dirección de retorno y
+  debe recibir #CP (vector 21, código 1) como excepción de usuario, que el
+  padre continúa hasta la salida con 0 (sin pila sombra de usuario, sale con
+  7 y se cuenta como no soportada); un volcado de prueba leído con
+  `comun::volcado`, y el resumen del volcado del arranque anterior si llegó
+  con `VOLCADO_PREVIO` (causa, CPU, registros, hilos y las últimas líneas
+  del registro). La sección `arranque` también lo menciona en el mensaje inicial.
+- Después del resumen, solo con la opción de arranque
+  `probar_fallo=canario` o `probar_fallo=pila_sombra`, espera 10 s y pide al
+  núcleo que se detenga a propósito (`fallo_a_proposito`), para ver la
+  pantalla de fallos y el volcado en el arranque siguiente.
+
+**Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
+USB de arranque (solo los muestra), no escribe la configuración de ningún
 aparato, no les da acceso de maestro de bus ni los reinicia, no deja
 variables de UEFI nuevas (la única que escribe la borra), no llama a
 `Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa

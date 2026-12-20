@@ -358,7 +358,7 @@ fn excepcion_bp(yo: usize, marco: &mut MarcoInterrupcion) -> bool {
         return true;
     }
     if let Some(i) = puntos::software_en(direccion) {
-        marco.rip = direccion;
+        crate::cpu::pila_sombra::cambiar_rip_de_marco(marco, direccion);
         if SESION.load(Ordering::Acquire) == yo || !activo() {
             // Dentro de la propia parada: el punto está en código que usa el
             // depurador. Se quita y se sigue.
@@ -382,7 +382,7 @@ fn excepcion_bp(yo: usize, marco: &mut MarcoInterrupcion) -> bool {
                 // El `int3` ya no está: era un punto que se quitó mientras
                 // esta CPU entraba aquí. Se vuelve a ejecutar la instrucción
                 // original.
-                marco.rip = direccion;
+                crate::cpu::pila_sombra::cambiar_rip_de_marco(marco, direccion);
                 return true;
             }
             if SESION.load(Ordering::Acquire) == yo {

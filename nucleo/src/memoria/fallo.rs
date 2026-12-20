@@ -38,6 +38,9 @@ mod codigo {
     pub const RESERVADO: u64 = 1 << 3;
     pub const INSTRUCCION: u64 = 1 << 4;
     pub const CLAVE: u64 = 1 << 5;
+    /// Acceso de pila sombra (CET).
+    pub const PILA_SOMBRA: u64 = 1 << 6;
+    pub const PRESENTE: u64 = 1 << 0;
 }
 
 /// Cómo terminó el intento de resolver.
@@ -73,7 +76,9 @@ pub fn fallo_de_pagina(marco: &mut MarcoInterrupcion) {
 
 /// Qué pidió el acceso, según el código de error.
 fn pedido_de(error: u64) -> Pedido {
-    if error & codigo::INSTRUCCION != 0 {
+    if error & codigo::PILA_SOMBRA != 0 {
+        Pedido::PilaSombra
+    } else if error & codigo::INSTRUCCION != 0 {
         Pedido::Ejecutar
     } else if error & codigo::ESCRITURA != 0 {
         Pedido::Escribir
@@ -84,12 +89,38 @@ fn pedido_de(error: u64) -> Pedido {
 
 fn fallo_en_nucleo(marco: &mut MarcoInterrupcion, cr2: u64, error: u64) {
     if cr2 >= MITAD_ALTA {
+        if error & (codigo::INSTRUCCION | codigo::PRESENTE) == codigo::INSTRUCCION | codigo::PRESENTE {
+            crate::seguridad::registrar_violacion(
+                comun::llamadas::evento_seguridad::NX,
+                error | comun::llamadas::evento_seguridad::EN_NUCLEO,
+                marco.rip,
+                cr2,
+            );
+        }
         if zona_nucleo::es_guarda_de_pila(DirVirtual(cr2)) {
             crate::fallos::fallo_nucleo(marco, "desborde de una pila del núcleo (acceso a su página de guarda)");
         }
         crate::fallos::fallo_nucleo(marco, "fallo de página del núcleo en una dirección del núcleo");
     }
+    if error & codigo::INSTRUCCION != 0 {
+        // El núcleo saltó a código de usuario: SMEP lo detuvo.
+        crate::seguridad::registrar_violacion(
+            comun::llamadas::evento_seguridad::SMEP,
+            error | comun::llamadas::evento_seguridad::EN_NUCLEO,
+            marco.rip,
+            cr2,
+        );
+        crate::fallos::fallo_nucleo(marco, "el núcleo intentó ejecutar una página de usuario (SMEP)");
+    }
     let Some(recuperacion) = crate::cpu::usuario::buscar_recuperacion(marco.rip) else {
+        if error & codigo::PRESENTE != 0 && crate::cpu::caracteristicas::smap_activo() {
+            crate::seguridad::registrar_violacion(
+                comun::llamadas::evento_seguridad::SMAP,
+                error | comun::llamadas::evento_seguridad::EN_NUCLEO,
+                marco.rip,
+                cr2,
+            );
+        }
         crate::fallos::fallo_nucleo(
             marco,
             "fallo de página del núcleo en una dirección de usuario fuera de las rutinas de copia",
@@ -110,7 +141,9 @@ fn fallo_en_nucleo(marco: &mut MarcoInterrupcion, cr2: u64, error: u64) {
         _ => false,
     };
     if !resuelto {
-        marco.rip = recuperacion;
+        // Con pila sombra del núcleo, el `iretq` compara el rip del marco
+        // con el que guardó el procesador: se cambian los dos.
+        crate::cpu::pila_sombra::cambiar_rip_de_marco(marco, recuperacion);
     }
 }
 
@@ -132,6 +165,11 @@ fn fallo_en_usuario(marco: &mut MarcoInterrupcion, cr2: u64, error: u64) {
         Final::Resuelto | Final::Interrumpido => return,
         Final::Fallo(m) => m,
     };
+    if motivo == motivo_fallo::PERMISO
+        && error & (codigo::INSTRUCCION | codigo::PRESENTE) == codigo::INSTRUCCION | codigo::PRESENTE
+    {
+        crate::seguridad::registrar_violacion(comun::llamadas::evento_seguridad::NX, error, marco.rip, cr2);
+    }
     if !en_raiz_huesped(proceso.espacio())
         && let Some(reparo) = crate::avisos::buscar_reparo(&proceso, marco.rip)
     {

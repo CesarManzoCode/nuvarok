@@ -40,6 +40,7 @@ mod serie_cruda;
 pub mod simbolos;
 mod texto;
 pub mod vigilante;
+pub mod volcado;
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -204,6 +205,9 @@ enum Tipo {
     Vigilante { cpu_trabada: usize, detector: usize, segundos: u64 },
     /// Machine check fatal (los bancos están en `machine_check::INFO`).
     MachineCheck,
+    /// Una protección del núcleo detectó memoria pisada: canario de pila roto
+    /// (`seguridad::canario`). El mensaje dice cuál.
+    Proteccion,
 }
 
 /// Todo lo que la pantalla de fallo necesita saber, fijado al elegir la dueña.
@@ -309,6 +313,7 @@ const PUERTO_CONTROL_SISTEMA: u16 = 0x61;
 /// resto de la pieza funciona igual, sin nombres de símbolos.
 pub fn iniciar(info: &InfoArranque) -> Result<usize, Error> {
     region::fijar_pila_arranque(info.pila_inicial, info.pila_inicial_tamano);
+    volcado::iniciar(info);
     let (imagen_inicio, _) = region::imagen();
     if imagen_inicio != info.nucleo_virtual {
         crate::aviso!(
@@ -345,6 +350,14 @@ pub fn excepcion(marco: &mut MarcoInterrupcion) {
         // núcleo reconoció y atendió: el núcleo sigue.
         return;
     }
+    if marco.vector == 21 {
+        // #CP: violación de la pila sombra. Queda en el registro de seguridad.
+        use comun::llamadas::evento_seguridad::{EN_NUCLEO, PILA_SOMBRA};
+        let usuario = marco.es_usuario();
+        let ssp = if usuario { crate::cpu::pila_sombra::leer_pl3() } else { crate::cpu::pila_sombra::leer_ssp() };
+        let codigo = marco.codigo_error | if usuario { 0 } else { EN_NUCLEO };
+        crate::seguridad::registrar_violacion(PILA_SOMBRA, codigo, marco.rip, ssp);
+    }
     if marco.es_usuario() {
         let aviso = Excepcion {
             vector: marco.vector as u8,
@@ -355,9 +368,18 @@ pub fn excepcion(marco: &mut MarcoInterrupcion) {
             motivo_fallo: 0,
         };
         avisos::excepcion_de_usuario(marco, aviso);
+    } else if marco.vector == 21 {
+        fallo_nucleo(marco, "violación de la pila sombra del núcleo (#CP): una dirección de retorno no coincide con su copia");
     } else {
         fallo_nucleo(marco, "excepción del procesador en modo núcleo");
     }
+}
+
+/// Fallo del núcleo porque una protección encontró memoria pisada (canario de
+/// pila roto). Se muestra con el contexto de quien lo detectó. No vuelve.
+pub fn proteccion(mensaje: fmt::Arguments<'_>) -> ! {
+    let contexto = capturar_contexto();
+    fallo(contexto, Tipo::Proteccion, mensaje, None)
 }
 
 // --- Para el depurador del núcleo ---------------------------------------------------------

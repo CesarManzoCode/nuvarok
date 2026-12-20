@@ -202,7 +202,7 @@ pub(super) fn atender_bp(yo: usize, direccion: u64, marco: &mut MarcoInterrupcio
     }
     estado.disparos.fetch_add(1, Ordering::Relaxed);
     let _ = puntos::cambiar_byte(direccion, estado.original.load(Ordering::Relaxed));
-    marco.rip = direccion;
+    crate::cpu::pila_sombra::cambiar_rip_de_marco(marco, direccion);
     estado.banderas.store(marco.rflags & (rflags::TF | rflags::IF), Ordering::Relaxed);
     marco.rflags = (marco.rflags | rflags::TF) & !rflags::IF;
     estado.reinsertar.store(true, Ordering::Release);

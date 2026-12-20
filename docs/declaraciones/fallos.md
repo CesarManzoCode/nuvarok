@@ -3,7 +3,7 @@ id: fallos
 tipo: declaracion
 capa: base
 codigo: nucleo/src/fallos/
-depende_de: [comun, sinc, cpu, memoria, reloj, consola, registro, opciones, tareas, avisos, medicion, depurador]
+depende_de: [comun, sinc, cpu, memoria, reloj, consola, registro, opciones, tareas, avisos, medicion, depurador, seguridad, volcado, pila-sombra]
 decisiones: [D-029, D-035, D-045]
 errores: [E-022]
 zonas_protegidas:
@@ -39,12 +39,12 @@ ciegas. Investigación base: [I-014](../investigacion/externa/I-014.md).
   código de error decodificado, dirección y región, registros, bytes en `rip`,
   pila y cadena de llamadas con símbolos del ELF del programa si lo registró
   (`Proceso::simbolos()`). El sistema sigue.
-- La pantalla tiene 22 bloques en orden de utilidad: parar las demás CPU, tomar
+- La pantalla tiene 23 bloques en orden de utilidad: parar las demás CPU, tomar
   consola y registro, registrar la causa, limpiar, título, qué pasó, código de
   error, dirección (CR2) y su región, dónde (símbolo), quién (CPU, hilo,
   proceso), cadena de llamadas, registros, bytes en `rip`, pila, candados, otras
-  CPU, memoria, tiempo, lo que pasó antes (contaminación), trazas y últimas
-  líneas del registro. Lo que no cabe en la pantalla (dejando dos filas de
+  CPU, memoria, tiempo, lo que pasó antes (contaminación), trazas, últimas
+  líneas del registro y el volcado ([volcado](volcado.md)), antes del pie. Lo que no cabe en la pantalla (dejando dos filas de
   reserva para el pie) va solo al serie, nunca se pierde.
 - **Fallo dentro del fallo**: nivel 1, la pantalla completa; nivel 2, un bloque
   que falla se omite con un aviso en pantalla y una línea mínima por el serie y
@@ -78,6 +78,18 @@ ciegas. Investigación base: [I-014](../investigacion/externa/I-014.md).
 - **NMI**: una parada pedida por otra CPU guarda su instantánea y detiene la CPU;
   una pedida por el vigilante muestra el fallo; las demás se cuentan e informan
   después. Reconoce los errores de paridad o de canal del puerto 0x61.
+
+- **#CP (vector 21):** anota el evento `PILA_SOMBRA` en el registro de
+  seguridad; de usuario va al programa como cualquier excepción, del núcleo
+  es un fallo del núcleo. La pantalla y el informe de un programa decodifican
+  su código (NEAR-RET, FAR-RET/IRET, ENDBRANCH, RSTORSSP, SETSSBSY, ENCL) y
+  muestran SSP; en un programa, también la región de su pila sombra.
+- **Protección** (`Tipo::Proteccion`, `proteccion(mensaje)`): un canario
+  roto detiene el núcleo con el contexto de quien lo detectó.
+- **Volcado:** el bloque «volcado» guarda el fallo en la región persistente
+  y el arranque siguiente lo entrega a `inicio`
+  (declaración [volcado](volcado.md)).
+- Un programa terminado por un fallo anota el evento `FALLO_PROGRAMA`.
 
 ### Interfaz (`crate::fallos`)
 
@@ -146,6 +158,9 @@ arriba.
 - El vigilante usa el TSC con la frecuencia calibrada de `reloj`: antes de la
   calibración no vigila.
 
+- El bloque «volcado» corre con las demás CPU detenidas y sin memoria
+  dinámica; si falla, la regla del nivel 2 lo salta como a cualquier bloque.
+
 ## Pruebas
 Prueba real en la máquina de César (arranque desde USB), con el programa
 `inicio` provocando cada caso: un `panic!`, una división por cero en el núcleo,
@@ -154,3 +169,7 @@ dos veces, una CPU con interrupciones apagadas en un bucle (el vigilante a los
 10 s), un programa que falla en modo usuario con y sin ELF registrado. Se
 comprueba que cada pantalla muestra los bloques esperados, que el serie recibe
 todo, y que un fallo forzado dentro de un bloque deja el aviso y sigue.
+La sección «seguridad» de `inicio` comprueba el #CP de un hijo, el volcado de
+prueba y el del arranque anterior; con `probar_fallo=canario` o
+`probar_fallo=pila_sombra` el núcleo cae a propósito a la pantalla de
+fallos al final de las pruebas.

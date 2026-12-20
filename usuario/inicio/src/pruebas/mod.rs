@@ -22,6 +22,7 @@ pub mod plataforma;
 pub mod politica_energia;
 pub mod sonido;
 pub mod red;
+pub mod seguridad;
 pub mod sincronizacion;
 pub mod tareas;
 pub mod tiempo;

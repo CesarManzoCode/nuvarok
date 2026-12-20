@@ -75,6 +75,11 @@ fn datos() -> (u64, u64) {
     par(&raw const __datos_inicio, &raw const __datos_fin)
 }
 
+/// Límites de los datos y el BSS del núcleo (para el volcado).
+pub fn datos_nucleo() -> (u64, u64) {
+    datos()
+}
+
 /// `true` si `direccion` cae en el código del núcleo.
 pub fn es_texto(direccion: u64) -> bool {
     let (inicio, fin) = texto();

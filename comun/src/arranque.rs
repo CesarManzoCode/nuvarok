@@ -81,7 +81,11 @@ pub struct InfoArranque {
     /// de UEFI y variación del TSC).
     pub semilla: [u8; 32],
 
-    /// Registro persistente que dejó el arranque anterior, si sobrevivió (física, 0 si no).
+    /// Región persistente entre arranques (física, 0 si no se reservó): el
+    /// primer MiB es el registro del núcleo; desde el MiB 1 hasta
+    /// `registro_previo_tamano`, el volcado del último fallo del núcleo
+    /// (`comun::volcado`). El cargador intenta 16 MiB y, si no caben, 1 MiB
+    /// (sin volcado).
     pub registro_previo: u64,
     pub registro_previo_tamano: u64,
 

@@ -3,7 +3,7 @@ id: programas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/programas/
-depende_de: [nucleo, comun, memoria, tareas, objetos, registro, azar]
+depende_de: [nucleo, comun, memoria, tareas, objetos, registro, azar, volcado]
 decisiones: [D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -154,6 +154,7 @@ las manijas del mensaje:
 | `GRUPO_RAIZ` | grupo raíz | por defecto | — |
 | `RECURSO_RAIZ` | `Recurso::raiz()` | por defecto | — |
 | `REGISTRO_PREVIO` | copia de `registro::registro_previo()`, si sobrevivió y no está vacío | sin escribir ni ejecutar | — |
+| `VOLCADO_PREVIO` | copia del volcado del fallo del arranque anterior (`fallos::volcado::previo()`), si valida; después se borra en la región ([volcado](volcado.md)) | sin escribir ni ejecutar | — |
 | `PROGRAMA` | copia de cada otro archivo del paquete (índice 1 en adelante) | sin escribir ni ejecutar | nombre del archivo, índice en el paquete |
 
 Un programa que arranca otro con `lanzar` arma el mensaje del mismo modo en

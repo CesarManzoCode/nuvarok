@@ -36,6 +36,8 @@ extern crate alloc;
 /// La interfaz estable con el núcleo (`comun::llamadas`): números de llamada,
 /// errores, señales, derechos y estructuras.
 pub use comun::llamadas as interfaz;
+/// Formato del volcado de memoria de un fallo del núcleo (`comun::volcado`).
+pub use comun::volcado;
 
 pub mod avisos;
 pub mod canal;
