@@ -8,10 +8,10 @@ arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nuc
 
 ## Dónde va
 
-Base escrita (cargador, procesador, memoria física y del núcleo, relojes,
-ACPI, consola, registro, azar, biblioteca de usuario). En curso la segunda ola:
-tareas y planificador, objetos y comunicación con avisos y modo huésped,
-segunda mitad de la memoria, fallos y mediciones, intérprete AML.
+Todas las piezas del núcleo están escritas, integradas en `nucleo/src/main.rs`
+y compiladas en `imagen/nuvarok.img`. En curso: los servicios de ejecución UEFI
+como respaldo del reinicio y del apagado. Falta la primera prueba en la máquina
+real de César (D-012, D-035).
 
 ## Hecho
 
@@ -20,6 +20,9 @@ segunda mitad de la memoria, fallos y mediciones, intérprete AML.
 - Investigación del procesador x86_64 en Zen 3: I-008.
 - Investigación de la memoria: I-009.
 - Investigación de turnos (I-010), comunicación y modo huésped (I-011), aparatos e IOMMU (I-012), energía (I-013), fallos y mediciones (I-014).
+- Todas las piezas de la base con su declaración: cargador, procesador, sincronización, memoria (física, del núcleo, objetos, espacios, fallos de página, paginador, presión), relojes, ACPI con intérprete AML, consola, registro, azar, tareas y planificador, objetos y comunicación, avisos y modo huésped, llamadas y su despacho, aparatos con IOMMU, energía, virtualización, fallos, mediciones, carga de programas.
+- Biblioteca de usuario y el primer programa `inicio`, que ejercita y muestra en pantalla cada mecanismo.
+- Errores registrados de esta etapa: E-003, E-004, E-005.
 - Esqueleto: espacio de trabajo de Cargo (`comun`, `arranque`, `nucleo`,
   `usuario/biblioteca`, `usuario/inicio`), guion de enlace del núcleo,
   `construir.sh` (genera `imagen/nuvarok.img`), contrato de arranque
@@ -35,7 +38,7 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Tipografía propia 8×16 y consola de texto sobre el framebuffer desde el primer instante
 - [x] Puerto serie si existe
 - [x] Opciones del núcleo
-- [ ] Servicios de ejecución UEFI (reinicio de respaldo)
+- [~] Servicios de ejecución UEFI (reinicio de respaldo)
 
 ### 2. Procesador
 - [x] GDT, TSS con IST, IDT, entradas en ensamblador, excepciones
@@ -44,73 +47,73 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Estado vectorial con XSAVE
 - [x] APIC local (x2APIC), IOAPIC, vectores
 - [x] TSC, HPET, RTC, reloj monotónico y de pared, temporizadores sin tic
-- [~] Contadores de rendimiento (PMU) y registros de depuración
+- [x] Contadores de rendimiento (PMU) y registros de depuración
 
 ### 3. Memoria
 - [x] Mapa físico, asignador buddy con listas por CPU y zonas
 - [x] Tablas de páginas, PAT, PCID, TLB shootdown
 - [x] Montón del núcleo y zona virtual con pilas con guarda; W^X
-- [~] Objetos de memoria, espacios por programa, fallos de página
-- [~] Copia al escribir, memoria compartida
-- [~] Memoria respaldada por contenidos (paginador de modo usuario)
-- [~] Falta de memoria: presión, límites por grupo, reserva de emergencia, recuperación
-- [~] Aleatorización de los espacios de usuario
+- [x] Objetos de memoria, espacios por programa, fallos de página
+- [x] Copia al escribir, memoria compartida
+- [x] Memoria respaldada por contenidos (paginador de modo usuario)
+- [x] Falta de memoria: presión, límites por grupo, reserva de emergencia, recuperación
+- [x] Aleatorización de los espacios de usuario
 
 ### 4. Turnos
 - [x] Investigación (I-010)
-- [~] Procesos, hilos, grupos
-- [~] Planificador por CPU con clases y prioridades, equilibrio, SMT
-- [~] Esperar y despertar, herencia de prioridad
-- [~] Futex
+- [x] Procesos, hilos, grupos
+- [x] Planificador por CPU con clases y prioridades, equilibrio, SMT
+- [x] Esperar y despertar, herencia de prioridad
+- [x] Futex
 
 ### 5. Comunicación
 - [x] Investigación (I-011); ajustes aplicados a la interfaz
-- [~] Llamadas al kernel y copia segura
-- [~] Objetos, señales y manijas
-- [~] Canales, puertos, eventos, temporizadores de usuario
-- [~] Avisos asíncronos y excepciones a usuario
-- [~] Modo huésped
-- [~] Depuración de otros procesos
+- [x] Llamadas al kernel y copia segura
+- [x] Objetos, señales y manijas
+- [x] Canales, puertos, eventos, temporizadores de usuario
+- [x] Avisos asíncronos y excepciones a usuario
+- [x] Modo huésped
+- [x] Depuración de otros procesos
 
 ### 6. Aparatos
 - [x] Tablas ACPI
-- [~] Intérprete AML
-- [ ] PCI por ECAM, BAR, capacidades
-- [ ] MSI y MSI-X, interrupciones entregadas a modo usuario
-- [ ] DMA con fijación de páginas
-- [ ] IOMMU AMD con remapeo de interrupciones
-- [ ] Puertos E/S por proceso
+- [x] Intérprete AML
+- [x] PCI por ECAM, BAR, capacidades
+- [x] MSI y MSI-X, interrupciones entregadas a modo usuario
+- [x] DMA con fijación de páginas
+- [x] IOMMU AMD con remapeo de interrupciones
+- [x] Puertos E/S por proceso
 
 ### 7. Energía
-- [ ] Reposo de hilos (MWAIT/estados C)
-- [ ] Frecuencia según carga (CPPC / estados P)
-- [ ] Suspender y reanudar (S3)
-- [ ] Apagar y reiniciar
+- [x] Reposo de hilos (MWAIT/estados C)
+- [x] Frecuencia según carga (CPPC / estados P)
+- [x] Suspender y reanudar (S3)
+- [x] Apagar y reiniciar
 
 ### 8. Rendimiento
-- [~] Contabilidad de tiempo y contadores por CPU
-- [~] Barra de mediciones en pantalla
-- [~] Trazas del núcleo
-- [~] Límites y cuotas por grupo
+- [x] Contabilidad de tiempo y contadores por CPU
+- [x] Barra de mediciones en pantalla
+- [x] Trazas del núcleo
+- [x] Límites y cuotas por grupo
 
 ### 9. Fallos
-- [~] Pantalla de fallos completa con cadena de llamadas simbolizada
-- [~] Parada de las demás CPU por NMI
-- [~] Vigilancia de bloqueos
-- [~] Machine check
+- [x] Pantalla de fallos completa con cadena de llamadas simbolizada
+- [x] Parada de las demás CPU por NMI
+- [x] Vigilancia de bloqueos
+- [x] Machine check
 - [x] Registro persistente entre arranques
 
 ### 10. Programas
-- [ ] Carga del primer programa y paquete de arranque
+- [x] Carga del primer programa y paquete de arranque
 - [x] Biblioteca de usuario
-- [ ] Programa `inicio` que ejercita y muestra cada mecanismo
+- [x] Programa `inicio` que ejercita y muestra cada mecanismo
 
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU
-- [~] RCU
+- [x] RCU
 - [x] Generador aleatorio del núcleo
 - [x] Página de tiempo compartida
-- [ ] Virtualización AMD-V
+- [x] Virtualización AMD-V
 - [x] Interfaz estable versionada (`comun/src/llamadas.rs`)
 
 ## Imagen

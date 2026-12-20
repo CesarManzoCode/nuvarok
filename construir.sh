@@ -26,7 +26,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel" \
     --target-dir target/nucleo
 
 echo "== programas"
-RUSTFLAGS="$banderas_comunes -C code-model=small -C relocation-model=pie" \
+RUSTFLAGS="$banderas_comunes" \
     cargo build --profile "$perfil" -p inicio --target x86_64-unknown-none \
     --target-dir target/usuario
 

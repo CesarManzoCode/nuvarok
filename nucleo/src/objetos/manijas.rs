@@ -141,20 +141,6 @@ impl Interno {
         }
     }
 
-    fn entrada_mut(&mut self, manija: Manija) -> Result<&mut Entrada, Error> {
-        let (indice, generacion) = partir(manija);
-        let indice = indice as usize;
-        if generacion == 0 || indice >= self.ranuras.len() {
-            return Err(Error::ManijaInvalida);
-        }
-        let largo = self.ranuras.len();
-        let ranura = &mut self.ranuras[acotar_indice(indice, largo)];
-        match &mut ranura.entrada {
-            Some(entrada) if ranura.generacion == generacion => Ok(entrada),
-            _ => Err(Error::ManijaInvalida),
-        }
-    }
-
     /// Lugar para `cantidad` manijas nuevas: reserva memoria sin ocupar nada.
     fn preparar(&mut self, cantidad: usize) -> Result<(), Error> {
         if self.cerrada {

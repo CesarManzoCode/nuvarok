@@ -68,8 +68,9 @@ fn hilos_y_union() -> R {
     Ok(dice(
         format!("{} hilos suman {} veces cada uno en un contador atómico", HILOS, VUELTAS),
         format!(
-            "total {}, crear los {} hilos {} ({} por hilo)",
+            "total {} en {}, crear los {} hilos {} ({} por hilo)",
             suma,
+            total,
             HILOS,
             creacion,
             Duracion::desde_ns(creacion.como_ns() / HILOS as u64)
@@ -196,13 +197,13 @@ fn prioridades(ctx: &Ctx) -> R {
 }
 
 fn tiene_rdtscp() -> bool {
-    // SEGURIDAD: CPUID existe en todo x86_64.
-    let maximo = unsafe { __cpuid(0x8000_0000) }.eax;
+    // CPUID existe en todo x86_64.
+    let maximo = __cpuid(0x8000_0000).eax;
     if maximo < 0x8000_0001 {
         return false;
     }
-    // SEGURIDAD: se comprobó que la hoja existe.
-    unsafe { __cpuid(0x8000_0001) }.edx & (1 << 27) != 0
+    // Se comprobó que la hoja existe.
+    __cpuid(0x8000_0001).edx & (1 << 27) != 0
 }
 
 fn afinidad(ctx: &Ctx, detalle: &mut Vec<String>) -> R {

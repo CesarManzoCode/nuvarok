@@ -178,7 +178,6 @@ pub mod salida {
     pub const VINTR: u64 = 0x64;
     pub const IRET: u64 = 0x74;
     pub const IOIO: u64 = 0x7B;
-    pub const MSR: u64 = 0x7C;
     pub const XSETBV: u64 = 0x8D;
     /// Fallo de la tabla de páginas anidada.
     pub const NPF: u64 = 0x400;

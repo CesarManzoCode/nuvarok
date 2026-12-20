@@ -168,7 +168,7 @@ fn reservar_datos_cpu() -> Result<&'static DatosCpu, Error> {
 /// siempre: es de una CPU, y las CPU no se apagan.
 fn pila_permanente(paginas: usize) -> Result<u64, Error> {
     let pila = crate::memoria::zona_nucleo::reservar_pila(paginas)?;
-    let tope = pila.tope();
+    let tope = pila.tope().0;
     core::mem::forget(pila);
     Ok(tope)
 }

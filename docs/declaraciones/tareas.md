@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, fallos, medicion, llamadas]
 decisiones: [D-029, D-035, D-045]
-errores: []
+errores: [E-004]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
@@ -168,6 +168,7 @@ arriba. El texto de los mensajes de pánico.
 - `herencia.rs#ColaConDueno` y `depuracion.rs#validar`: ver los motivos.
 
 ## Dónde tener más cuidado
+- Constantes calculadas al compilar ([E-004](../errores/E-004.md)): cada una lleva una comprobación `const` de su rango esperado; si la comprobación falla, se revisa el cálculo, no el rango.
 - Orden de candados, de afuera hacia adentro: `Cerrojo` → cubetas de futex
   (por índice) → lista de hilos de un proceso → llave de herencia →
   `ColaEspera` / señales de objetos → `Hilo.planif` → colas de listos (por

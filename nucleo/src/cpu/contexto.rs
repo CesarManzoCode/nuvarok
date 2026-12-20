@@ -45,7 +45,7 @@ impl ContextoNucleo {
             0,                          // rbx
             0,                          // rbp
             RFLAGS_INICIALES,           // rflags
-            inicio_hilo as usize as u64, // retorno de `cambiar`
+            inicio_hilo as *const () as u64, // retorno de `cambiar`
         ];
         let rsp = rsp_tras_retorno - (valores.len() as u64) * 8;
         // SEGURIDAD: la pila es escribible y propia (lo exige la función); se

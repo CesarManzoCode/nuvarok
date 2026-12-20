@@ -275,7 +275,7 @@ fn consultas() -> R {
     let espacio = nv::memoria::espacio_bruto();
     let local = 0u64;
     let en_monton = vec![1u8; 64];
-    let funcion = consultas as usize;
+    let funcion = consultas as *const () as usize;
     let pila = &local as *const u64 as usize;
     let monton = en_monton.as_ptr() as usize;
     let pagina = tiempo::pagina().map(|p| p as *const _ as usize);

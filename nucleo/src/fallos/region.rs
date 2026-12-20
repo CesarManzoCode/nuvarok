@@ -54,25 +54,25 @@ fn par(inicio: *const u8, fin: *const u8) -> (u64, u64) {
 
 /// Límites de la imagen del núcleo en ejecución.
 pub fn imagen() -> (u64, u64) {
-    // SEGURIDAD: solo se toman direcciones de símbolos del guion de enlace;
-    // nunca se lee el byte al que apuntan.
-    unsafe { par(&raw const __imagen_inicio, &raw const __imagen_fin) }
+    // Solo se toman direcciones de símbolos del guion de enlace; nunca se lee
+    // el byte al que apuntan.
+    par(&raw const __imagen_inicio, &raw const __imagen_fin)
 }
 
 /// Límites del texto (código) del núcleo en ejecución.
 pub fn texto() -> (u64, u64) {
-    // SEGURIDAD: como en `imagen`.
-    unsafe { par(&raw const __texto_inicio, &raw const __texto_fin) }
+    // Como en `imagen`.
+    par(&raw const __texto_inicio, &raw const __texto_fin)
 }
 
 fn solo_lectura() -> (u64, u64) {
-    // SEGURIDAD: como en `imagen`.
-    unsafe { par(&raw const __solo_lectura_inicio, &raw const __solo_lectura_fin) }
+    // Como en `imagen`.
+    par(&raw const __solo_lectura_inicio, &raw const __solo_lectura_fin)
 }
 
 fn datos() -> (u64, u64) {
-    // SEGURIDAD: como en `imagen`.
-    unsafe { par(&raw const __datos_inicio, &raw const __datos_fin) }
+    // Como en `imagen`.
+    par(&raw const __datos_inicio, &raw const __datos_fin)
 }
 
 /// `true` si `direccion` cae en el código del núcleo.

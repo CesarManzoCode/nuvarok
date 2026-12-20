@@ -38,18 +38,16 @@ struct Imagen {
 }
 
 fn imagen() -> Imagen {
-    // SEGURIDAD: solo se toman direcciones de símbolos del guion de enlace;
-    // nunca se lee el byte al que apuntan.
-    let (inicio, fin, texto, solo_lectura, reubicado, datos) = unsafe {
-        (
-            &raw const __imagen_inicio as u64,
-            &raw const __imagen_fin as u64,
-            (&raw const __texto_inicio as u64, &raw const __texto_fin as u64),
-            (&raw const __solo_lectura_inicio as u64, &raw const __solo_lectura_fin as u64),
-            (&raw const __reubicado_inicio as u64, &raw const __reubicado_fin as u64),
-            (&raw const __datos_inicio as u64, &raw const __datos_fin as u64),
-        )
-    };
+    // Solo se toman direcciones de símbolos del guion de enlace; nunca se lee
+    // el byte al que apuntan.
+    let (inicio, fin, texto, solo_lectura, reubicado, datos) = (
+        &raw const __imagen_inicio as u64,
+        &raw const __imagen_fin as u64,
+        (&raw const __texto_inicio as u64, &raw const __texto_fin as u64),
+        (&raw const __solo_lectura_inicio as u64, &raw const __solo_lectura_fin as u64),
+        (&raw const __reubicado_inicio as u64, &raw const __reubicado_fin as u64),
+        (&raw const __datos_inicio as u64, &raw const __datos_fin as u64),
+    );
     Imagen { inicio, fin, texto, solo_lectura, reubicado, datos }
 }
 
