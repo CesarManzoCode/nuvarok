@@ -162,6 +162,23 @@ puede esperar junto con otras cosas en un puerto de comunicación. Funciones:
 Un datagrama que no cabe en la cola del canal se pierde (como en UDP) y se
 cuenta en las estadísticas de la interfaz.
 
+### Quién usa los sockets: la depuración por red y por USB
+El programa [depuracion-red](depuracion-red.md) abre con `abrir_udp` el
+puerto 20054 sin interfaz (0): recibe de cualquier interfaz que tenga
+dirección. Por ahí pasa el transporte del depurador del núcleo hacia la
+herramienta [puente-depuracion](puente-depuracion.md) de la computadora con
+Arch, con su propio protocolo de paquetes numerados con acuse y reenvío.
+
+**Por USB es el mismo camino.** Cuando el teléfono comparte su conexión por
+USB (RNDIS), su manejador dentro de `usuario/usb` registra una interfaz
+externa con `REGISTRAR`; para este servicio es una interfaz más, con su
+DHCP, sus rutas y sus sockets. La depuración «por USB» es entonces el mismo
+socket UDP de `depuracion-red` sobre esa interfaz: nada cambia en el
+servicio, en el programa ni en el núcleo. Lo que hace falta del otro lado
+es que la computadora con Arch alcance la dirección que el teléfono le dio a
+Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
+[I-030](../investigacion/externa/I-030.md)).
+
 ### La pila (`pila.rs`, `trama.rs`)
 - **Rutas.** No se guardan: se calculan de las interfaces con enlace y
   dirección. Por interfaz, la conectada (`dirección & máscara`) y, si tiene puerta de enlace, la de por defecto;

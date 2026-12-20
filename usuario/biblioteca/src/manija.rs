@@ -51,6 +51,7 @@ pub const fn tipo_desde_u32(valor: u32) -> Option<TipoObjeto> {
         19 => TipoObjeto::MaquinaVirtual,
         20 => TipoObjeto::ProcesadorVirtual,
         21 => TipoObjeto::Contadores,
+        23 => TipoObjeto::TransporteDepuracion,
         _ => return None,
     })
 }
@@ -349,6 +350,14 @@ objeto!(
     /// Contadores de rendimiento del procesador de un hilo o CPU.
     Contadores,
     TipoObjeto::Contadores
+);
+objeto!(
+    /// Transporte del depurador del núcleo: por él pasan los bytes del
+    /// protocolo remoto de gdb o del monitor (`Recurso::depuracion_conectar`).
+    /// Se ve `LEGIBLE` cuando el núcleo tiene bytes para entregar. Soltarlo lo
+    /// desconecta.
+    TransporteDepuracion,
+    TipoObjeto::TransporteDepuracion
 );
 objeto!(
     /// Máquina virtual (AMD-V).
@@ -1207,6 +1216,16 @@ fn utf16(nombre: &str) -> Vec<u16> {
     nombre.encode_utf16().collect()
 }
 
+impl TransporteDepuracion {
+    /// Entrega `entrada` al depurador y saca su salida (ver
+    /// `llamada::depuracion_intercambiar`). Devuelve (bytes en `salida`,
+    /// bytes de `entrada` tomados). Cada llamada es señal de vida del
+    /// transporte.
+    pub fn intercambiar(&self, entrada: &[u8], salida: &mut [u8], espera_ns: u64) -> Result<(usize, usize), Error> {
+        llamada::depuracion_intercambiar(self.en_bruto(), entrada, salida, espera_ns)
+    }
+}
+
 impl Recurso {
     /// Lee una variable de UEFI: sus datos y sus atributos (`variable_efi::*`).
     /// Pide el recurso `VariablesEfi` (o el raíz).
@@ -1402,6 +1421,13 @@ impl Recurso {
     /// sin detener la máquina.
     pub fn depurador_probar(&self) -> Result<PruebaDepurador, Error> {
         llamada::depurador_probar(self.en_bruto())
+    }
+
+    /// Conecta este programa como transporte del depurador del núcleo, con el
+    /// protocolo `modo` (`modo_depurador::MONITOR` o `GDB`). Pide un recurso
+    /// `Depuracion` (o el raíz). Uno solo a la vez: si ya hay otro, `YaExiste`.
+    pub fn depuracion_conectar(&self, modo: u32) -> Result<TransporteDepuracion, Error> {
+        Ok(TransporteDepuracion(envolver(llamada::depuracion_conectar(self.en_bruto(), modo)?)))
     }
 
     /// Crea una máquina virtual.

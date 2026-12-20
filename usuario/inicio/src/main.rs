@@ -67,6 +67,10 @@ fn principal(mut inicio: Inicio) -> i64 {
     // El servicio de red pide su Ethernet al administrador (por eso va después
     // de él y antes de la prueba de aparatos, que salta los ya entregados).
     let _red = pruebas::red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref());
+    // La depuración por red toma el transporte del depurador del núcleo y
+    // abre su socket UDP en el servicio de red; queda corriendo hasta el final.
+    let _depuracion_red =
+        pruebas::depuracion_red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), _red.as_ref());
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
     pruebas::aparatos::ejecutar(&mut informe, &ctx, administrador.as_mut());
     // El servicio de sonido pide sus controladores al administrador, así que va

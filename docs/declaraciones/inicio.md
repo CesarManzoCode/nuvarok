@@ -3,10 +3,10 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, depuracion-red]
 depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, usb, cargador-dinamico, prueba-dinamica]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005]
+errores: [E-005, E-041]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -218,6 +218,27 @@ por el código de salida del hijo.
   sentidos, sockets UDP, dirección fija, caída y regreso del enlace, retiro
   (detalle en la declaración [red](red.md)). Ninguna trama simulada sale a la
   red real. El servicio queda corriendo.
+- `depuracion_red` (va justo después de `red`): el transporte del depurador
+  en modo usuario y el programa que lo expone por UDP, **sin detener nunca la
+  máquina** (ningún pedido pone puntos, pide Ctrl-C, `c` ni `s`). Conecta el
+  transporte con un recurso `Depuracion` derivado del raíz y comprueba los
+  rechazos (modo 7: `ArgumentoInvalido`; recurso de estadísticas:
+  `SinDerechos`; segundo transporte: `YaExiste`) y el tipo del objeto; por el
+  transporte, con la máquina en marcha, pide `qOffsets` (base del núcleo en
+  la mitad alta), `g` (registros de la CPU que atiende: `rip` y `rsp` del
+  núcleo, `cs` de anillo 0, los generales «no disponibles»), `m` en ese `rip`
+  dos veces (los mismos bytes: el código es de solo lectura), `m` en una
+  dirección de usuario (error `E…`), `?` (`T00…`) y `qfThreadInfo`, y exige
+  en cada respuesta el acuse `+` y la suma correcta; suelta el transporte y
+  lo vuelve a conectar dos veces; prueba en el mismo proceso el protocolo de
+  paquetes numerados sobre UDP con pérdidas, repeticiones y desorden
+  simulados (todo llega, en orden, y todo queda con acuse) y sus rechazos de
+  formato; y lanza `depuracion-red.elf` con la conexión a `red`, el recurso
+  `Depuracion` y un canal `estado`: espera su aviso de listo (hasta 5 s) y
+  comprueba que el transporte y el puerto UDP 20054 quedaron suyos (otro
+  `DepuracionConectar` da `YaExiste`; `ABRIR_UDP` de ese puerto,
+  `PuertoOcupado`) y que el proceso sigue vivo. El programa queda corriendo
+  (declaración [depuracion-red](depuracion-red.md)).
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
   aislado (pidiéndolo al administrador si está corriendo, si no a
@@ -280,13 +301,18 @@ mide.
   prueba que escriba va en la zona de pruebas.
 
 ## Dónde tener más cuidado
+- **Recursos de un solo dueño** (el transporte del depurador, un puerto
+  UDP, un aparato): para saber si un programa lanzado ya los tomó se espera
+  su aviso (canal `estado` de `depuracion-red`); intentar tomarlos antes
+  compite con él y se los puede robar ([E-041](../errores/E-041.md)).
 
 - **`politica_energia` va después de `plataforma`**: la prueba de frecuencia
   de `plataforma` cambia y restaura la política del núcleo antes de que el
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
   usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`,
-  `administrador`, `disco`, `sonido`, `red` y `usb`; ninguna sección los toma.
+  `administrador`, `disco`, `sonido`, `red`, `depuracion_red` y `usb`;
+  ninguna sección los toma.
 - **`sonido` va después de `aparatos`**: pide sus controladores al
   administrador y la prueba de aparatos puede haber entregado y devuelto uno
   de la misma clase; el servicio queda corriendo.
