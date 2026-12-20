@@ -6,10 +6,12 @@
 //!   framebuffer, iguales en el cargador, en el núcleo y en el pánico.
 //! - `elf`: lectura de archivos ELF de 64 bits (cargar programas y símbolos).
 //! - `nombres`: traducción de nombres de símbolos de Rust a forma legible.
+//! - `bloques`: interfaz general de un aparato de bloques y un disco en memoria.
 
 #![no_std]
 
 pub mod arranque;
+pub mod bloques;
 pub mod elf;
 pub mod fuente;
 pub mod llamadas;

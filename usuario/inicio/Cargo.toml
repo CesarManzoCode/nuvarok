@@ -13,3 +13,4 @@ bench = false
 [dependencies]
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
+fat = { path = "../fat" }

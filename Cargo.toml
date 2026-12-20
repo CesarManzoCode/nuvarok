@@ -5,6 +5,7 @@ members = [
     "arranque",
     "nucleo",
     "usuario/biblioteca",
+    "usuario/fat",
     "usuario/inicio",
 ]
 
