@@ -3,7 +3,7 @@ id: objetos
 tipo: declaracion
 capa: base
 codigo: nucleo/src/objetos/
-depende_de: [nucleo, sinc, reloj, tareas, avisos, llamadas]
+depende_de: [nucleo, sinc, reloj, tareas, avisos, llamadas, seguridad]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -132,7 +132,8 @@ arma sobre esto sus descriptores, epoll y señales
 - `Recurso::raiz()` (único), `tipo_recurso()`, `permite(tipo)`, `derivar(tipo)`
   (del raíz cualquiera, de uno derivado solo el mismo); `recurso::tipo_desde(u32)`;
   `recurso::exigir(manija, TipoRecurso)` en el proceso actual (`SinDerechos`
-  si es de otra parte).
+  si es de otra parte). `TipoRecurso::Seguridad` (13) da el registro de
+  seguridad y las pruebas de protección ([seguridad](seguridad.md)).
 - `objetos::Excepcion::nueva(hilo, avisos::Excepcion, oportunidad)`,
   `resuelta`/`fijar_resuelta`, `oportunidad`, `hilo`, `datos`. Al cerrarse su
   última manija activa `SENALADO` (el hilo detenido sigue).

@@ -43,8 +43,12 @@ use uefi::*;
 
 /// Tamaño de la pila inicial del núcleo.
 const PILA_BYTES: u64 = 64 * 1024;
-/// Tamaño del registro persistente.
-const REGISTRO_PAGINAS: usize = 256;
+/// Tamaño de la región persistente: el registro (primer MiB) y el volcado de
+/// memoria del último fallo del núcleo (el resto).
+const REGISTRO_PAGINAS: usize = 4096;
+/// Tamaño mínimo de la región persistente si no cabe la completa: solo el
+/// registro, sin volcado.
+const REGISTRO_PAGINAS_MINIMO: usize = 256;
 /// Direcciones donde se intenta reservar el registro persistente.
 const DIRECCIONES_REGISTRO: [u64; 3] = [0x0F00_0000, 0x1F00_0000, 0x3F00_0000];
 /// Páginas de la rutina de salto que se mapean en identidad.
@@ -147,16 +151,25 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
     // Registro persistente.
     paso!("Registro persistente");
     let mut registro = 0u64;
-    for direccion in DIRECCIONES_REGISTRO {
-        if memoria::reservar_propia(&firmware, RESERVA_EXACTA, TipoRegion::RegistroPersistente, REGISTRO_PAGINAS, direccion)
-            .is_ok()
-        {
-            registro = direccion;
-            break;
+    let mut registro_paginas = 0usize;
+    'reserva: for paginas in [REGISTRO_PAGINAS, REGISTRO_PAGINAS_MINIMO] {
+        for direccion in DIRECCIONES_REGISTRO {
+            if memoria::reservar_propia(&firmware, RESERVA_EXACTA, TipoRegion::RegistroPersistente, paginas, direccion)
+                .is_ok()
+            {
+                registro = direccion;
+                registro_paginas = paginas;
+                break 'reserva;
+            }
         }
     }
     if registro != 0 {
-        hecho!("1 MiB en {:#x}", registro);
+        hecho!(
+            "{} KiB en {:#x}{}",
+            registro_paginas as u64 * PAGINA / 1024,
+            registro,
+            if registro_paginas < REGISTRO_PAGINAS { " (sin lugar para el volcado de fallos)" } else { " (registro y volcado de fallos)" }
+        );
     } else {
         aviso!("no se pudo reservar en ninguna de las direcciones; no habrá registro entre arranques");
     }
@@ -319,7 +332,7 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
     info.tsc_inicio_cargador = tsc_inicio;
     info.semilla = azar.semilla();
     info.registro_previo = registro;
-    info.registro_previo_tamano = if registro != 0 { (REGISTRO_PAGINAS as u64) * PAGINA } else { 0 };
+    info.registro_previo_tamano = if registro != 0 { (registro_paginas as u64) * PAGINA } else { 0 };
     info.opciones = paquete.opciones;
     info.cantidad_regiones = cantidad_regiones as u32;
     info.cantidad_programas = paquete.cantidad as u32;

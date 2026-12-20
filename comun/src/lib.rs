@@ -7,6 +7,7 @@
 //! - `elf`: lectura de archivos ELF de 64 bits (cargar programas y símbolos).
 //! - `nombres`: traducción de nombres de símbolos de Rust a forma legible.
 //! - `bloques`: interfaz general de un aparato de bloques y un disco en memoria.
+//! - `volcado`: formato del volcado de memoria de un fallo del núcleo.
 
 #![no_std]
 
@@ -17,3 +18,4 @@ pub mod fuente;
 pub mod llamadas;
 pub mod nombres;
 pub mod texto;
+pub mod volcado;

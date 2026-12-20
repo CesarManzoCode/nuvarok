@@ -3,7 +3,7 @@ id: energia
 tipo: declaracion
 capa: base
 codigo: nucleo/src/energia/
-depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi]
+depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi, pila-sombra]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -236,6 +236,13 @@ registro. Si falla después de despertar: pantalla de fallo.
   definidos en energía y no en `comun`; no hay llamada para registrar el
   puerto de notificaciones ni campo de impulso en `PoliticaFrecuencia`.
 - Los participantes corren con el candado de la lista tomado.
+
+- La suspensión a S3 corre dentro de `pila_sombra::sin_pila_sombra` (al
+  despertar la CPU viene con S_CET en 0). Los MSR de CET (`U_CET`,
+  `PL0_SSP`, `PL3_SSP`, `ISST_ADDR`) se guardan y reponen con los demás, solo
+  si la parte de la pila sombra que los usa está elegida, y no cuentan como
+  correcciones; `cpu::reanudar_esta_cpu` vuelve a escribir la ISST. Ver
+  [pila-sombra](pila-sombra.md).
 
 ## Pruebas
 Pendientes; ninguna escrita todavía. Lo que hay que verificar en la máquina

@@ -16,6 +16,18 @@ pub mod msr {
     pub const PRED_CMD: u32 = 0x49;
     pub const PAT: u32 = 0x277;
     pub const XSS: u32 = 0xDA0;
+    /// Control de CET de usuario (bit 0 = pila sombra, bit 1 = WRSS).
+    pub const U_CET: u32 = 0x6A0;
+    /// Control de CET del núcleo (mismos bits).
+    pub const S_CET: u32 = 0x6A2;
+    /// Puntero de la pila sombra que se carga al entrar al anillo 0 desde
+    /// usuario (apunta al testigo del supervisor de la pila sombra del hilo).
+    pub const PL0_SSP: u32 = 0x6A4;
+    /// Puntero de la pila sombra de usuario (lo guarda el procesador al
+    /// entrar al núcleo y lo carga al volver).
+    pub const PL3_SSP: u32 = 0x6A7;
+    /// Dirección de la tabla de pilas sombra de las IST (8 entradas, la 0 sin uso).
+    pub const ISST_ADDR: u32 = 0x6A8;
     pub const EFER: u32 = 0xC000_0080;
     pub const STAR: u32 = 0xC000_0081;
     pub const LSTAR: u32 = 0xC000_0082;
@@ -68,6 +80,8 @@ pub mod cr4 {
     pub const SMEP: u64 = 1 << 20;
     pub const SMAP: u64 = 1 << 21;
     pub const PKE: u64 = 1 << 22;
+    /// Tecnología de control de flujo (CET): permite pilas sombra. Exige CR0.WP.
+    pub const CET: u64 = 1 << 23;
 }
 
 /// Bits de RFLAGS.

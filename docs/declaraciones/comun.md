@@ -75,6 +75,23 @@ cuando exista) y la usan los sistemas de archivos ([fat](fat.md)).
   (`nuevo_solo_lectura`, cuyas escrituras son `SoloLectura`), con cuenta de
   bloques leídos y escritos; `en_datos` devuelve la memoria.
 
+### `volcado`
+Formato del volcado de memoria de un fallo del núcleo (cabecera de 128
+bytes, tabla de secciones, `CpuVolcado`, `CadenaTablas`, `HiloVolcado`,
+sumas de verificación), su lector `Volcado::analizar` y su escritor
+`Escritor`. Lo describe la declaración [volcado](volcado.md).
+
+### `llamadas` (agregado el 2026-12-20)
+Al final, sin mover nada: llamadas 242 a 246 (`SeguridadLeer`,
+`SeguridadSuscribir`, `SeguridadInfo`, `SeguridadProbar`, `HiloPilaSombra`)
+con `CANTIDAD_LLAMADAS` = 247, `TipoRecurso::Seguridad` (13),
+`paquete::SEGURIDAD` (11), `papel::VOLCADO_PREVIO` (12), `EventoSeguridad`
+(64 bytes), `evento_seguridad::*`, `InfoSeguridad` (200 bytes),
+`info_seguridad::*`, `prueba_seguridad::*`, `InfoPilaSombra` y
+`TESTIGO_AVISO_PILA_SOMBRA`. Ver [seguridad](seguridad.md) y
+[pila-sombra](pila-sombra.md). `arranque::InfoArranque.registro_previo`
+describe ahora la región persistente entera (registro y volcado).
+
 ## Se toca libremente
 - Los dibujos de glifos, mientras sigan en la geometría de 8×16.
 - La implementación interna de cada módulo, mientras la API pública no cambie.

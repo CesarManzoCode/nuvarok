@@ -23,6 +23,7 @@ use comun::llamadas::{
     MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria, OperacionPaginador,
     PlataformaInterrupcion, PoliticaFrecuencia, RegistrosDepuracion, RegistrosGenerales,
     SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad, GuidEfi, InfoVariablesEfi,
+    EventoSeguridad, InfoPilaSombra, InfoSeguridad,
 };
 
 use crate::llamada::{self, Bruta, Error};
@@ -544,6 +545,11 @@ impl Hilo {
     /// Una manija nueva al hilo actual, con todos los derechos.
     pub fn actual() -> Result<Hilo, Error> {
         Ok(Hilo(envolver(llamada::hilo_actual()?)))
+    }
+
+    /// La pila sombra de usuario del hilo (`HiloPilaSombra`).
+    pub fn pila_sombra(&self) -> Result<InfoPilaSombra, Error> {
+        llamada::hilo_pila_sombra(self.en_bruto())
     }
 
     /// Arranca el hilo en `entrada` con `rdi = arg0`, `rsi = arg1`.
@@ -1275,6 +1281,37 @@ impl Recurso {
         destino: &mut [u8],
     ) -> Result<(usize, u64), Error> {
         llamada::registro_leer(self.en_bruto(), desde_secuencia, destino)
+    }
+
+    /// Copia eventos del registro de seguridad desde la secuencia `desde`.
+    /// Devuelve (copiados, secuencia desde la que seguir). Pide el recurso
+    /// `Seguridad` (o el raíz).
+    pub fn seguridad_leer(&self, desde: u64, destino: &mut [EventoSeguridad]) -> Result<(usize, u64), Error> {
+        llamada::seguridad_leer(self.en_bruto(), desde, destino)
+    }
+
+    /// Suscribe `puerto` a los eventos de seguridad con `clave`. Devuelve la
+    /// secuencia del próximo evento.
+    pub fn seguridad_suscribir(&self, puerto: &crate::Puerto, clave: u64) -> Result<u64, Error> {
+        llamada::seguridad_suscribir(self.en_bruto(), puerto.en_bruto(), clave)
+    }
+
+    /// Estado de las protecciones del núcleo.
+    pub fn seguridad_info(&self) -> Result<InfoSeguridad, Error> {
+        llamada::seguridad_info(self.en_bruto())
+    }
+
+    /// Corre una prueba de protección del núcleo (`prueba_seguridad::*`).
+    pub fn seguridad_probar(&self, prueba: u32, argumento: u64) -> Result<u64, Error> {
+        llamada::seguridad_probar(self.en_bruto(), prueba, argumento)
+    }
+
+    /// Pide al núcleo un volcado de prueba (`prueba_seguridad::VOLCADO`):
+    /// memoria de solo lectura con el formato de `comun::volcado`.
+    pub fn seguridad_volcado_prueba(&self) -> Result<Memoria, Error> {
+        let manija = llamada::seguridad_probar(self.en_bruto(), interfaz::prueba_seguridad::VOLCADO, 0)?;
+        let bruta = Bruta::try_from(manija).map_err(|_| Error::Interno)?;
+        Ok(Memoria(envolver(bruta)))
     }
 
     /// Fija la hora de pared (ns desde 1970).

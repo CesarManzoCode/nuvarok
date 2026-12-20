@@ -178,6 +178,8 @@ pub struct Hilo {
     avisos: EstadoAvisos,
     huesped: EstadoHuespedHilo,
     canales: CanalesExcepcion,
+    /// Pila sombra de usuario y estado CET de usuario (`U_CET`, `PL3_SSP`).
+    cet: super::pila_sombra::CetHilo,
 }
 
 // SEGURIDAD: los campos en `UnsafeCell` tienen dueño definido: `entidad` la
@@ -254,8 +256,10 @@ impl Hilo {
             avisos: EstadoAvisos::nuevo(),
             huesped: EstadoHuespedHilo::nuevo(),
             canales: CanalesExcepcion::nuevo(),
+            cet: super::pila_sombra::CetHilo::nuevo(),
         });
         proceso.agregar_hilo(&hilo)?;
+        anotar(&hilo);
         Ok(hilo)
     }
 
@@ -406,6 +410,16 @@ impl Hilo {
         self.pila.tope().0
     }
 
+    /// La pila del núcleo del hilo (con su pila sombra y su canario).
+    pub fn pila_nucleo(&self) -> &PilaNucleo {
+        &self.pila
+    }
+
+    /// Estado de la pila sombra de usuario del hilo.
+    pub fn cet(&self) -> &super::pila_sombra::CetHilo {
+        &self.cet
+    }
+
     /// Registros de depuración del hilo (`None` = no usa).
     pub(super) fn depuracion(&self) -> &Candado<Option<RegistrosDepuracion>> {
         &self.depuracion
@@ -486,6 +500,8 @@ impl Hilo {
         };
         // El valor de retorno falso: 0 en [rsp], escrito antes de arrancar.
         self.proceso.espacio().escribir(rsp, &0u64.to_ne_bytes())?;
+        // Su pila sombra de usuario, si está elegida (I-022).
+        self.cet.crear(self.proceso.espacio(), self.proceso.grupo().clone())?;
         self.arrancar(Arranque::Usuario(regs), primero)
     }
 
@@ -512,7 +528,8 @@ impl Hilo {
         // SEGURIDAD: la pila es propia del hilo, mapeada y sin usar; el hilo
         // no corrió nunca, así que nadie más toca su contexto.
         unsafe {
-            *self.contexto.get() = ContextoNucleo::nuevo(self.tope_pila(), inicio_hilo, Arc::as_ptr(self) as usize);
+            *self.contexto.get() =
+                ContextoNucleo::nuevo(self.tope_pila(), self.pila.token_sombra(), inicio_hilo, Arc::as_ptr(self) as usize);
         }
         super::planificador::poner_en_marcha(self);
         Ok(())
@@ -524,7 +541,8 @@ impl Hilo {
         *self.arranque.lock() = Some(Arranque::Nucleo { funcion, dato });
         // SEGURIDAD: pila propia sin usar; el hilo no corrió nunca.
         unsafe {
-            *self.contexto.get() = ContextoNucleo::nuevo(self.tope_pila(), inicio_hilo, Arc::as_ptr(self) as usize);
+            *self.contexto.get() =
+                ContextoNucleo::nuevo(self.tope_pila(), self.pila.token_sombra(), inicio_hilo, Arc::as_ptr(self) as usize);
         }
         self.fijar_estado(estado::LISTO);
     }
@@ -733,6 +751,9 @@ impl Hilo {
 
     /// Termina de morir el hilo actual (ver `tareas::salir`).
     pub(super) fn preparar_muerte(&self) {
+        // Su pila sombra de usuario sale del espacio (ya no vuelve a usuario).
+        // Si el proceso entero termina, sale con el espacio.
+        self.cet.soltar(self.proceso.espacio());
         super::herencia::soltar_todo(self);
         self.soltar_cuenta();
         self.senales.cambiar(senales::CORRIENDO | senales::SUSPENDIDO, senales::TERMINADO);
@@ -791,6 +812,56 @@ impl Objeto for Hilo {
 impl Drop for Hilo {
     fn drop(&mut self) {
         self.soltar_cuenta();
+        borrar_anotacion(self);
+    }
+}
+
+// --- Lista de todos los hilos (para el volcado de fallos) -----------------------------------
+
+/// Direcciones de todos los hilos que existen. Solo la lee el volcado de
+/// memoria de un fallo del núcleo (`fallos::volcado`), con las demás CPU
+/// detenidas; un hilo sale de la lista en su `drop`, antes de liberarse.
+static TODOS: Candado<alloc::vec::Vec<usize>> = Candado::new(alloc::vec::Vec::new());
+
+fn anotar(hilo: &Arc<Hilo>) {
+    let mut todos = TODOS.lock();
+    // Si no hay memoria, el hilo existe igual; solo falta en el volcado.
+    if todos.try_reserve(1).is_ok() {
+        todos.push(Arc::as_ptr(hilo) as usize);
+    }
+}
+
+fn borrar_anotacion(hilo: &Hilo) {
+    let direccion = ptr::from_ref(hilo) as usize;
+    let mut todos = TODOS.lock();
+    if let Some(i) = todos.iter().position(|&d| d == direccion) {
+        todos.swap_remove(i);
+    }
+}
+
+/// Llama a `f` con cada hilo que existe, sin esperar el candado: si otra CPU
+/// (detenida) lo tenía, devuelve `false` sin recorrer. Solo para el volcado
+/// de un fallo del núcleo.
+pub fn para_cada_hilo_en_fallo(mut f: impl FnMut(&Hilo)) -> bool {
+    let Some(todos) = TODOS.try_lock() else {
+        return false;
+    };
+    for &direccion in todos.iter() {
+        // SEGURIDAD: mientras se tiene el candado ningún hilo de la lista
+        // puede terminar su `drop` (sale de la lista antes de liberarse).
+        f(unsafe { &*(direccion as *const Hilo) });
+    }
+    true
+}
+
+impl Hilo {
+    /// Datos del hilo para el volcado de fallos: estado interno, última CPU,
+    /// `rsp` guardado del núcleo (si no corre) y tope de su pila del núcleo.
+    pub fn datos_volcado(&self) -> (u32, u32, u64, u64) {
+        // SEGURIDAD: lectura de un campo `u64` del contexto; si el hilo
+        // corre puede estar desactualizado, nunca inválido para leer.
+        let rsp = unsafe { ptr::read_volatile(ptr::addr_of!((*self.contexto.get()).rsp)) };
+        (u32::from(self.estado.load(Ordering::Relaxed)), self.cpu.load(Ordering::Relaxed), rsp, self.tope_pila())
     }
 }
 

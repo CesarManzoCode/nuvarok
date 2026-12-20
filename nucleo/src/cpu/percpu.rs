@@ -68,9 +68,19 @@ pub struct DatosCpu {
     pub(super) llamada_en_curso: AtomicBool,
     /// Topes de las pilas IST (índice 0 = IST1).
     pub(super) pilas_ist: [AtomicU64; CANTIDAD_IST],
+    /// La pila sombra del núcleo está encendida en esta CPU (S_CET.SH_STK_EN).
+    /// La leen el cambio de hilo y las entradas en ensamblador (`DESPL_PILA_SOMBRA`).
+    pub(super) pila_sombra_encendida: AtomicBool,
+    /// Tabla de pilas sombra de las IST (`IA32_INTERRUPT_SSP_TABLE_ADDR`):
+    /// la entrada n es el testigo del supervisor de la pila sombra de ISTn.
+    pub(super) isst: TablaIsst,
     /// GDT y TSS propios.
     pub(super) tablas: TablasCpu,
 }
+
+/// Tabla de pilas sombra de las IST: 8 entradas de 8 bytes (la 0 sin uso).
+#[repr(C, align(64))]
+pub struct TablaIsst(pub [AtomicU64; 8]);
 
 // Desplazamientos que usa el ensamblador: si cambian, el ensamblador está mal.
 pub(super) const DESPL_PROPIO: usize = 0;
@@ -85,6 +95,11 @@ const _: () = {
     assert!(offset_of!(DatosCpu, hilo_actual) == DESPL_HILO_ACTUAL);
     assert!(offset_of!(DatosCpu, indice) == DESPL_INDICE);
 };
+
+/// Desplazamiento del byte «pila sombra encendida» (para el ensamblador).
+pub(super) const DESPL_PILA_SOMBRA: usize = offset_of!(DatosCpu, pila_sombra_encendida);
+/// Desplazamiento de la tabla de pilas sombra de las IST.
+pub(super) const DESPL_ISST: usize = offset_of!(DatosCpu, isst);
 
 /// Desplazamiento del TSS dentro de `DatosCpu` (para la entrada de NMI).
 pub(super) const DESPL_TSS: usize = offset_of!(DatosCpu, tablas) + TablasCpu::DESPL_TSS;
@@ -112,6 +127,8 @@ impl DatosCpu {
         mapa_puertos_abierto: AtomicBool::new(false),
         llamada_en_curso: AtomicBool::new(false),
         pilas_ist: [const { AtomicU64::new(0) }; CANTIDAD_IST],
+        pila_sombra_encendida: AtomicBool::new(false),
+        isst: TablaIsst([const { AtomicU64::new(0) }; 8]),
         tablas: TablasCpu::VACIAS,
     };
 
@@ -211,6 +228,11 @@ pub fn indice() -> usize {
 /// Índice de la CPU para registrar la dueña de un candado, o `u32::MAX` si GS
 /// aún no está listo (al principio del arranque).
 #[inline]
+/// GS ya apunta a los datos de la CPU (se puede usar `actual()`).
+pub fn gs_listo() -> bool {
+    GS_LISTO.load(Ordering::Relaxed)
+}
+
 pub fn id_para_candado() -> u32 {
     if GS_LISTO.load(Ordering::Relaxed) { indice() as u32 } else { u32::MAX }
 }
@@ -264,6 +286,7 @@ pub(super) unsafe fn preparar(datos: &'static DatosCpu, indice: usize, id_apic: 
     for (pila, tope) in datos.pilas_ist.iter().zip(topes_ist) {
         pila.store(tope, Ordering::Relaxed);
     }
+    super::pila_sombra::preparar_isst(datos, &topes_ist, super::smp::PAGINAS_IST);
     // SEGURIDAD: nadie usa todavía estas tablas (lo exige esta función).
     unsafe { datos.tablas.preparar(topes_ist) };
 }

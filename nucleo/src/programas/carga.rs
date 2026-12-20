@@ -379,7 +379,8 @@ fn copiar_a_memoria(datos: &[u8], cargo: Option<Arc<Grupo>>) -> Result<Arc<Objet
 }
 
 /// Las manijas iniciales de `inicio`, en orden: proceso, hilo, espacio, grupo
-/// raíz, recurso raíz, registro previo (si sobrevivió) y cada otro archivo del
+/// raíz, recurso raíz, registro previo (si sobrevivió), volcado del fallo
+/// previo (si el arranque anterior terminó en uno) y cada otro archivo del
 /// paquete como memoria de solo lectura con su nombre y su índice.
 fn armar_entregas(
     paquete: &Paquete<'_>,
@@ -400,6 +401,21 @@ fn armar_entregas(
         let memoria = copiar_a_memoria(previo, None)
             .inspect_err(|e| crate::error!("programas: no se pudo copiar el registro del arranque anterior: {}", e.nombre()))?;
         lista.push(Entrega::solo_lectura(memoria, papel::REGISTRO_PREVIO, 0, ""));
+    }
+    // El volcado del último fallo del núcleo, si el arranque anterior terminó
+    // en uno. Si no se puede copiar, `inicio` arranca igual sin él.
+    if let Some(volcado) = crate::fallos::volcado::previo() {
+        match copiar_a_memoria(volcado, None) {
+            Ok(memoria) => {
+                lista.push(Entrega::solo_lectura(memoria, papel::VOLCADO_PREVIO, 0, ""));
+                crate::fallos::volcado::entregado();
+            }
+            Err(e) => crate::error!(
+                "programas: no se pudo copiar el volcado del fallo del arranque anterior ({} bytes): {}",
+                volcado.len(),
+                e.nombre()
+            ),
+        }
     }
     for i in 1..paquete.cantidad() {
         let archivo = paquete.nombre(i);

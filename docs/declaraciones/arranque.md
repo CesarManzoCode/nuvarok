@@ -16,6 +16,9 @@ zonas_protegidas:
   - ruta: arranque/src/uefi.rs#desplazamientos
     huella: ""
     motivo: "Los desplazamientos de las tablas de UEFI están comprobados al compilar contra la especificación."
+  - ruta: arranque/src/main.rs#reserva
+    huella: ""
+    motivo: "Direcciones y tamaños de la región persistente: si cambian, el arranque siguiente no encuentra ni el registro ni el volcado del anterior."
 ---
 
 # arranque
@@ -42,8 +45,11 @@ Arranca desde la memoria USB y deja al núcleo corriendo. En orden:
    reubicación es un error.
 5. Mide el núcleo y cada programa en el PCR 9 del TPM 2.0 si existe
    `EFI_TCG2_PROTOCOL`. Si no existe, lo dice en pantalla y sigue.
-6. Reserva el trampolín bajo 1 MiB, el registro persistente (1 MiB, en la
-   primera de `0x0F000000`, `0x1F000000`, `0x3F000000` que se pueda), la pila
+6. Reserva el trampolín bajo 1 MiB, la región persistente (16 MiB en la
+   primera de `0x0F000000`, `0x1F000000`, `0x3F000000` que se pueda; si en
+   ninguna caben, 1 MiB en la primera que se pueda; el primer MiB es el
+   registro y el resto el volcado de fallos, ver [volcado](volcado.md);
+   `registro_previo_tamano` dice cuánto se reservó), la pila
    inicial (64 KiB) y las páginas de `InfoArranque`.
 7. Busca en la tabla de configuración el RSDP, SMBIOS 3 y la tabla de
    atributos de memoria (`EFI_MEMORY_ATTRIBUTES_TABLE`). Sale de los
@@ -158,6 +164,10 @@ la pila.
   faltara, el núcleo no podría compartirla.
 - `arranque/src/uefi.rs#desplazamientos`: cada estructura de UEFI lleva sus
   comprobaciones de desplazamiento; si se agrega un campo, se agrega la suya.
+- `arranque/src/main.rs#reserva`: las direcciones y tamaños de la región
+  persistente (16 MiB y, si no caben, 1 MiB); si cambian, el arranque
+  siguiente no encuentra el registro ni el volcado del anterior
+  ([volcado](volcado.md)).
 
 ## Dónde tener más cuidado
 - Entre el último `GetMemoryMap` y `ExitBootServices` no puede haber nada

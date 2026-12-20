@@ -18,8 +18,8 @@ use crate::memoria::ObjetoMemoria;
 use crate::objetos::Objeto;
 
 /// Manijas que no son archivos del paquete: proceso, hilo, espacio, grupo
-/// raíz, recurso raíz y registro previo.
-const MANIJAS_FIJAS: usize = 6;
+/// raíz, recurso raíz, registro previo y volcado previo.
+const MANIJAS_FIJAS: usize = 7;
 /// Mayor cantidad de manijas del mensaje: las fijas y cada archivo del
 /// paquete salvo `inicio.elf`.
 pub(super) const MAX_ENTREGAS: usize = MANIJAS_FIJAS + MAX_PROGRAMAS - 1;

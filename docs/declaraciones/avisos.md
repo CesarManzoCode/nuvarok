@@ -3,7 +3,7 @@ id: avisos
 tipo: declaracion
 capa: base
 codigo: nucleo/src/avisos/
-depende_de: [nucleo, cpu, sinc, tareas, memoria, objetos, llamadas, fallos, depurador]
+depende_de: [nucleo, cpu, sinc, tareas, memoria, objetos, llamadas, fallos, depurador, pila-sombra]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -119,6 +119,18 @@ completa ([D-035](../decisiones/D-035.md)).
 - `expulsar(&Arc<Hilo>)`: deja la expulsión pendiente; si el hilo está en modo
   huésped, lo hace revisar (interrupción a su CPU).
 
+### Pila sombra de usuario
+- Al armar un aviso con la pila sombra de usuario activa, `marco::armar`
+  escribe con `WRUSS` el testigo `ssp | TESTIGO_AVISO_PILA_SOMBRA` en
+  `ssp − 8` y deja `PL3_SSP` debajo; `AvisoVolver` busca hacia arriba el
+  testigo (puede llamarse desde marcos anidados del manejador), exige que
+  valga `(dirección + 8) | bit 63`, lo borra y repone `PL3_SSP` encima; si no
+  está, `ArgumentoInvalido`.
+- El modo huésped guarda el estado CET del anfitrión aparte
+  (`CetHilo::entrar_huesped` y `salir_huesped`).
+- Un #CP de usuario llega al programa como cualquier excepción (vector 21).
+  Ver [pila-sombra](pila-sombra.md).
+
 ## Se toca libremente
 Los cuerpos de las funciones mientras cumplan estos contratos;
 `CODIGO_EXCEPCION`.
@@ -171,4 +183,7 @@ modo huésped con estado vectorial propio y sale por `syscall`, por excepción,
 por aviso y por expulsión desde otro hilo, y con un punto de depuración del
 huésped. Muestra en pantalla el resultado de cada paso.
 
-Fecha de esta declaración: 2026-12-19.
+Con la pila sombra de usuario activa, todas las pruebas de avisos de
+`inicio` pasan por el testigo de aviso.
+
+Fecha de esta declaración: 2026-12-20.

@@ -26,7 +26,12 @@ RUSTFLAGS="$banderas_comunes" \
     --target-dir target/arranque
 
 echo "== núcleo"
-RUSTFLAGS="$banderas_comunes -C code-model=kernel" \
+# Protector de pila del compilador (canarios) solo para el núcleo: la opción
+# `-Z stack-protector` es inestable en rustc 1.98.1, por eso RUSTC_BOOTSTRAP=1
+# (solo en esta orden). `--cfg nuvarok_protector_pila` le dice al núcleo que
+# está compilado con él (seguridad::canario).
+RUSTC_BOOTSTRAP=1 \
+RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cfg nuvarok_protector_pila" \
     cargo build --profile "$perfil" -p nucleo --target x86_64-unknown-none \
     --target-dir target/nucleo
 

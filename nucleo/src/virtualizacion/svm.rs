@@ -425,8 +425,13 @@ unsafe extern "C" {
 /// del núcleo usa GS ni FS entre `clgi` y esta llamada.
 #[inline]
 pub unsafe fn correr(vmcb_invitado: DirFisica, vmcb_anfitrion: DirFisica, registros: &mut RegistrosAsm) {
+    // La pila sombra del núcleo se apaga mientras corre el invitado: el
+    // llenado del RSB de la salida deja llamadas sin retorno, y así VMRUN
+    // nunca ve S_CET encendido (I-022). IF = 0 aquí, como exige.
     // SEGURIDAD: condiciones garantizadas por quien llama.
-    unsafe { nuvarok_svm_correr(vmcb_invitado.0, vmcb_anfitrion.0, registros) };
+    crate::cpu::pila_sombra::sin_pila_sombra(|| unsafe {
+        nuvarok_svm_correr(vmcb_invitado.0, vmcb_anfitrion.0, registros)
+    });
 }
 
 // Zona protegida «entrada-salida-invitado» (declaración `virtualizacion`):

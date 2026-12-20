@@ -32,13 +32,14 @@ pub mod futex;
 mod grupo;
 pub(crate) mod herencia;
 mod hilo;
+pub mod pila_sombra;
 pub mod planificador;
 pub mod prioridad;
 mod proceso;
 
 pub use depuracion::{leer_dr6, validar as validar_depuracion};
 pub use grupo::{Grupo, PERIODO_CUOTA_NS, PROFUNDIDAD_MAXIMA};
-pub use hilo::{Afinidad, EstadoDetenido, Hilo, PAGINAS_PILA, Suspension};
+pub use hilo::{Afinidad, EstadoDetenido, Hilo, PAGINAS_PILA, Suspension, para_cada_hilo_en_fallo};
 pub use prioridad::{Clase, Parametros, Prioridad};
 pub use proceso::{MAX_NOMBRE, MapaPuertos, Proceso, SimbolosPrograma};
 

@@ -37,7 +37,7 @@ use super::hilo::{self, Hilo};
 use super::prioridad::{Banda, Parametros, Prioridad};
 use super::depuracion;
 use crate::sinc::rcu;
-use crate::cpu::contexto::{self, ContextoNucleo};
+use crate::cpu::contexto;
 use crate::cpu::registros::{self, msr};
 use crate::cpu::{MAX_CPUS, MascaraCpus, caracteristicas, gdt, ipi, percpu};
 use crate::sinc::GuardaCandado;
@@ -220,11 +220,11 @@ pub(super) fn comenzar() -> ! {
         local.modo = if siguiente == inactivo { Modo::Inactiva } else { Modo::Nucleo };
     }
     entrar_a(cc, siguiente);
-    let mut descartado = ContextoNucleo::default();
     // SEGURIDAD: `siguiente` tiene un contexto válido y no corre en otra CPU
-    // (acaba de elegirse aquí); el contexto de arranque se descarta.
-    unsafe { contexto::cambiar(&raw mut descartado, (*siguiente).contexto()) };
-    unreachable!("tareas: se volvió al contexto de arranque de una CPU");
+    // (acaba de elegirse aquí); el contexto de arranque se descarta. CR4.CET y
+    // `PL0_SSP` (si hay pila sombra) ya están puestos (`activar_en_esta_cpu`,
+    // `entrar_a`): aquí se enciende la pila sombra del núcleo de esta CPU.
+    unsafe { contexto::cambiar_primero((*siguiente).contexto()) }
 }
 
 // --- Bloqueo y despertar -----------------------------------------------------------
@@ -656,6 +656,7 @@ fn cambiar(cc: &ColaCpu, previo: *const Hilo, siguiente: *const Hilo, entra_inac
             // la cargada es la que corresponde al estado de ahora.
             local.espacio_huesped = p.huesped().en_huesped();
             p.huesped().al_sacar_de_cpu();
+            p.cet().guardar_de_cpu();
         }
         if p.estado_interno() == hilo::estado::MUERTO && local.vectorial_de == previo {
             local.vectorial_de = ptr::null();
@@ -667,6 +668,9 @@ fn cambiar(cc: &ColaCpu, previo: *const Hilo, siguiente: *const Hilo, entra_inac
     crate::medicion::al_cambiar_hilo(p.id(), s.id());
     crate::medicion::traza::registrar(crate::medicion::traza::categoria::PLANIFICADOR, crate::medicion::traza::tipo::CAMBIO_DE_HILO, s.id(), 0);
     entrar_a(cc, siguiente);
+    // Canarios al pie de las pilas del núcleo: la del que sale, la del que
+    // entra y las IST de esta CPU (`seguridad::canario`).
+    crate::seguridad::canario::comprobar_al_cambiar(p, s);
     // SEGURIDAD: `previo` es el hilo actual (su contexto es escribible);
     // `siguiente` tiene un contexto válido y no corre en ninguna CPU (si
     // estuvo en otra, `en_cpu` se limpió antes de que pudiera elegirse);
@@ -682,10 +686,13 @@ fn entrar_a(cc: &ColaCpu, siguiente: *const Hilo) {
     // SEGURIDAD: hilo vivo elegido en esta CPU.
     let s = unsafe { &*siguiente };
     percpu::fijar_pila_nucleo(s.tope_pila());
+    // Testigo de su pila sombra del núcleo: lo usan las entradas desde usuario.
+    crate::cpu::pila_sombra::fijar_pl0(s.pila_nucleo().token_sombra());
     percpu::actual().hilo_actual().store(siguiente.cast_mut().cast(), Ordering::Release);
     if s.es_del_nucleo() {
         return;
     }
+    s.cet().cargar_en_cpu();
     // SEGURIDAD: esta CPU, interrupciones apagadas, referencia única.
     let local = unsafe { cc.local() };
     let proceso = s.proceso();

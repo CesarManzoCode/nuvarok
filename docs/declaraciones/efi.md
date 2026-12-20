@@ -3,7 +3,7 @@ id: efi
 tipo: declaracion
 capa: base
 codigo: nucleo/src/efi.rs
-depende_de: [nucleo, comun, arranque, memoria, cpu, sinc, registro, tareas]
+depende_de: [nucleo, comun, arranque, memoria, cpu, sinc, registro, tareas, pila-sombra]
 decisiones: [D-011, D-021, D-029, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -192,6 +192,10 @@ firmware vuelve, se restaura la CR3 de antes y las interrupciones.
   ([D-035](../decisiones/D-035.md)); con la tabla maestra en CR3 la mitad
   baja no está mapeada, así que no puede escribir en la memoria de un
   programa.
+
+- Cada llamada a un servicio de tiempo de ejecución corre dentro de
+  `pila_sombra::sin_pila_sombra`: el firmware no promete respetar la pila
+  sombra del núcleo ([pila-sombra](pila-sombra.md)).
 
 ## Pruebas
 Ninguna corrida todavía en la máquina real. Lo que hay que verificar,
