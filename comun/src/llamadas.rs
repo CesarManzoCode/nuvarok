@@ -646,10 +646,30 @@ pub enum Llamada {
     ProcesadorVirtualEscribirEstado = 231,
     /// (procesador, vector) -> 0. Inyecta una interrupción.
     ProcesadorVirtualInterrumpir = 232,
+
+    // --- Variables de UEFI (NVRAM) ---------------------------------------------
+    // Todas piden un recurso `TipoRecurso::VariablesEfi` (o el raíz) y pasan por
+    // los servicios de ejecución de UEFI. Ver `NombreVariableEfi` y `variable_efi`.
+    /// (recurso, *NombreVariableEfi, *buf, largo) -> bytes; rdx = atributos.
+    /// Si no cabe: `BuferChico` con el tamaño en rdx.
+    EfiVariableLeer = 233,
+    /// (recurso, *NombreVariableEfi, atributos, *datos, largo) -> 0. Crea o
+    /// reemplaza (o agrega, con `variable_efi::AGREGAR`) la variable.
+    EfiVariableEscribir = 234,
+    /// (recurso, *NombreVariableEfi anterior, *nombre_u16, capacidad_u16, *GuidEfi) -> largo del nombre.
+    /// Enumera: con `largo_nombre = 0` en la anterior da la primera; escribe el
+    /// nombre siguiente (en unidades UTF-16, sin el 0 final) y su GUID.
+    /// `NoEncontrado` al terminar; si no cabe, `BuferChico` con las unidades en rdx.
+    EfiVariableSiguiente = 235,
+    /// (recurso, *NombreVariableEfi) -> 0. Borra la variable.
+    EfiVariableBorrar = 236,
+    /// (recurso, atributos, *InfoVariablesEfi) -> 0. Espacio del almacén para
+    /// variables con esos atributos (`QueryVariableInfo`).
+    EfiVariablesInfo = 237,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 233;
+pub const CANTIDAD_LLAMADAS: usize = 238;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -840,6 +860,94 @@ pub enum TipoRecurso {
     Interrupciones = 9,
     Virtualizacion = 10,
     Pantalla = 11,
+    /// Variables de UEFI (NVRAM): `EfiVariable*`.
+    VariablesEfi = 12,
+}
+
+/// GUID de proveedor de una variable de UEFI, con la disposición de
+/// `EFI_GUID` (los tres primeros campos en little-endian, como en memoria).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuidEfi {
+    pub datos1: u32,
+    pub datos2: u16,
+    pub datos3: u16,
+    pub datos4: [u8; 8],
+}
+
+impl GuidEfi {
+    pub const fn nuevo(datos1: u32, datos2: u16, datos3: u16, datos4: [u8; 8]) -> GuidEfi {
+        GuidEfi { datos1, datos2, datos3, datos4 }
+    }
+}
+
+/// Nombre completo de una variable de UEFI: el nombre en UTF-16 (puntero a
+/// `u16` y largo en unidades, sin el 0 final, que lo pone el núcleo) y el GUID
+/// del proveedor.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NombreVariableEfi {
+    pub nombre: u64,
+    pub largo_nombre: u64,
+    pub guid: GuidEfi,
+}
+
+/// Espacio del almacén de variables (`EfiVariablesInfo`), en bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoVariablesEfi {
+    /// Espacio total para variables con esos atributos.
+    pub almacen_maximo: u64,
+    /// Lo que queda libre.
+    pub almacen_libre: u64,
+    /// Tamaño máximo de una sola variable (nombre y datos).
+    pub variable_maxima: u64,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<GuidEfi>() == 16);
+    assert!(core::mem::size_of::<NombreVariableEfi>() == 32);
+    assert!(core::mem::size_of::<InfoVariablesEfi>() == 24);
+};
+
+/// Variables de UEFI: atributos, GUID conocidos y límites de la interfaz.
+pub mod variable_efi {
+    use super::GuidEfi;
+
+    /// `EFI_VARIABLE_NON_VOLATILE`: se guarda en la memoria del firmware y
+    /// sobrevive al apagado.
+    pub const NO_VOLATIL: u32 = 0x01;
+    /// `EFI_VARIABLE_BOOTSERVICE_ACCESS`.
+    pub const ACCESO_ARRANQUE: u32 = 0x02;
+    /// `EFI_VARIABLE_RUNTIME_ACCESS`: visible después de salir del firmware.
+    /// Sin este atributo la variable no se puede leer ni escribir desde aquí.
+    pub const ACCESO_EJECUCION: u32 = 0x04;
+    /// `EFI_VARIABLE_HARDWARE_ERROR_RECORD`.
+    pub const REGISTRO_ERROR_HARDWARE: u32 = 0x08;
+    /// `EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS` (obsoleto en UEFI).
+    pub const ESCRITURA_AUTENTICADA: u32 = 0x10;
+    /// `EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS`: los datos llevan
+    /// delante la firma que exige el firmware.
+    pub const ESCRITURA_AUTENTICADA_TIEMPO: u32 = 0x20;
+    /// `EFI_VARIABLE_APPEND_WRITE`: agrega los datos al final en vez de reemplazar.
+    pub const AGREGAR: u32 = 0x40;
+    /// `EFI_VARIABLE_ENHANCED_AUTHENTICATED_ACCESS`.
+    pub const ACCESO_AUTENTICADO_MEJORADO: u32 = 0x80;
+    /// Atributos que define UEFI; el núcleo rechaza los demás bits.
+    pub const CONOCIDOS: u32 = 0xFF;
+    /// Atributos de una variable común de los programas: no volátil y visible
+    /// en el arranque y después.
+    pub const COMUN: u32 = NO_VOLATIL | ACCESO_ARRANQUE | ACCESO_EJECUCION;
+
+    /// Largo máximo de un nombre, en unidades UTF-16 sin el 0 final.
+    pub const MAX_NOMBRE: usize = 1024;
+    /// Tamaño máximo de los datos de una variable que se acepta.
+    pub const MAX_DATOS: usize = 128 * 1024;
+
+    /// `EFI_GLOBAL_VARIABLE`: variables que define UEFI (`BootOrder`, `Boot####`,
+    /// `Timeout`, `SecureBoot`…).
+    pub const GUID_GLOBAL: GuidEfi =
+        GuidEfi::nuevo(0x8BE4_DF61, 0x93CA, 0x11D2, [0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C]);
 }
 
 /// Registros generales de un hilo de x86_64.

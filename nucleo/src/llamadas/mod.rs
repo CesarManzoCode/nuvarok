@@ -10,6 +10,7 @@ pub mod aparatos;
 pub mod avisos;
 pub mod comunicacion;
 pub mod despacho;
+pub mod efi;
 pub mod energia;
 pub mod medicion;
 pub mod memoria;
