@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use anfitrion::{MANEJADORES, aparatos_de, planificar};
 use biblioteca as nv;
 use nv::entrada::ProgramaInicial;
-use nv::interfaz::papel;
+use nv::interfaz::{TipoRecurso, papel};
 use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::Instante;
 use nv::{Canal, Error};
@@ -214,6 +214,15 @@ impl Manejadores {
         let largo = programa.memoria.tamano().en("MemoriaTamano")?;
         let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
         let mut entregas = vec![Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(m.nombre) }];
+        // El recurso de energía: el manejador se suscribe a los eventos
+        // (`biblioteca::energia`) para volver a tomar su aparato al reanudar.
+        let energia = ctx.raiz()?.derivar(TipoRecurso::Energia).en("RecursoDerivar(Energia)")?;
+        entregas.push(Entrega {
+            manija: energia.en_manija(),
+            papel: papel::RECURSO,
+            indice: TipoRecurso::Energia as u32,
+            nombre: String::from(nv::energia::NOMBRE_ENTREGA),
+        });
         let con_admin = match administrador {
             Some(a) => {
                 let canal = a.conexion_para_otro()?;
@@ -287,6 +296,15 @@ impl Manejadores {
                 nombre: String::from(anfitrion::NOMBRE_CANAL_ADMINISTRADOR),
             });
         }
+        // Una sola suscripción de energía para todo el proceso: el anfitrión
+        // reparte los eventos a sus manejadores (`biblioteca::energia`).
+        let energia = ctx.raiz()?.derivar(TipoRecurso::Energia).en("RecursoDerivar(Energia)")?;
+        entregas.push(Entrega {
+            manija: energia.en_manija(),
+            papel: papel::RECURSO,
+            indice: TipoRecurso::Energia as u32,
+            nombre: String::from(nv::energia::NOMBRE_ENTREGA),
+        });
         let inicio = Instante::ahora();
         let archivo = Archivo { nombre: anfitrion::ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
         let lanzado = lanzar(ctx.grupo()?, anfitrion::NOMBRE_PROCESO, &archivo, &[], entregas)

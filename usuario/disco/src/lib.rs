@@ -88,6 +88,9 @@ pub mod operacion {
     pub const LEER_MEMORIA: u32 = 8;
     pub const ESCRIBIR_MEMORIA: u32 = 9;
     pub const ERRORES: u32 = 10;
+    /// Si el servicio oye los eventos de energía y lo que ha hecho con ellos
+    /// (`biblioteca::energia::InformeEnergia`, 40 bytes tras la `Respuesta`).
+    pub const ENERGIA: u32 = 11;
 }
 
 /// Bits de `Peticion::opciones`.
@@ -605,6 +608,15 @@ impl Cliente {
             return Err(Error::Hardware);
         }
         Ok(())
+    }
+
+    /// Si el servicio oye los eventos de energía (`suscrito`) y cuántas veces
+    /// los recibió y volvió a tomar sus controladores.
+    pub fn energia(&self) -> Result<nv::energia::InformeEnergia, Error> {
+        let peticion = Peticion { operacion: operacion::ENERGIA, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, &[], None, 1024)?;
+        let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
+        nv::energia::InformeEnergia::desde_bytes(cuerpo).ok_or(Error::FormatoInvalido)
     }
 
     /// Los últimos errores del disco, un renglón cada uno (vacío si no hubo).

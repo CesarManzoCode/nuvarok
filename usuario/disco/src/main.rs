@@ -43,6 +43,9 @@ fn canal_inicial(inicio: &mut Inicio, nombre: &str) -> Option<Canal> {
 }
 
 fn principal(mut inicio: Inicio) -> i64 {
+    // La suscripción a los eventos de energía (si el mensaje trae el recurso):
+    // el servicio vuelve a tomar los controladores al reanudar.
+    nv::energia::iniciar_desde(&mut inicio);
     let Some(canal) = canal_inicial(&mut inicio, NOMBRE_CANAL) else {
         return -(Error::NoEncontrado as i64);
     };
