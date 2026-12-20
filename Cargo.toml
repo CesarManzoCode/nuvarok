@@ -8,6 +8,7 @@ members = [
     "usuario/fat",
     "usuario/inicio",
     "usuario/politica-energia",
+    "usuario/administrador",
 ]
 
 [workspace.package]

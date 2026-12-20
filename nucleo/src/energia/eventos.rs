@@ -599,8 +599,19 @@ fn paquete_de(ruta: &str, valor: u8, clave: u64) -> Paquete {
     }
 }
 
+/// Notificaciones de ACPI que dicen que algo pudo aparecer o desaparecer:
+/// revisar el bus, revisar el aparato y pedido de expulsión.
+const NOTIFICACION_REVISAR_BUS: u8 = 0x00;
+const NOTIFICACION_REVISAR_APARATO: u8 = 0x01;
+const NOTIFICACION_EXPULSION: u8 = 0x03;
+
 fn atender_notificaciones() {
     for n in aml::notificaciones() {
+        if matches!(n.valor, NOTIFICACION_REVISAR_BUS | NOTIFICACION_REVISAR_APARATO | NOTIFICACION_EXPULSION) {
+            // Los aparatos revisan su presencia; la notificación sigue su
+            // camino al receptor de notificaciones.
+            crate::aparatos::presencia::pedir_revision();
+        }
         match (clase_de(&n.ruta), n.valor) {
             (Clase::BotonEncendido, NOTIFICACION_ESTADO) => boton_encendido(),
             (Clase::BotonReposo, NOTIFICACION_ESTADO) => entregar(evento_energia::BOTON_REPOSO),

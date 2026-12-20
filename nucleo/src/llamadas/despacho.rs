@@ -201,6 +201,9 @@ tabla_de_llamadas! {
     EfiVariablesInfo => efi::efi_variables_info,
     DepuradorProbar => medicion::depurador_probar,
     ProgramaCargar => programas::programa_cargar,
+    ProcesoCargar => tareas::proceso_cargar,
+    ProcesoManijaDar => tareas::proceso_manija_dar,
+    AparatoEventos => aparatos::aparato_eventos,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

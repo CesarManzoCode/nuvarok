@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, fallos, medicion, llamadas]
 decisiones: [D-029, D-035, D-045]
-errores: [E-004, E-008]
+errores: [E-004, E-008, E-NUEVO-aparatos-2]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
@@ -144,8 +144,22 @@ ProcesoSimbolos, ProcesoInfo, ProcesoActual, HiloCrear, HiloIniciar,
 HiloSalir, HiloCeder, HiloPrioridad, HiloAfinidad, HiloLeerEstado,
 HiloEscribirEstado, HiloSuspender, HiloInfo, HiloActual, GrupoCrear,
 GrupoLimite, GrupoTerminar, GrupoInfo, FutexEsperar, FutexDespertar,
-FutexMover, FutexCompartido. Derechos que pide cada una: al principio de ese
-archivo.
+FutexMover, FutexCompartido, ProcesoCargar, ProcesoManijaDar. Derechos que
+pide cada una: al principio de ese archivo.
+- `ProcesoCargar(grupo, memoria, *ArgumentosCarga) -> proceso` (`rdx` =
+  hilo): carga un ELF de la memoria con `programas::cargar` (declaración
+  [programas](programas.md)); devuelve manijas del proceso, del hilo
+  principal sin arrancar y del espacio (en `ArgumentosCarga.espacio`), y
+  escribe base, entrada, tope de pila y página de tiempo. Si no se pueden
+  agregar las manijas, el proceso se termina.
+- `ProcesoManijaDar(proceso, manija, derechos) -> manija allá`: mueve una
+  manija propia a la tabla de otro proceso (proceso con `ESCRIBIR`, manija
+  con `TRANSFERIR`; los derechos se reducen, o `derechos::MISMOS` para no
+  cambiarlos), sin canal. Sirve para darle a un proceso recién cargado el
+  extremo de su canal inicial. Si falla (proceso terminado: `EstadoIncorrecto`;
+  tabla llena), la manija sigue en la tabla propia y `rdx` dice su valor: el
+  mismo si el error fue antes de moverla, uno nuevo si volvió, 0 si ya no se
+  pudo conservar o el valor no era una manija.
 
 ## Se toca libremente
 Constantes de rebanadas, periodos de equilibrio, holguras de temporizador y
