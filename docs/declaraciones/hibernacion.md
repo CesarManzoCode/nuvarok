@@ -3,7 +3,7 @@ id: hibernacion
 tipo: declaracion
 capa: base
 codigo: nucleo/src/energia/hibernacion.rs, arranque/src/hibernacion.rs y comun/src/hibernacion.rs
-depende_de: [nucleo, comun, arranque, energia, acpi, cpu, memoria, tareas, aparatos, efi, reloj, sinc, registro, azar, llamadas]
+depende_de: [nucleo, comun, arranque, energia, acpi, cpu, memoria, tareas, objetos, aparatos, efi, reloj, sinc, registro, azar, llamadas]
 decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -16,6 +16,9 @@ zonas_protegidas:
   - ruta: arranque/src/hibernacion.rs#nuvarok_hibernacion_final_inicio
     huella: ""
     motivo: "La rutina final corre sin pila, copiada a una página segura, con tablas propias en identidad: no puede llamar a nada ni usar memoria que sea destino de una página de la imagen. Su contrato de salida es el de la entrada de S3 del núcleo (`rdi` = contexto, `rsi` = CR3)."
+  - ruta: nucleo/src/energia/hibernacion.rs#revisar_dueno
+    huella: ""
+    motivo: "Cancela la imagen y descongela todo si su dueño (el proceso que la preparó o el recurso con que la pidió) desapareció sin terminarla. No debe cancelar una imagen con `ENTRAR` o `APAGAR` en curso (`entrando`); si deja de cancelar, los procesos quedan congelados para siempre. Los avisos que la despiertan (`proceso_terminado`, `recurso_cerrado`) corren donde no se puede dormir: solo comparan un número y despiertan al hilo."
   - ruta: arranque/src/hibernacion.rs#invalidar
     huella: ""
     motivo: "La única escritura del cargador en un disco: el primer bloque de la partición de hibernación de Nuvarok, con la firma `FIRMA_USADA`, solo si el identificador leído es el de la imagen hallada. Escribir en otro lugar, o no marcar la imagen antes de saltar, puede restaurar dos veces la misma imagen o dañar el disco."
@@ -75,11 +78,12 @@ grandes y sin su código ([D-011](../decisiones/D-011.md),
   `ENTRAR` y `APAGAR` exigen la imagen leída entera al menos una vez
   (`EstadoIncorrecto` si no) y no vuelven si funcionan.
 
-### Cómo debe usarla el programa que escribe (pendiente: va sobre AHCI)
+### Cómo debe usarla el programa que escribe (el servicio [hibernar](hibernar.md))
 1. Buscar en los discos, solo leyendo, la tabla GPT y la partición de tipo
    `GUID_PARTICION`; `capacidad` = su tamaño en bytes. Si no hay, pasar 0 (o
    no llamar): la respuesta es `NoEncontrado` y no se congela nada.
-2. `HibernacionPreparar` con su propio manejador de disco en `procesos`.
+2. `HibernacionPreparar` con su propio manejador de disco en `procesos`
+   (y el proceso que lo hospede, si corre dentro de otro).
    Mientras vuelve, el núcleo avisa `SUSPENDIENDO` (5 s para la
    conformidad), congela y toma la instantánea. Errores: `Ocupado`,
    `FueraDeRango` (no cabe: antes de congelar con la estimación, o después
@@ -96,9 +100,9 @@ grandes y sin su código ([D-011](../decisiones/D-011.md),
    la imagen y descongela todo. Si ya escribió el encabezado y cancela,
    debe además borrar la firma de la página 0 (o escribir `FIRMA_USADA`): si
    no, el próximo arranque restauraría una imagen vieja sobre un sistema que
-   siguió andando. Si el programa muere sin cancelar, la imagen queda tomada
-   y los procesos congelados (falta que el núcleo cancele solo al cerrarse
-   el recurso; ver «Dónde tener más cuidado»).
+   siguió andando. Si el programa muere, o cierra la última manija del
+   recurso con que la preparó, sin `HibernacionTerminar`, el núcleo la
+   cancela solo y descongela todo (ver «Dueño de la imagen»).
 5. Si `HibernacionPreparar` vuelve con `RESTAURADA`, la máquina se restauró:
    nada se escribe y todo ya está descongelado.
 
@@ -140,6 +144,32 @@ grandes y sin su código ([D-011](../decisiones/D-011.md),
   buzón, descongela y entrega `REANUDADO`. Los manejadores de modo usuario
   deben volver a iniciar sus aparatos al recibirlo: el firmware los
   reinició.
+
+### Dueño de la imagen (cancelación automática)
+La imagen tomada tiene dueño: el proceso que llamó `HibernacionPreparar` y el
+recurso (el objeto, no la manija) con que la pidió. `preparar` recibe ese
+recurso desde la llamada y, al guardar la imagen, anota los dos números
+(`DUENO_PROCESO`, `DUENO_RECURSO`).
+- `tareas` avisa al finalizar cada proceso (`proceso_terminado(id)`, en
+  `Proceso::finalizar`, después de cerrar sus manijas) y `objetos` al cerrarse
+  la última manija de cada recurso (`recurso_cerrado(id)`, en
+  `Recurso::al_cerrar_ultima_manija`). Los dos solo comparan con el dueño y,
+  si es él, despiertan al hilo del núcleo «hibernacion»; no duermen ni toman
+  candados que duerman.
+- El hilo «hibernacion» (`hilo_vigia`) se crea la primera vez que se prepara
+  una imagen (si no se puede crear, `preparar` falla antes de congelar
+  nada). Al despertar (`revisar_dueno`), si hay imagen, no hay `ENTRAR` ni
+  `APAGAR` en curso, y el proceso dueño terminó o el recurso quedó sin
+  manijas, la cancela como `CANCELAR` (libera el depósito y el buzón,
+  descongela y entrega `REANUDADO`) y escribe en el registro, como error, el
+  nombre y el id del proceso, la imagen y el motivo.
+- Al guardar la imagen se revisa una vez enseguida: si el dueño ya había
+  cerrado el recurso desde otro hilo mientras se preparaba, se cancela.
+- Una manija del mismo recurso en otro proceso (duplicada o transferida)
+  mantiene vivo el recurso: entonces solo la muerte del proceso dueño cancela.
+  Con el recurso raíz (que nunca queda sin manijas) también.
+- Si `ENTRAR` o `APAGAR` vuelven con error, la imagen vuelve a quedar a cargo
+  del hilo (se revisa enseguida).
 
 ### Cargador (`arranque/src/hibernacion.rs`)
 `hibernacion::intentar` corre al principio de `arrancar`, después de la
@@ -219,9 +249,10 @@ restaura ni se arranca normal.
   reinicio de respaldo se pierden hasta el próximo arranque normal.
 - La IOMMU se vuelve a encender solo al restaurar; tras una suspensión a RAM
   (S3) sigue sin hacerse (falta en `energia`).
-- Falta cancelar sola la imagen si el programa que la tomó termina sin
-  `HibernacionTerminar`: hoy los procesos quedan congelados hasta que otro
-  programa con el recurso cancele.
+- Cancelación automática: la hacen `revisar_dueno` y su hilo. Toda vía nueva
+  por la que un proceso deje de existir sin pasar por `Proceso::finalizar`, o
+  todo tipo de recurso que no avise al cerrarse, deja una imagen sin dueño y
+  los procesos congelados.
 - Los manejadores de modo usuario reciben `REANUDADO` pero no saben si fue
   S3 o S4; tras S4 el firmware reinició todos los aparatos.
 - La firma de hardware de la FACS cambia cuando cambia el hardware o la
@@ -234,6 +265,16 @@ hibernar)» (`usuario/inicio/src/pruebas/hibernacion.rs`), nunca pide
 - Rechazos: leer y cancelar sin imagen (`EstadoIncorrecto`), modo 9
   (`ArgumentoInvalido`), capacidad 0 (`NoEncontrado`), partición de 1 MiB
   (`FueraDeRango`) y un recurso sin la parte `Hibernacion` (`SinDerechos`).
+- Cancelación automática por recurso: `inicio` prepara con un recurso
+  propio y cierra su única manija; el núcleo debe cancelar en menos de 3 s
+  (`HibernacionLeer` con otro recurso da `EstadoIncorrecto`) y el hijo en
+  bucle volver a correr.
+- Cancelación automática por proceso: un hijo de código de máquina
+  (`programas::preparar_hibernacion`) recibe un recurso y la manija del
+  proceso de `inicio` (que no se congela), prepara y sale sin terminar; debe
+  haber recibido `TOMADA`, el núcleo debe cancelar en menos de 3 s y el hijo
+  en bucle volver a correr. En ambas, si el núcleo no cancela, la prueba
+  cancela ella misma y lo da por falla.
 - Instantánea: un hijo en bucle; `HibernacionPreparar` con capacidad
   enorme; el hijo debe quedar suspendido; se lee el encabezado y se valida
   con `comun::hibernacion`, coincide con `InfoHibernacion`; se lee el índice
@@ -241,8 +282,9 @@ hibernar)» (`usuario/inicio/src/pruebas/hibernacion.rs`), nunca pide
   leer en el final da 0; `CANCELAR`; el hijo vuelve a correr y leer da
   `EstadoIncorrecto`.
 
-Por probar en la máquina real cuando exista el programa que escribe: una
-hibernación completa con S4 y una restauración, con el botón de encendido
+Por probar en la máquina real cuando haya una partición de hibernación (el
+programa que escribe es [hibernar](hibernar.md)): una hibernación completa
+con S4 y una restauración, con el botón de encendido
 y con el firmware cambiado entre medio (no debe restaurarse).
 
 Fecha de esta declaración: 2026-12-20.

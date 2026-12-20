@@ -76,6 +76,8 @@ struct Servicio {
     ultima_actividad: Instante,
     /// Ya se actuó por inactividad en este período sin actividad.
     actuo_por_inactividad: bool,
+    /// Conexión con el servicio `hibernar` (`orden::HIBERNADOR`).
+    hibernador: Option<hibernar::Cliente>,
 }
 
 fn principal(mut inicio: Inicio) -> i64 {
@@ -112,6 +114,7 @@ fn principal(mut inicio: Inicio) -> i64 {
         siguiente_inhibicion: 1,
         ultima_actividad: Instante::ahora(),
         actuo_por_inactividad: false,
+        hibernador: None,
     };
     servicio.clientes.push(control);
     match servicio.energia.evento_energia() {
@@ -400,6 +403,19 @@ impl Servicio {
                     self.avisar(aviso::ACCION, de_donde, que);
                     Err(self.energia.reiniciar())
                 }
+                _ if self.config.estado_suspension == 4 && self.hibernador.is_some() => {
+                    // Hibernar: el servicio `hibernar` responde al aceptar y
+                    // hiberna después; este ciclo sigue y da su conformidad
+                    // al aviso `SUSPENDIENDO` en su siguiente lectura de
+                    // eventos.
+                    self.avisar(aviso::ACCION, de_donde, que);
+                    let resultado = match &self.hibernador {
+                        Some(h) => h.hibernar(),
+                        None => Err(Error::NoEncontrado),
+                    };
+                    self.actividad();
+                    resultado
+                }
                 _ => {
                     self.avisar(aviso::ACCION, de_donde, que);
                     let peticion = Suspension {
@@ -480,7 +496,7 @@ impl Servicio {
             return (Err(Error::FormatoInvalido), Vec::new());
         };
         let mut manijas = peticion.manijas;
-        let con_manija = matches!(orden_pedida, orden::INHIBIR | orden::SUSCRIBIR | orden::CONECTAR);
+        let con_manija = matches!(orden_pedida, orden::INHIBIR | orden::SUSCRIBIR | orden::CONECTAR | orden::HIBERNADOR);
         if con_manija != (manijas.len() == 1) {
             return (Err(Error::ArgumentoInvalido), Vec::new());
         }
@@ -514,6 +530,15 @@ impl Servicio {
                     self.siguiente_inhibicion += 1;
                     self.inhibiciones.push(Inhibicion { id, que: a, extremo: recibida.manija });
                     Ok(id)
+                }
+            }
+            orden::HIBERNADOR => {
+                let recibida = manijas.remove(0);
+                if recibida.tipo != Some(TipoObjeto::Canal) {
+                    Err(Error::TipoIncorrecto)
+                } else {
+                    self.hibernador = Some(hibernar::Cliente::nuevo(Canal::desde_manija(recibida.manija)));
+                    Ok(0)
                 }
             }
             orden::SUSCRIBIR | orden::CONECTAR => {

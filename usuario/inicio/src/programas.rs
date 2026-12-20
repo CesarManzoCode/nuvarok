@@ -91,6 +91,33 @@ pub fn memoria_hijo(pagina: u64, cow: u64) -> Codigo {
     c
 }
 
+/// Disposición de la página de datos de `preparar_hibernacion`.
+pub mod hibernacion_hijo {
+    /// La manija del recurso de hibernación en el hijo (u64).
+    pub const RECURSO: u64 = 0;
+    /// `PeticionHibernacion` (24 bytes).
+    pub const PETICION: u64 = 8;
+    /// `InfoHibernacion` que deja el núcleo (56 bytes).
+    pub const INFO: u64 = 64;
+    /// El arreglo de manijas de procesos que no se congelan (u32 cada una).
+    pub const PROCESOS: u64 = 128;
+}
+
+/// Llama `HibernacionPreparar` con el recurso y la petición de la página de
+/// datos en `datos` (ver `hibernacion_hijo`) y sale con su resultado, sin
+/// terminar la imagen: el núcleo debe cancelarla sola al morir el proceso.
+pub fn preparar_hibernacion(datos: u64) -> Codigo {
+    let mut c = Codigo::nuevo();
+    c.mov_imm(Reg::R11, datos + hibernacion_hijo::RECURSO);
+    c.mov_reg_mem(Reg::Rdi, Reg::R11, 0);
+    c.mov_imm(Reg::Rsi, datos + hibernacion_hijo::PETICION);
+    c.mov_imm(Reg::Rdx, datos + hibernacion_hijo::INFO);
+    c.mov_imm(Reg::Rax, Llamada::HibernacionPreparar.numero());
+    c.syscall();
+    c.salir_con_rax();
+    c
+}
+
 /// Crea un objeto de memoria de `bytes` y lo confirma; sale con el resultado
 /// de la confirmación (0 o menos el código del error).
 pub fn confirmar_memoria(bytes: u64) -> Codigo {

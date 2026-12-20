@@ -180,6 +180,8 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Volcado de memoria del fallo del núcleo, entregado a `inicio` en el arranque siguiente (`volcado`, I-022)
 - [x] Anfitrión de manejadores: `disco`, `usb`, `red` y `sonido` exponen su servicio como `servir` y los que comparten grupo de aislamiento corren juntos en `anfitrion.elf`, que es el único dueño del grupo; el administrador acepta conexiones del mismo dueño; da a `usb` su conexión con `red` cuando corren juntos (`anfitrion`, I-012, E-045, E-046); compila, sin probar en la máquina real
 - [x] Red por el celular Samsung (RNDIS por USB, `04e8:6864`): clase `rndis` en el servicio `usb` que registra su interfaz en el servicio `red`, y sección de pruebas en `inicio` (DHCP y ping a la puerta de enlace); `usb` recibe su conexión con `red` del anfitrión (si comparten proceso) o de `inicio` (`usb`, `red`, `anfitrion`, `inicio`, I-031, E-042, E-043); compila, sin probar con el celular
+- [x] Programa que escribe la imagen de hibernación en la partición GPT de hibernación de Nuvarok y entra a S4, con orden de hibernar por canal para `politica-energia` (`ESTADO_SUSPENSION` = 4, orden `HIBERNADOR`) (`hibernar`, I-024); en la máquina de César no hay partición: sin probar una hibernación real
+- [x] Cancelación automática de la imagen de hibernación si el proceso que la preparó termina o cierra su recurso sin terminarla (`hibernacion`, I-024); probada en `inicio` con un hijo y con el recurso
 
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU
