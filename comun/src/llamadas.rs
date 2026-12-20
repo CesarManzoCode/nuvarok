@@ -714,10 +714,30 @@ pub enum Llamada {
     /// avisos de aparatos (paquetes `paquete::APARATO`). La suscripción dura lo
     /// que dura el puerto.
     AparatoEventos = 241,
+
+    // --- Errores de hardware (memoria, MCA y PCIe) ---------------------------------
+    /// (recurso, *ContadoresErrores) -> 0. Contadores de errores de memoria
+    /// (por canal y DIMM), de los demás bancos de machine check y de PCIe (AER),
+    /// y si la memoria tiene ECC. Pide un recurso `ErroresHardware`.
+    ErroresContadores = 248,
+    /// (recurso, puerto, clave) -> generación actual. Suscribe el puerto a los
+    /// avisos de errores de memoria y de machine check (`paquete::ERROR_MEMORIA`).
+    /// La suscripción dura lo que dura el puerto.
+    ErroresSuscribir = 249,
+    /// (recurso, dirección, *EstadoAer) -> 0. Estado de los errores de PCIe
+    /// (AER) de la función con esa dirección (como `InfoAparato::direccion`).
+    /// `NoEncontrado` si no está en el registro de funciones.
+    ErroresAer = 250,
+    /// (aparato, puerto, clave) -> generación actual. El dueño de un aparato
+    /// suscribe un puerto (`ESCRIBIR`) a los errores de PCIe de su aparato
+    /// (`paquete::APARATO` con `evento_aparato::ERROR_CORREGIBLE`,
+    /// `ERROR_NO_CORREGIBLE` y `RECUPERACION`). Pide `LEER` sobre el aparato.
+    /// Dura lo que dura la entrega.
+    AparatoErrores = 251,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 242;
+pub const CANTIDAD_LLAMADAS: usize = 252;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -914,6 +934,8 @@ pub enum TipoRecurso {
     Pantalla = 11,
     /// Variables de UEFI (NVRAM): `EfiVariable*`.
     VariablesEfi = 12,
+    /// Errores de hardware: `ErroresContadores`, `ErroresSuscribir`, `ErroresAer`.
+    ErroresHardware = 14,
 }
 
 /// GUID de proveedor de una variable de UEFI, con la disposición de
@@ -1170,6 +1192,147 @@ pub mod paquete {
     /// `datos[2]` = fabricante | aparato << 16 | detalle << 32; `datos[3]` =
     /// identificador del proceso (`ENTREGADO`, `SOLTADO`) o 0.
     pub const APARATO: u32 = 9;
+    /// Error de memoria o de otro banco de machine check (`ErroresSuscribir`):
+    /// `datos[0]` = `error_memoria::*` (clase) | banco << 8 | canal << 16 |
+    /// DIMM << 24 | CPU << 32 | HardwareID del bloque (de `MCA_IPID`) << 48
+    /// (canal y DIMM = `error_memoria::DESCONOCIDO` si no es de un controlador
+    /// de memoria o no se sabe); `datos[1]` = generación (crece de a uno: un
+    /// salto dice que se perdieron avisos); `datos[2]` = dirección física del
+    /// sistema, o `error_memoria::SIN_DIRECCION` si no se pudo traducir;
+    /// `datos[3]` = `MCA_STATUS` (o `MCA_DESTAT`) crudo.
+    pub const ERROR_MEMORIA: u32 = 10;
+}
+
+/// Errores de memoria y de machine check (`paquete::ERROR_MEMORIA`, `ContadoresErrores`).
+pub mod error_memoria {
+    /// Corregido por el hardware (ECC u otro mecanismo del bloque).
+    pub const CORREGIDO: u32 = 1;
+    /// Diferido: no corregible, pero el dato dañado quedó marcado y todavía no se usó.
+    pub const DIFERIDO: u32 = 2;
+    /// No corregido.
+    pub const NO_CORREGIDO: u32 = 3;
+    /// Canal o DIMM que no se sabe (o el error no es de memoria).
+    pub const DESCONOCIDO: u8 = 0xFF;
+    /// `datos[2]` cuando la dirección no se pudo traducir a física del sistema.
+    pub const SIN_DIRECCION: u64 = u64::MAX;
+    /// `ContadoresErrores::ecc`: todavía no se sabe.
+    pub const ECC_DESCONOCIDO: u32 = 0;
+    /// La memoria no tiene ECC: sus errores no se detectan ni se corrigen.
+    pub const ECC_NO: u32 = 1;
+    /// Todos los canales en uso tienen ECC.
+    pub const ECC_SI: u32 = 2;
+    /// Algunos canales en uso tienen ECC y otros no.
+    pub const ECC_PARCIAL: u32 = 3;
+    /// Canales de memoria que se cuentan como mucho.
+    pub const MAX_CANALES: usize = 8;
+    /// DIMM por canal que se cuentan (selector de chip / 2).
+    pub const DIMM_POR_CANAL: usize = 2;
+}
+
+/// Contadores de un canal de memoria (controlador UMC).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ContadorCanal {
+    /// Errores corregidos, diferidos y no corregidos por DIMM.
+    pub corregidos: [u64; error_memoria::DIMM_POR_CANAL],
+    pub diferidos: [u64; error_memoria::DIMM_POR_CANAL],
+    pub no_corregidos: [u64; error_memoria::DIMM_POR_CANAL],
+    /// Errores del canal sin DIMM conocido.
+    pub sin_dimm: u64,
+    /// Dirección del último error: física del sistema (o `SIN_DIRECCION`) y
+    /// la normalizada del controlador.
+    pub ultima_direccion: u64,
+    pub ultima_normalizada: u64,
+    /// 1 si el canal está en uso, 1 en `ecc` si tiene ECC habilitado.
+    pub en_uso: u8,
+    pub ecc: u8,
+    pub _relleno: [u8; 6],
+}
+
+/// Contadores de errores de hardware (`ErroresContadores`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ContadoresErrores {
+    /// `error_memoria::ECC_*`.
+    pub ecc: u32,
+    /// Canales de memoria vistos (por los bancos del controlador de memoria).
+    pub canales: u32,
+    /// Bancos de machine check por CPU y 1 si el procesador tiene SMCA.
+    pub bancos: u32,
+    pub smca: u32,
+    /// CPU con la vigilancia de machine check configurada.
+    pub cpus_configuradas: u32,
+    /// 1 si hay interrupción de umbral y de errores diferidos (si no, solo sondeo).
+    pub interrupcion_mca: u32,
+    pub canal: [ContadorCanal; error_memoria::MAX_CANALES],
+    /// Errores de los demás bancos (caché, núcleo, tejido…).
+    pub otros_corregidos: u64,
+    pub otros_diferidos: u64,
+    pub otros_no_corregidos: u64,
+    /// Sondeos hechos, interrupciones de umbral o diferidos recibidas y
+    /// registros perdidos por cola llena.
+    pub sondeos: u64,
+    pub interrupciones: u64,
+    pub perdidos: u64,
+    /// Generación del último aviso `ERROR_MEMORIA`.
+    pub generacion: u64,
+    /// PCIe (AER): puertos raíz atendidos por el núcleo, errores y recuperaciones.
+    pub puertos_aer: u32,
+    /// 1 si el firmware cedió el control de AER (`_OSC`) en al menos un puente raíz.
+    pub aer_nativo: u32,
+    pub aer_corregibles: u64,
+    pub aer_no_fatales: u64,
+    pub aer_fatales: u64,
+    pub aer_recuperados: u64,
+    pub aer_perdidos: u64,
+}
+
+/// `EstadoAer::interrupcion`.
+pub mod interrupcion_aer {
+    /// La función no es un puerto raíz atendido (sus errores llegan por su puerto).
+    pub const NINGUNA: u8 = 0;
+    pub const MSI: u8 = 1;
+    pub const MSIX: u8 = 2;
+    /// Puerto raíz sin interrupción: se revisa periódicamente.
+    pub const SONDEO: u8 = 3;
+}
+
+/// Estado de los errores de PCIe de una función (`ErroresAer`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EstadoAer {
+    pub direccion: u32,
+    /// 1 si tiene la capacidad AER.
+    pub presente: u8,
+    /// Tipo de puerto PCIe (bits 7:4 de sus capacidades PCIe).
+    pub tipo_puerto: u8,
+    /// 1 si el núcleo atiende sus errores (el firmware le cedió AER a su puente raíz).
+    pub nativo: u8,
+    /// `interrupcion_aer::*` (solo para puertos raíz).
+    pub interrupcion: u8,
+    /// Registros actuales de la capacidad AER.
+    pub no_corregibles: u32,
+    pub mascara_no_corregibles: u32,
+    pub severidad: u32,
+    pub corregibles: u32,
+    pub mascara_corregibles: u32,
+    pub control: u32,
+    /// Solo puertos raíz: comando, estado e identificador de origen.
+    pub raiz_comando: u32,
+    pub raiz_estado: u32,
+    pub fuente: u32,
+    /// Estado del aparato (capacidad PCIe +0x0A).
+    pub estado_aparato: u32,
+    pub cabecera: [u32; 4],
+    /// Lo último que el núcleo leyó y limpió.
+    pub ultimo_corregible: u32,
+    pub ultimo_no_corregible: u32,
+    pub ultima_cabecera: [u32; 4],
+    pub corregibles_vistos: u64,
+    pub no_fatales_vistos: u64,
+    pub fatales_vistos: u64,
+    pub recuperaciones: u64,
+    pub perdidas: u64,
 }
 
 /// Avisos de aparatos (`paquete::APARATO`).
@@ -1192,6 +1355,17 @@ pub mod evento_aparato {
     pub const DESCONOCIDO: u32 = 6;
     /// Dejó de responder una función desconocida avisada antes.
     pub const DESCONOCIDO_RETIRADO: u32 = 7;
+    /// Error de PCIe corregido por el enlace (AER): detalle = bits del estado
+    /// de errores corregibles que se leyeron y limpiaron.
+    pub const ERROR_CORREGIBLE: u32 = 8;
+    /// Error de PCIe no corregible (AER): detalle = bits del estado de errores
+    /// no corregibles. `datos[3]` = proceso dueño (o 0) | 1 << 63 si es fatal.
+    /// Uno fatal sigue con el reinicio del enlace y `RECUPERACION`.
+    pub const ERROR_NO_CORREGIBLE: u32 = 9;
+    /// Resultado del reinicio del enlace tras un error fatal: detalle 1 = la
+    /// función volvió (con la configuración del arranque; si estaba entregada,
+    /// sus interrupciones se revocaron), 0 = se perdió (no responde).
+    pub const RECUPERACION: u32 = 10;
 }
 
 /// Paquete de un puerto.

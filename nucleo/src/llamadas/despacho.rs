@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
-use super::{aparatos, avisos, comunicacion, efi, energia, medicion, memoria, objetos, tareas, tiempo, virtualizacion};
+use super::{aparatos, avisos, comunicacion, efi, energia, errores, medicion, memoria, objetos, tareas, tiempo, virtualizacion};
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion, PorCpu};
 
 /// Llamadas atendidas por cada CPU.
@@ -203,6 +203,10 @@ tabla_de_llamadas! {
     ProcesoCargar => tareas::proceso_cargar,
     ProcesoDarManija => tareas::proceso_dar_manija,
     AparatoEventos => aparatos::aparato_eventos,
+    ErroresContadores => errores::errores_contadores,
+    ErroresSuscribir => errores::errores_suscribir,
+    ErroresAer => errores::errores_aer,
+    AparatoErrores => errores::aparato_errores,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

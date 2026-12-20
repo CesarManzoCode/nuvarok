@@ -22,7 +22,7 @@ use comun::llamadas::{
     InfoEnergia, InfoGrupo, InfoHilo, InfoManija, InfoPantalla, InfoProceso, InfoRegion, Instante,
     MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria, OperacionPaginador,
     PlataformaInterrupcion, PoliticaFrecuencia, RegistrosDepuracion, RegistrosGenerales,
-    SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad, GuidEfi, InfoVariablesEfi,
+    SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad, GuidEfi, InfoVariablesEfi, ContadoresErrores, EstadoAer,
 };
 
 use crate::llamada::{self, Bruta, Error};
@@ -1083,6 +1083,13 @@ impl Aparato {
         llamada::aparato_bus_maestro(self.en_bruto(), habilitar)
     }
 
+    /// Suscribe el puerto a los errores de PCIe de este aparato
+    /// (`paquete::APARATO` con `ERROR_CORREGIBLE`, `ERROR_NO_CORREGIBLE` y
+    /// `RECUPERACION`; `datos[1]` = secuencia propia desde 1). Dura lo que la entrega.
+    pub fn suscribir_errores(&self, puerto: &Puerto, clave: u64) -> Result<u64, Error> {
+        llamada::aparato_errores(self.en_bruto(), puerto.en_bruto(), clave)
+    }
+
     /// Reinicia el aparato.
     pub fn reiniciar(&self) -> Result<(), Error> {
         llamada::aparato_reiniciar(self.en_bruto())
@@ -1257,6 +1264,21 @@ impl Recurso {
     /// Espacio del almacén de variables de UEFI para variables con `atributos`.
     pub fn variables_efi_info(&self, atributos: u32) -> Result<InfoVariablesEfi, Error> {
         llamada::efi_variables_info(self.en_bruto(), atributos)
+    }
+
+    /// Contadores de errores de hardware (recurso `ErroresHardware`).
+    pub fn contadores_errores(&self) -> Result<ContadoresErrores, Error> {
+        llamada::errores_contadores(self.en_bruto())
+    }
+
+    /// Suscribe el puerto a los avisos `ERROR_MEMORIA`. Devuelve la generación actual.
+    pub fn suscribir_errores(&self, puerto: &Puerto, clave: u64) -> Result<u64, Error> {
+        llamada::errores_suscribir(self.en_bruto(), puerto.en_bruto(), clave)
+    }
+
+    /// Estado de los errores de PCIe (AER) de la función con esa dirección.
+    pub fn estado_aer(&self, direccion: u32) -> Result<EstadoAer, Error> {
+        llamada::errores_aer(self.en_bruto(), direccion)
     }
 
     /// Deriva un recurso con solo una parte del raíz.

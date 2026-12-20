@@ -7,6 +7,7 @@ pub mod avisos;
 pub mod comunicacion;
 pub mod dinamico;
 pub mod efi;
+pub mod errores;
 pub mod excepciones;
 pub mod fat;
 pub mod huesped;

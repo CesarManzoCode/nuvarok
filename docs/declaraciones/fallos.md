@@ -89,7 +89,8 @@ ciegas. Investigación base: [I-014](../investigacion/externa/I-014.md).
 | `escribir_cadena(w, rip, rsp, rbp, cpu)`, `leer_memoria_nucleo`, `describir_region`, `es_texto_nucleo`, `escribir_rflags` | Para el depurador del núcleo: lo mismo que usa la pantalla de fallo, sin memoria dinámica ni candados |
 | `vigilante::tras_parada()` | Tras una parada del depurador, da a todas las CPU por vistas; el vigilante no revisa mientras `depurador::en_parada()` |
 | `simbolos::direccion_de(nombre)` | Dirección del símbolo con ese nombre legible o crudo (recorre la tabla; sin memoria dinámica) |
-| `machine_check(&mut MarcoInterrupcion)` | Manejador del vector 18; no vuelve si es fatal |
+| `machine_check(&mut MarcoInterrupcion)` | Manejador del vector 18; no vuelve si es fatal. CR4.MCE lo pone `errores` en cada CPU al iniciar (antes nadie lo ponía) |
+| `nombre_bloque(ipid)`, `escribir_codigo_error(w, código)` (`pub(crate)`) | Nombre del bloque SMCA de un banco y texto del código de error de MCA; los usa también `errores` para registrar los corregidos y diferidos |
 | `bloqueo_candado(direccion: usize, duena: u32) -> !` | Lo llama `sinc::Candado` tras 5 s o al tomarse dos veces en la misma CPU |
 | `fallo_nucleo(&MarcoInterrupcion, &str) -> !` | Fallo del núcleo con el marco del procesador |
 | `fallo_de_programa(&Arc<Hilo>, &MarcoInterrupcion, &Excepcion)` | Muestra el fallo de un programa |

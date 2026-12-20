@@ -3,7 +3,7 @@ id: cpu
 tipo: declaracion
 capa: base
 codigo: nucleo/src/cpu/
-depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas]
+depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas, aparatos, errores]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: [E-008]
 zonas_protegidas:
@@ -66,7 +66,7 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
 `habilitar_interrupciones` (`unsafe`), `detener`, `habilitar_y_detener`,
 `pausa`, `invlpg`, `invpcid`, `wbinvd`, `stac`/`clac`, `lfence`, `mfence`,
 `rdrand64`/`rdseed64`. Constantes de MSR y de bits en `msr`, `efer`, `cr0`,
-`cr4`, `rflags`, `tipo_invpcid`.
+`cr4` (con `MCE`, que pone `errores` en cada CPU), `rflags`, `tipo_invpcid`.
 
 ### `caracteristicas`
 - `detectar()` una sola vez; `caracteristicas()` / `intentar_caracteristicas()`;
@@ -146,7 +146,9 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
   0xE0 → `reloj::temporizadores::interrupcion`; 0xF0 solo marca
   `reprogramar_pendiente`; 0xF1 lo registra `memoria`; 0xF2 llamada remota;
   0xF3 parada; 0xF4 no hace nada (fuerza el paso por
-  `tareas::al_volver_a_usuario`); 0xFE registra el error del APIC; 0xFF sin
+  `tareas::al_volver_a_usuario`); 0xF5 (`VECTOR_ERRORES_PCIE`) →
+  `aparatos::errores_pcie::interrupcion`; 0xF6 (`VECTOR_ERRORES_MCA`) →
+  `errores::interrupcion`; 0xFE registra el error del APIC; 0xFF sin
   EOI; 0x30..0xDF manejadores registrados. EOI después del manejador.
 - `reservar_vector() -> Result<u8>`, `liberar_vector(u8)`,
   `registrar(vector, fn(&mut MarcoInterrupcion, usize), dato) -> Result<()>`,
@@ -190,6 +192,10 @@ según las NMI locales de la MADT, TPR 0), `enmascarar_pic()`, `eoi()`,
 `enviar_nmi_todas_excepto_yo`, `enviar_init`, `enviar_sipi`, y el temporizador
 en bruto: `temporizador_una_vez(cuenta)`, `temporizador_detener()`,
 `temporizador_cuenta_actual()`, `temporizador_divisor(1..=128)`.
+LVT extendidas de AMD (registro 0x400, LVT `n` en 0x500 + 0x10·n):
+`lvt_extendidas()` (0 sin CPUID 0x80000001 ECX bit 3), `leer_lvt_extendida(n)`
+y `programar_lvt_extendida(n, vector)`, que se niega (`false`) si la LVT ya
+está desenmascarada con otro vector; las usa `errores` en cada CPU.
 
 ### `ipi`
 `llamar_en(&MascaraCpus, fn(usize), dato, esperar)` con casilla por CPU (sin

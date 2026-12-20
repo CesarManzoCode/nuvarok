@@ -3,7 +3,7 @@ id: llamadas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
-depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas]
+depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, errores, aparatos]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: [E-024]
 zonas_protegidas:
@@ -95,6 +95,11 @@ su código ([D-035](../decisiones/D-035.md)).
   `NombreVariableEfi` (largo en unidades UTF-16, sin el 0 final), y nombre y
   datos se copian al núcleo antes de llamar a `efi` (declaración `efi`).
   Escribir mira el largo contra `variable_efi::MAX_DATOS` antes de copiar.
+- `errores.rs`: `ErroresContadores` (248), `ErroresSuscribir` (249; puerto
+  con `ESCRIBIR`; generación sin el bit 63) y `ErroresAer` (250), que exigen
+  el recurso `ErroresHardware` antes de leer nada de usuario, y
+  `AparatoErrores` (251; aparato con `LEER`, puerto con `ESCRIBIR`).
+  Detalle en las declaraciones `errores` y `aparatos`.
 
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
