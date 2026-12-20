@@ -3,7 +3,7 @@ id: avisos
 tipo: declaracion
 capa: base
 codigo: nucleo/src/avisos/
-depende_de: [nucleo, cpu, sinc, tareas, memoria, objetos, llamadas, fallos]
+depende_de: [nucleo, cpu, sinc, tareas, memoria, objetos, llamadas, fallos, depurador]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -140,6 +140,12 @@ Los cuerpos de las funciones mientras cumplan estos contratos;
 - Un punto de datos del huésped sobre una dirección de usuario se dispararía
   también en el núcleo: por eso los registros de depuración solo están
   cargados mientras corre el huésped y `tareas` los descarga al cambiar de hilo.
+- Los registros de depuración son del núcleo (puntos de hardware del
+  `depurador`): al cargar los del huésped se llama a
+  `depurador::prestar_registros()` y al descargarlos a
+  `depurador::devolver_registros()`, que vuelve a cargar los del núcleo.
+  Mientras corre el huésped, los puntos de hardware del núcleo no valen en
+  esa CPU.
 - Suposiciones sobre otras piezas: `Hilo::{id, avisos, huesped,
   canales_excepcion, proceso, estado, cpu_actual, terminacion_pedida,
   detenido_en_excepcion}` (esta última visible para todo el núcleo);

@@ -136,8 +136,10 @@ impl Default for EstadoHuespedHilo {
     }
 }
 
-/// Carga DR0..DR3, DR6 y DR7.
+/// Carga DR0..DR3, DR6 y DR7. Los registros de depuración son del núcleo
+/// (sus puntos de parada) y el huésped los toma prestados mientras corre.
 fn cargar_depuracion(registros: &RegistrosDepuracion) {
+    crate::depurador::prestar_registros();
     // SEGURIDAD: escribir registros de depuración en anillo 0 no toca
     // memoria. DR7 se apaga primero para no armar un punto a medias, y los
     // valores se validaron en `validar_depuracion` (direcciones de usuario
@@ -153,7 +155,8 @@ fn cargar_depuracion(registros: &RegistrosDepuracion) {
     }
 }
 
-/// Apaga todos los puntos de depuración y limpia DR6.
+/// Apaga todos los puntos de depuración del huésped, limpia DR6 y devuelve los
+/// registros al núcleo.
 fn limpiar_depuracion() {
     // SEGURIDAD: escribir DR7 con solo el bit reservado apaga todos los
     // puntos; DR6 vuelve a su valor sin eventos. No toca memoria.
@@ -161,6 +164,8 @@ fn limpiar_depuracion() {
         asm!("mov dr7, {}", in(reg) DR7_RESERVADO, options(nomem, nostack, preserves_flags));
         asm!("mov dr6, {}", in(reg) DR6_LIMPIO, options(nomem, nostack, preserves_flags));
     }
+    // Vuelven a cargarse los puntos de parada del núcleo, si hay.
+    crate::depurador::devolver_registros();
 }
 
 fn leer_dr6() -> u64 {

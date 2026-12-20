@@ -75,6 +75,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `efi.rs` | `efi` | servicios de ejecución de UEFI: `ResetSystem` como respaldo del reinicio y del apagado, y variables del firmware (NVRAM) |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
+| `depurador/` | `depurador` | paradas con monitor mínimo o gdb remoto por el serie, puntos de parada de software y de hardware, paso a paso |
 | `programas/` | `programas` | carga del primer programa y paquete de arranque |
 | `azar.rs` | `azar` | generador aleatorio criptográfico |
 | `virtualizacion/` | `virtualizacion` | AMD-V con tablas anidadas |
@@ -125,7 +126,7 @@ todavía no tienen declaración propia. Los nombres son exactos.
   - `llamadas/memoria.rs`: `Memoria*`, `Espacio*`, `Paginador*`, `PaginaTiempo`, `ProcesoLeerMemoria`, `ProcesoEscribirMemoria`.
   - `llamadas/aparatos.rs`: `Aparato*`, `DominioFijar`, `Interrupcion*`, `PuertosEs`, `PantallaObtener`, `Acpi*`.
   - `llamadas/energia.rs`: `Energia*`.
-  - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`.
+  - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`, `DepuradorProbar`.
   - `llamadas/virtualizacion.rs`: `Maquina*`, `ProcesadorVirtual*`.
   - `llamadas/efi.rs`: `EfiVariable*`, `EfiVariablesInfo`.
 - `llamadas::despachar(&mut MarcoInterrupcion)` (en `llamadas/despacho.rs`): si el hilo
@@ -194,7 +195,9 @@ todavía no tienen declaración propia. Los nombres son exactos.
 
 ### Fallos (`nucleo/src/fallos/`)
 - `fallos::excepcion(&mut MarcoInterrupcion)`: excepción del procesador que no es fallo de página;
-  si vino de usuario, la pasa a `avisos::excepcion_de_usuario`; si vino del núcleo, `fallo_nucleo`.
+  primero `depurador::excepcion` (sus #DB y #BP); si no es suya y vino de usuario, la pasa a
+  `avisos::excepcion_de_usuario`; si vino del núcleo, `fallo_nucleo`.
+- `fallos::nmi` entrega la NMI de pausa a `depurador::en_pausa`.
 - `fallos::nmi`, `fallos::machine_check`, `fallos::bloqueo_candado(direccion, cpu) -> !`,
   `fallos::fallo_nucleo(&MarcoInterrupcion, &str) -> !`, `fallos::fallo_de_programa(&Arc<Hilo>, &MarcoInterrupcion, &Excepcion)`,
   `#[panic_handler]`.

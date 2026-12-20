@@ -1,5 +1,6 @@
 //! Mediciones: sistema y CPU, contadores de rendimiento (PMU), trazas del
-//! núcleo, registro del núcleo, y bytes aleatorios.
+//! núcleo, registro del núcleo, puntos de parada del depurador del núcleo y
+//! bytes aleatorios.
 
 use alloc::format;
 use alloc::string::String;
@@ -23,6 +24,7 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
     informe.probar_con("MedicionesCpu (cada CPU)", |detalle| por_cpu(ctx, detalle));
     informe.probar("Contadores de rendimiento (instrucciones y ciclos)", || contadores(ctx));
     informe.probar("TrazaControlar y TrazaLeer", || trazas(ctx));
+    informe.probar("DepuradorProbar (puntos de parada del núcleo y paso a paso)", || depurador(ctx));
     informe.probar_con("RegistroLeer (registro del núcleo)", |detalle| registro(ctx, detalle));
     informe.probar("AzarObtener y AzarAgregar", azar);
 }
@@ -197,6 +199,57 @@ fn trazas(ctx: &Ctx) -> R {
     Ok(dice(
         format!("activó las categorías {:#x}, generó actividad, leyó cada CPU y desactivó", categorias),
         format!("{} bytes de eventos en {} CPU de {}", total, con_datos, ctx.cpus),
+    ))
+}
+
+fn depurador(ctx: &Ctx) -> R {
+    let p = ctx.raiz()?.depurador_probar().en("DepuradorProbar")?;
+    let modo = match p.modo {
+        0 => "apagado",
+        1 => "monitor",
+        2 => "gdb",
+        _ => "desconocido",
+    };
+    exigir(p.disparos_software == p.llamadas && p.restaurado == 1, || {
+        format!(
+            "punto de software: {} disparos en {} llamadas; byte original restaurado: {}",
+            p.disparos_software,
+            p.llamadas,
+            if p.restaurado == 1 { "sí" } else { "no" }
+        )
+    })?;
+    exigir(p.ranura != u32::MAX, || "no quedó ninguna ranura DR0..DR3 libre para los puntos de hardware".into())?;
+    exigir(p.disparos_ejecucion == p.llamadas, || {
+        format!("punto de hardware de ejecución: {} disparos en {} llamadas", p.disparos_ejecucion, p.llamadas)
+    })?;
+    exigir(p.disparos_escritura == p.escrituras, || {
+        format!("punto de hardware de escritura: {} disparos en {} escrituras", p.disparos_escritura, p.escrituras)
+    })?;
+    exigir(p.pasos >= p.pasos_esperados, || {
+        format!("paso a paso: {} pasos atrapados, se esperaban al menos {}", p.pasos, p.pasos_esperados)
+    })?;
+    exigir(p.resultado_con_puntos == p.resultado_esperado, || {
+        format!(
+            "la función con los puntos puestos dio {:#x} y sin ellos {:#x}",
+            p.resultado_con_puntos, p.resultado_esperado
+        )
+    })?;
+    Ok(dice(
+        "puso, disparó y quitó en el núcleo un int3, un punto de ejecución y uno de escritura, y siguió paso a paso; la máquina siguió",
+        format!(
+            "int3 {}/{}, ejecución {}/{} y escritura {}/{} en DR{}, {} pasos (mínimo {}), resultado igual con y sin puntos; depurador {}, puerto serie {}",
+            p.disparos_software,
+            p.llamadas,
+            p.disparos_ejecucion,
+            p.llamadas,
+            p.disparos_escritura,
+            p.escrituras,
+            p.ranura,
+            p.pasos,
+            p.pasos_esperados,
+            modo,
+            if p.serie == 1 { "presente" } else { "ausente" }
+        ),
     ))
 }
 

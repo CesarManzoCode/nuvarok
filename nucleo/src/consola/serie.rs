@@ -152,3 +152,34 @@ impl Serie {
         true
     }
 }
+
+/// Un byte recibido, si el UART tiene uno. Sin espera. Solo se llama con COM1
+/// detectado (sin UART el bus devolvería `0xFF` como dato listo).
+pub fn recibir() -> Option<u8> {
+    if leer(LSR) & LSR_DATO_LISTO != 0 {
+        Some(leer(THR_RBR_DLL))
+    } else {
+        None
+    }
+}
+
+/// Envía bytes tal cual, esperando con tope a que el transmisor se vacíe
+/// antes de cada uno. Devuelve `false` si una espera agotó el tope (el puerto
+/// está atascado o ausente). Solo se llama con COM1 detectado.
+pub fn enviar_crudo(bytes: &[u8]) -> bool {
+    for &byte in bytes {
+        let mut listo = false;
+        for _ in 0..TOPE_ESPERA {
+            if leer(LSR) & LSR_THR_VACIO != 0 {
+                listo = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !listo {
+            return false;
+        }
+        escribir(THR_RBR_DLL, byte);
+    }
+    true
+}

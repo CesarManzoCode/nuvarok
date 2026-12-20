@@ -121,7 +121,11 @@ por el código de salida del hijo.
   declaración `efi`.
 - `mediciones`: `MedicionesSistema`, `MedicionesCpu` de cada CPU, contadores
   de rendimiento (instrucciones y ciclos de un bucle conocido), trazas
-  (activar, leer cada CPU, desactivar), `RegistroLeer` separando cada entrada
+  (activar, leer cada CPU, desactivar), `DepuradorProbar` (int3, punto de
+  ejecución y de escritura del núcleo con sus disparos exactos, byte
+  original restaurado, al menos 10 pasos con TF y el mismo resultado con y
+  sin puntos; muestra el modo del depurador y si hay serie; declaración
+  `depurador`), `RegistroLeer` separando cada entrada
   con su formato y mostrando las últimas,
   `AzarObtener` y `AzarAgregar`.
 - `virtualizacion`: máquina virtual y procesador virtual que ejecuta `hlt`,
