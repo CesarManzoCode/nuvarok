@@ -3,7 +3,7 @@ id: tareas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/tareas/
-depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, fallos, medicion, llamadas, pila-sombra, seguridad]
+depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, hibernacion, fallos, medicion, llamadas, pila-sombra, seguridad]
 decisiones: [D-029, D-035, D-045]
 errores: [E-004, E-008, E-024]
 zonas_protegidas:
@@ -78,6 +78,10 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   que escala el peso de sus hilos. `terminar(codigo)` termina sus procesos y
   sus hijos. `procesos_de_todo()` da los procesos del grupo y de todos sus
   descendientes (la hibernación congela así los del grupo raíz).
+  `Proceso::finalizar`, después de cerrar las manijas, avisa a la hibernación
+  (`hibernacion::proceso_terminado`): si el proceso era el dueño de una imagen
+  sin terminar, el núcleo la cancela y descongela todo. El aviso solo compara
+  un número y despierta un hilo.
 
 ### Planificador (I-010, secciones 2 a 7)
 - Una cola por CPU con tres bandas: tiempo real (64 niveles, FIFO o

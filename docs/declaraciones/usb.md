@@ -362,6 +362,7 @@ conexión o desconexión).
 | `SUSCRIBIR` (2) | `mascara` (`ENTRADA` = teclas y ratón, `CONEXION` = conexiones) y una manija de canal | vacía; desde entonces, un `EventoUsb` por mensaje en ese canal |
 | `CONECTAR` (3) | una manija de canal | vacía; ese canal queda como otra conexión |
 | `REGISTRO` (4) | `desde` = número de línea | `total` = número de la línea siguiente, `cantidad` líneas y su texto (una por renglón); `restantes` = las que faltan |
+| `ENERGIA` (5) | — | 40 bytes tras la `Respuesta`: `biblioteca::energia::InformeEnergia` (suscrito, `SUSPENDIENDO` y `REANUDADO` recibidos, veces que volvió a tomar un controlador, veces que no pudo) |
 
 `EntradaUsb` (160 bytes): id, padre, controlador, tipo (controlador,
 aparato, concentrador), velocidad, nivel, ranura, puerto raíz, puerto,
@@ -377,8 +378,48 @@ de estar suscrito sin aviso.
 
 El cliente (`usb::Cliente`) envuelve las operaciones: `listar` (pide por
 páginas hasta tener `total`), `suscribir(mascara)` → `Suscripcion`
-(`esperar(plazo)`), `conectar` → otro `Cliente`, `registro(desde)`.
+(`esperar(plazo)`), `conectar` → otro `Cliente`, `registro(desde)`, `energia()`.
 `usb::nombre_tecla`, `nombre_velocidad` y `nombre_clase` dan texto.
+
+### Energía: dormir, hibernar y volver (`xhci/reanudar.rs`, `manejador.rs`)
+El servicio se suscribe a los eventos de energía con `biblioteca::energia`
+(un oyente `usb`; el proceso tiene una sola suscripción, que en el
+[anfitrion](anfitrion.md) se reparte entre sus manejadores) y el programa la
+pone en marcha con el recurso de energía de su mensaje inicial
+(`energia`, `papel::RECURSO`). Su evento se observa en el mismo puerto que las
+conexiones y las interrupciones (clave `1 << 31`). Sin el recurso el servicio
+corre igual y lo escribe completo: no sabrá cuándo reanudar. Lo que atiende:
+- **`SUSPENDIENDO`**: atiende lo que ya llegó (eventos y transferencias
+  terminadas), queda *quieto* (no sirve controladores: ni interrupciones, ni
+  cambios de puerto, ni los canales de las clases, que tocan el hardware; las
+  conexiones de clientes se siguen atendiendo porque no tocan el hardware) y
+  da su conformidad. **No detiene el controlador**: así, si la suspensión se
+  cancela, los aparatos siguen como estaban; si durmió de verdad,
+  `REANUDADO` lo ve en los registros.
+- **`REANUDADO`** (de S3, de S4, o por una suspensión o hibernación
+  cancelada: no se sabe cuál): sale de la quietud y, por cada controlador,
+  comprueba que conserva lo programado: `USBSTS` sin `HCH` ni errores,
+  `USBCMD.R/S`, `DCBAAP`, `CONFIG`, `ERSTBA`, `ERSTSZ` y `ERDP`.
+  - Si lo conserva: vuelve a pedir la interrupción (el aparato pierde su MSI
+    aunque lo demás siga) y marca para revisar los puertos conectados, con
+    cambio de conexión o con un aparato que ya no está.
+  - Si no: quita todos los aparatos **sin hablar con el controlador** (sus
+    manejadores reciben `desconectado`; los suscriptores, el evento de
+    desconexión; lo que estaba en vuelo se descarta), lo detiene y reinicia,
+    pone en ceros el DCBAA y los scratchpads, arma anillos de órdenes y de
+    eventos nuevos en la misma memoria de DMA, lo programa con interrupciones
+    nuevas y lo arranca; los puertos con algo conectado se enumeran otra vez
+    (suscriptores: evento de conexión; HID y RNDIS se levantan de nuevo).
+  Lo que pasó queda en el registro (`al reanudar: …`); si volvió a tomar un
+  controlador, además sale una línea por la consola; un fallo sale completo
+  (`ERROR …`). `ENERGIA` cuenta las reanudaciones, las retomas y los fallos.
+- **Una transferencia en vuelo no se da por buena.** `revisar_estado` da por
+  perdido a un controlador que aparece detenido (`HCH`) sin que se lo hayan
+  pedido: las órdenes y esperas fallan al instante con `Muerto` y el servicio
+  no sirve ese controlador hasta que `reanudar` lo devuelve a la vida.
+- **El traspaso de BIOS** (`USBLEGSUP`) no se repite aquí: lo hace el núcleo
+  después de restaurar una hibernación, antes de descongelar
+  (`quitar_controladores_del_firmware`).
 
 ### Registro
 Las últimas 600 líneas de lo que pasó (cada controlador, cada puerto, cada
@@ -468,6 +509,22 @@ la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
 - **Los búferes DMA de una transferencia cancelada o descartada se liberan
   después de que el controlador soltó el trabajo** (tras «Detener endpoint» o
   «Reiniciar endpoint»), nunca antes.
+- **Reanudar con aparatos USB reinicia todo lo que cuelga del controlador
+  que se perdió.** Un teclado o un ratón vuelven a aparecer como conexiones
+  nuevas (los suscriptores reciben desconexión y conexión), y el celular por
+  RNDIS vuelve a negociar y a registrar su interfaz en `red`. Lo que un
+  cliente tenía abierto con un aparato (una transferencia, un canal de
+  tramas) falla; no se retoma.
+- **Quieto no es detenido.** Entre `SUSPENDIENDO` y `REANUDADO` el controlador
+  sigue corriendo para el hardware (puede llenarse su anillo de eventos si un
+  ratón se mueve mientras tanto); al reanudar, el anillo se procesa o, si el
+  controlador se perdió, se rehace.
+- **Un proceso que oye la energía cambia el botón de encendido.** El núcleo
+  apaga en orden con el botón solo si nadie escucha los eventos de energía;
+  con el servicio suscrito basta que esté vivo `politica-energia` para
+  atender el botón, y si ese servicio no corre el botón no hace nada.
+- **No probado en la máquina real:** ninguna suspensión ni hibernación se ha
+  hecho con el servicio corriendo; esto es lo que hace el código.
 - **Aparatos no entregados por el administrador:** si el aparato xHCI no se
   entrega (por ejemplo porque otro grupo lo tiene), el servicio lo anota y
   sigue; el aparato queda sin atender.
@@ -491,6 +548,10 @@ Sección «USB (servicio en modo usuario)» de `inicio` (declaración
    con un aviso, cada tecla (nombre, estado, página y código HID,
    modificadores), cada movimiento del ratón y cada conexión; cuenta lo que
    llega. Que nadie toque nada no es un fallo: lo dice.
+
+5. Pregunta `ENERGIA` y comprueba que el servicio está suscrito a los eventos
+   de energía (`suscrito` = 1) y que no ha fallado ninguna reanudación
+   (`fallidos` = 0). Solo lee; ninguna prueba duerme ni hiberna la máquina.
 
 El lanzamiento le da, además, una conexión con el servicio `red` (canal
 `red`), obtenida con `conectar_canal` del servicio que la sección `red` dejó

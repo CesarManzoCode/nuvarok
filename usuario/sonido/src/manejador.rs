@@ -8,6 +8,7 @@
 use administrador::Cliente as ClienteAparatos;
 use biblioteca as nv;
 use nv::interfaz::{PLAZO_INFINITO, paquete};
+use crate::servicio::CLAVE_ENERGIA;
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, eprintln};
 
@@ -45,6 +46,7 @@ fn atender(s: &mut Servicio) -> i64 {
                 for p in paquetes {
                     match p.tipo {
                         paquete::INTERRUPCION if (1..16).contains(&p.clave) => s.atender_controlador(p.clave as usize - 1, true),
+                        paquete::SENAL if p.clave == CLAVE_ENERGIA => s.atender_energia(),
                         paquete::SENAL => s.atender_conexion(p.clave),
                         _ => {}
                     }

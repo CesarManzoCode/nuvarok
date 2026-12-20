@@ -36,11 +36,22 @@ const BYTES_MEDIDA: u64 = 8 << 20;
 struct Estado {
     /// Conexión de solo lectura: la que usan todas las pruebas.
     lectura: Option<Cliente>,
-    /// Conexión con todos los derechos: se guarda sin usarla (la tomará quien
-    /// escriba la imagen de hibernación).
-    _completa: Option<Cliente>,
+    /// Conexión con todos los derechos: no se usa aquí; de ella sale la
+    /// conexión que se le da al servicio `hibernar`.
+    completa: Option<Cliente>,
     discos: Vec<InfoDisco>,
     gpt: Vec<(u32, InfoGpt, Vec<InfoParticion>)>,
+}
+
+/// Las conexiones con el servicio de disco que quedan tras la sección. El
+/// proceso donde corre el servicio (el suyo, o el `anfitrion` si comparte grupo
+/// de aislamiento con otros manejadores) lo guarda `Manejadores`
+/// (`Manejadores::lanzado_de`).
+pub struct Servicio {
+    /// Conexión con todos los derechos (no la usa ninguna prueba).
+    pub completa: Cliente,
+    /// Conexión de solo lectura.
+    pub lectura: Cliente,
 }
 
 pub fn ejecutar(
@@ -49,20 +60,20 @@ pub fn ejecutar(
     programas: &[ProgramaInicial],
     administrador: Option<&administrador::Prueba>,
     manejadores: &mut Manejadores,
-) {
+) -> Option<Servicio> {
     informe.seccion("discos AHCI (servicio de modo usuario; solo lectura)");
     let Some(admin) = administrador else {
         informe.probar("Lanzar disco", || {
             Err(Falla::con_error("el administrador de aparatos no está corriendo: el servicio de disco no tiene de dónde tomar los controladores", Error::EstadoIncorrecto))
         });
-        return;
+        return None;
     };
-    let mut e = Estado { lectura: None, _completa: None, discos: Vec::new(), gpt: Vec::new() };
+    let mut e = Estado { lectura: None, completa: None, discos: Vec::new(), gpt: Vec::new() };
     informe.probar("Lanzar disco (ProcesoCargar, canal propio y conexión con el administrador)", || {
         lanzar_servicio(ctx, programas, admin, manejadores, &mut e)
     });
     if e.lectura.is_none() {
-        return;
+        return None;
     }
     informe.probar_con("Controladores SATA entregados por el administrador", |d| controladores(admin, &e, d));
     informe.probar_con("LISTAR discos", |d| listar(&mut e, d));
@@ -73,6 +84,11 @@ pub fn ejecutar(
     informe.probar_con("FAT de la partición EFI por disco::Bloques (solo lectura)", |d| fat_efi(&e, d));
     informe.probar_con("Solo lectura: escribir, vaciar y conectar con escritura se rechazan", |d| rechazos(&e, d));
     informe.probar_con("Sin errores ni recuperaciones en los discos", |d| sin_errores(&e, d));
+    informe.probar_con("Suscrito a los eventos de energía (al reanudar vuelve a tomar los controladores)", |d| energia(&e, d));
+    match (e.completa, e.lectura) {
+        (Some(completa), Some(lectura)) => Some(Servicio { completa, lectura }),
+        _ => None,
+    }
 }
 
 fn lectura(e: &Estado) -> Result<&Cliente, Falla> {
@@ -92,7 +108,7 @@ fn lanzar_servicio(
     // controladores; todo lo que sigue va por una conexión de solo lectura.
     let lectura = completa.conectar(true).en("disco: CONECTAR (solo lectura)")?;
     e.lectura = Some(lectura);
-    e._completa = Some(completa);
+    e.completa = Some(completa);
     Ok(dice(
         format!("{}; abrió una conexión de solo lectura", entregado.que),
         entregado.medido,
@@ -463,6 +479,25 @@ fn rechazos(e: &Estado, detalle: &mut Vec<String>) -> R {
     hechos.push("la conexión hija lee");
     detalle.push(format!("{}", hechos.join(", ")));
     Ok(dice("pidió por la conexión de solo lectura lo que escribe o vacía", "todo rechazado con SinDerechos sin llegar al disco; ningún sector se escribió"))
+}
+
+/// El servicio de disco debe estar suscrito a los eventos de energía: sin eso no
+/// sabe cuándo el firmware dejó reiniciado el controlador AHCI (dormir, restaurar
+/// una hibernación) y sus pedidos fallarían. Solo lee su informe.
+fn energia(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let i = lectura(e)?.energia().en("disco: ENERGIA")?;
+    detalle.push(format!(
+        "suscrito {}; {} suspensiones y {} reanudaciones recibidas; {} veces volvió a tomar sus controladores; {} fallos al reanudar",
+        i.suscrito, i.suspensiones, i.reanudaciones, i.retomados, i.fallidos
+    ));
+    exigir(i.suscrito == 1, || {
+        String::from("el servicio de disco no oye los eventos de energía (el proceso no recibió el recurso de energía o la central no arrancó): no volvería a tomar los controladores tras dormir o hibernar")
+    })?;
+    exigir(i.fallidos == 0, || format!("el servicio de disco falló {} veces al reanudar", i.fallidos))?;
+    Ok(dice(
+        "pidió al servicio su informe de energía",
+        format!("suscrito; {} reanudaciones, {} veces volvió a tomar sus controladores", i.reanudaciones, i.retomados),
+    ))
 }
 
 fn sin_errores(e: &Estado, detalle: &mut Vec<String>) -> R {

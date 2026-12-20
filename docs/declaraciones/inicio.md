@@ -3,9 +3,9 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045]
+errores: [E-005, E-045, E-047, E-048]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -148,7 +148,8 @@ por el código de salida del hijo.
   inhibidos, y el aviso de cambio de perfil; un segundo cliente
   (`CONECTAR`) que se cuenta y se quita al cerrarse. Termina con la
   configuración por omisión y deja el servicio corriendo: desde ahí atiende
-  los botones de energía. Las únicas acciones que pide o configura son
+  los botones de energía. Devuelve la conexión de control, que `main` guarda
+  para la sección `hibernar`. Las únicas acciones que pide o configura son
   `bloquear` y `ninguna`. La prueba de claves también fija `ASPM` en
   rendimiento y la vuelve a firmware.
 - `hibernacion` (sección «energía: enlaces PCIe (ASPM) e hibernación (sin
@@ -159,7 +160,14 @@ por el código de salida del hijo.
   de hibernación; y una instantánea preparada con un hijo en bucle que
   queda suspendido, su encabezado, índice y dos páginas de datos leídos y
   comprobados con `comun::hibernacion`, y la cancelación con el hijo
-  corriendo otra vez. Nunca pide `ENTRAR` ni `APAGAR` y no escribe en ningún
+  corriendo otra vez; y la cancelación automática del núcleo, dos veces:
+  cerrando el único recurso con que se preparó la imagen, y con un hijo de
+  código de máquina (`programas::preparar_hibernacion`, con el recurso y la
+  manija del proceso de `inicio` dados con `ProcesoDarManija` y la petición
+  en una página de datos, `programas::hibernacion_hijo`) que prepara sin
+  congelar a `inicio` y sale sin terminar; en las dos, el hijo en bucle debe
+  volver a correr en menos de 3 s, y si no, la prueba cancela ella misma y
+  falla. Nunca pide `ENTRAR` ni `APAGAR` y no escribe en ningún
   disco. Detalle en las declaraciones [aspm](aspm.md) e
   [hibernacion](hibernacion.md).
 - `mediciones`: `MedicionesSistema`, `MedicionesCpu` de cada CPU, contadores
@@ -214,7 +222,14 @@ por el código de salida del hijo.
   lanzado antes. Cada sección conserva así su lugar en el orden de las
   pruebas y ejercita su manejador por su canal de servicio, igual que cuando
   corría solo. En la máquina de César sale un anfitrión con `disco`, `usb` y
-  `red` (grupo 8, lanzado en la sección `disco`) y `sonido` aparte.
+  `red` (grupo 8, lanzado en la sección `disco`) y `sonido` aparte. A cada
+  programa que lanza (propio o anfitrión) le entrega un recurso de energía
+  derivado del raíz (`papel::RECURSO`, nombre `energia`): con él el
+  manejador, o el anfitrión por todos los suyos, se suscribe a los eventos de
+  energía (`biblioteca::energia`) para volver a tomar su aparato al reanudar
+  ([E-048](../errores/E-048.md)). `Manejadores::lanzado_de(nombre)` da el
+  proceso que de verdad corre un manejador y `con_quien_corre(nombre)` los
+  manejadores que comparten ese proceso.
 - `disco`: pide su canal a `manejadores` (programa propio `disco.elf` o dentro
   del anfitrión; la conexión con el administrador la abre `inicio` con
   `conectar_canal`, de donde el servicio toma los controladores SATA) y abre
@@ -229,10 +244,29 @@ por el código de salida del hijo.
   lee 8 MiB directo a memoria del cliente y mide la velocidad; monta la
   partición EFI con `fat` sobre `disco::Bloques` y lista su raíz; comprueba
   que escribir, vaciar y conectar con escritura por la conexión de solo
-  lectura dan `SinDerechos`; y muestra las cuentas y los registros de error
-  de cada disco. La sección no escribe ni vacía ningún disco. La
-  conexión con todos los derechos se guarda sin usar para quien escriba la
-  imagen de hibernación.
+  lectura dan `SinDerechos`; muestra las cuentas y los registros de error
+  de cada disco; y comprueba que el servicio está suscrito a los eventos de
+  energía (`ENERGIA`: `suscrito` = 1 y ningún fallo al reanudar; solo lee su
+  informe). La sección no escribe ni vacía ningún disco.
+  Devuelve las conexiones con el servicio (`disco::Servicio`: la de todos los
+  derechos y la de solo lectura); el servicio queda corriendo, en su proceso o
+  en el `anfitrion` (lo guarda `manejadores`, `Manejadores::lanzado_de`); de la
+  conexión con todos los derechos sale la que se le da a `hibernar`.
+- `hibernar` (justo después de `disco`): lanza `hibernar.elf` del paquete de
+  arranque con `biblioteca::lanzar` (canal `hibernar`, un recurso
+  `Hibernacion` derivado y una conexión con escritura con el disco) y le pasa
+  el proceso que corre el servicio de disco a `NO_CONGELAR` (dos veces: debe
+  quedar uno): el suyo si va como programa propio, o el `anfitrion` si el
+  disco comparte grupo de aislamiento (entonces `usb` y `red`, que van en ese
+  mismo proceso, tampoco se congelan). `BUSCAR`
+  dice si hay partición de hibernación de Nuvarok y sus datos, o que no hay.
+  Sin partición, `HIBERNAR` debe responder `NoEncontrado` sin tocar nada:
+  mismas cuentas de sectores escritos en los discos antes y después, ninguna
+  instantánea en el núcleo y ningún intento en el `ESTADO` del servicio; con
+  partición **no se pide** (la máquina se apagaría). Comprueba el `ESTADO` y
+  le da a `politica-energia` una conexión con `hibernar` (`HIBERNADOR`) sin
+  cambiar su `ESTADO_SUSPENSION` (sigue en 3). El servicio queda corriendo.
+  Detalle en la declaración [hibernar](hibernar.md).
 - `red`: pide su canal a `manejadores` (programa propio `red.elf` o dentro del
   anfitrión, con la conexión al administrador de aparatos que `inicio` pide al
   administrador con `conectar_canal`), muestra las interfaces, el chip, la
@@ -241,8 +275,10 @@ por el código de salida del hijo.
   enlace) y después registra una interfaz externa simulada y hace de la red
   de enfrente por su canal de tramas: DHCP completo, ARP, ping en los dos
   sentidos, sockets UDP, dirección fija, caída y regreso del enlace, retiro
-  (detalle en la declaración [red](red.md)). Ninguna trama simulada sale a la
-  red real. El servicio queda corriendo.
+  (detalle en la declaración [red](red.md)); comprueba que el servicio está
+  suscrito a los eventos de energía (`ENERGIA`, `suscrito` = 1) y muestra sus
+  contadores, sin dormir la máquina. Ninguna trama simulada sale a la red
+  real. El servicio queda corriendo.
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
   aislado (pidiéndolo al administrador si está corriendo, si no a
@@ -259,8 +295,10 @@ por el código de salida del hijo.
   (controladores, códecs, widgets y pines con su conexión), lista las salidas,
   prueba volumen y silencio y reproduce un tono de 440 Hz de un segundo en cada
   salida conectada (y en cada HDMI/DP, que si no puede sonar sin el manejador
-  de video, D-050, se muestra como «no soportado» con la explicación). Detalle
-  en la declaración [sonido](sonido.md).
+  de video, D-050, se muestra como «no soportado» con la explicación) y
+  comprueba que el servicio está suscrito a los eventos de energía
+  (`ENERGIA`, `suscrito` = 1 y ningún fallo al reanudar; solo lee su informe).
+  Detalle en la declaración [sonido](sonido.md).
 - `usb`: pide su canal a `manejadores` (programa propio `usb.elf`, o dentro del
   anfitrión: en la máquina de César ya corre desde la sección `disco`, porque
   comparte grupo de aislamiento con el SATA y la Ethernet). Su conexión con el
@@ -274,7 +312,9 @@ por el código de salida del hijo.
   (hasta 12 s) y lo muestra con sangría (controladores, concentradores y
   aparatos con ids, clase, velocidad, versión, puerto raíz, ruta, producto,
   interfaces y manejador); lee el registro del servicio y falla, con todas las
-  líneas `ERROR`, si el servicio anotó alguna; se suscribe a las teclas, el
+  líneas `ERROR`, si el servicio anotó alguna; pregunta `ENERGIA` y comprueba
+  que el servicio está suscrito a los eventos de energía (`suscrito` = 1) y sin
+  reanudaciones fallidas (solo lee, no duerme ni hiberna); se suscribe a las teclas, el
   ratón y las conexiones y durante 10 s, con un aviso en pantalla, muestra
   cada tecla, movimiento y conexión que llega. Va después de `aparatos` (y de
   la comprobación de sus avisos); si `usb` corre en un anfitrión, sus
@@ -328,7 +368,9 @@ variables de UEFI nuevas (la única que escribe la borra), no llama a
 `Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa
 `MaquinaTrampa` (la interfaz no define los tipos de trampa) ni
 `MemoriaFisica`. Al servicio `politica-energia` nunca le pide ni le
-configura `apagar`, `reiniciar` ni `suspender`. La interfaz de energía no trae temperatura, así que no se
+configura `apagar`, `reiniciar` ni `suspender`, ni le pone `ESTADO_SUSPENSION`
+en 4. Al servicio `hibernar` nunca le pide `HIBERNAR` si hay partición de
+hibernación, y nunca crea particiones ni toca una tabla de particiones. La interfaz de energía no trae temperatura, así que no se
 mide.
 
 ## Se toca libremente
@@ -348,6 +390,9 @@ mide.
 - `pruebas/aparatos.rs#elegir`: la regla que protege el almacenamiento.
 - `pruebas/disco.rs`: toda petición va por la conexión de solo lectura; una
   prueba que escriba va en la zona de pruebas.
+- `pruebas/hibernar.rs`: `HIBERNAR` solo se pide cuando `BUSCAR` dijo que no
+  hay partición; con partición, pedirlo apaga la máquina y escribe en el
+  disco ([D-012](../decisiones/D-012.md)).
 
 ## Dónde tener más cuidado
 
@@ -356,7 +401,13 @@ mide.
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
   usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`,
-  `administrador`, `disco`, `sonido`, `red`, `usb` y `anfitrion`; ninguna sección los toma.
+  `administrador`, `disco`, `hibernar`, `sonido`, `red`, `usb` y `anfitrion`;
+  ninguna sección los toma.
+- **`hibernar` va después de `disco`** (escribe por él) y necesita la
+  conexión de `politica_energia` y el reparto de manejadores (para saber qué
+  proceso corre el disco: el `anfitrion`, en la máquina de César, con `usb` y
+  `red` dentro, [E-047](../errores/E-047.md)); si el disco no corre, su
+  sección dice por qué y no lanza el servicio.
 - **`sonido` va después de `aparatos`**: pide sus controladores al
   administrador y la prueba de aparatos puede haber entregado y devuelto uno
   de la misma clase; el servicio queda corriendo.

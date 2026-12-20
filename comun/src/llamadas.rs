@@ -784,7 +784,9 @@ pub enum Llamada {
     /// liberada). `capacidad` 0 (no hay partición de hibernación) es
     /// `NoEncontrado`; una imagen que no cabe, `FueraDeRango`; poca memoria
     /// libre para la copia, `SinMemoria`; otra hibernación o una suspensión
-    /// en curso, `Ocupado`.
+    /// en curso, `Ocupado`. Si el proceso que la preparó termina, o se cierra
+    /// la última manija del recurso con que la pidió, sin `HibernacionTerminar`,
+    /// el núcleo la cancela solo y descongela todo.
     HibernacionPreparar = 253,
     /// (recurso, desplazamiento, *buf, largo) -> bytes copiados de la imagen
     /// desde `desplazamiento` (0 al llegar al final). Solo con una imagen tomada.

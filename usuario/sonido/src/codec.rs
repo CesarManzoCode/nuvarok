@@ -165,6 +165,64 @@ impl Codec {
         format!("{:04x}:{:04x}", self.vendedor >> 16, self.vendedor & 0xffff)
     }
 
+    /// Después de reiniciar el controlador el códec también perdió su estado:
+    /// comprueba que sigue siendo el mismo (vendedor) y vuelve a dejar en D0 el
+    /// grupo de audio y cada widget con control de potencia, como al
+    /// recorrerlo. Devuelve lo que no salió bien.
+    pub fn reponer(&self, ctl: &mut Controlador) -> Result<Vec<String>, Fallo> {
+        let d = self.direccion;
+        let mut avisos: Vec<String> = Vec::new();
+        let mut vendedor = 0;
+        let mut ultimo = String::new();
+        for _ in 0..INTENTOS * 2 {
+            match ctl.parametro(d, 0, P_VENDEDOR) {
+                Ok(v) if v != 0 && v != 0xffff_ffff => {
+                    vendedor = v;
+                    break;
+                }
+                Ok(v) => ultimo = format!("devolvió {:#x}", v),
+                Err(f) => ultimo = f.texto,
+            }
+            nv::hilo::dormir(Duracion::desde_ms(10));
+        }
+        if vendedor == 0 {
+            return Err(Fallo::hardware(format!("el códec {} no dice su vendedor al reanudar: {}", d, ultimo)));
+        }
+        if vendedor != self.vendedor {
+            return Err(Fallo::hardware(format!(
+                "el códec {} dice ahora el vendedor {:#010x} y era {:#010x}: no es el mismo, no se usa",
+                d, vendedor, self.vendedor
+            )));
+        }
+        if let Some(fg) = self.grupo_audio {
+            if let Err(f) = ctl.v12(d, fg, V_FIJAR_POTENCIA, 0) {
+                avisos.push(format!("no se pudo poner el grupo {:#04x} en D0: {}", fg, f.texto));
+            }
+            let fin = nv::tiempo::Instante::ahora().mas(Duracion::desde_ms(200));
+            loop {
+                match ctl.v12(d, fg, V_LEER_POTENCIA, 0) {
+                    Ok(e) if (e >> 4) & 0xf == 0 => break,
+                    Ok(_) => {}
+                    Err(f) => {
+                        avisos.push(format!("el estado de potencia del grupo {:#04x} no se lee: {}", fg, f.texto));
+                        break;
+                    }
+                }
+                if fin.vencido() {
+                    avisos.push(format!("el grupo {:#04x} no llegó a D0 en 200 ms", fg));
+                    break;
+                }
+                nv::hilo::dormir(Duracion::desde_ms(5));
+            }
+        }
+        for w in self.widgets.iter().filter(|w| w.caps & caps_widget::POTENCIA != 0) {
+            if let Err(f) = ctl.v12(d, w.nid, V_FIJAR_POTENCIA, 0) {
+                avisos.push(format!("widget {:#04x}: no se pudo poner en D0: {}", w.nid, f.texto));
+            }
+        }
+        Ok(avisos)
+    }
+
     /// Recorre el códec `direccion`. Los verbos sin respuesta no detienen el
     /// recorrido: se anotan en `avisos` y se sigue, salvo que fallen seguidos.
     pub fn recorrer(ctl: &mut Controlador, direccion: u8) -> Result<Codec, Fallo> {

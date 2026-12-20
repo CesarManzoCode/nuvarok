@@ -16,6 +16,21 @@
 //!    disco.
 //! 6. `GHC.IE` = 1.
 //!
+//! # Reanudar (`Controlador::reanudar`)
+//! Después de dormir (S3), de restaurar una hibernación (S4) o de que se
+//! cancele cualquiera de las dos, el firmware pudo dejar el controlador
+//! reiniciado o en el estado con que él lo usó. `reanudar` vuelve a poner el
+//! bus maestro, comprueba que el controlador y cada puerto conservan lo que se
+//! les programó (`GHC.AE` e `IE`, `CLB` y `FB` de la memoria de DMA propia,
+//! `ST` y `FRE`) y, si no, vuelve a tomarlo con los mismos pasos de `abrir`
+//! (traspaso, reinicio, puertos con su lista de comandos y sus FIS recibidos
+//! en la memoria de DMA que ya tenían fijada, interrupciones) y comprueba con
+//! `IDENTIFY` que el disco de cada puerto es el mismo. La interrupción se pide
+//! de nuevo siempre: el aparato pierde su configuración MSI con el reinicio.
+//! Una orden que estaba en curso cuando se perdió la configuración no se da
+//! por buena: `correr` compara `CLB` y `GHC.AE` con lo suyo, devuelve error y la
+//! recuperación vuelve a dar la configuración y repite la orden.
+//!
 //! # Órdenes
 //! Una orden ocupa una ranura de la lista de comandos. Con NCQ (el disco y el
 //! controlador la admiten) se mandan hasta `profundidad` órdenes
@@ -36,7 +51,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::ptr;
 use core::sync::atomic::{Ordering, fence};
@@ -278,8 +293,8 @@ pub struct Compartido {
     /// El aparato (se devuelve al núcleo al soltarlo).
     aparato: Aparato,
     dominio: DominioDma,
-    interrupcion: Option<Interrupcion>,
-    pub modo_interrupcion: u32,
+    interrupcion: RefCell<Option<Interrupcion>>,
+    pub modo_interrupcion: Cell<u32>,
     pub s64a: bool,
     pub sncq: bool,
     pub ranuras: usize,
@@ -316,7 +331,7 @@ impl Compartido {
     /// Espera un instante a que llegue la interrupción (o duerme un poco si
     /// no hay) y la confirma.
     fn esperar_aviso(&self) {
-        match &self.interrupcion {
+        match &*self.interrupcion.borrow() {
             Some(i) => match i.esperar_disparo(nv::tiempo::plazo_en(Duracion::desde_ms(2))) {
                 Ok(_) => {
                     let _ = i.confirmar();
@@ -329,6 +344,15 @@ impl Compartido {
         }
     }
 
+    /// Suelta la interrupción que tenía (el aparato la perdió) y pide otra: MSI-X,
+    /// MSI o línea, la primera que el aparato dé.
+    fn renovar_interrupcion(&self, notas: &mut Vec<String>) {
+        *self.interrupcion.borrow_mut() = None;
+        let (interrupcion, modo) = elegir_interrupcion(&self.aparato, notas);
+        *self.interrupcion.borrow_mut() = interrupcion;
+        self.modo_interrupcion.set(modo);
+    }
+
     fn encender_bus_maestro(&self) -> Result<(), Fallo> {
         if self.bus_maestro.get() {
             return Ok(());
@@ -339,6 +363,37 @@ impl Compartido {
         self.bus_maestro.set(true);
         Ok(())
     }
+}
+
+/// La mejor interrupción que dé el aparato (MSI-X, MSI o línea) y su código
+/// (`interrupcion::*`); sin ninguna, `None` y sondeo. Lo que intentó y dijo cada
+/// intento va a `notas`.
+fn elegir_interrupcion(aparato: &Aparato, notas: &mut Vec<String>) -> (Option<Interrupcion>, u32) {
+    let mut interrupcion = None;
+    let mut modo_interrupcion = modo_irq::SONDEO;
+    for (modo, valor, nombre_modo) in [
+        (ModoInterrupcion::MsiX, modo_irq::MSIX, "MSI-X"),
+        (ModoInterrupcion::Msi, modo_irq::MSI, "MSI"),
+        (ModoInterrupcion::Linea, modo_irq::LINEA, "línea"),
+    ] {
+        match aparato.capacidad_interrupciones(modo) {
+            Ok(0) => {}
+            Ok(_) => match aparato.interrupcion(modo, 0) {
+                Ok(i) => {
+                    interrupcion = Some(i);
+                    modo_interrupcion = valor;
+                    notas.push(format!("interrupción {}", nombre_modo));
+                    break;
+                }
+                Err(e) => notas.push(format!("AparatoInterrupcion({}) falló: {} ({:?})", nombre_modo, e.nombre(), e)),
+            },
+            Err(e) => notas.push(format!("AparatoCapacidadInterrupciones({}) falló: {} ({:?})", nombre_modo, e.nombre(), e)),
+        }
+    }
+    if interrupcion.is_none() {
+        notas.push(String::from("sin interrupción: se sondean los registros"));
+    }
+    (interrupcion, modo_interrupcion)
 }
 
 /// Un tramo contiguo en el bus del aparato.
@@ -380,6 +435,8 @@ pub struct PuertoSata {
     ncq: bool,
     profundidad: usize,
     pub caido: bool,
+    /// Se escribió desde el último vaciado de la caché del disco.
+    pub sucio: bool,
     pub comandos: u64,
     pub errores: u64,
     pub recuperaciones: u64,
@@ -409,6 +466,12 @@ impl PuertoSata {
             self.registro.remove(0);
         }
         self.registro.push(texto);
+    }
+
+    /// Anota en el registro del puerto, sin mostrar nada (quien llama decide si
+    /// además lo escribe en pantalla).
+    pub fn anotar_externo(&mut self, texto: String) {
+        self.anotar(texto);
     }
 
     /// Anota y muestra en pantalla, completo (D-035).
@@ -446,7 +509,7 @@ impl PuertoSata {
     }
 
     pub fn interrupcion(&self) -> u32 {
-        self.comp.modo_interrupcion
+        self.comp.modo_interrupcion.get()
     }
 
     pub fn s64a(&self) -> bool {
@@ -469,7 +532,7 @@ impl PuertoSata {
         d.puerto = self.numero;
         d.tipo = self.tipo;
         d.velocidad = self.velocidad_enlace;
-        d.interrupcion = self.comp.modo_interrupcion;
+        d.interrupcion = self.comp.modo_interrupcion.get();
         d.comandos = self.comandos;
         d.errores = self.errores;
         d.recuperaciones = self.recuperaciones;
@@ -561,6 +624,66 @@ impl PuertoSata {
         Ok(())
     }
 
+    // --- Configuración que el hardware pudo perder ---------------------------------------------
+
+    /// Direcciones de bus de la lista de comandos y de los FIS recibidos, las
+    /// que se le programaron al puerto.
+    fn direcciones_programadas(&self) -> Option<(u64, u64)> {
+        self.motor.as_ref().map(|m| (m.bus + OFS_LISTA as u64, m.bus + OFS_FIS as u64))
+    }
+
+    /// Si el controlador o el puerto ya no tienen lo que se les programó
+    /// (`GHC.AE`, `CLB` o `FB`: lo que un reinicio del firmware o del propio
+    /// controlador borra), dice qué falta. Solo lee.
+    fn configuracion_perdida(&self) -> Option<String> {
+        let (lista, fis) = self.direcciones_programadas()?;
+        let global = self.comp.mmio.leer(reg::GHC);
+        if global == u32::MAX {
+            return Some(String::from("ABAR no responde"));
+        }
+        if global & ghc::AE == 0 {
+            return Some(format!("GHC.AE apagado (GHC={:#010x})", global));
+        }
+        let leida_lista = u64::from(self.rd(preg::CLB)) | (u64::from(self.rd(preg::CLBU)) << 32);
+        let leida_fis = u64::from(self.rd(preg::FB)) | (u64::from(self.rd(preg::FBU)) << 32);
+        if leida_lista != lista || leida_fis != fis {
+            return Some(format!(
+                "CLB {:#x} (era {:#x}), FB {:#x} (era {:#x})",
+                leida_lista, lista, leida_fis, fis
+            ));
+        }
+        None
+    }
+
+    /// Si `configuracion_perdida` dice que algo falta, detiene el puerto y le
+    /// vuelve a dar lo suyo (AHCI encendido, bus maestro, lista de comandos,
+    /// FIS recibidos y avisos). Devuelve lo que hizo, si hizo algo. No arranca
+    /// el puerto: lo hace quien llama.
+    fn reasegurar_configuracion(&self) -> Option<String> {
+        let perdida = self.configuracion_perdida()?;
+        let (lista, fis) = self.direcciones_programadas()?;
+        self.comp.mmio.modificar(reg::GHC, 0, ghc::AE);
+        let quieto = self.detener(true);
+        self.comp.bus_maestro.set(false);
+        let bus = match self.comp.encender_bus_maestro() {
+            Ok(()) => String::new(),
+            Err(f) => format!("; {}", f),
+        };
+        self.wr(preg::CLB, lista as u32);
+        self.wr(preg::CLBU, (lista >> 32) as u32);
+        self.wr(preg::FB, fis as u32);
+        self.wr(preg::FBU, (fis >> 32) as u32);
+        self.limpiar_estados();
+        self.wr(preg::IE, is::ACTIVOS);
+        self.comp.mmio.modificar(reg::GHC, 0, ghc::IE);
+        Some(format!(
+            "el controlador había perdido su configuración ({}); se le volvió a dar la lista de comandos y los FIS recibidos{}{}",
+            perdida,
+            if quieto { "" } else { "; el puerto no se detuvo a tiempo" },
+            bus
+        ))
+    }
+
     // --- Órdenes ------------------------------------------------------------------------------
 
     fn motor(&self) -> Result<&Motor, Fallo> {
@@ -640,6 +763,9 @@ impl PuertoSata {
         if ordenes.is_empty() || ordenes.len() > RANURAS.min(self.comp.ranuras) || (!ncq && ordenes.len() != 1) {
             return Err(format!("{} órdenes juntas no caben (ranuras {}, cola {})", ordenes.len(), self.comp.ranuras, ncq));
         }
+        if let Some(que) = self.configuracion_perdida() {
+            return Err(format!("el controlador perdió su configuración antes de la orden ({}): {}", que, self.detalle_registros()));
+        }
         self.comp.atender_is();
         self.comp.pendiente[n].set(0);
         let tfd = self.rd(preg::TFD);
@@ -671,6 +797,16 @@ impl PuertoSata {
             self.comp.atender_is();
             let vistos = self.comp.pendiente[n].get();
             let tfd = self.rd(preg::TFD);
+            // Un controlador que se reinició (dormir, hibernar) deja `CI` en 0:
+            // sin esta comprobación la orden en curso pasaría por terminada.
+            if let Some(que) = self.configuracion_perdida() {
+                return Err(format!(
+                    "el controlador perdió su configuración con la orden en curso ({}) en {}: {}",
+                    que,
+                    descripcion,
+                    self.detalle_registros()
+                ));
+            }
             if vistos & is::FATALES != 0 || self.rd(preg::CMD) & cmd::ST == 0 {
                 return Err(format!("error del puerto (IS {:#010x}) en {}: {}", vistos, descripcion, self.detalle_registros()));
             }
@@ -696,6 +832,10 @@ impl PuertoSata {
         let mut notas = String::new();
         if !self.detener(false) {
             notas.push_str("; el motor no se detuvo a tiempo (CR sigue en 1)");
+        }
+        if let Some(que) = self.reasegurar_configuracion() {
+            notas.push_str("; ");
+            notas.push_str(&que);
         }
         if self.comp.sclo && self.rd(preg::TFD) & (TFD_BSY | TFD_DRQ) != 0 {
             self.comp.mmio.modificar(self.base() + preg::CMD, 0, cmd::CLO);
@@ -841,6 +981,7 @@ impl PuertoSata {
         }
         if escribir {
             self.sectores_escritos += sectores;
+            self.sucio = true;
         } else {
             self.sectores_leidos += sectores;
         }
@@ -875,7 +1016,9 @@ impl PuertoSata {
             self.recuperar("el puerto estaba caído antes del vaciado")?;
         }
         let o = Orden { fis: ata::fis_sin_datos(orden::VACIAR_CACHE_EXT), escribir: false, prd: Vec::new(), lba: 0, sectores: 0 };
-        self.orden_simple(o, LIMITE_VACIAR)
+        self.orden_simple(o, LIMITE_VACIAR)?;
+        self.sucio = false;
+        Ok(())
     }
 
     // --- Búfer propio ---------------------------------------------------------------------------
@@ -957,6 +1100,16 @@ enum Hallazgo {
     Puerto(PuertoSata),
 }
 
+/// Lo que pasó al reanudar un controlador.
+pub struct Reanudacion {
+    /// Hubo que volver a tomarlo (traspaso, reinicio y puertos otra vez).
+    pub retomado: bool,
+    /// Lo que se comprobó y lo que se hizo.
+    pub notas: Vec<String>,
+    /// Puertos que no volvieron (cada uno con su falla completa); los demás sí.
+    pub fallos: Vec<String>,
+}
+
 /// Un controlador AHCI abierto.
 pub struct Controlador {
     pub comp: Rc<Compartido>,
@@ -1023,30 +1176,7 @@ impl Controlador {
         let pi = if pi == 0 { mmio.leer(reg::PI) } else { pi };
 
         // 4. Interrupción.
-        let mut interrupcion = None;
-        let mut modo_interrupcion = modo_irq::SONDEO;
-        for (modo, valor, nombre_modo) in [
-            (ModoInterrupcion::MsiX, modo_irq::MSIX, "MSI-X"),
-            (ModoInterrupcion::Msi, modo_irq::MSI, "MSI"),
-            (ModoInterrupcion::Linea, modo_irq::LINEA, "línea"),
-        ] {
-            match aparato.capacidad_interrupciones(modo) {
-                Ok(0) => {}
-                Ok(_) => match aparato.interrupcion(modo, 0) {
-                    Ok(i) => {
-                        interrupcion = Some(i);
-                        modo_interrupcion = valor;
-                        notas.push(format!("interrupción {}", nombre_modo));
-                        break;
-                    }
-                    Err(e) => notas.push(format!("AparatoInterrupcion({}) falló: {} ({:?})", nombre_modo, e.nombre(), e)),
-                },
-                Err(e) => notas.push(format!("AparatoCapacidadInterrupciones({}) falló: {} ({:?})", nombre_modo, e.nombre(), e)),
-            }
-        }
-        if interrupcion.is_none() {
-            notas.push(String::from("sin interrupción: se sondean los registros"));
-        }
+        let (interrupcion, modo_interrupcion) = elegir_interrupcion(&aparato, &mut notas);
 
         let ranuras = (((cap >> cap::NCS_DESPLAZAMIENTO) & 0x1F) + 1) as usize;
         let comp = Rc::new(Compartido {
@@ -1055,8 +1185,8 @@ impl Controlador {
             mmio,
             aparato,
             dominio,
-            interrupcion,
-            modo_interrupcion,
+            interrupcion: RefCell::new(interrupcion),
+            modo_interrupcion: Cell::new(modo_interrupcion),
             s64a: cap & cap::S64A != 0,
             sncq: cap & cap::SNCQ != 0,
             ranuras,
@@ -1107,6 +1237,225 @@ impl Controlador {
         Ok(Controlador { comp, puertos, descripcion, notas })
     }
 
+    /// Después de dormir, de restaurar una hibernación o de cancelar una u otra:
+    /// vuelve a poner el bus maestro y la interrupción, y comprueba que el
+    /// controlador y cada puerto conservan lo que se les programó; si no, vuelve
+    /// a tomarlo (traspaso, reinicio, puertos con la memoria de DMA que ya
+    /// tenían, `IDENTIFY` para comprobar que es el mismo disco). Ver el
+    /// comienzo del archivo. Un error es de todo el controlador: sus puertos
+    /// quedan caídos y el detalle completo viaja en el `Fallo`.
+    pub fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        let comp = self.comp.clone();
+        let paso = |que: &str, e: Error| Fallo::nuevo(format!("{}: {}", comp.nombre, que), e);
+        let mut notas: Vec<String> = Vec::new();
+        // 1. El aparato: bus maestro. La decodificación de memoria es del núcleo.
+        comp.bus_maestro.set(false);
+        if let Err(f) = comp.encender_bus_maestro() {
+            notas.push(format!("{}", f));
+        }
+        let comando = comp.aparato.config_leer(0x04, 2).unwrap_or(u64::MAX);
+        let cap = comp.mmio.leer(reg::CAP);
+        let version = comp.mmio.leer(reg::VS);
+        if cap == u32::MAX || version == u32::MAX {
+            self.marcar_caidos("ABAR no responde al reanudar");
+            return Err(paso(
+                &format!(
+                    "ABAR no responde al reanudar (CAP={:#010x}, VS={:#010x}, COMANDO PCI={:#06x}): el controlador no decodifica memoria o no está",
+                    cap, version, comando
+                ),
+                Error::Hardware,
+            ));
+        }
+        // 2. ¿Conserva lo que se le programó?
+        let ghc_actual = comp.mmio.leer(reg::GHC);
+        let mut razones: Vec<String> = Vec::new();
+        if ghc_actual & ghc::AE == 0 {
+            razones.push(format!("GHC.AE apagado (GHC={:#010x})", ghc_actual));
+        } else if ghc_actual & ghc::IE == 0 {
+            razones.push(format!("GHC.IE apagado (GHC={:#010x})", ghc_actual));
+        }
+        let en_marcha = cmd::ST | cmd::FRE | cmd::CR | cmd::FR;
+        for p in self.puertos.iter().filter(|p| p.motor.is_some() && !p.caido) {
+            if let Some(que) = p.configuracion_perdida() {
+                razones.push(format!("puerto {}: {}", p.numero, que));
+            } else {
+                let c = p.rd(preg::CMD);
+                if c & en_marcha != en_marcha {
+                    razones.push(format!("puerto {}: CMD={:#010x} sin ST, FRE, CR y FR", p.numero, c));
+                }
+            }
+        }
+        // 3. La interrupción se pide de nuevo siempre: el aparato pierde su MSI.
+        let mut fallos: Vec<String> = Vec::new();
+        let retomar = !razones.is_empty() || self.puertos.iter().any(|p| p.caido && p.motor.is_some());
+        if retomar {
+            if razones.is_empty() {
+                razones.push(String::from("había puertos caídos"));
+            }
+            notas.push(format!("no conserva su configuración: {}", razones.join("; ")));
+            match self.retomar_controlador(&mut notas) {
+                Ok(f) => fallos = f,
+                Err(f) => {
+                    self.marcar_caidos(&format!("no se pudo volver a tomar al reanudar: {}", f));
+                    return Err(f);
+                }
+            }
+        } else {
+            notas.push(String::from("conserva su configuración (GHC y los puertos como se les programó): no se reinicia"));
+        }
+        comp.renovar_interrupcion(&mut notas);
+        if retomar {
+            // Las interrupciones del controlador, ya con la nueva.
+            comp.mmio.escribir(reg::IS, u32::MAX);
+            comp.mmio.modificar(reg::GHC, 0, ghc::IE);
+        }
+        Ok(Reanudacion { retomado: retomar, notas, fallos })
+    }
+
+    /// Los puertos de este controlador quedan caídos, con `motivo` en su registro.
+    fn marcar_caidos(&mut self, motivo: &str) {
+        for p in &mut self.puertos {
+            p.caido = true;
+            p.anotar(String::from(motivo));
+        }
+    }
+
+    /// Los pasos 2, 3 y 5 de `abrir` sobre un controlador ya abierto: traspaso
+    /// del firmware, reinicio del controlador y cada puerto otra vez (con la
+    /// memoria de DMA que ya tiene fijada).
+    /// `Err` es del controlador entero (el reinicio no terminó); los puertos que
+    /// no vuelven quedan caídos y vuelven en la lista.
+    fn retomar_controlador(&mut self, notas: &mut Vec<String>) -> Result<Vec<String>, Fallo> {
+        let comp = self.comp.clone();
+        let mmio = comp.mmio;
+        let paso = |que: &str, e: Error| Fallo::nuevo(format!("{}: {}", comp.nombre, que), e);
+        // Nada del controlador puede hacer DMA mientras se reconfigura: los
+        // puertos se detienen y el controlador deja de interrumpir.
+        mmio.modificar(reg::GHC, ghc::IE, ghc::AE);
+        for p in &self.puertos {
+            if p.motor.is_some() && !p.detener(true) {
+                notas.push(format!("puerto {}: no quedó en reposo antes del reinicio (CMD={:#010x})", p.numero, p.rd(preg::CMD)));
+            }
+        }
+        // Traspaso del firmware: tras reiniciar el equipo pudo volver a tomarlo.
+        let cap2 = mmio.leer(reg::CAP2);
+        if cap2 & 1 != 0 {
+            mmio.modificar(reg::BOHC, 0, bohc::OOS);
+            let entregado = esperar_hasta(Duracion::desde_ms(25), Duracion::desde_ms(1), || mmio.leer(reg::BOHC) & bohc::BOS == 0);
+            if !entregado || mmio.leer(reg::BOHC) & bohc::BB != 0 {
+                esperar_hasta(Duracion::desde_s(2), Duracion::desde_ms(10), || {
+                    let b = mmio.leer(reg::BOHC);
+                    b & bohc::BOS == 0 && b & bohc::BB == 0
+                });
+            }
+            let b = mmio.leer(reg::BOHC);
+            if b & bohc::BOS != 0 {
+                notas.push(format!("el firmware no soltó el controlador (BOHC={:#010x}); se sigue con el reinicio", b));
+            } else {
+                notas.push(String::from("traspaso del firmware hecho (BOHC.BOS = 0)"));
+            }
+        }
+        mmio.modificar(reg::GHC, 0, ghc::HR);
+        let reiniciado = esperar_hasta(Duracion::desde_s(1), Duracion::desde_ms(1), || mmio.leer(reg::GHC) & ghc::HR == 0);
+        if !reiniciado {
+            return Err(paso(&format!("el reinicio no terminó en 1 s (GHC={:#010x})", mmio.leer(reg::GHC)), Error::Hardware));
+        }
+        mmio.modificar(reg::GHC, 0, ghc::AE);
+        notas.push(String::from("controlador reiniciado (GHC.HR)"));
+        let escalonado = mmio.leer(reg::CAP) & cap::SSS != 0;
+        let mut fallos: Vec<String> = Vec::new();
+        for p in &mut self.puertos {
+            if p.motor.is_none() {
+                // Un puerto que nunca tuvo memoria (no era un disco ATA): no se toca.
+                continue;
+            }
+            match Self::reanudar_puerto(p, escalonado) {
+                Ok(nota) => notas.push(format!("puerto {}: {}", p.numero, nota)),
+                Err(f) => {
+                    p.caido = true;
+                    p.fallo_completo(format!("{}", f));
+                    notas.push(format!("puerto {}: {}", p.numero, f));
+                    fallos.push(format!("{}", f));
+                }
+            }
+        }
+        Ok(fallos)
+    }
+
+    /// Un puerto con memoria de DMA propia, otra vez: `COMRESET`, enlace,
+    /// lista de comandos y FIS recibidos en lo que ya tenía, arranque e
+    /// `IDENTIFY`; comprueba que sigue siendo el mismo disco.
+    fn reanudar_puerto(p: &mut PuertoSata, escalonado: bool) -> Result<String, Fallo> {
+        let antes = p.id.clone();
+        let (lista, fis) = p.direcciones_programadas().ok_or_else(|| Fallo::nuevo(format!("{}: sin memoria de DMA", p.nombre()), Error::EstadoIncorrecto))?;
+        p.detener(true);
+        if escalonado {
+            p.comp.mmio.modificar(p.base() + preg::CMD, 0, cmd::SUD);
+        }
+        p.wr(preg::SCTL, 1 | SCTL_SIN_AHORRO);
+        pausa(Duracion::desde_ms(2));
+        p.wr(preg::SCTL, SCTL_SIN_AHORRO);
+        let enlace = esperar_hasta(Duracion::desde_s(2), Duracion::desde_ms(5), || p.rd(preg::SSTS) & 0xF == 3);
+        if !enlace {
+            return Err(Fallo::hardware(format!("{}: sin enlace al reanudar: SSTS={:#010x}", p.nombre(), p.rd(preg::SSTS))));
+        }
+        let ssts = p.rd(preg::SSTS);
+        p.velocidad_enlace = match (ssts >> 4) & 0xF {
+            1 => 1500,
+            2 => 3000,
+            3 => 6000,
+            _ => 0,
+        };
+        p.limpiar_estados();
+        let libre = esperar_hasta(Duracion::desde_s(10), Duracion::desde_ms(5), || p.rd(preg::TFD) & (TFD_BSY | TFD_DRQ) == 0);
+        if !libre {
+            return Err(Fallo::hardware(format!("{}: el aparato no sale de ocupado en 10 s al reanudar: {}", p.nombre(), p.detalle_registros())));
+        }
+        let firma = p.rd(preg::SIG);
+        if firma != FIRMA_ATA {
+            return Err(Fallo::hardware(format!("{}: la firma al reanudar es {:#010x} y era la de un disco ATA ({:#010x})", p.nombre(), firma, FIRMA_ATA)));
+        }
+        p.comp.bus_maestro.set(false);
+        p.comp.encender_bus_maestro()?;
+        p.wr(preg::CLB, lista as u32);
+        p.wr(preg::CLBU, (lista >> 32) as u32);
+        p.wr(preg::FB, fis as u32);
+        p.wr(preg::FBU, (fis >> 32) as u32);
+        p.limpiar_estados();
+        p.wr(preg::IE, is::ACTIVOS);
+        p.arrancar();
+        let corriendo = esperar_hasta(Duracion::desde_ms(500), Duracion::desde_ms(1), || {
+            let c = p.rd(preg::CMD);
+            c & cmd::FR != 0 && c & cmd::CR != 0
+        });
+        if !corriendo {
+            return Err(Fallo::hardware(format!("{}: el puerto no arrancó al reanudar (CMD={:#010x})", p.nombre(), p.rd(preg::CMD))));
+        }
+        p.identificar()?;
+        let ahora = p.id.clone();
+        if let (Some(a), Some(d)) = (&antes, &ahora) {
+            if a.modelo != d.modelo || a.serie != d.serie || a.sectores != d.sectores {
+                let texto = format!(
+                    "{}: el disco de este puerto cambió mientras no se miraba: era «{}» serie «{}» de {} sectores y ahora es «{}» serie «{}» de {} sectores; no se usa",
+                    p.nombre(),
+                    a.modelo,
+                    a.serie,
+                    a.sectores,
+                    d.modelo,
+                    d.serie,
+                    d.sectores
+                );
+                p.id = antes.clone();
+                return Err(Fallo::nuevo(texto, Error::Hardware));
+            }
+        }
+        p.caido = false;
+        p.recuperaciones += 1;
+        let nota = String::from("vuelto a tomar al reanudar (COMRESET, lista de comandos y FIS recibidos, IDENTIFY igual)");
+        p.anotar(nota.clone());
+        Ok(nota)
+    }
+
     /// Reinicia un puerto y, si hay un disco ATA, lo deja identificado.
     fn preparar_puerto(comp: &Rc<Compartido>, numero: u32, escalonado: bool) -> Hallazgo {
         let mut p = PuertoSata {
@@ -1120,6 +1469,7 @@ impl Controlador {
             ncq: false,
             profundidad: 1,
             caido: false,
+            sucio: false,
             comandos: 0,
             errores: 0,
             recuperaciones: 0,

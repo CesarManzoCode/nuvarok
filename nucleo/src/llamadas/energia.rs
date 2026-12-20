@@ -110,15 +110,14 @@ pub fn energia_aspm(marco: &mut MarcoInterrupcion) -> Resultado {
 }
 
 /// Exige que `manija` sea un recurso con la parte `Hibernacion`.
-fn exigir_hibernacion(manija: u64) -> Result<(), Error> {
-    recurso::exigir(a_u32(manija).map_err(|_| Error::ManijaInvalida)?, TipoRecurso::Hibernacion)?;
-    Ok(())
+fn exigir_hibernacion(manija: u64) -> Result<alloc::sync::Arc<recurso::Recurso>, Error> {
+    recurso::exigir(a_u32(manija).map_err(|_| Error::ManijaInvalida)?, TipoRecurso::Hibernacion)
 }
 
 /// `HibernacionPreparar(recurso, *PeticionHibernacion, *InfoHibernacion) -> 0`.
 pub fn hibernacion_preparar(marco: &mut MarcoInterrupcion) -> Resultado {
     let [manija, peticion, destino, ..] = argumentos(marco);
-    exigir_hibernacion(manija)?;
+    let recurso = exigir_hibernacion(manija)?;
     let peticion: PeticionHibernacion = usuario::leer(peticion)?;
     let cantidad = peticion.cantidad_procesos as usize;
     if cantidad > MAX_PROCESOS_HIBERNACION {
@@ -131,7 +130,7 @@ pub fn hibernacion_preparar(marco: &mut MarcoInterrupcion) -> Resultado {
         let p = con_manijas(|t| t.obtener_como::<crate::tareas::Proceso>(m, derechos::LEER))?;
         quedan.push(p.id());
     }
-    let info: InfoHibernacion = energia::hibernacion::preparar(peticion.capacidad, &quedan)?;
+    let info: InfoHibernacion = energia::hibernacion::preparar(peticion.capacidad, &quedan, recurso)?;
     usuario::escribir(destino, &info)?;
     Ok(Salida::NADA)
 }

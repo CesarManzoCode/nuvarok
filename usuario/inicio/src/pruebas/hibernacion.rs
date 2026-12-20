@@ -12,6 +12,10 @@
 //!   hijo debe volver a correr. Nunca se pide `ENTRAR` ni `APAGAR`, y nada
 //!   se escribe en ningún disco: la imagen solo se lee a la memoria de esta
 //!   prueba y se descarta.
+//! - Cancelación automática: el núcleo cancela la imagen y descongela todo
+//!   si quien la preparó cierra su recurso, o si su proceso termina, sin
+//!   `HibernacionTerminar`. Si no lo hace, la prueba la cancela ella misma y
+//!   lo da por falla.
 
 use alloc::format;
 use alloc::string::String;
@@ -24,11 +28,13 @@ use nv::interfaz::{
     EnlaceAspm, PeticionHibernacion, TipoRecurso, estado_aspm, estado_hibernacion, estado_hilo, modo_hibernacion, motivo_aspm,
     politica_aspm, senales,
 };
-use nv::{Error, Recurso};
+use nv::interfaz::{InfoHibernacion, derechos, mapeo};
+use nv::{Error, Memoria, Proceso, Recurso};
 
-use crate::apoyo::{esperar_senal, mib};
+use crate::apoyo::{esperar_senal, mib, plazo_ms};
 use crate::ctx::Ctx;
-use crate::hijos::Hijo;
+use crate::hijos::{BASE_COMPARTIDA, Hijo};
+use crate::programas::hibernacion_hijo;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 use crate::programas;
 
@@ -47,6 +53,12 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
     informe.probar("Hibernacion* (rechazos)", || hibernacion_rechazos(ctx));
     informe.probar_con("HibernacionPreparar, Leer y Terminar(CANCELAR)", |detalle| {
         instantanea(ctx, detalle)
+    });
+    informe.probar("Cancelación automática: el dueño cierra su recurso sin terminarla", || {
+        cancelacion_por_recurso(ctx)
+    });
+    informe.probar("Cancelación automática: el proceso que la preparó termina sin terminarla", || {
+        cancelacion_por_proceso(ctx)
     });
 }
 
@@ -368,6 +380,140 @@ fn comprobar(r: &Recurso, hijo: &Hijo, info: &nv::interfaz::InfoHibernacion, det
         format!(
             "{} de imagen, todo comprobado; el hijo congelado volvió a correr",
             mib(info.bytes_totales)
+        ),
+    ))
+}
+
+/// Cuánto se espera a que el núcleo cancele solo.
+const ESPERA_CANCELACION_MS: u64 = 3000;
+
+/// Espera hasta `ESPERA_CANCELACION_MS` a que no haya imagen (`HibernacionLeer`
+/// da `EstadoIncorrecto`). Si sigue habiendo, la cancela con `r` y falla.
+fn esperar_cancelacion(r: &Recurso, que: &str) -> Result<u64, Falla> {
+    let inicio = nv::tiempo::Instante::ahora();
+    let mut b = [0u8; 16];
+    loop {
+        match r.hibernacion_leer(0, &mut b) {
+            Err(Error::EstadoIncorrecto) => return Ok(inicio.transcurrido().como_ms()),
+            Ok(_) => {}
+            Err(e) => {
+                let _ = r.hibernacion_terminar(modo_hibernacion::CANCELAR);
+                return Err(Falla::con_error(format!("{}: HibernacionLeer mientras se esperaba la cancelación", que), e));
+            }
+        }
+        if inicio.transcurrido().como_ms() >= ESPERA_CANCELACION_MS {
+            let cancelado = r.hibernacion_terminar(modo_hibernacion::CANCELAR);
+            return Err(Falla::texto(format!(
+                "{}: a los {} ms la imagen seguía tomada y los procesos congelados (la prueba la canceló: {:?})",
+                que, ESPERA_CANCELACION_MS, cancelado
+            )));
+        }
+        let _ = nv::llamada::dormir(plazo_ms(10));
+    }
+}
+
+fn cancelacion_por_recurso(ctx: &Ctx) -> R {
+    let dueno = hibernacion(ctx)?;
+    let otro = hibernacion(ctx)?;
+    let hijo = Hijo::crear(ctx.grupo()?, "congelable", 0, &programas::bucle())?;
+    hijo.iniciar()?;
+    esperar_senal(&hijo.hilo, senales::CORRIENDO, 1000).en("ObjetoEsperar(CORRIENDO)")?;
+    let info = dueno
+        .hibernacion_preparar(&PeticionHibernacion { capacidad: CAPACIDAD_PRUEBA, ..Default::default() })
+        .en("HibernacionPreparar")?;
+    if info.estado != estado_hibernacion::TOMADA {
+        let _ = otro.hibernacion_terminar(modo_hibernacion::CANCELAR);
+        return Err(Falla::texto(format!("HibernacionPreparar volvió con el estado {} y debía ser TOMADA", info.estado)));
+    }
+    if let Err(f) = esperar_senal(&hijo.hilo, senales::SUSPENDIDO, 1000).en("el hijo congelado: ObjetoEsperar(SUSPENDIDO)") {
+        let _ = otro.hibernacion_terminar(modo_hibernacion::CANCELAR);
+        return Err(f);
+    }
+    // Se cierra la única manija del recurso con que se preparó.
+    drop(dueno);
+    let ms = esperar_cancelacion(&otro, "tras cerrar el recurso")?;
+    esperar_senal(&hijo.hilo, senales::CORRIENDO, 2000).en("el hijo tras la cancelación: ObjetoEsperar(CORRIENDO)")?;
+    hijo.proceso.terminar(0).en("ProcesoTerminar")?;
+    Ok(dice(
+        "preparó una instantánea, cerró el recurso con que la pidió y esperó a que el núcleo la cancelara",
+        format!("cancelada en {} ms; el hijo congelado volvió a correr", ms),
+    ))
+}
+
+fn cancelacion_por_proceso(ctx: &Ctx) -> R {
+    let otro = hibernacion(ctx)?;
+    let congelable = Hijo::crear(ctx.grupo()?, "congelable", 0, &programas::bucle())?;
+    congelable.iniciar()?;
+    esperar_senal(&congelable.hilo, senales::CORRIENDO, 1000).en("ObjetoEsperar(CORRIENDO)")?;
+
+    // El hijo que prepara: su recurso y la manija de este proceso (que no
+    // debe congelarse) se le dan antes de arrancarlo.
+    let preparador = Hijo::crear(ctx.grupo()?, "prepara-y-sale", 0, &programas::preparar_hibernacion(BASE_COMPARTIDA))?;
+    let datos = Memoria::crear(4096).en("MemoriaCrear(datos del hijo)")?;
+    preparador.mapear(&datos, BASE_COMPARTIDA, 4096, mapeo::LEER | mapeo::ESCRIBIR)?;
+    let recurso_hijo = hibernacion(ctx)?;
+    let manija_recurso = preparador
+        .proceso
+        .dar_manija(recurso_hijo.en_manija(), derechos::MISMOS)
+        .map_err(|(e, _)| Falla::con_error("ProcesoDarManija(recurso)", e))?;
+    let propio = Proceso::actual().en("ProcesoActual")?;
+    let manija_propia = preparador
+        .proceso
+        .dar_manija(propio.en_manija(), derechos::LEER)
+        .map_err(|(e, _)| Falla::con_error("ProcesoDarManija(proceso de inicio)", e))?;
+    let peticion = PeticionHibernacion {
+        capacidad: CAPACIDAD_PRUEBA,
+        procesos: BASE_COMPARTIDA + hibernacion_hijo::PROCESOS,
+        cantidad_procesos: 1,
+        _relleno: 0,
+    };
+    datos.escribir(hibernacion_hijo::RECURSO, &u64::from(manija_recurso).to_le_bytes()).en("MemoriaEscribir(recurso)")?;
+    // SEGURIDAD: `PeticionHibernacion` es `repr(C)` de enteros sin relleno implícito.
+    let bytes_peticion = unsafe {
+        core::slice::from_raw_parts(
+            (&peticion as *const PeticionHibernacion).cast::<u8>(),
+            core::mem::size_of::<PeticionHibernacion>(),
+        )
+    };
+    datos.escribir(hibernacion_hijo::PETICION, bytes_peticion).en("MemoriaEscribir(petición)")?;
+    datos.escribir(hibernacion_hijo::PROCESOS, &manija_propia.to_le_bytes()).en("MemoriaEscribir(procesos)")?;
+
+    preparador.iniciar()?;
+    let codigo = match preparador.esperar_fin(30_000) {
+        Ok(c) => c,
+        Err(f) => {
+            let _ = otro.hibernacion_terminar(modo_hibernacion::CANCELAR);
+            return Err(f);
+        }
+    };
+    if codigo != 0 {
+        let error = nv::interfaz::resultado(codigo).err();
+        let _ = otro.hibernacion_terminar(modo_hibernacion::CANCELAR);
+        return Err(Falla::texto(format!(
+            "el hijo salió con {} ({:?}): HibernacionPreparar falló en él",
+            codigo, error
+        )));
+    }
+    let mut crudo = [0u8; core::mem::size_of::<InfoHibernacion>()];
+    datos.leer(hibernacion_hijo::INFO, &mut crudo).en("MemoriaLeer(info)")?;
+    // SEGURIDAD: `InfoHibernacion` es `repr(C)` de enteros; cualquier patrón
+    // de bytes vale y la lectura no exige alineación.
+    let info = unsafe { core::ptr::read_unaligned(crudo.as_ptr().cast::<InfoHibernacion>()) };
+    exigir(info.estado == estado_hibernacion::TOMADA, || {
+        format!("el hijo recibió el estado {} y debía ser TOMADA", info.estado)
+    })?;
+    let ms = esperar_cancelacion(&otro, "tras morir el proceso que la preparó")?;
+    esperar_senal(&congelable.hilo, senales::CORRIENDO, 2000).en("el hijo congelado tras la cancelación: ObjetoEsperar(CORRIENDO)")?;
+    let estado_congelable = congelable.hilo.info_hilo().en("HiloInfo(congelable)")?.estado;
+    exigir(estado_congelable != estado_hilo::SUSPENDIDO, || {
+        String::from("tras la cancelación, el hijo en bucle sigue suspendido")
+    })?;
+    congelable.proceso.terminar(0).en("ProcesoTerminar")?;
+    Ok(dice(
+        "un hijo preparó una instantánea (dejando sin congelar a inicio) y salió sin terminarla",
+        format!(
+            "{} procesos y {} hilos congelados; el núcleo la canceló {} ms después; el hijo en bucle volvió a correr",
+            info.procesos_congelados, info.hilos_congelados, ms
         ),
     ))
 }

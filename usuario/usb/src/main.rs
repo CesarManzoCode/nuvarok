@@ -22,6 +22,9 @@ use usb::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, NOMBRE_CANAL_RED, servir};
 nv::programa!(principal);
 
 fn principal(mut inicio: Inicio) -> i64 {
+    // La suscripción a los eventos de energía (si el mensaje trae el recurso):
+    // el servicio vuelve a tomar los controladores xHCI al reanudar.
+    nv::energia::iniciar_desde(&mut inicio);
     let administrador = match inicio.tomar_papel(papel::CANAL, Some(NOMBRE_CANAL_ADMINISTRADOR)) {
         Some(m) if m.tipo == Some(TipoObjeto::Canal) => Canal::desde_manija(m.manija),
         _ => {

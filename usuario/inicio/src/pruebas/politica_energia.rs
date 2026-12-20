@@ -41,7 +41,9 @@ struct Estado {
     control: u32,
 }
 
-pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial]) {
+/// Devuelve la conexión de control con el servicio, que sigue corriendo (la
+/// sección del servicio `hibernar` le da por ella su conexión con él).
+pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial]) -> Option<Cliente> {
     informe.seccion("política de energía (servicio de modo usuario)");
     let mut estado = Estado { cliente: None, proceso: None, control: 0 };
     informe.probar("Lanzar y ProcesoCargar (rechazos)", || rechazos(ctx));
@@ -54,6 +56,7 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial])
     informe.probar("Acción pedida, avisos y acciones inválidas", || acciones(&estado));
     informe.probar("Otro cliente (CONECTAR)", || otro_cliente(&estado));
     informe.probar("Queda corriendo con la configuración por omisión", || final_(&estado));
+    estado.cliente
 }
 
 fn cliente(estado: &Estado) -> Result<&Cliente, Falla> {

@@ -3,7 +3,7 @@ id: politica-energia
 tipo: declaracion
 capa: pieza
 codigo: usuario/politica-energia
-depende_de: [comun, biblioteca, nucleo, energia, aspm, programas]
+depende_de: [comun, biblioteca, nucleo, energia, aspm, hibernar, programas]
 decisiones: [D-009, D-011, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -12,7 +12,7 @@ zonas_protegidas:
     motivo: "La forma en bytes de peticiones, respuestas, avisos, `Config` y `Vivo` (campos en orden, 8 bytes cada uno) la comparten el servicio y cada cliente que use otra copia de la biblioteca; cambiar el orden o el tamaño sin cambiar los dos lados hace que lean valores corridos sin ningún error."
   - ruta: usuario/politica-energia/src/main.rs#ejecutar
     huella: ""
-    motivo: "Es lo único del servicio que apaga, reinicia o suspende la máquina. Las inhibiciones se miran antes de llamar al núcleo; una acción que se cuele sin mirarlas, o una acción por inactividad que no quede marcada como hecha, puede dormir o apagar la máquina sin que el usuario lo quiera."
+    motivo: "Es lo único del servicio que apaga, reinicia, suspende o hiberna la máquina. Las inhibiciones se miran antes de llamar al núcleo; una acción que se cuele sin mirarlas, o una acción por inactividad que no quede marcada como hecha, puede dormir o apagar la máquina sin que el usuario lo quiera."
 ---
 
 # politica-energia
@@ -64,7 +64,7 @@ y sin código ajeno ([D-011](../decisiones/D-011.md),
 | `ACCION_TAPA` | ídem | suspender |
 | `ACCION_INACTIVIDAD` | ídem | ninguna |
 | `PLAZO_INACTIVIDAD_MS` | ≥ 1 | 1 800 000 (30 min) |
-| `ESTADO_SUSPENSION` | 1..=4 (el núcleo hoy solo hace 3) | 3 |
+| `ESTADO_SUSPENSION` | 1..=4 (el núcleo hace 3; 4 hiberna por el servicio `hibernar`) | 3 |
 | `DESPERTAR_SEGUNDOS` | 0..=u32 (0 = sin alarma) | 0 |
 | `TAPA_IGNORA_INHIBICIONES` | 0 o 1 | 1 |
 | `BOTONES_IGNORAN_INHIBICIONES` | 0 o 1 | 0 |
@@ -117,12 +117,29 @@ los extra; aviso de 24 bytes (`tipo: u32`, `origen: u32`, `dato: u64`,
   que cerró se quita.
 - `CONECTAR` con el extremo de un canal: un cliente más, para dárselo a otro
   programa. Hasta 15 clientes en total.
+- `HIBERNADOR` (9) con el extremo de un canal conectado al servicio
+  [hibernar](hibernar.md): la conexión por donde se hiberna; reemplaza a la
+  anterior. Otro tipo de objeto da `TipoIncorrecto`. `inicio` se la da
+  después de lanzar `hibernar`.
 Una orden que necesita manija sin ella, o una que no la necesita con ella, da
 `ArgumentoInvalido`; una orden desconocida, `NoSoportado`.
 
 `cliente::Cliente` envuelve cada orden (`estado`, `fijar`, `leer`, `perfil`,
 `actividad`, `accion`, `bloquear`, `inhibir` → `Inhibicion`, `suscribir` →
-`Suscripcion`, `conectar` → `Cliente`), con 30 s de plazo por respuesta.
+`Suscripcion`, `conectar` → `Cliente`, `hibernador(canal)`), con 30 s de plazo
+por respuesta.
+
+### Hibernar
+La acción `suspender` con `ESTADO_SUSPENSION` = 4 y con la conexión de
+`HIBERNADOR` dada no llama al núcleo: avisa `ACCION` a los suscritos y manda
+`HIBERNAR` al servicio [hibernar](hibernar.md), que responde enseguida
+(aceptada, o `NoEncontrado` si no hay partición de hibernación) y hiberna
+después. El ciclo sigue: en su siguiente lectura de eventos da la conformidad
+al aviso `SUSPENDIENDO` del núcleo (si esperara el final de la hibernación,
+la preparación vencería su plazo). El resultado que se anota es el de la
+respuesta (aceptada o el error); el final lo dice `hibernar`. La inhibición
+`SUSPENDER` también impide hibernar. Sin la conexión, con 4 se pide al núcleo
+como antes (que no suspende en S4 por `EnergiaSuspender`).
 
 ### Eventos del núcleo
 Cada lectura de `EnergiaEventos` es además la conformidad del servicio con
@@ -177,6 +194,9 @@ un cliente vuelve con su error en la respuesta.
   `Vivo` cambia `Estado::BYTES`; un cliente viejo lee de más o de menos.
 - `main.rs#ejecutar`: ver el motivo arriba. Toda acción nueva que duerma,
   apague o reinicie se agrega a la tabla de lo que impide cada inhibición.
+  Revisada el 2026-12-20 al agregar hibernar (rama de `suspender` con
+  `ESTADO_SUSPENSION` = 4 y `HIBERNADOR`): la mira la misma inhibición
+  `SUSPENDER` y anota la acción como las demás.
 - `Config::POR_OMISION`: son los valores de una máquina Linux normal
   ([D-009](../decisiones/D-009.md)) según [I-018](../investigacion/externa/I-018.md);
   cambiarlos es cambiar lo que pasa cuando el usuario no eligió nada.
@@ -193,6 +213,9 @@ un cliente vuelve con su error en la respuesta.
 - **Una suspensión que pide otro** espera la conformidad del servicio; el
   servicio la da en su siguiente lectura de eventos, que hace en cuanto le
   llega `SUSPENDIENDO`, salvo que esté ocupado en otra suspensión.
+- **Hibernar no bloquea el ciclo**: `hibernar` responde al aceptar. Si
+  `hibernar` está ocupado en otra hibernación, la respuesta tarda lo que
+  tarde esa (hasta 60 s de plazo del cliente).
 - **La acción por inactividad nunca se prueba con suspender ni apagar**:
   `inicio` solo usa `bloquear`.
 - Las respuestas se escriben con `CanalEscribir`; si la cola del cliente está
@@ -205,6 +228,7 @@ USB, `inicio` ejercita el servicio en su sección «política de energía» (ver
 [inicio](inicio.md)): carga, configuración por omisión y política del núcleo,
 cada perfil leído de vuelta en `EnergiaInfo`, cada clave, inactividad con
 `bloquear`, inhibiciones, avisos, acciones inválidas y un segundo cliente. No
-suspende, apaga ni reinicia. Lo que queda por ver a mano: el botón de
+suspende, apaga, reinicia ni hiberna. La sección de [hibernar](hibernar.md)
+le da su conexión `HIBERNADOR` y comprueba que `ESTADO_SUSPENSION` sigue en 3. Lo que queda por ver a mano: el botón de
 encendido apaga en orden (con el servicio corriendo) y el de reposo y la
 tapa, en una máquina que los tenga, suspenden.

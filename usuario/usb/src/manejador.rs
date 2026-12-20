@@ -25,6 +25,7 @@ use core::mem::size_of;
 use administrador::Cliente as ClienteAdministrador;
 use biblioteca as nv;
 use nv::canal::Peticion as PeticionCanal;
+use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{TipoObjeto, modo_espera, paquete, senales};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, Puerto, eprintln};
@@ -46,6 +47,15 @@ pub fn usa(e: &administrador::EntradaAparato) -> bool {
 /// Las conexiones con clientes usan claves desde aquí; las interrupciones de
 /// los controladores, su índice.
 const PRIMERA_CLAVE_CONEXION: u64 = 16;
+/// La clave del evento de energía en el puerto: arriba de las de las conexiones
+/// (que empiezan en `PRIMERA_CLAVE_CONEXION`) y debajo de las de los
+/// manejadores de clase (`clases::BASE_CLAVE_MANEJADOR`).
+const CLAVE_ENERGIA: u64 = 1 << 31;
+/// Cada cuánto se mira el puerto mientras el servicio está quieto por una
+/// suspensión: solo para atender la reanudación, sin dar vueltas en vacío.
+const ESPERA_QUIETO: Duracion = Duracion::desde_ms(5);
+/// El nombre con que el servicio se registra como oyente de energía.
+const NOMBRE_ENERGIA: &str = "usb";
 /// Revisión de respaldo de los controladores con interrupciones.
 const REVISION: Duracion = Duracion::desde_ms(100);
 /// Revisión de los controladores que se sondean.
@@ -65,6 +75,12 @@ struct Suscriptor {
 
 struct Servicio {
     puerto: Puerto,
+    /// Los eventos de energía de este proceso (`biblioteca::energia`); `None`
+    /// si el proceso no recibió el recurso de energía.
+    energia: Option<Oyente>,
+    /// El sistema va a dormir (o durmió): ningún controlador se toca hasta
+    /// que llegue `REANUDADO`.
+    quieto: bool,
     controladores: Vec<Controlador>,
     conexiones: Vec<Conexion>,
     suscriptores: Vec<Suscriptor>,
@@ -86,8 +102,11 @@ pub fn servir(canal: Canal, administrador: Canal, red: Option<Canal>) -> i64 {
             return -(e as i64);
         }
     };
+    let energia = Servicio::oyente_de_energia(&puerto);
     let mut servicio = Servicio {
         puerto,
+        energia,
+        quieto: false,
         controladores: Vec::new(),
         conexiones: Vec::new(),
         suscriptores: Vec::new(),
@@ -115,6 +134,32 @@ impl Servicio {
         self.siguiente_clave += 1;
         self.conexiones.push(Conexion { clave, canal });
         Ok(())
+    }
+
+    /// Se suscribe a los eventos de energía y los observa en el puerto. Sin
+    /// recurso de energía (el proceso no lo recibió) o sin poder observarlo, el
+    /// servicio corre igual y lo dice: no sabrá cuándo reanudar.
+    fn oyente_de_energia(puerto: &Puerto) -> Option<Oyente> {
+        match energia::oyente(NOMBRE_ENERGIA) {
+            Ok(o) => match puerto.observar(o.evento(), CLAVE_ENERGIA, senales::SENALADO, modo_espera::NIVEL) {
+                Ok(()) => {
+                    nota!("suscrito a los eventos de energía: SUSPENDIENDO deja quietos los controladores y REANUDADO los comprueba o los vuelve a tomar");
+                    Some(o)
+                }
+                Err(e) => {
+                    error!("no se pudo observar los eventos de energía: {} ({:?}); no sabrá cuándo reanudar", e.nombre(), e);
+                    None
+                }
+            },
+            Err(Error::NoEncontrado) => {
+                error!("el proceso no tiene el recurso de energía: no recibe SUSPENDIENDO ni REANUDADO y no volverá a tomar los controladores tras dormir o hibernar");
+                None
+            }
+            Err(e) => {
+                error!("no se pudo crear su oyente de energía: {} ({:?}); no sabrá cuándo reanudar", e.nombre(), e);
+                None
+            }
+        }
     }
 
     /// Pide al administrador cada controlador xHCI y lo arma. Lo que falle se
@@ -174,6 +219,9 @@ impl Servicio {
                     plazo = plazo.min(p);
                 }
             }
+            if self.quieto {
+                plazo = ahora.mas(ESPERA_QUIETO);
+            }
             let paquetes = match self.puerto.esperar_varios(64, plazo.plazo()) {
                 Ok(p) => p,
                 Err(Error::PlazoVencido) | Err(Error::Interrumpido) => Vec::new(),
@@ -189,6 +237,9 @@ impl Servicio {
                             c.interrupcion_pendiente = true;
                         }
                     }
+                    paquete::SENAL if p.clave == CLAVE_ENERGIA => self.atender_energia(),
+                    // Quieto: los canales de las clases (que tocan el hardware) esperan.
+                    paquete::SENAL if self.quieto && clases::manejador_de_clave(p.clave).is_some() => {}
                     paquete::SENAL => match clases::manejador_de_clave(p.clave) {
                         Some((controlador, ranura, manejador)) => self.despertar_manejador(p.clave, controlador, ranura, manejador),
                         None => self.atender_conexion(p.clave),
@@ -196,8 +247,87 @@ impl Servicio {
                     _ => {}
                 }
             }
-            self.servir_controladores();
+            if !self.quieto {
+                self.servir_controladores();
+            }
         }
+    }
+
+    // --- Energía ----------------------------------------------------------------------
+
+    /// Lo que llegó de los eventos de energía: `SUSPENDIENDO` (dejar quietos los
+    /// controladores y dar la conformidad) y `REANUDADO` (comprobar cada
+    /// controlador y, si perdió lo que se le programó, volver a tomarlo).
+    fn atender_energia(&mut self) {
+        let mascara = match &self.energia {
+            Some(o) => o.leer(),
+            None => return,
+        };
+        if mascara & SUSPENDIENDO != 0 {
+            self.preparar_suspension();
+            if let Some(o) = &self.energia {
+                o.confirmar();
+            }
+        }
+        if mascara & REANUDADO != 0 {
+            self.reanudar();
+        }
+    }
+
+    /// El sistema va a dormir. Se atiende lo que ya llegó (eventos y
+    /// terminadas) y desde aquí hasta `REANUDADO` ningún controlador se toca:
+    /// no se atienden interrupciones, ni cambios de puerto, ni los canales de
+    /// las clases. El controlador no se detiene: así, si la suspensión se
+    /// cancela, los aparatos siguen como estaban; si durmió de verdad,
+    /// `reanudar` lo ve en sus registros.
+    fn preparar_suspension(&mut self) {
+        if self.quieto {
+            return;
+        }
+        self.servir_controladores();
+        self.quieto = true;
+        nota!("SUSPENDIENDO: controladores quietos hasta REANUDADO");
+    }
+
+    /// Despertó (de S3 o de S4), o se canceló una suspensión o una
+    /// hibernación: cada controlador comprueba que conserva lo que se le
+    /// programó y, si no, se vuelve a tomar y se enumera otra vez. Lo que pasa
+    /// queda en el registro; lo que falla, completo en la consola (D-035).
+    fn reanudar(&mut self) {
+        self.quieto = false;
+        nota!("REANUDADO: se comprueban {} controladores xHCI", self.controladores.len());
+        let (mut retomados, mut fallidos) = (0u32, 0u32);
+        for k in 0..self.controladores.len() {
+            let nombre = self.controladores[k].nombre.clone();
+            match self.controladores[k].reanudar() {
+                Ok(r) => {
+                    for n in &r.notas {
+                        nota!("{}: al reanudar: {}", nombre, n);
+                    }
+                    if r.retomado {
+                        retomados += 1;
+                        eprintln!("usb: {}: reanudado: volvió a tomar el controlador: {}", nombre, r.notas.join("; "));
+                    }
+                }
+                Err(e) => {
+                    fallidos += 1;
+                    error!("{}: no se pudo reanudar el controlador: {}", nombre, e);
+                }
+            }
+        }
+        if let Some(o) = &self.energia {
+            for _ in 0..retomados {
+                o.anotar_reanudado(true, false);
+            }
+            for _ in 0..fallidos {
+                o.anotar_reanudado(false, true);
+            }
+            if retomados == 0 && fallidos == 0 {
+                o.anotar_reanudado(false, false);
+            }
+        }
+        // Lo que se publicó al quitar los aparatos y lo que hay que enumerar.
+        self.servir_controladores();
     }
 
     /// Un canal que observa un manejador de clase (el de tramas de una interfaz
@@ -266,6 +396,7 @@ impl Servicio {
             operacion::SUSCRIBIR => self.suscribir(posicion, id, p.manijas, cabecera.mascara),
             operacion::CONECTAR => self.conectar(posicion, id, p.manijas),
             operacion::REGISTRO => self.registro(posicion, id, cabecera.desde),
+            operacion::ENERGIA => self.informe_energia(posicion, id),
             _ => Err(Error::NoSoportado),
         };
         if let Err(e) = resultado {
@@ -317,6 +448,19 @@ impl Servicio {
         let canal = Self::canal_recibido(manijas)?;
         self.agregar_conexion(canal)?;
         self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
+    }
+
+    /// `ENERGIA`: si el servicio oye los eventos de energía y lo que ha hecho con
+    /// ellos (`biblioteca::energia::InformeEnergia`).
+    fn informe_energia(&self, posicion: usize, id: u32) -> Result<(), Error> {
+        let informe = match &self.energia {
+            Some(o) => o.informe(),
+            None => energia::InformeEnergia::default(),
+        };
+        let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + energia::BYTES_INFORME);
+        bytes.extend_from_slice(bytes_de(&self.respuesta()));
+        bytes.extend_from_slice(&informe.a_bytes());
+        self.conexiones[posicion].canal.responder(id, &bytes)
     }
 
     fn registro(&self, posicion: usize, id: u32, desde: u32) -> Result<(), Error> {

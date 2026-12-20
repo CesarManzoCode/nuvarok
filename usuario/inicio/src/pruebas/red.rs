@@ -109,6 +109,7 @@ pub fn ejecutar(
 
     informe.probar_con("Interfaces de red (INTERFACES)", |detalle| interfaces(&p, administrador, detalle));
     informe.probar_con("Ethernet integrada: chip, MAC, interrupción y enlace", |detalle| integrada(&p, detalle));
+    informe.probar_con("Energía: el servicio está suscrito a los eventos de energía", |detalle| energia(&p, detalle));
     informe.probar_con("Interfaz externa: registro, rechazos y sin enlace", |detalle| externa_registro(&mut p, detalle));
     informe.probar_con("DHCP simulado (DISCOVER, OFFER, REQUEST, ACK) y ARP gratuito", |detalle| dhcp_simulado(&p, detalle));
     informe.probar_con("Rutas y servidores DNS que dio el DHCP", |detalle| rutas_y_dns(&p, detalle));
@@ -468,6 +469,23 @@ fn interfaces(p: &Prueba, administrador: Option<&PruebaAdministrador>, detalle: 
     Ok(dice(
         "pidió la lista de interfaces al servicio",
         format!("{} interfaces ({} integradas); el administrador {} la Ethernet Realtek", lista.len(), integradas, if hay_realtek { "lista" } else { "no lista" }),
+    ))
+}
+
+/// El servicio oye los eventos de energía (`SUSPENDIENDO` y `REANUDADO`): solo
+/// lee su informe; no duerme la máquina ni manda ninguna trama.
+fn energia(p: &Prueba, detalle: &mut Vec<String>) -> R {
+    let e = r(p.cliente.energia(), "red: ENERGIA")?;
+    detalle.push(format!(
+        "suscrito {}, suspensiones {}, reanudaciones {}, veces que volvió a tomar la Ethernet {}, fallos al reanudar {}",
+        e.suscrito, e.suspensiones, e.reanudaciones, e.retomados, e.fallidos
+    ));
+    exigir(e.suscrito == 1, || {
+        String::from("el servicio de red no está suscrito a los eventos de energía: no sabrá cuándo reanudar tras dormir o hibernar (¿se le dio el recurso de energía en su mensaje inicial?)")
+    })?;
+    Ok(dice(
+        "pidió el informe de energía del servicio (ENERGIA)",
+        format!("suscrito; {} reanudaciones recibidas hasta ahora", e.reanudaciones),
     ))
 }
 

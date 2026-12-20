@@ -95,6 +95,16 @@ pub struct FlujoHw {
     pub inicio: Option<Instante>,
     /// El flujo se detuvo solo por esta causa; se informa en la próxima petición.
     pub averia: Option<Fallo>,
+    /// Corrimiento del anillo: el byte absoluto `n` está en la posición
+    /// `(n + desfase) % bytes_bufer`. Tras un reinicio del controlador el DMA
+    /// vuelve a empezar en 0 y `realinear` lo hace coincidir con lo que falta
+    /// por sonar sin tocar los contadores que ve el cliente.
+    desfase: u64,
+    /// El controlador perdió su configuración con el flujo corriendo; espera
+    /// a `REANUDADO` para volver a programarlo.
+    pub interrumpido: bool,
+    /// Se detuvo para dormir (`SUSPENDIENDO`); `REANUDADO` lo vuelve a arrancar.
+    pub pausado: bool,
 }
 
 impl FlujoHw {
@@ -161,7 +171,60 @@ impl FlujoHw {
             ultimo_avance: ahora,
             inicio: None,
             averia: None,
+            desfase: 0,
+            interrumpido: false,
+            pausado: false,
         })
+    }
+
+    /// Vuelve a programar el descriptor de flujo tras un reinicio del
+    /// controlador: reinicio del flujo, etiqueta, tamaño del anillo, formato y
+    /// la BDL, que sigue en la memoria de DMA que ya tenía. No lo echa a andar.
+    pub fn reprogramar(&mut self, ctl: &mut Controlador) -> Result<(), Fallo> {
+        let sd = self.sd;
+        let r = ctl.sd(sd);
+        ctl.w8(r + SD_CTL, sdctl::SRST);
+        if !ctl.esperar(2_000, |c| c.r8(r + SD_CTL) & sdctl::SRST != 0) {
+            return Err(Fallo::hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 1 al reanudar; no entra en reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
+        }
+        ctl.w8(r + SD_CTL, 0);
+        if !ctl.esperar(2_000, |c| c.r8(r + SD_CTL) & sdctl::SRST == 0) {
+            return Err(Fallo::hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 0 al reanudar; no sale del reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
+        }
+        ctl.w8(r + SD_CTL_FLUJO, self.etiqueta << 4);
+        ctl.w8(r + SD_STS, sdsts::BCIS | sdsts::FIFOE | sdsts::DESE);
+        ctl.w32(r + SD_CBL, self.bytes_bufer as u32);
+        ctl.w16(r + SD_LVI, (FRAGMENTOS - 1) as u16);
+        ctl.w16(r + SD_FMT, self.formato);
+        ctl.w32(r + SD_BDPL, self.dma.bus() as u32);
+        ctl.w32(r + SD_BDPU, (self.dma.bus() >> 32) as u32);
+        self.corriendo = false;
+        self.ultimo_lpib = 0;
+        Ok(())
+    }
+
+    /// Después de reprogramar: pone lo que falta por sonar al comienzo del
+    /// anillo (donde el DMA empieza de nuevo) y ajusta `desfase`; los
+    /// contadores que ve el cliente (`aceptados`, `reproducidos`) siguen igual.
+    pub fn realinear(&mut self) {
+        let bufer = self.bytes_bufer as u64;
+        let pendientes = (self.escritos - self.reproducidos.min(self.escritos)).min(bufer) as usize;
+        let mut copia = alloc::vec![0u8; pendientes];
+        if pendientes > 0 {
+            let pos = ((self.reproducidos + self.desfase) % bufer) as usize;
+            let primero = pendientes.min(self.bytes_bufer - pos);
+            self.dma.leer(ANILLO + pos, &mut copia[..primero]);
+            if primero < pendientes {
+                self.dma.leer(ANILLO, &mut copia[primero..]);
+            }
+        }
+        self.dma.poner_cero(ANILLO, self.bytes_bufer);
+        self.desfase = (bufer - self.reproducidos % bufer) % bufer;
+        if pendientes > 0 {
+            self.dma.escribir(ANILLO, &copia);
+        }
+        self.limpiado = self.reproducidos;
+        self.ultimo_lpib = 0;
     }
 
     /// Bytes que caben ahora en el anillo (cuadros enteros).
@@ -183,7 +246,7 @@ impl FlujoHw {
         if n == 0 {
             return 0;
         }
-        let pos = (self.escritos % self.bytes_bufer as u64) as usize;
+        let pos = ((self.escritos + self.desfase) % self.bytes_bufer as u64) as usize;
         let primero = n.min(self.bytes_bufer - pos);
         self.dma.escribir(ANILLO + pos, &datos[..primero]);
         if primero < n {
@@ -207,7 +270,9 @@ impl FlujoHw {
         ctl.fijar_mascara_flujos(mascara);
         ctl.w8(r + SD_CTL, sdctl::RUN | sdctl::IOCE | sdctl::FEIE | sdctl::DEIE);
         self.corriendo = true;
-        self.ultimo_lpib = 0;
+        // Recién reiniciado el flujo vale 0; si solo se detuvo (dormir), el
+        // controlador sigue donde iba.
+        self.ultimo_lpib = ctl.r32(r + SD_LPIB) % self.bytes_bufer as u32;
         let ahora = Instante::ahora();
         self.ultimo_avance = ahora;
         self.inicio = Some(ahora);
@@ -244,6 +309,14 @@ impl FlujoHw {
         }
         let r = ctl.sd(self.sd);
         let bufer = self.bytes_bufer as u32;
+        // Con `RUN` apagado y el flujo corriendo, el controlador perdió su
+        // configuración (dormir, hibernar): su posición ya no vale. Si el
+        // servicio oye `REANUDADO`, espera a que vuelvan a programarlo.
+        if ctl.r8(r + SD_CTL) & sdctl::RUN == 0 && ctl.oye_energia {
+            self.interrumpido = true;
+            self.ultimo_avance = Instante::ahora();
+            return;
+        }
         let lpib = ctl.r32(r + SD_LPIB) % bufer;
         let avance = (lpib + bufer - self.ultimo_lpib) % bufer;
         self.ultimo_lpib = lpib;
@@ -274,7 +347,7 @@ impl FlujoHw {
         if objetivo > self.limpiado {
             let desde = self.limpiado.max(objetivo.saturating_sub(self.bytes_bufer as u64));
             let mut falta = (objetivo - desde) as usize;
-            let mut pos = (desde % self.bytes_bufer as u64) as usize;
+            let mut pos = ((desde + self.desfase) % self.bytes_bufer as u64) as usize;
             while falta > 0 {
                 let n = falta.min(self.bytes_bufer - pos);
                 self.dma.poner_cero(ANILLO + pos, n);

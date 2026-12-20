@@ -15,6 +15,8 @@
 //! - `manija`: `Manija` con dueño y un tipo envoltorio por tipo de objeto.
 //! - `entrada`: `programa!`, `Inicio` y el arranque del programa.
 //! - `dinamico`: lo que entrega el cargador dinámico (finalizadores y TLS).
+//! - `energia`: eventos de energía repartidos entre los hilos de un proceso
+//!   (una central y un oyente por manejador de aparatos).
 //! - `memoria`: asignador global, `mapear`, `desmapear`, `proteger`.
 //! - `sinc`: `Mutex`, `Condvar`, `Una`, `Semaforo` sobre futex.
 //! - `hilo`: crear y unir hilos, dormir, ceder, almacenamiento local.
@@ -43,6 +45,7 @@ pub mod avisos;
 pub mod canal;
 pub mod consola;
 pub mod dinamico;
+pub mod energia;
 pub mod entrada;
 pub mod estadisticas;
 pub mod hilo;
