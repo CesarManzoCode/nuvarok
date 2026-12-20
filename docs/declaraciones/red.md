@@ -5,14 +5,14 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: []
+errores: [E-045, E-046]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
     motivo: "La forma en bytes de las peticiones, respuestas, cabeceras de trama y de datagrama, avisos e `InfoInterfaz` la comparten el servicio, su biblioteca cliente y los programas que le entregan interfaces (el manejador RNDIS del teléfono, la depuración por red). Los tamaños se comprueban al compilar; cambiar un campo o un número de operación o de motivo rompe a todos esos programas sin que el compilador lo note."
   - ruta: usuario/red/src/servicio.rs#grupo_seguro
     huella: ""
-    motivo: "Decide si el servicio se atreve a pedir la Ethernet integrada: la rechaza si alguna función de su grupo de aislamiento es de almacenamiento, pantalla o USB. El núcleo ve al servicio como dueño de todo lo que obtiene, así que esa regla solo la cumple este servicio; aflojarla pone en riesgo los discos y lo demás del grupo."
+    motivo: "Decide si el servicio se atreve a pedir la Ethernet integrada: la rechaza si alguna función de su grupo de aislamiento es de almacenamiento, pantalla o USB que no maneja este mismo proceso (el anfitrión le dice cuáles maneja, `VecinoPropio`: un grupo con un solo dueño no cruza DMA entre dueños). El núcleo ve al servicio como dueño de todo lo que obtiene, así que esa regla solo la cumple este servicio; aflojarla pone en riesgo los discos y lo demás del grupo."
   - ruta: usuario/red/src/rtl8168.rs#anillos
     huella: ""
     motivo: "El orden de las escrituras en los descriptores (dirección y largo antes que el bit de dueño `OWN`, barreras antes de avisar al chip) y la dirección de bus de cada búfer, que sale de `DominioFijar`. Un orden distinto hace que el chip lea un descriptor a medias o escriba por DMA donde la IOMMU no lo permite."
@@ -43,8 +43,17 @@ Tiene cuatro partes:
 ## Qué hace y qué promete
 
 ### Arranque
-Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae dos
-manijas, las dos `papel::CANAL`:
+Todo el servicio es la función de biblioteca `red::servir(canal,
+administrador: Option<Canal>) -> i64` (`manejador.rs`): no vuelve mientras el
+servicio viva y devuelve `-(Error)` si no puede arrancar. La llama `main.rs`
+(el programa `red.elf`) o el [anfitrion](anfitrion.md), que la corre en un hilo
+con `red::servir_en_anfitrion` cuando los aparatos de otro manejador comparten
+grupo de aislamiento con la Ethernet ([E-045](../errores/E-045.md),
+[E-046](../errores/E-046.md)); ésta recibe además `VecinoPropio`, un predicado
+que dice qué funciones del grupo maneja el mismo proceso (ver
+`servicio.rs#grupo_seguro`). `red::usa` dice qué aparatos maneja
+(`10ec:8168`). Como programa propio, su mensaje inicial trae dos
+manijas, las dos `papel::CANAL`; el anfitrión le da lo mismo con otros medios:
 - con nombre `red`: la primera conexión con el servicio (obligatoria; si
   falta, escribe qué faltó y termina con `-(NoEncontrado)`);
 - con nombre `administrador`: una conexión con el
@@ -247,8 +256,13 @@ quien las use).
   frena a las demás. El ping y el DHCP no bloquean: sus respuestas salen
   cuando llegan.
 - **Seguridad del grupo.** La Ethernet comparte grupo de aislamiento con
-  otras funciones en algunas máquinas; el servicio la rechaza si el grupo
-  tiene almacenamiento, pantalla o USB.
+  otras funciones en algunas máquinas (en la de César, con el SATA y el USB del
+  chipset); el servicio la rechaza si el grupo tiene almacenamiento, pantalla
+  o USB que maneja otro dueño. Lo que maneja el mismo proceso no cuenta: en el
+  [anfitrion](anfitrion.md) con `disco` y `usb` el grupo tiene un solo dueño y
+  la Ethernet se toma. Como programa propio, sin `VecinoPropio`, en esa
+  máquina sigue rechazándola (y el administrador le daría `Ocupado` si `disco`
+  o `usb` ya tienen su parte del grupo).
 - **Los sockets ligados a una interfaz** pasan a no tener interfaz si se
   quita esa interfaz.
 - **Direcciones propias a `127.x`** solo las contesta el ping local; no hay

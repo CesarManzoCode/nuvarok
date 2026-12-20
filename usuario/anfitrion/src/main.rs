@@ -1,0 +1,120 @@
+//! Anfitrión de manejadores de aparatos (modo usuario).
+//!
+//! Lo arranca `inicio` con `biblioteca::lanzar` cuando dos o más manejadores
+//! (`disco`, `usb`, `red`, `sonido`) manejan aparatos de un mismo grupo de
+//! aislamiento de la IOMMU: el grupo tiene un solo dueño, así que todos corren
+//! en este proceso, cada uno en su hilo, sobre el mismo código que corre cada
+//! uno como programa propio. Qué recibe en su mensaje inicial y qué promete,
+//! en la biblioteca del crate (`lib.rs`) y en `docs/declaraciones/anfitrion.md`.
+//!
+//! Para cada canal de servicio que llega abre, con `CONECTAR_MISMO_DUENO`, una
+//! conexión propia con el administrador (las conexiones de un mismo anfitrión
+//! cuentan como un solo dueño) y corre el manejador en un hilo con 1 MiB de
+//! pila, igual que el hilo principal de un programa propio. El proceso vive
+//! mientras viva algún manejador. Un manejador que termina lo dice completo
+//! (cada servicio escribe su propio fallo); un pánico en cualquiera termina el
+//! proceso entero, como en un programa propio.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use administrador::Cliente as ClienteAdministrador;
+use anfitrion::{MANEJADORES, NOMBRE_CANAL_ADMINISTRADOR, Usa, indice_de};
+use biblioteca as nv;
+use nv::hilo::{self, HiloUnido};
+use nv::interfaz::{TipoObjeto, papel};
+use nv::{Canal, Error, Inicio, eprintln};
+
+nv::programa!(principal);
+
+/// Pila de cada hilo de manejador: la misma del hilo principal de un programa.
+const PILA_MANEJADOR: usize = 1 << 20;
+
+fn principal(mut inicio: Inicio) -> i64 {
+    let mut administrador: Option<ClienteAdministrador> = None;
+    // (índice en la tabla, canal de servicio)
+    let mut servicios: Vec<(usize, Canal)> = Vec::new();
+    for m in inicio.tomar_otras() {
+        if m.papel != papel::CANAL || m.tipo != Some(TipoObjeto::Canal) {
+            eprintln!(
+                "anfitrion: manija inicial sin uso (papel {}, nombre «{}», tipo {:?}): se cierra",
+                m.papel, m.nombre, m.tipo
+            );
+            continue;
+        }
+        if m.nombre == NOMBRE_CANAL_ADMINISTRADOR {
+            administrador = Some(ClienteAdministrador::nuevo(Canal::desde_manija(m.manija)));
+        } else if let Some(i) = indice_de(&m.nombre) {
+            servicios.push((i, Canal::desde_manija(m.manija)));
+        } else {
+            eprintln!("anfitrion: el canal «{}» no es de ningún manejador que se sepa correr: se cierra", m.nombre);
+        }
+    }
+    if servicios.is_empty() {
+        eprintln!("anfitrion: el mensaje inicial no trae el canal de servicio de ningún manejador (papel::CANAL)");
+        return -(Error::NoEncontrado as i64);
+    }
+    if administrador.is_none() {
+        eprintln!(
+            "anfitrion: el mensaje inicial no trae la conexión con el administrador de aparatos «{}» (papel::CANAL): los manejadores que la necesitan no arrancan",
+            NOMBRE_CANAL_ADMINISTRADOR
+        );
+    }
+    // Qué aparatos maneja el proceso entero: se lo dicen a cada manejador.
+    let propios: Vec<Usa> = servicios.iter().map(|(i, _)| MANEJADORES[*i].usa).collect();
+
+    let mut hilos: Vec<(&'static str, HiloUnido)> = Vec::new();
+    for (i, canal) in servicios {
+        let m = &MANEJADORES[i];
+        // Una conexión propia por manejador, del mismo dueño que las demás.
+        let conexion = match administrador.as_ref().map(|a| a.conectar_canal_mismo_dueno()) {
+            Some(Ok(c)) => Some(c),
+            Some(Err(e)) => {
+                eprintln!(
+                    "anfitrion: {}: no se pudo abrir su conexión con el administrador (CONECTAR_MISMO_DUENO): {} ({:?})",
+                    m.nombre,
+                    e.nombre(),
+                    e
+                );
+                None
+            }
+            None => None,
+        };
+        let propios = propios.clone();
+        let servir = m.servir;
+        match hilo::crear(m.nombre, PILA_MANEJADOR, Box::new(move || servir(canal, conexion, propios))) {
+            Ok(h) => hilos.push((m.nombre, h)),
+            Err(e) => eprintln!("anfitrion: {}: no se pudo crear su hilo: {} ({:?})", m.nombre, e.nombre(), e),
+        }
+    }
+    if hilos.is_empty() {
+        eprintln!("anfitrion: ningún manejador pudo arrancar");
+        return -(Error::SinMemoria as i64);
+    }
+
+    // El proceso vive mientras viva algún manejador.
+    let mut codigo = 0i64;
+    for (nombre, hilo) in hilos {
+        match hilo.unir() {
+            Ok(0) => eprintln!("anfitrion: {} terminó con código 0", nombre),
+            Ok(c) => {
+                eprintln!("anfitrion: {} terminó con código {}", nombre, c);
+                if codigo == 0 {
+                    codigo = c;
+                }
+            }
+            Err(e) => {
+                eprintln!("anfitrion: {}: no se pudo esperar su hilo: {} ({:?})", nombre, e.nombre(), e);
+                if codigo == 0 {
+                    codigo = -(e as i64);
+                }
+            }
+        }
+    }
+    codigo
+}

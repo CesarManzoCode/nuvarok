@@ -1,7 +1,9 @@
 //! Discos AHCI (servicio de modo usuario `disco`): se lanza desde el paquete
-//! de arranque con `biblioteca::lanzar`, entregándole una conexión con el
-//! administrador de aparatos (de donde toma los controladores SATA) y su canal
-//! de servicio; después se lista, identifica, lee la tabla GPT y se lee.
+//! de arranque con `biblioteca::lanzar` (como programa propio o, si comparte
+//! grupo de aislamiento con otros manejadores, dentro del `anfitrion`; ver
+//! `manejadores`), entregándole una conexión con el administrador de aparatos
+//! (de donde toma los controladores SATA) y su canal de servicio; después se
+//! lista, identifica, lee la tabla GPT y se lee.
 //!
 //! **Esta sección solo lee.** Ninguna prueba escribe ni manda un vaciado: todo pedido se hace por una conexión de solo lectura, y
 //! las escrituras que se prueban son las que el servicio debe rechazar con
@@ -17,17 +19,14 @@ use disco::gpt::{guid_a_texto, nombre_de_tipo};
 use disco::{Cliente, InfoDisco, InfoGpt, InfoParticion, Objetivo, ata, bandera, estado_gpt, interrupcion, tipo_disco};
 use fat::{AparatoBloques, Fat};
 use nv::entrada::ProgramaInicial;
-use nv::interfaz::papel;
-use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::Instante;
-use nv::{Canal, Error, Memoria};
+use nv::{Error, Memoria};
 
 use super::administrador;
+use super::manejadores::Manejadores;
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
-/// Nombre del archivo del servicio en el paquete de arranque.
-const ARCHIVO: &str = "disco.elf";
 /// GUID de tipo de la partición de sistema EFI, en el orden de bytes del disco.
 const TIPO_EFI: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
 /// Bytes que se leen por el camino directo a memoria para medir.
@@ -35,7 +34,6 @@ const BYTES_MEDIDA: u64 = 8 << 20;
 
 /// Lo que comparten las pruebas de esta sección.
 struct Estado {
-    lanzado: Option<Lanzado>,
     /// Conexión de solo lectura: la que usan todas las pruebas.
     lectura: Option<Cliente>,
     /// Conexión con todos los derechos: se guarda sin usarla (la tomará quien
@@ -45,7 +43,13 @@ struct Estado {
     gpt: Vec<(u32, InfoGpt, Vec<InfoParticion>)>,
 }
 
-pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial], administrador: Option<&administrador::Prueba>) {
+pub fn ejecutar(
+    informe: &mut Informe,
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    administrador: Option<&administrador::Prueba>,
+    manejadores: &mut Manejadores,
+) {
     informe.seccion("discos AHCI (servicio de modo usuario; solo lectura)");
     let Some(admin) = administrador else {
         informe.probar("Lanzar disco", || {
@@ -53,8 +57,10 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial],
         });
         return;
     };
-    let mut e = Estado { lanzado: None, lectura: None, _completa: None, discos: Vec::new(), gpt: Vec::new() };
-    informe.probar("Lanzar disco (ProcesoCargar, canal propio y conexión con el administrador)", || lanzar_servicio(ctx, programas, admin, &mut e));
+    let mut e = Estado { lectura: None, _completa: None, discos: Vec::new(), gpt: Vec::new() };
+    informe.probar("Lanzar disco (ProcesoCargar, canal propio y conexión con el administrador)", || {
+        lanzar_servicio(ctx, programas, admin, manejadores, &mut e)
+    });
     if e.lectura.is_none() {
         return;
     }
@@ -73,38 +79,24 @@ fn lectura(e: &Estado) -> Result<&Cliente, Falla> {
     e.lectura.as_ref().ok_or_else(|| Falla::con_error("el servicio de disco no se lanzó", Error::EstadoIncorrecto))
 }
 
-fn lanzar_servicio(ctx: &Ctx, programas: &[ProgramaInicial], admin: &administrador::Prueba, e: &mut Estado) -> R {
-    let programa = programas
-        .iter()
-        .find(|p| p.nombre == ARCHIVO)
-        .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", ARCHIVO), Error::NoEncontrado))?;
-    let largo = programa.memoria.tamano().en("MemoriaTamano")?;
-    let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
-    let con_admin = admin.conexion_para_otro()?;
-    let entregas = vec![
-        Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(disco::NOMBRE_CANAL) },
-        Entrega {
-            manija: con_admin.en_manija(),
-            papel: papel::CANAL,
-            indice: 0,
-            nombre: String::from(disco::NOMBRE_CANAL_ADMINISTRADOR),
-        },
-    ];
-    let inicio = Instante::ahora();
-    let archivo = Archivo { nombre: ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
-    let lanzado = lanzar(ctx.grupo()?, "disco", &archivo, &[], entregas)
-        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
-    let tardo = inicio.transcurrido();
-    let id = lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")?;
-    let medido = format!("proceso {} cargado en {:#x} en {}; {} KiB de ELF", id, lanzado.cargado.base, tardo, largo / 1024);
-    let completa = Cliente::nuevo(nuestro);
+fn lanzar_servicio(
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    admin: &administrador::Prueba,
+    manejadores: &mut Manejadores,
+    e: &mut Estado,
+) -> R {
+    let entregado = manejadores.tomar(ctx, programas, Some(admin), disco::NOMBRE_CANAL)?;
+    let completa = Cliente::nuevo(entregado.canal);
     // La primera respuesta llega cuando el servicio terminó de abrir los
     // controladores; todo lo que sigue va por una conexión de solo lectura.
     let lectura = completa.conectar(true).en("disco: CONECTAR (solo lectura)")?;
-    e.lanzado = Some(lanzado);
     e.lectura = Some(lectura);
     e._completa = Some(completa);
-    Ok(dice("cargó disco.elf con su canal y una conexión con el administrador, y abrió una conexión de solo lectura", medido))
+    Ok(dice(
+        format!("{}; abrió una conexión de solo lectura", entregado.que),
+        entregado.medido,
+    ))
 }
 
 fn direccion(d: u32) -> String {

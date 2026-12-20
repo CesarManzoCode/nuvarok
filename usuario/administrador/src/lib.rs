@@ -50,6 +50,10 @@ pub mod operacion {
     pub const SUSCRIBIR: u32 = 2;
     pub const OBTENER: u32 = 3;
     pub const CONECTAR: u32 = 4;
+    /// Como `CONECTAR`, pero la conexión nueva cuenta como la misma dueña que
+    /// la que la pidió para la regla del grupo de aislamiento (la usa el
+    /// `anfitrion`, que corre varios manejadores en un proceso).
+    pub const CONECTAR_MISMO_DUENO: u32 = 5;
 }
 
 /// Bits de `EntradaAparato::estado`.
@@ -438,6 +442,17 @@ impl Cliente {
     pub fn conectar_canal(&self) -> Result<Canal, Error> {
         let (nuestro, suyo) = Canal::crear()?;
         let peticion = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
+        self.llamar(&peticion, Some(&suyo))?;
+        Ok(nuestro)
+    }
+
+    /// Como `conectar_canal`, pero la conexión nueva cuenta como la misma
+    /// dueña que esta para la regla del grupo de aislamiento: lo que pida por
+    /// ella no choca con lo que pidió esta (`Ocupado`). Solo debe dársela a
+    /// código del mismo proceso que ya es dueño del grupo (el `anfitrion`).
+    pub fn conectar_canal_mismo_dueno(&self) -> Result<Canal, Error> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let peticion = Peticion { operacion: operacion::CONECTAR_MISMO_DUENO, ..Peticion::default() };
         self.llamar(&peticion, Some(&suyo))?;
         Ok(nuestro)
     }

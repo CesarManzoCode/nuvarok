@@ -1,6 +1,8 @@
 //! USB en modo usuario: lanza el servicio `usb` del paquete de arranque con
-//! `biblioteca::lanzar`, le da una conexión con el administrador de aparatos
-//! (de ahí sale cada controlador xHCI) y le pide el árbol USB, su registro y,
+//! `biblioteca::lanzar` (como programa propio o, si sus controladores
+//! comparten grupo de aislamiento con otros manejadores, dentro del
+//! `anfitrion`; ver `manejadores`), le da una conexión con el administrador de
+//! aparatos (de ahí sale cada controlador xHCI) y le pide el árbol USB, su registro y,
 //! durante unos segundos, las teclas y los movimientos del ratón que llegan.
 //!
 //! No escribe en ningún disco ni en ningún aparato de almacenamiento. El servicio queda
@@ -8,28 +10,24 @@
 
 use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
 use nv::consola::color;
 use nv::entrada::ProgramaInicial;
-use nv::interfaz::papel;
-use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error, println};
+use nv::{Error, println};
 use usb::{
-    Cliente, EntradaUsb, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, estado_tecla, mascara, nombre_clase, nombre_tecla,
-    nombre_velocidad, tipo_entrada, tipo_evento,
+    Cliente, EntradaUsb, NOMBRE_CANAL, estado_tecla, mascara, nombre_clase, nombre_tecla, nombre_velocidad, tipo_entrada,
+    tipo_evento,
 };
 
 use super::administrador::Prueba as Administrador;
+use super::manejadores::Manejadores;
 use crate::apoyo::plazo_ms;
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
-/// Nombre del archivo del servicio en el paquete de arranque.
-const ARCHIVO: &str = "usb.elf";
 /// Cuánto se espera a que la enumeración de los puertos se asiente.
 const ESPERA_ENUMERACION_S: u64 = 12;
 /// Cuánto se muestran las teclas y los movimientos que llegan.
@@ -39,7 +37,6 @@ const LINEAS_REGISTRO: usize = 60;
 
 /// Lo que queda vivo de esta sección.
 pub struct Prueba {
-    _lanzado: Lanzado,
     cliente: Cliente,
 }
 
@@ -48,15 +45,16 @@ pub fn ejecutar(
     ctx: &Ctx,
     programas: &[ProgramaInicial],
     administrador: Option<&Administrador>,
+    manejadores: &mut Manejadores,
 ) -> Option<Prueba> {
     informe.seccion("USB (servicio en modo usuario)");
-    let mut lanzamiento: Option<(Lanzado, Cliente)> = None;
+    let mut lanzamiento: Option<Cliente> = None;
     informe.probar("Lanzar el servicio USB (xHCI en modo usuario, con DMA por la IOMMU)", || {
-        lanzar_servicio(ctx, programas, administrador, &mut lanzamiento)
+        lanzar_servicio(ctx, programas, administrador, manejadores, &mut lanzamiento)
     });
-    let (lanzado, mut cliente) = lanzamiento?;
+    let mut cliente = lanzamiento?;
     cliente.espera = Duracion::desde_s(20);
-    let prueba = Prueba { _lanzado: lanzado, cliente };
+    let prueba = Prueba { cliente };
 
     let mut arbol: Vec<EntradaUsb> = Vec::new();
     informe.probar_con("Árbol USB: controladores, concentradores y aparatos (LISTAR)", |detalle| {
@@ -71,41 +69,13 @@ fn lanzar_servicio(
     ctx: &Ctx,
     programas: &[ProgramaInicial],
     administrador: Option<&Administrador>,
-    salida: &mut Option<(Lanzado, Cliente)>,
+    manejadores: &mut Manejadores,
+    salida: &mut Option<Cliente>,
 ) -> R {
     let administrador = administrador.ok_or_else(|| Falla::texto("el administrador de aparatos no está corriendo: el servicio USB no puede pedirle los controladores"))?;
-    let programa = programas
-        .iter()
-        .find(|p| p.nombre == ARCHIVO)
-        .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", ARCHIVO), Error::NoEncontrado))?;
-    let largo = programa.memoria.tamano().en("MemoriaTamano")?;
-    let conexion = administrador.conectar()?.en_canal();
-    let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
-    let entregas = vec![
-        Entrega {
-            manija: conexion.en_manija(),
-            papel: papel::CANAL,
-            indice: 0,
-            nombre: String::from(NOMBRE_CANAL_ADMINISTRADOR),
-        },
-        Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 1, nombre: String::from(NOMBRE_CANAL) },
-    ];
-    let inicio = Instante::ahora();
-    let archivo = Archivo { nombre: ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
-    let lanzado = lanzar(ctx.grupo()?, "usb", &archivo, &[], entregas)
-        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
-    let tardo = inicio.transcurrido();
-    let id = lanzado.proceso.id().en("ObjetoLeerPropiedad(ID)")?;
-    let medido = format!(
-        "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF",
-        id,
-        lanzado.cargado.base,
-        lanzado.cargado.entrada,
-        tardo,
-        largo / 1024
-    );
-    *salida = Some((lanzado, Cliente::nuevo(nuestro)));
-    Ok(dice("cargó usb.elf con su mensaje inicial (conexión con el administrador y canal del servicio) y lo arrancó", medido))
+    let entregado = manejadores.tomar(ctx, programas, Some(administrador), NOMBRE_CANAL)?;
+    *salida = Some(Cliente::nuevo(entregado.canal));
+    Ok(dice(entregado.que, entregado.medido))
 }
 
 /// Una línea del árbol: sangría por nivel, ids, clase, velocidad y quién lo atiende.

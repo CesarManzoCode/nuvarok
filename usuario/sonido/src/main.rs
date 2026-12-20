@@ -17,6 +17,10 @@
 //! - El audio por HDMI/DP depende del manejador de video, que está pausado
 //!   (D-050): si no puede sonar, el servicio lo dice completo.
 //!
+//! Todo el servicio es `sonido::servir` (la biblioteca del crate); este
+//! programa solo lee su mensaje inicial y lo llama. Si un grupo de aislamiento
+//! lo comparte con otro manejador, lo corre el `anfitrion` en su lugar.
+//!
 //! No escribe en la consola salvo para mostrar un fallo (D-035).
 
 #![no_std]
@@ -24,26 +28,10 @@
 
 extern crate alloc;
 
-mod codec;
-mod controlador;
-mod fallo;
-mod flujo;
-mod hdmi;
-mod informe;
-mod memoria_dma;
-mod peticiones;
-mod registros;
-mod ruta;
-mod servicio;
-
-use administrador::Cliente as ClienteAparatos;
 use biblioteca as nv;
-use nv::interfaz::{PLAZO_INFINITO, TipoObjeto, paquete, papel};
-use nv::tiempo::{Duracion, Instante};
+use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
-use sonido::{NOMBRE_CANAL, NOMBRE_CANAL_APARATOS};
-
-use servicio::Servicio;
+use sonido::{NOMBRE_CANAL, NOMBRE_CANAL_APARATOS, servir};
 
 nv::programa!(principal);
 
@@ -62,48 +50,5 @@ fn principal(mut inicio: Inicio) -> i64 {
             return -(Error::NoEncontrado as i64);
         }
     };
-    match Servicio::iniciar(ClienteAparatos::nuevo(aparatos), canal) {
-        Ok(mut s) => atender(&mut s),
-        Err((que, e)) => {
-            eprintln!("sonido: {}: {} ({:?})", que, e.nombre(), e);
-            -(e as i64)
-        }
-    }
-}
-
-/// El bucle del servicio. No vuelve salvo que el puerto falle.
-fn atender(s: &mut Servicio) -> i64 {
-    loop {
-        // Con flujos corriendo se mira su posición cada 10 ms; sin interrupción
-        // en algún controlador, se sondea cada 100 ms.
-        let plazo = if s.hay_flujos_corriendo() {
-            Instante::ahora().mas(Duracion::desde_ms(10)).plazo()
-        } else if s.hay_controlador_sin_interrupcion() {
-            Instante::ahora().mas(Duracion::desde_ms(100)).plazo()
-        } else {
-            PLAZO_INFINITO
-        };
-        match s.puerto.esperar_varios(64, plazo) {
-            Ok(paquetes) => {
-                for p in paquetes {
-                    match p.tipo {
-                        paquete::INTERRUPCION if (1..16).contains(&p.clave) => s.atender_controlador(p.clave as usize - 1, true),
-                        paquete::SENAL => s.atender_conexion(p.clave),
-                        _ => {}
-                    }
-                }
-            }
-            Err(Error::PlazoVencido) | Err(Error::Interrumpido) => {}
-            Err(e) => {
-                eprintln!("sonido: PuertoEsperar falló: {} ({:?}); el servicio termina", e.nombre(), e);
-                return -(e as i64);
-            }
-        }
-        for i in 0..s.controladores.len() {
-            if s.controladores[i].irq.is_none() {
-                s.atender_controlador(i, false);
-            }
-        }
-        s.servir_flujos();
-    }
+    servir(canal, aparatos)
 }

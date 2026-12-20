@@ -1,0 +1,127 @@
+---
+id: anfitrion
+tipo: declaracion
+capa: pieza
+codigo: usuario/anfitrion
+depende_de: [comun, biblioteca, administrador, disco, usb, red, sonido, aparatos, programas, llamadas]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
+errores: [E-045, E-046]
+zonas_protegidas:
+  - ruta: usuario/anfitrion/src/lib.rs#planificar
+    huella: ""
+    motivo: "Reparte los manejadores en procesos: los que comparten algún grupo de aislamiento (directamente o por medio de otro) van al mismo conjunto. Un manejador que comparte grupo y corre en otro proceso deja el grupo con dos dueños: el administrador le da `Ocupado` o, si no, la IOMMU no ve el DMA de igual a igual entre sus funciones (I-012, sección 7). `inicio` lanza lo que esta función dice."
+  - ruta: usuario/anfitrion/src/lib.rs#servir_red
+    huella: ""
+    motivo: "Le dice al servicio de red qué funciones de su grupo maneja este mismo proceso (la unión de los `usa` de los manejadores que corren juntos). Con eso la Ethernet se toma aunque su grupo tenga almacenamiento o USB. Si se le dijera más de lo que el proceso maneja, la regla de `red.md` (`servicio.rs#grupo_seguro`) dejaría de proteger los discos del grupo."
+---
+
+# anfitrion
+
+Anfitrión de manejadores de aparatos de modo usuario (`usuario/anfitrion`,
+crate `anfitrion`, programa `anfitrion.elf` del paquete de arranque). Corre
+varios manejadores (`disco`, `usb`, `red`, `sonido`, los que se agreguen) en un
+solo proceso, cada uno en su propio hilo, cuando los aparatos que manejan
+comparten un grupo de aislamiento de la IOMMU. Es una pieza de modo usuario
+sobre los mecanismos del núcleo ([D-021](../decisiones/D-021.md),
+[D-031](../decisiones/D-031.md)); el núcleo no sabe de él. Resuelve con un
+principio general, no con un caso suelto ([D-017](../decisiones/D-017.md),
+[E-002](../errores/E-002.md)): **los manejadores cuyos aparatos comparten grupo
+de aislamiento corren en un mismo proceso, que es el único dueño del grupo.**
+Investigación: [I-012](../investigacion/externa/I-012.md), sección 7.
+
+Por qué: la IOMMU no ve el DMA de igual a igual entre funciones de un mismo
+grupo, así que un grupo no se puede dar a dueños distintos con la protección
+completa. En la máquina de César el SATA del chipset (`1022:43b8`, `01:00.1`),
+el USB del chipset (`1022:43bc`, `01:00.0`) y la Ethernet Realtek
+(`10ec:8168`, `05:00.0`) están en el grupo 8. El
+[administrador](administrador.md) da un grupo entero a un solo dueño; con
+`disco`, `usb` y `red` como procesos distintos, el primero tomaba su
+controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
+
+## Qué hace y qué promete
+
+### Biblioteca (`lib.rs`)
+- `MANEJADORES`: la tabla de manejadores que el anfitrión sabe correr. Cada
+  entrada trae el nombre de su canal de servicio (`disco`, `usb`, `red`,
+  `sonido`), su archivo propio en el paquete de arranque, cómo llama su
+  programa propio a la conexión con el administrador, `usa` (qué aparatos de
+  la lista del administrador maneja; cada manejador la define junto a sus
+  constantes: `disco::usa`, `usb::usa`, `red::usa`, `sonido::usa`) y `servir`.
+  Un manejador nuevo se agrega aquí y queda cubierto por el reparto.
+- `planificar(lista)`: reparte los manejadores en conjuntos. Dos manejadores
+  quedan juntos si algún aparato de uno y alguno del otro son el mismo o
+  tienen el mismo grupo distinto de 0; la relación es transitiva. Devuelve
+  conjuntos de índices de `MANEJADORES`, cada uno en orden y en el orden de su
+  primer índice. Uno de un solo manejador corre como programa propio; uno de
+  varios, en un anfitrión. Un manejador sin aparatos en la lista queda solo.
+  `aparatos_de` da los aparatos de un manejador.
+- `NOMBRE_CANAL_ADMINISTRADOR` (`administrador`), `NOMBRE_PROCESO`
+  (`anfitrion`) y `ARCHIVO` (`anfitrion.elf`).
+
+### Programa (`main.rs`)
+Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae, todas
+`papel::CANAL`:
+- `administrador`: una conexión con el administrador. Opcional: sin ella los
+  manejadores que necesitan al administrador (todos menos `red`) no arrancan y
+  lo dicen completo.
+- una por manejador, con el nombre de su canal de servicio: el extremo donde
+  atiende a sus clientes. Solo corren los manejadores cuyo canal llega. Un
+  canal con otro nombre se cierra y se avisa.
+
+Sin ningún canal de servicio termina con `-(NoEncontrado)`. Si hay conexión con
+el administrador, abre con `CONECTAR_MISMO_DUENO` una conexión por manejador
+(todas cuentan como un solo dueño para la regla del grupo del administrador) y
+corre cada manejador en un hilo con 1 MiB de pila (la del hilo principal de
+cualquier programa), con la función `servir` de su biblioteca: el mismo código
+que cada uno corre como programa propio. Cada manejador recibe además la lista
+de aparatos que maneja el proceso entero. El hilo principal espera a todos: el
+proceso vive mientras viva algún manejador y termina con el primer código
+distinto de 0 (o 0). Cada manejador escribe sus propios fallos; el anfitrión
+escribe cuál terminó y con qué código.
+
+### Qué cambia para cada manejador
+- `disco`, `usb`, `sonido`: nada. Es el mismo `servir`.
+- `red`: recibe `VecinoPropio` (`red::servir_en_anfitrion`), que dice si una
+  función del grupo de la Ethernet la maneja este proceso (`servir_red`).
+  Su regla de `grupo_seguro` no cuenta esas funciones; las demás de
+  almacenamiento, pantalla o USB siguen impidiéndole tomar la Ethernet.
+- Las secciones de prueba de cada manejador en `inicio` siguen hablándole por
+  su canal de servicio.
+
+## Se toca libremente
+- Los textos de los fallos y el tamaño de la pila de cada hilo (mientras no
+  baje de lo que usan los servicios).
+- Agregar entradas a `MANEJADORES`.
+
+## No tocar sin revisar
+- `lib.rs#planificar` y `lib.rs#servir_red`: ver las zonas protegidas.
+- El nombre de los canales del mensaje inicial: los comparten `inicio` y el
+  anfitrión.
+
+## Dónde tener más cuidado
+- **Un pánico en un hilo termina el proceso entero** (el manejador de pánico de
+  la biblioteca termina el proceso con -1): caen todos los manejadores del
+  anfitrión. Los manejadores no comparten estado salvo el asignador y la
+  consola.
+- **Los manejadores arrancan a la vez.** Piden sus aparatos al administrador
+  por conexiones distintas; el administrador atiende de a una petición, así
+  que el orden entre ellos no está fijado.
+- **El anfitrión no verifica que los aparatos de un conjunto estén en el mismo
+  grupo:** se fía de la lista que le dio `inicio` (`planificar`). Un conjunto
+  mal armado no rompe la seguridad (juntar de más solo mezcla manejadores en un
+  proceso) pero dejar fuera a uno que comparte grupo sí da `Ocupado`.
+- **Lanzar tarde o temprano.** El anfitrión arranca todos sus manejadores
+  juntos, en el momento en que `inicio` lanza el primero de su conjunto. Un
+  manejador cuyas pruebas esperaban otro momento (sonido va después de la
+  prueba de aparatos) arranca antes si comparte conjunto; ver [inicio](inicio.md).
+- **`CONECTAR_MISMO_DUENO` solo se da dentro del proceso.** Las conexiones que
+  abre el anfitrión nunca se entregan a otro proceso (ver
+  [administrador](administrador.md)).
+
+## Pruebas
+Las ejercita `inicio` (declaración [inicio](inicio.md)): la sección
+«manejadores de aparatos» muestra el reparto de esta máquina (cada manejador
+con sus aparatos y grupos, y los procesos resultantes) y las secciones `disco`,
+`red`, `sonido` y `usb` ejercitan cada manejador por su canal de servicio,
+corra solo o en el anfitrión. Esta declaración dice lo que hace el código; el
+anfitrión con `disco`, `usb` y `red` en la máquina real está por probarse.

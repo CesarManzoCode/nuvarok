@@ -33,6 +33,10 @@ const ARCHIVO: &str = "administrador.elf";
 const CLASE_ALMACENAMIENTO: u8 = 0x01;
 /// Clave de los avisos del núcleo en el puerto de esta prueba.
 const CLAVE_AVISOS: u64 = 0xA7A2;
+/// Cuántos avisos se leen como mucho en `avisos_de_la_entrega`: los de todo lo
+/// que entregaron los manejadores antes (disco, red y, si comparten grupo con
+/// ellos, también usb, dentro del anfitrión) más los de la prueba de aparatos.
+const MAX_AVISOS: usize = 32;
 
 /// Lo que queda vivo de esta sección para la prueba de aparatos.
 pub struct Prueba {
@@ -338,7 +342,7 @@ fn avisos(prueba: &mut Prueba, direccion_entregada: Option<u32>, detalle: &mut V
     // Avisos del núcleo en el puerto propio.
     let (puerto, generacion_inicial) = prueba.avisos.as_ref().ok_or_else(|| Falla::texto("no hubo suscripción al núcleo"))?;
     let mut vistos: Vec<(u32, u32, u64, u64)> = Vec::new();
-    while vistos.len() < 16 {
+    while vistos.len() < MAX_AVISOS {
         match puerto.esperar_uno(plazo_ms(1000)) {
             Ok(p) if p.tipo == paquete::APARATO => {
                 let v = (p.datos[0] as u32, (p.datos[0] >> 32) as u32, p.datos[1], p.datos[3]);
@@ -377,7 +381,7 @@ fn avisos(prueba: &mut Prueba, direccion_entregada: Option<u32>, detalle: &mut V
     // Los mismos avisos por la suscripción al servicio, con el nombre.
     let suscripcion = prueba.suscripcion.as_ref().ok_or_else(|| Falla::texto("no hubo suscripción al administrador"))?;
     let mut del_servicio: Vec<EventoAparato> = Vec::new();
-    while del_servicio.len() < 16 {
+    while del_servicio.len() < MAX_AVISOS {
         match suscripcion.esperar(plazo_ms(1000)) {
             Ok(ev) => {
                 detalle.push(format!(

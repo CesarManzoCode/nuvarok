@@ -27,8 +27,30 @@
 //!   trae la entrada del aparato que apareció o desapareció.
 
 #![no_std]
+// La interfaz de la capa de clases (enviar, recibir, cancelar, el resumen de
+// los descriptores…) existe para las clases que se agreguen después; mientras
+// solo está HID, parte de ella no se usa.
+#![allow(dead_code)]
 
 extern crate alloc;
+
+// Los módulos del servicio nombran a su propio crate como `usb::…` (los usaba
+// `main.rs`, que es otro crate).
+extern crate self as usb;
+
+// `registro` define los macros `error!` y `nota!`: va antes de quien los usa.
+#[macro_use]
+mod registro;
+
+mod clases;
+mod descriptores;
+mod dma;
+mod error;
+mod hub;
+mod manejador;
+mod xhci;
+
+pub use manejador::{servir, usa};
 
 use alloc::string::String;
 use alloc::vec::Vec;

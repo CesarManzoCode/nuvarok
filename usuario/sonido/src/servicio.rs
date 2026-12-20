@@ -19,6 +19,13 @@ use crate::ruta::{self, Ruta, Sensor};
 /// Clase y subclase PCI de un controlador de audio (multimedia, HD Audio).
 pub const CLASE_MULTIMEDIA: u8 = 0x04;
 pub const SUBCLASE_HDA: u8 = 0x03;
+/// `true` si este servicio maneja el aparato: un controlador de audio HD Audio
+/// que el administrador conoce. La usa el `anfitrion` para saber qué grupos de
+/// aislamiento toca el servicio.
+pub fn usa(e: &EntradaAparato) -> bool {
+    e.clase == CLASE_MULTIMEDIA && e.subclase == SUBCLASE_HDA && !e.desconocido()
+}
+
 /// Volumen inicial de cada salida (0..=100): 0 dB como máximo y de ahí hacia abajo.
 pub const VOLUMEN_INICIAL: u32 = 50;
 /// Las conexiones con clientes usan claves desde aquí; las de los controladores van de 1 a 15.
@@ -155,7 +162,7 @@ impl Servicio {
             }
         };
         let hda: Vec<&EntradaAparato> =
-            lista.iter().filter(|e| e.clase == CLASE_MULTIMEDIA && e.subclase == SUBCLASE_HDA && !e.desconocido()).collect();
+            lista.iter().filter(|e| usa(e)).collect();
         if hda.is_empty() {
             let t = format!("el administrador no lista ningún controlador de audio (clase {:#04x}, subclase {:#04x}) entre sus {} aparatos", CLASE_MULTIMEDIA, SUBCLASE_HDA, lista.len());
             mostrar(&mut self.fallos, t);

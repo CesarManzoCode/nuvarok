@@ -1,5 +1,7 @@
 //! Red en modo usuario: lanza el servicio `red` del paquete de arranque con
-//! `biblioteca::lanzar` y lo ejercita por su canal.
+//! `biblioteca::lanzar` (como programa propio o, si su Ethernet comparte grupo
+//! de aislamiento con otros manejadores, dentro del `anfitrion`; ver
+//! `manejadores`) y lo ejercita por su canal.
 //!
 //! - **La Ethernet de la máquina** (Realtek RTL8111H): muestra las interfaces,
 //!   la versión del chip, la MAC, el modo de interrupción y el estado del
@@ -27,15 +29,11 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::entrada::ProgramaInicial;
 use nv::hilo;
-use nv::interfaz::papel;
-use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error};
+use nv::Error;
 
 use red::cliente::{texto_ip, texto_mac};
-use red::protocolo::{
-    InfoInterfaz, MAX_CARGA_UDP, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, configuracion, estado_dhcp, evento, tipo_interfaz,
-};
+use red::protocolo::{InfoInterfaz, MAX_CARGA_UDP, NOMBRE_CANAL, configuracion, estado_dhcp, evento, tipo_interfaz};
 use red::trama::{
     Arp, IP_DIFUSION, MAC_DIFUSION, Mac, MensajeDhcp, construir_arp, construir_dhcp, construir_ethernet,
     construir_icmp, construir_ipv4, construir_udp, dhcp, leer_arp, leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp,
@@ -48,9 +46,8 @@ use crate::apoyo::{en_segundo_plano, plazo_ms};
 use crate::ctx::Ctx;
 use crate::informe::{Falla, Informe, R, dice, exigir};
 use crate::pruebas::administrador::Prueba as PruebaAdministrador;
+use crate::pruebas::manejadores::Manejadores;
 
-/// Nombre del archivo del servicio en el paquete de arranque.
-const ARCHIVO: &str = "red.elf";
 /// Fabricante y modelo de la Ethernet de la máquina de César.
 const REALTEK: (u16, u16) = (0x10ec, 0x8168);
 
@@ -70,7 +67,8 @@ const PUERTO_PAR: u16 = 7;
 
 /// Lo que queda vivo de esta sección: el servicio corriendo y su conexión.
 pub struct Prueba {
-    lanzado: Lanzado,
+    /// El proceso donde corre el servicio (el suyo o el de su anfitrión).
+    proceso: u64,
     cliente: Cliente,
     par: Option<Par>,
 }
@@ -86,14 +84,15 @@ pub fn ejecutar(
     ctx: &Ctx,
     programas: &[ProgramaInicial],
     administrador: Option<&PruebaAdministrador>,
+    manejadores: &mut Manejadores,
 ) -> Option<Prueba> {
     informe.seccion("red en modo usuario (servicio red)");
-    let mut lanzamiento: Option<(Lanzado, Cliente)> = None;
+    let mut lanzamiento: Option<(u64, Cliente)> = None;
     informe.probar("Lanzar red (ProcesoCrear, ProcesoCargar, ProcesoDarManija, ProcesoIniciar)", || {
-        lanzar_servicio(ctx, programas, administrador, &mut lanzamiento)
+        lanzar_servicio(ctx, programas, administrador, manejadores, &mut lanzamiento)
     });
-    let (lanzado, cliente) = lanzamiento?;
-    let mut p = Prueba { lanzado, cliente, par: None };
+    let (proceso, cliente) = lanzamiento?;
+    let mut p = Prueba { proceso, cliente, par: None };
 
     informe.probar_con("Interfaces de red (INTERFACES)", |detalle| interfaces(&p, administrador, detalle));
     informe.probar_con("Ethernet integrada: chip, MAC, interrupción y enlace", |detalle| integrada(&p, detalle));
@@ -427,45 +426,12 @@ fn lanzar_servicio(
     ctx: &Ctx,
     programas: &[ProgramaInicial],
     administrador: Option<&PruebaAdministrador>,
-    salida: &mut Option<(Lanzado, Cliente)>,
+    manejadores: &mut Manejadores,
+    salida: &mut Option<(u64, Cliente)>,
 ) -> R {
-    let programa = programas
-        .iter()
-        .find(|p| p.nombre == ARCHIVO)
-        .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", ARCHIVO), Error::NoEncontrado))?;
-    let largo = programa.memoria.tamano().map_err(|e| Falla::con_error("MemoriaTamano", e))?;
-    let (nuestro, suyo) = Canal::crear().map_err(|e| Falla::con_error("CanalCrear", e))?;
-    let mut entregas = vec![Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(NOMBRE_CANAL) }];
-    let con_administrador = match administrador {
-        Some(a) => {
-            let canal = a.conectar_canal()?;
-            entregas.push(Entrega {
-                manija: canal.en_manija(),
-                papel: papel::CANAL,
-                indice: 1,
-                nombre: String::from(NOMBRE_CANAL_ADMINISTRADOR),
-            });
-            true
-        }
-        None => false,
-    };
-    let inicio = Instante::ahora();
-    let archivo = Archivo { nombre: ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
-    let lanzado = lanzar(ctx.grupo()?, "red", &archivo, &[], entregas)
-        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
-    let tardo = inicio.transcurrido();
-    let id = lanzado.proceso.id().map_err(|e| Falla::con_error("ObjetoLeerPropiedad(ID)", e))?;
-    let medido = format!(
-        "proceso {} cargado en {:#x} (entrada {:#x}) en {}; {} KiB de ELF; {}",
-        id,
-        lanzado.cargado.base,
-        lanzado.cargado.entrada,
-        tardo,
-        largo / 1024,
-        if con_administrador { "con conexión al administrador de aparatos" } else { "sin administrador: sin Ethernet integrada" }
-    );
-    *salida = Some((lanzado, Cliente::nuevo(nuestro)));
-    Ok(dice("cargó red.elf con su mensaje inicial (canal del servicio y conexión al administrador) y lo arrancó", medido))
+    let entregado = manejadores.tomar(ctx, programas, administrador, NOMBRE_CANAL)?;
+    *salida = Some((entregado.proceso, Cliente::nuevo(entregado.canal)));
+    Ok(dice(entregado.que, entregado.medido))
 }
 
 // --- Interfaces y Ethernet integrada --------------------------------------------------------------
@@ -984,7 +950,7 @@ fn retiro(p: &mut Prueba) -> R {
     exigir_error(p.cliente.detalle(id), ErrorRed::InterfazInexistente, "detalle de la interfaz retirada")?;
     let rutas = r(p.cliente.rutas(), "red: RUTAS")?;
     exigir(!rutas.iter().any(|e| e.interfaz == id), || "quedaron rutas de la interfaz retirada".into())?;
-    let id_proceso = p.lanzado.proceso.id().map_err(|e| Falla::con_error("ObjetoLeerPropiedad(ID)", e))?;
+    let id_proceso = p.proceso;
     Ok(dice(
         "cerró el canal de tramas de la interfaz externa",
         format!("el servicio (proceso {}) la quitó con sus rutas y sigue atendiendo", id_proceso),

@@ -9,10 +9,14 @@
 //! los pida por una conexión con el servicio.
 //!
 //! # Lo que decide este servicio (política de modo usuario)
-//! - Entrega los aparatos de almacenamiento a quien los pide: el servicio `disco`.
-//! - Las funciones de un mismo grupo de aislamiento van a una misma conexión:
-//!   el núcleo ve al servicio como dueño de todo lo que obtiene, así que la
+//! - Entrega los aparatos de almacenamiento a quien los pide: el servicio
+//!   `disco`, por una conexión con este servicio.
+//! - Las funciones de un mismo grupo de aislamiento van a un mismo dueño: el
+//!   núcleo ve al servicio como dueño de todo lo que obtiene, así que la
 //!   regla del grupo (DMA entre ellas sin pasar por la IOMMU) la cumple aquí.
+//!   El dueño de una conexión es su raíz: una conexión abierta con `CONECTAR`
+//!   es su propia raíz; una abierta con `CONECTAR_MISMO_DUENO` comparte la de
+//!   quien la abrió (así corren varios manejadores en un `anfitrion`).
 //! - No obtiene ni toca ningún aparato por su cuenta: solo cuando se lo piden.
 //!
 //! El servicio no escribe en la consola salvo para mostrar un fallo.
@@ -49,6 +53,11 @@ const PRIMERA_CLAVE_CONEXION: u64 = 16;
 struct Conexion {
     clave: u64,
     canal: Canal,
+    /// Quién cuenta como dueño de lo que esta conexión obtiene: la clave de
+    /// la conexión raíz de la que viene. Una conexión abierta con `CONECTAR`
+    /// es su propia raíz (`dueno == clave`); una abierta con
+    /// `CONECTAR_MISMO_DUENO` hereda la raíz de la que la abrió.
+    dueno: u64,
 }
 
 struct Servicio {
@@ -56,7 +65,8 @@ struct Servicio {
     puerto: Puerto,
     /// Aparatos del registro del núcleo y, al final, los desconocidos.
     lista: Vec<EntradaAparato>,
-    /// Conexión (clave) que pidió cada aparato, 0 si ninguna.
+    /// Dueño (raíz de la conexión, ver `Conexion::dueno`) que pidió cada
+    /// aparato, 0 si ninguno.
     duenos: Vec<u64>,
     conexiones: Vec<Conexion>,
     suscriptores: Vec<Canal>,
@@ -108,7 +118,7 @@ impl Servicio {
             desconocidos: 0,
         };
         servicio.leer_lista().map_err(|e| ("AparatoEnumerar", e))?;
-        servicio.agregar_conexion(canal).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
+        servicio.agregar_conexion(canal, None).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         Ok(servicio)
     }
 
@@ -176,11 +186,13 @@ impl Servicio {
         self.lista.iter().position(|e| e.direccion == direccion && e.desconocido() == desconocido)
     }
 
-    fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+    /// Agrega una conexión. Con `dueno` `None` es su propia raíz; con
+    /// `Some(raiz)` comparte dueño con esa raíz.
+    fn agregar_conexion(&mut self, canal: Canal, dueno: Option<u64>) -> Result<(), Error> {
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal });
+        self.conexiones.push(Conexion { clave, canal, dueno: dueno.unwrap_or(clave) });
         Ok(())
     }
 
@@ -335,7 +347,7 @@ impl Servicio {
 
     fn atender_peticion(&mut self, posicion: usize, p: PeticionCanal) {
         let id = p.id;
-        let clave = self.conexiones[posicion].clave;
+        let dueno = self.conexiones[posicion].dueno;
         let cabecera = match leer::<Peticion>(&p.datos) {
             Ok(c) => c,
             Err(e) => {
@@ -346,8 +358,9 @@ impl Servicio {
         let resultado = match cabecera.operacion {
             operacion::LISTAR => self.listar(posicion, id, cabecera.desde),
             operacion::SUSCRIBIR => self.suscribir(posicion, id, p.manijas),
-            operacion::CONECTAR => self.conectar(posicion, id, p.manijas),
-            operacion::OBTENER => self.obtener(posicion, id, clave, &cabecera.nombre),
+            operacion::CONECTAR => self.conectar(posicion, id, p.manijas, false),
+            operacion::CONECTAR_MISMO_DUENO => self.conectar(posicion, id, p.manijas, true),
+            operacion::OBTENER => self.obtener(posicion, id, dueno, &cabecera.nombre),
             _ => Err(Error::NoSoportado),
         };
         if let Err(e) = resultado {
@@ -390,13 +403,16 @@ impl Servicio {
         self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
     }
 
-    fn conectar(&mut self, posicion: usize, id: u32, manijas: Vec<nv::canal::ManijaRecibida>) -> Result<(), Error> {
+    /// `CONECTAR` y `CONECTAR_MISMO_DUENO`: con `mismo_dueno`, la conexión
+    /// nueva cuenta como la misma dueña que la que la pidió.
+    fn conectar(&mut self, posicion: usize, id: u32, manijas: Vec<nv::canal::ManijaRecibida>, mismo_dueno: bool) -> Result<(), Error> {
         let canal = Self::canal_recibido(manijas)?;
-        self.agregar_conexion(canal)?;
+        let dueno = mismo_dueno.then(|| self.conexiones[posicion].dueno);
+        self.agregar_conexion(canal, dueno)?;
         self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
     }
 
-    fn obtener(&mut self, posicion: usize, id: u32, clave: u64, nombre: &[u8; LARGO_RUTA]) -> Result<(), Error> {
+    fn obtener(&mut self, posicion: usize, id: u32, dueno_pide: u64, nombre: &[u8; LARGO_RUTA]) -> Result<(), Error> {
         let pedido = texto(nombre);
         let i = self
             .lista
@@ -407,14 +423,17 @@ impl Servicio {
         if e.retirado() {
             return Err(Error::NoEncontrado);
         }
+        // El grupo de aislamiento tiene un solo dueño: las conexiones que
+        // comparten dueño (`CONECTAR_MISMO_DUENO`) pueden tener cada una
+        // funciones del mismo grupo; una conexión de otro dueño, no.
         let ajeno = self.lista.iter().zip(&self.duenos).any(|(otro, &dueno)| {
-            e.grupo != 0 && otro.grupo == e.grupo && dueno != 0 && dueno != clave
+            e.grupo != 0 && otro.grupo == e.grupo && dueno != 0 && dueno != dueno_pide
         });
         if ajeno {
             return Err(Error::Ocupado);
         }
         let aparato = Aparato::obtener(&self.recurso, e.direccion)?;
-        self.duenos[i] = clave;
+        self.duenos[i] = dueno_pide;
         let manija: Manija = aparato.en_manija();
         match self.conexiones[posicion].canal.responder_con_manijas(id, bytes_de(&self.respuesta()), alloc::vec![manija]) {
             Ok(()) => Ok(()),

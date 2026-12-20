@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sonido
 depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-050]
-errores: [E-009, E-023]
+errores: [E-009, E-023, E-045, E-046]
 zonas_protegidas:
   - ruta: usuario/sonido/src/controlador.rs#reiniciar
     huella: ""
@@ -42,11 +42,22 @@ no toca nada fuera de lo que el administrador le entrega.
 ## Qué hace y qué promete
 
 ### Arranque
-Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae dos
-canales (`papel::CANAL`): `aparatos`, una conexión nueva con el administrador
-(`administrador::Cliente::conectar`, entregada con `Cliente::en_canal`), y
-`sonido`, su primera conexión con un cliente. Si falta alguno, escribe qué
-faltó y termina con `-(NoEncontrado)`.
+Todo el servicio es la función de biblioteca `sonido::servir(canal, aparatos)
+-> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve mientras el
+servicio viva y devuelve `-(Error)` si no puede arrancar. La llama `main.rs`
+(el programa `sonido.elf`) o, si los controladores de audio comparten grupo de
+aislamiento con los aparatos de otro manejador, el
+[anfitrion](anfitrion.md), que la corre en un hilo
+([E-045](../errores/E-045.md), [E-046](../errores/E-046.md)). `sonido::usa`
+dice qué aparatos maneja (clase 0x04, subclase 0x03); la usa el anfitrión.
+En la máquina de César sus dos funciones están en grupos propios y corre como
+programa propio.
+
+Como programa propio lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje
+inicial trae dos canales (`papel::CANAL`): `aparatos`, una conexión nueva con
+el administrador (`administrador::Cliente::conectar`, entregada con
+`Cliente::en_canal`), y `sonido`, su primera conexión con un cliente. Si falta
+alguno, `main.rs` escribe qué faltó y termina con `-(NoEncontrado)`.
 
 Por cada controlador HDA que el administrador lista (no retirado ni
 desconocido; hasta 15) lo pide por su nombre y hace, en este orden
@@ -204,7 +215,9 @@ tono senoidal en el formato pedido.
   exista, lo normal es verlo no utilizable o atascado, con su explicación.
 - **El administrador reparte por grupo de aislamiento.** Las dos funciones de
   audio de la gráfica pueden estar en el mismo grupo que ella; el servicio las
-  pide por una sola conexión, como exige el administrador.
+  pide por una sola conexión, como exige el administrador. Si el grupo lo
+  comparte con aparatos de otro manejador, el servicio corre en el
+  [anfitrion](anfitrion.md) con él (un proceso, un dueño).
 
 ## Pruebas
 Sección «sonido (HD Audio)» de `inicio` (declaración [inicio](inicio.md)),
