@@ -64,9 +64,12 @@ y la entrada del aparato tal como quedó.
 El cliente (`administrador::Cliente`) envuelve las cuatro operaciones:
 `listar` (pide por páginas hasta tener `total`), `suscribir` → `Suscripcion`
 (`esperar(plazo)`), `obtener(nombre)` → `Aparato`, `conectar` → otro
-`Cliente` y `conectar_canal` → el otro extremo de la conexión nueva (`Canal`),
-para dárselo a otro programa; así `inicio` le da al servicio [disco](disco.md)
-su propia conexión.
+`Cliente`, `conectar_canal` → el otro extremo de una conexión nueva (`Canal`),
+para dárselo a otro programa (así `inicio` le da al servicio [disco](disco.md)
+su propia conexión), y `en_canal` entrega el canal de una conexión para dárselo a otro
+programa, que lo usa con `Cliente::nuevo`. Lo usa el servicio
+[sonido](sonido.md), que pide así sus controladores de audio (clase 0x04,
+subclase 0x03).
 
 ### Nombres estables
 - **Ruta** (`rutas`): `pci<segmento>/<dd>.<f>/<dd>.<f>/…`, desde el bus
