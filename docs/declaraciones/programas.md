@@ -18,7 +18,10 @@ zonas_protegidas:
 # programas
 
 Carga del primer programa (`inicio`) desde el paquete de arranque, escrita el
-2026-12-19. Sigue la convención «Arranque de hilos y programas» de
+2026-12-19, y carga de cualquier otro programa pedida desde modo usuario con
+`ProgramaCargar` (agregada el 2026-12-19 para que `inicio` arranque los
+servicios del paquete, como [politica-energia](politica-energia.md)); las dos
+usan el mismo cargador. Sigue la convención «Arranque de hilos y programas» de
 `comun/src/llamadas.rs`. Escrita en Rust sin dependencias
 ([D-029](../decisiones/D-029.md)), con principios generales de los cargadores
 de los grandes (validar todo antes de crear nada, reubicar desde el cargador,
@@ -33,6 +36,7 @@ RELRO de solo lectura, base aleatoria) y sin copiar código
 |---|---|
 | `iniciar(&InfoArranque) -> Result<(), Error>` | Carga `inicio.elf` y arranca su hilo principal. Una sola vez: la segunda llamada devuelve `EstadoIncorrecto`. |
 | `NOMBRE_INICIO` | `"inicio.elf"`, el nombre que el cargador da al primer archivo del paquete. |
+| `cargar(datos, nombre, grupo, tomar, antes_de_arrancar) -> Result<Arc<Proceso>, Error>` | Carga un programa de `ProgramaCargar` (ver abajo). `tomar` saca las manijas a entregar; `antes_de_arrancar` recibe el proceso listo y puede impedir el arranque. |
 
 ### Orden en el arranque (lo hace el integrador)
 1. Después de `tareas::iniciar()` y de `tareas::iniciar_cpu()` en la CPU de
@@ -106,6 +110,38 @@ RELRO de solo lectura, base aleatoria) y sin copiar código
 - Si algo falla después de crear el proceso, se termina con código
   `-(error)` (nunca corrió) y se devuelve el error.
 
+### `ProgramaCargar` (`llamadas/programas.rs` y `cargar`)
+`ProgramaCargar(grupo, *ArgumentosPrograma) -> manija proceso`
+(`comun::llamadas`). El manejador:
+1. Exige `ADMINISTRAR` sobre el grupo; lee `ArgumentosPrograma` (relleno en
+   0), el nombre (1 a `MAX_NOMBRE` bytes, UTF-8), las `ManijaEnMensaje`
+   (hasta `MAX_MANIJAS_PROGRAMA` = 16) y exige `LEER` sobre la memoria; el
+   rango `[desplazamiento, desplazamiento + largo)` cae dentro de la memoria y
+   `largo` va de 1 a `MAX_BYTES_PROGRAMA` (64 MiB), si no `FueraDeRango`.
+2. Copia el ELF a memoria del núcleo y llama a `cargar`, que hace la misma
+   validación y la misma carga que con `inicio` (base aleatoria, W^X, RELRO,
+   pila de 1 MiB, página de tiempo, símbolos, hilo `principal`, canal
+   inicial), con el proceso en `grupo` y con el nombre pedido (no se le quita
+   `.elf`). La memoria de la imagen, de la pila y de la copia del ELF se carga
+   al grupo del programa (`nueva_anonima_de`), no al de quien lo carga.
+3. Solo con el ELF validado y el proceso armado saca de la tabla del
+   llamador las manijas a entregar, con las reglas de `CanalEscribir`
+   (`sacar_para_mensaje`: todas o ninguna, `TRANSFERIR` y `DUPLICAR`, tipo
+   esperado). Un ELF inválido o un error antes de este paso deja las manijas
+   del llamador como estaban.
+4. Mensaje inicial: proceso, hilo y espacio propios (papeles 1 a 3) y cada
+   manija entregada con `papel::ENTREGADA` e `indice` = su posición en el
+   arreglo, sin nombre. El programa no recibe ni el grupo raíz ni el recurso
+   raíz: lo que necesite se lo da quien lo carga.
+5. La manija del proceso (derechos por defecto) entra en la tabla del
+   llamador antes de arrancar el hilo; si no cabe, el proceso se termina sin
+   correr. Si el arranque falla, esa manija se quita.
+
+Si algo falla después del paso 3 (solo por falta de memoria o una manija que
+no cabe), las manijas entregadas se cierran con el proceso a medio armar. Cada
+rechazo queda en el registro con el archivo y el motivo, igual que con
+`inicio`.
+
 ### Mensaje inicial (`mensaje.rs`)
 `MensajeInicial { version: VERSION_INTERFAZ, cantidad_manijas, pagina_tiempo,
 base_programa }` y un `ManijaInicial` por manija, en este orden, que es el de
@@ -120,6 +156,14 @@ las manijas del mensaje:
 | `RECURSO_RAIZ` | `Recurso::raiz()` | por defecto | — |
 | `REGISTRO_PREVIO` | copia de `registro::registro_previo()`, si sobrevivió y no está vacío | sin escribir ni ejecutar | — |
 | `PROGRAMA` | copia de cada otro archivo del paquete (índice 1 en adelante) | sin escribir ni ejecutar | nombre del archivo, índice en el paquete |
+
+En un programa de `ProgramaCargar` el mensaje lleva solo las tres primeras
+filas y después las entregadas (`ENTREGADA`, ver arriba).
+
+Cada `Entrega` guarda su manija ya en vuelo (`ManijaEnVuelo`: cuenta como
+abierta desde que se arma) y el mensaje se escribe con
+`Canal::escribir_nucleo_en_vuelo`; así las manijas sacadas de la tabla del
+llamador viajan sin cerrarse ni volverse a abrir.
 
 Las memorias tienen el tamaño en páginas enteras; los bytes de más son cero.
 Los bytes se arman campo por campo en little endian; una comprobación al
@@ -157,8 +201,12 @@ menos de 1 GiB de la base).
 - Mientras el mensaje no se lee, el proceso se sostiene en un ciclo (su canal
   guarda el mensaje con la manija del propio proceso); si el proceso termina
   antes de leerlo, cerrar su tabla cierra el canal y rompe el ciclo.
-- Los objetos de memoria se crean sin hilo actual, así que no se cargan a
-  ningún grupo.
+- Los objetos de memoria de `inicio` se crean sin hilo actual y se piden
+  con `nueva_anonima_de(…, None)`: no se cargan a ningún grupo. Los de un
+  programa de `ProgramaCargar` se cargan a su grupo; si se pidieran con
+  `nueva_anonima`, los pagaría el grupo de quien llama.
+- `ProgramaCargar` copia el ELF entero al montón del núcleo mientras carga
+  (hasta 64 MiB), además de la copia para los símbolos.
 
 ## Pruebas
 Las comprobaciones automáticas vienen apagadas
@@ -174,3 +222,8 @@ USB:
   otro tipo o enlazado con intérprete detiene el arranque con la pantalla de
   fallo y el motivo exacto en el registro.
 - Un fallo de `inicio` en modo usuario se muestra con sus símbolos.
+- `inicio`, sección «política de energía»: `ProgramaCargar` rechaza un ELF
+  inválido (`FormatoInvalido`, y el canal adjunto sigue del llamador), un
+  largo fuera de la memoria (`FueraDeRango`) y un nombre vacío
+  (`ArgumentoInvalido`); carga `politica-energia.elf` con tres manijas
+  entregadas y el servicio responde por su canal.

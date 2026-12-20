@@ -4,7 +4,9 @@
 # La imagen es un disco GPT con una sola partición de sistema EFI (FAT32):
 #   \EFI\BOOT\BOOTX64.EFI     cargador UEFI (arranque)
 #   \NUVAROK\NUCLEO.ELF       núcleo
-#   \NUVAROK\PROGRAMAS\*.ELF  programas del paquete de arranque (inicio primero)
+#   \NUVAROK\PROGRAMAS\*.ELF  programas del paquete de arranque (inicio primero;
+#                             después los servicios que inicio carga, como
+#                             POLITICA-ENERGIA.ELF)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
 #
@@ -29,12 +31,13 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel" \
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia --target x86_64-unknown-none \
     --target-dir target/usuario
 
 efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
 nucleo="target/nucleo/x86_64-unknown-none/$perfil/nucleo"
 inicio="target/usuario/x86_64-unknown-none/$perfil/inicio"
+politica_energia="target/usuario/x86_64-unknown-none/$perfil/politica-energia"
 
 echo "== imágenes FAT de prueba"
 # Volúmenes pequeños con archivos conocidos para la prueba de usuario/fat en
@@ -86,5 +89,6 @@ mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
 for f in fat12 fat16 fat32; do
     mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
 done
+mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
 
 echo "== listo: $raiz/$img"

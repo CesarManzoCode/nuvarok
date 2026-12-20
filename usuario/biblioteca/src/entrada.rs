@@ -85,6 +85,7 @@ pub struct Inicio {
     recurso_raiz: Option<Recurso>,
     programas: Vec<ProgramaInicial>,
     registro_previo: Option<Memoria>,
+    entregadas: Vec<ManijaSuelta>,
     otras: Vec<ManijaSuelta>,
 }
 
@@ -100,6 +101,7 @@ impl Inicio {
             recurso_raiz: None,
             programas: Vec::new(),
             registro_previo: None,
+            entregadas: Vec::new(),
             otras: Vec::new(),
         }
     }
@@ -136,6 +138,17 @@ impl Inicio {
                 if self.registro_previo.is_none() =>
             {
                 self.registro_previo = Some(Memoria::desde_manija(manija));
+            }
+            (papel::ENTREGADA, _)
+                if !self.entregadas.iter().any(|e| e.indice == descriptor.indice) =>
+            {
+                self.entregadas.push(ManijaSuelta {
+                    papel: descriptor.papel,
+                    indice: descriptor.indice,
+                    nombre,
+                    tipo: tipo_conocido,
+                    manija,
+                });
             }
             _ => self.otras.push(ManijaSuelta {
                 papel: descriptor.papel,
@@ -223,6 +236,18 @@ impl Inicio {
     /// La memoria con el registro persistente del arranque anterior.
     pub fn registro_previo(&self) -> Option<&Memoria> {
         self.registro_previo.as_ref()
+    }
+
+    /// Manijas que entregó quien cargó el programa (`papel::ENTREGADA`), en
+    /// el orden en que llegaron (`indice` = su posición en la carga).
+    pub fn entregadas(&self) -> &[ManijaSuelta] {
+        &self.entregadas
+    }
+
+    /// Toma la manija entregada con ese índice.
+    pub fn tomar_entregada(&mut self, indice: u32) -> Option<ManijaSuelta> {
+        let posicion = self.entregadas.iter().position(|e| e.indice == indice)?;
+        Some(self.entregadas.remove(posicion))
     }
 
     /// Manijas iniciales sin papel conocido.

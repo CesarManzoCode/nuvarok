@@ -216,7 +216,9 @@ En el arranque en la máquina de César:
 ### Objetos de memoria (`objeto.rs`, `arbol.rs`)
 - `ObjetoMemoria` (implementa `Objeto`, tipo `Memoria`) estilo VMO (I-009
   sección 6). Clases: **anónima** (páginas en cero por demanda,
-  `nueva_anonima(tamano, redimensionable)`), **paginada** (contenido de un
+  `nueva_anonima(tamano, redimensionable)`, cargada al grupo del proceso
+  actual; `nueva_anonima_de(tamano, redimensionable, grupo)` la carga al
+  grupo dado o a ninguno), **paginada** (contenido de un
   `Paginador`), **física** (`nueva_fisica(DirFisica, largo)`, rango que no es
   RAM administrada, MMIO o framebuffer; `nueva_fisica_nucleo` para marcos que
   el núcleo garantiza, como la página de tiempo), **contigua**

@@ -18,7 +18,7 @@ use core::sync::atomic::AtomicU32;
 
 pub use comun::llamadas::Error;
 use comun::llamadas::{
-    self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores,
+    self as interfaz, ArgumentosProceso, ArgumentosPrograma, Cache, ClasePlanificacion, ConfigContadores,
     ElementoEspera, EstadoHuesped, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo, InfoManija,
     InfoPantalla, InfoProceso, InfoRegion, Instante, Llamada, LlamadaCanal, ManijaEnMensaje,
     MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria,
@@ -2062,4 +2062,14 @@ pub fn efi_variables_info(recurso: Bruta, atributos: u32) -> Result<InfoVariable
     )
     .nada()?;
     Ok(info)
+}
+
+// ---------------------------------------------------------------------------
+// Programas
+// ---------------------------------------------------------------------------
+
+/// Carga un programa ELF desde una memoria y arranca su hilo principal con un
+/// `MensajeInicial` (`ProgramaCargar`). Devuelve la manija del proceso.
+pub fn programa_cargar(grupo: Bruta, argumentos: &ArgumentosPrograma) -> Result<Bruta, Error> {
+    sys!(Llamada::ProgramaCargar, grupo as u64, dir(argumentos)).manija()
 }
