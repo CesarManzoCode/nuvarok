@@ -7,6 +7,10 @@
 //! sin Ethernet integrada (solo interfaces externas). Sin la primera termina
 //! con `-(NoEncontrado)`.
 //!
+//! Todo el servicio es `red::servir` (la biblioteca del crate); este programa
+//! solo lee su mensaje inicial y lo llama. Si un grupo de aislamiento lo
+//! comparte con otro manejador, lo corre el `anfitrion` en su lugar.
+//!
 //! No escribe en la consola salvo para mostrar un fallo; lo que sabe de cada
 //! interfaz lo dice `Cliente::detalle`.
 
@@ -20,11 +24,7 @@ use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
 
 use red::protocolo::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR};
-
-mod pila;
-mod servicio;
-
-use servicio::Servicio;
+use red::servir;
 
 nv::programa!(principal);
 
@@ -46,11 +46,5 @@ fn principal(mut inicio: Inicio) -> i64 {
             None
         }
     };
-    match Servicio::nuevo(canal, administrador) {
-        Ok(mut servicio) => servicio.atender(),
-        Err((que, e)) => {
-            eprintln!("red: {}: {} ({:?})", que, e.nombre(), e);
-            -(e as i64)
-        }
-    }
+    servir(canal, administrador)
 }

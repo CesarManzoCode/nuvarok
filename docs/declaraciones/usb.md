@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usb
 depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045]
-errores: [E-009, E-023]
+errores: [E-009, E-023, E-045, E-046]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
     huella: ""
@@ -45,10 +45,21 @@ especificaciones y sin copiar código de otro sistema
 ## Qué hace y qué promete
 
 ### Arranque
-Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae dos
-canales (`papel::CANAL`): `administrador` (una conexión con el administrador
-de aparatos, de donde salen los controladores) y `usb` (el canal del
-servicio). Si falta alguno, escribe cuál y termina con `-(NoEncontrado)`.
+Todo el servicio es la función de biblioteca `usb::servir(canal,
+administrador) -> i64` (`manejador.rs`; antes vivía en `main.rs`,
+[E-046](../errores/E-046.md)): no vuelve mientras el servicio viva y devuelve
+`-(Error)` si no puede arrancar. La llama `main.rs` (el programa `usb.elf`) o,
+si los controladores xHCI comparten grupo de aislamiento con los aparatos de
+otro manejador (en la máquina de César, el `01:00.0` con el SATA y la
+Ethernet del chipset), el [anfitrion](anfitrion.md), que lo corre en un hilo
+([E-045](../errores/E-045.md)). `usb::usa` dice qué aparatos maneja (xHCI);
+la usa el anfitrión para saber qué grupos toca.
+
+Como programa propio lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje
+inicial trae dos canales (`papel::CANAL`): `administrador` (una conexión con
+el administrador de aparatos, de donde salen los controladores) y `usb` (el
+canal del servicio). Si falta alguno, `main.rs` escribe cuál y termina con
+`-(NoEncontrado)`. En el anfitrión recibe esos dos canales de él.
 
 Pide la lista al administrador y toma cada aparato de clase `0x0C`, subclase
 `0x03`, interfaz `0x30` (xHCI) que no sea desconocido ni retirado. El servicio
@@ -317,8 +328,10 @@ la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
   de los campos de TT y de la cadena de ruta; un error en ellos no se ve con
   aparatos de alta velocidad.
 - **Cada controlador es independiente, pero no sus grupos de aislamiento:** si
-  dos controladores comparten grupo, el administrador los entrega a la
-  misma conexión; este servicio usa una sola conexión.
+  dos controladores comparten grupo, el administrador los entrega a un mismo
+  dueño; este servicio usa una sola conexión. Si el grupo lo comparte con
+  aparatos de otro manejador, el servicio corre en el [anfitrion](anfitrion.md)
+  con él (un proceso, un dueño); en otro proceso recibiría `Ocupado`.
 - **Una interrupción pendiente de INTx se confirma después de vaciar el anillo**
   y de borrar `IP` y `EINT`; invertir el orden provoca una tormenta.
 - **Los búferes DMA de una transferencia cancelada o descartada se liberan

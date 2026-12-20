@@ -1,7 +1,7 @@
 //! Disco: el protocolo del servicio `disco` (manejador AHCI de modo usuario)
 //! y el cliente que lo habla.
 //!
-//! El servicio (`main.rs`) toma del `administrador` los controladores SATA
+//! El servicio (`manejador::servir`, que corre `main.rs` o el `anfitrion`) toma del `administrador` los controladores SATA
 //! (clase 0x01, subclase 0x06), los pone en marcha, identifica cada disco,
 //! lee la tabla GPT y atiende por un canal: listar discos, identificar,
 //! particiones, leer, escribir y vaciar. Esta parte la comparten el servicio
@@ -44,8 +44,19 @@
 
 extern crate alloc;
 
+// Los módulos del servicio nombran a su propio crate como `disco::…` (los usaba
+// `main.rs`, que es otro crate).
+extern crate self as disco;
+
 pub mod ata;
 pub mod gpt;
+
+mod ahci;
+mod manejador;
+mod servicio;
+
+pub use manejador::servir;
+pub use servicio::usa;
 
 use alloc::string::String;
 use alloc::vec::Vec;

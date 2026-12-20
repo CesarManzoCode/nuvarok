@@ -3,9 +3,9 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, usb, aspm, hibernacion]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, sonido, red, usb, aspm, hibernacion, anfitrion]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005]
+errores: [E-005, E-045]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -201,8 +201,22 @@ por el código de salida del hijo.
   lista, libre y sin negarse; puente del anfitrión: negado por el núcleo;
   nombre inexistente: `NoEncontrado`). El servicio queda corriendo para las
   secciones siguientes.
-- `disco`: lanza `disco.elf` del paquete de arranque con `biblioteca::lanzar`
-  (canal `disco` propio y una conexión con el administrador, abierta con
+- `manejadores` (después de `administrador`): pide la lista al administrador
+  y, con `anfitrion::planificar`, reparte los manejadores (`disco`, `usb`,
+  `red`, `sonido`) en procesos: los que manejan aparatos de un mismo grupo de
+  aislamiento (AHCI, xHCI, Ethernet Realtek, HD Audio, según la tabla del
+  [anfitrion](anfitrion.md)) corren juntos en un `anfitrion.elf`; los demás,
+  como programa propio. Muestra por manejador sus aparatos con grupo y el
+  reparto resultante. No lanza nada todavía: cada sección de un manejador le
+  pide a este reparto su canal de servicio (`Manejadores::tomar`), que lanza
+  entonces el programa propio o el anfitrión con todos los de su conjunto, y
+  entrega el canal ya guardado si el manejador ya corre en un anfitrión
+  lanzado antes. Cada sección conserva así su lugar en el orden de las
+  pruebas y ejercita su manejador por su canal de servicio, igual que cuando
+  corría solo. En la máquina de César sale un anfitrión con `disco`, `usb` y
+  `red` (grupo 8, lanzado en la sección `disco`) y `sonido` aparte.
+- `disco`: pide su canal a `manejadores` (programa propio `disco.elf` o dentro
+  del anfitrión; la conexión con el administrador la abre `inicio` con
   `conectar_canal`, de donde el servicio toma los controladores SATA) y abre
   por el servicio una conexión **de solo lectura**: todas las pruebas usan
   esa. Comprueba que el administrador entregó los controladores AHCI; lista
@@ -219,8 +233,8 @@ por el código de salida del hijo.
   de cada disco. La sección no escribe ni vacía ningún disco. La
   conexión con todos los derechos se guarda sin usar para quien escriba la
   imagen de hibernación.
-- `red`: lanza `red.elf` del paquete de arranque con `biblioteca::lanzar`
-  (canal `red` y una conexión al administrador de aparatos, que se pide al
+- `red`: pide su canal a `manejadores` (programa propio `red.elf` o dentro del
+  anfitrión, con la conexión al administrador de aparatos que `inicio` pide al
   administrador con `conectar_canal`), muestra las interfaces, el chip, la
   MAC y el estado del enlace de la Ethernet integrada (sin cable dice «sin
   enlace»; con cable espera la dirección por DHCP y hace ping a la puerta de
@@ -239,25 +253,26 @@ por el código de salida del hijo.
   nombre) y que la lista del servicio lo muestra libre;
   `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
   `PuertosEs` con el puerto 0x80.
-- `sonido`: después de `aparatos`, lanza `sonido.elf` del paquete de arranque con
-  `biblioteca::lanzar` (una conexión nueva con el administrador, `papel::CANAL`
-  `aparatos`, y su canal `sonido`), pide su informe y lo muestra completo
+- `sonido`: después de `aparatos`, pide su canal a `manejadores` (programa
+  propio `sonido.elf`, con una conexión nueva con el administrador,
+  `papel::CANAL` `aparatos`, y su canal `sonido`; o dentro del anfitrión), pide su informe y lo muestra completo
   (controladores, códecs, widgets y pines con su conexión), lista las salidas,
   prueba volumen y silencio y reproduce un tono de 440 Hz de un segundo en cada
   salida conectada (y en cada HDMI/DP, que si no puede sonar sin el manejador
   de video, D-050, se muestra como «no soportado» con la explicación). Detalle
   en la declaración [sonido](sonido.md).
-- `usb`: lanza `usb.elf` del paquete de arranque con `biblioteca::lanzar` (una
-  conexión nueva con el administrador, obtenida con `conectar` y `en_canal`,
-  y el canal `usb` del servicio), pide el árbol hasta que deja de cambiar
+- `usb`: pide su canal a `manejadores` (programa propio `usb.elf`, o dentro del
+  anfitrión: en la máquina de César ya corre desde la sección `disco`, porque
+  comparte grupo de aislamiento con el SATA y la Ethernet), pide el árbol hasta que deja de cambiar
   (hasta 12 s) y lo muestra con sangría (controladores, concentradores y
   aparatos con ids, clase, velocidad, versión, puerto raíz, ruta, producto,
   interfaces y manejador); lee el registro del servicio y falla, con todas las
   líneas `ERROR`, si el servicio anotó alguna; se suscribe a las teclas, el
   ratón y las conexiones y durante 10 s, con un aviso en pantalla, muestra
   cada tecla, movimiento y conexión que llega. Va después de `aparatos` (y de
-  la comprobación de sus avisos): al pedir los controladores xHCI el
-  administrador genera avisos del núcleo que esa comprobación cuenta. El
+  la comprobación de sus avisos); si `usb` corre en un anfitrión, sus
+  controladores xHCI ya se pidieron antes y esa comprobación cuenta sus avisos
+  del núcleo (por eso lee hasta 32 avisos, no 16). El
   servicio queda corriendo hasta el final. Nunca toca un disco.
 
 **Lo que no hace, a propósito.** No escribe ni vacía ningún disco (el servicio
@@ -297,7 +312,7 @@ mide.
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
   usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`,
-  `administrador`, `disco`, `sonido`, `red` y `usb`; ninguna sección los toma.
+  `administrador`, `disco`, `sonido`, `red`, `usb` y `anfitrion`; ninguna sección los toma.
 - **`sonido` va después de `aparatos`**: pide sus controladores al
   administrador y la prueba de aparatos puede haber entregado y devuelto uno
   de la misma clase; el servicio queda corriendo.
@@ -306,12 +321,19 @@ mide.
   están entregados.
 - **`usb` va justo después de `aparatos`.** Cada controlador que el servicio
   USB pide al administrador es un aviso `ENTREGADO` del núcleo; la prueba de
-  avisos de `aparatos` espera consecutivos y solo los suyos.
+  avisos de `aparatos` espera consecutivos y solo los suyos. Si `usb` comparte
+  anfitrión con `disco` o `red`, arranca en el lugar de la primera de esas
+  secciones y sus avisos llegan antes: la prueba de avisos acepta hasta 32.
 - **`hibernacion` congela y descongela todos los procesos menos `inicio`**,
   incluido el servicio `politica-energia` (que da su conformidad al aviso de
   suspensión al leer sus eventos). Una falla entre preparar y cancelar
   igual cancela: si la cancelación fallara, los procesos quedarían
   congelados y el informe lo dice.
+- **`manejadores` va después de `administrador` y antes de `disco`**: el reparto
+  necesita la lista del administrador, y cada sección pide su canal a él.
+  Un manejador de otra máquina que comparta grupo con otro de otra sección
+  (por ejemplo `sonido` con `disco`) arrancaría junto con el primero, antes de
+  `aparatos`, y su aparato ya no estaría libre para esa prueba.
 - **`aparatos` va al final, solo seguido de `sonido`, `usb` y del fallo no atendido.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.

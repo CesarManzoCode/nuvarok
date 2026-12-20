@@ -5,11 +5,11 @@ capa: pieza
 codigo: usuario/administrador
 depende_de: [comun, biblioteca, aparatos, programas, llamadas, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-035, D-045, D-009]
-errores: [E-023]
+errores: [E-023, E-045]
 zonas_protegidas:
   - ruta: usuario/administrador/src/main.rs#obtener
     huella: ""
-    motivo: "Política de entrega: el almacenamiento (clase 0x01) se entrega como cualquier otro aparato, y da todas las funciones de un mismo grupo de aislamiento a una sola conexión. El núcleo ve al servicio como dueño de todo lo que obtiene, así que la regla del grupo solo la cumple este servicio. Quien reciba un controlador de almacenamiento puede escribir en sus discos: por eso la declaración disco manda que solo ella lo pida."
+    motivo: "Política de entrega: el almacenamiento (clase 0x01) se entrega como cualquier otro aparato, y da todas las funciones de un mismo grupo de aislamiento a un solo dueño: una conexión, o varias abiertas con `CONECTAR_MISMO_DUENO` desde la misma (el dueño es la conexión raíz; `CONECTAR` abre una raíz nueva, así que el reparto entre manejadores de procesos distintos sigue protegido). El núcleo ve al servicio como dueño de todo lo que obtiene, así que la regla del grupo solo la cumple este servicio. Quien reciba un controlador de almacenamiento puede escribir en sus discos: por eso la declaración disco manda que solo ella lo pida."
   - ruta: usuario/administrador/src/lib.rs#rutas
     huella: ""
     motivo: "La ruta y el nombre de cada aparato salen de aquí y los usan el servicio y sus clientes. Si cambia la forma de calcularlos, cambian los nombres de los aparatos de todos los programas que los guardaron."
@@ -53,7 +53,8 @@ Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion`
 | `LISTAR` (1) | `desde` | hasta 128 `EntradaAparato` desde ahí |
 | `SUSCRIBIR` (2) | una manija de canal | vacía; desde entonces, un `EventoAparato` por mensaje en ese canal |
 | `OBTENER` (3) | `nombre`: nombre o ruta | la manija del `Aparato` (movida) |
-| `CONECTAR` (4) | una manija de canal | vacía; ese canal queda como otra conexión |
+| `CONECTAR` (4) | una manija de canal | vacía; ese canal queda como otra conexión, con dueño propio |
+| `CONECTAR_MISMO_DUENO` (5) | una manija de canal | vacía; ese canal queda como otra conexión que cuenta como la misma dueña que la que la pidió |
 
 `EntradaAparato` (112 bytes): dirección, padre (`SIN_PADRE`), ids, clase,
 grupo, `estado` (`ENTREGADO`, `RETIRADO`, `DESCONOCIDO`), proceso al que el
@@ -67,7 +68,10 @@ El cliente (`administrador::Cliente`) envuelve las cuatro operaciones:
 `Cliente`; `conectar_canal` abre otra conexión y devuelve solo el extremo
 del canal, para entregárselo a otro programa en su mensaje inicial (así
 reciben su conexión los servicios [disco](disco.md) y [red](red.md)), y
-`en_canal` entrega el canal de una conexión ya abierta, consumiendo al
+`conectar_canal_mismo_dueno` es como `conectar_canal` con `CONECTAR_MISMO_DUENO`
+(la usa el [anfitrion](anfitrion.md) para darle a cada manejador de su proceso
+una conexión propia sin que choquen entre sí), y `en_canal` entrega el canal
+de una conexión ya abierta, consumiendo al
 cliente (así la reciben [sonido](sonido.md) y [usb](usb.md)). El otro
 programa la envuelve con `Cliente::nuevo`.
 
@@ -102,8 +106,13 @@ el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
 - **Almacenamiento (clase 0x01): se entrega como lo demás.** Los controladores
   SATA los pide el servicio [disco](disco.md), que solo escribe cuando un
   cliente con derecho de escritura se lo pide.
-- Si otra conexión tiene una función del mismo grupo de aislamiento:
-  `Ocupado`.
+- Si otro dueño tiene una función del mismo grupo de aislamiento: `Ocupado`.
+  El dueño de una conexión es su raíz: la propia si se abrió con `CONECTAR`
+  (o es la primera), la de quien la abrió si fue con `CONECTAR_MISMO_DUENO`.
+  Una conexión abierta así puede obtener funciones del mismo grupo que las de
+  su raíz y sus hermanas; solo debe dársela a código del mismo proceso (el
+  anfitrión), porque la regla del grupo supone que quien lo tiene es un solo
+  proceso ([E-045](../errores/E-045.md)).
 - Lo demás lo decide el núcleo (`AparatoObtener`: lo del sistema
   `SinDerechos`, lo ya entregado `Ocupado`). El error del núcleo vuelve tal
   cual al cliente.
@@ -119,7 +128,8 @@ el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
 
 ## No tocar sin revisar
 - `main.rs#obtener`: la regla del grupo (aflojarla deja a dos manejadores
-  hacerse DMA entre sí) y que el almacenamiento solo se entregue a la pieza
+  hacerse DMA entre sí; el dueño que compara es el de la conexión raíz
+  (`Conexion::dueno`), no la clave de la conexión) y que el almacenamiento solo se entregue a la pieza
   del disco: quien lo recibe puede escribir en los discos.
 - `lib.rs#rutas` y `nombres`: la forma del nombre estable.
 - Las disposiciones de `Peticion`, `Respuesta`, `EntradaAparato` y
@@ -140,6 +150,11 @@ el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
   los controladores xHCI; si dos comparten grupo de aislamiento, la regla del
   grupo los deja en esa misma conexión. Mientras el servicio USB tiene un
   controlador, el núcleo lo ve entregado al servicio del administrador.
+- **`CONECTAR_MISMO_DUENO` no verifica quién la pide.** Cualquier cliente puede
+  abrir una conexión del mismo dueño y dársela a otro proceso, que entonces
+  compartiría el grupo con el primero. La regla confía en que solo el
+  [anfitrion](anfitrion.md) la usa y no entrega esas conexiones fuera de su
+  proceso.
 - **Suscriptor lento.** Si su canal se llena, deja de estar suscrito sin
   aviso; tiene que volver a suscribirse y leer la lista.
 

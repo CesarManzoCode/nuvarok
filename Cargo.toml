@@ -13,6 +13,7 @@ members = [
     "usuario/sonido",
     "usuario/red",
     "usuario/usb",
+    "usuario/anfitrion",
     "usuario/cargador-dinamico",
     "usuario/prueba-dinamica/biblioteca",
     "usuario/prueba-dinamica/programa",

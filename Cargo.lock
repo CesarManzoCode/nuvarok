@@ -11,6 +11,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "anfitrion"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "comun",
+ "disco",
+ "red",
+ "sonido",
+ "usb",
+]
+
+[[package]]
 name = "arranque"
 version = "0.1.0"
 dependencies = [
@@ -57,6 +70,7 @@ name = "inicio"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "anfitrion",
  "biblioteca",
  "comun",
  "disco",

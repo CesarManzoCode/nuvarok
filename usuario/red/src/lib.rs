@@ -1,7 +1,8 @@
 //! Red de modo usuario: el protocolo del servicio `red`, su cliente, los
 //! formatos de la red y el manejador del Ethernet Realtek RTL8168/8111.
 //!
-//! El servicio (`main.rs`, `servicio.rs`, `pila.rs`) maneja el Ethernet
+//! El servicio (`manejador::servir`, que corre `main.rs` o el `anfitrion`;
+//! `servicio.rs` y `pila.rs`) maneja el Ethernet
 //! integrado, acepta interfaces que le entregue otro programa por un canal de
 //! tramas (el celular por RNDIS, en `usuario/usb`), corre una pila IPv4 mínima
 //! (ARP, IPv4, ICMP eco, UDP y cliente DHCP, con tabla de rutas y DNS recibido
@@ -21,10 +22,21 @@
 
 extern crate alloc;
 
+// Los módulos del servicio nombran a su propio crate como `red::…` (los usaba
+// `main.rs`, que es otro crate).
+extern crate self as red;
+
 pub mod cliente;
 pub mod protocolo;
 pub mod rtl8168;
 pub mod trama;
+
+mod manejador;
+mod pila;
+mod servicio;
+
+pub use manejador::{servir, servir_en_anfitrion};
+pub use servicio::{VecinoPropio, usa};
 
 pub use cliente::{Cliente, ConfigFija, Datagrama, ErrorRed, InterfazExterna, OpcionesPing, RespuestaPing, Socket, Suscripcion};
 pub use protocolo::{InfoInterfaz, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR};
