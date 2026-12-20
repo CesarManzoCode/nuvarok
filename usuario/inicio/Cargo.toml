@@ -19,3 +19,4 @@ administrador = { path = "../administrador" }
 disco = { path = "../disco" }
 sonido = { path = "../sonido" }
 red = { path = "../red" }
+usb = { path = "../usb" }

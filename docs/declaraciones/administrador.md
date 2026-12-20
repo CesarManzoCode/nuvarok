@@ -64,15 +64,12 @@ y la entrada del aparato tal como quedó.
 El cliente (`administrador::Cliente`) envuelve las cuatro operaciones:
 `listar` (pide por páginas hasta tener `total`), `suscribir` → `Suscripcion`
 (`esperar(plazo)`), `obtener(nombre)` → `Aparato`, `conectar` → otro
-`Cliente`, `conectar_canal` → el otro extremo de una conexión nueva (`Canal`),
-para dárselo a otro programa (así `inicio` le da al servicio [disco](disco.md)
-su propia conexión), y `en_canal` entrega el canal de una conexión para dárselo a otro
-programa, que lo usa con `Cliente::nuevo`. Lo usa el servicio
-[sonido](sonido.md), que pide así sus controladores de audio (clase 0x04,
-subclase 0x03).
-`Cliente`; `conectar_canal` hace lo mismo y devuelve solo el extremo del
-canal, para entregárselo a otro programa en su mensaje inicial (así recibe su
-conexión el servicio [red](red.md), que le pide su Ethernet).
+`Cliente`; `conectar_canal` abre otra conexión y devuelve solo el extremo
+del canal, para entregárselo a otro programa en su mensaje inicial (así
+reciben su conexión los servicios [disco](disco.md) y [red](red.md)), y
+`en_canal` entrega el canal de una conexión ya abierta, consumiendo al
+cliente (así la reciben [sonido](sonido.md) y [usb](usb.md)). El otro
+programa la envuelve con `Cliente::nuevo`.
 
 ### Nombres estables
 - **Ruta** (`rutas`): `pci<segmento>/<dd>.<f>/<dd>.<f>/…`, desde el bus
@@ -139,6 +136,10 @@ el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
   `duenos` del servicio.
 - **Un solo hilo.** Una petición lenta (por ejemplo `AparatoObtener` que
   reinicia la función) frena a los demás clientes mientras dura.
+- **El servicio [usb](usb.md) es cliente.** Pide por una sola conexión todos
+  los controladores xHCI; si dos comparten grupo de aislamiento, la regla del
+  grupo los deja en esa misma conexión. Mientras el servicio USB tiene un
+  controlador, el núcleo lo ve entregado al servicio del administrador.
 - **Suscriptor lento.** Si su canal se llena, deja de estar suscrito sin
   aviso; tiene que volver a suscribirse y leer la lista.
 
