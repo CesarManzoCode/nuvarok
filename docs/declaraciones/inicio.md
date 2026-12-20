@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo]
+depende_de: [comun, biblioteca, nucleo, politica-energia]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -113,6 +113,23 @@ por el código de salida del hijo.
 - `plataforma`: `AcpiTabla` (cabeceras y sumas), `AcpiEvaluar` de `\_S5`,
   `\_S3` y otros objetos, `EnergiaInfo`, `EnergiaFrecuencia` (cambia y
   restaura), `RelojParedAjustar` sin corrección, eventos de energía.
+- `politica_energia`: `ProgramaCargar` con rechazos (ELF inválido con un
+  canal adjunto que sigue siendo del llamador, largo fuera de la memoria,
+  nombre vacío); carga `politica-energia.elf` del paquete en el grupo raíz
+  entregándole su canal de control y recursos derivados de `Energia` y
+  `Acpi`, y lo ejercita por su canal: configuración inicial igual a
+  `Config::POR_OMISION` y política del núcleo igual a la que pidió; cada
+  perfil (ahorro, rendimiento, fijo, equilibrado) leído de vuelta en
+  `EnergiaInfo` y un perfil inválido rechazado; cada clave fijada, leída y
+  restaurada, y valores y claves inválidos rechazados; acción por
+  inactividad `bloquear` con 150 ms de plazo (aviso a tiempo y una sola vez);
+  inhibición de la inactividad (sin aviso mientras vive, aviso al soltarla);
+  `bloquear` pedido, `ninguna` y una acción inválida con apagar y suspender
+  inhibidos, y el aviso de cambio de perfil; un segundo cliente
+  (`CONECTAR`) que se cuenta y se quita al cerrarse. Termina con la
+  configuración por omisión y deja el servicio corriendo: desde ahí atiende
+  los botones de energía. Las únicas acciones que pide o configura son
+  `bloquear` y `ninguna`.
 - `mediciones`: `MedicionesSistema`, `MedicionesCpu` de cada CPU, contadores
   de rendimiento (instrucciones y ciclos de un bucle conocido), trazas
   (activar, leer cada CPU, desactivar), `RegistroLeer` separando cada entrada
@@ -133,7 +150,8 @@ USB de arranque (solo los muestra), no escribe la configuración de ningún
 aparato, no les da acceso de maestro de bus ni los reinicia, no llama a
 `Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa
 `MaquinaTrampa` (la interfaz no define los tipos de trampa) ni
-`MemoriaFisica`. La interfaz de energía no trae temperatura, así que no se
+`MemoriaFisica`. Al servicio `politica-energia` nunca le pide ni le
+configura `apagar`, `reiniciar` ni `suspender`. La interfaz de energía no trae temperatura, así que no se
 mide.
 
 ## Se toca libremente
@@ -154,6 +172,11 @@ mide.
 
 ## Dónde tener más cuidado
 
+- **`politica_energia` va después de `plataforma`**: la prueba de frecuencia
+  de `plataforma` cambia y restaura la política del núcleo antes de que el
+  servicio la tome; desde que el servicio corre, la política la pide él.
+  `inicio` toma los archivos del paquete (`tomar_programas`) después de la
+  sección `arranque`, que los lista.
 - **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.

@@ -61,6 +61,12 @@ y lleva su comentario `// SEGURIDAD:`.
   `ProcesadorVirtual`). Cada uno se comporta como `Manija` (`Deref`) y trae los
   métodos de sus llamadas; los objetos que se reciben como argumento van por
   referencia (`&Hilo`, `&Memoria`…).
+- `Grupo::cargar_programa(memoria, desplazamiento, largo, nombre, adjuntas)
+  -> Proceso` (`ProgramaCargar`): envía una copia de cada manija de
+  `adjuntas` (`canal::Adjunto`), así que quien carga conserva las suyas pase
+  lo que pase; si quiere que solo el programa tenga una, suelta la suya
+  después. `llamada::programa_cargar(grupo, &ArgumentosPrograma)` es la
+  llamada en bruto.
 
 ### `entrada`
 - `programa!(principal)` define `_start(canal, base) -> !`. Si `rdi` y `rsi`
@@ -73,8 +79,12 @@ y lleva su comentario `// SEGURIDAD:`.
   cuadran, falta el espacio propio) termina el programa con un pánico que dice
   qué se esperaba y qué llegó.
 - `Inicio` da las manijas por papel (`proceso`, `hilo`, `espacio`,
-  `grupo_raiz`, `recurso_raiz`, `registro_previo`, `programas`), las toma
-  (`tomar_*`) y conserva las de papel desconocido en `otras`.
+  `grupo_raiz`, `recurso_raiz`, `registro_previo`, `programas`,
+  `entregadas`), las toma (`tomar_*`; `tomar_entregada(indice)` la entregada
+  con ese índice) y conserva las de papel desconocido en `otras`. Las de
+  `papel::ENTREGADA` (las que pasa quien carga el programa con
+  `ProgramaCargar`) llegan con cualquier tipo, en `ManijaSuelta`, por su
+  índice; una repetida va a `otras`.
 
 ### `memoria`
 - `#[global_allocator]` propio: pide regiones de 1 MiB al núcleo

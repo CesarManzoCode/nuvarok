@@ -316,12 +316,19 @@ impl Canal {
     /// Escribe un mensaje armado por el núcleo (excepciones, mensaje
     /// inicial). Las manijas se abren al ponerse en el mensaje.
     pub fn escribir_nucleo(self: &Arc<Self>, bytes: Vec<u8>, manijas: Vec<(Arc<dyn Objeto>, u32)>) -> Result<(), Error> {
-        let reserva = self.reservar_envio(bytes.len(), manijas.len(), None)?;
         let mut en_vuelo: Vec<ManijaEnVuelo> = Vec::new();
         en_vuelo.try_reserve_exact(manijas.len()).map_err(|_| Error::SinMemoria)?;
         for (objeto, derechos_manija) in manijas {
             en_vuelo.push(ManijaEnVuelo::nueva(objeto, derechos_manija));
         }
+        self.escribir_nucleo_en_vuelo(bytes, en_vuelo)
+    }
+
+    /// Como `escribir_nucleo`, con manijas que ya están en vuelo (tomadas de
+    /// la tabla de un programa o creadas por el núcleo). Si falla, las
+    /// manijas se sueltan y se cierran.
+    pub fn escribir_nucleo_en_vuelo(self: &Arc<Self>, bytes: Vec<u8>, en_vuelo: Vec<ManijaEnVuelo>) -> Result<(), Error> {
+        let reserva = self.reservar_envio(bytes.len(), en_vuelo.len(), None)?;
         reserva.enviar(bytes, en_vuelo)
     }
 

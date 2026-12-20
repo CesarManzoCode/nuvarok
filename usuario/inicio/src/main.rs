@@ -39,6 +39,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     // Lo que dice el mensaje inicial se comprueba antes de tomar las manijas.
     pruebas::arranque::ejecutar(&mut informe, &inicio);
     let ctx = Ctx::nuevo(inicio.tomar_grupo_raiz(), inicio.tomar_recurso_raiz());
+    let programas = inicio.tomar_programas();
 
     pruebas::manijas::ejecutar(&mut informe);
     pruebas::tiempo::ejecutar(&mut informe);
@@ -50,6 +51,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::excepciones::ejecutar(&mut informe, &ctx);
     pruebas::huesped::ejecutar(&mut informe, &ctx);
     pruebas::plataforma::ejecutar(&mut informe, &ctx);
+    pruebas::politica_energia::ejecutar(&mut informe, &ctx, &programas);
     pruebas::mediciones::ejecutar(&mut informe, &ctx);
     pruebas::virtualizacion::ejecutar(&mut informe, &ctx);
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.

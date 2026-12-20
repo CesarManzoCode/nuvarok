@@ -26,8 +26,9 @@
 //! independientes de posición (static-pie); el cargador del núcleo los pone en
 //! una base aleatoria y aplica sus reubicaciones `R_X86_64_RELATIVE`.
 //!
-//! El primer programa (`inicio`) recibe en `rdi` la manija de un canal con el
-//! `MensajeInicial` y en `rsi` la base donde quedó cargado.
+//! El primer programa (`inicio`) y cada programa cargado con `ProgramaCargar`
+//! reciben en `rdi` la manija de un canal con el `MensajeInicial` y en `rsi`
+//! la base donde quedaron cargados.
 //!
 //! # Tiempo
 //! Todos los plazos son instantes absolutos del reloj monotónico, en
@@ -646,10 +647,25 @@ pub enum Llamada {
     ProcesadorVirtualEscribirEstado = 231,
     /// (procesador, vector) -> 0. Inyecta una interrupción.
     ProcesadorVirtualInterrumpir = 232,
+
+    // --- Programas ---------------------------------------------------------------
+    /// (grupo, *ArgumentosPrograma) -> manija proceso. Carga un programa ELF
+    /// (static-pie) desde un objeto de memoria con el mismo cargador del núcleo
+    /// que arranca `inicio`: lo valida, crea el proceso en `grupo` (con
+    /// `ADMINISTRAR`) con su imagen en una base aleatoria, su pila, su página de
+    /// tiempo y sus símbolos, y arranca su hilo principal con un
+    /// `MensajeInicial`. Las manijas del mensaje son su proceso, su hilo, su
+    /// espacio y, en orden, las de `ArgumentosPrograma.manijas`, cada una con
+    /// `papel::ENTREGADA` e `indice` = su posición. Esas manijas se toman del
+    /// llamador como en `CanalEscribir` (todas o ninguna); si la carga falla
+    /// antes de tomarlas, el llamador las conserva, y si falla después (solo
+    /// por falta de memoria) se cierran. Ver la convención «Arranque de hilos
+    /// y programas».
+    ProgramaCargar = 240,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 233;
+pub const CANTIDAD_LLAMADAS: usize = 241;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -693,6 +709,33 @@ pub struct ArgumentosProceso {
     /// Ambas en 0 = la mitad baja del espacio de usuario (`disposicion::HUESPED_FIN`).
     pub ranura_huesped_inicio: u32,
     pub ranura_huesped_fin: u32,
+}
+
+/// Mayor cantidad de manijas que `ProgramaCargar` entrega al programa
+/// además de su proceso, su hilo y su espacio.
+pub const MAX_MANIJAS_PROGRAMA: usize = 16;
+/// Mayor tamaño del ELF que acepta `ProgramaCargar` (el núcleo lo copia
+/// entero a su memoria mientras lo valida y lo carga).
+pub const MAX_BYTES_PROGRAMA: u64 = 64 << 20;
+
+/// Argumentos de `ProgramaCargar`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ArgumentosPrograma {
+    /// Memoria con el ELF (derecho `LEER`).
+    pub memoria: Manija,
+    pub _relleno: u32,
+    /// Dónde empieza el ELF dentro de la memoria.
+    pub desplazamiento: u64,
+    /// Bytes del ELF: 1..=`MAX_BYTES_PROGRAMA`, dentro de la memoria.
+    pub largo: u64,
+    /// Nombre UTF-8 del proceso (puntero y largo, 1 a 32 bytes).
+    pub nombre: u64,
+    pub largo_nombre: u64,
+    /// Puntero a `ManijaEnMensaje` (las mismas reglas que en `CanalEscribir`) y
+    /// cuántas (0..=`MAX_MANIJAS_PROGRAMA`).
+    pub manijas: u64,
+    pub cantidad_manijas: u64,
 }
 
 /// Opciones de `TemporizadorCrear`.
@@ -1413,6 +1456,9 @@ pub mod papel {
     pub const PROGRAMA: u32 = 6;
     /// Memoria con el registro persistente del arranque anterior.
     pub const REGISTRO_PREVIO: u32 = 7;
+    /// Manija que entregó quien cargó el programa con `ProgramaCargar`;
+    /// `indice` es su posición en `ArgumentosPrograma.manijas`.
+    pub const ENTREGADA: u32 = 8;
 }
 
 /// Página de tiempo: el núcleo la publica de solo lectura en cada proceso.
