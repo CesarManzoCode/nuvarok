@@ -5,6 +5,8 @@
 #   \EFI\BOOT\BOOTX64.EFI     cargador UEFI (arranque)
 #   \NUVAROK\NUCLEO.ELF       núcleo
 #   \NUVAROK\PROGRAMAS\*.ELF  programas del paquete de arranque (inicio primero)
+#   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
+#                             inicio monta sobre un disco en memoria
 #
 # Solo usa herramientas del sistema anfitrión: cargo, sfdisk y mtools.
 set -euo pipefail
@@ -34,6 +36,35 @@ efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
 nucleo="target/nucleo/x86_64-unknown-none/$perfil/nucleo"
 inicio="target/usuario/x86_64-unknown-none/$perfil/inicio"
 
+echo "== imágenes FAT de prueba"
+# Volúmenes pequeños con archivos conocidos para la prueba de usuario/fat en
+# inicio. Viajan como archivos del paquete de arranque; nunca son un disco.
+export MTOOLS_SKIP_CHECK=1
+fat_dir="target/fat-prueba"
+rm -rf "$fat_dir"
+mkdir -p "$fat_dir/contenido"
+printf 'Nuvarok: volumen FAT de prueba.\n' > "$fat_dir/contenido/leeme.txt"
+printf 'contenido del archivo de nombre largo\n' > "$fat_dir/contenido/largo.txt"
+seq -f "linea %05g" 0 1999 > "$fat_dir/contenido/lineas.txt"
+: > "$fat_dir/contenido/vacio.dat"
+# imagen_fat <archivo> <MiB> <sectores por clúster> <etiqueta> [opciones de mformat]
+imagen_fat() {
+    local archivo="$fat_dir/$1" mib=$2 cluster=$3 etiqueta=$4
+    shift 4
+    truncate -s "${mib}M" "$archivo"
+    mformat -i "$archivo" "$@" -T $((mib * 2048)) -h 4 -s 32 -c "$cluster" -v "$etiqueta" ::
+    mcopy -i "$archivo" "$fat_dir/contenido/leeme.txt" ::/LEEME.TXT
+    mmd -i "$archivo" "::/Documentos con nombre largo"
+    mcopy -i "$archivo" "$fat_dir/contenido/largo.txt" \
+        "::/Documentos con nombre largo/Archivo de prueba con un nombre bastante largo.txt"
+    mcopy -i "$archivo" "$fat_dir/contenido/lineas.txt" "::/Documentos con nombre largo/lineas.txt"
+    mcopy -i "$archivo" "$fat_dir/contenido/vacio.dat" ::/VACIO.DAT
+}
+# Cantidades de clústeres: FAT12 < 4085 ≤ FAT16 < 65525 ≤ FAT32.
+imagen_fat fat12.img 1 4 PRUEBA12
+imagen_fat fat16.img 8 2 PRUEBA16
+imagen_fat fat32.img 34 1 PRUEBA32 -F
+
 echo "== imagen"
 mkdir -p imagen
 img="imagen/nuvarok.img"
@@ -47,11 +78,13 @@ start=2048, size=$sectores_particion, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B,
 GPT
 
 part="$img@@1M"
-export MTOOLS_SKIP_CHECK=1
 mformat -i "$part" -F -T "$sectores_particion" -h 64 -s 32 -v NUVAROK ::
 mmd -i "$part" ::/EFI ::/EFI/BOOT ::/NUVAROK ::/NUVAROK/PROGRAMAS
 mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$part" "$nucleo" ::/NUVAROK/NUCLEO.ELF
 mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
+for f in fat12 fat16 fat32; do
+    mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
+done
 
 echo "== listo: $raiz/$img"

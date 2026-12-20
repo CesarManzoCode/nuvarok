@@ -18,7 +18,7 @@ zonas_protegidas:
 # comun
 
 Código que comparten el cargador, el núcleo y los programas. Esta declaración
-cubre `fuente`, `texto`, `elf` y `nombres`. `arranque` y `llamadas` están
+cubre `fuente`, `texto`, `elf`, `nombres` y `bloques`. `arranque` y `llamadas` están
 declaradas con el núcleo (ver `nucleo`).
 
 ## Qué hace y qué promete
@@ -55,9 +55,33 @@ Traduce nombres de símbolos de Rust (esquema «legacy» y esquema v0) a forma
 legible escribiendo en un `core::fmt::Write`. Si no reconoce el formato, escribe
 el nombre tal cual.
 
+### `bloques`
+Interfaz general de un aparato de bloques, sin memoria dinámica ni nada del
+núcleo. La implementan los manejadores de almacenamiento (la pieza del disco,
+cuando exista) y la usan los sistemas de archivos ([fat](fat.md)).
+- `AparatoBloques`: `tamano_bloque` (potencia de dos, al menos 512, fijo),
+  `cantidad_bloques` (fija), `leer` y `escribir` de bloques enteros desde un
+  número de bloque, `vaciar` (vuelve con todo lo escrito en el medio
+  permanente) y `solo_lectura` (por defecto `false`).
+- Contrato: el búfer mide `n * tamano_bloque` con `n >= 1` o es
+  `LargoInvalido`; un rango que pasa del final es `FueraDeRango`; en los dos
+  casos no se toca nada. Una lectura ve lo escrito antes aunque no haya
+  llegado al medio. Un fallo propio del aparato es `Aparato(código)`, y quien
+  implementa la interfaz declara sus códigos.
+- `comprobar_pedido`: aplica el contrato y da el rango de bytes; sirve a
+  cualquier implementación.
+- `DiscoMemoria<B>`: aparato hecho de memoria (`B` es cualquier
+  `AsRef<[u8]> + AsMut<[u8]>`), de lectura y escritura o de solo lectura
+  (`nuevo_solo_lectura`, cuyas escrituras son `SoloLectura`), con cuenta de
+  bloques leídos y escritos; `en_datos` devuelve la memoria.
+
 ## Se toca libremente
 - Los dibujos de glifos, mientras sigan en la geometría de 8×16.
 - La implementación interna de cada módulo, mientras la API pública no cambie.
+
+- `bloques`: agregar métodos con implementación por defecto. Cambiar el
+  contrato de `AparatoBloques` obliga a revisar a cada implementación y a
+  cada sistema de archivos.
 
 ## No tocar sin revisar
 - `comun/src/fuente.rs#glifos`: la geometría que usan todas las pantallas.
