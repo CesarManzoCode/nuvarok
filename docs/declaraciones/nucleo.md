@@ -72,7 +72,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `aparatos/` | `aparatos` | PCI, MSI/MSI-X, interrupciones a usuario, DMA |
 | `iommu/` | `iommu` | IOMMU AMD (AMD-Vi) |
 | `energia/` | `energia` | reposo de CPU, frecuencia, suspensión, apagado, reinicio |
-| `efi.rs` | `efi` | servicios de ejecución de UEFI (`ResetSystem`) como respaldo del reinicio y del apagado |
+| `efi.rs` | `efi` | servicios de ejecución de UEFI: `ResetSystem` como respaldo del reinicio y del apagado, y variables del firmware (NVRAM) |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
 | `programas/` | `programas` | carga del primer programa y paquete de arranque |
@@ -127,6 +127,7 @@ todavía no tienen declaración propia. Los nombres son exactos.
   - `llamadas/energia.rs`: `Energia*`.
   - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`.
   - `llamadas/virtualizacion.rs`: `Maquina*`, `ProcesadorVirtual*`.
+  - `llamadas/efi.rs`: `EfiVariable*`, `EfiVariablesInfo`.
 - `llamadas::despachar(&mut MarcoInterrupcion)` (en `llamadas/despacho.rs`): si el hilo
   está en modo huésped, la llamada es del huésped y sale con `avisos::huesped::salir(marco, SalidaHuesped::Llamada)`;
   si no, enmascara el número contra especulación, llama al manejador con un `match` de llamadas directas,

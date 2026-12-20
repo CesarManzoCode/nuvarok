@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
-use super::{aparatos, avisos, comunicacion, energia, medicion, memoria, objetos, tareas, tiempo, virtualizacion};
+use super::{aparatos, avisos, comunicacion, efi, energia, medicion, memoria, objetos, tareas, tiempo, virtualizacion};
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion, PorCpu};
 
 /// Llamadas atendidas por cada CPU.
@@ -194,6 +194,11 @@ tabla_de_llamadas! {
     ProcesadorVirtualLeerEstado => virtualizacion::procesador_virtual_leer_estado,
     ProcesadorVirtualEscribirEstado => virtualizacion::procesador_virtual_escribir_estado,
     ProcesadorVirtualInterrumpir => virtualizacion::procesador_virtual_interrumpir,
+    EfiVariableLeer => efi::efi_variable_leer,
+    EfiVariableEscribir => efi::efi_variable_escribir,
+    EfiVariableSiguiente => efi::efi_variable_siguiente,
+    EfiVariableBorrar => efi::efi_variable_borrar,
+    EfiVariablesInfo => efi::efi_variables_info,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

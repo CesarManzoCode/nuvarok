@@ -50,6 +50,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::excepciones::ejecutar(&mut informe, &ctx);
     pruebas::huesped::ejecutar(&mut informe, &ctx);
     pruebas::plataforma::ejecutar(&mut informe, &ctx);
+    pruebas::efi::ejecutar(&mut informe, &ctx);
     pruebas::mediciones::ejecutar(&mut informe, &ctx);
     pruebas::virtualizacion::ejecutar(&mut informe, &ctx);
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
