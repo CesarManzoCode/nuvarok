@@ -56,12 +56,28 @@ pub fn unir(hilo: HiloUnido, ms: u64) -> Result<i64, Falla> {
     }
 }
 
-/// Corre `f` en un hilo y devuelve su resultado, esperando a lo más `ms`.
-pub fn en_hilo<T: Send + 'static>(
+/// Un hilo que sigue corriendo mientras la prueba hace otra cosa; su
+/// resultado se recoge con `esperar`.
+pub struct EnSegundoPlano<T> {
+    hilo: HiloUnido,
+    caja: Arc<Mutex<Option<T>>>,
+}
+
+impl<T> EnSegundoPlano<T> {
+    /// Espera a lo más `ms` milisegundos a que el hilo termine y devuelve lo
+    /// que dejó.
+    pub fn esperar(self, ms: u64) -> Result<T, Falla> {
+        unir(self.hilo, ms)?;
+        let valor = self.caja.tomar().take();
+        valor.ok_or_else(|| Falla::texto("el hilo terminó sin dejar resultado"))
+    }
+}
+
+/// Lanza `f` en un hilo y vuelve enseguida.
+pub fn en_segundo_plano<T: Send + 'static>(
     nombre: &str,
-    ms: u64,
     f: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Falla> {
+) -> Result<EnSegundoPlano<T>, Falla> {
     let caja: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
     let destino = Arc::clone(&caja);
     let hilo = hilo::lanzar(nombre, move || {
@@ -70,9 +86,16 @@ pub fn en_hilo<T: Send + 'static>(
         0
     })
     .en("HiloCrear")?;
-    unir(hilo, ms)?;
-    let valor = caja.tomar().take();
-    valor.ok_or_else(|| Falla::texto("el hilo terminó sin dejar resultado"))
+    Ok(EnSegundoPlano { hilo, caja })
+}
+
+/// Corre `f` en un hilo y devuelve su resultado, esperando a lo más `ms`.
+pub fn en_hilo<T: Send + 'static>(
+    nombre: &str,
+    ms: u64,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Falla> {
+    en_segundo_plano(nombre, f)?.esperar(ms)
 }
 
 /// Mapeo de un objeto de memoria en este proceso; se desmapea al soltarlo.

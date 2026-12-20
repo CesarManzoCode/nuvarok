@@ -64,7 +64,9 @@ y la entrada del aparato tal como quedó.
 El cliente (`administrador::Cliente`) envuelve las cuatro operaciones:
 `listar` (pide por páginas hasta tener `total`), `suscribir` → `Suscripcion`
 (`esperar(plazo)`), `obtener(nombre)` → `Aparato`, `conectar` → otro
-`Cliente`.
+`Cliente`; `conectar_canal` hace lo mismo y devuelve solo el extremo del
+canal, para entregárselo a otro programa en su mensaje inicial (así recibe su
+conexión el servicio [red](red.md), que le pide su Ethernet).
 
 ### Nombres estables
 - **Ruta** (`rutas`): `pci<segmento>/<dd>.<f>/<dd>.<f>/…`, desde el bus

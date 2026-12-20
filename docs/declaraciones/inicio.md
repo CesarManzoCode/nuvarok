@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, red, cargador-dinamico, prueba-dinamica]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -174,6 +174,16 @@ por el código de salida del hijo.
   `SinDerechos` sin tocarlo; puente del anfitrión: negado por el núcleo;
   nombre inexistente: `NoEncontrado`). El servicio queda corriendo para la
   sección siguiente.
+- `red`: lanza `red.elf` del paquete de arranque con `biblioteca::lanzar`
+  (canal `red` y una conexión al administrador de aparatos, que se pide al
+  administrador con `conectar_canal`), muestra las interfaces, el chip, la
+  MAC y el estado del enlace de la Ethernet integrada (sin cable dice «sin
+  enlace»; con cable espera la dirección por DHCP y hace ping a la puerta de
+  enlace) y después registra una interfaz externa simulada y hace de la red
+  de enfrente por su canal de tramas: DHCP completo, ARP, ping en los dos
+  sentidos, sockets UDP, dirección fija, caída y regreso del enlace, retiro
+  (detalle en la declaración [red](red.md)). Ninguna trama simulada sale a la
+  red real. El servicio queda corriendo.
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
   aislado (pidiéndolo al administrador si está corriendo, si no a
@@ -218,7 +228,10 @@ mide.
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
   usan, por nombre, `cargador dinámico`, `politica_energia`, `fat` y
-  `administrador`; ninguna sección los toma.
+  `administrador` y `red`; ninguna sección los toma.
+- **`red` va después de `administrador` y antes de `aparatos`**: pide su
+  Ethernet al administrador, y la prueba de aparatos salta los aparatos que ya
+  están entregados.
 - **`aparatos` va al final.** Habilitar un puerto de entrada y salida mal
   concedido produce una excepción del procesador que mata el proceso; si
   pasara antes, las demás pruebas no correrían.

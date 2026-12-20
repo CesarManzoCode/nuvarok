@@ -1,0 +1,283 @@
+---
+id: red
+tipo: declaracion
+capa: pieza
+codigo: usuario/red
+depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/red/src/protocolo.rs#formas
+    huella: ""
+    motivo: "La forma en bytes de las peticiones, respuestas, cabeceras de trama y de datagrama, avisos e `InfoInterfaz` la comparten el servicio, su biblioteca cliente y los programas que le entregan interfaces (el manejador RNDIS del teléfono, la depuración por red). Los tamaños se comprueban al compilar; cambiar un campo o un número de operación o de motivo rompe a todos esos programas sin que el compilador lo note."
+  - ruta: usuario/red/src/servicio.rs#grupo_seguro
+    huella: ""
+    motivo: "Decide si el servicio se atreve a pedir la Ethernet integrada: la rechaza si alguna función de su grupo de aislamiento es de almacenamiento, pantalla o USB. El núcleo ve al servicio como dueño de todo lo que obtiene, así que esa regla solo la cumple este servicio; aflojarla pone en riesgo los discos y lo demás del grupo."
+  - ruta: usuario/red/src/rtl8168.rs#anillos
+    huella: ""
+    motivo: "El orden de las escrituras en los descriptores (dirección y largo antes que el bit de dueño `OWN`, barreras antes de avisar al chip) y la dirección de bus de cada búfer, que sale de `DominioFijar`. Un orden distinto hace que el chip lea un descriptor a medias o escriba por DMA donde la IOMMU no lo permite."
+  - ruta: usuario/red/src/pila.rs#dhcp
+    huella: ""
+    motivo: "El cliente DHCP decide cuándo se pierde y cuándo se pide la dirección (NAK, T1, T2, vencimiento, caída del enlace). Un error aquí deja la máquina sin dirección o con una que ya no es suya."
+---
+
+# red
+
+Red en modo usuario (`usuario/red`, crate `red`, programa `red.elf` del
+paquete de arranque). Hecha en modo usuario y sin código de Linux
+([D-011](../decisiones/D-011.md), [D-021](../decisiones/D-021.md)): el núcleo
+solo reparte procesador, memoria y aparatos; el manejador de la Ethernet, la
+pila IPv4 y el servicio viven en este programa. Investigación:
+[I-028](../investigacion/externa/I-028.md).
+
+Tiene cuatro partes:
+- el **manejador del Ethernet Realtek RTL8168/8111** (`rtl8168.rs`), el de la
+  máquina de César (RTL8111H, `10ec:8168`);
+- la **pila IPv4 mínima** (`trama.rs` para los formatos, `pila.rs` para el
+  comportamiento): ARP, IPv4, ICMP eco, UDP, DHCP, rutas y DNS;
+- el **servicio** `red` (`servicio.rs`, `main.rs`): un canal por cliente, las
+  interfaces, los sockets UDP y los avisos;
+- la **biblioteca cliente** (`cliente.rs`, `protocolo.rs`), la que usan los
+  demás programas.
+
+## Qué hace y qué promete
+
+### Arranque
+Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae dos
+manijas, las dos `papel::CANAL`:
+- con nombre `red`: la primera conexión con el servicio (obligatoria; si
+  falta, escribe qué faltó y termina con `-(NoEncontrado)`);
+- con nombre `administrador`: una conexión con el
+  [administrador de aparatos](administrador.md), por donde pide la Ethernet.
+  Es opcional: sin ella el servicio corre sin Ethernet integrada (solo con
+  interfaces externas).
+
+Al arrancar pide la lista de aparatos al administrador y por cada función
+`10ec:8168` crea una interfaz integrada (`ethernet0`, `ethernet1`…, en el
+orden de las rutas del administrador). Cada una pide su aparato por nombre, lo
+mapea y arranca el manejador. Si algo falla, la interfaz queda creada, sin
+enlace, con el motivo completo en su diario (`DETALLE`) y en la pantalla
+(D-035). Un aparato que el administrador no entrega o que desaparece se
+reintenta cada 2 segundos, hasta 30 veces.
+
+### Interfaces
+Cada interfaz tiene `id` (número que no se reutiliza), nombre, tipo, MAC, MTU,
+estado del enlace (hay, velocidad, dúplex), configuración IP, estado DHCP,
+contadores y un diario. Dos tipos (`protocolo::tipo_interfaz`):
+- **Integrada** (1): la Ethernet de la máquina, con el manejador `rtl8168`.
+- **Externa** (2): la entrega otro programa por un canal de tramas
+  (`REGISTRAR`). Nombre pedido por quien la registra (`externa` si viene
+  vacío; si el nombre ya existe se le agrega un número). Es el mecanismo para
+  el manejador RNDIS del teléfono Samsung (04e8:6864), que se escribe aparte
+  dentro de `usuario/usb`, y para cualquier otro medio.
+
+Hasta que el medio informa el enlace, la interfaz cuenta como sin enlace y no
+se envía nada por ella. La máquina de César no tiene cable en la Ethernet: el
+servicio arranca igual, la interfaz queda «sin enlace» y, cuando el cable
+aparece, el manejador lo nota (interrupción `LinkChg` y una lectura del estado
+del PHY cada segundo), la interfaz sube y empieza el DHCP sola.
+
+### Protocolo de tramas (interfaz externa)
+`REGISTRAR` lleva `CuerpoRegistrar` (MAC, MTU de 576 a 1500, nombre) y un
+extremo de canal nuevo; el otro extremo es el del proveedor
+(`InterfazExterna`). Por ese canal, cada mensaje empieza con `CabeceraTrama`
+(8 bytes: `tipo` u16, relleno u16, `valor` u32; orden del procesador):
+
+| `tipo` | Sentido | Contenido |
+|---|---|---|
+| `TRAMA` (1) | los dos | sigue una **trama Ethernet completa** (destino, origen, tipo y carga; sin CRC; de 14 a 1514 bytes). Del proveedor a `red`: lo que llegó por su medio. De `red` al proveedor: lo que hay que sacar. Las tramas de `red` ya llevan relleno hasta 60 bytes. |
+| `ENLACE` (2) | del proveedor a `red` | `valor`: bit 0 = hay enlace; bits 8–9 = dúplex (0 no se sabe, 1 medio, 2 completo); bits 16–31 = velocidad en Mbit/s. Sin cuerpo. |
+
+- Si el proveedor cierra su extremo, la interfaz se quita con su dirección y
+  sus rutas; los sockets ligados a ella siguen abiertos y vuelven a elegir
+  ruta. Si `red` termina, el proveedor ve `ParCerrado`.
+- Una trama que no cabe en la cola del canal se descarta y se cuenta.
+- Una interfaz sin enlace no manda tramas al canal.
+
+El proveedor se escribe con `Cliente::registrar_externa(nombre, mac, mtu)` →
+`InterfazExterna` (`entregar_trama`, `informar_enlace`, `esperar_trama`,
+`leer_trama`, `canal`).
+
+### Protocolo del servicio (`red::protocolo`)
+Por un canal, con `CanalLlamar` (la biblioteca pone el identificador de
+transacción). Cada petición empieza con `Peticion` (16 bytes: `operacion`,
+`interfaz`, `socket`, `valor`); cada respuesta con `Respuesta` (32 bytes:
+`estado` = 0 o `-(Error)`, `motivo`, `total`, `cantidad`, `a`, `b`), seguida de
+lo que devuelva la operación. El `motivo` (`protocolo::motivo`) dice más que el
+`Error` del núcleo, que no se amplía: 1 `SIN_ENLACE`, 2 `SIN_DIRECCION`, 3
+`SIN_RUTA`, 4 `ARP_SIN_RESPUESTA`, 5 `SIN_RESPUESTA`, 6 `PUERTO_OCUPADO`, 7
+`SOCKET_INEXISTENTE`, 8 `INTERFAZ_INEXISTENTE`, 9 `DATAGRAMA_GRANDE`, 10
+`INALCANZABLE`, 11 `COLA_LLENA`, 12 `FALLO_DE_ENVIO`, 13 `LIMITE`. En el
+cliente salen como `ErrorRed`.
+
+| Operación | Petición | Respuesta |
+|---|---|---|
+| `INTERFACES` (1) | `valor` = primera | `total`, `cantidad` y hasta 64 `InfoInterfaz` (176 bytes) |
+| `REGISTRAR` (2) | `CuerpoRegistrar` + manija de canal | `a` = id de la interfaz |
+| `ABRIR_UDP` (3) | `interfaz` (0 o la que liga), `valor` = puerto (0 = uno libre) | `a` = id del socket, `b` = puerto; el canal del socket (movido) |
+| `ENVIAR_UDP` (4) | `socket` + `CuerpoEnviar` + carga | vacía; el resultado del envío |
+| `CERRAR_UDP` (5) | `socket` | vacía |
+| `PING` (6) | `CuerpoPing` | cuando llega el eco o vence el plazo: `a` = ns de ida y vuelta, `b` = TTL \| bytes << 16 |
+| `CONECTAR` (7) | manija de canal | vacía; ese canal queda como otra conexión |
+| `DHCP` (8) | `interfaz` | vacía; descarta la dirección y la pide por DHCP |
+| `FIJAR` (9) | `interfaz` + `CuerpoFijar` | vacía; dirección fija (deja el DHCP); todo en 0 la quita y vuelve a DHCP |
+| `RUTAS` (10) | — | `EntradaRuta` (24 bytes) por ruta |
+| `DNS` (11) | — | `EntradaDns` (8 bytes) por servidor, en el orden en que se consultan |
+| `SUSCRIBIR` (12) | manija de canal | vacía; desde entonces un `EventoRed` (16 bytes) por mensaje |
+| `DETALLE` (13) | `interfaz` | texto UTF-8: chip, versión, registros, anillos, interrupción, contadores y el diario del arranque |
+
+Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
+`INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
+dirección como u32 en orden de red, 0 si se perdió). Un suscriptor que no
+recibe un aviso (cola llena o canal cerrado) deja de estar suscrito.
+
+El cliente (`red::Cliente`) envuelve las trece operaciones: `interfaces`,
+`interfaz(nombre)`, `detalle`, `registrar_externa`, `abrir_udp`, `enviar_udp`,
+`cerrar_udp`, `ping`, `dhcp`, `fijar`, `quitar_fija`, `rutas`, `dns`,
+`suscribir` → `Suscripcion` (`esperar(plazo)`), `conectar` y `conectar_canal`.
+Espera cada respuesta hasta 5 segundos (más el plazo de un ping).
+
+### Sockets UDP (lo que usará la depuración por red)
+`abrir_udp(puerto, interfaz)` devuelve un `Socket`: un canal con el servicio.
+Cada mensaje empieza con `CabeceraDatagrama` (20 bytes: `tipo`, `puerto`,
+`direccion`, `local`, `puerto_local`, `interfaz`, `valor`) y sigue la carga:
+
+- `RECIBIDO` (1), de `red` al cliente: `direccion` y `puerto` son el origen;
+  `local` y `puerto_local`, a quién iba; `interfaz`, por cuál llegó.
+- `ENVIAR` (1), del cliente a `red`: `direccion` y `puerto` son el destino;
+  `interfaz` 0 elige la ruta y un id la fuerza. No hay respuesta si sale bien;
+  si no pudo salir (sin enlace, sin dirección, sin ruta, ARP sin respuesta…)
+  vuelve un `ERROR` (2) con el motivo en `valor` y el destino en
+  `direccion` y `puerto`.
+
+La carga mide a lo más `MAX_CARGA_UDP` = 1472 bytes (cabe sin fragmentar en
+una trama de 1500). El puerto 0 pide uno libre (a partir de 49152). Un
+puerto, un socket: abrirlo dos veces da `PuertoOcupado`. Soltar el `Socket` o
+cerrar su canal lo cierra; `Cliente::cerrar_udp` lo cierra y espera a que el
+puerto quede libre. Un socket sin interfaz (0) recibe de cualquiera; con una,
+solo de esa. El socket se ve `LEGIBLE` cuando tiene un datagrama, así que se
+puede esperar junto con otras cosas en un puerto de comunicación. Funciones:
+`Socket::enviar_a`, `enviar_por`, `recibir(plazo)`, `leer`; y la síncrona
+`Cliente::enviar_udp`, que devuelve el resultado del envío al momento.
+Un datagrama que no cabe en la cola del canal se pierde (como en UDP) y se
+cuenta en las estadísticas de la interfaz.
+
+### La pila (`pila.rs`, `trama.rs`)
+- **Rutas.** No se guardan: se calculan de las interfaces con enlace y
+  dirección. Por interfaz, la conectada (`dirección & máscara`) y, si tiene puerta de enlace, la de por defecto;
+  las dos con métrica 100 si la interfaz es integrada y 200 si es externa. Se
+  elige la ruta de máscara más larga y, a igual máscara, la de menor métrica.
+- **DNS.** Los de las interfaces con dirección, ordenados por la métrica de su
+  ruta por defecto (los de la mejor primero), sin repetir.
+- **ARP.** Responde las solicitudes de su dirección; aprende solo de quien le
+  habla a él o de quien ya conocía o esperaba (una tabla que cualquiera llena
+  no sirve); vigencia de 300 s, 64 entradas por interfaz. Para enviar a un
+  vecino que no conoce, deja el paquete esperando y pregunta: hasta 3
+  solicitudes, una por segundo; si nadie contesta, avisa `ARP_SIN_RESPUESTA` a
+  quien esperaba. Al tener dirección, anuncia con un ARP gratuito.
+- **IPv4.** Cabecera de 20 bytes sin opciones, bit DF, TTL 64; recibe solo lo
+  de su dirección, la difusión limitada y la dirigida, con la suma bien. Los
+  fragmentos se descartan.
+- **ICMP.** Contesta las solicitudes de eco; entrega las respuestas de eco al
+  ping que las espera (identificador, secuencia y origen deben coincidir; una
+  respuesta ajena no cuenta); un «destino inalcanzable» se lo dice al ping o
+  al socket que lo causó. Un ping a una dirección propia o a `127.x.x.x` se
+  contesta en el servicio sin sacar nada por ninguna interfaz.
+- **UDP.** Suma con pseudocabecera al enviar y al recibir (la suma mala se
+  descarta); entrega al socket que tenga el puerto.
+- **DHCP** (cliente). DISCOVER, OFFER, REQUEST, ACK con las opciones 53, 1, 3,
+  6, 50, 51, 54, 56, 58 y 59 (el REQUEST agrega 61, 55 y 12 «nuvarok»).
+  Reintenta el DISCOVER con 4, 8, 16, 32 y 64 s; el REQUEST hasta 4 veces antes
+  de volver a buscar. Con la dirección puesta guarda T1 y T2 (por omisión la
+  mitad y siete octavos del arrendamiento): en T1 renueva por unicast con quien
+  la dio, en T2 pide por difusión a cualquiera; un NAK o el vencimiento
+  descartan la dirección y reinician. Arrendamiento infinito si el servidor
+  manda `0xffffffff`. Si cae el enlace, la dirección de DHCP se pierde (la fija
+  se queda) y al volver el enlace se vuelve a pedir.
+
+### Manejador del Ethernet (`rtl8168.rs`)
+Detalles de lo que hace al arrancar y de lo que no hace: el comentario del
+módulo y [I-028](../investigacion/externa/I-028.md). En resumen: mapea el BAR de
+registros, identifica el chip por `TxConfig`, reinicia, lee la MAC, pide
+interrupción (MSI-X, si no MSI, si no de línea), reserva un solo bloque
+contiguo de memoria (64 descriptores de recepción, 32 de envío, búferes de
+2048 bytes), lo fija en el dominio DMA del aparato (cada dirección que el chip
+usa sale de `DominioFijar`, con la IOMMU encendida), enciende el bus maestro,
+programa los anillos, inicia el PHY con autonegociación 10/100/1000 y lee el
+enlace. Al soltarlo, detiene el chip y el bus maestro. Muestra todos los pasos
+y el error completo si uno falla.
+
+**Lo que no hace, a propósito:** ahorro de energía (ASPM, EEE), parches del PHY
+que Linux carga como firmware, las ventanas ERI/OCP de las versiones G y H,
+sumas de comprobación por hardware, VLAN, tramas grandes (jumbo),
+Wake-on-LAN. Recibe y envía tramas de hasta 1514 bytes.
+
+### Lo que la pila no hace
+Fragmentos IPv4 (ni reensamblar ni fragmentar), ICMP «puerto inalcanzable» al
+recibir un datagrama sin socket, detección de dirección repetida por ARP, TCP,
+IPv6, DNS (solo recibe las direcciones de los servidores; la consulta es de
+quien las use).
+
+## Se toca libremente
+- Los textos de los diarios y de los fallos.
+- Los límites `MAX_SOCKETS`, `MAX_PINGS`, `MAX_DIARIO`, `MAX_DETALLE` y los
+  tiempos de ARP y DHCP, mientras se cumpla lo prometido arriba.
+- La tabla de versiones del chip (`identificar`), con la regla de marcar como
+  conocida solo la que se haya visto en una máquina.
+- Las métricas de las rutas.
+
+## No tocar sin revisar
+- `protocolo.rs` (formas, operaciones, motivos): ver la zona protegida.
+- `servicio.rs#grupo_seguro`: ver la zona protegida.
+- `rtl8168.rs#anillos`: ver la zona protegida.
+- `pila.rs#dhcp`: ver la zona protegida.
+
+## Dónde tener más cuidado
+- **El manejador no se ha probado todavía en la máquina real.** Se escribió
+  con la hoja pública y el comportamiento conocido del chip, y no se puede
+  comprobar sin arrancar desde USB. La máquina de César no tiene cable en la
+  Ethernet: lo que sí se verá en la primera prueba es si arranca, qué versión
+  lee y qué MAC; el envío y la recepción por el chip, la autonegociación y el
+  DHCP por el cable no se han visto funcionar. La tabla de versiones salvo la
+  RTL8168H viene de la hoja y del comportamiento conocido, sin confirmar.
+- **El chip puede necesitar lo que no se hizo** (parches del PHY, ERI/OCP de
+  la versión H). Si con cable no hay enlace o no pasan tramas, el `DETALLE`
+  de la interfaz trae los registros y el diario completos para saber por qué.
+- **Un solo hilo.** El servicio atiende todo en un bucle: una petición lenta
+  frena a las demás. El ping y el DHCP no bloquean: sus respuestas salen
+  cuando llegan.
+- **Seguridad del grupo.** La Ethernet comparte grupo de aislamiento con
+  otras funciones en algunas máquinas; el servicio la rechaza si el grupo
+  tiene almacenamiento, pantalla o USB.
+- **Los sockets ligados a una interfaz** pasan a no tener interfaz si se
+  quita esa interfaz.
+- **Direcciones propias a `127.x`** solo las contesta el ping local; no hay
+  interfaz de bucle.
+- **Suscriptor lento.** Si su canal se llena, deja de estar suscrito sin
+  aviso; tiene que volver a suscribirse y leer las interfaces.
+
+## Pruebas
+Sección «red en modo usuario» de `inicio` (declaración [inicio](inicio.md)).
+Lanza el servicio con la conexión al administrador, y:
+- muestra las interfaces y comprueba que, si el administrador lista la
+  Ethernet Realtek, el servicio creó su interfaz con nombre e id únicos;
+- muestra el `DETALLE` de la Ethernet integrada (chip, versión, MAC, modo de
+  interrupción, enlace) y exige que el manejador haya arrancado y tenga MAC;
+  sin cable dice «sin enlace»; con cable espera la dirección por DHCP y hace
+  ping a la puerta de enlace;
+- registra una **interfaz externa** y hace de la red de enfrente (servidor
+  DHCP, puerta de enlace que contesta ARP y eco, par UDP), sin que nada salga
+  a la red real: rechazos del registro (MAC repetida, MAC de grupo, MTU
+  chico); DHCP completo con el DISCOVER y el REQUEST verificados y el ARP
+  gratuito; la dirección, la máscara, la puerta, los DNS y el arrendamiento;
+  rutas y DNS; ping a la puerta con ARP, sin ARP la segunda vez, una respuesta
+  ajena que no cuenta, y un vecino que no contesta ARP (tres solicitudes y
+  `ArpSinRespuesta`); eco recibido contestado y eco con suma mala ignorado;
+  sockets UDP (envío con suma verificada, difusión, tamaño máximo, recepción
+  con origen y destino, suma mala y puerto sin socket descartados, puerto
+  ocupado, liberación al cerrar o soltar); dirección fija con rutas, DNS, ARP
+  y ping local, y vuelta a DHCP; caída y regreso del enlace con sus avisos; y
+  el retiro de la interfaz al cerrar su canal.
+
+No toca ningún disco. Lo que no puede comprobar sin cable es el chip enviando
+y recibiendo por el medio real; la prueba dice «sin enlace» en ese caso.

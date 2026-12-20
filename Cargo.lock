@@ -52,6 +52,7 @@ dependencies = [
  "comun",
  "fat",
  "politica-energia",
+ "red",
 ]
 
 [[package]]
@@ -80,3 +81,12 @@ dependencies = [
 [[package]]
 name = "prueba-dinamica-biblioteca"
 version = "0.1.0"
+
+[[package]]
+name = "red"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "comun",
+]
