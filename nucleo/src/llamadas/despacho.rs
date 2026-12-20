@@ -15,7 +15,8 @@ use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
 use super::{
-    aparatos, avisos, comunicacion, efi, energia, estadisticas, medicion, memoria, objetos, tareas, tiempo, virtualizacion,
+    aparatos, avisos, comunicacion, efi, energia, errores, estadisticas, medicion, memoria, objetos, tareas, tiempo,
+    virtualizacion,
 };
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion, PorCpu};
 
@@ -207,6 +208,10 @@ tabla_de_llamadas! {
     AparatoEventos => aparatos::aparato_eventos,
     EstadisticasListar => estadisticas::estadisticas_listar,
     EstadisticasLeer => estadisticas::estadisticas_leer,
+    ErroresContadores => errores::errores_contadores,
+    ErroresSuscribir => errores::errores_suscribir,
+    ErroresAer => errores::errores_aer,
+    AparatoErrores => errores::aparato_errores,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

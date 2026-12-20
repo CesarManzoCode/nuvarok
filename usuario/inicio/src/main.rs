@@ -55,6 +55,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::politica_energia::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
     pruebas::mediciones::ejecutar(&mut informe, &ctx);
     pruebas::estadisticas::ejecutar(&mut informe, &ctx);
+    pruebas::errores::ejecutar(&mut informe, &ctx);
     pruebas::virtualizacion::ejecutar(&mut informe, &ctx);
     pruebas::fat::ejecutar(&mut informe, &inicio);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le

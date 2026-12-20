@@ -1,6 +1,7 @@
 //! Lo que el resto del núcleo le pide al firmware a través del intérprete:
 //! estados de reposo (`_Sx`, `_PTS`, `_WAK`), modo de interrupciones (`_PIC`),
-//! rutas de interrupciones PCI (`_PRT`), estados C (`_CST`) y CPPC (`_CPC`).
+//! rutas de interrupciones PCI (`_PRT`), estados C (`_CST`), CPPC (`_CPC`),
+//! puentes raíz PCI y el pedido de control de PCI Express (`_OSC`).
 //!
 //! Cada función toma el intérprete solo mientras evalúa y registra sus
 //! errores; lo que no se pudo obtener vuelve vacío (`None`, lista vacía).
@@ -181,6 +182,90 @@ pub fn cppc(cpu_uid: u32) -> Option<Cpc> {
     }
 }
 
+/// Un puente raíz PCI del espacio de nombres (PNP0A03 o PNP0A08).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PuenteRaiz {
+    /// Ruta absoluta del aparato.
+    pub ruta: String,
+    /// `_SEG` (0 si no tiene) y primer bus (`_BBN`, o el de su `_CRS`, o 0).
+    pub segmento: u16,
+    pub bus: u8,
+}
+
+/// Los puentes raíz PCI del espacio de nombres, en orden.
+pub fn puentes_raiz() -> Vec<PuenteRaiz> {
+    match con_interprete(|i| i.puentes_raiz()) {
+        Ok(lista) => lista,
+        Err(e) => {
+            crate::error!("AML: no se pudieron listar los puentes raíz PCI: {}", e);
+            Vec::new()
+        }
+    }
+}
+
+/// UUID del `_OSC` de PCI/PCI Express (33DB4D5B-1FF7-401C-9657-7441C03DD766),
+/// en el orden de bytes de ACPI (`ToUUID`).
+const UUID_OSC_PCI: [u8; 16] = [
+    0x5B, 0x4D, 0xDB, 0x33, 0xF7, 0x1F, 0x1C, 0x40, 0x96, 0x57, 0x74, 0x41, 0xC0, 0x3D, 0xD7, 0x66,
+];
+
+/// Resultado de pedir control por `_OSC`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlOsc {
+    /// El puente no tiene `_OSC`: el firmware no cede nada.
+    SinOsc,
+    /// El firmware devolvió un error en la primera palabra (bits 1 a 3).
+    Rechazado(u32),
+    /// Lo que el firmware concedió (puede ser menos que lo pedido).
+    Concedido(u32),
+}
+
+/// Pide al firmware, por el `_OSC` de PCI del puente raíz `ruta`, el control
+/// `control` declarando que el sistema admite `soporte` (especificación de
+/// firmware PCI 3.3, 4.5). Primero consulta (bit 0 de la primera palabra);
+/// solo si la consulta concede todo lo pedido hace el pedido real. Devuelve
+/// lo concedido.
+pub fn osc_pcie(ruta: &str, soporte: u32, control: u32) -> Result<ControlOsc, ErrorAml> {
+    let metodo = format!("{}._OSC", ruta);
+    if !super::existe(&metodo) {
+        return Ok(ControlOsc::SinOsc);
+    }
+    let llamar = |consulta: bool, control: u32| -> Result<(u32, u32), ErrorAml> {
+        let mut capacidades = Vec::with_capacity(12);
+        capacidades.extend_from_slice(&u32::from(consulta).to_le_bytes());
+        capacidades.extend_from_slice(&soporte.to_le_bytes());
+        capacidades.extend_from_slice(&control.to_le_bytes());
+        let argumentos = [
+            Valor::Bufer(UUID_OSC_PCI.to_vec()),
+            Valor::Entero(1),
+            Valor::Entero(3),
+            Valor::Bufer(capacidades),
+        ];
+        let resultado = super::evaluar(&metodo, &argumentos)?;
+        let b = resultado
+            .como_bufer()
+            .filter(|b| b.len() >= 12)
+            .ok_or_else(|| fallo!(TipoInvalido, "{} no devolvió un búfer de 3 palabras", metodo))?;
+        let palabra = |i: usize| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
+        Ok((palabra(0), palabra(2)))
+    };
+    // Bit 1 falla del _OSC, bit 2 UUID desconocido, bit 3 revisión desconocida
+    // (bit 4 en algunas versiones: capacidades enmascaradas, que no es error).
+    const ERRORES: u32 = 0b1110;
+    let (estado, concedido) = llamar(true, control)?;
+    if estado & ERRORES != 0 {
+        return Ok(ControlOsc::Rechazado(estado));
+    }
+    if concedido & control != control {
+        return Ok(ControlOsc::Concedido(concedido & control));
+    }
+    let (estado, concedido) = llamar(false, control)?;
+    if estado & ERRORES != 0 {
+        return Ok(ControlOsc::Rechazado(estado));
+    }
+    Ok(ControlOsc::Concedido(concedido))
+}
+
 fn llamar_si_existe(ruta: &str, argumento: u64) -> Result<Option<Valor>, ErrorAml> {
     let resultado = con_interprete(|i| i.evaluar_si_existe(ruta, alloc::vec![Dato::Entero(argumento)]));
     if let Err(e) = &resultado {
@@ -337,6 +422,26 @@ impl Interprete {
     }
 
     // --- PCI ----------------------------------------------------------------------------
+
+    /// Los puentes raíz del espacio de nombres con su segmento y primer bus.
+    fn puentes_raiz(&mut self) -> Result<Vec<PuenteRaiz>, ErrorAml> {
+        let aparatos: Vec<IdNodo> = self.espacio.preorden().into_iter().filter(|&id| self.es_aparato(id)).collect();
+        let mut lista = Vec::new();
+        for id in aparatos {
+            match self.es_puente_raiz(id) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    crate::depurar!("AML: no se pudo identificar {}: {}", self.espacio.ruta(id), e);
+                    continue;
+                }
+            }
+            let segmento = (self.entero_hijo(id, b"_SEG")?.unwrap_or(0) & 0xFFFF) as u16;
+            let bus = self.bus_base(id)?;
+            lista.push(PuenteRaiz { ruta: self.espacio.ruta(id), segmento, bus });
+        }
+        Ok(lista)
+    }
 
     /// Primer bus de un puente raíz: `_BBN`, o el inicio del rango de buses de su `_CRS`, o 0.
     fn bus_base(&mut self, puente: IdNodo) -> Result<u8, ErrorAml> {

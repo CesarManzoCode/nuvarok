@@ -18,6 +18,8 @@
 //! | 0xF2 | llamada remota (`ipi`) |
 //! | 0xF3 | parada: la CPU se detiene para siempre (pánico) |
 //! | 0xF4 | revisar al volver: no hace nada; fuerza el paso por `tareas::al_volver_a_usuario` |
+//! | 0xF5 | errores de PCIe (MSI/MSI-X de AER de los puertos raíz) → `aparatos::errores_pcie::interrupcion` |
+//! | 0xF6 | machine check: umbral de errores corregidos y errores diferidos (LVT extendida del APIC) → `errores::interrupcion` |
 //! | 0xFE | error del APIC: se registra |
 //! | 0xFF | espurio: sin EOI |
 
@@ -45,6 +47,10 @@ pub const VECTOR_TLB: u8 = 0xF1;
 pub const VECTOR_LLAMADA_REMOTA: u8 = 0xF2;
 pub const VECTOR_PARADA: u8 = 0xF3;
 pub const VECTOR_REVISAR: u8 = 0xF4;
+/// Interrupción de AER de los puertos raíz PCIe.
+pub const VECTOR_ERRORES_PCIE: u8 = 0xF5;
+/// Umbral de errores corregidos y errores diferidos de machine check.
+pub const VECTOR_ERRORES_MCA: u8 = 0xF6;
 pub const VECTOR_ERROR_APIC: u8 = 0xFE;
 pub const VECTOR_ESPURIO: u8 = 0xFF;
 
@@ -180,6 +186,8 @@ fn atender_interrupcion(marco: &mut MarcoInterrupcion, vector: u8, datos: &percp
             ipi::detener_esta_cpu()
         }
         VECTOR_REVISAR => {}
+        VECTOR_ERRORES_PCIE => crate::aparatos::errores_pcie::interrupcion(),
+        VECTOR_ERRORES_MCA => crate::errores::interrupcion(),
         VECTOR_ERROR_APIC => {
             let estado = apic::leer_y_limpiar_error();
             crate::error!(

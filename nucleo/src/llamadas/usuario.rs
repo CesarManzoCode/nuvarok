@@ -82,6 +82,9 @@ plano!(
     comun::llamadas::NombreVariableEfi,
     comun::llamadas::InfoVariablesEfi,
     comun::llamadas::ProgramaCargado,
+    comun::llamadas::ContadoresErrores,
+    comun::llamadas::ContadorCanal,
+    comun::llamadas::EstadoAer,
 );
 
 /// Largo máximo de un texto que se acepta de usuario (nombres, rutas ACPI…).

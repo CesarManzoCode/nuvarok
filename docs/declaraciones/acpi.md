@@ -86,7 +86,9 @@ dan `NoSoportado`.
 - `hpet() -> Option<HpetAcpi>`: dirección, espacio, comparadores, contador de
   64 bits, fabricante, número y tic mínimo.
 - `regiones_ecam()` (MCFG) → `RegionEcam { base, segmento, bus_inicio, bus_fin }`.
-- `ivrs()`, `srat()`, `slit()`: la tabla completa; la interpreta otra pieza.
+- `ivrs()`, `srat()`, `slit()`, `hest()`: la tabla completa; la interpreta
+  otra pieza (`hest` la lee `aparatos` para saber qué errores de PCIe
+  atiende primero el firmware).
 - `facs() -> Option<FacsRef>`: vectores de reactivación de 32 y 64 bits
   (`fijar_vector_reactivacion_32/64`), firma de hardware, banderas, y el
   candado global (`adquirir_candado_global`, `liberar_candado_global`) con el
@@ -195,6 +197,15 @@ del `_ADR` de cada aparato hacia abajo, siguiendo el bus secundario de cada
 puente PCI intermedio, y se calcula una vez por región. Un acceso se acepta si
 no pasa del largo de la región redondeado al ancho del acceso. Un espacio sin
 manejador es un error `SinManejador` que se registra.
+
+**Puentes raíz y `_OSC` de PCI** (`aml::puentes_raiz`, `aml::osc_pcie`):
+`puentes_raiz() -> Vec<PuenteRaiz { ruta, segmento, bus }>` lista los
+aparatos PNP0A03/PNP0A08 con su `_SEG` y su primer bus. `osc_pcie(ruta,
+soporte, control) -> Result<ControlOsc, ErrorAml>` llama el `_OSC` del
+puente con el UUID de PCI (revisión 1, 3 palabras): primero la consulta
+(bit 0) y solo si concede todo lo pedido, el pedido real. `ControlOsc::SinOsc`
+si no hay `_OSC`, `Rechazado(primera palabra)` si devuelve error (bits 1 a
+3), `Concedido(control)` con lo concedido. Lo usa `aparatos` para AER.
 
 **Límites** (constantes públicas de `aml`): 64 llamadas anidadas;
 `While` de hasta 0xFFFF_FFFF vueltas y 30 s; búferes y cadenas de 4 MiB;

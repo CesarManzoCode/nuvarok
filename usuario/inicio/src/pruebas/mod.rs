@@ -9,6 +9,7 @@ pub mod dinamico;
 pub mod disco;
 pub mod efi;
 pub mod estadisticas;
+pub mod errores;
 pub mod excepciones;
 pub mod fat;
 pub mod huesped;

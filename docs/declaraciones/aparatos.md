@@ -33,7 +33,13 @@ zonas_protegidas:
     motivo: "La vigilancia de presencia solo lee: el núcleo nunca escribe los registros de ranura (no enciende, no apaga, no reinicia el enlace) ni toca una función que no es del registro. Al regresar una función restaura la configuración de arranque; si estaba entregada, revoca antes sus interrupciones. Orden de candados: vigilancia → estado de la función → acceso; `avisar` nunca se llama con alguno tomado."
   - ruta: nucleo/src/aparatos/aparato.rs#bits_del_nucleo
     huella: ""
-    motivo: "Lo que el dueño de un aparato no puede escribir en su configuración: decodificación, bus maestro e INTx del comando, BAR y ROM, MSI y MSI-X, inicio de FLR, ACS, ATS, PRI, PASID, SR-IOV y BAR redimensionables. Abrir cualquiera de estos deja al aparato saltarse la IOMMU o tomar interrupciones ajenas."
+    motivo: "Lo que el dueño de un aparato no puede escribir en su configuración: decodificación, bus maestro e INTx del comando, BAR y ROM, MSI y MSI-X, inicio de FLR, ACS, ATS, PRI, PASID, SR-IOV, BAR redimensionables y los registros de AER (estados, máscaras, severidad y, en un puerto raíz, comando, estado y origen de errores de raíz). Abrir cualquiera de estos deja al aparato saltarse la IOMMU, tomar interrupciones ajenas o esconder sus errores al núcleo."
+  - ruta: nucleo/src/aparatos/errores_pcie.rs#preparar_hardware
+    huella: ""
+    motivo: "Orden al preparar un puerto raíz: comando de raíz en 0, SERR por mensajes apagado, estados limpios e informe habilitado debajo, MSI o MSI-X programado (por la tabla de remapeo propia si hay IOMMU) y recién al final el comando de raíz. Habilitarlo antes del mensaje deja una interrupción sin destino; dejar SERR encendido hace que el firmware o un NMI atiendan lo mismo."
+  - ruta: nucleo/src/aparatos/errores_pcie.rs#recuperar
+    huella: ""
+    motivo: "Recuperación de un error fatal: marcar `reiniciando` y revocar interrupciones y bus maestro de todo lo de debajo antes del reinicio del bus secundario; después de que vuelve cada función, configuración del arranque y decodificación de lo entregado sin bus maestro, limpiar los errores que deja el propio reinicio y recién entonces desmarcar y avisar. Cambiar el orden deja DMA o interrupciones sueltas durante el reinicio, o un aviso de error falso por la caída del enlace."
 ---
 
 # aparatos
@@ -162,6 +168,54 @@ política (nombres, a quién avisar, qué hacer) vive en modo usuario
   evalúa `_EJ0` ni `_OST`, no agrega funciones nuevas al registro (no se
   pueden entregar), no asigna buses ni ventanas a lo que llega.
 
+### Errores de PCIe (`aparatos/errores_pcie.rs`, AER)
+Investigación: [I-023](../investigacion/externa/I-023.md).
+- `iniciar()` (desde `arranque_final`, después del intérprete AML): pide a
+  cada puente raíz por `_OSC` (`acpi::aml::osc_pcie`) el control de AER y de
+  la capacidad PCIe (sin pedir hot-plug), con consulta primero. Un puerto
+  raíz se atiende solo si su puente concedió, tiene capacidad AER y la HEST
+  no lo marca como «primero el firmware». Sin eso no se toca nada y
+  `ErroresAer` solo lee.
+- Por puerto atendido (`preparar_hardware`, también al despertar de S3):
+  comando de raíz en 0; SERR por mensajes apagado en el control de raíz;
+  en el puerto y todo lo de debajo, informe de errores encendido en el
+  control de aparato, aviso no fatal tapado en la máscara de corregibles y
+  estados limpios; MSI (preferido) o MSI-X al vector `VECTOR_ERRORES_PCIE`
+  (0xF5) de la CPU de arranque, por una tabla de remapeo propia si la IOMMU
+  remapea (si el puerto comparte solicitante, sin interrupción); estado de
+  raíz limpio y comando de raíz con los 3 bits. Las demás máscaras y la
+  severidad quedan como las dejó el firmware. Sin MSI ni MSI-X, sondeo.
+- Hilo «errores-pcie»: lo despierta la interrupción (que solo marca y
+  despierta) y revisa cada 5 s (cada 1 s si algún puerto va por sondeo). Por
+  puerto: estado de raíz e identificador de origen; en el puerto y cada
+  función de debajo que no se esté reiniciando, lee y limpia estado de
+  aparato, corregibles y no corregibles (con severidad, primer error y
+  encabezado del TLP). Sin AER, solo la clase por el estado de aparato
+  (detalle con el bit 31). Cada error va completo al registro, con nombres
+  de los bits, y se avisa con `paquete::APARATO`:
+  `evento_aparato::ERROR_CORREGIBLE` (8; detalle = bits) y
+  `ERROR_NO_CORREGIBLE` (9; detalle = bits; `datos[3]` = proceso dueño |
+  1 << 63 si es fatal) a los suscritos de `AparatoEventos` y al dueño
+  suscrito con `AparatoErrores`. Más de 100 corregibles por segundo de una
+  función: se tapan esos bits en su máscara y se registra.
+- Un fatal reinicia el enlace (`recuperar`): el puente de arriba (o el
+  propio puerto si el error es de él) hace reinicio del bus secundario
+  (2 ms, 100 ms de espera, hasta 1 s para que vuelva cada función con sus
+  mismos identificadores). Antes: lo de debajo queda `reiniciando`, con
+  interrupciones revocadas y bus maestro apagado. Después: configuración
+  del arranque (`presencia::restaurar_arranque`), decodificación de lo
+  entregado sin bus maestro, informe de errores otra vez, errores del propio
+  reinicio limpiados. Cada función avisa `RECUPERACION` (10; detalle 1
+  volvió, 0 se perdió); si alguna se perdió, `presencia::pedir_revision`.
+  El dueño vuelve a encender su bus maestro con `AparatoBusMaestro`.
+- `AparatoErrores` (251): el dueño suscribe un puerto a los errores de su
+  aparato; `datos[1]` es una secuencia propia desde 1; la suscripción
+  termina con la entrega. Hasta 64.
+- `estado(direccion) -> EstadoAer` (`ErroresAer`, 250, en la pieza
+  [errores](errores.md)): registros actuales (solo lectura), si lo atiende
+  el núcleo, modo de interrupción y cuentas de la función. `totales()` suma
+  para `ErroresContadores`.
+
 ### Objetos
 - `Aparato` (`TipoObjeto::Aparato`): uno por función entregada; exclusivo.
   Derechos por defecto: duplicar, transferir, leer, escribir, mapear, leer
@@ -235,6 +289,9 @@ derechos de la manija.
   `objetos::Puerto::{encolar_usuario, esta_cerrado}` para los avisos.
 - De `energia`: que llame `presencia::pedir_revision()` ante las
   notificaciones ACPI 0x00, 0x01 y 0x03.
+- De `acpi`: `aml::puentes_raiz`, `aml::osc_pcie` y `otras::hest` para
+  AER; de `cpu`: el vector `VECTOR_ERRORES_PCIE` despachado a
+  `errores_pcie::interrupcion`.
 
 ### Contadores por función para estadísticas
 Cada `Funcion` cuenta las interrupciones que se le dispararon (`disparar` suma
@@ -264,6 +321,9 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
 - `aparato.rs#bits_del_nucleo`: lo que el dueño no puede escribir.
 - `presencia.rs#revisar`: solo lecturas; restaurar al regresar; orden de
   candados.
+- `errores_pcie.rs#preparar_hardware`: el comando de raíz va al final.
+- `errores_pcie.rs#recuperar`: aquietar, reiniciar, restaurar, limpiar,
+  desmarcar y avisar, en ese orden.
 
 ## Dónde tener más cuidado
 - **ECAM (E-003).** La dirección de configuración usa siempre el número de
@@ -290,6 +350,11 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
   está en el registro solo se lee en 0x00, nunca se escribe.
 - **Hot-plug real.** Lo que se agrega después del arranque no se puede
   entregar (registro fijo); lo que se retira y vuelve al mismo lugar sí.
+- **AER.** Solo con el control concedido por `_OSC`; si el firmware no lo
+  cede (o la HEST dice «primero el firmware»), el núcleo no escribe ningún
+  registro de AER. La interrupción 0xF5 no toma candados de funciones. El
+  hilo nunca duerme con candados tomados; `avisar` va sin el estado de la
+  función tomado.
 - **Reinicios.** Duermen; nunca con un candado tomado. Mientras dura, la
   función (y las del mismo bus, si es reinicio de bus) queda marcada y nadie
   la toma ni la usa.
@@ -302,4 +367,6 @@ arrancar, y un manejador de modo usuario debe poder tomar un aparato,
 mapear su BAR, recibir sus interrupciones y hacer DMA por su dominio. La
 sección del [administrador](administrador.md) en `inicio` comprueba
 `AparatoEventos`: ningún aviso sin cambios, y `ENTREGADO`/`SOLTADO` con
-generaciones seguidas y el proceso que pidió el aparato.
+generaciones seguidas y el proceso que pidió el aparato. La sección de
+[errores](errores.md) en `inicio` lee `ErroresAer` de cada puerto raíz y se
+suscribe a `AparatoEventos` sin esperar avisos.

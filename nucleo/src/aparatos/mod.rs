@@ -12,6 +12,7 @@ pub mod clases;
 pub mod dma;
 pub mod ecam;
 mod enumeracion;
+pub mod errores_pcie;
 mod firmware;
 pub mod grupos;
 pub mod interrupcion;

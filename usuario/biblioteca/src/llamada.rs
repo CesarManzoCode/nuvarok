@@ -18,7 +18,7 @@ use core::sync::atomic::AtomicU32;
 
 pub use comun::llamadas::Error;
 use comun::llamadas::{
-    self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores,
+    self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores, ContadoresErrores, EstadoAer,
     ElementoEspera, EstadoHuesped, GuidEfi, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo,
     InfoManija, InfoPantalla, InfoProceso, InfoRegion, InfoVariablesEfi, Instante, Llamada,
     LlamadaCanal, ManijaEnMensaje, MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion,
@@ -2165,4 +2165,32 @@ pub fn aparato_eventos(recurso: Bruta, puerto: Bruta, clave: u64) -> Result<u64,
         clave
     )
     .valor()
+}
+
+// ---------------------------------------------------------------------------
+// Errores de hardware
+// ---------------------------------------------------------------------------
+
+/// Contadores de errores de memoria, machine check y PCIe (recurso `ErroresHardware`).
+pub fn errores_contadores(recurso: Bruta) -> Result<ContadoresErrores, Error> {
+    let mut c = ContadoresErrores::default();
+    sys!(Llamada::ErroresContadores, recurso as u64, dir_mut(&mut c)).nada()?;
+    Ok(c)
+}
+
+/// Suscribe un puerto a los avisos `ERROR_MEMORIA`. Devuelve la generación actual.
+pub fn errores_suscribir(recurso: Bruta, puerto: Bruta, clave: u64) -> Result<u64, Error> {
+    sys!(Llamada::ErroresSuscribir, recurso as u64, puerto as u64, clave).valor()
+}
+
+/// Estado de los errores de PCIe (AER) de la función con esa dirección.
+pub fn errores_aer(recurso: Bruta, direccion: u32) -> Result<EstadoAer, Error> {
+    let mut e = EstadoAer::default();
+    sys!(Llamada::ErroresAer, recurso as u64, direccion as u64, dir_mut(&mut e)).nada()?;
+    Ok(e)
+}
+
+/// El dueño de un aparato suscribe un puerto a los errores de PCIe del aparato.
+pub fn aparato_errores(aparato: Bruta, puerto: Bruta, clave: u64) -> Result<u64, Error> {
+    sys!(Llamada::AparatoErrores, aparato as u64, puerto as u64, clave).valor()
 }

@@ -75,6 +75,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `estadisticas/` | `estadisticas` | árbol de nodos con nombre con lo que el núcleo mide, listar y leer, sin candados con espera |
 | `efi.rs` | `efi` | servicios de ejecución de UEFI: `ResetSystem` como respaldo del reinicio y del apagado, y variables del firmware (NVRAM) |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
+| `errores/` | `errores` | errores de hardware fuera de #MC: bancos de machine check (SMCA), memoria (UMC, ECC), contadores y avisos |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
 | `depurador/` | `depurador` | paradas con monitor mínimo o gdb remoto por el serie, puntos de parada de software y de hardware, paso a paso |
 | `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de un static-pie en otro proceso (`ProcesoCargar`) |
@@ -131,6 +132,7 @@ todavía no tienen declaración propia. Los nombres son exactos.
   - `llamadas/virtualizacion.rs`: `Maquina*`, `ProcesadorVirtual*`.
   - `llamadas/efi.rs`: `EfiVariable*`, `EfiVariablesInfo`.
   - `llamadas/estadisticas.rs`: `EstadisticasListar`, `EstadisticasLeer`.
+  - `llamadas/errores.rs`: `Errores*`, `AparatoErrores`.
 - `llamadas::despachar(&mut MarcoInterrupcion)` (en `llamadas/despacho.rs`): si el hilo
   está en modo huésped, la llamada es del huésped y sale con `avisos::huesped::salir(marco, SalidaHuesped::Llamada)`;
   si no, enmascara el número contra especulación, llama al manejador con un `match` de llamadas directas,
@@ -251,9 +253,22 @@ arriba y la declaración de su pieza.
   `ProgramaCargado`, `MAX_BYTES_PROGRAMA`, `EntornoDinamico` con
   `VERSION_ENTORNO_DINAMICO` y `RESERVA_BLOQUE_HILO` (ver
   `cargador-dinamico`), y los campos `retirado` y `padre` de `InfoAparato`.
+  El 2026-12-20 se agregaron al final, sin mover nada, `ErroresContadores`
+  (248), `ErroresSuscribir` (249), `ErroresAer` (250) y `AparatoErrores`
+  (251) (ver `errores` y `aparatos`), con `CANTIDAD_LLAMADAS` = 252; el
+  recurso `TipoRecurso::ErroresHardware` (14); el paquete
+  `paquete::ERROR_MEMORIA` (10) con `error_memoria`; los eventos de aparato
+  `ERROR_CORREGIBLE` (8), `ERROR_NO_CORREGIBLE` (9) y `RECUPERACION` (10);
+  `ContadoresErrores`, `ContadorCanal`, `EstadoAer` e `interrupcion_aer`.
+
   El 2026-12-20 se agregaron `EstadisticasListar` (256) y `EstadisticasLeer`
   (257), con `CANTIDAD_LLAMADAS` = 258, el recurso `TipoRecurso::Estadisticas`
   (16) y el módulo `comun::estadisticas` (ver `estadisticas`).
+
+}
+
+/// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
+pub const CANTIDAD_LLAMADAS: usize = 259;
 - `comun/src/arranque.rs`: contrato cargador-núcleo.
 - `nucleo/enlace.ld`: el cargador lee sus segmentos y símbolos.
 - Los desplazamientos de `DatosCpu` usados por el ensamblador.

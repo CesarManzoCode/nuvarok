@@ -91,6 +91,12 @@ pub fn ivrs() -> Option<&'static [u8]> {
     tabla(*b"IVRS", 0)
 }
 
+/// La tabla HEST (fuentes de errores de hardware): la lee `aparatos` para
+/// saber qué errores de PCIe atiende primero el firmware.
+pub fn hest() -> Option<&'static [u8]> {
+    tabla(*b"HEST", 0)
+}
+
 /// La tabla SRAT (afinidad de recursos), solo registrada.
 pub fn srat() -> Option<&'static [u8]> {
     tabla(*b"SRAT", 0)

@@ -58,6 +58,7 @@ use crate::cpu::{ipi, registros};
 use buffer::Buf;
 
 pub use machine_check::machine_check;
+pub(crate) use machine_check::{escribir_codigo_error, nombre_bloque};
 pub use programa::fallo_de_programa;
 
 /// Cuántos bloques de la pantalla pueden fallar antes de pasar al nivel 3.

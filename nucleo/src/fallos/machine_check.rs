@@ -238,8 +238,8 @@ pub(super) fn informar_pendientes() {
 }
 
 /// Nombre del bloque del procesador que informa, según `MCA_IPID`
-/// (`HardwareID` bits 43:32, `McaType` bits 63:48).
-fn nombre_bloque(ipid: u64) -> &'static str {
+/// (`HardwareID` bits 43:32, `McaType` bits 63:48). También la usa `errores`.
+pub(crate) fn nombre_bloque(ipid: u64) -> &'static str {
     let hardware = ((ipid >> 32) & 0xFFF) as u32;
     let tipo = ((ipid >> 48) & 0xFFFF) as u32;
     match (hardware, tipo) {
@@ -272,7 +272,7 @@ fn nombre_bloque(ipid: u64) -> &'static str {
 }
 
 /// Tipo de error según el código arquitectónico de 16 bits de `STATUS`.
-fn escribir_codigo_error(w: &mut dyn Write, codigo: u16) -> fmt::Result {
+pub(crate) fn escribir_codigo_error(w: &mut dyn Write, codigo: u16) -> fmt::Result {
     const NIVELES: [&str; 4] = ["L0", "L1", "L2", "genérico"];
     const TRANSACCIONES: [&str; 4] = ["instrucción", "datos", "genérica", "genérica"];
     const PETICIONES: [&str; 9] =
