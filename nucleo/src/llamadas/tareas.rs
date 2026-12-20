@@ -3,7 +3,10 @@
 //! Derechos que pide cada una sobre sus manijas:
 //! - Proceso: `ESCRIBIR` para crearle hilos y arrancarlo, `ADMINISTRAR` para
 //!   terminarlo o compartir su zona anfitriona, `ESCRIBIR_PROPIEDADES` para
-//!   registrar sus símbolos, `LEER_PROPIEDADES` para su información.
+//!   registrar sus símbolos, `LEER_PROPIEDADES` para su información;
+//!   `ESCRIBIR` también para cargarle un programa (`ProcesoCargar`) y darle
+//!   manijas (`ProcesoDarManija`, que además pide `TRANSFERIR` sobre la
+//!   manija que se da).
 //! - Hilo: `ESCRIBIR` para arrancarlo, `ESCRIBIR_PROPIEDADES` para prioridad
 //!   y afinidad, `DEPURAR` para leer o escribir su estado, `ADMINISTRAR` para
 //!   suspenderlo, `LEER_PROPIEDADES` para su información. Como dueño de un
@@ -18,7 +21,7 @@ use core::sync::atomic::Ordering;
 
 use comun::llamadas::{
     ArgumentosProceso, ESTADO_DEPURACION, ESTADO_GENERAL, ESTADO_VECTORIAL, Error, PROCESO_ANFITRION_COMPARTIDO,
-    PROCESO_CON_HUESPED, RegistrosDepuracion, RegistrosGenerales, derechos,
+    PROCESO_CON_HUESPED, ProgramaCargado, RegistrosDepuracion, RegistrosGenerales, derechos,
 };
 
 use super::objetos::{agregar_manija, con_manijas, proceso_actual as proceso_del_hilo};
@@ -109,6 +112,66 @@ pub fn proceso_iniciar(marco: &mut MarcoInterrupcion) -> Resultado {
     }
     hilo.iniciar_primero(entrada, pila, arg0, arg1)?;
     Ok(Salida::NADA)
+}
+
+/// `ProcesoCargar(proceso, memoria, largo, *ProgramaCargado) -> 0`.
+pub fn proceso_cargar(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [proceso, memoria, largo, destino, ..] = argumentos(marco);
+    let proceso = obtener::<Proceso>(proceso, derechos::ESCRIBIR)?;
+    let memoria = obtener::<ObjetoMemoria>(memoria, derechos::LEER)?;
+    if proceso.esta_terminado() {
+        return Err(Error::EstadoIncorrecto);
+    }
+    // El destino se comprueba antes de cargar nada: un puntero malo no deja
+    // una imagen mapeada sin que quien llama sepa dónde.
+    usuario::escribir(destino, &ProgramaCargado::default())?;
+    let imagen = crate::programas::cargar_en(&proceso, &memoria, largo)?;
+    let cargado = ProgramaCargado {
+        base: imagen.base,
+        entrada: imagen.entrada,
+        tamano_imagen: imagen.tamano_imagen,
+        pila: imagen.pila,
+        tope_pila: imagen.tope_pila,
+        pagina_tiempo: imagen.pagina_tiempo,
+    };
+    usuario::escribir(destino, &cargado)?;
+    Ok(Salida::NADA)
+}
+
+/// `ProcesoDarManija(proceso, manija) -> manija en ese proceso`.
+///
+/// Primero agrega la manija en la tabla del otro proceso y después la quita
+/// de la propia: el objeto nunca queda sin manija en el medio (no ve un
+/// cierre). Si quitarla falla (otro hilo la cerró en el medio), se deshace
+/// la agregada.
+pub fn proceso_dar_manija(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [proceso, valor, ..] = argumentos(marco);
+    let proceso = obtener::<Proceso>(proceso, derechos::ESCRIBIR)?;
+    let valor = manija(valor)?;
+    let (objeto, derechos_manija) = con_manijas(|tabla| tabla.obtener(valor))?;
+    if derechos_manija & derechos::TRANSFERIR == 0 {
+        return Err(Error::SinDerechos);
+    }
+    if proceso.esta_terminado() {
+        return Err(Error::EstadoIncorrecto);
+    }
+    let nueva = proceso.manijas().agregar(objeto.clone(), derechos_manija)?;
+    match con_manijas(|tabla| tabla.quitar(valor)) {
+        Ok((quitado, _)) if Arc::ptr_eq(&quitado, &objeto) => Ok(Salida::uno(u64::from(nueva))),
+        Ok((quitado, derechos_quitado)) => {
+            // La manija pasó a nombrar otro objeto entre las dos operaciones:
+            // se devuelve lo quitado a la tabla propia y se deshace lo dado.
+            let _ = con_manijas(|tabla| tabla.agregar(quitado, derechos_quitado));
+            let deshecha = proceso.manijas().quitar(nueva);
+            drop(deshecha);
+            Err(Error::ManijaInvalida)
+        }
+        Err(error) => {
+            let deshecha = proceso.manijas().quitar(nueva);
+            drop(deshecha);
+            Err(error)
+        }
+    }
 }
 
 /// `ProcesoSalir(codigo)`: no vuelve.

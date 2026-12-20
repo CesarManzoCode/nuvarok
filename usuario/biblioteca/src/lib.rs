@@ -14,6 +14,7 @@
 //! - `llamada`: `syscall0` … `syscall6` y una función tipada por cada llamada.
 //! - `manija`: `Manija` con dueño y un tipo envoltorio por tipo de objeto.
 //! - `entrada`: `programa!`, `Inicio` y el arranque del programa.
+//! - `dinamico`: lo que entrega el cargador dinámico (finalizadores y TLS).
 //! - `memoria`: asignador global, `mapear`, `desmapear`, `proteger`.
 //! - `sinc`: `Mutex`, `Condvar`, `Una`, `Semaforo` sobre futex.
 //! - `hilo`: crear y unir hilos, dormir, ceder, almacenamiento local.
@@ -36,6 +37,7 @@ pub use comun::llamadas as interfaz;
 pub mod avisos;
 pub mod canal;
 pub mod consola;
+pub mod dinamico;
 pub mod entrada;
 pub mod hilo;
 pub mod llamada;

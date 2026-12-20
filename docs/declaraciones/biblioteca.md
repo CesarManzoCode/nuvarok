@@ -45,6 +45,10 @@ y lleva su comentario `// SEGURIDAD:`.
 - Las llamadas que escriben en un búfer y pueden responder `BuferChico`
   (`canal_leer`, `canal_llamar`, `acpi_tabla`, `acpi_evaluar`) devuelven
   `ErrorBufer`, que además lleva lo que el núcleo dejó en `rdx`.
+- `proceso_cargar` (`ProcesoCargar`, devuelve `ProgramaCargado`) y
+  `proceso_dar_manija` (`ProcesoDarManija`); en `manija`, `Proceso::cargar` y
+  `Proceso::dar_manija`, que devuelve la manija sin cerrar si el núcleo la
+  rechaza.
 - Las llamadas que no vuelven (`proceso_salir`, `hilo_salir`, `aviso_volver`)
   devuelven `!`; `energia_apagar` y `energia_reiniciar` devuelven el `Error`
   porque solo vuelven si fallan.
@@ -63,11 +67,13 @@ y lleva su comentario `// SEGURIDAD:`.
   referencia (`&Hilo`, `&Memoria`…).
 
 ### `entrada`
-- `programa!(principal)` define `_start(canal, base) -> !`. Si `rdi` y `rsi`
+- `programa!(principal)` define `_start(canal, base, entorno) -> !`. Primero
+  fija el `EntornoDinamico` si `rdx` no es 0 (ver `dinamico`). Si `rdi` y `rsi`
   tienen la forma de un arranque con mensaje inicial, lee del canal el
   `MensajeInicial` y las `ManijaInicial`, le deja la manija del espacio propio
   al asignador, instala el bloque del hilo principal y arma el `Inicio`.
-  Después llama a `principal(Inicio) -> i64` y termina el proceso con ese
+  Después llama a `principal(Inicio) -> i64`, corre los finalizadores de un
+  programa dinámico (`dinamico::finalizar`) y termina el proceso con ese
   código (`ProcesoSalir`).
 - Una incoherencia en el mensaje inicial (versión distinta, cantidades que no
   cuadran, falta el espacio propio) termina el programa con un pánico que dice
@@ -75,6 +81,18 @@ y lleva su comentario `// SEGURIDAD:`.
 - `Inicio` da las manijas por papel (`proceso`, `hilo`, `espacio`,
   `grupo_raiz`, `recurso_raiz`, `registro_previo`, `programas`), las toma
   (`tomar_*`) y conserva las de papel desconocido en `otras`.
+
+### `dinamico`
+- Lo que el cargador dinámico le pasa a un programa enlazado con bibliotecas
+  (`EntornoDinamico` de `comun::llamadas`, en `rdx` al arrancar; un
+  static-pie recibe 0). `fijar` lo valida (versión, alineación potencia de
+  dos de al menos 64, tamaño múltiplo de la alineación, puntero de hilo
+  alineado) y termina con un pánico que dice qué no cuadra.
+- `presente()`, `tp_principal()`, `tls() -> (tamaño, alineación)` (`(0, 64)`
+  sin entorno), `tls_iniciar(tp)` (`unsafe`: copia las imágenes iniciales de
+  TLS bajo `tp`), `finalizar()` (corre los finalizadores de todos los
+  módulos una sola vez) y `RESERVA` (= `RESERVA_BLOQUE_HILO`, 512 bytes; una
+  comprobación al compilar exige que el bloque del hilo quepa).
 
 ### `memoria`
 - `#[global_allocator]` propio: pide regiones de 1 MiB al núcleo
@@ -95,8 +113,13 @@ y lleva su comentario `// SEGURIDAD:`.
   `Semaforo`.
 
 ### `hilo`
+- El bloque del hilo principal va en `dinamico::tp_principal()` si el
+  programa es dinámico (el cargador reservó ahí 512 bytes en cero, con el TLS
+  debajo) y en una variable estática si no.
 - `crear(nombre, pila_bytes, cierre)` mapea la pila con una página de guarda
-  debajo y el bloque del hilo en la cima, fija la base de FS del hilo con la
+  debajo y el bloque del hilo en la cima; en un programa dinámico, el bloque
+  queda alineado a la alineación del TLS, los bloques de TLS justo debajo
+  (`dinamico::tls_iniciar`) y la pila debajo de ellos. Fija la base de FS del hilo con la
   propiedad `BASE_FS` (no se usa `wrfsbase`), y lo arranca. `HiloUnido::unir`
   espera `TERMINADO`, lee el código y libera la pila; si se suelta sin unir, el
   hilo libera su propia pila al terminar.
@@ -165,7 +188,12 @@ sin reservar memoria, y termina el proceso con código -1.
     (`(manijas << 32) | bytes`).
   - El primer programa recibe `rdi` = canal con el `MensajeInicial` y `rsi` =
     base de carga; la biblioteca solo lee el canal si la base está alineada a
-    página y contiene a `_start`.
+    página y contiene a `_start`. `rdx` es 0 o la dirección de un
+    `EntornoDinamico`: el núcleo arranca los hilos con `rdx` en 0.
+- **Un programa dinámico tiene dos bibliotecas**: la suya y la del cargador
+  dinámico, cada una con su asignador y sus candados. Las funciones del
+  `EntornoDinamico` son código del cargador que corre con el bloque de hilo
+  del programa: no pueden reservar memoria ni tomar candados.
 - `tiempo::por_pagina()` dice si los relojes se leen de la página de tiempo o
   por llamada al núcleo (la usa `inicio` para explicar la contabilidad, E-020).
 - La lectura de la página de tiempo y el cálculo de nanosegundos deben cambiar

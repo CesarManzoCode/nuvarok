@@ -31,12 +31,22 @@ mod carga;
 mod imagen;
 mod mensaje;
 
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use comun::arranque::{InfoArranque, LARGO_NOMBRE, MAX_PROGRAMAS, Programa};
+use comun::elf::Elf;
 use comun::llamadas::Error;
 
-use crate::memoria::{self, DirFisica, PAGINA};
+use crate::memoria::{self, DirFisica, ObjetoMemoria, PAGINA};
+use crate::tareas::Proceso;
+
+pub(crate) use carga::Imagen;
+
+/// Mayor ELF que acepta `cargar_en` (se copia entero a memoria del núcleo
+/// mientras se valida y se carga).
+pub const TAMANO_MAXIMO_ARCHIVO: u64 = 256 << 20;
 
 /// Nombre que el cargador da al primer programa del paquete.
 pub const NOMBRE_INICIO: &str = "inicio.elf";
@@ -75,6 +85,42 @@ pub fn iniciar(info: &InfoArranque) -> Result<(), Error> {
         }
     }
     preparado.arrancar()
+}
+
+/// Carga en el espacio de `proceso` el ELF static-pie que ocupa los
+/// primeros `largo` bytes de `memoria` (`ProcesoCargar`), con las mismas
+/// reglas y la misma carga que `inicio` (`imagen::validar`,
+/// `carga::cargar_imagen`): base aleatoria, reubicaciones, W^X, RELRO, pila,
+/// página de tiempo y símbolos. No crea hilos. Si falla, lo ya mapeado queda
+/// en el espacio del proceso (quien llama decide si lo termina) y el motivo
+/// queda en el registro.
+pub(crate) fn cargar_en(proceso: &Arc<Proceso>, memoria: &ObjetoMemoria, largo: u64) -> Result<Imagen, Error> {
+    let nombre = proceso.nombre();
+    if largo == 0 || largo > TAMANO_MAXIMO_ARCHIVO || largo > memoria.tamano() {
+        crate::error!(
+            "programas: ProcesoCargar para «{nombre}» con {largo} bytes (la memoria tiene {}, el máximo es {TAMANO_MAXIMO_ARCHIVO})",
+            memoria.tamano()
+        );
+        return Err(Error::ArgumentoInvalido);
+    }
+    let mut datos: Vec<u8> = Vec::new();
+    datos.try_reserve_exact(largo as usize).map_err(|_| Error::SinMemoria)?;
+    datos.resize(largo as usize, 0);
+    memoria.leer(0, &mut datos)?;
+    let elf = Elf::leer(&datos).map_err(|e| imagen::invalido(nombre, format_args!("no es un ELF válido: {e}")))?;
+    let plan = imagen::validar(&elf, nombre)?;
+    let cargada = carga::cargar_imagen(&plan, proceso, proceso.espacio())?;
+    crate::info!(
+        "programas: ProcesoCargar puso «{nombre}» en {:#x}: imagen de {} KiB en {} segmentos, {} reubicaciones, entrada {:#x}, pila {:#x}..{:#x}",
+        cargada.base,
+        cargada.tamano_imagen >> 10,
+        plan.segmentos.len(),
+        plan.reubicaciones,
+        cargada.entrada,
+        cargada.pila,
+        cargada.tope_pila
+    );
+    Ok(cargada)
 }
 
 /// Bytes que el cargador reservó para un archivo del paquete: páginas

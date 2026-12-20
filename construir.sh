@@ -4,7 +4,8 @@
 # La imagen es un disco GPT con una sola partición de sistema EFI (FAT32):
 #   \EFI\BOOT\BOOTX64.EFI     cargador UEFI (arranque)
 #   \NUVAROK\NUCLEO.ELF       núcleo
-#   \NUVAROK\PROGRAMAS\*.ELF  programas del paquete de arranque (inicio primero)
+#   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
+#                             además el cargador dinámico y su prueba)
 #
 # Solo usa herramientas del sistema anfitrión: cargo, sfdisk y mtools.
 set -euo pipefail
@@ -27,12 +28,23 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel" \
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p cargador-dinamico --target x86_64-unknown-none \
+    --target-dir target/usuario
+
+usuario="target/usuario/x86_64-unknown-none/$perfil"
+
+echo "== prueba del cargador dinámico"
+# Primero la biblioteca compartida: el programa se enlaza contra ella.
+RUSTFLAGS="$banderas_comunes" \
+    cargo build --profile "$perfil" -p prueba-dinamica-biblioteca --target x86_64-unknown-none \
+    --target-dir target/usuario
+NUVAROK_LIBPRUEBA="$raiz/$usuario/libprueba" RUSTFLAGS="$banderas_comunes" \
+    cargo build --profile "$perfil" -p prueba-dinamica --target x86_64-unknown-none \
     --target-dir target/usuario
 
 efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
 nucleo="target/nucleo/x86_64-unknown-none/$perfil/nucleo"
-inicio="target/usuario/x86_64-unknown-none/$perfil/inicio"
+inicio="$usuario/inicio"
 
 echo "== imagen"
 mkdir -p imagen
@@ -53,5 +65,9 @@ mmd -i "$part" ::/EFI ::/EFI/BOOT ::/NUVAROK ::/NUVAROK/PROGRAMAS
 mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$part" "$nucleo" ::/NUVAROK/NUCLEO.ELF
 mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
+# Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
+mcopy -i "$part" "$usuario/cargador-dinamico" ::/NUVAROK/PROGRAMAS/cargador-dinamico.elf
+mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PROGRAMAS/libprueba.so
+mcopy -i "$part" "$usuario/prueba-dinamica" ::/NUVAROK/PROGRAMAS/prueba-dinamica.elf
 
 echo "== listo: $raiz/$img"

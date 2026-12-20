@@ -1,0 +1,17 @@
+[package]
+name = "prueba-dinamica"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Programa de prueba del cargador dinámico, enlazado contra `libprueba.so`
+# (ver la declaración `prueba-dinamica`).
+[[bin]]
+name = "prueba-dinamica"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../../comun" }
+biblioteca = { path = "../../biblioteca" }

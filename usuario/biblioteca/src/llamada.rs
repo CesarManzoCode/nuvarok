@@ -22,7 +22,8 @@ use comun::llamadas::{
     ElementoEspera, EstadoHuesped, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo, InfoManija,
     InfoPantalla, InfoProceso, InfoRegion, Instante, Llamada, LlamadaCanal, ManijaEnMensaje,
     MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion, OperacionMemoria,
-    OperacionPaginador, Paquete, PlataformaInterrupcion, PoliticaFrecuencia, SalidaHuesped,
+    OperacionPaginador, Paquete, PlataformaInterrupcion, PoliticaFrecuencia, ProgramaCargado,
+    SalidaHuesped,
     SalidaInvitado, Suspension, TipoRecurso, resultado,
 };
 
@@ -1950,4 +1951,26 @@ pub fn procesador_virtual_interrumpir(procesador: Bruta, vector: u32) -> Result<
         vector as u64
     )
     .nada()
+}
+
+/// Carga en el espacio de `proceso` el ELF static-pie de los primeros `largo`
+/// bytes de `memoria` (base aleatoria, reubicaciones, pila, página de tiempo y
+/// símbolos). No crea ni arranca hilos.
+pub fn proceso_cargar(proceso: Bruta, memoria: Bruta, largo: u64) -> Result<ProgramaCargado, Error> {
+    let mut cargado = ProgramaCargado::default();
+    sys!(
+        Llamada::ProcesoCargar,
+        proceso as u64,
+        memoria as u64,
+        largo,
+        dir_mut(&mut cargado)
+    )
+    .nada()?;
+    Ok(cargado)
+}
+
+/// Mueve `manija` (con sus derechos) a la tabla de `proceso` y devuelve cómo
+/// se llama allí. Si falla, la manija sigue siendo de este proceso.
+pub fn proceso_dar_manija(proceso: Bruta, manija: Bruta) -> Result<Bruta, Error> {
+    sys!(Llamada::ProcesoDarManija, proceso as u64, manija as u64).manija()
 }

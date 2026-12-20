@@ -144,8 +144,18 @@ ProcesoSimbolos, ProcesoInfo, ProcesoActual, HiloCrear, HiloIniciar,
 HiloSalir, HiloCeder, HiloPrioridad, HiloAfinidad, HiloLeerEstado,
 HiloEscribirEstado, HiloSuspender, HiloInfo, HiloActual, GrupoCrear,
 GrupoLimite, GrupoTerminar, GrupoInfo, FutexEsperar, FutexDespertar,
-FutexMover, FutexCompartido. Derechos que pide cada una: al principio de ese
-archivo.
+FutexMover, FutexCompartido, ProcesoCargar, ProcesoDarManija. Derechos que
+pide cada una: al principio de ese archivo.
+
+- `ProcesoCargar(proceso, memoria, largo, *ProgramaCargado)` pide `ESCRIBIR`
+  sobre el proceso y `LEER` sobre la memoria, rechaza un proceso terminado
+  (`EstadoIncorrecto`), comprueba el destino antes de cargar y carga con
+  `programas::cargar_en` (ver `programas`).
+- `ProcesoDarManija(proceso, manija) -> manija en ese proceso` pide `ESCRIBIR`
+  sobre el proceso y `TRANSFERIR` sobre la manija, que se mueve con sus
+  derechos: primero se agrega en la tabla del otro proceso y después se quita
+  de la propia, así el objeto nunca queda sin manija en el medio. Si la manija
+  cambió de objeto entre los dos pasos, se deshace todo (`ManijaInvalida`).
 
 ## Se toca libremente
 Constantes de rebanadas, periodos de equilibrio, holguras de temporizador y

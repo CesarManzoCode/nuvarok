@@ -4,6 +4,7 @@ pub mod aparatos;
 pub mod arranque;
 pub mod avisos;
 pub mod comunicacion;
+pub mod dinamico;
 pub mod excepciones;
 pub mod huesped;
 pub mod manijas;

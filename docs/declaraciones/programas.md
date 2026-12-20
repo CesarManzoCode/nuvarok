@@ -33,6 +33,8 @@ RELRO de solo lectura, base aleatoria) y sin copiar código
 |---|---|
 | `iniciar(&InfoArranque) -> Result<(), Error>` | Carga `inicio.elf` y arranca su hilo principal. Una sola vez: la segunda llamada devuelve `EstadoIncorrecto`. |
 | `NOMBRE_INICIO` | `"inicio.elf"`, el nombre que el cargador da al primer archivo del paquete. |
+| `cargar_en(&Arc<Proceso>, &ObjetoMemoria, largo) -> Result<Imagen, Error>` | Lo que hace `ProcesoCargar`: carga un static-pie en el espacio de otro proceso. Ver «Carga en otro proceso». |
+| `TAMANO_MAXIMO_ARCHIVO` | 256 MiB, el mayor ELF que acepta `cargar_en`. |
 
 ### Orden en el arranque (lo hace el integrador)
 1. Después de `tareas::iniciar()` y de `tareas::iniciar_cpu()` en la CPU de
@@ -105,6 +107,25 @@ RELRO de solo lectura, base aleatoria) y sin copiar código
   `PAR_CERRADO` después de leerlo).
 - Si algo falla después de crear el proceso, se termina con código
   `-(error)` (nunca corrió) y se devuelve el error.
+
+### Carga en otro proceso (`cargar_en`, llamada `ProcesoCargar`)
+- La carga de la imagen es una sola, `carga::cargar_imagen(plan, proceso,
+  espacio) -> Imagen { base, entrada, tamano_imagen, pila, tope_pila,
+  pagina_tiempo }`: base aleatoria, segmentos, reubicaciones, mapeo con W^X y
+  RELRO, pila, página de tiempo y símbolos, todo como arriba. La usan
+  `inicio` (`armar`) y `cargar_en`.
+- `cargar_en` copia los primeros `largo` bytes de la memoria (rechaza 0, más
+  que la memoria o más que `TAMANO_MAXIMO_ARCHIVO`, con `ArgumentoInvalido`;
+  reserva con `try_reserve`, `SinMemoria` si no hay), pasa `Elf::leer` e
+  `imagen::validar` (las mismas reglas que `inicio`: un programa con
+  intérprete o con bibliotecas se rechaza con `FormatoInvalido`) y carga.
+- No crea hilos, canales ni manijas: eso lo hace quien llama (modelo de crear
+  el proceso vacío y llenarlo desde afuera; ver `cargador-dinamico`). Si
+  falla a medias, lo mapeado queda en el espacio del proceso y quien llama
+  decide si lo termina. El resultado y cada rechazo quedan en el registro.
+- Así el núcleo carga solo static-pie; los programas con bibliotecas los
+  carga el cargador dinámico de modo usuario, que el núcleo carga como
+  cualquier static-pie.
 
 ### Mensaje inicial (`mensaje.rs`)
 `MensajeInicial { version: VERSION_INTERFAZ, cantidad_manijas, pagina_tiempo,
