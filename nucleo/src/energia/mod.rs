@@ -30,12 +30,12 @@ pub use eventos::{
 };
 pub use frecuencia::{
     CONTROL_CPPC, CONTROL_ESTADOS_P, CONTROL_NINGUNO, MODO_AHORRO, MODO_EQUILIBRADO, MODO_FIJA, MODO_RENDIMIENTO,
-    fijar_politica, politica,
+    fijar_politica, pedido as rendimiento_pedido, politica, resumen as resumen_frecuencia,
 };
 pub use plataforma::{Participante, registrar_participante};
-pub use reposo::{EstadisticaEstadoC, MAX_ESTADOS_C, reposo};
+pub use reposo::{EstadisticaEstadoC, MAX_ESTADOS_C, estadisticas as estadisticas_reposo, reposo};
 pub use suspension::suspender;
-pub use temperatura::{leer_smn, temperatura_mc};
+pub use temperatura::{leer_smn, temperatura_mc, ultima_lectura_mc};
 
 /// Estadísticas de energía de una CPU.
 #[derive(Clone, Copy, Debug)]

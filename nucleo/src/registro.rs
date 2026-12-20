@@ -49,7 +49,7 @@
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use comun::arranque::InfoArranque;
 
@@ -135,6 +135,14 @@ static PREVIO_LISTO: AtomicBool = AtomicBool::new(false);
 
 static DEPURAR_EN_CONSOLA: AtomicBool = AtomicBool::new(false);
 static CPU_LISTA: AtomicBool = AtomicBool::new(false);
+
+// Copias del estado del anillo para leerlas sin tomar `ANILLO` (las escribe
+// quien tiene el candado, al terminar cada cambio). Las lee `estadisticas`.
+static TOTAL_ENTRADAS: AtomicU64 = AtomicU64::new(0);
+static TOTAL_PERDIDAS: AtomicU64 = AtomicU64::new(0);
+static BYTES_USADOS: AtomicU64 = AtomicU64::new(0);
+static CAPACIDAD_ANILLO: AtomicU64 = AtomicU64::new(0);
+static PERSISTENTE: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Funciones auxiliares
@@ -369,6 +377,7 @@ impl Anillo {
         let capacidad = tamano - DESPLAZAMIENTO_DATOS;
         self.base = base;
         self.capacidad = capacidad;
+        CAPACIDAD_ANILLO.store(capacidad as u64, Ordering::Relaxed);
         let a = Anillo::leer_cabecera_region(base, 0, capacidad as u32);
         let b = Anillo::leer_cabecera_region(base, 1, capacidad as u32);
         match (a, b) {
@@ -384,6 +393,9 @@ impl Anillo {
         self.secuencia = 0;
         self.cantidad = 0;
         self.generacion = generacion;
+        TOTAL_ENTRADAS.store(0, Ordering::Relaxed);
+        TOTAL_PERDIDAS.store(0, Ordering::Relaxed);
+        BYTES_USADOS.store(0, Ordering::Relaxed);
         self.publicar();
     }
 
@@ -395,6 +407,7 @@ impl Anillo {
         let total = (CABECERA_ENTRADA + largo) as u64;
 
         // Hacer sitio descartando las entradas más viejas.
+        let antes = self.cantidad;
         while self.cantidad > 0 && (self.fin - self.inicio) + total > self.capacidad as u64 {
             match self.leer_cabecera_entrada(self.inicio) {
                 Some(vieja) => self.inicio += (CABECERA_ENTRADA + vieja.largo) as u64,
@@ -405,6 +418,10 @@ impl Anillo {
             if self.inicio == self.fin {
                 self.cantidad = 0;
             }
+        }
+
+        if self.cantidad < antes {
+            TOTAL_PERDIDAS.fetch_add(antes - self.cantidad, Ordering::Relaxed);
         }
 
         let mut cabecera = [0u8; CABECERA_ENTRADA];
@@ -419,6 +436,8 @@ impl Anillo {
         self.fin += total;
         self.secuencia += 1;
         self.cantidad += 1;
+        TOTAL_ENTRADAS.store(self.secuencia, Ordering::Relaxed);
+        BYTES_USADOS.store(self.fin - self.inicio, Ordering::Relaxed);
         self.publicar();
     }
 
@@ -486,6 +505,7 @@ pub fn iniciar(info: &InfoArranque) {
     DEPURAR_EN_CONSOLA.store(opciones::bandera("depurar"), Ordering::Relaxed);
 
     let persistente = info.registro_previo != 0 && info.registro_previo_tamano as usize >= TAMANO_MINIMO_REGION;
+    PERSISTENTE.store(persistente, Ordering::Relaxed);
     let (base, tamano) = if persistente {
         let tamano = (info.registro_previo_tamano as usize).min(TAMANO_REGION);
         let virtual_ = crate::memoria::fisica_a_virtual(crate::memoria::DirFisica(info.registro_previo));
@@ -641,6 +661,38 @@ pub fn registrar(nivel: Nivel, argumentos: fmt::Arguments<'_>) {
         mensaje.texto(),
         fin_color
     ));
+}
+
+/// Lo que el registro sabe de sí mismo, leído sin tomar su candado.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EstadisticasRegistro {
+    /// Entradas escritas en este arranque (la secuencia de la próxima).
+    pub entradas: u64,
+    /// Entradas que se descartaron por falta de lugar antes de que alguien las
+    /// leyera todas: las más viejas, cuando el anillo se llena.
+    pub perdidas: u64,
+    /// Bytes que ocupan ahora las entradas que quedan en el anillo.
+    pub bytes_usados: u64,
+    /// Bytes del anillo de datos (0 si el registro no se ha iniciado).
+    pub capacidad: u64,
+    /// Bytes del registro del arranque anterior que se rescataron.
+    pub previo_bytes: u64,
+    /// El anillo es la región persistente del cargador (si no, es el de respaldo).
+    pub persistente: bool,
+}
+
+/// Estadísticas del registro. Solo lee contadores atómicos: no toma el
+/// candado del anillo, así que sirve desde cualquier contexto y nunca traba
+/// a quien está escribiendo un mensaje.
+pub fn estadisticas() -> EstadisticasRegistro {
+    EstadisticasRegistro {
+        entradas: TOTAL_ENTRADAS.load(Ordering::Relaxed),
+        perdidas: TOTAL_PERDIDAS.load(Ordering::Relaxed),
+        bytes_usados: BYTES_USADOS.load(Ordering::Relaxed),
+        capacidad: CAPACIDAD_ANILLO.load(Ordering::Relaxed),
+        previo_bytes: if PREVIO_LISTO.load(Ordering::Acquire) { PREVIO_LARGO.load(Ordering::Relaxed) as u64 } else { 0 },
+        persistente: PERSISTENTE.load(Ordering::Relaxed),
+    }
 }
 
 /// Copia entradas completas, desde la de secuencia `secuencia` en adelante, a

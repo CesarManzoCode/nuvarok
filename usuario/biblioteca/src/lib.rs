@@ -20,6 +20,7 @@
 //! - `hilo`: crear y unir hilos, dormir, ceder, almacenamiento local.
 //! - `tiempo`: relojes sin entrar al núcleo, instantes, duraciones y calendario.
 //! - `avisos`: manejador de avisos asíncronos, máscaras y envío.
+//! - `estadisticas`: recorrer y leer el árbol de estadísticas del núcleo.
 //! - `consola`: `escribir`, `print!`, `println!`, `eprint!`, `eprintln!`, colores.
 //! - `canal`, `puerto`: mensajes con manijas, llamadas con respuesta y paquetes.
 //! - `lanzar`: arranca otro programa desde su ELF en memoria, con mensaje
@@ -41,6 +42,7 @@ pub mod canal;
 pub mod consola;
 pub mod dinamico;
 pub mod entrada;
+pub mod estadisticas;
 pub mod hilo;
 pub mod lanzar;
 pub mod llamada;

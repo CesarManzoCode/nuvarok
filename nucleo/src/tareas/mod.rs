@@ -43,13 +43,14 @@ pub use prioridad::{Clase, Parametros, Prioridad};
 pub use proceso::{MAX_NOMBRE, MapaPuertos, Proceso, SimbolosPrograma};
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use comun::llamadas::Error;
 
 use crate::cpu::fpu::AreaVectorial;
 use crate::cpu::{MarcoInterrupcion, percpu, registros};
-use crate::sinc::Una;
+use crate::sinc::{Candado, Una};
 
 static GRUPO_RAIZ: Una<Arc<Grupo>> = Una::new();
 static PROCESO_NUCLEO: Una<Arc<Proceso>> = Una::new();
@@ -107,6 +108,75 @@ pub fn cantidad_procesos() -> u32 {
 /// Hilos que existen y no murieron (incluidos los del núcleo).
 pub fn cantidad_hilos() -> u32 {
     hilo::HILOS_VIVOS.load(Ordering::Relaxed)
+}
+
+// --- Recorridos sin esperar ---------------------------------------------------------
+//
+// Lo que sigue lo usan las estadísticas del núcleo, que se leen desde modo
+// usuario y no pueden trabar a nadie: ninguno hace `lock()`; si el candado de
+// una lista está tomado en este instante devuelven `DebeEsperar` y quien llama
+// vuelve a pedirlo.
+
+/// Veces que `copiar_sin_esperar` reintenta si la lista creció mientras se
+/// reservaba el lugar para copiarla.
+const INTENTOS_COPIA: usize = 4;
+
+/// Copia el contenido de `candado` a un vector sin esperar el candado y sin
+/// reservar memoria con él tomado: mide la lista (`largo`), reserva afuera, y
+/// toma el candado otra vez solo para copiar (`copiar`, que no puede pedir más
+/// lugar que `largo` elementos). Si la lista creció mientras tanto reintenta;
+/// si el candado está tomado, `DebeEsperar`.
+fn copiar_sin_esperar<T, R>(
+    candado: &Candado<T>,
+    largo: impl Fn(&T) -> usize,
+    copiar: impl Fn(&T, &mut Vec<R>),
+) -> Result<Vec<R>, Error> {
+    let mut copia: Vec<R> = Vec::new();
+    for _ in 0..INTENTOS_COPIA {
+        let necesario = {
+            let guarda = candado.try_lock().ok_or(Error::DebeEsperar)?;
+            largo(&guarda)
+        };
+        // Lo que quedó de un intento anterior se suelta con el candado libre.
+        copia.clear();
+        copia.try_reserve(necesario.saturating_add(4)).map_err(|_| Error::SinMemoria)?;
+        let guarda = candado.try_lock().ok_or(Error::DebeEsperar)?;
+        if largo(&guarda) > copia.capacity() {
+            continue;
+        }
+        copiar(&guarda, &mut copia);
+        drop(guarda);
+        return Ok(copia);
+    }
+    Err(Error::DebeEsperar)
+}
+
+/// Todos los grupos vivos (el raíz primero, después los de cada nivel), sin
+/// esperar ningún candado.
+pub fn grupos_sin_esperar() -> Result<Vec<Arc<Grupo>>, Error> {
+    let mut todos: Vec<Arc<Grupo>> = Vec::new();
+    todos.try_reserve(8).map_err(|_| Error::SinMemoria)?;
+    todos.push(grupo_raiz());
+    let mut siguiente = 0;
+    while siguiente < todos.len() {
+        let hijos = todos[siguiente].hijos_sin_esperar()?;
+        todos.try_reserve(hijos.len()).map_err(|_| Error::SinMemoria)?;
+        todos.extend(hijos);
+        siguiente += 1;
+    }
+    Ok(todos)
+}
+
+/// Todos los procesos vivos de todos los grupos, sin esperar ningún candado.
+pub fn procesos_sin_esperar() -> Result<Vec<Arc<Proceso>>, Error> {
+    let grupos = grupos_sin_esperar()?;
+    let mut todos: Vec<Arc<Proceso>> = Vec::new();
+    for grupo in &grupos {
+        let procesos = grupo.procesos_sin_esperar()?;
+        todos.try_reserve(procesos.len()).map_err(|_| Error::SinMemoria)?;
+        todos.extend(procesos);
+    }
+    Ok(todos)
 }
 
 // --- Hilo actual -------------------------------------------------------------------

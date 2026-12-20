@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica]
+depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005]
 zonas_protegidas:
@@ -103,6 +103,12 @@ por el código de salida del hijo.
   muestra cada comprobación que el programa hizo desde adentro, exige que
   todas digan `bien`, código de salida 0 y los finalizadores en orden
   (`fin programa` y después `fin biblioteca`). Ver `prueba-dinamica`.
+- `estadísticas del núcleo`: deriva un recurso `Estadisticas`, recorre el
+  árbol completo y muestra una parte; compara sus valores con
+  `MedicionesSistema`, `MedicionesCpu` y `HiloInfo`/`ProcesoInfo` (hilo actual
+  y uno nuevo); dos lecturas separadas dan valores nuevos; ruta inexistente o
+  mal formada, recurso de otra parte, manija que no es recurso y búfer chico
+  dan su error. Se corre después de `mediciones`. Ver `estadisticas`.
 - `avisos`: manejador con pila alterna, envío a un hilo y a un proceso,
   máscaras, pendientes y `AvisoTomar`, entrega a un hilo que corre,
   `Interrumpido` en cada tipo de espera, `AvisoVolver` con `rax` cambiado,

@@ -218,6 +218,12 @@ impl Proceso {
         }
     }
 
+    /// Como `hilos`, sin esperar ningún candado: si el de la lista de hilos
+    /// está tomado, `DebeEsperar` (quien llama puede volver a pedirlo).
+    pub fn hilos_sin_esperar(&self) -> Result<Vec<Arc<Hilo>>, Error> {
+        super::copiar_sin_esperar(&self.hilos, |h| h.lista.len(), |h, copia| copia.extend(h.lista.iter().cloned()))
+    }
+
     /// Hilos arrancados que siguen vivos.
     pub fn hilos_vivos(&self) -> u32 {
         self.hilos.lock().vivos
@@ -478,6 +484,42 @@ impl Proceso {
             tiempo_nucleo_ns: crate::reloj::tsc_a_ns(nucleo),
             fallos_pagina: self.espacio.fallos_de_pagina(),
         }
+    }
+}
+
+impl Proceso {
+    /// Lo mismo que `info`, pero sin esperar ningún candado (si el de la
+    /// lista de hilos está tomado, `DebeEsperar`) y sin la memoria residente,
+    /// que queda en 0: contarla toma los candados de las páginas de cada
+    /// objeto de memoria, que pueden estar tomados mucho rato. Lo usan las
+    /// estadísticas del núcleo, que no pueden trabar a nadie.
+    pub fn info_sin_esperar(&self) -> Result<InfoProceso, Error> {
+        let (mut usuario, mut nucleo, mut huesped) = (
+            self.usuario_muertos.load(Ordering::Relaxed),
+            self.nucleo_muertos.load(Ordering::Relaxed),
+            self.huesped_muertos.load(Ordering::Relaxed),
+        );
+        let hilos = self.hilos.try_lock().ok_or(Error::DebeEsperar)?;
+        let mut cantidad = 0u32;
+        for h in &hilos.lista {
+            let (u, n, g) = h.ciclos();
+            usuario += u;
+            nucleo += n;
+            huesped += g;
+            cantidad += 1;
+        }
+        drop(hilos);
+        let terminado = self.esta_terminado();
+        Ok(InfoProceso {
+            id: self.id,
+            terminado: u32::from(terminado),
+            hilos: cantidad,
+            codigo_salida: if terminado { self.codigo_salida() } else { 0 },
+            memoria_residente: 0,
+            tiempo_usuario_ns: crate::reloj::tsc_a_ns(usuario.saturating_add(huesped)),
+            tiempo_nucleo_ns: crate::reloj::tsc_a_ns(nucleo),
+            fallos_pagina: self.espacio.fallos_de_pagina(),
+        })
     }
 }
 

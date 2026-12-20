@@ -145,6 +145,12 @@ arma sobre esto sus descriptores, epoll y señales
 - Recurso: `DUPLICAR|TRANSFERIR|LEER_PROPIEDADES`.
 - Excepción: `TRANSFERIR|ESPERAR|LEER_PROPIEDADES|ESCRIBIR_PROPIEDADES`.
 
+### Estadísticas
+`recurso::tipo_desde(16)` es `TipoRecurso::Estadisticas`, el recurso que
+exigen `EstadisticasListar` y `EstadisticasLeer`.
+`TablaManijas::cantidad_sin_esperar()` cuenta las manijas con `intentar_leer`
+y da `DebeEsperar` si la tabla está tomada. Ver [estadisticas](estadisticas.md).
+
 ## Se toca libremente
 Los cuerpos de las funciones mientras cumplan estos contratos; los límites
 (`MAX_MENSAJES_COLA`, `MAX_BYTES_COLA`, `MAX_PAQUETES`, `MAX_ESPERAS`,

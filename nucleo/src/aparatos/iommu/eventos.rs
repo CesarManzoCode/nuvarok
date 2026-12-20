@@ -90,6 +90,9 @@ fn informar(u: &Unidad, w: [u32; 4]) {
     let d = Direccion::desde_id(u.segmento, id);
     let direccion = u64::from(w[2]) | (u64::from(w[3]) << 32);
     let funcion = crate::aparatos::funcion_por_id(u.segmento, id);
+    if let Some(f) = funcion {
+        f.fallos_dma_total.fetch_add(1, Ordering::Relaxed);
+    }
     let n = contar(funcion.map_or(&FALLOS_DESCONOCIDOS, |f| &f.fallos_dma));
     if n == LIMITE_CORTE
         && let Some(f) = funcion

@@ -165,6 +165,9 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Política de energía en modo usuario (`politica-energia`, I-018)
 - [x] Administrador de aparatos y vigilancia de presencia (`administrador`, `aparatos`, I-020, E-023, E-024)
 
+### Piezas agregadas el 2026-12-20
+- [x] Árbol de estadísticas del núcleo expuesto a los programas: `EstadisticasListar` y `EstadisticasLeer`, recurso `Estadisticas`, funciones en la biblioteca y sección de pruebas en `inicio` (`estadisticas`, I-025, E-031)
+
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU
 - [x] RCU

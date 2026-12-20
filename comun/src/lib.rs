@@ -4,6 +4,7 @@
 //! - `llamadas`: la interfaz estable entre los programas y el núcleo.
 //! - `fuente` y `texto`: la tipografía propia y el dibujo de texto sobre un
 //!   framebuffer, iguales en el cargador, en el núcleo y en el pánico.
+//! - `estadisticas`: el formato de bytes del árbol de estadísticas del núcleo.
 //! - `elf`: lectura de archivos ELF de 64 bits (cargar programas y símbolos).
 //! - `nombres`: traducción de nombres de símbolos de Rust a forma legible.
 //! - `bloques`: interfaz general de un aparato de bloques y un disco en memoria.
@@ -13,6 +14,7 @@
 pub mod arranque;
 pub mod bloques;
 pub mod elf;
+pub mod estadisticas;
 pub mod fuente;
 pub mod llamadas;
 pub mod nombres;

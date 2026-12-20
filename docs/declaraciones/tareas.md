@@ -164,6 +164,14 @@ Estas dos últimas son, con `ProcesoCrear`, `HiloCrear` y `ProcesoIniciar`, el
   deshace todo (`ManijaInvalida`). Si falla, la manija sigue en la tabla
   propia con el mismo valor; nada vuelve en `rdx` (E-024).
 
+### Lectura sin esperar para estadísticas
+`Hilo::info_sin_esperar`, `Proceso::info_sin_esperar` (sin memoria residente),
+`Proceso::hilos_sin_esperar`, `Grupo::hijos_sin_esperar`,
+`Grupo::procesos_sin_esperar`, `Grupo::manijas_abiertas`, `Grupo::esta_terminado`,
+`tareas::grupos_sin_esperar` y `tareas::procesos_sin_esperar` toman los
+candados con `try_lock` y, si están tomados, dan `DebeEsperar`; copian las
+listas reservando fuera del candado. Los usa [estadisticas](estadisticas.md).
+
 ## Se toca libremente
 Constantes de rebanadas, periodos de equilibrio, holguras de temporizador y
 el reparto de trabajo entre CPU, mientras se conserven los contratos de
