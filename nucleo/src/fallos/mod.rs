@@ -697,5 +697,9 @@ fn ejecutar_bloques(desde: usize) -> ! {
         let _ = (pantalla::BLOQUES[bloque].1)(datos, &mut salida);
     }
     salida.vaciar();
+    // Con el depurador activo (por opción o por un transporte de modo
+    // usuario que quedó caído) y puerto serie: una sesión para mirar la
+    // máquina caída. Una sola vez, aunque falle dentro.
+    crate::depurador::tras_caida(&datos.contexto.marco);
     detenida()
 }

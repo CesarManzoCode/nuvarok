@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/cpu/pila_sombra.rs y nucleo/src/tareas/pila_sombra.rs
 depende_de: [comun, cpu, memoria, tareas, avisos, seguridad, registro, opciones]
 decisiones: [D-011, D-021, D-029, D-035]
-errores: []
+errores: [E-049]
 zonas_protegidas:
   - ruta: nucleo/src/cpu/pila_sombra.rs#sin_pila_sombra
     huella: ""
@@ -120,7 +120,12 @@ de contar pilas creadas.
 - Cualquier código que cambie el `rip` de un marco de interrupción del
   núcleo (reparo de copias de usuario, depurador) usa
   `cambiar_rip_de_marco`, que también corrige la dirección de retorno
-  empujada en la pila sombra; si no, el `IRET` lanza #CP.
+  empujada en la pila sombra; si no, el `IRET` lanza #CP. Se buscan
+  **todas** las escrituras de `marco.rip`, no solo las que se ven como
+  «saltar»: en el depurador también la escritura del registro `rip` por
+  gdb (`G`, `P`) (E-049). Solo vale desde la propia CPU del marco, dentro de
+  su propia interrupción (lee el puntero de la pila sombra de quien llama);
+  sobre una copia de un marco no se usa.
 
 ## Pruebas
 Sección «seguridad» de `inicio`:

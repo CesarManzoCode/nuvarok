@@ -91,6 +91,7 @@ o pares `clave=valor`. Si una clave se repite, gana la última. API:
 | `depurador=gdb` | Depurador del núcleo con el protocolo remoto de gdb por el serie (la consola deja el serie) | `depurador` |
 | `depurador_parar` | Con el depurador activo, detenerse al arrancar | `depurador` |
 | `depurador_espera=N` | Segundos que una parada espera a que alguien la atienda antes de seguir sola (0 = sin límite con serie; por omisión 30) | `depurador` |
+| `depuracion_red=<clave>` | Enciende la depuración del núcleo por la red: solo con ella el núcleo acepta un transporte del depurador con `modo_depurador::RED` y le entrega la clave (16 a 64 bytes, sin espacios) con que `depuracion-red` y `puente-depuracion` autentican cada datagrama. Sin ella el depurador no se expone por la red. La clave no se muestra nunca | `depurador` |
 
 ### Contadores
 Atómicos que se actualizan al agregar, reiniciar y tomar la región:

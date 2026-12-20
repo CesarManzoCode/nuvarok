@@ -12,7 +12,11 @@
 //! El tiempo en que el depurador del núcleo tuvo la máquina detenida no
 //! cuenta: cada parada sube `PARADAS` y una espera que lo ve cambiar empieza
 //! su plazo de nuevo (una CPU pausada a mitad de una espera no debe creer que
-//! esperó segundos que pasó detenida).
+//! esperó segundos que pasó detenida). Mientras dura una parada parcial (por
+//! el transporte de modo usuario: solo una CPU detenida, las demás siguen),
+//! el plazo tampoco corre: una CPU que espera un candado de la detenida no
+//! está ante un bloqueo, y si la parada no avanza el depurador la pasa al
+//! puerto serie.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -65,7 +69,7 @@ impl Vigilancia {
         }
         let ahora = registros::leer_tsc();
         let paradas = PARADAS.load(Ordering::Acquire);
-        if self.limite_ciclos == 0 || paradas != self.paradas {
+        if self.limite_ciclos == 0 || paradas != self.paradas || crate::depurador::parada_parcial() {
             self.inicio = ahora;
             self.limite_ciclos = ciclos_del_limite();
             self.paradas = paradas;
