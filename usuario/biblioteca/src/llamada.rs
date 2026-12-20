@@ -2106,6 +2106,53 @@ pub fn proceso_dar_manija(proceso: Bruta, manija: Bruta, derechos: u32) -> Resul
 }
 
 // ---------------------------------------------------------------------------
+// Estadísticas del núcleo
+// ---------------------------------------------------------------------------
+
+/// Lista los hijos del nodo `ruta` del árbol de estadísticas: escribe en
+/// `destino` una entrada por hijo (`comun::estadisticas`) y devuelve los bytes
+/// escritos y la cantidad de hijos. Con `BuferChico`, `extra` trae los bytes
+/// necesarios. `DebeEsperar`: el núcleo no pudo leerlo sin esperar a un
+/// candado; se vuelve a pedir.
+pub fn estadisticas_listar(
+    recurso: Bruta,
+    ruta: &str,
+    destino: &mut [u8],
+) -> Result<(usize, usize), ErrorBufer> {
+    let r = sys!(
+        Llamada::EstadisticasListar,
+        recurso as u64,
+        dir_s(ruta.as_bytes()),
+        ruta.len() as u64,
+        dir_s_mut(destino),
+        destino.len() as u64
+    );
+    match r.par() {
+        Ok((bytes, hijos)) => match (usize::try_from(bytes), usize::try_from(hijos)) {
+            (Ok(bytes), Ok(hijos)) => Ok((bytes, hijos)),
+            _ => Err(ErrorBufer::from(Error::Interno)),
+        },
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Lee el valor del nodo `ruta`, calculado ahora, y lo escribe en `destino`
+/// (valor tipado de `comun::estadisticas`). Devuelve los bytes escritos. Con
+/// `BuferChico`, `extra` trae los bytes necesarios; con `DebeEsperar`, se
+/// vuelve a pedir.
+pub fn estadisticas_leer(recurso: Bruta, ruta: &str, destino: &mut [u8]) -> Result<usize, ErrorBufer> {
+    let r = sys!(
+        Llamada::EstadisticasLeer,
+        recurso as u64,
+        dir_s(ruta.as_bytes()),
+        ruta.len() as u64,
+        dir_s_mut(destino),
+        destino.len() as u64
+    );
+    r.tamano().map_err(|e| ErrorBufer::desde(e, r.rdx))
+}
+
+// ---------------------------------------------------------------------------
 // Avisos de aparatos
 // ---------------------------------------------------------------------------
 

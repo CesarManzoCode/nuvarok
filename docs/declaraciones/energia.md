@@ -194,6 +194,12 @@ devuelve el error (`PlazoVencido` si una CPU no se estacionó, el del
 participante, `Hardware` si la máquina no durmió…) con el detalle en el
 registro. Si falla después de despertar: pantalla de fallo.
 
+### Lectura para estadísticas
+`energia::ultima_lectura_mc()` da la última temperatura que el núcleo ya leyó
+(milésimas de grado e instante), sin leer el aparato; y se reexportan
+`estadisticas_reposo`, `rendimiento_pedido` y `resumen_frecuencia`. Los usa
+[estadisticas](estadisticas.md).
+
 ## Se toca libremente
 - Mensajes del registro.
 - Las constantes de tiempo del gobernador (periodo, holgura, margen,

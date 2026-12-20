@@ -91,6 +91,13 @@ o pares `clave=valor`. Si una clave se repite, gana la última. API:
 | `depurador_parar` | Con el depurador activo, detenerse al arrancar | `depurador` |
 | `depurador_espera=N` | Segundos que una parada espera a que alguien la atienda antes de seguir sola (0 = sin límite con serie; por omisión 30) | `depurador` |
 
+### Contadores
+Atómicos que se actualizan al agregar, reiniciar y tomar la región:
+entradas escritas, entradas perdidas (las que el anillo descarta al hacer
+sitio), bytes usados, capacidad del anillo y si es persistente.
+`registro::estadisticas()` los entrega sin tomar el candado del anillo.
+Los usa [estadisticas](estadisticas.md).
+
 ## Se toca libremente
 Los cuerpos de las funciones y la forma en que se muestra cada línea, mientras
 no cambie el formato de entrada ni las promesas de arriba.

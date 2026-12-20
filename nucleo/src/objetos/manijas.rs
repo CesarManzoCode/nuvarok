@@ -351,6 +351,12 @@ impl TablaManijas {
         self.interno.leer().ocupadas
     }
 
+    /// Como `cantidad`, sin esperar: `DebeEsperar` si la tabla está siendo
+    /// cambiada en este instante. Lo usan las estadísticas del núcleo.
+    pub fn cantidad_sin_esperar(&self) -> Result<usize, Error> {
+        self.interno.intentar_leer().map(|interno| interno.ocupadas).ok_or(Error::DebeEsperar)
+    }
+
     /// Saca de la tabla las manijas pedidas en un mensaje (`CanalEscribir`),
     /// todas o ninguna. Cada una necesita `TRANSFERIR`, y `DUPLICAR` si la
     /// operación es `MANIJA_DUPLICAR`; el tipo pedido (si no es 0) debe

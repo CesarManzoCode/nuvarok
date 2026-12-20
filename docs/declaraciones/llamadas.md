@@ -3,9 +3,9 @@ id: llamadas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
-depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas]
+depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, estadisticas]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
-errores: [E-024]
+errores: [E-024, E-031]
 zonas_protegidas:
   - ruta: nucleo/src/llamadas/despacho.rs
     huella: ""
@@ -95,6 +95,13 @@ su código ([D-035](../decisiones/D-035.md)).
   `NombreVariableEfi` (largo en unidades UTF-16, sin el 0 final), y nombre y
   datos se copian al núcleo antes de llamar a `efi` (declaración `efi`).
   Escribir mira el largo contra `variable_efi::MAX_DATOS` antes de copiar.
+- `estadisticas.rs`: `EstadisticasListar` (256; bytes en `rax`, cantidad de hijos
+  en `rdx`) y `EstadisticasLeer` (257). Exigen el recurso `Estadisticas` (16)
+  antes de leer nada de usuario; la ruta (hasta 256 bytes) se copia al núcleo
+  antes de llamar a `estadisticas`; la respuesta se arma en un búfer del
+  núcleo de hasta 256 KiB y se copia a usuario sin candado tomado; si no
+  cabe, `BuferChico` con los bytes necesarios en `rdx`. Los argumentos se
+  leen antes de poner `rdx` en 0 (E-031). Ver `estadisticas`.
 
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
@@ -109,7 +116,8 @@ contratos.
 - Ninguna copia a usuario con un `Candado` tomado.
 - Un manejador que devuelve `BuferChico` escribe `marco.rdx` antes. Todo
   manejador cuyo error dice algo en `rdx` lo escribe antes del primer `?`: en
-  la entrada, `rdx` es el tercer argumento (E-024).
+  la entrada, `rdx` es el tercer argumento (E-024); y los argumentos se leen
+  antes de tocar `rdx` (E-031).
 - Una estructura nueva de la interfaz que se copia entre usuario y núcleo
   (como `ProgramaCargado`) entra en la lista de `Plano` de
   `llamadas/usuario.rs`; si no, `usuario::leer`/`escribir` no compilan.

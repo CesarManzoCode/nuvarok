@@ -311,6 +311,26 @@ impl Hilo {
         }
     }
 
+    /// Como `estado`, sin esperar ningún candado: `DebeEsperar` si el de la
+    /// detención del hilo está tomado en este instante.
+    fn estado_sin_esperar(&self) -> Result<u32, Error> {
+        match self.estado.load(Ordering::Acquire) {
+            estado::NUEVO => Ok(estado_hilo::NUEVO),
+            estado::MUERTO => Ok(estado_hilo::TERMINADO),
+            interno => {
+                let detencion = self.detencion.try_lock().ok_or(Error::DebeEsperar)?;
+                if let Some(d) = detencion.as_ref() {
+                    return Ok(if d.en_excepcion { estado_hilo::EN_EXCEPCION } else { estado_hilo::SUSPENDIDO });
+                }
+                Ok(match interno {
+                    estado::LISTO => estado_hilo::LISTO,
+                    estado::CORRIENDO => estado_hilo::CORRIENDO,
+                    _ => estado_hilo::BLOQUEADO,
+                })
+            }
+        }
+    }
+
     pub(super) fn estado_interno(&self) -> u8 {
         self.estado.load(Ordering::Acquire)
     }
@@ -448,6 +468,26 @@ impl Hilo {
             clase: base.clase.a_interfaz(),
             valor_prioridad: base.valor,
         }
+    }
+
+    /// Lo mismo que `info`, pero sin esperar ningún candado: si el de la
+    /// planificación o el de la detención del hilo está tomado en este
+    /// instante, `DebeEsperar` (quien llama puede volver a pedirlo). Lo usan
+    /// las estadísticas del núcleo, que no pueden trabar a nadie.
+    pub fn info_sin_esperar(&self) -> Result<InfoHilo, Error> {
+        let (usuario, nucleo, huesped) = self.ciclos();
+        let base = self.planif.try_lock().ok_or(Error::DebeEsperar)?.base;
+        Ok(InfoHilo {
+            id: self.id,
+            estado: self.estado_sin_esperar()?,
+            cpu: self.cpu.load(Ordering::Acquire),
+            tiempo_usuario_ns: crate::reloj::tsc_a_ns(usuario),
+            tiempo_huesped_ns: crate::reloj::tsc_a_ns(huesped),
+            tiempo_nucleo_ns: crate::reloj::tsc_a_ns(nucleo),
+            cambios_contexto: self.cambios.load(Ordering::Relaxed),
+            clase: base.clase.a_interfaz(),
+            valor_prioridad: base.valor,
+        })
     }
 
     // --- Arranque ----------------------------------------------------------

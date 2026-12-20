@@ -694,6 +694,14 @@ pub struct EstadisticasMemoria {
 
 /// Estadísticas actuales de la memoria.
 pub fn estadisticas() -> EstadisticasMemoria {
+    EstadisticasMemoria { monton_en_uso: monton::estadisticas().bytes_en_uso, ..estadisticas_sin_esperar() }
+}
+
+/// Como `estadisticas`, pero sin tomar ningún candado: lee solo contadores
+/// atómicos de la memoria física, y `monton_en_uso` queda en 0 porque
+/// sumarlo toma los candados del montón de cada CPU, que otra CPU puede tener
+/// tomados. Lo usan las estadísticas del núcleo.
+pub fn estadisticas_sin_esperar() -> EstadisticasMemoria {
     use fisica::EstadoMarco as E;
     let f = fisica::estadisticas();
     let en = |e: E| f.por_estado[e as usize];
@@ -702,7 +710,7 @@ pub fn estadisticas() -> EstadisticasMemoria {
         libre: f.paginas_libres * PAGINA,
         nucleo: (en(E::Nucleo) + en(E::Monton) + en(E::Retenida)) * PAGINA,
         tablas_paginas: en(E::TablasPaginas) * PAGINA,
-        monton_en_uso: monton::estadisticas().bytes_en_uso,
+        monton_en_uso: 0,
         recuperable: en(E::Arranque) * PAGINA,
     }
 }

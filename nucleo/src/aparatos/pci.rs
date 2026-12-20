@@ -304,6 +304,12 @@ pub struct Funcion {
     pub con_hijos: bool,
     /// Fallos de DMA del segundo en curso: `segundo << 32 | cantidad`.
     pub(super) fallos_dma: AtomicU64,
+    /// Interrupciones que esta función disparó desde el arranque (MSI, MSI-X
+    /// e INTx), recibidas aunque nadie las atendiera. Las lee `estadisticas`.
+    pub(super) interrupciones: AtomicU64,
+    /// Fallos de DMA que la IOMMU le atribuyó desde el arranque, cuente o no
+    /// el registro del núcleo cada uno. Los lee `estadisticas`.
+    pub(super) fallos_dma_total: AtomicU64,
     /// Tabla MSI-X mapeada (se mapea al primer uso y queda: el BAR no se mueve).
     pub(super) tabla_msix: Una<TablaMsix>,
     /// Candado de leer-modificar-escribir de registros compartidos.
@@ -340,6 +346,8 @@ impl Funcion {
             del_sistema: false,
             con_hijos: false,
             fallos_dma: AtomicU64::new(0),
+            interrupciones: AtomicU64::new(0),
+            fallos_dma_total: AtomicU64::new(0),
             tabla_msix: Una::new(),
             acceso: Candado::new(()),
             estado: Candado::new(EstadoFuncion::nuevo()),
@@ -348,6 +356,23 @@ impl Funcion {
 
     pub fn es_puente(&self) -> bool {
         self.tipo_cabecera == 1
+    }
+
+    /// Interrupciones que disparó desde el arranque. No toma candados.
+    pub fn interrupciones_disparadas(&self) -> u64 {
+        self.interrupciones.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `(entregado, retirado)` de la función, sin esperar: `None` si el
+    /// candado de su estado está tomado en este instante.
+    pub fn entrega_sin_esperar(&self) -> Option<(bool, bool)> {
+        let estado = self.estado.try_lock()?;
+        Some((estado.entregado, estado.retirado))
+    }
+
+    /// Fallos de DMA que la IOMMU le atribuyó desde el arranque. No toma candados.
+    pub fn fallos_dma_contados(&self) -> u64 {
+        self.fallos_dma_total.load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// Cuántos BAR tiene su cabecera.

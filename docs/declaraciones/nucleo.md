@@ -72,6 +72,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `aparatos/` | `aparatos` | PCI, MSI/MSI-X, interrupciones a usuario, DMA |
 | `iommu/` | `iommu` | IOMMU AMD (AMD-Vi) |
 | `energia/` | `energia` | reposo de CPU, frecuencia, suspensión, apagado, reinicio |
+| `estadisticas/` | `estadisticas` | árbol de nodos con nombre con lo que el núcleo mide, listar y leer, sin candados con espera |
 | `efi.rs` | `efi` | servicios de ejecución de UEFI: `ResetSystem` como respaldo del reinicio y del apagado, y variables del firmware (NVRAM) |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
@@ -129,6 +130,7 @@ todavía no tienen declaración propia. Los nombres son exactos.
   - `llamadas/medicion.rs`: `Mediciones*`, `Contadores*`, `Traza*`, `DepuradorProbar`.
   - `llamadas/virtualizacion.rs`: `Maquina*`, `ProcesadorVirtual*`.
   - `llamadas/efi.rs`: `EfiVariable*`, `EfiVariablesInfo`.
+  - `llamadas/estadisticas.rs`: `EstadisticasListar`, `EstadisticasLeer`.
 - `llamadas::despachar(&mut MarcoInterrupcion)` (en `llamadas/despacho.rs`): si el hilo
   está en modo huésped, la llamada es del huésped y sale con `avisos::huesped::salir(marco, SalidaHuesped::Llamada)`;
   si no, enmascara el número contra especulación, llama al manejador con un `match` de llamadas directas,
@@ -249,6 +251,9 @@ arriba y la declaración de su pieza.
   `ProgramaCargado`, `MAX_BYTES_PROGRAMA`, `EntornoDinamico` con
   `VERSION_ENTORNO_DINAMICO` y `RESERVA_BLOQUE_HILO` (ver
   `cargador-dinamico`), y los campos `retirado` y `padre` de `InfoAparato`.
+  El 2026-12-20 se agregaron `EstadisticasListar` (256) y `EstadisticasLeer`
+  (257), con `CANTIDAD_LLAMADAS` = 258, el recurso `TipoRecurso::Estadisticas`
+  (16) y el módulo `comun::estadisticas` (ver `estadisticas`).
 - `comun/src/arranque.rs`: contrato cargador-núcleo.
 - `nucleo/enlace.ld`: el cargador lee sus segmentos y símbolos.
 - Los desplazamientos de `DatosCpu` usados por el ensamblador.

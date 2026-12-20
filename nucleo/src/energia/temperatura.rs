@@ -130,6 +130,14 @@ fn convertir(registro: u32) -> i32 {
     mc
 }
 
+/// La última temperatura que se leyó del hardware, en milésimas de grado
+/// Celsius, y el instante de esa lectura (reloj monotónico, ns). No toca el
+/// hardware ni toma candados: `None` si nadie la ha leído todavía.
+pub fn ultima_lectura_mc() -> Option<(i32, i64)> {
+    let mc = ULTIMA_MC.load(Ordering::Relaxed);
+    (mc != SIN_LECTURA).then(|| (mc, ULTIMO_INSTANTE.load(Ordering::Relaxed)))
+}
+
 /// Tctl en milésimas de grado Celsius. Lee el hardware como mucho cada 100 ms.
 pub fn temperatura_mc() -> Result<i32, Error> {
     let ahora = crate::reloj::monotonico();
