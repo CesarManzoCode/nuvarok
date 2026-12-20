@@ -15,9 +15,8 @@ use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
 use super::{
-    aparatos, avisos, comunicacion, efi, energia, errores, estadisticas, medicion, memoria, objetos, seguridad, tareas,
-    tiempo,
-    virtualizacion,
+    aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, seguridad,
+    tareas, tiempo, virtualizacion,
 };
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion, PorCpu};
 
@@ -222,6 +221,8 @@ tabla_de_llamadas! {
     HibernacionPreparar => energia::hibernacion_preparar,
     HibernacionLeer => energia::hibernacion_leer,
     HibernacionTerminar => energia::hibernacion_terminar,
+    DepuracionConectar => depuracion::depuracion_conectar,
+    DepuracionIntercambiar => depuracion::depuracion_intercambiar,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -277,6 +278,7 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::EfiVariableBorrar,
     Llamada::DepuradorProbar,
     Llamada::SeguridadSuscribir,
+    Llamada::DepuracionConectar,
 ];
 
 /// Anota en el registro de seguridad las negaciones de derechos y los

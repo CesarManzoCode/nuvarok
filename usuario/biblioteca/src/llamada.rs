@@ -1866,6 +1866,54 @@ pub fn depurador_probar(recurso: Bruta) -> Result<PruebaDepurador, Error> {
     Ok(prueba)
 }
 
+/// Conecta este programa como transporte del depurador del núcleo
+/// (`modo_depurador::MONITOR` o `GDB`). Pide un recurso `Depuracion`.
+pub fn depuracion_conectar(recurso: Bruta, modo: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::DepuracionConectar, recurso as u64, u64::from(modo), 0u64, 0u64).manija()
+}
+
+/// Conecta este programa como transporte del depurador que sale por la red
+/// (`modo` con `modo_depurador::RED`). Solo funciona si el usuario arrancó
+/// con la opción `depuracion_red=<clave>` (si no, `NoEncontrado`); escribe la
+/// clave en `clave` y devuelve (transporte, largo de la clave).
+pub fn depuracion_conectar_red(
+    recurso: Bruta,
+    modo: u32,
+    clave: &mut [u8; interfaz::MAX_CLAVE_DEPURACION_RED],
+) -> Result<(Bruta, usize), Error> {
+    let (manija, largo) = sys!(
+        Llamada::DepuracionConectar,
+        recurso as u64,
+        u64::from(modo | interfaz::modo_depurador::RED),
+        dir_s_mut(&mut clave[..]),
+        clave.len() as u64
+    )
+    .par()?;
+    Ok((manija as Bruta, (largo as usize).min(interfaz::MAX_CLAVE_DEPURACION_RED)))
+}
+
+/// Entrega `entrada` al depurador del núcleo y saca en `salida` lo que tenga
+/// para el otro lado, esperando hasta `espera_ns` si no hay nada. Devuelve
+/// (bytes escritos en `salida`, bytes de `entrada` que tomó).
+pub fn depuracion_intercambiar(
+    transporte: Bruta,
+    entrada: &[u8],
+    salida: &mut [u8],
+    espera_ns: u64,
+) -> Result<(usize, usize), Error> {
+    let (escritos, tomados) = sys!(
+        Llamada::DepuracionIntercambiar,
+        transporte as u64,
+        dir_s(entrada),
+        entrada.len() as u64,
+        dir_s_mut(salida),
+        salida.len() as u64,
+        espera_ns
+    )
+    .par()?;
+    Ok((escritos as usize, tomados as usize))
+}
+
 /// Activa puntos de traza del núcleo.
 pub fn traza_controlar(recurso: Bruta, categorias: u64) -> Result<(), Error> {
     sys!(Llamada::TrazaControlar, recurso as u64, categorias).nada()

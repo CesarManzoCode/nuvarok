@@ -8,17 +8,22 @@
 //! disponible». `qOffsets` da la dirección de carga del núcleo para que gdb
 //! reubique los símbolos del ELF. Solo se escribe el código de este módulo:
 //! no se copió nada de gdb ni de otro stub (D-011).
+//!
+//! El canal es el puerto serie o el transporte de modo usuario
+//! (`super::canal_*`). Por el transporte no se esperan acuses (ya entrega sin
+//! pérdidas) y, con la máquina en marcha, los paquetes los contesta
+//! `en_marcha` desde la llamada del transporte.
 
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::consola;
 use crate::cpu::MarcoInterrupcion;
 use crate::cpu::percpu;
 use crate::cpu::registros;
 
 use super::puntos::{self, TipoHardware};
+use super::transporte;
 use super::{Accion, BASE_NUCLEO, ESPERA_NS, Plazo, Razon, Salida, Segundos, esperar_tsc, espera_sin_serie, marco_de};
 
 /// Largo máximo de un paquete (datos sin `$`, `#` ni suma).
@@ -46,7 +51,9 @@ struct Buferes {
 struct Almacen(UnsafeCell<Buferes>);
 
 // SEGURIDAD: solo la CPU que tiene la parada (`SESION`) entra a `atender`, y
-// las demás están en pausa o esperando la parada; nunca hay dos usuarios.
+// las demás están en pausa, esperando la parada o corriendo sin tocar esto
+// (parada por el transporte); `en_marcha` solo corre sin parada y una parada
+// espera a que termine. Nunca hay dos usuarios.
 unsafe impl Sync for Almacen {}
 
 static BUFERES: Almacen =
@@ -92,6 +99,13 @@ impl Respuesta<'_> {
         }
     }
 
+    /// Un registro de `bytes` bytes que no se conoce (`xx` por byte).
+    fn no_disponible(&mut self, bytes: usize) {
+        for _ in 0..bytes {
+            self.texto("xx");
+        }
+    }
+
     /// Número en hexadecimal sin ceros a la izquierda.
     fn hex_numero(&mut self, valor: u64) {
         let mut cifras = [0u8; 16];
@@ -123,7 +137,7 @@ fn recibir_byte() -> Option<u8> {
     if let Some(byte) = unsafe { (*(&raw mut DEVUELTO)).take() } {
         return Some(byte);
     }
-    consola::serie_recibir()
+    super::canal_recibir()
 }
 
 fn devolver_byte(byte: u8) {
@@ -140,17 +154,22 @@ fn valor_hex(byte: u8) -> Option<u8> {
     }
 }
 
-/// Lo que llegó por el serie.
+/// Lo que llegó por el canal.
 enum Recibido {
     Paquete(usize),
     Interrupcion,
     Plazo,
+    /// El transporte de modo usuario se perdió en medio de la parada.
+    Perdido,
 }
 
 /// Espera un paquete válido (acusa `+`; a uno dañado, `-`).
 fn recibir_paquete(entrada: &mut [u8; LARGO_PAQUETE], plazo: &Plazo) -> Recibido {
     loop {
         let Some(byte) = recibir_byte() else {
+            if super::canal_perdido() {
+                return Recibido::Perdido;
+            }
             if plazo.vencido() {
                 return Recibido::Plazo;
             }
@@ -167,6 +186,9 @@ fn recibir_paquete(entrada: &mut [u8; LARGO_PAQUETE], plazo: &Plazo) -> Recibido
         let mut desbordado = false;
         loop {
             let Some(byte) = recibir_byte() else {
+                if super::canal_perdido() {
+                    return Recibido::Perdido;
+                }
                 registros::pausa();
                 continue;
             };
@@ -187,6 +209,9 @@ fn recibir_paquete(entrada: &mut [u8; LARGO_PAQUETE], plazo: &Plazo) -> Recibido
                 if let Some(byte) = recibir_byte() {
                     break byte;
                 }
+                if super::canal_perdido() {
+                    return Recibido::Perdido;
+                }
                 registros::pausa();
             };
         }
@@ -195,10 +220,10 @@ fn recibir_paquete(entrada: &mut [u8; LARGO_PAQUETE], plazo: &Plazo) -> Recibido
             _ => None,
         };
         if recibida == Some(suma) && !desbordado {
-            consola::serie_enviar_crudo(b"+");
+            super::canal_enviar(b"+");
             return Recibido::Paquete(largo);
         }
-        consola::serie_enviar_crudo(b"-");
+        super::canal_enviar(b"-");
     }
 }
 
@@ -208,10 +233,16 @@ fn enviar_paquete(datos: &[u8]) {
     let mut cola = [b'#', 0, 0];
     cola[1] = b"0123456789abcdef"[usize::from(suma >> 4)];
     cola[2] = b"0123456789abcdef"[usize::from(suma & 0xF)];
+    if super::canal_sin_acuses() {
+        super::canal_enviar(b"$");
+        super::canal_enviar(datos);
+        super::canal_enviar(&cola);
+        return;
+    }
     for _ in 0..3 {
-        consola::serie_enviar_crudo(b"$");
-        consola::serie_enviar_crudo(datos);
-        consola::serie_enviar_crudo(&cola);
+        super::canal_enviar(b"$");
+        super::canal_enviar(datos);
+        super::canal_enviar(&cola);
         let plazo = Plazo::nuevo(ESPERA_ACUSE_NS);
         loop {
             match recibir_byte() {
@@ -233,7 +264,9 @@ fn respuesta_de_parada(r: &mut Respuesta<'_>, razon: Razon, yo: usize) {
     r.limpiar();
     r.byte(b'T');
     r.hex_byte(match razon {
-        Razon::PedidaPorSerie | Razon::Arranque => 2,
+        Razon::PedidaPorSerie | Razon::PedidaPorTransporte | Razon::Arranque => 2,
+        Razon::EnMarcha => 0,
+        Razon::Caida => 11,
         _ => 5,
     });
     match razon {
@@ -288,9 +321,30 @@ fn registro(marco: &MarcoInterrupcion, n: usize) -> Option<(u64, usize)> {
     Some((valor, 8))
 }
 
+/// Cambia el `rip` al que vuelve la CPU de la parada. Con la pila sombra del
+/// núcleo encendida, el `iretq` de la parada compara el rip del marco con el
+/// que guardó el procesador en la pila sombra: `cambiar_rip_de_marco` cambia
+/// los dos. Lo hace la misma CPU de la parada, dentro de su excepción (el
+/// marco es suyo y su pila sombra está debajo de la de la excepción). En la
+/// sesión que sigue a una caída el marco es una copia y la máquina no sigue:
+/// solo se cambia la copia.
+fn cambiar_rip(s: &mut Sesion<'_>, direccion: u64) {
+    if matches!(s.razon, Razon::Caida) {
+        s.marco.rip = direccion;
+    } else {
+        crate::cpu::pila_sombra::cambiar_rip_de_marco(s.marco, direccion);
+    }
+}
+
 /// Cambia el registro `n` de la CPU de la parada. Los selectores y los bits
-/// de RFLAGS que no elige un programa no se cambian.
-fn poner_registro(marco: &mut MarcoInterrupcion, n: usize, valor: u64) -> bool {
+/// de RFLAGS que no elige un programa no se cambian; `rip` pasa por
+/// `cambiar_rip` (pila sombra).
+fn poner_registro(s: &mut Sesion<'_>, n: usize, valor: u64) -> bool {
+    if n == 16 {
+        cambiar_rip(s, valor);
+        return true;
+    }
+    let marco = &mut *s.marco;
     let destino = match n {
         0 => &mut marco.rax,
         1 => &mut marco.rbx,
@@ -308,7 +362,6 @@ fn poner_registro(marco: &mut MarcoInterrupcion, n: usize, valor: u64) -> bool {
         13 => &mut marco.r13,
         14 => &mut marco.r14,
         15 => &mut marco.r15,
-        16 => &mut marco.rip,
         17 => {
             let cambiables = crate::cpu::interrupciones::BANDERAS_USUARIO;
             marco.rflags = (marco.rflags & !cambiables) | (valor & cambiables);
@@ -408,30 +461,59 @@ impl Write for SalidaRemota<'_, '_> {
     }
 }
 
+/// gdb se despidió o el transporte se conectó o desconectó: la próxima
+/// parada no manda la respuesta de parada sin que la pidan.
+pub(super) fn olvidar_conexion() {
+    CONECTADO.store(false, Ordering::Relaxed);
+}
+
+/// Estado de quien contesta: la CPU de la parada con su marco, o la CPU que
+/// atiende con la máquina en marcha y su instantánea.
+struct Sesion<'m> {
+    yo: usize,
+    marco: &'m mut MarcoInterrupcion,
+    razon: Razon,
+    /// CPU cuyos registros pidió gdb (`Hg`).
+    cpu_registros: usize,
+    /// No hay parada: el marco es una instantánea y no se puede seguir ni
+    /// cambiar registros.
+    en_marcha: bool,
+}
+
+/// Lo que hay que hacer después de contestar un paquete.
+enum Fin {
+    /// Mandar la respuesta armada.
+    Responder,
+    /// No se contesta (`k`, `c` con la máquina en marcha).
+    Callar,
+    /// La parada termina con esta acción (la respuesta ya salió si hacía falta).
+    Terminar(Accion),
+}
+
 /// Atiende una parada hablando con gdb.
 pub(super) fn atender(marco: &mut MarcoInterrupcion, razon: Razon, salida: &mut Salida) -> Accion {
     let yo = percpu::indice();
-    if let Some(consola) = salida.consola.as_mut() {
-        let mut pantalla = super::SoloPantalla(consola);
+    {
+        let mut pantalla = PantallaDe(salida);
         let _ = write!(pantalla, "\n=== depurador remoto: máquina detenida en la CPU {yo} — ");
         let _ = razon.describir(&mut pantalla);
         let _ = write!(pantalla, " en {:#018x} ", marco.rip);
         let _ = crate::fallos::simbolos::escribir_simbolo(&mut pantalla, marco.rip);
         let _ = pantalla.write_str(" ===\n");
     }
-    if !consola::serie_presente() {
+    if !super::canal_presente() {
         let espera = espera_sin_serie();
         salida.pantalla_fmt(format_args!("sin puerto serie gdb no puede conectarse: la máquina sigue en {}\n", Segundos(espera)));
         esperar_tsc(espera);
-        return Accion::Seguir;
+        return Accion::SinRespuesta;
     }
-    salida.pantalla("esperando a gdb por el puerto serie (target remote …)\n");
+    salida.pantalla_fmt(format_args!("esperando a gdb por {} (target remote …)\n", super::nombre_canal()));
 
     // SEGURIDAD: solo la CPU de la parada usa los búferes (ver `Almacen`).
     let buferes = unsafe { &mut *BUFERES.0.get() };
     let entrada = &mut buferes.entrada;
     let mut r = Respuesta { bytes: &mut buferes.salida, largo: 0 };
-    let mut cpu_registros = yo;
+    let mut sesion = Sesion { yo, marco, razon, cpu_registros: yo, en_marcha: false };
 
     if CONECTADO.load(Ordering::Relaxed) {
         respuesta_de_parada(&mut r, razon, yo);
@@ -449,175 +531,333 @@ pub(super) fn atender(marco: &mut MarcoInterrupcion, razon: Razon, salida: &mut 
             }
             Recibido::Plazo => {
                 salida.pantalla_fmt(format_args!("gdb no se conectó en {}: la máquina sigue\n", Segundos(ESPERA_NS.load(Ordering::Relaxed))));
-                return Accion::Seguir;
+                return Accion::SinRespuesta;
             }
+            Recibido::Perdido => return Accion::VolverAlSerie,
         };
         primera = false;
         CONECTADO.store(true, Ordering::Relaxed);
-        let datos = &entrada[..largo];
-        r.limpiar();
-        let Some((&orden, resto)) = datos.split_first() else {
-            enviar_paquete(&[]);
-            continue;
+        match responder(&entrada[..largo], &mut r, &mut sesion) {
+            Fin::Responder => enviar_paquete(&r.bytes[..r.largo]),
+            Fin::Callar => {}
+            Fin::Terminar(accion) => return accion,
+        }
+    }
+}
+
+/// Escritor solo para la pantalla de una salida.
+struct PantallaDe<'a>(&'a mut Salida);
+
+impl Write for PantallaDe<'_> {
+    fn write_str(&mut self, texto: &str) -> fmt::Result {
+        self.0.pantalla(texto);
+        Ok(())
+    }
+}
+
+/// Con la máquina en marcha: atiende los paquetes completos que hay en el
+/// anillo del transporte, contestando por él. Deja en el anillo un paquete a
+/// medias (llega el resto en el próximo intercambio) y no empieza uno si su
+/// respuesta podría no caber en la salida.
+pub(super) fn en_marcha(marco: &mut MarcoInterrupcion) {
+    let yo = percpu::indice();
+    // SEGURIDAD: con la máquina en marcha no hay parada (la llamada del
+    // transporte miró `SESION` después de marcar `ATENDIENDO`, y una parada
+    // que empiece ahora espera a que esta termine): esta CPU es la única que
+    // usa los búferes.
+    let buferes = unsafe { &mut *BUFERES.0.get() };
+    let entrada = &mut buferes.entrada;
+    let mut r = Respuesta { bytes: &mut buferes.salida, largo: 0 };
+    let mut sesion = Sesion { yo, marco, razon: Razon::EnMarcha, cpu_registros: yo, en_marcha: true };
+    let anillo = &transporte::ENTRADA;
+    loop {
+        if transporte::libre_salida() < 2 * LARGO_PAQUETE + 16 {
+            return;
+        }
+        let Some(primero) = anillo.mirar(0) else {
+            return;
         };
-        match orden {
-            b'?' => respuesta_de_parada(&mut r, razon, yo),
-            b'g' => match if cpu_registros == yo { Some(&*marco) } else { marco_de(cpu_registros) } {
+        match primero {
+            super::CTRL_C => {
+                anillo.descartar(1);
+                if transporte::pedir_parada_remota().is_none() {
+                    // Con una sola CPU no hay quien corra el transporte
+                    // mientras ella esté detenida.
+                    r.limpiar();
+                    r.byte(b'O');
+                    let _ = EnHex(&mut r).write_str(
+                        "depurador: Ctrl-C sin efecto: no hay otra CPU en línea que corra el transporte mientras esta se detiene\n",
+                    );
+                    enviar_paquete(&r.bytes[..r.largo]);
+                }
+                continue;
+            }
+            b'$' => {}
+            _ => {
+                // Acuses de gdb y lo que no es un paquete.
+                anillo.descartar(1);
+                continue;
+            }
+        }
+        // Busca el `#` y las dos cifras de la suma.
+        let ocupado = anillo.ocupado();
+        let Some(numeral) = (1..ocupado).find(|&i| anillo.mirar(i) == Some(b'#')) else {
+            if ocupado >= LARGO_PAQUETE + 4 {
+                // Un paquete que no termina nunca: se descarta.
+                anillo.descartar(ocupado);
+                transporte::enviar(b"-");
+            }
+            return;
+        };
+        if numeral + 2 >= ocupado {
+            return;
+        }
+        let largo = numeral - 1;
+        let mut suma: u8 = 0;
+        let mut desbordado = false;
+        for i in 0..largo {
+            let byte = anillo.mirar(1 + i).unwrap_or(0);
+            suma = suma.wrapping_add(byte);
+            if i < LARGO_PAQUETE {
+                entrada[i] = byte;
+            } else {
+                desbordado = true;
+            }
+        }
+        let recibida = match (anillo.mirar(numeral + 1).and_then(valor_hex), anillo.mirar(numeral + 2).and_then(valor_hex)) {
+            (Some(alto), Some(bajo)) => Some((alto << 4) | bajo),
+            _ => None,
+        };
+        anillo.descartar(numeral + 3);
+        if recibida != Some(suma) || desbordado {
+            transporte::enviar(b"-");
+            continue;
+        }
+        transporte::enviar(b"+");
+        CONECTADO.store(true, Ordering::Relaxed);
+        let largo = largo.min(LARGO_PAQUETE);
+        match responder(&entrada[..largo], &mut r, &mut sesion) {
+            Fin::Responder => enviar_paquete(&r.bytes[..r.largo]),
+            Fin::Callar | Fin::Terminar(_) => {}
+        }
+    }
+}
+
+/// Contesta un paquete. Deja la respuesta en `r`.
+fn responder(datos: &[u8], r: &mut Respuesta<'_>, s: &mut Sesion<'_>) -> Fin {
+    let yo = s.yo;
+    r.limpiar();
+    let Some((&orden, resto)) = datos.split_first() else {
+        return Fin::Responder;
+    };
+    match orden {
+        b'?' => respuesta_de_parada(r, s.razon, yo),
+        b'g' => {
+            let origen = if s.cpu_registros == yo { Some(&*s.marco) } else { marco_de(s.cpu_registros) };
+            match origen {
                 Some(origen) => {
                     for n in 0..REGISTROS {
                         if let Some((valor, bytes)) = registro(origen, n) {
-                            r.hex_valor(valor, bytes);
+                            if s.en_marcha && s.cpu_registros == yo && !de_instantanea(n) {
+                                r.no_disponible(bytes);
+                            } else {
+                                r.hex_valor(valor, bytes);
+                            }
+                        }
+                    }
+                }
+                // Con la máquina en marcha las demás CPU siguen corriendo:
+                // sus registros no están disponibles.
+                None if s.en_marcha || super::parada_parcial() => {
+                    for n in 0..REGISTROS {
+                        if let Some((_, bytes)) = registro(&*s.marco, n) {
+                            r.no_disponible(bytes);
                         }
                     }
                 }
                 None => r.texto("E01"),
-            },
-            b'G' => {
-                if cpu_registros != yo {
-                    r.texto("E01");
-                } else {
-                    let mut i = 0;
-                    for n in 0..REGISTROS {
-                        let Some((_, bytes)) = registro(marco, n) else { break };
-                        let Some(valor) = leer_valor(resto, &mut i, bytes) else { break };
-                        poner_registro(marco, n, valor);
+            }
+        }
+        b'G' => {
+            if s.cpu_registros != yo || s.en_marcha {
+                r.texto("E01");
+            } else {
+                let mut i = 0;
+                for n in 0..REGISTROS {
+                    let Some((_, bytes)) = registro(s.marco, n) else { break };
+                    let Some(valor) = leer_valor(resto, &mut i, bytes) else { break };
+                    poner_registro(s, n, valor);
+                }
+                r.texto("OK");
+            }
+        }
+        b'p' => {
+            let mut i = 0;
+            let origen = if s.cpu_registros == yo { Some(&*s.marco) } else { marco_de(s.cpu_registros) };
+            match (leer_numero(resto, &mut i), origen) {
+                (Some(n), Some(origen)) => match registro(origen, n as usize) {
+                    Some((_, bytes)) if s.en_marcha && s.cpu_registros == yo && !de_instantanea(n as usize) => {
+                        r.no_disponible(bytes)
                     }
-                    r.texto("OK");
-                }
+                    Some((valor, bytes)) => r.hex_valor(valor, bytes),
+                    None => r.texto("E01"),
+                },
+                _ => r.texto("E01"),
             }
-            b'p' => {
-                let mut i = 0;
-                let origen = if cpu_registros == yo { Some(&*marco) } else { marco_de(cpu_registros) };
-                match (leer_numero(resto, &mut i), origen) {
-                    (Some(n), Some(origen)) => match registro(origen, n as usize) {
-                        Some((valor, bytes)) => r.hex_valor(valor, bytes),
-                        None => r.texto("E01"),
-                    },
-                    _ => r.texto("E01"),
+        }
+        b'P' => {
+            let mut i = 0;
+            let n = leer_numero(resto, &mut i);
+            let correcto = esperar(resto, &mut i, b'=').is_some();
+            match (n, correcto, s.cpu_registros == yo && !s.en_marcha) {
+                (Some(n), true, true) => {
+                    let bytes = registro(s.marco, n as usize).map_or(8, |(_, bytes)| bytes);
+                    match leer_valor(resto, &mut i, bytes) {
+                        Some(valor) if poner_registro(s, n as usize, valor) => r.texto("OK"),
+                        _ => r.texto("E01"),
+                    }
                 }
+                _ => r.texto("E01"),
             }
-            b'P' => {
-                let mut i = 0;
-                let n = leer_numero(resto, &mut i);
-                let correcto = esperar(resto, &mut i, b'=').is_some();
-                match (n, correcto, cpu_registros == yo) {
-                    (Some(n), true, true) => {
-                        let bytes = registro(marco, n as usize).map_or(8, |(_, bytes)| bytes);
-                        match leer_valor(resto, &mut i, bytes) {
-                            Some(valor) if poner_registro(marco, n as usize, valor) => r.texto("OK"),
-                            _ => r.texto("E01"),
+        }
+        b'm' => {
+            let mut i = 0;
+            let direccion = leer_numero(resto, &mut i);
+            let _ = esperar(resto, &mut i, b',');
+            let largo = leer_numero(resto, &mut i);
+            match (direccion, largo) {
+                (Some(direccion), Some(largo)) => {
+                    let largo = (largo as usize).min(MAXIMO_LECTURA);
+                    let mut trozo = [0u8; 256];
+                    let mut hecho = 0usize;
+                    while hecho < largo {
+                        let cuantos = (largo - hecho).min(trozo.len());
+                        let leidos = puntos::leer_memoria(direccion.wrapping_add(hecho as u64), &mut trozo[..cuantos]);
+                        for &byte in trozo[..leidos].iter() {
+                            r.hex_byte(byte);
+                        }
+                        hecho += leidos;
+                        if leidos < cuantos {
+                            break;
                         }
                     }
-                    _ => r.texto("E01"),
-                }
-            }
-            b'm' => {
-                let mut i = 0;
-                let direccion = leer_numero(resto, &mut i);
-                let _ = esperar(resto, &mut i, b',');
-                let largo = leer_numero(resto, &mut i);
-                match (direccion, largo) {
-                    (Some(direccion), Some(largo)) => {
-                        let largo = (largo as usize).min(MAXIMO_LECTURA);
-                        let mut trozo = [0u8; 256];
-                        let mut hecho = 0usize;
-                        while hecho < largo {
-                            let cuantos = (largo - hecho).min(trozo.len());
-                            let leidos = puntos::leer_memoria(direccion.wrapping_add(hecho as u64), &mut trozo[..cuantos]);
-                            for &byte in trozo[..leidos].iter() {
-                                r.hex_byte(byte);
-                            }
-                            hecho += leidos;
-                            if leidos < cuantos {
-                                break;
-                            }
-                        }
-                        if hecho == 0 && largo > 0 {
-                            r.limpiar();
-                            r.texto("E14");
-                        }
+                    if hecho == 0 && largo > 0 {
+                        r.limpiar();
+                        r.texto("E14");
                     }
-                    _ => r.texto("E01"),
                 }
+                _ => r.texto("E01"),
             }
-            b'M' => {
-                let mut i = 0;
-                let direccion = leer_numero(resto, &mut i);
-                let _ = esperar(resto, &mut i, b',');
-                let largo = leer_numero(resto, &mut i);
-                let correcto = esperar(resto, &mut i, b':').is_some();
-                match (direccion, largo, correcto) {
-                    (Some(direccion), Some(largo), true) => {
-                        let mut escritos = 0u64;
-                        let mut bien = true;
-                        while escritos < largo {
-                            let Some(valor) = leer_valor(resto, &mut i, 1) else {
-                                bien = false;
-                                break;
-                            };
-                            if puntos::escribir_memoria(direccion.wrapping_add(escritos), &[valor as u8]) != 1 {
-                                bien = false;
-                                break;
-                            }
-                            escritos += 1;
+        }
+        b'M' => {
+            let mut i = 0;
+            let direccion = leer_numero(resto, &mut i);
+            let _ = esperar(resto, &mut i, b',');
+            let largo = leer_numero(resto, &mut i);
+            let correcto = esperar(resto, &mut i, b':').is_some();
+            match (direccion, largo, correcto) {
+                (Some(direccion), Some(largo), true) => {
+                    let mut escritos = 0u64;
+                    let mut bien = true;
+                    while escritos < largo {
+                        let Some(valor) = leer_valor(resto, &mut i, 1) else {
+                            bien = false;
+                            break;
+                        };
+                        if puntos::escribir_memoria(direccion.wrapping_add(escritos), &[valor as u8]) != 1 {
+                            bien = false;
+                            break;
                         }
-                        r.texto(if bien { "OK" } else { "E14" });
+                        escritos += 1;
                     }
-                    _ => r.texto("E01"),
+                    if s.en_marcha && escritos > 0 {
+                        // Puede haber sido código: las demás CPU serializan.
+                        super::sincronizar_puntos();
+                    }
+                    r.texto(if bien { "OK" } else { "E14" });
                 }
+                _ => r.texto("E01"),
             }
-            b'c' | b's' => {
-                let mut i = 0;
-                if let Some(direccion) = leer_numero(resto, &mut i) {
-                    crate::cpu::pila_sombra::cambiar_rip_de_marco(marco, direccion);
+        }
+        b'c' | b's' if s.en_marcha => {
+            // No hay parada que seguir: con `c` gdb espera la próxima parada
+            // (un punto o Ctrl-C); una CPU que corre no puede dar un paso.
+            if orden == b'c' {
+                return Fin::Callar;
+            }
+            r.texto("E01");
+        }
+        b'c' | b's' => {
+            let mut i = 0;
+            if let Some(direccion) = leer_numero(resto, &mut i) {
+                cambiar_rip(s, direccion);
+            }
+            return Fin::Terminar(if orden == b'c' { Accion::Seguir } else { Accion::Paso });
+        }
+        b'D' => {
+            puntos::quitar_todos();
+            if s.en_marcha {
+                super::sincronizar_puntos();
+            }
+            CONECTADO.store(false, Ordering::Relaxed);
+            enviar_paquete(b"OK");
+            return Fin::Terminar(Accion::Seguir);
+        }
+        b'k' => {
+            puntos::quitar_todos();
+            if s.en_marcha {
+                super::sincronizar_puntos();
+            }
+            CONECTADO.store(false, Ordering::Relaxed);
+            return Fin::Terminar(Accion::Seguir);
+        }
+        b'H' => {
+            if let Some((&tipo, hilo)) = resto.split_first() {
+                match cpu_de_hilo(hilo, yo) {
+                    Some(cpu) => {
+                        if tipo == b'g' {
+                            s.cpu_registros = cpu;
+                        }
+                        r.texto("OK");
+                    }
+                    None => r.texto("E01"),
                 }
-                return if orden == b'c' { Accion::Seguir } else { Accion::Paso };
+            } else {
+                r.texto("E01");
             }
-            b'D' => {
+        }
+        b'T' => match cpu_de_hilo(resto, yo) {
+            Some(cpu) if percpu::de(cpu).is_some_and(|d| d.en_linea()) || cpu == yo => r.texto("OK"),
+            _ => r.texto("E01"),
+        },
+        b'Z' | b'z' => {
+            punto(r, orden == b'Z', resto);
+            if s.en_marcha {
+                super::sincronizar_puntos();
+            }
+        }
+        b'q' => consulta(r, resto, s),
+        b'v' => {
+            if resto == b"Kill" || resto.starts_with(b"Kill;") {
                 puntos::quitar_todos();
+                if s.en_marcha {
+                    super::sincronizar_puntos();
+                }
                 CONECTADO.store(false, Ordering::Relaxed);
                 enviar_paquete(b"OK");
-                return Accion::Seguir;
+                return Fin::Terminar(Accion::Seguir);
             }
-            b'k' => {
-                puntos::quitar_todos();
-                CONECTADO.store(false, Ordering::Relaxed);
-                return Accion::Seguir;
-            }
-            b'H' => {
-                if let Some((&tipo, hilo)) = resto.split_first() {
-                    match cpu_de_hilo(hilo, yo) {
-                        Some(cpu) => {
-                            if tipo == b'g' {
-                                cpu_registros = cpu;
-                            }
-                            r.texto("OK");
-                        }
-                        None => r.texto("E01"),
-                    }
-                } else {
-                    r.texto("E01");
-                }
-            }
-            b'T' => match cpu_de_hilo(resto, yo) {
-                Some(cpu) if percpu::de(cpu).is_some_and(|d| d.en_linea()) || cpu == yo => r.texto("OK"),
-                _ => r.texto("E01"),
-            },
-            b'Z' | b'z' => punto(&mut r, orden == b'Z', resto),
-            b'q' => consulta(&mut r, resto, yo, marco),
-            b'v' => {
-                if resto == b"Kill" || resto.starts_with(b"Kill;") {
-                    puntos::quitar_todos();
-                    CONECTADO.store(false, Ordering::Relaxed);
-                    enviar_paquete(b"OK");
-                    return Accion::Seguir;
-                }
-                // vCont y los demás: sin soporte (gdb usa c y s).
-            }
-            _ => {}
+            // vCont y los demás: sin soporte (gdb usa c y s).
         }
-        enviar_paquete(&r.bytes[..r.largo]);
+        _ => {}
     }
+    Fin::Responder
+}
+
+/// Registros que trae de verdad la instantánea de la máquina en marcha: rbp,
+/// rsp, rip, eflags, cs y ss.
+fn de_instantanea(n: usize) -> bool {
+    matches!(n, 6 | 7 | 16 | 17 | 18 | 19)
 }
 
 /// `Z`/`z`: pone o quita un punto. Tipos 0 software, 1 ejecución, 2
@@ -654,7 +894,8 @@ fn punto(r: &mut Respuesta<'_>, poner: bool, datos: &[u8]) {
 }
 
 /// Consultas `q…`.
-fn consulta(r: &mut Respuesta<'_>, datos: &[u8], yo: usize, marco: &mut MarcoInterrupcion) {
+fn consulta(r: &mut Respuesta<'_>, datos: &[u8], s: &mut Sesion<'_>) {
+    let yo = s.yo;
     if datos.starts_with(b"Supported") {
         r.texto("PacketSize=");
         r.hex_numero(LARGO_PAQUETE as u64);
@@ -681,8 +922,12 @@ fn consulta(r: &mut Respuesta<'_>, datos: &[u8], yo: usize, marco: &mut MarcoInt
         r.byte(b'l');
     } else if let Some(hilo) = datos.strip_prefix(b"ThreadExtraInfo,") {
         if let Some(cpu) = cpu_de_hilo(hilo, yo) {
-            let estado = if cpu == yo {
+            let estado = if cpu == yo && s.en_marcha {
+                "(atiende el transporte; registros de este momento)"
+            } else if cpu == yo {
                 "(con la parada)"
+            } else if s.en_marcha || super::parada_parcial() {
+                "(corriendo)"
             } else if crate::cpu::ipi::esta_en_pausa(cpu) {
                 "(en pausa)"
             } else {
@@ -724,7 +969,7 @@ fn consulta(r: &mut Respuesta<'_>, datos: &[u8], yo: usize, marco: &mut MarcoInt
         }
         let texto = core::str::from_utf8(&orden[..largo]).unwrap_or("");
         let mut salida = SalidaRemota { r: &mut *r, texto: [0; 256], largo: 0 };
-        if super::monitor::ejecutar(texto, marco, &mut salida).is_some() {
+        if super::monitor::ejecutar(texto, s.marco, &mut salida).is_some() {
             let _ = salida.write_str("c, s y gdb se piden con las órdenes de gdb (continue, stepi)\n");
         }
         salida.vaciar();

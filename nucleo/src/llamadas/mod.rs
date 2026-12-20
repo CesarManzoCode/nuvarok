@@ -9,6 +9,7 @@
 pub mod aparatos;
 pub mod avisos;
 pub mod comunicacion;
+pub mod depuracion;
 pub mod despacho;
 pub mod efi;
 pub mod energia;
