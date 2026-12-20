@@ -12,8 +12,11 @@ Todas las piezas del núcleo están escritas, integradas en `nucleo/src/main.rs`
 y compiladas en `imagen/nuvarok.img`. Primera prueba en la máquina real de
 César (2026-12-19): el cargador se congeló al salir de los servicios de
 arranque (E-006). Segunda prueba: el congelamiento está dentro de
-`ExitBootServices`, que no vuelve. La imagen actual pide toda la memoria propia
-del cargador como `LoaderData` en lugar de tipos propios; falta probarla.
+`ExitBootServices`, que no vuelve. Con toda la memoria propia del cargador
+pedida como `LoaderData`, la tercera prueba pasó `ExitBootServices` y el núcleo
+arrancó, y se detuvo con un fallo de página al copiar el trampolín, cuya página
+no estaba en el mapa directo (E-007). La imagen actual entrega esa página como
+`DatosArranque`; falta probarla.
 
 ## Hecho
 
@@ -24,7 +27,7 @@ del cargador como `LoaderData` en lugar de tipos propios; falta probarla.
 - Investigación de turnos (I-010), comunicación y modo huésped (I-011), aparatos e IOMMU (I-012), energía (I-013), fallos y mediciones (I-014).
 - Todas las piezas de la base con su declaración: cargador, procesador, sincronización, memoria (física, del núcleo, objetos, espacios, fallos de página, paginador, presión), relojes, ACPI con intérprete AML, consola, registro, azar, tareas y planificador, objetos y comunicación, avisos y modo huésped, llamadas y su despacho, aparatos con IOMMU, energía, virtualización, fallos, mediciones, carga de programas.
 - Biblioteca de usuario y el primer programa `inicio`, que ejercita y muestra en pantalla cada mecanismo.
-- Errores registrados de esta etapa: E-003, E-004, E-005, E-006.
+- Errores registrados de esta etapa: E-003, E-004, E-005, E-006, E-007.
 - Esqueleto: espacio de trabajo de Cargo (`comun`, `arranque`, `nucleo`,
   `usuario/biblioteca`, `usuario/inicio`), guion de enlace del núcleo,
   `construir.sh` (genera `imagen/nuvarok.img`), contrato de arranque
