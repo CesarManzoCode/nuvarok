@@ -107,6 +107,20 @@ su código ([D-035](../decisiones/D-035.md)).
   el recurso `ErroresHardware` antes de leer nada de usuario, y
   `AparatoErrores` (251; aparato con `LEER`, puerto con `ESCRIBIR`).
   Detalle en las declaraciones `errores` y `aparatos`.
+- `depuracion.rs`: `DepuracionConectar` (258; recurso, modo →
+  manija `TransporteDepuracion`, tipo de objeto 23) exige el recurso
+  `Depuracion` (17) antes de todo; modo `modo_depurador::MONITOR` o `GDB`
+  (otro: `ArgumentoInvalido`); un solo transporte (`YaExiste`); tras una
+  caída del núcleo, `EstadoIncorrecto`. Si agregar la manija falla, suelta el
+  transporte. `DepuracionIntercambiar` (259; transporte con `LEER` y
+  `ESCRIBIR`, entrada, salida, espera en ns): bytes escritos en la salida en
+  `rax` y bytes de entrada tomados en `rdx`; copia la entrada al núcleo y
+  reserva la salida antes de entrar a la parte sin interrupciones del
+  depurador, y copia la salida a usuario después, sin nada tomado; a lo más
+  `MAX_INTERCAMBIO_DEPURACION` (8192) bytes por sentido y 100 ms de espera;
+  dos llamadas a la vez: `DebeEsperar`; un transporte que ya no es el
+  conectado: `ParCerrado`. Lo que pasa con los bytes: declaración
+  `depurador`.
 
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
@@ -139,4 +153,4 @@ contratos.
 fuera de la tabla) y muestra en pantalla lo que devuelve cada una y la cuenta
 de llamadas por CPU.
 
-Fecha de esta declaración: 2026-12-19.
+Fecha de esta declaración: 2026-12-19; transporte del depurador (258, 259) agregado el 2026-12-20.

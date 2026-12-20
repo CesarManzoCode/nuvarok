@@ -5,6 +5,7 @@ pub mod aparatos;
 pub mod arranque;
 pub mod avisos;
 pub mod comunicacion;
+pub mod depuracion_red;
 pub mod dinamico;
 pub mod disco;
 pub mod efi;

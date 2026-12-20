@@ -39,7 +39,11 @@ colgar la máquina en silencio ([D-035](../decisiones/D-035.md)).
   todavía vale 0, supone 3 GHz. El tiempo en que el depurador del núcleo tuvo
   la máquina detenida no cuenta: `contar_parada()` (lo llama `depurador` al
   reanudar) sube un contador y toda espera que lo ve cambiar empieza su plazo
-  de nuevo.
+  de nuevo. Mientras dura una parada parcial del depurador (por su transporte
+  de modo usuario: solo una CPU detenida, `depurador::parada_parcial()`), el
+  plazo no corre: esperar un candado de la CPU detenida no es un bloqueo, y si
+  la parada no avanza el depurador la pasa al serie (declaración
+  `depurador`).
 - La dueña vale `u32::MAX` mientras GS no esté listo (antes de
   `cpu::iniciar_bsp_temprano`).
 

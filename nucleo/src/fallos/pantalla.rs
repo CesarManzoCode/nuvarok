@@ -174,7 +174,7 @@ impl Write for Salida {
 type Bloque = fn(&Datos, &mut Salida) -> fmt::Result;
 
 /// Los bloques en orden, con su nombre para el aviso de bloque fallido.
-pub const BLOQUES: [(&str, Bloque); 22] = [
+pub const BLOQUES: [(&str, Bloque); 23] = [
     ("parar las demás CPU", parar_cpus),
     ("tomar consola y registro", tomar_consola),
     ("registrar la causa", registrar_causa),
@@ -194,6 +194,7 @@ pub const BLOQUES: [(&str, Bloque); 22] = [
     ("memoria", memoria),
     ("tiempo", tiempo),
     ("contaminación", contaminacion_previa),
+    ("depurador", depurador),
     ("trazas", trazas),
     ("registro", registro),
     ("pie", pie),
@@ -718,6 +719,13 @@ fn contaminacion_previa(_: &Datos, s: &mut Salida) -> fmt::Result {
         }
     }
     Ok(())
+}
+
+/// Si había un transporte del depurador en modo usuario, dice que quedó
+/// caído y que el depurador vuelve al puerto serie.
+fn depurador(_: &Datos, s: &mut Salida) -> fmt::Result {
+    s.bloque(2);
+    crate::depurador::escribir_caida(s)
 }
 
 fn trazas(d: &Datos, s: &mut Salida) -> fmt::Result {

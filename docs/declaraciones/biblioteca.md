@@ -195,6 +195,13 @@ núcleo: `estadisticas_listar`, `estadisticas_leer` (`Valor`: `Nada`,
 `DebeEsperar` (cediendo) y agrandan el búfer ante `BuferChico`. En `llamada`:
 `estadisticas_listar` y `estadisticas_leer`. Ver [estadisticas](estadisticas.md).
 
+### Transporte del depurador
+`Recurso::depuracion_conectar(modo) -> TransporteDepuracion` (pide un recurso
+`Depuracion`) y `TransporteDepuracion::intercambiar(entrada, salida,
+espera_ns) -> (bytes de salida, bytes de entrada tomados)`; tipo de objeto 23
+en `tipo_desde_u32`. En `llamada`: `depuracion_conectar` y
+`depuracion_intercambiar`. Ver [depurador](depurador.md).
+
 ### `consola`, `canal`, `puerto`
 - `consola`: `escribir`, `print!`, `println!`, `eprint!`, `eprintln!` (los de
   error salen en rojo), colores ANSI. El texto con formato se arma en un búfer

@@ -39,12 +39,16 @@ ciegas. Investigación base: [I-014](../investigacion/externa/I-014.md).
   código de error decodificado, dirección y región, registros, bytes en `rip`,
   pila y cadena de llamadas con símbolos del ELF del programa si lo registró
   (`Proceso::simbolos()`). El sistema sigue.
-- La pantalla tiene 22 bloques en orden de utilidad: parar las demás CPU, tomar
+- La pantalla tiene 23 bloques en orden de utilidad: parar las demás CPU, tomar
   consola y registro, registrar la causa, limpiar, título, qué pasó, código de
   error, dirección (CR2) y su región, dónde (símbolo), quién (CPU, hilo,
   proceso), cadena de llamadas, registros, bytes en `rip`, pila, candados, otras
-  CPU, memoria, tiempo, lo que pasó antes (contaminación), trazas y últimas
-  líneas del registro. Lo que no cabe en la pantalla (dejando dos filas de
+  CPU, memoria, tiempo, lo que pasó antes (contaminación), depurador (si había
+  un transporte del depurador en modo usuario: que quedó caído y que el
+  depurador vuelve al serie; `depurador::escribir_caida`), trazas y últimas
+  líneas del registro. Al terminar los bloques llama una vez a
+  `depurador::tras_caida` (sesión por el serie sobre el marco del fallo si el
+  depurador estaba activo). Lo que no cabe en la pantalla (dejando dos filas de
   reserva para el pie) va solo al serie, nunca se pierde.
 - **Fallo dentro del fallo**: nivel 1, la pantalla completa; nivel 2, un bloque
   que falla se omite con un aviso en pantalla y una línea mínima por el serie y

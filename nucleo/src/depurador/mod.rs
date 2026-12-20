@@ -19,11 +19,25 @@
 //! puntos de hardware. Dentro de una parada no se toma ningún candado salvo
 //! la consola con espera acotada, y no se escribe en el registro: lo que hay
 //! que contar se informa después desde el temporizador de sondeo.
+//!
+//! # El transporte de modo usuario
+//! Un programa privilegiado puede conectarse como transporte del depurador
+//! (`transporte`, I-030): los mismos bytes del monitor o de gdb pasan por él,
+//! sin quitar el serie. Con la máquina en marcha la llamada del transporte
+//! atiende los paquetes (`atender_en_marcha`). Una parada que empieza con el
+//! transporte vivo es **parcial**: solo se detiene la CPU que paró y las
+//! demás siguen corriendo para que el programa pueda pasar los bytes; la CPU
+//! detenida atiende el protocolo por el anillo del transporte (`CANAL`). Si
+//! el programa deja de dar señal de vida, la parada vuelve al serie como
+//! siempre (pausa a las demás) y lo dice en pantalla. Si el núcleo cae, el
+//! transporte queda caído y, con el depurador activo, la pantalla de fallo
+//! termina en una sesión por el serie (`tras_caida`).
 
 mod gdb;
 mod monitor;
 mod prueba;
 mod puntos;
+pub(crate) mod transporte;
 
 pub use prueba::probar;
 
@@ -74,6 +88,18 @@ static MARCOS: PorCpu<AtomicPtr<MarcoInterrupcion>> =
 static PEDIDA: PorCpu<AtomicU8> = PorCpu([const { AtomicU8::new(0) }; MAX_CPUS]);
 const PEDIDA_SERIE: u8 = 1;
 const PEDIDA_ARRANQUE: u8 = 2;
+/// Ctrl-C que llegó por el transporte de modo usuario.
+const PEDIDA_TRANSPORTE: u8 = 3;
+
+/// Por dónde se atiende la parada en curso (o la llamada del transporte que
+/// atiende paquetes con la máquina en marcha).
+static CANAL: AtomicU8 = AtomicU8::new(CANAL_SERIE);
+const CANAL_SERIE: u8 = 0;
+const CANAL_TRANSPORTE: u8 = 1;
+/// La parada en curso es parcial (por el transporte): las demás CPU siguen.
+static PARCIAL: AtomicBool = AtomicBool::new(false);
+/// Ya se atendió la sesión que sigue a la pantalla de fallo.
+static CAIDA_ATENDIDA: AtomicBool = AtomicBool::new(false);
 /// El huésped del hilo que corre en esta CPU tiene cargados sus propios
 /// registros de depuración (`avisos::huesped`).
 static PRESTADOS: PorCpu<AtomicBool> = PorCpu([const { AtomicBool::new(false) }; MAX_CPUS]);
@@ -112,6 +138,13 @@ static QUITADOS_INFORMADOS: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum Razon {
     /// Ctrl-C por el puerto serie.
     PedidaPorSerie,
+    /// Ctrl-C por el transporte de modo usuario.
+    PedidaPorTransporte,
+    /// No hay parada: la máquina sigue en marcha y se contesta desde la
+    /// llamada del transporte.
+    EnMarcha,
+    /// El núcleo cayó (sesión que sigue a la pantalla de fallo).
+    Caida,
     /// Opción `depurador_parar`.
     Arranque,
     /// Un `int3` que está en el código (no lo puso el depurador).
@@ -128,6 +161,9 @@ impl Razon {
     fn describir(self, w: &mut dyn Write) -> fmt::Result {
         match self {
             Razon::PedidaPorSerie => w.write_str("pedida por el puerto serie (Ctrl-C)"),
+            Razon::PedidaPorTransporte => w.write_str("pedida por el transporte de modo usuario (Ctrl-C)"),
+            Razon::EnMarcha => w.write_str("ninguna: la máquina sigue en marcha"),
+            Razon::Caida => w.write_str("el núcleo cayó (ver la pantalla de fallo)"),
             Razon::Arranque => w.write_str("pedida al arrancar (opción depurador_parar)"),
             Razon::Int3 => w.write_str("int3 en el código del núcleo"),
             Razon::Software(n) => write!(w, "punto de software {n}"),
@@ -151,6 +187,12 @@ pub(crate) enum Accion {
     Paso,
     /// Seguir la misma parada con el depurador remoto.
     CambiarAGdb,
+    /// El transporte de modo usuario se perdió en medio de la parada: sigue
+    /// por el puerto serie.
+    VolverAlSerie,
+    /// Nadie atendió la parada en el plazo (o no hay por dónde): la máquina
+    /// sigue.
+    SinRespuesta,
 }
 
 // --- Activación ------------------------------------------------------------------------------
@@ -160,9 +202,17 @@ pub fn modo() -> u32 {
     MODO.load(Ordering::Acquire)
 }
 
-/// Si el depurador está activo.
+/// Si el depurador está activo: por la opción o porque hay un transporte de
+/// modo usuario conectado.
 pub fn activo() -> bool {
-    modo() != modo_depurador::APAGADO
+    modo() != modo_depurador::APAGADO || transporte::conectado()
+}
+
+/// Si la parada en curso es parcial (por el transporte: las demás CPU
+/// siguen). Las esperas giratorias no cuentan su plazo mientras dura: una
+/// CPU que espera un candado de la detenida no es un bloqueo.
+pub fn parada_parcial() -> bool {
+    PARCIAL.load(Ordering::Acquire)
 }
 
 fn nombre_modo(modo: u32) -> &'static str {
@@ -194,10 +244,12 @@ pub fn iniciar(info: &InfoArranque) {
         _ if opciones::bandera("depurador") => modo_depurador::MONITOR,
         _ => modo_depurador::APAGADO,
     };
+    // La dirección de carga la usa también el transporte de modo usuario,
+    // que puede conectarse sin la opción.
+    BASE_NUCLEO.store(info.nucleo_virtual, Ordering::Relaxed);
     if modo == modo_depurador::APAGADO {
         return;
     }
-    BASE_NUCLEO.store(info.nucleo_virtual, Ordering::Relaxed);
     if let Some(segundos) = opciones::opcion_numero("depurador_espera") {
         ESPERA_NS.store(segundos.saturating_mul(1_000_000_000), Ordering::Relaxed);
     }
@@ -359,7 +411,7 @@ fn excepcion_bp(yo: usize, marco: &mut MarcoInterrupcion) -> bool {
     }
     if let Some(i) = puntos::software_en(direccion) {
         marco.rip = direccion;
-        if SESION.load(Ordering::Acquire) == yo || !activo() {
+        if SESION.load(Ordering::Acquire) == yo || transporte::procesando_en(yo) || !activo() {
             // Dentro de la propia parada: el punto está en código que usa el
             // depurador. Se quita y se sigue.
             puntos::quitar_software(i);
@@ -376,6 +428,7 @@ fn excepcion_bp(yo: usize, marco: &mut MarcoInterrupcion) -> bool {
     match pedida {
         PEDIDA_SERIE => parar(yo, marco, Razon::PedidaPorSerie),
         PEDIDA_ARRANQUE => parar(yo, marco, Razon::Arranque),
+        PEDIDA_TRANSPORTE => parar(yo, marco, Razon::PedidaPorTransporte),
         _ => {
             let mut byte = [0u8; 1];
             if crate::fallos::leer_memoria_nucleo(direccion, &mut byte) == 1 && byte[0] != puntos::INT3 {
@@ -385,7 +438,7 @@ fn excepcion_bp(yo: usize, marco: &mut MarcoInterrupcion) -> bool {
                 marco.rip = direccion;
                 return true;
             }
-            if SESION.load(Ordering::Acquire) == yo {
+            if SESION.load(Ordering::Acquire) == yo || transporte::procesando_en(yo) {
                 return false;
             }
             parar(yo, marco, Razon::Int3);
@@ -413,7 +466,7 @@ fn excepcion_db(yo: usize, marco: &mut MarcoInterrupcion) -> bool {
     puntos::limpiar_dr6();
     // RF: al volver no se repite un punto de ejecución en la misma instrucción.
     marco.rflags |= rflags::RF;
-    if SESION.load(Ordering::Acquire) == yo {
+    if SESION.load(Ordering::Acquire) == yo || transporte::procesando_en(yo) {
         return true;
     }
     parar(yo, marco, Razon::Hardware(disparados.trailing_zeros() as usize, dr6));
@@ -445,14 +498,32 @@ fn terminar_paso(yo: usize, marco: &mut MarcoInterrupcion, dr6: u64) -> bool {
 
 /// Salida de una parada: la consola si se pudo tomar (pantalla y, salvo con
 /// gdb, el serie); si no, solo el serie crudo.
+///
+/// En una parada por el transporte (`breve`) la consola no se retiene: las
+/// demás CPU siguen y pueden necesitarla. Cada escritura la toma un momento
+/// (hasta `ESPERA_CONSOLA_BREVE_NS`) y la suelta; con el monitor, lo escrito
+/// sale además por el transporte.
 pub(crate) struct Salida {
     consola: Option<ConsolaDepurador>,
+    breve: bool,
 }
 
+/// Espera de la consola en cada escritura de una parada por el transporte.
+const ESPERA_CONSOLA_BREVE_NS: u64 = 100_000_000;
+
 impl Salida {
+    /// Salida de una parada por el transporte.
+    fn breve() -> Salida {
+        Salida { consola: None, breve: true }
+    }
+
     /// Texto solo para la pantalla (en modo gdb el serie es del protocolo).
     pub(crate) fn pantalla(&mut self, texto: &str) {
         if let Some(consola) = self.consola.as_mut() {
+            consola.escribir_pantalla(texto);
+        } else if self.breve
+            && let Some(mut consola) = consola::tomar_para_depurador(ESPERA_CONSOLA_BREVE_NS)
+        {
             consola.escribir_pantalla(texto);
         }
     }
@@ -461,6 +532,11 @@ impl Salida {
     pub(crate) fn pantalla_fmt(&mut self, argumentos: fmt::Arguments<'_>) {
         if let Some(consola) = self.consola.as_mut() {
             let mut solo_pantalla = SoloPantalla(consola);
+            let _ = solo_pantalla.write_fmt(argumentos);
+        } else if self.breve
+            && let Some(mut consola) = consola::tomar_para_depurador(ESPERA_CONSOLA_BREVE_NS)
+        {
+            let mut solo_pantalla = SoloPantalla(&mut consola);
             let _ = solo_pantalla.write_fmt(argumentos);
         }
     }
@@ -477,6 +553,15 @@ impl Write for SoloPantalla<'_> {
 
 impl Write for Salida {
     fn write_str(&mut self, texto: &str) -> fmt::Result {
+        if self.breve {
+            if let Some(mut consola) = consola::tomar_para_depurador(ESPERA_CONSOLA_BREVE_NS) {
+                let _ = consola.write_str(texto);
+            }
+            if transporte::modo() == modo_depurador::MONITOR {
+                EscritorCanal.write_str(texto)?;
+            }
+            return Ok(());
+        }
         match self.consola.as_mut() {
             Some(consola) => consola.write_str(texto),
             None => {
@@ -501,29 +586,29 @@ fn parar(yo: usize, marco: &mut MarcoInterrupcion, razon: Razon) {
     let primera = SESION.load(Ordering::Acquire) != yo;
     if primera {
         // Otra CPU puede tener la parada: esta queda en su pausa (la NMI
-        // entra aquí también) y toma la siguiente.
-        while SESION.compare_exchange(NINGUNA, yo, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        // entra aquí también) y toma la siguiente. Mientras, atiende las
+        // llamadas remotas (con una parada por el transporte las demás CPU
+        // siguen y pueden pedirle algo).
+        while SESION.compare_exchange(NINGUNA, yo, Ordering::SeqCst, Ordering::Acquire).is_err() {
+            ipi::atender_llamadas_pendientes();
             registros::pausa();
         }
         // Ningún punto de hardware dispara mientras se atiende la parada.
         puntos::escribir_dr7(puntos::DR7_LIMPIO);
-    }
-    let consola = consola::tomar_para_depurador(if primera { ESPERA_CONSOLA_NS } else { 0 });
-    if primera {
-        SIN_PAUSA.store(ipi::pausar_las_demas(), Ordering::Relaxed);
+        // Una llamada del transporte que atiende paquetes en otra CPU termina
+        // antes de que esta use el canal.
+        transporte::esperar_llamada_en_curso(yo);
+        let parcial = transporte::puede_atender_parada();
+        PARCIAL.store(parcial, Ordering::Release);
+        CANAL.store(if parcial { CANAL_TRANSPORTE } else { CANAL_SERIE }, Ordering::Release);
         PARADAS.fetch_add(1, Ordering::Relaxed);
     }
     MARCOS.0[yo].store(marco as *mut MarcoInterrupcion, Ordering::Release);
-    let mut salida = Salida { consola };
-    let mut accion = atender(marco, razon, &mut salida);
-    if accion == Accion::CambiarAGdb {
-        if consola::serie_presente() {
-            consola::reservar_serie(true);
-        }
-        MODO.store(modo_depurador::GDB, Ordering::Release);
-        accion = atender(marco, razon, &mut salida);
-    }
-    drop(salida);
+    let accion = if PARCIAL.load(Ordering::Acquire) {
+        parar_por_transporte(marco, razon, primera)
+    } else {
+        parar_por_serie(marco, razon, primera)
+    };
     match accion {
         Accion::Paso => preparar_paso(yo, marco, LUEGO_DETENER),
         _ if puntos::software_en(marco.rip).is_some() => preparar_paso(yo, marco, LUEGO_SEGUIR),
@@ -531,10 +616,266 @@ fn parar(yo: usize, marco: &mut MarcoInterrupcion, razon: Razon) {
     }
 }
 
+/// La parada clásica: las demás CPU en pausa, la consola tomada y el
+/// protocolo por el puerto serie.
+fn parar_por_serie(marco: &mut MarcoInterrupcion, razon: Razon, primera: bool) -> Accion {
+    let consola = consola::tomar_para_depurador(if primera { ESPERA_CONSOLA_NS } else { 0 });
+    if primera {
+        SIN_PAUSA.store(ipi::pausar_las_demas(), Ordering::Relaxed);
+    }
+    let mut salida = Salida { consola, breve: false };
+    atender_con_cambio(marco, razon, &mut salida)
+}
+
+/// La parada parcial por el transporte: solo esta CPU se detiene. Si el
+/// transporte se pierde, sigue como parada clásica por el serie y lo dice en
+/// pantalla.
+fn parar_por_transporte(marco: &mut MarcoInterrupcion, razon: Razon, primera: bool) -> Accion {
+    if primera {
+        // Con interrupciones encendidas antes de detenerse, esta CPU no tiene
+        // candados giratorios: puede despertar al programa del transporte.
+        transporte::al_detenerse(marco.rflags & rflags::IF != 0);
+    }
+    let mut salida = Salida::breve();
+    let accion = atender_con_cambio(marco, razon, &mut salida);
+    if accion != Accion::VolverAlSerie {
+        return accion;
+    }
+    let motivo = if transporte::conectado() { "dejó de dar señal de vida" } else { "se desconectó" };
+    salida.pantalla_fmt(format_args!(
+        "\n=== depurador: el transporte de modo usuario (proceso {}) {motivo} en medio de la parada (el núcleo ya no puede correrlo); la parada sigue por el puerto serie ===\n",
+        transporte::proceso()
+    ));
+    drop(salida);
+    PARCIAL.store(false, Ordering::Release);
+    CANAL.store(CANAL_SERIE, Ordering::Release);
+    transporte::al_seguir();
+    parar_por_serie(marco, razon, true)
+}
+
+/// Atiende con el monitor o con gdb y, si el monitor pide gdb, sigue la
+/// misma parada con gdb.
+fn atender_con_cambio(marco: &mut MarcoInterrupcion, razon: Razon, salida: &mut Salida) -> Accion {
+    let mut accion = atender(marco, razon, salida);
+    if accion == Accion::CambiarAGdb {
+        if por_transporte() {
+            transporte::cambiar_modo(modo_depurador::GDB);
+        } else {
+            if consola::serie_presente() {
+                consola::reservar_serie(true);
+            }
+            MODO.store(modo_depurador::GDB, Ordering::Release);
+        }
+        accion = atender(marco, razon, salida);
+    }
+    accion
+}
+
 fn atender(marco: &mut MarcoInterrupcion, razon: Razon, salida: &mut Salida) -> Accion {
-    match modo() {
+    let modo = if por_transporte() { transporte::modo() } else { modo() };
+    match modo {
         modo_depurador::GDB => gdb::atender(marco, razon, salida),
         _ => monitor::atender(marco, razon, salida),
+    }
+}
+
+// --- El canal de la parada -----------------------------------------------------------------
+
+/// Si el canal actual es el transporte de modo usuario.
+fn por_transporte() -> bool {
+    CANAL.load(Ordering::Acquire) == CANAL_TRANSPORTE
+}
+
+/// Si hay por dónde recibir órdenes.
+pub(crate) fn canal_presente() -> bool {
+    por_transporte() || consola::serie_presente()
+}
+
+/// Nombre del canal para los textos.
+pub(crate) fn nombre_canal() -> &'static str {
+    if por_transporte() { "el transporte de modo usuario" } else { "el puerto serie" }
+}
+
+/// Un byte del canal, si hay.
+pub(crate) fn canal_recibir() -> Option<u8> {
+    if por_transporte() { transporte::recibir() } else { consola::serie_recibir() }
+}
+
+/// Bytes crudos por el canal.
+pub(crate) fn canal_enviar(bytes: &[u8]) {
+    if por_transporte() {
+        transporte::enviar(bytes);
+    } else {
+        consola::serie_enviar_crudo(bytes);
+    }
+}
+
+/// El canal se perdió en medio de una parada (solo el transporte se pierde;
+/// con la máquina en marcha nunca).
+pub(crate) fn canal_perdido() -> bool {
+    por_transporte() && PARCIAL.load(Ordering::Acquire) && transporte::perdido()
+}
+
+/// Si no hay que esperar acuses de los paquetes enviados (el transporte ya
+/// entrega sin pérdidas, y con la máquina en marcha no se puede esperar).
+pub(crate) fn canal_sin_acuses() -> bool {
+    por_transporte()
+}
+
+/// Texto por el canal, con fin de línea `\r\n` (el monitor por el transporte).
+pub(crate) struct EscritorCanal;
+
+impl Write for EscritorCanal {
+    fn write_str(&mut self, texto: &str) -> fmt::Result {
+        for trozo in texto.split_inclusive('\n') {
+            match trozo.strip_suffix('\n') {
+                Some(linea) => {
+                    canal_enviar(linea.as_bytes());
+                    canal_enviar(b"\r\n");
+                }
+                None => canal_enviar(trozo.as_bytes()),
+            }
+        }
+        Ok(())
+    }
+}
+
+// --- La máquina en marcha, por el transporte -----------------------------------------------
+
+/// Atiende los paquetes completos que trajo el transporte, con la máquina en
+/// marcha. La llama `transporte::intercambiar` en la CPU del programa, con
+/// interrupciones apagadas y sin parada en curso.
+fn atender_en_marcha() {
+    CANAL.store(CANAL_TRANSPORTE, Ordering::Release);
+    let mut marco = instantanea();
+    match transporte::modo() {
+        modo_depurador::GDB => gdb::en_marcha(&mut marco),
+        _ => monitor::en_marcha(&mut marco),
+    }
+    CANAL.store(CANAL_SERIE, Ordering::Release);
+}
+
+/// Registros de esta CPU en este momento, para contestar con la máquina en
+/// marcha: `rip` (esta función), `rsp`, `rbp`, RFLAGS y los selectores son
+/// de verdad; los generales no se guardan (gdb los ve «no disponibles»).
+#[inline(never)]
+fn instantanea() -> MarcoInterrupcion {
+    let (rsp, rbp, banderas, cs, ss): (u64, u64, u64, u64, u64);
+    // SEGURIDAD: solo lee registros; `pushfq`/`pop` usa la pila propia y la
+    // deja como estaba.
+    unsafe {
+        asm!(
+            "mov {rsp}, rsp",
+            "mov {rbp}, rbp",
+            "pushfq",
+            "pop {banderas}",
+            "mov {cs:e}, cs",
+            "mov {ss:e}, ss",
+            rsp = out(reg) rsp,
+            rbp = out(reg) rbp,
+            banderas = out(reg) banderas,
+            cs = out(reg) cs,
+            ss = out(reg) ss,
+        );
+    }
+    MarcoInterrupcion {
+        r15: 0,
+        r14: 0,
+        r13: 0,
+        r12: 0,
+        r11: 0,
+        r10: 0,
+        r9: 0,
+        r8: 0,
+        rbp,
+        rdi: 0,
+        rsi: 0,
+        rdx: 0,
+        rcx: 0,
+        rbx: 0,
+        rax: 0,
+        vector: VECTOR_BP,
+        codigo_error: 0,
+        rip: instantanea as *const () as usize as u64,
+        cs: cs & 0xFFFF,
+        rflags: banderas,
+        rsp,
+        ss: ss & 0xFFFF,
+    }
+}
+
+/// Después de poner o quitar puntos con la máquina en marcha: todas las CPU
+/// serializan (dejan de ejecutar bytes viejos de un `int3`) y cargan los
+/// puntos de hardware.
+fn sincronizar_puntos() {
+    ipi::llamar_en_todas(sincronizar_esta_cpu, 0, true);
+}
+
+fn sincronizar_esta_cpu(_: usize) {
+    let _ = registros::cpuid(0, 0);
+    if activo() {
+        recargar_esta_cpu();
+    } else if !PRESTADOS.actual().load(Ordering::Acquire) {
+        puntos::escribir_dr7(puntos::DR7_LIMPIO);
+    }
+}
+
+// --- La caída del núcleo -----------------------------------------------------------------
+
+/// Bloque de la pantalla de fallo: si había un transporte de modo usuario,
+/// dice que quedó caído y que el depurador vuelve al puerto serie. Sin
+/// memoria dinámica ni candados.
+pub fn escribir_caida(w: &mut dyn Write) -> fmt::Result {
+    let Some(proceso) = transporte::al_caer() else {
+        return Ok(());
+    };
+    writeln!(
+        w,
+        "DEPURADOR: el transporte de modo usuario (proceso {proceso}) ya no puede correr porque el núcleo cayó; el depurador vuelve al puerto serie ({}).",
+        if consola::serie_presente() {
+            "presente: se atiende al terminar esta pantalla"
+        } else {
+            "ausente: no hay por dónde atender"
+        }
+    )
+}
+
+/// Al terminar la pantalla de fallo, si el depurador estaba activo (por
+/// opción o por un transporte de modo usuario) y hay puerto serie, atiende
+/// una sesión del monitor o de gdb por el serie sobre el marco del fallo: se
+/// pueden leer memoria y registros; seguir no, la máquina no puede continuar.
+/// Termina cuando nadie habla en `depurador_espera` segundos. Una sola vez,
+/// aunque haya un fallo dentro.
+pub fn tras_caida(marco: &MarcoInterrupcion) {
+    let por_transporte = transporte::al_caer().is_some() || transporte::estuvo_conectado();
+    if (modo() == modo_depurador::APAGADO && !por_transporte)
+        || CAIDA_ATENDIDA.swap(true, Ordering::AcqRel)
+        || !consola::serie_presente()
+    {
+        return;
+    }
+    CANAL.store(CANAL_SERIE, Ordering::Release);
+    PARCIAL.store(false, Ordering::Release);
+    let modo = match modo() {
+        modo_depurador::APAGADO => transporte::modo(),
+        modo => modo,
+    };
+    if modo == modo_depurador::GDB {
+        consola::reservar_serie(true);
+    }
+    let mut copia = *marco;
+    let mut salida = Salida { consola: None, breve: false };
+    loop {
+        let accion = match modo {
+            modo_depurador::GDB => gdb::atender(&mut copia, Razon::Caida, &mut salida),
+            _ => monitor::atender(&mut copia, Razon::Caida, &mut salida),
+        };
+        if accion == Accion::SinRespuesta {
+            return;
+        }
+        if modo != modo_depurador::GDB {
+            let _ = writeln!(salida, "el núcleo cayó: la máquina no puede seguir, solo se puede mirar");
+        }
     }
 }
 
@@ -558,9 +899,22 @@ fn terminar_parada(yo: usize, marco: &mut MarcoInterrupcion) {
     MARCOS.0[yo].store(core::ptr::null_mut(), Ordering::Release);
     crate::sinc::contar_parada();
     crate::fallos::vigilante::tras_parada();
-    ipi::reanudar_las_demas();
+    let parcial = PARCIAL.swap(false, Ordering::AcqRel);
+    if parcial {
+        transporte::al_seguir();
+    } else {
+        ipi::reanudar_las_demas();
+    }
+    CANAL.store(CANAL_SERIE, Ordering::Release);
     recargar_esta_cpu();
     SESION.store(NINGUNA, Ordering::Release);
+    if parcial && !ipi::llamada_en_curso_aqui() {
+        // Las demás CPU siguieron corriendo: cargan ahora los puntos que se
+        // cambiaron durante la parada y serializan. (Si esta CPU se detuvo
+        // dentro de una llamada remota no puede hacer otra: las demás los
+        // cargan en su próxima pausa o parada.)
+        sincronizar_puntos();
+    }
 }
 
 /// NMI de pausa: la CPU gira aquí, con su marco a la vista del depurador,
@@ -606,6 +960,8 @@ fn escribir_cpus(w: &mut dyn Write, yo: usize) -> fmt::Result {
             "con la parada"
         } else if ipi::esta_en_pausa(cpu) {
             "en pausa"
+        } else if datos.en_linea() && PARCIAL.load(Ordering::Acquire) {
+            "corriendo (parada por el transporte: solo se detiene la CPU de la parada)"
         } else if datos.en_linea() {
             "corriendo (no llegó a la pausa)"
         } else {

@@ -75,6 +75,13 @@ pub struct Prueba {
     par: Option<Par>,
 }
 
+impl Prueba {
+    /// La conexión con el servicio (la usa la sección de la depuración por red).
+    pub fn cliente(&self) -> &Cliente {
+        &self.cliente
+    }
+}
+
 /// La interfaz externa y el nombre con el que quedó registrada.
 struct Par {
     ext: InterfazExterna,
