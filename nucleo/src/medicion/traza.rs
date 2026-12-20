@@ -173,6 +173,33 @@ pub fn activas() -> u64 {
     MASCARA.load(Ordering::Relaxed)
 }
 
+/// Lo que se sabe del anillo de trazas de una CPU, sin tocar sus eventos.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EstadisticasAnillo {
+    /// La CPU tiene anillo (si no hubo memoria al armarlo, no traza).
+    pub con_anillo: bool,
+    /// Eventos escritos desde el arranque.
+    pub escritos: u64,
+    /// Eventos que `leer` ya entregó (o saltó por haber sido pisados).
+    pub leidos: u64,
+    /// Eventos pisados antes de que `leer` los entregara.
+    pub pisados: u64,
+}
+
+/// Estadísticas del anillo de la CPU `cpu`, o `None` si no existe. Solo lee
+/// contadores atómicos: no toma candados ni reserva memoria.
+pub fn estadisticas_anillo(cpu: usize) -> Option<EstadisticasAnillo> {
+    let anillo = ANILLOS.de(cpu)?;
+    let escritos = anillo.cabeza.load(Ordering::Acquire);
+    let cursor = anillo.cursor.load(Ordering::Relaxed);
+    Some(EstadisticasAnillo {
+        con_anillo: !anillo.base.load(Ordering::Acquire).is_null(),
+        escritos,
+        leidos: cursor,
+        pisados: escritos.saturating_sub(EVENTOS_POR_CPU as u64).saturating_sub(cursor),
+    })
+}
+
 /// Enciende exactamente las categorías de `mascara`.
 pub fn controlar(mascara: u64) -> Result<(), Error> {
     if mascara & !categoria::TODAS != 0 {

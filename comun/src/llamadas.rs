@@ -714,10 +714,29 @@ pub enum Llamada {
     /// avisos de aparatos (paquetes `paquete::APARATO`). La suscripción dura lo
     /// que dura el puerto.
     AparatoEventos = 241,
+
+    // --- Estadísticas del núcleo ----------------------------------------------------
+    // Árbol de nodos con nombre que reúne las mediciones del núcleo; los valores
+    // se calculan al leer. Piden un recurso `TipoRecurso::Estadisticas` (o el
+    // raíz). El formato de lo que entregan está en `comun::estadisticas`.
+    /// (recurso, *ruta, largo_ruta, *buf, largo) -> bytes escritos; rdx = cantidad
+    /// de hijos. Lista los hijos del nodo `ruta` (UTF-8, segmentos separados por
+    /// `/`, sin `/` al principio ni al final; la ruta vacía es la raíz). Cada hijo
+    /// se escribe como `banderas: u8`, `largo_nombre: u8` y el nombre
+    /// (`estadisticas::bandera_hijo`). Si no cabe: `BuferChico` con los bytes
+    /// necesarios en rdx. Ruta mal formada: `ArgumentoInvalido`; sin ese nodo:
+    /// `NoEncontrado`; algo que el núcleo no pudo leer sin esperar a un candado:
+    /// `DebeEsperar` (se vuelve a pedir).
+    EstadisticasListar = 256,
+    /// (recurso, *ruta, largo_ruta, *buf, largo) -> bytes escritos. Lee el valor
+    /// del nodo `ruta`, calculado en ese momento y escrito como valor tipado
+    /// (`estadisticas::tipo_valor`: nada, entero, texto o lista). Mismos errores
+    /// que `EstadisticasListar`; un nodo sin valor devuelve el valor `Nada`.
+    EstadisticasLeer = 257,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 242;
+pub const CANTIDAD_LLAMADAS: usize = 258;
 
 impl Llamada {
     pub const fn numero(self) -> u64 {
@@ -914,6 +933,8 @@ pub enum TipoRecurso {
     Pantalla = 11,
     /// Variables de UEFI (NVRAM): `EfiVariable*`.
     VariablesEfi = 12,
+    /// Estadísticas del núcleo: `EstadisticasListar` y `EstadisticasLeer`.
+    Estadisticas = 16,
 }
 
 /// GUID de proveedor de una variable de UEFI, con la disposición de

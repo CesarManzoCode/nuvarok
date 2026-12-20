@@ -182,6 +182,14 @@ dinámico) y lo puede usar cualquier servicio.
   `enviar_proceso`, `pendientes`, `tomar`. La entrada en ensamblador llama a la
   función registrada con el `MarcoAviso` y vuelve con `AvisoVolver`.
 
+### `estadisticas`
+Métodos de `Recurso` para recorrer y leer el árbol de estadísticas del
+núcleo: `estadisticas_listar`, `estadisticas_leer` (`Valor`: `Nada`,
+`Entero`, `Texto`, `Lista`), `estadisticas_leer_natural`,
+`estadisticas_leer_entero` y `estadisticas_recorrer`. Repiten la llamada ante
+`DebeEsperar` (cediendo) y agrandan el búfer ante `BuferChico`. En `llamada`:
+`estadisticas_listar` y `estadisticas_leer`. Ver [estadisticas](estadisticas.md).
+
 ### `consola`, `canal`, `puerto`
 - `consola`: `escribir`, `print!`, `println!`, `eprint!`, `eprintln!` (los de
   error salen en rojo), colores ANSI. El texto con formato se arma en un búfer

@@ -482,6 +482,29 @@ impl Grupo {
         vivos
     }
 
+    /// Los grupos hijos vivos, sin esperar ningún candado: si el de la lista
+    /// de hijos está tomado, `DebeEsperar` (quien llama puede volver a pedirlo).
+    pub fn hijos_sin_esperar(&self) -> Result<Vec<Arc<Grupo>>, Error> {
+        super::copiar_sin_esperar(&self.hijos, |l| l.len(), |l, copia| copia.extend(l.iter().filter_map(Weak::upgrade)))
+    }
+
+    /// Los procesos vivos de este grupo (no los de sus descendientes), sin
+    /// esperar ningún candado: si el de la lista de procesos está tomado,
+    /// `DebeEsperar`.
+    pub fn procesos_sin_esperar(&self) -> Result<Vec<Arc<Proceso>>, Error> {
+        super::copiar_sin_esperar(&self.lista_procesos, |l| l.len(), |l, copia| copia.extend(l.iter().filter_map(Weak::upgrade)))
+    }
+
+    /// Manijas abiertas cargadas a este grupo (con las de sus descendientes).
+    pub fn manijas_abiertas(&self) -> u64 {
+        self.manijas.load(Ordering::Relaxed)
+    }
+
+    /// Se pidió terminar este grupo (o ya terminó): no acepta procesos nuevos.
+    pub fn esta_terminado(&self) -> bool {
+        self.terminado.load(Ordering::Acquire)
+    }
+
     fn hijos_vivos(&self) -> Vec<Arc<Grupo>> {
         let lista = self.hijos.lock();
         let mut vivos = Vec::new();

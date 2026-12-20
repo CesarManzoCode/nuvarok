@@ -12,6 +12,7 @@ pub mod comunicacion;
 pub mod despacho;
 pub mod efi;
 pub mod energia;
+pub mod estadisticas;
 pub mod medicion;
 pub mod memoria;
 pub mod objetos;

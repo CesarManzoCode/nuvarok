@@ -154,6 +154,12 @@ Corrige y cuenta cada corrección. En la zona UEFI (la mapea el cargador con
 W^X; la usa `efi`) solo se pone GLOBAL; sus permisos no se tocan y una hoja
 W+X ahí solo se informa.
 
+### Lectura sin esperar para estadísticas
+`memoria::estadisticas_sin_esperar()` da las mismas cuentas que
+`estadisticas()` sin tomar el candado del montón (`monton_en_uso` queda en 0);
+`presion::revisiones()` cuenta las revisiones de presión. Los usa
+[estadisticas](estadisticas.md).
+
 ## Se toca libremente
 Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de
 `nucleo`; las constantes de ajuste (`LOTE_CPU`, `MAXIMO_CPU`,

@@ -94,6 +94,12 @@ pub fn nivel() -> Nivel {
     nivel_de(NIVEL.load(Ordering::Acquire))
 }
 
+/// Veces que se pidió mirar si había presión (cada toma de páginas lo pide;
+/// solo una de cada `CADA_REVISION` mide de verdad). No toma candados.
+pub fn revisiones() -> u64 {
+    REVISIONES.load(Ordering::Relaxed)
+}
+
 /// Páginas recuperadas desde el arranque.
 pub fn paginas_recuperadas() -> u64 {
     RECUPERADAS.load(Ordering::Relaxed)
