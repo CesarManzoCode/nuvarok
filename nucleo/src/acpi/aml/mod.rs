@@ -53,8 +53,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use ayudantes::{
-    Cpc, EntradaCpc, EstadoC, RutaPci, al_despertar, cppc, estado_reposo, estados_c, modo_interrupciones_apic,
-    preparar_reposo, rutas_pci,
+    ControlOsc, Cpc, EntradaCpc, EstadoC, PuenteRaiz, RutaPci, al_despertar, cppc, estado_reposo, estados_c,
+    modo_interrupciones_apic, osc_pcie, preparar_reposo, puentes_raiz, rutas_pci,
 };
 pub use errores::{ClaseErrorAml, ErrorAml, Ubicacion};
 pub use objetos::TipoObjeto;

@@ -58,6 +58,8 @@ pub mod cr0 {
 /// Bits de CR4.
 pub mod cr4 {
     pub const PAE: u64 = 1 << 5;
+    /// Machine check habilitado (sin él, un machine check apaga el procesador).
+    pub const MCE: u64 = 1 << 6;
     pub const PGE: u64 = 1 << 7;
     pub const OSFXSR: u64 = 1 << 9;
     pub const OSXMMEXCPT: u64 = 1 << 10;

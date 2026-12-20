@@ -165,6 +165,10 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Política de energía en modo usuario (`politica-energia`, I-018)
 - [x] Administrador de aparatos y vigilancia de presencia (`administrador`, `aparatos`, I-020, E-023, E-024)
 
+### Piezas agregadas el 2026-12-20
+- [x] Errores de hardware: machine check SMCA, memoria (UMC, ECC) y contadores (`errores`, I-023)
+- [x] Errores de PCIe (AER) con `_OSC`, avisos y reinicio del enlace (`aparatos`, I-023)
+
 ### 11–17. Multiprocesamiento, seguridad, tiempo compartido, programas ajenos, virtualización, observación, interfaz estable
 - [x] Arranque de las demás CPU, IPIs, datos por CPU
 - [x] RCU

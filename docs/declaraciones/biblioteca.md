@@ -60,7 +60,12 @@ y lleva su comentario `// SEGURIDAD:`.
   `reemplazar`, `info`, `esperar`, `senalar`, `senalar_par`,
   `esperar_asincrono`, propiedades, `en_bruto`, `desde_bruto`,
   `soltar_sin_cerrar`.
-- `Aparato::suscribir_eventos(recurso, puerto, clave)` (`AparatoEventos`).
+- `Aparato::suscribir_eventos(recurso, puerto, clave)` (`AparatoEventos`) y
+  `Aparato::suscribir_errores(puerto, clave)` (`AparatoErrores`).
+- `Recurso::contadores_errores()` (`ErroresContadores`),
+  `suscribir_errores(puerto, clave)` (`ErroresSuscribir`) y
+  `estado_aer(direccion)` (`ErroresAer`); en `llamada`: `errores_contadores`,
+  `errores_suscribir`, `errores_aer` y `aparato_errores`.
 - Un tipo por cada `TipoObjeto` (`Proceso`, `Hilo`, `Espacio`, `Memoria`,
   `Canal`, `Puerto`, `Evento`, `ParEventos`, `Temporizador`, `Interrupcion`,
   `Aparato`, `DominioDma`, `Fijacion`, `Grupo`, `Paginador`, `Recurso`,

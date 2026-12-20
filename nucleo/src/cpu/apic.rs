@@ -121,6 +121,46 @@ fn escribir(desplazamiento: u32, valor: u32) {
     }
 }
 
+// --- Espacio extendido del APIC (AMD) -------------------------------------------------
+
+/// Registro de características extendidas (offset 0x400): bits 23:16 dicen
+/// cuántas LVT extendidas hay.
+const DESPL_CARACTERISTICAS_EXTENDIDAS: u32 = 0x400;
+/// Primera LVT extendida (EILVT); cada una ocupa 0x10.
+const DESPL_LVT_EXTENDIDA: u32 = 0x500;
+/// LVT extendidas que define la arquitectura como mucho.
+const MAX_LVT_EXTENDIDAS: u32 = 4;
+
+/// Cantidad de LVT extendidas del APIC de esta CPU (0 si la CPU no anuncia
+/// el espacio extendido del APIC: CPUID 0x80000001 ECX bit 3).
+pub fn lvt_extendidas() -> u32 {
+    let maximo = registros::cpuid(0x8000_0000, 0).eax;
+    if maximo < 0x8000_0001 || registros::cpuid(0x8000_0001, 0).ecx & (1 << 3) == 0 {
+        return 0;
+    }
+    ((leer(DESPL_CARACTERISTICAS_EXTENDIDAS) >> 16) & 0xFF).min(MAX_LVT_EXTENDIDAS)
+}
+
+/// Lee la LVT extendida `n` de esta CPU. `None` si no existe.
+pub fn leer_lvt_extendida(n: u32) -> Option<u32> {
+    (n < lvt_extendidas()).then(|| leer(DESPL_LVT_EXTENDIDA + 0x10 * n))
+}
+
+/// Programa la LVT extendida `n` de esta CPU con entrega fija al `vector`
+/// (sin máscara). Devuelve `false` si no existe o si ya está en uso con otro
+/// vector sin máscara (no se toca: otra fuente la usa).
+pub fn programar_lvt_extendida(n: u32, vector: u8) -> bool {
+    let Some(actual) = leer_lvt_extendida(n) else {
+        return false;
+    };
+    if actual & LVT_MASCARA == 0 && (actual & 0xFF) as u8 != vector {
+        return false;
+    }
+    // Bits 7:0 vector, 10:8 entrega (000 fija), 16 máscara en 0.
+    escribir(DESPL_LVT_EXTENDIDA + 0x10 * n, u32::from(vector));
+    true
+}
+
 /// Escribe el ICR: `bajo` lleva vector, modo de entrega, nivel y abreviatura.
 fn escribir_icr(destino: u32, bajo: u32) {
     match modo() {

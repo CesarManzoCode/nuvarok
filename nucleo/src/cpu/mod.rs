@@ -51,7 +51,7 @@ pub mod interrupciones {
         BANDERAS_USUARIO, MarcoInterrupcion, VECTOR_LLAMADA_SISTEMA, banderas_seguras, es_canonica,
     };
     pub use super::idt::{
-        ManejadorInterrupcion, VECTOR_APARATOS_FIN, VECTOR_APARATOS_INICIO, VECTOR_ERROR_APIC, VECTOR_ESPURIO,
+        ManejadorInterrupcion, VECTOR_APARATOS_FIN, VECTOR_APARATOS_INICIO, VECTOR_ERROR_APIC, VECTOR_ERRORES_MCA, VECTOR_ERRORES_PCIE, VECTOR_ESPURIO,
         VECTOR_LLAMADA_REMOTA, VECTOR_PARADA, VECTOR_REPROGRAMAR, VECTOR_REVISAR, VECTOR_TEMPORIZADOR, VECTOR_TLB,
         interrupciones_atendidas, liberar_vector, quitar, registrar, reservar_vector,
     };
