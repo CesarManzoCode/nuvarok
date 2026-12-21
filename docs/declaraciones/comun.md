@@ -99,7 +99,7 @@ llamadas al núcleo. El contrato completo está en el comentario del módulo
   (banderas: enlaces duros y simbólicos, permisos, dueños, mayúsculas,
   creación, acceso, tiempos finos, aparatos, tuberías, enchufes, borrar
   abiertos, huecos, renombrar atómico, bits especiales, registro).
-- `ErrorArchivos` (23 casos, con `nombre()` y `Display` que dice todo el
+- `ErrorArchivos` (24 casos, el último `Revocada`, con `nombre()` y `Display` que dice todo el
   detalle, también `Corrupto { texto, numero }` y `Bloques(ErrorBloques)`).
 - Credenciales y permisos de archivos: `Credencial` (usuario, grupo, hasta
   `MAX_GRUPOS` adicionales, marca `todos_los_permisos`), `Acceso`, `Clase`,
