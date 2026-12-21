@@ -96,7 +96,9 @@ con otro devuelven `SinDerechos`.
 - `CANARIO` cuenta las palabras con el canario en el marco de una función
   protegida.
 - `CANARIO_PILAS` comprueba el pie de todas las pilas.
-- `PILA_SOMBRA_NUCLEO` lee la pila sombra propia y devuelve el SSP
+- `PILA_SOMBRA_NUCLEO` lee la pila sombra propia y devuelve el SSP con el
+  bit 63 apagado: entero, una dirección del núcleo se lee como código de
+  error ([E-052](../errores/E-052.md)); quien lo recibe pone el bit
   (`NoSoportado` sin pila sombra del núcleo).
 - `VOLCADO` devuelve una manija de memoria de solo lectura con un volcado de
   prueba ([volcado](volcado.md)).

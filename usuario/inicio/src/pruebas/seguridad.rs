@@ -253,7 +253,8 @@ fn pila_sombra_nucleo(ctx: &Ctx) -> R {
     if i.banderas & info_seguridad::CPU_PILA_SOMBRA == 0 {
         return Err(Falla::con_error("el procesador no declara pila sombra (CPUID 7.0 ECX bit 7)", Error::NoSoportado));
     }
-    let ssp = r.seguridad_probar(prueba_seguridad::PILA_SOMBRA_NUCLEO, 0).en("SeguridadProbar(PILA_SOMBRA_NUCLEO)")?;
+    // El núcleo la entrega con el bit 63 apagado; se pone de vuelta.
+    let ssp = r.seguridad_probar(prueba_seguridad::PILA_SOMBRA_NUCLEO, 0).en("SeguridadProbar(PILA_SOMBRA_NUCLEO)")? | (1 << 63);
     exigir(ssp != 0 && ssp % 8 == 0, || format!("puntero de la pila sombra del núcleo {:#x}", ssp))?;
     Ok(dice(
         "el núcleo leyó su pila sombra dentro de una función",

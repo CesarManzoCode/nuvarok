@@ -70,7 +70,10 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   exista alguna), estado detenido para depuradores (`con_detenido`) y en
   excepción (`detenido_en_excepcion`, lo usa `avisos`). Pila del núcleo de 4
   páginas. Estados: NUEVO, LISTO, CORRIENDO, BLOQUEADO, MUERTO (la interfaz
-  agrega SUSPENDIDO y EN_EXCEPCION).
+  agrega SUSPENDIDO y EN_EXCEPCION). La señal `CORRIENDO` del hilo se pone
+  al arrancarlo (antes de entregarlo al planificador), se cambia por
+  `SUSPENDIDO` mientras está detenido y por `TERMINADO` al morir
+  ([E-051](../errores/E-051.md)).
 - `Grupo` (`TipoObjeto::Grupo`): árbol de hasta 8 niveles bajo el grupo
   raíz. Límites jerárquicos (`limite::*` de `comun`): memoria blando (activa
   `PRESION_MEMORIA`) y duro, hilos, manijas, procesos, cuota de CPU en

@@ -651,11 +651,12 @@ fn rutas_y_dns(p: &Prueba, detalle: &mut Vec<String>) -> R {
             e.metrica
         ));
     }
-    let conectada = rutas.iter().find(|e| e.interfaz == par.id && e.destino == [10, 77, 0, 0] && e.mascara == MASCARA && e.puerta == [0; 4]);
-    let por_defecto = rutas.iter().find(|e| e.interfaz == par.id && e.destino == [0; 4] && e.mascara == [0; 4] && e.puerta == IP_PAR);
+    let conectada = rutas.iter().position(|e| e.interfaz == par.id && e.destino == [10, 77, 0, 0] && e.mascara == MASCARA && e.puerta == [0; 4]);
+    let por_defecto = rutas.iter().position(|e| e.interfaz == par.id && e.destino == [0; 4] && e.mascara == [0; 4] && e.puerta == IP_PAR);
     exigir(conectada.is_some(), || "falta la ruta conectada 10.77.0.0/24 de la interfaz externa".into())?;
     exigir(por_defecto.is_some(), || "falta la ruta por defecto por 10.77.0.1 de la interfaz externa".into())?;
-    exigir(conectada.map(|c| c.metrica) < por_defecto.map(|d| d.metrica), || "la ruta conectada debe preceder a la de por defecto".into())?;
+    // Se elige la de máscara más larga: en la tabla, la conectada va antes.
+    exigir(conectada < por_defecto, || "la ruta conectada debe preceder a la de por defecto".into())?;
     let dns = r(p.cliente.dns(), "red: DNS")?;
     for d in &dns {
         detalle.push(format!("DNS {} (de la interfaz {})", texto_ip(&d.direccion), d.interfaz));

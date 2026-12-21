@@ -131,10 +131,13 @@ Autenticación:
   bibliotecas de fuera; los incluye tal cual la herramienta.
 
 Entrega sin pérdidas: cada sentido numera sus paquetes de datos desde 0;
-hasta 32 sin acuse; el receptor acepta solo el esperado, en orden, y
-contesta con su acuse acumulado (en un `ACUSE` o dentro de sus `DATOS`); si
-el más viejo sin acuse no se confirma en 200 ms se reenvían todos los que no
-tienen acuse, con la espera duplicándose hasta 2 s; tras 20 vueltas sin
+hasta 32 sin acuse; el receptor guarda los que llegan adelantados dentro
+de esa ventana, entrega en orden y contesta con su acuse acumulado (en un
+`ACUSE` o dentro de sus `DATOS`); si el más viejo sin acuse no se confirma
+en 200 ms se reenvía solo ese, con la espera duplicándose hasta 2 s
+(reenviar toda la ventana y tirar los adelantados dejaba que una pérdida
+fija en la misma posición del lote se llevara el mismo paquete en cada
+vuelta: [E-050](../errores/E-050.md)); tras 20 vueltas sin
 avance la sesión se da por perdida. El tipo `Extremo` no sabe de sockets ni
 de relojes: lo usan igual este programa y la herramienta.
 
