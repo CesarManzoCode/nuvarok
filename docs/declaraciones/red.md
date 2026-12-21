@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-045, E-046]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -16,6 +16,15 @@ zonas_protegidas:
   - ruta: usuario/red/src/rtl8168.rs#anillos
     huella: ""
     motivo: "El orden de las escrituras en los descriptores (dirección y largo antes que el bit de dueño `OWN`, barreras antes de avisar al chip) y la dirección de bus de cada búfer, que sale de `DominioFijar`. Un orden distinto hace que el chip lea un descriptor a medias o escriba por DMA donde la IOMMU no lo permite."
+  - ruta: usuario/red/src/tcp/entrada.rs#validacion
+    huella: ""
+    motivo: "Decide qué segmento se acepta y cuál se ignora: la regla del RST exacto, el ACK de desafío, el SYN dentro de la ventana, el rango del ACK, PAWS y la ventana de recepción (RFC 5961, 7323). Aflojarla deja que quien adivine una secuencia reinicie o inyecte datos en una conexión; apretarla de más corta conexiones legítimas con pérdidas o reordenamiento."
+  - ruta: usuario/red/src/tcp_servicio.rs#cookies
+    huella: ""
+    motivo: "Las cookies SYN (codificación del número de secuencia inicial, MAC con SipHash y secreto, periodo, escala de ventana en la marca de tiempo) y el reparto entre cola embrionaria y cookie. Un error deja el servicio sin defensa ante un SYN flood o acepta conexiones que nadie pidió."
+  - ruta: usuario/red/src/protocolo.rs#tcp
+    huella: ""
+    motivo: "La forma en bytes de las operaciones 15 a 20, de `DireccionSocket`, `InfoTcp` y de la cabecera de mensajes de las conexiones TCP la comparten el servicio y todos los programas que usen TCP. Los tamaños se comprueban al compilar; cambiar un número de operación, de motivo o de tipo de mensaje rompe a todos sin que el compilador lo note."
   - ruta: usuario/red/src/pila.rs#dhcp
     huella: ""
     motivo: "El cliente DHCP decide cuándo se pierde y cuándo se pide la dirección (NAK, T1, T2, vencimiento, caída del enlace). Un error aquí deja la máquina sin dirección o con una que ya no es suya."
@@ -30,15 +39,24 @@ solo reparte procesador, memoria y aparatos; el manejador de la Ethernet, la
 pila IPv4 y el servicio viven en este programa. Investigación:
 [I-028](../investigacion/externa/I-028.md).
 
-Tiene cuatro partes:
+Tiene cinco partes:
 - el **manejador del Ethernet Realtek RTL8168/8111** (`rtl8168.rs`), el de la
   máquina de César (RTL8111H, `10ec:8168`);
-- la **pila IPv4 mínima** (`trama.rs` para los formatos, `pila.rs` para el
-  comportamiento): ARP, IPv4, ICMP eco, UDP, DHCP, rutas y DNS;
+- la **pila IPv4** (`trama.rs` para los formatos, `pila.rs` para el
+  comportamiento, `fragmentos.rs` para el reensamblado): ARP, IPv4 con
+  fragmentos y descubrimiento del MTU, ICMP, UDP, DHCP, rutas, la interfaz de
+  bucle local y las direcciones de DNS;
+- el **TCP** (`tcp/`: el motor de una conexión, sin saber del servicio; y
+  `tcp_servicio.rs`: la tabla de conexiones, las escuchas, las cookies y las
+  operaciones de sockets), con `siphash.rs` para los números secretos;
 - el **servicio** `red` (`servicio.rs`, `main.rs`): un canal por cliente, las
-  interfaces, los sockets UDP y los avisos;
-- la **biblioteca cliente** (`cliente.rs`, `protocolo.rs`), la que usan los
-  demás programas.
+  interfaces, los sockets UDP y TCP y los avisos;
+- la **biblioteca cliente** (`cliente.rs`, `protocolo.rs`, `dns.rs`), la que
+  usan los demás programas, con el cliente DNS.
+
+Las investigaciones: [I-028](../investigacion/externa/I-028.md) (Ethernet,
+IPv4 mínimo, DHCP) e [I-032](../investigacion/externa/I-032.md) (TCP, IPv4
+completo, bucle local, DNS).
 
 ## Qué hace y qué promete
 
@@ -74,7 +92,9 @@ reintenta cada 2 segundos, hasta 30 veces.
 ### Interfaces
 Cada interfaz tiene `id` (número que no se reutiliza), nombre, tipo, MAC, MTU,
 estado del enlace (hay, velocidad, dúplex), configuración IP, estado DHCP,
-contadores y un diario. Dos tipos (`protocolo::tipo_interfaz`):
+contadores y un diario. Tres tipos (`protocolo::tipo_interfaz`):
+- **Bucle local** (3): `lo`, siempre presente, la crea el servicio al arrancar
+  (ver «Bucle local»).
 - **Integrada** (1): la Ethernet de la máquina, con el manejador `rtl8168`.
 - **Externa** (2): la entrega otro programa por un canal de tramas
   (`REGISTRAR`). Nombre pedido por quien la registra (`externa` si viene
@@ -131,8 +151,10 @@ lo que devuelva la operación. El `motivo` (`protocolo::motivo`) dice más que e
 `Error` del núcleo, que no se amplía: 1 `SIN_ENLACE`, 2 `SIN_DIRECCION`, 3
 `SIN_RUTA`, 4 `ARP_SIN_RESPUESTA`, 5 `SIN_RESPUESTA`, 6 `PUERTO_OCUPADO`, 7
 `SOCKET_INEXISTENTE`, 8 `INTERFAZ_INEXISTENTE`, 9 `DATAGRAMA_GRANDE`, 10
-`INALCANZABLE`, 11 `COLA_LLENA`, 12 `FALLO_DE_ENVIO`, 13 `LIMITE`. En el
-cliente salen como `ErrorRed`.
+`INALCANZABLE`, 11 `COLA_LLENA`, 12 `FALLO_DE_ENVIO`, 13 `LIMITE`, 14
+`CONEXION_RECHAZADA`, 15 `CONEXION_REINICIADA`, 16 `TIEMPO_AGOTADO`, 17
+`CERRADA`, 18 `ESTADO_INVALIDO`, 19 `FAMILIA_NO_SOPORTADA`, 20 `SIN_PUERTOS`,
+21 `PLAZO_VENCIDO`. En el cliente salen como `ErrorRed`.
 
 | Operación | Petición | Respuesta |
 |---|---|---|
@@ -150,17 +172,24 @@ cliente salen como `ErrorRed`.
 | `SUSCRIBIR` (12) | manija de canal | vacía; desde entonces un `EventoRed` (16 bytes) por mensaje |
 | `DETALLE` (13) | `interfaz` | texto UTF-8: chip, versión, registros, anillos, interrupción, contadores y el diario del arranque |
 | `ENERGIA` (14) | — | los 40 bytes de `biblioteca::energia::InformeEnergia`: si el servicio oye los eventos de energía y cuántas veces los recibió y volvió a tomar la Ethernet |
+| `ESCUCHAR_TCP` (15) | `CuerpoEscucharTcp` (dirección, cola, opciones) | `a` = id de la escucha, `b` = puerto; el canal de avisos (movido) |
+| `ACEPTAR_TCP` (16) | `socket` = escucha, `valor` = plazo en ns (0 = no espera) | **diferida**: cuando hay una conexión lista o vence el plazo. `InfoConexionTcp` y el canal de datos de la conexión (movido) |
+| `CONECTAR_TCP` (17) | `CuerpoConectarTcp` (destino, origen opcional, opciones, plazo) | **diferida**: al llegar a ESTABLECIDA o al fallar. `InfoConexionTcp` y el canal de datos |
+| `ESTADO_TCP` (18) | `socket` | `InfoTcp` (144 bytes): estado, opciones, MSS, ventana de congestión, RTT, RTO, ventanas, colas y contadores |
+| `OPCION_TCP` (19) | `socket` + `CuerpoOpcionTcp` | vacía; sin retraso, keepalive, tamaño de los búferes |
+| `CERRAR_TCP` (20) | `socket` | vacía; cierre ordenado (se cierra al vaciar lo que falta por enviar) |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
 dirección como u32 en orden de red, 0 si se perdió). Un suscriptor que no
 recibe un aviso (cola llena o canal cerrado) deja de estar suscrito.
 
-El cliente (`red::Cliente`) envuelve las catorce operaciones: `interfaces`,
+El cliente (`red::Cliente`) envuelve las operaciones: `interfaces`,
 `interfaz(nombre)`, `detalle`, `energia`, `registrar_externa`, `abrir_udp`, `enviar_udp`,
 `cerrar_udp`, `ping`, `dhcp`, `fijar`, `quitar_fija`, `rutas`, `dns`,
-`suscribir` → `Suscripcion` (`esperar(plazo)`), `conectar` y `conectar_canal`.
-Espera cada respuesta hasta 5 segundos (más el plazo de un ping).
+`suscribir` → `Suscripcion` (`esperar(plazo)`), `conectar` y `conectar_canal`, y
+las de TCP (ver «Sockets TCP»). Espera cada respuesta hasta 5 segundos (más el
+plazo de un ping, de un `aceptar` o de un `conectar_tcp`).
 
 ### Sockets UDP (lo que usará la depuración por red)
 `abrir_udp(puerto, interfaz)` devuelve un `Socket`: un canal con el servicio.
@@ -175,8 +204,11 @@ Cada mensaje empieza con `CabeceraDatagrama` (20 bytes: `tipo`, `puerto`,
   vuelve un `ERROR` (2) con el motivo en `valor` y el destino en
   `direccion` y `puerto`.
 
-La carga mide a lo más `MAX_CARGA_UDP` = 1472 bytes (cabe sin fragmentar en
-una trama de 1500). El puerto 0 pide uno libre (a partir de 49152). Un
+La carga mide a lo más `MAX_CARGA_UDP_FRAGMENTADA` = 65507 bytes: lo que pasa
+de `MAX_CARGA_UDP` = 1472 (lo que cabe en una trama de 1500) sale fragmentado
+y se reensambla al recibir (ver «IPv4»); más de eso da `DatagramaGrande`
+([E-058](../errores/E-058.md)). El puerto 0 pide uno **al azar** entre 49152 y
+65535 (RFC 6056). Un
 puerto, un socket: abrirlo dos veces da `PuertoOcupado`. Soltar el `Socket` o
 cerrar su canal lo cierra; `Cliente::cerrar_udp` lo cierra y espera a que el
 puerto quede libre. Un socket sin interfaz (0) recibe de cualquiera; con una,
@@ -217,14 +249,31 @@ Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
   vecino que no conoce, deja el paquete esperando y pregunta: hasta 3
   solicitudes, una por segundo; si nadie contesta, avisa `ARP_SIN_RESPUESTA` a
   quien esperaba. Al tener dirección, anuncia con un ARP gratuito.
-- **IPv4.** Cabecera de 20 bytes sin opciones, bit DF, TTL 64; recibe solo lo
-  de su dirección, la difusión limitada y la dirigida, con la suma bien. Los
-  fragmentos se descartan.
+- **IPv4.** Envía cabecera de 20 bytes sin opciones, TTL 64, con el
+  identificador de inicio aleatorio y paso aleatorio de 1 a 4. Recibe solo lo de su
+  dirección, la difusión limitada y la dirigida y todo 127/8 si llega por el
+  bucle, con la suma bien; ignora las opciones y descarta los paquetes con ruta
+  de origen o con origen de difusión, de multidifusión o 127/8 desde una
+  interfaz que no es el bucle.
+  - **Fragmentar al enviar** lo que no cabe en el MTU de la ruta (UDP, ICMP);
+    TCP lleva «no fragmentar» y sigue el MTU del camino.
+  - **Reensamblar** (`fragmentos.rs`): cuatro datos por datagrama (origen,
+    destino, protocolo, identificador); a lo más 32 datagramas en curso, 8 por
+    origen, 256 fragmentos por datagrama y 512 KiB en total, 30 s de vida; un
+    fragmento que solapa a otro con contenido distinto invalida el datagrama
+    entero; el duplicado idéntico no suma. Los fragmentos que no caben por esos
+    límites se descartan y se cuentan.
+  - **MTU del camino** (RFC 1191): un ICMP «fragmentación necesaria» (tipo 3,
+    código 4) baja el MTU de ese destino (caché de 64 entradas, 10 min, mínimo
+    576; si el router no da MTU, se baja por la tabla de mesetas). Si cita un
+    segmento TCP, el aviso solo se acepta con una secuencia que esté en vuelo
+    (RFC 5927); la conexión recorta su MSS y retransmite.
 - **ICMP.** Contesta las solicitudes de eco; entrega las respuestas de eco al
   ping que las espera (identificador, secuencia y origen deben coincidir; una
-  respuesta ajena no cuenta); un «destino inalcanzable» se lo dice al ping o
-  al socket que lo causó. Un ping a una dirección propia o a `127.x.x.x` se
-  contesta en el servicio sin sacar nada por ninguna interfaz.
+  respuesta ajena no cuenta); un «destino inalcanzable» se lo dice al ping, al
+  socket UDP o a la conexión TCP que lo causó. Un ping a una dirección propia
+  o a `127.x.x.x` viaja por el bucle (se contesta sin sacar nada por ninguna
+  interfaz).
 - **UDP.** Suma con pseudocabecera al enviar y al recibir (la suma mala se
   descarta); entrega al socket que tenga el puerto.
 - **DHCP** (cliente). DISCOVER, OFFER, REQUEST, ACK con las opciones 53, 1, 3,
@@ -236,6 +285,128 @@ Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
   descartan la dirección y reinician. Arrendamiento infinito si el servidor
   manda `0xffffffff`. Si cae el enlace, la dirección de DHCP se pierde (la fija
   se queda) y al volver el enlace se vuelve a pedir.
+
+### Bucle local
+`lo` (tipo 3): 127.0.0.1/8, MTU 16384, enlace siempre arriba, configuración
+fija (ni DHCP ni dirección fija: `NoSoportado`), ruta 127.0.0.0/8 con métrica
+0. Toda la 127/8 es del propio equipo, y también lo es **toda dirección propia**
+de cualquier interfaz: un paquete a una de ellas no sale por ninguna interfaz
+real, se pone en la cola del bucle y vuelve a la pila como si hubiera llegado,
+con el origen igual al destino. Sirve para TCP, UDP e ICMP, con fragmentación
+según su MTU. La cola tiene un tope (8192 paquetes y 32 MiB) y el servicio saca
+256 por vuelta de su bucle para atender a los demás; sin tráfico no consume
+nada.
+
+### TCP (`tcp/`, `tcp_servicio.rs`)
+Cada conexión es un `Tcb` (`tcp/mod.rs`): un motor puro, sin saber del
+servicio ni del reloj (se le da la hora). Se le pide con `salida` lo que
+quiere enviar, se le entrega con `entrada` un segmento y con `vencimientos` el
+tiempo que pasó, y se le dan y piden datos con `escribir`, `ver`, `consumir`,
+`cerrar_escritura`, `abortar`. Las direcciones son `DirIp` (V4 o V6) para que
+el día que haya IPv6 el motor no cambie. Investigación y RFC en
+[I-032](../investigacion/externa/I-032.md); aquí, lo que promete:
+
+- **Máquina de estados** completa (RFC 9293): apertura activa y pasiva,
+  apertura simultánea, cierre de los dos lados y simultáneo, cierre a medias
+  (`cerrar_escritura`, `cerrar_lectura`), TIME_WAIT de 60 s (un SYN con secuencia
+  mayor lo reabre), RST. Un cierre completo con datos sin leer manda RST.
+- **Números secretos.** El número de secuencia inicial es el de RFC 6528
+  (reloj + SipHash-2-4 de la tupla con un secreto del azar del núcleo); los
+  puertos efímeros, de las marcas de tiempo y de las cookies, también del azar.
+- **Opciones**: MSS (el del MTU de la ruta menos 40), escala de ventana,
+  SACK, marcas de tiempo; todas se negocian en el SYN.
+- **Pérdida**: RTO de RFC 6298 (200 ms a 60 s) con retroceso y algoritmo de
+  Karn (sin marcas de tiempo; con ellas se mide siempre), retransmisión
+  rápida con tres ACK duplicados, transmisión limitada, recuperación con SACK
+  (marcador de RFC 6675, D-SACK) y PRR (RFC 6937), NewReno si el otro lado no
+  tiene SACK, y reinicio de la ventana tras inactividad (RFC 7661). Reintentos:
+  6 el SYN, 5 el SYN-ACK, 12 los datos; después la conexión da `TiempoAgotado`.
+- **Control de congestión: CUBIC** (RFC 9438) con **HyStart++** (RFC 9406) y
+  ventana inicial de 10 segmentos (RFC 6928, [E-057](../errores/E-057.md)).
+  Se tomó CUBIC porque es el de Linux, macOS y Windows, así que se comporta bien
+  frente a los demás flujos de internet y rinde en redes de producto
+  ancho-de-banda × retardo grande, donde Reno se queda corto; BBR exige pacing
+  fino y un modelo que esta pila todavía no tiene. Todo el cálculo es de enteros
+  ([E-056](../errores/E-056.md)).
+- **Control de flujo**: ventana anunciada = espacio libre del búfer de
+  recepción (con escala), sin síndrome de la ventana tonta en los dos lados;
+  **ventana cero** con sondeo (un ACK de secuencia `snd_una − 1`) y retroceso
+  exponencial; **Nagle** (se quita con `sin_retraso`); **ACK retrasado** de 40 ms
+  (enseguida si está fuera de orden, si llena un hueco o es uno de los
+  primeros 16 segmentos); **keepalive** apagado por omisión, con los valores de
+  Linux (2 h, 75 s, 9 sondas) al activarlo o los que se den.
+- **Búferes**: 256 KiB por conexión de cada lado por omisión; mínimo 64 KiB y
+  máximo 4 MiB.
+- **Defensas** (`tcp/entrada.rs#validacion`, RFC 5961, 1337, 7323): el RST solo
+  reinicia con la secuencia exacta; dentro de la ventana pero distinta da un
+  ACK de desafío (con tope de tasa); un SYN en una conexión establecida da el
+  mismo ACK de desafío; un ACK fuera de rango se ignora o pide ACK; los datos
+  fuera de la ventana se descartan con ACK; PAWS; un RST no mata a una conexión
+  en TIME_WAIT.
+- **Escuchas** (`tcp_servicio.rs`): cola de conexiones listas (128 por omisión,
+  hasta 1024). Hasta 64 embrionarias por escucha; pasadas, el SYN se contesta
+  con **cookie SYN** sin guardar nada (el número de secuencia lleva periodo de
+  64 s, el índice del MSS, SACK y un MAC; la escala de ventana viaja en los
+  bits bajos de la marca de tiempo, así que **solo se acepta una cookie si el
+  otro lado ofrece marcas de tiempo**). Si la cola de listas está llena, el
+  SYN se descarta. Un ACK que no corresponde a nada recibe RST.
+  Tabla de 256 sockets en total y 256 TIME_WAIT.
+- **Rechazo**: un SYN a un puerto sin escucha recibe RST; el que conecta recibe
+  `ConexionRechazada`.
+
+### Sockets TCP (protocolo y cliente)
+- **`escuchar_tcp(dirección, cola, opciones) → EscuchaTcp`**: devuelve un
+  canal de avisos; cada conexión lista deja un mensaje (`tipo_tcp::ENTRANTE`).
+  `esperar_aviso(plazo)` lo espera; `Cliente::aceptar(&escucha, plazo)` pide
+  la conexión (plazo 0: no espera) y devuelve una `ConexionTcp`. Soltar la
+  `EscuchaTcp` o `cerrar_escucha` cierra la escucha y las conexiones que
+  nadie aceptó. Un puerto, una escucha: otra da `PuertoOcupado`.
+- **`conectar_tcp(remoto, local opcional, opciones, plazo) → ConexionTcp`**:
+  con plazo; da `ConexionRechazada` (RST), `TiempoAgotado` (los reintentos del
+  SYN), `PlazoVencido` (el plazo del que llama), `SinRuta` o `SinEnlace`.
+- **`ConexionTcp`** (un canal de datos): `enviar`, `enviar_todo(datos,
+  plazo)`, `recibir(buf, plazo)` (0 = fin de datos del otro lado), `leer`,
+  `cerrar_escritura(plazo)` (envía FIN, sigue leyendo), `cerrar_lectura`,
+  `abortar(plazo)` (RST) y `local`/`remoto`/`id`/`canal`. Los mensajes llevan
+  `CabeceraTcp` (`DATOS`, `CERRAR_ESCRITURA`, `CERRAR_LECTURA`, `ABORTAR`; del
+  servicio al cliente además `RESET`, `ERROR`, `CERRADA`) y hasta
+  `MAX_DATOS_TCP` = 32768 bytes de datos. Soltar la conexión la cierra en orden
+  (con datos sin leer, con RST). `Cliente::cerrar_tcp` la cierra y espera el
+  resultado.
+- **Opciones**: `sin_retraso`, `keepalive(activo, inactivo, intervalo,
+  sondas)`, `opcion_tcp` (búferes) y `estado_tcp(id)` (`InfoTcp`).
+- **Las esperas no bloquean al servicio.** `ACEPTAR_TCP` y `CONECTAR_TCP`
+  quedan diferidas y se contestan cuando hay conexión o vence el plazo; el
+  servicio sigue con los demás.
+- **Nada se pierde si el cliente lee despacio.** Lo que llega de la red se
+  queda en el búfer de recepción de la conexión, que cierra la ventana TCP; el
+  servicio lo pasa al canal del cliente cuando éste tiene lugar (observa su
+  `ESCRIBIBLE`). Al revés, solo lee el canal del cliente mientras el búfer de
+  envío tiene espacio, así que un cliente más rápido que la red espera en la
+  cola de su canal (hasta 4 MiB) y después en `DebeEsperar`.
+- **Errores**: el reinicio (`ConexionReiniciada`), el tiempo agotado y el
+  cierre llegan por el canal de datos y salen en la siguiente `recibir` o
+  `estado_tcp`; **no** en un `enviar`, que solo entrega al canal.
+
+### DNS (`dns.rs`, en la biblioteca cliente)
+`Resolutor` consulta los registros A, AAAA y CNAME a los servidores que dio
+DHCP (`Cliente::dns`), en el orden de `DNS`: `resolver(cliente, nombre, tipo,
+plazo)`, `resolver_ipv4`, `resolver_en(servidor…)` y `conectar_tcp(nombre,
+puerto…)`, que resuelve y conecta a la primera dirección que contesta.
+- Va **por UDP** con identificador y puerto de origen al azar; solo vale una
+  respuesta del mismo servidor y puerto, con el mismo identificador y la misma
+  pregunta. Si viene truncada (bit TC), repite **por TCP** (largo de 2 bytes
+  delante). SERVFAIL, REFUSED y el silencio pasan al siguiente servidor;
+  NXDOMAIN y «sin datos» no. Hace dos intentos por UDP (esperando 1 s y 2 s, sin pasar del plazo).
+- Los nombres comprimidos solo aceptan punteros hacia atrás; un nombre de más
+  de 255 bytes o con una etiqueta de más de 63 se rechaza (también al
+  construir la consulta).
+- **Caché con TTL** de cada `Resolutor` (positiva hasta el menor TTL, tope
+  de un día; negativa según el SOA, tope de una hora). **No se comparte entre
+  procesos**: se vive en la biblioteca para no hacer del servicio de red un
+  resolutor con política (cuánto guardar, a quién preguntar); si luego varios
+  programas necesitan una caché común, será un servicio aparte.
+- No hace EDNS0, DNSSEC ni búsqueda por dominios.
 
 ### Manejador del Ethernet (`rtl8168.rs`)
 Detalles de lo que hace al arrancar y de lo que no hace: el comentario del
@@ -292,10 +463,12 @@ sumas de comprobación por hardware, VLAN, tramas grandes (jumbo),
 Wake-on-LAN. Recibe y envía tramas de hasta 1514 bytes.
 
 ### Lo que la pila no hace
-Fragmentos IPv4 (ni reensamblar ni fragmentar), ICMP «puerto inalcanzable» al
-recibir un datagrama sin socket, detección de dirección repetida por ARP, TCP,
-IPv6, DNS (solo recibe las direcciones de los servidores; la consulta es de
-quien las use).
+IPv6 (las direcciones de los dos tipos ya existen en el motor y en el
+protocolo, pero no se habla IPv6), ICMP «puerto inalcanzable» al recibir un
+datagrama sin socket, detección de dirección repetida por ARP, y en TCP: TLP y
+RACK, ECN, TCP Fast Open, descubrimiento del MTU sin ICMP (PLPMTUD), datos
+urgentes, Eifel, ajuste automático de los búferes y pacing. La caché DNS no se
+comparte entre procesos y no hay EDNS0.
 
 ## Se toca libremente
 - Los textos de los diarios y de los fallos.
@@ -310,6 +483,15 @@ quien las use).
 - `servicio.rs#grupo_seguro`: ver la zona protegida.
 - `rtl8168.rs#anillos`: ver la zona protegida.
 - `pila.rs#dhcp`: ver la zona protegida.
+- `tcp/entrada.rs#validacion`, `tcp_servicio.rs#cookies` y `protocolo.rs#tcp`:
+  ver las zonas protegidas.
+- **Toda la aritmética de números de secuencia, de tiempos y de tamaños en
+  `tcp/` usa `wrapping_*` o `saturating_*`**: el espacio de trabajo compila con
+  `overflow-checks` y `panic = "abort"`, y una suma que desborda mata al
+  servicio entero ([E-056](../errores/E-056.md)).
+- **Todo constructor de `Tcb` deja puestas todas las marcas de secuencia y de
+  ventana** (`snd_wl1`, `snd_wl2`, `irs`…), también el de las cookies
+  ([E-055](../errores/E-055.md)).
 
 ## Dónde tener más cuidado
 - **El manejador no se ha probado todavía en la máquina real.** Se escribió
@@ -345,8 +527,21 @@ quien las use).
   o `usb` ya tienen su parte del grupo).
 - **Los sockets ligados a una interfaz** pasan a no tener interfaz si se
   quita esa interfaz.
-- **Direcciones propias a `127.x`** solo las contesta el ping local; no hay
-  interfaz de bucle.
+- **El TCP no se ha probado todavía en la máquina real** ni contra otros TCP
+  (Linux, routers, el celular): las pruebas de `inicio` lo usan por el bucle,
+  contra un par que escribe `inicio` y, con enlace, contra el servidor DNS de
+  la red. Lo que la red real haga con las opciones, las pérdidas y el MTU, y el
+  rendimiento por el bucle (256 paquetes por vuelta), no se ha visto.
+- **El bucle se atiende por vueltas.** Un envío grande por el bucle se
+  reparte en vueltas de 256 paquetes; no hay prioridad entre clientes.
+- **El error de una conexión TCP no se ve al enviar**, solo al recibir o al
+  pedir el estado.
+- **Las cookies SYN no llevan la escala de ventana si el cliente no ofrece
+  marcas de tiempo**: esas conexiones salen con escala 0 o no se aceptan.
+- **Un solo bucle atiende todos los sockets TCP.** Una conexión que no se lee ni
+  se escribe solo ocupa su búfer (hasta 4 MiB de cada lado); con 256 conexiones
+  así son 2 GiB de memoria como tope: el tope de conexiones y el de búferes
+  se cambian juntos.
 - **Un proveedor que vuelve rápido rechaza su MAC.** Si el celular se
   desconecta y se vuelve a conectar antes de que `red` vea el canal cerrado,
   el nuevo registro da `YaExiste` (MAC repetida); el proveedor RNDIS
@@ -381,7 +576,41 @@ Lanza el servicio con la conexión al administrador, y:
   con origen y destino, suma mala y puerto sin socket descartados, puerto
   ocupado, liberación al cerrar o soltar); dirección fija con rutas, DNS, ARP
   y ping local, y vuelta a DHCP; caída y regreso del enlace con sus avisos; y
-  el retiro de la interfaz al cerrar su canal.
+  el retiro de la interfaz al cerrar su canal;
+- **bucle local**: la interfaz `lo` (dirección, máscara, MTU, ruta, sin DHCP
+  ni dirección fija), UDP por 127.0.0.1 y por otra de 127/8 con el origen
+  igual al destino, un datagrama de 60 000 y uno de 65 507 bytes fragmentados
+  y reensamblados, el de más de 65 507 rechazado, y que un datagrama a la
+  dirección propia de la Ethernet no saca ninguna trama;
+- **TCP por el bucle**: conectar y aceptar, 6 MiB en un sentido y 2 MiB en el
+  otro con cada byte comprobado, FIN en los dos sentidos y TIME_WAIT en quien
+  cerró primero; rechazo de un puerto cerrado en menos de un segundo; escuchar
+  dos veces en el mismo puerto; plazo de aceptar; cierre a medias; RST con
+  `abortar` (el otro lado recibe lo anterior y después `ConexionReiniciada`);
+  opciones; que otra conexión no vea el socket; aviso de conexión lista;
+  ocho conexiones a la vez sin mezclar sus datos;
+- **TCP contra el par simulado** (la red de enfrente de la interfaz externa):
+  el SYN (MSS, escala, SACK, marcas de tiempo, puerto efímero, «no
+  fragmentar»), datos en los dos sentidos, retransmisión por vencimiento, un
+  ICMP «fragmentación necesaria» con MTU 1000 (el segmento pasa de 1500 a
+  menos de 1000 y el MSS baja; uno falso citando una secuencia que no está en
+  vuelo no lo cambia), RST fuera de la ventana (ignorado), dentro y no exacto
+  (ACK de desafío) y exacto (reinicio), una segunda conexión con otro número de
+  secuencia y otro puerto, cierre ordenado, SYN sin respuesta (reintento a 1 s
+  y fin a su plazo) y rechazo con RST;
+- **SYN flood**: 70 SYN a un puerto que escucha (los 64 primeros embrionarios y el
+  resto con cookie, que recuerda MSS, SACK, escala y marca de tiempo), un ACK
+  falso que recibe RST, y una conexión corriente y una de cookie aceptadas e
+  intercambiando datos;
+- **fragmentos**: 3000 bytes de UDP salen en tres fragmentos con el mismo
+  identificador y los desplazamientos 0, 1480, 2960; un datagrama de 4000
+  llegado desordenado se reensambla; uno con un fragmento repetido llega una
+  sola vez; y uno con un solapamiento de contenido distinto no llega;
+- **red real**, con enlace y dirección en la Ethernet: una consulta DNS por UDP
+  al servidor que dio DHCP (y la segunda desde la caché, y un nombre que no
+  existe) y una conexión TCP a su puerto 53 con una consulta por TCP; si no hay
+  enlace o el DHCP no dio servidor DNS, la prueba se muestra como no
+  soportada, con su explicación.
 
 La sección «Red por el celular (RNDIS por USB)» de `inicio` usa este servicio
 con el celular real: espera la interfaz externa `rndis` (MAC, MTU, enlace), le
