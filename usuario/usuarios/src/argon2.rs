@@ -2,17 +2,24 @@
 //! gasta memoria con que se guardan las contraseñas (I-037).
 //!
 //! Escrito en el proyecto, sin bibliotecas de fuera (D-011), a partir de la
-//! especificación. Hace los carriles uno después de otro (un solo hilo): el
-//! resultado es el mismo que con carriles en paralelo, porque en cada porción
-//! los carriles no dependen entre sí. Se comprueba con el vector de prueba de
-//! RFC 9106 (sección 5.3) en `inicio`.
+//! especificación. Con más de un carril, **cada carril corre en su propio
+//! hilo**, como pide el algoritmo: dentro de una porción los carriles no
+//! dependen entre sí (un carril solo lee de otro lo que ese otro llenó en
+//! porciones anteriores), y entre porción y porción se espera a que todos
+//! terminen. Con un solo carril no se crea ningún hilo. Si no se puede crear
+//! un hilo, ese carril lo llena el hilo que llama: el resultado es el mismo,
+//! solo tarda más. Se comprueba con el vector de prueba de RFC 9106
+//! (sección 5.3), con sus valores intermedios, en `inicio`.
 //!
 //! Argon2id usa direccionamiento que no depende de los datos en las dos
 //! primeras porciones de la primera pasada (resiste a quien mide los accesos a
 //! memoria) y direccionamiento que depende de los datos en el resto (resiste
 //! a quien compra memoria y procesadores baratos para probar claves).
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
+
+use biblioteca::hilo::{self, HiloUnido};
 
 use crate::blake2b::{self, Blake2b};
 
@@ -196,7 +203,11 @@ fn bloque_a_bytes(b: &Bloque) -> Vec<u8> {
 // Argon2id
 // ---------------------------------------------------------------------------
 
+/// Pila de un hilo de carril: lo que usa llenar una porción son unos 10 KiB.
+const PILA_CARRIL: usize = 64 * 1024;
+
 /// Lo que fija la forma de la memoria durante una derivación.
+#[derive(Clone, Copy)]
 struct Forma {
     carriles: usize,
     /// Bloques por carril.
@@ -218,8 +229,48 @@ fn siguientes_direcciones(entrada: &mut Bloque, direcciones: &mut Bloque) {
     comprimir(&cero, &intermedio, direcciones, false);
 }
 
-/// Llena una porción de un carril.
-fn llenar_porcion(memoria: &mut [Bloque], f: &Forma, pasada: u32, porcion: usize, carril: usize) {
+/// La memoria de la derivación vista por varios hilos a la vez.
+///
+/// SEGURIDAD de quien la usa: mientras se llena una porción, cada hilo
+/// escribe solo los bloques de su carril en esa porción, y solo lee (de
+/// cualquier carril) bloques de porciones ya terminadas o de su propia
+/// porción, anteriores al que escribe (RFC 9106, 3.4.1.3: el área de
+/// referencia no incluye la porción en curso de otro carril). Por eso ningún
+/// bloque se lee y se escribe a la vez, y cada hilo escribe bloques que
+/// ningún otro toca. Antes de la porción siguiente se espera a todos los hilos.
+#[derive(Clone, Copy)]
+struct Memoria {
+    base: *mut Bloque,
+}
+
+// SEGURIDAD: ver arriba; el puntero es de un `Vec` que sobrevive a todos los hilos
+// (se les espera antes de seguir) y los accesos no se pisan.
+unsafe impl Send for Memoria {}
+
+impl Memoria {
+    fn nueva(v: &mut [Bloque]) -> Memoria {
+        Memoria { base: v.as_mut_ptr() }
+    }
+
+    /// Copia de un bloque. SEGURIDAD: el bloque `i` existe y nadie lo escribe ahora.
+    unsafe fn leer(&self, i: usize) -> Bloque {
+        unsafe { *self.base.add(i) }
+    }
+
+    /// El bloque `i` para escribirlo. SEGURIDAD: el bloque `i` existe y solo
+    /// este hilo lo toca durante la porción.
+    unsafe fn escribir(&self, i: usize) -> &mut Bloque {
+        unsafe { &mut *self.base.add(i) }
+    }
+
+    /// El puntero entero (para que un cierre capture la estructura y no el campo).
+    fn entera(self) -> Memoria {
+        self
+    }
+}
+
+/// Llena una porción de un carril. SEGURIDAD: ver [`Memoria`].
+unsafe fn llenar_porcion(memoria: Memoria, f: &Forma, pasada: u32, porcion: usize, carril: usize) {
     let independiente = pasada == 0 && porcion < 2;
     let mut entrada = [0u64; PALABRAS];
     let mut direcciones = [0u64; PALABRAS];
@@ -248,7 +299,8 @@ fn llenar_porcion(memoria: &mut [Bloque], f: &Forma, pasada: u32, porcion: usize
             }
             direcciones[i % PALABRAS]
         } else {
-            memoria[previa][0]
+            // SEGURIDAD: el bloque previo es de este mismo carril y ya está lleno.
+            unsafe { memoria.leer(previa)[0] }
         };
         let mut carril_ref = ((pseudo >> 32) % f.carriles as u64) as usize;
         if pasada == 0 && porcion == 0 {
@@ -276,10 +328,51 @@ fn llenar_porcion(memoria: &mut [Bloque], f: &Forma, pasada: u32, porcion: usize
         let inicio: u64 = if pasada == 0 || porcion == PORCIONES - 1 { 0 } else { ((porcion + 1) * f.porcion) as u64 };
         let columna_ref = ((inicio + relativa) % f.columnas as u64) as usize;
         let referencia = carril_ref * f.columnas + columna_ref;
-        let x = memoria[previa];
-        let y = memoria[referencia];
-        comprimir(&x, &y, &mut memoria[actual], pasada != 0);
+        // SEGURIDAD: ver `Memoria`: `previa` y `referencia` están llenos y
+        // `actual` es de este carril en esta porción.
+        let (x, y) = unsafe { (memoria.leer(previa), memoria.leer(referencia)) };
+        comprimir(&x, &y, unsafe { memoria.escribir(actual) }, pasada != 0);
     }
+}
+
+/// Llena la porción de todos los carriles: los carriles de 1 en adelante, cada
+/// uno en su hilo; el 0 en el hilo que llama; y espera a todos.
+fn llenar_porcion_de_todos(memoria: Memoria, f: &Forma, pasada: u32, porcion: usize) {
+    let mut hilos: Vec<HiloUnido> = Vec::new();
+    for carril in 1..f.carriles {
+        let (m, forma) = (memoria, *f);
+        let cierre = move || {
+            let m = m.entera();
+            // SEGURIDAD: ver `Memoria`; el hilo que llama espera a este antes de seguir.
+            unsafe { llenar_porcion(m, &forma, pasada, porcion, carril) };
+            0
+        };
+        match hilo::crear("argon2-carril", PILA_CARRIL, Box::new(cierre)) {
+            Ok(h) => hilos.push(h),
+            // Sin hilo para este carril: lo llena quien llama, el resultado es el mismo.
+            // SEGURIDAD: ver `Memoria`.
+            Err(_) => unsafe { llenar_porcion(memoria, f, pasada, porcion, carril) },
+        }
+    }
+    // SEGURIDAD: ver `Memoria`.
+    unsafe { llenar_porcion(memoria, f, pasada, porcion, 0) };
+    for h in hilos {
+        if let Err(e) = h.unir() {
+            // No se puede seguir sin saber que el hilo dejó de tocar la memoria.
+            panic!("Argon2: no se pudo esperar a un hilo de carril: {} ({:?})", e.nombre(), e);
+        }
+    }
+}
+
+/// Lo que se ve por dentro de una derivación, para comprobarla contra los
+/// valores intermedios que publica RFC 9106 (sección 5.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Traza {
+    /// `H0`, el resumen de entrada de 64 bytes.
+    pub h0: Vec<u8>,
+    /// Al final de cada pasada: las palabras 0 a 3 del bloque 0 y las 124 a
+    /// 127 del último bloque de la memoria.
+    pub pasadas: Vec<([u64; 4], [u64; 4])>,
 }
 
 /// Argon2id con los parámetros dados. `secreto` y `datos_asociados` son los
@@ -292,6 +385,20 @@ pub fn argon2id(
     datos_asociados: &[u8],
     p: &Parametros,
     largo_etiqueta: usize,
+) -> Result<Vec<u8>, ErrorArgon2> {
+    argon2id_con_traza(contrasena, sal, secreto, datos_asociados, p, largo_etiqueta, None)
+}
+
+/// Lo mismo que [`argon2id`]; con `traza`, anota `H0` y los valores
+/// intermedios al final de cada pasada.
+pub fn argon2id_con_traza(
+    contrasena: &[u8],
+    sal: &[u8],
+    secreto: &[u8],
+    datos_asociados: &[u8],
+    p: &Parametros,
+    largo_etiqueta: usize,
+    mut traza: Option<&mut Traza>,
 ) -> Result<Vec<u8>, ErrorArgon2> {
     if p.pasadas < 1 || p.carriles < 1 || p.carriles > (1 << 24) {
         return Err(ErrorArgon2::ParametrosInvalidos);
@@ -333,6 +440,10 @@ pub fn argon2id(
         ],
     );
 
+    if let Some(t) = traza.as_deref_mut() {
+        t.h0 = h0.clone();
+        t.pasadas.clear();
+    }
     let mut memoria: Vec<Bloque> = Vec::new();
     memoria.try_reserve_exact(total as usize).map_err(|_| ErrorArgon2::SinMemoria)?;
     memoria.resize(total as usize, [0u64; PALABRAS]);
@@ -345,11 +456,19 @@ pub fn argon2id(
         }
     }
 
+    let compartida = Memoria::nueva(&mut memoria);
     for pasada in 0..p.pasadas {
         for porcion in 0..PORCIONES {
-            for carril in 0..carriles {
-                llenar_porcion(&mut memoria, &forma, pasada, porcion, carril);
+            if carriles == 1 {
+                // SEGURIDAD: un solo carril, un solo hilo: nadie más toca la memoria.
+                unsafe { llenar_porcion(compartida, &forma, pasada, porcion, 0) };
+            } else {
+                llenar_porcion_de_todos(compartida, &forma, pasada, porcion);
             }
+        }
+        if let Some(t) = traza.as_deref_mut() {
+            let (primero, ultimo) = (&memoria[0], &memoria[total as usize - 1]);
+            t.pasadas.push(([primero[0], primero[1], primero[2], primero[3]], [ultimo[124], ultimo[125], ultimo[126], ultimo[127]]));
         }
     }
 

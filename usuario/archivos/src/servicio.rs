@@ -149,6 +149,7 @@ fn nombre_de_operacion(op: u32) -> &'static str {
         operacion::ENERGIA => "energía",
         operacion::CONFIGURAR => "configurar",
         operacion::ACCESO => "acceso",
+        operacion::REVOCAR => "revocar conexión",
         _ => "operación desconocida",
     }
 }
@@ -226,7 +227,7 @@ impl Servicio {
             .crear_espacio_nuevo(0, 0, Permisos::desde_bits(0o755), true)
             .map_err(|_| ("crear el espacio de nombres", Error::SinMemoria))?;
         s.espacio_principal = espacio;
-        s.agregar_conexion(canal, Credencial::dueno_de_la_maquina(0, 0), espacio, false)
+        s.agregar_conexion(canal, Credencial::dueno_de_la_maquina(0, 0), espacio, false, None)
             .map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         let puerto = s.puerto.clone();
         let compartido = s.compartido.clone();
@@ -341,6 +342,18 @@ impl Servicio {
         let id = peticion.id;
         let mut manijas = core::mem::take(&mut peticion.manijas);
         let Some(conexion) = self.conexiones.get(&clave) else { return };
+        // Una conexión revocada ya no hace nada: ni siquiera preguntar quién
+        // es. La operación que pidió se nombra en el texto del error (D-035).
+        if conexion.revocada {
+            let nombre = match Peticion::leer(&mut Lector::nuevo(&peticion.datos)) {
+                Ok(h) => nombre_de_operacion(h.operacion),
+                Err(_) => "petición",
+            };
+            self.est.rechazadas_por_revocada += 1;
+            self.responder_fallo(clave, id, nombre, Fallo::Archivos(ErrorArchivos::Revocada));
+            drop(manijas);
+            return;
+        }
         let c = Ctx {
             clave,
             credencial: conexion.credencial,
@@ -405,6 +418,7 @@ impl Servicio {
             operacion::ENERGIA => self.op_energia(),
             operacion::CONFIGURAR => self.op_configurar(c, l),
             operacion::ACCESO => self.op_acceso(c, p, l),
+            operacion::REVOCAR => self.op_revocar(c, p),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         }
     }
