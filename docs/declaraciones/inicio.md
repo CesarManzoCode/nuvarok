@@ -198,15 +198,26 @@ por el código de salida del hijo.
   archivos [ntfs](ntfs.md) sobre discos en memoria. `ntfs.img`, que
   `construir.sh` arma con `herramientas/crear-imagen-ntfs` (la misma pieza,
   su formateador y su escritor; no es un NTFS hecho por Windows), llega en el
-  paquete de arranque y se copia a memoria propia. Catorce pruebas: montar,
+  paquete de arranque y se copia a memoria propia. Dieciséis pruebas: montar,
   revisar con `comprobar`, leer lo conocido, listar (de a 1, 7 y 64 entradas),
   buscar sin distinguir mayúsculas, atributos y enlaces, flujos con nombre,
   crear/crecer/truncar/renombrar/borrar, desmontar y volver a montar, un
   directorio de 700 entradas en desorden, montaje de solo lectura (el disco
   queda byte por byte igual), formatear cuatro geometrías y cargarlas,
-  archivos comprimidos con LZNT1 y volúmenes sucios, hibernados o dañados.
-  El mismo archivo de pruebas lo corre `crear-imagen-ntfs` en la computadora
-  con Arch al construir. Nunca toca un disco ni un aparato de almacenamiento.
+  archivos comprimidos con LZNT1 (leer, y escribir, crecer y truncar contra
+  un modelo en memoria, remontando entre una cosa y otra), nombres cortos DOS
+  (crear, buscar por el corto, enlazar, renombrar, borrar, treinta nombres
+  parecidos, volumen sin nombres cortos) y enlaces de directorios, el diario
+  `$LogFile` (se arma a mano en el volumen un diario de apagado brusco con una
+  transacción confirmada que se rehace y otra sin confirmar que se deshace;
+  se monta de solo lectura y con escritura, se revisa y se remonta; un diario
+  con una operación desconocida y otro con las páginas de reinicio rotas dejan
+  el volumen de solo lectura con el motivo y el disco sin cambios) y los
+  volúmenes sucios (sanos: se montan con escritura; dañados: solo lectura),
+  hibernados, sin firma, de tamaño imposible o con el registro de la raíz
+  roto. Es también donde viven las comprobaciones que antes corría la
+  herramienta (la herramienta ya no corre ninguna). Nunca toca un disco ni un
+  aparato de almacenamiento.
 - `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
   lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
   un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y

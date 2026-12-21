@@ -494,7 +494,11 @@ pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
         Ok(dice("cuatro geometrías: formatear, cargar, remontar, verificar, borrar todo", "bien"))
     });
 
-    informe.probar("ntfs: archivos comprimidos (LZNT1)", comprimidos);
+    informe.probar("ntfs: archivos comprimidos (LZNT1): leer, escribir, crecer y truncar", comprimidos);
+
+    informe.probar("ntfs: nombres cortos (DOS) y enlaces de directorios", nombres_cortos);
+
+    informe.probar("ntfs: reproducir el diario $LogFile de un apagado brusco", diario);
 
     informe.probar("ntfs: volúmenes sucios, hibernados y dañados", || negativos(&original));
 }
@@ -865,6 +869,90 @@ fn pseudoaleatorio(largo: usize, semilla: u64) -> Vec<u8> {
         .collect()
 }
 
+/// Escribir, crecer y truncar un archivo comprimido, comparando siempre con una
+/// copia en memoria, y remontando entre una cosa y otra.
+fn escribir_en_comprimido(mut v: Vol, raiz: u64, n: u64, inicial: Vec<u8>, unidad: usize) -> Result<(), Falla> {
+    let mut modelo = inicial;
+    let comparar = |v: &mut Vol, n: u64, modelo: &[u8], que: &str| -> Result<(), Falla> {
+        let leido = leer_todo(v, n)?;
+        exigir(leido.len() == modelo.len(), || format!("{}: el comprimido mide {} y debía medir {}", que, leido.len(), modelo.len()))?;
+        if let Some(p) = leido.iter().zip(modelo.iter()).position(|(a, b)| a != b) {
+            return Err(Falla::texto(format!("{}: el contenido difiere desde el byte {} (unidad {})", que, p, p / unidad)));
+        }
+        revisar(v, que)?;
+        Ok(())
+    };
+    let aplicar = |v: &mut Vol, n: u64, modelo: &mut Vec<u8>, desde: usize, bytes: &[u8]| -> Result<(), Falla> {
+        escribir_todo(v, n, desde as u64, bytes)?;
+        if modelo.len() < desde + bytes.len() {
+            modelo.resize(desde + bytes.len(), 0);
+        }
+        modelo[desde..desde + bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    };
+    // Dentro de una unidad, cruzando dos, y sobre la unidad de ceros.
+    aplicar(&mut v, n, &mut modelo, 100, b"0123456789")?;
+    comparar(&mut v, n, &modelo, "escribir al principio")?;
+    aplicar(&mut v, n, &mut modelo, unidad - 6, b"cruza la frontera de la unidad")?;
+    comparar(&mut v, n, &modelo, "escribir cruzando dos unidades")?;
+    aplicar(&mut v, n, &mut modelo, unidad + 5000, &pseudoaleatorio(3000, 7))?;
+    comparar(&mut v, n, &modelo, "escribir en una unidad de ceros")?;
+    // Una unidad entera de ceros la deja sin asignar; una de azar, sin comprimir.
+    let antes = v.atributos(n).ntfs("atributos")?.bloques;
+    aplicar(&mut v, n, &mut modelo, 2 * unidad, &vec![0u8; unidad])?;
+    comparar(&mut v, n, &modelo, "poner en ceros una unidad de azar")?;
+    let despues = v.atributos(n).ntfs("atributos")?.bloques;
+    exigir(despues < antes, || format!("poner en ceros una unidad de azar no liberó clústeres: {} y {} bloques", antes, despues))?;
+    aplicar(&mut v, n, &mut modelo, 2 * unidad, &pseudoaleatorio(unidad, 11))?;
+    comparar(&mut v, n, &modelo, "poner azar en una unidad vacía")?;
+    // Después de montar de nuevo.
+    let mut w = remontar(v)?;
+    let n = buscar(&mut w, raiz, "datos.cmp")?;
+    comparar(&mut w, n, &modelo, "tras remontar")?;
+    // Crecer: lo nuevo lee ceros, y se puede escribir lejos.
+    let largo = modelo.len();
+    w.truncar(n, (largo + 3 * unidad) as u64).ntfs("crecer el comprimido")?;
+    modelo.resize(largo + 3 * unidad, 0);
+    comparar(&mut w, n, &modelo, "crecer tres unidades")?;
+    aplicar(&mut w, n, &mut modelo, largo + 2 * unidad + 17, b"al final")?;
+    comparar(&mut w, n, &modelo, "escribir en lo que creció")?;
+    // Escribir pasado el final deja un hueco de ceros.
+    let lejos = modelo.len() + unidad / 2;
+    aplicar(&mut w, n, &mut modelo, lejos, b"mas lejos")?;
+    comparar(&mut w, n, &modelo, "escribir pasado el final")?;
+    // Truncar a la mitad de una unidad, a una frontera y a un poco más.
+    for nuevo in [3 * unidad + 777, 2 * unidad, unidad + 1, 300] {
+        w.truncar(n, nuevo as u64).ntfs("truncar el comprimido")?;
+        modelo.truncate(nuevo);
+        comparar(&mut w, n, &modelo, &format!("truncar a {}", nuevo))?;
+        // Lo que había más allá del nuevo final no reaparece al crecer otra vez.
+        w.truncar(n, (nuevo + unidad) as u64).ntfs("crecer tras truncar")?;
+        modelo.resize(nuevo + unidad, 0);
+        comparar(&mut w, n, &modelo, &format!("crecer otra vez desde {}", nuevo))?;
+        w.truncar(n, nuevo as u64).ntfs("truncar de nuevo")?;
+        modelo.truncate(nuevo);
+    }
+    let mut w = remontar(w)?;
+    let n = buscar(&mut w, raiz, "datos.cmp")?;
+    comparar(&mut w, n, &modelo, "tras truncar y remontar")?;
+    // Vaciarlo y volver a escribir.
+    w.truncar(n, 0).ntfs("truncar a cero")?;
+    exigir(w.atributos(n).ntfs("atributos")?.tamano == 0 && leer_todo(&mut w, n)?.is_empty(), || String::from("truncar a cero no lo vació"))?;
+    revisar(&mut w, "vacío")?;
+    let nuevo_contenido = lineas();
+    escribir_todo(&mut w, n, 0, &nuevo_contenido)?;
+    exigir(leer_todo(&mut w, n)? == nuevo_contenido, || String::from("tras vaciarlo, lo escrito de nuevo cambió"))?;
+    revisar(&mut w, "vacío y escrito de nuevo")?;
+    // Un comprimido chico (de una sola unidad) también crece escribiéndole.
+    let chico = w.crear_comprimido(raiz, b"chico.cmp", &lineas()[..5000]).ntfs("crear_comprimido chico")?;
+    escribir_todo(&mut w, chico, 5000, &lineas()[..40_000])?;
+    let mut esperado = lineas()[..5000].to_vec();
+    esperado.extend_from_slice(&lineas()[..40_000]);
+    exigir(leer_todo(&mut w, chico)? == esperado, || String::from("crecer escribiendo un comprimido chico cambió su contenido"))?;
+    revisar(&mut w, "tras crecer un comprimido chico")?;
+    Ok(())
+}
+
 fn comprimidos() -> R {
     // LZNT1 a mano: un trozo comprimido («a» y una referencia) y uno sin comprimir.
     let mut salida = vec![0u8; 64];
@@ -915,17 +1003,418 @@ fn comprimidos() -> R {
     exigir(a.tamano == datos.len() as u64 && a.bloques * 512 < a.tamano / 2, || {
         format!("el comprimido mide {} y ocupa {} bloques de 512", a.tamano, a.bloques)
     })?;
-    espera_error(v.escribir(n, 0, b"x"), ErrorArchivos::NoSoportado, "escribir en un comprimido")?;
-    espera_error(v.truncar(n, 10), ErrorArchivos::NoSoportado, "truncar un comprimido")?;
     comprobar_lectura(&mut v, n)?;
     let medido = revisar(&mut v, "con el archivo comprimido")?;
     let mut v = remontar(v)?;
     let n = buscar(&mut v, raiz, "datos.cmp")?;
     comprobar_lectura(&mut v, n)?;
     revisar(&mut v, "tras montar de nuevo")?;
+    escribir_en_comprimido(v, raiz, n, datos.clone(), unidad)?;
     Ok(dice(
         "LZNT1 a mano, ida y vuelta, y un archivo de cinco unidades (texto, ceros, azar, repetición, cola)",
         format!("{} bytes ocupan {} KiB; {}", a.tamano, a.bloques / 2, medido),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Nombres cortos y enlaces de directorios
+// ---------------------------------------------------------------------------
+
+fn nombres_de(v: &mut Vol, nodo: u64) -> Result<Vec<(String, u8)>, Falla> {
+    let mut r: Vec<(String, u8)> = v.nombres_ntfs(nodo).ntfs("nombres_ntfs")?.into_iter().map(|n| (String::from_utf8_lossy(&n.nombre).into_owned(), n.espacio)).collect();
+    r.sort();
+    Ok(r)
+}
+
+fn nombres_cortos() -> R {
+    let mut v = nuevo_disco(8, 4096, 1024, "CORTOS")?;
+    exigir(v.nombres_cortos(), || String::from("un volumen recién formateado debía usar nombres cortos"))?;
+    let raiz = v.raiz();
+    // Un 8.3 en mayúsculas lleva un solo nombre; uno largo, dos.
+    let a = crear(&mut v, raiz, "ARCHIVO.TXT", b"a")?;
+    exigir(nombres_de(&mut v, a)? == vec![(String::from("ARCHIVO.TXT"), 3u8)], || format!("ARCHIVO.TXT: {:?}", nombres_de(&mut v, a)))?;
+    let b = crear(&mut v, raiz, "Documento largo de prueba.txt", b"b")?;
+    let nb = nombres_de(&mut v, b)?;
+    exigir(nb.len() == 2 && nb.contains(&(String::from("Documento largo de prueba.txt"), 1)) && nb.contains(&(String::from("DOCUME~1.TXT"), 2)), || format!("nombre largo: {:?}", nb))?;
+    let c = crear(&mut v, raiz, "Documento largo otro.txt", b"c")?;
+    let nc = nombres_de(&mut v, c)?;
+    exigir(nc.contains(&(String::from("DOCUME~2.TXT"), 2)), || format!("segundo nombre largo parecido: {:?}", nc))?;
+    // Un 8.3 con minúsculas: el largo y el mismo en mayúsculas.
+    let d = crear(&mut v, raiz, "Mixto.txt", b"d")?;
+    let nd = nombres_de(&mut v, d)?;
+    exigir(nd.contains(&(String::from("Mixto.txt"), 1)) && nd.contains(&(String::from("MIXTO.TXT"), 2)) && nd.len() == 2, || format!("8.3 con minúsculas: {:?}", nd))?;
+    // Buscar por el nombre corto da el mismo archivo; el listado no lo muestra; los enlaces no cuentan el corto.
+    exigir(buscar(&mut v, raiz, "DOCUME~1.TXT")? == b, || String::from("buscar por el nombre corto no da el archivo"))?;
+    exigir(buscar(&mut v, raiz, "docume~2.txt")? == c, || String::from("buscar por el nombre corto en minúsculas no da el archivo"))?;
+    let lista = listar(&mut v, raiz, usize::MAX)?;
+    exigir(lista.len() == 4 && !lista.iter().any(|(n, _, _)| n.contains('~')), || format!("el listado muestra nombres cortos: {:?}", lista))?;
+    exigir(v.atributos(b).ntfs("atributos")?.enlaces == 1, || String::from("el nombre corto cuenta como enlace"))?;
+    revisar(&mut v, "con nombres cortos")?;
+    // Un enlace duro con nombre largo lleva su propio nombre corto.
+    let dir = carpeta(&mut v, raiz, "Carpeta con nombre largo")?;
+    v.enlazar(dir, b"Enlace al documento largo.txt", b).ntfs("enlazar")?;
+    let nb = nombres_de(&mut v, b)?;
+    exigir(nb.len() == 4 && nb.iter().filter(|(_, e)| *e == 2).count() == 2, || format!("tras enlazar: {:?}", nb))?;
+    exigir(v.atributos(b).ntfs("atributos")?.enlaces == 2, || String::from("el enlace duro no suma uno"))?;
+    revisar(&mut v, "tras enlazar con nombre largo")?;
+    // Renombrar: el nombre corto viejo desaparece y aparece el nuevo.
+    v.renombrar(raiz, b"Documento largo de prueba.txt", raiz, b"Otro nombre distinto.txt").ntfs("renombrar")?;
+    espera_error(v.buscar(raiz, b"DOCUME~1.TXT"), ErrorArchivos::NoExiste, "buscar el nombre corto viejo")?;
+    let nb = nombres_de(&mut v, b)?;
+    exigir(nb.iter().any(|(n, e)| n == "OTRONO~1.TXT" && *e == 2), || format!("tras renombrar: {:?}", nb))?;
+    exigir(buscar(&mut v, raiz, "OTRONO~1.TXT")? == b, || String::from("el nombre corto nuevo no encuentra el archivo"))?;
+    // No se puede crear (ni renombrar sobre) lo que es el nombre corto de otro.
+    espera_error(v.crear(raiz, b"OTRONO~1.TXT", &NodoNuevo::archivo(Permisos(0o644), 0, 0)), ErrorArchivos::YaExiste, "crear con un nombre corto ajeno")?;
+    espera_error(v.renombrar(raiz, b"Mixto.txt", raiz, b"otrono~1.txt"), ErrorArchivos::YaExiste, "renombrar sobre un nombre corto ajeno")?;
+    revisar(&mut v, "tras renombrar")?;
+    // Borrar un nombre quita su nombre corto.
+    let k = v.desenlazar(raiz, b"Documento largo otro.txt").ntfs("desenlazar")?;
+    exigir(k.quedo_huerfano(), || String::from("no quedó huérfano"))?;
+    v.liberar(k.nodo).ntfs("liberar")?;
+    espera_error(v.buscar(raiz, b"DOCUME~2.TXT"), ErrorArchivos::NoExiste, "buscar el nombre corto de un archivo borrado")?;
+    revisar(&mut v, "tras borrar")?;
+    // Muchos nombres parecidos: la cola crece.
+    for i in 0..30 {
+        crear(&mut v, raiz, &format!("Parecidos entre si {:02}.dat", i), b"p")?;
+    }
+    let p = buscar(&mut v, raiz, "PARECI~30.DAT")?;
+    exigir(leer_todo(&mut v, p)? == b"p", || String::from("PARECI~30.DAT no es el trigésimo"))?;
+    revisar(&mut v, "con 30 nombres parecidos")?;
+    let mut v = remontar(v)?;
+    exigir(v.nombres_cortos(), || String::from("tras montar de nuevo no se detectan los nombres cortos"))?;
+    exigir(buscar(&mut v, raiz, "OTRONO~1.TXT")? == b, || String::from("tras montar de nuevo falta el nombre corto"))?;
+    revisar(&mut v, "tras montar de nuevo")?;
+    // Sin nombres cortos: un solo nombre.
+    v.fijar_nombres_cortos(false);
+    let e = crear(&mut v, raiz, "Sin nombre corto alguno.txt", b"e")?;
+    exigir(nombres_de(&mut v, e)?.len() == 1, || String::from("fijar_nombres_cortos(false) no basta para no generarlos"))?;
+    revisar(&mut v, "sin nombres cortos")?;
+    // Un volumen con archivos y sin ningún nombre corto no los genera al montarlo (como uno de ntfs-3g).
+    let mut w = nuevo_disco(6, 4096, 1024, "SINCORTOS")?;
+    w.fijar_nombres_cortos(false);
+    let raiz_w = w.raiz();
+    crear(&mut w, raiz_w, "Archivo de nombre largo.txt", b"x")?;
+    let mut w = remontar(w)?;
+    exigir(!w.nombres_cortos(), || String::from("un volumen con archivos y sin nombres cortos los generaría"))?;
+    let largo = buscar(&mut w, raiz_w, "Archivo de nombre largo.txt")?;
+    exigir(nombres_de(&mut w, largo)?.len() == 1, || String::from("se generó un nombre corto donde el volumen no los usa"))?;
+    // Enlaces de directorios: 2 más uno por cada subdirectorio.
+    let mut v = nuevo_disco(6, 4096, 1024, "ENLACES")?;
+    let raiz = v.raiz();
+    let d = carpeta(&mut v, raiz, "D")?;
+    exigir(v.atributos(d).ntfs("atributos")?.enlaces == 2, || String::from("un directorio vacío no tiene 2 enlaces"))?;
+    for nombre in ["x", "y", "z"] {
+        carpeta(&mut v, d, nombre)?;
+    }
+    crear(&mut v, d, "archivo", b"a")?;
+    exigir(v.atributos(d).ntfs("atributos")?.enlaces == 5, || format!("con tres subdirectorios tiene {} enlaces", v.atributos(d).map(|a| a.enlaces).unwrap_or(0)))?;
+    quitar_carpeta(&mut v, d, "y")?;
+    exigir(v.atributos(d).ntfs("atributos")?.enlaces == 4, || String::from("al quitar un subdirectorio no baja uno"))?;
+    let raiz_enlaces = v.atributos(raiz).ntfs("atributos")?.enlaces;
+    exigir(raiz_enlaces == 3, || format!("la raíz con un subdirectorio tiene {} enlaces", raiz_enlaces))?;
+    revisar(&mut v, "tras los enlaces de directorios")?;
+    Ok(dice(
+        "nombres cortos al crear, buscar, enlazar, renombrar y borrar; sin ellos; y enlaces de directorios",
+        "bien",
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// El diario $LogFile
+// ---------------------------------------------------------------------------
+
+fn l16(b: &[u8], o: usize) -> usize {
+    u16::from_le_bytes([b[o], b[o + 1]]) as usize
+}
+
+fn l32(b: &[u8], o: usize) -> usize {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize
+}
+
+/// Dónde está, en una imagen, el registro `n` de la MFT: (posición, tamaño de
+/// registro, bytes por clúster). Se exige que esté en el primer trozo de la MFT.
+fn posicion_registro(img: &[u8], n: u64) -> Result<(usize, usize, usize), Falla> {
+    let cl = l16(img, 0x0B) * img[0x0D] as usize;
+    let mft = u64::from_le_bytes(img[0x30..0x38].try_into().unwrap()) as usize * cl;
+    let rec = 1usize << (256 - img[0x40] as usize);
+    let pos = mft + n as usize * rec;
+    exigir(pos + rec <= img.len() && &img[pos..pos + 4] == b"FILE", || format!("el registro {} de la MFT no está en {:#x}", n, pos))?;
+    Ok((pos, rec, cl))
+}
+
+/// Dónde está el valor del `$DATA` sin nombre (residente) de un registro:
+/// (desplazamiento del atributo en el registro, del valor en el atributo, largo).
+fn dato_residente(img: &[u8], pos: usize) -> Result<(usize, usize, usize), Falla> {
+    let mut a = l16(img, pos + 0x14);
+    for _ in 0..32 {
+        let tipo = l32(img, pos + a);
+        if tipo == 0xFFFF_FFFF {
+            break;
+        }
+        let largo = l32(img, pos + a + 4);
+        if tipo == 0x80 && img[pos + a + 8] == 0 && img[pos + a + 9] == 0 {
+            return Ok((a, l16(img, pos + a + 0x14), l32(img, pos + a + 0x10)));
+        }
+        exigir(largo >= 8, || String::from("atributo de largo imposible en el registro"))?;
+        a += largo;
+    }
+    Err(Falla::texto("el registro no tiene un $DATA residente sin nombre"))
+}
+
+/// La matriz de actualización de una página del diario: guarda los dos últimos
+/// bytes de cada sector y los cambia por el número de actualización.
+fn sellar_pagina(p: &mut [u8], desp_usa: usize) {
+    let sectores = p.len() / 512;
+    p[6..8].copy_from_slice(&((sectores + 1) as u16).to_le_bytes());
+    p[4..6].copy_from_slice(&(desp_usa as u16).to_le_bytes());
+    p[desp_usa..desp_usa + 2].copy_from_slice(&1u16.to_le_bytes());
+    for i in 1..=sectores {
+        let fin = i * 512 - 2;
+        let guardado = [p[fin], p[fin + 1]];
+        p[desp_usa + 2 * i..desp_usa + 2 * i + 2].copy_from_slice(&guardado);
+        p[fin..fin + 2].copy_from_slice(&1u16.to_le_bytes());
+    }
+}
+
+const BITS_SECUENCIA: u32 = 44;
+
+fn lsn_de(pos: u64) -> u64 {
+    (1u64 << (64 - BITS_SECUENCIA)) | (pos >> 3)
+}
+
+/// Un registro del servicio de diario (encabezado de 48 bytes y datos), con
+/// relleno hasta 8.
+fn registro_lfs(lsn: u64, anterior: u64, deshacer_sig: u64, transaccion: u32, tipo: u32, datos: &[u8]) -> Vec<u8> {
+    let mut r = vec![0u8; 0x30 + datos.len()];
+    r[0..8].copy_from_slice(&lsn.to_le_bytes());
+    r[8..16].copy_from_slice(&anterior.to_le_bytes());
+    r[0x10..0x18].copy_from_slice(&deshacer_sig.to_le_bytes());
+    r[0x18..0x1C].copy_from_slice(&(datos.len() as u32).to_le_bytes());
+    r[0x1C..0x1E].copy_from_slice(&1u16.to_le_bytes());
+    r[0x1E..0x20].copy_from_slice(&0u16.to_le_bytes());
+    r[0x20..0x24].copy_from_slice(&tipo.to_le_bytes());
+    r[0x24..0x28].copy_from_slice(&transaccion.to_le_bytes());
+    r[0x30..].copy_from_slice(datos);
+    while r.len() % 8 != 0 {
+        r.push(0);
+    }
+    r
+}
+
+/// Los datos de un registro de cliente de NTFS: una operación con su rehacer y
+/// su deshacer sobre el registro de la MFT que está en `lcn`.
+struct Operacion<'a> {
+    rehacer_op: u16,
+    deshacer_op: u16,
+    rehacer: &'a [u8],
+    deshacer: &'a [u8],
+    registro_mft: u64,
+    desp_registro: u16,
+    desp_atributo: u16,
+    lcn: u64,
+    clusteres: &'a (usize, usize),
+}
+
+fn datos_operacion(o: &Operacion) -> Vec<u8> {
+    let nlcn = if o.lcn == 0 { 0 } else { 1usize };
+    let ini = 0x20 + 8 * nlcn;
+    let mut d = vec![0u8; ini];
+    d[0..2].copy_from_slice(&o.rehacer_op.to_le_bytes());
+    d[2..4].copy_from_slice(&o.deshacer_op.to_le_bytes());
+    d[4..6].copy_from_slice(&(ini as u16).to_le_bytes());
+    d[6..8].copy_from_slice(&(o.rehacer.len() as u16).to_le_bytes());
+    d[8..10].copy_from_slice(&((ini + o.rehacer.len()) as u16).to_le_bytes());
+    d[10..12].copy_from_slice(&(o.deshacer.len() as u16).to_le_bytes());
+    d[0x0C..0x0E].copy_from_slice(&0x18u16.to_le_bytes());
+    d[0x0E..0x10].copy_from_slice(&(nlcn as u16).to_le_bytes());
+    d[0x10..0x12].copy_from_slice(&o.desp_registro.to_le_bytes());
+    d[0x12..0x14].copy_from_slice(&o.desp_atributo.to_le_bytes());
+    let (rec, cl) = *o.clusteres;
+    let vbo = o.registro_mft * rec as u64;
+    let vcn = vbo / cl as u64;
+    let idx = (vbo % cl as u64) / 512;
+    d[0x14..0x16].copy_from_slice(&(idx as u16).to_le_bytes());
+    d[0x18..0x20].copy_from_slice(&vcn.to_le_bytes());
+    if nlcn == 1 {
+        d[0x20..0x28].copy_from_slice(&o.lcn.to_le_bytes());
+    }
+    d.extend_from_slice(o.rehacer);
+    d.extend_from_slice(o.deshacer);
+    d
+}
+
+/// Deja en `$LogFile` un diario que quedó a medias: una marca de control vacía,
+/// una transacción que se confirmó (`n1`: «A…» pasa a «B…» y no llegó al disco)
+/// y otra que no (`n2`: «C…» pasa a «D…» y sí llegó al disco). `op_malo`
+/// cambia la operación de la segunda por un número que no existe.
+fn escribir_diario_a_medias(v: &mut Vol, img: &[u8], n1: u64, n2: u64, op_malo: Option<u16>) -> Result<(), Falla> {
+    let tam = v.tam_diario().ntfs("tam_diario")?;
+    exigir(tam >= 8 * 4096, || format!("el diario mide {} bytes, menos de ocho páginas", tam))?;
+    let (p1, rec, cl) = posicion_registro(img, n1)?;
+    let (p2, _, _) = posicion_registro(img, n2)?;
+    let (a1, v1, l1) = dato_residente(img, p1)?;
+    let (a2, v2, l2) = dato_residente(img, p2)?;
+    exigir(l1 == 16 && l2 == 16, || format!("los datos residentes miden {} y {}, no 16", l1, l2))?;
+    let lcn = (p1 / cl) as u64;
+    let tam_pag = 4096usize;
+    let base_pagina = 4 * tam_pag as u64;
+    let mut pos = base_pagina + 0x40;
+    let mut regs: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut poner = |pos: &mut u64, f: &dyn Fn(u64) -> Vec<u8>| -> u64 {
+        let lsn = lsn_de(*pos);
+        let r = f(lsn);
+        *pos += r.len() as u64;
+        regs.push((lsn, r));
+        lsn
+    };
+    // Marca de control sin tablas (versión 1.0 del formato de NTFS).
+    let mut marca = vec![0u8; 0x40];
+    marca[0..4].copy_from_slice(&1u32.to_le_bytes());
+    let lsn_marca = poner(&mut pos, &|l| registro_lfs(l, 0, 0, 0, 2, &marca));
+    let cr = (rec, cl);
+    let op1 = datos_operacion(&Operacion { rehacer_op: 7, deshacer_op: 7, rehacer: b"BBBBBBBBBBBBBBBB", deshacer: b"AAAAAAAAAAAAAAAA", registro_mft: n1, desp_registro: a1 as u16, desp_atributo: v1 as u16, lcn, clusteres: &cr });
+    let lsn1 = poner(&mut pos, &|l| registro_lfs(l, lsn_marca, 0, 0x18, 1, &op1));
+    let olvidar = datos_operacion(&Operacion { rehacer_op: 0x1B, deshacer_op: 0, rehacer: &[], deshacer: &[], registro_mft: 0, desp_registro: 0, desp_atributo: 0, lcn: 0, clusteres: &cr });
+    let lsn2 = poner(&mut pos, &|l| registro_lfs(l, lsn1, 0, 0x18, 1, &olvidar));
+    let op3 = datos_operacion(&Operacion { rehacer_op: op_malo.unwrap_or(7), deshacer_op: 7, rehacer: b"DDDDDDDDDDDDDDDD", deshacer: b"CCCCCCCCCCCCCCCC", registro_mft: n2, desp_registro: a2 as u16, desp_atributo: v2 as u16, lcn, clusteres: &cr });
+    let lsn3 = poner(&mut pos, &|l| registro_lfs(l, lsn2, 0, 0x30, 1, &op3));
+    let _ = (lsn2, lsn3);
+    // La página de registros.
+    let mut pagina = vec![0u8; tam_pag];
+    pagina[0..4].copy_from_slice(b"RCRD");
+    let mut cursor = 0x40usize;
+    for (_, r) in &regs {
+        pagina[cursor..cursor + r.len()].copy_from_slice(r);
+        cursor += r.len();
+    }
+    exigir(cursor <= tam_pag, || String::from("los registros no caben en una página"))?;
+    pagina[8..16].copy_from_slice(&lsn3.to_le_bytes());
+    pagina[0x14..0x16].copy_from_slice(&1u16.to_le_bytes());
+    pagina[0x16..0x18].copy_from_slice(&4u16.to_le_bytes());
+    pagina[0x18..0x1A].copy_from_slice(&(cursor as u16).to_le_bytes());
+    pagina[0x20..0x28].copy_from_slice(&lsn3.to_le_bytes());
+    sellar_pagina(&mut pagina, 0x28);
+    v.escribir_diario(base_pagina, &pagina).ntfs("escribir_diario (registros)")?;
+    // Las dos páginas de reinicio.
+    for i in 0..2u64 {
+        let mut p = vec![0u8; tam_pag];
+        p[0..4].copy_from_slice(b"RSTR");
+        p[8..16].copy_from_slice(&0u64.to_le_bytes());
+        p[0x10..0x14].copy_from_slice(&(tam_pag as u32).to_le_bytes());
+        p[0x14..0x18].copy_from_slice(&(tam_pag as u32).to_le_bytes());
+        let ra = 0x30usize;
+        p[0x18..0x1A].copy_from_slice(&(ra as u16).to_le_bytes());
+        p[0x1A..0x1C].copy_from_slice(&1u16.to_le_bytes());
+        p[0x1C..0x1E].copy_from_slice(&1u16.to_le_bytes());
+        p[ra..ra + 8].copy_from_slice(&lsn3.to_le_bytes());
+        p[ra + 8..ra + 10].copy_from_slice(&1u16.to_le_bytes());
+        p[ra + 0x0A..ra + 0x0C].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        p[ra + 0x0C..ra + 0x0E].copy_from_slice(&0u16.to_le_bytes());
+        p[ra + 0x0E..ra + 0x10].copy_from_slice(&0u16.to_le_bytes());
+        p[ra + 0x10..ra + 0x14].copy_from_slice(&BITS_SECUENCIA.to_le_bytes());
+        p[ra + 0x14..ra + 0x16].copy_from_slice(&(0x30u16 + 0xA0).to_le_bytes());
+        p[ra + 0x16..ra + 0x18].copy_from_slice(&0x30u16.to_le_bytes());
+        p[ra + 0x18..ra + 0x20].copy_from_slice(&tam.to_le_bytes());
+        p[ra + 0x24..ra + 0x26].copy_from_slice(&0x30u16.to_le_bytes());
+        p[ra + 0x26..ra + 0x28].copy_from_slice(&0x40u16.to_le_bytes());
+        let c = ra + 0x30;
+        p[c..c + 8].copy_from_slice(&lsn_marca.to_le_bytes());
+        p[c + 8..c + 16].copy_from_slice(&lsn_marca.to_le_bytes());
+        p[c + 0x10..c + 0x12].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        p[c + 0x12..c + 0x14].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        p[c + 0x1C..c + 0x20].copy_from_slice(&8u32.to_le_bytes());
+        for (k, u) in "NTFS".encode_utf16().enumerate() {
+            p[c + 0x20 + 2 * k..c + 0x22 + 2 * k].copy_from_slice(&u.to_le_bytes());
+        }
+        sellar_pagina(&mut p, 0x1E);
+        v.escribir_diario(i * tam_pag as u64, &p).ntfs("escribir_diario (reinicio)")?;
+    }
+    Ok(())
+}
+
+fn diario() -> R {
+    let mut v = nuevo_disco(8, 4096, 1024, "DIARIO")?;
+    let raiz = v.raiz();
+    let n1 = crear(&mut v, raiz, "uno.txt", b"AAAAAAAAAAAAAAAA")?;
+    let n2 = crear(&mut v, raiz, "dos.txt", b"CCCCCCCCCCCCCCCC")?;
+    let otro = crear(&mut v, raiz, "tres.txt", b"intacto")?;
+    let limpio = v.aparato().datos().to_vec();
+    escribir_diario_a_medias(&mut v, &limpio, n1, n2, None)?;
+    // El apagón: lo que está en el disco es lo que dejó el volumen montado, con «dos.txt»
+    // ya cambiado por una transacción que no se confirmó.
+    let mut corte = v.aparato().datos().to_vec();
+    drop(v);
+    let (p2, _, _) = posicion_registro(&corte, n2)?;
+    let (a2, v2, _) = dato_residente(&corte, p2)?;
+    corte[p2 + a2 + v2..p2 + a2 + v2 + 16].copy_from_slice(b"DDDDDDDDDDDDDDDD");
+    // Solo lectura: se ve el volumen ya reproducido y el disco no cambia.
+    let mut ro = montar(corte.clone(), OpcionesMontaje::SOLO_LECTURA)?;
+    let a = leer_todo(&mut ro, n1)?;
+    let b = leer_todo(&mut ro, n2)?;
+    exigir(a == b"BBBBBBBBBBBBBBBB", || format!("solo lectura: uno.txt dice {:?}", String::from_utf8_lossy(&a)))?;
+    exigir(b == b"CCCCCCCCCCCCCCCC", || format!("solo lectura: dos.txt dice {:?}", String::from_utf8_lossy(&b)))?;
+    exigir(ro.en_aparato().en_datos() == corte, || String::from("montar de solo lectura cambió bytes del disco"))?;
+    // Con escritura: se reproduce, se revisa y se escribe.
+    let mut v = montar(corte.clone(), OpcionesMontaje::LECTURA_ESCRITURA)?;
+    if let Some(m) = v.motivo_solo_lectura() {
+        return Err(Falla::texto(format!("con el diario a medias quedó de solo lectura: {}", m)));
+    }
+    exigir(!v.diario_pendiente().ntfs("diario_pendiente")?, || String::from("tras reproducir, el diario sigue con trabajo pendiente"))?;
+    let a = leer_todo(&mut v, n1)?;
+    let b = leer_todo(&mut v, n2)?;
+    exigir(a == b"BBBBBBBBBBBBBBBB", || format!("uno.txt (transacción confirmada) dice {:?}", String::from_utf8_lossy(&a)))?;
+    exigir(b == b"CCCCCCCCCCCCCCCC", || format!("dos.txt (transacción sin confirmar) dice {:?}", String::from_utf8_lossy(&b)))?;
+    exigir(leer_todo(&mut v, otro)? == b"intacto", || String::from("tres.txt cambió"))?;
+    let medido = revisar(&mut v, "tras reproducir el diario")?;
+    crear(&mut v, raiz, "tras-el-apagon.txt", b"se puede escribir")?;
+    let mut v = remontar(v)?;
+    exigir(leer_todo(&mut v, n1)? == b"BBBBBBBBBBBBBBBB", || String::from("tras remontar uno.txt cambió"))?;
+    exigir(leer_todo(&mut v, n2)? == b"CCCCCCCCCCCCCCCC", || String::from("tras remontar dos.txt cambió"))?;
+    revisar(&mut v, "tras remontar")?;
+    drop(v);
+    // Un diario con una operación que no se conoce: no se toca nada, se monta de solo lectura y se dice por qué.
+    let mut v = nuevo_disco(8, 4096, 1024, "DIARIO2")?;
+    let raiz = v.raiz();
+    let m1 = crear(&mut v, raiz, "uno.txt", b"AAAAAAAAAAAAAAAA")?;
+    let m2 = crear(&mut v, raiz, "dos.txt", b"CCCCCCCCCCCCCCCC")?;
+    let limpio = v.aparato().datos().to_vec();
+    escribir_diario_a_medias(&mut v, &limpio, m1, m2, Some(0x23))?;
+    let malo = v.aparato().datos().to_vec();
+    drop(v);
+    let w = montar(malo.clone(), OpcionesMontaje::LECTURA_ESCRITURA)?;
+    let motivo = match w.motivo_solo_lectura() {
+        Some(m) => String::from(m),
+        None => return Err(Falla::texto("un diario que no se puede reproducir dejó montar con escritura")),
+    };
+    exigir(motivo.contains("diario") && motivo.contains("0x23"), || format!("el motivo no explica el diario ni la operación: {}", motivo))?;
+    exigir(w.en_aparato().en_datos() == malo, || String::from("un diario que falló cambió bytes del disco"))?;
+    // Un diario ilegible (páginas de reinicio rotas) tampoco deja escribir.
+    let mut roto = malo.clone();
+    let cl = l16(&roto, 0x0B) * roto[0x0D] as usize;
+    let lcn_log = {
+        // $LogFile empieza donde dice su registro: se busca la página «RSTR».
+        let mut hallada = None;
+        let mut c = 0usize;
+        while c + 4 <= roto.len() {
+            if &roto[c..c + 4] == b"RSTR" {
+                hallada = Some(c);
+                break;
+            }
+            c += cl;
+        }
+        hallada.ok_or_else(|| Falla::texto("no se encontró la página de reinicio en la imagen"))?
+    };
+    roto[lcn_log..lcn_log + 4].copy_from_slice(b"XXXX");
+    roto[lcn_log + 4096..lcn_log + 4100].copy_from_slice(b"XXXX");
+    let w = montar(roto, OpcionesMontaje::LECTURA_ESCRITURA)?;
+    let ilegible = match w.motivo_solo_lectura() {
+        Some(m) => String::from(m),
+        None => return Err(Falla::texto("un diario con las dos páginas de reinicio rotas dejó montar con escritura")),
+    };
+    exigir(ilegible.contains("diario"), || format!("el motivo no habla del diario: {}", ilegible))?;
+    Ok(dice(
+        "un diario con una transacción confirmada (se rehace) y otra sin confirmar (se deshace); y dos diarios que no se pueden reproducir",
+        format!("{}; «{}»; «{}»", medido, motivo, ilegible),
     ))
 }
 
@@ -935,23 +1424,43 @@ fn comprimidos() -> R {
 
 fn negativos(original: &[u8]) -> R {
     exigir(!original.is_empty(), || String::from("la imagen original no se cargó"))?;
-    // 1. Un volumen que quedó sucio (se cortó sin desmontar): solo lectura, con el motivo.
+    // 1. Un volumen que quedó sucio (se cortó sin desmontar) pero sano: se revisa y se monta con escritura.
     let mut v = montar(original.to_vec(), OpcionesMontaje::LECTURA_ESCRITURA)?;
     let raiz = v.raiz();
     crear(&mut v, raiz, "a-medias.txt", "se corto la corriente".as_bytes())?;
     let instantanea = v.aparato().datos().to_vec();
     drop(v);
     let mut v = montar(instantanea.clone(), OpcionesMontaje::LECTURA_ESCRITURA)?;
-    let motivo = v.motivo_solo_lectura().ok_or_else(|| Falla::texto("un volumen sucio se montó con escritura"))?;
-    exigir(motivo.contains("sucio"), || format!("el motivo no dice «sucio»: {}", motivo))?;
-    exigir(v.solo_lectura(), || String::from("solo_lectura() dice que no"))?;
-    let raiz = v.raiz();
-    espera_error(v.crear(raiz, b"x", &NodoNuevo::archivo(Permisos(0o644), 0, 0)), ErrorArchivos::SoloLectura, "crear en un volumen sucio")?;
+    exigir(v.motivo_solo_lectura().is_none() && !v.solo_lectura(), || format!("un volumen sucio y sano quedó de solo lectura: {:?}", v.motivo_solo_lectura()))?;
+    let a = ruta(&mut v, "a-medias.txt")?;
+    exigir(leer_todo(&mut v, a)? == b"se corto la corriente", || String::from("a-medias.txt cambió"))?;
     let leeme = ruta(&mut v, "LEEME.TXT")?;
     exigir(leer_todo(&mut v, leeme)? == LEEME, || String::from("un volumen sucio no se puede leer"))?;
-    let motivo_dicho = String::from(motivo);
-    let despues = v.en_aparato().en_datos();
-    exigir(despues == instantanea, || String::from("montar un volumen sucio cambió bytes del disco"))?;
+    revisar(&mut v, "volumen sucio montado con escritura")?;
+    let raiz = v.raiz();
+    crear(&mut v, raiz, "despues.txt", b"escrito tras el apagon")?;
+    let mut v = remontar(v)?;
+    let d = ruta(&mut v, "despues.txt")?;
+    exigir(leer_todo(&mut v, d)? == b"escrito tras el apagon", || String::from("despues.txt cambió"))?;
+    // Sucio y dañado (un archivo con su registro liberado a espaldas del índice): solo lectura, con el motivo.
+    let mut v = nuevo_disco(6, 4096, 1024, "DANADO")?;
+    let raiz = v.raiz();
+    let victima = crear(&mut v, raiz, "victima.txt", b"datos de la victima")?;
+    let mut dano = v.aparato().datos().to_vec();
+    drop(v);
+    let (pos, _, _) = posicion_registro(&dano, victima)?;
+    let banderas = u16::from_le_bytes([dano[pos + 0x16], dano[pos + 0x17]]) & !1;
+    dano[pos + 0x16..pos + 0x18].copy_from_slice(&banderas.to_le_bytes());
+    let copia_dano = dano.clone();
+    let v = montar(dano, OpcionesMontaje::LECTURA_ESCRITURA)?;
+    let motivo_dano = match v.motivo_solo_lectura() {
+        Some(m) => String::from(m),
+        None => return Err(Falla::texto("un volumen sucio y dañado se montó con escritura")),
+    };
+    exigir(motivo_dano.contains("revisión") && motivo_dano.contains("sucio"), || format!("el motivo no habla de la revisión y de que quedó sucio: {}", motivo_dano))?;
+    exigir(v.solo_lectura(), || String::from("solo_lectura() dice que no"))?;
+    exigir(v.en_aparato().en_datos() == copia_dano, || String::from("montar un volumen sucio y dañado cambió bytes del disco"))?;
+    let motivo_dicho = motivo_dano;
     // 2. Windows lo dejó hibernado (inicio rápido): solo lectura.
     let mut v = nuevo_disco(6, 4096, 1024, "HIBERNADO")?;
     let raiz = v.raiz();

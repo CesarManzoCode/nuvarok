@@ -3,10 +3,6 @@
 version = 4
 
 [[package]]
-name = "biblioteca"
-version = "0.1.0"
-
-[[package]]
 name = "comun"
 version = "0.1.0"
 
@@ -14,7 +10,6 @@ version = "0.1.0"
 name = "crear-imagen-ntfs"
 version = "0.1.0"
 dependencies = [
- "biblioteca",
  "comun",
  "ntfs",
 ]
