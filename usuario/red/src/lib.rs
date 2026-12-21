@@ -31,9 +31,13 @@ pub mod protocolo;
 pub mod rtl8168;
 pub mod trama;
 
+mod fragmentos;
 mod manejador;
 mod pila;
 mod servicio;
+mod siphash;
+mod tcp;
+mod tcp_servicio;
 
 pub use manejador::{servir, servir_en_anfitrion};
 pub use servicio::{VecinoPropio, usa};
