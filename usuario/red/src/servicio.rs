@@ -1,15 +1,19 @@
 //! El servicio `red`: estado, bucle de eventos, conexiones con sus clientes y
 //! las operaciones del protocolo. La pila (ARP, IPv4, ICMP, UDP, DHCP, rutas)
-//! está en `pila.rs`, que agrega más funciones a `Servicio`.
+//! está en `pila.rs` y TCP en `tcp_servicio.rs`, que agregan más funciones a
+//! `Servicio`.
 //!
 //! Un solo hilo. Todo lo que pasa llega por un puerto con una clave que dice
 //! de dónde viene (ver `BASE_*`): la interrupción de cada Ethernet integrada,
 //! la señal de retiro de su aparato, el canal de cada interfaz externa, el
-//! canal de cada socket UDP y cada conexión con un cliente. Entre eventos, el
-//! servicio duerme hasta el plazo más próximo (ARP, DHCP, pings, sondeo del
-//! enlace).
+//! canal de cada socket UDP y de cada socket TCP y cada conexión con un
+//! cliente. Lo que se envía a una dirección propia (el bucle local) no sale por
+//! ningún medio: espera en una cola que el bucle principal procesa. Entre
+//! eventos, el servicio duerme hasta el plazo más próximo (ARP, DHCP, pings,
+//! temporizadores de TCP, reensamblado, sondeo del enlace).
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -31,6 +35,9 @@ use red::protocolo::{
 use red::rtl8168::{self, EstadoEnlace, Rtl8168};
 use red::trama::{Ip4, Mac, MensajeDhcp};
 
+use crate::fragmentos::Reensamblador;
+use crate::tcp_servicio::TablaTcp;
+
 /// Claves del puerto: la clase en los bits altos y el id en los bajos.
 pub const BASE_CONEXION: u64 = 0;
 pub const BASE_IRQ: u64 = 1 << 16;
@@ -39,6 +46,12 @@ pub const BASE_EXTERNA: u64 = 3 << 16;
 pub const BASE_SOCKET: u64 = 4 << 16;
 /// El evento de energía (un solo oyente por servicio).
 pub const BASE_ENERGIA: u64 = 5 << 16;
+/// El canal de datos de un socket TCP (el id va en los bits bajos).
+pub const BASE_TCP: u64 = 6 << 16;
+/// Aviso de que el canal de un socket TCP volvió a tener lugar para escribir.
+pub const BASE_TCP_ESCRIBIBLE: u64 = 7 << 16;
+/// El canal de un puerto TCP que escucha.
+pub const BASE_ESCUCHA: u64 = 8 << 16;
 /// El nombre con que el servicio se registra como oyente de energía.
 const NOMBRE_ENERGIA: &str = "red";
 
@@ -56,12 +69,21 @@ const MAX_DETALLE: usize = 14_000;
 
 /// El medio por el que una interfaz envía y recibe tramas.
 pub enum Medio {
+    /// El bucle local: lo enviado va a la cola `Servicio::bucle`.
+    Bucle,
     /// Ethernet RTL8168 manejada por el propio servicio.
     Integrada(Box<Rtl8168>),
     /// Otro programa maneja el medio y habla por este canal de tramas.
     Externa(Canal),
     /// La Ethernet integrada que no está (no arrancó, o se retiró).
     Ausente,
+}
+
+/// El MTU que se sabe de un camino.
+pub struct EntradaMtu {
+    pub destino: Ip4,
+    pub mtu: u16,
+    pub expira: i64,
 }
 
 /// Una entrada de la caché ARP.
@@ -79,6 +101,8 @@ pub enum Origen {
     Ping(u32),
     /// Un socket UDP (su id).
     Udp(u32),
+    /// Una conexión TCP (su id).
+    Tcp(u32),
 }
 
 /// Paquetes IPv4 que esperan la respuesta ARP de un salto.
@@ -257,12 +281,21 @@ pub struct Servicio {
     pub puerto_libre: u16,
     pub id_ip: u16,
     pub azar: u64,
+    /// Paquetes IPv4 enviados a una dirección propia, esperando a volver a la pila.
+    pub bucle: VecDeque<Vec<u8>>,
+    pub bucle_bytes: usize,
+    /// Fragmentos de datagramas que se están armando.
+    pub reensamblador: Reensamblador,
+    /// Lo que se sabe del MTU de los caminos (ICMP «fragmentación necesaria»).
+    pub mtu_caminos: Vec<EntradaMtu>,
+    /// Todo lo de TCP: conexiones, puertos que escuchan, secretos y límites.
+    pub tcp: TablaTcp,
     pub proximo_sondeo: i64,
     /// Lo que pasó al buscar las Ethernet integradas.
     pub diario: Vec<String>,
 }
 
-fn cuerpo_de<T: administrador::Plano>(p: &PeticionCanal) -> Result<T, Fallo> {
+pub(crate) fn cuerpo_de<T: administrador::Plano>(p: &PeticionCanal) -> Result<T, Fallo> {
     let desde = size_of::<Peticion>();
     if p.datos.len() < desde {
         return Err(Fallo::Sistema(Error::FormatoInvalido));
@@ -270,7 +303,7 @@ fn cuerpo_de<T: administrador::Plano>(p: &PeticionCanal) -> Result<T, Fallo> {
     leer::<T>(&p.datos[desde..]).map_err(Fallo::Sistema)
 }
 
-fn canal_recibido(manijas: Vec<ManijaRecibida>) -> Result<Canal, Fallo> {
+pub(crate) fn canal_recibido(manijas: Vec<ManijaRecibida>) -> Result<Canal, Fallo> {
     let recibida = manijas.into_iter().next().ok_or(Fallo::Sistema(Error::ArgumentoInvalido))?;
     if recibida.tipo != Some(TipoObjeto::Canal) {
         return Err(Fallo::Sistema(Error::TipoIncorrecto));
@@ -311,6 +344,11 @@ impl Servicio {
             puerto_libre: 49152,
             id_ip: (ahora as u16) ^ 0x4e56,
             azar: (ahora as u64) | 1,
+            bucle: VecDeque::new(),
+            bucle_bytes: 0,
+            reensamblador: Reensamblador::nuevo(),
+            mtu_caminos: Vec::new(),
+            tcp: TablaTcp::nueva(ahora),
             proximo_sondeo: ahora + PERIODO_SONDEO,
             diario: Vec::new(),
         };
@@ -321,6 +359,8 @@ impl Servicio {
             s.agregar_conexion(propia).map_err(|e| ("ObjetoEsperarAsincrono (conexión del anfitrión)", e))?;
         }
         s.descubrir_integradas();
+        // El bucle va después de las Ethernet para que sus ids no se muevan.
+        s.crear_bucle();
         Ok(s)
     }
 
@@ -361,6 +401,7 @@ impl Servicio {
         self.siguiente_interfaz += 1;
         let (controlador, chip) = match tipo {
             tipo_interfaz::INTEGRADA => ("rtl8168", String::from("RTL8168/8111")),
+            tipo_interfaz::BUCLE => ("bucle", String::from("bucle local")),
             _ => ("externa", String::from("interfaz externa")),
         };
         self.interfaces.push(Interfaz {
@@ -387,6 +428,17 @@ impl Servicio {
             intentos: 0,
         });
         self.interfaces.len() - 1
+    }
+
+    /// La interfaz `lo`: 127.0.0.1/8, siempre con enlace, MTU 16384.
+    fn crear_bucle(&mut self) {
+        let idx = self.nueva_interfaz(String::from("lo"), tipo_interfaz::BUCLE, [0; 6], 16384, Medio::Bucle);
+        let i = &mut self.interfaces[idx];
+        i.enlace = EstadoEnlace { arriba: true, velocidad: 0, duplex: 2 };
+        i.configuracion = configuracion::FIJA;
+        i.config = Some(ConfigIp { direccion: [127, 0, 0, 1], mascara: [255, 0, 0, 0], puerta: [0; 4], dns: Vec::new(), servidor: [0; 4], hasta: 0 });
+        i.dhcp = Dhcp::nuevo(estado_dhcp::NINGUNO);
+        i.anotar(String::from("bucle local: 127.0.0.0/8; lo enviado a una dirección propia vuelve a la pila sin pasar por ningún aparato"));
     }
 
     /// Se suscribe a los eventos de energía y los observa en el puerto. Sin
@@ -560,6 +612,9 @@ impl Servicio {
             3 => self.atender_externa(id),
             4 => self.atender_socket(id),
             5 => self.atender_energia(),
+            6 => self.leer_tcp_canal(id),
+            7 => self.tcp_escribible(id),
+            8 => self.atender_escucha(id),
             _ => {}
         }
     }
@@ -820,6 +875,7 @@ impl Servicio {
                     let _ = self.puerto.cancelar_espera(clave);
                     // Los pings que esperaban a esta conexión ya no tienen a quién responder.
                     self.pings.retain(|p| p.conexion != clave);
+                    self.tcp_conexion_cerrada(clave);
                     return;
                 }
                 Err(e) => {
@@ -856,6 +912,12 @@ impl Servicio {
             operacion::SUSCRIBIR => self.op_suscribir(manijas),
             operacion::DETALLE => self.op_detalle(cabecera.interfaz),
             operacion::ENERGIA => self.op_energia(),
+            operacion::ESCUCHAR_TCP => self.op_escuchar_tcp(clave, &p),
+            operacion::ACEPTAR_TCP => self.op_aceptar_tcp(clave, id, cabecera.socket, cabecera.valor),
+            operacion::CONECTAR_TCP => self.op_conectar_tcp(clave, id, cabecera.valor, &p),
+            operacion::ESTADO_TCP => self.op_estado_tcp(clave, cabecera.socket),
+            operacion::OPCION_TCP => self.op_opcion_tcp(clave, cabecera.socket, &p),
+            operacion::CERRAR_TCP => self.op_cerrar_tcp(clave, cabecera.socket),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         };
         match resultado {
@@ -1006,13 +1068,7 @@ impl Servicio {
             return Err(Fallo::Motivo(motivo::DATAGRAMA_GRANDE));
         }
         // Un ping a una dirección propia (o a 127.x) no sale por ningún medio:
-        // se contesta aquí mismo, con la dirección que tenga alguna interfaz.
-        let propia = cuerpo.direccion[0] == 127
-            || self.interfaces.iter().any(|i| i.config.as_ref().is_some_and(|c| c.direccion == cuerpo.direccion));
-        if propia {
-            let respuesta = Respuesta { a: 1000, b: 64 | (u64::from(cuerpo.largo) << 16), ..Respuesta::default() };
-            return Ok(Some(Salida { respuesta, ..Salida::default() }));
-        }
+        // viaja por el bucle local y la pila lo contesta como a cualquier otro.
         let plazo = i64::from(cuerpo.plazo_ms.max(1)) * 1_000_000;
         let id = self.siguiente_ping;
         self.siguiente_ping += 1;
@@ -1039,6 +1095,9 @@ impl Servicio {
 
     fn op_dhcp(&mut self, interfaz: u32) -> Resultado {
         let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
+        if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
+            return Err(Fallo::Sistema(Error::NoSoportado));
+        }
         self.descartar_direccion(idx);
         self.interfaces[idx].configuracion = configuracion::NINGUNA;
         self.dhcp_iniciar(idx);
@@ -1047,6 +1106,9 @@ impl Servicio {
 
     fn op_fijar(&mut self, interfaz: u32, p: &PeticionCanal) -> Resultado {
         let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
+        if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
+            return Err(Fallo::Sistema(Error::NoSoportado));
+        }
         let c: CuerpoFijar = cuerpo_de(p)?;
         if c.direccion == [0; 4] && c.mascara == [0; 4] && c.puerta == [0; 4] && c.dns == [[0; 4]; 3] {
             // Todo en cero: se quita la dirección fija y se vuelve a DHCP.
@@ -1120,6 +1182,7 @@ impl Servicio {
                 self.conexiones.len(),
                 self.suscriptores.len()
             ));
+            t.push_str(&self.detalle_tcp());
             match &self.energia {
                 Some(o) => {
                     let e = o.informe();
@@ -1237,7 +1300,11 @@ fn detalle_de(i: &Interfaz, ahora: i64) -> String {
         "interfaz {} (id {}): {}, MAC {}, MTU {}\n",
         i.nombre,
         i.id,
-        if i.tipo == tipo_interfaz::INTEGRADA { "Ethernet integrada" } else { "externa" },
+        match i.tipo {
+            tipo_interfaz::INTEGRADA => "Ethernet integrada",
+            tipo_interfaz::BUCLE => "bucle local",
+            _ => "externa",
+        },
         texto_mac(&i.mac),
         i.mtu
     ));

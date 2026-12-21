@@ -1,18 +1,29 @@
-//! La pila IPv4 mínima del servicio: tramas Ethernet, ARP, IPv4, ICMP (eco y
-//! destino inalcanzable), UDP, el cliente DHCP, la tabla de rutas y los
-//! temporizadores. Son funciones de `Servicio` (definido en `servicio.rs`).
+//! La pila IPv4 del servicio: tramas Ethernet, ARP, IPv4 (con fragmentos), ICMP
+//! (eco y destino inalcanzable), UDP, TCP (en `tcp_servicio.rs`), el cliente
+//! DHCP, la tabla de rutas y los temporizadores. Son funciones de `Servicio`
+//! (definido en `servicio.rs`).
 //!
 //! # Lo que hace
 //! - **Recibir**: acepta tramas para la MAC propia y de grupo; ARP (responde
-//!   las solicitudes de su dirección, aprende de lo que esperaba); IPv4 sin
-//!   fragmentos con su suma bien, para su dirección o por difusión; ICMP eco
+//!   las solicitudes de su dirección, aprende de lo que esperaba); IPv4 con su
+//!   suma bien, para su dirección o por difusión, **reensamblando fragmentos**
+//!   (`fragmentos.rs`: límites por origen y en total, plazo de 30 s, el
+//!   solapamiento que cambia el contenido invalida el datagrama); ICMP eco
 //!   (responde las solicitudes, entrega las respuestas al ping que las
-//!   espera) y destino inalcanzable (se lo dice al ping o al socket); UDP al
-//!   socket que tenga el puerto, y al cliente DHCP en el puerto 68.
+//!   espera) y destino inalcanzable (se lo dice al ping, al socket UDP o a la
+//!   conexión TCP, y con «fragmentación necesaria» aprende el MTU del camino,
+//!   RFC 1191); UDP al socket que tenga el puerto, y al cliente DHCP en el
+//!   puerto 68; TCP a su conexión. Descarta los paquetes con ruta de origen
+//!   y los de 127/8 que llegan por una interfaz que no es el bucle.
 //! - **Enviar**: elige la ruta (más específica primero, después menor
 //!   métrica), resuelve el salto por ARP (hasta 3 solicitudes, una por
-//!   segundo; los paquetes esperan en una cola corta), arma IPv4 con «no
-//!   fragmentar» y TTL 64, y entrega la trama al medio.
+//!   segundo; los paquetes esperan en una cola de 48), arma IPv4 con TTL 64 y
+//!   entrega la trama al medio. UDP y los demás **se fragmentan** al MTU del
+//!   camino si no caben; TCP va con «no fragmentar» y ajusta su segmento.
+//! - **Bucle local**: todo paquete cuyo destino es 127/8 o una dirección
+//!   propia no sale por ningún aparato: espera en la cola `bucle` y el bucle
+//!   principal lo procesa como si hubiera llegado por la interfaz `lo`. La
+//!   dirección de origen de ese tráfico es la de destino.
 //! - **Rutas**: salen de las interfaces con enlace y dirección: una ruta
 //!   conectada por red y, si hay puerta de enlace, la ruta por defecto. Si
 //!   cae el enlace o se pierde la dirección, sus rutas desaparecen.
@@ -23,10 +34,10 @@
 //!   opciones; sin T1 y T2 se usan la mitad y 7/8 del arrendamiento.
 //!
 //! # Lo que no hace
-//! No reensambla ni fragmenta, no responde ICMP «puerto inalcanzable», no
-//! detecta direcciones repetidas antes de usar la que dio DHCP, no responde
-//! por su propia dirección a un ping propio (el servicio lo contesta sin
-//! pasar por la red) y no tiene TCP.
+//! No responde ICMP «puerto inalcanzable» a un datagrama UDP sin socket, no
+//! manda «tiempo excedido» cuando vence el reensamblado, no reenvía paquetes
+//! (no es un router) y no detecta direcciones repetidas antes de usar la que
+//! dio DHCP.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -38,28 +49,45 @@ use nv::interfaz::PLAZO_INFINITO;
 use nv::tiempo::monotonico;
 
 use red::protocolo::{
-    CabeceraDatagrama, CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP, configuracion, estado_dhcp, evento, motivo,
-    tipo_datagrama, tipo_interfaz, tipo_trama,
+    CabeceraDatagrama, CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP, MAX_CARGA_UDP_FRAGMENTADA, configuracion, estado_dhcp,
+    evento, motivo, tipo_datagrama, tipo_interfaz, tipo_trama,
 };
 use red::rtl8168::{ErrorTx, EstadoEnlace};
 use red::trama::{
-    Arp, IP_DIFUSION, Ip4, Ipv4, MAC_DIFUSION, Mac, MensajeDhcp, Udp, construir_arp, construir_dhcp,
-    construir_ethernet, construir_icmp, construir_ipv4, construir_udp, dhcp, es_de_grupo, leer_arp, leer_dhcp, leer_ethernet,
-    leer_icmp, leer_ipv4, leer_udp, operacion_arp, protocolo_ip, tipo_ethernet, tipo_icmp,
+    Arp, IP_DIFUSION, Ip4, Ipv4, MAC_DIFUSION, Mac, MensajeDhcp, Udp, codigo_inalcanzable, construir_arp, construir_dhcp,
+    construir_ethernet, construir_icmp, construir_ipv4, construir_ipv4_fragmento, construir_udp, dhcp, es_de_grupo, leer_arp,
+    leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp, operacion_arp, protocolo_ip, tipo_ethernet, tipo_icmp,
 };
 
+use crate::fragmentos::{Clave as ClaveFragmento, Resultado};
+
 use crate::servicio::{
-    ConfigIp, Dhcp, EntradaArp, EsperaArp, Medio, Origen, SEGUNDO, Servicio, difusion_dirigida, en_la_red,
+    ConfigIp, Dhcp, EntradaArp, EntradaMtu, EsperaArp, Medio, Origen, SEGUNDO, Servicio, difusion_dirigida, en_la_red,
     PERIODO_SONDEO,
 };
 
 const VIGENCIA_ARP: i64 = 300 * SEGUNDO;
 const SOLICITUDES_ARP: u8 = 3;
-const PAQUETES_POR_SALTO: usize = 4;
+/// Paquetes que esperan a ARP por salto: caben los fragmentos de un datagrama
+/// grande y una ráfaga de TCP.
+const PAQUETES_POR_SALTO: usize = 48;
 const SALTOS_EN_ESPERA: usize = 8;
 const ENTRADAS_ARP: usize = 64;
+const METRICA_BUCLE: u32 = 0;
 const METRICA_INTEGRADA: u32 = 100;
 const METRICA_EXTERNA: u32 = 200;
+/// Paquetes y bytes que pueden esperar en la cola del bucle local.
+const MAX_BUCLE_PAQUETES: usize = 8192;
+const MAX_BUCLE_BYTES: usize = 32 * 1024 * 1024;
+/// Paquetes del bucle que se procesan por vuelta del bucle principal.
+const BUCLE_POR_VUELTA: usize = 256;
+/// Cuánto vale lo aprendido del MTU de un camino, y cuántos caminos se recuerdan.
+const VIGENCIA_MTU: i64 = 600 * SEGUNDO;
+const MAX_CAMINOS: usize = 64;
+/// El MTU más chico que se acepta de un camino (RFC 791: 576 siempre pasa).
+pub const MTU_MINIMO: u16 = 576;
+/// Los MTU típicos de RFC 1191, para routers viejos que no dicen el del siguiente salto.
+const MESETAS_MTU: [u16; 11] = [65535, 32000, 17914, 8166, 4352, 2002, 1492, 1006, 508, 296, 68];
 /// Cada cuánto se reenvía una renovación de DHCP sin respuesta.
 const REINTENTO_RENOVACION: i64 = 30 * SEGUNDO;
 
@@ -87,7 +115,11 @@ impl Servicio {
             if !i.enlace.arriba {
                 continue;
             }
-            let metrica = if i.tipo == tipo_interfaz::INTEGRADA { METRICA_INTEGRADA } else { METRICA_EXTERNA };
+            let metrica = match i.tipo {
+                tipo_interfaz::BUCLE => METRICA_BUCLE,
+                tipo_interfaz::INTEGRADA => METRICA_INTEGRADA,
+                _ => METRICA_EXTERNA,
+            };
             let red = (u32::from_be_bytes(c.direccion) & u32::from_be_bytes(c.mascara)).to_be_bytes();
             rutas.push(EntradaRuta { destino: red, mascara: c.mascara, puerta: [0; 4], interfaz: i.id, metrica, _relleno: 0 });
             if c.puerta != [0; 4] {
@@ -144,6 +176,12 @@ impl Servicio {
     /// La interfaz y el salto para llegar a `destino` (`forzada` ≠ 0 limita a
     /// esa interfaz).
     pub fn ruta_para(&self, destino: Ip4, forzada: u32) -> Result<(usize, Ip4), u32> {
+        // Lo que va a una dirección propia no sale: vuelve por el bucle.
+        if self.es_local(&destino) {
+            if let Some(idx) = self.idx_bucle() {
+                return Ok((idx, destino));
+            }
+        }
         for r in self.calcular_rutas() {
             if forzada != 0 && r.interfaz != forzada {
                 continue;
@@ -155,6 +193,47 @@ impl Servicio {
             }
         }
         Err(self.motivo_sin_ruta(forzada))
+    }
+
+    /// `true` si `ip` es de esta máquina: 127/8 o la dirección de una interfaz.
+    pub fn es_local(&self, ip: &Ip4) -> bool {
+        ip[0] == 127 || (*ip != [0; 4] && self.interfaces.iter().any(|i| i.config.as_ref().is_some_and(|c| c.direccion == *ip)))
+    }
+
+    /// La interfaz del bucle local.
+    pub fn idx_bucle(&self) -> Option<usize> {
+        self.interfaces.iter().position(|i| matches!(i.medio, Medio::Bucle))
+    }
+
+    /// El MTU para mandar a `destino` por la interfaz `idx`: el de la interfaz
+    /// o el que se aprendió del camino si es menor.
+    pub fn mtu_efectiva(&mut self, idx: usize, destino: &Ip4) -> usize {
+        let base = self.interfaces[idx].mtu;
+        let ahora = monotonico();
+        self.mtu_caminos.retain(|e| e.expira > ahora);
+        let aprendido = self.mtu_caminos.iter().find(|e| e.destino == *destino).map(|e| e.mtu);
+        usize::from(aprendido.map_or(base, |m| m.min(base)))
+    }
+
+    /// Apunta el MTU de un camino (si es menor que el que se sabía).
+    pub fn aprender_mtu(&mut self, destino: Ip4, mtu: u16) {
+        let mtu = mtu.max(MTU_MINIMO);
+        let ahora = monotonico();
+        self.mtu_caminos.retain(|e| e.expira > ahora);
+        match self.mtu_caminos.iter_mut().find(|e| e.destino == destino) {
+            Some(e) => {
+                if mtu < e.mtu {
+                    e.mtu = mtu;
+                }
+                e.expira = ahora + VIGENCIA_MTU;
+            }
+            None => {
+                if self.mtu_caminos.len() >= MAX_CAMINOS {
+                    self.mtu_caminos.remove(0);
+                }
+                self.mtu_caminos.push(EntradaMtu { destino, mtu, expira: ahora + VIGENCIA_MTU });
+            }
+        }
     }
 
     // --- Direcciones --------------------------------------------------------------------------------
@@ -240,6 +319,7 @@ impl Servicio {
                 canal.escribir(&bytes).map_err(|e| if e == nv::Error::ParCerrado { motivo::FALLO_DE_ENVIO } else { motivo::COLA_LLENA })
             }
             Medio::Ausente => Err(motivo::SIN_ENLACE),
+            Medio::Bucle => Err(motivo::FALLO_DE_ENVIO),
         };
         match resultado {
             Ok(()) => {
@@ -251,9 +331,78 @@ impl Servicio {
         resultado
     }
 
-    fn siguiente_id_ip(&mut self) -> u16 {
-        self.id_ip = self.id_ip.wrapping_add(1);
+    /// El identificador de IP: una secuencia con paso aleatorio chico y
+    /// comienzo aleatorio, para que no deje adivinar cuántos paquetes se han
+    /// mandado ni se repita pronto entre fragmentos de un mismo destino.
+    pub fn siguiente_id_ip(&mut self) -> u16 {
+        let paso = 1 + (self.tcp.azar.u32() & 3) as u16;
+        self.id_ip = self.id_ip.wrapping_add(paso);
         self.id_ip
+    }
+
+    /// Arma y envía un datagrama IPv4 (`carga` ya lleva la cabecera de su
+    /// protocolo). Si no cabe en el MTU del camino y no lleva «no fragmentar»,
+    /// lo parte en fragmentos de múltiplos de 8 bytes.
+    pub fn enviar_paquete(
+        &mut self,
+        idx: usize,
+        salto: Ip4,
+        difusion: bool,
+        origen_ip: Ip4,
+        destino_ip: Ip4,
+        protocolo: u8,
+        carga: &[u8],
+        no_fragmentar: bool,
+        origen: Origen,
+    ) -> Result<(), u32> {
+        let mtu = self.mtu_efectiva(idx, &destino_ip);
+        if 20 + carga.len() <= mtu {
+            let id = self.siguiente_id_ip();
+            let paquete = construir_ipv4_fragmento(&origen_ip, &destino_ip, protocolo, 64, id, no_fragmentar, false, 0, carga);
+            return self.enviar_ip(idx, salto, difusion, paquete, origen);
+        }
+        if no_fragmentar || carga.len() > 65515 {
+            return Err(motivo::DATAGRAMA_GRANDE);
+        }
+        let por_fragmento = (mtu.saturating_sub(20) / 8) * 8;
+        if por_fragmento == 0 {
+            return Err(motivo::DATAGRAMA_GRANDE);
+        }
+        let id = self.siguiente_id_ip();
+        let mut desde = 0;
+        while desde < carga.len() {
+            let hasta = (desde + por_fragmento).min(carga.len());
+            let paquete = construir_ipv4_fragmento(
+                &origen_ip,
+                &destino_ip,
+                protocolo,
+                64,
+                id,
+                false,
+                hasta < carga.len(),
+                (desde / 8) as u16,
+                &carga[desde..hasta],
+            );
+            self.enviar_ip(idx, salto, difusion, paquete, origen)?;
+            desde = hasta;
+        }
+        Ok(())
+    }
+
+    /// Procesa los paquetes que esperan en el bucle local, como si llegaran
+    /// por `lo` (con un tope por vuelta para no dejar sin atender lo demás).
+    pub fn procesar_bucle(&mut self) {
+        let Some(idx) = self.idx_bucle() else { return };
+        for _ in 0..BUCLE_POR_VUELTA {
+            let Some(paquete) = self.bucle.pop_front() else { break };
+            self.bucle_bytes = self.bucle_bytes.saturating_sub(paquete.len());
+            {
+                let i = &mut self.interfaces[idx];
+                i.est.rx_tramas += 1;
+                i.est.rx_bytes += paquete.len() as u64;
+            }
+            self.ipv4_recibido(idx, [0; 6], &paquete);
+        }
     }
 
     /// Envía un paquete IPv4 ya armado: a la difusión de Ethernet, o al salto
@@ -262,6 +411,19 @@ impl Servicio {
         let mac = self.interfaces[idx].mac;
         if paquete.len() > usize::from(self.interfaces[idx].mtu) {
             return Err(motivo::DATAGRAMA_GRANDE);
+        }
+        if matches!(self.interfaces[idx].medio, Medio::Bucle) {
+            if self.bucle.len() >= MAX_BUCLE_PAQUETES || self.bucle_bytes + paquete.len() > MAX_BUCLE_BYTES {
+                self.interfaces[idx].est.errores_tx += 1;
+                return Err(motivo::COLA_LLENA);
+            }
+            let largo = paquete.len();
+            let i = &mut self.interfaces[idx];
+            i.est.tx_tramas += 1;
+            i.est.tx_bytes += largo as u64;
+            self.bucle_bytes += largo;
+            self.bucle.push_back(paquete);
+            return Ok(());
         }
         if difusion {
             return self.enviar_trama(idx, construir_ethernet(&MAC_DIFUSION, &mac, tipo_ethernet::IPV4, &paquete));
@@ -432,6 +594,7 @@ impl Servicio {
         match origen {
             Origen::Ninguno => {}
             Origen::Ping(id) => self.terminar_ping(id, Err(m)),
+            Origen::Tcp(id) => self.tcp_fallo_de_envio(id, m),
             Origen::Udp(id) => {
                 let destino = if paquete.len() >= 24 { [paquete[16], paquete[17], paquete[18], paquete[19]] } else { [0; 4] };
                 let puerto = if paquete.len() >= 24 { u16::from_be_bytes([paquete[22], paquete[23]]) } else { 0 };
@@ -442,7 +605,7 @@ impl Servicio {
 
     // --- IPv4 -----------------------------------------------------------------------------------------
 
-    fn ipv4_recibido(&mut self, idx: usize, mac_origen: Mac, carga: &[u8]) {
+    pub fn ipv4_recibido(&mut self, idx: usize, mac_origen: Mac, carga: &[u8]) {
         let ip = match leer_ipv4(carga) {
             Ok(p) => p,
             Err(_) => {
@@ -450,22 +613,59 @@ impl Servicio {
                 return;
             }
         };
-        if ip.fragmentado {
+        let es_bucle = matches!(self.interfaces[idx].medio, Medio::Bucle);
+        // 127/8 solo existe dentro de la máquina: lo que llega de afuera con
+        // esas direcciones es falso (RFC 1122 3.2.1.3), y por el bucle solo
+        // circula lo que va a una dirección propia.
+        if es_bucle {
+            if !self.es_local(&ip.destino) {
+                self.interfaces[idx].est.descartadas += 1;
+                return;
+            }
+        } else if ip.origen[0] == 127 || ip.destino[0] == 127 {
             self.interfaces[idx].est.descartadas += 1;
             return;
         }
         // Sin dirección solo importa DHCP: se acepta todo y UDP filtra.
-        let mio = match &self.interfaces[idx].config {
-            Some(c) => ip.destino == c.direccion || ip.destino == IP_DIFUSION || ip.destino == difusion_dirigida(&c.direccion, &c.mascara),
-            None => true,
+        let mio = if es_bucle {
+            true
+        } else {
+            match &self.interfaces[idx].config {
+                Some(c) => ip.destino == c.direccion || ip.destino == IP_DIFUSION || ip.destino == difusion_dirigida(&c.direccion, &c.mascara),
+                None => true,
+            }
         };
         if !mio {
             self.interfaces[idx].est.descartadas += 1;
             return;
         }
+        if !ip.fragmentado {
+            self.despachar_ip(idx, mac_origen, &ip);
+            return;
+        }
+        // Un fragmento: solo se reensambla lo que va a una dirección propia.
+        if !self.es_local(&ip.destino) {
+            self.interfaces[idx].est.descartadas += 1;
+            return;
+        }
+        let clave = ClaveFragmento { origen: ip.origen, destino: ip.destino, protocolo: ip.protocolo, identificacion: ip.identificacion };
+        let ahora = monotonico();
+        match self.reensamblador.agregar(ahora, clave, ip.desplazamiento, ip.mas_fragmentos, ip.carga) {
+            Resultado::Incompleto => {}
+            Resultado::Descartado(_) => self.interfaces[idx].est.descartadas += 1,
+            Resultado::Completo(datos) => {
+                let entero = Ipv4 { fragmentado: false, mas_fragmentos: false, desplazamiento: 0, carga: &datos, ..ip };
+                self.despachar_ip(idx, mac_origen, &entero);
+            }
+        }
+    }
+
+    /// Entrega un paquete IPv4 completo al protocolo que lleva.
+    fn despachar_ip(&mut self, idx: usize, mac_origen: Mac, ip: &Ipv4<'_>) {
         match ip.protocolo {
-            protocolo_ip::ICMP => self.icmp_recibido(idx, mac_origen, &ip),
-            protocolo_ip::UDP => self.udp_recibido(idx, &ip),
+            protocolo_ip::ICMP => self.icmp_recibido(idx, mac_origen, ip),
+            protocolo_ip::UDP => self.udp_recibido(idx, ip),
+            protocolo_ip::TCP => self.tcp_recibido(idx, ip),
             _ => self.interfaces[idx].est.descartadas += 1,
         }
     }
@@ -478,17 +678,22 @@ impl Servicio {
             return;
         };
         let Some(mi_ip) = self.interfaces[idx].config.as_ref().map(|c| c.direccion) else { return };
+        let es_bucle = matches!(self.interfaces[idx].medio, Medio::Bucle);
         match m.tipo {
             tipo_icmp::SOLICITUD_ECO => {
                 // Solo se contesta lo que va a esta dirección, nunca a la difusión.
-                if ip.destino != mi_ip {
+                if ip.destino != mi_ip && !es_bucle {
                     return;
                 }
                 let respuesta = construir_icmp(tipo_icmp::RESPUESTA_ECO, 0, m.resto, m.carga);
                 let id = self.siguiente_id_ip();
-                let paquete = construir_ipv4(&mi_ip, &ip.origen, protocolo_ip::ICMP, 64, id, &respuesta);
-                let trama = construir_ethernet(&mac_origen, &self.interfaces[idx].mac, tipo_ethernet::IPV4, &paquete);
-                let _ = self.enviar_trama(idx, trama);
+                let paquete = construir_ipv4(&ip.destino, &ip.origen, protocolo_ip::ICMP, 64, id, &respuesta);
+                if es_bucle {
+                    let _ = self.enviar_ip(idx, ip.origen, false, paquete, Origen::Ninguno);
+                } else {
+                    let trama = construir_ethernet(&mac_origen, &self.interfaces[idx].mac, tipo_ethernet::IPV4, &paquete);
+                    let _ = self.enviar_trama(idx, trama);
+                }
             }
             tipo_icmp::RESPUESTA_ECO => {
                 let ident = u16::from_be_bytes([m.resto[0], m.resto[1]]);
@@ -504,14 +709,20 @@ impl Servicio {
                     self.terminar_ping(id, Ok((rtt, ip.ttl, m.carga.len() as u16)));
                 }
             }
-            tipo_icmp::DESTINO_INALCANZABLE => self.inalcanzable(m.carga),
+            tipo_icmp::DESTINO_INALCANZABLE => {
+                if !es_bucle {
+                    self.inalcanzable(m.codigo, m.resto, m.carga);
+                }
+            }
             _ => {}
         }
     }
 
     /// Un router dijo que no alcanza lo que se le mandó: `original` trae el
-    /// encabezado IPv4 y los primeros 8 bytes del paquete original.
-    fn inalcanzable(&mut self, original: &[u8]) {
+    /// encabezado IPv4 y los primeros 8 bytes del paquete original; con el
+    /// código «fragmentación necesaria» (4), `resto` trae el MTU del siguiente
+    /// salto (RFC 1191).
+    fn inalcanzable(&mut self, codigo: u8, resto: [u8; 4], original: &[u8]) {
         if original.len() < 28 || original[0] >> 4 != 4 {
             return;
         }
@@ -519,7 +730,29 @@ impl Servicio {
         if ihl < 20 || original.len() < ihl + 8 {
             return;
         }
+        let origen = [original[12], original[13], original[14], original[15]];
         let destino = [original[16], original[17], original[18], original[19]];
+        // Solo se atiende lo que dice de algo que mandó esta máquina.
+        if !self.es_local(&origen) {
+            return;
+        }
+        if codigo == codigo_inalcanzable::FRAGMENTACION {
+            let total = u16::from_be_bytes([original[2], original[3]]);
+            let mut siguiente = u16::from_be_bytes([resto[2], resto[3]]);
+            if siguiente == 0 {
+                // Un router viejo no dice el MTU: se baja a la meseta que sigue.
+                siguiente = MESETAS_MTU.iter().copied().find(|m| *m < total).unwrap_or(MTU_MINIMO);
+            }
+            if siguiente < MTU_MINIMO {
+                siguiente = MTU_MINIMO;
+            }
+            if original[9] == protocolo_ip::TCP {
+                self.tcp_mtu_menor(original, ihl, siguiente);
+            } else {
+                self.aprender_mtu(destino, siguiente);
+            }
+            return;
+        }
         match original[9] {
             protocolo_ip::ICMP => {
                 let ident = u16::from_be_bytes([original[ihl + 4], original[ihl + 5]]);
@@ -541,6 +774,7 @@ impl Servicio {
                     self.error_socket(id, motivo::INALCANZABLE, destino, puerto_destino);
                 }
             }
+            protocolo_ip::TCP => self.tcp_inalcanzable(original, ihl, codigo),
             _ => {}
         }
     }
@@ -548,7 +782,8 @@ impl Servicio {
     /// Arma y envía una solicitud de eco.
     pub fn enviar_eco(&mut self, pid: u32, destino: Ip4, identificador: u16, secuencia: u16, largo: u16) -> Result<(), u32> {
         let (idx, salto) = self.ruta_para(destino, 0)?;
-        let origen = self.interfaces[idx].config.as_ref().map(|c| c.direccion).ok_or(motivo::SIN_DIRECCION)?;
+        let propia = self.interfaces[idx].config.as_ref().map(|c| c.direccion).ok_or(motivo::SIN_DIRECCION)?;
+        let origen = if self.es_local(&destino) { destino } else { propia };
         let carga: Vec<u8> = (0..largo).map(|k| k as u8).collect();
         let mut resto = [0u8; 4];
         resto[0..2].copy_from_slice(&identificador.to_be_bytes());
@@ -627,7 +862,7 @@ impl Servicio {
 
     /// Envía un datagrama desde un socket. `forzada` = 0 elige la ruta.
     pub fn enviar_udp(&mut self, socket: u32, forzada: u32, destino: Ip4, puerto: u16, datos: &[u8]) -> Result<(), u32> {
-        if datos.len() > MAX_CARGA_UDP {
+        if datos.len() > MAX_CARGA_UDP_FRAGMENTADA {
             return Err(motivo::DATAGRAMA_GRANDE);
         }
         let (puerto_local, interfaz_socket) = match self.sockets.iter().find(|s| s.id == socket) {
@@ -657,11 +892,11 @@ impl Servicio {
             let (idx, salto) = self.ruta_para(destino, forzada)?;
             (idx, salto, false)
         };
-        let origen = self.interfaces[idx].config.as_ref().map_or([0; 4], |c| c.direccion);
+        let propia = self.interfaces[idx].config.as_ref().map_or([0; 4], |c| c.direccion);
+        let origen = if self.es_local(&destino) { destino } else { propia };
         let udp = construir_udp(&origen, &destino, puerto_local, puerto, datos);
-        let id = self.siguiente_id_ip();
-        let paquete = construir_ipv4(&origen, &destino, protocolo_ip::UDP, 64, id, &udp);
-        self.enviar_ip(idx, salto, difusion, paquete, Origen::Udp(socket))
+        // Sin «no fragmentar»: si no cabe en el MTU del camino se parte.
+        self.enviar_paquete(idx, salto, difusion, origen, destino, protocolo_ip::UDP, &udp, false, Origen::Udp(socket))
     }
 
     // --- DHCP -----------------------------------------------------------------------------------------
@@ -927,6 +1162,15 @@ impl Servicio {
         for p in &self.pings {
             m = m.min(p.limite);
         }
+        if !self.bucle.is_empty() {
+            m = m.min(monotonico());
+        }
+        if let Some(t) = self.reensamblador.proximo_plazo() {
+            m = m.min(t);
+        }
+        if let Some(t) = self.tcp_proximo_plazo() {
+            m = m.min(t);
+        }
         if self.interfaces.iter().any(|i| matches!(i.medio, Medio::Integrada(_))) {
             m = m.min(self.proximo_sondeo);
         }
@@ -936,7 +1180,10 @@ impl Servicio {
     /// Todo lo que ya venció: ARP, DHCP, pings, el sondeo del enlace y el
     /// reintento de las Ethernet integradas que faltan.
     pub fn tareas_de_tiempo(&mut self) {
+        self.procesar_bucle();
         let ahora = monotonico();
+        self.reensamblador.vencer(ahora);
+        self.tcp_tareas(ahora);
         for idx in 0..self.interfaces.len() {
             self.tareas_arp(idx, ahora);
             let p = self.interfaces[idx].dhcp.proximo;
