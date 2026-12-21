@@ -125,3 +125,7 @@ suscribe un puerto a `ErroresSuscribir` y a `AparatoEventos` y exige que
 no llegue nada que no sea un aviso de error bien formado; comprueba
 `SinDerechos` con un recurso `Reloj` y `NoEncontrado` con una dirección
 sin aparato. Todo es lectura; no se toca almacenamiento.
+
+Prueba en la máquina real de César (2026-12-20): la sección «errores de
+hardware» de `inicio` pasó completa; el resumen fue 239 pruebas, 232 bien,
+6 con fallo (ninguno de esta pieza) y 1 no soportada.
