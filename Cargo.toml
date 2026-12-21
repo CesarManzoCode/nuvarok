@@ -8,6 +8,7 @@ members = [
     "usuario/fat",
     "usuario/ntfs",
     "usuario/ext4",
+    "usuario/btrfs",
     "usuario/inicio",
     "usuario/politica-energia",
     "usuario/administrador",

@@ -3,9 +3,9 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082]
+errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -201,6 +201,22 @@ por el código de salida del hijo.
   aceptar escrituras) y comprueba que el diario deja el volumen consistente,
   y daña a mano superbloque, nodos y bloques para ver el error completo. Nunca
   toca un disco ni el servicio `disco`.
+- `btrfs` (después de `fat`, agregado el 2026-12-20): el sistema de archivos
+  [btrfs](btrfs.md) sobre discos en memoria. `BTRFS.IMG` trae cuatro
+  volúmenes hechos por `construir.sh` con mkfs.btrfs. Cada uno se arma en
+  memoria propia y se monta como `DiscoMemoria`. Se prueba:
+  - leer lo conocido;
+  - escribir, crear, renombrar, borrar, crecer y truncar;
+  - subvolúmenes e instantáneas;
+  - huérfanos;
+  - volver a montar;
+  - copias DUP y superbloque dañados;
+  - las tres compresiones con sus sumas;
+  - solo lectura;
+  - cortes de luz en medio de una confirmación.
+
+  El detalle está en la declaración de `btrfs`. Nunca toca un disco, un
+  aparato de almacenamiento ni el servicio `disco`.
 - `archivos` (después de `fat`, agregado el 2026-12-20): la interfaz
   `comun::archivos` (ver [comun](comun.md)): reglas de permisos y credenciales,
   nombres, errores y capacidades con valores conocidos, y cada operación del
