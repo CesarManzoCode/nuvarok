@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: []
+errores: [E-081]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -16,6 +16,9 @@ zonas_protegidas:
   - ruta: usuario/archivos/src/montajes.rs#op_crear_conexion
     huella: ""
     motivo: "Decide qué credencial puede tener una conexión nueva: solo una conexión con todos los permisos elige credencial ajena, una delegada nunca da todos los permisos ni delega, y las demás solo copian la propia. Aflojarla deja que un usuario común se haga pasar por otro o por el dueño de la máquina."
+  - ruta: usuario/archivos/src/montajes.rs#op_revocar
+    huella: ""
+    motivo: "Decide quién puede revocar una conexión (solo quien la creó o un ascendiente, nunca ella misma ni una hermana) y qué queda cerrado al revocar (archivos abiertos, mapeos y el espacio de nombres, además de las conexiones creadas desde ella). Aflojarla deja que una conexión común anule la de otro usuario; dejar de cerrar algo deja a una conexión revocada con acceso a lo que ya tenía abierto (E-081)."
   - ruta: usuario/archivos/src/servicio.rs#vaciar_volumen_completo
     huella: ""
     motivo: "Lleva al medio todo lo sucio de un volumen (páginas y bloques) y pide la barrera al aparato; es lo que hacen desmontar, suspender y `VACIAR`. Si algo se suelta antes de haberse escrito, se pierde un dato que el programa creyó guardado."
@@ -144,7 +147,25 @@ punto y origen).
   montajes, que después evolucionan por separado) o uno **nuevo** (solo una
   raíz en memoria cuyo dueño es el usuario de la credencial). Los espacios
   que no son el principal desaparecen, con sus montajes, al cerrarse su última
-  conexión.
+  conexión. La respuesta de `CREAR_CONEXION` trae en `a` la **clave** de la
+  conexión nueva (el cliente la guarda: `Cliente::clave()`).
+- `REVOCAR` ([E-081](../errores/E-081.md)) retira una conexión que se creó con
+  `CREAR_CONEXION`: la pide quien la creó o un ascendiente suyo (quien creó a
+  quien la creó, y así hasta la primera), con la clave que dio `CREAR_CONEXION`;
+  una conexión no se revoca a sí misma ni a una hermana, y una descendiente no
+  revoca a su ascendiente (`SinPermiso`); una clave que no existe es
+  `NoExiste`, y la clave 0 (una conexión que el cliente no creó con
+  `crear_conexion`) es `ArgumentoInvalido`. Revocar alcanza a la conexión y a
+  **todas las que se crearon desde ella**: desde ese momento *toda* operación
+  por ellas (también preguntar la credencial o las estadísticas) responde
+  `ErrorArchivos::Revocada`, con el texto completo («abrir: conexión revocada
+  por quien la creó…»); sus archivos abiertos y mapeos se cierran y se suelta
+  su espacio de nombres (si era el último que lo usaba, desaparece con sus
+  montajes). La conexión revocada se queda en el servicio, para contestar con
+  claridad, hasta que su cliente cierre el canal; revocar de nuevo no hace
+  nada (devuelve 0). La respuesta trae en `a` cuántas conexiones quedaron
+  revocadas. El núcleo no interviene: el servicio simplemente deja de obedecer
+  a esa conexión.
 - Montar, desmontar y `CONFIGURAR` piden todos los permisos.
 
 ### Caché de páginas (`paginas.rs`)
@@ -200,13 +221,13 @@ para escribir. `DESMAPEAR` y el cierre de la conexión sueltan el mapeo.
 Una petición de 40 bytes (`Peticion`: operación, manija, opciones, permisos y
 tres números) más un cuerpo; una respuesta de 40 bytes (`Respuesta`: estado,
 error, detalle, cantidad y tres números) más un cuerpo. Operaciones (números
-1 a 32): `ABRIR`, `CERRAR`, `LEER`, `ESCRIBIR`, `LEER_MEMORIA`,
+1 a 33): `ABRIR`, `CERRAR`, `LEER`, `ESCRIBIR`, `LEER_MEMORIA`,
 `ESCRIBIR_MEMORIA`, `POSICION`, `ATRIBUTOS`, `ATRIBUTOS_RUTA`, `CAMBIAR`,
 `CAMBIAR_RUTA`, `LEER_DIRECTORIO`, `CREAR_DIRECTORIO`, `CREAR_SIMBOLICO`,
 `LEER_ENLACE`, `ENLAZAR`, `RENOMBRAR`, `BORRAR`, `QUITAR_DIRECTORIO`,
 `VACIAR`, `MONTAR`, `DESMONTAR`, `MONTAJES`, `INFO_VOLUMEN`,
 `CREAR_CONEXION`, `CREDENCIAL`, `MAPEAR`, `DESMAPEAR`, `ESTADISTICAS`,
-`ENERGIA`, `CONFIGURAR` y `ACCESO`. Las rutas se resuelven a partir de una
+`ENERGIA`, `CONFIGURAR`, `ACCESO` y `REVOCAR`. Las rutas se resuelven a partir de una
 **base** (un directorio abierto, o `0` = la raíz). **Datos grandes**: `LEER`
 y `ESCRIBIR` llevan hasta 32 KiB por el mensaje; `LEER_MEMORIA` y
 `ESCRIBIR_MEMORIA` pasan cualquier cantidad por un objeto de memoria adjunto
@@ -226,7 +247,8 @@ contadores de las dos cachés, del formato, del aparato y del servicio.
 `enlazar`, `renombrar`, `borrar`, `quitar_directorio`, `vaciar_todo`,
 `vaciar_montaje`, `info_volumen`, `montar_memoria`, `montar_temporal`,
 `montar_enlazado`, `desmontar`, `desmontar_id`, `montajes`, `crear_conexion`
-(con `Cliente::DELEGAR`, `ESPACIO_COPIA`, `ESPACIO_NUEVO`), `credencial`,
+(con `Cliente::DELEGAR`, `ESPACIO_COPIA`, `ESPACIO_NUEVO`), `clave`, `revocar`,
+`revocar_clave`, `credencial`,
 `estadisticas`, `energia` y `configurar`. `Archivo<'_>` (se cierra al soltarse)
 lee, escribe, posiciona, pide y cambia atributos, trunca, vacía, lista
 directorios, abre relativo a sí mismo, lee y escribe de y a un objeto de
@@ -268,6 +290,14 @@ que un dato guardado esté guardado; `mapeos.rs#atender_paginador` evita el bloq
 servicio consigo mismo.
 
 ## Dónde tener más cuidado
+- **Revocar no avisa al cliente**: la conexión revocada se entera cuando hace
+  su próxima operación y recibe `Revocada`. Un archivo abierto que tenía queda
+  cerrado en el servicio; un mapeo que ya estaba mapeado en su memoria deja de
+  tener quien lo pagine (la memoria del cliente se queda con lo que ya estaba
+  cargado).
+- **Quien reparte conexiones debe guardar la clave de cada una**, o el
+  `Cliente` que la creó, para poder revocarla: sin la clave no hay cómo
+  señalarla.
 - **Una petición se atiende entera antes de la siguiente**: una operación
   lenta de un formato (un aparato que tarda) detiene a todas las conexiones
   mientras dura.
@@ -330,6 +360,12 @@ arranque (con su canal, el recurso de energía y el grupo raíz) y comprueba:
   montar, desmontar y configurar sin permiso total, y `ACCESO`.
 - **Conexiones**: quién puede crear una con otra credencial, la delegada y los
   grupos adicionales.
+- **Revocar conexiones**: quién puede (quien la creó o un ascendiente lejano) y
+  quién no (hermana, ella misma, descendiente), clave 0 y clave inexistente;
+  revocar alcanza a las creadas desde la revocada; toda operación por ellas
+  dice `Revocada` con texto claro; los archivos abiertos y el mapeo se
+  cierran; la hermana sigue; revocar otra vez no hace nada; al cerrar su
+  canal el servicio la olvida.
 - **Espacios de nombres**: nuevo, copia, independencia y desaparición al
   cerrar la última conexión.
 - **Cachés**: la segunda lectura no va al formato ni al aparato (contadores);

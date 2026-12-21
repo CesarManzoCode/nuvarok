@@ -1,19 +1,32 @@
-//! El texto en que se guarda la base: dos archivos, `usuarios` y `grupos`,
-//! de una línea por registro y campos separados por `:` (el mismo estilo de
+//! El texto en que se guarda la base: tres archivos, `usuarios`, `grupos` y
+//! `politica`. Los dos primeros son de una línea por registro y campos separados por `:` (el mismo estilo de
 //! `passwd` y `group` de los sistemas Unix, que cualquier herramienta de texto
 //! entiende), con el sello y el siguiente número libre en la primera línea.
 //!
 //! ```text
 //! #nuvarok-usuarios 1 siguiente=1002
-//! nombre:uid:gid:inicio:entrada:completo:marcas:contraseña:cuenta_vence:contraseña_vence:vigencia:cambiada:fallos:espera_hasta_ms:derechos
+//! nombre:uid:gid:inicio:entrada:completo:marcas:contraseña:cuenta_vence:contraseña_vence:vigencia:cambiada:derechos
 //! #nuvarok-grupos 1 siguiente=1002
 //! nombre:gid:miembros:derechos
+//! #nuvarok-politica 1
+//! intentos=5
+//! espera_inicial_ms=10000
+//! …
 //! ```
+//!
+//! Los intentos fallidos y las esperas **no se guardan**: el servicio los
+//! lleva en memoria, por cuenta y por origen de la conexión (ver
+//! `servicio.rs`).
+//!
+//! `politica` es de líneas `clave=valor` (las claves están en
+//! [`politica_a_texto`]); si falta el archivo se toma la política por
+//! omisión, y una clave que no se conoce, repetida o sin valor válido es un
+//! error.
 //!
 //! - `marcas`: `b` = bloqueado, `d` = dueño de la máquina (vacío = ninguna).
 //! - `contraseña`: `x` = ninguna (no entra), `sin` = marcada sin contraseña, o
 //!   el texto de Argon2id de `contrasenas.rs`.
-//! - Las fechas son segundos desde 1970 (0 = nunca); la espera, milisegundos.
+//! - Las fechas son segundos desde 1970 (0 = nunca).
 //! - `miembros` son números de usuario separados por coma; `derechos` son
 //!   nombres separados por coma.
 //! - En los campos de texto libre, `\\`, `\:`, `\n` y `\r` escriben `\`, `:`,
@@ -29,7 +42,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::modelo::{Base, Contrasena, Grupo, Usuario};
+use crate::modelo::{Base, Contrasena, Grupo, Politica, Usuario};
 
 /// Versión del formato.
 pub const VERSION: u32 = 1;
@@ -107,17 +120,66 @@ pub fn usuarios_a_texto(b: &Base) -> String {
             Contrasena::Derivada(h) => t.push_str(h),
         }
         t.push_str(&format!(
-            ":{}:{}:{}:{}:{}:{}:{}\n",
+            ":{}:{}:{}:{}:{}\n",
             u.cuenta_vence,
             u.contrasena_vence,
             u.vigencia_dias,
             u.contrasena_cambiada,
-            u.fallos,
-            u.espera_hasta_ms,
             lista(&u.derechos)
         ));
     }
     t
+}
+
+/// El texto del archivo `politica`.
+pub fn politica_a_texto(p: &Politica) -> String {
+    format!(
+        "#nuvarok-politica {}\nintentos={}\nespera_inicial_ms={}\nespera_maxima_ms={}\nlargo_minimo={}\nmemoria_kib={}\npasadas={}\ncarriles={}\n",
+        VERSION, p.intentos, p.espera_inicial_ms, p.espera_maxima_ms, p.largo_minimo, p.memoria_kib, p.pasadas, p.carriles
+    )
+}
+
+/// La política que dice el texto del archivo `politica` (todas las claves,
+/// una vez cada una; se comprueba con `Politica::validar`).
+pub fn politica_desde_texto(texto: &str) -> Result<Politica, String> {
+    let primera = texto.lines().next().unwrap_or("");
+    let mut partes = primera.split(' ');
+    if partes.next() != Some("#nuvarok-politica") {
+        return Err(format!("politica: la primera línea tiene que ser «#nuvarok-politica {}» y es «{}»", VERSION, primera));
+    }
+    let version: u32 = partes.next().and_then(|v| v.parse().ok()).ok_or_else(|| String::from("politica: falta la versión en la primera línea"))?;
+    if version != VERSION {
+        return Err(format!("politica: es de la versión {} del formato y este servicio entiende la {}", version, VERSION));
+    }
+    let mut p = Politica::PREDETERMINADA;
+    let mut vistas: BTreeSet<&str> = BTreeSet::new();
+    for (i, linea) in texto.lines().enumerate().skip(1) {
+        if linea.is_empty() || linea.starts_with('#') {
+            continue;
+        }
+        let donde = |e: String| format!("politica, línea {}: {}", i + 1, e);
+        let (clave, valor) = linea.split_once('=').ok_or_else(|| donde(format!("«{}» no es «clave=valor»", linea)))?;
+        if !vistas.insert(clave) {
+            return Err(donde(format!("la clave «{}» está repetida", clave)));
+        }
+        match clave {
+            "intentos" => p.intentos = numero(valor, "los intentos").map_err(donde)?,
+            "espera_inicial_ms" => p.espera_inicial_ms = numero(valor, "la espera inicial").map_err(donde)?,
+            "espera_maxima_ms" => p.espera_maxima_ms = numero(valor, "la espera máxima").map_err(donde)?,
+            "largo_minimo" => p.largo_minimo = numero(valor, "el largo mínimo").map_err(donde)?,
+            "memoria_kib" => p.memoria_kib = numero(valor, "la memoria").map_err(donde)?,
+            "pasadas" => p.pasadas = numero(valor, "las pasadas").map_err(donde)?,
+            "carriles" => p.carriles = numero(valor, "los carriles").map_err(donde)?,
+            otra => return Err(donde(format!("la clave «{}» no existe", otra))),
+        }
+    }
+    for clave in ["intentos", "espera_inicial_ms", "espera_maxima_ms", "largo_minimo", "memoria_kib", "pasadas", "carriles"] {
+        if !vistas.contains(clave) {
+            return Err(format!("politica: falta la clave «{}»", clave));
+        }
+    }
+    p.validar().map_err(|f| format!("politica: {}", f.texto))?;
+    Ok(p)
 }
 
 /// El texto del archivo `grupos`.
@@ -166,19 +228,24 @@ fn numero<T: core::str::FromStr>(campo: &str, que: &str) -> Result<T, String> {
     campo.parse().map_err(|_| format!("«{}» no es un número válido para {}", campo, que))
 }
 
-/// La base que dicen los dos textos. Comprueba todas las reglas de `Base`.
-pub fn base_desde_texto(usuarios: &str, grupos: &str) -> Result<Base, String> {
+/// La base que dicen los textos de `usuarios`, `grupos` y (si hay) `politica`.
+/// Comprueba todas las reglas de `Base`.
+pub fn base_desde_texto(usuarios: &str, grupos: &str, politica: Option<&str>) -> Result<Base, String> {
     let siguiente_uid = encabezado(usuarios, "#nuvarok-usuarios", "usuarios")?;
     let siguiente_gid = encabezado(grupos, "#nuvarok-grupos", "grupos")?;
-    let mut base = Base { usuarios: Vec::new(), grupos: Vec::new(), siguiente_uid, siguiente_gid };
+    let politica = match politica {
+        Some(t) => politica_desde_texto(t)?,
+        None => Politica::PREDETERMINADA,
+    };
+    let mut base = Base { usuarios: Vec::new(), grupos: Vec::new(), siguiente_uid, siguiente_gid, politica };
     for (i, linea) in usuarios.lines().enumerate().skip(1) {
         if linea.is_empty() || linea.starts_with('#') {
             continue;
         }
         let donde = |e: String| format!("usuarios, línea {}: {}", i + 1, e);
         let c = campos(linea).map_err(donde)?;
-        if c.len() != 15 {
-            return Err(donde(format!("tiene {} campos y tienen que ser 15", c.len())));
+        if c.len() != 13 {
+            return Err(donde(format!("tiene {} campos y tienen que ser 13", c.len())));
         }
         let contrasena = match c[7].as_str() {
             "x" => Contrasena::Ninguna,
@@ -195,7 +262,7 @@ pub fn base_desde_texto(usuarios: &str, grupos: &str) -> Result<Base, String> {
             }
         }
         let mut derechos = BTreeSet::new();
-        for d in separar_lista(&c[14]) {
+        for d in separar_lista(&c[12]) {
             derechos.insert(String::from(d));
         }
         let u = Usuario {
@@ -212,8 +279,6 @@ pub fn base_desde_texto(usuarios: &str, grupos: &str) -> Result<Base, String> {
             contrasena_vence: numero(&c[9], "cuando vence la contraseña").map_err(donde)?,
             vigencia_dias: numero(&c[10], "la vigencia de la contraseña").map_err(donde)?,
             contrasena_cambiada: numero(&c[11], "cuando se cambió la contraseña").map_err(donde)?,
-            fallos: numero(&c[12], "los intentos fallidos").map_err(donde)?,
-            espera_hasta_ms: numero(&c[13], "la espera").map_err(donde)?,
             derechos,
         };
         base.usuarios.push(u);

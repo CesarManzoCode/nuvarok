@@ -40,6 +40,8 @@ pub const NOMBRE_SERVICIO: &str = "usuarios";
 pub const PRIMER_NUMERO_COMUN: u32 = 1000;
 /// Largos máximos.
 pub const MAX_NOMBRE: usize = 32;
+/// Bytes de una contraseña, como mucho.
+pub const MAX_CONTRASENA: usize = 1024;
 pub const MAX_COMPLETO: usize = 128;
 pub const MAX_RUTA: usize = 1024;
 pub const MAX_DERECHO: usize = 64;
@@ -82,10 +84,6 @@ pub struct Usuario {
     pub vigencia_dias: u32,
     /// Segundos desde 1970 del último cambio de contraseña (0 = nunca).
     pub contrasena_cambiada: i64,
-    /// Intentos fallidos seguidos.
-    pub fallos: u32,
-    /// Milisegundos desde 1970 hasta los que no se aceptan intentos (0 = ninguno).
-    pub espera_hasta_ms: i64,
     /// Derechos con nombre propios del usuario.
     pub derechos: BTreeSet<String>,
 }
@@ -108,6 +106,9 @@ pub struct Base {
     /// Desde dónde se dan solos los números (suben, no se reutilizan).
     pub siguiente_uid: u32,
     pub siguiente_gid: u32,
+    /// La política de intentos y de contraseñas: se guarda con la base y
+    /// sobrevive a reiniciar el servicio.
+    pub politica: Politica,
 }
 
 /// De quién es un derecho.
@@ -148,7 +149,8 @@ pub struct CambiosUsuario {
     pub vigencia_dias: Option<u32>,
     /// Marcar o desmarcar la cuenta como «sin contraseña».
     pub sin_contrasena: Option<bool>,
-    /// Borrar los intentos fallidos y la espera.
+    /// Borrar los intentos fallidos y las esperas (los lleva el servicio en
+    /// memoria, por origen; la base no los guarda).
     pub reiniciar_fallos: bool,
 }
 
@@ -178,6 +180,30 @@ impl Politica {
         pasadas: 2,
         carriles: 1,
     };
+
+    /// Comprueba que una política sirve.
+    pub fn validar(&self) -> R<()> {
+        let mal = |t: &str| Err(fallo(ErrorUsuarios::Invalido, String::from(t)));
+        if self.intentos < 1 {
+            return mal("los intentos antes de la espera son 1 o más");
+        }
+        if self.espera_inicial_ms == 0 || self.espera_maxima_ms < self.espera_inicial_ms {
+            return mal("la espera inicial es de más de 0 ms y la máxima no es menor que ella");
+        }
+        if self.largo_minimo as usize > MAX_CONTRASENA {
+            return mal("el largo mínimo de contraseña pasa del máximo que se acepta (1024 bytes)");
+        }
+        if self.carriles < 1
+            || self.carriles > 16
+            || self.pasadas < 1
+            || self.pasadas > 64
+            || self.memoria_kib < 8 * self.carriles
+            || self.memoria_kib > (1 << 20)
+        {
+            return mal("los parámetros de Argon2 no sirven (1 a 16 carriles, 1 a 64 pasadas, de 8 KiB por carril a 1 GiB)");
+        }
+        Ok(())
+    }
 
     pub fn parametros(&self) -> crate::argon2::Parametros {
         crate::argon2::Parametros { memoria_kib: self.memoria_kib, pasadas: self.pasadas, carriles: self.carriles }
@@ -233,6 +259,7 @@ impl Base {
             grupos: Vec::new(),
             siguiente_uid: PRIMER_NUMERO_COMUN,
             siguiente_gid: PRIMER_NUMERO_COMUN,
+            politica: Politica::PREDETERMINADA,
         };
         b.grupos.push(Grupo { gid: 0, nombre: String::from(nombre_dueno), miembros: BTreeSet::new(), derechos: BTreeSet::new() });
         b.usuarios.push(Usuario {
@@ -249,8 +276,6 @@ impl Base {
             contrasena_vence: 0,
             vigencia_dias: 0,
             contrasena_cambiada: ahora_s,
-            fallos: 0,
-            espera_hasta_ms: 0,
             derechos: BTreeSet::new(),
         });
         b.asegurar_servicio();
@@ -284,8 +309,6 @@ impl Base {
                 contrasena_vence: 0,
                 vigencia_dias: 0,
                 contrasena_cambiada: 0,
-                fallos: 0,
-                espera_hasta_ms: 0,
                 derechos: BTreeSet::new(),
             });
             agregada = true;
@@ -540,8 +563,6 @@ impl Base {
             contrasena_vence: 0,
             vigencia_dias: n.vigencia_dias,
             contrasena_cambiada: 0,
-            fallos: 0,
-            espera_hasta_ms: 0,
             derechos: BTreeSet::new(),
         });
         Ok(uid)
@@ -642,43 +663,17 @@ impl Base {
             }
             None => {}
         }
-        if c.reiniciar_fallos {
-            u.fallos = 0;
-            u.espera_hasta_ms = 0;
-        }
         Ok(())
     }
 
     /// Fija la contraseña (ya derivada) de un usuario: anota cuándo, calcula
-    /// cuándo vence según su vigencia y borra los intentos fallidos.
+    /// cuándo vence según su vigencia.
     pub fn fijar_contrasena(&mut self, nombre: &str, derivada: String, ahora_s: i64) -> R<()> {
         let u = self.usuario_mut(nombre)?;
         u.contrasena = Contrasena::Derivada(derivada);
         u.contrasena_cambiada = ahora_s;
         u.contrasena_vence = if u.vigencia_dias > 0 { ahora_s.saturating_add(i64::from(u.vigencia_dias) * DIA) } else { 0 };
-        u.fallos = 0;
-        u.espera_hasta_ms = 0;
         Ok(())
-    }
-
-    /// Anota un intento fallido y, si ya son demasiados, la espera.
-    pub fn registrar_fallo(&mut self, uid: u32, ahora_ms: i64, p: &Politica) {
-        if let Some(u) = self.usuarios.iter_mut().find(|u| u.uid == uid) {
-            u.fallos = u.fallos.saturating_add(1);
-            if u.fallos >= p.intentos {
-                let exceso = (u.fallos - p.intentos).min(20);
-                let espera = p.espera_inicial_ms.saturating_mul(1u64 << exceso).min(p.espera_maxima_ms);
-                u.espera_hasta_ms = ahora_ms.saturating_add(espera as i64);
-            }
-        }
-    }
-
-    /// Borra los intentos fallidos de un usuario.
-    pub fn registrar_acierto(&mut self, uid: u32) {
-        if let Some(u) = self.usuarios.iter_mut().find(|u| u.uid == uid) {
-            u.fallos = 0;
-            u.espera_hasta_ms = 0;
-        }
     }
 
     // ---- Grupos ----------------------------------------------------------

@@ -637,6 +637,10 @@ pub enum ErrorArchivos {
     Corrupto { texto: &'static str, numero: u64 },
     /// Falló el aparato de bloques.
     Bloques(ErrorBloques),
+    /// La conexión con el servicio fue revocada por quien la creó (o por un
+    /// ascendiente suyo): sus archivos abiertos y mapeos están cerrados y
+    /// ninguna operación por ella vuelve a valer.
+    Revocada,
 }
 
 impl ErrorArchivos {
@@ -666,6 +670,7 @@ impl ErrorArchivos {
             ErrorArchivos::SinMemoria => "sin memoria",
             ErrorArchivos::Corrupto { .. } => "volumen dañado",
             ErrorArchivos::Bloques(_) => "falló el aparato de bloques",
+            ErrorArchivos::Revocada => "conexión revocada por quien la creó (o por un ascendiente suyo): ya no sirve para ninguna operación",
         }
     }
 }

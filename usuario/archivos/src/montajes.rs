@@ -275,6 +275,7 @@ impl Servicio {
         credencial: Credencial,
         espacio: IdEspacio,
         delegar: bool,
+        creador: Option<u64>,
     ) -> Result<u64, biblioteca::Error> {
         let clave = crate::servicio::BASE_CONEXION + self.siguiente_conexion;
         self.puerto.observar(
@@ -287,7 +288,7 @@ impl Servicio {
         if let Some(e) = self.espacios.get_mut(&espacio) {
             e.conexiones += 1;
         }
-        self.conexiones.insert(clave, crate::estado::Conexion::nueva(canal, credencial, espacio, delegar));
+        self.conexiones.insert(clave, crate::estado::Conexion::nueva(canal, credencial, espacio, delegar, creador));
         self.est.conexiones += 1;
         Ok(clave)
     }
@@ -304,7 +305,15 @@ impl Servicio {
         for (_, f) in conexion.archivos {
             self.cerrar_nodo(f.ubicacion);
         }
-        let espacio = conexion.espacio;
+        // Una conexión revocada ya soltó su espacio de nombres.
+        if !conexion.revocada {
+            self.soltar_espacio_de_conexion(conexion.espacio);
+        }
+    }
+
+    /// Una conexión menos en el espacio de nombres; si era la última y el
+    /// espacio no es el principal, se destruye.
+    fn soltar_espacio_de_conexion(&mut self, espacio: IdEspacio) {
         let destruir = match self.espacios.get_mut(&espacio) {
             Some(e) => {
                 e.conexiones = e.conexiones.saturating_sub(1);
@@ -315,6 +324,69 @@ impl Servicio {
         if destruir {
             self.destruir_espacio(espacio);
         }
+    }
+
+    /// Si `ascendiente` es la conexión `clave` o está en su cadena de
+    /// creadores.
+    fn es_ascendiente(&self, ascendiente: u64, clave: u64) -> bool {
+        let mut actual = self.conexiones.get(&clave).and_then(|c| c.creador);
+        // La cadena no puede dar más vueltas que conexiones hay (no hay
+        // ciclos: un creador siempre es anterior a lo que crea).
+        let mut pasos = self.conexiones.len();
+        while let Some(c) = actual {
+            if c == ascendiente {
+                return true;
+            }
+            if pasos == 0 {
+                return false;
+            }
+            pasos -= 1;
+            actual = self.conexiones.get(&c).and_then(|x| x.creador);
+        }
+        false
+    }
+
+    /// Revoca una conexión y todas las que se crearon desde ella: cierra sus
+    /// archivos abiertos y mapeos y suelta su espacio de nombres. Devuelve
+    /// cuántas quedaron revocadas (las que ya lo estaban no cuentan).
+    fn revocar_conexion(&mut self, clave: u64) -> u64 {
+        // Primero las creadas desde ella, para no recorrer cadenas rotas.
+        let hijas: Vec<u64> = self.conexiones.iter().filter(|(_, c)| c.creador == Some(clave)).map(|(k, _)| *k).collect();
+        let mut cuenta = 0;
+        for h in hijas {
+            cuenta += self.revocar_conexion(h);
+        }
+        let ids: Vec<u64> = self.mapeos.values().filter(|m| m.conexion == clave).map(|m| m.id).collect();
+        for id in ids {
+            self.quitar_mapeo(id);
+        }
+        let Some(conexion) = self.conexiones.get_mut(&clave) else { return cuenta };
+        if conexion.revocada {
+            return cuenta;
+        }
+        conexion.revocada = true;
+        let abiertos = core::mem::take(&mut conexion.archivos);
+        let espacio = conexion.espacio;
+        for (_, f) in abiertos {
+            self.cerrar_nodo(f.ubicacion);
+        }
+        self.soltar_espacio_de_conexion(espacio);
+        cuenta + 1
+    }
+
+    pub(crate) fn op_revocar(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
+        let objetivo = p.a;
+        if !self.conexiones.contains_key(&objetivo) {
+            return Err(ErrorArchivos::NoExiste.into());
+        }
+        // Se revoca lo que uno creó (o lo que crearon los que uno creó); no a
+        // sí misma ni a ninguna otra.
+        if objetivo == c.clave || !self.es_ascendiente(c.clave, objetivo) {
+            return Err(ErrorArchivos::SinPermiso.into());
+        }
+        let cuenta = self.revocar_conexion(objetivo);
+        self.est.conexiones_revocadas += cuenta;
+        Ok(Salida::con_a(cuenta))
     }
 
     // ---- Operaciones ----------------------------------------------------
@@ -638,7 +710,7 @@ impl Servicio {
         } else {
             c.espacio
         };
-        let clave = self.agregar_conexion(canal, nueva, espacio, delegar)?;
+        let clave = self.agregar_conexion(canal, nueva, espacio, delegar, Some(c.clave))?;
         Ok(Salida::con_a(clave))
     }
 
