@@ -30,6 +30,7 @@ pub mod sonido;
 pub mod red;
 pub mod seguridad;
 pub mod servicio_archivos;
+pub mod servicio_usuarios;
 pub mod sincronizacion;
 pub mod tareas;
 pub mod tiempo;

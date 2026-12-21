@@ -16,6 +16,7 @@ members = [
     "usuario/sonido",
     "usuario/red",
     "usuario/archivos",
+    "usuario/usuarios",
     "usuario/usb",
     "usuario/anfitrion",
     "usuario/depuracion-red",

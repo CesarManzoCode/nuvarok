@@ -118,6 +118,7 @@ dependencies = [
  "red",
  "sonido",
  "usb",
+ "usuarios",
 ]
 
 [[package]]
@@ -181,4 +182,13 @@ dependencies = [
  "biblioteca",
  "comun",
  "red",
+]
+
+[[package]]
+name = "usuarios"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
 ]
