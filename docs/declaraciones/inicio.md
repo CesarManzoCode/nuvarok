@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058]
+errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-085]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -307,7 +307,15 @@ por el código de salida del hijo.
   y el reensamblado** de IPv4 y, con enlace y dirección en la Ethernet real,
   una **consulta DNS** al servidor que dio el DHCP y una **conexión TCP a su
   puerto 53** (sin enlace o sin servidor DNS se muestra como no soportado;
-  [I-032](../investigacion/externa/I-032.md)); comprueba que el servicio está
+  [I-032](../investigacion/externa/I-032.md)); prueba la **detección de
+  pérdida y la negociación de TCP** (sonda de cola, RACK, ECN, MTU sin ICMP) y
+  el **IPv6** completo ([I-038](../investigacion/externa/I-038.md)): `::1`, una
+  interfaz externa que hace de router, de vecinos, de servidor DNS y de servidor
+  DHCPv6 (DAD, MLDv2, SLAAC, vecinos, ping, fragmentos y extensiones, UDP y TCP,
+  DNS con caché compartida, dirección fija, enlace que cae y vuelve, DHCPv6) y,
+  con enlace en la Ethernet, SLAAC y ping a la puerta de enlace IPv6 de la red
+  real (sin enlace o sin router que anuncie IPv6, se muestra como no
+  soportado; el `DETALLE` del bucle se comprueba por [E-085](../errores/E-085.md)); comprueba que el servicio está
   suscrito a los eventos de energía (`ENERGIA`, `suscrito` = 1) y muestra sus
   contadores, sin dormir la máquina. Ninguna trama simulada sale a la red
   real. El servicio queda corriendo.
