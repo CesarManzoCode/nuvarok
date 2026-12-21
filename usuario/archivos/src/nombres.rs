@@ -1,0 +1,358 @@
+//! El árbol de nombres: resolución de rutas, cruce de puntos de montaje,
+//! atributos efectivos y cuenta de nodos abiertos.
+//!
+//! # Resolución de una ruta
+//! `caminar` recorre la ruta componente por componente desde la raíz del
+//! espacio de nombres (ruta que empieza con `/`) o desde un directorio base:
+//! - En cada directorio que atraviesa comprueba que la credencial pueda
+//!   **buscar** en él (`Acceso::EJECUTAR` según `comun::archivos::permite`),
+//!   también para `.` y `..`.
+//! - `.` se queda; `..` sube: en la raíz de un montaje sube al directorio
+//!   donde está montado (y sigue subiendo si ese directorio es a su vez la
+//!   raíz de otro montaje); en la raíz del espacio se queda.
+//! - Tras cada componente cruza los montajes que cubren el directorio
+//!   (apilados: el último montado es el que se ve), y también tras `..`.
+//! - Un enlace simbólico se sigue sustituyendo su destino en la ruta que
+//!   queda (si el destino empieza con `/`, desde la raíz del espacio; si no,
+//!   desde el directorio que lo contiene). Se siguen a lo más
+//!   [`MAX_SIMBOLICOS`] seguidos: más es `DemasiadosSimbolicos`, así un ciclo
+//!   termina. El último componente solo se sigue si se pide (o si la ruta
+//!   termina en `/`).
+//! - Una ruta que termina en `/` exige un directorio.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use comun::archivos::{
+    Acceso, Atributos, Capacidades, ErrorArchivos, MAX_ENLACE_SIMBOLICO, Nodo, Permisos, TipoNodo, permite,
+};
+
+use crate::estado::{Ctx, Fallo, IdMontaje, Ubicacion};
+use crate::paginas::IdVolumen;
+use crate::servicio::Servicio;
+
+/// Enlaces simbólicos seguidos como mucho al resolver una ruta.
+pub const MAX_SIMBOLICOS: u32 = 40;
+
+/// Bytes de una ruta como mucho.
+pub const MAX_RUTA: usize = 16 * 1024;
+
+/// Qué se busca al recorrer una ruta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modo {
+    /// La ruta entera; `seguir` dice si se sigue un enlace simbólico en el
+    /// último componente.
+    Completo { seguir: bool },
+    /// El directorio que contiene el último componente y su nombre (para
+    /// crear, borrar y renombrar). El último componente no se busca.
+    Padre,
+}
+
+/// El resultado de recorrer una ruta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Camino {
+    /// La ruta existe y es esta ubicación.
+    Existe(Ubicacion),
+    /// Con `Modo::Padre`: el directorio, el nombre del último componente y
+    /// si la ruta terminaba en `/`.
+    Padre(Ubicacion, Vec<u8>, bool),
+}
+
+impl Servicio {
+    /// Cruza los montajes que cubren `u` (el último montado manda).
+    pub(crate) fn cruzar(&self, mut u: Ubicacion) -> Ubicacion {
+        while let Some(&m) = self.montado_en.get(&u) {
+            match self.montajes.get(&m) {
+                Some(montaje) => u = Ubicacion { montaje: m, nodo: montaje.raiz },
+                None => break,
+            }
+        }
+        u
+    }
+
+    /// La raíz del espacio de nombres (con lo que se montó sobre ella).
+    pub(crate) fn raiz_de(&self, espacio: u32) -> Result<Ubicacion, ErrorArchivos> {
+        let e = self.espacios.get(&espacio).ok_or(ErrorArchivos::NodoInvalido)?;
+        let m = self.montajes.get(&e.raiz).ok_or(ErrorArchivos::NodoInvalido)?;
+        Ok(self.cruzar(Ubicacion { montaje: m.id, nodo: m.raiz }))
+    }
+
+    /// Los atributos de `u` tal como los ve quien pregunta: lo del formato
+    /// con el tamaño y la hora de la caché de páginas, y el dueño y los
+    /// permisos del montaje en los formatos que no los guardan.
+    pub(crate) fn atributos_en(&mut self, u: Ubicacion) -> Result<Atributos, ErrorArchivos> {
+        let m = self.montajes.get(&u.montaje).ok_or(ErrorArchivos::NodoInvalido)?;
+        let (vid, prop) = (m.volumen, m.propiedad);
+        let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+        let caps = vol.caps;
+        let mut a = vol.volumen.como_sistema().atributos(u.nodo)?;
+        self.paginas.superponer(vid, &mut a);
+        if !caps.contiene(Capacidades::PERMISOS) {
+            a.permisos = match a.tipo {
+                TipoNodo::Directorio => prop.permisos_directorios,
+                TipoNodo::EnlaceSimbolico => Permisos::RWX,
+                _ => prop.permisos_archivos,
+            };
+        }
+        if !caps.contiene(Capacidades::DUENOS) {
+            a.dueno = prop.dueno;
+            a.grupo = prop.grupo;
+        }
+        Ok(a)
+    }
+
+    /// El nodo `nombre` de un directorio.
+    pub(crate) fn buscar_en(&mut self, dir: Ubicacion, nombre: &[u8]) -> Result<Nodo, ErrorArchivos> {
+        let vid = self.montajes.get(&dir.montaje).ok_or(ErrorArchivos::NodoInvalido)?.volumen;
+        let h = self.hora;
+        let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+        let fs = vol.volumen.como_sistema();
+        fs.poner_hora(h);
+        fs.buscar(dir.nodo, nombre)
+    }
+
+    /// El destino de un enlace simbólico.
+    pub(crate) fn leer_enlace(&mut self, u: Ubicacion) -> Result<Vec<u8>, ErrorArchivos> {
+        let vid = self.montajes.get(&u.montaje).ok_or(ErrorArchivos::NodoInvalido)?.volumen;
+        let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+        let mut buf = alloc::vec![0u8; MAX_ENLACE_SIMBOLICO];
+        let total = vol.volumen.como_sistema().leer_simbolico(u.nodo, &mut buf)?;
+        buf.truncate(total.min(MAX_ENLACE_SIMBOLICO));
+        Ok(buf)
+    }
+
+    /// Sube un directorio (`..`): en la raíz de un montaje, al directorio
+    /// donde está montado.
+    fn subir(&mut self, mut actual: Ubicacion) -> Result<Ubicacion, ErrorArchivos> {
+        loop {
+            let m = self.montajes.get(&actual.montaje).ok_or(ErrorArchivos::NodoInvalido)?;
+            if actual.nodo == m.raiz {
+                if m.desmontando {
+                    return Ok(actual);
+                }
+                match m.padre {
+                    Some(p) => {
+                        actual = p;
+                        continue;
+                    }
+                    None => return Ok(actual),
+                }
+            }
+            break;
+        }
+        let nodo = self.buscar_en(actual, b"..")?;
+        Ok(Ubicacion { montaje: actual.montaje, nodo })
+    }
+
+    /// Recorre una ruta (ver el comentario del módulo).
+    pub(crate) fn caminar(
+        &mut self,
+        espacio: u32,
+        c: &Ctx,
+        base: Option<Ubicacion>,
+        ruta: &[u8],
+        modo: Modo,
+    ) -> Result<Camino, ErrorArchivos> {
+        if ruta.is_empty() {
+            return Err(ErrorArchivos::NoExiste);
+        }
+        if ruta.len() > MAX_RUTA {
+            return Err(ErrorArchivos::NombreLargo);
+        }
+        if ruta.contains(&0) {
+            return Err(ErrorArchivos::NombreInvalido);
+        }
+        let exigir_directorio = ruta.last() == Some(&b'/');
+        let raiz = self.raiz_de(espacio)?;
+        let mut actual = if ruta[0] == b'/' { raiz } else { base.unwrap_or(raiz) };
+        let mut resto: Vec<u8> = ruta.to_vec();
+        let mut i = 0usize;
+        let mut simbolicos = 0u32;
+        loop {
+            while i < resto.len() && resto[i] == b'/' {
+                i += 1;
+            }
+            if i >= resto.len() {
+                if exigir_directorio && self.atributos_en(actual)?.tipo != TipoNodo::Directorio {
+                    return Err(ErrorArchivos::NoEsDirectorio);
+                }
+                return Ok(Camino::Existe(actual));
+            }
+            let ini = i;
+            while i < resto.len() && resto[i] != b'/' {
+                i += 1;
+            }
+            let comp: Vec<u8> = resto[ini..i].to_vec();
+            let mut j = i;
+            while j < resto.len() && resto[j] == b'/' {
+                j += 1;
+            }
+            let ultimo = j >= resto.len();
+            let barra_final = ultimo && j > i;
+
+            let da = self.atributos_en(actual)?;
+            if da.tipo != TipoNodo::Directorio {
+                return Err(ErrorArchivos::NoEsDirectorio);
+            }
+            if !permite(&da, &c.credencial, Acceso::EJECUTAR) {
+                return Err(ErrorArchivos::SinPermiso);
+            }
+            if ultimo && modo == Modo::Padre && comp != b"." && comp != b".." {
+                return Ok(Camino::Padre(actual, comp, barra_final));
+            }
+            if comp == b"." {
+                continue;
+            }
+            if comp == b".." {
+                let arriba = self.subir(actual)?;
+                actual = self.cruzar(arriba);
+                continue;
+            }
+            let nodo = self.buscar_en(actual, &comp)?;
+            let sig = Ubicacion { montaje: actual.montaje, nodo };
+            let a = self.atributos_en(sig)?;
+            let seguir_ultimo = matches!(modo, Modo::Completo { seguir: true });
+            if a.tipo == TipoNodo::EnlaceSimbolico && (!ultimo || seguir_ultimo || barra_final) {
+                simbolicos += 1;
+                if simbolicos > MAX_SIMBOLICOS {
+                    return Err(ErrorArchivos::DemasiadosSimbolicos);
+                }
+                let mut nuevo = self.leer_enlace(sig)?;
+                if nuevo.is_empty() {
+                    return Err(ErrorArchivos::NoExiste);
+                }
+                if nuevo[0] == b'/' {
+                    actual = raiz;
+                }
+                nuevo.extend_from_slice(&resto[i..]);
+                resto = nuevo;
+                i = 0;
+                continue;
+            }
+            actual = self.cruzar(sig);
+        }
+    }
+
+    /// El directorio base de una operación por ruta: la raíz del espacio
+    /// (`manija` 0) o un archivo abierto que es un directorio.
+    pub(crate) fn base_de(&self, c: &Ctx, manija: u32) -> Result<Option<Ubicacion>, Fallo> {
+        if manija == 0 {
+            return Ok(None);
+        }
+        let conexion = self.conexiones.get(&c.clave).ok_or(biblioteca::Error::ManijaInvalida)?;
+        let f = conexion.archivos.get(&manija).ok_or(biblioteca::Error::ManijaInvalida)?;
+        if !f.directorio {
+            return Err(Fallo::Archivos(ErrorArchivos::NoEsDirectorio));
+        }
+        Ok(Some(f.ubicacion))
+    }
+
+    /// Resuelve una ruta entera y la deja en una ubicación.
+    pub(crate) fn resolver(
+        &mut self,
+        c: &Ctx,
+        base: Option<Ubicacion>,
+        ruta: &[u8],
+        seguir: bool,
+    ) -> Result<Ubicacion, ErrorArchivos> {
+        match self.caminar(c.espacio, c, base, ruta, Modo::Completo { seguir })? {
+            Camino::Existe(u) => Ok(u),
+            Camino::Padre(..) => Err(ErrorArchivos::ArgumentoInvalido),
+        }
+    }
+
+    /// Resuelve la ruta hasta el directorio que contiene al último
+    /// componente. `Ok(None)` si la ruta termina en `.`, `..` o es la raíz
+    /// (no tiene un último nombre).
+    pub(crate) fn resolver_padre(
+        &mut self,
+        c: &Ctx,
+        base: Option<Ubicacion>,
+        ruta: &[u8],
+    ) -> Result<Option<(Ubicacion, Vec<u8>, bool)>, ErrorArchivos> {
+        match self.caminar(c.espacio, c, base, ruta, Modo::Padre)? {
+            Camino::Padre(dir, nombre, barra) => Ok(Some((dir, nombre, barra))),
+            Camino::Existe(_) => Ok(None),
+        }
+    }
+
+    // ---- Nodos abiertos --------------------------------------------------
+
+    /// Anota un archivo abierto (o un mapeo) sobre un nodo.
+    pub(crate) fn abrir_nodo(&mut self, u: Ubicacion) {
+        if let Some(m) = self.montajes.get_mut(&u.montaje) {
+            m.abiertos += 1;
+            let vid = m.volumen;
+            if let Some(v) = self.volumenes.get_mut(&vid) {
+                v.abiertos.entry(u.nodo).or_default().cuenta += 1;
+            }
+        }
+    }
+
+    /// Quita un archivo abierto. Al cerrar lo último de un nodo sin nombres
+    /// lo libera de verdad en el formato; y si el montaje estaba soltado a la
+    /// espera del último cierre, lo termina de desmontar.
+    pub(crate) fn cerrar_nodo(&mut self, u: Ubicacion) {
+        let Some(m) = self.montajes.get_mut(&u.montaje) else { return };
+        m.abiertos = m.abiertos.saturating_sub(1);
+        let vid = m.volumen;
+        let mut liberar = false;
+        if let Some(v) = self.volumenes.get_mut(&vid) {
+            if let Some(a) = v.abiertos.get_mut(&u.nodo) {
+                a.cuenta = a.cuenta.saturating_sub(1);
+                if a.cuenta == 0 {
+                    liberar = a.huerfano;
+                    v.abiertos.remove(&u.nodo);
+                }
+            }
+        }
+        if liberar {
+            self.liberar_nodo(vid, u.nodo);
+        }
+        self.revisar_montaje(u.montaje);
+    }
+
+    /// Si el nodo está abierto en el volumen.
+    pub(crate) fn esta_abierto(&self, vid: IdVolumen, nodo: Nodo) -> bool {
+        self.volumenes.get(&vid).map(|v| v.abiertos.contains_key(&nodo)).unwrap_or(false)
+    }
+
+    /// Descarta lo que la caché sabe del nodo y lo libera en el formato.
+    pub(crate) fn liberar_nodo(&mut self, vid: IdVolumen, nodo: Nodo) {
+        self.paginas.olvidar_nodo(vid, nodo);
+        let h = self.hora;
+        if let Some(v) = self.volumenes.get_mut(&vid) {
+            let fs = v.volumen.como_sistema();
+            fs.poner_hora(h);
+            if let Err(e) = fs.liberar(nodo) {
+                biblioteca::eprintln!("archivos: no se pudo liberar el nodo {} del volumen {}: {}", nodo, vid, e);
+            }
+        }
+    }
+
+    /// Lo que pasa tras quitar el último nombre (o uno de varios) de un nodo.
+    pub(crate) fn tras_desenlace(&mut self, vid: IdVolumen, nodo: Nodo, enlaces_restantes: u32) {
+        if enlaces_restantes != 0 {
+            return;
+        }
+        if let Some(a) = self.volumenes.get_mut(&vid).and_then(|v| v.abiertos.get_mut(&nodo)) {
+            a.huerfano = true;
+            return;
+        }
+        self.liberar_nodo(vid, nodo);
+    }
+
+    /// Si algún montaje activo muestra el nodo como su raíz o está montado
+    /// sobre él.
+    pub(crate) fn nodo_en_montaje(&self, vid: IdVolumen, nodo: Nodo, montaje: IdMontaje) -> bool {
+        if self.montado_en.contains_key(&Ubicacion { montaje, nodo }) {
+            return true;
+        }
+        self.montajes.values().any(|m| m.volumen == vid && m.raiz == nodo && !m.desmontando && m.padre.is_some())
+    }
+
+    /// Texto de una ruta para los mensajes de error.
+    pub(crate) fn texto_ruta(ruta: &[u8]) -> String {
+        String::from_utf8_lossy(ruta).into_owned()
+    }
+}
