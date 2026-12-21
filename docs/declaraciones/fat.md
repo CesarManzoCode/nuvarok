@@ -95,6 +95,76 @@ guarda en memoria un sector de la FAT activa (la caché se escribe a la vez en
 cada copia). Con un aparato de solo lectura toda operación que cambia algo
 devuelve `SoloLectura` sin escribir.
 
+### Adaptación a la interfaz de archivos (`archivos.rs`)
+Capa encima de la API de rutas, que queda intacta, para el servicio de
+árbol de nombres y montajes (la interfaz está en [comun](comun.md),
+`comun::archivos`). Cumple el contrato de montaje de esa interfaz con los
+nombres `fat::Volumen<B>` (implementa `SistemaArchivos`),
+`fat::reconocer(&mut B) -> bool` y
+`fat::montar(B, OpcionesMontaje) -> Result<Volumen<B>, ErrorArchivos>`, más
+`Volumen::en_aparato(self) -> B` (sincroniza lo mejor que puede y devuelve el
+aparato), `Volumen::desmontar(self) -> Result<B, (ErrorArchivos, B)>` (igual,
+pero dice si la sincronización falló y devuelve el aparato en los dos casos),
+`Volumen::fat()` y `Volumen::comprobar()`.
+- **`reconocer`** lee solo el bloque 0 y dice `true` si `Geometria::leer` lo
+  acepta; con cualquier duda, `false`. **`montar`** valida igual que
+  `Fat::montar`; con `solo_lectura` o con un aparato de solo lectura no
+  escribe nada (tampoco FSInfo al desmontar) y toda operación que cambia algo
+  da `SoloLectura` después de comprobar el nodo. Instala un reloj propio que
+  lee la hora que da `poner_hora` (contador compartido por los volúmenes FAT
+  del programa, en UTC, de 1980 a 2107; sin hora, `Fecha::ORIGEN`).
+- **Números de nodo.** FAT no los tiene: se inventan con dos tablas (nodo →
+  ruta y ruta → nodo, con el nombre real de cada entrada), la raíz es el nodo
+  1 y los demás se numeran desde 2 sin reutilizar nunca un número. Un número
+  de algo borrado da `NodoInvalido`. `renombrar` reescribe por prefijo las
+  rutas de lo que cuelga de lo movido. Las tablas crecen con los nombres que
+  se miran y solo olvidan lo que se borra.
+- **Posiciones de directorio.** `0` es `.`, `1` es `..` y la de una entrada
+  es `2 +` el número de su ranura corta en el directorio. Una entrada no
+  cambia de ranura mientras exista y los directorios no se encogen, así que
+  altas y bajas de otras entradas no mueven las posiciones: un recorrido con
+  borrados intercalados no repite ni salta nada de lo que ya estaba. Una
+  entrada nueva que caiga en una ranura anterior a la posición actual no sale
+  en ese recorrido (no existía al empezar); renombrar es borrar e insertar, y
+  puede salir otra vez.
+- **Capacidades:** `PRESERVA_MAYUSCULAS` y `TIEMPO_CREACION`. Sin
+  `MAYUSCULAS` los nombres se comparan sin distinguir mayúsculas; sin
+  `PERMISOS`, `DUENOS` ni `BORRAR_ABIERTOS` el árbol de nombres pone dueños y
+  permisos del montaje y no desenlaza nodos abiertos (`Ocupado`). Atributos:
+  dueño 0, grupo 0, permisos `0o777`, 1 enlace (2 un directorio), acceso y
+  cambio de nodo iguales a la modificación (FAT no los guarda), bloques en
+  unidades de 512 bytes contando los clústeres de la cadena.
+  `cambiar_atributos` aplica tamaño (como `truncar`), modificación y creación
+  (no en la raíz, que no tiene entrada); dueño, grupo, permisos, acceso y
+  cambio distintos de lo presentado dan `NoSoportado`, y si coinciden se
+  ignoran sin error. Se comprueba todo antes de cambiar nada.
+- **`crear`** solo archivos y directorios (`NoSoportado` para aparatos,
+  tuberías y enchufes); `crear_simbolico` y `enlazar` dan `NoSoportado`;
+  `leer_simbolico` da `ArgumentoInvalido`; `liberar` da `ArgumentoInvalido`
+  para un nodo vivo y `NodoInvalido` para otro, porque FAT nunca deja
+  huérfanos: `desenlazar` y `quitar_directorio` borran de verdad y devuelven
+  `enlaces_restantes: 0`.
+- **`escribir`** devuelve cuántos bytes escribió: todo, o, si se acaba el
+  espacio a mitad, lo que cabe en lo que ya tiene el archivo más los clústeres
+  libres (`SinEspacio` si no cabe nada); pasar de 4 GiB menos 1 es
+  `ArchivoGrande` sin escribir. Nombres: UTF-8 de hasta 255 unidades UTF-16
+  (`NombreLargo`); `info_volumen` informa `nombre_maximo` 765 bytes, bloque =
+  clúster, identificador = número de serie en los 4 primeros bytes y etiqueta.
+- **`renombrar`** sigue la interfaz: destino existente se reemplaza (archivo
+  por no directorio, directorio solo por uno vacío; `NoEsDirectorio`,
+  `EsDirectorio`, `DirectorioNoVacio`), el mismo nombre del mismo nodo no hace
+  nada, un cambio solo de mayúsculas se hace en su lugar, y un directorio
+  dentro de sí o de un descendiente es `ArgumentoInvalido`. Todo lo que puede
+  fallar se comprueba antes de tocar nada. El reemplazo **no es atómico**
+  (`RENOMBRAR_ATOMICO` falta): se borra el destino y después se renombra el
+  origen; una caída entre los dos pasos deja el origen en su lugar y el
+  destino ausente, nunca un nombre con clústeres libres ni dos nombres para
+  lo mismo.
+- Los errores de `ErrorFat` pasan a `ErrorArchivos` sin perder detalle: el
+  fallo del aparato viaja como `Bloques(…)`, el formato inválido como
+  `Corrupto { texto, numero: 0 }` y la cadena rota con su clúster como
+  `numero`; el directorio lleno es `SinNodos`.
+
 ### Nombres (`nombres.rs`)
 - Nombre válido: no vacío, ni `.` ni `..`, sin caracteres de control ni
   `" * / : < > ? \ |`, sin punto ni espacio al final, hasta 255 unidades
@@ -124,8 +194,12 @@ clústeres que tomó se devuelven y el archivo queda como estaba.
 
 ## Lo que no hace
 - No sirve archivos a otros programas: no usa canales ni el paginador de
-  usuario de [memoria](memoria.md). Eso es de la pieza de árbol de nombres y
-  montajes que vaya encima.
+  usuario de [memoria](memoria.md). Eso es del servicio de árbol de nombres y
+  montajes que va encima y usa el volumen por `comun::archivos`.
+- No guarda dueños, permisos, enlaces duros ni simbólicos, aparatos,
+  tuberías ni enchufes, ni conserva nodos borrados mientras siguen abiertos
+  (el árbol de nombres decide con las capacidades); no hace atómico el
+  reemplazo al renombrar.
 - No lleva fechas de acceso al leer, no marca el volumen como «sucio» en la
   FAT, no interpreta el atributo de solo lectura de una entrada (lo guarda y
   lo devuelve) y no encoge directorios al borrar.
@@ -188,3 +262,8 @@ se monta sobre `DiscoMemoria`. Por cada imagen:
 - volver a montar: copias de la FAT iguales, lo escrito sobrevive, FSInfo
   igual a la FAT, volumen sano, y montado de solo lectura lee y rechaza
   escribir.
+
+La adaptación a `SistemaArchivos` (`archivos.rs`) no tiene sección propia en
+`inicio`: la ejerce la sección del servicio `archivos`, que monta las mismas
+tres imágenes FAT sobre discos en memoria y recorre rutas, crea, escribe,
+renombra, borra y vuelve a montar por esa interfaz y por el árbol de nombres.
