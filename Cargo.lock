@@ -38,6 +38,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "btrfs"
+version = "0.1.0"
+dependencies = [
+ "comun",
+]
+
+[[package]]
 name = "cargador-dinamico"
 version = "0.1.0"
 dependencies = [
@@ -90,6 +97,7 @@ dependencies = [
  "administrador",
  "anfitrion",
  "biblioteca",
+ "btrfs",
  "comun",
  "depuracion-red",
  "disco",

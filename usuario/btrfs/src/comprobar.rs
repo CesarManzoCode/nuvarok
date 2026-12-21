@@ -1,0 +1,234 @@
+//! Revisión del volumen: recorre todos los árboles y compara lo que
+//! encuentra con el árbol de extensiones (cuentas de referencias de cada
+//! bloque de árbol y de cada extensión de datos), los bytes usados de cada
+//! grupo y del superbloque, y el árbol de espacio libre.
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::espacio::{agregar_rango, quitar_rango};
+use crate::formato::*;
+use crate::referencias::{es_arbol_fs, ItemExtension};
+use crate::{AparatoBloques, ErrorArchivos, Volumen};
+
+/// Lo que encontró la revisión.
+#[derive(Clone, Debug, Default)]
+pub struct Revision {
+    /// Árboles recorridos.
+    pub arboles: u64,
+    /// Bloques de árbol distintos.
+    pub bloques_arbol: u64,
+    /// Extensiones de datos distintas.
+    pub extensiones_datos: u64,
+    /// Ítems de extensión de archivo vistos.
+    pub referencias_datos: u64,
+    /// Grupos de bloques revisados.
+    pub grupos: u64,
+    /// Si se comparó el árbol de espacio libre.
+    pub espacio_libre_revisado: bool,
+    /// Cada problema, completo.
+    pub errores: Vec<String>,
+}
+
+impl Revision {
+    pub fn bien(&self) -> bool {
+        self.errores.is_empty()
+    }
+}
+
+impl<B: AparatoBloques> Volumen<B> {
+    /// Revisa el volumen tal como está confirmado (antes confirma lo
+    /// sin confirmar, si el montaje es de escritura).
+    pub fn comprobar(&mut self) -> Result<Revision, ErrorArchivos> {
+        if !self.solo_lectura && self.trans != 0 {
+            self.confirmar()?;
+        }
+        let mut rev = Revision::default();
+        // Árboles: el raíz, el de chunks y todos los del árbol raíz.
+        let mut arboles: Vec<(u64, u64, u8)> = Vec::new();
+        arboles.push((objeto::ARBOL_RAIZ, self.sb.raiz(), self.sb.nivel_raiz()));
+        arboles.push((objeto::ARBOL_CHUNKS, self.sb.raiz_chunks(), self.sb.nivel_chunks()));
+        let mut items_raiz: Vec<(u64, u64, u8)> = Vec::new();
+        self.recorrer(objeto::ARBOL_RAIZ, Clave::MINIMA, &mut |k, d| {
+            if k.tipo == tipo::RAIZ && d.len() >= raiz::TAMANO_VIEJO {
+                items_raiz.push((k.objeto, u64_en(d, raiz::BYTENR), d[raiz::NIVEL]));
+            }
+            true
+        })?;
+        arboles.extend(items_raiz);
+        rev.arboles = arboles.len() as u64;
+
+        // Referencias esperadas de cada bloque y de cada extensión de datos.
+        let mut esperadas_arbol: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut esperadas_datos: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        let mut vistos: BTreeSet<u64> = BTreeSet::new();
+        for &(id, bytenr, nivel) in &arboles {
+            *esperadas_arbol.entry(bytenr).or_insert(0) += 1;
+            let mut pila: Vec<(u64, u8)> = Vec::new();
+            pila.push((bytenr, nivel));
+            while let Some((b, n)) = pila.pop() {
+                if !vistos.insert(b) {
+                    continue;
+                }
+                let bloque = match self.bloque(b, Some(n), None) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        rev.errores.push(format!(
+                            "árbol {}: no se pudo leer el bloque {:#x} (nivel {}): {}",
+                            id,
+                            b,
+                            n,
+                            self.dano.clone().unwrap_or_else(|| format!("{}", e))
+                        ));
+                        continue;
+                    }
+                };
+                if n > 0 {
+                    for i in 0..cab_items(&bloque) {
+                        let h = nodo_ptr(&bloque, i);
+                        *esperadas_arbol.entry(h).or_insert(0) += 1;
+                        pila.push((h, n - 1));
+                    }
+                } else if es_arbol_fs(cab_dueno(&bloque)) || es_arbol_fs(id) {
+                    for i in 0..cab_items(&bloque) {
+                        let k = hoja_clave(&bloque, i);
+                        if k.tipo != tipo::DATOS {
+                            continue;
+                        }
+                        if let Some(fe) = ExtensionArchivo::leer(hoja_datos(&bloque, i)) {
+                            if fe.tiene_disco() {
+                                let e = esperadas_datos.entry(fe.disco).or_insert((0, fe.bytes_disco));
+                                e.0 += 1;
+                                rev.referencias_datos += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rev.bloques_arbol = vistos.len() as u64;
+        rev.extensiones_datos = esperadas_datos.len() as u64;
+
+        // Lo que dice el árbol de extensiones.
+        let nodo = self.nodo as u64;
+        let mut items: Vec<(Clave, Vec<u8>)> = Vec::new();
+        let mut aparte: BTreeMap<u64, u64> = BTreeMap::new();
+        self.recorrer(objeto::ARBOL_EXTENSIONES, Clave::MINIMA, &mut |k, d| {
+            match k.tipo {
+                tipo::EXTENSION | tipo::METADATOS => items.push((*k, d.to_vec())),
+                tipo::REF_ARBOL | tipo::REF_ARBOL_COMPARTIDA => *aparte.entry(k.objeto).or_insert(0) += 1,
+                tipo::REF_DATOS if d.len() >= 28 => *aparte.entry(k.objeto).or_insert(0) += u32_en(d, 24) as u64,
+                tipo::REF_DATOS_COMPARTIDA if d.len() >= 4 => *aparte.entry(k.objeto).or_insert(0) += u32_en(d, 0) as u64,
+                _ => {}
+            }
+            true
+        })?;
+        let mut usados_por_grupo: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut ocupados: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut total_usado = 0u64;
+        let mut con_item: BTreeSet<u64> = BTreeSet::new();
+        for (k, d) in &items {
+            let es_arbol = k.tipo == tipo::METADATOS || u64_en(d, 16) & extension::ARBOL != 0;
+            let largo = if k.tipo == tipo::METADATOS { nodo } else { k.desp };
+            total_usado += largo;
+            agregar_rango(&mut ocupados, k.objeto, largo);
+            if let Some(g) = self.grupo_de(k.objeto) {
+                *usados_por_grupo.entry(g).or_insert(0) += largo;
+            } else {
+                rev.errores.push(format!("extensión en {:#x} fuera de todo grupo de bloques", k.objeto));
+            }
+            con_item.insert(k.objeto);
+            let item = match ItemExtension::leer(k, d) {
+                Some(i) => i,
+                None => {
+                    rev.errores.push(format!("ítem de extensión {:?} mal formado ({} bytes)", k, d.len()));
+                    continue;
+                }
+            };
+            let en_linea: u64 = item.en_linea.iter().map(|(_, c)| *c).sum();
+            let suma = en_linea + aparte.get(&k.objeto).copied().unwrap_or(0);
+            if suma != item.refs {
+                rev.errores.push(format!(
+                    "extensión {:#x}: el ítem dice {} referencias y sus referencias inversas suman {}",
+                    k.objeto, item.refs, suma
+                ));
+            }
+            let esperadas = if es_arbol {
+                esperadas_arbol.get(&k.objeto).copied().unwrap_or(0)
+            } else {
+                esperadas_datos.get(&k.objeto).map(|(c, _)| *c).unwrap_or(0)
+            };
+            if esperadas != item.refs {
+                rev.errores.push(format!(
+                    "{} {:#x}: el árbol de extensiones dice {} referencias y los árboles tienen {}",
+                    if es_arbol { "bloque de árbol" } else { "extensión de datos" },
+                    k.objeto,
+                    item.refs,
+                    esperadas
+                ));
+            }
+        }
+        for (&b, &c) in &esperadas_arbol {
+            if !con_item.contains(&b) {
+                rev.errores.push(format!("bloque de árbol {:#x} referido {} veces y sin ítem en el árbol de extensiones", b, c));
+            }
+        }
+        for (&b, &(c, _)) in &esperadas_datos {
+            if !con_item.contains(&b) {
+                rev.errores.push(format!("extensión de datos {:#x} referida {} veces y sin ítem en el árbol de extensiones", b, c));
+            }
+        }
+
+        // Grupos y superbloque.
+        if total_usado != self.sb.usados() {
+            rev.errores.push(format!("el superbloque dice {} bytes usados y las extensiones suman {}", self.sb.usados(), total_usado));
+        }
+        let grupos: Vec<(u64, u64, u64)> = self.grupos.values().map(|g| (g.inicio, g.largo, g.usado)).collect();
+        rev.grupos = grupos.len() as u64;
+        let mut fst_revisado = false;
+        for (ini, largo, usado) in grupos {
+            let real = usados_por_grupo.get(&ini).copied().unwrap_or(0);
+            if real != usado {
+                rev.errores.push(format!("grupo en {:#x}: su ítem dice {} bytes usados y sus extensiones suman {}", ini, usado, real));
+            }
+            if self.arbol_libre {
+                let mut libre = BTreeMap::new();
+                libre.insert(ini, largo);
+                for (&a, &l) in ocupados.range(..ini + largo) {
+                    if a + l > ini {
+                        quitar_rango(&mut libre, a, l);
+                    }
+                }
+                let super_ = self.franjas_super(ini, largo);
+                match self.leer_espacio_libre(ini, largo)? {
+                    Some(mut escrito) => {
+                        fst_revisado = true;
+                        // Las copias del superbloque pueden figurar como
+                        // libres o no: se comparan sin ellas.
+                        for &(a, l) in &super_ {
+                            quitar_rango(&mut libre, a, l);
+                            quitar_rango(&mut escrito, a, l);
+                        }
+                        if libre != escrito {
+                            let bytes_libre: u64 = libre.values().sum();
+                            let bytes_escrito: u64 = escrito.values().sum();
+                            rev.errores.push(format!(
+                                "grupo en {:#x}: el árbol de espacio libre tiene {} rangos ({} bytes) y lo libre según las extensiones son {} rangos ({} bytes)",
+                                ini,
+                                escrito.len(),
+                                bytes_escrito,
+                                libre.len(),
+                                bytes_libre
+                            ));
+                        }
+                    }
+                    None => rev.errores.push(format!("grupo en {:#x}: no tiene información en el árbol de espacio libre", ini)),
+                }
+            }
+        }
+        rev.espacio_libre_revisado = fst_revisado;
+        Ok(rev)
+    }
+}
