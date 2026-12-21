@@ -1,0 +1,11 @@
+# Lo mínimo de `biblioteca` (la de Nuvarok) que usa la sección de pruebas de
+# NTFS de `inicio`, para poder correr esa misma sección en la computadora con
+# Arch contra la imagen recién hecha. Solo existe para `crear-imagen-ntfs`.
+[package]
+name = "biblioteca"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
