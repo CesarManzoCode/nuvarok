@@ -6,7 +6,9 @@
 //! integrado, acepta interfaces que le entregue otro programa por un canal de
 //! tramas (el celular por RNDIS, en `usuario/usb`), corre una pila IPv4 mínima
 //! (ARP, IPv4 con fragmentos, ICMP, UDP, TCP y cliente DHCP, con tabla de rutas,
-//! bucle local y DNS recibido por DHCP) y atiende a sus clientes por un canal de
+//! bucle local y DNS recibido por DHCP) y su pila IPv6 (enlace local, SLAAC con
+//! direcciones de privacidad, DHCPv6, NDP con DAD, MLDv2, ICMPv6, fragmentos,
+//! TCP y UDP por el mismo código, RDNSS) y atiende a sus clientes por un canal de
 //! nombre `red`.
 //! Declaración: `docs/declaraciones/red.md`.
 //!
@@ -19,6 +21,8 @@
 //!   caché; vive en la biblioteca del cliente, sobre los sockets del servicio.
 //! - `trama`: Ethernet, ARP, IPv4, ICMP, UDP, TCP y DHCP como funciones puras
 //!   sobre bytes.
+//! - `trama6`: IPv6 con sus cabeceras de extensión, ICMPv6, opciones de NDP,
+//!   MLDv2 y DHCPv6, también como funciones puras.
 //! - `rtl8168`: el manejador del Ethernet (lo usa el servicio).
 
 #![no_std]
@@ -34,10 +38,14 @@ pub mod dns;
 pub mod protocolo;
 pub mod rtl8168;
 pub mod trama;
+pub mod trama6;
 
+mod dhcp6_cliente;
 mod fragmentos;
 mod manejador;
+mod nd6;
 mod pila;
+mod pila6;
 mod servicio;
 mod siphash;
 mod tcp;

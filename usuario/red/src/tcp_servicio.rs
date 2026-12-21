@@ -30,13 +30,20 @@
 //! - **TIME_WAIT**: como mucho 256; si llega otra, sale la más vieja.
 //! - **Reapertura**: un SYN nuevo a una conexión en TIME_WAIT que lo permite
 //!   (número mayor o marca de tiempo mayor, RFC 6191) la reemplaza.
-//! - **ICMP**: «fragmentación necesaria» baja el MTU de la conexión (validando
-//!   que el número de secuencia citado esté en vuelo, RFC 5927); un destino,
-//!   protocolo o puerto inalcanzable mientras se abre la conexión la falla.
+//! - **ICMP**: «fragmentación necesaria» (IPv4) y «paquete demasiado grande»
+//!   (IPv6) bajan el MTU de la conexión (validando que el número de secuencia
+//!   citado esté en vuelo, RFC 5927); un destino, protocolo o puerto
+//!   inalcanzable mientras se abre la conexión la falla.
+//! - **Las dos familias por el mismo código**: la conexión, las cookies, los
+//!   RST y los puertos que escuchan trabajan con `DirIp`; solo cambian la
+//!   pseudocabecera, la cabecera IP (20 o 40 bytes que descuentan del MSS), la
+//!   ruta y la elección del origen. Un puerto que escucha puede ser de IPv4, de
+//!   IPv6 o de las dos (familia 0). Una dirección `::ffff:a.b.c.d` al conectar
+//!   es IPv4.
 //!
 //! # Lo que no hace
-//! IPv6 (los tipos están listos, el servicio contesta `FAMILIA_NO_SOPORTADA`),
-//! TCP Fast Open, ECN, SO_REUSEPORT ni conexiones por direcciones de difusión.
+//! TCP Fast Open, SO_REUSEPORT ni conexiones por direcciones de difusión o de
+//! multidifusión.
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -56,15 +63,17 @@ use red::protocolo::{
     MAX_SOCKETS_TCP, Respuesta, familia, motivo, opcion_tcp, opciones_tcp, tipo_tcp,
 };
 use red::trama::{
-    DirIp, Ip4, Ipv4, OpcionesTcp, SegmentoTcp, Tcp, banderas_tcp as bt, construir_tcp, leer_tcp, protocolo_ip,
-    suma_pseudocabecera_ip4,
+    DirIp, OpcionesTcp, SegmentoTcp, Tcp, banderas_tcp as bt, construir_tcp, leer_tcp_dir, poner_tos_ipv4, protocolo_ip,
+    suma_pseudocabecera_ip,
 };
 
+use crate::pila6::{Citado, PaqueteIp};
 use crate::servicio::{
     BASE_ESCUCHA, BASE_TCP, BASE_TCP_ESCRIBIBLE, Fallo, Origen, Resultado, SEGUNDO, Salida, Servicio, cuerpo_de,
 };
 use crate::siphash::siphash24;
 use crate::tcp::{BUFER_POR_OMISION, Estado, Keepalive, Parametros, Tcb, ev};
+use red::trama6::{MTU_MINIMO6, ambito_de, es_enlace_local, es_mapeada_v4, es_multicast, es_no_especificada, proto6};
 
 /// Conexiones por aceptar que admite un puerto si el cliente no dice otra cosa.
 const COLA_POR_OMISION: usize = 128;
@@ -237,8 +246,10 @@ pub struct Escucha {
     pub canal: Canal,
     pub dueno: u64,
     pub puerto: u16,
-    /// `[0; 4]` = cualquiera.
-    pub local: Ip4,
+    /// `familia::IPV4`, `familia::IPV6` o 0 (las dos).
+    pub familia: u16,
+    /// Todo en 0 = cualquiera de la familia (una IPv4 va en los primeros 4 bytes).
+    pub local: [u8; 16],
     pub cola_max: usize,
     pub opciones: u32,
     /// Conexiones establecidas que esperan `ACEPTAR_TCP`.
@@ -317,17 +328,30 @@ impl TablaTcp {
     }
 }
 
-fn direccion_socket(ip: Ip4, puerto: u16) -> DireccionSocket {
-    DireccionSocket::v4(ip, puerto)
+fn tupla(local: &DirIp, pl: u16, remoto: &DirIp, pr: u16) -> [u8; 36] {
+    let mut t = [0u8; 36];
+    t[0..16].copy_from_slice(&local.bytes16());
+    t[16..32].copy_from_slice(&remoto.bytes16());
+    t[32..34].copy_from_slice(&pl.to_be_bytes());
+    t[34..36].copy_from_slice(&pr.to_be_bytes());
+    t
 }
 
-fn tupla(local: &[u8; 4], pl: u16, remoto: &[u8; 4], pr: u16) -> [u8; 12] {
-    let mut t = [0u8; 12];
-    t[0..4].copy_from_slice(local);
-    t[4..8].copy_from_slice(remoto);
-    t[8..10].copy_from_slice(&pl.to_be_bytes());
-    t[10..12].copy_from_slice(&pr.to_be_bytes());
-    t
+fn familia_de(d: &DirIp) -> u16 {
+    match d {
+        DirIp::V4(_) => familia::IPV4,
+        DirIp::V6(_) => familia::IPV6,
+    }
+}
+
+/// `true` si dos familias de escucha (0 = las dos) se tocan.
+fn familias_se_tocan(a: u16, b: u16) -> bool {
+    a == 0 || b == 0 || a == b
+}
+
+/// `true` si el puerto que escucha atiende a conexiones que llegan a `local`.
+fn escucha_atiende(e: &Escucha, local: &DirIp) -> bool {
+    (e.familia == 0 || e.familia == familia_de(local)) && (e.local == [0; 16] || e.local == local.bytes16())
 }
 
 fn escribir_tcp(canal: &Canal, tipo: u16, valor: u32, datos: &[u8]) -> Result<(), Error> {
@@ -345,29 +369,47 @@ impl Servicio {
         self.tcp.posicion(id)
     }
 
-    fn numero_inicial(&self, local: &Ip4, pl: u16, remoto: &Ip4, pr: u16, ahora: i64) -> u32 {
+    fn numero_inicial(&self, local: &DirIp, pl: u16, remoto: &DirIp, pr: u16, ahora: i64) -> u32 {
         let h = siphash24(&self.tcp.secretos.isn, &tupla(local, pl, remoto, pr)) as u32;
         // RFC 6528: ISN = M + F(…), con M un reloj de 4 µs.
         h.wrapping_add((ahora / 4000) as u32)
     }
 
-    fn desplazamiento_marcas(&self, local: &Ip4, remoto: &Ip4) -> u32 {
-        let mut m = [0u8; 8];
-        m[0..4].copy_from_slice(local);
-        m[4..8].copy_from_slice(remoto);
+    fn desplazamiento_marcas(&self, local: &DirIp, remoto: &DirIp) -> u32 {
+        let mut m = [0u8; 32];
+        m[0..16].copy_from_slice(&local.bytes16());
+        m[16..32].copy_from_slice(&remoto.bytes16());
         siphash24(&self.tcp.secretos.marcas, &m) as u32
     }
 
-    fn parametros_tcp(&self, local: &Ip4, remoto: &Ip4, idx: usize, opciones: u32) -> Parametros {
-        let mtu = {
-            let base = usize::from(self.interfaces[idx].mtu);
-            let ahora = monotonico();
-            let aprendido = self.mtu_caminos.iter().find(|e| e.destino == *remoto && e.expira > ahora).map(|e| usize::from(e.mtu));
-            aprendido.map_or(base, |m| m.min(base))
-        };
+    /// El MTU que se sabe para llegar a `remoto` por la interfaz `idx`.
+    fn mtu_conocido(&self, idx: usize, remoto: &DirIp) -> usize {
+        let i = &self.interfaces[idx];
+        let mut base = usize::from(i.mtu);
+        let ahora = monotonico();
+        match remoto {
+            DirIp::V4(r) => {
+                if let Some(e) = self.mtu_caminos.iter().find(|e| e.destino == *r && e.expira > ahora) {
+                    base = base.min(usize::from(e.mtu));
+                }
+            }
+            DirIp::V6(r) => {
+                if i.v6.mtu_enlace != 0 {
+                    base = base.min(i.v6.mtu_enlace);
+                }
+                if let Some(e) = self.mtu_caminos6.iter().find(|e| e.destino == *r && e.expira > ahora) {
+                    base = base.min(e.mtu);
+                }
+            }
+        }
+        base
+    }
+
+    fn parametros_tcp(&self, local: &DirIp, remoto: &DirIp, idx: usize, opciones: u32) -> Parametros {
+        let mtu = self.mtu_conocido(idx, remoto);
         Parametros {
             mtu,
-            cabecera_ip: 20,
+            cabecera_ip: remoto.cabecera_ip(),
             bufer_envio: BUFER_POR_OMISION,
             bufer_recepcion: BUFER_POR_OMISION,
             sin_retraso: opciones & opciones_tcp::SIN_RETRASO != 0,
@@ -376,18 +418,67 @@ impl Servicio {
         }
     }
 
-    /// La interfaz y la dirección propia con que se llega a `destino`.
-    fn tcp_ruta(&self, destino: Ip4) -> Result<(usize, Ip4), u32> {
-        let (idx, _) = self.ruta_para(destino, 0)?;
-        if self.es_local(&destino) {
-            return Ok((idx, destino));
+    /// `true` si la dirección es de esta máquina.
+    fn es_propia(&self, d: &DirIp) -> bool {
+        match d {
+            DirIp::V4(a) => self.es_local(a),
+            DirIp::V6(a) => self.es_local6(a),
         }
-        let propia = self.interfaces[idx].config.as_ref().map(|c| c.direccion).ok_or(motivo::SIN_DIRECCION)?;
-        Ok((idx, propia))
+    }
+
+    /// La interfaz de una dirección de enlace local de IPv6 de un paquete que llegó por `idx`
+    /// (0 para el resto).
+    fn ambito_en(&self, idx: usize, d: &DirIp) -> u32 {
+        match d {
+            DirIp::V6(a) if es_enlace_local(a) => self.interfaces[idx].id,
+            _ => 0,
+        }
+    }
+
+    /// El id de la interfaz que tiene la dirección propia `local`, si `remoto` es de enlace local
+    /// de IPv6 (0 en cualquier otro caso).
+    fn ambito_de_origen(&self, local: &DirIp, remoto: &DirIp) -> u32 {
+        match (local, remoto) {
+            (DirIp::V6(l), DirIp::V6(r)) if es_enlace_local(r) => {
+                self.interfaces.iter().find(|i| i.v6.buscar(l).is_some()).map_or(0, |i| i.id)
+            }
+            _ => 0,
+        }
+    }
+
+    /// La interfaz y el salto para llegar a `destino` de cualquiera de las dos familias.
+    fn ruta_ip(&self, destino: &DirIp, ambito: u32) -> Result<(usize, DirIp), u32> {
+        match destino {
+            DirIp::V4(d) => self.ruta_para(*d, 0).map(|(i, s)| (i, DirIp::V4(s))),
+            DirIp::V6(d) => self.ruta6_para(d, ambito, 0).map(|(i, s)| (i, DirIp::V6(s))),
+        }
+    }
+
+    /// La interfaz y la dirección propia con que se llega a `destino`.
+    fn tcp_ruta(&self, destino: &DirIp, ambito: u32) -> Result<(usize, DirIp), u32> {
+        match destino {
+            DirIp::V4(d) => {
+                let (idx, _) = self.ruta_para(*d, 0)?;
+                if self.es_local(d) {
+                    return Ok((idx, *destino));
+                }
+                let propia = self.interfaces[idx].config.as_ref().map(|c| c.direccion).ok_or(motivo::SIN_DIRECCION)?;
+                Ok((idx, DirIp::V4(propia)))
+            }
+            DirIp::V6(d) => {
+                let (idx, _) = self.ruta6_para(d, ambito, 0)?;
+                let origen = self.origen6_para(idx, d).ok_or(motivo::SIN_DIRECCION)?;
+                // Con solo una dirección de enlace local no se sale a lo global.
+                if ambito_de(&origen) < ambito_de(d) && !matches!(self.interfaces[idx].medio, crate::servicio::Medio::Bucle) {
+                    return Err(motivo::SIN_DIRECCION);
+                }
+                Ok((idx, DirIp::V6(origen)))
+            }
+        }
     }
 
     /// Un puerto efímero que no tenga ya esa conexión (RFC 6056, algoritmo 3).
-    fn puerto_tcp_efimero(&mut self, local: Ip4, remoto: Ip4, pr: u16) -> Option<u16> {
+    fn puerto_tcp_efimero(&mut self, local: DirIp, remoto: DirIp, pr: u16) -> Option<u16> {
         let base = siphash24(&self.tcp.secretos.puertos, &tupla(&local, 0, &remoto, pr)) as u32;
         for k in 0..16384u32 {
             let p = 49152 + (base.wrapping_add(self.tcp.contador_puertos).wrapping_add(k) % 16384) as u16;
@@ -399,38 +490,44 @@ impl Servicio {
         None
     }
 
-    fn tuplas_ocupada(&self, local: &Ip4, pl: u16, remoto: &Ip4, pr: u16) -> bool {
-        self.tcp.conexiones.iter().any(|c| {
-            c.tcb.local == DirIp::V4(*local) && c.tcb.puerto_local == pl && c.tcb.remoto == DirIp::V4(*remoto) && c.tcb.puerto_remoto == pr
-        })
+    fn tuplas_ocupada(&self, local: &DirIp, pl: u16, remoto: &DirIp, pr: u16) -> bool {
+        self.tcp.conexiones.iter().any(|c| c.tcb.local == *local && c.tcb.puerto_local == pl && c.tcb.remoto == *remoto && c.tcb.puerto_remoto == pr)
     }
 
-    fn escuchando_en(&self, local: &Ip4, puerto: u16) -> bool {
-        self.tcp.escuchas.iter().any(|e| e.puerto == puerto && (e.local == [0; 4] || e.local == *local))
+    fn escuchando_en(&self, local: &DirIp, puerto: u16) -> bool {
+        self.tcp.escuchas.iter().any(|e| e.puerto == puerto && escucha_atiende(e, local))
     }
 
-    fn buscar_conexion(&self, local: &Ip4, pl: u16, remoto: &Ip4, pr: u16) -> Option<u32> {
+    fn buscar_conexion(&self, local: &DirIp, pl: u16, remoto: &DirIp, pr: u16) -> Option<u32> {
         self.tcp
             .conexiones
             .iter()
-            .find(|c| {
-                c.tcb.puerto_local == pl && c.tcb.puerto_remoto == pr && c.tcb.local == DirIp::V4(*local) && c.tcb.remoto == DirIp::V4(*remoto)
-            })
+            .find(|c| c.tcb.puerto_local == pl && c.tcb.puerto_remoto == pr && c.tcb.local == *local && c.tcb.remoto == *remoto)
             .map(|c| c.id)
     }
 
-    fn buscar_escucha(&self, local: &Ip4, puerto: u16) -> Option<usize> {
-        let exacta = self.tcp.escuchas.iter().position(|e| e.puerto == puerto && e.local == *local);
-        exacta.or_else(|| self.tcp.escuchas.iter().position(|e| e.puerto == puerto && e.local == [0; 4]))
+    fn buscar_escucha(&self, local: &DirIp, puerto: u16) -> Option<usize> {
+        let exacta = self.tcp.escuchas.iter().position(|e| e.puerto == puerto && e.local != [0; 16] && escucha_atiende(e, local));
+        exacta.or_else(|| self.tcp.escuchas.iter().position(|e| e.puerto == puerto && e.local == [0; 16] && escucha_atiende(e, local)))
     }
 
     // --- Enviar -------------------------------------------------------------------------------
 
     /// Arma el paquete IP de un segmento y lo envía.
-    fn enviar_segmento(&mut self, local: Ip4, remoto: Ip4, seg: &SegmentoTcp, origen: Origen) -> Result<(), u32> {
-        let carga = construir_tcp(|largo| suma_pseudocabecera_ip4(&local, &remoto, protocolo_ip::TCP, largo), seg);
-        let (idx, salto) = self.ruta_para(remoto, 0)?;
-        self.enviar_paquete(idx, salto, false, local, remoto, protocolo_ip::TCP, &carga, true, origen)
+    fn enviar_segmento(&mut self, local: DirIp, remoto: DirIp, seg: &SegmentoTcp, origen: Origen) -> Result<(), u32> {
+        let carga = construir_tcp(|largo| suma_pseudocabecera_ip(&local, &remoto, protocolo_ip::TCP, largo), seg);
+        match (local, remoto) {
+            (DirIp::V4(l), DirIp::V4(r)) => {
+                let (idx, salto) = self.ruta_para(r, 0)?;
+                self.enviar_paquete(idx, salto, false, l, r, protocolo_ip::TCP, &carga, true, origen)
+            }
+            (DirIp::V6(l), DirIp::V6(r)) => {
+                let ambito = self.ambito_de_origen(&local, &remoto);
+                let (idx, salto) = self.ruta6_para(&r, ambito, 0)?;
+                self.enviar_paquete6(idx, salto, l, r, proto6::TCP, &carga, 0, true, origen)
+            }
+            _ => Err(motivo::FAMILIA_INCOMPATIBLE),
+        }
     }
 
     /// Manda lo que la conexión tenga por enviar.
@@ -439,7 +536,7 @@ impl Servicio {
         let Some(pos) = self.posicion_tcp(id) else { return };
         let mut segmentos: Vec<SegmentoTcp> = Vec::new();
         self.tcp.conexiones[pos].tcb.salida(ahora, &mut segmentos);
-        let (Some(local), Some(remoto)) = (self.tcp.conexiones[pos].tcb.local.v4(), self.tcp.conexiones[pos].tcb.remoto.v4()) else { return };
+        let (local, remoto) = (self.tcp.conexiones[pos].tcb.local, self.tcp.conexiones[pos].tcb.remoto);
         for seg in segmentos {
             // Un segmento que no sale (cola llena, sin ARP todavía…) cuenta como
             // perdido: TCP lo retransmite.
@@ -459,15 +556,18 @@ impl Servicio {
     // --- Recibir ------------------------------------------------------------------------------
 
     /// Llegó un paquete TCP (completo, ya reensamblado).
-    pub fn tcp_recibido(&mut self, idx: usize, ip: &Ipv4<'_>) {
+    pub fn tcp_recibido_ip(&mut self, idx: usize, ip: &PaqueteIp<'_>) {
         // Solo a direcciones propias, de uno a uno: ni difusión ni grupo.
-        let es_difusion = ip.destino == [255; 4] || ip.destino[0] >= 224 || ip.origen[0] >= 224 || ip.origen == [0; 4] || ip.origen == [255; 4];
-        let propia = self.es_local(&ip.destino);
-        if es_difusion || !propia {
+        let de_uno = match (&ip.origen, &ip.destino) {
+            (DirIp::V4(o), DirIp::V4(d)) => !(*d == [255; 4] || d[0] >= 224 || o[0] >= 224 || *o == [0; 4] || *o == [255; 4]),
+            (DirIp::V6(o), DirIp::V6(d)) => !es_multicast(o) && !es_no_especificada(o) && !es_multicast(d),
+            _ => false,
+        };
+        if !de_uno || !self.es_propia(&ip.destino) {
             self.interfaces[idx].est.descartadas += 1;
             return;
         }
-        let seg = match leer_tcp(&ip.origen, &ip.destino, ip.carga) {
+        let seg = match leer_tcp_dir(&ip.origen, &ip.destino, ip.carga) {
             Ok(s) => s,
             Err(_) => {
                 self.interfaces[idx].est.descartadas += 1;
@@ -500,7 +600,7 @@ impl Servicio {
     }
 
     /// Un segmento que no es de ninguna conexión: lo recibe un puerto que escucha, o se reinicia.
-    fn tcp_sin_conexion(&mut self, idx: usize, ip: &Ipv4<'_>, seg: &Tcp<'_>, ahora: i64) {
+    fn tcp_sin_conexion(&mut self, idx: usize, ip: &PaqueteIp<'_>, seg: &Tcp<'_>, ahora: i64) {
         if seg.banderas & bt::RST != 0 {
             return;
         }
@@ -526,7 +626,7 @@ impl Servicio {
     }
 
     /// RST para un segmento que no tiene conexión (RFC 9293 3.10.7.1), con límite de frecuencia.
-    fn tcp_reiniciar(&mut self, ip: &Ipv4<'_>, seg: &Tcp<'_>, ahora: i64) {
+    fn tcp_reiniciar(&mut self, ip: &PaqueteIp<'_>, seg: &Tcp<'_>, ahora: i64) {
         if seg.banderas & bt::RST != 0 {
             return;
         }
@@ -552,7 +652,7 @@ impl Servicio {
     }
 
     /// Un SYN a un puerto que escucha.
-    fn tcp_syn(&mut self, idx: usize, lid: u32, ip: &Ipv4<'_>, seg: &Tcp<'_>, ahora: i64) {
+    fn tcp_syn(&mut self, idx: usize, lid: u32, ip: &PaqueteIp<'_>, seg: &Tcp<'_>, ahora: i64) {
         let lpos = self.tcp.escuchas.iter().position(|e| e.id == lid).unwrap_or(0);
         let (cola_max, opciones, listas) = {
             let e = &self.tcp.escuchas[lpos];
@@ -568,7 +668,7 @@ impl Servicio {
             self.tcp_syn_cookie(idx, ip, seg, ahora);
             return;
         }
-        let Ok((ridx, _)) = self.ruta_para(ip.origen, 0) else {
+        let Ok((ridx, _)) = self.ruta_ip(&ip.origen, self.ambito_en(idx, &ip.origen)) else {
             self.tcp.est.syn_descartados += 1;
             return;
         };
@@ -576,9 +676,9 @@ impl Servicio {
         let iss = self.numero_inicial(&ip.destino, seg.puerto_destino, &ip.origen, seg.puerto_origen, ahora);
         let Some(id) = self.tcp.id_nuevo() else { return };
         let tcb = Tcb::abrir_pasivo(
-            DirIp::V4(ip.destino),
+            ip.destino,
             seg.puerto_destino,
-            DirIp::V4(ip.origen),
+            ip.origen,
             seg.puerto_origen,
             iss,
             seg.seq,
@@ -606,12 +706,12 @@ impl Servicio {
 
     // --- Cookies de SYN -------------------------------------------------------------------------
 
-    fn cookie_mac(&self, local: &Ip4, pl: u16, remoto: &Ip4, pr: u16, irs: u32, periodo: u32, datos: u8) -> u32 {
-        let mut m = [0u8; 18];
-        m[0..12].copy_from_slice(&tupla(local, pl, remoto, pr));
-        m[12..16].copy_from_slice(&irs.to_be_bytes());
-        m[16] = periodo as u8;
-        m[17] = datos;
+    fn cookie_mac(&self, local: &DirIp, pl: u16, remoto: &DirIp, pr: u16, irs: u32, periodo: u32, datos: u8) -> u32 {
+        let mut m = [0u8; 42];
+        m[0..36].copy_from_slice(&tupla(local, pl, remoto, pr));
+        m[36..40].copy_from_slice(&irs.to_be_bytes());
+        m[40] = periodo as u8;
+        m[41] = datos;
         (siphash24(&self.tcp.secretos.cookies, &m) & 0x00ff_ffff) as u32
     }
 
@@ -623,10 +723,13 @@ impl Servicio {
     /// lleva el periodo, el MSS (3 bits) y SACK (1 bit) más una firma de 24
     /// bits; la escala de ventana va en la marca de tiempo (si el otro la
     /// ofreció) y vuelve en el eco.
-    fn tcp_syn_cookie(&mut self, idx: usize, ip: &Ipv4<'_>, seg: &Tcp<'_>, ahora: i64) {
-        let Ok((ridx, _)) = self.tcp_ruta(ip.origen) else { return };
-        let mtu = self.mtu_efectiva(ridx, &ip.origen);
-        let mss_local = (mtu.saturating_sub(40)).clamp(88, 65535) as u16;
+    fn tcp_syn_cookie(&mut self, idx: usize, ip: &PaqueteIp<'_>, seg: &Tcp<'_>, ahora: i64) {
+        let Ok((ridx, _)) = self.tcp_ruta(&ip.origen, self.ambito_en(idx, &ip.origen)) else { return };
+        let mtu = match ip.origen {
+            DirIp::V4(o) => self.mtu_efectiva(ridx, &o),
+            DirIp::V6(o) => self.mtu_efectiva6(ridx, &o),
+        };
+        let mss_local = (mtu.saturating_sub(ip.destino.cabecera_ip() + 20)).clamp(88, 65535) as u16;
         let mss_otro = seg.opciones.mss.unwrap_or(536);
         let indice = MSS_COOKIE.iter().rposition(|m| *m <= mss_otro).unwrap_or(0) as u8;
         let sack = seg.opciones.sack_permitido;
@@ -663,7 +766,7 @@ impl Servicio {
     }
 
     /// Un ACK a un puerto que escucha y sin conexión: si trae una cookie válida, nace la conexión.
-    fn tcp_ack_con_cookie(&mut self, idx: usize, lid: u32, ip: &Ipv4<'_>, seg: &Tcp<'_>, ahora: i64) {
+    fn tcp_ack_con_cookie(&mut self, idx: usize, lid: u32, ip: &PaqueteIp<'_>, seg: &Tcp<'_>, ahora: i64) {
         let cookie = seg.ack.wrapping_sub(1);
         let irs = seg.seq.wrapping_sub(1);
         let periodo = (cookie >> 28) & 0xf;
@@ -698,13 +801,13 @@ impl Servicio {
                 opc.escala = Some((eco & 0xf).min(14) as u8);
             }
         }
-        let (ridx, _) = self.ruta_para(ip.origen, 0).unwrap_or((idx, ip.origen));
+        let (ridx, _) = self.ruta_ip(&ip.origen, self.ambito_en(idx, &ip.origen)).unwrap_or((idx, ip.origen));
         let params = self.parametros_tcp(&ip.destino, &ip.origen, ridx, opciones);
         let Some(id) = self.tcp.id_nuevo() else { return };
         let mut tcb = Tcb::abrir_con_cookie(
-            DirIp::V4(ip.destino),
+            ip.destino,
             seg.puerto_destino,
-            DirIp::V4(ip.origen),
+            ip.origen,
             seg.puerto_origen,
             cookie,
             seg.seq,
@@ -812,14 +915,16 @@ impl Servicio {
         self.puerto
             .observar(&nuestro, BASE_TCP + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::ACTIVIDAD)
             .map_err(|_| motivo::LIMITE)?;
+        let (local, remoto) = (self.tcp.conexiones[pos].tcb.local, self.tcp.conexiones[pos].tcb.remoto);
+        let ambito = self.ambito_de_origen(&local, &remoto);
         let c = &mut self.tcp.conexiones[pos];
         c.canal = Some(nuestro);
         c.dueno = dueno;
         c.fase = Fase::Aceptada;
         c.conectando = None;
         let info = InfoConexionTcp {
-            local: direccion_socket(c.tcb.local.v4().unwrap_or([0; 4]), c.tcb.puerto_local),
-            remoto: direccion_socket(c.tcb.remoto.v4().unwrap_or([0; 4]), c.tcb.puerto_remoto),
+            local: DireccionSocket::de_dir(c.tcb.local, c.tcb.puerto_local, ambito),
+            remoto: DireccionSocket::de_dir(c.tcb.remoto, c.tcb.puerto_remoto, ambito),
         };
         Ok(Salida {
             respuesta: Respuesta { a: u64::from(id), b: u64::from(c.tcb.puerto_local), ..Respuesta::default() },
@@ -1099,7 +1204,43 @@ impl Servicio {
         let pl = u16::from_be_bytes([original[ihl], original[ihl + 1]]);
         let pr = u16::from_be_bytes([original[ihl + 2], original[ihl + 3]]);
         let seq = u32::from_be_bytes([original[ihl + 4], original[ihl + 5], original[ihl + 6], original[ihl + 7]]);
-        self.buscar_conexion(&origen, pl, &destino, pr).map(|id| (id, seq))
+        self.buscar_conexion(&DirIp::V4(origen), pl, &DirIp::V4(destino), pr).map(|id| (id, seq))
+    }
+
+    fn tcp_de_icmp6(&self, c: &Citado<'_>) -> Option<(u32, u32)> {
+        let (pl, pr, seq) = c.tcp()?;
+        self.buscar_conexion(&DirIp::V6(c.origen), pl, &DirIp::V6(c.destino), pr).map(|id| (id, seq))
+    }
+
+    /// «Paquete demasiado grande» de IPv6: el camino admite `mtu`.
+    pub fn tcp_mtu_menor6(&mut self, c: &Citado<'_>, mtu: usize) {
+        let Some((id, seq)) = self.tcp_de_icmp6(c) else {
+            self.aprender_mtu6(c.destino, mtu);
+            return;
+        };
+        let Some(pos) = self.posicion_tcp(id) else { return };
+        // RFC 5927: solo se le cree si cita algo que está en vuelo.
+        if !self.tcp.conexiones[pos].tcb.envio_en_vuelo(seq) {
+            return;
+        }
+        self.aprender_mtu6(c.destino, mtu);
+        if self.tcp.conexiones[pos].tcb.fijar_mtu(mtu.max(MTU_MINIMO6)) {
+            self.tcp.est.mtu_bajado += 1;
+        }
+        self.tcp_despues(id);
+    }
+
+    /// Un destino, protocolo o puerto inalcanzable de IPv6 de una conexión que se está abriendo.
+    pub fn tcp_inalcanzable6(&mut self, c: &Citado<'_>, tipo: u8, codigo: u8) {
+        let Some((id, seq)) = self.tcp_de_icmp6(c) else { return };
+        let Some(pos) = self.posicion_tcp(id) else { return };
+        if !self.tcp.conexiones[pos].tcb.envio_en_vuelo(seq) {
+            return;
+        }
+        // Prohibido (1), puerto (4) y «protocolo desconocido» (problema de parámetro, código 1): duros.
+        let duro = (tipo == 1 && matches!(codigo, 1 | 4)) || (tipo == 4 && codigo == 1);
+        self.tcp.conexiones[pos].tcb.inalcanzable_al_abrir(duro);
+        self.tcp_despues(id);
     }
 
     /// «Fragmentación necesaria»: el camino admite `mtu`.
@@ -1236,15 +1377,23 @@ impl Servicio {
 
     // --- Operaciones ---------------------------------------------------------------------------------
 
-    fn direccion_propia_valida(&self, d: &DireccionSocket) -> Result<(Ip4, u16), Fallo> {
+    /// Lee una dirección propia pedida: (familia, dirección en 16 bytes, puerto).
+    fn direccion_propia_valida(&self, d: &DireccionSocket) -> Result<(u16, [u8; 16], u16), Fallo> {
         match d.familia {
-            familia::NINGUNA => Ok(([0; 4], d.puerto)),
+            familia::NINGUNA => Ok((0, [0; 16], d.puerto)),
             familia::IPV4 => {
                 let ip = d.ip4().unwrap_or([0; 4]);
                 if ip != [0; 4] && !self.es_local(&ip) {
                     return Err(Fallo::Sistema(Error::ArgumentoInvalido));
                 }
-                Ok((ip, d.puerto))
+                Ok((familia::IPV4, DirIp::V4(ip).bytes16(), d.puerto))
+            }
+            familia::IPV6 => {
+                let a = d.direccion;
+                if !es_no_especificada(&a) && !self.es_local6(&a) {
+                    return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+                }
+                Ok((familia::IPV6, a, d.puerto))
             }
             _ => Err(Fallo::Motivo(motivo::FAMILIA_NO_SOPORTADA)),
         }
@@ -1252,7 +1401,7 @@ impl Servicio {
 
     pub fn op_escuchar_tcp(&mut self, conexion: u64, p: &PeticionCanal) -> Resultado {
         let cuerpo: CuerpoEscucharTcp = cuerpo_de(p)?;
-        let (local, mut puerto) = self.direccion_propia_valida(&cuerpo.local)?;
+        let (fam, local, mut puerto) = self.direccion_propia_valida(&cuerpo.local)?;
         if self.tcp.total() >= MAX_SOCKETS_TCP {
             return Err(Fallo::Motivo(motivo::LIMITE));
         }
@@ -1260,13 +1409,18 @@ impl Servicio {
             let mut hallado = None;
             for k in 0..16384u32 {
                 let cand = 49152 + (self.tcp.azar.u32().wrapping_add(k) % 16384) as u16;
-                if !self.tcp.escuchas.iter().any(|e| e.puerto == cand) {
+                if !self.tcp.escuchas.iter().any(|e| e.puerto == cand && familias_se_tocan(e.familia, fam)) {
                     hallado = Some(cand);
                     break;
                 }
             }
             puerto = hallado.ok_or(Fallo::Motivo(motivo::SIN_PUERTOS))?;
-        } else if self.tcp.escuchas.iter().any(|e| e.puerto == puerto && (e.local == local || e.local == [0; 4] || local == [0; 4])) {
+        } else if self
+            .tcp
+            .escuchas
+            .iter()
+            .any(|e| e.puerto == puerto && familias_se_tocan(e.familia, fam) && (e.local == local || e.local == [0; 16] || local == [0; 16]))
+        {
             return Err(Fallo::Motivo(motivo::PUERTO_OCUPADO));
         }
         let cola_max = if cuerpo.cola == 0 { COLA_POR_OMISION } else { (cuerpo.cola as usize).min(COLA_MAXIMA) };
@@ -1278,6 +1432,7 @@ impl Servicio {
             canal: nuestro,
             dueno: conexion,
             puerto,
+            familia: fam,
             local,
             cola_max,
             opciones: cuerpo.opciones,
@@ -1323,23 +1478,35 @@ impl Servicio {
 
     pub fn op_conectar_tcp(&mut self, conexion: u64, peticion: u32, valor: u32, p: &PeticionCanal) -> Resultado {
         let cuerpo: CuerpoConectarTcp = cuerpo_de(p)?;
-        if cuerpo.remoto.familia != familia::IPV4 {
-            return Err(Fallo::Motivo(motivo::FAMILIA_NO_SOPORTADA));
-        }
-        let remoto = cuerpo.remoto.ip4().unwrap_or([0; 4]);
+        let Some(remoto) = cuerpo.remoto.dir_ip() else { return Err(Fallo::Motivo(motivo::FAMILIA_NO_SOPORTADA)) };
+        // Una dirección IPv4 mapeada en IPv6 es la IPv4.
+        let remoto = match remoto {
+            DirIp::V6(a) if es_mapeada_v4(&a) => DirIp::V4([a[12], a[13], a[14], a[15]]),
+            r => r,
+        };
         let pr = cuerpo.remoto.puerto;
-        if pr == 0 || remoto == [0; 4] || remoto == [255; 4] || remoto[0] >= 224 {
+        let invalido = match remoto {
+            DirIp::V4(r) => r == [0; 4] || r == [255; 4] || r[0] >= 224,
+            DirIp::V6(r) => es_no_especificada(&r) || es_multicast(&r),
+        };
+        if pr == 0 || invalido {
             return Err(Fallo::Sistema(Error::ArgumentoInvalido));
         }
         if self.tcp.total() >= MAX_SOCKETS_TCP {
             return Err(Fallo::Motivo(motivo::LIMITE));
         }
-        let (local_pedida, pl_pedido) = self.direccion_propia_valida(&cuerpo.local)?;
-        let (idx, origen_ruta) = self.tcp_ruta(remoto).map_err(Fallo::Motivo)?;
+        let (fam_pedida, local_pedida, pl_pedido) = self.direccion_propia_valida(&cuerpo.local)?;
+        if fam_pedida != 0 && fam_pedida != familia_de(&remoto) {
+            return Err(Fallo::Motivo(motivo::FAMILIA_INCOMPATIBLE));
+        }
+        let (idx, origen_ruta) = self.tcp_ruta(&remoto, cuerpo.remoto.ambito).map_err(Fallo::Motivo)?;
         // Con dirección propia pedida solo vale si es la de la ruta (o el tráfico es local).
-        let local = if local_pedida != [0; 4] {
-            if self.es_local(&remoto) || local_pedida == origen_ruta {
-                local_pedida
+        let local = if local_pedida != [0; 16] {
+            if self.es_propia(&remoto) || local_pedida == origen_ruta.bytes16() {
+                match remoto {
+                    DirIp::V4(_) => DirIp::V4([local_pedida[0], local_pedida[1], local_pedida[2], local_pedida[3]]),
+                    DirIp::V6(_) => DirIp::V6(local_pedida),
+                }
             } else {
                 return Err(Fallo::Sistema(Error::ArgumentoInvalido));
             }
@@ -1358,7 +1525,7 @@ impl Servicio {
         let params = self.parametros_tcp(&local, &remoto, idx, cuerpo.opciones);
         let iss = self.numero_inicial(&local, pl, &remoto, pr, ahora);
         let id = self.tcp.id_nuevo().ok_or(Fallo::Motivo(motivo::LIMITE))?;
-        let tcb = Tcb::abrir_activo(DirIp::V4(local), pl, DirIp::V4(remoto), pr, iss, &params, ahora);
+        let tcb = Tcb::abrir_activo(local, pl, remoto, pr, iss, &params, ahora);
         let limite = match valor {
             0 => ahora + PLAZO_CONECTAR,
             u32::MAX => 0,
@@ -1382,11 +1549,12 @@ impl Servicio {
         Ok(None)
     }
 
-    fn info_tcp(c: &SocketTcp) -> InfoTcp {
+    fn info_tcp(&self, c: &SocketTcp) -> InfoTcp {
         let v = c.tcb.vista();
+        let ambito = self.ambito_de_origen(&c.tcb.local, &c.tcb.remoto);
         InfoTcp {
-            local: direccion_socket(c.tcb.local.v4().unwrap_or([0; 4]), c.tcb.puerto_local),
-            remoto: direccion_socket(c.tcb.remoto.v4().unwrap_or([0; 4]), c.tcb.puerto_remoto),
+            local: DireccionSocket::de_dir(c.tcb.local, c.tcb.puerto_local, ambito),
+            remoto: DireccionSocket::de_dir(c.tcb.remoto, c.tcb.puerto_remoto, ambito),
             estado: v.estado,
             opciones: u8::from(v.sack) | (u8::from(v.marcas) << 1) | (u8::from(v.sin_retraso) << 2) | (u8::from(v.keepalive) << 3),
             escala_envio: v.escala_envio,
@@ -1415,12 +1583,16 @@ impl Servicio {
 
     pub fn op_estado_tcp(&mut self, conexion: u64, socket: u32) -> Resultado {
         if let Some(c) = self.tcp.conexiones.iter().find(|c| c.id == socket && c.dueno == conexion && c.fase == Fase::Aceptada) {
-            let info = Self::info_tcp(c);
+            let info = self.info_tcp(c);
             return Ok(Some(Salida { cuerpo: bytes_de(&info).to_vec(), ..Salida::default() }));
         }
         if let Some(e) = self.tcp.escuchas.iter().find(|e| e.id == socket && e.dueno == conexion) {
             let info = InfoTcp {
-                local: direccion_socket(e.local, e.puerto),
+                local: match e.familia {
+                    familia::IPV6 => DireccionSocket::v6(e.local, e.puerto, 0),
+                    familia::IPV4 => DireccionSocket::v4([e.local[0], e.local[1], e.local[2], e.local[3]], e.puerto),
+                    _ => DireccionSocket { puerto: e.puerto, ..DireccionSocket::default() },
+                },
                 estado: red::protocolo::estado_tcp::ESCUCHA,
                 en_cola_envio: e.listas.len() as u32,
                 ..InfoTcp::default()

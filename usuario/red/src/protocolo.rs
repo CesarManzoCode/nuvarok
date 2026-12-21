@@ -74,8 +74,17 @@
 //!   lista y no se había avisado (se vuelve a armar con cada `ACEPTAR_TCP` que
 //!   deja la cola vacía). Soltarlo cierra el puerto.
 //! - Las direcciones de los sockets (`DireccionSocket`) llevan la familia
-//!   (IPv4 o IPv6); el servicio todavía solo atiende IPv4 y contesta
-//!   `FAMILIA_NO_SOPORTADA` a la otra.
+//!   (IPv4 o IPv6) y, para una dirección de enlace local de IPv6, el id de la
+//!   interfaz (`ambito`). Una escucha con la dirección en 0 y familia 0 atiende
+//!   las dos familias.
+//!
+//! # Sockets UDP de las dos familias
+//! `ABRIR_UDP_IP` abre un socket de familia IPv4, IPv6 o ambas (`CuerpoAbrirUdp`).
+//! Su canal usa `CabeceraDatagramaIp` (56 bytes) en lugar de `CabeceraDatagrama`:
+//! las dos puntas son `DireccionSocket` y por eso cabe cualquier familia. El
+//! `ABRIR_UDP` de siempre sigue abriendo un socket solo IPv4 con la cabecera de
+//! 20 bytes. Un `tipo_datagrama::ERROR` con el motivo `PUERTO_INALCANZABLE` dice
+//! que el destino contestó ICMP «puerto inalcanzable» a lo último que se le envió.
 
 use core::mem::size_of;
 
@@ -167,6 +176,36 @@ pub mod operacion {
     pub const OPCION_TCP: u32 = 19;
     /// `socket`: lo suelta (como soltar su canal) y espera a que quede libre.
     pub const CERRAR_TCP: u32 = 20;
+    /// `interfaz` = 0 o la interfaz a la que se liga, `valor` = puerto (0 = uno
+    /// libre) y cuerpo `CuerpoAbrirUdp`. Respuesta como `ABRIR_UDP`; el canal
+    /// habla con `CabeceraDatagramaIp`.
+    pub const ABRIR_UDP_IP: u32 = 21;
+    /// Cuerpo `CuerpoPingIp` (`interfaz` = 0 o la interfaz por la que sale);
+    /// respuesta como `PING`, con el límite de saltos en `b` y el origen de la
+    /// respuesta en el cuerpo (`DireccionSocket`).
+    pub const PING_IP: u32 = 22;
+    /// `interfaz` = 0 o una interfaz. Respuesta: `cantidad` × `EntradaDireccion6`.
+    pub const DIRECCIONES6: u32 = 23;
+    /// Respuesta: `cantidad` × `EntradaRuta6` (las de IPv6, la más específica primero).
+    pub const RUTAS6: u32 = 24;
+    /// Respuesta: `cantidad` × `EntradaDnsIp` (servidores de las dos familias en
+    /// el orden en que se consultan: DHCP, DHCPv6 y anuncios de router).
+    pub const DNS_IP: u32 = 25;
+    /// `interfaz` y cuerpo `CuerpoConfig6` (`accion_config6::*`).
+    pub const CONFIG6: u32 = 26;
+    /// `valor` = tipo de registro y, tras la cabecera, el nombre en minúsculas.
+    /// Respuesta: `cantidad` = 1 si está (con `a` = segundos de vida que le
+    /// quedan y, en el cuerpo, lo que se guardó) o 0 si no.
+    pub const CACHE_DNS_BUSCAR: u32 = 27;
+    /// `valor` = tipo de registro y cuerpo `CuerpoCacheDns` seguido del nombre y
+    /// de lo que se guarda.
+    pub const CACHE_DNS_GUARDAR: u32 = 28;
+    /// Vacía la caché de DNS compartida.
+    pub const CACHE_DNS_LIMPIAR: u32 = 29;
+    /// Cuerpo: `cantidad` (en `valor`) × `DireccionSocket` candidatas. Respuesta:
+    /// `cantidad` × `EntradaOrden`, en el orden en que conviene intentarlas
+    /// (RFC 6724) y sin las que no tienen cómo salir.
+    pub const ORDENAR_DIRECCIONES: u32 = 30;
 }
 
 /// Motivos del servicio (`Respuesta::motivo`): dicen más que el `Error` del
@@ -175,11 +214,11 @@ pub mod motivo {
     pub const NINGUNO: u32 = 0;
     /// La interfaz no tiene enlace.
     pub const SIN_ENLACE: u32 = 1;
-    /// La interfaz no tiene dirección IPv4.
+    /// La interfaz no tiene dirección (IPv4, o IPv6 de origen válida para ese destino).
     pub const SIN_DIRECCION: u32 = 2;
     /// Ninguna ruta lleva al destino.
     pub const SIN_RUTA: u32 = 3;
-    /// El destino no contestó a ARP.
+    /// El destino no contestó a ARP (IPv4) ni a la solicitud de vecino (IPv6).
     pub const ARP_SIN_RESPUESTA: u32 = 4;
     /// Venció el plazo sin respuesta (ping).
     pub const SIN_RESPUESTA: u32 = 5;
@@ -209,12 +248,22 @@ pub mod motivo {
     pub const CERRADA: u32 = 17;
     /// El socket no está en un estado que admita la operación.
     pub const ESTADO_INVALIDO: u32 = 18;
-    /// La familia de direcciones no está soportada todavía (IPv6).
+    /// La familia de direcciones no es una que el servicio conozca.
     pub const FAMILIA_NO_SOPORTADA: u32 = 19;
     /// No hay puertos efímeros libres.
     pub const SIN_PUERTOS: u32 = 20;
     /// Venció el plazo de la espera (aceptar o conectar).
     pub const PLAZO_VENCIDO: u32 = 21;
+    /// El destino contestó ICMP «puerto inalcanzable» (nadie escucha allá).
+    pub const PUERTO_INALCANZABLE: u32 = 22;
+    /// La interfaz no tiene IPv6 (apagado, o su dirección de enlace local salió repetida).
+    pub const SIN_IPV6: u32 = 23;
+    /// La familia de la dirección no es la del socket.
+    pub const FAMILIA_INCOMPATIBLE: u32 = 24;
+    /// Una dirección de enlace local necesita saber por cuál interfaz salir.
+    pub const FALTA_AMBITO: u32 = 25;
+    /// Falló la configuración por DHCPv6.
+    pub const DHCP6_FALLO: u32 = 26;
 }
 
 /// Tipos de `CabeceraTrama::tipo`.
@@ -277,6 +326,9 @@ pub mod evento {
     /// Cambió la dirección (`valor` = nueva dirección IPv4 en orden de red
     /// como u32; 0 si se quedó sin dirección).
     pub const DIRECCION: u32 = 4;
+    /// Cambiaron las direcciones IPv6 de la interfaz (`valor` = cuántas tiene
+    /// ya utilizables, es decir, no en prueba de duplicado).
+    pub const DIRECCION6: u32 = 5;
 }
 
 /// Familias de direcciones de `DireccionSocket`.
@@ -293,6 +345,80 @@ pub mod opciones_tcp {
     pub const SIN_RETRASO: u32 = 1 << 0;
     /// Sondas de keepalive con los valores por omisión (2 h, 75 s, 9 sondas).
     pub const KEEPALIVE: u32 = 1 << 1;
+    /// Pide ECN (RFC 3168): la conexión negocia notificación explícita de congestión.
+    pub const ECN: u32 = 1 << 2;
+    /// No sondea el MTU de la ruta (PLPMTUD) cuando se pierde algo grande.
+    pub const SIN_SONDEO_MTU: u32 = 1 << 3;
+}
+
+/// Origen de una dirección IPv6 (`EntradaDireccion6::origen`).
+pub mod origen_direccion6 {
+    pub const ENLACE_LOCAL: u8 = 1;
+    /// Por anuncio de router (SLAAC), con identificador opaco estable (RFC 7217).
+    pub const SLAAC: u8 = 2;
+    /// De privacidad (RFC 8981).
+    pub const TEMPORAL: u8 = 3;
+    pub const DHCP6: u8 = 4;
+    pub const MANUAL: u8 = 5;
+}
+
+/// Estado de una dirección IPv6 (`EntradaDireccion6::estado`).
+pub mod estado_direccion6 {
+    /// En prueba de duplicado: aún no se usa.
+    pub const TENTATIVA: u8 = 1;
+    pub const PREFERIDA: u8 = 2;
+    /// Sigue valiendo para lo que ya la usa, pero no se elige para lo nuevo.
+    pub const DEPRECADA: u8 = 3;
+}
+
+/// Origen de una ruta IPv6 (`EntradaRuta6::origen`).
+pub mod origen_ruta6 {
+    /// Prefijo de la interfaz (conectado).
+    pub const CONECTADA: u8 = 1;
+    /// Router de un anuncio (ruta por defecto).
+    pub const ROUTER: u8 = 2;
+    /// Opción de información de ruta de un anuncio (RFC 4191).
+    pub const ANUNCIO: u8 = 3;
+    /// Una redirección (RFC 4861).
+    pub const REDIRECCION: u8 = 4;
+    pub const MANUAL: u8 = 5;
+}
+
+/// Qué hace `CONFIG6` (`CuerpoConfig6::accion`).
+pub mod accion_config6 {
+    /// Quita todo lo aprendido por la red de la interfaz y rehace DAD, anuncios
+    /// de router y DHCPv6 (lo que hace el servicio al volver el enlace).
+    pub const REINICIAR: u32 = 1;
+    /// `a` = 1 activa, 0 apaga IPv6 en la interfaz.
+    pub const ACTIVAR: u32 = 2;
+    /// `a` = 1 activa las direcciones temporales de privacidad, 0 las quita.
+    pub const PRIVACIDAD: u32 = 3;
+    /// Pone una dirección fija: `direccion` y `largo` (prefijo).
+    pub const FIJAR_DIRECCION: u32 = 4;
+    /// Quita una dirección (la fija o cualquier otra).
+    pub const QUITAR_DIRECCION: u32 = 5;
+    /// Pone un router por defecto fijo: `direccion`; `a` = vigencia en segundos.
+    pub const FIJAR_PUERTA: u32 = 6;
+    /// `a` = 1 usa DHCPv6 aunque el router no lo pida, 0 vuelve a lo que diga el router.
+    pub const FORZAR_DHCP6: u32 = 7;
+}
+
+/// Banderas de `InfoInterfaz::flags6`.
+pub mod flags6 {
+    /// IPv6 está activo en la interfaz.
+    pub const ACTIVO: u16 = 1 << 0;
+    /// Genera direcciones temporales de privacidad.
+    pub const PRIVACIDAD: u16 = 1 << 1;
+    /// El router anunció «configuración administrada» (M).
+    pub const ADMINISTRADA: u16 = 1 << 2;
+    /// El router anunció «otra configuración» (O).
+    pub const OTRA: u16 = 1 << 3;
+    /// Hay al menos un router por defecto vigente.
+    pub const ROUTER: u16 = 1 << 4;
+    /// La dirección de enlace local salió repetida: IPv6 quedó apagado.
+    pub const ENLACE_LOCAL_REPETIDA: u16 = 1 << 5;
+    /// Hay un arrendamiento de DHCPv6 vigente.
+    pub const DHCP6: u16 = 1 << 6;
 }
 
 /// Opciones de `CuerpoOpcionTcp::opcion`.
@@ -443,7 +569,8 @@ pub struct InfoInterfaz {
     pub configuracion: u8,
     /// `estado_dhcp::*`.
     pub estado_dhcp: u8,
-    pub _relleno: u16,
+    /// `flags6::*`.
+    pub flags6: u16,
     /// `0.0.0.0` si no tiene.
     pub direccion: Ip4,
     pub mascara: Ip4,
@@ -455,7 +582,11 @@ pub struct InfoInterfaz {
     pub arrendamiento_s: u32,
     /// Cuántas veces cambió el enlace desde que existe la interfaz.
     pub cambios_enlace: u32,
-    pub _relleno2: u32,
+    /// Cuántas direcciones IPv6 tiene (de cualquier estado).
+    pub direcciones6: u16,
+    /// Cuántos routers IPv6 vigentes conoce.
+    pub routers6: u8,
+    pub _relleno2: u8,
     pub tramas_rx: u64,
     pub tramas_tx: u64,
     pub bytes_rx: u64,
@@ -493,6 +624,11 @@ impl InfoInterfaz {
 
     pub fn tiene_direccion(&self) -> bool {
         self.direccion != [0; 4]
+    }
+
+    /// `true` si IPv6 está activo y tiene al menos una dirección.
+    pub fn tiene_ipv6(&self) -> bool {
+        self.flags6 & flags6::ACTIVO != 0 && self.direcciones6 > 0
     }
 }
 
@@ -538,6 +674,135 @@ pub struct CabeceraTrama {
     pub tipo: u16,
     pub _relleno: u16,
     pub valor: u32,
+}
+
+/// Cuerpo de `ABRIR_UDP_IP`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoAbrirUdp {
+    /// `familia::IPV4`, `familia::IPV6` o 0 (las dos).
+    pub familia: u32,
+    pub _relleno: u32,
+}
+
+/// Cuerpo de `PING_IP`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoPingIp {
+    /// A quién (el puerto no cuenta; el `ambito` de una dirección de enlace local).
+    pub destino: DireccionSocket,
+    pub plazo_ms: u32,
+    pub identificador: u16,
+    pub secuencia: u16,
+    /// Bytes de carga del eco.
+    pub largo: u16,
+    pub _relleno: u16,
+    /// Límite de saltos (0 = el de la interfaz).
+    pub limite: u32,
+}
+
+/// Una dirección IPv6 de una interfaz.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntradaDireccion6 {
+    pub direccion: [u8; 16],
+    pub interfaz: u32,
+    /// Largo del prefijo.
+    pub largo: u8,
+    /// `origen_direccion6::*`.
+    pub origen: u8,
+    /// `estado_direccion6::*`.
+    pub estado: u8,
+    pub _relleno: u8,
+    /// Segundos que le quedan de preferida y de válida (`u32::MAX` = sin fin).
+    pub preferida_s: u32,
+    pub valida_s: u32,
+}
+
+/// Una ruta de IPv6.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntradaRuta6 {
+    pub destino: [u8; 16],
+    /// `::` si el destino está conectado directamente.
+    pub puerta: [u8; 16],
+    pub largo: u8,
+    /// `origen_ruta6::*`.
+    pub origen: u8,
+    /// 1 alta, 0 media, 255 baja (-1).
+    pub preferencia: u8,
+    pub _relleno: u8,
+    pub interfaz: u32,
+    pub metrica: u32,
+    /// Segundos que le quedan (`u32::MAX` = sin fin).
+    pub vigencia_s: u32,
+}
+
+/// Un servidor DNS de cualquiera de las dos familias.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntradaDnsIp {
+    /// Una IPv4 va en los primeros 4 bytes.
+    pub direccion: [u8; 16],
+    /// `familia::*`.
+    pub familia: u16,
+    pub _relleno: u16,
+    pub interfaz: u32,
+    /// Segundos que le quedan a lo anunciado (`u32::MAX` = sin fin).
+    pub vigencia_s: u32,
+    pub _relleno2: u32,
+}
+
+/// Cuerpo de `CONFIG6`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoConfig6 {
+    /// `accion_config6::*`.
+    pub accion: u32,
+    pub a: u32,
+    pub direccion: [u8; 16],
+    pub largo: u32,
+    pub _relleno: u32,
+}
+
+/// Cuerpo de `CACHE_DNS_GUARDAR`; siguen el nombre (`largo_nombre` bytes) y el valor.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoCacheDns {
+    /// Segundos que vale (el servicio lo acota).
+    pub vida_s: u32,
+    pub largo_nombre: u32,
+}
+
+/// Una candidata ordenada (cuerpo de la respuesta de `ORDENAR_DIRECCIONES`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntradaOrden {
+    pub destino: DireccionSocket,
+    /// La dirección de origen que se usaría (misma familia que el destino).
+    pub origen: [u8; 16],
+    /// Posición que tenía en la lista pedida.
+    pub posicion: u32,
+    pub _relleno: u32,
+}
+
+/// Cabecera de cada mensaje del canal de un socket UDP abierto con
+/// `ABRIR_UDP_IP`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CabeceraDatagramaIp {
+    /// `tipo_datagrama::*`.
+    pub tipo: u16,
+    /// Interfaz por la que llegó o por la que se pide enviar (0 = por ruta).
+    pub interfaz: u16,
+    /// En `ERROR`: el `motivo`.
+    pub valor: u32,
+    /// El otro extremo (origen si se recibe, destino si se envía; en `ERROR`,
+    /// el destino al que no se pudo enviar).
+    pub remoto: DireccionSocket,
+    /// El extremo propio: a quién iba (al recibir); desde cuál enviar (al
+    /// enviar; dirección en 0 = la elige el servicio).
+    pub local: DireccionSocket,
 }
 
 /// Cabecera de cada mensaje del canal de un socket UDP.
@@ -589,6 +854,34 @@ impl DireccionSocket {
     /// La dirección IPv4, si es de esa familia.
     pub fn ip4(&self) -> Option<Ip4> {
         (self.familia == familia::IPV4).then(|| [self.direccion[0], self.direccion[1], self.direccion[2], self.direccion[3]])
+    }
+
+    /// Una dirección IPv6 con puerto (`ambito` = id de la interfaz si la
+    /// dirección es de enlace local).
+    pub fn v6(ip: [u8; 16], puerto: u16, ambito: u32) -> DireccionSocket {
+        DireccionSocket { familia: familia::IPV6, puerto, ambito, direccion: ip }
+    }
+
+    /// La dirección IPv6, si es de esa familia.
+    pub fn ip6(&self) -> Option<[u8; 16]> {
+        (self.familia == familia::IPV6).then_some(self.direccion)
+    }
+
+    /// La dirección como `DirIp`, si tiene una.
+    pub fn dir_ip(&self) -> Option<crate::trama::DirIp> {
+        match self.familia {
+            familia::IPV4 => self.ip4().map(crate::trama::DirIp::V4),
+            familia::IPV6 => Some(crate::trama::DirIp::V6(self.direccion)),
+            _ => None,
+        }
+    }
+
+    /// Una dirección de cualquiera de las dos familias con puerto.
+    pub fn de_dir(d: crate::trama::DirIp, puerto: u16, ambito: u32) -> DireccionSocket {
+        match d {
+            crate::trama::DirIp::V4(a) => DireccionSocket::v4(a, puerto),
+            crate::trama::DirIp::V6(a) => DireccionSocket::v6(a, puerto, ambito),
+        }
     }
 }
 
@@ -709,6 +1002,15 @@ const _: () = {
     assert!(size_of::<EventoRed>() == 16);
     assert!(size_of::<CabeceraTrama>() == 8);
     assert!(size_of::<CabeceraDatagrama>() == 20);
+    assert!(size_of::<CuerpoAbrirUdp>() == 8);
+    assert!(size_of::<CuerpoPingIp>() == 40);
+    assert!(size_of::<EntradaDireccion6>() == 32);
+    assert!(size_of::<EntradaRuta6>() == 48);
+    assert!(size_of::<EntradaDnsIp>() == 32);
+    assert!(size_of::<CuerpoConfig6>() == 32);
+    assert!(size_of::<CuerpoCacheDns>() == 8);
+    assert!(size_of::<EntradaOrden>() == 48);
+    assert!(size_of::<CabeceraDatagramaIp>() == 56);
 };
 
 // SEGURIDAD: todos son `repr(C)`, solo tienen enteros y arreglos de enteros,
@@ -726,6 +1028,15 @@ unsafe impl Plano for EntradaDns {}
 unsafe impl Plano for EventoRed {}
 unsafe impl Plano for CabeceraTrama {}
 unsafe impl Plano for CabeceraDatagrama {}
+unsafe impl Plano for CuerpoAbrirUdp {}
+unsafe impl Plano for CuerpoPingIp {}
+unsafe impl Plano for EntradaDireccion6 {}
+unsafe impl Plano for EntradaRuta6 {}
+unsafe impl Plano for EntradaDnsIp {}
+unsafe impl Plano for CuerpoConfig6 {}
+unsafe impl Plano for CuerpoCacheDns {}
+unsafe impl Plano for EntradaOrden {}
+unsafe impl Plano for CabeceraDatagramaIp {}
 unsafe impl Plano for DireccionSocket {}
 unsafe impl Plano for CuerpoEscucharTcp {}
 unsafe impl Plano for CuerpoConectarTcp {}
@@ -742,10 +1053,14 @@ pub fn poner_texto(campo: &mut [u8], nombre: &str) {
 /// El `Error` del núcleo con que el servicio acompaña a cada motivo.
 pub fn error_de_motivo(m: u32) -> Error {
     match m {
-        motivo::SIN_ENLACE | motivo::SIN_DIRECCION => Error::EstadoIncorrecto,
-        motivo::SIN_RUTA | motivo::SOCKET_INEXISTENTE | motivo::INTERFAZ_INEXISTENTE | motivo::INALCANZABLE => {
-            Error::NoEncontrado
-        }
+        motivo::SIN_ENLACE | motivo::SIN_DIRECCION | motivo::SIN_IPV6 => Error::EstadoIncorrecto,
+        motivo::SIN_RUTA
+        | motivo::SOCKET_INEXISTENTE
+        | motivo::INTERFAZ_INEXISTENTE
+        | motivo::INALCANZABLE
+        | motivo::PUERTO_INALCANZABLE => Error::NoEncontrado,
+        motivo::FAMILIA_INCOMPATIBLE | motivo::FALTA_AMBITO => Error::ArgumentoInvalido,
+        motivo::DHCP6_FALLO => Error::Hardware,
         motivo::ARP_SIN_RESPUESTA | motivo::SIN_RESPUESTA => Error::PlazoVencido,
         motivo::PUERTO_OCUPADO => Error::Ocupado,
         motivo::DATAGRAMA_GRANDE => Error::FueraDeRango,

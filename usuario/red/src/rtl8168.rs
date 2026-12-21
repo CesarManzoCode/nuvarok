@@ -113,6 +113,10 @@ const TX_ESPACIO_ENTRE_TRAMAS: u32 = 3 << 24;
 /// Configuración de recepción (32 bits).
 const RX_CONFIG: usize = 0x44;
 const RX_ACEPTA_MIA: u32 = 0x02;
+/// Acepta toda multidifusión (la pila de IPv6 filtra por los grupos a los que
+/// se unió: el filtro de 64 bits del chip no sirve para NDP y MLD sin
+/// reprogramarse con cada grupo).
+const RX_ACEPTA_MULTI: u32 = 0x04;
 const RX_ACEPTA_DIFUSION: u32 = 0x08;
 const RX_DMA_RAFAGA_SIN_LIMITE: u32 = 7 << 8;
 const RX_UMBRAL_FIFO_NINGUNO: u32 = 7 << 13;
@@ -896,11 +900,12 @@ impl Rtl8168 {
         m.e32(TX_CONFIG, TX_DMA_RAFAGA_SIN_LIMITE | TX_ESPACIO_ENTRE_TRAMAS);
         m.e32(
             RX_CONFIG,
-            RX_UMBRAL_FIFO_NINGUNO | RX_DMA_RAFAGA_SIN_LIMITE | RX_ACEPTA_DIFUSION | RX_ACEPTA_MIA,
+            RX_UMBRAL_FIFO_NINGUNO | RX_DMA_RAFAGA_SIN_LIMITE | RX_ACEPTA_MULTI | RX_ACEPTA_DIFUSION | RX_ACEPTA_MIA,
         );
-        // Sin multidifusión.
-        m.e32(MAR0, 0);
-        m.e32(MAR0 + 4, 0);
+        // Toda la multidifusión pasa el filtro del chip (IPv6 la necesita para
+        // NDP y MLD); el filtro de 64 bits queda abierto.
+        m.e32(MAR0, 0xffff_ffff);
+        m.e32(MAR0 + 4, 0xffff_ffff);
         if self.version.con_compuerta {
             // Se abre la compuerta de recepción que cerró el reinicio.
             m.e32(MISC, m.l32(MISC) & !MISC_COMPUERTA_RX);
