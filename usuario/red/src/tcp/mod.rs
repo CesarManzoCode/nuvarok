@@ -18,7 +18,21 @@
 //!   exponencial, regla de Karn), recuperación por SACK al estilo RFC 6675 con
 //!   reducción proporcional de tasa (PRR, RFC 6937), NewReno (RFC 6582) con
 //!   los pares que no hacen SACK, transmisión limitada (RFC 3042) y
-//!   retransmisión rápida con tres ACK repetidos o con SACK.
+//!   retransmisión rápida con tres ACK repetidos o con SACK. Todo lo enviado
+//!   y sin confirmar vive en un registro por segmento (`registro.rs`) con su
+//!   instante de envío; ahí marcan las pérdidas todas las reglas.
+//! - **Detección de pérdida por tiempo: RACK con TLP** (RFC 8985, `rack.rs`):
+//!   un segmento enviado antes que otro que ya llegó se da por perdido pasado
+//!   un RTT más la ventana de reordenamiento, también si era una
+//!   retransmisión; y una sonda de cola (TLP) a los 2·SRTT recupera la
+//!   pérdida del final de una ráfaga sin esperar al RTO.
+//! - **ECN** (RFC 3168, `ecn.rs`): negociación en el SYN, datos nuevos con
+//!   ECT(0), eco de CE con ECE hasta el CWR, y la reacción a ECE (una
+//!   reducción por ventana, sin retransmitir).
+//! - **Descubrimiento del MTU sin ICMP** (PLPMTUD, RFC 4821 y 8899,
+//!   `sondeo_mtu.rs`): agujero negro tras dos RTO con segmentos grandes, y
+//!   búsqueda binaria hacia arriba con segmentos de sonda que, si se pierden,
+//!   no cuentan como congestión.
 //! - **Congestión**: CUBIC con HyStart++ (`congestion.rs`).
 //! - **Flujo**: ventana del receptor con evitación del síndrome de ventana
 //!   tonta en los dos lados, ventana cero con sondeos (temporizador de
@@ -31,8 +45,12 @@
 //!   datos que llegan después de cerrar y RFC 1337 en TIME_WAIT.
 //!
 //! # Lo que no hace
-//! ECN (RFC 3168), TCP Fast Open, la opción de autenticación, datos urgentes
-//! (se ignoran), RACK ni TLP (RFC 8985), PLPMTUD (RFC 4821).
+//! TCP Fast Open, la opción de autenticación, datos urgentes (se ignoran),
+//! AccECN (RFC 9768: solo el ECN clásico de un bit de RFC 3168), ECN con las
+//! cookies de SYN (una conexión de cookie sale sin ECN), Eifel (RFC 3522) ni
+//! deshacer una reducción de ventana que resultó innecesaria, y pacing. El
+//! motor no sabe de la cabecera IP: el servicio pone ECT(0) cuando un segmento
+//! trae `ect` y le pasa los dos bits ECN de lo que llega (`entrada_con_ecn`).
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -41,12 +59,17 @@ use crate::protocolo::motivo;
 use crate::trama::{DirIp, OpcionesTcp, banderas_tcp as bt, largo_opciones_tcp};
 
 pub mod congestion;
+mod ecn;
 mod entrada;
 pub mod marcador;
+mod rack;
+mod registro;
 mod salida;
+mod sondeo_mtu;
 
 use congestion::Cubic;
 use marcador::{FueraDeOrden, Marcador, mayor, menor};
+use registro::{Entregado, Registro};
 
 pub const SEG: i64 = 1_000_000_000;
 pub const MS: i64 = 1_000_000;
@@ -79,6 +102,9 @@ pub const MSS_SIN_OPCION: usize = 536;
 pub const MSS_MINIMO: usize = 88;
 /// ACK inmediatos al empezar una conexión (para que el arranque lento no se frene por el ACK retrasado).
 const ACK_RAPIDOS: u32 = 16;
+/// Cada cuánto se vuelve a intentar subir el MTU del camino cuando quedó por
+/// debajo del de la interfaz (RFC 1191 6.3, RFC 8899 5.1.1).
+pub const REINTENTO_MTU: i64 = 10 * 60 * SEG;
 
 /// Los estados de RFC 9293.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +186,11 @@ pub struct Parametros {
     pub keepalive: Option<Keepalive>,
     /// Desplazamiento secreto de las marcas de tiempo de esta conexión.
     pub desplazamiento_marcas: u32,
+    /// Pedir ECN (RFC 3168) al abrir, o aceptarlo si el otro lo pide.
+    pub ecn: bool,
+    /// Descubrir el MTU del camino sin ICMP (RFC 4821/8899): agujeros negros y
+    /// sondas hacia arriba. `mtu` es el techo de la búsqueda.
+    pub sondeo_mtu: bool,
 }
 
 /// Una fotografía de la conexión para quien pregunta.
@@ -190,6 +221,24 @@ pub struct Vista {
     pub escala_recepcion: u8,
     pub sin_retraso: bool,
     pub keepalive: bool,
+    /// Se negoció ECN (RFC 3168).
+    pub ecn: bool,
+    /// Sondas de cola (TLP) enviadas.
+    pub tlp_enviados: u32,
+    /// Segmentos que RACK dio por perdidos (por tiempo, incluidas retransmisiones perdidas).
+    pub rack_perdidas: u32,
+    /// MTU del camino con que se arman los segmentos.
+    pub mtu_ruta: u32,
+    /// Sondas de MTU enviadas (PLPMTUD).
+    pub sondas_mtu: u32,
+}
+
+/// Una sonda de PLPMTUD en vuelo: el segmento `[ini, fin)` que prueba `mtu`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SondaMtu {
+    ini: u32,
+    fin: u32,
+    mtu: usize,
 }
 
 /// Una conexión TCP.
@@ -265,13 +314,63 @@ pub struct Tcb {
     en_recup: bool,
     por_rto: bool,
     recover: u32,
-    perdido_marca: u32,
-    rexmit_pos: u32,
     marcador: Marcador,
     prr_entregado: usize,
     prr_enviado: usize,
     recover_fs: usize,
     ultimo_envio: i64,
+    /// Una reducción de la ventana (pérdida, ECE o TLP) vale hasta que se
+    /// confirme lo que estaba en vuelo al hacerla: `snd_max` de entonces.
+    reducida_hasta: Option<u32>,
+
+    // --- Registro de lo enviado y pérdida por tiempo (RACK, TLP: RFC 8985) ---
+    registro: Registro,
+    /// Lo que entregó el último ACK (para RACK); se reusa en cada ACK.
+    entregados: Vec<Entregado>,
+    /// Rangos recién dados por perdidos (se reusa).
+    marcados: Vec<(u32, u32)>,
+    /// El RTO pide mandar el primer perdido aunque la ventana no deje (RFC 6298 5.4).
+    reenvio_forzado: bool,
+    /// `RACK.xmit_ts` y `RACK.end_seq`: el envío más reciente que ya llegó.
+    rack: Option<(i64, u32)>,
+    /// `RACK.rtt`: el RTT de ese envío.
+    rack_rtt: i64,
+    /// `RACK.fack`: lo más alto que llegó.
+    rack_fack: u32,
+    /// Se vio reordenamiento en esta conexión.
+    rack_reordenado: bool,
+    /// Multiplicador de la ventana de reordenamiento (crece con cada ronda con D-SACK).
+    rack_mult: u32,
+    /// Recuperaciones que faltan para volver el multiplicador a 1.
+    rack_persist: u32,
+    /// La ronda (hasta `snd_nxt` de entonces) en que ya se contó un D-SACK.
+    rack_ronda_dsack: Option<u32>,
+    /// La sonda de cola está pedida y sale en la próxima `salida`.
+    tlp_pendiente: bool,
+    /// `TLP.end_seq`: hay una sonda de cola sin resolver que cubre hasta aquí.
+    tlp_fin: Option<u32>,
+    /// Esa sonda fue una retransmisión (no datos nuevos).
+    tlp_reenvio: bool,
+
+    // --- ECN (RFC 3168) ---
+    ecn_pedir: bool,
+    /// El último SYN salió pidiendo ECN.
+    ecn_en_syn: bool,
+    ecn_ok: bool,
+    /// Llegó un CE: los ACK llevan ECE hasta que llegue un CWR.
+    ecn_eco: bool,
+    /// Hubo una reducción por ECE: el próximo dato nuevo lleva CWR.
+    ecn_cwr_pendiente: bool,
+
+    // --- PLPMTUD (RFC 4821, 8899) ---
+    sondeo_mtu: bool,
+    /// El MTU de la interfaz al crear la conexión: el techo de la búsqueda.
+    mtu_max: usize,
+    /// El MTU más grande que todavía puede funcionar (baja con cada sonda perdida o ICMP).
+    mtu_techo: usize,
+    sonda: Option<SondaMtu>,
+    /// El último MTU que el sondeo fijó, para el servicio.
+    mtu_aprendido: Option<usize>,
 
     // --- Temporizadores (instante absoluto en ns; 0 = apagado) ---
     t_rexmit: i64,
@@ -279,6 +378,12 @@ pub struct Tcb {
     t_ack: i64,
     t_keep: i64,
     t_fin: i64,
+    /// Temporizador de reordenamiento de RACK.
+    t_rack: i64,
+    /// Temporizador de la sonda de cola (PTO).
+    t_tlp: i64,
+    /// Volver a intentar subir el MTU.
+    t_mtu: i64,
     persist_n: u32,
     keep_sondas: u32,
 
@@ -312,6 +417,9 @@ pub struct Tcb {
     seg_retrans: u32,
     rtos: u32,
     recuperaciones: u32,
+    tlp_enviados: u32,
+    rack_perdidas: u32,
+    sondas_mtu: u32,
 }
 
 /// La escala de ventana que hace falta para anunciar `capacidad` bytes.
@@ -389,18 +497,44 @@ impl Tcb {
             en_recup: false,
             por_rto: false,
             recover: iss,
-            perdido_marca: iss,
-            rexmit_pos: iss,
             marcador: Marcador::nuevo(),
             prr_entregado: 0,
             prr_enviado: 0,
             recover_fs: 1,
             ultimo_envio: 0,
+            reducida_hasta: None,
+            registro: Registro::nuevo(),
+            entregados: Vec::new(),
+            marcados: Vec::new(),
+            reenvio_forzado: false,
+            rack: None,
+            rack_rtt: 0,
+            rack_fack: iss,
+            rack_reordenado: false,
+            rack_mult: 1,
+            rack_persist: rack::RACK_PERSISTENCIA,
+            rack_ronda_dsack: None,
+            tlp_pendiente: false,
+            tlp_fin: None,
+            tlp_reenvio: false,
+            ecn_pedir: p.ecn,
+            ecn_en_syn: false,
+            ecn_ok: false,
+            ecn_eco: false,
+            ecn_cwr_pendiente: false,
+            sondeo_mtu: p.sondeo_mtu,
+            mtu_max: p.mtu,
+            mtu_techo: p.mtu,
+            sonda: None,
+            mtu_aprendido: None,
             t_rexmit: 0,
             t_persist: 0,
             t_ack: 0,
             t_keep: 0,
             t_fin: 0,
+            t_rack: 0,
+            t_tlp: 0,
+            t_mtu: 0,
             persist_n: 0,
             keep_sondas: 0,
             syn_pendiente: false,
@@ -424,6 +558,9 @@ impl Tcb {
             seg_retrans: 0,
             rtos: 0,
             recuperaciones: 0,
+            tlp_enviados: 0,
+            rack_perdidas: 0,
+            sondas_mtu: 0,
         }
     }
 
@@ -498,8 +635,9 @@ impl Tcb {
         t.snd_wl1 = t.irs;
         t.snd_wl2 = t.snd_una;
         t.recover = iss;
-        t.perdido_marca = t.snd_una;
-        t.rexmit_pos = t.snd_una;
+        t.rack_fack = t.snd_una;
+        // La cookie no recuerda si el SYN pedía ECN: esta conexión va sin él.
+        t.ecn_pedir = false;
         t.ofrece_ws = opc.escala.is_some();
         t.ofrece_ts = opc.marca.is_some();
         t.ofrece_sack = opc.sack_permitido;
@@ -541,12 +679,21 @@ impl Tcb {
 
     /// El tamaño máximo de un segmento sin sus opciones (lo que cabe en el MTU del camino y lo que el otro acepta).
     pub fn mss_base(&self) -> usize {
-        self.mss_otro.min(self.mtu_ruta.saturating_sub(self.cabecera_ip + 20)).max(MSS_MINIMO)
+        self.mss_base_para(self.mtu_ruta)
+    }
+
+    fn mss_base_para(&self, mtu: usize) -> usize {
+        self.mss_otro.min(mtu.saturating_sub(self.cabecera_ip + 20)).max(MSS_MINIMO)
     }
 
     /// Cuántos bytes de datos lleva un segmento entero (descontadas las marcas de tiempo).
     pub fn mss_datos(&self) -> usize {
-        self.mss_base().saturating_sub(if self.ts_ok { largo_opciones_tcp(true, 0) } else { 0 }).max(32)
+        self.mss_datos_para(self.mtu_ruta)
+    }
+
+    /// Los bytes de datos de un segmento entero con un MTU dado.
+    fn mss_datos_para(&self, mtu: usize) -> usize {
+        self.mss_base_para(mtu).saturating_sub(if self.ts_ok { largo_opciones_tcp(true, 0) } else { 0 }).max(32)
     }
 
     fn ts_ahora(&self, ahora: i64) -> u32 {
@@ -582,6 +729,11 @@ impl Tcb {
         self.t_ack = 0;
         self.t_keep = 0;
         self.t_fin = 0;
+        self.t_rack = 0;
+        self.t_tlp = 0;
+        self.t_mtu = 0;
+        self.tlp_pendiente = false;
+        self.reenvio_forzado = false;
     }
 
     fn armar_keepalive(&mut self, ahora: i64) {
@@ -605,6 +757,9 @@ impl Tcb {
         self.env.shrink_to_fit();
         self.ooo.limpiar();
         self.marcador.limpiar();
+        self.registro.limpiar();
+        self.sonda = None;
+        self.tlp_fin = None;
     }
 
     fn actualizar_rtt(&mut self, r: i64) {
@@ -755,22 +910,8 @@ impl Tcb {
         self.env.clear();
         self.env.shrink_to(0);
         self.ooo.limpiar();
-    }
-
-    /// El camino admite menos que el MTU supuesto (ICMP «fragmentación necesaria»,
-    /// RFC 1191): baja el tamaño de segmento y manda de nuevo lo que estaba en
-    /// vuelo con el tamaño nuevo, sin tratarlo como congestión.
-    pub fn fijar_mtu(&mut self, mtu: usize) -> bool {
-        if mtu >= self.mtu_ruta || mtu < self.cabecera_ip + 20 + MSS_MINIMO {
-            return false;
-        }
-        self.mtu_ruta = mtu;
-        if self.snd_una != self.snd_max {
-            self.perdido_marca = self.snd_max;
-            self.rexmit_pos = self.snd_una;
-            self.rtt_tiempo = None;
-        }
-        true
+        self.registro.limpiar();
+        self.sonda = None;
     }
 
     /// ¿Un segmento ICMP de error que cita `seq` se refiere a algo que esta
@@ -866,12 +1007,21 @@ impl Tcb {
             escala_recepcion: self.rcv_ws,
             sin_retraso: self.sin_retraso,
             keepalive: self.keepalive.is_some(),
+            ecn: self.ecn_ok,
+            tlp_enviados: self.tlp_enviados,
+            rack_perdidas: self.rack_perdidas,
+            mtu_ruta: self.mtu_ruta.min(u32::MAX as usize) as u32,
+            sondas_mtu: self.sondas_mtu,
         }
     }
 
     /// El instante más próximo en que hay algo que hacer (0 = nada).
     pub fn proximo_plazo(&self) -> i64 {
-        [self.t_rexmit, self.t_persist, self.t_ack, self.t_keep, self.t_fin].into_iter().filter(|t| *t != 0).min().unwrap_or(0)
+        [self.t_rexmit, self.t_persist, self.t_ack, self.t_keep, self.t_fin, self.t_rack, self.t_tlp, self.t_mtu]
+            .into_iter()
+            .filter(|t| *t != 0)
+            .min()
+            .unwrap_or(0)
     }
 
     /// Cumple los temporizadores vencidos.
@@ -881,6 +1031,20 @@ impl Tcb {
             if self.ack_pend {
                 self.ack_ahora = true;
             }
+        }
+        // El de reordenamiento y la sonda de cola van antes que el RTO: si
+        // vencen juntos, lo que hacen evita el vencimiento (RFC 8985 7.2).
+        if self.t_rack != 0 && ahora >= self.t_rack {
+            self.t_rack = 0;
+            self.rack_reordenamiento_vencido(ahora);
+        }
+        if self.t_tlp != 0 && ahora >= self.t_tlp {
+            self.t_tlp = 0;
+            self.tlp_vencido(ahora);
+        }
+        if self.t_mtu != 0 && ahora >= self.t_mtu {
+            self.t_mtu = 0;
+            self.reintentar_mtu();
         }
         if self.t_rexmit != 0 && ahora >= self.t_rexmit {
             self.t_rexmit = 0;
@@ -936,6 +1100,10 @@ impl Tcb {
                 if self.snd_una == self.snd_max {
                     return;
                 }
+                // Una sonda de MTU que se perdió no es congestión (RFC 4821 7.6.2).
+                if self.sonda_vencida_por_rto(ahora) {
+                    return;
+                }
                 if self.retrans >= REINTENTOS_DATOS {
                     self.fallar(motivo::TIEMPO_AGOTADO, ev::ERROR);
                     return;
@@ -948,18 +1116,27 @@ impl Tcb {
                     let base = self.cwnd.min(self.en_vuelo().max(2 * mss) * 2);
                     self.ssthresh = self.cc.al_vencer(base, mss);
                 }
-                self.cwnd = mss;
                 self.en_recup = true;
                 self.por_rto = true;
                 self.recover = self.snd_max;
-                self.perdido_marca = self.snd_max;
-                self.rexmit_pos = self.snd_una;
+                self.reducida_hasta = Some(self.snd_max);
                 self.dupacks = 0;
+                self.tlp_fin = None;
+                self.tlp_pendiente = false;
+                self.t_tlp = 0;
+                self.t_rack = 0;
                 if self.retrans >= 2 {
                     // Dos vencimientos seguidos: lo marcado por SACK puede haberse
-                    // descartado del otro lado (RFC 2018 4.3); se vuelve a mandar todo.
+                    // descartado del otro lado (RFC 2018 8); se vuelve a mandar todo.
                     self.marcador.limpiar();
+                    self.registro.desmarcar_sacados();
                 }
+                // Dos vencimientos seguidos con segmentos grandes: puede ser un
+                // agujero negro de MTU (RFC 4821 7.7).
+                self.detectar_agujero_negro(ahora);
+                self.perdidos_por_rto(ahora);
+                self.cwnd = self.mss_datos();
+                self.reenvio_forzado = true;
                 self.rtt_tiempo = None;
                 self.t_rexmit = ahora + self.rto;
             }

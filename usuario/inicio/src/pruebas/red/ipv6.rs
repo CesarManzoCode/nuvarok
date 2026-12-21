@@ -38,7 +38,7 @@
 //! Nada de esto toca ningún disco. Lo que sale por las interfaces simuladas no llega a la red real.
 
 use super::*;
-use super::tcp::{comprobar, leer_exacto, leer_hasta_el_fin, llenar, tcp_visto, trama_tcp};
+use super::tcp::{comprobar, leer_exacto, llenar, tcp_visto, trama_tcp};
 
 use nv::tiempo::monotonico;
 use red::dns::{ErrorDns, PUERTO_DNS, Resolutor, TipoRegistro};
@@ -52,7 +52,7 @@ use red::trama6::{
     opcion_enlace, opcion_mtu, opcion_nd, opcion_prefijo, opcion_rdnss, opcion_ruta, prefijo_comun, proto6, recorrer_extensiones, registro_mld,
     solicitado_de, texto_ip6, tipo_icmp6, BUCLE6,
 };
-use red::{ConexionTcp, DirSocket, SocketIp};
+use red::{ConexionTcp, DirSocket};
 
 const LO: Ip4 = [127, 0, 0, 1];
 
@@ -288,7 +288,7 @@ impl Par {
 // --- La interfaz de pruebas de IPv6 --------------------------------------------------------------------------
 
 /// Una interfaz externa con su «otro lado».
-struct Esc6 {
+pub struct Esc6 {
     par: Par,
     id: u32,
     mac: Mac,
@@ -319,11 +319,6 @@ impl Esc6 {
     /// Espera una trama contestando a ND.
     fn esperar<T>(&self, ms: u64, que: &str, f: impl FnMut(&[u8]) -> Option<T>) -> Result<T, Falla> {
         self.par.esperar_con_nd(self.mac, &self.vecinos(), ms, que, f)
-    }
-
-    /// Manda al servicio desde el router.
-    fn desde_router(&self, origen: &Ip6, destino: &Ip6, siguiente: u8, carga: &[u8]) -> Result<(), Falla> {
-        self.par.enviar(&trama6(MAC_ROUTER6, self.mac, origen, destino, 60, siguiente, carga))
     }
 }
 
@@ -644,7 +639,7 @@ pub fn escenario_mut(esc: &mut Option<Esc6Publico>) -> Result<&mut Esc6, Falla> 
 // --- DAD con otro nodo -------------------------------------------------------------------------------------------------
 
 pub fn dad_repetida(p: &Prueba, detalle: &mut Vec<String>) -> R {
-    let mut e = registrar(p, "prueba6b", [0x02, 0x4e, 0x56, 0x00, 0x06, 0x02])?;
+    let e = registrar(p, "prueba6b", [0x02, 0x4e, 0x56, 0x00, 0x06, 0x02])?;
     r(e.par.ext.informar_enlace(true, 100, 2), "red: informar el enlace")?;
     let mut vistas: Vec<Ip6> = Vec::new();
     for intento in 0..3 {
@@ -1035,7 +1030,7 @@ pub fn udp_por_la_red(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
     // Con límite de frecuencia: una ráfaga de 120 se contesta a lo más con unos cuantos.
     e.par.vaciar();
     for k in 0..120u16 {
-        e.par.enviar(&trama_udp6(MAC_ROUTER6, e.mac, &REMOTO6, &temporal, 5000 + k, 5999, b"ráfaga"))?;
+        e.par.enviar(&trama_udp6(MAC_ROUTER6, e.mac, &REMOTO6, &temporal, 5000 + k, 5999, b"rafaga"))?;
     }
     let avisos = e.par.reunir(1500, |_| false).iter().filter_map(|t| icmp6_visto(t)).filter(|m| m.tipo == tipo_icmp6::DESTINO_INALCANZABLE).count();
     exigir(avisos > 0 && avisos < 100, || format!("120 datagramas sin socket se contestaron con {} avisos (debía haber límite de frecuencia)", avisos))?;
@@ -1068,6 +1063,7 @@ struct Corriente6 {
 impl Corriente6 {
     fn seg(&self, banderas: u8, carga: &[u8]) -> SegmentoTcp {
         SegmentoTcp {
+            ect: false,
             puerto_origen: self.puerto_par,
             puerto_destino: self.puerto_servicio,
             seq: self.seq_par,
@@ -1103,6 +1099,7 @@ fn conectar6(p: &Prueba, e: &Esc6, remoto: Ip6, puerto: u16, iss_par: u32) -> Re
         ack_par: syn.seq.wrapping_add(1),
     };
     let synack = SegmentoTcp {
+            ect: false,
         puerto_origen: puerto,
         puerto_destino: syn.puerto_origen,
         seq: iss_par,
@@ -1194,6 +1191,7 @@ pub fn tcp_por_la_red(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
     let puerto = escucha.puerto();
     let mut z = Corriente6 { ip_par: REMOTO6B, ip_servicio: global, mac_servicio: e.mac, puerto_par: 33000, puerto_servicio: puerto, seq_par: 0x1000, ack_par: 0 };
     let syn = SegmentoTcp {
+            ect: false,
         puerto_origen: 33000,
         puerto_destino: puerto,
         seq: 0x1000,
@@ -1354,6 +1352,7 @@ pub fn dns6(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut Vec<String>
     let espera = (monotonico() - t6) / 1_000_000;
     exigir(espera >= 2500 && espera <= 4500, || format!("el intento por IPv4 llegó {} ms después del de IPv6 y debía ser a los 3 s", espera))?;
     let synack = SegmentoTcp {
+            ect: false,
         puerto_origen: 8081,
         puerto_destino: syn4.puerto_origen,
         seq: 0x4000,
@@ -1733,13 +1732,4 @@ pub fn ejecutar(informe: &mut Informe, p: &Prueba) {
     drop(esc);
     // Se deja que el servicio note el retiro de las interfaces simuladas antes de seguir.
     hilo::dormir(Duracion::desde_ms(100));
-}
-
-// `comprobar`, `leer_hasta_el_fin` y `ConexionTcp::recibir` se usan en otras pruebas: aquí se importan las que sirven.
-#[allow(dead_code)]
-fn _usadas() {
-    let _ = leer_hasta_el_fin;
-    let _ = estado_tcp::ESTABLECIDA;
-    let _: Option<SocketIp> = None;
-    let _ = texto_ip6;
 }

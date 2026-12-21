@@ -209,7 +209,6 @@ pub struct Contadores6 {
     pub mld_tx: u32,
     pub mld_consultas: u32,
     pub errores_tx: u32,
-    pub errores_rx: u32,
     pub fragmentos_tx: u32,
     pub invalidos: u32,
     pub duplicadas: u32,
@@ -246,8 +245,6 @@ pub struct Estado6 {
     pub rs_enviados: u8,
     pub rs_proximo: i64,
     pub ra_visto: bool,
-    /// Cuándo se vuelve a sortear ReachableTime (RFC 4861 6.3.4).
-    pub alcanzable_sorteo: i64,
     pub mld: Mld6,
     pub dhcp: Dhcp6Estado,
     /// El usuario pidió DHCPv6 aunque el router no lo anuncie.
@@ -282,7 +279,6 @@ impl Estado6 {
             rs_enviados: 0,
             rs_proximo: 0,
             ra_visto: false,
-            alcanzable_sorteo: 0,
             mld: Mld6::default(),
             dhcp: Dhcp6Estado::nuevo(),
             forzar_dhcp6: false,
@@ -335,8 +331,6 @@ pub fn vence_en(ahora: i64, s: u32) -> i64 {
 pub struct PaqueteIp<'a> {
     pub origen: DirIp,
     pub destino: DirIp,
-    /// TTL o límite de saltos.
-    pub limite: u8,
     /// Los dos bits ECN del byte de tipo de servicio o clase de tráfico.
     pub ecn: u8,
     pub carga: &'a [u8],
@@ -445,6 +439,26 @@ impl Servicio {
             None => base,
         }
         .max(MTU_MINIMO6.min(base))
+    }
+
+    /// Recuerda el MTU de un camino tal como lo dejó el sondeo de TCP (puede
+    /// subir o bajar respecto de lo que se sabía; nunca por debajo de 1280).
+    pub fn recordar_mtu6(&mut self, destino: Ip6, mtu: usize) {
+        let mtu = mtu.max(MTU_MINIMO6);
+        let ahora = monotonico();
+        self.mtu_caminos6.retain(|e| e.expira > ahora);
+        match self.mtu_caminos6.iter_mut().find(|e| e.destino == destino) {
+            Some(e) => {
+                e.mtu = mtu;
+                e.expira = ahora + VIGENCIA_MTU6;
+            }
+            None => {
+                if self.mtu_caminos6.len() >= MAX_CAMINOS6 {
+                    self.mtu_caminos6.remove(0);
+                }
+                self.mtu_caminos6.push(EntradaMtu6 { destino, mtu, expira: ahora + VIGENCIA_MTU6 });
+            }
+        }
     }
 
     /// Apunta el MTU de un camino (RFC 8201): nunca baja de 1280 y solo si es menor que el que se sabía.
@@ -892,7 +906,7 @@ impl Servicio {
         original: &[u8],
     ) {
         let id_interfaz = self.interfaces[idx].id;
-        let paquete = PaqueteIp { origen: DirIp::V6(ip.origen), destino: DirIp::V6(ip.destino), limite: ip.limite, ecn: ip.ecn(), carga };
+        let paquete = PaqueteIp { origen: DirIp::V6(ip.origen), destino: DirIp::V6(ip.destino), ecn: ip.ecn(), carga };
         if tentativa && protocolo != proto6::ICMP6 {
             self.interfaces[idx].est.descartadas += 1;
             return;
