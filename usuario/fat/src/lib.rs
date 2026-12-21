@@ -10,11 +10,16 @@
 //! componentes `.` ni `..` (resolverlos es del árbol de nombres de encima).
 //! Los nombres se comparan sin distinguir mayúsculas, como en FAT; se busca
 //! tanto por nombre largo como por nombre corto.
+//!
+//! Además de esa API por rutas, `archivos` adapta el volumen a la interfaz
+//! `comun::archivos::SistemaArchivos` (por número de nodo) que usa el servicio
+//! `archivos`: `reconocer`, `montar` y `Volumen`.
 
 #![no_std]
 
 extern crate alloc;
 
+pub mod archivos;
 pub mod nombres;
 pub mod volumen;
 
@@ -24,6 +29,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use comun::bloques::{AparatoBloques, DiscoMemoria, ErrorBloques};
+pub use archivos::{NODO_RAIZ, Volumen, montar, reconocer};
 pub use volumen::{Geometria, TipoFat};
 
 /// Bits de atributo de una entrada.
