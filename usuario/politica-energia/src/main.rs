@@ -280,9 +280,23 @@ impl Servicio {
 
     // --- Eventos del núcleo -------------------------------------------------------------
 
-    /// Lee los eventos de energía (la lectura es además la conformidad con
-    /// una suspensión avisada) y actúa según la configuración.
+    /// Lee los eventos de energía y actúa según la configuración. El núcleo
+    /// cuenta como conformidad con una suspensión avisada la lectura que sigue
+    /// a la que trajo `SUSPENDIENDO`; el servicio no tiene aparato que dejar
+    /// quieto, así que esa segunda lectura se hace enseguida (la señal ya se
+    /// limpió con la primera y no volvería a despertar el ciclo).
     fn leer_eventos(&mut self) {
+        loop {
+            let mascara = self.leer_eventos_una_vez();
+            if mascara & evento_energia::SUSPENDIENDO == 0 {
+                return;
+            }
+        }
+    }
+
+    /// Una lectura de `EnergiaEventos` y lo que pide; devuelve la máscara
+    /// leída (0 si la lectura falló).
+    fn leer_eventos_una_vez(&mut self) -> u32 {
         let mascara = match self.energia.eventos_energia() {
             Ok(m) => m,
             Err(e) => {
@@ -296,7 +310,7 @@ impl Servicio {
                     e
                 );
                 self.evento = None;
-                return;
+                return 0;
             }
         };
         self.vivo.lecturas_eventos = self.vivo.lecturas_eventos.saturating_add(1);
@@ -307,7 +321,7 @@ impl Servicio {
         }
         let botones_inhibidos = self.inhibido(inhibe::BOTONES);
         if botones_inhibidos {
-            return;
+            return mascara;
         }
         let respetar_botones = self.config.botones_ignoran_inhibiciones == 0;
         if mascara & evento_energia::BOTON_ENCENDIDO != 0 {
@@ -320,6 +334,7 @@ impl Servicio {
             let respetar = self.config.tapa_ignora_inhibiciones == 0;
             let _ = self.ejecutar(self.config.accion_tapa, origen::TAPA, respetar);
         }
+        mascara
     }
 
     /// `Some(true)` si la tapa está cerrada según `_LID`; `None` si no se

@@ -142,8 +142,11 @@ respuesta (aceptada o el error); el final lo dice `hibernar`. La inhibición
 como antes (que no suspende en S4 por `EnergiaSuspender`).
 
 ### Eventos del núcleo
-Cada lectura de `EnergiaEventos` es además la conformidad del servicio con
-una suspensión que pidió otro. Con `inhibe::BOTONES` vivo, botones y tapa no
+El núcleo cuenta como conformidad del servicio con una suspensión que pidió
+otro la lectura de `EnergiaEventos` que sigue a la que trajo `SUSPENDIENDO`.
+Por eso, cuando una lectura trae `SUSPENDIENDO`, el servicio vuelve a leer
+enseguida (y atiende lo que traiga esa lectura): la primera ya limpió la señal
+y el ciclo no volvería a despertar para darla ([E-054](../errores/E-054.md)). Con `inhibe::BOTONES` vivo, botones y tapa no
 se atienden. Si no:
 - `BOTON_ENCENDIDO` → `ACCION_BOTON_ENCENDIDO`; `BOTON_REPOSO` →
   `ACCION_BOTON_REPOSO`; ambas respetan las inhibiciones salvo
@@ -211,8 +214,10 @@ un cliente vuelve con su error en la respuesta.
   servicio mientras su manija del evento esté abierta. Si el servicio muere,
   el núcleo vuelve a apagar en orden con el botón de encendido.
 - **Una suspensión que pide otro** espera la conformidad del servicio; el
-  servicio la da en su siguiente lectura de eventos, que hace en cuanto le
-  llega `SUSPENDIENDO`, salvo que esté ocupado en otra suspensión.
+  servicio la da con una segunda lectura en el mismo momento en que lee
+  `SUSPENDIENDO`, salvo que esté ocupado en otra suspensión. Leer una sola vez
+  no basta: la señal queda limpia y el núcleo vence su plazo de 5 s
+  ([E-054](../errores/E-054.md)).
 - **Hibernar no bloquea el ciclo**: `hibernar` responde al aceptar. Si
   `hibernar` está ocupado en otra hibernación, la respuesta tarda lo que
   tarde esa (hasta 60 s de plazo del cliente).
