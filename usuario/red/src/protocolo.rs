@@ -3,7 +3,7 @@
 //! y los sockets UDP. La forma en bytes de todo está aquí; la comparten el
 //! servicio y cada cliente (zona protegida de la declaración).
 //!
-//! # Tres tipos de canal
+//! # Cuatro tipos de canal
 //! 1. **Conexión con el servicio** (`CanalLlamar`, como el administrador de
 //!    aparatos): cada petición empieza con `Peticion` (16 bytes), sigue el
 //!    cuerpo de la operación y los bytes que haya (`operacion::*`); cada
@@ -13,6 +13,8 @@
 //!    «Protocolo de tramas»): cada mensaje empieza con `CabeceraTrama`.
 //! 3. **Canal de un socket UDP**: cada mensaje empieza con
 //!    `CabeceraDatagrama`.
+//! 4. **Canal de un socket TCP** (de una conexión o de un puerto que escucha):
+//!    cada mensaje empieza con `CabeceraTcp` (ver «Sockets TCP»).
 //!
 //! # Protocolo de tramas (interfaz externa)
 //! Otro programa (por ejemplo el manejador RNDIS del celular, en `usuario/usb`)
@@ -46,8 +48,34 @@
 //!   si sale bien. Si no se pudo enviar (sin enlace, sin dirección, sin
 //!   ruta…) vuelve un `tipo_datagrama::ERROR` (2) con el `motivo` en `valor` y el
 //!   destino en `direccion`/`puerto`.
-//! La carga de un datagrama mide a lo más `MAX_CARGA_UDP` bytes (cabe en una
-//! trama de 1500 sin fragmentar).
+//! La carga de un datagrama sin fragmentar mide a lo más `MAX_CARGA_UDP` bytes
+//! (cabe en una trama de 1500); hasta `MAX_CARGA_UDP_FRAGMENTADA` el servicio lo
+//! fragmenta al enviar y lo reensambla al recibir.
+//!
+//! # Sockets TCP
+//! - `ESCUCHAR_TCP` abre un puerto que escucha y devuelve (movido) el canal del
+//!   que escucha; `ACEPTAR_TCP` espera (sin bloquear al servicio: la respuesta
+//!   sale cuando hay una conexión o vence el plazo) y devuelve el canal de la
+//!   conexión; `CONECTAR_TCP` hace lo mismo para una conexión que sale.
+//! - **Canal de una conexión.** Del cliente al servicio, en orden: `DATOS`
+//!   (hasta `MAX_DATOS_TCP` bytes tras la cabecera), `CERRAR_ESCRITURA` (el
+//!   FIN sale cuando haya salido todo lo anterior), `CERRAR_LECTURA` (lo que
+//!   llegue se acepta y se descarta) y `ABORTAR` (RST y fin). Soltar el canal es
+//!   cerrar: lo escrito se entrega, se manda el FIN y la conexión termina sola
+//!   (con datos sin leer, RST). Del servicio al cliente: `DATOS`, `FIN` (el otro
+//!   cerró su envío; ya no habrá más datos), `RESET` o `ERROR` (`valor` = el
+//!   `motivo`) y `CERRADA` (la conexión terminó; ya no se mandará nada más).
+//! - **Contrapresión.** El servicio solo lee del canal cuando el búfer de envío
+//!   de la conexión tiene lugar para un mensaje entero, y solo saca datos del
+//!   búfer de recepción hacia el canal cuando este tiene lugar: si el cliente
+//!   es lento, la ventana de TCP se cierra y nada se pierde. Un cliente que
+//!   escribe a un canal lleno ve `DebeEsperar` y espera `ESCRIBIBLE`.
+//! - **Canal del que escucha.** Solo avisa: un `ENTRANTE` cuando hay una conexión
+//!   lista y no se había avisado (se vuelve a armar con cada `ACEPTAR_TCP` que
+//!   deja la cola vacía). Soltarlo cierra el puerto.
+//! - Las direcciones de los sockets (`DireccionSocket`) llevan la familia
+//!   (IPv4 o IPv6); el servicio todavía solo atiende IPv4 y contesta
+//!   `FAMILIA_NO_SOPORTADA` a la otra.
 
 use core::mem::size_of;
 
@@ -63,8 +91,14 @@ pub const NOMBRE_CANAL: &str = "red";
 /// aparatos (`papel::CANAL`).
 pub const NOMBRE_CANAL_ADMINISTRADOR: &str = "administrador";
 
-/// Carga UDP más larga: 1500 − 20 (IPv4) − 8 (UDP).
+/// Carga UDP más larga sin fragmentar: 1500 − 20 (IPv4) − 8 (UDP).
 pub const MAX_CARGA_UDP: usize = 1472;
+/// Carga UDP más larga con fragmentación: 65535 − 20 − 8.
+pub const MAX_CARGA_UDP_FRAGMENTADA: usize = 65507;
+/// Bytes de datos de un mensaje de un canal TCP como mucho.
+pub const MAX_DATOS_TCP: usize = 32768;
+/// Sockets TCP (conexiones y puertos que escuchan) como mucho.
+pub const MAX_SOCKETS_TCP: usize = 256;
 /// Interfaces como mucho (integradas y externas).
 pub const MAX_INTERFACES: usize = 16;
 /// Largo del nombre de una interfaz.
@@ -114,6 +148,25 @@ pub mod operacion {
     /// Respuesta: los 40 bytes de `biblioteca::energia::InformeEnergia` tras la
     /// `Respuesta`.
     pub const ENERGIA: u32 = 14;
+    /// Cuerpo `CuerpoEscucharTcp`. Respuesta: `a` = id del socket, `b` =
+    /// puerto; una manija de canal (movida): el canal del que escucha.
+    pub const ESCUCHAR_TCP: u32 = 15;
+    /// `socket` (el del que escucha) y `valor` = cuánto espera en milisegundos
+    /// (0 = no espera; `u32::MAX` = sin límite). La respuesta sale cuando hay
+    /// una conexión: `a` = id del socket de la conexión, cuerpo `InfoConexionTcp`
+    /// y una manija de canal (movida): el canal de la conexión.
+    pub const ACEPTAR_TCP: u32 = 16;
+    /// Cuerpo `CuerpoConectarTcp` y `valor` = cuánto espera en milisegundos
+    /// (0 = el que decide el servicio, 2 minutos; `u32::MAX` = sin límite). La
+    /// respuesta sale cuando la conexión se establece (igual que `ACEPTAR_TCP`) o
+    /// falla (`motivo::CONEXION_RECHAZADA`, `TIEMPO_AGOTADO`, `PLAZO_VENCIDO`…).
+    pub const CONECTAR_TCP: u32 = 17;
+    /// `socket`. Cuerpo de la respuesta: `InfoTcp`.
+    pub const ESTADO_TCP: u32 = 18;
+    /// `socket` y cuerpo `CuerpoOpcionTcp`.
+    pub const OPCION_TCP: u32 = 19;
+    /// `socket`: lo suelta (como soltar su canal) y espera a que quede libre.
+    pub const CERRAR_TCP: u32 = 20;
 }
 
 /// Motivos del servicio (`Respuesta::motivo`): dicen más que el `Error` del
@@ -146,6 +199,22 @@ pub mod motivo {
     pub const FALLO_DE_ENVIO: u32 = 12;
     /// Demasiadas interfaces, sockets o pings pendientes.
     pub const LIMITE: u32 = 13;
+    /// El otro lado rechazó la conexión (contestó RST al SYN).
+    pub const CONEXION_RECHAZADA: u32 = 14;
+    /// El otro lado reinició la conexión (RST).
+    pub const CONEXION_REINICIADA: u32 = 15;
+    /// La conexión no tuvo respuesta a tiempo (reintentos agotados o keepalive).
+    pub const TIEMPO_AGOTADO: u32 = 16;
+    /// La conexión ya terminó.
+    pub const CERRADA: u32 = 17;
+    /// El socket no está en un estado que admita la operación.
+    pub const ESTADO_INVALIDO: u32 = 18;
+    /// La familia de direcciones no está soportada todavía (IPv6).
+    pub const FAMILIA_NO_SOPORTADA: u32 = 19;
+    /// No hay puertos efímeros libres.
+    pub const SIN_PUERTOS: u32 = 20;
+    /// Venció el plazo de la espera (aceptar o conectar).
+    pub const PLAZO_VENCIDO: u32 = 21;
 }
 
 /// Tipos de `CabeceraTrama::tipo`.
@@ -167,6 +236,9 @@ pub mod tipo_interfaz {
     pub const INTEGRADA: u32 = 1;
     /// Entregada por otro programa por un canal de tramas.
     pub const EXTERNA: u32 = 2;
+    /// El bucle local (`lo`, 127.0.0.0/8): lo que se envía a una dirección
+    /// propia vuelve a la pila sin pasar por ningún aparato.
+    pub const BUCLE: u32 = 3;
 }
 
 /// Cómo tiene su dirección la interfaz (`InfoInterfaz::configuracion`).
@@ -205,6 +277,75 @@ pub mod evento {
     /// Cambió la dirección (`valor` = nueva dirección IPv4 en orden de red
     /// como u32; 0 si se quedó sin dirección).
     pub const DIRECCION: u32 = 4;
+}
+
+/// Familias de direcciones de `DireccionSocket`.
+pub mod familia {
+    /// Sin dirección.
+    pub const NINGUNA: u16 = 0;
+    pub const IPV4: u16 = 4;
+    pub const IPV6: u16 = 6;
+}
+
+/// Opciones de `CuerpoConectarTcp::opciones` y `CuerpoEscucharTcp::opciones`.
+pub mod opciones_tcp {
+    /// Sin Nagle: lo escrito sale sin esperar a juntar más.
+    pub const SIN_RETRASO: u32 = 1 << 0;
+    /// Sondas de keepalive con los valores por omisión (2 h, 75 s, 9 sondas).
+    pub const KEEPALIVE: u32 = 1 << 1;
+}
+
+/// Opciones de `CuerpoOpcionTcp::opcion`.
+pub mod opcion_tcp {
+    /// `a` = 1 quita Nagle, 0 lo pone.
+    pub const SIN_RETRASO: u32 = 1;
+    /// `a` = 1 activa, 0 quita; `b` = segundos de inactividad antes de la
+    /// primera sonda, `c` = segundos entre sondas, `d` = sondas sin respuesta
+    /// antes de dar la conexión por muerta (0 = los valores por omisión).
+    pub const KEEPALIVE: u32 = 2;
+    /// `a` = bytes del búfer de envío.
+    pub const BUFER_ENVIO: u32 = 3;
+    /// `a` = bytes del búfer de recepción.
+    pub const BUFER_RECEPCION: u32 = 4;
+}
+
+/// Tipos de `CabeceraTcp::tipo`.
+pub mod tipo_tcp {
+    /// En los dos sentidos: sigue la carga.
+    pub const DATOS: u16 = 1;
+    /// Del cliente: no enviará más (manda el FIN). Del servicio: el otro lado
+    /// cerró su envío.
+    pub const CERRAR_ESCRITURA: u16 = 2;
+    /// Del cliente: no leerá más.
+    pub const CERRAR_LECTURA: u16 = 3;
+    /// Del cliente: reiniciar la conexión.
+    pub const ABORTAR: u16 = 4;
+    /// Del servicio: el otro lado cerró su envío (mismo número que
+    /// `CERRAR_ESCRITURA`).
+    pub const FIN: u16 = 2;
+    /// Del servicio: el otro lado reinició la conexión (`valor` = `motivo`).
+    pub const RESET: u16 = 5;
+    /// Del servicio: la conexión falló (`valor` = `motivo`).
+    pub const ERROR: u16 = 6;
+    /// Del servicio: la conexión terminó.
+    pub const CERRADA: u16 = 7;
+    /// Del servicio, en el canal del que escucha: hay una conexión lista.
+    pub const ENTRANTE: u16 = 8;
+}
+
+/// Estados de `InfoTcp::estado` (los de RFC 9293).
+pub mod estado_tcp {
+    pub const CERRADO: u8 = 0;
+    pub const ESCUCHA: u8 = 1;
+    pub const SYN_ENVIADO: u8 = 2;
+    pub const SYN_RECIBIDO: u8 = 3;
+    pub const ESTABLECIDA: u8 = 4;
+    pub const FIN_ESPERA_1: u8 = 5;
+    pub const FIN_ESPERA_2: u8 = 6;
+    pub const ESPERA_CIERRE: u8 = 7;
+    pub const CERRANDO: u8 = 8;
+    pub const ULTIMO_ACK: u8 = 9;
+    pub const ESPERA_TIEMPO: u8 = 10;
 }
 
 /// Cabecera de una petición a la conexión con el servicio.
@@ -419,7 +560,143 @@ pub struct CabeceraDatagrama {
     pub valor: u32,
 }
 
+/// La dirección de un extremo de un socket, de cualquiera de las dos familias.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DireccionSocket {
+    /// `familia::*`.
+    pub familia: u16,
+    pub puerto: u16,
+    /// Ámbito de una dirección IPv6 local de enlace (0 si no aplica).
+    pub ambito: u32,
+    /// Una IPv4 va en los primeros 4 bytes.
+    pub direccion: [u8; 16],
+}
+
+impl DireccionSocket {
+    /// Una dirección IPv4 con puerto.
+    pub fn v4(ip: Ip4, puerto: u16) -> DireccionSocket {
+        let mut direccion = [0u8; 16];
+        direccion[..4].copy_from_slice(&ip);
+        DireccionSocket { familia: familia::IPV4, puerto, ambito: 0, direccion }
+    }
+
+    /// Sin dirección ni puerto (cualquiera).
+    pub fn ninguna() -> DireccionSocket {
+        DireccionSocket::default()
+    }
+
+    /// La dirección IPv4, si es de esa familia.
+    pub fn ip4(&self) -> Option<Ip4> {
+        (self.familia == familia::IPV4).then(|| [self.direccion[0], self.direccion[1], self.direccion[2], self.direccion[3]])
+    }
+}
+
+/// Cuerpo de `ESCUCHAR_TCP`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoEscucharTcp {
+    /// Dirección y puerto propios (dirección en 0 = cualquiera, puerto 0 =
+    /// uno libre).
+    pub local: DireccionSocket,
+    /// Conexiones que esperan ser aceptadas como mucho (0 = el valor por omisión, 128).
+    pub cola: u32,
+    /// `opciones_tcp::*` que heredan las conexiones aceptadas.
+    pub opciones: u32,
+}
+
+/// Cuerpo de `CONECTAR_TCP`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoConectarTcp {
+    pub remoto: DireccionSocket,
+    /// Dirección y puerto propios (todo en 0 = los elige el servicio).
+    pub local: DireccionSocket,
+    /// `opciones_tcp::*`.
+    pub opciones: u32,
+    pub _relleno: u32,
+}
+
+/// Los dos extremos de una conexión (cuerpo de la respuesta de `ACEPTAR_TCP` y
+/// `CONECTAR_TCP`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoConexionTcp {
+    pub local: DireccionSocket,
+    pub remoto: DireccionSocket,
+}
+
+/// Cuerpo de `OPCION_TCP`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoOpcionTcp {
+    /// `opcion_tcp::*`.
+    pub opcion: u32,
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+    pub d: u32,
+    pub _relleno: u32,
+}
+
+/// Cabecera de cada mensaje del canal de un socket TCP.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CabeceraTcp {
+    /// `tipo_tcp::*`.
+    pub tipo: u16,
+    pub _relleno: u16,
+    /// En `RESET` y `ERROR`: el `motivo`.
+    pub valor: u32,
+}
+
+/// Lo que se sabe de una conexión (cuerpo de la respuesta de `ESTADO_TCP`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoTcp {
+    pub local: DireccionSocket,
+    pub remoto: DireccionSocket,
+    /// `estado_tcp::*`.
+    pub estado: u8,
+    /// Bit 0: SACK; bit 1: marcas de tiempo; bit 2: sin retraso; bit 3: keepalive.
+    pub opciones: u8,
+    pub escala_envio: u8,
+    pub escala_recepcion: u8,
+    /// Bytes de datos de un segmento entero.
+    pub mss: u32,
+    /// Ventana de congestión y umbral de arranque lento, en bytes.
+    pub cwnd: u32,
+    pub ssthresh: u32,
+    /// RTT suavizado y su variación, en microsegundos.
+    pub srtt_us: u32,
+    pub rttvar_us: u32,
+    /// Tiempo de retransmisión, en milisegundos.
+    pub rto_ms: u32,
+    /// Ventana que anunció el otro lado y la que nosotros anunciamos.
+    pub ventana_envio: u32,
+    pub ventana_recepcion: u32,
+    /// Bytes enviados sin confirmar, y en el búfer de envío / de recepción.
+    pub en_vuelo: u32,
+    pub en_cola_envio: u32,
+    pub en_cola_recepcion: u32,
+    pub retransmitidos: u32,
+    pub vencimientos_rto: u32,
+    pub recuperaciones: u32,
+    pub _relleno: u32,
+    pub segmentos_rx: u64,
+    pub segmentos_tx: u64,
+    pub bytes_rx: u64,
+    pub bytes_tx: u64,
+}
+
 const _: () = {
+    assert!(size_of::<DireccionSocket>() == 24);
+    assert!(size_of::<CuerpoEscucharTcp>() == 32);
+    assert!(size_of::<CuerpoConectarTcp>() == 56);
+    assert!(size_of::<InfoConexionTcp>() == 48);
+    assert!(size_of::<CuerpoOpcionTcp>() == 24);
+    assert!(size_of::<CabeceraTcp>() == 8);
+    assert!(size_of::<InfoTcp>() == 144);
     assert!(size_of::<Peticion>() == 16);
     assert!(size_of::<Respuesta>() == 32);
     assert!(size_of::<CuerpoRegistrar>() == 24);
@@ -449,6 +726,13 @@ unsafe impl Plano for EntradaDns {}
 unsafe impl Plano for EventoRed {}
 unsafe impl Plano for CabeceraTrama {}
 unsafe impl Plano for CabeceraDatagrama {}
+unsafe impl Plano for DireccionSocket {}
+unsafe impl Plano for CuerpoEscucharTcp {}
+unsafe impl Plano for CuerpoConectarTcp {}
+unsafe impl Plano for InfoConexionTcp {}
+unsafe impl Plano for CuerpoOpcionTcp {}
+unsafe impl Plano for CabeceraTcp {}
+unsafe impl Plano for InfoTcp {}
 
 /// Copia `nombre` en un campo de largo fijo.
 pub fn poner_texto(campo: &mut [u8], nombre: &str) {
@@ -467,7 +751,12 @@ pub fn error_de_motivo(m: u32) -> Error {
         motivo::DATAGRAMA_GRANDE => Error::FueraDeRango,
         motivo::COLA_LLENA => Error::DebeEsperar,
         motivo::FALLO_DE_ENVIO => Error::Hardware,
-        motivo::LIMITE => Error::SinRecursos,
+        motivo::LIMITE | motivo::SIN_PUERTOS => Error::SinRecursos,
+        motivo::CONEXION_RECHAZADA => Error::NoEncontrado,
+        motivo::CONEXION_REINICIADA | motivo::CERRADA => Error::ParCerrado,
+        motivo::TIEMPO_AGOTADO | motivo::PLAZO_VENCIDO => Error::PlazoVencido,
+        motivo::ESTADO_INVALIDO => Error::EstadoIncorrecto,
+        motivo::FAMILIA_NO_SOPORTADA => Error::NoSoportado,
         _ => Error::Interno,
     }
 }

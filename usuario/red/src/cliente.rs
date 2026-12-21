@@ -1,6 +1,7 @@
 //! Cliente del servicio `red`: cada operación del protocolo como una función,
 //! sobre un canal con el servicio; más los tipos que usa quien le entrega una
-//! interfaz externa (`InterfazExterna`) y quien abre sockets UDP (`Socket`).
+//! interfaz externa (`InterfazExterna`), quien abre sockets UDP (`Socket`) y
+//! quien usa TCP (`EscuchaTcp`, `ConexionTcp`).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -10,15 +11,17 @@ use core::mem::size_of;
 use administrador::{bytes_de, fijar_texto, leer};
 use biblioteca as nv;
 use nv::canal::{Adjunto, Mensaje};
-use nv::interfaz::Instante;
+use nv::interfaz::{Instante, TipoObjeto, senales};
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error};
 
 use crate::protocolo::{
-    CabeceraDatagrama, CabeceraTrama, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar, EntradaDns, EntradaRuta,
-    EventoRed, InfoInterfaz, MAX_CARGA_UDP, Peticion, Respuesta, motivo, operacion, tipo_datagrama, tipo_trama,
+    CabeceraDatagrama, CabeceraTcp, CabeceraTrama, CuerpoConectarTcp, CuerpoEnviar, CuerpoEscucharTcp, CuerpoFijar, CuerpoOpcionTcp,
+    CuerpoPing, CuerpoRegistrar, DireccionSocket, EntradaDns, EntradaRuta, EventoRed, InfoConexionTcp, InfoInterfaz, InfoTcp,
+    MAX_CARGA_UDP_FRAGMENTADA, MAX_DATOS_TCP, Peticion, Respuesta, familia, motivo, opcion_tcp, operacion, tipo_datagrama, tipo_tcp,
+    tipo_trama,
 };
-use crate::trama::{Ip4, Mac};
+use crate::trama::{DirIp, Ip4, Mac};
 
 /// Por qué falló una operación: el motivo del servicio si lo hay, o el error
 /// del núcleo (del canal, de la memoria…).
@@ -50,6 +53,22 @@ pub enum ErrorRed {
     FalloDeEnvio,
     /// Demasiadas interfaces, sockets o pings pendientes.
     Limite,
+    /// El otro lado rechazó la conexión TCP (contestó RST al SYN).
+    ConexionRechazada,
+    /// El otro lado reinició la conexión TCP (RST).
+    ConexionReiniciada,
+    /// La conexión TCP no tuvo respuesta a tiempo (reintentos o keepalive).
+    TiempoAgotado,
+    /// La conexión TCP ya terminó.
+    Cerrada,
+    /// El socket no está en un estado que admita la operación.
+    EstadoInvalido,
+    /// La familia de direcciones (IPv6) todavía no la atiende el servicio.
+    FamiliaNoSoportada,
+    /// No hay puertos libres.
+    SinPuertos,
+    /// Venció el plazo de la espera (conectar o aceptar).
+    PlazoVencido,
     /// El servicio contestó algo que este cliente no entiende.
     Formato,
     /// Un motivo que esta versión del cliente no conoce.
@@ -73,6 +92,14 @@ impl ErrorRed {
             ErrorRed::ColaLlena => "ColaLlena",
             ErrorRed::FalloDeEnvio => "FalloDeEnvio",
             ErrorRed::Limite => "Limite",
+            ErrorRed::ConexionRechazada => "ConexionRechazada",
+            ErrorRed::ConexionReiniciada => "ConexionReiniciada",
+            ErrorRed::TiempoAgotado => "TiempoAgotado",
+            ErrorRed::Cerrada => "Cerrada",
+            ErrorRed::EstadoInvalido => "EstadoInvalido",
+            ErrorRed::FamiliaNoSoportada => "FamiliaNoSoportada",
+            ErrorRed::SinPuertos => "SinPuertos",
+            ErrorRed::PlazoVencido => "PlazoVencido",
             ErrorRed::Formato => "Formato",
             ErrorRed::Otro(_) => "Otro",
         }
@@ -94,6 +121,14 @@ impl ErrorRed {
             motivo::COLA_LLENA => ErrorRed::ColaLlena,
             motivo::FALLO_DE_ENVIO => ErrorRed::FalloDeEnvio,
             motivo::LIMITE => ErrorRed::Limite,
+            motivo::CONEXION_RECHAZADA => ErrorRed::ConexionRechazada,
+            motivo::CONEXION_REINICIADA => ErrorRed::ConexionReiniciada,
+            motivo::TIEMPO_AGOTADO => ErrorRed::TiempoAgotado,
+            motivo::CERRADA => ErrorRed::Cerrada,
+            motivo::ESTADO_INVALIDO => ErrorRed::EstadoInvalido,
+            motivo::FAMILIA_NO_SOPORTADA => ErrorRed::FamiliaNoSoportada,
+            motivo::SIN_PUERTOS => ErrorRed::SinPuertos,
+            motivo::PLAZO_VENCIDO => ErrorRed::PlazoVencido,
             otro => ErrorRed::Otro(otro),
         }
     }
@@ -287,7 +322,7 @@ impl Cliente {
     /// Envía un datagrama por el servicio y espera su resultado: a diferencia
     /// de `Socket::enviar_a`, dice por qué no salió.
     pub fn enviar_udp(&self, socket: &Socket, destino: Ip4, puerto: u16, datos: &[u8]) -> Result<(), ErrorRed> {
-        if datos.len() > MAX_CARGA_UDP {
+        if datos.len() > MAX_CARGA_UDP_FRAGMENTADA {
             return Err(ErrorRed::DatagramaGrande);
         }
         let p = Peticion { operacion: operacion::ENVIAR_UDP, socket: socket.id, ..Peticion::default() };
@@ -374,6 +409,109 @@ impl Cliente {
             lista.push(leer::<EntradaDns>(&cuerpo[desde..]).map_err(|_| ErrorRed::Formato)?);
         }
         Ok(lista)
+    }
+
+    // --- TCP ---------------------------------------------------------------------------------------
+
+    fn canal_de_respuesta(m: &mut Mensaje) -> Result<Canal, ErrorRed> {
+        let recibida = m.manijas.pop().ok_or(ErrorRed::Formato)?;
+        if recibida.tipo != Some(TipoObjeto::Canal) {
+            return Err(ErrorRed::Sistema(Error::TipoIncorrecto));
+        }
+        Ok(Canal::desde_manija(recibida.manija))
+    }
+
+    /// Abre un puerto TCP que escucha. `local.ip` en `0.0.0.0` = cualquier
+    /// dirección propia; `puerto` 0 = uno libre. `cola` = conexiones que
+    /// esperan ser aceptadas como mucho (0 = 128). `opciones` son
+    /// `protocolo::opciones_tcp::*` que heredan las conexiones aceptadas.
+    pub fn escuchar_tcp(&self, local: DirSocket, cola: u32, opciones: u32) -> Result<EscuchaTcp, ErrorRed> {
+        let cuerpo = CuerpoEscucharTcp { local: local.a_protocolo(), cola, opciones };
+        let p = Peticion { operacion: operacion::ESCUCHAR_TCP, ..Peticion::default() };
+        let (r, mut m) = self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        let canal = Self::canal_de_respuesta(&mut m)?;
+        let mut dir = local;
+        dir.puerto = r.b as u16;
+        Ok(EscuchaTcp { id: r.a as u32, local: dir, canal })
+    }
+
+    fn conexion_de_respuesta(r: &Respuesta, mut m: Mensaje) -> Result<ConexionTcp, ErrorRed> {
+        let canal = Self::canal_de_respuesta(&mut m)?;
+        let info = leer::<InfoConexionTcp>(m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?).map_err(|_| ErrorRed::Formato)?;
+        Ok(ConexionTcp {
+            id: r.a as u32,
+            canal,
+            local: DirSocket::desde_protocolo(&info.local).ok_or(ErrorRed::Formato)?,
+            remoto: DirSocket::desde_protocolo(&info.remoto).ok_or(ErrorRed::Formato)?,
+            pendiente: Vec::new(),
+            desde: 0,
+            fin: false,
+            terminal: None,
+        })
+    }
+
+    /// Acepta una conexión del puerto que escucha. `espera` = cuánto espera
+    /// una conexión (`Duracion::CERO` = solo si ya hay una, `Duracion::MAXIMA`
+    /// = sin límite). El servicio sigue atendiendo a todos mientras tanto.
+    pub fn aceptar(&self, escucha: &EscuchaTcp, espera: Duracion) -> Result<ConexionTcp, ErrorRed> {
+        let p = Peticion { operacion: operacion::ACEPTAR_TCP, socket: escucha.id, valor: plazo_ms(espera), ..Peticion::default() };
+        let (r, m) = self.llamar(&p, &[], None, espera)?;
+        Self::conexion_de_respuesta(&r, m)
+    }
+
+    /// Abre una conexión TCP a `remoto`. `local` (con todo en 0 si no importa)
+    /// fija dirección y puerto propios; `opciones` son `protocolo::opciones_tcp::*`.
+    /// Espera hasta `plazo` a que se establezca (`Duracion::CERO` = lo que decide el
+    /// servicio, 2 minutos; `Duracion::MAXIMA` = sin límite).
+    pub fn conectar_tcp(&self, remoto: DirSocket, local: Option<DirSocket>, opciones: u32, plazo: Duracion) -> Result<ConexionTcp, ErrorRed> {
+        let cuerpo = CuerpoConectarTcp {
+            remoto: remoto.a_protocolo(),
+            local: local.map_or_else(DireccionSocket::ninguna, |l| l.a_protocolo()),
+            opciones,
+            _relleno: 0,
+        };
+        let p = Peticion { operacion: operacion::CONECTAR_TCP, valor: if plazo == Duracion::CERO { 0 } else { plazo_ms(plazo).max(1) }, ..Peticion::default() };
+        let (r, m) = self.llamar(&p, bytes_de(&cuerpo), None, if plazo == Duracion::CERO { Duracion::desde_s(125) } else { plazo })?;
+        Self::conexion_de_respuesta(&r, m)
+    }
+
+    /// Lo que el servicio sabe de una conexión o de un puerto que escucha:
+    /// estado, direcciones, ventanas, RTT, retransmisiones, contadores.
+    pub fn estado_tcp(&self, id: u32) -> Result<InfoTcp, ErrorRed> {
+        let p = Peticion { operacion: operacion::ESTADO_TCP, socket: id, ..Peticion::default() };
+        let (_, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        leer::<InfoTcp>(m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?).map_err(|_| ErrorRed::Formato)
+    }
+
+    /// Cambia una opción de la conexión (`protocolo::opcion_tcp::*`).
+    pub fn opcion_tcp(&self, id: u32, opcion: u32, a: u32, b: u32, c: u32, d: u32) -> Result<(), ErrorRed> {
+        let cuerpo = CuerpoOpcionTcp { opcion, a, b, c, d, _relleno: 0 };
+        let p = Peticion { operacion: operacion::OPCION_TCP, socket: id, ..Peticion::default() };
+        self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        Ok(())
+    }
+
+    /// Quita o pone Nagle en la conexión.
+    pub fn sin_retraso(&self, conexion: &ConexionTcp, activo: bool) -> Result<(), ErrorRed> {
+        self.opcion_tcp(conexion.id, opcion_tcp::SIN_RETRASO, u32::from(activo), 0, 0, 0)
+    }
+
+    /// Activa o quita el keepalive (`0` en un valor = el de omisión: 2 h, 75 s, 9 sondas).
+    pub fn keepalive(&self, conexion: &ConexionTcp, activo: bool, inactivo_s: u32, intervalo_s: u32, sondas: u32) -> Result<(), ErrorRed> {
+        self.opcion_tcp(conexion.id, opcion_tcp::KEEPALIVE, u32::from(activo), inactivo_s, intervalo_s, sondas)
+    }
+
+    /// Cierra la conexión: lo escrito se entrega, se manda el FIN y termina sola.
+    /// Devuelve cuando el servicio ya tomó todo lo que se había escrito.
+    pub fn cerrar_tcp(&self, conexion: ConexionTcp) -> Result<(), ErrorRed> {
+        self.simple(operacion::CERRAR_TCP, 0, conexion.id, 0)?;
+        Ok(())
+    }
+
+    /// Cierra el puerto que escucha; lo que no se aceptó se reinicia.
+    pub fn cerrar_escucha(&self, escucha: EscuchaTcp) -> Result<(), ErrorRed> {
+        self.simple(operacion::CERRAR_TCP, 0, escucha.id, 0)?;
+        Ok(())
     }
 
     /// Se suscribe a los avisos de cambios (interfaces, enlace, direcciones).
@@ -483,7 +621,7 @@ impl Socket {
 
     /// Como `enviar_a`, forzando la interfaz (`0` = por ruta).
     pub fn enviar_por(&self, interfaz: u16, destino: Ip4, puerto: u16, datos: &[u8]) -> Result<(), ErrorRed> {
-        if datos.len() > MAX_CARGA_UDP {
+        if datos.len() > MAX_CARGA_UDP_FRAGMENTADA {
             return Err(ErrorRed::DatagramaGrande);
         }
         let cabecera = CabeceraDatagrama {
@@ -571,5 +709,279 @@ impl InterfazExterna {
                 return Ok(t);
             }
         }
+    }
+}
+
+// --- Direcciones y sockets TCP -------------------------------------------------------------------
+
+/// Los milisegundos de una espera para el protocolo (`u32::MAX` = sin límite).
+fn plazo_ms(d: Duracion) -> u32 {
+    if d == Duracion::MAXIMA { u32::MAX } else { d.como_ms().min(u64::from(u32::MAX - 1)) as u32 }
+}
+
+/// Dirección y puerto de un extremo de un socket, de cualquiera de las dos familias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirSocket {
+    pub ip: DirIp,
+    pub puerto: u16,
+}
+
+impl DirSocket {
+    pub fn v4(ip: Ip4, puerto: u16) -> DirSocket {
+        DirSocket { ip: DirIp::V4(ip), puerto }
+    }
+
+    /// Cualquier dirección propia y un puerto libre.
+    pub fn cualquiera() -> DirSocket {
+        DirSocket::v4([0; 4], 0)
+    }
+
+    pub fn a_protocolo(&self) -> DireccionSocket {
+        match self.ip {
+            DirIp::V4(a) => DireccionSocket::v4(a, self.puerto),
+            DirIp::V6(a) => DireccionSocket { familia: familia::IPV6, puerto: self.puerto, ambito: 0, direccion: a },
+        }
+    }
+
+    pub fn desde_protocolo(d: &DireccionSocket) -> Option<DirSocket> {
+        match d.familia {
+            familia::IPV4 => Some(DirSocket { ip: DirIp::V4(d.ip4()?), puerto: d.puerto }),
+            familia::IPV6 => Some(DirSocket { ip: DirIp::V6(d.direccion), puerto: d.puerto }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for DirSocket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.ip {
+            DirIp::V4(a) => write!(f, "{}:{}", texto_ip(&a), self.puerto),
+            DirIp::V6(a) => {
+                f.write_str("[")?;
+                for (k, par) in a.chunks(2).enumerate() {
+                    if k > 0 {
+                        f.write_str(":")?;
+                    }
+                    write!(f, "{:x}", u16::from_be_bytes([par[0], par[1]]))?;
+                }
+                write!(f, "]:{}", self.puerto)
+            }
+        }
+    }
+}
+
+/// Un puerto TCP que escucha. Soltarlo lo cierra; `Cliente::cerrar_escucha` lo
+/// cierra y espera a que quede libre.
+#[derive(Debug)]
+pub struct EscuchaTcp {
+    id: u32,
+    local: DirSocket,
+    canal: Canal,
+}
+
+impl EscuchaTcp {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// La dirección y el puerto en que escucha (con el puerto elegido si se pidió 0).
+    pub fn local(&self) -> DirSocket {
+        self.local
+    }
+
+    pub fn puerto(&self) -> u16 {
+        self.local.puerto
+    }
+
+    /// El canal (para esperarlo junto con otras cosas en un puerto: es `LEGIBLE`
+    /// cuando el servicio avisa que hay una conexión lista).
+    pub fn canal(&self) -> &Canal {
+        &self.canal
+    }
+
+    /// Espera el aviso de que hay una conexión por aceptar (hasta el plazo,
+    /// instante monotónico absoluto). Después se la toma con `Cliente::aceptar`.
+    pub fn esperar_aviso(&self, plazo: Instante) -> Result<(), ErrorRed> {
+        loop {
+            let m = self.canal.esperar_mensaje(plazo)?;
+            if leer::<CabeceraTcp>(&m.datos).is_ok_and(|c| c.tipo == tipo_tcp::ENTRANTE) {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Una conexión TCP: el canal de datos que entrega el servicio. Soltarla la
+/// cierra (lo escrito se entrega, se manda el FIN y termina sola; con datos sin
+/// leer se reinicia); `Cliente::cerrar_tcp` además espera a que el servicio lo
+/// haya tomado.
+///
+/// El servicio mueve los datos por el canal sin perder nada: si quien lee es
+/// lento, la ventana de TCP se cierra y el otro lado deja de enviar; si quien
+/// escribe es más rápido que la red, `enviar` espera a que haya lugar. Los
+/// errores de la conexión (reinicio, tiempo agotado) llegan por `recibir`, no por
+/// `enviar`; `Cliente::estado_tcp` dice cómo va.
+#[derive(Debug)]
+pub struct ConexionTcp {
+    id: u32,
+    canal: Canal,
+    local: DirSocket,
+    remoto: DirSocket,
+    /// Lo que llegó y todavía no se entregó a quien lee, y por dónde va.
+    pendiente: Vec<u8>,
+    desde: usize,
+    /// El otro lado cerró su envío: ya no habrá más datos.
+    fin: bool,
+    /// Por qué terminó la conexión, si ya se supo.
+    terminal: Option<ErrorRed>,
+}
+
+impl ConexionTcp {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn local(&self) -> DirSocket {
+        self.local
+    }
+
+    pub fn remoto(&self) -> DirSocket {
+        self.remoto
+    }
+
+    /// El canal de datos (para esperarlo junto con otras cosas en un puerto).
+    pub fn canal(&self) -> &Canal {
+        &self.canal
+    }
+
+    /// Anota un mensaje del servicio.
+    fn anotar(&mut self, m: Mensaje) -> Result<(), ErrorRed> {
+        let cab = leer::<CabeceraTcp>(&m.datos).map_err(|_| ErrorRed::Formato)?;
+        match cab.tipo {
+            tipo_tcp::DATOS => {
+                self.pendiente = m.datos[size_of::<CabeceraTcp>()..].to_vec();
+                self.desde = 0;
+            }
+            tipo_tcp::FIN => self.fin = true,
+            tipo_tcp::RESET => self.terminal = Some(ErrorRed::ConexionReiniciada),
+            tipo_tcp::ERROR => self.terminal = Some(ErrorRed::desde_motivo(cab.valor)),
+            tipo_tcp::CERRADA => {
+                if !self.fin && self.terminal.is_none() {
+                    self.terminal = Some(ErrorRed::Cerrada);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn tomar(&mut self, destino: &mut [u8], plazo: Option<Instante>) -> Result<usize, ErrorRed> {
+        loop {
+            if self.desde < self.pendiente.len() {
+                let n = destino.len().min(self.pendiente.len() - self.desde);
+                destino[..n].copy_from_slice(&self.pendiente[self.desde..self.desde + n]);
+                self.desde += n;
+                if self.desde == self.pendiente.len() {
+                    self.pendiente = Vec::new();
+                    self.desde = 0;
+                }
+                return Ok(n);
+            }
+            if let Some(e) = self.terminal {
+                return Err(e);
+            }
+            if self.fin {
+                return Ok(0);
+            }
+            if destino.is_empty() {
+                return Ok(0);
+            }
+            let m = match plazo {
+                Some(p) => self.canal.esperar_mensaje(p)?,
+                None => self.canal.leer()?,
+            };
+            self.anotar(m)?;
+        }
+    }
+
+    /// Espera datos hasta el plazo (instante monotónico absoluto) y copia hasta
+    /// `destino.len()`. `Ok(0)` = el otro lado cerró su envío (fin de datos).
+    /// Un reinicio o un fallo de la conexión salen como `Err` después de los
+    /// datos que ya habían llegado.
+    pub fn recibir(&mut self, destino: &mut [u8], plazo: Instante) -> Result<usize, ErrorRed> {
+        self.tomar(destino, Some(plazo))
+    }
+
+    /// Como `recibir` sin esperar: `Sistema(DebeEsperar)` si no hay nada todavía.
+    pub fn leer(&mut self, destino: &mut [u8]) -> Result<usize, ErrorRed> {
+        self.tomar(destino, None)
+    }
+
+    fn escribir_mensaje(&self, tipo: u16, datos: &[u8], plazo: Instante) -> Result<(), ErrorRed> {
+        let cab = CabeceraTcp { tipo, _relleno: 0, valor: 0 };
+        let mut msg = Vec::with_capacity(size_of::<CabeceraTcp>() + datos.len());
+        msg.extend_from_slice(bytes_de(&cab));
+        msg.extend_from_slice(datos);
+        loop {
+            match self.canal.escribir(&msg) {
+                Ok(()) => return Ok(()),
+                Err(Error::DebeEsperar) => {
+                    let observadas = self.canal.esperar(senales::ESCRIBIBLE | senales::PAR_CERRADO, plazo)?;
+                    if observadas & senales::ESCRIBIBLE == 0 && observadas & senales::PAR_CERRADO != 0 {
+                        return Err(ErrorRed::Sistema(Error::ParCerrado));
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// Envía los datos esperando hasta el plazo a que haya lugar. Devuelve cuántos
+    /// bytes se entregaron al servicio (todos, salvo que venciera el plazo a la
+    /// mitad: entonces los que alcanzaron; si no alcanzó ninguno, `PlazoVencido`).
+    pub fn enviar(&mut self, datos: &[u8], plazo: Instante) -> Result<usize, ErrorRed> {
+        if let Some(e) = self.terminal {
+            return Err(e);
+        }
+        let mut enviado = 0;
+        while enviado < datos.len() {
+            let trozo = &datos[enviado..(enviado + MAX_DATOS_TCP).min(datos.len())];
+            match self.escribir_mensaje(tipo_tcp::DATOS, trozo, plazo) {
+                Ok(()) => enviado += trozo.len(),
+                Err(ErrorRed::Sistema(Error::PlazoVencido)) if enviado > 0 => return Ok(enviado),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(enviado)
+    }
+
+    /// Envía todo o falla: espera hasta el plazo.
+    pub fn enviar_todo(&mut self, datos: &[u8], plazo: Instante) -> Result<(), ErrorRed> {
+        let mut hecho = 0;
+        while hecho < datos.len() {
+            let n = self.enviar(&datos[hecho..], plazo)?;
+            hecho += n;
+            if hecho < datos.len() && n == 0 {
+                return Err(ErrorRed::Sistema(Error::PlazoVencido));
+            }
+        }
+        Ok(())
+    }
+
+    /// No se enviará más: el FIN sale cuando haya salido lo escrito. Se puede seguir leyendo.
+    pub fn cerrar_escritura(&mut self, plazo: Instante) -> Result<(), ErrorRed> {
+        self.escribir_mensaje(tipo_tcp::CERRAR_ESCRITURA, &[], plazo)
+    }
+
+    /// No se leerá más: lo que llegue se acepta y se descarta.
+    pub fn cerrar_lectura(&mut self, plazo: Instante) -> Result<(), ErrorRed> {
+        self.pendiente = Vec::new();
+        self.desde = 0;
+        self.escribir_mensaje(tipo_tcp::CERRAR_LECTURA, &[], plazo)
+    }
+
+    /// Reinicia la conexión (RST) y la termina de golpe.
+    pub fn abortar(&mut self, plazo: Instante) -> Result<(), ErrorRed> {
+        self.escribir_mensaje(tipo_tcp::ABORTAR, &[], plazo)
     }
 }

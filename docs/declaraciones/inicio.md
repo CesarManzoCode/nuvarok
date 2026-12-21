@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045, E-047, E-048, E-041, E-044]
+errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -280,7 +280,16 @@ por el código de salida del hijo.
   enlace) y después registra una interfaz externa simulada y hace de la red
   de enfrente por su canal de tramas: DHCP completo, ARP, ping en los dos
   sentidos, sockets UDP, dirección fija, caída y regreso del enlace, retiro
-  (detalle en la declaración [red](red.md)); comprueba que el servicio está
+  (detalle en la declaración [red](red.md)); prueba el **bucle local** (UDP,
+  datagramas fragmentados, ping), el **TCP por el bucle** (6 MiB y 2 MiB con
+  el contenido comprobado, cierre ordenado, rechazo, plazo de aceptar, cierre
+  a medias, RST, opciones, varias conexiones), el **TCP contra el par
+  simulado** (opciones del SYN, retransmisión, MTU por ICMP, RST de RFC 5961,
+  reintento del SYN, cierre), el **SYN flood con cookies**, la **fragmentación
+  y el reensamblado** de IPv4 y, con enlace y dirección en la Ethernet real,
+  una **consulta DNS** al servidor que dio el DHCP y una **conexión TCP a su
+  puerto 53** (sin enlace o sin servidor DNS se muestra como no soportado;
+  [I-032](../investigacion/externa/I-032.md)); comprueba que el servicio está
   suscrito a los eventos de energía (`ENERGIA`, `suscrito` = 1) y muestra sus
   contadores, sin dormir la máquina. Ninguna trama simulada sale a la red
   real. El servicio queda corriendo.

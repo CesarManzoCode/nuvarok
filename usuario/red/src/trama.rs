@@ -1,5 +1,5 @@
-//! Formatos de la red tal como van por el cable: Ethernet, ARP, IPv4, ICMP,
-//! UDP y DHCP. Son funciones puras sobre bytes: no tocan aparatos ni
+//! Formatos de la red tal como van por el cable: Ethernet, ARP, IPv4 (con sus
+//! fragmentos), ICMP, UDP, TCP y DHCP. Son funciones puras sobre bytes: no tocan aparatos ni
 //! llamadas, así que las usan igual el servicio (la pila) y quien necesite
 //! armar o leer tramas por su cuenta (por ejemplo el programa que maneja una
 //! interfaz externa, o las pruebas de `inicio`, que hacen de la otra punta).
@@ -16,6 +16,47 @@ use alloc::vec::Vec;
 pub type Mac = [u8; 6];
 /// Dirección IPv4.
 pub type Ip4 = [u8; 4];
+/// Dirección IPv6 (la pila todavía no la usa; los sockets y TCP ya la prevén).
+pub type Ip6 = [u8; 16];
+
+/// Una dirección IP de cualquiera de las dos familias. TCP, los sockets y el
+/// cliente identifican a los extremos con esto para que sumar IPv6 no obligue
+/// a rehacerlos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirIp {
+    V4(Ip4),
+    V6(Ip6),
+}
+
+impl DirIp {
+    /// La dirección IPv4, si lo es.
+    pub fn v4(&self) -> Option<Ip4> {
+        match self {
+            DirIp::V4(a) => Some(*a),
+            DirIp::V6(_) => None,
+        }
+    }
+
+    /// Los 16 bytes de la dirección (una IPv4 va en los primeros 4, el resto en 0).
+    pub fn bytes16(&self) -> [u8; 16] {
+        match self {
+            DirIp::V4(a) => {
+                let mut b = [0u8; 16];
+                b[..4].copy_from_slice(a);
+                b
+            }
+            DirIp::V6(a) => *a,
+        }
+    }
+
+    /// Cuántos bytes mide la cabecera IP de esta familia (sin opciones).
+    pub fn cabecera_ip(&self) -> usize {
+        match self {
+            DirIp::V4(_) => 20,
+            DirIp::V6(_) => 40,
+        }
+    }
+}
 
 /// Dirección de difusión de Ethernet.
 pub const MAC_DIFUSION: Mac = [0xff; 6];
@@ -42,6 +83,7 @@ pub mod tipo_ethernet {
 /// Protocolos de IPv4.
 pub mod protocolo_ip {
     pub const ICMP: u8 = 1;
+    pub const TCP: u8 = 6;
     pub const UDP: u8 = 17;
 }
 
@@ -57,6 +99,18 @@ pub mod tipo_icmp {
     pub const DESTINO_INALCANZABLE: u8 = 3;
     pub const SOLICITUD_ECO: u8 = 8;
     pub const TIEMPO_EXCEDIDO: u8 = 11;
+}
+
+/// Códigos del ICMP «destino inalcanzable» (tipo 3).
+pub mod codigo_inalcanzable {
+    pub const RED: u8 = 0;
+    pub const ANFITRION: u8 = 1;
+    pub const PROTOCOLO: u8 = 2;
+    pub const PUERTO: u8 = 3;
+    /// Hace falta fragmentar y el paquete tiene «no fragmentar» (RFC 1191); en
+    /// los 2 últimos bytes del «resto» va el MTU del siguiente salto.
+    pub const FRAGMENTACION: u8 = 4;
+    pub const RUTA_DE_ORIGEN: u8 = 5;
 }
 
 // --- Suma de comprobación -----------------------------------------------------------------
@@ -202,9 +256,14 @@ pub struct Ipv4<'a> {
     pub protocolo: u8,
     pub ttl: u8,
     pub identificacion: u16,
-    /// Es un fragmento (más fragmentos o desplazamiento distinto de 0): la
-    /// pila no reensambla.
+    /// Es un fragmento (más fragmentos o desplazamiento distinto de 0).
     pub fragmentado: bool,
+    /// Bit «no fragmentar».
+    pub no_fragmentar: bool,
+    /// Bit «más fragmentos».
+    pub mas_fragmentos: bool,
+    /// Dónde empieza este fragmento dentro del datagrama, en bytes.
+    pub desplazamiento: usize,
     pub carga: &'a [u8],
 }
 
@@ -227,6 +286,25 @@ pub fn leer_ipv4(carga: &[u8]) -> Result<Ipv4<'_>, &'static str> {
     if comprobacion(&carga[..cabecera]) != 0 {
         return Err("suma de comprobación de la cabecera IPv4 incorrecta");
     }
+    // Opciones: se saltan, salvo la ruta de origen (LSRR y SSRR), que deja a
+    // quien envía elegir el camino y no se acepta (RFC 7126).
+    let mut k = 20;
+    while k < cabecera {
+        match carga[k] {
+            0 => break,
+            1 => k += 1,
+            tipo => {
+                let largo = usize::from(*carga.get(k + 1).ok_or("opción IPv4 cortada")?);
+                if largo < 2 || k + largo > cabecera {
+                    return Err("opción IPv4 mal formada");
+                }
+                if tipo == 131 || tipo == 137 {
+                    return Err("paquete IPv4 con ruta de origen");
+                }
+                k += largo;
+            }
+        }
+    }
     let mut origen = [0u8; 4];
     let mut destino = [0u8; 4];
     origen.copy_from_slice(&carga[12..16]);
@@ -239,19 +317,40 @@ pub fn leer_ipv4(carga: &[u8]) -> Result<Ipv4<'_>, &'static str> {
         ttl: carga[8],
         identificacion: u16::from_be_bytes([carga[4], carga[5]]),
         fragmentado: fragmento & 0x3fff != 0,
+        no_fragmentar: fragmento & 0x4000 != 0,
+        mas_fragmentos: fragmento & 0x2000 != 0,
+        desplazamiento: usize::from(fragmento & 0x1fff) * 8,
         carga: &carga[cabecera..total],
     })
 }
 
 /// Arma un paquete IPv4 sin opciones y con «no fragmentar».
 pub fn construir_ipv4(origen: &Ip4, destino: &Ip4, protocolo: u8, ttl: u8, identificacion: u16, carga: &[u8]) -> Vec<u8> {
+    construir_ipv4_fragmento(origen, destino, protocolo, ttl, identificacion, true, false, 0, carga)
+}
+
+/// Arma un paquete IPv4 (o un fragmento de uno): `no_fragmentar` y
+/// `mas_fragmentos` son los bits de la cabecera y `desplazamiento` va en
+/// unidades de 8 bytes (RFC 791).
+pub fn construir_ipv4_fragmento(
+    origen: &Ip4,
+    destino: &Ip4,
+    protocolo: u8,
+    ttl: u8,
+    identificacion: u16,
+    no_fragmentar: bool,
+    mas_fragmentos: bool,
+    desplazamiento: u16,
+    carga: &[u8],
+) -> Vec<u8> {
     let total = 20 + carga.len();
     let mut p = Vec::with_capacity(total);
     p.push(0x45);
     p.push(0);
     p.extend_from_slice(&(total as u16).to_be_bytes());
     p.extend_from_slice(&identificacion.to_be_bytes());
-    p.extend_from_slice(&0x4000u16.to_be_bytes());
+    let banderas = (if no_fragmentar { 0x4000u16 } else { 0 }) | (if mas_fragmentos { 0x2000 } else { 0 }) | (desplazamiento & 0x1fff);
+    p.extend_from_slice(&banderas.to_be_bytes());
     p.push(ttl);
     p.push(protocolo);
     p.extend_from_slice(&[0, 0]);
@@ -563,4 +662,222 @@ pub fn construir_dhcp(m: &MensajeDhcp) -> Vec<u8> {
         b.resize(300, 0);
     }
     b
+}
+
+// --- TCP ----------------------------------------------------------------------------------
+
+/// Banderas de la cabecera TCP.
+pub mod banderas_tcp {
+    pub const FIN: u8 = 0x01;
+    pub const SYN: u8 = 0x02;
+    pub const RST: u8 = 0x04;
+    pub const PSH: u8 = 0x08;
+    pub const ACK: u8 = 0x10;
+    pub const URG: u8 = 0x20;
+}
+
+/// Las opciones de TCP que la pila entiende (RFC 9293, 7323 y 2018).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpcionesTcp {
+    /// MSS (tipo 2).
+    pub mss: Option<u16>,
+    /// Escala de ventana (tipo 3), ya acotada a 14 (RFC 7323).
+    pub escala: Option<u8>,
+    /// SACK permitido (tipo 4).
+    pub sack_permitido: bool,
+    /// Marca de tiempo (tipo 8): valor propio del que envía y eco.
+    pub marca: Option<(u32, u32)>,
+    /// Bloques SACK (tipo 5): `[inicio, fin)`; hasta 4.
+    pub sack: [(u32, u32); 4],
+    pub n_sack: u8,
+}
+
+/// Un segmento TCP leído.
+#[derive(Clone, Copy, Debug)]
+pub struct Tcp<'a> {
+    pub puerto_origen: u16,
+    pub puerto_destino: u16,
+    pub seq: u32,
+    pub ack: u32,
+    pub banderas: u8,
+    pub ventana: u16,
+    pub urgente: u16,
+    pub opciones: OpcionesTcp,
+    pub carga: &'a [u8],
+}
+
+/// La suma de la pseudocabecera IPv4 para un segmento TCP o UDP de `largo` bytes.
+pub fn suma_pseudocabecera_ip4(origen: &Ip4, destino: &Ip4, protocolo: u8, largo: usize) -> u32 {
+    let mut s = suma_palabras(origen, 0);
+    s = suma_palabras(destino, s);
+    s = s.wrapping_add(u32::from(protocolo));
+    s.wrapping_add(largo as u32)
+}
+
+fn leer_opciones_tcp(op: &[u8]) -> Result<OpcionesTcp, &'static str> {
+    let mut o = OpcionesTcp::default();
+    let mut i = 0;
+    while i < op.len() {
+        match op[i] {
+            0 => break,
+            1 => i += 1,
+            tipo => {
+                let largo = usize::from(*op.get(i + 1).ok_or("opción TCP cortada")?);
+                if largo < 2 || i + largo > op.len() {
+                    return Err("opción TCP mal formada");
+                }
+                let v = &op[i + 2..i + largo];
+                match (tipo, largo) {
+                    (2, 4) => o.mss = Some(u16::from_be_bytes([v[0], v[1]])),
+                    (3, 3) => o.escala = Some(v[0].min(14)),
+                    (4, 2) => o.sack_permitido = true,
+                    (8, 10) => {
+                        o.marca = Some((
+                            u32::from_be_bytes([v[0], v[1], v[2], v[3]]),
+                            u32::from_be_bytes([v[4], v[5], v[6], v[7]]),
+                        ))
+                    }
+                    (5, l) if l >= 10 && (l - 2) % 8 == 0 => {
+                        o.n_sack = 0;
+                        for b in v.chunks_exact(8).take(4) {
+                            o.sack[usize::from(o.n_sack)] = (
+                                u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+                                u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
+                            );
+                            o.n_sack += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                i += largo;
+            }
+        }
+    }
+    Ok(o)
+}
+
+/// Lee un segmento TCP y comprueba su suma con la pseudocabecera de `origen` y
+/// `destino` (IPv4).
+pub fn leer_tcp<'a>(origen: &Ip4, destino: &Ip4, carga: &'a [u8]) -> Result<Tcp<'a>, &'static str> {
+    if carga.len() < 20 {
+        return Err("TCP más corto que 20 bytes");
+    }
+    let cabecera = usize::from(carga[12] >> 4) * 4;
+    if cabecera < 20 || cabecera > carga.len() {
+        return Err("largo de cabecera TCP inválido");
+    }
+    if plegar(suma_palabras(carga, suma_pseudocabecera_ip4(origen, destino, protocolo_ip::TCP, carga.len()))) != 0 {
+        return Err("suma de comprobación de TCP incorrecta");
+    }
+    let opciones = leer_opciones_tcp(&carga[20..cabecera])?;
+    Ok(Tcp {
+        puerto_origen: u16::from_be_bytes([carga[0], carga[1]]),
+        puerto_destino: u16::from_be_bytes([carga[2], carga[3]]),
+        seq: u32::from_be_bytes([carga[4], carga[5], carga[6], carga[7]]),
+        ack: u32::from_be_bytes([carga[8], carga[9], carga[10], carga[11]]),
+        banderas: carga[13],
+        ventana: u16::from_be_bytes([carga[14], carga[15]]),
+        urgente: u16::from_be_bytes([carga[18], carga[19]]),
+        opciones,
+        carga: &carga[cabecera..],
+    })
+}
+
+/// Las opciones de un segmento, en el orden canónico: en un SYN, MSS, SACK
+/// permitido, marca de tiempo y escala; en los demás, marca de tiempo y los
+/// bloques SACK. Siempre se rellenan con NOP hasta un múltiplo de 4.
+fn escribir_opciones_tcp(o: &OpcionesTcp, syn: bool, salida: &mut Vec<u8>) {
+    if syn {
+        if let Some(m) = o.mss {
+            salida.extend_from_slice(&[2, 4]);
+            salida.extend_from_slice(&m.to_be_bytes());
+        }
+        match (o.sack_permitido, o.marca) {
+            (true, Some((val, eco))) => {
+                salida.extend_from_slice(&[4, 2, 8, 10]);
+                salida.extend_from_slice(&val.to_be_bytes());
+                salida.extend_from_slice(&eco.to_be_bytes());
+            }
+            (true, None) => salida.extend_from_slice(&[1, 1, 4, 2]),
+            (false, Some((val, eco))) => {
+                salida.extend_from_slice(&[1, 1, 8, 10]);
+                salida.extend_from_slice(&val.to_be_bytes());
+                salida.extend_from_slice(&eco.to_be_bytes());
+            }
+            (false, None) => {}
+        }
+        if let Some(w) = o.escala {
+            salida.extend_from_slice(&[1, 3, 3, w]);
+        }
+    } else {
+        if let Some((val, eco)) = o.marca {
+            salida.extend_from_slice(&[1, 1, 8, 10]);
+            salida.extend_from_slice(&val.to_be_bytes());
+            salida.extend_from_slice(&eco.to_be_bytes());
+        }
+        if o.n_sack > 0 {
+            salida.extend_from_slice(&[1, 1, 5, 2 + 8 * o.n_sack]);
+            for (ini, fin) in o.sack.iter().take(usize::from(o.n_sack)) {
+                salida.extend_from_slice(&ini.to_be_bytes());
+                salida.extend_from_slice(&fin.to_be_bytes());
+            }
+        }
+    }
+    while salida.len() % 4 != 0 {
+        salida.push(1);
+    }
+}
+
+/// Cuántos bytes ocupan las opciones de un segmento que no es SYN.
+pub fn largo_opciones_tcp(marca: bool, n_sack: usize) -> usize {
+    let mut n = if marca { 12 } else { 0 };
+    if n_sack > 0 {
+        n += 4 + 8 * n_sack;
+    }
+    n
+}
+
+/// Los campos de un segmento TCP por armar.
+#[derive(Clone, Debug, Default)]
+pub struct SegmentoTcp {
+    pub puerto_origen: u16,
+    pub puerto_destino: u16,
+    pub seq: u32,
+    pub ack: u32,
+    pub banderas: u8,
+    pub ventana: u16,
+    pub opciones: OpcionesTcp,
+    pub carga: Vec<u8>,
+}
+
+/// Arma un segmento TCP con su suma; `pseudo` es la suma de la pseudocabecera
+/// (`suma_pseudocabecera_ip4`, calculada con el largo que devuelve
+/// `largo_tcp`) y `syn` dice qué opciones llevar.
+pub fn construir_tcp(pseudo: impl Fn(usize) -> u32, s: &SegmentoTcp) -> Vec<u8> {
+    let mut opciones = Vec::with_capacity(40);
+    escribir_opciones_tcp(&s.opciones, s.banderas & banderas_tcp::SYN != 0, &mut opciones);
+    opciones.truncate(40);
+    let cabecera = 20 + opciones.len();
+    let largo = cabecera + s.carga.len();
+    let mut b = Vec::with_capacity(largo);
+    b.extend_from_slice(&s.puerto_origen.to_be_bytes());
+    b.extend_from_slice(&s.puerto_destino.to_be_bytes());
+    b.extend_from_slice(&s.seq.to_be_bytes());
+    b.extend_from_slice(&s.ack.to_be_bytes());
+    b.push(((cabecera / 4) as u8) << 4);
+    b.push(s.banderas);
+    b.extend_from_slice(&s.ventana.to_be_bytes());
+    b.extend_from_slice(&[0, 0, 0, 0]);
+    b.extend_from_slice(&opciones);
+    b.extend_from_slice(&s.carga);
+    let suma = plegar(suma_palabras(&b, pseudo(largo)));
+    b[16..18].copy_from_slice(&suma.to_be_bytes());
+    b
+}
+
+/// Cuánto mide un segmento con estas opciones y esta carga.
+pub fn largo_tcp(s: &SegmentoTcp) -> usize {
+    let mut opciones = Vec::with_capacity(40);
+    escribir_opciones_tcp(&s.opciones, s.banderas & banderas_tcp::SYN != 0, &mut opciones);
+    20 + opciones.len().min(40) + s.carga.len()
 }
