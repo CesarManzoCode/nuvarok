@@ -381,6 +381,11 @@ pub fn bucle6(p: &Prueba, detalle: &mut Vec<String>) -> R {
     exigir(rutas.iter().any(|e| e.interfaz == lo.id && e.destino == BUCLE6 && e.largo == 128 && e.origen == origen_ruta6::CONECTADA), || {
         "falta la ruta ::1/128 del bucle".into()
     })?;
+    // El diario del bucle trae el resumen de TCP y de IPv4 en líneas separadas (E-085).
+    let texto = r(p.cliente.detalle(lo.id), "red: DETALLE de lo")?;
+    exigir(texto.contains("TCP del motor:") && texto.lines().count() >= 4 && !texto.contains("\\n"), || {
+        format!("el DETALLE del bucle no trae el resumen de TCP en líneas separadas: {:?}", texto)
+    })?;
     // Ni configuración de IPv6 en el bucle.
     exigir(p.cliente.activar6(lo.id, false).is_err(), || "el servicio aceptó apagar IPv6 en el bucle".into())?;
 
