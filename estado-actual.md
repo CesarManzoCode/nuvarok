@@ -222,7 +222,7 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 
 **Kernel**
 - [~] 1. Pila sombra (CET), volcado de memoria al fallar, registro de eventos de seguridad y canarios de pila.
-- [~] 2. Atender los errores de PCIe (AER) y de memoria (EDAC).
+- [x] 2. Atender los errores de PCIe (AER) y de memoria (EDAC).
 - [~] 3. Ahorro de energía de los enlaces PCIe (ASPM) e hibernar (S4).
 - [~] 4. Árbol de estadísticas del kernel y depuración por red o USB.
 
