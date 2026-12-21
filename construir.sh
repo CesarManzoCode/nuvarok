@@ -17,8 +17,13 @@
 #                             monta sobre un disco en memoria
 #   \NUVAROK\PROGRAMAS\EXT*.IMG imágenes ext4, ext3 y ext4 con diario pendiente
 #                             de prueba, que inicio monta sobre un disco en memoria
+#   \NUVAROK\PROGRAMAS\BTRFS.IMG volúmenes Btrfs de prueba (uno de 128 MiB
+#                             con metadatos DUP y tres mixtos de 16 MiB con
+#                             zstd, zlib y lzo), guardados sin sus bloques en
+#                             cero; inicio los arma en discos en memoria
 #
-# Solo usa herramientas del sistema anfitrión: cargo, sfdisk, mtools y e2fsprogs.
+# Solo usa herramientas del sistema anfitrión: cargo, sfdisk, mtools, e2fsprogs
+# y, para las imágenes Btrfs, mkfs.btrfs (btrfs-progs), setfattr y python3.
 set -euo pipefail
 
 raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -188,6 +193,68 @@ journal_write -r $bloque_b -b $bloque_a $ext_dir/tx2.bin
 journal_close
 EJ
 echo "   EXT4J: leeme.txt en el bloque $bloque_a, otro.txt en el $bloque_b"
+echo "== imágenes Btrfs de prueba"
+# Volúmenes con archivos conocidos para la prueba de usuario/btrfs en inicio:
+# uno grande, uno disperso, un directorio con muchos archivos, enlaces duros y
+# simbólicos, un atributo extendido y un subvolumen. Se guardan juntos en
+# BTRFS.IMG sin los bloques de 4 KiB que son todo ceros (las imágenes son casi
+# vacías). Viajan como archivo del paquete de arranque; nunca son un disco.
+btrfs_dir="target/btrfs-prueba"
+rm -rf "$btrfs_dir"
+mkdir -p "$btrfs_dir/contenido/dir" "$btrfs_dir/contenido/sub" "$btrfs_dir/comprimido"
+bc="$btrfs_dir/contenido"
+printf 'Nuvarok: volumen Btrfs de prueba.\n' > "$bc/leeme.txt"
+setfattr -n user.nuvarok -v valor "$bc/leeme.txt"
+ln "$bc/leeme.txt" "$bc/duro.txt"
+ln -s leeme.txt "$bc/enlace"
+seq -f "linea grande %08g" 0 69999 > "$bc/grande.bin"
+truncate -s 10M "$bc/disperso.bin"
+printf 'marca en 5000000\n' | dd of="$bc/disperso.bin" bs=1 seek=5000000 conv=notrunc status=none
+printf 'marca final\n' | dd of="$bc/disperso.bin" bs=1 seek=$((10 * 1024 * 1024 - 12)) conv=notrunc status=none
+for i in $(seq 0 299); do
+    printf 'archivo %d\n' "$i" > "$bc/dir/$(printf 'a%03d.txt' "$i")"
+done
+printf 'dentro del subvolumen\n' > "$bc/sub/dentro.txt"
+: > "$bc/vacio.dat"
+printf 'chico\n' > "$bc/chico.txt"
+truncate -s 128M "$btrfs_dir/principal.img"
+mkfs.btrfs -q -f -L NUVAROK-BTRFS -m dup -d single --csum crc32c -n 16384 -s 4096 \
+    --rootdir "$bc" -u rw:sub "$btrfs_dir/principal.img"
+bz="$btrfs_dir/comprimido"
+seq -f "linea comprimible %07g" 0 49999 > "$bz/comprimible.txt"
+printf 'chico\n' > "$bz/chico.txt"
+seq -f "en linea %04g" 0 199 | head -c 2000 > "$bz/inline.txt"
+for par in "zstd xxhash" "zlib sha256" "lzo blake2"; do
+    set -- $par
+    truncate -s 16M "$btrfs_dir/$1.img"
+    mkfs.btrfs -q -f -L "NUVAROK-$1" --mixed --csum "$2" --compress "$1" --rootdir "$bz" "$btrfs_dir/$1.img"
+done
+# Formato de BTRFS.IMG (todo en little endian): «NVBTRFS1», cantidad (u32), y
+# por imagen: largo del nombre (u16), nombre, tamaño (u64), cantidad de
+# tramos (u32) y cada tramo con su posición (u64), su largo (u32) y sus bytes.
+python3 -I - "$btrfs_dir/btrfs.img" "$btrfs_dir"/principal.img "$btrfs_dir"/zstd.img \
+    "$btrfs_dir"/zlib.img "$btrfs_dir"/lzo.img <<'PY'
+import os, struct, sys
+salida, imagenes = sys.argv[1], sys.argv[2:]
+with open(salida, "wb") as f:
+    f.write(b"NVBTRFS1" + struct.pack("<I", len(imagenes)))
+    for ruta in imagenes:
+        datos = open(ruta, "rb").read()
+        tramos, i, b = [], 0, 4096
+        while i < len(datos):
+            if datos[i:i + b].count(0) == b:
+                i += b
+                continue
+            j = i
+            while j < len(datos) and datos[j:j + b].count(0) != b:
+                j += b
+            tramos.append((i, datos[i:j]))
+            i = j
+        nombre = os.path.basename(ruta).encode()
+        f.write(struct.pack("<H", len(nombre)) + nombre + struct.pack("<QI", len(datos), len(tramos)))
+        for pos, t in tramos:
+            f.write(struct.pack("<QI", pos, len(t)) + t)
+PY
 
 echo "== imagen"
 mkdir -p imagen
@@ -214,6 +281,7 @@ mcopy -i "$part" target/ntfs-prueba/ntfs.img ::/NUVAROK/PROGRAMAS/NTFS.IMG
 for f in ext4 ext3 ext4j; do
     mcopy -i "$part" "$ext_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
 done
+mcopy -i "$part" "$btrfs_dir/btrfs.img" ::/NUVAROK/PROGRAMAS/BTRFS.IMG
 mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
 mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
 mcopy -i "$part" "$disco" ::/NUVAROK/PROGRAMAS/DISCO.ELF

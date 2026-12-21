@@ -5,6 +5,7 @@ pub mod aparatos;
 pub mod archivos;
 pub mod arranque;
 pub mod avisos;
+pub mod btrfs;
 pub mod comunicacion;
 pub mod depuracion_red;
 pub mod dinamico;

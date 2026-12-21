@@ -62,6 +62,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::virtualizacion::ejecutar(&mut informe, &ctx);
     pruebas::fat::ejecutar(&mut informe, &inicio);
     pruebas::ext4::ejecutar(&mut informe, &inicio);
+    pruebas::btrfs::ejecutar(&mut informe, &inicio);
     pruebas::archivos::ejecutar(&mut informe);
     pruebas::servicio_archivos::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::ntfs::ejecutar(&mut informe, &inicio);
