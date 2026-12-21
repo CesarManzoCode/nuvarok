@@ -15,6 +15,7 @@ comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 fat = { path = "../fat" }
 ntfs = { path = "../ntfs" }
+ext4 = { path = "../ext4" }
 politica-energia = { path = "../politica-energia" }
 administrador = { path = "../administrador" }
 anfitrion = { path = "../anfitrion" }
