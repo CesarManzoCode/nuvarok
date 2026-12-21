@@ -440,6 +440,11 @@ mide.
   UDP, un aparato): para saber si un programa lanzado ya los tomó se espera
   su aviso (canal `estado` de `depuracion-red`); intentar tomarlos antes
   compite con él y se los puede robar ([E-041](../errores/E-041.md)).
+- **Cada prueba mide lo que promete la declaración de la pieza**, no una
+  idea propia de cómo debería ser: la de rutas exigía métricas distintas
+  que `red` no promete ([E-053](../errores/E-053.md)).
+- **Esperar `CORRIENDO` de un hilo recién arrancado** vale desde que el
+  núcleo la pone al arrancarlo ([E-051](../errores/E-051.md)).
 
 - **`politica_energia` va después de `plataforma`**: la prueba de frecuencia
   de `plataforma` cambia y restaura la política del núcleo antes de que el

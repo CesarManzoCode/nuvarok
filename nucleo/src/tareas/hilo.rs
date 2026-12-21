@@ -571,6 +571,9 @@ impl Hilo {
             *self.contexto.get() =
                 ContextoNucleo::nuevo(self.tope_pila(), self.pila.token_sombra(), inicio_hilo, Arc::as_ptr(self) as usize);
         }
+        // Desde aquí corre: la señal se pone antes de entregarlo al
+        // planificador, para que una suspensión o el fin la cambien después.
+        self.senales.cambiar(0, senales::CORRIENDO);
         super::planificador::poner_en_marcha(self);
         Ok(())
     }

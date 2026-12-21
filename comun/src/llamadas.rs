@@ -2595,8 +2595,9 @@ pub mod prueba_seguridad {
     pub const CANARIO_PILAS: u32 = 2;
     /// En una función del núcleo lee el puntero de la pila sombra y comprueba
     /// que la entrada de arriba sea su propia dirección de retorno. Devuelve el
-    /// puntero de la pila sombra. `NoSoportado` si la pila sombra del núcleo
-    /// está apagada.
+    /// puntero de la pila sombra con el bit 63 apagado (es una dirección del
+    /// núcleo y entera se leería como error); se recupera poniendo ese bit.
+    /// `NoSoportado` si la pila sombra del núcleo está apagada.
     pub const PILA_SOMBRA_NUCLEO: u32 = 3;
     /// Arma un volcado de prueba (igual al del fallo, con la causa «prueba»)
     /// en memoria nueva y devuelve una manija de memoria de solo lectura con él.

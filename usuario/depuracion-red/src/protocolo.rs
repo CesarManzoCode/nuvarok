@@ -53,12 +53,13 @@
 //!
 //! # Entrega sin pérdidas
 //! Cada lado numera sus paquetes de datos desde 0 (`Extremo`). Hay a lo más
-//! `VENTANA` paquetes sin acuse; el receptor acepta solo el que espera, en
-//! orden, y contesta con su acuse acumulado (en un `ACUSE` o dentro de sus
-//! propios `DATOS`). Si el más viejo sin acuse no se confirma en
-//! `REENVIO_NS`, se reenvían todos los que no tienen acuse (vuelta atrás N),
-//! cada uno con un contador nuevo, con la espera duplicándose hasta
-//! `REENVIO_MAXIMO_NS`. Tras `MAX_REENVIOS` vueltas sin ningún avance, la
+//! `VENTANA` paquetes sin acuse; el receptor guarda los que llegan adelantados
+//! dentro de la ventana, entrega en orden y contesta con su acuse acumulado
+//! (en un `ACUSE` o dentro de sus propios `DATOS`). Si el más viejo sin acuse
+//! no se confirma en `REENVIO_NS`, se reenvía solo ese, con un contador
+//! nuevo, con la espera duplicándose hasta `REENVIO_MAXIMO_NS`. Reenviar toda
+//! la ventana y tirar los adelantados dejaba que una pérdida que cae siempre
+//! en la misma posición del lote se llevara el mismo paquete en cada vuelta. Tras `MAX_REENVIOS` vueltas sin ningún avance, la
 //! sesión se da por perdida.
 
 use alloc::collections::VecDeque;
@@ -281,7 +282,7 @@ pub struct Cuentas {
     pub paquetes_enviados: u64,
     pub paquetes_reenviados: u64,
     pub paquetes_recibidos: u64,
-    /// Fuera de orden o repetidos en el flujo: se descartan y se vuelve a acusar.
+    /// Repetidos o fuera de la ventana: se descartan y se vuelve a acusar.
     pub paquetes_descartados: u64,
     pub bytes_enviados: u64,
     pub bytes_recibidos: u64,
@@ -313,6 +314,9 @@ pub struct Extremo {
     siguiente: u32,
     /// Próxima secuencia que se espera del otro lado.
     esperado: u32,
+    /// Paquetes llegados antes de tiempo: la posición `i` es la secuencia
+    /// `esperado + i` (la 0 siempre vacía mientras no llegue el esperado).
+    adelantados: VecDeque<Option<Vec<u8>>>,
     /// Hay que mandar un acuse (llegó algo).
     acusar: bool,
     /// Cuándo vence la espera del más viejo sin acuse.
@@ -346,6 +350,7 @@ impl Extremo {
             sin_acuse: VecDeque::new(),
             siguiente: 0,
             esperado: 0,
+            adelantados: VecDeque::new(),
             acusar: false,
             vence_ns: 0,
             espera_ns: REENVIO_NS,
@@ -434,13 +439,26 @@ impl Extremo {
             return Ok(cabecera);
         }
         self.acusar = true;
-        if cabecera.secuencia == self.esperado {
-            self.esperado = self.esperado.wrapping_add(1);
-            entregar.extend_from_slice(carga);
-            self.cuentas.paquetes_recibidos += 1;
-            self.cuentas.bytes_recibidos += carga.len() as u64;
-        } else {
+        let distancia = cabecera.secuencia.wrapping_sub(self.esperado) as usize;
+        if antes(cabecera.secuencia, self.esperado) || distancia >= VENTANA {
+            // Ya entregado, o más allá de lo que el otro lado puede tener sin acuse.
             self.cuentas.paquetes_descartados += 1;
+            return Ok(cabecera);
+        }
+        if self.adelantados.len() <= distancia {
+            self.adelantados.resize(distancia + 1, None);
+        }
+        if self.adelantados[distancia].is_some() {
+            self.cuentas.paquetes_descartados += 1;
+            return Ok(cabecera);
+        }
+        self.adelantados[distancia] = Some(carga.to_vec());
+        while let Some(Some(_)) = self.adelantados.front() {
+            let Some(Some(paquete)) = self.adelantados.pop_front() else { break };
+            self.esperado = self.esperado.wrapping_add(1);
+            entregar.extend_from_slice(&paquete);
+            self.cuentas.paquetes_recibidos += 1;
+            self.cuentas.bytes_recibidos += paquete.len() as u64;
         }
         Ok(cabecera)
     }
@@ -448,14 +466,14 @@ impl Extremo {
     /// Los datagramas que hay que mandar ahora: paquetes nuevos que caben en
     /// la ventana, reenvíos vencidos y un acuse si hace falta.
     pub fn salientes(&mut self, ahora_ns: u64, mut enviar: impl FnMut(Vec<u8>)) {
-        // Reenvío: venció la espera del más viejo.
-        if !self.sin_acuse.is_empty() && ahora_ns >= self.vence_ns {
-            let paquetes: Vec<(u32, Vec<u8>)> = self.sin_acuse.iter().cloned().collect();
-            for (secuencia, carga) in paquetes {
-                let d = self.datagrama(tipo::DATOS, secuencia, &carga);
-                enviar(d);
-                self.cuentas.paquetes_reenviados += 1;
-            }
+        // Reenvío: venció la espera del más viejo; sale solo ese (el otro
+        // lado guarda los que le llegaron después).
+        if let Some((secuencia, carga)) = self.sin_acuse.front().cloned()
+            && ahora_ns >= self.vence_ns
+        {
+            let d = self.datagrama(tipo::DATOS, secuencia, &carga);
+            enviar(d);
+            self.cuentas.paquetes_reenviados += 1;
             self.acusar = false;
             self.reenvios += 1;
             self.espera_ns = (self.espera_ns * 2).min(REENVIO_MAXIMO_NS);

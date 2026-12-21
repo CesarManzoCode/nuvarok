@@ -63,7 +63,8 @@ pub fn seguridad_probar(marco: &mut MarcoInterrupcion) -> Resultado {
     let valor = match a_u32(prueba).map_err(|_| Error::ArgumentoInvalido)? {
         prueba_seguridad::CANARIO => seguridad::pruebas::canario()?,
         prueba_seguridad::CANARIO_PILAS => seguridad::pruebas::canario_pilas(),
-        prueba_seguridad::PILA_SOMBRA_NUCLEO => seguridad::pruebas::pila_sombra_nucleo()?,
+        // La dirección es del núcleo: con el bit 63 se leería como error.
+        prueba_seguridad::PILA_SOMBRA_NUCLEO => seguridad::pruebas::pila_sombra_nucleo()? & (u64::MAX >> 1),
         prueba_seguridad::VOLCADO => {
             let memoria = crate::fallos::volcado::armar_prueba()?;
             let derechos_manija = memoria.derechos_por_defecto() & !(derechos::ESCRIBIR | derechos::EJECUTAR);
