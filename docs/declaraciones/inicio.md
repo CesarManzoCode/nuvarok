@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071]
 zonas_protegidas:
@@ -189,6 +189,18 @@ por el código de salida del hijo.
   Por imagen: montar, leer lo conocido, listar, crear y escribir, renombrar y
   mover, borrar y volver a montar (detalle en la declaración de `fat`). Nunca
   toca un disco ni un aparato de almacenamiento.
+- `ext4` (después de `fat`, agregado el 2026-12-20): el sistema de archivos
+  [ext4](ext4.md) sobre discos en memoria. `construir.sh` genera con e2fsprogs
+  `ext4.img` (ext4 como lo deja `mkfs.ext4` hoy), `ext3.img` (mapa de bloques
+  clásico, nodos de 128 bytes) y `ext4j.img` (diario con transacciones
+  pendientes); cada una se copia del objeto de memoria de solo lectura a
+  memoria propia y se monta como `DiscoMemoria`. Lee lo conocido, escribe,
+  crea, renombra, borra, crece y trunca, desmonta y vuelve a montar, y cuenta
+  los bloques de cada dueño contra los mapas de bits después de cada fase;
+  además corta la escritura en decenas de puntos (un aparato que deja de
+  aceptar escrituras) y comprueba que el diario deja el volumen consistente,
+  y daña a mano superbloque, nodos y bloques para ver el error completo. Nunca
+  toca un disco ni el servicio `disco`.
 - `archivos` (después de `fat`, agregado el 2026-12-20): la interfaz
   `comun::archivos` (ver [comun](comun.md)): reglas de permisos y credenciales,
   nombres, errores y capacidades con valores conocidos, y cada operación del
@@ -495,8 +507,8 @@ mide.
   de `plataforma` cambia y restaura la política del núcleo antes de que el
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
-  usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`,
-  `servicio_archivos` (`archivos.elf` y las tres imágenes FAT),
+  usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`, `ext4`,
+  `ntfs`, `servicio_archivos` (`archivos.elf` y las tres imágenes FAT),
   `administrador`, `disco`, `hibernar`, `sonido`, `red`, `usb`, `anfitrion` y
   `depuracion_red`;
   ninguna sección los toma.
