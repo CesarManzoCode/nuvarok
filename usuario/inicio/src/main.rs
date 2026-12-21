@@ -61,6 +61,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::errores::ejecutar(&mut informe, &ctx);
     pruebas::virtualizacion::ejecutar(&mut informe, &ctx);
     pruebas::fat::ejecutar(&mut informe, &inicio);
+    pruebas::archivos::ejecutar(&mut informe);
     pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
     // pide a él el aparato que toma y después se comprueban sus avisos.
