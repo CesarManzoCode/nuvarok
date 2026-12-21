@@ -27,7 +27,7 @@ use crate::errores::ErrorUsuarios;
 use crate::modelo::{CambiosUsuario, NuevoUsuario, Politica, Sujeto};
 use crate::protocolo::{
     CABECERA_RESPUESTA, Estadisticas, InfoGrupo, InfoSesion, InfoUsuario, escribir_cambios_usuario, escribir_nuevo_usuario,
-    escribir_politica, escribir_sujeto, leer_politica, operacion, peticion,
+    contrasena, escribir_politica, escribir_sujeto, leer_politica, operacion, peticion,
 };
 
 /// Plazo predeterminado de cada petición (derivar una contraseña y pedir la
@@ -112,12 +112,32 @@ pub struct OtraSesion {
 pub struct Cliente {
     canal: Canal,
     plazo: Duracion,
+    /// De dónde viene quien intenta entrar por esta conexión (ver
+    /// `con_origen`); vacío si no se dijo.
+    origen: String,
 }
 
 impl Cliente {
     /// Una conexión sobre un canal con el servicio.
     pub fn nuevo(canal: Canal) -> Cliente {
-        Cliente { canal, plazo: PLAZO_PREDETERMINADO }
+        Cliente { canal, plazo: PLAZO_PREDETERMINADO, origen: String::new() }
+    }
+
+    /// Dice de dónde viene quien intenta entrar por esta conexión (una
+    /// terminal, una dirección de red; hasta 64 bytes) y lo manda en cada
+    /// intento. El servicio cuenta los intentos fallidos por cuenta y por este
+    /// origen: lo que falla desde uno no deja fuera a quien entra desde otro.
+    /// Lo debe poner el programa que abre la conexión (el que sabe de dónde
+    /// viene el intento), y las conexiones que abra con `abrir_conexion`
+    /// heredan el origen que tenga puesto.
+    pub fn con_origen(mut self, origen: &str) -> Cliente {
+        self.origen = String::from(origen);
+        self
+    }
+
+    /// El origen que se manda con cada intento.
+    pub fn origen(&self) -> &str {
+        &self.origen
     }
 
     /// Cambia cuánto espera cada petición.
@@ -175,7 +195,7 @@ impl Cliente {
     /// Otra conexión anónima con el servicio (sin sesión).
     pub fn abrir_conexion(&self) -> R<Cliente> {
         let mut r = self.simple(operacion::ABRIR_CONEXION, &[])?;
-        Ok(Cliente { canal: Cliente::una_manija(&mut r)?, plazo: self.plazo })
+        Ok(Cliente { canal: Cliente::una_manija(&mut r)?, plazo: self.plazo, origen: self.origen.clone() })
     }
 
     /// Entra con nombre y contraseña: esta conexión pasa a tener la sesión y
@@ -184,14 +204,16 @@ impl Cliente {
         let mut e = Escritor::nuevo();
         e.texto(nombre);
         e.trozo(contrasena);
+        e.texto(&self.origen);
         let mut r = self.simple(operacion::ENTRAR, &e.en_bytes())?;
         let archivos = ClienteArchivos::nuevo(Cliente::una_manija(&mut r)?);
         Ok(Entrada { info: InfoSesion::leer(&mut Lector::nuevo(&r.cuerpo))?, archivos })
     }
 
-    /// Cierra la sesión de esta conexión (y los testigos que dio). La
-    /// conexión con `archivos` que se dio al entrar sigue valiendo hasta que
-    /// quien la tiene la suelte: suéltela al salir.
+    /// Cierra la sesión de esta conexión (y los testigos que dio) y el
+    /// servicio **revoca** la conexión con `archivos` que dio al entrar: desde
+    /// ahí toda operación por ella falla con `ErrorArchivos::Revocada` aunque
+    /// el programa conserve el canal.
     pub fn salir(&self) -> R<()> {
         self.simple(operacion::SALIR, &[])?;
         Ok(())
@@ -205,9 +227,10 @@ impl Cliente {
         e.texto(nombre);
         e.booleano(contrasena.is_some());
         e.trozo(contrasena.unwrap_or(&[]));
+        e.texto(&self.origen);
         let mut r = self.simple(operacion::CAMBIAR_DE_USUARIO, &e.en_bytes())?;
         let archivos = ClienteArchivos::nuevo(Cliente::una_manija(&mut r)?);
-        let usuarios = Cliente { canal: Cliente::una_manija(&mut r)?, plazo: self.plazo };
+        let usuarios = Cliente { canal: Cliente::una_manija(&mut r)?, plazo: self.plazo, origen: self.origen.clone() };
         Ok(OtraSesion { usuarios, info: InfoSesion::leer(&mut Lector::nuevo(&r.cuerpo))?, archivos })
     }
 
@@ -223,7 +246,7 @@ impl Cliente {
     /// y qué derechos tiene. Es lo que se entrega a otro servicio.
     pub fn testigo(&self) -> R<Cliente> {
         let mut r = self.simple(operacion::TESTIGO, &[])?;
-        Ok(Cliente { canal: Cliente::una_manija(&mut r)?, plazo: self.plazo })
+        Ok(Cliente { canal: Cliente::una_manija(&mut r)?, plazo: self.plazo, origen: String::new() })
     }
 
     /// Para un servicio que quiere saber quién es un programa: quién es la
@@ -265,9 +288,18 @@ impl Cliente {
 
     /// Cambia la contraseña del usuario de la sesión.
     pub fn cambiar_contrasena(&self, vieja: &[u8], nueva: &[u8]) -> R<()> {
+        self.cambiar_contrasena_con(vieja, nueva, false)
+    }
+
+    /// Cambia la contraseña del usuario de la sesión; con `cerrar_otras`, el
+    /// servicio cierra además las demás sesiones de ese usuario y revoca sus
+    /// conexiones con `archivos` (la de esta conexión sigue).
+    pub fn cambiar_contrasena_con(&self, vieja: &[u8], nueva: &[u8], cerrar_otras: bool) -> R<()> {
         let mut e = Escritor::nuevo();
         e.trozo(vieja);
         e.trozo(nueva);
+        e.u32(if cerrar_otras { contrasena::CERRAR_OTRAS_SESIONES } else { 0 });
+        e.texto(&self.origen);
         self.simple(operacion::CAMBIAR_CONTRASENA, &e.en_bytes())?;
         Ok(())
     }
@@ -275,19 +307,35 @@ impl Cliente {
     /// Cambia la contraseña de una cuenta sin necesidad de sesión (para una
     /// contraseña vencida): pide la vieja.
     pub fn cambiar_contrasena_de(&self, nombre: &str, vieja: &[u8], nueva: &[u8]) -> R<()> {
+        self.cambiar_contrasena_de_con(nombre, vieja, nueva, false)
+    }
+
+    /// Lo mismo que `cambiar_contrasena_de`; con `cerrar_otras` cierra además
+    /// las sesiones de esa cuenta (menos la de esta conexión, si es suya) y
+    /// revoca sus conexiones con `archivos`.
+    pub fn cambiar_contrasena_de_con(&self, nombre: &str, vieja: &[u8], nueva: &[u8], cerrar_otras: bool) -> R<()> {
         let mut e = Escritor::nuevo();
         e.texto(nombre);
         e.trozo(vieja);
         e.trozo(nueva);
+        e.u32(if cerrar_otras { contrasena::CERRAR_OTRAS_SESIONES } else { 0 });
+        e.texto(&self.origen);
         self.simple(operacion::CAMBIAR_CONTRASENA_DE, &e.en_bytes())?;
         Ok(())
     }
 
     /// Fija la contraseña de otro usuario (derecho de administrar).
     pub fn fijar_contrasena(&self, nombre: &str, nueva: &[u8]) -> R<()> {
+        self.fijar_contrasena_con(nombre, nueva, false)
+    }
+
+    /// Lo mismo que `fijar_contrasena`; con `cerrar_otras` cierra las
+    /// sesiones de esa cuenta (y revoca sus conexiones con `archivos`).
+    pub fn fijar_contrasena_con(&self, nombre: &str, nueva: &[u8], cerrar_otras: bool) -> R<()> {
         let mut e = Escritor::nuevo();
         e.texto(nombre);
         e.trozo(nueva);
+        e.u32(if cerrar_otras { contrasena::CERRAR_OTRAS_SESIONES } else { 0 });
         self.simple(operacion::FIJAR_CONTRASENA, &e.en_bytes())?;
         Ok(())
     }

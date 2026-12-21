@@ -145,6 +145,13 @@ pub mod operacion {
     /// `manija` = base; `permisos` = `Acceso`; cuerpo: ruta. Dice si la
     /// credencial de la conexión tiene ese acceso.
     pub const ACCESO: u32 = 32;
+    /// Revoca una conexión creada con `CREAR_CONEXION`: `a` = su clave (la
+    /// que devolvió `CREAR_CONEXION`). Solo la revoca quien la creó o un
+    /// ascendiente suyo. Desde ese momento, toda operación por esa conexión y
+    /// por las que se crearon desde ella responde `Revocada`; sus archivos
+    /// abiertos y mapeos se cierran. Respuesta: `a` = cuántas conexiones
+    /// quedaron revocadas (la pedida y sus descendientes).
+    pub const REVOCAR: u32 = 33;
 }
 
 /// Bits de `Peticion::opciones` en `ABRIR`.
@@ -216,7 +223,8 @@ pub mod desmontar {
     pub const POR_ID: u32 = 1 << 1;
 }
 
-/// `Peticion::opciones` de `CREAR_CONEXION`.
+/// `Peticion::opciones` de `CREAR_CONEXION`. La respuesta trae en `a` la
+/// **clave** de la conexión nueva (para `REVOCAR`).
 pub mod conexion {
     /// La conexión nueva puede crear conexiones con credenciales de otros
     /// usuarios (nunca con todos los permisos): es la que usa el servicio de
@@ -375,6 +383,8 @@ pub mod codigo_error {
     pub const BLOQUES_SOLO_LECTURA: u32 = 25;
     /// `ErrorBloques::Aparato` (`detalle` = código del aparato).
     pub const BLOQUES_APARATO: u32 = 26;
+    /// `ErrorArchivos::Revocada`.
+    pub const REVOCADA: u32 = 27;
 }
 
 /// El código y el detalle con que viaja un error de archivos.
@@ -407,6 +417,7 @@ pub fn codificar_error(e: &ErrorArchivos) -> (u32, u64) {
         ErrorArchivos::Bloques(ErrorBloques::LargoInvalido { largo, .. }) => (c::BLOQUES_LARGO, *largo as u64),
         ErrorArchivos::Bloques(ErrorBloques::SoloLectura) => (c::BLOQUES_SOLO_LECTURA, 0),
         ErrorArchivos::Bloques(ErrorBloques::Aparato(codigo)) => (c::BLOQUES_APARATO, *codigo),
+        ErrorArchivos::Revocada => (c::REVOCADA, 0),
     }
 }
 
@@ -446,6 +457,7 @@ pub fn decodificar_error(codigo: u32, detalle: u64) -> Option<ErrorArchivos> {
         }
         c::BLOQUES_SOLO_LECTURA => ErrorArchivos::Bloques(ErrorBloques::SoloLectura),
         c::BLOQUES_APARATO => ErrorArchivos::Bloques(ErrorBloques::Aparato(detalle)),
+        c::REVOCADA => ErrorArchivos::Revocada,
         _ => return None,
     })
 }
@@ -862,6 +874,10 @@ pub struct Estadisticas {
     pub montajes: u64,
     pub espacios: u64,
     pub fallos_de_vaciado: u64,
+    /// Conexiones revocadas con `REVOCAR` (cada conexión cuenta una vez).
+    pub conexiones_revocadas: u64,
+    /// Peticiones que llegaron por una conexión ya revocada y se rechazaron.
+    pub rechazadas_por_revocada: u64,
 }
 
 macro_rules! campos_estadisticas {
@@ -898,7 +914,9 @@ macro_rules! campos_estadisticas {
             volumenes,
             montajes,
             espacios,
-            fallos_de_vaciado
+            fallos_de_vaciado,
+            conexiones_revocadas,
+            rechazadas_por_revocada
         )
     };
 }

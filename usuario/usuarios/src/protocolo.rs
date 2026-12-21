@@ -15,6 +15,14 @@
 //! un programa entrega a otro servicio para que ese servicio decida con sus
 //! derechos sin que el programa le dé su sesión.
 //!
+//! # Origen de los intentos
+//! Cada conexión anónima lleva su **raíz**: la de la conexión de la que se
+//! abrió con `ABRIR_CONEXION` (la primera es su propia raíz). Los intentos
+//! fallidos de contraseña se cuentan por cuenta y por *origen*: la raíz de
+//! la conexión más el texto de origen que el programa que abrió la conexión
+//! diga en cada intento. Así lo que falla desde un origen no impide entrar
+//! desde otro (ver `servicio.rs`).
+//!
 //! # Formato
 //! Una petición es `operación: u32` y el cuerpo de la operación. Una respuesta
 //! es [`CABECERA_RESPUESTA`] (16 bytes: `estado: i32`, `error: u32`,
@@ -62,12 +70,16 @@ pub mod derechos {
 pub mod operacion {
     /// Otra conexión anónima con el servicio.
     pub const ABRIR_CONEXION: u32 = 1;
-    /// Entrar: `nombre`, `contraseña` → `InfoSesion` y la conexión con `archivos`.
+    /// Entrar: `nombre`, `contraseña`, [`origen`: texto] → `InfoSesion` y la
+    /// conexión con `archivos`. El origen (hasta 64 bytes, sin caracteres de
+    /// control) lo da quien abre la conexión para decir de dónde viene quien
+    /// intenta entrar (una terminal, una dirección); con la raíz de la
+    /// conexión forma el origen al que se le cuentan los intentos fallidos.
     pub const ENTRAR: u32 = 2;
     /// Cerrar la sesión de esta conexión.
     pub const SALIR: u32 = 3;
     /// Otra sesión (otra conexión con el servicio y otra con `archivos`) como otro
-    /// usuario: `nombre`, `con_contraseña: bool`, `contraseña`.
+    /// usuario: `nombre`, `con_contraseña: bool`, `contraseña`, [`origen`: texto].
     pub const CAMBIAR_DE_USUARIO: u32 = 4;
     /// Quién soy: `InfoSesion` de esta conexión.
     pub const YO: u32 = 5;
@@ -79,11 +91,13 @@ pub mod operacion {
     pub const TIENE_DERECHO: u32 = 8;
     /// Todos los derechos de esta conexión.
     pub const DERECHOS: u32 = 9;
-    /// Cambiar la contraseña propia: `vieja`, `nueva`.
+    /// Cambiar la contraseña propia: `vieja`, `nueva`, [`opciones`: `contrasena::*`].
     pub const CAMBIAR_CONTRASENA: u32 = 10;
-    /// Cambiar la contraseña de una cuenta sin sesión: `nombre`, `vieja`, `nueva`.
+    /// Cambiar la contraseña de una cuenta sin sesión: `nombre`, `vieja`,
+    /// `nueva`, [`opciones`: `contrasena::*`, [`origen`: texto]].
     pub const CAMBIAR_CONTRASENA_DE: u32 = 11;
-    /// Fijar la contraseña de otro: `nombre`, `nueva` (derecho de administrar).
+    /// Fijar la contraseña de otro: `nombre`, `nueva`, [`opciones`:
+    /// `contrasena::*`] (derecho de administrar).
     pub const FIJAR_CONTRASENA: u32 = 12;
     pub const ALTA_USUARIO: u32 = 20;
     pub const BAJA_USUARIO: u32 = 21;
@@ -102,6 +116,15 @@ pub mod operacion {
     pub const POLITICA: u32 = 34;
     pub const CONFIGURAR_POLITICA: u32 = 35;
     pub const ESTADISTICAS: u32 = 36;
+}
+
+/// Opciones al final del cuerpo de `CAMBIAR_CONTRASENA`,
+/// `CAMBIAR_CONTRASENA_DE` y `FIJAR_CONTRASENA` (un `u32`; si falta es 0).
+pub mod contrasena {
+    /// Cierra las demás sesiones de ese usuario (y revoca sus conexiones con
+    /// `archivos`): quien tenía la contraseña vieja ya no sigue dentro. La
+    /// sesión de la conexión que lo pide, si es de ese usuario, sigue.
+    pub const CERRAR_OTRAS_SESIONES: u32 = 1 << 0;
 }
 
 /// Lo que pide el alta de un usuario además de sus datos.
@@ -174,6 +197,12 @@ pub struct Estadisticas {
     pub contrasenas_cambiadas: u64,
     pub guardados: u64,
     pub peticiones: u64,
+    /// Conexiones con `archivos` revocadas al cerrar una sesión.
+    pub revocaciones: u64,
+    /// Revocaciones que `archivos` no pudo hacer (se escriben completas por pantalla).
+    pub revocaciones_fallidas: u64,
+    /// Pares (cuenta, origen) con intentos fallidos anotados ahora mismo.
+    pub origenes_anotados: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +331,9 @@ impl Estadisticas {
             self.contrasenas_cambiadas,
             self.guardados,
             self.peticiones,
+            self.revocaciones,
+            self.revocaciones_fallidas,
+            self.origenes_anotados,
         ] {
             e.u64(n);
         }
@@ -317,6 +349,9 @@ impl Estadisticas {
             contrasenas_cambiadas: l.u64()?,
             guardados: l.u64()?,
             peticiones: l.u64()?,
+            revocaciones: l.u64()?,
+            revocaciones_fallidas: l.u64()?,
+            origenes_anotados: l.u64()?,
         })
     }
 }

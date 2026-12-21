@@ -148,6 +148,7 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio) {
     informe.probar_con("Cambios en FAT: crear, escribir, renombrar y persistir tras desmontar", |d| fat_cambios(c, inicio, d));
     informe.probar_con("Permisos de varias credenciales: lo que debe negarse se niega", |d| permisos(c, d));
     informe.probar_con("Conexiones: quién puede crear una con otra credencial", |d| conexiones(c, d));
+    informe.probar_con("Revocar conexiones: quién puede, descendientes, abiertos y mapeos cerrados", |d| revocar(c, d));
     informe.probar_con("Espacios de nombres independientes (nuevo y copia)", |d| espacios(c, d));
     informe.probar_con("Caché de páginas y de bloques: la lectura repetida no va al aparato", |d| cache(c, inicio, d));
     informe.probar_con("Lectura anticipada y límite de la caché de páginas", |d| anticipada_y_limite(c, inicio, d));
@@ -660,6 +661,92 @@ fn conexiones(c: &Cliente, detalle: &mut Vec<String>) -> R {
     Ok(dice(
         "pidió conexiones con otras credenciales desde el dueño, desde un usuario común y desde una conexión delegada",
         "bien; solo el dueño elige credenciales y el delegado nunca da todos los permisos",
+    ))
+}
+
+fn revocar(c: &Cliente, detalle: &mut Vec<String>) -> R {
+    ok(c.escribir_archivo("/rev-dato", b"datos de la revocacion", 0o644), "crear /rev-dato")?;
+    let antes = ok(c.estadisticas(), "estadísticas")?;
+    // La cadena: el dueño crea una conexión delegada, esta una sesión, y la
+    // sesión una copia suya; la delegada crea además una hermana de la sesión.
+    let delegado = ok(c.crear_conexion(&usuario(5001), Cliente::DELEGAR), "conexión delegada")?;
+    let sesion = ok(delegado.crear_conexion(&usuario(1001), 0), "sesión")?;
+    let copia = ok(sesion.crear_conexion(&usuario(1001), 0), "copia de la sesión")?;
+    let hermana = ok(delegado.crear_conexion(&usuario(1002), 0), "hermana")?;
+    exigir(sesion.clave() != 0 && sesion.clave() != copia.clave() && copia.clave() != hermana.clave(), || {
+        format!("las claves de las conexiones no son distintas: {} {} {}", sesion.clave(), copia.clave(), hermana.clave())
+    })?;
+    // Lo que tienen abierto y mapeado (el mapeo cuenta en las estadísticas).
+    let abierto = ok(sesion.abrir_lectura("/rev-dato"), "abrir por la sesión")?;
+    let mapeado = ok(abierto.mapear(false), "mapear por la sesión")?;
+    let abierto_copia = ok(copia.abrir_lectura("/rev-dato"), "abrir por la copia")?;
+    exigir(ok(c.estadisticas(), "estadísticas")?.mapeos == antes.mapeos + 1, || String::from("el mapeo de la sesión no figura en las estadísticas"))?;
+    exigir(mapeado.tamano > 0, || String::from("el mapeo es de 0 bytes"))?;
+    // Quién no puede revocar: ni una hermana, ni ella misma, ni una descendiente a su ascendiente.
+    niega(sesion.revocar(&hermana).map(|_| ()), ErrorArchivos::SinPermiso, "una conexión revoca a otra que no creó")?;
+    niega(hermana.revocar(&sesion).map(|_| ()), ErrorArchivos::SinPermiso, "una hermana revoca")?;
+    niega(sesion.revocar(&sesion).map(|_| ()), ErrorArchivos::SinPermiso, "una conexión se revoca a sí misma")?;
+    niega(copia.revocar(&sesion).map(|_| ()), ErrorArchivos::SinPermiso, "una descendiente revoca a su ascendiente")?;
+    niega(delegado.revocar_clave(0).map(|_| ()), ErrorArchivos::ArgumentoInvalido, "revocar la clave 0 (una conexión que no se creó con crear_conexion)")?;
+    niega(delegado.revocar_clave(u64::MAX - 7).map(|_| ()), ErrorArchivos::NoExiste, "revocar una clave que no existe")?;
+    // Mientras tanto, todo sigue valiendo.
+    exigir(ok(copia.leer_todo("/rev-dato"), "leer por la copia")? == b"datos de la revocacion", || String::from("la copia no lee"))?;
+    // La revoca quien la creó: la sesión y su copia (la que se creó desde ella) quedan revocadas; la hermana no.
+    let n = ok(delegado.revocar(&sesion), "revocar la sesión desde quien la creó")?;
+    detalle.push(format!("revocar la sesión revocó {} conexiones (ella y su copia)", n));
+    exigir(n == 2, || format!("se revocaron {} conexiones y se esperaban 2 (la sesión y su copia)", n))?;
+    niega(sesion.leer_todo("/rev-dato"), ErrorArchivos::Revocada, "leer por la sesión revocada")?;
+    niega(sesion.escribir_archivo("/rev-nuevo", b"x", 0o644), ErrorArchivos::Revocada, "escribir por la sesión revocada")?;
+    niega(sesion.credencial().map(|_| ()), ErrorArchivos::Revocada, "preguntar la credencial por la sesión revocada")?;
+    niega(sesion.estadisticas().map(|_| ()), ErrorArchivos::Revocada, "estadísticas por la sesión revocada")?;
+    niega(sesion.crear_conexion(&usuario(1001), 0).map(|_| ()), ErrorArchivos::Revocada, "crear una conexión por la sesión revocada")?;
+    niega(copia.leer_todo("/rev-dato"), ErrorArchivos::Revocada, "leer por la copia de la revocada")?;
+    niega(copia.credencial().map(|_| ()), ErrorArchivos::Revocada, "la credencial por la copia de la revocada")?;
+    // Sus archivos abiertos se cerraron y su mapeo se quitó.
+    let mut buf = [0u8; 8];
+    niega(abierto.leer(&mut buf).map(|_| ()), ErrorArchivos::Revocada, "leer un archivo abierto de la revocada")?;
+    niega(abierto_copia.leer(&mut buf).map(|_| ()), ErrorArchivos::Revocada, "leer un archivo abierto de la copia")?;
+    let despues = ok(c.estadisticas(), "estadísticas")?;
+    exigir(despues.mapeos == antes.mapeos, || format!("quedan {} mapeos y había {}: la revocación no quitó el mapeo", despues.mapeos, antes.mapeos))?;
+    exigir(despues.conexiones_revocadas >= antes.conexiones_revocadas + 2, || String::from("las estadísticas no cuentan las conexiones revocadas"))?;
+    exigir(despues.rechazadas_por_revocada >= 5, || format!("las estadísticas cuentan {} peticiones rechazadas por revocada", despues.rechazadas_por_revocada))?;
+    // El texto del error es claro (D-035).
+    let texto = match sesion.leer_todo("/rev-dato") {
+        Err(ErrorServicio::Archivos { texto, .. }) => texto,
+        otro => return Err(Falla::texto(format!("se esperaba un error de archivos y llegó {:?}", otro.map(|_| ())))),
+    };
+    exigir(texto.contains("revocada") && texto.contains("abrir") && texto.contains("quien la creó"), || {
+        format!("el texto del error no dice qué pasó ni qué se pidió: «{}»", texto)
+    })?;
+    detalle.push(format!("texto del error: {}", texto));
+    // La hermana no se tocó; revocar de nuevo no hace nada.
+    exigir(ok(hermana.leer_todo("/rev-dato"), "leer por la hermana")? == b"datos de la revocacion", || String::from("la hermana dejó de leer"))?;
+    exigir(ok(delegado.revocar(&sesion), "revocar otra vez")? == 0, || String::from("revocar de nuevo revocó algo más"))?;
+    // La revoca un ascendiente lejano: el dueño, que creó a la delegada.
+    exigir(ok(c.revocar(&hermana), "el dueño revoca a la hermana")? == 1, || String::from("el dueño no revocó a la hermana"))?;
+    niega(hermana.leer_todo("/rev-dato"), ErrorArchivos::Revocada, "leer por la hermana revocada")?;
+    exigir(ok(delegado.credencial(), "credencial del delegado")?.0.usuario == 5001, || String::from("revocar a las hijas tocó a la delegada"))?;
+    // Revocar a la delegada revoca a todo lo que se creó desde ella.
+    let otra = ok(delegado.crear_conexion(&usuario(1003), 0), "otra sesión")?;
+    exigir(ok(c.revocar(&delegado), "el dueño revoca a la delegada")? >= 2, || String::from("revocar a la delegada no alcanzó a la sesión que creó"))?;
+    niega(otra.leer_todo("/rev-dato"), ErrorArchivos::Revocada, "leer por una conexión creada desde la delegada revocada")?;
+    // Al cerrar el canal de una conexión revocada, el servicio la olvida.
+    let con_cadena = despues.conexiones;
+    drop(abierto);
+    drop(abierto_copia);
+    drop(mapeado);
+    drop(sesion);
+    drop(copia);
+    drop(hermana);
+    drop(otra);
+    drop(delegado);
+    let olvidadas = espera(2000, || Ok(ok(c.estadisticas(), "estadísticas")?.conexiones + 4 <= con_cadena))?;
+    exigir(olvidadas, || String::from("el servicio no olvidó las conexiones revocadas cuyo canal se cerró"))?;
+    // La clave de una conexión olvidada ya no existe.
+    niega(c.revocar_clave(u64::MAX / 2).map(|_| ()), ErrorArchivos::NoExiste, "revocar una conexión que ya no está")?;
+    Ok(dice(
+        "revocó conexiones desde quien las creó y desde un ascendiente, con descendientes, archivos abiertos y un mapeo",
+        "bien; toda operación por una conexión revocada dice «revocada» y lo que tenía abierto se cierra",
     ))
 }
 

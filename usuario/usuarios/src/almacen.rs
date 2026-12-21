@@ -1,5 +1,5 @@
-//! Dónde y cómo se guarda la base: dos archivos de texto (`usuarios` y
-//! `grupos`, formato en `formato.rs`) dentro de un directorio del servicio
+//! Dónde y cómo se guarda la base: tres archivos de texto (`usuarios`,
+//! `grupos` y `politica`, formato en `formato.rs`) dentro de un directorio del servicio
 //! `archivos`, que es del propio servicio de usuarios (número 1, permisos
 //! `0o700`): nadie más lee ahí las contraseñas derivadas.
 //!
@@ -8,13 +8,14 @@
 //! memoria), la base se pierde al apagar la máquina; cuando se monte allí un
 //! volumen de verdad, queda en él sin cambiar nada de esta pieza.
 //!
-//! Se guarda **entera** cada vez que algo cambia: se escriben los dos archivos
+//! Se guarda **entera** cada vez que algo cambia: se escriben los tres archivos
 //! con nombre provisional (`.nuevo`), se llevan al medio (`vaciar`) y se
-//! renombran sobre los de verdad (primero `grupos`, después `usuarios`), de
-//! modo que un corte de energía deja la base vieja o la nueva, nunca un
-//! archivo a medias. Si el corte cae entre los dos renombres queda `grupos` nuevo
-//! con `usuarios` viejo; como `grupos` solo agrega o cambia lo que `usuarios`
-//! ya conoce por número, la base sigue siendo válida (y si no lo fuera, el
+//! renombran sobre los de verdad (primero `politica`, luego `grupos` y al
+//! final `usuarios`), de modo que un corte de energía deja la base vieja o la
+//! nueva, nunca un archivo a medias. Si el corte cae entre los renombres queda
+//! lo nuevo de unos archivos con lo viejo de otros; la política no depende de
+//! los otros dos y `grupos` solo agrega o cambia lo que `usuarios` ya conoce
+//! por número, así que la base sigue siendo válida (y si no lo fuera, el
 //! servicio lo dice completo al arrancar y no la pisa).
 
 use alloc::format;
@@ -30,6 +31,7 @@ use crate::modelo::{Base, GID_SERVICIO, UID_SERVICIO};
 /// Nombre del archivo de usuarios y del de grupos dentro del directorio.
 pub const ARCHIVO_USUARIOS: &str = "usuarios";
 pub const ARCHIVO_GRUPOS: &str = "grupos";
+pub const ARCHIVO_POLITICA: &str = "politica";
 
 /// La base guardada en un directorio de `archivos`.
 pub struct Almacen {
@@ -112,9 +114,11 @@ impl Almacen {
     pub fn cargar(&self) -> Result<Option<Base>, String> {
         let usuarios = self.leer(ARCHIVO_USUARIOS)?;
         let grupos = self.leer(ARCHIVO_GRUPOS)?;
+        let politica = self.leer(ARCHIVO_POLITICA)?;
         match (usuarios, grupos) {
-            (None, None) => Ok(None),
-            (Some(u), Some(g)) => formato::base_desde_texto(&u, &g)
+            (None, None) if politica.is_none() => Ok(None),
+            (None, None) => Err(format!("en «{}» está «{}» pero faltan «{}» y «{}»", self.ruta, ARCHIVO_POLITICA, ARCHIVO_USUARIOS, ARCHIVO_GRUPOS)),
+            (Some(u), Some(g)) => formato::base_desde_texto(&u, &g, politica.as_deref())
                 .map(Some)
                 .map_err(|e| format!("la base de usuarios en «{}» no es válida: {}", self.ruta, e)),
             (Some(_), None) => Err(format!("en «{}» está «{}» pero falta «{}»", self.ruta, ARCHIVO_USUARIOS, ARCHIVO_GRUPOS)),
@@ -137,9 +141,11 @@ impl Almacen {
     pub fn guardar(&self, base: &Base) -> Result<(), String> {
         let usuarios = formato::usuarios_a_texto(base);
         let grupos = formato::grupos_a_texto(base);
+        let politica = formato::politica_a_texto(&base.politica);
         self.escribir_provisional(ARCHIVO_USUARIOS, &usuarios)?;
         self.escribir_provisional(ARCHIVO_GRUPOS, &grupos)?;
-        for nombre in [ARCHIVO_GRUPOS, ARCHIVO_USUARIOS] {
+        self.escribir_provisional(ARCHIVO_POLITICA, &politica)?;
+        for nombre in [ARCHIVO_POLITICA, ARCHIVO_GRUPOS, ARCHIVO_USUARIOS] {
             let (de, a) = (unir(&self.ruta, &format!("{}.nuevo", nombre)), unir(&self.ruta, nombre));
             self.cliente.renombrar(&de, &a).map_err(|e| format!("renombrar «{}» como «{}»: {}", de, a, e))?;
         }
