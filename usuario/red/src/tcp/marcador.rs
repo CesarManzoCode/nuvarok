@@ -62,16 +62,8 @@ impl Marcador {
         Marcador { rangos: Vec::new() }
     }
 
-    pub fn vacio(&self) -> bool {
-        self.rangos.is_empty()
-    }
-
     pub fn limpiar(&mut self) {
         self.rangos.clear();
-    }
-
-    pub fn rangos(&self) -> &[(u32, u32)] {
-        &self.rangos
     }
 
     /// Cuántos bytes están marcados.
@@ -133,16 +125,6 @@ impl Marcador {
         self.bytes().wrapping_sub(antes)
     }
 
-    /// Si `seq` cae dentro de un rango marcado, dónde termina.
-    pub fn contiene(&self, seq: u32) -> Option<u32> {
-        self.rangos.iter().find(|(i, f)| mayor_igual(seq, *i) && menor(seq, *f)).map(|(_, f)| *f)
-    }
-
-    /// Lo más alto que se marcó.
-    pub fn mas_alto(&self) -> Option<u32> {
-        self.rangos.last().map(|(_, f)| *f)
-    }
-
     /// Lo marcado a partir de `desde`: bytes y cantidad de rangos.
     pub fn desde(&self, desde: u32) -> (u32, usize) {
         let mut bytes = 0u32;
@@ -193,10 +175,6 @@ impl FueraDeOrden {
 
     pub fn vacio(&self) -> bool {
         self.trozos.is_empty()
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.trozos.iter().map(|(_, d)| d.len()).sum()
     }
 
     pub fn limpiar(&mut self) {

@@ -38,7 +38,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use crate::protocolo::motivo;
-use crate::trama::{DirIp, OpcionesTcp, SegmentoTcp, banderas_tcp as bt, largo_opciones_tcp};
+use crate::trama::{DirIp, OpcionesTcp, banderas_tcp as bt, largo_opciones_tcp};
 
 pub mod congestion;
 mod entrada;
@@ -558,11 +558,6 @@ impl Tcb {
         self.cap_rec.saturating_sub(self.rec.len())
     }
 
-    /// Los bytes de datos que están sin confirmar o sin enviar.
-    pub fn en_cola_envio(&self) -> usize {
-        self.env.len()
-    }
-
     /// El número de secuencia que sigue al último byte de datos.
     fn dato_fin(&self) -> u32 {
         self.snd_una.wrapping_add(self.env.len() as u32)
@@ -636,10 +631,6 @@ impl Tcb {
     /// Los avisos pendientes (y los borra).
     pub fn tomar_eventos(&mut self) -> u32 {
         core::mem::take(&mut self.eventos)
-    }
-
-    pub fn hay_eventos(&self) -> bool {
-        self.eventos != 0
     }
 
     /// Lo que la aplicación todavía no leyó.
@@ -782,11 +773,6 @@ impl Tcb {
         true
     }
 
-    /// El MTU que la conexión supone para su camino.
-    pub fn mtu_ruta(&self) -> usize {
-        self.mtu_ruta
-    }
-
     /// ¿Un segmento ICMP de error que cita `seq` se refiere a algo que esta
     /// conexión mandó y no le han confirmado? (RFC 5927: solo así se le cree.)
     pub fn envio_en_vuelo(&self, seq: u32) -> bool {
@@ -805,10 +791,6 @@ impl Tcb {
         if self.estado == Estado::SynEnviado {
             self.fallar(m, ev::ERROR);
         }
-    }
-
-    pub fn sin_retraso(&self) -> bool {
-        self.sin_retraso
     }
 
     pub fn fijar_sin_retraso(&mut self, v: bool) {
@@ -849,20 +831,12 @@ impl Tcb {
         matches!(self.estado, Estado::SynRecibido | Estado::Establecida | Estado::EsperaCierre) && !self.fin_pendiente
     }
 
-    pub fn sin_conexion(&self) -> bool {
-        self.estado == Estado::Cerrada
-    }
-
     /// La conexión puede recibir una apertura nueva (SYN) con el número de secuencia dado o con la marca de tiempo (TIME_WAIT, RFC 6191).
     pub fn admite_reapertura(&self, seq: u32, marca: Option<u32>) -> bool {
         if self.estado != Estado::EsperaTiempo {
             return false;
         }
         mayor(seq, self.rcv_nxt) || (self.ts_ok && marca.is_some_and(|m| mayor(m, self.ts_recent)))
-    }
-
-    pub fn orfana(&self) -> bool {
-        self.huerfana
     }
 
     pub fn vista(&self) -> Vista {
@@ -898,11 +872,6 @@ impl Tcb {
     /// El instante más próximo en que hay algo que hacer (0 = nada).
     pub fn proximo_plazo(&self) -> i64 {
         [self.t_rexmit, self.t_persist, self.t_ack, self.t_keep, self.t_fin].into_iter().filter(|t| *t != 0).min().unwrap_or(0)
-    }
-
-    /// ¿Hay algo para mandar sin esperar a un temporizador?
-    pub fn tiene_salida_pendiente(&self) -> bool {
-        self.syn_pendiente || self.ack_ahora || self.sonda_pendiente || self.rst_pendiente.is_some() || self.desafio
     }
 
     /// Cumple los temporizadores vencidos.

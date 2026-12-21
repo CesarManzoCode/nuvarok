@@ -278,7 +278,6 @@ pub struct Servicio {
     pub siguiente_socket: u32,
     pub siguiente_conexion: u64,
     pub siguiente_ping: u32,
-    pub puerto_libre: u16,
     pub id_ip: u16,
     pub azar: u64,
     /// Paquetes IPv4 enviados a una dirección propia, esperando a volver a la pila.
@@ -341,7 +340,6 @@ impl Servicio {
             siguiente_socket: 1,
             siguiente_conexion: 1,
             siguiente_ping: 1,
-            puerto_libre: 49152,
             id_ip: (ahora as u16) ^ 0x4e56,
             azar: (ahora as u64) | 1,
             bucle: VecDeque::new(),
@@ -1028,10 +1026,11 @@ impl Servicio {
         }))
     }
 
+    /// Un puerto UDP libre del rango efímero, elegido al azar (que no se pueda
+    /// adivinar el puerto de origen de una consulta es parte de la defensa de DNS).
     fn puerto_efimero(&mut self) -> Option<u16> {
         for _ in 0..16384 {
-            let p = self.puerto_libre;
-            self.puerto_libre = if p == 65535 { 49152 } else { p + 1 };
+            let p = 49152 + (self.tcp.azar.u32() % 16384) as u16;
             if !self.sockets.iter().any(|s| s.puerto == p) {
                 return Some(p);
             }
