@@ -65,7 +65,7 @@ núcleo y lo lee la biblioteca de usuario; ver [estadisticas](estadisticas.md).
 
 ### `bloques`
 Interfaz general de un aparato de bloques, sin memoria dinámica ni nada del
-núcleo. La implementan los manejadores de almacenamiento (la pieza [disco](disco.md)) y la usan los sistemas de archivos ([fat](fat.md)).
+núcleo. La implementan los manejadores de almacenamiento (la pieza [disco](disco.md)) y la usan los sistemas de archivos ([fat](fat.md), [ntfs](ntfs.md)).
 - `AparatoBloques`: `tamano_bloque` (potencia de dos, al menos 512, fijo),
   `cantidad_bloques` (fija), `leer` y `escribir` de bloques enteros desde un
   número de bloque, `vaciar` (vuelve con todo lo escrito en el medio
@@ -84,7 +84,7 @@ núcleo. La implementan los manejadores de almacenamiento (la pieza [disco](disc
 
 ### `archivos` (agregado el 2026-12-20)
 Interfaz general de los sistemas de archivos del disco, sin memoria dinámica
-ni nada del núcleo. La implementan los formatos (ext4, Btrfs, NTFS y, después,
+ni nada del núcleo. La implementan los formatos (ext4, Btrfs, [ntfs](ntfs.md) y, después,
 [fat](fat.md)) y la usa el servicio `archivos` sin saber cuál hay debajo.
 Es una pieza del sistema ([D-030](../decisiones/D-030.md)): no agrega
 llamadas al núcleo. El contrato completo está en el comentario del módulo

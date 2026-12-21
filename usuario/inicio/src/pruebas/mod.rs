@@ -21,6 +21,7 @@ pub mod manejadores;
 pub mod manijas;
 pub mod mediciones;
 pub mod memoria;
+pub mod ntfs;
 pub mod plataforma;
 pub mod politica_energia;
 pub mod rndis;
