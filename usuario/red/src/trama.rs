@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 pub type Mac = [u8; 6];
 /// Dirección IPv4.
 pub type Ip4 = [u8; 4];
-/// Dirección IPv6 (la pila todavía no la usa; los sockets y TCP ya la prevén).
+/// Dirección IPv6 (los formatos propios de IPv6 están en `trama6.rs`).
 pub type Ip6 = [u8; 16];
 
 /// Una dirección IP de cualquiera de las dos familias. TCP, los sockets y el
@@ -78,6 +78,7 @@ pub const MTU_ETHERNET: usize = 1500;
 pub mod tipo_ethernet {
     pub const IPV4: u16 = 0x0800;
     pub const ARP: u16 = 0x0806;
+    pub const IPV6: u16 = 0x86dd;
 }
 
 /// Protocolos de IPv4.
@@ -255,6 +256,8 @@ pub struct Ipv4<'a> {
     pub destino: Ip4,
     pub protocolo: u8,
     pub ttl: u8,
+    /// Tipo de servicio (DSCP en los 6 bits altos, ECN en los 2 bajos).
+    pub tos: u8,
     pub identificacion: u16,
     /// Es un fragmento (más fragmentos o desplazamiento distinto de 0).
     pub fragmentado: bool,
@@ -315,6 +318,7 @@ pub fn leer_ipv4(carga: &[u8]) -> Result<Ipv4<'_>, &'static str> {
         destino,
         protocolo: carga[9],
         ttl: carga[8],
+        tos: carga[1],
         identificacion: u16::from_be_bytes([carga[4], carga[5]]),
         fragmentado: fragmento & 0x3fff != 0,
         no_fragmentar: fragmento & 0x4000 != 0,
@@ -360,6 +364,19 @@ pub fn construir_ipv4_fragmento(
     p[10..12].copy_from_slice(&suma.to_be_bytes());
     p.extend_from_slice(carga);
     p
+}
+
+/// Pone el byte de tipo de servicio (ECN incluido) en un paquete IPv4 sin
+/// opciones ya armado y rehace la suma de su cabecera.
+pub fn poner_tos_ipv4(paquete: &mut [u8], tos: u8) {
+    if paquete.len() < 20 {
+        return;
+    }
+    paquete[1] = tos;
+    paquete[10] = 0;
+    paquete[11] = 0;
+    let suma = comprobacion(&paquete[..20]);
+    paquete[10..12].copy_from_slice(&suma.to_be_bytes());
 }
 
 // --- ICMP ---------------------------------------------------------------------------------
@@ -756,9 +773,24 @@ fn leer_opciones_tcp(op: &[u8]) -> Result<OpcionesTcp, &'static str> {
     Ok(o)
 }
 
+/// La suma de la pseudocabecera de TCP o UDP para el par de direcciones, de
+/// cualquiera de las dos familias (si no son de la misma, 0).
+pub fn suma_pseudocabecera_ip(origen: &DirIp, destino: &DirIp, protocolo: u8, largo: usize) -> u32 {
+    match (origen, destino) {
+        (DirIp::V4(o), DirIp::V4(d)) => suma_pseudocabecera_ip4(o, d, protocolo, largo),
+        (DirIp::V6(o), DirIp::V6(d)) => crate::trama6::suma_pseudo6(o, d, protocolo, largo),
+        _ => 0,
+    }
+}
+
 /// Lee un segmento TCP y comprueba su suma con la pseudocabecera de `origen` y
 /// `destino` (IPv4).
 pub fn leer_tcp<'a>(origen: &Ip4, destino: &Ip4, carga: &'a [u8]) -> Result<Tcp<'a>, &'static str> {
+    leer_tcp_dir(&DirIp::V4(*origen), &DirIp::V4(*destino), carga)
+}
+
+/// Lee un segmento TCP de cualquiera de las dos familias.
+pub fn leer_tcp_dir<'a>(origen: &DirIp, destino: &DirIp, carga: &'a [u8]) -> Result<Tcp<'a>, &'static str> {
     if carga.len() < 20 {
         return Err("TCP más corto que 20 bytes");
     }
@@ -766,7 +798,7 @@ pub fn leer_tcp<'a>(origen: &Ip4, destino: &Ip4, carga: &'a [u8]) -> Result<Tcp<
     if cabecera < 20 || cabecera > carga.len() {
         return Err("largo de cabecera TCP inválido");
     }
-    if plegar(suma_palabras(carga, suma_pseudocabecera_ip4(origen, destino, protocolo_ip::TCP, carga.len()))) != 0 {
+    if plegar(suma_palabras(carga, suma_pseudocabecera_ip(origen, destino, protocolo_ip::TCP, carga.len()))) != 0 {
         return Err("suma de comprobación de TCP incorrecta");
     }
     let opciones = leer_opciones_tcp(&carga[20..cabecera])?;
