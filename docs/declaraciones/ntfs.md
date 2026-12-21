@@ -13,9 +13,12 @@ zonas_protegidas:
   - ruta: usuario/ntfs/src/registro.rs#quitar_fixups
     huella: ""
     motivo: "Comprueba y quita las marcas de actualización de cada sector de un registro de la MFT o de un bloque de índice. Es lo que descubre una escritura cortada a medias; si acepta de más, la pieza lee como buena una estructura rota."
-  - ruta: usuario/ntfs/src/volumen.rs#Volumen::revisar_limpieza
+  - ruta: usuario/ntfs/src/volumen.rs#Volumen::preparar
     huella: ""
-    motivo: "Decide si se puede escribir: volumen sucio, diario $LogFile con operaciones sin confirmar, banderas pendientes de Windows o hibernación. La pieza no reproduce el diario; si esto deja pasar un volumen que Windows dejó a medias, escribir encima lo daña."
+    motivo: "Decide si se puede escribir y en qué orden: banderas pendientes de Windows e hibernación (solo lectura sin tocar), reproducción del diario $LogFile sobre una simulación, revisión del volumen sucio o reproducido, y solo entonces confirmación en el aparato y diario vacío. Si deja pasar un volumen que Windows dejó a medias o confirma antes de revisar, escribir encima lo daña."
+  - ruta: usuario/ntfs/src/diario.rs#Volumen::reproducir_diario
+    huella: ""
+    motivo: "Rehace y deshace las operaciones del diario $LogFile de un apagado brusco. Cualquier operación que aplique mal escribe estructuras del volumen (registros de la MFT, índices, mapas de bits); por eso corre sobre una simulación y se revisa antes de confirmar, y ante cualquier duda cancela. Nunca se probó con un diario hecho por Windows."
   - ruta: usuario/ntfs/src/guardado.rs#guardar
     huella: ""
     motivo: "Escribe un archivo en la MFT: reparte atributos entre el registro base y los de extensión con su $ATTRIBUTE_LIST. Un error aquí deja un archivo que otro NTFS (Windows) no puede leer."
@@ -55,8 +58,13 @@ formatea los suyos.
   (`flujos`, `crear_flujo`, `leer_flujo`, `escribir_flujo`, `truncar_flujo`,
   `borrar_flujo`), `info_ntfs()` (atributos de Windows, cifrado, comprimido,
   disperso, etiqueta de reanálisis, descriptor de seguridad),
-  `cambiar_atributos_windows()` (solo lectura, oculto, sistema, archivo) y
-  `crear_comprimido()`.
+  `cambiar_atributos_windows()` (solo lectura, oculto, sistema, archivo),
+  `crear_comprimido()`, `nombres_ntfs()` (todos los `$FILE_NAME` de un nodo
+  con su espacio de nombres, los cortos incluidos), `nombres_cortos()` y
+  `fijar_nombres_cortos()` (si se generan nombres DOS al crear),
+  `diario_pendiente()`, `tam_diario()` y `escribir_diario()` (esta última
+  solo para quien fabrica un volumen apagado a medias, como las pruebas de
+  `inicio`).
 - `formatear(aparato, &OpcionesFormato) -> Result<B, ErrorFormato<B>>`:
   deja un volumen NTFS 3.1 válido; si falla, el aparato vuelve en el error.
   Opciones: etiqueta, bytes por clúster (de 512 al máximo de 65536, por
@@ -79,21 +87,34 @@ formatear y los archivos nuevos heredan el identificador del directorio, pero
 no se interpreta); `$Extend` con `$ObjId` y `$Reparse`; archivos dispersos;
 archivos comprimidos con LZNT1; cifrados (EFS); puntos de reanálisis.
 
-### Montaje y volúmenes que no se escriben
+### Montaje, diario y volúmenes que no se escriben
 Montar con escritura marca el volumen sucio en `$Volume` y se deja limpio al
-desmontar con `en_aparato`. La pieza **no reproduce `$LogFile`**: no sabe
-rehacer ni deshacer operaciones del diario. Por eso monta **de solo lectura,
-diciendo el motivo (`motivo_solo_lectura`), sin tocar nada**, cuando:
-- `$Volume` está marcado sucio (se cortó sin desmontar, o Windows lo dejó);
-- tiene pendiente una operación de Windows (redimensionar el diario,
-  actualizar al montar, reparar identificadores);
-- `$LogFile` no está vacío (todo `0xFF`) ni con el área de reinicio más
-  nueva marcada limpia;
-- `hiberfil.sys` de la raíz empieza con `hibr`/`HIBR` (inicio rápido o
-  hibernación de Windows);
-- el aparato es de solo lectura, o se pidió solo lectura (en estos dos casos
-  no hay motivo que decir).
-Versiones distintas de 3 se rechazan con `NoSoportado`.
+desmontar con `en_aparato`. El montaje (`Volumen::preparar`) sigue este orden:
+1. **Pendientes de Windows e hibernación:** si `$Volume` tiene alguna bandera
+   fuera de «sucio» y «modificado por chkdsk» (redimensionar el diario,
+   actualizar al montar, reparar identificadores), o `hiberfil.sys` de la raíz
+   empieza con `hibr`/`HIBR` (inicio rápido o hibernación), el volumen se monta
+   **de solo lectura, diciendo el motivo (`motivo_solo_lectura`), sin tocar
+   nada**.
+2. **Diario `$LogFile`:** se leen sus páginas de reinicio. Vacío (todo `0xFF`,
+   o `CHKD`) o marcado limpio: nada que hacer. Ilegible: solo lectura con el
+   porqué. Con trabajo sin confirmar: se reproduce **sobre una simulación del
+   aparato** (`diario.rs`: análisis, rehacer, deshacer; el algoritmo y el
+   formato están en [I-035](../investigacion/externa/I-035.md)). Si algo no se
+   entiende (operación desconocida o de reparación de sector, tabla repartida
+   en varios registros, estructura rota) se descarta la simulación, el volumen
+   queda de solo lectura con el detalle completo y el aparato sin tocar.
+3. **Revisión:** un volumen que quedó sucio o cuyo diario se acaba de
+   reproducir se revisa con `comprobar` antes de escribirle; si encuentra
+   problemas, se descarta lo reproducido y queda de solo lectura con el primero
+   de los problemas.
+4. **Confirmación:** lo reproducido se escribe en el aparato, se lleva al
+   medio, `$LogFile` se deja todo `0xFF` y se lleva al medio otra vez (si se
+   corta en medio, el siguiente montaje lo rehace). Después se marca sucio.
+En un montaje pedido de solo lectura con diario sucio, la simulación se queda
+como vista permanente (se ve el volumen ya reproducido) y nunca se escribe.
+Versiones distintas de 3 se rechazan con `NoSoportado`. Si el aparato es de
+solo lectura o se pidió solo lectura no hay motivo que decir.
 
 ### Operaciones
 - `buscar` sin distinguir mayúsculas (primero el nombre exacto, luego por la
@@ -115,17 +136,28 @@ Versiones distintas de 3 se rechazan con `NoSoportado`.
   nodo sin nombres; al desmontar se liberan los que queden), `truncar`,
   `leer`, `escribir`, `cambiar_atributos` (tiempos y tamaño; permisos, dueño y
   grupo solo si ya valen lo pedido, si no `NoSoportado`).
-- Nombres nuevos: espacio Win32+DOS si ya son un 8.3 válido en mayúsculas, si
-  no Win32 si valen en Windows, si no POSIX. No se generan nombres cortos
-  DOS. Hasta 255 unidades UTF-16 (`NombreLargo` si pasa). Los bytes de nombre
-  son UTF-8; las unidades sueltas (sustitutos mal formados) se conservan.
+- Nombres nuevos: si el volumen usa nombres cortos (`cortos.rs`; se decide al
+  montar: hay algún nombre DOS en la raíz o la raíz no tiene archivos; se
+  cambia con `fijar_nombres_cortos`), un 8.3 en mayúsculas lleva un solo
+  nombre Win32+DOS; un 8.3 con minúsculas, el largo (Win32) y el mismo en
+  mayúsculas (DOS); cualquier otro nombre válido en Windows, el largo (Win32)
+  y un alias `BASE~N.EXT` (DOS) que no choca con nada del directorio. Los
+  nombres POSIX (válidos en Linux, no en Windows) no llevan alias. Sin nombres
+  cortos, Win32+DOS si ya es un 8.3 en mayúsculas, Win32 si vale en Windows,
+  POSIX si no. Crear, enlazar (cada nombre su alias), renombrar y borrar los
+  mantienen en el mismo paso; buscar por el alias da el archivo, el listado no
+  lo muestra, no cuenta como enlace y no se puede crear ni renombrar sobre el
+  alias de otro. Hasta 255 unidades UTF-16 (`NombreLargo` si pasa). Los bytes
+  de nombre son UTF-8; las unidades sueltas (sustitutos mal formados) se
+  conservan.
 - Tiempos: creación, modificación, cambio y acceso con resolución de 100 ns.
   El acceso se escribe al leer solo si es más viejo que la última
   modificación o que 24 horas (como `relatime`) y siempre que no se monte con
   `no_actualizar_acceso`.
 - Tamaño de directorio: lo que ocupa su `$INDEX_ALLOCATION`. Cantidad de
-  enlaces de un directorio: 1 (NTFS no cuenta los subdirectorios; la
-  interfaz sugiere 2).
+  enlaces de un directorio: NTFS no la guarda; la pieza da lo que pide la
+  interfaz (`comun::archivos`): 2 más uno por cada subdirectorio (se cuentan
+  las entradas de directorio de su `$I30`, sin las de nombre corto).
 - Escritura de datos: residente mientras cabe en el registro, no residente
   después. Al crecer un `$DATA` sin nombre se reserva de más (un cuarto de lo
   que ya cubre, hasta 1 MiB) para no fragmentar. Escribir lejos del final
@@ -146,10 +178,14 @@ Versiones distintas de 3 se rechazan con `NoSoportado`.
 - Enlaces simbólicos: se leen los de reanálisis simbólico y las uniones
   (*junctions*) con el destino de sustitución sin `\??\`, `\` pasa a `/`.
   Al crear, si el destino no empieza con `/` se marca relativo.
-- Comprimidos: se leen (cada unidad de 16 clústeres vacía, sin comprimir o
-  LZNT1). No se pueden escribir ni cambiar de tamaño (`NoSoportado`); se
-  pueden crear enteros con `crear_comprimido`. Cifrados: se reconocen
-  (`info_ntfs().cifrado`) y leer o escribir es `NoSoportado`.
+- Comprimidos (`comprimidos.rs`): se leen (cada unidad de 16 clústeres vacía,
+  sin comprimir o LZNT1), se escriben, crecen y se truncan. Cada unidad que se
+  toca se descomprime, se cambia, se comprime otra vez (sin asignar si queda
+  toda en ceros, comprimida si gana un clúster, entera si no) y se reparte;
+  los clústeres viejos se devuelven. Truncar a cero lo deja residente y sin la
+  marca de compresión. También se pueden crear enteros con
+  `crear_comprimido`. Cifrados: se reconocen (`info_ntfs().cifrado`) y leer o
+  escribir es `NoSoportado`.
 - Todo cambio queda escrito en el aparato al volver la operación; la pieza no
   guarda caché ni escribe en diferido (eso es del servicio `archivos`). La
   única excepción: los tamaños y tiempos que NTFS repite en la entrada del
@@ -179,13 +215,17 @@ registros reservados 12 a 15. Usa el mismo código de asignación, registros e
 índices que el montaje.
 
 ## Lo que no hace
-- No reproduce ni repara el diario `$LogFile`, ni repara volúmenes (`comprobar`
-  solo informa).
-- No genera nombres cortos DOS; no mantiene `$UsnJrnl` ni `$Quota`, ni
-  `$ObjId` de archivos que tengan (los lee y los conserva); no interpreta
-  `$Secure` ni listas de control de acceso; no descifra EFS; no escribe en
-  archivos comprimidos; no soporta NTFS 1.x/2.x ni bloques de índice de otro
-  tamaño que potencia de dos de 512 a 65536.
+- No repara volúmenes (`comprobar` solo informa). El diario se reproduce pero
+  no se reescribe: queda vacío y el sistema que lo monte después crea uno
+  nuevo. No reproduce la reparación de sector defectuoso, las operaciones 0x23
+  y 0x24 ni tablas de reinicio repartidas en varios registros (en esos casos el
+  volumen queda de solo lectura).
+- Los nombres cortos siguen un esquema simple (`~1`, `~2`, … sin pasar a un
+  código distinto después de cuatro colisiones como Windows); no mantiene
+  `$UsnJrnl` ni `$Quota`, ni `$ObjId` de archivos que tengan (los lee y los
+  conserva); no interpreta `$Secure` ni listas de control de acceso; no
+  descifra EFS; no soporta NTFS 1.x/2.x ni bloques de índice de otro tamaño
+  que potencia de dos de 512 a 65536.
 - No encoge la MFT ni los bloques de `$INDEX_ALLOCATION` de un directorio que
   se vacía (se reutilizan; se devuelven al borrar el directorio).
 - No es multiproceso: cada operación toma `&mut self`.
@@ -203,8 +243,11 @@ registros reservados 12 a 15. Usa el mismo código de asignación, registros e
 - `volumen.rs#Geometria::leer`: cada regla protege a todo lo demás de leer o
   escribir fuera del volumen.
 - `registro.rs#quitar_fixups`: la detección de escrituras cortadas.
-- `volumen.rs#Volumen::revisar_limpieza`: qué volúmenes se escriben. Hasta
-  que haya un `$LogFile` rehecho, todo lo dudoso es solo lectura.
+- `volumen.rs#Volumen::preparar`: qué volúmenes se escriben y en qué orden se
+  reproduce, revisa y confirma. Todo lo dudoso es solo lectura.
+- `diario.rs#Volumen::reproducir_diario`: la reproducción del diario. Corre
+  sobre una simulación del aparato (`Dev::iniciar_simulacion`); nada debe
+  escribir al aparato real antes de que `preparar` confirme.
 - `guardado.rs#guardar`: el formato en disco de los registros y de la lista
   de atributos; lo lee Windows.
 - `arbol.rs#Volumen::indice_quitar`: borrado en el árbol B.
@@ -214,9 +257,11 @@ registros reservados 12 a 15. Usa el mismo código de asignación, registros e
   (`bytes.rs`) devuelven 0 fuera de rango y cada analizador valida largos y
   desplazamientos antes de usarlos; el perfil de release del sistema tiene
   `overflow-checks` y `panic = abort`, así que una suma que se pasa de rango
-  abortaría el servicio. La herramienta de imagen corre una prueba de
-  robustez (600 imágenes dañadas al azar, montadas y recorridas con y sin
-  escritura, con tiempo límite) para eso.
+  abortaría el servicio. Esto vale también para el diario: todo lo que lee de
+  `$LogFile` se valida antes de usarse. La sección de `inicio` tiene pruebas
+  con volúmenes dañados; la prueba de robustez con imágenes dañadas al azar se
+  quitó de la construcción por orden de César y falta volver a hacerla donde
+  sí se pueden correr pruebas.
 - **Nada se escribe sobre datos dañados.** Toda operación lee y valida la
   estructura antes de cambiarla; ante un daño devuelve `Corrupto` con el
   detalle completo en `detalle_dano()`.
@@ -227,8 +272,8 @@ registros reservados 12 a 15. Usa el mismo código de asignación, registros e
 - **Los nodos huérfanos** (sin nombres, aún abiertos) se guardan en memoria y
   no se liberan hasta `liberar` o hasta `en_aparato`. Un volumen que se corta
   antes los deja como registros en uso sin nombre; `comprobar` los dice y el
-  volumen estaba marcado sucio, así que la próxima vez se monta de solo
-  lectura.
+  volumen estaba marcado sucio, así que la próxima vez se revisa antes de
+  escribirle y, si `comprobar` ve ese registro, queda de solo lectura.
 - **Directorios:** NTFS es un árbol B con claves reales en los nodos
   internos. Al quitar de un nodo interno se cambia por el predecesor de su
   hoja; una hoja que queda vacía se libera y su separador baja y se vuelve a
@@ -244,42 +289,49 @@ registros reservados 12 a 15. Usa el mismo código de asignación, registros e
   atributos y el contenido de `$Secure`, `$AttrDef` y `$Extend`, y los
   índices de vista. Comprobarlo con `chkdsk` queda para cuando exista un
   volumen de Windows.
+- **Escrito pero no ejecutado por quien lo escribió.** La reproducción del
+  diario, los nombres cortos y la escritura en comprimidos se compilaron en
+  `construir.sh` pero ninguna prueba se corrió al escribirlos (César prohibió
+  correr pruebas); solo las comprobará la sección de `inicio` en su máquina.
+  La reproducción del diario además nunca se ha visto con un diario hecho por
+  Windows (ver «Sin verificar» en [I-035](../investigacion/externa/I-035.md)).
+- **Pareja de nombres:** el largo y su corto se guardan seguidos (el largo
+  primero); al quitar o renombrar un nombre, la pareja se busca con el
+  siguiente si el nombre es el largo y con el anterior si es el corto. Un
+  volumen escrito por otro sistema con los nombres de otra manera puede dejar
+  un alias sin quitar (`comprobar` lo dice).
 
 ## Pruebas
 Las comprobaciones automáticas están apagadas
-([D-038](../decisiones/D-038.md)). Hay tres cosas que corren en cada
-`construir.sh`, sin tocar ningún disco:
-- **`herramientas/crear-imagen-ntfs`** ([crear-imagen-ntfs](crear-imagen-ntfs.md),
-  programa de la computadora con Arch): formatea 8 MiB en memoria con esta pieza,
-  crea archivos conocidos (`LEEME.TXT`; un directorio de nombre largo con un
-  archivo con `ñ` y `ú`, `lineas.txt` de 2000 líneas y un enlace duro;
-  `VACIO.DAT`; `DISPERSO.BIN` de 4 MiB con un hueco; `Muchos` con 400
-  archivos; un archivo con un flujo con nombre; un enlace simbólico; dos
-  archivos que crecen a la vez; y un archivo con 62 nombres que pasa a
-  registros de extensión), lo revisa con `comprobar`, lo desmonta, lo monta
-  de nuevo, vuelve a leer todo y escribe `NTFS.IMG`. Después corre tres
-  volúmenes de 16 MiB con 2400 operaciones al azar cada uno contra un modelo,
-  tres volúmenes de 4 MiB llenados hasta `SinEspacio` y hasta agotar los
-  registros, la prueba de robustez y la sección de pruebas de `inicio` (el mismo archivo
-  `usuario/inicio/src/pruebas/ntfs.rs`, con un `biblioteca` y un `informe`
-  mínimos en `herramientas/crear-imagen-ntfs`). Si algo falla, la
-  construcción se detiene con el detalle.
-- **La sección «sistema de archivos NTFS» de [inicio](inicio.md)**, en la
-  máquina real de César con `NTFS.IMG` del paquete de arranque copiada a
-  memoria propia: montar la imagen; revisar; leer lo conocido; listar (de
-  golpe y pidiendo 1, 7 o 64 entradas por llamada, mismo resultado); buscar
-  sin distinguir mayúsculas y con Unicode; atributos, tiempos, enlaces y
-  disperso; flujos (crecer, truncar, crear, borrar); crear, crecer a 300 KB,
-  truncar, hueco, renombrar con otras mayúsculas, mover, reemplazar, huérfanos,
-  enlaces duros, directorios, nombres de 255 y 256 unidades; desmontar, montar
-  de nuevo y revisar; 700 entradas en desorden (crear, quitar la mitad,
-  renombrar y mover, quitar todo); montaje de solo lectura (el disco queda
-  byte por byte igual); formatear cuatro geometrías (clúster de 512 a 16384,
-  registro de 1024 y 4096), cargar, remontar, verificar y borrar todo (los
-  clústeres libres vuelven, salvo lo que creció la MFT); un archivo
-  comprimido de cinco unidades y LZNT1 a mano; y los volúmenes sucio,
-  hibernado, sin firma, de tamaño imposible y con el registro de la raíz roto
-  (motivo o detalle completo, y el disco sin cambios).
-- **Lo que no tiene prueba:** puntos de reanálisis de unión (se leen con el
-  mismo código que los simbólicos), archivos cifrados, `$LogFile` con
-  operaciones pendientes de Windows, y cualquier volumen hecho por Windows.
+([D-038](../decisiones/D-038.md)) y César prohibió correr pruebas al construir.
+Lo único que corre en `construir.sh` es
+[crear-imagen-ntfs](crear-imagen-ntfs.md), que **solo genera `NTFS.IMG`**
+(formatea 8 MiB en memoria con esta pieza, crea archivos conocidos y escribe
+los bytes) y no comprueba nada más. Todas las pruebas están en la sección
+«sistema de archivos NTFS» de [inicio](inicio.md), que corre en la máquina
+real de César con `NTFS.IMG` del paquete de arranque copiada a memoria propia
+y con discos en memoria que la propia prueba formatea (nunca un disco): montar
+la imagen; revisar; leer lo conocido; listar (de golpe y pidiendo 1, 7 o 64
+entradas por llamada, mismo resultado); buscar sin distinguir mayúsculas y con
+Unicode; atributos, tiempos, enlaces y disperso; flujos (crecer, truncar,
+crear, borrar); crear, crecer a 300 KB, truncar, hueco, renombrar con otras
+mayúsculas, mover, reemplazar, huérfanos, enlaces duros, directorios, nombres
+de 255 y 256 unidades; desmontar, montar de nuevo y revisar; 700 entradas en
+desorden; montaje de solo lectura (el disco queda byte por byte igual);
+formatear cuatro geometrías, cargar, remontar, verificar y borrar todo;
+archivos comprimidos (LZNT1 a mano, un archivo de cinco unidades, y escribir
+dentro de una unidad, cruzando dos, sobre una de ceros, dejar una unidad en
+ceros, crecer, escribir lejos, truncar a la mitad de una unidad, a una frontera
+y a casi nada, vaciar y volver a escribir, todo contra un modelo en memoria y
+remontando); nombres cortos DOS y enlaces de directorios; el diario `$LogFile`
+(un diario de apagado brusco armado a mano con una transacción confirmada y
+otra sin confirmar, en solo lectura y con escritura; una operación
+desconocida y las páginas de reinicio rotas dejan solo lectura con el motivo
+y el disco sin cambios); y los volúmenes sucios (sanos, dañados), hibernados,
+sin firma, de tamaño imposible y con el registro de la raíz roto.
+
+**Lo que no tiene prueba:** la reproducción de operaciones sobre índices,
+mapas de bits y datos no residentes (la prueba solo usa valores residentes de
+la MFT), puntos de reanálisis de unión, archivos cifrados, la prueba de
+robustez con imágenes dañadas y con el volumen lleno (se quitaron de la
+construcción), y cualquier volumen hecho por Windows.

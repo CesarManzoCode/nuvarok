@@ -100,9 +100,9 @@ imagen_fat fat32.img 34 1 PRUEBA32 -F
 
 echo "== imagen NTFS de prueba"
 # Un volumen NTFS con archivos conocidos, hecho por la misma pieza usuario/ntfs
-# (su formateador y su escritor) con una herramienta del lado de Arch. Antes de
-# escribirlo, la herramienta lo revisa, lo desmonta, lo monta y lo vuelve a leer.
-# Viaja como archivo del paquete de arranque; nunca es un disco.
+# (su formateador y su escritor) con una herramienta del lado de Arch. La
+# herramienta solo genera la imagen: no corre pruebas (esas viven en la sección
+# ntfs de inicio). Viaja como archivo del paquete de arranque; nunca es un disco.
 cargo build --release --manifest-path herramientas/crear-imagen-ntfs/Cargo.toml \
     --target-dir target/herramientas
 mkdir -p target/ntfs-prueba

@@ -12,7 +12,6 @@ use crate::bytes::*;
 use crate::ejecuciones::{self, Ejecucion};
 use crate::fichero::Fichero;
 use crate::formato::*;
-use crate::lznt1;
 use crate::registro::*;
 use crate::volumen::{R, Volumen};
 
@@ -69,34 +68,13 @@ impl<B: AparatoBloques> Volumen<B> {
             return Err(ErrorArchivos::NoSoportado);
         }
         let cl = self.g.bytes_cluster as u64;
-        let u_cl = 1u64 << n.unidad;
-        let u_bytes = u_cl * cl;
+        let u_bytes = (1u64 << n.unidad) * cl;
         let mut hecho = 0usize;
         while hecho < buf.len() {
             let pos = offset + hecho as u64;
             let k = pos / u_bytes;
             let dentro = (pos % u_bytes) as usize;
-            let vcn0 = k * u_cl;
-            let mut asignados = 0u64;
-            let mut huecos = 0u64;
-            for v in vcn0..vcn0 + u_cl {
-                match ejecuciones::localizar(&n.runs, v) {
-                    Some(i) if n.runs[i].lcn.is_some() => asignados += 1,
-                    _ => huecos += 1,
-                }
-            }
-            let mut unidad = vec![0u8; u_bytes as usize];
-            if asignados == 0 {
-                // Todo ceros.
-            } else if huecos == 0 {
-                self.dev.leer_runs(&n.runs, cl, vcn0 * cl, &mut unidad)?;
-            } else {
-                let mut comp = vec![0u8; (asignados * cl) as usize];
-                self.dev.leer_runs(&n.runs, cl, vcn0 * cl, &mut comp)?;
-                if let Err(t) = lznt1::descomprimir(&comp, &mut unidad) {
-                    return Err(self.dano_propio(t, vcn0, 0, 0));
-                }
-            }
+            let unidad = self.leer_unidad(n, k)?;
             let cuantos = (buf.len() - hecho).min(unidad.len() - dentro);
             buf[hecho..hecho + cuantos].copy_from_slice(&unidad[dentro..dentro + cuantos]);
             hecho += cuantos;
@@ -216,8 +194,15 @@ impl<B: AparatoBloques> Volumen<B> {
         if datos.is_empty() {
             return Ok(0);
         }
-        if f.atributos[idx].banderas & (ATR_CIFRADO | ATR_COMPRIMIDO) != 0 {
+        if f.atributos[idx].banderas & ATR_CIFRADO != 0 {
             return Err(ErrorArchivos::NoSoportado);
+        }
+        if f.atributos[idx].banderas & ATR_COMPRIMIDO != 0 {
+            let fin = offset.checked_add(datos.len() as u64).ok_or(ErrorArchivos::ArchivoGrande)?;
+            if fin > i64::MAX as u64 / 2 {
+                return Err(ErrorArchivos::ArchivoGrande);
+            }
+            return self.escribir_comprimido(f, idx, offset, datos);
         }
         let fin = offset.checked_add(datos.len() as u64).ok_or(ErrorArchivos::ArchivoGrande)?;
         if fin > i64::MAX as u64 / 2 {
@@ -356,8 +341,11 @@ impl<B: AparatoBloques> Volumen<B> {
             }
             self.hacer_no_residente(f, idx)?;
         }
-        if f.atributos[idx].banderas & (ATR_CIFRADO | ATR_COMPRIMIDO) != 0 {
+        if f.atributos[idx].banderas & ATR_CIFRADO != 0 {
             return Err(ErrorArchivos::NoSoportado);
+        }
+        if f.atributos[idx].banderas & ATR_COMPRIMIDO != 0 {
+            return self.redimensionar_comprimido(f, idx, nuevo);
         }
         let tipo = f.atributos[idx].tipo;
         let sin_nombre = f.atributos[idx].nombre.is_empty();
