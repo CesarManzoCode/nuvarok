@@ -12,6 +12,9 @@
 #                             cargador dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
+#   \NUVAROK\PROGRAMAS\NTFS.IMG imagen NTFS de prueba (hecha por usuario/ntfs
+#                             con herramientas/crear-imagen-ntfs), que inicio
+#                             monta sobre un disco en memoria
 #
 # Solo usa herramientas del sistema anfitrión: cargo, sfdisk y mtools.
 set -euo pipefail
@@ -96,6 +99,16 @@ imagen_fat fat12.img 1 4 PRUEBA12
 imagen_fat fat16.img 8 2 PRUEBA16
 imagen_fat fat32.img 34 1 PRUEBA32 -F
 
+echo "== imagen NTFS de prueba"
+# Un volumen NTFS con archivos conocidos, hecho por la misma pieza usuario/ntfs
+# (su formateador y su escritor) con una herramienta del lado de Arch. Antes de
+# escribirlo, la herramienta lo revisa, lo desmonta, lo monta y lo vuelve a leer.
+# Viaja como archivo del paquete de arranque; nunca es un disco.
+cargo build --release --manifest-path herramientas/crear-imagen-ntfs/Cargo.toml \
+    --target-dir target/herramientas
+mkdir -p target/ntfs-prueba
+target/herramientas/release/crear-imagen-ntfs target/ntfs-prueba/ntfs.img
+
 echo "== imagen"
 mkdir -p imagen
 img="imagen/nuvarok.img"
@@ -117,6 +130,7 @@ mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
 for f in fat12 fat16 fat32; do
     mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
 done
+mcopy -i "$part" target/ntfs-prueba/ntfs.img ::/NUVAROK/PROGRAMAS/NTFS.IMG
 mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
 mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
 mcopy -i "$part" "$disco" ::/NUVAROK/PROGRAMAS/DISCO.ELF

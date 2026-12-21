@@ -1,0 +1,25 @@
+# Herramienta del lado de Arch: arma la imagen NTFS de prueba (NTFS.IMG) que
+# `construir.sh` mete al paquete de arranque. Usa la misma pieza `usuario/ntfs`
+# (formateador y escritor) que usa el sistema. Es su propio espacio de trabajo:
+# se compila para el anfitrión, con std.
+[package]
+name = "crear-imagen-ntfs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "crear-imagen-ntfs"
+path = "src/main.rs"
+
+[dependencies]
+comun = { path = "../../comun" }
+ntfs = { path = "../../usuario/ntfs" }
+biblioteca = { path = "biblioteca-falsa" }
+
+# Como en el sistema: las sumas que se pasan de rango son un error, no un
+# número que da la vuelta.
+[profile.release]
+overflow-checks = true
+
+[workspace]

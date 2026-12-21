@@ -105,10 +105,18 @@ dependencies = [
  "disco",
  "fat",
  "hibernar",
+ "ntfs",
  "politica-energia",
  "red",
  "sonido",
  "usb",
+]
+
+[[package]]
+name = "ntfs"
+version = "0.1.0"
+dependencies = [
+ "comun",
 ]
 
 [[package]]
