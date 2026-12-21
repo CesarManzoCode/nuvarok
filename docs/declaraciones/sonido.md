@@ -294,3 +294,9 @@ estéreo, escribe un segundo de 440 Hz, lo vacía, comprueba bytes aceptados y
 reproducidos, que dure al menos 900 ms y que el búfer no se vacíe, y lo cierra.
 Una salida HDMI/DP que el servicio declara no utilizable (o atascada) se
 muestra como «no soportado» con la explicación completa.
+
+Prueba en la máquina real de César (2026-12-20): el resumen fue 239 pruebas,
+238 bien, 0 con fallo y 1 no soportada, la de esta pieza: el tono de 1 s en
+«multimedia0: HDMI (pin 0x03)» no se pudo dar porque el sensor del pin 0x03
+dice ELD válido (0x7fffffff) pero la lectura del ELD no trajo ningún dato
+(`NoSoportado`). La pieza queda pausada ([D-051](../decisiones/D-051.md)).

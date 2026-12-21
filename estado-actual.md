@@ -70,7 +70,12 @@ I-026); USB 3 con concentradores y HID (`usb`, I-027); red por el Ethernet
 RTL8111H y por el celular con RNDIS (`red`, `usb`, I-028, I-031); sonido HD
 Audio y HDMI/DP (`sonido`, I-029). Los manejadores que comparten grupo de
 aislamiento corren en un mismo proceso (`anfitrion`, I-012). Todo compila y
-está en `imagen/nuvarok.img`; falta su primera prueba en la máquina real.
+está en `imagen/nuvarok.img`. Prueba en la máquina real del 2026-12-20, tras
+los arreglos E-050 a E-054: 239 pruebas, 238 bien, 0 con fallo y 1 no
+soportada (tono en «multimedia0: HDMI (pin 0x03)»: el sensor dice ELD válido
+pero la lectura del ELD no trae datos). El sonido queda pausado
+([D-051](docs/decisiones/D-051.md)). La red por el celular no se probó: el
+celular `04e8:6864` no estaba conectado a ningún puerto USB.
 
 ## Hecho
 
@@ -178,7 +183,7 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Política de energía en modo usuario (`politica-energia`, I-018)
 - [x] Administrador de aparatos y vigilancia de presencia (`administrador`, `aparatos`, I-020, E-023, E-024)
 
-### Piezas agregadas el 2026-12-20
+### Piezas agregadas el 2026-12-20 (probadas en la máquina real el 2026-12-20)
 - [x] Árbol de estadísticas del núcleo expuesto a los programas: `EstadisticasListar` y `EstadisticasLeer`, recurso `Estadisticas`, funciones en la biblioteca y sección de pruebas en `inicio` (`estadisticas`, I-025, E-031)
 - [x] Manejador del disco SATA/AHCI de modo usuario, con GPT y servicio `disco` (`disco`, I-026); el administrador entrega el almacenamiento; sección de pruebas de solo lectura en `inicio`, aún sin probar en la máquina real
 - [x] Sonido Intel HD Audio en modo usuario: controladores `1022:15e3` y `1002:1637`, códecs, rutas, PCM y audio HDMI/DP (`sonido`, I-029); compila, sin probar en la máquina real
@@ -221,17 +226,17 @@ y de lo construido. César dice cuáles siguen; los números son los que él usa
 Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hecho y probado, `[p]` pausado.
 
 **Kernel**
-- [~] 1. Pila sombra (CET), volcado de memoria al fallar, registro de eventos de seguridad y canarios de pila.
+- [x] 1. Pila sombra (CET), volcado de memoria al fallar, registro de eventos de seguridad y canarios de pila.
 - [x] 2. Atender los errores de PCIe (AER) y de memoria (EDAC).
-- [~] 3. Ahorro de energía de los enlaces PCIe (ASPM) e hibernar (S4).
-- [~] 4. Árbol de estadísticas del kernel y depuración por red o USB.
+- [x] 3. Ahorro de energía de los enlaces PCIe (ASPM) e hibernar (S4).
+- [x] 4. Árbol de estadísticas del kernel y depuración por red o USB.
 
 **Manejadores de aparatos (modo usuario)**
-- [~] 5. Disco (SATA/AHCI).
-- [~] 6. USB 3 (xHCI) con concentradores, teclado y ratón (HID).
+- [x] 5. Disco (SATA/AHCI).
+- [x] 6. USB 3 (xHCI) con concentradores, teclado y ratón (HID).
 - [p] 7. Video Radeon, modos de pantalla y aceleración ([D-050](docs/decisiones/D-050.md)).
-- [~] 8. Red: el celular por USB (RNDIS) y el Ethernet Realtek RTL8111H ([D-041](docs/decisiones/D-041.md)).
-- [~] 9. Sonido: HD Audio y audio por HDMI/DP.
+- [~] 8. Red: el celular por USB (RNDIS) y el Ethernet Realtek RTL8111H ([D-041](docs/decisiones/D-041.md)); el Ethernet probado, el celular sin probar (no estaba conectado).
+- [p] 9. Sonido: HD Audio y audio por HDMI/DP ([D-051](docs/decisiones/D-051.md)).
 
 **Piezas del sistema ([D-030](docs/decisiones/D-030.md))**
 - [ ] 10. Sistemas de archivos del disco (ext4, Btrfs, NTFS), caché de páginas y escritura diferida.
