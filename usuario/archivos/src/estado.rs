@@ -144,11 +144,32 @@ pub struct Conexion {
     pub delegar: bool,
     pub archivos: BTreeMap<u32, ArchivoAbierto>,
     pub siguiente: u32,
+    /// La clave de la conexión que la creó (`None` en la primera).
+    pub creador: Option<u64>,
+    /// Revocada por quien la creó o un ascendiente: se queda en el servicio
+    /// (para contestar `Revocada` a cada petición) hasta que su cliente cierre
+    /// el canal; ya no tiene archivos, mapeos ni espacio de nombres.
+    pub revocada: bool,
 }
 
 impl Conexion {
-    pub fn nueva(canal: Canal, credencial: Credencial, espacio: IdEspacio, delegar: bool) -> Conexion {
-        Conexion { canal, credencial, espacio, delegar, archivos: BTreeMap::new(), siguiente: 1 }
+    pub fn nueva(
+        canal: Canal,
+        credencial: Credencial,
+        espacio: IdEspacio,
+        delegar: bool,
+        creador: Option<u64>,
+    ) -> Conexion {
+        Conexion {
+            canal,
+            credencial,
+            espacio,
+            delegar,
+            archivos: BTreeMap::new(),
+            siguiente: 1,
+            creador,
+            revocada: false,
+        }
     }
 }
 

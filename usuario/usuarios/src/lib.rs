@@ -7,7 +7,8 @@
 //! (nunca en un disco directo) y le pide a ese servicio, con la operación de
 //! crear conexiones con otra credencial, la conexión de cada sesión: **la
 //! identidad de un programa es la conexión que tiene**, nunca algo que el
-//! programa diga de sí mismo.
+//! programa diga de sí mismo. Al cerrarse la sesión revoca esa conexión con
+//! la operación de revocar de `archivos`.
 //!
 //! - `modelo`: usuarios, grupos, derechos y las reglas de la base.
 //! - `formato`: el texto en que se guarda la base.

@@ -27,7 +27,7 @@ use nv::interfaz::{TipoRecurso, papel};
 use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Inicio};
-use usuarios::argon2::{self, Parametros};
+use usuarios::argon2::{self, Parametros, Traza};
 use usuarios::blake2b;
 use usuarios::cliente::{Cliente as ClienteUsuarios, Entrada};
 use usuarios::contrasenas;
@@ -147,6 +147,20 @@ fn leer_texto(c: &ClienteArchivos, ruta: &str) -> Result<String, Falla> {
     String::from_utf8(b).map_err(|_| Falla::texto(format!("«{}» no es texto UTF-8", ruta)))
 }
 
+/// Espera hasta `ms` a que se cumpla la condición.
+fn espera<F: FnMut() -> Result<bool, Falla>>(ms: u64, mut condicion: F) -> Result<bool, Falla> {
+    let limite = Instante::ahora().mas(Duracion::desde_ms(ms));
+    loop {
+        if condicion()? {
+            return Ok(true);
+        }
+        if limite.vencido() {
+            return Ok(false);
+        }
+        hilo::dormir(Duracion::desde_ms(40));
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     contrasenas::a_hex(bytes)
 }
@@ -198,12 +212,41 @@ fn primitivas(detalle: &mut Vec<String>) -> R {
     let largo: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
     let (uno, dos) = largo.split_at(333);
     exigir(blake2b::resumen(32, &[&largo]) == blake2b::resumen(32, &[uno, dos]), || String::from("BLAKE2b de 1000 bytes cambia si se parte"))?;
-    // Argon2id: vector de RFC 9106, sección 5.3.
+    // Argon2id: vector de RFC 9106, sección 5.3 (copiado del texto del RFC, con
+    // sus valores intermedios), con 4 carriles: cada uno corre en su hilo.
     let p = Parametros { memoria_kib: 32, pasadas: 3, carriles: 4 };
-    let etiqueta = argon2::argon2id(&[1u8; 32], &[2u8; 16], &[3u8; 8], &[4u8; 12], &p, 32).map_err(|e| Falla::texto(format!("{}", e)))?;
+    let mut traza = Traza::default();
+    let etiqueta = argon2::argon2id_con_traza(&[1u8; 32], &[2u8; 16], &[3u8; 8], &[4u8; 12], &p, 32, Some(&mut traza))
+        .map_err(|e| Falla::texto(format!("{}", e)))?;
+    let h0 = "2889de487eb42ae500c0007ed9252f1069eadec40d5765b485de6dc2437a67b8546a2f0acc1a0882db8fcf74714b472e94df421a5da1112ffa11434370a1e997";
+    exigir(hex(&traza.h0) == h0, || format!("el resumen previo H0 del vector del RFC 9106 dio {} y el RFC dice {}", hex(&traza.h0), h0))?;
+    // Al final de cada pasada: palabras 0 a 3 del bloque 0 y 124 a 127 del bloque 31.
+    let intermedios: [([u64; 4], [u64; 4]); 3] = [
+        (
+            [0x6b2e09f10671bd43, 0xf69f5c27918a21be, 0xdea7810ea41290e1, 0x6787f7171870f893],
+            [0x377fa81666dc7f2b, 0x50e586398a9c39c8, 0x6f732732a550924a, 0x81f88b28683ea8e5],
+        ),
+        (
+            [0x3653ec9d01583df9, 0x69ef53a72d1e1fd3, 0x35635631744ab54f, 0x599512e96a37ab6e],
+            [0x4d4b435cea35caa6, 0xc582210d99ad1359, 0xd087971b36fd6d77, 0xa55222a93754c692],
+        ),
+        (
+            [0x942363968ce597a4, 0xa22448c0bdad5760, 0xa5f80662b6fa8748, 0xa0f9b9ce392f719f],
+            [0xd723359b485f509b, 0xcb78824f42375111, 0x35bc8cc6e83b1875, 0x0b012846a40f346a],
+        ),
+    ];
+    exigir(traza.pasadas.len() == 3, || format!("la traza trae {} pasadas y el RFC muestra 3", traza.pasadas.len()))?;
+    for (i, (visto, esperado)) in traza.pasadas.iter().zip(intermedios.iter()).enumerate() {
+        exigir(visto == esperado, || format!("después de la pasada {} los bloques son {:x?} y el RFC 9106 dice {:x?}", i, visto, esperado))?;
+    }
     let esperado = "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659";
     exigir(hex(&etiqueta) == esperado, || format!("Argon2id (vector del RFC 9106) dio {} y el RFC dice {}", hex(&etiqueta), esperado))?;
-    detalle.push(format!("Argon2id (RFC 9106, 5.3): {}", hex(&etiqueta)));
+    detalle.push(format!("Argon2id (RFC 9106, 5.3, 4 carriles en 4 hilos): H0, 3 pasadas y etiqueta {}", hex(&etiqueta)));
+    // Los mismos datos con 1 carril (sin hilos) dan otra etiqueta, y repetir lo mismo con 4 carriles da la misma.
+    let otra = argon2::argon2id(&[1u8; 32], &[2u8; 16], &[3u8; 8], &[4u8; 12], &Parametros { carriles: 1, ..p }, 32).map_err(|e| Falla::texto(format!("{}", e)))?;
+    exigir(otra != etiqueta, || String::from("con 1 y con 4 carriles la etiqueta es la misma: el parámetro no cuenta"))?;
+    let repetida = argon2::argon2id(&[1u8; 32], &[2u8; 16], &[3u8; 8], &[4u8; 12], &p, 32).map_err(|e| Falla::texto(format!("{}", e)))?;
+    exigir(repetida == etiqueta, || String::from("repetir la derivación de 4 carriles dio otra etiqueta: los hilos dependen del orden en que corren"))?;
     // Etiquetas de más de 64 bytes (la construcción H' de varios resúmenes).
     let larga = argon2::argon2id(b"clave", &[7u8; 16], &[], &[], &Parametros { memoria_kib: 64, pasadas: 1, carriles: 1 }, 100)
         .map_err(|e| Falla::texto(format!("{}", e)))?;
@@ -357,7 +400,15 @@ fn politica(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     niega(d.u.configurar_politica(&Politica { espera_maxima_ms: 1, ..POLITICA_DE_PRUEBA }), ErrorUsuarios::Invalido, "espera máxima menor que la inicial")?;
     let nueva = ok(d.u.configurar_politica(&POLITICA_DE_PRUEBA), "configurar la política de la prueba")?;
     exigir(nueva == POLITICA_DE_PRUEBA, || format!("la política quedó {:?}", nueva))?;
-    Ok(dice("leyó la política, rechazó valores que no sirven y fijó la de la prueba", "3 intentos, 1,5 s de espera inicial, derivación de 256 KiB"))
+    // Se guarda con la base, en su propio archivo.
+    let texto = leer_texto(&m.arch, "/sistema/usuarios/politica")?;
+    detalle.push(format!("archivo de política: {}", texto.replace('\n', " | ")));
+    exigir(texto.contains("intentos=3") && texto.contains("espera_inicial_ms=1500") && texto.contains("memoria_kib=256"), || {
+        format!("el archivo de política no dice lo que se fijó: {}", texto)
+    })?;
+    let a = oka(m.arch.atributos("/sistema/usuarios/politica"), "atributos del archivo de política")?;
+    exigir(a.dueno == 1 && a.permisos == Permisos(0o600), || format!("el archivo de política es de {} con {:o}: se esperaba 1 y 600", a.dueno, a.permisos.0))?;
+    Ok(dice("leyó la política, rechazó valores que no sirven, fijó la de la prueba y vio que se guarda con la base", "3 intentos, 1,5 s de espera inicial, derivación de 256 KiB"))
 }
 
 fn altas(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
@@ -466,54 +517,103 @@ fn entrar(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     Ok(dice("entró ana, probó contraseña equivocada, usuario que no existe, cuenta sin contraseña y la del servicio", "bien; el error de nombre y de contraseña es el mismo"))
 }
 
+/// Los milisegundos de espera que dice un intento, o una falla si no es una espera.
+fn espera_de<T>(r: S<T>, que: &str) -> Result<u64, Falla> {
+    match r {
+        Err(e) => match e.usuarios() {
+            Some(ErrorUsuarios::Esperar(ms)) => Ok(ms),
+            _ => Err(Falla::texto(format!("{}: se esperaba una espera y llegó «{}»", que, e))),
+        },
+        Ok(_) => Err(Falla::texto(format!("{}: se esperaba una espera y entró", que))),
+    }
+}
+
 fn bloqueo_por_intentos(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
-    let u = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?;
-    for i in 1..=3 {
-        niega(u.entrar("dario", b"mala-clave-1"), ErrorUsuarios::Credenciales, &format!("intento fallido {}", i))?;
-    }
-    // Pasados los intentos, ni la contraseña correcta entra: hay que esperar.
-    let e = u.entrar("dario", CLAVE_DARIO).err().ok_or_else(|| Falla::texto("entró en plena espera"))?;
-    let espera = match e.usuarios() {
-        Some(ErrorUsuarios::Esperar(ms)) => ms,
-        _ => return Err(Falla::texto(format!("se esperaba «Esperar» y llegó «{}»", e))),
-    };
-    detalle.push(format!("la 4.ª entrada, con la contraseña correcta, recibió: {}", e));
-    exigir(espera > 0 && espera <= 1_500, || format!("la espera dice {} ms y se esperaba hasta 1500", espera))?;
     let d = m.dueno.as_ref().ok_or_else(|| Falla::texto("falta el dueño"))?;
-    let i = ok(d.u.info_usuario("dario"), "info de dario")?;
-    exigir(i.fallos == 3 && i.espera_restante_ms > 0, || format!("el usuario dice {} fallos y {} ms de espera", i.fallos, i.espera_restante_ms))?;
-    // Otro usuario no se afecta.
-    drop(sesion(m, "carla", CLAVE_CARLA)?);
-    // Se cumple la espera y entra; los fallos vuelven a 0.
-    hilo::dormir(Duracion::desde_ms(espera + 250));
-    let s = ok(u.entrar("dario", CLAVE_DARIO), "entrar después de la espera")?;
-    drop(s);
-    let i = ok(d.u.info_usuario("dario"), "info de dario")?;
-    exigir(i.fallos == 0 && i.espera_restante_ms == 0, || format!("después de entrar quedan {} fallos y {} ms", i.fallos, i.espera_restante_ms))?;
-    ok(u.salir(), "salir")?;
-    // Un fallo más después de la espera cuenta desde 1 y cada fallo de más duplica la espera.
-    for _ in 0..3 {
-        niega(u.entrar("dario", b"mala-clave-2"), ErrorUsuarios::Credenciales, "fallo")?;
+    // Quien adivina contraseñas viene de un origen y la dueña de la cuenta de otro: cada
+    // conexión dice de dónde viene quien intenta entrar por ella.
+    let atacante = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?.con_origen("red:198.51.100.9");
+    let duena = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?.con_origen("terminal-1");
+    for i in 1..=3 {
+        niega(atacante.entrar("dario", b"mala-clave-1"), ErrorUsuarios::Credenciales, &format!("intento fallido {}", i))?;
     }
-    let primera = match u.entrar("dario", CLAVE_DARIO).err().and_then(|e| e.usuarios()) {
-        Some(ErrorUsuarios::Esperar(ms)) => ms,
-        otro => return Err(Falla::texto(format!("se esperaba una espera y llegó {:?}", otro))),
-    };
-    hilo::dormir(Duracion::desde_ms(primera + 250));
-    niega(u.entrar("dario", b"mala-clave-3"), ErrorUsuarios::Credenciales, "fallo después de la espera")?;
-    let segunda = match u.entrar("dario", CLAVE_DARIO).err().and_then(|e| e.usuarios()) {
-        Some(ErrorUsuarios::Esperar(ms)) => ms,
-        otro => return Err(Falla::texto(format!("se esperaba una espera y llegó {:?}", otro))),
-    };
-    detalle.push(format!("primera espera {} ms; después de otro fallo, {} ms", primera, segunda));
+    // Pasados los intentos, el origen que falló espera, aun con la contraseña buena.
+    let espera = espera_de(atacante.entrar("dario", CLAVE_DARIO), "la 4.ª entrada del atacante, con la contraseña correcta")?;
+    detalle.push(format!("el origen que falló 3 veces recibe «Esperar({} ms)» aun con la contraseña correcta", espera));
+    exigir(espera > 0 && espera <= 1_500, || format!("la espera dice {} ms y se esperaba hasta 1500", espera))?;
+    // Intentar durante la espera no la alarga ni cuenta como otro fallo.
+    let durante = espera_de(atacante.entrar("dario", b"mala-clave-1"), "un intento durante la espera")?;
+    exigir(durante <= espera, || format!("intentar durante la espera la alargó: de {} a {} ms", espera, durante))?;
+    // Otra conexión del mismo origen comparte la espera.
+    let del_mismo_origen = ok(atacante.abrir_conexion(), "ABRIR_CONEXION")?;
+    espera_de(del_mismo_origen.entrar("dario", CLAVE_DARIO), "otra conexión del mismo origen")?;
+    // LO QUE IMPORTA: la dueña legítima, desde otro origen, entra sin esperar nada.
+    let propia = ok(duena.entrar("dario", CLAVE_DARIO), "dario entra desde otro origen mientras el atacante espera")?;
+    exigir(propia.info.nombre == "dario", || String::from("entró otro usuario"))?;
+    let i = ok(d.u.info_usuario("dario"), "info de dario")?;
+    exigir(i.fallos == 3 && i.espera_restante_ms > 0, || format!("quien administra ve {} fallos y {} ms de espera", i.fallos, i.espera_restante_ms))?;
+    detalle.push(format!("quien administra ve {} fallos anotados y {} ms de espera del origen más castigado", i.fallos, i.espera_restante_ms));
+    // La entrada acertada de un origen no borra los fallos de otro.
+    exigir(ok(d.u.info_usuario("dario"), "info de dario")?.fallos == 3, || String::from("la entrada de la dueña borró los fallos del atacante"))?;
+    ok(duena.salir(), "salir de la sesión de dario")?;
+    // Los demás usuarios no se afectan, ni siquiera desde el origen que falló.
+    let carla = ok(atacante.entrar("carla", CLAVE_CARLA), "carla entra desde el origen del atacante")?;
+    drop(carla);
+    ok(atacante.salir(), "salir")?;
+    // Se cumple la espera: el atacante puede intentar de nuevo; el siguiente fallo duplica la espera.
+    hilo::dormir(Duracion::desde_ms(espera + 250));
+    niega(atacante.entrar("dario", b"mala-clave-2"), ErrorUsuarios::Credenciales, "fallo después de la espera")?;
+    let segunda = espera_de(atacante.entrar("dario", CLAVE_DARIO), "la espera tras otro fallo")?;
+    detalle.push(format!("primera espera {} ms; después de otro fallo, {} ms (se duplica)", espera, segunda));
     exigir(segunda > 1_500 && segunda <= 3_000, || format!("la segunda espera es de {} ms y debía duplicarse (1500 a 3000)", segunda))?;
-    // Quien administra la puede levantar.
+    // El tope: con espera inicial de 400 ms y máxima de 1000, el tercer fallo con espera sin tope sería de 1600.
+    let mut p = ok(d.u.politica(), "política")?;
+    let de_prueba = p;
+    p.intentos = 2;
+    p.espera_inicial_ms = 400;
+    p.espera_maxima_ms = 1_000;
+    ok(d.u.configurar_politica(&p), "política con tope bajo")?;
+    let tope = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?.con_origen("tope");
+    for _ in 0..2 {
+        niega(tope.entrar("dario", b"mala-clave-3"), ErrorUsuarios::Credenciales, "fallo para llegar al tope")?;
+    }
+    let e1 = espera_de(tope.entrar("dario", CLAVE_DARIO), "primera espera de la prueba del tope")?;
+    exigir(e1 <= 400, || format!("con 2 intentos y 400 ms, la espera es de {} ms", e1))?;
+    hilo::dormir(Duracion::desde_ms(e1 + 150));
+    niega(tope.entrar("dario", b"mala-clave-3"), ErrorUsuarios::Credenciales, "fallo después de la primera espera")?;
+    let e2 = espera_de(tope.entrar("dario", CLAVE_DARIO), "segunda espera de la prueba del tope")?;
+    exigir(e2 > 400 && e2 <= 800, || format!("la segunda espera es de {} ms y debía ser de 400 a 800", e2))?;
+    hilo::dormir(Duracion::desde_ms(e2 + 150));
+    niega(tope.entrar("dario", b"mala-clave-3"), ErrorUsuarios::Credenciales, "fallo después de la segunda espera")?;
+    let e3 = espera_de(tope.entrar("dario", CLAVE_DARIO), "tercera espera de la prueba del tope")?;
+    detalle.push(format!("esperas con tope de 1000 ms: {} ms, {} ms y {} ms (sin tope la tercera sería de 1600)", e1, e2, e3));
+    exigir(e3 > 800 && e3 <= 1_000, || format!("la tercera espera es de {} ms y el tope es de 1000 (sin tope serían 1600)", e3))?;
+    ok(d.u.configurar_politica(&de_prueba), "volver a la política de la prueba")?;
+    // Un nombre que no existe se castiga igual: la espera no dice qué cuentas hay.
+    let sondeo = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?.con_origen("sondeo");
+    for _ in 0..3 {
+        niega(sondeo.entrar("fantasma", b"cualquiera-1"), ErrorUsuarios::Credenciales, "fallo con un nombre que no existe")?;
+    }
+    let inventada = espera_de(sondeo.entrar("fantasma", b"cualquiera-1"), "la espera de un nombre que no existe")?;
+    exigir(inventada > 0 && inventada <= 1_500, || format!("el nombre que no existe espera {} ms", inventada))?;
+    // El texto de origen se comprueba.
+    let largo = "x".repeat(65);
+    let raro = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?.con_origen(&largo);
+    niega(raro.entrar("dario", CLAVE_DARIO), ErrorUsuarios::Invalido, "origen de 65 bytes")?;
+    let control = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?.con_origen("a\nb");
+    niega(control.entrar("dario", CLAVE_DARIO), ErrorUsuarios::Invalido, "origen con un salto de línea")?;
+    // Quien administra levanta las esperas de todos los orígenes.
     ok(d.u.cambiar_usuario("dario", &CambiosUsuario { reiniciar_fallos: true, ..CambiosUsuario::default() }), "reiniciar los fallos de dario")?;
-    drop(ok(u.entrar("dario", CLAVE_DARIO), "entrar tras reiniciar los fallos")?);
-    let e = m.dueno.as_ref().ok_or_else(|| Falla::texto("falta el dueño"))?.u.estadisticas();
-    let e = ok(e, "estadísticas")?;
-    exigir(e.esperas_impuestas >= 2, || format!("el servicio cuenta {} esperas impuestas", e.esperas_impuestas))?;
-    Ok(dice("falló tres veces, esperó, entró; la espera se duplica con cada fallo y quien administra la levanta", format!("{} esperas impuestas", e.esperas_impuestas)))
+    let i = ok(d.u.info_usuario("dario"), "info de dario")?;
+    exigir(i.fallos == 0 && i.espera_restante_ms == 0, || format!("tras reiniciar quedan {} fallos y {} ms", i.fallos, i.espera_restante_ms))?;
+    drop(ok(atacante.entrar("dario", CLAVE_DARIO), "el origen castigado entra tras reiniciar los fallos")?);
+    ok(atacante.salir(), "salir")?;
+    let e = ok(d.u.estadisticas(), "estadísticas")?;
+    exigir(e.esperas_impuestas >= 5 && e.origenes_anotados >= 1, || format!("el servicio cuenta {} esperas y {} orígenes anotados", e.esperas_impuestas, e.origenes_anotados))?;
+    Ok(dice(
+        "un origen falló tres veces y esperó, la dueña entró desde otro sin esperar, la espera se duplica hasta un tope, un nombre inventado se castiga igual y quien administra la levanta",
+        format!("{} esperas impuestas, {} orígenes anotados", e.esperas_impuestas, e.origenes_anotados),
+    ))
 }
 
 fn bloqueada_y_vencimientos(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
@@ -523,6 +623,7 @@ fn bloqueada_y_vencimientos(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     let dario = ok(u.entrar("dario", CLAVE_DARIO), "entrar dario")?;
     ok(d.u.cambiar_usuario("dario", &CambiosUsuario { bloqueado: Some(true), ..CambiosUsuario::default() }), "bloquear a dario")?;
     niega(u.yo(), ErrorUsuarios::SinSesion, "la sesión de quien se bloquea")?;
+    niega_a(dario.archivos.atributos("/inicio"), ErrorArchivos::Revocada, "la conexión con archivos de quien se bloquea")?;
     drop(dario);
     let v = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?;
     niega(v.entrar("dario", CLAVE_DARIO), ErrorUsuarios::CuentaBloqueada, "entrar con la cuenta bloqueada")?;
@@ -592,8 +693,33 @@ fn cambio_de_clave(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     let linea = despues.lines().find(|l| l.starts_with("dueno:")).unwrap_or("");
     detalle.push(format!("línea del dueño después de entrar: …{}", &linea[linea.find("argon2id").unwrap_or(0)..]));
     exigir(linea.contains("argon2id$v=19$m=256,t=2,p=2$"), || String::from("al entrar con otros parámetros la contraseña no se volvió a derivar con los de ahora"))?;
+    // Con la opción de cerrar las demás sesiones: la de quien cambia sigue y las otras se revocan.
+    let otra_de_carla = sesion(m, "carla", CLAVE_CARLA)?;
+    ok(carla.u.cambiar_contrasena_con(CLAVE_CARLA, b"carla-nueva-01", true), "cambiar la contraseña cerrando las otras sesiones")?;
+    niega(otra_de_carla.u.yo(), ErrorUsuarios::SinSesion, "la otra sesión de carla tras cambiar la contraseña cerrando las otras")?;
+    niega_a(otra_de_carla.e.archivos.atributos("/inicio"), ErrorArchivos::Revocada, "la conexión con archivos de la otra sesión")?;
+    exigir(ok(carla.u.yo(), "la sesión que cambió la contraseña")?.nombre == "carla", || String::from("la sesión que cambió la contraseña se cerró"))?;
+    oka(carla.e.archivos.atributos("/inicio"), "la conexión con archivos de la sesión que cambió la contraseña")?;
+    ok(carla.u.cambiar_contrasena(b"carla-nueva-01", CLAVE_CARLA), "volver a la contraseña de antes")?;
+    // Sin la opción, las otras siguen.
+    let tercera = sesion(m, "carla", CLAVE_CARLA)?;
+    ok(carla.u.cambiar_contrasena(CLAVE_CARLA, CLAVE_CARLA), "cambiar sin cerrar las otras")?;
+    exigir(ok(tercera.u.yo(), "otra sesión sin la opción")?.nombre == "carla", || String::from("cambiar la contraseña sin la opción cerró otra sesión"))?;
+    oka(tercera.e.archivos.atributos("/inicio"), "archivos de otra sesión sin la opción")?;
+    // Sin sesión (contraseña vencida): cierra todas las del usuario, porque esta conexión no tiene la suya.
+    let suelta = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?;
+    ok(suelta.cambiar_contrasena_de_con("carla", CLAVE_CARLA, CLAVE_CARLA, true), "cambiar la contraseña de una cuenta sin sesión cerrando sesiones")?;
+    niega(carla.u.yo(), ErrorUsuarios::SinSesion, "una sesión de carla tras cambiarle la contraseña sin sesión")?;
+    niega(tercera.u.yo(), ErrorUsuarios::SinSesion, "la otra sesión de carla tras cambiarle la contraseña sin sesión")?;
+    niega_a(tercera.e.archivos.atributos("/inicio"), ErrorArchivos::Revocada, "archivos de la otra sesión")?;
+    // Quien administra fija la contraseña y cierra las sesiones de esa cuenta.
+    let por_admin = sesion(m, "carla", CLAVE_CARLA)?;
+    ok(d.u.fijar_contrasena_con("carla", CLAVE_CARLA, true), "fijar la contraseña cerrando las sesiones")?;
+    niega(por_admin.u.yo(), ErrorUsuarios::SinSesion, "la sesión de carla tras fijarle la contraseña cerrando sesiones")?;
+    niega_a(por_admin.e.archivos.atributos("/inicio"), ErrorArchivos::Revocada, "archivos de la sesión que cerró quien administra")?;
+    detalle.push(String::from("cambiar o fijar la contraseña con la opción de cerrar sesiones revoca las conexiones con archivos de las demás"));
     drop(carla);
-    Ok(dice("cambió contraseñas con la vieja, probó el mínimo de la política y vio renovarse una derivación con otros parámetros", "bien"))
+    Ok(dice("cambió contraseñas con la vieja, probó el mínimo de la política, cerró las demás sesiones al cambiarla y vio renovarse una derivación con otros parámetros", "bien"))
 }
 
 fn archivos_y_permisos(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
@@ -802,20 +928,55 @@ fn testigos(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     Ok(dice("dos programas entregaron un testigo; el otro servicio los distinguió y consultó un derecho", "bien; un testigo no administra ni da testigos"))
 }
 
-fn salir(m: &mut Mundo, _detalle: &mut Vec<String>) -> R {
+fn salir(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     let s = sesion(m, "dario", CLAVE_DARIO)?;
     let testigo = ok(s.u.testigo(), "testigo de dario")?;
     let otro = ok(m.anonima.abrir_conexion(), "otro servicio")?;
     exigir(ok(otro.verificar(testigo.canal(), None), "verificar antes de salir")?.nombre == "dario", || String::from("no reconoció a dario"))?;
+    // Lo que el programa tiene con archivos antes de salir: un archivo abierto, uno mapeado y una conexión copia.
+    oka(s.e.archivos.escribir_archivo("/inicio/dario/antes-de-salir", b"contenido", 0o600), "dario escribe")?;
+    let abierto = oka(s.e.archivos.abrir_lectura("/inicio/dario/antes-de-salir"), "dario abre")?;
+    let mapeado = oka(abierto.mapear(false), "dario mapea")?;
+    let copia = oka(s.e.archivos.crear_conexion(&oka(s.e.archivos.credencial(), "credencial")?.0, 0), "dario crea una copia de su conexión")?;
+    let mapeos_antes = oka(m.arch.estadisticas(), "estadísticas de archivos")?.mapeos;
     ok(s.u.salir(), "salir")?;
     niega(s.u.yo(), ErrorUsuarios::SinSesion, "preguntar tras salir")?;
+    // Salir revoca la conexión con archivos que se dio al entrar: el programa conserva el
+    // canal, pero ya no puede nada con él; lo que tenía abierto y mapeado se cerró.
+    niega_a(s.e.archivos.atributos("/inicio/dario"), ErrorArchivos::Revocada, "usar la conexión con archivos después de salir")?;
+    niega_a(s.e.archivos.leer_todo("/inicio/dario/antes-de-salir"), ErrorArchivos::Revocada, "leer sus archivos después de salir")?;
+    let mut buf = [0u8; 4];
+    niega_a(abierto.leer(&mut buf).map(|_| ()), ErrorArchivos::Revocada, "leer el archivo que tenía abierto")?;
+    niega_a(copia.credencial().map(|_| ()), ErrorArchivos::Revocada, "la copia de su conexión")?;
+    let mapeos_despues = oka(m.arch.estadisticas(), "estadísticas de archivos")?.mapeos;
+    exigir(mapeos_despues + 1 == mapeos_antes && mapeado.tamano > 0, || format!("había {} mapeos y quedan {}: salir no quitó el mapeo", mapeos_antes, mapeos_despues))?;
+    // Se puede preguntar a archivos por el texto del error: dice qué pasó.
+    let texto = match s.e.archivos.leer_todo("/inicio/dario/antes-de-salir") {
+        Err(archivos::ErrorServicio::Archivos { texto, .. }) => texto,
+        otro => return Err(Falla::texto(format!("se esperaba un error de archivos y llegó {:?}", otro.map(|_| ())))),
+    };
+    detalle.push(format!("tras salir, archivos dice: {}", texto));
+    drop(abierto);
     niega(otro.verificar(testigo.canal(), None), ErrorUsuarios::NoExiste, "verificar el testigo de una sesión terminada")?;
     exigir(testigo.yo().is_err(), || String::from("el testigo de una sesión terminada sigue contestando"))?;
     niega(s.u.salir(), ErrorUsuarios::SinSesion, "salir sin sesión")?;
     // Con la misma conexión se puede volver a entrar (con otro usuario también).
     let e = ok(s.u.entrar("carla", CLAVE_CARLA), "entrar otra vez por la misma conexión")?;
     exigir(e.info.nombre == "carla", || String::from("no entró como carla"))?;
-    Ok(dice("salió, comprobó que la sesión y el testigo dejaron de valer y volvió a entrar por la misma conexión", "bien"))
+    // La nueva sesión tiene su propia conexión con archivos, que sí vale.
+    oka(e.archivos.atributos("/inicio/carla"), "la conexión con archivos de la sesión nueva")?;
+    // Cerrar la conexión con usuarios también cierra la sesión y revoca su conexión con archivos.
+    let propia = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?;
+    let de_ana = ok(propia.entrar("ana", CLAVE_ANA), "ana entra por una conexión que se va a cerrar")?;
+    oka(de_ana.archivos.atributos("/inicio/ana"), "ana usa su conexión con archivos")?;
+    drop(propia);
+    let revocada = espera(2000, || Ok(m.arch.atributos("/").is_ok() && de_ana.archivos.atributos("/inicio/ana").is_err()))?;
+    exigir(revocada, || String::from("al cerrarse la conexión con usuarios no se revocó la conexión con archivos de su sesión"))?;
+    niega_a(de_ana.archivos.atributos("/inicio/ana"), ErrorArchivos::Revocada, "la conexión con archivos tras cerrar la de usuarios")?;
+    Ok(dice(
+        "salió, comprobó que la sesión, el testigo y la conexión con archivos (con lo que tenía abierto y mapeado) dejaron de valer, y que cerrar la conexión con usuarios hace lo mismo",
+        "bien",
+    ))
 }
 
 fn baja(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
@@ -827,6 +988,7 @@ fn baja(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     oka(t.e.archivos.escribir_archivo("/inicio/temporal/dato", b"mio", 0o600), "temporal escribe")?;
     ok(d.u.baja_usuario("temporal"), "baja de temporal")?;
     niega(t.u.yo(), ErrorUsuarios::SinSesion, "la sesión de quien se dio de baja")?;
+    niega_a(t.e.archivos.atributos("/inicio/temporal"), ErrorArchivos::Revocada, "la conexión con archivos de quien se dio de baja")?;
     let v = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?;
     niega(v.entrar("temporal", b"temporal-clave-1"), ErrorUsuarios::Credenciales, "entrar después de la baja")?;
     niega(d.u.info_usuario("temporal"), ErrorUsuarios::NoExiste, "info del que se dio de baja")?;
@@ -853,29 +1015,55 @@ fn baja(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
 fn lo_guardado(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     let usuarios_txt = leer_texto(&m.arch, "/sistema/usuarios/usuarios")?;
     let grupos_txt = leer_texto(&m.arch, "/sistema/usuarios/grupos")?;
-    for linea in usuarios_txt.lines().chain(grupos_txt.lines()) {
+    let politica_txt = leer_texto(&m.arch, "/sistema/usuarios/politica")?;
+    for linea in usuarios_txt.lines().chain(grupos_txt.lines()).chain(politica_txt.lines()) {
         detalle.push(format!("{}", if linea.len() > 150 { &linea[..150] } else { linea }));
     }
     for clave in ["contraseña de ana", "beto-1234-xyz", "carla-clave-9", "dario-clave-7", "clave-del-dueno-1", "temporal-clave-1"] {
         exigir(!usuarios_txt.contains(clave) && !grupos_txt.contains(clave), || format!("la contraseña «{}» está escrita en la base", clave))?;
     }
-    let base = formato::base_desde_texto(&usuarios_txt, &grupos_txt).map_err(|e| Falla::texto(format!("la base guardada no se lee de vuelta: {}", e)))?;
+    let base = formato::base_desde_texto(&usuarios_txt, &grupos_txt, Some(&politica_txt))
+        .map_err(|e| Falla::texto(format!("la base guardada no se lee de vuelta: {}", e)))?;
+    exigir(base.politica == POLITICA_DE_PRUEBA, || format!("la política guardada es {:?} y la última que se fijó es {:?}", base.politica, POLITICA_DE_PRUEBA))?;
+    exigir(politica_txt.contains("intentos=3") && politica_txt.contains("memoria_kib=256"), || format!("el archivo de política no dice lo que se fijó: {}", politica_txt))?;
+    // Los fallos de contraseña no se guardan: son de memoria, por origen.
+    exigir(!usuarios_txt.contains("fallos") && usuarios_txt.lines().skip(1).all(|l| l.split(':').count() == 13), || String::from("el archivo de usuarios guarda más campos de los que debe"))?;
     let ana = base.usuario("ana").ok_or_else(|| Falla::texto("ana no está en la base guardada"))?;
     exigir(ana.completo == "Ana: López \\ Ruiz", || format!("el nombre completo de ana, con «:» y «\\», volvió como «{}»", ana.completo))?;
     exigir(base.usuario("temporal").is_none() && base.usuario("beto").is_some() && base.grupo("suplantadores").is_some_and(|g| g.gid == 4000), || {
         String::from("la base guardada no refleja los cambios")
     })?;
     // Lo que se guarda sin pasar por el servicio no se acepta si no cuadra.
-    exigir(formato::base_desde_texto("basura", &grupos_txt).is_err(), || String::from("aceptó un archivo de usuarios sin encabezado"))?;
+    exigir(formato::base_desde_texto("basura", &grupos_txt, Some(&politica_txt)).is_err(), || String::from("aceptó un archivo de usuarios sin encabezado"))?;
     let sin_dueno = usuarios_txt.replace(":bd:", ":b:").replace(":d:", "::");
-    exigir(formato::base_desde_texto(&sin_dueno, &grupos_txt).is_err(), || String::from("aceptó una base sin dueño de la máquina"))?;
+    exigir(formato::base_desde_texto(&sin_dueno, &grupos_txt, Some(&politica_txt)).is_err(), || String::from("aceptó una base sin dueño de la máquina"))?;
     let repetido = format!("{}{}\n", usuarios_txt, usuarios_txt.lines().find(|l| l.starts_with("ana:")).unwrap_or(""));
-    exigir(formato::base_desde_texto(&repetido, &grupos_txt).is_err(), || String::from("aceptó un usuario repetido"))?;
+    exigir(formato::base_desde_texto(&repetido, &grupos_txt, Some(&politica_txt)).is_err(), || String::from("aceptó un usuario repetido"))?;
+    // Sin el archivo de política se toma la de fábrica; con uno que no sirve, no se acepta la base.
+    let sin_politica = formato::base_desde_texto(&usuarios_txt, &grupos_txt, None).map_err(|e| Falla::texto(format!("sin archivo de política: {}", e)))?;
+    exigir(sin_politica.politica == Politica::PREDETERMINADA, || String::from("sin archivo de política no se tomó la de fábrica"))?;
+    let malas = [
+        ("sin encabezado", politica_txt.replacen("#nuvarok-politica", "#otra", 1)),
+        ("versión 9", politica_txt.replacen("#nuvarok-politica 1", "#nuvarok-politica 9", 1)),
+        ("falta una clave", politica_txt.replace("pasadas=2\n", "")),
+        ("clave repetida", format!("{}intentos=4\n", politica_txt)),
+        ("clave desconocida", format!("{}colores=3\n", politica_txt)),
+        ("cero intentos", politica_txt.replace("intentos=3", "intentos=0")),
+        ("espera máxima menor que la inicial", politica_txt.replace("espera_maxima_ms=6000", "espera_maxima_ms=5")),
+        ("valor que no es número", politica_txt.replace("carriles=2", "carriles=dos")),
+        ("línea sin igual", format!("{}intentos\n", politica_txt)),
+    ];
+    for (que, texto) in malas.iter() {
+        exigir(formato::base_desde_texto(&usuarios_txt, &grupos_txt, Some(texto)).is_err(), || format!("aceptó una política mala: {}", que))?;
+    }
+    exigir(formato::politica_desde_texto(&formato::politica_a_texto(&Politica::PREDETERMINADA)) == Ok(Politica::PREDETERMINADA), || {
+        String::from("la política de fábrica no sobrevive a escribirla y leerla")
+    })?;
     // El siguiente número libre se guarda con la base.
     exigir(usuarios_txt.lines().next().is_some_and(|l| l.contains("siguiente=1")), || String::from("la base no guarda el siguiente número libre"))?;
     Ok(dice(
         "leyó los archivos que guarda el servicio y los volvió a leer con el formato",
-        format!("{} usuarios y {} grupos; ninguna contraseña en claro", base.usuarios.len(), base.grupos.len()),
+        format!("{} usuarios y {} grupos, y la política; ninguna contraseña en claro", base.usuarios.len(), base.grupos.len()),
     ))
 }
 
@@ -907,24 +1095,39 @@ fn segundo_arranque(m: &mut Mundo, ctx: &Ctx, inicio: &Inicio, detalle: &mut Vec
     let carla = ok(d.info_usuario("carla"), "info de carla")?;
     exigir(nuevo > carla.uid + 2, || format!("el número {} tras el reinicio no sigue al contador guardado (carla es {})", nuevo, carla.uid))?;
     ok(d.baja_usuario("tras-reinicio"), "baja")?;
-    // La política no se guarda: vuelve a la de fábrica y la contraseña del dueño, derivada barata, sigue valiendo.
+    // La política se guardó con la base: el servicio nuevo tiene la que se fijó, no la de fábrica.
     let p = ok(d.politica(), "política")?;
-    exigir(p == Politica::PREDETERMINADA, || String::from("la política del servicio nuevo no es la predeterminada"))?;
+    exigir(p == POLITICA_DE_PRUEBA, || format!("la política del servicio nuevo es {:?} y se había fijado {:?}", p, POLITICA_DE_PRUEBA))?;
+    exigir(p != Politica::PREDETERMINADA, || String::from("la política de la prueba es igual a la de fábrica: la prueba no distingue nada"))?;
+    // Y se cumple: tres fallos desde un origen ya ponen la espera (con la de fábrica serían cinco).
+    let origen = ok(m.anonima.abrir_conexion(), "ABRIR_CONEXION")?.con_origen("tras-reiniciar");
+    for _ in 0..3 {
+        niega(origen.entrar("beto", b"mala-clave-5"), ErrorUsuarios::Credenciales, "fallo con la política que sobrevivió")?;
+    }
+    espera_de(origen.entrar("beto", CLAVE_BETO), "la espera con la política que sobrevivió")?;
+    ok(d.cambiar_usuario("beto", &CambiosUsuario { reiniciar_fallos: true, ..CambiosUsuario::default() }), "reiniciar los fallos de beto")?;
     m.dueno = Some(Sesion { u: d, e });
     m.ana = Some(Sesion { u, e: ana });
-    Ok(dice("terminó el servicio y arrancó otro sobre la misma base", "cargó los usuarios y grupos; las contraseñas, los números y los derechos siguen"))
+    Ok(dice("terminó el servicio y arrancó otro sobre la misma base", "cargó los usuarios y grupos; las contraseñas, los números, los derechos y la política siguen"))
 }
 
 fn estadisticas(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     let d = m.dueno.as_ref().ok_or_else(|| Falla::texto("falta el dueño"))?;
     let e = ok(d.u.estadisticas(), "estadísticas")?;
     detalle.push(format!(
-        "{} conexiones, {} sesiones abiertas, {} entradas, {} fallidas, {} esperas impuestas, {} contraseñas cambiadas, {} guardados, {} peticiones",
-        e.conexiones, e.sesiones, e.entradas, e.entradas_fallidas, e.esperas_impuestas, e.contrasenas_cambiadas, e.guardados, e.peticiones
+        "{} conexiones, {} sesiones abiertas, {} entradas, {} fallidas, {} esperas impuestas, {} orígenes anotados, {} contraseñas cambiadas, {} guardados, {} peticiones, {} revocaciones",
+        e.conexiones, e.sesiones, e.entradas, e.entradas_fallidas, e.esperas_impuestas, e.origenes_anotados, e.contrasenas_cambiadas, e.guardados, e.peticiones, e.revocaciones
     ));
     exigir(e.entradas >= 2 && e.guardados >= 1 && e.peticiones >= 3, || String::from("los contadores no reflejan lo que se hizo"))?;
+    exigir(e.revocaciones_fallidas == 0, || format!("el servicio no pudo revocar {} conexiones con archivos", e.revocaciones_fallidas))?;
     let c = oka(m.arch.estadisticas(), "estadísticas de archivos")?;
-    detalle.push(format!("archivos: {} peticiones, {} conexiones, {} fallos de vaciado", c.peticiones, c.conexiones, c.fallos_de_vaciado));
+    detalle.push(format!(
+        "archivos: {} peticiones, {} conexiones, {} revocadas, {} peticiones rechazadas por revocada, {} fallos de vaciado",
+        c.peticiones, c.conexiones, c.conexiones_revocadas, c.rechazadas_por_revocada, c.fallos_de_vaciado
+    ));
+    exigir(c.conexiones_revocadas >= e.revocaciones, || {
+        format!("archivos revocó {} conexiones y usuarios dice haber revocado {}", c.conexiones_revocadas, e.revocaciones)
+    })?;
     exigir(c.fallos_de_vaciado == 0, || format!("archivos tuvo {} fallos de vaciado al guardar la base", c.fallos_de_vaciado))?;
     Ok(dice("leyó los contadores de usuarios y de archivos", format!("{} peticiones a usuarios", e.peticiones)))
 }

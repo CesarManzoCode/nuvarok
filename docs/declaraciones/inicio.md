@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071]
+errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -221,7 +221,9 @@ por el código de salida del hijo.
   (la segunda lectura no va al formato, lectura anticipada, tope de
   páginas), la escritura diferida (llega a la imagen pasado el plazo, con
   `VACIAR`, al desmontar y por exceso de sucio), datos grandes por memoria
-  compartida y mapear un archivo. Termina el servicio al final. Todos los
+  compartida, mapear un archivo y revocar conexiones (quién puede, las
+  creadas desde la revocada, archivos abiertos y mapeos cerrados, el texto
+  del error). Termina el servicio al final. Todos los
   volúmenes son imágenes en memoria: nunca toca el servicio `disco` ni un
   aparato de almacenamiento.
 - `ntfs` (después de `archivos`, agregado el 2026-12-20): el sistema de
@@ -247,7 +249,14 @@ por el código de salida del hijo.
   archivos creados por cada usuario con su dueño y accesos negados o
   permitidos por permiso y por grupo, cambiar de usuario, derechos con
   nombre, testigos, salir, baja, lo guardado y un segundo arranque sobre la
-  misma base. Todo en memoria: nunca toca el servicio `disco`.
+  misma base. Todo en memoria: nunca toca el servicio `disco`. Las primitivas
+  se comprueban con los vectores copiados de RFC 7693 y RFC 9106 (con los
+  valores intermedios y 4 carriles en 4 hilos). El bloqueo se ejercita por
+  origen (un origen espera y otro entra sin esperar, la espera se duplica hasta
+  un tope, un nombre inventado se castiga igual), la revocación (salir, cerrar
+  la conexión, baja, bloqueo y cambio de contraseña cerrando sesiones dejan
+  la conexión con `archivos` en `Revocada`) y que la política sobrevive a
+  reiniciar el servicio.
 - `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
   lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
   un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y

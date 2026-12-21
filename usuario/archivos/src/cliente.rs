@@ -22,7 +22,7 @@ use biblioteca::energia::InformeEnergia;
 use biblioteca::interfaz::MAX_BYTES_MENSAJE;
 use biblioteca::tiempo::{Duracion, plazo_en};
 use biblioteca::{Canal, Error, Memoria};
-use comun::archivos::{Acceso, Atributos, Cambios, Credencial, Etiqueta};
+use comun::archivos::{Acceso, Atributos, Cambios, Credencial, ErrorArchivos, Etiqueta};
 
 use crate::codec::{Escritor, Lector};
 use crate::protocolo::{
@@ -72,6 +72,10 @@ impl OpcionesMontar {
 pub struct Cliente {
     canal: Canal,
     plazo: Duracion,
+    /// La clave que el servicio dio a esta conexión al crearla con
+    /// `crear_conexion` (0 si no la creó este cliente): es lo que pide
+    /// `revocar`.
+    clave: u64,
 }
 
 /// Un mapeo de un archivo en memoria.
@@ -87,7 +91,7 @@ pub struct ArchivoMapeado {
 impl Cliente {
     /// Una conexión sobre un canal con el servicio.
     pub fn nuevo(canal: Canal) -> Cliente {
-        Cliente { canal, plazo: PLAZO_PREDETERMINADO }
+        Cliente { canal, plazo: PLAZO_PREDETERMINADO, clave: 0 }
     }
 
     /// Cambia cuánto espera cada petición.
@@ -377,8 +381,35 @@ impl Cliente {
         let mut e = Escritor::nuevo();
         escribir_credencial(&mut e, credencial);
         let p = Peticion { operacion: operacion::CREAR_CONEXION, opciones, ..Peticion::default() };
-        self.pedir(p, &e.en_bytes(), &[Adjunto::igual(del_servicio.manija())])?;
-        Ok(Cliente { canal: mio, plazo: self.plazo })
+        let r = self.pedir(p, &e.en_bytes(), &[Adjunto::igual(del_servicio.manija())])?;
+        Ok(Cliente { canal: mio, plazo: self.plazo, clave: r.respuesta.a })
+    }
+
+    /// La clave que el servicio dio a esta conexión (0 si no se creó con
+    /// `crear_conexion`). Quien guarda el canal de la conexión sin el `Cliente`
+    /// (por ejemplo, porque se lo entregó a otro programa) guarda esta clave
+    /// para poder revocarla después con `revocar_clave`.
+    pub fn clave(&self) -> u64 {
+        self.clave
+    }
+
+    /// Revoca una conexión creada desde esta (o desde una que esta creó):
+    /// desde ya toda operación por ella falla con `ErrorArchivos::Revocada`, y
+    /// sus archivos abiertos y mapeos se cierran. Devuelve cuántas conexiones
+    /// quedaron revocadas (la pedida y las que se crearon desde ella).
+    pub fn revocar(&self, conexion: &Cliente) -> R<u64> {
+        self.revocar_clave(conexion.clave)
+    }
+
+    /// Lo mismo que `revocar`, con la clave que dio `clave()`.
+    pub fn revocar_clave(&self, clave: u64) -> R<u64> {
+        if clave == 0 {
+            return Err(ErrorServicio::Archivos {
+                error: ErrorArchivos::ArgumentoInvalido,
+                texto: String::from("revocar: la conexión no se creó con crear_conexion y no tiene clave"),
+            });
+        }
+        Ok(self.simple(operacion::REVOCAR, 0, 0, 0, clave, &[])?.respuesta.a)
     }
 
     /// Para quien da conexiones a otros (el servicio de usuarios): una

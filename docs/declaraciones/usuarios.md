@@ -5,11 +5,14 @@ capa: pieza
 codigo: usuario/usuarios
 depende_de: [comun, biblioteca, archivos]
 decisiones: [D-011, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: []
+errores: [E-080, E-081, E-082]
 zonas_protegidas:
   - ruta: usuario/usuarios/src/argon2.rs#argon2id
     huella: ""
     motivo: "Argon2id (RFC 9106) escrito en el proyecto: el relleno de la memoria, la elección de la referencia, la compresión y el resumen final. Un error de un solo índice no falla al compilar: da otra etiqueta, y entonces las contraseñas guardadas dejan de coincidir con el algoritmo (y con cualquier otra implementación) o, peor, la derivación queda más barata de lo que el parámetro promete. Se comprueba contra el vector del RFC en la sección de pruebas de inicio."
+  - ruta: usuario/usuarios/src/argon2.rs#llenar_porcion_de_todos
+    huella: ""
+    motivo: "Reparte los carriles de Argon2id entre hilos que escriben a la vez en la misma memoria (con `unsafe`). Es correcto solo porque, dentro de una porción, cada hilo escribe los bloques de su carril y lee de los otros carriles únicamente porciones ya terminadas, y porque se espera a todos los hilos antes de pasar a la siguiente. Cambiar el orden de las porciones, dejar de esperar a un hilo o cambiar qué bloques puede referenciar un carril da carreras de datos que cambian la etiqueta sin avisar."
   - ruta: usuario/usuarios/src/blake2b.rs#comprimir
     huella: ""
     motivo: "BLAKE2b (RFC 7693), de la que depende toda la derivación. Mismo riesgo que Argon2id: un error de rotación o de permutación da otro resumen sin avisar."
@@ -22,6 +25,12 @@ zonas_protegidas:
   - ruta: usuario/usuarios/src/servicio.rs#exigir_dueno
     huella: ""
     motivo: "Las guardas contra la escalada de derechos: solo el dueño de la máquina (o quien tiene `maquina.dueno`) da ese derecho, toca los datos o la contraseña del dueño o mete gente en un grupo que lo da. Aflojarlas deja que quien administra usuarios se haga dueño de la máquina."
+  - ruta: usuario/usuarios/src/servicio.rs#anotar_fallo
+    huella: ""
+    motivo: "Los intentos fallidos y la espera, por cuenta y por origen. El castigo va al origen que falla y nunca a la cuenta entera: pasar la cuenta o el origen por alto convierte el límite en una forma de dejar fuera al dueño legítimo (E-080)."
+  - ruta: usuario/usuarios/src/servicio.rs#revocar_archivos
+    huella: ""
+    motivo: "Retira la conexión con `archivos` que se dio a una sesión, con la misma conexión que la creó. Si una sesión se cierra por un camino que no pasa por aquí, el programa conserva el canal y sigue con la credencial de esa persona (E-081)."
   - ruta: usuario/usuarios/src/servicio.rs#abrir_sesion
     huella: ""
     motivo: "Entrega la conexión con `archivos` de una sesión. Quién da cuál credencial (la del dueño sale de la conexión del dueño; las demás, de una conexión delegada) es lo que impide que un programa corra con una identidad que no es la suya."
@@ -30,7 +39,7 @@ zonas_protegidas:
     motivo: "Reconoce un testigo o una conexión presentada por otro servicio por el identificador del objeto del núcleo (`id_relacionado`), no por lo que el cliente diga. Es lo que permite a otro servicio saber quién es un programa sin recibir su sesión."
   - ruta: usuario/usuarios/src/formato.rs#base
     huella: ""
-    motivo: "El formato de los archivos de la base (escapes, campos, marcas y contadores). El servicio se niega a arrancar con una base que no entiende; cambiar un campo sin leer lo viejo deja a todos los usuarios guardados fuera."
+    motivo: "El formato de los archivos de la base (escapes, campos, marcas, contadores y política). El servicio se niega a arrancar con una base que no entiende; cambiar un campo sin leer lo viejo deja a todos los usuarios guardados fuera."
   - ruta: usuario/usuarios/src/protocolo.rs#formas
     huella: ""
     motivo: "La forma en bytes de peticiones y respuestas, números de operación y de error: la comparten el servicio, su cliente y cualquier servicio que le hable. Cambiar un campo o un número rompe a todos sin que el compilador lo note."
@@ -62,23 +71,27 @@ permisos**, la del dueño de la máquina). Si falta uno, dice el error completo
 
 **La base.** Usuarios (número, nombre, grupo principal, directorio de inicio,
 programa de entrada, nombre completo, marca de bloqueo, vencimientos de la
-cuenta y de la contraseña, vigencia, fallos y última entrada) y grupos
-(número, nombre, miembros, derechos). Se guarda con el propio servicio de
-archivos, nunca por un disco directo:
+cuenta y de la contraseña y vigencia), grupos (número, nombre, miembros,
+derechos) y la **política** de intentos y contraseñas. Se guarda con el
+propio servicio de archivos, nunca por un disco directo:
 
 - directorio `/sistema/usuarios` (dueño: la cuenta del servicio, 1:1; permisos
-  `0o700`) con dos archivos de texto (`0o600`): `usuarios` y `grupos`. Cada
-  línea es un registro de campos separados por `:` al estilo de `passwd` y
-  `group`, con un encabezado (`#nuvarok-usuarios 1 siguiente=N`) que lleva
-  el contador de números; los `\`, `:` y saltos de línea de los textos se
-  escapan. El campo de contraseña es `x` (ninguna), `sin` (**sin contraseña
-  por marca explícita**) o el texto derivado.
+  `0o700`) con tres archivos de texto (`0o600`): `usuarios`, `grupos` y
+  `politica`. Los dos primeros tienen un registro por línea, de campos
+  separados por `:` al estilo de `passwd` y `group`, con un encabezado
+  (`#nuvarok-usuarios 1 siguiente=N`) que lleva el contador de números; los
+  `\`, `:` y saltos de línea de los textos se escapan. El campo de contraseña
+  es `x` (ninguna), `sin` (**sin contraseña por marca explícita**) o el texto
+  derivado. `politica` son líneas `clave=valor` (si falta el archivo se toma la
+  política de fábrica; una clave repetida, desconocida o con un valor que no
+  sirve es un error).
 - cada cambio reescribe la base completa en archivos `.nuevo`, los vacía y los
-  renombra sobre los viejos (primero `grupos`, luego `usuarios`); si guardar
-  falla, el cambio en memoria se deshace y el error vuelve completo a quien
-  lo pidió. Los contadores de fallos de contraseña son la excepción: se
-  aplican aunque guardar falle (el bloqueo vale más que la persistencia) y el
-  error se muestra por pantalla.
+  renombra sobre los viejos (primero `politica`, luego `grupos` y por último
+  `usuarios`); si guardar falla, el cambio en memoria se deshace y el error
+  vuelve completo a quien lo pidió. La renovación de una derivación al entrar
+  (que no cambia nada de lo que el usuario ve) es la excepción: vale aunque no
+  se guarde, y el error se muestra por pantalla. **Los intentos fallidos no se
+  guardan** (ver «Política y esperas»).
 - el servicio **se niega a arrancar** con una base que no entiende y dice por
   qué; nunca la reescribe a ciegas.
 - números únicos: los automáticos salen de un contador persistido que solo
@@ -110,17 +123,47 @@ viajan con cada contraseña, así se pueden subir sin invalidar nada; al
 entrar con parámetros distintos de la política, se vuelve a derivar y guardar.
 La etiqueta se compara en **tiempo constante**; si el usuario no existe o no
 tiene contraseña se hace igual una derivación de mentira, para que el tiempo
-no diga qué cuentas existen. Los carriles se llenan en orden (el resultado es
-el mismo; solo cuesta más tiempo con `p > 1`).
+no diga qué cuentas existen. Con más de un carril, **cada carril corre en su
+propio hilo**, como pide el algoritmo (los carriles de una porción no dependen
+entre sí; se espera a todos antes de la porción siguiente); con uno no se crea
+ningún hilo, y si no se puede crear un hilo, ese carril lo llena quien llama
+con el mismo resultado. Los vectores de prueba se copiaron del texto de RFC
+9106 (5.3, con su resumen previo y los bloques de cada pasada) y de RFC 7693
+(apéndice A): la sección de pruebas los comprueba.
 
-**Política** (`Politica`; la cambia quien administra; no se guarda): intentos
-antes del bloqueo (5), espera inicial (10 s, se duplica con cada fallo de
-más, tope 15 min), largo mínimo de la contraseña (8) y parámetros de
-derivación. Pasados los intentos, **ni la contraseña correcta entra** hasta
-cumplirse la espera (`Esperar(ms)`), que se levanta sola; quien administra
-también puede reiniciar los fallos. Se pueden marcar vencimientos (de la
-cuenta y de la contraseña, con vigencia en días): una contraseña vencida no
-entra pero se cambia sin sesión con la vieja (`ContrasenaVencida`).
+**Política y esperas** (`Politica`; la cambia quien administra y **se guarda
+con la base**: sobrevive a reiniciar el servicio, [E-082](../errores/E-082.md)):
+intentos antes de la espera (5), espera inicial (10 s, se duplica con cada
+fallo de más, tope 15 min), largo mínimo de la contraseña (8) y parámetros de
+derivación.
+
+Los intentos fallidos se cuentan **en memoria, por cuenta y por origen** de la
+conexión, no por cuenta ([E-080](../errores/E-080.md)). El origen es la raíz de
+la conexión (la primera conexión es su propia raíz; las que abre
+`ABRIR_CONEXION` heredan la de la que salieron) más el texto de origen (hasta
+64 bytes, sin caracteres de control) que dice en cada intento quien abrió la
+conexión: una terminal, una dirección de red (`Cliente::con_origen`). Pasados
+los intentos, **ese origen** espera (`Esperar(ms)`): la espera inicial y el
+doble con cada fallo de más hasta el tope; durante la espera no se acepta otro
+intento de ese origen, y los que lleguen no cuentan ni la alargan, así quien
+insiste no se castiga más. Quien entra con la contraseña correcta desde otro
+origen **no espera nada**: nadie puede dejar fuera a una cuenta, solo frenar
+sus propios intentos. Un nombre que no existe se anota igual que uno que
+existe (la espera no dice qué cuentas hay). Un intento acertado borra los
+fallos de su origen y de ninguno más; quien administra puede reiniciarlos
+todos (`reiniciar_fallos`, o fijar la contraseña). Los fallos se olvidan tras
+una hora sin fallar y se anotan a lo más 4096 pares (cuenta, origen): pasado
+eso se olvida el más viejo.
+
+*Por qué por origen y con tope, y no un bloqueo de la cuenta.* Un bloqueo total
+castiga a la cuenta, y la cuenta la usan su dueño y quien intenta adivinarla:
+con él, quien conoce el nombre la deja fuera cuando quiere. Una espera por
+origen frena a quien falla (cada fallo de más cuesta el doble, y Argon2id ya
+cuesta tiempo y memoria por intento) y no toca a nadie más; el tope evita que
+un origen quede fuera para siempre por una racha de errores, y no hay
+bloqueo que alguien tenga que levantar a mano. Se pueden marcar vencimientos
+(de la cuenta y de la contraseña, con vigencia en días): una contraseña
+vencida no entra pero se cambia sin sesión con la vieja (`ContrasenaVencida`).
 
 **Sesiones.** Una conexión con `usuarios` nace **anónima**: solo puede abrir
 otras conexiones y entrar. `ENTRAR` (nombre y contraseña) liga la sesión a la
@@ -143,7 +186,18 @@ los de ese momento); los derechos con nombre se consultan en vivo.
   presenta un canal, y opcionalmente un derecho) responde quién es esa
   conexión, reconociéndola por el identificador del objeto del núcleo.
 - `SALIR`, cerrar la conexión, dar de baja o bloquear al usuario cierran su
-  sesión y sus testigos. Con la misma conexión se puede volver a entrar.
+  sesión y sus testigos **y revocan la conexión con `archivos` que se dio a
+  la sesión** ([E-081](../errores/E-081.md)): el servicio la revoca con la
+  misma conexión de `archivos` que se la creó (`REVOCAR`, ver
+  [archivos](archivos.md)), así que el programa que conserve el canal solo
+  recibe `Revocada`, y lo que tenía abierto o mapeado se cierra, igual que las
+  conexiones que haya creado desde ella. Con la misma conexión se puede volver a
+  entrar.
+- cambiar la contraseña (`cambiar_contrasena_con`, `cambiar_contrasena_de_con`,
+  `fijar_contrasena_con`) con la opción `CERRAR_OTRAS_SESIONES` cierra además
+  las demás sesiones de esa cuenta y revoca sus conexiones con `archivos`
+  (la de la conexión que lo pide, si es de esa cuenta, sigue): para quien
+  cambia la contraseña porque sospecha que alguien la tiene.
 - las conexiones sin sesión (anónimas) devuelven `SinSesion`; los errores de
   nombre y contraseña son **el mismo** para no decir cuál falló.
 
@@ -177,41 +231,52 @@ Errores (`ErrorUsuarios`, con texto): `Credenciales`, `Esperar(ms)`,
 
 ## No tocar sin revisar
 Cada zona protegida de arriba:
-- **`argon2.rs#argon2id` y `blake2b.rs#comprimir`**: la derivación. Hay que
-  volver a pasar el vector del RFC 9106 (sección 5.3) y el de BLAKE2b en la
-  sección de pruebas de inicio antes de dar por buena cualquier edición.
+- **`argon2.rs#argon2id`, `#llenar_porcion_de_todos` y `blake2b.rs#comprimir`**:
+  la derivación y su reparto en hilos. Hay que volver a pasar el vector del RFC
+  9106 (sección 5.3) y el de BLAKE2b en la sección de pruebas de inicio antes
+  de dar por buena cualquier edición.
 - **`contrasenas.rs#verificar`**: comparación en tiempo constante, derivación
   de mentira y texto guardado.
-- **`servicio.rs#autenticar`, `#exigir_dueno`, `#abrir_sesion` y
-  `#op_verificar`**: quién entra, quién puede cambiar a quién, quién recibe qué
-  credencial y cómo se reconoce a un programa. Una regla omitida entrega
-  identidades.
+- **`servicio.rs#autenticar`, `#anotar_fallo`, `#exigir_dueno`,
+  `#abrir_sesion`, `#revocar_archivos` y `#op_verificar`**: quién entra, a
+  quién se frena y por qué origen, quién puede cambiar a quién, quién recibe
+  qué credencial, cuándo se le retira y cómo se reconoce a un programa. Una
+  regla omitida entrega identidades o deja fuera a quien no debe.
 - **`formato.rs#base`** y **`protocolo.rs#formas`**: lo guardado y lo que se
   dicen el servicio y sus clientes.
 
 ## Dónde tener más cuidado
-- **Una conexión con `archivos` ya entregada no se puede revocar.** El núcleo
-  no revoca canales y `archivos` no tiene operación de cerrar una conexión
-  ajena. `SALIR` termina la sesión en `usuarios` (dejan de contestar y se
-  cierran los testigos), pero quien conserve la manija del canal de `archivos`
-  sigue con esa credencial hasta soltarla. Una sesión debe entregarse solo
-  a un programa que se vaya a cerrar con ella.
-- **Bloquear por intentos permite bloquear a otro a propósito** (basta
-  conocer su nombre) y la espera revela que la cuenta existe; no hay límite
-  por origen. El dueño de la máquina tampoco está exento de la espera.
+- **La revocación depende de que `archivos` conteste.** Si `revocar` falla
+  (el servicio de archivos no contesta, por ejemplo), `usuarios` lo escribe
+  completo, lo cuenta (`revocaciones_fallidas`) y la sesión se cierra igual en
+  `usuarios`, pero el programa que conserve el canal de `archivos` sigue
+  pudiendo usarlo. Si el propio `archivos` se reinicia, todas sus conexiones
+  desaparecen y con ellas las sesiones que las tenían.
+- **El origen de un intento lo dice quien abre la conexión.** El servicio no
+  puede saber de dónde viene de verdad un intento: confía en el texto de
+  origen que pone el programa que abrió la conexión (una terminal, un
+  servicio de red con la dirección del otro lado) y en la raíz de la conexión.
+  Un programa que reparte la misma conexión entre desconocidos sin ponerles
+  su propio origen los junta en uno solo; uno que cambia de texto en cada
+  intento se salta la espera (cada intento le sigue costando una derivación de
+  Argon2id). Quien administra puede vigilar los fallos anotados por cuenta
+  (`fallos` y `espera_restante_ms` de `info_usuario`).
+- **Los fallos son de memoria**: al reiniciar `usuarios` empiezan de cero.
 - **La base está en lo temporal de `archivos`** del servicio: se pierde al apagar y el servicio vuelve a crear la del dueño
   (sin contraseña) la próxima vez. Quien arranque `usuarios` sobre un
   volumen con la base real la cargará.
-- **La política no se guarda**: al reiniciar el servicio vuelve a la de
-  fábrica. Las contraseñas derivadas con otros parámetros siguen valiendo y
-  se renuevan al entrar.
+- **La política se guarda con la base**; la de fábrica solo vale al crear una
+  base nueva o si falta el archivo `politica`. Las contraseñas derivadas con
+  otros parámetros siguen valiendo y se renuevan al entrar.
 - **Guardado síncrono**: la base se escribe y se vacía en cada cambio; el
   servicio no se suscribe a eventos de energía. Si el volumen falla, el cambio
   se deshace y el error se muestra completo.
 - **El costo de entrar**: con los parámetros por omisión cada intento gasta
   19 MiB y varias decenas de milisegundos o más (según la máquina); mientras
   deriva, el servicio no atiende a otros. Es el costo que se paga a propósito.
-- **Argon2id sin carriles en paralelo**: `p > 1` es correcto pero más lento.
+- **Los hilos de Argon2id comparten memoria sin candados**: es correcto por
+  cómo está hecho el algoritmo (ver `argon2.rs#llenar_porcion_de_todos`); no
+  conviene tocarlo sin repetir el vector del RFC con varios carriles.
 - **Los vectores de los RFC** son la única comprobación de que el algoritmo es
   el de verdad: si fallan en la máquina real, ninguna contraseña guardada con
   esa versión es buena.
@@ -223,26 +288,35 @@ Cada zona protegida de arriba:
 La sección `servicio_usuarios` de [inicio](inicio.md), que lanza su propio
 `archivos.elf` (raíz en memoria) y `usuarios.elf` y los ejercita por sus
 canales, sin tocar el servicio `disco`:
-- **Primitivas**: BLAKE2b-512 de «abc» (RFC 7693) y el vector de Argon2id del
-  RFC 9106 (5.3); etiquetas largas; parámetros que no sirven; sal distinta en
-  cada derivación; textos guardados inválidos; comparación en tiempo
-  constante; hexadecimal; lo que cuesta derivar con los parámetros de verdad.
+- **Primitivas**: BLAKE2b-512 de «abc» (RFC 7693, apéndice A) y el vector de
+  Argon2id del RFC 9106 (5.3) con 4 carriles en 4 hilos, comparando también el
+  resumen previo y los bloques de cada pasada que publica el RFC; repetir la
+  derivación da lo mismo; etiquetas largas; parámetros que no sirven; sal
+  distinta en cada derivación; textos guardados inválidos; comparación en
+  tiempo constante; hexadecimal; lo que cuesta derivar con los parámetros de
+  verdad.
 - **Arranque sin base**: archivos y permisos de la base, dueño y servicio, el
   directorio de inicio del dueño y que quedó en la raíz en memoria.
 - **Dueño y primera contraseña**: entra sin contraseña porque se marcó así,
   se pone una y ya no entra sin ella; no se escribe en claro.
-- **Política**: valores inválidos rechazados y cambio de la política.
+- **Política**: valores inválidos rechazados, cambio de la política y que
+  queda escrita en su archivo.
 - **Altas**: números únicos desde 1000, nombres inválidos, números en uso,
   directorios de inicio, grupos, miembros, grupo en uso, renombrar.
 - **Entrar**: contraseña correcta y mala, usuario inexistente (mismo error),
   cuenta sin contraseña, cuenta del servicio, sin contraseña por marca,
   grupos adicionales en la credencial.
-- **Bloqueo**: tres fallos y espera aun con la contraseña buena, se cumple y
-  entra, la espera se duplica, quien administra la levanta.
+- **Bloqueo**: tres fallos de un origen y espera de ese origen aun con la
+  contraseña buena; la dueña entra sin esperar desde otro origen mientras
+  tanto; intentar durante la espera no la alarga; la espera se duplica y llega
+  a un tope; otra cuenta no se afecta; un nombre inventado se castiga igual;
+  el texto de origen se valida; quien administra levanta las esperas.
 - **Bloqueada y vencimientos**: cuenta bloqueada (cierra sus sesiones), cuenta
   vencida, contraseña vencida cambiada sin sesión, vigencia en días.
 - **Cambio de contraseña**: vieja incorrecta, largo mínimo, la de otro sin
-  derecho, renovación de parámetros al entrar.
+  derecho, renovación de parámetros al entrar, y cerrar las demás sesiones
+  (con sesión, sin sesión y fijada por quien administra) con su conexión con
+  `archivos` revocada.
 - **Archivos y permisos**: archivos de cada usuario con su dueño y grupo,
   accesos ajenos negados, no poder tomar otra credencial ni la base.
 - **Grupos**: acceso por grupo, no miembro negado, la credencial se fija al
@@ -254,6 +328,13 @@ canales, sin tocar el servicio `disco`:
   quitarlos vale al instante.
 - **Testigos**: reconocer a dos programas, derechos, restricciones, canales
   ajenos y conexiones anónimas.
-- **Salir**, **baja**, **lo guardado** (se lee de vuelta con el formato, sin
-  contraseñas en claro, rechaza bases inválidas), **segundo arranque** sobre
-  la misma base y **estadísticas**.
+- **Salir**: la sesión, el testigo y la conexión con `archivos` (con lo que
+  tenía abierto, mapeado y una copia de su conexión) dejan de valer y el error
+  lo dice; cerrar la conexión con `usuarios` hace lo mismo.
+- **Baja**: cierra la sesión y revoca su conexión con `archivos`, no reutiliza
+  el número, sus archivos siguen con su número.
+- **Lo guardado**: se lee de vuelta con el formato, sin contraseñas en claro,
+  con la política, sin fallos guardados; rechaza bases y políticas inválidas.
+- **Segundo arranque** sobre la misma base: contraseñas, números, derechos y
+  **política** siguen, y la política que sobrevivió se cumple.
+- **Estadísticas** de `usuarios` y de `archivos` (revocaciones).
