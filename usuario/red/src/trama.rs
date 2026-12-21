@@ -666,7 +666,8 @@ pub fn construir_dhcp(m: &MensajeDhcp) -> Vec<u8> {
 
 // --- TCP ----------------------------------------------------------------------------------
 
-/// Banderas de la cabecera TCP.
+/// Banderas de la cabecera TCP (el byte 13 entero: `leer_tcp` y
+/// `construir_tcp` lo pasan tal cual, ECE y CWR incluidas).
 pub mod banderas_tcp {
     pub const FIN: u8 = 0x01;
     pub const SYN: u8 = 0x02;
@@ -674,6 +675,11 @@ pub mod banderas_tcp {
     pub const PSH: u8 = 0x08;
     pub const ACK: u8 = 0x10;
     pub const URG: u8 = 0x20;
+    /// ECN-Echo (RFC 3168): en un SYN, junto con CWR, pide ECN; en un SYN-ACK,
+    /// solo, lo acepta; en los demás, «llegó un CE».
+    pub const ECE: u8 = 0x40;
+    /// Congestion Window Reduced (RFC 3168): el que envía ya redujo su ventana.
+    pub const CWR: u8 = 0x80;
 }
 
 /// Las opciones de TCP que la pila entiende (RFC 9293, 7323 y 2018).
@@ -848,6 +854,9 @@ pub struct SegmentoTcp {
     pub ventana: u16,
     pub opciones: OpcionesTcp,
     pub carga: Vec<u8>,
+    /// Va en un paquete IP marcado ECT(0) (RFC 3168): lo pone la capa IP en el
+    /// campo ECN de la cabecera; no es parte del segmento.
+    pub ect: bool,
 }
 
 /// Arma un segmento TCP con su suma; `pseudo` es la suma de la pseudocabecera
