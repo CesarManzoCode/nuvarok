@@ -582,6 +582,11 @@ reanudar.
   se desconecta y se conecta el cable. Lo que pasa queda en el diario de la
   interfaz (`DETALLE`); volver a tomar el chip, y cualquier fallo, además
   completo en pantalla.
+- Con el chip intacto y el enlace sin caer, la red pudo haber cambiado igual:
+  IPv6 vuelve a pedir anuncios de router, deja los vecinos por comprobar, repite
+  los informes MLD y, si había DHCPv6, confirma sus direcciones (`CONFIRM`; si
+  el servidor dice que ya no están en el enlace, empieza de nuevo). Si el enlace
+  cayó, `cambio_enlace` rehace todo al volver.
 - Si el chip no responde al reanudar (lecturas de todo unos) o no se puede
   volver a tomar, el servicio suelta el manejador y vuelve a pedir el aparato al
   administrador cada 2 s, como cuando un aparato se retira.
