@@ -319,6 +319,7 @@ impl Servicio {
             i.espera_arp.clear();
             i.dhcp = Dhcp::nuevo(if fija { estado_dhcp::NINGUNO } else { estado_dhcp::SIN_ENLACE });
             // IPv6 también pierde lo que aprendió de la red (anuncios, vecinos, DHCPv6).
+            self.dhcp6_abortar(idx);
             self.v6_enlace_abajo(idx);
         } else if !antes.arriba {
             if self.interfaces[idx].configuracion == configuracion::FIJA {
@@ -697,17 +698,27 @@ impl Servicio {
             self.interfaces[idx].est.descartadas += 1;
             return;
         }
-        // Sin dirección solo importa DHCP: se acepta todo y UDP filtra.
+        // Sin dirección solo importa DHCP: se acepta todo y UDP filtra. Con el reenvío encendido, lo que va
+        // a una dirección de otra interfaz también es propio.
         let mio = if es_bucle {
             true
         } else {
             match &self.interfaces[idx].config {
-                Some(c) => ip.destino == c.direccion || ip.destino == IP_DIFUSION || ip.destino == difusion_dirigida(&c.direccion, &c.mascara),
+                Some(c) => {
+                    ip.destino == c.direccion
+                        || ip.destino == IP_DIFUSION
+                        || ip.destino == difusion_dirigida(&c.direccion, &c.mascara)
+                        || (self.reenvio4 && self.es_local(&ip.destino))
+                }
                 None => true,
             }
         };
         if !mio {
-            self.interfaces[idx].est.descartadas += 1;
+            if self.reenvio4 {
+                self.reenviar4(idx, carga, &ip);
+            } else {
+                self.interfaces[idx].est.descartadas += 1;
+            }
             return;
         }
         if !ip.fragmentado {
@@ -1106,6 +1117,7 @@ impl Servicio {
             mascara,
             puerta: m.routers.first().copied().unwrap_or([0; 4]),
             dns: m.dns.clone(),
+            dominios: m.dominios.clone(),
             servidor,
             hasta: if infinito { 0 } else { ahora + arrendamiento * SEGUNDO },
         };

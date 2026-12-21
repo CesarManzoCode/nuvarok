@@ -53,10 +53,12 @@ use core::mem::size_of;
 
 use administrador::bytes_de;
 use biblioteca as nv;
+use nv::eprintln;
 use nv::tiempo::monotonico;
 
 use red::protocolo::{
     CabeceraDatagrama, CabeceraDatagramaIp, CuerpoAbrirUdp, CuerpoConfig6, CuerpoPingIp, DireccionSocket, EntradaDireccion6, EntradaDnsIp,
+    CuerpoReenvio, CuerpoSecreto6, EntradaDominio, EntradaPrefijo6, InfoReenvio, origen_dominio,
     EntradaOrden, EntradaRuta6, MAX_CARGA_UDP_FRAGMENTADA, accion_config6, estado_direccion6, evento, familia, flags6,
     motivo, origen_direccion6, origen_ruta6, tipo_datagrama, tipo_interfaz,
 };
@@ -88,6 +90,8 @@ pub const MAX_PREFIJOS6: usize = 16;
 pub const MAX_RUTAS_RA6: usize = 16;
 pub const MAX_REDIRECCIONES6: usize = 32;
 pub const MAX_RDNSS6: usize = 8;
+/// Dominios de búsqueda que se guardan por interfaz y por origen.
+pub const MAX_DNSSL6: usize = 8;
 /// Caminos con MTU aprendido como mucho.
 pub const MAX_CAMINOS6: usize = 64;
 /// Cuánto vale lo aprendido del MTU de un camino.
@@ -233,6 +237,8 @@ pub struct Estado6 {
     pub redirecciones: Vec<Redireccion6>,
     /// Servidores DNS de los anuncios con el instante en que vencen.
     pub rdnss: Vec<(Ip6, i64)>,
+    /// Lista de búsqueda de dominios de los anuncios (DNSSL) con el instante en que vence.
+    pub dnssl: Vec<(String, i64)>,
     pub administrada: bool,
     pub otra: bool,
     pub hop_limit: u8,
@@ -249,6 +255,10 @@ pub struct Estado6 {
     pub dhcp: Dhcp6Estado,
     /// El usuario pidió DHCPv6 aunque el router no lo anuncie.
     pub forzar_dhcp6: bool,
+    /// Pide delegación de prefijo (IA_PD) a DHCPv6.
+    pub pedir_prefijo: bool,
+    /// Ofrece «confirmación rápida» (Rapid Commit) en el `SOLICIT`.
+    pub rapid_commit: bool,
     pub secreto: [u8; 16],
     pub cont: Contadores6,
     /// El enlace estuvo arriba alguna vez con IPv6 iniciado.
@@ -270,6 +280,7 @@ impl Estado6 {
             rutas: Vec::new(),
             redirecciones: Vec::new(),
             rdnss: Vec::new(),
+            dnssl: Vec::new(),
             administrada: false,
             otra: false,
             hop_limit: LIMITE_POR_OMISION,
@@ -282,6 +293,8 @@ impl Estado6 {
             mld: Mld6::default(),
             dhcp: Dhcp6Estado::nuevo(),
             forzar_dhcp6: false,
+            pedir_prefijo: false,
+            rapid_commit: true,
             secreto,
             cont: Contadores6::default(),
             iniciado: false,
@@ -788,7 +801,12 @@ impl Servicio {
             }
         };
         let es_bucle = matches!(self.interfaces[idx].medio, Medio::Bucle);
-        if !es_bucle && !self.interfaces[idx].v6.activo {
+        // Soltando un arrendamiento de DHCPv6 se sigue oyendo en la dirección que se usó.
+        let liberando = {
+            let d = &self.interfaces[idx].v6.dhcp;
+            d.liberando() && d.origen == ip.destino
+        };
+        if !es_bucle && !self.interfaces[idx].v6.activo && !liberando {
             self.interfaces[idx].est.descartadas += 1;
             return;
         }
@@ -813,6 +831,13 @@ impl Servicio {
         } else {
             match self.interfaces[idx].v6.buscar(&ip.destino) {
                 Some(p) => tentativa = self.interfaces[idx].v6.dirs[p].estado == estado_direccion6::TENTATIVA,
+                None if liberando => {}
+                // Con el reenvío encendido, lo que va a una dirección de otra interfaz es propio y lo demás se reenvía.
+                None if self.reenvio6 && self.es_local6(&ip.destino) => {}
+                None if self.reenvio6 => {
+                    self.reenviar6(idx, datos, &ip);
+                    return;
+                }
                 None => {
                     self.interfaces[idx].est.descartadas += 1;
                     return;
@@ -1698,6 +1723,151 @@ impl Servicio {
         Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
     }
 
+    /// La lista de búsqueda de dominios: primero los de la interfaz de la mejor ruta por defecto
+    /// (como los servidores DNS) y dentro de cada una, DHCP, DHCPv6 y anuncios de router; sin repetir.
+    pub fn calcular_dominios(&self) -> Vec<EntradaDominio> {
+        let ahora = monotonico();
+        let mut orden: Vec<u32> = Vec::new();
+        for r in self.calcular_rutas() {
+            if r.destino == [0; 4] && r.mascara == [0; 4] && !orden.contains(&r.interfaz) {
+                orden.push(r.interfaz);
+            }
+        }
+        for r in self.rutas6().iter().filter(|r| r.largo == 0) {
+            if !orden.contains(&r.interfaz) {
+                orden.push(r.interfaz);
+            }
+        }
+        for i in &self.interfaces {
+            if i.enlace.arriba && !orden.contains(&i.id) {
+                orden.push(i.id);
+            }
+        }
+        let mut lista: Vec<EntradaDominio> = Vec::new();
+        let poner = |lista: &mut Vec<EntradaDominio>, nombre: &str, interfaz: u32, vigencia_s: u32, origen: u8| {
+            if nombre.is_empty() || nombre.len() > 255 || lista.iter().any(|e| e.nombre_texto() == nombre) {
+                return;
+            }
+            let mut e = EntradaDominio { interfaz, vigencia_s, origen, largo: nombre.len() as u8, ..EntradaDominio::default() };
+            e.nombre[..nombre.len()].copy_from_slice(nombre.as_bytes());
+            lista.push(e);
+        };
+        for id in orden {
+            let Some(idx) = self.indice_de(id) else { continue };
+            let i = &self.interfaces[idx];
+            if let Some(c) = &i.config {
+                let vig = if c.hasta == 0 { u32::MAX } else { quedan_s(c.hasta, ahora) };
+                for d in &c.dominios {
+                    poner(&mut lista, d, id, vig, origen_dominio::DHCP4);
+                }
+            }
+            if !i.v6.activo {
+                continue;
+            }
+            if i.v6.dhcp.dns_hasta > ahora {
+                for d in &i.v6.dhcp.dominios {
+                    poner(&mut lista, d, id, quedan_s(i.v6.dhcp.dns_hasta, ahora), origen_dominio::DHCP6);
+                }
+            }
+            for (d, hasta) in i.v6.dnssl.iter().filter(|(_, h)| *h > ahora) {
+                poner(&mut lista, d, id, quedan_s(*hasta, ahora), origen_dominio::ANUNCIO);
+            }
+        }
+        lista
+    }
+
+    pub fn op_dominios(&mut self) -> Result<Option<Salida>, Fallo> {
+        let lista = self.calcular_dominios();
+        let lista = &lista[..lista.len().min(red::protocolo::MAX_ENTRADAS_RESPUESTA)];
+        let mut cuerpo = Vec::with_capacity(lista.len() * size_of::<EntradaDominio>());
+        for e in lista {
+            cuerpo.extend_from_slice(bytes_de(e));
+        }
+        let respuesta = red::protocolo::Respuesta { total: lista.len() as u32, cantidad: lista.len() as u32, ..Default::default() };
+        Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
+    }
+
+    /// Los prefijos delegados por DHCPv6 de una interfaz (0 = todas).
+    pub fn op_prefijos6(&mut self, interfaz: u32) -> Result<Option<Salida>, Fallo> {
+        let ahora = monotonico();
+        let mut lista: Vec<EntradaPrefijo6> = Vec::new();
+        for i in &self.interfaces {
+            if interfaz != 0 && i.id != interfaz {
+                continue;
+            }
+            for p in &i.v6.dhcp.prefijos {
+                if p.valido_hasta <= ahora {
+                    continue;
+                }
+                lista.push(EntradaPrefijo6 {
+                    prefijo: p.prefijo,
+                    largo: p.largo,
+                    _relleno: [0; 3],
+                    interfaz: i.id,
+                    preferida_s: quedan_s(p.preferido_hasta, ahora),
+                    valida_s: quedan_s(p.valido_hasta, ahora),
+                    _relleno2: 0,
+                });
+            }
+        }
+        let lista = &lista[..lista.len().min(red::protocolo::MAX_ENTRADAS_RESPUESTA)];
+        let mut cuerpo = Vec::with_capacity(lista.len() * size_of::<EntradaPrefijo6>());
+        for e in lista {
+            cuerpo.extend_from_slice(bytes_de(e));
+        }
+        let respuesta = red::protocolo::Respuesta { total: lista.len() as u32, cantidad: lista.len() as u32, ..Default::default() };
+        Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
+    }
+
+    fn info_reenvio(&self) -> InfoReenvio {
+        InfoReenvio {
+            ipv4: u32::from(self.reenvio4),
+            ipv6: u32::from(self.reenvio6),
+            reenviados4: self.reenviados4,
+            reenviados6: self.reenviados6,
+            descartados4: self.descartados4,
+            descartados6: self.descartados6,
+        }
+    }
+
+    /// `REENVIO`: consultar (cualquier conexión) o fijar (solo la que arrancó el servicio).
+    pub fn op_reenvio(&mut self, clave: u64, valor: u32, p: &nv::canal::Peticion) -> Result<Option<Salida>, Fallo> {
+        if valor != 0 {
+            if clave != self.clave_inicial {
+                return Err(Fallo::Sistema(nv::Error::SinDerechos));
+            }
+            let c: CuerpoReenvio = cuerpo_de(p)?;
+            let (v4, v6) = (c.ipv4 != 0, c.ipv6 != 0);
+            if v4 != self.reenvio4 {
+                self.reenvio4 = v4;
+                eprintln!("red: reenvío de paquetes IPv4 {}", if v4 { "encendido" } else { "apagado" });
+            }
+            if v6 != self.reenvio6 {
+                self.reenvio6 = v6;
+                eprintln!("red: reenvío de paquetes IPv6 {}", if v6 { "encendido" } else { "apagado" });
+            }
+        }
+        let cuerpo = bytes_de(&self.info_reenvio()).to_vec();
+        Ok(Some(Salida { respuesta: red::protocolo::Respuesta::default(), cuerpo, manijas: Vec::new() }))
+    }
+
+    /// `SECRETO6`: pedir o entregar el secreto de los identificadores de IPv6 (solo la conexión inicial).
+    pub fn op_secreto6(&mut self, clave: u64, valor: u32, p: &nv::canal::Peticion) -> Result<Option<Salida>, Fallo> {
+        if clave != self.clave_inicial {
+            return Err(Fallo::Sistema(nv::Error::SinDerechos));
+        }
+        if valor != 0 {
+            let c: CuerpoSecreto6 = cuerpo_de(p)?;
+            self.secreto6_entregado = true;
+            if c.secreto != self.secreto6 {
+                self.v6_cambiar_secreto(c.secreto);
+            }
+        }
+        let cuerpo = bytes_de(&CuerpoSecreto6 { secreto: self.secreto6 }).to_vec();
+        let respuesta = red::protocolo::Respuesta { a: u64::from(self.secreto6_entregado), ..Default::default() };
+        Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
+    }
+
     /// `CONFIG6`.
     pub fn op_config6(&mut self, interfaz: u32, p: &nv::canal::Peticion) -> Result<Option<Salida>, Fallo> {
         let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
@@ -1723,6 +1893,8 @@ impl Servicio {
                 self.v6_fijar_puerta(idx, c.direccion, c.a)
             }
             accion_config6::FORZAR_DHCP6 => self.v6_forzar_dhcp6(idx, c.a != 0),
+            accion_config6::PEDIR_PREFIJO => self.v6_pedir_prefijo(idx, c.a != 0),
+            accion_config6::RAPID_COMMIT => self.v6_rapid_commit(idx, c.a != 0),
             _ => return Err(Fallo::Sistema(nv::Error::NoSoportado)),
         }
         Ok(Some(Salida::default()))

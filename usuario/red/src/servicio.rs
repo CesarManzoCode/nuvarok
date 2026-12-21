@@ -123,6 +123,8 @@ pub struct ConfigIp {
     /// `[0; 4]` si no hay.
     pub puerta: Ip4,
     pub dns: Vec<Ip4>,
+    /// Lista de búsqueda de dominios que dio el servidor (opciones 119 y 15).
+    pub dominios: Vec<String>,
     /// Servidor DHCP que la dio.
     pub servidor: Ip4,
     /// Instante en que vence el arrendamiento (0 = no vence).
@@ -319,6 +321,18 @@ pub struct Servicio {
     pub limite_icmp4: Cubeta,
     /// Secreto de los identificadores opacos de IPv6 (RFC 7217); dura lo que el arranque.
     pub secreto6: [u8; 16],
+    /// `true` si el secreto se lo entregó quien arrancó el servicio (y no lo generó este).
+    pub secreto6_entregado: bool,
+    /// La clave de la conexión con la que arrancó el servicio: la única que puede encender el
+    /// reenvío y tocar el secreto.
+    pub clave_inicial: u64,
+    /// Reenvío de paquetes entre interfaces (apagado por omisión).
+    pub reenvio4: bool,
+    pub reenvio6: bool,
+    pub reenviados4: u64,
+    pub reenviados6: u64,
+    pub descartados4: u64,
+    pub descartados6: u64,
     /// La caché de DNS que comparten los clientes.
     pub cache_dns: Vec<EntradaCacheDns>,
     /// Todo lo de TCP: conexiones, puertos que escuchan, secretos y límites.
@@ -384,6 +398,14 @@ impl Servicio {
             limite_icmp6: Servicio::limitador_icmp6(),
             limite_icmp4: Cubeta::nueva(100, 50),
             secreto6: [0; 16],
+            secreto6_entregado: false,
+            clave_inicial: 0,
+            reenvio4: false,
+            reenvio6: false,
+            reenviados4: 0,
+            reenviados6: 0,
+            descartados4: 0,
+            descartados6: 0,
             cache_dns: Vec::new(),
             tcp: TablaTcp::nueva(ahora),
             proximo_sondeo: ahora + PERIODO_SONDEO,
@@ -391,6 +413,7 @@ impl Servicio {
         };
         s.secreto6 = s.tcp.azar.clave();
         s.agregar_conexion(canal).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
+        s.clave_inicial = s.conexiones[0].clave;
         // Las conexiones que el anfitrión le da de otros manejadores de su
         // proceso (por ejemplo `usb`) son clientes como cualquier otro.
         for propia in conexiones_propias {
@@ -475,7 +498,7 @@ impl Servicio {
         let i = &mut self.interfaces[idx];
         i.enlace = EstadoEnlace { arriba: true, velocidad: 0, duplex: 2 };
         i.configuracion = configuracion::FIJA;
-        i.config = Some(ConfigIp { direccion: [127, 0, 0, 1], mascara: [255, 0, 0, 0], puerta: [0; 4], dns: Vec::new(), servidor: [0; 4], hasta: 0 });
+        i.config = Some(ConfigIp { direccion: [127, 0, 0, 1], mascara: [255, 0, 0, 0], puerta: [0; 4], dns: Vec::new(), dominios: Vec::new(), servidor: [0; 4], hasta: 0 });
         i.dhcp = Dhcp::nuevo(estado_dhcp::NINGUNO);
         i.anotar(String::from("bucle local: 127.0.0.0/8; lo enviado a una dirección propia vuelve a la pila sin pasar por ningún aparato"));
     }
@@ -1008,6 +1031,10 @@ impl Servicio {
                 Ok(Some(Salida::default()))
             }
             operacion::ORDENAR_DIRECCIONES => self.op_ordenar(cabecera.valor, &p),
+            operacion::DOMINIOS => self.op_dominios(),
+            operacion::PREFIJOS6 => self.op_prefijos6(cabecera.interfaz),
+            operacion::REENVIO => self.op_reenvio(clave, cabecera.valor, &p),
+            operacion::SECRETO6 => self.op_secreto6(clave, cabecera.valor, &p),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         };
         match resultado {
@@ -1229,7 +1256,7 @@ impl Servicio {
         }
         let dns: Vec<Ip4> = c.dns.iter().copied().filter(|d| *d != [0; 4]).collect();
         self.descartar_direccion(idx);
-        let config = ConfigIp { direccion: c.direccion, mascara: c.mascara, puerta: c.puerta, dns, servidor: [0; 4], hasta: 0 };
+        let config = ConfigIp { direccion: c.direccion, mascara: c.mascara, puerta: c.puerta, dns, dominios: Vec::new(), servidor: [0; 4], hasta: 0 };
         self.poner_direccion(idx, config, configuracion::FIJA);
         self.interfaces[idx].dhcp = Dhcp::nuevo(estado_dhcp::NINGUNO);
         Ok(Some(Salida::default()))

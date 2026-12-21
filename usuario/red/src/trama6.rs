@@ -687,8 +687,8 @@ pub struct OpcionesNd {
     pub rutas: Vec<InfoRuta6>,
     /// Servidores DNS (RFC 8106) con su vigencia en segundos.
     pub rdnss: Vec<(Ip6, u32)>,
-    /// Cuántas opciones de lista de búsqueda de DNS (DNSSL) traía (no se usan).
-    pub dnssl: usize,
+    /// Lista de búsqueda de dominios (DNSSL, RFC 8106) con su vigencia en segundos.
+    pub dnssl: Vec<(String, u32)>,
 }
 
 /// La preferencia de un router o ruta (RFC 4191): 1 alta, 0 media, -1 baja; `None` para el valor reservado.
@@ -769,7 +769,15 @@ pub fn leer_opciones_nd(mut datos: &[u8]) -> Result<OpcionesNd, &'static str> {
                     o.rdnss.push((a, vigencia));
                 }
             }
-            opcion_nd::DNSSL => o.dnssl += 1,
+            opcion_nd::DNSSL => {
+                if largo < 16 {
+                    return Err("opción DNSSL mal formada");
+                }
+                let vigencia = u32::from_be_bytes([op[4], op[5], op[6], op[7]]);
+                for n in crate::trama::leer_nombres_dominio(&op[8..]) {
+                    o.dnssl.push((n, vigencia));
+                }
+            }
             _ => {}
         }
         datos = &datos[largo..];
@@ -818,6 +826,22 @@ pub fn opcion_rdnss(vigencia_s: u32, servidores: &[Ip6]) -> Vec<u8> {
     for s in servidores {
         o.extend_from_slice(s);
     }
+    o
+}
+
+/// Una opción DNSSL (lista de búsqueda de dominios, RFC 8106 5.2), rellena con ceros hasta un múltiplo de 8.
+pub fn opcion_dnssl(vigencia_s: u32, dominios: &[String]) -> Vec<u8> {
+    let nombres = crate::trama::escribir_nombres_dominio(dominios);
+    let mut o = Vec::with_capacity(8 + nombres.len() + 8);
+    o.push(opcion_nd::DNSSL);
+    o.push(0);
+    o.extend_from_slice(&[0, 0]);
+    o.extend_from_slice(&vigencia_s.to_be_bytes());
+    o.extend_from_slice(&nombres);
+    while o.len() % 8 != 0 {
+        o.push(0);
+    }
+    o[1] = (o.len() / 8) as u8;
     o
 }
 
@@ -989,8 +1013,11 @@ pub mod dhcp6 {
         pub const PREFERENCIA: u16 = 7;
         pub const TRANSCURRIDO: u16 = 8;
         pub const ESTADO: u16 = 13;
+        pub const RAPID_COMMIT: u16 = 14;
         pub const DNS: u16 = 23;
         pub const DOMINIOS: u16 = 24;
+        pub const IA_PD: u16 = 25;
+        pub const IA_PREFIJO: u16 = 26;
         pub const REFRESCO: u16 = 32;
     }
 
@@ -1012,6 +1039,25 @@ pub mod dhcp6 {
         pub estado: Option<(u16, String)>,
     }
 
+    /// Un prefijo delegado de una asociación (IA Prefix, RFC 8415 21.22).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct IaPrefijo {
+        pub prefijo: Ip6,
+        pub largo: u8,
+        pub preferida_s: u32,
+        pub valida_s: u32,
+    }
+
+    /// Una asociación para delegación de prefijos (IA_PD, RFC 8415 21.21).
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct IaPd {
+        pub iaid: u32,
+        pub t1: u32,
+        pub t2: u32,
+        pub prefijos: Vec<IaPrefijo>,
+        pub estado: Option<(u16, String)>,
+    }
+
     /// Un mensaje DHCPv6.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct Mensaje {
@@ -1030,6 +1076,13 @@ pub mod dhcp6 {
         pub transcurrido: u16,
         /// Cada cuánto volver a pedir la información (segundos).
         pub refresco: Option<u32>,
+        /// La opción «confirmación rápida» (Rapid Commit, RFC 8415 21.14): en un `SOLICIT`
+        /// dice que el cliente acepta un `REPLY` directo; en un `REPLY`, que el servidor lo hizo.
+        pub rapid_commit: bool,
+        /// Asociaciones para delegación de prefijos.
+        pub ia_pd: Vec<IaPd>,
+        /// Lista de búsqueda de dominios (opción 24).
+        pub dominios: Vec<String>,
     }
 
     fn u16_de(b: &[u8]) -> u16 {
@@ -1089,6 +1142,26 @@ pub mod dhcp6 {
                     }
                     m.ia_na.push(ia);
                 }
+                opc::IA_PD => {
+                    if datos.len() < 12 {
+                        return Err("IA_PD de DHCPv6 cortada");
+                    }
+                    let mut ia = IaPd { iaid: u32_de(datos), t1: u32_de(&datos[4..]), t2: u32_de(&datos[8..]), ..IaPd::default() };
+                    for (c, dd) in opciones(&datos[12..])? {
+                        match c {
+                            opc::IA_PREFIJO if dd.len() >= 25 => {
+                                let mut prefijo = [0u8; 16];
+                                prefijo.copy_from_slice(&dd[9..25]);
+                                ia.prefijos.push(IaPrefijo { prefijo, largo: dd[8], preferida_s: u32_de(dd), valida_s: u32_de(&dd[4..]) });
+                            }
+                            opc::ESTADO => ia.estado = estado_de(dd),
+                            _ => {}
+                        }
+                    }
+                    m.ia_pd.push(ia);
+                }
+                opc::RAPID_COMMIT => m.rapid_commit = true,
+                opc::DOMINIOS => m.dominios = crate::trama::leer_nombres_dominio(datos),
                 opc::ORO => m.pide_dns = datos.chunks_exact(2).any(|c| u16_de(c) == opc::DNS),
                 opc::PREFERENCIA if !datos.is_empty() => m.preferencia = Some(datos[0]),
                 opc::TRANSCURRIDO if datos.len() >= 2 => m.transcurrido = u16_de(datos),
@@ -1142,6 +1215,32 @@ pub mod dhcp6 {
                 poner(&mut c, opc::ESTADO, &e);
             }
             poner(&mut b, opc::IA_NA, &c);
+        }
+        for ia in &m.ia_pd {
+            let mut c = Vec::with_capacity(12 + 29 * ia.prefijos.len());
+            c.extend_from_slice(&ia.iaid.to_be_bytes());
+            c.extend_from_slice(&ia.t1.to_be_bytes());
+            c.extend_from_slice(&ia.t2.to_be_bytes());
+            for p in &ia.prefijos {
+                let mut a = Vec::with_capacity(25);
+                a.extend_from_slice(&p.preferida_s.to_be_bytes());
+                a.extend_from_slice(&p.valida_s.to_be_bytes());
+                a.push(p.largo);
+                a.extend_from_slice(&p.prefijo);
+                poner(&mut c, opc::IA_PREFIJO, &a);
+            }
+            if let Some((codigo, texto)) = &ia.estado {
+                let mut e = codigo.to_be_bytes().to_vec();
+                e.extend_from_slice(texto.as_bytes());
+                poner(&mut c, opc::ESTADO, &e);
+            }
+            poner(&mut b, opc::IA_PD, &c);
+        }
+        if m.rapid_commit {
+            poner(&mut b, opc::RAPID_COMMIT, &[]);
+        }
+        if !m.dominios.is_empty() {
+            poner(&mut b, opc::DOMINIOS, &crate::trama::escribir_nombres_dominio(&m.dominios));
         }
         if m.pide_dns {
             let mut o = Vec::with_capacity(4);
