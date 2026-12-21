@@ -36,7 +36,12 @@
 //!
 //! # Lo que no hace
 //! IPv6 (los tipos están listos, el servicio contesta `FAMILIA_NO_SOPORTADA`),
-//! TCP Fast Open, ECN, SO_REUSEPORT ni conexiones por direcciones de difusión.
+//! TCP Fast Open, SO_REUSEPORT ni conexiones por direcciones de difusión. ECN:
+//! el motor lo negocia si el cliente lo pide (`opciones` bit 2), pero esta capa
+//! todavía no pone ECT(0) en la cabecera IP, no le pasa los bits ECN de lo que
+//! llega (`Tcb::entrada_con_ecn`) ni llama a `Tcb::negociar_ecn_pasivo`; el MTU
+//! que aprende el sondeo (`Tcb::tomar_mtu_aprendido`) tampoco se recuerda por
+//! destino todavía.
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -373,6 +378,9 @@ impl Servicio {
             sin_retraso: opciones & opciones_tcp::SIN_RETRASO != 0,
             keepalive: if opciones & opciones_tcp::KEEPALIVE != 0 { Some(KEEPALIVE_OMISION) } else { None },
             desplazamiento_marcas: self.desplazamiento_marcas(local, remoto),
+            // `opciones_tcp::ECN` (1 << 2) y `opciones_tcp::SIN_SONDEO_MTU` (1 << 3).
+            ecn: opciones & (1 << 2) != 0,
+            sondeo_mtu: opciones & (1 << 3) == 0,
         }
     }
 
@@ -656,6 +664,7 @@ impl Servicio {
             ventana: 65535.min(BUFER_POR_OMISION as u32) as u16,
             opciones: opc,
             carga: Vec::new(),
+            ect: false,
         };
         let _ = idx;
         self.tcp.est.cookies_enviadas += 1;

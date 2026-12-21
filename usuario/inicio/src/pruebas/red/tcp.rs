@@ -182,6 +182,7 @@ impl Corriente {
             ventana: 65535,
             opciones: OpcionesTcp::default(),
             carga: carga.to_vec(),
+            ect: false,
         }
     }
 
@@ -247,6 +248,7 @@ fn conectar_al_par(p: &Prueba, par: &Par, puerto: u16, iss_par: u32) -> Result<(
         ventana: 65535,
         opciones: OpcionesTcp { mss: Some(1460), ..OpcionesTcp::default() },
         carga: Vec::new(),
+        ect: false,
     };
     par.enviar(&trama_tcp(IP_PAR, IP_OFRECIDA, &synack))?;
     par.esperar(3000, "el ACK que completa la conexión", |t| {
@@ -712,6 +714,7 @@ fn syn_del_par(par: &Par, k: u16) -> Result<(), Falla> {
             ..OpcionesTcp::default()
         },
         carga: Vec::new(),
+        ect: false,
     };
     par.enviar(&trama_tcp(IP_PAR, IP_OFRECIDA, &syn))
 }
