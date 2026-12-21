@@ -34,10 +34,16 @@
 //!   opciones; sin T1 y T2 se usan la mitad y 7/8 del arrendamiento.
 //!
 //! # Lo que no hace
-//! No responde ICMP «puerto inalcanzable» a un datagrama UDP sin socket, no
-//! manda «tiempo excedido» cuando vence el reensamblado, no reenvía paquetes
-//! (no es un router) y no detecta direcciones repetidas antes de usar la que
-//! dio DHCP.
+//! No manda «tiempo excedido» cuando vence el reensamblado de IPv4, no reenvía
+//! paquetes (no es un router) y no detecta direcciones IPv4 repetidas antes de
+//! usar la que dio DHCP (IPv6 sí: DAD, en `nd6`).
+//!
+//! # ICMP «puerto inalcanzable»
+//! Un datagrama UDP a un puerto sin socket se contesta con «puerto inalcanzable»
+//! (con límite de frecuencia y nunca a difusión, grupos ni orígenes imposibles); quien
+//! lo recibe se lo entrega como `PUERTO_INALCANZABLE` al socket que envió ese datagrama
+//! (solo si el destino y el puerto citados están entre los últimos que ese socket
+//! envió: un ICMP inventado no le llega). IPv6 hace lo mismo en `pila6`.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -735,11 +741,8 @@ impl Servicio {
                     self.terminar_ping_ip(id, Ok((rtt, ip.ttl, m.carga.len() as u16)), Some(DirIp::V4(ip.origen)));
                 }
             }
-            tipo_icmp::DESTINO_INALCANZABLE => {
-                if !es_bucle {
-                    self.inalcanzable(m.codigo, m.resto, m.carga);
-                }
-            }
+            // Por el bucle también llega: es el «puerto inalcanzable» de la propia pila.
+            tipo_icmp::DESTINO_INALCANZABLE => self.inalcanzable(m.codigo, m.resto, m.carga),
             _ => {}
         }
     }
@@ -853,7 +856,9 @@ impl Servicio {
     /// pasar de un tope de frecuencia.
     fn puerto_inalcanzable4(&mut self, idx: usize, ip: &Ipv4<'_>) {
         let propia = self.interfaces[idx].config.as_ref().is_some_and(|c| c.direccion == ip.destino) || self.es_local(&ip.destino);
-        let origen_valido = ip.origen != [0; 4] && ip.origen != IP_DIFUSION && ip.origen[0] < 224 && ip.origen[0] != 127;
+        // Un origen 127/8 solo vale si el paquete vino por el bucle (por otra interfaz sería falso).
+        let es_bucle = matches!(self.interfaces[idx].medio, Medio::Bucle);
+        let origen_valido = ip.origen != [0; 4] && ip.origen != IP_DIFUSION && ip.origen[0] < 224 && (ip.origen[0] != 127 || es_bucle);
         if !propia || !origen_valido || ip.desplazamiento != 0 {
             return;
         }

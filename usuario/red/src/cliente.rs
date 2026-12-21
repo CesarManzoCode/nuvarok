@@ -1,7 +1,9 @@
 //! Cliente del servicio `red`: cada operación del protocolo como una función,
 //! sobre un canal con el servicio; más los tipos que usa quien le entrega una
-//! interfaz externa (`InterfazExterna`), quien abre sockets UDP (`Socket`) y
-//! quien usa TCP (`EscuchaTcp`, `ConexionTcp`).
+//! interfaz externa (`InterfazExterna`), quien abre sockets UDP (`Socket` para
+//! IPv4 de siempre, `SocketIp` para cualquiera de las dos familias) y quien usa
+//! TCP (`EscuchaTcp`, `ConexionTcp`); más lo de IPv6 (direcciones, rutas,
+//! configuración, orden de candidatas) y la caché de DNS compartida.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -16,11 +18,13 @@ use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error};
 
 use crate::protocolo::{
-    CabeceraDatagrama, CabeceraTcp, CabeceraTrama, CuerpoConectarTcp, CuerpoEnviar, CuerpoEscucharTcp, CuerpoFijar, CuerpoOpcionTcp,
-    CuerpoPing, CuerpoRegistrar, DireccionSocket, EntradaDns, EntradaRuta, EventoRed, InfoConexionTcp, InfoInterfaz, InfoTcp,
-    MAX_CARGA_UDP_FRAGMENTADA, MAX_DATOS_TCP, Peticion, Respuesta, familia, motivo, opcion_tcp, operacion, tipo_datagrama, tipo_tcp,
-    tipo_trama,
+    CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTcp, CabeceraTrama, CuerpoAbrirUdp, CuerpoCacheDns, CuerpoConectarTcp, CuerpoConfig6,
+    CuerpoEnviar, CuerpoEscucharTcp, CuerpoFijar, CuerpoOpcionTcp, CuerpoPing, CuerpoPingIp, CuerpoRegistrar, DireccionSocket, EntradaDireccion6,
+    EntradaDns, EntradaDnsIp, EntradaOrden, EntradaRuta, EntradaRuta6, EventoRed, InfoConexionTcp, InfoInterfaz, InfoTcp,
+    MAX_CARGA_UDP_FRAGMENTADA, MAX_DATOS_TCP, Peticion, Respuesta, accion_config6, familia, motivo, opcion_tcp, operacion, tipo_datagrama,
+    tipo_tcp, tipo_trama,
 };
+use crate::trama6::texto_ip6;
 use crate::trama::{DirIp, Ip4, Mac};
 
 /// Por qué falló una operación: el motivo del servicio si lo hay, o el error
@@ -63,8 +67,18 @@ pub enum ErrorRed {
     Cerrada,
     /// El socket no está en un estado que admita la operación.
     EstadoInvalido,
-    /// La familia de direcciones (IPv6) todavía no la atiende el servicio.
+    /// La familia de direcciones no es ni IPv4 ni IPv6.
     FamiliaNoSoportada,
+    /// Un ICMP dijo que en ese puerto del destino no hay nadie (UDP).
+    PuertoInalcanzable,
+    /// La interfaz no tiene IPv6 (apagado o sin dirección).
+    SinIpv6,
+    /// La dirección propia y la del otro extremo son de familias distintas.
+    FamiliaIncompatible,
+    /// Una dirección de enlace local necesita decir por qué interfaz (ámbito).
+    FaltaAmbito,
+    /// DHCPv6 no consiguió dirección.
+    Dhcp6Fallo,
     /// No hay puertos libres.
     SinPuertos,
     /// Venció el plazo de la espera (conectar o aceptar).
@@ -98,6 +112,11 @@ impl ErrorRed {
             ErrorRed::Cerrada => "Cerrada",
             ErrorRed::EstadoInvalido => "EstadoInvalido",
             ErrorRed::FamiliaNoSoportada => "FamiliaNoSoportada",
+            ErrorRed::PuertoInalcanzable => "PuertoInalcanzable",
+            ErrorRed::SinIpv6 => "SinIpv6",
+            ErrorRed::FamiliaIncompatible => "FamiliaIncompatible",
+            ErrorRed::FaltaAmbito => "FaltaAmbito",
+            ErrorRed::Dhcp6Fallo => "Dhcp6Fallo",
             ErrorRed::SinPuertos => "SinPuertos",
             ErrorRed::PlazoVencido => "PlazoVencido",
             ErrorRed::Formato => "Formato",
@@ -129,6 +148,11 @@ impl ErrorRed {
             motivo::FAMILIA_NO_SOPORTADA => ErrorRed::FamiliaNoSoportada,
             motivo::SIN_PUERTOS => ErrorRed::SinPuertos,
             motivo::PLAZO_VENCIDO => ErrorRed::PlazoVencido,
+            motivo::PUERTO_INALCANZABLE => ErrorRed::PuertoInalcanzable,
+            motivo::SIN_IPV6 => ErrorRed::SinIpv6,
+            motivo::FAMILIA_INCOMPATIBLE => ErrorRed::FamiliaIncompatible,
+            motivo::FALTA_AMBITO => ErrorRed::FaltaAmbito,
+            motivo::DHCP6_FALLO => ErrorRed::Dhcp6Fallo,
             otro => ErrorRed::Otro(otro),
         }
     }
@@ -197,6 +221,28 @@ pub struct RespuestaPing {
     pub ttl: u8,
     /// Bytes de carga del eco.
     pub bytes: u16,
+}
+
+/// El eco que volvió de un ping de cualquiera de las dos familias.
+#[derive(Clone, Copy, Debug)]
+pub struct RespuestaPingIp {
+    pub ida_y_vuelta: Duracion,
+    /// TTL o límite de saltos del paquete de respuesta.
+    pub limite: u8,
+    /// Bytes de carga del eco.
+    pub bytes: u16,
+    /// Quién contestó.
+    pub de: Option<DirIp>,
+}
+
+/// Una dirección candidata en el orden en que conviene intentarla (RFC 6724).
+#[derive(Clone, Copy, Debug)]
+pub struct Candidata {
+    pub destino: DirSocket,
+    /// La dirección propia con que se saldría.
+    pub origen: DirIp,
+    /// El lugar que tenía en la lista que se pidió.
+    pub posicion: usize,
 }
 
 /// Una conexión con el servicio.
@@ -409,6 +455,173 @@ impl Cliente {
             lista.push(leer::<EntradaDns>(&cuerpo[desde..]).map_err(|_| ErrorRed::Formato)?);
         }
         Ok(lista)
+    }
+
+    // --- IPv6 y las dos familias ---------------------------------------------------------------------
+
+    /// Abre un socket UDP de la familia pedida (`familia::IPV4`, `familia::IPV6` o 0 = las dos)
+    /// en `puerto` (0 = uno libre). Con `interfaz` ≠ 0 se liga a esa interfaz.
+    pub fn abrir_udp_ip(&self, puerto: u16, interfaz: u32, familia: u32) -> Result<SocketIp, ErrorRed> {
+        let cuerpo = CuerpoAbrirUdp { familia, _relleno: 0 };
+        let p = Peticion { operacion: operacion::ABRIR_UDP_IP, interfaz, valor: u32::from(puerto), ..Peticion::default() };
+        let (r, mut m) = self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        let canal = Self::canal_de_respuesta(&mut m)?;
+        Ok(SocketIp { id: r.a as u32, puerto: r.b as u16, canal })
+    }
+
+    /// Un eco ICMP o ICMPv6 a `destino` (el puerto no cuenta; una dirección de enlace local lleva
+    /// su ámbito). `interfaz` ≠ 0 fuerza la interfaz de salida.
+    pub fn ping_ip(&self, destino: DirSocket, interfaz: u32, opciones: &OpcionesPing) -> Result<RespuestaPingIp, ErrorRed> {
+        let cuerpo = CuerpoPingIp {
+            destino: destino.a_protocolo(),
+            plazo_ms: opciones.plazo.como_ms().min(u64::from(u32::MAX)) as u32,
+            identificador: opciones.identificador,
+            secuencia: opciones.secuencia,
+            largo: opciones.largo,
+            _relleno: 0,
+            limite: 0,
+        };
+        let p = Peticion { operacion: operacion::PING_IP, interfaz, ..Peticion::default() };
+        let (r, m) = self.llamar(&p, bytes_de(&cuerpo), None, opciones.plazo)?;
+        let de = m
+            .datos
+            .get(size_of::<Respuesta>()..)
+            .and_then(|c| leer::<DireccionSocket>(c).ok())
+            .and_then(|d| d.dir_ip());
+        Ok(RespuestaPingIp { ida_y_vuelta: Duracion::desde_ns(r.a), limite: (r.b & 0xff) as u8, bytes: ((r.b >> 16) & 0xffff) as u16, de })
+    }
+
+    fn lista<T: administrador::Plano>(&self, operacion: u32, interfaz: u32) -> Result<Vec<T>, ErrorRed> {
+        let p = Peticion { operacion, interfaz, ..Peticion::default() };
+        let (r, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        let cuerpo = m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?;
+        let mut lista = Vec::new();
+        for k in 0..r.cantidad as usize {
+            let desde = k * size_of::<T>();
+            if cuerpo.len() < desde + size_of::<T>() {
+                return Err(ErrorRed::Formato);
+            }
+            lista.push(leer::<T>(&cuerpo[desde..]).map_err(|_| ErrorRed::Formato)?);
+        }
+        Ok(lista)
+    }
+
+    /// Las direcciones IPv6 de una interfaz (0 = todas), de cualquier estado.
+    pub fn direcciones6(&self, interfaz: u32) -> Result<Vec<EntradaDireccion6>, ErrorRed> {
+        self.lista(operacion::DIRECCIONES6, interfaz)
+    }
+
+    /// La tabla de rutas de IPv6.
+    pub fn rutas6(&self) -> Result<Vec<EntradaRuta6>, ErrorRed> {
+        self.lista(operacion::RUTAS6, 0)
+    }
+
+    /// Los servidores DNS de las dos familias, en el orden en que se consultan.
+    pub fn dns_ip(&self) -> Result<Vec<EntradaDnsIp>, ErrorRed> {
+        self.lista(operacion::DNS_IP, 0)
+    }
+
+    /// Una orden de configuración de IPv6 (`protocolo::accion_config6`).
+    pub fn config6(&self, interfaz: u32, accion: u32, a: u32, direccion: [u8; 16], largo: u32) -> Result<(), ErrorRed> {
+        let cuerpo = CuerpoConfig6 { accion, a, direccion, largo, _relleno: 0 };
+        let p = Peticion { operacion: operacion::CONFIG6, interfaz, ..Peticion::default() };
+        self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        Ok(())
+    }
+
+    /// Quita lo aprendido por la red en la interfaz y rehace DAD, anuncios de router y DHCPv6.
+    pub fn reiniciar6(&self, interfaz: u32) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::REINICIAR, 0, [0; 16], 0)
+    }
+
+    /// Enciende o apaga IPv6 en la interfaz.
+    pub fn activar6(&self, interfaz: u32, activo: bool) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::ACTIVAR, u32::from(activo), [0; 16], 0)
+    }
+
+    /// Activa o quita las direcciones temporales de privacidad.
+    pub fn privacidad6(&self, interfaz: u32, activa: bool) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::PRIVACIDAD, u32::from(activa), [0; 16], 0)
+    }
+
+    /// Le pone a la interfaz una dirección IPv6 fija con su largo de prefijo.
+    pub fn fijar_direccion6(&self, interfaz: u32, direccion: [u8; 16], largo: u8) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::FIJAR_DIRECCION, 0, direccion, u32::from(largo))
+    }
+
+    pub fn quitar_direccion6(&self, interfaz: u32, direccion: [u8; 16]) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::QUITAR_DIRECCION, 0, direccion, 0)
+    }
+
+    /// Un router por defecto fijo (dirección de enlace local) con su vigencia en segundos.
+    pub fn fijar_puerta6(&self, interfaz: u32, router: [u8; 16], vigencia_s: u32) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::FIJAR_PUERTA, vigencia_s, router, 0)
+    }
+
+    /// Usa DHCPv6 aunque el router no lo pida (o vuelve a lo que diga el router).
+    pub fn forzar_dhcp6(&self, interfaz: u32, forzar: bool) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::FORZAR_DHCP6, u32::from(forzar), [0; 16], 0)
+    }
+
+    /// Ordena direcciones candidatas de un mismo nombre según RFC 6724 (la mejor primero) y deja
+    /// fuera las que no tienen cómo salir.
+    pub fn ordenar_direcciones(&self, candidatas: &[DirSocket]) -> Result<Vec<Candidata>, ErrorRed> {
+        let candidatas = &candidatas[..candidatas.len().min(64)];
+        let mut cuerpo = Vec::with_capacity(candidatas.len() * size_of::<DireccionSocket>());
+        for c in candidatas {
+            cuerpo.extend_from_slice(bytes_de(&c.a_protocolo()));
+        }
+        let p = Peticion { operacion: operacion::ORDENAR_DIRECCIONES, valor: candidatas.len() as u32, ..Peticion::default() };
+        let (r, m) = self.llamar(&p, &cuerpo, None, Duracion::CERO)?;
+        let datos = m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?;
+        let mut orden = Vec::new();
+        for k in 0..r.cantidad as usize {
+            let desde = k * size_of::<EntradaOrden>();
+            if datos.len() < desde + size_of::<EntradaOrden>() {
+                return Err(ErrorRed::Formato);
+            }
+            let e = leer::<EntradaOrden>(&datos[desde..]).map_err(|_| ErrorRed::Formato)?;
+            let destino = DirSocket::desde_protocolo(&e.destino).ok_or(ErrorRed::Formato)?;
+            let origen = match destino.ip {
+                DirIp::V4(_) => DirIp::V4([e.origen[0], e.origen[1], e.origen[2], e.origen[3]]),
+                DirIp::V6(_) => DirIp::V6(e.origen),
+            };
+            orden.push(Candidata { destino, origen, posicion: e.posicion as usize });
+        }
+        Ok(orden)
+    }
+
+    // --- Caché de DNS compartida ------------------------------------------------------------------
+
+    /// Lo que se guardó en la caché compartida para `nombre` y `tipo` (con los segundos de vida
+    /// que le quedan), si está y no venció.
+    pub fn cache_dns_buscar(&self, tipo: u32, nombre: &str) -> Result<Option<(Vec<u8>, u32)>, ErrorRed> {
+        let p = Peticion { operacion: operacion::CACHE_DNS_BUSCAR, valor: tipo, ..Peticion::default() };
+        let (r, m) = self.llamar(&p, nombre.as_bytes(), None, Duracion::CERO)?;
+        if r.cantidad == 0 {
+            return Ok(None);
+        }
+        let valor = m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?.to_vec();
+        Ok(Some((valor, r.a.min(u64::from(u32::MAX)) as u32)))
+    }
+
+    /// Guarda en la caché compartida lo resuelto de `nombre` y `tipo` por `vida_s` segundos (el
+    /// servicio acota la vida; 0 borra la entrada).
+    pub fn cache_dns_guardar(&self, tipo: u32, nombre: &str, valor: &[u8], vida_s: u32) -> Result<(), ErrorRed> {
+        let cab = CuerpoCacheDns { vida_s, largo_nombre: nombre.len() as u32 };
+        let mut cuerpo = Vec::with_capacity(size_of::<CuerpoCacheDns>() + nombre.len() + valor.len());
+        cuerpo.extend_from_slice(bytes_de(&cab));
+        cuerpo.extend_from_slice(nombre.as_bytes());
+        cuerpo.extend_from_slice(valor);
+        let p = Peticion { operacion: operacion::CACHE_DNS_GUARDAR, valor: tipo, ..Peticion::default() };
+        self.llamar(&p, &cuerpo, None, Duracion::CERO)?;
+        Ok(())
+    }
+
+    /// Vacía la caché de DNS compartida.
+    pub fn cache_dns_limpiar(&self) -> Result<(), ErrorRed> {
+        self.simple(operacion::CACHE_DNS_LIMPIAR, 0, 0, 0)?;
+        Ok(())
     }
 
     // --- TCP ---------------------------------------------------------------------------------------
@@ -649,6 +862,86 @@ impl Socket {
     }
 }
 
+/// Un datagrama UDP recibido por un `SocketIp`.
+#[derive(Clone, Debug)]
+pub struct DatagramaIp {
+    /// De quién vino.
+    pub remoto: DirSocket,
+    /// A qué dirección y puerto propios iba.
+    pub local: DirSocket,
+    /// Por qué interfaz llegó.
+    pub interfaz: u16,
+    pub datos: Vec<u8>,
+}
+
+/// Un socket UDP de IPv4, de IPv6 o de las dos. Soltarlo lo cierra.
+#[derive(Debug)]
+pub struct SocketIp {
+    id: u32,
+    puerto: u16,
+    canal: Canal,
+}
+
+fn leer_datagrama_ip(m: Mensaje) -> Result<DatagramaIp, ErrorRed> {
+    let cab = leer::<CabeceraDatagramaIp>(&m.datos).map_err(|_| ErrorRed::Formato)?;
+    match cab.tipo {
+        tipo_datagrama::RECIBIDO => Ok(DatagramaIp {
+            remoto: DirSocket::desde_protocolo(&cab.remoto).ok_or(ErrorRed::Formato)?,
+            local: DirSocket::desde_protocolo(&cab.local).ok_or(ErrorRed::Formato)?,
+            interfaz: cab.interfaz,
+            datos: m.datos[size_of::<CabeceraDatagramaIp>()..].to_vec(),
+        }),
+        tipo_datagrama::ERROR => Err(ErrorRed::desde_motivo(cab.valor)),
+        _ => Err(ErrorRed::Formato),
+    }
+}
+
+impl SocketIp {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// El puerto propio (el elegido si se pidió 0).
+    pub fn puerto(&self) -> u16 {
+        self.puerto
+    }
+
+    /// El canal del socket (`LEGIBLE` cuando hay un datagrama).
+    pub fn canal(&self) -> &Canal {
+        &self.canal
+    }
+
+    /// Envía un datagrama sin esperar su resultado (si no sale, el motivo llega como error de la
+    /// próxima lectura).
+    pub fn enviar_a(&self, destino: DirSocket, datos: &[u8]) -> Result<(), ErrorRed> {
+        self.enviar_desde(0, destino, None, datos)
+    }
+
+    /// Como `enviar_a`, con la interfaz de salida (`0` = por ruta) y, si se quiere, la dirección propia de origen.
+    pub fn enviar_desde(&self, interfaz: u16, destino: DirSocket, origen: Option<DirIp>, datos: &[u8]) -> Result<(), ErrorRed> {
+        if datos.len() > MAX_CARGA_UDP_FRAGMENTADA {
+            return Err(ErrorRed::DatagramaGrande);
+        }
+        let local = origen.map_or_else(DireccionSocket::ninguna, |o| DireccionSocket::de_dir(o, 0, 0));
+        let cab = CabeceraDatagramaIp { tipo: tipo_datagrama::ENVIAR, interfaz, valor: 0, remoto: destino.a_protocolo(), local };
+        let mut bytes = Vec::with_capacity(size_of::<CabeceraDatagramaIp>() + datos.len());
+        bytes.extend_from_slice(bytes_de(&cab));
+        bytes.extend_from_slice(datos);
+        self.canal.escribir(&bytes).map_err(ErrorRed::from)
+    }
+
+    /// Espera un datagrama hasta el plazo (instante monotónico absoluto). Un aviso de error de
+    /// un envío anterior (o un «puerto inalcanzable» del otro lado) sale como `Err`.
+    pub fn recibir(&self, plazo: Instante) -> Result<DatagramaIp, ErrorRed> {
+        leer_datagrama_ip(self.canal.esperar_mensaje(plazo)?)
+    }
+
+    /// Lee un datagrama si ya llegó (`Sistema(DebeEsperar)` si no).
+    pub fn leer(&self) -> Result<DatagramaIp, ErrorRed> {
+        leer_datagrama_ip(self.canal.leer()?)
+    }
+}
+
 /// Una interfaz que maneja quien la registró: el extremo del canal de tramas.
 #[derive(Debug)]
 pub struct InterfazExterna {
@@ -714,6 +1007,10 @@ impl InterfazExterna {
 
 // --- Direcciones y sockets TCP -------------------------------------------------------------------
 
+/// Lo más que `ConexionTcp` guarda de lo que llegó mientras miraba si la conexión seguía viva
+/// (más allá de esto deja los mensajes en el canal, donde el servicio los frena por ventana).
+const MAX_PENDIENTE_CLIENTE: usize = 256 * 1024;
+
 /// Los milisegundos de una espera para el protocolo (`u32::MAX` = sin límite).
 fn plazo_ms(d: Duracion) -> u32 {
     if d == Duracion::MAXIMA { u32::MAX } else { d.como_ms().min(u64::from(u32::MAX - 1)) as u32 }
@@ -724,11 +1021,37 @@ fn plazo_ms(d: Duracion) -> u32 {
 pub struct DirSocket {
     pub ip: DirIp,
     pub puerto: u16,
+    /// El id de la interfaz de una dirección IPv6 de enlace local (0 en las demás).
+    pub ambito: u32,
 }
 
 impl DirSocket {
     pub fn v4(ip: Ip4, puerto: u16) -> DirSocket {
-        DirSocket { ip: DirIp::V4(ip), puerto }
+        DirSocket { ip: DirIp::V4(ip), puerto, ambito: 0 }
+    }
+
+    pub fn v6(ip: [u8; 16], puerto: u16) -> DirSocket {
+        DirSocket { ip: DirIp::V6(ip), puerto, ambito: 0 }
+    }
+
+    /// Una dirección IPv6 de enlace local con la interfaz a la que pertenece.
+    pub fn v6_ambito(ip: [u8; 16], puerto: u16, ambito: u32) -> DirSocket {
+        DirSocket { ip: DirIp::V6(ip), puerto, ambito }
+    }
+
+    /// Una dirección de cualquiera de las dos familias.
+    pub fn de_ip(ip: DirIp, puerto: u16) -> DirSocket {
+        DirSocket { ip, puerto, ambito: 0 }
+    }
+
+    /// Cualquier dirección propia IPv6 y un puerto libre.
+    pub fn cualquiera6() -> DirSocket {
+        DirSocket::v6([0; 16], 0)
+    }
+
+    /// Cualquier dirección propia de las dos familias y un puerto libre (solo para escuchar).
+    pub fn ambas() -> DirSocket {
+        DirSocket { ip: DirIp::V4([0; 4]), puerto: 0, ambito: 0 }
     }
 
     /// Cualquier dirección propia y un puerto libre.
@@ -739,14 +1062,19 @@ impl DirSocket {
     pub fn a_protocolo(&self) -> DireccionSocket {
         match self.ip {
             DirIp::V4(a) => DireccionSocket::v4(a, self.puerto),
-            DirIp::V6(a) => DireccionSocket { familia: familia::IPV6, puerto: self.puerto, ambito: 0, direccion: a },
+            DirIp::V6(a) => DireccionSocket { familia: familia::IPV6, puerto: self.puerto, ambito: self.ambito, direccion: a },
         }
+    }
+
+    /// La dirección para escuchar en la familia que se diga (`0` = las dos).
+    pub fn escucha(familia_pedida: u16, puerto: u16) -> DireccionSocket {
+        DireccionSocket { familia: familia_pedida, puerto, ambito: 0, direccion: [0; 16] }
     }
 
     pub fn desde_protocolo(d: &DireccionSocket) -> Option<DirSocket> {
         match d.familia {
-            familia::IPV4 => Some(DirSocket { ip: DirIp::V4(d.ip4()?), puerto: d.puerto }),
-            familia::IPV6 => Some(DirSocket { ip: DirIp::V6(d.direccion), puerto: d.puerto }),
+            familia::IPV4 => Some(DirSocket { ip: DirIp::V4(d.ip4()?), puerto: d.puerto, ambito: 0 }),
+            familia::IPV6 => Some(DirSocket { ip: DirIp::V6(d.direccion), puerto: d.puerto, ambito: d.ambito }),
             _ => None,
         }
     }
@@ -756,16 +1084,8 @@ impl fmt::Display for DirSocket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.ip {
             DirIp::V4(a) => write!(f, "{}:{}", texto_ip(&a), self.puerto),
-            DirIp::V6(a) => {
-                f.write_str("[")?;
-                for (k, par) in a.chunks(2).enumerate() {
-                    if k > 0 {
-                        f.write_str(":")?;
-                    }
-                    write!(f, "{:x}", u16::from_be_bytes([par[0], par[1]]))?;
-                }
-                write!(f, "]:{}", self.puerto)
-            }
+            DirIp::V6(a) if self.ambito != 0 => write!(f, "[{}%{}]:{}", texto_ip6(&a), self.ambito, self.puerto),
+            DirIp::V6(a) => write!(f, "[{}]:{}", texto_ip6(&a), self.puerto),
         }
     }
 }
@@ -819,8 +1139,11 @@ impl EscuchaTcp {
 /// El servicio mueve los datos por el canal sin perder nada: si quien lee es
 /// lento, la ventana de TCP se cierra y el otro lado deja de enviar; si quien
 /// escribe es más rápido que la red, `enviar` espera a que haya lugar. Los
-/// errores de la conexión (reinicio, tiempo agotado) llegan por `recibir`, no por
-/// `enviar`; `Cliente::estado_tcp` dice cómo va.
+/// errores de la conexión (reinicio, tiempo agotado, cierre) llegan por
+/// `recibir` y también por `enviar`: antes de escribir y mientras espera lugar
+/// se mira lo que el servicio avisó, y si la conexión ya terminó se devuelve su
+/// error (los datos que habían llegado se guardan, hasta un tope, para que
+/// `recibir` los entregue después). `Cliente::estado_tcp` dice cómo va.
 #[derive(Debug)]
 pub struct ConexionTcp {
     id: u32,
@@ -859,8 +1182,11 @@ impl ConexionTcp {
         let cab = leer::<CabeceraTcp>(&m.datos).map_err(|_| ErrorRed::Formato)?;
         match cab.tipo {
             tipo_tcp::DATOS => {
-                self.pendiente = m.datos[size_of::<CabeceraTcp>()..].to_vec();
-                self.desde = 0;
+                if self.desde == self.pendiente.len() {
+                    self.pendiente.clear();
+                    self.desde = 0;
+                }
+                self.pendiente.extend_from_slice(&m.datos[size_of::<CabeceraTcp>()..]);
             }
             tipo_tcp::FIN => self.fin = true,
             tipo_tcp::RESET => self.terminal = Some(ErrorRed::ConexionReiniciada),
@@ -873,6 +1199,19 @@ impl ConexionTcp {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Mira, sin esperar, lo que el servicio avisó de la conexión (reinicio, error, cierre) y lo
+    /// que llegó (que guarda hasta el tope).
+    fn revisar(&mut self) {
+        while self.terminal.is_none() && self.pendiente.len() - self.desde < MAX_PENDIENTE_CLIENTE {
+            match self.canal.leer() {
+                Ok(m) => {
+                    let _ = self.anotar(m);
+                }
+                Err(_) => break,
+            }
+        }
     }
 
     fn tomar(&mut self, destino: &mut [u8], plazo: Option<Instante>) -> Result<usize, ErrorRed> {
@@ -917,19 +1256,35 @@ impl ConexionTcp {
         self.tomar(destino, None)
     }
 
-    fn escribir_mensaje(&self, tipo: u16, datos: &[u8], plazo: Instante) -> Result<(), ErrorRed> {
+    fn escribir_mensaje(&mut self, tipo: u16, datos: &[u8], plazo: Instante) -> Result<(), ErrorRed> {
         let cab = CabeceraTcp { tipo, _relleno: 0, valor: 0 };
         let mut msg = Vec::with_capacity(size_of::<CabeceraTcp>() + datos.len());
         msg.extend_from_slice(bytes_de(&cab));
         msg.extend_from_slice(datos);
         loop {
+            self.revisar();
+            // Una conexión que ya terminó no admite más: se dice por qué.
+            if let Some(e) = self.terminal {
+                return Err(e);
+            }
             match self.canal.escribir(&msg) {
                 Ok(()) => return Ok(()),
                 Err(Error::DebeEsperar) => {
-                    let observadas = self.canal.esperar(senales::ESCRIBIBLE | senales::PAR_CERRADO, plazo)?;
-                    if observadas & senales::ESCRIBIBLE == 0 && observadas & senales::PAR_CERRADO != 0 {
-                        return Err(ErrorRed::Sistema(Error::ParCerrado));
+                    // Mientras no hay lugar también despierta lo que el servicio avise (un
+                    // reinicio, un error), si cabe guardar lo que llegue.
+                    let mut quiere = senales::ESCRIBIBLE | senales::PAR_CERRADO;
+                    if self.pendiente.len() - self.desde < MAX_PENDIENTE_CLIENTE {
+                        quiere |= senales::LEGIBLE;
                     }
+                    let observadas = self.canal.esperar(quiere, plazo)?;
+                    if observadas & senales::ESCRIBIBLE == 0 && observadas & senales::PAR_CERRADO != 0 {
+                        self.revisar();
+                        return Err(self.terminal.unwrap_or(ErrorRed::Sistema(Error::ParCerrado)));
+                    }
+                }
+                Err(Error::ParCerrado) => {
+                    self.revisar();
+                    return Err(self.terminal.unwrap_or(ErrorRed::Sistema(Error::ParCerrado)));
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -940,6 +1295,7 @@ impl ConexionTcp {
     /// bytes se entregaron al servicio (todos, salvo que venciera el plazo a la
     /// mitad: entonces los que alcanzaron; si no alcanzó ninguno, `PlazoVencido`).
     pub fn enviar(&mut self, datos: &[u8], plazo: Instante) -> Result<usize, ErrorRed> {
+        self.revisar();
         if let Some(e) = self.terminal {
             return Err(e);
         }

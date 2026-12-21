@@ -955,9 +955,7 @@ impl Servicio {
                 }
             }
             tipo_icmp6::DESTINO_INALCANZABLE | tipo_icmp6::PAQUETE_GRANDE | tipo_icmp6::TIEMPO_EXCEDIDO | tipo_icmp6::PROBLEMA_PARAMETRO => {
-                if !es_bucle {
-                    self.inalcanzable6(idx, m.tipo, m.codigo, m.resto, m.carga);
-                }
+                self.inalcanzable6(idx, m.tipo, m.codigo, m.resto, m.carga);
             }
             // Un anfitrión no contesta solicitudes de router.
             tipo_icmp6::SOLICITUD_ROUTER => {}
