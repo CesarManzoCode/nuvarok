@@ -2,6 +2,7 @@
 
 pub mod administrador;
 pub mod aparatos;
+pub mod archivos;
 pub mod arranque;
 pub mod avisos;
 pub mod comunicacion;

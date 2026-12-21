@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: comun/
 depende_de: []
-decisiones: [D-011, D-029, D-031, D-035]
+decisiones: [D-011, D-029, D-030, D-031, D-035]
 errores: []
 zonas_protegidas:
   - ruta: comun/src/fuente.rs#glifos
@@ -18,7 +18,7 @@ zonas_protegidas:
 # comun
 
 Código que comparten el cargador, el núcleo y los programas. Esta declaración
-cubre `fuente`, `texto`, `elf`, `nombres` y `bloques`. `arranque` y `llamadas` están
+cubre `fuente`, `texto`, `elf`, `nombres`, `bloques` y `archivos`. `arranque` y `llamadas` están
 declaradas con el núcleo (ver `nucleo`); `hibernacion`, en la declaración
 [hibernacion](hibernacion.md).
 
@@ -82,6 +82,51 @@ núcleo. La implementan los manejadores de almacenamiento (la pieza [disco](disc
   (`nuevo_solo_lectura`, cuyas escrituras son `SoloLectura`), con cuenta de
   bloques leídos y escritos; `en_datos` devuelve la memoria.
 
+### `archivos` (agregado el 2026-12-20)
+Interfaz general de los sistemas de archivos del disco, sin memoria dinámica
+ni nada del núcleo. La implementan los formatos (ext4, Btrfs, NTFS y, después,
+[fat](fat.md)) y la usa el servicio `archivos` sin saber cuál hay debajo.
+Es una pieza del sistema ([D-030](../decisiones/D-030.md)): no agrega
+llamadas al núcleo. El contrato completo está en el comentario del módulo
+`comun/src/archivos.rs`; aquí el resumen.
+- Tipos: `Nodo` (u64), `TipoNodo`, `Aparato` (mayor y menor), `Permisos`
+  (los doce bits del modo clásico: `rwx` de dueño, grupo y otros, fijar
+  usuario, fijar grupo y pegajoso), `Tiempo` (segundos con signo y
+  nanosegundos desde 1970-01-01 UTC), `Atributos`, `Cambios` (todo opcional),
+  `EntradaDirectorio`, `InfoVolumen` con `Etiqueta` (sin memoria dinámica),
+  `OpcionesMontaje` (solo lectura, no actualizar acceso) y `Capacidades`
+  (banderas: enlaces duros y simbólicos, permisos, dueños, mayúsculas,
+  creación, acceso, tiempos finos, aparatos, tuberías, enchufes, borrar
+  abiertos, huecos, renombrar atómico, bits especiales, registro).
+- `ErrorArchivos` (23 casos, con `nombre()` y `Display` que dice todo el
+  detalle, también `Corrupto { texto, numero }` y `Bloques(ErrorBloques)`).
+- Credenciales y permisos de archivos: `Credencial` (usuario, grupo, hasta
+  `MAX_GRUPOS` adicionales, marca `todos_los_permisos`), `Acceso`, `Clase`,
+  `clase_de` y `permite` (dueño/grupo/otros; la credencial con todos los
+  permisos pasa todo salvo ejecutar un archivo sin ningún bit de ejecución);
+  `puede_cambiar_permisos`, `permisos_al_cambiar`, `puede_cambiar_dueno`,
+  `permisos_al_cambiar_dueno`, `puede_cambiar_tiempos`, `comprobar_cambios`,
+  `puede_quitar_entrada` (con la regla del bit pegajoso), `puede_crear_entrada`,
+  `propiedad_de_nodo_nuevo` (herencia de grupo) y `comprobar_nombre`.
+- Rasgo `SistemaArchivos` (se usa como `dyn`): por número de nodo y nombres de
+  una componente; raíz, capacidades, información del volumen, `poner_hora`
+  (el formato no tiene reloj), `vaciar` (barrera), `buscar` (atiende `.` y
+  `..`), `atributos`, `cambiar_atributos`, `leer`, `escribir`, `truncar`,
+  `crear` (con `NodoNuevo`), `crear_simbolico`, `leer_simbolico`, `enlazar`,
+  `desenlazar` y `quitar_directorio` (devuelven `Desenlace`: el nodo sin
+  enlaces queda huérfano hasta `liberar`), `renombrar` (reemplazo atómico) y
+  `leer_directorio` (posiciones opacas, función de entrega que puede cortar,
+  `LecturaDirectorio`).
+- Contrato de montaje de cada crate de formato (no es una función de
+  `comun`): `Volumen<B: AparatoBloques>`, `montar(aparato, OpcionesMontaje)`,
+  `reconocer(&mut aparato) -> bool` y `Volumen::en_aparato`.
+- Decisiones de diseño de la pieza: el formato
+  no comprueba permisos, solo `SoloLectura`; los nodos desenlazados se
+  conservan huérfanos hasta `liberar`, así el árbol de nombres borra de
+  verdad los que seguían abiertos; el formato recibe la hora con `poner_hora`;
+  `buscar` atiende `.` y `..` porque solo el formato sabe el padre de un
+  directorio.
+
 ### `hibernacion`
 Formato de la imagen de hibernación y de su partición, sin memoria dinámica
 ni nada del núcleo: lo comparten el núcleo, el cargador y el programa que
@@ -113,6 +158,9 @@ describe ahora la región persistente entera (registro y volcado).
 - Los dibujos de glifos, mientras sigan en la geometría de 8×16.
 - La implementación interna de cada módulo, mientras la API pública no cambie.
 
+- `archivos`: agregar métodos al rasgo con implementación por defecto. Cambiar
+  una firma, un caso de `ErrorArchivos` o una regla de permisos obliga a
+  revisar a cada formato y al servicio `archivos`.
 - `bloques`: agregar métodos con implementación por defecto. Cambiar el
   contrato de `AparatoBloques` obliga a revisar a cada implementación y a
   cada sistema de archivos.
@@ -133,6 +181,8 @@ describe ahora la región persistente entera (registro y volcado).
   propiedad numérica mide 8 bytes y la interfaz lo dice en cada una (E-018).
 
 ## Pruebas
+`inicio` (sección «interfaz de sistemas de archivos», `pruebas/archivos.rs`) comprueba sin tocar ningún disco: bits de `Permisos`, orden de `Tiempo`, `Etiqueta` y `Capacidades`; `permite` con dueño, grupo adicional y otros; la credencial con todos los permisos (incluida la excepción de ejecutar); cambios de permisos, dueño, grupo, tiempos y tamaño; bit pegajoso y herencia de grupo; nombres y los 23 errores; y cada operación del rasgo usado como `dyn` sobre un volumen de prueba en memoria (no es un formato), incluido solo lectura.
+
 Las comprobaciones automáticas están apagadas ([D-038](../decisiones/D-038.md)).
 La prueba real es arrancar: el cargador y el núcleo muestran texto con acentos y
 colores, y el pánico muestra la cadena de llamadas con nombres legibles.

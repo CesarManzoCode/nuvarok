@@ -189,6 +189,11 @@ por el código de salida del hijo.
   Por imagen: montar, leer lo conocido, listar, crear y escribir, renombrar y
   mover, borrar y volver a montar (detalle en la declaración de `fat`). Nunca
   toca un disco ni un aparato de almacenamiento.
+- `archivos` (después de `fat`, agregado el 2026-12-20): la interfaz
+  `comun::archivos` (ver [comun](comun.md)): reglas de permisos y credenciales,
+  nombres, errores y capacidades con valores conocidos, y cada operación del
+  rasgo `SistemaArchivos` usada como `dyn` sobre un volumen de prueba hecho de
+  memoria (no es un formato). No toca ningún disco ni el servicio `disco`.
 - `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
   lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
   un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y
