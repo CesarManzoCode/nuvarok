@@ -34,6 +34,17 @@ pub struct InfoFlujo {
     pub asignado: u64,
 }
 
+/// Un nombre de un archivo (un `$FILE_NAME`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NombreNtfs {
+    /// Directorio en el que está el nombre.
+    pub padre: u64,
+    /// Nombre en UTF-8.
+    pub nombre: Vec<u8>,
+    /// Espacio de nombres: 0 POSIX, 1 Win32, 2 DOS (el nombre corto), 3 Win32 y DOS.
+    pub espacio: u8,
+}
+
 /// Lo propio de NTFS que no cabe en `Atributos`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InfoNtfs {
@@ -137,7 +148,7 @@ impl<B: AparatoBloques> Volumen<B> {
             dueno: 0,
             grupo: 0,
             tamano,
-            enlaces: if dir { 1 } else { f.cantidad_nombres() as u32 },
+            enlaces: if dir { 2 } else { f.cantidad_nombres() as u32 },
             bloques,
             aparato: None,
             acceso: texto::de_ntfs(t[3]),
@@ -183,32 +194,38 @@ impl<B: AparatoBloques> Volumen<B> {
     // ---- Creación --------------------------------------------------------
 
     /// Arma un archivo nuevo (sin guardar) con un nombre en `dir`.
-    fn armar_nuevo(&mut self, dir: &Fichero, nombre: &[u16], es_dir: bool, atributos: u32) -> R<(Fichero, NombreArchivo)> {
+    fn armar_nuevo(&mut self, dir: &Fichero, nombre: &[u16], es_dir: bool, atributos: u32, reanalisis: u32) -> R<(Fichero, Vec<NombreArchivo>)> {
         let (num, seq) = self.asignar_registro()?;
         let mut f = Fichero::nuevo(num, seq, REG_EN_USO | if es_dir { REG_DIRECTORIO } else { 0 });
         let t = self.hora_ntfs();
         f.agregar(Atributo::residente(TIPO_INFO_ESTANDAR, &[], armar_info_estandar([t; 4], atributos, dir.id_seguridad())));
-        let nombre_a = self.nombre_para(&f, self.referencia_de(dir), nombre, Self::espacio_para(nombre));
-        let mut n = nombre_a.clone();
-        n.banderas = (atributos & 0xFFFF) | if es_dir { ARCH_DIRECTORIO_INDICE } else { 0 };
-        let mut a = Atributo::residente(TIPO_NOMBRE, &[], armar_nombre(&n));
-        a.indexado = 1;
-        f.agregar(a);
+        let mut nombres = match self.nombres_de(&f, dir, nombre) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = self.liberar_registro(num);
+                return Err(e);
+            }
+        };
+        for n in nombres.iter_mut() {
+            n.banderas = (atributos & 0xFFFF) | if es_dir { ARCH_DIRECTORIO_INDICE } else { 0 };
+            n.reanalisis = reanalisis;
+            let mut a = Atributo::residente(TIPO_NOMBRE, &[], armar_nombre(n));
+            a.indexado = 1;
+            f.agregar(a);
+        }
         if es_dir {
             let raiz = raiz_nueva(TIPO_NOMBRE, COLACION_NOMBRE, self.g.tam_indice, self.g.bytes_cluster);
             f.agregar(Atributo::residente(TIPO_RAIZ_INDICE, &NOMBRE_I30, raiz));
         } else {
             f.agregar(Atributo::residente(TIPO_DATOS, &[], Vec::new()));
         }
-        Ok((f, n))
+        Ok((f, nombres))
     }
 
-    /// Agrega el nombre al índice de `dir` y guarda los dos.
-    fn publicar(&mut self, dir: &mut Fichero, f: &mut Fichero, n: &NombreArchivo) -> R<()> {
+    /// Agrega los nombres al índice de `dir` y guarda los dos.
+    fn publicar(&mut self, dir: &mut Fichero, f: &mut Fichero, nombres: &[NombreArchivo]) -> R<()> {
         self.guardar(f)?;
-        let clave = armar_nombre(n);
-        let e = entrada_nombre(self.referencia_de(f), &clave);
-        let r = self.indice_insertar(dir, &NOMBRE_I30, e).and_then(|_| {
+        let r = self.insertar_nombres(dir, f, nombres).and_then(|_| {
             self.tocar(dir, true);
             self.guardar(dir)
         });
@@ -238,8 +255,8 @@ impl<B: AparatoBloques> Volumen<B> {
         if self.indice_buscar_nombre(&dir, &u)?.is_some() {
             return Err(ErrorArchivos::YaExiste);
         }
-        let (mut f, n) = self.armar_nuevo(&dir, &u, es_dir, if es_dir { 0 } else { ARCH_ARCHIVO })?;
-        self.publicar(&mut dir, &mut f, &n)?;
+        let (mut f, nombres) = self.armar_nuevo(&dir, &u, es_dir, if es_dir { 0 } else { ARCH_ARCHIVO }, 0)?;
+        self.publicar(&mut dir, &mut f, &nombres)?;
         Ok(f.numero)
     }
 
@@ -274,11 +291,7 @@ impl<B: AparatoBloques> Volumen<B> {
             e16(&mut rp, 0x14 + 2 * i, *c);
             e16(&mut rp, 0x14 + largo_bytes + 2 * i, *c);
         }
-        let (mut f, mut n) = self.armar_nuevo(&dir, &u, false, ARCH_ARCHIVO | ARCH_REANALISIS)?;
-        n.reanalisis = REANALISIS_SIMBOLICO;
-        if let Some(i) = f.buscar(TIPO_NOMBRE, &[]) {
-            f.atributos[i].datos = Datos::Res(armar_nombre(&n));
-        }
+        let (mut f, nombres) = self.armar_nuevo(&dir, &u, false, ARCH_ARCHIVO | ARCH_REANALISIS, REANALISIS_SIMBOLICO)?;
         f.agregar(Atributo::residente(TIPO_REANALISIS, &[], rp));
         self.guardar(&mut f)?;
         let clave_r = {
@@ -291,9 +304,7 @@ impl<B: AparatoBloques> Volumen<B> {
             let mut fr = self.cargar(reparse)?;
             self.indice_insertar(&mut fr, &unidades_ascii("$R"), entrada_vista(&clave_r, &[]))?;
             self.guardar(&mut fr)?;
-            let clave = armar_nombre(&n);
-            let e = entrada_nombre(self.referencia_de(&f), &clave);
-            self.indice_insertar(&mut dir, &NOMBRE_I30, e)?;
+            self.insertar_nombres(&mut dir, &f, &nombres)?;
             self.tocar(&mut dir, true);
             self.guardar(&mut dir)
         })();
@@ -326,7 +337,13 @@ impl<B: AparatoBloques> Volumen<B> {
                 _ => None,
             };
             if let Some(pe) = pareja_espacio {
-                for &j in [k.checked_sub(1), Some(k + 1)].iter().flatten().filter_map(|x| todos.get(*x)) {
+                // El nombre largo se guarda seguido del corto: del largo la
+                // pareja es el que sigue, del corto es el que lo precede.
+                let orden = if n.espacio == ESPACIO_WIN32 { [Some(k + 1), k.checked_sub(1)] } else { [k.checked_sub(1), Some(k + 1)] };
+                for &j in orden.iter().flatten().filter_map(|x| todos.get(*x)) {
+                    if r.contains(&j) {
+                        continue;
+                    }
                     if let Some(m) = f.atributos[j].valor().and_then(|v| leer_nombre(v)) {
                         if m.padre_numero() == padre && m.espacio == pe {
                             r.push(j);
@@ -477,6 +494,13 @@ impl<B: AparatoBloques> Volumen<B> {
             let d = dir_d_aparte.as_ref().unwrap_or(&dir_o);
             self.indice_buscar_nombre(d, &ud)?
         };
+        if let Some(h) = &hd {
+            // El nombre corto de otro archivo no se puede pisar.
+            let es_corto = leer_nombre(&h.clave).map(|n| n.espacio == ESPACIO_DOS).unwrap_or(false);
+            if es_corto && numero_de(h.referencia) != nodo {
+                return Err(ErrorArchivos::YaExiste);
+            }
+        }
         let mut f = self.cargar(nodo)?;
         let es_dir = tipo_de(&f) == TipoNodo::Directorio;
         let mut reemplazado: Option<Desenlace> = None;
@@ -537,14 +561,10 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         let mut vistos_dest = dir_d_aparte.take();
         // Insertar el nuevo nombre primero para no perder el archivo si no hay sitio.
-        let espacio = Self::espacio_para(&ud);
-        let padre_ref = {
+        let nuevos = {
             let d = vistos_dest.as_ref().unwrap_or(&dir_o);
-            self.referencia_de(d)
+            self.nombres_de(&f, d, &ud)?
         };
-        let nuevo = self.nombre_para(&f, padre_ref, &ud, espacio);
-        let mut a = Atributo::residente(TIPO_NOMBRE, &[], armar_nombre(&nuevo));
-        a.indexado = 1;
         let mismo_dir = d_orig == d_dest;
         // Si cambian solo las mayúsculas en el mismo directorio, primero se quita el viejo.
         if mismo_dir {
@@ -552,12 +572,10 @@ impl<B: AparatoBloques> Volumen<B> {
                 let clave = f.atributos[i].valor().cloned().unwrap_or_default();
                 self.indice_quitar(&mut dir_o, &NOMBRE_I30, &clave, false)?;
             }
-            let e = entrada_nombre(self.referencia_de(&f), &armar_nombre(&nuevo));
-            self.indice_insertar(&mut dir_o, &NOMBRE_I30, e)?;
+            self.insertar_nombres(&mut dir_o, &f, &nuevos)?;
         } else {
             let d = vistos_dest.as_mut().unwrap();
-            let e = entrada_nombre(self.referencia_de(&f), &armar_nombre(&nuevo));
-            self.indice_insertar(d, &NOMBRE_I30, e)?;
+            self.insertar_nombres(d, &f, &nuevos)?;
             for &i in &idxs {
                 let clave = f.atributos[i].valor().cloned().unwrap_or_default();
                 self.indice_quitar(&mut dir_o, &NOMBRE_I30, &clave, false)?;
@@ -568,7 +586,11 @@ impl<B: AparatoBloques> Volumen<B> {
         for i in ordenados {
             f.quitar(i);
         }
-        f.agregar(a);
+        for n in &nuevos {
+            let mut a = Atributo::residente(TIPO_NOMBRE, &[], armar_nombre(n));
+            a.indexado = 1;
+            f.agregar(a);
+        }
         self.tocar(&mut f, false);
         self.guardar(&mut f)?;
         self.tocar(&mut dir_o, true);
@@ -692,11 +714,12 @@ impl<B: AparatoBloques> Volumen<B> {
         self.guardar(&mut f)
     }
 
-    /// Crea un archivo comprimido con LZNT1 con ese contenido, de una vez. Un
-    /// archivo comprimido se lee como cualquier otro, pero no se puede escribir
-    /// ni cambiar de tamaño después (`NoSoportado`). Cada unidad de compresión
-    /// (16 clústeres) queda sin asignar si es toda ceros, sin comprimir si no
-    /// gana ni un clúster, o comprimida con los clústeres sobrantes sin asignar.
+    /// Crea un archivo comprimido con LZNT1 con ese contenido, de una vez.
+    /// Después se lee, se escribe y se cambia de tamaño como cualquier otro
+    /// (cada unidad que se toca se descomprime, se cambia y se comprime otra
+    /// vez). Cada unidad de compresión (16 clústeres) queda sin asignar si es
+    /// toda ceros, sin comprimir si no gana ni un clúster, o comprimida con los
+    /// clústeres sobrantes sin asignar.
     pub fn crear_comprimido(&mut self, directorio: Nodo, nombre: &[u8], contenido: &[u8]) -> R<Nodo> {
         self.exigir_escritura()?;
         let mut dir = self.cargar_dir(directorio)?;
@@ -708,7 +731,7 @@ impl<B: AparatoBloques> Volumen<B> {
         let unidad_cl = 16u64;
         let unidad_bytes = (unidad_cl * cl) as usize;
         let unidades = (contenido.len() + unidad_bytes - 1) / unidad_bytes;
-        let (mut f, n) = self.armar_nuevo(&dir, &u, false, ARCH_ARCHIVO | ARCH_COMPRIMIDO)?;
+        let (mut f, nombres) = self.armar_nuevo(&dir, &u, false, ARCH_ARCHIVO | ARCH_COMPRIMIDO, 0)?;
         let mut runs: Vec<crate::ejecuciones::Ejecucion> = Vec::new();
         let r = (|| -> R<()> {
             for k in 0..unidades {
@@ -755,6 +778,7 @@ impl<B: AparatoBloques> Volumen<B> {
             return Err(e);
         }
         let asignado = unidades as u64 * unidad_cl * cl;
+        let ocupado = crate::ejecuciones::clusteres_asignados(&runs) * cl;
         if let Some(i) = f.datos_sin_nombre() {
             f.quitar(i);
         }
@@ -772,14 +796,28 @@ impl<B: AparatoBloques> Volumen<B> {
                     asignado,
                     real: contenido.len() as u64,
                     inicializado: contenido.len() as u64,
-                    comprimido: 0,
+                    comprimido: ocupado,
                     unidad: 4,
                 }),
             });
         }
-        self.publicar(&mut dir, &mut f, &n)?;
+        self.publicar(&mut dir, &mut f, &nombres)?;
         self.marcar_por_copiar(f.numero);
         Ok(f.numero)
+    }
+
+    /// Todos los nombres de un nodo, con los cortos (DOS) incluidos.
+    pub fn nombres_ntfs(&mut self, nodo: Nodo) -> R<Vec<NombreNtfs>> {
+        let f = self.cargar_nodo(nodo)?;
+        let mut v = Vec::new();
+        for i in f.todos(TIPO_NOMBRE) {
+            if let Some(n) = f.atributos[i].valor().and_then(|x| leer_nombre(x)) {
+                let mut u8s = Vec::new();
+                texto::utf16_a_utf8(&n.nombre, &mut u8s);
+                v.push(NombreNtfs { padre: n.padre_numero(), nombre: u8s, espacio: n.espacio });
+            }
+        }
+        Ok(v)
     }
 
     /// Lo propio de NTFS de un nodo.
@@ -959,7 +997,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
 
     fn atributos(&mut self, nodo: Nodo) -> R<Atributos> {
         let f = self.cargar_nodo(nodo)?;
-        Ok(self.atributos_de(&f))
+        self.atributos_completos(&f)
     }
 
     fn leer_simbolico(&mut self, nodo: Nodo, destino: &mut [u8]) -> R<usize> {
@@ -1176,7 +1214,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
         }
         self.guardar(&mut f)?;
         self.marcar_por_copiar(nodo);
-        Ok(self.atributos_de(&f))
+        self.atributos_completos(&f)
     }
 
     fn crear(&mut self, directorio: Nodo, nombre: &[u8], nuevo: &NodoNuevo) -> R<Nodo> {
@@ -1210,19 +1248,22 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
             // Un huérfano no vuelve a tener nombre.
             return Err(ErrorArchivos::NodoInvalido);
         }
-        let n = self.nombre_para(&f, self.referencia_de(&dir), &u, Self::espacio_para(&u));
-        let mut a = Atributo::residente(TIPO_NOMBRE, &[], armar_nombre(&n));
-        a.indexado = 1;
-        f.agregar(a);
+        let nombres = self.nombres_de(&f, &dir, &u)?;
+        for n in &nombres {
+            let mut a = Atributo::residente(TIPO_NOMBRE, &[], armar_nombre(n));
+            a.indexado = 1;
+            f.agregar(a);
+        }
         self.tocar(&mut f, false);
         self.guardar(&mut f)?;
-        let e = entrada_nombre(self.referencia_de(&f), &armar_nombre(&n));
-        if let Err(err) = self.indice_insertar(&mut dir, &NOMBRE_I30, e) {
+        if let Err(err) = self.insertar_nombres(&mut dir, &f, &nombres) {
             let mut f2 = self.cargar(nodo)?;
-            if let Some(i) = f2.todos(TIPO_NOMBRE).into_iter().rev().next() {
-                f2.quitar(i);
-                let _ = self.guardar(&mut f2);
+            for _ in 0..nombres.len() {
+                if let Some(i) = f2.todos(TIPO_NOMBRE).into_iter().rev().next() {
+                    f2.quitar(i);
+                }
             }
+            let _ = self.guardar(&mut f2);
             return Err(err);
         }
         self.tocar(&mut dir, true);

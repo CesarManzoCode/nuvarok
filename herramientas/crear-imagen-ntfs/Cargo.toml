@@ -15,7 +15,6 @@ path = "src/main.rs"
 [dependencies]
 comun = { path = "../../comun" }
 ntfs = { path = "../../usuario/ntfs" }
-biblioteca = { path = "biblioteca-falsa" }
 
 # Como en el sistema: las sumas que se pasan de rango son un error, no un
 # número que da la vuelta.

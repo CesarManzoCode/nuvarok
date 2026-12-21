@@ -115,11 +115,17 @@ pub struct Cabecera {
 /// Quita la matriz de actualización: comprueba que cada sector termine con el
 /// número de actualización y pone de vuelta los bytes originales.
 pub fn quitar_fixups(buf: &mut [u8], desp_usa: usize, cant_usa: usize) -> Result<(), Dano> {
+    quitar_fixups_desde(buf, desp_usa, cant_usa, 0x28)
+}
+
+/// Igual que `quitar_fixups`, con el menor desplazamiento permitido para la
+/// matriz (las páginas de reinicio del diario la ponen en 0x1E).
+pub fn quitar_fixups_desde(buf: &mut [u8], desp_usa: usize, cant_usa: usize, minimo: usize) -> Result<(), Dano> {
     let sectores = buf.len() / TAM_SECTOR_PROTEGIDO;
     if cant_usa != sectores + 1 {
         return Err(dano("matriz de actualización: cantidad de entradas distinta de sectores + 1", (sectores + 1) as u64, cant_usa as u64));
     }
-    if desp_usa < 0x28 || desp_usa + 2 * cant_usa > buf.len() {
+    if desp_usa < minimo || desp_usa + 2 * cant_usa > buf.len() {
         return Err(dano("matriz de actualización: sale del registro", (buf.len() - 2 * cant_usa) as u64, desp_usa as u64));
     }
     let usn = l16(buf, desp_usa);
