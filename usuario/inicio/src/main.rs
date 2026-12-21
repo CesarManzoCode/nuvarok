@@ -63,6 +63,8 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::fat::ejecutar(&mut informe, &inicio);
     pruebas::archivos::ejecutar(&mut informe);
     pruebas::servicio_archivos::ejecutar(&mut informe, &ctx, &inicio);
+    // El servicio de usuarios corre sobre su propio servicio de archivos (en memoria) y termina al acabar su sección.
+    pruebas::servicio_usuarios::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
     // pide a él el aparato que toma y después se comprueban sus avisos.

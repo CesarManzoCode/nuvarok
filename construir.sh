@@ -7,7 +7,7 @@
 #   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
-#                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, RED.ELF, ARCHIVOS.ELF, USB.ELF,
+#                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, RED.ELF, ARCHIVOS.ELF, USUARIOS.ELF, USB.ELF,
 #                             ANFITRION.ELF y DEPURACION-RED.ELF, el
 #                             cargador dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
@@ -39,7 +39,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usb -p anfitrion -p depuracion-red -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p depuracion-red -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -63,6 +63,7 @@ hibernar="$usuario/hibernar"
 sonido="$usuario/sonido"
 red="$usuario/red"
 archivos="$usuario/archivos"
+usuarios="$usuario/usuarios"
 usb="$usuario/usb"
 anfitrion="$usuario/anfitrion"
 depuracion_red="$usuario/depuracion-red"
@@ -124,6 +125,7 @@ mcopy -i "$part" "$hibernar" ::/NUVAROK/PROGRAMAS/HIBERNAR.ELF
 mcopy -i "$part" "$sonido" ::/NUVAROK/PROGRAMAS/SONIDO.ELF
 mcopy -i "$part" "$red" ::/NUVAROK/PROGRAMAS/RED.ELF
 mcopy -i "$part" "$archivos" ::/NUVAROK/PROGRAMAS/ARCHIVOS.ELF
+mcopy -i "$part" "$usuarios" ::/NUVAROK/PROGRAMAS/USUARIOS.ELF
 mcopy -i "$part" "$usb" ::/NUVAROK/PROGRAMAS/USB.ELF
 mcopy -i "$part" "$anfitrion" ::/NUVAROK/PROGRAMAS/ANFITRION.ELF
 mcopy -i "$part" "$depuracion_red" ::/NUVAROK/PROGRAMAS/DEPURACION-RED.ELF

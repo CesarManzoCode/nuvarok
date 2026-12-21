@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058]
 zonas_protegidas:
@@ -212,6 +212,17 @@ por el código de salida del hijo.
   compartida y mapear un archivo. Termina el servicio al final. Todos los
   volúmenes son imágenes en memoria: nunca toca el servicio `disco` ni un
   aparato de almacenamiento.
+- `servicio_usuarios` (después de `servicio_archivos`, agregado el 2026-12-20):
+  el servicio [usuarios](usuarios.md). Primero comprueba BLAKE2b y Argon2id con
+  los vectores de los RFC. Lanza su propio `archivos.elf` (raíz en memoria) y
+  `usuarios.elf` con su canal y una conexión del dueño con `archivos`, y los
+  ejercita por sus canales: arranque sin base, primera contraseña del dueño,
+  política, altas de usuarios y grupos, entrar con contraseña buena y mala,
+  bloqueo con espera, cuentas bloqueadas y vencidas, cambio de contraseña,
+  archivos creados por cada usuario con su dueño y accesos negados o
+  permitidos por permiso y por grupo, cambiar de usuario, derechos con
+  nombre, testigos, salir, baja, lo guardado y un segundo arranque sobre la
+  misma base. Todo en memoria: nunca toca el servicio `disco`.
 - `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
   lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
   un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y
@@ -487,6 +498,11 @@ mide.
   `administrador`, `disco`, `hibernar`, `sonido`, `red`, `usb`, `anfitrion` y
   `depuracion_red`;
   ninguna sección los toma.
+- **`servicio_usuarios` va justo después de `servicio_archivos`**: levanta
+  sus propios `archivos` y `usuarios`, no pide ningún aparato y termina los
+  dos procesos al acabar. Tarda varios segundos: deriva contraseñas con
+  Argon2id (la primera, con los 19 MiB de verdad) y espera de verdad las
+  esperas del bloqueo (con una política corta que la propia sección fija).
 - **`servicio_archivos` va justo después de `archivos`** y antes del
   administrador: no pide ningún aparato. Tarda unos segundos por los plazos
   de la escritura diferida (los mide de verdad, con un plazo corto que la
