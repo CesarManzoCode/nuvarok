@@ -69,6 +69,8 @@ const IP_DNS2: Ip4 = [10, 77, 0, 2];
 const IP_OFRECIDA: Ip4 = [10, 77, 0, 50];
 const MASCARA: Ip4 = [255, 255, 255, 0];
 const NOMBRE_EXTERNA: &str = "prueba";
+/// La lista de búsqueda que el servidor DHCP simulado entrega (opción 119).
+const DOMINIOS_DHCP: [&str; 2] = ["red.nuvarok.prueba", "lab.nuvarok.prueba"];
 /// Puerto UDP propio de las pruebas de sockets.
 const PUERTO_PRUEBA: u16 = 40000;
 /// Puerto UDP del par simulado.
@@ -296,6 +298,7 @@ fn trama_dhcp(tipo: u8, xid: u32) -> Vec<u8> {
         dns: vec![IP_PAR, IP_DNS2],
         arrendamiento: Some(3600),
         servidor: Some(IP_PAR),
+        dominios: vec![String::from(DOMINIOS_DHCP[0]), String::from(DOMINIOS_DHCP[1])],
         ..MensajeDhcp::default()
     };
     trama_udp(MAC_PAR, MAC_PROPIA, IP_PAR, IP_DIFUSION, dhcp::PUERTO_SERVIDOR, dhcp::PUERTO_CLIENTE, &construir_dhcp(&m))
@@ -710,6 +713,14 @@ fn rutas_y_dns(p: &Prueba, detalle: &mut Vec<String>) -> R {
     }
     exigir(dns.iter().any(|d| d.direccion == IP_PAR && d.interfaz == par.id), || "falta el DNS 10.77.0.1".into())?;
     exigir(dns.iter().any(|d| d.direccion == IP_DNS2 && d.interfaz == par.id), || "falta el DNS 10.77.0.2".into())?;
+    // La lista de búsqueda de dominios (opción 119 del ACK) sale en DOMINIOS, en el orden del servidor.
+    let dominios: Vec<String> = r(p.cliente.dominios(), "red: DOMINIOS")?
+        .iter()
+        .filter(|d| d.interfaz == par.id && d.origen == red::origen_dominio::DHCP4)
+        .map(|d| d.nombre_texto())
+        .collect();
+    exigir(dominios == DOMINIOS_DHCP.to_vec(), || format!("los dominios del DHCP son {:?} y debían ser {:?}", dominios, DOMINIOS_DHCP))?;
+    detalle.push(format!("dominios de búsqueda del DHCP: {}", dominios.join(", ")));
     Ok(dice(
         "pidió la tabla de rutas y los servidores DNS",
         format!("{} rutas (conectada y por defecto de la externa) y {} servidores DNS", rutas.len(), dns.len()),

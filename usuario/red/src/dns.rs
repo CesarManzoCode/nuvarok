@@ -708,6 +708,19 @@ impl Resolutor {
         Err(ultimo)
     }
 
+    /// Como `resolver_buscando`, pero a un solo servidor (el que se dice), como `resolver_en_ip`.
+    pub fn resolver_buscando_en(&mut self, cliente: &Cliente, servidor: DirSocket, nombre: &str, tipo: TipoRegistro, espera: Duracion) -> Result<Resolucion, ErrorDns> {
+        let mut ultimo = ErrorDns::NoExiste;
+        for c in self.candidatos(cliente, nombre) {
+            match self.resolver_en_ip(cliente, servidor, &c, tipo, espera) {
+                Ok(r) => return Ok(r),
+                Err(e @ (ErrorDns::NoExiste | ErrorDns::SinRegistros | ErrorDns::NombreInvalido)) => ultimo = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(ultimo)
+    }
+
     /// Las direcciones IPv4 de `nombre` (con la lista de búsqueda).
     pub fn resolver_ipv4(&mut self, cliente: &Cliente, nombre: &str, espera: Duracion) -> Result<Vec<Ip4>, ErrorDns> {
         let r = self.resolver_buscando(cliente, nombre, TipoRegistro::A, espera)?;
