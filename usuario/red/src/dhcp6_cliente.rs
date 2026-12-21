@@ -1,16 +1,27 @@
 //! El cliente DHCPv6 (RFC 8415) de cada interfaz: se pone en marcha cuando el
 //! router anuncia «configuración administrada» (M, direcciones y más) u «otra
-//! configuración» (O, solo servidores DNS), o cuando el usuario lo fuerza, y
-//! escribe sus resultados en el estado de IPv6 de la interfaz: direcciones
-//! (origen `DHCP6`, que pasan por la prueba de duplicado como cualquiera) y
-//! servidores DNS. Son funciones de `Servicio`.
+//! configuración» (O, solo servidores DNS), cuando el usuario lo fuerza o cuando
+//! pide un prefijo delegado, y escribe sus resultados en el estado de IPv6 de la
+//! interfaz: direcciones (origen `DHCP6`, que pasan por la prueba de duplicado
+//! como cualquiera), prefijos delegados, servidores DNS y lista de búsqueda de
+//! dominios. Son funciones de `Servicio`.
 //!
 //! # Lo que hace
 //! - **Con direcciones (M)**: `SOLICIT` → `ADVERTISE` → `REQUEST` → `REPLY`. Se
 //!   junta el primer `ADVERTISE` y el de mayor preferencia hasta que vence la
 //!   primera espera (o al instante con preferencia 255). Una asociación de
 //!   identidad `IA_NA`, con el DUID de capa de enlace (`DUID-LL`) y el IAID sacado
-//!   de la MAC. Pide servidores DNS (opción 23).
+//!   de la MAC. Pide servidores DNS (opción 23) y dominios de búsqueda (24).
+//! - **Confirmación rápida** (Rapid Commit, RFC 8415 5.1 y 18.2.1): el `SOLICIT`
+//!   la ofrece (se puede apagar con `CONFIG6`); si un servidor contesta con un
+//!   `REPLY` que la lleva, ese `REPLY` es el arrendamiento y se ahorran dos
+//!   mensajes. Un `ADVERTISE` normal sigue el camino de siempre.
+//! - **Delegación de prefijos** (IA_PD, RFC 8415 6.3): si se pide
+//!   (`CONFIG6`), el `SOLICIT` y el `REQUEST` llevan además una asociación de
+//!   prefijos; los prefijos que da el servidor se guardan con sus vidas, se
+//!   renuevan con las mismas T1 y T2, se sueltan con `RELEASE` y se listan con
+//!   `PREFIJOS6`. Esta pieza no los reparte a otras redes (no es router): quien
+//!   configure las interfaces de abajo los toma de la lista.
 //! - **Vida del arrendamiento**: renueva con `RENEW` a T1, cambia a `REBIND` a
 //!   T2 y, si la vida válida se acaba, descarta las direcciones y vuelve a
 //!   `SOLICIT`. Sin T1 ni T2 usa la mitad y 4/5 de la vida preferida más corta.
@@ -20,14 +31,15 @@
 //!   «no está en el enlace» se empieza de nuevo.
 //! - **Reintentos**: los tiempos de RFC 8415 15, con su desfase aleatorio y su
 //!   tope, y los plazos propios de cada mensaje (`REQUEST` 10 intentos,
-//!   `CONFIRM` 10 s).
-//! - **Salir**: `RELEASE` (una vez) al quitar la configuración y `DECLINE` si una
-//!   dirección salió repetida.
+//!   `CONFIRM` 10 s, `RELEASE` 4 intentos de 1, 2, 4 y 8 s).
+//! - **Salir**: `RELEASE` con sus reintentos al quitar la configuración (las
+//!   direcciones salen de la interfaz al instante; el cliente sigue hasta que el
+//!   servidor confirma o se acaban los intentos, y mientras tanto escucha en la
+//!   dirección que usó) y `DECLINE` si una dirección salió repetida.
 //!
 //! # Lo que no hace
-//! No usa la «confirmación rápida» (`Rapid Commit`) ni la delegación de prefijos
-//! ni las direcciones temporales de DHCPv6, ni la opción de lista de búsqueda
-//! de DNS (la pide, no la usa), ni la opción de servidor unicast.
+//! No usa las direcciones temporales de DHCPv6 (IA_TA), ni la opción de servidor
+//! unicast, ni `RECONFIGURE`.
 
 use alloc::format;
 use alloc::string::String;
@@ -64,6 +76,8 @@ pub enum Fase {
     Informado,
     /// Espera unos segundos antes de empezar de nuevo (tras un `DECLINE` o un fallo).
     Espera,
+    /// Mandó `RELEASE` y espera el `REPLY` (o se le acaban los intentos).
+    Liberando,
 }
 
 impl Fase {
@@ -79,6 +93,7 @@ impl Fase {
             Fase::Informando => "INFORMATION-REQUEST enviado",
             Fase::Informado => "información recibida",
             Fase::Espera => "en espera",
+            Fase::Liberando => "liberando (RELEASE)",
         }
     }
 }
@@ -104,8 +119,27 @@ pub struct Dhcp6Estado {
     pub direcciones: Vec<Ip6>,
     pub dns: Vec<Ip6>,
     pub dns_hasta: i64,
+    /// Lista de búsqueda de dominios que dio el servidor (vale mientras valga `dns_hasta`).
+    pub dominios: Vec<String>,
+    /// La sesión actual pide direcciones (IA_NA) y/o prefijos (IA_PD).
+    pub con_na: bool,
+    pub con_pd: bool,
+    /// El `SOLICIT` ofreció la confirmación rápida.
+    pub rapid: bool,
+    pub prefijos: Vec<PrefijoDelegado>,
+    /// La dirección de enlace local desde la que se manda mientras se libera.
+    pub origen: Ip6,
     pub contador_tramas: u32,
     pub ultimo_estado: Option<(u16, String)>,
+}
+
+/// Un prefijo que dio el servidor, con los instantes en que deja de ser preferido y de valer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrefijoDelegado {
+    pub prefijo: Ip6,
+    pub largo: u8,
+    pub preferido_hasta: i64,
+    pub valido_hasta: i64,
 }
 
 impl Dhcp6Estado {
@@ -126,9 +160,30 @@ impl Dhcp6Estado {
             direcciones: Vec::new(),
             dns: Vec::new(),
             dns_hasta: 0,
+            dominios: Vec::new(),
+            con_na: false,
+            con_pd: false,
+            rapid: false,
+            prefijos: Vec::new(),
+            origen: [0; 16],
             contador_tramas: 0,
             ultimo_estado: None,
         }
+    }
+
+    /// Un cliente nuevo que conserva lo que ya sabía de DNS y dominios (para empezar de nuevo sin perderlos).
+    pub fn nuevo_con_info(&mut self) -> Dhcp6Estado {
+        Dhcp6Estado {
+            dns: core::mem::take(&mut self.dns),
+            dns_hasta: self.dns_hasta,
+            dominios: core::mem::take(&mut self.dominios),
+            ..Dhcp6Estado::nuevo()
+        }
+    }
+
+    /// `true` mientras suelta lo que tenía.
+    pub fn liberando(&self) -> bool {
+        self.fase == Fase::Liberando
     }
 
     /// `true` mientras el cliente está en marcha (acepta mensajes en el puerto 546).
@@ -138,7 +193,7 @@ impl Dhcp6Estado {
 
     /// `true` si tiene direcciones con arrendamiento vigente.
     pub fn tiene_arrendamiento(&self) -> bool {
-        matches!(self.fase, Fase::Asignado | Fase::Renovando | Fase::Reenlazando) && !self.direcciones.is_empty()
+        matches!(self.fase, Fase::Asignado | Fase::Renovando | Fase::Reenlazando) && (!self.direcciones.is_empty() || !self.prefijos.is_empty())
     }
 
     pub fn proximo_plazo(&self) -> Option<i64> {
@@ -167,6 +222,8 @@ const T_REQUEST: Tiempos = Tiempos { irt: SEGUNDO, mrt: 30 * SEGUNDO, mrc: 10 };
 const T_CONFIRM: Tiempos = Tiempos { irt: SEGUNDO, mrt: 4 * SEGUNDO, mrc: 0 };
 const T_RENEW: Tiempos = Tiempos { irt: 10 * SEGUNDO, mrt: 600 * SEGUNDO, mrc: 0 };
 const T_INFO: Tiempos = Tiempos { irt: SEGUNDO, mrt: 3600 * SEGUNDO, mrc: 0 };
+/// `REL_TIMEOUT` y `REL_MAX_RC` (RFC 8415 7.6): 4 intentos, el primero a 1 s, sin tope de espera.
+const T_RELEASE: Tiempos = Tiempos { irt: SEGUNDO, mrt: 0, mrc: 4 };
 /// Cuánto dura la confirmación antes de seguir con lo que había (RFC 8415 18.2.3: 10 s).
 const DURACION_CONFIRMACION: i64 = 10 * SEGUNDO;
 /// Cuánto se espera antes de volver a empezar tras un fallo.
@@ -196,8 +253,18 @@ impl Servicio {
         rt
     }
 
-    /// Se quita todo lo que DHCPv6 puso y el cliente queda inactivo (el enlace cayó).
+    /// Se quita todo lo que DHCPv6 puso y el cliente queda inactivo. Un `RELEASE` en curso
+    /// sigue su camino: las direcciones ya salieron de la interfaz y los reintentos son lo único
+    /// que falta (para cortarlos de verdad, `dhcp6_abortar`).
     pub fn dhcp6_reiniciar(&mut self, idx: usize) {
+        if self.interfaces[idx].v6.dhcp.liberando() {
+            return;
+        }
+        self.dhcp6_abortar(idx);
+    }
+
+    /// Como `dhcp6_reiniciar`, también cortando un `RELEASE` en curso (el enlace cayó o cambió).
+    pub fn dhcp6_abortar(&mut self, idx: usize) {
         let d = &mut self.interfaces[idx].v6.dhcp;
         *d = Dhcp6Estado::nuevo();
         let mut k = 0;
@@ -215,38 +282,45 @@ impl Servicio {
         if !self.usable6(idx) || self.interfaces[idx].v6.enlace_local().is_none() {
             return;
         }
-        let (m, o, forzar, fase) = {
+        let (m, o, forzar, pd, fase) = {
             let v = &self.interfaces[idx].v6;
-            (v.administrada, v.otra, v.forzar_dhcp6, v.dhcp.fase)
+            (v.administrada, v.otra, v.forzar_dhcp6, v.pedir_prefijo, v.dhcp.fase)
         };
         let con_direcciones = m || forzar;
+        // Un prefijo delegado se pide aunque el router no anuncie M.
+        let con_asociaciones = con_direcciones || pd;
         match fase {
-            Fase::Inactivo if con_direcciones => self.dhcp6_empezar(idx, true),
-            Fase::Inactivo if o => self.dhcp6_empezar(idx, false),
+            Fase::Inactivo if con_asociaciones => self.dhcp6_empezar(idx, con_direcciones, pd, true),
+            Fase::Inactivo if o => self.dhcp6_empezar(idx, false, false, false),
             // Estaba pidiendo solo información y ahora el router pide direcciones.
-            Fase::Informando | Fase::Informado if con_direcciones => self.dhcp6_empezar(idx, true),
+            Fase::Informando | Fase::Informado if con_asociaciones => self.dhcp6_empezar(idx, con_direcciones, pd, true),
             _ => {}
         }
     }
 
-    fn dhcp6_empezar(&mut self, idx: usize, con_direcciones: bool) {
+    fn dhcp6_empezar(&mut self, idx: usize, con_na: bool, con_pd: bool, con_asociaciones: bool) {
         let ahora = monotonico();
         let xid = self.tcp.azar.u32() & 0x00ff_ffff;
         // Un retardo aleatorio hasta 1 s antes del primer mensaje (RFC 8415 18.2.1).
         let retardo = (self.tcp.azar.u32() % 1000) as i64 * 1_000_000;
-        let dns = core::mem::take(&mut self.interfaces[idx].v6.dhcp.dns);
-        let dns_hasta = self.interfaces[idx].v6.dhcp.dns_hasta;
+        let rapid = con_asociaciones && self.interfaces[idx].v6.rapid_commit;
         let d = &mut self.interfaces[idx].v6.dhcp;
-        *d = Dhcp6Estado::nuevo();
-        d.dns = dns;
-        d.dns_hasta = dns_hasta;
+        *d = d.nuevo_con_info();
+        d.con_na = con_na;
+        d.con_pd = con_pd;
+        d.rapid = rapid;
         d.xid = xid;
-        d.fase = if con_direcciones { Fase::Solicitando } else { Fase::Informando };
+        d.fase = if con_asociaciones { Fase::Solicitando } else { Fase::Informando };
         d.inicio = ahora + retardo;
         d.proximo = ahora + retardo;
         d.intentos = 0;
-        let texto = if con_direcciones { "SOLICIT (el router anuncia configuración administrada, o se forzó)" } else { "INFORMATION-REQUEST (el router anuncia otra configuración)" };
-        self.interfaces[idx].anotar(format!("DHCPv6: se empieza con {}", texto));
+        let texto = match (con_na, con_pd) {
+            (true, true) => "SOLICIT de direcciones y de prefijo delegado",
+            (false, true) => "SOLICIT de prefijo delegado",
+            (true, false) => "SOLICIT (el router anuncia configuración administrada, o se forzó)",
+            (false, false) => "INFORMATION-REQUEST (el router anuncia otra configuración)",
+        };
+        self.interfaces[idx].anotar(format!("DHCPv6: se empieza con {}{}", texto, if rapid { ", ofreciendo confirmación rápida" } else { "" }));
     }
 
     /// Tras reanudar: confirmar que las direcciones siguen valiendo en este enlace.
@@ -269,15 +343,43 @@ impl Servicio {
         self.interfaces[idx].anotar(String::from("DHCPv6: se confirman las direcciones tras reanudar (CONFIRM)"));
     }
 
-    /// `RELEASE` de lo que se tiene y fin del cliente.
+    /// `RELEASE` de lo que se tiene (direcciones y prefijos). Las direcciones salen de la interfaz
+    /// al instante; el cliente queda en `Liberando` hasta que el servidor contesta o se acaban los
+    /// 4 intentos de RFC 8415 18.2.7.
     pub fn dhcp6_liberar(&mut self, idx: usize) {
-        let d = &self.interfaces[idx].v6.dhcp;
-        if self.usable6(idx) && d.tiene_arrendamiento() && !d.servidor_id.is_empty() {
-            let m = self.dhcp6_mensaje(idx, dhcp6::tipo::RELEASE, true);
-            self.dhcp6_enviar(idx, &m);
-            self.interfaces[idx].anotar(String::from("DHCPv6: RELEASE de las direcciones"));
+        let origen = self.interfaces[idx].v6.enlace_local();
+        let (tiene, servidor_vacio) = {
+            let d = &self.interfaces[idx].v6.dhcp;
+            (d.tiene_arrendamiento(), d.servidor_id.is_empty())
+        };
+        let (true, false, Some(origen)) = (tiene && self.usable6(idx), servidor_vacio, origen) else {
+            self.dhcp6_reiniciar(idx);
+            return;
+        };
+        let ahora = monotonico();
+        let xid = self.tcp.azar.u32() & 0x00ff_ffff;
+        {
+            let d = &mut self.interfaces[idx].v6.dhcp;
+            d.fase = Fase::Liberando;
+            d.xid = xid;
+            d.intentos = 0;
+            d.rt = 0;
+            d.inicio = ahora;
+            d.proximo = ahora;
+            d.origen = origen;
+            d.oferta = None;
         }
-        self.dhcp6_reiniciar(idx);
+        // Lo que se soltó deja de usarse ya; la lista se conserva para armar el mensaje.
+        let mut k = 0;
+        while k < self.interfaces[idx].v6.dirs.len() {
+            if self.interfaces[idx].v6.dirs[k].origen == origen_direccion6::DHCP6 {
+                self.quitar_dir6(idx, k);
+            } else {
+                k += 1;
+            }
+        }
+        self.interfaces[idx].anotar(String::from("DHCPv6: RELEASE de las direcciones y prefijos (con reintentos)"));
+        self.dhcp6_tareas(idx, ahora);
     }
 
     /// `DECLINE` de una dirección repetida.
@@ -329,16 +431,39 @@ impl Servicio {
             .iter()
             .map(|a| dhcp6::IaDir { dir: *a, preferida_s: 0, valida_s: 0 })
             .collect();
+        let prefijos: Vec<dhcp6::IaPrefijo> = d
+            .prefijos
+            .iter()
+            .map(|p| dhcp6::IaPrefijo { prefijo: p.prefijo, largo: p.largo, preferida_s: 0, valida_s: 0 })
+            .collect();
+        let (con_na, con_pd) = (d.con_na, d.con_pd);
         match tipo {
-            dhcp6::tipo::SOLICIT => m.ia_na.push(dhcp6::IaNa { iaid, ..dhcp6::IaNa::default() }),
-            dhcp6::tipo::REQUEST => {
-                if let Some(o) = &d.oferta {
-                    m.servidor_id = o.servidor_id.clone();
+            dhcp6::tipo::SOLICIT | dhcp6::tipo::REQUEST => {
+                if tipo == dhcp6::tipo::REQUEST {
+                    if let Some(o) = &d.oferta {
+                        m.servidor_id = o.servidor_id.clone();
+                    }
                 }
-                m.ia_na.push(dhcp6::IaNa { iaid, ..dhcp6::IaNa::default() });
+                if con_na {
+                    m.ia_na.push(dhcp6::IaNa { iaid, ..dhcp6::IaNa::default() });
+                }
+                if con_pd {
+                    m.ia_pd.push(dhcp6::IaPd { iaid, ..dhcp6::IaPd::default() });
+                }
+                // Solo el `SOLICIT` ofrece la confirmación rápida.
+                m.rapid_commit = tipo == dhcp6::tipo::SOLICIT && d.rapid;
             }
-            dhcp6::tipo::RENEW | dhcp6::tipo::REBIND | dhcp6::tipo::CONFIRM | dhcp6::tipo::RELEASE => {
+            // CONFIRM solo habla de direcciones (RFC 8415 18.2.3).
+            dhcp6::tipo::CONFIRM => {
                 m.ia_na.push(dhcp6::IaNa { iaid, direcciones, ..dhcp6::IaNa::default() });
+            }
+            dhcp6::tipo::RENEW | dhcp6::tipo::REBIND | dhcp6::tipo::RELEASE => {
+                if !direcciones.is_empty() {
+                    m.ia_na.push(dhcp6::IaNa { iaid, direcciones, ..dhcp6::IaNa::default() });
+                }
+                if !prefijos.is_empty() {
+                    m.ia_pd.push(dhcp6::IaPd { iaid, prefijos, ..dhcp6::IaPd::default() });
+                }
             }
             _ => {}
         }
@@ -350,7 +475,9 @@ impl Servicio {
 
     /// Manda un mensaje por multidifusión desde la dirección de enlace local.
     fn dhcp6_enviar(&mut self, idx: usize, m: &dhcp6::Mensaje) {
-        let Some(origen) = self.interfaces[idx].v6.enlace_local() else { return };
+        // Mientras libera, la dirección de enlace local ya puede no estar: sale la que se usó.
+        let origen = if self.interfaces[idx].v6.dhcp.liberando() { Some(self.interfaces[idx].v6.dhcp.origen) } else { self.interfaces[idx].v6.enlace_local() };
+        let Some(origen) = origen else { return };
         let udp = construir_udp6(&origen, &DHCP6_SERVIDORES, dhcp6::PUERTO_CLIENTE, dhcp6::PUERTO_SERVIDOR, &dhcp6::construir(m));
         let paquete = construir_ipv6(&origen, &DHCP6_SERVIDORES, proto6::UDP, 64, 0, 0, &udp);
         self.interfaces[idx].v6.dhcp.contador_tramas += 1;
@@ -376,8 +503,16 @@ impl Servicio {
         }
         let ahora = monotonico();
         match (fase, m.tipo) {
+            // Con confirmación rápida el servidor contesta al `SOLICIT` con el `REPLY` definitivo.
+            (Fase::Solicitando, dhcp6::tipo::REPLY) if m.rapid_commit && self.interfaces[idx].v6.dhcp.rapid => {
+                let d = &mut self.interfaces[idx].v6.dhcp;
+                d.servidor_id = m.servidor_id.clone();
+                d.oferta = None;
+                self.interfaces[idx].anotar(String::from("DHCPv6: el servidor aceptó la confirmación rápida (REPLY al SOLICIT)"));
+                self.dhcp6_respuesta(idx, m, Fase::Pidiendo, ahora);
+            }
             (Fase::Solicitando, dhcp6::tipo::ADVERTISE) => {
-                if m.ia_na.iter().all(|ia| ia.direcciones.is_empty()) {
+                if m.ia_na.iter().all(|ia| ia.direcciones.is_empty()) && m.ia_pd.iter().all(|ia| ia.prefijos.is_empty()) {
                     return;
                 }
                 if let Some((c, t)) = &m.estado {
@@ -401,10 +536,16 @@ impl Servicio {
             (Fase::Pidiendo | Fase::Renovando | Fase::Reenlazando | Fase::Confirmando, dhcp6::tipo::REPLY) => {
                 self.dhcp6_respuesta(idx, m, fase, ahora);
             }
+            (Fase::Liberando, dhcp6::tipo::REPLY) => {
+                self.interfaces[idx].anotar(String::from("DHCPv6: el servidor confirmó el RELEASE"));
+                self.dhcp6_abortar(idx);
+                self.dhcp6_evaluar(idx);
+            }
             (Fase::Informando, dhcp6::tipo::REPLY) => {
                 let hasta = m.refresco.unwrap_or(REFRESCO_OMISION_S).max(REFRESCO_MINIMO_S);
                 let d = &mut self.interfaces[idx].v6.dhcp;
                 d.dns = m.dns.clone();
+                d.dominios = m.dominios.clone();
                 d.dns_hasta = vence_en(ahora, hasta);
                 d.fase = Fase::Informado;
                 d.proximo = vence_en(ahora, hasta);
@@ -470,29 +611,50 @@ impl Servicio {
             self.interfaces[idx].anotar(String::from("DHCPv6: las direcciones siguen valiendo en este enlace"));
             return;
         }
-        let Some(ia) = m.ia_na.first() else {
-            self.interfaces[idx].anotar(String::from("DHCPv6: la respuesta no trae asociación de identidad"));
-            return;
+        let (con_na, con_pd) = {
+            let d = &self.interfaces[idx].v6.dhcp;
+            (d.con_na, d.con_pd)
         };
-        if let Some((c, _)) = &ia.estado {
-            if *c != dhcp6::estado::EXITO {
+        // Cada asociación trae su propio estado: una puede fallar y la otra servir.
+        let ia_na = m.ia_na.first().filter(|ia| con_na && ia.estado.as_ref().is_none_or(|(c, _)| *c == dhcp6::estado::EXITO));
+        let ia_pd = m.ia_pd.first().filter(|ia| con_pd && ia.estado.as_ref().is_none_or(|(c, _)| *c == dhcp6::estado::EXITO));
+        let utiles: Vec<dhcp6::IaDir> = ia_na
+            .map(|ia| ia.direcciones.iter().copied().filter(|a| a.valida_s > 0 && a.preferida_s <= a.valida_s).collect())
+            .unwrap_or_default();
+        let utiles_pd: Vec<dhcp6::IaPrefijo> = ia_pd
+            .map(|ia| {
+                ia.prefijos
+                    .iter()
+                    .copied()
+                    .filter(|p| p.valida_s > 0 && p.preferida_s <= p.valida_s && p.largo >= 1 && p.largo <= 64)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if utiles.is_empty() && utiles_pd.is_empty() {
+            if m.ia_na.is_empty() && m.ia_pd.is_empty() {
+                self.interfaces[idx].anotar(String::from("DHCPv6: la respuesta no trae asociación de identidad"));
+                return;
+            }
+            let fallo = m.ia_na.iter().filter_map(|ia| ia.estado.clone()).chain(m.ia_pd.iter().filter_map(|ia| ia.estado.clone())).find(|(c, _)| *c != dhcp6::estado::EXITO);
+            if fallo.is_some() {
+                // El servidor dijo que no hay (sin direcciones, sin prefijos, sin asociación): se espera y se reintenta.
+                self.interfaces[idx].anotar(format!("DHCPv6: el servidor no dio lo pedido ({})", fallo.map_or(String::new(), |(c, t)| format!("estado {} {}", c, t))));
                 self.dhcp6_reiniciar(idx);
                 let d = &mut self.interfaces[idx].v6.dhcp;
                 d.fase = Fase::Espera;
                 d.proximo = ahora + ESPERA_REINICIO;
                 return;
             }
-        }
-        let utiles: Vec<dhcp6::IaDir> = ia.direcciones.iter().copied().filter(|a| a.valida_s > 0 && a.preferida_s <= a.valida_s).collect();
-        if utiles.is_empty() {
-            self.interfaces[idx].anotar(String::from("DHCPv6: la respuesta no trae direcciones útiles"));
+            self.interfaces[idx].anotar(String::from("DHCPv6: la respuesta no trae direcciones ni prefijos útiles"));
             return;
         }
         // T1 y T2: los del servidor o la mitad y 4/5 de la vida preferida más corta.
-        let corta = utiles.iter().map(|a| a.preferida_s).min().unwrap_or(0);
-        let t1_s = if ia.t1 != 0 { ia.t1 } else { corta / 2 };
-        let t2_s = if ia.t2 != 0 { ia.t2 } else { corta / 5 * 4 };
-        let infinito = utiles.iter().all(|a| a.valida_s == u32::MAX);
+        let corta = utiles.iter().map(|a| a.preferida_s).chain(utiles_pd.iter().map(|p| p.preferida_s)).min().unwrap_or(0);
+        let (t1_s, t2_s) = {
+            let (t1, t2) = ia_na.map(|ia| (ia.t1, ia.t2)).or_else(|| ia_pd.map(|ia| (ia.t1, ia.t2))).unwrap_or((0, 0));
+            (if t1 != 0 { t1 } else { corta / 2 }, if t2 != 0 { t2 } else { corta / 5 * 4 })
+        };
+        let infinito = utiles.iter().map(|a| a.valida_s).chain(utiles_pd.iter().map(|p| p.valida_s)).all(|v| v == u32::MAX);
         let mut nuevas: Vec<Ip6> = Vec::new();
         for a in &utiles {
             let (pref, val) = (vence_en(ahora, a.preferida_s), vence_en(ahora, a.valida_s));
@@ -519,9 +681,21 @@ impl Servicio {
                 }
             }
         }
-        let valida_max = utiles.iter().map(|a| a.valida_s).max().unwrap_or(0);
+        let delegados: Vec<PrefijoDelegado> = utiles_pd
+            .iter()
+            .map(|p| PrefijoDelegado { prefijo: p.prefijo, largo: p.largo, preferido_hasta: vence_en(ahora, p.preferida_s), valido_hasta: vence_en(ahora, p.valida_s) })
+            .collect();
+        for p in &delegados {
+            let nuevo = !self.interfaces[idx].v6.dhcp.prefijos.iter().any(|x| x.prefijo == p.prefijo && x.largo == p.largo);
+            if nuevo {
+                let t = texto_ip6(&p.prefijo);
+                self.interfaces[idx].anotar(format!("DHCPv6: prefijo delegado {}/{}", t, p.largo));
+            }
+        }
+        let valida_max = utiles.iter().map(|a| a.valida_s).chain(utiles_pd.iter().map(|p| p.valida_s)).max().unwrap_or(0);
         let d = &mut self.interfaces[idx].v6.dhcp;
         d.direcciones = nuevas;
+        d.prefijos = delegados;
         d.fase = Fase::Asignado;
         d.intentos = 0;
         d.t1 = if infinito || t1_s == u32::MAX { 0 } else { vence_en(ahora, t1_s) };
@@ -531,9 +705,12 @@ impl Servicio {
         if !m.dns.is_empty() {
             d.dns = m.dns.clone();
         }
+        if !m.dominios.is_empty() {
+            d.dominios = m.dominios.clone();
+        }
         d.dns_hasta = d.valida_hasta;
-        let (n, r) = (self.interfaces[idx].v6.dhcp.direcciones.len(), quedan_s(self.interfaces[idx].v6.dhcp.valida_hasta, ahora));
-        self.interfaces[idx].anotar(format!("DHCPv6: {} dirección(es) por {} s", n, r));
+        let (n, np, r) = (self.interfaces[idx].v6.dhcp.direcciones.len(), self.interfaces[idx].v6.dhcp.prefijos.len(), quedan_s(self.interfaces[idx].v6.dhcp.valida_hasta, ahora));
+        self.interfaces[idx].anotar(format!("DHCPv6: {} dirección(es) y {} prefijo(s) por {} s", n, np, r));
         self.avisar_direcciones6(idx);
     }
 
@@ -549,8 +726,18 @@ impl Servicio {
         match fase {
             Fase::Inactivo => self.interfaces[idx].v6.dhcp.proximo = 0,
             Fase::Espera => {
-                self.interfaces[idx].v6.dhcp = Dhcp6Estado { dns: core::mem::take(&mut self.interfaces[idx].v6.dhcp.dns), ..Dhcp6Estado::nuevo() };
+                let d = &mut self.interfaces[idx].v6.dhcp;
+                *d = d.nuevo_con_info();
                 self.dhcp6_evaluar(idx);
+            }
+            Fase::Liberando => {
+                if self.interfaces[idx].v6.dhcp.intentos >= T_RELEASE.mrc {
+                    self.interfaces[idx].anotar(String::from("DHCPv6: el servidor no contestó al RELEASE; se da por soltado"));
+                    self.dhcp6_abortar(idx);
+                    self.dhcp6_evaluar(idx);
+                    return;
+                }
+                self.dhcp6_retransmitir(idx, ahora, dhcp6::tipo::RELEASE, &T_RELEASE, true, false);
             }
             Fase::Solicitando => {
                 // Con una oferta guardada, se pide a la mejor al vencer la primera espera.
@@ -565,7 +752,8 @@ impl Servicio {
                 if self.interfaces[idx].v6.dhcp.intentos >= T_REQUEST.mrc {
                     // Ya no contesta: se vuelve a buscar.
                     self.interfaces[idx].anotar(String::from("DHCPv6: el servidor no contestó al REQUEST; se vuelve a SOLICIT"));
-                    self.interfaces[idx].v6.dhcp = Dhcp6Estado { dns: core::mem::take(&mut self.interfaces[idx].v6.dhcp.dns), ..Dhcp6Estado::nuevo() };
+                    let d = &mut self.interfaces[idx].v6.dhcp;
+                    *d = d.nuevo_con_info();
                     self.dhcp6_evaluar(idx);
                     return;
                 }
@@ -638,7 +826,13 @@ impl Servicio {
 
     /// Manda el mensaje y arma la próxima espera.
     fn dhcp6_retransmitir(&mut self, idx: usize, ahora: i64, tipo: u8, t: &Tiempos, con_servidor: bool, solo_positivo: bool) {
-        if !self.usable6(idx) || self.interfaces[idx].v6.enlace_local().is_none() {
+        // Soltando, la dirección de enlace local pudo irse con IPv6: basta el enlace.
+        let puede = if self.interfaces[idx].v6.dhcp.liberando() {
+            self.interfaces[idx].enlace.arriba
+        } else {
+            self.usable6(idx) && self.interfaces[idx].v6.enlace_local().is_some()
+        };
+        if !puede {
             // Sin dirección de enlace local usable no hay con qué mandar: se espera.
             self.interfaces[idx].v6.dhcp.proximo = ahora + SEGUNDO;
             return;
@@ -665,8 +859,14 @@ impl Servicio {
             t.push_str(&format!(", direcciones {}", d.direcciones.iter().map(texto_ip6).collect::<Vec<_>>().join(" ")));
             t.push_str(&format!(", válidas {} s", quedan_s(d.valida_hasta, ahora)));
         }
+        for p in &d.prefijos {
+            t.push_str(&format!(", prefijo delegado {}/{} (válido {} s)", texto_ip6(&p.prefijo), p.largo, quedan_s(p.valido_hasta, ahora)));
+        }
         if !d.dns.is_empty() {
             t.push_str(&format!(", DNS {}", d.dns.iter().map(texto_ip6).collect::<Vec<_>>().join(" ")));
+        }
+        if !d.dominios.is_empty() {
+            t.push_str(&format!(", dominios {}", d.dominios.join(" ")));
         }
         if let Some((c, s)) = &d.ultimo_estado {
             t.push_str(&format!(", último estado {} {}", c, s));

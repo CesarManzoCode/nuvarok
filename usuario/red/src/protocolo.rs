@@ -206,6 +206,19 @@ pub mod operacion {
     /// `cantidad` × `EntradaOrden`, en el orden en que conviene intentarlas
     /// (RFC 6724) y sin las que no tienen cómo salir.
     pub const ORDENAR_DIRECCIONES: u32 = 30;
+    /// Respuesta: `cantidad` × `EntradaDominio`: la lista de búsqueda de dominios que
+    /// dieron DHCP, DHCPv6 y los anuncios de router, en el orden en que se prueban.
+    pub const DOMINIOS: u32 = 31;
+    /// `interfaz` = 0 o una interfaz. Respuesta: `cantidad` × `EntradaPrefijo6` (los
+    /// prefijos delegados por DHCPv6).
+    pub const PREFIJOS6: u32 = 32;
+    /// `valor` = 0 consulta, 1 fija (con cuerpo `CuerpoReenvio`). Respuesta: `InfoReenvio`.
+    /// Solo la conexión con la que arrancó el servicio puede fijar.
+    pub const REENVIO: u32 = 33;
+    /// `valor` = 0 pide el secreto de los identificadores de IPv6 (RFC 7217), 1 lo fija
+    /// (con cuerpo `CuerpoSecreto6`). Respuesta: `CuerpoSecreto6` con el que queda y `a` = 1 si
+    /// se lo entregó quien arrancó el servicio. Solo la conexión con la que arrancó el servicio.
+    pub const SECRETO6: u32 = 34;
 }
 
 /// Motivos del servicio (`Respuesta::motivo`): dicen más que el `Error` del
@@ -401,6 +414,10 @@ pub mod accion_config6 {
     pub const FIJAR_PUERTA: u32 = 6;
     /// `a` = 1 usa DHCPv6 aunque el router no lo pida, 0 vuelve a lo que diga el router.
     pub const FORZAR_DHCP6: u32 = 7;
+    /// `a` = 1 pide a DHCPv6 un prefijo delegado (IA_PD), 0 deja de pedirlo y lo suelta.
+    pub const PEDIR_PREFIJO: u32 = 8;
+    /// `a` = 1 ofrece la confirmación rápida (Rapid Commit) en los `SOLICIT` (así empieza), 0 no.
+    pub const RAPID_COMMIT: u32 = 9;
 }
 
 /// Banderas de `InfoInterfaz::flags6`.
@@ -753,6 +770,89 @@ pub struct EntradaDnsIp {
     pub _relleno2: u32,
 }
 
+/// Origen de un dominio de búsqueda (`EntradaDominio::origen`).
+pub mod origen_dominio {
+    /// Opciones 119 y 15 de DHCP de IPv4.
+    pub const DHCP4: u8 = 1;
+    /// Opción DNSSL de un anuncio de router (RFC 8106).
+    pub const ANUNCIO: u8 = 2;
+    /// Opción 24 de DHCPv6.
+    pub const DHCP6: u8 = 3;
+}
+
+/// Un dominio de la lista de búsqueda.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EntradaDominio {
+    /// El nombre en minúsculas, sin punto final, relleno con ceros.
+    pub nombre: [u8; 256],
+    pub interfaz: u32,
+    /// Segundos que le quedan (`u32::MAX` = sin fin).
+    pub vigencia_s: u32,
+    /// `origen_dominio::*`.
+    pub origen: u8,
+    /// Largo del nombre.
+    pub largo: u8,
+    pub _relleno: [u8; 6],
+}
+
+impl Default for EntradaDominio {
+    fn default() -> EntradaDominio {
+        EntradaDominio { nombre: [0; 256], interfaz: 0, vigencia_s: 0, origen: 0, largo: 0, _relleno: [0; 6] }
+    }
+}
+
+impl EntradaDominio {
+    /// El nombre como texto.
+    pub fn nombre_texto(&self) -> alloc::string::String {
+        let n = usize::from(self.largo).min(self.nombre.len());
+        alloc::string::String::from_utf8_lossy(&self.nombre[..n]).into_owned()
+    }
+}
+
+/// Un prefijo que DHCPv6 delegó.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntradaPrefijo6 {
+    pub prefijo: [u8; 16],
+    pub largo: u8,
+    pub _relleno: [u8; 3],
+    pub interfaz: u32,
+    /// Segundos que le quedan de preferido y de válido (`u32::MAX` = sin fin).
+    pub preferida_s: u32,
+    pub valida_s: u32,
+    pub _relleno2: u32,
+}
+
+/// Cuerpo de `REENVIO` (fijar): 1 reenvía, 0 no.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoReenvio {
+    pub ipv4: u32,
+    pub ipv6: u32,
+}
+
+/// Respuesta de `REENVIO`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoReenvio {
+    pub ipv4: u32,
+    pub ipv6: u32,
+    /// Paquetes reenviados y paquetes que se quisieron reenviar y se descartaron (sin ruta,
+    /// vida agotada, demasiado grande…), por familia.
+    pub reenviados4: u64,
+    pub reenviados6: u64,
+    pub descartados4: u64,
+    pub descartados6: u64,
+}
+
+/// Cuerpo de `SECRETO6`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoSecreto6 {
+    pub secreto: [u8; 16],
+}
+
 /// Cuerpo de `CONFIG6`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1011,6 +1111,11 @@ const _: () = {
     assert!(size_of::<CuerpoCacheDns>() == 8);
     assert!(size_of::<EntradaOrden>() == 48);
     assert!(size_of::<CabeceraDatagramaIp>() == 56);
+    assert!(size_of::<EntradaDominio>() == 272);
+    assert!(size_of::<EntradaPrefijo6>() == 36);
+    assert!(size_of::<CuerpoReenvio>() == 8);
+    assert!(size_of::<InfoReenvio>() == 40);
+    assert!(size_of::<CuerpoSecreto6>() == 16);
 };
 
 // SEGURIDAD: todos son `repr(C)`, solo tienen enteros y arreglos de enteros,
@@ -1024,6 +1129,11 @@ unsafe impl Plano for CuerpoPing {}
 unsafe impl Plano for CuerpoFijar {}
 unsafe impl Plano for InfoInterfaz {}
 unsafe impl Plano for EntradaRuta {}
+unsafe impl Plano for EntradaDominio {}
+unsafe impl Plano for EntradaPrefijo6 {}
+unsafe impl Plano for CuerpoReenvio {}
+unsafe impl Plano for InfoReenvio {}
+unsafe impl Plano for CuerpoSecreto6 {}
 unsafe impl Plano for EntradaDns {}
 unsafe impl Plano for EventoRed {}
 unsafe impl Plano for CabeceraTrama {}

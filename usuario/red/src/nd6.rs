@@ -315,6 +315,7 @@ impl Servicio {
         v.rutas.clear();
         v.redirecciones.clear();
         v.rdnss.clear();
+        v.dnssl.clear();
         v.administrada = false;
         v.otra = false;
         v.mtu_enlace = 0;
@@ -417,6 +418,37 @@ impl Servicio {
         }
     }
 
+    /// El secreto de RFC 7217 cambió (lo entregó quien arrancó el servicio): las direcciones que se
+    /// formaron con el anterior (enlace local y SLAAC) se rehacen con el nuevo.
+    pub fn v6_cambiar_secreto(&mut self, secreto: [u8; 16]) {
+        self.secreto6 = secreto;
+        for idx in 0..self.interfaces.len() {
+            self.interfaces[idx].v6.secreto = secreto;
+            if matches!(self.interfaces[idx].medio, Medio::Bucle) {
+                continue;
+            }
+            if !self.interfaces[idx].v6.iniciado {
+                continue;
+            }
+            // Si hay un arrendamiento de DHCPv6 se suelta desde la dirección de enlace que aún existe.
+            self.dhcp6_liberar(idx);
+            let mut k = 0;
+            while k < self.interfaces[idx].v6.dirs.len() {
+                if self.interfaces[idx].v6.dirs[k].origen == origen_direccion6::ENLACE_LOCAL {
+                    self.quitar_dir6(idx, k);
+                } else {
+                    k += 1;
+                }
+            }
+            self.interfaces[idx].v6.enlace_local_repetida = false;
+            self.v6_enlace_abajo(idx);
+            if self.interfaces[idx].enlace.arriba {
+                self.v6_enlace_arriba(idx);
+            }
+            self.interfaces[idx].anotar(alloc::string::String::from("IPv6: el secreto de los identificadores cambió; las direcciones se rehicieron"));
+        }
+    }
+
     /// `CONFIG6` ACTIVAR.
     pub fn v6_activar_usuario(&mut self, idx: usize, activar: bool) {
         self.interfaces[idx].v6.apagado_por_usuario = !activar;
@@ -509,6 +541,25 @@ impl Servicio {
     pub fn v6_forzar_dhcp6(&mut self, idx: usize, forzar: bool) {
         self.interfaces[idx].v6.forzar_dhcp6 = forzar;
         self.dhcp6_evaluar(idx);
+    }
+
+    /// Pide (o deja de pedir) un prefijo delegado a DHCPv6; con una sesión en marcha, la rehace.
+    pub fn v6_pedir_prefijo(&mut self, idx: usize, pedir: bool) {
+        if self.interfaces[idx].v6.pedir_prefijo == pedir {
+            return;
+        }
+        self.interfaces[idx].v6.pedir_prefijo = pedir;
+        if !pedir {
+            self.dhcp6_liberar(idx);
+        } else {
+            self.dhcp6_reiniciar(idx);
+        }
+        self.dhcp6_evaluar(idx);
+    }
+
+    /// Ofrece o no la «confirmación rápida» en los `SOLICIT` que vengan.
+    pub fn v6_rapid_commit(&mut self, idx: usize, ofrecer: bool) {
+        self.interfaces[idx].v6.rapid_commit = ofrecer;
     }
 
     // --- Mensajes de ND -------------------------------------------------------------------------------
@@ -944,6 +995,13 @@ impl Servicio {
                 v.rdnss.push((*d, vence_en(ahora, *vigencia)));
             }
         }
+        for (nombre, vigencia) in &op.dnssl {
+            let v = &mut self.interfaces[idx].v6;
+            v.dnssl.retain(|(x, _)| x != nombre);
+            if *vigencia > 0 && v.dnssl.len() < crate::pila6::MAX_DNSSL6 {
+                v.dnssl.push((nombre.clone(), vence_en(ahora, *vigencia)));
+            }
+        }
         self.dhcp6_evaluar(idx);
         self.avisar_direcciones6(idx);
     }
@@ -1243,7 +1301,7 @@ impl Servicio {
         let mut m = i64::MAX;
         for i in &self.interfaces {
             let v = &i.v6;
-            if (!v.activo && v.dirs.is_empty()) || !i.enlace.arriba || matches!(i.medio, Medio::Bucle) {
+            if (!v.activo && v.dirs.is_empty() && !v.dhcp.liberando()) || !i.enlace.arriba || matches!(i.medio, Medio::Bucle) {
                 continue;
             }
             if v.rs_proximo != 0 {
@@ -1294,7 +1352,7 @@ impl Servicio {
             if matches!(self.interfaces[idx].medio, Medio::Bucle) {
                 continue;
             }
-            if !self.interfaces[idx].v6.activo && self.interfaces[idx].v6.dirs.is_empty() {
+            if !self.interfaces[idx].v6.activo && self.interfaces[idx].v6.dirs.is_empty() && !self.interfaces[idx].v6.dhcp.liberando() {
                 continue;
             }
             if !self.interfaces[idx].enlace.arriba {
@@ -1364,6 +1422,7 @@ impl Servicio {
             v.rutas.retain(|r| r.vence > ahora);
             v.redirecciones.retain(|r| r.vence > ahora);
             v.rdnss.retain(|(_, h)| *h > ahora);
+            v.dnssl.retain(|(_, h)| *h > ahora);
             if antes > 0 && v.routers.is_empty() && v.rs_proximo == 0 {
                 // Se acabó el último router: se piden anuncios otra vez.
                 v.ra_visto = false;

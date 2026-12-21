@@ -527,6 +527,109 @@ pub struct MensajeDhcp {
     pub ip_pedida: Option<Ip4>,
     /// Opción 56 (texto de un NAK).
     pub mensaje: Option<String>,
+    /// Lista de búsqueda de dominios: la opción 119 (RFC 3397) o, si no viene, el nombre de
+    /// dominio de la opción 15.
+    pub dominios: Vec<String>,
+}
+
+/// El tope de nombres de una lista de búsqueda y el largo máximo de uno (RFC 1035 2.3.4).
+pub const MAX_DOMINIOS: usize = 8;
+pub const MAX_LARGO_DOMINIO: usize = 255;
+
+/// Lee nombres de dominio codificados como etiquetas (`[largo][texto]… 0`), uno tras otro,
+/// como van en la opción 119 de DHCP (RFC 3397), la 24 de DHCPv6 (RFC 3646) y la DNSSL de los
+/// anuncios de router (RFC 8106). Acepta punteros de compresión hacia atrás dentro de `d`
+/// (los usa RFC 3397) y se detiene con el relleno de ceros del final. Un nombre mal formado
+/// se descarta junto con lo que le sigue.
+pub fn leer_nombres_dominio(d: &[u8]) -> Vec<String> {
+    let mut salida: Vec<String> = Vec::new();
+    let mut pos = 0;
+    while pos < d.len() {
+        // El relleno de ceros: un nombre vacío no cuenta.
+        if d[pos] == 0 {
+            pos += 1;
+            continue;
+        }
+        let Some((nombre, fin)) = leer_un_nombre(d, pos) else { break };
+        pos = fin;
+        if salida.len() < MAX_DOMINIOS && !salida.contains(&nombre) {
+            salida.push(nombre);
+        }
+    }
+    salida
+}
+
+/// Un nombre desde `desde`: devuelve el texto (sin punto final, en minúsculas) y dónde sigue.
+fn leer_un_nombre(d: &[u8], desde: usize) -> Option<(String, usize)> {
+    let mut texto = String::new();
+    let mut pos = desde;
+    let mut fin: Option<usize> = None;
+    let mut saltos = 0;
+    loop {
+        let largo = usize::from(*d.get(pos)?);
+        if largo == 0 {
+            pos += 1;
+            break;
+        }
+        if largo & 0xc0 == 0xc0 {
+            let b = usize::from(*d.get(pos + 1)?);
+            let destino = ((largo & 0x3f) << 8) | b;
+            // Solo hacia atrás, y no más de unos cuantos saltos: sin ciclos.
+            if destino >= pos || saltos >= 8 {
+                return None;
+            }
+            if fin.is_none() {
+                fin = Some(pos + 2);
+            }
+            saltos += 1;
+            pos = destino;
+            continue;
+        }
+        if largo > 63 {
+            return None;
+        }
+        let etiqueta = d.get(pos + 1..pos + 1 + largo)?;
+        if !etiqueta.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_') {
+            return None;
+        }
+        if !texto.is_empty() {
+            texto.push('.');
+        }
+        for b in etiqueta {
+            texto.push(char::from(b.to_ascii_lowercase()));
+        }
+        if texto.len() > MAX_LARGO_DOMINIO {
+            return None;
+        }
+        pos += 1 + largo;
+    }
+    if texto.is_empty() {
+        return None;
+    }
+    Some((texto, fin.unwrap_or(pos)))
+}
+
+/// Codifica nombres de dominio como etiquetas, sin comprimir. Un nombre que no se puede
+/// codificar (etiqueta vacía o de más de 63 bytes, o más de 255 en total) se deja fuera.
+pub fn escribir_nombres_dominio(nombres: &[String]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for n in nombres {
+        let mut codificado = Vec::with_capacity(n.len() + 2);
+        let mut bien = !n.is_empty() && n.len() <= MAX_LARGO_DOMINIO;
+        for etiqueta in n.trim_end_matches('.').split('.') {
+            if etiqueta.is_empty() || etiqueta.len() > 63 {
+                bien = false;
+                break;
+            }
+            codificado.push(etiqueta.len() as u8);
+            codificado.extend_from_slice(etiqueta.as_bytes());
+        }
+        if bien {
+            codificado.push(0);
+            b.extend_from_slice(&codificado);
+        }
+    }
+    b
 }
 
 const COOKIE_DHCP: [u8; 4] = [0x63, 0x82, 0x53, 0x63];
@@ -568,6 +671,9 @@ pub fn leer_dhcp(c: &[u8]) -> Result<MensajeDhcp, &'static str> {
     m.giaddr.copy_from_slice(&c[24..28]);
     m.chaddr.copy_from_slice(&c[28..34]);
     let mut i = LARGO_BOOTP + 4;
+    // La opción 119 puede venir partida en varias (RFC 3396): se juntan antes de leerla.
+    let mut busqueda: Vec<u8> = Vec::new();
+    let mut dominio: Option<String> = None;
     while i < c.len() {
         let codigo = c[i];
         i += 1;
@@ -592,8 +698,20 @@ pub fn leer_dhcp(c: &[u8]) -> Result<MensajeDhcp, &'static str> {
             56 => m.mensaje = Some(String::from_utf8_lossy(valor).into_owned()),
             58 => m.t1 = u32_de(valor),
             59 => m.t2 = u32_de(valor),
+            119 => busqueda.extend_from_slice(valor),
+            15 => {
+                let texto = String::from_utf8_lossy(valor);
+                let texto = texto.trim_end_matches('\0').trim_end_matches('.').to_ascii_lowercase();
+                if !texto.is_empty() && texto.len() <= MAX_LARGO_DOMINIO && texto.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.') {
+                    dominio = Some(texto);
+                }
+            }
             _ => {}
         }
+    }
+    m.dominios = leer_nombres_dominio(&busqueda);
+    if m.dominios.is_empty() {
+        m.dominios.extend(dominio);
     }
     if m.tipo == 0 {
         return Err("DHCP sin la opción 53 (tipo de mensaje)");
@@ -665,13 +783,19 @@ pub fn construir_dhcp(m: &MensajeDhcp) -> Vec<u8> {
         let bytes = texto.as_bytes();
         opcion(&mut b, 56, &bytes[..bytes.len().min(255)]);
     }
+    if !m.dominios.is_empty() {
+        // La opción 119, partida en trozos de 255 bytes (RFC 3396).
+        for trozo in escribir_nombres_dominio(&m.dominios).chunks(255) {
+            opcion(&mut b, 119, trozo);
+        }
+    }
     if m.op == dhcp::PETICION {
         let mut id = Vec::with_capacity(7);
         id.push(1);
         id.extend_from_slice(&m.chaddr);
         opcion(&mut b, 61, &id);
-        // Máscara, puerta, DNS, nombre de dominio, arrendamiento, T1 y T2.
-        opcion(&mut b, 55, &[1, 3, 6, 15, 51, 58, 59]);
+        // Máscara, puerta, DNS, nombre de dominio, arrendamiento, T1, T2 y lista de búsqueda.
+        opcion(&mut b, 55, &[1, 3, 6, 15, 51, 58, 59, 119]);
         opcion(&mut b, 12, b"nuvarok");
     }
     b.push(255);

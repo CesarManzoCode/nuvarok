@@ -20,7 +20,8 @@ use nv::{Canal, Error};
 use crate::protocolo::{
     CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTcp, CabeceraTrama, CuerpoAbrirUdp, CuerpoCacheDns, CuerpoConectarTcp, CuerpoConfig6,
     CuerpoEnviar, CuerpoEscucharTcp, CuerpoFijar, CuerpoOpcionTcp, CuerpoPing, CuerpoPingIp, CuerpoRegistrar, DireccionSocket, EntradaDireccion6,
-    EntradaDns, EntradaDnsIp, EntradaOrden, EntradaRuta, EntradaRuta6, EventoRed, InfoConexionTcp, InfoInterfaz, InfoTcp,
+    CuerpoReenvio, CuerpoSecreto6, EntradaDns, EntradaDnsIp, EntradaDominio, EntradaOrden, EntradaPrefijo6, EntradaRuta, EntradaRuta6, EventoRed,
+    InfoConexionTcp, InfoInterfaz, InfoReenvio, InfoTcp,
     MAX_CARGA_UDP_FRAGMENTADA, MAX_DATOS_TCP, Peticion, Respuesta, accion_config6, familia, motivo, opcion_tcp, operacion, tipo_datagrama,
     tipo_tcp, tipo_trama,
 };
@@ -519,6 +520,60 @@ impl Cliente {
     /// Los servidores DNS de las dos familias, en el orden en que se consultan.
     pub fn dns_ip(&self) -> Result<Vec<EntradaDnsIp>, ErrorRed> {
         self.lista(operacion::DNS_IP, 0)
+    }
+
+    /// La lista de búsqueda de dominios (DHCP, DHCPv6 y anuncios de router), en el orden en que se prueban.
+    pub fn dominios(&self) -> Result<Vec<EntradaDominio>, ErrorRed> {
+        self.lista(operacion::DOMINIOS, 0)
+    }
+
+    /// Los prefijos que DHCPv6 delegó a una interfaz (0 = todas).
+    pub fn prefijos6(&self, interfaz: u32) -> Result<Vec<EntradaPrefijo6>, ErrorRed> {
+        self.lista(operacion::PREFIJOS6, interfaz)
+    }
+
+    /// Si el servicio reenvía paquetes entre interfaces y cuántos reenvió o descartó.
+    pub fn reenvio(&self) -> Result<InfoReenvio, ErrorRed> {
+        let p = Peticion { operacion: operacion::REENVIO, valor: 0, ..Peticion::default() };
+        let (_, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        leer::<InfoReenvio>(m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?).map_err(|_| ErrorRed::Formato)
+    }
+
+    /// Enciende o apaga el reenvío de paquetes (apagado por omisión) de IPv4 y de IPv6. Solo lo puede
+    /// hacer la conexión con la que arrancó el servicio; otra recibe `SinDerechos`.
+    pub fn fijar_reenvio(&self, ipv4: bool, ipv6: bool) -> Result<InfoReenvio, ErrorRed> {
+        let cuerpo = CuerpoReenvio { ipv4: u32::from(ipv4), ipv6: u32::from(ipv6) };
+        let p = Peticion { operacion: operacion::REENVIO, valor: 1, ..Peticion::default() };
+        let (_, m) = self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        leer::<InfoReenvio>(m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?).map_err(|_| ErrorRed::Formato)
+    }
+
+    /// El secreto con el que el servicio forma los identificadores de interfaz de IPv6 (RFC 7217) y si
+    /// se lo entregó quien lo arrancó (`true`) o lo generó él (`false`). Quien lo arranca lo pide para
+    /// guardarlo y entregarlo en el próximo arranque. Solo la conexión con la que arrancó el servicio.
+    pub fn secreto6(&self) -> Result<([u8; 16], bool), ErrorRed> {
+        let p = Peticion { operacion: operacion::SECRETO6, valor: 0, ..Peticion::default() };
+        let (r, m) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        let c = leer::<CuerpoSecreto6>(m.datos.get(size_of::<Respuesta>()..).ok_or(ErrorRed::Formato)?).map_err(|_| ErrorRed::Formato)?;
+        Ok((c.secreto, r.a != 0))
+    }
+
+    /// Le entrega al servicio el secreto de los identificadores de IPv6. Las direcciones que ya había
+    /// formado con otro secreto se rehacen. Solo la conexión con la que arrancó el servicio.
+    pub fn fijar_secreto6(&self, secreto: [u8; 16]) -> Result<(), ErrorRed> {
+        let p = Peticion { operacion: operacion::SECRETO6, valor: 1, ..Peticion::default() };
+        self.llamar(&p, bytes_de(&CuerpoSecreto6 { secreto }), None, Duracion::CERO)?;
+        Ok(())
+    }
+
+    /// Pide (o deja de pedir) a DHCPv6 un prefijo delegado en la interfaz.
+    pub fn pedir_prefijo6(&self, interfaz: u32, pedir: bool) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::PEDIR_PREFIJO, u32::from(pedir), [0; 16], 0)
+    }
+
+    /// Ofrece o no la confirmación rápida (Rapid Commit) en los `SOLICIT` de DHCPv6 de la interfaz.
+    pub fn rapid_commit6(&self, interfaz: u32, ofrecer: bool) -> Result<(), ErrorRed> {
+        self.config6(interfaz, accion_config6::RAPID_COMMIT, u32::from(ofrecer), [0; 16], 0)
     }
 
     /// Una orden de configuración de IPv6 (`protocolo::accion_config6`).
