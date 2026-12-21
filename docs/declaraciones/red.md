@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -25,6 +25,9 @@ zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#tcp
     huella: ""
     motivo: "La forma en bytes de las operaciones 15 a 20, de `DireccionSocket`, `InfoTcp` y de la cabecera de mensajes de las conexiones TCP la comparten el servicio y todos los programas que usen TCP. Los tamaños se comprueban al compilar; cambiar un número de operación, de motivo o de tipo de mensaje rompe a todos sin que el compilador lo note."
+  - ruta: usuario/red/src/nd6.rs#dad
+    huella: ""
+    motivo: "Decide cuándo una dirección IPv6 se puede usar: la prueba de dirección repetida (la sonda desde `::`, la espera, la sonda ajena por la misma dirección, el rehacer con otro contador y apagar IPv6 a la tercera) y el paso de en prueba a preferida. Aflojarla usa direcciones que ya son de otro nodo en el enlace; apretarla de más deja a la máquina sin IPv6 por una sola trama falsa."
   - ruta: usuario/red/src/pila.rs#dhcp
     huella: ""
     motivo: "El cliente DHCP decide cuándo se pierde y cuándo se pide la dirección (NAK, T1, T2, vencimiento, caída del enlace). Un error aquí deja la máquina sin dirección o con una que ya no es suya."
@@ -39,13 +42,17 @@ solo reparte procesador, memoria y aparatos; el manejador de la Ethernet, la
 pila IPv4 y el servicio viven en este programa. Investigación:
 [I-028](../investigacion/externa/I-028.md).
 
-Tiene cinco partes:
+Tiene seis partes:
 - el **manejador del Ethernet Realtek RTL8168/8111** (`rtl8168.rs`), el de la
   máquina de César (RTL8111H, `10ec:8168`);
 - la **pila IPv4** (`trama.rs` para los formatos, `pila.rs` para el
   comportamiento, `fragmentos.rs` para el reensamblado): ARP, IPv4 con
   fragmentos y descubrimiento del MTU, ICMP, UDP, DHCP, rutas, la interfaz de
   bucle local y las direcciones de DNS;
+- la **pila IPv6** (`trama6.rs` para los formatos, `pila6.rs` para el
+  comportamiento, `nd6.rs` para vecinos, SLAAC, DAD y MLD, `dhcp6_cliente.rs`
+  para DHCPv6): comparte con IPv4 el bucle local, los sockets, los pings y el
+  mismo TCP;
 - el **TCP** (`tcp/`: el motor de una conexión, sin saber del servicio; y
   `tcp_servicio.rs`: la tabla de conexiones, las escuchas, las cookies y las
   operaciones de sockets), con `siphash.rs` para los números secretos;
@@ -55,8 +62,9 @@ Tiene cinco partes:
   usan los demás programas, con el cliente DNS.
 
 Las investigaciones: [I-028](../investigacion/externa/I-028.md) (Ethernet,
-IPv4 mínimo, DHCP) e [I-032](../investigacion/externa/I-032.md) (TCP, IPv4
-completo, bucle local, DNS).
+IPv4 mínimo, DHCP), [I-032](../investigacion/externa/I-032.md) (TCP, IPv4
+completo, bucle local, DNS) e [I-038](../investigacion/externa/I-038.md) (IPv6,
+y lo que TCP había dejado fuera).
 
 ## Qué hace y qué promete
 
@@ -154,7 +162,9 @@ lo que devuelva la operación. El `motivo` (`protocolo::motivo`) dice más que e
 `INALCANZABLE`, 11 `COLA_LLENA`, 12 `FALLO_DE_ENVIO`, 13 `LIMITE`, 14
 `CONEXION_RECHAZADA`, 15 `CONEXION_REINICIADA`, 16 `TIEMPO_AGOTADO`, 17
 `CERRADA`, 18 `ESTADO_INVALIDO`, 19 `FAMILIA_NO_SOPORTADA`, 20 `SIN_PUERTOS`,
-21 `PLAZO_VENCIDO`. En el cliente salen como `ErrorRed`.
+21 `PLAZO_VENCIDO`, 22 `PUERTO_INALCANZABLE`, 23 `SIN_IPV6`, 24
+`FAMILIA_INCOMPATIBLE`, 25 `FALTA_AMBITO`, 26 `DHCP6_FALLO`. En el cliente salen
+como `ErrorRed`.
 
 | Operación | Petición | Respuesta |
 |---|---|---|
@@ -178,17 +188,33 @@ lo que devuelva la operación. El `motivo` (`protocolo::motivo`) dice más que e
 | `ESTADO_TCP` (18) | `socket` | `InfoTcp` (144 bytes): estado, opciones, MSS, ventana de congestión, RTT, RTO, ventanas, colas y contadores |
 | `OPCION_TCP` (19) | `socket` + `CuerpoOpcionTcp` | vacía; sin retraso, keepalive, tamaño de los búferes |
 | `CERRAR_TCP` (20) | `socket` | vacía; cierre ordenado (se cierra al vaciar lo que falta por enviar) |
+| `ABRIR_UDP_IP` (21) | `interfaz`, `valor` = puerto, `CuerpoAbrirUdp` (familia 0, 4 o 6) | como `ABRIR_UDP`; el canal habla con `CabeceraDatagramaIp` (56 bytes: dirección de 16 bytes, ámbito, familia) |
+| `PING_IP` (22) | `CuerpoPingIp` (destino de cualquier familia, ámbito) | como `PING`, con el límite de saltos y el origen de la respuesta (`DireccionSocket`) |
+| `DIRECCIONES6` (23) | `interfaz` (0 = todas) | `EntradaDireccion6` por dirección: origen, estado, largo, vidas restantes |
+| `RUTAS6` (24) | — | `EntradaRuta6` por ruta, la más específica primero |
+| `DNS_IP` (25) | — | `EntradaDnsIp` por servidor de las dos familias, en el orden en que se consultan (DHCP, DHCPv6, anuncios de router) |
+| `CONFIG6` (26) | `interfaz` + `CuerpoConfig6` | vacía; apagar o encender IPv6, privacidad, dirección manual, puerta, reiniciar o forzar DHCPv6 (`accion_config6`) |
+| `CACHE_DNS_BUSCAR` (27) | `valor` = tipo de registro + nombre | `cantidad` 1 o 0; vida que le queda y lo guardado |
+| `CACHE_DNS_GUARDAR` (28) | `valor` = tipo + `CuerpoCacheDns` + nombre y valor | vacía; vida 0 borra la entrada |
+| `CACHE_DNS_LIMPIAR` (29) | — | vacía |
+| `ORDENAR_DIRECCIONES` (30) | `valor` = cuántas + `DireccionSocket` candidatas | `EntradaOrden` por candidata que tiene cómo salir, en el orden de RFC 6724, con el origen que se usaría |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
-dirección como u32 en orden de red, 0 si se perdió). Un suscriptor que no
+dirección como u32 en orden de red, 0 si se perdió), 5 `DIRECCION6` (cambió la
+lista de direcciones IPv6 de la interfaz: `valor` = cuántas direcciones usables quedan). Un suscriptor que no
 recibe un aviso (cola llena o canal cerrado) deja de estar suscrito.
 
 El cliente (`red::Cliente`) envuelve las operaciones: `interfaces`,
 `interfaz(nombre)`, `detalle`, `energia`, `registrar_externa`, `abrir_udp`, `enviar_udp`,
 `cerrar_udp`, `ping`, `dhcp`, `fijar`, `quitar_fija`, `rutas`, `dns`,
-`suscribir` → `Suscripcion` (`esperar(plazo)`), `conectar` y `conectar_canal`, y
-las de TCP (ver «Sockets TCP»). Espera cada respuesta hasta 5 segundos (más el
+`suscribir` → `Suscripcion` (`esperar(plazo)`), `conectar` y `conectar_canal`, las
+de TCP (ver «Sockets TCP») y las de IPv6: `abrir_udp_ip` → `SocketIp`, `ping_ip`,
+`direcciones6`, `rutas6`, `dns_ip`, `config6` con `reiniciar6`, `activar6`,
+`privacidad6`, `fijar_direccion6`, `quitar_direccion6`, `fijar_puerta6` y
+`forzar_dhcp6`, `ordenar_direcciones` y `cache_dns_buscar`, `cache_dns_guardar` y
+`cache_dns_limpiar`. `DirSocket` (IP de cualquier familia, puerto y ámbito) es la
+dirección que usan todas. Espera cada respuesta hasta 5 segundos (más el
 plazo de un ping, de un `aceptar` o de un `conectar_tcp`).
 
 ### Sockets UDP (lo que usará la depuración por red)
@@ -218,6 +244,19 @@ puede esperar junto con otras cosas en un puerto de comunicación. Funciones:
 `Cliente::enviar_udp`, que devuelve el resultado del envío al momento.
 Un datagrama que no cabe en la cola del canal se pierde (como en UDP) y se
 cuenta en las estadísticas de la interfaz.
+
+**Las dos familias.** `abrir_udp_ip(puerto, interfaz, familia)` abre un socket de
+IPv4 (4), de IPv6 (6) o de las dos (0) y da un `SocketIp`: sus mensajes llevan
+`CabeceraDatagramaIp` con la dirección en 16 bytes, el ámbito (la interfaz si la
+dirección es de enlace local) y la familia. Un socket de una familia que envía a
+la otra recibe `FamiliaIncompatible`; uno de las dos recibe de las dos. Un puerto
+puede estar abierto a la vez en IPv4 y en IPv6, pero uno de las dos familias
+choca con los dos (`PuertoOcupado`). `SocketIp::enviar_desde(interfaz, destino,
+origen, datos)` fija el origen (una dirección que no es de la máquina da
+`SinDireccion`). **ICMP «puerto inalcanzable» recibido**: un socket guarda los
+últimos 8 destinos a los que envió y entrega `PuertoInalcanzable` en su siguiente
+`recibir` solo si el aviso cita un datagrama que envió (uno inventado no cuenta);
+«red inalcanzable» llega como `Inalcanzable`.
 
 ### Quién usa los sockets: la depuración por red y por USB
 El programa [depuracion-red](depuracion-red.md) abre con `abrir_udp` el
@@ -271,7 +310,10 @@ Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
 - **ICMP.** Contesta las solicitudes de eco; entrega las respuestas de eco al
   ping que las espera (identificador, secuencia y origen deben coincidir; una
   respuesta ajena no cuenta); un «destino inalcanzable» se lo dice al ping, al
-  socket UDP o a la conexión TCP que lo causó. Un ping a una dirección propia
+  socket UDP o a la conexión TCP que lo causó. Un datagrama UDP a un puerto sin
+  socket recibe «puerto inalcanzable» (tipo 3, código 3), con límite de
+  frecuencia (100 por segundo, ráfaga de 50), nunca si iba a difusión o
+  multidifusión y también por el bucle local. Un ping a una dirección propia
   o a `127.x.x.x` viaja por el bucle (se contesta sin sacar nada por ninguna
   interfaz).
 - **UDP.** Suma con pseudocabecera al enviar y al recibir (la suma mala se
@@ -286,14 +328,61 @@ Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
   manda `0xffffffff`. Si cae el enlace, la dirección de DHCP se pierde (la fija
   se queda) y al volver el enlace se vuelve a pedir.
 
+### IPv6 (`trama6.rs`, `pila6.rs`, `nd6.rs`, `dhcp6_cliente.rs`)
+Qué hace cada cosa y por qué, con los RFC, en [I-038](../investigacion/externa/I-038.md);
+aquí, lo que promete:
+- **Direcciones** por interfaz, cada una con su origen (enlace local, SLAAC,
+  temporal, DHCPv6, manual) y su estado (en prueba, preferida, deprecada). Solo se
+  usan las que pasaron la prueba de duplicado (DAD, una sonda tras un retardo de
+  hasta 1 s) y solo la preferida se elige para lo nuevo. La de enlace local
+  (`fe80::/64`) sale de un identificador opaco y estable (RFC 7217), **no** de
+  la MAC; una repetida se rehace con otro contador hasta 3 veces y, si sigue
+  repetida, IPv6 se apaga en esa interfaz y el `DETALLE` lo dice (D-035). El
+  secreto de los identificadores no se guarda entre arranques (no hay
+  almacenamiento propio todavía).
+- **SLAAC y temporales** (RFC 4862, 8981): del anuncio de router salen el prefijo,
+  el límite de saltos, el MTU, las rutas (RFC 4191) y los servidores DNS
+  (RDNSS, RFC 8106); un anuncio que no viene de una dirección de enlace local
+  con límite 255 se ignora, y uno con vida menor a 2 horas no acorta una
+  dirección existente. Con la privacidad encendida (por omisión) cada
+  prefijo tiene también una dirección temporal, y es la que se elige de origen.
+- **DHCPv6** (RFC 8415): solo si el anuncio dice M u O, o si se fuerza con
+  `forzar_dhcp6`: `SOLICIT`, `ADVERTISE`, `REQUEST`, `REPLY`; renueva en T1, reenlaza
+  en T2; `RELEASE` al apagar IPv6, `DECLINE` si la dirección salió repetida.
+- **Vecinos** (NDP, RFC 4861): caché con los estados del RFC, hasta 3 solicitudes
+  por vecino antes de `ArpSinRespuesta`, una cola de 8 paquetes por vecino,
+  64 vecinos, redirecciones solo del primer salto actual.
+- **Multidifusión** (MLDv2, RFC 3810): informa cada grupo unido salvo `ff02::1`
+  con alerta de router y límite de saltos 1, contesta las consultas y sale de un
+  grupo con su aviso. El RTL8168 acepta multidifusión (`AcceptMulticast` y
+  `MAR` abiertos).
+- **ICMPv6** (RFC 4443): eco, destino inalcanzable (incluido el puerto, que se
+  entrega al socket UDP o a la conexión TCP si cita algo que se envió),
+  «paquete demasiado grande» (MTU del camino por destino, nunca menos de 1280),
+  tiempo excedido, problema de parámetro con puntero; límite de frecuencia y
+  nunca un error como respuesta a un error.
+- **Cabeceras de extensión y fragmentos** (RFC 8200): salto a salto, destino,
+  fragmento; la de enrutamiento no se atiende; una opción o un protocolo
+  desconocido da «problema de parámetro» según sus dos bits. Fragmenta solo en
+  origen y reensambla con los límites de `fragmentos.rs`.
+- **Rutas**: por interfaz, las del prefijo, las de los anuncios y la de cada router
+  por defecto (la más específica primero); `::1` por el bucle. **No reenvía**.
+- **Origen y destino** (RFC 6724): `ORDENAR_DIRECCIONES` ordena las candidatas de un
+  nombre (IPv6 global antes que IPv4, quita las que no tienen cómo salir) y dice
+  con qué origen saldría cada una. Una dirección de enlace local solo sale con su
+  ámbito.
+- **Pruebas de la dirección propia al apagar el enlace**: sin enlace se pierden
+  las direcciones aprendidas, las rutas y los vecinos; vuelve la misma dirección
+  de enlace local (con su DAD) y se piden anuncios otra vez.
+
 ### Bucle local
-`lo` (tipo 3): 127.0.0.1/8, MTU 16384, enlace siempre arriba, configuración
+`lo` (tipo 3): 127.0.0.1/8 y `::1/128`, MTU 16384, enlace siempre arriba, configuración
 fija (ni DHCP ni dirección fija: `NoSoportado`), ruta 127.0.0.0/8 con métrica
 0. Toda la 127/8 es del propio equipo, y también lo es **toda dirección propia**
 de cualquier interfaz: un paquete a una de ellas no sale por ninguna interfaz
 real, se pone en la cola del bucle y vuelve a la pila como si hubiera llegado,
 con el origen igual al destino. Sirve para TCP, UDP e ICMP, con fragmentación
-según su MTU. La cola tiene un tope (8192 paquetes y 32 MiB) y el servicio saca
+según su MTU (`::1` igual, con su MTU de IPv6). La cola tiene un tope (8192 paquetes y 32 MiB) y el servicio saca
 256 por vuelta de su bucle para atender a los demás; sin tráfico no consume
 nada.
 
@@ -302,8 +391,11 @@ Cada conexión es un `Tcb` (`tcp/mod.rs`): un motor puro, sin saber del
 servicio ni del reloj (se le da la hora). Se le pide con `salida` lo que
 quiere enviar, se le entrega con `entrada` un segmento y con `vencimientos` el
 tiempo que pasó, y se le dan y piden datos con `escribir`, `ver`, `consumir`,
-`cerrar_escritura`, `abortar`. Las direcciones son `DirIp` (V4 o V6) para que
-el día que haya IPv6 el motor no cambie. Investigación y RFC en
+`cerrar_escritura`, `abortar`. Las direcciones son `DirIp` (V4 o V6): **el mismo
+motor sirve a las dos familias**; solo cambian la pseudocabecera de la suma, el
+largo de la cabecera IP (20 o 40 bytes, que descuentan del MSS), la ruta y la
+elección del origen, que son del servicio. Un puerto que escucha puede ser de
+IPv4, de IPv6 o de las dos; una dirección `::ffff:a.b.c.d` es IPv4. Investigación y RFC en
 [I-032](../investigacion/externa/I-032.md); aquí, lo que promete:
 
 - **Máquina de estados** completa (RFC 9293): apertura activa y pasiva,
@@ -321,6 +413,27 @@ el día que haya IPv6 el motor no cambie. Investigación y RFC en
   (marcador de RFC 6675, D-SACK) y PRR (RFC 6937), NewReno si el otro lado no
   tiene SACK, y reinicio de la ventana tras inactividad (RFC 7661). Reintentos:
   6 el SYN, 5 el SYN-ACK, 12 los datos; después la conexión da `TiempoAgotado`.
+- **Pérdida por tiempo: RACK y TLP** (RFC 8985, `tcp/rack.rs`, `tcp/registro.rs`):
+  cada segmento en vuelo tiene su instante de envío y sus marcas (retransmitido,
+  sacado, perdido). RACK da por perdido un segmento cuando otro enviado después
+  ya fue confirmado y pasó `RTT + ventana de reordenamiento` (un cuarto del
+  RTT mínimo, que crece con D-SACK); también detecta que una **retransmisión**
+  se perdió. La sonda de cola (TLP) sale a los `2·SRTT` (más 200 ms con un solo
+  segmento, 10 ms con más) sin ACK, antes que el RTO, con datos nuevos o con el
+  último segmento; una sola por cola.
+- **ECN** (RFC 3168, `tcp/ecn.rs`): se pide con la opción `ECN` de la conexión
+  (apagado por omisión). El primer SYN lleva ECE y CWR (los reintentos no); los
+  datos nuevos salen con ECT(0) en la cabecera IP (en el byte de tipo de servicio
+  o de clase de tráfico); un CE recibido hace que los ACK lleven ECE hasta ver
+  CWR; un ECE reduce la ventana una vez por ventana. Ni el SYN, ni los ACK puros,
+  ni las retransmisiones, ni las sondas llevan ECT.
+- **Sondeo del MTU sin ICMP** (PLPMTUD, RFC 4821 y 8899, `tcp/sondeo_mtu.rs`):
+  dos RTO seguidos con un segmento grande bajan el MTU al piso (1064 en IPv4,
+  1280 en IPv6); una búsqueda por bisección sube el MTU con sondas cuya pérdida
+  no cuenta como congestión; se repite cada 10 minutos. Se apaga con la opción
+  `SIN_SONDEO_MTU`. Lo que aprende se recuerda por destino con la misma vigencia que
+  el MTU aprendido por ICMP. Un MTU ya aprendido es el techo de la búsqueda de
+  las conexiones nuevas a ese destino hasta que venza.
 - **Control de congestión: CUBIC** (RFC 9438) con **HyStart++** (RFC 9406) y
   ventana inicial de 10 segmentos (RFC 6928, [E-057](../errores/E-057.md)).
   Se tomó CUBIC porque es el de Linux, macOS y Windows, así que se comporta bien
@@ -386,13 +499,28 @@ el día que haya IPv6 el motor no cambie. Investigación y RFC en
   cola de su canal (hasta 4 MiB) y después en `DebeEsperar`.
 - **Errores**: el reinicio (`ConexionReiniciada`), el tiempo agotado y el
   cierre llegan por el canal de datos y salen en la siguiente `recibir` o
-  `estado_tcp`; **no** en un `enviar`, que solo entrega al canal.
+  `estado_tcp`, y también en el siguiente `enviar`: la `ConexionTcp` revisa
+  sin bloquear lo que el servicio le avisó antes de escribir y devuelve el error
+  terminal en vez de entregarlo al canal. El cliente acumula lo recibido mientras
+  tanto (hasta 256 KiB).
+- **Las dos familias**: `escuchar_tcp` con una `DirSocket` de IPv4, de IPv6 o
+  `ambas()` (familia 0); `conectar_tcp` con una dirección de IPv6 de enlace local
+  pide ámbito (`FaltaAmbito`) y con un origen de otra familia da
+  `FamiliaIncompatible`. `InfoTcp` y `InfoConexionTcp` llevan la dirección de 16
+  bytes y la familia; el resumen del motor (ECN, TLP, RACK, sondas de MTU) sale en
+  el `DETALLE` del bucle local (con sus saltos de línea comprobados,
+  [E-085](../errores/E-085.md)).
 
 ### DNS (`dns.rs`, en la biblioteca cliente)
-`Resolutor` consulta los registros A, AAAA y CNAME a los servidores que dio
-DHCP (`Cliente::dns`), en el orden de `DNS`: `resolver(cliente, nombre, tipo,
-plazo)`, `resolver_ipv4`, `resolver_en(servidor…)` y `conectar_tcp(nombre,
-puerto…)`, que resuelve y conecta a la primera dirección que contesta.
+`Resolutor` consulta los registros A, AAAA y CNAME a los servidores de
+`Cliente::dns_ip` (los de DHCP, los de DHCPv6 y los de los anuncios de router,
+de las dos familias, en el orden de `DNS_IP`; un servidor de enlace local lleva
+su interfaz como ámbito): `resolver(cliente, nombre, tipo, plazo)`,
+`resolver_ipv4`, `resolver_ipv6`, `resolver_direcciones` (AAAA y A, con las de
+IPv6 primero), `resolver_en(servidor…)`, `resolver_en_ip(DirSocket…)` y
+`conectar_tcp(nombre, puerto…)`, que resuelve, **ordena las candidatas con
+RFC 6724** (`ordenar_direcciones`) y las prueba en orden, 3 s por intento
+mientras queden más, hasta que una conecta.
 - Va **por UDP** con identificador y puerto de origen al azar; solo vale una
   respuesta del mismo servidor y puerto, con el mismo identificador y la misma
   pregunta. Si viene truncada (bit TC), repite **por TCP** (largo de 2 bytes
@@ -401,11 +529,13 @@ puerto…)`, que resuelve y conecta a la primera dirección que contesta.
 - Los nombres comprimidos solo aceptan punteros hacia atrás; un nombre de más
   de 255 bytes o con una etiqueta de más de 63 se rechaza (también al
   construir la consulta).
-- **Caché con TTL** de cada `Resolutor` (positiva hasta el menor TTL, tope
-  de un día; negativa según el SOA, tope de una hora). **No se comparte entre
-  procesos**: se vive en la biblioteca para no hacer del servicio de red un
-  resolutor con política (cuánto guardar, a quién preguntar); si luego varios
-  programas necesitan una caché común, será un servicio aparte.
+- **Caché con TTL** (positiva hasta el menor TTL, tope de un día; negativa según el
+  SOA, tope de una hora) en dos niveles: la de cada `Resolutor` y la
+  **compartida entre procesos que vive en el servicio `red`**
+  (`CACHE_DNS_BUSCAR`, `CACHE_DNS_GUARDAR`, `CACHE_DNS_LIMPIAR`). El servicio no
+  resuelve nada ni decide a quién preguntar: solo guarda, con su vida restante, lo
+  que los resolutores encontraron (hasta 512 entradas; una entrada con vida 0 se
+  borra). Cada `Resolutor` mira primero la suya y después la compartida.
 - No hace EDNS0, DNSSEC ni búsqueda por dominios.
 
 ### Manejador del Ethernet (`rtl8168.rs`)
@@ -452,6 +582,11 @@ reanudar.
   se desconecta y se conecta el cable. Lo que pasa queda en el diario de la
   interfaz (`DETALLE`); volver a tomar el chip, y cualquier fallo, además
   completo en pantalla.
+- Con el chip intacto y el enlace sin caer, la red pudo haber cambiado igual:
+  IPv6 vuelve a pedir anuncios de router, deja los vecinos por comprobar, repite
+  los informes MLD y, si había DHCPv6, confirma sus direcciones (`CONFIRM`; si
+  el servidor dice que ya no están en el enlace, empieza de nuevo). Si el enlace
+  cayó, `cambio_enlace` rehace todo al volver.
 - Si el chip no responde al reanudar (lecturas de todo unos) o no se puede
   volver a tomar, el servicio suelta el manejador y vuelve a pedir el aparato al
   administrador cada 2 s, como cuando un aparato se retira.
@@ -460,15 +595,18 @@ reanudar.
 **Lo que no hace, a propósito:** ahorro de energía (ASPM, EEE), parches del PHY
 que Linux carga como firmware, las ventanas ERI/OCP de las versiones G y H,
 sumas de comprobación por hardware, VLAN, tramas grandes (jumbo),
-Wake-on-LAN. Recibe y envía tramas de hasta 1514 bytes.
+Wake-on-LAN. Recibe y envía tramas de hasta 1514 bytes. Acepta multidifusión
+(`AcceptMulticast` y `MAR0` y `MAR4` abiertos: lo necesita IPv6) y filtra en el
+servicio por grupos unidos.
 
 ### Lo que la pila no hace
-IPv6 (las direcciones de los dos tipos ya existen en el motor y en el
-protocolo, pero no se habla IPv6), ICMP «puerto inalcanzable» al recibir un
-datagrama sin socket, detección de dirección repetida por ARP, y en TCP: TLP y
-RACK, ECN, TCP Fast Open, descubrimiento del MTU sin ICMP (PLPMTUD), datos
-urgentes, Eifel, ajuste automático de los búferes y pacing. La caché DNS no se
-comparte entre procesos y no hay EDNS0.
+No es un router: no reenvía paquetes ni envía anuncios de router. No tiene
+detección de dirección repetida por ARP en IPv4. IPv6: sin cabecera de
+enrutamiento, AH ni ESP, sin jumbogramas, sin DAD optimista, sin delegación de
+prefijos ni `Rapid Commit` de DHCPv6, sin lista de búsqueda de DNS (DNSSL), sin
+NAT64. En TCP: TCP Fast Open, datos urgentes, Eifel, ajuste automático de los
+búferes y pacing. DNS sin EDNS0 ni DNSSEC. La conexión a un nombre con dos
+familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
 
 ## Se toca libremente
 - Los textos de los diarios y de los fallos.
@@ -482,7 +620,7 @@ comparte entre procesos y no hay EDNS0.
 - `protocolo.rs` (formas, operaciones, motivos): ver la zona protegida.
 - `servicio.rs#grupo_seguro`: ver la zona protegida.
 - `rtl8168.rs#anillos`: ver la zona protegida.
-- `pila.rs#dhcp`: ver la zona protegida.
+- `pila.rs#dhcp` y `nd6.rs#dad`: ver las zonas protegidas.
 - `tcp/entrada.rs#validacion`, `tcp_servicio.rs#cookies` y `protocolo.rs#tcp`:
   ver las zonas protegidas.
 - **Toda la aritmética de números de secuencia, de tiempos y de tamaños en
@@ -534,8 +672,18 @@ comparte entre procesos y no hay EDNS0.
   rendimiento por el bucle (256 paquetes por vuelta), no se ha visto.
 - **El bucle se atiende por vueltas.** Un envío grande por el bucle se
   reparte en vueltas de 256 paquetes; no hay prioridad entre clientes.
-- **El error de una conexión TCP no se ve al enviar**, solo al recibir o al
-  pedir el estado.
+- **IPv6 no se ha visto con un router de verdad.** Las pruebas hacen de router,
+  de vecinos y de servidor DHCPv6; la red de César no se ha probado con anuncios
+  reales, conmutadores con vigilancia de MLD ni DHCPv6. Si la Ethernet no ve
+  anuncios, IPv6 queda con la dirección de enlace local y el `DETALLE` lo dice.
+- **El secreto de los identificadores de IPv6 se pierde al apagar**: la dirección
+  de enlace local y las estables cambian de un arranque a otro hasta que haya
+  almacenamiento propio.
+- **El MTU que aprendió el sondeo limita a las conexiones nuevas** al mismo destino
+  (su techo es lo que se recuerda) hasta que vence la vigencia de 10 minutos.
+- **Una prueba de `inicio` puede ser el único testigo**: las pruebas de IPv6,
+  RACK, TLP, ECN y PLPMTUD solo se han compilado, no ejecutado, en la pasada que
+  las escribió.
 - **Las cookies SYN no llevan la escala de ventana si el cliente no ofrece
   marcas de tiempo**: esas conexiones salen con escala 0 o no se aceptan.
 - **Un solo bucle atiende todos los sockets TCP.** Una conexión que no se lee ni
@@ -606,6 +754,37 @@ Lanza el servicio con la conexión al administrador, y:
   identificador y los desplazamientos 0, 1480, 2960; un datagrama de 4000
   llegado desordenado se reensambla; uno con un fragmento repetido llega una
   sola vez; y uno con un solapamiento de contenido distinto no llega;
+- **TCP con RACK, TLP, ECN y sondeo del MTU** (`tcp_extras`): la sonda de cola
+  antes del RTO, un hueco que se llena sin retransmitir, un segmento perdido con
+  dos confirmados encima retransmitido tras la ventana de reordenamiento y la
+  retransmisión perdida otra vez; la negociación de ECN y la reducción de la
+  ventana una vez por ventana con CWR en el dato siguiente; ECT(0) en datos nuevos y
+  CE → ECE por la cabecera IP; y un MTU que se aprende sin ICMP (bajar al piso y
+  subir por bisección);
+- **IPv6** (`ipv6`): `::1` (UDP con 60 000 bytes, un socket de las dos familias,
+  familias incompatibles rechazadas, ping, TCP con 1 MiB y 512 KiB comprobados,
+  un puerto de las dos familias por `127.0.0.1`, `::1` y `::ffff:127.0.0.1`,
+  puerto cerrado, «puerto inalcanzable» en las dos familias); una interfaz
+  externa que hace de enlace IPv6: la sonda de DAD desde `::` al grupo de nodo
+  solicitado con límite 255, el informe MLDv2 con alerta de router, la solicitud
+  de router, una dirección repetida hasta que IPv6 se apaga, y SLAAC con un
+  anuncio (direcciones estable y temporal con su DAD, rutas, DNS, MTU, límite
+  de saltos y un anuncio falso ignorado); ping a la puerta, a un destino remoto
+  con la temporal, a un vecino (solicitud y anuncio), a uno ausente (tres
+  solicitudes) y una redirección; eco de 1500 bytes en dos fragmentos justos al
+  MTU, respuesta desordenada reensamblada, «paquete demasiado grande» que baja
+  el MTU sin pasar de 1280, extensiones atravesadas y los dos «problema de
+  parámetro» con su puntero; UDP por la red (origen, origen ajeno, «puerto
+  inalcanzable» recibido y enviado con su límite); TCP por la red (MSS por el
+  MTU del anuncio, MTU por ICMP, RST, pasiva, puerto cerrado, inalcanzable);
+  DNS por IPv6 con la caché compartida y la conexión a un nombre con dos
+  familias que pasa de IPv6 a IPv4 a los 3 s; configuración (orden de RFC 6724,
+  dirección fija, privacidad, apagar y encender); el enlace que cae y vuelve; y
+  DHCPv6 completo con `RELEASE` y `DECLINE`;
+- **IPv6 en la red real**, con enlace en la Ethernet: la dirección de enlace local
+  con su DAD, un anuncio de router, la dirección global por SLAAC, la puerta de
+  enlace IPv6 y el ping a ella, y un AAAA por el DNS que haya; si no hay
+  Ethernet, enlace o un router que anuncie IPv6, se muestra como no soportada;
 - **red real**, con enlace y dirección en la Ethernet: una consulta DNS por UDP
   al servidor que dio DHCP (y la segunda desde la caché, y un nombre que no
   existe) y una conexión TCP a su puerto 53 con una consulta por TCP; si no hay

@@ -1,6 +1,7 @@
 //! El servicio `red`: estado, bucle de eventos, conexiones con sus clientes y
-//! las operaciones del protocolo. La pila (ARP, IPv4, ICMP, UDP, DHCP, rutas)
-//! está en `pila.rs` y TCP en `tcp_servicio.rs`, que agregan más funciones a
+//! las operaciones del protocolo. La pila IPv4 (ARP, IPv4, ICMP, UDP, DHCP,
+//! rutas) está en `pila.rs`, la de IPv6 en `pila6.rs` (con `nd6.rs` y
+//! `dhcp6_cliente.rs`) y TCP en `tcp_servicio.rs`, que agregan más funciones a
 //! `Servicio`.
 //!
 //! Un solo hilo. Todo lo que pasa llega por un puerto con una clave que dice
@@ -28,15 +29,16 @@ use nv::tiempo::monotonico;
 use nv::{Canal, Error, Manija, Puerto, eprintln};
 
 use red::protocolo::{
-    CabeceraDatagrama, CabeceraTrama, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar, EntradaDns, EntradaRuta,
-    EventoRed, InfoInterfaz, MAX_CARGA_UDP, MAX_ENTRADAS_RESPUESTA, MAX_INTERFACES, Peticion, Respuesta, configuracion,
-    error_de_motivo, estado_dhcp, evento, motivo, operacion, tipo_datagrama, tipo_interfaz, tipo_trama,
+    CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTrama, CuerpoCacheDns, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar,
+    DireccionSocket, EntradaDns, EntradaRuta, EventoRed, InfoInterfaz, MAX_CARGA_UDP, MAX_ENTRADAS_RESPUESTA, MAX_INTERFACES, Peticion,
+    Respuesta, configuracion, error_de_motivo, estado_dhcp, evento, familia, motivo, operacion, tipo_datagrama, tipo_interfaz, tipo_trama,
 };
 use red::rtl8168::{self, EstadoEnlace, Rtl8168};
-use red::trama::{Ip4, Mac, MensajeDhcp};
+use red::trama::{DirIp, Ip4, Mac, MensajeDhcp};
 
 use crate::fragmentos::Reensamblador;
-use crate::tcp_servicio::TablaTcp;
+use crate::pila6::{EntradaMtu6, Estado6};
+use crate::tcp_servicio::{Cubeta, TablaTcp};
 
 /// Claves del puerto: la clase en los bits altos y el id en los bajos.
 pub const BASE_CONEXION: u64 = 0;
@@ -181,6 +183,8 @@ pub struct Interfaz {
     pub controlador: &'static str,
     pub chip: String,
     pub diario: Vec<String>,
+    /// Todo lo de IPv6 de la interfaz (direcciones, vecinos, routers, DHCPv6, MLD).
+    pub v6: Estado6,
     /// Nombre del aparato en el administrador (de las integradas).
     pub aparato: Option<String>,
     /// `true` mientras se reintenta tomar el aparato.
@@ -207,6 +211,12 @@ pub struct SocketUdp {
     pub interfaz: u32,
     /// Conexión que lo abrió.
     pub conexion: u64,
+    /// `familia::IPV4`, `familia::IPV6` o 0 (las dos).
+    pub familia: u16,
+    /// El canal habla con `CabeceraDatagramaIp` (abierto con `ABRIR_UDP_IP`).
+    pub ampliado: bool,
+    /// A dónde envió hace poco (para creerle a un ICMP de error solo si cita algo de esto).
+    pub ultimos: Vec<(DirIp, u16)>,
 }
 
 /// Un ping esperando su eco.
@@ -214,12 +224,27 @@ pub struct PingPendiente {
     pub id: u32,
     pub conexion: u64,
     pub peticion: u32,
-    pub destino: Ip4,
+    pub destino: DirIp,
     pub identificador: u16,
     pub secuencia: u16,
     pub enviado: i64,
     pub limite: i64,
+    /// Se pidió con `PING_IP`: la respuesta trae de quién vino.
+    pub ampliado: bool,
 }
+
+/// Una entrada de la caché de DNS compartida entre los procesos.
+pub struct EntradaCacheDns {
+    pub nombre: String,
+    pub tipo: u32,
+    pub valor: Vec<u8>,
+    pub expira: i64,
+}
+
+/// Entradas de la caché de DNS, bytes de un valor y vida más larga que se acepta.
+pub const MAX_CACHE_DNS: usize = 512;
+pub const MAX_VALOR_CACHE_DNS: usize = 2048;
+pub const MAX_VIDA_CACHE_DNS_S: u32 = 86_400;
 
 pub struct Conexion {
     pub clave: u64,
@@ -287,6 +312,15 @@ pub struct Servicio {
     pub reensamblador: Reensamblador,
     /// Lo que se sabe del MTU de los caminos (ICMP «fragmentación necesaria»).
     pub mtu_caminos: Vec<EntradaMtu>,
+    /// Lo mismo para IPv6 («paquete demasiado grande»).
+    pub mtu_caminos6: Vec<EntradaMtu6>,
+    /// Límite de los errores ICMPv6 y de los ICMP «puerto inalcanzable» que se mandan.
+    pub limite_icmp6: Cubeta,
+    pub limite_icmp4: Cubeta,
+    /// Secreto de los identificadores opacos de IPv6 (RFC 7217); dura lo que el arranque.
+    pub secreto6: [u8; 16],
+    /// La caché de DNS que comparten los clientes.
+    pub cache_dns: Vec<EntradaCacheDns>,
     /// Todo lo de TCP: conexiones, puertos que escuchan, secretos y límites.
     pub tcp: TablaTcp,
     pub proximo_sondeo: i64,
@@ -346,10 +380,16 @@ impl Servicio {
             bucle_bytes: 0,
             reensamblador: Reensamblador::nuevo(),
             mtu_caminos: Vec::new(),
+            mtu_caminos6: Vec::new(),
+            limite_icmp6: Servicio::limitador_icmp6(),
+            limite_icmp4: Cubeta::nueva(100, 50),
+            secreto6: [0; 16],
+            cache_dns: Vec::new(),
             tcp: TablaTcp::nueva(ahora),
             proximo_sondeo: ahora + PERIODO_SONDEO,
             diario: Vec::new(),
         };
+        s.secreto6 = s.tcp.azar.clave();
         s.agregar_conexion(canal).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         // Las conexiones que el anfitrión le da de otros manejadores de su
         // proceso (por ejemplo `usb`) son clientes como cualquier otro.
@@ -420,6 +460,7 @@ impl Servicio {
             controlador,
             chip,
             diario: Vec::new(),
+            v6: Estado6::nuevo(self.secreto6),
             aparato: None,
             reintentar: false,
             proximo_reintento: 0,
@@ -692,8 +733,15 @@ impl Servicio {
                             Medio::Integrada(r) => r.revisar_enlace(),
                             _ => None,
                         };
+                        let hubo_cambio = cambio.is_some();
                         if let Some(e) = cambio {
                             self.cambio_enlace(idx, e);
+                        }
+                        // Si el enlace no cayó mientras dormía, la red pudo haber cambiado
+                        // igual: IPv6 pide anuncios de router otra vez y confirma lo que tenía.
+                        // (Si cayó, `cambio_enlace` ya rehízo la configuración al volver.)
+                        if !r.retomado && !hubo_cambio {
+                            self.v6_revalidar(idx);
                         }
                     }
                 }
@@ -824,13 +872,31 @@ impl Servicio {
             let leido = self.sockets[pos].canal.leer();
             match leido {
                 Ok(m) => {
+                    if self.sockets[pos].ampliado {
+                        let Ok(cab) = leer::<CabeceraDatagramaIp>(&m.datos) else { continue };
+                        if cab.tipo != tipo_datagrama::ENVIAR {
+                            continue;
+                        }
+                        let datos = &m.datos[size_of::<CabeceraDatagramaIp>()..];
+                        let Some(destino) = cab.remoto.dir_ip() else {
+                            self.error_socket(id, motivo::FAMILIA_NO_SOPORTADA, DirIp::V4([0; 4]), cab.remoto.puerto);
+                            continue;
+                        };
+                        let local = cab.local.dir_ip();
+                        if let Err(motivo) =
+                            self.enviar_udp_ip(id, u32::from(cab.interfaz), destino, cab.remoto.ambito, cab.remoto.puerto, local, datos)
+                        {
+                            self.error_socket(id, motivo, destino, cab.remoto.puerto);
+                        }
+                        continue;
+                    }
                     let Ok(cab) = leer::<CabeceraDatagrama>(&m.datos) else { continue };
                     if cab.tipo != tipo_datagrama::ENVIAR {
                         continue;
                     }
                     let datos = &m.datos[size_of::<CabeceraDatagrama>()..];
-                    if let Err(motivo) = self.enviar_udp(id, u32::from(cab.interfaz), cab.direccion, cab.puerto, datos) {
-                        self.error_socket(id, motivo, cab.direccion, cab.puerto);
+                    if let Err(motivo) = self.enviar_udp_ip(id, u32::from(cab.interfaz), DirIp::V4(cab.direccion), 0, cab.puerto, None, datos) {
+                        self.error_socket(id, motivo, DirIp::V4(cab.direccion), cab.puerto);
                     }
                 }
                 Err(Error::DebeEsperar) => return,
@@ -853,8 +919,21 @@ impl Servicio {
 
     /// Le avisa a un socket que no se pudo enviar algo. Si su canal no recibe
     /// el aviso (cola llena o cerrado), el aviso se pierde.
-    pub fn error_socket(&mut self, id: u32, motivo: u32, direccion: Ip4, puerto: u16) {
+    pub fn error_socket(&mut self, id: u32, motivo: u32, direccion: DirIp, puerto: u16) {
         let Some(s) = self.sockets.iter().find(|s| s.id == id) else { return };
+        if s.ampliado {
+            let cab = CabeceraDatagramaIp {
+                tipo: tipo_datagrama::ERROR,
+                interfaz: 0,
+                valor: motivo,
+                remoto: DireccionSocket::de_dir(direccion, puerto, 0),
+                local: DireccionSocket::ninguna(),
+            };
+            let _ = s.canal.escribir(bytes_de(&cab));
+            return;
+        }
+        // Un socket de la cabecera de siempre solo sabe de direcciones IPv4.
+        let direccion = direccion.v4().unwrap_or([0; 4]);
         let cab = CabeceraDatagrama { tipo: tipo_datagrama::ERROR, puerto, direccion, valor: motivo, ..CabeceraDatagrama::default() };
         let _ = s.canal.escribir(bytes_de(&cab));
     }
@@ -916,6 +995,19 @@ impl Servicio {
             operacion::ESTADO_TCP => self.op_estado_tcp(clave, cabecera.socket),
             operacion::OPCION_TCP => self.op_opcion_tcp(clave, cabecera.socket, &p),
             operacion::CERRAR_TCP => self.op_cerrar_tcp(clave, cabecera.socket),
+            operacion::ABRIR_UDP_IP => self.op_abrir_udp_ip(clave, cabecera.interfaz, cabecera.valor, &p),
+            operacion::PING_IP => self.op_ping_ip(clave, id, cabecera.interfaz, &p),
+            operacion::DIRECCIONES6 => self.op_direcciones6(cabecera.interfaz),
+            operacion::RUTAS6 => self.op_rutas6(),
+            operacion::DNS_IP => self.op_dns_ip(),
+            operacion::CONFIG6 => self.op_config6(cabecera.interfaz, &p),
+            operacion::CACHE_DNS_BUSCAR => self.op_cache_dns_buscar(cabecera.valor, &p),
+            operacion::CACHE_DNS_GUARDAR => self.op_cache_dns_guardar(cabecera.valor, &p),
+            operacion::CACHE_DNS_LIMPIAR => {
+                self.cache_dns.clear();
+                Ok(Some(Salida::default()))
+            }
+            operacion::ORDENAR_DIRECCIONES => self.op_ordenar(cabecera.valor, &p),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         };
         match resultado {
@@ -996,6 +1088,11 @@ impl Servicio {
     }
 
     fn op_abrir_udp(&mut self, conexion: u64, interfaz: u32, puerto: u32) -> Resultado {
+        self.abrir_udp(conexion, interfaz, puerto, familia::IPV4, false)
+    }
+
+    /// Abre un socket UDP de la familia dada (0 = las dos) y devuelve su canal.
+    pub fn abrir_udp(&mut self, conexion: u64, interfaz: u32, puerto: u32, fam: u16, ampliado: bool) -> Resultado {
         if puerto > 65535 {
             return Err(Fallo::Sistema(Error::ArgumentoInvalido));
         }
@@ -1006,10 +1103,10 @@ impl Servicio {
             return Err(Fallo::Motivo(motivo::LIMITE));
         }
         let puerto = if puerto == 0 {
-            self.puerto_efimero().ok_or(Fallo::Motivo(motivo::LIMITE))?
+            self.puerto_efimero(fam).ok_or(Fallo::Motivo(motivo::LIMITE))?
         } else {
             let p = puerto as u16;
-            if self.sockets.iter().any(|s| s.puerto == p) {
+            if self.puerto_udp_ocupado(p, fam) {
                 return Err(Fallo::Motivo(motivo::PUERTO_OCUPADO));
             }
             p
@@ -1018,7 +1115,7 @@ impl Servicio {
         let id = self.siguiente_socket;
         self.siguiente_socket += 1;
         self.puerto.observar(&nuestro, BASE_SOCKET + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
-        self.sockets.push(SocketUdp { id, canal: nuestro, puerto, interfaz, conexion });
+        self.sockets.push(SocketUdp { id, canal: nuestro, puerto, interfaz, conexion, familia: fam, ampliado, ultimos: Vec::new() });
         Ok(Some(Salida {
             respuesta: Respuesta { a: u64::from(id), b: u64::from(puerto), ..Respuesta::default() },
             cuerpo: Vec::new(),
@@ -1028,14 +1125,19 @@ impl Servicio {
 
     /// Un puerto UDP libre del rango efímero, elegido al azar (que no se pueda
     /// adivinar el puerto de origen de una consulta es parte de la defensa de DNS).
-    fn puerto_efimero(&mut self) -> Option<u16> {
+    fn puerto_efimero(&mut self, fam: u16) -> Option<u16> {
         for _ in 0..16384 {
             let p = 49152 + (self.tcp.azar.u32() % 16384) as u16;
-            if !self.sockets.iter().any(|s| s.puerto == p) {
+            if !self.puerto_udp_ocupado(p, fam) {
                 return Some(p);
             }
         }
         None
+    }
+
+    /// Dos sockets chocan en un puerto si sus familias se tocan (las dos choca con todo).
+    fn puerto_udp_ocupado(&self, puerto: u16, fam: u16) -> bool {
+        self.sockets.iter().any(|s| s.puerto == puerto && (s.familia == 0 || fam == 0 || s.familia == fam))
     }
 
     fn op_enviar_udp(&mut self, conexion: u64, socket: u32, p: &PeticionCanal) -> Resultado {
@@ -1046,7 +1148,7 @@ impl Servicio {
         }
         let desde = size_of::<Peticion>() + size_of::<CuerpoEnviar>();
         let datos = p.datos.get(desde..).unwrap_or(&[]);
-        self.enviar_udp(socket, 0, cuerpo.direccion, cuerpo.puerto, datos).map_err(Fallo::Motivo)?;
+        self.enviar_udp_ip(socket, 0, DirIp::V4(cuerpo.direccion), 0, cuerpo.puerto, None, datos).map_err(Fallo::Motivo)?;
         Ok(Some(Salida::default()))
     }
 
@@ -1077,11 +1179,12 @@ impl Servicio {
             id,
             conexion,
             peticion,
-            destino: cuerpo.direccion,
+            destino: DirIp::V4(cuerpo.direccion),
             identificador: cuerpo.identificador,
             secuencia: cuerpo.secuencia,
             enviado: ahora,
             limite: ahora + plazo,
+            ampliado: false,
         });
         Ok(None)
     }
@@ -1152,6 +1255,48 @@ impl Servicio {
         Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
     }
 
+    /// `CACHE_DNS_BUSCAR`: el nombre va tras la cabecera de la petición.
+    fn op_cache_dns_buscar(&mut self, tipo: u32, p: &PeticionCanal) -> Resultado {
+        let desde = size_of::<Peticion>();
+        let nombre = core::str::from_utf8(p.datos.get(desde..).unwrap_or(&[])).map_err(|_| Fallo::Sistema(Error::FormatoInvalido))?;
+        let ahora = monotonico();
+        self.cache_dns.retain(|e| e.expira > ahora);
+        match self.cache_dns.iter().find(|e| e.tipo == tipo && e.nombre == nombre) {
+            Some(e) => {
+                let respuesta = Respuesta { cantidad: 1, a: ((e.expira - ahora).max(0) / SEGUNDO) as u64, ..Respuesta::default() };
+                Ok(Some(Salida { respuesta, cuerpo: e.valor.clone(), manijas: Vec::new() }))
+            }
+            None => Ok(Some(Salida::default())),
+        }
+    }
+
+    /// `CACHE_DNS_GUARDAR`: `CuerpoCacheDns`, el nombre y el valor.
+    fn op_cache_dns_guardar(&mut self, tipo: u32, p: &PeticionCanal) -> Resultado {
+        let c: CuerpoCacheDns = cuerpo_de(p)?;
+        let desde = size_of::<Peticion>() + size_of::<CuerpoCacheDns>();
+        let largo = c.largo_nombre as usize;
+        let resto = p.datos.get(desde..).unwrap_or(&[]);
+        if largo == 0 || largo > 255 || resto.len() < largo || resto.len() - largo > MAX_VALOR_CACHE_DNS {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        let nombre = core::str::from_utf8(&resto[..largo]).map_err(|_| Fallo::Sistema(Error::FormatoInvalido))?;
+        let valor = resto[largo..].to_vec();
+        let ahora = monotonico();
+        self.cache_dns.retain(|e| e.expira > ahora && !(e.tipo == tipo && e.nombre == nombre));
+        if c.vida_s == 0 {
+            return Ok(Some(Salida::default()));
+        }
+        if self.cache_dns.len() >= MAX_CACHE_DNS {
+            // La que vence antes se va.
+            if let Some(k) = self.cache_dns.iter().enumerate().min_by_key(|(_, e)| e.expira).map(|(k, _)| k) {
+                self.cache_dns.remove(k);
+            }
+        }
+        let vida = i64::from(c.vida_s.min(MAX_VIDA_CACHE_DNS_S)) * SEGUNDO;
+        self.cache_dns.push(EntradaCacheDns { nombre: String::from(nombre), tipo, valor, expira: ahora + vida });
+        Ok(Some(Salida::default()))
+    }
+
     fn op_suscribir(&mut self, manijas: Vec<ManijaRecibida>) -> Resultado {
         let canal = canal_recibido(manijas)?;
         self.suscriptores.push(canal);
@@ -1182,6 +1327,14 @@ impl Servicio {
                 self.suscriptores.len()
             ));
             t.push_str(&self.detalle_tcp());
+            t.push_str(&format!(
+                "IPv6: reensamblado {} en curso, {} armados, {} descartados; MTU de caminos {}; caché DNS {} entradas\n",
+                self.reensamblador.en_curso(),
+                self.reensamblador.armados,
+                self.reensamblador.descartados,
+                self.mtu_caminos6.len(),
+                self.cache_dns.len()
+            ));
             match &self.energia {
                 Some(o) => {
                     let e = o.informe();
@@ -1199,6 +1352,7 @@ impl Servicio {
         } else {
             let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
             t = detalle_de(&self.interfaces[idx], ahora);
+            t.push_str(&self.detalle6(idx));
         }
         if t.len() > MAX_DETALLE {
             let mut corte = MAX_DETALLE;
@@ -1267,6 +1421,9 @@ pub fn info_de(i: &Interfaz, ahora: i64) -> InfoInterfaz {
         bytes_tx: i.est.tx_bytes,
         errores_tx: i.est.errores_tx,
         descartadas: i.est.descartadas,
+        flags6: Servicio::banderas6(i),
+        direcciones6: i.v6.dirs.len() as u16,
+        routers6: i.v6.routers.iter().filter(|r| r.vence > ahora).count().min(255) as u8,
         ..InfoInterfaz::default()
     };
     fijar_texto(&mut info.nombre, &i.nombre);

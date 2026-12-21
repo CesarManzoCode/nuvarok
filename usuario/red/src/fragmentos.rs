@@ -1,5 +1,7 @@
-//! Reensamblado de datagramas IPv4 fragmentados (RFC 791 y 815), con los
-//! límites que exige no regalarle memoria a quien manda fragmentos:
+//! Reensamblado de datagramas fragmentados de IPv4 (RFC 791 y 815) y de IPv6
+//! (RFC 8200 4.5), con los límites que exige no regalarle memoria a quien manda
+//! fragmentos. Las dos familias comparten la tabla y sus límites; solo cambian
+//! la clave (IPv6 identifica con 32 bits) y el largo máximo de lo reensamblado:
 //!
 //! - **Pocos datagramas a la vez** (`MAX_DATAGRAMAS`) y pocos por origen
 //!   (`MAX_POR_ORIGEN`): un origen que llena la tabla solo desaloja lo suyo.
@@ -12,7 +14,7 @@
 //! - **Fragmentos mal hechos**: uno que no es el último y no mide un múltiplo
 //!   de 8 (o mide menos de 8) invalida todo el datagrama; dos «último» que no
 //!   coinciden en el largo total, también.
-//! - **Solapamientos** (RFC 5722, 1858 y 3128): dos fragmentos que se pisan con
+//! - **Solapamientos** (RFC 5722 para IPv6, 1858 y 3128 para IPv4): dos fragmentos que se pisan con
 //!   contenido distinto invalidan todo el datagrama y se anota para no volver a
 //!   armarlo con lo que siga llegando; un fragmento idéntico a uno que ya está
 //!   (un duplicado) se ignora.
@@ -21,7 +23,6 @@
 
 use alloc::vec::Vec;
 
-use crate::trama::Ip4;
 
 /// Datagramas en reensamblado a la vez.
 pub const MAX_DATAGRAMAS: usize = 32;
@@ -35,16 +36,45 @@ pub const MAX_FRAGMENTOS: usize = 256;
 pub const PLAZO_NS: i64 = 30 * 1_000_000_000;
 /// La carga de un datagrama IPv4 no pasa de esto.
 pub const MAX_CARGA: usize = 65535 - 20;
+/// Lo reensamblado de un datagrama IPv6 (la parte fragmentable) no pasa de esto:
+/// el largo de carga es de 16 bits y la cabecera de fragmento ocupa 8.
+pub const MAX_CARGA6: usize = 65535 - 8;
 /// Cuántos datagramas invalidados se recuerdan (para no rearmarlos con lo que siga llegando).
 const MAX_INVALIDOS: usize = 16;
 
 /// Lo que identifica a un datagrama: origen, destino, protocolo e identificación.
+/// Una dirección IPv4 va en los primeros 4 bytes; `v6` dice de qué familia es.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clave {
-    pub origen: Ip4,
-    pub destino: Ip4,
+    pub origen: [u8; 16],
+    pub destino: [u8; 16],
     pub protocolo: u8,
-    pub identificacion: u16,
+    pub identificacion: u32,
+    pub v6: bool,
+}
+
+impl Clave {
+    /// La clave de un datagrama IPv4.
+    pub fn v4(origen: [u8; 4], destino: [u8; 4], protocolo: u8, identificacion: u16) -> Clave {
+        let mut o = [0u8; 16];
+        let mut d = [0u8; 16];
+        o[..4].copy_from_slice(&origen);
+        d[..4].copy_from_slice(&destino);
+        Clave { origen: o, destino: d, protocolo, identificacion: u32::from(identificacion), v6: false }
+    }
+
+    fn max_carga(&self) -> usize {
+        if self.v6 { MAX_CARGA6 } else { MAX_CARGA }
+    }
+}
+
+/// Un datagrama IPv6 que venció sin completarse pero del que llegó el primer
+/// fragmento: se contesta «tiempo excedido en el reensamblado» (RFC 8200 4.5).
+#[derive(Debug)]
+pub struct Vencido6 {
+    pub clave: Clave,
+    /// Lo que trajo el primer fragmento (lo fragmentable desde su inicio).
+    pub primer_fragmento: Vec<u8>,
 }
 
 /// El resultado de agregar un fragmento.
@@ -78,6 +108,9 @@ pub struct Reensamblador {
     pub descartados: u32,
     /// Cuántos se armaron completos.
     pub armados: u32,
+    /// Los IPv6 vencidos con su primer fragmento, a la espera de que la pila
+    /// conteste (`tomar_vencidos6`).
+    vencidos6: Vec<Vencido6>,
 }
 
 impl Reensamblador {
@@ -119,7 +152,7 @@ impl Reensamblador {
             return Resultado::Descartado("fragmento intermedio cuyo largo no es múltiplo de 8");
         }
         let fin = desplazamiento + carga.len();
-        if fin > MAX_CARGA {
+        if fin > clave.max_carga() {
             return Resultado::Descartado("fragmento que pasa de 65535 bytes con la cabecera");
         }
         if self.invalidos.iter().any(|(c, _)| *c == clave) {
@@ -227,6 +260,13 @@ impl Reensamblador {
         let mut k = 0;
         while k < self.datagramas.len() {
             if ahora - self.datagramas[k].llegada >= PLAZO_NS {
+                let d = &self.datagramas[k];
+                if d.clave.v6 && self.vencidos6.len() < 16 {
+                    if let Some((0, primero)) = d.partes.first() {
+                        let v = Vencido6 { clave: d.clave, primer_fragmento: primero.clone() };
+                        self.vencidos6.push(v);
+                    }
+                }
                 self.quitar(k);
             } else {
                 k += 1;
@@ -236,6 +276,11 @@ impl Reensamblador {
         let tirados = antes - self.datagramas.len();
         self.descartados += tirados as u32;
         tirados
+    }
+
+    /// Los datagramas IPv6 que vencieron con su primer fragmento (se vacía).
+    pub fn tomar_vencidos6(&mut self) -> Vec<Vencido6> {
+        core::mem::take(&mut self.vencidos6)
     }
 
     /// El instante en que vence el datagrama más viejo (`None` si no hay).
