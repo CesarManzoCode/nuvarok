@@ -12,8 +12,10 @@
 #                             cargador dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
+#   \NUVAROK\PROGRAMAS\EXT*.IMG imágenes ext4, ext3 y ext4 con diario pendiente
+#                             de prueba, que inicio monta sobre un disco en memoria
 #
-# Solo usa herramientas del sistema anfitrión: cargo, sfdisk y mtools.
+# Solo usa herramientas del sistema anfitrión: cargo, sfdisk, mtools y e2fsprogs.
 set -euo pipefail
 
 raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -95,6 +97,84 @@ imagen_fat fat12.img 1 4 PRUEBA12
 imagen_fat fat16.img 8 2 PRUEBA16
 imagen_fat fat32.img 34 1 PRUEBA32 -F
 
+echo "== imágenes ext2/ext3/ext4 de prueba"
+# Volúmenes pequeños con archivos conocidos para la prueba de usuario/ext4 en
+# inicio. Viajan como archivos del paquete de arranque; nunca son un disco.
+#   EXT4.IMG   ext4 como lo deja mkfs.ext4 hoy (extents, metadata_csum, 64 bits,
+#              flex_bg, orphan_file, diario), con un archivo grande, uno con
+#              huecos (árbol de extents de dos niveles), un directorio con 200
+#              entradas indexado por hash (htree), enlaces simbólicos corto y
+#              largo, un enlace duro y dos atributos extendidos.
+#   EXT3.IMG   ext3 con nodos de 128 bytes y mapa de bloques clásico, con un
+#              archivo con huecos que llega al triple indirecto.
+#   EXT4J.IMG  ext4 con un diario con tres transacciones pendientes (una con
+#              un bloque que otra revoca), hechas con debugfs.
+ext_dir="target/ext4-prueba"
+rm -rf "$ext_dir"
+mkdir -p "$ext_dir/c4/docs" "$ext_dir/c4/sub/vacio" "$ext_dir/c3/sub" "$ext_dir/cj"
+# isla <archivo> <desplazamiento> <texto>: escribe el texto sin tocar lo demás.
+isla() { printf '%s' "$3" | dd of="$1" bs=1 seek="$2" conv=notrunc status=none; }
+
+c4="$ext_dir/c4"
+printf 'Nuvarok: volumen ext4 de prueba.\n' > "$c4/leeme.txt"
+seq -f "linea %05g" 0 1999 > "$c4/lineas.txt"
+seq -f "bloque grande %07g" 0 60000 > "$c4/grande.bin"
+: > "$c4/vacio.dat"
+for i in $(seq 1 200); do
+    printf 'archivo numero %d\n' "$i" > "$c4/docs/archivo-con-nombre-bastante-largo-numero-$i.txt"
+done
+ln -s leeme.txt "$c4/corto"
+largo_destino=""
+for i in $(seq 1 30); do largo_destino="${largo_destino}sub/"; done
+ln -s "${largo_destino}destino-muy-lejano.txt" "$c4/largo"
+ln "$c4/leeme.txt" "$c4/duro.txt"
+: > "$c4/disperso.dat"
+for i in $(seq 0 399); do isla "$c4/disperso.dat" $((i * 3072)) "$(printf 'isla %04d' "$i")"; done
+truncate -s 1300000 "$c4/disperso.dat"
+head -c 300 /dev/zero | tr '\0' 'x' > "$ext_dir/valor-grande.bin"
+mke2fs -q -t ext4 -b 1024 -g 2048 -L NUVAROK -E root_owner=0:0 -d "$c4" "$ext_dir/ext4.img" 8M
+debugfs -w -f - "$ext_dir/ext4.img" > /dev/null <<EA
+ea_set /leeme.txt user.nuvarok valor-corto
+ea_set -f $ext_dir/valor-grande.bin /lineas.txt user.grande
+EA
+# Convierte los directorios grandes a índice por hash (htree) y comprueba el volumen.
+e2fsck -fyD "$ext_dir/ext4.img" > /dev/null || true
+e2fsck -fn "$ext_dir/ext4.img" > /dev/null
+
+c3="$ext_dir/c3"
+printf 'Nuvarok: volumen ext3 de prueba.\n' > "$c3/leeme.txt"
+printf 'dentro de una carpeta\n' > "$c3/sub/hola.txt"
+: > "$c3/disperso.dat"
+# Un bloque de 1 KiB: directos hasta 12 KiB, simple hasta 268 KiB, doble hasta
+# 64,3 MiB y después el triple indirecto.
+for desp in 0 11264 12288 274432 66000000 66560000 70000000; do
+    isla "$c3/disperso.dat" "$desp" "$(printf 'isla en %d' "$desp")"
+done
+mke2fs -q -t ext3 -b 1024 -I 128 -L NUVAROK3 -E root_owner=0:0 -d "$c3" "$ext_dir/ext3.img" 4M
+e2fsck -fn "$ext_dir/ext3.img" > /dev/null
+
+cj="$ext_dir/cj"
+printf 'Nuvarok: volumen ext4 con diario pendiente.\n' > "$cj/leeme.txt"
+printf 'otro archivo\n' > "$cj/otro.txt"
+mke2fs -q -t ext4 -b 1024 -J size=1 -L NUVAROKJ -E root_owner=0:0 -d "$cj" "$ext_dir/ext4j.img" 4M
+bloque_a=$(debugfs -R "bmap /leeme.txt 0" "$ext_dir/ext4j.img" 2> /dev/null)
+bloque_b=$(debugfs -R "bmap /otro.txt 0" "$ext_dir/ext4j.img" 2> /dev/null)
+rellenar() { printf '%s' "$1" | dd of="$2" bs=1024 count=1 conv=sync status=none; }
+{ rellenar 'Nuvarok: primera versión del diario.
+' "$ext_dir/tx1a.bin"; rellenar 'ESTO DEBE QUEDAR REVOCADO
+' "$ext_dir/tx1b.bin"; cat "$ext_dir/tx1a.bin" "$ext_dir/tx1b.bin" > "$ext_dir/tx1.bin"; }
+rellenar 'Nuvarok: contenido reproducido desde el diario.
+' "$ext_dir/tx2.bin"
+# Transacción 1: escribe los bloques de leeme.txt y otro.txt. Transacción 2:
+# revoca el de otro.txt y reescribe el de leeme.txt.
+debugfs -w -f - "$ext_dir/ext4j.img" > /dev/null <<EJ
+journal_open -c
+journal_write -b $bloque_a,$bloque_b $ext_dir/tx1.bin
+journal_write -r $bloque_b -b $bloque_a $ext_dir/tx2.bin
+journal_close
+EJ
+echo "   EXT4J: leeme.txt en el bloque $bloque_a, otro.txt en el $bloque_b"
+
 echo "== imagen"
 mkdir -p imagen
 img="imagen/nuvarok.img"
@@ -115,6 +195,9 @@ mcopy -i "$part" "$nucleo" ::/NUVAROK/NUCLEO.ELF
 mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
 for f in fat12 fat16 fat32; do
     mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
+done
+for f in ext4 ext3 ext4j; do
+    mcopy -i "$part" "$ext_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
 done
 mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
 mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF

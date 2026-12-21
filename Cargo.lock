@@ -68,6 +68,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext4"
+version = "0.1.0"
+dependencies = [
+ "comun",
+]
+
+[[package]]
 name = "fat"
 version = "0.1.0"
 dependencies = [
@@ -93,6 +100,7 @@ dependencies = [
  "comun",
  "depuracion-red",
  "disco",
+ "ext4",
  "fat",
  "hibernar",
  "politica-energia",

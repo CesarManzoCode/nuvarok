@@ -13,6 +13,7 @@ pub mod efi;
 pub mod estadisticas;
 pub mod errores;
 pub mod excepciones;
+pub mod ext4;
 pub mod fat;
 pub mod hibernacion;
 pub mod hibernar;
