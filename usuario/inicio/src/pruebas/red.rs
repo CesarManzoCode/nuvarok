@@ -16,12 +16,19 @@
 //!   REQUEST, ACK), rutas, DNS, ARP, eco en los dos sentidos, sockets UDP con
 //!   su suma de comprobación, dirección fija, caída y vuelta del enlace y
 //!   retiro de la interfaz.
+//! - **TCP** (`tcp` y `tcp_extras`): bucle local, conexiones contra el par
+//!   simulado, cookies, fragmentos, TLP, RACK, ECN y el MTU sin ICMP.
+//!
+//! - **IPv6** (`ipv6`): `::1`, enlace local con DAD y MLDv2, SLAAC, NDP, ICMPv6,
+//!   fragmentos y extensiones, UDP y TCP sobre IPv6, DNS, DHCPv6 y la red real.
 //!
 //! Nunca escribe ni lee ningún disco. Las tramas simuladas salen solo por el
 //! canal de la interfaz externa: nada de lo que se envía aquí llega a la red
 //! real.
 
+mod ipv6;
 mod tcp;
+mod tcp_extras;
 
 use alloc::format;
 use alloc::string::String;
@@ -129,10 +136,20 @@ pub fn ejecutar(
         tcp::tcp_par_activa(&p, detalle)
     });
     informe.probar_con("TCP: SYN flood con cookies, ACK falso y conexiones aceptadas", |detalle| tcp::tcp_par_pasiva(&p, detalle));
+    informe.probar_con("TCP: sonda de cola (TLP, RFC 8985): la cola perdida se repara antes del RTO", |detalle| tcp_extras::tlp(&p, detalle));
+    informe.probar_con("TCP: RACK (RFC 8985): reordenamiento sin retransmitir, pérdida con SACK encima y retransmisión perdida", |detalle| {
+        tcp_extras::rack(&p, detalle)
+    });
+    informe.probar_con("TCP: ECN (RFC 3168): ECE|CWR en el SYN, una reducción por ventana con ECE y CWR", |detalle| tcp_extras::ecn(&p, detalle));
+    informe.probar_con("TCP: ECN en la cabecera IP: ECT(0) solo en datos nuevos y CE → ECE hasta CWR", |detalle| tcp_extras::ecn_ip(&p, detalle));
+    informe.probar_con("TCP: MTU sin ICMP (PLPMTUD, RFC 4821 y 8899): agujero negro y búsqueda con sondas", |detalle| {
+        tcp_extras::mtu_sin_icmp(&p, detalle)
+    });
     informe.probar_con("IPv4: fragmentar al enviar y reensamblar al recibir (desorden, duplicado, solapamiento)", |detalle| {
         tcp::fragmentos(&p, detalle)
     });
     informe.probar_con("Red real: DNS por UDP y TCP al puerto 53 del servidor que dio el DHCP", |detalle| tcp::red_real(&p, detalle));
+    ipv6::ejecutar(informe, &p);
     informe.probar_con("Dirección fija, ping local y vuelta a DHCP", |detalle| direccion_fija(&p, detalle));
     informe.probar_con("Enlace que cae y vuelve (avisos, dirección, rutas)", |detalle| enlace_hotplug(&p, detalle));
     informe.probar("Retiro de la interfaz externa al cerrar su canal", || retiro(&mut p));
@@ -140,6 +157,11 @@ pub fn ejecutar(
 }
 
 // --- Utilidades ----------------------------------------------------------------------------------
+
+/// Si la trama Ethernet lleva IPv6 (tráfico de fondo que las pruebas de IPv4 no cuentan).
+fn es_ipv6(t: &[u8]) -> bool {
+    leer_ethernet(t).is_ok_and(|e| e.tipo == tipo_ethernet::IPV6)
+}
 
 fn falla(que: &str, e: ErrorRed) -> Falla {
     match e {
@@ -408,6 +430,10 @@ impl Par {
     fn contar_arp(&self, ip: Ip4) -> (u32, u32) {
         let (mut todas, mut arp) = (0, 0);
         while let Ok(t) = self.ext.leer_trama() {
+            // El tráfico de IPv6 de fondo (MLD, solicitudes de router, vecinos) no cuenta en estas pruebas de IPv4.
+            if es_ipv6(&t) {
+                continue;
+            }
             todas += 1;
             if arp_visto(&t).is_some_and(|(_, a)| a.operacion == operacion_arp::SOLICITUD && a.ip_destino == ip) {
                 arp += 1;
@@ -419,8 +445,10 @@ impl Par {
     /// Tira lo que haya esperando.
     fn vaciar(&self) -> u32 {
         let mut n = 0;
-        while self.ext.leer_trama().is_ok() {
-            n += 1;
+        while let Ok(t) = self.ext.leer_trama() {
+            if !es_ipv6(&t) {
+                n += 1;
+            }
         }
         n
     }

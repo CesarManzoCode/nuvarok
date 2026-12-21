@@ -2,21 +2,35 @@
 //! con las correcciones de RFC 5961 y las marcas de tiempo de RFC 7323).
 //!
 //! Orden de las comprobaciones, igual que en el RFC: PAWS, aceptabilidad del
-//! número de secuencia, RST, SYN, ACK, datos y FIN. Todo lo que no cumple se
+//! número de secuencia, RST, SYN, ECN, ACK, datos y FIN. Todo lo que no cumple se
 //! descarta sin cambiar el estado; lo dudoso (RST dentro de la ventana pero
 //! no exacto, SYN en una conexión abierta, ACK fuera de rango) se contesta con
 //! un «ACK de desafío» (`desafio`), que el servicio limita en cantidad.
+//!
+//! Con cada ACK, en este orden: los bloques SACK (que marcan el registro y el
+//! marcador), la ventana, el ACK acumulado o repetido (RTT, congestión, PRR y
+//! NewReno), la reacción a ECE (`ecn.rs`), la sonda de cola que estaba en el
+//! aire (`rack.rs`), la sonda de MTU (`sondeo_mtu.rs`) y, al final, la
+//! detección de pérdidas: la regla de los SACK de RFC 6675 y RACK. Si algo que
+//! no es la sonda de MTU quedó perdido, empieza la recuperación rápida.
 
 use super::*;
 use crate::trama::Tcp;
-use marcador::{mayor_igual, menor_igual, minimo};
+use marcador::{maximo, mayor_igual, menor_igual, minimo};
 
 /// Techo de la ventana de congestión (bytes).
 const CWND_MAXIMA: usize = 1 << 28;
 
 impl Tcb {
-    /// Procesa un segmento que llegó para esta conexión.
+    /// Procesa un segmento que llegó para esta conexión (sin saber nada de ECN
+    /// en la cabecera IP: como si llegara «no ECT»).
     pub fn entrada(&mut self, s: &Tcp<'_>, ahora: i64) {
+        self.entrada_con_ecn(s, ahora, ecn::NO_ECT);
+    }
+
+    /// Procesa un segmento que llegó para esta conexión; `ecn_ip` son los dos
+    /// bits ECN de su cabecera IP (0 no ECT, 1 ECT(1), 2 ECT(0), 3 CE).
+    pub fn entrada_con_ecn(&mut self, s: &Tcp<'_>, ahora: i64, ecn_ip: u8) {
         self.seg_rx += 1;
         if self.estado == Estado::Cerrada {
             return;
@@ -111,6 +125,9 @@ impl Tcb {
             return;
         }
 
+        // ECN del lado que recibe (RFC 3168 6.1.3): CWR apaga el eco, CE lo prende.
+        self.ecn_recibido(s.banderas, ecn_ip);
+
         if !ack {
             return;
         }
@@ -180,8 +197,7 @@ impl Tcb {
             if self.mayor_que_nxt() {
                 self.snd_nxt = self.snd_una;
             }
-            self.perdido_marca = self.snd_una;
-            self.rexmit_pos = self.snd_una;
+            self.rack_fack = self.snd_una;
             self.recover = self.iss;
             // Primera muestra de RTT: del SYN a su SYN-ACK (si no se retransmitió).
             if self.retrans == 0 && self.t_syn != 0 {
@@ -196,6 +212,7 @@ impl Tcb {
             } else {
                 self.rto = self.rto.max(3 * SEG);
             }
+            self.ecn_negociar_activo(s.banderas);
             self.estado = Estado::Establecida;
             self.eventos |= ev::ESTABLECIDA;
             self.syn_pendiente = false;
@@ -205,7 +222,9 @@ impl Tcb {
             self.rapidos = 16;
             self.armar_keepalive(ahora);
         } else {
-            // Apertura simultánea: los dos mandaron SYN. Se pasa a SYN recibido y se manda SYN-ACK.
+            // Apertura simultánea: los dos mandaron SYN. Se pasa a SYN recibido
+            // y se manda SYN-ACK (sin ECN: ninguno de los dos SYN es respuesta del otro).
+            self.ecn_ok = false;
             self.estado = Estado::SynRecibido;
             self.syn_pendiente = true;
         }
@@ -215,10 +234,15 @@ impl Tcb {
         mayor(self.snd_una, self.snd_nxt)
     }
 
-    /// Las marcas SACK de un ACK, ya apuntadas. Devuelve cuántos bytes se marcaban de nuevo.
-    fn leer_sack(&mut self, s: &Tcp<'_>, ack: u32) -> u32 {
+    /// Las marcas SACK de un ACK, ya apuntadas en el marcador y en el registro
+    /// (lo que se marca por primera vez queda en `entregados`, para RACK).
+    /// Devuelve cuántos bytes se marcaban de nuevo y el bloque D-SACK, si el
+    /// primero lo era.
+    fn leer_sack(&mut self, s: &Tcp<'_>, ack: u32) -> (u32, Option<(u32, u32)>) {
         let una = if mayor(ack, self.snd_una) { ack } else { self.snd_una };
         let mut nuevos = 0u32;
+        let mut dsack = None;
+        let mut entregados = core::mem::take(&mut self.entregados);
         let n = usize::from(s.opciones.n_sack);
         for k in 0..n {
             let (ini, fin) = s.opciones.sack[k];
@@ -227,17 +251,25 @@ impl Tcb {
             }
             // D-SACK (RFC 2883): un bloque que ya estaba confirmado, o que cae dentro del siguiente.
             if menor_igual(fin, ack) {
+                if k == 0 {
+                    dsack = Some((ini, fin));
+                }
                 continue;
             }
             if k == 0 && n > 1 {
                 let (i2, f2) = s.opciones.sack[1];
                 if menor_igual(i2, ini) && menor_igual(fin, f2) {
+                    dsack = Some((ini, fin));
                     continue;
                 }
             }
             nuevos = nuevos.wrapping_add(self.marcador.agregar(ini, fin, una, self.snd_max));
+            if !mayor(fin, self.snd_max) {
+                self.registro.marcar_sacado(maximo(ini, una), fin, &mut entregados);
+            }
         }
-        nuevos
+        self.entregados = entregados;
+        (nuevos, dsack)
     }
 
     /// El ACK de un segmento en una conexión sincronizada. `false` si el
@@ -254,7 +286,8 @@ impl Tcb {
             self.desafio = true;
             return false;
         }
-        let sacados = if self.sack_ok && s.opciones.n_sack > 0 { self.leer_sack(s, ack) } else { 0 };
+        self.entregados.clear();
+        let (sacados, dsack) = if self.sack_ok && s.opciones.n_sack > 0 { self.leer_sack(s, ack) } else { (0, None) };
         let ventana = u32::from(s.ventana) << self.snd_ws;
         let nuevo = mayor(ack, self.snd_una);
         let basico = !nuevo
@@ -281,8 +314,18 @@ impl Tcb {
         } else if sacados > 0 {
             self.tras_sack(sacados);
         }
-        // ¿Hay un hueco que ya se da por perdido? (SACK, RFC 6675.)
-        if self.sack_ok && !self.en_recup && self.snd_una != self.snd_max && self.hueco_perdido_por_sack() {
+        // ECE: el camino está congestionado (RFC 3168 6.1.2).
+        if s.banderas & bt::ECE != 0 {
+            self.reaccionar_ece();
+        }
+        // La sonda de cola que estaba en el aire (RFC 8985 7.4).
+        self.tlp_procesar_ack(ack, dsack, !nuevo && s.opciones.n_sack == 0);
+        // ¿Llegó la sonda de MTU? (RFC 4821 7.6.1.)
+        self.revisar_sonda();
+        // ¿Qué se da por perdido ahora? (RFC 6675 y RACK.)
+        let tsecr = if self.ts_ok { s.opciones.marca.map(|m| m.1) } else { None };
+        let congestion = self.detectar_perdidas(tsecr, dsack.is_some(), ahora);
+        if congestion && !self.en_recup && self.snd_una != self.snd_max {
             self.entrar_recuperacion(ahora);
         }
         true
@@ -305,12 +348,9 @@ impl Tcb {
             self.snd_nxt = self.snd_una;
         }
         self.marcador.avanzar(ack);
-        if menor(self.rexmit_pos, ack) {
-            self.rexmit_pos = ack;
-        }
-        if menor(self.perdido_marca, ack) {
-            self.perdido_marca = ack;
-        }
+        let mut entregados = core::mem::take(&mut self.entregados);
+        self.registro.avanzar(ack, &mut entregados);
+        self.entregados = entregados;
         if datos > 0 {
             self.eventos |= ev::ESPACIO;
         }
@@ -334,8 +374,8 @@ impl Tcb {
                 self.prr_entregado += entregado;
                 if !self.sack_ok {
                     // NewReno (RFC 6582): un ACK parcial dice que el siguiente segmento también se perdió.
-                    self.perdido_marca = minimo(self.snd_max, ack.wrapping_add(mss as u32));
-                    self.rexmit_pos = ack;
+                    let fin = minimo(self.snd_max, ack.wrapping_add(mss as u32));
+                    self.marcar_perdido(ack, fin, true);
                 }
             } else {
                 self.crecer(entregado, vuelo_antes, muestra, ahora);
@@ -348,6 +388,8 @@ impl Tcb {
         if self.snd_una == self.snd_max {
             self.rtt_tiempo = None;
         }
+        // Un ACK que confirma datos nuevos arma (o vuelve a armar) la sonda de cola (RFC 8985 7.2).
+        self.armar_tlp(ahora);
         self.tras_ack_de_fin(ahora);
     }
 
@@ -358,8 +400,10 @@ impl Tcb {
         if self.en_recup && !self.por_rto {
             self.prr_entregado += if self.sack_ok { sacados as usize } else { mss };
         } else if !self.en_recup && !self.sack_ok && self.dupacks >= 3 && mayor(self.snd_una, self.recover) {
-            self.perdido_marca = minimo(self.snd_max, self.snd_una.wrapping_add(mss as u32));
-            self.entrar_recuperacion(ahora);
+            let fin = minimo(self.snd_max, self.snd_una.wrapping_add(mss as u32));
+            if self.marcar_perdido(self.snd_una, fin, true) {
+                self.entrar_recuperacion(ahora);
+            }
         }
     }
 
@@ -411,34 +455,36 @@ impl Tcb {
         self.cwnd = self.cwnd.min(CWND_MAXIMA);
     }
 
-    /// ¿El primer hueco ya se da por perdido? (RFC 6675 IsLost: tres bloques
-    /// SACK por encima, o al menos 2 segmentos de datos marcados por encima.)
-    pub(super) fn hueco_perdido_por_sack(&self) -> bool {
-        match self.marcador.huecos(self.snd_una, self.snd_max).first() {
-            Some((_, fin)) => self.perdido_por_sack(*fin),
-            None => false,
-        }
-    }
-
+    /// ¿Lo que termina en `fin_hueco` ya se da por perdido? (RFC 6675 IsLost:
+    /// tres bloques SACK por encima, o **más** de 2 segmentos de datos
+    /// marcados por encima: con segmentos enteros, tres.)
     pub(super) fn perdido_por_sack(&self, fin_hueco: u32) -> bool {
         let (bytes, bloques) = self.marcador.desde(fin_hueco);
-        bytes as usize >= 2 * self.mss_datos() || bloques >= 3
+        bytes as usize > 2 * self.mss_datos() || bloques >= 3
     }
 
-    /// Empieza una recuperación rápida (tres ACK repetidos o SACK).
-    fn entrar_recuperacion(&mut self, ahora: i64) {
+    /// Empieza una recuperación rápida (tres ACK repetidos, SACK o RACK).
+    pub(super) fn entrar_recuperacion(&mut self, ahora: i64) {
         let mss = self.mss_datos();
-        self.ssthresh = self.cc.al_perder(self.cwnd, mss);
+        // Una sola reducción por ventana (RFC 3168 6.1.2, RFC 5681 4.3): si ECE
+        // o una sonda de cola ya la redujeron, la recuperación usa ese umbral.
+        if !self.ventana_ya_reducida() {
+            self.ssthresh = self.cc.al_perder(self.cwnd, mss);
+        }
+        self.reducida_hasta = Some(self.snd_max);
         self.recover = self.snd_max;
         self.en_recup = true;
         self.por_rto = false;
         self.prr_entregado = 0;
         self.prr_enviado = 0;
         self.recover_fs = self.en_vuelo().max(1);
-        self.rexmit_pos = self.snd_una;
         self.recuperaciones += 1;
         self.rtt_tiempo = None;
         self.t_rexmit = ahora + self.rto;
+        // La sonda de cola ya no hace falta: la recuperación se encarga.
+        self.t_tlp = 0;
+        self.tlp_pendiente = false;
+        self.tlp_fin = None;
     }
 
     /// Termina la recuperación: un ACK confirmó todo lo que había en vuelo al empezar.
@@ -451,6 +497,7 @@ impl Tcb {
         self.por_rto = false;
         self.dupacks = 0;
         self.cc.reiniciar_epoca();
+        self.rack_fin_de_recuperacion();
     }
 
     /// Si nuestro FIN quedó confirmado, el estado avanza.

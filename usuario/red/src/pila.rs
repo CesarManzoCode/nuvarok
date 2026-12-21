@@ -34,10 +34,16 @@
 //!   opciones; sin T1 y T2 se usan la mitad y 7/8 del arrendamiento.
 //!
 //! # Lo que no hace
-//! No responde ICMP «puerto inalcanzable» a un datagrama UDP sin socket, no
-//! manda «tiempo excedido» cuando vence el reensamblado, no reenvía paquetes
-//! (no es un router) y no detecta direcciones repetidas antes de usar la que
-//! dio DHCP.
+//! No manda «tiempo excedido» cuando vence el reensamblado de IPv4, no reenvía
+//! paquetes (no es un router) y no detecta direcciones IPv4 repetidas antes de
+//! usar la que dio DHCP (IPv6 sí: DAD, en `nd6`).
+//!
+//! # ICMP «puerto inalcanzable»
+//! Un datagrama UDP a un puerto sin socket se contesta con «puerto inalcanzable»
+//! (con límite de frecuencia y nunca a difusión, grupos ni orígenes imposibles); quien
+//! lo recibe se lo entrega como `PUERTO_INALCANZABLE` al socket que envió ese datagrama
+//! (solo si el destino y el puerto citados están entre los últimos que ese socket
+//! envió: un ICMP inventado no le llega). IPv6 hace lo mismo en `pila6`.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -49,18 +55,19 @@ use nv::interfaz::PLAZO_INFINITO;
 use nv::tiempo::monotonico;
 
 use red::protocolo::{
-    CabeceraDatagrama, CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP_FRAGMENTADA, configuracion, estado_dhcp,
-    evento, motivo, tipo_datagrama, tipo_interfaz, tipo_trama,
+    CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP_FRAGMENTADA, configuracion, estado_dhcp, evento, motivo, tipo_interfaz,
+    tipo_trama,
 };
 use red::rtl8168::{ErrorTx, EstadoEnlace};
 use red::trama::{
-    Arp, IP_DIFUSION, Ip4, Ipv4, MAC_DIFUSION, Mac, MensajeDhcp, Udp, codigo_inalcanzable, construir_arp, construir_dhcp,
+    Arp, DirIp, IP_DIFUSION, Ip4, Ipv4, MAC_DIFUSION, Mac, MensajeDhcp, Udp, codigo_inalcanzable, construir_arp, construir_dhcp,
     construir_ethernet, construir_icmp, construir_ipv4, construir_ipv4_fragmento, construir_udp, dhcp, es_de_grupo, leer_arp,
-    leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp, operacion_arp, protocolo_ip, tipo_ethernet, tipo_icmp,
+    leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp, operacion_arp, poner_tos_ipv4, protocolo_ip, tipo_ethernet, tipo_icmp,
 };
 
 use crate::fragmentos::{Clave as ClaveFragmento, Resultado};
 
+use crate::pila6::PaqueteIp;
 use crate::servicio::{
     ConfigIp, Dhcp, EntradaArp, EntradaMtu, EsperaArp, Medio, Origen, SEGUNDO, Servicio, difusion_dirigida, en_la_red,
     PERIODO_SONDEO,
@@ -215,6 +222,26 @@ impl Servicio {
         usize::from(aprendido.map_or(base, |m| m.min(base)))
     }
 
+    /// Recuerda el MTU de un camino tal como lo dejó el sondeo de TCP (puede
+    /// subir o bajar respecto de lo que se sabía), por la misma vigencia.
+    pub fn recordar_mtu(&mut self, destino: Ip4, mtu: u16) {
+        let mtu = mtu.max(MTU_MINIMO);
+        let ahora = monotonico();
+        self.mtu_caminos.retain(|e| e.expira > ahora);
+        match self.mtu_caminos.iter_mut().find(|e| e.destino == destino) {
+            Some(e) => {
+                e.mtu = mtu;
+                e.expira = ahora + VIGENCIA_MTU;
+            }
+            None => {
+                if self.mtu_caminos.len() >= MAX_CAMINOS {
+                    self.mtu_caminos.remove(0);
+                }
+                self.mtu_caminos.push(EntradaMtu { destino, mtu, expira: ahora + VIGENCIA_MTU });
+            }
+        }
+    }
+
     /// Apunta el MTU de un camino (si es menor que el que se sabía).
     pub fn aprender_mtu(&mut self, destino: Ip4, mtu: u16) {
         let mtu = mtu.max(MTU_MINIMO);
@@ -291,12 +318,16 @@ impl Servicio {
             i.arp.clear();
             i.espera_arp.clear();
             i.dhcp = Dhcp::nuevo(if fija { estado_dhcp::NINGUNO } else { estado_dhcp::SIN_ENLACE });
+            // IPv6 también pierde lo que aprendió de la red (anuncios, vecinos, DHCPv6).
+            self.v6_enlace_abajo(idx);
         } else if !antes.arriba {
             if self.interfaces[idx].configuracion == configuracion::FIJA {
                 self.arp_anunciar(idx);
             } else {
                 self.dhcp_iniciar(idx);
             }
+            // Y se rehace la configuración de IPv6: DAD, anuncios de router y DHCPv6.
+            self.v6_enlace_arriba(idx);
         }
     }
 
@@ -355,10 +386,32 @@ impl Servicio {
         no_fragmentar: bool,
         origen: Origen,
     ) -> Result<(), u32> {
+        self.enviar_paquete_tos(idx, salto, difusion, origen_ip, destino_ip, protocolo, carga, no_fragmentar, 0, origen)
+    }
+
+    /// Como `enviar_paquete`, con el byte de tipo de servicio (en él van los dos
+    /// bits ECN: TCP pone ECT(0) en los datos nuevos). Solo se aplica a lo que
+    /// sale en un solo paquete: lo fragmentado no lleva ECN.
+    pub fn enviar_paquete_tos(
+        &mut self,
+        idx: usize,
+        salto: Ip4,
+        difusion: bool,
+        origen_ip: Ip4,
+        destino_ip: Ip4,
+        protocolo: u8,
+        carga: &[u8],
+        no_fragmentar: bool,
+        tos: u8,
+        origen: Origen,
+    ) -> Result<(), u32> {
         let mtu = self.mtu_efectiva(idx, &destino_ip);
         if 20 + carga.len() <= mtu {
             let id = self.siguiente_id_ip();
-            let paquete = construir_ipv4_fragmento(&origen_ip, &destino_ip, protocolo, 64, id, no_fragmentar, false, 0, carga);
+            let mut paquete = construir_ipv4_fragmento(&origen_ip, &destino_ip, protocolo, 64, id, no_fragmentar, false, 0, carga);
+            if tos != 0 {
+                poner_tos_ipv4(&mut paquete, tos);
+            }
             return self.enviar_ip(idx, salto, difusion, paquete, origen);
         }
         if no_fragmentar || carga.len() > 65515 {
@@ -401,8 +454,26 @@ impl Servicio {
                 i.est.rx_tramas += 1;
                 i.est.rx_bytes += paquete.len() as u64;
             }
-            self.ipv4_recibido(idx, [0; 6], &paquete);
+            match paquete.first().map(|b| b >> 4) {
+                Some(6) => self.ipv6_recibido(idx, [0; 6], &paquete),
+                _ => self.ipv4_recibido(idx, [0; 6], &paquete),
+            }
         }
+    }
+
+    /// Pone un paquete (IPv4 o IPv6) en la cola del bucle local.
+    pub fn encolar_bucle(&mut self, idx: usize, paquete: Vec<u8>) -> Result<(), u32> {
+        if self.bucle.len() >= MAX_BUCLE_PAQUETES || self.bucle_bytes + paquete.len() > MAX_BUCLE_BYTES {
+            self.interfaces[idx].est.errores_tx += 1;
+            return Err(motivo::COLA_LLENA);
+        }
+        let largo = paquete.len();
+        let i = &mut self.interfaces[idx];
+        i.est.tx_tramas += 1;
+        i.est.tx_bytes += largo as u64;
+        self.bucle_bytes += largo;
+        self.bucle.push_back(paquete);
+        Ok(())
     }
 
     /// Envía un paquete IPv4 ya armado: a la difusión de Ethernet, o al salto
@@ -413,17 +484,7 @@ impl Servicio {
             return Err(motivo::DATAGRAMA_GRANDE);
         }
         if matches!(self.interfaces[idx].medio, Medio::Bucle) {
-            if self.bucle.len() >= MAX_BUCLE_PAQUETES || self.bucle_bytes + paquete.len() > MAX_BUCLE_BYTES {
-                self.interfaces[idx].est.errores_tx += 1;
-                return Err(motivo::COLA_LLENA);
-            }
-            let largo = paquete.len();
-            let i = &mut self.interfaces[idx];
-            i.est.tx_tramas += 1;
-            i.est.tx_bytes += largo as u64;
-            self.bucle_bytes += largo;
-            self.bucle.push_back(paquete);
-            return Ok(());
+            return self.encolar_bucle(idx, paquete);
         }
         if difusion {
             return self.enviar_trama(idx, construir_ethernet(&MAC_DIFUSION, &mac, tipo_ethernet::IPV4, &paquete));
@@ -472,6 +533,9 @@ impl Servicio {
         match e.tipo {
             tipo_ethernet::ARP => self.arp_recibido(idx, e.carga),
             tipo_ethernet::IPV4 => self.ipv4_recibido(idx, e.origen, e.carga),
+            // Lo que uno mismo mandó a un grupo y la red devolvió no cuenta.
+            tipo_ethernet::IPV6 if e.origen == self.interfaces[idx].mac => self.interfaces[idx].est.descartadas += 1,
+            tipo_ethernet::IPV6 => self.ipv6_recibido(idx, e.origen, e.carga),
             _ => self.interfaces[idx].est.descartadas += 1,
         }
     }
@@ -589,15 +653,22 @@ impl Servicio {
         }
     }
 
-    /// Le dice a quien esperaba un paquete que no salió.
-    fn fallar_origen(&mut self, origen: Origen, m: u32, paquete: &[u8]) {
+    /// Le dice a quien esperaba un paquete que no salió (`paquete` es el IPv4 o IPv6 armado).
+    pub fn fallar_origen(&mut self, origen: Origen, m: u32, paquete: &[u8]) {
         match origen {
             Origen::Ninguno => {}
-            Origen::Ping(id) => self.terminar_ping(id, Err(m)),
+            Origen::Ping(id) => self.terminar_ping_ip(id, Err(m), None),
             Origen::Tcp(id) => self.tcp_fallo_de_envio(id, m),
             Origen::Udp(id) => {
-                let destino = if paquete.len() >= 24 { [paquete[16], paquete[17], paquete[18], paquete[19]] } else { [0; 4] };
-                let puerto = if paquete.len() >= 24 { u16::from_be_bytes([paquete[22], paquete[23]]) } else { 0 };
+                let (destino, puerto) = if paquete.len() >= 44 && paquete[0] >> 4 == 6 {
+                    let mut d = [0u8; 16];
+                    d.copy_from_slice(&paquete[24..40]);
+                    (DirIp::V6(d), u16::from_be_bytes([paquete[42], paquete[43]]))
+                } else if paquete.len() >= 24 {
+                    (DirIp::V4([paquete[16], paquete[17], paquete[18], paquete[19]]), u16::from_be_bytes([paquete[22], paquete[23]]))
+                } else {
+                    (DirIp::V4([0; 4]), 0)
+                };
                 self.error_socket(id, m, destino, puerto);
             }
         }
@@ -648,7 +719,7 @@ impl Servicio {
             self.interfaces[idx].est.descartadas += 1;
             return;
         }
-        let clave = ClaveFragmento { origen: ip.origen, destino: ip.destino, protocolo: ip.protocolo, identificacion: ip.identificacion };
+        let clave = ClaveFragmento::v4(ip.origen, ip.destino, ip.protocolo, ip.identificacion);
         let ahora = monotonico();
         match self.reensamblador.agregar(ahora, clave, ip.desplazamiento, ip.mas_fragmentos, ip.carga) {
             Resultado::Incompleto => {}
@@ -665,7 +736,10 @@ impl Servicio {
         match ip.protocolo {
             protocolo_ip::ICMP => self.icmp_recibido(idx, mac_origen, ip),
             protocolo_ip::UDP => self.udp_recibido(idx, ip),
-            protocolo_ip::TCP => self.tcp_recibido(idx, ip),
+            protocolo_ip::TCP => {
+                let paquete = PaqueteIp { origen: DirIp::V4(ip.origen), destino: DirIp::V4(ip.destino), ecn: ip.tos & 3, carga: ip.carga };
+                self.tcp_recibido_ip(idx, &paquete)
+            }
             _ => self.interfaces[idx].est.descartadas += 1,
         }
     }
@@ -702,18 +776,15 @@ impl Servicio {
                 let hallado = self
                     .pings
                     .iter()
-                    .find(|p| p.destino == ip.origen && p.identificador == ident && p.secuencia == secuencia)
+                    .find(|p| p.destino == DirIp::V4(ip.origen) && p.identificador == ident && p.secuencia == secuencia)
                     .map(|p| (p.id, p.enviado));
                 if let Some((id, enviado)) = hallado {
                     let rtt = (ahora - enviado).max(0) as u64;
-                    self.terminar_ping(id, Ok((rtt, ip.ttl, m.carga.len() as u16)));
+                    self.terminar_ping_ip(id, Ok((rtt, ip.ttl, m.carga.len() as u16)), Some(DirIp::V4(ip.origen)));
                 }
             }
-            tipo_icmp::DESTINO_INALCANZABLE => {
-                if !es_bucle {
-                    self.inalcanzable(m.codigo, m.resto, m.carga);
-                }
-            }
+            // Por el bucle también llega: es el «puerto inalcanzable» de la propia pila.
+            tipo_icmp::DESTINO_INALCANZABLE => self.inalcanzable(m.codigo, m.resto, m.carga),
             _ => {}
         }
     }
@@ -760,19 +831,19 @@ impl Servicio {
                 let hallado = self
                     .pings
                     .iter()
-                    .find(|p| p.destino == destino && p.identificador == ident && p.secuencia == secuencia)
+                    .find(|p| p.destino == DirIp::V4(destino) && p.identificador == ident && p.secuencia == secuencia)
                     .map(|p| p.id);
                 if let Some(id) = hallado {
-                    self.terminar_ping(id, Err(motivo::INALCANZABLE));
+                    self.terminar_ping_ip(id, Err(motivo::INALCANZABLE), None);
                 }
             }
             protocolo_ip::UDP => {
                 let origen = u16::from_be_bytes([original[ihl], original[ihl + 1]]);
                 let puerto_destino = u16::from_be_bytes([original[ihl + 2], original[ihl + 3]]);
-                let hallado = self.sockets.iter().find(|s| s.puerto == origen).map(|s| s.id);
-                if let Some(id) = hallado {
-                    self.error_socket(id, motivo::INALCANZABLE, destino, puerto_destino);
-                }
+                // «Puerto inalcanzable» (3) se distingue de lo demás; solo se le cree si cita
+                // algo que el socket envió hace poco.
+                let m = if codigo == codigo_inalcanzable::PUERTO { motivo::PUERTO_INALCANZABLE } else { motivo::INALCANZABLE };
+                self.udp_error_icmp(origen, DirIp::V4(destino), puerto_destino, m);
             }
             protocolo_ip::TCP => self.tcp_inalcanzable(original, ihl, codigo),
             _ => {}
@@ -792,20 +863,6 @@ impl Servicio {
         let id = self.siguiente_id_ip();
         let paquete = construir_ipv4(&origen, &destino, protocolo_ip::ICMP, 64, id, &icmp);
         self.enviar_ip(idx, salto, false, paquete, Origen::Ping(pid))
-    }
-
-    /// Termina un ping: con la respuesta (`Ok((ida y vuelta en ns, TTL, bytes))`)
-    /// o con el motivo.
-    pub fn terminar_ping(&mut self, id: u32, resultado: Result<(u64, u8, u16), u32>) {
-        let Some(pos) = self.pings.iter().position(|p| p.id == id) else { return };
-        let p = self.pings.remove(pos);
-        match resultado {
-            Ok((rtt, ttl, bytes)) => {
-                let respuesta = red::protocolo::Respuesta { a: rtt, b: u64::from(ttl) | (u64::from(bytes) << 16), ..Default::default() };
-                self.responder(p.conexion, p.peticion, crate::servicio::Salida { respuesta, ..Default::default() });
-            }
-            Err(m) => self.responder_fallo(p.conexion, p.peticion, crate::servicio::Fallo::Motivo(m)),
-        }
     }
 
     // --- UDP ------------------------------------------------------------------------------------------
@@ -830,34 +887,34 @@ impl Servicio {
             self.interfaces[idx].est.descartadas += 1;
             return;
         }
-        if !self.entregar_udp(idx, ip, &u) {
+        if !self.entregar_udp_ip(idx, DirIp::V4(ip.origen), 0, DirIp::V4(ip.destino), &u) {
             self.interfaces[idx].est.sin_socket += 1;
+            self.puerto_inalcanzable4(idx, ip);
         }
     }
 
-    /// Entrega un datagrama al socket que tiene el puerto. `false` si no hay.
-    fn entregar_udp(&mut self, idx: usize, ip: &Ipv4<'_>, u: &Udp<'_>) -> bool {
-        let id_interfaz = self.interfaces[idx].id;
-        let Some(s) = self.sockets.iter().find(|s| s.puerto == u.puerto_destino && (s.interfaz == 0 || s.interfaz == id_interfaz)) else {
-            return false;
-        };
-        let cab = CabeceraDatagrama {
-            tipo: tipo_datagrama::RECIBIDO,
-            puerto: u.puerto_origen,
-            direccion: ip.origen,
-            local: ip.destino,
-            puerto_local: u.puerto_destino,
-            interfaz: id_interfaz as u16,
-            valor: 0,
-        };
-        let mut bytes = Vec::with_capacity(size_of::<CabeceraDatagrama>() + u.carga.len());
-        bytes.extend_from_slice(bytes_de(&cab));
-        bytes.extend_from_slice(u.carga);
-        if s.canal.escribir(&bytes).is_err() {
-            // Cola llena o cliente ido: el datagrama se pierde, como en UDP.
-            self.interfaces[idx].est.datagramas_perdidos += 1;
+    /// Le dice a quien mandó un datagrama UDP a un puerto sin socket que nadie escucha
+    /// (ICMP «puerto inalcanzable»): solo si iba a una dirección propia de uno a uno, y sin
+    /// pasar de un tope de frecuencia.
+    fn puerto_inalcanzable4(&mut self, idx: usize, ip: &Ipv4<'_>) {
+        let propia = self.interfaces[idx].config.as_ref().is_some_and(|c| c.direccion == ip.destino) || self.es_local(&ip.destino);
+        // Un origen 127/8 solo vale si el paquete vino por el bucle (por otra interfaz sería falso).
+        let es_bucle = matches!(self.interfaces[idx].medio, Medio::Bucle);
+        let origen_valido = ip.origen != [0; 4] && ip.origen != IP_DIFUSION && ip.origen[0] < 224 && (ip.origen[0] != 127 || es_bucle);
+        if !propia || !origen_valido || ip.desplazamiento != 0 {
+            return;
         }
-        true
+        let ahora = monotonico();
+        if !self.limite_icmp4.tomar(ahora) {
+            return;
+        }
+        // Va la cabecera del datagrama y los primeros 8 bytes de lo que llevaba.
+        let citado = construir_ipv4(&ip.origen, &ip.destino, ip.protocolo, ip.ttl, ip.identificacion, &ip.carga[..ip.carga.len().min(8)]);
+        let mensaje = construir_icmp(tipo_icmp::DESTINO_INALCANZABLE, codigo_inalcanzable::PUERTO, [0; 4], &citado);
+        let Ok((idx_ruta, salto)) = self.ruta_para(ip.origen, 0) else { return };
+        let id = self.siguiente_id_ip();
+        let paquete = construir_ipv4(&ip.destino, &ip.origen, protocolo_ip::ICMP, 64, id, &mensaje);
+        let _ = self.enviar_ip(idx_ruta, salto, false, paquete, Origen::Ninguno);
     }
 
     /// Envía un datagrama desde un socket. `forzada` = 0 elige la ruta.
@@ -1171,6 +1228,7 @@ impl Servicio {
         if let Some(t) = self.tcp_proximo_plazo() {
             m = m.min(t);
         }
+        m = m.min(self.proximo_plazo6());
         if self.interfaces.iter().any(|i| matches!(i.medio, Medio::Integrada(_))) {
             m = m.min(self.proximo_sondeo);
         }
@@ -1184,6 +1242,7 @@ impl Servicio {
         let ahora = monotonico();
         self.reensamblador.vencer(ahora);
         self.tcp_tareas(ahora);
+        self.tareas6(ahora);
         for idx in 0..self.interfaces.len() {
             self.tareas_arp(idx, ahora);
             let p = self.interfaces[idx].dhcp.proximo;
@@ -1197,7 +1256,7 @@ impl Servicio {
         }
         let vencidos: Vec<u32> = self.pings.iter().filter(|p| p.limite <= ahora).map(|p| p.id).collect();
         for id in vencidos {
-            self.terminar_ping(id, Err(motivo::SIN_RESPUESTA));
+            self.terminar_ping_ip(id, Err(motivo::SIN_RESPUESTA), None);
         }
         if ahora >= self.proximo_sondeo {
             self.proximo_sondeo = ahora + PERIODO_SONDEO;

@@ -4,24 +4,36 @@
 //! decide qué sale, en este orden:
 //!
 //! 1. un RST pendiente;
-//! 2. el SYN o el SYN-ACK;
+//! 2. el SYN o el SYN-ACK (con la negociación de ECN, `ecn.rs`);
 //! 3. una sonda (ventana cero o keepalive: un ACK con el número `snd_una − 1`,
 //!    que el otro lado contesta siempre);
-//! 4. **los huecos que se dan por perdidos** (RFC 6675), el más bajo primero;
-//! 5. **datos nuevos**, con Nagle, evitación del síndrome de ventana tonta del
-//!    emisor, la ventana del otro lado y la de congestión;
-//! 6. el FIN, cuando ya salió todo lo anterior;
-//! 7. un ACK solo, si hace falta y ningún segmento lo llevó.
+//! 4. la **sonda de cola** (TLP, RFC 8985 7.3) si venció su plazo: un segmento
+//!    de datos nuevos o, si no hay, el último que salió (`rack.rs`);
+//! 5. **lo que se da por perdido** en el registro (`registro.rs`: RTO, tres ACK
+//!    repetidos, RFC 6675, RACK, MTU), el más bajo primero, en segmentos de a
+//!    lo más un MSS;
+//! 6. la **sonda de MTU** (PLPMTUD, `sondeo_mtu.rs`), si toca y hay datos de sobra;
+//! 7. **datos nuevos**, con Nagle, evitación del síndrome de ventana tonta del
+//!    emisor, la ventana del otro lado y la de congestión; con ECT(0) y, tras
+//!    una reducción por ECE, el CWR en el primero;
+//! 8. el FIN, cuando ya salió todo lo anterior;
+//! 9. un ACK solo, si hace falta y ningún segmento lo llevó (con ECE si hay que
+//!    hacer eco de un CE).
 //!
-//! La cuota de la ventana de congestión es `pipe + len ≤ cwnd`; durante una
-//! recuperación rápida la da la reducción proporcional de tasa (PRR, RFC 6937)
-//! en vez de la ventana.
+//! La cuota de la ventana de congestión es `pipe + len ≤ cwnd`, con `pipe` lo
+//! enviado sin confirmar menos lo confirmado por SACK y lo dado por perdido
+//! (RFC 6675); durante una recuperación rápida la da la reducción proporcional
+//! de tasa (PRR, RFC 6937) en vez de la ventana. La primera retransmisión
+//! tras un RTO y la sonda de cola salen aunque la ventana no deje.
+//!
+//! Todo lo que sale con datos o FIN se anota en el registro con su instante;
+//! lo que ya estaba anotado queda como retransmitido.
 
 use alloc::vec::Vec;
 
 use super::*;
 use crate::trama::SegmentoTcp;
-use marcador::{maximo, minimo};
+use marcador::maximo;
 
 /// Segmentos que una sola llamada puede producir (seguro contra bucles).
 const MAX_SEGMENTOS: usize = 4096;
@@ -54,6 +66,7 @@ impl Tcb {
         }
         let mss = self.mss_datos();
         let mut n = 0usize;
+        let mut nuevos = 0usize;
 
         // Sonda: ventana cero o keepalive.
         if self.sonda_pendiente {
@@ -64,14 +77,23 @@ impl Tcb {
             self.seg_tx += 1;
         }
 
+        // La sonda de cola (no cuenta para la ventana: RFC 8985 7.3).
+        if self.tlp_pendiente {
+            self.tlp_pendiente = false;
+            if self.enviar_tlp(ahora, sal) {
+                n += 1;
+            }
+        }
+
         // Retransmisiones de lo que se da por perdido.
         let mut bloqueado = false;
         while n < MAX_SEGMENTOS {
-            let Some((ini, len)) = self.proximo_hueco() else { break };
-            if !self.cupo(len) {
+            let Some((ini, len)) = self.registro.primero_perdido(mss) else { break };
+            if !self.reenvio_forzado && !self.cupo(len) {
                 bloqueado = true;
                 break;
             }
+            self.reenvio_forzado = false;
             let desde = ini.wrapping_sub(self.snd_una) as usize;
             let datos_len = len.min(self.env.len().saturating_sub(desde));
             let con_fin = self.fin_enviado && desde + len > self.env.len();
@@ -85,7 +107,7 @@ impl Tcb {
             }
             let seg = self.crear_seg(ahora, ini, banderas, datos, true);
             sal.push(seg);
-            self.rexmit_pos = ini.wrapping_add(len as u32);
+            self.anotar_reenvio(ini, ini.wrapping_add(len as u32), ahora);
             self.prr_enviado += len;
             self.seg_retrans += 1;
             self.seg_tx += 1;
@@ -96,9 +118,14 @@ impl Tcb {
             }
             n += 1;
         }
+        self.reenvio_forzado = false;
 
         // Datos nuevos.
         if !bloqueado {
+            // Primero, si toca, la sonda de MTU (va con datos nuevos).
+            if self.enviar_sonda_mtu(ahora, sal) {
+                n += 1;
+            }
             while n < MAX_SEGMENTOS && !self.fin_enviado {
                 let desde = self.snd_nxt.wrapping_sub(self.snd_una) as usize;
                 let pendiente = self.env.len().saturating_sub(desde);
@@ -120,24 +147,29 @@ impl Tcb {
                 if !self.cupo(len) {
                     break;
                 }
-                // Después de estar sin enviar más de un RTO la ventana vuelve a la inicial (RFC 7661).
-                if self.en_vuelo() == 0 && self.ultimo_envio != 0 && ahora - self.ultimo_envio > self.rto {
-                    self.cwnd = self.cwnd.min(congestion::ventana_inicial(mss));
-                    self.cc.reiniciar_epoca();
-                }
+                self.reiniciar_si_inactiva(ahora, mss);
                 let con_fin = self.fin_pendiente && todo && (usable as usize) > len;
                 let datos = self.copiar_env(desde, len);
                 let mut banderas = if todo { bt::PSH } else { 0 };
                 if con_fin {
                     banderas |= bt::FIN;
                 }
+                // Tras una reducción por ECE, el primer dato nuevo lleva CWR (RFC 3168 6.1.2).
+                if self.ecn_ok && self.ecn_cwr_pendiente {
+                    banderas |= bt::CWR;
+                    self.ecn_cwr_pendiente = false;
+                }
                 let seq = self.snd_nxt;
-                let seg = self.crear_seg(ahora, seq, banderas, datos, true);
+                let mut seg = self.crear_seg(ahora, seq, banderas, datos, true);
+                // Solo los datos nuevos van con ECT(0) (RFC 3168 6.1.4 a 6.1.6).
+                seg.ect = self.ecn_ok;
                 sal.push(seg);
                 self.snd_nxt = self.snd_nxt.wrapping_add(len as u32 + u32::from(con_fin));
                 if mayor(self.snd_nxt, self.snd_max) {
                     self.snd_max = self.snd_nxt;
                 }
+                self.registro.anotar(seq, self.snd_nxt, ahora, false);
+                nuevos += 1;
                 if con_fin {
                     self.fin_enviado = true;
                 }
@@ -167,6 +199,8 @@ impl Tcb {
                 if mayor(self.snd_nxt, self.snd_max) {
                     self.snd_max = self.snd_nxt;
                 }
+                self.registro.anotar(seq, self.snd_nxt, ahora, false);
+                nuevos += 1;
                 self.fin_enviado = true;
                 if self.t_rexmit == 0 {
                     self.t_rexmit = ahora + self.rto;
@@ -175,6 +209,13 @@ impl Tcb {
                 self.ultimo_envio = ahora;
             }
         }
+
+        // Lo nuevo que salió arma (o vuelve a armar) la sonda de cola (RFC 8985 7.2).
+        if nuevos > 0 {
+            self.armar_tlp(ahora);
+        }
+        // Si el MTU quedó por debajo del de la interfaz, se vuelve a probar más tarde.
+        self.revisar_busqueda_mtu(ahora);
 
         // Temporizador de persistencia: hay datos esperando y el otro dice ventana cero.
         let desde = self.snd_nxt.wrapping_sub(self.snd_una) as usize;
@@ -207,6 +248,7 @@ impl Tcb {
             ventana: 0,
             opciones: OpcionesTcp::default(),
             carga: Vec::new(),
+            ect: false,
         }
     }
 
@@ -226,15 +268,17 @@ impl Tcb {
             self.ult_ack_env = self.rcv_nxt;
             self.rcv_adv = self.rcv_nxt.wrapping_add(ventana);
         }
+        let banderas = bt::SYN | if con_ack { bt::ACK } else { 0 } | self.ecn_banderas_syn(con_ack);
         sal.push(SegmentoTcp {
             puerto_origen: self.puerto_local,
             puerto_destino: self.puerto_remoto,
             seq: self.iss,
             ack: if con_ack { self.rcv_nxt } else { 0 },
-            banderas: bt::SYN | if con_ack { bt::ACK } else { 0 },
+            banderas,
             ventana: ventana as u16,
             opciones: opc,
             carga: Vec::new(),
+            ect: false,
         });
         self.snd_nxt = self.iss.wrapping_add(1);
         self.snd_max = maximo(self.snd_max, self.snd_nxt);
@@ -246,7 +290,7 @@ impl Tcb {
 
     /// Arma un segmento con el ACK, la ventana, la marca de tiempo y, si
     /// caben, los bloques SACK que haga falta mandar.
-    fn crear_seg(&mut self, ahora: i64, seq: u32, banderas: u8, carga: Vec<u8>, con_sack: bool) -> SegmentoTcp {
+    pub(super) fn crear_seg(&mut self, ahora: i64, seq: u32, banderas: u8, carga: Vec<u8>, con_sack: bool) -> SegmentoTcp {
         let mut opc = OpcionesTcp::default();
         if self.ts_ok {
             opc.marca = Some((self.ts_ahora(ahora), self.ts_recent));
@@ -285,15 +329,18 @@ impl Tcb {
             self.t_ack = 0;
             self.segs_sin_ack = 0;
         }
+        // Eco de un CE recibido (RFC 3168 6.1.3): todos los ACK llevan ECE hasta el CWR.
+        let ece = if self.ecn_ok && self.ecn_eco { bt::ECE } else { 0 };
         SegmentoTcp {
             puerto_origen: self.puerto_local,
             puerto_destino: self.puerto_remoto,
             seq,
             ack: self.rcv_nxt,
-            banderas: banderas | bt::ACK,
+            banderas: banderas | bt::ACK | ece,
             ventana,
             opciones: opc,
             carga,
+            ect: false,
         }
     }
 
@@ -314,8 +361,16 @@ impl Tcb {
         escalada as u16
     }
 
+    /// Después de estar sin enviar más de un RTO la ventana vuelve a la inicial (RFC 7661).
+    pub(super) fn reiniciar_si_inactiva(&mut self, ahora: i64, mss: usize) {
+        if self.en_vuelo() == 0 && self.ultimo_envio != 0 && ahora - self.ultimo_envio > self.rto {
+            self.cwnd = self.cwnd.min(congestion::ventana_inicial(mss));
+            self.cc.reiniciar_epoca();
+        }
+    }
+
     /// Copia `len` bytes del búfer de envío desde `desde` (que cuenta desde `snd_una`).
-    fn copiar_env(&self, desde: usize, len: usize) -> Vec<u8> {
+    pub(super) fn copiar_env(&self, desde: usize, len: usize) -> Vec<u8> {
         let len = len.min(self.env.len().saturating_sub(desde));
         let mut v = Vec::with_capacity(len);
         let (a, b) = self.env.as_slices();
@@ -335,46 +390,11 @@ impl Tcb {
 
     // --- Recuperación de pérdidas -------------------------------------------------------------
 
-    /// Hasta dónde llega lo que se da por perdido en el hueco `[ini, fin)`: lo
-    /// que quedó por debajo de `perdido_marca` (RTO o MTU) o todo el hueco si
-    /// lo marcado por SACK por encima basta (RFC 6675 IsLost).
-    fn limite_perdido(&self, ini: u32, fin: u32) -> u32 {
-        if self.sack_ok && self.perdido_por_sack(fin) {
-            fin
-        } else {
-            minimo(maximo(ini, self.perdido_marca), fin)
-        }
-    }
-
-    /// El primer pedazo perdido que todavía no se retransmitió: `(inicio, largo)`.
-    fn proximo_hueco(&self) -> Option<(u32, usize)> {
-        let mss = self.mss_datos();
-        for (ini, fin) in self.marcador.huecos(self.snd_una, self.snd_max) {
-            let lim = self.limite_perdido(ini, fin);
-            let desde = maximo(ini, self.rexmit_pos);
-            if menor(desde, lim) {
-                let largo = (lim.wrapping_sub(desde) as usize).min(mss);
-                return Some((desde, largo));
-            }
-        }
-        None
-    }
-
     /// Bytes que se consideran en la red (RFC 6675 `pipe`): lo enviado y no
-    /// marcado, menos lo que se da por perdido, más lo retransmitido.
-    fn pipe(&self) -> usize {
-        let mut p = 0usize;
-        for (ini, fin) in self.marcador.huecos(self.snd_una, self.snd_max) {
-            let lim = self.limite_perdido(ini, fin);
-            p += fin.wrapping_sub(lim) as usize;
-            if mayor(self.rexmit_pos, ini) {
-                let r = minimo(lim, self.rexmit_pos);
-                if mayor(r, ini) {
-                    p += r.wrapping_sub(ini) as usize;
-                }
-            }
-        }
-        p
+    /// confirmado, menos lo confirmado por SACK y lo que se da por perdido
+    /// (lo retransmitido vuelve a contar: en el registro deja de estar perdido).
+    pub(super) fn pipe(&self) -> usize {
+        self.en_vuelo().saturating_sub(self.registro.sacados() as usize).saturating_sub(self.registro.perdidos() as usize)
     }
 
     /// Cuántos bytes más puede mandar la recuperación rápida (PRR, RFC 6937).
@@ -393,7 +413,7 @@ impl Tcb {
     }
 
     /// ¿La congestión deja mandar `len` bytes más?
-    fn cupo(&self, len: usize) -> bool {
+    pub(super) fn cupo(&self, len: usize) -> bool {
         if self.en_recup && !self.por_rto {
             return self.prr_cupo() > 0;
         }
