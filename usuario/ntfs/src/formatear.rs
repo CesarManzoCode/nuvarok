@@ -191,6 +191,7 @@ impl<B: AparatoBloques> Volumen<B> {
             reparse: None,
             idobjeto: None,
             marcado_sucio: false,
+            nombres_cortos: false,
         }
     }
 

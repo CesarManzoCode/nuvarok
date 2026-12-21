@@ -1,6 +1,7 @@
 //! El volumen NTFS montado: acceso a bytes del aparato, lectura de registros
 //! de la MFT, montaje y desmontaje.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -12,6 +13,7 @@ use comun::bloques::{AparatoBloques, ErrorBloques};
 use crate::bytes::*;
 use crate::ejecuciones::{self, Ejecucion};
 use crate::fichero::*;
+use crate::diario::EstadoDiario;
 use crate::formato::*;
 use crate::registro::*;
 use crate::texto;
@@ -28,6 +30,11 @@ pub struct Dev<B: AparatoBloques> {
     pub aparato: B,
     pub bloque: usize,
     tmp: Vec<u8>,
+    /// Cuando hay una simulación, las escrituras no llegan al aparato: quedan
+    /// aquí, por número de bloque, y las lecturas las ven. Sirve para
+    /// reproducir el diario `$LogFile` y revisar el resultado antes de decidir
+    /// si se confirma en el aparato o se descarta sin haberlo tocado.
+    sim: Option<BTreeMap<u64, Vec<u8>>>,
 }
 
 /// Lo más que se pide al aparato en una sola llamada.
@@ -36,7 +43,62 @@ const MAX_LLAMADA: usize = 128 * 1024;
 impl<B: AparatoBloques> Dev<B> {
     pub fn nuevo(aparato: B) -> Dev<B> {
         let bloque = aparato.tamano_bloque();
-        Dev { aparato, bloque, tmp: vec![0u8; bloque] }
+        Dev { aparato, bloque, tmp: vec![0u8; bloque], sim: None }
+    }
+
+    /// Empieza una simulación: de aquí en adelante nada se escribe en el aparato.
+    pub fn iniciar_simulacion(&mut self) {
+        self.sim = Some(BTreeMap::new());
+    }
+
+    /// Tira lo simulado: el aparato queda como estaba.
+    pub fn descartar_simulacion(&mut self) {
+        self.sim = None;
+    }
+
+    /// Escribe en el aparato todo lo simulado, de menor a mayor bloque, y
+    /// termina la simulación. No vacía el aparato.
+    pub fn confirmar_simulacion(&mut self) -> Result<(), ErrorBloques> {
+        if let Some(sim) = self.sim.take() {
+            for (blk, datos) in sim.iter() {
+                self.aparato.escribir(*blk, datos)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Pone sobre `buf` (que empieza en el bloque `blk`) lo que la simulación
+    /// cambió.
+    fn parchear(&self, blk: u64, buf: &mut [u8]) {
+        if let Some(sim) = &self.sim {
+            if sim.is_empty() {
+                return;
+            }
+            let n = (buf.len() / self.bloque) as u64;
+            for (b, datos) in sim.range(blk..blk.saturating_add(n)) {
+                let i = ((*b - blk) as usize) * self.bloque;
+                buf[i..i + self.bloque].copy_from_slice(datos);
+            }
+        }
+    }
+
+    fn escribir_simulado(&mut self, offset: u64, datos: &[u8]) -> Result<(), ErrorBloques> {
+        let bs = self.bloque as u64;
+        let mut hecho = 0usize;
+        while hecho < datos.len() {
+            let pos = offset + hecho as u64;
+            let blk = pos / bs;
+            let dentro = (pos % bs) as usize;
+            let n = (datos.len() - hecho).min(self.bloque - dentro);
+            let mut actual = vec![0u8; self.bloque];
+            self.leer(blk * bs, &mut actual)?;
+            actual[dentro..dentro + n].copy_from_slice(&datos[hecho..hecho + n]);
+            if let Some(sim) = self.sim.as_mut() {
+                sim.insert(blk, actual);
+            }
+            hecho += n;
+        }
+        Ok(())
     }
 
     pub fn bytes_totales(&self) -> u64 {
@@ -54,9 +116,15 @@ impl<B: AparatoBloques> Dev<B> {
             if dentro == 0 && resto >= self.bloque {
                 let n = (resto / self.bloque * self.bloque).min(MAX_LLAMADA / self.bloque * self.bloque).max(self.bloque);
                 self.aparato.leer(blk, &mut buf[hecho..hecho + n])?;
+                self.parchear(blk, &mut buf[hecho..hecho + n]);
                 hecho += n;
             } else {
                 self.aparato.leer(blk, &mut self.tmp)?;
+                if self.sim.is_some() {
+                    let mut t = core::mem::take(&mut self.tmp);
+                    self.parchear(blk, &mut t);
+                    self.tmp = t;
+                }
                 let n = resto.min(self.bloque - dentro);
                 buf[hecho..hecho + n].copy_from_slice(&self.tmp[dentro..dentro + n]);
                 hecho += n;
@@ -66,6 +134,9 @@ impl<B: AparatoBloques> Dev<B> {
     }
 
     pub fn escribir(&mut self, offset: u64, datos: &[u8]) -> Result<(), ErrorBloques> {
+        if self.sim.is_some() {
+            return self.escribir_simulado(offset, datos);
+        }
         let bs = self.bloque as u64;
         let mut hecho = 0usize;
         while hecho < datos.len() {
@@ -274,7 +345,7 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) dev: Dev<B>,
     pub(crate) g: Geometria,
     pub(crate) solo_lectura: bool,
-    pub(crate) motivo: Option<&'static str>,
+    pub(crate) motivo: Option<String>,
     pub(crate) opciones: OpcionesMontaje,
     pub(crate) detalle: Option<String>,
     pub(crate) ahora: Tiempo,
@@ -298,6 +369,7 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) reparse: Option<u64>,
     pub(crate) idobjeto: Option<u64>,
     pub(crate) marcado_sucio: bool,
+    pub(crate) nombres_cortos: bool,
 }
 
 /// Cantidad de cursores de directorio que se recuerdan.
@@ -333,8 +405,8 @@ impl<B: AparatoBloques> Volumen<B> {
 
     /// Por qué el volumen quedó montado de solo lectura sin que se pidiera, si
     /// es el caso.
-    pub fn motivo_solo_lectura(&self) -> Option<&'static str> {
-        self.motivo
+    pub fn motivo_solo_lectura(&self) -> Option<&str> {
+        self.motivo.as_deref()
     }
 
     /// El detalle completo del último daño encontrado (qué estructura, en qué
@@ -549,7 +621,7 @@ impl<B: AparatoBloques> Volumen<B> {
             dev,
             g,
             solo_lectura,
-            motivo: if !opciones.solo_lectura && solo_lectura { Some("el aparato de bloques es de solo lectura") } else { None },
+            motivo: if !opciones.solo_lectura && solo_lectura { Some(String::from("el aparato de bloques es de solo lectura")) } else { None },
             opciones,
             detalle: None,
             ahora: Tiempo::ORIGEN,
@@ -572,6 +644,7 @@ impl<B: AparatoBloques> Volumen<B> {
             reparse: None,
             idobjeto: None,
             marcado_sucio: false,
+            nombres_cortos: false,
         };
         match v.preparar() {
             Ok(()) => Ok(v),
@@ -585,9 +658,111 @@ impl<B: AparatoBloques> Volumen<B> {
         }
     }
 
-    /// Lo que sigue al sector de arranque: `$MFT`, `$Volume`, `$UpCase`,
-    /// `$Bitmap`, comprobaciones de limpieza y marca de sucio.
+    /// Lo que sigue al sector de arranque: carga las estructuras, decide si se
+    /// puede escribir (reproduciendo el diario si hace falta) y marca el
+    /// volumen sucio mientras esté montado con escritura.
     fn preparar(&mut self) -> R<()> {
+        let banderas = self.cargar_estructuras()?;
+        let quiere_escribir = !self.solo_lectura;
+        // 1. Operaciones pendientes de Windows y bandera de reanálisis.
+        if quiere_escribir {
+            if banderas & !(VOL_SUCIO | VOL_MODIFICADO_POR_CHKDSK) != 0 {
+                let _ = (VOL_REDIMENSIONAR_LOG, VOL_ACTUALIZAR_AL_MONTAR, VOL_MONTADO_EN_NT4, VOL_DIARIO_USN_BORRANDO, VOL_REPARAR_IDS);
+                self.forzar_solo_lectura(String::from(
+                    "el volumen tiene pendiente una operación de Windows (redimensionar el diario, actualizar al montar o reparar identificadores)",
+                ));
+            } else if self.revisar_hibernacion()? {
+                self.forzar_solo_lectura(String::from(
+                    "Windows dejó el volumen hibernado (inicio rápido o hibernación: hiberfil.sys tiene una imagen); hay que apagarlo del todo desde Windows",
+                ));
+            }
+        }
+        // 2. El diario.
+        let mut reproducido = false;
+        {
+            match self.estado_diario()? {
+                EstadoDiario::Vacio | EstadoDiario::Limpio => {}
+                EstadoDiario::Invalido(texto) => {
+                    if !self.solo_lectura {
+                        self.forzar_solo_lectura(format!("el diario $LogFile no se puede leer: {}", texto));
+                    }
+                }
+                EstadoDiario::Sucio(r) => {
+                    self.dev.iniciar_simulacion();
+                    match self.reproducir_diario(&r) {
+                        Ok(_) => match self.cargar_estructuras() {
+                            Ok(_) => reproducido = true,
+                            Err(e) => {
+                                self.dev.descartar_simulacion();
+                                self.cargar_estructuras()?;
+                                let t = format!("después de reproducir el diario el volumen no se puede leer: {}", e);
+                                self.detalle = Some(t.clone());
+                                if !self.solo_lectura {
+                                    self.forzar_solo_lectura(t);
+                                }
+                            }
+                        },
+                        Err(texto) => {
+                            self.dev.descartar_simulacion();
+                            self.cargar_estructuras()?;
+                            let t = format!("el diario $LogFile tiene operaciones sin confirmar y no se pudo reproducir: {}", texto);
+                            self.detalle = Some(t.clone());
+                            if !self.solo_lectura {
+                                self.forzar_solo_lectura(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 3. Un volumen que quedó sucio, o que se acaba de reparar con el
+        // diario, se revisa antes de escribirle.
+        if !self.solo_lectura && (banderas & VOL_SUCIO != 0 || reproducido) {
+            let revision = self.comprobar()?;
+            if !revision.es_correcta() {
+                let primero = revision.problemas.first().cloned().unwrap_or_default();
+                let t = format!(
+                    "el volumen quedó sucio ({}) y la revisión encontró {} problemas, el primero: {}",
+                    if reproducido { "se reprodujo su diario" } else { "se apagó sin desmontar" },
+                    revision.total_problemas,
+                    primero
+                );
+                self.detalle = Some(t.clone());
+                if reproducido {
+                    self.dev.descartar_simulacion();
+                    self.cargar_estructuras()?;
+                    reproducido = false;
+                }
+                self.forzar_solo_lectura(t);
+            }
+        }
+        // 4. Confirmación en el aparato: primero lo reproducido, después el
+        // diario vacío (si se corta en medio, el siguiente montaje lo rehace).
+        if reproducido && !self.solo_lectura {
+            self.dev.confirmar_simulacion()?;
+            self.vaciar_aparato()?;
+            self.vaciar_diario()?;
+            self.vaciar_aparato()?;
+        }
+        if !self.solo_lectura {
+            self.marcar_sucio(true)?;
+            self.marcado_sucio = true;
+            self.vaciar_aparato()?;
+        }
+        Ok(())
+    }
+
+    fn forzar_solo_lectura(&mut self, motivo: String) {
+        if self.motivo.is_none() && !self.opciones.solo_lectura {
+            self.motivo = Some(motivo);
+        }
+        self.solo_lectura = true;
+    }
+
+    /// Lee lo que hace falta para trabajar con el volumen: `$MFT`, `$MFTMirr`,
+    /// `$Volume`, `$UpCase`, `$Bitmap` y `$Extend`. Devuelve las banderas de
+    /// `$Volume`. Se puede repetir (después de reproducir el diario).
+    fn cargar_estructuras(&mut self) -> R<u16> {
         let rec = self.g.tam_registro as usize;
         let cl = self.g.bytes_cluster as u64;
         // Registro 0: lo único conocido de `$MFT` es dónde empieza su primer trozo.
@@ -699,92 +874,8 @@ impl<B: AparatoBloques> Volumen<B> {
         self.proximo_cluster = self.zona_mft_fin.min(self.g.total_clusteres.saturating_sub(1));
         // Archivos de `$Extend` que se mantienen.
         self.buscar_extendidos()?;
-        // ¿Hay que montar de solo lectura?
-        if self.motivo.is_none() && !self.opciones.solo_lectura {
-            self.motivo = self.revisar_limpieza(info.2)?;
-            if self.motivo.is_some() {
-                self.solo_lectura = true;
-            }
-        }
-        if !self.solo_lectura {
-            self.marcar_sucio(true)?;
-            self.marcado_sucio = true;
-            self.vaciar_aparato()?;
-        }
-        Ok(())
-    }
-
-    /// Mira si el volumen es seguro para escribir; si no, devuelve el motivo.
-    fn revisar_limpieza(&mut self, banderas: u16) -> R<Option<&'static str>> {
-        if banderas & VOL_SUCIO != 0 {
-            return Ok(Some("el volumen está marcado como sucio (se apagó sin desmontar, o Windows lo dejó con cambios sin confirmar): hace falta repararlo con chkdsk antes de escribir"));
-        }
-        if banderas & !(VOL_SUCIO | VOL_MODIFICADO_POR_CHKDSK) != 0 {
-            let _ = (VOL_REDIMENSIONAR_LOG, VOL_ACTUALIZAR_AL_MONTAR, VOL_MONTADO_EN_NT4, VOL_DIARIO_USN_BORRANDO, VOL_REPARAR_IDS);
-            return Ok(Some("el volumen tiene pendiente una operación de Windows (redimensionar el diario, actualizar al montar o reparar identificadores)"));
-        }
-        if let Some(m) = self.revisar_diario()? {
-            return Ok(Some(m));
-        }
-        if self.revisar_hibernacion()? {
-            return Ok(Some("Windows dejó el volumen hibernado (inicio rápido o hibernación: hiberfil.sys tiene una imagen); hay que apagarlo del todo desde Windows"));
-        }
-        Ok(None)
-    }
-
-    /// El diario `$LogFile` debe estar vacío (todo 0xFF) o con el área de
-    /// reinicio marcada como limpia.
-    fn revisar_diario(&mut self) -> R<Option<&'static str>> {
-        let f = self.cargar(REG_LOG)?;
-        let i = match f.datos_sin_nombre() {
-            Some(i) => i,
-            None => return Ok(Some("$LogFile no tiene datos")),
-        };
-        let a = f.atributos[i].clone();
-        if a.tam() < 8192 {
-            return Ok(Some("$LogFile es más chico que sus dos páginas de reinicio"));
-        }
-        let mut cab = vec![0u8; 4096];
-        let n = self.leer_atributo(&a, 0, &mut cab)?;
-        if n < 4096 {
-            return Ok(Some("$LogFile no se pudo leer entero"));
-        }
-        if l32(&cab, 0) == 0xFFFF_FFFF {
-            return Ok(None);
-        }
-        if &cab[0..4] != b"RSTR" {
-            return Ok(Some("el diario $LogFile no empieza con un área de reinicio válida (lo dejó un chkdsk o se dañó)"));
-        }
-        let tam_pagina = l32(&cab, 0x10) as usize;
-        if !(4096..=65536).contains(&tam_pagina) || !tam_pagina.is_power_of_two() {
-            return Ok(Some("el diario $LogFile tiene un tamaño de página inválido"));
-        }
-        let mut mejor: Option<(u64, u16)> = None;
-        for pagina in 0..2u64 {
-            let mut p = vec![0u8; tam_pagina];
-            let n = self.leer_atributo(&a, pagina * tam_pagina as u64, &mut p)?;
-            if n < tam_pagina || &p[0..4] != b"RSTR" {
-                continue;
-            }
-            let (desp_usa, cant_usa) = (l16(&p, 4) as usize, l16(&p, 6) as usize);
-            if quitar_fixups(&mut p, desp_usa, cant_usa).is_err() {
-                continue;
-            }
-            let ra = l16(&p, 0x18) as usize;
-            if ra < 0x20 || ra + 0x30 > p.len() {
-                continue;
-            }
-            let lsn = l64(&p, ra);
-            let banderas = l16(&p, ra + 0x0E);
-            if mejor.map(|(l, _)| lsn >= l).unwrap_or(true) {
-                mejor = Some((lsn, banderas));
-            }
-        }
-        match mejor {
-            Some((_, b)) if b & 0x0002 != 0 => Ok(None),
-            Some(_) => Ok(Some("el diario $LogFile tiene operaciones sin confirmar (el volumen no se desmontó limpio)")),
-            None => Ok(Some("el diario $LogFile no tiene un área de reinicio utilizable")),
-        }
+        self.detectar_nombres_cortos()?;
+        Ok(info.2)
     }
 
     /// Si `hiberfil.sys` en la raíz guarda una imagen de hibernación.
