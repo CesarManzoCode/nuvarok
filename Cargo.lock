@@ -24,6 +24,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "archivos"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "fat",
+]
+
+[[package]]
 name = "arranque"
 version = "0.1.0"
 dependencies = [
@@ -89,6 +98,7 @@ version = "0.1.0"
 dependencies = [
  "administrador",
  "anfitrion",
+ "archivos",
  "biblioteca",
  "comun",
  "depuracion-red",

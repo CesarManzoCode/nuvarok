@@ -1,0 +1,231 @@
+//! Los tipos del estado del servicio: volúmenes, montajes, espacios de
+//! nombres, conexiones, archivos abiertos y mapeos.
+//!
+//! ```text
+//! Espacio ──raíz──▶ Montaje ──volumen──▶ Volumen (formato + caché de bloques)
+//!    ▲                 │ padre: dónde está montado (Ubicacion)
+//! Conexión ──────── archivos abiertos (montaje, nodo)
+//! ```
+//!
+//! - Un **volumen** es un sistema de archivos montado de verdad (un formato
+//!   sobre su caché de bloques, o el sistema en memoria). Lo comparten todos
+//!   los montajes que lo muestran (los enlazados y las copias de espacios de
+//!   nombres); se termina de desmontar cuando se suelta el último.
+//! - Un **montaje** pone un volumen (o un directorio de él) en un lugar de un
+//!   espacio de nombres. El lugar es una [`Ubicacion`]: el montaje y el nodo
+//!   donde está montado. Los montajes se apilan: montar sobre un punto que ya
+//!   tiene un montaje lo cubre.
+//! - Un **espacio de nombres** es el árbol que ve una conexión: una raíz
+//!   (montaje) y todo lo montado sobre ella. Varias conexiones pueden
+//!   compartirlo.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca::{Canal, Error, Memoria};
+use comun::archivos::{Capacidades, Credencial, ErrorArchivos, Nodo, Permisos};
+
+use crate::bloques::CacheBloques;
+use crate::formatos::VolumenMontado;
+use crate::paginas::{IdVolumen, Secuencia};
+use crate::protocolo::Respuesta;
+
+pub type IdMontaje = u32;
+pub type IdEspacio = u32;
+
+/// Un lugar del árbol de nombres: un nodo de un montaje.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ubicacion {
+    pub montaje: IdMontaje,
+    pub nodo: Nodo,
+}
+
+/// Dueño y permisos que se muestran en un volumen cuyo formato no los
+/// guarda (según `Capacidades::DUENOS` y `PERMISOS`): vienen de las opciones
+/// del montaje.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Propiedad {
+    pub dueno: u32,
+    pub grupo: u32,
+    pub permisos_archivos: Permisos,
+    pub permisos_directorios: Permisos,
+}
+
+impl Propiedad {
+    pub const PREDETERMINADA: Propiedad = Propiedad {
+        dueno: 0,
+        grupo: 0,
+        permisos_archivos: Permisos::desde_bits(0o644),
+        permisos_directorios: Permisos::desde_bits(0o755),
+    };
+}
+
+/// Cuántas veces está abierto un nodo de un volumen.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Abiertos {
+    pub cuenta: u32,
+    /// Se quitó el último nombre mientras estaba abierto: se libera al último
+    /// cierre.
+    pub huerfano: bool,
+}
+
+/// Un volumen montado.
+pub struct Volumen {
+    pub id: IdVolumen,
+    pub volumen: Box<dyn VolumenMontado>,
+    pub formato: &'static str,
+    pub caps: Capacidades,
+    /// La caché de bloques que hay debajo (ninguna en el sistema en memoria).
+    pub cache: Option<CacheBloques>,
+    /// Montajes que lo muestran.
+    pub usos: u32,
+    pub abiertos: BTreeMap<Nodo, Abiertos>,
+    pub origen: String,
+}
+
+/// Un montaje.
+pub struct Montaje {
+    pub id: IdMontaje,
+    pub espacio: IdEspacio,
+    pub volumen: IdVolumen,
+    /// El nodo que es la raíz de este montaje (la del volumen, o el
+    /// directorio de un montaje enlazado).
+    pub raiz: Nodo,
+    /// Dónde está montado; `None` en la raíz del espacio.
+    pub padre: Option<Ubicacion>,
+    pub solo_lectura: bool,
+    pub enlazado: bool,
+    pub propiedad: Propiedad,
+    /// Archivos abiertos (y mapeos) que pasan por este montaje.
+    pub abiertos: u32,
+    /// Soltado del árbol de nombres a la espera del último cierre.
+    pub desmontando: bool,
+    /// El punto de montaje tal como se pidió.
+    pub punto: String,
+    pub origen: String,
+}
+
+/// Un espacio de nombres.
+pub struct Espacio {
+    pub id: IdEspacio,
+    pub raiz: IdMontaje,
+    pub conexiones: u32,
+    /// El espacio principal (el de la primera conexión) nunca se destruye.
+    pub permanente: bool,
+}
+
+/// Un archivo abierto por una conexión.
+pub struct ArchivoAbierto {
+    pub ubicacion: Ubicacion,
+    pub volumen: IdVolumen,
+    pub leer: bool,
+    pub escribir: bool,
+    pub agregar: bool,
+    pub directorio: bool,
+    pub posicion: u64,
+    /// Posición de lectura del directorio.
+    pub posicion_dir: u64,
+    pub secuencia: Secuencia,
+    /// Lo que no es archivo regular ni directorio se abre solo para pedir
+    /// atributos.
+    pub regular: bool,
+}
+
+/// Una conexión: un canal con una credencial, un espacio de nombres y sus
+/// archivos abiertos.
+pub struct Conexion {
+    pub canal: Canal,
+    pub credencial: Credencial,
+    pub espacio: IdEspacio,
+    /// Puede crear conexiones con credenciales de otros usuarios (nunca con
+    /// todos los permisos).
+    pub delegar: bool,
+    pub archivos: BTreeMap<u32, ArchivoAbierto>,
+    pub siguiente: u32,
+}
+
+impl Conexion {
+    pub fn nueva(canal: Canal, credencial: Credencial, espacio: IdEspacio, delegar: bool) -> Conexion {
+        Conexion { canal, credencial, espacio, delegar, archivos: BTreeMap::new(), siguiente: 1 }
+    }
+}
+
+/// Un archivo mapeado en memoria con las páginas de la caché.
+pub struct Mapeo {
+    pub id: u64,
+    pub conexion: u64,
+    pub volumen: IdVolumen,
+    pub ubicacion: Ubicacion,
+    /// La memoria paginada (la manija que se queda el servicio).
+    pub memoria: Memoria,
+    pub tamano: u64,
+    pub escribible: bool,
+    /// Alguien escribió una página limpia: puede haber páginas sucias.
+    pub posible_sucio: bool,
+    /// Se copiaron páginas sucias a la caché y falta marcarlas escritas.
+    pub por_marcar: bool,
+}
+
+/// Lo que comparten el servicio y su hilo de escritura diferida.
+pub struct Compartido {
+    /// Instante (reloj monotónico, ns) en que vence lo sucio más viejo;
+    /// `i64::MAX` si no hay nada sucio.
+    pub vence_ns: core::sync::atomic::AtomicI64,
+    /// Ya hay un aviso del hilo sin atender.
+    pub pedido: core::sync::atomic::AtomicBool,
+    pub parar: core::sync::atomic::AtomicBool,
+}
+
+/// Quién pide y desde qué conexión.
+pub struct Ctx {
+    pub clave: u64,
+    pub credencial: Credencial,
+    pub espacio: IdEspacio,
+    pub delegar: bool,
+}
+
+/// Por qué falla una petición.
+#[derive(Debug)]
+pub enum Fallo {
+    Archivos(ErrorArchivos),
+    Sistema(Error),
+}
+
+impl From<ErrorArchivos> for Fallo {
+    fn from(e: ErrorArchivos) -> Fallo {
+        Fallo::Archivos(e)
+    }
+}
+
+impl From<Error> for Fallo {
+    fn from(e: Error) -> Fallo {
+        Fallo::Sistema(e)
+    }
+}
+
+/// Lo que devuelve una operación: cabecera, cuerpo y manijas.
+pub struct Salida {
+    pub respuesta: Respuesta,
+    pub cuerpo: Vec<u8>,
+    pub manijas: Vec<biblioteca::Manija>,
+}
+
+impl Salida {
+    pub fn vacia() -> Salida {
+        Salida { respuesta: Respuesta::default(), cuerpo: Vec::new(), manijas: Vec::new() }
+    }
+
+    pub fn con_a(a: u64) -> Salida {
+        let mut s = Salida::vacia();
+        s.respuesta.a = a;
+        s
+    }
+
+    pub fn con_cuerpo(cuerpo: Vec<u8>) -> Salida {
+        let mut s = Salida::vacia();
+        s.cuerpo = cuerpo;
+        s
+    }
+}

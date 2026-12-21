@@ -63,9 +63,12 @@ use red::protocolo::{
     MAX_SOCKETS_TCP, Respuesta, familia, motivo, opcion_tcp, opciones_tcp, tipo_tcp,
 };
 use red::trama::{
-    DirIp, OpcionesTcp, SegmentoTcp, Tcp, banderas_tcp as bt, construir_tcp, leer_tcp_dir, poner_tos_ipv4, protocolo_ip,
+    DirIp, OpcionesTcp, SegmentoTcp, Tcp, banderas_tcp as bt, construir_tcp, leer_tcp_dir, protocolo_ip,
     suma_pseudocabecera_ip,
 };
+
+/// Los dos bits ECN de «capaz de ECN» ECT(0) (RFC 3168 5), en el byte de tipo de servicio o clase de tráfico.
+const ECT0: u8 = 0b10;
 
 use crate::pila6::{Citado, PaqueteIp};
 use crate::servicio::{
@@ -415,6 +418,8 @@ impl Servicio {
             sin_retraso: opciones & opciones_tcp::SIN_RETRASO != 0,
             keepalive: if opciones & opciones_tcp::KEEPALIVE != 0 { Some(KEEPALIVE_OMISION) } else { None },
             desplazamiento_marcas: self.desplazamiento_marcas(local, remoto),
+            ecn: opciones & opciones_tcp::ECN != 0,
+            sondeo_mtu: opciones & opciones_tcp::SIN_SONDEO_MTU == 0,
         }
     }
 
@@ -519,12 +524,13 @@ impl Servicio {
         match (local, remoto) {
             (DirIp::V4(l), DirIp::V4(r)) => {
                 let (idx, salto) = self.ruta_para(r, 0)?;
-                self.enviar_paquete(idx, salto, false, l, r, protocolo_ip::TCP, &carga, true, origen)
+                // ECT(0) en los datos nuevos de una conexión con ECN (RFC 3168 5).
+                self.enviar_paquete_tos(idx, salto, false, l, r, protocolo_ip::TCP, &carga, true, if seg.ect { ECT0 } else { 0 }, origen)
             }
             (DirIp::V6(l), DirIp::V6(r)) => {
                 let ambito = self.ambito_de_origen(&local, &remoto);
                 let (idx, salto) = self.ruta6_para(&r, ambito, 0)?;
-                self.enviar_paquete6(idx, salto, l, r, proto6::TCP, &carga, 0, true, origen)
+                self.enviar_paquete6(idx, salto, l, r, proto6::TCP, &carga, if seg.ect { ECT0 } else { 0 }, true, origen)
             }
             _ => Err(motivo::FAMILIA_INCOMPATIBLE),
         }
@@ -537,6 +543,14 @@ impl Servicio {
         let mut segmentos: Vec<SegmentoTcp> = Vec::new();
         self.tcp.conexiones[pos].tcb.salida(ahora, &mut segmentos);
         let (local, remoto) = (self.tcp.conexiones[pos].tcb.local, self.tcp.conexiones[pos].tcb.remoto);
+        // Lo que el sondeo de MTU de la conexión aprendió (por una sonda que llegó o
+        // por un agujero negro) se recuerda por destino para las conexiones que vengan.
+        if let Some(mtu) = self.tcp.conexiones[pos].tcb.tomar_mtu_aprendido() {
+            match remoto {
+                DirIp::V4(r) => self.recordar_mtu(r, mtu.min(usize::from(u16::MAX)) as u16),
+                DirIp::V6(r) => self.recordar_mtu6(r, mtu),
+            }
+        }
         for seg in segmentos {
             // Un segmento que no sale (cola llena, sin ARP todavía…) cuenta como
             // perdido: TCP lo retransmite.
@@ -592,7 +606,7 @@ impl Servicio {
                 self.tcp_sin_conexion(idx, ip, &seg, ahora);
                 return;
             }
-            self.tcp.conexiones[pos].tcb.entrada(&seg, ahora);
+            self.tcp.conexiones[pos].tcb.entrada_con_ecn(&seg, ahora, ip.ecn);
             self.tcp_despues(id);
             return;
         }
@@ -675,7 +689,7 @@ impl Servicio {
         let params = self.parametros_tcp(&ip.destino, &ip.origen, ridx, opciones);
         let iss = self.numero_inicial(&ip.destino, seg.puerto_destino, &ip.origen, seg.puerto_origen, ahora);
         let Some(id) = self.tcp.id_nuevo() else { return };
-        let tcb = Tcb::abrir_pasivo(
+        let mut tcb = Tcb::abrir_pasivo(
             ip.destino,
             seg.puerto_destino,
             ip.origen,
@@ -687,6 +701,7 @@ impl Servicio {
             &params,
             ahora,
         );
+        tcb.negociar_ecn_pasivo(seg.banderas);
         self.tcp.conexiones.push(SocketTcp {
             id,
             tcb,
@@ -759,6 +774,7 @@ impl Servicio {
             ventana: 65535.min(BUFER_POR_OMISION as u32) as u16,
             opciones: opc,
             carga: Vec::new(),
+            ect: false,
         };
         let _ = idx;
         self.tcp.est.cookies_enviadas += 1;
@@ -1652,7 +1668,7 @@ impl Servicio {
         let t = &self.tcp;
         let est = |e: Estado| t.conexiones.iter().filter(|c| c.tcb.estado == e).count();
         let mut s = format!(
-            "TCP: {} conexiones ({} establecidas, {} en TIME_WAIT), {} puertos que escuchan; segmentos recibidos {}, descartados {}, RST enviados {} (limitados {}), ACK de desafío {} (limitados {}), cookies enviadas {} (válidas {}, inválidas {}), SYN descartados {}, reaperturas {}, MTU bajado por ICMP {}\\n",
+            "TCP: {} conexiones ({} establecidas, {} en TIME_WAIT), {} puertos que escuchan; segmentos recibidos {}, descartados {}, RST enviados {} (limitados {}), ACK de desafío {} (limitados {}), cookies enviadas {} (válidas {}, inválidas {}), SYN descartados {}, reaperturas {}, MTU bajado por ICMP {}\n",
             t.conexiones.len(),
             est(Estado::Establecida),
             est(Estado::EsperaTiempo),
@@ -1670,6 +1686,27 @@ impl Servicio {
             t.est.reaperturas,
             t.est.mtu_bajado
         );
+        // Lo que el motor hizo por su cuenta (RACK, TLP, ECN, sondeo de MTU), sumado en las conexiones.
+        let (mut ecn, mut tlp, mut rack, mut sondas) = (0u32, 0u32, 0u32, 0u32);
+        let mut mtu_menor = u32::MAX;
+        for c in &t.conexiones {
+            let v = c.tcb.vista();
+            ecn += u32::from(v.ecn);
+            tlp = tlp.saturating_add(v.tlp_enviados);
+            rack = rack.saturating_add(v.rack_perdidas);
+            sondas = sondas.saturating_add(v.sondas_mtu);
+            if v.mtu_ruta != 0 {
+                mtu_menor = mtu_menor.min(v.mtu_ruta);
+            }
+        }
+        s.push_str(&format!(
+            "TCP del motor: conexiones con ECN {}, sondas de cola (TLP) {}, segmentos perdidos por RACK {}, sondas de MTU {}, MTU de ruta menor {}\n",
+            ecn,
+            tlp,
+            rack,
+            sondas,
+            if mtu_menor == u32::MAX { String::from("ninguno") } else { format!("{}", mtu_menor) }
+        ));
         s.push_str(&format!(
             "IPv4: datagramas en reensamblado {}, armados {}, descartados {}; caminos con MTU aprendido {}; paquetes en el bucle local {}\\n",
             self.reensamblador.en_curso(),

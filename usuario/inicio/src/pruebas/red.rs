@@ -16,6 +16,8 @@
 //!   REQUEST, ACK), rutas, DNS, ARP, eco en los dos sentidos, sockets UDP con
 //!   su suma de comprobación, dirección fija, caída y vuelta del enlace y
 //!   retiro de la interfaz.
+//! - **TCP** (`tcp` y `tcp_extras`): bucle local, conexiones contra el par
+//!   simulado, cookies, fragmentos, TLP, RACK, ECN y el MTU sin ICMP.
 //!
 //! - **IPv6** (`ipv6`): `::1`, enlace local con DAD y MLDv2, SLAAC, NDP, ICMPv6,
 //!   fragmentos y extensiones, UDP y TCP sobre IPv6, DNS, DHCPv6 y la red real.
@@ -26,6 +28,7 @@
 
 mod ipv6;
 mod tcp;
+mod tcp_extras;
 
 use alloc::format;
 use alloc::string::String;
@@ -133,6 +136,15 @@ pub fn ejecutar(
         tcp::tcp_par_activa(&p, detalle)
     });
     informe.probar_con("TCP: SYN flood con cookies, ACK falso y conexiones aceptadas", |detalle| tcp::tcp_par_pasiva(&p, detalle));
+    informe.probar_con("TCP: sonda de cola (TLP, RFC 8985): la cola perdida se repara antes del RTO", |detalle| tcp_extras::tlp(&p, detalle));
+    informe.probar_con("TCP: RACK (RFC 8985): reordenamiento sin retransmitir, pérdida con SACK encima y retransmisión perdida", |detalle| {
+        tcp_extras::rack(&p, detalle)
+    });
+    informe.probar_con("TCP: ECN (RFC 3168): ECE|CWR en el SYN, una reducción por ventana con ECE y CWR", |detalle| tcp_extras::ecn(&p, detalle));
+    informe.probar_con("TCP: ECN en la cabecera IP: ECT(0) solo en datos nuevos y CE → ECE hasta CWR", |detalle| tcp_extras::ecn_ip(&p, detalle));
+    informe.probar_con("TCP: MTU sin ICMP (PLPMTUD, RFC 4821 y 8899): agujero negro y búsqueda con sondas", |detalle| {
+        tcp_extras::mtu_sin_icmp(&p, detalle)
+    });
     informe.probar_con("IPv4: fragmentar al enviar y reensamblar al recibir (desorden, duplicado, solapamiento)", |detalle| {
         tcp::fragmentos(&p, detalle)
     });

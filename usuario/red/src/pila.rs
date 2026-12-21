@@ -62,7 +62,7 @@ use red::rtl8168::{ErrorTx, EstadoEnlace};
 use red::trama::{
     Arp, DirIp, IP_DIFUSION, Ip4, Ipv4, MAC_DIFUSION, Mac, MensajeDhcp, Udp, codigo_inalcanzable, construir_arp, construir_dhcp,
     construir_ethernet, construir_icmp, construir_ipv4, construir_ipv4_fragmento, construir_udp, dhcp, es_de_grupo, leer_arp,
-    leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp, operacion_arp, protocolo_ip, tipo_ethernet, tipo_icmp,
+    leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp, operacion_arp, poner_tos_ipv4, protocolo_ip, tipo_ethernet, tipo_icmp,
 };
 
 use crate::fragmentos::{Clave as ClaveFragmento, Resultado};
@@ -222,6 +222,26 @@ impl Servicio {
         usize::from(aprendido.map_or(base, |m| m.min(base)))
     }
 
+    /// Recuerda el MTU de un camino tal como lo dejó el sondeo de TCP (puede
+    /// subir o bajar respecto de lo que se sabía), por la misma vigencia.
+    pub fn recordar_mtu(&mut self, destino: Ip4, mtu: u16) {
+        let mtu = mtu.max(MTU_MINIMO);
+        let ahora = monotonico();
+        self.mtu_caminos.retain(|e| e.expira > ahora);
+        match self.mtu_caminos.iter_mut().find(|e| e.destino == destino) {
+            Some(e) => {
+                e.mtu = mtu;
+                e.expira = ahora + VIGENCIA_MTU;
+            }
+            None => {
+                if self.mtu_caminos.len() >= MAX_CAMINOS {
+                    self.mtu_caminos.remove(0);
+                }
+                self.mtu_caminos.push(EntradaMtu { destino, mtu, expira: ahora + VIGENCIA_MTU });
+            }
+        }
+    }
+
     /// Apunta el MTU de un camino (si es menor que el que se sabía).
     pub fn aprender_mtu(&mut self, destino: Ip4, mtu: u16) {
         let mtu = mtu.max(MTU_MINIMO);
@@ -366,10 +386,32 @@ impl Servicio {
         no_fragmentar: bool,
         origen: Origen,
     ) -> Result<(), u32> {
+        self.enviar_paquete_tos(idx, salto, difusion, origen_ip, destino_ip, protocolo, carga, no_fragmentar, 0, origen)
+    }
+
+    /// Como `enviar_paquete`, con el byte de tipo de servicio (en él van los dos
+    /// bits ECN: TCP pone ECT(0) en los datos nuevos). Solo se aplica a lo que
+    /// sale en un solo paquete: lo fragmentado no lleva ECN.
+    pub fn enviar_paquete_tos(
+        &mut self,
+        idx: usize,
+        salto: Ip4,
+        difusion: bool,
+        origen_ip: Ip4,
+        destino_ip: Ip4,
+        protocolo: u8,
+        carga: &[u8],
+        no_fragmentar: bool,
+        tos: u8,
+        origen: Origen,
+    ) -> Result<(), u32> {
         let mtu = self.mtu_efectiva(idx, &destino_ip);
         if 20 + carga.len() <= mtu {
             let id = self.siguiente_id_ip();
-            let paquete = construir_ipv4_fragmento(&origen_ip, &destino_ip, protocolo, 64, id, no_fragmentar, false, 0, carga);
+            let mut paquete = construir_ipv4_fragmento(&origen_ip, &destino_ip, protocolo, 64, id, no_fragmentar, false, 0, carga);
+            if tos != 0 {
+                poner_tos_ipv4(&mut paquete, tos);
+            }
             return self.enviar_ip(idx, salto, difusion, paquete, origen);
         }
         if no_fragmentar || carga.len() > 65515 {
@@ -695,7 +737,7 @@ impl Servicio {
             protocolo_ip::ICMP => self.icmp_recibido(idx, mac_origen, ip),
             protocolo_ip::UDP => self.udp_recibido(idx, ip),
             protocolo_ip::TCP => {
-                let paquete = PaqueteIp { origen: DirIp::V4(ip.origen), destino: DirIp::V4(ip.destino), limite: ip.ttl, ecn: ip.tos & 3, carga: ip.carga };
+                let paquete = PaqueteIp { origen: DirIp::V4(ip.origen), destino: DirIp::V4(ip.destino), ecn: ip.tos & 3, carga: ip.carga };
                 self.tcp_recibido_ip(idx, &paquete)
             }
             _ => self.interfaces[idx].est.descartadas += 1,

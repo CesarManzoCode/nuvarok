@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058]
 zonas_protegidas:
@@ -194,6 +194,24 @@ por el código de salida del hijo.
   nombres, errores y capacidades con valores conocidos, y cada operación del
   rasgo `SistemaArchivos` usada como `dyn` sobre un volumen de prueba hecho de
   memoria (no es un formato). No toca ningún disco ni el servicio `disco`.
+- `servicio_archivos` (después de `archivos`, agregado el 2026-12-20): el
+  servicio [archivos](archivos.md). Lanza `archivos.elf` del paquete de
+  arranque con su canal, el recurso de energía y el grupo raíz, y lo ejercita
+  por el canal: la conexión inicial (credencial del dueño de la máquina),
+  energía, la raíz en memoria con rutas con `.` y `..`, enlaces simbólicos
+  (relativos, absolutos, ciclos y límite), enlaces duros y archivos abiertos,
+  un montaje temporal, montajes enlazados y apilados, desmontar ocupado y
+  diferido, las imágenes `fat12.img`, `fat16.img` y `fat32.img` del paquete
+  (copiadas a memoria propia) montadas por el servicio con sus archivos
+  conocidos y con cambios que sobreviven a desmontar y volver a montar,
+  permisos con varias credenciales (lo que debe negarse se niega), conexiones
+  con otra credencial y espacios de nombres, las cachés con sus contadores
+  (la segunda lectura no va al formato, lectura anticipada, tope de
+  páginas), la escritura diferida (llega a la imagen pasado el plazo, con
+  `VACIAR`, al desmontar y por exceso de sucio), datos grandes por memoria
+  compartida y mapear un archivo. Termina el servicio al final. Todos los
+  volúmenes son imágenes en memoria: nunca toca el servicio `disco` ni un
+  aparato de almacenamiento.
 - `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
   lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
   un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y
@@ -465,9 +483,17 @@ mide.
   servicio la tome; desde que el servicio corre, la política la pide él.
   Los archivos del paquete se quedan en el `Inicio` todo el programa: los
   usan, por nombre, `cargador dinámico`, `politica_energia`, `fat`,
+  `servicio_archivos` (`archivos.elf` y las tres imágenes FAT),
   `administrador`, `disco`, `hibernar`, `sonido`, `red`, `usb`, `anfitrion` y
   `depuracion_red`;
   ninguna sección los toma.
+- **`servicio_archivos` va justo después de `archivos`** y antes del
+  administrador: no pide ningún aparato. Tarda unos segundos por los plazos
+  de la escritura diferida (los mide de verdad, con un plazo corto que la
+  propia sección configura y restaura). Las imágenes FAT del paquete son de
+  solo lectura: la sección las copia a una memoria propia antes de montarlas
+  (una imagen sin derecho de escribir se monta de solo lectura) y la
+  imagen que se mira para ver cuándo llegó lo escrito es esa copia.
 - **`hibernar` va después de `disco`** (escribe por él) y necesita la
   conexión de `politica_energia` y el reparto de manejadores (para saber qué
   proceso corre el disco: el `anfitrion`, en la máquina de César, con `usb` y
