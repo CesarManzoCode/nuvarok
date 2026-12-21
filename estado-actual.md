@@ -212,6 +212,57 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Virtualización AMD-V
 - [x] Interfaz estable versionada (`comun/src/llamadas.rs`)
 
+## Lo que falta de Nuvarok completo
+
+Lista dada a César el 2026-12-20, sacada de sus decisiones, de
+[I-006](docs/investigacion/externa/I-006.md), de [I-004](docs/investigacion/propia/I-004.md)
+y de lo construido. César dice cuáles siguen; los números son los que él usa.
+
+Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hecho y probado, `[p]` pausado.
+
+**Kernel**
+- [~] 1. Pila sombra (CET), volcado de memoria al fallar, registro de eventos de seguridad y canarios de pila.
+- [~] 2. Atender los errores de PCIe (AER) y de memoria (EDAC).
+- [~] 3. Ahorro de energía de los enlaces PCIe (ASPM) e hibernar (S4).
+- [~] 4. Árbol de estadísticas del kernel y depuración por red o USB.
+
+**Manejadores de aparatos (modo usuario)**
+- [~] 5. Disco (SATA/AHCI).
+- [~] 6. USB 3 (xHCI) con concentradores, teclado y ratón (HID).
+- [p] 7. Video Radeon, modos de pantalla y aceleración ([D-050](docs/decisiones/D-050.md)).
+- [~] 8. Red: el celular por USB (RNDIS) y el Ethernet Realtek RTL8111H ([D-041](docs/decisiones/D-041.md)).
+- [~] 9. Sonido: HD Audio y audio por HDMI/DP.
+
+**Piezas del sistema ([D-030](docs/decisiones/D-030.md))**
+- [ ] 10. Sistemas de archivos del disco (ext4, Btrfs, NTFS), caché de páginas y escritura diferida.
+- [ ] 11. Árbol de nombres, montajes y permisos de archivos.
+- [ ] 12. Pila de red TCP/IP y sockets.
+- [ ] 13. Usuarios y permisos.
+- [ ] 14. Política de memoria de respaldo e intercambio.
+- [ ] 15. Cifrado de disco, RAID/LVM y sincronización de hora por red.
+- [ ] 16. Virtualización de aparatos para máquinas virtuales.
+
+**Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
+- [ ] 17. Llamadas al sistema de Linux atendidas por la personalidad.
+- [ ] 18. Señales, fork/exec, grupos y sesiones de procesos, terminales (tty/pty), tuberías, epoll y eventfd.
+- [ ] 19. Que los programas de Linux corran tal cual.
+- [ ] 20. Paquetes de varias distribuciones, cada una con su espacio ([D-044](docs/decisiones/D-044.md)).
+
+**Lo propio de Nuvarok**
+- [ ] 21. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)).
+- [ ] 22. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)).
+- [ ] 23. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)).
+- [ ] 24. Descarga del gestor de paquetes elegido (pacman) y varios gestores con su guarda de super sudo ([D-027](docs/decisiones/D-027.md), [D-028](docs/decisiones/D-028.md), [D-034](docs/decisiones/D-034.md)).
+- [ ] 25. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)).
+
+**Para usarlo como su sistema**
+- [ ] 26. Correr dentro de Nuvarok lo necesario para construirlo desde adentro (I-004).
+- [ ] 27. Reemplazar a Arch por completo en su máquina ([D-013](docs/decisiones/D-013.md)).
+
+**Después (decidido, sin construir)**
+- [ ] 28. Versionador propio, con dónde alojar el código ([D-024](docs/decisiones/D-024.md)).
+- [ ] 29. Personalidad que corra los `.exe`, sola o mezclada con la de Linux ([D-042](docs/decisiones/D-042.md), [D-043](docs/decisiones/D-043.md)); por ahora no se construye (D-022).
+
 ## Imagen
 
 Se genera con `./construir.sh` en `imagen/nuvarok.img`.
