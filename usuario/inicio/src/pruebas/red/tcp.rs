@@ -47,22 +47,22 @@ const DESPLAZAMIENTO_RESPUESTA: u64 = 1 << 40;
 // --- Utilidades ----------------------------------------------------------------------------------
 
 /// El byte número `k` del flujo de prueba: cualquier desplazamiento o repetición se nota.
-fn patron(k: u64) -> u8 {
+pub(super) fn patron(k: u64) -> u8 {
     ((k.wrapping_mul(0x9e37_79b1) >> 11) as u8) ^ ((k >> 9) as u8)
 }
 
-fn llenar(buf: &mut [u8], desde: u64) {
+pub(super) fn llenar(buf: &mut [u8], desde: u64) {
     for (i, b) in buf.iter_mut().enumerate() {
         *b = patron(desde + i as u64);
     }
 }
 
 /// El primer byte distinto del patrón, si lo hay.
-fn comprobar(buf: &[u8], desde: u64) -> Option<u64> {
+pub(super) fn comprobar(buf: &[u8], desde: u64) -> Option<u64> {
     buf.iter().enumerate().find(|(i, b)| **b != patron(desde + *i as u64)).map(|(i, _)| desde + i as u64)
 }
 
-fn leer_exacto(c: &mut ConexionTcp, destino: &mut [u8], ms: u64) -> Result<(), Falla> {
+pub(super) fn leer_exacto(c: &mut ConexionTcp, destino: &mut [u8], ms: u64) -> Result<(), Falla> {
     let limite = plazo_ms(ms);
     let mut hecho = 0;
     while hecho < destino.len() {
@@ -76,7 +76,7 @@ fn leer_exacto(c: &mut ConexionTcp, destino: &mut [u8], ms: u64) -> Result<(), F
 }
 
 /// Lee hasta el fin de datos (`Ok(0)`) y devuelve lo que llegó.
-fn leer_hasta_el_fin(c: &mut ConexionTcp, ms: u64) -> Result<Vec<u8>, Falla> {
+pub(super) fn leer_hasta_el_fin(c: &mut ConexionTcp, ms: u64) -> Result<Vec<u8>, Falla> {
     let limite = plazo_ms(ms);
     let mut todo = Vec::new();
     let mut buf = vec![0u8; 4096];
@@ -114,23 +114,23 @@ fn esperar_estado(p: &Prueba, id: u32, ms: u64, quiere: u8, que: &str) -> Result
 
 // --- Lo que se ve del TCP del par simulado ------------------------------------------------------------
 
-struct TcpVisto {
-    eth_destino: Mac,
-    ip_origen: Ip4,
-    ip_destino: Ip4,
-    no_fragmentar: bool,
+pub(super) struct TcpVisto {
+    pub(super) eth_destino: Mac,
+    pub(super) ip_origen: Ip4,
+    pub(super) ip_destino: Ip4,
+    pub(super) no_fragmentar: bool,
     /// Largo total del paquete IP.
-    total: usize,
-    puerto_origen: u16,
-    puerto_destino: u16,
-    seq: u32,
-    ack: u32,
-    banderas: u8,
-    opciones: OpcionesTcp,
-    carga: Vec<u8>,
+    pub(super) total: usize,
+    pub(super) puerto_origen: u16,
+    pub(super) puerto_destino: u16,
+    pub(super) seq: u32,
+    pub(super) ack: u32,
+    pub(super) banderas: u8,
+    pub(super) opciones: OpcionesTcp,
+    pub(super) carga: Vec<u8>,
 }
 
-fn tcp_visto(t: &[u8]) -> Option<TcpVisto> {
+pub(super) fn tcp_visto(t: &[u8]) -> Option<TcpVisto> {
     let e = leer_ethernet(t).ok()?;
     if e.tipo != tipo_ethernet::IPV4 {
         return None;
@@ -157,7 +157,7 @@ fn tcp_visto(t: &[u8]) -> Option<TcpVisto> {
 }
 
 /// Una trama Ethernet con un segmento TCP del par al servicio.
-fn trama_tcp(ip_origen: Ip4, ip_destino: Ip4, seg: &SegmentoTcp) -> Vec<u8> {
+pub(super) fn trama_tcp(ip_origen: Ip4, ip_destino: Ip4, seg: &SegmentoTcp) -> Vec<u8> {
     let carga = construir_tcp(|largo| suma_pseudocabecera_ip4(&ip_origen, &ip_destino, protocolo_ip::TCP, largo), seg);
     trama_ip(MAC_PAR, MAC_PROPIA, ip_origen, ip_destino, protocolo_ip::TCP, &carga)
 }
