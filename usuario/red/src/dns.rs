@@ -18,6 +18,14 @@
 //!   las candidatas con la política de la pila (RFC 6724) y las prueba en orden, con
 //!   un plazo corto por intento mientras queden otras (en la idea de RFC 8305, sin
 //!   intentos en paralelo).
+//! - **Lista de búsqueda** (RFC 3397, 8106, 3646; la regla de `ndots` = 1 de los
+//!   resolutores de siempre): `resolver_ipv4`, `resolver_ipv6`, `resolver_direcciones` y
+//!   `conectar_tcp` completan un nombre con los dominios que dieron DHCP, DHCPv6 y los
+//!   anuncios de router (`Cliente::dominios()`): un nombre sin puntos prueba primero
+//!   con cada dominio y al final solo; uno con puntos, solo y luego con cada dominio;
+//!   uno que termina en «.» es absoluto y no se completa. Se pasa al siguiente
+//!   candidato cuando el servidor dice que no existe o que no tiene registros. `resolver`
+//!   y `resolver_en*` consultan siempre el nombre tal cual.
 //! - **Defensas** (RFC 5452): puerto de origen aleatorio (lo elige el servicio al
 //!   azar), identificador de 16 bits sacado del generador criptográfico, y solo se
 //!   acepta una respuesta que venga de la dirección y el puerto del servidor
@@ -33,7 +41,7 @@
 //! # Lo que no hace
 //! DNSSEC, EDNS (por eso una respuesta UDP cabe en 512 bytes y lo grande va por
 //! TCP), nombres con caracteres no ASCII (hay que darlos ya en punycode),
-//! búsqueda por dominios, `/etc/hosts` ni consultas iterativas.
+//! `/etc/hosts` ni consultas iterativas.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -657,22 +665,79 @@ impl Resolutor {
         }
     }
 
-    /// Las direcciones IPv4 de `nombre`.
+    /// Los nombres que se prueban para `nombre` según la lista de búsqueda (en el orden en que se
+    /// prueban). Un nombre que termina en «.» es absoluto; uno sin puntos va primero con cada
+    /// dominio y al final solo; uno con puntos, solo y después con cada dominio. Los que no se
+    /// pueden escribir como nombre (muy largos al completarlos) se saltan.
+    pub fn candidatos(&self, cliente: &Cliente, nombre: &str) -> Vec<String> {
+        let absoluto = nombre.ends_with('.');
+        let base = nombre.strip_suffix('.').unwrap_or(nombre).to_ascii_lowercase();
+        if absoluto || base.is_empty() {
+            return alloc::vec![base];
+        }
+        let dominios: Vec<String> = cliente.dominios().map(|l| l.iter().map(|e| e.nombre_texto()).collect()).unwrap_or_default();
+        let mut completos: Vec<String> = Vec::new();
+        for d in &dominios {
+            let c = alloc::format!("{}.{}", base, d);
+            if escribir_nombre(&c, &mut Vec::new()).is_ok() && !completos.contains(&c) {
+                completos.push(c);
+            }
+        }
+        let mut lista: Vec<String> = Vec::new();
+        if base.contains('.') {
+            lista.push(base);
+            lista.extend(completos);
+        } else {
+            lista.extend(completos);
+            lista.push(base);
+        }
+        lista
+    }
+
+    /// Como `resolver`, probando los candidatos de la lista de búsqueda: sigue con el siguiente
+    /// mientras el servidor diga que no existe o que no hay registros de ese tipo.
+    pub fn resolver_buscando(&mut self, cliente: &Cliente, nombre: &str, tipo: TipoRegistro, espera: Duracion) -> Result<Resolucion, ErrorDns> {
+        let mut ultimo = ErrorDns::NoExiste;
+        for c in self.candidatos(cliente, nombre) {
+            match self.resolver(cliente, &c, tipo, espera) {
+                Ok(r) => return Ok(r),
+                Err(e @ (ErrorDns::NoExiste | ErrorDns::SinRegistros | ErrorDns::NombreInvalido)) => ultimo = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(ultimo)
+    }
+
+    /// Las direcciones IPv4 de `nombre` (con la lista de búsqueda).
     pub fn resolver_ipv4(&mut self, cliente: &Cliente, nombre: &str, espera: Duracion) -> Result<Vec<Ip4>, ErrorDns> {
-        let r = self.resolver(cliente, nombre, TipoRegistro::A, espera)?;
+        let r = self.resolver_buscando(cliente, nombre, TipoRegistro::A, espera)?;
         Ok(r.direcciones.iter().filter_map(|d| d.v4()).collect())
     }
 
-    /// Las direcciones IPv6 de `nombre` (registros AAAA).
+    /// Las direcciones IPv6 de `nombre` (registros AAAA, con la lista de búsqueda).
     pub fn resolver_ipv6(&mut self, cliente: &Cliente, nombre: &str, espera: Duracion) -> Result<Vec<Ip6>, ErrorDns> {
-        let r = self.resolver(cliente, nombre, TipoRegistro::Aaaa, espera)?;
+        let r = self.resolver_buscando(cliente, nombre, TipoRegistro::Aaaa, espera)?;
         Ok(r.direcciones.iter().filter_map(|d| if let DirIp::V6(a) = d { Some(*a) } else { None }).collect())
     }
 
     /// Las direcciones de `nombre` de las dos familias (AAAA y A), las IPv6 primero y cada familia en
-    /// el orden en que vinieron. Falla solo si ninguna de las dos consultas dio direcciones, con el
-    /// error de la consulta A.
+    /// el orden en que vinieron, con la lista de búsqueda: se pasa al siguiente candidato si el
+    /// anterior no dio ninguna. Falla solo si ningún candidato dio direcciones, con el error de la
+    /// consulta A del último.
     pub fn resolver_direcciones(&mut self, cliente: &Cliente, nombre: &str, espera: Duracion) -> Result<Vec<DirIp>, ErrorDns> {
+        let mut ultimo = ErrorDns::SinRegistros;
+        for c in self.candidatos(cliente, nombre) {
+            match self.resolver_direcciones_de(cliente, &c, espera) {
+                Ok(l) => return Ok(l),
+                Err(e @ (ErrorDns::NoExiste | ErrorDns::SinRegistros | ErrorDns::NombreInvalido)) => ultimo = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(ultimo)
+    }
+
+    /// Las direcciones de un nombre exacto (sin lista de búsqueda).
+    fn resolver_direcciones_de(&mut self, cliente: &Cliente, nombre: &str, espera: Duracion) -> Result<Vec<DirIp>, ErrorDns> {
         let inicio = monotonico();
         let aaaa = self.resolver(cliente, nombre, TipoRegistro::Aaaa, espera);
         // Lo que se gastó en AAAA no se vuelve a dar a la consulta A.

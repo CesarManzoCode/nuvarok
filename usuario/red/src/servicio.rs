@@ -1362,6 +1362,16 @@ impl Servicio {
                 self.mtu_caminos6.len(),
                 self.cache_dns.len()
             ));
+            t.push_str(&format!(
+                "reenvío de paquetes: IPv4 {} ({} reenviados, {} descartados), IPv6 {} ({} reenviados, {} descartados); secreto de IPv6 {}\n",
+                if self.reenvio4 { "encendido" } else { "apagado" },
+                self.reenviados4,
+                self.descartados4,
+                if self.reenvio6 { "encendido" } else { "apagado" },
+                self.reenviados6,
+                self.descartados6,
+                if self.secreto6_entregado { "entregado por quien arrancó el servicio" } else { "generado en este arranque" }
+            ));
             match &self.energia {
                 Some(o) => {
                     let e = o.informe();
