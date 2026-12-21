@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, btrfs, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
 errores: [E-005, E-045, E-047, E-048, E-041, E-044]
 zonas_protegidas:
@@ -189,6 +189,22 @@ por el código de salida del hijo.
   Por imagen: montar, leer lo conocido, listar, crear y escribir, renombrar y
   mover, borrar y volver a montar (detalle en la declaración de `fat`). Nunca
   toca un disco ni un aparato de almacenamiento.
+- `btrfs` (después de `fat`, agregado el 2026-12-20): el sistema de archivos
+  [btrfs](btrfs.md) sobre discos en memoria. `BTRFS.IMG` trae cuatro
+  volúmenes hechos por `construir.sh` con mkfs.btrfs. Cada uno se arma en
+  memoria propia y se monta como `DiscoMemoria`. Se prueba:
+  - leer lo conocido;
+  - escribir, crear, renombrar, borrar, crecer y truncar;
+  - subvolúmenes e instantáneas;
+  - huérfanos;
+  - volver a montar;
+  - copias DUP y superbloque dañados;
+  - las tres compresiones con sus sumas;
+  - solo lectura;
+  - cortes de luz en medio de una confirmación.
+
+  El detalle está en la declaración de `btrfs`. Nunca toca un disco, un
+  aparato de almacenamiento ni el servicio `disco`.
 - `archivos` (después de `fat`, agregado el 2026-12-20): la interfaz
   `comun::archivos` (ver [comun](comun.md)): reglas de permisos y credenciales,
   nombres, errores y capacidades con valores conocidos, y cada operación del

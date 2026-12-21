@@ -6,6 +6,7 @@ members = [
     "nucleo",
     "usuario/biblioteca",
     "usuario/fat",
+    "usuario/btrfs",
     "usuario/inicio",
     "usuario/politica-energia",
     "usuario/administrador",
