@@ -33,9 +33,9 @@
 //!   tope, y los plazos propios de cada mensaje (`REQUEST` 10 intentos,
 //!   `CONFIRM` 10 s, `RELEASE` 4 intentos de 1, 2, 4 y 8 s).
 //! - **Salir**: `RELEASE` con sus reintentos al quitar la configuración (las
-//!   direcciones salen de la interfaz al instante; el cliente sigue hasta que el
-//!   servidor confirma o se acaban los intentos, y mientras tanto escucha en la
-//!   dirección que usó) y `DECLINE` si una dirección salió repetida.
+//!   direcciones salen de la interfaz al instante; el `RELEASE` sigue aparte hasta que el
+//!   servidor confirma o se acaban los intentos, escuchando en la dirección que usó,
+//!   mientras el cliente ya puede pedir otro arrendamiento) y `DECLINE` si una dirección salió repetida.
 //!
 //! # Lo que no hace
 //! No usa las direcciones temporales de DHCPv6 (IA_TA), ni la opción de servidor
@@ -76,8 +76,6 @@ pub enum Fase {
     Informado,
     /// Espera unos segundos antes de empezar de nuevo (tras un `DECLINE` o un fallo).
     Espera,
-    /// Mandó `RELEASE` y espera el `REPLY` (o se le acaban los intentos).
-    Liberando,
 }
 
 impl Fase {
@@ -93,7 +91,6 @@ impl Fase {
             Fase::Informando => "INFORMATION-REQUEST enviado",
             Fase::Informado => "información recibida",
             Fase::Espera => "en espera",
-            Fase::Liberando => "liberando (RELEASE)",
         }
     }
 }
@@ -127,8 +124,6 @@ pub struct Dhcp6Estado {
     /// El `SOLICIT` ofreció la confirmación rápida.
     pub rapid: bool,
     pub prefijos: Vec<PrefijoDelegado>,
-    /// La dirección de enlace local desde la que se manda mientras se libera.
-    pub origen: Ip6,
     pub contador_tramas: u32,
     pub ultimo_estado: Option<(u16, String)>,
 }
@@ -165,7 +160,6 @@ impl Dhcp6Estado {
             con_pd: false,
             rapid: false,
             prefijos: Vec::new(),
-            origen: [0; 16],
             contador_tramas: 0,
             ultimo_estado: None,
         }
@@ -179,11 +173,6 @@ impl Dhcp6Estado {
             dominios: core::mem::take(&mut self.dominios),
             ..Dhcp6Estado::nuevo()
         }
-    }
-
-    /// `true` mientras suelta lo que tenía.
-    pub fn liberando(&self) -> bool {
-        self.fase == Fase::Liberando
     }
 
     /// `true` mientras el cliente está en marcha (acepta mensajes en el puerto 546).
@@ -200,6 +189,24 @@ impl Dhcp6Estado {
         (self.proximo != 0).then_some(self.proximo)
     }
 }
+
+/// Un `RELEASE` en curso: el arrendamiento que se suelta, aparte del cliente, que ya puede volver
+/// a pedir otro. Se reintenta hasta que el servidor contesta o se acaban los intentos.
+pub struct Liberacion {
+    pub xid: u32,
+    pub servidor_id: Vec<u8>,
+    pub direcciones: Vec<Ip6>,
+    pub prefijos: Vec<PrefijoDelegado>,
+    /// La dirección de enlace local desde la que se pidió (puede haberse ido ya de la interfaz).
+    pub origen: Ip6,
+    pub intentos: u32,
+    pub rt: i64,
+    pub proximo: i64,
+    pub inicio: i64,
+}
+
+/// Cuántos `RELEASE` en curso se guardan como mucho por interfaz.
+const MAX_LIBERACIONES: usize = 4;
 
 /// El DUID de capa de enlace más hora no se usa: `DUID-LL` (RFC 8415 11.4) con tipo de hardware 1.
 fn duid_ll(mac: &[u8; 6]) -> Vec<u8> {
@@ -253,18 +260,8 @@ impl Servicio {
         rt
     }
 
-    /// Se quita todo lo que DHCPv6 puso y el cliente queda inactivo. Un `RELEASE` en curso
-    /// sigue su camino: las direcciones ya salieron de la interfaz y los reintentos son lo único
-    /// que falta (para cortarlos de verdad, `dhcp6_abortar`).
+    /// Se quita todo lo que DHCPv6 puso (sin avisar al servidor) y el cliente queda inactivo.
     pub fn dhcp6_reiniciar(&mut self, idx: usize) {
-        if self.interfaces[idx].v6.dhcp.liberando() {
-            return;
-        }
-        self.dhcp6_abortar(idx);
-    }
-
-    /// Como `dhcp6_reiniciar`, también cortando un `RELEASE` en curso (el enlace cayó o cambió).
-    pub fn dhcp6_abortar(&mut self, idx: usize) {
         let d = &mut self.interfaces[idx].v6.dhcp;
         *d = Dhcp6Estado::nuevo();
         let mut k = 0;
@@ -343,43 +340,89 @@ impl Servicio {
         self.interfaces[idx].anotar(String::from("DHCPv6: se confirman las direcciones tras reanudar (CONFIRM)"));
     }
 
-    /// `RELEASE` de lo que se tiene (direcciones y prefijos). Las direcciones salen de la interfaz
-    /// al instante; el cliente queda en `Liberando` hasta que el servidor contesta o se acaban los
-    /// 4 intentos de RFC 8415 18.2.7.
+    /// `RELEASE` de lo que se tiene (direcciones y prefijos), con los reintentos de RFC 8415 18.2.7 (4
+    /// intentos, el primero a 1 s). Las direcciones salen de la interfaz al instante y el cliente
+    /// queda libre para pedir otro arrendamiento; el `RELEASE` sigue por su cuenta, escuchando el
+    /// `REPLY` en la dirección que se usó, hasta que el servidor contesta o se acaban los intentos.
     pub fn dhcp6_liberar(&mut self, idx: usize) {
         let origen = self.interfaces[idx].v6.enlace_local();
-        let (tiene, servidor_vacio) = {
+        let (tiene, servidor_id, direcciones, prefijos) = {
             let d = &self.interfaces[idx].v6.dhcp;
-            (d.tiene_arrendamiento(), d.servidor_id.is_empty())
+            (d.tiene_arrendamiento(), d.servidor_id.clone(), d.direcciones.clone(), d.prefijos.clone())
         };
-        let (true, false, Some(origen)) = (tiene && self.usable6(idx), servidor_vacio, origen) else {
-            self.dhcp6_reiniciar(idx);
-            return;
+        let origen = match origen {
+            Some(o) if tiene && !servidor_id.is_empty() && self.usable6(idx) => o,
+            _ => {
+                self.dhcp6_reiniciar(idx);
+                return;
+            }
         };
         let ahora = monotonico();
         let xid = self.tcp.azar.u32() & 0x00ff_ffff;
-        {
-            let d = &mut self.interfaces[idx].v6.dhcp;
-            d.fase = Fase::Liberando;
-            d.xid = xid;
-            d.intentos = 0;
-            d.rt = 0;
-            d.inicio = ahora;
-            d.proximo = ahora;
-            d.origen = origen;
-            d.oferta = None;
+        let v = &mut self.interfaces[idx].v6;
+        if v.liberaciones.len() >= MAX_LIBERACIONES {
+            v.liberaciones.remove(0);
         }
-        // Lo que se soltó deja de usarse ya; la lista se conserva para armar el mensaje.
-        let mut k = 0;
-        while k < self.interfaces[idx].v6.dirs.len() {
-            if self.interfaces[idx].v6.dirs[k].origen == origen_direccion6::DHCP6 {
-                self.quitar_dir6(idx, k);
-            } else {
-                k += 1;
-            }
-        }
+        v.liberaciones.push(Liberacion { xid, servidor_id, direcciones, prefijos, origen, intentos: 0, rt: 0, proximo: ahora, inicio: ahora });
+        self.dhcp6_reiniciar(idx);
         self.interfaces[idx].anotar(String::from("DHCPv6: RELEASE de las direcciones y prefijos (con reintentos)"));
-        self.dhcp6_tareas(idx, ahora);
+        self.dhcp6_liberaciones(idx, ahora);
+    }
+
+    /// Manda o reintenta los `RELEASE` que vencieron y da por soltados los que ya no tienen intentos.
+    fn dhcp6_liberaciones(&mut self, idx: usize, ahora: i64) {
+        let mut k = 0;
+        while k < self.interfaces[idx].v6.liberaciones.len() {
+            let (proximo, intentos) = {
+                let l = &self.interfaces[idx].v6.liberaciones[k];
+                (l.proximo, l.intentos)
+            };
+            if ahora < proximo {
+                k += 1;
+                continue;
+            }
+            if intentos >= T_RELEASE.mrc {
+                self.interfaces[idx].v6.liberaciones.remove(k);
+                self.interfaces[idx].anotar(format!("DHCPv6: el servidor no contestó a los {} intentos de RELEASE; se da por soltado", T_RELEASE.mrc));
+                continue;
+            }
+            if !self.interfaces[idx].enlace.arriba {
+                // Sin enlace no hay con qué mandar: se abandona (el servidor lo olvidará al vencer).
+                self.interfaces[idx].v6.liberaciones.remove(k);
+                continue;
+            }
+            let anterior = self.interfaces[idx].v6.liberaciones[k].rt;
+            let rt = self.siguiente_rt(anterior, &T_RELEASE, intentos == 0, false);
+            let m = {
+                let l = &self.interfaces[idx].v6.liberaciones[k];
+                let iaid = self.dhcp6_iaid(idx);
+                let transcurrido = (((ahora - l.inicio).max(0) / (SEGUNDO / 100)).min(0xffff)) as u16;
+                let mut m = dhcp6::Mensaje {
+                    tipo: dhcp6::tipo::RELEASE,
+                    xid: l.xid,
+                    cliente_id: duid_ll(&self.interfaces[idx].mac),
+                    servidor_id: l.servidor_id.clone(),
+                    transcurrido: if l.intentos == 0 { 0 } else { transcurrido },
+                    ..dhcp6::Mensaje::default()
+                };
+                if !l.direcciones.is_empty() {
+                    let direcciones = l.direcciones.iter().map(|a| dhcp6::IaDir { dir: *a, preferida_s: 0, valida_s: 0 }).collect();
+                    m.ia_na.push(dhcp6::IaNa { iaid, direcciones, ..dhcp6::IaNa::default() });
+                }
+                if !l.prefijos.is_empty() {
+                    let prefijos = l.prefijos.iter().map(|p| dhcp6::IaPrefijo { prefijo: p.prefijo, largo: p.largo, preferida_s: 0, valida_s: 0 }).collect();
+                    m.ia_pd.push(dhcp6::IaPd { iaid, prefijos, ..dhcp6::IaPd::default() });
+                }
+                m
+            };
+            let origen = self.interfaces[idx].v6.liberaciones[k].origen;
+            self.dhcp6_enviar_desde(idx, origen, &m);
+            let l = &mut self.interfaces[idx].v6.liberaciones[k];
+            l.intentos += 1;
+            l.rt = rt;
+            l.proximo = ahora + rt;
+            k += 1;
+        }
     }
 
     /// `DECLINE` de una dirección repetida.
@@ -475,9 +518,12 @@ impl Servicio {
 
     /// Manda un mensaje por multidifusión desde la dirección de enlace local.
     fn dhcp6_enviar(&mut self, idx: usize, m: &dhcp6::Mensaje) {
-        // Mientras libera, la dirección de enlace local ya puede no estar: sale la que se usó.
-        let origen = if self.interfaces[idx].v6.dhcp.liberando() { Some(self.interfaces[idx].v6.dhcp.origen) } else { self.interfaces[idx].v6.enlace_local() };
-        let Some(origen) = origen else { return };
+        let Some(origen) = self.interfaces[idx].v6.enlace_local() else { return };
+        self.dhcp6_enviar_desde(idx, origen, m);
+    }
+
+    /// Manda un mensaje por multidifusión desde la dirección dada.
+    fn dhcp6_enviar_desde(&mut self, idx: usize, origen: Ip6, m: &dhcp6::Mensaje) {
         let udp = construir_udp6(&origen, &DHCP6_SERVIDORES, dhcp6::PUERTO_CLIENTE, dhcp6::PUERTO_SERVIDOR, &dhcp6::construir(m));
         let paquete = construir_ipv6(&origen, &DHCP6_SERVIDORES, proto6::UDP, 64, 0, 0, &udp);
         self.interfaces[idx].v6.dhcp.contador_tramas += 1;
@@ -493,9 +539,18 @@ impl Servicio {
             self.interfaces[idx].est.descartadas += 1;
             return;
         };
-        let (fase, xid, mac) = {
+        let mac = self.interfaces[idx].mac;
+        // El `REPLY` de un `RELEASE`: se deja de reintentar.
+        if m.tipo == dhcp6::tipo::REPLY && m.cliente_id == duid_ll(&mac) {
+            if let Some(k) = self.interfaces[idx].v6.liberaciones.iter().position(|l| l.xid == m.xid && l.servidor_id == m.servidor_id) {
+                self.interfaces[idx].v6.liberaciones.remove(k);
+                self.interfaces[idx].anotar(String::from("DHCPv6: el servidor confirmó el RELEASE"));
+                return;
+            }
+        }
+        let (fase, xid) = {
             let d = &self.interfaces[idx].v6.dhcp;
-            (d.fase, d.xid, self.interfaces[idx].mac)
+            (d.fase, d.xid)
         };
         // Debe ser nuestra transacción y llevar nuestro DUID y el del servidor.
         if m.xid != xid || m.cliente_id != duid_ll(&mac) || m.servidor_id.is_empty() {
@@ -535,11 +590,6 @@ impl Servicio {
             }
             (Fase::Pidiendo | Fase::Renovando | Fase::Reenlazando | Fase::Confirmando, dhcp6::tipo::REPLY) => {
                 self.dhcp6_respuesta(idx, m, fase, ahora);
-            }
-            (Fase::Liberando, dhcp6::tipo::REPLY) => {
-                self.interfaces[idx].anotar(String::from("DHCPv6: el servidor confirmó el RELEASE"));
-                self.dhcp6_abortar(idx);
-                self.dhcp6_evaluar(idx);
             }
             (Fase::Informando, dhcp6::tipo::REPLY) => {
                 let hasta = m.refresco.unwrap_or(REFRESCO_OMISION_S).max(REFRESCO_MINIMO_S);
@@ -716,6 +766,7 @@ impl Servicio {
 
     /// Lo que toca cuando vence el temporizador del cliente.
     pub fn dhcp6_tareas(&mut self, idx: usize, ahora: i64) {
+        self.dhcp6_liberaciones(idx, ahora);
         let (fase, proximo) = {
             let d = &self.interfaces[idx].v6.dhcp;
             (d.fase, d.proximo)
@@ -729,15 +780,6 @@ impl Servicio {
                 let d = &mut self.interfaces[idx].v6.dhcp;
                 *d = d.nuevo_con_info();
                 self.dhcp6_evaluar(idx);
-            }
-            Fase::Liberando => {
-                if self.interfaces[idx].v6.dhcp.intentos >= T_RELEASE.mrc {
-                    self.interfaces[idx].anotar(String::from("DHCPv6: el servidor no contestó al RELEASE; se da por soltado"));
-                    self.dhcp6_abortar(idx);
-                    self.dhcp6_evaluar(idx);
-                    return;
-                }
-                self.dhcp6_retransmitir(idx, ahora, dhcp6::tipo::RELEASE, &T_RELEASE, true, false);
             }
             Fase::Solicitando => {
                 // Con una oferta guardada, se pide a la mejor al vencer la primera espera.
@@ -826,13 +868,7 @@ impl Servicio {
 
     /// Manda el mensaje y arma la próxima espera.
     fn dhcp6_retransmitir(&mut self, idx: usize, ahora: i64, tipo: u8, t: &Tiempos, con_servidor: bool, solo_positivo: bool) {
-        // Soltando, la dirección de enlace local pudo irse con IPv6: basta el enlace.
-        let puede = if self.interfaces[idx].v6.dhcp.liberando() {
-            self.interfaces[idx].enlace.arriba
-        } else {
-            self.usable6(idx) && self.interfaces[idx].v6.enlace_local().is_some()
-        };
-        if !puede {
+        if !(self.usable6(idx) && self.interfaces[idx].v6.enlace_local().is_some()) {
             // Sin dirección de enlace local usable no hay con qué mandar: se espera.
             self.interfaces[idx].v6.dhcp.proximo = ahora + SEGUNDO;
             return;
@@ -867,6 +903,9 @@ impl Servicio {
         }
         if !d.dominios.is_empty() {
             t.push_str(&format!(", dominios {}", d.dominios.join(" ")));
+        }
+        for l in &self.interfaces[idx].v6.liberaciones {
+            t.push_str(&format!(", RELEASE en curso ({} de {} intentos)", l.intentos, T_RELEASE.mrc));
         }
         if let Some((c, s)) = &d.ultimo_estado {
             t.push_str(&format!(", último estado {} {}", c, s));

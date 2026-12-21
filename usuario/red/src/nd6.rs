@@ -38,8 +38,10 @@
 //!   del máximo que pide el router, y se sale de un grupo con su aviso.
 //!
 //! # Lo que no hace
-//! No es un router: no envía anuncios ni contesta solicitudes de router y no
-//! reenvía. No usa DAD optimista ni la opción de lista de búsqueda de DNS. No
+//! No es un router: no envía anuncios ni contesta solicitudes de router (el
+//! reenvío de paquetes, si se enciende, está en `reenvio.rs`). No usa DAD
+//! optimista. El secreto de los identificadores estables (RFC 7217) lo puede
+//! entregar quien arranca el servicio (`SECRETO6`). No
 //! aprovecha la confirmación de alcance de las capas superiores (TCP): el
 //! alcance se vuelve a comprobar por sondeo cuando una entrada envejece.
 
@@ -1301,7 +1303,7 @@ impl Servicio {
         let mut m = i64::MAX;
         for i in &self.interfaces {
             let v = &i.v6;
-            if (!v.activo && v.dirs.is_empty() && !v.dhcp.liberando()) || !i.enlace.arriba || matches!(i.medio, Medio::Bucle) {
+            if (!v.activo && v.dirs.is_empty() && v.liberaciones.is_empty()) || !i.enlace.arriba || matches!(i.medio, Medio::Bucle) {
                 continue;
             }
             if v.rs_proximo != 0 {
@@ -1342,6 +1344,9 @@ impl Servicio {
             if let Some(t) = v.dhcp.proximo_plazo() {
                 m = m.min(t);
             }
+            for l in &v.liberaciones {
+                m = m.min(l.proximo);
+            }
         }
         m
     }
@@ -1352,7 +1357,7 @@ impl Servicio {
             if matches!(self.interfaces[idx].medio, Medio::Bucle) {
                 continue;
             }
-            if !self.interfaces[idx].v6.activo && self.interfaces[idx].v6.dirs.is_empty() && !self.interfaces[idx].v6.dhcp.liberando() {
+            if !self.interfaces[idx].v6.activo && self.interfaces[idx].v6.dirs.is_empty() && self.interfaces[idx].v6.liberaciones.is_empty() {
                 continue;
             }
             if !self.interfaces[idx].enlace.arriba {

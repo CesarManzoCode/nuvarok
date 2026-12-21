@@ -39,12 +39,13 @@
 //!   de frecuencia y sin contestar nunca a un error.
 //!
 //! # Lo que no hace
-//! No reenvía paquetes (no es un router), no procesa cabeceras de
-//! enrutamiento ni AH ni ESP (un paquete con ellas se descarta o recibe
-//! «problema de parámetro» según el RFC 8200), no soporta jumbogramas y no
-//! guarda su secreto de identificadores estables entre arranques (no hay
-//! almacenamiento propio todavía): los identificadores opacos son estables
-//! mientras el sistema está encendido.
+//! No procesa cabeceras de enrutamiento ni AH ni ESP (un paquete con ellas se
+//! descarta o recibe «problema de parámetro» según el RFC 8200) y no soporta
+//! jumbogramas. El reenvío entre interfaces está en `reenvio.rs` y apagado por
+//! omisión. El secreto de los identificadores estables (RFC 7217) se genera en
+//! cada arranque; quien arranca el servicio lo puede pedir (`SECRETO6`) para
+//! guardarlo donde quiera y entregarlo en el arranque siguiente: el servicio
+//! no depende de ningún disco.
 
 use alloc::format;
 use alloc::string::String;
@@ -71,7 +72,7 @@ use red::trama6::{
 };
 
 use crate::fragmentos::{Clave as ClaveFragmento, Resultado};
-use crate::dhcp6_cliente::Dhcp6Estado;
+use crate::dhcp6_cliente::{Dhcp6Estado, Liberacion};
 use crate::nd6::Mld6;
 use crate::servicio::{Fallo, Interfaz, Medio, Origen, PingPendiente, SEGUNDO, Salida, Servicio, cuerpo_de, MAX_PINGS};
 use crate::tcp_servicio::Cubeta;
@@ -253,6 +254,8 @@ pub struct Estado6 {
     pub ra_visto: bool,
     pub mld: Mld6,
     pub dhcp: Dhcp6Estado,
+    /// Los `RELEASE` de DHCPv6 que siguen reintentándose aunque el cliente ya empezó de nuevo.
+    pub liberaciones: Vec<Liberacion>,
     /// El usuario pidió DHCPv6 aunque el router no lo anuncie.
     pub forzar_dhcp6: bool,
     /// Pide delegación de prefijo (IA_PD) a DHCPv6.
@@ -292,6 +295,7 @@ impl Estado6 {
             ra_visto: false,
             mld: Mld6::default(),
             dhcp: Dhcp6Estado::nuevo(),
+            liberaciones: Vec::new(),
             forzar_dhcp6: false,
             pedir_prefijo: false,
             rapid_commit: true,
@@ -802,10 +806,7 @@ impl Servicio {
         };
         let es_bucle = matches!(self.interfaces[idx].medio, Medio::Bucle);
         // Soltando un arrendamiento de DHCPv6 se sigue oyendo en la dirección que se usó.
-        let liberando = {
-            let d = &self.interfaces[idx].v6.dhcp;
-            d.liberando() && d.origen == ip.destino
-        };
+        let liberando = self.interfaces[idx].v6.liberaciones.iter().any(|l| l.origen == ip.destino);
         if !es_bucle && !self.interfaces[idx].v6.activo && !liberando {
             self.interfaces[idx].est.descartadas += 1;
             return;
@@ -1078,7 +1079,7 @@ impl Servicio {
                 return;
             }
         };
-        if u.puerto_destino == crate::trama6::dhcp6::PUERTO_CLIENTE && self.interfaces[idx].v6.dhcp.activo() {
+        if u.puerto_destino == crate::trama6::dhcp6::PUERTO_CLIENTE && (self.interfaces[idx].v6.dhcp.activo() || !self.interfaces[idx].v6.liberaciones.is_empty()) {
             self.dhcp6_recibido(idx, ip, &u);
             return;
         }

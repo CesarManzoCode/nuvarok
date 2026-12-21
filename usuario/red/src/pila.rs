@@ -31,11 +31,13 @@
 //!   64 s), renovación a T1 (unicast), reenlace a T2 (difusión) y vuelta a
 //!   empezar si el arrendamiento vence o llega un NAK. La dirección, la
 //!   máscara, la puerta de enlace y los servidores DNS salen de las
-//!   opciones; sin T1 y T2 se usan la mitad y 7/8 del arrendamiento.
+//!   opciones; la lista de búsqueda de dominios sale de la opción 119 (RFC 3397,
+//!   con la concatenación de RFC 3396) o, si no viene, de la 15; sin T1 y T2
+//!   se usan la mitad y 7/8 del arrendamiento.
 //!
 //! # Lo que no hace
-//! No manda «tiempo excedido» cuando vence el reensamblado de IPv4, no reenvía
-//! paquetes (no es un router) y no detecta direcciones IPv4 repetidas antes de
+//! No manda «tiempo excedido» cuando vence el reensamblado de IPv4, reenvía
+//! paquetes solo si se enciende (`reenvio.rs`) y no detecta direcciones IPv4 repetidas antes de
 //! usar la que dio DHCP (IPv6 sí: DAD, en `nd6`).
 //!
 //! # ICMP «puerto inalcanzable»
@@ -319,7 +321,7 @@ impl Servicio {
             i.espera_arp.clear();
             i.dhcp = Dhcp::nuevo(if fija { estado_dhcp::NINGUNO } else { estado_dhcp::SIN_ENLACE });
             // IPv6 también pierde lo que aprendió de la red (anuncios, vecinos, DHCPv6).
-            self.dhcp6_abortar(idx);
+            self.interfaces[idx].v6.liberaciones.clear();
             self.v6_enlace_abajo(idx);
         } else if !antes.arriba {
             if self.interfaces[idx].configuracion == configuracion::FIJA {

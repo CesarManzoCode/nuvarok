@@ -59,4 +59,6 @@ pub use cliente::{
     Candidata, Cliente, ConexionTcp, ConfigFija, Datagrama, DatagramaIp, DirSocket, ErrorRed, EscuchaTcp, InterfazExterna, OpcionesPing,
     RespuestaPing, RespuestaPingIp, Socket, SocketIp, Suscripcion,
 };
-pub use protocolo::{InfoInterfaz, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR};
+pub use protocolo::{
+    EntradaDominio, EntradaPrefijo6, InfoInterfaz, InfoReenvio, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, origen_dominio,
+};
