@@ -1,0 +1,346 @@
+---
+id: archivos
+tipo: declaracion
+capa: pieza
+codigo: usuario/archivos
+depende_de: [comun, biblioteca, fat]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/archivos/src/protocolo.rs#formas
+    huella: ""
+    motivo: "La forma en bytes de las peticiones, respuestas, atributos, cambios, credenciales, montajes y estadísticas la comparten el servicio, su biblioteca cliente y cualquier programa que le hable por el canal (el servicio de usuarios, el intérprete de órdenes, la sección de pruebas de inicio). Los tamaños se comprueban al compilar; cambiar un campo, un número de operación o un código de error rompe a todos sin que el compilador lo note."
+  - ruta: usuario/archivos/src/nombres.rs#caminar
+    huella: ""
+    motivo: "La resolución de rutas: pide permiso de buscar en cada directorio recorrido, sigue enlaces simbólicos con su límite y cruza los puntos de montaje en los dos sentidos. Es por donde pasa toda operación con un nombre; una regla de permisos omitida aquí deja a una credencial ver o tocar lo que no es suyo, y un error en el cruce de montajes deja salir de un espacio de nombres o apuntar al volumen equivocado."
+  - ruta: usuario/archivos/src/montajes.rs#op_crear_conexion
+    huella: ""
+    motivo: "Decide qué credencial puede tener una conexión nueva: solo una conexión con todos los permisos elige credencial ajena, una delegada nunca da todos los permisos ni delega, y las demás solo copian la propia. Aflojarla deja que un usuario común se haga pasar por otro o por el dueño de la máquina."
+  - ruta: usuario/archivos/src/servicio.rs#vaciar_volumen_completo
+    huella: ""
+    motivo: "Lleva al medio todo lo sucio de un volumen (páginas y bloques) y pide la barrera al aparato; es lo que hacen desmontar, suspender y `VACIAR`. Si algo se suelta antes de haberse escrito, se pierde un dato que el programa creyó guardado."
+  - ruta: usuario/archivos/src/bloques.rs#vaciar
+    huella: ""
+    motivo: "La barrera de la caché de bloques: escribe todo lo sucio al aparato y solo entonces pide `vaciar` al aparato; también el orden en que los bloques salen. El formato solo supone orden en las barreras (`vaciar`); un orden distinto puede dejar un volumen incoherente tras un corte de energía."
+  - ruta: usuario/archivos/src/mapeos.rs#atender_paginador
+    huella: ""
+    motivo: "Atiende los paquetes del paginador de los archivos mapeados. El servicio nunca debe leer ni escribir (`Memoria::leer`/`escribir`) una página no presente de un objeto que él mismo pagina: se bloquea esperando un paquete que solo él atiende. Solo lee páginas que el núcleo acaba de decir que están sucias."
+---
+
+# archivos
+
+El servicio de **archivos** de Nuvarok (`usuario/archivos`, crate `archivos`,
+programa `archivos.elf` del paquete de arranque), escrito el 2026-12-20. Es
+una de las piezas de modo usuario que van encima de la base
+([D-030](../decisiones/D-030.md), [D-029](../decisiones/D-029.md)): el núcleo
+solo reparte procesador, memoria y aparatos; el árbol de nombres, los
+montajes, los permisos de archivos y las cachés viven aquí. Lo aprendido de
+cómo lo hacen los grandes está en
+[I-036](../investigacion/externa/I-036.md): se toman principios generales, sin
+copiar código de nadie ([D-011](../decisiones/D-011.md),
+[D-045](../decisiones/D-045.md)), y nada propio de Linux entra a la base ni a
+las piezas generales ([D-021](../decisiones/D-021.md),
+[D-031](../decisiones/D-031.md)).
+
+Habla con cada formato de volumen solo por la interfaz
+`comun::archivos::SistemaArchivos` (por número de nodo; ver
+[comun](comun.md)) y no sabe cuál hay debajo. Hoy se saben montar
+[fat](fat.md) (FAT12, FAT16 y FAT32) y el sistema de archivos en memoria
+propio; ext4, Btrfs y NTFS se suman al registro `formatos_del_sistema()` con
+una línea y una dependencia cada uno (ver «Formatos»).
+
+## Qué hace y qué promete
+
+Código en Rust `#![no_std]` con `alloc`, una biblioteca (`archivos`) con el
+cliente y el servicio, y un programa (`src/main.rs`) que corre
+`archivos::servir`. **No agrega llamadas al núcleo, recursos ni vectores
+nuevos**: usa canales, memoria compartida, el paginador de usuario
+([memoria](memoria.md)), el grupo (para la presión de memoria) y los eventos
+de energía ([biblioteca](biblioteca.md)). **Nunca toca el servicio
+[disco](disco.md) por su cuenta** ([D-012](../decisiones/D-012.md)): los
+volúmenes se montan desde objetos de memoria; quien integre un aparato real
+usa `Servicio::montar_aparato`.
+
+### Arranque (`manejador.rs`, `main.rs`)
+`archivos::servir(canal, grupo) -> i64` no vuelve mientras el servicio viva.
+`archivos::servir_con(canal, grupo, formatos, preparar)` deja elegir el
+registro de formatos y preparar el servicio (por ejemplo, montar un aparato)
+antes de atender. El programa recibe en su mensaje inicial:
+- con nombre `archivos` (`papel::CANAL`): la primera conexión, que es la **del
+  dueño de la máquina** (credencial con todos los permisos); si falta,
+  escribe qué faltó y termina con `-(NoEncontrado)`;
+- el recurso de energía (`biblioteca::energia::NOMBRE_ENTREGA`), opcional: sin
+  él no lleva nada al medio al suspender y lo dice;
+- el grupo raíz (`papel::GRUPO_RAIZ`), opcional: sin él no atiende la presión
+  de memoria y lo dice.
+La raíz del espacio de nombres principal es un sistema en memoria propio.
+
+### Un solo hilo y una cola
+Todo el estado cambia en **un solo hilo**: un puerto recibe lo que llega por
+todas las conexiones, los eventos de energía, la señal de presión del grupo,
+los paquetes del paginador y el aviso del hilo de la escritura diferida. Una
+petición se atiende entera antes de empezar la siguiente, así que ni los
+volúmenes ni las cachés llevan candados. El hilo `archivos-diferido` solo mira
+el instante en que vence lo sucio más viejo (que el principal le publica) y
+encola un paquete de usuario cuando llega; nunca toca el estado.
+
+### Árbol de nombres (`nombres.rs`)
+- **Espacios de nombres** independientes: el principal (permanente) y los que
+  piden las conexiones. Cada uno tiene su raíz, sus montajes y su tabla de
+  nodos abiertos.
+- **Rutas** con `/` repetidas, `.` y `..` (en la raíz del espacio, `..` es la
+  raíz; en la raíz de un montaje, sube al directorio donde está montado),
+  relativas a un directorio abierto o a la raíz, y barra final que obliga a
+  directorio. Se pide **buscar** (ejecutar) en cada directorio recorrido.
+- **Enlaces simbólicos** seguidos en cualquier componente, relativos o
+  absolutos, con un límite de 40 en total por ruta (`DemasiadosSimbolicos`);
+  el último componente se sigue o no según la operación (`NO_SEGUIR`).
+- **Cruce de montajes** al buscar cada nombre y para atrás con `..`; los
+  montajes apilados se resuelven por el último.
+- **Nodos abiertos con cuenta**: cada apertura suma una referencia al nodo
+  (`abrir_nodo`/`cerrar_nodo`). Quitar el último nombre de un nodo abierto lo
+  deja huérfano (el nodo sigue vivo hasta el último cierre y entonces el árbol
+  llama `liberar`); si el formato no tiene `BORRAR_ABIERTOS` (FAT), el
+  desenlace da `Ocupado`.
+
+### Montajes (`montajes.rs`)
+`MONTAR` toma el punto, el formato (vacío = lo reconoce el servicio con
+`reconocer` de cada formato) y las opciones (solo lectura, sin tiempo de
+acceso, tamaño de bloque, dueño, grupo y permisos de lo que el formato no
+guarda). Orígenes:
+- **Memoria**: la imagen de un volumen en un objeto de memoria adjunto. Si el
+  objeto no tiene el derecho de escribir (los archivos del paquete de
+  arranque), el montaje es de solo lectura; para escribir se copia a una
+  memoria propia.
+- **Temporal**: un sistema en memoria nuevo, con un tope de bytes (0 = sin
+  tope) y los permisos de su raíz.
+- **Enlazado**: un directorio del árbol visto en otro punto, opcionalmente de
+  solo lectura; comparte volumen y cachés con el original.
+`DESMONTAR` (por punto o por número) exige permiso total; con algo abierto o
+con otro montaje encima o dentro da `Ocupado` con el texto de qué lo ocupa;
+con `DIFERIDO` suelta el montaje del árbol enseguida y lo termina al cerrarse
+lo último (`DESMONTANDO` en `MONTAJES`). Antes de soltar el volumen se lleva
+todo lo sucio al medio y se pide la barrera; si falla, el montaje sigue y no se
+pierde nada. Un montaje de solo lectura (de la opción o del enlazado) da
+`SoloLectura` a lo que cambia algo. `MONTAJES` lista los del espacio de nombres
+de la conexión (número, padre, volumen, banderas, abiertos, hijos, formato,
+punto y origen).
+
+### Permisos y conexiones
+- Cada conexión lleva su **`Credencial`** (de `comun::archivos`); el servicio
+  usa la de la conexión, nunca una que diga la petición. Aplica las reglas de
+  `comun::archivos` (`permite`, `puede_quitar_entrada`, `puede_crear_entrada`,
+  `propiedad_de_nodo_nuevo`, `comprobar_cambios`…) antes de cada operación: el
+  formato no comprueba nada.
+- Los formatos sin dueños ni permisos (FAT) muestran los de las opciones del
+  montaje (por omisión dueño 0, grupo 0, archivos `0o644`, directorios
+  `0o755`); lo que no pueden guardar se rechaza con `NoSoportado`.
+- `CREAR_CONEXION` devuelve una conexión nueva por un canal nuevo: con
+  todos los permisos se puede elegir **cualquier credencial** y la opción
+  `DELEGAR`; una conexión **delegada** solo da credenciales sin todos los
+  permisos y sin delegar (es la que usará el servicio de usuarios para dar una
+  conexión a cada sesión); cualquier otra solo copia **su propia** credencial,
+  sin delegar. Opciones de espacio: el mismo, una **copia** (los mismos
+  montajes, que después evolucionan por separado) o uno **nuevo** (solo una
+  raíz en memoria cuyo dueño es el usuario de la credencial). Los espacios
+  que no son el principal desaparecen, con sus montajes, al cerrarse su última
+  conexión.
+- Montar, desmontar y `CONFIGURAR` piden todos los permisos.
+
+### Caché de páginas (`paginas.rs`)
+Páginas de 4096 bytes por (volumen, nodo, número). Una lectura que cae en
+páginas presentes no va al formato. **Lectura anticipada**: con lecturas en
+secuencia la ventana crece (se duplica hasta `anticipacion_maxima`) y con un
+salto vuelve a empezar, sin anticipar nada. Las escrituras marcan páginas
+sucias con su instante; `truncar` suelta las páginas más allá del nuevo final.
+`desalojar_exceso` suelta las limpias menos usadas cuando se pasa
+`maximo_paginas`; lo sucio nunca se suelta sin haberse escrito.
+
+### Caché de bloques (`bloques.rs`)
+Cada volumen monta su formato sobre una `CacheBloques` que implementa el
+aparato de bloques ([comun](comun.md)): lecturas con acierto sin ir al
+aparato, escrituras diferidas y **`vaciar` como barrera** (todo lo sucio, y
+solo entonces el `vaciar` del aparato). Un `AparatoMemoria` hace de aparato
+sobre un objeto de memoria. Hay un tope por volumen (`maximo_bloques_bytes`).
+
+### Escritura diferida
+Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:
+- **Plazo** (`plazo_ms`, 5000 por omisión): lo sucio más viejo que eso.
+- **Exceso** (`maximo_sucio_paginas`, 4096 por omisión): al pasar de ese total,
+  lo más viejo se lleva sin esperar el plazo.
+- **Petición**: `VACIAR` de un archivo, de un montaje o de todo.
+- **Desmontar** y **`SUSPENDIENDO`**: todo al medio antes de seguir; en la
+  suspensión el servicio da su conformidad (`confirmar`) solo después.
+Los errores de lo diferido (por ejemplo, `SinEspacio` en un temporal lleno) no
+se saben al escribir: se informan en `VACIAR`, se cuentan
+(`fallos_de_vaciado`) y se escriben en el diario del servicio; la página
+queda sucia hasta que se corrija (se trunca) o se desmonte.
+`CONFIGURAR` cambia plazo, tope de sucio, tope de páginas, tope de bloques,
+ventana de anticipación y archivos abiertos por conexión (un campo en 0 no
+cambia); devuelve la configuración que queda.
+
+### Presión de memoria
+Observa `PRESION_MEMORIA` y `MEMORIA_CRITICA` del grupo (re-armado). Con
+presión suelta páginas y bloques **limpios** menos usados hasta que la señal
+se apague o no quede nada limpio; si sigue o es crítica, lleva lo sucio al
+medio y lo suelta también.
+
+### Archivos mapeados (`mapeos.rs`)
+`MAPEAR` crea un objeto de memoria paginado por el servicio
+(`Paginador::crear_memoria`) y entrega al cliente una copia con los derechos
+recortados. Lo que se lee por el mapeo sale de la misma caché de páginas
+que las lecturas; lo que se escribe queda sucio en el núcleo y el servicio lo
+trae a la caché (y de ahí a la escritura diferida) antes de cualquier lectura,
+escritura o vaciado del archivo. Lo escrito con `ESCRIBIR` o por truncar se
+invalida del mapeo. Un mapeo cubre el tamaño del archivo al mapearlo
+(redondeado a página). Un mapeo escribible exige que el archivo esté abierto
+para escribir. `DESMAPEAR` y el cierre de la conexión sueltan el mapeo.
+
+### Protocolo (`protocolo.rs`)
+Una petición de 40 bytes (`Peticion`: operación, manija, opciones, permisos y
+tres números) más un cuerpo; una respuesta de 40 bytes (`Respuesta`: estado,
+error, detalle, cantidad y tres números) más un cuerpo. Operaciones (números
+1 a 32): `ABRIR`, `CERRAR`, `LEER`, `ESCRIBIR`, `LEER_MEMORIA`,
+`ESCRIBIR_MEMORIA`, `POSICION`, `ATRIBUTOS`, `ATRIBUTOS_RUTA`, `CAMBIAR`,
+`CAMBIAR_RUTA`, `LEER_DIRECTORIO`, `CREAR_DIRECTORIO`, `CREAR_SIMBOLICO`,
+`LEER_ENLACE`, `ENLAZAR`, `RENOMBRAR`, `BORRAR`, `QUITAR_DIRECTORIO`,
+`VACIAR`, `MONTAR`, `DESMONTAR`, `MONTAJES`, `INFO_VOLUMEN`,
+`CREAR_CONEXION`, `CREDENCIAL`, `MAPEAR`, `DESMAPEAR`, `ESTADISTICAS`,
+`ENERGIA`, `CONFIGURAR` y `ACCESO`. Las rutas se resuelven a partir de una
+**base** (un directorio abierto, o `0` = la raíz). **Datos grandes**: `LEER`
+y `ESCRIBIR` llevan hasta 32 KiB por el mensaje; `LEER_MEMORIA` y
+`ESCRIBIR_MEMORIA` pasan cualquier cantidad por un objeto de memoria adjunto
+(el cliente da `desplazamiento` y `largo`). **Errores**: un fallo del servicio
+mismo es `estado = -(Error)` (y el cuerpo trae el texto); un fallo de
+archivos trae su código en `error` y el detalle de los que lo tienen
+(`Corrupto`, `Bloques`…), con el **texto completo** de qué falló y en qué ruta
+en el cuerpo ([D-035](../decisiones/D-035.md)). `ESTADISTICAS` devuelve los
+contadores de las dos cachés, del formato, del aparato y del servicio.
+`ENERGIA` devuelve el informe de energía como los demás servicios.
+
+### Biblioteca cliente (`cliente.rs`)
+`Cliente::nuevo(canal)` (con `con_plazo`) y por ruta: `abrir`, `abrir_lectura`,
+`abrir_escritura`, `crear`, `crear_nuevo`, `abrir_directorio`, `leer_todo`,
+`escribir_archivo`, `directorio`, `atributos`, `atributos_sin_seguir`,
+`cambiar`, `acceso`, `crear_directorio`, `crear_simbolico`, `leer_enlace`,
+`enlazar`, `renombrar`, `borrar`, `quitar_directorio`, `vaciar_todo`,
+`vaciar_montaje`, `info_volumen`, `montar_memoria`, `montar_temporal`,
+`montar_enlazado`, `desmontar`, `desmontar_id`, `montajes`, `crear_conexion`
+(con `Cliente::DELEGAR`, `ESPACIO_COPIA`, `ESPACIO_NUEVO`), `credencial`,
+`estadisticas`, `energia` y `configurar`. `Archivo<'_>` (se cierra al soltarse)
+lee, escribe, posiciona, pide y cambia atributos, trunca, vacía, lista
+directorios, abre relativo a sí mismo, lee y escribe de y a un objeto de
+memoria y se mapea (`ArchivoMapeado`: el objeto, el tamaño y la clave para
+`desmapear`). Los errores son `ErrorServicio` (`Archivos { error, texto }` o
+`Sistema(Error)`), con `es(error)` para compararlos.
+
+### Formatos (`formatos.rs`)
+Un `Formato` tiene un nombre, `reconocer` (lee solo lo mínimo y dice sí o
+no) y `montar` (da un `VolumenMontado`). `formatos_del_sistema()` es el
+registro por omisión (hoy solo `fat`). **Sumar un formato**: agregar su crate
+a las dependencias de `usuario/archivos/Cargo.toml` y una línea
+`formato_de_crate!("ext4", ext4)` en `formatos_del_sistema()`; el crate debe
+cumplir el contrato de montaje de `comun::archivos` (`reconocer`, `montar`,
+`Volumen::en_aparato`). `Envoltura` guarda el volumen del formato y lo
+devuelve al aparato al desmontar.
+
+### Sistema en memoria (`memfs.rs`)
+`MemFs` implementa `SistemaArchivos` completo con todas las capacidades
+(enlaces duros y simbólicos, permisos, dueños, aparatos, tuberías, enchufes,
+borrar abiertos, huecos, renombrar atómico, bits especiales), un tope de
+bytes y su propia hora. Es la raíz inicial, lo temporal y la raíz de los
+espacios nuevos.
+
+## Se toca libremente
+- El texto de los mensajes de error y del diario.
+- Los valores por omisión de `CONFIGURACION_PREDETERMINADA` (plazo, topes,
+  ventana) mientras sigan siendo posibles y la sección de pruebas de
+  [inicio](inicio.md) siga mostrando lo mismo.
+- Agregar operaciones al final del protocolo (con número nuevo), un formato
+  nuevo al registro o un método nuevo al cliente.
+- La política de qué páginas limpias soltar primero.
+
+## No tocar sin revisar
+Cada zona protegida de arriba, por su motivo. En resumen: el protocolo lo
+comparten servicio y clientes; `caminar` y `op_crear_conexion` son el control
+de acceso; `vaciar_volumen_completo` y `CacheBloques::vaciar` son lo que hace
+que un dato guardado esté guardado; `mapeos.rs#atender_paginador` evita el bloqueo del
+servicio consigo mismo.
+
+## Dónde tener más cuidado
+- **Una petición se atiende entera antes de la siguiente**: una operación
+  lenta de un formato (un aparato que tarda) detiene a todas las conexiones
+  mientras dura.
+- **Errores de espacio o de tamaño aparecen al vaciar**, no al escribir
+  (escritura diferida): un programa que necesite saberlo pide `VACIAR`.
+- **`ABRIR` con `NO_SEGUIR` sobre un enlace simbólico** da
+  `DemasiadosSimbolicos` (como `O_NOFOLLOW`), y abrir con `CREAR` un enlace
+  simbólico colgante da `YaExiste`: el nombre existe.
+- **Un mapeo cubre el tamaño que tenía el archivo**; si crece, hay que volver
+  a mapear. No pasar un mapeo del mismo servicio a `LEER_MEMORIA` ni a
+  `ESCRIBIR_MEMORIA`.
+- **`PAGINADOR_CERRADA` no llega mientras el servicio retiene su manija del
+  objeto**: el mapeo se suelta con `DESMAPEAR` o al cerrarse la conexión que
+  lo creó.
+- **Renombrar sobre un destino existente en FAT no es atómico**
+  ([fat](fat.md)): una caída entre los dos pasos deja el destino ausente.
+- **La misma imagen montada dos veces no se detecta**: los dos volúmenes
+  escribirían cada uno por su lado; no se debe hacer.
+- **La escritura diferida tiene la granularidad del hilo que vigila (unos
+  100 ms)**: el plazo no es exacto al milisegundo.
+- **El servicio no monta ningún disco por su cuenta**: lo hace quien se lo
+  pide. Un disco USB montado que se desconecta deja de leerse y escribirse
+  aunque otro aparato reciba su número.
+- **Un volumen montado de solo lectura no escribe nada** (ni al desmontar);
+  una imagen de solo lectura (objeto de memoria sin derecho de escribir) se
+  monta así sola.
+- **Cada prueba se escribe contra lo que promete esta declaración**: lo que se
+  rechaza se prueba como rechazo.
+
+## Pruebas
+La ejerce la sección «servicio de archivos» de [inicio](inicio.md), en la
+máquina real de César arrancando desde USB, con discos y volúmenes **en
+memoria** (nunca el servicio `disco`). Lanza `archivos.elf` del paquete de
+arranque (con su canal, el recurso de energía y el grupo raíz) y comprueba:
+- **Conexión inicial y energía**: la credencial es la del dueño de la máquina,
+  un solo montaje (la raíz en memoria) y el servicio está suscrito.
+- **Raíz en memoria**: crear y leer por cinco rutas equivalentes
+  (`.`, `..`, barras repetidas, relativa a un directorio abierto), atributos,
+  `..` de la raíz, y los errores de nombres (no existe, no es directorio, ya
+  existe, no vacío, es directorio, mover un directorio dentro de sí, nombre
+  largo).
+- **Enlaces simbólicos**: relativos, absolutos, en medio de la ruta, con `..`,
+  `lstat`/`readlink`, colgantes, ciclos y cadenas de más de 40.
+- **Enlaces duros, renombrar y abiertos**: dos nombres, el reemplazo del
+  destino, mover un directorio, borrar un archivo abierto.
+- **Temporal**: cruce de la raíz de un montaje en los dos sentidos, permisos
+  de su raíz, información del volumen y el límite de espacio al vaciar.
+- **Enlazados y apilados**: bind, solo lectura, `..` desde un bind, apilar dos
+  y desmontar de arriba hacia abajo.
+- **Desmontar ocupado y diferido**: el error con su texto, el contador de
+  abiertos, otro montaje dentro, y que el diferido termina al cerrar lo último.
+- **FAT12, FAT16 y FAT32** del paquete de arranque copiadas a memoria propia:
+  formato reconocido, los archivos conocidos, `..`, y el rechazo de los
+  enlaces simbólicos; propiedad tomada de las opciones; crear, renombrar,
+  truncar con hueco, desmontar y volver a montar (todo estaba en la imagen) y
+  solo lectura.
+- **Permisos de varias credenciales**: lo que debe negarse se niega
+  (`SinPermiso`, `SoloLectura`): buscar, listar, leer, escribir, crear, borrar,
+  renombrar, enlazar, el bit pegajoso, cambiar permisos, dueño y tiempos,
+  montar, desmontar y configurar sin permiso total, y `ACCESO`.
+- **Conexiones**: quién puede crear una con otra credencial, la delegada y los
+  grupos adicionales.
+- **Espacios de nombres**: nuevo, copia, independencia y desaparición al
+  cerrar la última conexión.
+- **Cachés**: la segunda lectura no va al formato ni al aparato (contadores);
+  la caché de bloques atiende metadatos; la lectura anticipada en secuencia
+  y no en saltos; el tope de páginas.
+- **Escritura diferida**: no llega antes del plazo y llega pasado el plazo; en
+  el acto con `VACIAR` por archivo, por montaje y total; al desmontar; y por
+  exceso de sucio sin esperar el plazo (se mira la imagen en memoria).
+- **Datos grandes por memoria compartida** en los dos sentidos.
+- **Mapear un archivo**: lectura por el mapeo, coincidencia con lo escrito por
+  `ESCRIBIR`, escritura por el mapeo visible por `LEER`, rechazo de mapear para
+  escribir lo abierto solo para leer, y soltado de mapeos al cerrar la
+  conexión.
+- **Estadísticas** y lista de montajes al final.
