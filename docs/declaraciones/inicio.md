@@ -3,9 +3,9 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, ntfs, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045, E-047, E-048, E-041, E-044]
+errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-070, E-071]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -194,6 +194,19 @@ por el código de salida del hijo.
   nombres, errores y capacidades con valores conocidos, y cada operación del
   rasgo `SistemaArchivos` usada como `dyn` sobre un volumen de prueba hecho de
   memoria (no es un formato). No toca ningún disco ni el servicio `disco`.
+- `ntfs` (después de `archivos`, agregado el 2026-12-20): el sistema de
+  archivos [ntfs](ntfs.md) sobre discos en memoria. `ntfs.img`, que
+  `construir.sh` arma con `herramientas/crear-imagen-ntfs` (la misma pieza,
+  su formateador y su escritor; no es un NTFS hecho por Windows), llega en el
+  paquete de arranque y se copia a memoria propia. Catorce pruebas: montar,
+  revisar con `comprobar`, leer lo conocido, listar (de a 1, 7 y 64 entradas),
+  buscar sin distinguir mayúsculas, atributos y enlaces, flujos con nombre,
+  crear/crecer/truncar/renombrar/borrar, desmontar y volver a montar, un
+  directorio de 700 entradas en desorden, montaje de solo lectura (el disco
+  queda byte por byte igual), formatear cuatro geometrías y cargarlas,
+  archivos comprimidos con LZNT1 y volúmenes sucios, hibernados o dañados.
+  El mismo archivo de pruebas lo corre `crear-imagen-ntfs` en la computadora
+  con Arch al construir. Nunca toca un disco ni un aparato de almacenamiento.
 - `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
   lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
   un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y
