@@ -13,6 +13,7 @@ members = [
     "usuario/hibernar",
     "usuario/sonido",
     "usuario/red",
+    "usuario/archivos",
     "usuario/usb",
     "usuario/anfitrion",
     "usuario/depuracion-red",

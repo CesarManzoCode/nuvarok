@@ -85,7 +85,8 @@ núcleo. La implementan los manejadores de almacenamiento (la pieza [disco](disc
 ### `archivos` (agregado el 2026-12-20)
 Interfaz general de los sistemas de archivos del disco, sin memoria dinámica
 ni nada del núcleo. La implementan los formatos (ext4, Btrfs, NTFS y, después,
-[fat](fat.md)) y la usa el servicio `archivos` sin saber cuál hay debajo.
+[fat](fat.md)) y la usa el servicio [archivos](archivos.md) sin saber cuál hay
+debajo.
 Es una pieza del sistema ([D-030](../decisiones/D-030.md)): no agrega
 llamadas al núcleo. El contrato completo está en el comentario del módulo
 `comun/src/archivos.rs`; aquí el resumen.
