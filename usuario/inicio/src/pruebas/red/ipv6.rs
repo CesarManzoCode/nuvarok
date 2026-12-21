@@ -31,11 +31,21 @@
 //! - **Configuración**: dirección fija, privacidad, apagar y encender IPv6, la orden de candidatas (RFC 6724).
 //! - **DHCPv6**: SOLICIT, ADVERTISE, REQUEST y REPLY, DAD de la dirección, RELEASE al apagar y DECLINE ante
 //!   un duplicado.
+//! - **Lista de búsqueda de dominios**: DNSSL de un anuncio de router, orden de los candidatos y resolución
+//!   por el segundo dominio (`ipv6/dominios.rs`); la de DHCP de IPv4 sale en la prueba de rutas y DNS.
+//! - **Reenvío entre interfaces** de IPv4 y de IPv6, apagado por omisión, y el **secreto** de los
+//!   identificadores estables (`ipv6/reenvio.rs`).
+//! - **DHCPv6 completo**: confirmación rápida, prefijo delegado, dominios y `RELEASE` con reintentos
+//!   (`ipv6/dhcp6_mas.rs`).
 //! - **Enlace que cae y vuelve**: se pierde lo aprendido, vuelve la misma dirección de enlace local.
 //! - **Red real**: SLAAC y ping a la puerta de enlace IPv6 de la Ethernet integrada; sin enlace o sin
 //!   router que anuncie IPv6 se muestra como no soportado.
 //!
 //! Nada de esto toca ningún disco. Lo que sale por las interfaces simuladas no llega a la red real.
+
+mod dhcp6_mas;
+mod dominios;
+mod reenvio;
 
 use super::*;
 use super::tcp::{comprobar, leer_exacto, llenar, tcp_visto, trama_tcp};
@@ -1730,10 +1740,16 @@ pub fn ejecutar(informe: &mut Informe, p: &Prueba) {
     informe.probar_con("IPv6: UDP por la red y el ICMP de puerto inalcanzable", |d| udp_por_la_red(p, &mut esc, d));
     informe.probar_con("IPv6: TCP por la red (activa, pasiva, MTU por ICMP, rechazo, inalcanzable)", |d| tcp_por_la_red(p, &mut esc, d));
     informe.probar_con("IPv6: DNS (RDNSS, AAAA y A por IPv6, caché compartida, nombre con dos familias)", |d| dns6(p, &mut esc, d));
+    informe.probar_con("DNSSL: la lista de búsqueda de un anuncio de router (con vigencia y retirada)", |d| dominios::dnssl(p, &mut esc, d));
+    informe.probar_con("DNS: búsqueda por dominios (orden de candidatos y resolución por el segundo dominio)", |d| dominios::busqueda(p, d));
     informe.probar_con("IPv6: configuración (orden RFC 6724, dirección fija, privacidad, apagar y encender)", |d| configuracion6(p, &mut esc, d));
     informe.probar_con("IPv6: el enlace cae y vuelve", |d| enlace_cae(p, &mut esc, d));
+    informe.probar_con("Reenvío de IPv4 entre dos interfaces (apagado por omisión, TTL, ICMP, fragmentación)", |d| reenvio::reenvio4(p, d));
+    informe.probar_con("Reenvío de IPv6 entre dos interfaces (apagado por omisión, límite de saltos, ICMPv6, MTU)", |d| reenvio::reenvio6(p, &mut esc, d));
     informe.probar_con("IPv6: DHCPv6 simulado (SOLICIT a REPLY, RELEASE y DECLINE)", |d| dhcp6_simulado(p, d));
+    informe.probar_con("DHCPv6: confirmación rápida, prefijo delegado, dominios y RELEASE con reintentos", |d| dhcp6_mas::rapid_commit_y_prefijo(p, d));
     informe.probar_con("IPv6: red real (SLAAC y ping a la puerta de enlace IPv6 de la Ethernet integrada)", |d| red_real6(p, d));
+    informe.probar_con("IPv6: secreto de RFC 7217 entregado por quien arranca el servicio (misma dirección con el mismo secreto)", |d| reenvio::secreto(p, d));
     drop(esc);
     // Se deja que el servicio note el retiro de las interfaces simuladas antes de seguir.
     hilo::dormir(Duracion::desde_ms(100));
