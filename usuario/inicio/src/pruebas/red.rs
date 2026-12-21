@@ -21,6 +21,8 @@
 //! canal de la interfaz externa: nada de lo que se envía aquí llega a la red
 //! real.
 
+mod tcp;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -33,7 +35,7 @@ use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error};
 
 use red::cliente::{texto_ip, texto_mac};
-use red::protocolo::{InfoInterfaz, MAX_CARGA_UDP, NOMBRE_CANAL, configuracion, estado_dhcp, evento, tipo_interfaz};
+use red::protocolo::{InfoInterfaz, MAX_CARGA_UDP, MAX_CARGA_UDP_FRAGMENTADA, NOMBRE_CANAL, configuracion, estado_dhcp, evento, tipo_interfaz};
 use red::trama::{
     Arp, IP_DIFUSION, MAC_DIFUSION, Mac, MensajeDhcp, construir_arp, construir_dhcp, construir_ethernet,
     construir_icmp, construir_ipv4, construir_udp, dhcp, leer_arp, leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp,
@@ -118,6 +120,19 @@ pub fn ejecutar(
     });
     informe.probar("Eco recibido: la pila lo contesta", || eco_recibido(&p));
     informe.probar_con("Sockets UDP: enviar, recibir, suma de comprobación y rechazos", |detalle| sockets(&p, detalle));
+    informe.probar_con("Bucle local (lo): UDP, datagramas fragmentados y ping", |detalle| tcp::bucle_udp(&p, detalle));
+    informe.probar_con("TCP por el bucle: 6 MiB y 2 MiB con el contenido comprobado, cierre ordenado", |detalle| tcp::tcp_bucle(&p, detalle));
+    informe.probar_con("TCP por el bucle: rechazo, plazo, cierre a medias, RST, opciones y varias conexiones", |detalle| {
+        tcp::tcp_bucle_cierres(&p, detalle)
+    });
+    informe.probar_con("TCP contra el par simulado: opciones, RTO, MTU por ICMP, RST (RFC 5961), reintento del SYN y cierre", |detalle| {
+        tcp::tcp_par_activa(&p, detalle)
+    });
+    informe.probar_con("TCP: SYN flood con cookies, ACK falso y conexiones aceptadas", |detalle| tcp::tcp_par_pasiva(&p, detalle));
+    informe.probar_con("IPv4: fragmentar al enviar y reensamblar al recibir (desorden, duplicado, solapamiento)", |detalle| {
+        tcp::fragmentos(&p, detalle)
+    });
+    informe.probar_con("Red real: DNS por UDP y TCP al puerto 53 del servidor que dio el DHCP", |detalle| tcp::red_real(&p, detalle));
     informe.probar_con("Dirección fija, ping local y vuelta a DHCP", |detalle| direccion_fija(&p, detalle));
     informe.probar_con("Enlace que cae y vuelve (avisos, dirección, rutas)", |detalle| enlace_hotplug(&p, detalle));
     informe.probar("Retiro de la interfaz externa al cerrar su canal", || retiro(&mut p));
@@ -174,7 +189,11 @@ pub fn describir(i: &InfoInterfaz) -> String {
         "{} (id {}) {} MAC {} MTU {} · {} · {} · DHCP estado {} · tramas rx {} tx {}",
         i.nombre(),
         i.id,
-        if i.tipo == tipo_interfaz::INTEGRADA { "integrada" } else { "externa" },
+        match i.tipo {
+            tipo_interfaz::INTEGRADA => "integrada",
+            tipo_interfaz::BUCLE => "bucle local",
+            _ => "externa",
+        },
         texto_mac(&i.mac),
         i.mtu,
         enlace,
@@ -825,8 +844,8 @@ fn sockets(p: &Prueba, detalle: &mut Vec<String>) -> R {
     exigir(matches!(socket.leer(), Err(ErrorRed::Sistema(Error::DebeEsperar))), || "quedó un datagrama de más en el socket".into())?;
 
     // Límites.
-    let grande = vec![0u8; MAX_CARGA_UDP + 1];
-    exigir_error(p.cliente.enviar_udp(&socket, IP_PAR, PUERTO_PAR, &grande), ErrorRed::DatagramaGrande, "enviar más de lo que cabe sin fragmentar")?;
+    let grande = vec![0u8; MAX_CARGA_UDP_FRAGMENTADA + 1];
+    exigir_error(p.cliente.enviar_udp(&socket, IP_PAR, PUERTO_PAR, &grande), ErrorRed::DatagramaGrande, "enviar más de lo que cabe aun fragmentado")?;
     let justo = vec![0x5a; MAX_CARGA_UDP];
     r(p.cliente.enviar_udp(&socket, IP_PAR, PUERTO_PAR, &justo), "red: ENVIAR_UDP (el máximo)")?;
     let u = par.esperar(3000, "el datagrama máximo", |t| udp_visto(t).filter(|u| u.datos.len() == MAX_CARGA_UDP))?;

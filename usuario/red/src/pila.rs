@@ -49,7 +49,7 @@ use nv::interfaz::PLAZO_INFINITO;
 use nv::tiempo::monotonico;
 
 use red::protocolo::{
-    CabeceraDatagrama, CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP, MAX_CARGA_UDP_FRAGMENTADA, configuracion, estado_dhcp,
+    CabeceraDatagrama, CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP_FRAGMENTADA, configuracion, estado_dhcp,
     evento, motivo, tipo_datagrama, tipo_interfaz, tipo_trama,
 };
 use red::rtl8168::{ErrorTx, EstadoEnlace};
