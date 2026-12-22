@@ -236,7 +236,7 @@ impl Servicio {
             }
         }
         if quiere(parte::GPU) {
-            match e.motores.as_mut() {
+            match e.motores.as_ref() {
                 Some(m) => {
                     for (nombre, r) in m.probar(&e.memorias) {
                         linea(&mut s, "gpu", &nombre, &r);

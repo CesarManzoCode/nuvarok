@@ -36,26 +36,26 @@ const RESERVA_FINAL: u64 = 16 << 20;
 
 /// Los resultados de cada etapa, en el orden en que se hicieron.
 #[derive(Default)]
-pub struct Etapas(Vec<(&'static str, R<String>)>);
+pub struct Etapas(Vec<(String, R<String>)>);
 
 impl Etapas {
     /// Anota una etapa y devuelve su valor si salió bien.
-    pub fn anotar<T>(&mut self, nombre: &'static str, resultado: R<(T, String)>) -> Option<T> {
+    pub fn anotar<T>(&mut self, nombre: &str, resultado: R<(T, String)>) -> Option<T> {
         match resultado {
             Ok((v, detalle)) => {
-                self.0.push((nombre, Ok(detalle)));
+                self.0.push((String::from(nombre), Ok(detalle)));
                 Some(v)
             }
             Err(e) => {
                 nv::eprintln!("video: {}: {}", nombre, e);
-                self.0.push((nombre, Err(e)));
+                self.0.push((String::from(nombre), Err(e)));
                 None
             }
         }
     }
 
     /// Anota el resultado de algo que no devuelve valor.
-    pub fn resultado(&mut self, nombre: &'static str, resultado: R<String>) {
+    pub fn resultado(&mut self, nombre: &str, resultado: R<String>) {
         self.anotar(nombre, resultado.map(|d| ((), d)));
     }
 
@@ -249,6 +249,11 @@ pub fn arrancar(
             None => Err(Falla::nueva("sin la GART no arranca")),
         },
     );
+    if let Some(m) = &motores {
+        for (nombre, r) in m.etapas() {
+            etapas.resultado(&format!("motor gráfico, {}", nombre), r);
+        }
+    }
     let aceleracion = etapas.anotar(
         "aceleración",
         match &motores {
