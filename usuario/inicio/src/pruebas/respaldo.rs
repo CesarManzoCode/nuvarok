@@ -1,8 +1,9 @@
 //! Memoria de respaldo e intercambio: el servicio `respaldo` con la memoria
 //! comprimida, un aparato en memoria y la zona propia de la partición
 //! NUVAROK-PRUEBAS de la USB de arranque (`zona_usb`). Lo que se expulsa es la
-//! memoria de `inicio`: un bloque con contenido conocido que tiene que volver
-//! igual. Al terminar no queda ningún almacén ni el servicio.
+//! memoria de un proceso testigo (`inicio` está excluido por atender un
+//! paginador): contenido conocido que tiene que volver igual. Al terminar no
+//! queda ningún almacén, ni el testigo ni el servicio.
 
 use alloc::format;
 use alloc::string::String;
@@ -11,19 +12,20 @@ use alloc::vec::Vec;
 
 use biblioteca::{self as nv, Inicio};
 use comun::bloques::AparatoBloques;
-use nv::interfaz::{TipoRecurso, mapeo, papel, senales};
+use nv::interfaz::{TipoRecurso, papel, senales};
 use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error, Memoria, Proceso};
+use nv::{Canal, Error};
 use respaldo::{
     Cliente, FalloRespaldo, NOMBRE_ARCHIVO, NOMBRE_CANAL, Politica, RECURSO_MEDICIONES, RECURSO_RESPALDO, Rango, accion,
     opciones,
 };
+use respaldo::testigo::{self, TEXTO, Testigo};
 
 use super::administrador::Prueba as Administrador;
 use super::manejadores::Manejadores;
 use super::usb::Prueba as Usb;
-use crate::apoyo::{Mapeo, esperar_senal};
+use crate::apoyo::esperar_senal;
 use crate::ctx::Ctx;
 use crate::hijos::Hijo;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
@@ -33,9 +35,6 @@ use crate::zona_usb::{Uso, ZonaUsb};
 const PAGINA: usize = 4096;
 /// Páginas del bloque con contenido conocido (4 MiB).
 const PAGINAS: usize = 1024;
-const TEXTO: &[u8] = b"NUVAROK-RESPALDO-CLARO ";
-/// Primera palabra de la página que se daña a propósito.
-const MARCA: u64 = 0x4D41_5243_4146_414C;
 
 fn en<T>(r: Result<T, FalloRespaldo>, que: &str) -> Result<T, Falla> {
     r.map_err(|e| Falla::con_error(format!("{}: {}", que, e.texto), e.error))
@@ -46,13 +45,19 @@ struct Servicio {
     cliente: Cliente,
 }
 
-fn lanzar_servicio(ctx: &Ctx, inicio: &Inicio) -> Result<Servicio, Falla> {
+fn lanzar_programa(ctx: &Ctx, inicio: &Inicio, nombre: &str, entregas: Vec<Entrega>) -> Result<Lanzado, Falla> {
     let programa = inicio
         .programas_con_indice()
         .iter()
         .find(|p| p.nombre == NOMBRE_ARCHIVO)
         .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", NOMBRE_ARCHIVO), Error::NoEncontrado))?;
     let largo = programa.memoria.tamano().en("MemoriaTamano")?;
+    let archivo = Archivo { nombre: NOMBRE_ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
+    lanzar(ctx.grupo()?, nombre, &archivo, &[], entregas)
+        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))
+}
+
+fn lanzar_servicio(ctx: &Ctx, inicio: &Inicio) -> Result<Servicio, Falla> {
     let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
     let mut entregas = vec![Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(NOMBRE_CANAL) }];
     for (tipo, nombre) in [
@@ -63,107 +68,60 @@ fn lanzar_servicio(ctx: &Ctx, inicio: &Inicio) -> Result<Servicio, Falla> {
         let r = ctx.raiz()?.derivar(tipo).en("RecursoDerivar")?;
         entregas.push(Entrega { manija: r.en_manija(), papel: papel::RECURSO, indice: tipo as u32, nombre: String::from(nombre) });
     }
-    let archivo = Archivo { nombre: NOMBRE_ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
-    let lanzado = lanzar(ctx.grupo()?, "respaldo", &archivo, &[], entregas)
-        .map_err(|f| Falla::con_error(format!("lanzar: {}: {}", f.paso, f.detalle), f.error))?;
+    let lanzado = lanzar_programa(ctx, inicio, "respaldo", entregas)?;
     Ok(Servicio { lanzado, cliente: Cliente::nuevo(nuestro) })
 }
 
-/// El contenido de la página `i`: un solo valor, texto repetido o ruido.
-fn llenar(i: usize, p: &mut [u8]) {
-    match i % 4 {
-        0 => {
-            for c in p.chunks_exact_mut(8) {
-                c.copy_from_slice(&(i as u64 + 5).to_le_bytes());
-            }
-        }
-        1 | 2 => {
-            for (k, b) in p.iter_mut().enumerate() {
-                *b = TEXTO[(k + i) % TEXTO.len()];
-            }
-            p[100..108].copy_from_slice(&(i as u64).to_le_bytes());
-        }
-        _ => {
-            let mut x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-            for c in p.chunks_exact_mut(8) {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                c.copy_from_slice(&x.to_le_bytes());
-            }
-        }
+/// El proceso testigo: su memoria es la que se expulsa.
+struct Aparte {
+    lanzado: Lanzado,
+    testigo: Testigo,
+}
+
+impl Drop for Aparte {
+    fn drop(&mut self) {
+        let _ = self.lanzado.proceso.terminar(0);
     }
 }
 
-struct Bloque {
-    // El mapeo se suelta antes que la memoria.
-    mapeo: Mapeo,
-    memoria: Memoria,
+fn lanzar_testigo(ctx: &Ctx, inicio: &Inicio) -> Result<Aparte, Falla> {
+    let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
+    let entregas =
+        vec![Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(testigo::NOMBRE_CANAL) }];
+    let lanzado = lanzar_programa(ctx, inicio, "respaldo-testigo", entregas)?;
+    Ok(Aparte { lanzado, testigo: Testigo::nuevo(nuestro) })
 }
 
-impl Bloque {
-    fn nuevo(paginas: usize) -> Result<Bloque, Falla> {
-        let memoria = Memoria::crear((paginas * PAGINA) as u64).en("MemoriaCrear")?;
-        let mapeo = Mapeo::de(&memoria, paginas * PAGINA, mapeo::LEER | mapeo::ESCRIBIR)?;
-        Ok(Bloque { mapeo, memoria })
+impl Aparte {
+    /// Crea el bloque de contenido conocido.
+    fn conocido(&self) -> Result<(), Falla> {
+        self.testigo.crear(PAGINAS).map_err(Falla::texto)
     }
 
-    fn bytes(&mut self) -> &mut [u8] {
-        // SEGURIDAD: el mapeo es de este bloque, mide `largo` bytes, es de
-        // lectura y escritura y `&mut self` impide otra referencia a la vez.
-        unsafe { core::slice::from_raw_parts_mut(self.mapeo.direccion() as *mut u8, self.mapeo.largo()) }
+    fn comprobar(&self, desde: usize, hasta: usize, por_memoria: bool) -> Result<(), Falla> {
+        self.testigo.comprobar(desde, hasta, por_memoria).map_err(Falla::texto)
     }
 
-    fn conocido() -> Result<Bloque, Falla> {
-        let mut b = Bloque::nuevo(PAGINAS)?;
-        for (i, p) in b.bytes().chunks_exact_mut(PAGINA).enumerate() {
-            llenar(i, p);
-        }
-        Ok(b)
-    }
-
-    /// Comprueba las páginas de `desde` a `hasta` contra lo que se escribió.
-    fn comprobar(&mut self, desde: usize, hasta: usize, por_memoria: bool) -> R0 {
-        let mut esperada = [0u8; PAGINA];
-        let mut leida = vec![0u8; PAGINA];
-        for i in desde..hasta {
-            llenar(i, &mut esperada);
-            if por_memoria {
-                self.memoria.leer((i * PAGINA) as u64, &mut leida).en("MemoriaLeer de una página expulsada")?;
-            } else {
-                leida.copy_from_slice(&self.bytes()[i * PAGINA..(i + 1) * PAGINA]);
-            }
-            exigir(leida[..] == esperada[..], || {
-                let k = leida.iter().zip(&esperada).position(|(a, b)| a != b).unwrap_or(0);
-                format!("la página {} volvió distinta en el byte {}: {:#04x} y era {:#04x}", i, k, leida[k], esperada[k])
-            })?;
-        }
-        Ok(())
+    fn residente(&self) -> Result<u64, Falla> {
+        Ok(self.lanzado.proceso.info_proceso().en("ProcesoInfo")?.memoria_residente)
     }
 }
 
-type R0 = Result<(), Falla>;
-
-fn residente() -> Result<u64, Falla> {
-    Ok(Proceso::actual().en("ProcesoActual")?.info_proceso().en("ProcesoInfo")?.memoria_residente)
-}
-
-/// Expulsa memoria de `inicio` hasta que lo residente baja `minimo` bytes.
-fn expulsar(s: &Servicio, minimo: u64) -> Result<(u64, u64), Falla> {
-    let yo = Proceso::actual().en("ProcesoActual")?;
-    let antes = residente()?;
+/// Expulsa memoria del testigo hasta que lo residente baja `minimo` bytes.
+fn expulsar(s: &Servicio, t: &Aparte, minimo: u64) -> Result<(u64, u64), Falla> {
+    let antes = t.residente()?;
     let inicio = Instante::ahora();
     loop {
-        let pedidas = en(s.cliente.expulsar_proceso(&yo, 1 << 20), "EXPULSAR")?;
+        let pedidas = en(s.cliente.expulsar_proceso(&t.lanzado.proceso, 1 << 20), "EXPULSAR")?;
         nv::llamada::dormir(Instante::ahora().mas(Duracion::desde_ms(100)).plazo()).en("Dormir")?;
-        let ahora = residente()?;
+        let ahora = t.residente()?;
         if antes.saturating_sub(ahora) >= minimo {
             return Ok((antes, ahora));
         }
         exigir(inicio.transcurrido().como_ns() < 8_000_000_000, || {
             let almacenes = s.cliente.almacenes().map(|a| format!("{:?}", a)).unwrap_or_default();
             format!(
-                "lo residente pasó de {} a {} bytes y debía bajar {} (última expulsión: {} páginas pedidas); almacenes: {}; decisiones: {}",
+                "lo residente del testigo pasó de {} a {} bytes y debía bajar {} (última expulsión: {} páginas); almacenes: {}; decisiones: {}",
                 antes,
                 ahora,
                 minimo,
@@ -174,6 +132,8 @@ fn expulsar(s: &Servicio, minimo: u64) -> Result<(u64, u64), Falla> {
         })?;
     }
 }
+
+type R0 = Result<(), Falla>;
 
 /// Las cuentas de los almacenes en un renglón.
 fn cuentas(s: &Servicio) -> Result<(String, u64, u64), Falla> {
@@ -227,17 +187,17 @@ const fn respaldo_tipo_aparato() -> u32 {
 
 /// Expulsa, comprueba que todo vuelve (por `MemoriaLeer` una mitad y tocándolo
 /// la otra) y dice lo medido.
-fn ida_y_vuelta(s: &Servicio, minimo_paginas: usize) -> R {
-    let mut bloque = Bloque::conocido()?;
-    let (antes, despues) = expulsar(s, (minimo_paginas * PAGINA) as u64)?;
+fn ida_y_vuelta(s: &Servicio, t: &Aparte, minimo_paginas: usize) -> R {
+    t.conocido()?;
+    let (antes, despues) = expulsar(s, t, (minimo_paginas * PAGINA) as u64)?;
     let reloj = Instante::ahora();
-    bloque.comprobar(0, PAGINAS / 2, true)?;
-    bloque.comprobar(PAGINAS / 2, PAGINAS, false)?;
+    t.comprobar(0, PAGINAS / 2, true)?;
+    t.comprobar(PAGINAS / 2, PAGINAS, false)?;
     let vuelta = reloj.transcurrido();
     let (texto, guardadas, cargadas) = cuentas(s)?;
     exigir(guardadas > 0 && cargadas > 0, || format!("el servicio no guardó o no devolvió nada: {}", texto))?;
     Ok(dice(
-        format!("expulsó memoria propia y las {} páginas conocidas volvieron iguales", PAGINAS),
+        format!("expulsó memoria del testigo y sus {} páginas conocidas volvieron iguales", PAGINAS),
         format!("residente {} → {} KiB, vuelta en {}; {}", antes / 1024, despues / 1024, vuelta, texto),
     ))
 }
@@ -279,22 +239,15 @@ fn politica(s: &Servicio) -> R {
     Ok(dice("leyó, rechazó una inválida, fijó y volvió a la de por omisión", format!("{:?}", inicial)))
 }
 
-fn fallo_provocado(s: &Servicio) -> R {
+fn fallo_provocado(s: &Servicio, t: &Aparte) -> R {
     let id = en(s.cliente.agregar_memoria(32, 10), "AGREGAR_MEMORIA")?;
-    en(s.cliente.provocar_fallo(id, MARCA), "PROVOCAR_FALLO")?;
-    let mut bloque = Bloque::nuevo(8)?;
-    for (i, p) in bloque.bytes().chunks_exact_mut(PAGINA).enumerate() {
-        llenar(4 * i + 3, p);
-    }
-    // Solo se lee por `MemoriaLeer`: tocarla daría la excepción a `inicio`.
-    bloque.bytes()[..8].copy_from_slice(&MARCA.to_le_bytes());
-    let yo = Proceso::actual().en("ProcesoActual")?;
+    en(s.cliente.provocar_fallo(id, testigo::MARCA), "PROVOCAR_FALLO")?;
+    t.testigo.crear_marcada().map_err(Falla::texto)?;
     let reloj = Instante::ahora();
-    let mut leida = vec![0u8; PAGINA];
     let error = loop {
-        en(s.cliente.expulsar_proceso(&yo, 1 << 20), "EXPULSAR")?;
+        en(s.cliente.expulsar_proceso(&t.lanzado.proceso, 1 << 20), "EXPULSAR")?;
         nv::llamada::dormir(Instante::ahora().mas(Duracion::desde_ms(100)).plazo()).en("Dormir")?;
-        if let Err(e) = bloque.memoria.leer(0, &mut leida) {
+        if let Err(e) = t.testigo.leer_marcada() {
             break e;
         }
         exigir(reloj.transcurrido().como_ns() < 8_000_000_000, || {
@@ -303,17 +256,17 @@ fn fallo_provocado(s: &Servicio) -> R {
     };
     let decisiones = en(s.cliente.decisiones(), "DECISIONES")?;
     let renglon = decisiones.lines().rev().find(|l| l.contains("volvió distinta")).unwrap_or("");
-    exigir(!renglon.is_empty(), || format!("el servicio no registró la página dañada: {}", decisiones))?;
+    exigir(!renglon.is_empty(), || format!("el testigo dio «{}» pero el servicio no registró la página dañada: {}", error, decisiones))?;
     Ok(dice(
         "una página dañada en el almacén llega como error y no como datos",
-        format!("{} ({:?}); el servicio dijo: {}", error.nombre(), error, renglon),
+        format!("{}; el servicio dijo: {}", error, renglon),
     ))
 }
 
 fn critica(ctx: &Ctx, s: &Servicio) -> R {
     let grupo = ctx.grupo()?;
-    let mut a = Hijo::crear(grupo, "respaldo-excluido", 0, &programas::bucle())?;
-    let mut b = Hijo::crear(grupo, "respaldo-victima", 0, &programas::bucle())?;
+    let a = Hijo::crear(grupo, "respaldo-excluido", 0, &programas::bucle())?;
+    let b = Hijo::crear(grupo, "respaldo-victima", 0, &programas::bucle())?;
     a.iniciar()?;
     b.iniciar()?;
     let na = en(s.cliente.vigilar(&a.proceso, "excluido", true), "VIGILAR")?;
@@ -336,7 +289,7 @@ fn critica(ctx: &Ctx, s: &Servicio) -> R {
 }
 
 /// Las pruebas con la zona de la USB.
-fn con_usb(informe: &mut Informe, s: &Servicio, usb: &Usb, zona: &ZonaUsb) {
+fn con_usb(informe: &mut Informe, s: &Servicio, t: &Aparte, usb: &Usb, zona: &ZonaUsb) {
     let (desde, cantidad) = zona.rango(Uso::Respaldo);
     let rango = Rango { desde, cantidad };
     let agregar = |opciones: u32| -> Result<Result<u32, FalloRespaldo>, Falla> {
@@ -362,7 +315,7 @@ fn con_usb(informe: &mut Informe, s: &Servicio, usb: &Usb, zona: &ZonaUsb) {
     informe.probar("Solo USB: expulsar y volver, cifrado en el aparato, quitar", || {
         y_quitar(s, || {
             en(agregar(opciones::PREPARAR)?, "AGREGAR_USB")?;
-            let texto = ida_y_vuelta(s, PAGINAS / 2)?;
+            let texto = ida_y_vuelta(s, t, PAGINAS / 2)?;
             let mut ap = zona.abrir(usb, Uso::Respaldo);
             let tam = ap.tamano_bloque();
             let mut mib = vec![0u8; 1 << 20];
@@ -377,14 +330,14 @@ fn con_usb(informe: &mut Informe, s: &Servicio, usb: &Usb, zona: &ZonaUsb) {
         y_quitar(s, || {
             let comprimida = en(s.cliente.agregar_comprimida(64 << 20, 10), "AGREGAR_COMPRIMIDA")?;
             let aparato = en(agregar(opciones::PREPARAR)?, "AGREGAR_USB")?;
-            let mut bloque = Bloque::conocido()?;
-            expulsar(s, (PAGINAS / 2 * PAGINA) as u64)?;
+            t.conocido()?;
+            expulsar(s, t, (PAGINAS / 2 * PAGINA) as u64)?;
             let descargadas = en(s.cliente.descargar(comprimida, 2048), "DESCARGAR")?;
             exigir(descargadas > 0, || "no pasó ninguna página al aparato".into())?;
-            bloque.comprobar(0, PAGINAS / 2, true)?;
+            t.comprobar(0, PAGINAS / 2, true)?;
             let perdidas = en(s.cliente.quitar(aparato), "QUITAR del aparato")?;
             exigir(perdidas == 0, || format!("se perdieron {} páginas al quitar el aparato", perdidas))?;
-            bloque.comprobar(PAGINAS / 2, PAGINAS, false)?;
+            t.comprobar(PAGINAS / 2, PAGINAS, false)?;
             let (texto, _, _) = cuentas(s)?;
             Ok(dice(format!("{} páginas pasaron a la USB y todo volvió igual", descargadas), texto))
         })
@@ -409,36 +362,42 @@ pub fn ejecutar(
     let Some(s) = servicio else { return };
     informe.probar("Excluir el camino al disco", || excluir(&s, administrador, manejadores));
     informe.probar("Política y energía", || politica(&s));
+    let mut testigo_vivo = None;
+    informe.probar("Lanzar el testigo (memoria que sí puede salir)", || {
+        testigo_vivo = Some(lanzar_testigo(ctx, inicio)?);
+        Ok(String::from("respaldo.elf con un canal «testigo»"))
+    });
+    let Some(t) = testigo_vivo else { return };
     informe.probar("Memoria comprimida sola: expulsar, volver y quitar", || {
         y_quitar(&s, || {
             en(s.cliente.agregar_comprimida(64 << 20, 10), "AGREGAR_COMPRIMIDA")?;
             // El cuarto de ruido no comprime y se queda en memoria.
-            ida_y_vuelta(&s, PAGINAS / 2)
+            ida_y_vuelta(&s, &t, PAGINAS / 2)
         })
     });
     informe.probar("Aparato en memoria: también lo que no comprime, cifrado, ida y vuelta", || {
         y_quitar(&s, || {
             en(s.cliente.agregar_memoria(64, 10), "AGREGAR_MEMORIA")?;
-            ida_y_vuelta(&s, PAGINAS * 3 / 4)
+            ida_y_vuelta(&s, &t, PAGINAS * 3 / 4)
         })
     });
     informe.probar("Quitar un almacén con páginas fuera las trae de vuelta", || {
         y_quitar(&s, || {
             let id = en(s.cliente.agregar_memoria(64, 10), "AGREGAR_MEMORIA")?;
-            let mut bloque = Bloque::conocido()?;
-            expulsar(&s, (PAGINAS / 2 * PAGINA) as u64)?;
+            t.conocido()?;
+            expulsar(&s, &t, (PAGINAS / 2 * PAGINA) as u64)?;
             let perdidas = en(s.cliente.quitar(id), "QUITAR")?;
             exigir(perdidas == 0, || format!("se perdieron {} páginas", perdidas))?;
             let quedan = en(s.cliente.almacenes(), "ALMACENES")?;
             exigir(quedan.is_empty(), || format!("quedan almacenes: {:?}", quedan))?;
-            bloque.comprobar(0, PAGINAS, false)?;
+            t.comprobar(0, PAGINAS, false)?;
             Ok(String::from("quitado con las páginas fuera; el contenido sigue igual"))
         })
     });
-    informe.probar("Fallo de lectura provocado en un almacén de la memoria", || y_quitar(&s, || fallo_provocado(&s)));
+    informe.probar("Fallo de lectura provocado en un almacén de la memoria", || y_quitar(&s, || fallo_provocado(&s, &t)));
     informe.probar("Memoria crítica: avisar y terminar al que más ocupa sin tocar al excluido", || critica(ctx, &s));
     match (usb, zona) {
-        (Some(usb), Some(zona)) => con_usb(informe, &s, usb, zona),
+        (Some(usb), Some(zona)) => con_usb(informe, &s, &t, usb, zona),
         _ => informe.probar("Almacén en la USB", || {
             Err(Falla::con_error("no hay zona de pruebas en la USB de arranque", Error::NoSoportado))
         }),

@@ -613,7 +613,7 @@ configura `apagar`, `reiniciar` ni `suspender`, ni le pone `ESTADO_SUSPENSION`
 en 4. Al servicio `hibernar` nunca le pide `HIBERNAR` si hay partición de
 hibernación, y nunca crea particiones ni toca una tabla de particiones. La interfaz de energía no trae temperatura, así que no se
 mide.
-- `respaldo` (memoria de respaldo e intercambio): va después de la USB y de la zona de pruebas. Lanza el servicio [respaldo](respaldo.md), le excluye el anfitrión o `usb`, `disco` y `administrador`, y expulsa la memoria del propio `inicio` (un bloque de contenido conocido tiene que volver igual) con la memoria comprimida, un aparato en memoria y la zona `Uso::Respaldo` de la USB. Al terminar quita todos los almacenes y termina el servicio.
+- `respaldo` (memoria de respaldo e intercambio): va después de la USB y de la zona de pruebas. Lanza el servicio [respaldo](respaldo.md), le excluye el anfitrión o `usb`, `disco` y `administrador`, y expulsa la memoria de un proceso testigo (contenido conocido que tiene que volver igual) con la memoria comprimida, un aparato en memoria y la zona `Uso::Respaldo` de la USB. Al terminar quita todos los almacenes y termina el testigo y el servicio.
 
 ## Se toca libremente
 

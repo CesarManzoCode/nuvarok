@@ -8,7 +8,7 @@ extern crate alloc;
 use biblioteca as nv;
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, Recurso, eprintln};
-use respaldo::{NOMBRE_CANAL, RECURSO_MEDICIONES, RECURSO_RESPALDO, Recursos, servir};
+use respaldo::{NOMBRE_CANAL, RECURSO_MEDICIONES, RECURSO_RESPALDO, Recursos, servir, testigo};
 
 nv::programa!(principal);
 
@@ -20,6 +20,9 @@ fn recurso(inicio: &mut Inicio, nombre: &str) -> Option<Recurso> {
 }
 
 fn principal(mut inicio: Inicio) -> i64 {
+    if let Some(m) = inicio.tomar_papel(papel::CANAL, Some(testigo::NOMBRE_CANAL)) {
+        return testigo::servir(Canal::desde_manija(m.manija));
+    }
     nv::energia::iniciar_desde(&mut inicio);
     let Some(respaldo) = recurso(&mut inicio, RECURSO_RESPALDO) else {
         eprintln!("respaldo: el mensaje inicial no trae el recurso «{}»", RECURSO_RESPALDO);
