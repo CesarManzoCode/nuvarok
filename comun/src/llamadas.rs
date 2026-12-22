@@ -2420,9 +2420,18 @@ pub mod virtualizacion {
         pub const ESCRITURA_TABLAS: u32 = 1 << 9;
         /// Escrituras de CR0 que cambian algo más que TS o MP.
         pub const CR0_SELECTIVO: u32 = 1 << 10;
-        pub const TODAS: u32 = (1 << 11) - 1;
+        /// Ventana de interrupción: `ProcesadorVirtualCorrer` vuelve con el
+        /// código de salida `SALIDA_VENTANA` en cuanto el invitado puede
+        /// recibir una interrupción (IF = 1 y fuera de la sombra). Es para el
+        /// monitor que lleva su propio controlador de interrupciones e inyecta
+        /// con `EventosInvitado::inyectar`; la sigue pidiendo mientras el bit
+        /// esté puesto.
+        pub const VENTANA: u32 = 1 << 11;
+        pub const TODAS: u32 = (1 << 12) - 1;
         /// Lo que sale al usuario en un procesador virtual nuevo.
         pub const INICIAL: u32 = CPUID | HLT;
+        /// Código de salida (el VINTR de SVM) de la ventana pedida con `VENTANA`.
+        pub const SALIDA_VENTANA: u64 = 0x64;
     }
 
     /// Registros generales del invitado (`estado::GENERAL`).
