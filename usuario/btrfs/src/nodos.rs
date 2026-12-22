@@ -925,7 +925,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
     }
 
     fn info_volumen(&mut self) -> Result<InfoVolumen, ErrorArchivos> {
-        let total = self.sb.total();
+        let total = self.total_bytes;
         let libres = self.libres_para_datos().min(total);
         let sector = self.sector;
         let et = self.sb.etiqueta();

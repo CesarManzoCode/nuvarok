@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-111]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -584,6 +584,10 @@ mide.
 - **Un trozo de los datos de prueba se toma solo dentro de su largo**:
   `lineas()` de la prueba de NTFS mide 24 000 bytes; lo que pida más se arma
   repitiéndolas ([E-087](../errores/E-087.md)).
+- **Una prueba que usa un formato sin el árbol de nombres hace lo que este
+  haría**: tras `desenlazar` (o lo que deje un nodo sin enlaces), `liberar`
+  si mide el espacio devuelto; si no, el huérfano conserva sus datos
+  ([E-111](../errores/E-111.md)).
 - **Lo que la prueba final del servicio `archivos` cuenta** (fallos de
   vaciado esperados) se pone al día cada vez que una prueba nueva provoca uno
   a propósito ([E-089](../errores/E-089.md)).

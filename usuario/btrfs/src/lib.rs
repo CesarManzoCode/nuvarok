@@ -1316,9 +1316,19 @@ impl<B: AparatoBloques> Volumen<B> {
         self.sector
     }
 
-    /// Banderas incompatibles y de solo lectura del superbloque.
+    /// Banderas incompatibles y de solo lectura del volumen tal como está
+    /// ahora, con la transacción abierta: las incompatibles son las que
+    /// llevará el próximo superbloque (`incompat_vigentes`).
     pub fn caracteristicas(&self) -> (u64, u64) {
-        (self.sb.incompat(), self.sb.compat_ro())
+        (self.incompat_vigentes(), self.sb.compat_ro())
+    }
+
+    /// Las características incompatibles del volumen en memoria: las del
+    /// último superbloque confirmado, más las que agrega lo escrito en la
+    /// transacción abierta (LZO, ZSTD, RAID5/6, RAID1C3/4), menos las que
+    /// dejó de usar. Es lo que escribe la confirmación y lo que se informa.
+    pub(crate) fn incompat_vigentes(&self) -> u64 {
+        (self.sb.incompat() | self.incompat_nuevas) & !self.incompat_quitadas
     }
 
     /// El aparato, para cambiarlo (por ejemplo, un aparato de prueba que
