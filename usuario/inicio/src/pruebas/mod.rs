@@ -1,6 +1,10 @@
 //! Las pruebas de cada mecanismo del núcleo, por área.
 
 pub mod administrador;
+pub mod ancla_base;
+pub mod aplicaciones;
+pub mod almacen;
+pub mod ancla;
 pub mod aparatos;
 pub mod archivos;
 pub mod arranque;
@@ -9,6 +13,7 @@ pub mod btrfs;
 pub mod capas;
 pub mod cifrado;
 pub mod comunicacion;
+pub mod configuracion;
 pub mod depuracion_red;
 pub mod dinamico;
 pub mod disco;
@@ -42,6 +47,7 @@ pub mod servicio_archivos;
 pub mod servicio_usuarios;
 pub mod sincronizacion;
 pub mod tareas;
+pub mod terminal;
 pub mod tiempo;
 pub mod usb;
 pub mod video;

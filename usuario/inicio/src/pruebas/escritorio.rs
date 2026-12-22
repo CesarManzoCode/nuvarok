@@ -167,12 +167,16 @@ fn atajos() -> R {
         (tecla(0x4f, true, true), Accion::Mover(Direccion::Derecha)),
         (tecla(0x20, true, false), Accion::Espacio(2)),
         (tecla(0x26, true, true), Accion::Llevar(8)),
+        (tecla(0x08, true, true), Accion::SalirDelEscritorio),
     ];
     for (t, debe) in &casos {
         exigir(f.buscar(t) == Some(debe), || format!("código {:#x}: {:?} y no {:?}", t.codigo, f.buscar(t), debe))?;
     }
     exigir(f.buscar(&tecla(0x14, false, false)).is_none(), || String::from("q sin super es un atajo"))?;
-    let (mios, problemas) = Atajos::de([("super+q", "abrir editor"), ("super+zz", "cerrar"), ("super+a", "volar")].into_iter());
+    let configurados = [("super+q", "abrir editor"), ("super+menos", "cerrar"), ("super+zz", "cerrar"), ("super+a", "volar")];
+    let (mios, problemas) = Atajos::de(configurados.into_iter());
+    // Sin ser la inglesa, el menos está donde la inglesa tiene la barra.
+    exigir(mios.buscar(&tecla(0x38, true, false)) == Some(&Accion::Cerrar), || String::from("super+menos no se reconoce"))?;
     let q = mios.buscar(&tecla(0x14, true, false));
     exigir(q == Some(&Accion::Abrir(String::from("editor"))), || format!("super+q configurado: {:?}", q))?;
     exigir(problemas.len() == 2, || format!("problemas: {:?}", problemas))?;

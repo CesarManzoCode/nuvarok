@@ -59,6 +59,7 @@ dependencies = [
  "ext4",
  "fat",
  "ntfs",
+ "usb",
 ]
 
 [[package]]
@@ -223,20 +224,25 @@ version = "0.1.0"
 dependencies = [
  "administrador",
  "anfitrion",
+ "aplicaciones",
  "archivos",
  "biblioteca",
  "btrfs",
  "capas",
  "cifrado",
  "comun",
+ "configuracion",
  "cripto",
  "depuracion-red",
  "disco",
+ "entorno",
  "escritorio",
  "ext4",
  "fat",
  "hibernar",
  "hora",
+ "instalador",
+ "interprete",
  "maquinas",
  "ntfs",
  "politica-energia",
@@ -244,6 +250,7 @@ dependencies = [
  "red",
  "respaldo",
  "sonido",
+ "teclado",
  "usb",
  "usuarios",
  "video",
@@ -257,9 +264,12 @@ dependencies = [
  "archivos",
  "biblioteca",
  "comun",
+ "configuracion",
  "disco",
  "entorno",
  "ext4",
+ "fat",
+ "usuarios",
 ]
 
 [[package]]

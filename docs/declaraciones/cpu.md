@@ -222,6 +222,11 @@ devuelve cuántas no llegaron), `reanudar_las_demas()`, `pausa_activa()`,
 `tomar_pausa_pedida()` (la usa `fallos::nmi`), `marcar_en_pausa(bool)`,
 `esta_en_pausa(cpu)`.
 
+### `msr`
+`leer(cpu, msr)` y `escribir(cpu, msr, valor)` para los MSR que pide un
+programa, con el #GP reparado; `reparo(rip)` lo usa `fallos::excepcion`. Ver
+[nucleo-ancla](nucleo-ancla.md).
+
 ### `usuario`
 `unsafe copiar_desde_usuario`, `unsafe copiar_a_usuario`, `leer_u32_usuario`,
 `comparar_intercambiar_u32_usuario`, `poner_cero_usuario`,

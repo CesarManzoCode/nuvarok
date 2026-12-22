@@ -118,7 +118,7 @@ impl Compositor {
         let todo = self.pantalla();
         if let Some(mut l) = Lienzo::nuevo(&mut self.fondo, self.ancho as u32, self.alto as u32, self.ancho as usize) {
             if estilo.degradado {
-                l.degradado(todo, estilo.fondo_1 | 0xff00_0000, estilo.fondo_2 | 0xff00_0000, Sentido::Diagonal);
+                l.degradado(todo, estilo.fondo_1 | 0xff00_0000, estilo.fondo_2 | 0xff00_0000, Sentido::Vertical);
             } else {
                 l.poner(todo, estilo.fondo_1 | 0xff00_0000);
             }

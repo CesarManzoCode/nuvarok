@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb]
 decisiones: [D-012, D-015, D-019, D-029, D-035]
-errores: []
+errores: [E-235, E-236]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -43,6 +43,10 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   azules, ventanas una debajo de otra).
 - Cada cambio de la configuración se aplica al momento; si `configuracion` no
   está, valores de fábrica y un aviso.
+- `Suceso::Rueda` lleva renglones ya multiplicados por `raton.rueda`: quien lo
+  recibe no le pone factor propio (E-235).
+- Las ventanas se van al cerrarse la conexión por la que se crearon (aunque el
+  programa caiga y sus hijos sigan con las suyas).
 - Nunca espera a un programa que no lee: el suceso se pierde, y al que no
   atiende un segundo pedido de cerrar se le cierra la ventana y el proceso.
 - Todo fallo se dice completo: en un aviso, en el registro y, si el escritorio

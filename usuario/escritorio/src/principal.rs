@@ -57,6 +57,8 @@ fn ahora() -> u64 {
 struct Enlace {
     ventana: u32,
     programa: u32,
+    /// Por la que se creó: si se cierra (aun sin avisar), la ventana se va.
+    conexion: u64,
     sucesos: Canal,
     memoria: Option<Memoria>,
     avisado: (i32, i32),
@@ -149,6 +151,8 @@ impl Escritorio {
                 let mut hay = pares.iter().filter_map(|p| p.0.strip_prefix("atajos.").map(|k| (k, p.1.as_str()))).peekable();
                 let (atajos, problemas) =
                     if hay.peek().is_none() { (Atajos::fabrica(), Vec::new()) } else { Atajos::de(hay) };
+                let mut atajos = atajos;
+                atajos.1 = estilo.distribucion == "ingles";
                 (estilo, atajos, problemas)
             }
             Err(f) => {
@@ -858,6 +862,8 @@ impl Escritorio {
                             }
                         }
                         tipo_evento::RATON => self.raton(s, &e),
+                        // Se perdieron avisos: el teclado olvida el acento a medias.
+                        tipo_evento::RESINCRONIZADO => drop(self.teclado.traducir(&e)),
                         _ => {}
                     }
                 }
@@ -1033,7 +1039,7 @@ impl Escritorio {
             .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay una ventana {} de este programa", ventana)))
     }
 
-    fn crear_ventana(&mut self, programa: u32, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+    fn crear_ventana(&mut self, programa: u32, conexion: u64, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
         let titulo: String = cuerpo.texto()?.chars().take(200).collect();
         let (ancho, alto, opciones) = (cuerpo.u32()?, cuerpo.u32()?, cuerpo.u32()?);
         let sucesos = canal_adjunto(manijas)?;
@@ -1044,7 +1050,7 @@ impl Escritorio {
         self.cerrar_menu();
         let id = self.gestor.crear(&titulo, pedido, opciones & opcion::DIALOGO != 0, ahora());
         let (w, h) = self.gestor.tamano_cliente(id).unwrap_or(pedido);
-        self.enlaces.push(Enlace { ventana: id, programa, sucesos, memoria: None, avisado: (w, h), cierre: None });
+        self.enlaces.push(Enlace { ventana: id, programa, conexion, sucesos, memoria: None, avisado: (w, h), cierre: None });
         self.danos.todo();
         let mut r = Escritor::default();
         r.u32(id).u32(w as u32).u32(h as u32);
@@ -1158,7 +1164,7 @@ impl Atender for Escritorio {
         // Quien pide algo está vivo: se le vuelve a dejar decidir si cierra.
         self.enlaces.iter_mut().filter(|e| e.programa == programa).for_each(|e| e.cierre = None);
         match operacion {
-            orden::CREAR => self.crear_ventana(programa, cuerpo, manijas),
+            orden::CREAR => self.crear_ventana(programa, conexion, cuerpo, manijas),
             orden::PRESENTAR => self.presentar_ventana(programa, cuerpo, manijas),
             orden::TITULO => {
                 let ventana = cuerpo.u32()?;
@@ -1213,10 +1219,16 @@ impl Atender for Escritorio {
     fn cerrada(&mut self, _s: &mut Servidor, conexion: u64) {
         let Some(programa) = self.programa_de(conexion) else { return };
         self.conexiones.retain(|c| c.0 != conexion);
-        if self.conexiones.iter().any(|c| c.1 == programa) {
-            return;
-        }
-        let suyas: Vec<u32> = self.enlaces.iter().filter(|e| e.programa == programa).map(|e| e.ventana).collect();
+        // Otras conexiones del mismo programa pueden ser de sus hijos, que
+        // siguen vivos aunque él termine: se van solo las de esta, o todas si
+        // era la última.
+        let quedan = self.conexiones.iter().any(|c| c.1 == programa);
+        let suyas: Vec<u32> = self
+            .enlaces
+            .iter()
+            .filter(|e| e.conexion == conexion || (!quedan && e.programa == programa))
+            .map(|e| e.ventana)
+            .collect();
         for v in suyas {
             self.quitar_ventana(v, false);
         }

@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, escritorio, dibujo]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, escritorio, dibujo]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217]
 zonas_protegidas:
@@ -85,7 +85,8 @@ partición `NUVAROK-PRUEBAS` de la USB desde la que corre Nuvarok: 256 MiB con t
 reconoce igual que para guardar el informe, y cada pieza recibe un aparato de
 bloques acotado a su zona (`Uso`), que rechaza todo pedido fuera de ella:
 respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, capas
-232–256. La partición no trae contenido conocido: cada prueba prepara su zona.
+232–256 (la de capas la usa después el montaje `ALMACEN`). La partición no trae
+contenido conocido: cada prueba prepara su zona.
 
 **Orden de las últimas secciones.** El video va casi al final porque cambia lo
 que se ve. Antes de los discos de prueba, de las máquinas virtuales, de la
@@ -335,6 +336,13 @@ por el código de salida del hijo.
   roto. Es también donde viven las comprobaciones que antes corría la
   herramienta (la herramienta ya no corre ninguna). Nunca toca un disco ni un
   aparato de almacenamiento.
+- `formatear_ext4` y `gpt` (`pruebas/almacen.rs`, después de `ntfs`, agregado
+  el 2026-12-22): `ext4::formatear` y `disco::gpt::TablaGpt` sobre discos en
+  memoria dispersos. Ver [ext4](ext4.md) y [disco](disco.md). No toca ningún
+  disco. El mismo archivo tiene la sección del montaje `DISCO`, que va
+  después de `capas`: lanza su propio `archivos.elf`, formatea la zona de capas
+  de la USB de pruebas, la monta, escribe, desmonta, vuelve a montar y relee
+  ([archivos](archivos.md)). Solo escribe en esa zona.
 - `servicio_usuarios` (después de `servicio_archivos`, agregado el 2026-12-20):
   el servicio [usuarios](usuarios.md). Primero comprueba BLAKE2b y Argon2id con
   los vectores de los RFC. Lanza su propio `archivos.elf` (raíz en memoria) y
@@ -356,6 +364,13 @@ por el código de salida del hijo.
 - `escritorio` (después de `servicio_usuarios`): el [escritorio](escritorio.md)
   y [dibujo](dibujo.md) sin tomar la pantalla: mosaico, daño, rejilla, píxeles,
   atajos, estilos, ventanas y el tiempo de componer un cuadro de 1920×1080.
+- `aplicaciones` (después de `servicio_usuarios`, agregado el 2026-12-22): la
+  lógica de [aplicaciones](aplicaciones.md) sin ventanas: texto del editor,
+  buscar, orden de la lista, rutas y claves protegidas. No toca nada.
+- `terminal` (después de `servicio_usuarios`): las distribuciones de
+  [teclado](teclado.md), `entorno::Terminal::leer_linea` por un canal, y lo que
+  [interprete](interprete.md) e [instalador](instalador.md) deciden sin
+  servicios. No toca ningún disco.
 - `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
   lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
   un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y
@@ -512,7 +527,7 @@ por el código de salida del hijo.
 - `aparatos`: enumera el bus PCI mostrando dirección, identificadores, clase,
   grupo y BAR de cada uno; abre solo un aparato de red o multimedia libre y
   aislado (pidiéndolo al administrador si está corriendo, si no a
-  `AparatoObtener`), lee su configuración (sin escribirla), mapea un BAR de memoria en
+  `AparatoObtener`), lee su configuración, reescribe su registro de orden con el mismo valor teniendo `CONFIGURACION` levantada, mapea un BAR de memoria en
   solo lectura, crea y vincula una interrupción y fija páginas en un dominio
   DMA; al soltarlo, comprueba los avisos `ENTREGADO` y `SOLTADO` del núcleo
   (generaciones seguidas, proceso del servicio) y del administrador (con el
@@ -613,6 +628,14 @@ el servicio), no escribe la configuración de ningún
   `comun::volcado`, y el resumen del volcado del arranque anterior si llegó
   con `VOLCADO_PREVIO` (causa, CPU, registros, hilos y las últimas líneas
   del registro). La sección `arranque` también lo menciona en el mensaje inicial.
+- `ancla_base` (después de `seguridad`): levanta para sí cada protección de la
+  base, comprueba que se puede y que al bajarla ya no, y prueba las secuencias
+  de la consola ([nucleo-ancla](nucleo-ancla.md)).
+- `ancla` (después de `seguridad`): el servicio `ancla` con `archivos.elf` y
+  `usuarios.elf` propios y con `usb` (dos discos en memoria, uno de arranque), `disco` (uno interno)
+  y `configuracion` simulados por hilos: identidades, super sudo, negativas,
+  espera por claves malas, vencimiento y revocación, discos USB e internos,
+  particiones EFI, un disco que se desconecta, montajes y registro (declaración `ancla`).
 - `video`, parte de pantalla (la corre el servicio de video a pedido): cuentas
   de plazos contra lo leído de la gráfica en marcha, conectores y EDID, cuadros y
   aviso de blanqueo; después cambia la superficie, pone un segundo plano, un
@@ -787,6 +810,9 @@ grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
   dos procesos al acabar. Tarda varios segundos: deriva contraseñas con
   Argon2id (la primera, con los 19 MiB de verdad) y espera de verdad las
   esperas del bloqueo (con una política corta que la propia sección fija).
+- **`configuracion` va después de `servicio_usuarios`**: lanza sus propios
+  `archivos`, `usuarios` y `configuracion` y un `ancla` de mentira en un hilo,
+  todo en memoria; termina los procesos y el hilo al acabar.
 - **`servicio_archivos` va justo después de `archivos`** y antes del
   administrador: no pide ningún aparato. Tarda unos segundos por los plazos
   de la escritura diferida (los mide de verdad, con un plazo corto que la

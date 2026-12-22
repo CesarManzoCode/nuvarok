@@ -385,18 +385,36 @@ fn leer_paquete(firmware: &Firmware) -> Result<Paquete, Fallo> {
         .map_err(|e| Fallo::nuevo("Abrir el volumen de arranque", Causa::UefiEn("raíz del volumen", e)))?;
     hecho!();
 
-    paso!("Leyendo \\NUVAROK\\NUCLEO.ELF");
-    let nucleo = archivos::leer_ruta(firmware, &raiz, utf16!("\\NUVAROK\\NUCLEO.ELF"), "Leer NUCLEO.ELF")?;
+    // Una actualización que se cortó entre sus dos cambios de nombre deja solo
+    // la versión anterior, entera, en \NUVAROK.ANT.
+    paso!("Abriendo \\NUVAROK");
+    let raiz = match raiz.abrir(utf16!("\\NUVAROK")) {
+        Ok(carpeta) => {
+            hecho!();
+            carpeta
+        }
+        Err(NO_ENCONTRADO) => {
+            let anterior = raiz
+                .abrir(utf16!("\\NUVAROK.ANT"))
+                .map_err(|e| Fallo::nuevo("Abrir \\NUVAROK", Causa::UefiEn("ni \\NUVAROK ni \\NUVAROK.ANT", e)))?;
+            aviso!("no está; se arranca la versión anterior, de \\NUVAROK.ANT");
+            anterior
+        }
+        Err(e) => return Err(Fallo::nuevo("Abrir \\NUVAROK", Causa::UefiEn("abrir el directorio", e))),
+    };
+
+    paso!("Leyendo NUCLEO.ELF");
+    let nucleo = archivos::leer_ruta(firmware, &raiz, utf16!("NUCLEO.ELF"), "Leer NUCLEO.ELF")?;
     hecho!("{} bytes", nucleo.tamano);
 
-    paso!("Abriendo \\NUVAROK\\PROGRAMAS");
+    paso!("Abriendo PROGRAMAS");
     let directorio = raiz
-        .abrir(utf16!("\\NUVAROK\\PROGRAMAS"))
-        .map_err(|e| Fallo::nuevo("Abrir \\NUVAROK\\PROGRAMAS", Causa::UefiEn("abrir el directorio", e)))?;
+        .abrir(utf16!("PROGRAMAS"))
+        .map_err(|e| Fallo::nuevo("Abrir PROGRAMAS", Causa::UefiEn("abrir el directorio", e)))?;
     let mut entradas = [Entrada::VACIA; MAX_PROGRAMAS];
-    let cantidad = archivos::listar(&directorio, &mut entradas, "Listar \\NUVAROK\\PROGRAMAS")?;
+    let cantidad = archivos::listar(&directorio, &mut entradas, "Listar PROGRAMAS")?;
     if cantidad == 0 || entradas[0].nombre() != b"inicio.elf" {
-        return Err(Fallo::mensaje("Listar \\NUVAROK\\PROGRAMAS", "falta INICIO.ELF, el primer programa"));
+        return Err(Fallo::mensaje("Listar PROGRAMAS", "falta INICIO.ELF, el primer programa"));
     }
     hecho!("{} programas", cantidad);
 
@@ -414,9 +432,9 @@ fn leer_paquete(firmware: &Firmware) -> Result<Paquete, Fallo> {
         hecho!("{} bytes", leido.tamano);
     }
 
-    paso!("Leyendo \\NUVAROK\\OPCIONES.TXT");
+    paso!("Leyendo OPCIONES.TXT");
     let mut opciones = [0u8; LARGO_OPCIONES];
-    match archivos::leer_ruta_opcional(firmware, &raiz, utf16!("\\NUVAROK\\OPCIONES.TXT"), "Leer OPCIONES.TXT")? {
+    match archivos::leer_ruta_opcional(firmware, &raiz, utf16!("OPCIONES.TXT"), "Leer OPCIONES.TXT")? {
         None => hecho!("no existe; sin opciones"),
         Some(leido) => {
             let largo = copiar_opciones(leido.bytes(), &mut opciones)?;

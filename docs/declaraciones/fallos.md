@@ -101,7 +101,7 @@ ciegas. Investigación base: [I-014](../investigacion/externa/I-014.md).
 | Elemento | Qué hace |
 |---|---|
 | `iniciar(&InfoArranque) -> Result<usize, Error>` | Fija la pila de arranque e indexa los símbolos del ELF del núcleo; devuelve cuántos. Sin él todo funciona, sin nombres |
-| `excepcion(&mut MarcoInterrupcion)` | Excepción que no es fallo de página: primero se la da a `depurador::excepcion` (si la atiende, el núcleo sigue; E-022); si no, de usuario va a `avisos::excepcion_de_usuario` y del núcleo es fallo del núcleo |
+| `excepcion(&mut MarcoInterrupcion)` | Excepción que no es fallo de página: si es el #GP de un MSR pedido por un programa, sigue en su reparo (`cpu::msr`, [nucleo-ancla](nucleo-ancla.md)); si no, primero se la da a `depurador::excepcion` (si la atiende, el núcleo sigue; E-022); si no, de usuario va a `avisos::excepcion_de_usuario` y del núcleo es fallo del núcleo |
 | `nmi(&mut MarcoInterrupcion)` | Manejador de NMI (pila IST 2: usa menos de 8 KiB hasta decidir). Después de la parada por pánico y antes del vigilante, una NMI de pausa (`ipi::tomar_pausa_pedida`) va a `depurador::en_pausa` |
 | `escribir_cadena(w, rip, rsp, rbp, cpu)`, `leer_memoria_nucleo`, `describir_region`, `es_texto_nucleo`, `escribir_rflags` | Para el depurador del núcleo: lo mismo que usa la pantalla de fallo, sin memoria dinámica ni candados |
 | `vigilante::tras_parada()` | Tras una parada del depurador, da a todas las CPU por vistas; el vigilante no revisa mientras `depurador::en_parada()` |

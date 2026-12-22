@@ -6,10 +6,22 @@
 //! framebuffer es solo destino y nunca se lee. Todo el `unsafe` se reduce a
 //! escribir píxeles dentro de los límites comprobados del framebuffer.
 //!
-//! # Secuencias de color
-//! `ESC [ n ; n m` con: 0 reiniciar, 30–37 y 90–97 color de frente (normales y
-//! brillantes), 40–47 y 100–107 color de fondo, 39 y 49 colores
-//! predeterminados. Cualquier otro parámetro o secuencia se ignora.
+//! # Caracteres de control y secuencias
+//! `\n` baja y vuelve al inicio del renglón, `\r` vuelve al inicio, `\t` llena
+//! con espacios hasta la siguiente parada y `\x08` va una columna atrás sin
+//! borrar. Secuencias, siempre dentro de la región:
+//! - `ESC [ n ; n m`: 0 reiniciar, 1 brillante (los ocho colores normales de
+//!   frente se ven con su par brillante), 7 y 27 colores invertidos o no,
+//!   30–37 y 90–97 color de frente (normales y brillantes), 40–47 y 100–107
+//!   color de fondo, 39 y 49 colores predeterminados;
+//! - `ESC [ f ; c H`: va a la fila y columna (desde 1); `ESC [ n A`, `B`, `C` y
+//!   `D`: n lugares arriba, abajo, a la derecha y a la izquierda;
+//! - `ESC [ J`: borra del cursor al final de la región; `ESC [ 2 J`: borra la
+//!   región y va al inicio; `ESC [ K`: borra del cursor al fin del renglón;
+//! - `ESC [ ? 25 h` y `ESC [ ? 25 l`: muestra y oculta el cursor (nace oculto).
+//!
+//! Cualquier otro parámetro o secuencia se ignora entera. Una secuencia puede
+//! llegar partida en varias escrituras.
 
 use crate::arranque::{EstadoConsola, FormatoPixel, Pantalla};
 use crate::fuente::{self, ALTO, ANCHO};
@@ -286,6 +298,40 @@ impl Celda {
     }
 }
 
+/// Un texto sin sus secuencias `ESC [ …` ni sus caracteres de control (salvo
+/// `\t`), para guardarlo donde nadie las interpreta. De una secuencia partida
+/// entre dos textos queda la segunda parte.
+#[derive(Clone, Copy)]
+pub struct SinSecuencias<'a>(pub &'a str);
+
+impl<'a> SinSecuencias<'a> {
+    fn trozos(self) -> impl Iterator<Item = &'a str> {
+        self.0
+            .split('\x1b')
+            .enumerate()
+            .map(|(i, trozo)| match trozo.strip_prefix('[') {
+                Some(resto) if i > 0 => match resto.find(|c: char| ('\u{40}'..='\u{7e}').contains(&c)) {
+                    Some(fin) => &resto[fin + 1..],
+                    None => "",
+                },
+                _ => trozo,
+            })
+            .flat_map(|trozo| trozo.split(|c: char| c.is_control() && c != '\t'))
+            .filter(|trozo| !trozo.is_empty())
+    }
+
+    /// Indica si no queda nada que mostrar.
+    pub fn esta_vacio(&self) -> bool {
+        self.trozos().next().is_none()
+    }
+}
+
+impl fmt::Display for SinSecuencias<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.trozos().try_for_each(|trozo| f.write_str(trozo))
+    }
+}
+
 const MAX_PARAMETROS: usize = 8;
 
 #[derive(Clone, Copy)]
@@ -318,6 +364,16 @@ pub struct Consola<'a> {
     cantidad_parametros: usize,
     parametro_actual: u16,
     hay_parametro: bool,
+    /// La secuencia empezó con `?`.
+    privada: bool,
+    /// La secuencia tiene algo que no se conoce: se consume sin aplicarla.
+    desconocida: bool,
+    brillante: bool,
+    invertido: bool,
+    cursor_visible: bool,
+    /// Celda (fila, columna) donde está dibujado el cursor. `dibujar` la pinta
+    /// con los colores al revés; las celdas nunca lo guardan.
+    cursor: Option<(usize, usize)>,
     /// Mientras sea `true` el texto se guarda en las celdas pero no se dibuja
     /// (la pantalla la tiene otro dueño).
     oculta: bool,
@@ -379,6 +435,12 @@ impl<'a> Consola<'a> {
             cantidad_parametros: 0,
             parametro_actual: 0,
             hay_parametro: false,
+            privada: false,
+            desconocida: false,
+            brillante: false,
+            invertido: false,
+            cursor_visible: false,
+            cursor: None,
             oculta: false,
         })
     }
@@ -432,8 +494,27 @@ impl<'a> Consola<'a> {
 
     /// Mueve el cursor dentro de la región (se recorta a sus límites).
     pub fn mover_cursor(&mut self, fila: usize, columna: usize) {
+        self.quitar_cursor();
         self.fila = fila.min(self.filas - 1);
         self.columna = columna.min(self.columnas);
+        self.poner_cursor();
+    }
+
+    /// Borra de la pantalla el cursor dibujado, si lo hay.
+    fn quitar_cursor(&mut self) {
+        if let Some((fila, columna)) = self.cursor.take() {
+            self.dibujar(fila, columna);
+        }
+    }
+
+    /// Dibuja el cursor donde se escribirá, si es visible. Con el renglón
+    /// lleno se ve sobre la última columna.
+    fn poner_cursor(&mut self) {
+        if self.cursor_visible {
+            let lugar = (self.fila, self.columna.min(self.columnas - 1));
+            self.cursor = Some(lugar);
+            self.dibujar(lugar.0, lugar.1);
+        }
     }
 
     /// Estado del cursor en filas de pantalla completa, para reconstruir la
@@ -515,6 +596,7 @@ impl<'a> Consola<'a> {
         self.fila_inicial = fila_inicial;
         self.escala = escala;
         self.lienzo = lienzo;
+        self.cursor = self.cursor_visible.then(|| (self.fila, self.columna.min(columnas - 1)));
         if !self.oculta {
             self.redibujar_todo();
         }
@@ -566,7 +648,13 @@ impl<'a> Consola<'a> {
         if self.oculta {
             return;
         }
-        let celda = self.celdas[fila * self.columnas + columna];
+        let mut celda = self.celdas[fila * self.columnas + columna];
+        if self.cursor == Some((fila, columna)) {
+            let Color(r, g, b) = celda.fondo;
+            // Con frente y fondo iguales, al revés no se vería.
+            let fondo = if celda.frente == celda.fondo { Color(!r, !g, !b) } else { celda.frente };
+            (celda.frente, celda.fondo) = (celda.fondo, fondo);
+        }
         self.lienzo.dibujar_glifo(
             columna * ANCHO * self.escala,
             self.origen_y() + fila * ALTO * self.escala,
@@ -608,25 +696,33 @@ impl<'a> Consola<'a> {
 
     /// Borra toda la región con el color de fondo actual y manda el cursor al inicio.
     pub fn limpiar(&mut self) {
-        let vacia = Celda::vacia(self.frente, self.fondo);
-        for celda in self.celdas[..self.columnas * self.filas].iter_mut() {
-            *celda = vacia;
-        }
+        self.cursor = None;
+        self.borrar(0, 0, self.filas, 0);
         self.fila = 0;
         self.columna = 0;
-        if self.oculta {
-            return;
-        }
-        self.lienzo.rellenar(
-            0,
-            self.origen_y(),
-            self.columnas * ANCHO * self.escala,
-            self.filas * ALTO * self.escala,
-            self.fondo,
-        );
+        self.poner_cursor();
         self.lienzo.sincronizar();
-        self.fila = 0;
-        self.columna = 0;
+    }
+
+    /// Borra con el fondo actual desde (`fila`, `columna`) hasta antes de
+    /// (`fila_fin`, `columna_fin`), en orden de lectura. Pinta aunque las celdas
+    /// ya estuvieran vacías: en la pantalla puede quedar texto que las celdas no
+    /// tienen (el del cargador).
+    fn borrar(&mut self, fila: usize, columna: usize, fila_fin: usize, columna_fin: usize) {
+        let vacia = Celda::vacia(self.frente, self.fondo);
+        let (ancho, alto) = (ANCHO * self.escala, ALTO * self.escala);
+        for f in fila..self.filas.min(fila_fin + 1) {
+            let desde = if f == fila { columna } else { 0 };
+            let hasta = if f == fila_fin { columna_fin } else { self.columnas };
+            if desde >= hasta {
+                continue;
+            }
+            self.celdas[f * self.columnas + desde..f * self.columnas + hasta].fill(vacia);
+            if !self.oculta {
+                let y = self.origen_y() + f * alto;
+                self.lienzo.rellenar(desde * ancho, y, (hasta - desde) * ancho, alto, self.fondo);
+            }
+        }
     }
 
     /// Escribe `texto` en una posición fija de la región sin mover el cursor y
@@ -684,15 +780,29 @@ impl<'a> Consola<'a> {
         if self.columna >= self.columnas {
             self.nueva_linea();
         }
-        self.celdas[self.fila * self.columnas + self.columna] =
-            Celda { caracter, frente: self.frente, fondo: self.fondo };
+        let (frente, fondo) = self.colores_a_la_vista();
+        self.celdas[self.fila * self.columnas + self.columna] = Celda { caracter, frente, fondo };
         self.dibujar(self.fila, self.columna);
         self.columna += 1;
     }
 
+    /// Los colores elegidos con `brillante` e `invertido` ya aplicados.
+    fn colores_a_la_vista(&self) -> (Color, Color) {
+        let mut frente = self.frente;
+        if self.brillante && let Some(i) = Color::PALETA[..8].iter().position(|c| *c == frente) {
+            frente = Color::PALETA[i + 8];
+        }
+        if self.invertido { (self.fondo, frente) } else { (frente, self.fondo) }
+    }
+
     fn aplicar_color(&mut self, parametro: u16) {
         match parametro {
+            1 => self.brillante = true,
+            7 => self.invertido = true,
+            27 => self.invertido = false,
             0 => {
+                self.brillante = false;
+                self.invertido = false;
                 self.frente = self.frente_predeterminado;
                 self.fondo = self.fondo_predeterminado;
             }
@@ -715,6 +825,43 @@ impl<'a> Consola<'a> {
         self.hay_parametro = false;
     }
 
+    /// Aplica la secuencia que termina en `letra`, con sus parámetros ya guardados.
+    fn aplicar_secuencia(&mut self, letra: char) {
+        let parametros = self.parametros;
+        let dados = &parametros[..self.cantidad_parametros];
+        let primero = dados.first().copied().unwrap_or(0);
+        if self.privada {
+            if primero == 25 && matches!(letra, 'h' | 'l') {
+                // Se dibuja (o no) al terminar la escritura.
+                self.cursor_visible = letra == 'h';
+            }
+            return;
+        }
+        let cantidad = usize::from(primero.max(1));
+        let ultima = self.columnas - 1;
+        match letra {
+            'm' if dados.is_empty() => self.aplicar_color(0),
+            'm' => dados.iter().for_each(|&p| self.aplicar_color(p)),
+            'H' => {
+                let columna = usize::from(dados.get(1).copied().unwrap_or(0).max(1));
+                self.fila = (cantidad - 1).min(self.filas - 1);
+                self.columna = (columna - 1).min(ultima);
+            }
+            'A' => self.fila = self.fila.saturating_sub(cantidad),
+            'B' => self.fila = (self.fila + cantidad).min(self.filas - 1),
+            'C' => self.columna = (self.columna + cantidad).min(ultima),
+            'D' => self.columna = self.columna.saturating_sub(cantidad),
+            'J' if primero == 0 => self.borrar(self.fila, self.columna, self.filas, 0),
+            'J' if primero == 2 => {
+                self.borrar(0, 0, self.filas, 0);
+                self.fila = 0;
+                self.columna = 0;
+            }
+            'K' if primero == 0 => self.borrar(self.fila, self.columna, self.fila, self.columnas),
+            _ => {}
+        }
+    }
+
     fn procesar(&mut self, c: char) {
         match self.analizador {
             Analizador::Normal => match c {
@@ -727,14 +874,7 @@ impl<'a> Consola<'a> {
                         self.poner(' ');
                     }
                 }
-                '\x08' => {
-                    if self.columna > 0 {
-                        self.columna -= 1;
-                        self.celdas[self.fila * self.columnas + self.columna] =
-                            Celda::vacia(self.frente, self.fondo);
-                        self.dibujar(self.fila, self.columna);
-                    }
-                }
+                '\x08' => self.columna = self.columna.saturating_sub(1),
                 c if c.is_control() => {}
                 c => self.poner(c),
             },
@@ -744,6 +884,8 @@ impl<'a> Consola<'a> {
                     self.cantidad_parametros = 0;
                     self.parametro_actual = 0;
                     self.hay_parametro = false;
+                    self.privada = false;
+                    self.desconocida = false;
                 } else {
                     self.analizador = Analizador::Normal;
                     self.procesar(c);
@@ -756,17 +898,22 @@ impl<'a> Consola<'a> {
                     self.hay_parametro = true;
                 }
                 ';' => self.guardar_parametro(),
-                'm' => {
-                    if self.hay_parametro || self.cantidad_parametros == 0 {
+                '?' if !self.hay_parametro && self.cantidad_parametros == 0 && !self.privada => self.privada = true,
+                '\u{20}'..='\u{3f}' => self.desconocida = true,
+                '\u{40}'..='\u{7e}' => {
+                    if self.hay_parametro {
                         self.guardar_parametro();
                     }
-                    for i in 0..self.cantidad_parametros {
-                        self.aplicar_color(self.parametros[i]);
-                    }
                     self.analizador = Analizador::Normal;
+                    if !self.desconocida {
+                        self.aplicar_secuencia(c);
+                    }
                 }
-                '\u{40}'..='\u{7e}' => self.analizador = Analizador::Normal,
-                _ => self.analizador = Analizador::Normal,
+                // Quedó cortada: lo que sigue es texto, u otra secuencia.
+                _ => {
+                    self.analizador = Analizador::Normal;
+                    self.procesar(c);
+                }
             },
         }
     }
@@ -774,9 +921,11 @@ impl<'a> Consola<'a> {
 
 impl fmt::Write for Consola<'_> {
     fn write_str(&mut self, texto: &str) -> fmt::Result {
+        self.quitar_cursor();
         for c in texto.chars() {
             self.procesar(c);
         }
+        self.poner_cursor();
         self.lienzo.sincronizar();
         Ok(())
     }

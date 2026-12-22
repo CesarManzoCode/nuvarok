@@ -28,7 +28,7 @@ Está escrito en Rust, sin dependencias externas salvo `comun`.
 
 ## Qué hace y qué promete
 
-Arranca desde la memoria USB y deja al núcleo corriendo. En orden:
+Arranca desde el disco en el que está, USB o interno, y deja al núcleo corriendo. En orden:
 
 1. Desactiva el perro guardián y toma `tsc_inicio_cargador`.
 2. Elige el modo gráfico: 1920×1080 si existe; si no, el de mayor
@@ -42,7 +42,9 @@ Arranca desde la memoria USB y deja al núcleo corriendo. En orden:
 3. Lee del volumen de arranque `\NUVAROK\NUCLEO.ELF`, todos los archivos de
    `\NUVAROK\PROGRAMAS\` (`inicio.elf` primero, el resto alfabético, nombres en
    minúsculas con extensión) y `\NUVAROK\OPCIONES.TXT` si existe (solo su
-   primera línea, UTF-8, hasta 255 bytes). Cada archivo queda en páginas propias.
+   primera línea, UTF-8, hasta 255 bytes). Sin
+   `\NUVAROK` usa `\NUVAROK.ANT`, la versión anterior que deja una
+   [actualización](instalador.md) cortada, y lo avisa. Cada archivo queda en páginas propias.
 4. Valida el ELF del núcleo con `comun::elf`. Lo copia a páginas físicas
    contiguas, pone a cero el bss y aplica las reubicaciones
    `R_X86_64_RELATIVE` con una base virtual aleatoria. Cualquier otra

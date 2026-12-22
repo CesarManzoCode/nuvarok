@@ -1,5 +1,5 @@
 //! Aparatos y plataforma de entrada/salida. Solo se tocan aparatos que no
-//! son almacenamiento, USB ni pantalla, y nunca se escribe su configuración,
+//! son almacenamiento, USB ni pantalla, y en su configuración solo se escribe lo que ya tenía,
 //! ni se les da acceso directo a memoria, ni se reinician. Esta sección va al
 //! final porque un acceso a puertos mal permitido mata el proceso.
 
@@ -10,11 +10,12 @@ use core::arch::asm;
 use core::ptr;
 
 use biblioteca as nv;
-use nv::interfaz::{InfoAparato, ModoInterrupcion, mapeo};
+use nv::interfaz::{InfoAparato, ModoInterrupcion, mapeo, proteccion_base};
 use nv::tiempo::Instante;
 use nv::{Aparato, Error, Memoria, Puerto};
 
 use super::administrador;
+use super::ancla_base::Levantada;
 use crate::apoyo::{Mapeo, plazo_ms};
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
@@ -201,6 +202,14 @@ fn uno_seguro(
         orden
     ));
 
+    // Con `CONFIGURACION` levantada se escriben también los bits del núcleo.
+    // Se escribe el mismo valor: la función no nota nada.
+    let levantada = Levantada::nueva(raiz, proteccion_base::CONFIGURACION)?;
+    aparato.config_escribir(4, 2, orden).en("AparatoConfigEscribir(orden, el mismo valor)")?;
+    levantada.bajar()?;
+    let despues = aparato.config_leer(4, 2).en("AparatoConfigLeer(orden)")?;
+    exigir(despues == orden, || format!("el registro de orden era {:#06x} y quedó en {:#06x}", orden, despues))?;
+
     // BAR de memoria: se mapea solo lectura y se lee un registro.
     let mut resumen_bar = String::from("sin BAR de memoria");
     for (n, bar) in info.bars.iter().enumerate() {
@@ -263,7 +272,7 @@ fn uno_seguro(
         "con IOMMU, la dirección de bus de la página fijada es 0".into()
     })?;
     Ok(dice(
-        format!("abrió {} ({:04x}:{:04x}, {}) sin escribir su configuración", direccion(info), info.fabricante, info.aparato, nombre_clase(info.clase)),
+        format!("abrió {} ({:04x}:{:04x}, {}) y reescribió su registro de orden con el mismo valor", direccion(info), info.fabricante, info.aparato, nombre_clase(info.clase)),
         format!(
             "ids y clase coinciden; {}; interrupciones: {}{}; DMA: página contigua fijada en la dirección de bus {:#x}",
             resumen_bar,

@@ -55,6 +55,11 @@ const DIRECCIONES: [(&str, Direccion); 4] = [
     ("abajo", Direccion::Abajo),
 ];
 
+// Signos con el código que tienen en la distribución inglesa; `buscar` lleva
+// a él la tecla que los escribe en las demás.
+const MENOS: u16 = 0x2d;
+const MAS: u16 = 0x2e;
+
 /// El código HID de una tecla por su nombre (en minúsculas).
 fn codigo(nombre: &str) -> Option<u16> {
     let fijo = match nombre {
@@ -63,12 +68,11 @@ fn codigo(nombre: &str) -> Option<u16> {
         "retroceso" | "borrar" => 0x2a,
         "tab" | "tabulador" => 0x2b,
         "espacio" => 0x2c,
-        "-" => 0x2d,
-        "=" => 0x2e,
-        "," => 0x36,
-        "." => 0x37,
-        "/" => 0x38,
-        "imprimir" | "imprpant" => 0x46,
+        "menos" => MENOS,
+        "mas" => MAS,
+        "coma" => 0x36,
+        "punto" => 0x37,
+        "imprimir" => 0x46,
         "insertar" => 0x49,
         "inicio" => 0x4a,
         "repag" => 0x4b,
@@ -111,33 +115,29 @@ pub fn combinacion(texto: &str) -> Option<Combinacion> {
 }
 
 pub fn accion(texto: &str) -> Option<Accion> {
-    let t = texto.trim().to_lowercase();
-    let (verbo, resto) = t.split_once([' ', '_']).map_or((t.as_str(), ""), |(v, r)| (v, r.trim()));
+    // El nombre de un programa se respeta tal como está escrito.
+    let (verbo, resto) = texto.trim().split_once(' ').map_or((texto.trim(), ""), |(v, r)| (v, r.trim()));
     let direccion = || DIRECCIONES.iter().find(|d| d.0 == resto).map(|d| d.1);
     let numero = || resto.parse::<usize>().ok().filter(|n| *n >= 1).map(|n| n - 1);
     Some(match verbo {
         "abrir" if !resto.is_empty() => Accion::Abrir(String::from(resto)),
         "lanzador" => Accion::Lanzador,
         "cerrar" => Accion::Cerrar,
-        "pantalla" if resto == "completa" => Accion::PantallaCompleta,
+        "pantalla_completa" => Accion::PantallaCompleta,
         "flotante" => Accion::Flotante,
         "foco" => Accion::Foco(direccion()?),
         "mover" => Accion::Mover(direccion()?),
         "espacio" => Accion::Espacio(numero()?),
         "llevar" => Accion::Llevar(numero()?),
         "siguiente" => Accion::Siguiente,
-        "salir" if resto.is_empty() => Accion::Menu,
         "salir" => Accion::SalirDelEscritorio,
-        "menu" => Accion::Menu,
-        "apagar" => Accion::Apagar,
-        "reiniciar" => Accion::Reiniciar,
-        "suspender" => Accion::Suspender,
         _ => return None,
     })
 }
 
-/// Los de fábrica; `flechas` y `1..9` valen por las cuatro y las nueve teclas.
-const FABRICA: [(&str, &str); 13] = [
+/// Los de fábrica (los de `configuracion`); `flechas` y `1..9` valen por las
+/// cuatro y las nueve teclas.
+const FABRICA: [(&str, &str); 12] = [
     ("super+enter", "abrir terminal"),
     ("super+e", "abrir archivos"),
     ("super+d", "lanzador"),
@@ -150,11 +150,11 @@ const FABRICA: [(&str, &str); 13] = [
     ("super+mayus+1..9", "llevar"),
     ("super+tab", "siguiente"),
     ("super+mayus+e", "salir"),
-    ("super+escape", "menu"),
 ];
 
+/// La lista y si la distribución es la inglesa (dónde caen `menos` y `mas`).
 #[derive(Clone, Debug, Default)]
-pub struct Atajos(pub Vec<(Combinacion, Accion)>);
+pub struct Atajos(pub Vec<(Combinacion, Accion)>, pub bool);
 
 impl Atajos {
     pub fn fabrica() -> Atajos {
@@ -193,7 +193,15 @@ impl Atajos {
     }
 
     pub fn buscar(&self, t: &Tecla) -> Option<&Accion> {
-        let codigo = if t.es_entrar() { 0x28 } else { t.codigo };
+        let codigo = match t.codigo {
+            _ if t.es_entrar() => 0x28,
+            0x56 => MENOS,
+            0x57 => MAS,
+            0x38 if !self.1 => MENOS,
+            0x30 if !self.1 => MAS,
+            MENOS | MAS if !self.1 => 0,
+            otro => otro,
+        };
         let buscada =
             Combinacion { superior: t.superior, ctrl: t.ctrl, alt: t.alt, mayus: t.mayus, codigo };
         self.0.iter().find(|a| a.0 == buscada).map(|a| &a.1)

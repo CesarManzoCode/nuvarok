@@ -76,6 +76,12 @@ pub fn escribir(texto: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Columnas y filas de la consola del núcleo. `NoEncontrado` si la máquina no
+/// tiene pantalla. Pueden cambiar si un programa cambia la pantalla.
+pub fn tamano() -> Result<(u32, u32), Error> {
+    llamada::consola_info()
+}
+
 /// Búfer de pila que junta el texto con formato y lo entrega de una vez.
 pub struct Linea {
     datos: [u8; 512],
