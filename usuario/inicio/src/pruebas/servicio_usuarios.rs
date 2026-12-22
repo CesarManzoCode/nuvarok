@@ -39,8 +39,8 @@ use usuarios::protocolo::{NOMBRE_ARCHIVOS, NOMBRE_CANAL, derechos as nombres_de_
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
-const PROGRAMA_ARCHIVOS: &str = "ARCHIVOS.ELF";
-const PROGRAMA_USUARIOS: &str = "USUARIOS.ELF";
+const PROGRAMA_ARCHIVOS: &str = "archivos.elf";
+const PROGRAMA_USUARIOS: &str = "usuarios.elf";
 
 type S<T> = Result<T, usuarios::ErrorServicio>;
 type A<T> = Result<T, archivos::ErrorServicio>;
