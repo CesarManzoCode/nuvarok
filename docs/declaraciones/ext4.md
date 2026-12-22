@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ext4
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-039, D-045]
-errores: [E-076]
+errores: [E-076, E-095, E-096, E-097, E-098, E-099]
 zonas_protegidas:
   - ruta: usuario/ext4/src/diario.rs#reproducir_diario
     huella: ""
@@ -95,6 +95,10 @@ memoria.
 - **Mapa de bloques**: extents de varios niveles (leer, insertar, dividir
   nodos, crecer la raíz, truncar, preasignar) y mapa clásico con simple, doble
   y triple indirecto. Archivos con huecos (leen ceros y no ocupan bloques).
+  Al terminar de truncar, si lo que queda del mapa cabe en el nodo (hasta
+  cuatro extents), el árbol **baja a la raíz** y sus bloques internos se
+  liberan y se revocan: lo achicado ocupa lo mismo que lo que nunca creció
+  ([E-098](../errores/E-098.md)).
 - **Directorios**: lineales y con índice por hash (`legacy`, `half_md4`,
   `tea`, con y sin signo), leer y escribir. Al crecer un directorio lineal de
   un bloque se convierte en índice; las hojas, los nodos internos y la raíz se
@@ -153,7 +157,14 @@ memoria.
 
 ### Escritura y orden
 - Los **metadatos** pasan por la transacción en curso (`sucios`); los **datos**
-  van directo al aparato antes de confirmar (modo ordenado). Sin diario (ext2),
+  van directo al aparato antes de confirmar (modo ordenado). Ninguna escritura
+  directa cambia bytes que el archivo muestra con los metadatos confirmados,
+  salvo la que pidió el programa: **achicar no escribe datos** (solo cambia el
+  tamaño y libera); los bytes que quedan en el último bloque después del fin
+  los pone en ceros quien **agranda** (`ceros_tras_el_fin`, antes de escribir
+  más allá del fin o de `truncar` hacia arriba), y como esa escritura cae
+  después del fin vigente, un corte de luz no deja nada a la vista
+  ([E-096](../errores/E-096.md)). Sin diario (ext2),
   los datos se vacían y después los metadatos se escriben por número de bloque,
   sin garantía ante un corte (como el ext2 de siempre; lo repara `e2fsck`), y
   las capacidades `REGISTRO` y `RENOMBRAR_ATOMICO` no se declaran.
@@ -176,11 +187,15 @@ memoria.
   superposición en memoria (tope de 96 MiB) sin escribir un solo bloque al
   aparato; lo mismo vale para un commit rápido pendiente.
 - Con escritura, un **commit rápido** se aplica entero en la transacción del
-  volumen y se confirma de una vez, con la secuencia del propio commit rápido,
-  y el superbloque del diario no se reescribe hasta entonces: si la luz se
-  corta antes de que quede confirmado, el commit rápido sigue valiendo en el
-  próximo montaje, y si se corta después, la secuencia que sigue lo deja sin
-  efecto. Al final se invalida el área rápida.
+  volumen y se confirma de una vez, con la secuencia del propio commit rápido.
+  El superbloque del diario se retiene (no se escribe al montar) y se reescribe
+  **antes del primer bloque** de esa transacción, apuntando a donde empieza y
+  con su secuencia; nunca se escribe sobre el registro al que apunta el
+  superbloque que está en el disco ([E-099](../errores/E-099.md)). Si la luz se
+  corta antes de la confirmación, la exploración no encuentra nada completo y
+  el commit rápido sigue valiendo en el próximo montaje; si se corta después,
+  la transacción ya lo trae y la secuencia que sigue lo deja sin efecto. Al
+  final se invalida el área rápida.
 - **Bloques reservados** (`r_blocks_count`): quien no tiene la credencial del
   dueño de la máquina, ni es el usuario `s_def_resuid`, ni es miembro del
   grupo `s_def_resgid`, no puede usar los últimos `r_blocks_count` bloques
@@ -259,6 +274,9 @@ usuarios, firma mala) es un error y no se monta.
   respetan):
   - Un archivo o directorio que salió de línea no vuelve al nodo aunque
     se achique o se vacíe.
+  - `mke2fs -d` deja en línea un directorio solo mientras sus entradas caben
+    en `i_block`; nunca usa la segunda área: un directorio en línea con
+    segunda área solo lo hace esta pieza ([E-097](../errores/E-097.md)).
   - Si un directorio lineal crece y se convierte en índice entre dos lecturas,
     la posición vieja deja de valer (cambia la forma de codificarla).
   - Un commit rápido solo se aplica si el diario trae el registro normal no
@@ -278,6 +296,14 @@ usuarios, firma mala) es un error y no se monta.
   `e2fsck` en el anfitrión.
 - El orden de operaciones de `confirmar_diario` y del montaje: tocarlo sin entender el
   diario puede dejar un volumen que Linux rechace.
+- **Las transacciones de las imágenes de prueba** las arma `debugfs
+  journal_write` y solo traen bloques de datos: el nodo, y con él el tamaño,
+  no cambia; lo que se lee es el bloque nuevo hasta el tamaño viejo. Lo que
+  una prueba espera de una imagen hecha con e2fsprogs se mira antes en la
+  imagen ([E-095](../errores/E-095.md), [E-097](../errores/E-097.md)).
+- Lo **retenido en el disco** para protegerse de un corte (el superbloque del
+  diario con un commit rápido pendiente) no puede quedar apuntando a bloques
+  que otra escritura está cambiando ([E-099](../errores/E-099.md)).
 
 ## Pruebas
 Corren en [inicio](inicio.md), sección «sistema de archivos ext4», con
@@ -302,10 +328,11 @@ memoria; nada toca un disco ni el servicio `disco`.
 - **ext3**: nodos de 128 bytes, lectura por directos, simple, doble y triple
   indirecto, truncar liberando los bloques de punteros, escribir otra vez
   por los tres niveles, un directorio de 120 archivos y volver a montar.
-- **Diario** (`EXT4J.IMG`, tres transacciones con sumas v3 y una revocación):
-  de solo lectura reproduce en memoria sin escribir y el disco queda idéntico;
-  con escritura reproduce al disco, sigue escribiendo por el diario, desmonta
-  y el diario queda vacío.
+- **Diario** (`EXT4J.IMG`, dos transacciones con sumas v3; la segunda revoca
+  un bloque de la primera): de solo lectura reproduce en memoria sin escribir y
+  el disco queda idéntico; con escritura reproduce al disco, sigue escribiendo
+  por el diario, desmonta y el diario queda vacío. Las transacciones solo
+  traen el bloque de datos: se espera el bloque nuevo hasta el tamaño viejo.
 - **Cortes de luz**: una secuencia de operaciones (crear, escribir,
   renombrar, truncar, borrar, enlaces, directorios) se corta tras 0, k, 2k…
   escrituras, con un aparato que deja de aceptarlas; después se monta de nuevo,
@@ -319,8 +346,9 @@ memoria; nada toca un disco ni el servicio `disco`.
   sirviendo) y un volumen más grande que su aparato.
 - **Datos en línea** (`EXT4L.IMG`, nodos de 256 bytes): leer archivos de 5 y 100
   bytes dentro del nodo, uno de 500 que ya va a bloques, y directorios de tres
-  y ocho entradas (con segunda área) y de cuarenta (en bloques); leer seis
-  entradas, agregar hasta que el directorio sale del nodo y seguir desde la
+  entradas (en línea) y de ocho y cuarenta (en bloques: así los deja
+  `mke2fs`); crear un directorio en línea de ocho entradas (con segunda
+  área), leer seis entradas, agregar hasta que sale del nodo y seguir desde la
   posición vieja sin saltar ni repetir; escribir en seis pasos hasta 500 bytes
   (en línea los cuatro primeros), achicar, estirar con `truncar`, escribir con
   atributos extendidos adentro y afuera del nodo; crear directorios en línea,
@@ -330,7 +358,8 @@ memoria; nada toca un disco ni el servicio `disco`.
 - **Índice compactado** (`EXT4.IMG`, `/docs`): 800 entradas más, vaciar hasta
   12 (el directorio queda en la mitad de bloques o menos, con la lectura
   reanudada desde una posición anterior sin saltar ni repetir), volver a llenar,
-  vaciar del todo (queda lineal de un bloque) y volver a usar.
+  vaciar del todo (queda lineal de un bloque, sin bloque de árbol de extents)
+  y volver a usar.
 - **Bloques reservados** (`EXT4.IMG` con `resuid` 3000 y `resgid` 4000): sin
   credencial y con una común se llena hasta la reserva y no más; el dueño de la
   máquina, el usuario, el grupo y un miembro del grupo reservados sí escriben.

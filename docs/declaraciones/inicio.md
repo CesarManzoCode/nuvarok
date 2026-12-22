@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-095, E-097, E-100]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -587,6 +587,14 @@ mide.
 - **Lo que la prueba final del servicio `archivos` cuenta** (fallos de
   vaciado esperados) se pone al día cada vez que una prueba nueva provoca uno
   a propósito ([E-089](../errores/E-089.md)).
+- **Lo que una prueba espera de una imagen hecha con una herramienta de
+  afuera** (e2fsprogs) se comprueba antes en la imagen: `debugfs
+  journal_write` no cambia el tamaño de los archivos y `mke2fs -d` no deja en
+  línea un directorio que no cabe en `i_block` ([E-095](../errores/E-095.md),
+  [E-097](../errores/E-097.md)).
+- **El «antes» de una comparación se mide justo antes de la acción que se
+  compara**: la prueba de la reserva de ext4 por el servicio lo medía antes de
+  liberar el archivo de la credencial común ([E-100](../errores/E-100.md)).
 - **Esperar `CORRIENDO` de un hilo recién arrancado** vale desde que el
   núcleo la pone al arrancarlo ([E-051](../errores/E-051.md)).
 

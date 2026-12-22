@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-081, E-076, E-077]
+errores: [E-081, E-076, E-077, E-100]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -408,8 +408,9 @@ arranque (con su canal, el recurso de energía y el grupo raíz) y comprueba:
   memoria, montado sin nombrar el formato; recorrerlo, escribir 300 KiB, un
   enlace simbólico y un renombrado sobre un destino existente, desmontar con todo
   al medio y volver a montar comprobando; la reserva de bloques de ext4 según la
-  credencial (una común se detiene en la reserva con `SinEspacio`; el dueño de la
-  máquina y el usuario reservado la usan); el doble montaje rechazado (la misma
+  credencial (una común se detiene en la reserva con `SinEspacio`, se descarta
+  solo lo que no llegó al medio y el dueño de la máquina y el usuario reservado
+  la usan, [E-100](../errores/E-100.md)); el doble montaje rechazado (la misma
   imagen y una copia) y permitido como enlazado; los motivos completos (solo
   lectura por diario externo, el detalle de un ext4 dañado, FAT montada como
   ext4, Btrfs o NTFS, formato desconocido, disco en ceros); y el renombrar
