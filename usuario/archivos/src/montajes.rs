@@ -9,6 +9,9 @@
 //!   servicio le pone una caché de bloques, reconoce el formato (o usa el
 //!   nombrado) y lo monta. Lo que se escribe queda en ese objeto.
 //! - `TEMPORAL`: un sistema de archivos en memoria nuevo.
+//! - `DISCO`: un tramo de un disco, USB o interno. Quien monta adjunta un canal
+//!   con el servicio que lo atiende (`usb` o `disco`); este servicio abre por
+//!   él su propia conexión.
 //! - `ENLAZADO`: un directorio del mismo espacio de nombres visto en otro
 //!   lugar; comparte el volumen (y su caché), con su propia opción de solo
 //!   lectura.
@@ -512,6 +515,38 @@ impl Servicio {
                 resultado = ResultadoMontaje {
                     solo_lectura: self.montajes.get(&id).map(|m| m.solo_lectura).unwrap_or(solo),
                     motivo_solo_lectura: if solo_lectura { String::new() } else { motivo },
+                    avisos: explicacion.avisos,
+                };
+                id
+            }
+            origen::DISCO => {
+                let del_disco = Origen::de_numeros(l.u32()?, l.u32()?).ok_or(biblioteca::Error::ArgumentoInvalido)?;
+                let tamano_bloque = l.u32()?;
+                let primero = l.u64()?;
+                let cantidad = l.u64()?;
+                let recibida = manijas.pop().ok_or(biblioteca::Error::ArgumentoInvalido)?;
+                if recibida.tipo != Some(TipoObjeto::Canal) {
+                    return Err(biblioteca::Error::TipoIncorrecto.into());
+                }
+                let canal = Canal::desde_manija(recibida.manija);
+                let aparato = match TramoDisco::abrir(canal, del_disco, tamano_bloque, primero, cantidad, solo_lectura) {
+                    Ok(a) => a,
+                    Err(motivo) => {
+                        self.motivo_montaje = motivo;
+                        return Err(ErrorArchivos::ArgumentoInvalido.into());
+                    }
+                };
+                let (origen_texto, tramo) = (aparato.texto(), aparato.tramo());
+                let cache = CacheBloques::nueva(Box::new(aparato), self.config.maximo_bloques_bytes as usize);
+                let volumen = self.montar_formato(&formato, &cache, opciones)?;
+                let (id, explicacion) =
+                    self.montar_volumen(c, volumen, Some(cache), destino, solo_lectura, propiedad, punto_texto, origen_texto)?;
+                if let Some(v) = self.montajes.get(&id).and_then(|m| self.volumenes.get_mut(&m.volumen)) {
+                    v.tramo = Some(tramo);
+                }
+                resultado = ResultadoMontaje {
+                    solo_lectura: self.montajes.get(&id).map(|m| m.solo_lectura).unwrap_or(solo_lectura),
+                    motivo_solo_lectura: explicacion.solo_lectura.filter(|_| !solo_lectura).unwrap_or_default(),
                     avisos: explicacion.avisos,
                 };
                 id
