@@ -428,9 +428,11 @@ impl Fijacion {
 impl Drop for Fijacion {
     fn drop(&mut self) {
         let mut est = self.objeto.estado.lock();
-        for &dir in &self.paginas {
-            if let Some(marco) = fisica::marco(dir) {
-                marco.soltar_fijacion();
+        if self.objeto.marcos_propios() {
+            for &dir in &self.paginas {
+                if let Some(marco) = fisica::marco(dir) {
+                    marco.soltar_fijacion();
+                }
             }
         }
         est.fijadas -= self.paginas.len() as u64;
@@ -597,7 +599,13 @@ impl ObjetoMemoria {
     /// Memoria sobre el rango físico `[base, base + largo)` que no es RAM
     /// administrada (MMIO, framebuffer). Caché inicial: sin caché si no es
     /// RAM, normal si lo es. Para `MemoriaFisica` y la pieza de aparatos.
-    pub fn nueva_fisica(base: DirFisica, largo: u64) -> Result<Arc<ObjetoMemoria>, Error> {
+    ///
+    /// Con `administrada` (protección `MEMORIA` levantada por el ancla) acepta
+    /// también RAM administrada, si todo el rango está en el mapa directo: así
+    /// `es_de_ram` vale para él y su caché no puede dejar de ser la normal. El
+    /// objeto solo mira esos marcos: nunca los libera, los fija ni los carga a
+    /// un grupo, y quien los tenga puede soltarlos y otro reusarlos.
+    pub fn nueva_fisica(base: DirFisica, largo: u64, administrada: bool) -> Result<Arc<ObjetoMemoria>, Error> {
         if largo == 0 || !base.esta_alineada(PAGINA) {
             return Err(Error::ArgumentoInvalido);
         }
@@ -611,6 +619,9 @@ impl ObjetoMemoria {
                 preferencia();
             }
             if fisica::marco(DirFisica(base.0 + p * PAGINA)).is_some() {
+                if administrada && esta_en_mapa_directo(base, paginas * PAGINA) {
+                    break;
+                }
                 crate::error!(
                     "memoria: se pidió memoria física sobre {:#x}..{:#x}, que incluye RAM administrada ({:#x})",
                     base.0,
@@ -723,6 +734,12 @@ impl ObjetoMemoria {
             Clase::Rebanada { raiz, .. } => raiz.es_de_ram(),
             _ => true,
         }
+    }
+
+    /// Indica si los marcos de sus páginas son suyos (los de una memoria
+    /// física nunca lo son).
+    fn marcos_propios(&self) -> bool {
+        !matches!(self.clase, Clase::Fisica { .. })
     }
 
     /// Paginador de una memoria paginada.
@@ -2157,8 +2174,8 @@ impl ObjetoMemoria {
     }
 
     /// La dirección física de `[desplazamiento, desplazamiento + largo)` si el
-    /// objeto (o la raíz de su rebanada) es memoria física que no es RAM
-    /// administrada: los BAR de un aparato. `None` para lo demás.
+    /// objeto (o la raíz de su rebanada) es memoria física, como los BAR de un
+    /// aparato. `None` para lo demás.
     pub fn rango_fisico(&self, desplazamiento: u64, largo: u64) -> Option<u64> {
         let fin = desplazamiento.checked_add(largo)?;
         if largo == 0 || fin > self.tamano() {
@@ -2260,11 +2277,13 @@ impl ObjetoMemoria {
                     _ => unreachable!(),
                 };
                 let mut r = Ok(());
+                let propios = raiz.marcos_propios();
                 for p in desde..hasta {
                     let dir = DirFisica(base.0 + p * PAGINA);
-                    // Lo que no es RAM administrada no tiene `Marco`: no se
-                    // mueve ni se reutiliza mientras el objeto exista.
-                    if let Some(marco) = fisica::marco(dir)
+                    // La memoria física no se mueve, y si es RAM administrada
+                    // sus marcos son de otro: no se les cuenta nada.
+                    if propios
+                        && let Some(marco) = fisica::marco(dir)
                         && let Err(e) = marco.fijar()
                     {
                         r = Err(e);

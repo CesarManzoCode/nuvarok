@@ -4,14 +4,15 @@
 //! volver a usuario). Esta pieza decide qué se puede habilitar:
 //! - nunca los puertos que usa el núcleo (bloques de ACPI de la FADT, puerto
 //!   de SMI, registro de reinicio, RTC, PIC, PIT, COM1 y configuración PCI por
-//!   puertos);
+//!   puertos), salvo al proceso que tenga levantada la protección `PUERTOS`
+//!   (`AnclaLevantar`);
 //! - un rango a un solo proceso a la vez (uno que ya no existe no cuenta);
 //! - los puertos de un BAR de E/S solo con `AparatoBar`, al dueño del aparato.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
-use comun::llamadas::Error;
+use comun::llamadas::{Error, proteccion_base};
 
 use super::funciones;
 use super::pci::TipoBar;
@@ -172,7 +173,7 @@ pub fn puertos_es(proceso: &Arc<Proceso>, inicio: u64, cantidad: u64, habilitar:
         soltar(proceso.id(), primero, cantidad);
         return Ok(());
     }
-    if es_del_nucleo(desde, hasta) {
+    if es_del_nucleo(desde, hasta) && !proceso.levantada(proteccion_base::PUERTOS) {
         return Err(Error::SinDerechos);
     }
     if es_de_aparato(desde, hasta) {

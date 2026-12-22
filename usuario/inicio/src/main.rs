@@ -71,6 +71,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     // El servicio de usuarios corre sobre su propio servicio de archivos (en memoria) y termina al acabar su sección.
     pruebas::servicio_usuarios::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
+    pruebas::ancla_base::ejecutar(&mut informe, &ctx);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
     // pide a él el aparato que toma y después se comprueban sus avisos.
     let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());

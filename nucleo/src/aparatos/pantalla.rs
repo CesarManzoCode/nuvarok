@@ -65,7 +65,7 @@ pub fn obtener() -> Result<(Arc<ObjetoMemoria>, InfoPantalla), Error> {
             Some(viva) => viva,
             None => {
                 let largo = alinear_arriba(p.tamano, PAGINA).ok_or(Error::FueraDeRango)?;
-                let nueva = ObjetoMemoria::nueva_fisica(DirFisica(p.fisica), largo)?;
+                let nueva = ObjetoMemoria::nueva_fisica(DirFisica(p.fisica), largo, false)?;
                 nueva.fijar_cache(Cache::CombinarEscrituras)?;
                 nueva.al_desaparecer(al_soltar_pantalla)?;
                 *registro = Some(Arc::downgrade(&nueva));

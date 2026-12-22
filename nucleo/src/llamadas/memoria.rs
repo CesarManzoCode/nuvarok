@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 
 use comun::llamadas::{
     CLON_COPIA_AL_ESCRIBIR, CLON_REBANADA, Cache, Error, InfoRegion, MEMORIA_REDIMENSIONABLE, Manija,
-    OperacionMemoria, OperacionPaginador, TipoObjeto, TipoRecurso, derechos,
+    OperacionMemoria, OperacionPaginador, TipoObjeto, TipoRecurso, derechos, proteccion_base,
 };
 
 use super::usuario::{self, MAX_BLOQUE};
@@ -236,12 +236,13 @@ pub fn memoria_cache(marco: &mut MarcoInterrupcion) -> Resultado {
 }
 
 /// `MemoriaFisica(recurso, fisica, largo) -> manija`. Exige un recurso
-/// `MemoriaFisica`. No acepta RAM administrada.
+/// `MemoriaFisica`. No acepta RAM administrada, salvo que el proceso tenga
+/// levantada la protección `MEMORIA` (`AnclaLevantar`).
 pub fn memoria_fisica(marco: &mut MarcoInterrupcion) -> Resultado {
     let [recurso, fisica, largo, ..] = argumentos(marco);
     crate::objetos::recurso::exigir(manija(recurso)?, TipoRecurso::MemoriaFisica)?;
     let proceso = proceso()?;
-    let memoria = ObjetoMemoria::nueva_fisica(DirFisica(fisica), largo)?;
+    let memoria = ObjetoMemoria::nueva_fisica(DirFisica(fisica), largo, proceso.levantada(proteccion_base::MEMORIA))?;
     let d = derechos_de(&*memoria);
     Ok(Salida::uno(u64::from(agregar(&proceso, memoria, d)?)))
 }

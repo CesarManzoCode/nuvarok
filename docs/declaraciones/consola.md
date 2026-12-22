@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/consola/
 depende_de: [comun, sinc, cpu, registro, reloj]
 decisiones: [D-011, D-029, D-035]
-errores: []
+errores: [E-218]
 zonas_protegidas:
   - ruta: nucleo/src/consola/serie.rs
     huella: ""
@@ -31,6 +31,9 @@ Investigación base: [I-007](../investigacion/externa/I-007.md) (partes 4 y 5) e
   para hasta 240 × 67 celdas (1920 × 1080 con escala 1). Una pantalla mayor
   sube la escala hasta que quepa. El texto que dejó el cargador no está en las
   celdas, así que desaparece de la pantalla cuando el desplazamiento lo redibuja.
+- Entiende las secuencias de `comun::texto` (colores, mover, borrar, cursor
+  visible); el puerto serie las recibe tal cual y el registro del núcleo no. La
+  posición 1;1 es la primera celda debajo de la barra, y ninguna secuencia la toca.
 - Todo pasa por un solo `Candado`; la pantalla y el puerto serie reciben
   exactamente el mismo texto en el mismo orden.
 - COM1: 115200 baudios 8N1, por sondeo. Detección por registro de borrador y
@@ -48,9 +51,10 @@ Investigación base: [I-007](../investigacion/externa/I-007.md) (partes 4 y 5) e
 | `escribir_fmt(fmt::Arguments)` | Igual, con formato; el candado se toma una sola vez |
 | `barra_escribir(fila, texto, frente, fondo)` | Fila 0 o 1 de la barra; recorta al ancho y rellena con el fondo; solo pantalla |
 | `dimensiones() -> Option<(columnas, filas)>` | Rejilla total, incluida la barra |
+| `tamano_texto()` | Columnas y filas donde se escribe, sin la barra (`ConsolaInfo`) |
 | `serie_activa() -> bool` | Si COM1 quedó activo |
 | `modo_panico()` | Toma la consola aunque otra CPU detenida tuviera el candado |
-| `limpiar_para_panico()` | Fondo azul oscuro, texto blanco brillante, cursor arriba del área de texto |
+| `limpiar_para_panico()` | Fondo azul oscuro, texto blanco brillante, cursor arriba del área de texto; apaga el cursor visible y el invertido que dejó un programa |
 | `rgb(r, g, b) -> Color`, `Color`, `FILAS_BARRA` | Ayudas para quien dibuja en la barra |
 
 Opciones que lee (ver la declaración `registro`): `escala=2`, `serie=no`.
