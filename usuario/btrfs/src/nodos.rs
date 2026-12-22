@@ -284,10 +284,22 @@ impl<B: AparatoBloques> Volumen<B> {
                 let d = self.raices.get(&hijo).map(|r| r.dir_raiz()).unwrap_or(DIR_SUBVOL);
                 return self.nodo_de(hijo, if d == 0 { DIR_SUBVOL } else { d });
             }
-            self.vacios.insert(hijo, (s, dir));
-            return self.nodo_de(hijo, objeto::DIR_SUBVOL_VACIO);
+            let virtual_ = self.vacio_virtual(s, dir, hijo);
+            return self.nodo_de(virtual_, objeto::DIR_SUBVOL_VACIO);
         }
         self.nodo_de(s, ubic.objeto)
+    }
+
+    /// El subvolumen virtual del directorio vacío que está en `(s, dir)` en
+    /// lugar del subvolumen `hijo`.
+    pub(crate) fn vacio_virtual(&mut self, s: u64, dir: u64, hijo: u64) -> u64 {
+        if let Some(&v) = self.vacio_de.get(&(s, dir, hijo)) {
+            return v;
+        }
+        let v = (1u64 << 63) | self.vacios.len() as u64;
+        self.vacios.insert(v, (hijo, s, dir));
+        self.vacio_de.insert((s, dir, hijo), v);
+        v
     }
 
     /// El directorio de arriba.
@@ -296,7 +308,10 @@ impl<B: AparatoBloques> Volumen<B> {
             return self.nodo_de(s, ino);
         }
         if ino == objeto::DIR_SUBVOL_VACIO {
-            let (ps, pd) = self.vacios.get(&s).copied().unwrap_or(self.raiz_montaje);
+            let (ps, pd) = match self.vacios.get(&s) {
+                Some(&(_, ps, pd)) => (ps, pd),
+                None => self.raiz_montaje,
+            };
             return self.nodo_de(ps, pd);
         }
         let dir_raiz = self.raices.get(&s).map(|r| r.dir_raiz()).unwrap_or(DIR_SUBVOL);
@@ -436,7 +451,7 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok((ubic, t))
     }
 
-    fn indice_de_ref(&mut self, s: u64, ino: u64, padre: u64, nombre: &[u8]) -> R<Option<u64>> {
+    pub(crate) fn indice_de_ref(&mut self, s: u64, ino: u64, padre: u64, nombre: &[u8]) -> R<Option<u64>> {
         if let Some(d) = self.item(s, Clave::nueva(ino, tipo::REF_INODO, padre))? {
             if let Some(v) = refs_nodo(&d, padre) {
                 if let Some(r) = v.iter().find(|r| r.nombre == nombre) {
@@ -615,7 +630,7 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// Un nodo que quedó sin enlaces: se marca huérfano.
-    fn dejar_huerfano(&mut self, s: u64, ino: u64) -> R<()> {
+    pub(crate) fn dejar_huerfano(&mut self, s: u64, ino: u64) -> R<()> {
         self.poner_item(s, Self::clave_huerfano(ino), &[])
     }
 
@@ -846,6 +861,33 @@ impl<B: AparatoBloques> Volumen<B> {
     pub fn banderas_nodo(&mut self, nodo: Nodo) -> Result<u64, ErrorArchivos> {
         let (s, ino) = self.ubicar(nodo)?;
         Ok(self.leer_inodo(s, ino)?.banderas)
+    }
+
+    /// Enciende las banderas `poner` y apaga las `quitar` de un nodo (como
+    /// `chattr`): por ejemplo `COMPRIMIR` o `SIN_COMPRIMIR`. Solo se aceptan
+    /// las que no cambian el formato de lo que ya está escrito.
+    pub fn poner_banderas_nodo(&mut self, nodo: Nodo, poner: u64, quitar: u64) -> Result<(), ErrorArchivos> {
+        let (s, ino) = self.ubicar(nodo)?;
+        self.comprobar_escritura()?;
+        if ino == objeto::DIR_SUBVOL_VACIO {
+            return Err(ErrorArchivos::NoSoportado);
+        }
+        self.comprobar_subvol(s)?;
+        let permitidas = bandera_nodo::COMPRIMIR
+            | bandera_nodo::SIN_COMPRIMIR
+            | bandera_nodo::SIN_ACCESO
+            | bandera_nodo::INMUTABLE
+            | bandera_nodo::SOLO_AGREGAR;
+        if (poner | quitar) & !permitidas != 0 {
+            return Err(ErrorArchivos::ArgumentoInvalido);
+        }
+        self.operacion(&mut |v| {
+            v.empezar()?;
+            let mut i = v.leer_inodo(s, ino)?;
+            i.banderas = (i.banderas | poner) & !quitar;
+            v.marcar_cambio(&mut i, false);
+            v.guardar_inodo(s, ino, &i)
+        })
     }
 }
 
@@ -1245,7 +1287,8 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
                     v.empezar()?;
                     v.quitar_entrada(s, dir, nombre)?;
                     v.sumar_subdirs(s, dir, -1);
-                    Ok(Desenlace { nodo: v.nodo_de(hijo, objeto::DIR_SUBVOL_VACIO)?, enlaces_restantes: 0 })
+                    let virtual_ = v.vacio_virtual(s, dir, hijo);
+                    Ok(Desenlace { nodo: v.nodo_de(virtual_, objeto::DIR_SUBVOL_VACIO)?, enlaces_restantes: 0 })
                 });
             }
             self.comprobar_subvol_quitable(hijo, false)?;
