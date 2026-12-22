@@ -15,7 +15,7 @@ use nv::{Canal, Error, Manija, eprintln};
 
 use super::Servicio;
 use super::enlace::falta;
-use crate::dibujo::cuadro::Cuadro;
+use crate::dibujo::Cuadro;
 use crate::interfaz::Falla;
 use crate::protocolo::*;
 

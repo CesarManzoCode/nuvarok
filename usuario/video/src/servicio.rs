@@ -25,6 +25,10 @@ use nv::{Canal, Error, Puerto, Recurso, eprintln};
 
 use self::arranque::{Equipo, Etapas};
 use self::salida::{Salida, Superficie};
+use crate::dibujo::Dibujo;
+use crate::gpu::Evento;
+use crate::interfaz::{Bufer, MemoriaVideo};
+use crate::pantalla::SalidaActiva;
 use crate::protocolo::{EventoVideo, evento};
 use crate::{Entregas, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA};
 
@@ -35,8 +39,24 @@ const PRIMERA_CLAVE: u64 = 16;
 const NOMBRE_ENERGIA: &str = "video";
 /// Cada cuánto se mira si se conectó o desconectó un monitor.
 const PERIODO_CONEXION: Duracion = Duracion::desde_ms(500);
+/// Con la interrupción de vsync pedida, cuánto puede tardar en llegar antes de
+/// pasar a sondear.
+const PLAZO_AVISO_VSYNC: Duracion = Duracion::desde_ms(200);
+const PERIODO_VIGILIA_VSYNC: Duracion = Duracion::desde_ms(50);
+/// «NUVAROK» en la memoria de video antes de dormir.
+const TESTIGO: u64 = 0x004b_4f52_4156_554e;
 /// Cuántas líneas de avisos se guardan para el informe.
 const MAX_DIARIO: usize = 64;
+
+/// Cómo se sabe que empezó un cuadro mientras alguien lo pida.
+#[derive(Clone, Copy)]
+enum Vsync {
+    Quieto,
+    /// Por la interrupción de pantalla; `ultimo` es cuándo llegó la anterior.
+    Aviso { salida: SalidaActiva, ultimo: Instante },
+    /// Sin interrupción: se espera cada cuadro mirando el contador.
+    Sondeo,
+}
 
 struct Conexion {
     clave: u64,
@@ -62,6 +82,9 @@ pub(crate) struct Servicio {
     energia: Option<Oyente>,
     cuenta_energia: InformeEnergia,
     dormido: bool,
+    vsync: Vsync,
+    /// La tabla de la GART guardada al dormir.
+    tabla_gart: Option<Vec<u8>>,
     diario: Vec<String>,
     /// El informe y las pruebas que se están entregando a trozos.
     informe: String,
@@ -118,6 +141,8 @@ impl Servicio {
             energia: None,
             cuenta_energia: InformeEnergia::default(),
             dormido: false,
+            vsync: Vsync::Quieto,
+            tabla_gart: None,
             diario: Vec::new(),
             informe: String::new(),
             pruebas: String::new(),
@@ -178,9 +203,11 @@ impl Servicio {
 
     fn atender(&mut self) -> i64 {
         loop {
-            let vsync = self.suscritos(evento::VSYNC) && !self.dormido && self.salida_actual().is_some();
-            let plazo = if vsync {
+            self.ajustar_vsync();
+            let plazo = if matches!(self.vsync, Vsync::Sondeo) {
                 Instante::ahora().plazo()
+            } else if matches!(self.vsync, Vsync::Aviso { .. }) {
+                Instante::ahora().mas(PERIODO_VIGILIA_VSYNC).plazo()
             } else if self.suscritos(evento::CONEXION) || self.salida.duena.is_some() {
                 self.proxima_revision.plazo()
             } else {
@@ -203,8 +230,8 @@ impl Servicio {
                     return -(e as i64);
                 }
             }
-            if vsync {
-                self.avisar_vsync();
+            if matches!(self.vsync, Vsync::Sondeo) {
+                self.sondear_vsync();
             }
             if Instante::ahora() >= self.proxima_revision {
                 self.proxima_revision = Instante::ahora().mas(PERIODO_CONEXION);
@@ -219,12 +246,19 @@ impl Servicio {
     fn atender_interrupcion(&mut self) {
         let Some(e) = self.equipo.as_mut() else { return };
         let mut avisos = Vec::new();
-        if let Some(m) = e.motores.as_ref() {
-            m.interrupcion();
-            avisos = m.tomar_avisos();
-        }
-        if let (Some(d), Some(m)) = (e.dibujo.as_mut(), e.motores.as_ref()) {
-            d.atender(m);
+        let mut de_pantalla = false;
+        if let Some(m) = &e.motores {
+            for suceso in m.interrupcion(&*e.regs) {
+                match suceso {
+                    Evento::FalloMemoria(f) => avisos.push(f.texto()),
+                    Evento::OrdenRechazada(t) => avisos.push(t),
+                    Evento::Pantalla(_) => de_pantalla = true,
+                    Evento::Valla(_) | Evento::Otro(_) => {}
+                }
+            }
+            if let Some(d) = e.dibujo.as_mut() {
+                d.atender(m);
+            }
         }
         if let Some(i) = &e.interrupcion {
             if let Err(error) = i.confirmar() {
@@ -235,15 +269,82 @@ impl Servicio {
         for a in avisos {
             self.anotar(format!("aviso de la gráfica: {}", a));
         }
+        if de_pantalla {
+            self.interrupcion_de_pantalla();
+        }
+    }
+
+    /// Un suceso del motor de pantalla: un blanqueo o, si no lo es, algo de los
+    /// conectores.
+    fn interrupcion_de_pantalla(&mut self) {
+        let Some(e) = &self.equipo else { return };
+        let Some(p) = &e.pantalla else { return };
+        let llegaron = p.atender_vsync(&*e.regs);
+        if llegaron.is_empty() {
+            self.revisar_conectores();
+        } else if let Vsync::Aviso { salida, .. } = self.vsync {
+            if llegaron.contains(&salida) {
+                let ahora = Instante::ahora();
+                self.vsync = Vsync::Aviso { salida, ultimo: ahora };
+                self.avisar(evento::VSYNC, 0, ahora.como_ns() as u64);
+            }
+        }
+    }
+
+    /// Pide o quita la interrupción de vsync según quién la espere; si no
+    /// llega, se pasa a sondear.
+    fn ajustar_vsync(&mut self) {
+        let quiere = self.suscritos(evento::VSYNC) && !self.dormido && !self.salida_apagada();
+        let salida = if quiere { self.salida_actual() } else { None };
+        let Some(e) = &self.equipo else { return };
+        let Some(p) = &e.pantalla else { return };
+        let regs = &*e.regs;
+        let mut fallo = None;
+        let nuevo = match (salida, self.vsync) {
+            (None, Vsync::Aviso { salida, .. }) => {
+                // Si la salida ya no está, no queda nada que quitar.
+                let _ = p.avisar_vsync(regs, &salida, false);
+                Vsync::Quieto
+            }
+            (None, _) => Vsync::Quieto,
+            (Some(s), Vsync::Aviso { salida, ultimo }) if s == salida => {
+                if ultimo.transcurrido() > PLAZO_AVISO_VSYNC {
+                    let _ = p.avisar_vsync(regs, &salida, false);
+                    fallo = Some(String::from("la interrupción de vsync no llega: se sondea cada cuadro"));
+                    Vsync::Sondeo
+                } else {
+                    return;
+                }
+            }
+            (Some(_), Vsync::Sondeo) => return,
+            (Some(salida), _) => {
+                let con_interrupcion = e.motores.is_some() && e.interrupcion.is_some();
+                match p.avisar_vsync(regs, &salida, con_interrupcion) {
+                    Ok(()) if con_interrupcion => Vsync::Aviso { salida, ultimo: Instante::ahora() },
+                    Ok(()) => Vsync::Sondeo,
+                    Err(f) => {
+                        fallo = Some(format!("al pedir la interrupción de vsync: {}", f));
+                        Vsync::Sondeo
+                    }
+                }
+            }
+        };
+        self.vsync = nuevo;
+        if let Some(f) = fallo {
+            self.anotar(f);
+        }
+    }
+
+    /// La programación de la pantalla cambió: la interrupción se pide de nuevo.
+    fn rearmar_vsync(&mut self) {
+        self.vsync = Vsync::Quieto;
     }
 
     /// Recupera los motores que dejaron de avanzar.
     fn vigilar_motores(&mut self) {
         let Some(m) = self.equipo.as_ref().and_then(|e| e.motores.as_ref()) else { return };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;
-        let mut hecho = m.vigilar(ahora);
-        hecho.extend(m.tomar_avisos());
-        for h in hecho {
+        for h in m.vigilar(ahora) {
             self.anotar(format!("aviso de la gráfica: {}", h));
         }
     }
@@ -263,7 +364,7 @@ impl Servicio {
         }
     }
 
-    fn avisar_vsync(&mut self) {
+    fn sondear_vsync(&mut self) {
         match self.esperar_vsync() {
             Ok(instante) => self.avisar(evento::VSYNC, 0, instante as u64),
             Err(e) => {
@@ -297,38 +398,48 @@ impl Servicio {
 
     fn suspender(&mut self) {
         self.dormido = true;
+        self.rearmar_vsync();
         self.terminar_aceleracion();
         self.apagar_audio();
-        let fallo = self.equipo.as_ref().and_then(|e| e.motores.as_ref()).and_then(|m| m.suspender().err());
+        let Some(e) = &self.equipo else { return };
+        let fallo = e.motores.as_ref().and_then(|m| m.suspender().err());
+        if let Some(t) = &e.testigo {
+            // SEGURIDAD: la página del testigo es solo de este servicio.
+            unsafe { t.puntero().cast::<u64>().write_volatile(TESTIGO) };
+        }
+        e.memorias.vaciar_hdp();
+        self.tabla_gart = e.memorias.copiar_gart();
         if let Some(f) = fallo {
             self.anotar(format!("FALLO al suspender el motor gráfico: {}", f));
         }
     }
 
-    /// Al volver de dormir o hibernar la pantalla y el motor están como recién
-    /// encendidos y la memoria de video pudo perderse.
+    /// Si la memoria de video conserva lo de antes de dormir.
+    fn video_conservado(&self) -> bool {
+        let Some(e) = &self.equipo else { return true };
+        let Some(t) = &e.testigo else { return true };
+        e.memorias.vaciar_hdp();
+        // SEGURIDAD: la página del testigo es solo de este servicio.
+        unsafe { t.puntero().cast::<u64>().read_volatile() == TESTIGO }
+    }
+
+    /// Al volver de dormir la memoria de video se conserva y el motor se
+    /// reanuda; tras hibernar se perdió y todo lo que había en ella se arma de
+    /// nuevo.
     fn reanudar(&mut self) {
         self.dormido = false;
-        let mut bien = true;
+        let conservado = self.video_conservado();
+        let mut fallos = if conservado { self.reanudar_motores() } else { self.rehacer_grafica() };
         if let Some(e) = self.equipo.as_mut() {
-            let mut fallos = Vec::new();
-            if let Some(m) = e.motores.as_ref() {
-                if let Err(f) = m.reanudar() {
-                    fallos.push(format!("el motor gráfico: {}", f));
-                }
-            }
             if let Some(a) = e.aceleracion.as_mut() {
                 if let Err(f) = a.reanudar(&e.memorias) {
                     fallos.push(format!("la aceleración: {}", f));
                 }
             }
-            if let Some(d) = e.dibujo.as_mut() {
-                d.motores_repuestos();
-            }
-            for f in fallos {
-                bien = false;
-                self.anotar(format!("FALLO al reanudar {}", f));
-            }
+        }
+        let mut bien = fallos.is_empty();
+        for f in fallos {
+            self.anotar(format!("FALLO al reanudar {}", f));
         }
         bien &= self.reponer_pantalla();
         if bien {
@@ -336,7 +447,65 @@ impl Servicio {
         } else {
             self.cuenta_energia.fallidos += 1;
         }
-        self.avisar(evento::RECUPERADO, 1, 0);
+        self.avisar(evento::RECUPERADO, u32::from(!conservado), 0);
+    }
+
+    fn reanudar_motores(&mut self) -> Vec<String> {
+        let mut fallos = Vec::new();
+        let Some(e) = self.equipo.as_mut() else { return fallos };
+        if let Some(m) = &e.motores {
+            if let Err(f) = m.reanudar() {
+                fallos.push(format!("el motor gráfico: {}", f));
+            }
+        }
+        if let Some(d) = e.dibujo.as_mut() {
+            d.motores_repuestos();
+        }
+        fallos
+    }
+
+    /// Sin la memoria de video: la tabla de la GART se repone, la pantalla se
+    /// vuelve a leer y el motor y el dibujo se crean otra vez. Los espacios de
+    /// los clientes se pierden.
+    fn rehacer_grafica(&mut self) -> Vec<String> {
+        let mut fallos = Vec::new();
+        for c in &mut self.conexiones {
+            c.dibujo = None;
+            c.trabajos.clear();
+        }
+        let Some(e) = self.equipo.as_mut() else { return fallos };
+        // Antes de armar lo nuevo se suelta lo viejo: al soltarse, el motor
+        // viejo apaga los anillos de interrupciones.
+        e.dibujo = None;
+        if let Some(copia) = &self.tabla_gart {
+            if let Err(f) = e.memorias.reponer_gart(copia) {
+                fallos.push(format!("la GART: {}", f));
+            }
+        }
+        let habia_motor = e.motores.take().is_some();
+        if let (Some(_), Some(atom)) = (&e.pantalla, e.atom.as_mut()) {
+            match enlace::Pantalla::tomar(&*e.regs, atom) {
+                Ok(p) => e.pantalla = Some(p),
+                Err(f) => fallos.push(format!("la pantalla: {}", f)),
+            }
+        }
+        let Some(gart) = e.memorias.gart().filter(|_| habia_motor) else { return fallos };
+        match arranque::motor_grafico(&e.regs, gart, &e.memorias, &e.microcodigo) {
+            Ok(m) => {
+                for (nombre, r) in m.etapas() {
+                    if let Err(f) = r {
+                        fallos.push(format!("el motor gráfico, {}: {}", nombre, f));
+                    }
+                }
+                match Dibujo::nuevo(&m, &e.memorias) {
+                    Ok(d) => e.dibujo = Some(d),
+                    Err(f) => fallos.push(format!("el dibujo: {}", f)),
+                }
+                e.motores = Some(m);
+            }
+            Err(f) => fallos.push(format!("el motor gráfico: {}", f)),
+        }
+        fallos
     }
 
     fn atender_conexion(&mut self, clave: u64) {
