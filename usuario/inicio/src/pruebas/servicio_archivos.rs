@@ -1073,8 +1073,11 @@ fn final_(c: &Cliente, detalle: &mut Vec<String>) -> R {
     exigir(e.vaciados_por_plazo >= 1 && e.vaciados_por_exceso >= 1 && e.vaciados_pedidos >= 1, || {
         String::from("los contadores de vaciado no reflejan lo que se hizo")
     })?;
-    // El único fallo de vaciado esperado es el de la prueba del temporal lleno.
-    exigir(e.fallos_de_vaciado <= 1, || format!("hubo {} fallos de vaciado y se esperaba a lo más el del temporal lleno", e.fallos_de_vaciado))?;
+    // Los fallos de vaciado esperados son dos: el del temporal lleno y el de la
+    // credencial común que llega a la reserva de ext4.
+    exigir(e.fallos_de_vaciado <= 2, || {
+        format!("hubo {} fallos de vaciado y se esperaban a lo más dos: el del temporal lleno y el de la reserva de ext4", e.fallos_de_vaciado)
+    })?;
     let montajes = ok(c.montajes(), "montajes")?;
     for m in &montajes {
         detalle.push(format!("montaje {}: «{}» {} ({}), padre {}, {} abiertos", m.id, m.punto, m.formato, m.origen, m.padre, m.abiertos));

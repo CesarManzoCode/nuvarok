@@ -774,8 +774,10 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
     }
 
     fn liberar(&mut self, nodo: Nodo) -> R<()> {
-        // FAT no conserva nodos huérfanos: un nodo vivo aún tiene su nombre y
-        // uno que ya no está no existe.
-        if self.rutas.contains_key(&nodo) { Err(ErrorArchivos::ArgumentoInvalido) } else { Err(ErrorArchivos::NodoInvalido) }
+        // FAT no conserva nodos huérfanos: al quitar el último nombre (borrar,
+        // quitar un directorio o reemplazarlo al renombrar) sus clústeres ya
+        // se liberaron, así que liberarlo después no tiene nada que hacer. Un
+        // nodo que todavía tiene nombre no se puede liberar.
+        if self.rutas.contains_key(&nodo) { Err(ErrorArchivos::ArgumentoInvalido) } else { Ok(()) }
     }
 }

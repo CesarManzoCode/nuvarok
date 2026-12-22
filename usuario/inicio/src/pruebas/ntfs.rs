@@ -945,9 +945,11 @@ fn escribir_en_comprimido(mut v: Vol, raiz: u64, n: u64, inicial: Vec<u8>, unida
     revisar(&mut w, "vacío y escrito de nuevo")?;
     // Un comprimido chico (de una sola unidad) también crece escribiéndole.
     let chico = w.crear_comprimido(raiz, b"chico.cmp", &lineas()[..5000]).ntfs("crear_comprimido chico")?;
-    escribir_todo(&mut w, chico, 5000, &lineas()[..40_000])?;
+    // `lineas()` mide 24 000 bytes: lo que crece se arma repitiéndolas hasta 40 000.
+    let crecido: Vec<u8> = lineas().iter().copied().cycle().take(40_000).collect();
+    escribir_todo(&mut w, chico, 5000, &crecido)?;
     let mut esperado = lineas()[..5000].to_vec();
-    esperado.extend_from_slice(&lineas()[..40_000]);
+    esperado.extend_from_slice(&crecido);
     exigir(leer_todo(&mut w, chico)? == esperado, || String::from("crecer escribiendo un comprimido chico cambió su contenido"))?;
     revisar(&mut w, "tras crecer un comprimido chico")?;
     Ok(())
