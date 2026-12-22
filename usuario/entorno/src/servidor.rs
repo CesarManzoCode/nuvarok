@@ -10,7 +10,7 @@ use nv::interfaz::{Instante, PLAZO_INFINITO, Paquete, modo_espera, senales};
 use nv::{Canal, Error, Manija, Puerto, eprintln};
 
 use crate::codec::{Escritor, Lector};
-use crate::llamar::{CONECTAR, Fallo, R};
+use crate::llamar::{CONECTAR, Fallo, R, borrar};
 
 /// Las claves desde aquí son de las conexiones; las menores, de quien atiende.
 pub const BASE_CONEXION: u64 = 1 << 32;
@@ -134,7 +134,7 @@ impl Servidor {
     fn leer(&mut self, clave: u64, quien: &mut dyn Atender) {
         loop {
             let Some(canal) = self.canal(clave) else { return };
-            let p = match canal.leer_peticion() {
+            let mut p = match canal.leer_peticion() {
                 Ok(p) => p,
                 Err(Error::DebeEsperar) => return,
                 Err(_) => {
@@ -149,6 +149,8 @@ impl Servidor {
                 Ok(op) => quien.peticion(self, clave, op, &mut cuerpo, p.manijas),
                 Err(e) => Err(e.into()),
             };
+            // Puede haber traído una clave: no se queda en la memoria del servicio.
+            borrar(&mut p.datos);
             let Some(canal) = self.canal(clave) else { return };
             let mut bytes = Vec::new();
             let enviado = match hecho {

@@ -358,6 +358,24 @@ impl Cliente {
         Ok(MontajeExplicado { id: r.respuesta.a as u32, resultado })
     }
 
+    // DESCARTAR AL JUNTAR: lo escribe quien agrega el origen `DISCO` a
+    // `archivos`. Aquí solo está la firma del contrato para que `ancla` compile.
+    #[allow(clippy::too_many_arguments)]
+    pub fn montar_disco(
+        &self,
+        punto: &str,
+        servicio: &Canal,
+        origen_disco: crate::discos::Origen,
+        tamano_bloque: u32,
+        primero: u64,
+        cantidad: u64,
+        formato: &str,
+        opciones: &OpcionesMontar,
+    ) -> R<(u32, ResultadoMontaje)> {
+        let _ = (punto, usb, id, tamano_bloque, primero, cantidad, formato, opciones);
+        Err(ErrorServicio::Sistema(Error::NoSoportado))
+    }
+
     /// Monta un sistema de archivos en memoria nuevo de hasta `maximo_bytes`
     /// (0 = el predeterminado).
     pub fn montar_temporal(&self, punto: &str, maximo_bytes: u64, opciones: &OpcionesMontar) -> R<u32> {

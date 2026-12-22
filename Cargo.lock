@@ -232,6 +232,7 @@ dependencies = [
  "cripto",
  "depuracion-red",
  "disco",
+ "entorno",
  "ext4",
  "fat",
  "hibernar",
