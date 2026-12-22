@@ -1366,6 +1366,11 @@ impl Recurso {
         llamada::reloj_pared_ajustar(self.en_bruto(), ppb)
     }
 
+    /// Guarda la hora de pared en el RTC (UTC).
+    pub fn guardar_reloj_pared(&self) -> Result<(), Error> {
+        llamada::reloj_pared_guardar(self.en_bruto())
+    }
+
     /// Habilita o quita puertos E/S para este proceso.
     pub fn puertos_es(&self, inicio: u16, cantidad: u32, habilitar: bool) -> Result<(), Error> {
         llamada::puertos_es(self.en_bruto(), inicio, cantidad, habilitar)

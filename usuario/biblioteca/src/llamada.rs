@@ -583,6 +583,11 @@ pub fn reloj_pared_ajustar(recurso: Bruta, ppb: i64) -> Result<(), Error> {
     sys!(Llamada::RelojParedAjustar, recurso as u64, ppb as u64).nada()
 }
 
+/// Escribe la hora de pared en el RTC.
+pub fn reloj_pared_guardar(recurso: Bruta) -> Result<(), Error> {
+    sys!(Llamada::RelojParedGuardar, recurso as u64).nada()
+}
+
 /// Duerme hasta el plazo (instante monotónico absoluto).
 pub fn dormir(plazo: Instante) -> Result<(), Error> {
     sys!(Llamada::Dormir, plazo as u64).nada()
