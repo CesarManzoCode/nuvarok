@@ -331,17 +331,17 @@ fn aplicar_mensajes(n: &mut Nucleo, deposito: &str) -> R<()> {
             pendientes.push((None, borrado, None));
             continue;
         }
-        let (nombre, foto) = match (m.cadena("create"), m.cadena("create_snap")) {
-            (Some(n), _) => (n, false),
-            (None, Some(n)) => (n, true),
-            _ => return Err(ErrorVolumenes::NoSoportado(format!("mensaje desconocido del depósito {}", deposito))),
-        };
+        // LVM2 solo tiene `create` y `delete`: una instantánea es un `create`
+        // cuyo volumen dice `origin`.
+        let nombre = m
+            .cadena("create")
+            .ok_or_else(|| ErrorVolumenes::NoSoportado(format!("mensaje desconocido del depósito {}", deposito)))?;
         let g = n.raiz.seccion(&n.nombre).and_then(|g| g.seccion("logical_volumes"));
         let seg = |v: &str| g.and_then(|g| g.seccion(v)?.seccion("segment1"));
         let s = seg(nombre).ok_or_else(|| ErrorVolumenes::NoExiste(format!("el volumen {} de un mensaje", nombre)))?;
         let aparato = s.numero("device_id").ok_or_else(|| argumento(format!("{} no dice su device_id", nombre)))?;
-        let origen = if foto {
-            let o = s.cadena("origin").and_then(seg).and_then(|o| o.numero("device_id"));
+        let origen = if let Some(origen) = s.cadena("origin") {
+            let o = seg(origen).and_then(|o| o.numero("device_id"));
             Some(o.ok_or_else(|| argumento(format!("{} no dice su origen", nombre)))?)
         } else {
             None
@@ -608,7 +608,7 @@ fn renombrar_en(s: &mut Seccion, antes: &str, despues: &str) {
                 if t == antes
                     && matches!(
                         clave.as_str(),
-                        "origin" | "cow_store" | "merging_store" | "thin_pool" | "metadata" | "pool" | "mirror_log" | "create" | "create_snap"
+                        "origin" | "cow_store" | "merging_store" | "thin_pool" | "metadata" | "pool" | "mirror_log" | "create"
                     ) =>
             {
                 *t = despues.to_string();
@@ -842,7 +842,7 @@ fn instantanea_en(n: &mut Nucleo, origen: &str, nombre: &str, bytes: u64) -> R<(
         aplicar_mensajes(n, &deposito)?;
         let mut raiz = n.raiz.clone();
         let aparato = aparato_libre(&n.modelo, &deposito);
-        let t = anotar_mensaje(n, &mut raiz, &deposito, "create_snap", Valor::cadena(nombre))?;
+        let t = anotar_mensaje(n, &mut raiz, &deposito, "create", Valor::cadena(nombre))?;
         let s = segmento_delgado(o.extensiones(), &deposito, t, Some(origen), aparato);
         logicos(grupo(&mut raiz, &g)?)?.poner_seccion(nombre, nuevo_logico(true, vec![s])?);
         n.confirmar(raiz)?;
