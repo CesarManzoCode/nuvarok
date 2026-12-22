@@ -58,7 +58,7 @@ mod volumen;
 
 pub use atributos::{separar_nombre, Atributo};
 pub use comprobar::Comprobacion;
-pub use montaje::{montar, montar_con_diario, reconocer};
+pub use montaje::{montar, montar_con_diario, montar_explicado, reconocer, FalloMontaje};
 pub use volumen::Volumen;
 
 use comun::archivos::{
@@ -147,15 +147,6 @@ impl<B: AparatoBloques> Volumen<B> {
         })
     }
 
-    /// Quién pide las operaciones que siguen. Decide si pueden usar los bloques
-    /// reservados del volumen (`r_blocks_count`): solo la credencial del dueño de
-    /// la máquina, el usuario `s_def_resuid` o un miembro del grupo
-    /// `s_def_resgid`. Sin credencial (`None`, como queda al montar) la reserva
-    /// se respeta. Lo llama quien monta el volumen, igual que `poner_hora`.
-    pub fn poner_credencial(&mut self, credencial: Option<Credencial>) {
-        self.credencial = credencial;
-    }
-
     /// Los bloques reservados al dueño de la máquina y al usuario o grupo reservado.
     pub fn bloques_reservados(&self) -> u64 {
         self.reservados_sb()
@@ -190,6 +181,16 @@ impl<B: AparatoBloques> Volumen<B> {
 impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
     fn raiz(&self) -> Nodo {
         INODO_RAIZ as Nodo
+    }
+
+    /// Quién pide las operaciones que siguen. Decide si pueden usar los bloques
+    /// reservados del volumen (`r_blocks_count`): solo la credencial del dueño de
+    /// la máquina, el usuario `s_def_resuid` o un miembro del grupo
+    /// `s_def_resgid`. Sin credencial (`None`, como queda al montar) la reserva
+    /// se respeta. Lo llama el árbol de nombres antes de cada operación que
+    /// modifica (ver `SistemaArchivos::poner_credencial`).
+    fn poner_credencial(&mut self, credencial: Option<Credencial>) {
+        self.credencial = credencial;
     }
 
     fn capacidades(&self) -> Capacidades {

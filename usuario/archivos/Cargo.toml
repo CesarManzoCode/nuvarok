@@ -19,3 +19,6 @@ bench = false
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 fat = { path = "../fat" }
+ext4 = { path = "../ext4" }
+btrfs = { path = "../btrfs" }
+ntfs = { path = "../ntfs" }

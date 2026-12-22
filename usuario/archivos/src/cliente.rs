@@ -27,9 +27,9 @@ use comun::archivos::{Acceso, Atributos, Cambios, Credencial, ErrorArchivos, Eti
 use crate::codec::{Escritor, Lector};
 use crate::protocolo::{
     Configuracion, EntradaDir, ErrorServicio, Estadisticas, InfoMontaje, InfoVolumenCliente, MAX_BYTES_DIRECTORIO,
-    MAX_DATOS, POSICION_ACTUAL, Peticion, Respuesta, abrir, cambiar, conexion, decodificar_error, desmontar, desde,
+    MAX_DATOS, POSICION_ACTUAL, Peticion, Respuesta, ResultadoMontaje, abrir, cambiar, conexion, decodificar_error, desmontar, desde,
     escribir_cambios, escribir_credencial, leer_atributos, leer_credencial, leer_info_montaje, leer_info_volumen,
-    mapear, montar, operacion, origen, tipo_desde_u8, vaciar,
+    leer_resultado_montaje, mapear, montar, operacion, origen, tipo_desde_u8, vaciar,
 };
 
 /// Plazo predeterminado de cada petición.
@@ -76,6 +76,16 @@ pub struct Cliente {
     /// `crear_conexion` (0 si no la creó este cliente): es lo que pide
     /// `revocar`.
     clave: u64,
+}
+
+/// Un montaje hecho, con lo que el servicio dice de él (`montar_memoria_explicado`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MontajeExplicado {
+    /// El número de montaje.
+    pub id: u32,
+    /// Si quedó de solo lectura, por qué (si se pidió con escritura) y lo que
+    /// el formato hizo al montar.
+    pub resultado: ResultadoMontaje,
 }
 
 /// Un mapeo de un archivo en memoria.
@@ -329,6 +339,23 @@ impl Cliente {
         let p = Cliente::peticion_montar(origen::MEMORIA, opciones, u64::from(opciones.tamano_bloque));
         let r = self.pedir(p, &Cliente::cuerpo_montar(punto, formato, ""), &[Adjunto::igual(imagen.manija())])?;
         Ok(r.respuesta.a as u32)
+    }
+
+    /// Como `montar_memoria`, y devuelve también lo que el servicio dice del
+    /// montaje (D-035): si quedó de solo lectura y por qué —con el texto
+    /// completo que dio el formato— y lo que el formato hizo al montar (un
+    /// diario reproducido, huérfanos recogidos…).
+    pub fn montar_memoria_explicado(
+        &self,
+        punto: &str,
+        imagen: &Memoria,
+        formato: &str,
+        opciones: &OpcionesMontar,
+    ) -> R<MontajeExplicado> {
+        let p = Cliente::peticion_montar(origen::MEMORIA, opciones, u64::from(opciones.tamano_bloque));
+        let r = self.pedir(p, &Cliente::cuerpo_montar(punto, formato, ""), &[Adjunto::igual(imagen.manija())])?;
+        let resultado = leer_resultado_montaje(&mut Lector::nuevo(&r.cuerpo)).map_err(ErrorServicio::Sistema)?;
+        Ok(MontajeExplicado { id: r.respuesta.a as u32, resultado })
     }
 
     /// Monta un sistema de archivos en memoria nuevo de hasta `maximo_bytes`

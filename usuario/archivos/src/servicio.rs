@@ -113,6 +113,9 @@ pub struct Servicio {
     pub(crate) ahora_ns: i64,
     /// Qué se estaba haciendo (la ruta), para el texto de un fallo.
     pub(crate) contexto: String,
+    /// Lo que un formato dijo de por qué no pudo montar (D-035): se agrega al
+    /// texto del fallo que recibe quien montó.
+    pub(crate) motivo_montaje: String,
 }
 
 fn nombre_de_operacion(op: u32) -> &'static str {
@@ -211,6 +214,7 @@ impl Servicio {
             hora: Tiempo::ORIGEN,
             ahora_ns: 0,
             contexto: String::new(),
+            motivo_montaje: String::new(),
         };
         s.actualizar_hora();
         if let Some(g) = &s.grupo {
@@ -361,6 +365,7 @@ impl Servicio {
             delegar: conexion.delegar,
         };
         self.contexto.clear();
+        self.motivo_montaje.clear();
         let mut l = Lector::nuevo(&peticion.datos);
         let cabecera = match Peticion::leer(&mut l) {
             Ok(h) => h,
@@ -446,6 +451,7 @@ impl Servicio {
 
     fn responder_fallo(&mut self, clave: u64, id: u32, operacion: &str, f: Fallo) {
         let contexto = core::mem::take(&mut self.contexto);
+        let motivo = core::mem::take(&mut self.motivo_montaje);
         let detalle_ruta = if contexto.is_empty() { String::new() } else { format!(" «{}»", contexto) };
         let mut r = Respuesta::default();
         let texto = match &f {
@@ -453,7 +459,11 @@ impl Servicio {
                 let (codigo, detalle) = codificar_error(e);
                 r.error = codigo;
                 r.detalle = detalle;
-                format!("{}{}: {}", operacion, detalle_ruta, e)
+                if motivo.is_empty() {
+                    format!("{}{}: {}", operacion, detalle_ruta, e)
+                } else {
+                    format!("{}{}: {}; motivo: {}", operacion, detalle_ruta, e, motivo)
+                }
             }
             Fallo::Sistema(e) => {
                 r.estado = -(*e as i32);

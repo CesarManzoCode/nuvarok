@@ -23,6 +23,7 @@ pub mod archivos;
 pub mod nombres;
 pub mod volumen;
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -48,6 +49,12 @@ pub mod atributo {
 pub const TAMANO_MAXIMO: u64 = u32::MAX as u64;
 /// Lo más que puede tener un directorio, en entradas de 32 bytes.
 const RANURAS_MAXIMAS: usize = 65536;
+/// Marcas de un reemplazo por renombrado a medias (`Fat::reemplazar`), en el
+/// byte 12 de la entrada corta («NT reservado»: DOS y Windows solo ponen ahí
+/// los bits 0x08 y 0x10, de minúsculas). La del origen dice que va a ser
+/// reemplazado sobre otro; la del destino, que ya tiene los datos del origen.
+const MARCA_ORIGEN: u8 = 0x80;
+const MARCA_DESTINO: u8 = 0x40;
 
 /// Por qué falló una operación.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +302,9 @@ pub struct Fat<A: AparatoBloques> {
     proximo: u32,
     libres_fsinfo: Option<u32>,
     fsinfo_pendiente: bool,
+    /// El bit «cerrado sin problemas» de la FAT se bajó al abrir para escribir
+    /// y falta subirlo al cerrar (`abrir_escritura`, `cerrar`).
+    marcado: bool,
     etiqueta: [u8; 11],
     reloj: Option<fn() -> Fecha>,
 }
@@ -319,6 +329,7 @@ impl<A: AparatoBloques> Fat<A> {
             libres: None,
             libres_fsinfo: None,
             fsinfo_pendiente: false,
+            marcado: false,
             etiqueta: [b' '; 11],
             reloj: None,
         };
@@ -418,10 +429,55 @@ impl<A: AparatoBloques> Fat<A> {
         Ok(())
     }
 
-    /// Sincroniza y devuelve el aparato.
+    /// Cierra y devuelve el aparato (`cerrar`).
     pub fn desmontar(mut self) -> R<A> {
-        self.sincronizar()?;
+        self.cerrar()?;
         Ok(self.aparato)
+    }
+
+    /// Lo que va antes de escribir en un volumen que se monta con escritura:
+    /// termina los reemplazos por renombrado que una caída dejó a medias
+    /// (`reemplazar`) y baja el bit «cerrado sin problemas» de la FAT16 y la
+    /// FAT32 (bit 15 y bit 27 de la entrada 1 de la FAT), que `cerrar` vuelve a
+    /// subir. Solo se busca lo que una caída dejó si el volumen no se cerró
+    /// sin problemas; FAT12 no tiene ese bit y se revisa siempre (son pocos
+    /// clústeres). Devuelve cuántos reemplazos terminó o deshizo.
+    pub fn abrir_escritura(&mut self) -> R<u32> {
+        self.modificable()?;
+        let bit = self.bit_cerrado();
+        let cerrado = bit != 0 && self.entrada_fat(1)? & bit != 0;
+        let reparados = if cerrado { 0 } else { self.recuperar_reemplazos()? };
+        if bit != 0 {
+            let v = self.entrada_fat(1)?;
+            if v & bit != 0 {
+                self.poner_fat(1, v & !bit)?;
+                self.aparato.vaciar()?;
+            }
+            self.marcado = true;
+        }
+        Ok(reparados)
+    }
+
+    /// Sube el bit «cerrado sin problemas» si `abrir_escritura` lo bajó, y
+    /// sincroniza.
+    pub fn cerrar(&mut self) -> R<()> {
+        if self.marcado && !self.aparato.solo_lectura() {
+            let bit = self.bit_cerrado();
+            let v = self.entrada_fat(1)?;
+            self.poner_fat(1, v | bit)?;
+            self.marcado = false;
+        }
+        self.sincronizar()
+    }
+
+    /// El bit de la entrada 1 de la FAT que dice que el volumen se cerró sin
+    /// problemas; 0 si el tipo no lo tiene.
+    fn bit_cerrado(&self) -> u32 {
+        match self.g.tipo {
+            TipoFat::Fat12 => 0,
+            TipoFat::Fat16 => 0x8000,
+            TipoFat::Fat32 => 0x0800_0000,
+        }
     }
 
     // ---- Consultas ----
@@ -575,6 +631,194 @@ impl<A: AparatoBloques> Fat<A> {
             self.escribir_sector(s, &sector)?;
         }
         Ok(())
+    }
+
+    /// Renombra `origen` **sobre** `destino`, que existe, de forma atómica: la
+    /// entrada de `destino` pasa a ser el archivo (o directorio) de `origen` y
+    /// la de `origen` desaparece, y una caída en medio no deja ni dos entradas
+    /// ni ninguna de las dos. `destino` conserva sus ranuras y por tanto el
+    /// nombre con que ya estaba escrito. Archivo sobre no directorio, o
+    /// directorio sobre directorio vacío (`NoEsDirectorio`, `EsDirectorio`,
+    /// `DirectorioNoVacio`); un directorio no puede ir dentro de sí
+    /// (`DentroDeSiMismo`). Si `origen` y `destino` son la misma entrada no
+    /// hace nada. Libera los clústeres que tenía `destino` y, si se movió un
+    /// directorio a otro padre, corrige su `..`.
+    ///
+    /// Cómo se logra, porque FAT no tiene diario:
+    /// - Si la entrada corta de `destino` y la de `origen` están en el mismo
+    ///   sector (lo normal al renombrar dentro de un directorio), los dos
+    ///   cambios se escriben en **un solo sector**: o están los dos o no
+    ///   está ninguno.
+    /// - Si no, se hace en pasos con una barrera (`vaciar`) entre cada uno,
+    ///   dejando marcas en el byte 12 de las dos entradas (`MARCA_ORIGEN` y
+    ///   `MARCA_DESTINO`) que dicen en qué paso se quedó una caída. Al montar
+    ///   con escritura, `abrir_escritura` las encuentra, y termina el
+    ///   reemplazo (si el destino ya tenía los datos del origen) o lo
+    ///   deshace (si no), de modo que nadie ve el estado intermedio. Lo único
+    ///   que una caída entre los pasos deja es el espacio del destino viejo
+    ///   sin liberar (clústeres sin dueño, que `comprobar` cuenta).
+    pub fn reemplazar(&mut self, origen: &str, destino: &str) -> R<()> {
+        self.modificable()?;
+        let (padre_o, ho) = match self.resolver(origen)? {
+            Objetivo::Raiz => return Err(ErrorFat::NombreInvalido),
+            Objetivo::Entrada { padre, h } => (padre, h),
+        };
+        let (padre_d, hd) = match self.resolver(destino)? {
+            Objetivo::Raiz => return Err(ErrorFat::NombreInvalido),
+            Objetivo::Entrada { padre, h } => (padre, h),
+        };
+        if ho.ranuras.last() == hd.ranuras.last() {
+            return Ok(());
+        }
+        match (ho.es_dir(), hd.es_dir()) {
+            (true, false) => return Err(ErrorFat::NoEsDirectorio),
+            (false, true) => return Err(ErrorFat::EsDirectorio),
+            (true, true) => {
+                let sub = self.dir_de(&hd)?;
+                if !self.listar_dir(sub)?.hallados.is_empty() {
+                    return Err(ErrorFat::DirectorioNoVacio);
+                }
+            }
+            (false, false) => {}
+        }
+        let cluster_o = self.cluster_de(&ho.crudo);
+        if ho.es_dir() && self.esta_dentro(padre_d, cluster_o)? {
+            return Err(ErrorFat::DentroDeSiMismo);
+        }
+        // Todo lo que puede fallar por lo que hay en el volumen, antes de escribir.
+        let cluster_viejo = self.cluster_de(&hd.crudo);
+        let cadena_vieja = self.cadena(cluster_viejo)?;
+        let arriba = if ho.es_dir() && padre_o != padre_d {
+            let s = self.g.sector_de(cluster_o);
+            let mut sector = vec![0u8; self.g.bytes_sector as usize];
+            self.leer_sector(s, &mut sector)?;
+            if &sector[32..43] != b"..         " {
+                return Err(ErrorFat::CadenaRota(cluster_o));
+            }
+            Some((s, sector))
+        } else {
+            None
+        };
+        // La entrada nueva del destino: su nombre y sus banderas de
+        // minúsculas, con los atributos, fechas, clúster y tamaño del origen.
+        let mut nueva = hd.crudo;
+        nueva[11] = ho.crudo[11];
+        nueva[13..32].copy_from_slice(&ho.crudo[13..32]);
+        let pos_o = *ho.ranuras.last().expect("toda entrada tiene su ranura corta");
+        let pos_d = *hd.ranuras.last().expect("toda entrada tiene su ranura corta");
+        if pos_o.sector == pos_d.sector {
+            let mut sector = vec![0u8; self.g.bytes_sector as usize];
+            self.leer_sector(pos_d.sector, &mut sector)?;
+            sector[pos_d.desplazamiento..pos_d.desplazamiento + 32].copy_from_slice(&nueva);
+            for p in ho.ranuras.iter().filter(|p| p.sector == pos_d.sector) {
+                sector[p.desplazamiento] = 0xE5;
+            }
+            self.escribir_sector(pos_d.sector, &sector)?;
+        } else {
+            let resultado = self.reemplazar_en_pasos(&ho, pos_d, nueva);
+            if let Err(e) = resultado {
+                // Un fallo del aparato en medio: se intenta dejar el volumen
+                // como lo dejaría una caída que ya se revisó.
+                let _ = self.recuperar_reemplazos();
+                return Err(e);
+            }
+        }
+        // Lo que sobra no cambia lo que se ve: las ranuras largas del origen
+        // y el espacio del destino viejo.
+        self.borrar_ranuras(&ho)?;
+        for c in cadena_vieja {
+            self.liberar(c)?;
+        }
+        if let Some((s, mut sector)) = arriba {
+            poner_cluster(&mut sector[32..64], self.cluster_de_dir(padre_d));
+            self.escribir_sector(s, &sector)?;
+        }
+        Ok(())
+    }
+
+    /// Los pasos de `reemplazar` cuando las entradas no comparten sector.
+    fn reemplazar_en_pasos(&mut self, ho: &Hallada, pos_d: Pos, nueva: [u8; 32]) -> R<()> {
+        let pos_o = *ho.ranuras.last().expect("toda entrada tiene su ranura corta");
+        let mut origen_marcado = ho.crudo;
+        origen_marcado[12] |= MARCA_ORIGEN;
+        let mut destino_marcado = nueva;
+        destino_marcado[12] |= MARCA_DESTINO;
+        // 1. El origen dice que va a ser reemplazado sobre otro.
+        self.escribir_ranura(pos_o, &origen_marcado)?;
+        self.aparato.vaciar()?;
+        // 2. El destino pasa a tener los datos del origen (aquí hay dos
+        //    entradas para lo mismo, y las marcas dicen cuál es cuál).
+        self.escribir_ranura(pos_d, &destino_marcado)?;
+        self.aparato.vaciar()?;
+        // 3. El origen deja de existir (su entrada corta; las largas sueltas
+        //    no se leen como nada y se borran después).
+        let mut sector = vec![0u8; self.g.bytes_sector as usize];
+        self.leer_sector(pos_o.sector, &mut sector)?;
+        sector[pos_o.desplazamiento] = 0xE5;
+        self.escribir_sector(pos_o.sector, &sector)?;
+        self.aparato.vaciar()?;
+        // 4. El destino sin marca.
+        self.escribir_ranura(pos_d, &nueva)?;
+        Ok(())
+    }
+
+    /// Busca las entradas con marca de un reemplazo a medias en todo el
+    /// volumen y lo termina o lo deshace. Devuelve cuántos arregló.
+    fn recuperar_reemplazos(&mut self) -> R<u32> {
+        let mut vistos: BTreeSet<u32> = BTreeSet::new();
+        let mut pendientes = vec![self.raiz()];
+        let mut origenes: Vec<Hallada> = Vec::new();
+        let mut destinos: Vec<Hallada> = Vec::new();
+        while let Some(d) = pendientes.pop() {
+            let listado = match self.listar_dir(d) {
+                Ok(l) => l,
+                Err(ErrorFat::CadenaRota(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            for h in listado.hallados {
+                if h.crudo[12] & MARCA_ORIGEN != 0 {
+                    origenes.push(h.clone());
+                } else if h.crudo[12] & MARCA_DESTINO != 0 {
+                    destinos.push(h.clone());
+                }
+                if h.es_dir() {
+                    let c = self.cluster_de(&h.crudo);
+                    if self.g.es_cluster(c) && vistos.insert(c) {
+                        pendientes.push(Dir::Cadena(c));
+                    }
+                }
+            }
+        }
+        let mut arregladas = 0;
+        for o in &origenes {
+            let pareja = destinos.iter().position(|d| d.crudo[11] == o.crudo[11] && d.crudo[13..32] == o.crudo[13..32]);
+            match pareja {
+                Some(i) => {
+                    // El destino ya tenía los datos: se termina.
+                    let mut d = destinos.remove(i);
+                    self.borrar_ranuras(o)?;
+                    d.crudo[12] &= !MARCA_DESTINO;
+                    self.escribir_corta(&d)?;
+                }
+                None => {
+                    // El destino no llegó a cambiar: se deshace.
+                    let mut o = o.clone();
+                    o.crudo[12] &= !MARCA_ORIGEN;
+                    self.escribir_corta(&o)?;
+                }
+            }
+            arregladas += 1;
+        }
+        // Un destino sin origen: el origen ya se había borrado.
+        for mut d in destinos {
+            d.crudo[12] &= !MARCA_DESTINO;
+            self.escribir_corta(&d)?;
+            arregladas += 1;
+        }
+        if arregladas > 0 {
+            self.aparato.vaciar()?;
+        }
+        Ok(arregladas)
     }
 
     /// Borra un archivo o un directorio vacío y libera sus clústeres.

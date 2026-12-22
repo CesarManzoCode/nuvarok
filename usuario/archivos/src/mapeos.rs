@@ -179,6 +179,9 @@ impl Servicio {
         let Some(m) = self.mapeos.get_mut(&id) else { return };
         m.por_marcar = true;
         let (vid, nodo) = (m.volumen, m.ubicacion.nodo);
+        // Lo que escribe un mapeo lo escribe quien lo creó: con su credencial
+        // se lleva al formato.
+        let quien = self.conexiones.get(&m.conexion).map(|x| x.credencial);
         let mut buf = vec![0u8; largo as usize];
         // El núcleo dijo que estas páginas están presentes: leerlas no espera.
         if let Err(e) = m.memoria.leer(desplazamiento, &mut buf) {
@@ -188,6 +191,7 @@ impl Servicio {
         let (h, ns) = (self.hora, self.ahora_ns);
         let Some(vol) = self.volumenes.get_mut(&vid) else { return };
         let fs = vol.volumen.como_sistema();
+        self.paginas.escritor = quien;
         for (k, trozo) in buf.chunks(PAGINA).enumerate() {
             let pagina = desplazamiento / PAGINA as u64 + k as u64;
             if let Err(e) = self.paginas.recibir_pagina(vid, fs, nodo, pagina, trozo, h, ns) {

@@ -53,6 +53,13 @@ pub trait AparatoBloques {
     fn solo_lectura(&self) -> bool {
         false
     }
+    /// Un número que identifica el aparato real que hay debajo: dos objetos
+    /// que dan el mismo número (distinto de `None`) son el mismo aparato, y
+    /// quien monta volúmenes no debe montar dos veces lo que hay en él. Los
+    /// aparatos que no pueden saberlo (un disco en memoria) dan `None`.
+    fn identidad(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Comprueba un pedido contra el contrato y devuelve el rango de bytes que

@@ -13,7 +13,18 @@
 //! una línea en `formatos_del_sistema`:
 //!
 //! ```ignore
-//! formato_de_crate!("ext4", ext4),
+//! formato_de_crate!("fat", fat),
+//! ```
+//!
+//! Los formatos que explican por qué no montan o por qué montaron de solo
+//! lectura (D-035) dan, además, cómo montar explicando y cómo sacar la
+//! explicación de un volumen montado; el servicio las entrega completas a
+//! quien montó, sea cual sea el formato:
+//!
+//! ```ignore
+//! formato_de_crate!("ext4", ext4,
+//!     |a, o| ext4::montar_explicado(a, o).map_err(|f| FalloMontaje { error: f.error, motivo: f.motivo }),
+//!     |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())),
 //! ```
 //!
 //! El orden de la lista es el orden en que se prueba `reconocer`; si más de
@@ -21,11 +32,54 @@
 //! montaje con `ArgumentoInvalido` y pide que se nombre el formato.
 
 use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use comun::archivos::{ErrorArchivos, OpcionesMontaje, SistemaArchivos};
 
 use crate::bloques::CacheBloques;
+
+/// Por qué no se pudo montar un volumen, completo (D-035): el error de la
+/// interfaz y el texto con todo lo que el formato sabe del daño o de lo que no
+/// soporta (qué estructura, en qué bloque, qué se esperaba y qué se encontró).
+#[derive(Clone, Debug)]
+pub struct FalloMontaje {
+    pub error: ErrorArchivos,
+    pub motivo: String,
+}
+
+impl FalloMontaje {
+    /// Un fallo de un formato que solo da el error: el motivo es el texto del
+    /// error.
+    pub fn sin_motivo(error: ErrorArchivos) -> FalloMontaje {
+        let motivo = format!("{}", error);
+        FalloMontaje { error, motivo }
+    }
+}
+
+/// Lo que un volumen recién montado dice de sí mismo: por qué está de solo
+/// lectura si se pidió con escritura, y lo que hizo al montar (un diario
+/// reproducido, huérfanos recogidos, reemplazos terminados…).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Explicacion {
+    pub solo_lectura: Option<String>,
+    pub avisos: Vec<String>,
+}
+
+impl Explicacion {
+    pub fn vacia() -> Explicacion {
+        Explicacion::default()
+    }
+
+    pub fn de(solo_lectura: Option<&str>, avisos: &[String]) -> Explicacion {
+        Explicacion { solo_lectura: solo_lectura.map(String::from), avisos: avisos.to_vec() }
+    }
+
+    pub fn es_vacia(&self) -> bool {
+        self.solo_lectura.is_none() && self.avisos.is_empty()
+    }
+}
 
 /// Un volumen montado, sin saber de qué formato es.
 pub trait VolumenMontado {
@@ -34,6 +88,11 @@ pub trait VolumenMontado {
 
     /// Nombre del formato.
     fn formato(&self) -> &'static str;
+
+    /// Lo que el volumen dice de su montaje (ver [`Explicacion`]).
+    fn explicacion(&self) -> Explicacion {
+        Explicacion::vacia()
+    }
 
     /// Desmonta: la barrera final del formato (`en_aparato`) y suelta el
     /// aparato. El servicio hace antes `vaciar` y cierra la caché de bloques.
@@ -47,7 +106,7 @@ pub struct Formato {
     /// Dice, leyendo solamente, si el aparato tiene este formato.
     pub reconocer: fn(&mut CacheBloques) -> bool,
     /// Monta el aparato (la caché de bloques) con las opciones dadas.
-    pub montar: fn(CacheBloques, OpcionesMontaje) -> Result<Box<dyn VolumenMontado>, ErrorArchivos>,
+    pub montar: fn(CacheBloques, OpcionesMontaje) -> Result<Box<dyn VolumenMontado>, FalloMontaje>,
 }
 
 /// Un volumen de un formato concreto `V`, con la manera de desmontarlo.
@@ -57,16 +116,23 @@ pub struct Envoltura<V: SistemaArchivos> {
     /// Desmonta el volumen y devuelve el aparato (`Volumen::en_aparato`);
     /// `None` para los que no tienen aparato (el sistema en memoria).
     fin: Option<fn(V) -> CacheBloques>,
+    /// Saca del volumen lo que dice de su montaje.
+    explicar: fn(&V) -> Explicacion,
 }
 
 impl<V: SistemaArchivos> Envoltura<V> {
-    pub fn nuevo(nombre: &'static str, volumen: V, fin: fn(V) -> CacheBloques) -> Envoltura<V> {
-        Envoltura { volumen, nombre, fin: Some(fin) }
+    pub fn nuevo(
+        nombre: &'static str,
+        volumen: V,
+        fin: fn(V) -> CacheBloques,
+        explicar: fn(&V) -> Explicacion,
+    ) -> Envoltura<V> {
+        Envoltura { volumen, nombre, fin: Some(fin), explicar }
     }
 
     /// Un volumen que no tiene aparato debajo.
     pub fn sin_aparato(nombre: &'static str, volumen: V) -> Envoltura<V> {
-        Envoltura { volumen, nombre, fin: None }
+        Envoltura { volumen, nombre, fin: None, explicar: |_| Explicacion::vacia() }
     }
 }
 
@@ -77,6 +143,10 @@ impl<V: SistemaArchivos> VolumenMontado for Envoltura<V> {
 
     fn formato(&self) -> &'static str {
         self.nombre
+    }
+
+    fn explicacion(&self) -> Explicacion {
+        (self.explicar)(&self.volumen)
     }
 
     fn desmontar(self: Box<Self>) {
@@ -92,24 +162,71 @@ impl<V: SistemaArchivos> VolumenMontado for Envoltura<V> {
 
 /// Anota un formato que vive en el crate `$crate_` (con `reconocer`, `montar`
 /// y `Volumen::en_aparato` según el contrato de `comun::archivos`).
+///
+/// Con solo el nombre y el crate, el motivo de un fallo es el texto del error
+/// y el volumen no dice nada de su montaje. Con dos cierres más, el formato
+/// monta explicando (`|aparato, opciones| -> Result<Volumen, FalloMontaje>`)
+/// y saca la explicación de su volumen (`|volumen| -> Explicacion`).
 #[macro_export]
 macro_rules! formato_de_crate {
     ($nombre:expr, $crate_:ident) => {
+        $crate::formato_de_crate!(
+            $nombre,
+            $crate_,
+            |aparato, opciones| $crate_::montar(aparato, opciones).map_err($crate::formatos::FalloMontaje::sin_motivo),
+            |_volumen| $crate::formatos::Explicacion::vacia()
+        )
+    };
+    ($nombre:expr, $crate_:ident, $montar:expr, $explicar:expr) => {
         $crate::formatos::Formato {
             nombre: $nombre,
             reconocer: |aparato| $crate_::reconocer(aparato),
             montar: |aparato, opciones| {
-                let volumen = $crate_::montar(aparato, opciones)?;
-                Ok(::alloc::boxed::Box::new($crate::formatos::Envoltura::nuevo($nombre, volumen, |v| v.en_aparato()))
-                    as ::alloc::boxed::Box<dyn $crate::formatos::VolumenMontado>)
+                let volumen = ($montar)(aparato, opciones)?;
+                Ok(::alloc::boxed::Box::new($crate::formatos::Envoltura::nuevo(
+                    $nombre,
+                    volumen,
+                    |v| v.en_aparato(),
+                    $explicar,
+                )) as ::alloc::boxed::Box<dyn $crate::formatos::VolumenMontado>)
             },
         }
     };
 }
 
 /// Los formatos que el servicio sabe montar, en el orden en que se prueban.
+/// Todos explican su montaje: por qué no montaron (D-035) y por qué quedaron de
+/// solo lectura.
 pub fn formatos_del_sistema() -> Vec<Formato> {
-    alloc::vec![formato_de_crate!("fat", fat)]
+    alloc::vec![
+        formato_de_crate!(
+            "fat",
+            fat,
+            |aparato, opciones| fat::montar(aparato, opciones).map_err(FalloMontaje::sin_motivo),
+            |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
+        ),
+        formato_de_crate!(
+            "ext4",
+            ext4,
+            |aparato, opciones| ext4::montar_explicado(aparato, opciones)
+                .map_err(|f| FalloMontaje { error: f.error, motivo: f.motivo }),
+            |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
+        ),
+        formato_de_crate!(
+            "btrfs",
+            btrfs,
+            |aparato, opciones| btrfs::montar_explicado(aparato, opciones)
+                .map_err(|f| FalloMontaje { error: f.error, motivo: f.motivo }),
+            |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
+        ),
+        formato_de_crate!(
+            "ntfs",
+            ntfs,
+            |aparato, opciones| ntfs::Volumen::montar_detallado(aparato, opciones)
+                .map_err(|f| FalloMontaje { error: f.error, motivo: f.detalle }),
+            |v| Explicacion::de(v.motivo_solo_lectura(), &[])
+        ),
+    ]
 }
 
 /// De la lista, los que reconocen el aparato.

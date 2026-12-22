@@ -36,12 +36,13 @@ use comun::archivos::{Credencial, ErrorArchivos, OpcionesMontaje, Permisos, Tipo
 
 use crate::bloques::{AparatoMemoria, CacheBloques};
 use crate::codec::{Escritor, Lector};
-use crate::estado::{Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Montaje, Propiedad, Salida, Ubicacion, Volumen};
-use crate::formatos::{Envoltura, VolumenMontado, reconocer_entre};
+use crate::estado::{ClaveVolumen, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Montaje, Propiedad, Salida, Ubicacion, Volumen};
+use crate::formatos::{Envoltura, Explicacion, Formato, VolumenMontado, reconocer_entre};
 use crate::memfs::MemFs;
 use crate::paginas::IdVolumen;
 use crate::protocolo::{
-    Peticion, bandera_montaje, conexion, desmontar, escribir_info_montaje, leer_credencial, montar, origen,
+    Peticion, ResultadoMontaje, bandera_montaje, conexion, desmontar, escribir_info_montaje, escribir_resultado_montaje,
+    leer_credencial, montar, origen,
 };
 use crate::servicio::Servicio;
 
@@ -58,9 +59,15 @@ impl Servicio {
         let mut volumen = volumen;
         let caps = volumen.como_sistema().capacidades();
         let formato = volumen.formato();
+        // Con qué se reconocerá que otro montaje es de este mismo volumen.
+        let clave = if cache.is_some() {
+            volumen.como_sistema().info_volumen().ok().and_then(|i| ClaveVolumen::de(&i))
+        } else {
+            None
+        };
         self.volumenes.insert(
             id,
-            Volumen { id, volumen, formato, caps, cache, usos: 0, abiertos: Default::default(), origen },
+            Volumen { id, volumen, formato, caps, cache, usos: 0, abiertos: Default::default(), origen, clave },
         );
         self.est.volumenes += 1;
         id
@@ -425,6 +432,7 @@ impl Servicio {
             },
         };
         let punto_texto = String::from_utf8_lossy(&punto).into_owned();
+        let mut resultado = ResultadoMontaje::default();
         let id = match p.permisos {
             origen::ENLAZADO => {
                 self.contexto = Servicio::texto_ruta(&ruta_origen);
@@ -488,41 +496,141 @@ impl Servicio {
                 let bloques = comun::bloques::AparatoBloques::cantidad_bloques(&cache);
                 let origen_texto = alloc::format!("imagen en memoria de {} bloques de {} bytes", bloques, tamano_bloque);
                 let volumen = self.montar_formato(&formato, &cache, opciones)?;
-                self.montar_volumen(c, volumen, Some(cache), destino, solo, propiedad, punto_texto, origen_texto)?
+                let (id, explicacion) =
+                    self.montar_volumen(c, volumen, Some(cache), destino, solo, propiedad, punto_texto, origen_texto)?;
+                // Por qué quedó de solo lectura, si se pidió con escritura:
+                // lo que diga el formato o, si no, que la imagen no se podía
+                // escribir.
+                let motivo = match explicacion.solo_lectura {
+                    Some(m) => m,
+                    None if !solo_lectura && !escribible => {
+                        String::from("el objeto de memoria de la imagen no tiene derecho de escribir (para escribir hay que copiarlo a una memoria propia)")
+                    }
+                    None => String::new(),
+                };
+                resultado = ResultadoMontaje {
+                    solo_lectura: self.montajes.get(&id).map(|m| m.solo_lectura).unwrap_or(solo),
+                    motivo_solo_lectura: if solo_lectura { String::new() } else { motivo },
+                    avisos: explicacion.avisos,
+                };
+                id
             }
             _ => return Err(biblioteca::Error::ArgumentoInvalido.into()),
         };
-        Ok(Salida::con_a(u64::from(id)))
+        let mut cuerpo = Escritor::nuevo();
+        escribir_resultado_montaje(&mut cuerpo, &resultado);
+        let mut salida = Salida::con_cuerpo(cuerpo.en_bytes());
+        salida.respuesta.a = u64::from(id);
+        Ok(salida)
     }
 
-    /// Reconoce (o usa el nombrado) el formato del aparato y lo monta.
+    /// Reconoce (o usa el nombrado) el formato del aparato y lo monta. Si no
+    /// puede, deja en `motivo_montaje` todo lo que se sabe de por qué (D-035)
+    /// para que llegue a quien montó. Rechaza con `Ocupado` un volumen que ya
+    /// está montado en otro punto.
     pub(crate) fn montar_formato(
         &mut self,
         formato: &str,
         cache: &CacheBloques,
         opciones: OpcionesMontaje,
     ) -> Result<Box<dyn VolumenMontado>, ErrorArchivos> {
+        let conocidos: Vec<&'static str> = self.formatos.iter().map(|f| f.nombre).collect();
         let elegido = if formato.is_empty() {
             let nombres = reconocer_entre(&self.formatos, cache);
             match nombres.len() {
-                0 => return Err(ErrorArchivos::NoSoportado),
+                0 => {
+                    self.motivo_montaje = alloc::format!(
+                        "ningún formato conocido reconoce el volumen (se probaron {:?}); si es de otro formato, este servicio no lo sabe montar",
+                        conocidos
+                    );
+                    return Err(ErrorArchivos::NoSoportado);
+                }
                 1 => nombres[0],
                 _ => {
-                    eprintln!(
-                        "archivos: el volumen lo reconocen varios formatos ({:?}); hay que nombrar el formato al montar",
+                    self.motivo_montaje = alloc::format!(
+                        "el volumen lo reconocen varios formatos ({:?}); hay que nombrar el formato al montar",
                         nombres
                     );
+                    eprintln!("archivos: {}", self.motivo_montaje);
                     return Err(ErrorArchivos::ArgumentoInvalido);
                 }
             }
         } else {
-            self.formatos.iter().find(|f| f.nombre == formato).map(|f| f.nombre).ok_or(ErrorArchivos::NoSoportado)?
+            match self.formatos.iter().find(|f| f.nombre == formato) {
+                Some(f) => f.nombre,
+                None => {
+                    self.motivo_montaje =
+                        alloc::format!("el formato «{}» no está entre los que este servicio sabe montar ({:?})", formato, conocidos);
+                    return Err(ErrorArchivos::NoSoportado);
+                }
+            }
         };
         let f = *self.formatos.iter().find(|f| f.nombre == elegido).ok_or(ErrorArchivos::NoSoportado)?;
-        (f.montar)(cache.clone(), opciones)
+        self.comprobar_no_montado(&f, cache)?;
+        match (f.montar)(cache.clone(), opciones) {
+            Ok(v) => Ok(v),
+            Err(fallo) => {
+                self.motivo_montaje = fallo.motivo;
+                Err(fallo.error)
+            }
+        }
     }
 
-    /// Pone un volumen recién montado en el árbol de nombres.
+    /// Rechaza con `Ocupado` (y el texto de dónde está) montar un volumen que
+    /// ya está montado: dos montajes del mismo volumen escribirían cada uno por
+    /// su lado y lo dañarían. Se reconoce por el mismo aparato (la identidad
+    /// que da `AparatoBloques::identidad`) o por el identificador del volumen
+    /// (`InfoVolumen::identificador`), que se lee montando el aparato de solo
+    /// lectura (sin escribir nada) y solo si hay otro volumen del mismo formato
+    /// montado. Para ver un volumen en otro punto está el montaje enlazado.
+    fn comprobar_no_montado(&mut self, f: &Formato, cache: &CacheBloques) -> Result<(), ErrorArchivos> {
+        let identidad = comun::bloques::AparatoBloques::identidad(cache);
+        let mismo_aparato = identidad.and_then(|i| {
+            self.volumenes.values().find(|v| v.cache.as_ref().and_then(|c| comun::bloques::AparatoBloques::identidad(c)) == Some(i)).map(|v| v.id)
+        });
+        let mismo = match mismo_aparato {
+            Some(id) => Some((id, alloc::format!("es el mismo aparato (identidad {:#x})", identidad.unwrap_or(0)))),
+            None => {
+                let hay_del_formato = self.volumenes.values().any(|v| v.formato == f.nombre && v.clave.is_some());
+                if !hay_del_formato {
+                    None
+                } else {
+                    let sonda = (f.montar)(cache.clone(), OpcionesMontaje::SOLO_LECTURA);
+                    match sonda {
+                        Ok(mut s) => {
+                            let clave = s.como_sistema().info_volumen().ok().and_then(|i| ClaveVolumen::de(&i));
+                            s.desmontar();
+                            clave.and_then(|k| {
+                                self.volumenes
+                                    .values()
+                                    .find(|v| v.clave == Some(k))
+                                    .map(|v| (v.id, alloc::format!("tiene el mismo identificador de volumen ({:02x?})", k.identificador)))
+                            })
+                        }
+                        // Si ni de solo lectura monta, el montaje de verdad
+                        // dirá por qué.
+                        Err(_) => None,
+                    }
+                }
+            }
+        };
+        let Some((id, por_que)) = mismo else { return Ok(()) };
+        let punto = self
+            .montajes
+            .values()
+            .filter(|m| m.volumen == id && !m.enlazado)
+            .map(|m| m.punto.clone())
+            .next()
+            .unwrap_or_default();
+        self.motivo_montaje = alloc::format!(
+            "el volumen ya está montado (volumen {}, en «{}»): {}; montarlo dos veces haría que cada montaje escribiera por su lado y lo dañaría; para verlo en otro punto, móntelo enlazado",
+            id, punto, por_que
+        );
+        Err(ErrorArchivos::Ocupado)
+    }
+
+    /// Pone un volumen recién montado en el árbol de nombres. Devuelve el
+    /// montaje y lo que el volumen dice de su montaje.
     fn montar_volumen(
         &mut self,
         c: &Ctx,
@@ -533,18 +641,23 @@ impl Servicio {
         propiedad: Propiedad,
         punto: String,
         origen: String,
-    ) -> Result<IdMontaje, Fallo> {
+    ) -> Result<(IdMontaje, Explicacion), Fallo> {
         let mut volumen = volumen;
         let raiz = volumen.como_sistema().raiz();
         let ro = solo_lectura || volumen.como_sistema().solo_lectura();
+        let explicacion = volumen.explicacion();
         let vid = self.agregar_volumen(volumen, cache, origen.clone());
-        Ok(self.agregar_montaje(c.espacio, vid, raiz, Some(destino), ro, false, propiedad, punto, origen))
+        let id = self.agregar_montaje(c.espacio, vid, raiz, Some(destino), ro, false, propiedad, punto, origen);
+        Ok((id, explicacion))
     }
 
     /// Monta un aparato de bloques que entrega quien integra el servicio
     /// (por ejemplo, un cliente del servicio `disco`) en `punto`. Lo usa un
     /// programa que corre `servir` con sus propios aparatos; el servicio por
-    /// su cuenta nunca toca el servicio `disco`.
+    /// su cuenta nunca toca el servicio `disco`. Lo que el formato dice de su
+    /// montaje (por qué quedó de solo lectura, lo que hizo al montar) se
+    /// escribe en el diario del servicio; `montar_aparato_explicado` lo
+    /// entrega a quien llama.
     pub fn montar_aparato(
         &mut self,
         aparato: Box<dyn comun::bloques::AparatoBloques>,
@@ -554,7 +667,30 @@ impl Servicio {
         propiedad: Propiedad,
         descripcion: &str,
     ) -> Result<IdMontaje, Fallo> {
+        let (id, explicacion) = self.montar_aparato_explicado(aparato, formato, punto, opciones, propiedad, descripcion)?;
+        if let Some(m) = &explicacion.solo_lectura {
+            eprintln!("archivos: «{}» montado de solo lectura: {}", String::from_utf8_lossy(punto), m);
+        }
+        for a in &explicacion.avisos {
+            eprintln!("archivos: «{}»: {}", String::from_utf8_lossy(punto), a);
+        }
+        Ok(id)
+    }
+
+    /// Como `montar_aparato`, y devuelve también lo que el formato dice de su
+    /// montaje. Si no monta, el texto completo de por qué queda en
+    /// `Servicio::ultimo_motivo_de_montaje`.
+    pub fn montar_aparato_explicado(
+        &mut self,
+        aparato: Box<dyn comun::bloques::AparatoBloques>,
+        formato: &str,
+        punto: &[u8],
+        opciones: OpcionesMontaje,
+        propiedad: Propiedad,
+        descripcion: &str,
+    ) -> Result<(IdMontaje, Explicacion), Fallo> {
         let c = self.contexto_dueno()?;
+        self.motivo_montaje.clear();
         let destino = self.resolver(&c, None, punto, true)?;
         if self.atributos_en(destino)?.tipo != TipoNodo::Directorio {
             return Err(ErrorArchivos::NoEsDirectorio.into());
@@ -571,6 +707,12 @@ impl Servicio {
             String::from_utf8_lossy(punto).into_owned(),
             String::from(descripcion),
         )
+    }
+
+    /// Por qué no pudo montar el último montaje que falló, completo (D-035);
+    /// vacío si no hubo un fallo con motivo.
+    pub fn ultimo_motivo_de_montaje(&self) -> &str {
+        &self.motivo_montaje
     }
 
     pub(crate) fn op_desmontar(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {

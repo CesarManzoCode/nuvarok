@@ -28,8 +28,11 @@ name = "archivos"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "btrfs",
  "comun",
+ "ext4",
  "fat",
+ "ntfs",
 ]
 
 [[package]]

@@ -83,6 +83,35 @@ pub struct Volumen {
     pub usos: u32,
     pub abiertos: BTreeMap<Nodo, Abiertos>,
     pub origen: String,
+    /// El tramo de disco en el que vive, si vive en uno.
+    pub tramo: Option<crate::discos::Tramo>,
+    /// Con qué se reconoce que es el mismo volumen que otro (ver
+    /// `ClaveVolumen`); `None` si no se pudo saber.
+    pub clave: Option<ClaveVolumen>,
+}
+
+/// Lo que identifica a un volumen montado, para no montar dos veces el mismo:
+/// el identificador que da `info_volumen` (UUID, número de serie), con el
+/// formato y el tamaño para que dos volúmenes de formatos distintos no se
+/// confundan por un número de serie parecido. Un identificador en ceros no
+/// identifica nada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaveVolumen {
+    pub formato: &'static str,
+    pub identificador: [u8; 16],
+    pub bloques: u64,
+}
+
+impl ClaveVolumen {
+    /// La clave de un volumen según su información; `None` si no tiene
+    /// identificador.
+    pub fn de(info: &comun::archivos::InfoVolumen) -> Option<ClaveVolumen> {
+        let identificador = info.identificador?;
+        if identificador.iter().all(|&b| b == 0) {
+            return None;
+        }
+        Some(ClaveVolumen { formato: info.formato, identificador, bloques: info.bloques_totales })
+    }
 }
 
 /// Un montaje.

@@ -716,6 +716,12 @@ impl AparatoBloques for Bloques<'_> {
         self.cliente.vaciar(self.objetivo.disco).map_err(a_error_bloques)
     }
 
+    fn identidad(&self) -> Option<u64> {
+        // El disco y la partición (si es una) de que habla este aparato: dos
+        // conexiones al mismo disco dan la misma identidad.
+        Some(u64::from(self.objetivo.disco) << 32 | u64::from(self.objetivo.particion.map_or(0, |p| p + 1)))
+    }
+
     fn solo_lectura(&self) -> bool {
         self.cliente.solo_lectura
     }
