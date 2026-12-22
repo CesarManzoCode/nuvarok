@@ -208,6 +208,8 @@ pub fn reenvio4(p: &Prueba, detalle: &mut Vec<String>) -> R {
 
     // Lo que volvería por la misma interfaz se descarta.
     let descartados = r(p.cliente.reenvio(), "red: REENVIO")?.descartados4;
+    a.vaciar();
+    b.vaciar();
     let (paquete, _) = udp4(IP_PAR, IP_H4A_MISMA, 5, false, b"mismo lado");
     entrar4(a, MAC_PAR, MAC_PROPIA, &paquete)?;
     let salieron = tramas_ip4(a, 600) + tramas_ip4(&b, 100);
@@ -223,6 +225,8 @@ pub fn reenvio4(p: &Prueba, detalle: &mut Vec<String>) -> R {
     exigir(sin_derechos(otra.fijar_reenvio(true, true)), || "otra conexión pudo fijar el reenvío".into())?;
     exigir(r(otra.reenvio(), "red: REENVIO (otra conexión)")?.ipv4 == 1, || "otra conexión no pudo leer el reenvío".into())?;
     r(p.cliente.fijar_reenvio(false, false), "red: REENVIO (apagar)")?;
+    a.vaciar();
+    b.vaciar();
     let (paquete, _) = udp4(IP_PAR, IP_H4, 5, false, b"otra vez apagado");
     entrar4(a, MAC_PAR, MAC_PROPIA, &paquete)?;
     exigir(tramas_ip4(&b, 700) == 0, || "apagado otra vez, el paquete siguió saliendo".into())?;
@@ -320,6 +324,7 @@ pub fn reenvio6(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut Vec<Str
 
     // Por la misma interfaz se descarta.
     let descartados = r(p.cliente.reenvio(), "red: REENVIO")?.descartados6;
+    e.par.vaciar();
     let udp_misma = construir_udp6(&REMOTO6, &AUSENTE6, 5000, 6000, b"mismo lado");
     e.par.enviar(&trama6(MAC_ROUTER6, e.mac, &REMOTO6, &AUSENTE6, 7, proto6::UDP, &udp_misma))?;
     let salieron = e.par.reunir(700, |_| false).iter().filter_map(|t| icmp6_visto(t)).filter(|m| m.v.destino == REMOTO6 || objetivo_nd(&m.carga) == Some(AUSENTE6)).count();
@@ -333,6 +338,7 @@ pub fn reenvio6(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut Vec<Str
     let otra = r(p.cliente.conectar(), "red: CONECTAR")?;
     exigir(sin_derechos(otra.fijar_reenvio(true, true)), || "otra conexión pudo fijar el reenvío".into())?;
     r(p.cliente.fijar_reenvio(false, false), "red: REENVIO (apagar)")?;
+    b.vaciar();
     entrar6(e, 7, &REMOTO6, b"otra vez apagado")?;
     exigir(!b.reunir(900, |_| false).iter().any(|t| vio_h6(t)), || "apagado otra vez, el paquete de IPv6 siguió saliendo".into())?;
     Ok(dice(

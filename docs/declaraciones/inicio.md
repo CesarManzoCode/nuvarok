@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085]
+errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -384,7 +384,11 @@ por el código de salida del hijo.
   el **IPv6** completo ([I-038](../investigacion/externa/I-038.md)): `::1`, una
   interfaz externa que hace de router, de vecinos, de servidor DNS y de servidor
   DHCPv6 (DAD, MLDv2, SLAAC, vecinos, ping, fragmentos y extensiones, UDP y TCP,
-  DNS con caché compartida, dirección fija, enlace que cae y vuelve, DHCPv6) y,
+  DNS con caché compartida, dirección fija, enlace que cae y vuelve, DHCPv6 con
+  confirmación rápida, prefijo delegado, dominios y `RELEASE` con reintentos, lista de
+  búsqueda de dominios con DNSSL y DHCP, el **reenvío** de IPv4 y de IPv6 entre dos
+  interfaces simuladas y el **secreto** de las direcciones estables de IPv6; el
+  reenvío y el secreto se piden con la conexión con la que arrancó el servicio) y,
   con enlace en la Ethernet, SLAAC y ping a la puerta de enlace IPv6 de la red
   real (sin enlace o sin router que anuncie IPv6, se muestra como no
   soportado; el `DETALLE` del bucle se comprueba por [E-085](../errores/E-085.md)); comprueba que el servicio está
