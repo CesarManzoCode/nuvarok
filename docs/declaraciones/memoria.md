@@ -425,7 +425,8 @@ ese programa ([D-021](../decisiones/D-021.md)). Investigación:
   mirada. No salen: las bloqueadas, las fijadas, las contiguas y físicas, las
   pilas sombra, ni la memoria que creó o tiene mapeada un proceso excluido. Un
   proceso crítico para la memoria (atiende un paginador o un respaldo) está
-  siempre excluido. Una página que dos memorias comparten por copia al
+  siempre excluido; lo que se le estaba guardando al quedar excluido no llega a
+  salir. Una página que dos memorias comparten por copia al
   escribir se queda mientras la compartan.
 - **Guardar:** la entrada pasa a guardándose, la página sale de todas las
   tablas con el TLB vaciado y se publica `GUARDAR`. El marco se libera solo
@@ -452,7 +453,9 @@ ese programa ([D-021](../decisiones/D-021.md)). Investigación:
   límite es suyo, y espera (`Paciencia`) mientras algún guardado avance: 10 s
   sin avance, 2 s si no hay nada que sacar, 60 s en total. Después falla como
   sin respaldo. Un proceso excluido espera 500 ms sin avance y después usa la
-  reserva de emergencia; uno crítico la usa enseguida.
+  reserva de emergencia; uno crítico la usa enseguida. Durante una pausa los
+  demás siguen intentando (hasta 600 intentos de 100 ms): nada sale, pero la
+  pausa termina.
 - **Equilibrio** (hilo de `presion.rs`): bajo `empezar_milesimas` de memoria
   libre saca hasta `parar_milesimas`, contando lo que ya se está guardando, y
   reparte entre anónimas y limpias de paginadas según `preferencia_anonimas`.
@@ -473,7 +476,11 @@ ese programa ([D-021](../decisiones/D-021.md)). Investigación:
   no se guarda ni se suelta ninguna ranura; las cargas siguen.
 - **Límites conocidos:** un vaciado de TLB por página que sale; expulsar por
   proceso solo ve la memoria que tiene mapeada; al traer una página que un clon
-  comparte, cada uno recibe su propia copia.
+  comparte, cada uno recibe su propia copia. El núcleo no puede impedir que un
+  programa del que depende el respaldo (el que lo atiende o el del disco) espere
+  una página guardada de otro, al fijar, mapear y tocar o copiar una memoria
+  ajena: ese hilo queda esperando, así que los pedidos del respaldo los tiene que
+  poder atender otro.
 
 ### Orden de candados de la segunda mitad
 `Zona::regiones` (cerrojo) → cerrojo del objeto (un clon antes que su raíz
@@ -495,8 +502,9 @@ otros objetos vivos.
   páginas, regiones); las operaciones largas llaman a
   `tareas::planificador::punto_de_preferencia()`.
 - Un marco en las listas de recuperación tiene como `dueno` un objeto vivo que
-  lo tiene; el objeto lo saca de las listas antes de soltarlo, y la
-  recuperación lee el dueño con el candado de las listas tomado.
+  lo tiene (todo marco con una sola referencia y sin `COPIAR` ya fue adoptado,
+  también los que se copian al clonar); el objeto lo saca de las listas antes de
+  soltarlo, y la recuperación lee el dueño con el candado de las listas tomado.
 - Un espacio se destruye sin ninguna CPU en su máscara; primero limpia las
   tablas de sus tramos y después suelta las regiones.
 
