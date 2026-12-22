@@ -34,6 +34,7 @@
 //! informa qué bloque del registro, la secuencia y las sumas esperada y
 //! hallada, y no se escribe nada sobre el volumen (D-035).
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -60,6 +61,9 @@ pub(crate) const INC_CSUM_V3: u32 = 0x10;
 pub(crate) const INC_COMMIT_RAPIDO: u32 = 0x20;
 const INC_CONOCIDAS: u32 = INC_REVOCAR | INC_64BITS | INC_ASINCRONO | INC_CSUM_V2 | INC_CSUM_V3 | INC_COMMIT_RAPIDO;
 
+/// Bloques de confirmaciones rápidas si el superbloque del diario no dice cuántos.
+const BLOQUES_RAPIDOS_POR_OMISION: u32 = 256;
+
 const ETIQ_ESCAPADO: u32 = 1;
 const ETIQ_MISMO_UUID: u32 = 2;
 const ETIQ_BORRADO: u32 = 4;
@@ -67,7 +71,7 @@ const ETIQ_ULTIMA: u32 = 8;
 
 /// Tope de memoria para reproducir un diario solo en memoria (montaje de solo
 /// lectura con el diario pendiente).
-const TOPE_SUPERPOSICION: usize = 96 << 20;
+pub(crate) const TOPE_SUPERPOSICION: usize = 96 << 20;
 
 /// Estado del diario de un volumen montado.
 pub(crate) struct Diario {
@@ -90,7 +94,16 @@ pub(crate) struct Diario {
     pub uuid: [u8; 16],
     pub semilla: u32,
     pub sb: Vec<u8>,
+    /// Bloques al final del diario reservados a las confirmaciones rápidas.
     pub bloques_rapidos: u32,
+    /// El diario está en otro aparato (las direcciones son bloques de ese aparato).
+    pub externo: bool,
+    /// Hay un commit rápido por reproducir: la secuencia que sus etiquetas
+    /// tienen que traer (la primera que el registro normal no cubre).
+    pub fc_tid: Option<u32>,
+    /// Con un commit rápido por reproducir, el superbloque del diario sigue
+    /// como estaba hasta que esa reproducción quede confirmada.
+    pub sb_retenido: bool,
     /// El superbloque del diario en el disco no dice lo que esta pieza ya sabe
     /// (se vació o se reinició): hay que reescribirlo antes de escribir.
     pub sb_pendiente: bool,
@@ -132,6 +145,15 @@ impl Diario {
 
     fn usable(&self) -> u32 {
         self.largo.saturating_sub(self.bloques_rapidos)
+    }
+
+    /// El área de commits rápidos: primer bloque del diario y cuántos tiene.
+    /// Va al final del diario, después de un bloque que nadie usa.
+    pub(crate) fn area_rapida(&self) -> Option<(u32, u32)> {
+        if self.bloques_rapidos < 2 || self.bloques_rapidos >= self.largo {
+            return None;
+        }
+        Some((self.largo - self.bloques_rapidos + 1, self.bloques_rapidos - 1))
     }
 }
 
@@ -177,6 +199,75 @@ impl<B: AparatoBloques> Volumen<B> {
         };
         let mut b0 = vec![0u8; self.tb];
         self.io_leer(fis0, &mut b0)?;
+        self.diario_desde_sb(b0, fis0, bloques, mapa, false)
+    }
+
+    /// Abre el diario que está en otro aparato (el que se entregó al montar):
+    /// comprueba que sea el de este volumen, lee su superbloque y arma el
+    /// mapa. No escribe.
+    pub(crate) fn abrir_diario_externo(&mut self) -> R<Diario> {
+        let tb = self.tb;
+        if self.diario_dev.is_none() {
+            return Err(ErrorArchivos::NoSoportado);
+        }
+        // El aparato de un diario externo empieza con un superbloque ext4 propio
+        // (a 1024 bytes) y le sigue el superbloque del diario.
+        let sb_bloque = (1024 / tb) as u64;
+        let sb_desp = 1024 % tb;
+        let total = self.diario_dev.as_ref().map(|j| j.cantidad_bloques()).unwrap_or(0);
+        let td = self.tb_diario as u64;
+        let bloques_aparato = total * td / tb as u64;
+        if bloques_aparato < sb_bloque + 2 {
+            return Err(self.dano("el aparato del diario es demasiado chico", sb_bloque, sb_bloque + 2, bloques_aparato));
+        }
+        let mut b = vec![0u8; tb];
+        self.io_leer_diario(sb_bloque, &mut b)?;
+        let esb = b[sb_desp..sb_desp + 1024].to_vec();
+        if l16(&esb, sb::MAGIA) != MAGIA {
+            return Err(self.dano("firma del superbloque del aparato del diario", sb_bloque, MAGIA as u64, l16(&esb, sb::MAGIA) as u64));
+        }
+        if l32(&esb, sb::INCOMPAT) & INCOMPAT_DIARIO_APARATO == 0 {
+            return Err(self.dano_texto(
+                "el aparato entregado no es un aparato de diario",
+                sb_bloque,
+                String::from("su superbloque no trae la característica journal_dev"),
+            ));
+        }
+        let uuid_diario = &self.sb[sb::DIARIO_UUID..sb::DIARIO_UUID + 16];
+        if esb[sb::UUID..sb::UUID + 16] != *uuid_diario {
+            return Err(self.dano_texto(
+                "el aparato del diario no es el de este volumen",
+                sb_bloque,
+                String::from("el UUID del aparato no coincide con el que el volumen guarda para su diario"),
+            ));
+        }
+        let bsb = sb_bloque + 1;
+        let mut b0 = vec![0u8; tb];
+        self.io_leer_diario(bsb, &mut b0)?;
+        // Este volumen tiene que figurar entre los usuarios del diario.
+        let usuarios = b32(&b0, 0x40) as usize;
+        if usuarios > 0 {
+            let mi_uuid = self.sb[sb::UUID..sb::UUID + 16].to_vec();
+            let figura = (0..usuarios.min(48)).any(|k| b0[0x100 + 16 * k..0x110 + 16 * k] == mi_uuid[..]);
+            if !figura {
+                return Err(self.dano_texto(
+                    "el volumen no figura entre los usuarios del diario",
+                    bsb,
+                    String::from("el UUID del volumen no está en la lista de usuarios del superbloque del diario"),
+                ));
+            }
+        }
+        let largo = b32(&b0, 0x10) as u64;
+        if largo > bloques_aparato {
+            return Err(self.dano("largo del diario contra el aparato", bsb, bloques_aparato, largo));
+        }
+        // Los bloques del registro se direccionan como bloques del aparato; el
+        // superbloque del diario está en `bsb`, que figura como su bloque 0.
+        let mapa = vec![(0u32, bsb, 1u32), (1u32, 1u64, largo.saturating_sub(1) as u32)];
+        self.diario_desde_sb(b0, bsb, largo, mapa, true)
+    }
+
+    fn diario_desde_sb(&mut self, b0: Vec<u8>, fis0: u64, bloques: u64, mapa: Vec<(u32, u64, u32)>, externo: bool) -> R<Diario> {
         if b32(&b0, 0) != MAGIA_DIARIO {
             return Err(self.dano("firma del diario", fis0, MAGIA_DIARIO as u64, b32(&b0, 0) as u64));
         }
@@ -228,7 +319,12 @@ impl<B: AparatoBloques> Volumen<B> {
                 return Err(self.dano("suma del superbloque del diario", fis0, calc as u64, guardada as u64));
             }
         }
-        let bloques_rapidos = if incompat & INC_COMMIT_RAPIDO != 0 { b32(&b0, 0x54) } else { 0 };
+        let bloques_rapidos = if incompat & INC_COMMIT_RAPIDO != 0 {
+            let n = b32(&b0, 0x54);
+            if n == 0 { BLOQUES_RAPIDOS_POR_OMISION } else { n }
+        } else {
+            0
+        };
         Ok(Diario {
             mapa,
             largo,
@@ -244,19 +340,24 @@ impl<B: AparatoBloques> Volumen<B> {
             semilla,
             sb: b0,
             bloques_rapidos,
+            externo,
+            fc_tid: None,
+            sb_retenido: false,
             sb_pendiente: false,
         })
     }
 
-    fn leer_bloque_diario(&mut self, d: &Diario, b: u32, destino: &mut [u8]) -> R<()> {
+    pub(crate) fn leer_bloque_diario(&mut self, d: &Diario, b: u32, destino: &mut [u8]) -> R<()> {
         match d.fisico(b) {
+            Some(p) if d.externo => self.io_leer_diario(p, destino),
             Some(p) => self.io_leer(p, destino),
             None => Err(self.dano("bloque del diario sin asignar", b as u64, 0, 0)),
         }
     }
 
-    fn escribir_bloque_diario(&mut self, d: &Diario, b: u32, origen: &[u8]) -> R<()> {
+    pub(crate) fn escribir_bloque_diario(&mut self, d: &Diario, b: u32, origen: &[u8]) -> R<()> {
         match d.fisico(b) {
+            Some(p) if d.externo => self.io_escribir_diario(p, origen),
             Some(p) => self.io_escribir(p, origen),
             None => Err(self.dano("bloque del diario sin asignar", b as u64, 0, 0)),
         }
@@ -479,11 +580,6 @@ impl<B: AparatoBloques> Volumen<B> {
             d.cabeza = d.primero;
             return Ok(0);
         }
-        if d.incompat & INC_COMMIT_RAPIDO != 0 {
-            // Los commits rápidos tienen su propia reproducción en el sistema
-            // de archivos, que esta pieza no tiene.
-            return Err(ErrorArchivos::NoSoportado);
-        }
         let mut info = Info { fin_transaccion: d.secuencia, revocados: BTreeMap::new() };
         self.pasar(d, Pase::Explorar, &mut info)?;
         self.pasar(d, Pase::Revocar, &mut info)?;
@@ -496,6 +592,15 @@ impl<B: AparatoBloques> Volumen<B> {
         // Reiniciar el registro en la transacción siguiente: invalida cualquier
         // confirmación vieja que quedara en él.
         d.secuencia = info.fin_transaccion.wrapping_add(1);
+        if d.incompat & INC_COMMIT_RAPIDO != 0 && d.area_rapida().is_some() {
+            // El commit rápido que siga a la última transacción se reproduce
+            // después, cuando el volumen ya está armado (ver `rapido.rs`). Lo
+            // que esa reproducción confirme lleva la misma secuencia que el
+            // commit rápido: si la luz se corta antes de que quede confirmado,
+            // el commit rápido sigue valiendo en el próximo montaje.
+            d.fc_tid = Some(info.fin_transaccion);
+            d.secuencia = info.fin_transaccion;
+        }
         d.inicio = 0;
         d.cabeza = d.primero;
         d.sb_pendiente = true;
@@ -547,9 +652,16 @@ impl<B: AparatoBloques> Volumen<B> {
         if cambio {
             d.inicio = 0;
             d.cabeza = d.primero;
-            self.escribir_sb_diario(d)?;
-            self.io_vaciar()?;
-            d.sb_pendiente = false;
+            if d.fc_tid.is_some() {
+                // Hay un commit rápido por reproducir: el superbloque del
+                // diario se escribe junto con esa reproducción, para que un
+                // corte de luz no la pierda.
+                d.sb_retenido = true;
+            } else {
+                self.escribir_sb_diario(d)?;
+                self.io_vaciar()?;
+                d.sb_pendiente = false;
+            }
         }
         Ok(())
     }
@@ -561,7 +673,7 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Confirma la transacción en curso: todo lo sucio queda en el medio (por
     /// el diario si lo hay).
     pub(crate) fn confirmar(&mut self) -> R<()> {
-        if self.solo_lectura {
+        if self.solo_lectura || self.solo_memoria {
             return Ok(());
         }
         if self.abortado {

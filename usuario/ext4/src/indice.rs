@@ -586,4 +586,181 @@ impl<B: AparatoBloques> Volumen<B> {
         self.dir_guardar(dir, pb0, raiz, ClaseBloque::Raiz);
         Ok(())
     }
+
+    // -----------------------------------------------------------------------
+    // Compactar
+    // -----------------------------------------------------------------------
+
+    /// Una hoja del índice acaba de quedar sin entradas: cuenta el hecho y, si
+    /// ya vale la pena, compacta el directorio.
+    pub(crate) fn dx_hoja_vaciada(&mut self, dir: &mut Inodo) -> R<()> {
+        let nb = self.dir_bloques(dir);
+        if self.dir_vacios.0 == dir.num {
+            self.dir_vacios.1 += 1;
+        } else {
+            self.dir_vacios = (dir.num, 1);
+        }
+        if nb <= 4 || self.dir_vacios.1 as u64 * 2 >= nb {
+            if self.dx_compactar(dir)? {
+                self.dir_vacios = (0, 0);
+            } else {
+                // No alcanzó: se vuelve a mirar cuando haya el doble de hojas vacías.
+                self.dir_vacios.1 = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// Rearma el índice con las entradas apretadas si así el directorio ocupa
+    /// la mitad de bloques o menos; si quedó vacío, vuelve a ser un directorio
+    /// lineal de un bloque. Devuelve si cambió algo. Las posiciones de lectura
+    /// siguen valiendo: el orden es el del hash, que no cambia.
+    pub(crate) fn dx_compactar(&mut self, dir: &mut Inodo) -> R<bool> {
+        let (pb0, raiz, version, _niveles) = self.dx_raiz(dir)?;
+        if !hash::version_conocida(version) {
+            return Ok(false);
+        }
+        let nb = self.dir_bloques(dir);
+        let limite = self.limite_hoja();
+        // Todas las entradas vivas de las hojas.
+        let mut vivas: Vec<(u32, u32, Vec<u8>, u32, u8)> = Vec::new();
+        for lb in 1..nb {
+            let (pb, d, clase) = self.dir_leer(dir, lb)?;
+            if clase != ClaseBloque::Hoja {
+                continue;
+            }
+            for e in self.entradas_de(pb, &d, limite)? {
+                if e.ino != 0 {
+                    let nombre = e.nombre(&d).to_vec();
+                    let r = self.dx_hash(version, &nombre);
+                    vivas.push((r.hash, r.menor, nombre, e.ino, e.ft));
+                }
+            }
+        }
+        let padre = l32(&raiz, 12);
+        if vivas.is_empty() {
+            // Vacío: vuelve a ser lineal, de un solo bloque.
+            let mut d = self.hoja_vacia();
+            poner_ent(&mut d, 0, dir.num, 12, b".", FT_DIRECTORIO, self.tb);
+            poner_ent(&mut d, 12, padre, limite - 12, b"..", FT_DIRECTORIO, self.tb);
+            dir.poner_banderas(dir.banderas() & !FLAG_INDICE);
+            dir.poner_tamano(self.tb as u64);
+            self.dir_guardar(dir, pb0, d, ClaseBloque::Hoja);
+            self.dir_liberar_cola(dir, 1)?;
+            return Ok(true);
+        }
+        vivas.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        // Repartir en hojas llenas hasta tres cuartos.
+        let tope = limite * 3 / 4;
+        let mut hojas: Vec<Vec<usize>> = Vec::new();
+        let mut actual: Vec<usize> = Vec::new();
+        let mut usado = 0usize;
+        for (i, v) in vivas.iter().enumerate() {
+            let l = largo_entrada(v.2.len());
+            if !actual.is_empty() && usado + l > tope {
+                hojas.push(core::mem::take(&mut actual));
+                usado = 0;
+            }
+            actual.push(i);
+            usado += l;
+        }
+        if !actual.is_empty() {
+            hojas.push(actual);
+        }
+        // Niveles de nodos internos.
+        let cap_raiz = self.dx_limite_esperado(DX_RAIZ_CO);
+        let cap_nodo = self.dx_limite_esperado(DX_NODO_CO);
+        let mut por_nivel: Vec<usize> = Vec::new(); // nodos de cada nivel, de abajo hacia arriba
+        let mut hijos = hojas.len();
+        while hijos > cap_raiz {
+            let nodos = hijos.div_ceil(cap_nodo);
+            por_nivel.push(nodos);
+            hijos = nodos;
+        }
+        if por_nivel.len() as u8 > self.dx_max_niveles() {
+            return Ok(false);
+        }
+        let total_nuevo: u64 = 1 + hojas.len() as u64 + por_nivel.iter().sum::<usize>() as u64;
+        if total_nuevo * 2 > nb {
+            return Ok(false);
+        }
+        // Bloques lógicos: 0 raíz, 1.. hojas, después los nodos de abajo hacia arriba.
+        let mut hijos_de_abajo: Vec<(u32, u64)> = Vec::new(); // (hash de entrada, bloque lógico)
+        for (i, h) in hojas.iter().enumerate() {
+            let lb = 1 + i as u64;
+            let mut d = vec![0u8; self.tb];
+            let mut off = 0usize;
+            for (k, &idx) in h.iter().enumerate() {
+                let v = &vivas[idx];
+                let rec = if k + 1 == h.len() { limite - off } else { largo_entrada(v.2.len()) };
+                poner_ent(&mut d, off, v.3, rec, &v.2, v.4, self.tb);
+                off += rec;
+            }
+            let pb = self.dir_pb(dir, lb)?;
+            self.dir_guardar(dir, pb, d, ClaseBloque::Hoja);
+            let primera = &vivas[h[0]];
+            let hash_entrada = if i == 0 {
+                0
+            } else {
+                let previa = &vivas[*hojas[i - 1].last().unwrap()];
+                primera.0 | (primera.0 == previa.0) as u32
+            };
+            hijos_de_abajo.push((hash_entrada, lb));
+        }
+        let mut siguiente_lb = 1 + hojas.len() as u64;
+        for &nodos in &por_nivel {
+            let mut nuevos: Vec<(u32, u64)> = Vec::new();
+            for g in 0..nodos {
+                let ini = g * cap_nodo;
+                let fin = ((g + 1) * cap_nodo).min(hijos_de_abajo.len());
+                let grupo = &hijos_de_abajo[ini..fin];
+                let lb = siguiente_lb;
+                siguiente_lb += 1;
+                let mut d = vec![0u8; self.tb];
+                e16(&mut d, 4, rec_len_escribir(self.tb, self.tb));
+                Self::dx_llenar(&mut d, DX_NODO_CO, self.dx_limite_esperado(DX_NODO_CO), grupo);
+                let pb = self.dir_pb(dir, lb)?;
+                self.dir_guardar(dir, pb, d, ClaseBloque::Nodo);
+                nuevos.push((grupo[0].0, lb));
+            }
+            // El primer hijo de un nodo cubre desde cero: su hash propio vale cero.
+            hijos_de_abajo = nuevos;
+        }
+        // La raíz.
+        let mut r = vec![0u8; self.tb];
+        poner_ent(&mut r, 0, dir.num, 12, b".", FT_DIRECTORIO, self.tb);
+        poner_ent(&mut r, 12, padre, self.tb - 12, b"..", FT_DIRECTORIO, self.tb);
+        r[28] = version;
+        r[29] = 8;
+        r[30] = por_nivel.len() as u8;
+        Self::dx_llenar(&mut r, DX_RAIZ_CO, self.dx_limite_esperado(DX_RAIZ_CO), &hijos_de_abajo);
+        self.dir_guardar(dir, pb0, r, ClaseBloque::Raiz);
+        dir.poner_tamano(total_nuevo * self.tb as u64);
+        self.dir_liberar_cola(dir, total_nuevo)?;
+        Ok(true)
+    }
+
+    /// Escribe la lista `(hash, bloque)` en un nodo o raíz del índice: la
+    /// primera entrada no lleva hash (ese lugar guarda límite y cantidad).
+    fn dx_llenar(d: &mut [u8], co: usize, limite: usize, lista: &[(u32, u64)]) {
+        e16(d, co, limite as u16);
+        e16(d, co + 2, lista.len() as u16);
+        e32(d, co + 4, lista[0].1 as u32);
+        for (i, &(h, lb)) in lista.iter().enumerate().skip(1) {
+            e32(d, co + 8 * i, h);
+            e32(d, co + 8 * i + 4, lb as u32);
+        }
+    }
+
+    /// Libera los bloques de un directorio desde el bloque lógico `desde`.
+    pub(crate) fn dir_liberar_cola(&mut self, dir: &mut Inodo, desde: u64) -> R<()> {
+        loop {
+            let mut presup = 1024i64;
+            if self.liberar_desde(dir, desde, &mut presup)? {
+                return Ok(());
+            }
+            self.escribir_inodo(dir)?;
+            self.paso_intermedio()?;
+        }
+    }
 }

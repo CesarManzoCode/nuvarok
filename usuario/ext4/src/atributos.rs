@@ -101,11 +101,11 @@ fn hash_entrada(nombre: &[u8], valor: &[u8]) -> u32 {
     h
 }
 
-fn largo_entrada_attr(nombre: usize) -> usize {
+pub(crate) fn largo_entrada_attr(nombre: usize) -> usize {
     (CABECERA_ENTRADA + nombre + 3) & !3
 }
 
-fn largo_valor(v: usize) -> usize {
+pub(crate) fn largo_valor(v: usize) -> usize {
     (v + 3) & !3
 }
 
@@ -161,7 +161,7 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok(salida)
     }
 
-    fn atr_area_nodo(&self, ino: &Inodo) -> Option<(usize, usize)> {
+    pub(crate) fn atr_area_nodo(&self, ino: &Inodo) -> Option<(usize, usize)> {
         let ini = TAM_INODO_BASE + ino.extra_isize();
         if self.g.tam_inodo <= ini + 4 {
             return None;
@@ -327,7 +327,15 @@ impl<B: AparatoBloques> Volumen<B> {
             Some((ini, fin)) => fin - ini - 4,
             None => 0,
         };
-        for a in lista {
+        // El atributo de datos en línea va primero: tiene que quedar en el nodo.
+        let en_linea = ino.tiene_bandera(FLAG_DATOS_EN_LINEA);
+        let es_datos = |a: &Atributo| a.indice == 7 && a.nombre == b"data";
+        let mut ordenada: Vec<&Atributo> = Vec::with_capacity(lista.len());
+        if en_linea {
+            ordenada.extend(lista.iter().filter(|a| es_datos(a)));
+        }
+        ordenada.extend(lista.iter().filter(|a| !(en_linea && es_datos(a))));
+        for a in ordenada {
             let costo = largo_entrada_attr(a.nombre.len()) + if a.nodo_valor == 0 { largo_valor(a.valor.len()) } else { 0 };
             if area.is_some() && en_bloque.is_empty() && usado + costo <= cabida {
                 usado += costo;
@@ -335,6 +343,9 @@ impl<B: AparatoBloques> Volumen<B> {
             } else {
                 en_bloque.push(a);
             }
+        }
+        if en_linea && lista.iter().any(|a| es_datos(a)) && !en_nodo.iter().any(|a| es_datos(a)) {
+            return Err(ErrorArchivos::SinEspacio);
         }
         // El nodo.
         if let Some((ini, fin)) = area {
