@@ -336,15 +336,22 @@ impl Cliente {
         let mut c = Escritor::default();
         c.texto(nombre);
         c.u64(bytes);
-        let (t, a, b) = match tipo {
+        let (t, a, b) = match &tipo {
             TipoVolumen::Lineal => (1, 0, 0),
-            TipoVolumen::Franjas { franjas, trozo } => (2, franjas, trozo),
-            TipoVolumen::Espejo { copias } => (3, copias, 0),
+            TipoVolumen::Franjas { franjas, trozo } => (2, *franjas, *trozo),
+            TipoVolumen::Espejo { copias } => (3, *copias, 0),
             TipoVolumen::Delgado => (4, 0, 0),
+            TipoVolumen::DelgadoEn { .. } => (5, 0, 0),
+            TipoVolumen::Deposito { bytes_bloque } => (6, *bytes_bloque, 0),
+            TipoVolumen::EspejoSinDiario { copias } => (7, *copias, 0),
         };
         for v in [t, a, b] {
             c.u32(v);
         }
+        c.texto(match &tipo {
+            TipoVolumen::DelgadoEn { deposito } => deposito,
+            _ => "",
+        });
         self.hacer(operacion::VOLUMEN_CREAR, grupo, 0, c)
     }
 

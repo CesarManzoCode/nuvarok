@@ -40,6 +40,9 @@ protocolo que `disco`. Investigación: [I-044](../investigacion/propia/I-044.md)
 - **Operaciones propias** (desde la 100) y `capas::Cliente`: agregar y cerrar,
   reconocer, formatear/abrir cifrado y sus claves, crear/armar RAID y sus
   operaciones, grupos y volúmenes, avance, sincronizar y apagar.
+- **Clases de volumen**: lineal, franjas, espejo con y sin diario, depósito de
+  reserva delgada y delgado (en el depósito que se nombre, o en el del grupo,
+  que se crea si no hay).
 - **Solo lectura**: una conexión así no escribe, no vacía ni cambia nada, y
   solo abre conexiones de solo lectura.
 - **Trabajo a ratos**: reconstrucciones, comprobaciones y mudanzas avanzan por
@@ -71,6 +74,7 @@ El cliente, los textos del árbol y el ritmo del trabajo a ratos.
 ## Pruebas
 Sección de `inicio` (`pruebas/capas.rs`), en la zona `Capas` de la USB: bases
 (pisadas y solo lectura), RAID1 y su sincronización atendiendo consultas, grupo,
-volumen y cifrado encima, FAT por `disco::Cliente`, negativas de uso, orden de
+volumen y cifrado encima, FAT por `disco::Cliente`, negativas de uso, depósito
+con un volumen delgado, orden de
 cierre y solo lectura, cerrar todo y volver a armar releyendo, clave incorrecta
 y apagado.
