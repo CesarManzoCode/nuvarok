@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+pub mod dibujo;
 pub mod edid;
 pub mod infoframe;
 pub mod atom;

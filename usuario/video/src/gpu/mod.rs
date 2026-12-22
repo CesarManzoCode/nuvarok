@@ -334,6 +334,15 @@ impl Gpu {
         self.fallos.borrow().clone()
     }
 
+    /// Entrega y olvida los fallos de memoria de un VMID, también los que el
+    /// aparato ya anotó y nadie ha atendido. Los demás sucesos quedan para la
+    /// siguiente `interrupcion`.
+    pub fn tomar_fallos(&self, vmid: u32) -> Vec<FalloMemoria> {
+        let eventos = self.sacar_eventos(&*self.regs);
+        self.pendientes.borrow_mut().extend(eventos);
+        self.fallos.borrow_mut().extract_if(.., |f| f.vmid == vmid).collect()
+    }
+
     /// Busca anillos colgados y los recupera. El servicio la llama cada tanto
     /// con su reloj; devuelve lo que hubo que hacer.
     pub fn vigilar(&self, ahora_us: u64) -> Vec<String> {
