@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad]
-decisiones: [D-029, D-035, D-045]
+decisiones: [D-021, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
@@ -16,6 +16,12 @@ zonas_protegidas:
   - ruta: nucleo/src/memoria/paginas.rs#iniciar
     huella: ""
     motivo: "Arma la tabla maestra con las 256 entradas de la mitad alta presentes; todos los espacios comparten esas entradas."
+  - ruta: nucleo/src/memoria/objeto.rs#guardar_pagina
+    huella: ""
+    motivo: "Saca una página anónima hacia un respaldo: la marca `GUARDANDO` se pone y la página se quita de todas las tablas, con el TLB vaciado, antes de publicar el pedido. En otro orden se guarda un contenido que un programa todavía está cambiando y se pierde esa escritura."
+  - ruta: nucleo/src/memoria/respaldo.rs#Mapa
+    huella: ""
+    motivo: "Cuenta de referencias de cada ranura y su paso por `por soltar`: una ranura se reparte otra vez solo después de entregado su `SOLTAR`. Repartirla antes deja que el programa borre la página nueva; una referencia de menos entrega a alguien la memoria de otro."
 ---
 
 # memoria
@@ -261,14 +267,16 @@ En el arranque en la máquina de César:
   un pánico (un `BTreeMap` reserva sin poder fallar); recorrer rangos salta
   subárboles vacíos. Cada entrada guarda el marco y su estado: presente,
   copiar (compartido con otro objeto), sucia, en escritura de vuelta, pedida
-  al paginador, bloqueada, fallida (con el código de error).
+  al paginador, bloqueada, fallida (con el código de error), guardándose (con
+  el número del vuelo), guardada (con el respaldo y la ranura, sin marco) y
+  guardada y pedida.
 - Contabilidad: cada página con entrada (también las compartidas por copia
   al escribir) y cada nodo del árbol se cargan al `Grupo` del proceso que
   creó el objeto (`cargar_memoria`; sobre el límite duro, `SinMemoria`).
 - `Marco` en estado `ObjetoMemoria`: `referencias` = árboles de objetos que lo
   tienen, `dueno` = el objeto que lo creó o se lo apropió, `desplazamiento` =
-  su página en ese objeto, bandera 0 del dueño = está en la lista activa de
-  recuperación. Las entradas de las tablas no cuentan referencias: un objeto
+  su página en ese objeto, banderas del dueño: 0 = está en la lista activa de
+  recuperación, 1 = va en las listas de anónimas, 2 = un respaldo la rechazó. Las entradas de las tablas no cuentan referencias: un objeto
   quita sus mapeos (y vacía el TLB) antes de soltar un marco.
 - **Copia al escribir sin cadenas de sombra:** `clonar_copia(desplazamiento,
   largo)` reparte los marcos presentes (los dos marcan copiar; los mapeos del
@@ -356,7 +364,8 @@ En el arranque en la máquina de César:
 - La resolución corre con interrupciones habilitadas: región, permisos,
   demanda, copia al escribir, paginador (espera interrumpible; si la
   interrumpe un aviso, el acceso se repite después), crecimiento de pilas e
-  instalación. Sin memoria: una recuperación directa y otro intento. Con la
+  instalación. Sin memoria: una recuperación directa y otro intento y, si hay
+  un respaldo, la espera de «Respaldo de la memoria anónima». Con la
   raíz G cargada la zona anfitriona no existe.
 - Fallo de usuario sin resolver: primero un rango de reparo del proceso
   (`avisos::buscar_reparo`, sigue con `rax = -DireccionInvalida`; no en la
@@ -395,14 +404,84 @@ En el arranque en la máquina de César:
 - Recuperación de páginas limpias de memorias paginadas con listas activa e
   inactiva y segunda oportunidad (bit ACCEDIDA de cada mapeo; sin vaciar el
   TLB, a lo sumo cuesta un fallo de más). La hace un hilo del núcleo
-  (`iniciar`) y, una vez, el fallo que se quedó sin memoria. Las anónimas no
-  se recuperan (no hay dónde guardarlas).
+  (`iniciar`) y, una vez, el fallo que se quedó sin memoria.
+- Las anónimas tienen sus propias listas activa e inactiva, partidas en 16 por
+  dirección física, con la misma segunda oportunidad. Solo se sacan si hay un
+  respaldo; sin ninguno se mantienen las listas y nada más cambia.
+
+### Respaldo de la memoria anónima (`respaldo.rs`)
+Mecanismo con que las páginas anónimas frías salen hacia un programa que las
+guarda y vuelven al tocarlas. Dónde se guardan y con qué política lo decide
+ese programa ([D-021](../decisiones/D-021.md)). Investigación:
+[I-039](../investigacion/externa/I-039.md). Llamadas 260 a 267
+([llamadas](llamadas.md)).
+- **`Respaldo`** (implementa `Objeto`, tipo `Respaldo`): `crear(puerto, clave,
+  ranuras, prioridad)`, `tomar`, `completar`, `info`, `retirar`. Hasta 32 a la
+  vez y 2^30 - 1 ranuras cada uno. Al crearlo se reserva todo lo que hará
+  falta para sacar páginas: cuatro bytes por ranura (0,1 % de lo que ofrece) y
+  una tabla fija de 4096 *vuelos* (pedidos sin terminar), 3072 para guardar y
+  1024 para cargar.
+- **Qué sale:** páginas anónimas presentes que nadie usó desde la última
+  mirada. No salen: las bloqueadas, las fijadas, las contiguas y físicas, las
+  pilas sombra, ni la memoria que creó o tiene mapeada un proceso excluido. Un
+  proceso crítico para la memoria (atiende un paginador o un respaldo) está
+  siempre excluido. Una página que dos memorias comparten por copia al
+  escribir se queda mientras la compartan.
+- **Guardar:** la entrada pasa a guardándose, la página sale de todas las
+  tablas con el TLB vaciado y se publica `GUARDAR`. El marco se libera solo
+  cuando el programa completa bien; si falla, la página sigue en uso y vuelve
+  a las listas. Tocarla mientras tanto la recupera en el acto y el guardado se
+  descarta. Tras 64 fallos seguidos el respaldo descansa de 100 ms a 10 s; un
+  acierto lo reinicia. Con varios respaldos se usa el de mayor prioridad con
+  lugar; una página que ese rechazó se ofrece al de menor prioridad.
+- **Traer:** un fallo, una lectura o escritura del núcleo o de otro proceso,
+  fijar, bloquear, confirmar o proveer a un paginador piden `CARGAR` (con sus
+  vecinas, si hay memoria de sobra) y esperan sin cerrojos; todos los que
+  esperan la misma página se despiertan juntos. La espera la corta un aviso si
+  el acceso fue del programa (se repite solo), y solo la terminación si fue del
+  núcleo a mitad de una llamada. Una carga fallida deja la página fallida, con
+  el mismo error que un paginador. Descartar, achicar, poner a cero o escribir
+  la página entera la sueltan sin traerla. Un clon comparte la ranura.
+- **Ranuras:** cada una cuenta las entradas que la apuntan y el vuelo que la
+  usa. Al quedar sin ninguna se entrega `SOLTAR`, y solo después se reparte de
+  nuevo. Un programa con varios hilos tiene que atender los `SOLTAR` antes de
+  tomar más pedidos. Orden de entrega: cargas, `SOLTAR`, guardados.
+- **Falta de memoria:** el marco de una carga se reserva al pedirla, así el
+  programa nunca recibe una página sin lugar. Quien se queda sin memoria (del
+  sistema o del límite duro de un grupo) saca páginas frías, de ese grupo si el
+  límite es suyo, y espera (`Paciencia`) mientras algún guardado avance: 10 s
+  sin avance, 2 s si no hay nada que sacar, 60 s en total. Después falla como
+  sin respaldo. Un proceso excluido espera 500 ms sin avance y después usa la
+  reserva de emergencia; uno crítico la usa enseguida.
+- **Equilibrio** (hilo de `presion.rs`): bajo `empezar_milesimas` de memoria
+  libre saca hasta `parar_milesimas`, contando lo que ya se está guardando, y
+  reparte entre anónimas y limpias de paginadas según `preferencia_anonimas`.
+- **Expulsar** (`RespaldoExpulsar`) da dos vueltas: la primera limpia la marca
+  de uso y saca lo que ya estaba frío, la segunda saca lo que nadie tocó. No
+  espera: si la tabla se llena, devuelve lo que entró.
+- **Retirar:** el hilo «respaldo» pide todo de vuelta (aunque pase el límite de
+  su grupo: es memoria que ya tenía) y activa `SENALADO` al terminar. Si no
+  cabe, lo dice en el registro cada 10 s y sigue intentando.
+- **Muerte del programa** (o cierre de la última manija): lo que se guardaba
+  vuelve a usarse, lo guardado queda fallido con `ParCerrado`, los que
+  esperaban se despiertan y el registro dice cuántas páginas eran y de qué
+  procesos.
+- **Cuentas:** lo guardado deja de contar como memoria del grupo y se suma en
+  `Grupo::memoria_guardada`; una página pedida ya cuenta como residente.
+- **Pausa** (`pausar`, `traer_ahora`, `reanudar`): la usan la suspensión y la
+  hibernación ([energia](energia.md), [hibernacion](hibernacion.md)). En pausa
+  no se guarda ni se suelta ninguna ranura; las cargas siguen.
+- **Límites conocidos:** un vaciado de TLB por página que sale; expulsar por
+  proceso solo ve la memoria que tiene mapeada; al traer una página que un clon
+  comparte, cada uno recibe su propia copia.
 
 ### Orden de candados de la segunda mitad
 `Zona::regiones` (cerrojo) → cerrojo del objeto (un clon antes que su raíz
-paginada) → `Zona::tablas` (la anfitriona antes que la principal) →
-candados giratorios (listas de recuperación, puerto, grupos, memoria
-física). El vaciado de TLB se hace con cerrojos tomados y ningún candado.
+paginada) → registro de objetos con páginas guardadas (`respaldo`) →
+`Zona::tablas` (la anfitriona antes que la principal) → candados giratorios
+(central del respaldo y, dentro de él, su puerto; listas de recuperación,
+grupos, memoria física). Con la central tomada no se suelta ninguna referencia
+a un objeto. El vaciado de TLB se hace con cerrojos tomados y ningún candado.
 Un fallo copia lo que necesita de la región, suelta el cerrojo de regiones y
 solo instala si la secuencia de la zona no cambió; quien quita o restringe
 regiones sube la secuencia y limpia las tablas antes de cambiar los registros
@@ -410,7 +489,7 @@ de mapeo de los objetos. Soltar una zona o un objeto no toma cerrojos de
 otros objetos vivos.
 
 ### Cuidados de la segunda mitad
-- Nunca se copia memoria de usuario ni se espera al paginador con un cerrojo
+- Nunca se copia memoria de usuario ni se espera al paginador o a un respaldo con un cerrojo
   de memoria tomado: un fallo dentro de la copia tomaría el mismo cerrojo.
 - Toda reserva que pide un programa puede fallar (`try_reserve`, árbol de
   páginas, regiones); las operaciones largas llaman a

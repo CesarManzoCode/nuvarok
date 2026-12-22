@@ -485,6 +485,16 @@ pub fn leer_eventos() -> Result<u32, Error> {
     Ok(mascara)
 }
 
+/// Los procesos vivos que escuchan los eventos de energía (los que tienen que
+/// contestar antes de suspender).
+pub(super) fn procesos_suscritos() -> Result<Vec<Arc<Proceso>>, Error> {
+    let lista = SUSCRIPCIONES.lock();
+    let mut procesos = Vec::new();
+    procesos.try_reserve_exact(lista.len()).map_err(|_| Error::SinMemoria)?;
+    procesos.extend(lista.iter().filter(|s| s.escucha()).filter_map(|s| s.proceso.upgrade()));
+    Ok(procesos)
+}
+
 /// Entrega `bits` a todos los procesos suscritos.
 pub fn entregar(bits: u32) {
     podar();
