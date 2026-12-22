@@ -761,9 +761,9 @@ familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
   (su techo es lo que se recuerda) hasta que vence la vigencia de 10 minutos.
 - **Una prueba de `inicio` puede ser el único testigo**: las pruebas de IPv6,
   RACK, TLP, ECN y PLPMTUD corrieron por primera vez en la máquina real el
-  2026-12-21; los fallos de la segunda corrida de ese día (E-136, E-138 a E-142) se
-  corrigieron sin volver a correrlas, y
-  lo que esas pruebas tenían después del primer fallo de cada una no se ha visto.
+  2026-12-21; los fallos de la segunda corrida de ese día (E-136, E-138 a E-142) y
+  el de la siguiente (E-144) se corrigieron, y en la última corrida de ese día
+  pasaron completas.
 - **Las cookies SYN no llevan la escala de ventana si el cliente no ofrece
   marcas de tiempo**: esas conexiones salen con escala 0 o no se aceptan.
 - **Un solo bucle atiende todos los sockets TCP.** Una conexión que no se lee ni

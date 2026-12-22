@@ -77,6 +77,16 @@ pero la lectura del ELD no trae datos). El sonido queda pausado
 ([D-051](docs/decisiones/D-051.md)). La red por el celular no se probó: el
 celular `04e8:6864` no estaba conectado a ningún puerto USB.
 
+Prueba en la máquina real del 2026-12-21, tras los arreglos E-133 a E-142: 413
+pruebas, 409 bien, 1 con fallo y 3 no soportadas (la red real por DNS y por IPv6,
+sin enlace en la Ethernet, y el tono por HDMI, pausado). El fallo era de la prueba
+de TCP (E-144), y el informe se dio por no guardado aunque sí quedó en la USB
+(E-143). La imagen de entonces corrigió los dos. Prueba siguiente, el mismo día: 413
+pruebas, 410 bien, 0 con fallo y las mismas 3 no soportadas; el informe quedó
+guardado en la USB. Con eso, los puntos 10 a 13 de la lista están hechos y probados
+en la máquina real. Lo que no se ha visto es la red contra una red real (la
+Ethernet sin enlace) ni la red por el celular.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.
@@ -217,15 +227,15 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Virtualización AMD-V
 - [x] Interfaz estable versionada (`comun/src/llamadas.rs`)
 
-### Piezas del sistema agregadas el 2026-12-21 (puntos 10 a 13 de la lista)
+### Piezas del sistema agregadas el 2026-12-21 (puntos 10 a 13 de la lista; probadas en la máquina real el 2026-12-21)
 Cada una con su declaración y su sección en `inicio`; todas las pruebas de
 archivos trabajan sobre discos en memoria cargados de imágenes del paquete de
 arranque.
-- [~] Interfaz general de los sistemas de archivos (`comun`, módulo `archivos`)
-- [~] `ext4` (I-033), `btrfs` (I-034, E-065 a E-068), `ntfs` y la herramienta `crear-imagen-ntfs` (I-035, E-070 a E-072)
-- [~] Servicio `archivos`: árbol de nombres, montajes, permisos, caché de páginas y de bloques, escritura diferida, revocación (I-036, E-075 a E-077)
-- [~] `red`: TCP, IPv6, DNS, bucle local, reenvío y sockets (I-032, I-038, E-055 a E-058, E-085, E-086)
-- [~] Servicio `usuarios` (I-037, E-080 a E-082)
+- [x] Interfaz general de los sistemas de archivos (`comun`, módulo `archivos`)
+- [x] `ext4` (I-033), `btrfs` (I-034, E-065 a E-068), `ntfs` y la herramienta `crear-imagen-ntfs` (I-035, E-070 a E-072)
+- [x] Servicio `archivos`: árbol de nombres, montajes, permisos, caché de páginas y de bloques, escritura diferida, revocación (I-036, E-075 a E-077)
+- [x] `red`: TCP, IPv6, DNS, bucle local, reenvío y sockets (I-032, I-038, E-055 a E-058, E-085, E-086)
+- [x] Servicio `usuarios` (I-037, E-080 a E-082)
 
 ## Lo que falta de Nuvarok completo
 
@@ -249,10 +259,10 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 - [p] 9. Sonido: HD Audio y audio por HDMI/DP ([D-051](docs/decisiones/D-051.md)).
 
 **Piezas del sistema ([D-030](docs/decisiones/D-030.md))**
-- [~] 10. Sistemas de archivos del disco (ext4, Btrfs, NTFS), caché de páginas y escritura diferida: interfaz general `comun::archivos`; formatos `ext4` (I-033), `btrfs` (I-034) y `ntfs` con su formateador (I-035), y `fat` adaptado; caché de páginas, caché de bloques y escritura diferida en el servicio `archivos` (I-036). Compila; sin probar en la máquina real.
-- [~] 11. Árbol de nombres, montajes y permisos de archivos: servicio `archivos` con espacios de nombres, montajes (de solo lectura, enlazados, apilados, doble montaje rechazado), permisos por la credencial de cada conexión, revocación y archivos mapeados con el paginador (I-036). Compila; sin probar en la máquina real.
-- [~] 12. Pila de red TCP/IP y sockets: en `red`, TCP (CUBIC, SACK, RACK/TLP, ECN, PLPMTUD), IPv4 con fragmentos, IPv6 (SLAAC, NDP, DHCPv6, MLDv2), bucle local, DNS con caché compartida, reenvío y sockets TCP y UDP de ambas familias (I-032, I-038). Compila; sin probar en la máquina real.
-- [~] 13. Usuarios y permisos: servicio `usuarios` con base de usuarios y grupos guardada por `archivos`, contraseñas Argon2id, sesiones que dan la conexión de `archivos` con su credencial, cambio de usuario y derechos con nombre (I-037). Compila; sin probar en la máquina real.
+- [x] 10. Sistemas de archivos del disco (ext4, Btrfs, NTFS), caché de páginas y escritura diferida: interfaz general `comun::archivos`; formatos `ext4` (I-033), `btrfs` (I-034) y `ntfs` con su formateador (I-035), y `fat` adaptado; caché de páginas, caché de bloques y escritura diferida en el servicio `archivos` (I-036). Probado en la máquina real el 2026-12-21.
+- [x] 11. Árbol de nombres, montajes y permisos de archivos: servicio `archivos` con espacios de nombres, montajes (de solo lectura, enlazados, apilados, doble montaje rechazado), permisos por la credencial de cada conexión, revocación y archivos mapeados con el paginador (I-036). Probado en la máquina real el 2026-12-21.
+- [x] 12. Pila de red TCP/IP y sockets: en `red`, TCP (CUBIC, SACK, RACK/TLP, ECN, PLPMTUD), IPv4 con fragmentos, IPv6 (SLAAC, NDP, DHCPv6, MLDv2), bucle local, DNS con caché compartida, reenvío y sockets TCP y UDP de ambas familias (I-032, I-038). Probado en la máquina real el 2026-12-21.
+- [x] 13. Usuarios y permisos: servicio `usuarios` con base de usuarios y grupos guardada por `archivos`, contraseñas Argon2id, sesiones que dan la conexión de `archivos` con su credencial, cambio de usuario y derechos con nombre (I-037). Probado en la máquina real el 2026-12-21.
 - [ ] 14. Política de memoria de respaldo e intercambio.
 - [ ] 15. Cifrado de disco, RAID/LVM y sincronización de hora por red.
 - [ ] 16. Virtualización de aparatos para máquinas virtuales.

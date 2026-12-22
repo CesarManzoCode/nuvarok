@@ -157,6 +157,11 @@ impl Sentido {
         Some(Sentido { clave: b[2] & 0x0f, asc: b[12], ascq: b[13] })
     }
 
+    /// El aparato no informa de ningún error: clave, ASC y ASCQ en cero.
+    pub fn sin_causa(&self) -> bool {
+        self.clave == 0 && self.asc == 0 && self.ascq == 0
+    }
+
     pub fn nombre_clave(&self) -> &'static str {
         match self.clave {
             0 => "sin sentido",

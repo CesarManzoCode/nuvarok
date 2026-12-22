@@ -636,9 +636,20 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
     falso[24..28].copy_from_slice(&0x0bad_c0deu32.to_be_bytes());
     let icmp = construir_icmp(tipo_icmp::DESTINO_INALCANZABLE, 4, [0, 0, (600u16 >> 8) as u8, (600u16 & 0xff) as u8], &falso);
     par.enviar(&trama_ip(MAC_PAR, MAC_PROPIA, IP_PAR, IP_OFRECIDA, protocolo_ip::ICMP, &icmp))?;
-    // Se confirma todo lo enviado.
-    s1.ack_par = s1.ack_par.wrapping_add(4000);
+    // Se confirma cada segmento conforme llega, hasta los 4000 bytes: el final espera por Nagle a que se
+    // confirme lo anterior, y un ACK de algo que no ha salido se descarta (RFC 9293). Los de más de 1000
+    // bytes son los que el camino tiró (E-144).
+    let fin_datos = s1.ack_par.wrapping_add(4000);
+    s1.ack_par = menor.seq.wrapping_add(menor.carga.len() as u32);
     s1.enviar(par, bt::ACK, &[])?;
+    while s1.ack_par != fin_datos {
+        let falta = s1.ack_par;
+        let v = par.esperar(2000, "el resto de los 4000 bytes en segmentos de hasta 1000", |t| {
+            tcp_visto(t).filter(|v| v.puerto_origen == s1.puerto_servicio && v.total <= 1000 && falta.wrapping_sub(v.seq) < v.carga.len() as u32)
+        })?;
+        s1.ack_par = v.seq.wrapping_add(v.carga.len() as u32);
+        s1.enviar(par, bt::ACK, &[])?;
+    }
     hilo::dormir(Duracion::desde_ms(100));
     let info = r(d1.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
     exigir(info.mss > 500, || format!("un aviso falso bajó el MSS a {}", info.mss))?;
@@ -646,12 +657,15 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
     // 4. RST: fuera de la ventana no hace nada, dentro pero inexacto pide un ACK de desafío, exacto reinicia.
     let mut fuera = s1.seg(bt::RST, &[]);
     fuera.seq = s1.seq_par.wrapping_add(0x4000_0000);
-    // Lo que el servicio ya había mandado (los segmentos chicos del paso 3) no es respuesta al RST.
+    // Lo que el servicio ya había mandado no es respuesta al RST.
     par.vaciar();
     par.enviar(&trama_tcp(IP_PAR, IP_OFRECIDA, &fuera))?;
-    exigir(par.esperar(300, "nada", |t| tcp_visto(t).filter(|v| v.puerto_origen == s1.puerto_servicio)).is_err(), || {
-        "un RST fuera de la ventana tuvo respuesta".into()
-    })?;
+    if let Ok(v) = par.esperar(300, "nada", |t| tcp_visto(t).filter(|v| v.puerto_origen == s1.puerto_servicio)) {
+        return Err(Falla::texto(format!(
+            "un RST fuera de la ventana tuvo respuesta: banderas {:#04x}, seq {:#010x}, ack {:#010x}, {} bytes de datos (el par confirmó hasta {:#010x} y va en {:#010x})",
+            v.banderas, v.seq, v.ack, v.carga.len(), s1.ack_par, s1.seq_par
+        )));
+    }
     let mut dentro = s1.seg(bt::RST, &[]);
     dentro.seq = s1.seq_par.wrapping_add(1000);
     par.enviar(&trama_tcp(IP_PAR, IP_OFRECIDA, &dentro))?;

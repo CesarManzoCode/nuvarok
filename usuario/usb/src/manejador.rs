@@ -648,9 +648,10 @@ impl Servicio {
                 }
                 self.conexiones[posicion].canal.responder(id, &bytes)
             }
-            // Un aparato que no sabe vaciar su memoria intermedia no la tiene que vaciar.
-            Termino::Fallo(Some(s)) if operacion == operacion::ALMACEN_VACIAR && s.clave == 5 => {
-                nota!("el aparato {:#010x} no implementa SYNCHRONIZE CACHE ({}): se da por vaciado", dispositivo, s);
+            // Un aparato que no sabe vaciar su memoria intermedia no la tiene que vaciar. Unos lo dicen con
+            // «petición ilegal» y otros rechazan la orden sin dar ninguna causa (E-143).
+            Termino::Fallo(Some(s)) if operacion == operacion::ALMACEN_VACIAR && (s.clave == 5 || s.sin_causa()) => {
+                nota!("el aparato {:#010x} no atiende SYNCHRONIZE CACHE ({}): se da por vaciado", dispositivo, s);
                 self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
             }
             otro => self.responder_error_texto(

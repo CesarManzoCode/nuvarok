@@ -289,9 +289,8 @@ usuarios, firma mala) es un error y no se monta.
   - La reserva de bloques depende de que quien monta ponga la credencial; la
     interfaz de `comun::archivos` todavía no pasa una credencial por operación.
   - No hay redimensionado en línea ni creación de volúmenes (`mkfs`).
-- **Nada de esto corrió todavía en la máquina real**: las pruebas de la pieza se
-  escribieron sin poder ejecutarse en el anfitrión (las reglas del encargo
-  prohíben correr pruebas); el primer arranque desde USB las ejecuta. El
+- **Las pruebas corren solo en la máquina real**, sobre discos en memoria: el
+  2026-12-21 pasaron todas; ningún volumen de un disco real se ha montado. El
   formato se comprobó con volúmenes generados por e2fsprogs y verificados con
   `e2fsck` en el anfitrión.
 - El orden de operaciones de `confirmar_diario` y del montaje: tocarlo sin entender el
