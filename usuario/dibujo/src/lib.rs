@@ -6,6 +6,8 @@
 
 extern crate alloc;
 
+pub mod rejilla;
+
 use comun::fuente::{self, ALTO, ANCHO};
 
 /// Un rectángulo; las coordenadas pueden caer fuera de la imagen.
