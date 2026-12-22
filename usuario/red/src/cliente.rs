@@ -412,6 +412,13 @@ impl Cliente {
         Ok(())
     }
 
+    /// La métrica de las rutas de la interfaz: a igual prefijo gana la menor. Con
+    /// 0 vuelve a la de su tipo.
+    pub fn metrica(&self, interfaz: u32, metrica: u32) -> Result<(), ErrorRed> {
+        self.simple(operacion::METRICA, interfaz, 0, metrica)?;
+        Ok(())
+    }
+
     /// Le pone a la interfaz una dirección fija (y deja el DHCP).
     pub fn fijar(&self, interfaz: u32, config: &ConfigFija) -> Result<(), ErrorRed> {
         let cuerpo = CuerpoFijar { direccion: config.direccion, mascara: config.mascara, puerta: config.puerta, dns: config.dns };

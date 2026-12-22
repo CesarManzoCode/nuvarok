@@ -68,6 +68,8 @@ const IP_PAR: Ip4 = [10, 77, 0, 1];
 const IP_DNS2: Ip4 = [10, 77, 0, 2];
 const IP_OFRECIDA: Ip4 = [10, 77, 0, 50];
 const MASCARA: Ip4 = [255, 255, 255, 0];
+/// Métrica de las interfaces simuladas: antes que cualquier red de verdad.
+const METRICA_SIMULADA: u32 = 1;
 const NOMBRE_EXTERNA: &str = "prueba";
 /// La lista de búsqueda que el servidor DHCP simulado entrega (opción 119).
 const DOMINIOS_DHCP: [&str; 2] = ["red.nuvarok.prueba", "lab.nuvarok.prueba"];
@@ -150,7 +152,14 @@ pub fn ejecutar(
     informe.probar_con("IPv4: fragmentar al enviar y reensamblar al recibir (desorden, duplicado, solapamiento)", |detalle| {
         tcp::fragmentos(&p, detalle)
     });
-    informe.probar_con("Red real: DNS por UDP y TCP al puerto 53 del servidor que dio el DHCP", |detalle| tcp::red_real(&p, detalle));
+    informe.probar_con("Red real: DNS por UDP y TCP al puerto 53 del servidor que dio el DHCP", |detalle| {
+        // Aquí sí debe salir por la red de verdad.
+        let par = prueba_par(&p)?.id;
+        r(p.cliente.metrica(par, 0), "red: METRICA")?;
+        let hecho = tcp::red_real(&p, detalle);
+        r(p.cliente.metrica(par, METRICA_SIMULADA), "red: METRICA")?;
+        hecho
+    });
     ipv6::ejecutar(informe, &p);
     informe.probar_con("Dirección fija, ping local y vuelta a DHCP", |detalle| direccion_fija(&p, detalle));
     informe.probar_con("Enlace que cae y vuelve (avisos, dirección, rutas)", |detalle| enlace_hotplug(&p, detalle));
@@ -594,6 +603,9 @@ fn externa_registro(p: &mut Prueba, detalle: &mut Vec<String>) -> R {
     let ext = r(p.cliente.registrar_externa(NOMBRE_EXTERNA, MAC_PROPIA, 1500), "red: REGISTRAR")?;
     let id = ext.id();
     p.par = Some(Par { ext, id });
+    // Con un teléfono conectado hay dos rutas por defecto iguales y lo de estas
+    // pruebas saldría a la red real: la simulada va primero (E-202).
+    r(p.cliente.metrica(id, METRICA_SIMULADA), "red: METRICA")?;
     let info = r(p.cliente.interfaz(NOMBRE_EXTERNA), "red: INTERFACES")?
         .ok_or_else(|| Falla::texto("la interfaz registrada no aparece en la lista"))?;
     detalle.push(describir(&info));

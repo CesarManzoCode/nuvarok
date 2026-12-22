@@ -222,6 +222,9 @@ pub mod operacion {
     /// Respuesta: `cantidad` × `EntradaDns` (dirección e interfaz): los servidores NTP
     /// que dio DHCP (opción 42).
     pub const SERVIDORES_NTP: u32 = 35;
+    /// `interfaz` y `valor` = la métrica de sus rutas de las dos familias (la menor
+    /// gana a igual prefijo); 0 vuelve a la de su tipo.
+    pub const METRICA: u32 = 36;
 }
 
 /// Motivos del servicio (`Respuesta::motivo`): dicen más que el `Error` del

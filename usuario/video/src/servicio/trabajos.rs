@@ -288,7 +288,7 @@ impl Servicio {
         if quiere(parte::GPU) {
             match &e.motores {
                 Some(m) => {
-                    for (nombre, r) in crate::gpu::probar(m, &e.memorias) {
+                    for (nombre, r) in crate::gpu::probar(m, &e.memorias, &self.motor_recuperado) {
                         linea(&mut s, "gpu", &nombre, &r);
                     }
                 }
@@ -298,7 +298,13 @@ impl Servicio {
         if quiere(parte::ACELERACION) {
             match &e.motores {
                 Some(m) => {
-                    for (nombre, r) in crate::aceleracion::probar(m, &e.memorias) {
+                    let rescatar = || {
+                        let hecho: alloc::vec::Vec<String> =
+                            [Motor::Graficos, Motor::Computo, Motor::Copias].into_iter().filter_map(|x| m.recuperar_si_quedo(x)).collect();
+                        self.motor_recuperado.set(self.motor_recuperado.get() || !hecho.is_empty());
+                        (!hecho.is_empty()).then(|| hecho.join("\n"))
+                    };
+                    for (nombre, r) in crate::aceleracion::probar(m, &e.memorias, &rescatar) {
                         linea(&mut s, "aceleración", &nombre, &r);
                     }
                 }

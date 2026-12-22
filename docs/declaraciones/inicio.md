@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid]
 decisiones: [D-029, D-035, D-045]
-errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203]
 zonas_protegidas:
   - ruta: usuario/inicio/src/zona_usb.rs#ZonaUsb
     huella: ""
@@ -73,7 +73,8 @@ lo que sobra tiene que ser cero ([E-133](../errores/E-133.md)). Si ninguna coinc
 o coinciden varias, no escribe nada y dice qué archivo o qué partición no coincidió. Tras escribir y sincronizar relee el
 archivo y lo compara. Si algo falla (sin servicio USB, sin aparato, sin
 coincidencia, un error de la orden SCSI o de FAT), el resumen muestra
-`INFORME NO GUARDADO` con la causa completa. No se usó el servicio
+`INFORME NO GUARDADO` con la causa completa. Se escribe como `INFORME.NUE` y, ya
+releído, reemplaza al anterior ([E-203](../errores/E-203.md)). No se usó el servicio
 [archivos](archivos.md): para un solo archivo en una partición reconocida
 basta `fat`; el servicio sirve el árbol de nombres de los programas.
 

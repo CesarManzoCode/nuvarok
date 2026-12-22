@@ -970,6 +970,7 @@ impl MotorPantalla {
                 c.tuberias(),
                 if c.cruda { ", como la dejó el firmware" } else { "" }
             );
+            s += &alloc::format!("  señal: {}\n", salida::estado_senal(p, &c.camino));
         }
         s
     }

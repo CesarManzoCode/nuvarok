@@ -5,17 +5,17 @@ capa: pieza
 codigo: usuario/video/src/gpu
 depende_de: [video]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-045]
-errores: [E-194]
+errores: [E-194, E-199, E-200, E-201]
 zonas_protegidas:
   - ruta: usuario/video/src/gpu/concentrador.rs#programar
     huella: ""
-    motivo: "La apertura del sistema debe cubrir siempre la memoria de video entera: por ella lee la pantalla encendida. La página de descarte va en memoria de video y no en el bus: si el aparato la tomara por física, un fallo escribiría en memoria ajena."
+    motivo: "La apertura del sistema debe cubrir siempre la memoria de video entera: por ella lee la pantalla encendida. La página para lo que cae fuera de las aperturas va por su dirección física de video y la de los fallos por la de bus de una página del sistema: cruzarlas cuelga los motores (E-200)."
   - ruta: usuario/video/src/gpu/espacios.rs#mapear
     huella: ""
     motivo: "Aislamiento entre clientes: resuelve todas las páginas antes de tocar una tabla, no pisa una ya mapeada y solo devuelve tablas y VMID a la reserva después de confirmar el vaciado de la TLB. Cambiarlo puede dejar a un programa alcanzando memoria de otro."
   - ruta: usuario/video/src/gpu/mod.rs#arrancar
     huella: ""
-    motivo: "Orden del arranque: la SMU saca al motor gráfico de GFXOFF antes de tocar sus registros (si no, no contestan), el PSP recibe la TMR antes que cualquier pieza, y el RLC arranca antes que el CP."
+    motivo: "Orden del arranque: la SMU saca al motor gráfico de GFXOFF antes de tocar sus registros (si no, no contestan), el PSP recibe la TMR antes que cualquier pieza, el RLC arranca antes que el CP, y el cómputo antes que gráficos (E-199)."
   - ruta: usuario/video/src/gpu/grafico.rs#reiniciar
     huella: ""
     motivo: "Solo reinicia CP, RLC y tuberías gráficas. Agregar el concentrador de memoria o usar los reinicios de gráfica entera (modos 1 y 2) apaga la pantalla."
@@ -31,8 +31,8 @@ Investigación: [I-052](../investigacion/externa/I-052.md). Vive en modo usuario
 ([D-011](../decisiones/D-011.md)).
 
 Estado al 2026-12-22: en la máquina real arrancaron la memoria, las interrupciones,
-la SMU y el PSP; **los motores no se han visto en marcha** (el microcódigo se
-rechazaba, [E-194](../errores/E-194.md)).
+la SMU, el PSP, el SDMA y el cómputo, que corrieron trabajos. Gráficos no arrancó ([E-199](../errores/E-199.md)) y los
+accesos sin mapa colgaban a los demás ([E-200](../errores/E-200.md)); los dos arreglos **no se han probado en la máquina**.
 
 ## Qué hace y qué promete
 
@@ -48,8 +48,9 @@ rechazaba, [E-194](../errores/E-194.md)).
 - `volcado.rs`: estado de un motor. `prueba.rs`: `probar`. `mod.rs`: `Gpu`.
 
 ### Interfaz
-- `gart::Gart::iniciar(regs: Rc<dyn Registros>, tabla: Box<dyn Bufer>)`: `tabla`
-  en memoria de video, 8 bytes por página **más una página final** de descarte.
+- `gart::Gart::iniciar(regs: Rc<dyn Registros>, tabla: Box<dyn Bufer>, descarte: u64)`: `tabla`
+  en memoria de video, 8 bytes por página **más una página final** para lo que cae
+  fuera de las aperturas; `descarte`, la dirección de bus de una página del sistema para los fallos.
   La base la crea antes que `Gpu`, porque la memoria `Clase::Sistema` la
   necesita. `mapear` recibe direcciones de bus (las que da el dominio de DMA).
   Si `desmapear` falla, esa memoria no se reutiliza.
@@ -60,8 +61,8 @@ rechazaba, [E-194](../errores/E-194.md)).
   `Pantalla` a quien maneje la pantalla.
 - `tomar_fallos(vmid)`: entrega y olvida los fallos de memoria de un espacio, sin
   perder los demás sucesos, que quedan para `interrupcion`.
-- `vigilar(ahora_us)`: el servicio la llama cada tanto; recupera los anillos que
-  llevan 10 s sin avanzar. `recuperar(motor)` lo hace a pedido.
+- `vigilar(ahora_us)`: el servicio la llama cada tanto; recupera un anillo que
+  lleve 10 s sin avanzar, con un paso por llamada. `recuperar(motor)` lo hace a pedido.
 - `smu::reloj_pantalla(regs, RelojPantalla, khz)` y `smu::pantallas_encendidas`
   no necesitan `Gpu`: sirven aunque el motor gráfico no arranque.
 - `dmcub_cargado()`: el PSP dejó cargado el microcódigo de la pantalla;
@@ -83,10 +84,12 @@ descarte y producen un `FalloMemoria` con dirección, VMID, cliente y permiso.
 Un espacio gasta como mucho la cuarta parte de la reserva de tablas (8 MiB).
 
 ### Recuperación
-Gráficos y cómputo: matar los trabajos en los sombreadores; si no basta,
-reiniciar CP, RLC y tuberías; si no basta, cargar otra vez el microcódigo y
-repetir. Copias: detener y arrancar; si no basta, apagar y encender el motor por
-la SMU y cargarlo otra vez. Reiniciar gráficos reinicia también cómputo, porque
+Un paso por llamada, para que el servicio siga contestando ([E-201](../errores/E-201.md)). Gráficos y
+cómputo: matar los trabajos en los sombreadores, que no cuenta como paso; si no basta,
+reiniciar CP, RLC y tuberías; después, cargar otra vez el microcódigo y repetir. Copias:
+detener y arrancar; después, apagar y encender el motor por la SMU y cargarlo otra vez. Un
+motor que se cuelga tras los dos pasos se retira y su trabajo pasa al procesador. Con 8
+trabajos cumplidos sin colgarse se vuelve a empezar por el primer paso. Reiniciar gráficos reinicia también cómputo, porque
 comparten el bloque. Los trabajos perdidos devuelven error al esperarlos.
 
 ### Suspender y reanudar
@@ -100,10 +103,10 @@ Textos, plazos, tamaños de anillo y de reservas, orden de `informe`, y las
 pruebas de `prueba.rs`.
 
 ## No tocar sin revisar
-- `concentrador.rs#programar`: la pantalla lee por la apertura del sistema; la
-  página de descarte está en memoria de video a propósito.
+- `concentrador.rs#programar`: la pantalla lee por la apertura del sistema; cada
+  página de descarte va en su espacio de direcciones.
 - `espacios.rs#mapear`: aislamiento entre clientes.
-- `mod.rs#arrancar`: orden entre SMU, PSP, RLC y CP.
+- `mod.rs#arrancar`: orden entre SMU, PSP, RLC, cómputo y gráficos.
 - `grafico.rs#reiniciar`: qué bits se reinician sin apagar la pantalla.
 
 ## Dónde tener más cuidado
@@ -123,8 +126,8 @@ pruebas de `prueba.rs`.
 - La cola de cómputo se pone por registros, sin KIQ: alcanza para una cola.
 
 ## Pruebas
-`gpu::probar(gpu, mem)` devuelve nombre y resultado; el servicio la corre a
-pedido. No reinicia motores ni toca la pantalla, y guarda para el servicio los
+`gpu::probar(gpu, mem, recuperado)` devuelve nombre y resultado; el servicio la corre a
+pedido. No toca la pantalla, recupera el motor que una prueba deje colgado, y guarda para el servicio los
 sucesos de pantalla que saque del anillo.
 - `arranque: …`: el resultado de cada etapa.
 - `medidas de la SMU`: trae la tabla y la temperatura es posible.

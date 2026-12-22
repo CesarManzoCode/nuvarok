@@ -35,7 +35,9 @@ pub fn poner(p: Puerto, m: usize, curva: Option<&Curva>) -> R<()> {
     };
     c.revisar()?;
     let energia = inst(MPCC_ENERGIA, PASO_MPCC, m);
-    p.c(energia, 7, 0);
+    // Con el ahorro permitido (bit 2 en 0) la memoria de la curva duerme
+    // mientras nadie la usa y no se puede escribir: se le prohíbe (E-198).
+    p.c(energia, 7, 1 << 2);
     p.espera("dar energía a la curva", energia, 3 << 4, 0, 1_000)?;
     let usa_b = p.l(o(OGAM_MODO)) & 3 != 2;
     p.c(o(OGAM_RAM), 7 | 1 << 3, 7 | u32::from(usa_b) << 3);

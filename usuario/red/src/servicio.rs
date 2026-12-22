@@ -195,9 +195,20 @@ pub struct Interfaz {
     pub reintentar: bool,
     pub proximo_reintento: i64,
     pub intentos: u32,
+    /// La métrica pedida con `METRICA`; sin ella, la de su tipo.
+    pub metrica: Option<u32>,
 }
 
 impl Interfaz {
+    /// La métrica de sus rutas: a igual prefijo gana la menor.
+    pub fn metrica(&self) -> u32 {
+        self.metrica.unwrap_or(match self.tipo {
+            tipo_interfaz::BUCLE => 0,
+            tipo_interfaz::INTEGRADA => 100,
+            _ => 200,
+        })
+    }
+
     pub fn anotar(&mut self, linea: String) {
         if self.diario.len() >= MAX_DIARIO {
             self.diario.remove(0);
@@ -490,6 +501,7 @@ impl Servicio {
             reintentar: false,
             proximo_reintento: 0,
             intentos: 0,
+            metrica: None,
         });
         self.interfaces.len() - 1
     }
@@ -1008,6 +1020,7 @@ impl Servicio {
             operacion::PING => self.op_ping(clave, id, &p),
             operacion::CONECTAR => self.op_conectar(manijas),
             operacion::DHCP => self.op_dhcp(cabecera.interfaz),
+            operacion::METRICA => self.op_metrica(cabecera.interfaz, cabecera.valor),
             operacion::FIJAR => self.op_fijar(cabecera.interfaz, &p),
             operacion::RUTAS => self.op_rutas(),
             operacion::DNS => self.op_dns(),
@@ -1235,6 +1248,15 @@ impl Servicio {
         self.descartar_direccion(idx);
         self.interfaces[idx].configuracion = configuracion::NINGUNA;
         self.dhcp_iniciar(idx);
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_metrica(&mut self, interfaz: u32, valor: u32) -> Resultado {
+        let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
+        if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
+            return Err(Fallo::Sistema(Error::NoSoportado));
+        }
+        self.interfaces[idx].metrica = (valor != 0).then_some(valor);
         Ok(Some(Salida::default()))
     }
 

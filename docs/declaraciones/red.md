@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -289,7 +289,8 @@ Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
 - **Rutas.** No se guardan: se calculan de las interfaces con enlace y
   dirección. Por interfaz, la conectada (`dirección & máscara`) y, si tiene puerta de enlace, la de por defecto;
   las dos con métrica 100 si la interfaz es integrada y 200 si es externa. Se
-  elige la ruta de máscara más larga y, a igual máscara, la de menor métrica.
+  elige la ruta de máscara más larga y, a igual máscara, la de menor métrica. `METRICA`
+  cambia la de una interfaz, para las dos familias; con 0 vuelve a la de su tipo ([E-202](../errores/E-202.md)).
 - **DNS.** Los de las interfaces con dirección, ordenados por la métrica de su
   ruta por defecto (los de la mejor primero), sin repetir.
 - **ARP.** Responde las solicitudes de su dirección; aprende solo de quien le

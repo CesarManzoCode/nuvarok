@@ -216,6 +216,9 @@ impl Drop for BuferVideo {
 
 /// Lo que hace falta para la memoria del sistema.
 struct Sistema {
+    /// La página que recibe lo que falla al traducirse. Se suelta antes que el
+    /// dominio, y la gráfica la usa mientras haya GART.
+    _descarte: (Fijacion, Memoria),
     dominio: DominioDma,
     gart: Rc<Gart>,
     /// Desplazamiento de la tabla de la GART en la memoria de video.
@@ -292,8 +295,13 @@ impl Memorias {
         let tabla = self.reservar_video(TABLA_GART, ALINEACION_GART)?;
         let desplazamiento = tabla.desplazamiento();
         let regs: Rc<dyn Registros> = self.regs.clone();
-        let gart = Rc::new(Gart::iniciar(regs, Box::new(tabla))?);
-        *self.sistema.borrow_mut() = Some(Sistema { dominio, gart: gart.clone(), tabla: desplazamiento });
+        let memoria = Memoria::crear(PAGINA).con("MemoriaCrear(página de descarte)")?;
+        let mut bus = [0u64; 1];
+        let fijacion = dominio
+            .fijar(&memoria, 0, PAGINA, mapeo::LEER | mapeo::ESCRIBIR, 0, &mut bus)
+            .con("DominioFijar(página de descarte)")?;
+        let gart = Rc::new(Gart::iniciar(regs, Box::new(tabla), bus[0])?);
+        *self.sistema.borrow_mut() = Some(Sistema { _descarte: (fijacion, memoria), dominio, gart: gart.clone(), tabla: desplazamiento });
         Ok(gart)
     }
 

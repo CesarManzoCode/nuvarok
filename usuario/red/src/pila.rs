@@ -82,9 +82,6 @@ const SOLICITUDES_ARP: u8 = 3;
 const PAQUETES_POR_SALTO: usize = 48;
 const SALTOS_EN_ESPERA: usize = 8;
 const ENTRADAS_ARP: usize = 64;
-const METRICA_BUCLE: u32 = 0;
-const METRICA_INTEGRADA: u32 = 100;
-const METRICA_EXTERNA: u32 = 200;
 /// Paquetes y bytes que pueden esperar en la cola del bucle local.
 const MAX_BUCLE_PAQUETES: usize = 8192;
 const MAX_BUCLE_BYTES: usize = 32 * 1024 * 1024;
@@ -124,11 +121,7 @@ impl Servicio {
             if !i.enlace.arriba {
                 continue;
             }
-            let metrica = match i.tipo {
-                tipo_interfaz::BUCLE => METRICA_BUCLE,
-                tipo_interfaz::INTEGRADA => METRICA_INTEGRADA,
-                _ => METRICA_EXTERNA,
-            };
+            let metrica = i.metrica();
             let red = (u32::from_be_bytes(c.direccion) & u32::from_be_bytes(c.mascara)).to_be_bytes();
             rutas.push(EntradaRuta { destino: red, mascara: c.mascara, puerta: [0; 4], interfaz: i.id, metrica, _relleno: 0 });
             if c.puerta != [0; 4] {
