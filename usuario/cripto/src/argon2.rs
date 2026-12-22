@@ -1,5 +1,6 @@
 //! Argon2id (RFC 9106, versión 0x13): la derivación de claves lenta y que
-//! gasta memoria con que se guardan las contraseñas (I-037).
+//! gasta memoria con que se guardan las contraseñas (I-037) y se protegen las
+//! claves de un disco cifrado (I-041).
 //!
 //! Escrito en el proyecto, sin bibliotecas de fuera (D-011), a partir de la
 //! especificación. Con más de un carril, **cada carril corre en su propio
@@ -482,9 +483,6 @@ pub fn argon2id_con_traza(
     }
     let etiqueta = h_prima(largo_etiqueta, &[&bloque_a_bytes(&final_)]);
     // La memoria no se deja con restos de la derivación.
-    for b in memoria.iter_mut() {
-        *b = [0u64; PALABRAS];
-    }
-    core::hint::black_box(&memoria);
+    crate::borrar_todo(&mut memoria);
     Ok(etiqueta)
 }
