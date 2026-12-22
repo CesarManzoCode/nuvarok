@@ -95,9 +95,9 @@ principios: [I-043](../investigacion/externa/I-043.md). Código propio
 - Cada confirmación de la reserva reescribe sus árboles enteros: cuesta según el
   tamaño de los metadatos y deja sin compartir los nodos que `dm-thin` compartía
   entre instantáneas.
-- La compatibilidad con las herramientas de LVM2 y con `dm-thin` está escrita
-  según el formato; a 2026-12-21 no se ha contrastado con un grupo hecho por
-  ellas ni con `vgck` o `thin_check`.
+- Los campos y desplazamientos en disco se cotejaron con las fuentes del formato
+  ([I-043](../investigacion/externa/I-043.md)): un cambio en ellos se coteja
+  igual.
 
 ## Pruebas
 

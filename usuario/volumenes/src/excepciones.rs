@@ -123,7 +123,10 @@ impl Excepciones {
     /// Un bloque libre del almacén; `None` si está lleno.
     pub fn reservar(&mut self) -> Option<u64> {
         let b = self.siguiente;
-        if b >= self.total {
+        // La anotación que llena un área exige que quepa la siguiente, que
+        // `dm-snapshot` pone a cero: sin ese sitio el almacén está lleno.
+        let anotados = self.orden.len() as u64 + 1;
+        if b >= self.total || (anotados % self.por_area() == 0 && self.area(anotados / self.por_area()) >= self.total) {
             return None;
         }
         self.siguiente = self.saltar(b + 1);
@@ -135,7 +138,7 @@ impl Excepciones {
         let n = self.orden.len() as u64;
         let (area, k) = (n / self.por_area(), n % self.por_area());
         // Antes de llenar un área, la siguiente tiene que terminar la lista.
-        if k == self.por_area() - 1 && self.area(area + 1) < self.total {
+        if k == self.por_area() - 1 {
             t.escribir(self.area(area + 1) * self.bloque, &vec![0u8; self.bloque as usize])?;
             t.vaciar()?;
         }
