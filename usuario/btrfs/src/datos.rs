@@ -1,7 +1,7 @@
 //! Contenido de los archivos: extensiones en línea, normales, preasignadas,
-//! huecos y comprimidas (zlib, lzo y zstd al leer), con las sumas de
-//! comprobación de los datos; escritura con copia (extensiones nuevas, sin
-//! comprimir) y truncado.
+//! huecos y comprimidas (zlib, lzo y zstd), con las sumas de comprobación
+//! de los datos; escritura con copia (extensiones nuevas, comprimidas si el
+//! nodo o el volumen lo piden) y truncado.
 
 use alloc::format;
 use alloc::vec;
@@ -9,7 +9,14 @@ use alloc::vec::Vec;
 
 use crate::formato::*;
 use crate::referencias::Backref;
-use crate::{lzo, zlib, zstd, AparatoBloques, ErrorArchivos, R, Volumen};
+use crate::{comprimir, lzo, zlib, zstd, AparatoBloques, ErrorArchivos, R, Volumen};
+
+/// Lo más que mide (sin comprimir) una extensión comprimida, como en Btrfs.
+const MAXIMO_COMPRIMIDA: u64 = 128 * 1024;
+
+/// Nombre del atributo extendido con el que Btrfs guarda el algoritmo de
+/// compresión de un nodo.
+pub(crate) const ATRIBUTO_COMPRESION: &[u8] = b"btrfs.compression";
 
 /// Lo más que mide el contenido de un archivo guardado en línea (como el
 /// `max_inline` predeterminado de Btrfs).
@@ -462,12 +469,118 @@ impl<B: AparatoBloques> Volumen<B> {
         self.poner_item(s, Clave::nueva(ino, tipo::DATOS, a), &e.a_bytes())
     }
 
+    /// El algoritmo con que se comprime lo que se escribe en el nodo, si se
+    /// comprime: el atributo `btrfs.compression` del nodo, si no la bandera
+    /// de comprimir (con el algoritmo del volumen o zlib), si no el del
+    /// volumen. Nunca en nodos sin sumas o sin copia al escribir, ni con la
+    /// bandera de no comprimir.
+    pub(crate) fn compresion_para(&mut self, s: u64, ino: u64, inodo: &Inodo) -> R<Option<u8>> {
+        if inodo.banderas & (bandera_nodo::SIN_SUMA | bandera_nodo::SIN_COW | bandera_nodo::SIN_COMPRIMIR) != 0 {
+            return Ok(None);
+        }
+        let k = Clave::nueva(ino, tipo::ATRIBUTO_EXT, crate::sumas::hash_nombre(ATRIBUTO_COMPRESION));
+        let valor = self.item(s, k)?.and_then(|d| {
+            entradas(&d).and_then(|es| es.iter().find(|e| e.nombre == ATRIBUTO_COMPRESION).map(|e| e.datos.to_vec()))
+        });
+        if let Some(v) = valor {
+            let nombre: &[u8] = match v.iter().position(|&c| c == b':') {
+                Some(i) => &v[..i],
+                None => &v[..],
+            };
+            return Ok(match nombre {
+                b"zlib" => Some(compresion::ZLIB),
+                b"lzo" => Some(compresion::LZO),
+                b"zstd" => Some(compresion::ZSTD),
+                _ => None,
+            });
+        }
+        if inodo.banderas & bandera_nodo::COMPRIMIR != 0 {
+            return Ok(Some(self.compresion.unwrap_or(compresion::ZLIB)));
+        }
+        Ok(self.compresion)
+    }
+
+    /// Comprime un pedazo con el algoritmo dado y lo comprueba
+    /// descomprimiéndolo. Devuelve los bytes a escribir (completados a
+    /// sector) si ocupan menos que el pedazo sin comprimir.
+    pub(crate) fn comprimir_extension(&mut self, algoritmo: u8, datos: &[u8]) -> Option<Vec<u8>> {
+        let sector = self.sector as usize;
+        let c = match algoritmo {
+            compresion::ZLIB => comprimir::zlib(datos),
+            compresion::LZO => comprimir::lzo(datos, sector),
+            compresion::ZSTD => comprimir::zstd(datos),
+            _ => return None,
+        };
+        let alineado = c.len().div_ceil(sector) * sector;
+        if alineado >= datos.len() {
+            return None;
+        }
+        let vuelta = match algoritmo {
+            compresion::ZLIB => zlib::descomprimir(&c, datos.len()),
+            compresion::LZO => lzo::descomprimir(&c, datos.len(), sector),
+            _ => zstd::descomprimir(&c, datos.len()),
+        };
+        match vuelta {
+            Ok(v) if v[..] == datos[..] => {}
+            otro => {
+                // Un compresor que no devuelve lo mismo no se usa: se escribe
+                // sin comprimir y se avisa con el detalle.
+                let motivo = match otro {
+                    Ok(v) => format!("salieron {} bytes distintos", v.len()),
+                    Err(m) => format!("{}", m),
+                };
+                self.avisar(format!(
+                    "la compresión {} de {} bytes no se pudo comprobar ({}); se escribió sin comprimir",
+                    algoritmo, datos.len(), motivo
+                ));
+                return None;
+            }
+        }
+        let mut v = c;
+        v.resize(alineado, 0);
+        Some(v)
+    }
+
     /// Escribe `datos` (alineados a sector) como extensiones nuevas desde la
-    /// posición `a` del archivo. Devuelve los bytes asignados.
-    fn escribir_extensiones(&mut self, s: u64, ino: u64, a: u64, datos: &[u8], sumas: bool) -> R<u64> {
+    /// posición `a` del archivo, comprimidas con `algoritmo` donde ganen
+    /// lugar. Devuelve los bytes del archivo que cubren.
+    fn escribir_extensiones(&mut self, s: u64, ino: u64, a: u64, datos: &[u8], sumas: bool, algoritmo: Option<u8>) -> R<u64> {
         let mut hecho = 0usize;
         while hecho < datos.len() {
-            let pide = ((datos.len() - hecho) as u64).min(EXTENSION_MAXIMA);
+            if let Some(alg) = algoritmo {
+                let n = ((datos.len() - hecho) as u64).min(MAXIMO_COMPRIMIDA) as usize;
+                let pedazo = &datos[hecho..hecho + n];
+                if let Some(c) = self.comprimir_extension(alg, pedazo) {
+                    let (disco, largo) = self.asignar(grupo::DATOS, c.len() as u64, self.sector, c.len() as u64)?;
+                    let largo = largo.min(c.len() as u64);
+                    if let Err(e) = self.escribir_logico(disco, &c) {
+                        self.devolver_espacio(disco, largo);
+                        return Err(e);
+                    }
+                    if sumas {
+                        self.insertar_sumas(disco, &c)?;
+                    }
+                    let pos = a + hecho as u64;
+                    let e = ExtensionArchivo {
+                        generacion: self.trans,
+                        bytes_ram: n as u64,
+                        compresion: alg,
+                        cifrado: 0,
+                        otra_codificacion: 0,
+                        tipo: tipo_extension::NORMAL,
+                        disco,
+                        bytes_disco: largo,
+                        desplazamiento: 0,
+                        bytes: n as u64,
+                    };
+                    self.insertar_item(s, Clave::nueva(ino, tipo::DATOS, pos), &e.a_bytes())?;
+                    self.ref_cambiar(disco, largo, false, 0, Backref::Datos(s, ino, pos), 1, true);
+                    self.marcar_algoritmo(alg);
+                    hecho += n;
+                    continue;
+                }
+            }
+            let pide = ((datos.len() - hecho) as u64).min(if algoritmo.is_some() { MAXIMO_COMPRIMIDA } else { EXTENSION_MAXIMA });
             let (disco, largo) = self.asignar_datos(pide)?;
             let largo = largo.min(pide);
             let pedazo = &datos[hecho..hecho + largo as usize];
@@ -506,6 +619,7 @@ impl<B: AparatoBloques> Volumen<B> {
         let fin = pos + origen.len() as u64;
         let nuevo_tamano = viejo.max(fin);
         let sumas = inodo.banderas & bandera_nodo::SIN_SUMA == 0;
+        let algoritmo = self.compresion_para(s, ino, inodo)?;
         let mut hay_en_linea = self.tramos(s, ino, 0, 1)?.iter().any(|t| t.es_en_linea());
         let max_en_linea = MAX_EN_LINEA.min(sector - 1).min((self.max_item() - EXTENSION_ARCHIVO_LINEA) as u64);
         if nuevo_tamano <= max_en_linea {
@@ -528,7 +642,7 @@ impl<B: AparatoBloques> Volumen<B> {
             let n = viejo.min(sector) as usize;
             self.leer_contenido(s, ino, inodo, 0, &mut primero[..n])?;
             let mut delta = self.quitar_tramos(s, ino, 0, sector)?;
-            delta += self.escribir_extensiones(s, ino, 0, &primero, sumas)? as i64;
+            delta += self.escribir_extensiones(s, ino, 0, &primero, sumas, algoritmo)? as i64;
             inodo.nbytes = (inodo.nbytes as i64 + delta).max(0) as u64;
             hay_en_linea = false;
         }
@@ -556,7 +670,7 @@ impl<B: AparatoBloques> Volumen<B> {
         if a > fin_viejo {
             self.poner_hueco(s, ino, fin_viejo, a)?;
         }
-        delta += self.escribir_extensiones(s, ino, a, &buf, sumas)? as i64;
+        delta += self.escribir_extensiones(s, ino, a, &buf, sumas, algoritmo)? as i64;
         inodo.nbytes = (inodo.nbytes as i64 + delta).max(0) as u64;
         inodo.tamano = nuevo_tamano;
         Ok(())
@@ -583,7 +697,8 @@ impl<B: AparatoBloques> Volumen<B> {
         self.leer_contenido(s, ino, &vista, s0, &mut buf)?;
         let mut delta = self.quitar_tramos(s, ino, s0, s0 + sector)?;
         let sumas = inodo.banderas & bandera_nodo::SIN_SUMA == 0;
-        delta += self.escribir_extensiones(s, ino, s0, &buf, sumas)? as i64;
+        let algoritmo = self.compresion_para(s, ino, inodo)?;
+        delta += self.escribir_extensiones(s, ino, s0, &buf, sumas, algoritmo)? as i64;
         inodo.nbytes = (inodo.nbytes as i64 + delta).max(0) as u64;
         Ok(())
     }

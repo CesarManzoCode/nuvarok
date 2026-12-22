@@ -33,13 +33,13 @@ pub(crate) struct Punto {
     arreglo_nuevo: Option<Vec<u8>>,
     chunks: BTreeMap<u64, Chunk>,
     bytes_usados: u64,
-    aparato_usados: u64,
-    fisicos_usados: Option<BTreeMap<u64, u64>>,
+    items_aparato: BTreeMap<u64, Vec<u8>>,
+    fisicos_usados: Option<BTreeMap<u64, BTreeMap<u64, u64>>>,
+    incompat_nuevas: u64,
     raices: BTreeMap<u64, Raiz>,
     subdirs: BTreeMap<(u64, u64), u32>,
     proximo_nodo: BTreeMap<u64, u64>,
     proximo_indice: BTreeMap<(u64, u64), u64>,
-    cuotas_marcadas: bool,
     subvols_borrados: BTreeSet<u64>,
     contador_uuid: u64,
 }
@@ -58,19 +58,7 @@ impl<B: AparatoBloques> Volumen<B> {
                 return Err(e);
             }
         }
-        // Con cuotas, lo que se escribe aquí no las lleva al día: se marcan
-        // inconsistentes para que se vuelvan a contar.
         self.asegurar_metadatos()?;
-        if !self.cuotas_marcadas && self.raices.contains_key(&objeto::ARBOL_CUOTAS) {
-            self.cuotas_marcadas = true;
-            let clave = Clave::nueva(0, tipo::CUOTA_ESTADO, 0);
-            self.modificar_item(objeto::ARBOL_CUOTAS, clave, &mut |d| {
-                if d.len() >= ESTADO_CUOTAS_BANDERAS + 8 {
-                    let f = u64_en(d, ESTADO_CUOTAS_BANDERAS);
-                    poner_u64(d, ESTADO_CUOTAS_BANDERAS, f | cuota::INCONSISTENTE);
-                }
-            })?;
-        }
         Ok(())
     }
 
@@ -86,13 +74,13 @@ impl<B: AparatoBloques> Volumen<B> {
             arreglo_nuevo: self.arreglo_nuevo.clone(),
             chunks: self.chunks.clone(),
             bytes_usados: self.bytes_usados,
-            aparato_usados: self.aparato_usados,
+            items_aparato: self.items_aparato.clone(),
             fisicos_usados: self.fisicos_usados.clone(),
+            incompat_nuevas: self.incompat_nuevas,
             raices: self.raices.clone(),
             subdirs: self.subdirs.clone(),
             proximo_nodo: self.proximo_nodo.clone(),
             proximo_indice: self.proximo_indice.clone(),
-            cuotas_marcadas: self.cuotas_marcadas,
             subvols_borrados: self.subvols_borrados.clone(),
             contador_uuid: self.contador_uuid,
         }
@@ -116,13 +104,13 @@ impl<B: AparatoBloques> Volumen<B> {
         self.arreglo_nuevo = p.arreglo_nuevo;
         self.chunks = p.chunks;
         self.bytes_usados = p.bytes_usados;
-        self.aparato_usados = p.aparato_usados;
+        self.items_aparato = p.items_aparato;
         self.fisicos_usados = p.fisicos_usados;
+        self.incompat_nuevas = p.incompat_nuevas;
         self.raices = p.raices;
         self.subdirs = p.subdirs;
         self.proximo_nodo = p.proximo_nodo;
         self.proximo_indice = p.proximo_indice;
-        self.cuotas_marcadas = p.cuotas_marcadas;
         self.subvols_borrados = p.subvols_borrados;
         self.contador_uuid = p.contador_uuid;
         self.descomprimida = None;
@@ -212,30 +200,21 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     fn confirmar_adentro(&mut self) -> R<()> {
-        let t = self.trans;
         // 0. La raíz del árbol raíz se copia siempre: su generación debe ser
         //    la del superbloque.
+        //    Antes, con lo último confirmado intacto, las raíces de antes de
+        //    lo que tocó la transacción, para las cuotas.
+        let viejas = self.cuotas_antes()?;
         let nivel_raiz = self.raiz_de(objeto::ARBOL_RAIZ)?.1;
         self.buscar_hasta(objeto::ARBOL_RAIZ, &Clave::MINIMA, true, nivel_raiz)?;
         // 1. Referencias, grupos, espacio libre y raíces hasta que no cambie
         //    nada más (cada paso puede copiar bloques y sumar referencias).
-        let mut vueltas = 0;
-        loop {
-            vueltas += 1;
-            if vueltas > 100 {
-                return Err(self.danado(
-                    "la confirmación no se estabiliza",
-                    t,
-                    format!("después de 100 vueltas sigue habiendo {} referencias acumuladas", self.refs.len()),
-                ));
-            }
-            self.aplicar_refs()?;
-            let a = self.escribir_grupos()?;
-            let b = self.escribir_espacio_libre()?;
-            let c = self.escribir_raices()?;
-            if !a && !b && !c && self.refs.is_empty() {
-                break;
-            }
+        self.estabilizar()?;
+        //    Las cuotas, con todo lo de los subvolúmenes ya en su lugar; lo
+        //    que su escritura cambia no es de ningún subvolumen.
+        if self.cuotas_activas {
+            self.cuotas_despues(viejas)?;
+            self.estabilizar()?;
         }
         // 2. Los bloques nuevos, con su suma.
         let sucios: Vec<u64> = self.sucios.iter().copied().collect();
@@ -259,27 +238,13 @@ impl<B: AparatoBloques> Volumen<B> {
             self.escribir_logico(*bytenr, &datos)?;
         }
         // 3. Barrera: todo lo nuevo está en el medio antes del superbloque.
-        self.aparato.vaciar().map_err(ErrorArchivos::Bloques)?;
-        // 4. El superbloque nuevo, en todas sus copias.
+        self.vaciar_aparatos()?;
+        // 4. El superbloque nuevo, en todas sus copias de cada aparato.
         let nuevo = self.superbloque_nuevo()?;
-        let total = self.tamano_aparato().min(u64_en(&nuevo.bytes, sb::APARATO + aparato::TOTAL).max(SUPER_PRINCIPAL + TAMANO_SUPER as u64));
-        for &pos in SUPER_COPIAS.iter() {
-            if pos + TAMANO_SUPER as u64 > total {
-                continue;
-            }
-            let mut b = nuevo.bytes.clone();
-            poner_u64(&mut b, sb::BYTENR, pos);
-            let suma = self.suma.calcular(&b[32..TAMANO_SUPER]);
-            let n = self.suma.tamano();
-            b[..32].fill(0);
-            b[..n].copy_from_slice(&suma[..n]);
-            self.escribir_fisico(pos, &b)?;
-        }
+        let principal = self.escribir_superbloques(&nuevo)?;
         // 5. Barrera: la generación nueva quedó en el medio.
-        self.aparato.vaciar().map_err(ErrorArchivos::Bloques)?;
+        self.vaciar_aparatos()?;
         // 6. Lo confirmado pasa a ser el estado limpio.
-        let mut principal = nuevo.bytes.clone();
-        poner_u64(&mut principal, sb::BYTENR, SUPER_PRINCIPAL);
         self.sb = Superbloque::nuevo(principal);
         for b in core::mem::take(&mut self.sucios) {
             self.orden_cache.push_back(b);
@@ -294,8 +259,65 @@ impl<B: AparatoBloques> Volumen<B> {
             g.libre_sucio = false;
         }
         self.arreglo_nuevo = None;
+        self.chunks_cambiados = false;
+        self.registrados.clear();
         self.confirmaciones += 1;
         Ok(())
+    }
+
+    /// Aplica referencias, grupos, espacio libre y raíces hasta que no
+    /// cambie nada más (cada paso puede copiar bloques y sumar referencias).
+    fn estabilizar(&mut self) -> R<()> {
+        let t = self.trans;
+        let mut vueltas = 0;
+        loop {
+            vueltas += 1;
+            if vueltas > 100 {
+                return Err(self.danado(
+                    "la confirmación no se estabiliza",
+                    t,
+                    format!("después de 100 vueltas sigue habiendo {} referencias acumuladas", self.refs.len()),
+                ));
+            }
+            self.aplicar_refs()?;
+            let a = self.escribir_grupos()?;
+            let b = self.escribir_espacio_libre()?;
+            let c = self.escribir_raices()?;
+            if !a && !b && !c && self.refs.is_empty() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Escribe el superbloque `nuevo` en todas las copias que caben de cada
+    /// aparato, cada uno con su propio ítem de aparato. Devuelve la copia
+    /// principal del aparato principal.
+    pub(crate) fn escribir_superbloques(&mut self, nuevo: &Superbloque) -> R<Vec<u8>> {
+        let mut principal = nuevo.bytes.clone();
+        for id in self.ids_presentes() {
+            let mut base = nuevo.bytes.clone();
+            if let Some(item) = self.items_aparato.get(&id) {
+                base[sb::APARATO..sb::APARATO + aparato::TAMANO].copy_from_slice(&item[..aparato::TAMANO]);
+            }
+            let total = self.tamano_de(id).min(u64_en(&base, sb::APARATO + aparato::TOTAL).max(SUPER_PRINCIPAL + TAMANO_SUPER as u64));
+            for &pos in SUPER_COPIAS.iter() {
+                if pos + TAMANO_SUPER as u64 > total {
+                    continue;
+                }
+                let mut b = base.clone();
+                poner_u64(&mut b, sb::BYTENR, pos);
+                let suma = self.suma.calcular(&b[32..TAMANO_SUPER]);
+                let n = self.suma.tamano();
+                b[..32].fill(0);
+                b[..n].copy_from_slice(&suma[..n]);
+                self.escribir_en(id, pos, &b)?;
+                if id == self.aparato_id && pos == SUPER_PRINCIPAL {
+                    principal = b;
+                }
+            }
+        }
+        Ok(principal)
     }
 
     fn generacion_de_raiz(&mut self, id: u64) -> R<(u64, u64, u8)> {
@@ -314,6 +336,8 @@ impl<B: AparatoBloques> Volumen<B> {
         let (raiz, _, nivel_raiz) = self.generacion_de_raiz(objeto::ARBOL_RAIZ)?;
         let (chunks, gen_chunks, nivel_chunks) = self.generacion_de_raiz(objeto::ARBOL_CHUNKS)?;
         poner_u64(&mut b, sb::GENERACION, t);
+        let incompat = u64_en(&b, sb::INCOMPAT) | self.incompat_nuevas;
+        poner_u64(&mut b, sb::INCOMPAT, incompat);
         poner_u64(&mut b, sb::RAIZ, raiz);
         b[sb::NIVEL_RAIZ] = nivel_raiz;
         poner_u64(&mut b, sb::RAIZ_CHUNKS, chunks);
@@ -322,9 +346,14 @@ impl<B: AparatoBloques> Volumen<B> {
         poner_u64(&mut b, sb::RAIZ_LOG, 0);
         b[sb::NIVEL_LOG] = 0;
         poner_u64(&mut b, sb::USADOS, self.bytes_usados);
-        poner_u64(&mut b, sb::APARATO + aparato::USADOS, self.aparato_usados);
+        if let Some(item) = self.items_aparato.get(&self.aparato_id) {
+            b[sb::APARATO..sb::APARATO + aparato::TAMANO].copy_from_slice(&item[..aparato::TAMANO]);
+        }
         if self.uuid_al_dia {
             poner_u64(&mut b, sb::GEN_UUID, t);
+        }
+        if self.cache_v1_activa() {
+            poner_u64(&mut b, sb::GEN_CACHE, t);
         }
         if let Some(a) = &self.arreglo_nuevo {
             b[sb::ARREGLO..sb::ARREGLO + ARREGLO_SISTEMA].fill(0);

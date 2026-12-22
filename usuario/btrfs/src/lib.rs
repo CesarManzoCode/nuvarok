@@ -24,12 +24,18 @@ extern crate alloc;
 
 mod arbol;
 mod comprobar;
+pub mod comprimir;
 mod datos;
 mod espacio;
 pub mod formato;
 pub mod lzo;
 mod mapa;
 mod nodos;
+mod paridad;
+mod cache_libre;
+mod cuotas;
+mod registro;
+pub mod balance;
 mod referencias;
 mod subvolumenes;
 pub mod sumas;
@@ -48,6 +54,7 @@ pub use comun::archivos::*;
 pub use comun::bloques::{AparatoBloques, DiscoMemoria, ErrorBloques};
 
 pub use comprobar::Revision;
+pub use balance::InformeBalance;
 pub use espacio::InfoGrupo;
 pub use subvolumenes::InfoSubvolumen;
 pub use sumas::TipoSuma;
@@ -127,11 +134,23 @@ pub struct FalloMontaje<B> {
     pub motivo: String,
     /// El aparato, para que quien llamó no lo pierda.
     pub aparato: B,
+    /// Los demás aparatos que se dieron (montaje de varios aparatos).
+    pub otros: Vec<B>,
 }
 
 /// Un volumen Btrfs montado.
 pub struct Volumen<B: AparatoBloques> {
+    /// El aparato cuyo superbloque se usa.
     pub(crate) aparato: B,
+    /// Los demás aparatos del volumen que están, por número de aparato.
+    pub(crate) otros: BTreeMap<u64, B>,
+    /// Aparatos que se dieron y no son de este volumen o están atrasados.
+    pub(crate) sobrantes: Vec<B>,
+    /// El uuid de cada aparato que está, según su propio superbloque.
+    pub(crate) uuid_presentes: BTreeMap<u64, [u8; 16]>,
+    /// Ítem de cada aparato del volumen (del árbol de chunks), con sus bytes
+    /// usados al día.
+    pub(crate) items_aparato: BTreeMap<u64, Vec<u8>>,
     /// El último superbloque confirmado.
     pub(crate) sb: Superbloque,
     pub(crate) nodo: usize,
@@ -165,10 +184,9 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) creando_chunk: bool,
     pub(crate) chunks_cambiados: bool,
     pub(crate) bytes_usados: u64,
-    pub(crate) aparato_usados: u64,
-    /// Rangos físicos usados por extensiones de aparato (cargados al
-    /// necesitar un chunk nuevo).
-    pub(crate) fisicos_usados: Option<BTreeMap<u64, u64>>,
+    /// Rangos físicos usados por extensiones de aparato, por aparato
+    /// (cargados al necesitar un chunk nuevo).
+    pub(crate) fisicos_usados: Option<BTreeMap<u64, BTreeMap<u64, u64>>>,
     /// Subvolúmenes con número asignado: índice → id del árbol.
     pub(crate) subvols: Vec<u64>,
     pub(crate) indice_subvol: BTreeMap<u64, u64>,
@@ -180,8 +198,18 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) descomprimida: Option<(u64, u8, Vec<u8>)>,
     pub(crate) cambio_en_operacion: bool,
     pub(crate) uuid_al_dia: bool,
-    pub(crate) cuotas_marcadas: bool,
+    /// Si las cuotas por grupos están activas, si hay que contarlas de
+    /// cero en la próxima confirmación, y lo que la transacción tocó.
+    pub(crate) cuotas_activas: bool,
+    pub(crate) cuotas_recontar: bool,
+    pub(crate) cuotas_tocadas: BTreeMap<u64, cuotas::Tocada>,
     pub(crate) arbol_libre: bool,
+    /// Si se pidió llevar la caché de espacio libre v1.
+    pub(crate) cache_v1: bool,
+    /// Grupos en los que no se asigna nada (se están reubicando).
+    pub(crate) cerrados: BTreeSet<u64>,
+    /// Nodos sincronizados con registro de árbol en esta transacción.
+    pub(crate) registrados: BTreeSet<(u64, u64)>,
     pub(crate) subvols_borrados: BTreeSet<u64>,
     pub(crate) contador_uuid: u64,
     /// Transacciones confirmadas desde que se montó.
@@ -190,9 +218,35 @@ pub struct Volumen<B: AparatoBloques> {
     /// leída de la otra, por ejemplo).
     pub(crate) avisos: Vec<String>,
     /// Directorios vacíos que están en lugar de un subvolumen que no se
-    /// copió en una instantánea: id del subvolumen → (subvolumen, directorio)
-    /// donde se lo vio, para su `..`.
-    pub(crate) vacios: BTreeMap<u64, (u64, u64)>,
+    /// copió en una instantánea. Cada uno es un subvolumen «virtual» propio
+    /// (id con el bit 63 encendido) para que su `..` sea exacto aunque el
+    /// mismo subvolumen falte en varias copias: id virtual → (subvolumen que
+    /// falta, subvolumen y directorio donde está la entrada).
+    pub(crate) vacios: BTreeMap<u64, (u64, u64, u64)>,
+    pub(crate) vacio_de: BTreeMap<(u64, u64, u64), u64>,
+    /// Algoritmo con que se comprime lo que se escribe en todo el volumen
+    /// (como la opción de montaje `compress`), si se comprime.
+    pub(crate) compresion: Option<u8>,
+    /// Características incompatibles que lo escrito agrega (LZO, ZSTD).
+    pub(crate) incompat_nuevas: u64,
+}
+
+/// Algoritmo de compresión al escribir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compresion {
+    Zlib,
+    Lzo,
+    Zstd,
+}
+
+impl Compresion {
+    pub(crate) fn codigo(self) -> u8 {
+        match self {
+            Compresion::Zlib => compresion::ZLIB,
+            Compresion::Lzo => compresion::LZO,
+            Compresion::Zstd => compresion::ZSTD,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -287,8 +341,41 @@ pub fn montar<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> Resul
 
 /// Como `montar`, y si no puede devuelve también el motivo completo y el
 /// aparato.
-pub fn montar_explicado<B: AparatoBloques>(
+pub fn montar_explicado<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> Result<Volumen<B>, FalloMontaje<B>> {
+    montar_interno(aparato, Vec::new(), opciones)
+}
+
+/// Monta un volumen de varios aparatos. Se usa el superbloque del aparato de
+/// generación más alta; los que no son del volumen o están atrasados quedan
+/// aparte (`Volumen::avisos` lo dice) y se devuelven con `en_aparatos`. Si
+/// falta algún aparato del volumen pero todo se puede leer (copias o
+/// paridad), se monta de solo lectura diciendo cuál falta.
+pub fn montar_aparatos<B: AparatoBloques>(
+    principal: B,
+    otros: Vec<B>,
+    opciones: OpcionesMontaje,
+) -> Result<Volumen<B>, FalloMontaje<B>> {
+    let mut todos: Vec<B> = Vec::with_capacity(otros.len() + 1);
+    todos.push(principal);
+    todos.extend(otros);
+    // El de generación más alta manda.
+    let mut mejor = 0usize;
+    let mut gen_mejor = 0u64;
+    for (i, a) in todos.iter_mut().enumerate() {
+        if let Ok(s) = leer_superbloque(a, SUPER_PRINCIPAL) {
+            if validar_superbloque(&s, SUPER_PRINCIPAL).is_ok() && s.generacion() > gen_mejor {
+                gen_mejor = s.generacion();
+                mejor = i;
+            }
+        }
+    }
+    let principal = todos.remove(mejor);
+    montar_interno(principal, todos, opciones)
+}
+
+fn montar_interno<B: AparatoBloques>(
     mut aparato: B,
+    otros: Vec<B>,
     opciones: OpcionesMontaje,
 ) -> Result<Volumen<B>, FalloMontaje<B>> {
     let tb = aparato.tamano_bloque();
@@ -297,6 +384,7 @@ pub fn montar_explicado<B: AparatoBloques>(
             error: ErrorArchivos::NoSoportado,
             motivo: format!("bloques del aparato de {} bytes: Btrfs necesita bloques de a lo sumo 4096", tb),
             aparato,
+            otros,
         });
     }
     let mut motivo_ro: Option<String> = None;
@@ -332,6 +420,7 @@ pub fn montar_explicado<B: AparatoBloques>(
                         error: ErrorArchivos::Corrupto { texto: "superbloque de Btrfs dañado o ausente", numero: SUPER_PRINCIPAL },
                         motivo: m,
                         aparato,
+                        otros,
                     });
                 }
             }
@@ -344,6 +433,7 @@ pub fn montar_explicado<B: AparatoBloques>(
             error: ErrorArchivos::NoSoportado,
             motivo: format!("características incompatibles que esta pieza no sabe leer: {:#x}", desconocidas),
             aparato,
+            otros,
         });
     }
     if incompat & (incompatible::ARBOL_EXTENSIONES_V2 | incompatible::ARBOL_FRANJAS_RAID) != 0 {
@@ -351,11 +441,57 @@ pub fn montar_explicado<B: AparatoBloques>(
             error: ErrorArchivos::NoSoportado,
             motivo: "el volumen usa el árbol de extensiones v2 o el árbol de franjas RAID".into(),
             aparato,
+            otros,
         });
+    }
+    // Los demás aparatos: del mismo volumen y de la misma generación.
+    let mut avisos = Vec::new();
+    let mut mapa_otros: BTreeMap<u64, B> = BTreeMap::new();
+    let mut uuid_presentes: BTreeMap<u64, [u8; 16]> = BTreeMap::new();
+    uuid_presentes.insert(sb.aparato_id(), sb.aparato_uuid());
+    let mut sobrantes = Vec::new();
+    for mut a in otros {
+        let tb_a = a.tamano_bloque();
+        let s = if tb_a == 0 || tb_a > 4096 || !tb_a.is_power_of_two() {
+            Err(format!("bloques de {} bytes", tb_a))
+        } else {
+            leer_superbloque(&mut a, SUPER_PRINCIPAL).and_then(|s| validar_superbloque(&s, SUPER_PRINCIPAL).map(|_| s))
+        };
+        match s {
+            Ok(s) if s.fsid() != sb.fsid() => {
+                avisos.push(format!("un aparato dado es de otro volumen (fsid {:02x?}); no se usa", s.fsid()));
+                sobrantes.push(a);
+            }
+            Ok(s) if s.generacion() != sb.generacion() => {
+                avisos.push(format!(
+                    "el aparato {} tiene la generación {} y el volumen la {}; está atrasado y no se usa",
+                    s.aparato_id(),
+                    s.generacion(),
+                    sb.generacion()
+                ));
+                sobrantes.push(a);
+            }
+            Ok(s) if s.aparato_id() == sb.aparato_id() || mapa_otros.contains_key(&s.aparato_id()) => {
+                avisos.push(format!("el aparato {} se dio dos veces; se usa una", s.aparato_id()));
+                sobrantes.push(a);
+            }
+            Ok(s) => {
+                uuid_presentes.insert(s.aparato_id(), s.aparato_uuid());
+                mapa_otros.insert(s.aparato_id(), a);
+            }
+            Err(m) => {
+                avisos.push(format!("un aparato dado no tiene un superbloque de Btrfs bueno ({}); no se usa", m));
+                sobrantes.push(a);
+            }
+        }
     }
     let suma = TipoSuma::desde_codigo(sb.tipo_suma()).unwrap_or(TipoSuma::Crc32c);
     let mut v = Volumen {
         aparato,
+        otros: mapa_otros,
+        sobrantes,
+        uuid_presentes,
+        items_aparato: BTreeMap::new(),
         nodo: sb.nodo() as usize,
         sector: sb.sector() as u64,
         suma,
@@ -382,7 +518,6 @@ pub fn montar_explicado<B: AparatoBloques>(
         creando_chunk: false,
         chunks_cambiados: false,
         bytes_usados: sb.usados(),
-        aparato_usados: u64_en(&sb.bytes, sb::APARATO + aparato::USADOS),
         fisicos_usados: None,
         subvols: vec![0],
         indice_subvol: BTreeMap::new(),
@@ -394,29 +529,46 @@ pub fn montar_explicado<B: AparatoBloques>(
         descomprimida: None,
         cambio_en_operacion: false,
         uuid_al_dia: false,
-        cuotas_marcadas: false,
+        cuotas_activas: false,
+        cuotas_recontar: false,
+        cuotas_tocadas: BTreeMap::new(),
         arbol_libre: false,
+        cache_v1: false,
+        cerrados: BTreeSet::new(),
+        registrados: BTreeSet::new(),
         subvols_borrados: BTreeSet::new(),
         contador_uuid: 0,
         confirmaciones: 0,
-        avisos: Vec::new(),
+        avisos,
         vacios: BTreeMap::new(),
+        vacio_de: BTreeMap::new(),
+        compresion: None,
+        incompat_nuevas: 0,
         sb,
     };
     if let Some(m) = motivo_ro {
         v.pasar_a_solo_lectura(m);
     }
-    if v.aparato.solo_lectura() && !v.solo_lectura {
+    let algun_ro = v.aparato.solo_lectura() || v.otros.values().any(|a| a.solo_lectura());
+    if algun_ro && !v.solo_lectura {
         v.pasar_a_solo_lectura("el aparato no admite escritura".into());
     }
     if let Err(e) = v.cargar_estado() {
         let motivo = v.dano.clone().unwrap_or_else(|| format!("{}", e));
-        return Err(FalloMontaje { error: e, motivo, aparato: v.aparato });
+        return Err(v.fallo(e, motivo));
+    }
+    if v.sb.raiz_log() != 0 {
+        if v.solo_lectura {
+            v.avisos.push("hay un registro de árbol (log) sin reproducir: en solo lectura no se reproduce y se lee lo último confirmado".into());
+        } else if let Err(e) = v.reproducir_registro() {
+            let motivo = v.dano.clone().unwrap_or_else(|| format!("al reproducir el registro de árbol: {}", e));
+            return Err(v.fallo(e, motivo));
+        }
     }
     if !v.solo_lectura {
         if let Err(e) = v.recoger_huerfanos_al_montar() {
             let motivo = v.dano.clone().unwrap_or_else(|| format!("al recoger los nodos huérfanos: {}", e));
-            return Err(FalloMontaje { error: e, motivo, aparato: v.aparato });
+            return Err(v.fallo(e, motivo));
         }
     }
     Ok(v)
@@ -445,8 +597,8 @@ impl<B: AparatoBloques> Volumen<B> {
         self.en_confirmacion = false;
         self.creando_chunk = false;
         self.chunks_cambiados = false;
+        self.registrados.clear();
         self.bytes_usados = self.sb.usados();
-        self.aparato_usados = u64_en(&self.sb.bytes, sb::APARATO + aparato::USADOS);
         let sb = self.sb.clone();
 
         // Chunks del sistema, del superbloque.
@@ -492,56 +644,72 @@ impl<B: AparatoBloques> Volumen<B> {
             })?;
             self.chunks.insert(logico, c);
         }
-        // Aparatos: el nuestro y cuántos hay.
-        let mio = aparatos.iter().find(|(id, _)| *id == self.aparato_id);
-        match mio {
-            Some((_, d)) if d.len() >= aparato::TAMANO => {
-                if uuid_en(d, aparato::UUID) != sb.aparato_uuid() {
+        // Aparatos: cada uno de los que están debe ser el que dice el árbol
+        // de chunks; los que faltan se dicen.
+        self.items_aparato.clear();
+        for (id, d) in aparatos {
+            if d.len() < aparato::TAMANO {
+                return Err(self.danado("ítem de aparato mal formado", id, format!("el ítem del aparato {} mide {} bytes", id, d.len())));
+            }
+            self.items_aparato.insert(id, d);
+        }
+        let presentes: Vec<(u64, [u8; 16])> = self.uuid_presentes.iter().map(|(&a, &u)| (a, u)).collect();
+        for (id, uuid) in presentes {
+            let item_uuid = match self.items_aparato.get(&id) {
+                Some(d) => uuid_en(d, aparato::UUID),
+                None => {
                     return Err(self.danado(
-                        "el aparato no es el que dice el superbloque",
-                        self.aparato_id,
-                        format!("el uuid del aparato {} en el árbol de chunks no coincide con el del superbloque", self.aparato_id),
+                        "el árbol de chunks no tiene un aparato dado",
+                        id,
+                        format!("no hay ítem (1, DEV_ITEM, {}) en el árbol de chunks", id),
                     ));
                 }
-            }
-            _ => {
+            };
+            if item_uuid != uuid {
                 return Err(self.danado(
-                    "el árbol de chunks no tiene el aparato del superbloque",
-                    self.aparato_id,
-                    format!("no hay ítem de aparato para el aparato {} en el árbol de chunks", self.aparato_id),
+                    "un aparato no es el que dice el árbol de chunks",
+                    id,
+                    format!("el uuid del aparato {} en el árbol de chunks no coincide con el de su superbloque", id),
+                ));
+            }
+            let total = u64_en(&self.items_aparato[&id], aparato::TOTAL);
+            let mide = self.tamano_de(id);
+            if total > mide {
+                return Err(self.danado(
+                    "un aparato es más chico que su parte del volumen",
+                    id,
+                    format!("el ítem del aparato {} dice {} bytes y el aparato mide {}", id, total, mide),
                 ));
             }
         }
-        let total_aparato = self.aparato.cantidad_bloques() * self.aparato.tamano_bloque() as u64;
-        if sb.aparato_total() > total_aparato {
-            return Err(self.danado(
-                "el aparato es más chico que el volumen",
-                total_aparato,
-                format!("el superbloque dice que el aparato mide {} bytes y mide {}", sb.aparato_total(), total_aparato),
-            ));
-        }
-        let ajenos: Vec<u64> = aparatos.iter().map(|(id, _)| *id).filter(|&id| id != self.aparato_id).collect();
-        // Cada chunk debe poder leerse desde este aparato.
-        let mut problema: Option<(&'static str, u64, String)> = None;
+        let faltan: Vec<u64> = self.items_aparato.keys().copied().filter(|id| !self.presente(*id)).collect();
+        // Cada chunk debe poder leerse con los aparatos que están.
+        let mut problema: Option<(u64, String)> = None;
         for c in self.chunks.values() {
+            let ausentes = c.franjas.iter().filter(|f| !self.presente(f.aparato)).count();
             if c.es_paridad() {
-                problema = Some((
-                    "chunk RAID5/6: esta pieza no sabe leerlo",
-                    c.logico,
-                    format!("el chunk en {:#x} usa {}", c.logico, mapa::nombre_perfil(c.tipo)),
-                ));
-                break;
+                if ausentes > c.franjas_paridad() {
+                    problema = Some((
+                        c.logico,
+                        format!(
+                            "el chunk en {:#x} ({}) tiene {} franjas en aparatos que faltan y su paridad cubre {}",
+                            c.logico,
+                            mapa::nombre_perfil(c.tipo),
+                            ausentes,
+                            c.franjas_paridad()
+                        ),
+                    ));
+                    break;
+                }
+                continue;
             }
             for p in c.pedazos(c.logico, c.largo.min(c.largo_franja.max(1) * c.franjas.len() as u64)) {
-                if !p.copias.iter().any(|(a, _)| *a == self.aparato_id) {
+                if !p.copias.iter().any(|(a, _)| self.presente(*a)) {
                     let falta = p.copias.first().map(|(a, _)| *a).unwrap_or(0);
                     problema = Some((
-                        "falta un aparato del volumen",
-                        falta,
+                        c.logico,
                         format!(
-                            "el volumen tiene {} aparatos y solo está el {}; el chunk en {:#x} ({}) vive en el aparato {}",
-                            sb.aparatos(),
-                            self.aparato_id,
+                            "el chunk en {:#x} ({}) solo vive en el aparato {}, que falta",
                             c.logico,
                             mapa::nombre_perfil(c.tipo),
                             falta
@@ -554,18 +722,18 @@ impl<B: AparatoBloques> Volumen<B> {
                 break;
             }
         }
-        if let Some((texto, numero, detalle)) = problema {
-            if texto.starts_with("chunk RAID5/6") {
-                self.dano = Some(format!("{}: {}", texto, detalle));
-                return Err(ErrorArchivos::NoSoportado);
-            }
-            return Err(self.danado(texto, numero, detalle));
+        if let Some((numero, detalle)) = problema {
+            return Err(self.danado(
+                "faltan aparatos del volumen",
+                numero,
+                format!("el volumen tiene {} aparatos y faltan {:?}: {}", sb.aparatos(), faltan, detalle),
+            ));
         }
-        if sb.aparatos() > 1 || !ajenos.is_empty() {
+        if !faltan.is_empty() || (sb.aparatos() as usize) > self.items_aparato.len() {
             self.pasar_a_solo_lectura(format!(
-                "volumen de {} aparatos y solo está el {}: se lee desde este aparato y no se escribe",
-                sb.aparatos().max(ajenos.len() as u64 + 1),
-                self.aparato_id
+                "volumen de {} aparatos al que le faltan {:?}: se lee con las copias y la paridad que hay y no se escribe",
+                sb.aparatos(),
+                faltan
             ));
         }
 
@@ -614,8 +782,6 @@ impl<B: AparatoBloques> Volumen<B> {
                     "características de solo lectura desconocidas: {:#x}",
                     compat_ro & !solo_lectura::CONOCIDAS
                 ));
-            } else if sb.raiz_log() != 0 {
-                motivo = Some("hay un registro de árbol (log) sin reproducir; se lee lo último confirmado".into());
             } else if incompat & incompatible::REFS_MIXTAS == 0 {
                 motivo = Some("referencias inversas del formato viejo (sin MIXED_BACKREF)".into());
             } else if compat_ro & solo_lectura::ARBOL_GRUPOS != 0 && compat_ro & solo_lectura::ARBOL_LIBRE == 0 {
@@ -625,6 +791,9 @@ impl<B: AparatoBloques> Volumen<B> {
                 self.pasar_a_solo_lectura(m);
             }
         }
+
+        // Cuotas.
+        self.cargar_cuotas()?;
 
         // Grupos de bloques.
         self.cargar_grupos()?;
@@ -718,26 +887,75 @@ impl<B: AparatoBloques> Volumen<B> {
     // Lectura y escritura del aparato
     // -----------------------------------------------------------------------
 
-    pub(crate) fn tamano_aparato(&self) -> u64 {
-        self.aparato.cantidad_bloques() * self.aparato.tamano_bloque() as u64
+    /// Arma el fallo de montaje devolviendo todos los aparatos.
+    fn fallo(self, error: ErrorArchivos, motivo: String) -> FalloMontaje<B> {
+        let mut otros: Vec<B> = self.otros.into_values().collect();
+        otros.extend(self.sobrantes);
+        FalloMontaje { error, motivo, aparato: self.aparato, otros }
     }
 
-    pub(crate) fn leer_fisico(&mut self, pos: u64, destino: &mut [u8]) -> R<()> {
-        leer_aparato(&mut self.aparato, pos, destino).map_err(ErrorArchivos::Bloques)
+    /// Si el aparato `id` del volumen está.
+    pub(crate) fn presente(&self, id: u64) -> bool {
+        id == self.aparato_id || self.otros.contains_key(&id)
     }
 
-    pub(crate) fn escribir_fisico(&mut self, pos: u64, origen: &[u8]) -> R<()> {
-        let tb = self.aparato.tamano_bloque() as u64;
+    fn aparato_por_id(&mut self, id: u64) -> Option<&mut B> {
+        if id == self.aparato_id {
+            Some(&mut self.aparato)
+        } else {
+            self.otros.get_mut(&id)
+        }
+    }
+
+    /// Bytes que mide el aparato `id` (0 si no está).
+    pub(crate) fn tamano_de(&self, id: u64) -> u64 {
+        let a = if id == self.aparato_id { Some(&self.aparato) } else { self.otros.get(&id) };
+        a.map(|a| a.cantidad_bloques() * a.tamano_bloque() as u64).unwrap_or(0)
+    }
+
+    /// Los aparatos que están, el principal primero.
+    pub(crate) fn ids_presentes(&self) -> Vec<u64> {
+        let mut v = vec![self.aparato_id];
+        v.extend(self.otros.keys().copied());
+        v
+    }
+
+    /// Lee de un aparato del volumen; `Ok(false)` si ese aparato falta.
+    pub(crate) fn leer_en(&mut self, id: u64, pos: u64, destino: &mut [u8]) -> R<bool> {
+        match self.aparato_por_id(id) {
+            Some(a) => leer_aparato(a, pos, destino).map(|_| true).map_err(ErrorArchivos::Bloques),
+            None => Ok(false),
+        }
+    }
+
+    /// Escribe en un aparato del volumen (que debe estar).
+    pub(crate) fn escribir_en(&mut self, id: u64, pos: u64, origen: &[u8]) -> R<()> {
+        let a = match self.aparato_por_id(id) {
+            Some(a) => a,
+            None => {
+                return Err(ErrorArchivos::Corrupto { texto: "escritura en un aparato que falta", numero: id });
+            }
+        };
+        let tb = a.tamano_bloque() as u64;
         if pos % tb == 0 && origen.len() as u64 % tb == 0 {
-            return self.aparato.escribir(pos / tb, origen).map_err(ErrorArchivos::Bloques);
+            return a.escribir(pos / tb, origen).map_err(ErrorArchivos::Bloques);
         }
         let primero = pos / tb;
         let ultimo = (pos + origen.len() as u64 + tb - 1) / tb;
         let mut tmp = vec![0u8; ((ultimo - primero) * tb) as usize];
-        self.aparato.leer(primero, &mut tmp).map_err(ErrorArchivos::Bloques)?;
+        a.leer(primero, &mut tmp).map_err(ErrorArchivos::Bloques)?;
         let o = (pos - primero * tb) as usize;
         tmp[o..o + origen.len()].copy_from_slice(origen);
-        self.aparato.escribir(primero, &tmp).map_err(ErrorArchivos::Bloques)
+        a.escribir(primero, &tmp).map_err(ErrorArchivos::Bloques)
+    }
+
+    /// `vaciar` en todos los aparatos que están.
+    pub(crate) fn vaciar_aparatos(&mut self) -> R<()> {
+        self.aparato.vaciar().map_err(ErrorArchivos::Bloques)?;
+        for a in self.otros.values_mut() {
+            a.vaciar().map_err(ErrorArchivos::Bloques)?;
+        }
+        Ok(())
     }
 
     /// El chunk que contiene la dirección lógica.
@@ -745,9 +963,53 @@ impl<B: AparatoBloques> Volumen<B> {
         self.chunks.range(..=logico).next_back().map(|(_, c)| c).filter(|c| logico < c.fin())
     }
 
+    /// Rearma en `destino` el rango de la franja de datos `fila.indice` a
+    /// partir de las demás franjas de la fila y su paridad. `tambien_p`
+    /// descarta además la paridad P (para usar Q en RAID6).
+    fn reconstruir(&mut self, fila: &mapa::Fila, destino: &mut [u8], tambien_p: bool) -> R<Result<(), String>> {
+        let n = destino.len();
+        let nd = fila.datos.len();
+        let mut datos: Vec<Option<Vec<u8>>> = Vec::with_capacity(nd);
+        for (k, &(a, f)) in fila.datos.iter().enumerate() {
+            if k == fila.indice {
+                datos.push(None);
+                continue;
+            }
+            let mut b = vec![0u8; n];
+            datos.push(if self.leer_en(a, f, &mut b)? { Some(b) } else { None });
+        }
+        let mut p = None;
+        if !tambien_p {
+            let mut b = vec![0u8; n];
+            if self.leer_en(fila.p.0, fila.p.1, &mut b)? {
+                p = Some(b);
+            }
+        }
+        let mut q = None;
+        if let Some((a, f)) = fila.q {
+            let mut b = vec![0u8; n];
+            if self.leer_en(a, f, &mut b)? {
+                q = Some(b);
+            }
+        }
+        let faltan: Vec<usize> = (0..nd).filter(|&k| datos[k].is_none()).collect();
+        match paridad::rearmar(&mut datos, p.as_deref(), q.as_deref(), &faltan) {
+            Ok(()) => {
+                if let Some(d) = &datos[fila.indice] {
+                    destino.copy_from_slice(d);
+                }
+                Ok(Ok(()))
+            }
+            Err(m) => Ok(Err(m)),
+        }
+    }
+
     /// Lee `destino.len()` bytes lógicos usando la copia `copia` de cada
-    /// pedazo (si un pedazo tiene menos copias, la última que tenga en este
-    /// aparato). Devuelve `false` si `copia` no existe en ningún pedazo.
+    /// pedazo (si un pedazo tiene menos copias, la última que tenga en los
+    /// aparatos que están). En RAID5/6 la copia 0 es la franja de datos (o la
+    /// reconstrucción si su aparato falta), la 1 la reconstrucción con P y la
+    /// 2 la reconstrucción con Q. Devuelve `false` si `copia` no existe en
+    /// ningún pedazo.
     pub(crate) fn leer_logico_copia(&mut self, logico: u64, destino: &mut [u8], copia: usize) -> R<bool> {
         let mut hecho = 0usize;
         let mut alguna = false;
@@ -765,43 +1027,65 @@ impl<B: AparatoBloques> Volumen<B> {
                 }
             };
             let n = (c.fin() - pos).min((destino.len() - hecho) as u64);
+            let np = c.franjas_paridad();
             let pedazos = c.pedazos(pos, n);
             for p in pedazos {
-                let mias: Vec<u64> = p.copias.iter().filter(|(a, _)| *a == self.aparato_id).map(|(_, f)| *f).collect();
+                let ini = (p.logico - logico) as usize;
+                let fin = ini + p.largo as usize;
+                if let Some(fila) = &p.paridad {
+                    if copia <= np {
+                        alguna = true;
+                    }
+                    let (a, f) = p.copias[0];
+                    let directo = copia == 0 && self.leer_en(a, f, &mut destino[ini..fin])?;
+                    if !directo {
+                        let tambien_p = copia >= 2;
+                        if let Err(m) = self.reconstruir(fila, &mut destino[ini..fin], tambien_p)? {
+                            return Err(self.danado(
+                                "no se puede rearmar una franja de RAID5/6",
+                                p.logico,
+                                format!("dirección lógica {:#x} ({} bytes): {}", p.logico, p.largo, m),
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                let mias: Vec<(u64, u64)> = p.copias.iter().copied().filter(|(a, _)| self.presente(*a)).collect();
                 if mias.is_empty() {
                     return Err(self.danado(
                         "falta un aparato del volumen",
                         p.logico,
-                        format!("la dirección lógica {:#x} solo existe en otros aparatos", p.logico),
+                        format!("la dirección lógica {:#x} solo existe en aparatos que faltan", p.logico),
                     ));
                 }
                 if copia < mias.len() {
                     alguna = true;
                 }
-                let fisico = mias[copia.min(mias.len() - 1)];
-                let ini = (p.logico - logico) as usize;
-                let fin = ini + p.largo as usize;
-                self.leer_fisico(fisico, &mut destino[ini..fin])?;
+                let (a, f) = mias[copia.min(mias.len() - 1)];
+                self.leer_en(a, f, &mut destino[ini..fin])?;
             }
             hecho += n as usize;
         }
         Ok(alguna || copia == 0)
     }
 
-    /// Cuántas copias tiene la dirección lógica en este aparato.
+    /// Cuántas maneras de leer la dirección lógica hay: copias en los
+    /// aparatos que están, o 1 más las paridades en RAID5/6.
     pub(crate) fn copias_de(&self, logico: u64) -> usize {
         match self.chunk_de(logico) {
+            Some(c) if c.es_paridad() => 1 + c.franjas_paridad(),
             Some(c) => c
                 .pedazos(logico, 1)
                 .first()
-                .map(|p| p.copias.iter().filter(|(a, _)| *a == self.aparato_id).count())
+                .map(|p| p.copias.iter().filter(|(a, _)| self.presente(*a)).count())
                 .unwrap_or(1)
                 .max(1),
             None => 1,
         }
     }
 
-    /// Escribe bytes lógicos en todas sus copias.
+    /// Escribe bytes lógicos en todas sus copias; en RAID5/6, la franja de
+    /// datos y la paridad de su fila (leyendo las demás franjas).
     pub(crate) fn escribir_logico(&mut self, logico: u64, origen: &[u8]) -> R<()> {
         let mut hecho = 0usize;
         while hecho < origen.len() {
@@ -821,11 +1105,31 @@ impl<B: AparatoBloques> Volumen<B> {
             for p in pedazos {
                 let ini = (p.logico - logico) as usize;
                 let fin = ini + p.largo as usize;
-                for (a, f) in p.copias.clone() {
-                    if a != self.aparato_id {
-                        continue;
+                if let Some(fila) = &p.paridad {
+                    let largo = p.largo as usize;
+                    let mut datos: Vec<Option<Vec<u8>>> = Vec::with_capacity(fila.datos.len());
+                    for (k, &(a, f)) in fila.datos.iter().enumerate() {
+                        if k == fila.indice {
+                            datos.push(Some(origen[ini..fin].to_vec()));
+                            continue;
+                        }
+                        let mut b = vec![0u8; largo];
+                        if !self.leer_en(a, f, &mut b)? {
+                            return Err(ErrorArchivos::Corrupto { texto: "escritura en RAID5/6 con un aparato que falta", numero: a });
+                        }
+                        datos.push(Some(b));
                     }
-                    self.escribir_fisico(f, &origen[ini..fin])?;
+                    let (pp, qq) = paridad::calcular(&datos, fila.q.is_some());
+                    let (a, f) = fila.datos[fila.indice];
+                    self.escribir_en(a, f, &origen[ini..fin])?;
+                    self.escribir_en(fila.p.0, fila.p.1, &pp)?;
+                    if let (Some((a, f)), Some(q)) = (fila.q, qq) {
+                        self.escribir_en(a, f, &q)?;
+                    }
+                    continue;
+                }
+                for (a, f) in p.copias.clone() {
+                    self.escribir_en(a, f, &origen[ini..fin])?;
                 }
             }
             hecho += n as usize;
@@ -877,10 +1181,46 @@ impl<B: AparatoBloques> Volumen<B> {
 
 impl<B: AparatoBloques> Volumen<B> {
     /// Desmonta: confirma lo acumulado, vacía el aparato y lo devuelve.
-    pub fn en_aparato(mut self) -> B {
+    /// En un volumen de varios aparatos devuelve el principal (ver
+    /// `en_aparatos`).
+    pub fn en_aparato(self) -> B {
+        self.en_aparatos().remove(0)
+    }
+
+    /// Desmonta y devuelve todos los aparatos que se dieron: el principal,
+    /// los demás por número de aparato y al final los que no se usaron.
+    pub fn en_aparatos(mut self) -> Vec<B> {
         let _ = SistemaArchivos::vaciar(&mut self);
-        let _ = self.aparato.vaciar();
-        self.aparato
+        let _ = self.vaciar_aparatos();
+        let mut v = vec![self.aparato];
+        v.extend(self.otros.into_values());
+        v.extend(self.sobrantes);
+        v
+    }
+
+    /// Suelta los aparatos sin confirmar nada: lo que queda en ellos es lo
+    /// que quedaría si se cortara la corriente ahora (lo último confirmado,
+    /// más el registro de árbol si se sincronizó algo). Mismo orden que
+    /// `en_aparatos`.
+    pub fn abandonar(self) -> Vec<B> {
+        let mut v = vec![self.aparato];
+        v.extend(self.otros.into_values());
+        v.extend(self.sobrantes);
+        v
+    }
+
+    /// Los números de los aparatos que están, el principal primero.
+    pub fn aparatos_presentes(&self) -> Vec<u64> {
+        self.ids_presentes()
+    }
+
+    /// Dónde está una dirección lógica en todos los aparatos: `(aparato,
+    /// posición física)` por copia (en RAID5/6, la franja de datos).
+    pub fn posiciones_en_aparatos(&self, logico: u64) -> Vec<(u64, u64)> {
+        match self.chunk_de(logico) {
+            Some(c) => c.pedazos(logico, 1).first().map(|p| p.copias.clone()).unwrap_or_default(),
+            None => Vec::new(),
+        }
     }
 
     /// El aparato, para mirarlo sin desmontar (por ejemplo, para copiar lo
@@ -964,8 +1304,39 @@ impl<B: AparatoBloques> Volumen<B> {
         }
     }
 
+    /// Comprime con `c` todo lo que se escriba de aquí en adelante (como la
+    /// opción de montaje `compress`); `None` deja de comprimir. Un nodo con
+    /// su propio algoritmo (atributo `btrfs.compression`) o con la bandera
+    /// de no comprimir manda sobre esto.
+    pub fn poner_compresion(&mut self, c: Option<Compresion>) {
+        self.compresion = c.map(|c| c.codigo());
+    }
+
+    /// Registra que se escribió con un algoritmo que pide su característica
+    /// incompatible en el superbloque.
+    pub(crate) fn marcar_algoritmo(&mut self, alg: u8) {
+        match alg {
+            compresion::LZO => self.incompat_nuevas |= incompatible::LZO,
+            compresion::ZSTD => self.incompat_nuevas |= incompatible::ZSTD,
+            _ => {}
+        }
+    }
+
     /// El subvolumen (id de su árbol) y el número de nodo de Btrfs de un nodo.
+    /// Las extensiones de un archivo: `(posición en el archivo, bytes del
+    /// archivo, dirección lógica (0 si es en línea o hueco), bytes en disco,
+    /// compresión)`.
+    pub fn extensiones_de(&mut self, nodo: Nodo) -> Result<Vec<(u64, u64, u64, u64, u8)>, ErrorArchivos> {
+        let (s, ino) = self.ubicar(nodo)?;
+        let ts = self.tramos(s, ino, 0, u64::MAX)?;
+        Ok(ts.iter().map(|t| (t.desp, t.largo(), t.ext.disco, t.ext.bytes_disco, t.ext.compresion)).collect())
+    }
+
     pub fn ubicacion(&self, nodo: Nodo) -> Result<(u64, u64), ErrorArchivos> {
-        self.de_nodo(nodo)
+        let (s, ino) = self.de_nodo(nodo)?;
+        match self.vacios.get(&s) {
+            Some(&(hijo, _, _)) => Ok((hijo, ino)),
+            None => Ok((s, ino)),
+        }
     }
 }
