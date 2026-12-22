@@ -746,7 +746,7 @@ fn ext4_completo(informe: &mut Informe, inicio: &Inicio) {
         for i in (0..cantidad).step_by(7) {
             exigir(e(v.buscar(dir, nombre(i).as_bytes()), "buscar")? == ancla, || format!("{} no apunta al ancla", i))?;
         }
-        // Borrar la mitad mientras se lee: la lectura no repite ni salta lo que no cambió.
+        // Borrar parte mientras se lee: la lectura no repite ni salta lo que no cambió.
         let mut vistos: Vec<String> = Vec::new();
         let mut posicion = 0u64;
         let mut borrados: Vec<usize> = Vec::new();
@@ -766,7 +766,8 @@ fn ext4_completo(informe: &mut Informe, inicio: &Inicio) {
             vistos.extend(tomadas);
             // Entre una lectura y la siguiente se borran entradas ya leídas.
             for _ in 0..20 {
-                if siguiente_a_borrar < cantidad && siguiente_a_borrar % 2 == 0 {
+                // Los múltiplos de 3 son los que tienen que quedar al final.
+                if siguiente_a_borrar < cantidad && siguiente_a_borrar % 2 == 0 && siguiente_a_borrar % 3 != 0 {
                     let n = nombre(siguiente_a_borrar);
                     if vistos.contains(&n) {
                         e(v.desenlazar(dir, n.as_bytes()).map(|_| ()), "desenlazar durante la lectura")?;

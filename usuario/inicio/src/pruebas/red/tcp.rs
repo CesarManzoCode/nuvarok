@@ -646,6 +646,8 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
     // 4. RST: fuera de la ventana no hace nada, dentro pero inexacto pide un ACK de desafío, exacto reinicia.
     let mut fuera = s1.seg(bt::RST, &[]);
     fuera.seq = s1.seq_par.wrapping_add(0x4000_0000);
+    // Lo que el servicio ya había mandado (los segmentos chicos del paso 3) no es respuesta al RST.
+    par.vaciar();
     par.enviar(&trama_tcp(IP_PAR, IP_OFRECIDA, &fuera))?;
     exigir(par.esperar(300, "nada", |t| tcp_visto(t).filter(|v| v.puerto_origen == s1.puerto_servicio)).is_err(), || {
         "un RST fuera de la ventana tuvo respuesta".into()
@@ -832,6 +834,10 @@ pub fn tcp_par_pasiva(p: &Prueba, detalle: &mut Vec<String>) -> R {
 
 // --- Fragmentos ----------------------------------------------------------------------------------------------
 
+/// A quién van los fragmentos: detrás de la puerta de enlace simulada y sin MTU de camino aprendido
+/// (el de `IP_PAR` quedó en 1000 por la prueba de MTU por ICMP y vale 10 minutos).
+const IP_FRAGMENTOS: Ip4 = [198, 51, 100, 30];
+
 struct Fragmento {
     id: u16,
     desplazamiento: usize,
@@ -866,10 +872,10 @@ pub fn fragmentos(p: &Prueba, detalle: &mut Vec<String>) -> R {
     // Salida: 3000 bytes de UDP salen en tres fragmentos.
     let mut datos = vec![0u8; 3000];
     llenar(&mut datos, 5);
-    r(p.cliente.enviar_udp(&socket, IP_PAR, PUERTO_PAR, &datos), "red: ENVIAR_UDP de 3000 bytes")?;
+    r(p.cliente.enviar_udp(&socket, IP_FRAGMENTOS, PUERTO_PAR, &datos), "red: ENVIAR_UDP de 3000 bytes")?;
     let mut partes: Vec<Fragmento> = Vec::new();
     for _ in 0..3 {
-        partes.push(par.esperar(2000, "los fragmentos del datagrama de 3000 bytes", |t| fragmento_visto(t, IP_PAR).filter(|f| f.mas || f.desplazamiento > 0))?);
+        partes.push(par.esperar(2000, "los fragmentos del datagrama de 3000 bytes", |t| fragmento_visto(t, IP_FRAGMENTOS).filter(|f| f.mas || f.desplazamiento > 0))?);
     }
     exigir(partes.iter().all(|f| f.id == partes[0].id && !f.no_fragmentar), || "los fragmentos no comparten identificador o llevan «no fragmentar»".into())?;
     exigir(partes.iter().map(|f| f.desplazamiento).collect::<Vec<_>>() == [0, 1480, 2960], || {
@@ -880,7 +886,7 @@ pub fn fragmentos(p: &Prueba, detalle: &mut Vec<String>) -> R {
     for f in &partes {
         udp.extend_from_slice(&f.carga);
     }
-    let leido = leer_udp(&IP_OFRECIDA, &IP_PAR, &udp).map_err(|e| Falla::texto(format!("el datagrama rearmado no es UDP válido: {}", e)))?;
+    let leido = leer_udp(&IP_OFRECIDA, &IP_FRAGMENTOS, &udp).map_err(|e| Falla::texto(format!("el datagrama rearmado no es UDP válido: {}", e)))?;
     exigir(leido.carga == datos.as_slice(), || "los fragmentos no reconstruyen la carga enviada".into())?;
     detalle.push(format!("3000 bytes salieron en fragmentos de {:?} bytes con el identificador {:#06x}", partes.iter().map(|f| f.carga.len()).collect::<Vec<_>>(), partes[0].id));
 

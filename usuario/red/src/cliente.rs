@@ -1078,25 +1078,27 @@ pub struct DirSocket {
     pub puerto: u16,
     /// El id de la interfaz de una dirección IPv6 de enlace local (0 en las demás).
     pub ambito: u32,
+    /// Las dos familias a la vez (`DirSocket::ambas`, solo para escuchar): `ip` no cuenta.
+    pub ambas: bool,
 }
 
 impl DirSocket {
     pub fn v4(ip: Ip4, puerto: u16) -> DirSocket {
-        DirSocket { ip: DirIp::V4(ip), puerto, ambito: 0 }
+        DirSocket { ip: DirIp::V4(ip), puerto, ambito: 0, ambas: false }
     }
 
     pub fn v6(ip: [u8; 16], puerto: u16) -> DirSocket {
-        DirSocket { ip: DirIp::V6(ip), puerto, ambito: 0 }
+        DirSocket { ip: DirIp::V6(ip), puerto, ambito: 0, ambas: false }
     }
 
     /// Una dirección IPv6 de enlace local con la interfaz a la que pertenece.
     pub fn v6_ambito(ip: [u8; 16], puerto: u16, ambito: u32) -> DirSocket {
-        DirSocket { ip: DirIp::V6(ip), puerto, ambito }
+        DirSocket { ip: DirIp::V6(ip), puerto, ambito, ambas: false }
     }
 
     /// Una dirección de cualquiera de las dos familias.
     pub fn de_ip(ip: DirIp, puerto: u16) -> DirSocket {
-        DirSocket { ip, puerto, ambito: 0 }
+        DirSocket { ip, puerto, ambito: 0, ambas: false }
     }
 
     /// Cualquier dirección propia IPv6 y un puerto libre.
@@ -1106,7 +1108,7 @@ impl DirSocket {
 
     /// Cualquier dirección propia de las dos familias y un puerto libre (solo para escuchar).
     pub fn ambas() -> DirSocket {
-        DirSocket { ip: DirIp::V4([0; 4]), puerto: 0, ambito: 0 }
+        DirSocket { ip: DirIp::V4([0; 4]), puerto: 0, ambito: 0, ambas: true }
     }
 
     /// Cualquier dirección propia y un puerto libre.
@@ -1115,6 +1117,9 @@ impl DirSocket {
     }
 
     pub fn a_protocolo(&self) -> DireccionSocket {
+        if self.ambas {
+            return DirSocket::escucha(familia::NINGUNA, self.puerto);
+        }
         match self.ip {
             DirIp::V4(a) => DireccionSocket::v4(a, self.puerto),
             DirIp::V6(a) => DireccionSocket { familia: familia::IPV6, puerto: self.puerto, ambito: self.ambito, direccion: a },
@@ -1128,8 +1133,8 @@ impl DirSocket {
 
     pub fn desde_protocolo(d: &DireccionSocket) -> Option<DirSocket> {
         match d.familia {
-            familia::IPV4 => Some(DirSocket { ip: DirIp::V4(d.ip4()?), puerto: d.puerto, ambito: 0 }),
-            familia::IPV6 => Some(DirSocket { ip: DirIp::V6(d.direccion), puerto: d.puerto, ambito: d.ambito }),
+            familia::IPV4 => Some(DirSocket { ip: DirIp::V4(d.ip4()?), puerto: d.puerto, ambito: 0, ambas: false }),
+            familia::IPV6 => Some(DirSocket { ip: DirIp::V6(d.direccion), puerto: d.puerto, ambito: d.ambito, ambas: false }),
             _ => None,
         }
     }
@@ -1137,6 +1142,9 @@ impl DirSocket {
 
 impl fmt::Display for DirSocket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.ambas {
+            return write!(f, "*:{}", self.puerto);
+        }
         match self.ip {
             DirIp::V4(a) => write!(f, "{}:{}", texto_ip(&a), self.puerto),
             DirIp::V6(a) if self.ambito != 0 => write!(f, "[{}%{}]:{}", texto_ip6(&a), self.ambito, self.puerto),

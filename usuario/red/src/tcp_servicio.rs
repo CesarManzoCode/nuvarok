@@ -385,10 +385,18 @@ impl Servicio {
         siphash24(&self.tcp.secretos.marcas, &m) as u32
     }
 
+    /// El MTU del enlace por el que se llega a `remoto`: lo más que puede entrar
+    /// en un paquete, sin importar lo que se sepa del camino de ida.
+    fn mtu_enlace(&self, idx: usize, remoto: &DirIp) -> usize {
+        match remoto {
+            DirIp::V4(_) => usize::from(self.interfaces[idx].mtu),
+            DirIp::V6(_) => self.mtu_enlace6(idx),
+        }
+    }
+
     /// El MTU que se sabe para llegar a `remoto` por la interfaz `idx`.
     fn mtu_conocido(&self, idx: usize, remoto: &DirIp) -> usize {
-        let i = &self.interfaces[idx];
-        let mut base = usize::from(i.mtu);
+        let mut base = self.mtu_enlace(idx, remoto);
         let ahora = monotonico();
         match remoto {
             DirIp::V4(r) => {
@@ -397,9 +405,6 @@ impl Servicio {
                 }
             }
             DirIp::V6(r) => {
-                if i.v6.mtu_enlace != 0 {
-                    base = base.min(i.v6.mtu_enlace);
-                }
                 if let Some(e) = self.mtu_caminos6.iter().find(|e| e.destino == *r && e.expira > ahora) {
                     base = base.min(e.mtu);
                 }
@@ -412,6 +417,7 @@ impl Servicio {
         let mtu = self.mtu_conocido(idx, remoto);
         Parametros {
             mtu,
+            mtu_enlace: self.mtu_enlace(idx, remoto),
             cabecera_ip: remoto.cabecera_ip(),
             bufer_envio: BUFER_POR_OMISION,
             bufer_recepcion: BUFER_POR_OMISION,
@@ -740,10 +746,7 @@ impl Servicio {
     /// ofreció) y vuelve en el eco.
     fn tcp_syn_cookie(&mut self, idx: usize, ip: &PaqueteIp<'_>, seg: &Tcp<'_>, ahora: i64) {
         let Ok((ridx, _)) = self.tcp_ruta(&ip.origen, self.ambito_en(idx, &ip.origen)) else { return };
-        let mtu = match ip.origen {
-            DirIp::V4(o) => self.mtu_efectiva(ridx, &o),
-            DirIp::V6(o) => self.mtu_efectiva6(ridx, &o),
-        };
+        let mtu = self.mtu_enlace(ridx, &ip.origen);
         let mss_local = (mtu.saturating_sub(ip.destino.cabecera_ip() + 20)).clamp(88, 65535) as u16;
         let mss_otro = seg.opciones.mss.unwrap_or(536);
         let indice = MSS_COOKIE.iter().rposition(|m| *m <= mss_otro).unwrap_or(0) as u8;

@@ -94,9 +94,16 @@ fn entrar4(par: &Par, mac_origen: Mac, mac_servicio: Mac, paquete: &[u8]) -> Res
     par.enviar(&construir_ethernet(&mac_servicio, &mac_origen, tipo_ethernet::IPV4, paquete))
 }
 
-/// Cuántas tramas de IPv4 (las de IPv6 son tráfico de fondo) salen en `ms` por el par.
-fn tramas_ip4(par: &Par, ms: u64) -> usize {
-    par.reunir(ms, |_| false).iter().filter(|t| !es_ipv6(t)).count()
+/// Lo que sale en `ms` por el par a causa de un paquete a `destino`: el paquete, un ARP que pregunta por
+/// ese destino o un ICMP. Lo demás es tráfico de fondo del servicio y de las pruebas anteriores.
+fn rastros4(par: &Par, ms: u64, destino: Ip4) -> usize {
+    par.reunir(ms, |_| false)
+        .iter()
+        .filter(|t| {
+            arp_visto(t).is_some_and(|(_, a)| a.ip_destino == destino)
+                || ip4_visto(t).is_some_and(|v| v.destino == destino || v.protocolo == protocolo_ip::ICMP)
+        })
+        .count()
 }
 
 fn sin_derechos<T>(x: Result<T, ErrorRed>) -> bool {
@@ -121,7 +128,7 @@ pub fn reenvio4(p: &Prueba, detalle: &mut Vec<String>) -> R {
     // Apagado: ni se reenvía ni se contesta.
     let (paquete, _) = udp4(IP_PAR, IP_H4, 5, false, b"apagado");
     entrar4(a, MAC_PAR, MAC_PROPIA, &paquete)?;
-    let en_b = tramas_ip4(&b, 800);
+    let en_b = rastros4(&b, 800, IP_H4);
     let en_a: Vec<Vec<u8>> = a.reunir(200, |_| false);
     exigir(en_b == 0 && !en_a.iter().any(|t| icmp_visto(t).is_some()), || {
         format!("con el reenvío apagado salieron {} tramas por la otra interfaz o un ICMP por la de entrada", en_b)
@@ -167,7 +174,7 @@ pub fn reenvio4(p: &Prueba, detalle: &mut Vec<String>) -> R {
     exigir(e.ip_destino == IP_PAR && e.ip_origen == IP_OFRECIDA && e.carga.len() >= 28 && e.carga[0] == 0x45 && e.carga[16..20] == IP_H4, || {
         format!("el tiempo excedido va de {} a {} y cita {} bytes", texto_ip(&e.ip_origen), texto_ip(&e.ip_destino), e.carga.len())
     })?;
-    exigir(tramas_ip4(&b, 500) == 0, || "un paquete con TTL 1 salió por la otra interfaz".into())?;
+    exigir(rastros4(&b, 500, IP_H4) == 0, || "un paquete con TTL 1 salió por la otra interfaz".into())?;
     detalle.push(String::from("TTL 1: «tiempo excedido» a quien lo mandó, con la cabecera y 8 bytes del paquete, y no sale"));
 
     // No cabe en el MTU de la salida: con «no fragmentar», «fragmentación necesaria» con el MTU.
@@ -212,7 +219,7 @@ pub fn reenvio4(p: &Prueba, detalle: &mut Vec<String>) -> R {
     b.vaciar();
     let (paquete, _) = udp4(IP_PAR, IP_H4A_MISMA, 5, false, b"mismo lado");
     entrar4(a, MAC_PAR, MAC_PROPIA, &paquete)?;
-    let salieron = tramas_ip4(a, 600) + tramas_ip4(&b, 100);
+    let salieron = rastros4(a, 600, IP_H4A_MISMA) + rastros4(&b, 100, IP_H4A_MISMA);
     let despues = r(p.cliente.reenvio(), "red: REENVIO")?;
     exigir(salieron == 0 && despues.descartados4 > descartados, || {
         format!("un paquete que volvía por la misma interfaz dejó {} tramas y {} descartes más", salieron, despues.descartados4 - descartados)
@@ -229,7 +236,7 @@ pub fn reenvio4(p: &Prueba, detalle: &mut Vec<String>) -> R {
     b.vaciar();
     let (paquete, _) = udp4(IP_PAR, IP_H4, 5, false, b"otra vez apagado");
     entrar4(a, MAC_PAR, MAC_PROPIA, &paquete)?;
-    exigir(tramas_ip4(&b, 700) == 0, || "apagado otra vez, el paquete siguió saliendo".into())?;
+    exigir(rastros4(&b, 700, IP_H4) == 0, || "apagado otra vez, el paquete siguió saliendo".into())?;
     detalle.push(String::from("otra conexión lo puede leer y no fijar (sin derechos); apagado, deja de reenviar"));
     Ok(dice(
         "encendió el reenvío de IPv4 entre la interfaz del DHCP y otra de MTU 600, mandó paquetes y miró lo que sale",

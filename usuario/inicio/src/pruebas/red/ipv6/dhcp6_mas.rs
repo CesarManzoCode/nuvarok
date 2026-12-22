@@ -189,7 +189,9 @@ pub fn rapid_commit_y_prefijo(p: &Prueba, detalle: &mut Vec<String>) -> R {
         ..dhcp6::Mensaje::default()
     };
     enviar_dhcp(&e, &oferta)?;
-    let (_, pedido) = esperar_dhcp(&e, 4000, "el REQUEST", dhcp6::tipo::REQUEST, |m| m.xid == solicit.xid)?;
+    let (_, pedido) = esperar_dhcp(&e, 4000, "el REQUEST", dhcp6::tipo::REQUEST, |_| true)?;
+    // Cada intercambio lleva su transacción (RFC 8415 16.1).
+    exigir(pedido.xid != solicit.xid, || "el REQUEST repite la transacción del SOLICIT".into())?;
     exigir(!pedido.rapid_commit && pedido.servidor_id == SERVIDOR_ID.to_vec() && pedido.ia_na.len() == 1 && pedido.ia_pd.len() == 1, || {
         "el REQUEST ofrece la confirmación rápida, no nombra al servidor o le falta una asociación".into()
     })?;

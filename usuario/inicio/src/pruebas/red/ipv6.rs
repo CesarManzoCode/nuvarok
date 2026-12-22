@@ -90,6 +90,8 @@ const RUTA_ANUNCIADA: Ip6 = ip6([0x2001, 0x0db8, 0x00aa, 0, 0, 0, 0, 0]);
 const REMOTO6: Ip6 = ip6([0x2001, 0x0db8, 0x0099, 0, 0, 0, 0, 1]);
 const REMOTO6B: Ip6 = ip6([0x2001, 0x0db8, 0x0098, 0, 0, 0, 0, 1]);
 const REMOTO6C: Ip6 = ip6([0x2001, 0x0db8, 0x0097, 0, 0, 0, 0, 1]);
+/// El destino que se redirige al vecino: solo lo usa esa prueba, porque la redirección dura 10 minutos.
+const REMOTO6_REDIRIGIDO: Ip6 = ip6([0x2001, 0x0db8, 0x0096, 0, 0, 0, 0, 1]);
 const REMOTO4: Ip4 = [192, 0, 2, 7];
 /// El límite de saltos que anuncia el router.
 const LIMITE_ANUNCIADO: u8 = 60;
@@ -869,16 +871,16 @@ pub fn vecinos_y_ping(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
     exigir(n == 3, || format!("el servicio hizo {} solicitudes al vecino ausente y debían ser 3", n))?;
     detalle.push(format!("vecino ausente: {} solicitudes y falla a los {} ms", n, tardo));
 
-    // 5. Una redirección: el router dice que REMOTO6 está mejor por el vecino. El objetivo es la
+    // 5. Una redirección: el router dice que REMOTO6_REDIRIGIDO está mejor por el vecino. El objetivo es la
     // dirección de enlace local del vecino (RFC 4861 8.1: un objetivo que no es el destino mismo
     // tiene que ser de enlace local; uno global se descarta).
     let mut carga = VECINO_LL.to_vec();
-    carga.extend_from_slice(&REMOTO6);
+    carga.extend_from_slice(&REMOTO6_REDIRIGIDO);
     carga.extend_from_slice(&opcion_enlace(opcion_nd::ENLACE_DESTINO, &MAC_VECINO6));
     e.par.enviar(&trama_icmp6(MAC_ROUTER6, e.mac, &ROUTER_LL, &e.ll, 255, tipo_icmp6::REDIRECCION, 0, [0; 4], &carga))?;
     hilo::dormir(Duracion::desde_ms(200));
-    let hilo = ping_ip_en_hilo(p, DirSocket::v6(REMOTO6, 0), OpcionesPing { identificador: 0x4444, ..OpcionesPing::default() })?;
-    let eco = e.esperar(3000, "el eco tras la redirección", |t| eco6_visto(t, &REMOTO6))?;
+    let hilo = ping_ip_en_hilo(p, DirSocket::v6(REMOTO6_REDIRIGIDO, 0), OpcionesPing { identificador: 0x4444, ..OpcionesPing::default() })?;
+    let eco = e.esperar(3000, "el eco tras la redirección", |t| eco6_visto(t, &REMOTO6_REDIRIGIDO))?;
     exigir(eco.v.eth_destino == MAC_VECINO6, || format!("tras la redirección el eco sale por la MAC {} y debía ir a la del vecino", texto_mac(&eco.v.eth_destino)))?;
     responder_eco6(e, &eco, MAC_VECINO6, e.mac)?;
     r(hilo.esperar(3000)?, "red: PING_IP tras la redirección")?;
@@ -890,7 +892,7 @@ pub fn vecinos_y_ping(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
     e.par.enviar(&trama_icmp6(MAC_VECINO6, e.mac, &intruso, &e.ll, 255, tipo_icmp6::REDIRECCION, 0, [0; 4], &carga))?;
     let rutas = r(p.cliente.rutas6(), "red: RUTAS6")?;
     exigir(!rutas.iter().any(|x| x.origen == origen_ruta6::REDIRECCION && x.destino == REMOTO6C), || "se aceptó una redirección de quien no es el primer salto".into())?;
-    detalle.push(format!("redirección: {} por el vecino (la de un intruso se ignoró)", texto_ip6(&REMOTO6)));
+    detalle.push(format!("redirección: {} por el vecino (la de un intruso se ignoró)", texto_ip6(&REMOTO6_REDIRIGIDO)));
     Ok(dice(
         "hizo de puerta y de vecinos: ping de enlace local, a un destino remoto, a un vecino resuelto, a uno ausente y una redirección",
         "origen temporal por la puerta, límite de saltos del anuncio, tres solicitudes al ausente y el primer salto cambió con la redirección",

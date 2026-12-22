@@ -11,8 +11,9 @@
 //!   lee su tabla GPT y monta en solo lectura cada partición de sistema EFI;
 //!   la USB de arranque es aquella cuyo `\NUVAROK\PROGRAMAS` tiene todos los
 //!   archivos del paquete de arranque que `inicio` recibió, con el mismo
-//!   tamaño y, los ejecutables (`.elf`, `.so`), byte por byte iguales. Si
-//!   ninguna coincide, o coinciden dos, no escribe nada y lo dice.
+//!   tamaño (en páginas enteras, que es como los entrega el núcleo) y, los
+//!   ejecutables (`.elf`, `.so`), byte por byte iguales. Si ninguna coincide,
+//!   o coinciden dos, no escribe nada y dice qué no coincidió.
 //! - Después de escribir, vuelve a leer el archivo y lo compara.
 //! - Todo fallo se devuelve con su causa completa para el resumen.
 
@@ -38,6 +39,9 @@ const RUTA: &str = "/NUVAROK/INFORME.TXT";
 const DIRECTORIO_PROGRAMAS: &str = "/NUVAROK/PROGRAMAS";
 /// GUID de tipo de la partición de sistema EFI.
 const TIPO_ESP: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
+
+/// El tamaño de página con que el núcleo redondea las memorias que entrega.
+const PAGINA: u64 = 4096;
 
 fn reloj() -> Fecha {
     let f = FechaHora::ahora();
@@ -84,8 +88,7 @@ pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Resu
             continue;
         }
         match examinar(cliente, a, inicio) {
-            Ok(Some((desde, cantidad))) => encontrados.push((a, desde, cantidad)),
-            Ok(None) => motivos.push(format!("{}: no es la USB de arranque (ninguna partición EFI tiene el paquete de arranque que se cargó)", nombre_de(a))),
+            Ok((desde, cantidad)) => encontrados.push((a, desde, cantidad)),
             Err(texto) => motivos.push(format!("{}: {}", nombre_de(a), texto)),
         }
     }
@@ -157,9 +160,9 @@ pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Resu
     Ok(format!("{} en la USB {}: {} bytes, escritos y releídos", RUTA_VISIBLE, nombre_de(a), bytes.len()))
 }
 
-/// Mira un aparato (solo lee): `Some((primer bloque, bloques))` de su
-/// partición EFI si es la USB de arranque, `None` si no lo es.
-fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Result<Option<(u64, u64)>, String> {
+/// Mira un aparato (solo lee): el primer bloque y los bloques de su partición
+/// EFI si es la USB de arranque; si no lo es, por qué.
+fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Result<(u64, u64), String> {
     let tam = a.tamano_bloque;
     let mut entero = BloquesUsb::nuevo(cliente, a.id, tam, 0, a.bloques, true);
     let tabla = gpt::leer_tabla(tam, a.bloques, &mut |lba, n| {
@@ -171,61 +174,63 @@ fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Result<
         }
     })?;
     if tabla.info.estado != estado_gpt::VALIDA && tabla.info.estado != estado_gpt::SOLO_RESPALDO {
-        return Ok(None);
+        return Err(format!("no tiene una tabla GPT válida (estado {}, {} bloques de {} bytes)", tabla.info.estado, a.bloques, tam));
     }
     let mut coincidencias: Vec<(u64, u64)> = Vec::new();
+    let mut motivos: Vec<String> = Vec::new();
     for p in tabla.particiones.iter().filter(|p| gpt::guid_a_texto(&p.tipo) == TIPO_ESP) {
         let b = BloquesUsb::nuevo(cliente, a.id, tam, p.primer_lba, p.sectores(), true);
         let mut f = match Fat::montar(b) {
             Ok(f) => f,
-            Err(_) => continue,
+            Err(e) => {
+                motivos.push(format!("la partición EFI {} no se pudo montar: {}", p.indice, e));
+                continue;
+            }
         };
         match verificar(&mut f, inicio) {
-            Ok(true) => coincidencias.push((p.primer_lba, p.sectores())),
-            Ok(false) => {}
-            Err(e) => return Err(format!("comparar el paquete de arranque con la partición {}: {}{}", p.indice, e, detalle(f.aparato()))),
+            Ok(()) => coincidencias.push((p.primer_lba, p.sectores())),
+            Err(e) => motivos.push(format!("la partición EFI {} no tiene el paquete de arranque que se cargó: {}{}", p.indice, e, detalle(f.aparato()))),
         }
     }
     match coincidencias.len() {
-        0 => Ok(None),
-        1 => Ok(Some(coincidencias[0])),
+        1 => Ok(coincidencias[0]),
+        0 if motivos.is_empty() => Err(format!("ninguna de sus {} particiones es de sistema EFI", tabla.particiones.len())),
+        0 => Err(motivos.join("; ")),
         n => Err(format!("{} particiones EFI del mismo aparato tienen el paquete de arranque; no se sabe cuál es", n)),
     }
 }
 
-/// `true` si el volumen tiene en `\NUVAROK\PROGRAMAS` todos los archivos del
-/// paquete de arranque con el mismo tamaño y, los ejecutables, iguales.
-fn verificar(f: &mut Fat<BloquesUsb<'_>>, inicio: &Inicio) -> Result<bool, String> {
-    let lista = match f.listar(DIRECTORIO_PROGRAMAS) {
-        Ok(l) => l,
-        Err(_) => return Ok(false),
-    };
+/// `Ok` si el volumen tiene en `\NUVAROK\PROGRAMAS` todos los archivos del
+/// paquete de arranque con el mismo tamaño y, los ejecutables, iguales; si no,
+/// qué no coincide.
+///
+/// El núcleo entrega cada archivo en una memoria de páginas enteras, con ceros
+/// después del último byte: el tamaño del archivo se compara redondeado hacia
+/// arriba a páginas, y lo que sobra tiene que ser cero.
+fn verificar(f: &mut Fat<BloquesUsb<'_>>, inicio: &Inicio) -> Result<(), String> {
+    let lista = f.listar(DIRECTORIO_PROGRAMAS).map_err(|e| format!("leer {}: {}", DIRECTORIO_PROGRAMAS, e))?;
     let mut vistos = 0usize;
     for (nombre, memoria) in inicio.programas() {
-        let Some(e) = lista
+        let e = lista
             .iter()
             .find(|e| !e.es_directorio() && (e.nombre.eq_ignore_ascii_case(nombre) || e.nombre_corto.eq_ignore_ascii_case(nombre)))
-        else {
-            return Ok(false);
-        };
+            .ok_or_else(|| format!("falta {}", nombre))?;
         let tamano = memoria.tamano().map_err(|e| format!("tamaño en memoria de {}: {} ({:?})", nombre, e.nombre(), e))?;
-        if u64::from(e.tamano) != tamano {
-            return Ok(false);
+        if u64::from(e.tamano).next_multiple_of(PAGINA) != tamano {
+            return Err(format!("{} mide {} bytes en la USB y su memoria es de {}", nombre, e.tamano, tamano));
         }
         let minuscula = nombre.to_ascii_lowercase();
         if minuscula.ends_with(".elf") || minuscula.ends_with(".so") {
-            let en_memoria = {
-                let mut v = vec![0u8; tamano as usize];
-                memoria.leer(0, &mut v).map_err(|e| format!("leer {} de la memoria: {} ({:?})", nombre, e.nombre(), e))?;
-                v
-            };
+            let mut en_memoria = vec![0u8; tamano as usize];
+            memoria.leer(0, &mut en_memoria).map_err(|e| format!("leer {} de la memoria: {} ({:?})", nombre, e.nombre(), e))?;
             let ruta = format!("{}/{}", DIRECTORIO_PROGRAMAS, e.nombre);
-            let en_usb = f.leer_todo(&ruta).map_err(|e| format!("leer {}: {}", ruta, e))?;
-            if en_usb != en_memoria {
-                return Ok(false);
+            let mut en_usb = f.leer_todo(&ruta).map_err(|e| format!("leer {}: {}", ruta, e))?;
+            en_usb.resize(tamano as usize, 0);
+            if let Some(k) = en_usb.iter().zip(&en_memoria).position(|(a, b)| a != b) {
+                return Err(format!("{} es distinto desde el byte {}", nombre, k));
             }
         }
         vistos += 1;
     }
-    Ok(vistos > 0)
+    if vistos == 0 { Err(String::from("`inicio` no recibió ningún archivo en el paquete de arranque")) } else { Ok(()) }
 }

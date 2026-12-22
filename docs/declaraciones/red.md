@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -462,7 +462,8 @@ IPv4, de IPv6 o de las dos; una dirección `::ffff:a.b.c.d` es IPv4. Investigaci
 - **Números secretos.** El número de secuencia inicial es el de RFC 6528
   (reloj + SipHash-2-4 de la tupla con un secreto del azar del núcleo); los
   puertos efímeros, de las marcas de tiempo y de las cookies, también del azar.
-- **Opciones**: MSS (el del MTU de la ruta menos 40), escala de ventana,
+- **Opciones**: MSS (el del MTU del **enlace** propio menos las cabeceras: es lo que se
+  puede recibir y no depende del MTU aprendido del camino, [E-139](../errores/E-139.md)), escala de ventana,
   SACK, marcas de tiempo; todas se negocian en el SYN.
 - **Pérdida**: RTO de RFC 6298 (200 ms a 60 s) con retroceso y algoritmo de
   Karn (sin marcas de tiempo; con ellas se mide siempre), retransmisión
@@ -487,7 +488,9 @@ IPv4, de IPv6 o de las dos; una dirección `::ffff:a.b.c.d` es IPv4. Investigaci
 - **Sondeo del MTU sin ICMP** (PLPMTUD, RFC 4821 y 8899, `tcp/sondeo_mtu.rs`):
   dos RTO seguidos con un segmento grande bajan el MTU al piso (1064 en IPv4,
   1280 en IPv6); una búsqueda por bisección sube el MTU con sondas cuya pérdida
-  no cuenta como congestión; se repite cada 10 minutos. Se apaga con la opción
+  no cuenta como congestión; se repite cada 10 minutos. Las sondas pasan a propósito
+  el MTU aprendido, así que a un paquete con «no fragmentar» la pila solo lo limita por
+  el MTU del enlace ([E-136](../errores/E-136.md)). Se apaga con la opción
   `SIN_SONDEO_MTU`. Lo que aprende se recuerda por destino con la misma vigencia que
   el MTU aprendido por ICMP. Un MTU ya aprendido es el techo de la búsqueda de
   las conexiones nuevas a ese destino hasta que venza.
@@ -565,7 +568,7 @@ IPv4, de IPv6 o de las dos; una dirección `::ffff:a.b.c.d` es IPv4. Investigaci
   terminal en vez de entregarlo al canal. El cliente acumula lo recibido mientras
   tanto (hasta 256 KiB).
 - **Las dos familias**: `escuchar_tcp` con una `DirSocket` de IPv4, de IPv6 o
-  `ambas()` (familia 0); `conectar_tcp` con una dirección de IPv6 de enlace local
+  `ambas()` (campo `ambas`, que viaja como familia 0, [E-138](../errores/E-138.md)); `conectar_tcp` con una dirección de IPv6 de enlace local
   pide ámbito (`FaltaAmbito`) y con un origen de otra familia da
   `FamiliaIncompatible`. `InfoTcp` y `InfoConexionTcp` llevan la dirección de 16
   bytes y la familia; el resumen del motor (ECN, TLP, RACK, sondas de MTU), con el
@@ -758,7 +761,8 @@ familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
   (su techo es lo que se recuerda) hasta que vence la vigencia de 10 minutos.
 - **Una prueba de `inicio` puede ser el único testigo**: las pruebas de IPv6,
   RACK, TLP, ECN y PLPMTUD corrieron por primera vez en la máquina real el
-  2026-12-21; sus fallos (E-125 a E-132) se corrigieron sin volver a correrlas, y
+  2026-12-21; los fallos de la segunda corrida de ese día (E-136, E-138 a E-142) se
+  corrigieron sin volver a correrlas, y
   lo que esas pruebas tenían después del primer fallo de cada una no se ha visto.
 - **Las cookies SYN no llevan la escala de ventana si el cliente no ofrece
   marcas de tiempo**: esas conexiones salen con escala 0 o no se aceptan.

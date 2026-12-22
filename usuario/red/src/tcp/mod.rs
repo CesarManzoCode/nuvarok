@@ -178,6 +178,9 @@ pub struct Keepalive {
 pub struct Parametros {
     /// MTU del camino al destino.
     pub mtu: usize,
+    /// MTU del enlace de este lado: de él sale el MSS que se anuncia (lo que se
+    /// puede recibir, RFC 6691), que no depende del camino de ida.
+    pub mtu_enlace: usize,
     /// Cabecera IP de la familia (20 o 40).
     pub cabecera_ip: usize,
     pub bufer_envio: usize,
@@ -439,7 +442,7 @@ pub fn escala_de_recepcion(bufer: usize) -> u8 {
 impl Tcb {
     fn base(local: DirIp, puerto_local: u16, remoto: DirIp, puerto_remoto: u16, iss: u32, p: &Parametros) -> Tcb {
         let cap_rec = p.bufer_recepcion.clamp(BUFER_MINIMO, BUFER_MAXIMO);
-        let mss_local = p.mtu.saturating_sub(p.cabecera_ip + 20).max(MSS_MINIMO);
+        let mss_local = p.mtu_enlace.saturating_sub(p.cabecera_ip + 20).max(MSS_MINIMO);
         Tcb {
             local,
             puerto_local,
@@ -491,7 +494,7 @@ impl Tcb {
             t_syn: 0,
             retrans: 0,
             cc: Cubic::nuevo(),
-            cwnd: congestion::ventana_inicial(mss_local),
+            cwnd: congestion::ventana_inicial(p.mtu.saturating_sub(p.cabecera_ip + 20).max(MSS_MINIMO)),
             ssthresh: usize::MAX >> 2,
             dupacks: 0,
             en_recup: false,

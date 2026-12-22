@@ -815,7 +815,14 @@ fn espacios(c: &Cliente, detalle: &mut Vec<String>) -> R {
     ok(copia.crear_directorio("/solo-copia", 0o755), "mkdir en la copia")?;
     ok(copia.montar_temporal("/solo-copia", 0, &OpcionesMontar::default()), "montar en la copia")?;
     exigir(ok(c.montajes(), "montajes")?.len() == en_principal, || String::from("montar en la copia cambió el principal"))?;
-    niega(c.abrir_lectura("/solo-copia/.."), ErrorArchivos::NoExiste, "el principal no ve el directorio de la copia")?;
+    // Los volúmenes son los mismos, así que el directorio hecho en la raíz se ve en los dos; lo que
+    // cada espacio tiene aparte son los montajes: lo escrito en el de la copia solo lo ve ella.
+    ok(copia.escribir_archivo("/solo-copia/dentro", b"en el montaje de la copia", 0o644), "escribir en el montaje de la copia")?;
+    exigir(ok(copia.leer_todo("/solo-copia/dentro"), "leer en la copia")? == b"en el montaje de la copia", || String::from("la copia no lee lo que escribió en su montaje"))?;
+    exigir(ok(c.directorio("/solo-copia"), "leer el directorio desde el principal")?.iter().all(|e| e.nombre != b"dentro"), || {
+        String::from("el principal ve el contenido del montaje de la copia")
+    })?;
+    niega(c.abrir_lectura("/solo-copia/dentro"), ErrorArchivos::NoExiste, "el principal no ve lo montado en la copia")?;
     // Al cerrar la última conexión del espacio, desaparece con sus montajes.
     let antes = ok(c.estadisticas(), "estadisticas")?;
     drop(copia);

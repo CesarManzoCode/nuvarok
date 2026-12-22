@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ntfs
 depende_de: [comun]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-031, D-035, D-038, D-045]
-errores: [E-070, E-071, E-072, E-077, E-115, E-116]
+errores: [E-070, E-071, E-072, E-077, E-115, E-116, E-137]
 zonas_protegidas:
   - ruta: usuario/ntfs/src/volumen.rs#Geometria::leer
     huella: ""
@@ -160,7 +160,8 @@ solo lectura o se pidió solo lectura no hay motivo que decir.
 - Tamaño de directorio: lo que ocupa su `$INDEX_ALLOCATION`. Cantidad de
   enlaces de un directorio: NTFS no la guarda; la pieza da lo que pide la
   interfaz (`comun::archivos`): 2 más uno por cada subdirectorio (se cuentan
-  las entradas de directorio de su `$I30`, sin las de nombre corto).
+  las entradas de directorio de su `$I30`, sin las de nombre corto ni las del
+  sistema, como `$Extend`, que tampoco salen al leerlo, [E-137](../errores/E-137.md)).
 - Escritura de datos: residente mientras cabe en el registro, no residente
   después. Al crecer un `$DATA` sin nombre se reserva de más (un cuarto de lo
   que ya cubre, hasta 1 MiB) para no fragmentar. Escribir lejos del final

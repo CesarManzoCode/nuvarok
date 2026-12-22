@@ -441,14 +441,18 @@ impl Servicio {
         self.interfaces[idx].v6.hop_limit.max(1)
     }
 
-    /// El MTU para mandar a `destino` por la interfaz `idx`: el de la interfaz
-    /// (o el del anuncio, si es menor) y el del camino aprendido, si es menor.
-    pub fn mtu_efectiva6(&mut self, idx: usize, destino: &Ip6) -> usize {
+    /// El MTU de IPv6 del enlace de la interfaz `idx`: el de la interfaz o el
+    /// del anuncio de router, si es menor.
+    pub fn mtu_enlace6(&self, idx: usize) -> usize {
         let i = &self.interfaces[idx];
-        let mut base = usize::from(i.mtu);
-        if i.v6.mtu_enlace != 0 {
-            base = base.min(i.v6.mtu_enlace);
-        }
+        let base = usize::from(i.mtu);
+        if i.v6.mtu_enlace != 0 { base.min(i.v6.mtu_enlace) } else { base }
+    }
+
+    /// El MTU para mandar a `destino` por la interfaz `idx`: el del enlace y el
+    /// del camino aprendido, si es menor.
+    pub fn mtu_efectiva6(&mut self, idx: usize, destino: &Ip6) -> usize {
+        let base = self.mtu_enlace6(idx);
         let ahora = monotonico();
         self.mtu_caminos6.retain(|e| e.expira > ahora);
         match self.mtu_caminos6.iter().find(|e| e.destino == *destino) {
@@ -694,7 +698,9 @@ impl Servicio {
         no_fragmentar: bool,
         origen: Origen,
     ) -> Result<(), u32> {
-        let mtu = self.mtu_efectiva6(idx, &destino_ip);
+        // A TCP («no fragmentar») solo lo limita el enlace: mide sus segmentos por
+        // el MTU del camino y sus sondas lo pasan a propósito (E-136).
+        let mtu = if no_fragmentar { self.mtu_enlace6(idx) } else { self.mtu_efectiva6(idx, &destino_ip) };
         let limite = if matches!(self.interfaces[idx].medio, Medio::Bucle) { LIMITE_POR_OMISION } else { self.limite_saltos(idx) };
         if 40 + carga.len() <= mtu {
             let paquete = construir_ipv6(&origen_ip, &destino_ip, protocolo, limite, clase, 0, carga);

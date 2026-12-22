@@ -430,7 +430,10 @@ impl Servicio {
         tos: u8,
         origen: Origen,
     ) -> Result<(), u32> {
-        let mtu = self.mtu_efectiva(idx, &destino_ip);
+        // Lo que lleva «no fragmentar» es de TCP, que ya mide sus segmentos por el
+        // MTU del camino y manda a propósito sondas más grandes que el aprendido
+        // (RFC 4821): a eso solo lo limita la interfaz (E-136).
+        let mtu = if no_fragmentar { usize::from(self.interfaces[idx].mtu) } else { self.mtu_efectiva(idx, &destino_ip) };
         if 20 + carga.len() <= mtu {
             let id = self.siguiente_id_ip();
             let mut paquete = construir_ipv4_fragmento(&origen_ip, &destino_ip, protocolo, 64, id, no_fragmentar, false, 0, carga);

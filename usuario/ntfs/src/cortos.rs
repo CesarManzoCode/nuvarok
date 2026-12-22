@@ -184,7 +184,8 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// Cuántos subdirectorios tiene un directorio (los nombres cortos no se
-    /// cuentan dos veces).
+    /// cuentan dos veces). Los del sistema (`$Extend`) no se cuentan: tampoco
+    /// salen al leer el directorio ni al buscarlos.
     pub(crate) fn contar_subdirectorios(&mut self, f: &Fichero) -> R<u32> {
         let ctx = self.ctx_indice(f, &NOMBRE_I30)?;
         let mut rec = self.iniciar_recorrido(f, &ctx, None)?;
@@ -193,7 +194,7 @@ impl<B: AparatoBloques> Volumen<B> {
             let largo = l16(&bytes, 0xA) as usize;
             if let Some(n) = bytes.get(0x10..0x10 + largo).and_then(leer_nombre) {
                 let num = numero_de(l64(&bytes, 0));
-                if n.espacio != ESPACIO_DOS && n.banderas & ARCH_DIRECTORIO_INDICE != 0 && num != f.numero {
+                if n.espacio != ESPACIO_DOS && n.banderas & ARCH_DIRECTORIO_INDICE != 0 && num != f.numero && num >= REG_PRIMER_USUARIO {
                     cuenta = cuenta.saturating_add(1);
                 }
             }
