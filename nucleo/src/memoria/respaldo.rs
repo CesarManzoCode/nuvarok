@@ -89,6 +89,10 @@ const PLAZO_TOTAL_NS: i64 = 60_000_000_000;
 /// Intentos seguidos que pueden fallar habiendo memoria libre antes de
 /// concluir que lo que falta no lo da sacar páginas.
 const INTENTOS_CON_LIBRE: u32 = 8;
+/// Cada cuánto vuelve a intentar quien espera memoria.
+const PASO_PACIENCIA_NS: i64 = 100_000_000;
+/// Intentos que se aguantan durante una pausa (suspender, hibernar).
+const INTENTOS_EN_PAUSA: u32 = (PLAZO_TOTAL_NS / PASO_PACIENCIA_NS) as u32;
 /// Páginas que saca de una vez quien se quedó sin memoria.
 const LOTE_FALTA: u64 = 64;
 
@@ -992,6 +996,14 @@ impl Respaldo {
             }
             self.entregada(toma, resultado.is_ok());
             if let Err(e) = resultado {
+                // Devuelve menos de lo que cabía sin haber vaciado las colas:
+                // lo que queda se avisa otra vez.
+                let mut c = CENTRAL.lock();
+                if let Some(a) = c.de(self) {
+                    a.avisado = false;
+                    a.avisar();
+                }
+                drop(c);
                 return if n == 0 { Err(e) } else { Ok(n) };
             }
             n += 1;
@@ -1530,12 +1542,15 @@ pub(super) struct Paciencia {
     visto: u64,
     /// Fallos seguidos con memoria libre.
     con_libre: u32,
+    /// Intentos hechos durante una pausa. Se cuentan y no se miden: la
+    /// máquina pudo dormir en medio.
+    en_pausa: u32,
     reserva: bool,
 }
 
 impl Paciencia {
     pub(super) const fn nueva() -> Paciencia {
-        Paciencia { inicio: None, desde: 0, visto: 0, con_libre: 0, reserva: false }
+        Paciencia { inicio: None, desde: 0, visto: 0, con_libre: 0, en_pausa: 0, reserva: false }
     }
 
     /// El próximo intento puede usar la reserva de emergencia.
@@ -1562,6 +1577,19 @@ impl Paciencia {
         // Uno crítico no puede esperar a nadie: quizá él mismo guarda las
         // páginas. Cualquier excluido tiene la reserva como último recurso.
         let excluido = proceso.espacio().esta_excluido();
+        let modo = if de_usuario { Interrumpible::Si } else { Interrumpible::SoloTerminar };
+        if en_pausa() && !excluido && self.en_pausa < INTENTOS_EN_PAUSA {
+            // Nada sale hasta que termine la pausa, pero termina: fallar aquí
+            // mataría a un programa solo porque se suspendió la máquina.
+            self.en_pausa += 1;
+            self.inicio = None;
+            self.desde = 0;
+            let plazo = crate::reloj::monotonico().saturating_add(PASO_PACIENCIA_NS);
+            return match esperar_avance(avance(), plazo, modo) {
+                Err(Error::Interrumpido) => Err(Error::Interrumpido),
+                _ => Ok(true),
+            };
+        }
         if proceso.espacio().es_critico_memoria() || !puede_sacar() {
             return Ok(self.ultimo_recurso(excluido));
         }
@@ -1602,8 +1630,7 @@ impl Paciencia {
         if ahora.saturating_sub(self.desde) > plazo || ahora.saturating_sub(inicio) > PLAZO_TOTAL_NS {
             return Ok(self.ultimo_recurso(excluido));
         }
-        let modo = if de_usuario { Interrumpible::Si } else { Interrumpible::SoloTerminar };
-        match esperar_avance(visto, ahora.saturating_add(PASO_HILO_NS * 5), modo) {
+        match esperar_avance(visto, ahora.saturating_add(PASO_PACIENCIA_NS), modo) {
             Err(Error::Interrumpido) => Err(Error::Interrumpido),
             _ => Ok(true),
         }
