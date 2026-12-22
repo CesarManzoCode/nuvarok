@@ -345,6 +345,14 @@ pub fn en_curso() -> bool {
 /// usuario se entrega al programa por `avisos`; si vino del núcleo es un
 /// fallo del núcleo.
 pub fn excepcion(marco: &mut MarcoInterrupcion) {
+    if marco.vector == 13
+        && !marco.es_usuario()
+        && let Some(reparo) = crate::cpu::msr::reparo(marco.rip)
+    {
+        // El MSR que pidió un programa no existe o no admite ese valor.
+        crate::cpu::pila_sombra::cambiar_rip_de_marco(marco, reparo);
+        return;
+    }
     if crate::depurador::excepcion(marco) {
         // Un punto de parada, un paso o un `int3` que el depurador del
         // núcleo reconoció y atendió: el núcleo sigue.

@@ -9,6 +9,7 @@ use comun::llamadas::{
     ElementoEspera, Error, InfoManija, PROPIEDAD_EXCEPCION_OPORTUNIDAD, PROPIEDAD_EXCEPCION_RESUELTA, TipoObjeto,
     TipoRecurso, derechos, propiedad,
 };
+use comun::texto::SinSecuencias;
 
 use super::usuario::{self, Plano};
 use super::{Resultado, Salida, a_largo, a_u32, argumentos};
@@ -341,16 +342,24 @@ pub fn objeto_escribir_propiedad(marco: &mut MarcoInterrupcion) -> Resultado {
 }
 
 /// `ConsolaEscribir(*texto, largo) -> 0`. El texto va a la consola tal cual
-/// y al registro del núcleo, una entrada por línea, con el proceso que lo escribió.
+/// y al registro del núcleo, una entrada por línea, con el proceso que lo
+/// escribió y sin las secuencias de la terminal.
 pub fn consola_escribir(marco: &mut MarcoInterrupcion) -> Resultado {
     let [texto, largo, ..] = argumentos(marco);
     let texto = usuario::leer_texto(texto, a_largo(largo)?)?;
     crate::consola::escribir(&texto);
     let proceso = proceso_actual().map(|proceso| Objeto::id(&*proceso)).unwrap_or(0);
-    for linea in texto.lines().filter(|linea| !linea.is_empty()) {
+    for linea in texto.lines().map(SinSecuencias).filter(|linea| !linea.esta_vacio()) {
         registro::registrar(Nivel::Depurar, format_args!("programa {}: {}", proceso, linea));
     }
     Ok(Salida::NADA)
+}
+
+/// `ConsolaInfo() -> columnas`; `rdx` = filas de la región del texto (sin la
+/// barra de mediciones). `NoEncontrado` si el núcleo no tiene pantalla.
+pub fn consola_info(_marco: &mut MarcoInterrupcion) -> Resultado {
+    let (columnas, filas) = crate::consola::tamano_texto().ok_or(Error::NoEncontrado)?;
+    Ok(Salida::dos(columnas as u64, filas as u64))
 }
 
 /// `RegistroLeer(recurso, desde_secuencia, *buf, largo) -> bytes; rdx = siguiente`.

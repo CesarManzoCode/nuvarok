@@ -1,0 +1,65 @@
+---
+id: aplicaciones
+tipo: declaracion
+capa: pieza
+codigo: usuario/aplicaciones
+depende_de: [comun, biblioteca, entorno, dibujo, archivos]
+decisiones: [D-015, D-019, D-029, D-035]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/aplicaciones/src/ventana_archivos.rs#pegar
+    huella: ""
+    motivo: "Mover entre volúmenes copia y borra: el origen solo se borra si la copia quedó entera, y nunca se pisa un nombre que ya existe."
+---
+
+# aplicaciones
+
+## Qué hace y qué promete
+
+`aplicaciones.elf`, los programas con ventana del escritorio. El primer
+argumento de la sesión dice cuál: `terminal`, `archivos` (con carpeta
+opcional), `editor` (con ruta opcional) o `monitor`. Hablan con el escritorio
+por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
+el radio del tema, y corren en la sesión de la persona: un permiso negado se
+muestra entero y el programa sigue.
+
+- **terminal:** lanza `interprete.elf` con un canal de terminal y la muestra
+  con `dibujo::rejilla`. Rueda y Mayús+RePág para lo pasado, selección con el
+  ratón, Ctrl+Mayús+C y V. Junta el texto y dibuja a lo más una vez cada 16 ms.
+  Se cierra al terminar el intérprete.
+- **archivos:** lista con tamaño y fecha (zona `hora.zona`), volver, subir,
+  ruta editable, abrir (lo que no es carpeta va al editor), carpeta nueva,
+  renombrar, copiar, cortar, pegar, borrar con confirmación y ocultos. Escape
+  para una copia o un borrado largos. El portapapeles es la ruta como texto.
+- **editor:** texto UTF-8 hasta 64 MiB, números de renglón, selección, deshacer
+  y rehacer, buscar, guardar y aviso al cerrar. Lo que no es UTF-8 no se abre.
+  Tras guardar `/sistema/configuracion.txt` pide aplicar, muestra los problemas
+  y, si una clave protegida quedó pendiente, pide el super sudo. Si guardar algo
+  de `/sistema` da «sin permiso», ofrece hacerlo con el super sudo.
+- **monitor:** memoria, procesador del último minuto, procesos de la sesión
+  (terminar uno, con confirmación) y estado del equipo.
+
+Todo se maneja con ratón y con teclado.
+
+## Se toca libremente
+
+Los controles (`controles.rs`), la disposición de cada ventana y sus atajos.
+
+## No tocar sin revisar
+
+- `pegar` de archivos: es lo único que borra un origen por su cuenta.
+
+## Dónde tener más cuidado
+
+- La memoria de la ventana es una sola: solo se escribe fuera de `PRESENTAR`,
+  que contesta cuando el escritorio terminó de leerla.
+- Solo se redibuja lo que cambió entre una lista de piezas y la siguiente
+  (`base.rs`): todo lo que se ve tiene que salir de esa lista.
+- Las claves protegidas están repetidas en `protegidas.rs` con su valor de
+  fábrica: cambian junto con el esquema de `configuracion`.
+
+## Pruebas
+
+En `inicio`, sección «aplicaciones», sin ventanas: texto del editor (cambios,
+deshacer, rehacer, guardado, búsqueda, columnas), orden de la lista, rutas y
+claves protegidas. Las ventanas se prueban a mano en el escritorio.

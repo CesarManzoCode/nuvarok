@@ -3,7 +3,7 @@ id: aparatos
 tipo: declaracion
 capa: base
 codigo: nucleo/src/aparatos/ y nucleo/src/llamadas/aparatos.rs
-depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas]
+depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas, nucleo-ancla]
 decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-003, E-009, E-023]
 zonas_protegidas:
@@ -271,7 +271,8 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
   interrupciones revocadas, entrada de la IOMMU al estado de arranque (o al
   dominio de su alias entregado), puertos quitados.
 - `AparatoConfigEscribir` conserva los bits del núcleo (ver zona protegida)
-  y deja el resto. Pasar de D3 a D0 con reinicio suave revoca sus
+  y deja el resto; con `CONFIGURACION` levantada
+  ([nucleo-ancla](nucleo-ancla.md)) escribe todo. Pasar de D3 a D0 con reinicio suave revoca sus
   interrupciones y restaura su configuración.
 - `AparatoBar`: un BAR de memoria es memoria física (combinación de
   escrituras si es precargable, sin caché si no); uno menor que una página
@@ -281,7 +282,8 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
 ### Puertos de E/S
 `PuertosEs` niega los del núcleo (bloques ACPI de la FADT, SMI, registro de
 reinicio, PIC, PIT, RTC, COM1, 0xCF8–0xCFF) y los de un BAR de E/S (van por
-`AparatoBar`). Un rango es de un solo proceso a la vez.
+`AparatoBar`). Con `PUERTOS` levantada los del núcleo se permiten; los de un
+BAR siguen igual. Un rango es de un solo proceso a la vez.
 
 ### Pantalla
 `PantallaObtener` entrega el framebuffer del firmware como memoria física

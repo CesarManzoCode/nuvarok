@@ -20,9 +20,9 @@ use crate::codec::{Escritor, Lector};
 use crate::llamar::{Conexion, Fallo, R};
 
 pub const NOMBRE_ARCHIVO: &str = "configuracion.elf";
-/// La primera conexión, en el mensaje inicial del servicio. Los otros dos
+/// La primera conexión, en el mensaje inicial del servicio. Los otros tres
 /// canales que recibe se llaman `sesion::ARCHIVOS` (la del dueño de la
-/// máquina) y `sesion::ANCLA`.
+/// máquina), `sesion::USUARIOS` (la sesión del dueño) y `sesion::ANCLA`.
 pub const NOMBRE_CANAL: &str = "configuracion";
 /// El único lugar de la configuración.
 pub const RUTA: &str = "/sistema/configuracion.txt";
@@ -48,8 +48,10 @@ pub mod orden {
     /// Adjunta un canal: por él llega un mensaje (`textos`: las claves que
     /// cambiaron) por cada cambio.
     pub const SUSCRIBIR: u32 = 8;
-    /// Adjunta un testigo de `usuarios`: desde ahora esta conexión (y las que
-    /// salgan de ella) habla por esa persona.
+    /// Adjunta un testigo de `usuarios`: desde ahora esta conexión, y las que
+    /// salgan de ella, hablan por esa persona. Solo una vez y solo por la
+    /// primera conexión o una que salió de ella sin identificarse (que hasta
+    /// entonces pueden cambiar todo lo no protegido).
     pub const IDENTIFICAR: u32 = 9;
 }
 

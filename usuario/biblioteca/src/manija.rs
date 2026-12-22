@@ -1355,6 +1355,30 @@ impl Recurso {
         llamada::seguridad_probar(self.en_bruto(), prueba, argumento)
     }
 
+    /// Protecciones de la base (`proteccion_base::*`) que `proceso` (`None` =
+    /// este) tiene levantadas, y las que el núcleo sabe levantar. Pide el
+    /// recurso `Ancla` (o el raíz), como las tres que siguen.
+    pub fn ancla_info(&self, proceso: Option<&Proceso>) -> Result<(u32, u32), Error> {
+        llamada::ancla_info(self.en_bruto(), proceso.map_or(interfaz::MANIJA_INVALIDA, |p| p.en_bruto()))
+    }
+
+    /// Deja levantadas para `proceso` (`None` = este) justo las protecciones
+    /// de `mascara`; 0 las vuelve a poner todas. Devuelve las que tenía.
+    pub fn ancla_levantar(&self, proceso: Option<&Proceso>, mascara: u32) -> Result<u32, Error> {
+        llamada::ancla_levantar(self.en_bruto(), proceso.map_or(interfaz::MANIJA_INVALIDA, |p| p.en_bruto()), mascara)
+    }
+
+    /// Lee un MSR en la CPU `cpu`; este proceso debe tener levantada
+    /// `proteccion_base::REGISTROS`. `Hardware` si no existe.
+    pub fn msr_leer(&self, cpu: u32, registro: u32) -> Result<u64, Error> {
+        llamada::msr_leer(self.en_bruto(), cpu, registro)
+    }
+
+    /// Escribe un MSR en la CPU `cpu`, con lo mismo que pide `msr_leer`.
+    pub fn msr_escribir(&self, cpu: u32, registro: u32, valor: u64) -> Result<(), Error> {
+        llamada::msr_escribir(self.en_bruto(), cpu, registro, valor)
+    }
+
     /// Pide al núcleo un volcado de prueba (`prueba_seguridad::VOLCADO`):
     /// memoria de solo lectura con el formato de `comun::volcado`.
     pub fn seguridad_volcado_prueba(&self) -> Result<Memoria, Error> {

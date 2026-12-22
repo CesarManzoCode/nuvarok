@@ -28,6 +28,7 @@ pub mod idt;
 pub mod ioapic;
 pub mod ipi;
 pub mod llamada_sistema;
+pub mod msr;
 pub mod percpu;
 pub mod pila_sombra;
 pub mod registros;

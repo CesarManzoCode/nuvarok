@@ -48,6 +48,9 @@ lee ([D-021](../decisiones/D-021.md)).
 | `CAMBIO_PRIVILEGIADO` (8) | `llamadas::despacho` | número de llamada, rdi, rsi |
 | `CANARIO` (9) | `canario` | 1 = protector del compilador / 2 = pie de pila, dirección de retorno o pila, valor encontrado |
 | `PRUEBA` (10) | `SeguridadProbar(EVENTO)` | argumento, 0, 0 |
+| `ANCLA` (11) | `llamadas::ancla` ([nucleo-ancla](nucleo-ancla.md)) | máscara nueva, máscara anterior, proceso al que se le cambió |
+
+- Con la protección `W_X` levantada no hay evento `W_X`: solo se anota lo negado.
 
 - Cuentas por tipo, próximo número y descartados salen en `InfoSeguridad`.
 
