@@ -209,18 +209,24 @@ por el código de salida del hijo.
   y el diario en otro aparato (entregado, no entregado y equivocado). Nunca
   toca un disco ni el servicio `disco`.
 - `btrfs` (después de `fat`, agregado el 2026-12-20): el sistema de archivos
-  [btrfs](btrfs.md) sobre discos en memoria. `BTRFS.IMG` trae cuatro
-  volúmenes hechos por `construir.sh` con mkfs.btrfs. Cada uno se arma en
-  memoria propia y se monta como `DiscoMemoria`. Se prueba:
+  [btrfs](btrfs.md) sobre discos en memoria. `BTRFS.IMG` trae once
+  imágenes hechas por `construir.sh` con mkfs.btrfs (siete volúmenes, dos de
+  ellos de varios aparatos). Las de un aparato se arman en memoria propia y
+  se montan como `DiscoMemoria`; las de varios, sobre un disco en memoria
+  disperso de la prueba. Se prueba:
   - leer lo conocido;
   - escribir, crear, renombrar, borrar, crecer y truncar;
-  - subvolúmenes e instantáneas;
+  - subvolúmenes e instantáneas, y el `..` de un subvolumen anidado que
+    falta en ellas;
   - huérfanos;
   - volver a montar;
   - copias DUP y superbloque dañados;
-  - las tres compresiones con sus sumas;
+  - las tres compresiones con sus sumas, al leer y al escribir;
   - solo lectura;
-  - cortes de luz en medio de una confirmación.
+  - cortes de luz en medio de una confirmación y con registro de árbol;
+  - RAID5 y RAID6 sin aparatos y con una franja dañada;
+  - caché de espacio libre v1, balance y cuotas.
+  (Ampliado el 2026-12-21.)
 
   El detalle está en la declaración de `btrfs`. Nunca toca un disco, un
   aparato de almacenamiento ni el servicio `disco`.

@@ -1,7 +1,7 @@
 //! Revisión del volumen: recorre todos los árboles y compara lo que
 //! encuentra con el árbol de extensiones (cuentas de referencias de cada
 //! bloque de árbol y de cada extensión de datos), los bytes usados de cada
-//! grupo y del superbloque, y el árbol de espacio libre.
+//! grupo y del superbloque, y el árbol de espacio libre o la caché v1.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use crate::espacio::{agregar_rango, quitar_rango};
 use crate::formato::*;
+use crate::cache_libre::CacheGrupo;
 use crate::referencias::{es_arbol_fs, ItemExtension};
 use crate::{AparatoBloques, ErrorArchivos, Volumen};
 
@@ -91,7 +92,7 @@ impl<B: AparatoBloques> Volumen<B> {
                         *esperadas_arbol.entry(h).or_insert(0) += 1;
                         pila.push((h, n - 1));
                     }
-                } else if es_arbol_fs(cab_dueno(&bloque)) || es_arbol_fs(id) {
+                } else if es_arbol_fs(cab_dueno(&bloque)) || es_arbol_fs(id) || id == objeto::ARBOL_RAIZ {
                     for i in 0..cab_items(&bloque) {
                         let k = hoja_clave(&bloque, i);
                         if k.tipo != tipo::DATOS {
@@ -188,10 +189,41 @@ impl<B: AparatoBloques> Volumen<B> {
         let grupos: Vec<(u64, u64, u64)> = self.grupos.values().map(|g| (g.inicio, g.largo, g.usado)).collect();
         rev.grupos = grupos.len() as u64;
         let mut fst_revisado = false;
+        let v1 = self.cache_v1_activa() && u64_en(&self.sb.bytes, sb::GEN_CACHE) == self.sb.generacion();
         for (ini, largo, usado) in grupos {
             let real = usados_por_grupo.get(&ini).copied().unwrap_or(0);
             if real != usado {
                 rev.errores.push(format!("grupo en {:#x}: su ítem dice {} bytes usados y sus extensiones suman {}", ini, usado, real));
+            }
+            if v1 {
+                let mut libre = BTreeMap::new();
+                libre.insert(ini, largo);
+                for (&a, &l) in ocupados.range(..ini + largo) {
+                    if a + l > ini {
+                        quitar_rango(&mut libre, a, l);
+                    }
+                }
+                match self.leer_cache_v1(ini)? {
+                    CacheGrupo::Ninguna => {}
+                    CacheGrupo::Mal(m) => rev.errores.push(format!("grupo en {:#x}: caché de espacio libre v1: {}", ini, m)),
+                    CacheGrupo::Rangos(mut escrito) => {
+                        fst_revisado = true;
+                        for (a, l) in self.franjas_super(ini, largo) {
+                            quitar_rango(&mut libre, a, l);
+                            quitar_rango(&mut escrito, a, l);
+                        }
+                        if libre != escrito {
+                            rev.errores.push(format!(
+                                "grupo en {:#x}: la caché de espacio libre v1 tiene {} rangos ({} bytes) y lo libre según las extensiones son {} rangos ({} bytes)",
+                                ini,
+                                escrito.len(),
+                                escrito.values().sum::<u64>(),
+                                libre.len(),
+                                libre.values().sum::<u64>()
+                            ));
+                        }
+                    }
+                }
             }
             if self.arbol_libre {
                 let mut libre = BTreeMap::new();

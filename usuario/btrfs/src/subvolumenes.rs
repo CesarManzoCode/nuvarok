@@ -31,7 +31,7 @@ pub struct InfoSubvolumen {
 
 impl<B: AparatoBloques> Volumen<B> {
     /// Un número de árbol libre para un subvolumen nuevo.
-    fn nuevo_id_subvol(&mut self) -> R<u64> {
+    pub(crate) fn nuevo_id_subvol(&mut self) -> R<u64> {
         let mut n = objeto::PRIMERO_LIBRE;
         if let Some((k, _)) = self.anterior_o_igual(objeto::ARBOL_RAIZ, Clave::nueva(objeto::ULTIMO_LIBRE, u8::MAX, u64::MAX))? {
             if k.objeto >= objeto::PRIMERO_LIBRE {
@@ -233,6 +233,9 @@ impl<B: AparatoBloques> Volumen<B> {
         let nodo = self.nodo as u64;
         let (refs, banderas) = self.info_extension_arbol(bytenr, nivel)?;
         if refs > 1 {
+            // Lo que queda compartido deja de alcanzarse desde este árbol
+            // sin que cambien sus cuentas: para las cuotas se lo anota.
+            self.marcar_subarbol_cuotas(bytenr, nivel)?;
             self.convertir_compartidos(id, bytenr, nivel, generacion_esperada, desde_gen)?;
             self.ref_cambiar(bytenr, nodo, true, nivel, nuestra, -1, false);
             return Ok(());
@@ -425,6 +428,9 @@ impl<B: AparatoBloques> Volumen<B> {
             let f = cab_banderas(&b) & 0x00FF_FFFF_FFFF_FFFF & !(CABECERA_ESCRITO | CABECERA_REUBICACION);
             poner_u64(&mut b, cab::BANDERAS, f | (REVISION_MIXTA << 56));
             v.cambiar_refs_hijos(&b, false, 1)?;
+            // Todo lo del original pasa a alcanzarse también desde la
+            // instantánea: para las cuotas se lo anota.
+            v.marcar_subarbol_cuotas(raiz_origen, nivel)?;
             v.guardar_sucio(nuevo, b);
             let nodo = v.nodo as u64;
             v.ref_cambiar(nuevo, nodo, true, nivel, Backref::Arbol(id), 1, true);
