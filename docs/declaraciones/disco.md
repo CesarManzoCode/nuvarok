@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/disco
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
-decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-050]
+decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045]
 errores: [E-045, E-046, E-048]
 zonas_protegidas:
   - ruta: usuario/disco/src/servicio.rs#escribir_sectores

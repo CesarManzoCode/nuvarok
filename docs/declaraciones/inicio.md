@@ -7,6 +7,9 @@ depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuari
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
+  - ruta: usuario/inicio/src/zona_usb.rs#ZonaUsb
+    huella: ""
+    motivo: "Acota lo que las pruebas escriben a la partición de pruebas de la USB de arranque; un rango mal calculado escribe sobre la partición de arranque o fuera de la USB de Nuvarok."
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
     motivo: "Cada instrucción de los programas de los procesos hijos está codificada a mano byte a byte; un byte mal puesto no falla al compilar, hace que el hijo ejecute otra cosa y las pruebas de excepciones, huésped y memoria dejen de decir la verdad."
@@ -73,6 +76,21 @@ coincidencia, un error de la orden SCSI o de FAT), el resumen muestra
 `INFORME NO GUARDADO` con la causa completa. No se usó el servicio
 [archivos](archivos.md): para un solo archivo en una partición reconocida
 basta `fat`; el servicio sirve el árbol de nombres de los programas.
+
+**Zona de pruebas en la USB (`zona_usb.rs`).** Lo que necesita un disco de
+verdad (cifrado, RAID, volúmenes, capas y memoria de respaldo) escribe solo en la
+partición `NUVAROK-PRUEBAS` de la USB desde la que corre Nuvarok: 256 MiB con tipo GPT propio
+(`4E555641-524F-4B00-8000-505255454241`), que hace `construir.sh`. La USB se
+reconoce igual que para guardar el informe, y cada pieza recibe un aparato de
+bloques acotado a su zona (`Uso`), que rechaza todo pedido fuera de ella:
+respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, capas
+232–256. La partición no trae contenido conocido: cada prueba prepara su zona.
+
+**Orden de las últimas secciones.** El video va casi al final porque cambia lo
+que se ve; antes de él se guarda el informe una primera vez, para no perder lo
+ya probado si la pantalla o la máquina se detienen. Después van el sonido (el
+video prepara el audio de la salida HDMI), el fallo no atendido y el informe
+completo, que reemplaza al primero.
 
 **Procesos hijos sin programa en disco.** Los hijos que necesitan las
 pruebas son programas diminutos de código de
