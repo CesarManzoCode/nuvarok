@@ -3,19 +3,8 @@
 //! buzón del BIOS de video; el de píxel de DP sale de un divisor propio.
 
 use super::registros::*;
+use crate::gpu::smu::{self, RelojPantalla};
 use crate::interfaz::{Bloque, R};
-
-/// Buzón del procesador de energía para la pantalla (segmento 0 de MP1). Es
-/// otro que el de `gpu`: no se estorban.
-const BUZON_MENSAJE: u32 = 0x283;
-const BUZON_DATO: u32 = 0x293;
-const BUZON_RESPUESTA: u32 = 0x29b;
-
-const PEDIR_DISPCLK: u32 = 4;
-const PEDIR_DPPCLK: u32 = 7;
-const PEDIR_MINIMO_DATOS: u32 = 8;
-const PEDIR_MINIMO_DORMIDO: u32 = 9;
-const PEDIR_VOLTAJE_FISICO: u32 = 0xa;
 
 /// Reloj de referencia de DP de esta familia.
 pub const REFERENCIA_DP_KHZ: u32 = 600_000;
@@ -23,41 +12,6 @@ pub const REFERENCIA_DP_KHZ: u32 = 600_000;
 const OSCILADOR_KHZ: u64 = 3_600_000;
 /// Reloj de datos que se pide como mínimo con la pantalla encendida.
 const DATOS_MINIMO_KHZ: u32 = 400_000;
-
-/// Manda un mensaje y devuelve el dato con que contesta.
-fn mensaje(p: Puerto, cual: u32, dato: u32) -> R<u32> {
-    let mp1 = Bloque::Mp1;
-    let listo = |cuando: &str| -> R<u32> {
-        let mut pasado = 0;
-        loop {
-            let v = p.regs.leer(mp1, 0, BUZON_RESPUESTA);
-            if v != 0 {
-                return Ok(v);
-            }
-            if pasado >= 200_000 {
-                return Err(falla!("procesador de energía: {} el mensaje {} (dato {}) la respuesta sigue en 0 tras {} us", cuando, cual, dato, pasado));
-            }
-            p.pausa(10);
-            pasado += 10;
-        }
-    };
-    listo("antes de")?;
-    p.regs.escribir(mp1, 0, BUZON_RESPUESTA, 0);
-    p.regs.escribir(mp1, 0, BUZON_DATO, dato);
-    p.regs.escribir(mp1, 0, BUZON_MENSAJE, cual);
-    let r = listo("tras")?;
-    if r != 1 {
-        let causa = match r {
-            0xff => "falló",
-            0xfe => "no lo conoce",
-            0xfd => "le falta un requisito",
-            0xfc => "está ocupado",
-            _ => "respuesta desconocida",
-        };
-        return Err(falla!("procesador de energía: mensaje {} con dato {}: {} ({:#x})", cual, dato, causa, r));
-    }
-    Ok(p.regs.leer(mp1, 0, BUZON_DATO))
-}
 
 /// El divisor que codifica un identificador de 7 bits, en cuartos.
 fn divisor(id: u32) -> u64 {
@@ -86,10 +40,10 @@ pub fn asegurar(p: Puerto, pixel_khz: u32, dormido_khz: u32) -> R<()> {
         poner_disp(p, hace_falta)?;
     }
     if dpp < hace_falta {
-        mensaje(p, PEDIR_DPPCLK, hace_falta.div_ceil(1000))?;
+        poner_dpp(p, hace_falta)?;
     }
-    mensaje(p, PEDIR_MINIMO_DATOS, DATOS_MINIMO_KHZ / 1000)?;
-    mensaje(p, PEDIR_MINIMO_DORMIDO, dormido_khz.div_ceil(1000))?;
+    smu::reloj_pantalla(p.regs, RelojPantalla::LecturaMinimo, DATOS_MINIMO_KHZ)?;
+    smu::reloj_pantalla(p.regs, RelojPantalla::LecturaReposo, dormido_khz)?;
     let (disp, dpp) = actuales(p);
     if disp < pixel_khz || dpp < pixel_khz {
         return Err(falla!(
@@ -101,16 +55,16 @@ pub fn asegurar(p: Puerto, pixel_khz: u32, dormido_khz: u32) -> R<()> {
 }
 
 pub fn poner_disp(p: Puerto, khz: u32) -> R<()> {
-    mensaje(p, PEDIR_DISPCLK, khz.div_ceil(1000)).map(drop)
+    smu::reloj_pantalla(p.regs, RelojPantalla::Composicion, khz).map(drop)
 }
 
 pub fn poner_dpp(p: Puerto, khz: u32) -> R<()> {
-    mensaje(p, PEDIR_DPPCLK, khz.div_ceil(1000)).map(drop)
+    smu::reloj_pantalla(p.regs, RelojPantalla::Tuberias, khz).map(drop)
 }
 
 /// Avisa el reloj del enlace para que el voltaje lo aguante.
 pub fn voltaje_enlace(p: Puerto, khz: u32) -> R<()> {
-    mensaje(p, PEDIR_VOLTAJE_FISICO, khz.div_ceil(1000)).map(drop)
+    smu::reloj_pantalla(p.regs, RelojPantalla::Enlace, khz).map(drop)
 }
 
 /// La tubería `i` recibe el DPPCLK entero.

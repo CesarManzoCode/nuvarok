@@ -149,7 +149,10 @@ interfaz cuando el celular ya contestó su MAC y su MTU (el MTU lo acota a
 1500), informa el enlace con la velocidad que dijo el celular y dúplex
 completo, entrega cada trama que le llega por USB y lee las tramas que `red`
 quiere sacar. Cuando se desconecta el celular suelta el canal y `red` quita la
-interfaz como en cualquier proveedor. `red` no sabe nada de RNDIS ni de USB.
+interfaz como en cualquier proveedor. Si el celular se desconecta o se apaga la
+conexión compartida y vuelve, la interfaz es nueva (otro número) y el DHCP
+empieza solo al subir el enlace. Con la Ethernet sin enlace, la ruta por omisión
+es la de esta interfaz. `red` no sabe nada de RNDIS ni de USB.
 
 ### Protocolo del servicio (`red::protocolo`)
 Por un canal, con `CanalLlamar` (la biblioteca pone el identificador de
@@ -203,6 +206,7 @@ como `ErrorRed`.
 | `PREFIJOS6` (32) | `interfaz` (0 = todas) | `EntradaPrefijo6` (36 bytes) por prefijo que DHCPv6 delegó, con lo que le queda de preferido y de válido |
 | `REENVIO` (33) | `valor` 0 consulta, 1 fija (`CuerpoReenvio`: IPv4 e IPv6, 1 o 0) | `InfoReenvio` (40 bytes): lo que está encendido y cuántos paquetes se reenviaron y se descartaron por familia. **Fijar solo lo puede la conexión con la que arrancó el servicio**; otra recibe `SinDerechos` |
 | `SECRETO6` (34) | `valor` 0 pide, 1 entrega (`CuerpoSecreto6`, 16 bytes) | `CuerpoSecreto6` con el secreto que queda; `a` = 1 si se lo entregó quien arrancó el servicio y no lo generó él. **Solo la conexión con la que arrancó el servicio**; otra recibe `SinDerechos` |
+| `SERVIDORES_NTP` (35) | — | `EntradaDns` (dirección e interfaz) por servidor NTP que dio DHCP, sin repetir |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
@@ -332,7 +336,8 @@ Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
 - **UDP.** Suma con pseudocabecera al enviar y al recibir (la suma mala se
   descarta); entrega al socket que tenga el puerto.
 - **DHCP** (cliente). DISCOVER, OFFER, REQUEST, ACK con las opciones 53, 1, 3,
-  6, 50, 51, 54, 56, 58 y 59 (el REQUEST agrega 61, 55 y 12 «nuvarok»).
+  6, 42, 50, 51, 54, 56, 58 y 59 (el REQUEST agrega 61, 55 y 12 «nuvarok»).
+  Los servidores NTP (opción 42) se piden en la 55 y salen en `SERVIDORES_NTP`.
   Reintenta el DISCOVER con 4, 8, 16, 32 y 64 s; el REQUEST hasta 4 veces antes
   de volver a buscar. Con la dirección puesta guarda T1 y T2 (por omisión la
   mitad y siete octavos del arrendamiento): en T1 renueva por unicast con quien
@@ -883,8 +888,11 @@ Lanza el servicio con la conexión al administrador, y:
 La sección «Red por el celular (RNDIS por USB)» de `inicio` usa este servicio
 con el celular real: espera la interfaz externa `rndis` (MAC, MTU, enlace), le
 pide `DHCP`, muestra dirección, máscara, puerta de enlace y DNS (con
-`INTERFACES` y `DNS`) y hace `PING` a la puerta de enlace; si el celular no
-está conectado, lo dice.
+`INTERFACES` y `DNS`), hace `PING` a la puerta de enlace, comprueba con `RUTAS`
+que la ruta por omisión es la suya cuando la Ethernet no tiene cable, consulta
+`example.com` a su DNS, pide una página por TCP, mide una descarga de hasta 2 MB
+y, si el celular anuncia IPv6, comprueba la dirección de SLAAC, el ping a la
+puerta y HTTP; si el celular no está, es «no soportado».
 
 No toca ningún disco. Lo que no puede comprobar sin cable es el chip enviando
 y recibiendo por el medio real; la prueba dice «sin enlace» en ese caso.

@@ -1,0 +1,266 @@
+//! GART: la tabla de un solo nivel por la que el contexto 0 (el manejador)
+//! alcanza la memoria del sistema. La primera dirección de la gráfica es 0; la
+//! primera página no se reparte, para que un puntero nulo falle.
+//!
+//! Las direcciones que entran son de bus: las que da el dominio de DMA del
+//! aparato. La gráfica las pide así y la IOMMU las traduce.
+
+use super::concentrador::{GENERAL, GRAFICO, Vaciado, Video};
+use super::registros::{
+    CAMPANAS_ABIERTAS, HDP_BASE, HDP_BASE_ALTA, HDP_VARIOS, NBIF_AJUSTE_FUNCION6, invalidar_hdp, limpiar, poner64, sacar64,
+    vaciar_hdp,
+};
+use crate::interfaz::{Bufer, Clase, Falla, R, Registros};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use core::cell::RefCell;
+
+pub const PAGINA: u64 = 4096;
+
+// Bits de una entrada de página de GFX9.
+pub const PTE_VALIDA: u64 = 1;
+/// Memoria del sistema: la dirección es de bus, no de la memoria de video.
+pub const PTE_SISTEMA: u64 = 1 << 1;
+/// Los accesos miran las cachés del procesador.
+pub const PTE_ESPIADA: u64 = 1 << 2;
+pub const PTE_EJECUTAR: u64 = 1 << 4;
+pub const PTE_LEER: u64 = 1 << 5;
+pub const PTE_ESCRIBIR: u64 = 1 << 6;
+/// Sin caché en la gráfica (MTYPE 3).
+const PTE_SIN_CACHE: u64 = 3 << 57;
+pub const PTE_DIRECCION: u64 = 0x0000_ffff_ffff_f000;
+
+const PTE_GART: u64 =
+    PTE_VALIDA | PTE_SISTEMA | PTE_ESPIADA | PTE_EJECUTAR | PTE_LEER | PTE_ESCRIBIR | PTE_SIN_CACHE;
+
+pub struct Gart {
+    regs: Rc<dyn Registros>,
+    tabla: Box<dyn Bufer>,
+    entradas: u64,
+    video: Video,
+    /// Tramos libres: primera página y cuántas.
+    libres: RefCell<BTreeMap<u64, u64>>,
+    /// El concentrador del motor gráfico puede faltar sin que falte la pantalla.
+    grafico: RefCell<R<()>>,
+}
+
+impl Gart {
+    /// Enciende los dos concentradores con `tabla` (memoria de video; 8 bytes
+    /// por página más una página final, que recibe lo que falla).
+    pub fn iniciar(regs: Rc<dyn Registros>, tabla: Box<dyn Bufer>) -> R<Gart> {
+        let largo = tabla.largo() as u64;
+        if tabla.clase() != Clase::Video || tabla.direccion() % PAGINA != 0 || largo % PAGINA != 0 || largo < 2 * PAGINA {
+            return Err(Falla::nueva(format!(
+                "GART: la tabla debe estar en memoria de video, alineada y tener al menos dos páginas ({:?}, {:#x}, {:#x} bytes)",
+                tabla.clase(),
+                tabla.direccion(),
+                largo
+            )));
+        }
+        let video = GENERAL.video(&*regs)?;
+        if !video.contiene(tabla.direccion()) || !video.contiene(tabla.direccion() + largo - 1) {
+            return Err(Falla::nueva(format!(
+                "GART: la tabla {:#x} (+{largo:#x}) cae fuera de la memoria de video {:#x}-{:#x}",
+                tabla.direccion(),
+                video.desde,
+                video.hasta
+            )));
+        }
+        let entradas = (largo - PAGINA) / 8;
+        if entradas * PAGINA > video.desde {
+            return Err(Falla::nueva(format!(
+                "GART: {entradas} páginas desde 0 llegan a la memoria de video ({:#x})",
+                video.desde
+            )));
+        }
+        let gart = Gart {
+            regs,
+            tabla,
+            entradas,
+            video,
+            libres: RefCell::new(BTreeMap::from([(1, entradas - 1)])),
+            grafico: RefCell::new(Ok(())),
+        };
+        limpiar(&*gart.tabla, 0, largo as usize);
+        gart.encender()?;
+        Ok(gart)
+    }
+
+    /// Vuelve a programar los concentradores tras una suspensión. Las tablas
+    /// están en memoria de video, que se conserva.
+    pub fn reanudar(&self) -> R<()> {
+        self.encender()
+    }
+
+    fn encender(&self) -> R<()> {
+        let regs = &*self.regs;
+        NBIF_AJUSTE_FUNCION6.cambiar(regs, 1 << 23, 0);
+        CAMPANAS_ABIERTAS.cambiar(regs, 1, 1);
+        HDP_VARIOS.cambiar(regs, 1, 1);
+        HDP_BASE.escribir(regs, (self.video.desde >> 8) as u32);
+        HDP_BASE_ALTA.escribir(regs, (self.video.desde >> 40) as u32);
+        vaciar_hdp(regs);
+        invalidar_hdp(regs);
+
+        let (tramo, descarte) = self.tramo();
+        GENERAL.programar(regs, &self.video, tramo, descarte)?;
+        // Su fallo queda guardado: la pantalla solo necesita el MMHUB.
+        let _ = self.encender_grafico();
+        Ok(())
+    }
+
+    /// Tabla, primera y última dirección de la GART, y la página de descarte.
+    fn tramo(&self) -> ((u64, u64, u64), u64) {
+        let tabla = self.video.a_fisica(self.tabla.direccion());
+        // La página de descarte va en memoria de video: si fuera de bus y el
+        // aparato la tomara por física, un fallo escribiría en memoria ajena.
+        ((tabla, 0, self.entradas * PAGINA - 1), tabla + self.entradas * 8)
+    }
+
+    /// Programa (o vuelve a programar, tras un reinicio) el concentrador del
+    /// motor gráfico.
+    pub fn encender_grafico(&self) -> R<()> {
+        let regs = &*self.regs;
+        let (tramo, descarte) = self.tramo();
+        let r = GRAFICO.video(regs).and_then(|v| {
+            if v != self.video {
+                return Err(Falla::nueva(format!("GFXHUB ve la memoria de video en {v:x?} y el MMHUB en {:x?}", self.video)));
+            }
+            GRAFICO.programar(regs, &v, tramo, descarte)
+        });
+        *self.grafico.borrow_mut() = r.clone();
+        r
+    }
+
+    /// Si el concentrador del motor gráfico quedó en marcha.
+    pub fn estado_grafico(&self) -> R<()> {
+        self.grafico.borrow().clone()
+    }
+
+    pub fn video(&self) -> Video {
+        self.video
+    }
+
+    /// Mapea páginas seguidas en la gráfica y devuelve su dirección.
+    pub fn mapear(&self, paginas_bus: &[u64]) -> R<u64> {
+        let n = paginas_bus.len() as u64;
+        if let Some(mala) = paginas_bus.iter().find(|&&p| p & !PTE_DIRECCION != 0) {
+            return Err(Falla::nueva(format!("GART: {mala:#x} no es una página de bus de 48 bits")));
+        }
+        let primera = {
+            let mut libres = self.libres.borrow_mut();
+            let Some((&desde, &largo)) = libres.iter().find(|&(_, &l)| n != 0 && l >= n) else {
+                let suma: u64 = libres.values().sum();
+                let mayor = libres.values().max().copied().unwrap_or(0);
+                return Err(Falla::nueva(format!(
+                    "GART: no hay {n} páginas seguidas (libres {suma}, el mayor tramo {mayor}, total {})",
+                    self.entradas
+                )));
+            };
+            libres.remove(&desde);
+            if largo > n {
+                libres.insert(desde + n, largo - n);
+            }
+            desde
+        };
+        for (i, &p) in paginas_bus.iter().enumerate() {
+            poner64(&*self.tabla, (primera as usize + i) * 8, p | PTE_GART);
+        }
+        if let Err(e) = self.vaciar(Vaciado::Ligero) {
+            for i in primera..primera + n {
+                poner64(&*self.tabla, i as usize * 8, 0);
+            }
+            self.devolver(primera, n);
+            return Err(e);
+        }
+        Ok(primera * PAGINA)
+    }
+
+    /// Quita `paginas` desde `direccion`. Al volver con éxito, la gráfica ya no
+    /// alcanza esa memoria; si falla, esas
+    /// direcciones no se reparten más.
+    pub fn desmapear(&self, direccion: u64, paginas: usize) -> R<()> {
+        let (primera, n) = (direccion / PAGINA, paginas as u64);
+        let dentro = direccion % PAGINA == 0 && primera != 0 && primera.checked_add(n).is_some_and(|f| f <= self.entradas);
+        if n == 0 || !dentro || (primera..primera + n).any(|i| self.entrada(i) & PTE_VALIDA == 0) {
+            return Err(Falla::nueva(format!("GART: {direccion:#x} (+{n} páginas) no está mapeado entero")));
+        }
+        for i in primera..primera + n {
+            poner64(&*self.tabla, i as usize * 8, 0);
+        }
+        self.vaciar(Vaciado::Completo)?;
+        self.devolver(primera, n);
+        Ok(())
+    }
+
+    /// Dirección de bus de la página de sistema mapeada en `direccion`.
+    pub fn bus(&self, direccion: u64) -> Option<u64> {
+        let i = direccion / PAGINA;
+        if i >= self.entradas {
+            return None;
+        }
+        let e = self.entrada(i);
+        (e & PTE_VALIDA != 0).then_some(e & PTE_DIRECCION)
+    }
+
+    fn entrada(&self, i: u64) -> u64 {
+        sacar64(&*self.tabla, i as usize * 8)
+    }
+
+    fn devolver(&self, mut desde: u64, mut largo: u64) {
+        let mut libres = self.libres.borrow_mut();
+        if let Some((&d, &l)) = libres.range(..desde).next_back() {
+            if d + l == desde {
+                libres.remove(&d);
+                desde = d;
+                largo += l;
+            }
+        }
+        if let Some(l) = libres.remove(&(desde + largo)) {
+            largo += l;
+        }
+        libres.insert(desde, largo);
+    }
+
+    fn vaciar(&self, modo: Vaciado) -> R<()> {
+        self.vaciar_vmid(0, modo)
+    }
+
+    /// Vacía la TLB de `vmid` en los dos concentradores, después de llevar las
+    /// tablas a la memoria.
+    pub fn vaciar_vmid(&self, vmid: u32, modo: Vaciado) -> R<()> {
+        vaciar_hdp(&*self.regs);
+        GENERAL.vaciar(&*self.regs, vmid, modo)?;
+        if self.grafico.borrow().is_ok() {
+            if let Err(e) = GRAFICO.vaciar(&*self.regs, vmid, modo) {
+                // Un motor gráfico muerto no puede dejar a la pantalla sin
+                // memoria: se aparta hasta que se reinicie.
+                *self.grafico.borrow_mut() = Err(e.clone());
+                if modo == Vaciado::Completo {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn informe(&self) -> String {
+        let libres: u64 = self.libres.borrow().values().sum();
+        let grafico = match &*self.grafico.borrow() {
+            Ok(()) => GRAFICO.informe(&*self.regs),
+            Err(e) => format!("GFXHUB sin iniciar: {e}"),
+        };
+        format!(
+            "GART: {} de {} páginas en uso; memoria de video {:#x}-{:#x}, física {:#x}\n{}\n{grafico}",
+            self.entradas - 1 - libres,
+            self.entradas,
+            self.video.desde,
+            self.video.hasta,
+            self.video.fisica,
+            GENERAL.informe(&*self.regs)
+        )
+    }
+}
