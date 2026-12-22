@@ -2,6 +2,7 @@
 
 pub mod administrador;
 pub mod ancla_base;
+pub mod aplicaciones;
 pub mod aparatos;
 pub mod archivos;
 pub mod arranque;
