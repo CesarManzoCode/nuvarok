@@ -142,12 +142,19 @@ pub struct OpcionesCifrado {
 }
 
 /// Cómo se reparte un volumen nuevo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TipoVolumen {
     Lineal,
     Franjas { franjas: u32, trozo: u32 },
     Espejo { copias: u32 },
+    /// Delgado en el depósito del grupo (si no hay ninguno, se crea uno).
     Delgado,
+    /// Delgado dentro del depósito dado.
+    DelgadoEn { deposito: alloc::string::String },
+    /// Depósito de reserva delgada; el tamaño pedido es el de sus datos.
+    Deposito { bytes_bloque: u32 },
+    /// Como `Espejo`, sin diario: se resincroniza entero al abrirlo.
+    EspejoSinDiario { copias: u32 },
 }
 
 /// Cabecera de una petición propia.
