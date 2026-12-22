@@ -261,7 +261,16 @@ impl<B: AparatoBloques> Volumen<B> {
         if self.libres_bloques == 0 {
             return Err(ErrorArchivos::SinEspacio);
         }
-        let max = max.max(1);
+        let mut max = max.max(1);
+        if !self.puede_usar_reservados() {
+            // Sin la credencial del dueño de la máquina ni el usuario o grupo
+            // reservado, los bloques reservados no se tocan.
+            let reservados = self.reservados_sb();
+            if self.libres_bloques <= reservados {
+                return Err(ErrorArchivos::SinEspacio);
+            }
+            max = max.min(self.libres_bloques - reservados);
+        }
         let meta = meta.clamp(self.g.primer_bloque, self.g.bloques - 1);
         let g0 = self.grupo_de_bloque(meta);
         let ngr = self.g.grupos;
@@ -419,6 +428,15 @@ impl<B: AparatoBloques> Volumen<B> {
                 Some(i) => i,
                 None => continue,
             };
+            if self.usa_banderas_grupo()
+                && gd.banderas & GD_INODOS_SIN_INICIAR != 0
+                && gd.banderas & GD_TABLA_EN_CEROS == 0
+            {
+                // El grupo sale de «sin iniciar»: su tabla de nodos puede traer
+                // basura de antes del formato. Se pone en ceros antes de usarla.
+                self.poner_ceros_tabla(&gd)?;
+                gd.banderas |= GD_TABLA_EN_CEROS;
+            }
             poner_bit(&mut bm, idx);
             gd.libres_inodos = gd.libres_inodos.saturating_sub(1);
             if es_dir {
@@ -438,6 +456,106 @@ impl<B: AparatoBloques> Volumen<B> {
             return Ok(g * self.g.ipg + idx as u32 + 1);
         }
         Err(ErrorArchivos::SinNodos)
+    }
+
+    /// Pone en ceros, directo en el aparato, la tabla de nodos de un grupo que
+    /// sale de «sin iniciar» y no está marcada en ceros. Es idempotente: si se
+    /// corta la luz a medias, el grupo sigue «sin iniciar» en el disco y la
+    /// tabla se vuelve a poner en ceros la próxima vez.
+    fn poner_ceros_tabla(&mut self, gd: &Gd) -> R<()> {
+        if self.solo_memoria {
+            // Reproducción en memoria de un montaje de solo lectura: el medio no se toca.
+            return Ok(());
+        }
+        let fin = gd.tabla.checked_add(self.g.itb);
+        if gd.tabla == 0 || fin.is_none_or(|f| f > self.g.bloques) {
+            return Err(self.dano("tabla de nodos fuera del volumen", gd.tabla, self.g.bloques, gd.tabla.saturating_add(self.g.itb)));
+        }
+        let fin = gd.tabla + self.g.itb;
+        const TANDA: u64 = 64;
+        let ceros = vec![0u8; self.g.tb * TANDA as usize];
+        let mut b = gd.tabla;
+        while b < fin {
+            let n = (fin - b).min(TANDA);
+            self.cache.quitar_rango(b, b + n);
+            self.io_escribir(b, &ceros[..n as usize * self.g.tb])?;
+            self.datos_pendientes = true;
+            b += n;
+        }
+        Ok(())
+    }
+
+    /// Marca como usado un nodo concreto (lo que hace falta al reproducir un
+    /// commit rápido, que trae los números ya elegidos). Devuelve `true` si
+    /// estaba libre y lo tomó.
+    pub(crate) fn marcar_inodo_usado(&mut self, n: u32, es_dir: bool) -> R<bool> {
+        if self.solo_lectura {
+            return Err(ErrorArchivos::SoloLectura);
+        }
+        if n == 0 || n > self.g.inodos {
+            return Err(ErrorArchivos::NodoInvalido);
+        }
+        let g = (n - 1) / self.g.ipg;
+        let idx = ((n - 1) % self.g.ipg) as usize;
+        let mut gd = self.gd_leer(g)?;
+        let mut bm = self.bitmap_inodos(g)?;
+        if bit(&bm, idx) {
+            return Ok(false);
+        }
+        if self.usa_banderas_grupo() && gd.banderas & GD_INODOS_SIN_INICIAR != 0 && gd.banderas & GD_TABLA_EN_CEROS == 0 {
+            self.poner_ceros_tabla(&gd)?;
+            gd.banderas |= GD_TABLA_EN_CEROS;
+        }
+        poner_bit(&mut bm, idx);
+        gd.libres_inodos = gd.libres_inodos.saturating_sub(1);
+        if es_dir {
+            gd.dirs += 1;
+        }
+        if self.usa_banderas_grupo() {
+            let sin_usar_max = self.g.ipg - (idx as u32 + 1);
+            if gd.banderas & GD_INODOS_SIN_INICIAR != 0 {
+                gd.sin_usar = self.g.ipg;
+            }
+            if gd.sin_usar > sin_usar_max {
+                gd.sin_usar = sin_usar_max;
+            }
+        }
+        self.guardar_bitmap_inodos(g, bm, &mut gd)?;
+        self.libres_inodos = self.libres_inodos.saturating_sub(1);
+        Ok(true)
+    }
+
+    /// Marca como usados `n` bloques desde `ini` (los que ya estaban usados no
+    /// se vuelven a contar). Comprueba antes que el rango sea de datos.
+    pub(crate) fn marcar_bloques_usados(&mut self, ini: u64, n: u64) -> R<()> {
+        if self.solo_lectura {
+            return Err(ErrorArchivos::SoloLectura);
+        }
+        self.validar_rango(ini, n, "bloques por marcar fuera del volumen o sobre el sistema")?;
+        let fin = ini + n;
+        let mut b = ini;
+        while b < fin {
+            let g = self.grupo_de_bloque(b);
+            let inicio = self.primer_bloque_grupo(g);
+            let tope = (inicio + self.bloques_en_grupo(g)).min(fin);
+            let mut gd = self.gd_leer(g)?;
+            let mut bm = self.bitmap_bloques(g)?;
+            let mut nuevos = 0u32;
+            for x in b..tope {
+                let i = (x - inicio) as usize;
+                if !bit(&bm, i) {
+                    poner_bit(&mut bm, i);
+                    nuevos += 1;
+                }
+            }
+            if nuevos > 0 {
+                gd.libres_bloques = gd.libres_bloques.saturating_sub(nuevos);
+                self.guardar_bitmap_bloques(g, bm, &mut gd)?;
+                self.libres_bloques = self.libres_bloques.saturating_sub(nuevos as u64);
+            }
+            b = tope;
+        }
+        Ok(())
     }
 
     /// Devuelve un número de nodo al volumen.

@@ -19,6 +19,12 @@ zonas_protegidas:
   - ruta: usuario/ext4/src/indice.rs#dx_insertar
     huella: ""
     motivo: "Inserta en un directorio con índice por hash, dividiendo hojas, nodos y la raíz. Lo leen el núcleo de Linux y e2fsck: una clave fuera de orden o un límite mal puesto hace que otros sistemas no encuentren archivos."
+  - ruta: usuario/ext4/src/rapido.rs#reproducir_rapido
+    huella: ""
+    motivo: "Aplica un commit rápido pendiente: cambia mapas de extents, libera y marca bloques y nodos y agrega o quita nombres. Aflojar la validación (cabeza, cola, suma, secuencia) o el orden con el que se confirma y se invalida el área puede aplicar a medias, dos veces o sobre datos que ya no son los del volumen."
+  - ruta: usuario/ext4/src/indice.rs#dx_compactar
+    huella: ""
+    motivo: "Rearma el índice de un directorio vaciado reusando sus bloques y liberando los que sobran. Un límite mal puesto o una hoja que se pierde hace que otros sistemas no encuentren archivos o que se libere un bloque en uso."
 ---
 
 # ext4
@@ -47,8 +53,17 @@ memoria.
 - `ext4::reconocer(&mut aparato) -> bool` y `ext4::montar(aparato, opciones)
   -> Result<Volumen<B>, ErrorArchivos>`, según el contrato de
   `comun::archivos`. `Volumen<B>` implementa `SistemaArchivos`.
+- `ext4::montar_con_diario(aparato, aparato_del_diario, opciones)`: igual,
+  para un volumen cuyo diario está en otro aparato (`mke2fs -J device=…`). El
+  aparato del diario es un `AparatoBloques + 'static`. Sin él, `montar` monta
+  de solo lectura y dice por qué.
 - `Volumen::desmontar(self) -> (B, Result<(), ErrorArchivos>)` (deja el
-  volumen limpio y devuelve el aparato aunque falle) y `Volumen::en_aparato`.
+  volumen limpio y devuelve el aparato aunque falle), `desmontar_con_diario`
+  (devuelve también el aparato del diario, si había) y `Volumen::en_aparato`.
+- `poner_credencial(Option<Credencial>)` y `bloques_reservados()`: quién pide
+  las operaciones, para los bloques reservados (ver «Escritura y orden»). Lo
+  llama quien monta el volumen, como `poner_hora`; sin credencial, la reserva
+  se respeta.
 - `solo_lectura()`, `motivo_solo_lectura()` (por qué un volumen que se pidió
   con escritura montó de solo lectura), `avisos()` (lo que hizo al montar:
   transacciones reproducidas, huérfanos recogidos…) y `detalle_dano()` (el
@@ -60,7 +75,8 @@ memoria.
   `SistemaArchivos` aún no los lleva; los usa quien necesite ACL o etiquetas.
 - Diagnóstico y pruebas: `diagnosticar(nodo)` (`DiagnosticoNodo`: extents,
   profundidad, tramos, índice, datos en línea, enlace rápido, bloques,
-  primer bloque), `ubicacion_del_nodo`, `aparato()`, `tiene_diario()`,
+  primer bloque), `ubicacion_del_nodo`, `bloque_fisico(nodo, bloque_lógico)`,
+  `aparato()`, `tiene_diario()`,
   `tiene_sumas()`, `transacciones_confirmadas()` y `comprobar()`
   (`Comprobacion`): cuenta los bloques de cada dueño contra los mapas de bits
   y los contadores de grupo, para que una prueba demuestre que no se perdió
@@ -78,14 +94,32 @@ memoria.
   `tea`, con y sin signo), leer y escribir. Al crecer un directorio lineal de
   un bloque se convierte en índice; las hojas, los nodos internos y la raíz se
   dividen cuando hace falta. Con `metadata_csum` cada bloque lleva su suma.
+  Cuando se vacía una hoja de un directorio con índice y las hojas vacías ya
+  son la mitad de los bloques, el índice se **compacta**: se juntan las
+  entradas vivas en hojas llenas hasta tres cuartos, se arma de nuevo el
+  árbol sobre los mismos bloques y se liberan los que sobran (solo si así
+  queda en la mitad o menos). Un directorio que queda sin entradas vuelve a
+  ser lineal, de un bloque. El orden es el del hash, que no cambia, así que
+  las posiciones de lectura siguen valiendo.
 - **`metadata_csum` y `gdt_csum`**: se comprueban al leer y se recalculan al
   escribir en superbloque, descriptores, mapas, nodos, extents, directorios,
   índice, atributos, archivo de huérfanos y diario. Una suma que no cuadra da
   `Corrupto` y deja el detalle ([D-035](../decisiones/D-035.md)); nunca se
   «arregla» ni se escribe encima de un dato dañado.
 - **Enlaces simbólicos** rápidos (en el propio nodo) y lentos (en un bloque).
-- **Datos en línea**: se leen; cualquier modificación expande el contenido a
-  bloques primero.
+- **Datos en línea** (`inline_data`), de archivos y de directorios, leer y
+  escribir. Un archivo guarda los primeros 60 bytes en `i_block` y el resto en
+  el valor del atributo `system.data`, que tiene que quedar dentro del nodo
+  (va primero en el área de atributos del nodo); un directorio guarda en
+  `i_block` el nodo padre y una primera área de entradas de 56 bytes, y en
+  `system.data` una segunda área. La capacidad es 60 más lo que sobra en el
+  nodo después de los demás atributos (unos 128 bytes con nodos de 256). Los
+  archivos y directorios **nuevos nacen en línea** si el volumen lo tiene y el
+  nodo trae área de atributos; escribir, achicar, estirar y agregar o quitar
+  entradas se quedan en el nodo mientras quepan, y si no, el contenido pasa a
+  bloques de una vez (no vuelve al nodo al achicar). Las posiciones de un
+  directorio en línea son las de su futuro bloque 0 («Posiciones de
+  directorio»).
 - **Atributos extendidos** en el nodo y en un bloque aparte (con conteo de
   referencias).
 - **Huérfanos**: lista clásica (`s_last_orphan` y `i_dtime`) y archivo de
@@ -93,10 +127,24 @@ memoria.
   `liberar` queda anotado en el disco; al montar con escritura se recogen los
   que dejó un cierre sin terminar. Los truncamientos grandes se hacen por
   tandas de 1024 bloques protegidas por la lista.
+- **Commits rápidos (`fast_commit`) pendientes**: el área del final del
+  diario (`s_num_fc_blks` bloques, 256 si vale cero) se lee al montar si el
+  volumen pide recuperar y el diario trae la característica. Se aplican los
+  commits completos (cabeza, etiquetas, cola con suma crc32c) cuya secuencia es
+  la que sigue a la última transacción del registro normal: nodos (`INODE`),
+  rangos de extents (`ADD_RANGE`, `DEL_RANGE`) y nombres (`CREAT`, `LINK`,
+  `UNLINK`). Lo que viene después de un commit incompleto o con la suma o la
+  secuencia mal no se aplica y no es un error: es lo que Linux hace. Detalle y
+  orden en `rapido.rs`.
 - **Diario jbd2**: superbloque v1 y v2, descriptores con etiquetas de las
   tres disposiciones (v1, v2 y v3, 32 y 64 bits), revocaciones, confirmaciones,
   escape de la firma, suma v2 y v3; recuperación en cuatro pasadas
   (explorar, revocar, comprobar todo, reproducir). Escritura por transacciones.
+  El diario puede estar en el propio volumen (nodo 8 u otro) o **en otro
+  aparato**: se comprueba que el aparato sea de diario, que su UUID sea el que
+  el volumen guarda y que el volumen figure entre sus usuarios; los bloques
+  del registro son los del aparato, y se vacían los dos aparatos en el orden
+  de siempre.
 
 ### Escritura y orden
 - Los **metadatos** pasan por la transacción en curso (`sucios`); los **datos**
@@ -121,28 +169,53 @@ memoria.
   estado «válido» del superbloque se quita al montar y se pone al desmontar.
 - Un montaje de **solo lectura** con diario pendiente lo reproduce en una
   superposición en memoria (tope de 96 MiB) sin escribir un solo bloque al
-  aparato.
+  aparato; lo mismo vale para un commit rápido pendiente.
+- Con escritura, un **commit rápido** se aplica entero en la transacción del
+  volumen y se confirma de una vez, con la secuencia del propio commit rápido,
+  y el superbloque del diario no se reescribe hasta entonces: si la luz se
+  corta antes de que quede confirmado, el commit rápido sigue valiendo en el
+  próximo montaje, y si se corta después, la secuencia que sigue lo deja sin
+  efecto. Al final se invalida el área rápida.
+- **Bloques reservados** (`r_blocks_count`): quien no tiene la credencial del
+  dueño de la máquina, ni es el usuario `s_def_resuid`, ni es miembro del
+  grupo `s_def_resgid`, no puede usar los últimos `r_blocks_count` bloques
+  libres: al asignar, si lo libre no pasa de la reserva da `SinEspacio`, y
+  `bloques_disponibles` los descuenta. Las operaciones internas del volumen
+  (reproducir un commit rápido) pueden usarlos. Sin credencial puesta, la
+  reserva se respeta.
+- Un grupo `INODE_UNINIT` sin `INODE_ZEROED` tiene su tabla de nodos **puesta
+  en ceros directo en el aparato** antes de tomar su primer nodo; si se corta
+  la luz a medias el grupo sigue «sin iniciar» en el disco y se repite. En un
+  montaje de solo lectura que reproduce en memoria no se escribe nada.
 - `poner_hora` se llama antes de las operaciones que modifican. `atime` sigue
   la regla relativa (`relatime`) y se puede apagar con
   `no_actualizar_acceso`.
 
 ### Posiciones de directorio
-`leer_directorio` entrega primero `.` (posición 0) y `..` (1). Un directorio
-lineal usa `(bloque lógico << 32) | desplazamiento`, y uno con índice `2 +
-((hash << 32) | menor)`: el orden de lectura es el del hash, que es el que ve
-Linux y el que no cambia al crear o borrar. Las posiciones son opacas y valen
-aunque entre lecturas se creen o borren entradas.
+Un directorio lineal usa `(bloque lógico << 32) | desplazamiento` y entrega
+`.` y `..` como entradas de su bloque 0. Uno con índice entrega primero `.`
+(posición 0) y `..` (1) y después usa `2 + ((hash << 32) | menor)`: el orden de
+lectura es el del hash, que es el que ve Linux y el que no cambia al crear,
+borrar ni compactar. Un directorio **en línea** se lee como su futuro bloque 0:
+`.` en 0, `..` en 12 y las dos áreas desde 24; al expandirse a bloques cada
+entrada queda en ese mismo desplazamiento, así que una lectura a medias sigue
+valiendo. Las posiciones son opacas y valen aunque entre lecturas se creen o
+borren entradas. (Una excepción conocida: si un directorio lineal crece y se
+convierte en índice entre dos lecturas, la posición vieja deja de valer.)
 
 ### Cuándo monta de solo lectura (y lo dice)
 Si el volumen usa algo que la pieza no escribe, monta de solo lectura aunque se
 pida escritura, y `motivo_solo_lectura()` y `avisos()` dicen por qué:
-`ea_inode`, cifrado, `casefold`, compresión, `mmp`, diario en aparato aparte,
-`bigalloc`, cuotas, cuotas por proyecto, bloques compartidos, `verity`,
+`ea_inode`, cifrado, `casefold`, compresión, `mmp`, `bigalloc`, cuotas, cuotas por proyecto, bloques compartidos, `verity`,
 réplica, instantáneas, la marca de solo lectura, bits de solo lectura
-desconocidos, estado «con errores» y un aparato de solo lectura. Una
-característica incompatible desconocida, o `datos en directorios`, da
-`NoSoportado`; un diario en aparato externo o con confirmaciones rápidas que
-necesita recuperación también.
+desconocidos, estado «con errores» y un aparato de solo lectura, y un diario en otro aparato que no se entregó al
+montar. Una característica incompatible desconocida, o `datos en directorios`,
+da `NoSoportado`; también montar como volumen el propio aparato de un diario
+(`journal_dev`). Un volumen con el diario en otro aparato que no se entrega
+queda de solo lectura con el motivo (y, si necesitaba recuperación, dice que
+no se pudo reproducir y que lo que se ve puede estar atrasado); un aparato de
+diario que no es el del volumen (otro UUID, el volumen no figura entre sus
+usuarios, firma mala) es un error y no se monta.
 
 ### Decisiones técnicas de la pieza
 (Detalles que César no decidió y que propone la pieza; no son decisiones.)
@@ -179,21 +252,19 @@ necesita recuperación también.
 ## Dónde tener más cuidado
 - **Limitaciones conocidas** (no se esconden: las pruebas y los avisos las
   respetan):
-  - Un grupo con `INODE_UNINIT` que no trae `INODE_ZEROED` no se pone en ceros
-    al asignar su primer nodo: se limpia la bandera y se escribe el nodo nuevo,
-    pero los vecinos de la tabla quedan como estaban (están libres y fuera de
-    `itable_unused`, así que nadie los lee). `mkfs.ext4` con la tabla ya en
-    ceros no se afecta.
-  - Los directorios con datos en línea no tienen posiciones estables al
-    expandirse: una lectura a medias que se reanuda después de que el
-    directorio dejó de estar en línea puede repetir o saltar entradas.
-  - Las reservas para el administrador (`r_blocks_count`) se informan en
-    `bloques_disponibles` pero no se aplican al asignar.
-  - Con `fast_commit`, un diario sin nada pendiente se monta; con confirmaciones
-    rápidas pendientes, no.
-  - No hay diario en aparato externo con recuperación pendiente.
-  - No se reduce un directorio con índice cuando se vacía (sus bloques quedan
-    como hojas con espacio libre) ni se junta un directorio lineal.
+  - Un archivo o directorio que salió de línea no vuelve al nodo aunque
+    se achique o se vacíe.
+  - Si un directorio lineal crece y se convierte en índice entre dos lecturas,
+    la posición vieja deja de valer (cambia la forma de codificarla).
+  - Un commit rápido solo se aplica si el diario trae el registro normal no
+    vacío (`s_start` distinto de cero), igual que `e2fsck`; con el registro
+    vacío no se reproduce. Un commit rápido sobre nodos sin extents (mapa
+    clásico) no se aplica: en solo lectura se ignora con un aviso y con
+    escritura el montaje falla con el detalle.
+  - Un diario compartido por varios volúmenes (más de un usuario) no se
+    monta.
+  - La reserva de bloques depende de que quien monta ponga la credencial; la
+    interfaz de `comun::archivos` todavía no pasa una credencial por operación.
   - No hay redimensionado en línea ni creación de volúmenes (`mkfs`).
 - **Nada de esto corrió todavía en la máquina real**: las pruebas de la pieza se
   escribieron sin poder ejecutarse en el anfitrión (las reglas del encargo
@@ -206,7 +277,8 @@ necesita recuperación también.
 ## Pruebas
 Corren en [inicio](inicio.md), sección «sistema de archivos ext4», con
 imágenes generadas por `construir.sh` con e2fsprogs (`EXT4.IMG`, `EXT3.IMG`,
-`EXT4J.IMG`) y discos en memoria; nada toca un disco ni el servicio `disco`.
+`EXT4J.IMG`, `EXT4L.IMG`, `EXT4F.IMG`, `EXT4X.IMG` y `DIARIO.IMG`) y discos en
+memoria; nada toca un disco ni el servicio `disco`.
 - **ext4**: reconocer y montar (un disco en ceros no se reconoce; formato,
   etiqueta, geometría, capacidades); leer archivos conocidos (incluido el enlace
   duro, un archivo de 1.3 MB y atributos extendidos); enlaces simbólicos
@@ -240,3 +312,36 @@ imágenes generadas por `construir.sh` con e2fsprogs (`EXT4.IMG`, `EXT3.IMG`,
   solo lectura con el motivo), un nodo y un bloque de directorio con un byte
   cambiado (`Corrupto` con el detalle, y el resto del volumen sigue
   sirviendo) y un volumen más grande que su aparato.
+- **Datos en línea** (`EXT4L.IMG`, nodos de 256 bytes): leer archivos de 5 y 100
+  bytes dentro del nodo, uno de 500 que ya va a bloques, y directorios de tres
+  y ocho entradas (con segunda área) y de cuarenta (en bloques); leer seis
+  entradas, agregar hasta que el directorio sale del nodo y seguir desde la
+  posición vieja sin saltar ni repetir; escribir en seis pasos hasta 500 bytes
+  (en línea los cuatro primeros), achicar, estirar con `truncar`, escribir con
+  atributos extendidos adentro y afuera del nodo; crear directorios en línea,
+  llenarlos hasta que salen del nodo, vaciarlos a medias, renombrar un
+  archivo y un directorio entre directorios en línea y quitarlos; y
+  desmontar y volver a montar comparando todo.
+- **Índice compactado** (`EXT4.IMG`, `/docs`): 800 entradas más, vaciar hasta
+  12 (el directorio queda en la mitad de bloques o menos, con la lectura
+  reanudada desde una posición anterior sin saltar ni repetir), volver a llenar,
+  vaciar del todo (queda lineal de un bloque) y volver a usar.
+- **Bloques reservados** (`EXT4.IMG` con `resuid` 3000 y `resgid` 4000): sin
+  credencial y con una común se llena hasta la reserva y no más; el dueño de la
+  máquina, el usuario, el grupo y un miembro del grupo reservados sí escriben.
+- **Tabla de nodos sin iniciar** (`EXT4.IMG`): se llena con `0xA5` la tabla de
+  los grupos sin iniciar, se crea un directorio con cinco archivos y se
+  comprueba que el grupo iniciado quedó en ceros y marcado, y los demás
+  intactos.
+- **Commit rápido** (`EXT4F.IMG`): la prueba arma en el área rápida un commit
+  con nodos, rangos, un archivo y un directorio nuevos, un nombre quitado y un
+  enlace duro. De solo lectura se ve aplicado y el disco queda idéntico; con
+  escritura se aplica, se invalida el área y persiste; con la suma mal, otra
+  secuencia o sin cola no se aplica nada; y un corte de luz en cualquier
+  escritura del montaje nunca pierde el commit rápido.
+- **Diario externo** (`EXT4X.IMG` y `DIARIO.IMG`): sin el aparato del diario,
+  solo lectura con el motivo y el disco intacto; con él, de solo lectura
+  reproduce en memoria sin tocar ninguno de los dos aparatos; con escritura
+  reproduce, escribe por el otro aparato y deja todo limpio; y un aparato que
+  no es el del volumen (otro UUID, sin figurar entre los usuarios, un volumen
+  común, ceros) o el diario montado como volumen se rechazan.
