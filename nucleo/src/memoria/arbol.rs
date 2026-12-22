@@ -299,6 +299,15 @@ impl ArbolPaginas {
         recorrer_nodo(self.raiz, self.altura - 1, 0, desde, hasta, f);
     }
 
+    /// Primera entrada no vacía de `[desde, hasta)`, con su página.
+    pub fn siguiente(&self, desde: u64, hasta: u64) -> Option<(u64, u64)> {
+        let hasta = hasta.min(self.capacidad());
+        if self.raiz.0 == 0 || desde >= hasta {
+            return None;
+        }
+        siguiente_en(self.raiz, self.altura - 1, 0, desde, hasta)
+    }
+
     /// Libera los nodos que quedaron vacíos y tocan `[desde, hasta)`.
     /// Devuelve los nodos liberados.
     pub fn podar(&mut self, desde: u64, hasta: u64) -> u64 {
@@ -359,6 +368,28 @@ fn recorrer_nodo(actual: DirFisica, nivel: u32, base: u64, desde: u64, hasta: u6
             recorrer_nodo(DirFisica(e), nivel - 1, inicio, desde, hasta, f);
         }
     }
+}
+
+fn siguiente_en(actual: DirFisica, nivel: u32, base: u64, desde: u64, hasta: u64) -> Option<(u64, u64)> {
+    let paso = cubre(nivel);
+    let primero = (desde.saturating_sub(base) / paso) as usize;
+    for (i, celda) in nodo(actual).iter().enumerate().skip(primero) {
+        let inicio = base + i as u64 * paso;
+        if inicio >= hasta {
+            break;
+        }
+        let e = celda.load(Ordering::Relaxed);
+        if e == 0 {
+            continue;
+        }
+        if nivel == 0 {
+            return Some((inicio, e));
+        }
+        if let Some(hallada) = siguiente_en(DirFisica(e), nivel - 1, inicio, desde, hasta) {
+            return Some(hallada);
+        }
+    }
+    None
 }
 
 fn podar_nodo(actual: DirFisica, nivel: u32, base: u64, desde: u64, hasta: u64, liberados: &mut u64) {
