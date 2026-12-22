@@ -3,7 +3,7 @@ id: archivos
 tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
-depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs]
+depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-081, E-076, E-077, E-118, E-100, E-135]
 zonas_protegidas:
@@ -58,10 +58,13 @@ cliente y el servicio, y un programa (`src/main.rs`) que corre
 `archivos::servir`. **No agrega llamadas al núcleo, recursos ni vectores
 nuevos**: usa canales, memoria compartida, el paginador de usuario
 ([memoria](memoria.md)), el grupo (para la presión de memoria) y los eventos
-de energía ([biblioteca](biblioteca.md)). **Nunca toca el servicio
-[disco](disco.md) por su cuenta** ([D-012](../decisiones/D-012.md)): los
-volúmenes se montan desde objetos de memoria; quien integre un aparato real
-usa `Servicio::montar_aparato`.
+de energía ([biblioteca](biblioteca.md)). **No monta nada por
+su cuenta**: los volúmenes se montan desde objetos de memoria o desde un tramo
+de un disco, de [usb](usb.md) o de [disco](disco.md), cuyo canal entrega quien
+monta; quien integre otro aparato usa `Servicio::montar_aparato`. `discos.rs`
+da la forma común de los discos de los dos servicios (`Discos`, `Disco`,
+`Bloques`): la usan también `ancla` y `sistema`. `InfoMontaje::disco` dice
+sobre qué tramo está cada montaje.
 
 ### Arranque (`manejador.rs`, `main.rs`)
 `archivos::servir(canal, grupo) -> i64` no vuelve mientras el servicio viva.
@@ -117,6 +120,14 @@ guarda). Orígenes:
   objeto no tiene el derecho de escribir (los archivos del paquete de
   arranque), el montaje es de solo lectura; para escribir se copia a una
   memoria propia.
+- **Disco** (`DISCO`, 2026-12-22): un tramo de un disco USB o interno
+  (`Cliente::montar_disco`: canal con `usb` o con `disco`, origen, tamaño de
+  bloque, primer bloque y cantidad). El servicio pide por ese canal **su propia
+  conexión**, comprueba que el disco esté listo y que el tramo quepa, y lo monta
+  con su caché como cualquier aparato (`tramo.rs`); su identidad es el
+  disco y el primer bloque, así que lo mismo no se monta dos veces. Un fallo
+  del aparato se escribe en el diario del servicio con todo su detalle. Como
+  todo montaje, solo lo puede pedir una conexión con todos los permisos.
 - **Temporal**: un sistema en memoria nuevo, con un tope de bytes (0 = sin
   tope) y los permisos de su raíz.
 - **Enlazado**: un directorio del árbol visto en otro punto, opcionalmente de
@@ -358,6 +369,10 @@ servicio consigo mismo.
   rechaza se prueba como rechazo.
 
 ## Pruebas
+El origen `DISCO` lo prueba [inicio](inicio.md) en la sección del montaje en
+la zona de pruebas de la USB: formatea, monta, escribe, desmonta, vuelve a
+montar y relee; y comprueba los rechazos del doble montaje y de una conexión
+sin permisos.
 La ejerce la sección «servicio de archivos» de [inicio](inicio.md), en la
 máquina real de César arrancando desde USB, con discos y volúmenes **en
 memoria** (nunca el servicio `disco`). Lanza `archivos.elf` del paquete de

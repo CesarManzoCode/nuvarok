@@ -68,6 +68,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::archivos::ejecutar(&mut informe);
     pruebas::servicio_archivos::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::ntfs::ejecutar(&mut informe, &inicio);
+    pruebas::almacen::ejecutar(&mut informe);
     // El servicio de usuarios corre sobre su propio servicio de archivos (en memoria) y termina al acabar su sección.
     pruebas::servicio_usuarios::ejecutar(&mut informe, &ctx, &inicio);
     // La configuración corre sobre sus propios archivos y usuarios, en memoria.
@@ -125,6 +126,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::raid::ejecutar(&mut informe, usb.as_ref(), zona.as_ref());
     pruebas::volumenes::ejecutar(&mut informe, usb.as_ref(), zona.as_ref());
     pruebas::capas::ejecutar(&mut informe, &ctx, &inicio, usb.as_ref(), zona.as_ref());
+    pruebas::almacen::montaje_usb(&mut informe, &ctx, &inicio, usb.as_ref(), zona.as_ref());
     pruebas::hora::ejecutar(&mut informe, &ctx, &inicio, red.as_ref());
     guardar_parcial(&informe, &inicio, usb.as_ref(), "las máquinas virtuales");
     pruebas::maquinas::ejecutar(&mut informe, &ctx);

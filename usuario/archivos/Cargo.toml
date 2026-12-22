@@ -22,3 +22,5 @@ fat = { path = "../fat" }
 ext4 = { path = "../ext4" }
 btrfs = { path = "../btrfs" }
 ntfs = { path = "../ntfs" }
+usb = { path = "../usb" }
+disco = { path = "../disco" }

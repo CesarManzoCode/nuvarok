@@ -24,6 +24,8 @@
 //! }
 //! ```
 //!
+//! `formatear` crea un volumen nuevo y vacío.
+//!
 //! # Escritura
 //!
 //! Los metadatos van por transacciones (por el diario si el volumen lo tiene);
@@ -44,6 +46,7 @@ mod diario;
 mod directorio;
 mod enlinea;
 mod extents;
+mod formatear;
 mod formato;
 mod hash;
 mod huerfanos;
@@ -58,6 +61,7 @@ mod volumen;
 
 pub use atributos::{separar_nombre, Atributo};
 pub use comprobar::Comprobacion;
+pub use formatear::{formatear, ErrorFormato, OpcionesFormato, MINIMO_FORMATO};
 pub use montaje::{montar, montar_con_diario, montar_explicado, reconocer, FalloMontaje};
 pub use volumen::Volumen;
 
