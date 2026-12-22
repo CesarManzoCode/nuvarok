@@ -64,8 +64,8 @@ Investigación: [I-054](../investigacion/externa/I-054.md).
   `motores_repuestos`.
 - El servicio no acepta sombreadores propios en su espacio, porque ese espacio
   alcanza toda la memoria de la gráfica.
-- **Lo que pide al motor** está en el rasgo `Grafica`: anillos, espacios, el fallo
-  de memoria de un VMID y recuperar un motor.
+- **Lo que pide al motor** está en el rasgo `Grafica`, que cumple `gpu::Gpu`:
+  anillos, espacios, los fallos de memoria de un VMID y recuperar un motor.
 
 ## Se toca libremente
 
@@ -83,8 +83,10 @@ Investigación: [I-054](../investigacion/externa/I-054.md).
 ## Dónde tener más cuidado
 
 - **La valla no dice si hubo fallo de memoria**: el motor descarta el acceso y
-  sigue. Por eso al terminar se pregunta `fallo_de`, que tiene que incluir lo que
-  el aparato ya registró y nadie atendió.
+  sigue. Por eso al terminar se pregunta `fallos_de`, que incluye lo que el
+  aparato ya registró y nadie atendió. El fallo puede quedar anotado un poco después
+  de la valla: entonces ese trabajo sale terminado y se condena al cliente en el
+  siguiente.
 - **Una valla perdida cuenta como terminada**; solo `Anillo::esperar` distingue.
 - **Lo que otras partes mandan directo al anillo** no está en esta cola: tras una
   recuperación, cada una vuelve a mandar lo suyo.

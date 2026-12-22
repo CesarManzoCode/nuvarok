@@ -12,6 +12,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::gpu::Gpu;
 use crate::interfaz::{Anillo, Bufer, EspacioGpu, Falla, Motor, R};
 
 pub mod cuadro;
@@ -36,14 +37,32 @@ pub use trabajos::{Dibujo, Estado, FIN_CLIENTE, INICIO_CLIENTE, PALABRAS_MAXIMAS
 pub trait Grafica {
     fn anillo(&self, motor: Motor) -> Option<&dyn Anillo>;
     fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>>;
-    /// Entrega y olvida el fallo de memoria más viejo de `vmid` que nadie haya
-    /// recogido, completo (dirección, unidad, permiso). Incluye el que el aparato
-    /// ya registró aunque su interrupción no se haya atendido.
-    fn fallo_de(&self, vmid: u32) -> Option<String>;
+    /// Entrega y olvida los fallos de memoria de `vmid`, completos (dirección,
+    /// unidad, permiso). Incluye los que el aparato ya registró aunque su
+    /// interrupción no se haya atendido.
+    fn fallos_de(&self, vmid: u32) -> Vec<String>;
     /// Recupera un motor colgado y dice qué hizo. Lo que tenía pendiente, él y
     /// los motores que cayeron con él, queda perdido: sus vallas cuentan como
     /// terminadas y `Anillo::esperar` da error con ellas.
     fn recuperar(&self, motor: Motor) -> R<String>;
+}
+
+impl Grafica for Gpu {
+    fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
+        Gpu::anillo(self, motor)
+    }
+
+    fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
+        Gpu::espacio_nuevo(self)
+    }
+
+    fn fallos_de(&self, vmid: u32) -> Vec<String> {
+        self.tomar_fallos(vmid).iter().map(|f| f.texto()).collect()
+    }
+
+    fn recuperar(&self, motor: Motor) -> R<String> {
+        Gpu::recuperar(self, motor)
+    }
 }
 
 /// Copia palabras a un búfer que ve la gráfica.

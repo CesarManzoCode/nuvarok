@@ -13,7 +13,8 @@
 //! - `modelo`: usuarios, grupos, derechos y las reglas de la base.
 //! - `formato`: el texto en que se guarda la base.
 //! - `almacen`: leer y guardar la base por `archivos`.
-//! - `contrasenas`, `argon2`, `blake2b`: cómo se guarda una contraseña.
+//! - `contrasenas`: cómo se guarda una contraseña, con `argon2` y `blake2b`
+//!   de la caja `cripto`.
 //! - `protocolo`: lo que viaja por los canales (zona protegida).
 //! - `cliente`: `Cliente` sobre un canal con el servicio.
 //! - `errores`: los errores y cómo viajan.
@@ -27,8 +28,6 @@
 extern crate alloc;
 
 pub mod almacen;
-pub mod argon2;
-pub mod blake2b;
 pub mod cliente;
 pub mod contrasenas;
 pub mod errores;
@@ -36,6 +35,9 @@ pub mod formato;
 pub mod modelo;
 pub mod protocolo;
 pub mod servicio;
+
+/// Argon2id y BLAKE2b viven en `cripto`; se siguen ofreciendo desde aquí.
+pub use cripto::{argon2, blake2b};
 
 use biblioteca::{Canal, Error, eprintln};
 
