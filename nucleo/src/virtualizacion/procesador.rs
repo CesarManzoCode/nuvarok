@@ -852,6 +852,12 @@ impl ProcesadorVirtual {
                 i3 |= intercepta3::VINTR;
             }
         }
+        if est.control.instrucciones & control::VENTANA != 0 {
+            // Ventana que pidió el usuario: una interrupción virtual que no
+            // mira el TPR, interceptada antes de entregarse.
+            virtual_ |= virtual_intr::V_IRQ | virtual_intr::V_IGN_TPR | virtual_intr::V_INTR_PRIO;
+            i3 |= intercepta3::VINTR;
+        }
         v.escribir64(vmcb::INTERRUPCION_VIRTUAL, virtual_);
         v.escribir32(vmcb::INTERCEPTA_3, i3);
         v.escribir64(vmcb::EVENTINJ, inyeccion);
@@ -885,6 +891,9 @@ impl ProcesadorVirtual {
 
         let excepciones = est.control.excepciones;
         match codigo {
+            // La ventana que pidió el usuario le llega; la del núcleo (para
+            // sus pendientes) se resuelve en la próxima entrada.
+            salida::VINTR if est.control.instrucciones & control::VENTANA != 0 => Some(Motivo::Usuario),
             salida::INTR | salida::NMI | salida::SMI | salida::INIT | salida::VINTR => None,
             salida::IRET => {
                 est.rip_iret = Some(rip);

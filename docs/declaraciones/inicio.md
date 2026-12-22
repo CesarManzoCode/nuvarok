@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, video, video-edid, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, video, video-edid, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
@@ -620,10 +620,25 @@ el servicio), no escribe la configuración de ningún
   privilegiadas, y que un cliente que escribe en memoria ajena falla con su
   informe sin cambiarla ni afectar a otro cliente. Todo ocurre en memoria propia
   de la prueba; no cambia lo que se ve en pantalla.
+- `raid`: la pieza [raid](raid.md) sobre discos en memoria que fallan a pedido
+  (sectores ilegibles, escrituras rechazadas, corte de luz) y, en partes de 2
+  MiB de la zona `Uso::Raid` de la USB, un RAID1 y un RAID5 que se detienen y
+  se vuelven a armar.
+- `máquinas virtuales` (después de `hora`): con un recurso `Virtualizacion`
+  derivado del raíz, arma máquinas completas de la pieza
+  [maquinas](maquinas.md) y corre invitados propios que ejercitan desde dentro
+  cada aparato (serie, PIC, IOAPIC, APIC, PIT, HPET, RTC, 8042, ACPI), cada
+  forma de instrucción sobre MMIO, dos procesadores, pausa, reinicio y triple
+  fallo, cada una en un hilo con plazo y con el volcado de la máquina si no
+  termina; sin SVM se muestran como no soportadas.
 - Después del resumen, solo con la opción de arranque
   `probar_fallo=canario` o `probar_fallo=pila_sombra`, espera 10 s y pide al
   núcleo que se detenga a propósito (`fallo_a_proposito`), para ver la
   pantalla de fallos y el volcado en el arranque siguiente.
+- **capas** (`pruebas/capas.rs`): lanza `CAPAS.ELF` y arma en su zona de la
+  USB de pruebas FAT sobre cifrado sobre volumen sobre RAID1; comprueba bases
+  pisadas y de solo lectura, nodos en uso, orden de cierre, volver a armar y
+  releer, clave incorrecta y apagado.
 
 **Sincronización de la hora por red** ([hora](hora.md)): lanza `hora.elf` con
 los canales `hora` y `red` y los recursos de reloj y energía, lo pone a observar

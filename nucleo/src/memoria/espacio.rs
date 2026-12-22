@@ -1236,6 +1236,11 @@ impl Espacio {
             return Err(Error::EstadoIncorrecto);
         }
         self.poner_exclusion(excluir);
+        if !excluir && self.es_critico_memoria() {
+            // Otro hilo lo volvió crítico entre la comprobación y el cambio.
+            self.poner_exclusion(true);
+            return Err(Error::EstadoIncorrecto);
+        }
         Ok(())
     }
 

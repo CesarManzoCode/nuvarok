@@ -1,0 +1,76 @@
+---
+id: capas
+tipo: declaracion
+capa: pieza
+codigo: usuario/capas
+depende_de: [comun, biblioteca, cripto, cifrado, raid, volumenes, disco, usb]
+decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/capas/src/operaciones.rs#libres
+    huella: ""
+    motivo: "Es lo único que impide que dos capas usen el mismo nodo y se escriban una encima de la otra."
+  - ruta: usuario/capas/src/operaciones.rs#agregar_base
+    huella: ""
+    motivo: "Admite las bases: sin escritura si no se pide, y ninguna que pise a otra."
+  - ruta: usuario/capas/src/operaciones.rs#cerrar_nodo
+    huella: ""
+    motivo: "Orden de cierre: nada se cierra con algo encima ni sin haber vaciado."
+---
+
+# capas
+
+Servicio de modo usuario que arma cifrado, RAID y volúmenes lógicos encima de
+aparatos de bloques, en cualquier orden, y ofrece el resultado con el mismo
+protocolo que `disco`. Investigación: [I-044](../investigacion/propia/I-044.md).
+
+## Qué hace y qué promete
+
+- **Bases**: un disco o partición de `disco`, un rango de un almacén de `usb`
+  o un objeto de memoria. Quien las agrega entrega la conexión o la memoria: el
+  servicio no tiene aparatos propios. Sin pedir escritura son de solo lectura;
+  dos bases que se pisan no se admiten.
+- **Nodos**: base, cifrado abierto, conjunto RAID, grupo y volumen abierto.
+  Cada uno dice sobre cuáles está (`ARBOL`). Un nodo con algo encima no se
+  ofrece, no se vuelve a usar y no se cierra (`Ocupado`).
+- **Protocolo de `disco`**: `LISTAR`, `IDENTIFICAR`, `PARTICIONES`, `LEER`,
+  `ESCRIBIR`, `VACIAR`, `CONECTAR`, `LEER_MEMORIA`, `ESCRIBIR_MEMORIA`,
+  `ERRORES` y `ENERGIA` sobre los nodos ofrecidos; el número de disco es el del
+  nodo, así que `disco::Cliente` sirve sin cambios.
+- **Operaciones propias** (desde la 100) y `capas::Cliente`: agregar y cerrar,
+  reconocer, formatear/abrir cifrado y sus claves, crear/armar RAID y sus
+  operaciones, grupos y volúmenes, avance, sincronizar y apagar.
+- **Solo lectura**: una conexión así no escribe, no vacía ni cambia nada, y
+  solo abre conexiones de solo lectura.
+- **Trabajo a ratos**: reconstrucciones, comprobaciones y mudanzas avanzan por
+  pasos cuando no hay pedidos, y al menos uno cada 50 ms si los hay.
+- **Claves**: la petición que las trae se borra en el servicio y en el cliente
+  al usarlas; no salen en errores ni en el árbol.
+- **Apagado y energía**: `APAGAR` (o cerrarse todas las conexiones) vacía y
+  cierra de arriba abajo; antes de dormir vacía en el mismo orden.
+- Los fallos se muestran completos en la consola, en la respuesta de las
+  operaciones propias y en `ERRORES` del nodo (D-035).
+
+## Se toca libremente
+El cliente, los textos del árbol y el ritmo del trabajo a ratos.
+
+## No tocar sin revisar
+- `libres`: es lo único que impide dos capas sobre el mismo nodo.
+- `agregar_base`: admisión de bases (solo lectura y solapamiento).
+- `cerrar_nodo`: vaciar antes de cerrar y nunca con algo encima.
+
+## Dónde tener más cuidado
+- Cada capa recibe un préstamo del aparato de abajo (`nodos::Prestado`), no el
+  aparato: cerrar una capa es soltarla. La identidad del préstamo es el número
+  de nodo, y con ella se sabe qué nodo devolvió un conjunto.
+- Todo lo que se pide a `cifrado`, `raid` y `volumenes` pasa por
+  `adaptadores.rs`.
+- Un solo hilo: una derivación de clave o un formateo detienen a los demás
+  pedidos mientras duran.
+
+## Pruebas
+Sección de `inicio` (`pruebas/capas.rs`), en la zona `Capas` de la USB: bases
+(pisadas y solo lectura), RAID1 y su sincronización atendiendo consultas, grupo,
+volumen y cifrado encima, FAT por `disco::Cliente`, negativas de uso, orden de
+cierre y solo lectura, cerrar todo y volver a armar releyendo, clave incorrecta
+y apagado.
