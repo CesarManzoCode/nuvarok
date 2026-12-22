@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, respaldo]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, respaldo]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
@@ -545,18 +545,31 @@ por el código de salida del hijo.
 - `rndis`: justo después de `usb`, la red por el celular Samsung
   (`04e8:6864`, «conexión compartida por USB»), que es el internet de César
   (detalle en las declaraciones [usb](usb.md) y [red](red.md)). Mira el árbol
-  del servicio `usb`: si el celular **no está conectado**, lo dice (y no es un
-  fallo) y termina; si está conectado y ningún manejador atiende su función
-  RNDIS (por ejemplo, el uso de internet por USB está apagado en el celular),
-  falla diciéndolo, con el registro del servicio `usb`. Con RNDIS atendido:
-  (1) espera hasta 20 s la interfaz externa `rndis` en el servicio `red` y
-  muestra su nombre, MAC, MTU, enlace (espera hasta 15 s a que lo tenga), el
-  diario del manejador y los contadores; (2) pide DHCP por el servicio `red`
-  (`dhcp`), espera hasta 40 s la dirección y muestra dirección, máscara,
-  puerta de enlace, servidores DNS, servidor y arrendamiento (falla si no
-  hay dirección, puerta o DNS); (3) hace hasta 4 pings a la puerta de enlace y
-  muestra el tiempo de ida y vuelta. Las tramas del DHCP, del ARP y del eco
-  salen de verdad por la red del celular; no se manda nada más.
+  del servicio `usb`: si el celular **no está conectado**, o está con la
+  conexión compartida apagada (otro producto de Samsung), es «no soportado» con
+  esa explicación y termina; si está como `04e8:6864` y ningún manejador atiende
+  su función RNDIS, falla diciéndolo, con el registro del servicio `usb`. Con
+  RNDIS atendido: (1) espera hasta 15 s la interfaz externa `rndis` en el
+  servicio `red` y muestra nombre, MAC, MTU, enlace (espera hasta 10 s),
+  diario del manejador y contadores; (2) pide DHCP por `red` (`dhcp`), espera
+  hasta 30 s y muestra dirección, máscara, puerta de enlace, DNS, servidor y
+  arrendamiento; (3) hasta 4 pings a la puerta; (4) muestra las rutas, exige que
+  la de omisión sea la del celular si la Ethernet no tiene cable y consulta
+  `example.com` al DNS que dio el celular; (5) pide `http://example.com/` por
+  TCP y exige un 200; (6) baja hasta 2 MB (como mucho 6 s) de un servidor de
+  pruebas y dice los Mbit/s; (7) si el celular anuncia router y prefijo de
+  IPv6, comprueba la dirección, hace ping a la puerta y, con dirección global,
+  consulta AAAA y HTTP (sin IPv6, «no soportado»); (8) muestra el detalle del
+  manejador RNDIS (contadores y mensajes con sus códigos) y lo que `red` dice de
+  la interfaz, y falla si el manejador no está en marcha. Lo que sale por la red
+  del celular no lleva ningún dato de la máquina.
+
+**Cifrado** (`pruebas/cifrado.rs`). Los vectores publicados de
+[cripto](cripto.md) con y sin las instrucciones del procesador y su velocidad;
+[cifrado](cifrado.md) con dos volúmenes hechos por cryptsetup, con discos en
+memoria (claves, copias de la cabecera dañadas, sectores de 4096, un FAT
+encima) y en la zona de cifrado de la partición de pruebas de la USB, donde
+comprueba que el texto no queda en claro.
 
 **Lo que no hace, a propósito.** No escribe ni vacía ningún disco (el servicio
 `disco` se usa solo con una conexión de solo lectura), no toca el USB de
@@ -582,11 +595,18 @@ el servicio), no escribe la configuración de ningún
   núcleo que se detenga a propósito (`fallo_a_proposito`), para ver la
   pantalla de fallos y el volcado en el arranque siguiente.
 
+**Sincronización de la hora por red** ([hora](hora.md)): lanza `hora.elf` con
+los canales `hora` y `red` y los recursos de reloj y energía, lo pone a observar
+y lo prueba contra servidores NTP simulados sobre el bucle local (selección, KoD,
+marca ajena); lo deja corregir 50 ms durante 2,5 s y devuelve el reloj con
+`RelojParedFijar` (la única vez que `inicio` toca la hora); mide contra
+servidores públicos si hay salida y cierra el servicio.
+
 **Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
 USB de arranque (solo los muestra), no escribe la configuración de ningún
 aparato, no les da acceso de maestro de bus ni los reinicia, no deja
 variables de UEFI nuevas (la única que escribe la borra), no llama a
-`Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa
+`Apagar`, `Reiniciar` ni `Suspender`, no deja cambiada la hora de pared y no usa
 `MaquinaTrampa` (la interfaz no define los tipos de trampa) ni
 `MemoriaFisica`. Al servicio `politica-energia` nunca le pide ni le
 configura `apagar`, `reiniciar` ni `suspender`, ni le pone `ESTADO_SUSPENSION`
