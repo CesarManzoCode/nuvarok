@@ -15,7 +15,7 @@ use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
 use super::{
-    aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, seguridad,
+    aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, respaldo, seguridad,
     tareas, tiempo, virtualizacion,
 };
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion, PorCpu};
@@ -223,6 +223,15 @@ tabla_de_llamadas! {
     HibernacionTerminar => energia::hibernacion_terminar,
     DepuracionConectar => depuracion::depuracion_conectar,
     DepuracionIntercambiar => depuracion::depuracion_intercambiar,
+    RespaldoCrear => respaldo::respaldo_crear,
+    RespaldoTomar => respaldo::respaldo_tomar,
+    RespaldoCompletar => respaldo::respaldo_completar,
+    RespaldoInfo => respaldo::respaldo_info,
+    RespaldoRetirar => respaldo::respaldo_retirar,
+    RespaldoPolitica => respaldo::respaldo_politica,
+    RespaldoExpulsar => respaldo::respaldo_expulsar,
+    RespaldoExcluir => respaldo::respaldo_excluir,
+    PantallaCambiar => aparatos::pantalla_cambiar,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -279,6 +288,10 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::DepuradorProbar,
     Llamada::SeguridadSuscribir,
     Llamada::DepuracionConectar,
+    Llamada::RespaldoCrear,
+    Llamada::RespaldoPolitica,
+    Llamada::RespaldoExcluir,
+    Llamada::PantallaCambiar,
 ];
 
 /// Anota en el registro de seguridad las negaciones de derechos y los

@@ -1,0 +1,13 @@
+[package]
+name = "cripto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }

@@ -1,0 +1,26 @@
+[package]
+name = "capas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "capas"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+cripto = { path = "../cripto" }
+cifrado = { path = "../cifrado" }
+raid = { path = "../raid" }
+volumenes = { path = "../volumenes" }
+disco = { path = "../disco" }
+usb = { path = "../usb" }

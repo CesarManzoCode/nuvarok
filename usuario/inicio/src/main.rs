@@ -24,6 +24,7 @@ mod hijos;
 mod informe;
 mod programas;
 mod pruebas;
+mod zona_usb;
 
 use ctx::Ctx;
 use informe::Informe;
@@ -102,9 +103,6 @@ fn principal(mut inicio: Inicio) -> i64 {
         pruebas::depuracion_red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), red.as_ref());
     // Los aparatos van al final: un acceso a puertos mal permitido mata el proceso.
     pruebas::aparatos::ejecutar(&mut informe, &ctx, administrador.as_mut());
-    // El servicio de sonido pide sus controladores al administrador, así que va
-    // después de la prueba de aparatos (que entrega y devuelve el suyo).
-    pruebas::sonido::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
     // El servicio USB toma los controladores xHCI por el administrador; va
     // después de la prueba de avisos, que cuenta las entregas del núcleo. Queda
     // corriendo hasta el final.
@@ -114,6 +112,28 @@ fn principal(mut inicio: Inicio) -> i64 {
     let usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), red.as_ref(), &mut manejadores);
     // La red por el celular: la interfaz RNDIS que el servicio `usb` registró en `red`.
     pruebas::rndis::ejecutar(&mut informe, usb.as_ref(), red.as_ref());
+
+    // Las piezas que se prueban en un disco de verdad usan la partición
+    // NUVAROK-PRUEBAS de la USB de arranque, cada una en su zona.
+    let zona = zona_usb::buscar(&mut informe, usb.as_ref(), &inicio);
+    pruebas::cifrado::ejecutar(&mut informe, usb.as_ref(), zona.as_ref());
+    pruebas::raid::ejecutar(&mut informe, usb.as_ref(), zona.as_ref());
+    pruebas::volumenes::ejecutar(&mut informe, usb.as_ref(), zona.as_ref());
+    pruebas::capas::ejecutar(&mut informe, &ctx, &inicio, usb.as_ref(), zona.as_ref());
+    pruebas::hora::ejecutar(&mut informe, &ctx, &inicio, red.as_ref());
+    pruebas::maquinas::ejecutar(&mut informe, &ctx);
+    pruebas::respaldo::ejecutar(&mut informe, &ctx, &inicio, usb.as_ref(), zona.as_ref());
+
+    // El video cambia lo que se ve: el informe se guarda antes, para que lo
+    // probado hasta aquí no se pierda si la pantalla o la máquina se detienen.
+    match guardar::guardar(&informe, &inicio, usb.as_ref()) {
+        Ok(texto) => println!("informe guardado antes del video: {}", texto),
+        Err(texto) => println!("{}el informe no se pudo guardar antes del video: {}{}", color::ROJO_VIVO, texto, color::REINICIAR),
+    }
+    let _video = pruebas::video::ejecutar(&mut informe, &ctx, &inicio, administrador.as_ref(), &mut manejadores);
+    // El sonido va después del video, que prepara el audio de la salida HDMI, y
+    // después de la prueba de aparatos (que entrega y devuelve su controlador).
+    pruebas::sonido::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.

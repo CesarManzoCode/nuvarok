@@ -305,6 +305,11 @@ pub fn pantalla_obtener(marco: &mut MarcoInterrupcion) -> Resultado {
     Ok(Salida::uno(u64::from(agregar_manija(objeto)?)))
 }
 
+/// `PantallaCambiar(recurso, memoria, desplazamiento, *InfoPantalla) -> 0`.
+pub fn pantalla_cambiar(_marco: &mut MarcoInterrupcion) -> Resultado {
+    Err(Error::NoSoportado)
+}
+
 /// `AcpiTabla(recurso, *firma4, indice, *buf, largo) -> bytes`. Si no cabe:
 /// `BuferChico` con el tamaño en `rdx`.
 pub fn acpi_tabla(marco: &mut MarcoInterrupcion) -> Resultado {

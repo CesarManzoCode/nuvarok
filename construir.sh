@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Construye la imagen de arranque de Nuvarok: imagen/nuvarok.img
 #
-# La imagen es un disco GPT con una sola partición de sistema EFI (FAT32):
+# La imagen es un disco GPT con dos particiones. La segunda, NUVAROK-PRUEBAS
+# (256 MiB, tipo 4E555641-524F-4B00-8000-505255454241), es donde escriben las
+# pruebas de `inicio` que necesitan un disco de verdad; no tiene contenido
+# conocido y cada prueba prepara su zona (usuario/inicio/src/zona_usb.rs).
+# La primera es la partición de sistema EFI (FAT32):
 #   \EFI\BOOT\BOOTX64.EFI     cargador UEFI (arranque)
 #   \NUVAROK\NUCLEO.ELF       núcleo
 #   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
 #                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, RED.ELF, ARCHIVOS.ELF, USUARIOS.ELF, USB.ELF,
-#                             ANFITRION.ELF y DEPURACION-RED.ELF, el
+#                             ANFITRION.ELF, DEPURACION-RED.ELF, CAPAS.ELF,
+#                             RESPALDO.ELF, HORA.ELF y VIDEO.ELF, el
 #                             cargador dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
@@ -23,6 +28,10 @@
 #                             RAID6 de tres, uno sin árbol de espacio libre y
 #                             uno con cuotas), guardados sin sus bloques en
 #                             cero; inicio los arma en discos en memoria
+#
+#   \NUVAROK\PROGRAMAS\GPU-*.BIN microcódigo de AMD para la gráfica Radeon
+#                             (Cezanne), descomprimido de linux-firmware de la
+#                             máquina que construye; no vive en el proyecto
 #
 # Solo usa herramientas del sistema anfitrión: cargo, sfdisk, mtools, e2fsprogs
 # y, para las imágenes Btrfs, mkfs.btrfs (btrfs-progs), setfattr y python3.
@@ -51,7 +60,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p depuracion-red -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p depuracion-red -p capas -p respaldo -p hora -p video -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -350,12 +359,15 @@ echo "== imagen"
 mkdir -p imagen
 img="imagen/nuvarok.img"
 rm -f "$img"
-# 1 MiB de cabecera GPT + 128 MiB de partición + 1 MiB para la GPT de respaldo.
-truncate -s 130M "$img"
-sectores_particion=$((128 * 1024 * 1024 / 512))
+# 1 MiB de cabecera GPT + 192 MiB de la partición EFI + 256 MiB de la de
+# pruebas + 1 MiB para la GPT de respaldo.
+truncate -s 450M "$img"
+sectores_particion=$((192 * 1024 * 1024 / 512))
+sectores_pruebas=$((256 * 1024 * 1024 / 512))
 sfdisk --quiet "$img" <<GPT
 label: gpt
 start=2048, size=$sectores_particion, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="NUVAROK"
+start=$((2048 + sectores_particion)), size=$sectores_pruebas, type=4E555641-524F-4B00-8000-505255454241, name="NUVAROK-PRUEBAS"
 GPT
 
 part="$img@@1M"
@@ -383,6 +395,17 @@ mcopy -i "$part" "$usuarios" ::/NUVAROK/PROGRAMAS/USUARIOS.ELF
 mcopy -i "$part" "$usb" ::/NUVAROK/PROGRAMAS/USB.ELF
 mcopy -i "$part" "$anfitrion" ::/NUVAROK/PROGRAMAS/ANFITRION.ELF
 mcopy -i "$part" "$depuracion_red" ::/NUVAROK/PROGRAMAS/DEPURACION-RED.ELF
+mcopy -i "$part" "$usuario/capas" ::/NUVAROK/PROGRAMAS/CAPAS.ELF
+mcopy -i "$part" "$usuario/respaldo" ::/NUVAROK/PROGRAMAS/RESPALDO.ELF
+mcopy -i "$part" "$usuario/hora" ::/NUVAROK/PROGRAMAS/HORA.ELF
+mcopy -i "$part" "$usuario/video" ::/NUVAROK/PROGRAMAS/VIDEO.ELF
+# Microcódigo de la gráfica: lo carga la propia gráfica (viene firmado por AMD).
+gpu_dir="target/microcodigo-gpu"
+mkdir -p "$gpu_dir"
+for m in asd ce dmcub me mec pfp rlc sdma ta; do
+    zstd -q -d -f "/usr/lib/firmware/amdgpu/green_sardine_$m.bin.zst" -o "$gpu_dir/gpu-$m.bin"
+    mcopy -i "$part" "$gpu_dir/gpu-$m.bin" "::/NUVAROK/PROGRAMAS/GPU-${m^^}.BIN"
+done
 # Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
 mcopy -i "$part" "$usuario/cargador-dinamico" ::/NUVAROK/PROGRAMAS/cargador-dinamico.elf
 mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PROGRAMAS/libprueba.so
