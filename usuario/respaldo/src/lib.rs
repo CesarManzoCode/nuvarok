@@ -167,7 +167,7 @@ plano!(Peticion, Respuesta, InfoAlmacen, Politica);
 const _: () = {
     assert!(size_of::<Peticion>() == 48);
     assert!(size_of::<Respuesta>() == 16);
-    assert!(size_of::<InfoAlmacen>() == 16 + 13 * 8);
+    assert!(size_of::<InfoAlmacen>() == 16 + 12 * 8);
     assert!(size_of::<Politica>() == 14 * 4);
 };
 
