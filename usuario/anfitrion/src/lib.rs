@@ -9,7 +9,8 @@
 //! (`05:00.0`) del chipset están en el mismo grupo: sus manejadores (`disco`,
 //! `usb`, `red`) corren aquí, en el mismo proceso, que es el único dueño del
 //! grupo. Cada manejador sigue siendo el mismo código (`disco::servir`,
-//! `usb::servir`, `red::servir_en_anfitrion`, `sonido::servir`); el programa
+//! `usb::servir`, `red::servir_en_anfitrion`, `sonido::servir`,
+//! `video::servir`); el programa
 //! propio de cada uno (`main.rs`) y este anfitrión solo cambian quién los
 //! llama.
 //!
@@ -25,19 +26,24 @@
 //!   con `CONECTAR_MISMO_DUENO`, una conexión para cada manejador: todas
 //!   cuentan como un solo dueño para la regla del grupo del administrador.
 //! - Un `papel::CANAL` por manejador, con el nombre del canal de servicio de
-//!   ese manejador (`disco`, `usb`, `red`, `sonido`): por ahí atiende a sus
-//!   clientes. Solo corren los manejadores cuyo canal llega.
+//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`): por ahí
+//!   atiende a sus clientes. Solo corren los manejadores cuyo canal llega.
+//! - Lo que cada uno pide además (`Manejador::recursos` como `papel::RECURSO`
+//!   y `Manejador::archivos` como `papel::PROGRAMA`): el anfitrión se lo da al
+//!   suyo.
 
 #![no_std]
 
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use administrador::EntradaAparato;
 use biblioteca as nv;
-use nv::{Canal, eprintln};
+use nv::interfaz::TipoRecurso;
+use nv::{Canal, Memoria, Recurso, eprintln};
 
 /// Nombre del canal con el administrador de aparatos en el mensaje inicial.
 pub const NOMBRE_CANAL_ADMINISTRADOR: &str = "administrador";
@@ -49,8 +55,9 @@ pub const ARCHIVO: &str = "anfitrion.elf";
 /// Dice si un manejador maneja un aparato de la lista del administrador.
 pub type Usa = fn(&EntradaAparato) -> bool;
 
-/// Las conexiones que el anfitrión da a un manejador de las que lo unen con
-/// otro manejador de su mismo proceso.
+/// Lo que el anfitrión da a un manejador además de su canal y su conexión con
+/// el administrador: lo que lo une con otro manejador de su mismo proceso y lo
+/// que pidió del mensaje inicial.
 #[derive(Default)]
 pub struct Enlaces {
     /// Para un manejador que es cliente de otro (`Manejador::cliente_de`): su
@@ -59,6 +66,10 @@ pub struct Enlaces {
     /// Para un manejador que es servidor de otros: los extremos de las
     /// conexiones que sus clientes del mismo proceso usan con él.
     pub clientes: Vec<Canal>,
+    /// Los recursos de `Manejador::recursos` que llegaron, por su nombre.
+    pub recursos: Vec<(String, Recurso)>,
+    /// Los archivos del paquete de arranque de `Manejador::archivos`.
+    pub archivos: Vec<(String, Memoria)>,
 }
 
 /// Un manejador que el anfitrión sabe correr.
@@ -80,6 +91,11 @@ pub struct Manejador {
     /// canales (`Enlaces`); si no, `inicio` le pasa el canal a su programa
     /// propio.
     pub cliente_de: Option<&'static str>,
+    /// Los recursos que necesita además del de energía, con el nombre con que
+    /// van en el mensaje inicial (`papel::RECURSO`).
+    pub recursos: &'static [(TipoRecurso, &'static str)],
+    /// Qué archivos del paquete de arranque necesita (`papel::PROGRAMA`).
+    pub archivos: fn(&str) -> bool,
     /// Lo corre en el hilo que lo llama: canal de servicio, conexión con el
     /// administrador (si la hay), qué aparatos maneja el proceso entero
     /// (la unión de los `usa` de todos los manejadores que corren juntos) y
@@ -90,13 +106,15 @@ pub struct Manejador {
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
 /// con los demás, se agrega aquí, con su `usa`.
-pub static MANEJADORES: [Manejador; 4] = [
+pub static MANEJADORES: [Manejador; 5] = [
     Manejador {
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
         canal_administrador: disco::NOMBRE_CANAL_ADMINISTRADOR,
         usa: disco::usa,
         cliente_de: None,
+        recursos: &[],
+        archivos: ningun_archivo,
         servir: servir_disco,
     },
     Manejador {
@@ -105,6 +123,8 @@ pub static MANEJADORES: [Manejador; 4] = [
         canal_administrador: usb::NOMBRE_CANAL_ADMINISTRADOR,
         usa: usb::usa,
         cliente_de: Some(red::NOMBRE_CANAL),
+        recursos: &[],
+        archivos: ningun_archivo,
         servir: servir_usb,
     },
     Manejador {
@@ -113,6 +133,8 @@ pub static MANEJADORES: [Manejador; 4] = [
         canal_administrador: red::NOMBRE_CANAL_ADMINISTRADOR,
         usa: red::usa,
         cliente_de: None,
+        recursos: &[],
+        archivos: ningun_archivo,
         servir: servir_red,
     },
     Manejador {
@@ -121,13 +143,29 @@ pub static MANEJADORES: [Manejador; 4] = [
         canal_administrador: sonido::NOMBRE_CANAL_APARATOS,
         usa: sonido::usa,
         cliente_de: None,
+        recursos: &[],
+        archivos: ningun_archivo,
         servir: servir_sonido,
+    },
+    Manejador {
+        nombre: video::NOMBRE_CANAL,
+        archivo: "video.elf",
+        canal_administrador: video::NOMBRE_CANAL_APARATOS,
+        usa: video::usa,
+        cliente_de: None,
+        recursos: &video::RECURSOS,
+        archivos: video::usa_archivo,
+        servir: servir_video,
     },
 ];
 
 /// El índice en `MANEJADORES` del manejador con ese nombre de canal.
 pub fn indice_de(nombre: &str) -> Option<usize> {
     MANEJADORES.iter().position(|m| m.nombre == nombre)
+}
+
+fn ningun_archivo(_nombre: &str) -> bool {
+    false
 }
 
 fn sin_administrador(nombre: &str) -> i64 {
@@ -156,6 +194,16 @@ fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>,
     match administrador {
         Some(a) => sonido::servir(canal, a),
         None => sin_administrador("sonido"),
+    }
+}
+
+fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, enlaces: Enlaces) -> i64 {
+    match administrador {
+        Some(a) => {
+            let entregas = video::Entregas { recursos: enlaces.recursos, archivos: enlaces.archivos };
+            video::servir(canal, a, entregas)
+        }
+        None => sin_administrador("video"),
     }
 }
 

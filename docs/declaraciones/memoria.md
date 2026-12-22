@@ -285,7 +285,8 @@ En el arranque en la máquina de César:
   bloqueadas se copian al clonar. Un clon solo mira a un padre cuando el
   original es paginado, y ese padre es siempre la raíz paginada: las páginas
   que el clon todavía no tocó siguen al paginador.
-- `rebanar(desplazamiento, largo)`, `leer`/`escribir` del núcleo (esperan al
+- `rango_fisico(desplazamiento, largo)` (la dirección física de un tramo de un
+  objeto físico o de su rebanada; lo usa `PantallaCambiar`), `rebanar(desplazamiento, largo)`, `leer`/`escribir` del núcleo (esperan al
   paginador sin cerrojos), `tamano`, `redimensionar` (solo anónimas o
   paginadas redimensionables; achicar falla si hay páginas fijadas en lo que
   se quita), `fijar_cache` (solo sin mapeos ni fijaciones; la RAM solo admite
