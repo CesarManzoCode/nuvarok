@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -620,6 +620,10 @@ mide.
   aparece escapado dentro de un campo ([E-119](../errores/E-119.md)).
 - **Los nombres derivados que una prueba espera** (nombres cortos de NTFS) se
   calculan con la regla de la declaración de la pieza ([E-115](../errores/E-115.md)).
+- **Una prueba que usa un formato sin el árbol de nombres hace lo que este
+  haría**: tras `desenlazar` (o lo que deje un nodo sin enlaces), `liberar`
+  si mide el espacio devuelto; si no, el huérfano conserva sus datos
+  ([E-111](../errores/E-111.md)).
 - **Lo que la prueba final del servicio `archivos` cuenta** (fallos de
   vaciado esperados) se pone al día cada vez que una prueba nueva provoca uno
   a propósito ([E-089](../errores/E-089.md)).

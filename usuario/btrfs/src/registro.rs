@@ -326,6 +326,11 @@ impl<B: AparatoBloques> Volumen<B> {
         // Los datos y el registro en el medio antes del superbloque.
         self.vaciar_aparatos()?;
         let mut b = self.sb.bytes.clone();
+        // Lo que el registro nombra puede usar características que la
+        // transacción abierta agrega (una extensión LZO o ZSTD): van ya en
+        // este superbloque. Las que se dejan de usar siguen hasta confirmar,
+        // porque los árboles confirmados todavía las usan.
+        poner_u64(&mut b, sb::INCOMPAT, self.sb.incompat() | self.incompat_nuevas);
         poner_u64(&mut b, sb::RAIZ_LOG, rb);
         b[sb::NIVEL_LOG] = rn;
         self.escribir_superbloques(&Superbloque::nuevo(b))?;

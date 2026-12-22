@@ -366,8 +366,7 @@ impl<B: AparatoBloques> Volumen<B> {
         let (raiz, _, nivel_raiz) = self.generacion_de_raiz(objeto::ARBOL_RAIZ)?;
         let (chunks, gen_chunks, nivel_chunks) = self.generacion_de_raiz(objeto::ARBOL_CHUNKS)?;
         poner_u64(&mut b, sb::GENERACION, t);
-        let incompat = (u64_en(&b, sb::INCOMPAT) | self.incompat_nuevas) & !self.incompat_quitadas;
-        poner_u64(&mut b, sb::INCOMPAT, incompat);
+        poner_u64(&mut b, sb::INCOMPAT, self.incompat_vigentes());
         poner_u64(&mut b, sb::TOTAL, self.total_bytes);
         poner_u64(&mut b, sb::APARATOS, self.num_aparatos);
         poner_u64(&mut b, sb::RAIZ, raiz);
