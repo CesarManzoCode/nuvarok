@@ -212,6 +212,8 @@ pub enum TipoObjeto {
     ProcesadorVirtual = 20,
     /// Contadores de rendimiento del procesador asignados a un hilo o CPU.
     Contadores = 21,
+    /// Respaldo de la memoria anónima (`RespaldoCrear`).
+    Respaldo = 24,
     /// Transporte del depurador del núcleo entregado a modo usuario
     /// (`DepuracionConectar`): por él pasan los bytes del protocolo remoto de
     /// gdb o del monitor. Se ve `LEGIBLE` cuando el núcleo tiene bytes para
@@ -853,10 +855,54 @@ pub enum Llamada {
     /// depurador vuelva al puerto serie. Pide `LEER` y `ESCRIBIR` sobre el
     /// transporte; si ya no es el transporte conectado, `ParCerrado`.
     DepuracionIntercambiar = 259,
+
+    // --- Respaldo de la memoria anónima (intercambio) -------------------------------
+    // Un programa con un recurso `TipoRecurso::RespaldoMemoria` (o el raíz) guarda
+    // las páginas anónimas frías que el núcleo le entrega y las devuelve cuando
+    // alguien las toca. El núcleo da el mecanismo (qué páginas llevan tiempo sin
+    // usarse, sacarlas, volver a ponerlas); dónde se guardan y cuándo se empieza
+    // lo decide ese programa. Ver `respaldo` y las declaraciones `memoria` y
+    // `respaldo`.
+    /// (recurso, puerto, clave, ranuras, prioridad) -> manija `Respaldo`. Ofrece
+    /// `ranuras` lugares de una página cada uno. El núcleo encola en `puerto` un
+    /// `paquete::RESPALDO` cuando pasa de no haber pedidos a haberlos. Se usa
+    /// primero el respaldo de mayor `prioridad` con lugar.
+    RespaldoCrear = 260,
+    /// (respaldo, *PedidoRespaldo, cantidad, *buf, largo_buf) -> pedidos
+    /// entregados (0 si no hay). El contenido del pedido `i` de guardar se copia
+    /// en `buf[i * 4096 ..]`; `largo_buf` es de al menos `cantidad * 4096`.
+    RespaldoTomar = 261,
+    /// (respaldo, *ResultadoRespaldo, cantidad, *buf, largo_buf) -> 0. Termina
+    /// pedidos tomados. Para un pedido de cargar que salió bien, la página viene
+    /// en `buf[i * 4096 ..]`. Un guardado que falló deja la página en memoria; una
+    /// carga que falló da el error al que la esperaba.
+    RespaldoCompletar = 262,
+    /// (respaldo, *InfoRespaldo) -> 0.
+    RespaldoInfo = 263,
+    /// (respaldo) -> 0. Deja de recibir páginas y pide de vuelta todas las que
+    /// tiene; al terminar activa `senales::SENALADO` en el respaldo.
+    RespaldoRetirar = 264,
+    /// (recurso, *PoliticaRespaldo) -> 0. Fija la política del núcleo.
+    RespaldoPolitica = 265,
+    /// (recurso, objetivo, paginas) -> páginas que se pidió guardar. Saca hasta
+    /// `paginas` páginas frías de un `Proceso` o de un `Grupo` (0 = de todos)
+    /// aunque no haya presión.
+    RespaldoExpulsar = 266,
+    /// (recurso, proceso, excluir) -> 0. Las páginas de un proceso excluido nunca
+    /// van a un respaldo (los que atienden el respaldo y su camino al disco).
+    RespaldoExcluir = 267,
+
+    /// (recurso, memoria, desplazamiento, *InfoPantalla) -> 0. El dueño de la
+    /// pantalla (recurso `Pantalla`) le dice al núcleo que ahora se ve otra
+    /// superficie: `memoria` es la memoria física de un BAR del aparato y
+    /// `desplazamiento`, dónde empieza en ella. La consola y la pantalla de
+    /// fallos dibujan ahí desde entonces. Con `memoria` = 0 vuelve a la
+    /// superficie que dejó el firmware.
+    PantallaCambiar = 268,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 260;
+pub const CANTIDAD_LLAMADAS: usize = 269;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -1066,6 +1112,8 @@ pub enum TipoRecurso {
     Estadisticas = 16,
     /// Transporte del depurador del núcleo: `DepuracionConectar`.
     Depuracion = 17,
+    /// Respaldo de la memoria anónima: `Respaldo*`.
+    RespaldoMemoria = 18,
 }
 
 /// GUID de proveedor de una variable de UEFI, con la disposición de
@@ -1348,6 +1396,72 @@ pub mod paquete {
     /// `SeguridadLeer`); `datos[2]` = identificador del proceso (0 si fue el
     /// núcleo); `datos[3]` = `EventoSeguridad::datos[0]`.
     pub const SEGURIDAD: u32 = 11;
+    /// Un respaldo de memoria tiene pedidos por tomar (`RespaldoTomar`);
+    /// `datos[0]` = pedidos en ese momento.
+    pub const RESPALDO: u32 = 12;
+}
+
+/// Qué pide el núcleo a un respaldo de memoria (`PedidoRespaldo::tipo`).
+pub mod respaldo {
+    /// Guardar la página (viene en el búfer) en la ranura.
+    pub const GUARDAR: u32 = 1;
+    /// Devolver la página que se guardó en la ranura.
+    pub const CARGAR: u32 = 2;
+    /// La ranura ya no hace falta. No se completa.
+    pub const SOLTAR: u32 = 3;
+}
+
+/// Un pedido del núcleo a un respaldo (`RespaldoTomar`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PedidoRespaldo {
+    /// `respaldo::*`.
+    pub tipo: u32,
+    pub _relleno: u32,
+    /// Lo identifica en `RespaldoCompletar`.
+    pub id: u64,
+    pub ranura: u64,
+}
+
+/// Cómo terminó un pedido (`RespaldoCompletar`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResultadoRespaldo {
+    pub id: u64,
+    /// 0 si salió bien, o `-(Error)`.
+    pub estado: i64,
+}
+
+/// Cuentas de un respaldo (`RespaldoInfo`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InfoRespaldo {
+    pub ranuras: u64,
+    pub ocupadas: u64,
+    pub pendientes: u64,
+    pub guardadas: u64,
+    pub cargadas: u64,
+    pub soltadas: u64,
+    pub fallos_guardar: u64,
+    pub fallos_cargar: u64,
+}
+
+/// Política del núcleo para el respaldo (`RespaldoPolitica`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoliticaRespaldo {
+    /// Milésimas de la memoria libre por debajo de las que se empieza a sacar.
+    pub empezar_milesimas: u32,
+    /// Milésimas de memoria libre a las que se deja de sacar.
+    pub parar_milesimas: u32,
+    /// 0..=200: cuánto se prefiere sacar anónimas (200) en vez de páginas limpias
+    /// de memorias paginadas (0 = anónimas solo si no queda otra cosa).
+    pub preferencia_anonimas: u32,
+    /// Pedidos de guardar en vuelo como mucho.
+    pub maximo_en_vuelo: u32,
+    /// Páginas vecinas que se piden de vuelta junto con la que se tocó.
+    pub lectura_adelantada: u32,
+    pub _relleno: u32,
 }
 
 /// Errores de memoria y de machine check (`paquete::ERROR_MEMORIA`, `ContadoresErrores`).

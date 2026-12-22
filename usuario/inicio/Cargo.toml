@@ -27,4 +27,13 @@ archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 red = { path = "../red" }
 usb = { path = "../usb" }
+cripto = { path = "../cripto" }
+cifrado = { path = "../cifrado" }
+raid = { path = "../raid" }
+volumenes = { path = "../volumenes" }
+capas = { path = "../capas" }
+respaldo = { path = "../respaldo" }
+hora = { path = "../hora" }
+maquinas = { path = "../maquinas" }
+video = { path = "../video" }
 depuracion-red = { path = "../depuracion-red" }

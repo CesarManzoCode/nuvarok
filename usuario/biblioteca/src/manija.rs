@@ -53,6 +53,7 @@ pub const fn tipo_desde_u32(valor: u32) -> Option<TipoObjeto> {
         20 => TipoObjeto::ProcesadorVirtual,
         21 => TipoObjeto::Contadores,
         23 => TipoObjeto::TransporteDepuracion,
+        24 => TipoObjeto::Respaldo,
         _ => return None,
     })
 }

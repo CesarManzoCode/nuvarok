@@ -18,6 +18,7 @@ pub mod errores;
 pub mod medicion;
 pub mod memoria;
 pub mod objetos;
+pub mod respaldo;
 pub mod seguridad;
 pub mod tareas;
 pub mod tiempo;

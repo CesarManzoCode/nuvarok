@@ -57,6 +57,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "capas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "cifrado",
+ "comun",
+ "cripto",
+ "disco",
+ "raid",
+ "usb",
+ "volumenes",
+]
+
+[[package]]
 name = "cargador-dinamico"
 version = "0.1.0"
 dependencies = [
@@ -65,8 +79,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cifrado"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "cripto",
+]
+
+[[package]]
 name = "comun"
 version = "0.1.0"
+
+[[package]]
+name = "cripto"
+version = "0.1.0"
+dependencies = [
+ "comun",
+]
 
 [[package]]
 name = "depuracion-red"
@@ -110,6 +140,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hora"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "red",
+]
+
+[[package]]
 name = "inicio"
 version = "0.1.0"
 dependencies = [
@@ -118,18 +157,35 @@ dependencies = [
  "archivos",
  "biblioteca",
  "btrfs",
+ "capas",
+ "cifrado",
  "comun",
+ "cripto",
  "depuracion-red",
  "disco",
  "ext4",
  "fat",
  "hibernar",
+ "hora",
+ "maquinas",
  "ntfs",
  "politica-energia",
+ "raid",
  "red",
+ "respaldo",
  "sonido",
  "usb",
  "usuarios",
+ "video",
+ "volumenes",
+]
+
+[[package]]
+name = "maquinas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
 ]
 
 [[package]]
@@ -168,12 +224,30 @@ name = "prueba-dinamica-biblioteca"
 version = "0.1.0"
 
 [[package]]
+name = "raid"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
 name = "red"
 version = "0.1.0"
 dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "respaldo"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "cripto",
+ "disco",
 ]
 
 [[package]]
@@ -200,6 +274,23 @@ name = "usuarios"
 version = "0.1.0"
 dependencies = [
  "archivos",
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
+name = "video"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
+name = "volumenes"
+version = "0.1.0"
+dependencies = [
  "biblioteca",
  "comun",
 ]

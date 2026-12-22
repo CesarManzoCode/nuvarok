@@ -59,7 +59,7 @@ fn nombre_de(a: &InfoAlmacen) -> String {
     format!("«{} {}» (id {:#x}, USB {:04x}:{:04x})", a.vendedor(), a.modelo(), a.id, a.fabricante, a.producto)
 }
 
-fn detalle(e: &BloquesUsb<'_>) -> String {
+pub fn detalle(e: &BloquesUsb<'_>) -> String {
     match e.ultimo_error() {
         Some(u) => format!(" [{}]", u),
         None => String::new(),
@@ -162,7 +162,7 @@ pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Resu
 
 /// Mira un aparato (solo lee): el primer bloque y los bloques de su partición
 /// EFI si es la USB de arranque; si no lo es, por qué.
-fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Result<(u64, u64), String> {
+pub fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Result<(u64, u64), String> {
     let tam = a.tamano_bloque;
     let mut entero = BloquesUsb::nuevo(cliente, a.id, tam, 0, a.bloques, true);
     let tabla = gpt::leer_tabla(tam, a.bloques, &mut |lba, n| {
