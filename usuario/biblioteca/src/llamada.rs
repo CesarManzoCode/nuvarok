@@ -1663,6 +1663,13 @@ pub fn pantalla_obtener(recurso: Bruta) -> Result<(Bruta, InfoPantalla), Error> 
     Ok((manija, info))
 }
 
+/// Dice al núcleo qué superficie se ve ahora: `memoria` (de un BAR del aparato
+/// de pantalla) desde `desplazamiento`, descrita por `info`. Con `memoria` = 0
+/// (e `info` sin uso) es la que dejó el firmware.
+pub fn pantalla_cambiar(recurso: Bruta, memoria: Bruta, desplazamiento: u64, info: &InfoPantalla) -> Result<(), Error> {
+    sys!(Llamada::PantallaCambiar, recurso as u64, memoria as u64, desplazamiento, dir(info)).nada()
+}
+
 /// Copia una tabla ACPI (por firma e índice) en el búfer. Devuelve los bytes
 /// escritos; si no cabe, el error trae en `extra` el tamaño necesario.
 pub fn acpi_tabla(

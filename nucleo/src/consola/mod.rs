@@ -69,6 +69,14 @@ fn tomar_celdas(cantidad: usize) -> Option<&'static mut [Celda]> {
 
 struct Estado {
     pantalla: Option<Consola<'static>>,
+    /// El framebuffer del firmware como lo dejó el cargador: a él se vuelve.
+    lienzo_firmware: Option<Lienzo>,
+    /// La superficie que se está mostrando cuando la consola todavía no pasó a
+    /// ella (`PantallaCambiar`): se adopta justo antes de dibujar, así los
+    /// cambios de superficie de un programa no recortan el texto guardado.
+    pendiente: Option<Lienzo>,
+    /// La escala de texto pedida con la opción `escala`.
+    escala_pedida: usize,
     /// Framebuffer que entregó el firmware, para darlo a un programa.
     firmware: Option<Pantalla>,
     /// Un programa tomó la pantalla: la consola guarda el texto en sus celdas
@@ -87,6 +95,9 @@ unsafe impl Send for Estado {}
 impl Estado {
     const VACIO: Estado = Estado {
         pantalla: None,
+        lienzo_firmware: None,
+        pendiente: None,
+        escala_pedida: 1,
         firmware: None,
         cedida: false,
         columnas: 0,
@@ -146,26 +157,16 @@ pub fn iniciar(info: &InfoArranque) {
         return;
     }
 
-    // Escala pedida y, si la pantalla es tan grande que no cabe en el búfer
-    // de celdas, la menor escala mayor que sí cabe.
-    let mut escala: usize = if opciones::opcion_numero("escala") == Some(2) { 2 } else { 1 };
+    let escala_pedida = if opciones::opcion_numero("escala") == Some(2) { 2 } else { 1 };
+    estado.escala_pedida = escala_pedida;
     let ancho = pantalla.ancho as usize;
     let alto = pantalla.alto as usize;
-    let dimensiones = |escala: usize| (ancho / (ANCHO_GLIFO * escala), alto / (ALTO_GLIFO * escala));
-    loop {
-        let (columnas, filas) = dimensiones(escala);
-        if columnas * filas <= MAX_CELDAS || escala >= ESCALA_MAXIMA {
-            break;
-        }
-        escala += 1;
-    }
-    let (columnas, filas) = dimensiones(escala);
-    // Hace falta al menos la barra y una fila de texto.
-    if columnas == 0 || filas <= FILAS_BARRA || columnas * filas > MAX_CELDAS {
+    let Some((escala, columnas, filas)) = geometria(ancho, alto, escala_pedida) else {
         return;
-    }
+    };
 
-    let Some(celdas) = tomar_celdas(columnas * filas) else {
+    // Todo el almacén: otra superficie puede pedir una rejilla más grande.
+    let Some(celdas) = tomar_celdas(MAX_CELDAS) else {
         return;
     };
 
@@ -192,9 +193,72 @@ pub fn iniciar(info: &InfoArranque) {
 
     estado.columnas = columnas;
     estado.filas = filas;
+    estado.lienzo_firmware = Some(lienzo);
     estado.pantalla = Some(consola);
     // La barra empieza limpia, en colores neutros.
     limpiar_barra(&mut estado);
+}
+
+/// Escala, columnas y filas de la rejilla para una pantalla de `ancho` por
+/// `alto` píxeles: la escala pedida y, si la pantalla es tan grande que no cabe
+/// en el búfer de celdas, la menor escala mayor que sí cabe. `None` si no hay
+/// lugar para la barra y una fila de texto.
+fn geometria(ancho: usize, alto: usize, escala_pedida: usize) -> Option<(usize, usize, usize)> {
+    let dimensiones = |escala: usize| (ancho / (ANCHO_GLIFO * escala), alto / (ALTO_GLIFO * escala));
+    let mut escala = escala_pedida.clamp(1, ESCALA_MAXIMA);
+    loop {
+        let (columnas, filas) = dimensiones(escala);
+        if columnas * filas <= MAX_CELDAS || escala >= ESCALA_MAXIMA {
+            break;
+        }
+        escala += 1;
+    }
+    let (columnas, filas) = dimensiones(escala);
+    (columnas != 0 && filas > FILAS_BARRA && columnas * filas <= MAX_CELDAS).then_some((escala, columnas, filas))
+}
+
+/// Si la consola puede escribir en una pantalla de ese tamaño.
+pub fn cabe_texto(ancho: u32, alto: u32) -> bool {
+    geometria(ancho as usize, alto as usize, 1).is_some()
+}
+
+/// Pasa la consola a la superficie pendiente, si hay una.
+fn adoptar(estado: &mut Estado) {
+    let Some(lienzo) = estado.pendiente.take() else {
+        return;
+    };
+    let Some((escala, columnas, filas)) = geometria(lienzo.ancho(), lienzo.alto(), estado.escala_pedida) else {
+        return;
+    };
+    let Some(pantalla) = estado.pantalla.as_mut() else {
+        return;
+    };
+    if pantalla.cambiar_lienzo(lienzo, escala, FILAS_BARRA, filas - FILAS_BARRA).is_ok() {
+        estado.columnas = columnas;
+        estado.filas = filas;
+        if !estado.cedida {
+            limpiar_barra(estado);
+        }
+    }
+}
+
+/// Desde ahora se ve otra superficie (`PantallaCambiar`): la consola y la
+/// pantalla de fallos dibujan en ella. `nueva` es su lienzo, ya mapeado en el
+/// núcleo para siempre; `None` es volver a la que dejó el firmware. `false` si
+/// el núcleo no tiene pantalla.
+pub fn cambiar_superficie(nueva: Option<Lienzo>) -> bool {
+    let mut estado = CONSOLA.lock();
+    let Some(lienzo) = nueva.or(estado.lienzo_firmware) else {
+        return false;
+    };
+    if estado.pantalla.is_none() {
+        return false;
+    }
+    estado.pendiente = Some(lienzo);
+    if !estado.cedida {
+        adoptar(&mut estado);
+    }
+    true
 }
 
 /// Columnas y filas totales de la rejilla (incluida la barra), si hay pantalla.
@@ -237,8 +301,13 @@ pub fn recuperar_pantalla() {
     let era = {
         let mut estado = CONSOLA.lock();
         let era = core::mem::replace(&mut estado.cedida, false);
+        adoptar(&mut estado);
         if let Some(pantalla) = estado.pantalla.as_mut() {
             pantalla.ocultar(false);
+            if era {
+                // También los márgenes que dejó pintados el programa.
+                pantalla.redibujar_todo();
+            }
         }
         if era {
             limpiar_barra(&mut estado);
@@ -328,14 +397,15 @@ fn limpiar_barra(estado: &mut Estado) {
 /// dejó a medias en pantalla puede verse mal, pero el estado de la consola es
 /// de tamaño fijo y se puede seguir usando.
 pub fn modo_panico() {
-    if let Some(guarda) = CONSOLA.try_lock() {
-        drop(guarda);
-        return;
+    if CONSOLA.try_lock().is_none() {
+        // SEGURIDAD: se llama solo desde el pánico, con las demás CPU
+        // detenidas; quien tenía el candado ya no volverá a ejecutarse, y esta
+        // CPU será la única que escriba en la consola desde aquí.
+        unsafe { CONSOLA.forzar_desbloqueo() };
     }
-    // SEGURIDAD: se llama solo desde el pánico, con las demás CPU detenidas;
-    // quien tenía el candado ya no volverá a ejecutarse, y esta CPU será la
-    // única que escriba en la consola desde aquí.
-    unsafe { CONSOLA.forzar_desbloqueo() };
+    // La pantalla de fallos mide la rejilla antes de limpiar: tiene que ser ya
+    // la de la superficie que se está mostrando (D-035).
+    adoptar(&mut CONSOLA.lock());
 }
 
 /// Limpia la pantalla con fondo azul oscuro y texto claro, y deja el cursor
@@ -344,10 +414,14 @@ pub fn limpiar_para_panico() {
     let mut estado = CONSOLA.lock();
     // La pantalla de fallos se dibuja aunque un programa tuviera la pantalla.
     estado.cedida = false;
+    adoptar(&mut estado);
     if let Some(pantalla) = estado.pantalla.as_mut() {
         pantalla.ocultar(false);
         // Colores ANSI estándar: texto blanco brillante sobre fondo azul.
         let _ = pantalla.write_str("\x1b[0;97;44m");
+        // Toda la pantalla, para que no quede nada de lo que se veía antes.
+        let lienzo = *pantalla.lienzo();
+        lienzo.rellenar(0, 0, lienzo.ancho(), lienzo.alto(), Color::AZUL);
         pantalla.limpiar();
     }
     // La pantalla de fallos sale también por el serie aunque el depurador
@@ -439,6 +513,7 @@ pub fn tomar_para_depurador(espera_ns: u64) -> Option<ConsolaDepurador> {
     loop {
         if let Some(mut guarda) = CONSOLA.try_lock() {
             let cedida_antes = core::mem::replace(&mut guarda.cedida, false);
+            adoptar(&mut guarda);
             if cedida_antes && let Some(pantalla) = guarda.pantalla.as_mut() {
                 pantalla.ocultar(false);
             }

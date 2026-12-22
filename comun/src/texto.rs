@@ -464,6 +464,79 @@ impl<'a> Consola<'a> {
         self.fondo = fondo;
     }
 
+    /// Pasa la consola a otro framebuffer (otra resolución, otro formato u otra
+    /// dirección) sin perder lo escrito: conserva las últimas filas que caben
+    /// hasta la del cursor y las columnas que caben. Si no está oculta, pinta
+    /// toda la pantalla nueva con el fondo y redibuja. El búfer de celdas es el
+    /// de siempre y tiene que alcanzar para la rejilla nueva.
+    pub fn cambiar_lienzo(
+        &mut self,
+        lienzo: Lienzo,
+        escala: usize,
+        fila_inicial: usize,
+        filas: usize,
+    ) -> Result<(), ErrorTexto> {
+        if escala == 0 || escala > ESCALA_MAXIMA {
+            return Err(ErrorTexto::EscalaInvalida);
+        }
+        let (columnas, filas_pantalla) = Self::dimensiones(&lienzo, escala);
+        let fin = fila_inicial.checked_add(filas).ok_or(ErrorTexto::RegionInvalida)?;
+        if columnas == 0 || filas == 0 || fin > filas_pantalla {
+            return Err(ErrorTexto::RegionInvalida);
+        }
+        if self.celdas.len() < columnas * filas {
+            return Err(ErrorTexto::BufferCorto);
+        }
+        let desfase = (self.fila + 1).saturating_sub(filas);
+        let quedan = (self.filas - desfase).min(filas);
+        let comunes = self.columnas.min(columnas);
+        // Primero se juntan las celdas que quedan (de arriba abajo: el destino
+        // nunca pasa al origen) y después se abren al ancho nuevo (de abajo
+        // arriba: el destino nunca queda antes del origen).
+        for fila in 0..quedan {
+            for columna in 0..comunes {
+                self.celdas[fila * comunes + columna] = self.celdas[(fila + desfase) * self.columnas + columna];
+            }
+        }
+        let vacia = Celda::vacia(self.frente_predeterminado, self.fondo_predeterminado);
+        for fila in (0..quedan).rev() {
+            for columna in (0..columnas).rev() {
+                let celda = if columna < comunes { self.celdas[fila * comunes + columna] } else { vacia };
+                self.celdas[fila * columnas + columna] = celda;
+            }
+        }
+        for celda in self.celdas[quedan * columnas..filas * columnas].iter_mut() {
+            *celda = vacia;
+        }
+        self.fila = (self.fila - desfase).min(filas - 1);
+        self.columna = self.columna.min(columnas);
+        self.columnas = columnas;
+        self.filas = filas;
+        self.fila_inicial = fila_inicial;
+        self.escala = escala;
+        self.lienzo = lienzo;
+        if !self.oculta {
+            self.redibujar_todo();
+        }
+        Ok(())
+    }
+
+    /// Pinta toda la pantalla (también los márgenes que la rejilla no cubre)
+    /// con el fondo predeterminado y redibuja la región. No hace nada si está
+    /// oculta.
+    pub fn redibujar_todo(&self) {
+        if self.oculta {
+            return;
+        }
+        self.lienzo.rellenar(0, 0, self.lienzo.ancho(), self.lienzo.alto(), self.fondo_predeterminado);
+        for fila in 0..self.filas {
+            for columna in 0..self.columnas {
+                self.dibujar(fila, columna);
+            }
+        }
+        self.lienzo.sincronizar();
+    }
+
     fn origen_y(&self) -> usize {
         self.fila_inicial * ALTO * self.escala
     }

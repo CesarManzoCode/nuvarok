@@ -926,6 +926,9 @@ fn despues_de_restaurar(plan: Box<Plan>, buzon_pagina: DirFisica, suspensiones: 
     crate::aparatos::aspm::reaplicar();
     plan.deposito.liberar();
     fisica::liberar_pagina(buzon_pagina);
+    // El firmware volvió a encender la pantalla en su superficie: la consola
+    // vuelve a ella hasta que el manejador de video ponga otra.
+    crate::consola::cambiar_superficie(None);
     drop(suspensiones);
     terminar_aviso();
     crate::info!("hibernación: todo descongelado; los manejadores deben volver a iniciar sus aparatos");

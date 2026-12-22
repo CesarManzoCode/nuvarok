@@ -1,11 +1,11 @@
 //! Cómo se lanzan los manejadores de aparatos (`disco`, `usb`, `red`,
-//! `sonido`): los que manejan aparatos de un mismo grupo de aislamiento de la
+//! `sonido`, `video`): los que manejan aparatos de un mismo grupo de aislamiento de la
 //! IOMMU corren juntos en un `anfitrion`, que es el único dueño del grupo; los
 //! demás corren como programa propio.
 //!
 //! El reparto sale de la lista del administrador (`anfitrion::planificar`):
 //! cada manejador dice qué aparatos maneja (por clase: AHCI, xHCI, Ethernet
-//! Realtek, HD Audio) y los que comparten algún grupo quedan en el mismo
+//! Realtek, HD Audio, gráfica AMD) y los que comparten algún grupo quedan en el mismo
 //! proceso. Cada sección de pruebas de un manejador pide aquí su canal de
 //! servicio con `tomar`: si el manejador corre en un anfitrión que todavía no
 //! se lanzó, se lanza entonces con todos los de su conjunto (cada sección
@@ -66,6 +66,21 @@ fn direccion(d: u32) -> String {
 fn nombres(plan_de: &[usize]) -> String {
     let n: Vec<&str> = plan_de.iter().map(|&i| MANEJADORES[i].nombre).collect();
     n.join(", ")
+}
+
+/// Agrega lo que el manejador pide además de sus canales: sus recursos y sus
+/// archivos del paquete de arranque.
+fn entregar_lo_suyo(ctx: &Ctx, programas: &[ProgramaInicial], indice: usize, entregas: &mut Vec<Entrega>) -> Result<(), Falla> {
+    let m = &MANEJADORES[indice];
+    for &(tipo, nombre) in m.recursos {
+        let recurso = ctx.raiz()?.derivar(tipo).en("RecursoDerivar")?;
+        entregas.push(Entrega { manija: recurso.en_manija(), papel: papel::RECURSO, indice: tipo as u32, nombre: String::from(nombre) });
+    }
+    for p in programas.iter().filter(|p| (m.archivos)(&p.nombre)) {
+        let manija = p.memoria.manija().duplicar_igual().en("ManijaDuplicar")?;
+        entregas.push(Entrega { manija, papel: papel::PROGRAMA, indice: p.indice, nombre: p.nombre.clone() });
+    }
+    Ok(())
 }
 
 impl Manejadores {
@@ -231,6 +246,7 @@ impl Manejadores {
             }
             None => false,
         };
+        entregar_lo_suyo(ctx, programas, indice, &mut entregas)?;
         // La conexión con el servicio del que es cliente (`usb` de `red`), si la hay.
         let con_servicio = match (m.cliente_de, conectar_servicio()?) {
             (Some(servicio), Some(canal)) => {
@@ -305,6 +321,9 @@ impl Manejadores {
             indice: TipoRecurso::Energia as u32,
             nombre: String::from(nv::energia::NOMBRE_ENTREGA),
         });
+        for &i in &conjunto {
+            entregar_lo_suyo(ctx, programas, i, &mut entregas)?;
+        }
         let inicio = Instante::ahora();
         let archivo = Archivo { nombre: anfitrion::ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
         let lanzado = lanzar(ctx.grupo()?, anfitrion::NOMBRE_PROCESO, &archivo, &[], entregas)
