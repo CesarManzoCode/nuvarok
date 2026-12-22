@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usb
 depende_de: [comun, biblioteca, aparatos, administrador, red, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045]
-errores: [E-009, E-023, E-042, E-043, E-045, E-046]
+errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
     huella: ""
@@ -370,7 +370,7 @@ toma la BOT). Todo asíncrono, una orden a la vez:
   fallido, bloques, tamaño de bloque, vendedor, modelo, revisión, error);
   `ALMACEN_LEER`, `ALMACEN_ESCRIBIR` (READ/WRITE(10), ≤ 32 KiB por pedido) y
   `ALMACEN_VACIAR` (SYNCHRONIZE CACHE; un aparato que lo rechaza como petición
-  ilegal se da por vaciado). El servicio espera el fin de la orden sin dejar de
+  ilegal, o sin dar ninguna causa, se da por vaciado; [E-143](../errores/E-143.md)). El servicio espera el fin de la orden sin dejar de
   atender a los controladores (hasta 45 s). Un error vuelve como `-(Error)` con
   todo el texto de la causa tras la cabecera, y también sale en la consola y en
   el registro como `ERROR`.
@@ -564,9 +564,9 @@ la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
   escribir debe haber reconocido antes el aparato: `inicio` guarda su
   informe en la USB de la que arrancó (declaración [inicio](inicio.md),
   «Informe en la USB») y el ancla decide por los demás ([ancla](ancla.md)).
-- **Almacenamiento masivo sin probar en la máquina real.** Escrito contra la
-  especificación BOT y SCSI; la primera prueba es el guardado del informe de
-  `inicio`. No hay UAS, ni READ CAPACITY(16) (más de 2 TiB), ni varios LUN.
+- **Almacenamiento masivo probado solo con una memoria.** Escrito contra la
+  especificación BOT y SCSI; en la máquina real guardó el informe de `inicio` en
+  la Kingston DataTraveler 2.0 (2026-12-21). No hay UAS, ni READ CAPACITY(16) (más de 2 TiB), ni varios LUN.
 
 ## Pruebas
 Sección «USB (servicio en modo usuario)» de `inicio` (declaración
