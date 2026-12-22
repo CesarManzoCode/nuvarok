@@ -3,9 +3,9 @@ id: archivos
 tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
-depende_de: [comun, biblioteca, fat]
+depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-081]
+errores: [E-081, E-076, E-077]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -47,10 +47,9 @@ las piezas generales ([D-021](../decisiones/D-021.md),
 
 Habla con cada formato de volumen solo por la interfaz
 `comun::archivos::SistemaArchivos` (por número de nodo; ver
-[comun](comun.md)) y no sabe cuál hay debajo. Hoy se saben montar
-[fat](fat.md) (FAT12, FAT16 y FAT32) y el sistema de archivos en memoria
-propio; ext4, Btrfs y NTFS se suman al registro `formatos_del_sistema()` con
-una línea y una dependencia cada uno (ver «Formatos»).
+[comun](comun.md)) y no sabe cuál hay debajo. Se saben montar [fat](fat.md)
+(FAT12, FAT16 y FAT32), [ext4](ext4.md), [btrfs](btrfs.md), [ntfs](ntfs.md) y
+el sistema de archivos en memoria propio (ver «Formatos»).
 
 ## Qué hace y qué promete
 
@@ -107,7 +106,10 @@ encola un paquete de usuario cuando llega; nunca toca el estado.
   desenlace da `Ocupado`.
 
 ### Montajes (`montajes.rs`)
-`MONTAR` toma el punto, el formato (vacío = lo reconoce el servicio con
+`MONTAR` (la respuesta trae en `a` el número de montaje y en el cuerpo un
+`ResultadoMontaje`: si quedó de solo lectura, por qué —el texto completo del
+formato— y los avisos del formato al montar; `Cliente::montar_memoria_explicado`
+lo entrega) toma el punto, el formato (vacío = lo reconoce el servicio con
 `reconocer` de cada formato) y las opciones (solo lectura, sin tiempo de
 acceso, tamaño de bloque, dueño, grupo y permisos de lo que el formato no
 guarda). Orígenes:
@@ -119,6 +121,12 @@ guarda). Orígenes:
   tope) y los permisos de su raíz.
 - **Enlazado**: un directorio del árbol visto en otro punto, opcionalmente de
   solo lectura; comparte volumen y cachés con el original.
+**El mismo volumen no se monta dos veces** (`Ocupado`, con el texto de dónde
+está montado): se reconoce por el mismo aparato (`AparatoBloques::identidad`,
+que da el servicio `disco`) o por el identificador del volumen que da
+`info_volumen` (con formato y tamaño); este se lee montando el aparato de solo
+lectura —sin escribir nada— y solo si hay otro volumen del mismo formato montado.
+Para ver un volumen en otro punto, el montaje enlazado.
 `DESMONTAR` (por punto o por número) exige permiso total; con algo abierto o
 con otro montaje encima o dentro da `Ocupado` con el texto de qué lo ocupa;
 con `DIFERIDO` suelta el montaje del árbol enseguida y lo termina al cerrarse
@@ -259,12 +267,27 @@ memoria y se mapea (`ArchivoMapeado`: el objeto, el tamaño y la clave para
 ### Formatos (`formatos.rs`)
 Un `Formato` tiene un nombre, `reconocer` (lee solo lo mínimo y dice sí o
 no) y `montar` (da un `VolumenMontado`). `formatos_del_sistema()` es el
-registro por omisión (hoy solo `fat`). **Sumar un formato**: agregar su crate
-a las dependencias de `usuario/archivos/Cargo.toml` y una línea
-`formato_de_crate!("ext4", ext4)` en `formatos_del_sistema()`; el crate debe
+registro por omisión: `fat`, `ext4`, `btrfs` y `ntfs`, en ese orden. **Sumar un
+formato**: agregar su crate a las dependencias de `usuario/archivos/Cargo.toml`
+y una entrada `formato_de_crate!` en `formatos_del_sistema()`; el crate debe
 cumplir el contrato de montaje de `comun::archivos` (`reconocer`, `montar`,
-`Volumen::en_aparato`). `Envoltura` guarda el volumen del formato y lo
+`Volumen::en_aparato`). Cada formato registrado dice además cómo montar
+**explicando** (`FalloMontaje { error, motivo }`: ext4 `montar_explicado`, Btrfs
+`montar_explicado`, NTFS `montar_detallado`) y cómo sacar de su volumen la
+`Explicacion` (`motivo_solo_lectura`, `avisos`). La vía es general
+([D-035](../decisiones/D-035.md)): ante un rechazo, el texto del fallo que recibe
+quien montó termina con «motivo: …» (también cuando ningún formato reconoce el
+volumen, cuando varios lo reconocen o cuando el formato nombrado no existe). `Envoltura` guarda el volumen del formato y lo
 devuelve al aparato al desmontar.
+
+### Credencial por operación
+Antes de cada operación que modifica (crear, escribir, truncar, cambiar
+atributos, enlazar, renombrar, borrar) y de preguntar `INFO_VOLUMEN`, el
+servicio llama `SistemaArchivos::poner_credencial` con la credencial de la
+conexión. Lo diferido se lleva al formato con la credencial de **quien
+escribió** (la caché de páginas la guarda con lo sucio: `CachePaginas::escritor`;
+lo escrito por un mapeo, la de la conexión que lo creó), no la de quien dispare
+el vaciado. Así ext4 aplica sus bloques reservados a quien corresponde.
 
 ### Sistema en memoria (`memfs.rs`)
 `MemFs` implementa `SistemaArchivos` completo con todas las capacidades
@@ -312,10 +335,12 @@ servicio consigo mismo.
 - **`PAGINADOR_CERRADA` no llega mientras el servicio retiene su manija del
   objeto**: el mapeo se suelta con `DESMAPEAR` o al cerrarse la conexión que
   lo creó.
-- **Renombrar sobre un destino existente en FAT no es atómico**
-  ([fat](fat.md)): una caída entre los dos pasos deja el destino ausente.
-- **La misma imagen montada dos veces no se detecta**: los dos volúmenes
-  escribirían cada uno por su lado; no se debe hacer.
+- **Un volumen sin identificador (o con uno en ceros) y sin identidad de
+  aparato no se reconoce como ya montado**: dos montajes de él escribirían cada
+  uno por su lado.
+- **El sondeo del doble montaje monta una vez de solo lectura** al formato que
+  ya está montado en otro punto; es lo que cuesta no escribir nada para saber el
+  identificador.
 - **La escritura diferida tiene la granularidad del hilo que vigila (unos
   100 ms)**: el plazo no es exacto al milisegundo.
 - **El servicio no monta ningún disco por su cuenta**: lo hace quien se lo
@@ -379,4 +404,14 @@ arranque (con su canal, el recurso de energía y el grupo raíz) y comprueba:
   `ESCRIBIR`, escritura por el mapeo visible por `LEER`, rechazo de mapear para
   escribir lo abierto solo para leer, y soltado de mapeos al cerrar la
   conexión.
+- **ext4, Btrfs y NTFS**: cada uno del paquete de arranque en un disco en
+  memoria, montado sin nombrar el formato; recorrerlo, escribir 300 KiB, un
+  enlace simbólico y un renombrado sobre un destino existente, desmontar con todo
+  al medio y volver a montar comprobando; la reserva de bloques de ext4 según la
+  credencial (una común se detiene en la reserva con `SinEspacio`; el dueño de la
+  máquina y el usuario reservado la usan); el doble montaje rechazado (la misma
+  imagen y una copia) y permitido como enlazado; los motivos completos (solo
+  lectura por diario externo, el detalle de un ext4 dañado, FAT montada como
+  ext4, Btrfs o NTFS, formato desconocido, disco en ceros); y el renombrar
+  atómico de FAT sobre archivos y directorios vacíos, con sus errores.
 - **Estadísticas** y lista de montajes al final.

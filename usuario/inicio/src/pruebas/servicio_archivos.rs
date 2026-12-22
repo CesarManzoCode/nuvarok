@@ -2,7 +2,7 @@
 //! permisos, caché de páginas y de bloques, escritura diferida, mapeo de
 //! archivos y energía.
 //!
-//! Lanza `ARCHIVOS.ELF` del paquete de arranque con `biblioteca::lanzar` (con
+//! Lanza `archivos.elf` del paquete de arranque con `biblioteca::lanzar` (con
 //! su canal, el recurso de energía y el grupo raíz) y lo ejercita solo por su
 //! canal. Todos los volúmenes son **imágenes en memoria**: las FAT12, FAT16 y
 //! FAT32 del paquete de arranque se copian a objetos de memoria propios y el
@@ -14,6 +14,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use archivos::protocolo::{Configuracion, ErrorServicio, Estadisticas};
 use archivos::{Cliente, OpcionesMontar};
@@ -30,7 +31,7 @@ use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
 /// Nombre del programa en el paquete de arranque.
-const PROGRAMA: &str = "ARCHIVOS.ELF";
+const PROGRAMA: &str = "archivos.elf";
 
 /// Lo que queda vivo de la sección: el servicio corriendo.
 struct Servicio {
@@ -75,6 +76,9 @@ fn copiar_imagen(inicio: &Inicio, nombre: &str) -> Result<Memoria, Falla> {
         .ok_or_else(|| Falla::con_error(format!("{} no vino en el paquete de arranque", nombre), nv::Error::NoEncontrado))?;
     let tamano = origen.tamano().en("MemoriaTamano")?;
     let copia = Memoria::crear(tamano).en("MemoriaCrear(imagen)")?;
+    // Cada copia de una FAT lleva su propio número de serie, como una imagen
+    // nueva: el servicio no monta dos veces el mismo volumen.
+    let serie_en = if nombre.starts_with("fat32") { Some(67u64) } else if nombre.starts_with("fat") { Some(39u64) } else { None };
     let mut buf = vec![0u8; 1 << 20];
     let mut pos = 0u64;
     while pos < tamano {
@@ -83,8 +87,15 @@ fn copiar_imagen(inicio: &Inicio, nombre: &str) -> Result<Memoria, Falla> {
         copia.escribir(pos, &buf[..n]).en("MemoriaEscribir(imagen)")?;
         pos += n as u64;
     }
+    if let Some(desplazamiento) = serie_en {
+        let n = COPIAS.fetch_add(1, Ordering::Relaxed) + 0x5eed_0001;
+        copia.escribir(desplazamiento, &n.to_le_bytes()).en("MemoriaEscribir(serie)")?;
+    }
     Ok(copia)
 }
+
+/// Cuántas imágenes FAT se copiaron (para darles un número de serie distinto).
+static COPIAS: AtomicU32 = AtomicU32::new(0);
 
 /// Si la imagen contiene los bytes dados en algún lugar.
 fn imagen_contiene(imagen: &Memoria, patron: &[u8]) -> Result<bool, Falla> {
@@ -155,6 +166,13 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio) {
     informe.probar_con("Escritura diferida: llega al aparato pasado el plazo, con vaciar y al desmontar", |d| diferida(c, inicio, d));
     informe.probar_con("Datos grandes por memoria compartida", |d| memoria_compartida(c, d));
     informe.probar_con("Mapear un archivo en memoria con las páginas de la caché", |d| mapear(c, d));
+    informe.probar_con("ext4 por el servicio: montar EXT4.IMG, recorrer, escribir, desmontar y volver a montar", |d| formato_ext4(c, inicio, d));
+    informe.probar_con("ext4 por el servicio: la reserva de bloques según la credencial de quien escribe", |d| reserva_ext4(c, inicio, d));
+    informe.probar_con("Btrfs por el servicio: montar una imagen de BTRFS.IMG, recorrer, escribir y volver a montar", |d| formato_btrfs(c, inicio, d));
+    informe.probar_con("NTFS por el servicio: montar NTFS.IMG, recorrer, escribir y volver a montar", |d| formato_ntfs(c, inicio, d));
+    informe.probar_con("El mismo volumen montado dos veces se rechaza (salvo enlazado)", |d| doble_montaje(c, inicio, d));
+    informe.probar_con("Motivos completos: solo lectura por el formato y rechazos de montaje", |d| motivos_de_montaje(c, inicio, d));
+    informe.probar_con("FAT: renombrar sobre un destino existente (atómico)", |d| fat_reemplazo(c, inicio, d));
     informe.probar_con("Estadísticas y montajes al final", |d| final_(c, d));
     // El servicio se termina al acabar la sección: ninguna otra pieza lo usa.
     let _ = s.lanzado.proceso.terminar(0);
@@ -444,7 +462,7 @@ fn desmontar_ocupado(c: &Cliente, detalle: &mut Vec<String>) -> R {
     ))
 }
 
-const IMAGENES: [(&str, &str, &str); 3] = [("FAT12.IMG", "fat12", "/f12"), ("FAT16.IMG", "fat16", "/f16"), ("FAT32.IMG", "fat32", "/f32")];
+const IMAGENES: [(&str, &str, &str); 3] = [("fat12.img", "fat12", "/f12"), ("fat16.img", "fat16", "/f16"), ("fat32.img", "fat32", "/f32")];
 
 fn fat_imagenes(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
     let mut resumen = Vec::new();
@@ -487,7 +505,7 @@ fn fat_imagenes(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
 }
 
 fn fat_propiedad(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
-    let imagen = copiar_imagen(inicio, "FAT12.IMG")?;
+    let imagen = copiar_imagen(inicio, "fat12.img")?;
     ok(c.crear_directorio("/prop", 0o755), "mkdir /prop")?;
     let opciones = OpcionesMontar {
         dueno: 1000,
@@ -518,7 +536,7 @@ fn fat_propiedad(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
 }
 
 fn fat_cambios(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
-    let imagen = copiar_imagen(inicio, "FAT16.IMG")?;
+    let imagen = copiar_imagen(inicio, "fat16.img")?;
     ok(c.crear_directorio("/cam", 0o755), "mkdir /cam")?;
     ok(c.montar_memoria("/cam", &imagen, "", &OpcionesMontar::default()), "montar")?;
     let datos = patron(9, 20_000);
@@ -795,7 +813,7 @@ fn diferencia(antes: &Estadisticas, ahora: &Estadisticas) -> String {
 }
 
 fn cache(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
-    let imagen = copiar_imagen(inicio, "FAT12.IMG")?;
+    let imagen = copiar_imagen(inicio, "fat12.img")?;
     ok(c.crear_directorio("/cch", 0o755), "mkdir /cch")?;
     ok(c.montar_memoria("/cch", &imagen, "", &OpcionesMontar::default()), "montar")?;
     let ruta = "/cch/Documentos con nombre largo/lineas.txt";
@@ -833,7 +851,7 @@ fn cache(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
 }
 
 fn anticipada_y_limite(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
-    let imagen = copiar_imagen(inicio, "FAT32.IMG")?;
+    let imagen = copiar_imagen(inicio, "fat32.img")?;
     ok(c.crear_directorio("/ant", 0o755), "mkdir /ant")?;
     ok(c.montar_memoria("/ant", &imagen, "", &OpcionesMontar::default()), "montar")?;
     let datos = patron(3, 400 * 1024);
@@ -896,7 +914,7 @@ fn anticipada_y_limite(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) 
 }
 
 fn diferida(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
-    let imagen = copiar_imagen(inicio, "FAT12.IMG")?;
+    let imagen = copiar_imagen(inicio, "fat12.img")?;
     ok(c.crear_directorio("/dif", 0o755), "mkdir /dif")?;
     ok(c.montar_memoria("/dif", &imagen, "", &OpcionesMontar::default()), "montar")?;
     let anterior = ok(c.configurar(&Configuracion { plazo_ms: 1200, ..Configuracion::default() }), "configurar el plazo")?;
@@ -1062,4 +1080,355 @@ fn final_(c: &Cliente, detalle: &mut Vec<String>) -> R {
         detalle.push(format!("montaje {}: «{}» {} ({}), padre {}, {} abiertos", m.id, m.punto, m.formato, m.origen, m.padre, m.abiertos));
     }
     Ok(dice("leyó los contadores y los montajes del servicio", format!("{} montajes", montajes.len())))
+}
+
+// ---------------------------------------------------------------------------
+// ext4, Btrfs y NTFS por el servicio
+// ---------------------------------------------------------------------------
+
+const LEEME_EXT4: &[u8] = b"Nuvarok: volumen ext4 de prueba.\n";
+
+fn en_linea(n: usize) -> Vec<u8> {
+    let mut v = Vec::new();
+    for i in 0..n {
+        v.extend_from_slice(format!("en linea {:04}\n", i).as_bytes());
+    }
+    v
+}
+
+/// Copia a un objeto de memoria propio una imagen de `BTRFS.IMG` (un
+/// paquete de imágenes: «NVBTRFS1», cantidad, y por imagen nombre, tamaño y
+/// tramos sin sus bloques en cero).
+fn imagen_btrfs(inicio: &Inicio, nombre: &str) -> Result<Memoria, Falla> {
+    let m = inicio
+        .programa("btrfs.img")
+        .ok_or_else(|| Falla::con_error("btrfs.img no vino en el paquete de arranque", nv::Error::NoEncontrado))?;
+    let total = m.tamano().en("MemoriaTamano")? as usize;
+    let mut d = vec![0u8; total];
+    m.leer(0, &mut d).en("MemoriaLeer(btrfs.img)")?;
+    let mut p = 0usize;
+    let mut toma = |n: usize| -> Result<core::ops::Range<usize>, Falla> {
+        if p + n > d.len() {
+            return Err(Falla::texto(format!("btrfs.img se corta en {}", p)));
+        }
+        p += n;
+        Ok(p - n..p)
+    };
+    let r = toma(8)?;
+    exigir(&d[r] == b"NVBTRFS1", || String::from("btrfs.img no empieza con «NVBTRFS1»"))?;
+    let r = toma(4)?;
+    let cantidad = u32::from_le_bytes(d[r].try_into().unwrap_or([0; 4]));
+    for _ in 0..cantidad {
+        let r = toma(2)?;
+        let ln = u16::from_le_bytes(d[r].try_into().unwrap_or([0; 2])) as usize;
+        let r = toma(ln)?;
+        let este = String::from_utf8_lossy(&d[r]).into_owned();
+        let r = toma(8)?;
+        let tam = u64::from_le_bytes(d[r].try_into().unwrap_or([0; 8]));
+        let r = toma(4)?;
+        let tramos = u32::from_le_bytes(d[r].try_into().unwrap_or([0; 4]));
+        let copia = if este == nombre { Some(Memoria::crear(tam).en("MemoriaCrear(btrfs)")?) } else { None };
+        for _ in 0..tramos {
+            let r = toma(8)?;
+            let pos = u64::from_le_bytes(d[r].try_into().unwrap_or([0; 8]));
+            let r = toma(4)?;
+            let largo = u32::from_le_bytes(d[r].try_into().unwrap_or([0; 4])) as usize;
+            let r = toma(largo)?;
+            if let Some(c) = &copia {
+                c.escribir(pos, &d[r]).en("MemoriaEscribir(btrfs)")?;
+            }
+        }
+        if let Some(c) = copia {
+            return Ok(c);
+        }
+    }
+    Err(Falla::texto(format!("btrfs.img no trae {}", nombre)))
+}
+
+/// Monta, y exige que no haya quedado de solo lectura.
+fn montar_con_escritura(c: &Cliente, punto: &str, imagen: &Memoria, opciones: &OpcionesMontar, que: &str) -> Result<u32, Falla> {
+    let m = ok(c.montar_memoria_explicado(punto, imagen, "", opciones), que)?;
+    exigir(!m.resultado.solo_lectura, || format!("{}: quedó de solo lectura: {}", que, m.resultado.motivo_solo_lectura))?;
+    Ok(m.id)
+}
+
+fn escribir_y_comprobar(c: &Cliente, punto: &str, detalle: &mut Vec<String>) -> Result<Vec<u8>, Falla> {
+    let datos = patron(21, 300 * 1024);
+    ok(c.crear_directorio(&format!("{}/nuevo", punto), 0o755), "mkdir nuevo")?;
+    ok(c.escribir_archivo(&format!("{}/nuevo/datos.bin", punto), &datos, 0o644), "crear datos.bin")?;
+    ok(c.escribir_archivo(&format!("{}/nuevo/chico.txt", punto), b"chico", 0o644), "crear chico.txt")?;
+    ok(c.crear_simbolico(&format!("{}/nuevo/enlace", punto), "chico.txt"), "enlace simbólico")?;
+    // Renombrar sobre un destino que existe.
+    ok(c.escribir_archivo(&format!("{}/nuevo/temp", punto), b"reemplazo", 0o644), "crear temp")?;
+    ok(c.renombrar(&format!("{}/nuevo/temp", punto), &format!("{}/nuevo/chico.txt", punto)), "renombrar sobre un existente")?;
+    exigir(ok(c.leer_todo(&format!("{}/nuevo/chico.txt", punto)), "leer chico.txt")? == b"reemplazo", || {
+        String::from("renombrar sobre un destino existente no dejó el contenido del origen")
+    })?;
+    niega(c.leer_todo(&format!("{}/nuevo/temp", punto)), ErrorArchivos::NoExiste, "el origen del renombrado ya no está")?;
+    let leido = ok(c.leer_todo(&format!("{}/nuevo/datos.bin", punto)), "leer datos.bin")?;
+    exigir(leido == datos, || String::from("datos.bin no se lee igual a lo escrito"))?;
+    detalle.push(format!("{}: escribió 300 KiB, un enlace simbólico y un renombrado sobre un existente", punto));
+    Ok(datos)
+}
+
+fn verificar_tras_remontar(c: &Cliente, punto: &str, datos: &[u8]) -> Result<(), Falla> {
+    let leido = ok(c.leer_todo(&format!("{}/nuevo/datos.bin", punto)), "leer datos.bin tras remontar")?;
+    exigir(leido == datos, || format!("{}: datos.bin tras remontar no coincide ({} bytes)", punto, leido.len()))?;
+    exigir(ok(c.leer_todo(&format!("{}/nuevo/chico.txt", punto)), "chico.txt")? == b"reemplazo", || {
+        format!("{}: chico.txt tras remontar no es lo escrito", punto)
+    })?;
+    exigir(ok(c.leer_enlace(&format!("{}/nuevo/enlace", punto)), "leer el enlace")? == b"chico.txt", || {
+        format!("{}: el enlace simbólico no sobrevivió", punto)
+    })?;
+    Ok(())
+}
+
+fn formato_ext4(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
+    let imagen = copiar_imagen(inicio, "ext4.img")?;
+    ok(c.crear_directorio("/ex", 0o755), "mkdir /ex")?;
+    let id = montar_con_escritura(c, "/ex", &imagen, &OpcionesMontar::default(), "montar EXT4.IMG")?;
+    let info = ok(c.info_volumen("/ex"), "info del volumen")?;
+    detalle.push(format!("montaje {}: {} de {} bloques de {} bytes, {} libres", id, info.formato, info.bloques_totales, info.tamano_bloque, info.bloques_libres));
+    exigir(info.formato == "ext4", || format!("el formato dice «{}»", info.formato))?;
+    exigir(ok(c.leer_todo("/ex/leeme.txt"), "leer leeme.txt")? == LEEME_EXT4, || String::from("leeme.txt dice otra cosa"))?;
+    exigir(ok(c.leer_todo("/ex/lineas.txt"), "leer lineas.txt")? == lineas(), || String::from("lineas.txt no coincide"))?;
+    let docs = sin_puntos(ok(c.directorio("/ex/docs"), "directorio docs")?);
+    exigir(docs.len() == 200, || format!("docs lista {} entradas y tenía 200", docs.len()))?;
+    exigir(ok(c.leer_enlace("/ex/corto"), "leer el enlace corto")? == b"leeme.txt", || String::from("el enlace «corto» dice otra cosa"))?;
+    let a = ok(c.atributos("/ex/leeme.txt"), "atributos de leeme.txt")?;
+    let d = ok(c.atributos("/ex/duro.txt"), "atributos de duro.txt")?;
+    exigir(a.nodo == d.nodo && a.enlaces == 2, || format!("leeme.txt {:?} y duro.txt {:?} no son dos nombres del mismo nodo", a, d))?;
+    let datos = escribir_y_comprobar(c, "/ex", detalle)?;
+    let marca = &datos[..64];
+    exigir(!imagen_contiene(&imagen, marca)?, || String::from("lo escrito llegó al medio antes de desmontar"))?;
+    ok(c.desmontar("/ex", false), "desmontar /ex")?;
+    exigir(imagen_contiene(&imagen, marca)?, || String::from("tras desmontar, lo escrito no está en el medio"))?;
+    montar_con_escritura(c, "/ex", &imagen, &OpcionesMontar::default(), "montar de nuevo")?;
+    verificar_tras_remontar(c, "/ex", &datos)?;
+    exigir(ok(c.leer_todo("/ex/leeme.txt"), "leeme.txt")? == LEEME_EXT4, || String::from("lo que había antes se perdió"))?;
+    ok(c.desmontar("/ex", false), "desmontar /ex")?;
+    Ok(dice("montó EXT4.IMG sin saber que era ext4, la recorrió, escribió, desmontó y volvió a montar", "bien; todo estaba en el medio"))
+}
+
+fn reserva_ext4(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
+    // EXT4.IMG reserva bloques para el usuario 3000 y el grupo 4000 y para el
+    // dueño de la máquina; una credencial común no los puede usar.
+    let imagen = copiar_imagen(inicio, "ext4.img")?;
+    ok(c.crear_directorio("/res", 0o755), "mkdir /res")?;
+    montar_con_escritura(c, "/res", &imagen, &OpcionesMontar::default(), "montar EXT4.IMG")?;
+    ok(c.crear_directorio("/res/p", 0o777), "mkdir /res/p")?;
+    let info0 = ok(c.info_volumen("/res"), "info como dueño")?;
+    let reservados = info0.bloques_libres - info0.bloques_disponibles;
+    exigir(info0.bloques_disponibles == info0.bloques_libres, || String::from("el dueño de la máquina no ve todo como disponible"))?;
+    let comun = ok(c.crear_conexion(&usuario(1000), 0), "conexión de 1000")?;
+    let info1 = ok(comun.info_volumen("/res"), "info como común")?;
+    let reservados = info1.bloques_libres - info1.bloques_disponibles;
+    detalle.push(format!("{} bloques libres, {} reservados", info1.bloques_libres, reservados));
+    exigir(reservados > 100, || format!("el volumen reserva {} bloques", reservados))?;
+    // Una credencial común llena hasta la reserva y no más.
+    let f = ok(comun.crear("/res/p/comun.bin", 0o644), "crear como común")?;
+    let trozo = patron(5, 64 * 1024);
+    let mut fallo = None;
+    for _ in 0..400 {
+        ok(f.escribir(&trozo), "escribir como común")?;
+        if let Err(e) = f.vaciar() {
+            fallo = Some(e);
+            break;
+        }
+    }
+    let Some(e) = fallo else { return Err(Falla::texto("la credencial común llenó el volumen entero sin tocar la reserva")) };
+    exigir(e.es(ErrorArchivos::SinEspacio), || format!("se esperaba SinEspacio y llegó «{}»", e))?;
+    detalle.push(format!("la credencial común se detuvo con: {}", e));
+    let info2 = ok(c.info_volumen("/res"), "info tras llenar")?;
+    exigir(info2.bloques_libres >= reservados, || format!("quedan {} libres y hay {} reservados", info2.bloques_libres, reservados))?;
+    exigir(info2.bloques_libres < reservados + 64, || format!("se paró lejos de la reserva: {} libres", info2.bloques_libres))?;
+    // Lo que no cupo se descarta.
+    ok(f.truncar(0), "truncar lo que no cupo")?;
+    drop(f);
+    // El dueño de la máquina sí puede usar la reserva.
+    let antes = info2.bloques_libres;
+    let g = ok(c.crear("/res/p/dueno.bin", 0o644), "crear como dueño")?;
+    ok(g.escribir(&patron(6, 256 * 1024)), "escribir como dueño")?;
+    ok(g.vaciar(), "vaciar lo del dueño en la reserva")?;
+    let info3 = ok(c.info_volumen("/res"), "info tras escribir en la reserva")?;
+    exigir(info3.bloques_libres < antes && info3.bloques_libres < reservados, || {
+        format!("el dueño no gastó la reserva: {} libres antes, {} después, {} reservados", antes, info3.bloques_libres, reservados)
+    })?;
+    // El usuario reservado (3000) también.
+    let ru = ok(c.crear_conexion(&usuario(3000), 0), "conexión de 3000")?;
+    let h = ok(ru.crear("/res/p/reservado.bin", 0o644), "crear como 3000")?;
+    ok(h.escribir(&patron(7, 64 * 1024)), "escribir como 3000")?;
+    ok(h.vaciar(), "vaciar lo de 3000")?;
+    drop((g, h));
+    ok(c.desmontar("/res", false), "desmontar /res")?;
+    Ok(dice(
+        "una credencial común se detuvo en la reserva de ext4; el dueño de la máquina y el usuario reservado la usaron",
+        format!("{} bloques reservados", reservados),
+    ))
+}
+
+fn formato_btrfs(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
+    let imagen = imagen_btrfs(inicio, "zstd.img")?;
+    ok(c.crear_directorio("/bt", 0o755), "mkdir /bt")?;
+    let opciones = OpcionesMontar { tamano_bloque: 4096, ..OpcionesMontar::default() };
+    let id = montar_con_escritura(c, "/bt", &imagen, &opciones, "montar una imagen Btrfs")?;
+    let info = ok(c.info_volumen("/bt"), "info del volumen")?;
+    detalle.push(format!("montaje {}: {} de {} bloques de {} bytes", id, info.formato, info.bloques_totales, info.tamano_bloque));
+    exigir(info.formato == "btrfs", || format!("el formato dice «{}»", info.formato))?;
+    let mut comprimible = Vec::new();
+    for i in 0..50_000 {
+        comprimible.extend_from_slice(format!("linea comprimible {:07}\n", i).as_bytes());
+    }
+    exigir(ok(c.leer_todo("/bt/comprimible.txt"), "leer comprimible.txt")? == comprimible, || String::from("comprimible.txt no coincide"))?;
+    exigir(ok(c.leer_todo("/bt/chico.txt"), "leer chico.txt")? == b"chico\n", || String::from("chico.txt dice otra cosa"))?;
+    exigir(ok(c.leer_todo("/bt/inline.txt"), "leer inline.txt")? == en_linea(200)[..2000], || String::from("inline.txt no coincide"))?;
+    let datos = escribir_y_comprobar(c, "/bt", detalle)?;
+    ok(c.desmontar("/bt", false), "desmontar /bt")?;
+    montar_con_escritura(c, "/bt", &imagen, &opciones, "montar de nuevo")?;
+    verificar_tras_remontar(c, "/bt", &datos)?;
+    exigir(ok(c.leer_todo("/bt/comprimible.txt"), "comprimible.txt")? == comprimible, || String::from("lo que había antes se perdió"))?;
+    ok(c.desmontar("/bt", false), "desmontar /bt")?;
+    Ok(dice("montó una imagen Btrfs comprimida con zstd, la recorrió, escribió, desmontó y volvió a montar", "bien"))
+}
+
+fn formato_ntfs(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
+    let imagen = copiar_imagen(inicio, "ntfs.img")?;
+    ok(c.crear_directorio("/nt", 0o755), "mkdir /nt")?;
+    let id = montar_con_escritura(c, "/nt", &imagen, &OpcionesMontar::default(), "montar NTFS.IMG")?;
+    let info = ok(c.info_volumen("/nt"), "info del volumen")?;
+    detalle.push(format!("montaje {}: {} de {} bloques de {} bytes", id, info.formato, info.bloques_totales, info.tamano_bloque));
+    exigir(info.formato == "ntfs", || format!("el formato dice «{}»", info.formato))?;
+    exigir(ok(c.leer_todo("/nt/LEEME.TXT"), "leer LEEME.TXT")? == b"Nuvarok: volumen NTFS de prueba.\n", || String::from("LEEME.TXT dice otra cosa"))?;
+    exigir(ok(c.leer_todo("/nt/Documentos con nombre largo/lineas.txt"), "leer lineas.txt")? == lineas(), || String::from("lineas.txt no coincide"))?;
+    let a = ok(c.atributos("/nt/LEEME.TXT"), "atributos")?;
+    exigir(a.dueno == 0 && a.grupo == 0, || format!("la propiedad de NTFS debía venir de las opciones: {:?}", a))?;
+    let datos = escribir_y_comprobar(c, "/nt", detalle)?;
+    ok(c.desmontar("/nt", false), "desmontar /nt")?;
+    montar_con_escritura(c, "/nt", &imagen, &OpcionesMontar::default(), "montar de nuevo")?;
+    verificar_tras_remontar(c, "/nt", &datos)?;
+    exigir(ok(c.leer_todo("/nt/LEEME.TXT"), "LEEME.TXT")? == b"Nuvarok: volumen NTFS de prueba.\n", || String::from("lo que había antes se perdió"))?;
+    ok(c.desmontar("/nt", false), "desmontar /nt")?;
+    Ok(dice("montó NTFS.IMG, la recorrió, escribió, desmontó y volvió a montar", "bien"))
+}
+
+fn doble_montaje(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
+    let imagen = copiar_imagen(inicio, "ext4.img")?;
+    ok(c.crear_directorio("/dm", 0o755), "mkdir /dm")?;
+    ok(c.crear_directorio("/dm2", 0o755), "mkdir /dm2")?;
+    montar_con_escritura(c, "/dm", &imagen, &OpcionesMontar::default(), "montar")?;
+    // La misma imagen otra vez, y una copia con el mismo identificador.
+    let copia = copiar_imagen(inicio, "ext4.img")?;
+    for (que, img) in [("la misma imagen", &imagen), ("una copia con el mismo identificador", &copia)] {
+        let e = match c.montar_memoria("/dm2", img, "", &OpcionesMontar::default()) {
+            Err(e) => e,
+            Ok(_) => return Err(Falla::texto(format!("montó dos veces el mismo volumen ({})", que))),
+        };
+        detalle.push(format!("{}: {}", que, e));
+        exigir(e.es(ErrorArchivos::Ocupado), || format!("{}: se esperaba Ocupado y llegó «{}»", que, e))?;
+        let texto = format!("{}", e);
+        exigir(texto.contains("ya está montado") && texto.contains("/dm"), || format!("el texto no dice dónde está montado: {}", texto))?;
+    }
+    // Lo rechazado no dejó nada montado ni tocó el volumen montado.
+    exigir(!ok(c.montajes(), "montajes")?.iter().any(|m| m.punto == "/dm2"), || String::from("quedó un montaje de lo rechazado"))?;
+    exigir(ok(c.leer_todo("/dm/leeme.txt"), "leer")? == LEEME_EXT4, || String::from("el volumen montado cambió"))?;
+    // Como montaje enlazado sí.
+    ok(c.montar_enlazado("/dm2", "/dm", false), "montar enlazado")?;
+    exigir(ok(c.leer_todo("/dm2/leeme.txt"), "leer por el enlazado")? == LEEME_EXT4, || String::from("el enlazado no muestra el volumen"))?;
+    ok(c.desmontar("/dm2", false), "desmontar el enlazado")?;
+    // Desmontado el primero, la imagen se vuelve a montar.
+    ok(c.desmontar("/dm", false), "desmontar")?;
+    montar_con_escritura(c, "/dm2", &imagen, &OpcionesMontar::default(), "montar tras desmontar")?;
+    ok(c.desmontar("/dm2", false), "desmontar")?;
+    Ok(dice("rechazó montar dos veces un volumen (la misma imagen y una copia) con Ocupado y dónde está", "bien; enlazado sí"))
+}
+
+fn motivos_de_montaje(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
+    // Solo lectura por el formato: el diario de ext4 está en otro aparato.
+    let x = copiar_imagen(inicio, "ext4x.img")?;
+    ok(c.crear_directorio("/mx", 0o755), "mkdir /mx")?;
+    let m = ok(c.montar_memoria_explicado("/mx", &x, "", &OpcionesMontar::default()), "montar EXT4X.IMG")?;
+    detalle.push(format!("motivo: {}", m.resultado.motivo_solo_lectura));
+    exigir(m.resultado.solo_lectura && m.resultado.motivo_solo_lectura.contains("diario"), || {
+        format!("se esperaba solo lectura por el diario y llegó {:?}", m.resultado)
+    })?;
+    niega(c.crear("/mx/nuevo", 0o644).map(|_| ()), ErrorArchivos::SoloLectura, "crear en el de solo lectura")?;
+    ok(c.desmontar("/mx", false), "desmontar /mx")?;
+    // Solo lectura pedida: no hay nada que explicar.
+    let e4 = copiar_imagen(inicio, "ext4.img")?;
+    let m = ok(c.montar_memoria_explicado("/mx", &e4, "", &OpcionesMontar::solo_lectura()), "montar pidiendo solo lectura")?;
+    exigir(m.resultado.solo_lectura && m.resultado.motivo_solo_lectura.is_empty(), || format!("{:?}", m.resultado))?;
+    ok(c.desmontar("/mx", false), "desmontar /mx")?;
+    // Rechazos con el detalle del formato.
+    let danada = copiar_imagen(inicio, "ext4.img")?;
+    danada.escribir(1024 + 0x38, &[0, 0]).en("MemoriaEscribir")?;
+    let e = match c.montar_memoria("/mx", &danada, "ext4", &OpcionesMontar::default()) {
+        Err(e) => e,
+        Ok(_) => return Err(Falla::texto("montó un ext4 con la firma del superbloque destruida")),
+    };
+    let t = format!("{}", e);
+    detalle.push(format!("ext4 dañado: {}", t));
+    exigir(e.es(ErrorArchivos::Corrupto { texto: "", numero: 0 }) || t.contains("motivo:"), || format!("sin el detalle del formato: {}", t))?;
+    exigir(t.contains("firma del superbloque"), || format!("no dice qué estructura falló: {}", t))?;
+    let fat = copiar_imagen(inicio, "fat12.img")?;
+    for formato in ["ext4", "btrfs", "ntfs"] {
+        let e = match c.montar_memoria("/mx", &fat, formato, &OpcionesMontar::default()) {
+            Err(e) => e,
+            Ok(_) => return Err(Falla::texto(format!("montó una FAT como {}", formato))),
+        };
+        let t = format!("{}", e);
+        detalle.push(format!("FAT como {}: {}", formato, t));
+        exigir(t.contains("motivo:"), || format!("{}: el rechazo no trae el motivo del formato: {}", formato, t))?;
+    }
+    let e = match c.montar_memoria("/mx", &fat, "xfs", &OpcionesMontar::default()) {
+        Err(e) => e,
+        Ok(_) => return Err(Falla::texto("montó con un formato desconocido")),
+    };
+    exigir(e.es(ErrorArchivos::NoSoportado) && format!("{}", e).contains("ext4"), || format!("formato desconocido: {}", e))?;
+    let ceros = Memoria::crear(1 << 20).en("MemoriaCrear")?;
+    let e = match c.montar_memoria("/mx", &ceros, "", &OpcionesMontar::default()) {
+        Err(e) => e,
+        Ok(_) => return Err(Falla::texto("montó un disco en ceros")),
+    };
+    exigir(e.es(ErrorArchivos::NoSoportado) && format!("{}", e).contains("ningún formato"), || format!("disco en ceros: {}", e))?;
+    Ok(dice("el motivo de solo lectura y los rechazos de ext4, FAT, Btrfs y NTFS llegaron completos a quien montó", "bien"))
+}
+
+fn fat_reemplazo(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
+    let imagen = copiar_imagen(inicio, "fat16.img")?;
+    ok(c.crear_directorio("/rep", 0o755), "mkdir /rep")?;
+    montar_con_escritura(c, "/rep", &imagen, &OpcionesMontar::default(), "montar FAT16")?;
+    ok(c.crear_directorio("/rep/otra", 0o755), "mkdir otra")?;
+    // Mismo directorio y entre directorios, con nombres largos y cortos.
+    let casos = [("/rep/origen.tmp", "/rep/LEEME.TXT"), ("/rep/Un nombre largo de origen.tmp", "/rep/Documentos con nombre largo/lineas.txt"), ("/rep/otra/x.dat", "/rep/VACIO.DAT")];
+    for (i, (origen, destino)) in casos.iter().enumerate() {
+        let datos = patron(30 + i as u8, 5000 + i * 3000);
+        ok(c.escribir_archivo(origen, &datos, 0o644), "crear el origen")?;
+        ok(c.renombrar(origen, destino), "renombrar sobre un existente")?;
+        exigir(ok(c.leer_todo(destino), "leer el destino")? == datos, || format!("{}: el destino no tiene los datos del origen", destino))?;
+        niega(c.leer_todo(origen), ErrorArchivos::NoExiste, "el origen ya no está")?;
+        // Ni dos entradas con lo mismo ni ninguna: el directorio lista el destino una sola vez.
+        let (dir, nombre) = destino.rsplit_once('/').unwrap_or(("/", destino));
+        let veces = nombres(&ok(c.directorio(dir), "directorio")?).iter().filter(|n| n.eq_ignore_ascii_case(nombre)).count();
+        exigir(veces == 1, || format!("{} aparece {} veces en {}", nombre, veces, dir))?;
+        detalle.push(format!("{} sobre {}", origen, destino));
+    }
+    // Directorio sobre directorio vacío; y los errores de tipos.
+    ok(c.crear_directorio("/rep/vacio-a", 0o755), "mkdir vacio-a")?;
+    ok(c.crear_directorio("/rep/vacio-b", 0o755), "mkdir vacio-b")?;
+    ok(c.escribir_archivo("/rep/vacio-a/hijo.txt", b"hijo", 0o644), "crear hijo")?;
+    ok(c.renombrar("/rep/vacio-a", "/rep/vacio-b"), "directorio sobre directorio vacío")?;
+    exigir(ok(c.leer_todo("/rep/vacio-b/hijo.txt"), "hijo")? == b"hijo", || String::from("el directorio movido perdió su contenido"))?;
+    ok(c.crear_directorio("/rep/lleno", 0o755), "mkdir lleno")?;
+    ok(c.escribir_archivo("/rep/lleno/algo", b"x", 0o644), "crear algo")?;
+    niega(c.renombrar("/rep/vacio-b", "/rep/lleno"), ErrorArchivos::DirectorioNoVacio, "directorio sobre uno con entradas")?;
+    ok(c.escribir_archivo("/rep/f.txt", b"f", 0o644), "crear f.txt")?;
+    niega(c.renombrar("/rep/f.txt", "/rep/lleno"), ErrorArchivos::EsDirectorio, "archivo sobre directorio")?;
+    niega(c.renombrar("/rep/vacio-b", "/rep/f.txt"), ErrorArchivos::NoEsDirectorio, "directorio sobre archivo")?;
+    // Todo llega al medio y se ve al volver a montar.
+    ok(c.desmontar("/rep", false), "desmontar")?;
+    montar_con_escritura(c, "/rep", &imagen, &OpcionesMontar::default(), "montar de nuevo")?;
+    exigir(ok(c.leer_todo("/rep/vacio-b/hijo.txt"), "hijo")? == b"hijo", || String::from("tras remontar el directorio movido no está"))?;
+    exigir(ok(c.leer_todo("/rep/VACIO.DAT"), "VACIO.DAT")? == patron(32, 11000), || String::from("tras remontar VACIO.DAT no tiene lo reemplazado"))?;
+    ok(c.desmontar("/rep", false), "desmontar")?;
+    Ok(dice("renombró sobre destinos existentes (archivos y directorios vacíos) sin dejar dos entradas ni ninguna", "bien"))
 }

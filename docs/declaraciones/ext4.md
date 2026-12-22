@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ext4
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-039, D-045]
-errores: []
+errores: [E-076]
 zonas_protegidas:
   - ruta: usuario/ext4/src/diario.rs#reproducir_diario
     huella: ""
@@ -60,10 +60,15 @@ memoria.
 - `Volumen::desmontar(self) -> (B, Result<(), ErrorArchivos>)` (deja el
   volumen limpio y devuelve el aparato aunque falle), `desmontar_con_diario`
   (devuelve también el aparato del diario, si había) y `Volumen::en_aparato`.
-- `poner_credencial(Option<Credencial>)` y `bloques_reservados()`: quién pide
-  las operaciones, para los bloques reservados (ver «Escritura y orden»). Lo
-  llama quien monta el volumen, como `poner_hora`; sin credencial, la reserva
-  se respeta.
+- `poner_credencial(Option<Credencial>)` (método de `SistemaArchivos`, ya no uno
+  propio; ver [comun](comun.md)) y `bloques_reservados()`: quién pide las
+  operaciones, para los bloques reservados (ver «Escritura y orden»). Lo llama el
+  servicio [archivos](archivos.md) antes de cada operación que modifica y al
+  llevar lo diferido; sin credencial, la reserva se respeta.
+- `montar_explicado(aparato, opciones) -> Result<Volumen<B>, FalloMontaje>`:
+  como `montar`, y si no puede da también el motivo completo (`FalloMontaje {
+  error, motivo }`: el detalle del daño o la característica que no sabe leer;
+  el servicio lo entrega a quien montó, D-035).
 - `solo_lectura()`, `motivo_solo_lectura()` (por qué un volumen que se pidió
   con escritura montó de solo lectura), `avisos()` (lo que hizo al montar:
   transacciones reproducidas, huérfanos recogidos…) y `detalle_dano()` (el

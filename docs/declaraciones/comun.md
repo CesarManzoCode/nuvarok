@@ -5,7 +5,7 @@ capa: base
 codigo: comun/
 depende_de: []
 decisiones: [D-011, D-029, D-030, D-031, D-035]
-errores: []
+errores: [E-076]
 zonas_protegidas:
   - ruta: comun/src/fuente.rs#glifos
     huella: ""
@@ -111,7 +111,11 @@ llamadas al núcleo. El contrato completo está en el comentario del módulo
   `propiedad_de_nodo_nuevo` (herencia de grupo) y `comprobar_nombre`.
 - Rasgo `SistemaArchivos` (se usa como `dyn`): por número de nodo y nombres de
   una componente; raíz, capacidades, información del volumen, `poner_hora`
-  (el formato no tiene reloj), `vaciar` (barrera), `buscar` (atiende `.` y
+  (el formato no tiene reloj), `poner_credencial` (método con implementación
+  vacía por omisión: quién pide las operaciones que siguen, para lo que depende
+  de quién opera, como la reserva de ext4; el formato no comprueba permisos con
+  ella; el árbol de nombres la llama antes de cada operación que modifica y de
+  llevar lo diferido, con la credencial de quien escribió), `vaciar` (barrera), `buscar` (atiende `.` y
   `..`), `atributos`, `cambiar_atributos`, `leer`, `escribir`, `truncar`,
   `crear` (con `NodoNuevo`), `crear_simbolico`, `leer_simbolico`, `enlazar`,
   `desenlazar` y `quitar_directorio` (devuelven `Desenlace`: el nodo sin

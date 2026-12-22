@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/fat
 depende_de: [comun]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: []
+errores: [E-076]
 zonas_protegidas:
   - ruta: usuario/fat/src/volumen.rs#Geometria::leer
     huella: ""
@@ -155,11 +155,27 @@ pero dice si la sincronización falló y devuelve el aparato en los dos casos),
   `EsDirectorio`, `DirectorioNoVacio`), el mismo nombre del mismo nodo no hace
   nada, un cambio solo de mayúsculas se hace en su lugar, y un directorio
   dentro de sí o de un descendiente es `ArgumentoInvalido`. Todo lo que puede
-  fallar se comprueba antes de tocar nada. El reemplazo **no es atómico**
-  (`RENOMBRAR_ATOMICO` falta): se borra el destino y después se renombra el
-  origen; una caída entre los dos pasos deja el origen en su lugar y el
-  destino ausente, nunca un nombre con clústeres libres ni dos nombres para
-  lo mismo.
+  fallar se comprueba antes de tocar nada. El reemplazo es **atómico**
+  (`RENOMBRAR_ATOMICO`, `Fat::reemplazar`): la entrada del destino pasa a tener
+  los datos del origen (conserva sus ranuras y el nombre con que estaba) y la
+  del origen desaparece. Si las dos entradas cortas están en el mismo sector
+  (lo normal al renombrar dentro de un directorio) los dos cambios son **una
+  sola escritura de sector**. Si no, se hace en pasos con una barrera
+  (`vaciar`) entre ellos y dos marcas en el byte 12 de las entradas (`0x80` en
+  el origen, `0x40` en el destino; DOS y Windows solo ponen ahí los bits de
+  minúsculas `0x08` y `0x10`) que dicen en qué paso quedó una caída. Al montar
+  con escritura, `Fat::abrir_escritura` recorre el volumen, busca las marcas y
+  termina el reemplazo (el destino ya tenía los datos del origen) o lo
+  deshace (no los tenía), así que nadie ve dos entradas ni ninguna. Solo se
+  recorre si el volumen no se cerró sin problemas: FAT16 y FAT32 llevan el bit
+  «cerrado sin problemas» de la entrada 1 de la FAT (bit 15 y bit 27), que se
+  baja al montar con escritura y se sube en `Fat::cerrar` (desmontar); FAT12 no
+  lo tiene y se recorre siempre (son pocos clústeres). Lo único que una caída
+  entre los pasos deja es el espacio del destino viejo sin liberar (clústeres
+  sin dueño, que `comprobar` cuenta). Las ranuras de nombre largo del origen se
+  borran después del cambio: sueltas no se leen como nada. `Volumen::avisos()`
+  dice cuántos reemplazos recuperó al montar y `motivo_solo_lectura()` por qué
+  un volumen pedido con escritura quedó de solo lectura.
 - Los errores de `ErrorFat` pasan a `ErrorArchivos` sin perder detalle: el
   fallo del aparato viaja como `Bloques(…)`, el formato inválido como
   `Corrupto { texto, numero: 0 }` y la cadena rota con su clúster como
@@ -198,10 +214,8 @@ clústeres que tomó se devuelven y el archivo queda como estaba.
   montajes que va encima y usa el volumen por `comun::archivos`.
 - No guarda dueños, permisos, enlaces duros ni simbólicos, aparatos,
   tuberías ni enchufes, ni conserva nodos borrados mientras siguen abiertos
-  (el árbol de nombres decide con las capacidades); no hace atómico el
-  reemplazo al renombrar.
-- No lleva fechas de acceso al leer, no marca el volumen como «sucio» en la
-  FAT, no interpreta el atributo de solo lectura de una entrada (lo guarda y
+  (el árbol de nombres decide con las capacidades).
+- No lleva fechas de acceso al leer, no interpreta el atributo de solo lectura de una entrada (lo guarda y
   lo devuelve) y no encoge directorios al borrar.
 - No toca ningún disco por su cuenta: la sección `fat` de `inicio` solo usa
   `DiscoMemoria`, y la sección `disco` monta la partición EFI con
