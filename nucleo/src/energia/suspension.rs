@@ -36,6 +36,7 @@
 //! algo falla después de despertar, el sistema ya no es coherente: es un
 //! fallo del núcleo y se muestra completo (D-035).
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
@@ -50,7 +51,9 @@ use crate::cpu::fpu::AreaVectorial;
 use crate::cpu::percpu::{self, DatosCpu, MascaraCpus};
 use crate::cpu::registros::{self, cr4, msr};
 use crate::cpu::{apic, caracteristicas, trampolin};
+use crate::memoria::respaldo;
 use crate::sinc::{Candado, Una};
+use crate::tareas::Proceso;
 use crate::tareas::espera::{ColaEspera, Interrumpible};
 
 /// Estado de reposo de ACPI que se implementa.
@@ -59,6 +62,8 @@ const ESTADO_S3: u8 = 3;
 const ESTADO_S4: u8 = 4;
 /// Plazo para que las demás CPU se estacionen.
 const ESPERA_ESTACIONAR_NS: u64 = 5_000_000_000;
+/// Plazo para que vuelva de su respaldo la memoria de los que siguen corriendo.
+const PLAZO_TRAER_NS: i64 = 10_000_000_000;
 /// Si tras escribir SLP_EN la CPU sigue despierta este tiempo, no durmió.
 const ESPERA_ENTRADA_NS: u64 = 3_000_000_000;
 /// Arranque de una secundaria al despertar (los mismos tiempos que `cpu::smp`).
@@ -751,13 +756,36 @@ pub fn disponible() -> bool {
         && registros_acpi::listos()
 }
 
-/// Suelta `EN_CURSO` al salir, pase lo que pase.
+/// Suelta `EN_CURSO` al salir, pase lo que pase, y con él termina la pausa
+/// del respaldo de la memoria.
 struct EnCurso;
 
 impl Drop for EnCurso {
     fn drop(&mut self) {
+        respaldo::reanudar();
         EN_CURSO.store(false, Ordering::Release);
     }
+}
+
+/// Prepara la memoria que está en un respaldo para que la máquina se detenga:
+/// no se guarda nada más y vuelve lo de `procesos`, que tienen que correr
+/// cuando el disco o el programa del respaldo ya no atienden.
+pub(super) fn detener_respaldo(procesos: &[Arc<Proceso>]) -> Result<(), Error> {
+    let pausa = respaldo::pausar().inspect_err(|e| {
+        crate::error!("energía: el programa del respaldo no terminó de guardar lo que había tomado ({:?})", e);
+    });
+    let mut espacios = Vec::new();
+    espacios.try_reserve_exact(procesos.len()).map_err(|_| Error::SinMemoria)?;
+    espacios.extend(procesos.iter().map(|p| p.espacio().clone()));
+    respaldo::traer_ahora(&espacios, PLAZO_TRAER_NS).inspect_err(|e| {
+        crate::error!(
+            "energía: no volvió toda la memoria guardada de los {} procesos que siguen corriendo ({:?}; {} KiB libres)",
+            procesos.len(),
+            e,
+            crate::memoria::fisica::memoria_libre() / 1024
+        );
+    })?;
+    pausa
 }
 
 /// Deshace lo hecho en el hilo antes de la secuencia: `_WAK` si corrió
@@ -797,6 +825,11 @@ pub fn suspender(peticion: Suspension) -> Result<(), Error> {
         return Err(Error::Ocupado);
     }
     let _en_curso = EnCurso;
+    if let Err(e) = eventos::procesos_suscritos().and_then(|p| detener_respaldo(&p)) {
+        // La memoria sigue encendida en S3: lo que quede guardado o a medias
+        // se resuelve al despertar. Solo puede demorar la conformidad.
+        crate::aviso!("energía: se sigue con la suspensión con memoria sin traer de su respaldo ({:?})", e);
+    }
     let generacion = GENERACION.fetch_add(1, Ordering::AcqRel) + 1;
     let excluido = crate::tareas::proceso_actual().map_or(0, |p| p.id());
 

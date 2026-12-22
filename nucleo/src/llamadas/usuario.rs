@@ -91,6 +91,10 @@ plano!(
     comun::llamadas::EventoSeguridad,
     comun::llamadas::InfoSeguridad,
     comun::llamadas::InfoPilaSombra,
+    comun::llamadas::PedidoRespaldo,
+    comun::llamadas::ResultadoRespaldo,
+    comun::llamadas::InfoRespaldo,
+    comun::llamadas::PoliticaRespaldo,
 );
 
 /// Largo máximo de un texto que se acepta de usuario (nombres, rutas ACPI…).
