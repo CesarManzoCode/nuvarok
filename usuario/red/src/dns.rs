@@ -15,9 +15,9 @@
 //!   contesta (1 s, luego 2 s), al siguiente; si la respuesta viene truncada
 //!   (bit TC), repite la consulta por **TCP** (mensaje con prefijo de 2 bytes).
 //! - **Las dos familias**: `resolver_direcciones` pide A y AAAA; `conectar_tcp` ordena
-//!   las candidatas con la política de la pila (RFC 6724) y las prueba en orden, con
-//!   un plazo corto por intento mientras queden otras (en la idea de RFC 8305, sin
-//!   intentos en paralelo).
+//!   las candidatas con la política de la pila (RFC 6724), alterna las familias
+//!   (RFC 8305 4) y las prueba en ese orden, con un plazo corto por intento
+//!   mientras queden otras (en la idea de RFC 8305, sin intentos en paralelo).
 //! - **Lista de búsqueda** (RFC 3397, 8106, 3646; la regla de `ndots` = 1 de los
 //!   resolutores de siempre): `resolver_ipv4`, `resolver_ipv6`, `resolver_direcciones` y
 //!   `conectar_tcp` completan un nombre con los dominios que dieron DHCP, DHCPv6 y los
@@ -417,6 +417,29 @@ pub fn leer_respuesta(m: &[u8], id: u16, nombre: &str, tipo: TipoRegistro) -> Re
 /// Plazo que se le da a cada intento de conexión mientras queden otras candidatas.
 const PLAZO_INTENTO_S: u64 = 3;
 
+/// Alterna las familias de una lista ya ordenada (RFC 8305 4): la primera de la familia que va
+/// primero, la primera de la otra, la segunda de la primera… y lo que sobre de una al final, cada
+/// familia en su orden. Así un camino roto en una familia no hace esperar un intento por cada
+/// dirección suya antes de probar la otra (E-130).
+fn alternar_familias(orden: Vec<DirSocket>) -> Vec<DirSocket> {
+    let Some(primera) = orden.first() else { return orden };
+    let es_v6 = |d: &DirSocket| matches!(d.ip, DirIp::V6(_));
+    let preferida_v6 = es_v6(primera);
+    let (mut a, mut b): (Vec<DirSocket>, Vec<DirSocket>) = orden.into_iter().partition(|d| es_v6(d) == preferida_v6);
+    let mut fuera = Vec::with_capacity(a.len() + b.len());
+    a.reverse();
+    b.reverse();
+    loop {
+        match (a.pop(), b.pop()) {
+            (None, None) => return fuera,
+            (x, y) => {
+                fuera.extend(x);
+                fuera.extend(y);
+            }
+        }
+    }
+}
+
 /// El valor que se guarda en la caché compartida: un byte de clase (0 resolución, 1 no existe, 2 sin
 /// registros), y en una resolución el nombre canónico, la cadena de CNAME y las direcciones.
 fn codificar_cache(r: &Result<Resolucion, ErrorDns>) -> Option<Vec<u8>> {
@@ -770,14 +793,16 @@ impl Resolutor {
     }
 
     /// Resuelve `nombre` (A y AAAA) y se conecta por TCP al puerto. Las direcciones se ordenan con la
-    /// política de la pila (RFC 6724: las que no tienen cómo salir quedan fuera) y se prueban una tras
-    /// otra: cada intento espera hasta 3 s mientras queden otras, y el último, lo que reste de `espera`.
+    /// política de la pila (RFC 6724: las que no tienen cómo salir quedan fuera), se alternan las
+    /// familias (RFC 8305 4: la primera de la familia preferida, luego la primera de la otra, y así;
+    /// E-130) y se prueban una tras otra: cada intento espera hasta 3 s mientras queden otras, y el
+    /// último, lo que reste de `espera`.
     pub fn conectar_tcp(&mut self, cliente: &Cliente, nombre: &str, puerto: u16, opciones: u32, espera: Duracion) -> Result<ConexionTcp, ErrorDns> {
         let limite = plazo_en(espera);
         let direcciones = self.resolver_direcciones(cliente, nombre, espera)?;
         let candidatas: Vec<DirSocket> = direcciones.iter().map(|d| DirSocket::de_ip(*d, puerto)).collect();
         let orden: Vec<DirSocket> = match cliente.ordenar_direcciones(&candidatas) {
-            Ok(o) => o.into_iter().map(|c| c.destino).collect(),
+            Ok(o) => alternar_familias(o.into_iter().map(|c| c.destino).collect()),
             Err(e) => return Err(ErrorDns::Red(e)),
         };
         if orden.is_empty() {

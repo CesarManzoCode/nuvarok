@@ -76,7 +76,14 @@ const MAC_DNS6: Mac = [0x02, 0x4e, 0x56, 0x00, 0x06, 0x53];
 const ROUTER_LL: Ip6 = ip6([0xfe80, 0, 0, 0, 0x024e, 0x56ff, 0xfe00, 0x06fe]);
 const PREFIJO6: Ip6 = ip6([0x2001, 0x0db8, 0x0077, 0, 0, 0, 0, 0]);
 const DNS6: Ip6 = ip6([0x2001, 0x0db8, 0x0077, 0, 0, 0, 0, 0x53]);
+/// El servidor DNS que da el DHCPv6 simulado. No es `DNS6`: la lista de `DNS_IP` lleva
+/// un solo renglón por servidor y `DNS6` ya lo anuncia el router de la primera interfaz
+/// (RDNSS), así que con la misma dirección no se vería de qué interfaz vino (E-132).
+const DNS6_DHCP: Ip6 = ip6([0x2001, 0x0db8, 0x0077, 0, 0, 0, 0, 0x0c53]);
 const VECINO6: Ip6 = ip6([0x2001, 0x0db8, 0x0077, 0, 0, 0, 0, 0x99]);
+/// La dirección de enlace local del vecino: el objetivo de una redirección a otro
+/// router tiene que serlo (RFC 4861 8.1; E-128).
+const VECINO_LL: Ip6 = ip6([0xfe80, 0, 0, 0, 0x024e, 0x56ff, 0xfe00, 0x0699]);
 const AUSENTE6: Ip6 = ip6([0x2001, 0x0db8, 0x0077, 0, 0, 0, 0, 0x77]);
 const RUTA_ANUNCIADA: Ip6 = ip6([0x2001, 0x0db8, 0x00aa, 0, 0, 0, 0, 0]);
 /// Destinos fuera del enlace.
@@ -322,6 +329,7 @@ impl Esc6 {
         vec![
             Vecino { ip: ROUTER_LL, mac: MAC_ROUTER6, router: true },
             Vecino { ip: VECINO6, mac: MAC_VECINO6, router: false },
+            Vecino { ip: VECINO_LL, mac: MAC_VECINO6, router: true },
             Vecino { ip: DNS6, mac: MAC_DNS6, router: false },
         ]
     }
@@ -861,8 +869,10 @@ pub fn vecinos_y_ping(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
     exigir(n == 3, || format!("el servicio hizo {} solicitudes al vecino ausente y debían ser 3", n))?;
     detalle.push(format!("vecino ausente: {} solicitudes y falla a los {} ms", n, tardo));
 
-    // 5. Una redirección: el router dice que REMOTO6 está mejor por VECINO6.
-    let mut carga = VECINO6.to_vec();
+    // 5. Una redirección: el router dice que REMOTO6 está mejor por el vecino. El objetivo es la
+    // dirección de enlace local del vecino (RFC 4861 8.1: un objetivo que no es el destino mismo
+    // tiene que ser de enlace local; uno global se descarta).
+    let mut carga = VECINO_LL.to_vec();
     carga.extend_from_slice(&REMOTO6);
     carga.extend_from_slice(&opcion_enlace(opcion_nd::ENLACE_DESTINO, &MAC_VECINO6));
     e.par.enviar(&trama_icmp6(MAC_ROUTER6, e.mac, &ROUTER_LL, &e.ll, 255, tipo_icmp6::REDIRECCION, 0, [0; 4], &carga))?;
@@ -1098,9 +1108,10 @@ impl Corriente6 {
 }
 
 /// El servicio abre una conexión al otro extremo: devuelve la conexión, su corriente y el SYN visto.
-fn conectar6(p: &Prueba, e: &Esc6, remoto: Ip6, puerto: u16, iss_par: u32) -> Result<(ConexionTcp, Corriente6, Tcp6Visto), Falla> {
-    let canal = r(p.cliente.conectar_canal(), "red: CONECTAR")?;
-    let hilo = en_segundo_plano("tcp6-conectar", move || Cliente::nuevo(canal).conectar_tcp(DirSocket::v6(remoto, puerto), None, 0, Duracion::desde_s(5)))?;
+/// Devuelve la conexión, su dueño (la conexión con el servicio que la abrió: a ella
+/// se le pide `ESTADO_TCP`, E-126), su corriente y el SYN que se vio.
+fn conectar6(p: &Prueba, e: &Esc6, remoto: Ip6, puerto: u16, iss_par: u32) -> Result<(ConexionTcp, Cliente, Corriente6, Tcp6Visto), Falla> {
+    let hilo = super::tcp::conectar_aparte(p, "tcp6-conectar", DirSocket::v6(remoto, puerto), 0, Duracion::desde_s(5))?;
     let syn = e.esperar(3000, "el SYN de la conexión", |t| {
         tcp6_visto(t).filter(|v| v.v.destino == remoto && v.puerto_destino == puerto && v.banderas & (bt::SYN | bt::ACK) == bt::SYN)
     })?;
@@ -1129,8 +1140,8 @@ fn conectar6(p: &Prueba, e: &Esc6, remoto: Ip6, puerto: u16, iss_par: u32) -> Re
     e.esperar(3000, "el ACK que completa la conexión", |t| {
         tcp6_visto(t).filter(|v| v.puerto_origen == syn.puerto_origen && v.puerto_destino == puerto && v.banderas & (bt::SYN | bt::ACK | bt::RST) == bt::ACK)
     })?;
-    let conexion = hilo.esperar(3000)?.map_err(|x| falla("red: CONECTAR_TCP", x))?;
-    Ok((conexion, c, syn))
+    let (dueno, conexion) = hilo.esperar(3000)?.map_err(|x| falla("red: CONECTAR_TCP", x))?;
+    Ok((conexion, dueno, c, syn))
 }
 
 pub fn tcp_por_la_red(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut Vec<String>) -> R {
@@ -1138,7 +1149,7 @@ pub fn tcp_por_la_red(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
     let global = e.global()?;
     let temporal = e.temporal()?;
     // 1. Activa: el MSS sale del MTU del anuncio (1400 − 40 − 20).
-    let (mut conexion, mut c, syn) = conectar6(p, e, REMOTO6B, 80, 0x7000_0000)?;
+    let (mut conexion, dueno, mut c, syn) = conectar6(p, e, REMOTO6B, 80, 0x7000_0000)?;
     exigir(syn.v.origen == temporal && syn.v.eth_destino == MAC_ROUTER6 && syn.banderas & 0x3f == bt::SYN, || {
         format!("el SYN sale de {} por la MAC {} con banderas {:#x}", texto_ip6(&syn.v.origen), texto_mac(&syn.v.eth_destino), syn.banderas)
     })?;
@@ -1146,7 +1157,7 @@ pub fn tcp_por_la_red(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
         format!("el SYN anuncia MSS {:?}, SACK {} y escala {:?}; el MSS debía ser 1340", syn.opciones.mss, syn.opciones.sack_permitido, syn.opciones.escala)
     })?;
     exigir(syn.v.limite == LIMITE_ANUNCIADO, || format!("el SYN sale con límite de saltos {}", syn.v.limite))?;
-    let info = r(p.cliente.estado_tcp(conexion.id()), "red: ESTADO_TCP")?;
+    let info = r(dueno.estado_tcp(conexion.id()), "red: ESTADO_TCP")?;
     exigir(info.local.familia == familia::IPV6 && info.remoto == DirSocket::v6(REMOTO6B, 80).a_protocolo() && info.mss == 1340, || {
         format!("la conexión dice familia {}, MSS {} y remoto {}", info.local.familia, info.mss, texto_ip6(&info.remoto.direccion))
     })?;
@@ -1176,7 +1187,7 @@ pub fn tcp_por_la_red(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
     exigir(reenviado.carga.len() == 1220 && reenviado.v.paquete.len() == 1280, || {
         format!("tras el aviso de 1280 el segmento mide {} bytes de carga y {} de paquete (debían ser 1220 y 1280)", reenviado.carga.len(), reenviado.v.paquete.len())
     })?;
-    let info = r(p.cliente.estado_tcp(conexion.id()), "red: ESTADO_TCP")?;
+    let info = r(dueno.estado_tcp(conexion.id()), "red: ESTADO_TCP")?;
     exigir(info.mss <= 1220, || format!("la conexión sigue con MSS {}", info.mss))?;
     // Un aviso de otra conexión (un número de secuencia que no está en vuelo) no cuenta.
     let mut falso = primero.v.paquete[..primero.v.paquete.len().min(1232)].to_vec();
@@ -1436,8 +1447,12 @@ pub fn configuracion6(p: &Prueba, esc: &mut Option<Esc6Publico>, detalle: &mut V
     for o in &orden {
         detalle.push(format!("candidata {} (posición {}) saldría de {:?}", o.destino, o.posicion, o.origen));
     }
-    exigir(orden.first().is_some_and(|o| o.destino.ip == DirIp::V6(REMOTO6) && o.origen == DirIp::V6(temporal) && o.posicion == 1), || {
-        "la primera candidata debía ser la dirección IPv6 global, saliendo de la temporal".into()
+    // RFC 6724 6: a igual precedencia (40) gana el ámbito menor (regla 8), así que la de enlace
+    // local con ámbito va primero, después la global de IPv6 y al final IPv4 (precedencia 35) (E-131).
+    let posiciones: Vec<usize> = orden.iter().map(|o| o.posicion).collect();
+    exigir(posiciones == [3, 1, 0], || format!("las candidatas salieron en el orden {:?} y debía ser [3, 1, 0] (enlace local con ámbito, IPv6 global, IPv4)", posiciones))?;
+    exigir(orden.iter().find(|o| o.posicion == 1).is_some_and(|o| o.origen == DirIp::V6(temporal)), || {
+        "la candidata IPv6 global debía salir de la dirección temporal".into()
     })?;
     exigir(orden.iter().any(|o| o.destino.ip == DirIp::V4(REMOTO4)), || "la candidata IPv4 no tiene cómo salir (la primera interfaz tiene dirección)".into())?;
     exigir(!orden.iter().any(|o| o.posicion == 2), || "una dirección de enlace local sin ámbito no debe poder salir".into())?;
@@ -1572,7 +1587,7 @@ fn sesion_dhcp6(e: &Esc6, dir: Ip6, p: &Prueba) -> Result<Ip6, Falla> {
         cliente_id: m.cliente_id.clone(),
         servidor_id: servidor_id.clone(),
         ia_na: vec![dhcp6::IaNa { iaid, t1: 100, t2: 160, direcciones: vec![dhcp6::IaDir { dir, preferida_s: 200, valida_s: 300 }], estado: None }],
-        dns: vec![DNS6],
+        dns: vec![DNS6_DHCP],
         preferencia: Some(255),
         ..dhcp6::Mensaje::default()
     };
@@ -1610,7 +1625,9 @@ pub fn dhcp6_simulado(p: &Prueba, detalle: &mut Vec<String>) -> R {
     let info = r(p.cliente.interfaz("prueba6c"), "red: INTERFACES")?.ok_or_else(|| Falla::texto("falta la interfaz"))?;
     exigir(info.flags6 & flags6::ADMINISTRADA != 0 && info.flags6 & flags6::OTRA != 0 && info.flags6 & flags6::DHCP6 != 0, || format!("las banderas son {:#x}", info.flags6))?;
     let dns = r(p.cliente.dns_ip(), "red: DNS_IP")?;
-    exigir(dns.iter().any(|x| x.familia == familia::IPV6 && x.direccion == DNS6 && x.interfaz == e.id), || "el servidor DNS de DHCPv6 no está en la lista".into())?;
+    exigir(dns.iter().any(|x| x.familia == familia::IPV6 && x.direccion == DNS6_DHCP && x.interfaz == e.id), || {
+        format!("el servidor DNS de DHCPv6 no está en la lista: {:?}", dns.iter().map(|x| (texto_ip6(&x.direccion), x.interfaz)).collect::<Vec<_>>())
+    })?;
     detalle.push(format!("SOLICIT → ADVERTISE → REQUEST → REPLY: {} con DAD, válida {} s, y el DNS del servidor", texto_ip6(&dada), d.valida_s));
 
     // Apagar IPv6 suelta lo que se tiene (RELEASE) y se quita la dirección.

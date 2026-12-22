@@ -204,6 +204,28 @@ impl Servicio {
         Err(self.motivo_sin_ruta(forzada))
     }
 
+    /// Por dónde sale la difusión limitada (255.255.255.255), que no tiene ruta:
+    /// por la interfaz forzada, si se dijo; si no, por la de la mejor ruta por
+    /// defecto y, a falta de una, por la primera con medio, enlace y dirección (o
+    /// solo con enlace). El bucle local no es un medio: lo que se difunde por él no
+    /// llega a nadie, así que nunca se elige solo (E-125).
+    fn interfaz_difusion(&self, forzada: u32) -> Result<usize, u32> {
+        if forzada != 0 {
+            return self
+                .interfaces
+                .iter()
+                .position(|i| i.id == forzada && i.enlace.arriba)
+                .ok_or_else(|| self.motivo_sin_ruta(forzada));
+        }
+        let con_medio = |i: &crate::servicio::Interfaz| i.enlace.arriba && !matches!(i.medio, Medio::Bucle);
+        let por_defecto = self.calcular_rutas().into_iter().find(|r| r.destino == [0; 4] && r.mascara == [0; 4]).and_then(|r| self.indice_de(r.interfaz));
+        por_defecto
+            .filter(|&k| con_medio(&self.interfaces[k]))
+            .or_else(|| self.interfaces.iter().position(|i| con_medio(i) && i.config.is_some()))
+            .or_else(|| self.interfaces.iter().position(con_medio))
+            .ok_or_else(|| self.motivo_sin_ruta(0))
+    }
+
     /// `true` si `ip` es de esta máquina: 127/8 o la dirección de una interfaz.
     pub fn es_local(&self, ip: &Ip4) -> bool {
         ip[0] == 127 || (*ip != [0; 4] && self.interfaces.iter().any(|i| i.config.as_ref().is_some_and(|c| c.direccion == *ip)))
@@ -773,6 +795,14 @@ impl Servicio {
                     return;
                 }
                 let respuesta = construir_icmp(tipo_icmp::RESPUESTA_ECO, 0, m.resto, m.carga);
+                // Un eco que llegó fragmentado y no cabe de vuelta en el MTU se contesta
+                // fragmentado, por la ruta hacia quien preguntó (E-129).
+                if 20 + respuesta.len() > self.mtu_efectiva(idx, &ip.origen) {
+                    if let Ok((k, salto)) = self.ruta_para(ip.origen, self.interfaces[idx].id) {
+                        let _ = self.enviar_paquete(k, salto, false, ip.destino, ip.origen, protocolo_ip::ICMP, &respuesta, false, Origen::Ninguno);
+                    }
+                    return;
+                }
                 let id = self.siguiente_id_ip();
                 let paquete = construir_ipv4(&ip.destino, &ip.origen, protocolo_ip::ICMP, 64, id, &respuesta);
                 if es_bucle {
@@ -873,9 +903,8 @@ impl Servicio {
         resto[0..2].copy_from_slice(&identificador.to_be_bytes());
         resto[2..4].copy_from_slice(&secuencia.to_be_bytes());
         let icmp = construir_icmp(tipo_icmp::SOLICITUD_ECO, 0, resto, &carga);
-        let id = self.siguiente_id_ip();
-        let paquete = construir_ipv4(&origen, &destino, protocolo_ip::ICMP, 64, id, &icmp);
-        self.enviar_ip(idx, salto, false, paquete, Origen::Ping(pid))
+        // Lo que no cabe en el MTU del camino sale en fragmentos, como UDP (E-129).
+        self.enviar_paquete(idx, salto, false, origen, destino, protocolo_ip::ICMP, &icmp, false, Origen::Ping(pid))
     }
 
     // --- UDP ------------------------------------------------------------------------------------------
@@ -950,12 +979,7 @@ impl Servicio {
                 && i.config.as_ref().is_some_and(|c| c.mascara != [255; 4] && destino == difusion_dirigida(&c.direccion, &c.mascara))
         });
         let (idx, salto, difusion) = if destino == IP_DIFUSION {
-            let idx = self
-                .interfaces
-                .iter()
-                .position(|i| (forzada == 0 || i.id == forzada) && i.enlace.arriba)
-                .ok_or_else(|| self.motivo_sin_ruta(forzada))?;
-            (idx, destino, true)
+            (self.interfaz_difusion(forzada)?, destino, true)
         } else if let Some(idx) = dirigida {
             (idx, destino, true)
         } else {

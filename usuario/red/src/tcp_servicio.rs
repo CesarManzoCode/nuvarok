@@ -1708,7 +1708,7 @@ impl Servicio {
             if mtu_menor == u32::MAX { String::from("ninguno") } else { format!("{}", mtu_menor) }
         ));
         s.push_str(&format!(
-            "IPv4: datagramas en reensamblado {}, armados {}, descartados {}; caminos con MTU aprendido {}; paquetes en el bucle local {}\\n",
+            "IPv4: datagramas en reensamblado {}, armados {}, descartados {}; caminos con MTU aprendido {}; paquetes en el bucle local {}\n",
             self.reensamblador.en_curso(),
             self.reensamblador.armados,
             self.reensamblador.descartados,
