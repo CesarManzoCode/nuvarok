@@ -467,6 +467,7 @@ fn probar_servicio(informe: &mut Informe, c: &Cliente) {
         const DATO: usize = 2048;
         const MARCA: u32 = 0xcafe_1234;
         let b = c.crear_bufer(4096, true).map_err(|e| falla("CREAR_BUFER", e))?;
+        c.abrir_espacio().map_err(|e| falla("ABRIR_ESPACIO", e))?;
         c.mapear(b.id(), DONDE, permiso::ESCRIBIR).map_err(|e| falla("MAPEAR", e))?;
         let destino = DONDE + DATO as u64;
         // PM4: WRITE_DATA a memoria con confirmación.
@@ -477,8 +478,11 @@ fn probar_servicio(informe: &mut Informe, c: &Cliente) {
         let tardo = inicio.transcurrido();
         let visto = b.palabra(DATO);
         exigir(visto == MARCA, || format!("la gráfica debía escribir {:#010x} y hay {:#010x}", MARCA, visto))?;
+        let terminado = c.terminado(trabajo).map_err(|e| falla("ESTADO_TRABAJO", e))?;
+        exigir(terminado, || String::from("el trabajo esperado no figura como terminado"))?;
         c.desmapear(DONDE).map_err(|e| falla("DESMAPEAR", e))?;
         c.destruir(b).map_err(|e| falla("DESTRUIR", e))?;
+        c.cerrar_espacio().map_err(|e| falla("CERRAR_ESPACIO", e))?;
         Ok(dice("mapeó un búfer suyo, mandó órdenes al motor de gráficos y esperó el trabajo", format!("escrito en {}", tardo)))
     });
 

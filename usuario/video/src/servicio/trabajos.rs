@@ -7,10 +7,12 @@ use alloc::string::String;
 use biblioteca::Error;
 
 use super::Servicio;
-use super::enlace::{SinMotores, falta};
+use crate::base::memoria::Memorias;
+use crate::dibujo::Dibujo;
+use super::enlace::{SinMotores, Vigilada, falta};
 use super::peticiones::Fallo;
 use crate::aceleracion::{Equipo as EquipoAcel, Filtro, Imagen, Rect};
-use crate::dibujo::Cuadro;
+use crate::dibujo::{Cuadro, Estado};
 use crate::interfaz::{Motor, R, Valla};
 use crate::protocolo::{CuerpoCopia, Rectangulo, motor, operacion, parte, permiso};
 
@@ -80,10 +82,43 @@ impl Servicio {
             }
             _ => return Err(Fallo::argumento(format!("la operación {} necesita un origen", op))),
         };
+        self.ultima_valla = valla.0;
         Ok(valla)
     }
 
+    /// Tras recuperar un motor, lo que la aceleración tenía en él se perdió y
+    /// ella se prepara otra vez.
+    pub fn tras_recuperar(&mut self) {
+        if !self.motor_recuperado.replace(false) {
+            return;
+        }
+        let Some(e) = self.equipo.as_mut() else { return };
+        let Some(acel) = e.aceleracion.as_mut() else { return };
+        let equipo = EquipoAcel {
+            anillos: match &e.motores {
+                Some(m) => m,
+                None => &SinMotores,
+            },
+            memoria: &e.memorias,
+        };
+        let perdido = acel.esperar_todo(&equipo).err();
+        let rearmada = acel.reanudar(&e.memorias).err();
+        if let Some(f) = perdido {
+            self.vallas_perdidas = self.ultima_valla;
+            self.anotar(format!("aviso de la gráfica: se perdieron operaciones de aceleración: {}", f));
+        }
+        if let Some(f) = rearmada {
+            self.anotar(format!("FALLO al preparar otra vez la aceleración: {}", f));
+        }
+    }
+
     pub fn esperar_valla(&mut self, m: u32, valla: u64, plazo_ms: u64) -> Result<(), Fallo> {
+        if m == 0 && valla <= self.vallas_perdidas {
+            return Err(Fallo::nuevo(
+                Error::Hardware,
+                format!("la valla {} es de antes de recuperar un motor: la operación pudo no hacerse", valla),
+            ));
+        }
         let plazo = plazo_ms.clamp(1, 10_000) * 1000;
         let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let anillos: &dyn crate::aceleracion::Anillos = match &e.motores {
@@ -128,50 +163,63 @@ impl Servicio {
         if let Some(id) = self.conexiones[i].dibujo {
             return Ok(id);
         }
+        let id = self.con_dibujo(|d, g, mem| d.abrir(g, mem))?;
+        self.conexiones[i].dibujo = Some(id);
+        Ok(id)
+    }
+
+    /// Hace algo con `dibujo` y la gráfica; si por el camino se recuperó un
+    /// motor, la aceleración se prepara otra vez.
+    fn con_dibujo<T>(&mut self, hacer: impl FnOnce(&mut Dibujo, &Vigilada, &Memorias) -> R<T>) -> Result<T, Fallo> {
         let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let (Some(d), Some(m)) = (e.dibujo.as_mut(), e.motores.as_ref()) else {
             return Err(falta("el dibujo").into());
         };
-        let id = d.abrir(m, &e.memorias)?;
-        self.conexiones[i].dibujo = Some(id);
-        Ok(id)
+        let r = hacer(d, &Vigilada { gpu: m, recuperado: &self.motor_recuperado }, &e.memorias);
+        self.tras_recuperar();
+        Ok(r?)
+    }
+
+    pub fn abrir_espacio(&mut self, clave: u64) -> Result<(), Fallo> {
+        self.cliente_dibujo(clave).map(|_| ())
+    }
+
+    pub fn cerrar_espacio(&mut self, clave: u64) -> Result<(), Fallo> {
+        let c = self.conexiones.iter_mut().find(|c| c.clave == clave);
+        let id = c.and_then(|c| {
+            c.trabajos.clear();
+            c.dibujo.take()
+        });
+        match id {
+            Some(id) => self.con_dibujo(|d, g, _| d.cerrar(g, id)),
+            None => Ok(()),
+        }
     }
 
     pub fn mapear(&mut self, clave: u64, superficie: u32, direccion: u64, permisos: u64) -> Result<(), Fallo> {
         let bufer = self.superficie(clave, superficie)?.almacen.bufer();
         let id = self.cliente_dibujo(clave)?;
-        let d = self.equipo.as_mut().and_then(|e| e.dibujo.as_mut()).ok_or_else(|| Fallo::from(falta("el dibujo")))?;
-        Ok(d.mapear(id, direccion, bufer, permisos & permiso::ESCRIBIR != 0, permisos & permiso::EJECUTAR != 0)?)
+        self.con_dibujo(|d, _, _| {
+            d.mapear(id, direccion, bufer, permisos & permiso::ESCRIBIR != 0, permisos & permiso::EJECUTAR != 0)
+        })
     }
 
     pub fn desmapear(&mut self, clave: u64, direccion: u64) -> Result<(), Fallo> {
         let id = self.cliente_dibujo(clave)?;
-        let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
-        let (Some(d), Some(m)) = (e.dibujo.as_mut(), e.motores.as_ref()) else {
-            return Err(falta("el dibujo").into());
-        };
-        Ok(d.desmapear(m, id, direccion)?)
+        self.con_dibujo(|d, g, _| d.desmapear(g, id, direccion))
     }
 
     pub fn ordenar(&mut self, clave: u64, m: u32, palabras: &[u32]) -> Result<u64, Fallo> {
         let motor = motor_de(m)?;
         let id = self.cliente_dibujo(clave)?;
-        let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
-        let (Some(d), Some(m)) = (e.dibujo.as_mut(), e.motores.as_ref()) else {
-            return Err(falta("el dibujo").into());
-        };
-        let trabajo = d.ordenar(m, &e.memorias, id, motor, palabras)?;
+        let trabajo = self.con_dibujo(|d, g, mem| d.ordenar(g, mem, id, motor, palabras))?;
         self.anotar_trabajo(clave, trabajo);
         Ok(trabajo)
     }
 
     pub fn dibujar(&mut self, clave: u64, cuadro: &Cuadro) -> Result<u64, Fallo> {
         let id = self.cliente_dibujo(clave)?;
-        let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
-        let (Some(d), Some(m)) = (e.dibujo.as_mut(), e.motores.as_ref()) else {
-            return Err(falta("el dibujo").into());
-        };
-        let trabajo = d.dibujar_cliente(m, &e.memorias, id, cuadro)?;
+        let trabajo = self.con_dibujo(|d, g, mem| d.dibujar_cliente(g, mem, id, cuadro))?;
         self.anotar_trabajo(clave, trabajo);
         Ok(trabajo)
     }
@@ -187,23 +235,36 @@ impl Servicio {
         }
     }
 
-    pub fn esperar_trabajo(&mut self, clave: u64, trabajo: u64) -> Result<(), Fallo> {
-        if !self.conexiones.iter().any(|c| c.clave == clave && c.trabajos.contains(&trabajo)) {
-            return Err(Fallo::argumento(format!("la conexión no mandó el trabajo {}", trabajo)));
+    /// Que el trabajo sea de la conexión: los de otra no se miran.
+    fn exigir_trabajo(&self, clave: u64, trabajo: u64) -> Result<(), Fallo> {
+        if self.conexiones.iter().any(|c| c.clave == clave && c.trabajos.contains(&trabajo)) {
+            Ok(())
+        } else {
+            Err(Fallo::argumento(format!("la conexión no mandó el trabajo {}", trabajo)))
         }
-        let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
-        let (Some(d), Some(m)) = (e.dibujo.as_mut(), e.motores.as_ref()) else {
-            return Err(falta("el dibujo").into());
-        };
-        Ok(d.esperar(m, trabajo)?)
+    }
+
+    pub fn esperar_trabajo(&mut self, clave: u64, trabajo: u64) -> Result<(), Fallo> {
+        self.exigir_trabajo(clave, trabajo)?;
+        self.con_dibujo(|d, g, _| d.esperar(g, trabajo))
+    }
+
+    /// Si terminó, sin esperar.
+    pub fn estado_trabajo(&mut self, clave: u64, trabajo: u64) -> Result<bool, Fallo> {
+        self.exigir_trabajo(clave, trabajo)?;
+        match self.con_dibujo(|d, g, _| d.estado(g, trabajo))? {
+            Estado::EnCurso => Ok(false),
+            Estado::Terminado => Ok(true),
+            Estado::Fallido(f) => Err(f.into()),
+        }
     }
 
     pub fn cerrar_dibujo(&mut self, id: u32) {
-        let Some(e) = self.equipo.as_mut() else { return };
-        let (Some(d), Some(m)) = (e.dibujo.as_mut(), e.motores.as_ref()) else { return };
-        let fallo = d.cerrar(m, id).err();
-        if let Some(f) = fallo {
-            self.anotar(format!("FALLO al cerrar un espacio de cliente: {}", f));
+        if self.equipo.as_ref().is_none_or(|e| e.dibujo.is_none()) {
+            return;
+        }
+        if let Err(f) = self.con_dibujo(|d, g, _| d.cerrar(g, id)) {
+            self.anotar(format!("FALLO al cerrar un espacio de cliente: {}", f.texto));
         }
     }
 
@@ -247,7 +308,8 @@ impl Servicio {
         if quiere(parte::DIBUJO) {
             match (e.dibujo.as_mut(), e.motores.as_ref()) {
                 (Some(d), Some(m)) => {
-                    for (nombre, r) in crate::dibujo::probar(d, m, &e.memorias) {
+                    let g = Vigilada { gpu: m, recuperado: &self.motor_recuperado };
+                    for (nombre, r) in crate::dibujo::probar(d, &g, &e.memorias) {
                         linea(&mut s, "dibujo", &nombre, &r);
                     }
                 }
@@ -257,6 +319,8 @@ impl Servicio {
         if cual > parte::DIBUJO {
             s.push_str(&format!("video · parte {} · FALLO: no existe\n", cual));
         }
+        // Las comprobaciones de los motores pueden haber recuperado alguno.
+        self.tras_recuperar();
         // La última: apaga la imagen unos segundos.
         if quiere(parte::PANTALLA) {
             self.probar_pantalla(&mut s);

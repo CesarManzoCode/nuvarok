@@ -267,6 +267,15 @@ impl Servicio {
                 self.esperar_trabajo(clave, p.a)?;
                 Contesta::default()
             }
+            operacion::ABRIR_ESPACIO => {
+                self.abrir_espacio(clave)?;
+                Contesta::default()
+            }
+            operacion::CERRAR_ESPACIO => {
+                self.cerrar_espacio(clave)?;
+                Contesta::default()
+            }
+            operacion::ESTADO_TRABAJO => Contesta::valor(u64::from(self.estado_trabajo(clave, p.a)?), 0),
             operacion::AUDIO => self.audio()?,
             operacion::PROBAR => {
                 if p.b == 0 {
