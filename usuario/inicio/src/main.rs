@@ -19,6 +19,7 @@ use nv::{Inicio, print, println};
 mod apoyo;
 mod ctx;
 mod ensamblador;
+mod guardar;
 mod hijos;
 mod informe;
 mod programas;
@@ -124,7 +125,10 @@ fn principal(mut inicio: Inicio) -> i64 {
         pruebas::excepciones::fallo_no_atendido(&ctx)
     });
 
-    informe.resumen();
+    // El informe completo se guarda en la USB de arranque antes del resumen,
+    // para que el resumen diga si se pudo y termine con la cuenta total.
+    let guardado = guardar::guardar(&informe, &inicio, usb.as_ref());
+    informe.resumen(&guardado);
     // Solo con la opción de arranque `probar_fallo`: el núcleo se detiene a
     // propósito y el arranque siguiente muestra su volcado.
     pruebas::seguridad::fallo_a_proposito(&ctx);

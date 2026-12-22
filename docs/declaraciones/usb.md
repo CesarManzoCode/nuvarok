@@ -78,8 +78,9 @@ canales cuyo otro extremo atiende el hilo de `red` como una conexión más
 (solo si `red` corre en ese mismo anfitrión).
 
 Pide la lista al administrador y toma cada aparato de clase `0x0C`, subclase
-`0x03`, interfaz `0x30` (xHCI) que no sea desconocido ni retirado. El servicio
-no pide nada más. El núcleo ya quitó cada controlador al firmware antes de encender la
+`0x03`, interfaz `0x30` (xHCI) que no sea desconocido ni retirado. Los
+discos SATA son del servicio [disco](disco.md). De almacenamiento atiende las
+memorias y discos USB de almacenamiento masivo que cuelgan de sus puertos (ver «Almacenamiento masivo»). El núcleo ya quitó cada controlador al firmware antes de encender la
 IOMMU ([E-009](../errores/E-009.md)); el servicio lo recibe detenido.
 
 Cada controlador falla por separado: lo que no arranque se anota completo
@@ -287,7 +288,7 @@ bulk de entrada y uno de salida; los bulk pueden estar en la alterna 0 o, si
 ahí no, en la primera alterna que los traiga (el controlador hace entonces
 `SET_INTERFACE`). El reclamo lleva las dos interfaces. La configuración que
 se usa es la primera en la que alguna clase reclama algo, así que un celular
-con varias (almacenamiento, depuración, RNDIS) queda en la que trae RNDIS.
+con varias (almacenamiento, depuración, RNDIS) queda en la que trae RNDIS. La clase de almacenamiento masivo (`masa`) va después de HID y RNDIS en el registro de clases.
 
 **Cómo habla.** Las órdenes van por `SEND_ENCAPSULATED_COMMAND` y las
 respuestas se piden con `GET_ENCAPSULATED_RESPONSE` (1025 bytes) cuando el
@@ -348,6 +349,35 @@ número si ya hay una), la MAC y el MTU del aparato, por la conexión que trajo
 el mensaje inicial. Es lo único que este servicio le pide a `red`; la espera de
 cada registro es la de su cliente (hasta 5 s) y bloquea al servicio mientras
 tanto.
+
+### Almacenamiento masivo (`clases/masa.rs`, `almacen.rs`)
+Clase para memorias y discos USB con el protocolo solo-bulk (BOT) y órdenes
+SCSI (clase 8, subclase 6, protocolo 0x50, con un bulk de entrada y otro de
+salida; si el aparato ofrece también UAS como alterna de la misma interfaz, se
+toma la BOT). Todo asíncrono, una orden a la vez:
+- **Arranque:** INQUIRY, TEST UNIT READY cada 250 ms hasta 40 veces (el medio
+  tarda en estar listo) y READ CAPACITY(10). Si algo falla, el aparato queda
+  `FALLIDO` con el motivo completo, que sale en `ALMACENES`, en el registro y
+  en la consola.
+- **Una orden:** CBW por el bulk de salida, datos (a lo más 32 KiB), CSW de 13
+  bytes. STALL en los datos o en el CSW: `CLEAR_FEATURE(ENDPOINT_HALT)` y el CSW
+  se lee de nuevo una vez. CSW con estado 1: REQUEST SENSE y la causa (clave,
+  ASC, ASCQ) vuelve en el error. CSW inválido, error de transferencia, error de
+  fase o plazo vencido (5 s al arrancar, 20 s después): recuperación de
+  reinicio (detener los dos endpoints, `Bulk-Only Mass Storage Reset`,
+  `CLEAR_FEATURE` en los dos) y el error dice qué etapa y qué falló.
+- **Servicio:** `ALMACENES` lista los aparatos (`InfoAlmacen`: id, listo o
+  fallido, bloques, tamaño de bloque, vendedor, modelo, revisión, error);
+  `ALMACEN_LEER`, `ALMACEN_ESCRIBIR` (READ/WRITE(10), ≤ 32 KiB por pedido) y
+  `ALMACEN_VACIAR` (SYNCHRONIZE CACHE; un aparato que lo rechaza como petición
+  ilegal se da por vaciado). El servicio espera el fin de la orden sin dejar de
+  atender a los controladores (hasta 45 s). Un error vuelve como `-(Error)` con
+  todo el texto de la causa tras la cabecera, y también sale en la consola y en
+  el registro como `ERROR`.
+- **Cliente:** `Cliente::almacenes()` y `usb::BloquesUsb`, un trozo (aparato o
+  partición) como `comun::bloques::AparatoBloques` para montar [fat](fat.md);
+  `solo_lectura` se comprueba antes de salir al servicio y `ultimo_error` guarda
+  el texto del último fallo.
 
 ### Protocolo (`usb::{Peticion, Respuesta, …}`)
 Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion` (16
@@ -528,9 +558,15 @@ la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
 - **Aparatos no entregados por el administrador:** si el aparato xHCI no se
   entrega (por ejemplo porque otro grupo lo tiene), el servicio lo anota y
   sigue; el aparato queda sin atender.
-- **No se escribe en ningún aparato de almacenamiento.** Los aparatos USB de
-  almacenamiento se enumeran y quedan sin clase; no hay manejador que los
-  abra ([D-012](../decisiones/D-012.md)).
+- **Escribir en un aparato de almacenamiento USB.** El servicio no escribe por
+  su cuenta; escribe lo que un cliente le pide por `ALMACEN_ESCRIBIR`, en el
+  aparato que nombra y sin más filtro que el rango del aparato. Quien pide
+  escribir debe haber reconocido antes el aparato: `inicio` guarda su
+  informe en la USB de la que arrancó (declaración [inicio](inicio.md),
+  «Informe en la USB») y el ancla decide por los demás ([ancla](ancla.md)).
+- **Almacenamiento masivo sin probar en la máquina real.** Escrito contra la
+  especificación BOT y SCSI; la primera prueba es el guardado del informe de
+  `inicio`. No hay UAS, ni READ CAPACITY(16) (más de 2 TiB), ni varios LUN.
 
 ## Pruebas
 Sección «USB (servicio en modo usuario)» de `inicio` (declaración

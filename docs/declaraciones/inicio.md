@@ -47,9 +47,30 @@ pueden salir líneas de detalle en gris.
 
 **Nunca se detiene en una falla.** Cada prueba devuelve su resultado y el
 informe sigue. Al final provoca el fallo no atendido de un hijo (como una
-prueba más), escribe el resumen (cuántas bien, cuántas con fallo, cuántas no
-soportadas y cuáles) y se queda reescribiendo cada segundo, con cadencia fija
+prueba más), guarda el informe en la USB, escribe el resumen (cada fallo, cada
+no soportada, si se pudo guardar el informe y, **al final, la línea de la
+cuenta total**: cuántas bien, con fallo y no soportadas) y se queda reescribiendo cada segundo, con cadencia fija
 y en el mismo renglón, el tiempo encendido y la memoria libre (E-016).
+
+**Informe en la USB (`guardar.rs`).** La pantalla solo guarda lo último, así
+que con muchos fallos se pierden la cuenta y los primeros (D-035). `Informe`
+lleva además el texto plano de toda la corrida (cada sección, cada prueba con
+su resultado, duración y detalle). Antes del resumen, `guardar::guardar` lo
+escribe, con el registro del servicio USB y el resumen (que termina con la
+cuenta total), en **`\NUVAROK\INFORME.TXT`** de la partición de sistema EFI
+de la memoria USB de la que arrancó Nuvarok, reemplazando el de la corrida
+anterior; se lee después desde Linux. Usa [fat](fat.md) sobre `usb::BloquesUsb`
+(servicio [usb](usb.md), clase de almacenamiento masivo). Para saber cuál es,
+de cada aparato de almacenamiento listo lee la GPT y
+monta en solo lectura sus particiones EFI; es la de arranque la que tiene en
+`\NUVAROK\PROGRAMAS` todos los archivos del paquete de arranque recibido, del
+mismo tamaño y, los `.elf` y `.so`, iguales byte por byte. Si ninguna coincide
+o coinciden varias, no escribe nada. Tras escribir y sincronizar relee el
+archivo y lo compara. Si algo falla (sin servicio USB, sin aparato, sin
+coincidencia, un error de la orden SCSI o de FAT), el resumen muestra
+`INFORME NO GUARDADO` con la causa completa. No se usó el servicio
+[archivos](archivos.md): para un solo archivo en una partición reconocida
+basta `fat`; el servicio sirve el árbol de nombres de los programas.
 
 **Procesos hijos sin programa en disco.** Los hijos que necesitan las
 pruebas son programas diminutos de código de
