@@ -46,6 +46,10 @@ pub trait AparatoVirtual: Send + Sync {
     fn nombre(&self) -> &str;
     fn leer(&self, desplazamiento: u64, datos: &mut [u8]);
     fn escribir(&self, desplazamiento: u64, datos: &[u8]);
+    /// La máquina virtual se reinicia (RESET de la placa): el aparato vuelve a
+    /// su estado de encendido. Se llama con todos los procesadores virtuales
+    /// detenidos, una vez por cada rango que el aparato tenga en el bus.
+    fn reiniciar(&self) {}
 }
 
 /// En qué espacio está un rango del bus de la máquina virtual.
