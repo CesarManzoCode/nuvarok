@@ -48,13 +48,14 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 use comun::arranque::disposicion::{HUESPED_FIN, USUARIO_FIN, USUARIO_INICIO};
 use comun::llamadas::{Cache, Error, InfoRegion, OperacionMemoria, TipoObjeto, derechos, mapeo};
 
-use super::objeto::{Acceso, Falta, ObjetoMemoria, PaginaLista, RegistroMapeo, preferencia};
+use super::objeto::{Acceso, Espera, Falta, ObjetoMemoria, PaginaLista, RegistroMapeo, preferencia};
 use super::paginas::{Permisos, TablaPaginas, bits, raiz_nucleo};
+use super::respaldo::{self, Paciencia};
 use super::tlb::LoteTlb;
 use super::{DirFisica, DirVirtual, PAGINA, alinear_abajo, alinear_arriba, cpu_actual, pcid};
 use crate::cpu::MascaraCpus;
@@ -303,6 +304,9 @@ pub(super) struct Zona {
     huesped: Option<(DirFisica, u64)>,
     /// CPU que tienen cargada U o G (zonas principales).
     mascara: MascaraCpus,
+    /// Espacios excluidos del respaldo que usan esta zona (una anfitriona
+    /// puede ser de varios): con alguno, lo mapeado en ella no sale.
+    excluidos: AtomicU32,
 }
 
 impl Zona {
@@ -322,7 +326,13 @@ impl Zona {
             id: nuevo_id_raiz(),
             huesped: info_huesped,
             mascara: MascaraCpus::vacia(),
+            excluidos: AtomicU32::new(0),
         }))
+    }
+
+    /// Indica si la usa algún proceso excluido del respaldo.
+    pub(super) fn tiene_excluidos(&self) -> bool {
+        self.excluidos.load(Ordering::Acquire) != 0
     }
 
     fn contiene(&self, a: u64, b: u64) -> bool {
@@ -634,8 +644,8 @@ pub(super) enum Resolucion {
     NoMapeado,
     /// Hay región pero no permite el acceso.
     Permiso,
-    /// Hay que esperar al paginador de ese objeto (generación dada) y reintentar.
-    Esperar(Arc<ObjetoMemoria>, u64),
+    /// Hay que esperar al paginador o al respaldo y reintentar.
+    Esperar(Espera),
     SinMemoria(Error),
     Paginador(Error),
 }
@@ -670,6 +680,8 @@ pub struct Espacio {
     /// Proceso del que depende la memoria del sistema (paginadores, política):
     /// sus fallos pueden usar la reserva de emergencia.
     critico: AtomicBool,
+    /// Sus páginas no salen a un respaldo. Lo comparten las memorias que creó.
+    exclusion: Arc<AtomicBool>,
 }
 
 /// Tramos de la zona huésped y de la anfitriona para las ranuras `[i, f)`.
@@ -711,6 +723,7 @@ impl Espacio {
             pagina_tiempo: AtomicU64::new(0),
             fallos: AtomicU64::new(0),
             critico: AtomicBool::new(false),
+            exclusion: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -956,6 +969,7 @@ impl Espacio {
             return Err(Error::ArgumentoInvalido);
         }
         let zona = self.anfitriona.as_ref().unwrap_or(&self.principal);
+        memoria.raiz_y_base().0.no_sacar();
         self.mapear_en(zona, mapeo::LEER | OPCION_PILA_SOMBRA, false, 0, memoria, mapeo::LEER, 0, largo)
     }
 
@@ -1071,14 +1085,20 @@ impl Espacio {
                 dir += PAGINA;
                 continue;
             }
+            let mut paciencia = Paciencia::nueva();
             loop {
-                match self.resolver_en(zona, dir, Pedido::Confirmar, false) {
+                match self.resolver_en(zona, dir, Pedido::Confirmar, paciencia.usar_reserva()) {
                     Resolucion::Resuelta => break,
-                    Resolucion::Esperar(objeto, generacion) => objeto.esperar_paginador(generacion)?,
+                    Resolucion::Esperar(espera) => espera.esperar(false)?,
                     Resolucion::NoMapeado => return Err(Error::NoEncontrado),
                     // Región sin acceso: nada que llenar.
                     Resolucion::Permiso => break,
-                    Resolucion::SinMemoria(e) | Resolucion::Paginador(e) => return Err(e),
+                    Resolucion::SinMemoria(e) => {
+                        if !paciencia.esperar(false)? {
+                            return Err(e);
+                        }
+                    }
+                    Resolucion::Paginador(e) => return Err(e),
                 }
             }
             dir += PAGINA;
@@ -1149,7 +1169,7 @@ impl Espacio {
         };
         match raiz.resolver_e_instalar(pagina, acceso, emergencia, &mut instalar) {
             Ok(()) => Resolucion::Resuelta,
-            Err(Falta::Esperar(objeto, generacion)) => Resolucion::Esperar(objeto, generacion),
+            Err(Falta::Esperar(espera)) => Resolucion::Esperar(espera),
             Err(Falta::Memoria(e)) => Resolucion::SinMemoria(e),
             Err(Falta::Paginador(e)) => Resolucion::Paginador(e),
             Err(Falta::Fuera) => Resolucion::NoMapeado,
@@ -1193,14 +1213,110 @@ impl Espacio {
         self.fallos.load(Ordering::Relaxed)
     }
 
-    /// Marca el proceso como crítico para la memoria (paginador o política):
-    /// sus fallos pueden usar la reserva de emergencia.
-    pub fn marcar_critico_memoria(&self) {
-        self.critico.store(true, Ordering::Release);
+    /// Marca el proceso como crítico para la memoria (paginador, respaldo o
+    /// política): sus fallos pueden usar la reserva de emergencia, y sus
+    /// páginas no salen a un respaldo porque traerlas podría depender de él.
+    pub fn marcar_critico_memoria(self: &Arc<Self>) {
+        if !self.critico.swap(true, Ordering::AcqRel) {
+            self.poner_exclusion(true);
+        }
     }
 
     pub fn es_critico_memoria(&self) -> bool {
         self.critico.load(Ordering::Acquire)
+    }
+
+    // --- Respaldo -----------------------------------------------------------
+
+    /// `RespaldoExcluir`: las páginas del proceso dejan de salir a un
+    /// respaldo (y las que están en uno vuelven) o vuelven a poder salir. Un
+    /// proceso crítico para la memoria no puede dejar de estar excluido.
+    pub fn excluir_de_respaldo(self: &Arc<Self>, excluir: bool) -> Result<(), Error> {
+        if !excluir && self.es_critico_memoria() {
+            return Err(Error::EstadoIncorrecto);
+        }
+        self.poner_exclusion(excluir);
+        if !excluir && self.es_critico_memoria() {
+            // Otro hilo lo volvió crítico entre la comprobación y el cambio.
+            self.poner_exclusion(true);
+            return Err(Error::EstadoIncorrecto);
+        }
+        Ok(())
+    }
+
+    fn poner_exclusion(self: &Arc<Self>, excluir: bool) {
+        if self.exclusion.swap(excluir, Ordering::AcqRel) == excluir {
+            return;
+        }
+        for zona in core::iter::once(&self.principal).chain(self.anfitriona.iter()) {
+            if excluir {
+                zona.excluidos.fetch_add(1, Ordering::AcqRel);
+            } else {
+                zona.excluidos.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        if excluir {
+            respaldo::traer_despues(self);
+        }
+    }
+
+    pub fn esta_excluido(&self) -> bool {
+        self.exclusion.load(Ordering::Acquire)
+    }
+
+    /// La exclusión del proceso, que comparten las memorias que crea.
+    pub(super) fn exclusion(&self) -> &Arc<AtomicBool> {
+        &self.exclusion
+    }
+
+    /// Rangos de páginas de memorias anónimas mapeados en el espacio.
+    fn tramos_anonimos(&self) -> Result<Vec<(Arc<ObjetoMemoria>, u64, u64)>, Error> {
+        let mut tramos: Vec<(Arc<ObjetoMemoria>, u64, u64)> = Vec::new();
+        for zona in core::iter::once(&self.principal).chain(self.anfitriona.iter()) {
+            let regiones = zona.regiones.lock();
+            tramos.try_reserve(regiones.len()).map_err(|_| Error::SinMemoria)?;
+            for r in regiones.iter().filter(|r| r.raiz().es_anonima()) {
+                tramos.push((r.raiz().clone(), r.pagina_raiz, r.pagina_raiz + r.paginas()));
+            }
+        }
+        Ok(tramos)
+    }
+
+    /// Empieza a guardar hasta `maximo` páginas sin uso reciente. Devuelve
+    /// cuántas y si se acabó el lugar.
+    pub(super) fn expulsar(&self, maximo: u64) -> Result<(u64, bool), Error> {
+        let mut pedidas = 0;
+        for (raiz, desde, hasta) in self.tramos_anonimos()? {
+            if pedidas >= maximo {
+                break;
+            }
+            let (n, lleno) = raiz.expulsar(desde, hasta, maximo - pedidas);
+            pedidas += n;
+            if lleno {
+                return Ok((pedidas, true));
+            }
+        }
+        Ok((pedidas, false))
+    }
+
+    /// Pide de vuelta lo que el espacio tiene en un respaldo, sin esperar.
+    /// Devuelve cuántas páginas falta que lleguen (0: ya no queda ninguna).
+    pub(super) fn traer_guardadas(&self) -> Result<u64, Error> {
+        let mut faltan = 0;
+        for (raiz, desde, hasta) in self.tramos_anonimos()? {
+            let (n, falta) = raiz.traer(desde, hasta, None, false);
+            faltan += n;
+            if falta.is_some() {
+                break;
+            }
+        }
+        Ok(faltan)
+    }
+
+    /// Páginas del espacio guardadas en el respaldo `almacen` (una página
+    /// mapeada en dos regiones cuenta dos veces).
+    pub(super) fn contar_guardadas(&self, almacen: u8) -> Result<u64, Error> {
+        Ok(self.tramos_anonimos()?.iter().map(|(raiz, a, b)| raiz.guardadas_en(*a, *b, almacen)).sum())
     }
 
     /// Indica si `dir` cae en la zona anfitriona (que la raíz G no ve).
@@ -1398,6 +1514,11 @@ impl Drop for Espacio {
         // Las regiones se sueltan aquí, sin cerrojos, y no en `Zona::drop`
         // (que puede correr dentro del cerrojo de un objeto).
         vaciar_zona(&self.principal);
+        if self.esta_excluido()
+            && let Some(anfitriona) = &self.anfitriona
+        {
+            anfitriona.excluidos.fetch_sub(1, Ordering::AcqRel);
+        }
         if let Some(anfitriona) = &self.anfitriona
             && Arc::strong_count(anfitriona) == 1
         {

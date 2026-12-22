@@ -197,7 +197,7 @@ impl Objeto for Paginador {
         let memorias = core::mem::take(&mut *self.memorias.lock());
         for m in memorias {
             if let Some(memoria) = m.upgrade() {
-                memoria.avanzar_paginador();
+                memoria.avanzar();
             }
         }
     }

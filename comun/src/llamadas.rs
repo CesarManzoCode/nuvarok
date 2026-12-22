@@ -899,10 +899,13 @@ pub enum Llamada {
     /// fallos dibujan ahí desde entonces. Con `memoria` = 0 vuelve a la
     /// superficie que dejó el firmware.
     PantallaCambiar = 268,
+    /// (recurso de reloj) -> 0. Escribe la hora de pared (UTC, redondeada al
+    /// segundo) en el RTC, que la conserva con la máquina apagada.
+    RelojParedGuardar = 269,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 269;
+pub const CANTIDAD_LLAMADAS: usize = 270;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -2420,9 +2423,18 @@ pub mod virtualizacion {
         pub const ESCRITURA_TABLAS: u32 = 1 << 9;
         /// Escrituras de CR0 que cambian algo más que TS o MP.
         pub const CR0_SELECTIVO: u32 = 1 << 10;
-        pub const TODAS: u32 = (1 << 11) - 1;
+        /// Ventana de interrupción: `ProcesadorVirtualCorrer` vuelve con el
+        /// código de salida `SALIDA_VENTANA` en cuanto el invitado puede
+        /// recibir una interrupción (IF = 1 y fuera de la sombra). Es para el
+        /// monitor que lleva su propio controlador de interrupciones e inyecta
+        /// con `EventosInvitado::inyectar`; la sigue pidiendo mientras el bit
+        /// esté puesto.
+        pub const VENTANA: u32 = 1 << 11;
+        pub const TODAS: u32 = (1 << 12) - 1;
         /// Lo que sale al usuario en un procesador virtual nuevo.
         pub const INICIAL: u32 = CPUID | HLT;
+        /// Código de salida (el VINTR de SVM) de la ventana pedida con `VENTANA`.
+        pub const SALIDA_VENTANA: u64 = 0x64;
     }
 
     /// Registros generales del invitado (`estado::GENERAL`).

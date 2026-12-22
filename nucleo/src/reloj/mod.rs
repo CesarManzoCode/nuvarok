@@ -274,9 +274,17 @@ fn consolidar_pared(_dato: usize) {
     }
 }
 
-/// Escribe la hora de pared actual en el RTC (UTC).
+/// Escribe la hora de pared actual en el RTC (UTC), redondeada al segundo: el
+/// chip sigue contando con su propia fase, así que redondear deja el error
+/// repartido alrededor de cero y truncar lo dejaría siempre atrasado.
+///
+/// Se puede llamar desde un hilo: no duerme y cada candado (el de la hora y el
+/// del CMOS) se toma por separado, con las interrupciones apagadas.
 pub fn sincronizar_rtc() -> Result<(), Error> {
-    rtc::fijar(pared().div_euclid(NS_POR_SEGUNDO))
+    if !LISTO.load(Ordering::Acquire) {
+        return Err(Error::EstadoIncorrecto);
+    }
+    rtc::fijar(pared().saturating_add(NS_POR_SEGUNDO / 2).div_euclid(NS_POR_SEGUNDO))
 }
 
 // --- Inicio ----------------------------------------------------------------------------------

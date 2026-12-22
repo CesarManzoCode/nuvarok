@@ -18,11 +18,17 @@ zonas_protegidas:
 # comun
 
 Código que comparten el cargador, el núcleo y los programas. Esta declaración
-cubre `fuente`, `texto`, `elf`, `nombres`, `bloques` y `archivos`. `arranque` y `llamadas` están
+cubre `fuente`, `texto`, `elf`, `nombres`, `bloques`, `paridad` y `archivos`. `arranque` y `llamadas` están
 declaradas con el núcleo (ver `nucleo`); `hibernacion`, en la declaración
 [hibernacion](hibernacion.md).
 
 ## Qué hace y qué promete
+
+### `paridad`
+Aritmética de P y Q de RAID5 y RAID6 (cuerpo de 256 elementos, polinomio
+0x11d, generador 2) sobre franjas de bytes, sin reservar memoria: sumar,
+sumar con coeficiente, rearmar una con Q y rearmar dos. El lugar de cada franja
+en Q lo fija cada formato. La usan [btrfs](btrfs.md) y [raid](raid.md).
 
 ### `fuente`
 Tipografía de mapa de bits propia de 8×16, dibujada glifo por glifo. Cubre

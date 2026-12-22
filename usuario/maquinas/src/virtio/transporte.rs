@@ -407,7 +407,7 @@ impl<M: Modelo> Transporte<M> {
         self.cambio_de_configuracion(i, funcion);
     }
 
-    fn reiniciar(i: &mut Interior<M>, funcion: Option<&Funcion>) {
+    fn volver_a_nuevo(i: &mut Interior<M>, funcion: Option<&Funcion>) {
         i.estado = 0;
         i.seleccion_aparato = 0;
         i.seleccion_conductor = 0;
@@ -502,7 +502,7 @@ impl<M: Modelo> Transporte<M> {
                 (0x14, 1) => {
                     let nuevo = v as u8;
                     if nuevo == 0 {
-                        Self::reiniciar(i, funcion);
+                        Self::volver_a_nuevo(i, funcion);
                         return;
                     }
                     let antes = i.estado;
@@ -614,6 +614,11 @@ impl<M: Modelo> Dispositivo for Transporte<M> {
 
     fn conectado(&self, funcion: Weak<Funcion>) {
         *self.funcion.tomar() = funcion;
+    }
+
+    fn reiniciar(&self) {
+        let funcion = self.funcion();
+        Self::volver_a_nuevo(&mut self.interior.tomar(), funcion.as_deref());
     }
 
     fn leer_bar(&self, bar: u8, desplazamiento: u64, datos: &mut [u8]) {

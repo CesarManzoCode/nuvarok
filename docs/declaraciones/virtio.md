@@ -3,7 +3,7 @@ id: virtio
 tipo: declaracion
 capa: pieza
 codigo: usuario/maquinas/src/virtio
-depende_de: [comun, biblioteca, red]
+depende_de: [comun, biblioteca, red, maquinas]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -36,6 +36,12 @@ especificaciones y sin código de Linux ([D-011](../decisiones/D-011.md),
 Condición para quien implemente `Bus`: no tener su candado tomado mientras
 llama a un aparato (una escritura de configuración PCI mueve rangos del bus);
 `Linea` y `Mensajes` no vuelven a entrar al aparato desde la llamada.
+
+**Sobre una máquina.** `pci::Puente::en_maquina(&maquina)` usa
+`plataforma::mapa` (ECAM, ventana de BAR, las líneas `GSI_PCI`) y los mensajes
+de la máquina; va antes de `correr`, para que ACPI describa PCI. El reinicio de
+la placa (`AparatoVirtual::reiniciar`, que el puente atiende en sus puertos)
+devuelve cada función, su MSI-X y su aparato a como se agregaron.
 
 **PCI (`pci`).** `Puente::nuevo(bus, mensajes, ConfigPuente { ecam, ventana,
 lineas })` pone el mecanismo de puertos 0xCF8/0xCFC, la ventana ECAM del bus 0
@@ -109,5 +115,8 @@ a puertos, medir y mover un BAR, ventana de acceso, apagar); bloque con colas
 divididas y empaquetadas y solo lectura; MSI-X enmascarado, índice de evento,
 INTx y reinicio de cola; red entre dos máquinas; consola y azar; globo;
 teclado y tableta; gráficos; vsock; y trece ataques de un invitado hostil, que
-comprueban causa, disco intacto y que tras reiniciar vuelve a trabajar. No
-toca ningún disco. No corre un invitado en un procesador virtual.
+comprueban causa, disco intacto y que tras reiniciar vuelve a trabajar.
+Además, dos invitados propios de 32 bits (en `global_asm!`) sobre una máquina
+virtual completa: uno encuentra virtio-blk por PCI, escribe y lee un sector y
+recibe las interrupciones MSI-X; otro manda una trama por virtio-net y recibe
+la respuesta. Sin SVM salen como no soportados. No toca ningún disco.

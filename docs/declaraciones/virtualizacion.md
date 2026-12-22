@@ -126,6 +126,11 @@ puede hacer lo dice en el registro y lo devuelve como error
   puso el usuario), después una NMI si no están bloqueadas ni hay sombra,
   después la mayor interrupción pendiente si IF = 1, sin sombra y con
   prioridad sobre CR8; si no se puede, ventana con V_IRQ y VINTR.
+  Con `control::VENTANA` el programa pide la ventana para él: cuando el
+  invitado puede recibir (IF = 1 y sin sombra, sin mirar el TPR) el `Correr`
+  vuelve con el código `control::SALIDA_VENTANA` (VINTR). Es para quien lleva
+  su propio controlador de interrupciones e inyecta por
+  `EventosInvitado.inyectar` ([maquinas](maquinas.md)).
   Interrupciones por software, #BP y #OF interrumpidas no se reinyectan (el
   RIP sigue en la instrucción).
 - Intercepciones forzadas: INTR, NMI, SMI, INIT, IOIO, MSR, apagado, INVD,
@@ -133,7 +138,8 @@ puede hacer lo dice en el registro y lo devuelve como error
   VMLOAD, VMSAVE, STGI, CLGI, SKINIT, WBINVD, MONITOR, MWAIT, XSETBV, todo
   acceso a DR0–DR7, #DB, #AC y #MC. Configurables con `ControlInvitado`:
   excepciones (no 2, 9 ni 18), `control::*` (CPUID, HLT, RDTSC, RDTSCP,
-  RDPMC, PAUSE, INVLPG, INTn, tablas, CR0 selectivo), lecturas y escrituras
+  RDPMC, PAUSE, INVLPG, INTn, tablas, CR0 selectivo, ventana de
+  interrupción), lecturas y escrituras
   de CR, desplazamiento del TSC. Mapa de MSR: pasan sin salir FS_BASE,
   GS_BASE, KERNEL_GS_BASE, STAR, LSTAR, CSTAR, SFMASK y SYSENTER_*,
   SPEC_CTRL (si existe), la escritura de PRED_CMD (si hay IBPB) y la lectura
@@ -213,4 +219,4 @@ ofrece (o por qué no), y un programa de usuario crea una máquina, mapea
 memoria, corre un invitado en modo real que escribe a una trampa de puertos,
 ejecuta CPUID y HLT, y recibe interrupciones y expulsiones desde otro hilo.
 
-Fecha de esta declaración: 2026-12-19.
+Fecha de esta declaración: 2026-12-21.

@@ -2,7 +2,10 @@
 //! invitado sobre una memoria de prueba. Encuentra cada aparato por la
 //! configuración PCI, lo prepara como lo haría un sistema (capacidades, MSI-X,
 //! características, colas), le manda peticiones y comprueba lo que vuelve; y
-//! después le hace lo que un invitado hostil haría. No toca ningún disco.
+//! después le hace lo que un invitado hostil haría. Al final, dos invitados
+//! propios en código de máquina, sobre una máquina virtual completa, usan
+//! virtio-blk y virtio-net por PCI con interrupciones MSI-X. No toca ningún
+//! disco.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -28,9 +31,13 @@ use maquinas::virtio::globo::{self, AvisoMemoria, Globo};
 use maquinas::virtio::red::Red;
 use maquinas::virtio::video::{self, Video};
 use maquinas::virtio::vsock::{self, Cabecera, EstadoConexion, Vsock};
+use maquinas::virtio::enlace::Enlace;
 use maquinas::virtio::{Modelo, Transporte};
+use nv::Recurso;
 
+use crate::ctx::Ctx;
 use crate::informe::{Falla, Informe, R, dice, exigir};
+use crate::pruebas::maquinas::{armar, correr_hasta_el_fin, palabra, probar, pvh};
 
 const LARGO_MEMORIA: usize = 4 << 20;
 const ECAM: u64 = 0xE000_0000;
@@ -45,7 +52,7 @@ const REINICIO_DE_COLA: u64 = 1 << 40;
 const LISTO: u8 = 1 | 2 | 4 | 8;
 const NECESITA_REINICIO: u8 = 0x40;
 
-pub fn ejecutar(informe: &mut Informe) {
+pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
     informe.probar_con("PCI virtual: puertos, ECAM, BAR que se mueven y ventana de acceso", pci);
     informe.probar_con("virtio-blk con colas divididas", |d| bloque_completo(d, 0));
     informe.probar_con("virtio-blk con colas empaquetadas", |d| bloque_completo(d, EMPAQUETADA));
@@ -57,6 +64,8 @@ pub fn ejecutar(informe: &mut Informe) {
     informe.probar_con("virtio-gpu 2D: recurso, salida y superficie", graficos);
     informe.probar_con("virtio-vsock: conexiones en los dos sentidos", sockets);
     informe.probar_con("virtio contra un invitado hostil", hostil);
+    informe.probar("Invitado real: encuentra virtio-blk por PCI, escribe y lee con MSI-X", || probar(ctx, invitado_bloque));
+    informe.probar("Invitado real: virtio-net envía y recibe con MSI-X", || probar(ctx, invitado_red));
 }
 
 // ------------------------------------------------------------------ la máquina
@@ -1296,4 +1305,484 @@ fn hostil(detalle: &mut Vec<String>) -> R {
     let (estado, leido) = peticion_bloque(&c, &mut colas[0], bloque::TIPO_LEER, 0, &[], 512, false)?;
     exigir(estado == 0 && leido == [0x5A; 512], || "tras reiniciar no lee".into())?;
     Ok(dice("13 ataques dejaron el aparato pidiendo reinicio con su causa", "sin pánico, disco intacto y vivo tras reiniciar"))
+}
+
+// ------------------------------------------------------------- invitados reales
+
+// Invitado PVH de 32 bits cargado en 1 MiB; la primera letra de su línea de
+// órdenes elige la prueba: `b` (bloque) o `n` (red). Las direcciones absolutas
+// se calculan como distancia al principio más 1 MiB, así el código no depende
+// de dónde quede enlazado dentro de este programa. Deja sus resultados en
+// 0x90000 (palabras de 32 bits) y apaga por ACPI. Usa en memoria: 0x6000 (IDTR
+// y variables), 0x30000 y 0x31000 (colas), 0x40000 a 0x45FFF (búferes) y
+// 0x70000 (IDT).
+core::arch::global_asm!(
+    r#"
+    .pushsection .rodata.invitado_virtio, "a"
+    .globl virtio_invitado_inicio
+    .globl virtio_invitado_fin
+virtio_invitado_inicio:
+.Lvi0:
+    .code32
+    cli
+    cld
+    movl $0x80000, %esp
+    movl 24(%ebx), %esi
+    movzbl (%esi), %ebp
+    xorl %eax, %eax
+92:  movl $(.Lvi_inesperada - .Lvi0 + 0x100000), %edx
+    call .Lvi_puerta
+    incl %eax
+    cmpl $256, %eax
+    jne 92b
+    movl $0x41, %eax
+    movl $(.Lvi_h1 - .Lvi0 + 0x100000), %edx
+    call .Lvi_puerta
+    movl $0x42, %eax
+    movl $(.Lvi_h2 - .Lvi0 + 0x100000), %edx
+    call .Lvi_puerta
+    movw $0x7FF, 0x6000
+    movl $0x70000, 0x6002
+    lidtl 0x6000
+    movb $0xFF, %al
+    outb %al, $0x21
+    outb %al, $0xA1
+    movl $0x1FF, 0xFEE000F0
+    xorl %eax, %eax
+    movl $0x90000, %edi
+    movl $16, %ecx
+    rep stosl
+    movl $0x30000, %edi
+    movl $0x800, %ecx
+    rep stosl
+
+    # Busca el aparato en el bus 0: virtio-blk (0x1042) o virtio-net (0x1041).
+    movl $0x10421AF4, 0x6100
+    cmpl $'n', %ebp
+    jne 2f
+    movl $0x10411AF4, 0x6100
+2:  movl $0x80000000, %edi
+3:  xorl %eax, %eax
+    call .Lvi_leer
+    cmpl 0x6100, %eax
+    je 4f
+    addl $0x800, %edi
+    cmpl $0x80010000, %edi
+    jne 3b
+    jmp .Lvi_salir
+4:  movl $1, 0x90000
+
+    # Recorre las capacidades: común, avisos, configuración propia y MSI-X.
+    movl $0x10, %eax
+    call .Lvi_leer
+    andl $0xFFFFFFF0, %eax
+    movl %eax, 0x6118
+    movl $0x34, %eax
+    call .Lvi_leer
+    movzbl %al, %esi
+5:  testl %esi, %esi
+    jz 9f
+    movl %esi, %eax
+    call .Lvi_leer
+    movl %eax, %ebx
+    cmpb $0x09, %al
+    jne 7f
+    movl %ebx, %ecx
+    shrl $24, %ecx
+    leal 8(%esi), %eax
+    call .Lvi_leer
+    addl 0x6118, %eax
+    cmpb $1, %cl
+    jne 6f
+    movl %eax, 0x6104
+6:  cmpb $4, %cl
+    jne 61f
+    movl %eax, 0x6110
+61: cmpb $2, %cl
+    jne 8f
+    movl %eax, 0x6108
+    leal 16(%esi), %eax
+    call .Lvi_leer
+    movl %eax, 0x610C
+    jmp 8f
+7:  cmpb $0x11, %al
+    jne 8f
+    movl %ebx, %ecx
+    orl $0x80000000, %ecx
+    movl %esi, %eax
+    call .Lvi_poner
+    leal 4(%esi), %eax
+    call .Lvi_leer
+    movl %eax, %ecx
+    andl $7, %ecx
+    andl $0xFFFFFFF8, %eax
+    pushl %eax
+    leal 0x10(,%ecx,4), %eax
+    call .Lvi_leer
+    andl $0xFFFFFFF0, %eax
+    popl %edx
+    addl %edx, %eax
+    movl %eax, 0x6114
+8:  movzbl %bh, %esi
+    jmp 5b
+
+9:  movl $4, %eax               # memoria y maestro del bus
+    movl $6, %ecx
+    call .Lvi_poner
+    # Vectores 0x40 (configuración), 0x41 (cola 0) y 0x42 (cola 1).
+    movl 0x6114, %edi
+    xorl %ecx, %ecx
+93: movl $0xFEE00000, (%edi)
+    movl $0, 4(%edi)
+    leal 0x40(%ecx), %eax
+    movl %eax, 8(%edi)
+    movl $0, 12(%edi)
+    addl $16, %edi
+    incl %ecx
+    cmpl $3, %ecx
+    jne 93b
+
+    movl 0x6104, %esi
+    movb $0, 0x14(%esi)
+    movb $1, 0x14(%esi)
+    movb $3, 0x14(%esi)
+    movl $1, 0x08(%esi)         # VERSION_1
+    movl $1, 0x0C(%esi)
+    movl $0, 0x08(%esi)
+    movl $0, 0x0C(%esi)
+    movb $11, 0x14(%esi)
+    movzbl 0x14(%esi), %eax
+    movl %eax, 0x90020
+    movw $0, 0x10(%esi)
+    xorl %eax, %eax
+    call .Lvi_cola
+    cmpl $'n', %ebp
+    jne 94f
+    movl $1, %eax
+    call .Lvi_cola
+94: movb $15, 0x14(%esi)
+    cmpl $'n', %ebp
+    je .Lvi_red
+
+    # Bloque: escribe el sector 5 y lo vuelve a leer.
+    movl $1, 0x40000
+    movl $0, 0x40004
+    movl $5, 0x40008
+    movl $0, 0x4000C
+    xorl %ecx, %ecx
+12: movl %ecx, %eax
+    xorb $0x5A, %al
+    movb %al, 0x41000(%ecx)
+    incl %ecx
+    cmpl $512, %ecx
+    jne 12b
+    movb $0xFF, 0x42000
+    movl $0x40000, 0x30000
+    movl $16, 0x30008
+    movl $0x00010001, 0x3000C
+    movl $0x41000, 0x30010
+    movl $512, 0x30018
+    movl $0x00020001, 0x3001C
+    movl $0x42000, 0x30020
+    movl $1, 0x30028
+    movl $0x00000002, 0x3002C
+    movw $0, 0x30404
+    movw $1, 0x30402
+    xorl %eax, %eax
+    call .Lvi_avisar
+    movl $0x90004, %edi
+    movl $1, %eax
+    call .Lvi_esperar
+    movzbl 0x42000, %eax
+    movl %eax, 0x90008
+    movl $0, 0x40000
+    movb $0xFF, 0x42000
+    movl $0x43000, 0x30010
+    movl $0x00020003, 0x3001C
+    movw $0, 0x30406
+    movw $2, 0x30402
+    xorl %eax, %eax
+    call .Lvi_avisar
+    movl $0x90004, %edi
+    movl $2, %eax
+    call .Lvi_esperar
+    movzbl 0x42000, %eax
+    movl %eax, 0x9000C
+    movl $0x41000, %esi
+    movl $0x43000, %edi
+    movl $512, %ecx
+    repe cmpsb
+    sete %al
+    movzbl %al, %eax
+    movl %eax, 0x90010
+    movzwl 0x30802, %eax
+    movl %eax, 0x90014
+    jmp .Lvi_salir
+
+    # Red: ofrece un búfer, manda una trama de difusión y espera la respuesta.
+.Lvi_red:
+    movl $0x44000, 0x30000
+    movl $2048, 0x30008
+    movl $2, 0x3000C
+    movw $0, 0x30404
+    movw $1, 0x30402
+    xorl %eax, %eax
+    call .Lvi_avisar
+    movl $0x45000, %edi
+    xorl %eax, %eax
+    movl $12, %ecx
+    rep stosb
+    movb $0xFF, %al
+    movl $6, %ecx
+    rep stosb
+    movl 0x6110, %esi           # la MAC propia, byte a byte
+    movl $6, %ecx
+13: movb (%esi), %al
+    stosb
+    incl %esi
+    decl %ecx
+    jnz 13b
+    movb $0x88, %al
+    stosb
+    movb $0xB5, %al
+    stosb
+    xorl %eax, %eax
+    movl $46, %ecx
+14: stosb
+    incb %al
+    decl %ecx
+    jnz 14b
+    movl $0x45000, 0x31000
+    movl $72, 0x31008
+    movl $0, 0x3100C
+    movw $0, 0x31404
+    movw $1, 0x31402
+    movl $1, %eax
+    call .Lvi_avisar
+    movl $0x90004, %edi
+    movl $1, %eax
+    call .Lvi_esperar
+    movl $0x90018, %edi
+    movl $1, %eax
+    call .Lvi_esperar
+    movl 0x30808, %eax
+    movl %eax, 0x90008
+    movl $0x4400C, %esi
+    movl $0x45012, %edi
+    movl $6, %ecx
+    repe cmpsb
+    sete %al
+    movzbl %al, %eax
+    movl %eax, 0x9000C
+    movl $0x4401A, %esi
+    movl $0x4501A, %edi
+    movl $46, %ecx
+    repe cmpsb
+    sete %al
+    movzbl %al, %eax
+    movl %eax, 0x90010
+    movzwl 0x30802, %eax
+    movl %eax, 0x90014
+
+.Lvi_salir:
+    cli
+    movw $0x604, %dx
+    movw $0x3400, %ax
+    outw %ax, %dx
+15: hlt
+    jmp 15b
+
+# eax = vector, edx = manejador.
+.Lvi_puerta:
+    movl %edx, %ecx
+    andl $0xFFFF, %ecx
+    orl $0x00100000, %ecx
+    movl %ecx, 0x70000(,%eax,8)
+    andl $0xFFFF0000, %edx
+    orl $0x8E00, %edx
+    movl %edx, 0x70004(,%eax,8)
+    ret
+# Configuración PCI: edi = función, eax = registro (ecx = valor al escribir).
+.Lvi_leer:
+    orl %edi, %eax
+    movw $0xCF8, %dx
+    outl %eax, %dx
+    movw $0xCFC, %dx
+    inl %dx, %eax
+    ret
+.Lvi_poner:
+    orl %edi, %eax
+    movw $0xCF8, %dx
+    outl %eax, %dx
+    movl %ecx, %eax
+    movw $0xCFC, %dx
+    outl %eax, %dx
+    ret
+# eax = número de cola, esi = configuración común.
+.Lvi_cola:
+    movw %ax, 0x16(%esi)
+    movw $8, 0x18(%esi)
+    leal 1(%eax), %ecx
+    movw %cx, 0x1A(%esi)
+    movl %eax, %ecx
+    shll $12, %ecx
+    addl $0x30000, %ecx
+    movl %ecx, 0x20(%esi)
+    movl $0, 0x24(%esi)
+    addl $0x400, %ecx
+    movl %ecx, 0x28(%esi)
+    movl $0, 0x2C(%esi)
+    addl $0x400, %ecx
+    movl %ecx, 0x30(%esi)
+    movl $0, 0x34(%esi)
+    movw $1, 0x1C(%esi)
+    ret
+# eax = número de cola.
+.Lvi_avisar:
+    movl %eax, %ecx
+    imull 0x610C, %eax
+    addl 0x6108, %eax
+    movw %cx, (%eax)
+    ret
+# edi = contador, eax = meta: duerme hasta que las interrupciones lo alcancen.
+.Lvi_esperar:
+16: cli
+    cmpl %eax, (%edi)
+    jae 17f
+    sti
+    hlt
+    jmp 16b
+17: sti
+    ret
+.Lvi_h1:
+    incl 0x90004
+    movl $0, 0xFEE000B0
+    iretl
+.Lvi_h2:
+    incl 0x90018
+    movl $0, 0xFEE000B0
+    iretl
+.Lvi_inesperada:
+    movl $0xBAD0BAD0, 0x901E0
+    jmp .Lvi_salir
+virtio_invitado_fin:
+    .code64
+    .popsection
+"#,
+    options(att_syntax)
+);
+
+unsafe extern "C" {
+    static virtio_invitado_inicio: u8;
+    static virtio_invitado_fin: u8;
+}
+
+fn codigo_invitado() -> &'static [u8] {
+    // SEGURIDAD: los dos símbolos delimitan, en la misma sección de solo
+    // lectura, los bytes que ensambla el bloque de arriba.
+    unsafe {
+        let inicio = &raw const virtio_invitado_inicio;
+        let fin = &raw const virtio_invitado_fin;
+        core::slice::from_raw_parts(inicio, fin as usize - inicio as usize)
+    }
+}
+
+/// Arma la máquina del invitado `letra` con su puente PCI y deja que `agregar`
+/// ponga los aparatos; la corre hasta que se apaga.
+fn correr_invitado<T>(
+    recurso: Recurso,
+    letra: &str,
+    agregar: impl FnOnce(&maquinas::Maquina, &Puente) -> Result<T, Falla>,
+) -> Result<(maquinas::Maquina, Arc<Puente>, T), Falla> {
+    let maquina = armar(recurso, pvh(codigo_invitado(), letra), 1)?;
+    let puente = Puente::en_maquina(&maquina).map_err(|e| Falla::texto(format!("Puente::en_maquina: {:?}", e)))?;
+    let aparatos = agregar(&maquina, &puente)?;
+    correr_hasta_el_fin(&maquina)?;
+    exigir(palabra(&maquina, 120)? != 0xBAD0_BAD0, || "el invitado recibió una excepción o interrupción inesperada".into())?;
+    exigir(palabra(&maquina, 0)? == 1, || "el invitado no encontró el aparato en el bus PCI".into())?;
+    Ok((maquina, puente, aparatos))
+}
+
+fn palabras(maquina: &maquinas::Maquina, esperadas: &[(u64, &str, u32)], causa: Option<String>) -> Result<(), Falla> {
+    let mut mal = Vec::new();
+    for &(n, que, esperado) in esperadas {
+        let v = palabra(maquina, n)?;
+        if v != esperado {
+            mal.push(format!("{} = {:#x} y debía ser {:#x}", que, v, esperado));
+        }
+    }
+    exigir(mal.is_empty() && causa.is_none(), || format!("{}; causa del aparato: {:?}", mal.join("; "), causa))
+}
+
+fn invitado_bloque(recurso: Recurso) -> R {
+    let datos = Arc::new(Mutex::new(vec![0u8; (SECTORES * 512) as usize]));
+    let (maquina, _puente, t) = correr_invitado(recurso, "b", |maquina, puente| {
+        let disco = Disco { datos: datos.clone(), vaciados: Arc::default(), solo_lectura: false };
+        let t = Transporte::nuevo(Bloque::nuevo(Box::new(disco), "invitado"), maquina.memoria(), Transporte::<Bloque>::registro_en_consola());
+        t.conectar(puente).map_err(|e| Falla::texto(format!("conectar virtio-blk: {:?}", e)))?;
+        Ok(t)
+    })?;
+    palabras(
+        &maquina,
+        &[
+            (8, "estado tras negociar", 11),
+            (1, "interrupciones MSI-X de la cola", 2),
+            (2, "estado de la escritura", 0),
+            (3, "estado de la lectura", 0),
+            (4, "lo leído es lo escrito", 1),
+            (5, "índice usado", 2),
+        ],
+        t.causa(),
+    )?;
+    let escrito = datos.tomar()[5 * 512..6 * 512].iter().enumerate().all(|(i, &b)| b == (i as u8) ^ 0x5A);
+    exigir(escrito, || "el sector 5 del disco no tiene lo que escribió el invitado".into())?;
+    Ok(dice("el invitado encontró virtio-blk, escribió y leyó el sector 5", "2 interrupciones MSI-X, disco comprobado"))
+}
+
+/// El otro extremo del cable: devuelve cada trama a quien la mandó.
+#[derive(Default)]
+struct Eco {
+    receptor: Mutex<Option<alloc::sync::Weak<dyn Receptor>>>,
+    vistas: AtomicU32,
+}
+
+impl Enlace for Eco {
+    fn enviar(&self, trama: &[u8]) {
+        self.vistas.fetch_add(1, Ordering::SeqCst);
+        let receptor = self.receptor.tomar().as_ref().and_then(alloc::sync::Weak::upgrade);
+        if let (Some(r), true) = (receptor, trama.len() >= 14) {
+            let mut vuelta = trama.to_vec();
+            vuelta[0..6].copy_from_slice(&trama[6..12]);
+            vuelta[6..12].copy_from_slice(&[0x02, 0, 0, 0, 0, 0xEE]);
+            r.recibir(&vuelta);
+        }
+    }
+}
+
+fn invitado_red(recurso: Recurso) -> R {
+    let eco = Arc::new(Eco::default());
+    let (maquina, _puente, t) = correr_invitado(recurso, "n", |maquina, puente| {
+        let red = Red::nueva(eco.clone(), [0x02, 0x4E, 0x56, 0, 0, 0x0A], 1500);
+        let t = Transporte::nuevo(red, maquina.memoria(), Transporte::<Red>::registro_en_consola());
+        t.conectar(puente).map_err(|e| Falla::texto(format!("conectar virtio-net: {:?}", e)))?;
+        let receptor: Arc<dyn Receptor> = t.clone();
+        *eco.receptor.tomar() = Some(Arc::downgrade(&receptor));
+        Ok(t)
+    })?;
+    palabras(
+        &maquina,
+        &[
+            (8, "estado tras negociar", 11),
+            (1, "interrupciones de la cola de recepción", 1),
+            (6, "interrupciones de la cola de envío", 1),
+            (2, "bytes recibidos", 72),
+            (3, "la trama venía a su MAC", 1),
+            (4, "carga igual a la enviada", 1),
+            (5, "índice usado de recepción", 1),
+        ],
+        t.causa(),
+    )?;
+    let vistas = eco.vistas.load(Ordering::SeqCst);
+    exigir(vistas == 1, || format!("salieron {} tramas y el invitado mandó una", vistas))?;
+    Ok(dice("el invitado mandó una trama y recibió la respuesta", "MSI-X en las dos colas"))
 }
