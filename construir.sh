@@ -253,13 +253,17 @@ truncate -s 64M "$btrfs_dir/libre-v1.img"
 mkfs.btrfs -q -f -L NUVAROK-V1 -O ^free-space-tree,^block-group-tree --rootdir "$bz" "$btrfs_dir/libre-v1.img"
 truncate -s 64M "$btrfs_dir/cuotas.img"
 mkfs.btrfs -q -f -L NUVAROK-CUOTAS -O quota --rootdir "$bc" -u rw:sub "$btrfs_dir/cuotas.img"
+# Cuotas simples (squota): vacío, porque --rootdir con squota deja las cuentas
+# mal hechas.
+truncate -s 128M "$btrfs_dir/squota.img"
+mkfs.btrfs -q -f -L NUVAROK-SQUOTA -O squota "$btrfs_dir/squota.img"
 # Formato de BTRFS.IMG (todo en little endian): «NVBTRFS1», cantidad (u32), y
 # por imagen: largo del nombre (u16), nombre, tamaño (u64), cantidad de
 # tramos (u32) y cada tramo con su posición (u64), su largo (u32) y sus bytes.
 python3 -I - "$btrfs_dir/btrfs.img" "$btrfs_dir"/principal.img "$btrfs_dir"/zstd.img \
     "$btrfs_dir"/zlib.img "$btrfs_dir"/lzo.img "$btrfs_dir"/raid5-1.img "$btrfs_dir"/raid5-2.img \
     "$btrfs_dir"/raid6-1.img "$btrfs_dir"/raid6-2.img "$btrfs_dir"/raid6-3.img \
-    "$btrfs_dir"/libre-v1.img "$btrfs_dir"/cuotas.img <<'PY'
+    "$btrfs_dir"/libre-v1.img "$btrfs_dir"/cuotas.img "$btrfs_dir"/squota.img <<'PY'
 import os, struct, sys
 salida, imagenes = sys.argv[1], sys.argv[2:]
 with open(salida, "wb") as f:

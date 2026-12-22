@@ -124,6 +124,8 @@ pub mod tipo {
     pub const CUOTA_INFO: u8 = 242;
     pub const CUOTA_LIMITE: u8 = 244;
     pub const CUOTA_RELACION: u8 = 246;
+    /// Estadísticas persistentes de un aparato (árbol de aparatos, objeto 0).
+    pub const ESTADO_APARATO: u8 = 249;
     pub const UUID_SUBVOL: u8 = 251;
     pub const UUID_RECIBIDO: u8 = 252;
 }
@@ -196,7 +198,8 @@ pub mod incompatible {
         | ZONAS
         | CUOTAS_SIMPLES;
     /// Las que esta pieza sabe escribir sin dañar el volumen.
-    pub const CONOCIDAS_ESCRITURA: u64 = RAID56
+    pub const CONOCIDAS_ESCRITURA: u64 = CUOTAS_SIMPLES
+        | RAID56
         | REFS_MIXTAS
         | SUBVOL_PREDETERMINADO
         | GRUPOS_MIXTOS

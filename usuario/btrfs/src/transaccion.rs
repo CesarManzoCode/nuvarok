@@ -36,6 +36,10 @@ pub(crate) struct Punto {
     items_aparato: BTreeMap<u64, Vec<u8>>,
     fisicos_usados: Option<BTreeMap<u64, BTreeMap<u64, u64>>>,
     incompat_nuevas: u64,
+    incompat_quitadas: u64,
+    total_bytes: u64,
+    num_aparatos: u64,
+    cuotas_reservadas: BTreeMap<u64, u64>,
     raices: BTreeMap<u64, Raiz>,
     subdirs: BTreeMap<(u64, u64), u32>,
     proximo_nodo: BTreeMap<u64, u64>,
@@ -77,6 +81,10 @@ impl<B: AparatoBloques> Volumen<B> {
             items_aparato: self.items_aparato.clone(),
             fisicos_usados: self.fisicos_usados.clone(),
             incompat_nuevas: self.incompat_nuevas,
+            incompat_quitadas: self.incompat_quitadas,
+            total_bytes: self.total_bytes,
+            num_aparatos: self.num_aparatos,
+            cuotas_reservadas: self.cuotas_reservadas.clone(),
             raices: self.raices.clone(),
             subdirs: self.subdirs.clone(),
             proximo_nodo: self.proximo_nodo.clone(),
@@ -107,6 +115,10 @@ impl<B: AparatoBloques> Volumen<B> {
         self.items_aparato = p.items_aparato;
         self.fisicos_usados = p.fisicos_usados;
         self.incompat_nuevas = p.incompat_nuevas;
+        self.incompat_quitadas = p.incompat_quitadas;
+        self.total_bytes = p.total_bytes;
+        self.num_aparatos = p.num_aparatos;
+        self.cuotas_reservadas = p.cuotas_reservadas;
         self.raices = p.raices;
         self.subdirs = p.subdirs;
         self.proximo_nodo = p.proximo_nodo;
@@ -215,6 +227,21 @@ impl<B: AparatoBloques> Volumen<B> {
         if self.cuotas_activas {
             self.cuotas_despues(viejas)?;
             self.estabilizar()?;
+            // Con cuotas simples, lo que esa escritura asigne o suelte se
+            // cuenta también (no es de ningún subvolumen, pero se mira).
+            let mut vueltas = 0;
+            while !self.cuotas_deltas.is_empty() {
+                vueltas += 1;
+                if vueltas > 8 {
+                    return Err(self.danado(
+                        "las cuotas simples no se estabilizan",
+                        self.trans,
+                        format!("después de 8 vueltas siguen cambiando {} grupos", self.cuotas_deltas.len()),
+                    ));
+                }
+                self.cuotas_despues(BTreeMap::new())?;
+                self.estabilizar()?;
+            }
         }
         // 2. Los bloques nuevos, con su suma.
         let sucios: Vec<u64> = self.sucios.iter().copied().collect();
@@ -261,6 +288,9 @@ impl<B: AparatoBloques> Volumen<B> {
         self.arreglo_nuevo = None;
         self.chunks_cambiados = false;
         self.registrados.clear();
+        self.cuotas_reservadas.clear();
+        self.incompat_nuevas = 0;
+        self.incompat_quitadas = 0;
         self.confirmaciones += 1;
         Ok(())
     }
@@ -336,8 +366,10 @@ impl<B: AparatoBloques> Volumen<B> {
         let (raiz, _, nivel_raiz) = self.generacion_de_raiz(objeto::ARBOL_RAIZ)?;
         let (chunks, gen_chunks, nivel_chunks) = self.generacion_de_raiz(objeto::ARBOL_CHUNKS)?;
         poner_u64(&mut b, sb::GENERACION, t);
-        let incompat = u64_en(&b, sb::INCOMPAT) | self.incompat_nuevas;
+        let incompat = (u64_en(&b, sb::INCOMPAT) | self.incompat_nuevas) & !self.incompat_quitadas;
         poner_u64(&mut b, sb::INCOMPAT, incompat);
+        poner_u64(&mut b, sb::TOTAL, self.total_bytes);
+        poner_u64(&mut b, sb::APARATOS, self.num_aparatos);
         poner_u64(&mut b, sb::RAIZ, raiz);
         b[sb::NIVEL_RAIZ] = nivel_raiz;
         poner_u64(&mut b, sb::RAIZ_CHUNKS, chunks);

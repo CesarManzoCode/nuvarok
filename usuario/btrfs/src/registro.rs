@@ -16,10 +16,18 @@
 //! sincronización reescribe el registro entero con todo lo sincronizado en la
 //! transacción. Al confirmar, el superbloque nuevo lleva `log_root` en 0.
 //!
+//! Un directorio se registra con sus entradas (DIR_INDEX) y un rango
+//! DIR_LOG_INDEX que las cubre todas. Lo registrado se completa para que la
+//! reproducción no pierda nada (`cerrar_registro`): los directorios nuevos
+//! donde un nodo registrado tiene nombre, los nodos con una entrada nueva
+//! en un directorio registrado y los nodos que perdieron una entrada de él
+//! y siguen existiendo con otro nombre; cada uno con lo suyo, hasta que no
+//! falte ninguno.
+//!
 //! Se confirma la transacción entera en lugar de registrar (como hace Linux
-//! en los casos que no registra) si el nodo es un directorio, si él o su
-//! subvolumen o un directorio donde tiene nombre no existe en lo último
-//! confirmado, si se crearon o quitaron chunks en la transacción, o si un
+//! en los casos que no registra) si el subvolumen no existe en lo último
+//! confirmado, si en un directorio registrado cambió una entrada de
+//! subvolumen, si se crearon o quitaron chunks en la transacción, o si un
 //! nodo sincronizado antes ya no existe.
 //!
 //! Reproducir (al montar con escritura, antes de cualquier otra cosa): se
@@ -56,6 +64,23 @@ type R<T> = Result<T, ErrorArchivos>;
 /// Un nombre de un nodo: `(directorio, nombre, índice)`.
 type Nombre = (u64, Vec<u8>, u64);
 
+/// Las entradas de los ítems DIR_INDEX de un directorio: nombre → a qué
+/// apunta.
+fn entradas_de_items(items: &[(Clave, Vec<u8>)]) -> BTreeMap<Vec<u8>, Clave> {
+    let mut m = BTreeMap::new();
+    for (k, d) in items {
+        if k.tipo != tipo::DIR_INDICE {
+            continue;
+        }
+        if let Some(es) = entradas(d) {
+            for e in es {
+                m.insert(e.nombre.to_vec(), e.ubicacion);
+            }
+        }
+    }
+    m
+}
+
 fn nombres_de_items(items: &[(Clave, Vec<u8>)]) -> Vec<Nombre> {
     let mut v = Vec::new();
     for (k, d) in items {
@@ -88,25 +113,9 @@ impl<B: AparatoBloques> Volumen<B> {
         if ino == objeto::DIR_SUBVOL_VACIO || self.chunks_cambiados {
             return self.confirmar();
         }
-        let i = self.leer_inodo(s, ino)?;
-        if i.es_directorio() {
-            return self.confirmar();
-        }
-        let mut items = Vec::new();
-        self.items_de_nodo(s, ino, &mut items)?;
-        let padres: Vec<u64> = nombres_de_items(&items).iter().map(|n| n.0).collect();
-        let falta = self.con_vista_confirmada(&mut |v| {
-            if !v.cargar_raiz(s)? {
-                return Ok(true);
-            }
-            for &p in &padres {
-                if v.item(s, Clave::nueva(p, tipo::INODO, 0))?.is_none() {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })?;
-        if falta {
+        self.leer_inodo(s, ino)?;
+        let existe_subvol = self.con_vista_confirmada(&mut |v| v.cargar_raiz(s))?;
+        if !existe_subvol {
             return self.confirmar();
         }
         self.registrados.insert((s, ino));
@@ -118,22 +127,123 @@ impl<B: AparatoBloques> Volumen<B> {
         }
     }
 
-    /// Los ítems de un nodo que van al registro.
+    /// Los ítems de un nodo que van al registro. De un directorio van
+    /// también sus entradas (DIR_INDEX) y un rango DIR_LOG_INDEX que las
+    /// cubre todas: al reproducir, el directorio queda con esas entradas.
     fn items_de_nodo(&mut self, s: u64, ino: u64, v: &mut Vec<(Clave, Vec<u8>)>) -> R<()> {
+        let mut es_dir = false;
         self.recorrer(s, Clave::nueva(ino, 0, 0), &mut |k, d| {
             if k.objeto != ino {
                 return false;
             }
-            if matches!(k.tipo, tipo::INODO | tipo::REF_INODO | tipo::REF_INODO_EXT | tipo::ATRIBUTO_EXT | tipo::DATOS) {
+            if k.tipo == tipo::INODO && d.len() >= TAMANO_INODO {
+                es_dir = Inodo::leer(d).es_directorio();
+            }
+            if matches!(k.tipo, tipo::INODO | tipo::REF_INODO | tipo::REF_INODO_EXT | tipo::ATRIBUTO_EXT | tipo::DATOS | tipo::DIR_INDICE) {
                 v.push((*k, d.to_vec()));
             }
             true
-        })
+        })?;
+        if es_dir {
+            v.push((Clave::nueva(ino, tipo::DIR_LOG_INDICE, 0), u64::MAX.to_le_bytes().to_vec()));
+        }
+        Ok(())
+    }
+
+    /// Completa lo registrado para que la reproducción no pierda nada:
+    /// - un directorio de nombre nuevo de un nodo registrado (que no existe
+    ///   en lo último confirmado) se registra también;
+    /// - de un directorio registrado, se registra cada nodo con una entrada
+    ///   nueva en él (para que exista y tenga todos sus nombres) y cada nodo
+    ///   que tenía una entrada que ya no está y sigue existiendo (para que
+    ///   se le agregue el nombre que tiene ahora en otro lado).
+    ///
+    /// `Ok(false)` si hay que confirmar en su lugar: un nodo registrado ya no
+    /// existe, o en un directorio registrado cambió una entrada de
+    /// subvolumen.
+    fn cerrar_registro(&mut self) -> R<bool> {
+        let mut hechos: BTreeSet<(u64, u64)> = BTreeSet::new();
+        loop {
+            let pendientes: Vec<(u64, u64)> = self.registrados.iter().copied().filter(|x| !hechos.contains(x)).collect();
+            if pendientes.is_empty() {
+                return Ok(true);
+            }
+            for (s, ino) in pendientes {
+                hechos.insert((s, ino));
+                let mut its = Vec::new();
+                self.recorrer(s, Clave::nueva(ino, 0, 0), &mut |k, d| {
+                    if k.objeto != ino {
+                        return false;
+                    }
+                    if matches!(k.tipo, tipo::INODO | tipo::REF_INODO | tipo::REF_INODO_EXT | tipo::DIR_INDICE) {
+                        its.push((*k, d.to_vec()));
+                    }
+                    true
+                })?;
+                let inodo = match its.iter().find(|(k, _)| k.tipo == tipo::INODO) {
+                    Some((_, d)) if d.len() >= TAMANO_INODO => Inodo::leer(d),
+                    _ => return Ok(false),
+                };
+                let padres: Vec<u64> = nombres_de_items(&its).iter().map(|n| n.0).filter(|&p| p != ino).collect();
+                let actuales: BTreeMap<Vec<u8>, Clave> = if inodo.es_directorio() { entradas_de_items(&its) } else { BTreeMap::new() };
+                // Lo último confirmado: qué padres existen y qué entradas
+                // tenía el directorio.
+                let es_dir = inodo.es_directorio();
+                let (padres_nuevos, previas) = self.con_vista_confirmada(&mut |v| {
+                    v.cargar_raiz(s)?;
+                    let mut faltan = Vec::new();
+                    for &p in &padres {
+                        if v.item(s, Clave::nueva(p, tipo::INODO, 0))?.is_none() {
+                            faltan.push(p);
+                        }
+                    }
+                    let mut previas = BTreeMap::new();
+                    if es_dir {
+                        let mut its = Vec::new();
+                        v.recorrer(s, Clave::nueva(ino, tipo::DIR_INDICE, 0), &mut |k, d| {
+                            if k.objeto != ino || k.tipo != tipo::DIR_INDICE {
+                                return false;
+                            }
+                            its.push((*k, d.to_vec()));
+                            true
+                        })?;
+                        previas = entradas_de_items(&its);
+                    }
+                    Ok((faltan, previas))
+                })?;
+                for p in padres_nuevos {
+                    self.registrados.insert((s, p));
+                }
+                for (nombre, u) in &actuales {
+                    if previas.get(nombre) == Some(u) {
+                        continue;
+                    }
+                    if u.tipo != tipo::INODO {
+                        return Ok(false);
+                    }
+                    self.registrados.insert((s, u.objeto));
+                }
+                for (nombre, u) in &previas {
+                    if actuales.get(nombre) == Some(u) {
+                        continue;
+                    }
+                    if u.tipo != tipo::INODO {
+                        return Ok(false);
+                    }
+                    if self.item(s, Clave::nueva(u.objeto, tipo::INODO, 0))?.is_some() {
+                        self.registrados.insert((s, u.objeto));
+                    }
+                }
+            }
+        }
     }
 
     /// Escribe el registro entero. `Ok(false)` si hay que confirmar en su
     /// lugar.
     fn escribir_registro(&mut self) -> R<bool> {
+        if !self.cerrar_registro()? {
+            return Ok(false);
+        }
         let t = self.trans;
         let sector = self.sector;
         let mut por_subvol: BTreeMap<u64, BTreeMap<Clave, Vec<u8>>> = BTreeMap::new();
@@ -454,7 +564,15 @@ impl<B: AparatoBloques> Volumen<B> {
                 }
             }
         }
-        // 1. Nodos.
+        // 1. Nodos. Primero existen todos (un directorio nuevo puede tener
+        // un número mayor que lo que contiene).
+        for (&ino, its) in &por_nodo {
+            if let Some((_, d)) = its.iter().find(|(k, _)| k.tipo == tipo::INODO) {
+                if self.item(s, Clave::nueva(ino, tipo::INODO, 0))?.is_none() {
+                    self.insertar_item(s, Clave::nueva(ino, tipo::INODO, 0), d)?;
+                }
+            }
+        }
         for (&ino, its) in &por_nodo {
             let nodo_item = match its.iter().find(|(k, _)| k.tipo == tipo::INODO) {
                 Some((_, d)) => d.clone(),

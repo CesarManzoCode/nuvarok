@@ -563,6 +563,7 @@ impl<B: AparatoBloques> Volumen<B> {
     #[allow(clippy::too_many_arguments)]
     fn crear_adentro(&mut self, s: u64, dir: u64, nombre: &[u8], modo_nodo: u32, uid: u32, gid: u32, rdev: u64, simbolico: Option<&[u8]>) -> R<Nodo> {
         self.empezar()?;
+        self.reservar_cuota(s, self.nodo as u64)?;
         let padre = self.leer_inodo(s, dir)?;
         let ino = self.nuevo_ino(s)?;
         let indice = self.nuevo_indice(s, dir)?;
@@ -811,6 +812,7 @@ impl<B: AparatoBloques> Volumen<B> {
         let valor = valor.to_vec();
         self.operacion(&mut |v| {
             v.empezar()?;
+            v.reservar_cuota(s, v.nodo as u64)?;
             let k = Clave::nueva(ino, tipo::ATRIBUTO_EXT, hash_nombre(&nombre));
             let mut item = v.item(s, k)?.unwrap_or_default();
             if let Some((ini, fin)) = entradas(&item).and_then(|es| es.iter().find(|e| e.nombre == &nombre[..]).map(|e| (e.inicio, e.fin))) {
@@ -1114,6 +1116,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
             let pos = posicion + hecho as u64;
             let r = self.operacion(&mut |v| {
                 v.empezar()?;
+                v.reservar_cuota(s, v.nodo as u64)?;
                 let mut i = v.leer_inodo(s, ino)?;
                 v.escribir_contenido(s, ino, &mut i, pos, pedazo)?;
                 v.marcar_cambio(&mut i, true);
@@ -1121,7 +1124,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
             });
             match r {
                 Ok(()) => hecho += n,
-                Err(ErrorArchivos::SinEspacio) if hecho > 0 => return Ok(hecho),
+                Err(ErrorArchivos::SinEspacio | ErrorArchivos::CuotaExcedida { .. }) if hecho > 0 => return Ok(hecho),
                 Err(e) => return Err(e),
             }
         }
@@ -1251,6 +1254,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
         }
         self.operacion(&mut |v| {
             v.empezar()?;
+            v.reservar_cuota(s, v.nodo as u64)?;
             let indice = v.nuevo_indice(s, dir)?;
             v.agregar_ref_nodo(s, ino, dir, indice, nombre)?;
             let mut i = v.leer_inodo(s, ino)?;
@@ -1379,6 +1383,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
         }
         self.operacion(&mut |v| {
             v.empezar()?;
+            v.reservar_cuota(s, v.nodo as u64)?;
             let mut reemplazado = None;
             if let Some((u2, t2)) = destino {
                 let es_dir = t2 == tipo_entrada::DIRECTORIO;
