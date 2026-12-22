@@ -32,6 +32,8 @@ const BYTES_ARCHIVO: usize = 200 * 1024;
 /// Extensiones chicas y datos del cifrado cerca del principio: la zona mide 24 MiB.
 const EXTENSION_KIB: u32 = 1024;
 const BYTES_VOLUMEN: u64 = 6 << 20;
+/// Tamaño virtual del volumen delgado: más que los datos de su depósito.
+const BYTES_DELGADO: u64 = 4 << 20;
 const CIFRADO: OpcionesCifrado = OpcionesCifrado { sector: 512, memoria_kib: 256, pasadas: 2, carriles: 1, datos_kib: 2048 };
 
 struct Mundo<'a> {
@@ -80,6 +82,7 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio, usb: Option<&
     informe.probar_con("Grupo y volumen sobre el conjunto, y cifrado sobre el volumen", |d| pila(&mut m, d));
     informe.probar_con("FAT sobre el cifrado por disco::Cliente: escribir y releer", |d| escribir(&m, d));
     informe.probar_con("Negativas: base en uso, cerrar lo de abajo primero y conexión de solo lectura", |d| negativas(&m, d));
+    informe.probar_con("Depósito de reserva delgada y un volumen delgado dentro, con lo que queda del grupo", |d| delgado(&m, d));
     informe.probar_con("Cerrar todo de arriba abajo, volver a armar y releer lo escrito", |d| volver_a_abrir(&mut m, d));
     informe.probar_con("Clave incorrecta: no abre y el error no la repite", |d| clave_incorrecta(&mut m, d));
     informe.probar("Apagar capas: cierra todo y el proceso termina con 0", || {
@@ -251,6 +254,39 @@ fn negativas(m: &Mundo, detalle: &mut Vec<String>) -> R {
     Ok(dice("rechazó todo lo que debía", "base en uso, orden de cierre y solo lectura"))
 }
 
+/// Lo que se escribe en el volumen delgado.
+fn contenido_delgado() -> Vec<u8> {
+    (0..128 * 1024).map(|i| (i * 7 + i / 509) as u8).collect()
+}
+
+/// Abre el volumen delgado, lo escribe si toca, comprueba lo que tiene y lo cierra.
+fn en_delgado(m: &Mundo, escribir: bool) -> Result<(), Falla> {
+    let nodo = ok(m.capas.volumen_abrir(m.grupo, "delgado", false), "VOLUMEN_ABRIR del delgado")?;
+    let disco = ok(m.capas.como_disco(false), "CONECTAR")?;
+    let objetivo = disco::Objetivo::disco(nodo);
+    // Lejos del principio: cae en bloques que la reserva tiene que entregar.
+    let lba = (2 << 20) / 512;
+    let datos = contenido_delgado();
+    if escribir {
+        disco.escribir(objetivo, lba, &datos, false).en("escribir en el delgado")?;
+        disco.vaciar(nodo).en("VACIAR el delgado")?;
+    }
+    let mut leido = vec![0u8; datos.len()];
+    disco.leer(objetivo, lba, &mut leido).en("leer el delgado")?;
+    exigir(leido == datos, || String::from("lo leído del volumen delgado no es lo escrito"))?;
+    ok(m.capas.cerrar(nodo), "cerrar el delgado")
+}
+
+fn delgado(m: &Mundo, detalle: &mut Vec<String>) -> R {
+    let deposito = capas::TipoVolumen::Deposito { bytes_bloque: 64 << 10 };
+    ok(m.capas.volumen_crear(m.grupo, "reserva", 1 << 20, deposito), "crear el depósito")?;
+    let tipo = capas::TipoVolumen::DelgadoEn { deposito: String::from("reserva") };
+    ok(m.capas.volumen_crear(m.grupo, "delgado", BYTES_DELGADO, tipo), "crear el volumen delgado")?;
+    en_delgado(m, true)?;
+    detalle.push(niega(m.capas.volumen_borrar(m.grupo, "reserva"), Error::EstadoIncorrecto, "borrar el depósito con un volumen")?);
+    Ok(dice("creó un depósito de 1 MiB y un volumen delgado de 4 MiB", "128 KiB escritos y releídos"))
+}
+
 fn cerrar_pila(m: &Mundo) -> Result<(), Falla> {
     for (nodo, que) in [
         (m.cifrado, "cifrado"),
@@ -278,6 +314,7 @@ fn volver_a_abrir(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     m.cifrado = ok(m.capas.cifrado_abrir(m.volumen, CLAVE, false), "CIFRADO_ABRIR")?;
     let disco = ok(m.capas.como_disco(true), "CONECTAR")?;
     releer(&disco, m.cifrado)?;
+    en_delgado(m, false)?;
     Ok(dice("cerró las cuatro capas, las volvió a armar y releyó", "el archivo es el mismo"))
 }
 

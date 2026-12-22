@@ -212,11 +212,15 @@ impl Servicio {
                 let t = l.u32().map_err(corto)?;
                 let a = l.u32().map_err(corto)?;
                 let b = l.u32().map_err(corto)?;
+                let deposito = l.texto().map_err(corto)?;
                 let tipo = match t {
                     1 => capas::TipoVolumen::Lineal,
                     2 => capas::TipoVolumen::Franjas { franjas: a, trozo: b },
                     3 => capas::TipoVolumen::Espejo { copias: a },
                     4 => capas::TipoVolumen::Delgado,
+                    5 => capas::TipoVolumen::DelgadoEn { deposito },
+                    6 => capas::TipoVolumen::Deposito { bytes_bloque: a },
+                    7 => capas::TipoVolumen::EspejoSinDiario { copias: a },
                     _ => return Err(mal(Error::ArgumentoInvalido, "tipo de volumen desconocido")),
                 };
                 self.sobre_grupo(c.nodo, |g| adaptadores::crear_volumen(g, &nombre, bytes, tipo))?;
