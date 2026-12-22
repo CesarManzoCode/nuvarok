@@ -87,10 +87,11 @@ respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, cap
 232–256. La partición no trae contenido conocido: cada prueba prepara su zona.
 
 **Orden de las últimas secciones.** El video va casi al final porque cambia lo
-que se ve; antes de él se guarda el informe una primera vez, para no perder lo
-ya probado si la pantalla o la máquina se detienen. Después van el sonido (el
-video prepara el audio de la salida HDMI), el fallo no atendido y el informe
-completo, que reemplaza al primero.
+que se ve. Antes de los discos de prueba, de las máquinas virtuales, de la
+memoria de respaldo y del video se guarda el informe con lo que lleva
+(`guardar_parcial`), para no perder lo ya probado si la máquina se detiene.
+Después del video van el sonido (el video prepara el audio de la salida HDMI),
+el fallo no atendido y el informe completo, que reemplaza a los parciales.
 
 **Procesos hijos sin programa en disco.** Los hijos que necesitan las
 pruebas son programas diminutos de código de
