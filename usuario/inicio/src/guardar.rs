@@ -14,7 +14,9 @@
 //!   tamaño (en páginas enteras, que es como los entrega el núcleo) y, los
 //!   ejecutables (`.elf`, `.so`), byte por byte iguales. Si ninguna coincide,
 //!   o coinciden dos, no escribe nada y dice qué no coincidió.
-//! - Después de escribir, vuelve a leer el archivo y lo compara.
+//! - Después de escribir, vuelve a leer el archivo y lo compara. Escribe con
+//!   otro nombre (`INFORME.NUE`) y solo entonces quita el anterior y toma su
+//!   lugar: si la máquina se apaga a medias queda entero uno de los dos.
 //! - Todo fallo se devuelve con su causa completa para el resumen.
 
 use alloc::format;
@@ -36,6 +38,8 @@ use crate::pruebas::usb::Prueba;
 /// Dónde queda el informe, tal como se ve desde Linux.
 pub const RUTA_VISIBLE: &str = "\\NUVAROK\\INFORME.TXT";
 const RUTA: &str = "/NUVAROK/INFORME.TXT";
+/// Donde se escribe antes de reemplazar al anterior.
+const RUTA_NUEVO: &str = "/NUVAROK/INFORME.NUE";
 const RUTA_AVANCE: &str = "/NUVAROK/AVANCE.TXT";
 const DIRECTORIO_PROGRAMAS: &str = "/NUVAROK/PROGRAMAS";
 /// GUID de tipo de la partición de sistema EFI.
@@ -109,7 +113,8 @@ fn buscar(cliente: &usb::Cliente, inicio: &Inicio) -> Result<(InfoAlmacen, u64, 
 
 /// Escribe un archivo en la partición EFI ya reconocida, lo lleva al medio y
 /// lo relee para compararlo.
-fn escribir(cliente: &usb::Cliente, donde: &(InfoAlmacen, u64, u64), ruta: &str, bytes: &[u8]) -> Result<(), String> {
+/// Con `final_` el archivo, ya comprobado, reemplaza al que tenga ese nombre.
+fn escribir(cliente: &usb::Cliente, donde: &(InfoAlmacen, u64, u64), ruta: &str, final_: Option<&str>, bytes: &[u8]) -> Result<(), String> {
     let (a, desde, cantidad) = donde;
     let aparato = BloquesUsb::nuevo(cliente, a.id, a.tamano_bloque, *desde, *cantidad, false);
     let mut volumen = Fat::montar(aparato).map_err(|e| format!("montar la partición EFI de {} para escribir: {}", nombre_de(a), e))?;
@@ -133,6 +138,18 @@ fn escribir(cliente: &usb::Cliente, donde: &(InfoAlmacen, u64, u64), ruta: &str,
             ));
         }
         Err(e) => return Err(format!("releer {} de {}: {}{}", ruta, nombre_de(a), e, detalle(volumen.aparato()))),
+    }
+    if let Some(destino) = final_ {
+        let cambio = match volumen.existe(destino) {
+            Ok(true) => volumen.borrar(destino),
+            Ok(false) => Ok(()),
+            Err(e) => Err(e),
+        }
+        .and_then(|()| volumen.renombrar(ruta, destino))
+        .and_then(|()| volumen.sincronizar());
+        if let Err(e) = cambio {
+            return Err(format!("{} quedó completo en {}, pero no se pudo pasar a {}: {}{}", ruta, nombre_de(a), destino, e, detalle(volumen.aparato())));
+        }
     }
     volumen.desmontar().map(drop).map_err(|e| format!("desmontar la partición EFI de {}: {}", nombre_de(a), e))
 }
@@ -167,7 +184,7 @@ pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Resu
     }
     let mut contenido = encabezado("informe de la corrida de inicio");
     contenido.push_str(&informe.contenido_guardable(&adicional));
-    escribir(cliente, &donde, RUTA, contenido.as_bytes())?;
+    escribir(cliente, &donde, RUTA_NUEVO, Some(RUTA), contenido.as_bytes())?;
     Ok(format!("{} en la USB {}: {} bytes, escritos y releídos", RUTA_VISIBLE, nombre_de(&donde.0), contenido.len()))
 }
 
@@ -192,7 +209,7 @@ impl Avance {
         let mut contenido = encabezado("avance de las últimas secciones");
         contenido.push_str(hecho);
         contenido.push_str(&format!("\n>> {}\n", estado));
-        escribir(&self.cliente, &self.donde, RUTA_AVANCE, contenido.as_bytes())
+        escribir(&self.cliente, &self.donde, RUTA_AVANCE, None, contenido.as_bytes())
     }
 }
 

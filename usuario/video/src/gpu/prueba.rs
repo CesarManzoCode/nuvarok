@@ -1,6 +1,6 @@
 //! Pruebas en el aparato: cada motor por anillo y por IB, copias entre las dos
 //! memorias, aislamiento de clientes, fallos informados e interrupciones.
-//! Ninguna toca la pantalla ni reinicia un motor.
+//! Ninguna toca la pantalla; un motor solo se reinicia si una lo deja colgado.
 
 use super::paquetes::*;
 use super::registros::{invalidar_hdp, poner32, sacar32, vaciar_hdp};
@@ -10,6 +10,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 const PLAZO_US: u64 = 1_000_000;
 const MOTORES: [Motor; 3] = [Motor::Graficos, Motor::Computo, Motor::Copias];
@@ -249,22 +250,36 @@ fn medidas(gpu: &Gpu) -> R<String> {
     Ok(format!("{m:?}"))
 }
 
-/// Corre todas las pruebas; ninguna depende de que otra haya salido bien.
-pub fn probar(gpu: &Gpu, mem: &dyn MemoriaVideo) -> Vec<(String, R<String>)> {
+/// Corre todas las pruebas. Un motor que una deje colgado se recupera antes de
+/// la siguiente, para que ninguna falle por otra; `recuperado` queda en
+/// verdadero si hubo que hacerlo.
+pub fn probar(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> Vec<(String, R<String>)> {
     let mut v: Vec<(String, R<String>)> =
         gpu.etapas().into_iter().map(|(n, r)| (format!("arranque: {n}"), r)).collect();
-    v.push((String::from("medidas de la SMU"), medidas(gpu)));
+    let mut poner = |nombre: String, r: R<String>| {
+        let mut r = r;
+        for m in MOTORES {
+            let Some(texto) = gpu.recuperar_si_quedo(m) else { continue };
+            recuperado.set(true);
+            r = Err(Falla::nueva(match r {
+                Ok(t) => format!("{t}; pero un motor quedó colgado. {texto}"),
+                Err(e) => format!("{e}\n{texto}"),
+            }));
+        }
+        v.push((nombre, r));
+    };
+    poner(String::from("medidas de la SMU"), medidas(gpu));
     for m in MOTORES {
-        v.push((format!("{m:?}: valor por el anillo"), por_anillo(gpu, mem, m)));
-        v.push((format!("{m:?}: valores por IB"), por_ib(gpu, mem, m)));
+        poner(format!("{m:?}: valor por el anillo"), por_anillo(gpu, mem, m));
+        poner(format!("{m:?}: valores por IB"), por_ib(gpu, mem, m));
     }
-    v.push((String::from("copia de ida y vuelta"), copias(gpu, mem)));
-    v.push((String::from("coherencia de la memoria de video"), coherencia_video(gpu, mem)));
-    v.push((String::from("interrupciones de los motores"), interrupciones(gpu, mem)));
-    v.push((String::from("reparto de espacios"), reparto(gpu)));
+    poner(String::from("copia de ida y vuelta"), copias(gpu, mem));
+    poner(String::from("coherencia de la memoria de video"), coherencia_video(gpu, mem));
+    poner(String::from("interrupciones de los motores"), interrupciones(gpu, mem));
+    poner(String::from("reparto de espacios"), reparto(gpu));
     for m in MOTORES {
-        v.push((format!("{m:?}: espacio de un cliente"), cliente(gpu, mem, m)));
+        poner(format!("{m:?}: espacio de un cliente"), cliente(gpu, mem, m));
     }
-    v.push((String::from("mapa de solo lectura"), solo_lectura(gpu, mem)));
+    poner(String::from("mapa de solo lectura"), solo_lectura(gpu, mem));
     v
 }

@@ -45,6 +45,9 @@ use psp::Psp;
 const LIMPIO: usize = 4096;
 /// Cuánto puede estar un anillo sin avanzar antes de darlo por colgado.
 const LIMITE_COLGADO_US: u64 = 10_000_000;
+/// Trabajos seguidos sin colgarse tras los que un motor vuelve a empezar por el
+/// paso más ligero.
+const TRABAJOS_DE_CONFIANZA: u64 = 8;
 const PLAZO_VACIAR_US: u64 = 1_000_000;
 /// Fallos distintos que se recuerdan; los repetidos solo se cuentan.
 const FALLOS_GUARDADOS: usize = 32;
@@ -84,6 +87,9 @@ pub struct Gpu {
     /// Sucesos ajenos que las pruebas sacaron del anillo; se entregan en la
     /// siguiente `interrupcion`.
     pendientes: RefCell<Vec<Evento>>,
+    /// Recuperaciones seguidas de cada motor y la última valla cumplida al
+    /// hacer la más reciente.
+    intentos: [Cell<(u32, u64)>; 3],
 }
 
 impl Gpu {
@@ -116,6 +122,7 @@ impl Gpu {
             fallos: RefCell::new(Vec::new()),
             rechazos: Cell::new(0),
             pendientes: RefCell::new(Vec::new()),
+            intentos: Default::default(),
             microcodigo: microcodigo.to_vec(),
             espacios,
             gart,
@@ -185,10 +192,12 @@ impl Gpu {
                 None => c.texto(),
             })
         });
-        self.etapa("gráficos", &["RLC"], || grafico::arrancar_cp(regs, &self.graficos));
-        self.graficos.poner_vivo(self.etapa_bien("gráficos"));
+        // Primero el cómputo: es quien abre la entrada de las campanas del CP, y
+        // sin ella el anillo de gráficos se queda a medio leer (E-199).
         self.etapa("cómputo", &["RLC"], || computo::arrancar(regs, &self.computo, &*self.cola));
         self.computo.poner_vivo(self.etapa_bien("cómputo"));
+        self.etapa("gráficos", &["RLC"], || grafico::arrancar_cp(regs, &self.graficos));
+        self.graficos.poner_vivo(self.etapa_bien("gráficos"));
     }
 
     fn psp(&self) -> R<&Psp> {
@@ -344,33 +353,53 @@ impl Gpu {
     }
 
     /// Busca anillos colgados y los recupera. El servicio la llama cada tanto
-    /// con su reloj; devuelve lo que hubo que hacer.
-    pub fn vigilar(&self, ahora_us: u64) -> Vec<String> {
-        let mut hecho = Vec::new();
-        for a in self.motores() {
-            if a.detenido(ahora_us, LIMITE_COLGADO_US) {
-                hecho.push(match self.recuperar(a.motor()) {
-                    Ok(s) => s,
-                    Err(e) => e.texto,
-                });
-            }
-        }
-        hecho
+    /// con su reloj; devuelve lo que hubo que hacer. Un motor y un paso por
+    /// llamada: entre uno y otro el servicio atiende a sus clientes (E-201).
+    pub fn vigilar(&self, ahora_us: u64) -> Option<String> {
+        // Todos se miran, para que el reloj de cada uno siga al día.
+        let colgados = self.motores().map(|a| a.detenido(ahora_us, LIMITE_COLGADO_US));
+        let a = self.motores().into_iter().zip(colgados).find_map(|(a, colgado)| (colgado || self.a_medias(a)).then_some(a))?;
+        Some(self.recuperar(a.motor()).unwrap_or_else(|e| e.texto))
     }
 
-    /// Recupera un motor colgado, de lo que menos rompe a lo que más. Nunca
-    /// reinicia la gráfica entera: eso apagaría la pantalla.
+    /// Un motor que no volvió con el paso ligero y al que le falta el pesado.
+    fn a_medias(&self, a: &AnilloMotor) -> bool {
+        !a.vivo() && self.intentos[a.motor() as usize].get().0 == 1
+    }
+
+    /// Para las pruebas: si `motor` quedó con trabajo sin terminar, lo recupera
+    /// ya, para que la siguiente prueba no falle por la anterior.
+    pub fn recuperar_si_quedo(&self, motor: Motor) -> Option<String> {
+        let a = self.motor(motor);
+        let quedo = a.vivo() && !a.ocioso() || self.a_medias(a);
+        quedo.then(|| self.recuperar(motor).unwrap_or_else(|e| e.texto))
+    }
+
+    /// Recupera un motor colgado con un solo paso, de lo que menos rompe a lo
+    /// que más: volver a arrancarlo, cargarle también el microcódigo y, si se
+    /// sigue colgando, retirarlo (lo suyo pasa al procesador). Nunca reinicia la
+    /// gráfica entera: eso apagaría la pantalla.
     pub fn recuperar(&self, motor: Motor) -> R<String> {
         let regs = &*self.regs;
+        let cuenta = &self.intentos[motor as usize];
+        let (seguidas, marca) = cuenta.get();
+        let hecha = self.motor(motor).completada();
+        // Las vallas perdidas cuentan como cumplidas: la marca se toma después.
+        let paso = if hecha.saturating_sub(marca) >= TRABAJOS_DE_CONFIANZA { 0 } else { seguidas };
         let antes = format!("{motor:?} colgado. {}", volcado::motor(regs, self.motor(motor)));
         let etapa = match motor {
             Motor::Graficos => "gráficos",
             Motor::Computo => "cómputo",
             Motor::Copias => "SDMA",
         };
-        let hecho = if motor == Motor::Copias {
-            self.arrancar_copias();
-            if !self.copias.vivo() {
+        let hecho = if motor != Motor::Copias && self.matar(motor) {
+            // El motor está sano: el atorado era un trabajo, y no cuenta.
+            return Ok(format!("{antes}\nRecuperado: trabajos matados en los sombreadores; el motor siguió"));
+        } else if paso >= 2 {
+            self.retirar(motor, etapa);
+            "se retiró: se colgó otra vez después de recargarlo"
+        } else if motor == Motor::Copias {
+            if paso == 1 {
                 self.etapa("energía", &[], || {
                     copias::parar(regs);
                     smu::mandar(regs, smu::Mensaje::ApagarSdma, 0)?;
@@ -380,25 +409,40 @@ impl Gpu {
                 self.arrancar_copias();
                 "motor apagado, encendido y con el microcódigo cargado otra vez"
             } else {
+                self.arrancar_copias();
                 "motor detenido y arrancado otra vez"
             }
-        } else if self.matar(motor) {
-            "trabajos matados en los sombreadores; el motor siguió"
+        } else if paso == 1 {
+            self.etapa("microcódigo gráfico", &["PSP", "energía"], || self.cargar(microcodigo::graficos));
+            self.reiniciar_grafico();
+            "motor gráfico reiniciado con el microcódigo cargado otra vez"
         } else {
             self.reiniciar_grafico();
-            if self.motor(motor).vivo() {
-                "motor gráfico reiniciado"
-            } else {
-                self.etapa("microcódigo gráfico", &["PSP", "energía"], || self.cargar(microcodigo::graficos));
-                self.reiniciar_grafico();
-                "motor gráfico reiniciado con el microcódigo cargado otra vez"
-            }
+            "motor gráfico reiniciado"
         };
+        cuenta.set((paso + 1, self.motor(motor).completada()));
         let r = self.etapas.borrow().iter().find(|(n, _)| *n == etapa).map(|(_, r)| r.clone());
         match r {
             Some(Err(e)) => Err(Falla::nueva(format!("{antes}\nNo se recuperó ({hecho}): {e}"))),
             _ => Ok(format!("{antes}\nRecuperado: {hecho}")),
         }
+    }
+
+    /// Deja fuera de uso un motor que se cuelga siempre.
+    fn retirar(&self, motor: Motor, etapa: &'static str) {
+        if motor == Motor::Copias {
+            copias::parar(&*self.regs);
+            self.copias.vaciar();
+        } else {
+            // Lo atorado se suelta con el reinicio; el otro motor vuelve.
+            self.reiniciar_grafico();
+            if motor == Motor::Computo && self.computo.vivo() {
+                // Ya no recibirá nada: que la cola no salga no cambia el resultado.
+                let _ = computo::parar(&*self.regs);
+            }
+        }
+        self.motor(motor).poner_vivo(false);
+        self.etapa(etapa, &[], || Err(Falla::nueva("retirado: se colgaba una y otra vez")));
     }
 
     /// Mata en los sombreadores lo pendiente de un anillo; verdadero si con eso
@@ -473,6 +517,7 @@ impl Gpu {
     pub fn reanudar(&self) -> R<()> {
         self.gart.reanudar()?;
         self.espacios.reponer()?;
+        self.intentos.iter().for_each(|i| i.set((0, 0)));
         self.arrancar();
         let malas: Vec<String> =
             self.etapas.borrow().iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();

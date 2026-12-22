@@ -360,10 +360,7 @@ impl Servicio {
         let Some(e) = self.equipo.as_mut() else { return };
         let Some(m) = &e.motores else { return };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;
-        let hecho = m.vigilar(ahora);
-        if hecho.is_empty() {
-            return;
-        }
+        let Some(hecho) = m.vigilar(ahora) else { return };
         self.motor_recuperado.set(true);
         if let Some(d) = e.dibujo.as_mut() {
             // Primero recoge lo que se perdió y después vuelve a contar con
@@ -371,9 +368,7 @@ impl Servicio {
             d.atender(&Vigilada { gpu: m, recuperado: &self.motor_recuperado });
             d.motores_repuestos();
         }
-        for h in hecho {
-            self.anotar(format!("aviso de la gráfica: {}", h));
-        }
+        self.anotar(format!("aviso de la gráfica: {}", hecho));
         self.tras_recuperar();
     }
 

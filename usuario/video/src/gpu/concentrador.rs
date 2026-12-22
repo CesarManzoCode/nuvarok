@@ -199,9 +199,11 @@ impl Concentrador {
 
     /// Programa aperturas, cachés, el contexto 0 (la GART) y los contextos de
     /// clientes, sin tabla. La apertura del sistema sigue cubriendo la memoria
-    /// de video entera: por ahí lee la pantalla encendida.
+    /// de video entera: por ahí lee la pantalla encendida. `fuera` (física, de
+    /// video) recibe lo que cae fuera de las aperturas y `descarte` (de bus, del
+    /// sistema) lo que falla al traducirse.
     // Zona protegida: el orden y la apertura (docs/declaraciones/video-gpu.md).
-    pub fn programar(&self, regs: &dyn Registros, video: &Video, gart: (u64, u64, u64), descarte: u64) -> R<()> {
+    pub fn programar(&self, regs: &dyn Registros, video: &Video, gart: (u64, u64, u64), fuera: u64, descarte: u64) -> R<()> {
         let (tabla, desde, hasta) = gart;
         self.fijar_tabla(regs, 0, tabla);
         self.par(regs, CONTEXTO_DESDE, desde >> 12);
@@ -213,8 +215,8 @@ impl Concentrador {
         self.mc.mas(APERTURA_DESDE).escribir(regs, (video.desde >> 18) as u32);
         // Uno más que el final: esta familia falla en la última página si no.
         self.mc.mas(APERTURA_HASTA).escribir(regs, (video.hasta >> 18) as u32 + 1);
-        self.mc.mas(APERTURA_PAGINA).escribir(regs, (descarte >> 12) as u32);
-        self.mc.mas(APERTURA_PAGINA + 1).escribir(regs, (descarte >> 44) as u32);
+        self.mc.mas(APERTURA_PAGINA).escribir(regs, (fuera >> 12) as u32);
+        self.mc.mas(APERTURA_PAGINA + 1).escribir(regs, (fuera >> 44) as u32);
         self.par(regs, FALLO_PAGINA, descarte >> 12);
         self.l2.mas(FALLO_CONTROL2).cambiar(regs, 1 << 18, 1 << 18);
 

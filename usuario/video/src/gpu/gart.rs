@@ -41,6 +41,8 @@ pub struct Gart {
     tabla: Box<dyn Bufer>,
     entradas: u64,
     video: Video,
+    /// Dirección de bus de la página del sistema que recibe lo que falla.
+    descarte: u64,
     /// Tramos libres: primera página y cuántas.
     libres: RefCell<BTreeMap<u64, u64>>,
     /// El concentrador del motor gráfico puede faltar sin que falte la pantalla.
@@ -49,8 +51,10 @@ pub struct Gart {
 
 impl Gart {
     /// Enciende los dos concentradores con `tabla` (memoria de video; 8 bytes
-    /// por página más una página final, que recibe lo que falla).
-    pub fn iniciar(regs: Rc<dyn Registros>, tabla: Box<dyn Bufer>) -> R<Gart> {
+    /// por página más una página final, para lo que cae fuera de las aperturas).
+    /// `descarte` es la dirección de bus de una página del sistema que la
+    /// gráfica puede escribir mientras viva: ahí va lo que falla al traducirse.
+    pub fn iniciar(regs: Rc<dyn Registros>, tabla: Box<dyn Bufer>, descarte: u64) -> R<Gart> {
         let largo = tabla.largo() as u64;
         if tabla.clase() != Clase::Video || tabla.direccion() % PAGINA != 0 || largo % PAGINA != 0 || largo < 2 * PAGINA {
             return Err(Falla::nueva(format!(
@@ -76,11 +80,15 @@ impl Gart {
                 video.desde
             )));
         }
+        if descarte == 0 || descarte & !PTE_DIRECCION != 0 {
+            return Err(Falla::nueva(format!("GART: {descarte:#x} no sirve como página de bus para los fallos")));
+        }
         let gart = Gart {
             regs,
             tabla,
             entradas,
             video,
+            descarte,
             libres: RefCell::new(BTreeMap::from([(1, entradas - 1)])),
             grafico: RefCell::new(Ok(())),
         };
@@ -105,18 +113,20 @@ impl Gart {
         vaciar_hdp(regs);
         invalidar_hdp(regs);
 
-        let (tramo, descarte) = self.tramo();
-        GENERAL.programar(regs, &self.video, tramo, descarte)?;
+        let (tramo, fuera) = self.tramo();
+        GENERAL.programar(regs, &self.video, tramo, fuera, self.descarte)?;
         // Su fallo queda guardado: la pantalla solo necesita el MMHUB.
         let _ = self.encender_grafico();
         Ok(())
     }
 
-    /// Tabla, primera y última dirección de la GART, y la página de descarte.
+    /// Tabla, primera y última dirección de la GART, y la página para lo que
+    /// cae fuera de las aperturas.
     fn tramo(&self) -> ((u64, u64, u64), u64) {
         let tabla = self.video.a_fisica(self.tabla.direccion());
-        // La página de descarte va en memoria de video: si fuera de bus y el
-        // aparato la tomara por física, un fallo escribiría en memoria ajena.
+        // Esta página el aparato la toma por su dirección física en la memoria
+        // de video; la de los fallos, por la de bus. Con una de video en las
+        // dos, la IOMMU rechazaba lo desviado y el motor se colgaba (E-200).
         ((tabla, 0, self.entradas * PAGINA - 1), tabla + self.entradas * 8)
     }
 
@@ -124,12 +134,12 @@ impl Gart {
     /// motor gráfico.
     pub fn encender_grafico(&self) -> R<()> {
         let regs = &*self.regs;
-        let (tramo, descarte) = self.tramo();
+        let (tramo, fuera) = self.tramo();
         let r = GRAFICO.video(regs).and_then(|v| {
             if v != self.video {
                 return Err(Falla::nueva(format!("GFXHUB ve la memoria de video en {v:x?} y el MMHUB en {:x?}", self.video)));
             }
-            GRAFICO.programar(regs, &v, tramo, descarte)
+            GRAFICO.programar(regs, &v, tramo, fuera, self.descarte)
         });
         *self.grafico.borrow_mut() = r.clone();
         r

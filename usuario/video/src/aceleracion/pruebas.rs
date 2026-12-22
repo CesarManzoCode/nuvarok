@@ -131,6 +131,7 @@ struct Banco<'a> {
     equipo: Equipo<'a>,
     acel: Aceleracion,
     hechos: Vec<(String, R<String>)>,
+    rescatar: &'a dyn Fn() -> Option<String>,
 }
 
 const ANCHO: u32 = 300;
@@ -138,6 +139,14 @@ const ALTO: u32 = 180;
 
 impl<'a> Banco<'a> {
     fn anotar(&mut self, nombre: &str, r: R<String>) {
+        let mut r = r;
+        if let Err(e) = &r {
+            // Un motor colgado haría fallar, con su espera, a todo lo que sigue.
+            if let Some(texto) = (self.rescatar)() {
+                let otra = self.acel.reanudar(self.equipo.memoria).err().map_or(String::new(), |f| format!("; al preparar otra vez la aceleración: {}", f));
+                r = Err(Falla::nueva(format!("{}\n{}{}", e, texto, otra)));
+            }
+        }
         self.hechos.push((nombre.to_string(), r));
     }
 
@@ -510,8 +519,9 @@ fn velocidades(b: &mut Banco) -> R<()> {
     Ok(())
 }
 
-/// Todas las pruebas de la aceleración.
-pub fn probar<G: Anillos>(gpu: &G, mem: &dyn MemoriaVideo) -> Vec<(String, R<String>)> {
+/// Todas las pruebas de la aceleración. `rescatar` recupera los motores que
+/// una prueba haya dejado colgados y dice qué hizo.
+pub fn probar<G: Anillos>(gpu: &G, mem: &dyn MemoriaVideo, rescatar: &dyn Fn() -> Option<String>) -> Vec<(String, R<String>)> {
     let acel = match Aceleracion::nueva(gpu, mem) {
         Ok(a) => a,
         Err(e) => return vec![("preparar la aceleración".to_string(), Err(e))],
@@ -520,6 +530,7 @@ pub fn probar<G: Anillos>(gpu: &G, mem: &dyn MemoriaVideo) -> Vec<(String, R<Str
         equipo: Equipo { anillos: gpu, memoria: mem },
         acel,
         hechos: Vec::new(),
+        rescatar,
     };
     let r = conocidos(&mut b);
     b.acel.preferir(Preferencia::Automatica);

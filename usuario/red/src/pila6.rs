@@ -505,14 +505,6 @@ impl Servicio {
 
     // --- Rutas ----------------------------------------------------------------------------------
 
-    fn metrica_de(i: &Interfaz) -> u32 {
-        match i.tipo {
-            tipo_interfaz::BUCLE => 0,
-            tipo_interfaz::INTEGRADA => 100,
-            _ => 200,
-        }
-    }
-
     /// Por qué no hay ruta: sin enlace, sin IPv6 o sin ruta.
     pub fn motivo_sin_ruta6(&self, forzada: u32) -> u32 {
         let candidatas: Vec<&Interfaz> = self.interfaces.iter().filter(|i| forzada == 0 || i.id == forzada).collect();
@@ -575,7 +567,7 @@ impl Servicio {
         };
         for &k in &candidatas {
             let i = &self.interfaces[k];
-            let metrica = Self::metrica_de(i);
+            let metrica = i.metrica();
             if let Some(r) = i.v6.redirecciones.iter().find(|r| r.destino == *destino && r.vence > ahora) {
                 // Lo que una redirección dijo vale más que cualquier ruta.
                 return Ok((k, r.salto));
@@ -603,7 +595,7 @@ impl Servicio {
         let mut elegido: Option<(i32, usize, Ip6)> = None;
         for &k in &candidatas {
             let i = &self.interfaces[k];
-            let metrica = Self::metrica_de(i) as i32;
+            let metrica = i.metrica() as i32;
             for r in i.v6.routers.iter().filter(|r| r.vence > ahora) {
                 let alcanzable = i.v6.vecinos.iter().any(|v| v.ip == r.ip && v.estado != crate::pila6::estado_vecino::INCOMPLETO);
                 let puntos = i32::from(r.preferencia) * 1000 + if alcanzable { 500 } else { 0 } - metrica;
@@ -1286,7 +1278,7 @@ impl Servicio {
             }
         };
         for i in &self.interfaces {
-            let metrica = Self::metrica_de(i);
+            let metrica = i.metrica();
             if matches!(i.medio, Medio::Bucle) {
                 rutas.push(EntradaRuta6 {
                     destino: BUCLE6,

@@ -134,6 +134,12 @@ fn ajuste_final(p: Puerto, opp: usize) {
     p.e(inst(MPC_CSC, PASO_MPC_CSC, opp), 0);
 }
 
+/// Une el transmisor con el codificador que arma su imagen. La tabla que
+/// enciende el transmisor borra esta unión: va también después de ella (E-197).
+fn conectar(p: Puerto, c: &Camino) {
+    p.c(inst(DIG_BE, PASO_DIG, c.conexion.fisico), 0x7f << 8, 1 << (8 + c.fe));
+}
+
 fn silenciar(p: Puerto, fe: usize, si: bool) {
     p.c(inst(HDMI_GC, PASO_DIG, fe), 1 | 1 << 2, u32::from(si));
 }
@@ -259,10 +265,10 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
 pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, edid: Option<&Edid>) -> R<()> {
     let (fe, fisico) = (c.fe, c.conexion.fisico);
     let fe_reg = inst(DIG_FE, PASO_DIG, fe);
-    let be_reg = inst(DIG_BE, PASO_DIG, fisico);
     if c.dp {
-        p.c(be_reg, 0x7f << 8, 1 << (8 + fe));
+        conectar(p, c);
         c.enlace = Some(dp::entrenar(p, atom, &c.conexion, c.modo.reloj_khz)?);
+        conectar(p, c);
         preparar_flujo(p, atom, c)?;
         p.c(fe_reg, 7, c.otg as u32);
         dp::describir(p, fe, t, c.modo.h_positivo, c.modo.v_positivo);
@@ -284,13 +290,15 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
     }
     p.c(inst(TMDS_BITS, PASO_DIG, fe), 1, 1);
     p.c(fe_reg, 7, c.otg as u32);
-    p.c(be_reg, 0x7f << 8, 1 << (8 + fe));
+    conectar(p, c);
     // Hay firmware de energía que no conoce este aviso y sube el voltaje solo;
     // si de verdad faltara, el transmisor no engancha y `verificar` lo dice.
     let _ = relojes::voltaje_enlace(p, c.modo.reloj_khz);
     transmisor_tmds(p, atom, c, AccionTransmisor::Encender)?;
     p.c(inst(DIG_PATRON_RELOJ, PASO_DIG, fisico), 0x3ff, 0x1f);
-    // Encender el transmisor puede cambiar el modo del codificador: se repite.
+    // Encender el transmisor lo separa del codificador y puede cambiarle el
+    // modo: las dos cosas se repiten.
+    conectar(p, c);
     preparar_flujo(p, atom, c)?;
     p.c(fe_reg, DIG_REINICIAR_FIFO, DIG_REINICIAR_FIFO);
     p.pausa(1);
@@ -377,6 +385,18 @@ pub fn verificar(p: Puerto, c: &Camino) -> R<()> {
     if be & 1 == 0 || resultado != 0 {
         return Err(falla!("el transmisor {} no encendió: habilitado {:#x}, etapa fallida {:#x}", f, be, resultado));
     }
+    // Un transmisor encendido y sin codificador da los relojes y ninguna imagen:
+    // por dentro todo avanza y el monitor dice que no hay señal.
+    let union = p.l(inst(DIG_BE, PASO_DIG, f));
+    let fuente = p.l(inst(DIG_FE, PASO_DIG, c.fe));
+    let senal = union >> 16 & 7;
+    let esperada = if c.dp { matches!(senal, 0 | 5) } else { senal == c.senal() as u32 };
+    if union >> 8 & 0x7f != 1 << c.fe || fuente & 7 != c.otg as u32 || !esperada {
+        return Err(falla!(
+            "el transmisor {} no recibe la imagen de la salida {}: unión {:#x} (codificador {}, señal {:?}), fuente {:#x}",
+            f, c.otg, union, c.fe, c.senal(), fuente
+        ));
+    }
     if entrada & OPTC_AGOTADO != 0 {
         return Err(falla!("la salida {} se queda sin píxeles: entrada {:#x}", c.otg, entrada));
     }
@@ -386,6 +406,19 @@ pub fn verificar(p: Puerto, c: &Camino) -> R<()> {
         return Err(falla!("el monitor no reconoce la señal aleatorizada a {} kHz", c.modo.reloj_khz));
     }
     Ok(())
+}
+
+/// Los registros de la señal de una salida encendida, para el informe. Solo
+/// los de su propio transmisor: tocar los de uno apagado deja sin respuesta a
+/// toda la pantalla.
+pub fn estado_senal(p: Puerto, c: &Camino) -> alloc::string::String {
+    let f = c.conexion.fisico;
+    let d = |r, i| p.l(inst(r, PASO_DIG, i));
+    alloc::format!(
+        "fuente {:#x}, unión {:#x}, habilitado {:#x}, patrón {:#x}, HDMI {:#x}, paquetes {:#x}, silencio {:#x}, etapa {:#x}, cuadro {}",
+        d(DIG_FE, c.fe), d(DIG_BE, f), d(DIG_BE_HABILITADO, f), d(DIG_PATRON_RELOJ, f), d(HDMI_CONTROL, c.fe),
+        d(HDMI_GENERICOS, c.fe), d(HDMI_GC, c.fe), p.l(inst(FISICO_RESULTADO, PASO_FISICO, f)), cuadros(p, c.otg)
+    )
 }
 
 /// Suma de comprobación de la imagen que sale: (rojo, verde, azul). Es la

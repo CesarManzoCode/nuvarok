@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/pantalla
 depende_de: [video-atom, video-edid, video-gpu]
 decisiones: [D-011, D-017, D-029, D-035]
-errores: [E-192, E-193]
+errores: [E-192, E-193, E-197, E-198, E-204]
 zonas_protegidas:
   - ruta: usuario/video/src/pantalla/mod.rs#encender_cabeza
     huella: ""
@@ -18,7 +18,7 @@ zonas_protegidas:
     motivo: "Todo se rechaza antes de tocar la pantalla y todo fallo vuelve al modo anterior. Sin eso, un modo malo deja la máquina sin imagen."
   - ruta: usuario/video/src/pantalla/salida.rs#encender_senal
     huella: ""
-    motivo: "Atributos de HDMI antes del transmisor y codificador repetido después: al revés la señal sale como DVI, sin sonido ni paquetes."
+    motivo: "Atributos de HDMI antes del transmisor y codificador repetido después: al revés la señal sale como DVI, sin sonido ni paquetes. La unión con el codificador va también después del transmisor: su tabla la borra y el monitor queda sin señal."
   - ruta: usuario/video/src/pantalla/salida.rs#apagar
     huella: ""
     motivo: "Los tiempos se detienen antes que el transmisor, que es quien les da el reloj en HDMI."
@@ -60,6 +60,8 @@ sabe volver. Lo aprendido del aparato está en
   procesador de energía no se puede leer y por eso queda como estaba pedido.
 - **Que se vea** (`asegurar_imagen`): si la salida falla o lo que sale es todo negro,
   la enciende de nuevo y dice qué hizo. Se llama cuando se sabe que hay algo que mostrar.
+- **Comprobar** (`salida::verificar`): además de los cuadros y el transmisor, que este reciba la
+  imagen de su codificador, en el modo de señal pedido ([E-197](../errores/E-197.md)). El `informe` trae esos registros.
 - **Relojes:** DISPCLK y DPPCLK se leen de los contadores de la gráfica. Nunca se pide
   menos de lo que necesita lo que se está viendo ([E-192](../errores/E-192.md)).
 - El transmisor se enciende con las órdenes del BIOS de video
@@ -93,6 +95,10 @@ debe dar 1 exacto) y los márgenes hacia arriba.
 - `salida` caduca al cambiar de modo: se usa la que devuelve `fijar_modo`.
 - El firmware deja en `MPCC_ABAJO` valores que no usa: solo se sigue si el mezclador
   está mezclando ([E-193](../errores/E-193.md)).
+- La tabla que enciende el transmisor borra su unión con el codificador ([E-197](../errores/E-197.md)).
+- La suma de la imagen se toma antes del codificador: no dice que el monitor reciba señal.
+- La memoria de la curva de color solo se escribe con el ahorro prohibido ([E-198](../errores/E-198.md)).
+- No se tocan registros de un transmisor apagado ([E-204](../errores/E-204.md)).
 - Un registro compartido entre salidas se cambia por campo, nunca entero.
 - Los registros de video de DP se numeran por codificador y los del enlace por
   transmisor; pueden no coincidir.

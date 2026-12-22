@@ -369,6 +369,7 @@ fn eui64(mac: &Mac) -> [u8; 8] {
 fn registrar(p: &Prueba, nombre: &str, mac: Mac) -> Result<Esc6, Falla> {
     let ext = r(p.cliente.registrar_externa(nombre, mac, 1500), "red: REGISTRAR (IPv6)")?;
     let id = ext.id();
+    r(p.cliente.metrica(id, METRICA_SIMULADA + 1), "red: METRICA (IPv6)")?;
     Ok(Esc6 { par: Par { ext, id }, id, mac, nombre: String::from(nombre), ll: NO_ESPECIFICADA, global: None, temporal: None })
 }
 
@@ -1571,8 +1572,12 @@ fn sesion_dhcp6(e: &Esc6, dir: Ip6, p: &Prueba) -> Result<Ip6, Falla> {
     e.par.esperar(7000, "la solicitud de router", |t| icmp6_visto(t).filter(|m| m.tipo == tipo_icmp6::SOLICITUD_ROUTER))?;
     e.par.enviar(&trama_ra(mac_de_grupo(&TODOS_NODOS), &TODOS_NODOS, &ra))?;
     let _ = p;
+    // Un RELEASE de la sesión anterior se repite hasta que alguien lo contesta
+    // (RFC 8415): no es el primer mensaje de esta (E-202).
     let solicitud = e.par.esperar(6000, "el SOLICIT", |t| {
-        udp6_visto(t).filter(|u| u.puerto_destino == dhcp6::PUERTO_SERVIDOR && u.puerto_origen == dhcp6::PUERTO_CLIENTE).and_then(|u| dhcp6::leer(&u.datos).ok().map(|m| (u, m)))
+        udp6_visto(t)
+            .filter(|u| u.puerto_destino == dhcp6::PUERTO_SERVIDOR && u.puerto_origen == dhcp6::PUERTO_CLIENTE)
+            .and_then(|u| dhcp6::leer(&u.datos).ok().filter(|m| m.tipo != dhcp6::tipo::RELEASE).map(|m| (u, m)))
     })?;
     let (u, m) = solicitud;
     exigir(m.tipo == dhcp6::tipo::SOLICIT && u.v.destino == red::trama6::DHCP6_SERVIDORES && u.v.origen == e.ll && u.v.eth_destino == mac_de_grupo(&u.v.destino), || {
