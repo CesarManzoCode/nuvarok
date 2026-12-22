@@ -149,7 +149,15 @@ impl Globo {
         self.cola_estadisticas = Some(cola);
         let memoria = colas.memoria;
         let Some(c) = colas.cola(cola) else { return Ok(()) };
-        while let Some(cadena) = c.sacar(memoria)? {
+        loop {
+            let Some(cadena) = c.sacar(memoria)? else {
+                // Que avise cuando ponga el siguiente.
+                c.silenciar(memoria, false)?;
+                if c.hay_pendientes(memoria)? {
+                    continue;
+                }
+                return Ok(());
+            };
             let mut datos = vec![0u8; (cadena.largo_lectura() as usize).min(64 * 10)];
             cadena.leer_exacto(memoria, 0, &mut datos)?;
             self.estadisticas = datos
@@ -166,7 +174,6 @@ impl Globo {
                 c.completar(memoria, anterior, 0)?;
             }
         }
-        Ok(())
     }
 
     /// El invitado marca el comienzo de su lista con el identificador pedido,

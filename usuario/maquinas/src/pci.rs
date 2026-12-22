@@ -147,7 +147,6 @@ struct Msix {
     /// Desplazamiento de la capacidad en la cabecera.
     capacidad: usize,
     bar: u8,
-    largo_bar: u64,
     desplazamiento_pendientes: u64,
     /// Cuatro palabras por vector: dirección baja, alta, dato y control.
     tabla: Vec<u32>,
@@ -704,15 +703,12 @@ impl Puente {
             i.msix = Some(Msix {
                 capacidad,
                 bar,
-                largo_bar,
                 desplazamiento_pendientes,
                 tabla: lineas_tabla,
                 pendientes: vec![0; usize::from(vectores).div_ceil(64)],
             });
             todos.push(DefBar { indice: bar, largo: largo_bar, de_64: false });
         }
-        debug_assert!(i.msix.as_ref().map_or(0, |m| m.largo_bar) % 16 == 0);
-
         let mut ocupados = [false; 6];
         for b in &todos {
             let registros = if b.de_64 { 2 } else { 1 };
