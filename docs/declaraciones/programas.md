@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/programas/
 depende_de: [nucleo, comun, memoria, tareas, objetos, registro, azar, volcado]
 decisiones: [D-029, D-035, D-045]
-errores: []
+errores: [E-191]
 zonas_protegidas:
   - ruta: nucleo/src/programas/mensaje.rs#bytes
     huella: ""
