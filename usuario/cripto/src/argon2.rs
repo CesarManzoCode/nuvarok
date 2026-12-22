@@ -1,4 +1,4 @@
-//! Argon2id (RFC 9106, versión 0x13): la derivación de claves lenta y que
+//! Argon2id y Argon2i (RFC 9106, versión 0x13): la derivación de claves lenta y que
 //! gasta memoria con que se guardan las contraseñas (I-037) y se protegen las
 //! claves de un disco cifrado (I-041).
 //!
@@ -26,7 +26,8 @@ use crate::blake2b::{self, Blake2b};
 
 /// Versión del algoritmo que se implementa (0x13 = 19).
 pub const VERSION: u32 = 0x13;
-/// Tipo Argon2id.
+/// Los números de tipo de la especificación.
+const TIPO_ARGON2I: u32 = 1;
 const TIPO_ARGON2ID: u32 = 2;
 /// Palabras de 64 bits de un bloque (1024 bytes).
 const PALABRAS: usize = 128;
@@ -218,6 +219,7 @@ struct Forma {
     pasadas: u32,
     /// Bloques de toda la memoria (múltiplo de `4 · carriles`).
     total: u32,
+    tipo: u32,
 }
 
 /// Siguiente bloque de direcciones de la primera pasada (RFC 9106, 3.4.1.2):
@@ -272,7 +274,7 @@ impl Memoria {
 
 /// Llena una porción de un carril. SEGURIDAD: ver [`Memoria`].
 unsafe fn llenar_porcion(memoria: Memoria, f: &Forma, pasada: u32, porcion: usize, carril: usize) {
-    let independiente = pasada == 0 && porcion < 2;
+    let independiente = f.tipo == TIPO_ARGON2I || (pasada == 0 && porcion < 2);
     let mut entrada = [0u64; PALABRAS];
     let mut direcciones = [0u64; PALABRAS];
     if independiente {
@@ -281,14 +283,15 @@ unsafe fn llenar_porcion(memoria: Memoria, f: &Forma, pasada: u32, porcion: usiz
         entrada[2] = porcion as u64;
         entrada[3] = u64::from(f.total);
         entrada[4] = u64::from(f.pasadas);
-        entrada[5] = u64::from(TIPO_ARGON2ID);
+        entrada[5] = u64::from(f.tipo);
     }
     let mut desde = 0;
     if pasada == 0 && porcion == 0 {
         desde = 2;
-        if independiente {
-            siguientes_direcciones(&mut entrada, &mut direcciones);
-        }
+    }
+    // La primera tanda de direcciones, si el bucle no empieza en su principio.
+    if independiente && desde != 0 {
+        siguientes_direcciones(&mut entrada, &mut direcciones);
     }
     for i in desde..f.porcion {
         let columna = porcion * f.porcion + i;
@@ -390,9 +393,36 @@ pub fn argon2id(
     argon2id_con_traza(contrasena, sal, secreto, datos_asociados, p, largo_etiqueta, None)
 }
 
+/// Argon2i: como [`argon2id`], con los accesos a memoria independientes de los
+/// datos en todas las pasadas. Lo usan volúmenes cifrados antiguos.
+pub fn argon2i(
+    contrasena: &[u8],
+    sal: &[u8],
+    secreto: &[u8],
+    datos_asociados: &[u8],
+    p: &Parametros,
+    largo_etiqueta: usize,
+) -> Result<Vec<u8>, ErrorArgon2> {
+    derivar(TIPO_ARGON2I, contrasena, sal, secreto, datos_asociados, p, largo_etiqueta, None)
+}
+
 /// Lo mismo que [`argon2id`]; con `traza`, anota `H0` y los valores
 /// intermedios al final de cada pasada.
 pub fn argon2id_con_traza(
+    contrasena: &[u8],
+    sal: &[u8],
+    secreto: &[u8],
+    datos_asociados: &[u8],
+    p: &Parametros,
+    largo_etiqueta: usize,
+    traza: Option<&mut Traza>,
+) -> Result<Vec<u8>, ErrorArgon2> {
+    derivar(TIPO_ARGON2ID, contrasena, sal, secreto, datos_asociados, p, largo_etiqueta, traza)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn derivar(
+    tipo: u32,
     contrasena: &[u8],
     sal: &[u8],
     secreto: &[u8],
@@ -417,7 +447,7 @@ pub fn argon2id_con_traza(
     // La memoria se redondea hacia abajo a un múltiplo de 4 · carriles.
     let total = (p.memoria_kib / (PORCIONES as u32 * p.carriles)) * (PORCIONES as u32 * p.carriles);
     let columnas = total as usize / carriles;
-    let forma = Forma { carriles, columnas, porcion: columnas / PORCIONES, pasadas: p.pasadas, total };
+    let forma = Forma { carriles, columnas, porcion: columnas / PORCIONES, pasadas: p.pasadas, total, tipo };
 
     // H0: el resumen de todos los datos de entrada y los parámetros.
     let le = |n: u32| n.to_le_bytes();
@@ -429,7 +459,7 @@ pub fn argon2id_con_traza(
             &le(p.memoria_kib),
             &le(p.pasadas),
             &le(VERSION),
-            &le(TIPO_ARGON2ID),
+            &le(tipo),
             &le(contrasena.len() as u32),
             contrasena,
             &le(sal.len() as u32),
@@ -483,6 +513,6 @@ pub fn argon2id_con_traza(
     }
     let etiqueta = h_prima(largo_etiqueta, &[&bloque_a_bytes(&final_)]);
     // La memoria no se deja con restos de la derivación.
-    crate::borrar_todo(&mut memoria);
+    crate::borrar_todo(memoria.as_flattened_mut());
     Ok(etiqueta)
 }
