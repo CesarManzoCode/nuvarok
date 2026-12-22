@@ -10,6 +10,7 @@ pub mod btrfs;
 pub mod capas;
 pub mod cifrado;
 pub mod comunicacion;
+pub mod configuracion;
 pub mod depuracion_red;
 pub mod dinamico;
 pub mod disco;
