@@ -30,10 +30,12 @@ use nv::interfaz::{TipoObjeto, modo_espera, paquete, senales};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, Puerto, eprintln};
 use usb::{
-    EntradaUsb, EventoUsb, MAX_ENTRADAS_RESPUESTA, Peticion, Respuesta, bytes_de, leer, mascara, operacion, tipo_evento,
+    EntradaUsb, EventoUsb, InfoAlmacen, MAX_BYTES_ALMACEN, MAX_ENTRADAS_RESPUESTA, Peticion, PeticionAlmacen, Respuesta, bytes_de,
+    estado_almacen, fijar_texto, leer, mascara, operacion, tipo_evento,
 };
 
 use crate::clases;
+use crate::clases::masa::{Orden, Resultado, Termino};
 use crate::registro;
 use crate::xhci::Controlador;
 
@@ -397,6 +399,10 @@ impl Servicio {
             operacion::CONECTAR => self.conectar(posicion, id, p.manijas),
             operacion::REGISTRO => self.registro(posicion, id, cabecera.desde),
             operacion::ENERGIA => self.informe_energia(posicion, id),
+            operacion::ALMACENES => self.almacenes(posicion, id),
+            operacion::ALMACEN_LEER | operacion::ALMACEN_ESCRIBIR | operacion::ALMACEN_VACIAR => {
+                self.orden_almacen(posicion, id, cabecera.operacion, &p.datos)
+            }
             _ => Err(Error::NoSoportado),
         };
         if let Err(e) = resultado {
@@ -470,6 +476,190 @@ impl Servicio {
         bytes.extend_from_slice(bytes_de(&r));
         bytes.extend_from_slice(&texto);
         self.conexiones[posicion].canal.responder(id, &bytes)
+    }
+}
+
+/// Aparatos de almacenamiento que caben en una respuesta de `ALMACENES`.
+const MAX_ALMACENES_RESPUESTA: usize = 64;
+/// Cuánto espera el servicio el fin de una orden de almacenamiento (la clase
+/// `masa` tiene sus propios plazos, más cortos).
+const ESPERA_ORDEN_ALMACEN: Duracion = Duracion::desde_s(45);
+
+impl Servicio {
+    /// `ALMACENES`: los aparatos de almacenamiento masivo.
+    fn almacenes(&mut self, posicion: usize, id: u32) -> Result<(), Error> {
+        let mut lista: Vec<InfoAlmacen> = Vec::new();
+        for c in self.controladores.iter_mut() {
+            for (ranura, fabricante, producto, info) in c.almacenes() {
+                let mut a = InfoAlmacen {
+                    id: c.id_de(ranura),
+                    estado: if info.listo { estado_almacen::LISTO } else { 0 } | if info.fallo.is_some() { estado_almacen::FALLIDO } else { 0 },
+                    tamano_bloque: info.tamano_bloque,
+                    bloques: info.bloques,
+                    fabricante,
+                    producto,
+                    ..InfoAlmacen::default()
+                };
+                fijar_texto(&mut a.vendedor, &info.vendedor);
+                fijar_texto(&mut a.modelo, &info.producto);
+                fijar_texto(&mut a.revision, &info.revision);
+                if let Some(f) = &info.fallo {
+                    fijar_texto(&mut a.error, f);
+                }
+                lista.push(a);
+            }
+        }
+        let total = lista.len();
+        lista.truncate(MAX_ALMACENES_RESPUESTA);
+        let r = Respuesta { total: total as u32, cantidad: lista.len() as u32, ..self.respuesta() };
+        let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + lista.len() * size_of::<InfoAlmacen>());
+        bytes.extend_from_slice(bytes_de(&r));
+        for a in &lista {
+            bytes.extend_from_slice(bytes_de(a));
+        }
+        self.conexiones[posicion].canal.responder(id, &bytes)
+    }
+
+    /// Responde con un error y, tras la cabecera, el texto completo de la causa.
+    fn responder_error_texto(&self, posicion: usize, id: u32, error: Error, texto: &str) -> Result<(), Error> {
+        eprintln!("usb: almacenamiento: {} ({:?})", texto, error);
+        nota!("ERROR almacenamiento: {} ({:?})", texto, error);
+        let r = Respuesta { estado: -(error as i32), ..self.respuesta() };
+        let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + texto.len());
+        bytes.extend_from_slice(bytes_de(&r));
+        let mut largo = texto.len().min(8 * 1024);
+        while !texto.is_char_boundary(largo) {
+            largo -= 1;
+        }
+        bytes.extend_from_slice(&texto.as_bytes()[..largo]);
+        self.conexiones[posicion].canal.responder(id, &bytes)
+    }
+
+    /// Espera, sin dejar de atender a los controladores, el resultado de la
+    /// orden que se le pidió al aparato de la ranura.
+    fn esperar_masa(&mut self, k: usize, ranura: u8) -> Result<Resultado, String> {
+        let limite = Instante::ahora().mas(ESPERA_ORDEN_ALMACEN);
+        loop {
+            self.servir_controladores();
+            if let Some(r) = self.controladores[k].resultado_masa(ranura) {
+                return Ok(r);
+            }
+            if self.controladores[k].info_masa(ranura).is_none() {
+                return Err(String::from("el aparato de almacenamiento desapareció mientras se esperaba la orden"));
+            }
+            if limite.vencido() {
+                return Err(format!("la orden no terminó en {} s", ESPERA_ORDEN_ALMACEN.como_s()));
+            }
+            nv::hilo::dormir_ns(100_000);
+        }
+    }
+
+    /// `ALMACEN_LEER`, `ALMACEN_ESCRIBIR` y `ALMACEN_VACIAR`.
+    fn orden_almacen(&mut self, posicion: usize, id: u32, operacion: u32, datos: &[u8]) -> Result<(), Error> {
+        let peticion = leer::<PeticionAlmacen>(datos)?;
+        let nombre = match operacion {
+            operacion::ALMACEN_LEER => "lectura",
+            operacion::ALMACEN_ESCRIBIR => "escritura",
+            _ => "vaciado",
+        };
+        // Un aparato es `controlador << 8 | ranura`; los controladores llevan el bit 31.
+        let dispositivo = peticion.dispositivo;
+        let k = (dispositivo >> 8) as usize;
+        let ranura = (dispositivo & 0xff) as u8;
+        if dispositivo & 0x8000_0000 != 0 || k >= self.controladores.len() {
+            return self.responder_error_texto(posicion, id, Error::NoEncontrado, &format!("{}: el identificador {:#010x} no es de un aparato", nombre, dispositivo));
+        }
+        let Some(info) = self.controladores[k].info_masa(ranura) else {
+            return self.responder_error_texto(
+                posicion,
+                id,
+                Error::NoEncontrado,
+                &format!("{}: el aparato {:#010x} no es de almacenamiento masivo o ya no está", nombre, dispositivo),
+            );
+        };
+        if !info.listo {
+            let motivo = info.fallo.clone().unwrap_or_else(|| String::from("todavía se está preparando"));
+            return self.responder_error_texto(
+                posicion,
+                id,
+                Error::EstadoIncorrecto,
+                &format!("{}: el aparato «{} {}» no está listo: {}", nombre, info.vendedor, info.producto, motivo),
+            );
+        }
+        let tamano = info.tamano_bloque as usize;
+        let orden = if operacion == operacion::ALMACEN_VACIAR {
+            Orden::vaciar()
+        } else {
+            let bloques = u64::from(peticion.bloques);
+            if bloques == 0 || bloques > u64::from(u16::MAX) || bloques as usize * tamano > MAX_BYTES_ALMACEN {
+                return self.responder_error_texto(
+                    posicion,
+                    id,
+                    Error::ArgumentoInvalido,
+                    &format!("{}: {} bloques de {} bytes no caben en un pedido (máximo {} bytes)", nombre, bloques, tamano, MAX_BYTES_ALMACEN),
+                );
+            }
+            let fin = peticion.lba.checked_add(bloques);
+            if fin.is_none_or(|f| f > info.bloques) || peticion.lba > u64::from(u32::MAX) {
+                return self.responder_error_texto(
+                    posicion,
+                    id,
+                    Error::FueraDeRango,
+                    &format!("{}: los bloques {}..+{} no caben en el aparato, que tiene {}", nombre, peticion.lba, bloques, info.bloques),
+                );
+            }
+            if operacion == operacion::ALMACEN_LEER {
+                Orden::leer(peticion.lba as u32, bloques as u16, info.tamano_bloque)
+            } else {
+                let cuerpo = &datos[size_of::<PeticionAlmacen>()..];
+                if cuerpo.len() != bloques as usize * tamano {
+                    return self.responder_error_texto(
+                        posicion,
+                        id,
+                        Error::ArgumentoInvalido,
+                        &format!("escritura: vienen {} bytes y {} bloques de {} bytes son {}", cuerpo.len(), bloques, tamano, bloques as usize * tamano),
+                    );
+                }
+                Orden::escribir(peticion.lba as u32, bloques as u16, cuerpo.to_vec())
+            }
+        };
+        if let Err(texto) = self.controladores[k].pedir_masa(ranura, orden) {
+            return self.responder_error_texto(posicion, id, Error::Ocupado, &format!("{}: {}", nombre, texto));
+        }
+        let resultado = match self.esperar_masa(k, ranura) {
+            Ok(r) => r,
+            Err(texto) => return self.responder_error_texto(posicion, id, Error::PlazoVencido, &format!("{}: {}", nombre, texto)),
+        };
+        match resultado.termino {
+            Termino::Bien => {
+                let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + resultado.datos.len());
+                let r = Respuesta { cantidad: peticion.bloques, ..self.respuesta() };
+                bytes.extend_from_slice(bytes_de(&r));
+                if operacion == operacion::ALMACEN_LEER {
+                    if resultado.datos.len() != peticion.bloques as usize * tamano {
+                        return self.responder_error_texto(
+                            posicion,
+                            id,
+                            Error::Hardware,
+                            &format!("lectura: el aparato entregó {} bytes y se pidieron {}", resultado.datos.len(), peticion.bloques as usize * tamano),
+                        );
+                    }
+                    bytes.extend_from_slice(&resultado.datos);
+                }
+                self.conexiones[posicion].canal.responder(id, &bytes)
+            }
+            // Un aparato que no sabe vaciar su memoria intermedia no la tiene que vaciar.
+            Termino::Fallo(Some(s)) if operacion == operacion::ALMACEN_VACIAR && s.clave == 5 => {
+                nota!("el aparato {:#010x} no implementa SYNCHRONIZE CACHE ({}): se da por vaciado", dispositivo, s);
+                self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
+            }
+            otro => self.responder_error_texto(
+                posicion,
+                id,
+                Error::Hardware,
+                &format!("{} de {} bloques desde el {} del aparato «{} {}»: {}", nombre, peticion.bloques, peticion.lba, info.vendedor, info.producto, otro),
+            ),
+        }
     }
 }
 

@@ -16,6 +16,7 @@
 //! | `SUSCRIBIR` | `mascara` de `mascara::*` y una manija de canal (copia) | — ; el servicio escribe un `EventoUsb` por mensaje en ese canal |
 //! | `CONECTAR` | una manija de canal (copia) | — ; ese canal queda como otra conexión |
 //! | `REGISTRO` | `desde` = número de la primera línea | `total` = número de la línea siguiente, `cantidad` líneas y su texto |
+//! | `ALMACENES`, `ALMACEN_LEER`, `ALMACEN_ESCRIBIR`, `ALMACEN_VACIAR` | ver el módulo `almacen` | ver el módulo `almacen` |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` (si el servicio oye los eventos de energía y cuántas veces suspendió, reanudó y volvió a tomar sus controladores) |
 //!
 //! # Lo que se ve
@@ -43,6 +44,7 @@ extern crate self as usb;
 #[macro_use]
 mod registro;
 
+mod almacen;
 mod clases;
 mod descriptores;
 mod dma;
@@ -51,6 +53,9 @@ mod hub;
 mod manejador;
 mod xhci;
 
+pub use almacen::{
+    Bloques as BloquesUsb, ErrorAlmacen, InfoAlmacen, LARGO_ERROR_ALMACEN, MAX_BYTES_ALMACEN, PeticionAlmacen, estado_almacen,
+};
 pub use manejador::{servir, usa};
 
 use alloc::string::String;
@@ -83,6 +88,14 @@ pub mod operacion {
     /// Si el servicio oye los eventos de energía y lo que ha hecho con ellos
     /// (`biblioteca::energia::InformeEnergia`, 40 bytes tras la `Respuesta`).
     pub const ENERGIA: u32 = 5;
+    /// Los aparatos de almacenamiento masivo (`almacen`).
+    pub const ALMACENES: u32 = 6;
+    /// Leer bloques de un aparato de almacenamiento masivo.
+    pub const ALMACEN_LEER: u32 = 7;
+    /// Escribir bloques en un aparato de almacenamiento masivo.
+    pub const ALMACEN_ESCRIBIR: u32 = 8;
+    /// Vaciar la memoria intermedia de un aparato de almacenamiento masivo.
+    pub const ALMACEN_VACIAR: u32 = 9;
 }
 
 /// Qué avisos pide un suscriptor (`Peticion::mascara`).

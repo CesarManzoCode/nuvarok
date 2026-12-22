@@ -12,6 +12,7 @@ use biblioteca::Canal;
 use usb::{EntradaUsb, EventoUsb, estado_entrada, fijar_texto, tipo_entrada, tipo_evento};
 
 use super::{Controlador, Dispositivo};
+use crate::clases::masa::{InfoMasa, Orden, Resultado};
 use crate::clases::{Completada, ContextoClase, InfoDispositivo};
 use crate::descriptores::SolicitudControl;
 use crate::error::{Causa, ConLugar, ErrorUsb, R};
@@ -326,6 +327,57 @@ impl Controlador {
             .get(usize::from(ranura))
             .and_then(|d| d.as_ref())
             .ok_or_else(|| ErrorUsb::nuevo(format!("la ranura {}", ranura), Causa::Desconectado))
+    }
+}
+
+impl Controlador {
+    /// Los aparatos de almacenamiento masivo que hay: ranura, fabricante,
+    /// producto y lo que se sabe de cada uno.
+    pub fn almacenes(&mut self) -> Vec<(u8, u16, u16, InfoMasa)> {
+        let mut lista = Vec::new();
+        for ranura in 0..self.ranuras.len() {
+            let Some(Some(d)) = self.ranuras.get_mut(ranura) else { continue };
+            let (fabricante, producto) = (d.info.fabricante, d.info.producto);
+            for m in d.manejadores.iter_mut() {
+                if let Some(masa) = m.objeto.as_mut().and_then(|o| o.masa()) {
+                    lista.push((ranura as u8, fabricante, producto, masa.info()));
+                }
+            }
+        }
+        lista
+    }
+
+    fn indice_masa(&mut self, ranura: u8) -> Option<usize> {
+        let d = self.ranuras.get_mut(usize::from(ranura))?.as_mut()?;
+        d.manejadores.iter_mut().position(|m| m.objeto.as_mut().is_some_and(|o| o.masa().is_some()))
+    }
+
+    /// Lo que se sabe del aparato de almacenamiento de la ranura.
+    pub fn info_masa(&mut self, ranura: u8) -> Option<InfoMasa> {
+        let i = self.indice_masa(ranura)?;
+        let d = self.ranuras.get_mut(usize::from(ranura))?.as_mut()?;
+        d.manejadores.get_mut(i)?.objeto.as_mut()?.masa().map(|m| m.info())
+    }
+
+    /// Pide una orden al aparato de almacenamiento de la ranura.
+    pub fn pedir_masa(&mut self, ranura: u8, orden: Orden) -> Result<u64, String> {
+        let Some(i) = self.indice_masa(ranura) else {
+            return Err(String::from("el aparato no es de almacenamiento masivo o ya no está"));
+        };
+        let mut r = Err(String::from("el aparato ya no está"));
+        self.llamar_manejador(ranura, i, |obj, ctx| {
+            if let Some(m) = obj.masa() {
+                r = m.pedir(ctx, orden);
+            }
+        });
+        r
+    }
+
+    /// El resultado de la orden pedida, si ya terminó.
+    pub fn resultado_masa(&mut self, ranura: u8) -> Option<Resultado> {
+        let i = self.indice_masa(ranura)?;
+        let d = self.ranuras.get_mut(usize::from(ranura))?.as_mut()?;
+        d.manejadores.get_mut(i)?.objeto.as_mut()?.masa()?.tomar_resultado()
     }
 }
 
