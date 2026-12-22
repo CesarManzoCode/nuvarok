@@ -72,6 +72,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::servicio_usuarios::ejecutar(&mut informe, &ctx, &inicio);
     // La configuración corre sobre sus propios archivos y usuarios, en memoria.
     pruebas::configuracion::ejecutar(&mut informe, &ctx, &inicio);
+    pruebas::aplicaciones::ejecutar(&mut informe);
     pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::ancla_base::ejecutar(&mut informe, &ctx);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
