@@ -1562,6 +1562,21 @@ impl ObjetoMemoria {
         }
     }
 
+    /// La dirección física de `[desplazamiento, desplazamiento + largo)` si el
+    /// objeto (o la raíz de su rebanada) es memoria física que no es RAM
+    /// administrada: los BAR de un aparato. `None` para lo demás.
+    pub fn rango_fisico(&self, desplazamiento: u64, largo: u64) -> Option<u64> {
+        let fin = desplazamiento.checked_add(largo)?;
+        if largo == 0 || fin > self.tamano() {
+            return None;
+        }
+        let (raiz, primera) = self.raiz_y_base();
+        match raiz.clase {
+            Clase::Fisica { base, .. } => Some(base.0 + primera * PAGINA + desplazamiento),
+            _ => None,
+        }
+    }
+
     /// Rebanada de `[desplazamiento, desplazamiento + largo)`: comparte las páginas.
     pub fn rebanar(&self, desplazamiento: u64, largo: u64) -> Result<Arc<ObjetoMemoria>, Error> {
         if desplazamiento % PAGINA != 0 || largo % PAGINA != 0 {

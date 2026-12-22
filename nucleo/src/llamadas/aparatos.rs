@@ -306,8 +306,18 @@ pub fn pantalla_obtener(marco: &mut MarcoInterrupcion) -> Resultado {
 }
 
 /// `PantallaCambiar(recurso, memoria, desplazamiento, *InfoPantalla) -> 0`.
-pub fn pantalla_cambiar(_marco: &mut MarcoInterrupcion) -> Resultado {
-    Err(Error::NoSoportado)
+pub fn pantalla_cambiar(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [r, memoria, desplazamiento, info, ..] = argumentos(marco);
+    recurso::exigir(manija(r)?, TipoRecurso::Pantalla)?;
+    if memoria == 0 {
+        pantalla::volver_al_firmware()?;
+        return Ok(Salida::NADA);
+    }
+    // El núcleo dibujará en ella: quien la entrega debe poder escribirla.
+    let memoria = proceso_actual()?.manijas().obtener_como::<ObjetoMemoria>(manija(memoria)?, derechos::ESCRIBIR)?;
+    let info: InfoPantalla = usuario::leer(info)?;
+    pantalla::cambiar(&memoria, desplazamiento, &info)?;
+    Ok(Salida::NADA)
 }
 
 /// `AcpiTabla(recurso, *firma4, indice, *buf, largo) -> bytes`. Si no cabe:
