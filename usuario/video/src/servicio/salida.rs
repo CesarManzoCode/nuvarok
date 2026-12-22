@@ -224,10 +224,24 @@ impl Servicio {
         if self.salida.usa(id) {
             return Err(Fallo::nuevo(Error::Ocupado, format!("la superficie {} se está mostrando", id)));
         }
-        // Lo mandado a la gráfica puede seguir usándola.
+        // Lo mandado a la gráfica puede seguir usándola, y la pantalla puede
+        // no haber pasado todavía a la siguiente.
         self.terminar_aceleracion();
+        self.terminar_cambio()?;
         self.superficies.remove(&id);
         Ok(())
+    }
+
+    /// Que la pantalla ya no lea ninguna superficie anterior.
+    pub fn terminar_cambio(&mut self) -> Result<(), Fallo> {
+        if self.salida.apagada {
+            return Ok(());
+        }
+        let Some(salida) = self.salida_actual() else { return Ok(()) };
+        match self.equipo.as_ref().and_then(|e| e.pantalla.as_ref().map(|p| (e, p))) {
+            Some((e, p)) => Ok(p.terminar_cambio(&*e.regs, &salida)?),
+            None => Ok(()),
+        }
     }
 
     // --- Conectores y modos --------------------------------------------------------------
@@ -598,6 +612,7 @@ impl Servicio {
     /// monitor). Dice si pudo.
     pub fn reponer_pantalla(&mut self) -> bool {
         self.rearmar_vsync();
+        self.apagar_audio();
         let Some(e) = self.equipo.as_mut() else { return true };
         let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else { return true };
         let resultado = match (self.salida.fijado, self.salida.visible.and_then(|id| self.superficies.get(&id))) {

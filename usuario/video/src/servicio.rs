@@ -198,7 +198,11 @@ impl Servicio {
             self.cerrar_dibujo(id);
         }
         self.terminar_aceleracion();
-        self.superficies.retain(|_, s| s.duena != clave);
+        // La memoria que la pantalla todavía lea no se devuelve.
+        match self.terminar_cambio() {
+            Ok(()) => self.superficies.retain(|_, s| s.duena != clave),
+            Err(f) => self.anotar(format!("FALLO al cerrar una conexión, sus superficies se conservan: {}", f.texto)),
+        }
     }
 
     fn atender(&mut self) -> i64 {

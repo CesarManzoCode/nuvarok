@@ -70,14 +70,24 @@ impl Pantalla {
         self.0.fijar_modo(regs, atom, conector, modo, superficie, monitor)
     }
 
+    /// Espera a que el último cambio de superficie haya entrado: hasta
+    /// entonces la anterior se sigue leyendo y no se puede soltar.
+    pub fn terminar_cambio(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<()> {
+        if self.0.cambio_pendiente(regs, salida)? {
+            self.esperar_vsync(regs, salida)?;
+        }
+        if self.0.cambio_pendiente(regs, salida)? {
+            return Err(Falla::nueva("el cambio de superficie no entró en dos cuadros"));
+        }
+        Ok(())
+    }
+
     /// Cambia la superficie; con `en_vsync` vuelve cuando ya está en pantalla.
     pub fn cambiar_superficie(&mut self, regs: &dyn Registros, salida: &SalidaActiva, s: &Superficie, en_vsync: bool) -> R<()> {
         self.0.cambiar_superficie(regs, salida, s, en_vsync)?;
         if en_vsync {
             self.esperar_vsync(regs, salida)?;
-            if self.0.cambio_pendiente(regs, salida)? {
-                self.esperar_vsync(regs, salida)?;
-            }
+            self.terminar_cambio(regs, salida)?;
         }
         Ok(())
     }

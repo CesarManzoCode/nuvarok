@@ -27,7 +27,10 @@ use super::manejadores::Manejadores;
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
-pub struct Prueba {}
+pub struct Prueba {
+    /// El servicio sigue vivo hasta el final: el audio de la HDMI depende de él.
+    _cliente: Cliente,
+}
 
 fn falla(que: &str, e: ErrorVideo) -> Falla {
     Falla::con_error(format!("{}: {}", que, e.texto), e.error)
@@ -169,7 +172,34 @@ pub fn ejecutar(
         exigir(e.duena == 0, || format!("después de SOLTAR, ESTADO dice dueña {}", e.duena))?;
         Ok(dice("soltó la pantalla", format!("dueña 0, {}", texto_modo(&Modo::from(&e.modo)))))
     });
-    Some(Prueba {})
+    // Al final: apaga la imagen unos segundos y termina en la del núcleo.
+    comprobaciones(informe, &c, parte::PANTALLA, "motor de pantalla (la imagen se apaga unos segundos)");
+    informe.probar("El audio de la salida queda encendido para la sección de sonido", || {
+        let Some(a) = c.audio().map_err(|e| falla("AUDIO", e))? else {
+            return Ok(dice("pidió la salida con audio", String::from("la salida a la vista no declara audio")));
+        };
+        exigir(a.datos.estado == 1, || String::from("el audio de la salida no quedó encendido (ver el informe del servicio)"))?;
+        Ok(dice("pidió la salida con audio", format!("encendida en el conector {}", a.datos.conector)))
+    });
+    Some(Prueba { _cliente: c })
+}
+
+/// Pide al servicio las comprobaciones de una de sus partes.
+fn comprobaciones(informe: &mut Informe, c: &Cliente, numero: u64, nombre: &str) {
+    informe.probar_con(&format!("Comprobaciones propias: {}", nombre), |detalle| {
+        let texto = c.probar(numero).map_err(|e| falla("PROBAR", e))?;
+        let mut fallos = 0;
+        let mut lineas = 0;
+        for linea in texto.lines() {
+            lineas += 1;
+            if linea.contains(" · FALLO: ") {
+                fallos += 1;
+            }
+            detalle.push(String::from(linea));
+        }
+        exigir(lineas > 0 && fallos == 0, || format!("{} comprobaciones fallaron de {}", fallos, lineas))?;
+        Ok(dice("pidió al servicio sus comprobaciones", format!("{} bien", lineas)))
+    });
 }
 
 fn probar_servicio(informe: &mut Informe, c: &Cliente) {
@@ -538,25 +568,11 @@ fn probar_servicio(informe: &mut Informe, c: &Cliente) {
     for (numero, nombre) in [
         (parte::ATOM, "BIOS de video (ATOM)"),
         (parte::EDID, "datos del monitor (EDID, tiempos, paquetes)"),
-        (parte::PANTALLA, "motor de pantalla"),
         (parte::GPU, "motor de la gráfica"),
         (parte::ACELERACION, "aceleración 2D contra el procesador"),
         (parte::DIBUJO, "dibujo y trabajos de clientes"),
     ] {
-        informe.probar_con(&format!("Comprobaciones propias: {}", nombre), |detalle| {
-            let texto = c.probar(numero).map_err(|e| falla("PROBAR", e))?;
-            let mut fallos = 0;
-            let mut lineas = 0;
-            for linea in texto.lines() {
-                lineas += 1;
-                if linea.contains(" · FALLO: ") {
-                    fallos += 1;
-                }
-                detalle.push(String::from(linea));
-            }
-            exigir(lineas > 0 && fallos == 0, || format!("{} comprobaciones fallaron de {}", fallos, lineas))?;
-            Ok(dice("pidió al servicio sus comprobaciones", format!("{} bien", lineas)))
-        });
+        comprobaciones(informe, c, numero, nombre);
     }
 
     if let Some(s) = visible {
