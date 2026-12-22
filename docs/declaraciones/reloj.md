@@ -53,7 +53,9 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
   un segundo) como un desplazamiento sobre el monotónico.
 - `fijar_pared(ns) -> Result<(), Error>`; `ajustar_pared(ppb) -> Result<(), Error>`
   (corrección suave de velocidad, hasta ±500 ppm, sin saltos); `sincronizar_rtc()`
-  escribe la hora de pared en el RTC.
+  escribe la hora de pared en el RTC, redondeada al segundo (el chip conserva su
+  fase). Lo pide un programa con `RelojParedGuardar` y el recurso `Reloj`; no
+  duerme y toma los candados de la hora y del CMOS uno tras otro.
 - `frecuencia_tsc() -> u64` (0 hasta calibrar), `tsc_a_ns(ciclos)` y
   `ns_a_tsc(ns)` (duraciones, no instantes), `instante_de_tsc(tsc)` (una lectura
   absoluta de TSC a ns), `esperar_ns(ns)`, `tsc_confiable() -> bool`,
