@@ -188,7 +188,6 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 269 (la última es `PantallaCambiar`, 268). Una llamada nueva que cambie algo con un
 - `CANTIDAD_LLAMADAS` = 270 (la última es `RelojParedGuardar`, 269). Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
