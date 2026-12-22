@@ -49,13 +49,19 @@ impl Consola {
         let memoria = colas.memoria;
         let Some(cola) = colas.cola(0) else { return Ok(()) };
         while !self.entrada.is_empty() {
-            let Some(cadena) = cola.sacar(memoria)? else { break };
+            let Some(cadena) = cola.sacar(memoria)? else {
+                // Faltan búferes: que avise con el próximo que ponga.
+                if cola.esperar_mas(memoria)? {
+                    continue;
+                }
+                return Ok(());
+            };
             let n = (cadena.largo_escritura() as usize).min(self.entrada.len());
             let datos: Vec<u8> = self.entrada.drain(..n).collect();
             cadena.escribir(memoria, 0, &datos)?;
             cola.completar(memoria, cadena, n as u32)?;
         }
-        Ok(())
+        cola.silenciar(memoria, false)
     }
 }
 

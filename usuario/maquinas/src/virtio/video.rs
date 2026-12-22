@@ -395,7 +395,7 @@ impl Modelo for Video {
         self.bytes = 0;
         self.cursor = Cursor::default();
         self.eventos = 0;
-        for s in self.salidas.iter_mut() {
+        for s in self.salidas.iter_mut().filter(|s| s.recurso != 0) {
             (s.recurso, s.zona) = (0, Rectangulo::default());
             s.version += 1;
         }
