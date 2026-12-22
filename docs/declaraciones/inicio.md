@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
@@ -590,6 +590,13 @@ el servicio), no escribe la configuración de ningún
   `comun::volcado`, y el resumen del volcado del arranque anterior si llegó
   con `VOLCADO_PREVIO` (causa, CPU, registros, hilos y las últimas líneas
   del registro). La sección `arranque` también lo menciona en el mensaje inicial.
+- `video`, parte de pantalla (la corre el servicio de video a pedido): cuentas
+  de plazos contra lo leído de la gráfica en marcha, conectores y EDID, cuadros y
+  aviso de blanqueo; después cambia la superficie, pone un segundo plano, un
+  cursor y una curva de color y pasa por hasta tres modos, y comprueba cada cosa
+  con la suma de la imagen que sale. La imagen se apaga unos segundos en cada
+  cambio de modo y al final vuelve la del firmware. Detalle en la declaración
+  [video-pantalla](video-pantalla.md).
 - Después del resumen, solo con la opción de arranque
   `probar_fallo=canario` o `probar_fallo=pila_sombra`, espera 10 s y pide al
   núcleo que se detenga a propósito (`fallo_a_proposito`), para ver la
