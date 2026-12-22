@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217]
 zonas_protegidas:
@@ -364,6 +364,10 @@ por el código de salida del hijo.
 - `aplicaciones` (después de `servicio_usuarios`, agregado el 2026-12-22): la
   lógica de [aplicaciones](aplicaciones.md) sin ventanas: texto del editor,
   buscar, orden de la lista, rutas y claves protegidas. No toca nada.
+- `terminal` (después de `servicio_usuarios`): las distribuciones de
+  [teclado](teclado.md), `entorno::Terminal::leer_linea` por un canal, y lo que
+  [interprete](interprete.md) e [instalador](instalador.md) deciden sin
+  servicios. No toca ningún disco.
 - `errores` (después de `mediciones`): deriva un recurso `ErroresHardware`;
   lee `ErroresContadores` (exige ECC en rango, al menos una CPU configurada y
   un sondeo hecho) y muestra ECC, canales con sus cuentas por DIMM, bancos y

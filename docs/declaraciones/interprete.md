@@ -1,0 +1,50 @@
+---
+id: interprete
+tipo: declaracion
+capa: pieza
+codigo: usuario/interprete
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat]
+decisiones: [D-025, D-026, D-032, D-033, D-035]
+errores: []
+zonas_protegidas: []
+---
+
+# interprete
+
+## Qué hace y qué promete
+`interprete.elf`, el intérprete de órdenes de la consola. Sin argumentos
+atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
+- Comillas, `\`, `;`, `&&`, `|` entre órdenes propias, `<` `>` `>>`,
+  variables (`x=1`, `$x`, `$persona`, `$maquina`, `$dir`, `$inicio`,
+  `$estado`), `~` y comodines `*` `?`. Una variable sin comillas no se parte
+  en palabras. No hay `||`, `&` ni guiones.
+- `ayuda` y `ayuda <orden>` salen de la tabla de `ayuda.rs`, que también
+  alimenta el tabulador (órdenes y rutas).
+- Lo que no es una orden se lanza como programa, con la terminal por medio: su
+  salida se puede redirigir y ctrl+C lo termina. No recibe `|` ni `<`.
+- ctrl+C corta también las órdenes propias entre archivo y archivo o trozo y
+  trozo, y un formateo en su siguiente escritura.
+- Con el super sudo levantado, archivos y cuentas van por las conexiones del
+  dueño (`ancla.archivos()`, `ancla.usuarios()`). `super-sudo <orden>` levanta,
+  corre esa orden con sus redirecciones y baja.
+- Antes de destruir (tabla nueva, quitar partición, formatear, baja de cuenta)
+  dice qué se pierde y exige «si».
+- `editar`: pantalla completa; no abre lo que no es texto.
+- Las claves se borran de la memoria tras usarse.
+- `formatear` ofrece ext4 y ntfs.
+- `actualizar [imagen]` lanza el [instalador](instalador.md) para poner otra versión de Nuvarok en el disco donde está instalado.
+
+## Se toca libremente
+Órdenes, textos de ayuda y colores.
+
+## No tocar sin revisar
+Nada.
+
+## Dónde tener más cuidado
+Las órdenes que borran y las de discos; el reenvío de la terminal a un
+programa (`atender_programa`).
+
+## Pruebas
+`inicio`, sección `terminal`: análisis, comodines y rutas, tabulador, modos de
+permisos y el texto del editor (la biblioteca del crate). Las órdenes que
+hablan con servicios se prueban usándolas.

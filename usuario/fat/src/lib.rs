@@ -20,6 +20,7 @@
 extern crate alloc;
 
 pub mod archivos;
+mod formato;
 pub mod nombres;
 pub mod volumen;
 
@@ -31,6 +32,7 @@ use core::fmt;
 
 pub use comun::bloques::{AparatoBloques, DiscoMemoria, ErrorBloques};
 pub use archivos::{NODO_RAIZ, Volumen, montar, reconocer};
+pub use formato::formatear;
 pub use volumen::{Geometria, TipoFat};
 
 /// Bits de atributo de una entrada.
