@@ -267,6 +267,12 @@ pub fn dimensiones() -> Option<(usize, usize)> {
     estado.pantalla.as_ref().map(|_| (estado.columnas, estado.filas))
 }
 
+/// Columnas y filas de la región donde corre el texto (sin la barra), si hay
+/// pantalla.
+pub fn tamano_texto() -> Option<(usize, usize)> {
+    CONSOLA.lock().pantalla.as_ref().map(|p| (p.columnas(), p.filas()))
+}
+
 /// Si el puerto serie COM1 quedó activo.
 pub fn serie_activa() -> bool {
     CONSOLA.lock().serie.activo()
@@ -417,8 +423,9 @@ pub fn limpiar_para_panico() {
     adoptar(&mut estado);
     if let Some(pantalla) = estado.pantalla.as_mut() {
         pantalla.ocultar(false);
-        // Colores ANSI estándar: texto blanco brillante sobre fondo azul.
-        let _ = pantalla.write_str("\x1b[0;97;44m");
+        // Sin el cursor que dejara un programa, y en colores ANSI estándar:
+        // texto blanco brillante sobre fondo azul.
+        let _ = pantalla.write_str("\x1b[?25l\x1b[0;97;44m");
         // Toda la pantalla, para que no quede nada de lo que se veía antes.
         let lienzo = *pantalla.lienzo();
         lienzo.rellenar(0, 0, lienzo.ancho(), lienzo.alto(), Color::AZUL);

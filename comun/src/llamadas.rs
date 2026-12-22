@@ -919,10 +919,14 @@ pub enum Llamada {
     MsrLeer = 272,
     /// (recurso, cpu, registro, valor) -> 0. Pide `REGISTROS` levantada.
     MsrEscribir = 273,
+
+    /// () -> columnas; rdx = filas de la consola del núcleo donde corre el
+    /// texto (`NoEncontrado` sin pantalla). Cambian si cambia la pantalla.
+    ConsolaInfo = 274,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 274;
+pub const CANTIDAD_LLAMADAS: usize = 275;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -2684,8 +2688,12 @@ pub mod evento_seguridad {
     /// Evento de prueba (`SeguridadProbar` con `prueba_seguridad::EVENTO`).
     /// `datos[0]` = argumento de la prueba.
     pub const PRUEBA: u32 = 10;
+    /// `AnclaLevantar` cambió las protecciones de la base levantadas de un
+    /// proceso. `datos[0]` = máscara nueva (`proteccion_base`); `datos[1]` =
+    /// la anterior; `datos[2]` = identificador del proceso.
+    pub const ANCLA: u32 = 11;
     /// Mayor tipo conocido (`InfoSeguridad::por_tipo` tiene una cuenta por tipo).
-    pub const MAXIMO: u32 = 10;
+    pub const MAXIMO: u32 = 11;
 }
 
 /// Bits de `InfoSeguridad::banderas`.

@@ -19,6 +19,10 @@ pub const TIPO_SISTEMA: &str = "4E555641-524F-4B00-8001-53495354454D";
 /// (los directorios de las personas) a los del mismo nombre dentro de ella.
 pub const PUNTO_DISCO: &str = "/disco";
 
+/// Primer argumento de `instalador.elf` para que ponga otra versión en la
+/// instalación en vez de preguntar; el segundo, si está, es la imagen.
+pub const ACTUALIZAR: &str = "actualizar";
+
 /// Nombres de canal que `inicio` le da (los que no estén corriendo faltan).
 pub mod recibe {
     pub const USB: &str = "usb";

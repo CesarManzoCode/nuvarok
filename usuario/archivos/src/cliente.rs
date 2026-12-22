@@ -358,6 +358,39 @@ impl Cliente {
         Ok(MontajeExplicado { id: r.respuesta.a as u32, resultado })
     }
 
+    /// Monta un tramo de un disco (`cantidad` bloques de `tamano_bloque` bytes
+    /// desde `primero`). `servicio` es un canal con el servicio que lo atiende
+    /// (`usb` o `disco`, según el origen), por el que `archivos` abre su propia
+    /// conexión. Con `formato` vacío el servicio lo reconoce.
+    /// `opciones.tamano_bloque` no se usa: manda el del disco.
+    #[allow(clippy::too_many_arguments)]
+    pub fn montar_disco(
+        &self,
+        punto: &str,
+        servicio: &Canal,
+        origen_disco: crate::discos::Origen,
+        tamano_bloque: u32,
+        primero: u64,
+        cantidad: u64,
+        formato: &str,
+        opciones: &OpcionesMontar,
+    ) -> R<(u32, ResultadoMontaje)> {
+        let p = Cliente::peticion_montar(origen::DISCO, opciones, 0);
+        let mut cuerpo = Escritor::nuevo();
+        cuerpo.trozo(punto.as_bytes());
+        cuerpo.texto(formato);
+        cuerpo.trozo(b"");
+        let (clase, numero) = origen_disco.numeros();
+        cuerpo.u32(clase);
+        cuerpo.u32(numero);
+        cuerpo.u32(tamano_bloque);
+        cuerpo.u64(primero);
+        cuerpo.u64(cantidad);
+        let r = self.pedir(p, &cuerpo.en_bytes(), &[Adjunto::igual(servicio.manija())])?;
+        let resultado = leer_resultado_montaje(&mut Lector::nuevo(&r.cuerpo)).map_err(ErrorServicio::Sistema)?;
+        Ok((r.respuesta.a as u32, resultado))
+    }
+
     /// Monta un sistema de archivos en memoria nuevo de hasta `maximo_bytes`
     /// (0 = el predeterminado).
     pub fn montar_temporal(&self, punto: &str, maximo_bytes: u64, opciones: &OpcionesMontar) -> R<u32> {

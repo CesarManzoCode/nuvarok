@@ -202,6 +202,10 @@ pub mod montar {
 /// (bajos 16 bits) y de los directorios (bits 16 a 31) para los formatos que
 /// no los guardan; para `TEMPORAL`, `c` fija los permisos de la raíz
 /// (bits 16 a 31, 0 = 0o755) y el dueño y el grupo de `b` son los de la raíz.
+/// `DISCO` adjunta un canal con el servicio que atiende el disco y su cuerpo
+/// sigue con el origen (`discos::Origen::numeros`: clase y número, u32 cada
+/// uno), el tamaño de bloque (u32), el primer bloque (u64) y la cantidad de
+/// bloques (u64).
 pub mod origen {
     /// Una imagen de volumen: se adjunta un objeto de memoria con los bytes
     /// del aparato; el servicio reconoce el formato y lo monta. Todo lo que
@@ -212,6 +216,9 @@ pub mod origen {
     pub const ENLAZADO: u32 = 2;
     /// Un sistema de archivos en memoria nuevo, propio del servicio.
     pub const TEMPORAL: u32 = 3;
+    /// Un tramo de un disco, USB o interno, leído y escrito por el propio
+    /// servicio con una conexión suya con `usb` o con `disco`.
+    pub const DISCO: u32 = 4;
 }
 
 /// `Peticion::opciones` de `DESMONTAR`.

@@ -125,8 +125,10 @@ impl Aparato {
 
     /// `AparatoConfigEscribir`: escribe lo que no es del núcleo y conserva lo
     /// que sí. Pasar de D3 a D0 con reinicio suave revoca sus interrupciones
-    /// (el aparato las pierde) y restaura su configuración.
-    pub fn config_escribir(&self, desplazamiento: u64, ancho: u64, valor: u64) -> Result<(), Error> {
+    /// (el aparato las pierde) y restaura su configuración. Con `todo`
+    /// (protección `CONFIGURACION` levantada por el ancla) escribe también los
+    /// bits del núcleo; lo demás sigue igual.
+    pub fn config_escribir(&self, desplazamiento: u64, ancho: u64, valor: u64, todo: bool) -> Result<(), Error> {
         let (registro, ancho) = validar_acceso(desplazamiento, ancho)?;
         if valor >> (8 * u32::from(ancho)) != 0 {
             return Err(Error::ArgumentoInvalido);
@@ -134,8 +136,10 @@ impl Aparato {
         let valor = valor as u32;
         let f = self.funcion();
         let mut mascara = 0u32;
-        for i in 0..u16::from(ancho) {
-            mascara |= u32::from(bits_del_nucleo(f, registro + i)) << (8 * i);
+        if !todo {
+            for i in 0..u16::from(ancho) {
+                mascara |= u32::from(bits_del_nucleo(f, registro + i)) << (8 * i);
+            }
         }
         // ¿Esta escritura lleva la función de D3 a D0 con reinicio suave?
         let a_d0 = f.caps.pm.map(|o| o + pm::CONTROL).is_some_and(|r| {
@@ -206,7 +210,7 @@ impl Aparato {
             // La página tiene registros de otro aparato: no se entrega.
             return Err(Error::NoSoportado);
         }
-        let memoria = ObjetoMemoria::nueva_fisica(DirFisica(base), fin - base)?;
+        let memoria = ObjetoMemoria::nueva_fisica(DirFisica(base), fin - base, false)?;
         let cache = if bar.precargable { Cache::CombinarEscrituras } else { Cache::SinCache };
         memoria.fijar_cache(cache)?;
         let mut est = f.estado.lock();

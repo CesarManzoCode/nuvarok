@@ -10,7 +10,7 @@ use biblioteca as nv;
 use nv::canal::{Adjunto, ManijaRecibida};
 use nv::interfaz::TipoObjeto;
 use nv::tiempo::{Duracion, plazo_en};
-use nv::{Canal, Error, Manija};
+use nv::{Canal, Error, Manija, llamada};
 
 use crate::codec::{Escritor, Lector};
 
@@ -50,6 +50,17 @@ impl fmt::Display for Fallo {
 }
 
 pub type R<T> = Result<T, Fallo>;
+
+/// Deja en cero un búfer que llevó una clave, también su parte sin usar, y lo
+/// vacía.
+pub fn borrar(datos: &mut Vec<u8>) {
+    datos.clear();
+    for b in datos.spare_capacity_mut() {
+        // SEGURIDAD: `b` es una posición reservada del búfer, válida para
+        // escribir; volátil para que el compilador no la quite.
+        unsafe { core::ptr::write_volatile(b, core::mem::MaybeUninit::new(0)) };
+    }
+}
 
 /// Lo que devuelve un servicio.
 #[derive(Debug, Default)]
@@ -107,6 +118,30 @@ impl Conexion {
         Err(Fallo {
             error: Error::desde_codigo(i64::from(estado)).unwrap_or(Error::FormatoInvalido),
             texto: String::from_utf8_lossy(&mensaje.datos).into_owned(),
+        })
+    }
+
+    /// Como `pedir`, sin manijas ni respuesta, para cuerpos con claves: las
+    /// copias que se hacen para enviarlos quedan en cero.
+    pub fn pedir_secreto(&self, operacion: u32, mut cuerpo: Escritor) -> R<()> {
+        // Los primeros 4 bytes son el identificador de transacción del núcleo.
+        let mut envio = Vec::with_capacity(8 + cuerpo.0.len());
+        envio.extend_from_slice(&[0; 4]);
+        envio.extend_from_slice(&operacion.to_le_bytes());
+        envio.extend_from_slice(&cuerpo.0);
+        borrar(&mut cuerpo.0);
+        let mut recibo = alloc::vec![0u8; MAX_RESPUESTA + 4];
+        let r = llamada::canal_llamar(self.canal.en_bruto(), &envio, &[], &mut recibo, &mut [], plazo_en(self.espera));
+        borrar(&mut envio);
+        let (n, _) = r.map_err(|e| Fallo::from(e.error))?;
+        let datos = recibo.get(4..n).ok_or(Error::FormatoInvalido)?;
+        let estado = Lector(datos).i32()?;
+        if estado == 0 {
+            return Ok(());
+        }
+        Err(Fallo {
+            error: Error::desde_codigo(i64::from(estado)).unwrap_or(Error::FormatoInvalido),
+            texto: String::from_utf8_lossy(&datos[4..]).into_owned(),
         })
     }
 

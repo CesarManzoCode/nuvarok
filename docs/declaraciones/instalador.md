@@ -1,0 +1,67 @@
+---
+id: instalador
+tipo: declaracion
+capa: pieza
+codigo: usuario/instalador
+depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion]
+decisiones: [D-012, D-025, D-032, D-035]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/instalador/src/main.rs#particion
+    huella: ""
+    motivo: "Escribe la tabla de particiones del disco elegido."
+  - ruta: usuario/instalador/src/arranque.rs#escribir
+    huella: ""
+    motivo: "Escribe en la partición de arranque, donde puede haber otro sistema, y cambia una versión por otra sin que falte nunca una completa."
+  - ruta: usuario/instalador/src/arranque.rs#registrar
+    huella: ""
+    motivo: "Escribe las opciones de arranque del firmware."
+---
+
+# instalador
+
+## Qué hace y qué promete
+`instalador.elf` pregunta «nada» o «lo básico» (D-025).
+- **Nada:** no instala nada; ofrece definir el super sudo y sale con 0.
+- **Lo básico:** pregunta en qué disco, USB o interno, de los que da `ancla`;
+  pide nombre, contraseña y super sudo; en ese disco agrega NUVAROK-SISTEMA en el espacio libre más grande
+  (mínimo 512 MiB; si ya la hay, pregunta antes de reemplazarla), la formatea
+  ext4, crea `/sistema`, `/personas` y la configuración, lleva todo al medio,
+  la desmonta y llama a `sistema.instalado` con su GUID único. Si el disco no
+  tiene una GPT que se lea, pregunta antes de escribirle una nueva (nunca al de
+  arranque). El super sudo queda bajado al
+  salir de cada intento y un fallo deja volver a intentar.
+- No instala sobre una instalación en uso.
+- **Arranque** (`arranque.rs`, `uefi.rs`): el disco elegido arranca solo. Copia,
+  del disco desde el que corre, el cargador a `\EFI\NUVAROK\BOOTX64.EFI` y el
+  núcleo y los programas a `\NUVAROK`, en la partición de arranque (EFI) que el
+  disco ya tenga, si hay sitio para dos versiones; si no, agrega
+  NUVAROK-ARRANQUE (512 MiB, FAT32). Lo de otros sistemas no se toca:
+  `\EFI\BOOT\BOOTX64.EFI` solo se escribe si no existe o ya es el de Nuvarok. No
+  copia `\NUVAROK\PRUEBAS`.
+- **Elegir al encender:** si en esa partición hay un menú de arranque que lee
+  `\loader\entries`, le agrega la entrada de Nuvarok y ese menú sigue siendo el
+  primero del firmware. Si no lo hay, Nuvarok queda primero en `BootOrder` y los
+  demás sistemas siguen en las opciones del firmware. Un disco USB con su propio
+  `\EFI\BOOT\BOOTX64.EFI` no se anota en el firmware.
+- **Actualizar** (orden `actualizar [imagen]` del intérprete): pide el super sudo
+  y pone en el disco de la instalación la versión de esa `nuvarok.img` o, sin
+  imagen, la que corre desde otro disco. No toca NUVAROK-SISTEMA ni
+  `OPCIONES.TXT`. La versión nueva se escribe y se relee en `\NUVAROK.NUE`; después
+  la vieja pasa a `\NUVAROK.ANT`, la nueva a `\NUVAROK` y la vieja se borra. Si se
+  corta entre los dos cambios, el [cargador](arranque.md) usa `\NUVAROK.ANT`.
+
+## Se toca libremente
+Los textos.
+
+## No tocar sin revisar
+- `particion`: solo el disco elegido, y ninguna partición que no sea de tipo NUVAROK-SISTEMA se quita, salvo la de arranque que creó un intento fallido de la misma corrida.
+- `escribir`: el orden de los cambios de nombre y sus barreras.
+
+## Dónde tener más cuidado
+El orden de los pasos: el super sudo va antes de tocar el disco.
+
+## Pruebas
+`inicio`, sección `terminal`: partición anterior, elección del disco y del espacio, claves,
+plan y opciones de arranque del firmware. No toca ningún disco ni el firmware. Poner
+el arranque y `actualizar` se prueban usándolos: sin probar en la máquina real.

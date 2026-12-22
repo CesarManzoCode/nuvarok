@@ -5,7 +5,7 @@ capa: base
 codigo: comun/
 depende_de: []
 decisiones: [D-011, D-029, D-030, D-031, D-035]
-errores: [E-076]
+errores: [E-076, E-218]
 zonas_protegidas:
   - ruta: comun/src/fuente.rs#glifos
     huella: ""
@@ -43,12 +43,21 @@ Dibuja texto sobre un framebuffer lineal sin memoria dinámica ni candados.
   máscaras). Todo el `unsafe` es escribir píxeles dentro de límites comprobados.
 - `Consola`: rejilla de celdas en un búfer del dueño, con región
   (fila inicial y filas), escala 1 a 4, cursor, colores, `\n`, `\r`, `\t`,
-  retroceso, desplazamiento y `escribir_en`. El desplazamiento mueve celdas en
+  retroceso (`\x08` mueve el cursor atrás sin borrar), desplazamiento y `escribir_en`. El desplazamiento mueve celdas en
   memoria y dibuja solo las que cambian; nunca lee el framebuffer.
 - `Consola::cambiar_lienzo` pasa la consola a otro framebuffer (otra
   resolución, formato o dirección) conservando las últimas filas y las columnas
   que caben, y redibuja todo si no está oculta.
-- Secuencias de color: `ESC[n m` con 0, 30–37, 40–47, 90–97, 100–107, 39 y 49.
+- Secuencias, las de `usuario/entorno/src/terminal.rs`: colores
+  `ESC[…m` (0, 1 = brillante, 7 y 27 = invertido, 30–37, 40–47, 90–97, 100–107,
+  39 y 49), posición `H`, mover `A` `B` `C` `D`, borrar `J`, `2J` y `K`, y
+  cursor visible `?25h`/`?25l` (apagado de fábrica). Las posiciones se cuentan
+  dentro de la región y se recortan a ella. Una secuencia puede llegar partida
+  entre escrituras. Una desconocida se consume entera sin mostrarla; una que se
+  corta con otro `ESC` o un control deja paso a lo que sigue (E-218).
+- El cursor visible es un dibujo sobre la pantalla, nunca una celda: se quita
+  antes de cada cambio y se pone al final.
+- `SinSecuencias(&str)`: el mismo texto sin las secuencias, para un registro.
 - `Consola::reconstruir` retoma el cursor de `EstadoConsola` sobre el mismo
   framebuffer. La pantalla no se toca, pero las celdas empiezan vacías: lo
   escrito antes se ve hasta que el texto nuevo o un desplazamiento lo cubre.
@@ -171,6 +180,10 @@ con `CANTIDAD_LLAMADAS` = 247, `TipoRecurso::Seguridad` (13),
 [pila-sombra](pila-sombra.md). `arranque::InfoArranque.registro_previo`
 describe ahora la región persistente entera (registro y volcado).
 
+Agregado el 2026-12-22: 270 a 273 (`AnclaInfo`, `AnclaLevantar`, `MsrLeer`,
+`MsrEscribir`) con `proteccion_base::*` ([nucleo-ancla](nucleo-ancla.md)), 274
+`ConsolaInfo`, `CANTIDAD_LLAMADAS` = 275 y `evento_seguridad::ANCLA` (11).
+
 ## Se toca libremente
 - Los dibujos de glifos, mientras sigan en la geometría de 8×16.
 - La implementación interna de cada módulo, mientras la API pública no cambie.
@@ -199,6 +212,10 @@ describe ahora la región persistente entera (registro y volcado).
 
 ## Pruebas
 `inicio` (sección «interfaz de sistemas de archivos», `pruebas/archivos.rs`) comprueba sin tocar ningún disco: bits de `Permisos`, orden de `Tiempo`, `Etiqueta` y `Capacidades`; `permite` con dueño, grupo adicional y otros; la credencial con todos los permisos (incluida la excepción de ejecutar); cambios de permisos, dueño, grupo, tiempos y tamaño; bit pegajoso y herencia de grupo; nombres y los 23 errores; y cada operación del rasgo usado como `dyn` sobre un volumen de prueba en memoria (no es un formato), incluido solo lectura.
+
+La sección «ancla: protecciones de la base» (`pruebas/ancla_base.rs`) arma una
+`Consola` sobre una pantalla en memoria y compara celdas, cursor y píxeles tras
+cada secuencia: de una vez, de a un carácter y con el cursor visible.
 
 Las comprobaciones automáticas están apagadas ([D-038](../decisiones/D-038.md)).
 La prueba real es arrancar: el cargador y el núcleo muestran texto con acentos y

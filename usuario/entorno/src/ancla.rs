@@ -99,6 +99,11 @@ pub mod orden {
     /// Adjunta una conexión con `configuracion`: de ahí salen `ancla.*`. Solo
     /// por la primera conexión.
     pub const CONFIGURACION: u32 = 18;
+    /// → textos: lo que el ancla levantó y negó (a quien no es el sistema ni
+    /// el dueño, solo lo suyo).
+    pub const REGISTRO: u32 = 19;
+    /// Como `LEVANTAR`, con la duración en segundos.
+    pub const LEVANTAR_SEGUNDOS: u32 = 20;
 }
 
 /// Cómo está el ancla para esta conexión.
@@ -194,15 +199,39 @@ impl Ancla {
     }
 
     pub fn definir(&self, clave: &[u8]) -> R<()> {
-        self.0.pedir(orden::DEFINIR, Escritor::default().trozo(clave), &[]).map(drop)
+        let mut e = Escritor(Vec::with_capacity(4 + clave.len()));
+        e.trozo(clave);
+        self.0.pedir_secreto(orden::DEFINIR, e)
     }
 
     pub fn cambiar(&self, vieja: &[u8], nueva: &[u8]) -> R<()> {
-        self.0.pedir(orden::CAMBIAR, Escritor::default().trozo(vieja).trozo(nueva), &[]).map(drop)
+        let mut e = Escritor(Vec::with_capacity(8 + vieja.len() + nueva.len()));
+        e.trozo(vieja).trozo(nueva);
+        self.0.pedir_secreto(orden::CAMBIAR, e)
     }
 
     pub fn levantar(&self, protecciones: u32, minutos: u32, clave: &[u8]) -> R<()> {
-        self.0.pedir(orden::LEVANTAR, Escritor::default().u32(protecciones).u32(minutos).trozo(clave), &[]).map(drop)
+        self.levantar_por(orden::LEVANTAR, protecciones, minutos, clave)
+    }
+
+    pub fn levantar_segundos(&self, protecciones: u32, segundos: u32, clave: &[u8]) -> R<()> {
+        self.levantar_por(orden::LEVANTAR_SEGUNDOS, protecciones, segundos, clave)
+    }
+
+    fn levantar_por(&self, operacion: u32, protecciones: u32, cuanto: u32, clave: &[u8]) -> R<()> {
+        let mut e = Escritor(Vec::with_capacity(12 + clave.len()));
+        e.u32(protecciones).u32(cuanto).trozo(clave);
+        self.0.pedir_secreto(operacion, e)
+    }
+
+    /// Para `sistema`, por la primera conexión: `canal` es una conexión con
+    /// `configuracion`, que el ancla se queda (se envía una copia).
+    pub fn configuracion(&self, canal: &Canal) -> R<()> {
+        self.0.pedir(orden::CONFIGURACION, &Escritor::default(), &[canal]).map(drop)
+    }
+
+    pub fn registro(&self) -> R<Vec<String>> {
+        Ok(self.0.orden(orden::REGISTRO)?.lector().textos()?)
     }
 
     pub fn bajar(&self) -> R<()> {

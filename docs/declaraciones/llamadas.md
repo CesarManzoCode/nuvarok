@@ -3,7 +3,7 @@ id: llamadas
 tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
-depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, estadisticas, errores, aparatos, seguridad, pila-sombra, volcado]
+depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, estadisticas, errores, aparatos, seguridad, pila-sombra, volcado, nucleo-ancla]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
 errores: [E-024, E-031]
 zonas_protegidas:
@@ -148,6 +148,13 @@ su código ([D-035](../decisiones/D-035.md)).
   `DepuracionConectar` está en la lista: cada transporte del depurador que
   se conecta queda en el registro de seguridad.
 
+- `ancla.rs`: `AnclaInfo` (270), `AnclaLevantar` (271), `MsrLeer` (272) y
+  `MsrEscribir` (273), con el recurso `Ancla` o el raíz; `AnclaLevantar` y
+  `MsrEscribir` están en `PRIVILEGIADAS`. Ver [nucleo-ancla](nucleo-ancla.md).
+- `ConsolaInfo` (274, en `objetos.rs`, sin recurso): `rax` = columnas y `rdx` =
+  filas de la región de texto, sin la barra. `ConsolaEscribir` deja en el
+  registro el texto sin sus secuencias.
+
 - `respaldo.rs`: respaldo de la memoria anónima (declaración
   [memoria](memoria.md)). `RespaldoCrear` (260; recurso, puerto con `ESCRIBIR`,
   clave, ranuras, prioridad → manija), que además deja al proceso crítico para
@@ -188,7 +195,7 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 270 (la última es `RelojParedGuardar`, 269). Una llamada nueva que cambie algo con un
+- `CANTIDAD_LLAMADAS` = 275 (la última es `ConsolaInfo`, 274). Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
 ## Pruebas

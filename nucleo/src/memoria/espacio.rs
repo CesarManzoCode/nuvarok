@@ -51,7 +51,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 use comun::arranque::disposicion::{HUESPED_FIN, USUARIO_FIN, USUARIO_INICIO};
-use comun::llamadas::{Cache, Error, InfoRegion, OperacionMemoria, TipoObjeto, derechos, mapeo};
+use comun::llamadas::{Cache, Error, InfoRegion, OperacionMemoria, TipoObjeto, derechos, mapeo, proteccion_base};
 
 use super::objeto::{Acceso, Espera, Falta, ObjetoMemoria, PaginaLista, RegistroMapeo, preferencia};
 use super::paginas::{Permisos, TablaPaginas, bits, raiz_nucleo};
@@ -236,13 +236,31 @@ pub fn maximos_de_derechos(derechos_memoria: u32) -> u32 {
     m
 }
 
-/// Comprueba permisos pedidos contra los máximos: W^X, y todo mapeo
-/// accesible es legible (el hardware no tiene escritura ni ejecución sin lectura).
-fn validar_permisos(permisos: u32, maximos: u32) -> Result<(), Error> {
+/// Escribir y ejecutar a la vez.
+const W_X: u32 = mapeo::ESCRIBIR | mapeo::EJECUTAR;
+
+/// Si `permisos` pide escribir y ejecutar a la vez y el proceso que llama
+/// tiene levantada esa protección (`AnclaLevantar`). Si no la tiene, la
+/// negación queda en el registro de seguridad.
+fn w_x_permitido(permisos: u32, direccion: u64, largo: u64) -> bool {
+    if permisos & W_X != W_X {
+        return false;
+    }
+    if crate::tareas::proceso_actual().is_some_and(|p| p.levantada(proteccion_base::W_X)) {
+        return true;
+    }
+    crate::seguridad::registrar_w_x(u64::from(permisos), direccion, largo);
+    false
+}
+
+/// Comprueba permisos pedidos contra los máximos: W^X (salvo `w_x`), y todo
+/// mapeo accesible es legible (el hardware no tiene escritura ni ejecución
+/// sin lectura).
+fn validar_permisos(permisos: u32, maximos: u32, w_x: bool) -> Result<(), Error> {
     if permisos & !mapeo::PERMISOS != 0 {
         return Err(Error::ArgumentoInvalido);
     }
-    if permisos & mapeo::ESCRIBIR != 0 && permisos & mapeo::EJECUTAR != 0 {
+    if permisos & W_X == W_X && !w_x {
         return Err(Error::ArgumentoInvalido);
     }
     if permisos != 0 && maximos & mapeo::LEER == 0 {
@@ -860,10 +878,7 @@ impl Espacio {
         }
         let permisos = opciones & mapeo::PERMISOS;
         let maximos = maximos_de_derechos(derechos_memoria);
-        if permisos & (mapeo::ESCRIBIR | mapeo::EJECUTAR) == mapeo::ESCRIBIR | mapeo::EJECUTAR {
-            crate::seguridad::registrar_w_x(u64::from(permisos), direccion, largo);
-        }
-        validar_permisos(permisos, maximos)?;
+        validar_permisos(permisos, maximos, w_x_permitido(permisos, direccion, largo))?;
         let largo = alinear_arriba(largo, PAGINA).ok_or(Error::FueraDeRango)?;
         let fin_objeto = desplazamiento.checked_add(largo).ok_or(Error::FueraDeRango)?;
         if fin_objeto > alinear_arriba(memoria.tamano(), PAGINA).ok_or(Error::FueraDeRango)? {
@@ -1005,9 +1020,7 @@ impl Espacio {
         if permisos & !mapeo::PERMISOS != 0 {
             return Err(Error::ArgumentoInvalido);
         }
-        if permisos & (mapeo::ESCRIBIR | mapeo::EJECUTAR) == mapeo::ESCRIBIR | mapeo::EJECUTAR {
-            crate::seguridad::registrar_w_x(u64::from(permisos), direccion, largo);
-        }
+        let w_x = w_x_permitido(permisos, direccion, largo);
         let zona = self.zona_de(direccion).ok_or(Error::NoEncontrado)?;
         if !zona.contiene(direccion, fin) {
             return Err(Error::ArgumentoInvalido);
@@ -1018,7 +1031,7 @@ impl Espacio {
         let mut i = primera_desde(&regiones, direccion);
         while cursor < fin {
             let r = regiones.get(i).filter(|r| r.inicio <= cursor).ok_or(Error::NoEncontrado)?;
-            validar_permisos(permisos, r.maximos)?;
+            validar_permisos(permisos, r.maximos, w_x)?;
             cursor = r.fin();
             i += 1;
         }

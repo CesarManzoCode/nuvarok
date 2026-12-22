@@ -248,7 +248,8 @@ en `tipo_desde_u32`. En `llamada`: `depuracion_conectar`,
 ### `consola`, `canal`, `puerto`
 - `consola`: `escribir`, `print!`, `println!`, `eprint!`, `eprintln!` (los de
   error salen en rojo), colores ANSI. El texto con formato se arma en un búfer
-  de pila y se entrega al núcleo de una vez.
+  de pila y se entrega al núcleo de una vez. `tamano() -> (columnas, filas)`
+  de la región donde se escribe, sin la barra (`ConsolaInfo`).
 - `canal`: mensajes con `Vec<u8>` y manijas con dueño; enviar copias
   (`escribir_duplicando`) o mover (`escribir_moviendo`, que devuelve las manijas
   si falla); llamadas con respuesta que manejan solas el identificador de
@@ -259,6 +260,11 @@ en `tipo_desde_u32`. En `llamada`: `depuracion_conectar`,
 ### Pánico
 Imprime hilo, archivo, línea, columna y mensaje en rojo con `ConsolaEscribir`,
 sin reservar memoria, y termina el proceso con código -1.
+
+### Ancla
+`Recurso::{ancla_info, ancla_levantar}` (proceso `None` = el que llama) y
+`Recurso::{msr_leer, msr_escribir}`, con sus funciones en `llamada` (270 a 273).
+Ver [nucleo-ancla](nucleo-ancla.md).
 
 ### Seguridad y pila sombra
 - `llamada`: `seguridad_leer`, `seguridad_suscribir`, `seguridad_info`,

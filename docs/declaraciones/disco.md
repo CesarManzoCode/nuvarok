@@ -194,6 +194,20 @@ Las particiones son las entradas con tipo distinto de cero, comprobadas contra
 el área usable. El servicio vuelve a leer la tabla en `PARTICIONES` y después
 de toda escritura al disco entero.
 
+**Tabla editable (`gpt::TablaGpt`, 2026-12-22).** La usa la instalación sobre
+cualquier `AparatoBloques`: `leer` o `nueva(tamaño de bloque, bloques, azar)`,
+`particiones`, `libres()` (primer sector y cantidad, alineados a 1 MiB),
+`agregar(tipo, nombre, primero, cantidad, única)` (rechaza solapes, nombres
+largos e identificadores repetidos), `quitar(índice)` y `escribir`. La copia de
+respaldo va siempre al **último sector real**, con `último usable` y el MBR
+protector acordes: una imagen copiada con `dd` a un aparato mayor trae su
+respaldo a media memoria, se acepta la primaria y al escribir queda corregido
+(la copia vieja queda como datos sin uso). Se conservan el GUID del disco, las
+entradas que no cambian byte a byte, el código de arranque del MBR y un MBR
+híbrido. `escribir` pone primero el respaldo, vacía, pone MBR, entradas y
+cabecera primaria, vacía, y relee y compara todo. `guid_de_texto` es el
+inverso de `guid_a_texto`. El servicio `disco` no la usa: no escribe tablas.
+
 ### Protocolo (`disco::{Peticion, Respuesta, …}`) y `disco::Cliente`
 Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion`
 (40 bytes: operación, disco, partición, opciones, lba, largo, desplazamiento);
@@ -313,6 +327,11 @@ atiende las escrituras de la imagen mientras todo lo demás está congelado.
   ejemplo al administrador) para escribir: los demás están congelados.
 
 ## Pruebas
+La sección `gpt` de [inicio](inicio.md) prueba `TablaGpt` sobre discos en
+memoria: una tabla nueva, y la de un disco de 128 MiB copiada a uno de 1 GiB
+(agregar, releer sin la primaria, quitar; respaldo al final, MBR, GUID,
+atributos y nombres).
+
 Sección «discos AHCI» de `inicio` (declaración [inicio](inicio.md)): lanza el
 servicio, comprueba que el administrador entregó los controladores, lista los
 discos, muestra y verifica el IDENTIFY (modelo, serie, capacidad, sector, NCQ,
