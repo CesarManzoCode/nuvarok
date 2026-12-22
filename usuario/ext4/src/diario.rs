@@ -782,6 +782,20 @@ impl<B: AparatoBloques> Volumen<B> {
         if d.cabeza as usize + total > d.usable() as usize {
             self.punto_de_control(d)?;
         }
+        if d.sb_retenido && d.inicio == 0 {
+            // El superbloque del diario en el disco todavía apunta al registro
+            // viejo (se retuvo para no perder un commit rápido) y esta
+            // transacción va a escribir encima de ese registro. Antes de tocar
+            // un solo bloque del registro, el superbloque pasa a apuntar a
+            // donde empieza esta transacción, con su secuencia: si la luz se
+            // corta antes de su confirmación, la exploración no encuentra nada
+            // completo y el commit rápido (que lleva esta misma secuencia)
+            // sigue valiendo; si se corta después, esta transacción ya lo
+            // trae entero (E-099).
+            d.inicio = d.cabeza;
+            self.escribir_sb_diario(d)?;
+            self.io_vaciar()?;
+        }
 
         let tid = d.secuencia;
         let vacio = d.inicio == 0;

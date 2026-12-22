@@ -128,12 +128,14 @@ echo "== imágenes ext2/ext3/ext4 de prueba"
 #              largo, un enlace duro y dos atributos extendidos.
 #   EXT3.IMG   ext3 con nodos de 128 bytes y mapa de bloques clásico, con un
 #              archivo con huecos que llega al triple indirecto.
-#   EXT4J.IMG  ext4 con un diario con tres transacciones pendientes (una con
-#              un bloque que otra revoca), hechas con debugfs.
+#   EXT4J.IMG  ext4 con un diario con dos transacciones pendientes (la segunda
+#              revoca un bloque de la primera), hechas con debugfs. Solo traen
+#              bloques de datos: el tamaño de los archivos no cambia.
 #   EXT4L.IMG  ext4 con datos en línea (nodos de 256 bytes): archivos de 5 y de
-#              100 bytes dentro del nodo, uno de 500 que ya va a bloques,
-#              directorios en línea (de tres y de ocho entradas) y uno de 40
-#              entradas en bloques.
+#              100 bytes dentro del nodo, uno de 500 que ya va a bloques, un
+#              directorio en línea de tres entradas y dos en bloques (mke2fs
+#              pasa a un bloque el de ocho entradas: no usa la segunda área)
+#              y el de 40 entradas.
 #   EXT4F.IMG  ext4 con fast_commit y una transacción normal pendiente en el
 #              diario; la prueba escribe en el área rápida un commit rápido.
 #   EXT4X.IMG  ext4 cuyo diario está en otro aparato (DIARIO.IMG), con una
