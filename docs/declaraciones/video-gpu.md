@@ -1,0 +1,136 @@
+---
+id: video-gpu
+tipo: declaracion
+capa: pieza
+codigo: usuario/video/src/gpu
+depende_de: [video]
+decisiones: [D-011, D-017, D-021, D-029, D-035, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/video/src/gpu/concentrador.rs#programar
+    huella: ""
+    motivo: "La apertura del sistema debe cubrir siempre la memoria de video entera: por ella lee la pantalla encendida. La página de descarte va en memoria de video y no en el bus: si el aparato la tomara por física, un fallo escribiría en memoria ajena."
+  - ruta: usuario/video/src/gpu/espacios.rs#mapear
+    huella: ""
+    motivo: "Aislamiento entre clientes: resuelve todas las páginas antes de tocar una tabla, no pisa una ya mapeada y solo devuelve tablas y VMID a la reserva después de confirmar el vaciado de la TLB. Cambiarlo puede dejar a un programa alcanzando memoria de otro."
+  - ruta: usuario/video/src/gpu/mod.rs#arrancar
+    huella: ""
+    motivo: "Orden del arranque: la SMU saca al motor gráfico de GFXOFF antes de tocar sus registros (si no, no contestan), el PSP recibe la TMR antes que cualquier pieza, y el RLC arranca antes que el CP."
+  - ruta: usuario/video/src/gpu/grafico.rs#reiniciar
+    huella: ""
+    motivo: "Solo reinicia CP, RLC y tuberías gráficas. Agregar el concentrador de memoria o usar los reinicios de gráfica entera (modos 1 y 2) apaga la pantalla."
+---
+
+# video-gpu
+
+Motor de la gráfica dentro del servicio [video](video.md): memoria,
+interrupciones, microcódigo y los tres anillos de órdenes (gráficos, cómputo y
+copias) de la Radeon integrada (GC 9.3, SDMA 4.1.2, PSP 12, SMU 12).
+Investigación: [I-052](../investigacion/externa/I-052.md). Vive en modo usuario
+([D-021](../decisiones/D-021.md)), sin código de Linux
+([D-011](../decisiones/D-011.md)).
+
+Estado al 2026-12-21: escrito y compilado en la imagen; **no se ha corrido en
+la máquina real**.
+
+## Qué hace y qué promete
+
+### Archivos
+- `registros.rs`: registros con su bloque y segmento, valores dorados, HDP y
+  acceso a búferes.
+- `concentrador.rs`: GFXHUB y MMHUB (aperturas, contextos, vaciado de TLB, fallos).
+- `gart.rs`: memoria del sistema para el VMID 0. `espacios.rs`: VMID 1 a 15.
+- `interrupciones.rs`: anillo IH. `psp.rs`, `microcodigo.rs`: carga firmada.
+  `smu.rs`: energía, relojes y temperatura.
+- `paquetes.rs`: PM4 y SDMA. `anillo.rs`: el anillo, común a los tres motores.
+- `grafico.rs` (RLC y CP), `computo.rs` (MEC), `copias.rs` (SDMA).
+- `volcado.rs`: estado de un motor. `prueba.rs`: `probar`. `mod.rs`: `Gpu`.
+
+### Interfaz
+- `gart::Gart::iniciar(regs: Rc<dyn Registros>, tabla: Box<dyn Bufer>)`: `tabla`
+  en memoria de video, 8 bytes por página **más una página final** de descarte.
+  La base la crea antes que `Gpu`, porque la memoria `Clase::Sistema` la
+  necesita. `mapear` recibe direcciones de bus (las que da el dominio de DMA).
+  Si `desmapear` falla, esa memoria no se reutiliza.
+- `Gpu::iniciar(regs: Rc<dyn Registros>, gart: Rc<Gart>, mem, microcodigo)`. Solo
+  es error quedarse sin memoria. Cada etapa guarda su resultado (`etapas`,
+  `informe`); si un motor no arranca, `anillo(motor)` da `None` y lo demás sigue.
+- `interrupcion(regs)` devuelve `Vec<Evento>`: el servicio reparte los de
+  `Pantalla` a quien maneje la pantalla.
+- `vigilar(ahora_us)`: el servicio la llama cada tanto; recupera los anillos que
+  llevan 10 s sin avanzar. `recuperar(motor)` lo hace a pedido.
+- `smu::reloj_pantalla(regs, RelojPantalla, khz)` y `smu::pantallas_encendidas`
+  no necesitan `Gpu`: sirven aunque el motor gráfico no arranque.
+- `dmcub_cargado()`: el PSP dejó cargado el microcódigo de la pantalla;
+  arrancarlo es de quien maneja la pantalla.
+
+### Anillos
+Cada envío espera al anterior del mismo anillo (el SDMA ya cumple en orden),
+descarta cachés viejas, corre el IB en su VMID, vacía cachés, escribe la valla
+de 64 bits y avisa por interrupción. En gráficos se carga además el estado de
+contexto, para que un cliente no herede el de otro. El IB de copias va alineado
+a 32 bytes y mide un múltiplo de 8 palabras. `esperar` que vence devuelve el
+error con el volcado del motor; no reinicia nada, porque el plazo es de quien llama.
+
+### Espacios de clientes
+Direcciones de 0 a 2^47, páginas de 4 KiB, permisos de lectura, escritura y
+ejecución. Un VMID no se vuelve a repartir mientras quede un trabajo suyo. Los
+accesos sin mapa o sin permiso no llegan a memoria de nadie: van a la página de
+descarte y producen un `FalloMemoria` con dirección, VMID, cliente y permiso.
+Un espacio gasta como mucho la cuarta parte de la reserva de tablas (8 MiB).
+
+### Recuperación
+Gráficos y cómputo: matar los trabajos en los sombreadores; si no basta,
+reiniciar CP, RLC y tuberías; si no basta, cargar otra vez el microcódigo y
+repetir. Copias: detener y arrancar; si no basta, apagar y encender el motor por
+la SMU y cargarlo otra vez. Reiniciar gráficos reinicia también cómputo, porque
+comparten el bloque. Los trabajos perdidos devuelven error al esperarlos.
+
+### Suspender y reanudar
+`suspender` detiene los motores, devuelve la TMR y cierra el anillo del PSP.
+`reanudar` programa los concentradores, repone las raíces de los espacios vivos
+y arranca de nuevo. Cuenta con que la memoria de video se conserva: vale para la
+suspensión a memoria, **no para la hibernación**, que exige crear todo otra vez.
+
+## Se toca libremente
+Textos, plazos, tamaños de anillo y de reservas, orden de `informe`, y las
+pruebas de `prueba.rs`.
+
+## No tocar sin revisar
+- `concentrador.rs#programar`: la pantalla lee por la apertura del sistema; la
+  página de descarte está en memoria de video a propósito.
+- `espacios.rs#mapear`: aislamiento entre clientes.
+- `mod.rs#arrancar`: orden entre SMU, PSP, RLC y CP.
+- `grafico.rs#reiniciar`: qué bits se reinician sin apagar la pantalla.
+
+## Dónde tener más cuidado
+- **GFXOFF queda negado** mientras el servicio vive. Permitirlo exige que ningún
+  registro del GC se toque sin despertarlo antes; la gráfica gasta algo más en reposo.
+- El PSP puede responder un código distinto de cero en una orden cumplida: se
+  anota como aviso, no como error. Decide la prueba del motor.
+- Si el PSP no confirma que soltó su memoria, esta no se devuelve al reparto.
+- Si el GFXHUB deja de contestar, la GART lo aparta y sigue con el MMHUB, para
+  no dejar a la pantalla sin memoria.
+- `enviar_directo` es solo para paquetes del manejador: el anillo tiene
+  privilegio y puede escribir registros.
+- Las piezas `asd`, `ce`, `pfp`, `me`, `mec`, `rlc`, `sdma` y `dmcub` deben venir
+  en el paquete de arranque. `ta` (HDCP) no se usa.
+- La cola de cómputo se pone por registros, sin KIQ: alcanza para una cola.
+
+## Pruebas
+`gpu::probar(gpu, mem)` devuelve nombre y resultado; el servicio la corre a
+pedido. No reinicia motores ni toca la pantalla, y guarda para el servicio los
+sucesos de pantalla que saque del anillo.
+- `arranque: …`: el resultado de cada etapa.
+- `medidas de la SMU`: trae la tabla y la temperatura es posible.
+- `valor por el anillo`, `valores por IB`: por motor; la segunda manda 600 IB
+  para que el anillo dé la vuelta, y comprueba que el último valor es el último.
+- `copia de ida y vuelta`: 1 MiB sistema → video → sistema, comparado entero.
+- `coherencia de la memoria de video`: órdenes y resultado en memoria de video.
+- `interrupciones de los motores`: cada motor avisa al terminar.
+- `reparto de espacios`: VMID distintos, agotamiento con error y recuperación.
+- `espacio de un cliente`: por motor; escribe donde se le mapeó, no donde ya se
+  le quitó, y los accesos sin mapa se informan con VMID y dirección.
+- `mapa de solo lectura`: la escritura no llega y el fallo dice que fue escritura.
+
+La recuperación de un motor colgado no tiene prueba automática: exige colgarlo.

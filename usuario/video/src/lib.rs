@@ -9,6 +9,7 @@ pub mod edid;
 pub mod infoframe;
 pub mod atom;
 pub mod aceleracion;
+pub mod gpu;
 pub mod interfaz;
 pub mod tiempos;
 
