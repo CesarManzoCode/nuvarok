@@ -147,6 +147,21 @@ su código ([D-035](../decisiones/D-035.md)).
   `DepuracionConectar` está en la lista: cada transporte del depurador que
   se conecta queda en el registro de seguridad.
 
+- `respaldo.rs`: respaldo de la memoria anónima (declaración
+  [memoria](memoria.md)). `RespaldoCrear` (260; recurso, puerto con `ESCRIBIR`,
+  clave, ranuras, prioridad → manija), que además deja al proceso crítico para
+  la memoria; `RespaldoTomar` (261; pedidos entregados en `rax`) y
+  `RespaldoCompletar` (262), hasta 1024 por llamada, con una página de búfer
+  por cada uno (menos: `ArgumentoInvalido`), manija con `LEER` y `ESCRIBIR`.
+  Tomar que falla a la mitad devuelve los ya entregados; completar se detiene
+  en el primer resultado que no vale y los anteriores quedan terminados.
+  `RespaldoInfo` (263, `LEER_PROPIEDADES`), `RespaldoRetirar` (264),
+  `RespaldoPolitica` (265), `RespaldoExpulsar` (266; objetivo 0, proceso o
+  grupo con `LEER_PROPIEDADES`; `EstadoIncorrecto` sin ningún respaldo) y
+  `RespaldoExcluir` (267; volver a incluir a un proceso crítico es
+  `EstadoIncorrecto`). 260, 265, 266 y 267 exigen el recurso `RespaldoMemoria`
+  (18) o el raíz.
+
 ## Se toca libremente
 Los cuerpos de los manejadores mientras cumplan `comun::llamadas` y estos
 contratos.
@@ -172,7 +187,7 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 260 (la última es `DepuracionIntercambiar`, 259). Una llamada nueva que cambie algo con un
+- `CANTIDAD_LLAMADAS` = 269 (la última es `PantallaCambiar`, 268). Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
 ## Pruebas
@@ -181,7 +196,8 @@ contratos.
 fuera de la tabla) y muestra en pantalla lo que devuelve cada una y la cuenta
 de llamadas por CPU.
 
-Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20 (transporte del depurador, 258 y 259).
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20 (transporte del depurador, 258 y 259) y el
+2026-12-21 (respaldo de la memoria, 260 a 267).
 La sección «seguridad» de `inicio` usa las llamadas 242 a 246.
 
 Fecha de esta declaración: 2026-12-20.

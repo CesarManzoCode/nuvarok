@@ -437,6 +437,17 @@ fn congelar(quedan: &[u64]) -> Result<(Vec<Arc<Suspension>>, u32), Error> {
     Ok((suspensiones, congelados))
 }
 
+/// Los procesos que corren durante la hibernación: los de `quedan`, el que la
+/// pidió y los que tienen que contestar el aviso.
+fn procesos_que_quedan(quedan: &[u64], dueno: &Arc<Proceso>) -> Result<Vec<Arc<Proceso>>, Error> {
+    let mut procesos = super::eventos::procesos_suscritos()?;
+    let todos = tareas::grupo_raiz().procesos_de_todo()?;
+    procesos.try_reserve(quedan.len() + 1).map_err(|_| Error::SinMemoria)?;
+    procesos.extend(todos.into_iter().filter(|p| quedan.contains(&p.id())));
+    procesos.push(dueno.clone());
+    Ok(procesos)
+}
+
 /// Páginas en uso que se copiarían ahora.
 fn paginas_en_uso() -> u64 {
     let e = fisica::estadisticas();
@@ -480,6 +491,12 @@ pub fn preparar(capacidad: u64, quedan: &[u64], recurso: Arc<Recurso>) -> Result
     if IMAGEN.lock().is_some() {
         return Err(Error::Ocupado);
     }
+
+    // Las ranuras del respaldo son parte de la imagen (la memoria del núcleo
+    // las apunta): desde aquí no cambia ninguna. Y los que siguen corriendo
+    // con todo lo demás congelado no pueden depender del respaldo.
+    let quedan_todos = procesos_que_quedan(quedan, &dueno)?;
+    suspension::detener_respaldo(&quedan_todos)?;
 
     // Tamaños estimados.
     let en_uso = paginas_en_uso();
@@ -527,11 +544,11 @@ pub fn preparar(capacidad: u64, quedan: &[u64], recurso: Arc<Recurso>) -> Result
     }
 
     // Congelar y reservar.
-    let mut quedan_todos: Vec<u64> = Vec::new();
-    quedan_todos.try_reserve(quedan.len() + 1).map_err(|_| Error::SinMemoria)?;
-    quedan_todos.extend_from_slice(quedan);
-    quedan_todos.push(excluido);
-    let (suspensiones, procesos_congelados) = match congelar(&quedan_todos) {
+    let mut quedan_ids: Vec<u64> = Vec::new();
+    quedan_ids.try_reserve(quedan.len() + 1).map_err(|_| Error::SinMemoria)?;
+    quedan_ids.extend_from_slice(quedan);
+    quedan_ids.push(excluido);
+    let (suspensiones, procesos_congelados) = match congelar(&quedan_ids) {
         Ok(r) => r,
         Err(e) => {
             crate::error!("hibernación: no se pudieron congelar los procesos ({:?})", e);

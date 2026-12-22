@@ -1147,6 +1147,7 @@ impl Servicio {
             puerta: m.routers.first().copied().unwrap_or([0; 4]),
             dns: m.dns.clone(),
             dominios: m.dominios.clone(),
+            ntp: m.ntp.clone(),
             servidor,
             hasta: if infinito { 0 } else { ahora + arrendamiento * SEGUNDO },
         };

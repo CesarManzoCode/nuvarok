@@ -20,7 +20,7 @@ pub use comun::llamadas::Error;
 use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores, ContadoresErrores, EstadoAer,
     ElementoEspera, EstadoHuesped, GuidEfi, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo,
-    EventoSeguridad, InfoPilaSombra, InfoSeguridad,
+    EventoSeguridad, InfoPilaSombra, InfoRespaldo, InfoSeguridad, PedidoRespaldo, PoliticaRespaldo, ResultadoRespaldo,
     InfoManija, InfoPantalla, InfoProceso, InfoRegion, InfoVariablesEfi, Instante, Llamada,
     LlamadaCanal, ManijaEnMensaje, MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion,
     NombreVariableEfi, OperacionMemoria, OperacionPaginador, Paquete, PlataformaInterrupcion,
@@ -2334,4 +2334,68 @@ pub fn hilo_pila_sombra(hilo: Bruta) -> Result<InfoPilaSombra, Error> {
     let mut info = InfoPilaSombra::default();
     sys!(Llamada::HiloPilaSombra, hilo as u64, dir_mut(&mut info)).nada()?;
     Ok(info)
+}
+
+// ---------------------------------------------------------------------------
+// Respaldo de la memoria anónima
+// ---------------------------------------------------------------------------
+
+/// Crea un respaldo de `ranuras` páginas cuyos pedidos se avisan en `puerto`.
+pub fn respaldo_crear(recurso: Bruta, puerto: Bruta, clave: u64, ranuras: u64, prioridad: u32) -> Result<Bruta, Error> {
+    sys!(Llamada::RespaldoCrear, recurso as u64, puerto as u64, clave, ranuras, u64::from(prioridad)).manija()
+}
+
+/// Toma pedidos; el contenido del guardado `i` queda en `bufer[i * 4096..]`.
+/// Devuelve cuántos.
+pub fn respaldo_tomar(respaldo: Bruta, pedidos: &mut [PedidoRespaldo], bufer: &mut [u8]) -> Result<usize, Error> {
+    sys!(
+        Llamada::RespaldoTomar,
+        respaldo as u64,
+        dir_s_mut(pedidos),
+        pedidos.len() as u64,
+        dir_s_mut(bufer),
+        bufer.len() as u64
+    )
+    .tamano()
+}
+
+/// Termina pedidos tomados; la página de la carga `i` va en `bufer[i * 4096..]`.
+pub fn respaldo_completar(respaldo: Bruta, resultados: &[ResultadoRespaldo], bufer: &[u8]) -> Result<(), Error> {
+    sys!(
+        Llamada::RespaldoCompletar,
+        respaldo as u64,
+        dir_s(resultados),
+        resultados.len() as u64,
+        dir_s(bufer),
+        bufer.len() as u64
+    )
+    .nada()
+}
+
+/// Cuentas de un respaldo.
+pub fn respaldo_info(respaldo: Bruta) -> Result<InfoRespaldo, Error> {
+    let mut info = InfoRespaldo::default();
+    sys!(Llamada::RespaldoInfo, respaldo as u64, dir_mut(&mut info)).nada()?;
+    Ok(info)
+}
+
+/// Retira un respaldo: el núcleo pide de vuelta todo lo que tiene.
+pub fn respaldo_retirar(respaldo: Bruta) -> Result<(), Error> {
+    sys!(Llamada::RespaldoRetirar, respaldo as u64).nada()
+}
+
+/// Fija la política con que el núcleo saca memoria anónima.
+pub fn respaldo_politica(recurso: Bruta, politica: &PoliticaRespaldo) -> Result<(), Error> {
+    sys!(Llamada::RespaldoPolitica, recurso as u64, dir(politica)).nada()
+}
+
+/// Saca hasta `paginas` páginas frías de `objetivo` (proceso, grupo o 0:
+/// todos). Devuelve cuántas se empezaron a guardar.
+pub fn respaldo_expulsar(recurso: Bruta, objetivo: Bruta, paginas: u64) -> Result<u64, Error> {
+    sys!(Llamada::RespaldoExpulsar, recurso as u64, objetivo as u64, paginas).valor()
+}
+
+/// Excluye a un proceso del respaldo, o lo vuelve a incluir.
+pub fn respaldo_excluir(recurso: Bruta, proceso: Bruta, excluir: bool) -> Result<(), Error> {
+    sys!(Llamada::RespaldoExcluir, recurso as u64, proceso as u64, u64::from(excluir)).nada()
 }

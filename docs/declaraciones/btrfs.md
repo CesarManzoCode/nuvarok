@@ -3,7 +3,7 @@ id: btrfs
 tipo: declaracion
 capa: pieza
 codigo: usuario/btrfs
-depende_de: [comun]
+depende_de: [comun, cripto]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-065, E-066, E-067, E-068, E-077, E-110, E-111, E-112, E-113]
 zonas_protegidas:
@@ -131,7 +131,7 @@ bloques de a lo sumo 4096 bytes.
   - Al confirmar se escribe en todas las copias que caben en cada aparato,
     cada uno con su propio ítem de aparato, con la ranura de respaldo de
     raíces rotando.
-- **Sumas**: crc32c, xxhash64, sha256 y blake2b-256, en metadatos y en datos
+- **Sumas**: crc32c, xxhash64, sha256 (la de [cripto](cripto.md)) y blake2b-256, en metadatos y en datos
   (árbol de sumas). Archivos con `NODATASUM` no las llevan.
 - **Árboles B con copia al escribir**.
   - Hojas y nodos se verifican al leer.

@@ -175,6 +175,12 @@ vectorial del hilo de usuario de esa CPU, que ya no vuelve a correr.
 `EnergiaSuspender` solo hace S3; otro estado devuelve `NoSoportado` (S4 va
 por las llamadas de hibernación). Una suspensión y una hibernación no corren
 a la vez: las dos toman el mismo turno. Secuencia:
+0. Memoria en un respaldo ([memoria](memoria.md)): se pausa (nada más se
+   guarda ni se suelta) y se trae lo de los procesos que escuchan los eventos,
+   que tienen que contestar aunque el programa del respaldo ya se haya
+   detenido. Si algo no vuelve en 10 s se registra y se sigue: en S3 la
+   memoria no se pierde. La pausa termina al soltar el turno, en todos los
+   caminos.
 1. Hilo que pide: aviso `EVENTO_SUSPENDIENDO` a todos los que escuchan salvo
    su propio proceso y espera de su conformidad (5 s). Si vence, se cancela
    con `PlazoVencido`, se registran los procesos que no respondieron y se

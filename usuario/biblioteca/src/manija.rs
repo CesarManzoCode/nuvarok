@@ -23,7 +23,7 @@ use comun::llamadas::{
     MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria, OperacionPaginador,
     PlataformaInterrupcion, PoliticaFrecuencia, RegistrosDepuracion, RegistrosGenerales,
     SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad, GuidEfi, InfoVariablesEfi, ContadoresErrores, EstadoAer,
-    EventoSeguridad, InfoPilaSombra, InfoSeguridad,
+    EventoSeguridad, InfoPilaSombra, InfoRespaldo, InfoSeguridad, PedidoRespaldo, PoliticaRespaldo, ResultadoRespaldo,
 };
 
 use crate::llamada::{self, Bruta, Error};
@@ -370,6 +370,13 @@ objeto!(
     /// Procesador virtual de una máquina virtual.
     ProcesadorVirtual,
     TipoObjeto::ProcesadorVirtual
+);
+objeto!(
+    /// Respaldo de la memoria anónima: guarda las páginas frías que el núcleo
+    /// le entrega y las devuelve cuando alguien las toca. Soltarlo con páginas
+    /// guardadas las pierde: antes se usa `retirar`.
+    Respaldo,
+    TipoObjeto::Respaldo
 );
 
 /// Los registros como bytes, para `HiloLeerEstado` y `HiloEscribirEstado`.
@@ -1518,6 +1525,82 @@ impl Recurso {
         Ok(MaquinaVirtual(envolver(llamada::maquina_crear(
             self.en_bruto(),
         )?)))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Respaldo de la memoria anónima
+// ---------------------------------------------------------------------------
+
+impl Respaldo {
+    /// Ofrece `ranuras` lugares de una página. Los pedidos se avisan en
+    /// `puerto` con un `paquete::RESPALDO` de clave `clave` cuando pasa de no
+    /// haber a haberlos: ante cada aviso se llama a `tomar` hasta que entregue
+    /// menos de lo que cabe. El proceso queda excluido del respaldo.
+    pub fn crear(recurso: &Recurso, puerto: &Puerto, clave: u64, ranuras: u64, prioridad: u32) -> Result<Respaldo, Error> {
+        Ok(Respaldo(envolver(llamada::respaldo_crear(
+            recurso.en_bruto(),
+            puerto.en_bruto(),
+            clave,
+            ranuras,
+            prioridad,
+        )?)))
+    }
+
+    /// Toma pedidos (`interfaz::respaldo`); el contenido del pedido `i` de
+    /// guardar queda en `bufer[i * 4096..]`. Entrega como mucho los que caben
+    /// en los dos; 0 si no hay ninguno. Se atienden en orden: una ranura
+    /// soltada puede venir otra vez, para guardar, más adelante.
+    pub fn tomar(&self, pedidos: &mut [PedidoRespaldo], bufer: &mut [u8]) -> Result<usize, Error> {
+        let cantidad = pedidos.len().min(bufer.len() / crate::memoria::TAMANO_PAGINA);
+        llamada::respaldo_tomar(self.en_bruto(), &mut pedidos[..cantidad], bufer)
+    }
+
+    /// Termina pedidos tomados; la página del resultado `i`, si es de una
+    /// carga que salió bien, va en `bufer[i * 4096..]`. Si devuelve error, los
+    /// anteriores al que falló ya quedaron terminados.
+    pub fn completar(&self, resultados: &[ResultadoRespaldo], bufer: &[u8]) -> Result<(), Error> {
+        llamada::respaldo_completar(self.en_bruto(), resultados, bufer)
+    }
+
+    /// Cuentas del respaldo.
+    pub fn info(&self) -> Result<InfoRespaldo, Error> {
+        llamada::respaldo_info(self.en_bruto())
+    }
+
+    /// Deja de recibir páginas y pide de vuelta las que tiene. Al terminar se
+    /// activa `senales::SENALADO`; mientras tanto se siguen atendiendo pedidos.
+    pub fn retirar(&self) -> Result<(), Error> {
+        llamada::respaldo_retirar(self.en_bruto())
+    }
+}
+
+impl Recurso {
+    /// Fija la política con que el núcleo saca memoria anónima.
+    pub fn respaldo_politica(&self, politica: &PoliticaRespaldo) -> Result<(), Error> {
+        llamada::respaldo_politica(self.en_bruto(), politica)
+    }
+
+    /// Saca hasta `paginas` páginas frías de un proceso, haya presión o no.
+    /// Devuelve cuántas se empezaron a guardar (menos si no cabían más pedidos).
+    pub fn respaldo_expulsar_proceso(&self, proceso: &Proceso, paginas: u64) -> Result<u64, Error> {
+        llamada::respaldo_expulsar(self.en_bruto(), proceso.en_bruto(), paginas)
+    }
+
+    /// Como `respaldo_expulsar_proceso`, de todos los procesos de un grupo.
+    pub fn respaldo_expulsar_grupo(&self, grupo: &Grupo, paginas: u64) -> Result<u64, Error> {
+        llamada::respaldo_expulsar(self.en_bruto(), grupo.en_bruto(), paginas)
+    }
+
+    /// Como `respaldo_expulsar_proceso`, de cualquier proceso.
+    pub fn respaldo_expulsar_todos(&self, paginas: u64) -> Result<u64, Error> {
+        llamada::respaldo_expulsar(self.en_bruto(), 0, paginas)
+    }
+
+    /// Excluye (o vuelve a incluir) a un proceso: sus páginas nunca van a un
+    /// respaldo, y las que estén en uno vuelven.
+    pub fn respaldo_excluir(&self, proceso: &Proceso, excluir: bool) -> Result<(), Error> {
+        llamada::respaldo_excluir(self.en_bruto(), proceso.en_bruto(), excluir)
     }
 }
 

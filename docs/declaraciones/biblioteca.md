@@ -74,7 +74,7 @@ y lleva su comentario `// SEGURIDAD:`.
   `Canal`, `Puerto`, `Evento`, `ParEventos`, `Temporizador`, `Interrupcion`,
   `Aparato`, `DominioDma`, `Fijacion`, `Grupo`, `Paginador`, `Recurso`,
   `Excepcion`, `Suspension`, `Contadores`, `MaquinaVirtual`,
-  `ProcesadorVirtual`). Cada uno se comporta como `Manija` (`Deref`) y trae los
+  `ProcesadorVirtual`, `Respaldo`). Cada uno se comporta como `Manija` (`Deref`) y trae los
   métodos de sus llamadas; los objetos que se reciben como argumento van por
   referencia (`&Hilo`, `&Memoria`…).
 - `Recurso` trae las variables de UEFI con nombres de texto:
@@ -86,6 +86,13 @@ y lleva su comentario `// SEGURIDAD:`.
   `hibernacion_preparar`, `hibernacion_leer`, `hibernacion_terminar`
   (`HibernacionPreparar`, `HibernacionLeer`, `HibernacionTerminar`;
   declaración [hibernacion](hibernacion.md)).
+- `Respaldo` (declaración [memoria](memoria.md)): `crear(&Recurso, &Puerto,
+  clave, ranuras, prioridad)`, `tomar(&mut [PedidoRespaldo], &mut [u8]) ->
+  usize` (tantos como quepan en los dos), `completar(&[ResultadoRespaldo],
+  &[u8])`, `info()` y `retirar()`. Soltarlo con páginas guardadas las pierde.
+  `Recurso` trae `respaldo_politica`, `respaldo_expulsar_proceso`,
+  `respaldo_expulsar_grupo`, `respaldo_expulsar_todos` y `respaldo_excluir`; en
+  `llamada`, una función `respaldo_*` por cada llamada 260 a 267.
 
 ### `entrada`
 - `programa!(principal)` define `_start(canal, base, entorno) -> !`. Primero
