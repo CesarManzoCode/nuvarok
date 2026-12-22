@@ -358,25 +358,6 @@ impl Cliente {
         Ok(MontajeExplicado { id: r.respuesta.a as u32, resultado })
     }
 
-    /// Monta un tramo de un almacén USB.
-    ///
-    /// SUSTITUTO hasta que el servicio tenga el origen `DISCO`: siempre
-    /// contesta `NoSoportado`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn montar_disco(
-        &self,
-        _punto: &str,
-        _usb: &Canal,
-        _id: u32,
-        _tamano_bloque: u32,
-        _primero: u64,
-        _cantidad: u64,
-        _formato: &str,
-        _opciones: &OpcionesMontar,
-    ) -> R<(u32, ResultadoMontaje)> {
-        Err(ErrorServicio::Sistema(Error::NoSoportado))
-    }
-
     /// Monta un sistema de archivos en memoria nuevo de hasta `maximo_bytes`
     /// (0 = el predeterminado).
     pub fn montar_temporal(&self, punto: &str, maximo_bytes: u64, opciones: &OpcionesMontar) -> R<u32> {
