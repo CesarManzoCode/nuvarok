@@ -148,7 +148,7 @@ bloques de a lo sumo 4096 bytes.
     leer, la copia 0 es la franja (rearmada si su aparato falta), la 1 la
     rearmada con P y la 2 la rearmada con Q, así una suma mala prueba la
     siguiente. Al escribir se lee el resto de la fila y se reescribe la
-    paridad.
+    paridad. La aritmética de P y Q es la de [comun](comun.md) (`paridad`).
   - Un volumen al que le falta un aparato se monta de solo lectura si todo
     se puede leer con las copias y la paridad que quedan, diciendo cuáles
     faltan; si no, se rechaza con el chunk que no se puede leer.
