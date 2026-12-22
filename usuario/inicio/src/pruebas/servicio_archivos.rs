@@ -1260,12 +1260,14 @@ fn reserva_ext4(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
     let f = ok(comun.crear("/res/p/comun.bin", 0o644), "crear como común")?;
     let trozo = patron(5, 64 * 1024);
     let mut fallo = None;
+    let mut guardados = 0u64;
     for _ in 0..400 {
         ok(f.escribir(&trozo), "escribir como común")?;
         if let Err(e) = f.vaciar() {
             fallo = Some(e);
             break;
         }
+        guardados += trozo.len() as u64;
     }
     let Some(e) = fallo else { return Err(Falla::texto("la credencial común llenó el volumen entero sin tocar la reserva")) };
     exigir(e.es(ErrorArchivos::SinEspacio), || format!("se esperaba SinEspacio y llegó «{}»", e))?;
@@ -1273,11 +1275,14 @@ fn reserva_ext4(c: &Cliente, inicio: &Inicio, detalle: &mut Vec<String>) -> R {
     let info2 = ok(c.info_volumen("/res"), "info tras llenar")?;
     exigir(info2.bloques_libres >= reservados, || format!("quedan {} libres y hay {} reservados", info2.bloques_libres, reservados))?;
     exigir(info2.bloques_libres < reservados + 64, || format!("se paró lejos de la reserva: {} libres", info2.bloques_libres))?;
-    // Lo que no cupo se descarta.
-    ok(f.truncar(0), "truncar lo que no cupo")?;
+    // Lo que no cupo se descarta; lo que llegó al medio se queda, para que lo
+    // libre siga siendo solo la reserva (si se vaciara el archivo entero, el
+    // dueño escribiría en bloques comunes y no en la reserva: E-100).
+    ok(f.truncar(guardados), "truncar lo que no cupo")?;
     drop(f);
     // El dueño de la máquina sí puede usar la reserva.
-    let antes = info2.bloques_libres;
+    let antes = ok(c.info_volumen("/res"), "info antes de escribir como dueño")?.bloques_libres;
+    exigir(antes < reservados + 64, || format!("después de descartar lo que no cupo quedan {} libres y hay {} reservados", antes, reservados))?;
     let g = ok(c.crear("/res/p/dueno.bin", 0o644), "crear como dueño")?;
     ok(g.escribir(&patron(6, 256 * 1024)), "escribir como dueño")?;
     ok(g.vaciar(), "vaciar lo del dueño en la reserva")?;
