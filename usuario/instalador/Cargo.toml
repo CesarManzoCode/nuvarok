@@ -1,0 +1,19 @@
+[package]
+name = "instalador"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "instalador"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+entorno = { path = "../entorno" }
+archivos = { path = "../archivos" }
+disco = { path = "../disco" }
+ext4 = { path = "../ext4" }

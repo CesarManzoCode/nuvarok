@@ -28,6 +28,7 @@ extern crate alloc;
 pub mod bloques;
 pub mod cliente;
 pub mod codec;
+pub mod discos;
 pub mod estado;
 pub mod formatos;
 pub mod manejador;
@@ -40,6 +41,7 @@ mod mapeos;
 mod montajes;
 mod nombres;
 mod operaciones;
+mod tramo;
 
 pub use cliente::{Archivo, ArchivoMapeado, Cliente, MontajeExplicado, OpcionesMontar};
 pub use estado::{Fallo, Propiedad};

@@ -1,0 +1,96 @@
+//! Lo que recibe todo programa que `sistema` lanza dentro de una sesión.
+//!
+//! Son canales del mensaje inicial (`papel::CANAL`) con estos nombres. Todas
+//! las conexiones ya llevan la identidad de la persona de la sesión; el
+//! programa no la dice nunca.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use nv::interfaz::{TipoObjeto, papel};
+use nv::{Canal, Error, Inicio, Manija};
+
+use crate::ancla::Ancla;
+use crate::codec::Lector;
+use crate::configuracion::Configuracion;
+use crate::sistema::Sistema;
+use crate::terminal::Terminal;
+use crate::ventanas::Escritorio;
+
+/// Conexión con `archivos` con la credencial de la persona (`archivos::Cliente`).
+pub const ARCHIVOS: &str = "archivos";
+/// Conexión con `usuarios` ya dentro de su sesión (`usuarios::Cliente`).
+pub const USUARIOS: &str = "usuarios";
+pub const ANCLA: &str = "ancla";
+pub const CONFIGURACION: &str = "configuracion";
+pub const SISTEMA: &str = "sistema";
+/// Solo si corre en una terminal.
+pub const TERMINAL: &str = "terminal";
+/// Solo si corre dentro del escritorio.
+pub const ESCRITORIO: &str = "escritorio";
+/// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
+pub const ARGUMENTOS: &str = "argumentos";
+/// Solo `escritorio.elf`: conexiones con `video` y con `usb`.
+pub const VIDEO: &str = "video";
+pub const USB: &str = "usb";
+
+/// Las conexiones de un programa de la sesión.
+#[derive(Debug)]
+pub struct Sesion {
+    pub archivos: Canal,
+    pub usuarios: Canal,
+    pub ancla: Ancla,
+    pub configuracion: Configuracion,
+    pub sistema: Sistema,
+    pub terminal: Option<Terminal>,
+    pub escritorio: Option<Escritorio>,
+    pub argumentos: Vec<String>,
+}
+
+/// Toma del mensaje inicial el canal llamado `nombre`.
+pub fn tomar_canal(inicio: &mut Inicio, nombre: &str) -> Option<Canal> {
+    match inicio.tomar_papel(papel::CANAL, Some(nombre)) {
+        Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Canal::desde_manija(m.manija)),
+        _ => None,
+    }
+}
+
+/// Toma del mensaje inicial la manija con ese papel, nombre y tipo.
+pub fn tomar(inicio: &mut Inicio, que: u32, nombre: &str, tipo: TipoObjeto) -> Option<Manija> {
+    match inicio.tomar_papel(que, Some(nombre)) {
+        Some(m) if m.tipo == Some(tipo) => Some(m.manija),
+        _ => None,
+    }
+}
+
+impl Sesion {
+    /// Toma las conexiones del mensaje inicial. `Err` dice cuál falta.
+    pub fn tomar(inicio: &mut Inicio) -> Result<Sesion, &'static str> {
+        let archivos = tomar_canal(inicio, ARCHIVOS).ok_or(ARCHIVOS)?;
+        let usuarios = tomar_canal(inicio, USUARIOS).ok_or(USUARIOS)?;
+        let ancla = Ancla::nueva(tomar_canal(inicio, ANCLA).ok_or(ANCLA)?);
+        let configuracion = Configuracion::nueva(tomar_canal(inicio, CONFIGURACION).ok_or(CONFIGURACION)?);
+        let sistema = Sistema::nuevo(tomar_canal(inicio, SISTEMA).ok_or(SISTEMA)?);
+        let argumentos = tomar_canal(inicio, ARGUMENTOS)
+            .and_then(|c| c.leer().ok())
+            .and_then(|m| Lector(&m.datos).textos().ok())
+            .unwrap_or_default();
+        Ok(Sesion {
+            archivos,
+            usuarios,
+            ancla,
+            configuracion,
+            sistema,
+            terminal: tomar_canal(inicio, TERMINAL).map(Terminal::nueva),
+            escritorio: tomar_canal(inicio, ESCRITORIO).map(Escritorio::nuevo),
+            argumentos,
+        })
+    }
+}
+
+/// Para `main`: el código de salida cuando falta una conexión, ya dicho.
+pub fn falta(programa: &str, cual: &str) -> i64 {
+    nv::eprintln!("{}: el mensaje inicial no trae el canal «{}» (papel::CANAL)", programa, cual);
+    -(Error::NoEncontrado as i64)
+}

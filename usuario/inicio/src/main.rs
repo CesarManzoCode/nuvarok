@@ -80,7 +80,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     // lanza lo que haga falta en el lugar de esa sección.
     let mut manejadores = pruebas::manejadores::Manejadores::planificar(&mut informe, administrador.as_ref());
     // El servicio de disco toma los controladores SATA por el administrador y
-    // solo lee: en esta sección solo lee.
+    // en esta sección solo lee.
     let disco = pruebas::disco::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
     // El servicio de hibernación escribe por el de disco: va después de él y
     // queda corriendo. Su sección no hiberna ni escribe en ningún disco. Deja

@@ -1,0 +1,26 @@
+[package]
+name = "ancla"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "ancla"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+entorno = { path = "../entorno" }
+archivos = { path = "../archivos" }
+usuarios = { path = "../usuarios" }
+usb = { path = "../usb" }
+disco = { path = "../disco" }
+cripto = { path = "../cripto" }

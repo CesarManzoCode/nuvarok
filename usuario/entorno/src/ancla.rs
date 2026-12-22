@@ -1,0 +1,352 @@
+//! Contrato del servicio `ancla` (punto 17, D-008 y D-032) y su cliente.
+//!
+//! El ancla guarda lo que puede romper la máquina: los discos en crudo, lo del
+//! sistema, el arranque, los aparatos, las cuentas ajenas y la propia base. Lo
+//! demás está permitido desde la entrada. El **super sudo** es la llave del
+//! dueño, se define al instalar y levanta cualquier protección, también las
+//! del núcleo. Solo `ancla` tiene en la mano el recurso raíz, la conexión del
+//! dueño con `archivos` y la escritura en el disco: quien no pasa por él no
+//! tiene con qué romper nada.
+//!
+//! Lo levantado vale para la conexión que lo levantó y para las que salgan de
+//! ella después (los programas que lanza esa sesión).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::Cell;
+
+use biblioteca as nv;
+use comun::bloques::{AparatoBloques, ErrorBloques, comprobar_pedido};
+use nv::interfaz::TipoRecurso;
+use nv::{Canal, Error, Proceso, Recurso};
+
+use crate::codec::{Escritor, Lector};
+use crate::llamar::{Conexion, Fallo, R};
+
+pub const NOMBRE_ARCHIVO: &str = "ancla.elf";
+/// La primera conexión, en el mensaje inicial del servicio: la de `sistema`,
+/// que puede identificar a otras (`IDENTIFICAR`).
+pub const NOMBRE_CANAL: &str = "ancla";
+/// Donde `ancla` guarda la llave derivada (solo la lee el dueño).
+pub const RUTA: &str = "/sistema/ancla";
+
+/// Lo que se protege: un bit cada una.
+pub mod proteccion {
+    /// Escribir en un disco en crudo: particiones, formatos, montajes de volúmenes.
+    pub const DISCOS: u32 = 1 << 0;
+    /// Escribir lo del sistema (`/sistema` y lo de otras personas).
+    pub const SISTEMA: u32 = 1 << 1;
+    /// Lo que hace arrancar la máquina: la partición de arranque y las variables de UEFI.
+    pub const ARRANQUE: u32 = 1 << 2;
+    /// Aparatos en crudo: recursos del núcleo (PCI, puertos, memoria física…).
+    pub const APARATOS: u32 = 1 << 3;
+    /// Cuentas de otras personas.
+    pub const CUENTAS: u32 = 1 << 4;
+    /// Las protecciones de la base (`AnclaLevantar`).
+    pub const BASE: u32 = 1 << 5;
+    pub const TODAS: u32 = (1 << 6) - 1;
+
+    /// Nombre corto (el de la clave `ancla.<nombre>` de la configuración).
+    pub const NOMBRES: [(u32, &str); 6] = [
+        (DISCOS, "discos"),
+        (SISTEMA, "sistema"),
+        (ARRANQUE, "arranque"),
+        (APARATOS, "aparatos"),
+        (CUENTAS, "cuentas"),
+        (BASE, "base"),
+    ];
+}
+
+pub mod orden {
+    /// Adjunta un testigo de `usuarios`: desde ahora esta conexión habla por
+    /// esa persona. Solo por la primera conexión o una que salió de ella y no
+    /// se ha identificado.
+    pub const IDENTIFICAR: u32 = 1;
+    /// → `Estado`.
+    pub const ESTADO: u32 = 2;
+    /// Trozo clave nueva: define el super sudo (si aún no hay).
+    pub const DEFINIR: u32 = 3;
+    /// Trozos vieja y nueva.
+    pub const CAMBIAR: u32 = 4;
+    /// `u32` protecciones, `u32` minutos (0 = hasta bajarlo o cerrar la sesión), trozo clave.
+    pub const LEVANTAR: u32 = 5;
+    pub const BAJAR: u32 = 6;
+    /// `u32` protecciones → `u32` cuáles de ellas están abiertas para la
+    /// conexión adjunta (o para esta, sin adjunta). Para otros servicios.
+    pub const VERIFICAR: u32 = 7;
+    /// `u32` `TipoRecurso` → recurso derivado (`APARATOS`; `VariablesEfi`, `ARRANQUE`).
+    pub const RECURSO: u32 = 8;
+    /// `u32` máscara de `proteccion_base`; adjunta el proceso (`BASE`).
+    pub const LEVANTAR_BASE: u32 = 9;
+    /// → conexión con `archivos` del dueño de la máquina (`SISTEMA`).
+    pub const ARCHIVOS: u32 = 10;
+    /// → conexión con `usuarios` del dueño de la máquina (`CUENTAS`).
+    pub const USUARIOS: u32 = 11;
+    /// → `u32` cuántos y cada `Disco`.
+    pub const DISCOS: u32 = 12;
+    /// `u32` disco, `u64` primer bloque, `u32` bloques → trozo.
+    pub const LEER: u32 = 13;
+    /// `u32` disco, `u64` primer bloque, trozo (`DISCOS`; dentro de una
+    /// partición de arranque, también `ARRANQUE`).
+    pub const ESCRIBIR: u32 = 14;
+    /// `u32` disco.
+    pub const VACIAR: u32 = 15;
+    /// `u32` disco, `u64` primer bloque, `u64` bloques, `u32` solo lectura,
+    /// textos punto y formato (vacío = reconocerlo) → texto con lo que dijo el formato (`DISCOS`).
+    pub const MONTAR: u32 = 16;
+    /// Texto punto (`DISCOS`).
+    pub const DESMONTAR: u32 = 17;
+    /// Adjunta una conexión con `configuracion`: de ahí salen `ancla.*`. Solo
+    /// por la primera conexión.
+    pub const CONFIGURACION: u32 = 18;
+}
+
+/// Cómo está el ancla para esta conexión.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Estado {
+    /// Ya hay super sudo.
+    pub definido: bool,
+    /// La configuración dice que estas protecciones están puestas.
+    pub puestas: u32,
+    /// Las que esta conexión levantó.
+    pub levantadas: u32,
+    /// Instante monotónico en que vuelven (0 = no vence).
+    pub vence_ns: u64,
+    /// Protecciones de la base que se pueden levantar (`proteccion_base`).
+    pub base: u32,
+    /// La persona de esta conexión.
+    pub persona: String,
+}
+
+impl Estado {
+    /// Lo que esta conexión puede hacer ahora.
+    pub fn abiertas(&self) -> u32 {
+        proteccion::TODAS & !self.puestas | self.levantadas
+    }
+
+    pub fn escribir(&self, e: &mut Escritor) {
+        e.u32(u32::from(self.definido)).u32(self.puestas).u32(self.levantadas).u64(self.vence_ns).u32(self.base).texto(&self.persona);
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<Estado, Error> {
+        Ok(Estado {
+            definido: l.u32()? != 0,
+            puestas: l.u32()?,
+            levantadas: l.u32()?,
+            vence_ns: l.u64()?,
+            base: l.u32()?,
+            persona: l.texto()?,
+        })
+    }
+}
+
+/// Un disco de la máquina, USB o interno.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Disco {
+    /// Lo pone el ancla y no se repite: si el disco se va, deja de valer.
+    pub id: u32,
+    pub tamano_bloque: u32,
+    pub bloques: u64,
+    pub nombre: String,
+    /// Es el disco desde el que corre Nuvarok.
+    pub arranque: bool,
+    /// Está dentro de la máquina (si no, es USB).
+    pub interno: bool,
+}
+
+impl Disco {
+    pub fn escribir(&self, e: &mut Escritor) {
+        e.u32(self.id)
+            .u32(self.tamano_bloque)
+            .u64(self.bloques)
+            .texto(&self.nombre)
+            .u32(u32::from(self.arranque) | u32::from(self.interno) << 1);
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<Disco, Error> {
+        let (id, tamano_bloque, bloques, nombre, b) = (l.u32()?, l.u32()?, l.u64()?, l.texto()?, l.u32()?);
+        Ok(Disco { id, tamano_bloque, bloques, nombre, arranque: b & 1 != 0, interno: b & 2 != 0 })
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bloques * u64::from(self.tamano_bloque)
+    }
+}
+
+/// Bytes de datos en un pedido de lectura o escritura.
+pub const MAX_BYTES: usize = 32 * 1024;
+
+#[derive(Debug)]
+pub struct Ancla(pub Conexion);
+
+impl Ancla {
+    pub fn nueva(canal: Canal) -> Ancla {
+        Ancla(Conexion::nueva(canal))
+    }
+
+    /// `testigo`: el canal de `usuarios::Cliente::testigo`.
+    pub fn identificar(&self, testigo: &Canal) -> R<()> {
+        self.0.pedir(orden::IDENTIFICAR, &Escritor::default(), &[testigo]).map(drop)
+    }
+
+    pub fn estado(&self) -> R<Estado> {
+        Ok(Estado::leer(&mut self.0.orden(orden::ESTADO)?.lector())?)
+    }
+
+    pub fn definir(&self, clave: &[u8]) -> R<()> {
+        self.0.pedir(orden::DEFINIR, Escritor::default().trozo(clave), &[]).map(drop)
+    }
+
+    pub fn cambiar(&self, vieja: &[u8], nueva: &[u8]) -> R<()> {
+        self.0.pedir(orden::CAMBIAR, Escritor::default().trozo(vieja).trozo(nueva), &[]).map(drop)
+    }
+
+    pub fn levantar(&self, protecciones: u32, minutos: u32, clave: &[u8]) -> R<()> {
+        self.0.pedir(orden::LEVANTAR, Escritor::default().u32(protecciones).u32(minutos).trozo(clave), &[]).map(drop)
+    }
+
+    pub fn bajar(&self) -> R<()> {
+        self.0.orden(orden::BAJAR).map(drop)
+    }
+
+    pub fn verificar(&self, protecciones: u32, otra: Option<&Canal>) -> R<u32> {
+        let mut e = Escritor::default();
+        e.u32(protecciones);
+        let v = match otra {
+            Some(c) => self.0.pedir(orden::VERIFICAR, &e, &[c])?,
+            None => self.0.pedir(orden::VERIFICAR, &e, &[])?,
+        };
+        Ok(v.lector().u32()?)
+    }
+
+    pub fn recurso(&self, tipo: TipoRecurso) -> R<Recurso> {
+        let v = self.0.pedir(orden::RECURSO, Escritor::default().u32(tipo as u32), &[])?;
+        match v.manijas.into_iter().next() {
+            Some(m) if m.tipo == Some(nv::interfaz::TipoObjeto::Recurso) => Ok(Recurso::desde_manija(m.manija)),
+            _ => Err(Fallo::nuevo(Error::FormatoInvalido, "ancla no entregó el recurso")),
+        }
+    }
+
+    /// Levanta para `proceso` las protecciones de la base de `mascara`
+    /// (`interfaz::proteccion_base`); 0 las vuelve a poner.
+    pub fn levantar_base(&self, proceso: &Proceso, mascara: u32) -> R<()> {
+        self.0.pedir(orden::LEVANTAR_BASE, Escritor::default().u32(mascara), &[proceso]).map(drop)
+    }
+
+    pub fn archivos(&self) -> R<Canal> {
+        self.0.orden(orden::ARCHIVOS)?.canal()
+    }
+
+    pub fn usuarios(&self) -> R<Canal> {
+        self.0.orden(orden::USUARIOS)?.canal()
+    }
+
+    pub fn discos(&self) -> R<Vec<Disco>> {
+        let v = self.0.orden(orden::DISCOS)?;
+        let mut l = v.lector();
+        let n = l.u32()?;
+        let mut discos = Vec::new();
+        for _ in 0..n {
+            discos.push(Disco::leer(&mut l)?);
+        }
+        Ok(discos)
+    }
+
+    /// `[primero, primero + cantidad)` del disco como aparato de bloques.
+    pub fn bloques<'a>(&'a self, disco: &Disco, primero: u64, cantidad: u64) -> Bloques<'a> {
+        Bloques {
+            ancla: self,
+            disco: disco.id,
+            tamano: disco.tamano_bloque as usize,
+            primero,
+            cantidad: cantidad.min(disco.bloques.saturating_sub(primero)),
+            fallo: Cell::new(None),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn montar(&self, disco: u32, primero: u64, bloques: u64, punto: &str, formato: &str, solo_lectura: bool) -> R<String> {
+        let mut e = Escritor::default();
+        e.u32(disco).u64(primero).u64(bloques).u32(u32::from(solo_lectura)).texto(punto).texto(formato);
+        Ok(self.0.pedir(orden::MONTAR, &e, &[])?.lector().texto()?)
+    }
+
+    pub fn desmontar(&self, punto: &str) -> R<()> {
+        self.0.pedir(orden::DESMONTAR, Escritor::default().texto(punto), &[]).map(drop)
+    }
+
+    pub fn conectar(&self) -> R<Ancla> {
+        Ok(Ancla::nueva(self.0.conectar_canal()?))
+    }
+}
+
+/// Un tramo de un disco, por `ancla`. Los códigos de `ErrorBloques::Aparato`
+/// son los de `Error`; `ultimo_fallo` guarda el texto completo.
+pub struct Bloques<'a> {
+    ancla: &'a Ancla,
+    disco: u32,
+    tamano: usize,
+    primero: u64,
+    cantidad: u64,
+    fallo: Cell<Option<Fallo>>,
+}
+
+impl Bloques<'_> {
+    pub fn ultimo_fallo(&self) -> Option<Fallo> {
+        let f = self.fallo.take();
+        self.fallo.set(f.clone());
+        f
+    }
+
+    fn anotar(&self, f: Fallo) -> ErrorBloques {
+        let e = ErrorBloques::Aparato(f.error as u64);
+        self.fallo.set(Some(f));
+        e
+    }
+}
+
+impl AparatoBloques for Bloques<'_> {
+    fn tamano_bloque(&self) -> usize {
+        self.tamano
+    }
+
+    fn cantidad_bloques(&self) -> u64 {
+        self.cantidad
+    }
+
+    fn leer(&mut self, bloque: u64, destino: &mut [u8]) -> Result<(), ErrorBloques> {
+        comprobar_pedido(self.tamano, self.cantidad, bloque, destino.len())?;
+        let mut lba = self.primero + bloque;
+        for parte in destino.chunks_mut(MAX_BYTES) {
+            let n = (parte.len() / self.tamano) as u32;
+            let v = self
+                .ancla
+                .0
+                .pedir(orden::LEER, Escritor::default().u32(self.disco).u64(lba).u32(n), &[])
+                .map_err(|f| self.anotar(f))?;
+            match v.lector().trozo() {
+                Ok(datos) if datos.len() == parte.len() => parte.copy_from_slice(datos),
+                _ => return Err(self.anotar(Fallo::nuevo(Error::FormatoInvalido, "ancla devolvió otra cantidad de bytes"))),
+            }
+            lba += u64::from(n);
+        }
+        Ok(())
+    }
+
+    fn escribir(&mut self, bloque: u64, origen: &[u8]) -> Result<(), ErrorBloques> {
+        comprobar_pedido(self.tamano, self.cantidad, bloque, origen.len())?;
+        let mut lba = self.primero + bloque;
+        for parte in origen.chunks(MAX_BYTES) {
+            self.ancla
+                .0
+                .pedir(orden::ESCRIBIR, Escritor::default().u32(self.disco).u64(lba).trozo(parte), &[])
+                .map_err(|f| self.anotar(f))?;
+            lba += (parte.len() / self.tamano) as u64;
+        }
+        Ok(())
+    }
+
+    fn vaciar(&mut self) -> Result<(), ErrorBloques> {
+        self.ancla.0.pedir(orden::VACIAR, Escritor::default().u32(self.disco), &[]).map(drop).map_err(|f| self.anotar(f))
+    }
+}
