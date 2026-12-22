@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -52,7 +52,8 @@ Tiene seis partes:
 - la **pila IPv6** (`trama6.rs` para los formatos, `pila6.rs` para el
   comportamiento, `nd6.rs` para vecinos, SLAAC, DAD y MLD, `dhcp6_cliente.rs`
   para DHCPv6): comparte con IPv4 el bucle local, los sockets, los pings y el
-  mismo TCP;
+  mismo TCP; `reenvio.rs` pasa paquetes entre interfaces, de las dos familias, si se
+  enciende;
 - el **TCP** (`tcp/`: el motor de una conexión, sin saber del servicio; y
   `tcp_servicio.rs`: la tabla de conexiones, las escuchas, las cookies y las
   operaciones de sockets), con `siphash.rs` para los números secretos;
@@ -198,6 +199,10 @@ como `ErrorRed`.
 | `CACHE_DNS_GUARDAR` (28) | `valor` = tipo + `CuerpoCacheDns` + nombre y valor | vacía; vida 0 borra la entrada |
 | `CACHE_DNS_LIMPIAR` (29) | — | vacía |
 | `ORDENAR_DIRECCIONES` (30) | `valor` = cuántas + `DireccionSocket` candidatas | `EntradaOrden` por candidata que tiene cómo salir, en el orden de RFC 6724, con el origen que se usaría |
+| `DOMINIOS` (31) | — | `EntradaDominio` (272 bytes: nombre, interfaz, vigencia, origen) por dominio de la lista de búsqueda, en el orden en que se prueban; el origen (`origen_dominio`) es DHCP de IPv4 (1), anuncio de router (2) o DHCPv6 (3) |
+| `PREFIJOS6` (32) | `interfaz` (0 = todas) | `EntradaPrefijo6` (36 bytes) por prefijo que DHCPv6 delegó, con lo que le queda de preferido y de válido |
+| `REENVIO` (33) | `valor` 0 consulta, 1 fija (`CuerpoReenvio`: IPv4 e IPv6, 1 o 0) | `InfoReenvio` (40 bytes): lo que está encendido y cuántos paquetes se reenviaron y se descartaron por familia. **Fijar solo lo puede la conexión con la que arrancó el servicio**; otra recibe `SinDerechos` |
+| `SECRETO6` (34) | `valor` 0 pide, 1 entrega (`CuerpoSecreto6`, 16 bytes) | `CuerpoSecreto6` con el secreto que queda; `a` = 1 si se lo entregó quien arrancó el servicio y no lo generó él. **Solo la conexión con la que arrancó el servicio**; otra recibe `SinDerechos` |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
@@ -211,9 +216,10 @@ El cliente (`red::Cliente`) envuelve las operaciones: `interfaces`,
 `suscribir` → `Suscripcion` (`esperar(plazo)`), `conectar` y `conectar_canal`, las
 de TCP (ver «Sockets TCP») y las de IPv6: `abrir_udp_ip` → `SocketIp`, `ping_ip`,
 `direcciones6`, `rutas6`, `dns_ip`, `config6` con `reiniciar6`, `activar6`,
-`privacidad6`, `fijar_direccion6`, `quitar_direccion6`, `fijar_puerta6` y
-`forzar_dhcp6`, `ordenar_direcciones` y `cache_dns_buscar`, `cache_dns_guardar` y
-`cache_dns_limpiar`. `DirSocket` (IP de cualquier familia, puerto y ámbito) es la
+`privacidad6`, `fijar_direccion6`, `quitar_direccion6`, `fijar_puerta6`,
+`forzar_dhcp6`, `pedir_prefijo6` y `rapid_commit6`, `dominios`, `prefijos6`,
+`reenvio` y `fijar_reenvio`, `secreto6` y `fijar_secreto6`, `ordenar_direcciones` y
+`cache_dns_buscar`, `cache_dns_guardar` y `cache_dns_limpiar`. `DirSocket` (IP de cualquier familia, puerto y ámbito) es la
 dirección que usan todas. Espera cada respuesta hasta 5 segundos (más el
 plazo de un ping, de un `aceptar` o de un `conectar_tcp`).
 
@@ -338,17 +344,33 @@ aquí, lo que promete:
   (`fe80::/64`) sale de un identificador opaco y estable (RFC 7217), **no** de
   la MAC; una repetida se rehace con otro contador hasta 3 veces y, si sigue
   repetida, IPv6 se apaga en esa interfaz y el `DETALLE` lo dice (D-035). El
-  secreto de los identificadores no se guarda entre arranques (no hay
-  almacenamiento propio todavía).
+  secreto de esos identificadores lo genera el servicio en cada arranque, pero
+  quien lo arranca puede pedirlo (`SECRETO6`) para guardarlo donde quiera y
+  entregarlo (`fijar_secreto6`) en el arranque siguiente: con el mismo secreto
+  salen las mismas direcciones y con otro, otras (al entregar uno distinto las
+  direcciones de enlace local y SLAAC se rehacen con su DAD). `red` no depende
+  de ningún disco para eso.
 - **SLAAC y temporales** (RFC 4862, 8981): del anuncio de router salen el prefijo,
   el límite de saltos, el MTU, las rutas (RFC 4191) y los servidores DNS
-  (RDNSS, RFC 8106); un anuncio que no viene de una dirección de enlace local
+  (RDNSS) y la lista de búsqueda de dominios (DNSSL, RFC 8106; una vigencia 0 la
+  quita); un anuncio que no viene de una dirección de enlace local
   con límite 255 se ignora, y uno con vida menor a 2 horas no acorta una
   dirección existente. Con la privacidad encendida (por omisión) cada
   prefijo tiene también una dirección temporal, y es la que se elige de origen.
-- **DHCPv6** (RFC 8415): solo si el anuncio dice M u O, o si se fuerza con
-  `forzar_dhcp6`: `SOLICIT`, `ADVERTISE`, `REQUEST`, `REPLY`; renueva en T1, reenlaza
-  en T2; `RELEASE` al apagar IPv6, `DECLINE` si la dirección salió repetida.
+- **DHCPv6** (RFC 8415): solo si el anuncio dice M u O, si se fuerza con
+  `forzar_dhcp6` o si se pide un prefijo: `SOLICIT`, `ADVERTISE`, `REQUEST`, `REPLY`;
+  renueva en T1, reenlaza en T2; `DECLINE` si la dirección salió repetida.
+  **Confirmación rápida** (Rapid Commit, opción 14): el `SOLICIT` la ofrece por
+  omisión (`rapid_commit6` la apaga) y un `REPLY` que la lleva es el arrendamiento.
+  **Delegación de prefijos** (IA_PD): `pedir_prefijo6` la agrega al `SOLICIT`, al
+  `REQUEST`, a las renovaciones y al `RELEASE`; los prefijos salen en `PREFIJOS6` con sus
+  vidas y esta pieza **no los reparte** a otras redes (quien configure las interfaces
+  de abajo los toma de la lista). **Dominios de búsqueda** (opción 24) en `DOMINIOS`.
+  **`RELEASE` con reintentos** (4, con esperas de 1, 2 y 4 s) al apagar IPv6, al
+  quitar el prefijo o al cambiar el secreto: las direcciones salen de la interfaz al
+  instante y el `RELEASE` sigue aparte hasta que el servidor contesta o se acaban
+  los intentos (oye el `REPLY` en la dirección que usó aunque IPv6 ya esté apagado); un
+  enlace que cae lo abandona.
 - **Vecinos** (NDP, RFC 4861): caché con los estados del RFC, hasta 3 solicitudes
   por vecino antes de `ArpSinRespuesta`, una cola de 8 paquetes por vecino,
   64 vecinos, redirecciones solo del primer salto actual.
@@ -366,7 +388,7 @@ aquí, lo que promete:
   desconocido da «problema de parámetro» según sus dos bits. Fragmenta solo en
   origen y reensambla con los límites de `fragmentos.rs`.
 - **Rutas**: por interfaz, las del prefijo, las de los anuncios y la de cada router
-  por defecto (la más específica primero); `::1` por el bucle. **No reenvía**.
+  por defecto (la más específica primero); `::1` por el bucle.
 - **Origen y destino** (RFC 6724): `ORDENAR_DIRECCIONES` ordena las candidatas de un
   nombre (IPv6 global antes que IPv4, quita las que no tienen cómo salir) y dice
   con qué origen saldría cada una. Una dirección de enlace local solo sale con su
@@ -374,6 +396,31 @@ aquí, lo que promete:
 - **Pruebas de la dirección propia al apagar el enlace**: sin enlace se pierden
   las direcciones aprendidas, las rutas y los vecinos; vuelve la misma dirección
   de enlace local (con su DAD) y se piden anuncios otra vez.
+
+### Reenvío entre interfaces (`reenvio.rs`)
+**Apagado por omisión**: un paquete que no va a una dirección propia se descarta,
+como en cualquier máquina que no es un router. Solo la conexión con la que arrancó
+el servicio lo enciende (`fijar_reenvio(ipv4, ipv6)`, cada familia por separado) y
+`reenvio()` cuenta lo reenviado y lo descartado (también sale en el `DETALLE` general).
+Encendido:
+- **IPv4** (RFC 1812): lo que va a una dirección propia de otra interfaz se entrega aquí;
+  se descarta sin decir nada lo de origen `0.0.0.0` o de multidifusión, destino de
+  multidifusión, clase E o difusión (limitada y dirigida); TTL 1 da «tiempo excedido»
+  (11, 0), sin ruta «red inalcanzable» (3, 0); por la misma interfaz por la que
+  llegó se descarta (no manda redirecciones); baja el TTL y rehace la suma de la
+  cabecera, y si no cabe en el MTU de la salida contesta «fragmentación necesaria»
+  (3, 4, con el MTU) cuando hay «no fragmentar» y, si no, parte el paquete en
+  fragmentos (sin opciones, con la misma identificación y tipo de servicio). Los
+  errores salen limitados, solo por el primer fragmento y nunca por otro error.
+- **IPv6** (RFC 8200, 4443, 8201): lo que va a una dirección propia de otra interfaz se
+  entrega aquí; no reenvía multidifusión ni destinos de enlace local; un origen de
+  enlace local da «destino inalcanzable» código 2; límite de saltos 1, «tiempo
+  excedido»; sin ruta, «destino inalcanzable»; por la misma interfaz, se descarta; si
+  no cabe en el MTU de la salida, «paquete demasiado grande» con el MTU (un router no
+  fragmenta); baja el límite de saltos y no toca nada más. De las cabeceras de
+  extensión solo mira la de salto a salto.
+- No manda redirecciones, no reenvía multidifusión, no traduce direcciones (sin NAT)
+  y no anuncia routers.
 
 ### Bucle local
 `lo` (tipo 3): 127.0.0.1/8 y `::1/128`, MTU 16384, enlace siempre arriba, configuración
@@ -536,7 +583,14 @@ mientras queden más, hasta que una conecta.
   resuelve nada ni decide a quién preguntar: solo guarda, con su vida restante, lo
   que los resolutores encontraron (hasta 512 entradas; una entrada con vida 0 se
   borra). Cada `Resolutor` mira primero la suya y después la compartida.
-- No hace EDNS0, DNSSEC ni búsqueda por dominios.
+- **Lista de búsqueda** (RFC 3397, 8106, 3646): `resolver_ipv4`, `resolver_ipv6`,
+  `resolver_direcciones` y `conectar_tcp` completan el nombre con los dominios de
+  `Cliente::dominios()` con `ndots` = 1: sin puntos, primero con cada dominio y al
+  final solo; con puntos, solo y luego con los dominios; un nombre terminado en «.»
+  es absoluto. Se pasa al siguiente candidato si el servidor dice «no existe» o «sin
+  datos». `candidatos` da la lista, `resolver_buscando` y `resolver_buscando_en` la
+  usan con un tipo de registro; `resolver` y `resolver_en*` preguntan el nombre tal cual.
+- No hace EDNS0 ni DNSSEC.
 
 ### Manejador del Ethernet (`rtl8168.rs`)
 Detalles de lo que hace al arrancar y de lo que no hace: el comentario del
@@ -600,11 +654,11 @@ Wake-on-LAN. Recibe y envía tramas de hasta 1514 bytes. Acepta multidifusión
 servicio por grupos unidos.
 
 ### Lo que la pila no hace
-No es un router: no reenvía paquetes ni envía anuncios de router. No tiene
+Solo reenvía paquetes si se enciende (ver «Reenvío entre interfaces»); no envía
+anuncios de router, no hace NAT ni reparte los prefijos que delega DHCPv6. No tiene
 detección de dirección repetida por ARP en IPv4. IPv6: sin cabecera de
-enrutamiento, AH ni ESP, sin jumbogramas, sin DAD optimista, sin delegación de
-prefijos ni `Rapid Commit` de DHCPv6, sin lista de búsqueda de DNS (DNSSL), sin
-NAT64. En TCP: TCP Fast Open, datos urgentes, Eifel, ajuste automático de los
+enrutamiento, AH ni ESP, sin jumbogramas, sin DAD optimista, sin direcciones
+temporales ni `RECONFIGURE` de DHCPv6, sin NAT64. En TCP: TCP Fast Open, datos urgentes, Eifel, ajuste automático de los
 búferes y pacing. DNS sin EDNS0 ni DNSSEC. La conexión a un nombre con dos
 familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
 
@@ -676,9 +730,13 @@ familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
   de vecinos y de servidor DHCPv6; la red de César no se ha probado con anuncios
   reales, conmutadores con vigilancia de MLD ni DHCPv6. Si la Ethernet no ve
   anuncios, IPv6 queda con la dirección de enlace local y el `DETALLE` lo dice.
-- **El secreto de los identificadores de IPv6 se pierde al apagar**: la dirección
-  de enlace local y las estables cambian de un arranque a otro hasta que haya
-  almacenamiento propio.
+- **El secreto de los identificadores de IPv6 es de quien arranca el servicio**: si no
+  lo entrega, la dirección de enlace local y las estables cambian de un arranque a
+  otro. Guardarlo (y dónde) le toca a quien arranca `red`; cuando haya almacenamiento
+  propio, ahí.
+- **Quitar el prefijo delegado suelta también las direcciones de DHCPv6**: `pedir_prefijo6(false)`
+  hace `RELEASE` de todo el arrendamiento y vuelve a pedir lo que quede.
+- **Un router por IPv6 con cabecera de enrutamiento** no se atiende: el reenvío solo mira la de salto a salto.
 - **El MTU que aprendió el sondeo limita a las conexiones nuevas** al mismo destino
   (su techo es lo que se recuerda) hasta que vence la vigencia de 10 minutos.
 - **Una prueba de `inicio` puede ser el único testigo**: las pruebas de IPv6,
@@ -780,7 +838,16 @@ Lanza el servicio con la conexión al administrador, y:
   DNS por IPv6 con la caché compartida y la conexión a un nombre con dos
   familias que pasa de IPv6 a IPv4 a los 3 s; configuración (orden de RFC 6724,
   dirección fija, privacidad, apagar y encender); el enlace que cae y vuelve; y
-  DHCPv6 completo con `RELEASE` y `DECLINE`;
+  DHCPv6 completo con `RELEASE` y `DECLINE`; DHCPv6 con confirmación rápida, un prefijo
+  delegado, dominios, el camino largo con dirección y prefijo, `RELEASE` sin respuesta
+  (4 intentos de 1, 2 y 4 s) y con respuesta (se detiene aunque IPv6 esté apagado);
+  la lista de búsqueda (DNSSL con su vigencia y su retirada, los dominios de DHCP de
+  IPv4, el orden de los candidatos y una resolución que llega por el segundo
+  dominio); el reenvío de IPv4 y de IPv6 entre dos interfaces (apagado por omisión, TTL
+  y límite de saltos, tiempo excedido, fragmentación necesaria y paquete demasiado
+  grande, fragmentación de IPv4, descarte por la misma interfaz y solo la conexión
+  inicial lo cambia) y el secreto de RFC 7217 (misma dirección con el mismo secreto,
+  otra con otro, otra conexión rechazada);
 - **IPv6 en la red real**, con enlace en la Ethernet: la dirección de enlace local
   con su DAD, un anuncio de router, la dirección global por SLAAC, la puerta de
   enlace IPv6 y el ping a ella, y un AAAA por el DNS que haya; si no hay
