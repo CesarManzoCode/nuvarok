@@ -54,6 +54,8 @@ Los valores por omisión de la política que no fijen un comportamiento, los tex
 
 ## Dónde tener más cuidado
 - Ninguna espera del servicio puede depender de un proceso cuyas páginas puedan estar guardadas: todo el camino al aparato va excluido.
+- El hilo que toma y completa pedidos nunca fija, mapea, lee ni escribe memoria de otro (si la página está guardada se esperaría a sí mismo): no recibe memorias de sus clientes, y al disco y a la USB manda sus propios búferes en mensajes (`Cliente::leer` y `escribir`, `BloquesUsb`), nunca `leer_memoria` ni `escribir_memoria`.
+- El servicio `disco` sí fija la memoria de quien le pide `LEER_MEMORIA` o `ESCRIBIR_MEMORIA`: si esa memoria está guardada en ese mismo disco, su hilo la espera y no puede atender al respaldo (límite de la declaración [memoria](memoria.md)). Quien use esas órdenes con un almacén en disco tiene que estar excluido.
 - Los búferes de los pedidos se reservan al arrancar; no agregar reservas grandes en el camino de guardar.
 - El núcleo avisa solo al pasar de no tener pedidos a tenerlos: hay que tomar hasta que dé cero.
 
