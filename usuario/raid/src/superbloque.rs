@@ -53,7 +53,6 @@ pub const RASGO_RECUPERANDO: u32 = 2;
 pub const RASGO_REMODELANDO: u32 = 4;
 pub const RASGO_MALOS: u32 = 8;
 pub const RASGO_REEMPLAZO: u32 = 16;
-pub const RASGO_DESPLAZAMIENTO_NUEVO: u32 = 64;
 pub const RASGO_RECUPERA_POR_MAPA: u32 = 128;
 pub const RASGO_DIARIO: u32 = 512;
 pub const RASGO_PPL: u32 = 1024 | 2048;

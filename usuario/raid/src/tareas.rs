@@ -412,7 +412,7 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
     }
 
     /// Prepara un aparato como miembro nuevo (de momento, repuesto).
-    fn sumar_miembro(&mut self, mut ap: Box<D>, necesarios: u64) -> Result<usize, ErrorRaid> {
+    fn sumar_miembro(&mut self, ap: Box<D>, necesarios: u64) -> Result<usize, ErrorRaid> {
         let indice = self.miembros.iter().position(|m| m.is_none()).unwrap_or(self.miembros.len());
         sbq::comprobar_aparato(&*ap, indice)?;
         if ap.solo_lectura() {

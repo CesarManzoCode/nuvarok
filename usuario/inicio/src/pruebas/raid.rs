@@ -314,7 +314,8 @@ fn superbloques() -> R {
         // Sin superbloque no hay nada que reconocer.
         let mut vacio = banco.aparatos(&[0]);
         exigir(matches!(raid::reconocer(&mut *vacio[0]), Ok(None)), || String::from("un disco en blanco se reconoce como miembro"))?;
-        let c = bien(raid::crear(banco.todos(), Vec::new(), &o), "crear")?;
+        let mut c = bien(raid::crear(banco.todos(), Vec::new(), &o), "crear")?;
+        terminar(&mut c)?;
         let uuid = c.estado().uuid;
         c.detener();
         for (i, mut ap) in banco.todos().into_iter().enumerate() {
