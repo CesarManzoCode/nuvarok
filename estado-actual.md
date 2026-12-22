@@ -87,6 +87,13 @@ guardado en la USB. Con eso, los puntos 10 a 13 de la lista están hechos y prob
 en la máquina real. Lo que no se ha visto es la red contra una red real (la
 Ethernet sin enlace) ni la red por el celular.
 
+El 2026-12-21 César ordenó construir los puntos 7, 8, 9, 14, 15 y 16 de la lista y
+retomar con ello el video y el sonido ([D-052](docs/decisiones/D-052.md)). Las pruebas
+que necesitan un disco de verdad escriben solo en la partición `NUVAROK-PRUEBAS` de la
+memoria USB desde la que corre Nuvarok. El respaldo
+de memoria del núcleo tuvo una revisión aparte antes de entregarse, que corrigió ocho
+errores. Todo está escrito y nada de esto ha corrido en la máquina real.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.
@@ -237,6 +244,17 @@ arranque.
 - [x] `red`: TCP, IPv6, DNS, bucle local, reenvío y sockets (I-032, I-038, E-055 a E-058, E-085, E-086)
 - [x] Servicio `usuarios` (I-037, E-080 a E-082)
 
+### Piezas agregadas el 2026-12-21 (puntos 7, 8, 9, 14, 15 y 16; sin probar en la máquina real)
+Cada una con su declaración y su sección en `inicio`.
+- [x] `video`: servicio y base (I-048), BIOS de video (`video-atom`, I-049), datos del monitor (`video-edid`, I-050), motor de pantalla DCN 2.1 (`video-pantalla`, I-051), motor de la gráfica (`video-gpu`, I-052), copias y composición 2D (`video-aceleracion`, I-053), triángulos con sombreadores y trabajos de clientes (`video-dibujo`, I-054). No trae OpenGL ni Vulkan ni decodificación de video por hardware.
+- [x] `usb`, `red`: red por el celular revisada contra los descriptores reales del aparato (I-031, E-167 a E-171)
+- [x] `sonido`: audio HDMI con los verbos propios de los códecs de AMD y el lado de la gráfica, mezcla, captura, volumen por flujo y cambio de salida (I-029, E-186 a E-190)
+- [x] Respaldo de la memoria anónima en el núcleo (`memoria`, I-039) y servicio `respaldo` (I-040)
+- [x] `cripto` y `cifrado` (LUKS2 y LUKS1, I-041), `raid` (md 1.x, I-042), `volumenes` (LVM2, I-043) y servicio `capas`, que los junta con el protocolo de `disco` (I-044)
+- [x] `hora`: NTPv4, con la hora corregida guardada en el RTC (`RelojParedGuardar`; I-045)
+- [x] `maquinas`: plataforma y monitor (I-046), y PCI con aparatos virtio (`virtio`, I-047). Sin BIOS ni UEFI virtual.
+- [x] El paquete de arranque admite 56 archivos y `construir.sh` lo comprueba (`arranque`, E-191)
+
 ## Lo que falta de Nuvarok completo
 
 Lista dada a César el 2026-12-20, sacada de sus decisiones, de
@@ -254,18 +272,18 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 **Manejadores de aparatos (modo usuario)**
 - [x] 5. Disco (SATA/AHCI).
 - [x] 6. USB 3 (xHCI) con concentradores, teclado y ratón (HID).
-- [p] 7. Video Radeon, modos de pantalla y aceleración ([D-050](docs/decisiones/D-050.md)).
-- [~] 8. Red: el celular por USB (RNDIS) y el Ethernet Realtek RTL8111H ([D-041](docs/decisiones/D-041.md)); el Ethernet probado, el celular sin probar (no estaba conectado).
-- [p] 9. Sonido: HD Audio y audio por HDMI/DP ([D-051](docs/decisiones/D-051.md)).
+- [~] 7. Video Radeon, modos de pantalla y aceleración ([D-052](docs/decisiones/D-052.md)): escrito, sin probar en la máquina real.
+- [~] 8. Red: el celular por USB (RNDIS) y el Ethernet Realtek RTL8111H ([D-041](docs/decisiones/D-041.md)); el Ethernet probado; el celular, corregido contra sus descriptores reales (E-167 a E-171), sin probar en la máquina real.
+- [~] 9. Sonido: HD Audio y audio por HDMI/DP ([D-052](docs/decisiones/D-052.md)): la salida analógica probada; el audio HDMI, la mezcla y la captura, escritos sin probar en la máquina real.
 
 **Piezas del sistema ([D-030](docs/decisiones/D-030.md))**
 - [x] 10. Sistemas de archivos del disco (ext4, Btrfs, NTFS), caché de páginas y escritura diferida: interfaz general `comun::archivos`; formatos `ext4` (I-033), `btrfs` (I-034) y `ntfs` con su formateador (I-035), y `fat` adaptado; caché de páginas, caché de bloques y escritura diferida en el servicio `archivos` (I-036). Probado en la máquina real el 2026-12-21.
 - [x] 11. Árbol de nombres, montajes y permisos de archivos: servicio `archivos` con espacios de nombres, montajes (de solo lectura, enlazados, apilados, doble montaje rechazado), permisos por la credencial de cada conexión, revocación y archivos mapeados con el paginador (I-036). Probado en la máquina real el 2026-12-21.
 - [x] 12. Pila de red TCP/IP y sockets: en `red`, TCP (CUBIC, SACK, RACK/TLP, ECN, PLPMTUD), IPv4 con fragmentos, IPv6 (SLAAC, NDP, DHCPv6, MLDv2), bucle local, DNS con caché compartida, reenvío y sockets TCP y UDP de ambas familias (I-032, I-038). Probado en la máquina real el 2026-12-21.
 - [x] 13. Usuarios y permisos: servicio `usuarios` con base de usuarios y grupos guardada por `archivos`, contraseñas Argon2id, sesiones que dan la conexión de `archivos` con su credencial, cambio de usuario y derechos con nombre (I-037). Probado en la máquina real el 2026-12-21.
-- [ ] 14. Política de memoria de respaldo e intercambio.
-- [ ] 15. Cifrado de disco, RAID/LVM y sincronización de hora por red.
-- [ ] 16. Virtualización de aparatos para máquinas virtuales.
+- [~] 14. Política de memoria de respaldo e intercambio: escrito, sin probar en la máquina real.
+- [~] 15. Cifrado de disco, RAID/LVM y sincronización de hora por red: escrito, sin probar en la máquina real.
+- [~] 16. Virtualización de aparatos para máquinas virtuales: escrito, sin probar en la máquina real.
 
 **Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
 - [ ] 17. Llamadas al sistema de Linux atendidas por la personalidad.
