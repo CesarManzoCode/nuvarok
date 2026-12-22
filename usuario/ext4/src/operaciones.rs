@@ -160,6 +160,11 @@ impl<B: AparatoBloques> Volumen<B> {
         self.atomico(|s| {
             let mut ino = s.nodo_vivo(ino.num)?;
             if s.es_en_linea(&ino) {
+                if s.escribir_en_linea(&mut ino, pos, origen)? {
+                    s.marcar_modificado(&mut ino);
+                    s.escribir_inodo(&ino)?;
+                    return Ok(origen.len());
+                }
                 s.expandir_archivo_en_linea(&mut ino)?;
             }
             let escrito = match s.escribir_contenido(&mut ino, pos, origen) {
@@ -272,7 +277,10 @@ impl<B: AparatoBloques> Volumen<B> {
     // -----------------------------------------------------------------------
 
     /// Llena un directorio nuevo con `.` y `..`.
-    fn dir_inicializar(&mut self, nuevo: &mut Inodo, padre: u32) -> R<()> {
+    pub(crate) fn dir_inicializar(&mut self, nuevo: &mut Inodo, padre: u32) -> R<()> {
+        if self.es_en_linea(nuevo) {
+            return self.dir_iniciar_en_linea(nuevo, padre);
+        }
         let (_lb, pb) = self.dir_agregar_bloque(nuevo)?;
         let mut d = self.hoja_vacia();
         let lim = self.limite_hoja();
@@ -296,7 +304,6 @@ impl<B: AparatoBloques> Volumen<B> {
         let tipo = nuevo.tipo;
         self.atomico(|s| {
             let mut dir = s.nodo_vivo(dir0.num)?;
-            s.dir_preparar(&mut dir)?;
             if s.dir_buscar(&dir, nombre)?.is_some() {
                 return Err(ErrorArchivos::YaExiste);
             }
@@ -339,7 +346,6 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         self.atomico(|s| {
             let mut dir = s.nodo_vivo(dir0.num)?;
-            s.dir_preparar(&mut dir)?;
             if s.dir_buscar(&dir, nombre)?.is_some() {
                 return Err(ErrorArchivos::YaExiste);
             }
@@ -381,7 +387,6 @@ impl<B: AparatoBloques> Volumen<B> {
         self.atomico(|s| {
             let mut dir = s.nodo_vivo(dir0.num)?;
             let mut obj = s.nodo_vivo(obj0.num)?;
-            s.dir_preparar(&mut dir)?;
             if s.dir_buscar(&dir, nombre)?.is_some() {
                 return Err(ErrorArchivos::YaExiste);
             }
@@ -415,7 +420,6 @@ impl<B: AparatoBloques> Volumen<B> {
         self.comprobar_nombre_ext4(nombre)?;
         self.atomico(|s| {
             let mut dir = s.nodo_vivo(dir0.num)?;
-            s.dir_preparar(&mut dir)?;
             let (n, _) = match s.dir_buscar(&dir, nombre)? {
                 Some(x) => x,
                 None => return Err(ErrorArchivos::NoExiste),
@@ -427,7 +431,7 @@ impl<B: AparatoBloques> Volumen<B> {
             if obj.es_directorio() {
                 return Err(ErrorArchivos::EsDirectorio);
             }
-            s.dir_quitar(&dir, nombre)?;
+            s.dir_quitar(&mut dir, nombre)?;
             let resto = obj.enlaces().saturating_sub(1);
             obj.poner_enlaces(resto);
             let ahora = s.hora;
@@ -449,7 +453,6 @@ impl<B: AparatoBloques> Volumen<B> {
         self.comprobar_nombre_ext4(nombre)?;
         self.atomico(|s| {
             let mut dir = s.nodo_vivo(dir0.num)?;
-            s.dir_preparar(&mut dir)?;
             let (n, _) = match s.dir_buscar(&dir, nombre)? {
                 Some(x) => x,
                 None => return Err(ErrorArchivos::NoExiste),
@@ -464,7 +467,7 @@ impl<B: AparatoBloques> Volumen<B> {
             if !s.dir_esta_vacio(&obj)? {
                 return Err(ErrorArchivos::DirectorioNoVacio);
             }
-            s.dir_quitar(&dir, nombre)?;
+            s.dir_quitar(&mut dir, nombre)?;
             obj.poner_enlaces(0);
             let ahora = s.hora;
             obj.poner_cambio(ahora);
@@ -495,12 +498,7 @@ impl<B: AparatoBloques> Volumen<B> {
             let mut dir_o = s.nodo_vivo(o0.num)?;
             let mut dir_d = if d0.num == o0.num { dir_o.clone() } else { s.nodo_vivo(d0.num)? };
             let mismo_dir = dir_o.num == dir_d.num;
-            s.dir_preparar(&mut dir_o)?;
-            if mismo_dir {
-                dir_d = dir_o.clone();
-            } else {
-                s.dir_preparar(&mut dir_d)?;
-            }
+
             let (n_orig, _) = match s.dir_buscar(&dir_o, nombre_origen)? {
                 Some(x) => x,
                 None => return Err(ErrorArchivos::NoExiste),
@@ -562,7 +560,10 @@ impl<B: AparatoBloques> Volumen<B> {
                     let ahora = s.hora;
                     dest.poner_cambio(ahora);
                     let resto = dest.enlaces();
-                    s.dir_reemplazar(&dir_d, nombre_destino, orig.num, ft)?;
+                    s.dir_reemplazar(&mut dir_d, nombre_destino, orig.num, ft)?;
+                    if mismo_dir {
+                        dir_o = dir_d.clone();
+                    }
                     if resto == 0 {
                         s.volver_huerfano(&mut dest)?;
                     }
@@ -580,7 +581,10 @@ impl<B: AparatoBloques> Volumen<B> {
                 }
             }
             // Quitar el nombre viejo (en el directorio de origen actualizado).
-            s.dir_quitar(&dir_o, nombre_origen)?;
+            s.dir_quitar(&mut dir_o, nombre_origen)?;
+            if mismo_dir {
+                dir_d = dir_o.clone();
+            }
             if es_dir && !mismo_dir {
                 s.dir_poner_padre(&mut orig, dir_d.num)?;
                 // El directorio de destino queda igual: gana el subdirectorio que

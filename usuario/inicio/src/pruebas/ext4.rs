@@ -273,6 +273,12 @@ pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
     diario_pendiente(informe, inicio);
     cortes_de_luz(informe, inicio);
     volumenes_danados(informe, inicio);
+    datos_en_linea(informe, inicio);
+    indice_compactado(informe, inicio);
+    bloques_reservados(informe, inicio);
+    tabla_de_nodos_en_ceros(informe, inicio);
+    commit_rapido(informe, inicio);
+    diario_externo(informe, inicio);
 }
 
 fn volumen<'a>(v: &'a mut Option<Vol>) -> Result<&'a mut Vol, Falla> {
@@ -806,6 +812,9 @@ fn ext4_completo(informe: &mut Informe, inicio: &Inicio) {
     informe.probar_con("ext4: asignar un archivo grande y llenar el volumen", |detalle| {
         let v = volumen(&mut vol)?;
         reloj(v, 50);
+        // Llenar hasta el final es cosa del dueño de la máquina: los bloques
+        // reservados del volumen no se les dan a los demás.
+        v.poner_credencial(Some(Credencial::dueno_de_la_maquina(0, 0)));
         let raiz = v.raiz();
         let antes = libres(v)?;
         let f = nuevo_archivo(v, raiz, "relleno.bin")?;
@@ -1396,4 +1405,1081 @@ fn volumenes_danados(informe: &mut Informe, inicio: &Inicio) {
         Ok(dice("corta la imagen a la mitad", t))
     });
 
+}
+
+// ---------------------------------------------------------------------------
+// Datos en línea
+// ---------------------------------------------------------------------------
+
+/// Los nombres de un directorio desde una posición, leídos de a `lote`.
+fn nombres_desde(v: &mut dyn SistemaArchivos, dir: Nodo, desde: u64, lote: usize) -> Result<Vec<String>, Falla> {
+    let mut posicion = desde;
+    let mut salida: Vec<String> = Vec::new();
+    for _ in 0..200_000 {
+        let mut tomadas: Vec<String> = Vec::new();
+        let r = e(
+            v.leer_directorio(dir, posicion, &mut |en| {
+                if tomadas.len() >= lote {
+                    return false;
+                }
+                tomadas.push(String::from_utf8_lossy(en.nombre).into_owned());
+                true
+            }),
+            "leer_directorio",
+        )?;
+        salida.extend(tomadas);
+        if r.termino {
+            return Ok(salida);
+        }
+        posicion = r.siguiente;
+    }
+    Err(Falla::texto("leer_directorio no termina"))
+}
+
+/// Los nombres de un directorio sin `.` ni `..`, ordenados.
+fn nombres_ordenados(v: &mut dyn SistemaArchivos, dir: Nodo, lote: usize) -> Result<Vec<String>, Falla> {
+    let mut n = nombres_desde(v, dir, 0, lote)?;
+    let puntos = n.iter().filter(|x| *x == "." || *x == "..").count();
+    exigir(puntos == 2, || format!("el directorio entregó {} de «.» y «..»", puntos))?;
+    n.retain(|x| x != "." && x != "..");
+    n.sort();
+    Ok(n)
+}
+
+fn ordenados(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+fn en_linea(v: &mut Vol, n: Nodo) -> Result<bool, Falla> {
+    Ok(e(v.diagnosticar(n), "diagnosticar")?.en_linea)
+}
+
+fn datos_en_linea(informe: &mut Informe, inicio: &Inicio) {
+    informe.seccion("ext4: datos en línea (EXT4L.IMG: archivos y directorios dentro del nodo)");
+    let mut original: Vec<u8> = Vec::new();
+    let mut vol: Option<Vol> = None;
+    // Lo que se escribe y debe persistir.
+    let mut archivos: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut carpetas: Vec<(String, Vec<String>)> = Vec::new();
+
+    informe.probar_con("en línea: leer archivos y directorios que viven dentro del nodo", |detalle| {
+        original = cargar(inicio, "ext4l.img")?;
+        let mut v = montar(original.clone(), OpcionesMontaje::SOLO_LECTURA)?;
+        let casos: [(&str, Vec<u8>, bool); 3] = [
+            ("/tiny.txt", b"tiny\n".to_vec(), true),
+            ("/cien.txt", vec![b'c'; 100], true),
+            ("/quinientos.txt", vec![b'q'; 500], false),
+        ];
+        for (camino, esperado, linea) in casos.iter() {
+            let n = ruta(&mut v, camino)?;
+            let t = leer_todo(&mut v, n)?;
+            exigir(t == *esperado, || format!("{} tiene {} bytes que no son los esperados", camino, t.len()))?;
+            exigir(en_linea(&mut v, n)? == *linea, || format!("{}: en línea debía ser {}", camino, linea))?;
+            if *linea {
+                let a = e(v.atributos(n), "atributos")?;
+                exigir(a.bloques == 0, || format!("{} en línea ocupa {} sectores", camino, a.bloques))?;
+            }
+        }
+        // Una lectura que cruza del bloque del nodo al atributo.
+        let n = ruta(&mut v, "/cien.txt")?;
+        let mut parte = [0u8; 50];
+        let k = e(v.leer(n, 55, &mut parte), "leer a mitad")?;
+        exigir(k == 45 && parte[..45].iter().all(|&b| b == b'c'), || format!("leer a mitad dio {} bytes", k))?;
+        let medianos: Vec<String> = (1..=8).map(|i| format!("f{}", i)).collect();
+        let llenos: Vec<String> = (1..=40).map(|i| format!("archivo-numero-{}", i)).collect();
+        let dirs: [(&str, Vec<String>, bool); 3] = [
+            ("/sub", vec![String::from("f1"), String::from("f2"), String::from("f3")], true),
+            ("/mediano", medianos, true),
+            ("/lleno", llenos, false),
+        ];
+        for (camino, esperados, linea) in dirs.iter() {
+            let d = ruta(&mut v, camino)?;
+            exigir(en_linea(&mut v, d)? == *linea, || format!("{}: en línea debía ser {}", camino, linea))?;
+            for lote in [1usize, 3, 100] {
+                let n = nombres_ordenados(&mut v, d, lote)?;
+                exigir(n == ordenados(esperados.clone()), || format!("{} lista {:?} leyendo de a {}", camino, n, lote))?;
+            }
+            for nombre in esperados {
+                let h = e(v.buscar(d, nombre.as_bytes()), "buscar en el directorio")?;
+                let t = leer_todo(&mut v, h)?;
+                exigir(!t.is_empty(), || format!("{}/{} vacío", camino, nombre))?;
+            }
+            let padre = e(v.buscar(d, b".."), "buscar ..")?;
+            exigir(padre == v.raiz(), || format!("el «..» de {} no es la raíz", camino))?;
+        }
+        sana(&mut v, "datos en línea leídos", detalle)?;
+        exigir(v.aparato().bloques_escritos == 0, || String::from("leer escribió"))?;
+        Ok(dice("tres archivos (uno que ya va a bloques) y tres directorios (dos en línea, el de 8 entradas con segunda área)", "se leen, se listan y se buscan"))
+    });
+
+    informe.probar_con("en línea: las posiciones de lectura valen aunque el directorio pase a bloques", |detalle| {
+        let mut v = montar(original.clone(), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        reloj(&mut v, 410);
+        let med = ruta(&mut v, "/mediano")?;
+        let mut tomadas: Vec<String> = Vec::new();
+        let r = e(
+            v.leer_directorio(med, 0, &mut |en| {
+                if tomadas.len() >= 6 {
+                    return false;
+                }
+                tomadas.push(String::from_utf8_lossy(en.nombre).into_owned());
+                true
+            }),
+            "leer seis",
+        )?;
+        exigir(!r.termino && tomadas.len() == 6, || String::from("no leyó las seis primeras"))?;
+        let todas = nombres_desde(&mut v, med, 0, 100)?;
+        exigir(todas.len() == 10, || format!("el directorio tiene {} entradas con . y ..", todas.len()))?;
+        let restantes: Vec<String> = todas[6..].to_vec();
+        // Se agregan nombres hasta que ya no cabe en el nodo.
+        let mut agregados: Vec<String> = Vec::new();
+        let mut i = 0usize;
+        while en_linea(&mut v, med)? {
+            let nombre = format!("n{:03}", i);
+            nuevo_archivo(&mut v, med, &nombre)?;
+            agregados.push(nombre);
+            i += 1;
+            exigir(i < 40, || String::from("el directorio no salió del nodo después de 40 entradas"))?;
+        }
+        detalle.push(format!("pasó a bloques con {} entradas agregadas", agregados.len()));
+        exigir(!agregados.is_empty(), || String::from("el directorio de 8 entradas ya estaba lleno"))?;
+        // Se sigue desde la posición guardada antes de la expansión.
+        let despues = nombres_desde(&mut v, med, r.siguiente, 4)?;
+        for x in &restantes {
+            exigir(despues.contains(x), || format!("después de expandir, la lectura salta «{}»", x))?;
+        }
+        for x in &tomadas {
+            exigir(!despues.contains(x), || format!("después de expandir, la lectura repite «{}»", x))?;
+        }
+        let mut sin_repetir = despues.clone();
+        sin_repetir.sort();
+        sin_repetir.dedup();
+        exigir(sin_repetir.len() == despues.len(), || String::from("la lectura repite entradas"))?;
+        let completa = nombres_ordenados(&mut v, med, 5)?;
+        let mut esperada: Vec<String> = (1..=8).map(|k| format!("f{}", k)).collect();
+        esperada.extend(agregados.iter().cloned());
+        exigir(completa == ordenados(esperada.clone()), || format!("la lista completa quedó {:?}", completa))?;
+        sana(&mut v, "directorio expandido", detalle)?;
+        carpetas.push((String::from("/mediano"), esperada));
+        vol = Some(v);
+        Ok(dice("leer seis entradas, agregar hasta salir del nodo y seguir desde la posición vieja", "no salta ni repite ninguna"))
+    });
+
+    informe.probar_con("en línea: escribir dentro del nodo, pasar a bloques al crecer y achicar", |detalle| {
+        let v = volumen(&mut vol)?;
+        let raiz = v.raiz();
+        let f = nuevo_archivo(v, raiz, "crece.txt")?;
+        exigir(en_linea(v, f)?, || String::from("un archivo nuevo debía nacer en línea"))?;
+        let mut modelo: Vec<u8> = Vec::new();
+        let pasos: [(u64, usize); 6] = [(0, 10), (5, 50), (55, 45), (0, 100), (100, 150), (400, 100)];
+        let mut en_linea_hasta = 0usize;
+        for (k, (pos, largo)) in pasos.iter().enumerate() {
+            let datos = patron(*largo, k + 20);
+            escribir_en(v, f, *pos, &datos)?;
+            let fin = *pos as usize + largo;
+            if modelo.len() < fin {
+                modelo.resize(fin, 0);
+            }
+            modelo[*pos as usize..fin].copy_from_slice(&datos);
+            let t = leer_todo(v, f)?;
+            exigir(t == modelo, || format!("paso {}: el contenido no es el escrito ({} y {} bytes)", k, t.len(), modelo.len()))?;
+            if en_linea(v, f)? {
+                en_linea_hasta = k + 1;
+                let a = e(v.atributos(f), "atributos")?;
+                exigir(a.bloques == 0, || format!("paso {}: en línea ocupa {} sectores", k, a.bloques))?;
+            }
+        }
+        exigir(en_linea_hasta == 4, || format!("estuvo en línea en {} pasos y se esperaban los 4 primeros", en_linea_hasta))?;
+        exigir(!en_linea(v, f)?, || String::from("después de crecer a 500 bytes sigue en línea"))?;
+        e(v.truncar(f, 20), "truncar a 20")?;
+        modelo.truncate(20);
+        exigir(leer_todo(v, f)? == modelo, || String::from("truncar a 20 cambió lo que quedaba"))?;
+        e(v.truncar(f, 0), "truncar a 0")?;
+        escribir_en(v, f, 0, b"otra vez\n")?;
+        exigir(leer_todo(v, f)? == b"otra vez\n", || String::from("escribir después de vaciar"))?;
+        archivos.push((String::from("/crece.txt"), b"otra vez\n".to_vec()));
+
+        // Agrandar con truncar: en el nodo mientras quepa, a bloques si no.
+        let g = nuevo_archivo(v, raiz, "estira.txt")?;
+        e(v.truncar(g, 50), "truncar a 50")?;
+        exigir(en_linea(v, g)?, || String::from("estirar a 50 bytes debía quedar en línea"))?;
+        exigir(leer_todo(v, g)? == vec![0u8; 50], || String::from("estirar no dio ceros"))?;
+        e(v.truncar(g, 5000), "truncar a 5000")?;
+        exigir(!en_linea(v, g)?, || String::from("estirar a 5000 bytes sigue en línea"))?;
+        exigir(leer_todo(v, g)? == vec![0u8; 5000], || String::from("estirar a 5000 no dio ceros"))?;
+        archivos.push((String::from("/estira.txt"), vec![0u8; 5000]));
+
+        // Con un atributo extendido adentro, la capacidad en línea es menor.
+        let h = con_contenido(v, raiz, "con-atributo.txt", &patron(40, 3))?;
+        v.poner_atributo_extendido(h as u32, b"user.etiqueta", &[7u8; 30]).map_err(|er| Falla::texto(format!("poner atributo: {}", er)))?;
+        exigir(en_linea(v, h)?, || String::from("40 bytes y un atributo de 30 debían caber en el nodo"))?;
+        exigir(leer_todo(v, h)? == patron(40, 3), || String::from("el atributo estropeó el contenido en línea"))?;
+        escribir_en(v, h, 40, &patron(60, 4))?;
+        let mut esperado = patron(40, 3);
+        esperado.extend(patron(60, 4));
+        exigir(leer_todo(v, h)? == esperado, || String::from("crecer con un atributo adentro estropeó el contenido"))?;
+        let at = v.leer_atributo_extendido(h as u32, b"user.etiqueta").map_err(|er| Falla::texto(format!("leer atributo: {}", er)))?;
+        exigir(at == Some(vec![7u8; 30]), || String::from("el atributo no sobrevivió al crecimiento"))?;
+        archivos.push((String::from("/con-atributo.txt"), esperado));
+        // Un atributo que no cabe en el nodo se va a un bloque aparte.
+        let i2 = con_contenido(v, raiz, "atributo-grande.txt", &patron(30, 5))?;
+        v.poner_atributo_extendido(i2 as u32, b"user.grande", &[9u8; 300]).map_err(|er| Falla::texto(format!("poner atributo grande: {}", er)))?;
+        exigir(leer_todo(v, i2)? == patron(30, 5), || String::from("el atributo grande estropeó el contenido"))?;
+        let at = v.leer_atributo_extendido(i2 as u32, b"user.grande").map_err(|er| Falla::texto(format!("leer atributo grande: {}", er)))?;
+        exigir(at == Some(vec![9u8; 300]), || String::from("el atributo grande no se lee"))?;
+        archivos.push((String::from("/atributo-grande.txt"), patron(30, 5)));
+        sana(v, "archivos en línea escritos", detalle)?;
+        Ok(dice(
+            "escribir en 6 pasos hasta 500 bytes, achicar, estirar con truncar y poner atributos",
+            format!("en línea los primeros {} pasos, después a bloques", en_linea_hasta),
+        ))
+    });
+
+    informe.probar_con("en línea: directorios nuevos en el nodo, expansión, vaciado y renombrados", |detalle| {
+        let v = volumen(&mut vol)?;
+        let raiz = v.raiz();
+        let d = nuevo_dir(v, raiz, "chica")?;
+        exigir(en_linea(v, d)?, || String::from("un directorio nuevo debía nacer en línea"))?;
+        exigir(nombres_ordenados(v, d, 1)?.is_empty(), || String::from("un directorio nuevo no está vacío"))?;
+        let padre = e(v.buscar(d, b".."), "buscar ..")?;
+        exigir(padre == raiz, || String::from("el «..» del directorio nuevo no es la raíz"))?;
+        let hijo = nuevo_dir(v, d, "hijo")?;
+        exigir(en_linea(v, hijo)?, || String::from("un subdirectorio nuevo debía nacer en línea"))?;
+        exigir(e(v.buscar(hijo, b".."), "buscar ..")? == d, || String::from("el «..» del hijo no es el directorio"))?;
+        let mut presentes: Vec<String> = vec![String::from("hijo")];
+        let mut salio = 0usize;
+        for i in 0..40usize {
+            let nombre = format!("x{}", i);
+            nuevo_archivo(v, d, &nombre)?;
+            presentes.push(nombre);
+            if salio == 0 && !en_linea(v, d)? {
+                salio = i + 1;
+            }
+            let n = nombres_ordenados(v, d, 3)?;
+            exigir(n == ordenados(presentes.clone()), || format!("después de {} entradas el directorio lista {:?}", i + 1, n))?;
+        }
+        exigir(salio > 0 && salio < 20, || format!("el directorio salió del nodo con {} entradas", salio))?;
+        detalle.push(format!("salió del nodo con la entrada número {}", salio));
+        for nombre in presentes.clone() {
+            e(v.buscar(d, nombre.as_bytes()), "buscar después de expandir")?;
+        }
+        // Borrar casi todo y volver a llenar.
+        for i in 0..40usize {
+            if i % 5 != 0 {
+                let r = e(v.desenlazar(d, format!("x{}", i).as_bytes()), "desenlazar")?;
+                e(v.liberar(r.nodo), "liberar")?;
+                presentes.retain(|x| *x != format!("x{}", i));
+            }
+        }
+        exigir(nombres_ordenados(v, d, 2)? == ordenados(presentes.clone()), || String::from("después de borrar la lista no es la esperada"))?;
+        sana(v, "directorio en línea expandido y vaciado a medias", detalle)?;
+
+        // Renombrar entre dos directorios en línea, un archivo y un directorio.
+        let a = nuevo_dir(v, raiz, "origen")?;
+        let b = nuevo_dir(v, raiz, "destino")?;
+        con_contenido(v, a, "arch", b"adentro\n")?;
+        let sd = nuevo_dir(v, a, "subdir")?;
+        e(v.renombrar(a, b"arch", b, b"arch-movido"), "renombrar archivo")?;
+        e(v.renombrar(a, b"subdir", b, b"subdir"), "renombrar directorio")?;
+        exigir(en_linea(v, a)? && en_linea(v, b)?, || String::from("los dos directorios debían seguir en línea"))?;
+        exigir(nombres_ordenados(v, a, 1)?.is_empty(), || String::from("el origen no quedó vacío"))?;
+        exigir(nombres_ordenados(v, b, 1)? == vec![String::from("arch-movido"), String::from("subdir")], || String::from("el destino no tiene lo movido"))?;
+        exigir(e(v.buscar(sd, b".."), "buscar ..")? == b, || String::from("el «..» del directorio movido no apunta al destino"))?;
+        let mov = e(v.buscar(b, b"arch-movido"), "buscar lo movido")?;
+        exigir(leer_todo(v, mov)? == b"adentro\n", || String::from("el archivo movido cambió"))?;
+        // Un directorio no vacío no se quita; uno vacío sí.
+        espera(v.quitar_directorio(raiz, b"destino").map(|_| ()), ErrorArchivos::DirectorioNoVacio, "quitar un directorio con entradas")?;
+        espera(v.quitar_directorio(a, b"subdir").map(|_| ()), ErrorArchivos::NoExiste, "quitar lo que ya se movió")?;
+        let r = e(v.quitar_directorio(b, b"subdir"), "quitar subdir")?;
+        e(v.liberar(r.nodo), "liberar subdir")?;
+        let r = e(v.desenlazar(b, b"arch-movido"), "desenlazar")?;
+        e(v.liberar(r.nodo), "liberar")?;
+        let r = e(v.quitar_directorio(raiz, b"destino"), "quitar destino")?;
+        e(v.liberar(r.nodo), "liberar destino")?;
+        let r = e(v.quitar_directorio(raiz, b"origen"), "quitar origen")?;
+        e(v.liberar(r.nodo), "liberar origen")?;
+        carpetas.push((String::from("/chica"), presentes));
+        sana(v, "después de renombrar y quitar directorios en línea", detalle)?;
+        Ok(dice(
+            "crear en línea, llenar hasta salir del nodo, vaciar a medias, renombrar un archivo y un directorio entre directorios en línea, quitar",
+            "todo coincide con lo esperado",
+        ))
+    });
+
+    informe.probar_con("en línea: todo persiste al desmontar y volver a montar", |detalle| {
+        let mut v = vol.take().ok_or_else(|| Falla::texto("no hay volumen montado"))?;
+        e(v.vaciar(), "vaciar")?;
+        let bytes = desmontar(v)?;
+        for modo in [OpcionesMontaje::SOLO_LECTURA, OpcionesMontaje::LECTURA_ESCRITURA] {
+            let mut r = montar(bytes.clone(), modo)?;
+            for (camino, esperado) in &archivos {
+                let n = ruta(&mut r, camino)?;
+                let t = leer_todo(&mut r, n)?;
+                exigir(t == *esperado, || format!("{} tiene {} bytes y debía tener {}", camino, t.len(), esperado.len()))?;
+            }
+            for (camino, esperados) in &carpetas {
+                let d = ruta(&mut r, camino)?;
+                let n = nombres_ordenados(&mut r, d, 4)?;
+                exigir(n == ordenados(esperados.clone()), || format!("{} lista {:?}", camino, n))?;
+            }
+            let raiz = r.raiz();
+            for nombre in ["origen", "destino"] {
+                espera(r.buscar(raiz, nombre.as_bytes()).map(|_| ()), ErrorArchivos::NoExiste, "lo quitado sigue quitado")?;
+            }
+            sana(&mut r, "datos en línea después de volver a montar", detalle)?;
+        }
+        Ok(dice("montar de solo lectura y con escritura", format!("{} archivos y {} directorios idénticos", archivos.len(), carpetas.len())))
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Índice por hash: compactar al vaciarse
+// ---------------------------------------------------------------------------
+
+fn indice_compactado(informe: &mut Informe, inicio: &Inicio) {
+    informe.seccion("ext4: directorios con índice por hash que se vacían (EXT4.IMG, /docs)");
+    informe.probar_con("índice: llenar, vaciar casi todo y comprobar que el directorio se achica", |detalle| {
+        let original = cargar(inicio, "ext4.img")?;
+        let mut v = montar(original, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        reloj(&mut v, 420);
+        let docs = ruta(&mut v, "/docs")?;
+        let d0 = e(v.diagnosticar(docs), "diagnosticar /docs")?;
+        exigir(d0.indexado, || String::from("/docs debía venir con índice"))?;
+        let relleno = |i: usize| format!("relleno-{:04}-con-un-nombre-largo-para-llenar-las-hojas.dat", i);
+        let viejo = |i: usize| format!("archivo-con-nombre-bastante-largo-numero-{}.txt", i);
+        for i in 0..800usize {
+            nuevo_archivo(&mut v, docs, &relleno(i))?;
+        }
+        let lleno = e(v.diagnosticar(docs), "diagnosticar lleno")?;
+        detalle.push(format!("lleno: {} bloques ({} al principio)", lleno.bloques, d0.bloques));
+        exigir(lleno.bloques > d0.bloques + 20, || String::from("800 entradas no hicieron crecer el directorio"))?;
+        // Se lee a medias y se guarda la posición.
+        let mut leidas: Vec<String> = Vec::new();
+        let r = e(
+            v.leer_directorio(docs, 0, &mut |en| {
+                if leidas.len() >= 402 {
+                    return false;
+                }
+                leidas.push(String::from_utf8_lossy(en.nombre).into_owned());
+                true
+            }),
+            "leer a medias",
+        )?;
+        exigir(!r.termino, || String::from("el directorio terminó antes de las 402 entradas"))?;
+        // Quedan 8 de las nuevas y 4 de las viejas.
+        let mut quedan: Vec<String> = Vec::new();
+        for i in 0..800usize {
+            if i % 100 == 0 {
+                quedan.push(relleno(i));
+            } else {
+                let rr = e(v.desenlazar(docs, relleno(i).as_bytes()), "desenlazar relleno")?;
+                e(v.liberar(rr.nodo), "liberar")?;
+            }
+        }
+        for i in 1..=DOCS {
+            if i % 50 == 0 {
+                quedan.push(viejo(i));
+            } else {
+                let rr = e(v.desenlazar(docs, viejo(i).as_bytes()), "desenlazar viejo")?;
+                e(v.liberar(rr.nodo), "liberar")?;
+            }
+        }
+        let vacio = e(v.diagnosticar(docs), "diagnosticar vaciado")?;
+        detalle.push(format!("vaciado: {} bloques, con índice: {}", vacio.bloques, vacio.indexado));
+        exigir(vacio.bloques * 2 <= lleno.bloques, || format!("quedó en {} bloques de {}", vacio.bloques, lleno.bloques))?;
+        let lista = nombres_ordenados(&mut v, docs, 5)?;
+        exigir(lista == ordenados(quedan.clone()), || format!("después de vaciar lista {} entradas y se esperaban {}", lista.len(), quedan.len()))?;
+        for nombre in &quedan {
+            e(v.buscar(docs, nombre.as_bytes()), "buscar lo que quedó")?;
+        }
+        // La posición guardada antes de compactar sigue valiendo: todo lo que
+        // quedó aparece una sola vez, o en lo ya leído o en lo que falta.
+        let despues = nombres_desde(&mut v, docs, r.siguiente, 3)?;
+        for x in &despues {
+            exigir(!leidas.contains(x), || format!("la lectura repite «{}»", x))?;
+        }
+        for x in &quedan {
+            exigir(leidas.contains(x) || despues.contains(x), || format!("la lectura salta «{}»", x))?;
+        }
+        sana(&mut v, "directorio compactado", detalle)?;
+        // Se vuelve a llenar sobre lo compactado.
+        for i in 0..300usize {
+            let n = format!("segundo-{:04}-con-nombre-largo-para-volver-a-llenar.dat", i);
+            nuevo_archivo(&mut v, docs, &n)?;
+            quedan.push(n);
+        }
+        let lista = nombres_ordenados(&mut v, docs, 50)?;
+        exigir(lista == ordenados(quedan.clone()), || format!("después de volver a llenar lista {} entradas", lista.len()))?;
+        sana(&mut v, "directorio compactado y vuelto a llenar", detalle)?;
+        // Y se vacía del todo: vuelve a ser un directorio lineal de un bloque.
+        for nombre in quedan.clone() {
+            let rr = e(v.desenlazar(docs, nombre.as_bytes()), "desenlazar")?;
+            e(v.liberar(rr.nodo), "liberar")?;
+        }
+        let fin = e(v.diagnosticar(docs), "diagnosticar vacío")?;
+        exigir(!fin.indexado && fin.bloques == 1, || format!("vacío por completo quedó con índice {} y {} bloques", fin.indexado, fin.bloques))?;
+        exigir(nombres_ordenados(&mut v, docs, 1)?.is_empty(), || String::from("el directorio vacío lista entradas"))?;
+        for i in 0..20usize {
+            nuevo_archivo(&mut v, docs, &format!("otra-vez-{}", i))?;
+        }
+        exigir(nombres_ordenados(&mut v, docs, 4)?.len() == 20, || String::from("no se pudo volver a usar el directorio vaciado"))?;
+        sana(&mut v, "directorio vaciado y vuelto a usar", detalle)?;
+        let bytes = desmontar(v)?;
+        let mut r = montar(bytes, OpcionesMontaje::SOLO_LECTURA)?;
+        let docs = ruta(&mut r, "/docs")?;
+        exigir(nombres_ordenados(&mut r, docs, 6)?.len() == 20, || String::from("al volver a montar el directorio no tiene 20 entradas"))?;
+        sana(&mut r, "después de volver a montar", detalle)?;
+        Ok(dice(
+            format!("800 entradas más, vaciar hasta 12 ({} → {} bloques), volver a llenar y vaciar del todo", lleno.bloques, vacio.bloques),
+            "queda lineal de un bloque y consistente",
+        ))
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Bloques reservados
+// ---------------------------------------------------------------------------
+
+fn llenar_hasta_que_no_quepa(v: &mut Vol, f: Nodo, pos: &mut u64) -> Result<(), Falla> {
+    let bloque = patron(16_384, 17);
+    for _ in 0..5_000 {
+        match v.escribir(f, *pos, &bloque) {
+            Ok(n) => {
+                *pos += n as u64;
+                if n < bloque.len() {
+                    return Ok(());
+                }
+            }
+            Err(ErrorArchivos::SinEspacio) => return Ok(()),
+            Err(er) => return Err(Falla::texto(format!("escribir hasta llenar: {}", er))),
+        }
+    }
+    Err(Falla::texto("el volumen no se llenó"))
+}
+
+fn bloques_reservados(informe: &mut Informe, inicio: &Inicio) {
+    informe.seccion("ext4: bloques reservados (EXT4.IMG: resuid 3000, resgid 4000)");
+    informe.probar_con("reservados: solo el dueño de la máquina, el usuario y el grupo reservados los usan", |detalle| {
+        let original = cargar(inicio, "ext4.img")?;
+        let mut v = montar(original, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        reloj(&mut v, 430);
+        let reservados = v.bloques_reservados();
+        exigir(reservados > 100, || format!("el volumen reserva {} bloques", reservados))?;
+        let info = e(v.info_volumen(), "info_volumen")?;
+        exigir(info.bloques_disponibles + reservados == info.bloques_libres, || {
+            format!("disponibles {} + reservados {} no suman los libres {}", info.bloques_disponibles, reservados, info.bloques_libres)
+        })?;
+        let raiz = v.raiz();
+        let f = nuevo_archivo(&mut v, raiz, "reserva.bin")?;
+        let mut pos = 0u64;
+        // Sin credencial y con una común: se llena hasta la reserva y no más.
+        for cred in [None, Some(Credencial::nueva(1000, 1000))] {
+            v.poner_credencial(cred);
+            llenar_hasta_que_no_quepa(&mut v, f, &mut pos)?;
+            let info = e(v.info_volumen(), "info_volumen")?;
+            exigir(info.bloques_libres >= reservados, || format!("quedan {} libres y hay {} reservados", info.bloques_libres, reservados))?;
+            exigir(info.bloques_libres < reservados + 64, || format!("quedan {} libres: se paró lejos de la reserva ({})", info.bloques_libres, reservados))?;
+            exigir(info.bloques_disponibles < 64, || format!("quedan {} disponibles", info.bloques_disponibles))?;
+        }
+        espera(v.escribir(f, pos, &[1u8; 4096]).map(|_| ()), ErrorArchivos::SinEspacio, "escribir sin credencial en la reserva")?;
+        sana(&mut v, "lleno hasta la reserva", detalle)?;
+        // Los que sí pueden: el dueño de la máquina, el usuario reservado, el grupo reservado y un miembro de él.
+        let mut miembro = Credencial::nueva(1, 1);
+        exigir(miembro.agregar_grupo(4000), || String::from("no se pudo agregar un grupo adicional"))?;
+        let quienes: [(&str, Credencial); 4] = [
+            ("dueño de la máquina", Credencial::dueno_de_la_maquina(0, 0)),
+            ("usuario reservado", Credencial::nueva(3000, 1)),
+            ("grupo reservado", Credencial::nueva(1, 4000)),
+            ("miembro del grupo reservado", miembro),
+        ];
+        for (nombre, cred) in quienes {
+            let antes = libres(&mut v)?;
+            v.poner_credencial(Some(cred));
+            let info = e(v.info_volumen(), "info_volumen")?;
+            exigir(info.bloques_disponibles == info.bloques_libres, || format!("{}: ve {} disponibles de {} libres", nombre, info.bloques_disponibles, info.bloques_libres))?;
+            let n = e(v.escribir(f, pos, &patron(20_480, 23)), &format!("{}: escribir en la reserva", nombre))?;
+            pos += n as u64;
+            exigir(libres(&mut v)? < antes, || format!("{}: escribir no gastó bloques", nombre))?;
+        }
+        sana(&mut v, "usando la reserva", detalle)?;
+        v.poner_credencial(None);
+        e(v.truncar(f, 0), "truncar")?;
+        let info = e(v.info_volumen(), "info_volumen")?;
+        exigir(info.bloques_disponibles > 100, || String::from("al vaciar no volvieron los disponibles"))?;
+        Ok(dice(
+            format!("llenar sin credencial y con una común se detiene con {} reservados; cuatro credenciales los pueden usar", reservados),
+            "la reserva se respeta y se libera",
+        ))
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Tabla de nodos de un grupo sin iniciar
+// ---------------------------------------------------------------------------
+
+fn tabla_de_nodos_en_ceros(informe: &mut Informe, inicio: &Inicio) {
+    informe.seccion("ext4: grupos de nodos sin iniciar (EXT4.IMG)");
+    informe.probar_con("tabla de nodos: al tomar el primer nodo de un grupo sin iniciar se pone en ceros", |detalle| {
+        let mut bytes = cargar(inicio, "ext4.img")?;
+        let tb = 1usize << (10 + l32(&bytes, 1024 + 0x18));
+        let bpg = l32(&bytes, 1024 + 0x20) as u64;
+        let ipg = l32(&bytes, 1024 + 0x28) as u64;
+        let tam_nodo = u16::from_le_bytes([bytes[1024 + 0x58], bytes[1024 + 0x59]]) as u64;
+        let primero = l32(&bytes, 1024 + 0x14) as u64;
+        let total = l32(&bytes, 1024 + 4) as u64;
+        let grupos = (total - primero).div_ceil(bpg) as usize;
+        let tam_desc = 64usize;
+        let gdt = (primero as usize + 1) * tb;
+        let banderas = |bytes: &[u8], g: usize| u16::from_le_bytes([bytes[gdt + g * tam_desc + 0x12], bytes[gdt + g * tam_desc + 0x13]]);
+        let tabla = |bytes: &[u8], g: usize| (l32(bytes, gdt + g * tam_desc + 8) as u64) | ((l32(bytes, gdt + g * tam_desc + 0x28) as u64) << 32);
+        let bloques_tabla = (ipg * tam_nodo).div_ceil(tb as u64) as usize;
+        let mut candidatos: Vec<usize> = Vec::new();
+        for g in 0..grupos {
+            if banderas(&bytes, g) & 1 != 0 && banderas(&bytes, g) & 4 == 0 {
+                candidatos.push(g);
+            }
+        }
+        exigir(candidatos.len() >= 2, || format!("la imagen tiene {} grupos sin iniciar y sin ceros", candidatos.len()))?;
+        // La tabla de esos grupos trae basura de antes del formato.
+        for &g in &candidatos {
+            let ini = tabla(&bytes, g) as usize * tb;
+            for x in &mut bytes[ini..ini + bloques_tabla * tb] {
+                *x = 0xA5;
+            }
+        }
+        let mut v = montar(bytes, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        reloj(&mut v, 440);
+        let raiz = v.raiz();
+        let d = nuevo_dir(&mut v, raiz, "zona")?;
+        for i in 0..5usize {
+            con_contenido(&mut v, d, &format!("a{}", i), &patron(100, i))?;
+        }
+        sana(&mut v, "con un grupo recién iniciado", detalle)?;
+        let bytes = desmontar(v)?;
+        let mut iniciados = 0usize;
+        for &g in &candidatos {
+            let ini = tabla(&bytes, g) as usize * tb;
+            let sucios = bytes[ini..ini + bloques_tabla * tb].iter().filter(|&&b| b == 0xA5).count();
+            if banderas(&bytes, g) & 1 == 0 {
+                iniciados += 1;
+                exigir(banderas(&bytes, g) & 4 != 0, || format!("el grupo {} salió de «sin iniciar» sin quedar marcado en ceros", g))?;
+                exigir(sucios == 0, || format!("el grupo {} quedó con {} bytes de basura en la tabla de nodos", g, sucios))?;
+            } else {
+                exigir(sucios == bloques_tabla * tb, || format!("el grupo {}, que no se usó, cambió", g))?;
+            }
+        }
+        exigir(iniciados >= 1, || String::from("ningún grupo sin iniciar se usó"))?;
+        let mut r = montar(bytes, OpcionesMontaje::SOLO_LECTURA)?;
+        let d = ruta(&mut r, "/zona")?;
+        exigir(nombres_ordenados(&mut r, d, 2)?.len() == 5, || String::from("zona no tiene sus cinco archivos"))?;
+        sana(&mut r, "después de volver a montar", detalle)?;
+        Ok(dice(
+            format!("{} grupos con la tabla llena de 0xA5; se creó un directorio con cinco archivos", candidatos.len()),
+            format!("{} grupo(s) iniciado(s) y puesto(s) en ceros; el resto intacto", iniciados),
+        ))
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Commit rápido pendiente
+// ---------------------------------------------------------------------------
+
+fn l16(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+
+fn poner16(b: &mut [u8], o: usize, v: u16) {
+    b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+}
+
+fn poner32(b: &mut [u8], o: usize, v: u32) {
+    b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn be32(b: &[u8], o: usize) -> u32 {
+    u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+/// Una etiqueta del área de commits rápidos: tipo y largo de 16 bits y el valor.
+fn tlv(tipo: u16, valor: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(4 + valor.len());
+    v.extend_from_slice(&tipo.to_le_bytes());
+    v.extend_from_slice(&(valor.len() as u16).to_le_bytes());
+    v.extend_from_slice(valor);
+    v
+}
+
+fn t_nodo(n: u32, crudo: &[u8]) -> Vec<u8> {
+    let mut v = n.to_le_bytes().to_vec();
+    v.extend_from_slice(crudo);
+    tlv(6, &v)
+}
+
+fn t_agregar(n: u32, lb: u32, largo: u16, pb: u64) -> Vec<u8> {
+    let mut v = n.to_le_bytes().to_vec();
+    v.extend_from_slice(&lb.to_le_bytes());
+    v.extend_from_slice(&largo.to_le_bytes());
+    v.extend_from_slice(&((pb >> 32) as u16).to_le_bytes());
+    v.extend_from_slice(&(pb as u32).to_le_bytes());
+    tlv(1, &v)
+}
+
+fn t_borrar(n: u32, lb: u32, largo: u32) -> Vec<u8> {
+    let mut v = n.to_le_bytes().to_vec();
+    v.extend_from_slice(&lb.to_le_bytes());
+    v.extend_from_slice(&largo.to_le_bytes());
+    tlv(2, &v)
+}
+
+fn t_nombre(tipo: u16, padre: u32, n: u32, nombre: &str) -> Vec<u8> {
+    let mut v = padre.to_le_bytes().to_vec();
+    v.extend_from_slice(&n.to_le_bytes());
+    v.extend_from_slice(nombre.as_bytes());
+    tlv(tipo, &v)
+}
+
+/// Un commit rápido completo: cabeza, etiquetas y cola con la suma.
+fn flujo_rapido(etiquetas: &[Vec<u8>], tid: u32) -> Vec<u8> {
+    let mut cuerpo = Vec::new();
+    let mut cabeza = 0u32.to_le_bytes().to_vec();
+    cabeza.extend_from_slice(&tid.to_le_bytes());
+    cuerpo.extend_from_slice(&tlv(9, &cabeza));
+    for t in etiquetas {
+        cuerpo.extend_from_slice(t);
+    }
+    let mut cola = tlv(8, &[0u8; 8]);
+    cola.truncate(8);
+    cola[4..8].copy_from_slice(&tid.to_le_bytes());
+    let suma = crc32c(crc32c(0, &cuerpo), &cola);
+    cuerpo.extend_from_slice(&cola);
+    cuerpo.extend_from_slice(&suma.to_le_bytes());
+    cuerpo
+}
+
+const T_RAPIDO: u32 = 1_800_000_500;
+
+/// La imagen EXT4F.IMG con un commit rápido escrito en el área rápida del diario.
+struct PlanRapido {
+    imagen: Vec<u8>,
+    a: u64,
+    b: u64,
+    nuevo: u32,
+    nd: u32,
+    enlaces_raiz: u16,
+    datos_nuevo: Vec<u8>,
+    /// Bloque del volumen donde está el primer bloque del área rápida.
+    area0: usize,
+}
+
+/// Arma el commit rápido. `malo`: 0 válido; 1 con un byte cambiado después de
+/// calcular la suma; 2 con otra secuencia; 3 sin la cola.
+fn armar_rapido(inicio: &Inicio, malo: u8) -> Result<PlanRapido, Falla> {
+    let base = cargar(inicio, "ext4f.img")?;
+    let tb = 1usize << (10 + l32(&base, 1024 + 0x18));
+    let tam_nodo = l16(&base, 1024 + 0x58) as usize;
+    let mut v = montar(base.clone(), OpcionesMontaje::LECTURA_ESCRITURA)?;
+    reloj(&mut v, 450);
+    let raiz = v.raiz();
+    let a = ruta(&mut v, "/a.txt")?;
+    let b = ruta(&mut v, "/b.txt")?;
+    let c = ruta(&mut v, "/c.txt")?;
+    let dir = ruta(&mut v, "/dir")?;
+    let crudo = |v: &mut Vol, n: Nodo| -> Result<Vec<u8>, Falla> {
+        let (bl, off) = e(v.ubicacion_del_nodo(n), "ubicacion_del_nodo")?;
+        let ini = bl as usize * tb + off;
+        Ok(base[ini..ini + tam_nodo].to_vec())
+    };
+    let raw_a = crudo(&mut v, a)?;
+    let raw_b = crudo(&mut v, b)?;
+    let raw_c = crudo(&mut v, c)?;
+    let raw_dir = crudo(&mut v, dir)?;
+    let raw_raiz = crudo(&mut v, raiz)?;
+    // Dos nodos y cuatro bloques libres, como los daría el volumen.
+    let n1 = nuevo_archivo(&mut v, raiz, "x1")?;
+    escribir_en(&mut v, n1, 0, &vec![1u8; 4 * tb])?;
+    let n2 = nuevo_archivo(&mut v, raiz, "x2")?;
+    let dg = e(v.diagnosticar(n1), "diagnosticar")?;
+    exigir(dg.tramos == 1 && dg.bloques >= 4, || format!("los bloques de prueba no son contiguos ({} tramos)", dg.tramos))?;
+    let p = dg.primer_bloque;
+    // El diario: superbloque y área rápida.
+    let jsb = e(v.bloque_fisico(8, 0), "bloque del superbloque del diario")?.ok_or_else(|| Falla::texto("el diario no tiene bloque 0"))? as usize;
+    let largo = be32(&base, jsb * tb + 0x10) as u64;
+    let nfc = be32(&base, jsb * tb + 0x54) as u64;
+    exigir(nfc >= 2, || format!("el diario de EXT4F.IMG no trae área rápida ({} bloques)", nfc))?;
+    let mut area: Vec<usize> = Vec::new();
+    for k in 0..nfc - 1 {
+        let f = e(v.bloque_fisico(8, largo - nfc + 1 + k), "bloque del área rápida")?.ok_or_else(|| Falla::texto("el área rápida no está mapeada"))?;
+        area.push(f as usize);
+    }
+    let tid = be32(&base, jsb * tb + 0x18) + 1;
+    drop(v);
+
+    let util = |r: &[u8]| r[..128 + l16(r, 0x80) as usize].to_vec();
+    let mut nuevo_a = raw_a.clone();
+    poner32(&mut nuevo_a, 0x04, 10);
+    poner16(&mut nuevo_a, 0x1A, 2);
+    poner32(&mut nuevo_a, 0x1C, 2);
+    poner32(&mut nuevo_a, 0x10, T_RAPIDO);
+    let mut nuevo_b = raw_b.clone();
+    poner32(&mut nuevo_b, 0x04, 1000);
+    poner32(&mut nuevo_b, 0x1C, 2);
+    poner32(&mut nuevo_b, 0x10, T_RAPIDO);
+    let mut nuevo_c = raw_c.clone();
+    poner16(&mut nuevo_c, 0x1A, 0);
+    poner32(&mut nuevo_c, 0x14, T_RAPIDO);
+    let mut archivo = raw_a.clone();
+    poner32(&mut archivo, 0x04, 2000);
+    poner16(&mut archivo, 0x1A, 1);
+    poner32(&mut archivo, 0x1C, 4);
+    poner32(&mut archivo, 0x10, T_RAPIDO);
+    poner32(&mut archivo, 0x64, 0x1234);
+    let mut carpeta = raw_dir.clone();
+    poner32(&mut carpeta, 0x64, 0x5678);
+    let enlaces_raiz = l16(&raw_raiz, 0x1A) + 1;
+    let mut nueva_raiz = raw_raiz.clone();
+    poner16(&mut nueva_raiz, 0x1A, enlaces_raiz);
+    poner32(&mut nueva_raiz, 0x10, T_RAPIDO);
+
+    let (n1, n2) = (n1 as u32, n2 as u32);
+    let etiquetas = vec![
+        t_agregar(a as u32, 0, 1, p + 2),
+        t_nodo(a as u32, &util(&nuevo_a)),
+        t_borrar(b as u32, 1, 100),
+        t_nodo(b as u32, &util(&nuevo_b)),
+        t_nodo(n1, &util(&archivo)),
+        t_agregar(n1, 0, 2, p),
+        t_nombre(3, raiz as u32, n1, "nuevo.txt"),
+        t_nodo(n2, &util(&carpeta)),
+        t_agregar(n2, 0, 1, p + 3),
+        t_nombre(3, raiz as u32, n2, "nd"),
+        t_nombre(4, raiz as u32, a as u32, "enlace-a.txt"),
+        t_nombre(5, raiz as u32, c as u32, "c.txt"),
+        t_nodo(c as u32, &util(&nuevo_c)),
+        t_nodo(raiz as u32, &util(&nueva_raiz)),
+    ];
+    let mut flujo = flujo_rapido(&etiquetas, if malo == 2 { tid + 5 } else { tid });
+    if malo == 1 {
+        let k = flujo.len() / 2;
+        flujo[k] ^= 0x40;
+    }
+    if malo == 3 {
+        let n = flujo.len() - 12;
+        flujo.truncate(n);
+    }
+    exigir(flujo.len() <= area.len() * tb, || format!("el commit rápido mide {} bytes y el área {}", flujo.len(), area.len() * tb))?;
+    let datos_nuevo = patron(2000, 5);
+    let mut imagen = base;
+    imagen[p as usize * tb..p as usize * tb + 2000].copy_from_slice(&datos_nuevo);
+    imagen[(p as usize + 2) * tb..(p as usize + 2) * tb + 10].copy_from_slice(b"reubicado\n");
+    for (k, trozo) in flujo.chunks(tb).enumerate() {
+        imagen[area[k] * tb..area[k] * tb + trozo.len()].copy_from_slice(trozo);
+    }
+    // El diario declara que trae commits rápidos.
+    let inc = be32(&imagen, jsb * tb + 0x28) | 0x20;
+    imagen[jsb * tb + 0x28..jsb * tb + 0x2C].copy_from_slice(&inc.to_be_bytes());
+    Ok(PlanRapido { imagen, a, b, nuevo: n1, nd: n2, enlaces_raiz, datos_nuevo, area0: area[0] })
+}
+
+/// Comprueba lo que el commit rápido dejó.
+fn rapido_aplicado(v: &mut Vol, plan: &PlanRapido, detalle: &mut Vec<String>) -> Result<(), Falla> {
+    let raiz = v.raiz();
+    let n = ruta(v, "/nuevo.txt")?;
+    exigir(n == plan.nuevo as u64, || format!("nuevo.txt es el nodo {} y se esperaba {}", n, plan.nuevo))?;
+    exigir(leer_todo(v, n)? == plan.datos_nuevo, || String::from("nuevo.txt no tiene sus 2000 bytes"))?;
+    let at = e(v.atributos(plan.nuevo as Nodo), "atributos de nuevo.txt")?;
+    exigir(at.enlaces == 1 && at.tipo == TipoNodo::Archivo, || String::from("nuevo.txt no es un archivo con un enlace"))?;
+    let a = ruta(v, "/a.txt")?;
+    exigir(a == plan.a, || String::from("a.txt cambió de nodo"))?;
+    exigir(leer_todo(v, a)? == b"reubicado\n", || String::from("a.txt no quedó en su bloque nuevo con 10 bytes"))?;
+    let at = e(v.atributos(a), "atributos de a.txt")?;
+    exigir(at.enlaces == 2, || format!("a.txt tiene {} enlaces", at.enlaces))?;
+    exigir(ruta(v, "/enlace-a.txt")? == a, || String::from("enlace-a.txt no es el mismo nodo que a.txt"))?;
+    let b = ruta(v, "/b.txt")?;
+    exigir(b == plan.b, || String::from("b.txt cambió de nodo"))?;
+    exigir(leer_todo(v, b)? == vec![b'b'; 1000], || String::from("b.txt no quedó con 1000 bytes"))?;
+    espera(v.buscar(raiz, b"c.txt").map(|_| ()), ErrorArchivos::NoExiste, "c.txt desenlazado")?;
+    let nd = ruta(v, "/nd")?;
+    exigir(nd == plan.nd as u64, || String::from("nd no es el nodo esperado"))?;
+    exigir(e(v.atributos(nd), "atributos de nd")?.tipo == TipoNodo::Directorio, || String::from("nd no es un directorio"))?;
+    exigir(e(v.buscar(nd, b".."), "buscar ..")? == raiz, || String::from("el «..» de nd no es la raíz"))?;
+    exigir(nombres_ordenados(v, nd, 1)?.is_empty(), || String::from("nd no está vacío"))?;
+    let ar = e(v.atributos(raiz), "atributos de la raíz")?;
+    exigir(ar.enlaces == plan.enlaces_raiz as u32, || format!("la raíz tiene {} enlaces y se esperaban {}", ar.enlaces, plan.enlaces_raiz))?;
+    sana(v, "con el commit rápido aplicado", detalle)?;
+    Ok(())
+}
+
+/// Comprueba que no se aplicó nada del commit rápido.
+fn rapido_ignorado(v: &mut Vol, detalle: &mut Vec<String>) -> Result<(), Falla> {
+    let raiz = v.raiz();
+    espera(v.buscar(raiz, b"nuevo.txt").map(|_| ()), ErrorArchivos::NoExiste, "nuevo.txt no debía existir")?;
+    espera(v.buscar(raiz, b"nd").map(|_| ()), ErrorArchivos::NoExiste, "nd no debía existir")?;
+    ruta(v, "/c.txt")?;
+    let a = ruta(v, "/a.txt")?;
+    exigir(leer_todo(v, a)? == b"contenido del diario\n", || String::from("a.txt no tiene lo que dejó la transacción normal del diario"))?;
+    let b = ruta(v, "/b.txt")?;
+    exigir(leer_todo(v, b)?.len() == 3000, || String::from("b.txt cambió"))?;
+    sana(v, "sin el commit rápido", detalle)?;
+    Ok(())
+}
+
+fn commit_rapido(informe: &mut Informe, inicio: &Inicio) {
+    informe.seccion("ext4: commit rápido pendiente (EXT4F.IMG con un commit rápido armado por la prueba)");
+    let mut plan: Option<PlanRapido> = None;
+
+    informe.probar_con("commit rápido: montaje de solo lectura lo aplica en memoria sin escribir", |detalle| {
+        let p = armar_rapido(inicio, 0)?;
+        let antes = huella(&p.imagen);
+        let mut v = montar(p.imagen.clone(), OpcionesMontaje::SOLO_LECTURA)?;
+        for av in v.avisos() {
+            detalle.push(format!("aviso: {}", av));
+        }
+        exigir(v.avisos().iter().any(|x| x.contains("commits rápidos")), || String::from("no avisó del commit rápido"))?;
+        rapido_aplicado(&mut v, &p, detalle)?;
+        exigir(v.aparato().bloques_escritos == 0, || format!("se escribieron {} bloques", v.aparato().bloques_escritos))?;
+        let bytes = desmontar(v)?;
+        exigir(huella(&bytes) == antes, || String::from("el disco cambió en un montaje de solo lectura"))?;
+        plan = Some(p);
+        Ok(dice(
+            "dos archivos nuevos y un directorio, un mapa cambiado, uno recortado, un enlace duro y un nombre quitado",
+            "se ve todo aplicado y el disco queda idéntico",
+        ))
+    });
+
+    informe.probar_con("commit rápido: montaje con escritura lo reproduce, lo invalida y todo persiste", |detalle| {
+        let p = plan.as_ref().ok_or_else(|| Falla::texto("no hay plan de commit rápido"))?;
+        let mut v = montar(p.imagen.clone(), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        reloj(&mut v, 451);
+        for av in v.avisos() {
+            detalle.push(format!("aviso: {}", av));
+        }
+        exigir(v.avisos().iter().any(|x| x.contains("commits rápidos")), || String::from("no avisó del commit rápido"))?;
+        rapido_aplicado(&mut v, p, detalle)?;
+        let raiz = v.raiz();
+        con_contenido(&mut v, raiz, "despues.bin", &patron(5000, 9))?;
+        e(v.vaciar(), "vaciar")?;
+        let bytes = desmontar(v)?;
+        let area_ceros = bytes[p.area0 * 1024..p.area0 * 1024 + 1024].iter().all(|&x| x == 0);
+        exigir(area_ceros, || String::from("el área rápida no quedó invalidada"))?;
+        let mut r = montar(bytes.clone(), OpcionesMontaje::SOLO_LECTURA)?;
+        exigir(!r.avisos().iter().any(|x| x.contains("pendientes")), || format!("quedó algo pendiente: {:?}", r.avisos()))?;
+        rapido_aplicado(&mut r, p, detalle)?;
+        let n = ruta(&mut r, "/despues.bin")?;
+        exigir(leer_todo(&mut r, n)? == patron(5000, 9), || String::from("el archivo de después no persistió"))?;
+        Ok(dice("reproducir, escribir más, desmontar y volver a montar", "queda aplicado, invalidado y consistente"))
+    });
+
+    informe.probar_con("commit rápido: sin su cola, con la suma mal o con otra secuencia no se aplica nada", |detalle| {
+        for (malo, que) in [(1u8, "la suma mal"), (2, "otra secuencia"), (3, "sin cola")] {
+            let p = armar_rapido(inicio, malo)?;
+            for modo in [OpcionesMontaje::SOLO_LECTURA, OpcionesMontaje::LECTURA_ESCRITURA] {
+                let mut v = montar(p.imagen.clone(), modo)?;
+                rapido_ignorado(&mut v, detalle).map_err(|f| Falla::texto(format!("{}: {}", que, f)))?;
+                exigir(!v.avisos().iter().any(|x| x.contains("commits rápidos")), || format!("{}: avisó de un commit rápido", que))?;
+            }
+        }
+        Ok(dice("tres commits rápidos dañados, en los dos modos de montaje", "ninguno se aplica y el volumen queda consistente"))
+    });
+
+    informe.probar_con("commit rápido: un corte de luz en cualquier escritura del montaje no lo pierde", |detalle| {
+        let p = plan.as_ref().ok_or_else(|| Falla::texto("no hay plan de commit rápido"))?;
+        let total = {
+            let datos = Rc::new(RefCell::new(disco_de(p.imagen.clone())?));
+            let quedan = Rc::new(Cell::new(u64::MAX / 2));
+            let v = ext4::montar(Corte { datos: datos.clone(), quedan: quedan.clone() }, OpcionesMontaje::LECTURA_ESCRITURA)
+                .map_err(|er| Falla::texto(format!("montar: {}", er)))?;
+            let (_, r) = v.desmontar();
+            r.map_err(|er| Falla::texto(format!("desmontar: {}", er)))?;
+            u64::MAX / 2 - quedan.get()
+        };
+        detalle.push(format!("montar y desmontar hacen {} escrituras", total));
+        exigir(total > 10, || format!("solo {} escrituras", total))?;
+        let mut probados = 0u32;
+        let mut cortados = 0u32;
+        for k in 0..=total + 2 {
+            let datos = Rc::new(RefCell::new(disco_de(p.imagen.clone())?));
+            let quedan = Rc::new(Cell::new(k));
+            let r = ext4::montar(Corte { datos: datos.clone(), quedan: quedan.clone() }, OpcionesMontaje::LECTURA_ESCRITURA);
+            let completo = match r {
+                Ok(v) => {
+                    let (_, r) = v.desmontar();
+                    r.is_ok()
+                }
+                Err(_) => false,
+            };
+            if !completo {
+                cortados += 1;
+            }
+            let bytes = datos.borrow().datos().to_vec();
+            // El próximo arranque: todo el commit rápido tiene que estar.
+            let mut v = montar(bytes, OpcionesMontaje::LECTURA_ESCRITURA).map_err(|f| Falla::texto(format!("corte en {}: {}", k, f)))?;
+            rapido_aplicado(&mut v, p, &mut Vec::new()).map_err(|f| Falla::texto(format!("corte en {}: {}", k, f)))?;
+            probados += 1;
+        }
+        Ok(dice(
+            format!("{} cortes entre 0 y {} escrituras del montaje", probados, total),
+            format!("el commit rápido quedó aplicado entero en todos ({} interrumpieron el montaje)", cortados),
+        ))
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Diario en otro aparato
+// ---------------------------------------------------------------------------
+
+/// Un disco en memoria que se puede mirar desde afuera después de desmontar.
+struct Compartido {
+    datos: Rc<RefCell<Disco>>,
+}
+
+impl AparatoBloques for Compartido {
+    fn tamano_bloque(&self) -> usize {
+        self.datos.borrow().tamano_bloque()
+    }
+    fn cantidad_bloques(&self) -> u64 {
+        self.datos.borrow().cantidad_bloques()
+    }
+    fn leer(&mut self, bloque: u64, destino: &mut [u8]) -> Result<(), ErrorBloques> {
+        self.datos.borrow_mut().leer(bloque, destino)
+    }
+    fn escribir(&mut self, bloque: u64, origen: &[u8]) -> Result<(), ErrorBloques> {
+        self.datos.borrow_mut().escribir(bloque, origen)
+    }
+    fn vaciar(&mut self) -> Result<(), ErrorBloques> {
+        Ok(())
+    }
+}
+
+fn compartido(bytes: Vec<u8>) -> Result<Rc<RefCell<Disco>>, Falla> {
+    Ok(Rc::new(RefCell::new(disco_de(bytes)?)))
+}
+
+type VolX = ext4::Volumen<Disco>;
+
+fn montar_con_diario(volumen: Vec<u8>, diario: &Rc<RefCell<Disco>>, opciones: OpcionesMontaje) -> Result<VolX, Falla> {
+    let disco = disco_de(volumen)?;
+    ext4::montar_con_diario(disco, Compartido { datos: diario.clone() }, opciones).map_err(|er| Falla::texto(format!("montar con diario: {}", er)))
+}
+
+fn diario_externo(informe: &mut Informe, inicio: &Inicio) {
+    informe.seccion("ext4: diario en otro aparato (EXT4X.IMG con su aparato de diario DIARIO.IMG)");
+    const ORIGINAL: &[u8] = b"contenido original\n";
+    const DEL_DIARIO: &[u8] = b"contenido del diario\n";
+
+    informe.probar_con("diario externo: sin el aparato del diario se monta de solo lectura con el motivo", |detalle| {
+        let volumen = cargar(inicio, "ext4x.img")?;
+        let antes = huella(&volumen);
+        for modo in [OpcionesMontaje::SOLO_LECTURA, OpcionesMontaje::LECTURA_ESCRITURA] {
+            let mut v = montar(volumen.clone(), modo)?;
+            let motivo = v.motivo_solo_lectura().map(String::from).unwrap_or_default();
+            detalle.push(format!("motivo: {}", motivo));
+            if !modo.solo_lectura {
+                exigir(motivo.contains("otro aparato"), || format!("el motivo de solo lectura no explica el diario: {:?}", motivo))?;
+            }
+            exigir(e(v.info_volumen(), "info")?.solo_lectura, || String::from("debía quedar de solo lectura"))?;
+            let a = ruta(&mut v, "/a.txt")?;
+            exigir(leer_todo(&mut v, a)? == ORIGINAL, || String::from("sin el diario no debía verse la transacción pendiente"))?;
+            let raiz = v.raiz();
+            espera(
+                v.crear(raiz, b"no", &NodoNuevo::archivo(Permisos(0o644), 0, 0)).map(|_| ()),
+                ErrorArchivos::SoloLectura,
+                "crear sin el aparato del diario",
+            )?;
+            let bytes = desmontar(v)?;
+            exigir(huella(&bytes) == antes, || String::from("el disco cambió"))?;
+        }
+        Ok(dice("pedir solo lectura y lectura y escritura sin entregar el diario", "solo lectura con el motivo y el disco intacto"))
+    });
+
+    informe.probar_con("diario externo: con el aparato de solo lectura reproduce en memoria", |detalle| {
+        let volumen = cargar(inicio, "ext4x.img")?;
+        let diario = compartido(cargar(inicio, "diario.img")?)?;
+        let antes_v = huella(&volumen);
+        let antes_d = huella(diario.borrow().datos());
+        let mut v = montar_con_diario(volumen, &diario, OpcionesMontaje::SOLO_LECTURA)?;
+        for av in v.avisos() {
+            detalle.push(format!("aviso: {}", av));
+        }
+        exigir(v.avisos().iter().any(|x| x.contains("diario")), || String::from("no avisó del diario"))?;
+        let a = ruta(&mut v, "/a.txt")?;
+        exigir(leer_todo(&mut v, a)? == DEL_DIARIO, || String::from("a.txt no tiene lo que trae el diario externo"))?;
+        let o = ruta(&mut v, "/otro.txt")?;
+        exigir(leer_todo(&mut v, o)? == b"otro archivo\n", || String::from("otro.txt cambió"))?;
+        sana(&mut v, "con el diario externo en memoria", detalle)?;
+        exigir(v.aparato().bloques_escritos == 0, || String::from("se escribió en el volumen"))?;
+        let bytes = desmontar(v)?;
+        exigir(huella(&bytes) == antes_v, || String::from("el volumen cambió en un montaje de solo lectura"))?;
+        exigir(huella(diario.borrow().datos()) == antes_d, || String::from("el aparato del diario cambió en un montaje de solo lectura"))?;
+        Ok(dice("reproducir una transacción del aparato del diario solo en memoria", "ninguno de los dos aparatos cambia"))
+    });
+
+    informe.probar_con("diario externo: con escritura reproduce, escribe por el otro aparato y deja todo limpio", |detalle| {
+        let volumen = cargar(inicio, "ext4x.img")?;
+        let diario = compartido(cargar(inicio, "diario.img")?)?;
+        let antes_d = huella(diario.borrow().datos());
+        let mut v = montar_con_diario(volumen, &diario, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        reloj(&mut v, 460);
+        exigir(v.avisos().iter().any(|x| x.contains("reprodujeron")), || format!("no avisó que reprodujo: {:?}", v.avisos()))?;
+        exigir(v.tiene_diario(), || String::from("el volumen no usa su diario"))?;
+        let a = ruta(&mut v, "/a.txt")?;
+        exigir(leer_todo(&mut v, a)? == DEL_DIARIO, || String::from("a.txt no tiene lo que trae el diario"))?;
+        sana(&mut v, "después de reproducir", detalle)?;
+        let raiz = v.raiz();
+        let datos = patron(150_000, 31);
+        con_contenido(&mut v, raiz, "por-el-diario-externo.bin", &datos)?;
+        nuevo_dir(&mut v, raiz, "carpeta")?;
+        e(v.vaciar(), "vaciar")?;
+        exigir(v.transacciones_confirmadas() > 0, || String::from("no confirmó ninguna transacción"))?;
+        let (disco, extra, r) = v.desmontar_con_diario();
+        r.map_err(|er| Falla::texto(format!("desmontar: {}", er)))?;
+        exigir(extra.is_some(), || String::from("desmontar no devolvió el aparato del diario"))?;
+        exigir(huella(diario.borrow().datos()) != antes_d, || String::from("el aparato del diario no recibió ninguna transacción"))?;
+        let bytes = disco.en_datos();
+        // Volver a montar con el diario: limpio y con todo.
+        let mut r = montar_con_diario(bytes.clone(), &diario, OpcionesMontaje::SOLO_LECTURA)?;
+        exigir(!r.avisos().iter().any(|x| x.contains("pendientes") || x.contains("reprodujeron")), || format!("el diario seguía pendiente: {:?}", r.avisos()))?;
+        let n = ruta(&mut r, "/por-el-diario-externo.bin")?;
+        exigir(leer_todo(&mut r, n)? == datos, || String::from("el archivo nuevo no persistió"))?;
+        sana(&mut r, "después de volver a montar con el diario", detalle)?;
+        drop(r);
+        // Sin el diario, un volumen limpio se sigue montando de solo lectura con el motivo.
+        let mut s = montar(bytes, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        exigir(s.motivo_solo_lectura().is_some_and(|m| m.contains("otro aparato")), || String::from("sin diario no explicó el motivo"))?;
+        let n = ruta(&mut s, "/por-el-diario-externo.bin")?;
+        exigir(leer_todo(&mut s, n)? == datos, || String::from("sin el diario no se lee lo escrito"))?;
+        sana(&mut s, "sin el diario, de solo lectura", detalle)?;
+        Ok(dice("reproducir, escribir 150000 bytes y un directorio, desmontar y volver a montar con y sin el diario", "queda limpio y todo persiste"))
+    });
+
+    informe.probar_con("diario externo: un aparato que no es el diario del volumen se rechaza", |_detalle| {
+        let volumen = cargar(inicio, "ext4x.img")?;
+        let bueno = cargar(inicio, "diario.img")?;
+        let casos: Vec<(&str, Vec<u8>)> = {
+            let mut otro_uuid = bueno.clone();
+            otro_uuid[1024 + 0x68] ^= 0xFF;
+            let mut sin_usuario = bueno.clone();
+            for x in &mut sin_usuario[2 * 1024 + 0x100..2 * 1024 + 0x110] {
+                *x = 0x11;
+            }
+            vec![
+                ("otro UUID de diario", otro_uuid),
+                ("el volumen no figura entre los usuarios", sin_usuario),
+                ("un volumen ext4 común en vez del diario", cargar(inicio, "ext4.img")?),
+                ("un aparato en ceros", vec![0u8; bueno.len()]),
+            ]
+        };
+        for (que, bytes) in casos {
+            let diario = compartido(bytes)?;
+            for modo in [OpcionesMontaje::SOLO_LECTURA, OpcionesMontaje::LECTURA_ESCRITURA] {
+                let disco = disco_de(volumen.clone())?;
+                let r = ext4::montar_con_diario(disco, Compartido { datos: diario.clone() }, modo);
+                exigir(r.is_err(), || format!("{}: se montó con un diario que no es el del volumen", que))?;
+            }
+        }
+        // El aparato del diario no es un sistema de archivos.
+        let r = ext4::montar(disco_de(bueno)?, OpcionesMontaje::SOLO_LECTURA);
+        exigir(matches!(r, Err(ErrorArchivos::NoSoportado)), || String::from("montar el aparato del diario como volumen no dio NoSoportado"))?;
+        Ok(dice("cuatro aparatos que no son el diario y el diario montado como volumen", "todos se rechazan sin escribir"))
+    });
 }

@@ -42,6 +42,7 @@ mod atributos;
 mod crc;
 mod diario;
 mod directorio;
+mod enlinea;
 mod extents;
 mod formato;
 mod hash;
@@ -52,15 +53,16 @@ mod mapa;
 mod montaje;
 mod nodos;
 mod operaciones;
+mod rapido;
 mod volumen;
 
 pub use atributos::{separar_nombre, Atributo};
 pub use comprobar::Comprobacion;
-pub use montaje::{montar, reconocer};
+pub use montaje::{montar, montar_con_diario, reconocer};
 pub use volumen::Volumen;
 
 use comun::archivos::{
-    Atributos, Cambios, Capacidades, Desenlace, EntradaDirectorio, ErrorArchivos, Etiqueta, InfoVolumen,
+    Atributos, Cambios, Capacidades, Credencial, Desenlace, EntradaDirectorio, ErrorArchivos, Etiqueta, InfoVolumen,
     LecturaDirectorio, Nodo, NodoNuevo, SistemaArchivos, Tiempo,
 };
 use comun::bloques::AparatoBloques;
@@ -128,6 +130,35 @@ impl<B: AparatoBloques> Volumen<B> {
         let n = self.numero_de(nodo)?;
         self.nodo_vivo(n)?;
         self.ubicacion_de_inodo(n)
+    }
+
+    /// El bloque del volumen donde está el bloque lógico `lb` del nodo `nodo`
+    /// (cualquier nodo de la tabla, también los reservados como el del diario);
+    /// `None` si no tiene mapa o ese bloque no está asignado.
+    pub fn bloque_fisico(&mut self, nodo: u64, lb: u64) -> Result<Option<u64>, ErrorArchivos> {
+        let n = self.numero_de(nodo)?;
+        let ino = self.leer_inodo_crudo(n)?;
+        if !self.tiene_mapa(&ino) {
+            return Ok(None);
+        }
+        Ok(match self.mapear(&ino, lb, 1)? {
+            extents::Mapeo::Mapeado { fisico, .. } => Some(fisico),
+            extents::Mapeo::Hueco { .. } => None,
+        })
+    }
+
+    /// Quién pide las operaciones que siguen. Decide si pueden usar los bloques
+    /// reservados del volumen (`r_blocks_count`): solo la credencial del dueño de
+    /// la máquina, el usuario `s_def_resuid` o un miembro del grupo
+    /// `s_def_resgid`. Sin credencial (`None`, como queda al montar) la reserva
+    /// se respeta. Lo llama quien monta el volumen, igual que `poner_hora`.
+    pub fn poner_credencial(&mut self, credencial: Option<Credencial>) {
+        self.credencial = credencial;
+    }
+
+    /// Los bloques reservados al dueño de la máquina y al usuario o grupo reservado.
+    pub fn bloques_reservados(&self) -> u64 {
+        self.reservados_sb()
     }
 
     /// El aparato de bloques que hay debajo (para pruebas y diagnóstico).
@@ -205,7 +236,11 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
             tamano_bloque: self.tb as u32,
             bloques_totales: self.g.bloques,
             bloques_libres: self.libres_bloques,
-            bloques_disponibles: self.libres_bloques.saturating_sub(reservados),
+            bloques_disponibles: if self.puede_usar_reservados() {
+                self.libres_bloques
+            } else {
+                self.libres_bloques.saturating_sub(reservados)
+            },
             nodos_totales: self.g.inodos as u64,
             nodos_libres: self.libres_inodos,
             nombre_maximo: MAX_NOMBRE_EXT4 as u32,

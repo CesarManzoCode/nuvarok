@@ -12,8 +12,8 @@
 #                             cargador dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
-#   \NUVAROK\PROGRAMAS\EXT*.IMG imágenes ext4, ext3 y ext4 con diario pendiente
-#                             de prueba, que inicio monta sobre un disco en memoria
+#   \NUVAROK\PROGRAMAS\EXT*.IMG y DIARIO.IMG imágenes ext2/ext3/ext4 de prueba,
+#                             que inicio monta sobre un disco en memoria
 #
 # Solo usa herramientas del sistema anfitrión: cargo, sfdisk, mtools y e2fsprogs.
 set -euo pipefail
@@ -109,6 +109,14 @@ echo "== imágenes ext2/ext3/ext4 de prueba"
 #              archivo con huecos que llega al triple indirecto.
 #   EXT4J.IMG  ext4 con un diario con tres transacciones pendientes (una con
 #              un bloque que otra revoca), hechas con debugfs.
+#   EXT4L.IMG  ext4 con datos en línea (nodos de 256 bytes): archivos de 5 y de
+#              100 bytes dentro del nodo, uno de 500 que ya va a bloques,
+#              directorios en línea (de tres y de ocho entradas) y uno de 40
+#              entradas en bloques.
+#   EXT4F.IMG  ext4 con fast_commit y una transacción normal pendiente en el
+#              diario; la prueba escribe en el área rápida un commit rápido.
+#   EXT4X.IMG  ext4 cuyo diario está en otro aparato (DIARIO.IMG), con una
+#              transacción pendiente en él.
 ext_dir="target/ext4-prueba"
 rm -rf "$ext_dir"
 mkdir -p "$ext_dir/c4/docs" "$ext_dir/c4/sub/vacio" "$ext_dir/c3/sub" "$ext_dir/cj"
@@ -136,6 +144,8 @@ mke2fs -q -t ext4 -b 1024 -g 2048 -L NUVAROK -E root_owner=0:0 -d "$c4" "$ext_di
 debugfs -w -f - "$ext_dir/ext4.img" > /dev/null <<EA
 ea_set /leeme.txt user.nuvarok valor-corto
 ea_set -f $ext_dir/valor-grande.bin /lineas.txt user.grande
+ssv def_resuid 3000
+ssv def_resgid 4000
 EA
 # Convierte los directorios grandes a índice por hash (htree) y comprueba el volumen.
 e2fsck -fyD "$ext_dir/ext4.img" > /dev/null || true
@@ -175,6 +185,64 @@ journal_close
 EJ
 echo "   EXT4J: leeme.txt en el bloque $bloque_a, otro.txt en el $bloque_b"
 
+# EXT4L.IMG: datos en línea.
+cl="$ext_dir/cl"
+mkdir -p "$cl/sub" "$cl/mediano" "$cl/lleno"
+printf 'tiny\n' > "$cl/tiny.txt"
+head -c 100 /dev/zero | tr '\0' 'c' > "$cl/cien.txt"
+head -c 500 /dev/zero | tr '\0' 'q' > "$cl/quinientos.txt"
+for i in 1 2 3; do echo "$i" > "$cl/sub/f$i"; done
+for i in 1 2 3 4 5 6 7 8; do echo "$i" > "$cl/mediano/f$i"; done
+for i in $(seq 1 40); do echo "$i" > "$cl/lleno/archivo-numero-$i"; done
+mke2fs -q -t ext4 -b 1024 -I 256 -O inline_data -L NUVAROKL -E root_owner=0:0 -d "$cl" "$ext_dir/ext4l.img" 4M
+e2fsck -fn "$ext_dir/ext4l.img" > /dev/null
+
+# EXT4F.IMG: fast_commit, con una transacción normal pendiente (hecha con
+# debugfs) para que el diario no esté vacío; el commit rápido lo arma la prueba.
+cf="$ext_dir/cf"
+mkdir -p "$cf/dir"
+printf 'contenido original\n' > "$cf/a.txt"
+head -c 3000 /dev/zero | tr '\0' 'b' > "$cf/b.txt"
+printf 'archivo que se va a desenlazar\n' > "$cf/c.txt"
+mke2fs -q -t ext4 -b 1024 -O fast_commit,^orphan_file -J size=1 -L NUVAROKF -E root_owner=0:0 -d "$cf" "$ext_dir/ext4f.img" 4M
+bloque_f=$(debugfs -R "bmap /a.txt 0" "$ext_dir/ext4f.img" 2> /dev/null)
+printf 'contenido del diario\n' | dd of="$ext_dir/txf.bin" bs=1024 count=1 conv=sync status=none
+debugfs -w -f - "$ext_dir/ext4f.img" > /dev/null <<EF
+journal_open
+journal_write -b $bloque_f $ext_dir/txf.bin
+journal_close
+EF
+
+# EXT4X.IMG y DIARIO.IMG: el diario en otro aparato. mke2fs no acepta un
+# archivo como aparato de diario, así que el volumen se arma sin diario y se
+# le enlaza el aparato a mano (UUID del diario en el superbloque, UUID del
+# volumen entre los usuarios del diario).
+cx="$ext_dir/cx"
+mkdir -p "$cx"
+printf 'contenido original\n' > "$cx/a.txt"
+printf 'otro archivo\n' > "$cx/otro.txt"
+mke2fs -q -t ext4 -b 1024 -O journal_dev -L DIARIO "$ext_dir/diario.img" 2M
+mke2fs -q -t ext4 -b 1024 -O ^has_journal -L NUVAROKX -E root_owner=0:0 -d "$cx" "$ext_dir/ext4x.img" 4M
+uuid_diario=$(dumpe2fs -h "$ext_dir/diario.img" 2> /dev/null | awk '/Filesystem UUID/ {print $3}')
+uuid_vol=$(dumpe2fs -h "$ext_dir/ext4x.img" 2> /dev/null | awk '/Filesystem UUID/ {print $3}')
+debugfs -w -f - "$ext_dir/ext4x.img" > /dev/null <<EX
+feature has_journal
+ssv journal_uuid $uuid_diario
+ssv journal_inum 0
+ssv journal_dev 0
+EX
+# El superbloque del diario está en el bloque 2 (1 KiB): usuarios = 1 y su UUID.
+printf '\000\000\000\001' | dd of="$ext_dir/diario.img" bs=1 seek=$((2 * 1024 + 0x40)) conv=notrunc status=none
+printf "$(echo "$uuid_vol" | tr -d - | sed 's/../\\x&/g')" | dd of="$ext_dir/diario.img" bs=1 seek=$((2 * 1024 + 0x100)) conv=notrunc status=none
+bloque_x=$(debugfs -R "bmap /a.txt 0" "$ext_dir/ext4x.img" 2> /dev/null)
+printf 'contenido del diario\n' | dd of="$ext_dir/txx.bin" bs=1024 count=1 conv=sync status=none
+debugfs -w -f - "$ext_dir/ext4x.img" > /dev/null <<EX
+journal_open -f $ext_dir/diario.img
+journal_write -b $bloque_x $ext_dir/txx.bin
+journal_close
+EX
+echo "   EXT4F: a.txt en el bloque $bloque_f; EXT4X: a.txt en el bloque $bloque_x"
+
 echo "== imagen"
 mkdir -p imagen
 img="imagen/nuvarok.img"
@@ -196,7 +264,7 @@ mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
 for f in fat12 fat16 fat32; do
     mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
 done
-for f in ext4 ext3 ext4j; do
+for f in ext4 ext3 ext4j ext4l ext4f ext4x diario; do
     mcopy -i "$part" "$ext_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
 done
 mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF

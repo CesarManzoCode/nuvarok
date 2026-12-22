@@ -65,6 +65,9 @@ pub mod sb {
     pub const INODOS_TOTAL: usize = 0x00;
     pub const BLOQUES_LO: usize = 0x04;
     pub const RESERVADOS_LO: usize = 0x08;
+    /// Usuario y grupo que pueden usar los bloques reservados.
+    pub const RESERVA_USUARIO: usize = 0x50;
+    pub const RESERVA_GRUPO: usize = 0x52;
     pub const LIBRES_LO: usize = 0x0C;
     pub const INODOS_LIBRES: usize = 0x10;
     pub const PRIMER_BLOQUE: usize = 0x14;

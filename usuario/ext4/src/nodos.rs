@@ -395,6 +395,9 @@ impl<B: AparatoBloques> Volumen<B> {
             if ino.es_directorio() {
                 return Err(ErrorArchivos::ArgumentoInvalido);
             }
+            if nuevo <= self.tamano_maximo() && self.truncar_en_linea(ino, nuevo)? {
+                return Ok(());
+            }
             self.expandir_archivo_en_linea(ino)?;
         } else if !self.tiene_mapa(ino) {
             if nuevo == viejo {
@@ -467,7 +470,9 @@ impl<B: AparatoBloques> Volumen<B> {
         ino.poner_cambio(ahora);
         ino.poner_creacion(ahora);
         let con_mapa = matches!(tipo, TipoNodo::Archivo | TipoNodo::Directorio);
-        if con_mapa && self.r.extents {
+        if con_mapa && self.puede_nacer_en_linea(&ino) {
+            self.iniciar_archivo_en_linea(&mut ino)?;
+        } else if con_mapa && self.r.extents {
             ino.poner_banderas(FLAG_EXTENTS);
             self.ext_iniciar_raiz(&mut ino);
         }
