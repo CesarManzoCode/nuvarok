@@ -98,10 +98,12 @@ fn par_en_bucle(p: &Prueba) -> Result<(red::EscuchaTcp, ConexionTcp, ConexionTcp
     Ok((escucha, a, b))
 }
 
-fn esperar_estado(p: &Prueba, id: u32, ms: u64, quiere: u8, que: &str) -> Result<red::protocolo::InfoTcp, Falla> {
+/// Espera a que la conexión `id` llegue al estado `quiere`. `dueno` es la conexión
+/// con el servicio que abrió o aceptó el socket: solo a ella le contesta `ESTADO_TCP`.
+fn esperar_estado(dueno: &Cliente, id: u32, ms: u64, quiere: u8, que: &str) -> Result<red::protocolo::InfoTcp, Falla> {
     let limite = Instante::ahora().mas(Duracion::desde_ms(ms));
     loop {
-        let info = r(p.cliente.estado_tcp(id), "red: ESTADO_TCP")?;
+        let info = r(dueno.estado_tcp(id), "red: ESTADO_TCP")?;
         if info.estado == quiere {
             return Ok(info);
         }
@@ -228,13 +230,35 @@ impl Par {
     }
 }
 
-/// El servicio abre una conexión al par (que hace de servidor): devuelve la
-/// conexión, su corriente y el SYN que se vio.
-fn conectar_al_par(p: &Prueba, par: &Par, puerto: u16, iss_par: u32) -> Result<(ConexionTcp, Corriente, TcpVisto), Falla> {
+/// Lo que deja `conectar_aparte`: la conexión con el servicio que abrió el socket
+/// (su dueño) y la conexión TCP.
+pub(super) type Abierta = Result<(Cliente, ConexionTcp), ErrorRed>;
+
+/// Abre una conexión TCP desde otra conexión con el servicio, en otro hilo
+/// (`CONECTAR_TCP` no vuelve hasta ESTABLECIDA y mientras tanto la prueba hace de
+/// par). El servicio solo le contesta `ESTADO_TCP` y `OPCION_TCP` de un socket a la
+/// conexión que lo abrió (otra recibe `SocketInexistente`), así que el hilo
+/// devuelve también esa conexión: lo que se consulte del socket se pide por ella
+/// (E-126).
+pub(super) fn conectar_aparte(
+    p: &Prueba,
+    nombre: &str,
+    remoto: DirSocket,
+    opciones: u32,
+    plazo: Duracion,
+) -> Result<crate::apoyo::EnSegundoPlano<Abierta>, Falla> {
     let canal = r(p.cliente.conectar_canal(), "red: CONECTAR")?;
-    let hilo = en_segundo_plano("tcp-conectar", move || {
-        Cliente::nuevo(canal).conectar_tcp(DirSocket::v4(IP_PAR, puerto), None, 0, Duracion::desde_s(5))
-    })?;
+    en_segundo_plano(nombre, move || {
+        let dueno = Cliente::nuevo(canal);
+        let conexion = dueno.conectar_tcp(remoto, None, opciones, plazo)?;
+        Ok((dueno, conexion))
+    })
+}
+
+/// El servicio abre una conexión al par (que hace de servidor): devuelve la
+/// conexión, su dueño, su corriente y el SYN que se vio.
+fn conectar_al_par(p: &Prueba, par: &Par, puerto: u16, iss_par: u32) -> Result<(ConexionTcp, Cliente, Corriente, TcpVisto), Falla> {
+    let hilo = conectar_aparte(p, "tcp-conectar", DirSocket::v4(IP_PAR, puerto), 0, Duracion::desde_s(5))?;
     let syn = par.esperar(3000, "el SYN de la conexión", |t| {
         tcp_visto(t).filter(|v| v.puerto_destino == puerto && v.banderas & (bt::SYN | bt::ACK) == bt::SYN)
     })?;
@@ -256,8 +280,8 @@ fn conectar_al_par(p: &Prueba, par: &Par, puerto: u16, iss_par: u32) -> Result<(
             v.puerto_origen == syn.puerto_origen && v.puerto_destino == puerto && v.banderas & (bt::SYN | bt::ACK | bt::RST) == bt::ACK && v.ack == iss_par.wrapping_add(1)
         })
     })?;
-    let conexion = hilo.esperar(3000)?.map_err(|e| falla("red: CONECTAR_TCP al par", e))?;
-    Ok((conexion, corriente, syn))
+    let (dueno, conexion) = hilo.esperar(3000)?.map_err(|e| falla("red: CONECTAR_TCP al par", e))?;
+    Ok((conexion, dueno, corriente, syn))
 }
 
 // --- Bucle local: UDP -------------------------------------------------------------------------------------
@@ -402,7 +426,7 @@ pub fn tcp_bucle(p: &Prueba, detalle: &mut Vec<String>) -> R {
     let del_servidor = hilo.esperar(10_000)?;
     exigir(del_servidor == Ok(TOTAL_ENVIO), || format!("el lado que acepta terminó con {:?}", del_servidor))?;
     // Cierre ordenado: quien cerró primero queda en TIME_WAIT.
-    let info = esperar_estado(p, a.id(), 3000, estado_tcp::ESPERA_TIEMPO, "TIME_WAIT en quien cerró primero")?;
+    let info = esperar_estado(&p.cliente, a.id(), 3000, estado_tcp::ESPERA_TIEMPO, "TIME_WAIT en quien cerró primero")?;
     let ms = ((t1 - t0) / 1_000_000).max(1) as u64;
     let kib_s = (TOTAL_ENVIO + TOTAL_RESPUESTA) * 1000 / ms / 1024;
     detalle.push(format!(
@@ -461,7 +485,7 @@ pub fn tcp_bucle_cierres(p: &Prueba, detalle: &mut Vec<String>) -> R {
     let recibido = leer_hasta_el_fin(&mut a, 3000)?;
     exigir(recibido == b"pong", || format!("a recibió {:?} después de su cierre a medias", recibido))?;
     detalle.push(String::from("cierre a medias: a envió y cerró, b respondió y cerró"));
-    esperar_estado(p, a.id(), 3000, estado_tcp::ESPERA_TIEMPO, "TIME_WAIT en a")?;
+    esperar_estado(&p.cliente, a.id(), 3000, estado_tcp::ESPERA_TIEMPO, "TIME_WAIT en a")?;
     drop(a);
     drop(b);
 
@@ -480,7 +504,7 @@ pub fn tcp_bucle_cierres(p: &Prueba, detalle: &mut Vec<String>) -> R {
         }
     };
     exigir(fin == Err(ErrorRed::ConexionReiniciada), || format!("tras abortar, b terminó con {:?} y no con ConexionReiniciada", fin))?;
-    esperar_estado(p, b.id(), 2000, estado_tcp::CERRADO, "estado cerrado después del RST")?;
+    esperar_estado(&p.cliente, b.id(), 2000, estado_tcp::CERRADO, "estado cerrado después del RST")?;
     detalle.push(format!("abortar: b recibió {} bytes y después el reinicio", leido.len()));
     drop(a);
     drop(b);
@@ -546,7 +570,7 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
     par.vaciar();
 
     // 1. Una conexión: opciones del SYN, datos en los dos sentidos.
-    let (mut c1, mut s1, syn1) = conectar_al_par(p, par, 80, 0x1000_0000)?;
+    let (mut c1, d1, mut s1, syn1) = conectar_al_par(p, par, 80, 0x1000_0000)?;
     exigir(syn1.no_fragmentar && syn1.eth_destino == MAC_PAR && syn1.ip_origen == IP_OFRECIDA && syn1.ip_destino == IP_PAR, || {
         "el SYN no sale de la dirección propia al par con «no fragmentar»".into()
     })?;
@@ -555,7 +579,7 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
         format!("al SYN le faltan opciones: escala {:?}, SACK {}, marca {:?}", syn1.opciones.escala, syn1.opciones.sack_permitido, syn1.opciones.marca)
     })?;
     exigir(syn1.puerto_origen >= 49152, || format!("el puerto de origen {} no es efímero", syn1.puerto_origen))?;
-    let info = r(p.cliente.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
+    let info = r(d1.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
     exigir(info.estado == estado_tcp::ESTABLECIDA && info.mss == 1460, || format!("estado {} y MSS {}", info.estado, info.mss))?;
     detalle.push(format!(
         "SYN: MSS 1460, escala {:?}, SACK, marca de tiempo; puerto {} y número de secuencia {:#010x}",
@@ -604,7 +628,7 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
         tcp_visto(t).filter(|v| v.puerto_origen == s1.puerto_servicio && v.seq == grande.seq && v.carga.len() < 1460)
     })?;
     exigir(menor.total <= 1000 && menor.no_fragmentar, || format!("después del aviso de MTU 1000 el segmento mide {} bytes", menor.total))?;
-    let info = r(p.cliente.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
+    let info = r(d1.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
     exigir(info.mss <= 960, || format!("el MSS de la conexión sigue en {}", info.mss))?;
     detalle.push(format!("ICMP «fragmentación necesaria» con MTU 1000: el segmento pasó de 1500 a {} bytes y el MSS a {}", menor.total, info.mss));
     // Un aviso que cita algo que no está en vuelo se ignora.
@@ -616,7 +640,7 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
     s1.ack_par = s1.ack_par.wrapping_add(4000);
     s1.enviar(par, bt::ACK, &[])?;
     hilo::dormir(Duracion::desde_ms(100));
-    let info = r(p.cliente.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
+    let info = r(d1.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
     exigir(info.mss > 500, || format!("un aviso falso bajó el MSS a {}", info.mss))?;
 
     // 4. RST: fuera de la ventana no hace nada, dentro pero inexacto pide un ACK de desafío, exacto reinicia.
@@ -630,7 +654,7 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
     dentro.seq = s1.seq_par.wrapping_add(1000);
     par.enviar(&trama_tcp(IP_PAR, IP_OFRECIDA, &dentro))?;
     s1.esperar_ack(par, s1.seq_par, "el ACK de desafío a un RST dentro de la ventana")?;
-    let info = r(p.cliente.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
+    let info = r(d1.estado_tcp(c1.id()), "red: ESTADO_TCP")?;
     exigir(info.estado == estado_tcp::ESTABLECIDA, || format!("un RST inexacto cambió el estado a {}", info.estado))?;
     detalle.push(String::from("RST: fuera de la ventana se ignora; dentro e inexacto da un ACK de desafío y la conexión sigue"));
     par.enviar(&trama_tcp(IP_PAR, IP_OFRECIDA, &s1.seg(bt::RST, &[])))?;
@@ -638,7 +662,7 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
     exigir(e == Err(ErrorRed::ConexionReiniciada), || format!("tras un RST exacto, recibir dio {:?}", e))?;
 
     // 5. Otra conexión: número de secuencia y puerto distintos, y cierre ordenado.
-    let (mut c2, mut s2, syn2) = conectar_al_par(p, par, 80, 0x2000_0000)?;
+    let (mut c2, d2, mut s2, syn2) = conectar_al_par(p, par, 80, 0x2000_0000)?;
     exigir(syn2.seq != syn1.seq && syn2.puerto_origen != syn1.puerto_origen, || {
         format!("dos conexiones seguidas repiten el número de secuencia ({:#x}) o el puerto ({})", syn1.seq, syn1.puerto_origen)
     })?;
@@ -652,7 +676,7 @@ pub fn tcp_par_activa(p: &Prueba, detalle: &mut Vec<String>) -> R {
     })?;
     s2.ack_par = fin.seq.wrapping_add(1);
     s2.enviar(par, bt::ACK, &[])?;
-    esperar_estado(p, c2.id(), 2000, estado_tcp::CERRADO, "el cierre después del ACK de su FIN")?;
+    esperar_estado(&d2, c2.id(), 2000, estado_tcp::CERRADO, "el cierre después del ACK de su FIN")?;
     detalle.push(format!("segunda conexión: puerto {} y número de secuencia {:#010x} (distintos de la primera); cierre ordenado", syn2.puerto_origen, syn2.seq));
 
     // 6. Un SYN sin respuesta se reintenta y la conexión se rinde en su plazo.

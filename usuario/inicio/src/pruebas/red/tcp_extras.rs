@@ -199,11 +199,8 @@ fn presentarse(par: &Par) -> Result<(), Falla> {
 /// de la puerta de enlace). El SYN-ACK sale `retraso_ms` después de ver el SYN
 /// (así la conexión mide ese RTT), ofrece MSS 1460 y SACK, sin marcas de
 /// tiempo ni escala, y lleva ECE si `ecn`.
-fn conectar(p: &Prueba, par: &Par, ip: Ip4, puerto: u16, opciones: u32, retraso_ms: u64, ecn: bool) -> Result<(ConexionTcp, Lado, Visto), Falla> {
-    let canal = r(p.cliente.conectar_canal(), "red: CONECTAR")?;
-    let hilo = en_segundo_plano("tcp-extras-conectar", move || {
-        Cliente::nuevo(canal).conectar_tcp(DirSocket::v4(ip, puerto), None, opciones, Duracion::desde_s(5))
-    })?;
+fn conectar(p: &Prueba, par: &Par, ip: Ip4, puerto: u16, opciones: u32, retraso_ms: u64, ecn: bool) -> Result<(Propia, Lado, Visto), Falla> {
+    let hilo = super::tcp::conectar_aparte(p, "tcp-extras-conectar", DirSocket::v4(ip, puerto), opciones, Duracion::desde_s(5))?;
     let syn = par.esperar(3000, "el SYN de la conexión", |t| {
         visto(t).filter(|v| v.ip_destino == ip && v.puerto_destino == puerto && v.banderas & (bt::SYN | bt::ACK) == bt::SYN)
     })?;
@@ -225,12 +222,32 @@ fn conectar(p: &Prueba, par: &Par, ip: Ip4, puerto: u16, opciones: u32, retraso_
     par.enviar(&trama_desde(ip, &synack, NO_ECT))?;
     lado.seq_par = lado.seq_par.wrapping_add(1);
     esperar_de(par, &lado, 3000, "el ACK que completa la conexión", |v| v.banderas & (bt::SYN | bt::RST) == 0 && v.ack == lado.seq_par)?;
-    let conexion = hilo.esperar(3000)?.map_err(|e| falla("red: CONECTAR_TCP al par", e))?;
-    Ok((conexion, lado, syn))
+    let (dueno, conexion) = hilo.esperar(3000)?.map_err(|e| falla("red: CONECTAR_TCP al par", e))?;
+    Ok((Propia { dueno, conexion }, lado, syn))
 }
 
-fn info(p: &Prueba, c: &ConexionTcp) -> Result<InfoTcp, Falla> {
-    r(p.cliente.estado_tcp(c.id()), "red: ESTADO_TCP")
+/// Una conexión abierta desde otra conexión con el servicio, con esa conexión
+/// (su dueño): `ESTADO_TCP` se le pide a ella (E-126). Se usa como la conexión.
+struct Propia {
+    dueno: Cliente,
+    conexion: ConexionTcp,
+}
+
+impl core::ops::Deref for Propia {
+    type Target = ConexionTcp;
+    fn deref(&self) -> &ConexionTcp {
+        &self.conexion
+    }
+}
+
+impl core::ops::DerefMut for Propia {
+    fn deref_mut(&mut self) -> &mut ConexionTcp {
+        &mut self.conexion
+    }
+}
+
+fn info(_p: &Prueba, c: &Propia) -> Result<InfoTcp, Falla> {
+    r(c.dueno.estado_tcp(c.conexion.id()), "red: ESTADO_TCP")
 }
 
 fn ms_desde(t0: i64) -> i64 {
