@@ -1162,7 +1162,9 @@ impl ObjetoMemoria {
         }
         if !self.registrado.load(Ordering::Acquire) {
             if respaldo::registrar(&self.yo).is_err() {
-                return Salida::SinLugar;
+                // Sin memoria para anotarlo: que la búsqueda siga con las
+                // páginas de los objetos ya anotados, que son las que hacen lugar.
+                return Salida::NoSale;
             }
             self.registrado.store(true, Ordering::Release);
         }
@@ -1256,8 +1258,8 @@ impl ObjetoMemoria {
 
     /// Terminó el vuelo `vuelo` que guardaba `pagina`. Con `guardada` la
     /// entrada pasa a apuntar a `lugar` (se queda con esa referencia) y el
-    /// marco se suelta; si no, la página vuelve a las listas. Devuelve si la
-    /// entrada quedó apuntando a `lugar`.
+    /// marco se suelta; si no, o si ya no puede salir, la página vuelve a las
+    /// listas. Devuelve si la entrada quedó apuntando a `lugar`.
     pub(super) fn terminar_guardado(&self, pagina: u64, vuelo: u16, lugar: Lugar, guardada: bool, rechazada: bool) -> bool {
         let mut est = self.estado.lock();
         let e = est.paginas.obtener(pagina);
@@ -1265,7 +1267,10 @@ impl ObjetoMemoria {
             return false;
         }
         let dir = DirFisica(e & DIRECCION);
-        if !guardada {
+        // Si su proceso quedó excluido mientras se guardaba, se queda: el hilo
+        // que trae lo de los excluidos pudo pasar antes que este vuelo, y quien
+        // atiende el respaldo no puede esperarse a sí mismo.
+        if !guardada || self.excluida(&est) {
             est.paginas.reemplazar(pagina, e & !(GUARDANDO | VUELO));
             // Al segundo rechazo se olvida: el próximo intento va otra vez al
             // de mayor prioridad.
@@ -2022,10 +2027,13 @@ impl ObjetoMemoria {
         let mut hijo = Estado::nuevo(paginas, Cache::Normal);
         let mut carga = Carga { grupo: grupo.as_ref(), bytes: 0 };
         let resultado = raiz.repartir_con_hijo(&mut hijo, &mut carga, desde, paginas);
-        if let Err(e) = resultado {
-            liberar_arbol_hijo(&mut hijo, &mut carga);
-            return Err(e);
-        }
+        let hubo_copias = match resultado {
+            Ok(hubo) => hubo,
+            Err(e) => {
+                liberar_arbol_hijo(&mut hijo, &mut carga);
+                return Err(e);
+            }
+        };
         hijo.cargado = carga.bytes;
         let guardadas = hijo.guardadas;
         if let Some(g) = &grupo {
@@ -2053,6 +2061,18 @@ impl ObjetoMemoria {
             hijo,
             exclusion_actual(),
         );
+        if hubo_copias {
+            // Se copiaron antes de que existiera su dueño: sin él, una que
+            // entrara a las listas seguiría ahí después de liberada.
+            let est = clon.estado.lock();
+            est.paginas.recorrer(0, paginas, &mut |pagina, celda| {
+                let e = celda.load(Ordering::Relaxed);
+                if e & (PRESENTE | COPIAR) == PRESENTE {
+                    clon.adoptar(DirFisica(e & DIRECCION), pagina);
+                    clon.listar(DirFisica(e & DIRECCION), Entrada::Activa);
+                }
+            });
+        }
         if guardadas != 0 {
             respaldo::registrar(&clon.yo)?;
             clon.registrado.store(true, Ordering::Release);
@@ -2061,10 +2081,12 @@ impl ObjetoMemoria {
     }
 
     /// Reparte con el árbol del hijo los marcos de `[desde, desde + paginas)`.
-    fn repartir_con_hijo(&self, hijo: &mut Estado, carga: &mut Carga<'_>, desde: u64, paginas: u64) -> Result<(), Error> {
+    /// Devuelve si alguno se copió (esos todavía no tienen dueño).
+    fn repartir_con_hijo(&self, hijo: &mut Estado, carga: &mut Carga<'_>, desde: u64, paginas: u64) -> Result<bool, Error> {
         let mut est = self.estado.lock();
         let mut error = None;
         let mut hubo_compartidas = false;
+        let mut hubo_copias = false;
         let hasta = desde + paginas;
         let mut vistas = 0u64;
         let anonima = self.es_anonima();
@@ -2113,6 +2135,7 @@ impl ObjetoMemoria {
                     fisica::liberar_pagina(copia);
                     error = Some(x);
                 }
+                hubo_copias = true;
                 return;
             }
             marco.obtener_referencia();
@@ -2129,7 +2152,7 @@ impl ObjetoMemoria {
         }
         match error {
             Some(e) => Err(e),
-            None => Ok(()),
+            None => Ok(hubo_copias),
         }
     }
 
@@ -2513,6 +2536,8 @@ impl ObjetoMemoria {
             self.listar(dir, Entrada::Activa);
             return Recuperacion::Activa;
         }
+        // Pudo volver a las listas (al desbloquearla) antes de tomar el cerrojo.
+        presion::quitar_pagina(dir);
         Self::actuar_en_mapeos(&mut *est, pagina, pagina + 1, AccionTablas::Quitar);
         self.quitar_entrada(&mut *est, pagina);
         self.descargar(&mut *est, PAGINA);
