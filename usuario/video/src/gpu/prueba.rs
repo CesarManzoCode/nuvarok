@@ -4,7 +4,7 @@
 
 use super::paquetes::*;
 use super::registros::{invalidar_hdp, poner32, sacar32, vaciar_hdp};
-use super::{Evento, FalloMemoria, Gpu};
+use super::{FalloMemoria, Gpu};
 use crate::interfaz::{Anillo, Bufer, Clase, Falla, MemoriaVideo, Motor, R};
 use alloc::boxed::Box;
 use alloc::format;
@@ -129,17 +129,15 @@ fn coherencia_video(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
     Ok(String::from("16 órdenes y valores en memoria de video"))
 }
 
-/// Fallos de memoria que llegan mientras se espera, sin los de antes.
+/// El fallo de `vmid` en `direccion`, aunque el aparato lo anote un poco tarde.
 fn esperar_fallo(gpu: &Gpu, vmid: u32, direccion: u64) -> R<FalloMemoria> {
     let mut vistos = Vec::new();
     for _ in 0..200 {
-        for e in gpu.eventos_propios() {
-            if let Evento::FalloMemoria(f) = e {
-                if f.vmid == vmid && f.direccion == direccion {
-                    return Ok(f);
-                }
-                vistos.push(f.texto());
+        for f in gpu.tomar_fallos(vmid) {
+            if f.direccion == direccion {
+                return Ok(f);
             }
+            vistos.push(f.texto());
         }
         gpu.regs.pausa_us(1000);
     }
@@ -222,16 +220,16 @@ fn interrupciones(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
     let mut s = String::new();
     for m in MOTORES {
         let Some(_) = gpu.anillo(m) else { continue };
-        gpu.eventos_propios();
+        gpu.sucesos.apartar();
         let antes = gpu.motor(m).avisos();
         correr(gpu, m, &*ib, &escribir(m, ib.direccion() + 2048, MARCA), ib.direccion(), 0)?;
         let mut intentos = 0;
         while gpu.motor(m).avisos() == antes {
             if intentos == 200 {
-                return Err(Falla::nueva(format!("{m:?} terminó sin avisar. {}", gpu.interrupciones.informe())));
+                return Err(Falla::nueva(format!("{m:?} terminó sin avisar. {}", gpu.sucesos.interrupciones.informe())));
             }
             gpu.regs.pausa_us(1000);
-            gpu.eventos_propios();
+            gpu.sucesos.apartar();
             intentos += 1;
         }
         s += &format!("{m:?} avisó; ");
@@ -239,7 +237,7 @@ fn interrupciones(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
     if s.is_empty() {
         return Err(Falla::nueva("ningún motor en marcha"));
     }
-    Ok(s + &format!("{} entradas en total", gpu.interrupciones.recibidas()))
+    Ok(s + &format!("{} entradas en total", gpu.sucesos.interrupciones.recibidas()))
 }
 
 fn medidas(gpu: &Gpu) -> R<String> {

@@ -184,8 +184,9 @@ impl Dibujo {
         espacio.mapear(LUGAR_INCLUIDOS, &*self.incluidos, false, true)?;
         for (n, r) in ranuras.iter_mut().enumerate() {
             r.direccion = LUGAR_RANURAS + (n * LARGO_RANURA) as u64;
-            // Solo lectura: lo revisado no se cambia desde un sombreador.
-            espacio.mapear(r.direccion, &*r.bufer, false, false)?;
+            // Solo lectura: lo revisado no se cambia desde un sombreador. Con
+            // ejecución: el CP pide las órdenes con ese permiso (E-205).
+            espacio.mapear(r.direccion, &*r.bufer, false, true)?;
         }
         let id = self.siguiente_cliente;
         self.siguiente_cliente += 1;

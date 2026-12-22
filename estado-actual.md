@@ -97,7 +97,12 @@ errores.
 Prueba en la máquina real del 2026-12-22: 563 pruebas, 553 bien, 6 con fallo y 4 no
 soportadas. La pantalla quedó en negro desde la sección de video, pero la corrida
 terminó y el informe quedó en la USB. Cinco de los fallos son del video (E-192, E-193,
-E-194) y el otro era de la prueba de capas (E-196). La imagen siguiente los corrige y
+E-194) y el otro era de la prueba de capas (E-196).
+
+Tercera corrida del 2026-12-22: 579 pruebas, 571 bien, 5 con fallo y 3 no soportadas (piden
+Ethernet con enlace o IPv6 en el celular). La pantalla se ve, cambia de modo y vuelve, el
+sonido por HDMI sale y los tres motores de la gráfica trabajan. Los 5 fallos son de los
+trabajos de clientes en la gráfica (E-205, E-206, E-207). La imagen siguiente los corrige y
 no ha corrido en la máquina real.
 
 ## Hecho

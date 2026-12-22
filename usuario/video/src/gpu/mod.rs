@@ -19,12 +19,14 @@ mod prueba;
 mod psp;
 mod registros;
 pub mod smu;
+mod sucesos;
 mod volcado;
 
 pub use concentrador::FalloMemoria;
 pub use grafico::Configuracion;
 pub use interrupciones::Entrada;
 pub use prueba::probar;
+pub use sucesos::Evento;
 
 use crate::interfaz::{Anillo, Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Motor, R, Registros};
 use alloc::boxed::Box;
@@ -33,13 +35,13 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use anillo::AnilloMotor;
-use concentrador::{GENERAL, GRAFICO};
 use core::cell::{Cell, RefCell};
 use espacios::Espacios;
 use gart::Gart;
 use interrupciones::Interrupciones;
 use microcodigo::Trozo;
 use psp::Psp;
+use sucesos::Sucesos;
 
 /// Lugar del estado limpio, delante de la memoria fija del cómputo.
 const LIMPIO: usize = 4096;
@@ -49,23 +51,6 @@ const LIMITE_COLGADO_US: u64 = 10_000_000;
 /// paso más ligero.
 const TRABAJOS_DE_CONFIANZA: u64 = 8;
 const PLAZO_VACIAR_US: u64 = 1_000_000;
-/// Fallos distintos que se recuerdan; los repetidos solo se cuentan.
-const FALLOS_GUARDADOS: usize = 32;
-
-/// Lo que una interrupción le dice al servicio.
-#[derive(Clone, Debug)]
-pub enum Evento {
-    /// Terminó al menos un trabajo de este motor.
-    Valla(Motor),
-    /// Una dirección que nadie mapeó o un permiso que no se dio.
-    FalloMemoria(FalloMemoria),
-    /// El procesador de órdenes rechazó algo de un trabajo.
-    OrdenRechazada(String),
-    /// Del motor de pantalla: fuente y datos, para quien maneje la pantalla.
-    Pantalla(Entrada),
-    Otro(Entrada),
-}
-
 pub struct Gpu {
     regs: Rc<dyn Registros>,
     gart: Rc<Gart>,
@@ -75,18 +60,13 @@ pub struct Gpu {
     limpio: Box<dyn Bufer>,
     cola: Box<dyn Bufer>,
     medidas: Box<dyn Bufer>,
-    interrupciones: Interrupciones,
+    sucesos: Rc<Sucesos>,
     psp: R<Psp>,
     graficos: AnilloMotor,
     computo: AnilloMotor,
     copias: AnilloMotor,
     configuracion: Cell<Configuracion>,
     etapas: RefCell<Vec<(&'static str, R<String>)>>,
-    fallos: RefCell<Vec<FalloMemoria>>,
-    rechazos: Cell<u64>,
-    /// Sucesos ajenos que las pruebas sacaron del anillo; se entregan en la
-    /// siguiente `interrupcion`.
-    pendientes: RefCell<Vec<Evento>>,
     /// Recuperaciones seguidas de cada motor y la última valla cumplida al
     /// hacer la más reciente.
     intentos: [Cell<(u32, u64)>; 3],
@@ -99,7 +79,8 @@ impl Gpu {
         let reserva = mem.reservar(Clase::Video, espacios::RESERVA_TABLAS, 4096)?;
         let espacios = Espacios::nuevo(regs.clone(), gart.clone(), reserva);
         let control: Rc<dyn Bufer> = Rc::from(mem.reservar(Clase::Sistema, 4096, 4096)?);
-        let anillo = |motor| AnilloMotor::nuevo(motor, regs.clone(), espacios.clone(), control.clone(), mem);
+        let sucesos = Rc::new(Sucesos::nuevo(regs.clone(), Interrupciones::nuevo(regs.clone(), mem)?, espacios.clone()));
+        let anillo = |motor| AnilloMotor::nuevo(motor, regs.clone(), espacios.clone(), sucesos.clone(), control.clone(), mem);
         let mayor = [microcodigo::copias(microcodigo), microcodigo::graficos(microcodigo), microcodigo::dmcub(microcodigo)]
             .iter()
             .flatten()
@@ -112,16 +93,13 @@ impl Gpu {
             limpio: mem.reservar(Clase::Video, LIMPIO, 4096)?,
             cola: mem.reservar(Clase::Video, computo::LARGO_FIJO, 4096)?,
             medidas: mem.reservar(Clase::Video, smu::TABLA_LARGO, 4096)?,
-            interrupciones: Interrupciones::nuevo(regs.clone(), mem)?,
+            sucesos: sucesos.clone(),
             psp: Psp::nuevo(regs.clone(), mem, gart.video(), mayor),
             graficos: anillo(Motor::Graficos)?,
             computo: anillo(Motor::Computo)?,
             copias: anillo(Motor::Copias)?,
             configuracion: Cell::new(Configuracion::default()),
             etapas: RefCell::new(Vec::new()),
-            fallos: RefCell::new(Vec::new()),
-            rechazos: Cell::new(0),
-            pendientes: RefCell::new(Vec::new()),
             intentos: Default::default(),
             microcodigo: microcodigo.to_vec(),
             espacios,
@@ -155,7 +133,7 @@ impl Gpu {
             self.gart.estado_grafico().map(|()| String::from("GFXHUB en marcha"))
         });
         self.etapa("interrupciones", &[], || {
-            self.interrupciones.encender().map(|()| String::from("anillo encendido"))
+            self.sucesos.interrupciones.encender().map(|()| String::from("anillo encendido"))
         });
         self.etapa("energía", &[], || smu::encender_motores(regs));
         self.etapa("PSP", &[], || {
@@ -253,103 +231,21 @@ impl Gpu {
 
     /// Atiende el aviso de la gráfica. Lo llama el servicio al recibir la
     /// interrupción; llamarla de más no hace daño.
-    pub fn interrupcion(&self, regs: &dyn Registros) -> Vec<Evento> {
-        let mut eventos = self.pendientes.take();
-        eventos.extend(self.sacar_eventos(regs));
-        eventos
-    }
-
-    /// Para las pruebas: vacía el anillo y aparta los sucesos de la pantalla y
-    /// los demás, que el servicio todavía tiene que ver.
-    fn eventos_propios(&self) -> Vec<Evento> {
-        let (ajenos, propios): (Vec<_>, Vec<_>) = self
-            .sacar_eventos(&*self.regs)
-            .into_iter()
-            .partition(|e| matches!(e, Evento::Pantalla(_) | Evento::Otro(_)));
-        self.pendientes.borrow_mut().extend(ajenos);
-        propios
-    }
-
-    fn sacar_eventos(&self, regs: &dyn Registros) -> Vec<Evento> {
-        use interrupciones as i;
-        let mut eventos = Vec::new();
-        self.interrupciones.atender(regs, |e| {
-            let evento = match (e.cliente, e.fuente) {
-                (i::CLIENTE_CP, i::CP_FIN_DE_TRABAJO) => {
-                    // Bits 2 y 3: qué microprocesador; el 0 es el de gráficos.
-                    let motor = if e.anillo >> 2 & 3 == 0 { Motor::Graficos } else { Motor::Computo };
-                    self.motor(motor).contar_aviso();
-                    Evento::Valla(motor)
-                }
-                (i::CLIENTE_SDMA0, i::SDMA_AVISO) => {
-                    self.copias.contar_aviso();
-                    Evento::Valla(Motor::Copias)
-                }
-                (i::CLIENTE_CP, i::CP_ORDEN_DESCONOCIDA | i::CP_REGISTRO_PRIVILEGIADO | i::CP_INSTRUCCION_PRIVILEGIADA) => {
-                    self.rechazos.set(self.rechazos.get() + 1);
-                    let que = match e.fuente {
-                        i::CP_ORDEN_DESCONOCIDA => "una orden desconocida",
-                        i::CP_REGISTRO_PRIVILEGIADO => "un registro privilegiado",
-                        _ => "una instrucción privilegiada",
-                    };
-                    Evento::OrdenRechazada(format!(
-                        "el CP rechazó {que}: anillo {:#x}, VMID {}, datos {:x?}",
-                        e.anillo, e.vmid, e.datos
-                    ))
-                }
-                (i::CLIENTE_MMHUB | i::CLIENTE_GFXHUB, _) => {
-                    let fallo = self.fallo(regs, &e);
-                    self.recordar(&fallo);
-                    Evento::FalloMemoria(fallo)
-                }
-                (i::CLIENTE_PANTALLA, _) => Evento::Pantalla(e),
-                _ => Evento::Otro(e),
-            };
-            eventos.push(evento);
-        });
-        eventos
-    }
-
-    fn fallo(&self, regs: &dyn Registros, e: &Entrada) -> FalloMemoria {
-        let grafico = e.cliente == interrupciones::CLIENTE_GFXHUB;
-        let estado = if grafico { GRAFICO } else { GENERAL }.tomar_estado_fallo(regs);
-        FalloMemoria {
-            grafico,
-            direccion: u64::from(e.datos[0]) << 12 | u64::from(e.datos[1] & 0xf) << 44,
-            vmid: e.vmid.into(),
-            cliente: estado >> 9 & 0x1ff,
-            escritura: e.datos[1] & 0x20 != 0,
-            ejecucion: e.datos[1] & 0x10 != 0,
-            estado,
-            veces: 1,
-        }
-    }
-
-    fn recordar(&self, f: &FalloMemoria) {
-        let mut fallos = self.fallos.borrow_mut();
-        let igual = |v: &&mut FalloMemoria| (v.grafico, v.vmid, v.direccion) == (f.grafico, f.vmid, f.direccion);
-        if let Some(v) = fallos.iter_mut().find(igual) {
-            v.veces += 1;
-            return;
-        }
-        if fallos.len() == FALLOS_GUARDADOS {
-            fallos.remove(0);
-        }
-        fallos.push(f.clone());
+    pub fn interrupcion(&self) -> Vec<Evento> {
+        self.sucesos.entregar()
     }
 
     /// Últimos fallos de memoria distintos.
     pub fn fallos(&self) -> Vec<FalloMemoria> {
-        self.fallos.borrow().clone()
+        self.sucesos.fallos()
     }
 
     /// Entrega y olvida los fallos de memoria de un VMID, también los que el
     /// aparato ya anotó y nadie ha atendido. Los demás sucesos quedan para la
     /// siguiente `interrupcion`.
     pub fn tomar_fallos(&self, vmid: u32) -> Vec<FalloMemoria> {
-        let eventos = self.sacar_eventos(&*self.regs);
-        self.pendientes.borrow_mut().extend(eventos);
-        self.fallos.borrow_mut().extract_if(.., |f| f.vmid == vmid).collect()
+        self.sucesos.apartar();
+        self.sucesos.tomar_fallos(vmid)
     }
 
     /// Busca anillos colgados y los recupera. El servicio la llama cada tanto
@@ -469,6 +365,11 @@ impl Gpu {
     }
 
     fn reiniciar_grafico(&self) {
+        // El reinicio no borra la cola de cómputo. Si sigue activa, el MEC la
+        // retoma a medias al volver y no cumple nada (E-207): se saca antes.
+        if self.etapa_bien("RLC") {
+            let _ = computo::parar(&*self.regs);
+        }
         grafico::reiniciar(&*self.regs);
         self.etapa("memoria del motor gráfico", &[], || {
             self.gart.encender_grafico()?;
@@ -503,7 +404,7 @@ impl Gpu {
         if let Ok(psp) = &self.psp {
             fallas.extend(psp.cerrar().err());
         }
-        self.interrupciones.apagar();
+        self.sucesos.interrupciones.apagar();
         self.etapas.borrow_mut().clear();
         if fallas.is_empty() {
             return Ok(());
@@ -536,7 +437,7 @@ impl Gpu {
         s += &format!("{}\n{}\n", microcodigo::versiones(&self.microcodigo), self.gart.informe());
         let (espacios, tablas) = self.espacios.en_uso();
         s += &format!("espacios de clientes: {espacios} de 15, {tablas} tablas de páginas\n");
-        s += &format!("{}\n", self.interrupciones.informe());
+        s += &format!("{}\n", self.sucesos.interrupciones.informe());
         s += &match &self.psp {
             Ok(p) => p.informe(),
             Err(e) => format!("PSP: {e}"),
@@ -545,8 +446,8 @@ impl Gpu {
         for a in self.motores() {
             s += &format!("{}\n", a.informe());
         }
-        s += &format!("órdenes rechazadas: {}\n", self.rechazos.get());
-        for f in &*self.fallos.borrow() {
+        s += &format!("órdenes rechazadas: {}\n", self.sucesos.rechazos());
+        for f in &self.fallos() {
             s += &format!("{}\n", f.texto());
         }
         s
