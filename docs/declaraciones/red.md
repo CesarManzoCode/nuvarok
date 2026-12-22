@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -193,7 +193,7 @@ como `ErrorRed`.
 | `PING_IP` (22) | `CuerpoPingIp` (destino de cualquier familia, ámbito) | como `PING`, con el límite de saltos y el origen de la respuesta (`DireccionSocket`) |
 | `DIRECCIONES6` (23) | `interfaz` (0 = todas) | `EntradaDireccion6` por dirección: origen, estado, largo, vidas restantes |
 | `RUTAS6` (24) | — | `EntradaRuta6` por ruta, la más específica primero |
-| `DNS_IP` (25) | — | `EntradaDnsIp` por servidor de las dos familias, en el orden en que se consultan (DHCP, DHCPv6, anuncios de router) |
+| `DNS_IP` (25) | — | `EntradaDnsIp` por servidor de las dos familias, en el orden en que se consultan (DHCP, DHCPv6, anuncios de router); un renglón por servidor: la misma dirección sabida por dos interfaces sale una vez, con la interfaz por la que se supo primero en ese orden |
 | `CONFIG6` (26) | `interfaz` + `CuerpoConfig6` | vacía; apagar o encender IPv6, privacidad, dirección manual, puerta, reiniciar o forzar DHCPv6 (`accion_config6`) |
 | `CACHE_DNS_BUSCAR` (27) | `valor` = tipo de registro + nombre | `cantidad` 1 o 0; vida que le queda y lo guardado |
 | `CACHE_DNS_GUARDAR` (28) | `valor` = tipo + `CuerpoCacheDns` + nombre y valor | vacía; vida 0 borra la entrada |
@@ -300,8 +300,15 @@ Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
   bucle, con la suma bien; ignora las opciones y descarta los paquetes con ruta
   de origen o con origen de difusión, de multidifusión o 127/8 desde una
   interfaz que no es el bucle.
-  - **Fragmentar al enviar** lo que no cabe en el MTU de la ruta (UDP, ICMP);
-    TCP lleva «no fragmentar» y sigue el MTU del camino.
+  - **Fragmentar al enviar** lo que no cabe en el MTU de la ruta (UDP, ICMP:
+    también el eco de un ping y la respuesta a un eco que llegó fragmentado);
+    TCP lleva «no fragmentar» y sigue el MTU del camino. Por eso el ping acepta
+    hasta `MAX_CARGA_UDP_FRAGMENTADA` bytes en las dos familias, no lo que cabe
+    en una trama ([E-129](../errores/E-129.md)).
+  - **Difusión limitada** (255.255.255.255): no tiene ruta; sale por la
+    interfaz forzada si se dijo y, si no, por la de la mejor ruta por defecto o,
+    a falta de ella, por la primera con medio, enlace y dirección. El bucle
+    local nunca se elige solo: no es un medio ([E-125](../errores/E-125.md)).
   - **Reensamblar** (`fragmentos.rs`): cuatro datos por datagrama (origen,
     destino, protocolo, identificador); a lo más 32 datagramas en curso, 8 por
     origen, 256 fragmentos por datagrama y 512 KiB en total, 30 s de vida; un
@@ -373,7 +380,9 @@ aquí, lo que promete:
   enlace que cae lo abandona.
 - **Vecinos** (NDP, RFC 4861): caché con los estados del RFC, hasta 3 solicitudes
   por vecino antes de `ArpSinRespuesta`, una cola de 8 paquetes por vecino,
-  64 vecinos, redirecciones solo del primer salto actual.
+  64 vecinos, redirecciones solo del primer salto actual y con objetivo igual al
+  destino (está en el enlace) o de enlace local (otro router); un objetivo global
+  distinto del destino se descarta (RFC 4861 8.1, [E-128](../errores/E-128.md)).
 - **Multidifusión** (MLDv2, RFC 3810): informa cada grupo unido salvo `ff02::1`
   con alerta de router y límite de saltos 1, contesta las consultas y sale de un
   grupo con su aviso. El RTL8168 acepta multidifusión (`AcceptMulticast` y
@@ -392,7 +401,8 @@ aquí, lo que promete:
 - **Origen y destino** (RFC 6724): `ORDENAR_DIRECCIONES` ordena las candidatas de un
   nombre (IPv6 global antes que IPv4, quita las que no tienen cómo salir) y dice
   con qué origen saldría cada una. Una dirección de enlace local solo sale con su
-  ámbito.
+  ámbito, y con él va **antes** que una global de la misma precedencia (regla 8:
+  el ámbito menor primero).
 - **Pruebas de la dirección propia al apagar el enlace**: sin enlace se pierden
   las direcciones aprendidas, las rutas y los vecinos; vuelve la misma dirección
   de enlace local (con su DAD) y se piden anuncios otra vez.
@@ -534,7 +544,11 @@ IPv4, de IPv6 o de las dos; una dirección `::ffff:a.b.c.d` es IPv4. Investigaci
   (con datos sin leer, con RST). `Cliente::cerrar_tcp` la cierra y espera el
   resultado.
 - **Opciones**: `sin_retraso`, `keepalive(activo, inactivo, intervalo,
-  sondas)`, `opcion_tcp` (búferes) y `estado_tcp(id)` (`InfoTcp`).
+  sondas)`, `opcion_tcp` (búferes) y `estado_tcp(id)` (`InfoTcp`). **Solo la
+  conexión con el servicio que abrió o aceptó el socket** puede consultarlo o
+  cambiarlo; otra recibe `SocketInexistente`. Quien abre una conexión desde otra
+  conexión con el servicio (por ejemplo en otro hilo, porque `conectar_tcp`
+  espera) consulta por esa misma ([E-126](../errores/E-126.md)).
 - **Las esperas no bloquean al servicio.** `ACEPTAR_TCP` y `CONECTAR_TCP`
   quedan diferidas y se contestan cuando hay conexión o vence el plazo; el
   servicio sigue con los demás.
@@ -554,9 +568,10 @@ IPv4, de IPv6 o de las dos; una dirección `::ffff:a.b.c.d` es IPv4. Investigaci
   `ambas()` (familia 0); `conectar_tcp` con una dirección de IPv6 de enlace local
   pide ámbito (`FaltaAmbito`) y con un origen de otra familia da
   `FamiliaIncompatible`. `InfoTcp` y `InfoConexionTcp` llevan la dirección de 16
-  bytes y la familia; el resumen del motor (ECN, TLP, RACK, sondas de MTU) sale en
-  el `DETALLE` del bucle local (con sus saltos de línea comprobados,
-  [E-085](../errores/E-085.md)).
+  bytes y la familia; el resumen del motor (ECN, TLP, RACK, sondas de MTU), con el
+  de los fragmentos y la cola del bucle, sale en el `DETALLE` del bucle local `lo`
+  y en el general (interfaz 0), con sus saltos de línea comprobados
+  ([E-085](../errores/E-085.md), [E-127](../errores/E-127.md)).
 
 ### DNS (`dns.rs`, en la biblioteca cliente)
 `Resolutor` consulta los registros A, AAAA y CNAME a los servidores de
@@ -566,7 +581,9 @@ su interfaz como ámbito): `resolver(cliente, nombre, tipo, plazo)`,
 `resolver_ipv4`, `resolver_ipv6`, `resolver_direcciones` (AAAA y A, con las de
 IPv6 primero), `resolver_en(servidor…)`, `resolver_en_ip(DirSocket…)` y
 `conectar_tcp(nombre, puerto…)`, que resuelve, **ordena las candidatas con
-RFC 6724** (`ordenar_direcciones`) y las prueba en orden, 3 s por intento
+RFC 6724** (`ordenar_direcciones`), **alterna las familias** (RFC 8305 4: la
+primera de la familia preferida, la primera de la otra, y así;
+[E-130](../errores/E-130.md)) y las prueba en ese orden, 3 s por intento
 mientras queden más, hasta que una conecta.
 - Va **por UDP** con identificador y puerto de origen al azar; solo vale una
   respuesta del mismo servidor y puerto, con el mismo identificador y la misma
@@ -740,8 +757,9 @@ familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
 - **El MTU que aprendió el sondeo limita a las conexiones nuevas** al mismo destino
   (su techo es lo que se recuerda) hasta que vence la vigencia de 10 minutos.
 - **Una prueba de `inicio` puede ser el único testigo**: las pruebas de IPv6,
-  RACK, TLP, ECN y PLPMTUD solo se han compilado, no ejecutado, en la pasada que
-  las escribió.
+  RACK, TLP, ECN y PLPMTUD corrieron por primera vez en la máquina real el
+  2026-12-21; sus fallos (E-125 a E-132) se corrigieron sin volver a correrlas, y
+  lo que esas pruebas tenían después del primer fallo de cada una no se ha visto.
 - **Las cookies SYN no llevan la escala de ventana si el cliente no ofrece
   marcas de tiempo**: esas conexiones salen con escala 0 o no se aceptan.
 - **Un solo bucle atiende todos los sockets TCP.** Una conexión que no se lee ni

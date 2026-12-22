@@ -1627,7 +1627,8 @@ impl Servicio {
         if self.pings.len() >= MAX_PINGS {
             return Err(Fallo::Motivo(motivo::LIMITE));
         }
-        if c.largo as usize > red::protocolo::MAX_CARGA_UDP - 8 {
+        // Como en IPv4: el eco se fragmenta, así que el tope es el del datagrama fragmentado (E-129).
+        if c.largo as usize > MAX_CARGA_UDP_FRAGMENTADA {
             return Err(Fallo::Motivo(motivo::DATAGRAMA_GRANDE));
         }
         let destino = c.destino.dir_ip().ok_or(Fallo::Motivo(motivo::FAMILIA_NO_SOPORTADA))?;
