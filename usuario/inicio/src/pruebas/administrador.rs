@@ -49,6 +49,11 @@ pub struct Prueba {
 }
 
 impl Prueba {
+    /// El proceso del administrador (está en el camino al disco: el respaldo lo excluye).
+    pub fn proceso(&self) -> &nv::Proceso {
+        &self.lanzado.proceso
+    }
+
     /// Abre otra conexión con el servicio y devuelve su extremo, para dárselo
     /// a otro programa (por ejemplo, el servicio de disco).
     pub fn conexion_para_otro(&self) -> Result<Canal, Falla> {
@@ -282,7 +287,7 @@ fn politica(prueba: &Prueba) -> R {
         exigir(!e.entregado(), || format!("{} ya estaba entregado antes de lanzar el servicio de disco", e.nombre()))?;
     }
     hechos.push(format!(
-        "{} aparatos de almacenamiento listados y libres, sin negarse (los toma el servicio de disco)",
+        "{} aparatos de almacenamiento listados y libres (los toma el servicio de disco)",
         almacenamiento.len()
     ));
     // Solo el puente del anfitrión (06:00), que el núcleo siempre trata como

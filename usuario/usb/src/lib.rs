@@ -577,7 +577,8 @@ impl Cliente {
         Ok(Cliente::nuevo(self.conectar_canal()?))
     }
 
-    /// Como `conectar`, pero devuelve el canal, para entregarlo en un mensaje.
+    /// Como `conectar`, pero devuelve el canal para pasarlo a otro proceso
+    /// (que lo envuelve con `Cliente::nuevo`).
     pub fn conectar_canal(&self) -> Result<Canal, Error> {
         let (nuestro, suyo) = Canal::crear()?;
         let peticion = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };

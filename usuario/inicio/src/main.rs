@@ -122,7 +122,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::capas::ejecutar(&mut informe, &ctx, &inicio, usb.as_ref(), zona.as_ref());
     pruebas::hora::ejecutar(&mut informe, &ctx, &inicio, red.as_ref());
     pruebas::maquinas::ejecutar(&mut informe, &ctx);
-    pruebas::respaldo::ejecutar(&mut informe, &ctx, &inicio, usb.as_ref(), zona.as_ref());
+    pruebas::respaldo::ejecutar(&mut informe, &ctx, &inicio, administrador.as_ref(), &manejadores, usb.as_ref(), zona.as_ref());
 
     // El video cambia lo que se ve: el informe se guarda antes, para que lo
     // probado hasta aquí no se pierda si la pantalla o la máquina se detienen.

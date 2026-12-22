@@ -250,6 +250,7 @@ dependencies = [
  "comun",
  "cripto",
  "disco",
+ "usb",
 ]
 
 [[package]]
