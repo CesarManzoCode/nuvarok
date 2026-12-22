@@ -74,21 +74,38 @@ usa [sonido](sonido.md)).
   fallo sale en la imagen que se ve (D-035).
 - Al soltar (`SOLTAR` o al cerrarse la conexión): audio apagado, cursor y
   plano fuera, `MotorPantalla::restaurar`, `PantallaCambiar(0)` y la manija.
+- El audio de la salida se apaga antes de cambiar de modo o de salida y se
+  enciende después; una superficie no se libera mientras la pantalla pueda
+  seguir leyéndola (`cambio_pendiente`).
+
+### Interrupciones y motores
+La interrupción MSI llega al puerto del servicio: los sucesos de pantalla van
+a la pantalla (el blanqueo avisa a los suscritos a vsync; otro suceso hace
+mirar los conectores) y los de los motores a `dibujo`. Si el aviso de blanqueo
+no llega en 200 ms, se sondea cada cuadro. Cada medio segundo se buscan motores
+colgados (`Gpu::vigilar`) y conexiones de monitor. Tras recuperar un motor (lo
+haga el servicio o `dibujo`), la aceleración se prepara otra vez y las vallas
+entregadas antes se contestan como perdidas en vez de darlas por hechas.
 
 ### Protocolo (`protocolo.rs`)
 Conectores, EDID, modos, estado, dueño, modo, superficies en memoria de video o
 del sistema (la conexión recibe una rebanada de la memoria), mostrar en vsync,
 segundo plano, cursor, gama, vsync, apagar, eventos (conexión, vsync,
-recuperado), las cinco operaciones 2D con sus vallas, búferes y espacio propio
-en la gráfica, órdenes en crudo y cuadros (`cuadro_red`), audio de la salida,
+recuperado), las cinco operaciones 2D con sus vallas, los trabajos de clientes
+(búferes, abrir y cerrar el espacio propio, mapear, órdenes en crudo, cuadros
+`cuadro_red`, estado y espera), audio de la salida,
 comprobaciones de cada parte, energía y conectar. `cliente.rs` es su cliente.
 Lo que una conexión crea se suelta al cerrarse.
 
 ### Energía
-Al dormir termina lo pendiente, apaga el audio y suspende el motor. Al volver
-lo arranca otra vez, vuelve a programar el modo fijado (o restaura el del
-firmware) y avisa `RECUPERADO` (el contenido de la memoria de video puede
-haberse perdido).
+Al dormir termina lo pendiente, apaga el audio, suspende el motor, deja un
+testigo en la memoria de video y guarda la tabla de la GART. Al volver:
+- si el testigo sigue (S3 o suspensión cancelada), el motor se reanuda;
+- si no (hibernación), se repone la tabla de la GART, se vuelve a leer la
+  pantalla y el motor y el dibujo se crean de nuevo: los espacios de los
+  clientes y lo que había en la memoria de video se pierden.
+En los dos casos se vuelve a programar el modo fijado (o el del firmware) y se
+avisa `RECUPERADO` (`a` = 1 si se perdió la memoria de video).
 
 ## Se toca libremente
 Textos del informe, operaciones nuevas del protocolo y plazos.

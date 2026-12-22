@@ -1,14 +1,17 @@
 //! El punto de unión con las partes de la pantalla y del motor gráfico: lo
 //! que el servicio les pide y en qué forma.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use crate::aceleracion::Anillos;
 use crate::atom::{Atom, TipoConector};
+use crate::dibujo::Grafica;
 use crate::edid::Edid;
 use crate::gpu::Gpu;
-use crate::interfaz::{Anillo, Falla, MemoriaVideo, Modo, Motor, R, Registros, Superficie};
+use crate::interfaz::{Anillo, EspacioGpu, Falla, MemoriaVideo, Modo, Motor, R, Registros, Superficie};
 use crate::pantalla::{Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva};
 use crate::protocolo::{CuerpoPlano, ENTRADAS_GAMA, tipo_conector};
 
@@ -156,6 +159,32 @@ impl Pantalla {
 
     pub fn probar(&mut self, regs: &dyn Registros, atom: &mut Atom, mem: &dyn MemoriaVideo) -> Vec<(String, R<String>)> {
         crate::pantalla::probar(regs, atom, &mut self.0, mem)
+    }
+}
+
+/// La gráfica como la ve `dibujo`, anotando si recuperó un motor: lo que la
+/// aceleración tuviera pendiente en él se perdió.
+pub struct Vigilada<'a> {
+    pub gpu: &'a Gpu,
+    pub recuperado: &'a Cell<bool>,
+}
+
+impl Grafica for Vigilada<'_> {
+    fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
+        self.gpu.anillo(motor)
+    }
+
+    fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
+        self.gpu.espacio_nuevo()
+    }
+
+    fn fallos_de(&self, vmid: u32) -> Vec<String> {
+        Grafica::fallos_de(self.gpu, vmid)
+    }
+
+    fn recuperar(&self, motor: Motor) -> R<String> {
+        self.recuperado.set(true);
+        self.gpu.recuperar(motor)
     }
 }
 

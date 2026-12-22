@@ -15,6 +15,7 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use administrador::{Cliente as ClienteAparatos, bytes_de};
 use biblioteca as nv;
@@ -24,6 +25,7 @@ use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, Puerto, Recurso, eprintln};
 
 use self::arranque::{Equipo, Etapas};
+use self::enlace::Vigilada;
 use self::salida::{Salida, Superficie};
 use crate::dibujo::Dibujo;
 use crate::gpu::Evento;
@@ -83,6 +85,11 @@ pub(crate) struct Servicio {
     cuenta_energia: InformeEnergia,
     dormido: bool,
     vsync: Vsync,
+    /// Se recuperó un motor y la aceleración todavía no se volvió a preparar.
+    motor_recuperado: Cell<bool>,
+    /// La última valla de aceleración entregada y hasta cuál pudo perderse.
+    ultima_valla: u64,
+    vallas_perdidas: u64,
     /// La tabla de la GART guardada al dormir.
     tabla_gart: Option<Vec<u8>>,
     diario: Vec<String>,
@@ -142,6 +149,9 @@ impl Servicio {
             cuenta_energia: InformeEnergia::default(),
             dormido: false,
             vsync: Vsync::Quieto,
+            motor_recuperado: Cell::new(false),
+            ultima_valla: 0,
+            vallas_perdidas: 0,
             tabla_gart: None,
             diario: Vec::new(),
             informe: String::new(),
@@ -261,7 +271,7 @@ impl Servicio {
                 }
             }
             if let Some(d) = e.dibujo.as_mut() {
-                d.atender(m);
+                d.atender(&Vigilada { gpu: m, recuperado: &self.motor_recuperado });
             }
         }
         if let Some(i) = &e.interrupcion {
@@ -273,6 +283,7 @@ impl Servicio {
         for a in avisos {
             self.anotar(format!("aviso de la gráfica: {}", a));
         }
+        self.tras_recuperar();
         if de_pantalla {
             self.interrupcion_de_pantalla();
         }
@@ -346,11 +357,24 @@ impl Servicio {
 
     /// Recupera los motores que dejaron de avanzar.
     fn vigilar_motores(&mut self) {
-        let Some(m) = self.equipo.as_ref().and_then(|e| e.motores.as_ref()) else { return };
+        let Some(e) = self.equipo.as_mut() else { return };
+        let Some(m) = &e.motores else { return };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;
-        for h in m.vigilar(ahora) {
+        let hecho = m.vigilar(ahora);
+        if hecho.is_empty() {
+            return;
+        }
+        self.motor_recuperado.set(true);
+        if let Some(d) = e.dibujo.as_mut() {
+            // Primero recoge lo que se perdió y después vuelve a contar con
+            // los motores.
+            d.atender(&Vigilada { gpu: m, recuperado: &self.motor_recuperado });
+            d.motores_repuestos();
+        }
+        for h in hecho {
             self.anotar(format!("aviso de la gráfica: {}", h));
         }
+        self.tras_recuperar();
     }
 
     fn suscritos(&self, tipo: u32) -> bool {

@@ -177,7 +177,7 @@ pub fn arrancar(
             Ok((abierto, detalle))
         }),
     )?;
-    let aparato::Abierto { aparato, identidad, bar0, registros, campanas } = tomado;
+    let aparato::Abierto { aparato, bar0, registros, campanas, .. } = tomado;
     let mut regs = Mmio::nuevo(registros, campanas);
     let tabla = etapas.anotar(
         "tabla de descubrimiento",

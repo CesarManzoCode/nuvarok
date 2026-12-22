@@ -34,6 +34,9 @@
 //! | `ENVIAR` | `id` = motor, las palabras de las órdenes | `a` = trabajo |
 //! | `DIBUJAR` | un `Cuadro` (`cuadro_red`) | `a` = trabajo |
 //! | `ESPERAR_TRABAJO` | `a` = trabajo | su resultado (la falla completa) |
+//! | `ABRIR_ESPACIO` | — | el espacio propio en la gráfica (también se abre solo al mapear o mandar) |
+//! | `CERRAR_ESPACIO` | — | lo suelta con sus mapas y trabajos |
+//! | `ESTADO_TRABAJO` | `a` = trabajo | sin esperar: `valor` 1 si terminó, 0 si sigue; si falló, el error |
 //! | `AUDIO` | — | `AudioRed`, el ELD y los descriptores de 3 bytes |
 //! | `PROBAR` | `a` = `parte::*` o 0 (todas) | texto: una línea «parte · nombre · bien|FALLO: …» por comprobación |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` |
@@ -86,6 +89,9 @@ pub mod operacion {
     pub const CONECTAR: u32 = 32;
     pub const DIBUJAR: u32 = 33;
     pub const ESPERAR_TRABAJO: u32 = 34;
+    pub const ABRIR_ESPACIO: u32 = 35;
+    pub const CERRAR_ESPACIO: u32 = 36;
+    pub const ESTADO_TRABAJO: u32 = 37;
 }
 
 /// Eventos a los suscriptores (bits de la máscara y `EventoVideo::tipo`).

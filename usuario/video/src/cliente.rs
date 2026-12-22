@@ -356,6 +356,21 @@ impl Cliente {
         Ok(self.llamar(operacion, id, 0, 0, &cuerpo, None)?.respuesta.a)
     }
 
+    /// Crea el espacio propio en la gráfica.
+    pub fn abrir_espacio(&self) -> Res<()> {
+        self.simple(operacion::ABRIR_ESPACIO, 0, 0, 0).map(|_| ())
+    }
+
+    /// Lo suelta, con sus mapas y trabajos.
+    pub fn cerrar_espacio(&self) -> Res<()> {
+        self.simple(operacion::CERRAR_ESPACIO, 0, 0, 0).map(|_| ())
+    }
+
+    /// Si un trabajo ya terminó, sin esperar; su fallo llega como error.
+    pub fn terminado(&self, trabajo: u64) -> Res<bool> {
+        Ok(self.llamar(operacion::ESTADO_TRABAJO, 0, trabajo, 0, &[], None)?.respuesta.valor == 1)
+    }
+
     /// Manda órdenes propias (PM4 o SDMA) a un motor, con las direcciones del
     /// espacio propio; devuelve el trabajo.
     pub fn enviar(&self, motor: u32, ordenes: &[u32]) -> Res<u64> {
