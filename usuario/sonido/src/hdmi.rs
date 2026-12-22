@@ -1,5 +1,7 @@
-//! Audio por HDMI y DisplayPort: ELD del monitor, infoframe de audio,
-//! cantidad de canales y asignación de ranuras.
+//! Audio por HDMI y DisplayPort: lo que el monitor acepta (ELD), y el camino
+//! del audio hasta él (infoframe, cantidad de canales, ranuras). Aquí van los
+//! verbos de la especificación; los códecs que usan los suyos (AMD) están en
+//! `amd`.
 
 use alloc::format;
 use alloc::string::String;
@@ -24,7 +26,8 @@ pub struct Sad {
 /// Lo que el monitor dice de sí mismo (ELD).
 #[derive(Clone, Debug, Default)]
 pub struct Eld {
-    pub bytes: Vec<u8>,
+    /// De dónde salió.
+    pub origen: &'static str,
     pub version: u8,
     pub monitor: String,
     /// Fabricante en tres letras PNP.
@@ -41,21 +44,52 @@ pub struct Eld {
 }
 
 impl Eld {
+    /// Lo que todo aparato con audio HDMI debe aceptar («audio básico»:
+    /// PCM de dos canales a 32, 44,1 y 48 kHz en 16 bits), para cuando hay
+    /// presencia pero no descriptores.
+    pub fn basico() -> Eld {
+        Eld {
+            origen: "audio básico supuesto",
+            altavoces: 0x01,
+            sads: alloc::vec![Sad { formato: 1, canales: 2, frecuencias: 0x07, detalle: 0x01 }],
+            ..Eld::default()
+        }
+    }
+
+    fn pcm(&self) -> impl Iterator<Item = &Sad> {
+        self.sads.iter().filter(|s| s.formato == 1)
+    }
+
     /// Canales máximos de PCM lineal que acepta el monitor.
     pub fn canales_pcm_max(&self) -> u8 {
-        self.sads.iter().filter(|s| s.formato == 1).map(|s| s.canales).max().unwrap_or(2)
+        self.pcm().map(|s| s.canales).max().unwrap_or(2)
+    }
+
+    /// Frecuencias que acepta con `canales` canales, como máscara de `FRECUENCIAS`.
+    pub fn frecuencias(&self, canales: u32) -> u32 {
+        // Bits 0..6 del descriptor = 32, 44,1, 48, 88,2, 96, 176,4 y 192 kHz,
+        // que en `FRECUENCIAS` son los índices 4..10.
+        self.pcm().filter(|s| u32::from(s.canales) >= canales).fold(0, |m, s| m | (u32::from(s.frecuencias & 0x7f) << 4))
+    }
+
+    /// Profundidades que acepta, como máscara de `PROFUNDIDADES`.
+    pub fn profundidades(&self) -> u32 {
+        // Detalle: bit 0 16 bits, 1 20, 2 24, que en `PROFUNDIDADES` son los
+        // índices 1..3; quien acepta 24 los recibe también en 4 bytes (32).
+        let d = self.pcm().fold(0u8, |m, s| m | s.detalle);
+        (u32::from(d & 7) << 1) | if d & 4 != 0 { 1 << 4 } else { 0 }
     }
 
     pub fn resumen(&self) -> String {
-        let pcm = self.sads.iter().find(|s| s.formato == 1);
+        let pcm = self.pcm().max_by_key(|s| s.canales);
         let mut t = format!(
-            "monitor «{}» ({}{:04x}), {}, ELD v{} de {} bytes, altavoces {:#04x}, demora de sincronía {} ms, HDCP {}",
+            "monitor «{}» ({}{:04x}), {}, ELD v{} ({}), altavoces {:#04x}, demora de sincronía {} ms, HDCP {}",
             self.monitor,
             self.fabricante,
             self.producto,
             if self.conexion == 1 { "DisplayPort" } else { "HDMI" },
             self.version,
-            self.bytes.len(),
+            self.origen,
             self.altavoces,
             self.demora_ms,
             if self.hdcp { "sí" } else { "no" }
@@ -104,6 +138,7 @@ pub fn leer_eld(ctl: &mut Controlador, codec: u8, pin: u16) -> Result<Option<Eld
     let mnl = (bytes[4] & 0x1f) as usize;
     let cantidad_sad = (bytes[5] >> 4) as usize;
     let mut eld = Eld {
+        origen: "leído del códec",
         version: bytes[0] >> 3,
         conexion: (bytes[5] >> 2) & 3,
         hdcp: bytes[5] & 1 != 0,
@@ -126,7 +161,6 @@ pub fn leer_eld(ctl: &mut Controlador, codec: u8, pin: u16) -> Result<Option<Eld
         eld.sads.push(Sad { formato: (bytes[p] >> 3) & 0xf, canales: (bytes[p] & 7) + 1, frecuencias: bytes[p + 1], detalle: bytes[p + 2] });
         p += 3;
     }
-    eld.bytes = bytes;
     Ok(Some(eld))
 }
 
@@ -142,17 +176,26 @@ pub fn asignacion(canales: u32) -> Option<u8> {
 
 /// Manda el infoframe de audio por el pin, fija la cantidad de canales en el
 /// conversor y las ranuras en el pin.
-pub fn configurar_audio(ctl: &mut Controlador, codec: u8, pin: u16, conversor: u16, canales: u32) -> Result<(), Fallo> {
+pub fn configurar_audio(ctl: &mut Controlador, codec: u8, pin: u16, conversor: u16, canales: u32, displayport: bool) -> Result<(), Fallo> {
     let ca = asignacion(canales).ok_or_else(|| Fallo::nuevo(biblioteca::Error::NoSoportado, format!("HDMI/DP: {} canales no tienen asignación de canales definida (se manejan 1, 2, 6 y 8)", canales)))?;
     let enviados = if canales == 1 { 2 } else { canales };
     let mut b = [0u8; 14];
     b[0] = 0x84;
-    b[1] = 0x01;
-    b[2] = 10;
-    b[4] = (enviados - 1) as u8 & 7;
-    b[7] = ca;
-    let suma: u32 = b.iter().map(|&x| u32::from(x)).sum();
-    b[3] = ((256 - (suma % 256)) % 256) as u8;
+    if displayport {
+        // Cabecera del paquete secundario de DisplayPort: largo 0x1b y
+        // versión 1.1; sin suma de comprobación.
+        b[1] = 0x1b;
+        b[2] = 0x11 << 2;
+        b[3] = (enviados - 1) as u8 & 7;
+        b[6] = ca;
+    } else {
+        b[1] = 0x01;
+        b[2] = 10;
+        b[4] = (enviados - 1) as u8 & 7;
+        b[7] = ca;
+        let suma: u32 = b.iter().map(|&x| u32::from(x)).sum();
+        b[3] = ((256 - (suma % 256)) % 256) as u8;
+    }
     ctl.v12(codec, conversor, V_HDMI_FIJAR_CUENTA_CANALES, enviados - 1)?;
     for i in 0..enviados {
         ctl.v12(codec, pin, V_HDMI_FIJAR_CANAL_RANURA, (i << 4) | i)?;
@@ -163,5 +206,11 @@ pub fn configurar_audio(ctl: &mut Controlador, codec: u8, pin: u16, conversor: u
         ctl.v12(codec, pin, V_HDMI_FIJAR_DATO_DIP, u32::from(x))?;
     }
     ctl.v12(codec, pin, V_HDMI_FIJAR_ENVIO_DIP, 0xc0)?;
+    Ok(())
+}
+
+/// Deja de mandar el infoframe de audio por el pin.
+pub fn apagar_audio(ctl: &mut Controlador, codec: u8, pin: u16) -> Result<(), Fallo> {
+    ctl.v12(codec, pin, V_HDMI_FIJAR_ENVIO_DIP, 0)?;
     Ok(())
 }
