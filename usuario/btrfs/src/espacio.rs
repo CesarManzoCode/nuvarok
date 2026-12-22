@@ -13,6 +13,11 @@
 //! árbol de espacio libre o la caché se reescriben al confirmar para los
 //! grupos que cambiaron, y la revisión (`comprobar`) los compara con lo que
 //! dice el árbol de extensiones.
+//!
+//! Los chunks nuevos se crean todo o nada (`nuevos_chunks`): primero se
+//! ubican en memoria todos los que hacen falta y después se escriben sus
+//! ítems, así el del sistema puede tomar bloques del de metadatos recién
+//! ubicado y al revés; si algo falla, todo vuelve a como estaba (E-112).
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -28,6 +33,17 @@ use crate::{AparatoBloques, ErrorArchivos, Grupo, R, Volumen};
 pub(crate) const RESERVA_NODOS: u64 = 64;
 /// Un MiB.
 const MIB: u64 = 1024 * 1024;
+
+/// Un chunk ya ubicado en memoria al que le faltan sus ítems en los árboles
+/// de chunks y de aparatos.
+struct ChunkUbicado {
+    logico: u64,
+    bytes_chunk: Vec<u8>,
+    /// `(aparato, posición física)` de cada franja.
+    fisicos: Vec<(u64, u64)>,
+    /// Bytes de cada franja en su aparato.
+    franja: u64,
+}
 
 /// Lo que se cuenta de un grupo de bloques hacia afuera.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +115,19 @@ pub(crate) fn quitar_rango(m: &mut BTreeMap<u64, u64>, ini: u64, largo: u64) {
             m.insert(fin, a + l - fin);
         }
     }
+}
+
+/// Lo más grande que entra `piezas` veces (1 o 2) en los huecos `(inicio,
+/// largo)` de un aparato.
+fn mayor_que_cabe(huecos: &[(u64, u64)], piezas: u64) -> u64 {
+    let mut largos: Vec<u64> = huecos.iter().map(|&(_, l)| l).collect();
+    largos.sort_unstable_by(|a, b| b.cmp(a));
+    let primero = largos.first().copied().unwrap_or(0);
+    if piezas <= 1 {
+        return primero;
+    }
+    let segundo = largos.get(1).copied().unwrap_or(0);
+    (primero / 2).max(segundo)
 }
 
 fn alinear_arriba(x: u64, a: u64) -> u64 {
@@ -487,15 +516,33 @@ impl<B: AparatoBloques> Volumen<B> {
         if self.solo_lectura || self.trans == 0 || !self.mapas_listos {
             return Ok(());
         }
-        for tipo in [grupo::SISTEMA, grupo::METADATOS] {
-            if self.libre_de_tipo(tipo) < 2 * RESERVA_NODOS * self.nodo as u64 {
-                match self.nuevo_chunk(tipo) {
-                    Ok(()) | Err(ErrorArchivos::SinEspacio) => {}
-                    Err(e) => return Err(e),
-                }
-            }
+        // Los tipos a los que les falta lugar se crean juntos: crear un chunk
+        // del sistema escribe el árbol de aparatos (metadatos) y crear uno de
+        // metadatos escribe el árbol de chunks (sistema); si a los dos les
+        // falta (por ejemplo, con todos sus grupos cerrados para convertir),
+        // cada uno usa el lugar del otro recién ubicado.
+        let faltan: Vec<u64> = [grupo::SISTEMA, grupo::METADATOS]
+            .into_iter()
+            .filter(|&t| self.libre_de_tipo(t) < 2 * RESERVA_NODOS * self.nodo as u64)
+            .collect();
+        if faltan.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        match self.nuevos_chunks(&faltan) {
+            Ok(()) => Ok(()),
+            Err(ErrorArchivos::SinEspacio) if faltan.len() > 1 => {
+                // Sin lugar físico para los dos: el que quepa.
+                for t in faltan {
+                    match self.nuevos_chunks(&[t]) {
+                        Ok(()) | Err(ErrorArchivos::SinEspacio) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            }
+            Err(ErrorArchivos::SinEspacio) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Un bloque para el árbol `raiz_id`.
@@ -552,17 +599,50 @@ impl<B: AparatoBloques> Volumen<B> {
     /// destino si se está convirtiendo, si no con el del grupo más nuevo de
     /// ese tipo.
     pub(crate) fn nuevo_chunk(&mut self, tipo: u64) -> R<()> {
+        self.nuevos_chunks(&[tipo])
+    }
+
+    /// Crea un chunk por cada tipo pedido, todos o ninguno. Primero se
+    /// ubican todos en memoria (chunk, grupo con su espacio libre, lugar
+    /// físico y, los del sistema, el arreglo del superbloque); después se
+    /// escriben sus ítems en los árboles de chunks y de aparatos, que ya
+    /// pueden tomar bloques de los chunks nuevos. Si algo falla en el medio,
+    /// todo vuelve a como estaba antes de empezar: un chunk a medias (en el
+    /// árbol de chunks y sin su lugar en el arreglo del superbloque, o sin
+    /// sus extensiones de aparato) deja un volumen que no monta.
+    pub(crate) fn nuevos_chunks(&mut self, tipos: &[u64]) -> R<()> {
         if self.creando_chunk {
             return Err(ErrorArchivos::SinEspacio);
         }
+        self.comprobar_escritura()?;
+        let en_confirmacion = self.en_confirmacion;
+        let antes = self.punto();
         self.creando_chunk = true;
-        let r = self.nuevo_chunk_adentro(tipo);
+        let r = self.nuevos_chunks_adentro(tipos);
         self.creando_chunk = false;
+        if r.is_err() {
+            self.volver(antes);
+            self.en_confirmacion = en_confirmacion;
+        }
         r
     }
 
-    fn nuevo_chunk_adentro(&mut self, tipo: u64) -> R<()> {
-        self.comprobar_escritura()?;
+    fn nuevos_chunks_adentro(&mut self, tipos: &[u64]) -> R<()> {
+        let mut ubicados = Vec::with_capacity(tipos.len());
+        for &t in tipos {
+            ubicados.push(self.ubicar_chunk(t)?);
+        }
+        for u in ubicados {
+            self.escribir_chunk(u)?;
+        }
+        self.chunks_cambiados = true;
+        Ok(())
+    }
+
+    /// Primera mitad de crear un chunk: elige perfil, aparatos y lugar, y lo
+    /// deja en memoria (chunk, grupo, lugar físico usado, arreglo del
+    /// sistema y características). No escribe ningún árbol.
+    fn ubicar_chunk(&mut self, tipo: u64) -> R<ChunkUbicado> {
         // Tipo y perfil, como los grupos existentes.
         let mixto = self.grupos.values().any(|g| g.banderas & grupo::TIPOS == grupo::DATOS | grupo::METADATOS);
         let tipo_chunk = if mixto && tipo & (grupo::DATOS | grupo::METADATOS) != 0 {
@@ -602,8 +682,12 @@ impl<B: AparatoBloques> Volumen<B> {
             (1, 1, 1, 0)
         };
         let total_volumen = self.total_bytes;
+        // El chunk del sistema solo guarda el árbol de chunks (un bloque de
+        // árbol alcanza para decenas de chunks): con 8 MiB, lo que hace
+        // mkfs.btrfs, sobra, y no se lleva el lugar que necesitan los
+        // metadatos y los datos en un aparato justo.
         let tope = if tipo_chunk & grupo::SISTEMA != 0 {
-            32 * MIB
+            8 * MIB
         } else if tipo_chunk == grupo::DATOS {
             1024 * MIB
         } else {
@@ -641,8 +725,12 @@ impl<B: AparatoBloques> Volumen<B> {
             1
         };
         // Tamaño de cada franja: lo que pide el objetivo, sin pasar de lo que
-        // cabe en el aparato más justo (en DUP, dos veces en el mismo).
-        let mut franja = (objetivo / datos_por_fila).max(LARGO_FRANJA * 4);
+        // cabe en el aparato más justo (en DUP, dos veces en el mismo). Se
+        // toma lo más grande que cabe, no la mitad de la mitad del objetivo:
+        // achicar a saltos deja afuera lugar que había y hace fallar pedidos
+        // (una extensión de datos que se reubica entera) que sí cabían.
+        let cabe_en_todos = elegidos.iter().map(|(_, h)| mayor_que_cabe(h, franjas_por_aparato)).min().unwrap_or(0);
+        let mut franja = (objetivo / datos_por_fila).min(cabe_en_todos).max(LARGO_FRANJA * 4);
         franja -= franja % LARGO_FRANJA;
         let mut fisicos: Vec<(u64, u64)>;
         loop {
@@ -719,6 +807,39 @@ impl<B: AparatoBloques> Volumen<B> {
                 agregar_rango(u.entry(a).or_default(), f, franja);
             }
         }
+        // Los chunks del sistema también van en el arreglo del superbloque:
+        // sin él, el árbol de chunks que viva en este chunk no se puede leer
+        // al montar.
+        if tipo_chunk & grupo::SISTEMA != 0 {
+            let mut arreglo = match &self.arreglo_nuevo {
+                Some(a) => a.clone(),
+                None => self.sb.arreglo_sistema().to_vec(),
+            };
+            let mut k = vec![0u8; CLAVE];
+            Clave::nueva(objeto::PRIMER_CHUNK, tipo::CHUNK, logico).escribir(&mut k, 0);
+            if arreglo.len() + k.len() + bytes_chunk.len() > ARREGLO_SISTEMA {
+                return Err(ErrorArchivos::SinEspacio);
+            }
+            arreglo.extend_from_slice(&k);
+            arreglo.extend_from_slice(&bytes_chunk);
+            self.arreglo_nuevo = Some(arreglo);
+        }
+        if paridad > 0 {
+            self.incompat_nuevas |= incompatible::RAID56;
+            self.incompat_quitadas &= !incompatible::RAID56;
+        }
+        if perfil & (grupo::RAID1C3 | grupo::RAID1C4) != 0 {
+            self.incompat_nuevas |= incompatible::RAID1C34;
+            self.incompat_quitadas &= !incompatible::RAID1C34;
+        }
+        Ok(ChunkUbicado { logico, bytes_chunk, fisicos, franja })
+    }
+
+    /// Segunda mitad de crear un chunk: sus ítems en el árbol de chunks (el
+    /// chunk y los bytes usados de cada aparato) y en el de aparatos (una
+    /// extensión por franja).
+    fn escribir_chunk(&mut self, u: ChunkUbicado) -> R<()> {
+        let ChunkUbicado { logico, bytes_chunk, fisicos, franja } = u;
         // Árbol de chunks: el chunk y cada aparato con sus bytes usados.
         self.insertar_item(objeto::ARBOL_CHUNKS, Clave::nueva(objeto::PRIMER_CHUNK, tipo::CHUNK, logico), &bytes_chunk)?;
         let mut por_aparato: BTreeMap<u64, u64> = BTreeMap::new();
@@ -754,30 +875,6 @@ impl<B: AparatoBloques> Volumen<B> {
             poner_u64(&mut d, 24, franja);
             d[32..48].copy_from_slice(&uuid_chunks);
             self.insertar_item(objeto::ARBOL_APARATOS, Clave::nueva(a, tipo::EXTENSION_APARATO, f), &d)?;
-        }
-        // Los chunks del sistema también van en el arreglo del superbloque.
-        if tipo_chunk & grupo::SISTEMA != 0 {
-            let mut arreglo = match &self.arreglo_nuevo {
-                Some(a) => a.clone(),
-                None => self.sb.arreglo_sistema().to_vec(),
-            };
-            let mut k = vec![0u8; CLAVE];
-            Clave::nueva(objeto::PRIMER_CHUNK, tipo::CHUNK, logico).escribir(&mut k, 0);
-            if arreglo.len() + k.len() + bytes_chunk.len() > ARREGLO_SISTEMA {
-                return Err(ErrorArchivos::SinEspacio);
-            }
-            arreglo.extend_from_slice(&k);
-            arreglo.extend_from_slice(&bytes_chunk);
-            self.arreglo_nuevo = Some(arreglo);
-        }
-        self.chunks_cambiados = true;
-        if paridad > 0 {
-            self.incompat_nuevas |= incompatible::RAID56;
-            self.incompat_quitadas &= !incompatible::RAID56;
-        }
-        if perfil & (grupo::RAID1C3 | grupo::RAID1C4) != 0 {
-            self.incompat_nuevas |= incompatible::RAID1C34;
-            self.incompat_quitadas &= !incompatible::RAID1C34;
         }
         Ok(())
     }

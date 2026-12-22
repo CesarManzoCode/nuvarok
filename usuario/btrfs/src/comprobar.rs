@@ -1,9 +1,10 @@
 //! Revisión del volumen: recorre todos los árboles y compara lo que
 //! encuentra con el árbol de extensiones (cuentas de referencias de cada
 //! bloque de árbol y de cada extensión de datos), los bytes usados de cada
-//! grupo y del superbloque, el árbol de espacio libre o la caché v1, y con
-//! cuotas simples, la cuenta de cada grupo contra los dueños de las
-//! extensiones.
+//! grupo y del superbloque, el árbol de espacio libre o la caché v1, los
+//! chunks contra el arreglo del superbloque y el árbol de aparatos (lo que
+//! el montaje necesita para encontrarlos), y con cuotas simples, la cuenta
+//! de cada grupo contra los dueños de las extensiones.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -264,6 +265,12 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         rev.espacio_libre_revisado = fst_revisado;
 
+        // Chunks: lo que el montaje necesita para encontrarlos. Cada chunk
+        // del árbol de chunks del sistema va también en el arreglo del
+        // superbloque (y nada más va ahí), y cada franja de cada chunk tiene
+        // su extensión de aparato que la nombra (y ninguna sobra).
+        self.revisar_chunks(&mut rev)?;
+
         // Cuotas simples: cada grupo debe decir lo que su dueño tiene según
         // el árbol de extensiones.
         if self.cuotas_activas && self.cuotas_simples.is_some() {
@@ -294,5 +301,77 @@ impl<B: AparatoBloques> Volumen<B> {
             }
         }
         Ok(rev)
+    }
+
+    /// Compara el árbol de chunks con el arreglo de chunks del sistema del
+    /// superbloque y con las extensiones del árbol de aparatos.
+    fn revisar_chunks(&mut self, rev: &mut Revision) -> Result<(), ErrorArchivos> {
+        let mut del_arbol: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+        self.recorrer(objeto::ARBOL_CHUNKS, Clave::MINIMA, &mut |k, d| {
+            if k.tipo == tipo::CHUNK {
+                del_arbol.insert(k.desp, d.to_vec());
+            }
+            true
+        })?;
+        let arreglo = match crate::mapa::chunks_del_arreglo(self.sb.arreglo_sistema()) {
+            Some(a) => a,
+            None => {
+                rev.errores.push(String::from("el arreglo de chunks del sistema del superbloque no se puede leer"));
+                Vec::new()
+            }
+        };
+        let en_arreglo: BTreeSet<u64> = arreglo.iter().map(|c| c.logico).collect();
+        let mut chunks = Vec::new();
+        for (&logico, d) in &del_arbol {
+            match crate::mapa::Chunk::leer(logico, d) {
+                Some((c, _)) => chunks.push(c),
+                None => rev.errores.push(format!("el chunk en {:#x} del árbol de chunks no se puede leer", logico)),
+            }
+        }
+        for c in &chunks {
+            if c.tipo & grupo::SISTEMA != 0 && !en_arreglo.contains(&c.logico) {
+                rev.errores.push(format!(
+                    "el chunk del sistema en {:#x} está en el árbol de chunks y no en el arreglo del superbloque: el árbol de chunks que viva en él no se puede leer al montar",
+                    c.logico
+                ));
+            }
+        }
+        for c in &arreglo {
+            match chunks.iter().find(|x| x.logico == c.logico) {
+                Some(x) if x.tipo & grupo::SISTEMA != 0 && x.largo == c.largo => {}
+                _ => rev.errores.push(format!(
+                    "el arreglo del superbloque tiene un chunk en {:#x} que no es un chunk del sistema igual en el árbol de chunks",
+                    c.logico
+                )),
+            }
+        }
+        // Extensiones de aparato: (aparato, físico) → (chunk, largo).
+        let mut extensiones: BTreeMap<(u64, u64), (u64, u64)> = BTreeMap::new();
+        self.recorrer(objeto::ARBOL_APARATOS, Clave::MINIMA, &mut |k, d| {
+            if k.tipo == tipo::EXTENSION_APARATO && d.len() >= EXTENSION_APARATO {
+                extensiones.insert((k.objeto, k.desp), (u64_en(d, 16), u64_en(d, 24)));
+            }
+            true
+        })?;
+        for c in &chunks {
+            let l = c.largo_por_franja();
+            for f in &c.franjas {
+                match extensiones.remove(&(f.aparato, f.fisico)) {
+                    Some((logico, largo)) if logico == c.logico && largo == l => {}
+                    Some((logico, largo)) => rev.errores.push(format!(
+                        "la extensión del aparato {} en {:#x} dice ser del chunk {:#x} con {} bytes, y es la franja del chunk {:#x} de {} bytes",
+                        f.aparato, f.fisico, logico, largo, c.logico, l
+                    )),
+                    None => rev.errores.push(format!(
+                        "la franja del chunk {:#x} en el aparato {} ({:#x}) no tiene su extensión en el árbol de aparatos",
+                        c.logico, f.aparato, f.fisico
+                    )),
+                }
+            }
+        }
+        for ((a, f), (logico, _)) in extensiones {
+            rev.errores.push(format!("la extensión del aparato {} en {:#x} nombra el chunk {:#x}, que no tiene esa franja", a, f, logico));
+        }
+        Ok(())
     }
 }
