@@ -14,7 +14,6 @@ use nv::interfaz::{PLAZO_INFINITO, TipoObjeto, modo_espera, paquete, senales};
 use nv::tiempo::{Duracion, Instante, plazo_en};
 use nv::{Canal, Error, Memoria, Puerto, eprintln};
 
-use crate::adaptadores::Capa;
 use crate::nodos::{Compartido, Tabla};
 
 const CLAVE_ENERGIA: u64 = 1;
