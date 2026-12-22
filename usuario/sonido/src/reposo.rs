@@ -35,11 +35,11 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use nv::eprintln;
-use sonido::{conexion, tipo_salida};
+use sonido::conexion;
 
+use crate::controlador::Controlador;
 use crate::fallo::Fallo;
-use crate::hdmi;
-use crate::registros::*;
+use crate::flujo::FlujoHw;
 use crate::ruta;
 use crate::servicio::Servicio;
 
@@ -84,14 +84,16 @@ impl Servicio {
     fn preparar_suspension(&mut self) {
         self.en_reposo = true;
         let mut detenidos = 0;
-        for f in self.flujos.iter_mut() {
-            if !f.hw.corriendo {
+        let de_salida = self.mezclas.iter_mut().map(|m| (m.ctl, &mut m.hw));
+        let de_entrada = self.capturas.iter_mut().map(|c| (c.ctl, &mut c.hw));
+        for (ci, hw) in de_salida.chain(de_entrada) {
+            if !hw.corriendo {
                 continue;
             }
-            let ctl = &mut self.controladores[f.ctl];
-            f.hw.actualizar(ctl);
-            f.hw.detener(ctl);
-            f.hw.pausado = true;
+            let ctl = &mut self.controladores[ci];
+            hw.actualizar(ctl);
+            hw.detener(ctl);
+            hw.pausado = true;
             detenidos += 1;
         }
         self.anotar_energia(format!("SUSPENDIENDO: {} flujos detenidos; sin tocar el hardware hasta REANUDADO", detenidos));
@@ -122,15 +124,22 @@ impl Servicio {
                     eprintln!("sonido: {}: no se pudo reanudar: {}", nombre, texto);
                     self.fallos.push(format!("{}: no se pudo reanudar: {}", nombre, texto));
                     // Sus flujos no se pueden usar: el cliente recibe la causa.
-                    for f in self.flujos.iter_mut().filter(|f| f.ctl == i) {
-                        f.hw.pausado = false;
-                        f.hw.interrumpido = false;
-                        if f.hw.averia.is_none() {
-                            f.hw.averia = Some(Fallo::hardware(format!("el controlador {} no volvió al reanudar: {}", nombre, texto)));
+                    for (ci, hw) in self.flujos_hw() {
+                        if ci != i {
+                            continue;
+                        }
+                        hw.pausado = false;
+                        hw.interrumpido = false;
+                        if hw.averia.is_none() {
+                            hw.averia = Some(Fallo::hardware(format!("el controlador {} no volvió al reanudar: {}", nombre, texto)));
                         }
                     }
                 }
             }
+        }
+        // Los de clientes que se fueron mientras se dormía.
+        if let Err(e) = self.soltar_mezclas_vacias().and(self.soltar_capturas_vacias()) {
+            self.anotar_fallo(format!("al reanudar: {}", e));
         }
         if let Some(o) = &self.energia {
             o.anotar_reanudado(retomados > 0, fallidos > 0);
@@ -185,19 +194,29 @@ impl Servicio {
         Ok((true, notas))
     }
 
+    /// Los flujos del controlador de todas las mezclas y capturas, con el
+    /// índice de su controlador.
+    fn flujos_hw(&mut self) -> impl Iterator<Item = (usize, &mut FlujoHw)> {
+        let de_salida = self.mezclas.iter_mut().map(|m| (m.ctl, &mut m.hw));
+        let de_entrada = self.capturas.iter_mut().map(|c| (c.ctl, &mut c.hw));
+        de_salida.chain(de_entrada)
+    }
+
     /// Vuelve a arrancar los flujos de `i` que se pausaron para dormir (el
     /// controlador no se reinició).
     fn arrancar_pausados(&mut self, i: usize, notas: &mut Vec<String>) -> usize {
         let mut n = 0;
-        for f in self.flujos.iter_mut().filter(|f| f.ctl == i) {
-            if f.hw.pausado || f.hw.interrumpido {
-                f.hw.pausado = false;
-                f.hw.interrumpido = false;
-                if f.hw.averia.is_none() {
-                    f.hw.iniciar(&mut self.controladores[i]);
+        let de_salida = self.mezclas.iter_mut().map(|m| (m.ctl, &mut m.hw));
+        let de_entrada = self.capturas.iter_mut().map(|c| (c.ctl, &mut c.hw));
+        for (_, hw) in de_salida.chain(de_entrada).filter(|(ci, _)| *ci == i) {
+            if hw.pausado || hw.interrumpido {
+                hw.pausado = false;
+                hw.interrumpido = false;
+                if hw.averia.is_none() {
+                    hw.iniciar(&mut self.controladores[i]);
                     n += 1;
                 } else {
-                    notas.push(format!("flujo {}: no se arranca, tiene una avería pendiente", f.id));
+                    notas.push(format!("descriptor de flujo {}: no se arranca, tiene una avería pendiente", hw.sd));
                 }
             }
         }
@@ -235,6 +254,7 @@ impl Servicio {
                 continue;
             }
             let cd = self.entradas[ei].codec;
+            let capturando = self.captura_de(ei).is_some();
             let (codec, ctl) = (&self.codecs[cd].codec, &mut self.controladores[i]);
             let e = &self.entradas[ei];
             if let (Some(et), Some(w)) = (e.etiqueta_aviso, codec.widget(e.ruta.pin))
@@ -242,7 +262,8 @@ impl Servicio {
             {
                 notas.push(format!("{}: no se pudo volver a pedir el aviso de presencia: {}", e.nombre, f));
             }
-            if e.armada.is_ok() && e.conexion != conexion::DESCONECTADA {
+            // Las que están capturando se arman al reponer su flujo.
+            if e.armada.is_ok() && e.conexion != conexion::DESCONECTADA && !capturando {
                 if let Err(f) = ruta::preparar_entrada(ctl, codec, &e.ruta) {
                     let t = format!("{}: no se pudo volver a armar la ruta de entrada: {}", e.nombre, f);
                     notas.push(t);
@@ -252,81 +273,50 @@ impl Servicio {
         }
     }
 
-    /// Vuelve a programar cada flujo del controlador `i` y arranca los que
-    /// corrían. Un flujo que no se puede reponer queda detenido con su avería.
+    /// Vuelve a programar cada mezcla y captura del controlador `i` y arranca
+    /// las que corrían. La que no se puede reponer queda detenida con su avería.
     fn reponer_flujos(&mut self, i: usize, notas: &mut Vec<String>) {
-        for fi in 0..self.flujos.len() {
-            if self.flujos[fi].ctl != i {
+        for mi in 0..self.mezclas.len() {
+            if self.mezclas[mi].ctl != i {
                 continue;
             }
-            let id = self.flujos[fi].id;
-            let estaba = {
-                let h = &self.flujos[fi].hw;
-                h.corriendo || h.pausado || h.interrumpido
-            };
-            match self.reponer_flujo(fi) {
-                Ok(()) => {
-                    let f = &mut self.flujos[fi];
-                    f.hw.pausado = false;
-                    f.hw.interrumpido = false;
-                    f.hw.realinear();
-                    if estaba && f.hw.averia.is_none() {
-                        f.hw.iniciar(&mut self.controladores[i]);
-                        notas.push(format!("flujo {}: vuelto a programar y arrancado", id));
-                    } else {
-                        notas.push(format!("flujo {}: vuelto a programar", id));
-                    }
-                }
-                Err(f) => {
-                    let texto = format!("flujo {}: no se pudo volver a programar al reanudar: {}", id, f);
-                    notas.push(texto);
-                    let h = &mut self.flujos[fi].hw;
-                    h.pausado = false;
-                    h.interrumpido = false;
-                    h.corriendo = false;
-                    h.averia = Some(f.en("al reanudar"));
-                }
+            let si = self.mezclas[mi].salida;
+            let formato = self.mezclas[mi].formato;
+            let estaba = corria(&self.mezclas[mi].hw);
+            let resultado = {
+                let ctl = &mut self.controladores[i];
+                self.mezclas[mi].hw.reprogramar(ctl)
             }
+            .and_then(|()| self.configurar_salida(si, formato, self.mezclas[mi].hw.etiqueta));
+            let que = format!("mezcla de «{}»", self.salidas[si].nombre);
+            let ctl = &mut self.controladores[i];
+            seguir(&mut self.mezclas[mi].hw, ctl, estaba, resultado, &que, notas);
+        }
+        for k in 0..self.capturas.len() {
+            if self.capturas[k].ctl != i {
+                continue;
+            }
+            let ei = self.capturas[k].entrada;
+            let formato = self.capturas[k].formato;
+            let estaba = corria(&self.capturas[k].hw);
+            let resultado = self.reponer_captura(k, ei).and_then(|()| self.configurar_entrada(ei, formato, self.capturas[k].hw.etiqueta));
+            let que = format!("captura de «{}»", self.entradas[ei].nombre);
+            let ctl = &mut self.controladores[i];
+            seguir(&mut self.capturas[k].hw, ctl, estaba, resultado, &que, notas);
         }
     }
 
-    /// El descriptor de flujo y el conversor del flujo `fi`, como al abrirlo.
-    fn reponer_flujo(&mut self, fi: usize) -> Result<(), Fallo> {
-        let (ci, si, fmt, etiqueta) = {
-            let f = &self.flujos[fi];
-            (f.ctl, f.salida, f.hw.formato, f.hw.etiqueta)
+    /// El descriptor de flujo y la ruta de la captura `k`, como al abrirla.
+    fn reponer_captura(&mut self, k: usize, ei: usize) -> Result<(), Fallo> {
+        let (ci, cd, volumen) = {
+            let e = &self.entradas[ei];
+            (e.ctl, e.codec, e.volumen)
         };
-        let (cd, pin, conv, tipo) = {
-            let s = &self.salidas[si];
-            (s.codec, s.pin, s.ruta.conversor, s.tipo)
-        };
-        let canales = u32::from(fmt & 0xf) + 1;
-        let es_hdmi = tipo == tipo_salida::HDMI || tipo == tipo_salida::DISPLAYPORT;
-        let digital = self.codecs[cd].codec.widget(conv).is_some_and(|w| w.es_digital());
-        let d = self.codecs[cd].codec.direccion;
+        let codec = &self.codecs[cd].codec;
         let ctl = &mut self.controladores[ci];
-        self.flujos[fi].hw.reprogramar(ctl)?;
-        ctl.v12(d, conv, V_FIJAR_POTENCIA, 0)?;
-        ctl.v4(d, conv, V4_FIJAR_FORMATO, u32::from(fmt))?;
-        ctl.v12(d, conv, V_FIJAR_FLUJO_CANAL, u32::from(etiqueta) << 4)?;
-        if digital {
-            ctl.v12(d, conv, V_FIJAR_DIGITAL1, 0x01)?;
-        }
-        if es_hdmi {
-            hdmi::configurar_audio(ctl, d, pin, conv, canales).map_err(|f| f.en("configurar el audio HDMI/DP"))?;
-        }
-        let lf = ctl.v12(d, conv, V_LEER_FLUJO_CANAL, 0)? & 0xff;
-        let ff = ctl.v4(d, conv, V4_LEER_FORMATO, 0)? & 0xffff;
-        if lf != u32::from(etiqueta) << 4 || ff != u32::from(fmt) {
-            return Err(Fallo::hardware(format!(
-                "el conversor {:#04x} no guardó lo escrito: flujo y canal {:#04x} (se escribió {:#04x}), formato {:#06x} (se escribió {:#06x})",
-                conv,
-                lf,
-                u32::from(etiqueta) << 4,
-                ff,
-                fmt
-            )));
-        }
+        self.capturas[k].hw.reprogramar(ctl)?;
+        ruta::preparar_entrada(ctl, codec, &self.entradas[ei].ruta)?;
+        ruta::aplicar_volumen_captura(ctl, codec, &self.entradas[ei].ruta, volumen)?;
         Ok(())
     }
 
@@ -338,5 +328,32 @@ impl Servicio {
             None => nv::energia::InformeEnergia::default(),
         };
         self.responder(posicion, id, sonido::Respuesta::default(), "", &informe.a_bytes())
+    }
+}
+
+fn corria(hw: &FlujoHw) -> bool {
+    hw.corriendo || hw.pausado || hw.interrumpido
+}
+
+/// Tras intentar reponer un flujo: realinea y arranca, o deja la causa.
+fn seguir(hw: &mut FlujoHw, ctl: &mut Controlador, estaba: bool, resultado: Result<(), Fallo>, que: &str, notas: &mut Vec<String>) {
+    hw.pausado = false;
+    hw.interrumpido = false;
+    match resultado {
+        Ok(()) => {
+            hw.corriendo = false;
+            hw.realinear();
+            if estaba && hw.averia.is_none() {
+                hw.iniciar(ctl);
+                notas.push(format!("{}: vuelta a programar y arrancada", que));
+            } else {
+                notas.push(format!("{}: vuelta a programar", que));
+            }
+        }
+        Err(f) => {
+            notas.push(format!("{}: no se pudo volver a programar al reanudar: {}", que, f));
+            hw.corriendo = false;
+            hw.averia = Some(f.en("al reanudar"));
+        }
     }
 }

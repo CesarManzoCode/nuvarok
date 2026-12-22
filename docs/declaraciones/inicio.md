@@ -494,14 +494,13 @@ por el código de salida del hijo.
   `PuertosEs` con el puerto 0x80.
 - `sonido`: después de `aparatos`, pide su canal a `manejadores` (programa
   propio `sonido.elf`, con una conexión nueva con el administrador,
-  `papel::CANAL` `aparatos`, y su canal `sonido`; o dentro del anfitrión), pide su informe y lo muestra completo
-  (controladores, códecs, widgets y pines con su conexión), lista las salidas,
-  prueba volumen y silencio y reproduce un tono de 440 Hz de un segundo en cada
-  salida conectada (y en cada HDMI/DP, que si no puede sonar sin el manejador
-  de video, D-050, se muestra como «no soportado» con la explicación) y
-  comprueba que el servicio está suscrito a los eventos de energía
-  (`ENERGIA`, `suscrito` = 1 y ningún fallo al reanudar; solo lee su informe).
-  Detalle en la declaración [sonido](sonido.md).
+  `papel::CANAL` `aparatos`, y su canal `sonido`; o dentro del anfitrión);
+  va después de la sección de video, que enciende el audio de la HDMI. Pide
+  `REVISAR`, muestra su informe completo, lista salidas y entradas, comprueba
+  que está suscrito a los eventos de energía, prueba volumen y silencio, da un
+  tono de un segundo en cada salida conectada y en cada HDMI/DP, hace sonar dos
+  flujos a la vez mezclados y captura 0,3 s de una entrada midiendo sus niveles
+  sin guardar nada. Detalle en la declaración [sonido](sonido.md).
 - `usb`: pide su canal a `manejadores` (programa propio `usb.elf`, o dentro del
   anfitrión: en la máquina de César ya corre desde la sección `disco`, porque
   comparte grupo de aislamiento con el SATA y la Ethernet). Su conexión con el

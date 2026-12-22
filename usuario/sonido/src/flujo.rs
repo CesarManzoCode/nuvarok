@@ -1,17 +1,17 @@
-//! Flujos de salida: un descriptor de flujo del controlador con su lista de
-//! descriptores de búfer (BDL), un anillo de fragmentos en memoria DMA, el
-//! formato PCM y la posición.
+//! Flujos del controlador, de salida o de captura: un descriptor de flujo con
+//! su lista de descriptores de búfer (BDL), un anillo de fragmentos en memoria
+//! DMA, el formato PCM y la posición.
 //!
-//! El anillo se llena con `escribir`; el DMA lo lee en círculo. Lo que ya
-//! sonó se pone a cero cuanto antes (`actualizar`), así que si el cliente se
-//! atrasa suena silencio y no un eco de lo anterior.
+//! En salida el anillo se llena con `escribir` y el DMA lo lee en círculo; lo
+//! que ya sonó se pone a cero cuanto antes (`actualizar`), así que si la
+//! mezcla se atrasa suena silencio y no un eco de lo anterior. En captura el
+//! DMA lo escribe en círculo y `leer_nuevo` saca lo que llegó.
 
 use alloc::format;
 use alloc::string::String;
 
 use biblioteca as nv;
 use nv::tiempo::{Duracion, Instante};
-use sonido::PROFUNDIDADES;
 
 use crate::controlador::Controlador;
 use crate::fallo::Fallo;
@@ -19,12 +19,14 @@ use crate::memoria_dma::Dma;
 use crate::registros::*;
 
 /// Fragmentos del anillo.
-const FRAGMENTOS: usize = 4;
-/// Bytes que se pretenden por fragmento.
-const BYTES_FRAGMENTO: usize = 8192;
+const FRAGMENTOS: usize = 8;
+/// Fragmentos por segundo: cada uno dura unos 20 ms sea cual sea el formato,
+/// así el anillo aguanta unos 160 ms.
+const FRAGMENTOS_POR_SEGUNDO: u64 = 50;
 /// Desplazamiento del anillo dentro de la memoria del flujo (la BDL ocupa la primera página).
 const ANILLO: usize = 4096;
-/// Bytes detrás de la posición del DMA que no se tocan (lo que el FIFO ya trae o está trayendo).
+/// Bytes junto a la posición del DMA que no se tocan (lo que el FIFO ya trae,
+/// está trayendo o todavía no llevó a memoria).
 const GUARDA: u64 = 256;
 /// Si la posición no se mueve este tiempo con el flujo corriendo, el flujo está atascado.
 const ATASCO_MS: u64 = 150;
@@ -60,11 +62,6 @@ pub fn formato_hda(frecuencia: u32, bits: u32, canales: u32) -> Option<u16> {
     Some((base << 14) | (mult << 11) | (div << 8) | (b << 4) | (canales as u16 - 1))
 }
 
-/// Posición de `bits` en la máscara de profundidades que ve el cliente.
-pub fn bit_profundidad(bits: u32) -> Option<u32> {
-    PROFUNDIDADES.iter().position(|&p| p == bits).map(|n| n as u32)
-}
-
 pub struct FlujoHw {
     /// Índice global del descriptor de flujo.
     pub sd: usize,
@@ -75,20 +72,19 @@ pub struct FlujoHw {
     pub bytes_fragmento: usize,
     pub formato: u16,
     pub bytes_cuadro: usize,
-    pub bytes_por_segundo: u64,
-    /// Bytes que el cliente entregó y se aceptaron.
-    pub aceptados: u64,
+    /// El DMA escribe el anillo (entrada) en lugar de leerlo.
+    pub captura: bool,
     /// Puntero absoluto de escritura del anillo (incluye el silencio insertado).
     escritos: u64,
-    /// Bytes que el DMA ya leyó en total.
+    /// Bytes que pasaron por el DMA en total.
     pub reproducidos: u64,
+    /// En captura, hasta dónde (absoluto) se sacó.
+    leidos: u64,
     /// Hasta dónde (absoluto) lo ya sonado quedó en cero o reemplazado.
     limpiado: u64,
     ultimo_lpib: u32,
     pub corriendo: bool,
-    /// Se pidió vaciar: no cuentan como vacíos los que sigan al último dato.
-    pub drenando: bool,
-    fin_datos: u64,
+    /// Veces que el DMA alcanzó a la escritura (la mezcla llegó tarde).
     pub vacios: u64,
     pub silencio_insertado: u64,
     ultimo_avance: Instante,
@@ -109,11 +105,22 @@ pub struct FlujoHw {
 
 impl FlujoHw {
     /// Arma el descriptor `sd`: memoria DMA, BDL, formato y reinicio del flujo. No lo echa a andar.
-    pub fn armar(ctl: &mut Controlador, sd: usize, formato: u16, bytes_cuadro: usize, bytes_por_segundo: u64) -> Result<FlujoHw, Fallo> {
-        let etiqueta = (sd - ctl.iss + 1) as u8;
+    pub fn armar(ctl: &mut Controlador, sd: usize, formato: u16, bytes_cuadro: usize, bytes_por_segundo: u64, captura: bool) -> Result<FlujoHw, Fallo> {
+        // La etiqueta no se repite dentro de cada sentido: los de entrada
+        // cuentan los suyos (y después los bidireccionales usados de entrada).
+        let etiqueta = if sd < ctl.iss {
+            sd + 1
+        } else if sd < ctl.iss + ctl.oss {
+            sd - ctl.iss + 1
+        } else {
+            sd - ctl.oss + 1
+        } as u8;
+        if etiqueta > 15 {
+            return Err(Fallo::hardware(format!("el descriptor de flujo {} pide la etiqueta {} y solo hay 15", sd, etiqueta)));
+        }
         // Fragmentos que son múltiplos de 128 bytes y de un cuadro entero.
         let unidad = lcm(bytes_cuadro.max(1), 128);
-        let fragmento = (BYTES_FRAGMENTO / unidad).max(1) * unidad;
+        let fragmento = ((bytes_por_segundo / FRAGMENTOS_POR_SEGUNDO) as usize / unidad).max(1) * unidad;
         let bufer = fragmento * FRAGMENTOS;
         let dma = Dma::nueva(&ctl.dominio, ANILLO + bufer, "flujo de audio")?;
         if !ctl.dma64 && (dma.bus() + (ANILLO + bufer) as u64) >> 32 != 0 {
@@ -157,15 +164,13 @@ impl FlujoHw {
             bytes_fragmento: fragmento,
             formato,
             bytes_cuadro,
-            bytes_por_segundo,
-            aceptados: 0,
+            captura,
             escritos: 0,
             reproducidos: 0,
+            leidos: 0,
             limpiado: 0,
             ultimo_lpib: 0,
             corriendo: false,
-            drenando: false,
-            fin_datos: 0,
             vacios: 0,
             silencio_insertado: 0,
             ultimo_avance: ahora,
@@ -208,6 +213,13 @@ impl FlujoHw {
     /// contadores que ve el cliente (`aceptados`, `reproducidos`) siguen igual.
     pub fn realinear(&mut self) {
         let bufer = self.bytes_bufer as u64;
+        if self.captura {
+            // Lo que no se sacó se perdió con el reinicio.
+            self.desfase = (bufer - self.reproducidos % bufer) % bufer;
+            self.leidos = self.reproducidos;
+            self.ultimo_lpib = 0;
+            return;
+        }
         let pendientes = (self.escritos - self.reproducidos.min(self.escritos)).min(bufer) as usize;
         let mut copia = alloc::vec![0u8; pendientes];
         if pendientes > 0 {
@@ -227,6 +239,11 @@ impl FlujoHw {
         self.ultimo_lpib = 0;
     }
 
+    /// Hasta dónde (absoluto) se ha escrito.
+    pub fn escritos(&self) -> u64 {
+        self.escritos
+    }
+
     /// Bytes que caben ahora en el anillo (cuadros enteros).
     pub fn libres(&self) -> usize {
         let ocupados = self.escritos - self.reproducidos.min(self.escritos);
@@ -240,7 +257,7 @@ impl FlujoHw {
         self.escritos.saturating_sub(self.reproducidos)
     }
 
-    /// Copia al anillo cuantas muestras quepan; devuelve los bytes aceptados.
+    /// Copia al anillo cuantas muestras quepan; devuelve los bytes copiados.
     pub fn escribir(&mut self, datos: &[u8]) -> usize {
         let n = datos.len().min(self.libres()) / self.bytes_cuadro * self.bytes_cuadro;
         if n == 0 {
@@ -253,7 +270,6 @@ impl FlujoHw {
             self.dma.escribir(ANILLO, &datos[primero..n]);
         }
         self.escritos += n as u64;
-        self.aceptados += n as u64;
         // Lo que se pisó ya no es viejo.
         self.limpiado = self.limpiado.max(self.escritos.saturating_sub(self.bytes_bufer as u64));
         n
@@ -278,27 +294,31 @@ impl FlujoHw {
         self.inicio = Some(ahora);
     }
 
-    /// Pide que todo lo aceptado suene hasta el final.
-    pub fn vaciar(&mut self, ctl: &mut Controlador) {
-        if !self.drenando {
-            self.drenando = true;
-            self.fin_datos = self.escritos;
+    /// En captura, agrega a `destino` lo que el DMA trajo desde la última vez
+    /// (cuadros enteros). Devuelve los bytes que ya se habían pisado.
+    pub fn leer_nuevo(&mut self, destino: &mut alloc::vec::Vec<u8>) -> u64 {
+        let bufer = self.bytes_bufer as u64;
+        let cuadro = self.bytes_cuadro as u64;
+        let hasta = self.reproducidos.saturating_sub(GUARDA) / cuadro * cuadro;
+        let mut perdidos = 0;
+        let tope = (bufer - GUARDA) / cuadro * cuadro;
+        if hasta.saturating_sub(self.leidos) > tope {
+            perdidos = hasta - self.leidos - tope;
+            self.leidos = hasta - tope;
         }
-        if !self.corriendo && self.escritos > 0 {
-            self.iniciar(ctl);
+        let n = hasta.saturating_sub(self.leidos) as usize;
+        if n > 0 {
+            let inicio = destino.len();
+            destino.resize(inicio + n, 0);
+            let pos = ((self.leidos + self.desfase) % bufer) as usize;
+            let primero = n.min(self.bytes_bufer - pos);
+            self.dma.leer(ANILLO + pos, &mut destino[inicio..inicio + primero]);
+            if primero < n {
+                self.dma.leer(ANILLO, &mut destino[inicio + primero..]);
+            }
+            self.leidos += n as u64;
         }
-    }
-
-    /// Todo lo que había al pedir vaciar ya sonó.
-    pub fn terminado(&self) -> bool {
-        if !self.drenando {
-            return false;
-        }
-        if self.fin_datos == 0 {
-            return true;
-        }
-        // Un poco más, por lo que el FIFO del controlador todavía tiene.
-        self.reproducidos >= self.fin_datos + self.bytes_por_segundo / 200
+        perdidos
     }
 
     /// Lee la posición del DMA, cuenta los vacíos, limpia lo sonado y detecta
@@ -329,18 +349,22 @@ impl FlujoHw {
             let control = ctl.r8(r + SD_CTL);
             let fifos = ctl.r16(r + SD_FIFOS);
             self.averia = Some(Fallo::hardware(format!(
-                "el DMA del flujo {} no avanza desde hace {} ms: SDLPIB = {}, SDCTL = {:#04x}, SDSTS = {:#04x}, SDFIFOS = {}, SDFMT = {:#06x}, SDCBL = {}, reproducidos = {} bytes, escritos = {} bytes",
+                "el DMA del flujo {} no avanza desde hace {} ms: SDLPIB = {}, SDCTL = {:#04x}, SDSTS = {:#04x}, SDFIFOS = {}, SDFMT = {:#06x}, SDCBL = {}, transferidos = {} bytes, escritos = {} bytes",
                 self.sd, ATASCO_MS, lpib, control, estado, fifos, ctl.r16(r + SD_FMT), ctl.r32(r + SD_CBL), self.reproducidos, self.escritos
             )));
             self.detener(ctl);
             return;
         }
+        if self.captura {
+            return;
+        }
         if self.reproducidos > self.escritos {
-            if !self.drenando {
-                self.vacios += 1;
-            }
+            self.vacios += 1;
             self.silencio_insertado += self.reproducidos - self.escritos;
-            self.escritos = self.reproducidos;
+            // Se sigue escribiendo delante del DMA y en un límite de cuadro:
+            // la posición del DMA puede caer en medio de uno.
+            let cuadro = self.bytes_cuadro as u64;
+            self.escritos = (self.reproducidos + GUARDA).div_ceil(cuadro) * cuadro;
         }
         // Lo sonado, detrás de la guarda, vuelve a cero.
         let objetivo = self.reproducidos.saturating_sub(GUARDA);
@@ -385,8 +409,8 @@ impl FlujoHw {
 
     pub fn descripcion(&self) -> String {
         format!(
-            "flujo {} (etiqueta {}): formato {:#06x}, anillo de {} bytes en {} fragmentos de {}, DMA en la dirección de bus {:#x}",
-            self.sd, self.etiqueta, self.formato, self.bytes_bufer, FRAGMENTOS, self.bytes_fragmento, self.dma.bus()
+            "descriptor {} {} (etiqueta {}): formato {:#06x}, anillo de {} bytes en {} fragmentos de {}, DMA en la dirección de bus {:#x}",
+            self.sd, if self.captura { "de captura" } else { "de salida" }, self.etiqueta, self.formato, self.bytes_bufer, FRAGMENTOS, self.bytes_fragmento, self.dma.bus()
         )
     }
 }
