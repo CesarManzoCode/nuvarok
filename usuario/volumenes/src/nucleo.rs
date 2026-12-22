@@ -113,7 +113,7 @@ impl<'a> Nucleo<'a> {
                     Ok(a) => a,
                     Err(e) => {
                         motivos.push(format!("{}: {}", uuid, e));
-                        areas.push(Area { pos, largo, texto: None });
+                        areas.push(Area { pos, largo, texto: None, ignorada: false });
                         continue;
                     }
                 };
@@ -202,7 +202,7 @@ impl<'a> Nucleo<'a> {
         let bueno = Self::bytes_texto(&self.raiz);
         for f in self.fisicos.values_mut() {
             for a in &mut f.areas {
-                if a.texto.is_some_and(|c| c.ignorada) {
+                if a.ignorada {
                     continue;
                 }
                 let al_dia = a
@@ -237,7 +237,7 @@ impl<'a> Nucleo<'a> {
         let mut copias = Vec::new();
         for (uuid, f) in &mut self.fisicos {
             for (i, a) in f.areas.iter().enumerate() {
-                if a.texto.is_some_and(|c| c.ignorada) {
+                if a.ignorada {
                     continue;
                 }
                 copias.push((uuid.clone(), i, a.escribir_texto(&mut f.medio, &bytes)?));
@@ -821,7 +821,7 @@ impl<'a> Nucleo<'a> {
         }
         let cabecera = crate::formato::cabecera_nueva(uuid, medio.bytes());
         preparar(&mut medio, &cabecera)?;
-        let areas = cabecera.areas.iter().map(|&(pos, largo)| Area { pos, largo, texto: None }).collect();
+        let areas = cabecera.areas.iter().map(|&(pos, largo)| Area { pos, largo, texto: None, ignorada: false }).collect();
         Ok((uuid_texto(&uuid), Fisico { medio, cabecera, areas }))
     }
 }
