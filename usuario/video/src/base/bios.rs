@@ -1,8 +1,9 @@
 //! El BIOS de video. En un procesador con gráfica integrada no tiene memoria
 //! propia: el firmware lo deja copiado en la sombra de la ROM (física
-//! 0xC0000); si no está ahí, se busca al principio de la memoria de video y en
-//! la ROM de expansión del aparato, si el firmware la dejó encendida. Cada
-//! copia se comprueba (firma de ROM y marca ATOM) antes de usarla.
+//! 0xC0000); si ahí no vale, se busca en la ROM de expansión del aparato (si
+//! el firmware la dejó encendida) y al principio de la memoria de video. Cada
+//! copia se comprueba entera (`Atom::nuevo`: firmas, largo, suma y tablas)
+//! antes de usarla.
 
 use alloc::format;
 use alloc::string::String;
@@ -12,6 +13,7 @@ use biblioteca as nv;
 use nv::{Aparato, Memoria, Recurso};
 
 use super::{Con, Mapa};
+use crate::atom::Atom;
 use crate::interfaz::{Falla, R};
 
 /// La sombra de la ROM de video: 128 KiB desde aquí.
@@ -20,43 +22,39 @@ const LARGO_SOMBRA: usize = 128 << 10;
 /// Registro de configuración PCI de la ROM de expansión.
 const CONFIG_ROM: u32 = 0x30;
 
-/// El largo de la ROM si `datos` es un BIOS de video ATOM.
-fn largo_valido(datos: &[u8]) -> R<usize> {
-    if datos.len() < 0x4a || datos[0] != 0x55 || datos[1] != 0xaa {
-        return Err(Falla::nueva(format!("no empieza con la firma de ROM 55 AA (empieza con {:02x?})", &datos[..2.min(datos.len())])));
+/// Un BIOS comprobado.
+pub struct Bios {
+    pub rom: Vec<u8>,
+    pub atom: Atom,
+    /// De dónde salió y por qué no valieron las copias anteriores.
+    pub origen: String,
+}
+
+/// Recorta la copia al largo que dice la ROM y la comprueba entera.
+fn validar(mut datos: Vec<u8>) -> R<(Vec<u8>, Atom)> {
+    if datos.len() < 3 || datos[0] != 0x55 || datos[1] != 0xaa {
+        return Err(Falla::nueva(format!("no empieza con la firma de ROM 55 AA (empieza con {:02x?})", &datos[..datos.len().min(4)])));
     }
     let largo = usize::from(datos[2]) * 512;
-    if largo < 0x4a || largo > datos.len() {
+    if largo == 0 || largo > datos.len() {
         return Err(Falla::nueva(format!("dice medir {} bytes y hay {}", largo, datos.len())));
     }
-    let cabecera = usize::from(u16::from_le_bytes([datos[0x48], datos[0x49]]));
-    match datos.get(cabecera + 4..cabecera + 8) {
-        Some(marca) if marca == b"ATOM" || marca == b"MOTA" => Ok(largo),
-        Some(marca) => Err(Falla::nueva(format!("su cabecera en {:#x} dice {:02x?}, no ATOM", cabecera, marca))),
-        None => Err(Falla::nueva(format!("su cabecera en {:#x} está fuera de la ROM", cabecera))),
-    }
+    datos.truncate(largo);
+    let atom = Atom::nuevo(&datos)?;
+    Ok((datos, atom))
 }
 
-fn copiar(mapa: &Mapa) -> R<Vec<u8>> {
-    let mut datos = alloc::vec![0u8; mapa.largo()];
+fn copiar(mapa: &Mapa, largo: usize) -> Vec<u8> {
+    let mut datos = alloc::vec![0u8; largo.min(mapa.largo())];
     mapa.copiar_desde(0, &mut datos);
-    let largo = largo_valido(&datos)?;
-    datos.truncate(largo);
-    Ok(datos)
+    datos
 }
 
-fn de_sombra(memoria_fisica: Option<&Recurso>) -> R<Vec<u8>> {
+fn fisica(memoria_fisica: Option<&Recurso>, base: u64, que: &str) -> R<Vec<u8>> {
     let recurso = memoria_fisica.ok_or_else(|| Falla::nueva("el proceso no recibió el recurso de memoria física"))?;
-    let memoria = Memoria::fisica(recurso, SOMBRA, LARGO_SOMBRA as u64).con("MemoriaFisica(0xC0000)")?;
-    copiar(&Mapa::nuevo(memoria, LARGO_SOMBRA, false, "EspacioMapear(0xC0000)")?)
-}
-
-fn de_video(bar0: &Mapa) -> R<Vec<u8>> {
-    let mut datos = alloc::vec![0u8; LARGO_SOMBRA.min(bar0.largo())];
-    bar0.copiar_desde(0, &mut datos);
-    let largo = largo_valido(&datos)?;
-    datos.truncate(largo);
-    Ok(datos)
+    let memoria = Memoria::fisica(recurso, base, LARGO_SOMBRA as u64).con(&format!("MemoriaFisica({})", que))?;
+    let mapa = Mapa::nuevo(memoria, LARGO_SOMBRA, false, &format!("EspacioMapear({})", que))?;
+    Ok(copiar(&mapa, LARGO_SOMBRA))
 }
 
 fn de_rom(aparato: &Aparato, memoria_fisica: Option<&Recurso>) -> R<Vec<u8>> {
@@ -68,27 +66,25 @@ fn de_rom(aparato: &Aparato, memoria_fisica: Option<&Recurso>) -> R<Vec<u8>> {
             registro
         )));
     }
-    let recurso = memoria_fisica.ok_or_else(|| Falla::nueva("el proceso no recibió el recurso de memoria física"))?;
-    let memoria = Memoria::fisica(recurso, base & !0xfff, LARGO_SOMBRA as u64).con("MemoriaFisica(ROM)")?;
-    copiar(&Mapa::nuevo(memoria, LARGO_SOMBRA, false, "EspacioMapear(ROM)")?)
+    fisica(memoria_fisica, base & !0xfff, "ROM")
 }
 
-/// El BIOS de video y de dónde salió; si ninguna copia vale, por qué cada una.
-pub fn leer(aparato: &Aparato, bar0: &Mapa, memoria_fisica: Option<&Recurso>) -> R<(Vec<u8>, String)> {
+/// El BIOS de video; si ninguna copia vale, por qué cada una.
+pub fn leer(aparato: &Aparato, bar0: &Mapa, memoria_fisica: Option<&Recurso>) -> R<Bios> {
     let mut razones = String::new();
     let intentos: [(&str, &dyn Fn() -> R<Vec<u8>>); 3] = [
-        ("sombra de la ROM en 0xC0000", &|| de_sombra(memoria_fisica)),
-        ("principio de la memoria de video", &|| de_video(bar0)),
+        ("sombra de la ROM en 0xC0000", &|| fisica(memoria_fisica, SOMBRA, "0xC0000")),
         ("ROM de expansión del aparato", &|| de_rom(aparato, memoria_fisica)),
+        ("principio de la memoria de video", &|| Ok(copiar(bar0, LARGO_SOMBRA))),
     ];
     for (origen, leer) in intentos {
-        match leer() {
-            Ok(rom) => {
+        match leer().and_then(validar) {
+            Ok((rom, atom)) => {
                 let origen = format!("{} ({} bytes){}", origen, rom.len(), razones);
-                return Ok((rom, origen));
+                return Ok(Bios { rom, atom, origen });
             }
             Err(e) => razones.push_str(&format!("; en la {}: {}", origen, e)),
         }
     }
-    Err(Falla::nueva(format!("no hay BIOS de video{}", razones)))
+    Err(Falla::nueva(format!("no hay un BIOS de video que valga{}", razones)))
 }
