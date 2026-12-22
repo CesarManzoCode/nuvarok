@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, video, video-edid, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
@@ -520,6 +520,18 @@ por el código de salida del hijo.
   comprueba que el servicio está suscrito a los eventos de energía
   (`ENERGIA`, `suscrito` = 1 y ningún fallo al reanudar; solo lee su informe).
   Detalle en la declaración [sonido](sonido.md).
+- `video`: casi al final (ver «Orden de las últimas secciones»). Pide su canal
+  a `manejadores`, que además de los aparatos le entrega lo suyo: los recursos
+  `pantalla` y `memoria-fisica` y el microcódigo `gpu-*.bin` del paquete de
+  arranque. Comprueba que el informe del servicio no traiga fallos, la energía,
+  los conectores con su EDID y sus modos (los datos del monitor,
+  [video-edid](video-edid.md)) y el modo actual; toma la pantalla y dibuja un
+  patrón, prueba cursor, segundo plano, 1280×720 y vuelta, cambio en vsync con
+  su período, gama, las operaciones 2D leyendo los píxeles, un trabajo y un
+  triángulo de un cliente, el audio de la salida y los eventos, y pide a cada
+  parte sus comprobaciones. Pase lo que pase suelta la pantalla y, si el
+  servicio no responde, devuelve la consola al núcleo con `PantallaCambiar`.
+  Detalle en la declaración [video](video.md).
 - `usb`: pide su canal a `manejadores` (programa propio `usb.elf`, o dentro del
   anfitrión: en la máquina de César ya corre desde la sección `disco`, porque
   comparte grupo de aislamiento con el SATA y la Ethernet). Su conexión con el

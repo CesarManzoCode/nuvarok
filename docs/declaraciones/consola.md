@@ -84,6 +84,12 @@ Opciones que lee (ver la declaración `registro`): `escala=2`, `serie=no`.
   región desde las celdas (con lo escrito mientras no la tenía) y la barra
   vuelve (E-014). `limpiar_para_panico` también la recupera: la pantalla de
   fallos siempre se dibuja (D-035).
+- `cambiar_superficie(Option<Lienzo>) -> bool`: desde ahora se ve otra
+  superficie (`PantallaCambiar`, o `None` para la del firmware, que también se
+  pone al volver de hibernar). Con la pantalla cedida solo la recuerda y la
+  adopta al recuperarla, en la pantalla de fallos o para el depurador; si no,
+  redibuja allí lo último escrito (`comun::texto::Consola::cambiar_lienzo`).
+  `cabe_texto(ancho, alto)` dice si una superficie alcanza para la consola.
 
 ## Se toca libremente
 Los cuerpos de las funciones, el aspecto de la barra y el de la pantalla de

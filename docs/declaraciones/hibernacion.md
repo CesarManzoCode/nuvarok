@@ -141,7 +141,9 @@ grandes y sin su código ([D-011](../decisiones/D-011.md),
   (`aparatos::quitar_controladores_del_firmware`, E-009), revisa los BAR y
   los buses de los puentes (`aparatos::revisar_tras_restaurar`), vuelve a
   aplicar la política de ASPM (`aspm::reaplicar`), libera el depósito y el
-  buzón, descongela y entrega `REANUDADO`. Los manejadores de modo usuario
+  buzón, devuelve la consola a la pantalla del firmware
+  (`consola::cambiar_superficie(None)`, hasta que el video ponga otra),
+  descongela y entrega `REANUDADO`. Los manejadores de modo usuario
   deben volver a iniciar sus aparatos al recibirlo: el firmware los
   reinició. Los de `disco`, `usb`, `red` y `sonido` lo hacen (suscritos con
   `biblioteca::energia`, [E-048](../errores/E-048.md)): comprueban que su
