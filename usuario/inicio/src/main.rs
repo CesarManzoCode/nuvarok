@@ -113,6 +113,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     // La red por el celular: la interfaz RNDIS que el servicio `usb` registró en `red`.
     pruebas::rndis::ejecutar(&mut informe, usb.as_ref(), red.as_ref());
 
+    guardar_parcial(&informe, &inicio, usb.as_ref(), "los discos de prueba");
     // Las piezas que se prueban en un disco de verdad usan la partición
     // NUVAROK-PRUEBAS de la USB de arranque, cada una en su zona.
     let zona = zona_usb::buscar(&mut informe, usb.as_ref(), &inicio);
@@ -121,15 +122,14 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::volumenes::ejecutar(&mut informe, usb.as_ref(), zona.as_ref());
     pruebas::capas::ejecutar(&mut informe, &ctx, &inicio, usb.as_ref(), zona.as_ref());
     pruebas::hora::ejecutar(&mut informe, &ctx, &inicio, red.as_ref());
+    guardar_parcial(&informe, &inicio, usb.as_ref(), "las máquinas virtuales");
     pruebas::maquinas::ejecutar(&mut informe, &ctx);
+    guardar_parcial(&informe, &inicio, usb.as_ref(), "la memoria de respaldo");
     pruebas::respaldo::ejecutar(&mut informe, &ctx, &inicio, administrador.as_ref(), &manejadores, usb.as_ref(), zona.as_ref());
 
-    // El video cambia lo que se ve: el informe se guarda antes, para que lo
-    // probado hasta aquí no se pierda si la pantalla o la máquina se detienen.
-    match guardar::guardar(&informe, &inicio, usb.as_ref()) {
-        Ok(texto) => println!("informe guardado antes del video: {}", texto),
-        Err(texto) => println!("{}el informe no se pudo guardar antes del video: {}{}", color::ROJO_VIVO, texto, color::REINICIAR),
-    }
+    // El video cambia lo que se ve: si la pantalla o la máquina se detienen,
+    // queda guardado lo probado hasta aquí.
+    guardar_parcial(&informe, &inicio, usb.as_ref(), "el video");
     let _video = pruebas::video::ejecutar(&mut informe, &ctx, &inicio, administrador.as_ref(), &mut manejadores);
     // El sonido va después del video, que prepara el audio de la salida HDMI, y
     // después de la prueba de aparatos (que entrega y devuelve su controlador).
@@ -153,6 +153,15 @@ fn principal(mut inicio: Inicio) -> i64 {
     // propósito y el arranque siguiente muestra su volcado.
     pruebas::seguridad::fallo_a_proposito(&ctx);
     vigilar(&ctx)
+}
+
+/// Guarda en la USB de arranque lo que lleva el informe, antes de una sección
+/// que podría detener la máquina: así lo ya probado no se pierde (D-035).
+fn guardar_parcial(informe: &Informe, inicio: &Inicio, usb: Option<&pruebas::usb::Prueba>, antes_de: &str) {
+    match guardar::guardar(informe, inicio, usb) {
+        Ok(texto) => println!("informe guardado antes de {}: {}", antes_de, texto),
+        Err(texto) => println!("{}el informe no se pudo guardar antes de {}: {}{}", color::ROJO_VIVO, antes_de, texto, color::REINICIAR),
+    }
 }
 
 /// Reescribe cada segundo, en un mismo renglón, el tiempo encendido y la
