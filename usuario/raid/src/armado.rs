@@ -324,7 +324,7 @@ pub fn armar<D: AparatoBloques + ?Sized>(miembros: Vec<Box<D>>, opciones: &Opcio
 
     let mut lista: Vec<Miembro<D>> = Vec::with_capacity(leidos.len());
     let mut bs = 512;
-    for (i, (ap, r)) in leidos.into_iter().enumerate() {
+    for (ap, r) in leidos {
         bs = bs.max(ap.tamano_bloque());
         let (version, sb, motivo) = match r {
             Ok(Some((v, s))) => (v, s, None),
