@@ -27,6 +27,7 @@ archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 red = { path = "../red" }
 usb = { path = "../usb" }
+escritorio = { path = "../escritorio" }
 cripto = { path = "../cripto" }
 cifrado = { path = "../cifrado" }
 raid = { path = "../raid" }

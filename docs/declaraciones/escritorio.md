@@ -1,0 +1,75 @@
+---
+id: escritorio
+tipo: declaracion
+capa: pieza
+codigo: usuario/escritorio
+depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb]
+decisiones: [D-012, D-015, D-019, D-029, D-035]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/escritorio/src/pantalla.rs#soltar
+    huella: ""
+    motivo: "Devuelve la pantalla a la consola del núcleo al salir y ante cualquier error; sin eso un fallo del escritorio deja la máquina sin nada que ver."
+  - ruta: usuario/escritorio/src/pantalla.rs#presentar
+    huella: ""
+    motivo: "Cada superficie lleva su propio daño pendiente y nunca se lee la memoria de video; escribir solo lo del cuadro en curso deja restos del anterior."
+  - ruta: usuario/escritorio/src/principal.rs#copiar
+    huella: ""
+    motivo: "Lee la memoria que entrega un programa: las medidas se acotan antes de reservar y de leer."
+---
+
+# escritorio
+
+## Qué hace y qué promete
+`escritorio.elf`: el escritorio gráfico (D-015, D-019). `sistema.elf` lo lanza
+con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
+
+- Toma la pantalla, usa el modo de `pantalla.modo` (automático: el puesto),
+  compone en memoria normal y copia solo lo dañado a la superficie oculta, que
+  muestra en vsync. Cursor de la gráfica y, si falla, dibujado por programa.
+  Copia con la gráfica solo si medida resulta más rápida; si falla, sigue con el
+  procesador. Atiende cambios de monitor y la recuperación de la gráfica.
+- Ventanas en mosaico (se parte el lado largo de la que tiene el foco) o
+  flotantes, hasta 64, en hasta 20 espacios, con diálogos y pantalla completa.
+  Todo se hace con los atajos de `atajos.*` y también solo con el ratón: barra
+  con «Programas» y «Salir», botones de cada ventana, arrastrar el título y los
+  bordes, clic derecho en el fondo.
+- Lanzador que filtra al escribir (los cuatro programas con ventana y los del
+  sistema; estos últimos en una terminal propia del escritorio) y menú de salir,
+  suspender, reiniciar y apagar.
+- Tres estilos: `estetico` (esquinas redondas, borde con degradado, sombra,
+  opacidad, desenfoque, animaciones y fondo en degradado), `sencillo` (sin
+  efectos) y `crudo` (como una página sin estilos: blanco, negro, enlaces
+  azules, ventanas una debajo de otra).
+- Cada cambio de la configuración se aplica al momento; si `configuracion` no
+  está, valores de fábrica y un aviso.
+- Nunca espera a un programa que no lee: el suceso se pierde, y al que no
+  atiende un segundo pedido de cerrar se le cierra la ventana y el proceso.
+- Todo fallo se dice completo: en un aviso, en el registro y, si el escritorio
+  se corta, en la terminal desde donde se abrió (D-035).
+
+## Se toca libremente
+Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el
+puntero.
+
+## No tocar sin revisar
+- `Pantalla::soltar`: la pantalla vuelve siempre a la consola.
+- `Pantalla::presentar`: un daño pendiente por superficie y la memoria de video
+  solo se escribe.
+- `principal::copiar`: medidas acotadas antes de tocar la memoria ajena.
+
+## Dónde tener más cuidado
+- Leer una superficie de video es lentísimo: se compone en memoria normal.
+- El desenfoque de lo que hay sobre otras ventanas lee lo ya compuesto: su
+  rectángulo entero tiene que repintarse cuando cambia algo dentro
+  (`Compositor::preparar`).
+- No se reserva memoria en cada cuadro.
+- Sin ratón o sin teclado todo lo de salir tiene que seguir alcanzable.
+
+## Pruebas
+Sección `escritorio` de `inicio`, sin tomar la pantalla: mosaico, daño, rejilla,
+dibujo, atajos, lectura de estilos, manejo de ventanas, píxeles exactos de un
+cuadro en estilo sencillo, y el tiempo de componer 1920×1080 con tres ventanas
+y todos los efectos (comprueba además que repintar por zonas deja los mismos
+píxeles que el cuadro entero). Con la pantalla y la entrada reales no hay
+prueba automática: se prueba abriendo `escritorio`.

@@ -1,0 +1,1371 @@
+//! El bucle del escritorio: atiende a los programas (contrato
+//! `entorno::ventanas`), la entrada del USB y la configuración, y compone y
+//! muestra lo que cambió. Nunca espera a un programa que no lee.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use dibujo::Rect;
+use entorno::codec::{Escritor, Lector};
+use entorno::configuracion::Cambios;
+use entorno::llamar::{Fallo, MAX_RESPUESTA, R};
+use entorno::servidor::{Atender, Contestacion, Servidor, canal_adjunto};
+use entorno::sistema::energia;
+use entorno::terminal::{Tecla, tecla};
+use entorno::ventanas::{NOMBRE_APLICACIONES, NOMBRE_ARCHIVO, Suceso, opcion, orden};
+use entorno::{Sesion, sesion};
+use nv::canal::ManijaRecibida;
+use nv::interfaz::{Instante, Paquete, TipoObjeto, modo_espera, senales};
+use nv::tiempo::{Duracion, FechaHora, plazo_en};
+use nv::{Canal, Error, Memoria, Proceso};
+use teclado::Teclado;
+use usb::{EventoUsb, boton, estado_tecla, mascara, modificador, pagina, tipo_evento};
+use video::cliente::Cliente as Video;
+
+use crate::atajos::{Accion, Atajos};
+use crate::compositor::{Compositor, Escena};
+use crate::consola::Consola;
+use crate::cursor::{self, Forma, LADO};
+use crate::dano::Danos;
+use crate::estilo::{Estilo, Parte};
+use crate::gestor::{Boton, Contenido, Gestor, Item, Medidas, Zona, lado};
+use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu};
+use crate::pantalla::Pantalla;
+
+const CLAVE_USB: u64 = 1;
+const CLAVE_CONFIGURACION: u64 = 2;
+const CLAVE_CONSOLA: u64 = 0x1_0000;
+const CLAVE_PROCESO: u64 = 0x100_0000;
+/// Ventanas a la vez como mucho.
+const MAXIMO_VENTANAS: usize = 64;
+/// Lado máximo de lo que presenta un programa, y sus píxeles.
+const LADO_MAXIMO: u32 = 4096;
+const PIXELES_MAXIMOS: u64 = 4096 * 2304;
+/// Cada cuánto se miran los monitores y el estado.
+const CADA_VISTAZO: Duracion = Duracion::desde_ms(500);
+const CADA_ESTADO_NS: u64 = 2_000_000_000;
+/// Lo que hay que mover el ratón para que un clic sea un arrastre.
+const UMBRAL: i32 = 4;
+
+fn ahora() -> u64 {
+    nv::tiempo::Instante::ahora().como_ns().max(0) as u64
+}
+
+/// La ventana de un programa: por dónde se le avisa y la memoria que comparte.
+struct Enlace {
+    ventana: u32,
+    programa: u32,
+    sucesos: Canal,
+    memoria: Option<Memoria>,
+    avisado: (i32, i32),
+    /// Se le pidió cerrarse en ese instante y no ha dicho nada desde entonces.
+    cierre: Option<u64>,
+}
+
+struct Programa {
+    id: u32,
+    nombre: String,
+    proceso: Proceso,
+}
+
+/// Lo que el ratón está haciendo con un botón apretado.
+#[derive(Clone, Copy, PartialEq)]
+enum Gesto {
+    Nada,
+    Mover { id: u32, dx: i32, dy: i32, desde: (i32, i32), empezado: bool },
+    Estirar { id: u32, lados: u8, x: i32, y: i32 },
+    /// Apretado dentro del contenido: sus sucesos van a esa ventana.
+    Dentro(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CualMenu {
+    Lanzador,
+    Salida,
+}
+
+struct Escritorio {
+    sesion: Sesion,
+    usb: usb::Cliente,
+    entrada: usb::Suscripcion,
+    teclado: Teclado,
+    pantalla: Pantalla,
+    compositor: Compositor,
+    estilo: Estilo,
+    atajos: Atajos,
+    gestor: Gestor,
+    conexiones: Vec<(u64, u32)>,
+    programas: Vec<Programa>,
+    enlaces: Vec<Enlace>,
+    consolas: Vec<(u32, Consola)>,
+    /// Esperas del puerto de lo ya soltado, por cancelar.
+    por_cancelar: Vec<u64>,
+    siguiente_programa: u32,
+    cambios: Option<Cambios>,
+    danos: Danos,
+    items: Vec<Item>,
+    barra: Barra,
+    /// Con qué se armó la barra, para no rehacerla en cada cuadro.
+    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect)>,
+    menu: Option<(CualMenu, Menu)>,
+    avisos: Avisos,
+    puntero: (i32, i32),
+    resto: (i32, i32),
+    puntero_dibujado: Rect,
+    forma: Forma,
+    cursor: (Vec<u32>, (u32, u32)),
+    botones: u32,
+    superior: bool,
+    tragadas: Vec<u16>,
+    gesto: Gesto,
+    /// Ventana bajo el puntero a la que se le está contando.
+    sobre: Option<u32>,
+    foco_avisado: Option<u32>,
+    portapapeles: String,
+    uso: Option<(u32, u32)>,
+    proximo_estado: u64,
+    animando: bool,
+    fallos_al_mostrar: u32,
+    /// Si hay que terminar, por qué (`None`: se pidió salir).
+    fin: Option<Option<String>>,
+}
+
+impl Escritorio {
+    fn aviso(&mut self, titulo: &str, cuerpo: &str) {
+        nv::eprintln!("escritorio: {}: {}", titulo, cuerpo);
+        self.avisos.poner(titulo, cuerpo, ahora());
+        self.danos.todo();
+    }
+
+    // --- Configuración ---------------------------------------------------------------
+
+    /// Lee la configuración; si no se puede, valores de fábrica y se dice.
+    fn leer_configuracion(sesion: &Sesion) -> (Estilo, Atajos, Vec<String>) {
+        match sesion.configuracion.todo() {
+            Ok(pares) => {
+                let estilo = Estilo::de(|clave| pares.iter().find(|p| p.0 == clave).map(|p| p.1.as_str()));
+                let mut hay = pares.iter().filter_map(|p| p.0.strip_prefix("atajos.").map(|k| (k, p.1.as_str()))).peekable();
+                let (atajos, problemas) =
+                    if hay.peek().is_none() { (Atajos::fabrica(), Vec::new()) } else { Atajos::de(hay) };
+                (estilo, atajos, problemas)
+            }
+            Err(f) => {
+                let problema = format!("la configuración no está disponible; valores de fábrica: {}", f);
+                (Estilo::fabrica(), Atajos::fabrica(), alloc::vec![problema])
+            }
+        }
+    }
+
+    fn aplicar_configuracion(&mut self) {
+        let (estilo, atajos, problemas) = Self::leer_configuracion(&self.sesion);
+        for p in problemas {
+            self.aviso("Configuración", &p);
+        }
+        self.atajos = atajos;
+        if estilo == self.estilo {
+            return;
+        }
+        let antes = core::mem::replace(&mut self.estilo, estilo);
+        if antes.distribucion != self.estilo.distribucion {
+            self.teclado = Teclado::nueva(&self.estilo.distribucion);
+        }
+        if antes.modo != self.estilo.modo {
+            match self.pantalla.cambiar_modo(&self.estilo.modo) {
+                Ok(true) => self.reajustar(),
+                Ok(false) => {}
+                Err(e) => self.aviso("Pantalla", &e),
+            }
+        }
+        self.compositor.vestir(&self.estilo);
+        let (ancho, alto) = self.pantalla.tamano();
+        self.gestor.medir(Medidas::de(&self.estilo, ancho, alto), ahora());
+        self.poner_forma(self.forma, true);
+        self.pantalla.gama(self.estilo.brillo, self.estilo.gama);
+        self.menu = None;
+        self.barra_de = None;
+        let ventanas: Vec<u32> = self.enlaces.iter().map(|e| e.ventana).collect();
+        for v in ventanas {
+            self.enviar(v, Suceso::Tema);
+        }
+        self.repintar_consolas();
+        self.danos.todo();
+    }
+
+    /// La pantalla mide otra cosa: se rehace lo que depende de eso.
+    fn reajustar(&mut self) {
+        let (ancho, alto) = self.pantalla.tamano();
+        match Compositor::nuevo(ancho, alto, &self.estilo) {
+            Some(c) => self.compositor = c,
+            None => {
+                self.fin = Some(Some(format!("no hay memoria para componer {}×{}", ancho, alto)));
+                return;
+            }
+        }
+        self.danos = Danos::nuevos(ancho, alto);
+        self.danos.todo();
+        self.puntero = (self.puntero.0.min(ancho - 1), self.puntero.1.min(alto - 1));
+        self.gestor.medir(Medidas::de(&self.estilo, ancho, alto), ahora());
+        self.menu = None;
+        self.barra_de = None;
+        self.gesto = Gesto::Nada;
+    }
+
+    // --- Programas -------------------------------------------------------------------
+
+    fn abrir(&mut self, s: &mut Servidor, nombre: &str) {
+        if let Err(f) = self.lanzar(s, nombre) {
+            self.aviso(&format!("No se pudo abrir «{}»", nombre), &f.to_string());
+        }
+    }
+
+    fn lanzar(&mut self, s: &mut Servidor, nombre: &str) -> R<()> {
+        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor");
+        let con_punto = format!("{}.elf", nombre);
+        let (archivo, argumentos): (&str, &[&str]) = if de_ventana {
+            (NOMBRE_APLICACIONES, &[nombre])
+        } else if nombre.ends_with(".elf") {
+            (nombre, &[])
+        } else {
+            (&con_punto, &[])
+        };
+        let (nuestro, suyo) = Canal::crear()?;
+        let terminal = if de_ventana { None } else { Some(Canal::crear()?) };
+        let mut canales = alloc::vec![(sesion::ESCRITORIO, &suyo)];
+        if let Some((_, suya)) = &terminal {
+            canales.push((sesion::TERMINAL, suya));
+        }
+        let proceso = self.sesion.sistema.lanzar(archivo, argumentos, &canales)?;
+        let id = self.siguiente_programa;
+        self.siguiente_programa += 1;
+        let conexion = s.agregar(nuestro)?;
+        self.conexiones.push((conexion, id));
+        // Sin esto solo se pierde el aviso de con qué código terminó.
+        let _ = s.puerto.observar(&proceso, CLAVE_PROCESO + u64::from(id), senales::TERMINADO, modo_espera::UNA_VEZ);
+        if let Some((nuestra, _)) = terminal {
+            let consola = Consola::nueva(nuestra, String::from(nombre));
+            s.observar(&consola.canal, CLAVE_CONSOLA + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO)?;
+            self.consolas.push((id, consola));
+        }
+        self.programas.push(Programa { id, nombre: String::from(nombre), proceso });
+        Ok(())
+    }
+
+    fn termino(&mut self, id: u32) {
+        let Some(i) = self.programas.iter().position(|p| p.id == id) else { return };
+        let p = self.programas.remove(i);
+        match p.proceso.codigo_salida() {
+            Ok(0) => {}
+            Ok(codigo) => self.aviso(&p.nombre, &format!("terminó con el código {}", codigo)),
+            Err(e) => self.aviso(&p.nombre, &format!("terminó y no se sabe cómo: {}", e.nombre())),
+        }
+    }
+
+    fn atender_consolas(&mut self, s: &mut Servidor) {
+        for i in (0..self.consolas.len()).rev() {
+            let (programa, consola) = &mut self.consolas[i];
+            let programa = *programa;
+            let (cambio, cerrada) = consola.leer();
+            if cambio && consola.ventana.is_none() && self.gestor.cuantas() < MAXIMO_VENTANAS {
+                let e = self.estilo.escala;
+                let id = self.gestor.crear(&consola.nombre, (80 * 8 * e, 25 * 16 * e), false, ahora());
+                consola.ventana = Some(id);
+                self.danos.todo();
+            }
+            if cerrada {
+                let _ = s.puerto.cancelar_espera(CLAVE_CONSOLA + u64::from(programa));
+                if consola.ventana.is_some() {
+                    consola.rejilla.escribir("\n[el programa terminó]\n");
+                }
+            }
+            if (cambio || cerrada) && consola.ventana.is_some() {
+                self.pintar_consola(i);
+            }
+            // La que se quedó sin programa y sin ventana ya no hace nada.
+            if cerrada && self.consolas[i].1.ventana.is_none() {
+                self.consolas.remove(i);
+            }
+        }
+    }
+
+    fn pintar_consola(&mut self, i: usize) {
+        let consola = &mut self.consolas[i].1;
+        let Some(id) = consola.ventana else { return };
+        let Some((ancho, alto)) = self.gestor.tamano_cliente(id) else { return };
+        let (e, texto, fondo) = (self.estilo.escala, self.estilo.texto(), self.estilo.fondo());
+        consola.medir(ancho, alto, e);
+        let Some(v) = self.gestor.ventana_mut(id) else { return };
+        consola.pintar(&mut v.contenido, ancho, alto, e, texto, fondo);
+        self.ensuciar_ventana(id);
+    }
+
+    fn repintar_consolas(&mut self) {
+        for i in 0..self.consolas.len() {
+            self.pintar_consola(i);
+        }
+    }
+
+    fn ensuciar_ventana(&mut self, id: u32) {
+        if self.animando {
+            return self.danos.todo();
+        }
+        if self.gestor.a_la_vista(id)
+            && let Some(v) = self.gestor.ventana(id)
+        {
+            self.danos.agregar(v.visto);
+        }
+    }
+
+    fn consola_de(&self, ventana: u32) -> Option<usize> {
+        self.consolas.iter().position(|c| c.1.ventana == Some(ventana))
+    }
+
+    // --- Sucesos hacia las ventanas ----------------------------------------------------
+
+    /// Manda un suceso sin esperar: `false` si no se pudo (canal lleno o cerrado).
+    fn enviar(&mut self, ventana: u32, s: Suceso) -> bool {
+        if let Some(i) = self.consola_de(ventana) {
+            let consola = &mut self.consolas[i].1;
+            match s {
+                Suceso::Tecla(t) => consola.tecla(t),
+                Suceso::Rueda { pasos, .. } => {
+                    consola.rejilla.desplazar(pasos);
+                    self.pintar_consola(i);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        let Some(e) = self.enlaces.iter().find(|e| e.ventana == ventana) else { return false };
+        e.sucesos.escribir(&s.bytes()).is_ok()
+    }
+
+    /// Cuenta a cada ventana su tamaño y el foco cuando cambian.
+    fn contar_cambios(&mut self) {
+        for i in 0..self.enlaces.len() {
+            let ventana = self.enlaces[i].ventana;
+            let Some(medida) = self.gestor.tamano_cliente(ventana) else { continue };
+            if medida != self.enlaces[i].avisado {
+                let suceso = Suceso::Tamano { ancho: medida.0 as u32, alto: medida.1 as u32 };
+                // Con el canal lleno se vuelve a intentar en la vuelta siguiente.
+                if self.enlaces[i].sucesos.escribir(&suceso.bytes()) != Err(Error::DebeEsperar) {
+                    self.enlaces[i].avisado = medida;
+                }
+            }
+        }
+        for i in 0..self.consolas.len() {
+            let consola = &self.consolas[i].1;
+            let Some(medida) = consola.ventana.and_then(|v| self.gestor.tamano_cliente(v)) else { continue };
+            let e = self.estilo.escala;
+            let rejilla = ((medida.0 / (8 * e)).max(1) as u32, (medida.1 / (16 * e)).max(1) as u32);
+            if rejilla != consola.rejilla.tamano() {
+                self.pintar_consola(i);
+            }
+        }
+        let foco = self.gestor.foco();
+        if foco != self.foco_avisado {
+            if let Some(v) = self.foco_avisado {
+                self.enviar(v, Suceso::Foco(false));
+            }
+            if let Some(v) = foco {
+                self.enviar(v, Suceso::Foco(true));
+            }
+            self.foco_avisado = foco;
+            self.danos.todo();
+        }
+    }
+
+    /// Quita una ventana; con `terminar`, su programa si no le queda otra.
+    fn quitar_ventana(&mut self, id: u32, terminar: bool) {
+        self.gestor.quitar(id, ahora());
+        let programa = if let Some(i) = self.consola_de(id) {
+            // Al soltar el canal el programa ve su terminal cerrada.
+            let programa = self.consolas.remove(i).0;
+            self.por_cancelar.push(CLAVE_CONSOLA + u64::from(programa));
+            Some(programa)
+        } else {
+            let i = self.enlaces.iter().position(|e| e.ventana == id);
+            i.map(|i| self.enlaces.remove(i).programa)
+        };
+        if let Some(programa) = programa
+            && terminar
+            && !self.enlaces.iter().any(|e| e.programa == programa)
+            && let Some(i) = self.programas.iter().position(|p| p.id == programa)
+        {
+            // Lo cierra la persona: no se avisa del código con que termine.
+            let p = self.programas.remove(i);
+            match p.proceso.terminar(-1) {
+                Ok(()) | Err(Error::EstadoIncorrecto) => {}
+                Err(e) => self.aviso(&p.nombre, &format!("no se pudo terminar: {}", e.nombre())),
+            }
+        }
+        if self.sobre == Some(id) {
+            self.sobre = None;
+        }
+        self.gesto = Gesto::Nada;
+        self.danos.todo();
+    }
+
+    fn pedir_cerrar(&mut self, id: u32) {
+        if self.consola_de(id).is_some() {
+            return self.quitar_ventana(id, true);
+        }
+        let momento = ahora();
+        let Some(e) = self.enlaces.iter_mut().find(|e| e.ventana == id) else { return };
+        // Pedido otra vez sin que haya dicho nada en dos segundos: no responde.
+        let sordo = e.cierre.is_some_and(|c| momento.saturating_sub(c) > 2_000_000_000);
+        e.cierre = e.cierre.or(Some(momento));
+        if sordo || !self.enviar(id, Suceso::Cerrar) {
+            self.quitar_ventana(id, true);
+        }
+    }
+
+    // --- Menús y acciones ------------------------------------------------------------
+
+    fn cerrar_menu(&mut self) {
+        if let Some((_, m)) = self.menu.take() {
+            let r = self.compositor.pantalla();
+            // La sombra pasa del marco: es más simple repintar todo.
+            self.danos.agregar(m.rect.unir(&r));
+        }
+    }
+
+    fn abrir_menu(&mut self, cual: CualMenu) {
+        let entrada = |texto: &str, accion| Entrada { texto: String::from(texto), accion };
+        let (titulo, entradas, filtrable) = match cual {
+            CualMenu::Lanzador => {
+                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor")]
+                    .iter()
+                    .map(|(t, n)| entrada(t, Accion::Abrir(String::from(*n))))
+                    .collect();
+                match self.sesion.sistema.programas() {
+                    Ok(programas) => {
+                        for p in programas {
+                            let nombre = p.strip_suffix(".elf").unwrap_or(&p);
+                            if p != NOMBRE_ARCHIVO && p != NOMBRE_APLICACIONES && !lista.iter().any(|e| e.accion == Accion::Abrir(String::from(nombre))) {
+                                lista.push(entrada(nombre, Accion::Abrir(String::from(nombre))));
+                            }
+                        }
+                    }
+                    Err(f) => self.aviso("No se pudo pedir la lista de programas", &f.to_string()),
+                }
+                lista.push(entrada("Salir, apagar, reiniciar…", Accion::Menu));
+                ("Programas", lista, true)
+            }
+            CualMenu::Salida => {
+                let lista = alloc::vec![
+                    entrada("Salir del escritorio", Accion::SalirDelEscritorio),
+                    entrada("Suspender", Accion::Suspender),
+                    entrada("Reiniciar", Accion::Reiniciar),
+                    entrada("Apagar", Accion::Apagar),
+                    entrada("Cancelar", Accion::Nada),
+                ];
+                ("Salir", lista, false)
+            }
+        };
+        let menu = Menu::nuevo(&self.estilo, self.compositor.pantalla(), titulo, entradas, filtrable);
+        self.menu = Some((cual, menu));
+        self.gesto = Gesto::Nada;
+        self.danos.todo();
+    }
+
+    fn alternar_menu(&mut self, cual: CualMenu) {
+        let era = self.menu.as_ref().map(|m| m.0);
+        self.cerrar_menu();
+        if era != Some(cual) {
+            self.abrir_menu(cual);
+        }
+    }
+
+    fn elegir(&mut self, s: &mut Servidor, i: usize) {
+        let Some(accion) = self.menu.as_ref().and_then(|m| m.1.accion(i)) else { return };
+        self.cerrar_menu();
+        match accion {
+            // Desde el lanzador, «Salir…» abre el otro menú.
+            Accion::Menu => self.abrir_menu(CualMenu::Salida),
+            otra => self.ejecutar(s, otra),
+        }
+    }
+
+    fn ejecutar(&mut self, s: &mut Servidor, accion: Accion) {
+        let momento = ahora();
+        let foco = self.gestor.foco();
+        match accion {
+            Accion::Abrir(nombre) => {
+                self.cerrar_menu();
+                self.abrir(s, &nombre);
+            }
+            Accion::Lanzador => return self.alternar_menu(CualMenu::Lanzador),
+            Accion::Menu => return self.alternar_menu(CualMenu::Salida),
+            Accion::Cerrar => {
+                if let Some(f) = foco {
+                    self.pedir_cerrar(f);
+                }
+            }
+            Accion::PantallaCompleta => {
+                if let Some(f) = foco {
+                    self.gestor.alternar_completa(f, momento);
+                }
+            }
+            Accion::Flotante => {
+                if let Some(f) = foco {
+                    self.gestor.alternar_flotante(f, momento);
+                }
+            }
+            Accion::Foco(d) => self.gestor.foco_hacia(d, momento),
+            Accion::Mover(d) => self.gestor.mover_hacia(d, momento),
+            Accion::Espacio(n) => self.gestor.ir_a(n, momento),
+            Accion::Llevar(n) => {
+                if let Some(f) = foco {
+                    self.gestor.llevar(f, n, momento);
+                }
+            }
+            Accion::Siguiente => self.gestor.siguiente(momento),
+            Accion::SalirDelEscritorio => self.fin = Some(None),
+            Accion::Apagar => self.energia(energia::APAGAR),
+            Accion::Reiniciar => self.energia(energia::REINICIAR),
+            Accion::Suspender => self.energia(energia::SUSPENDER),
+            Accion::Nada => {}
+        }
+        self.danos.todo();
+    }
+
+    fn energia(&mut self, que: u32) {
+        if let Err(f) = self.sesion.sistema.energia(que) {
+            self.aviso("No se pudo", &f.to_string());
+        }
+    }
+
+    // --- Teclado ---------------------------------------------------------------------
+
+    fn tecla(&mut self, s: &mut Servidor, t: Tecla, estado: u8) {
+        if !t.presionada {
+            if let Some(i) = self.tragadas.iter().position(|c| *c == t.codigo) {
+                self.tragadas.swap_remove(i);
+            } else if self.menu.is_none()
+                && let Some(f) = self.gestor.foco()
+            {
+                self.enviar(f, Suceso::Tecla(t));
+            }
+            return;
+        }
+        let atajo = self.atajos.buscar(&t).cloned();
+        if let Some(accion) = atajo {
+            self.tragar(t.codigo);
+            // Una tecla sostenida no cierra ni abre una cosa tras otra.
+            let repetible = matches!(accion, Accion::Foco(_) | Accion::Mover(_));
+            if estado != estado_tecla::REPETIDA || repetible {
+                self.ejecutar(s, accion);
+            }
+            return;
+        }
+        if let Some((_, menu)) = &mut self.menu {
+            let antes = menu.rect;
+            let mut elegida = None;
+            match t.codigo {
+                tecla::ESCAPE => return {
+                    self.tragar(t.codigo);
+                    self.cerrar_menu();
+                },
+                tecla::ARRIBA => menu.mover(-1),
+                tecla::ABAJO | tecla::TABULADOR => menu.mover(1),
+                tecla::RETROCESO => menu.borrar(),
+                _ if t.es_entrar() => elegida = Some(menu.elegida),
+                _ => {
+                    if let (Some(c), false, false) = (t.caracter, t.ctrl, t.alt)
+                        && !c.is_control()
+                    {
+                        menu.escribir(c);
+                    }
+                }
+            }
+            self.danos.agregar(antes);
+            self.tragar(t.codigo);
+            if let Some(i) = elegida {
+                self.elegir(s, i);
+            }
+            return;
+        }
+        if let Some(f) = self.gestor.foco() {
+            self.enviar(f, Suceso::Tecla(t));
+        }
+    }
+
+    fn tragar(&mut self, codigo: u16) {
+        if !self.tragadas.contains(&codigo) && self.tragadas.len() < 16 {
+            self.tragadas.push(codigo);
+        }
+    }
+
+    // --- Ratón -----------------------------------------------------------------------
+
+    fn barra_visible(&self) -> bool {
+        !self.barra.rect.vacio()
+    }
+
+    /// Coordenadas del puntero dentro del contenido de una ventana.
+    fn dentro_de(&self, id: u32) -> Option<(i32, i32)> {
+        let v = self.gestor.ventana(id)?;
+        let c = self.gestor.cliente(v, v.marco);
+        Some((self.puntero.0 - c.x, self.puntero.1 - c.y))
+    }
+
+    fn raton_a(&mut self, id: u32, cambiados: u32) {
+        let botones = self.botones;
+        if let Some((x, y)) = self.dentro_de(id) {
+            self.enviar(id, Suceso::Raton { x, y, botones, cambiados });
+        }
+    }
+
+    fn raton(&mut self, s: &mut Servidor, e: &EventoUsb) {
+        let (ancho, alto) = self.pantalla.tamano();
+        let v = self.estilo.raton_velocidad;
+        let mover = |p: i32, resto: i32, d: i32, tope: i32| {
+            let total = resto.saturating_add(d.clamp(-4096, 4096) * v);
+            ((p + total / 100).clamp(0, tope - 1), total % 100)
+        };
+        let antes = self.puntero;
+        (self.puntero.0, self.resto.0) = mover(self.puntero.0, self.resto.0, e.dx, ancho);
+        (self.puntero.1, self.resto.1) = mover(self.puntero.1, self.resto.1, e.dy, alto);
+        let apretados = e.botones & !self.botones;
+        let soltados = self.botones & !e.botones;
+        self.botones = e.botones;
+        if antes != self.puntero {
+            self.movido();
+        }
+        for b in [boton::IZQUIERDO, boton::DERECHO, boton::MEDIO] {
+            if apretados & b != 0 {
+                self.apretar(s, b);
+            }
+            if soltados & b != 0 {
+                self.soltar(b);
+            }
+        }
+        if e.rueda != 0 {
+            let sentido = if self.estilo.raton_invertir { -1 } else { 1 };
+            self.rueda(e.rueda.clamp(-32, 32) * sentido);
+        }
+    }
+
+    fn movido(&mut self) {
+        let (x, y) = self.puntero;
+        let momento = ahora();
+        let mut forma = Forma::Flecha;
+        match self.gesto {
+            Gesto::Mover { id, dx, dy, desde, mut empezado } => {
+                forma = Forma::Mover;
+                empezado |= (x - desde.0).abs() + (y - desde.1).abs() > UMBRAL;
+                self.gesto = Gesto::Mover { id, dx, dy, desde, empezado };
+                if empezado && let Some(v) = self.gestor.ventana(id) {
+                    let marco = Rect::nuevo(x - dx, y - dy, v.marco.ancho, v.marco.alto);
+                    self.gestor.arrastrar(id, marco, momento);
+                    self.danos.todo();
+                }
+            }
+            Gesto::Estirar { id, lados, x: ux, y: uy } => {
+                forma = forma_de(lados);
+                self.gestor.redimensionar(id, lados, x - ux, y - uy, momento);
+                self.gesto = Gesto::Estirar { id, lados, x, y };
+                self.danos.todo();
+            }
+            Gesto::Dentro(id) => self.raton_a(id, 0),
+            Gesto::Nada => {
+                if let Some((_, menu)) = &mut self.menu {
+                    if let GolpeMenu::Entrada(i) = menu.golpe(x, y)
+                        && menu.elegida != i
+                    {
+                        menu.elegida = i;
+                        self.danos.agregar(menu.rect);
+                    }
+                } else {
+                    let golpe = if self.barra_visible() && self.barra.rect.contiene(x, y) { None } else { self.gestor.golpe(x, y) };
+                    let contenido = match golpe {
+                        Some((id, Zona::Contenido(..))) => Some(id),
+                        _ => None,
+                    };
+                    if let Some(v) = self.sobre.filter(|v| Some(*v) != contenido) {
+                        self.enviar(v, Suceso::Fuera);
+                    }
+                    self.sobre = contenido;
+                    if let Some(id) = contenido {
+                        self.raton_a(id, 0);
+                    }
+                    if let Some((id, zona)) = golpe {
+                        if let Zona::Borde(l) = zona {
+                            forma = forma_de(l);
+                        }
+                        if self.estilo.foco_sigue && self.gestor.foco() != Some(id) {
+                            self.gestor.enfocar(id, momento);
+                            self.danos.todo();
+                        }
+                    }
+                }
+            }
+        }
+        self.poner_forma(forma, false);
+    }
+
+    fn apretar(&mut self, s: &mut Servidor, b: u32) {
+        let (x, y) = self.puntero;
+        let momento = ahora();
+        let izquierdo = b == boton::IZQUIERDO;
+        if let Some((_, menu)) = &self.menu {
+            match menu.golpe(x, y) {
+                GolpeMenu::Fuera => self.cerrar_menu(),
+                GolpeMenu::Entrada(i) if izquierdo => self.elegir(s, i),
+                _ => {}
+            }
+            return;
+        }
+        let avisos = self.avisos.rects(&self.estilo, self.gestor.medidas.area());
+        if let Some(i) = avisos.iter().position(|r| r.contiene(x, y)) {
+            self.avisos.lista.remove(i);
+            self.danos.todo();
+            return;
+        }
+        if self.barra_visible() && self.barra.rect.contiene(x, y) {
+            match self.barra.golpe(x, y) {
+                Some(Clic::Espacio(n)) => self.ejecutar(s, Accion::Espacio(n)),
+                Some(Clic::Lanzador) => self.abrir_menu(CualMenu::Lanzador),
+                Some(Clic::Menu) => self.abrir_menu(CualMenu::Salida),
+                None => {}
+            }
+            return;
+        }
+        if matches!(self.gesto, Gesto::Mover { .. } | Gesto::Estirar { .. }) {
+            return;
+        }
+        let Some((id, zona)) = self.gestor.golpe(x, y) else {
+            // El fondo: para quien no sabe atajos, ahí están los programas.
+            if b == boton::DERECHO {
+                self.abrir_menu(CualMenu::Lanzador);
+            }
+            return;
+        };
+        if self.gestor.foco() != Some(id) || self.gestor.ventana(id).is_some_and(|v| v.flotante) {
+            self.gestor.enfocar(id, momento);
+            self.danos.todo();
+        }
+        let Some(v) = self.gestor.ventana(id) else { return };
+        let (marco, completa) = (v.marco, v.completa);
+        let mover = Gesto::Mover { id, dx: x - marco.x, dy: y - marco.y, desde: (x, y), empezado: false };
+        let cuadrante = (if x < marco.x + marco.ancho / 2 { lado::IZQUIERDA } else { lado::DERECHA })
+            | (if y < marco.y + marco.alto / 2 { lado::ARRIBA } else { lado::ABAJO });
+        if self.superior && !completa {
+            if izquierdo {
+                self.gesto = mover;
+            } else if b == boton::DERECHO {
+                self.gesto = Gesto::Estirar { id, lados: cuadrante, x, y };
+            }
+            return;
+        }
+        match zona {
+            Zona::Titulo if izquierdo => self.gesto = mover,
+            Zona::Boton(que) if izquierdo => match que {
+                Boton::Cerrar => self.pedir_cerrar(id),
+                Boton::Completa => self.ejecutar(s, Accion::PantallaCompleta),
+                Boton::Flotar => self.ejecutar(s, Accion::Flotante),
+            },
+            Zona::Borde(l) if izquierdo => {
+                self.gesto = if l == 0 { mover } else { Gesto::Estirar { id, lados: l, x, y } };
+            }
+            Zona::Contenido(..) => {
+                self.gesto = Gesto::Dentro(id);
+                self.raton_a(id, b);
+            }
+            _ => {}
+        }
+    }
+
+    fn soltar(&mut self, b: u32) {
+        match self.gesto {
+            Gesto::Nada => {}
+            Gesto::Dentro(id) => {
+                self.raton_a(id, b);
+                if self.botones == 0 {
+                    self.gesto = Gesto::Nada;
+                }
+            }
+            Gesto::Mover { .. } | Gesto::Estirar { .. } => {
+                if self.botones & (boton::IZQUIERDO | boton::DERECHO) == 0 {
+                    let (x, y) = self.puntero;
+                    self.gestor.soltar(x, y, ahora());
+                    self.gesto = Gesto::Nada;
+                    self.danos.todo();
+                }
+            }
+        }
+    }
+
+    fn rueda(&mut self, muescas: i32) {
+        let (x, y) = self.puntero;
+        let momento = ahora();
+        if let Some((_, menu)) = &mut self.menu {
+            menu.mover(-muescas);
+            self.danos.agregar(menu.rect);
+            return;
+        }
+        let cambiar_espacio = |g: &mut Gestor| {
+            let n = g.actual as i32 - muescas.signum();
+            if n >= 0 {
+                g.ir_a(n as usize, momento);
+            }
+        };
+        if self.superior || (self.barra_visible() && self.barra.rect.contiene(x, y)) {
+            cambiar_espacio(&mut self.gestor);
+            self.danos.todo();
+            return;
+        }
+        match self.gestor.golpe(x, y) {
+            Some((id, Zona::Contenido(cx, cy))) => {
+                let pasos = muescas * self.estilo.raton_rueda;
+                self.enviar(id, Suceso::Rueda { x: cx, y: cy, pasos });
+            }
+            _ => {
+                self.gestor.rodar(-muescas * 64);
+                if self.estilo.crudo() {
+                    self.danos.todo();
+                }
+            }
+        }
+    }
+
+    fn poner_forma(&mut self, forma: Forma, aunque: bool) {
+        if forma == self.forma && !aunque {
+            return;
+        }
+        self.forma = forma;
+        self.cursor = cursor::imagen(forma, self.estilo.escala);
+        self.pantalla.forma(&self.cursor.0, self.cursor.1);
+    }
+
+    // --- Entrada del USB -------------------------------------------------------------
+
+    fn atender_entrada(&mut self, s: &mut Servidor) {
+        // Con tope por vuelta: lo que quede vuelve a despertar.
+        for _ in 0..512 {
+            match self.entrada.canal().leer() {
+                Ok(m) => {
+                    let Ok(e) = usb::leer::<EventoUsb>(&m.datos) else { continue };
+                    match e.tipo {
+                        tipo_evento::TECLA => {
+                            if e.pagina == pagina::TECLADO {
+                                self.superior = e.modificadores & (modificador::META_IZQ | modificador::META_DER) != 0;
+                            }
+                            if let Some(t) = self.teclado.traducir(&e) {
+                                self.tecla(s, t, e.estado);
+                            }
+                        }
+                        tipo_evento::RATON => self.raton(s, &e),
+                        _ => {}
+                    }
+                }
+                Err(Error::DebeEsperar) => return,
+                Err(_) => {
+                    // El servicio suelta al que se le llena el canal.
+                    let _ = s.puerto.cancelar_espera(CLAVE_USB);
+                    let de_nuevo = self.usb.suscribir(mascara::ENTRADA).and_then(|e| {
+                        s.observar(e.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)?;
+                        Ok(e)
+                    });
+                    match de_nuevo {
+                        Ok(e) => self.entrada = e,
+                        Err(e) => self.fin = Some(Some(format!("se perdió el teclado y el ratón: usb: {}", e.nombre()))),
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    // --- Cada vuelta -----------------------------------------------------------------
+
+    fn mirar_pantalla(&mut self) {
+        let (conexion, recuperado) = self.pantalla.sucesos();
+        if recuperado {
+            self.pantalla.recuperar();
+            self.poner_forma(self.forma, true);
+            self.pantalla.gama(self.estilo.brillo, self.estilo.gama);
+            self.danos.todo();
+        }
+        if conexion {
+            match self.pantalla.cambiar_modo(&self.estilo.modo) {
+                Ok(true) => self.reajustar(),
+                Ok(false) => {
+                    self.pantalla.repintar();
+                    self.danos.todo();
+                }
+                // Sin ningún monitor se sigue como está hasta que haya otro.
+                Err(e) => nv::eprintln!("escritorio: {}", e),
+            }
+        }
+    }
+
+    fn rehacer_barra(&mut self) {
+        let medidas = self.gestor.medidas;
+        let completa = self.gestor.foco().and_then(|f| self.gestor.ventana(f)).is_some_and(|v| v.completa);
+        let rect = if completa { Rect::default() } else { medidas.barra_rect() };
+        let ocupados = (0..self.estilo.espacios).filter(|n| self.gestor.ocupado(*n)).fold(0u32, |a, n| a | 1 << n);
+        let titulo = self.gestor.foco().and_then(|f| self.gestor.ventana(f)).map_or("", |v| v.titulo.as_str());
+        let uso = self.uso.filter(|_| self.estilo.partes.contains(&Parte::Estado));
+        let pared = nv::tiempo::pared();
+        let hora = (self.estilo.partes.contains(&Parte::Reloj) && pared > 0).then(|| {
+            let f = FechaHora::desde_ns(pared + i64::from(self.estilo.zona) * 60_000_000_000);
+            (f.hora, f.minuto)
+        });
+        let actual = self.gestor.actual;
+        if self
+            .barra_de
+            .as_ref()
+            .is_some_and(|b| b.0 == actual && b.1 == ocupados && b.2 == titulo && b.3 == uso && b.4 == hora && b.5 == rect)
+        {
+            return;
+        }
+        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora });
+        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect));
+        if nueva != self.barra {
+            self.danos.agregar(self.barra.rect);
+            self.danos.agregar(nueva.rect);
+            self.barra = nueva;
+        }
+    }
+
+    fn pedir_estado(&mut self, momento: u64) {
+        if momento < self.proximo_estado || self.barra.rect.vacio() || !self.estilo.partes.contains(&Parte::Estado) {
+            return;
+        }
+        self.proximo_estado = momento + CADA_ESTADO_NS;
+        match self.sesion.sistema.estado() {
+            Ok(e) => {
+                let usada = e.memoria_total.saturating_sub(e.memoria_libre);
+                let memoria = (usada.saturating_mul(100) / e.memoria_total.max(1)) as u32;
+                self.uso = Some((memoria, (e.uso_milesimas / 10).min(100)));
+            }
+            Err(f) => {
+                nv::eprintln!("escritorio: ESTADO: {}", f);
+                self.uso = None;
+                self.proximo_estado = u64::MAX;
+            }
+        }
+    }
+
+    /// El puntero dibujado por programa ensucia donde estaba y donde está.
+    fn mover_puntero(&mut self) {
+        self.pantalla.mover_cursor(self.puntero.0, self.puntero.1);
+        let punta = self.cursor.1;
+        let nuevo = if self.pantalla.cursor_hw {
+            Rect::default()
+        } else {
+            Rect::nuevo(self.puntero.0 - punta.0 as i32, self.puntero.1 - punta.1 as i32, LADO as i32, LADO as i32)
+        };
+        if nuevo != self.puntero_dibujado {
+            self.danos.agregar(self.puntero_dibujado);
+            self.danos.agregar(nuevo);
+            self.puntero_dibujado = nuevo;
+        }
+    }
+
+    fn cuadro(&mut self) {
+        let momento = ahora();
+        let sigue = self.gestor.animar(momento);
+        if sigue || self.animando {
+            self.danos.todo();
+        }
+        self.animando = sigue;
+        if self.danos.vacio() {
+            return;
+        }
+        self.gestor.escena(momento, &mut self.items);
+        let escena = Escena {
+            estilo: &self.estilo,
+            gestor: &self.gestor,
+            items: &self.items,
+            barra: (!self.barra.rect.vacio()).then_some(&self.barra),
+            menu: self.menu.as_ref().map(|m| &m.1),
+            avisos: &self.avisos,
+            puntero: (!self.puntero_dibujado.vacio())
+                .then(|| (self.puntero_dibujado.x, self.puntero_dibujado.y, self.cursor.0.as_slice())),
+        };
+        self.compositor.preparar(&escena, &mut self.danos);
+        self.compositor.pintar(&escena, &self.danos);
+        let primero = self.pantalla.presentar(self.compositor.pixeles(), &self.danos);
+        self.danos.limpiar();
+        match primero {
+            Ok(()) => {
+                self.fallos_al_mostrar = 0;
+                // El cursor y la gama se pueden poner desde que hay modo fijado.
+                self.pantalla.gama(self.estilo.brillo, self.estilo.gama);
+            }
+            Err(e) => {
+                self.fallos_al_mostrar += 1;
+                nv::eprintln!("escritorio: {}", e);
+                if self.fallos_al_mostrar >= 3 {
+                    self.fin = Some(Some(e));
+                } else {
+                    // Si fue un modo que no entró, la pantalla volvió a otro.
+                    let (ancho, alto) = self.pantalla.tamano();
+                    if (ancho, alto) != (self.compositor.ancho, self.compositor.alto) {
+                        self.reajustar();
+                    }
+                    self.pantalla.repintar();
+                    self.danos.todo();
+                    self.aviso("Pantalla", &e);
+                }
+            }
+        }
+        for a in core::mem::take(&mut self.pantalla.avisos) {
+            self.aviso("Pantalla", &a);
+        }
+    }
+
+    // --- Órdenes de los programas ------------------------------------------------------
+
+    fn programa_de(&self, conexion: u64) -> Option<u32> {
+        self.conexiones.iter().find(|c| c.0 == conexion).map(|c| c.1)
+    }
+
+    /// El enlace de una ventana de ese programa.
+    fn suya(&self, programa: u32, ventana: u32) -> R<usize> {
+        self.enlaces
+            .iter()
+            .position(|e| e.ventana == ventana && e.programa == programa)
+            .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay una ventana {} de este programa", ventana)))
+    }
+
+    fn crear_ventana(&mut self, programa: u32, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+        let titulo: String = cuerpo.texto()?.chars().take(200).collect();
+        let (ancho, alto, opciones) = (cuerpo.u32()?, cuerpo.u32()?, cuerpo.u32()?);
+        let sucesos = canal_adjunto(manijas)?;
+        if self.gestor.cuantas() >= MAXIMO_VENTANAS {
+            return Err(Fallo::nuevo(Error::Ocupado, format!("ya hay {} ventanas", MAXIMO_VENTANAS)));
+        }
+        let pedido = (ancho.clamp(1, LADO_MAXIMO) as i32, alto.clamp(1, LADO_MAXIMO) as i32);
+        self.cerrar_menu();
+        let id = self.gestor.crear(&titulo, pedido, opciones & opcion::DIALOGO != 0, ahora());
+        let (w, h) = self.gestor.tamano_cliente(id).unwrap_or(pedido);
+        self.enlaces.push(Enlace { ventana: id, programa, sucesos, memoria: None, avisado: (w, h), cierre: None });
+        self.danos.todo();
+        let mut r = Escritor::default();
+        r.u32(id).u32(w as u32).u32(h as u32);
+        Ok(r.into())
+    }
+
+    fn presentar_ventana(&mut self, programa: u32, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+        let ventana = cuerpo.u32()?;
+        let (ancho, alto) = (cuerpo.u32()?, cuerpo.u32()?);
+        let mut cambio = [0i32; 4];
+        for c in &mut cambio {
+            *c = cuerpo.u32()?.min(LADO_MAXIMO) as i32;
+        }
+        let i = self.suya(programa, ventana)?;
+        let nueva = match manijas.into_iter().next() {
+            Some(m) if m.tipo == Some(TipoObjeto::Memoria) => {
+                self.enlaces[i].memoria = Some(Memoria::desde_manija(m.manija));
+                true
+            }
+            Some(_) => return Err(Fallo::nuevo(Error::TipoIncorrecto, "lo adjunto no es memoria")),
+            None => false,
+        };
+        if ancho == 0 || alto == 0 || ancho > LADO_MAXIMO || alto > LADO_MAXIMO || u64::from(ancho) * u64::from(alto) > PIXELES_MAXIMOS {
+            return Err(Fallo::nuevo(Error::ArgumentoInvalido, format!("contenido de {}×{}: demasiado grande o vacío", ancho, alto)));
+        }
+        let Some(memoria) = &self.enlaces[i].memoria else {
+            return Err(Fallo::nuevo(Error::EstadoIncorrecto, "todavía no se adjuntó la memoria de esta ventana"));
+        };
+        let Some(v) = self.gestor.ventana_mut(ventana) else {
+            return Err(Fallo::nuevo(Error::NoEncontrado, "la ventana ya no existe"));
+        };
+        let antes = v.contenido.translucido;
+        let zona = copiar(memoria, &mut v.contenido, ancho as i32, alto as i32, nueva, Rect::nuevo(cambio[0], cambio[1], cambio[2], cambio[3]))?;
+        let entera = antes != v.contenido.translucido;
+        if self.animando {
+            self.danos.todo();
+        } else if self.gestor.a_la_vista(ventana)
+            && let Some(v) = self.gestor.ventana(ventana)
+        {
+            let c = self.gestor.cliente(v, v.visto);
+            if entera {
+                self.danos.agregar(v.visto);
+            } else {
+                self.danos.agregar(Rect::nuevo(c.x + zona.x, c.y + zona.y, zona.ancho, zona.alto).cruzar(&c));
+            }
+        }
+        Ok(Contestacion::default())
+    }
+}
+
+/// Copia de la memoria del programa lo que cambió; devuelve la zona copiada.
+fn copiar(memoria: &Memoria, c: &mut Contenido, ancho: i32, alto: i32, toda: bool, cambio: Rect) -> R<Rect> {
+    let completa = Rect::nuevo(0, 0, ancho, alto);
+    let otra_medida = (c.ancho, c.alto) != (ancho, alto) || c.pixeles.len() != ancho as usize * alto as usize;
+    let zona = if otra_medida || toda { completa } else { cambio.cruzar(&completa) };
+    if otra_medida {
+        let n = ancho as usize * alto as usize;
+        let mut pixeles = Vec::new();
+        pixeles.try_reserve_exact(n).map_err(|_| Fallo::nuevo(Error::SinMemoria, "no hay memoria para la ventana"))?;
+        pixeles.resize(n, 0);
+        *c = Contenido { pixeles, ancho, alto, translucido: false };
+    }
+    if zona.vacio() {
+        return Ok(zona);
+    }
+    // Las zonas de todo el ancho se leen de una vez.
+    let (renglones, largo) = if zona.ancho == ancho { (1, ancho as usize * zona.alto as usize) } else { (zona.alto, zona.ancho as usize) };
+    for n in 0..renglones {
+        let inicio = (zona.y + n) as usize * ancho as usize + zona.x as usize;
+        let destino = &mut c.pixeles[inicio..inicio + largo];
+        // SEGURIDAD: son los mismos bytes del tramo de `u32`, que no tiene
+        // patrones inválidos y está más alineado de lo que pide `u8`.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(destino.as_mut_ptr().cast::<u8>(), largo * 4) };
+        memoria
+            .leer(inicio as u64 * 4, bytes)
+            .map_err(|e| Fallo::nuevo(e, format!("no se pudo leer la memoria de la ventana: {}", e.nombre())))?;
+    }
+    let mut translucido = false;
+    for y in zona.y..zona.abajo() {
+        let i = y as usize * ancho as usize + zona.x as usize;
+        translucido |= c.pixeles[i..i + zona.ancho as usize].iter().fold(u32::MAX, |a, p| a & p) >> 24 != 255;
+    }
+    c.translucido = if zona == completa { translucido } else { c.translucido || translucido };
+    Ok(zona)
+}
+
+fn forma_de(lados: u8) -> Forma {
+    let horizontal = lados & (lado::IZQUIERDA | lado::DERECHA) != 0;
+    let vertical = lados & (lado::ARRIBA | lado::ABAJO) != 0;
+    match (horizontal, vertical) {
+        (true, true) => {
+            let principal = (lados & lado::IZQUIERDA != 0) == (lados & lado::ARRIBA != 0);
+            if principal { Forma::DiagonalPrincipal } else { Forma::DiagonalContraria }
+        }
+        (true, false) => Forma::Horizontal,
+        (false, true) => Forma::Vertical,
+        (false, false) => Forma::Mover,
+    }
+}
+
+impl Atender for Escritorio {
+    fn peticion(
+        &mut self,
+        _s: &mut Servidor,
+        conexion: u64,
+        operacion: u32,
+        cuerpo: &mut Lector<'_>,
+        manijas: Vec<ManijaRecibida>,
+    ) -> R<Contestacion> {
+        let programa = self.programa_de(conexion).ok_or_else(|| Fallo::nuevo(Error::SinDerechos, "conexión desconocida"))?;
+        // Quien pide algo está vivo: se le vuelve a dejar decidir si cierra.
+        self.enlaces.iter_mut().filter(|e| e.programa == programa).for_each(|e| e.cierre = None);
+        match operacion {
+            orden::CREAR => self.crear_ventana(programa, cuerpo, manijas),
+            orden::PRESENTAR => self.presentar_ventana(programa, cuerpo, manijas),
+            orden::TITULO => {
+                let ventana = cuerpo.u32()?;
+                let titulo: String = cuerpo.texto()?.chars().take(200).collect();
+                self.suya(programa, ventana)?;
+                if let Some(v) = self.gestor.ventana_mut(ventana) {
+                    v.titulo = titulo;
+                }
+                self.ensuciar_ventana(ventana);
+                Ok(Contestacion::default())
+            }
+            orden::CERRAR => {
+                let ventana = cuerpo.u32()?;
+                self.suya(programa, ventana)?;
+                self.quitar_ventana(ventana, false);
+                Ok(Contestacion::default())
+            }
+            orden::TEMA => {
+                let mut r = Escritor::default();
+                self.estilo.tema().escribir(&mut r);
+                Ok(r.into())
+            }
+            orden::COPIAR => {
+                let texto = cuerpo.texto()?;
+                if texto.len() > MAX_RESPUESTA - 64 {
+                    return Err(Fallo::nuevo(Error::ArgumentoInvalido, "el texto no cabe en el portapapeles"));
+                }
+                self.portapapeles = texto;
+                Ok(Contestacion::default())
+            }
+            orden::PEGAR => {
+                let mut r = Escritor::default();
+                r.texto(&self.portapapeles);
+                Ok(r.into())
+            }
+            orden::AVISAR => {
+                let (titulo, texto) = (cuerpo.texto()?, cuerpo.texto()?);
+                self.avisos.poner(&titulo, &texto, ahora());
+                self.danos.todo();
+                Ok(Contestacion::default())
+            }
+            otra => Err(Fallo::nuevo(Error::NoSoportado, format!("el escritorio no tiene la orden {}", otra))),
+        }
+    }
+
+    fn abierta(&mut self, _s: &mut Servidor, conexion: u64, de: Option<u64>) {
+        if let Some(programa) = de.and_then(|d| self.programa_de(d)) {
+            self.conexiones.push((conexion, programa));
+        }
+    }
+
+    fn cerrada(&mut self, _s: &mut Servidor, conexion: u64) {
+        let Some(programa) = self.programa_de(conexion) else { return };
+        self.conexiones.retain(|c| c.0 != conexion);
+        if self.conexiones.iter().any(|c| c.1 == programa) {
+            return;
+        }
+        let suyas: Vec<u32> = self.enlaces.iter().filter(|e| e.programa == programa).map(|e| e.ventana).collect();
+        for v in suyas {
+            self.quitar_ventana(v, false);
+        }
+    }
+
+    fn paquete(&mut self, _s: &mut Servidor, p: &Paquete) {
+        if p.clave >= CLAVE_PROCESO {
+            self.termino((p.clave - CLAVE_PROCESO) as u32);
+        }
+        // Lo demás (entrada, configuración y terminales) se lee en `vuelta`.
+    }
+
+    fn plazo(&self) -> Instante {
+        if self.animando || !self.danos.vacio() {
+            return plazo_en(Duracion::CERO);
+        }
+        plazo_en(CADA_VISTAZO)
+    }
+
+    fn vuelta(&mut self, s: &mut Servidor) {
+        self.atender_entrada(s);
+        let mut cambio = false;
+        while let Some(c) = &self.cambios {
+            match c.leer() {
+                Ok(_) => cambio = true,
+                Err(Error::DebeEsperar) => break,
+                Err(e) => {
+                    let _ = s.puerto.cancelar_espera(CLAVE_CONFIGURACION);
+                    self.cambios = None;
+                    self.aviso("Configuración", &format!("dejaron de llegar los cambios: {}", e.nombre()));
+                }
+            }
+        }
+        if cambio {
+            self.aplicar_configuracion();
+        }
+        for clave in self.por_cancelar.drain(..) {
+            let _ = s.puerto.cancelar_espera(clave);
+        }
+        self.atender_consolas(s);
+        self.mirar_pantalla();
+        let momento = ahora();
+        if self.avisos.caducar(momento) {
+            self.danos.todo();
+        }
+        self.contar_cambios();
+        self.pedir_estado(momento);
+        self.rehacer_barra();
+        self.mover_puntero();
+        if self.fin.is_none() {
+            self.cuadro();
+        }
+        if self.fin.is_some() {
+            s.terminar = true;
+        }
+    }
+}
+
+/// Toma la pantalla, atiende hasta que se pida salir y la devuelve. `Err` dice
+/// completo por qué no se pudo o por qué se cortó.
+pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
+    let (estilo, atajos, problemas) = Escritorio::leer_configuracion(&sesion);
+    let mut s = Servidor::nuevo("escritorio").map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
+    let usb = usb::Cliente::nuevo(usb);
+    let entrada = usb.suscribir(mascara::ENTRADA).map_err(|e| format!("sin teclado ni ratón: usb: SUSCRIBIR: {}", e.nombre()))?;
+    s.observar(entrada.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)
+        .map_err(|e| format!("no se pudo observar la entrada: {}", e.nombre()))?;
+
+    let pantalla = Pantalla::tomar(Video::nuevo(video), &estilo.modo)?;
+    let (ancho, alto) = pantalla.tamano();
+    let compositor =
+        Compositor::nuevo(ancho, alto, &estilo).ok_or_else(|| format!("no hay memoria para componer {}×{}", ancho, alto))?;
+
+    let cambios = sesion.configuracion.suscribir();
+    let medidas = Medidas::de(&estilo, ancho, alto);
+    let mut danos = Danos::nuevos(ancho, alto);
+    danos.todo();
+    let mut e = Escritorio {
+        sesion,
+        usb,
+        entrada,
+        teclado: Teclado::nueva(&estilo.distribucion),
+        pantalla,
+        compositor,
+        atajos,
+        gestor: Gestor::nuevo(medidas),
+        estilo,
+        conexiones: Vec::new(),
+        programas: Vec::new(),
+        enlaces: Vec::new(),
+        consolas: Vec::new(),
+        por_cancelar: Vec::new(),
+        siguiente_programa: 1,
+        cambios: None,
+        danos,
+        items: Vec::with_capacity(MAXIMO_VENTANAS),
+        barra: Barra::default(),
+        barra_de: None,
+        menu: None,
+        avisos: Avisos::default(),
+        puntero: (ancho / 2, alto / 2),
+        resto: (0, 0),
+        puntero_dibujado: Rect::default(),
+        forma: Forma::Flecha,
+        cursor: (Vec::new(), (0, 0)),
+        botones: 0,
+        superior: false,
+        tragadas: Vec::new(),
+        gesto: Gesto::Nada,
+        sobre: None,
+        foco_avisado: None,
+        portapapeles: String::new(),
+        uso: None,
+        proximo_estado: 0,
+        animando: false,
+        fallos_al_mostrar: 0,
+        fin: None,
+    };
+    e.sesion.sistema.0.espera = Duracion::desde_s(10);
+    for p in problemas {
+        e.aviso("Configuración", &p);
+    }
+    match cambios {
+        Ok(c) => match s.observar(&c.0, CLAVE_CONFIGURACION, senales::LEGIBLE | senales::PAR_CERRADO) {
+            Ok(()) => e.cambios = Some(c),
+            Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f.nombre())),
+        },
+        Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f)),
+    }
+    // El primer cuadro fija el modo; después ya se puede poner el cursor.
+    e.rehacer_barra();
+    e.cuadro();
+    e.poner_forma(Forma::Flecha, true);
+    for nombre in e.estilo.al_iniciar.clone() {
+        e.abrir(&mut s, &nombre);
+    }
+
+    // `atender` pide una primera conexión: una propia que nadie usa.
+    let (primera, _callada) = Canal::crear().map_err(|f| format!("no se pudo crear un canal: {}", f.nombre()))?;
+    let codigo = s.atender(primera, &mut e);
+
+    for enlace in &e.enlaces {
+        let _ = enlace.sucesos.escribir(&Suceso::Cerrar.bytes());
+    }
+    let soltada = e.pantalla.soltar();
+    match (e.fin.take(), soltada) {
+        (Some(Some(causa)), _) => Err(causa),
+        (_, Err(f)) => Err(f),
+        _ if codigo != 0 => Err(format!("el bucle del escritorio terminó con {}", codigo)),
+        _ => Ok(()),
+    }
+}

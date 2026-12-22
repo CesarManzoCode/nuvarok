@@ -15,6 +15,7 @@ pub mod disco;
 pub mod efi;
 pub mod estadisticas;
 pub mod errores;
+pub mod escritorio;
 pub mod excepciones;
 pub mod ext4;
 pub mod fat;

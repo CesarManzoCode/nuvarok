@@ -6,6 +6,9 @@
 
 extern crate alloc;
 
+pub mod efectos;
+pub mod rejilla;
+
 use comun::fuente::{self, ALTO, ANCHO};
 
 /// Un rectángulo; las coordenadas pueden caer fuera de la imagen.
@@ -80,6 +83,24 @@ pub fn mezclar(debajo: u32, encima: u32, cobertura: u32) -> u32 {
         sale |= c.min(255) << s;
     }
     sale
+}
+
+/// Como `mezclar` cuando `debajo` es opaco (mismos píxeles), sin dividir: es
+/// la mezcla de los bucles que recorren la pantalla entera.
+#[inline(always)]
+pub fn mezclar_opaco(debajo: u32, encima: u32, cobertura: u32) -> u32 {
+    let a = ((encima >> 24) * cobertura + 1 + ((encima >> 24) * cobertura >> 8)) >> 8;
+    match a {
+        0 => return debajo,
+        255 => return encima,
+        _ => {}
+    }
+    // Rojo y azul a la vez, en carriles de 16 bits: 255 × 255 cabe.
+    let rb = (encima & 0x00ff_00ff) * a + (debajo & 0x00ff_00ff) * (255 - a);
+    let g = (encima >> 8 & 0xff) * a + (debajo >> 8 & 0xff) * (255 - a);
+    let rb = (rb + 0x0001_0001 + (rb >> 8 & 0x00ff_00ff)) >> 8 & 0x00ff_00ff;
+    let g = (g + 1 + (g >> 8)) >> 8;
+    0xff00_0000 | rb | g << 8
 }
 
 /// Una imagen donde se dibuja.
