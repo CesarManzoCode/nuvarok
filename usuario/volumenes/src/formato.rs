@@ -212,7 +212,7 @@ pub fn preparar(m: &mut Medio, c: &Cabecera) -> Result<(), ErrorVolumenes> {
     // Lo que hubiera antes en los primeros sectores deja de reconocerse.
     m.escribir(0, &[0u8; 4 * SECTOR])?;
     for &(pos, largo) in &c.areas {
-        let mut a = Area { pos, largo, texto: None };
+        let mut a = Area { pos, largo, texto: None, ignorada: false };
         m.escribir(pos + SECTOR as u64, &[0u8; SECTOR])?;
         a.escribir_cabecera(m)?;
     }
@@ -247,7 +247,6 @@ pub struct Copia {
     pub desplazamiento: u64,
     pub largo: u64,
     pub suma: u32,
-    pub ignorada: bool,
 }
 
 /// Un área de metadatos.
@@ -256,6 +255,8 @@ pub struct Area {
     pub pos: u64,
     pub largo: u64,
     pub texto: Option<Copia>,
+    /// `RAW_LOCN_IGNORED`: LVM2 pidió no usar esta área; se conserva así.
+    pub ignorada: bool,
 }
 
 impl Area {
@@ -284,14 +285,14 @@ impl Area {
         } else if o < SECTOR as u64 || o >= dice || l > dice - SECTOR as u64 {
             return Err(mal(format!("la copia vigente dice estar en {} y medir {}", o, l)));
         } else {
-            Some(Copia { desplazamiento: o, largo: l, suma, ignorada: marcas & 1 != 0 })
+            Some(Copia { desplazamiento: o, largo: l, suma })
         };
-        Ok(Area { pos, largo: dice, texto })
+        Ok(Area { pos, largo: dice, texto, ignorada: marcas & 1 != 0 })
     }
 
     /// El texto vigente, comprobado. `None` si el área está vacía.
     pub fn leer_texto(&self, m: &mut Medio) -> Result<Option<Vec<u8>>, ErrorVolumenes> {
-        let Some(c) = self.texto.filter(|c| !c.ignorada) else { return Ok(None) };
+        let Some(c) = self.texto.filter(|_| !self.ignorada) else { return Ok(None) };
         let mut v = vec![0u8; c.largo as usize];
         let primero = c.largo.min(self.largo - c.desplazamiento) as usize;
         m.leer(self.pos + c.desplazamiento, &mut v[..primero])?;
@@ -317,6 +318,7 @@ impl Area {
             pon64(&mut s, 48, c.largo);
             pon32(&mut s, 56, c.suma);
         }
+        pon32(&mut s, 60, u32::from(self.ignorada));
         let suma = crc_lvm(SEMILLA, &s[4..]);
         pon32(&mut s, 0, suma);
         m.escribir(self.pos, &s)
@@ -328,21 +330,28 @@ impl Area {
         let util = self.largo - SECTOR as u64;
         let redondo = |n: u64| n.div_ceil(SECTOR as u64) * SECTOR as u64;
         let largo = texto.len() as u64;
+        // El límite de LVM2: caben dos copias, cada una empezando en sector.
+        let maximo = (util / 2).saturating_sub(SECTOR as u64);
         let vigente = self.texto.map_or(0, |c| redondo(c.largo));
-        if redondo(largo) + vigente > util {
+        if largo > maximo || redondo(largo) + vigente > util {
             return Err(ErrorVolumenes::SinEspacio(format!(
-                "los metadatos miden {} bytes y el área de {} ya guarda {}",
-                largo, self.largo, vigente
+                "los metadatos miden {} bytes y el área de {} admite {} (ya guarda {})",
+                largo, self.largo, maximo, vigente
             )));
         }
-        let mut o = self.texto.map_or(SECTOR as u64, |c| c.desplazamiento + redondo(c.largo));
-        if o >= self.largo {
-            o = SECTOR as u64 + (o - self.largo) % util;
-        }
+        // A continuación del último byte vigente, en el sector siguiente; si
+        // queda menos de un sector, al principio del anillo.
+        let sector = SECTOR as u64;
+        let o = self.texto.map_or(sector, |c| {
+            let fin = c.desplazamiento + c.largo;
+            let ultimo = if fin > self.largo { fin - self.largo + sector - 1 } else { fin - 1 };
+            let siguiente = redondo(ultimo + 1);
+            if self.largo - ultimo < sector || siguiente > self.largo - sector { sector } else { siguiente }
+        });
         let primero = largo.min(self.largo - o) as usize;
         m.escribir(self.pos + o, &texto[..primero])?;
         m.escribir(self.pos + SECTOR as u64, &texto[primero..])?;
-        Ok(Copia { desplazamiento: o, largo, suma: crc_lvm(SEMILLA, texto), ignorada: false })
+        Ok(Copia { desplazamiento: o, largo, suma: crc_lvm(SEMILLA, texto) })
     }
 
     /// Segundo paso: la cabecera pasa a señalar la copia nueva.

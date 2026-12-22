@@ -152,7 +152,7 @@ impl Modelo {
                 id: s.cadena("id").ok_or_else(|| falta("id", nombre))?.to_string(),
                 inicio_sector: s.numero("pe_start").ok_or_else(|| falta("pe_start", nombre))?,
                 extensiones: s.numero("pe_count").ok_or_else(|| falta("pe_count", nombre))?,
-                asignable: s.marcado("status", "ALLOCATABLE"),
+                asignable: s.marcado("status", "ALLOCATABLE") && !s.marcado("status", "MISSING") && !s.marcado("flags", "MISSING"),
             });
         }
         let vacia = Seccion::nueva();
