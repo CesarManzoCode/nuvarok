@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, cripto, cifrado]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
@@ -539,6 +539,13 @@ por el código de salida del hijo.
   hay dirección, puerta o DNS); (3) hace hasta 4 pings a la puerta de enlace y
   muestra el tiempo de ida y vuelta. Las tramas del DHCP, del ARP y del eco
   salen de verdad por la red del celular; no se manda nada más.
+
+**Cifrado** (`pruebas/cifrado.rs`). Los vectores publicados de
+[cripto](cripto.md) con y sin las instrucciones del procesador y su velocidad;
+[cifrado](cifrado.md) con dos volúmenes hechos por cryptsetup, con discos en
+memoria (claves, copias de la cabecera dañadas, sectores de 4096, un FAT
+encima) y en la zona de cifrado de la partición de pruebas de la USB, donde
+comprueba que el texto no queda en claro.
 
 **Lo que no hace, a propósito.** No escribe ni vacía ningún disco (el servicio
 `disco` se usa solo con una conexión de solo lectura), no toca el USB de
