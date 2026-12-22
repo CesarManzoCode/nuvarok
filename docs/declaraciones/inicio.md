@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-126, E-127, E-128, E-130, E-131, E-132]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -413,7 +413,8 @@ por el código de salida del hijo.
   reenvío y el secreto se piden con la conexión con la que arrancó el servicio) y,
   con enlace en la Ethernet, SLAAC y ping a la puerta de enlace IPv6 de la red
   real (sin enlace o sin router que anuncie IPv6, se muestra como no
-  soportado; el `DETALLE` del bucle se comprueba por [E-085](../errores/E-085.md)); comprueba que el servicio está
+  soportado; el `DETALLE` del bucle se comprueba por [E-085](../errores/E-085.md) y
+  [E-127](../errores/E-127.md)); comprueba que el servicio está
   suscrito a los eventos de energía (`ENERGIA`, `suscrito` = 1) y muestra sus
   contadores, sin dormir la máquina. Ninguna trama simulada sale a la red
   real. El servicio queda corriendo.
@@ -589,6 +590,21 @@ mide.
   a propósito ([E-089](../errores/E-089.md)).
 - **Esperar `CORRIENDO` de un hilo recién arrancado** vale desde que el
   núcleo la pone al arrancarlo ([E-051](../errores/E-051.md)).
+- **Lo que se consulta de un socket de `red` se pide por la conexión que lo
+  abrió**: las conexiones TCP que se abren en otro hilo (porque `CONECTAR_TCP`
+  espera a ESTABLECIDA mientras la prueba hace de par) usan
+  `tcp::conectar_aparte`, que devuelve también su dueño, y `ESTADO_TCP` va por él
+  ([E-126](../errores/E-126.md)).
+- **Lo que la prueba de red manda como válido se contrasta con las reglas de la
+  pieza y de su RFC**: una redirección de IPv6 a otro router lleva su dirección de
+  enlace local ([E-128](../errores/E-128.md)); el orden de RFC 6724 se calcula regla
+  por regla con los datos de la prueba ([E-131](../errores/E-131.md)); un nombre con
+  varias direcciones de una familia alterna las familias al conectar
+  ([E-130](../errores/E-130.md)).
+- **Las pruebas de red comparten un solo servicio**: lo que dejó una prueba (un
+  servidor DNS anunciado, una ruta, un vecino) sigue ahí en la siguiente. Una
+  prueba que comprueba de dónde vino un dato usa un valor que solo esa fuente
+  entrega ([E-132](../errores/E-132.md)).
 
 - **`politica_energia` va después de `plataforma`**: la prueba de frecuencia
   de `plataforma` cambia y restaura la política del núcleo antes de que el

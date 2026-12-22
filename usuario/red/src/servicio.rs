@@ -30,7 +30,7 @@ use nv::{Canal, Error, Manija, Puerto, eprintln};
 
 use red::protocolo::{
     CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTrama, CuerpoCacheDns, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar,
-    DireccionSocket, EntradaDns, EntradaRuta, EventoRed, InfoInterfaz, MAX_CARGA_UDP, MAX_ENTRADAS_RESPUESTA, MAX_INTERFACES, Peticion,
+    DireccionSocket, EntradaDns, EntradaRuta, EventoRed, InfoInterfaz, MAX_ENTRADAS_RESPUESTA, MAX_INTERFACES, Peticion,
     Respuesta, configuracion, error_de_motivo, estado_dhcp, evento, familia, motivo, operacion, tipo_datagrama, tipo_interfaz, tipo_trama,
 };
 use red::rtl8168::{self, EstadoEnlace, Rtl8168};
@@ -1192,7 +1192,9 @@ impl Servicio {
         if self.pings.len() >= MAX_PINGS {
             return Err(Fallo::Motivo(motivo::LIMITE));
         }
-        if cuerpo.largo as usize > MAX_CARGA_UDP - 8 {
+        // El eco se fragmenta como un datagrama UDP (su cabecera también mide 8
+        // bytes): el tope es el del datagrama fragmentado, no el de una trama (E-129).
+        if cuerpo.largo as usize > red::protocolo::MAX_CARGA_UDP_FRAGMENTADA {
             return Err(Fallo::Motivo(motivo::DATAGRAMA_GRANDE));
         }
         // Un ping a una dirección propia (o a 127.x) no sale por ningún medio:
@@ -1390,6 +1392,11 @@ impl Servicio {
             let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
             t = detalle_de(&self.interfaces[idx], ahora);
             t.push_str(&self.detalle6(idx));
+            // El bucle local es la máquina hablándose a sí misma: su diario lleva el
+            // resumen de TCP, de los fragmentos y de la cola del bucle (E-127).
+            if matches!(self.interfaces[idx].medio, Medio::Bucle) {
+                t.push_str(&self.detalle_tcp());
+            }
         }
         if t.len() > MAX_DETALLE {
             let mut corte = MAX_DETALLE;

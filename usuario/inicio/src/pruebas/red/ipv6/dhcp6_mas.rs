@@ -24,6 +24,9 @@ const SERVIDOR_ID: [u8; 10] = [0, 3, 0, 1, 0x02, 0x4e, 0x56, 0x00, 0x06, 0xd2];
 /// El prefijo que delega el servidor simulado.
 const PREFIJO_PD: Ip6 = ip6([0x2001, 0x0db8, 0x00d0, 0, 0, 0, 0, 0]);
 const DOMINIOS6: [&str; 2] = ["pd.nuvarok.prueba", "dhcp6.nuvarok.prueba"];
+/// El servidor DNS que da este servidor DHCPv6: uno que ninguna otra interfaz de las pruebas
+/// anuncia, porque `DNS_IP` lleva un renglón por servidor (E-132).
+const DNS6_PD: Ip6 = ip6([0x2001, 0x0db8, 0x0077, 0, 0, 0, 0, 0x0d53]);
 
 /// Un mensaje del servidor simulado a la dirección de enlace local de la interfaz.
 fn enviar_dhcp(e: &Esc6, m: &dhcp6::Mensaje) -> Result<(), Falla> {
@@ -107,7 +110,7 @@ pub fn rapid_commit_y_prefijo(p: &Prueba, detalle: &mut Vec<String>) -> R {
             prefijos: vec![dhcp6::IaPrefijo { prefijo: PREFIJO_PD, largo: 56, preferida_s: 200, valida_s: 300 }],
             estado: None,
         }],
-        dns: vec![DNS6],
+        dns: vec![DNS6_PD],
         dominios: DOMINIOS6.iter().map(|d| String::from(*d)).collect(),
         ..dhcp6::Mensaje::default()
     };
@@ -124,10 +127,12 @@ pub fn rapid_commit_y_prefijo(p: &Prueba, detalle: &mut Vec<String>) -> R {
     let dominios = dominios_de(p, e.id, origen_dominio::DHCP6)?;
     exigir(dominios == DOMINIOS6.to_vec(), || format!("los dominios de DHCPv6 son {:?} y debían ser {:?}", dominios, DOMINIOS6))?;
     let dns = r(p.cliente.dns_ip(), "red: DNS_IP")?;
-    exigir(dns.iter().any(|x| x.familia == familia::IPV6 && x.direccion == DNS6 && x.interfaz == e.id), || "el DNS de DHCPv6 no entró a la lista".into())?;
+    exigir(dns.iter().any(|x| x.familia == familia::IPV6 && x.direccion == DNS6_PD && x.interfaz == e.id), || {
+        format!("el DNS de DHCPv6 no entró a la lista: {:?}", dns.iter().map(|x| (texto_ip6(&x.direccion), x.interfaz)).collect::<Vec<_>>())
+    })?;
     let texto = r(p.cliente.detalle(e.id), "red: DETALLE")?;
     exigir(texto.contains("prefijo delegado") && texto.contains("dhcp6.nuvarok.prueba"), || format!("el DETALLE no muestra el prefijo ni los dominios: {:?}", texto))?;
-    detalle.push(format!("dominios de DHCPv6: {}; DNS {}", dominios.join(", "), texto_ip6(&DNS6)));
+    detalle.push(format!("dominios de DHCPv6: {}; DNS {}", dominios.join(", "), texto_ip6(&DNS6_PD)));
 
     // --- RELEASE sin respuesta: cuatro intentos con esperas que se duplican -----------------------------------
     e.par.vaciar();
@@ -179,7 +184,7 @@ pub fn rapid_commit_y_prefijo(p: &Prueba, detalle: &mut Vec<String>) -> R {
             prefijos: vec![dhcp6::IaPrefijo { prefijo: PREFIJO_PD, largo: 56, preferida_s: 200, valida_s: 300 }],
             estado: None,
         }],
-        dns: vec![DNS6],
+        dns: vec![DNS6_PD],
         dominios: DOMINIOS6.iter().map(|d| String::from(*d)).collect(),
         ..dhcp6::Mensaje::default()
     };
