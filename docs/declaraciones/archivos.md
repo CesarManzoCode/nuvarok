@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-081, E-076, E-077, E-118, E-100]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -152,7 +152,8 @@ punto y origen).
   permisos y sin delegar (es la que usará el servicio de usuarios para dar una
   conexión a cada sesión); cualquier otra solo copia **su propia** credencial,
   sin delegar. Opciones de espacio: el mismo, una **copia** (los mismos
-  montajes, que después evolucionan por separado) o uno **nuevo** (solo una
+  montajes, que después evolucionan por separado; los volúmenes son los mismos, así que
+  lo que se crea en ellos se ve desde los dos, [E-135](../errores/E-135.md)) o uno **nuevo** (solo una
   raíz en memoria cuyo dueño es el usuario de la credencial). Los espacios
   que no son el principal desaparecen, con sus montajes, al cerrarse su última
   conexión. La respuesta de `CREAR_CONEXION` trae en `a` la **clave** de la

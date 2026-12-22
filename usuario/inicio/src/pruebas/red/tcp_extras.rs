@@ -416,6 +416,10 @@ pub fn rack(p: &Prueba, detalle: &mut Vec<String>) -> R {
 
 // --- ECN ---------------------------------------------------------------------------------------------------
 
+/// El RTT simulado de la prueba de ECN: la sonda de cola (TLP) sale a los 2 RTT, así que tiene que ser
+/// mucho mayor que las esperas de 50 ms de la prueba para que no se cuente como retransmisión del ECE.
+const RTT_ECN_MS: u64 = 200;
+
 pub fn ecn(p: &Prueba, detalle: &mut Vec<String>) -> R {
     let par = prueba_par(p)?;
     presentarse(par)?;
@@ -424,7 +428,7 @@ pub fn ecn(p: &Prueba, detalle: &mut Vec<String>) -> R {
     exigir(syn.banderas & (bt::ECE | bt::CWR) == 0, || format!("sin pedir ECN, el SYN lleva las banderas {:#04x}", syn.banderas))?;
     cerrar(&mut sin);
 
-    let (mut c, mut lado, syn) = conectar(p, par, [198, 51, 100, 23], 9104, SIN_RETRASO | ECN, 0, true)?;
+    let (mut c, mut lado, syn) = conectar(p, par, [198, 51, 100, 23], 9104, SIN_RETRASO | ECN, RTT_ECN_MS, true)?;
     exigir(syn.banderas & (bt::ECE | bt::CWR) == bt::ECE | bt::CWR, || format!("el SYN que pide ECN lleva las banderas {:#04x} (faltan ECE y CWR)", syn.banderas))?;
     detalle.push(String::from("SYN con ECE|CWR (sin la opción, sin ellas); el SYN-ACK del par acepta con ECE"));
 
