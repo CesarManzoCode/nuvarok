@@ -52,6 +52,7 @@ pub mod ata;
 pub mod gpt;
 
 mod ahci;
+mod fijacion;
 mod manejador;
 mod servicio;
 
