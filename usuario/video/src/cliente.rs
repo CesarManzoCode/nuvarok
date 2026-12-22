@@ -12,6 +12,7 @@ use nv::interfaz::{Instante, mapeo, resultado};
 use nv::tiempo::Duracion;
 use nv::{Canal, Error, Memoria};
 
+use crate::dibujo::Cuadro;
 use crate::interfaz::{AudioMonitor, Modo};
 use crate::protocolo::*;
 
@@ -79,8 +80,13 @@ impl Superficie {
 
     pub fn pixel(&self, x: u32, y: u32) -> u32 {
         let d = y as usize * self.datos.paso as usize + x as usize * 4;
+        self.palabra(d)
+    }
+
+    /// La palabra de 32 bits en `desplazamiento` (múltiplo de 4).
+    pub fn palabra(&self, desplazamiento: usize) -> u32 {
         // SEGURIDAD: igual que en `poner`.
-        unsafe { core::ptr::read_volatile(self.en(d, 4) as *const u32) }
+        unsafe { core::ptr::read_volatile(self.en(desplazamiento, 4) as *const u32) }
     }
 
     /// Rellena un rectángulo (recortado) con un valor de píxel.
@@ -340,13 +346,30 @@ impl Cliente {
         self.simple(operacion::MAPEAR, bufer, direccion, permisos).map(|_| ())
     }
 
-    pub fn desmapear(&self, direccion: u64, bytes: u64) -> Res<()> {
-        self.simple(operacion::DESMAPEAR, 0, direccion, bytes).map(|_| ())
+    /// Quita lo mapeado en `direccion`.
+    pub fn desmapear(&self, direccion: u64) -> Res<()> {
+        self.simple(operacion::DESMAPEAR, 0, direccion, 0).map(|_| ())
     }
 
-    /// Manda un búfer de órdenes mapeado en el espacio propio.
-    pub fn enviar(&self, motor: u32, direccion: u64, palabras: u32) -> Res<u64> {
-        Ok(self.simple(operacion::ENVIAR, motor, direccion, u64::from(palabras))?.a)
+    fn palabras(&self, operacion: u32, id: u32, palabras: &[u32]) -> Res<u64> {
+        let cuerpo: Vec<u8> = palabras.iter().flat_map(|p| p.to_le_bytes()).collect();
+        Ok(self.llamar(operacion, id, 0, 0, &cuerpo, None)?.respuesta.a)
+    }
+
+    /// Manda órdenes propias (PM4 o SDMA) a un motor, con las direcciones del
+    /// espacio propio; devuelve el trabajo.
+    pub fn enviar(&self, motor: u32, ordenes: &[u32]) -> Res<u64> {
+        self.palabras(operacion::ENVIAR, motor, ordenes)
+    }
+
+    /// Dibuja un cuadro en el espacio propio; devuelve el trabajo.
+    pub fn dibujar(&self, cuadro: &Cuadro) -> Res<u64> {
+        self.palabras(operacion::DIBUJAR, 0, &cuadro_red::codificar(cuadro))
+    }
+
+    /// Espera un trabajo y devuelve su fallo, si lo tuvo.
+    pub fn esperar_trabajo(&self, trabajo: u64) -> Res<()> {
+        self.simple(operacion::ESPERAR_TRABAJO, 0, trabajo, 0).map(|_| ())
     }
 
     /// La salida que puede sonar, si hay.
