@@ -25,6 +25,8 @@ hibernar = { path = "../hibernar" }
 sonido = { path = "../sonido" }
 archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
+entorno = { path = "../entorno" }
+configuracion = { path = "../configuracion" }
 red = { path = "../red" }
 usb = { path = "../usb" }
 cripto = { path = "../cripto" }
