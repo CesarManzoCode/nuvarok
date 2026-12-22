@@ -1,11 +1,15 @@
 //! El servicio: conexiones, peticiones y la lista de discos.
 //!
-//! Un solo hilo atiende todo, una petición a la vez. El servicio no escribe
+//! Un solo hilo atiende todo y es el único que habla con los discos, una orden
+//! a la vez. Lo único que puede esperar a otro, fijar la memoria de un cliente,
+//! lo hacen los hilos de `fijacion`. Un pedido que se pisa con otro anterior de
+//! su conexión que aún no se hizo espera detrás de él. El servicio no escribe
 //! en ningún disco por su cuenta: la única forma de que se mande una orden de
 //! escritura es `ESCRIBIR` o `ESCRIBIR_MEMORIA` por una conexión que no sea de
 //! solo lectura (zona protegida `servicio.rs#escribir_sectores`).
 
 use alloc::format;
+use alloc::sync::Arc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -16,13 +20,18 @@ use disco::{MAX_BYTES_DATOS, Peticion, Respuesta, SIN_PARTICION, bytes_de, gpt, 
 use nv::canal::{ManijaRecibida, Peticion as PeticionCanal};
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{PLAZO_INFINITO, TipoObjeto, mapeo, modo_espera, paquete, senales};
-use nv::{Canal, Error, Memoria, Puerto, eprintln};
+use nv::{Canal, DominioDma, Error, Fijacion, Memoria, Puerto, eprintln};
 
 use crate::ahci::{Controlador, Fallo, PuertoSata, Tramo};
+use crate::fijacion::{Fijadores, Listo, Trabajo};
 
 /// La clave del evento de energía en el puerto (las de las conexiones empiezan
 /// en `PRIMERA_CLAVE`).
 const CLAVE_ENERGIA: u64 = 1;
+/// La clave con que los hilos de fijación avisan en el puerto.
+const CLAVE_FIJACION: u64 = 2;
+/// Pedidos sin hacer que se guardan por conexión; el siguiente da `Ocupado`.
+const MAX_PENDIENTES: usize = 16;
 /// Las conexiones usan claves desde aquí.
 const PRIMERA_CLAVE: u64 = 16;
 /// El nombre con que el servicio se registra como oyente de energía.
@@ -32,7 +41,7 @@ const CLASE_ALMACENAMIENTO: u8 = 0x01;
 const SUBCLASE_SATA: u8 = 0x06;
 const INTERFAZ_AHCI: u8 = 0x01;
 /// Tamaño de página: lo que pide el núcleo para fijar memoria.
-const PAGINA: u64 = 4096;
+pub(crate) const PAGINA: u64 = 4096;
 
 /// `true` si este servicio maneja el aparato: un controlador SATA con
 /// interfaz AHCI que el administrador conoce. La usa el `anfitrion` para saber
@@ -46,6 +55,60 @@ struct Conexion {
     clave: u64,
     canal: Canal,
     solo_lectura: bool,
+    /// Los pedidos aún sin hacer, en orden de llegada.
+    pendientes: Vec<Pendiente>,
+}
+
+/// Un pedido que no se pudo hacer al llegar.
+struct Pendiente {
+    numero: u64,
+    /// Con qué se responde.
+    id: u32,
+    cabecera: Peticion,
+    acceso: Acceso,
+    trabajo: Diferido,
+}
+
+/// Lo que le falta a un pedido pendiente.
+enum Diferido {
+    /// Su memoria la está fijando un hilo.
+    Fijando,
+    /// Ya está fijada: falta transferir. La fijación va antes que la memoria
+    /// para soltarse primero.
+    Fijada { fijacion: Fijacion, direcciones: Vec<u64>, _memoria: Memoria },
+    /// Esperan a un pedido anterior con el que se pisan.
+    Leer,
+    Escribir(Vec<u8>),
+    Vaciar,
+}
+
+/// Qué parte del disco toca un pedido, para saber con cuáles se pisa.
+#[derive(Clone, Copy)]
+struct Acceso {
+    disco: u32,
+    /// Sectores absolutos `[desde, hasta)`.
+    desde: u64,
+    hasta: u64,
+    escribe: bool,
+    vaciar: bool,
+    /// Pedido relativo a una partición.
+    relativo: bool,
+}
+
+impl Acceso {
+    /// `true` si `posterior` no puede hacerse antes que este pedido.
+    fn detiene(&self, posterior: &Acceso) -> bool {
+        if self.disco != posterior.disco || self.vaciar {
+            // Un `VACIAR` no promete nada sobre lo que llega después.
+            return false;
+        }
+        if posterior.vaciar {
+            return self.escribe;
+        }
+        // Una escritura al disco entero puede cambiar la tabla de particiones.
+        let tabla = self.escribe && !self.relativo && posterior.relativo;
+        tabla || ((self.escribe || posterior.escribe) && self.desde < posterior.hasta && posterior.desde < self.hasta)
+    }
 }
 
 /// Un disco: el controlador y el puerto donde está, y su tabla GPT.
@@ -56,7 +119,9 @@ struct Disco {
 }
 
 pub struct Servicio {
-    puerto: Puerto,
+    puerto: Arc<Puerto>,
+    fijadores: Fijadores,
+    siguiente_pendiente: u64,
     /// Los eventos de energía de este proceso (`biblioteca::energia`); `None`
     /// si el proceso no recibió el recurso de energía.
     energia: Option<Oyente>,
@@ -80,7 +145,10 @@ impl Servicio {
     pub fn iniciar(canal: Canal, administrador: Canal) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         let energia = Self::oyente_de_energia(&puerto);
+        let puerto = Arc::new(puerto);
         let mut servicio = Servicio {
+            fijadores: Fijadores::nuevos(puerto.clone(), CLAVE_FIJACION),
+            siguiente_pendiente: 0,
             puerto,
             energia,
             conexiones: Vec::new(),
@@ -196,7 +264,7 @@ impl Servicio {
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal, solo_lectura });
+        self.conexiones.push(Conexion { clave, canal, solo_lectura, pendientes: Vec::new() });
         Ok(())
     }
 
@@ -218,6 +286,8 @@ impl Servicio {
                     } else {
                         self.atender_conexion(p.clave);
                     }
+                } else if p.tipo == paquete::USUARIO && p.clave == CLAVE_FIJACION {
+                    self.atender_fijaciones();
                 }
             }
         }
@@ -246,8 +316,9 @@ impl Servicio {
 
     /// El sistema va a dormir: la caché de escritura de cada disco al que se
     /// escribió desde el último vaciado se lleva al medio (FLUSH CACHE EXT),
-    /// porque dormir puede cortarle la corriente. El servicio atiende de a una
-    /// petición, así que a esta altura no hay ninguna a medias. Un fallo se
+    /// porque dormir puede cortarle la corriente. Las órdenes las manda este
+    /// hilo de a una, así que a esta altura no hay ninguna a medias; los
+    /// pedidos pendientes aún no llegaron al disco. Un fallo se
     /// muestra completo; no impide la conformidad (el vaciado no se puede
     /// repetir con el sistema dormido) pero queda en el registro del disco.
     fn preparar_suspension(&mut self) {
@@ -324,7 +395,11 @@ impl Servicio {
                 Err(Error::DebeEsperar) => return,
                 Err(Error::FormatoInvalido) => continue,
                 Err(Error::ParCerrado) => {
+                    // Lo que tenía pendiente ya no lo espera nadie: no se
+                    // hace. Lo que un hilo esté fijando se suelta al volver.
                     let conexion = self.conexiones.remove(posicion);
+                    let numeros: Vec<u64> = conexion.pendientes.iter().map(|p| p.numero).collect();
+                    self.fijadores.cancelar(&numeros);
                     let _ = self.puerto.cancelar_espera(conexion.clave);
                     return;
                 }
@@ -358,6 +433,17 @@ impl Servicio {
             Err(e) => return self.responder_error(posicion, id, e),
         };
         let datos = &p.datos[size_of::<Peticion>()..];
+        if let Some(acceso) = self.acceso_que_espera(posicion, &cabecera) {
+            let trabajo = match cabecera.operacion {
+                operacion::LEER => Diferido::Leer,
+                operacion::ESCRIBIR => Diferido::Escribir(datos.to_vec()),
+                _ => Diferido::Vaciar,
+            };
+            if let Err(e) = self.apartar(posicion, id, cabecera, acceso, trabajo) {
+                self.responder_error(posicion, id, e);
+            }
+            return;
+        }
         let resultado = match cabecera.operacion {
             operacion::LISTAR => self.listar(posicion, id),
             operacion::IDENTIFICAR => self.identificar(posicion, id, cabecera.disco),
@@ -476,7 +562,7 @@ impl Servicio {
         Ok(())
     }
 
-    /// ZONA PROTEGIDA: con `por_memoria` (cuando `escribir`) son las únicas
+    /// ZONA PROTEGIDA: con `transferir_fijada` (cuando `escribir`) son las únicas
     /// funciones del servicio que mandan una orden de escritura al disco.
     /// Antes de tocar nada comprueba que la conexión puede escribir y que el
     /// pedido cabe en el disco o en la partición.
@@ -533,9 +619,100 @@ impl Servicio {
         Ok(())
     }
 
+    // --- Pedidos pendientes ----------------------------------------------------------------
+
+    /// El acceso de un `LEER`, `ESCRIBIR` o `VACIAR` que debe esperar a un
+    /// pendiente de su conexión. `None` si se hace ya (o si se rechaza ya: un
+    /// pedido mal hecho no toca el disco y se responde al llegar).
+    fn acceso_que_espera(&mut self, posicion: usize, c: &Peticion) -> Option<Acceso> {
+        if self.conexiones[posicion].pendientes.is_empty() {
+            return None;
+        }
+        let escribe = match c.operacion {
+            operacion::LEER => false,
+            operacion::ESCRIBIR | operacion::VACIAR if !self.conexiones[posicion].solo_lectura => true,
+            _ => return None,
+        };
+        let d = self.disco_usable(c.disco).ok()?;
+        let acceso = if c.operacion == operacion::VACIAR {
+            Acceso { disco: c.disco, desde: 0, hasta: 0, escribe: false, vaciar: true, relativo: false }
+        } else {
+            self.acceso(d, c, u64::from(c.largo), escribe).ok()?
+        };
+        let pendientes = &self.conexiones[posicion].pendientes;
+        pendientes.iter().any(|p| p.acceso.detiene(&acceso)).then_some(acceso)
+    }
+
+    fn acceso(&mut self, d: usize, c: &Peticion, largo: u64, escribe: bool) -> Result<Acceso, Error> {
+        let r = self.rango(d, c.particion, c.lba, largo)?;
+        let relativo = c.particion != SIN_PARTICION;
+        Ok(Acceso { disco: c.disco, desde: r.lba, hasta: r.lba + r.sectores, escribe, vaciar: false, relativo })
+    }
+
+    /// Guarda un pedido para más tarde y devuelve su número.
+    fn apartar(&mut self, posicion: usize, id: u32, cabecera: Peticion, acceso: Acceso, trabajo: Diferido) -> Result<u64, Error> {
+        let pendientes = &mut self.conexiones[posicion].pendientes;
+        if pendientes.len() >= MAX_PENDIENTES {
+            return Err(Error::Ocupado);
+        }
+        self.siguiente_pendiente += 1;
+        let numero = self.siguiente_pendiente;
+        pendientes.push(Pendiente { numero, id, cabecera, acceso, trabajo });
+        Ok(numero)
+    }
+
+    /// Hace, en orden de llegada, los pendientes de una conexión que ya no
+    /// esperan ni su fijación ni a otro anterior.
+    fn avanzar(&mut self, posicion: usize) {
+        loop {
+            let pendientes = &self.conexiones[posicion].pendientes;
+            let puede = (0..pendientes.len()).find(|&i| {
+                !matches!(pendientes[i].trabajo, Diferido::Fijando)
+                    && !pendientes[..i].iter().any(|a| a.acceso.detiene(&pendientes[i].acceso))
+            });
+            let Some(i) = puede else { return };
+            let p = self.conexiones[posicion].pendientes.remove(i);
+            let c = p.cabecera;
+            let resultado = match p.trabajo {
+                Diferido::Leer => self.leer_mensaje(posicion, p.id, &c),
+                Diferido::Escribir(datos) => self.escribir_mensaje(posicion, p.id, &c, &datos),
+                Diferido::Vaciar => self.vaciar(posicion, p.id, c.disco),
+                Diferido::Fijada { fijacion, direcciones, _memoria } => {
+                    self.transferir_fijada(posicion, p.id, &c, fijacion, &direcciones)
+                }
+                Diferido::Fijando => Ok(()),
+            };
+            if let Err(e) = resultado {
+                self.responder_error(posicion, p.id, e);
+            }
+        }
+    }
+
+    /// Las fijaciones que terminaron los hilos. Si el pedido ya no está (su
+    /// cliente se fue), la fijación y la memoria se sueltan aquí.
+    fn atender_fijaciones(&mut self) {
+        for Listo { numero, memoria, fijado } in self.fijadores.recoger() {
+            let donde = self.conexiones.iter().enumerate().find_map(|(posicion, c)| {
+                c.pendientes.iter().position(|p| p.numero == numero).map(|i| (posicion, i))
+            });
+            let Some((posicion, i)) = donde else { continue };
+            match fijado {
+                Ok((fijacion, direcciones)) => {
+                    self.conexiones[posicion].pendientes[i].trabajo = Diferido::Fijada { fijacion, direcciones, _memoria: memoria };
+                }
+                Err(e) => {
+                    let p = self.conexiones[posicion].pendientes.remove(i);
+                    self.responder_error(posicion, p.id, e);
+                }
+            }
+            self.avanzar(posicion);
+        }
+    }
+
     /// `LEER_MEMORIA` y `ESCRIBIR_MEMORIA`: el disco hace DMA directamente
     /// sobre las páginas de la memoria del cliente, fijadas en el dominio del
-    /// controlador mientras dura el pedido.
+    /// controlador mientras dura el pedido. Aquí se comprueba el pedido y se
+    /// manda a fijar; `transferir_fijada` lo termina.
     fn por_memoria(
         &mut self,
         posicion: usize,
@@ -563,20 +740,37 @@ impl Servicio {
             Some(fin) if fin <= tamano => {}
             _ => return Err(Error::FueraDeRango),
         }
-        let rango = self.rango(d, c.particion, c.lba, largo)?;
-        let puerto = self.puerto_de(d);
-        let mut direcciones = alloc::vec![0u64; (paginas_largo / PAGINA) as usize];
+        let acceso = self.acceso(d, c, largo, escribir)?;
+        let dominio = DominioDma::desde_manija(self.puerto_de(d).dominio().manija().duplicar_igual()?);
+        let numero = self.apartar(posicion, id, *c, acceso, Diferido::Fijando)?;
         let permisos = if escribir { mapeo::LEER } else { mapeo::ESCRIBIR };
-        let fijacion = puerto
-            .dominio()
-            .fijar(&memoria, c.desplazamiento, paginas_largo, permisos, 0, &mut direcciones)
-            .map_err(|e| {
-                eprintln!("disco: DominioFijar de la memoria del cliente ({} bytes desde {}): {} ({:?})", paginas_largo, c.desplazamiento, e.nombre(), e);
-                e
-            })?;
+        let trabajo = Trabajo { numero, dominio, memoria, desplazamiento: c.desplazamiento, largo: paginas_largo, permisos };
+        self.fijadores.pedir(trabajo).inspect_err(|_| {
+            self.conexiones[posicion].pendientes.retain(|p| p.numero != numero);
+        })
+    }
+
+    /// La segunda mitad de `por_memoria`, con la memoria ya fijada. El disco y
+    /// el rango se vuelven a comprobar: desde que llegó el pedido pudo caer el
+    /// puerto o cambiar la tabla.
+    fn transferir_fijada(
+        &mut self,
+        posicion: usize,
+        id: u32,
+        c: &Peticion,
+        fijacion: Fijacion,
+        direcciones: &[u64],
+    ) -> Result<(), Error> {
+        let escribir = c.operacion == operacion::ESCRIBIR_MEMORIA;
+        if escribir && self.conexiones[posicion].solo_lectura {
+            return Err(Error::SinDerechos);
+        }
+        let d = self.disco_usable(c.disco)?;
+        let largo = u64::from(c.largo);
+        let rango = self.rango(d, c.particion, c.lba, largo)?;
         let mut tramos: Vec<Tramo> = Vec::new();
         let mut resto = largo;
-        for &bus in &direcciones {
+        for &bus in direcciones {
             if resto == 0 {
                 break;
             }
@@ -588,7 +782,7 @@ impl Servicio {
             resto -= n;
         }
         let fua = c.opciones & opciones::FUA != 0;
-        let resultado = puerto.transferir(escribir, rango.lba, rango.sectores, &tramos, fua);
+        let resultado = self.puerto_de(d).transferir(escribir, rango.lba, rango.sectores, &tramos, fua);
         // Cerrar la fijación desmapea las páginas de la IOMMU.
         drop(fijacion);
         resultado.map_err(Self::ver_fallo)?;

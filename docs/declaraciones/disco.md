@@ -5,11 +5,11 @@ capa: pieza
 codigo: usuario/disco
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045]
-errores: [E-045, E-046, E-048]
+errores: [E-045, E-046, E-048, E-150]
 zonas_protegidas:
   - ruta: usuario/disco/src/servicio.rs#escribir_sectores
     huella: ""
-    motivo: "Con `por_memoria` (cuando escribe) es lo único del servicio que manda una orden de escritura a un disco. Comprueba antes que la conexión no sea de solo lectura y que el pedido cabe en el disco o en la partición. Aflojarla deja a un cliente sin derecho escribir en el disco, o fuera de su partición."
+    motivo: "Con `transferir_fijada` (cuando escribe) es lo único del servicio que manda una orden de escritura a un disco. Comprueba antes que la conexión no sea de solo lectura y que el pedido cabe en el disco o en la partición. Aflojarla deja a un cliente sin derecho escribir en el disco, o fuera de su partición."
   - ruta: usuario/disco/src/ahci.rs#abrir
     huella: ""
     motivo: "Orden de puesta en marcha del controlador: traspaso BIOS/SO, reinicio, memoria DMA dada al controlador antes de arrancar cada puerto, bus maestro encendido solo con el dominio DMA creado, y GHC.IE al final. Un orden distinto hace que el controlador escriba por DMA en memoria que no se le dio."
@@ -90,8 +90,9 @@ evento en el mismo puerto de las conexiones. Lo recibe de `inicio` como un
 recurso de energía en su mensaje inicial (`papel::RECURSO`, nombre `energia`);
 sin él corre igual, lo dice en pantalla y no sabrá cuándo reanudar.
 - **`SUSPENDIENDO`** (el sistema va a dormir, S3, o a tomar la instantánea de
-  la hibernación, S4: el núcleo lo avisa en los dos casos): el servicio atiende de a una
-  petición, así que no hay ninguna a medias; a cada disco al que se escribió
+  la hibernación, S4: el núcleo lo avisa en los dos casos): el hilo del servicio manda las
+  órdenes de a una, así que no hay ninguna a medias (los pedidos pendientes aún
+  no llegaron al disco); a cada disco al que se escribió
   desde el último vaciado le manda FLUSH CACHE EXT (dormir puede cortarle la
   corriente), anota el resultado en su registro y da la conformidad (el núcleo
   espera 5 s la de todo el proceso: un vaciado más largo cancela la suspensión
@@ -132,9 +133,29 @@ sin él corre igual, lo dice en pantalla y no sabrá cuándo reanudar.
   recibió, cuántas veces volvió a tomar sus controladores y cuántas no pudo.
   Lo usa la sección de pruebas de `inicio`.
 
+### Fijar memoria de los clientes (`fijacion.rs`, [E-150](../errores/E-150.md))
+El hilo del servicio nunca fija memoria ajena: esa llamada espera a que las
+páginas estén, y pueden depender de este disco (un respaldo, o un paginador como
+`archivos`) o no llegar nunca. `por_memoria` comprueba el pedido, lo deja
+pendiente en su conexión y lo pone en la cola de los hilos de fijación; cuando
+uno termina, avisa con un paquete de usuario al puerto y `transferir_fijada`
+vuelve a comprobar derechos, disco y rango, transfiere y responde. Se crea un
+hilo cuando hay más trabajos que hilos libres, hasta 64; uno detenido solo se
+gasta a sí mismo, y ninguno se une al terminar el servicio.
+- **Orden.** Dentro de una conexión, un pedido espera a los anteriores sin
+  hacer con los que se pisa (mismos sectores y alguno escribe; una escritura al
+  disco entero antes de uno por partición), y `VACIAR` espera a las escrituras
+  anteriores de ese disco. Lo demás pasa: quien provee la memoria de un pedido
+  puede leer por la misma conexión. Lo que espera se guarda (el contenido de un
+  `ESCRIBIR` incluido), hasta 16 por conexión; el siguiente da `Ocupado`.
+- **Cliente que se va.** Sus pendientes no se hacen; lo que se estaba fijando
+  se suelta al volver.
+- **Reanudar.** Las fijaciones son del dominio DMA, que se conserva al volver a
+  tomar el controlador; la transferencia la hace después el mismo hilo que
+  reanuda.
+
 ### Órdenes
-- Una orden a la vez por puerto, desde un solo hilo; el servicio no
-  concurre. Las lecturas y escrituras usan READ/WRITE FPDMA QUEUED (NCQ)
+- Una orden a la vez por puerto, desde un solo hilo. Las lecturas y escrituras usan READ/WRITE FPDMA QUEUED (NCQ)
   cuando el disco lo declara, en tandas de hasta la profundidad de su cola
   (≤ 32 etiquetas), y READ/WRITE DMA EXT si no. `FUA` pide WRITE FPDMA con
   FUA (o WRITE DMA FUA EXT) y no pasa por la caché de escritura del disco.
@@ -239,6 +260,8 @@ atiende las escrituras de la imagen mientras todo lo demás está congelado.
 ## No tocar sin revisar
 - `servicio.rs#escribir_sectores` (con `por_memoria`): ver zona protegida;
   toda ruta nueva que escriba pasa por la comprobación de derechos y de rango.
+- `servicio.rs#Acceso::detiene` y `avanzar`: el orden entre pedidos que se
+  pisan.
 - `ahci.rs#abrir`: el orden de puesta en marcha.
 - `ahci.rs#correr`: la emisión, la espera y la recuperación.
 - `ahci.rs#reanudar` y `ahci.rs#configuracion_perdida`: ver las zonas protegidas.
@@ -251,7 +274,7 @@ atiende las escrituras de la imagen mientras todo lo demás está congelado.
 - **Quien recibe un controlador de almacenamiento puede escribir en sus
   discos.** Por eso el [administrador](administrador.md) lo entrega, pero
   solo este servicio lo pide.
-- **Un solo hilo.** Una orden lenta (un `vaciar` de 60 s, una recuperación)
+- **Un solo hilo habla con los discos.** Una orden lenta (un `vaciar` de 60 s, una recuperación)
   detiene a todos los clientes mientras dura.
 - **Interrupciones.** No se vinculan a un puerto; si el modo de interrupción
   falla, el servicio funciona por sondeo, más lento.
@@ -298,7 +321,12 @@ valida la GPT, lee sectores (extremos, repetidos, por mensajes, por memoria,
 por partición y por disco entero), monta la partición EFI por `Bloques`,
 comprueba que una conexión de solo lectura rechaza escribir y vaciar,
 muestra las cuentas y los registros de error y comprueba que el servicio
-está suscrito a los eventos de energía (`ENERGIA`, solo lee su informe). **Todo se hace por una conexión
+está suscrito a los eventos de energía (`ENERGIA`, solo lee su informe). Con
+memoria de un paginador propio comprueba que una fijación detenida no para al
+servicio (responden la misma conexión y otra, y el paginador puede leer del
+disco antes de dar las páginas) y que un cliente que se va con ella pendiente
+no deja nada roto. El orden entre escrituras que se pisan no se prueba: la
+sección no escribe. **Todo se hace por una conexión
 de solo lectura: ninguna prueba escribe ni vacía el disco.** El servicio queda
 corriendo; la sección de [hibernar](hibernar.md) le pide una conexión con
 escritura para ese servicio (que en la prueba solo lee la GPT). Las funciones

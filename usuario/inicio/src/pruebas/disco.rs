@@ -15,12 +15,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use nv::interfaz::paquete;
+use nv::tiempo::Duracion;
 use disco::gpt::{guid_a_texto, nombre_de_tipo};
 use disco::{Cliente, InfoDisco, InfoGpt, InfoParticion, Objetivo, ata, bandera, estado_gpt, interrupcion, tipo_disco};
 use fat::{AparatoBloques, Fat};
 use nv::entrada::ProgramaInicial;
 use nv::tiempo::Instante;
-use nv::{Error, Memoria};
+use nv::{Canal, Error, Memoria, Paginador, Puerto, hilo};
 
 use super::administrador;
 use super::manejadores::Manejadores;
@@ -37,7 +39,7 @@ struct Estado {
     /// Conexión de solo lectura: la que usan todas las pruebas.
     lectura: Option<Cliente>,
     /// Conexión con todos los derechos: no se usa aquí; de ella sale la
-    /// conexión que se le da al servicio `hibernar`.
+    /// conexión que se les da a `hibernar` y a `sistema`.
     completa: Option<Cliente>,
     discos: Vec<InfoDisco>,
     gpt: Vec<(u32, InfoGpt, Vec<InfoParticion>)>,
@@ -81,6 +83,7 @@ pub fn ejecutar(
     informe.probar_con("PARTICIONES (tabla GPT)", |d| particiones(&mut e, d));
     informe.probar_con("LEER (mensajes), lecturas repetidas y por partición", |d| lecturas(&e, d));
     informe.probar_con("LEER_MEMORIA (DMA directo a la memoria del cliente) y velocidad", |d| lectura_directa(&e, d));
+    informe.probar_con("LEER_MEMORIA cuya memoria pide al mismo servicio, o no llega, no lo detiene", |d| fijacion_apartada(&e, d));
     informe.probar_con("FAT de la partición EFI por disco::Bloques (solo lectura)", |d| fat_efi(&e, d));
     informe.probar_con("Solo lectura: escribir, vaciar y conectar con escritura se rechazan", |d| rechazos(&e, d));
     informe.probar_con("Sin errores ni recuperaciones en los discos", |d| sin_errores(&e, d));
@@ -423,6 +426,125 @@ fn lectura_directa(e: &Estado, detalle: &mut Vec<String>) -> R {
     Ok(dice(
         "leyó directo a la memoria del cliente (el disco hace DMA sobre sus páginas) y comparó con la lectura por mensajes",
         format!("{} discos; extremos iguales, con y sin desplazamiento", cuenta),
+    ))
+}
+
+/// Lo que pide cada prueba de `fijacion_apartada`.
+const LARGO_APARTADA: u64 = 64 * 1024;
+
+/// Dos clientes sobre una misma conexión nueva de solo lectura.
+fn conexion_doble(c: &Cliente) -> Result<(Cliente, Cliente), Falla> {
+    let canal = c.conectar_canal(true).en("disco: CONECTAR (solo lectura)")?;
+    let copia = canal.manija().duplicar_igual().en("ManijaDuplicar")?;
+    let mut mismo = Cliente::nuevo_solo_lectura(Canal::desde_manija(copia));
+    mismo.espera = Duracion::desde_s(5);
+    Ok((Cliente::nuevo_solo_lectura(canal), mismo))
+}
+
+/// Un hilo que hace `LEER_MEMORIA` sobre `memoria`; devuelve 0 o el error.
+fn pedir_aparte(cliente: Cliente, memoria: &Memoria, obj: Objetivo) -> Result<hilo::HiloUnido, Falla> {
+    let suya = Memoria::desde_manija(memoria.manija().duplicar_igual().en("ManijaDuplicar")?);
+    hilo::lanzar("disco-pide", move || match cliente.leer_memoria(obj, 0, &suya, 0, LARGO_APARTADA as u32) {
+        Ok(()) => 0,
+        Err(e) => e as i64,
+    })
+    .en("HiloCrear")
+}
+
+/// El rango que el núcleo pide al paginador, o `None` si en `espera_ms` no pide nada.
+fn pedido_de_paginas(puerto: &Puerto, espera_ms: u64) -> Result<Option<(u64, u64)>, Falla> {
+    match puerto.esperar_uno(crate::apoyo::plazo_ms(espera_ms)) {
+        Ok(p) if p.tipo == paquete::PAGINADOR_LEER => Ok(Some((p.datos[1], p.datos[2]))),
+        Ok(_) | Err(Error::PlazoVencido) => Ok(None),
+        Err(er) => Err(Falla::con_error("PuertoEsperar", er)),
+    }
+}
+
+/// Entrega `largo` bytes de páginas llenas con `contenido`, repetido.
+fn proveer(paginador: &Paginador, memoria: &Memoria, (desplazamiento, largo): (u64, u64), contenido: &[u8]) -> Result<(), Falla> {
+    let largo = largo.next_multiple_of(4096).max(4096);
+    let fuente = Memoria::crear(largo).en("MemoriaCrear")?;
+    for donde in (0..largo).step_by(contenido.len()) {
+        let n = (largo - donde).min(contenido.len() as u64) as usize;
+        fuente.escribir(donde, &contenido[..n]).en("MemoriaEscribir")?;
+    }
+    paginador.proveer(memoria, desplazamiento, largo, &fuente, 0).en("PaginadorProveer")
+}
+
+/// E-150: fijar la memoria del cliente no puede detener al servicio. La memoria
+/// la provee un paginador que, como `archivos`, lee del mismo disco para darla,
+/// por la misma conexión; mientras tarda, otros clientes siguen atendidos; y un
+/// cliente que se va con su fijación pendiente no deja nada roto. Solo lee.
+fn fijacion_apartada(e: &Estado, detalle: &mut Vec<String>) -> R {
+    let c = lectura(e)?;
+    let d = usables(e).find(|d| d.sectores * u64::from(d.tamano_sector) >= LARGO_APARTADA);
+    let d = d.ok_or_else(|| Falla::texto("no hay discos ATA para probar"))?;
+    let obj = Objetivo::disco(d.indice);
+    let tam = d.tamano_sector as usize;
+    let mut otra = c.conectar(true).en("disco: CONECTAR (solo lectura)")?;
+    otra.espera = Duracion::desde_s(5);
+    let mut esperado = vec![0u8; LARGO_APARTADA as usize];
+    otra.leer(obj, 0, &mut esperado).en("disco: LEER")?;
+
+    let paginador = Paginador::crear(0).en("PaginadorCrear")?;
+    let puerto = Puerto::crear().en("PuertoCrear")?;
+    let memoria = paginador.crear_memoria(&puerto, 1, LARGO_APARTADA, 0).en("PaginadorCrearMemoria")?;
+    let (pide, mismo) = conexion_doble(c)?;
+    let hilo = pedir_aparte(pide, &memoria, obj)?;
+    let primero = pedido_de_paginas(&puerto, 5000)?.ok_or_else(|| Falla::texto("el núcleo no pidió las páginas al paginador en 5 s"))?;
+
+    // La fijación está detenida hasta que se entreguen las páginas. Lo que
+    // falle aquí se informa después de entregarlas, para no dejarla colgada.
+    let mientras = (|| -> Result<Vec<u8>, Falla> {
+        let ordinaria = Memoria::crear(LARGO_APARTADA).en("MemoriaCrear")?;
+        otra.leer_memoria(obj, 0, &ordinaria, 0, LARGO_APARTADA as u32).en("disco: LEER_MEMORIA por otra conexión")?;
+        let mut leido = vec![0u8; LARGO_APARTADA as usize];
+        ordinaria.leer(0, &mut leido).en("MemoriaLeer")?;
+        exigir(leido == esperado, || "lo leído por otra conexión mientras tanto difiere".into())?;
+        let mut sector = vec![0u8; tam];
+        mismo.leer(obj, 0, &mut sector).en("disco: LEER por la conexión del pedido detenido")?;
+        Ok(sector)
+    })();
+    // Lo que el paginador da no es lo del disco: el DMA debe taparlo.
+    let relleno = [0xA5u8; 4096];
+    proveer(&paginador, &memoria, primero, &relleno)?;
+    let limite = Instante::ahora().mas(Duracion::desde_s(40));
+    while !hilo.ha_terminado() {
+        exigir(!limite.vencido(), || "LEER_MEMORIA no terminó 40 s después de entregar las páginas".into())?;
+        if let Some(rango) = pedido_de_paginas(&puerto, 50)? {
+            proveer(&paginador, &memoria, rango, &relleno)?;
+        }
+    }
+    let codigo = hilo.unir().en("HiloUnir")?;
+    exigir(codigo == 0, || format!("LEER_MEMORIA sobre memoria paginada falló con el error {}", codigo))?;
+    mientras?;
+    let mut leido = vec![0u8; LARGO_APARTADA as usize];
+    memoria.leer(0, &mut leido).en("MemoriaLeer")?;
+    exigir(leido == esperado, || "la memoria paginada no quedó con lo del disco".into())?;
+    detalle.push("con la fijación detenida respondieron la misma conexión y otra".into());
+
+    // El cliente se va antes de que su fijación termine.
+    let segunda = paginador.crear_memoria(&puerto, 2, LARGO_APARTADA, 0).en("PaginadorCrearMemoria")?;
+    let (mut pide, mismo) = conexion_doble(c)?;
+    drop(mismo);
+    pide.espera = Duracion::desde_s(1);
+    let hilo = pedir_aparte(pide, &segunda, obj)?;
+    let primero = pedido_de_paginas(&puerto, 5000)?.ok_or_else(|| Falla::texto("el núcleo no pidió las páginas al paginador en 5 s"))?;
+    let codigo = hilo.unir().en("HiloUnir")?;
+    let mut sector = vec![0u8; tam];
+    let tras = otra.leer(obj, 0, &mut sector);
+    proveer(&paginador, &segunda, primero, &relleno)?;
+    while let Some(rango) = pedido_de_paginas(&puerto, 500)? {
+        proveer(&paginador, &segunda, rango, &relleno)?;
+    }
+    exigir(codigo == Error::PlazoVencido as i64, || format!("el pedido abandonado debía vencer y dio {}", codigo))?;
+    tras.en("disco: LEER tras irse un cliente con su fijación pendiente")?;
+    let ordinaria = Memoria::crear(LARGO_APARTADA).en("MemoriaCrear")?;
+    otra.leer_memoria(obj, 0, &ordinaria, 0, LARGO_APARTADA as u32).en("disco: LEER_MEMORIA después")?;
+    detalle.push("un cliente que se fue con su fijación pendiente no detuvo nada".into());
+    Ok(dice(
+        "pidió leer a memoria paginada por un hilo que lee del mismo disco antes de dar las páginas",
+        "el servicio siguió atendiendo; todo solo lectura",
     ))
 }
 
