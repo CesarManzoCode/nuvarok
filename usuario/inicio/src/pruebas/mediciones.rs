@@ -124,19 +124,22 @@ fn contadores(ctx: &Ctx) -> R {
     let yo = Hilo::actual().en("HiloActual")?;
     let mut configuracion = ConfigContadores::default();
     configuracion.hilo = yo.en_bruto();
-    configuracion.cantidad = 2;
+    configuracion.cantidad = 3;
     // Ciclos sin detener (evento 0x76) e instrucciones retiradas (evento 0xC0).
+    // Las del programa van aparte (bit 16, `USR`): si una interrupción del
+    // núcleo cae en medio del bucle, la cuenta de ambos modos la incluye (E-211).
     configuracion.eventos[0] = 0x76;
-    configuracion.eventos[1] = 0xC0;
+    configuracion.eventos[1] = 0xC0 | 1 << 16;
+    configuracion.eventos[2] = 0xC0;
     let contadores = raiz.crear_contadores(&configuracion).en("ContadoresCrear")?;
-    let mut valores = [0u64; 2];
+    let mut valores = [0u64; 3];
     contadores.controlar(true).en("ContadoresControlar(habilitar)")?;
     let inicio = Instante::ahora();
     bucle_medido(VUELTAS);
     let tardo = inicio.transcurrido();
     contadores.controlar(false).en("ContadoresControlar(detener)")?;
     contadores.leer(&mut valores).en("ContadoresLeer")?;
-    let (ciclos, instrucciones) = (valores[0], valores[1]);
+    let [ciclos, instrucciones, en_ambos] = valores;
     let esperadas = VUELTAS * 3;
     exigir(instrucciones >= esperadas / 100 * 95, || {
         format!(
@@ -144,11 +147,14 @@ fn contadores(ctx: &Ctx) -> R {
             esperadas, instrucciones
         )
     })?;
-    exigir(instrucciones <= esperadas / 2 * 3, || {
+    exigir(instrucciones <= esperadas / 100 * 105, || {
         format!(
-            "el bucle retira {} instrucciones y el contador contó {} (más del 150%)",
+            "el bucle retira {} instrucciones y el contador contó {} (más del 105%)",
             esperadas, instrucciones
         )
+    })?;
+    exigir(en_ambos >= instrucciones, || {
+        format!("{} instrucciones en ambos modos y {} solo del programa", en_ambos, instrucciones)
     })?;
     exigir(ciclos >= VUELTAS / 10 * 9, || {
         format!("{} ciclos para {} vueltas de un bucle de al menos 1 ciclo por vuelta", ciclos, VUELTAS)
@@ -157,12 +163,13 @@ fn contadores(ctx: &Ctx) -> R {
     Ok(dice(
         format!("midió un bucle de {} vueltas (3 instrucciones cada una) con la PMU", VUELTAS),
         format!(
-            "{} instrucciones (esperadas {}), {} ciclos, {}.{:02} instrucciones por ciclo, ≈{} MHz efectivos, {} de reloj",
+            "{} instrucciones (esperadas {}) y {} del núcleo, {} ciclos, {}.{:02} instrucciones por ciclo, ≈{} MHz efectivos, {} de reloj",
             instrucciones,
             esperadas,
+            en_ambos - instrucciones,
             ciclos,
-            instrucciones / ciclos.max(1),
-            (instrucciones * 100 / ciclos.max(1)) % 100,
+            en_ambos / ciclos.max(1),
+            (en_ambos * 100 / ciclos.max(1)) % 100,
             frecuencia_mhz,
             tardo
         ),

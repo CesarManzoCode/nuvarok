@@ -86,6 +86,8 @@ struct Servicio {
     controladores: Vec<Controlador>,
     conexiones: Vec<Conexion>,
     suscriptores: Vec<Suscriptor>,
+    /// Aparatos de los que ya se dijo que no atienden la orden de vaciar.
+    sin_vaciado: Vec<u32>,
     siguiente_clave: u64,
 }
 
@@ -112,6 +114,7 @@ pub fn servir(canal: Canal, administrador: Canal, red: Option<Canal>) -> i64 {
         controladores: Vec::new(),
         conexiones: Vec::new(),
         suscriptores: Vec::new(),
+        sin_vaciado: Vec::new(),
         siguiente_clave: PRIMERA_CLAVE_CONEXION,
     };
     if let Err(e) = servicio.agregar_conexion(canal) {
@@ -665,7 +668,11 @@ impl Servicio {
             // Un aparato que no sabe vaciar su memoria intermedia no la tiene que vaciar. Unos lo dicen con
             // «petición ilegal» y otros rechazan la orden sin dar ninguna causa (E-143).
             Termino::Fallo(Some(s)) if operacion == operacion::ALMACEN_VACIAR && (s.clave == 5 || s.sin_causa()) => {
-                nota!("el aparato {:#010x} no atiende SYNCHRONIZE CACHE ({}): se da por vaciado", dispositivo, s);
+                // Una vez por aparato: repetido, tapaba el resto del registro (E-215).
+                if !self.sin_vaciado.contains(&dispositivo) {
+                    self.sin_vaciado.push(dispositivo);
+                    nota!("el aparato {:#010x} no atiende SYNCHRONIZE CACHE ({}): cada vaciado se da por hecho", dispositivo, s);
+                }
                 self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
             }
             otro => self.responder_error_texto(

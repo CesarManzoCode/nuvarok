@@ -416,6 +416,11 @@ pub fn leer_respuesta(m: &[u8], id: u16, nombre: &str, tipo: TipoRegistro) -> Re
 
 /// Plazo que se le da a cada intento de conexión mientras queden otras candidatas.
 const PLAZO_INTENTO_S: u64 = 3;
+/// Lo que se espera a un servidor DNS mientras quede otro a quien preguntar. Al último se le da todo
+/// el plazo: el DNS de un celular puede tardar varios segundos en la primera consulta (E-212).
+const PLAZO_SERVIDOR_S: u64 = 3;
+/// Lo más que se deja pasar entre dos envíos de la misma consulta.
+const REENVIO_MAXIMO_S: u64 = 4;
 
 /// Alterna las familias de una lista ya ordenada (RFC 8305 4): la primera de la familia que va
 /// primero, la primera de la otra, la segunda de la primera… y lo que sobre de una al final, cada
@@ -638,8 +643,10 @@ impl Resolutor {
             return Err(ErrorDns::SinServidores);
         }
         let mut ultimo = ErrorDns::TiempoAgotado;
-        for s in servidores.iter().filter_map(servidor_de) {
-            match self.preguntar(cliente, s, &clave, tipo, plazo) {
+        let servidores: Vec<DirSocket> = servidores.iter().filter_map(servidor_de).collect();
+        for (k, s) in servidores.iter().enumerate() {
+            let limite = if k + 1 < servidores.len() { plazo_en(Duracion::desde_s(PLAZO_SERVIDOR_S)).min(plazo) } else { plazo };
+            match self.preguntar(cliente, *s, &clave, tipo, limite, plazo) {
                 Ok(r) => return Ok(r),
                 Err(e @ (ErrorDns::NoExiste | ErrorDns::SinRegistros)) => return Err(e),
                 // SERVFAIL, REFUSED, sin respuesta…: se prueba con el siguiente servidor.
@@ -667,11 +674,12 @@ impl Resolutor {
         if let Some(r) = self.buscar(&clave, tipo) {
             return r;
         }
-        self.preguntar(cliente, servidor, &clave, tipo, plazo_en(espera))
+        let plazo = plazo_en(espera);
+        self.preguntar(cliente, servidor, &clave, tipo, plazo, plazo)
     }
 
-    fn preguntar(&mut self, cliente: &Cliente, servidor: DirSocket, clave: &str, tipo: TipoRegistro, plazo: Instante) -> Result<Resolucion, ErrorDns> {
-        match consultar(cliente, servidor, clave, tipo, plazo)? {
+    fn preguntar(&mut self, cliente: &Cliente, servidor: DirSocket, clave: &str, tipo: TipoRegistro, limite_udp: Instante, plazo: Instante) -> Result<Resolucion, ErrorDns> {
+        match consultar(cliente, servidor, clave, tipo, limite_udp, plazo)? {
             RespuestaLeida { resultado: Ok(r), .. } => {
                 self.consultas += 1;
                 self.guardar(clave, tipo, r.ttl_s, Ok(r.clone()));
@@ -775,7 +783,8 @@ impl Resolutor {
     /// Las direcciones de un nombre exacto (sin lista de búsqueda).
     fn resolver_direcciones_de(&mut self, cliente: &Cliente, nombre: &str, espera: Duracion) -> Result<Vec<DirIp>, ErrorDns> {
         let inicio = monotonico();
-        let aaaa = self.resolver(cliente, nombre, TipoRegistro::Aaaa, espera);
+        // La mitad para AAAA: si nadie la contesta, a la consulta A le queda con qué esperar.
+        let aaaa = self.resolver(cliente, nombre, TipoRegistro::Aaaa, Duracion::desde_ns(espera.como_ns() / 2));
         // Lo que se gastó en AAAA no se vuelve a dar a la consulta A.
         let usado = Duracion::desde_ns((monotonico() - inicio).max(0) as u64);
         let a = self.resolver(cliente, nombre, TipoRegistro::A, espera.resta_saturada(usado).suma_saturada(Duracion::desde_ms(200)));
@@ -826,34 +835,26 @@ impl Resolutor {
     }
 }
 
-/// Hace una consulta a un servidor: UDP (1 s y 2 s) y, si viene truncada, TCP.
-fn consultar(cliente: &Cliente, servidor: DirSocket, nombre: &str, tipo: TipoRegistro, plazo: Instante) -> Result<RespuestaLeida, ErrorDns> {
+/// Hace una consulta a un servidor: por UDP hasta `limite_udp` y, si viene truncada, por TCP hasta
+/// `plazo`. La consulta se repite a 1, 2, 4, 4… s, siempre la misma (mismo identificador y mismo
+/// puerto): así vale la respuesta a cualquiera de los envíos, aunque llegue tarde (E-212).
+fn consultar(cliente: &Cliente, servidor: DirSocket, nombre: &str, tipo: TipoRegistro, limite_udp: Instante, plazo: Instante) -> Result<RespuestaLeida, ErrorDns> {
     let fam = match servidor.ip {
         DirIp::V4(_) => familia::IPV4,
         DirIp::V6(_) => familia::IPV6,
     };
     let udp = cliente.abrir_udp_ip(0, 0, u32::from(fam))?;
-    let mut resultado: Result<RespuestaLeida, ErrorDns> = Err(ErrorDns::TiempoAgotado);
-    for intento in 0..2u32 {
-        let id = identificador();
-        let consulta = construir_consulta(id, nombre, tipo)?;
+    let id = identificador();
+    let consulta = construir_consulta(id, nombre, tipo)?;
+    let mut espera_s = 1;
+    let resultado = loop {
         udp.enviar_a(servidor, &consulta)?;
-        let limite = plazo_en(Duracion::desde_s(u64::from(intento) + 1)).min(plazo);
+        let limite = plazo_en(Duracion::desde_s(espera_s)).min(limite_udp);
         match esperar_udp(&udp, servidor.ip, servidor.puerto, id, nombre, tipo, limite) {
-            Ok(r) => {
-                resultado = Ok(r);
-                break;
-            }
-            Err(ErrorDns::TiempoAgotado) => {}
-            Err(e) => {
-                resultado = Err(e);
-                break;
-            }
+            Err(ErrorDns::TiempoAgotado) if monotonico() < limite_udp => espera_s = (espera_s * 2).min(REENVIO_MAXIMO_S),
+            r => break r,
         }
-        if monotonico() >= plazo {
-            break;
-        }
-    }
+    };
     drop(udp);
     match resultado {
         Ok(r) if r.truncada => consultar_tcp(cliente, servidor, nombre, tipo, plazo),

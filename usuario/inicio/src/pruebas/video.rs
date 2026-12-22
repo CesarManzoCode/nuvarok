@@ -560,19 +560,55 @@ fn probar_servicio(informe: &mut Informe, c: &Cliente) {
             limpiar_z: None,
             dibujos: alloc::vec![llamada],
         };
-        let trabajo = c.dibujar(&cuadro).map_err(|e| falla("DIBUJAR", e))?;
-        c.esperar_trabajo(trabajo).map_err(|e| falla("ESPERAR_TRABAJO", e))?;
-        for (x, y) in [(1, 1), (32, 32), (62, 62)] {
-            let visto = destino.pixel(x, y);
-            exigir(parecido(visto & 0x00ff_ffff, 0x00ff_0000, 2), || {
-                format!("el píxel ({}, {}) es {:#010x} y el triángulo es rojo", x, y, visto)
-            })?;
+        // Dibuja y dice qué quedó: vacío si toda la superficie salió roja.
+        let intentar = |cuadro: &Cuadro| -> Result<String, Falla> {
+            let trabajo = c.dibujar(cuadro).map_err(|e| falla("DIBUJAR", e))?;
+            c.esperar_trabajo(trabajo).map_err(|e| falla("ESPERAR_TRABAJO", e))?;
+            let (mut fondo, mut otros, mut primero) = (0, 0, None);
+            for (x, y) in (0..64).flat_map(|y| (0..64).map(move |x| (x, y))) {
+                let visto = destino.pixel(x, y) & 0x00ff_ffff;
+                if parecido(visto, 0x00ff_0000, 2) {
+                    continue;
+                }
+                primero = primero.or(Some((x, y, visto)));
+                if parecido(visto, 0x0000_00ff, 2) { fondo += 1 } else { otros += 1 }
+            }
+            Ok(primero.map_or_else(String::new, |(x, y, visto)| {
+                format!("de 4096 píxeles, {} del fondo y {} de otro color; el primero, ({}, {}) = {:#08x}", fondo, otros, x, y, visto)
+            }))
+        };
+        let primera = intentar(&cuadro)?;
+        if !primera.is_empty() {
+            // Sigue siendo un fallo; lo que sigue dice de qué lado está (E-217).
+            let bien = |s: String| if s.is_empty() { String::from("todo rojo") } else { s };
+            let leidos: Vec<u32> = (0..30).map(|i| datos.palabra(i * 4)).collect();
+            let indices = [datos.palabra(1024), datos.palabra(1028)];
+            let segunda = bien(intentar(&cuadro)?);
+            const OTRO_LUGAR: u64 = INICIO_CLIENTE + 0x20_0000;
+            c.mapear(datos.id(), OTRO_LUGAR, 0).map_err(|e| falla("MAPEAR vértices en otro lugar", e))?;
+            let mut movido = cuadro.clone();
+            for d in &mut movido.dibujos {
+                d.vertices.direccion = OTRO_LUGAR;
+                d.indices.direccion = OTRO_LUGAR + 1024;
+            }
+            let tercera = bien(intentar(&movido)?);
+            let servicio = c.informe().map_err(|e| falla("INFORME", e))?;
+            let memoria: Vec<&str> = servicio.lines().filter(|l| l.contains("fallo de memoria") || l.contains("GFXHUB:")).collect();
+            return Err(Falla::texto(format!(
+                "el triángulo rojo no cubrió la superficie: {}. El mismo cuadro otra vez: {}. Con los vértices en otra dirección: {}. Vértices en memoria {:x?}, índices {:x?}. {}",
+                primera,
+                segunda,
+                tercera,
+                leidos,
+                indices,
+                memoria.join("; ")
+            )));
         }
         c.desmapear(VERTICES).map_err(|e| falla("DESMAPEAR", e))?;
         c.desmapear(PANTALLA).map_err(|e| falla("DESMAPEAR", e))?;
         c.destruir(datos).map_err(|e| falla("DESTRUIR", e))?;
         c.destruir(destino).map_err(|e| falla("DESTRUIR", e))?;
-        Ok(dice("dibujó un triángulo desde su espacio y leyó sus píxeles", "rojo en los tres puntos"))
+        Ok(dice("dibujó un triángulo desde su espacio y leyó sus píxeles", "rojo en los 4096 píxeles"))
     });
 
     informe.probar_con("Audio de la salida (ELD del monitor)", |detalle| {

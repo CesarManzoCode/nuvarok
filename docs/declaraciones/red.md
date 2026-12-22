@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -598,7 +598,10 @@ mientras queden más, hasta que una conecta.
   respuesta del mismo servidor y puerto, con el mismo identificador y la misma
   pregunta. Si viene truncada (bit TC), repite **por TCP** (largo de 2 bytes
   delante). SERVFAIL, REFUSED y el silencio pasan al siguiente servidor;
-  NXDOMAIN y «sin datos» no. Hace dos intentos por UDP (esperando 1 s y 2 s, sin pasar del plazo).
+  NXDOMAIN y «sin datos» no. Repite la
+  misma consulta por UDP a 1, 2, 4, 4… s, con el mismo identificador y puerto, y vale la respuesta a
+  cualquiera ([E-212](../errores/E-212.md)). Al último servidor le da todo el plazo; a los demás, 3 s.
+  `resolver_direcciones` da a AAAA como mucho la mitad del plazo.
 - Los nombres comprimidos solo aceptan punteros hacia atrás; un nombre de más
   de 255 bytes o con una etiqueta de más de 63 se rechaza (también al
   construir la consulta).
@@ -712,11 +715,10 @@ familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
   ([E-055](../errores/E-055.md)).
 
 ## Dónde tener más cuidado
-- **El manejador no se ha probado todavía en la máquina real.** Se escribió
-  con la hoja pública y el comportamiento conocido del chip, y no se puede
-  comprobar sin arrancar desde USB. La máquina de César no tiene cable en la
-  Ethernet: lo que sí se verá en la primera prueba es si arranca, qué versión
-  lee y qué MAC; el envío y la recepción por el chip, la autonegociación y el
+- **El manejador solo se ha probado sin cable.** Se escribió
+  con la hoja pública y el comportamiento conocido del chip. La máquina de César
+  no tiene cable en la Ethernet: en la máquina real se vio que arranca y se
+  atiende; el envío y la recepción por el chip, la autonegociación y el
   DHCP por el cable no se han visto funcionar. La tabla de versiones salvo la
   RTL8168H viene de la hoja y del comportamiento conocido, sin confirmar.
 - **El chip puede necesitar lo que no se hizo** (parches del PHY, ERI/OCP de
@@ -745,8 +747,8 @@ familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
   o `usb` ya tienen su parte del grupo).
 - **Los sockets ligados a una interfaz** pasan a no tener interfaz si se
   quita esa interfaz.
-- **El TCP no se ha probado todavía en la máquina real** ni contra otros TCP
-  (Linux, routers, el celular): las pruebas de `inicio` lo usan por el bucle,
+- **El TCP contra otros TCP solo se ha visto en la descarga HTTP por el celular**
+  (2026-12-22): las demás pruebas de `inicio` lo usan por el bucle,
   contra un par que escribe `inicio` y, con enlace, contra el servidor DNS de
   la red. Lo que la red real haga con las opciones, las pérdidas y el MTU, y el
   rendimiento por el bucle (256 paquetes por vuelta), no se ha visto.

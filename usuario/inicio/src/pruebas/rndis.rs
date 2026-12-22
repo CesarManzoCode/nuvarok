@@ -61,6 +61,8 @@ const DESCARGAS: [(&str, &str); 2] = [("speed.cloudflare.com", "/__down?bytes=20
 /// Lo más que se baja y lo más que dura la descarga.
 const MAX_DESCARGA: usize = 2_000_000;
 const PLAZO_DESCARGA_S: u64 = 6;
+/// Cuánto se espera al DNS del celular: con los datos móviles dormidos, la primera respuesta tarda (E-212).
+const ESPERA_DNS_S: u64 = 20;
 /// Pings a la puerta de enlace antes de rendirse.
 const INTENTOS_PING: u16 = 4;
 /// Líneas del registro del servicio `usb` que se muestran si algo falla.
@@ -430,7 +432,7 @@ fn ruta_y_dns(red: Option<&PruebaRed>, e: &mut Estado, detalle: &mut Vec<String>
         .ok_or_else(|| Falla::texto("el celular no dio servidor DNS"))?;
     let inicio = Instante::ahora();
     let res = Resolutor::nuevo()
-        .resolver_en(cliente, servidor.direccion, SITIO, TipoRegistro::A, Duracion::desde_s(5))
+        .resolver_en(cliente, servidor.direccion, SITIO, TipoRegistro::A, Duracion::desde_s(ESPERA_DNS_S))
         .map_err(|x| falla_dns(&format!("consulta de {} al DNS {}", SITIO, texto_ip(&servidor.direccion)), x))?;
     e.sitio = res.direcciones.iter().filter_map(|d| d.v4()).collect();
     let direcciones: Vec<String> = e.sitio.iter().map(texto_ip).collect();
@@ -533,7 +535,7 @@ fn descargar(
     detalle: &mut Vec<String>,
 ) -> Result<(usize, Duracion), Falla> {
     let direcciones = Resolutor::nuevo()
-        .resolver_en(cliente, servidor, sitio, TipoRegistro::A, Duracion::desde_s(4))
+        .resolver_en(cliente, servidor, sitio, TipoRegistro::A, Duracion::desde_s(ESPERA_DNS_S / 2))
         .map_err(|x| falla_dns(&format!("consulta de {}", sitio), x))?;
     let destinos: Vec<DirSocket> = direcciones.direcciones.iter().filter_map(|d| d.v4()).map(|d| DirSocket::v4(d, 80)).collect();
     let mut conexion = conectar(cliente, &destinos, detalle)?;
@@ -677,7 +679,7 @@ fn ipv6(red: Option<&PruebaRed>, e: &Estado, detalle: &mut Vec<String>) -> R {
         .ok_or_else(|| Falla::texto("el celular no dio servidor DNS"))?
         .direccion;
     let res = Resolutor::nuevo()
-        .resolver_en(cliente, servidor, SITIO, TipoRegistro::Aaaa, Duracion::desde_s(5))
+        .resolver_en(cliente, servidor, SITIO, TipoRegistro::Aaaa, Duracion::desde_s(ESPERA_DNS_S / 2))
         .map_err(|x| falla_dns(&format!("consulta AAAA de {}", SITIO), x))?;
     let destinos: Vec<DirSocket> = res
         .direcciones

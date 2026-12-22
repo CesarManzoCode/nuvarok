@@ -29,6 +29,8 @@ pub const PTE_ESPIADA: u64 = 1 << 2;
 pub const PTE_EJECUTAR: u64 = 1 << 4;
 pub const PTE_LEER: u64 = 1 << 5;
 pub const PTE_ESCRIBIR: u64 = 1 << 6;
+/// En una tabla intermedia: la entrada no lleva a otra tabla, es ya una página.
+pub const PTE_HOJA: u64 = 1 << 54;
 /// Sin caché en la gráfica (MTYPE 3).
 const PTE_SIN_CACHE: u64 = 3 << 57;
 pub const PTE_DIRECCION: u64 = 0x0000_ffff_ffff_f000;

@@ -124,7 +124,11 @@ impl AnilloMotor {
         }
         let hecha = self.completada();
         if hecha < self.emitida.get() {
-            self.perdidos.set((hecha + 1, self.emitida.get()));
+            // Varios intentos de arrancar seguidos: lo perdido en los de antes se
+            // sigue contando, o se daría por cumplido (E-216).
+            let (desde, hasta) = self.perdidos.get();
+            let desde = if desde <= hasta && hasta == hecha { desde } else { hecha + 1 };
+            self.perdidos.set((desde, self.emitida.get()));
             self.reinicios.set(self.reinicios.get() + 1);
         }
         self.en_vuelo.borrow_mut().clear();
