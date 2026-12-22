@@ -7,8 +7,12 @@ extern crate alloc;
 
 use biblioteca as nv;
 use entorno::{Sesion, sesion};
+use nv::tiempo::Duracion;
 
 nv::programa!(principal);
+
+/// Cuánto queda a la vista el fallo que cortó el escritorio.
+const PAUSA_DEL_FALLO: u64 = 15;
 
 fn principal(mut inicio: nv::Inicio) -> i64 {
     let video = sesion::tomar_canal(&mut inicio, sesion::VIDEO);
@@ -19,16 +23,14 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
     };
     let Some(video) = video else { return sesion::falta("escritorio", sesion::VIDEO) };
     let Some(usb) = usb else { return sesion::falta("escritorio", sesion::USB) };
-    // Para decirlo donde se escribió `escritorio`, ya devuelta la pantalla.
-    let terminal = sesion.terminal.as_ref().and_then(|t| t.canal().duplicar_igual().ok());
     match escritorio::principal::correr(sesion, video, usb) {
         Ok(()) => 0,
         Err(causa) => {
+            // La pantalla ya volvió a la consola, pero `sistema` la limpia
+            // cuando este programa termina: antes se deja leer el fallo (D-035).
             nv::eprintln!("escritorio: {}", causa);
-            if let Some(t) = terminal {
-                let t = nv::Canal::desde_manija(t);
-                let _ = t.escribir(alloc::format!("escritorio: {}\n", causa).as_bytes());
-            }
+            nv::eprintln!("escritorio: se vuelve a la consola en {} segundos", PAUSA_DEL_FALLO);
+            nv::hilo::dormir(Duracion::desde_s(PAUSA_DEL_FALLO));
             1
         }
     }

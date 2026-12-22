@@ -49,8 +49,9 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   programa caiga y sus hijos sigan con las suyas).
 - Nunca espera a un programa que no lee: el suceso se pierde, y al que no
   atiende un segundo pedido de cerrar se le cierra la ventana y el proceso.
-- Todo fallo se dice completo: en un aviso, en el registro y, si el escritorio
-  se corta, en la terminal desde donde se abrió (D-035).
+- Todo fallo se dice completo (D-035): en un aviso y en el registro; si el
+  escritorio se corta, devuelve la pantalla, lo escribe en la consola y espera
+  15 segundos antes de terminar, porque `sistema` limpia la consola al hacerlo.
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el
