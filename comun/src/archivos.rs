@@ -599,6 +599,10 @@ pub enum ErrorArchivos {
     SoloLectura,
     /// No quedan bloques libres.
     SinEspacio,
+    /// Lo pedido haría pasar el límite de una cuota del volumen: `grupo` dice
+    /// cuál (como lo numere el formato; en Btrfs, el id del grupo de cuota con
+    /// su nivel en los 16 bits altos).
+    CuotaExcedida { grupo: u64 },
     /// No quedan nodos libres.
     SinNodos,
     /// El nombre pasa del máximo del formato.
@@ -655,6 +659,7 @@ impl ErrorArchivos {
             ErrorArchivos::SinPermiso => "sin permiso",
             ErrorArchivos::SoloLectura => "volumen de solo lectura",
             ErrorArchivos::SinEspacio => "sin espacio en el volumen",
+            ErrorArchivos::CuotaExcedida { .. } => "se pasaría el límite de una cuota del volumen",
             ErrorArchivos::SinNodos => "sin nodos libres en el volumen",
             ErrorArchivos::NombreLargo => "nombre demasiado largo",
             ErrorArchivos::NombreInvalido => "nombre inválido",
@@ -689,6 +694,7 @@ impl fmt::Display for ErrorArchivos {
                 write!(f, "{}: {} ({} = {:#x})", self.nombre(), texto, numero, numero)
             }
             ErrorArchivos::Bloques(e) => write!(f, "{}: {:?}", self.nombre(), e),
+            ErrorArchivos::CuotaExcedida { grupo } => write!(f, "{} (grupo {} = {:#x})", self.nombre(), grupo, grupo),
             _ => f.write_str(self.nombre()),
         }
     }

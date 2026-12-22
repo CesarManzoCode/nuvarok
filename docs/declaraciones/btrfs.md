@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/btrfs
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-065, E-066, E-067]
+errores: [E-065, E-066, E-067, E-068]
 zonas_protegidas:
   - ruta: usuario/btrfs/src/transaccion.rs#confirmar_adentro
     huella: ""
@@ -31,6 +31,12 @@ zonas_protegidas:
   - ruta: usuario/btrfs/src/cuotas.rs#con_vista_confirmada
     huella: ""
     motivo: "Las raíces de antes de cada extensión se calculan en lo último confirmado, que sigue intacto porque lo liberado no se reusa hasta confirmar. Si `f` escribiera algo o se leyera otra cosa, las cuotas quedarían mal para siempre sin marca de inconsistentes."
+  - ruta: usuario/btrfs/src/espacio.rs#cargar_libres_guardados
+    huella: ""
+    motivo: "Decide si el espacio libre guardado (árbol de espacio libre o caché v1) se cree al montar. Si se acepta uno que no cuadra con el grupo, se entrega como libre espacio en uso y se pisan datos vivos."
+  - ruta: usuario/btrfs/src/aparatos.rs#quitar_aparato
+    huella: ""
+    motivo: "Solo saca un aparato cuando ningún chunk tiene franjas en él y el superbloque nuevo ya no lo nombra; si algo quedara en él, el volumen pierde datos al quitarlo."
 ---
 
 # btrfs
@@ -38,7 +44,9 @@ zonas_protegidas:
 Sistema de archivos Btrfs en modo usuario (`usuario/btrfs`, crate `btrfs`),
 escrito el 2026-12-20 y completado el 2026-12-21 (compresión al escribir,
 registro de árbol, RAID5/6, balance, cuotas al día, caché v1 y el `..`
-exacto de los lugares vacíos). Es una de las piezas que van encima de la base
+exacto de los lugares vacíos; después, límites de cuotas, cuotas simples,
+sincronizar directorios, el mapa de espacio libre tomado del volumen al
+montar, conversión de perfiles, achicar y agregar y quitar aparatos). Es una de las piezas que van encima de la base
 ([D-030](../decisiones/D-030.md)); lee y escribe volúmenes Btrfs como los
 deja cualquier otro sistema, con su formato tal cual. Lo aprendido del
 formato está en [I-034](../investigacion/externa/I-034.md); se toman
@@ -80,11 +88,23 @@ bloques de a lo sumo 4096 bytes.
     volumen (`Zlib`, `Lzo`, `Zstd`), y la propiedad `btrfs.compression` de
     cada nodo como atributo extendido.
   - `sincronizar_nodo(nodo)`: lo que en Linux es `fsync`, con registro de
-    árbol.
+    árbol, para archivos y directorios.
   - `balancear() -> InformeBalance`, `reubicar_grupo(inicio)` y
     `grupos_de_bloques()`.
+  - Perfiles y aparatos (`FalloBalance` con el motivo completo si falla):
+    `convertir_perfiles(datos, metadatos, sistema)` con `Perfil` (`Single`,
+    `Dup`, `Raid0`, `Raid1`, `Raid1c3`, `Raid1c4`, `Raid10`, `Raid5`,
+    `Raid6`); `cambiar_tamano_aparato(id, bytes)`;
+    `agregar_aparato(aparato) -> id` (o `AparatoRechazado` con el aparato);
+    `quitar_aparato(id) -> (aparato, InformeBalance)`; y `aparatos()`
+    (`InfoAparato`: número, bytes que usa el volumen, bytes en chunks, si
+    está).
   - Cuotas: `cuotas()` (id con el nivel arriba, referido, exclusivo),
-    `cuotas_al_dia()` y `recontar_cuotas()`.
+    `cuotas_al_dia()`, `recontar_cuotas()`, `cuotas_son_simples()`,
+    `limite_cuota(grupo)`, `poner_limite_cuota(grupo, max_referido,
+    max_exclusivo)`, `crear_grupo_cuota`, `quitar_grupo_cuota`,
+    `relacionar_cuotas(hijo, padre)` y `separar_cuotas`. Pasar un límite es
+    `ErrorArchivos::CuotaExcedida { grupo }`.
   - `activar_cache_espacio_v1()`: lo que en Linux es `space_cache=v1`.
   - `comprobar() -> Revision`: recorre todo y compara referencias, uso de
     grupos, bytes usados y el árbol de espacio libre o la caché v1.
@@ -127,8 +147,9 @@ bloques de a lo sumo 4096 bytes.
   - Un volumen al que le falta un aparato se monta de solo lectura si todo
     se puede leer con las copias y la paridad que quedan, diciendo cuáles
     faltan; si no, se rechaza con el chunk que no se puede leer.
-  - Los chunks nuevos tienen el perfil que ya tiene el volumen para ese
-    tipo, en los aparatos con más lugar, del 10 % del volumen como mucho,
+  - Los chunks nuevos tienen el perfil de destino si se está convirtiendo, si
+    no el del grupo más nuevo de ese tipo, en los aparatos con más lugar (sin
+    pasar del límite de un aparato que se achica o se quita), del 10 % del volumen como mucho,
     con un tope de 1 GiB para datos, 256 MiB para metadatos y 32 MiB para
     sistema. Un chunk de sistema nuevo entra también en el arreglo del
     superbloque. Las copias del superbloque que caen en un chunk RAID5/6
@@ -177,6 +198,14 @@ bloques de a lo sumo 4096 bytes.
 - **Espacio libre**.
   - Árbol de espacio libre (extensiones y mapas de bits) al leer; al escribir
     se reescribe como extensiones el grupo que cambió.
+  - Al montar con escritura, el espacio libre en memoria de cada grupo se
+    toma del árbol de espacio libre o de la caché v1 (esta, solo si
+    `cache_generation` es la del volumen y la caché del grupo vale) si
+    cuadra: rangos dentro del grupo y, sin las copias del superbloque, tantos
+    bytes libres como el largo menos lo usado menos esas copias. Si no
+    cuadra se descarta con un aviso, se arma del árbol de extensiones (solo
+    las de ese grupo) y se reescribe en la próxima confirmación. `grupos()`
+    dice de dónde salió cada uno (`origen_libre`).
   - Árbol de grupos de bloques (`BLOCK_GROUP_TREE`) o grupos en el árbol de
     extensiones.
   - Caché v1 (sin árbol de espacio libre): se lleva si el superbloque dice
@@ -186,8 +215,7 @@ bloques de a lo sumo 4096 bytes.
     cada 256 MiB): sumas por página, generación y entradas de 17 bytes que no
     cruzan páginas. El nodo, la cabecera `(-11, 0, grupo)` y el contenido
     llevan la generación nueva, y `cache_generation` también. Si no alcanza,
-    queda sin entradas (sin caché). Al montar el mapa se arma siempre desde
-    el árbol de extensiones. Sin caché en uso se deja `cache_generation`
+    queda sin entradas (sin caché). Sin caché en uso se deja `cache_generation`
     como estaba, así otro sistema la descarta por vieja.
 - **Cuotas por grupos (qgroups)**: al día en cada confirmación.
   - Las extensiones que la transacción tocó (las que cambiaron de
@@ -202,8 +230,26 @@ bloques de a lo sumo 4096 bytes.
     inconsistente, con un recuento a medias o con otra generación, o se pide
     `recontar_cuotas`, se cuenta de cero recorriendo el árbol de extensiones
     y se quita la marca.
-  - Los límites se guardan como están; no se hacen cumplir.
-  - Las cuotas simples (squota) solo se leen.
+  - Límites (`MAX_RFER` y `MAX_EXCL`): lo que agrega espacio a un
+    subvolumen (datos que se asignan al escribir, y un bloque de árbol por
+    cada escribir, crear, enlazar, renombrar o poner atributo) se reserva en
+    su grupo de nivel 0 y en los que lo contienen. Si con lo reservado en la
+    transacción alguno pasaría de su límite, la operación falla con
+    `CuotaExcedida` y el grupo, sin dejar rastro (una escritura larga
+    devuelve lo que alcanzó a escribir). Lo reservado se suelta al confirmar.
+    Quitar nunca falla por cuota.
+  - Grupos y relaciones: crear y quitar grupos (no el de un subvolumen que
+    existe ni uno con miembros) y relacionar o separar. Con las cuotas de
+    siempre, un cambio de relaciones hace contar de cero en la confirmación.
+  - Cuotas simples (squota): cada extensión cuenta para su dueño si es de la
+    generación de activación o posterior. Las extensiones de datos nuevas
+    llevan su dueño en una referencia en línea `OWNER_REF`; el de un bloque
+    de árbol es el de su cabecera. Al crearse o quitarse el ítem de una
+    extensión se suma o se resta a su dueño (referido y exclusivo iguales);
+    los grupos de nivel mayor son la suma de sus miembros de nivel 0, y se
+    vuelven a sumar en cada confirmación. El balance conserva dueño y
+    generación de lo que mueve. `recontar_cuotas` las cuenta de cero desde
+    los dueños, y la revisión las compara.
 
 ### Transacciones
 - Cada operación que cambia algo es una unidad.
@@ -222,7 +268,8 @@ bloques de a lo sumo 4096 bytes.
      árbol raíz.
   2. Se aplican las referencias acumuladas, se escriben los grupos, el
      espacio libre (árbol o caché v1) y las raíces, hasta que nada cambie.
-     Con cuotas, se escriben sus cuentas y se vuelve a estabilizar.
+     Con cuotas, se escriben sus cuentas y se vuelve a estabilizar (con
+     cuotas simples, hasta que no quede nada por sumar).
   3. Se escriben los bloques sucios con su suma y la bandera `WRITTEN`.
   4. `vaciar` en todos los aparatos.
   5. Superbloque en cada copia de cada aparato, con `log_root` en 0.
@@ -237,20 +284,28 @@ bloques de a lo sumo 4096 bytes.
 
 ### Registro de árbol
 - `sincronizar_nodo` escribe, sin confirmar, un registro con el estado
-  actual de cada archivo sincronizado en la transacción: sus ítems de nodo,
-  nombres, atributos y extensiones, y las sumas de lo escrito en ella. Los
+  actual de cada nodo sincronizado en la transacción: sus ítems de nodo,
+  nombres, atributos y extensiones, y las sumas de lo escrito en ella; de un
+  directorio, además sus entradas `DIR_INDEX` y un rango `DIR_LOG_INDEX` que
+  las cubre todas.
+- Lo registrado se completa hasta que no falte nada: los directorios nuevos
+  (no confirmados) donde un nodo registrado tiene nombre; de cada directorio
+  registrado, los nodos con una entrada nueva en él y los que perdieron una
+  entrada suya y siguen existiendo (con su nombre de ahora). Los
   árboles se arman enteros de los ítems ordenados, con dueño -6 y la
   generación de la transacción, sin ítems de extensión; sus bloques quedan
   fijados hasta confirmar. Después de `vaciar` se escribe el superbloque
   vigente (misma generación) con `log_root` y su nivel, y se vuelve a
   vaciar. Cada sincronización reescribe el registro entero.
-- Se confirma en su lugar si el nodo es un directorio; si él, su
-  subvolumen o un directorio donde tiene nombre no está en lo último
-  confirmado; si cambiaron los chunks en la transacción; o si un nodo
+- Se confirma en su lugar si el subvolumen no está en lo último
+  confirmado; si en un directorio registrado cambió una entrada de
+  subvolumen; si cambiaron los chunks en la transacción; o si un nodo
   sincronizado antes ya no existe.
 - Al montar con escritura, antes que nada, el registro se lee entero, se
   reservan sus bloques y las extensiones nuevas que nombra, y se reproduce
-  en una sola transacción: cada nodo queda como en el registro (ítem,
+  en una sola transacción: primero existen todos los nodos registrados
+  (un directorio nuevo puede tener un número mayor que lo que contiene);
+  cada nodo queda como en el registro (ítem,
   extensiones, atributos y nombres: los que no están se quitan y los que
   faltan se agregan); en los directorios registrados por entradas
   (registros de Linux), las entradas del registro se agregan y las de los
@@ -272,6 +327,28 @@ bloques de a lo sumo 4096 bytes.
   grupo no se vació, se dice qué quedó.
 - Los bloques compartidos entre instantáneas dejan de estarlo al
   reubicarse.
+- Quitar un grupo pone al día las características RAID5/6 y RAID1C3/4 del
+  superbloque: se quitan si ya no queda ningún chunk con ese perfil.
+
+### Perfiles y aparatos
+- Convertir: se valida que haya aparatos para cada perfil pedido (y en un
+  volumen mixto, el mismo para datos y metadatos); los chunks nuevos de
+  cada tipo pedido usan el perfil de destino; los grupos de ese tipo con
+  otro perfil se cierran todos y se reubican uno por uno.
+- Achicar un aparato: no se crean chunks más allá del tamaño nuevo, se
+  reubican los grupos con alguna franja que pase de él y quedan el ítem del
+  aparato y el total del superbloque con el tamaño nuevo. Agrandar cambia
+  solo esos dos, hasta lo que mide el aparato. Mínimo, 16 MiB.
+- Agregar: número siguiente al mayor, uuid nuevo, su ítem en el árbol de
+  chunks (con el fsid de los metadatos), total y cantidad de aparatos del
+  superbloque al día, y en la confirmación su superbloque. Si algo falla,
+  el aparato se devuelve.
+- Quitar: se rechaza, diciendo el perfil, si algún grupo quedaría sin los
+  aparatos que su perfil necesita (hay que convertir antes). Se reubican
+  todos los grupos con franjas en él sin crear chunks en él, se quitan su
+  ítem y sus estadísticas, se confirma sin él (si era el principal, pasa a
+  serlo el de número más bajo) y se ponen en cero sus copias del
+  superbloque. Si la confirmación falla, vuelve a estar en el volumen.
 
 ### Nodos
 - El `Nodo` de la interfaz es `(índice del subvolumen << 40) | número de nodo`.
@@ -310,7 +387,7 @@ bloques de a lo sumo 4096 bytes.
 - el superbloque principal está dañado y se usa una copia;
 - al volumen le falta algún aparato (y lo que queda alcanza para leer);
 - tiene características incompatibles o de solo lectura que no sabe
-  escribir: zonas, cuotas simples o desconocidas;
+  escribir: zonas o desconocidas;
 - tiene referencias del formato viejo;
 - tiene árbol de grupos sin árbol de espacio libre;
 - falla una confirmación.
@@ -324,11 +401,10 @@ Se rechaza, con el motivo, un volumen:
 - sobre un aparato de bloques de más de 4096 bytes.
 
 ## Lo que no hace
-- No deduplica, no agrega ni quita aparatos y no convierte perfiles (el
-  balance mantiene el perfil de cada tipo).
-- No hace cumplir los límites de las cuotas ni escribe cuotas simples.
-- No registra directorios con `sincronizar_nodo`: para ellos confirma.
-- No usa la caché v1 para armar el mapa de espacio al montar.
+- No deduplica ni reemplaza un aparato por otro en un solo paso (se agrega
+  uno y se quita el otro), ni quita un aparato que falta (el volumen al que
+  le falta uno es de solo lectura).
+- No activa ni desactiva las cuotas: escribe las que el volumen tiene.
 - No envía ni recibe subvolúmenes.
 - No sirve archivos a otros programas: eso es del servicio `archivos`, que
   lleva la caché de páginas y la escritura diferida. Esta pieza escribe en el
@@ -355,6 +431,10 @@ Se rechaza, con el motivo, un volumen:
   superbloque vigente, y sus bloques quedan fijados.
 - `cuotas.rs#con_vista_confirmada`: las raíces de antes, solo leyendo lo
   confirmado.
+- `espacio.rs#cargar_libres_guardados`: el espacio libre guardado solo se
+  cree si cuadra con el grupo.
+- `aparatos.rs#quitar_aparato`: nada queda en el aparato y el superbloque
+  nuevo no lo nombra.
 
 ## Dónde tener más cuidado
 - **Reentrada al crear chunks** ([E-066](../errores/E-066.md)). Crear un
@@ -397,6 +477,15 @@ Se rechaza, con el motivo, un volumen:
   0 con el registro a medias).
 - **Sincronizar con chunks nuevos** confirma: el árbol de chunks confirmado
   no los tiene y el registro no podría ubicar sus datos.
+- **Patrones en clausuras con la edición 2024** ([E-068](../errores/E-068.md)):
+  en un `find` sobre pares por referencia se escribe `|&(&a, &l)|`, no
+  `|(&a, &l)|`.
+- **Cuotas simples y dueños**: el dueño de un bloque de árbol se lee de su
+  cabecera al crear y al quitar su ítem (siempre el mismo); el de datos va
+  en el ítem. Lo que el balance mueve hereda dueño y generación, o las
+  cuentas derivarían.
+- **Quitar el aparato principal**: el principal pasa a otro antes de
+  confirmar; el superbloque nuevo no se escribe en el que se va.
 - **Paridad al escribir**: la fila se lee del aparato; los datos se escriben
   al momento y los bloques de árbol al confirmar, uno por uno, así cada
   escritura ve la fila al día.
@@ -406,7 +495,7 @@ Las comprobaciones automáticas están apagadas
 ([D-038](../decisiones/D-038.md)). La prueba es la sección «sistema de
 archivos Btrfs» de [inicio](inicio.md), en la máquina real de César.
 
-`construir.sh` hace con mkfs.btrfs once imágenes:
+`construir.sh` hace con mkfs.btrfs doce imágenes:
 - `principal.img`: 128 MiB, metadatos DUP, datos single, crc32c, nodos de
   16 KiB, con un subvolumen `sub`. Trae `leeme.txt` con un atributo
   extendido, `duro.txt` como enlace duro, `enlace` simbólico, `grande.bin`
@@ -422,6 +511,9 @@ archivos Btrfs» de [inicio](inicio.md), en la máquina real de César.
 - `libre-v1.img`: 64 MiB sin árbol de espacio libre ni árbol de grupos, con
   lo mismo que las comprimidas.
 - `cuotas.img`: 64 MiB con cuotas, con lo mismo que `principal.img`.
+- `squota.img`: 128 MiB con cuotas simples, vacío (mkfs.btrfs con
+  `--rootdir` y cuotas simples deja las cuentas mal, y su ítem de límites
+  de 0/5 con basura, que la prueba limpia).
 
 Todas van juntas en `BTRFS.IMG`, sin sus bloques de 4 KiB en cero (formato
 al lado del script). Las de un aparato se arman en memoria propia y se
@@ -429,7 +521,7 @@ montan sobre `DiscoMemoria`; las de varios, sobre un disco en memoria
 disperso de la prueba (solo guarda los bloques no nulos).
 
 Lo que se prueba:
-- reconocer las once y no reconocer ceros ni una FAT16;
+- reconocer las doce y no reconocer ceros ni una FAT16;
 - montar, revisar y ver el grupo de metadatos DUP;
 - leer lo conocido:
   - enlace duro (mismo nodo, 2 enlaces) y simbólico;
@@ -493,15 +585,33 @@ Lo que se prueba:
   sin cada par en RAID6), de solo lectura con el motivo; dañar la franja de
   datos de `grande.bin` y leerla bien rearmada con la paridad;
 - caché v1: activarla, revisar que coincide en cada grupo, escribir y
-  borrar, volver a montar y revisar otra vez;
+  borrar, volver a montar con el espacio libre de cada grupo tomado de su
+  caché sin avisos, y revisar otra vez;
 - balance: reubicar todos los grupos de `principal.img` con una
   instantánea; no queda ningún grupo viejo, los archivos siguen iguales y la
   revisión no encuentra nada, también tras volver a montar;
 - cuotas: recontar, escribir en la raíz y en `sub`, instantánea, escribir en
   ella y borrar; lo llevado es igual a contar de cero, está al día y sigue al
-  día tras volver a montar;
+  día tras volver a montar; un límite de exclusivo en `sub` frena una
+  escritura con `CuotaExcedida`, y sin él se escribe;
 - registro de árbol: crear y escribir, cambiar un archivo en línea y
   renombrar otro, sincronizar cada uno sin que se confirme, crear uno sin
   sincronizar y cortar la luz; de solo lectura se ve lo confirmado y avisa;
   con escritura se reproduce: lo sincronizado está, el nombre viejo no, lo no
-  sincronizado no, una generación más, y la revisión no encuentra nada.
+  sincronizado no, una generación más, y la revisión no encuentra nada;
+- cuotas simples y límites: escribir en la raíz, en un subvolumen y una
+  instantánea; la revisión cuenta igual de cero, referido igual a
+  exclusivo; borrar devuelve lo suyo a 0/5; un límite de referido en 0/5 y
+  uno de exclusivo en un grupo 1/1 con el subvolumen frenan la escritura;
+  separar y quitar el grupo; balance y revisión; volver a montar, recontar
+  y revisar;
+- sincronizar directorios: una carpeta nueva con un archivo, una
+  subcarpeta nueva con lo suyo y un archivo movido desde la raíz; tras el
+  corte está todo y el nombre viejo no; después quitar una entrada de la
+  raíz y crear otra, sincronizar la raíz, cortar: lo quitado no vuelve y lo
+  nuevo está; revisión cada vez;
+- perfiles y aparatos (sobre `principal.img` en disco disperso): agregar un
+  aparato vacío de 128 MiB, convertir todo a RAID1, revisar y volver a
+  montar con los dos; quitar uno en RAID1 se rechaza diciendo el perfil;
+  volver a single/DUP, quitar el aparato principal (queda sin superbloque),
+  achicar el otro a 100 MiB, revisar y volver a montar con el que queda.

@@ -61,7 +61,7 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Un UUID nuevo (versión 4), sacado de lo que distingue a este momento:
     /// el volumen, la generación, el número del subvolumen, la hora y un
     /// contador.
-    fn nuevo_uuid(&mut self, id: u64) -> [u8; 16] {
+    pub(crate) fn nuevo_uuid(&mut self, id: u64) -> [u8; 16] {
         self.contador_uuid += 1;
         let mut semilla = Vec::new();
         semilla.extend_from_slice(&self.sb.fsid());

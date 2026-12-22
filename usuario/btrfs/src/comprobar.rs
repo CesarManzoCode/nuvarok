@@ -1,7 +1,9 @@
 //! Revisión del volumen: recorre todos los árboles y compara lo que
 //! encuentra con el árbol de extensiones (cuentas de referencias de cada
 //! bloque de árbol y de cada extensión de datos), los bytes usados de cada
-//! grupo y del superbloque, y el árbol de espacio libre o la caché v1.
+//! grupo y del superbloque, el árbol de espacio libre o la caché v1, y con
+//! cuotas simples, la cuenta de cada grupo contra los dueños de las
+//! extensiones.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -261,6 +263,36 @@ impl<B: AparatoBloques> Volumen<B> {
             }
         }
         rev.espacio_libre_revisado = fst_revisado;
+
+        // Cuotas simples: cada grupo debe decir lo que su dueño tiene según
+        // el árbol de extensiones.
+        if self.cuotas_activas && self.cuotas_simples.is_some() {
+            let cuentas = self.cuotas_simples_de_cero()?;
+            let (escritos, padres, faltan) = self.grupos_cuota()?;
+            for q in faltan {
+                rev.errores.push(format!("cuotas simples: el subvolumen {} no tiene grupo de cuota", q));
+            }
+            let mut esperados = escritos.clone();
+            for (&q, g) in esperados.iter_mut() {
+                if q >> 48 == 0 {
+                    *g = [cuentas.get(&q).copied().unwrap_or(0); 4];
+                }
+            }
+            crate::cuotas::sumar_superiores(&mut esperados, &padres);
+            for (q, g) in &esperados {
+                let e = escritos.get(q).copied().unwrap_or([0; 4]);
+                if e != *g {
+                    rev.errores.push(format!(
+                        "cuotas simples: el grupo {}/{} dice referido {} y exclusivo {}, y sus extensiones suman {}",
+                        q >> 48,
+                        q & ((1 << 48) - 1),
+                        e[0],
+                        e[2],
+                        g[0]
+                    ));
+                }
+            }
+        }
         Ok(rev)
     }
 }

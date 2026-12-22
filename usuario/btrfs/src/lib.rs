@@ -2,14 +2,16 @@
 //! bloques (`comun::bloques`), con la interfaz general de
 //! `comun::archivos` (`SistemaArchivos`).
 //!
-//! Lee y escribe el formato de Btrfs de un solo aparato (perfiles single y
-//! DUP): árboles B con copia al escribir, chunks, grupos de bloques, árbol de
-//! extensiones con sus referencias, sumas de comprobación (crc32c, xxhash64,
-//! sha256 y blake2b), subvolúmenes e instantáneas, extensiones en línea,
-//! compartidas, dispersas y comprimidas (zlib, lzo y zstd al leer),
-//! directorios con sus índices, enlaces duros y simbólicos, atributos
-//! extendidos, árbol de espacio libre y confirmación de transacciones en el
-//! orden que deja la generación anterior completa ante un corte de luz.
+//! Lee y escribe el formato de Btrfs en uno o varios aparatos (todos los
+//! perfiles, con conversión entre ellos, y agregar, quitar y achicar
+//! aparatos): árboles B con copia al escribir, chunks, grupos de bloques,
+//! árbol de extensiones con sus referencias, sumas de comprobación (crc32c,
+//! xxhash64, sha256 y blake2b), subvolúmenes e instantáneas, extensiones en
+//! línea, compartidas, dispersas y comprimidas (zlib, lzo y zstd), directorios
+//! con sus índices, enlaces duros y simbólicos, atributos extendidos, árbol de
+//! espacio libre y caché v1, cuotas (con límites y cuotas simples), registro
+//! de árbol, y confirmación de transacciones en el orden que deja la
+//! generación anterior completa ante un corte de luz.
 //!
 //! Lo que no sabe escribir sin riesgo lo monta de solo lectura y lo dice
 //! (`Volumen::motivo_solo_lectura`). Cuando encuentra el volumen dañado lo
@@ -36,6 +38,7 @@ mod cache_libre;
 mod cuotas;
 mod registro;
 pub mod balance;
+mod aparatos;
 mod referencias;
 mod subvolumenes;
 pub mod sumas;
@@ -55,6 +58,7 @@ pub use comun::bloques::{AparatoBloques, DiscoMemoria, ErrorBloques};
 
 pub use comprobar::Revision;
 pub use balance::InformeBalance;
+pub use aparatos::{AparatoRechazado, FalloBalance, InfoAparato, Perfil};
 pub use espacio::InfoGrupo;
 pub use subvolumenes::InfoSubvolumen;
 pub use sumas::TipoSuma;
@@ -115,6 +119,12 @@ pub(crate) struct Grupo {
     /// Rangos libres `inicio → largo` (sin los fijados ni las copias del
     /// superbloque). Vacío hasta que se cargan los mapas.
     pub libres: BTreeMap<u64, u64>,
+    /// `libres` ya tiene el espacio libre del grupo (leído del árbol de
+    /// espacio libre o de la caché v1 al montar, o calculado del árbol de
+    /// extensiones).
+    pub libres_listos: bool,
+    /// De dónde salió `libres` (vacío si todavía no se cargó).
+    pub origen_libre: &'static str,
     /// El ítem del grupo cambió.
     pub item_sucio: bool,
     /// Su espacio cambió y hay que reescribir el árbol de espacio libre.
@@ -203,6 +213,14 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) cuotas_activas: bool,
     pub(crate) cuotas_recontar: bool,
     pub(crate) cuotas_tocadas: BTreeMap<u64, cuotas::Tocada>,
+    /// Cuotas simples (squota): la generación desde la que cuentan.
+    pub(crate) cuotas_simples: Option<u64>,
+    /// Cuotas simples: lo que cada subvolumen dueño gana o pierde en la
+    /// transacción.
+    pub(crate) cuotas_deltas: BTreeMap<u64, i64>,
+    /// Bytes reservados en la transacción por grupo de cuota (para los
+    /// límites).
+    pub(crate) cuotas_reservadas: BTreeMap<u64, u64>,
     pub(crate) arbol_libre: bool,
     /// Si se pidió llevar la caché de espacio libre v1.
     pub(crate) cache_v1: bool,
@@ -229,6 +247,18 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) compresion: Option<u8>,
     /// Características incompatibles que lo escrito agrega (LZO, ZSTD).
     pub(crate) incompat_nuevas: u64,
+    /// Características incompatibles que dejan de usarse (RAID5/6 o
+    /// RAID1C3/4 cuando ya no queda ningún chunk con ese perfil).
+    pub(crate) incompat_quitadas: u64,
+    /// Perfil con que se crean los chunks nuevos de cada tipo mientras se
+    /// convierte (tipo → bits del perfil).
+    pub(crate) perfil_destino: BTreeMap<u64, u64>,
+    /// Hasta dónde se puede usar cada aparato al crear chunks (al achicarlo
+    /// o quitarlo).
+    pub(crate) limite_aparato: BTreeMap<u64, u64>,
+    /// Bytes del volumen y cantidad de aparatos que van al superbloque.
+    pub(crate) total_bytes: u64,
+    pub(crate) num_aparatos: u64,
 }
 
 /// Algoritmo de compresión al escribir.
@@ -532,6 +562,9 @@ fn montar_interno<B: AparatoBloques>(
         cuotas_activas: false,
         cuotas_recontar: false,
         cuotas_tocadas: BTreeMap::new(),
+        cuotas_simples: None,
+        cuotas_deltas: BTreeMap::new(),
+        cuotas_reservadas: BTreeMap::new(),
         arbol_libre: false,
         cache_v1: false,
         cerrados: BTreeSet::new(),
@@ -544,6 +577,11 @@ fn montar_interno<B: AparatoBloques>(
         vacio_de: BTreeMap::new(),
         compresion: None,
         incompat_nuevas: 0,
+        incompat_quitadas: 0,
+        perfil_destino: BTreeMap::new(),
+        limite_aparato: BTreeMap::new(),
+        total_bytes: sb.total(),
+        num_aparatos: sb.aparatos(),
         sb,
     };
     if let Some(m) = motivo_ro {
@@ -599,6 +637,9 @@ impl<B: AparatoBloques> Volumen<B> {
         self.chunks_cambiados = false;
         self.registrados.clear();
         self.bytes_usados = self.sb.usados();
+        self.total_bytes = self.sb.total();
+        self.num_aparatos = self.sb.aparatos();
+        self.incompat_quitadas = 0;
         let sb = self.sb.clone();
 
         // Chunks del sistema, del superbloque.
@@ -795,8 +836,11 @@ impl<B: AparatoBloques> Volumen<B> {
         // Cuotas.
         self.cargar_cuotas()?;
 
-        // Grupos de bloques.
+        // Grupos de bloques, y su espacio libre guardado si se va a escribir.
         self.cargar_grupos()?;
+        if !self.solo_lectura {
+            self.cargar_libres_guardados()?;
+        }
 
         // Subvolumen predeterminado.
         let mut predeterminado = objeto::ARBOL_FS;
