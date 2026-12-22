@@ -179,6 +179,11 @@ pub trait Manejador {
     fn tic(&mut self, _ctx: &mut dyn ContextoClase, _ahora: Instante) {}
     /// El aparato se desconectó.
     fn desconectado(&mut self, _ctx: &mut dyn ContextoClase) {}
+    /// Lo que el manejador sabe de su aparato (estado, contadores, lo que se
+    /// dijeron), en líneas, para la operación `DETALLE`.
+    fn detalle(&self) -> Option<String> {
+        None
+    }
     /// Pasó algo en el canal que el manejador pidió observar
     /// (`ContextoClase::observar`): llegó un mensaje o se cerró el otro extremo.
     fn senal(&mut self, _ctx: &mut dyn ContextoClase, _clave: u64) {}

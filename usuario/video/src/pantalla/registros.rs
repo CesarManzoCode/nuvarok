@@ -63,13 +63,11 @@ pub const fn inst(base: u32, paso: u32, i: usize) -> u32 {
 // ---- Relojes (segmento 1) ----
 pub const DISPCLK_DIVISOR: u32 = 0x64;
 pub const VGA_CONTROLES: [u32; 4] = [0x0c, 0x0e, 0x38, 0x39];
-pub const VGA_PRUEBA: u32 = 0x15;
 /// Reloj de píxel de cada OTG: origen, y DTO del reloj de referencia de DP.
 pub const PASO_RELOJ_OTG: u32 = 4;
 pub const RELOJ_PIXEL: u32 = 0x80;
 pub const DTO_FASE: u32 = 0x81;
 pub const DTO_MODULO: u32 = 0x82;
-pub const RELOJ_PIXEL_PLL: u32 = 0x83;
 pub const DTO_HABILITADO: u32 = 1 << 4;
 /// Base de tiempo del cristal: divisor en 14:8 (MHz del cristal con base de 1 µs).
 pub const BASE_MICROSEGUNDO: u32 = 0x7b;
@@ -89,12 +87,10 @@ pub const ARB_SATURACION: u32 = 0x506;
 pub const ARB_ESTADO_DRAM: u32 = 0x508;
 /// Marcas del juego A; los juegos B, C y D siguen con paso 5.
 pub const MARCA_URGENTE: u32 = 0x509;
-pub const MARCA_VIAJE: u32 = 0x50a;
 pub const MARCA_ENTRAR_REFRESCO: u32 = 0x50b;
 pub const MARCA_SALIR_REFRESCO: u32 = 0x50c;
 pub const MARCA_CAMBIO_DRAM: u32 = 0x50d;
 pub const PASO_MARCAS: u32 = 5;
-pub const TEMPORIZADOR_GLOBAL: u32 = 0x51f;
 /// Fracción de ancho de banda urgente, nominal y en cambio inmediato; paso 2 por juego.
 pub const FRACCION_URGENTE: u32 = 0x53f;
 
@@ -119,8 +115,6 @@ pub const HUBP_DIR_BAJA: u32 = 0x60a;
 pub const HUBP_DIR_ALTA: u32 = 0x60b;
 pub const HUBP_SUPERFICIE: u32 = 0x61a;
 pub const HUBP_CAMBIO: u32 = 0x61b;
-pub const HUBP_EN_USO: u32 = 0x625;
-pub const HUBP_EN_USO_ALTA: u32 = 0x626;
 pub const HUBP_EXPANSION: u32 = 0x62c;
 pub const HUBP_QOS: u32 = 0x62d;
 pub const HUBP_TTU_GLOBAL: u32 = 0x62e;
@@ -201,9 +195,6 @@ pub const ESC_DEST_TAMANO: u32 = 0xd03;
 pub const ESC_MPC_TAMANO: u32 = 0xd04;
 pub const LB_FORMATO: u32 = 0xd05;
 pub const LB_MEMORIA: u32 = 0xd06;
-pub const ESC_ENERGIA: u32 = 0xd08;
-pub const OBUF_CONTROL: u32 = 0xd0a;
-pub const OBUF_ENERGIA: u32 = 0xd0b;
 pub const COLOR_CONTROL: u32 = 0xd1a;
 pub const COLOR_ICSC: u32 = 0xd1b;
 pub const COLOR_GAMUT: u32 = 0xd28;
@@ -228,7 +219,6 @@ pub const MPCC_FONDO_R: u32 = 0x127a;
 pub const MPCC_FONDO_G: u32 = 0x127b;
 pub const MPCC_FONDO_B: u32 = 0x127c;
 pub const MPCC_ENERGIA: u32 = 0x127d;
-pub const MPCC_ESTADO: u32 = 0x127f;
 pub const MPCC_NADIE: u32 = 0xf;
 pub const PASO_CERROJO_CURSOR: u32 = 5;
 pub const CERROJO_CURSOR: u32 = 0x1361;
@@ -271,8 +261,6 @@ pub const DPG_NEGRO: u32 = 1 | 4 << 4 | 1 << 12;
 pub const PASO_ODM: u32 = 0x10;
 pub const OPTC_ENTRADA: u32 = 0x1aca;
 pub const OPTC_ORIGEN: u32 = 0x1acb;
-pub const OPTC_FORMATO: u32 = 0x1acc;
-pub const OPTC_ANCHO: u32 = 0x1ace;
 pub const OPTC_RELOJ: u32 = 0x1acf;
 pub const OPTC_MEMORIA: u32 = 0x1ad0;
 pub const VTG_CONTROL: u32 = 0x528;
@@ -293,11 +281,8 @@ pub const OTG_V_SINC_POL: u32 = 0x1b38;
 pub const OTG_CONTROL: u32 = 0x1b41;
 pub const OTG_BORRAR: u32 = 0x1b42;
 pub const OTG_ENTRELAZADO: u32 = 0x1b44;
-pub const OTG_ESTADO: u32 = 0x1b49;
 pub const OTG_POSICION: u32 = 0x1b4a;
 pub const OTG_CUADROS: u32 = 0x1b4c;
-pub const OTG_DOBLE_BUFER: u32 = 0x1b5b;
-pub const OTG_ESTEREO: u32 = 0x1b54;
 pub const OTG_CRC: u32 = 0x1b68;
 pub const OTG_CRC_X: u32 = 0x1b6a;
 pub const OTG_CRC_Y: u32 = 0x1b6b;
@@ -316,7 +301,6 @@ pub const OTG_GLOBAL0: u32 = 0x1b90;
 pub const OTG_ENCENDIDO: u32 = 1 << 0;
 pub const OTG_ENCENDIDO_AHORA: u32 = 1 << 16;
 pub const OTG_OCUPADO: u32 = 1 << 16;
-pub const OTG_EN_VBLANK: u32 = 1 << 0;
 pub const OPTC_AGOTADO: u32 = 1 << 10;
 pub const OPTC_AGOTADO_LIMPIAR: u32 = 1 << 12;
 
@@ -324,13 +308,11 @@ pub const OPTC_AGOTADO_LIMPIAR: u32 = 1 << 12;
 pub const PASO_DIG: u32 = 0x100;
 pub const DIG_FE: u32 = 0x2068;
 pub const DIG_PATRON_RELOJ: u32 = 0x206b;
-pub const HDMI_LINEA_67: u32 = 0x2070;
 pub const HDMI_CONTROL: u32 = 0x2071;
 pub const HDMI_VBI: u32 = 0x2075;
 pub const HDMI_GENERICOS: u32 = 0x2078;
 pub const HDMI_GC: u32 = 0x207b;
 pub const HDMI_LINEA_23: u32 = 0x2086;
-pub const HDMI_LINEA_45: u32 = 0x2087;
 pub const HDMI_DB: u32 = 0x2088;
 pub const AFMT_CABECERA: u32 = 0x208c;
 pub const AFMT_DATOS: u32 = 0x208d;
@@ -379,9 +361,7 @@ pub const FISICO_REF_DP: u32 = 1 << 19;
 // ---- Conectores ----
 pub const PASO_HPD: u32 = 8;
 pub const HPD_ESTADO: u32 = 0x1f14;
-pub const HPD_INTERRUPCION: u32 = 0x1f15;
 pub const HPD_CONTROL: u32 = 0x1f16;
-pub const HPD_FILTRO: u32 = 0x1f18;
 pub const HPD_PRESENTE: u32 = 1 << 1;
 
 pub const PASO_AUX: u32 = 0x1c;
@@ -393,7 +373,6 @@ pub const AUX_ESTADO: u32 = 0x1f54;
 pub const AUX_DATO: u32 = 0x1f56;
 pub const AUX_TX: u32 = 0x1f59;
 pub const AUX_RX: u32 = 0x1f5a;
-pub const AUX_RX1: u32 = 0x1f5b;
 
 pub const I2C_CONTROL: u32 = 0x1e98;
 pub const I2C_ARBITRO: u32 = 0x1e99;

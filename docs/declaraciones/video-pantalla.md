@@ -3,7 +3,7 @@ id: video-pantalla
 tipo: declaracion
 capa: pieza
 codigo: usuario/video/src/pantalla
-depende_de: [video-atom, video-edid]
+depende_de: [video-atom, video-edid, video-gpu]
 decisiones: [D-011, D-017, D-029, D-035]
 errores: []
 zonas_protegidas:
@@ -58,7 +58,8 @@ sabe volver. Lo aprendido del aparato está en
   la señal no cambió, sin parpadeo. El mínimo de reloj de datos pedido al
   procesador de energía no se puede leer y por eso queda como estaba pedido.
 - El transmisor se enciende con las órdenes del BIOS de video
-  ([video-atom](video-atom.md)); no usa DMUB.
+  ([video-atom](video-atom.md)); no usa DMUB. Los relojes se piden por el buzón de
+  pantalla de [video-gpu](video-gpu.md), que sirve aunque el motor gráfico no arranque.
 - **No hace:** entrelazado, YCbCr, más de 8 bits por color en el cable, HDR,
   varios monitores por un DP, USB-C. Lo pedido fuera de esto es un error con su
   causa.

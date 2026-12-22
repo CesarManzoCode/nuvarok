@@ -20,6 +20,7 @@ use core::cell::Cell;
 
 use crate::atom::{Atom, TipoConector};
 use crate::edid::Edid;
+use crate::gpu::smu;
 use crate::interfaz::{Modo, Registros, Superficie, R};
 use crate::tiempos;
 
@@ -340,6 +341,8 @@ impl MotorPantalla {
         let s = calculo::sincronia(&t, &relojes);
         calculo::plazos(&encaje, &t, &relojes, &s, &self.marcas(), 0)?;
 
+        self.contar(p, self.cabezas.len() + usize::from(lugar.is_none()))?;
+
         let anterior = lugar.map(|i| self.cabezas.remove(i));
         let apagado = anterior.as_ref().map_or(Ok(()), |a| self.apagar_cabeza(p, atom, a));
         let encendido = apagado.and_then(|()| self.encender_cabeza(p, atom, &mut nueva));
@@ -361,6 +364,11 @@ impl MotorPantalla {
         // se puede intentar otro modo o restaurar.
         self.cabezas.push(a);
         Err(texto)
+    }
+
+    /// Le dice al procesador de energía cuántas pantallas hay encendidas.
+    fn contar(&self, p: Puerto, cuantas: usize) -> R<()> {
+        smu::pantallas_encendidas(p.regs, cuantas as u32)
     }
 
     fn cabeza_nueva(&self, conector: usize, conexion: Conexion, modo: &Modo, plano: Plano) -> R<Cabeza> {
@@ -516,7 +524,6 @@ impl MotorPantalla {
         let s = calculo::sincronia(&t, &relojes);
         let destino = tuberia::Destino {
             otg,
-            opp: c.camino.opp,
             pantalla: c.pantalla(),
             tiempos: &t,
             relojes: &relojes,
@@ -731,7 +738,9 @@ impl MotorPantalla {
     /// Apaga una salida; el monitor queda sin señal.
     pub fn apagar(&mut self, regs: &dyn Registros, atom: &mut Atom, salida: &SalidaActiva) -> R<()> {
         let c = self.cabezas.remove(self.indice(salida)?);
-        self.apagar_cabeza(Puerto::nuevo(regs), atom, &c)
+        let p = Puerto::nuevo(regs);
+        self.apagar_cabeza(p, atom, &c)?;
+        self.contar(p, self.cabezas.len())
     }
 
     /// Deja la pantalla como estaba al tomarla: mismo modo, misma superficie y
@@ -776,6 +785,7 @@ impl MotorPantalla {
             anotar(salida::esperar_cuadros(p, c.camino.otg, 2, PLAZO_CUADRO_US));
         }
         anotar(self.comun.poner(p));
+        anotar(self.contar(p, self.cabezas.len()));
         self.pedido.set((0, 0));
         fallo
     }

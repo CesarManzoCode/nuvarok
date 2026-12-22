@@ -527,6 +527,11 @@ impl Cliente {
         self.lista(operacion::DOMINIOS, 0)
     }
 
+    /// Los servidores NTP que dio DHCP (opción 42), sin repetir.
+    pub fn servidores_ntp(&self) -> Result<Vec<EntradaDns>, ErrorRed> {
+        self.lista(operacion::SERVIDORES_NTP, 0)
+    }
+
     /// Los prefijos que DHCPv6 delegó a una interfaz (0 = todas).
     pub fn prefijos6(&self, interfaz: u32) -> Result<Vec<EntradaPrefijo6>, ErrorRed> {
         self.lista(operacion::PREFIJOS6, interfaz)

@@ -30,7 +30,6 @@ impl Plano {
 /// Todo lo que hace falta para programar una tubería de una salida.
 pub struct Destino<'a> {
     pub otg: usize,
-    pub opp: usize,
     pub pantalla: (u32, u32),
     pub tiempos: &'a Tiempos,
     pub relojes: &'a Relojes,
