@@ -3,8 +3,7 @@
 //! diferida; el protocolo, el cliente y el sistema de archivos en memoria.
 //! Declaración: `docs/declaraciones/archivos.md`.
 //!
-//! El servicio habla con cada formato de volumen (FAT hoy; ext4, Btrfs y NTFS
-//! cuando se sumen) solo por la interfaz `comun::archivos::SistemaArchivos`
+//! El servicio habla con cada formato de volumen (FAT, ext4, Btrfs y NTFS) solo por la interfaz `comun::archivos::SistemaArchivos`
 //! (por número de nodo) y los monta sobre su caché de bloques; todo lo que
 //! tiene que ver con nombres, rutas, enlaces simbólicos, montajes y permisos
 //! de usuario lo hace él, igual para todos los formatos.
@@ -42,9 +41,9 @@ mod montajes;
 mod nombres;
 mod operaciones;
 
-pub use cliente::{Archivo, ArchivoMapeado, Cliente, OpcionesMontar};
+pub use cliente::{Archivo, ArchivoMapeado, Cliente, MontajeExplicado, OpcionesMontar};
 pub use estado::{Fallo, Propiedad};
-pub use formatos::{Formato, formatos_del_sistema};
+pub use formatos::{Explicacion, FalloMontaje, Formato, formatos_del_sistema};
 pub use manejador::{servir, servir_con};
 pub use protocolo::{ErrorServicio, NOMBRE_CANAL};
 pub use servicio::Servicio;

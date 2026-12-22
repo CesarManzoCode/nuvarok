@@ -833,6 +833,46 @@ pub fn leer_info_montaje(l: &mut Lector<'_>) -> Result<InfoMontaje, Error> {
     })
 }
 
+/// Lo que dice el servicio de un montaje que acaba de hacer (el cuerpo de la
+/// respuesta de `MONTAR`; vacío para los montajes temporales y enlazados, que
+/// no tienen nada que explicar). El número de montaje viaja en `a`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResultadoMontaje {
+    /// El montaje quedó de solo lectura (por la opción, por el formato o por
+    /// el aparato).
+    pub solo_lectura: bool,
+    /// Por qué quedó de solo lectura aunque se pidió con escritura; vacío si
+    /// no hay nada que explicar. Completo, tal como lo dio el formato (D-035).
+    pub motivo_solo_lectura: String,
+    /// Lo que el formato hizo al montar: un diario reproducido, huérfanos
+    /// recogidos, reemplazos a medias terminados…
+    pub avisos: Vec<String>,
+}
+
+pub fn escribir_resultado_montaje(e: &mut Escritor, r: &ResultadoMontaje) {
+    e.booleano(r.solo_lectura);
+    e.texto(&r.motivo_solo_lectura);
+    e.u32(r.avisos.len() as u32);
+    for a in &r.avisos {
+        e.texto(a);
+    }
+}
+
+/// Lee el resultado de un montaje; un cuerpo vacío es «nada que explicar».
+pub fn leer_resultado_montaje(l: &mut Lector<'_>) -> Result<ResultadoMontaje, Error> {
+    if l.quedan() == 0 {
+        return Ok(ResultadoMontaje::default());
+    }
+    let solo_lectura = l.booleano()?;
+    let motivo_solo_lectura = l.cadena()?;
+    let n = l.u32()?;
+    let mut avisos = Vec::new();
+    for _ in 0..n {
+        avisos.push(l.cadena()?);
+    }
+    Ok(ResultadoMontaje { solo_lectura, motivo_solo_lectura, avisos })
+}
+
 /// Contadores del servicio (`ESTADISTICAS`). Los de caché de páginas y de
 /// bloques suman todos los volúmenes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

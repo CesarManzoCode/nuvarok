@@ -319,10 +319,30 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 }
 
+/// Por qué falló un montaje, completo (D-035):
+/// el error de siempre y el detalle del daño (qué estructura, en qué bloque,
+/// qué se esperaba y qué se encontró) o la característica que no se sabe leer.
+#[derive(Clone, Debug)]
+pub struct FalloMontaje {
+    pub error: ErrorArchivos,
+    pub motivo: String,
+}
+
+impl FalloMontaje {
+    fn de(error: ErrorArchivos, motivo: &str) -> FalloMontaje {
+        FalloMontaje { error, motivo: String::from(motivo) }
+    }
+}
+
 /// Monta el volumen ext2, ext3 o ext4 del aparato. Si su diario está en otro
 /// aparato y no se entrega (ver `montar_con_diario`), el volumen se monta de
 /// solo lectura y `motivo_solo_lectura` lo explica.
 pub fn montar<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> Result<Volumen<B>, ErrorArchivos> {
+    montar_explicado(aparato, opciones).map_err(|f| f.error)
+}
+
+/// Como `montar`, y si no puede devuelve también el motivo completo.
+pub fn montar_explicado<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> Result<Volumen<B>, FalloMontaje> {
     montar_interno(aparato, None, opciones)
 }
 
@@ -334,25 +354,55 @@ pub fn montar_con_diario<B: AparatoBloques, J: AparatoBloques + 'static>(
     diario: J,
     opciones: OpcionesMontaje,
 ) -> Result<Volumen<B>, ErrorArchivos> {
-    montar_interno(aparato, Some(Box::new(diario)), opciones)
+    montar_interno(aparato, Some(Box::new(diario)), opciones).map_err(|f| f.error)
 }
 
 fn montar_interno<B: AparatoBloques>(
     mut aparato: B,
     diario_dev: Option<Box<dyn AparatoBloques>>,
     opciones: OpcionesMontaje,
-) -> Result<Volumen<B>, ErrorArchivos> {
-    let sb = leer_sb_crudo(&mut aparato)?;
+) -> Result<Volumen<B>, FalloMontaje> {
+    let sb = match leer_sb_crudo(&mut aparato) {
+        Ok(sb) => sb,
+        Err(e) => {
+            let motivo = format!("no se pudo leer el superbloque: {}", e);
+            return Err(FalloMontaje { error: e, motivo });
+        }
+    };
     let td = aparato.tamano_bloque();
     if l16(&sb, sb::MAGIA) == MAGIA && l32(&sb, sb::INCOMPAT) & INCOMPAT_DIARIO_APARATO != 0 {
         // El aparato es el diario externo de otro volumen, no un sistema de archivos.
-        return Err(ErrorArchivos::NoSoportado);
+        return Err(FalloMontaje::de(
+            ErrorArchivos::NoSoportado,
+            "el aparato es el diario externo de otro volumen (journal_dev), no un sistema de archivos",
+        ));
     }
     if !sb_plausible(&sb) {
-        return Err(ErrorArchivos::Corrupto { texto: "firma del superbloque", numero: l16(&sb, sb::MAGIA) as u64 });
+        let magia = l16(&sb, sb::MAGIA) as u64;
+        return Err(FalloMontaje {
+            error: ErrorArchivos::Corrupto { texto: "firma del superbloque", numero: magia },
+            motivo: format!("firma del superbloque: se esperaba {:#x} y se encontró {:#x}, o sus campos no son coherentes", MAGIA, magia),
+        });
     }
     let aparato_solo_lectura = aparato.solo_lectura();
     let mut v = Volumen::crudo(aparato, td, sb);
+    match completar_montaje(&mut v, diario_dev, opciones, aparato_solo_lectura) {
+        Ok(()) => Ok(v),
+        Err(error) => {
+            let motivo = v.detalle_dano().map(String::from).unwrap_or_else(|| format!("{}", error));
+            Err(FalloMontaje { error, motivo })
+        }
+    }
+}
+
+/// Lo que sigue a leer el superbloque: interpreta, recupera el diario y deja
+/// el volumen listo. Si falla, el detalle del daño queda en `v`.
+fn completar_montaje<B: AparatoBloques>(
+    v: &mut Volumen<B>,
+    diario_dev: Option<Box<dyn AparatoBloques>>,
+    opciones: OpcionesMontaje,
+    aparato_solo_lectura: bool,
+) -> Result<(), ErrorArchivos> {
     v.interpretar_sb()?;
     v.cache.reiniciar(v.tb);
     v.no_actualizar_acceso = opciones.no_actualizar_acceso;
@@ -529,7 +579,7 @@ fn montar_interno<B: AparatoBloques>(
         }
         v.diario = None;
     }
-    Ok(v)
+    Ok(())
 }
 
 impl<B: AparatoBloques> Volumen<B> {

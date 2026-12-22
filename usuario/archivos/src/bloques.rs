@@ -75,6 +75,8 @@ struct Bloque {
 
 struct Interno {
     aparato: Option<Box<dyn AparatoBloques>>,
+    /// La identidad del aparato de debajo (`AparatoBloques::identidad`).
+    identidad: Option<u64>,
     tamano: usize,
     cantidad: u64,
     solo_lectura: bool,
@@ -205,10 +207,12 @@ impl CacheBloques {
         let tamano = aparato.tamano_bloque();
         let cantidad = aparato.cantidad_bloques();
         let solo_lectura = aparato.solo_lectura();
+        let identidad = aparato.identidad();
         let maximo = (maximo_bytes / tamano.max(1)).max(16);
         CacheBloques {
             interno: Rc::new(RefCell::new(Interno {
                 aparato: Some(aparato),
+                identidad,
                 tamano,
                 cantidad,
                 solo_lectura,
@@ -390,6 +394,10 @@ impl AparatoBloques for CacheBloques {
 
     fn solo_lectura(&self) -> bool {
         self.interno.borrow().solo_lectura
+    }
+
+    fn identidad(&self) -> Option<u64> {
+        self.interno.borrow().identidad
     }
 }
 

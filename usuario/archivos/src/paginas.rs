@@ -31,7 +31,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use comun::archivos::{Atributos, ErrorArchivos, Nodo, SistemaArchivos, Tiempo, TipoNodo};
+use comun::archivos::{Atributos, Credencial, ErrorArchivos, Nodo, SistemaArchivos, Tiempo, TipoNodo};
 
 /// Bytes de una página de la caché (el tamaño de página del núcleo).
 pub const PAGINA: usize = 4096;
@@ -68,6 +68,9 @@ struct EstadoNodo {
     sucio_desde: Option<i64>,
     /// No reintentar la escritura diferida antes de este instante.
     reintentar_desde: i64,
+    /// Quién escribió por última vez lo que falta llevar al formato: con su
+    /// credencial se lleva (`SistemaArchivos::poner_credencial`).
+    escritor: Option<Credencial>,
 }
 
 impl EstadoNodo {
@@ -126,6 +129,11 @@ pub struct CachePaginas {
     /// Páginas como mucho de lectura anticipada (0 = nunca).
     pub anticipacion_maxima: u32,
     pub contadores: ContadoresPaginas,
+    /// La credencial de quien pide la operación en curso: el servicio la
+    /// pone antes de escribir, truncar o recibir páginas de un mapeo, y la
+    /// caché la guarda con lo que queda sucio para llevarlo al formato con la
+    /// credencial de quien lo escribió, no con la de quien dispare el vaciado.
+    pub escritor: Option<Credencial>,
 }
 
 fn pagina_en_ceros() -> Box<[u8; PAGINA]> {
@@ -145,6 +153,7 @@ impl CachePaginas {
             maximo_sucias: maximo_sucias.max(8),
             anticipacion_maxima,
             contadores: ContadoresPaginas::default(),
+            escritor: None,
         }
     }
 
@@ -308,6 +317,7 @@ impl CachePaginas {
                 sucias: BTreeSet::new(),
                 sucio_desde: None,
                 reintentar_desde: 0,
+                escritor: None,
             },
         );
         Ok(())
@@ -525,12 +535,14 @@ impl CachePaginas {
             self.tocar(clave);
             hecho += trozo;
         }
+        let quien = self.escritor;
         let e = self.est_mut(vol, nodo);
         let nuevo_fin = pos + hecho as u64;
         if nuevo_fin > e.tamano {
             e.tamano = nuevo_fin;
         }
         e.mtime = Some(ahora);
+        e.escritor = quien;
         self.poner_sucio(vol, nodo, ahora_ns);
         Ok(hecho)
     }
@@ -558,6 +570,7 @@ impl CachePaginas {
             // Primero el formato (si falla, la caché queda como estaba).
             if nuevo < tamano_formato {
                 fs.poner_hora(ahora);
+                fs.poner_credencial(self.escritor);
                 fs.truncar(nodo, nuevo)?;
                 self.est_mut(vol, nodo).tamano_formato = nuevo;
             }
@@ -581,7 +594,10 @@ impl CachePaginas {
         } else if nuevo > tamano {
             self.est_mut(vol, nodo).tamano = nuevo;
         }
-        self.est_mut(vol, nodo).mtime = Some(ahora);
+        let quien = self.escritor;
+        let e = self.est_mut(vol, nodo);
+        e.mtime = Some(ahora);
+        e.escritor = quien;
         self.poner_sucio(vol, nodo, ahora_ns);
         Ok(())
     }
@@ -611,8 +627,10 @@ impl CachePaginas {
         nueva[..n].copy_from_slice(&datos[..n]);
         let clave = (vol, nodo, pagina);
         self.insertar_pagina(clave, nueva, true);
+        let quien = self.escritor;
         let e = self.est_mut(vol, nodo);
         e.mtime = Some(ahora);
+        e.escritor = quien;
         self.poner_sucio(vol, nodo, ahora_ns);
         Ok(())
     }
@@ -652,7 +670,9 @@ impl CachePaginas {
         let hora = e.mtime.unwrap_or(ahora);
         let sucias: Vec<u64> = e.sucias.iter().copied().collect();
         let tamano = e.tamano;
+        let quien = e.escritor;
         fs.poner_hora(hora);
+        fs.poner_credencial(quien);
         let resultado = self.escribir_paginas(vol, fs, nodo, &sucias, tamano);
         let resultado = resultado.and_then(|()| {
             let e = self.est(vol, nodo);

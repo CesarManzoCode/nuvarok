@@ -1077,6 +1077,19 @@ pub trait SistemaArchivos {
     /// siguen. Ver «Hora» en el comentario del módulo.
     fn poner_hora(&mut self, ahora: Tiempo);
 
+    /// Da al formato quién pide las operaciones que siguen (la credencial de
+    /// la conexión que las pidió; `None` si no las pide nadie en particular).
+    /// El formato **no comprueba permisos** con ella (eso lo hace el árbol de
+    /// nombres antes de llamar); la usa solo para lo que depende de quién
+    /// opera, como el espacio que ext4 reserva al dueño de la máquina y a un
+    /// usuario o grupo señalados. El árbol de nombres la llama, igual que
+    /// `poner_hora`, antes de cada operación que modifica y antes de llevar al
+    /// formato lo que una escritura diferida dejó pendiente (con la de quien
+    /// escribió). Sin credencial, un formato que distinga trata a quien opera
+    /// como alguien común. Por omisión no hace nada: casi todos los formatos
+    /// no distinguen a quien opera.
+    fn poner_credencial(&mut self, _credencial: Option<Credencial>) {}
+
     /// Barrera: todo lo escrito antes queda en el aparato y el aparato
     /// vaciado (`AparatoBloques::vaciar`). Al volver, una caída no pierde nada
     /// de lo hecho antes. En un montaje de solo lectura no hace nada y

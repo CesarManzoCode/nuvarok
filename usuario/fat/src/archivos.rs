@@ -49,12 +49,13 @@
 //! llegan a segundos pares y de 1980 a 2107.
 //!
 //! # Renombrar sobre un destino que existe
-//! FAT no reemplaza al renombrar. Aquí se hace en dos pasos: se comprueba
-//! todo lo que puede fallar (tipos, directorio no vacío, directorio dentro de
-//! sí), se borra el destino y se renombra el origen. No es atómico
-//! (`RENOMBRAR_ATOMICO` falta): una caída entre los dos pasos deja el origen
-//! en su lugar y el destino ausente; nunca un nombre que apunte a clústeres
-//! libres ni dos nombres para lo mismo.
+//! FAT no reemplaza al renombrar; aquí sí, y de forma atómica
+//! (`RENOMBRAR_ATOMICO`): se comprueba todo lo que puede fallar (tipos,
+//! directorio no vacío, directorio dentro de sí) y se llama a
+//! `Fat::reemplazar`, que cambia la entrada del destino por los datos del
+//! origen y borra la del origen en un solo sector si caben en el mismo, y si
+//! no, en pasos marcados que el montaje con escritura termina o deshace. Una
+//! caída no deja ni dos nombres para lo mismo ni ninguno.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -200,10 +201,34 @@ pub fn reconocer<B: AparatoBloques>(aparato: &mut B) -> bool {
 /// Monta el volumen FAT del aparato. Con `opciones.solo_lectura`, o con un
 /// aparato de solo lectura, no escribe nada en él (ni FSInfo al desmontar).
 pub fn montar<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> R<Volumen<B>> {
-    let solo_lectura = opciones.solo_lectura || aparato.solo_lectura();
+    let aparato_solo_lectura = aparato.solo_lectura();
+    let solo_lectura = opciones.solo_lectura || aparato_solo_lectura;
+    let motivo = if !opciones.solo_lectura && aparato_solo_lectura {
+        Some(String::from("el aparato de bloques es de solo lectura"))
+    } else {
+        None
+    };
     let mut fat = Fat::montar(aparato)?;
     fat.poner_reloj(reloj_global);
-    let mut volumen = Volumen { fat, solo_lectura, rutas: BTreeMap::new(), nodos: BTreeMap::new(), siguiente: NODO_RAIZ + 1 };
+    let mut avisos = Vec::new();
+    if !solo_lectura {
+        let reparados = fat.abrir_escritura()?;
+        if reparados > 0 {
+            avisos.push(format!(
+                "una caída dejó {} reemplazos por renombrado a medias y se terminaron o se deshicieron al montar",
+                reparados
+            ));
+        }
+    }
+    let mut volumen = Volumen {
+        fat,
+        solo_lectura,
+        motivo,
+        avisos,
+        rutas: BTreeMap::new(),
+        nodos: BTreeMap::new(),
+        siguiente: NODO_RAIZ + 1,
+    };
     volumen.rutas.insert(NODO_RAIZ, String::new());
     volumen.nodos.insert(String::new(), NODO_RAIZ);
     Ok(volumen)
@@ -214,6 +239,10 @@ pub fn montar<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> R<Vol
 pub struct Volumen<B: AparatoBloques> {
     fat: Fat<B>,
     solo_lectura: bool,
+    /// Por qué está de solo lectura un volumen que se pidió con escritura.
+    motivo: Option<String>,
+    /// Lo que hizo al montar (reemplazos a medias terminados).
+    avisos: Vec<String>,
     /// Número de nodo → ruta absoluta sin `/` inicial (la raíz es la vacía).
     rutas: BTreeMap<Nodo, String>,
     /// Ruta absoluta → número de nodo.
@@ -237,11 +266,23 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Sincroniza y devuelve el aparato; si falla, el error y el aparato.
     pub fn desmontar(self) -> Result<B, (ErrorArchivos, B)> {
         let mut fat = self.fat;
-        let resultado = if self.solo_lectura { Ok(()) } else { fat.sincronizar() };
+        let resultado = if self.solo_lectura { Ok(()) } else { fat.cerrar() };
         match resultado {
             Ok(()) => Ok(fat.aparato),
             Err(e) => Err((ErrorArchivos::from(e), fat.aparato)),
         }
+    }
+
+    /// Por qué el volumen está de solo lectura, si se pidió con escritura y
+    /// no pudo ser.
+    pub fn motivo_solo_lectura(&self) -> Option<&str> {
+        self.motivo.as_deref()
+    }
+
+    /// Lo que hizo al montar (por ejemplo, reemplazos por renombrado que una
+    /// caída dejó a medias).
+    pub fn avisos(&self) -> &[String] {
+        &self.avisos
     }
 
     /// El volumen de rutas de debajo, solo para consultar (la geometría, el
@@ -381,7 +422,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
     }
 
     fn capacidades(&self) -> Capacidades {
-        Capacidades::PRESERVA_MAYUSCULAS | Capacidades::TIEMPO_CREACION
+        Capacidades::PRESERVA_MAYUSCULAS | Capacidades::TIEMPO_CREACION | Capacidades::RENOMBRAR_ATOMICO
     }
 
     fn info_volumen(&mut self) -> R<InfoVolumen> {
@@ -693,7 +734,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
                 return Err(ErrorArchivos::ArgumentoInvalido);
             }
         }
-        let mut por_borrar: Option<String> = None;
+        let mut por_reemplazar: Option<String> = None;
         if let Some(h_d) = self.fat.buscar(d_d, nd)? {
             let misma = d_o == d_d && h_d.ranuras.last() == h_o.ranuras.last();
             if misma {
@@ -714,20 +755,22 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
                     }
                     (false, false) => {}
                 }
-                por_borrar = Some(unir(&dir_d, &h_d.nombre));
+                por_reemplazar = Some(unir(&dir_d, &h_d.nombre));
             }
         }
-        let mut reemplazado = None;
-        if let Some(ruta) = por_borrar {
-            let nodo = self.nodo_de(&ruta);
-            self.fat.borrar(&ruta)?;
-            self.olvidar(&ruta);
-            reemplazado = Some(Desenlace { nodo, enlaces_restantes: 0 });
-        }
-        self.fat.renombrar(&ruta_o, &ruta_d)?;
-        let real = self.fat.info(&ruta_d)?.nombre;
-        self.reescribir(&ruta_o, &unir(&dir_d, &real));
-        Ok(reemplazado)
+        let Some(ruta_existente) = por_reemplazar else {
+            self.fat.renombrar(&ruta_o, &ruta_d)?;
+            let real = self.fat.info(&ruta_d)?.nombre;
+            self.reescribir(&ruta_o, &unir(&dir_d, &real));
+            return Ok(None);
+        };
+        // El destino existe: se reemplaza en una sola operación atómica
+        // (`Fat::reemplazar`) y el destino conserva sus ranuras y su nombre.
+        let nodo = self.nodo_de(&ruta_existente);
+        self.fat.reemplazar(&ruta_o, &ruta_existente)?;
+        self.olvidar(&ruta_existente);
+        self.reescribir(&ruta_o, &ruta_existente);
+        Ok(Some(Desenlace { nodo, enlaces_restantes: 0 }))
     }
 
     fn liberar(&mut self, nodo: Nodo) -> R<()> {

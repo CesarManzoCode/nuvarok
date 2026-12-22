@@ -77,6 +77,7 @@ impl Servicio {
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
+        fs.poner_credencial(Some(c.credencial));
         let nodo = fs.crear(dir.nodo, nombre, &NodoNuevo { tipo, permisos: perm, dueno, grupo, aparato: None })?;
         Ok(Ubicacion { montaje: dir.montaje, nodo })
     }
@@ -160,6 +161,7 @@ impl Servicio {
             self.sincronizar_mapeos_de(vid, u.nodo);
             let (h, ns) = (self.hora, self.ahora_ns);
             let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+            self.paginas.escritor = Some(c.credencial);
             self.paginas.truncar(vid, vol.volumen.como_sistema(), u.nodo, 0, h, ns)?;
             self.invalidar_mapeos_rango(vid, u.nodo, 0, u64::MAX);
         }
@@ -253,6 +255,7 @@ impl Servicio {
         } else {
             pos_pedida
         };
+        self.paginas.escritor = Some(c.credencial);
         let n = self.paginas.escribir(vid, fs, nodo, pos, datos, h, ns)?;
         if n > 0 {
             self.invalidar_mapeos_rango(vid, nodo, pos, n as u64);
@@ -411,6 +414,7 @@ impl Servicio {
             self.sincronizar_mapeos_de(vid, u.nodo);
             let (h, ns) = (self.hora, self.ahora_ns);
             let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+            self.paginas.escritor = Some(c.credencial);
             self.paginas.truncar(vid, vol.volumen.como_sistema(), u.nodo, t, h, ns)?;
             self.invalidar_mapeos_rango(vid, u.nodo, 0, u64::MAX);
         }
@@ -440,6 +444,7 @@ impl Servicio {
             let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
             let fs = vol.volumen.como_sistema();
             fs.poner_hora(h);
+            fs.poner_credencial(Some(c.credencial));
             fs.cambiar_atributos(u.nodo, &resto)?;
         }
         let a = self.atributos_en(u)?;
@@ -538,6 +543,7 @@ impl Servicio {
         }
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
+        fs.poner_credencial(Some(c.credencial));
         fs.crear_simbolico(dir.nodo, &nombre, &destino, dueno, grupo)?;
         Ok(Salida::vacia())
     }
@@ -591,6 +597,7 @@ impl Servicio {
         }
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
+        fs.poner_credencial(Some(c.credencial));
         fs.enlazar(dir.nodo, &nombre, origen.nodo)?;
         Ok(Salida::vacia())
     }
@@ -665,6 +672,7 @@ impl Servicio {
         let vol = self.volumenes.get_mut(&vo).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
+        fs.poner_credencial(Some(c.credencial));
         let reemplazado = fs.renombrar(dir_o.nodo, &nom_o, dir_d.nodo, &nom_d)?;
         if let Some(d) = reemplazado {
             self.tras_desenlace(vo, d.nodo, d.enlaces_restantes);
@@ -715,6 +723,7 @@ impl Servicio {
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
+        fs.poner_credencial(Some(c.credencial));
         let d = if directorio { fs.quitar_directorio(dir.nodo, &nombre)? } else { fs.desenlazar(dir.nodo, &nombre)? };
         self.tras_desenlace(vid, d.nodo, d.enlaces_restantes);
         Ok(Salida::vacia())
@@ -766,6 +775,8 @@ impl Servicio {
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
+        // Lo que está disponible depende de quién pregunta (la reserva de ext4).
+        fs.poner_credencial(Some(c.credencial));
         let mut info = fs.info_volumen()?;
         info.solo_lectura |= ro;
         let mut e = Escritor::nuevo();
