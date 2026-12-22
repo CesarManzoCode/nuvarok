@@ -43,6 +43,7 @@ use crate::error::R;
 
 pub mod hid;
 pub mod hid_reporte;
+pub mod masa;
 pub mod rndis;
 
 /// Lo que se sabe de un aparato al ofrecérselo a las clases.
@@ -181,10 +182,15 @@ pub trait Manejador {
     /// Pasó algo en el canal que el manejador pidió observar
     /// (`ContextoClase::observar`): llegó un mensaje o se cerró el otro extremo.
     fn senal(&mut self, _ctx: &mut dyn ContextoClase, _clave: u64) {}
+    /// Si este manejador es el de un aparato de almacenamiento masivo, él
+    /// mismo: el servicio le pide por aquí lecturas, escrituras y vaciados.
+    fn masa(&mut self) -> Option<&mut masa::Masa> {
+        None
+    }
 }
 
 /// Las clases que el servicio conoce, en orden de preferencia. Aquí se
 /// agrega la próxima.
 pub fn registro() -> Vec<Box<dyn Clase>> {
-    vec![Box::new(hid::ClaseHid), Box::new(rndis::ClaseRndis)]
+    vec![Box::new(hid::ClaseHid), Box::new(rndis::ClaseRndis), Box::new(masa::ClaseMasa)]
 }
