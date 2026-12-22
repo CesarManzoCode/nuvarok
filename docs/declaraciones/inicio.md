@@ -85,7 +85,8 @@ partición `NUVAROK-PRUEBAS` de la USB desde la que corre Nuvarok: 256 MiB con t
 reconoce igual que para guardar el informe, y cada pieza recibe un aparato de
 bloques acotado a su zona (`Uso`), que rechaza todo pedido fuera de ella:
 respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, capas
-232–256. La partición no trae contenido conocido: cada prueba prepara su zona.
+232–256 (la de capas la usa después el montaje `ALMACEN`). La partición no trae
+contenido conocido: cada prueba prepara su zona.
 
 **Orden de las últimas secciones.** El video va casi al final porque cambia lo
 que se ve. Antes de los discos de prueba, de las máquinas virtuales, de la
@@ -335,6 +336,13 @@ por el código de salida del hijo.
   roto. Es también donde viven las comprobaciones que antes corría la
   herramienta (la herramienta ya no corre ninguna). Nunca toca un disco ni un
   aparato de almacenamiento.
+- `formatear_ext4` y `gpt` (`pruebas/almacen.rs`, después de `ntfs`, agregado
+  el 2026-12-22): `ext4::formatear` y `disco::gpt::TablaGpt` sobre discos en
+  memoria dispersos. Ver [ext4](ext4.md) y [disco](disco.md). No toca ningún
+  disco. El mismo archivo tiene la sección del montaje `DISCO`, que va
+  después de `capas`: lanza su propio `archivos.elf`, formatea la zona de capas
+  de la USB de pruebas, la monta, escribe, desmonta, vuelve a montar y relee
+  ([archivos](archivos.md)). Solo escribe en esa zona.
 - `servicio_usuarios` (después de `servicio_archivos`, agregado el 2026-12-20):
   el servicio [usuarios](usuarios.md). Primero comprueba BLAKE2b y Argon2id con
   los vectores de los RFC. Lanza su propio `archivos.elf` (raíz en memoria) y
