@@ -300,6 +300,17 @@ Cada una con su declaración y su sección en `inicio`.
 - [x] `maquinas`: plataforma y monitor (I-046), y PCI con aparatos virtio (`virtio`, I-047). Sin BIOS ni UEFI virtual.
 - [x] El paquete de arranque admite 56 archivos y `construir.sh` lo comprueba (`arranque`, E-191)
 
+### Piezas agregadas el 2026-12-22 (puntos 17 a 20; escritas, sin probar en la máquina real)
+Al terminar las pruebas y guardar su informe, `inicio` lanza `sistema`, que lleva la sesión.
+- [~] `entorno`: contratos y clientes que comparten estas piezas
+- [~] `nucleo-ancla`: protecciones de la base que se levantan por proceso, registros MSR y secuencias de la consola (E-218)
+- [~] `ancla`: super sudo, protecciones y la única escritura en discos
+- [~] `configuracion`: archivo de texto, esquema, guía para la IA y avisos de cambio
+- [~] `sistema`: montaje de la instalación, sesiones, consola de texto y aplicación de la configuración
+- [~] `teclado`, `interprete` e `instalador`
+- [~] `ext4::formatear`, `disco::gpt::TablaGpt` y montaje de `archivos` desde un almacén USB
+- [~] `dibujo`, `escritorio` y `aplicaciones`
+
 ## Lo que falta de Nuvarok completo
 
 Lista dada a César el 2026-12-20, sacada de sus decisiones, de
@@ -334,10 +345,10 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 - [x] 16. Virtualización de aparatos para máquinas virtuales. Probado en la máquina real el 2026-12-22.
 
 **Lo propio de Nuvarok (sin nada que dependa de Linux, [D-054](docs/decisiones/D-054.md))**
-- [ ] 17. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)).
-- [ ] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)).
-- [ ] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)).
-- [ ] 20. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)).
+- [~] 17. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)). Servicio `ancla`, protecciones de la base en el núcleo (`nucleo-ancla`) y orden `super-sudo`. Escrito el 2026-12-22, sin probar en la máquina real.
+- [~] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)). Servicio `configuracion`: `/sistema/configuracion.txt` y su guía. Escrito el 2026-12-22, sin probar en la máquina real.
+- [~] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)). `instalador`, `interprete`, `teclado`, formateo ext4 y FAT32 y tabla GPT. Pone en el disco elegido su propio arranque, junto a lo que ya tenga; `actualizar` pone otra versión. Escrito el 2026-12-22, sin probar en la máquina real.
+- [~] 20. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)). `escritorio`, `dibujo` y `aplicaciones` (terminal, archivos, editor y monitor). Escrito el 2026-12-22, sin probar en la máquina real.
 
 **Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
 - [ ] 21. Llamadas al sistema de Linux atendidas por la personalidad.
