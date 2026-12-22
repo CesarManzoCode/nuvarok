@@ -54,6 +54,7 @@ name = "btrfs"
 version = "0.1.0"
 dependencies = [
  "comun",
+ "cripto",
 ]
 
 [[package]]
@@ -95,6 +96,7 @@ version = "0.1.0"
 name = "cripto"
 version = "0.1.0"
 dependencies = [
+ "biblioteca",
  "comun",
 ]
 
@@ -277,6 +279,7 @@ dependencies = [
  "archivos",
  "biblioteca",
  "comun",
+ "cripto",
 ]
 
 [[package]]
