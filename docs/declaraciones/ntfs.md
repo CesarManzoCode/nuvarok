@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ntfs
 depende_de: [comun]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-031, D-035, D-038, D-045]
-errores: [E-070, E-071, E-072, E-077]
+errores: [E-070, E-071, E-072, E-077, E-115, E-116]
 zonas_protegidas:
   - ruta: usuario/ntfs/src/volumen.rs#Geometria::leer
     huella: ""
@@ -137,7 +137,10 @@ solo lectura o se pidió solo lectura no hay motivo que decir.
   `leer`, `escribir`, `cambiar_atributos` (tiempos y tamaño; permisos, dueño y
   grupo solo si ya valen lo pedido, si no `NoSoportado`).
 - Nombres nuevos: si el volumen usa nombres cortos (`cortos.rs`; se decide al
-  montar: hay algún nombre DOS en la raíz o la raíz no tiene archivos; se
+  montar: hay algún nombre DOS en la raíz o la raíz no tiene archivos; si la
+  raíz no se puede leer no se generan y el montaje sigue: el daño lo dice
+  quien toque la raíz y el montaje con escritura la lee antes de aceptar
+  escribir, [E-116](../errores/E-116.md); se
   cambia con `fijar_nombres_cortos`), un 8.3 en mayúsculas lleva un solo
   nombre Win32+DOS; un 8.3 con minúsculas, el largo (Win32) y el mismo en
   mayúsculas (DOS); cualquier otro nombre válido en Windows, el largo (Win32)
@@ -220,6 +223,8 @@ registros reservados 12 a 15. Usa el mismo código de asignación, registros e
   nuevo. No reproduce la reparación de sector defectuoso, las operaciones 0x23
   y 0x24 ni tablas de reinicio repartidas en varios registros (en esos casos el
   volumen queda de solo lectura).
+- La cola `~n` cuenta dentro de los 8 caracteres: con una cifra quedan 6 de la
+  base (`PARECI~9`) y con dos, 5 (`PAREC~30`) ([E-115](../errores/E-115.md)).
 - Los nombres cortos siguen un esquema simple (`~1`, `~2`, … sin pasar a un
   código distinto después de cuatro colisiones como Windows); no mantiene
   `$UsnJrnl` ni `$Quota`, ni `$ObjId` de archivos que tengan (los lee y los
@@ -295,6 +300,9 @@ registros reservados 12 a 15. Usa el mismo código de asignación, registros e
   correr pruebas); solo las comprobará la sección de `inicio` en su máquina.
   La reproducción del diario además nunca se ha visto con un diario hecho por
   Windows (ver «Sin verificar» en [I-035](../investigacion/externa/I-035.md)).
+- **El montaje no depende de la salud de la raíz para decidir nada propio**
+  (nombres cortos): lo que un montaje de solo lectura no pidió todavía no hace
+  fallar el montaje ([E-116](../errores/E-116.md)).
 - **Pareja de nombres:** el largo y su corto se guardan seguidos (el largo
   primero); al quitar o renombrar un nombre, la pareja se busca con el
   siguiente si el nombre es el largo y con el anterior si es el corto. Un

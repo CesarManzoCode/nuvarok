@@ -155,27 +155,55 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio) {
     informe.probar_con("Montajes enlazados (bind), solo lectura y apilados", |d| enlazados_y_apilados(c, d));
     informe.probar_con("Desmontar ocupado (error claro) y desmontar diferido", |d| desmontar_ocupado(c, d));
     informe.probar_con("FAT12, FAT16 y FAT32 del paquete de arranque en discos en memoria", |d| fat_imagenes(c, inicio, d));
-    informe.probar_con("Formatos sin dueños ni permisos: los toman de las opciones del montaje", |d| fat_propiedad(c, inicio, d));
-    informe.probar_con("Cambios en FAT: crear, escribir, renombrar y persistir tras desmontar", |d| fat_cambios(c, inicio, d));
+    probar_limpio(informe, c, "Formatos sin dueños ni permisos: los toman de las opciones del montaje", |d| fat_propiedad(c, inicio, d));
+    probar_limpio(informe, c, "Cambios en FAT: crear, escribir, renombrar y persistir tras desmontar", |d| fat_cambios(c, inicio, d));
     informe.probar_con("Permisos de varias credenciales: lo que debe negarse se niega", |d| permisos(c, d));
     informe.probar_con("Conexiones: quién puede crear una con otra credencial", |d| conexiones(c, d));
     informe.probar_con("Revocar conexiones: quién puede, descendientes, abiertos y mapeos cerrados", |d| revocar(c, d));
     informe.probar_con("Espacios de nombres independientes (nuevo y copia)", |d| espacios(c, d));
-    informe.probar_con("Caché de páginas y de bloques: la lectura repetida no va al aparato", |d| cache(c, inicio, d));
-    informe.probar_con("Lectura anticipada y límite de la caché de páginas", |d| anticipada_y_limite(c, inicio, d));
-    informe.probar_con("Escritura diferida: llega al aparato pasado el plazo, con vaciar y al desmontar", |d| diferida(c, inicio, d));
+    probar_limpio(informe, c, "Caché de páginas y de bloques: la lectura repetida no va al aparato", |d| cache(c, inicio, d));
+    probar_limpio(informe, c, "Lectura anticipada y límite de la caché de páginas", |d| anticipada_y_limite(c, inicio, d));
+    probar_limpio(informe, c, "Escritura diferida: llega al aparato pasado el plazo, con vaciar y al desmontar", |d| diferida(c, inicio, d));
     informe.probar_con("Datos grandes por memoria compartida", |d| memoria_compartida(c, d));
     informe.probar_con("Mapear un archivo en memoria con las páginas de la caché", |d| mapear(c, d));
-    informe.probar_con("ext4 por el servicio: montar EXT4.IMG, recorrer, escribir, desmontar y volver a montar", |d| formato_ext4(c, inicio, d));
-    informe.probar_con("ext4 por el servicio: la reserva de bloques según la credencial de quien escribe", |d| reserva_ext4(c, inicio, d));
-    informe.probar_con("Btrfs por el servicio: montar una imagen de BTRFS.IMG, recorrer, escribir y volver a montar", |d| formato_btrfs(c, inicio, d));
-    informe.probar_con("NTFS por el servicio: montar NTFS.IMG, recorrer, escribir y volver a montar", |d| formato_ntfs(c, inicio, d));
-    informe.probar_con("El mismo volumen montado dos veces se rechaza (salvo enlazado)", |d| doble_montaje(c, inicio, d));
-    informe.probar_con("Motivos completos: solo lectura por el formato y rechazos de montaje", |d| motivos_de_montaje(c, inicio, d));
-    informe.probar_con("FAT: renombrar sobre un destino existente (atómico)", |d| fat_reemplazo(c, inicio, d));
+    probar_limpio(informe, c, "ext4 por el servicio: montar EXT4.IMG, recorrer, escribir, desmontar y volver a montar", |d| formato_ext4(c, inicio, d));
+    probar_limpio(informe, c, "ext4 por el servicio: la reserva de bloques según la credencial de quien escribe", |d| reserva_ext4(c, inicio, d));
+    probar_limpio(informe, c, "Btrfs por el servicio: montar una imagen de BTRFS.IMG, recorrer, escribir y volver a montar", |d| formato_btrfs(c, inicio, d));
+    probar_limpio(informe, c, "NTFS por el servicio: montar NTFS.IMG, recorrer, escribir y volver a montar", |d| formato_ntfs(c, inicio, d));
+    probar_limpio(informe, c, "El mismo volumen montado dos veces se rechaza (salvo enlazado)", |d| doble_montaje(c, inicio, d));
+    probar_limpio(informe, c, "Motivos completos: solo lectura por el formato y rechazos de montaje", |d| motivos_de_montaje(c, inicio, d));
+    probar_limpio(informe, c, "FAT: renombrar sobre un destino existente (atómico)", |d| fat_reemplazo(c, inicio, d));
     informe.probar_con("Estadísticas y montajes al final", |d| final_(c, d));
     // El servicio se termina al acabar la sección: ninguna otra pieza lo usa.
     let _ = s.lanzado.proceso.terminar(0);
+}
+
+/// Como `probar_con`, para una prueba que monta volúmenes y los desmonta al
+/// terminar: si falla a medias, los montajes que dejó se quitan, porque un
+/// volumen que quedó montado hace que las pruebas siguientes que montan una
+/// imagen con el mismo identificador se rechacen con «ocupado» y el fallo
+/// original se vea como una cadena de fallos ajenos.
+fn probar_limpio(informe: &mut Informe, c: &Cliente, nombre: &str, prueba: impl FnOnce(&mut Vec<String>) -> R) {
+    let antes: Vec<u32> = c.montajes().map(|m| m.iter().map(|x| x.id).collect()).unwrap_or_default();
+    informe.probar_con(nombre, |d| {
+        let resultado = prueba(&mut *d);
+        if resultado.is_err() {
+            if let Ok(ahora) = c.montajes() {
+                let mut nuevos: Vec<u32> = ahora.iter().map(|m| m.id).filter(|i| !antes.contains(i)).collect();
+                nuevos.sort_unstable();
+                nuevos.reverse();
+                for id in &nuevos {
+                    if c.desmontar_id(*id, false).is_err() {
+                        let _ = c.desmontar_id(*id, true);
+                    }
+                }
+                if !nuevos.is_empty() {
+                    d.push(format!("tras el fallo se desmontaron los montajes que la prueba dejó: {:?}", nuevos));
+                }
+            }
+        }
+        resultado
+    });
 }
 
 fn lanzar_servicio(ctx: &Ctx, inicio: &Inicio, salida: &mut Option<Servicio>) -> R {
@@ -774,8 +802,8 @@ fn espacios(c: &Cliente, detalle: &mut Vec<String>) -> R {
     // Un espacio nuevo: solo su raíz vacía.
     let nuevo = ok(c.crear_conexion(&cred, Cliente::ESPACIO_NUEVO), "espacio nuevo")?;
     niega(nuevo.abrir_lectura("/visible"), ErrorArchivos::NoExiste, "el espacio nuevo no ve lo del principal")?;
-    ok(nuevo.escribir_archivo("/propio", b"del nuevo", 0o644), "crear en el nuevo")?;
-    niega(c.abrir_lectura("/propio"), ErrorArchivos::NoExiste, "el principal no ve lo del nuevo")?;
+    ok(nuevo.escribir_archivo("/del-nuevo", b"del nuevo", 0o644), "crear en el nuevo")?;
+    niega(c.abrir_lectura("/del-nuevo"), ErrorArchivos::NoExiste, "el principal no ve lo del nuevo")?;
     let m = ok(nuevo.montajes(), "montajes del nuevo")?;
     exigir(m.len() == 1, || format!("el espacio nuevo tiene {} montajes", m.len()))?;
     // Una copia: ve los montajes, y lo que monte después es suyo.

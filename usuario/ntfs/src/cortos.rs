@@ -84,7 +84,22 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// Decide al montar si el volumen usa nombres cortos.
+    ///
+    /// Es una decisión, no una comprobación: si la raíz no se puede leer, el
+    /// volumen se monta igual (de solo lectura se puede ver lo demás) y no
+    /// genera nombres cortos; el daño de la raíz lo dice quien la toque, y el
+    /// montaje con escritura la lee antes de aceptar escribir.
     pub(crate) fn detectar_nombres_cortos(&mut self) -> R<()> {
+        self.nombres_cortos = false;
+        match self.mirar_nombres_cortos() {
+            Ok(si) => self.nombres_cortos = si,
+            Err(ErrorArchivos::Corrupto { .. }) | Err(ErrorArchivos::NodoInvalido) => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    fn mirar_nombres_cortos(&mut self) -> R<bool> {
         let raiz = self.cargar(REG_RAIZ)?;
         let ctx = self.ctx_indice(&raiz, &NOMBRE_I30)?;
         let mut rec = self.iniciar_recorrido(&raiz, &ctx, None)?;
@@ -111,8 +126,7 @@ impl<B: AparatoBloques> Volumen<B> {
                 de_usuario = true;
             }
         }
-        self.nombres_cortos = hay_dos || !de_usuario;
-        Ok(())
+        Ok(hay_dos || !de_usuario)
     }
 
     /// El nombre corto que acompaña a `largo` (que no es ya un 8.3 en

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-081, E-076, E-077]
+errores: [E-081, E-076, E-077, E-118]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -157,6 +157,10 @@ punto y origen).
   que no son el principal desaparecen, con sus montajes, al cerrarse su última
   conexión. La respuesta de `CREAR_CONEXION` trae en `a` la **clave** de la
   conexión nueva (el cliente la guarda: `Cliente::clave()`).
+- Rechazar un segundo montaje del mismo volumen obliga a quien monta y desmonta
+  (las pruebas, por ejemplo) a no dejar montado nada al fallar: una imagen que
+  quedó montada hace que otra con el mismo identificador salga «ocupado»
+  ([E-118](../errores/E-118.md)).
 - `REVOCAR` ([E-081](../errores/E-081.md)) retira una conexión que se creó con
   `CREAR_CONEXION`: la pide quien la creó o un ascendiente suyo (quien creó a
   quien la creó, y así hasta la primera), con la clave que dio `CREAR_CONEXION`;
