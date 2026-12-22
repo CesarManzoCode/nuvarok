@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, video, video-edid, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, video, video-edid, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
@@ -512,14 +512,13 @@ por el código de salida del hijo.
   `PuertosEs` con el puerto 0x80.
 - `sonido`: después de `aparatos`, pide su canal a `manejadores` (programa
   propio `sonido.elf`, con una conexión nueva con el administrador,
-  `papel::CANAL` `aparatos`, y su canal `sonido`; o dentro del anfitrión), pide su informe y lo muestra completo
-  (controladores, códecs, widgets y pines con su conexión), lista las salidas,
-  prueba volumen y silencio y reproduce un tono de 440 Hz de un segundo en cada
-  salida conectada (y en cada HDMI/DP, que si no puede sonar sin el manejador
-  de video, D-050, se muestra como «no soportado» con la explicación) y
-  comprueba que el servicio está suscrito a los eventos de energía
-  (`ENERGIA`, `suscrito` = 1 y ningún fallo al reanudar; solo lee su informe).
-  Detalle en la declaración [sonido](sonido.md).
+  `papel::CANAL` `aparatos`, y su canal `sonido`; o dentro del anfitrión);
+  va después de la sección de video, que enciende el audio de la HDMI. Pide
+  `REVISAR`, muestra su informe completo, lista salidas y entradas, comprueba
+  que está suscrito a los eventos de energía, prueba volumen y silencio, da un
+  tono de un segundo en cada salida conectada y en cada HDMI/DP, hace sonar dos
+  flujos a la vez mezclados y captura 0,3 s de una entrada midiendo sus niveles
+  sin guardar nada. Detalle en la declaración [sonido](sonido.md).
 - `video`: casi al final (ver «Orden de las últimas secciones»). Pide su canal
   a `manejadores`, que además de los aparatos le entrega lo suyo: los recursos
   `pantalla` y `memoria-fisica` y el microcódigo `gpu-*.bin` del paquete de
@@ -602,6 +601,13 @@ el servicio), no escribe la configuración de ningún
   `comun::volcado`, y el resumen del volcado del arranque anterior si llegó
   con `VOLCADO_PREVIO` (causa, CPU, registros, hilos y las últimas líneas
   del registro). La sección `arranque` también lo menciona en el mensaje inicial.
+- `video`, parte de pantalla (la corre el servicio de video a pedido): cuentas
+  de plazos contra lo leído de la gráfica en marcha, conectores y EDID, cuadros y
+  aviso de blanqueo; después cambia la superficie, pone un segundo plano, un
+  cursor y una curva de color y pasa por hasta tres modos, y comprueba cada cosa
+  con la suma de la imagen que sale. La imagen se apaga unos segundos en cada
+  cambio de modo y al final vuelve la del firmware. Detalle en la declaración
+  [video-pantalla](video-pantalla.md).
 - Después del resumen, solo con la opción de arranque
   `probar_fallo=canario` o `probar_fallo=pila_sombra`, espera 10 s y pide al
   núcleo que se detenga a propósito (`fallo_a_proposito`), para ver la
@@ -625,6 +631,12 @@ configura `apagar`, `reiniciar` ni `suspender`, ni le pone `ESTADO_SUSPENSION`
 en 4. Al servicio `hibernar` nunca le pide `HIBERNAR` si hay partición de
 hibernación, y nunca crea particiones ni toca una tabla de particiones. La interfaz de energía no trae temperatura, así que no se
 mide.
+
+**Volúmenes lógicos** (`volumenes.rs`, pieza [volumenes](volumenes.md)): en
+discos en memoria, cada operación con su contenido comprobado, cortes en cada
+escritura, físico faltante y metadatos dañados; en la zona `Volumenes` de la
+partición de pruebas de la USB borra el principio de sus dos partes y arma un
+grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
 
 ## Se toca libremente
 

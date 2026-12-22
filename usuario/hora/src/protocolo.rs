@@ -89,6 +89,8 @@ pub struct Politica {
     /// Desfase a partir del que se salta aunque sea hacia atrás.
     pub enorme_s: u32,
     pub max_ajuste_ppb: u32,
+    /// Guardar la hora en el RTC mientras esté sincronizada y al terminar.
+    pub guardar_rtc: bool,
     /// Intervalo de consulta: 2^n segundos, entre estos dos exponentes.
     pub sondeo_minimo: u32,
     pub sondeo_maximo: u32,
@@ -104,6 +106,7 @@ impl Default for Politica {
             salto_ms: 128,
             enorme_s: 1000,
             max_ajuste_ppb: 500_000,
+            guardar_rtc: true,
             sondeo_minimo: 6,
             sondeo_maximo: 10,
         }
@@ -133,6 +136,7 @@ impl Politica {
             self.max_ajuste_ppb,
             self.sondeo_minimo,
             self.sondeo_maximo,
+            u32::from(self.guardar_rtc),
         ] {
             s.u32(v);
         }
@@ -149,6 +153,7 @@ impl Politica {
             max_ajuste_ppb: l.u32()?,
             sondeo_minimo: l.u32()?,
             sondeo_maximo: l.u32()?,
+            guardar_rtc: l.u32()? != 0,
         })
     }
 }
@@ -161,7 +166,8 @@ pub struct Estado {
     pub puede_corregir: bool,
     pub escucha_energia: bool,
     pub escucha_red: bool,
-    /// El núcleo permite guardar la hora en el RTC desde un programa (hoy no).
+    /// La hora se está guardando en el RTC: la política lo pide, hay reloj
+    /// sincronizado que se disciplina y el último intento no falló.
     pub guarda_rtc: bool,
     /// Estrato propio (el del elegido más uno); 0 sin sincronizar.
     pub estrato: u32,

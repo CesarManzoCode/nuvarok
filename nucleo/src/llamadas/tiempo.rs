@@ -39,6 +39,14 @@ pub fn reloj_pared_ajustar(marco: &mut MarcoInterrupcion) -> Resultado {
     Ok(Salida::NADA)
 }
 
+/// `RelojParedGuardar(recurso) -> 0`.
+pub fn reloj_pared_guardar(marco: &mut MarcoInterrupcion) -> Resultado {
+    let manija = marco.rdi;
+    recurso::exigir(a_u32(manija).map_err(|_| Error::ManijaInvalida)?, TipoRecurso::Reloj)?;
+    reloj::sincronizar_rtc()?;
+    Ok(Salida::uno(0))
+}
+
 /// `Dormir(plazo) -> 0`. Interrumpible por avisos.
 pub fn dormir(marco: &mut MarcoInterrupcion) -> Resultado {
     let [plazo, ..] = argumentos(marco);

@@ -2,9 +2,15 @@
 //!
 //! El servicio (`main.rs`) maneja los controladores Intel HD Audio de la
 //! máquina desde modo usuario: los pide al administrador de aparatos, arma
-//! sus rutas de salida y de entrada, reproduce PCM por DMA con la IOMMU y
-//! lleva al día la detección de conexión de cada pin. Esta parte la comparten
-//! el servicio y sus clientes.
+//! sus rutas de salida y de entrada, mezcla y reproduce PCM por DMA con la
+//! IOMMU, captura de las entradas y lleva al día la detección de conexión de
+//! cada pin. Esta parte la comparten el servicio y sus clientes.
+//!
+//! Varios flujos pueden sonar a la vez en una misma salida: el servicio
+//! convierte cada uno (bits, canales, frecuencia) al formato del aparato, le
+//! aplica su volumen y los suma. Un flujo abierto en `PREDETERMINADA` sigue a
+//! la salida preferida: al conectar audífonos pasa a ellos y al quitarlos
+//! vuelve.
 //!
 //! # Protocolo
 //! Por un canal con el servicio, con `CanalLlamar`. Cada petición empieza con
@@ -15,7 +21,7 @@
 //! | Operación | Petición | Respuesta |
 //! |---|---|---|
 //! | `LISTAR` | — | `cantidad` × `Salida` después del texto |
-//! | `ABRIR` | `id` = salida, `frecuencia`, `bits`, `canales` | `valor` = flujo, `a` = bytes del búfer, `b` = bytes por fragmento |
+//! | `ABRIR` | `id` = salida o `PREDETERMINADA`, `frecuencia`, `bits`, `canales` | `valor` = flujo, `a` = bytes del búfer, `b` = bytes por escritura que conviene |
 //! | `ESCRIBIR` | `id` = flujo, y las muestras tras la cabecera | `valor` = bytes aceptados, `total` = bytes libres |
 //! | `VOLUMEN` | `id` = salida, `valor` = 0..=100 | `valor` = volumen aplicado |
 //! | `SILENCIO` | `id` = salida, `valor` = 0 o 1 | — |
@@ -26,9 +32,16 @@
 //! | `SUSCRIBIR` | una manija de canal (copia) | —; un `EventoSalida` por mensaje |
 //! | `CONECTAR` | una manija de canal (copia) | —; ese canal queda como otra conexión |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera |
+//! | `REVISAR` | — | `cantidad` = cambios vistos; vuelve a preguntar a cada pin |
+//! | `ENTRADAS` | — | `cantidad` × `Entrada` después del texto |
+//! | `ABRIR_CAPTURA` | `id` = entrada, `frecuencia`, `bits`, `canales` | `valor` = flujo, `a` = bytes del búfer |
+//! | `LEER` | `id` = flujo, `valor` = bytes como máximo | `valor` = bytes (tras el texto), `a` = bytes entregados en total, `b` = capturados, `c` = perdidos |
+//! | `VOLUMEN_FLUJO` | `id` = flujo, `valor` = 0..=100 | `valor` = volumen aplicado |
+//! | `VOLUMEN_ENTRADA` | `id` = entrada, `valor` = 0..=100 | `valor` = volumen aplicado; texto con los dB |
 //!
 //! El flujo queda ligado a la conexión que lo abrió: al cerrarse la conexión,
-//! el servicio cierra sus flujos.
+//! el servicio cierra sus flujos. `CERRAR` sirve para flujos de salida y de
+//! captura (comparten la numeración).
 
 #![no_std]
 
@@ -38,14 +51,18 @@ extern crate alloc;
 // usaba `main.rs`, que es otro crate).
 extern crate self as sonido;
 
+mod amd;
+mod captura;
 mod codec;
 mod controlador;
+mod conversion;
 mod fallo;
 mod flujo;
 mod hdmi;
 mod informe;
 mod manejador;
 mod memoria_dma;
+mod mezcla;
 mod peticiones;
 mod registros;
 mod reposo;
@@ -87,6 +104,32 @@ pub mod operacion {
     /// Si el servicio oye los eventos de energía y lo que ha hecho con ellos
     /// (`biblioteca::energia::InformeEnergia`, 40 bytes tras la cabecera).
     pub const ENERGIA: u32 = 12;
+    pub const REVISAR: u32 = 13;
+    pub const ENTRADAS: u32 = 14;
+    pub const ABRIR_CAPTURA: u32 = 15;
+    pub const LEER: u32 = 16;
+    pub const VOLUMEN_FLUJO: u32 = 17;
+    pub const VOLUMEN_ENTRADA: u32 = 18;
+}
+
+/// `Peticion::id` de `ABRIR` para seguir a la salida preferida.
+pub const PREDETERMINADA: u32 = u32::MAX;
+
+/// `Entrada::tipo`.
+pub mod tipo_entrada {
+    pub const MICROFONO: u8 = 1;
+    pub const LINEA: u8 = 2;
+    pub const DIGITAL: u8 = 3;
+    pub const OTRA: u8 = 4;
+
+    pub fn nombre(tipo: u8) -> &'static str {
+        match tipo {
+            MICROFONO => "micrófono",
+            LINEA => "entrada de línea",
+            DIGITAL => "entrada digital",
+            _ => "otra",
+        }
+    }
 }
 
 /// `Salida::tipo`.
@@ -155,6 +198,8 @@ pub const LARGO_AVISO: usize = 96;
 pub const MAX_TEXTO_RESPUESTA: usize = 12 * 1024;
 /// Bytes de muestras por petición `ESCRIBIR`.
 pub const MAX_BYTES_ESCRITURA: usize = 16 * 1024;
+/// Bytes de muestras por respuesta de `LEER`.
+pub const MAX_BYTES_LECTURA: usize = 12 * 1024;
 
 /// Cabecera de una petición.
 #[repr(C)]
@@ -212,7 +257,8 @@ pub struct Salida {
     pub volumen: u8,
     pub silencio: u8,
     pub en_uso: u8,
-    pub _relleno: u8,
+    /// 1 si es la salida a la que van los flujos de `PREDETERMINADA`.
+    pub predeterminada: u8,
     pub nombre: [u8; LARGO_NOMBRE],
     pub aviso: [u8; LARGO_AVISO],
 }
@@ -233,7 +279,7 @@ impl Default for Salida {
             volumen: 0,
             silencio: 0,
             en_uso: 0,
-            _relleno: 0,
+            predeterminada: 0,
             nombre: [0; LARGO_NOMBRE],
             aviso: [0; LARGO_AVISO],
         }
@@ -263,20 +309,78 @@ impl Salida {
     }
 }
 
-/// Un aviso a los suscriptores: cambió la conexión de una salida.
+/// Una entrada de audio de la máquina: un pin de entrada con su ruta hasta
+/// un conversor de entrada.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Entrada {
+    pub id: u32,
+    pub controlador: u8,
+    pub codec: u8,
+    pub nid: u16,
+    /// `tipo_entrada::*`.
+    pub tipo: u8,
+    /// `conexion::*`.
+    pub conexion: u8,
+    pub utilizable: u8,
+    pub canales_max: u8,
+    pub frecuencias: u32,
+    pub profundidades: u32,
+    /// 0..=100 del amplificador de captura de la ruta.
+    pub volumen: u8,
+    pub en_uso: u8,
+    pub _relleno: u16,
+    pub nombre: [u8; LARGO_NOMBRE],
+}
+
+impl Default for Entrada {
+    fn default() -> Entrada {
+        Entrada {
+            id: 0,
+            controlador: 0,
+            codec: 0,
+            nid: 0,
+            tipo: 0,
+            conexion: 0,
+            utilizable: 0,
+            canales_max: 0,
+            frecuencias: 0,
+            profundidades: 0,
+            volumen: 0,
+            en_uso: 0,
+            _relleno: 0,
+            nombre: [0; LARGO_NOMBRE],
+        }
+    }
+}
+
+impl Entrada {
+    pub fn nombre(&self) -> &str {
+        texto(&self.nombre)
+    }
+
+    /// Hay algo conectado, o es una entrada fija.
+    pub fn conectada(&self) -> bool {
+        self.conexion == conexion::CONECTADA || self.conexion == conexion::FIJA
+    }
+}
+
+/// Un aviso a los suscriptores: cambió la conexión de una salida o cuál es la
+/// predeterminada.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EventoSalida {
     pub salida: u32,
     pub conexion_anterior: u8,
     pub conexion: u8,
-    pub _relleno: u16,
+    /// 1 si desde ahora es la predeterminada.
+    pub predeterminada: u16,
     pub nombre: [u8; LARGO_NOMBRE],
 }
 
 impl Default for EventoSalida {
     fn default() -> EventoSalida {
-        EventoSalida { salida: 0, conexion_anterior: 0, conexion: 0, _relleno: 0, nombre: [0; LARGO_NOMBRE] }
+        EventoSalida { salida: 0, conexion_anterior: 0, conexion: 0, predeterminada: 0, nombre: [0; LARGO_NOMBRE] }
     }
 }
 
@@ -291,13 +395,16 @@ const _: () = {
     assert!(size_of::<Respuesta>() == 48);
     assert!(size_of::<Salida>() == 24 + LARGO_NOMBRE + LARGO_AVISO);
     assert!(size_of::<EventoSalida>() == 8 + LARGO_NOMBRE);
+    assert!(size_of::<Entrada>() == 24 + LARGO_NOMBRE);
 };
 
-// SEGURIDAD: las cuatro son `repr(C)`, solo tienen enteros y arreglos de enteros y no tienen relleno implícito.
+// SEGURIDAD: todas son `repr(C)`, solo tienen enteros y arreglos de enteros y no tienen relleno implícito.
 unsafe impl Plano for Peticion {}
 unsafe impl Plano for Respuesta {}
 unsafe impl Plano for Salida {}
 unsafe impl Plano for EventoSalida {}
+// SEGURIDAD: igual que las de arriba.
+unsafe impl Plano for Entrada {}
 
 /// Un error del servicio: el error del núcleo o del aparato y la causa completa.
 #[derive(Debug)]
@@ -485,6 +592,43 @@ impl Cliente {
         Ok(())
     }
 
+    /// Vuelve a preguntar a cada pin si hay algo conectado; devuelve cuántos
+    /// cambios vio.
+    pub fn revisar(&self) -> Result<u32, ErrorSonido> {
+        let c = self.llamar(&Peticion { operacion: operacion::REVISAR, ..Peticion::default() }, &[], None)?;
+        Ok(c.respuesta.cantidad)
+    }
+
+    /// Las entradas de audio de la máquina.
+    pub fn entradas(&self) -> Result<Vec<Entrada>, ErrorSonido> {
+        let c = self.llamar(&Peticion { operacion: operacion::ENTRADAS, ..Peticion::default() }, &[], None)?;
+        let mut lista = Vec::new();
+        for k in 0..c.respuesta.cantidad as usize {
+            lista.push(leer::<Entrada>(&c.resto[(k * size_of::<Entrada>()).min(c.resto.len())..])?);
+        }
+        Ok(lista)
+    }
+
+    /// Fija el volumen (0..=100) de captura de una entrada.
+    pub fn volumen_entrada(&self, entrada: u32, volumen: u32) -> Result<u32, ErrorSonido> {
+        let peticion = Peticion { operacion: operacion::VOLUMEN_ENTRADA, id: entrada, valor: volumen, ..Peticion::default() };
+        Ok(self.llamar(&peticion, &[], None)?.respuesta.valor)
+    }
+
+    /// Abre un flujo de captura de una entrada con el formato dado.
+    pub fn abrir_captura(&self, entrada: u32, formato: FormatoPcm) -> Result<Captura<'_>, ErrorSonido> {
+        let peticion = Peticion {
+            operacion: operacion::ABRIR_CAPTURA,
+            id: entrada,
+            frecuencia: formato.frecuencia,
+            bits: formato.bits,
+            canales: formato.canales,
+            ..Peticion::default()
+        };
+        let c = self.llamar(&peticion, &[], None)?;
+        Ok(Captura { cliente: self, id: c.respuesta.valor, formato, bytes_bufer: c.respuesta.a, cerrado: false })
+    }
+
     /// Abre un flujo de salida con el formato dado.
     pub fn abrir(&self, salida: u32, formato: FormatoPcm) -> Result<Flujo<'_>, ErrorSonido> {
         let peticion = Peticion {
@@ -568,9 +712,21 @@ impl Flujo<'_> {
         Ok(())
     }
 
+    /// Fija el volumen propio del flujo (0..=100; 100 no atenúa).
+    pub fn volumen(&self, volumen: u32) -> Result<u32, ErrorSonido> {
+        let peticion = Peticion { operacion: operacion::VOLUMEN_FLUJO, id: self.id, valor: volumen, ..Peticion::default() };
+        Ok(self.cliente.llamar(&peticion, &[], None)?.respuesta.valor)
+    }
+
     /// Dónde va el flujo.
     pub fn posicion(&self) -> Result<PosicionFlujo, ErrorSonido> {
         let peticion = Peticion { operacion: operacion::POSICION, id: self.id, ..Peticion::default() };
+        Ok(posicion_de(&self.cliente.llamar(&peticion, &[], None)?.respuesta))
+    }
+
+    /// Pide que el flujo suene hasta el final de lo aceptado, sin esperar.
+    pub fn pedir_vaciado(&self) -> Result<PosicionFlujo, ErrorSonido> {
+        let peticion = Peticion { operacion: operacion::VACIAR, id: self.id, ..Peticion::default() };
         Ok(posicion_de(&self.cliente.llamar(&peticion, &[], None)?.respuesta))
     }
 
@@ -610,6 +766,54 @@ impl Flujo<'_> {
 }
 
 impl Drop for Flujo<'_> {
+    fn drop(&mut self) {
+        if !self.cerrado {
+            let peticion = Peticion { operacion: operacion::CERRAR, id: self.id, ..Peticion::default() };
+            let _ = self.cliente.llamar(&peticion, &[], None);
+        }
+    }
+}
+
+/// Un flujo de captura abierto. Al soltarlo se cierra.
+#[derive(Debug)]
+pub struct Captura<'a> {
+    cliente: &'a Cliente,
+    pub id: u32,
+    pub formato: FormatoPcm,
+    /// Bytes que el servicio guarda como máximo sin leer.
+    pub bytes_bufer: u64,
+    cerrado: bool,
+}
+
+/// Lo que trajo una lectura.
+#[derive(Clone, Debug, Default)]
+pub struct Lectura {
+    pub muestras: Vec<u8>,
+    /// Bytes capturados desde que se abrió.
+    pub capturados: u64,
+    /// Bytes que se perdieron porque no se leyeron a tiempo.
+    pub perdidos: u64,
+}
+
+impl Captura<'_> {
+    /// Lo que haya capturado hasta ahora (puede venir vacío).
+    pub fn leer(&self) -> Result<Lectura, ErrorSonido> {
+        let peticion = Peticion { operacion: operacion::LEER, id: self.id, valor: MAX_BYTES_LECTURA as u32, ..Peticion::default() };
+        let c = self.cliente.llamar(&peticion, &[], None)?;
+        let largo = (c.respuesta.valor as usize).min(c.resto.len());
+        Ok(Lectura { muestras: c.resto[..largo].to_vec(), capturados: c.respuesta.b, perdidos: c.respuesta.c })
+    }
+
+    /// Cierra el flujo y devuelve el error si lo hubo.
+    pub fn cerrar(mut self) -> Result<(), ErrorSonido> {
+        self.cerrado = true;
+        let peticion = Peticion { operacion: operacion::CERRAR, id: self.id, ..Peticion::default() };
+        self.cliente.llamar(&peticion, &[], None)?;
+        Ok(())
+    }
+}
+
+impl Drop for Captura<'_> {
     fn drop(&mut self) {
         if !self.cerrado {
             let peticion = Peticion { operacion: operacion::CERRAR, id: self.id, ..Peticion::default() };
