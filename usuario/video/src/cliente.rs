@@ -168,11 +168,25 @@ impl Cliente {
     }
 
     fn llamar(&self, operacion: u32, id: u32, a: u64, b: u64, cuerpo: &[u8], adjunta: Option<&Canal>) -> Res<Contestado> {
+        self.llamar_en(self.espera, operacion, id, a, b, cuerpo, adjunta)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn llamar_en(
+        &self,
+        espera: Duracion,
+        operacion: u32,
+        id: u32,
+        a: u64,
+        b: u64,
+        cuerpo: &[u8],
+        adjunta: Option<&Canal>,
+    ) -> Res<Contestado> {
         let peticion = Peticion { operacion, id, a, b };
         let mut bytes = Vec::with_capacity(size_of::<Peticion>() + cuerpo.len());
         bytes.extend_from_slice(bytes_de(&peticion));
         bytes.extend_from_slice(cuerpo);
-        let plazo = nv::tiempo::plazo_en(self.espera);
+        let plazo = nv::tiempo::plazo_en(espera);
         let mensaje = match adjunta {
             Some(c) => self.canal.llamar_con_manijas(&bytes, &[Adjunto::igual(c)], plazo)?,
             None => self.canal.llamar(&bytes, plazo)?,
@@ -418,8 +432,10 @@ impl Cliente {
 
     /// Corre en el servicio las comprobaciones de una parte (`protocolo::parte`).
     pub fn probar(&self, parte: u64) -> Res<String> {
+        // Cambian modos y miden velocidades: tardan más que una petición.
+        const PLAZO: Duracion = Duracion::desde_s(90);
         let mut completo = String::new();
-        let c = self.llamar(operacion::PROBAR, 0, parte, 0, &[], None)?;
+        let c = self.llamar_en(PLAZO, operacion::PROBAR, 0, parte, 0, &[], None)?;
         completo.push_str(&c.texto);
         let total = c.respuesta.total as usize;
         // Si no cupo en una respuesta, se pide el resto (guardado en el servicio).
