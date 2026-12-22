@@ -1,0 +1,109 @@
+---
+id: video-pantalla
+tipo: declaracion
+capa: pieza
+codigo: usuario/video/src/pantalla
+depende_de: [video-atom, video-edid]
+decisiones: [D-011, D-017, D-029, D-035]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/video/src/pantalla/mod.rs#encender_cabeza
+    huella: ""
+    motivo: "El orden de encendido: tiempos en negro, señal, planos, destapar y comprobar. Cambiarlo puede dejar la pantalla negra sin forma de ver el error."
+  - ruta: usuario/video/src/pantalla/mod.rs#apagar_cabeza
+    huella: ""
+    motivo: "El orden de apagado, y que siga aunque un paso falle: una salida a medio apagar no vuelve a encender, y entonces tampoco vuelve el modo anterior."
+  - ruta: usuario/video/src/pantalla/mod.rs#poner_modo
+    huella: ""
+    motivo: "Todo se rechaza antes de tocar la pantalla y todo fallo vuelve al modo anterior. Sin eso, un modo malo deja la máquina sin imagen."
+  - ruta: usuario/video/src/pantalla/salida.rs#encender_senal
+    huella: ""
+    motivo: "Atributos de HDMI antes del transmisor y codificador repetido después: al revés la señal sale como DVI, sin sonido ni paquetes."
+  - ruta: usuario/video/src/pantalla/salida.rs#apagar
+    huella: ""
+    motivo: "Los tiempos se detienen antes que el transmisor, que es quien les da el reloj en HDMI."
+---
+
+# video-pantalla
+
+El motor de pantalla DCN 2.1, dentro de la pieza de video (`usuario/video`).
+Toma lo que el firmware dejó encendido, cambia de modo, muestra superficies y
+sabe volver. Lo aprendido del aparato está en
+[I-051](../investigacion/externa/I-051.md).
+
+## Qué hace y qué promete
+
+- **Tomar** (`MotorPantalla::tomar`): lee salidas, tuberías, codificador, relojes
+  y marcas y guarda una foto; no apaga ni cambia nada. El reloj de píxel se mide
+  contra el reloj fijo de la gráfica y se ajusta al de la norma.
+- **Conectores:** `conectores()` dice cuáles tienen algo enchufado;
+  `leer_edid()` lee por I2C o, con un monitor DP, por AUX. Un adaptador pasivo de
+  DP a HDMI se trata como HDMI con el tope que declara.
+- **Modo** (`fijar_modo`): solo modos progresivos que el monitor declara;
+  `fijar_modo_forzado` se salta esa condición y es solo para una orden explícita
+  de quien usa la máquina. Antes de tocar nada comprueba superficie, reloj del
+  monitor y del transmisor, plazos y relojes. Si la señal es la misma no apaga.
+  **Si algo falla vuelve solo al modo anterior**, y el error dice las dos cosas.
+- **Superficie** (`cambiar_superficie`): lineal, en memoria de video, con paso y
+  dirección múltiplos de 256; entra entera en un cuadro. Si mide distinto que
+  el modo, se escala. `cambio_pendiente` dice si ya entró: hasta entonces la
+  memoria anterior no se puede soltar.
+- **Segundo plano** (`plano`), **cursor** (`cursor`, `mover_cursor`) y **curva de
+  color** (`gama`): se aplican juntos en un cuadro; si no se puede, queda lo
+  anterior. Lo que se sale de la pantalla se recorta.
+- **Cuadros:** `esperar_vsync` con plazo, o `avisar_vsync` y `atender_vsync` por
+  interrupción. Ninguna espera de registro es sin plazo, y su error dice registro
+  y valor ([D-035](../decisiones/D-035.md)).
+- **Volver** (`restaurar`): repone modo, tuberías, marcas y relojes de la foto; si
+  la señal no cambió, sin parpadeo. El mínimo de reloj de datos pedido al
+  procesador de energía no se puede leer y por eso queda como estaba pedido.
+- El transmisor se enciende con las órdenes del BIOS de video
+  ([video-atom](video-atom.md)); no usa DMUB.
+- **No hace:** entrelazado, YCbCr, más de 8 bits por color en el cable, HDR,
+  varios monitores por un DP, USB-C. Lo pedido fuera de esto es un error con su
+  causa.
+
+## Se toca libremente
+
+El texto de `informe`, las pruebas, los filtros de escalado (la suma de cada fase
+debe dar 1 exacto) y los márgenes hacia arriba.
+
+## No tocar sin revisar
+
+- `encender_cabeza`, `apagar_cabeza`, `poner_modo`, `encender_senal` y
+  `salida::apagar`: el orden y la vuelta atrás (ver arriba).
+- `calculo.rs`: plazos y marcas. Un valor corto se ve como parpadeos o
+  franjas solo con la memoria cargada.
+- `registros.rs`: direcciones, campos y pasos por instancia.
+
+## Dónde tener más cuidado
+
+- **El sonido va por el mismo codificador** (`SalidaActiva::dig`): quien lo usa lo
+  apaga antes de un cambio de modo y lo enciende después.
+- El cursor lo dibuja cada tubería antes de escalar: con un plano escalado cambia
+  de tamaño, y bajo un segundo plano translúcido se ve en los dos.
+- Los relojes y las marcas solo suben mientras el motor está en uso; bajan al
+  restaurar.
+- `salida` caduca al cambiar de modo: se usa la que devuelve `fijar_modo`.
+- Un registro compartido entre salidas se cambia por campo, nunca entero.
+- Los registros de video de DP se numeran por codificador y los del enlace por
+  transmisor; pueden no coincidir.
+
+## Pruebas
+
+`pantalla::probar(regs, atom, motor, mem)`, que corre el servicio de video a
+pedido, en la máquina real. Usa la suma de comprobación de la imagen que sale,
+así que nota una pantalla negra sin nadie mirando. Los modos se cambian de verdad:
+la imagen se apaga unos segundos.
+
+- **cuentas:** plazos contra los valores leídos de la gráfica en marcha, recortes,
+  filtros y curva.
+- **estado, EDID, vsync:** informe, lectura de cada monitor enchufado, cuadros y
+  aviso de blanqueo.
+- **cambio de superficie, segundo plano, cursor, gama:** cada cambio altera la
+  imagen y al quitarlo vuelve la misma suma.
+- **cambio de modo:** un modo no declarado se rechaza sin tocar nada; hasta tres
+  tamaños distintos se ponen, con su reloj medido.
+- **volver a lo del firmware.**
+
+DisplayPort no se prueba: no hay monitor DP en la máquina.
