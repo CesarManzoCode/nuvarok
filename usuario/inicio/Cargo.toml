@@ -41,7 +41,6 @@ maquinas = { path = "../maquinas" }
 video = { path = "../video" }
 depuracion-red = { path = "../depuracion-red" }
 aplicaciones = { path = "../aplicaciones" }
-entorno = { path = "../entorno" }
 teclado = { path = "../teclado" }
 interprete = { path = "../interprete" }
 instalador = { path = "../instalador" }
