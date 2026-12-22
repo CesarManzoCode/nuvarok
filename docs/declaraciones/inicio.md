@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, video, video-edid, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, video, video-edid, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
@@ -576,6 +576,13 @@ por el código de salida del hijo.
   la interfaz, y falla si el manejador no está en marcha. Lo que sale por la red
   del celular no lleva ningún dato de la máquina.
 
+**Cifrado** (`pruebas/cifrado.rs`). Los vectores publicados de
+[cripto](cripto.md) con y sin las instrucciones del procesador y su velocidad;
+[cifrado](cifrado.md) con dos volúmenes hechos por cryptsetup, con discos en
+memoria (claves, copias de la cabecera dañadas, sectores de 4096, un FAT
+encima) y en la zona de cifrado de la partición de pruebas de la USB, donde
+comprueba que el texto no queda en claro.
+
 **Lo que no hace, a propósito.** No escribe ni vacía ningún disco (el servicio
 `disco` se usa solo con una conexión de solo lectura), no toca el USB de
 arranque (solo lo muestra) ni abre por su cuenta el controlador SATA (lo hace
@@ -600,11 +607,18 @@ el servicio), no escribe la configuración de ningún
   núcleo que se detenga a propósito (`fallo_a_proposito`), para ver la
   pantalla de fallos y el volcado en el arranque siguiente.
 
+**Sincronización de la hora por red** ([hora](hora.md)): lanza `hora.elf` con
+los canales `hora` y `red` y los recursos de reloj y energía, lo pone a observar
+y lo prueba contra servidores NTP simulados sobre el bucle local (selección, KoD,
+marca ajena); lo deja corregir 50 ms durante 2,5 s y devuelve el reloj con
+`RelojParedFijar` (la única vez que `inicio` toca la hora); mide contra
+servidores públicos si hay salida y cierra el servicio.
+
 **Lo que no hace, a propósito.** No toca el controlador del disco SATA ni el
 USB de arranque (solo los muestra), no escribe la configuración de ningún
 aparato, no les da acceso de maestro de bus ni los reinicia, no deja
 variables de UEFI nuevas (la única que escribe la borra), no llama a
-`Apagar`, `Reiniciar` ni `Suspender`, no fija la hora de pared y no usa
+`Apagar`, `Reiniciar` ni `Suspender`, no deja cambiada la hora de pared y no usa
 `MaquinaTrampa` (la interfaz no define los tipos de trampa) ni
 `MemoriaFisica`. Al servicio `politica-energia` nunca le pide ni le
 configura `apagar`, `reiniciar` ni `suspender`, ni le pone `ESTADO_SUSPENSION`

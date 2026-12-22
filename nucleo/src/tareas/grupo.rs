@@ -9,7 +9,9 @@
 //!
 //! - **Memoria:** `cargar_memoria` falla con `SinMemoria` si algún grupo de
 //!   la cadena pasaría su límite duro; pasar el blando activa
-//!   `PRESION_MEMORIA` en ese grupo (y bajar de él la limpia).
+//!   `PRESION_MEMORIA` en ese grupo (y bajar de él la limpia). Lo que está en
+//!   un respaldo no es memoria del grupo: se cuenta aparte (`guardada`), sin
+//!   límite.
 //! - **Peso de CPU:** multiplica el peso de cada hilo del grupo por
 //!   `peso / 1024` en cada nivel de la cadena.
 //! - **Cuota de CPU:** partes por mil de una CPU en cada periodo de 100 ms.
@@ -75,6 +77,8 @@ pub struct Grupo {
 
     memoria: AtomicU64,
     memoria_maxima: AtomicU64,
+    /// Bytes de páginas anónimas que están en un respaldo.
+    guardada: AtomicU64,
     hilos: AtomicU64,
     manijas: AtomicU64,
     procesos: AtomicU64,
@@ -109,6 +113,7 @@ impl Grupo {
             peso: AtomicU64::new(PESO_POR_OMISION),
             memoria: AtomicU64::new(0),
             memoria_maxima: AtomicU64::new(0),
+            guardada: AtomicU64::new(0),
             hilos: AtomicU64::new(0),
             manijas: AtomicU64::new(0),
             procesos: AtomicU64::new(0),
@@ -196,6 +201,12 @@ impl Grupo {
             }
             return Err(Error::SinMemoria);
         }
+        self.anotar_carga();
+        Ok(())
+    }
+
+    /// Después de cargar memoria: máximo visto y límite blando de la cadena.
+    fn anotar_carga(&self) {
         for g in self.cadena() {
             let actual = g.memoria.load(Ordering::Relaxed);
             g.memoria_maxima.fetch_max(actual, Ordering::Relaxed);
@@ -203,7 +214,52 @@ impl Grupo {
                 g.senales.activar(senales::PRESION_MEMORIA);
             }
         }
-        Ok(())
+    }
+
+    /// Carga `bytes` aunque pasen el límite duro: es memoria que el grupo ya
+    /// tenía y vuelve porque el respaldo que la guardaba se retira. Lo
+    /// siguiente que pida el grupo sí choca con el límite.
+    pub fn cargar_memoria_forzada(&self, bytes: u64) {
+        for g in self.cadena() {
+            g.memoria.fetch_add(bytes, Ordering::AcqRel);
+        }
+        self.anotar_carga();
+    }
+
+    /// El grupo más cercano de la cadena que no podría cargar `bytes` más.
+    pub fn sin_lugar_para(self: &Arc<Self>, bytes: u64) -> Option<Arc<Grupo>> {
+        let mut actual = Some(self);
+        while let Some(g) = actual {
+            if g.memoria().saturating_add(bytes) > g.limite_memoria_duro() {
+                return Some(g.clone());
+            }
+            actual = g.padre.as_ref();
+        }
+        None
+    }
+
+    /// Cuenta `bytes` que pasaron a un respaldo.
+    pub fn sumar_guardada(&self, bytes: u64) {
+        if bytes != 0 {
+            for g in self.cadena() {
+                g.guardada.fetch_add(bytes, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Descuenta `bytes` contados con `sumar_guardada`.
+    pub fn restar_guardada(&self, bytes: u64) {
+        if bytes != 0 {
+            for g in self.cadena() {
+                let anterior = g.guardada.fetch_sub(bytes, Ordering::Relaxed);
+                assert!(anterior >= bytes, "tareas: se descontó de un grupo más memoria guardada que la contada");
+            }
+        }
+    }
+
+    /// Bytes del grupo (con sus descendientes) que están en un respaldo.
+    pub fn memoria_guardada(&self) -> u64 {
+        self.guardada.load(Ordering::Relaxed)
     }
 
     /// Descarga `bytes` de memoria cargados antes con `cargar_memoria`.

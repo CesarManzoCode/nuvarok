@@ -12,8 +12,10 @@
 //!    recuperación. Sin recuperación → `fallo_nucleo`.
 //! 5. Resolución con interrupciones habilitadas: región, permisos
 //!    (ejecución, escritura), demanda, copia al escribir, paginador (se
-//!    espera de forma interrumpible), crecimiento de pilas `CRECE_ABAJO`,
-//!    instalación; si falta memoria se recupera de forma directa una vez.
+//!    espera de forma interrumpible), página guardada en un respaldo (igual),
+//!    crecimiento de pilas `CRECE_ABAJO`, instalación; si falta memoria se
+//!    recupera de forma directa una vez y, si un respaldo puede sacar páginas,
+//!    se espera a que salgan (`respaldo::Paciencia`).
 //! 6. Fallo de usuario sin resolver: primero un rango de reparo del proceso
 //!    (`avisos::buscar_reparo`: continúa allí con `rax = -DireccionInvalida`);
 //!    si no, `avisos::excepcion_de_usuario` con el motivo (`motivo_fallo`).
@@ -27,6 +29,7 @@ use comun::arranque::disposicion::MITAD_ALTA;
 use comun::llamadas::{Error, motivo_fallo};
 
 use super::espacio::{Espacio, Pedido, Resolucion};
+use super::respaldo::Paciencia;
 use super::{DirVirtual, pcid, presion, zona_nucleo};
 use crate::cpu::MarcoInterrupcion;
 use crate::cpu::registros;
@@ -136,7 +139,7 @@ fn fallo_en_nucleo(marco: &mut MarcoInterrupcion, cr2: u64, error: u64) {
             // habilitadas (IF en el marco) y no era una interrupción: puede
             // dormir, así que el fallo también.
             unsafe { registros::habilitar_interrupciones() };
-            matches!(resolver(proceso, cr2, pedido_de(error)), Final::Resuelto)
+            matches!(resolver(proceso, cr2, pedido_de(error), false), Final::Resuelto)
         }
         _ => false,
     };
@@ -159,7 +162,7 @@ fn fallo_en_usuario(marco: &mut MarcoInterrupcion, cr2: u64, error: u64) {
     } else if error & codigo::CLAVE != 0 {
         Final::Fallo(motivo_fallo::PERMISO)
     } else {
-        resolver(&proceso, cr2, pedido_de(error))
+        resolver(&proceso, cr2, pedido_de(error), true)
     };
     let motivo = match final_ {
         Final::Resuelto | Final::Interrumpido => return,
@@ -188,8 +191,9 @@ fn en_raiz_huesped(espacio: &Espacio) -> bool {
     espacio.id_raiz_huesped() == Some(id)
 }
 
-/// Resuelve el fallo en el espacio del proceso actual.
-fn resolver(proceso: &Arc<Proceso>, cr2: u64, pedido: Pedido) -> Final {
+/// Resuelve el fallo en el espacio del proceso actual. `de_usuario`: lo hizo
+/// el programa y no una copia del núcleo.
+fn resolver(proceso: &Arc<Proceso>, cr2: u64, pedido: Pedido, de_usuario: bool) -> Final {
     let espacio = proceso.espacio();
     espacio.contar_fallo();
     let huesped = en_raiz_huesped(espacio);
@@ -198,10 +202,11 @@ fn resolver(proceso: &Arc<Proceso>, cr2: u64, pedido: Pedido) -> Final {
     }
     let emergencia = espacio.es_critico_memoria();
     let mut recupero = false;
+    let mut paciencia = Paciencia::nueva();
     loop {
-        match espacio.resolver(cr2, pedido, huesped, emergencia) {
+        match espacio.resolver(cr2, pedido, huesped, emergencia || paciencia.usar_reserva()) {
             Resolucion::Resuelta => return Final::Resuelto,
-            Resolucion::Esperar(objeto, generacion) => match objeto.esperar_paginador(generacion) {
+            Resolucion::Esperar(espera) => match espera.esperar(de_usuario) {
                 Ok(()) => {}
                 Err(Error::Interrumpido) => return Final::Interrumpido,
                 Err(_) => return Final::Fallo(motivo_fallo::PAGINADOR),
@@ -211,11 +216,19 @@ fn resolver(proceso: &Arc<Proceso>, cr2: u64, pedido: Pedido) -> Final {
             Resolucion::Paginador(_) => return Final::Fallo(motivo_fallo::PAGINADOR),
             Resolucion::SinMemoria(_) => {
                 // Una sola recuperación directa; si no liberó nada (o el
-                // límite es el del grupo), el fallo es por falta de memoria.
-                if recupero || presion::recuperar_directo() == 0 {
-                    return Final::Fallo(motivo_fallo::SIN_MEMORIA);
+                // límite es el del grupo), solo queda lo que pueda sacar un
+                // respaldo. Sin él, el fallo es por falta de memoria.
+                if !recupero {
+                    recupero = true;
+                    if presion::recuperar_directo() != 0 {
+                        continue;
+                    }
                 }
-                recupero = true;
+                match paciencia.esperar(de_usuario) {
+                    Ok(true) => {}
+                    Ok(false) => return Final::Fallo(motivo_fallo::SIN_MEMORIA),
+                    Err(_) => return Final::Interrumpido,
+                }
             }
         }
     }

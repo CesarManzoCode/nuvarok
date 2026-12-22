@@ -3,7 +3,8 @@
 //! Un `ObjetoMemoria` es un conjunto de páginas con tamaño, independiente de
 //! dónde se mapea. Clases:
 //! - **Anónima:** páginas en cero por demanda. Puede ser hija copia al
-//!   escribir de otra.
+//!   escribir de otra. Sus páginas frías pueden salir a un respaldo (ver
+//!   `respaldo`, que cuenta la vida de una página guardada).
 //! - **Paginada:** el contenido lo provee un `Paginador` de modo usuario
 //!   (peticiones por un puerto; ver `paginador`).
 //! - **Física:** un rango físico fijo (MMIO o framebuffer), con su caché.
@@ -36,10 +37,12 @@
 //!
 //! # Orden de candados
 //! región (`Zona::regiones`) → objeto hijo → objeto padre (raíz paginada) →
-//! tablas de una zona (`Zona::tablas`) → candados giratorios (listas de
+//! registro de objetos con páginas guardadas → tablas de una zona
+//! (`Zona::tablas`) → candados giratorios (central del respaldo, listas de
 //! recuperación, puerto, grupo, memoria física). Nunca se copia memoria de
-//! usuario ni se espera al paginador con el cerrojo de un objeto tomado, y
-//! nunca se recupera memoria (que toma cerrojos de otros objetos) con uno tomado.
+//! usuario ni se espera al paginador o a un respaldo con el cerrojo de un
+//! objeto tomado, y nunca se recupera memoria (que toma cerrojos de otros
+//! objetos) con uno tomado.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -51,7 +54,9 @@ use super::arbol::{ArbolPaginas, MAX_PAGINAS};
 use super::espacio::{AccionTablas, Zona};
 use super::fisica::{self, EstadoMarco};
 use super::paginador::Paginador;
-use super::{DirFisica, PAGINA, PAGINA_USIZE, esta_en_mapa_directo, fisica_a_virtual, presion, toca_mapa_directo};
+use super::presion::Entrada;
+use super::respaldo::{Lugar, Paciencia, SinCarga};
+use super::{DirFisica, PAGINA, PAGINA_USIZE, esta_en_mapa_directo, fisica_a_virtual, presion, respaldo, toca_mapa_directo};
 use crate::objetos::{Objeto, Puerto, Senales};
 use crate::sinc::{Cerrojo, Una};
 use crate::tareas::Grupo;
@@ -67,20 +72,31 @@ pub(super) mod entrada {
     pub const SUCIA: u64 = 1 << 2;
     /// Paginada: informada en `ConsultarSucias`; se mapea sin escritura hasta `Escrito`.
     pub const ESCRIBIENDO: u64 = 1 << 3;
-    /// Paginada: pedida al paginador, todavía sin marco.
+    /// Paginada: pedida al paginador, todavía sin marco. Con `GUARDADA`:
+    /// pedida al respaldo (el marco donde llega ya está cargado al grupo).
     pub const PEDIDA: u64 = 1 << 4;
     /// Bloqueada con `OperacionMemoria::Bloquear` (suma una fijación al marco).
     pub const BLOQUEADA: u64 = 1 << 5;
-    /// Paginada: el paginador falló el rango (`Fallar`); el error va en `ERROR`.
+    /// El paginador falló el rango (`Fallar`), o una anónima no se pudo traer
+    /// de su respaldo; el error va en `ERROR`.
     pub const FALLIDA: u64 = 1 << 6;
     /// Código de `Error` de una página `FALLIDA`.
     pub const ERROR: u64 = 0xff << 52;
     pub const DESPLAZAMIENTO_ERROR: u32 = 52;
+    /// Anónima con `PRESENTE`: fuera de todas las tablas mientras un respaldo
+    /// la guarda; el número del vuelo va en `VUELO`. Usarla lo quita.
+    pub const GUARDANDO: u64 = 1 << 7;
+    /// Anónima sin marco: su contenido está en un respaldo, en el `Lugar` que
+    /// dicen los bits de `DIRECCION`.
+    pub const GUARDADA: u64 = 1 << 8;
+    /// Número del vuelo de una página `GUARDANDO`.
+    pub const VUELO: u64 = 0xfff << 52;
+    pub const DESPLAZAMIENTO_VUELO: u32 = 52;
     /// Dirección del marco.
     pub const DIRECCION: u64 = 0x000f_ffff_ffff_f000;
 }
 
-use entrada::{BLOQUEADA, COPIAR, DIRECCION, ESCRIBIENDO, FALLIDA, PEDIDA, PRESENTE, SUCIA};
+use entrada::{BLOQUEADA, COPIAR, DIRECCION, ESCRIBIENDO, FALLIDA, GUARDADA, GUARDANDO, PEDIDA, PRESENTE, SUCIA, VUELO};
 
 /// Páginas que se piden juntas al paginador en un fallo (lectura adelantada).
 const RAFAGA_PAGINADOR: u64 = 16;
@@ -92,6 +108,11 @@ pub(super) fn preferencia() {
     if crate::cpu::registros::interrupciones_habilitadas() {
         crate::tareas::planificador::punto_de_preferencia();
     }
+}
+
+/// Exclusión del respaldo del proceso actual, para la memoria que crea.
+fn exclusion_actual() -> Option<Arc<AtomicBool>> {
+    crate::tareas::proceso_actual().map(|p| p.espacio().exclusion().clone())
 }
 
 /// Grupo del proceso actual, al que se carga la memoria de lo que crea.
@@ -142,6 +163,22 @@ fn liberar_marco(dir: DirFisica) {
     fisica::liberar_pagina(dir);
 }
 
+/// Suelta una referencia a un marco; el que queda sin ninguna se libera.
+pub(super) fn soltar_marco(dir: DirFisica) {
+    if marco_de(dir).soltar_referencia() == 0 {
+        liberar_marco(dir);
+    }
+}
+
+fn entrada_fallida(error: Error) -> u64 {
+    FALLIDA | ((error as i64 as u64) << entrada::DESPLAZAMIENTO_ERROR)
+}
+
+fn error_de(e: u64) -> Error {
+    let codigo = ((e & entrada::ERROR) >> entrada::DESPLAZAMIENTO_ERROR) as i64;
+    Error::desde_codigo(-codigo).unwrap_or(Error::Hardware)
+}
+
 /// Página física de solo lectura llena de ceros: se mapea para lecturas de
 /// páginas anónimas ausentes, así leer no gasta memoria.
 static PAGINA_CERO: AtomicU64 = AtomicU64::new(0);
@@ -183,10 +220,6 @@ struct Paginado {
     paginador: Arc<Paginador>,
     puerto: Arc<Puerto>,
     clave: u64,
-    /// Hilos que esperan páginas de esta memoria.
-    cola: ColaEspera,
-    /// Sube cada vez que llegan páginas, falla un rango o se cierra el paginador.
-    generacion: AtomicU64,
 }
 
 /// Un mapeo de un objeto raíz en una zona de un espacio.
@@ -215,6 +248,8 @@ struct Estado {
     fijadas: u64,
     /// Bytes cargados al grupo.
     cargado: u64,
+    /// Páginas con `GUARDADA`.
+    guardadas: u64,
     /// Alguna vez se mapeó la página cero para este objeto.
     cero_mapeada: bool,
 }
@@ -230,6 +265,7 @@ impl Estado {
             bloqueadas: 0,
             fijadas: 0,
             cargado: 0,
+            guardadas: 0,
             cero_mapeada: false,
         }
     }
@@ -249,23 +285,54 @@ pub(super) struct PaginaLista {
     pub(super) escribible: bool,
 }
 
+/// Qué hay que esperar para volver a intentar una página.
+pub(super) enum Espera {
+    /// Que a esa memoria le lleguen páginas (de su paginador o de un respaldo)
+    /// después de la generación dada.
+    Paginas(Arc<ObjetoMemoria>, u64),
+    /// Que termine un pedido a un respaldo (la tabla está llena) después del
+    /// avance dado.
+    Vuelo(u64),
+}
+
+impl Espera {
+    /// Espera sin cerrojos. La del paginador siempre se interrumpe con un
+    /// aviso. La del respaldo, solo si fue un acceso del programa
+    /// (`de_usuario`), que se repite solo: una llamada a medias sobre memoria
+    /// normal del programa no tiene por qué fallar porque llegó un aviso, así
+    /// que ahí solo la corta la terminación.
+    pub(super) fn esperar(self, de_usuario: bool) -> Result<(), Error> {
+        let modo = |siempre: bool| if siempre || de_usuario { Interrumpible::Si } else { Interrumpible::SoloTerminar };
+        match self {
+            Espera::Paginas(objeto, generacion) => objeto.esperar_paginas(generacion, modo(objeto.es_paginada())),
+            Espera::Vuelo(visto) => respaldo::esperar_avance(visto, PLAZO_INFINITO, modo(false)),
+        }
+    }
+}
+
 /// Por qué no se pudo resolver una página.
 pub(super) enum Falta {
-    /// Hay que esperar al paginador de esa memoria hasta que cambie la generación.
-    Esperar(Arc<ObjetoMemoria>, u64),
+    /// Hay que esperar y volver a intentar.
+    Esperar(Espera),
     /// No hubo memoria (o el grupo llegó a su límite duro).
     Memoria(Error),
     /// La página está fuera del tamaño del objeto.
     Fuera,
-    /// El paginador no pudo proveerla.
+    /// El paginador o el respaldo no pudo proveerla.
     Paginador(Error),
+}
+
+/// Por qué un recorrido suelta el cerrojo a medio camino.
+enum Pausa {
+    Esperar(Espera),
+    Memoria(Error),
 }
 
 impl Falta {
     /// Error para una operación del núcleo (no para un fallo de página).
     fn como_error(&self) -> Error {
         match self {
-            Falta::Esperar(..) => Error::DebeEsperar,
+            Falta::Esperar(_) => Error::DebeEsperar,
             Falta::Memoria(e) | Falta::Paginador(e) => *e,
             Falta::Fuera => Error::FueraDeRango,
         }
@@ -297,6 +364,20 @@ pub(super) enum Recuperacion {
     Activa,
     /// El marco ya no es de este objeto: sale de las listas.
     Ajena,
+}
+
+/// Resultado de intentar sacar una página anónima a un respaldo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Salida {
+    /// Empezó a guardarse.
+    Pedida,
+    /// Se usó desde la última mirada.
+    EnUso,
+    /// No puede salir ahora: fijada, bloqueada, compartida, de un proceso
+    /// excluido, o ya no es de este objeto.
+    NoSale,
+    /// No hay respaldo, ranura o vuelo para ella.
+    SinLugar,
 }
 
 /// Registro de un mapeo vivo: mientras exista, la memoria cuenta ese mapeo
@@ -383,6 +464,17 @@ pub struct ObjetoMemoria {
     dependientes: AtomicU64,
     sin_manijas: AtomicBool,
     cerrada_enviada: AtomicBool,
+    /// Hilos que esperan páginas de esta memoria.
+    cola: ColaEspera,
+    /// Sube cada vez que llegan páginas, falla un rango o se cierra el paginador.
+    generacion: AtomicU64,
+    /// Sus páginas no salen a un respaldo (pila sombra). No se quita.
+    no_sale: AtomicBool,
+    /// Exclusión del proceso que la creó: su memoria no sale aunque no esté
+    /// mapeada (`Espacio::exclusion`).
+    exclusion: Option<Arc<AtomicBool>>,
+    /// Ya está en el registro de `respaldo`.
+    registrado: AtomicBool,
     /// Lo que el núcleo corre cuando el objeto desaparece (sin manijas,
     /// mapeos ni referencias del núcleo). Lo fija quien lo creó.
     al_desaparecer: Una<fn()>,
@@ -420,6 +512,20 @@ impl ObjetoMemoria {
         id_padre: u64,
         estado: Estado,
     ) -> Arc<ObjetoMemoria> {
+        Self::construir_con(clase, paginas, redimensionable, cache, grupo, id_padre, estado, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn construir_con(
+        clase: Clase,
+        paginas: u64,
+        redimensionable: bool,
+        cache: Cache,
+        grupo: Option<Arc<Grupo>>,
+        id_padre: u64,
+        estado: Estado,
+        exclusion: Option<Arc<AtomicBool>>,
+    ) -> Arc<ObjetoMemoria> {
         Arc::new_cyclic(|yo| ObjetoMemoria {
             id: crate::objetos::nuevo_id(),
             senales: Senales::new(0),
@@ -435,6 +541,11 @@ impl ObjetoMemoria {
             dependientes: AtomicU64::new(0),
             sin_manijas: AtomicBool::new(false),
             cerrada_enviada: AtomicBool::new(false),
+            cola: ColaEspera::nueva(),
+            generacion: AtomicU64::new(0),
+            no_sale: AtomicBool::new(false),
+            exclusion,
+            registrado: AtomicBool::new(false),
             al_desaparecer: Una::new(),
         })
     }
@@ -449,7 +560,7 @@ impl ObjetoMemoria {
     /// Memoria anónima de `tamano` bytes (redondeado a páginas), en cero por
     /// demanda, cargada al grupo del proceso actual.
     pub fn nueva_anonima(tamano: u64, redimensionable: bool) -> Result<Arc<ObjetoMemoria>, Error> {
-        Self::nueva_anonima_de(tamano, redimensionable, grupo_actual())
+        Self::nueva_anonima_con(tamano, redimensionable, grupo_actual(), exclusion_actual())
     }
 
     /// Como `nueva_anonima`, cargada a `grupo` (`None`: a ninguno). La usa
@@ -460,12 +571,27 @@ impl ObjetoMemoria {
         redimensionable: bool,
         grupo: Option<Arc<Grupo>>,
     ) -> Result<Arc<ObjetoMemoria>, Error> {
+        Self::nueva_anonima_con(tamano, redimensionable, grupo, None)
+    }
+
+    fn nueva_anonima_con(
+        tamano: u64,
+        redimensionable: bool,
+        grupo: Option<Arc<Grupo>>,
+        exclusion: Option<Arc<AtomicBool>>,
+    ) -> Result<Arc<ObjetoMemoria>, Error> {
         let paginas = paginas_de(tamano)?;
         if let Some(g) = &grupo {
             presion::registrar_grupo(g)?;
         }
         let estado = Estado::nuevo(paginas, Cache::Normal);
-        Ok(Self::construir(Clase::Anonima, paginas, redimensionable, Cache::Normal, grupo, 0, estado))
+        Ok(Self::construir_con(Clase::Anonima, paginas, redimensionable, Cache::Normal, grupo, 0, estado, exclusion))
+    }
+
+    /// Desde ahora sus páginas no salen a un respaldo (pila sombra: solo el
+    /// procesador la escribe y un fallo a medio `call` no se puede demorar).
+    pub(super) fn no_sacar(&self) {
+        self.no_sale.store(true, Ordering::Release);
     }
 
     /// Memoria sobre el rango físico `[base, base + largo)` que no es RAM
@@ -564,7 +690,7 @@ impl ObjetoMemoria {
         if let Some(g) = &grupo {
             presion::registrar_grupo(g)?;
         }
-        let paginado = Paginado { paginador, puerto, clave, cola: ColaEspera::nueva(), generacion: AtomicU64::new(0) };
+        let paginado = Paginado { paginador, puerto, clave };
         let estado = Estado::nuevo(paginas, Cache::Normal);
         Ok(Self::construir(Clase::Paginada(paginado), paginas, redimensionable, Cache::Normal, grupo, 0, estado))
     }
@@ -816,22 +942,27 @@ impl ObjetoMemoria {
     }
 
     /// Avisa que llegaron páginas o cambió algo que los que esperan deben ver
-    /// (también que el paginador se cerró). Sin cerrojos.
-    pub(super) fn avanzar_paginador(&self) {
-        if let Some(p) = self.paginado() {
-            p.generacion.fetch_add(1, Ordering::AcqRel);
-            p.cola.despertar_todos();
-        }
+    /// (también que el paginador se cerró).
+    pub(super) fn avanzar(&self) {
+        self.generacion.fetch_add(1, Ordering::AcqRel);
+        self.cola.despertar_todos();
     }
 
-    /// Espera (interrumpible) a que cambie la generación del paginador.
-    pub(super) fn esperar_paginador(&self, generacion: u64) -> Result<(), Error> {
-        let p = self.paginado().expect("memoria: espera de paginador en una memoria sin paginador");
-        p.cola.esperar_mientras(
-            || p.generacion.load(Ordering::Acquire) == generacion && !p.paginador.esta_cerrado(),
+    /// Espera a que cambie la generación.
+    fn esperar_paginas(&self, generacion: u64, modo: Interrumpible) -> Result<(), Error> {
+        self.cola.esperar_mientras(
+            || {
+                self.generacion.load(Ordering::Acquire) == generacion
+                    && !self.paginado().is_some_and(|p| p.paginador.esta_cerrado())
+            },
             PLAZO_INFINITO,
-            Interrumpible::Si,
+            modo,
         )
+    }
+
+    /// La espera de la próxima llegada de páginas (con el cerrojo tomado).
+    fn espera(&self) -> Falta {
+        Falta::Esperar(Espera::Paginas(self.arc(), self.generacion.load(Ordering::Acquire)))
     }
 
     /// Pide al paginador las páginas desde `pagina` (lectura adelantada) y
@@ -854,14 +985,14 @@ impl ObjetoMemoria {
                 return Falta::Memoria(e);
             }
         }
-        let generacion = p.generacion.load(Ordering::Acquire);
+        let espera = self.espera();
         if let Err(e) = self.encolar(paquete::PAGINADOR_LEER, pagina * PAGINA, (fin - pagina) * PAGINA) {
             for j in pagina..fin {
                 self.quitar_entrada(est, j);
             }
             return Falta::Paginador(e);
         }
-        Falta::Esperar(self.arc(), generacion)
+        espera
     }
 
     /// Marca sucia una página paginada presente y avisa al paginador si
@@ -880,6 +1011,381 @@ impl ObjetoMemoria {
             );
         }
         nueva
+    }
+
+    // --- Listas y respaldo --------------------------------------------------
+
+    /// Pone en las listas una página presente que es de este objeto.
+    fn listar(&self, dir: DirFisica, donde: Entrada) {
+        if !self.no_sale.load(Ordering::Acquire) {
+            presion::agregar_pagina(dir, !self.es_paginada(), donde);
+        }
+    }
+
+    fn contar_guardadas_en(&self, est: &mut Estado, cantidad: u64) {
+        est.guardadas += cantidad;
+        if let Some(g) = &self.grupo {
+            g.sumar_guardada(cantidad * PAGINA);
+        }
+    }
+
+    fn descontar_guardadas_en(&self, est: &mut Estado, cantidad: u64) {
+        est.guardadas -= cantidad;
+        if let Some(g) = &self.grupo {
+            g.restar_guardada(cantidad * PAGINA);
+        }
+    }
+
+    /// Una página que se estaba guardando se volvió a usar: su vuelo queda
+    /// huérfano (lo descubre al terminar) y ella vuelve a las listas. Devuelve
+    /// la entrada nueva.
+    fn cancelar_guardado(&self, est: &mut Estado, pagina: u64, e: u64) -> u64 {
+        let nueva = e & !(GUARDANDO | VUELO);
+        est.paginas.reemplazar(pagina, nueva);
+        self.listar(DirFisica(nueva & DIRECCION), Entrada::Activa);
+        respaldo::contar_cancelada();
+        nueva
+    }
+
+    /// La página guardada `e` ya no hace falta (otra entrada ocupó su lugar).
+    fn olvidar_guardada(&self, est: &mut Estado, e: u64) {
+        self.descontar_guardadas_en(est, 1);
+        respaldo::soltar_referencia(Lugar::de_bits(e));
+        if e & PEDIDA != 0 {
+            self.descargar(est, PAGINA);
+            self.avanzar();
+        }
+    }
+
+    /// Pide a su respaldo la página guardada `e`: reserva el marco y lo carga
+    /// al grupo. `forzada`: aunque pase el límite del grupo (es memoria que ya
+    /// tenía y su respaldo se retira).
+    fn pedir_guardada(&self, est: &mut Estado, pagina: u64, e: u64, emergencia: bool, forzada: bool, adelantada: bool) -> Result<(), Falta> {
+        if forzada {
+            if let Some(g) = &self.grupo {
+                g.cargar_memoria_forzada(PAGINA);
+            }
+            est.cargado += PAGINA;
+        } else {
+            self.cargar(est, PAGINA).map_err(Falta::Memoria)?;
+        }
+        let marco = match reservar_marco(emergencia) {
+            Ok(m) => m,
+            Err(error) => {
+                self.descargar(est, PAGINA);
+                return Err(Falta::Memoria(error));
+            }
+        };
+        match respaldo::pedir_carga(Lugar::de_bits(e), &self.yo, pagina, marco, adelantada) {
+            Ok(()) => {
+                est.paginas.reemplazar(pagina, e | PEDIDA);
+                Ok(())
+            }
+            Err(motivo) => {
+                fisica::liberar_pagina(marco);
+                self.descargar(est, PAGINA);
+                Err(match motivo {
+                    SinCarga::Llena(visto) => Falta::Esperar(Espera::Vuelo(visto)),
+                    SinCarga::Perdida => Falta::Paginador(Error::ParCerrado),
+                })
+            }
+        }
+    }
+
+    /// Alguien tocó la página guardada `e`: la pide, con sus vecinas, y
+    /// devuelve la espera.
+    fn traer_tocada(&self, est: &mut Estado, pagina: u64, e: u64, emergencia: bool) -> Falta {
+        if let Err(falta) = self.pedir_guardada(est, pagina, e, emergencia, false, false) {
+            return falta;
+        }
+        let vecinas = respaldo::adelantada() + 1;
+        let base = pagina - pagina % vecinas;
+        let hasta = (base + vecinas).min(est.tamano / PAGINA);
+        let mut p = base;
+        while let Some((otra, e)) = est.paginas.siguiente(p, hasta) {
+            p = otra + 1;
+            if e & (GUARDADA | PEDIDA) != GUARDADA {
+                continue;
+            }
+            // Adelantar no vale un aprieto: solo con memoria de sobra.
+            if presion::nivel() != presion::Nivel::Normal || self.pedir_guardada(est, otra, e, false, false, true).is_err() {
+                break;
+            }
+        }
+        self.espera()
+    }
+
+    /// Indica si la página `pagina` (en `dir`) se usó desde la última vez que
+    /// se miró, y limpia la marca.
+    fn usada(est: &Estado, pagina: u64, dir: DirFisica) -> bool {
+        let mut usada = false;
+        for m in &est.mapeos {
+            if pagina < m.pagina || pagina >= m.pagina + m.paginas {
+                continue;
+            }
+            if let Some(zona) = m.zona.upgrade() {
+                usada |= zona.limpiar_accedida(m.inicio + (pagina - m.pagina) * PAGINA, dir);
+            }
+        }
+        usada
+    }
+
+    /// Su memoria no sale: es de un proceso excluido (la creó o la tiene
+    /// mapeada) o de una pila sombra.
+    fn excluida(&self, est: &Estado) -> bool {
+        self.no_sale.load(Ordering::Acquire)
+            || self.exclusion.as_ref().is_some_and(|x| x.load(Ordering::Acquire))
+            || est.mapeos.iter().any(|m| m.zona.upgrade().is_some_and(|z| z.tiene_excluidos()))
+    }
+
+    /// Empieza a guardar la página `pagina`: la saca de todas las tablas, con
+    /// el TLB vaciado, y publica el pedido. Con el cerrojo tomado (`est`).
+    fn guardar_pagina(&self, est: &mut Estado, pagina: u64, dirigida: bool) -> Salida {
+        let mut e = est.paginas.obtener(pagina);
+        if e & PRESENTE == 0 || e & (GUARDANDO | BLOQUEADA) != 0 {
+            return Salida::NoSale;
+        }
+        let dir = DirFisica(e & DIRECCION);
+        let marco = marco_de(dir);
+        if marco.esta_fijado() || marco.referencias().load(Ordering::Acquire) != 1 || self.excluida(est) {
+            return Salida::NoSale;
+        }
+        if e & COPIAR != 0 {
+            // Los demás que la compartían ya la soltaron.
+            e &= !COPIAR;
+            est.paginas.reemplazar(pagina, e);
+            self.adoptar(dir, pagina);
+            self.listar(dir, Entrada::Activa);
+        }
+        if Self::usada(est, pagina, dir) {
+            return Salida::EnUso;
+        }
+        if !self.registrado.load(Ordering::Acquire) {
+            if respaldo::registrar(&self.yo).is_err() {
+                return Salida::SinLugar;
+            }
+            self.registrado.store(true, Ordering::Release);
+        }
+        let Some(vuelo) = respaldo::preparar_guardado(&self.yo, pagina, presion::fue_rechazada(dir), dirigida) else {
+            return Salida::SinLugar;
+        };
+        presion::quitar_pagina(dir);
+        est.paginas.reemplazar(pagina, e | GUARDANDO | (u64::from(vuelo) << entrada::DESPLAZAMIENTO_VUELO));
+        Self::actuar_en_mapeos(est, pagina, pagina + 1, AccionTablas::Quitar);
+        if !respaldo::publicar_guardado(vuelo) {
+            est.paginas.reemplazar(pagina, e);
+            return Salida::SinLugar;
+        }
+        Salida::Pedida
+    }
+
+    /// Intenta sacar el marco `dir`, que `presion` quitó de sus listas y cuyo
+    /// dueño es este objeto. Si no sale vuelve a las listas.
+    pub(super) fn intentar_guardar(&self, dir: DirFisica, dirigida: bool) -> Salida {
+        if !self.es_anonima() {
+            return Salida::NoSale;
+        }
+        let mut est = self.estado.lock();
+        let pagina = u64::from(marco_de(dir).desplazamiento().load(Ordering::Acquire));
+        let e = est.paginas.obtener(pagina);
+        if e & PRESENTE == 0 || DirFisica(e & DIRECCION) != dir || !self.es_dueno(dir) || e & GUARDANDO != 0 {
+            return Salida::NoSale;
+        }
+        let salida = self.guardar_pagina(&mut est, pagina, dirigida);
+        match salida {
+            Salida::Pedida => {}
+            Salida::SinLugar => self.listar(dir, Entrada::Primera),
+            // Una bloqueada no está en las listas hasta que se desbloquea.
+            Salida::NoSale if e & BLOQUEADA != 0 => {}
+            Salida::EnUso | Salida::NoSale => self.listar(dir, Entrada::Activa),
+        }
+        salida
+    }
+
+    /// Empieza a guardar hasta `maximo` páginas sin uso reciente de `[desde,
+    /// hasta)` de esta raíz. Devuelve cuántas y si se acabó el lugar.
+    pub(super) fn expulsar(&self, desde: u64, hasta: u64, maximo: u64) -> (u64, bool) {
+        if !self.es_anonima() {
+            return (0, false);
+        }
+        let mut pagina = desde;
+        let mut pedidas = 0;
+        while pedidas < maximo {
+            {
+                let mut est = self.estado.lock();
+                for _ in 0..PAGINAS_POR_TRAMO {
+                    let Some((p, _)) = est.paginas.siguiente(pagina, hasta) else {
+                        return (pedidas, false);
+                    };
+                    pagina = p + 1;
+                    match self.guardar_pagina(&mut est, p, true) {
+                        Salida::Pedida => pedidas += 1,
+                        Salida::SinLugar => {
+                            // Si no se llegó a publicar, quedó fuera de las listas.
+                            let e = est.paginas.obtener(p);
+                            if e & PRESENTE != 0 {
+                                self.listar(DirFisica(e & DIRECCION), Entrada::Activa);
+                            }
+                            return (pedidas, true);
+                        }
+                        Salida::EnUso | Salida::NoSale => {}
+                    }
+                    if pedidas >= maximo {
+                        break;
+                    }
+                }
+            }
+            preferencia();
+        }
+        (pedidas, false)
+    }
+
+    /// El programa del respaldo va a copiar la página `pagina`: si sigue
+    /// guardándose con el vuelo `vuelo`, devuelve su marco con una referencia
+    /// de más (la suelta `soltar_marco`).
+    pub(super) fn tomar_guardando(&self, pagina: u64, vuelo: u16) -> Option<DirFisica> {
+        let est = self.estado.lock();
+        let e = est.paginas.obtener(pagina);
+        if !es_de_vuelo(e, vuelo) {
+            return None;
+        }
+        let dir = DirFisica(e & DIRECCION);
+        marco_de(dir).obtener_referencia();
+        Some(dir)
+    }
+
+    /// Terminó el vuelo `vuelo` que guardaba `pagina`. Con `guardada` la
+    /// entrada pasa a apuntar a `lugar` (se queda con esa referencia) y el
+    /// marco se suelta; si no, la página vuelve a las listas. Devuelve si la
+    /// entrada quedó apuntando a `lugar`.
+    pub(super) fn terminar_guardado(&self, pagina: u64, vuelo: u16, lugar: Lugar, guardada: bool, rechazada: bool) -> bool {
+        let mut est = self.estado.lock();
+        let e = est.paginas.obtener(pagina);
+        if !es_de_vuelo(e, vuelo) {
+            return false;
+        }
+        let dir = DirFisica(e & DIRECCION);
+        if !guardada {
+            est.paginas.reemplazar(pagina, e & !(GUARDANDO | VUELO));
+            // Al segundo rechazo se olvida: el próximo intento va otra vez al
+            // de mayor prioridad.
+            presion::marcar_rechazada(dir, rechazada && !presion::fue_rechazada(dir));
+            self.listar(dir, Entrada::Activa);
+            return false;
+        }
+        est.paginas.reemplazar(pagina, GUARDADA | lugar.a_bits());
+        self.contar_guardadas_en(&mut est, 1);
+        self.descargar(&mut est, PAGINA);
+        soltar_marco(dir);
+        true
+    }
+
+    /// Terminó la carga de `pagina` desde `lugar` en `marco`. Devuelve si el
+    /// marco quedó en el árbol; si no (falló o la página ya no hace falta), es
+    /// de quien llama.
+    pub(super) fn terminar_carga(&self, pagina: u64, lugar: Lugar, marco: DirFisica, adelantada: bool, resultado: Result<(), Error>) -> bool {
+        let mut est = self.estado.lock();
+        let e = est.paginas.obtener(pagina);
+        if e & (PRESENTE | GUARDADA | PEDIDA) != GUARDADA | PEDIDA || Lugar::de_bits(e) != lugar {
+            return false;
+        }
+        self.descontar_guardadas_en(&mut est, 1);
+        let quedo = match resultado {
+            Ok(()) => {
+                marco_de(marco).obtener_referencia();
+                self.adoptar(marco, pagina);
+                est.paginas.reemplazar(pagina, marco.0 | PRESENTE);
+                self.listar(marco, if adelantada { Entrada::Inactiva } else { Entrada::Activa });
+                true
+            }
+            Err(error) => {
+                est.paginas.reemplazar(pagina, entrada_fallida(error));
+                self.descargar(&mut est, PAGINA);
+                false
+            }
+        };
+        respaldo::soltar_referencia(lugar);
+        drop(est);
+        self.avanzar();
+        quedo
+    }
+
+    /// Pide de vuelta lo guardado en `[desde, hasta)` (solo de `almacen`, si
+    /// se dice) sin esperar. Devuelve las páginas que siguen guardadas, con
+    /// las recién pedidas, y qué impidió pedir más.
+    pub(super) fn traer(&self, desde: u64, hasta: u64, almacen: Option<u8>, forzada: bool) -> (u64, Option<Falta>) {
+        let mut pagina = desde;
+        let mut faltan = 0;
+        loop {
+            {
+                let mut est = self.estado.lock();
+                if est.guardadas == 0 {
+                    return (faltan, None);
+                }
+                for _ in 0..PAGINAS_POR_TRAMO {
+                    let Some((p, e)) = est.paginas.siguiente(pagina, hasta) else {
+                        return (faltan, None);
+                    };
+                    pagina = p + 1;
+                    if e & GUARDADA == 0 || almacen.is_some_and(|a| a != Lugar::de_bits(e).almacen()) {
+                        continue;
+                    }
+                    if e & PEDIDA == 0 {
+                        match self.pedir_guardada(&mut est, p, e, false, forzada, false) {
+                            Ok(()) => {}
+                            // Su respaldo murió: el hilo la marca, no vuelve.
+                            Err(Falta::Paginador(_)) => continue,
+                            Err(falta) => return (faltan + 1, Some(falta)),
+                        }
+                    }
+                    faltan += 1;
+                }
+            }
+            preferencia();
+        }
+    }
+
+    /// El respaldo `almacen` murió: sus páginas de este objeto quedan
+    /// fallidas con `error` y los que esperaban se despiertan. Devuelve cuántas.
+    pub(super) fn perder_guardadas(&self, almacen: u8, error: Error) -> u64 {
+        let mut est = self.estado.lock();
+        if est.guardadas == 0 {
+            return 0;
+        }
+        let (mut perdidas, mut pedidas) = (0u64, 0u64);
+        est.paginas.recorrer(0, u64::MAX, &mut |_, celda| {
+            let e = celda.load(Ordering::Relaxed);
+            if e & GUARDADA == 0 || Lugar::de_bits(e).almacen() != almacen {
+                return;
+            }
+            celda.store(entrada_fallida(error), Ordering::Relaxed);
+            respaldo::soltar_referencia(Lugar::de_bits(e));
+            perdidas += 1;
+            pedidas += u64::from(e & PEDIDA != 0);
+            if perdidas % PAGINAS_POR_TRAMO == 0 {
+                preferencia();
+            }
+        });
+        self.descontar_guardadas_en(&mut est, perdidas);
+        self.descargar(&mut est, pedidas * PAGINA);
+        drop(est);
+        if perdidas != 0 {
+            self.avanzar();
+        }
+        perdidas
+    }
+
+    /// Páginas de `[desde, hasta)` guardadas en el respaldo `almacen`.
+    pub(super) fn guardadas_en(&self, desde: u64, hasta: u64, almacen: u8) -> u64 {
+        let est = self.estado.lock();
+        let mut n = 0;
+        if est.guardadas != 0 {
+            est.paginas.recorrer(desde, hasta, &mut |_, celda| {
+                let e = celda.load(Ordering::Relaxed);
+                n += u64::from(e & GUARDADA != 0 && Lugar::de_bits(e).almacen() == almacen);
+            });
+        }
+        n
     }
 
     // --- Resolución de páginas ---------------------------------------------
@@ -922,9 +1428,7 @@ impl ObjetoMemoria {
                 return Err(e);
             }
         }
-        if self.es_paginada() {
-            presion::agregar_pagina(dir);
-        }
+        self.listar(dir, Entrada::Activa);
         if est.cero_mapeada {
             Self::actuar_en_mapeos(est, pagina, pagina + 1, AccionTablas::Quitar);
         }
@@ -941,9 +1445,7 @@ impl ObjetoMemoria {
             let nueva = e & !COPIAR;
             est.paginas.reemplazar(pagina, nueva);
             self.adoptar(viejo, pagina);
-            if self.es_paginada() {
-                presion::agregar_pagina(viejo);
-            }
+            self.listar(viejo, Entrada::Activa);
             return Ok(nueva);
         }
         let dir = reservar_marco(emergencia)?;
@@ -954,15 +1456,11 @@ impl ObjetoMemoria {
         est.paginas.reemplazar(pagina, nueva);
         // Los mapeos de este objeto que veían el marco compartido lo dejan.
         Self::actuar_en_mapeos(est, pagina, pagina + 1, AccionTablas::Quitar);
-        if self.es_paginada() {
-            if self.es_dueno(viejo) {
-                presion::quitar_pagina(viejo);
-            }
-            presion::agregar_pagina(dir);
+        if self.es_dueno(viejo) {
+            presion::quitar_pagina(viejo);
         }
-        if marco_viejo.soltar_referencia() == 0 {
-            liberar_marco(viejo);
-        }
+        self.listar(dir, Entrada::Activa);
+        soltar_marco(viejo);
         presion::revisar();
         Ok(nueva)
     }
@@ -1015,6 +1513,9 @@ impl ObjetoMemoria {
         let mut e = est.paginas.obtener(pagina);
 
         if e & PRESENTE != 0 {
+            if e & GUARDANDO != 0 {
+                e = self.cancelar_guardado(est, pagina, e);
+            }
             if acceso == Acceso::Leer {
                 let escribible = e & COPIAR == 0 && !(paginada && e & SUCIA == 0);
                 return Ok(PaginaLista { fisica: DirFisica(e & DIRECCION), escribible });
@@ -1027,16 +1528,26 @@ impl ObjetoMemoria {
             }
             return Ok(PaginaLista { fisica: DirFisica(e & DIRECCION), escribible: true });
         }
+        if !paginada && e & (GUARDADA | FALLIDA) != 0 && acceso == Acceso::Escribir && completa {
+            // Lo que había ya no importa: ni se trae ni se lamenta.
+            let dir = self.nueva_pagina(est, pagina, None, 0, emergencia).map_err(Falta::Memoria)?;
+            if e & GUARDADA != 0 {
+                self.olvidar_guardada(est, e);
+            }
+            return Ok(PaginaLista { fisica: dir, escribible: true });
+        }
         if e & FALLIDA != 0 {
-            let codigo = ((e & entrada::ERROR) >> entrada::DESPLAZAMIENTO_ERROR) as i64;
-            return Err(Falta::Paginador(Error::desde_codigo(-codigo).unwrap_or(Error::Hardware)));
+            return Err(Falta::Paginador(error_de(e)));
+        }
+        if e & GUARDADA != 0 {
+            return Err(if e & PEDIDA != 0 { self.espera() } else { self.traer_tocada(est, pagina, e, emergencia) });
         }
         if e & PEDIDA != 0 {
             let p = self.paginado().expect("memoria: página pedida en una memoria sin paginador");
             if p.paginador.esta_cerrado() {
                 return Err(Falta::Paginador(Error::ParCerrado));
             }
-            return Err(Falta::Esperar(self.arc(), p.generacion.load(Ordering::Acquire)));
+            return Err(self.espera());
         }
 
         // Ausente.
@@ -1085,6 +1596,7 @@ impl ObjetoMemoria {
                         fisica::liberar_pagina(dir);
                         return Err(Falta::Memoria(error));
                     }
+                    self.listar(dir, Entrada::Activa);
                     if est.cero_mapeada {
                         Self::actuar_en_mapeos(est, pagina, pagina + 1, AccionTablas::Quitar);
                     }
@@ -1157,11 +1669,13 @@ impl ObjetoMemoria {
             return Err(Error::NoSoportado);
         }
         let mut hecho = 0u64;
+        let mut paciencia = Paciencia::nueva();
         while hecho < largo {
-            let espera = {
+            let reserva = paciencia.usar_reserva();
+            let pausa = {
                 let mut est = self.estado.lock();
                 let mut paginas_en_tramo = 0;
-                let mut espera = None;
+                let mut pausa = None;
                 while hecho < largo && paginas_en_tramo < PAGINAS_POR_TRAMO {
                     let posicion = inicio + hecho;
                     let pagina = posicion / PAGINA;
@@ -1169,25 +1683,26 @@ impl ObjetoMemoria {
                     let n = (PAGINA - dentro).min(largo - hecho);
                     let acceso = if copia.escribe() { Acceso::Escribir } else { Acceso::Leer };
                     let completa = dentro == 0 && n == PAGINA;
-                    match self.pagina_en(&mut *est, pagina, acceso, completa, false) {
+                    match self.pagina_en(&mut *est, pagina, acceso, completa, reserva) {
                         Ok(lista) => {
                             copia.mover(lista.fisica, dentro, hecho, n);
                             hecho += n;
                             paginas_en_tramo += 1;
                         }
-                        Err(Falta::Esperar(o, g)) => {
-                            espera = Some((o, g));
+                        Err(Falta::Esperar(e)) => {
+                            pausa = Some(Pausa::Esperar(e));
+                            break;
+                        }
+                        Err(Falta::Memoria(e)) => {
+                            pausa = Some(Pausa::Memoria(e));
                             break;
                         }
                         Err(falta) => return Err(falta.como_error()),
                     }
                 }
-                espera
+                pausa
             };
-            match espera {
-                Some((objeto, generacion)) => objeto.esperar_paginador(generacion)?,
-                None => preferencia(),
-            }
+            atender_pausa(pausa, &mut paciencia)?;
         }
         Ok(())
     }
@@ -1196,7 +1711,8 @@ impl ObjetoMemoria {
 
     /// Quita las páginas `[desde, hasta)` de esta raíz: las saca de las
     /// tablas, del árbol y de las listas, y libera los marcos que nadie más
-    /// tiene. Las pedidas y fallidas se borran (quien espere vuelve a pedir).
+    /// tiene. Las pedidas y fallidas se borran (quien espere vuelve a pedir) y
+    /// las guardadas sueltan su ranura.
     /// Con `solo_limpias` deja las sucias y las que están en escritura de vuelta.
     fn quitar_paginas(&self, est: &mut Estado, desde: u64, hasta: u64, fijadas: Fijadas, solo_limpias: bool) -> Result<(), Error> {
         let afectada = |e: u64| e & PRESENTE != 0 && !(solo_limpias && e & (SUCIA | ESCRIBIENDO) != 0);
@@ -1215,9 +1731,9 @@ impl ObjetoMemoria {
         // Primero las tablas (con su vaciado de TLB): después ningún mapeo
         // ve los marcos que se liberan abajo.
         Self::actuar_en_mapeos(est, desde, hasta, AccionTablas::Quitar);
-        let es_paginada = self.es_paginada();
         let yo = self as *const ObjetoMemoria as u64;
         let mut quitadas = 0u64;
+        let (mut guardadas, mut pedidas) = (0u64, 0u64);
         let mut vistas = 0u64;
         est.paginas.recorrer(desde, hasta, &mut |_, celda| {
             vistas += 1;
@@ -1226,7 +1742,12 @@ impl ObjetoMemoria {
             }
             let e = celda.load(Ordering::Relaxed);
             if e & PRESENTE == 0 {
-                if e & (FALLIDA | PEDIDA) != 0 {
+                if e & GUARDADA != 0 {
+                    respaldo::soltar_referencia(Lugar::de_bits(e));
+                    guardadas += 1;
+                    pedidas += u64::from(e & PEDIDA != 0);
+                }
+                if e & (FALLIDA | PEDIDA | GUARDADA) != 0 {
                     celda.store(0, Ordering::Relaxed);
                 }
                 return;
@@ -1244,17 +1765,16 @@ impl ObjetoMemoria {
             }
             celda.store(0, Ordering::Relaxed);
             quitadas += 1;
-            if es_paginada && marco.dueno().load(Ordering::Acquire) == yo {
+            if marco.dueno().load(Ordering::Acquire) == yo {
                 presion::quitar_pagina(dir);
             }
-            if marco.soltar_referencia() == 0 {
-                liberar_marco(dir);
-            }
+            soltar_marco(dir);
         });
-        self.descargar(est, quitadas * PAGINA);
+        self.descontar_guardadas_en(est, guardadas);
+        self.descargar(est, (quitadas + pedidas) * PAGINA);
         self.podar(est, desde, hasta);
-        if es_paginada {
-            self.avanzar_paginador();
+        if self.es_paginada() || pedidas != 0 {
+            self.avanzar();
         }
         Ok(())
     }
@@ -1331,7 +1851,7 @@ impl ObjetoMemoria {
                     marco_de(DirFisica(e & DIRECCION)).fijar()?;
                     est.paginas.reemplazar(pagina, e | BLOQUEADA);
                     est.bloqueadas += 1;
-                    if objeto.es_paginada() && objeto.es_dueno(DirFisica(e & DIRECCION)) {
+                    if objeto.es_dueno(DirFisica(e & DIRECCION)) {
                         presion::quitar_pagina(DirFisica(e & DIRECCION));
                     }
                     Ok(())
@@ -1342,7 +1862,6 @@ impl ObjetoMemoria {
                     return Ok(());
                 }
                 let mut est = self.estado.lock();
-                let es_paginada = self.es_paginada();
                 let mut sueltas = 0;
                 est.paginas.recorrer(desde, hasta, &mut |_, celda| {
                     let e = celda.load(Ordering::Relaxed);
@@ -1351,15 +1870,19 @@ impl ObjetoMemoria {
                         marco_de(dir).soltar_fijacion();
                         celda.store(e & !BLOQUEADA, Ordering::Relaxed);
                         sueltas += 1;
-                        if es_paginada {
-                            presion::agregar_pagina(dir);
-                        }
+                        // Al bloquearla el objeto se la apropió.
+                        self.listar(dir, Entrada::Activa);
                     }
                 });
                 est.bloqueadas -= sueltas;
                 Ok(())
             }
             Op::Precargar => {
+                if self.es_anonima() {
+                    // Es una sugerencia: lo que no se pudo pedir se trae al tocarlo.
+                    let _ = self.traer(desde, hasta, None, false);
+                    return Ok(());
+                }
                 if !self.es_paginada() {
                     return Ok(());
                 }
@@ -1368,7 +1891,7 @@ impl ObjetoMemoria {
                 while pagina < hasta {
                     if est.paginas.obtener(pagina) == 0 {
                         match self.pedir(&mut *est, pagina) {
-                            Falta::Esperar(..) => {}
+                            Falta::Esperar(_) => {}
                             otra => return Err(otra.como_error()),
                         }
                     }
@@ -1377,7 +1900,7 @@ impl ObjetoMemoria {
                 Ok(())
             }
             Op::NoNecesario => {
-                if !self.es_paginada() {
+                if !por_arbol {
                     return Ok(());
                 }
                 let est = self.estado.lock();
@@ -1431,30 +1954,33 @@ impl ObjetoMemoria {
         f: &mut dyn FnMut(&ObjetoMemoria, &mut Estado, u64) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut pagina = desde;
+        let mut paciencia = Paciencia::nueva();
         while pagina < hasta {
-            let espera = {
+            let reserva = paciencia.usar_reserva();
+            let pausa = {
                 let mut est = self.estado.lock();
-                let mut espera = None;
+                let mut pausa = None;
                 let tope = hasta.min(pagina + PAGINAS_POR_TRAMO);
                 while pagina < tope {
-                    match self.pagina_en(&mut *est, pagina, acceso, false, false) {
+                    match self.pagina_en(&mut *est, pagina, acceso, false, reserva) {
                         Ok(_) => {
                             f(self, &mut *est, pagina)?;
                             pagina += 1;
                         }
-                        Err(Falta::Esperar(o, g)) => {
-                            espera = Some((o, g));
+                        Err(Falta::Esperar(e)) => {
+                            pausa = Some(Pausa::Esperar(e));
+                            break;
+                        }
+                        Err(Falta::Memoria(e)) => {
+                            pausa = Some(Pausa::Memoria(e));
                             break;
                         }
                         Err(falta) => return Err(falta.como_error()),
                     }
                 }
-                espera
+                pausa
             };
-            match espera {
-                Some((objeto, generacion)) => objeto.esperar_paginador(generacion)?,
-                None => preferencia(),
-            }
+            atender_pausa(pausa, &mut paciencia)?;
         }
         Ok(())
     }
@@ -1463,7 +1989,23 @@ impl ObjetoMemoria {
 
     /// Clon copia al escribir de `[desplazamiento, desplazamiento + largo)`:
     /// una memoria anónima nueva que ve el estado actual y después diverge.
+    ///
+    /// Lo que está en un respaldo no se trae: los dos apuntan a la misma ranura.
     pub fn clonar_copia(&self, desplazamiento: u64, largo: u64) -> Result<Arc<ObjetoMemoria>, Error> {
+        let mut paciencia = Paciencia::nueva();
+        loop {
+            match self.intentar_clonar(desplazamiento, largo) {
+                Err(Error::SinMemoria) => {
+                    if !paciencia.esperar(false)? {
+                        return Err(Error::SinMemoria);
+                    }
+                }
+                otro => return otro,
+            }
+        }
+    }
+
+    fn intentar_clonar(&self, desplazamiento: u64, largo: u64) -> Result<Arc<ObjetoMemoria>, Error> {
         if desplazamiento % PAGINA != 0 {
             return Err(Error::ArgumentoInvalido);
         }
@@ -1485,6 +2027,10 @@ impl ObjetoMemoria {
             return Err(e);
         }
         hijo.cargado = carga.bytes;
+        let guardadas = hijo.guardadas;
+        if let Some(g) = &grupo {
+            g.sumar_guardada(guardadas * PAGINA);
+        }
         // Un clon de una paginada (o de un clon suyo) mira la raíz paginada
         // para lo que no tenga; nunca forma cadenas.
         let padre_paginado = if raiz.es_paginada() {
@@ -1497,7 +2043,21 @@ impl ObjetoMemoria {
         }
         hijo.padre = padre_paginado;
         let redimensionable = self.redimensionable;
-        Ok(Self::construir(Clase::Anonima, paginas, redimensionable, Cache::Normal, grupo, raiz.id, hijo))
+        let clon = Self::construir_con(
+            Clase::Anonima,
+            paginas,
+            redimensionable,
+            Cache::Normal,
+            grupo,
+            raiz.id,
+            hijo,
+            exclusion_actual(),
+        );
+        if guardadas != 0 {
+            respaldo::registrar(&clon.yo)?;
+            clon.registrado.store(true, Ordering::Release);
+        }
+        Ok(clon)
     }
 
     /// Reparte con el árbol del hijo los marcos de `[desde, desde + paginas)`.
@@ -1507,6 +2067,7 @@ impl ObjetoMemoria {
         let mut hubo_compartidas = false;
         let hasta = desde + paginas;
         let mut vistas = 0u64;
+        let anonima = self.es_anonima();
         est.paginas.recorrer(desde, hasta, &mut |pagina, celda| {
             if error.is_some() {
                 return;
@@ -1515,14 +2076,24 @@ impl ObjetoMemoria {
             if vistas % PAGINAS_POR_TRAMO == 0 {
                 preferencia();
             }
-            let e = celda.load(Ordering::Relaxed);
+            let mut e = celda.load(Ordering::Relaxed);
+            let destino = pagina - desde;
+            let faltan = hijo.paginas.nodos_faltantes(destino);
             if e & PRESENTE == 0 {
+                // Lo ausente de una paginada se lo pide el clon a la raíz.
+                if anonima && e & (GUARDADA | FALLIDA) != 0 {
+                    error = repartir_sin_marco(hijo, carga, destino, faltan, e).err();
+                }
                 return;
+            }
+            if e & GUARDANDO != 0 {
+                e &= !(GUARDANDO | VUELO);
+                celda.store(e, Ordering::Relaxed);
+                self.listar(DirFisica(e & DIRECCION), Entrada::Activa);
+                respaldo::contar_cancelada();
             }
             let dir = DirFisica(e & DIRECCION);
             let marco = marco_de(dir);
-            let destino = pagina - desde;
-            let faltan = hijo.paginas.nodos_faltantes(destino);
             if let Err(x) = carga.sumar((faltan + 1) * PAGINA) {
                 error = Some(x);
                 return;
@@ -1622,7 +2193,7 @@ impl ObjetoMemoria {
         est.tamano = nuevas * PAGINA;
         self.tamano.store(est.tamano, Ordering::Release);
         drop(est);
-        self.avanzar_paginador();
+        self.avanzar();
         Ok(())
     }
 
@@ -1724,13 +2295,29 @@ impl ObjetoMemoria {
     /// Saca hasta `destino.len()` páginas desde `desde` de esta memoria
     /// anónima (fuente de `PaginadorProveer`): las que estén se mueven (o se
     /// copian si están compartidas o fijadas) y las ausentes salen en cero.
-    /// Cada marco devuelto tiene una referencia y no está en ningún árbol.
+    /// Cada marco devuelto tiene una referencia y no está en ningún árbol. Las
+    /// que están en un respaldo se traen primero.
     pub(super) fn extraer_paginas(&self, desde: u64, destino: &mut [DirFisica]) -> Result<usize, Error> {
-        let mut est = self.estado.lock();
-        if est.padre.is_some() {
-            return Err(Error::ArgumentoInvalido);
-        }
         let hasta = desde + destino.len() as u64;
+        let mut est = loop {
+            let mut est = self.estado.lock();
+            if est.padre.is_some() {
+                return Err(Error::ArgumentoInvalido);
+            }
+            let falta = (desde..hasta).find_map(|pagina| {
+                (est.paginas.obtener(pagina) & (GUARDADA | FALLIDA | GUARDANDO) != 0)
+                    .then(|| self.pagina_en(&mut est, pagina, Acceso::Leer, false, true).err())
+                    .flatten()
+            });
+            match falta {
+                None => break est,
+                Some(Falta::Esperar(espera)) => {
+                    drop(est);
+                    espera.esperar(false)?;
+                }
+                Some(otra) => return Err(otra.como_error()),
+            }
+        };
         Self::actuar_en_mapeos(&mut *est, desde, hasta, AccionTablas::Quitar);
         let mut sacadas = 0usize;
         for pagina in desde..hasta {
@@ -1747,6 +2334,8 @@ impl ObjetoMemoria {
                     marco_de(copia).obtener_referencia();
                     copia
                 } else {
+                    // Cambia de dueño: sale de las listas de las anónimas.
+                    presion::quitar_pagina(viejo);
                     self.quitar_entrada(&mut *est, pagina);
                     self.descargar(&mut *est, PAGINA);
                     viejo
@@ -1777,9 +2366,7 @@ impl ObjetoMemoria {
         for (k, &dir) in marcos.iter().enumerate() {
             let pagina = desde + k as u64;
             let soltar = |dir: DirFisica| {
-                if marco_de(dir).soltar_referencia() == 0 {
-                    liberar_marco(dir);
-                }
+                soltar_marco(dir);
             };
             if error.is_some() || pagina >= est.tamano / PAGINA || est.paginas.obtener(pagina) & PRESENTE != 0 {
                 soltar(dir);
@@ -1796,7 +2383,7 @@ impl ObjetoMemoria {
                     if est.cero_mapeada {
                         Self::actuar_en_mapeos(&mut *est, pagina, pagina + 1, AccionTablas::Quitar);
                     }
-                    presion::agregar_pagina(dir);
+                    self.listar(dir, Entrada::Activa);
                     guardadas += 1;
                 }
                 Err(x) => {
@@ -1807,7 +2394,7 @@ impl ObjetoMemoria {
             }
         }
         drop(est);
-        self.avanzar_paginador();
+        self.avanzar();
         presion::revisar();
         match error {
             Some(e) if guardadas == 0 => Err(e),
@@ -1819,7 +2406,7 @@ impl ObjetoMemoria {
     /// `error` hasta que el paginador las provea o las invalide.
     pub(super) fn fallar_paginas(&self, desde: u64, hasta: u64, error: Error) {
         let est = self.estado.lock();
-        let marca = FALLIDA | ((error as i64 as u64) << entrada::DESPLAZAMIENTO_ERROR);
+        let marca = entrada_fallida(error);
         est.paginas.recorrer(desde, hasta, &mut |_, celda| {
             let e = celda.load(Ordering::Relaxed);
             if e & PRESENTE == 0 && e & PEDIDA != 0 {
@@ -1827,7 +2414,7 @@ impl ObjetoMemoria {
             }
         });
         drop(est);
-        self.avanzar_paginador();
+        self.avanzar();
     }
 
     /// `Escrito`: las páginas en escritura de vuelta de `[desde, hasta)`
@@ -1922,19 +2509,8 @@ impl ObjetoMemoria {
         let ocupada = e & (SUCIA | ESCRIBIENDO | BLOQUEADA | COPIAR) != 0
             || marco.esta_fijado()
             || marco.referencias().load(Ordering::Acquire) != 1;
-        let mut usada = false;
-        if !ocupada {
-            for m in &est.mapeos {
-                if pagina < m.pagina || pagina >= m.pagina + m.paginas {
-                    continue;
-                }
-                if let Some(zona) = m.zona.upgrade() {
-                    usada |= zona.limpiar_accedida(m.inicio + (pagina - m.pagina) * PAGINA, dir);
-                }
-            }
-        }
-        if ocupada || usada {
-            presion::volver_a_activa(dir);
+        if ocupada || Self::usada(&est, pagina, dir) {
+            self.listar(dir, Entrada::Activa);
             return Recuperacion::Activa;
         }
         Self::actuar_en_mapeos(&mut *est, pagina, pagina + 1, AccionTablas::Quitar);
@@ -1971,6 +2547,24 @@ impl ObjetoMemoria {
     }
 }
 
+/// Indica si `e` es de una página que guarda el vuelo `vuelo`.
+fn es_de_vuelo(e: u64, vuelo: u16) -> bool {
+    e & (PRESENTE | GUARDANDO) == PRESENTE | GUARDANDO && (e & VUELO) >> entrada::DESPLAZAMIENTO_VUELO == u64::from(vuelo)
+}
+
+/// Atiende, sin cerrojos, lo que detuvo un recorrido del núcleo. `Ok` si hay
+/// que seguir.
+fn atender_pausa(pausa: Option<Pausa>, paciencia: &mut Paciencia) -> Result<(), Error> {
+    match pausa {
+        Some(Pausa::Esperar(espera)) => espera.esperar(false),
+        Some(Pausa::Memoria(error)) => if paciencia.esperar(false)? { Ok(()) } else { Err(error) },
+        None => {
+            preferencia();
+            Ok(())
+        }
+    }
+}
+
 /// Carga acumulada mientras se arma el árbol de un clon todavía sin objeto.
 struct Carga<'a> {
     grupo: Option<&'a Arc<Grupo>>,
@@ -1996,14 +2590,30 @@ impl Carga<'_> {
     }
 }
 
+/// Copia al árbol de un clon una entrada sin marco: guardada (comparte la
+/// ranura; si estaba pedida, el clon la pide por su cuenta) o fallida.
+fn repartir_sin_marco(hijo: &mut Estado, carga: &mut Carga<'_>, destino: u64, faltan: u64, e: u64) -> Result<(), Error> {
+    carga.sumar(faltan * PAGINA)?;
+    if e & GUARDADA != 0 {
+        respaldo::sumar_referencia(Lugar::de_bits(e))?;
+    }
+    if let Err(error) = hijo.paginas.poner(destino, e & !PEDIDA, false) {
+        if e & GUARDADA != 0 {
+            respaldo::soltar_referencia(Lugar::de_bits(e));
+        }
+        return Err(error);
+    }
+    hijo.guardadas += u64::from(e & GUARDADA != 0);
+    Ok(())
+}
+
 /// Deshace el árbol de un clon que no llegó a crearse.
 fn liberar_arbol_hijo(hijo: &mut Estado, carga: &mut Carga<'_>) {
     hijo.paginas.vaciar(&mut |_, e| {
         if e & PRESENTE != 0 {
-            let dir = DirFisica(e & DIRECCION);
-            if marco_de(dir).soltar_referencia() == 0 {
-                liberar_marco(dir);
-            }
+            soltar_marco(DirFisica(e & DIRECCION));
+        } else if e & GUARDADA != 0 {
+            respaldo::soltar_referencia(Lugar::de_bits(e));
         }
     });
     carga.devolver();
@@ -2074,28 +2684,30 @@ impl Drop for ObjetoMemoria {
         let yo = self as *const ObjetoMemoria as u64;
         match &self.clase {
             Clase::Anonima | Clase::Paginada(_) => {
-                let es_paginada = self.es_paginada();
+                let guardadas = est.guardadas;
+                self.descontar_guardadas_en(&mut est, guardadas);
                 let mut vistas = 0u64;
                 est.paginas.vaciar(&mut |_, e| {
+                    vistas += 1;
+                    if vistas % 512 == 0 {
+                        preferencia();
+                    }
                     if e & PRESENTE == 0 {
+                        if e & GUARDADA != 0 {
+                            respaldo::soltar_referencia(Lugar::de_bits(e));
+                        }
                         return;
                     }
                     let dir = DirFisica(e & DIRECCION);
                     let marco = marco_de(dir);
-                    if es_paginada && marco.dueno().load(Ordering::Acquire) == yo {
+                    if marco.dueno().load(Ordering::Acquire) == yo {
                         presion::quitar_pagina(dir);
                     }
                     if e & BLOQUEADA != 0 {
                         marco.soltar_fijacion();
                     }
                     // Sin regiones no hay entradas de tablas que apunten aquí.
-                    if marco.soltar_referencia() == 0 {
-                        liberar_marco(dir);
-                    }
-                    vistas += 1;
-                    if vistas % 512 == 0 {
-                        preferencia();
-                    }
+                    soltar_marco(dir);
                 });
             }
             Clase::Contigua { base, paginas } => {
