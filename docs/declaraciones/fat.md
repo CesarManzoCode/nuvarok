@@ -141,9 +141,10 @@ pero dice si la sincronización falló y devuelve el aparato en los dos casos),
 - **`crear`** solo archivos y directorios (`NoSoportado` para aparatos,
   tuberías y enchufes); `crear_simbolico` y `enlazar` dan `NoSoportado`;
   `leer_simbolico` da `ArgumentoInvalido`; `liberar` da `ArgumentoInvalido`
-  para un nodo vivo y `NodoInvalido` para otro, porque FAT nunca deja
-  huérfanos: `desenlazar` y `quitar_directorio` borran de verdad y devuelven
-  `enlaces_restantes: 0`.
+  para un nodo vivo y `Ok` para uno que ya no tiene nombre, porque FAT nunca
+  deja huérfanos: `desenlazar`, `quitar_directorio` y `renombrar` sobre un
+  destino existente borran de verdad y devuelven `enlaces_restantes: 0`, y el
+  servicio llama a `liberar` después ([E-088](../errores/E-088.md)).
 - **`escribir`** devuelve cuántos bytes escribió: todo, o, si se acaba el
   espacio a mitad, lo que cabe en lo que ya tiene el archivo más los clústeres
   libres (`SinEspacio` si no cabe nada); pasar de 4 GiB menos 1 es
