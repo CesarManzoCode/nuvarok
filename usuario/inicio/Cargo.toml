@@ -37,3 +37,4 @@ hora = { path = "../hora" }
 maquinas = { path = "../maquinas" }
 video = { path = "../video" }
 depuracion-red = { path = "../depuracion-red" }
+entorno = { path = "../entorno" }

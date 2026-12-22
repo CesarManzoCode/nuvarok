@@ -48,6 +48,9 @@ pub mod orden {
     /// Adjunta un canal: por él llega un mensaje (`textos`: las claves que
     /// cambiaron) por cada cambio.
     pub const SUSCRIBIR: u32 = 8;
+    /// Adjunta un testigo de `usuarios`: desde ahora esta conexión (y las que
+    /// salgan de ella) habla por esa persona.
+    pub const IDENTIFICAR: u32 = 9;
 }
 
 /// Avisos de cambios.
@@ -71,6 +74,11 @@ pub struct Configuracion(pub Conexion);
 impl Configuracion {
     pub fn nueva(canal: Canal) -> Configuracion {
         Configuracion(Conexion::nueva(canal))
+    }
+
+    /// `testigo`: el canal de `usuarios::Cliente::testigo`.
+    pub fn identificar(&self, testigo: &Canal) -> R<()> {
+        self.0.pedir(orden::IDENTIFICAR, &Escritor::default(), &[testigo]).map(drop)
     }
 
     pub fn leer(&self, clave: &str) -> R<String> {
