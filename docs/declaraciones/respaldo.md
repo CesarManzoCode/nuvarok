@@ -30,9 +30,13 @@ Servicio de modo usuario con la política de la memoria de respaldo e intercambi
 - *Aparato:* un disco, una partición o un rango del servicio `disco`, un rango de una USB, o un aparato hecho de memoria del servicio (para pruebas). La página 0 es una cabecera (firma `NUVRESP1`, versión, tamaño, identificador). `PREPARAR` se niega si reconoce un sistema de archivos, una tabla de particiones u otro volumen, salvo con `FORZAR`. Las páginas van cifradas con AES-XTS (caja `cripto`) con una clave aleatoria de cada arranque y el número de escritura como ajuste; su suma queda en memoria. Lo que se guarda junto se escribe junto.
 - Una parte de cada aparato (500 milésimas) se reserva para lo que descarga la memoria comprimida: lo más antiguo cuando pasa del 90 % de su límite (hasta el 80 %), por edad si se configura, y directamente lo que no comprime.
 
+Lo que un almacén rechaza el núcleo lo ofrece al de menor prioridad; tras 64 rechazos seguidos deja descansar a ese respaldo.
+
 **Lo que promete.** Una página que no vuelve como se guardó no se entrega: se completa con error y se registra con el almacén, la ranura y las sumas. Un guardado que no se puede hacer se completa con error y la página sigue en memoria. `QUITAR` contesta cuando todo volvió; quitar un aparato trae antes a memoria lo que la comprimida tenía en él, aunque pase de su límite, y dice las páginas perdidas.
 
 **Política.** La del núcleo (empezar 60 y parar 90 milésimas libres, preferencia 60, 32 en vuelo, 7 páginas vecinas); límites por grupo (al pasarlos se expulsa lo que sobra); exclusiones; expulsión pedida de un proceso, de un grupo o de todos. Memoria crítica (menos de 20 milésimas libres o recuperables): avisa a los suscritos y, si sigue tras la gracia, termina al que más ocupa de los procesos y grupos declarados con `VIGILAR`, nunca uno excluido, y registra todos los candidatos con su tamaño.
+
+**Quién no sale.** El núcleo excluye al que atiende un respaldo o un paginador, y la memoria que ellos crean.
 
 **Camino al disco.** El núcleo excluye solo al que atiende el respaldo. `usb` (o su `anfitrion`), `disco` y `administrador` los excluye quien lanza el servicio (`Cliente::excluir`), antes de agregar un almacén en un aparato.
 
@@ -54,4 +58,4 @@ Los valores por omisión de la política que no fijen un comportamiento, los tex
 - El núcleo avisa solo al pasar de no tener pedidos a tenerlos: hay que tomar hasta que dé cero.
 
 ## Pruebas
-Sección «memoria de respaldo e intercambio» de `inicio`: lanza el servicio y excluye el camino al disco; política por omisión, rechazo de una inválida y energía; expulsa memoria propia con contenido conocido (un valor, texto, ruido) con la memoria comprimida y con un aparato en memoria, comprueba que baja lo residente y que todo vuelve igual; quitar un almacén con páginas fuera; una página dañada a propósito llega como error; memoria crítica con un hijo excluido y otro no; en la zona `Uso::Respaldo` de la USB, negativa a pisar un volumen, ida y vuelta solo USB sin texto en claro en el aparato, y descarga de la comprimida a la USB y regreso. Al final no queda ningún almacén ni el servicio.
+Sección «memoria de respaldo e intercambio» de `inicio`: lanza el servicio y excluye el camino al disco; política por omisión, rechazo de una inválida y energía; lanza un testigo (el mismo `respaldo.elf` con un canal «testigo»: `inicio` atiende un paginador y por eso su memoria nunca sale) y expulsa su memoria de contenido conocido (un valor, texto, ruido) con la memoria comprimida y con un aparato en memoria, comprueba que baja lo residente y que todo vuelve igual; quitar un almacén con páginas fuera; una página dañada a propósito llega como error; memoria crítica con un hijo excluido y otro no; en la zona `Uso::Respaldo` de la USB, negativa a pisar un volumen, ida y vuelta solo USB sin texto en claro en el aparato, y descarga de la comprimida a la USB y regreso. Al final no queda ningún almacén ni el servicio.

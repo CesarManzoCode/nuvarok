@@ -40,6 +40,7 @@ mod reconocer;
 mod reserva;
 mod servicio;
 mod suma;
+pub mod testigo;
 
 pub use aparato::FIRMA;
 pub use politica::{Politica, accion};

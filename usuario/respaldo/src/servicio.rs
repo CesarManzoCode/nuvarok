@@ -552,7 +552,7 @@ impl Servicio {
             return Err(fallo(Error::ArgumentoInvalido, "el límite de la memoria comprimida es menor que un tramo de 64 KiB"));
         }
         // Se ofrecen tres páginas por cada una del límite: lo que se espera que comprima.
-        let ofrecidas = (efectivo / PAGINA as u64).saturating_mul(3).min(u64::from(u32::MAX - 1));
+        let ofrecidas = (efectivo / PAGINA as u64).saturating_mul(3).min((1 << 30) - 1);
         let c = Comprimida::nueva(ofrecidas, self.semilla, limite);
         self.crear_almacen(ofrecidas, prioridad, Datos::Comprimida(Box::new(c)), true)
     }
