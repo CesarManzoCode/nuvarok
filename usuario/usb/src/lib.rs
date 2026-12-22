@@ -574,10 +574,16 @@ impl Cliente {
 
     /// Abre otra conexión con el servicio (para darla a otro programa).
     pub fn conectar(&self) -> Result<Cliente, Error> {
+        Ok(Cliente::nuevo(self.conectar_canal()?))
+    }
+
+    /// Como `conectar`, pero devuelve el canal para pasarlo a otro proceso
+    /// (que lo envuelve con `Cliente::nuevo`).
+    pub fn conectar_canal(&self) -> Result<Canal, Error> {
         let (nuestro, suyo) = Canal::crear()?;
         let peticion = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
         self.llamar(&peticion, Some(&suyo))?;
-        Ok(Cliente::nuevo(nuestro))
+        Ok(nuestro)
     }
 
     /// Si el servicio oye los eventos de energía (`suscrito`) y cuántas veces
