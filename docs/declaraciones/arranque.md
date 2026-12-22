@@ -5,7 +5,7 @@ capa: base
 codigo: arranque/
 depende_de: [comun]
 decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-049]
-errores: []
+errores: [E-191]
 zonas_protegidas:
   - ruta: arranque/src/cpu.rs#saltar_al_nucleo
     huella: ""

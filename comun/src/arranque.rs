@@ -16,7 +16,7 @@ pub const PAGINA: u64 = 4096;
 /// Máximo de regiones del mapa de memoria que se entregan.
 pub const MAX_REGIONES: usize = 512;
 /// Máximo de programas del paquete de arranque.
-pub const MAX_PROGRAMAS: usize = 32;
+pub const MAX_PROGRAMAS: usize = 56;
 /// Largo máximo del nombre de un programa del paquete de arranque.
 pub const LARGO_NOMBRE: usize = 48;
 /// Largo máximo de la línea de opciones del núcleo.
