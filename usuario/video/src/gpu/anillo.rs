@@ -5,6 +5,7 @@
 use super::espacios::Espacios;
 use super::paquetes::*;
 use super::registros::*;
+use super::sucesos::Sucesos;
 use super::volcado;
 use crate::interfaz::{Anillo, Bufer, Clase, Falla, MemoriaVideo, Motor, R, Registros, Valla};
 use alloc::boxed::Box;
@@ -41,6 +42,7 @@ pub struct AnilloMotor {
     motor: Motor,
     regs: Rc<dyn Registros>,
     espacios: Rc<Espacios>,
+    sucesos: Rc<Sucesos>,
     memoria: Box<dyn Bufer>,
     control: Rc<dyn Bufer>,
     /// Palabras escritas desde el arranque del motor; el anillo da la vuelta.
@@ -53,7 +55,6 @@ pub struct AnilloMotor {
     vivo: Cell<bool>,
     /// Trabajos que se perdieron en el último reinicio (primera y última valla).
     perdidos: Cell<(u64, u64)>,
-    avisos: Cell<u64>,
     reinicios: Cell<u32>,
     /// Última valla vista por `vigilar` y desde cuándo.
     vigilancia: Cell<(u64, u64)>,
@@ -64,6 +65,7 @@ impl AnilloMotor {
         motor: Motor,
         regs: Rc<dyn Registros>,
         espacios: Rc<Espacios>,
+        sucesos: Rc<Sucesos>,
         control: Rc<dyn Bufer>,
         mem: &dyn MemoriaVideo,
     ) -> R<AnilloMotor> {
@@ -71,6 +73,7 @@ impl AnilloMotor {
             motor,
             regs,
             espacios,
+            sucesos,
             memoria: mem.reservar(Clase::Sistema, LARGO, 4096)?,
             control,
             escrito: Cell::new(0),
@@ -79,7 +82,6 @@ impl AnilloMotor {
             por_vmid: RefCell::new([0; 16]),
             vivo: Cell::new(false),
             perdidos: Cell::new((1, 0)),
-            avisos: Cell::new(0),
             reinicios: Cell::new(0),
             vigilancia: Cell::new((0, 0)),
         })
@@ -164,12 +166,8 @@ impl AnilloMotor {
         self.por_vmid.borrow()[vmid as usize] > self.completada()
     }
 
-    pub fn contar_aviso(&self) {
-        self.avisos.set(self.avisos.get() + 1);
-    }
-
     pub fn avisos(&self) -> u64 {
-        self.avisos.get()
+        self.sucesos.avisos(self.motor)
     }
 
     fn palabras_libres(&self) -> u64 {
@@ -200,6 +198,7 @@ impl AnilloMotor {
                     volcado::motor(&*self.regs, self)
                 )));
             }
+            self.sucesos.apartar();
             self.regs.pausa_us(20);
             pasado += 20;
         }
@@ -256,7 +255,7 @@ impl AnilloMotor {
             self.completada(),
             self.emitida.get(),
             self.escrito.get(),
-            self.avisos.get(),
+            self.avisos(),
             self.reinicios.get()
         )
     }
@@ -342,6 +341,8 @@ impl Anillo for AnilloMotor {
                     volcado::motor(&*self.regs, self)
                 )));
             }
+            // Un acceso sin mapa detiene al motor hasta que se le da página.
+            self.sucesos.apartar();
             // Los trabajos cortos se ven enseguida y los largos no gastan bus.
             let paso = (pasado / 8).clamp(1, 100);
             self.regs.pausa_us(paso);

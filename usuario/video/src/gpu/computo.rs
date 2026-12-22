@@ -97,6 +97,9 @@ impl Cola {
         COLA_PERSISTENTE.escribir(regs, PERSISTENTE);
         // Que el lector de fines de trabajo empiece desde el principio.
         COLA_EOP_LECTURA.escribir(regs, 1 << 31);
+        COLA_EOP_ESCRITURA.escribir(regs, 0);
+        COLA_EOP_SUCESOS.escribir(regs, 0);
+        COLA_EOP_ESCRITURA_MEMORIA.escribir(regs, 0);
         COLA_ACTIVA.escribir(regs, 1);
     }
 }
@@ -137,15 +140,19 @@ pub fn arrancar(regs: &dyn Registros, anillo: &AnilloMotor, fijo: &dyn Bufer) ->
     Ok(format!("cola de cómputo en marcha (activa {activa:#x}, valla {})", valla.0))
 }
 
-/// Con la cola ya seleccionada, la saca del MEC si estaba puesta.
+/// Con la cola ya seleccionada, la saca del MEC si estaba puesta. Si el MEC no
+/// la suelta, se apaga a mano; solo es error que siga activa.
 fn sacar_cola(regs: &dyn Registros) -> R<()> {
     if COLA_ACTIVA.leer(regs) & 1 == 0 {
         return Ok(());
     }
     COLA_SACAR.escribir(regs, 1);
     let r = COLA_ACTIVA.esperar(regs, "salida de la cola de cómputo", 1, 0, PLAZO_SACAR_US);
+    if r.is_err() {
+        COLA_ACTIVA.escribir(regs, 0);
+    }
     COLA_SACAR.escribir(regs, 0);
-    r.map(|_| ())
+    if COLA_ACTIVA.leer(regs) & 1 == 0 { Ok(()) } else { r.map(|_| ()) }
 }
 
 /// Saca la cola y deja sus registros como si nunca hubiera estado.

@@ -262,7 +262,7 @@ impl Servicio {
         let mut avisos = Vec::new();
         let mut de_pantalla = false;
         if let Some(m) = &e.motores {
-            for suceso in m.interrupcion(&*e.regs) {
+            for suceso in m.interrupcion() {
                 match suceso {
                     Evento::FalloMemoria(f) => avisos.push(f.texto()),
                     Evento::OrdenRechazada(t) => avisos.push(t),

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/dibujo
 depende_de: [video, video-gpu]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052]
-errores: []
+errores: [E-205, E-206]
 zonas_protegidas:
   - ruta: usuario/video/src/dibujo/revisor.rs#revisar
     huella: ""
@@ -82,11 +82,13 @@ Investigación: [I-054](../investigacion/externa/I-054.md).
 
 ## Dónde tener más cuidado
 
-- **La valla no dice si hubo fallo de memoria**: el motor descarta el acceso y
-  sigue. Por eso al terminar se pregunta `fallos_de`, que incluye lo que el
+- **La valla no dice si hubo fallo de memoria**: el acceso va a una página de
+  descarte y el trabajo sigue ([E-206](../errores/E-206.md)). Por eso al terminar se pregunta `fallos_de`, que incluye lo que el
   aparato ya registró y nadie atendió. El fallo puede quedar anotado un poco después
   de la valla: entonces ese trabajo sale terminado y se condena al cliente en el
   siguiente.
+- **Las órdenes se mapean con lectura y ejecución**: el procesador de órdenes pide
+  las dos ([E-205](../errores/E-205.md)).
 - **Una valla perdida cuenta como terminada**; solo `Anillo::esperar` distingue.
 - **Lo que otras partes mandan directo al anillo** no está en esta cola: tras una
   recuperación, cada una vuelve a mandar lo suyo.

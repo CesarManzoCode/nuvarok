@@ -81,8 +81,9 @@ pub fn configurar(regs: &dyn Registros) -> Configuracion {
 
     for vmid in 0..16 {
         GRBM_COLA.escribir(regs, vmid << 4);
-        // Accesos sin alinear permitidos y sin reintentos: un fallo se informa.
-        SOMBREADOR_MEMORIA.escribir(regs, 3 << 3 | 1 << 12);
+        // Accesos sin alinear permitidos y con reintentos, como los contextos
+        // de los concentradores (E-206).
+        SOMBREADOR_MEMORIA.escribir(regs, 3 << 3);
         // Ventanas de memoria privada y compartida de los sombreadores
         // (bits 63 a 48), fuera de los 48 bits que se pueden mapear.
         SOMBREADOR_VENTANAS.escribir(regs, if vmid == 0 { 0 } else { 0x1000 | 0x2000 << 16 });

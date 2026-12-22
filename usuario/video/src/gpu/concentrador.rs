@@ -63,6 +63,12 @@ const L2_VALOR4: u32 = 0xc1 & !0xc0;
 const FALLOS_DESVIADOS: u32 = 0x1ffc;
 const CONTEXTO_ENCENDIDO: u32 = 1;
 const CONTEXTO_REINTENTOS: u32 = 0x180;
+/// Un acceso sin página o sin permiso se repite hasta que la haya: en esta
+/// familia, sin reintento el motor se queda colgado (E-206). La página la pone
+/// `Espacios::desviar`.
+const CONTEXTO_REINTENTAR: u32 = 0x80;
+/// Reintento mientras una página se mueve, y aviso también de los reintentos.
+const FALLOS_CON_REINTENTO: u32 = 1 << 18 | 1 << 19;
 /// Interrupción y desvío a la página de descarte, por cada clase de fallo.
 const CONTEXTO_FALLOS: u32 = 0x7f_fe00;
 /// Tablas de cuatro niveles, con bloques de 512 páginas.
@@ -106,7 +112,11 @@ pub struct FalloMemoria {
     pub cliente: u32,
     pub escritura: bool,
     pub ejecucion: bool,
+    /// El aparato repite el acceso hasta que haya página.
+    pub reintenta: bool,
     pub estado: u32,
+    /// Por qué no se le pudo dar página, si no se pudo.
+    pub sin_pagina: Option<String>,
     pub veces: u32,
 }
 
@@ -119,7 +129,7 @@ impl FalloMemoria {
         };
         let e = self.estado;
         format!(
-            "fallo de memoria en {}: {} de {:#x}, VMID {}, cliente {} ({}), permisos negados {:#x}, error de tablas {}, error de mapeo {}, más fallos {}, estado {:#010x}, veces {}",
+            "fallo de memoria en {}: {} de {:#x}, VMID {}, cliente {} ({}), permisos negados {:#x}, error de tablas {}, error de mapeo {}, más fallos {}, estado {:#010x}, {}, veces {}{}",
             if self.grafico { "GFXHUB" } else { "MMHUB" },
             acceso,
             self.direccion,
@@ -131,7 +141,9 @@ impl FalloMemoria {
             e >> 8 & 1,
             e & 1,
             e,
-            self.veces
+            if self.reintenta { "con reintento" } else { "sin reintento" },
+            self.veces,
+            self.sin_pagina.as_ref().map_or(String::new(), |p| format!(", y sin página que darle: {p}"))
         )
     }
 }
@@ -218,7 +230,7 @@ impl Concentrador {
         self.mc.mas(APERTURA_PAGINA).escribir(regs, (fuera >> 12) as u32);
         self.mc.mas(APERTURA_PAGINA + 1).escribir(regs, (fuera >> 44) as u32);
         self.par(regs, FALLO_PAGINA, descarte >> 12);
-        self.l2.mas(FALLO_CONTROL2).cambiar(regs, 1 << 18, 1 << 18);
+        self.l2.mas(FALLO_CONTROL2).cambiar(regs, FALLOS_CON_REINTENTO, FALLOS_CON_REINTENTO);
 
         self.mc.mas(L1_CONTROL).cambiar(regs, L1_BITS, L1_VALOR);
         self.l2.mas(L2_CONTROL).cambiar(regs, L2_BITS, L2_VALOR);
@@ -238,7 +250,7 @@ impl Concentrador {
             self.l2.mas(CONTEXTO_CONTROL + vmid).cambiar(
                 regs,
                 CONTEXTO_ENCENDIDO | CONTEXTO_FORMA | CONTEXTO_REINTENTOS | CONTEXTO_FALLOS,
-                CONTEXTO_ENCENDIDO | CONTEXTO_NIVELES | CONTEXTO_FALLOS,
+                CONTEXTO_ENCENDIDO | CONTEXTO_NIVELES | CONTEXTO_REINTENTAR | CONTEXTO_FALLOS,
             );
             self.par(regs, CONTEXTO_DESDE + 2 * vmid, 0);
             self.par(regs, CONTEXTO_HASTA + 2 * vmid, (1 << 36) - 1);

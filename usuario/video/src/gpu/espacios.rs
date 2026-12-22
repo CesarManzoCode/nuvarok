@@ -28,18 +28,18 @@ pub struct Espacios {
     gart: Rc<Gart>,
     reserva: Box<dyn Bufer>,
     libres: RefCell<Vec<u32>>,
-    /// Tabla raíz de cada VMID repartido.
-    raices: RefCell<[Option<u32>; 16]>,
+    /// Tablas de cada VMID repartido.
+    arboles: RefCell<[Option<Rc<Arbol>>; 16]>,
 }
 
 impl Espacios {
     pub fn nuevo(regs: Rc<dyn Registros>, gart: Rc<Gart>, reserva: Box<dyn Bufer>) -> Rc<Espacios> {
         let n = (reserva.largo() as u64 / PAGINA) as u32;
-        Rc::new(Espacios { regs, gart, reserva, libres: RefCell::new((0..n).rev().collect()), raices: RefCell::new([None; 16]) })
+        Rc::new(Espacios { regs, gart, reserva, libres: RefCell::new((0..n).rev().collect()), arboles: RefCell::default() })
     }
 
     pub fn vivo(&self, vmid: u32) -> bool {
-        vmid == 0 || self.raices.borrow().get(vmid as usize).is_some_and(|r| r.is_some())
+        vmid == 0 || self.arboles.borrow().get(vmid as usize).is_some_and(|a| a.is_some())
     }
 
     /// Reparte un VMID para el que `ocupado` diga que no queda trabajo: si uno
@@ -49,13 +49,14 @@ impl Espacios {
             return Err(Falla::nueva("espacios de la gráfica: los 15 VMID están repartidos o con trabajo pendiente"));
         };
         let raiz = self.tomar_tabla()?;
-        self.raices.borrow_mut()[vmid as usize] = Some(raiz);
-        let espacio = Espacio {
+        let arbol = Rc::new(Arbol {
             vmid,
-            comun: self.clone(),
             raiz: RefCell::new(Tabla { pagina: raiz, hijas: BTreeMap::new() }),
             tablas: Cell::new(1),
-        };
+            descarte: Cell::new(None),
+        });
+        self.arboles.borrow_mut()[vmid as usize] = Some(arbol.clone());
+        let espacio = Espacio { arbol, comun: self.clone() };
         self.fijar(vmid, raiz);
         self.gart.vaciar_vmid(vmid, Vaciado::Completo)?;
         Ok(espacio)
@@ -65,7 +66,7 @@ impl Espacios {
     /// un reinicio del motor gráfico).
     pub fn reponer(&self) -> R<()> {
         for vmid in 1..16 {
-            let raiz = self.raices.borrow()[vmid as usize];
+            let raiz = self.arboles.borrow()[vmid as usize].as_ref().map(|a| a.raiz.borrow().pagina);
             if let Some(r) = raiz {
                 self.fijar(vmid, r);
                 self.gart.vaciar_vmid(vmid, Vaciado::Ligero)?;
@@ -75,8 +76,43 @@ impl Espacios {
     }
 
     pub fn en_uso(&self) -> (usize, usize) {
-        let espacios = self.raices.borrow().iter().flatten().count();
+        let espacios = self.arboles.borrow().iter().flatten().count();
         (espacios, self.reserva.largo() / PAGINA as usize - self.libres.borrow().len())
+    }
+
+    /// Le da página a un acceso que falló, para que el motor que lo repite siga
+    /// adelante: la de descarte de su propio espacio, que ningún otro cliente
+    /// ve. Una página del cliente sin el permiso pedido queda desviada también, y
+    /// su memoria intacta. Es error que no haya a quién o con qué: entonces el
+    /// motor queda detenido hasta que se recupere.
+    // Zona protegida: aislamiento entre clientes (docs/declaraciones/video-gpu.md).
+    pub fn desviar(&self, vmid: u32, direccion: u64, escritura: bool, ejecucion: bool) -> R<()> {
+        let arbol = self.arboles.borrow().get(vmid as usize).cloned().flatten();
+        let Some(arbol) = arbol else {
+            return Err(Falla::nueva(format!("el VMID {vmid} no es de nadie")));
+        };
+        let direccion = direccion & !(PAGINA - 1);
+        let hoja = match arbol.hoja(direccion) {
+            // Avisos repetidos de un acceso ya desviado.
+            Some(h) if h.desviada => return Ok(()),
+            // Aviso viejo: ya hay página y permiso, basta con que se relea.
+            Some(h) if (h.escribir || !escritura) && (h.ejecutar || !ejecucion) => {
+                return self.gart.vaciar_vmid(vmid, Vaciado::Ligero);
+            }
+            Some(h) => Hoja { desviada: true, ..h },
+            None => Hoja { propia: false, escribir: true, ejecutar: true, desviada: true },
+        };
+        let pagina = match arbol.descarte.get() {
+            Some(p) => p,
+            None => {
+                let p = self.tomar_tabla()?;
+                arbol.descarte.set(Some(p));
+                p
+            }
+        };
+        let pte = self.fisica(pagina) | PTE_VALIDA | PTE_LEER | PTE_ESCRIBIR | PTE_EJECUTAR;
+        arbol.poner(self, &mut arbol.raiz.borrow_mut(), direccion, NIVEL_RAIZ, hoja, pte)?;
+        self.gart.vaciar_vmid(vmid, Vaciado::Ligero)
     }
 
     fn fijar(&self, vmid: u32, raiz: u32) {
@@ -112,18 +148,96 @@ struct Tabla {
 
 enum Hija {
     Tabla(Tabla),
-    Pagina,
+    Pagina(Hoja),
+}
+
+/// Lo que hay en una dirección.
+#[derive(Clone, Copy)]
+struct Hoja {
+    /// La mapeó el cliente; si no, solo recibe lo que falló.
+    propia: bool,
+    escribir: bool,
+    ejecutar: bool,
+    /// Va a la página de descarte.
+    desviada: bool,
+}
+
+/// Las tablas de un VMID.
+struct Arbol {
+    vmid: u32,
+    raiz: RefCell<Tabla>,
+    tablas: Cell<usize>,
+    /// Página de la reserva que recibe lo que falla. En cero al tomarla.
+    descarte: Cell<Option<u32>>,
 }
 
 pub struct Espacio {
-    vmid: u32,
+    arbol: Rc<Arbol>,
     comun: Rc<Espacios>,
-    raiz: RefCell<Tabla>,
-    tablas: Cell<usize>,
 }
 
 fn entrada(direccion: u64, nivel: u32) -> u64 {
     direccion >> (12 + 9 * nivel) & (ENTRADAS - 1)
+}
+
+impl Arbol {
+    fn hoja(&self, direccion: u64) -> Option<Hoja> {
+        fn mirar(t: &Tabla, direccion: u64, nivel: u32) -> Option<Hoja> {
+            match t.hijas.get(&entrada(direccion, nivel))? {
+                Hija::Tabla(h) => mirar(h, direccion, nivel - 1),
+                Hija::Pagina(h) => Some(*h),
+            }
+        }
+        mirar(&self.raiz.borrow(), direccion, NIVEL_RAIZ)
+    }
+
+    /// Si el cliente tiene algo mapeado ahí.
+    fn mapeada(&self, direccion: u64) -> bool {
+        self.hoja(direccion).is_some_and(|h| h.propia)
+    }
+
+    fn poner(&self, comun: &Espacios, t: &mut Tabla, direccion: u64, nivel: u32, hoja: Hoja, pte: u64) -> R<()> {
+        let e = entrada(direccion, nivel);
+        if nivel == 0 {
+            comun.poner(t.pagina, e, pte);
+            t.hijas.insert(e, Hija::Pagina(hoja));
+            return Ok(());
+        }
+        if !t.hijas.contains_key(&e) {
+            if self.tablas.get() >= TABLAS_POR_ESPACIO {
+                return Err(Falla::nueva(format!("espacio VMID {}: pasa de {TABLAS_POR_ESPACIO} tablas de páginas", self.vmid)));
+            }
+            let pagina = comun.tomar_tabla()?;
+            self.tablas.set(self.tablas.get() + 1);
+            comun.poner(t.pagina, e, comun.fisica(pagina) | PTE_VALIDA);
+            t.hijas.insert(e, Hija::Tabla(Tabla { pagina, hijas: BTreeMap::new() }));
+        }
+        match t.hijas.get_mut(&e) {
+            Some(Hija::Tabla(h)) => self.poner(comun, h, direccion, nivel - 1, hoja, pte),
+            _ => Err(Falla::nueva(format!("espacio VMID {}: tabla de nivel {nivel} incoherente en {direccion:#x}", self.vmid))),
+        }
+    }
+
+    /// Quita la página y deja en `sueltas` las tablas que quedaron vacías; se
+    /// devuelven a la reserva solo después de vaciar la TLB.
+    fn quitar(&self, comun: &Espacios, t: &mut Tabla, direccion: u64, nivel: u32, sueltas: &mut Vec<u32>) {
+        let e = entrada(direccion, nivel);
+        let vacia = match t.hijas.get_mut(&e) {
+            Some(Hija::Tabla(h)) => {
+                self.quitar(comun, h, direccion, nivel - 1, sueltas);
+                if h.hijas.is_empty() {
+                    sueltas.push(h.pagina);
+                }
+                h.hijas.is_empty()
+            }
+            Some(Hija::Pagina(_)) => true,
+            None => false,
+        };
+        if vacia {
+            t.hijas.remove(&e);
+            comun.poner(t.pagina, e, 0);
+        }
+    }
 }
 
 impl Espacio {
@@ -131,77 +245,23 @@ impl Espacio {
         if direccion % PAGINA != 0 || largo == 0 || largo % PAGINA != 0 || direccion.checked_add(largo).is_none_or(|f| f > LIMITE) {
             return Err(Falla::nueva(format!(
                 "espacio VMID {}: {direccion:#x} (+{largo:#x}) no está alineado a 4096 o pasa de {LIMITE:#x}",
-                self.vmid
+                self.arbol.vmid
             )));
         }
         Ok(())
     }
 
-    fn mapeada(&self, direccion: u64) -> bool {
-        fn mirar(t: &Tabla, direccion: u64, nivel: u32) -> bool {
-            match t.hijas.get(&entrada(direccion, nivel)) {
-                Some(Hija::Tabla(h)) => mirar(h, direccion, nivel - 1),
-                Some(Hija::Pagina) => true,
-                None => false,
-            }
-        }
-        mirar(&self.raiz.borrow(), direccion, NIVEL_RAIZ)
-    }
-
-    fn poner(&self, t: &mut Tabla, direccion: u64, nivel: u32, pte: u64) -> R<()> {
-        let e = entrada(direccion, nivel);
-        if nivel == 0 {
-            self.comun.poner(t.pagina, e, pte);
-            t.hijas.insert(e, Hija::Pagina);
-            return Ok(());
-        }
-        if !t.hijas.contains_key(&e) {
-            if self.tablas.get() >= TABLAS_POR_ESPACIO {
-                return Err(Falla::nueva(format!("espacio VMID {}: pasa de {TABLAS_POR_ESPACIO} tablas de páginas", self.vmid)));
-            }
-            let pagina = self.comun.tomar_tabla()?;
-            self.tablas.set(self.tablas.get() + 1);
-            self.comun.poner(t.pagina, e, self.comun.fisica(pagina) | PTE_VALIDA);
-            t.hijas.insert(e, Hija::Tabla(Tabla { pagina, hijas: BTreeMap::new() }));
-        }
-        match t.hijas.get_mut(&e) {
-            Some(Hija::Tabla(h)) => self.poner(h, direccion, nivel - 1, pte),
-            _ => Err(Falla::nueva(format!("espacio VMID {}: tabla de nivel {nivel} incoherente en {direccion:#x}", self.vmid))),
-        }
-    }
-
-    /// Quita la página y deja en `sueltas` las tablas que quedaron vacías; se
-    /// devuelven a la reserva solo después de vaciar la TLB.
-    fn quitar(&self, t: &mut Tabla, direccion: u64, nivel: u32, sueltas: &mut Vec<u32>) {
-        let e = entrada(direccion, nivel);
-        let vacia = match t.hijas.get_mut(&e) {
-            Some(Hija::Tabla(h)) => {
-                self.quitar(h, direccion, nivel - 1, sueltas);
-                if h.hijas.is_empty() {
-                    sueltas.push(h.pagina);
-                }
-                h.hijas.is_empty()
-            }
-            Some(Hija::Pagina) => true,
-            None => false,
-        };
-        if vacia {
-            t.hijas.remove(&e);
-            self.comun.poner(t.pagina, e, 0);
-        }
-    }
-
     fn quitar_tramo(&self, direccion: u64, largo: u64) -> R<()> {
         let mut sueltas = Vec::new();
         {
-            let mut raiz = self.raiz.borrow_mut();
+            let mut raiz = self.arbol.raiz.borrow_mut();
             for d in (direccion..direccion + largo).step_by(PAGINA as usize) {
-                self.quitar(&mut raiz, d, NIVEL_RAIZ, &mut sueltas);
+                self.arbol.quitar(&self.comun, &mut raiz, d, NIVEL_RAIZ, &mut sueltas);
             }
         }
         // Si no se confirma el vaciado, las tablas sueltas no se reutilizan.
-        self.comun.gart.vaciar_vmid(self.vmid, Vaciado::Completo)?;
-        self.tablas.set(self.tablas.get() - sueltas.len());
+        self.comun.gart.vaciar_vmid(self.arbol.vmid, Vaciado::Completo)?;
+        self.arbol.tablas.set(self.arbol.tablas.get() - sueltas.len());
         self.comun.libres.borrow_mut().extend(sueltas);
         Ok(())
     }
@@ -209,7 +269,7 @@ impl Espacio {
 
 impl EspacioGpu for Espacio {
     fn vmid(&self) -> u32 {
-        self.vmid
+        self.arbol.vmid
     }
 
     // Zona protegida: aislamiento entre clientes (docs/declaraciones/video-gpu.md).
@@ -219,7 +279,7 @@ impl EspacioGpu for Espacio {
         let video = self.comun.gart.video();
         let origen = bufer.direccion();
         if origen % PAGINA != 0 {
-            return Err(Falla::nueva(format!("espacio VMID {}: el búfer {origen:#x} no está alineado a 4096", self.vmid)));
+            return Err(Falla::nueva(format!("espacio VMID {}: el búfer {origen:#x} no está alineado a 4096", self.arbol.vmid)));
         }
         let mut permisos = PTE_VALIDA | PTE_LEER;
         if escribir {
@@ -230,29 +290,35 @@ impl EspacioGpu for Espacio {
         }
         // Todas las páginas se resuelven antes de tocar una tabla.
         let mut entradas = Vec::with_capacity((largo / PAGINA) as usize);
+        let hoja = Hoja { propia: true, escribir, ejecutar, desviada: false };
+        // Donde antes falló un acceso hay una página que la TLB puede recordar.
+        let mut vaciado = Vaciado::Ligero;
         for d in (0..largo).step_by(PAGINA as usize) {
-            if self.mapeada(direccion + d) {
-                return Err(Falla::nueva(format!("espacio VMID {}: {:#x} ya está mapeada", self.vmid, direccion + d)));
+            if self.arbol.mapeada(direccion + d) {
+                return Err(Falla::nueva(format!("espacio VMID {}: {:#x} ya está mapeada", self.arbol.vmid, direccion + d)));
+            }
+            if self.arbol.hoja(direccion + d).is_some() {
+                vaciado = Vaciado::Completo;
             }
             entradas.push(match bufer.clase() {
                 Clase::Video if video.contiene(origen + d) => video.a_fisica(origen + d) & PTE_DIRECCION | permisos,
                 Clase::Video => {
-                    return Err(Falla::nueva(format!("espacio VMID {}: {:#x} no es memoria de video", self.vmid, origen + d)));
+                    return Err(Falla::nueva(format!("espacio VMID {}: {:#x} no es memoria de video", self.arbol.vmid, origen + d)));
                 }
                 Clase::Sistema => {
                     let bus = self.comun.gart.bus(origen + d).ok_or_else(|| {
-                        Falla::nueva(format!("espacio VMID {}: {:#x} no está en la GART", self.vmid, origen + d))
+                        Falla::nueva(format!("espacio VMID {}: {:#x} no está en la GART", self.arbol.vmid, origen + d))
                     })?;
                     bus | PTE_SISTEMA | PTE_ESPIADA | permisos
                 }
             });
         }
         let puestas = {
-            let mut raiz = self.raiz.borrow_mut();
+            let mut raiz = self.arbol.raiz.borrow_mut();
             let pasos = (direccion..).step_by(PAGINA as usize);
-            entradas.iter().zip(pasos).try_for_each(|(&pte, d)| self.poner(&mut raiz, d, NIVEL_RAIZ, pte))
+            entradas.iter().zip(pasos).try_for_each(|(&pte, d)| self.arbol.poner(&self.comun, &mut raiz, d, NIVEL_RAIZ, hoja, pte))
         };
-        let r = puestas.and_then(|()| self.comun.gart.vaciar_vmid(self.vmid, Vaciado::Ligero));
+        let r = puestas.and_then(|()| self.comun.gart.vaciar_vmid(self.arbol.vmid, vaciado));
         if let Err(e) = r {
             // Nada a medias: se quita lo que alcanzó a ponerse.
             return Err(match self.quitar_tramo(direccion, largo) {
@@ -266,8 +332,8 @@ impl EspacioGpu for Espacio {
     fn desmapear(&self, direccion: u64, largo: u64) -> R<()> {
         self.comprobar(direccion, largo)?;
         for d in (direccion..direccion + largo).step_by(PAGINA as usize) {
-            if !self.mapeada(d) {
-                return Err(Falla::nueva(format!("espacio VMID {}: {d:#x} no está mapeada", self.vmid)));
+            if !self.arbol.mapeada(d) {
+                return Err(Falla::nueva(format!("espacio VMID {}: {d:#x} no está mapeada", self.arbol.vmid)));
             }
         }
         self.quitar_tramo(direccion, largo)
@@ -276,12 +342,12 @@ impl EspacioGpu for Espacio {
 
 impl Drop for Espacio {
     fn drop(&mut self) {
-        GENERAL.quitar_tabla(&*self.comun.regs, self.vmid);
+        GENERAL.quitar_tabla(&*self.comun.regs, self.arbol.vmid);
         if self.comun.gart.estado_grafico().is_ok() {
-            GRAFICO.quitar_tabla(&*self.comun.regs, self.vmid);
+            GRAFICO.quitar_tabla(&*self.comun.regs, self.arbol.vmid);
         }
         // Sin confirmación, el VMID y sus tablas no se vuelven a repartir.
-        if self.comun.gart.vaciar_vmid(self.vmid, Vaciado::Completo).is_err() {
+        if self.comun.gart.vaciar_vmid(self.arbol.vmid, Vaciado::Completo).is_err() {
             return;
         }
         fn juntar(t: &Tabla, v: &mut Vec<u32>) {
@@ -292,7 +358,8 @@ impl Drop for Espacio {
                 }
             }
         }
-        juntar(&self.raiz.borrow(), &mut self.comun.libres.borrow_mut());
-        self.comun.raices.borrow_mut()[self.vmid as usize] = None;
+        juntar(&self.arbol.raiz.borrow(), &mut self.comun.libres.borrow_mut());
+        self.comun.libres.borrow_mut().extend(self.arbol.descarte.take());
+        self.comun.arboles.borrow_mut()[self.arbol.vmid as usize] = None;
     }
 }

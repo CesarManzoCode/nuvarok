@@ -5,20 +5,23 @@ capa: pieza
 codigo: usuario/video/src/gpu
 depende_de: [video]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-045]
-errores: [E-194, E-199, E-200, E-201]
+errores: [E-194, E-199, E-200, E-201, E-205, E-206, E-207]
 zonas_protegidas:
   - ruta: usuario/video/src/gpu/concentrador.rs#programar
     huella: ""
-    motivo: "La apertura del sistema debe cubrir siempre la memoria de video entera: por ella lee la pantalla encendida. La página para lo que cae fuera de las aperturas va por su dirección física de video y la de los fallos por la de bus de una página del sistema: cruzarlas cuelga los motores (E-200)."
+    motivo: "La apertura del sistema debe cubrir siempre la memoria de video entera: por ella lee la pantalla encendida. La página para lo que cae fuera de las aperturas va por su dirección física de video y la de los fallos por la de bus de una página del sistema: cruzarlas cuelga los motores (E-200). Los contextos de clientes van con reintento y el del manejador sin él (E-206)."
   - ruta: usuario/video/src/gpu/espacios.rs#mapear
     huella: ""
     motivo: "Aislamiento entre clientes: resuelve todas las páginas antes de tocar una tabla, no pisa una ya mapeada y solo devuelve tablas y VMID a la reserva después de confirmar el vaciado de la TLB. Cambiarlo puede dejar a un programa alcanzando memoria de otro."
+  - ruta: usuario/video/src/gpu/espacios.rs#desviar
+    huella: ""
+    motivo: "Le da página a un acceso que falló: siempre la de descarte del mismo espacio, nunca una compartida, para que un cliente no lea lo que otro escribió fuera de su mapa."
   - ruta: usuario/video/src/gpu/mod.rs#arrancar
     huella: ""
     motivo: "Orden del arranque: la SMU saca al motor gráfico de GFXOFF antes de tocar sus registros (si no, no contestan), el PSP recibe la TMR antes que cualquier pieza, el RLC arranca antes que el CP, y el cómputo antes que gráficos (E-199)."
   - ruta: usuario/video/src/gpu/grafico.rs#reiniciar
     huella: ""
-    motivo: "Solo reinicia CP, RLC y tuberías gráficas. Agregar el concentrador de memoria o usar los reinicios de gráfica entera (modos 1 y 2) apaga la pantalla."
+    motivo: "Solo reinicia CP, RLC y tuberías gráficas. Agregar el concentrador de memoria o usar los reinicios de gráfica entera (modos 1 y 2) apaga la pantalla. La cola de cómputo se saca antes de llamarla (E-207)."
 ---
 
 # video-gpu
@@ -30,9 +33,10 @@ Investigación: [I-052](../investigacion/externa/I-052.md). Vive en modo usuario
 ([D-021](../decisiones/D-021.md)), sin código de Linux
 ([D-011](../decisiones/D-011.md)).
 
-Estado al 2026-12-22: en la máquina real arrancaron la memoria, las interrupciones,
-la SMU, el PSP, el SDMA y el cómputo, que corrieron trabajos. Gráficos no arrancó ([E-199](../errores/E-199.md)) y los
-accesos sin mapa colgaban a los demás ([E-200](../errores/E-200.md)); los dos arreglos **no se han probado en la máquina**.
+Estado al 2026-12-22: en la máquina real arrancan y trabajan los tres motores, y el
+dibujo del propio servicio sale bien. Los trabajos de clientes no terminaban
+([E-205](../errores/E-205.md)), un acceso sin mapa colgaba el motor ([E-206](../errores/E-206.md)) y el cómputo
+no volvía de un reinicio ([E-207](../errores/E-207.md)); los tres arreglos **no se han probado en la máquina**.
 
 ## Qué hace y qué promete
 
@@ -41,7 +45,8 @@ accesos sin mapa colgaban a los demás ([E-200](../errores/E-200.md)); los dos a
   acceso a búferes.
 - `concentrador.rs`: GFXHUB y MMHUB (aperturas, contextos, vaciado de TLB, fallos).
 - `gart.rs`: memoria del sistema para el VMID 0. `espacios.rs`: VMID 1 a 15.
-- `interrupciones.rs`: anillo IH. `psp.rs`, `microcodigo.rs`: carga firmada.
+- `interrupciones.rs`: anillo IH. `sucesos.rs`: qué dice cada aviso y qué se hace
+  con él. `psp.rs`, `microcodigo.rs`: carga firmada.
   `smu.rs`: energía, relojes y temperatura.
 - `paquetes.rs`: PM4 y SDMA. `anillo.rs`: el anillo, común a los tres motores.
 - `grafico.rs` (RLC y CP), `computo.rs` (MEC), `copias.rs` (SDMA).
@@ -57,7 +62,7 @@ accesos sin mapa colgaban a los demás ([E-200](../errores/E-200.md)); los dos a
 - `Gpu::iniciar(regs: Rc<dyn Registros>, gart: Rc<Gart>, mem, microcodigo)`. Solo
   es error quedarse sin memoria. Cada etapa guarda su resultado (`etapas`,
   `informe`); si un motor no arranca, `anillo(motor)` da `None` y lo demás sigue.
-- `interrupcion(regs)` devuelve `Vec<Evento>`: el servicio reparte los de
+- `interrupcion()` devuelve `Vec<Evento>`: el servicio reparte los de
   `Pantalla` a quien maneje la pantalla.
 - `tomar_fallos(vmid)`: entrega y olvida los fallos de memoria de un espacio, sin
   perder los demás sucesos, que quedan para `interrupcion`.
@@ -79,8 +84,11 @@ error con el volcado del motor; no reinicia nada, porque el plazo es de quien ll
 ### Espacios de clientes
 Direcciones de 0 a 2^47, páginas de 4 KiB, permisos de lectura, escritura y
 ejecución. Un VMID no se vuelve a repartir mientras quede un trabajo suyo. Los
-accesos sin mapa o sin permiso no llegan a memoria de nadie: van a la página de
-descarte y producen un `FalloMemoria` con dirección, VMID, cliente y permiso.
+accesos sin mapa o sin permiso no llegan a memoria de nadie y producen un
+`FalloMemoria` con dirección, VMID, cliente y permiso. El aparato repite el acceso
+hasta tener página: `Espacios::desviar` le da la de descarte de ese mismo espacio y el
+trabajo sigue ([E-206](../errores/E-206.md)). Mientras no se le da, el motor está detenido; por eso
+`esperar` y el envío a un anillo lleno atienden también los avisos.
 Un espacio gasta como mucho la cuarta parte de la reserva de tablas (8 MiB).
 
 ### Recuperación
@@ -90,7 +98,7 @@ reiniciar CP, RLC y tuberías; después, cargar otra vez el microcódigo y repet
 detener y arrancar; después, apagar y encender el motor por la SMU y cargarlo otra vez. Un
 motor que se cuelga tras los dos pasos se retira y su trabajo pasa al procesador. Con 8
 trabajos cumplidos sin colgarse se vuelve a empezar por el primer paso. Reiniciar gráficos reinicia también cómputo, porque
-comparten el bloque. Los trabajos perdidos devuelven error al esperarlos.
+comparten el bloque; antes se saca la cola de cómputo, que sobrevive al reinicio ([E-207](../errores/E-207.md)). Los trabajos perdidos devuelven error al esperarlos.
 
 ### Suspender y reanudar
 `suspender` detiene los motores, devuelve la TMR y cierra el anillo del PSP.
@@ -105,7 +113,7 @@ pruebas de `prueba.rs`.
 ## No tocar sin revisar
 - `concentrador.rs#programar`: la pantalla lee por la apertura del sistema; cada
   página de descarte va en su espacio de direcciones.
-- `espacios.rs#mapear`: aislamiento entre clientes.
+- `espacios.rs#mapear` y `#desviar`: aislamiento entre clientes.
 - `mod.rs#arrancar`: orden entre SMU, PSP, RLC, cómputo y gráficos.
 - `grafico.rs#reiniciar`: qué bits se reinician sin apagar la pantalla.
 
