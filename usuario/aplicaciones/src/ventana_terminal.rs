@@ -140,8 +140,18 @@ impl Vista {
             let celdas = (0..self.columnas)
                 .map(|c| {
                     let celda = self.rejilla.celda(c, f);
-                    let mut frente = if celda.frente == self.base.0 { t.texto } else { celda.frente };
-                    let mut fondo = if celda.fondo == self.base.1 { 0 } else { celda.fondo };
+                    // Los colores propios, también intercambiados (texto
+                    // invertido), son los del tema.
+                    let mut frente = match celda.frente {
+                        c if c == self.base.0 => t.texto,
+                        c if c == self.base.1 => t.fondo,
+                        c => c,
+                    };
+                    let mut fondo = match celda.fondo {
+                        c if c == self.base.1 => 0,
+                        c if c == self.base.0 => t.texto,
+                        c => c,
+                    };
                     if elegido.is_some_and(|(a, b)| (f, c) >= (a.1, a.0) && (f, c) <= (b.1, b.0)) {
                         fondo = t.realce;
                     }
