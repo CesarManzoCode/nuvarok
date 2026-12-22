@@ -253,14 +253,17 @@ pub fn leer_sensor(ctl: &mut Controlador, codec: u8, w: &Widget) -> Result<Senso
 }
 
 /// La conexión de un pin según su configuración y lo que dijo el sensor.
-pub fn conexion_de(pin: &InfoPin, sensor: Option<&Sensor>) -> u8 {
+/// `eld_propio`: el códec da el ELD por sus propios verbos (AMD); en él el bit
+/// de ELD válido no significa nada (sin audio en la gráfica el sensor entero es
+/// 0x7fffffff, «sin medida», con la presencia apagada).
+pub fn conexion_de(pin: &InfoPin, sensor: Option<&Sensor>, eld_propio: bool) -> u8 {
     if pin.conectividad() == 2 {
         return conexion::FIJA;
     }
     match sensor {
         Some(s) if pin.detecta_presencia() => {
-            // En HDMI y DisplayPort hay monitor útil cuando hay presencia y ELD válido.
-            if s.presente && (!pin.es_hdmi_dp() || s.eld_valido) {
+            // En HDMI y DisplayPort hay monitor útil cuando hay presencia y ELD.
+            if s.presente && (!pin.es_hdmi_dp() || eld_propio || s.eld_valido) {
                 conexion::CONECTADA
             } else {
                 conexion::DESCONECTADA
@@ -399,6 +402,14 @@ pub fn preparar_entrada(ctl: &mut Controlador, codec: &Codec, ruta: &Ruta) -> Re
         if w.conexiones.len() > 1 && w.tipo != tipo_widget::MEZCLADOR && w.tipo != tipo_widget::PIN {
             ctl.v12(d, *nid, V_FIJAR_SELECCION, u32::from(*idx))?;
         }
+        // Un mezclador suma todas sus entradas: las que no son de esta ruta se
+        // silencian.
+        if w.tipo == tipo_widget::MEZCLADOR && w.amp_entrada.presente && w.amp_entrada.puede_silenciar() {
+            for otra in (0..w.conexiones.len().min(16) as u8).filter(|i| i != idx) {
+                let a = AmpRuta { nid: *nid, entrada: true, indice: otra, amp: w.amp_entrada, es_pin: false };
+                fijar_amp(ctl, d, &a, 0, true)?;
+            }
+        }
         // Amplificador de entrada de ese widget en la conexión elegida, a 0 dB y sin silencio.
         if w.amp_entrada.presente && w.tipo != tipo_widget::PIN {
             let a = AmpRuta { nid: *nid, entrada: true, indice: *idx, amp: w.amp_entrada, es_pin: false };
@@ -426,4 +437,29 @@ pub fn preparar_entrada(ctl: &mut Controlador, codec: &Codec, ruta: &Ruta) -> Re
         fijar_amp(ctl, d, &a, crudo, false)?;
     }
     Ok(())
+}
+
+/// El amplificador que lleva el volumen de captura: el de entrada con más pasos.
+fn amp_de_captura(codec: &Codec, ruta: &Ruta) -> Option<AmpRuta> {
+    let mut amps = amplificadores(codec, ruta);
+    amps.retain(|a| a.entrada);
+    indice_de_volumen(&amps).map(|i| amps[i])
+}
+
+/// Volumen (0..=100) con el que arranca una entrada: el que da 0 dB.
+pub fn volumen_de_captura_inicial(codec: &Codec, ruta: &Ruta) -> u32 {
+    match amp_de_captura(codec, ruta) {
+        Some(a) if a.amp.pasos() > 0 => (a.amp.desplazamiento().min(a.amp.pasos()) * 100 + a.amp.pasos() / 2) / a.amp.pasos(),
+        _ => 100,
+    }
+}
+
+/// Fija el volumen de captura sobre todo el recorrido del amplificador (la
+/// ganancia positiva en una entrada no suena en ningún altavoz). Devuelve las
+/// décimas de decibelio, si la ruta tiene amplificador ajustable.
+pub fn aplicar_volumen_captura(ctl: &mut Controlador, codec: &Codec, ruta: &Ruta, volumen: u32) -> Result<Option<i32>, Fallo> {
+    let Some(a) = amp_de_captura(codec, ruta) else { return Ok(None) };
+    let crudo = (volumen.min(100) * a.amp.pasos() + 50) / 100;
+    fijar_amp(ctl, codec.direccion, &a, crudo, false)?;
+    Ok(Some(a.amp.decimas_db(crudo)))
 }
