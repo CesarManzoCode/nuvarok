@@ -24,6 +24,9 @@ pub enum Pieza {
     Dmcub = 51,
 }
 
+/// El tamaño de página con que el núcleo redondea las memorias que entrega.
+const PAGINA: usize = 4096;
+
 pub struct Trozo<'a> {
     pub pieza: Pieza,
     pub datos: &'a [u8],
@@ -42,10 +45,13 @@ impl<'a> Archivo<'a> {
             .ok_or_else(|| Falla::nueva(format!("microcódigo: falta «{nombre}» en el paquete de arranque")))?;
         let a = Archivo { nombre: &m.nombre, datos: &m.datos };
         let dicho = a.palabra(0)? as usize;
-        if dicho != m.datos.len() {
-            return Err(Falla::nueva(format!("microcódigo «{nombre}»: dice medir {dicho} bytes y mide {}", m.datos.len())));
+        // El núcleo entrega cada archivo en páginas enteras: lo que sobra
+        // después de lo que la cabecera dice medir es menos de una página de ceros.
+        let sobra = m.datos.get(dicho..).filter(|s| s.len() < PAGINA && s.iter().all(|&b| b == 0));
+        if sobra.is_none() {
+            return Err(Falla::nueva(format!("microcódigo «{nombre}»: dice medir {dicho} bytes y su memoria es de {}", m.datos.len())));
         }
-        Ok(a)
+        Ok(Archivo { nombre: &m.nombre, datos: &m.datos[..dicho] })
     }
 
     fn palabra(&self, desde: usize) -> R<u32> {

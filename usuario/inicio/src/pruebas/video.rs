@@ -29,7 +29,7 @@ use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
 pub struct Prueba {
     /// El servicio sigue vivo hasta el final: el audio de la HDMI depende de él.
-    _cliente: Cliente,
+    cliente: Cliente,
 }
 
 fn falla(que: &str, e: ErrorVideo) -> Falla {
@@ -158,30 +158,69 @@ pub fn ejecutar(
     probar_servicio(informe, &c);
 
     // Pase lo que pase, la consola del núcleo vuelve a quedar a la vista.
-    informe.probar("Soltar la pantalla: vuelve lo que dejó el firmware y la consola del núcleo", || {
-        let suelta = c.soltar().map_err(|e| falla("SOLTAR", e));
-        let estado = c.estado().map_err(|e| falla("ESTADO", e));
-        if suelta.is_err() || estado.is_err() {
-            // El servicio no contesta o no pudo: que el núcleo vuelva a
-            // dibujar en la superficie del firmware.
-            let recurso = ctx.raiz()?.derivar(TipoRecurso::Pantalla).en("RecursoDerivar(Pantalla)")?;
-            recurso.cambiar_pantalla(None).en("PantallaCambiar(0)")?;
-        }
-        suelta?;
-        let e = estado?;
-        exigir(e.duena == 0, || format!("después de SOLTAR, ESTADO dice dueña {}", e.duena))?;
-        Ok(dice("soltó la pantalla", format!("dueña 0, {}", texto_modo(&Modo::from(&e.modo)))))
-    });
+    let v = Prueba { cliente: c };
+    v.soltar(informe, ctx);
     // Al final: apaga la imagen unos segundos y termina en la del núcleo.
-    comprobaciones(informe, &c, parte::PANTALLA, "motor de pantalla (la imagen se apaga unos segundos)");
-    informe.probar("El audio de la salida queda encendido para la sección de sonido", || {
-        let Some(a) = c.audio().map_err(|e| falla("AUDIO", e))? else {
-            return Ok(dice("pidió la salida con audio", String::from("la salida a la vista no declara audio")));
-        };
-        exigir(a.datos.estado == 1, || String::from("el audio de la salida no quedó encendido (ver el informe del servicio)"))?;
-        Ok(dice("pidió la salida con audio", format!("encendida en el conector {}", a.datos.conector)))
-    });
-    Some(Prueba { _cliente: c })
+    comprobaciones(informe, &v.cliente, parte::PANTALLA, "motor de pantalla (la imagen se apaga unos segundos)");
+    Some(v)
+}
+
+impl Prueba {
+    /// Suelta la pantalla y comprueba que volvió lo que había.
+    pub fn soltar(&self, informe: &mut Informe, ctx: &Ctx) {
+        let c = &self.cliente;
+        informe.probar("Soltar la pantalla: vuelve lo que dejó el firmware y la consola del núcleo", || {
+            let suelta = c.soltar().map_err(|e| falla("SOLTAR", e));
+            let estado = c.estado().map_err(|e| falla("ESTADO", e));
+            if suelta.is_err() || estado.is_err() {
+                // El servicio no contesta o no pudo: que el núcleo vuelva a
+                // dibujar en la superficie del firmware.
+                let recurso = ctx.raiz()?.derivar(TipoRecurso::Pantalla).en("RecursoDerivar(Pantalla)")?;
+                recurso.cambiar_pantalla(None).en("PantallaCambiar(0)")?;
+            }
+            suelta?;
+            let e = estado?;
+            exigir(e.duena == 0, || format!("después de SOLTAR, ESTADO dice dueña {}", e.duena))?;
+            Ok(dice("soltó la pantalla", format!("dueña 0, {}", texto_modo(&Modo::from(&e.modo)))))
+        });
+    }
+
+    /// Toma la pantalla y la deja con señal HDMI y un patrón, con su audio
+    /// encendido, para la sección de sonido. La pantalla queda tomada mientras
+    /// viva lo que devuelve: después se llama a `soltar`.
+    pub fn poner_con_sonido(&self, informe: &mut Informe) -> Option<Superficie> {
+        let c = &self.cliente;
+        let mut visible: Option<Superficie> = None;
+        informe.probar("Poner la salida con sonido para la sección siguiente (queda un patrón a la vista)", || {
+            if c.audio().map_err(|e| falla("AUDIO", e))?.is_none() {
+                return Ok(dice("pidió la salida con audio", "la salida a la vista no declara audio"));
+            }
+            let antes = c.estado().map_err(|e| falla("ESTADO", e))?;
+            let modo = Modo::from(&antes.modo);
+            exigir(modo.ancho != 0, || String::from("ESTADO no dice qué modo hay puesto"))?;
+            c.tomar().map_err(|e| falla("TOMAR", e))?;
+            // Desde aquí hay que soltar la pantalla aunque algo falle.
+            let puesto = (|| {
+                let s = superficie_con_patron(c, &modo, 0)?;
+                c.fijar_modo(antes.conector, &modo, Some(s.id())).map_err(|e| falla("FIJAR_MODO", e))?;
+                Ok(s)
+            })();
+            let s = match puesto {
+                Ok(s) => s,
+                Err(f) => {
+                    c.soltar().map_err(|e| falla("SOLTAR", e))?;
+                    return Err(f);
+                }
+            };
+            visible = Some(s);
+            let audio = c.audio().map_err(|e| falla("AUDIO", e))?;
+            exigir(audio.is_some_and(|a| a.datos.estado == 1), || {
+                String::from("el audio de la salida no quedó encendido (ver el informe del servicio)")
+            })?;
+            Ok(dice("fijó el modo con su señal de sonido", format!("{}, conector {}", texto_modo(&modo), antes.conector)))
+        });
+        visible
+    }
 }
 
 /// Pide al servicio las comprobaciones de una de sus partes.

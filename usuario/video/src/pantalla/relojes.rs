@@ -13,6 +13,15 @@ const OSCILADOR_KHZ: u64 = 3_600_000;
 /// Reloj de datos que se pide como mínimo con la pantalla encendida.
 const DATOS_MINIMO_KHZ: u32 = 400_000;
 
+/// Los contadores de relojes de pantalla están en la segunda instancia del
+/// bloque de relojes, a esta distancia de la primera.
+const CONTADORES: u32 = 0x200;
+/// Frecuencia medida de DISPCLK y de DPPCLK, en unidades de 100 kHz.
+const CUENTA_DISPCLK: u32 = CONTADORES + 0x8a;
+const CUENTA_DPPCLK: u32 = CONTADORES + 0x8b;
+/// Lo que se espera a que un reloj pedido se vea en su contador.
+const PLAZO_RELOJ_US: u64 = 20_000;
+
 /// El divisor que codifica un identificador de 7 bits, en cuartos.
 fn divisor(id: u32) -> u64 {
     u64::from(match id {
@@ -24,15 +33,29 @@ fn divisor(id: u32) -> u64 {
     })
 }
 
-/// DISPCLK y DPPCLK que hay ahora, en kHz (0 si el divisor no se entiende).
+/// DISPCLK y DPPCLK que hay ahora, en kHz (0 si no se pueden saber). Los mide
+/// la gráfica; el divisor de DISPCLK (el que deja la SMU, bits 14:8) solo
+/// sirve de respaldo.
 pub fn actuales(p: Puerto) -> (u32, u32) {
-    let v = p.lr(DISPCLK_DIVISOR);
-    let de = |id: u32| (4 * OSCILADOR_KHZ).checked_div(divisor(id)).unwrap_or(0) as u32;
-    (de(v & 0x7f), de(v >> 24 & 0x7f))
+    let cuenta = |r| match p.regs.leer(Bloque::Clka, 0, r) {
+        v @ 1..=0xffff => v * 100,
+        _ => 0,
+    };
+    let disp = match cuenta(CUENTA_DISPCLK) {
+        0 => (4 * OSCILADOR_KHZ).checked_div(divisor(p.lr(DISPCLK_DIVISOR) >> 8 & 0x7f)).unwrap_or(0) as u32,
+        khz => khz,
+    };
+    (disp, cuenta(CUENTA_DPPCLK))
+}
+
+/// Dos lecturas del mismo reloj: la cuenta baila en su última cifra.
+pub fn parecidos(a: u32, b: u32) -> bool {
+    a.abs_diff(b) <= a.max(b) / 200
 }
 
 /// Sube DISPCLK y DPPCLK para `pixel_khz` si hace falta (nunca los baja) y
-/// asegura el mínimo de memoria.
+/// asegura el mínimo de memoria. `pixel_khz` cubre todo lo que está encendido:
+/// un reloj que no se puede leer se pide para eso, nunca para menos.
 pub fn asegurar(p: Puerto, pixel_khz: u32, dormido_khz: u32) -> R<()> {
     let hace_falta = (u64::from(pixel_khz) * 101 / 100) as u32;
     let (disp, dpp) = actuales(p);
@@ -44,14 +67,21 @@ pub fn asegurar(p: Puerto, pixel_khz: u32, dormido_khz: u32) -> R<()> {
     }
     smu::reloj_pantalla(p.regs, RelojPantalla::LecturaMinimo, DATOS_MINIMO_KHZ)?;
     smu::reloj_pantalla(p.regs, RelojPantalla::LecturaReposo, dormido_khz)?;
-    let (disp, dpp) = actuales(p);
-    if disp < pixel_khz || dpp < pixel_khz {
-        return Err(falla!(
-            "los relojes de pantalla quedaron en {} y {} kHz y el modo pide {} (divisores {:#x})",
-            disp, dpp, pixel_khz, p.lr(DISPCLK_DIVISOR)
-        ));
+    let mut pasado = 0;
+    loop {
+        let (disp, dpp) = actuales(p);
+        if disp >= pixel_khz && dpp >= pixel_khz {
+            return Ok(());
+        }
+        if pasado >= PLAZO_RELOJ_US {
+            return Err(falla!(
+                "los relojes de pantalla quedaron en {} y {} kHz y el modo pide {} (divisores {:#x})",
+                disp, dpp, pixel_khz, p.lr(DISPCLK_DIVISOR)
+            ));
+        }
+        p.pausa(100);
+        pasado += 100;
     }
-    Ok(())
 }
 
 pub fn poner_disp(p: Puerto, khz: u32) -> R<()> {

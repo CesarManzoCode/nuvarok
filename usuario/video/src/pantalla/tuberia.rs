@@ -285,14 +285,29 @@ pub fn sacar(p: Puerto, i: usize) {
 pub fn conectadas(p: Puerto, opp: usize) -> Vec<usize> {
     let mut orden = Vec::new();
     let mut m = p.l(inst(MPC_SALIDA, PASO_MPC_SALIDA, opp)) & 0xf;
-    while (m as usize) < TUBERIAS && orden.len() < TUBERIAS {
+    // Cada mezclador se mira una vez: el firmware deja en `MPCC_ABAJO` un 0
+    // que no usa, y seguirlo daría vueltas sobre la misma tubería.
+    for _ in 0..TUBERIAS {
+        if m as usize >= TUBERIAS {
+            break;
+        }
         let arriba = p.l(inst(MPCC_ARRIBA, PASO_MPCC, m as usize)) & 0xf;
-        if (arriba as usize) < TUBERIAS {
+        if (arriba as usize) < TUBERIAS && !orden.contains(&(arriba as usize)) {
             orden.insert(0, arriba as usize);
+        }
+        if p.l(inst(MPCC_CONTROL, PASO_MPCC, m as usize)) & 3 != MPCC_MEZCLA {
+            break;
         }
         m = p.l(inst(MPCC_ABAJO, PASO_MPCC, m as usize)) & 0xf;
     }
     orden
+}
+
+/// Borra el aviso de «se quedó sin datos»: cuenta lo que pase desde aquí.
+pub fn olvidar_agotada(p: Puerto, i: usize) {
+    let control = inst(HUBP_CONTROL, PASO_HUBP, i);
+    p.c(control, HUBP_AGOTADO_LIMPIAR, HUBP_AGOTADO_LIMPIAR);
+    p.c(control, HUBP_AGOTADO_LIMPIAR, 0);
 }
 
 /// Los bits de «se quedó sin datos» de una tubería.

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/capas
 depende_de: [comun, biblioteca, cripto, cifrado, raid, volumenes, disco, usb]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045]
-errores: []
+errores: [E-196]
 zonas_protegidas:
   - ruta: usuario/capas/src/operaciones.rs#libres
     huella: ""
@@ -32,7 +32,8 @@ protocolo que `disco`. Investigación: [I-044](../investigacion/propia/I-044.md)
   dos bases que se pisan no se admiten.
 - **Nodos**: base, cifrado abierto, conjunto RAID, grupo y volumen abierto.
   Cada uno dice sobre cuáles está (`ARBOL`). Un nodo con algo encima no se
-  ofrece, no se vuelve a usar y no se cierra (`Ocupado`).
+  ofrece, no se vuelve a usar y no se cierra (`Ocupado`); como `LISTAR` no lo
+  da, `disco::Cliente` lo ve como `NoEncontrado`.
 - **Protocolo de `disco`**: `LISTAR`, `IDENTIFICAR`, `PARTICIONES`, `LEER`,
   `ESCRIBIR`, `VACIAR`, `CONECTAR`, `LEER_MEMORIA`, `ESCRIBIR_MEMORIA`,
   `ERRORES` y `ENERGIA` sobre los nodos ofrecidos; el número de disco es el del

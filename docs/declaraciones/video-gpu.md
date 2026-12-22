@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/gpu
 depende_de: [video]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-045]
-errores: []
+errores: [E-194]
 zonas_protegidas:
   - ruta: usuario/video/src/gpu/concentrador.rs#programar
     huella: ""
@@ -30,8 +30,9 @@ Investigación: [I-052](../investigacion/externa/I-052.md). Vive en modo usuario
 ([D-021](../decisiones/D-021.md)), sin código de Linux
 ([D-011](../decisiones/D-011.md)).
 
-Estado al 2026-12-21: escrito y compilado en la imagen; **no se ha corrido en
-la máquina real**.
+Estado al 2026-12-22: en la máquina real arrancaron la memoria, las interrupciones,
+la SMU y el PSP; **los motores no se han visto en marcha** (el microcódigo se
+rechazaba, [E-194](../errores/E-194.md)).
 
 ## Qué hace y qué promete
 
@@ -117,6 +118,8 @@ pruebas de `prueba.rs`.
   privilegio y puede escribir registros.
 - Las piezas `asd`, `ce`, `pfp`, `me`, `mec`, `rlc`, `sdma` y `dmcub` deben venir
   en el paquete de arranque. `ta` (HDCP) no se usa.
+- El microcódigo llega en páginas enteras: su largo es el que dice su cabecera y lo que
+  sobra son ceros ([E-194](../errores/E-194.md)).
 - La cola de cómputo se pone por registros, sin KIQ: alcanza para una cola.
 
 ## Pruebas

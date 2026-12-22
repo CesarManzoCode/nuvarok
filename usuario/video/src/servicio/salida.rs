@@ -319,7 +319,7 @@ impl Servicio {
         let actual = self.salida_actual();
         let e = self.equipo.as_ref().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let p = e.pantalla.as_ref().ok_or_else(|| Fallo::from(falta("la pantalla")))?;
-        let firmware = p.estado_actual();
+        let (firmware, modo_firmware) = (p.estado_actual(), p.modo_actual());
         let mut r = EstadoRed {
             duena: match &self.salida.duena {
                 Some((d, _)) if *d == clave => 1,
@@ -347,7 +347,12 @@ impl Servicio {
                 r.modo = ModoRed::from(&modo);
                 r.direccion = s.direccion;
             }
-            (None, None) => {}
+            // Se sabe el modo aunque no se sepa describir la imagen.
+            (None, None) => {
+                if let Some(modo) = modo_firmware {
+                    r.modo = ModoRed::from(&modo);
+                }
+            }
         }
         Ok(r)
     }
@@ -418,7 +423,20 @@ impl Servicio {
         self.salida.plano = None;
         self.salida.cursor = None;
         self.salida.apagada = false;
+        self.asegurar_imagen();
         self.encender_audio();
+    }
+
+    /// Con la consola del núcleo ya dibujada en la imagen del firmware: si la
+    /// pantalla quedó en negro, la enciende de nuevo.
+    fn asegurar_imagen(&mut self) {
+        let Some(e) = self.equipo.as_mut() else { return };
+        let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else { return };
+        match p.asegurar_imagen(&*e.regs, atom) {
+            Ok(None) => {}
+            Ok(Some(que)) => self.anotar(format!("pantalla: {}", que)),
+            Err(f) => self.anotar(format!("FALLO la pantalla no se ve: {}", f)),
+        }
     }
 
     /// Le dice al núcleo cuál es la imagen a la vista, para que la consola y la
@@ -461,9 +479,9 @@ impl Servicio {
         self.exigir_duena(clave)?;
         let modo = Modo::from(&c.modo);
         let monitor = self.monitor(conector);
-        let firmware = self.equipo.as_ref().and_then(|e| e.pantalla.as_ref()).and_then(|p| p.estado_actual());
+        let firmware = self.equipo.as_ref().and_then(|e| e.pantalla.as_ref()).and_then(|p| p.modo_actual());
         let declarado = monitor.as_ref().is_ok_and(|m| m.modos().iter().any(|d| mismo_modo(d, &modo)))
-            || firmware.is_some_and(|(m, _)| mismo_modo(&m, &modo));
+            || firmware.is_some_and(|m| mismo_modo(&m, &modo));
         if !declarado {
             let motivo = match &monitor {
                 Ok(_) => String::from("el monitor no lo declara"),
@@ -667,6 +685,11 @@ impl Servicio {
         let Some(salida) = self.salida_actual() else { return };
         let Ok(monitor) = self.monitor(salida.conector) else { return };
         let Some(audio_monitor) = monitor.audio() else { return };
+        if !salida.hdmi && !salida.dp {
+            // No es un fallo: así enciende la salida el firmware.
+            self.salida.audio_fallo = String::from("sin encender: la señal es DVI, que no lleva sonido; al fijar un modo sale como HDMI");
+            return;
+        }
         let Some(e) = &self.equipo else { return };
         match audio::encender(&*e.regs, &salida, &audio_monitor) {
             Ok(()) => {
@@ -706,7 +729,7 @@ impl Servicio {
             "audio de la salida: {}\n",
             match self.salida.audio_estado {
                 1 => "encendido",
-                2 => self.salida.audio_fallo.as_str(),
+                _ if !self.salida.audio_fallo.is_empty() => self.salida.audio_fallo.as_str(),
                 _ => "sin encender (la salida no lo declara o no hay salida)",
             }
         ));

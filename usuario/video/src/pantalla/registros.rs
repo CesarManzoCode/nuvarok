@@ -220,6 +220,9 @@ pub const MPCC_FONDO_G: u32 = 0x127b;
 pub const MPCC_FONDO_B: u32 = 0x127c;
 pub const MPCC_ENERGIA: u32 = 0x127d;
 pub const MPCC_NADIE: u32 = 0xf;
+/// Modo de `MPCC_CONTROL` (bits 1:0) que mezcla con lo de abajo; en los demás
+/// `MPCC_ABAJO` no se usa y puede traer cualquier cosa.
+pub const MPCC_MEZCLA: u32 = 3;
 pub const PASO_CERROJO_CURSOR: u32 = 5;
 pub const CERROJO_CURSOR: u32 = 0x1361;
 pub const PASO_MPC_SALIDA: u32 = 4;

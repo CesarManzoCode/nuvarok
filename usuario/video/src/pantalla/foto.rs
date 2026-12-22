@@ -178,10 +178,10 @@ impl FotoComun {
         reponer(p, &self.marcas);
         self.divisores.iter().for_each(|&(r, v)| p.er(r, v));
         let (disp, dpp) = relojes::actuales(p);
-        if self.dpp_khz != 0 && dpp != self.dpp_khz {
+        if self.dpp_khz != 0 && !relojes::parecidos(dpp, self.dpp_khz) {
             relojes::poner_dpp(p, self.dpp_khz)?;
         }
-        if self.disp_khz != 0 && disp != self.disp_khz {
+        if self.disp_khz != 0 && !relojes::parecidos(disp, self.disp_khz) {
             relojes::poner_disp(p, self.disp_khz)?;
         }
         Ok(())

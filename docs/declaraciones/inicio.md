@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid]
 decisiones: [D-029, D-035, D-045]
-errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196]
 zonas_protegidas:
   - ruta: usuario/inicio/src/zona_usb.rs#ZonaUsb
     huella: ""
@@ -90,7 +90,11 @@ respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, cap
 que se ve. Antes de los discos de prueba, de las máquinas virtuales, de la
 memoria de respaldo y del video se guarda el informe con lo que lleva
 (`guardar_parcial`), para no perder lo ya probado si la máquina se detiene.
-Después del video van el sonido (el video prepara el audio de la salida HDMI),
+Después del video va el sonido, con la pantalla tomada y su señal HDMI puesta: se ve
+un patrón hasta que termina, porque la señal del firmware es DVI y no lleva sonido.
+Desde el video hasta el fin del sonido, cada prueba escribe antes de empezar su
+nombre y lo hecho hasta ella en **`\NUVAROK\AVANCE.TXT`** (`guardar::Avance`), aparte
+y corto para no reescribir el informe entero. Siguen
 el fallo no atendido y el informe completo, que reemplaza a los parciales.
 
 **Procesos hijos sin programa en disco.** Los hijos que necesitan las

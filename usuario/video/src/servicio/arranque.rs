@@ -219,7 +219,10 @@ pub fn arrancar(
             Some(atom) => Pantalla::tomar(&*regs, atom).map(|p| {
                 let detalle = match p.estado_actual() {
                     Some((m, s)) => format!("el firmware muestra {}×{} desde {:#x}", m.ancho, m.alto, s.direccion),
-                    None => String::from("el firmware no dejó ninguna salida encendida"),
+                    None => match p.modo_actual() {
+                        Some(m) => format!("el firmware muestra {}×{} con una imagen que no se sabe describir", m.ancho, m.alto),
+                        None => String::from("el firmware no dejó ninguna salida encendida"),
+                    },
                 };
                 (p, detalle)
             }),

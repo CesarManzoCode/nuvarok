@@ -513,6 +513,9 @@ impl Suscripcion {
     }
 }
 
+/// Texto que cabe en una respuesta de `REGISTRO` o `DETALLE`.
+pub(crate) const MAX_TEXTO: usize = 32 * 1024;
+
 fn estado_a_resultado(estado: i32) -> Result<(), Error> {
     if estado == 0 {
         return Ok(());
@@ -538,6 +541,16 @@ impl Cliente {
             Some(c) => self.canal.llamar_con_manijas(bytes_de(peticion), &[Adjunto::igual(c)], plazo)?,
             None => self.canal.llamar(bytes_de(peticion), plazo)?,
         };
+        let respuesta = leer::<Respuesta>(&mensaje.datos)?;
+        estado_a_resultado(respuesta.estado)?;
+        Ok((respuesta, mensaje))
+    }
+
+    /// Como `llamar`, para las respuestas que traen hasta `MAX_TEXTO` bytes de texto.
+    fn llamar_texto(&self, peticion: &Peticion) -> Result<(Respuesta, nv::canal::Mensaje), Error> {
+        let plazo = nv::tiempo::plazo_en(self.espera);
+        let capacidad = size_of::<Respuesta>() + MAX_TEXTO;
+        let mensaje = self.canal.llamar_con_capacidad(bytes_de(peticion), &[], capacidad, 4, plazo)?;
         let respuesta = leer::<Respuesta>(&mensaje.datos)?;
         estado_a_resultado(respuesta.estado)?;
         Ok((respuesta, mensaje))
@@ -598,7 +611,7 @@ impl Cliente {
     /// Lo que los manejadores de clase cuentan de sus aparatos (`DETALLE`), en líneas.
     pub fn detalle(&self) -> Result<Vec<String>, Error> {
         let peticion = Peticion { operacion: operacion::DETALLE, ..Peticion::default() };
-        let (_, mensaje) = self.llamar(&peticion, None)?;
+        let (_, mensaje) = self.llamar_texto(&peticion)?;
         let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
         let texto = core::str::from_utf8(cuerpo).map_err(|_| Error::FormatoInvalido)?;
         Ok(texto.lines().map(String::from).collect())
@@ -611,7 +624,7 @@ impl Cliente {
         let mut siguiente = desde;
         loop {
             let peticion = Peticion { operacion: operacion::REGISTRO, desde: siguiente, ..Peticion::default() };
-            let (respuesta, mensaje) = self.llamar(&peticion, None)?;
+            let (respuesta, mensaje) = self.llamar_texto(&peticion)?;
             let cuerpo = &mensaje.datos[size_of::<Respuesta>()..];
             let texto = core::str::from_utf8(cuerpo).map_err(|_| Error::FormatoInvalido)?;
             for linea in texto.lines() {

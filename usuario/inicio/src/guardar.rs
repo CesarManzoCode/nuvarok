@@ -36,6 +36,7 @@ use crate::pruebas::usb::Prueba;
 /// Dónde queda el informe, tal como se ve desde Linux.
 pub const RUTA_VISIBLE: &str = "\\NUVAROK\\INFORME.TXT";
 const RUTA: &str = "/NUVAROK/INFORME.TXT";
+const RUTA_AVANCE: &str = "/NUVAROK/AVANCE.TXT";
 const DIRECTORIO_PROGRAMAS: &str = "/NUVAROK/PROGRAMAS";
 /// GUID de tipo de la partición de sistema EFI.
 const TIPO_ESP: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
@@ -66,12 +67,8 @@ pub fn detalle(e: &BloquesUsb<'_>) -> String {
     }
 }
 
-/// Guarda el informe. `Ok` dice dónde y cuánto; `Err`, el motivo completo.
-pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Result<String, String> {
-    let usb = usb.ok_or_else(|| {
-        String::from("el servicio USB no quedó corriendo, así que no hay por dónde escribir en la memoria USB de arranque")
-    })?;
-    let cliente = usb.cliente();
+/// La partición EFI de la USB de arranque: el aparato, su primer bloque y sus bloques.
+fn buscar(cliente: &usb::Cliente, inicio: &Inicio) -> Result<(InfoAlmacen, u64, u64), String> {
     let almacenes = cliente
         .almacenes()
         .map_err(|e| format!("no se pudo pedir al servicio USB la lista de aparatos de almacenamiento: {}", e))?;
@@ -80,7 +77,7 @@ pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Resu
             "el servicio USB no tiene ningún aparato de almacenamiento masivo (la memoria USB de arranque no quedó atendida por la clase `masa`)",
         ));
     }
-    let mut encontrados: Vec<(&InfoAlmacen, u64, u64)> = Vec::new();
+    let mut encontrados: Vec<(InfoAlmacen, u64, u64)> = Vec::new();
     let mut motivos: Vec<String> = Vec::new();
     for a in &almacenes {
         if !a.listo() {
@@ -88,28 +85,73 @@ pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Resu
             continue;
         }
         match examinar(cliente, a, inicio) {
-            Ok((desde, cantidad)) => encontrados.push((a, desde, cantidad)),
+            Ok((desde, cantidad)) => encontrados.push((*a, desde, cantidad)),
             Err(texto) => motivos.push(format!("{}: {}", nombre_de(a), texto)),
         }
     }
-    let (a, desde, cantidad) = match encontrados.len() {
-        1 => encontrados[0],
-        0 => {
-            return Err(format!(
-                "no se encontró la USB de la que arrancó Nuvarok entre {} aparatos de almacenamiento; no se escribió nada. {}",
-                almacenes.len(),
-                motivos.join(" | ")
-            ));
-        }
+    match encontrados.len() {
+        1 => Ok(encontrados[0]),
+        0 => Err(format!(
+            "no se encontró la USB de la que arrancó Nuvarok entre {} aparatos de almacenamiento; no se escribió nada. {}",
+            almacenes.len(),
+            motivos.join(" | ")
+        )),
         n => {
             let nombres: Vec<String> = encontrados.iter().map(|(a, _, _)| nombre_de(a)).collect();
-            return Err(format!(
+            Err(format!(
                 "{} USB tienen el mismo paquete de arranque ({}); no se sabe en cuál se corre y no se escribió nada",
                 n,
                 nombres.join(", ")
+            ))
+        }
+    }
+}
+
+/// Escribe un archivo en la partición EFI ya reconocida, lo lleva al medio y
+/// lo relee para compararlo.
+fn escribir(cliente: &usb::Cliente, donde: &(InfoAlmacen, u64, u64), ruta: &str, bytes: &[u8]) -> Result<(), String> {
+    let (a, desde, cantidad) = donde;
+    let aparato = BloquesUsb::nuevo(cliente, a.id, a.tamano_bloque, *desde, *cantidad, false);
+    let mut volumen = Fat::montar(aparato).map_err(|e| format!("montar la partición EFI de {} para escribir: {}", nombre_de(a), e))?;
+    volumen.poner_reloj(reloj);
+    let r = volumen.escribir_todo(ruta, bytes);
+    if let Err(e) = r {
+        return Err(format!("escribir {} en {}: {}{}", ruta, nombre_de(a), e, detalle(volumen.aparato())));
+    }
+    if let Err(e) = volumen.sincronizar() {
+        return Err(format!("llevar {} al medio de {}: {}{}", ruta, nombre_de(a), e, detalle(volumen.aparato())));
+    }
+    match volumen.leer_todo(ruta) {
+        Ok(leido) if leido == bytes => {}
+        Ok(leido) => {
+            return Err(format!(
+                "se escribió {} en {} pero al leerlo de vuelta tiene {} bytes y se escribieron {}: no coincide",
+                ruta,
+                nombre_de(a),
+                leido.len(),
+                bytes.len()
             ));
         }
-    };
+        Err(e) => return Err(format!("releer {} de {}: {}{}", ruta, nombre_de(a), e, detalle(volumen.aparato()))),
+    }
+    volumen.desmontar().map(drop).map_err(|e| format!("desmontar la partición EFI de {}: {}", nombre_de(a), e))
+}
+
+fn encabezado(que: &str) -> String {
+    let f = FechaHora::ahora();
+    format!(
+        "Nuvarok · {} · {:04}-{:02}-{:02} {:02}:{:02}:{:02} (hora del equipo)\n",
+        que, f.anio, f.mes, f.dia, f.hora, f.minuto, f.segundo
+    )
+}
+
+/// Guarda el informe. `Ok` dice dónde y cuánto; `Err`, el motivo completo.
+pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Result<String, String> {
+    let usb = usb.ok_or_else(|| {
+        String::from("el servicio USB no quedó corriendo, así que no hay por dónde escribir en la memoria USB de arranque")
+    })?;
+    let cliente = usb.cliente();
+    let donde = buscar(cliente, inicio)?;
 
     // El informe, con el registro del servicio USB (donde queda lo de las
     // órdenes de almacenamiento) antes del resumen.
@@ -123,41 +165,35 @@ pub fn guardar(informe: &Informe, inicio: &Inicio, usb: Option<&Prueba>) -> Resu
         }
         Err(e) => adicional.push_str(&format!("no se pudo leer el registro del servicio USB: {} ({:?})\n", e.nombre(), e)),
     }
-    let f = FechaHora::ahora();
-    let mut contenido = format!(
-        "Nuvarok · informe de la corrida de inicio · {:04}-{:02}-{:02} {:02}:{:02}:{:02} (hora del equipo)\n",
-        f.anio, f.mes, f.dia, f.hora, f.minuto, f.segundo
-    );
+    let mut contenido = encabezado("informe de la corrida de inicio");
     contenido.push_str(&informe.contenido_guardable(&adicional));
-    let bytes = contenido.as_bytes();
+    escribir(cliente, &donde, RUTA, contenido.as_bytes())?;
+    Ok(format!("{} en la USB {}: {} bytes, escritos y releídos", RUTA_VISIBLE, nombre_de(&donde.0), contenido.len()))
+}
 
-    let aparato = BloquesUsb::nuevo(cliente, a.id, a.tamano_bloque, desde, cantidad, false);
-    let mut volumen = Fat::montar(aparato).map_err(|e| format!("montar la partición EFI de {} para escribir: {}", nombre_de(a), e))?;
-    volumen.poner_reloj(reloj);
-    let r = volumen.escribir_todo(RUTA, bytes);
-    if let Err(e) = r {
-        return Err(format!("escribir {} en {}: {}{}", RUTA_VISIBLE, nombre_de(a), e, detalle(volumen.aparato())));
+/// Guarda, antes de cada prueba, lo hecho desde que se creó y cuál empieza:
+/// si la máquina o la pantalla se detienen, la USB dice en qué prueba. Va en
+/// un archivo aparte y corto para no reescribir el informe entero cada vez.
+pub struct Avance {
+    /// Conexión propia con el servicio USB.
+    cliente: usb::Cliente,
+    donde: (InfoAlmacen, u64, u64),
+}
+
+impl Avance {
+    pub fn nuevo(inicio: &Inicio, usb: Option<&Prueba>) -> Result<Avance, String> {
+        let usb = usb.ok_or_else(|| String::from("el servicio USB no quedó corriendo"))?;
+        let cliente = usb.cliente().conectar().map_err(|e| format!("conectar con el servicio USB: {} ({:?})", e.nombre(), e))?;
+        let donde = buscar(&cliente, inicio)?;
+        Ok(Avance { cliente, donde })
     }
-    if let Err(e) = volumen.sincronizar() {
-        return Err(format!("llevar {} al medio de {}: {}{}", RUTA_VISIBLE, nombre_de(a), e, detalle(volumen.aparato())));
+
+    pub fn guardar(&self, hecho: &str, estado: &str) -> Result<(), String> {
+        let mut contenido = encabezado("avance de las últimas secciones");
+        contenido.push_str(hecho);
+        contenido.push_str(&format!("\n>> {}\n", estado));
+        escribir(&self.cliente, &self.donde, RUTA_AVANCE, contenido.as_bytes())
     }
-    match volumen.leer_todo(RUTA) {
-        Ok(leido) if leido == bytes => {}
-        Ok(leido) => {
-            return Err(format!(
-                "se escribió {} en {} pero al leerlo de vuelta tiene {} bytes y se escribieron {}: no coincide",
-                RUTA_VISIBLE,
-                nombre_de(a),
-                leido.len(),
-                bytes.len()
-            ));
-        }
-        Err(e) => return Err(format!("releer {} de {}: {}{}", RUTA_VISIBLE, nombre_de(a), e, detalle(volumen.aparato()))),
-    }
-    volumen
-        .desmontar()
-        .map_err(|e| format!("desmontar la partición EFI de {}: {}", nombre_de(a), e))?;
-    Ok(format!("{} en la USB {}: {} bytes, escritos y releídos", RUTA_VISIBLE, nombre_de(a), bytes.len()))
 }
 
 /// Mira un aparato (solo lee): el primer bloque y los bloques de su partición

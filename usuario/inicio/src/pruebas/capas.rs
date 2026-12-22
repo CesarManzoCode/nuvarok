@@ -250,7 +250,8 @@ fn negativas(m: &Mundo, detalle: &mut Vec<String>) -> R {
     exigir(r == Err(Error::SinDerechos), || format!("escribir por solo lectura dio {:?}", r))?;
     exigir(disco.conectar(false).is_err(), || String::from("una conexión de solo lectura abrió una que escribe"))?;
     let r = disco.leer(disco::Objetivo::disco(m.volumen), 0, &mut sector);
-    exigir(r == Err(Error::Ocupado), || format!("leer un nodo en uso dio {:?}", r))?;
+    // Un nodo con algo encima no se ofrece: el cliente no lo ve en `LISTAR`.
+    exigir(r == Err(Error::NoEncontrado), || format!("leer un nodo en uso dio {:?}", r))?;
     Ok(dice("rechazó todo lo que debía", "base en uso, orden de cierre y solo lectura"))
 }
 
