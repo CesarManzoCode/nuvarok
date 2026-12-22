@@ -46,6 +46,7 @@ pub mod seguridad;
 pub mod servicio_archivos;
 pub mod servicio_usuarios;
 pub mod sincronizacion;
+pub mod sistema;
 pub mod tareas;
 pub mod terminal;
 pub mod tiempo;

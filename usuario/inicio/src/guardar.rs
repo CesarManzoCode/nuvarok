@@ -111,6 +111,12 @@ fn buscar(cliente: &usb::Cliente, inicio: &Inicio) -> Result<(InfoAlmacen, u64, 
     }
 }
 
+/// El id del aparato USB desde el que se arrancó (lo necesita `sistema`).
+pub fn id_de_arranque(inicio: &Inicio, usb: Option<&Prueba>) -> Result<u32, String> {
+    let prueba = usb.ok_or_else(|| String::from("el servicio USB no corre"))?;
+    buscar(prueba.cliente(), inicio).map(|(a, _, _)| a.id)
+}
+
 /// Escribe un archivo en la partición EFI ya reconocida, lo lleva al medio y
 /// lo relee para compararlo.
 /// Con `final_` el archivo, ya comprobado, reemplaza al que tenga ese nombre.

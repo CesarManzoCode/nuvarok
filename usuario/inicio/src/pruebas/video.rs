@@ -166,6 +166,11 @@ pub fn ejecutar(
 }
 
 impl Prueba {
+    /// Otra conexión con el servicio, para dársela a `sistema`.
+    pub fn conectar_canal(&self) -> Result<nv::Canal, Falla> {
+        Ok(self.cliente.conectar().map_err(|e| falla("CONECTAR", e))?.en_canal())
+    }
+
     /// Suelta la pantalla y comprueba que volvió lo que había.
     pub fn soltar(&self, informe: &mut Informe, ctx: &Ctx) {
         let c = &self.cliente;
