@@ -25,6 +25,7 @@ pub mod huesped;
 pub mod manejadores;
 pub mod manijas;
 pub mod maquinas;
+pub mod maquinas_virtio;
 pub mod mediciones;
 pub mod memoria;
 pub mod ntfs;

@@ -6,3 +6,5 @@
 extern crate alloc;
 
 pub mod interfaz;
+pub mod pci;
+pub mod virtio;
