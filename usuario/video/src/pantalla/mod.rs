@@ -1,0 +1,912 @@
+//! El motor de pantalla (DCN 2.1): toma lo que dejó el firmware sin apagarlo,
+//! cambia de modo, maneja planos, cursor y gama, y sabe volver a lo que había.
+//! Declaración: `docs/declaraciones/video-pantalla.md`.
+
+mod calculo;
+mod conector;
+mod cursor;
+mod dp;
+mod foto;
+mod gama;
+mod pruebas;
+mod registros;
+mod relojes;
+mod salida;
+mod tuberia;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::Cell;
+
+use crate::atom::{Atom, TipoConector};
+use crate::edid::Edid;
+use crate::interfaz::{Modo, Registros, Superficie, R};
+use crate::tiempos;
+
+pub use calculo::Cuadro;
+pub use cursor::ImagenCursor;
+pub use gama::Curva;
+pub use pruebas::probar;
+pub use tuberia::Plano;
+
+use calculo::{Relojes, Tiempos};
+use conector::Conexion;
+use foto::{FotoComun, FotoSalida};
+use registros::*;
+use salida::{Camino, PLAZO_CUADRO_US};
+
+/// Reloj TMDS que admite cualquier entrada DVI sencilla.
+const DVI_KHZ: u32 = 165_000;
+/// Tope de un transmisor sin y con HDMI 2.0.
+const HDMI_KHZ: u32 = 340_000;
+const HDMI_6G_KHZ: u32 = 600_000;
+
+/// Una salida encendida, para nombrarla en las demás órdenes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SalidaActiva {
+    /// Lugar en la lista de `conectores`.
+    pub conector: usize,
+    pub otg: usize,
+    /// El codificador que arma la señal (por él sale también el sonido).
+    pub dig: usize,
+    pub reloj_khz: u32,
+    pub hdmi: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct EstadoConector {
+    pub conector: usize,
+    pub tipo: TipoConector,
+    /// Hay algo enchufado.
+    pub presente: bool,
+    pub salida: Option<SalidaActiva>,
+}
+
+/// Una salida en uso con todo lo que muestra.
+#[derive(Clone, Debug)]
+struct Cabeza {
+    conector: usize,
+    camino: Camino,
+    /// Tubería y plano de fondo. `None`: el firmware muestra algo que no se
+    /// sabe describir, y solo se puede reponer desde su foto.
+    base: Option<(usize, Plano)>,
+    encima: Option<(usize, Plano)>,
+    /// Las tuberías siguen con la programación del firmware.
+    cruda: bool,
+    foto: Option<FotoSalida>,
+    cursor: Option<ImagenCursor>,
+    posicion: (i32, i32),
+    gama: Option<Curva>,
+    edid: Option<Edid>,
+}
+
+impl Cabeza {
+    fn activa(&self) -> SalidaActiva {
+        SalidaActiva {
+            conector: self.conector,
+            otg: self.camino.otg,
+            dig: self.camino.fe,
+            reloj_khz: self.camino.modo.reloj_khz,
+            hdmi: self.camino.hdmi,
+        }
+    }
+
+    fn tuberias(&self) -> Vec<usize> {
+        if self.cruda {
+            if let Some(f) = &self.foto {
+                return f.tuberias.iter().map(|t| t.cual).collect();
+            }
+        }
+        self.base.iter().chain(&self.encima).map(|c| c.0).collect()
+    }
+
+    fn pantalla(&self) -> (u32, u32) {
+        (self.camino.modo.ancho, self.camino.modo.alto)
+    }
+}
+
+pub struct MotorPantalla {
+    conexiones: Vec<Conexion>,
+    cabezas: Vec<Cabeza>,
+    /// Las salidas como estaban al tomar el motor.
+    firmware: Vec<Cabeza>,
+    comun: FotoComun,
+    /// Una tubería que el firmware dejó andando: de ella salen los ajustes compartidos.
+    modelo: Option<usize>,
+    /// Lo último pedido al procesador de energía (píxel y mínimo de datos, en
+    /// kHz): mientras alcance no se le vuelve a pedir en cada cuadro.
+    pedido: Cell<(u32, u32)>,
+}
+
+/// Dos modos dan la misma señal.
+fn iguales(a: &Modo, b: &Modo) -> bool {
+    Modo { vic: 0, preferido: false, ..*a } == Modo { vic: 0, preferido: false, ..*b }
+}
+
+impl MotorPantalla {
+    /// Lee lo que dejó el firmware, sin apagar ni cambiar nada de lo que muestra.
+    pub fn tomar(regs: &dyn Registros, atom: &mut Atom) -> R<MotorPantalla> {
+        let p = Puerto::nuevo(regs);
+        let mut conexiones = Vec::new();
+        for c in atom.conectores()? {
+            let fisico = usize::from(c.transmisor);
+            if fisico >= CODIFICADORES {
+                continue;
+            }
+            let caps = c.capacidades_codificador;
+            conexiones.push(Conexion {
+                tipo: c.tipo,
+                objeto: c.id_objeto,
+                codificador: c.id_codificador,
+                fisico,
+                linea: c.ddc.map(|d| usize::from(d.linea)).filter(|&l| l < CODIFICADORES),
+                presencia: c.hpd.and_then(|h| usize::from(h.numero).checked_sub(1)).filter(|&n| n < CODIFICADORES),
+                hdmi_6g: caps & 4 != 0,
+                dp_maxima: match caps {
+                    v if v & 8 != 0 => 30,
+                    v if v & 2 != 0 => 20,
+                    _ => 10,
+                },
+            });
+        }
+        let mut m = MotorPantalla { conexiones, cabezas: Vec::new(), firmware: Vec::new(), comun: FotoComun::tomar(p), modelo: None, pedido: Cell::new((0, 0)) };
+        for otg in 0..TUBERIAS {
+            if salida::encendida(p, otg) {
+                let c = m.leer_cabeza(p, otg)?;
+                m.modelo = m.modelo.or(c.tuberias().first().copied());
+                m.cabezas.push(c);
+            }
+        }
+        m.firmware = m.cabezas.clone();
+        Ok(m)
+    }
+
+    fn leer_cabeza(&self, p: Puerto, otg: usize) -> R<Cabeza> {
+        let opp = (p.l(inst(OPTC_ORIGEN, PASO_ODM, otg)) >> 8 & 0xf) as usize;
+        let par = (0..CODIFICADORES).find_map(|f| {
+            let be = p.l(inst(DIG_BE, PASO_DIG, f));
+            let vivo = p.l(inst(DIG_BE_HABILITADO, PASO_DIG, f)) & 1 != 0;
+            let fe = (0..CODIFICADORES).find(|&fe| be >> (8 + fe) & 1 != 0 && p.l(inst(DIG_FE, PASO_DIG, fe)) & 7 == otg as u32)?;
+            vivo.then_some((f, fe, be >> 16 & 7))
+        });
+        let conector = par.and_then(|(f, ..)| self.conexiones.iter().position(|c| c.fisico == f));
+        let (Some((_, fe, senal)), Some(conector), true) = (par, conector, opp < TUBERIAS) else {
+            return Err(falla!(
+                "la salida {} está encendida y no se sabe por dónde sale: origen {:#x}, codificador {:?}, conectores {:?}",
+                otg, p.l(inst(OPTC_ORIGEN, PASO_ODM, otg)), par, self.conexiones
+            ));
+        };
+        let conexion = self.conexiones[conector];
+        let dp = matches!(senal, 0 | 5);
+        let modo = leer_modo(p, otg)?;
+        let enlace = dp.then(|| {
+            let carriles = (p.l(inst(DP_CARRILES, PASO_DIG, conexion.fisico)) & 3) as u8 + 1;
+            let velocidad = conexion.dpcd_leer(p, 0x100, 1).map_or(10, |v| v[0]);
+            dp::Enlace { carriles, velocidad }
+        });
+        let camino = Camino { conexion, otg, opp, fe, modo, hdmi: senal == 3, dp, enlace };
+        let tuberias = tuberia::conectadas(p, opp);
+        let base = match tuberias[..] {
+            [una] => tuberia::superficie(p, una).map(|s| (una, Plano::completo(&s, modo.ancho, modo.alto))),
+            _ => None,
+        };
+        Ok(Cabeza {
+            conector,
+            camino,
+            base,
+            encima: None,
+            cruda: true,
+            foto: Some(FotoSalida::tomar(p, otg, opp, fe, &tuberias)),
+            cursor: None,
+            posicion: (0, 0),
+            gama: None,
+            edid: None,
+        })
+    }
+
+    pub fn conectores(&self, regs: &dyn Registros) -> Vec<EstadoConector> {
+        let p = Puerto::nuevo(regs);
+        self.conexiones
+            .iter()
+            .enumerate()
+            .map(|(i, c)| EstadoConector {
+                conector: i,
+                tipo: c.tipo,
+                presente: c.presente(p),
+                salida: self.cabezas.iter().find(|k| k.conector == i).map(Cabeza::activa),
+            })
+            .collect()
+    }
+
+    fn conexion(&self, conector: usize) -> R<&Conexion> {
+        self.conexiones.get(conector).ok_or_else(|| falla!("no hay conector {}: la placa tiene {}", conector, self.conexiones.len()))
+    }
+
+    pub fn leer_edid(&self, regs: &dyn Registros, conector: usize) -> R<Vec<u8>> {
+        let p = Puerto::nuevo(regs);
+        let c = self.conexion(conector)?;
+        if !c.presente(p) {
+            return Err(falla!("el conector {} ({:?}) no tiene nada enchufado", conector, c.tipo));
+        }
+        c.edid(p, c.habla_dp(p))
+    }
+
+    /// Qué muestra la primera salida, si se puede describir.
+    pub fn estado_actual(&self) -> Option<(Modo, Superficie)> {
+        self.cabezas.iter().find_map(|c| c.base.map(|(_, b)| (c.camino.modo, b.superficie)))
+    }
+
+    pub fn salidas(&self) -> Vec<SalidaActiva> {
+        self.cabezas.iter().map(Cabeza::activa).collect()
+    }
+
+    pub fn modo_de(&self, salida: &SalidaActiva) -> R<Modo> {
+        self.indice(salida).map(|i| self.cabezas[i].camino.modo)
+    }
+
+    fn indice(&self, s: &SalidaActiva) -> R<usize> {
+        self.cabezas
+            .iter()
+            .position(|c| c.activa() == *s)
+            .ok_or_else(|| falla!("la salida {:?} ya no está encendida; están {:?}", s, self.salidas()))
+    }
+
+    /// Pone `modo` en un conector mostrando `superficie` (escalada si mide
+    /// distinto). Solo acepta modos que el monitor declara. `hdmi` es el EDID
+    /// ya leído; sin él se lee aquí. Si algo falla vuelve al modo anterior.
+    pub fn fijar_modo(
+        &mut self,
+        regs: &dyn Registros,
+        atom: &mut Atom,
+        conector: usize,
+        modo: &Modo,
+        superficie: &Superficie,
+        hdmi: Option<&Edid>,
+    ) -> R<SalidaActiva> {
+        let edid = match hdmi {
+            Some(e) => e.clone(),
+            None => Edid::leer(&self.leer_edid(regs, conector)?)?,
+        };
+        if !edid.modos().iter().any(|m| iguales(m, modo)) {
+            return Err(falla!("el monitor {} no declara el modo {:?}", edid.nombre(), modo));
+        }
+        self.poner_modo(regs, atom, conector, modo, superficie, Some(edid))
+    }
+
+    /// Igual, pero sin exigir que el monitor declare el modo: solo por orden
+    /// explícita de quien usa la máquina. Los topes del aparato siguen valiendo.
+    pub fn fijar_modo_forzado(
+        &mut self,
+        regs: &dyn Registros,
+        atom: &mut Atom,
+        conector: usize,
+        modo: &Modo,
+        superficie: &Superficie,
+        hdmi: Option<&Edid>,
+    ) -> R<SalidaActiva> {
+        let edid = hdmi.cloned().or_else(|| Edid::leer(&self.leer_edid(regs, conector).ok()?).ok());
+        self.poner_modo(regs, atom, conector, modo, superficie, edid)
+    }
+
+    fn poner_modo(
+        &mut self,
+        regs: &dyn Registros,
+        atom: &mut Atom,
+        conector: usize,
+        modo: &Modo,
+        superficie: &Superficie,
+        edid: Option<Edid>,
+    ) -> R<SalidaActiva> {
+        let p = Puerto::nuevo(regs);
+        // Todo lo que se puede rechazar se rechaza antes de tocar la pantalla.
+        let conexion = *self.conexion(conector)?;
+        let t = Tiempos::de(modo)?;
+        tuberia::revisar_superficie(p, superficie)?;
+        if !conexion.presente(p) {
+            return Err(falla!("el conector {} ({:?}) no tiene nada enchufado", conector, conexion.tipo));
+        }
+        let dp = conexion.habla_dp(p);
+        let hdmi = !dp && edid.as_ref().is_some_and(Edid::es_hdmi);
+        revisar_reloj(p, &conexion, modo, dp, hdmi, edid.as_ref())?;
+        let plano = Plano::completo(superficie, modo.ancho, modo.alto);
+
+        let lugar = self.cabezas.iter().position(|c| c.conector == conector);
+        let mut nueva = match lugar {
+            Some(i) => {
+                let c = &self.cabezas[i];
+                let tuberia = c.tuberias().first().copied().map_or_else(|| self.tuberia_libre(), Ok)?;
+                if iguales(&c.camino.modo, modo) && c.camino.hdmi == hdmi && c.camino.dp == dp && c.base.is_some() {
+                    // Es la misma señal: no hay por qué apagar nada.
+                    let salida = c.activa();
+                    self.cabezas[i].edid = edid;
+                    self.cambiar_superficie(regs, &salida, superficie, true)?;
+                    return Ok(salida);
+                }
+                let mut n = c.clone();
+                n.base = Some((tuberia, plano));
+                n
+            }
+            None => self.cabeza_nueva(conector, conexion, modo, plano)?,
+        };
+        nueva.encima = None;
+        nueva.cruda = false;
+        nueva.edid = edid;
+        nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, ..nueva.camino };
+        if lugar.is_none() || nueva.camino.opp >= TUBERIAS {
+            nueva.camino.opp = nueva.camino.otg;
+        }
+        let relojes = self.preparar_relojes(p, &nueva, &t)?;
+        let encaje = tuberia::encajar(&plano, (modo.ancho, modo.alto))?.ok_or_else(|| falla!("el plano de fondo no se ve"))?;
+        let s = calculo::sincronia(&t, &relojes);
+        calculo::plazos(&encaje, &t, &relojes, &s, &self.marcas(), 0)?;
+
+        let anterior = lugar.map(|i| self.cabezas.remove(i));
+        let apagado = anterior.as_ref().map_or(Ok(()), |a| self.apagar_cabeza(p, atom, a));
+        let encendido = apagado.and_then(|()| self.encender_cabeza(p, atom, &mut nueva));
+        let Err(fallo) = encendido else {
+            let activa = nueva.activa();
+            self.cabezas.push(nueva);
+            return Ok(activa);
+        };
+        let _ = self.apagar_cabeza(p, atom, &nueva);
+        let Some(mut a) = anterior else {
+            return Err(falla!("no se pudo encender {:?}: {}", modo, fallo));
+        };
+        let vuelta = self.encender_cabeza(p, atom, &mut a);
+        let texto = match &vuelta {
+            Ok(()) => falla!("no se pudo poner {:?}: {}. Se volvió al modo anterior", modo, fallo),
+            Err(v) => falla!("no se pudo poner {:?}: {}. Tampoco volvió el anterior {:?}: {}", modo, fallo, a.camino.modo, v),
+        };
+        // Aunque la vuelta se queje queda anotada: puede estar mostrando, y así
+        // se puede intentar otro modo o restaurar.
+        self.cabezas.push(a);
+        Err(texto)
+    }
+
+    fn cabeza_nueva(&self, conector: usize, conexion: Conexion, modo: &Modo, plano: Plano) -> R<Cabeza> {
+        let usado = |f: fn(&Cabeza) -> usize, n: usize| self.cabezas.iter().any(|c| f(c) == n);
+        let otg = (0..TUBERIAS)
+            .find(|&n| !usado(|c| c.camino.otg, n) && !usado(|c| c.camino.opp, n))
+            .ok_or_else(|| falla!("no quedan salidas libres: {:?}", self.salidas()))?;
+        let fe = Some(conexion.fisico)
+            .into_iter()
+            .chain(0..CODIFICADORES)
+            .find(|&n| !usado(|c| c.camino.fe, n))
+            .ok_or_else(|| falla!("no quedan codificadores libres"))?;
+        Ok(Cabeza {
+            conector,
+            camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None },
+            base: Some((self.tuberia_libre()?, plano)),
+            encima: None,
+            cruda: false,
+            foto: None,
+            cursor: None,
+            posicion: (0, 0),
+            gama: None,
+            edid: None,
+        })
+    }
+
+    fn tuberia_libre(&self) -> R<usize> {
+        let usadas: Vec<usize> = self.cabezas.iter().flat_map(Cabeza::tuberias).collect();
+        (0..TUBERIAS).find(|i| !usadas.contains(i)).ok_or_else(|| falla!("las {} tuberías están en uso", TUBERIAS))
+    }
+
+    /// Marcas para lo más que se puede llegar a mostrar; nunca por debajo de
+    /// las que puso el firmware.
+    fn marcas(&self) -> calculo::Marcas {
+        let m = calculo::marcas(TUBERIAS as u32);
+        calculo::Marcas {
+            urgente: m.urgente.max(self.comun.marca(MARCA_URGENTE)),
+            entrar: m.entrar.max(self.comun.marca(MARCA_ENTRAR_REFRESCO)),
+            salir: m.salir.max(self.comun.marca(MARCA_SALIR_REFRESCO)),
+            cambio: m.cambio.max(self.comun.marca(MARCA_CAMBIO_DRAM)),
+        }
+    }
+
+    /// Sube relojes y marcas para `c`. Nunca los baja: lo que ya se está
+    /// mostrando no se resiente.
+    fn preparar_relojes(&self, p: Puerto, c: &Cabeza, t: &Tiempos) -> R<Relojes> {
+        let modos = || self.cabezas.iter().filter(|k| k.conector != c.conector).chain([c]);
+        let pixel = modos().map(|k| k.camino.modo.reloj_khz).max().unwrap_or(0);
+        // Dos planos por salida: así agregar uno no cambia los plazos.
+        let mut dormido = 0;
+        for k in modos() {
+            let Ok(t) = Tiempos::de(&k.camino.modo) else { continue };
+            let ancho = |b: &(usize, Plano)| b.1.origen.ancho.max(k.camino.modo.ancho);
+            let base = k.base.as_ref().map_or(k.camino.modo.ancho, ancho);
+            dormido += calculo::dormido_khz(&t, &[base, base]);
+        }
+        let (pixel_antes, dormido_antes) = self.pedido.get();
+        let pixel = pixel.max(t.pixel_khz).max(pixel_antes);
+        let dormido = dormido.max(dormido_antes);
+        if (pixel, dormido) != (pixel_antes, dormido_antes) {
+            relojes::asegurar(p, pixel, dormido)?;
+            self.pedido.set((pixel, dormido));
+        }
+        let (disp_khz, dpp_khz) = relojes::actuales(p);
+        let m = self.marcas();
+        for juego in 0..4 {
+            let r = |r| inst(r, PASO_MARCAS, juego);
+            for (reg, v) in [
+                (MARCA_URGENTE, m.urgente),
+                (MARCA_ENTRAR_REFRESCO, m.entrar),
+                (MARCA_SALIR_REFRESCO, m.salir),
+                (MARCA_CAMBIO_DRAM, m.cambio),
+            ] {
+                p.c(r(reg), 0xffff, v);
+            }
+        }
+        Ok(Relojes { disp_khz, dpp_khz, dormido_khz: dormido })
+    }
+
+    /// Enciende una salida entera y comprueba que muestra. El orden es la zona
+    /// protegida de esta pieza: tiempos en negro, señal, planos y destapar.
+    fn encender_cabeza(&self, p: Puerto, atom: &mut Atom, c: &mut Cabeza) -> R<()> {
+        let t = Tiempos::de(&c.camino.modo)?;
+        let relojes = self.preparar_relojes(p, c, &t)?;
+        let s = calculo::sincronia(&t, &relojes);
+        salida::encender_tiempos(p, atom, &c.camino, &t, &s)?;
+        salida::encender_senal(p, atom, &mut c.camino, &t, c.edid.as_ref())?;
+        salida::esperar_cuadros(p, c.camino.otg, 1, PLAZO_CUADRO_US)?;
+        self.poner_planos(p, c)?;
+        salida::esperar_cuadros(p, c.camino.otg, 1, PLAZO_CUADRO_US)?;
+        salida::destapar(p, &c.camino)?;
+        if let (true, Some(f)) = (c.cruda, &c.foto) {
+            f.poner_codificador(p);
+        }
+        salida::esperar_cuadros(p, c.camino.otg, 2, PLAZO_CUADRO_US)?;
+        for i in c.tuberias() {
+            let control = inst(HUBP_CONTROL, PASO_HUBP, i);
+            p.c(control, HUBP_AGOTADO_LIMPIAR, HUBP_AGOTADO_LIMPIAR);
+            p.c(control, HUBP_AGOTADO_LIMPIAR, 0);
+        }
+        salida::verificar(p, &c.camino)?;
+        match c.tuberias().into_iter().find(|&i| tuberia::agotada(p, i)) {
+            Some(i) => Err(falla!("la tubería {} no alcanza a leer la memoria: control {:#x}", i, p.l(inst(HUBP_CONTROL, PASO_HUBP, i)))),
+            None => Ok(()),
+        }
+    }
+
+    /// Apaga una salida entera: tapar, soltar planos, cortar. Sigue aunque un
+    /// paso falle y devuelve el primer fallo.
+    fn apagar_cabeza(&self, p: Puerto, atom: &mut Atom, c: &Cabeza) -> R<()> {
+        let otg = c.camino.otg;
+        let viva = salida::encendida(p, otg);
+        let mut fallo = Ok(());
+        let mut anotar = |r: R<()>| {
+            if fallo.is_ok() {
+                fallo = r;
+            }
+        };
+        if viva {
+            salida::tapar(p, &c.camino);
+        }
+        let bloqueo = salida::bloquear(p, otg);
+        p.e(inst(MPC_SALIDA, PASO_MPC_SALIDA, c.camino.opp), MPCC_NADIE);
+        let tuberias = c.tuberias();
+        tuberias.iter().for_each(|&i| tuberia::sacar(p, i));
+        salida::soltar(p, otg);
+        if viva {
+            anotar(bloqueo);
+            // Los pedidos terminan dentro del cuadro en que se borra la tubería.
+            tuberias.iter().for_each(|&i| anotar(tuberia::vaciar(p, i)));
+            anotar(salida::esperar_cuadros(p, otg, 1, PLAZO_CUADRO_US));
+        }
+        tuberias.iter().for_each(|&i| tuberia::apagar(p, i));
+        anotar(salida::apagar(p, atom, &c.camino));
+        fallo
+    }
+
+    /// Programa los planos, la gama y el cursor de una salida encendida, todo
+    /// en un mismo cuadro.
+    fn poner_planos(&self, p: Puerto, c: &Cabeza) -> R<()> {
+        let otg = c.camino.otg;
+        if let (true, Some(f)) = (c.cruda, &c.foto) {
+            salida::bloquear(p, otg)?;
+            let r = f.poner(p);
+            if let (Ok(()), Some((i, b))) = (&r, &c.base) {
+                tuberia::direccion(p, *i, b.superficie.direccion, false);
+            }
+            salida::soltar(p, otg);
+            return r;
+        }
+        let t = Tiempos::de(&c.camino.modo)?;
+        let relojes = self.preparar_relojes(p, c, &t)?;
+        let s = calculo::sincronia(&t, &relojes);
+        let destino = tuberia::Destino {
+            otg,
+            opp: c.camino.opp,
+            pantalla: c.pantalla(),
+            tiempos: &t,
+            relojes: &relojes,
+            sincronia: &s,
+            marcas: &self.marcas(),
+            cursor: c.cursor.map_or(0, |k| k.ancho),
+        };
+        let mut puestos = Vec::new();
+        for (i, plano) in c.base.iter().chain(&c.encima) {
+            tuberia::revisar_superficie(p, &plano.superficie)?;
+            if let Some(e) = tuberia::encajar(plano, c.pantalla())? {
+                // Se calcula antes de bloquear: un plano imposible no toca nada.
+                calculo::plazos(&e, &t, &relojes, &s, destino.marcas, destino.cursor)?;
+                puestos.push((*i, plano, e));
+            }
+        }
+        for (i, ..) in &puestos {
+            tuberia::energizar(p, *i, self.modelo)?;
+            relojes::dpp_entero(p, *i);
+        }
+        salida::bloquear(p, otg)?;
+        let r = (|| {
+            salida::sincronia(p, otg, &t, &s);
+            for (i, plano, e) in &puestos {
+                tuberia::programar(p, *i, plano, e, &destino)?;
+            }
+            let con_alfa = |plano: &Plano| plano.superficie.formato == crate::interfaz::FormatoPixel::Argb8888;
+            let capas: Vec<_> = puestos.iter().map(|(i, plano, _)| (*i, plano.alfa, con_alfa(plano))).collect();
+            tuberia::mezclar(p, c.camino.opp, &capas);
+            // La curva va en la mezcla de más arriba, que es la que sale.
+            for (n, (i, ..)) in capas.iter().enumerate() {
+                gama::poner(p, *i, c.gama.as_ref().filter(|_| n + 1 == capas.len()))?;
+            }
+            Ok(())
+        })();
+        salida::soltar(p, otg);
+        r?;
+        self.poner_cursor(p, c, true)
+    }
+
+    fn poner_cursor(&self, p: Puerto, c: &Cabeza, con_imagen: bool) -> R<()> {
+        cursor::retener(p, c.camino.opp, true);
+        let mut r = Ok(());
+        for (i, plano) in c.base.iter().chain(&c.encima) {
+            match (tuberia::encajar(plano, c.pantalla()), &c.cursor) {
+                (Ok(Some(e)), Some(k)) => {
+                    if con_imagen {
+                        cursor::imagen(p, *i, k);
+                    }
+                    cursor::mover(p, *i, k, &e, c.posicion.0, c.posicion.1, c.camino.modo.reloj_khz);
+                }
+                (Err(f), _) => r = Err(f),
+                (Ok(None), _) => {}
+                (_, None) => cursor::encender(p, *i, false),
+            }
+        }
+        cursor::retener(p, c.camino.opp, false);
+        r
+    }
+
+    /// Cambia algo de una salida y la reprograma; si no se puede, queda como estaba.
+    fn cambiar(&mut self, p: Puerto, i: usize, cambio: impl FnOnce(&mut Cabeza)) -> R<()> {
+        let mut nueva = self.cabezas[i].clone();
+        if nueva.base.is_none() {
+            return Err(falla!("la salida {} sigue mostrando lo del firmware, que no es una superficie lineal: ponga antes un modo", nueva.camino.otg));
+        }
+        cambio(&mut nueva);
+        nueva.cruda = false;
+        if let Err(f) = self.poner_planos(p, &nueva) {
+            return match self.poner_planos(p, &self.cabezas[i]) {
+                Ok(()) => Err(f),
+                Err(v) => Err(falla!("{}; y al volver a lo anterior: {}", f, v)),
+            };
+        }
+        self.cabezas[i] = nueva;
+        Ok(())
+    }
+
+    /// Muestra otra superficie en el plano de fondo. Con `en_vsync` entra
+    /// entera al próximo cuadro; sin él, en cuanto se puede. No espera.
+    pub fn cambiar_superficie(&mut self, regs: &dyn Registros, salida: &SalidaActiva, s: &Superficie, en_vsync: bool) -> R<()> {
+        let p = Puerto::nuevo(regs);
+        let i = self.indice(salida)?;
+        tuberia::revisar_superficie(p, s)?;
+        let c = &mut self.cabezas[i];
+        let (ancho, alto) = c.pantalla();
+        if let Some((tuberia, plano)) = &mut c.base {
+            let antes = plano.superficie;
+            let entero = plano.origen == Cuadro { x: 0, y: 0, ancho: antes.ancho, alto: antes.alto };
+            if entero && (antes.ancho, antes.alto, antes.paso, antes.formato) == (s.ancho, s.alto, s.paso, s.formato) {
+                tuberia::direccion(p, *tuberia, s.direccion, !en_vsync);
+                plano.superficie.direccion = s.direccion;
+                return Ok(());
+            }
+        }
+        self.cambiar(p, i, |c| {
+            if let Some((_, plano)) = &mut c.base {
+                *plano = Plano::completo(s, ancho, alto);
+            }
+        })
+    }
+
+    /// El último cambio de superficie todavía no entró en pantalla.
+    pub fn cambio_pendiente(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<bool> {
+        let p = Puerto::nuevo(regs);
+        let c = &self.cabezas[self.indice(salida)?];
+        Ok(c.tuberias().iter().any(|&t| p.l(inst(HUBP_CAMBIO, PASO_HUBP, t)) & CAMBIO_PENDIENTE != 0))
+    }
+
+    /// Pone, mueve o (con `None`) quita el segundo plano, que va sobre el
+    /// fondo con su posición, su escala y su opacidad.
+    pub fn plano(&mut self, regs: &dyn Registros, salida: &SalidaActiva, plano: Option<&Plano>) -> R<()> {
+        let p = Puerto::nuevo(regs);
+        let i = self.indice(salida)?;
+        let antes = self.cabezas[i].encima.map(|e| e.0);
+        let Some(plano) = plano else {
+            let Some(tuberia) = antes else { return Ok(()) };
+            self.cambiar(p, i, |c| c.encima = None)?;
+            return self.soltar_tuberia(p, i, tuberia);
+        };
+        let tuberia = antes.map_or_else(|| self.tuberia_libre(), Ok)?;
+        self.cambiar(p, i, |c| c.encima = Some((tuberia, *plano)))?;
+        if tuberia::encajar(plano, self.cabezas[i].pantalla())?.is_none() {
+            // Quedó fuera de la pantalla: la tubería no lee nada.
+            return self.soltar_tuberia(p, i, tuberia);
+        }
+        Ok(())
+    }
+
+    /// Deja de usar una tubería que ya no está en la mezcla de la salida `i`.
+    fn soltar_tuberia(&self, p: Puerto, i: usize, tuberia: usize) -> R<()> {
+        let otg = self.cabezas[i].camino.otg;
+        // Primero sale de la mezcla, y solo entonces se borra.
+        salida::esperar_cuadros(p, otg, 1, PLAZO_CUADRO_US)?;
+        tuberia::sacar(p, tuberia);
+        tuberia::vaciar(p, tuberia)?;
+        salida::esperar_cuadros(p, otg, 1, PLAZO_CUADRO_US)?;
+        tuberia::apagar(p, tuberia);
+        Ok(())
+    }
+
+    /// Pone la imagen del cursor o, con `None`, lo quita.
+    pub fn cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, imagen: Option<&ImagenCursor>) -> R<()> {
+        let p = Puerto::nuevo(regs);
+        let i = self.indice(salida)?;
+        if let Some(k) = imagen {
+            k.revisar()?;
+            // Se guarda como una superficie de 32 bits; el paso puede ser de 256 bytes o más.
+            tuberia::revisar_superficie(
+                p,
+                &Superficie { direccion: k.direccion, ancho: k.ancho, alto: k.alto, paso: k.paso * 4, formato: crate::interfaz::FormatoPixel::Argb8888 },
+            )?;
+        }
+        let c = &mut self.cabezas[i];
+        if !c.cruda && c.cursor.map(|k| k.ancho) == imagen.map(|k| k.ancho) {
+            // Los plazos dependen solo del ancho: basta con la imagen.
+            c.cursor = imagen.copied();
+            return self.poner_cursor(p, &self.cabezas[i], true);
+        }
+        self.cambiar(p, i, |c| c.cursor = imagen.copied())
+    }
+
+    /// Lleva la punta del cursor a (`x`, `y`) de la pantalla; puede salirse.
+    pub fn mover_cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, x: i32, y: i32) -> R<()> {
+        let i = self.indice(salida)?;
+        self.cabezas[i].posicion = (x, y);
+        if self.cabezas[i].cursor.is_none() {
+            return Ok(());
+        }
+        self.poner_cursor(Puerto::nuevo(regs), &self.cabezas[i], false)
+    }
+
+    /// Curva de color de salida, o `None` para dejar los colores como vienen.
+    pub fn gama(&mut self, regs: &dyn Registros, salida: &SalidaActiva, curva: Option<&Curva>) -> R<()> {
+        if let Some(c) = curva {
+            c.revisar()?;
+        }
+        let i = self.indice(salida)?;
+        self.cambiar(Puerto::nuevo(regs), i, |c| c.gama = curva.cloned())
+    }
+
+    /// Espera el comienzo del próximo cuadro, como mucho `plazo_us`.
+    pub fn esperar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva, plazo_us: u64) -> R<()> {
+        let i = self.indice(salida)?;
+        salida::esperar_cuadros(Puerto::nuevo(regs), self.cabezas[i].camino.otg, 1, plazo_us)
+    }
+
+    /// Pide (o deja de pedir) una interrupción en cada blanqueo vertical.
+    pub fn avisar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva, si: bool) -> R<()> {
+        let otg = self.cabezas[self.indice(salida)?].camino.otg;
+        // Habilitada, por nivel, y borrando lo que hubiera pendiente.
+        Puerto::nuevo(regs).c(inst(OTG_SINC_GLOBAL, PASO_OTG, otg), 1 | 1 << 1 | 1 << 4, u32::from(si) | 1 << 4);
+        Ok(())
+    }
+
+    /// Al llegar una interrupción de pantalla: qué salidas empezaron un
+    /// blanqueo. Las deja atendidas.
+    pub fn atender_vsync(&self, regs: &dyn Registros) -> Vec<SalidaActiva> {
+        let p = Puerto::nuevo(regs);
+        let mut llegaron = Vec::new();
+        for c in &self.cabezas {
+            let r = inst(OTG_SINC_GLOBAL, PASO_OTG, c.camino.otg);
+            let v = p.l(r);
+            if v & 1 != 0 && v & 1 << 2 != 0 {
+                p.c(r, 1 << 4, 1 << 4);
+                llegaron.push(c.activa());
+            }
+        }
+        llegaron
+    }
+
+    /// Apaga una salida; el monitor queda sin señal.
+    pub fn apagar(&mut self, regs: &dyn Registros, atom: &mut Atom, salida: &SalidaActiva) -> R<()> {
+        let c = self.cabezas.remove(self.indice(salida)?);
+        self.apagar_cabeza(Puerto::nuevo(regs), atom, &c)
+    }
+
+    /// Deja la pantalla como estaba al tomarla: mismo modo, misma superficie y
+    /// los mismos registros. Si la señal no cambió, sin un parpadeo.
+    pub fn restaurar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<()> {
+        let p = Puerto::nuevo(regs);
+        let mut fallo = Ok(());
+        let mut anotar = |r: R<()>| {
+            if fallo.is_ok() {
+                fallo = r;
+            }
+        };
+        let misma = |a: &Cabeza, b: &Cabeza| {
+            let (x, y) = (&a.camino, &b.camino);
+            a.conector == b.conector && iguales(&x.modo, &y.modo) && (x.otg, x.opp, x.fe, x.hdmi, x.dp) == (y.otg, y.opp, y.fe, y.hdmi, y.dp)
+        };
+        let (siguen, sobran): (Vec<_>, Vec<_>) = core::mem::take(&mut self.cabezas).into_iter().partition(|c| self.firmware.iter().any(|f| misma(c, f)));
+        for c in &sobran {
+            anotar(self.apagar_cabeza(p, atom, c));
+        }
+        self.cabezas = siguen;
+        for f in self.firmware.clone() {
+            let Some(i) = self.cabezas.iter().position(|c| misma(c, &f)) else {
+                let mut f = f;
+                anotar(self.encender_cabeza(p, atom, &mut f));
+                self.cabezas.push(f);
+                continue;
+            };
+            let antes = self.cabezas[i].tuberias();
+            let quedan = f.tuberias();
+            anotar(self.poner_planos(p, &f));
+            if let Some(foto) = &f.foto {
+                foto.poner_codificador(p);
+            }
+            self.cabezas[i] = f;
+            for t in antes.into_iter().filter(|t| !quedan.contains(t)) {
+                anotar(self.soltar_tuberia(p, i, t));
+            }
+        }
+        // Las marcas y los relojes, al final: con todo ya en su lugar.
+        if let Some(c) = self.cabezas.first() {
+            anotar(salida::esperar_cuadros(p, c.camino.otg, 2, PLAZO_CUADRO_US));
+        }
+        anotar(self.comun.poner(p));
+        self.pedido.set((0, 0));
+        fallo
+    }
+}
+
+/// El reloj del modo cabe en lo que aguantan el monitor, el cable y el transmisor.
+fn revisar_reloj(p: Puerto, c: &Conexion, m: &Modo, dp: bool, hdmi: bool, edid: Option<&Edid>) -> R<()> {
+    if dp {
+        let cap = dp::capacidades(p, c)?;
+        if cap.alcanza(m.reloj_khz) {
+            return Ok(());
+        }
+        return Err(falla!("{} kHz no caben en el enlace DP más rápido posible: {:?}", m.reloj_khz, cap));
+    }
+    if matches!(c.tipo, TipoConector::Vga | TipoConector::Lvds | TipoConector::UsbC | TipoConector::Otro(_)) {
+        return Err(falla!("no soportado: este motor no saca imagen por un conector {:?}", c.tipo));
+    }
+    let monitor = if hdmi { edid.map_or(DVI_KHZ, Edid::reloj_tmds_maximo_khz) } else { DVI_KHZ };
+    let transmisor = match (c.es_dp(), c.hdmi_6g) {
+        (true, _) => c.tope_adaptador_khz(p),
+        (_, true) => HDMI_6G_KHZ,
+        _ => HDMI_KHZ,
+    };
+    if m.reloj_khz > monitor.min(transmisor) {
+        return Err(falla!("el modo pide {} kHz; el monitor admite {} y el transmisor {}", m.reloj_khz, monitor, transmisor));
+    }
+    Ok(())
+}
+
+/// El modo que tiene puesto una salida: los tiempos se leen y el reloj se mide.
+fn leer_modo(p: Puerto, otg: usize) -> R<Modo> {
+    let o = |r| p.l(inst(r, PASO_OTG, otg));
+    let (h_total, v_total) = ((o(OTG_H_TOTAL) & 0x7fff) + 1, (o(OTG_V_TOTAL) & 0x7fff) + 1);
+    let par = |v: u32| (v & 0x7fff, v >> 16 & 0x7fff);
+    let ((hb, ha), (vb, va)) = (par(o(OTG_H_BORRADO)), par(o(OTG_V_BORRADO)));
+    let ((hs, he), (vs, ve)) = (par(o(OTG_H_SINC)), par(o(OTG_V_SINC)));
+    if hb <= ha || vb <= va || hb > h_total || vb > v_total || he <= hs || ve <= vs {
+        return Err(falla!(
+            "la salida {} tiene tiempos que no se entienden: total {}x{}, activo {}..{} x {}..{}, sincronía {}..{} x {}..{}",
+            otg, h_total, v_total, ha, hb, va, vb, hs, he, vs, ve
+        ));
+    }
+    let (ancho, alto) = (hb - ha, vb - va);
+    let (h0, v0) = (ancho + h_total - hb, alto + v_total - vb);
+    let mut m = Modo {
+        ancho,
+        alto,
+        reloj_khz: medir_reloj(p, otg, h_total, v_total)?,
+        h_total,
+        h_sinc_inicio: h0 + hs,
+        h_sinc_fin: h0 + he,
+        v_total,
+        v_sinc_inicio: v0 + vs,
+        v_sinc_fin: v0 + ve,
+        h_positivo: o(OTG_H_SINC_POL) & 1 == 0,
+        v_positivo: o(OTG_V_SINC_POL) & 1 == 0,
+        entrelazado: o(OTG_ENTRELAZADO) & 1 != 0,
+        vic: 0,
+        preferido: false,
+    };
+    // Con los tiempos de un modo de norma, el reloj es el de la norma: la
+    // medida solo tiene que decir cuál (60 y 59,94 Hz difieren en una milésima).
+    let lejos = |c: &Modo| c.reloj_khz.abs_diff(m.reloj_khz);
+    let norma = tiempos::dmt()
+        .iter()
+        .copied()
+        .chain((1..=u8::MAX).filter_map(tiempos::cea))
+        .filter(|c| iguales(&Modo { reloj_khz: m.reloj_khz, ..*c }, &m) && lejos(c) < m.reloj_khz / 400)
+        .min_by_key(|c| (lejos(c), c.vic == 0));
+    match norma {
+        Some(n) => m = Modo { preferido: false, ..n },
+        None => m.reloj_khz = (m.reloj_khz + 5) / 10 * 10,
+    }
+    Ok(m)
+}
+
+/// Mide el reloj de píxel contando cuadros contra el reloj fijo de la gráfica.
+fn medir_reloj(p: Puerto, otg: usize, h_total: u32, v_total: u32) -> R<u32> {
+    const CUADROS: u32 = 8;
+    let cambio = || -> R<u64> {
+        let desde = salida::cuadros(p, otg);
+        let mut pasado = 0;
+        while salida::cuadros(p, otg) == desde {
+            if pasado > PLAZO_CUADRO_US {
+                return Err(falla!("la salida {} está encendida pero no avanza: cuadro {:#x}", otg, desde));
+            }
+            p.pausa(1);
+            pasado += 1;
+        }
+        Ok(relojes::contador(p))
+    };
+    let inicio = cambio()?;
+    let primero = salida::cuadros(p, otg);
+    let mut fin = inicio;
+    while salida::cuadros(p, otg).wrapping_sub(primero) & 0xff_ffff < CUADROS {
+        fin = cambio()?;
+    }
+    let contados = salida::cuadros(p, otg).wrapping_sub(primero) & 0xff_ffff;
+    let ciclos = fin.saturating_sub(inicio);
+    if ciclos == 0 {
+        return Err(falla!("el contador de 100 MHz de la gráfica no avanza: {:#x}", inicio));
+    }
+    // El contador va a 100 MHz: 100 000 ciclos por milisegundo.
+    Ok((u64::from(h_total) * u64::from(v_total) * u64::from(contados) * 100_000 / ciclos) as u32)
+}
+
+impl MotorPantalla {
+    /// Un renglón legible de cada salida y conector, para el informe del servicio.
+    pub fn informe(&self, regs: &dyn Registros) -> String {
+        let p = Puerto::nuevo(regs);
+        let (disp, dpp) = relojes::actuales(p);
+        let mut s = alloc::format!("pantalla: DISPCLK {} kHz, DPPCLK {} kHz\n", disp, dpp);
+        for e in self.conectores(regs) {
+            s += &alloc::format!("conector {} {:?}: {}\n", e.conector, e.tipo, if e.presente { "enchufado" } else { "vacío" });
+        }
+        for c in &self.cabezas {
+            let m = &c.camino.modo;
+            s += &alloc::format!(
+                "salida {} por el conector {}: {}x{} a {} mHz, {} kHz, {}; codificador {}, tuberías {:?}{}\n",
+                c.camino.otg,
+                c.conector,
+                m.ancho,
+                m.alto,
+                m.milihertz(),
+                m.reloj_khz,
+                if c.camino.dp { "DP" } else if c.camino.hdmi { "HDMI" } else { "DVI" },
+                c.camino.fe,
+                c.tuberias(),
+                if c.cruda { ", como la dejó el firmware" } else { "" }
+            );
+        }
+        s
+    }
+}
