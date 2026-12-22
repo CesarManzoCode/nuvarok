@@ -31,12 +31,14 @@ pub mod paginas;
 pub mod pcid;
 pub mod presion;
 pub mod proteccion;
+pub mod respaldo;
 pub mod tlb;
 pub mod zona_nucleo;
 
 pub use espacio::Espacio;
 pub use objeto::{Fijacion, ObjetoMemoria};
 pub use paginador::Paginador;
+pub use respaldo::Respaldo;
 
 use core::cell::UnsafeCell;
 use core::fmt;
