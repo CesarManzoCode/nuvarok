@@ -1,0 +1,108 @@
+---
+id: video-dibujo
+tipo: declaracion
+capa: pieza
+codigo: usuario/video/src/dibujo
+depende_de: [video, video-gpu]
+decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/video/src/dibujo/revisor.rs#revisar
+    huella: ""
+    motivo: "Listas de paquetes y registros que un cliente puede mandar. Todo lo que no está se rechaza. Agregar uno que escriba registros, llame a otro IB, espere sin fin, toque la GDS o encienda el modo privilegiado de un sombreador le da a un programa la gráfica entera."
+  - ruta: usuario/video/src/dibujo/trabajos.rs#ordenar
+    huella: ""
+    motivo: "Las órdenes se revisan y se copian a memoria que el cliente solo puede leer. Si se mandara la memoria del cliente, podría cambiarla después de la revisión."
+  - ruta: usuario/video/src/dibujo/trabajos.rs#tropezar
+    huella: ""
+    motivo: "Decide quién paga un cuelgue. Un trabajo se condena al segundo tropiezo o si su espacio dio un fallo de memoria; condenar al primero castigaría a quien esperaba detrás de otro."
+  - ruta: usuario/video/src/dibujo/estado.rs#limpiar_graficos
+    huella: ""
+    motivo: "Estado completo de la tubería. Un registro que falte hereda lo que dejó otro cliente, y algunos valores incoherentes (etapas, grupos de primitivas, entradas de píxel) cuelgan el motor."
+  - ruta: usuario/video/src/dibujo/sombreadores.rs#VERTICES
+    huella: ""
+    motivo: "Código de máquina junto a su fuente: se cambian los dos a la vez, ensamblando de nuevo con llvm-mc para gfx90c."
+---
+
+# video-dibujo
+
+Triángulos con sombreadores y trabajos de clientes dentro del servicio
+[video](video.md), encima de los anillos y espacios de [video-gpu](video-gpu.md).
+Vive en modo usuario ([D-021](../decisiones/D-021.md),
+[D-031](../decisiones/D-031.md)), en Rust y sin código de Linux
+([D-011](../decisiones/D-011.md), [D-029](../decisiones/D-029.md)).
+Investigación: [I-054](../investigacion/externa/I-054.md).
+
+## Qué hace y qué promete
+
+- **Cuadros** (`cuadro`): un `Cuadro` es un destino lineal de 32 bits, una
+  profundidad opcional, con qué se limpian y una lista de `Llamada`. Cada llamada
+  dibuja triángulos indexados (16 o 32 bits) con matriz, color, ventana, recorte,
+  descarte de caras, prueba de profundidad y mezcla (ninguna, premultiplicada,
+  recta, suma). Las texturas son lineales, con filtro bilineal o de vecino. Las
+  posiciones van de -1 a 1 con `y` hacia abajo y `z` de 0 a 1.
+- **Estado entero en cada trabajo** (`estado`): ninguno depende de lo que dejó el
+  anterior.
+- **Sombreadores** (`sombreadores`): incluidos (vértices, color, textura, textura
+  con alfa) y propios de un cliente: `Programa` describe el código y `Recurso`, lo
+  que va en la tabla del dibujo desde el byte `0x100`. `s[0:1]` trae siempre la
+  dirección de esa tabla.
+- **Clientes** (`trabajos`): `Dibujo::abrir` da un espacio vacío; `mapear` pone
+  memoria en él entre `INICIO_CLIENTE` y `FIN_CLIENTE`; `dibujar_cliente` manda un
+  cuadro y `ordenar`, órdenes en crudo de gráficos, cómputo o copias. Todo corre en
+  el VMID del cliente. `estado` consulta, `esperar` espera y `cerrar` suelta.
+- **Revisión** (`revisor`): lo que no está en las listas se rechaza antes de
+  llegar al anillo, con la palabra, el paquete y la causa.
+- **Fallos**: el acceso a memoria ajena no la cambia y deja al cliente perdido, con
+  un informe que trae trabajo, motor, VMID, órdenes, dirección y permiso
+  ([D-035](../decisiones/D-035.md)). Un trabajo que no termina en 2 s hace que se
+  recupere el motor y se vuelva a mandar todo lo pendiente; si tropieza otra vez,
+  se pierde su cliente y los demás siguen. Un trabajo ajeno puede por eso correr
+  dos veces.
+- **Motor que no vuelve**: sus trabajos fallan con la causa, no se culpa a los
+  clientes, y la memoria de los que se cierren se retiene hasta
+  `motores_repuestos`.
+- El servicio no acepta sombreadores propios en su espacio, porque ese espacio
+  alcanza toda la memoria de la gráfica.
+- **Lo que pide al motor** está en el rasgo `Grafica`, que cumple `gpu::Gpu`:
+  anillos, espacios, los fallos de memoria de un VMID y recuperar un motor.
+
+## Se toca libremente
+
+- Agregar mezclas, comparaciones o sombreadores incluidos.
+- Los límites: ranuras por cliente, resultados recordados, tiempo de espera.
+- El texto de `informe` y las pruebas.
+
+## No tocar sin revisar
+
+- Las zonas protegidas de arriba.
+- El orden de los campos de `Cliente`: el espacio se suelta antes que la memoria
+  que tiene mapeada.
+- La disposición de la tabla del dibujo (`TABLA_*`): la leen los sombreadores.
+
+## Dónde tener más cuidado
+
+- **La valla no dice si hubo fallo de memoria**: el motor descarta el acceso y
+  sigue. Por eso al terminar se pregunta `fallos_de`, que incluye lo que el
+  aparato ya registró y nadie atendió. El fallo puede quedar anotado un poco después
+  de la valla: entonces ese trabajo sale terminado y se condena al cliente en el
+  siguiente.
+- **Una valla perdida cuenta como terminada**; solo `Anillo::esperar` distingue.
+- **Lo que otras partes mandan directo al anillo** no está en esta cola: tras una
+  recuperación, cada una vuelve a mandar lo suyo.
+- La GDS, la GWS y la OA tienen que estar en cero para todos los VMID de cliente:
+  el código de los sombreadores no se revisa.
+- La profundidad no puede ser lineal: va en casillas de 64 KiB alineadas a 64 KiB.
+- El destino y las texturas llevan un paso múltiplo de 256 bytes.
+
+## Pruebas
+
+`dibujo::probar` corre en la gráfica y devuelve una línea por prueba: triángulo con
+regla de bordes y recorte, color interpolado, textura bilineal, textura con alfa,
+las cuatro mezclas, profundidad dentro de un cuadro y entre cuadros, 14 órdenes
+privilegiadas rechazadas, un cliente que dibuja con sus sombreadores, uno de
+cómputo (en los dos anillos), uno de copias, y uno que toca memoria ajena: falla con
+su informe, la memoria queda intacta y su vecino sigue. Ninguna cuelga un motor a
+propósito: la recuperación de un cuelgue no tiene prueba.
+
+Escritas el 2026-12-21; todavía no han corrido en la máquina real.

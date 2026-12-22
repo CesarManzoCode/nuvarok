@@ -78,7 +78,9 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   raíz. Límites jerárquicos (`limite::*` de `comun`): memoria blando (activa
   `PRESION_MEMORIA`) y duro, hilos, manijas, procesos, cuota de CPU en
   partes por mil por periodo de 100 ms, y peso 1..=10000 (1024 por omisión)
-  que escala el peso de sus hilos. `terminar(codigo)` termina sus procesos y
+  que escala el peso de sus hilos. Aparte de la memoria cuenta la que está en
+  un respaldo (`memoria_guardada`), sin límite; `cargar_memoria_forzada` pasa
+  el límite duro y solo la usa el retiro de un respaldo. `terminar(codigo)` termina sus procesos y
   sus hijos. `procesos_de_todo()` da los procesos del grupo y de todos sus
   descendientes (la hibernación congela así los del grupo raíz).
   `Proceso::finalizar`, después de cerrar las manijas, avisa a la hibernación

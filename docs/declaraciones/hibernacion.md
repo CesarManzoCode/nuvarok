@@ -112,6 +112,9 @@ grandes y sin su código ([D-011](../decisiones/D-011.md),
   trampolín y pantalla del arranque actual.
 - `preparar`: comprueba `capacidad`, `disponible()`, toma el turno de
   suspensión (`suspension::tomar_turno`: nadie suspende ni hiberna a la vez),
+  pausa el respaldo de la memoria ([memoria](memoria.md)) y trae lo guardado de
+  los procesos que siguen corriendo (los pedidos, el que llama y los que
+  escuchan los eventos de energía; si no se puede, falla y no se hiberna),
   estima la imagen, comprueba memoria libre (en uso + 1/16 + 8192 páginas de
   margen, más 8192 que quedan libres), avisa y espera la conformidad,
   congela (`Hilo::suspender` de cada hilo de cada proceso que no es del
@@ -237,6 +240,10 @@ restaura ni se arranca normal.
 - `invalidar`: ver el motivo arriba.
 
 ## Dónde tener más cuidado
+- La imagen lleva las cuentas de las ranuras del respaldo y no su contenido,
+  que está donde lo puso su programa. La pausa dura mientras exista la imagen:
+  desde antes de tomarla hasta que se cancela o se restaura ninguna ranura
+  cambia. Quien hiberne no debe dejar que otro sistema escriba ese lugar.
 - En un disco sin partición de hibernación el cargador solo lee
   la GPT y no escribe nada. La única escritura posible es `invalidar`, sobre
   una partición de tipo `GUID_PARTICION` con imagen válida.

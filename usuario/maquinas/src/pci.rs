@@ -18,7 +18,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use biblioteca as nv;
 use nv::sinc::Mutex;
 
+use crate::Maquina;
 use crate::interfaz::{AparatoVirtual, Bus, EspacioBus, Linea, Mensajes};
+use crate::plataforma::mapa;
 
 /// Primer puerto del mecanismo de configuración: dirección en 0xCF8 y datos en 0xCFC.
 pub const PUERTO_DIRECCION: u64 = 0xCF8;
@@ -101,6 +103,8 @@ pub trait Dispositivo: Send + Sync {
     fn leer_configuracion(&self, _copia: &[u8; 256], _desde: usize, _datos: &mut [u8]) {}
     /// Después de una escritura de configuración, ya aplicada a la copia.
     fn escribir_configuracion(&self, _copia: &[u8; 256], _desde: usize, _datos: &[u8]) {}
+    /// La máquina se reinicia: el dispositivo vuelve a su estado de encendido.
+    fn reiniciar(&self) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +165,8 @@ struct Bar {
 
 struct Interna {
     cabecera: [u8; 256],
+    /// Como quedó al agregarla: a eso vuelve con el reinicio.
+    inicial: [u8; 256],
     mascara: [u8; 256],
     bars: Vec<Bar>,
     msix: Option<Msix>,
@@ -383,6 +389,27 @@ impl Funcion {
         self.ajustar_intx(&mut i);
     }
 
+    /// RESET de la placa: la cabecera, los BAR, MSI-X, INTx y el dispositivo
+    /// vuelven a como estaban al agregarla.
+    fn reiniciar(self: &Arc<Self>) {
+        if let Some(d) = &self.dispositivo {
+            d.reiniciar();
+        }
+        {
+            let mut i = self.interna.tomar();
+            i.cabecera = i.inicial;
+            if let Some(m) = i.msix.as_mut() {
+                for (n, v) in m.tabla.iter_mut().enumerate() {
+                    *v = u32::from(n % 4 == 3);
+                }
+                m.pendientes.fill(0);
+            }
+            i.intx_pedida = false;
+            self.ajustar_intx(&mut i);
+        }
+        self.reubicar();
+    }
+
     /// Lee la configuración (hasta el byte 4095; lo que no existe es cero).
     pub fn leer_configuracion(&self, desde: usize, datos: &mut [u8]) {
         let copia = self.interna.tomar().cabecera;
@@ -554,6 +581,13 @@ impl AparatoVirtual for PuertosPuente {
             }
         }
     }
+
+    // Los puertos están siempre en el bus: con ellos se reinicia todo una vez.
+    fn reiniciar(&self) {
+        if let Some(p) = self.0.upgrade() {
+            p.reiniciar();
+        }
+    }
 }
 
 impl AparatoVirtual for EcamPuente {
@@ -652,6 +686,7 @@ impl Puente {
         let devfn = (numero as u8) << 3;
         let mut i = Interna {
             cabecera: [0; 256],
+            inicial: [0; 256],
             mascara: [0; 256],
             bars: Vec::new(),
             msix: None,
@@ -747,6 +782,7 @@ impl Puente {
             i.poner(registro::ORDEN, &orden);
         }
 
+        i.inicial = i.cabecera;
         let nombre = dispositivo.as_ref().map_or_else(|| String::from("puente anfitrión"), |d| d.nombre());
         let funcion = Arc::new(Funcion {
             nombre,
@@ -764,6 +800,30 @@ impl Puente {
             d.conectado(Arc::downgrade(&funcion));
         }
         Ok(funcion)
+    }
+
+    /// El puente sobre una máquina virtual, con la disposición de
+    /// `plataforma::mapa`: ECAM, ventana de BAR y las cuatro líneas INTx.
+    pub fn en_maquina(maquina: &Maquina) -> Result<Arc<Puente>, ErrorPci> {
+        let lineas = core::array::from_fn(|p| {
+            let gsi = mapa::GSI_PCI + p as u32;
+            (maquina.linea(gsi), gsi as u8)
+        });
+        let config = ConfigPuente { ecam: Some(mapa::ECAM_BASE), ventana: (mapa::PCI_MMIO_BASE, mapa::PCI_MMIO_LARGO), lineas };
+        Puente::nuevo(maquina.bus(), maquina.mensajes(), config)
+    }
+
+    /// RESET de la placa en el puente y en cada función.
+    pub fn reiniciar(&self) {
+        self.direccion.store(0, Ordering::Release);
+        let funciones: Vec<Arc<Funcion>> = self.tabla.tomar().funciones.clone();
+        for f in &funciones {
+            f.reiniciar();
+        }
+        // Lo que no se pudo poner mientras otro ocupaba su rango.
+        for f in &funciones {
+            f.reubicar();
+        }
     }
 
     /// La función en ese número de aparato y función.
