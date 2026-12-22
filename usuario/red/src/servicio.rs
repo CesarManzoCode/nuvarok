@@ -125,6 +125,8 @@ pub struct ConfigIp {
     pub dns: Vec<Ip4>,
     /// Lista de búsqueda de dominios que dio el servidor (opciones 119 y 15).
     pub dominios: Vec<String>,
+    /// Servidores NTP que dio el servidor (opción 42).
+    pub ntp: Vec<Ip4>,
     /// Servidor DHCP que la dio.
     pub servidor: Ip4,
     /// Instante en que vence el arrendamiento (0 = no vence).
@@ -498,7 +500,7 @@ impl Servicio {
         let i = &mut self.interfaces[idx];
         i.enlace = EstadoEnlace { arriba: true, velocidad: 0, duplex: 2 };
         i.configuracion = configuracion::FIJA;
-        i.config = Some(ConfigIp { direccion: [127, 0, 0, 1], mascara: [255, 0, 0, 0], puerta: [0; 4], dns: Vec::new(), dominios: Vec::new(), servidor: [0; 4], hasta: 0 });
+        i.config = Some(ConfigIp { direccion: [127, 0, 0, 1], mascara: [255, 0, 0, 0], puerta: [0; 4], dns: Vec::new(), dominios: Vec::new(), ntp: Vec::new(), servidor: [0; 4], hasta: 0 });
         i.dhcp = Dhcp::nuevo(estado_dhcp::NINGUNO);
         i.anotar(String::from("bucle local: 127.0.0.0/8; lo enviado a una dirección propia vuelve a la pila sin pasar por ningún aparato"));
     }
@@ -1032,6 +1034,7 @@ impl Servicio {
             }
             operacion::ORDENAR_DIRECCIONES => self.op_ordenar(cabecera.valor, &p),
             operacion::DOMINIOS => self.op_dominios(),
+            operacion::SERVIDORES_NTP => self.op_servidores_ntp(),
             operacion::PREFIJOS6 => self.op_prefijos6(cabecera.interfaz),
             operacion::REENVIO => self.op_reenvio(clave, cabecera.valor, &p),
             operacion::SECRETO6 => self.op_secreto6(clave, cabecera.valor, &p),
@@ -1258,7 +1261,7 @@ impl Servicio {
         }
         let dns: Vec<Ip4> = c.dns.iter().copied().filter(|d| *d != [0; 4]).collect();
         self.descartar_direccion(idx);
-        let config = ConfigIp { direccion: c.direccion, mascara: c.mascara, puerta: c.puerta, dns, dominios: Vec::new(), servidor: [0; 4], hasta: 0 };
+        let config = ConfigIp { direccion: c.direccion, mascara: c.mascara, puerta: c.puerta, dns, dominios: Vec::new(), ntp: Vec::new(), servidor: [0; 4], hasta: 0 };
         self.poner_direccion(idx, config, configuracion::FIJA);
         self.interfaces[idx].dhcp = Dhcp::nuevo(estado_dhcp::NINGUNO);
         Ok(Some(Salida::default()))
@@ -1279,6 +1282,23 @@ impl Servicio {
         let mut cuerpo = Vec::with_capacity(lista.len() * size_of::<EntradaDns>());
         for d in &lista {
             cuerpo.extend_from_slice(bytes_de(d));
+        }
+        let respuesta = Respuesta { total: lista.len() as u32, cantidad: lista.len() as u32, ..Respuesta::default() };
+        Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
+    }
+
+    fn op_servidores_ntp(&mut self) -> Resultado {
+        let mut lista: Vec<EntradaDns> = Vec::new();
+        for i in &self.interfaces {
+            for &direccion in i.config.iter().flat_map(|c| &c.ntp) {
+                if lista.len() < MAX_ENTRADAS_RESPUESTA && !lista.iter().any(|e| e.direccion == direccion) {
+                    lista.push(EntradaDns { direccion, interfaz: i.id });
+                }
+            }
+        }
+        let mut cuerpo = Vec::with_capacity(lista.len() * size_of::<EntradaDns>());
+        for e in &lista {
+            cuerpo.extend_from_slice(bytes_de(e));
         }
         let respuesta = Respuesta { total: lista.len() as u32, cantidad: lista.len() as u32, ..Respuesta::default() };
         Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))

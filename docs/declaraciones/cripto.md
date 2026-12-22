@@ -1,0 +1,77 @@
+---
+id: cripto
+tipo: declaracion
+capa: pieza
+codigo: usuario/cripto
+depende_de: [comun, biblioteca]
+decisiones: [D-011, D-017, D-029, D-045]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/cripto/src/argon2.rs#derivar
+    huella: ""
+    motivo: "Argon2id y Argon2i (RFC 9106): un error de un índice no falla al compilar, da otra etiqueta, y las contraseñas guardadas y las claves de disco dejan de abrir."
+  - ruta: usuario/cripto/src/argon2.rs#llenar_porcion_de_todos
+    huella: ""
+    motivo: "Hilos que escriben a la vez en la misma memoria con `unsafe`; correcto solo porque dentro de una porción los carriles no dependen entre sí y se espera a todos antes de la siguiente."
+  - ruta: usuario/cripto/src/blake2b.rs#comprimir
+    huella: ""
+    motivo: "De BLAKE2b depende toda la derivación de Argon2."
+  - ruta: usuario/cripto/src/aes.rs#Aes
+    huella: ""
+    motivo: "La cifra y su expansión de clave. La versión por software no puede tener tablas ni saltos que dependan de la clave o los datos (delatan la clave por el tiempo o la caché)."
+  - ruta: usuario/cripto/src/aes_x86.rs#aesni
+    huella: ""
+    motivo: "Ensamblador que escribe memoria a partir de un puntero y una cuenta, y que solo puede ejecutarse tras comprobar CPUID y XCR0."
+  - ruta: usuario/cripto/src/xts.rs#Xts
+    huella: ""
+    motivo: "Cómo queda cifrado cada sector en el disco: cambiar el ajuste, el multiplicador o el robo de texto deja ilegibles los volúmenes existentes."
+  - ruta: usuario/cripto/src/lib.rs#borrar_todo
+    huella: ""
+    motivo: "Las escrituras volátiles son lo que impide que el compilador quite el borrado de las claves."
+---
+
+# cripto
+
+La caja de primitivas de cifrado del modo usuario (`usuario/cripto`), escrita
+el 2026-12-21 a partir de las especificaciones, sin copiar código
+([D-011](../decisiones/D-011.md), [D-029](../decisiones/D-029.md)). La usan
+[cifrado](cifrado.md), [usuarios](usuarios.md) y [btrfs](btrfs.md). Lo
+aprendido está en [I-041](../investigacion/externa/I-041.md).
+
+## Qué hace y qué promete
+- `aes::Aes`: AES-128, 192 y 256; bloques sueltos o seguidos. Con AES-NI (8
+  bloques a la vez) o VAES (16) cuando CPUID y XCR0 lo dicen (`aes::Motor`);
+  si no, por software en tiempo constante (caja S calculada como inverso en
+  GF(2^8) sobre planos de bits). `con_motor` deja probar cada camino.
+- `xts::Xts`: AES-XTS (IEEE 1619) por unidad numerada, con robo de texto;
+  claves de 32, 48 o 64 bytes. Una unidad de menos de 16 bytes es un error de
+  quien llama (se detiene con su mensaje).
+- `sha1`, `sha256`, `sha512` (incrementales por `resumen::Resumen`, o por
+  nombre con `Algoritmo`), `hmac` y `pbkdf2`.
+- `argon2::{argon2id, argon2i}` y `blake2b`.
+- `igual_constante`, `borrar`, `borrar_todo`. Las claves expandidas de `Aes`
+  se borran al soltarlas.
+
+`depuracion-red` conserva su propio SHA-256 y HMAC: no se cambió.
+
+## Se toca libremente
+Agregar algoritmos; el rendimiento de cualquiera mientras sus vectores den lo
+mismo.
+
+## No tocar sin revisar
+Las zonas del encabezado, cada una con su motivo. Tras tocarlas tienen que
+pasar los vectores de la sección de pruebas de [inicio](inicio.md), con todos
+los motores.
+
+## Dónde tener más cuidado
+- La versión por software de AES es mucho más lenta que la del procesador.
+- El borrado cubre las claves que guarda la caja; no los registros ni las
+  copias que el compilador deje en la pila.
+- Los hilos de Argon2 comparten memoria sin candados.
+
+## Pruebas
+La sección `cifrado` de [inicio](inicio.md): FIPS-197 e IEEE 1619 (vectores 1,
+2, 4, 10, 15, 18) con cada motor y comparación entre motores; SHA, HMAC (RFC
+2202 y 4231), PBKDF2 (RFC 6070 y 7914); Argon2id y Argon2i del RFC 9106;
+velocidad de XTS. BLAKE2b y los valores intermedios de Argon2id se comprueban
+además en la sección `servicio_usuarios`.

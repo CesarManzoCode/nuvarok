@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usb
 depende_de: [comun, biblioteca, aparatos, administrador, red, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045]
-errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143]
+errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
     huella: ""
@@ -178,12 +178,16 @@ concentradores.
 - **Control** (endpoint 0): etapa de configuración con datos inmediatos,
   datos, estado; el evento se espera hasta 3 s sondeando el anillo de eventos.
   Un STALL u otro error recupera el endpoint («Reiniciar endpoint» y «Fijar
-  puntero de desencolado») y devuelve el código exacto del controlador.
+  puntero de desencolado») y devuelve el código exacto del controlador. Una que
+  vence sin evento se saca del anillo («Detener endpoint»): si se quedara, todas
+  las siguientes del aparato vencerían detrás (E-170).
 - **Interrupción y bulk:** `armar_periodica` (entrada que se rearma sola al
   terminar), `recibir` (una entrada), `enviar` (una salida), `cancelar`. Los
   búferes son del bloque DMA. Un error de una transferencia periódica
   detiene el endpoint, se recupera y se rearma; tras 5 errores seguidos se
-  deja de leer y se anota.
+  deja de leer y se anota, y volver a armarla empieza la cuenta (E-171). La
+  recuperación descarta los demás trabajos del endpoint sin terminarlos: quien
+  cuente lo que tiene en vuelo lo pone en cero ante el error (E-168).
 - Un evento que no corresponde a ningún trabajo pendiente se anota y se
   ignora (algunos controladores AMD mandan un «éxito» espurio).
 - **Todo corre en un solo hilo.** Una orden o una transferencia de control es
@@ -292,8 +296,10 @@ con varias (almacenamiento, depuración, RNDIS) queda en la que trae RNDIS. La c
 
 **Cómo habla.** Las órdenes van por `SEND_ENCAPSULATED_COMMAND` y las
 respuestas se piden con `GET_ENCAPSULATED_RESPONSE` (1025 bytes) cuando el
-aparato avisa `RESPONSE_AVAILABLE` por el endpoint de interrupción; si el aviso
-no llega, se pregunta cada 300 ms. Una sola orden espera respuesta a la vez
+aparato avisa `RESPONSE_AVAILABLE` por el endpoint de interrupción (se acepta la
+forma de MS-RNDIS, un 1 de 32 bits, y la de CDC, E-167); si el aviso no llega, se
+pregunta cada 300 ms. Un `STALL` o un byte cero al pedirla quieren decir que
+todavía no hay respuesta. Una sola orden espera respuesta a la vez
 (5 s como mucho); el manejador no espera: avanza por pasos desde `completada`
 y `tic`.
 1. `INITIALIZE` (versión 1.0, mensaje de hasta 16384 bytes). Sin respuesta en
@@ -310,10 +316,14 @@ y `tic`.
    difusión y toda la multidifusión. Si el aparato lo rechaza, la interfaz no
    arranca.
 4. Se arma la recepción por el bulk de entrada (búfer de 32 KiB), se registra
-   la interfaz en `red` y se le informa el enlace.
+   la interfaz en `red` y se le informa el enlace. Si el aparato declaró un
+   tamaño máximo de transferencia menor que el MTU más 58 bytes, el MTU baja.
 
 Todo lo que no arranca queda en el registro con `ERROR`, su paso y su causa
-completa, y la interfaz queda sin enlace (D-035).
+completa, y la interfaz queda sin enlace (D-035). No es definitivo (E-169): el
+manejador manda `HALT`, cancela las transferencias bulk y a los 5 s vuelve a
+empezar desde `INITIALIZE`, hasta 5 veces; después queda quieto hasta que el
+aparato se reconecte. Solo una desconexión durante el arranque lo descarta.
 
 **En marcha.**
 - *Tramas que salen.* `red` escribe cada trama en el canal de la interfaz; el
@@ -332,7 +342,11 @@ completa, y la interfaz queda sin enlace (D-035).
 - *Enlace.* `INDICATE_STATUS` con `NDIS_STATUS_MEDIA_CONNECT` o
   `…_DISCONNECT`, por el endpoint 0 o por el bulk; se informa a `red` (dúplex
   completo, con la velocidad que dijo el aparato; el USB tiene un canal por
-  sentido).
+  sentido). Mientras esté caído se vuelve a preguntar cada 2 s; si la caída
+  vino de una consulta, la primera trama que llegue también lo levanta.
+- *Errores del bulk.* Un `STALL` se destraba en el aparato
+  (`CLEAR_FEATURE(ENDPOINT_HALT)`) además de en el controlador; un error de
+  envío deja en cero los envíos en vuelo (E-168).
 - *Mantenimiento.* Contesta el `KEEPALIVE` del aparato y manda el suyo cada 5
   s. Tres sin respuesta seguidos, o cinco errores de recepción seguidos, hacen
   un `RESET` y se repite la secuencia (la interfaz conserva su registro en `red`
@@ -343,6 +357,12 @@ completa, y la interfaz queda sin enlace (D-035).
   rutas. Al volver a conectar el celular, la interfaz se registra otra vez; si
   `red` aún no retiró la anterior y rechaza la MAC repetida, se reintenta cada
   500 ms hasta 10 veces.
+
+**Qué cuenta de sí.** `Manejador::detalle` da su paso, lo que declaró el
+aparato, los contadores (avisos por forma, órdenes, respuestas, veces sin
+respuesta, `KEEPALIVE`, tramas, bytes, errores) y la bitácora de los mensajes
+con sus códigos: los primeros 60 y los últimos 60. El registro lleva además las
+primeras 6 tramas de cada sentido. Se pide con la operación `DETALLE`.
 
 **Con `red`.** La interfaz se registra con el nombre `rndis` (`red` agrega un
 número si ya hay una), la MAC y el MTU del aparato, por la conexión que trajo
@@ -393,6 +413,7 @@ conexión o desconexión).
 | `CONECTAR` (3) | una manija de canal | vacía; ese canal queda como otra conexión |
 | `REGISTRO` (4) | `desde` = número de línea | `total` = número de la línea siguiente, `cantidad` líneas y su texto (una por renglón); `restantes` = las que faltan |
 | `ENERGIA` (5) | — | 40 bytes tras la `Respuesta`: `biblioteca::energia::InformeEnergia` (suscrito, `SUSPENDIENDO` y `REANUDADO` recibidos, veces que volvió a tomar un controlador, veces que no pudo) |
+| `DETALLE` (10) | — | lo que cada manejador cuenta de sí (`Manejador::detalle`): por aparato una línea `usbN ranura R vvvv:pppp` y las suyas, como texto de una línea por renglón, hasta 32 KiB |
 
 `EntradaUsb` (160 bytes): id, padre, controlador, tipo (controlador,
 aparato, concentrador), velocidad, nivel, ranura, puerto raíz, puerto,
@@ -492,8 +513,11 @@ la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
   o de menos (qué configuración trae con el uso de internet por USB activo, qué
   contesta a cada OID, el filtro de paquetes que acepta, si anuncia varios
   paquetes por mensaje) solo se ve conectándolo. Lo primero que se mira es el
-  registro del servicio, que lleva cada mensaje de la secuencia de arranque, y
-  la sección `rndis` de `inicio`.
+  detalle del manejador y el registro del servicio, que llevan cada mensaje de
+  la secuencia de arranque, y la sección `rndis` de `inicio`. La desconexión, el
+  apagar y encender la conexión compartida y el cambio de configuración se
+  atienden por la enumeración (aparato que se va, aparato que llega); ninguna
+  prueba automática puede provocarlos.
 - **Cada mensaje RNDIS tiene su propia disposición** (E-043): los
   desplazamientos de los datos se cuentan desde el campo del identificador de
   la orden, y `RESET_CMPLT` e `INDICATE_STATUS` no llevan identificador.
@@ -597,7 +621,8 @@ Después, la sección «Red por el celular (RNDIS por USB)» de `inicio` (declar
 [inicio](inicio.md)), en la máquina real con el celular conectado y el uso de
 internet por USB activo: ve el celular `04e8:6864` en el árbol y su manejador
 `rndis`; ve en `red` la interfaz `rndis` con su MAC, su MTU y su enlace; pide
-DHCP por `red` y muestra dirección, puerta de enlace y DNS; y hace ping a la
-puerta de enlace. Si el celular no está conectado, lo dice y termina sin
-fallo; si lo está pero ningún manejador atiende su RNDIS, falla con el
-registro del servicio.
+DHCP por `red`; hace ping a la puerta de enlace; consulta DNS y HTTP; mide una
+descarga corta; prueba IPv6 si el celular lo anuncia; y muestra el detalle del
+manejador. Si el celular no está conectado, o está con la conexión compartida
+apagada, es «no soportado» con su explicación; si está como `04e8:6864` pero
+ningún manejador atiende su RNDIS, falla con el registro del servicio.

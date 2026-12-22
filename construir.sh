@@ -418,5 +418,13 @@ echo "== herramienta del lado de Arch: puente-depuracion"
 cargo build --release --manifest-path herramientas/puente-depuracion/Cargo.toml \
     --target-dir target/herramientas
 
+# El cargador admite hasta MAX_PROGRAMAS archivos en el paquete (E-191).
+tope=$(sed -n 's/^pub const MAX_PROGRAMAS: usize = \([0-9]*\);/\1/p' comun/src/arranque.rs)
+hay=$(mdir -/ -b -i "$part" ::/NUVAROK/PROGRAMAS | wc -l)
+if [ "$hay" -gt "$tope" ]; then
+    echo "el paquete de arranque lleva $hay archivos y el cargador admite $tope" >&2
+    exit 1
+fi
+
 echo "== listo: $raiz/$img"
 echo "   puente de depuración: $raiz/target/herramientas/release/puente-depuracion"

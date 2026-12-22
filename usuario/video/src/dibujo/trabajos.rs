@@ -180,7 +180,7 @@ impl Dibujo {
         let mut ranuras = ranuras(mem, RANURAS)?;
         let espacio = gpu.espacio_nuevo()?;
         // Fallos del dueño anterior de este VMID.
-        while gpu.fallo_de(espacio.vmid()).is_some() {}
+        gpu.fallos_de(espacio.vmid());
         espacio.mapear(LUGAR_INCLUIDOS, &*self.incluidos, false, true)?;
         for (n, r) in ranuras.iter_mut().enumerate() {
             r.direccion = LUGAR_RANURAS + (n * LARGO_RANURA) as u64;
@@ -447,15 +447,8 @@ impl Dibujo {
     /// servicio corre en el espacio del manejador, que comparte con otros.
     fn fallos(&self, gpu: &dyn Grafica, cliente: u32) -> Option<String> {
         let vmid = self.clientes.get(&cliente).filter(|_| cliente != SERVICIO)?.vmid();
-        let mut todos: Option<String> = None;
-        while let Some(f) = gpu.fallo_de(vmid) {
-            let t = todos.get_or_insert_default();
-            if !t.is_empty() {
-                t.push_str("; ");
-            }
-            t.push_str(&f);
-        }
-        todos
+        let todos = gpu.fallos_de(vmid);
+        if todos.is_empty() { None } else { Some(todos.join("; ")) }
     }
 
     fn perdido(&self, cliente: u32) -> Option<Falla> {
@@ -463,7 +456,8 @@ impl Dibujo {
     }
 
     /// El trabajo `n` de la cola terminó. Un fallo de memoria no detiene el
-    /// anillo (el acceso se descarta), así que se pregunta por él aquí.
+    /// anillo (el acceso se descarta), así que se pregunta por él aquí. Uno que se
+    /// anote después de la valla cae en el siguiente trabajo del mismo cliente.
     fn terminar(&mut self, gpu: &dyn Grafica, n: usize) {
         let e = self.en_vuelo.remove(n);
         let resultado = match self.fallos(gpu, e.cliente) {

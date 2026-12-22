@@ -3,19 +3,10 @@ id: usuarios
 tipo: declaracion
 capa: pieza
 codigo: usuario/usuarios
-depende_de: [comun, biblioteca, archivos]
+depende_de: [comun, biblioteca, archivos, cripto]
 decisiones: [D-011, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-080, E-081, E-082, E-075, E-119]
 zonas_protegidas:
-  - ruta: usuario/usuarios/src/argon2.rs#argon2id
-    huella: ""
-    motivo: "Argon2id (RFC 9106) escrito en el proyecto: el relleno de la memoria, la elección de la referencia, la compresión y el resumen final. Un error de un solo índice no falla al compilar: da otra etiqueta, y entonces las contraseñas guardadas dejan de coincidir con el algoritmo (y con cualquier otra implementación) o, peor, la derivación queda más barata de lo que el parámetro promete. Se comprueba contra el vector del RFC en la sección de pruebas de inicio."
-  - ruta: usuario/usuarios/src/argon2.rs#llenar_porcion_de_todos
-    huella: ""
-    motivo: "Reparte los carriles de Argon2id entre hilos que escriben a la vez en la misma memoria (con `unsafe`). Es correcto solo porque, dentro de una porción, cada hilo escribe los bloques de su carril y lee de los otros carriles únicamente porciones ya terminadas, y porque se espera a todos los hilos antes de pasar a la siguiente. Cambiar el orden de las porciones, dejar de esperar a un hilo o cambiar qué bloques puede referenciar un carril da carreras de datos que cambian la etiqueta sin avisar."
-  - ruta: usuario/usuarios/src/blake2b.rs#comprimir
-    huella: ""
-    motivo: "BLAKE2b (RFC 7693), de la que depende toda la derivación. Mismo riesgo que Argon2id: un error de rotación o de permutación da otro resumen sin avisar."
   - ruta: usuario/usuarios/src/contrasenas.rs#verificar
     huella: ""
     motivo: "Texto guardado de la contraseña, comparación en tiempo constante, derivación «de mentira» para cuentas que no existen y renovación de parámetros. Comparar con `==` o salir en el primer byte distinto revela la etiqueta por el tiempo; cambiar el texto guardado deja sin entrar a todos los usuarios."
@@ -111,7 +102,8 @@ propio servicio de archivos, nunca por un disco directo:
   contraseña) y debe ponerse una al entrar. `usuarios`
   nunca habla con `disco`: todo va por `archivos`.
 
-**Contraseñas** (`argon2.rs`, `blake2b.rs`, `contrasenas.rs`). Derivación
+**Contraseñas** (`contrasenas.rs`, con `argon2` y `blake2b` de
+[cripto](cripto.md), que `usuarios` sigue reexportando desde el 2026-12-21). Derivación
 lenta con sal: **Argon2id** (RFC 9106, versión 0x13) sobre **BLAKE2b**
 (RFC 7693), escritos en el proyecto como se escribió HMAC-SHA-256 en
 [depuracion-red](depuracion-red.md). Se eligió porque gasta tiempo y
@@ -233,10 +225,6 @@ Errores (`ErrorUsuarios`, con texto): `Credenciales`, `Esperar(ms)`,
 
 ## No tocar sin revisar
 Cada zona protegida de arriba:
-- **`argon2.rs#argon2id`, `#llenar_porcion_de_todos` y `blake2b.rs#comprimir`**:
-  la derivación y su reparto en hilos. Hay que volver a pasar el vector del RFC
-  9106 (sección 5.3) y el de BLAKE2b en la sección de pruebas de inicio antes
-  de dar por buena cualquier edición.
 - **`contrasenas.rs#verificar`**: comparación en tiempo constante, derivación
   de mentira y texto guardado.
 - **`servicio.rs#autenticar`, `#anotar_fallo`, `#exigir_dueno`,
@@ -277,7 +265,7 @@ Cada zona protegida de arriba:
   19 MiB y varias decenas de milisegundos o más (según la máquina); mientras
   deriva, el servicio no atiende a otros. Es el costo que se paga a propósito.
 - **Los hilos de Argon2id comparten memoria sin candados**: es correcto por
-  cómo está hecho el algoritmo (ver `argon2.rs#llenar_porcion_de_todos`); no
+  cómo está hecho el algoritmo (ver [cripto](cripto.md)); no
   conviene tocarlo sin repetir el vector del RFC con varios carriles.
 - **Los vectores de los RFC** son la única comprobación de que el algoritmo es
   el de verdad: si fallan en la máquina real, ninguna contraseña guardada con

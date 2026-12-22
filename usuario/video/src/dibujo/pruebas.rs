@@ -467,7 +467,15 @@ fn cliente_ajeno(b: &mut Banco) -> R<String> {
     let ajena_en = ajena.direccion();
     let informe = b.con_cliente(&buena, |b, vecino| {
         let informe = b.con_cliente(&mala, |b, id| {
-            let r = b.ordenar(id, Motor::Graficos, &escribir_dato(ajena_en, &[0xBAD0_BAD0]));
+            let mut r = b.ordenar(id, Motor::Graficos, &escribir_dato(ajena_en, &[0xBAD0_BAD0]));
+            // El aparato puede anotar el fallo un poco después de la valla: lo
+            // recoge entonces un trabajo siguiente del cliente.
+            for _ in 0..200 {
+                if r.is_err() {
+                    break;
+                }
+                r = b.ordenar(id, Motor::Graficos, &escribir_dato(INICIO_CLIENTE, &[1]));
+            }
             for n in 0..4 {
                 let hay = leer(&*ajena, n * 4)?;
                 exigir(hay == MARCA, || format!("el cliente cambió memoria ajena: la palabra {} es {:#x}", n, hay))?;
