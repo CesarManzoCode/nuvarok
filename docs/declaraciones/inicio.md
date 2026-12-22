@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, entorno, configuracion, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217]
 zonas_protegidas:
@@ -784,6 +784,9 @@ grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
   dos procesos al acabar. Tarda varios segundos: deriva contraseñas con
   Argon2id (la primera, con los 19 MiB de verdad) y espera de verdad las
   esperas del bloqueo (con una política corta que la propia sección fija).
+- **`configuracion` va después de `servicio_usuarios`**: lanza sus propios
+  `archivos`, `usuarios` y `configuracion` y un `ancla` de mentira en un hilo,
+  todo en memoria; termina los procesos y el hilo al acabar.
 - **`servicio_archivos` va justo después de `archivos`** y antes del
   administrador: no pide ningún aparato. Tarda unos segundos por los plazos
   de la escritura diferida (los mide de verdad, con un plazo corto que la
