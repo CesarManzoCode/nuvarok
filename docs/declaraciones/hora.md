@@ -76,10 +76,11 @@ reloj `reloj` (sin él mide y no corrige) y el de energía. Hoy solo lo lanza
 Mide y dice todo, sin tocar el reloj.
 
 ### RTC
-El núcleo no permite a un programa escribir el RTC (`RelojParedFijar` no lo
-toca y ninguna llamada llega a `sincronizar_rtc`, ver [reloj](reloj.md)): la
-hora corregida dura lo que dure encendida la máquina, y tras suspender vuelve a
-salir del RTC. `Estado::guarda_rtc` es falso.
+Con `guardar_rtc` (encendida por omisión), disciplinando y sincronizado, guarda
+la hora con `RelojParedGuardar` tras la primera medición, cada 11 minutos y al
+terminar (ver [reloj](reloj.md)): en UTC, como el núcleo la lee. Nunca al
+observar. `Estado::guarda_rtc` es verdadero solo si todo eso se cumple y el
+último intento no falló.
 
 ### Protocolo
 `CanalLlamar` con `orden` y `valor` (ver `protocolo.rs`): `ESTADO` (1),
@@ -111,7 +112,9 @@ simulados sobre el bucle local: lanzamiento y política; selección de dos bueno
 (+3 s) contra un mentiroso (+9 s), KoD `RATE` y `DENY`, sin sincronizar y marca
 ajena, sin que el reloj se mueva; corrección gradual de 50 ms durante 2,5 s,
 después deshecha; medición contra servidores públicos si hay salida (si no, no
-soportado); y fin del servicio al cerrar su canal. No prueban el salto del
+soportado); que `RelojParedGuardar` sin el recurso se niega (el RTC no se
+escribe: toda la sección corre con `guardar_rtc` apagado); y fin del servicio al
+cerrar su canal. No prueban la escritura del RTC, el salto del
 reloj, el segundo intercalar, la deriva ni la reanudación.
 
 Fecha de esta declaración: 2026-12-21.

@@ -7,15 +7,19 @@
 //! Pide al administrador cada controlador de audio (clase 0x04, subclase
 //! 0x03), mapea sus registros, lo reinicia, arma CORB y RIRB por DMA con la
 //! IOMMU, usa MSI o INTx, recorre cada códec, arma las rutas de salida y de
-//! entrada con detección de conexión, y reproduce PCM por flujos de salida.
+//! entrada con detección de conexión, mezcla y reproduce PCM por flujos de
+//! salida y captura por flujos de entrada.
 //!
 //! # Lo que decide este servicio
 //! - No toca nada que no sea un controlador de audio que el administrador le
 //!   entregue.
 //! - El volumen de cada salida arranca a la mitad del recorrido hasta 0 dB y
 //!   nunca pasa de 0 dB.
-//! - El audio por HDMI/DP depende del manejador de video, que está pausado
-//!   (D-050): si no puede sonar, el servicio lo dice completo.
+//! - El bloque de audio de la gráfica lo enciende el servicio de video (D-052);
+//!   el de sonido ve la presencia por el aviso del pin o al pedir `REVISAR`, y
+//!   si no puede sonar lo dice completo.
+//! - La salida predeterminada son los audífonos al conectarlos; si no, el
+//!   altavoz, la salida de línea, HDMI/DP y S/PDIF, en ese orden.
 //!
 //! Todo el servicio es `sonido::servir` (la biblioteca del crate); este
 //! programa solo lee su mensaje inicial y lo llama. Si un grupo de aislamiento

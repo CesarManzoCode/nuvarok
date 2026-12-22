@@ -32,10 +32,10 @@ pub fn servir(canal: Canal, aparatos: Canal) -> i64 {
 /// El bucle del servicio. No vuelve salvo que el puerto falle.
 fn atender(s: &mut Servicio) -> i64 {
     loop {
-        // Con flujos corriendo se mira su posición cada 10 ms; sin interrupción
-        // en algún controlador, se sondea cada 100 ms.
+        // Con flujos corriendo se mezcla y se captura cada 5 ms; sin
+        // interrupción en algún controlador, se sondea cada 100 ms.
         let plazo = if s.hay_flujos_corriendo() {
-            Instante::ahora().mas(Duracion::desde_ms(10)).plazo()
+            Instante::ahora().mas(Duracion::desde_ms(5)).plazo()
         } else if s.hay_controlador_sin_interrupcion() {
             Instante::ahora().mas(Duracion::desde_ms(100)).plazo()
         } else {
