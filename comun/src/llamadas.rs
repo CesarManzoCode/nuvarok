@@ -899,10 +899,13 @@ pub enum Llamada {
     /// fallos dibujan ahí desde entonces. Con `memoria` = 0 vuelve a la
     /// superficie que dejó el firmware.
     PantallaCambiar = 268,
+    /// (recurso de reloj) -> 0. Escribe la hora de pared (UTC, redondeada al
+    /// segundo) en el RTC, que la conserva con la máquina apagada.
+    RelojParedGuardar = 269,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 269;
+pub const CANTIDAD_LLAMADAS: usize = 270;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
