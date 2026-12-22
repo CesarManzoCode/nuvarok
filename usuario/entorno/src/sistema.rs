@@ -206,9 +206,11 @@ impl Sistema {
     }
 
     pub fn instalado(&self, datos: &Basico) -> R<()> {
-        let mut e = Escritor::default();
+        // Lleva claves: sin crecer al escribirlas y con las copias en cero.
+        let largo = 16 + datos.persona.len() + datos.contrasena.len() + datos.super_sudo.len() + datos.particion.len();
+        let mut e = Escritor(Vec::with_capacity(largo));
         datos.escribir(&mut e);
-        self.0.pedir(orden::INSTALADO, &e, &[]).map(drop)
+        self.0.pedir_secreto(orden::INSTALADO, e)
     }
 
     pub fn escritorio(&self) -> R<()> {

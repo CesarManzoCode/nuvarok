@@ -11,6 +11,7 @@ use nv::{print, println};
 
 use biblioteca as nv;
 
+const LARGO: usize = 256;
 pub const LIMPIAR: &str = "\x1b[0m\x1b[2J\x1b[?25h";
 
 pub enum Hecho {
@@ -29,7 +30,8 @@ pub struct Renglon {
 
 impl Renglon {
     pub fn pedir(pregunta: String, oculto: bool) -> Renglon {
-        let r = Renglon { pregunta, texto: Vec::new(), oculto };
+        // Con sitio de sobra, una clave no se copia al crecer el renglón.
+        let r = Renglon { pregunta, texto: Vec::with_capacity(LARGO), oculto };
         r.pintar();
         r
     }
@@ -47,12 +49,14 @@ impl Renglon {
     pub fn tecla(&mut self, t: &Tecla) -> Hecho {
         if t.es_entrar() {
             println!();
-            return Hecho::Listo(core::mem::take(&mut self.texto).into_iter().collect());
+            let mut texto = String::with_capacity(self.texto.iter().map(|c| c.len_utf8()).sum());
+            texto.extend(self.texto.iter());
+            self.olvidar();
+            return Hecho::Listo(texto);
         }
         if t.es_ctrl('c') {
             println!();
-            self.texto.fill('\0');
-            self.texto.clear();
+            self.olvidar();
             return Hecho::Cancelado;
         }
         if t.codigo == tecla::RETROCESO {
@@ -61,7 +65,7 @@ impl Renglon {
             }
         } else if let (Some(c), false, false) = (t.caracter, t.ctrl, t.alt)
             && !c.is_control()
-            && self.texto.len() < 256
+            && self.texto.len() < LARGO
         {
             self.texto.push(c);
             if !self.oculto {
@@ -69,6 +73,15 @@ impl Renglon {
             }
         }
         Hecho::Sigue
+    }
+
+    fn olvidar(&mut self) {
+        for c in &mut self.texto {
+            // SEGURIDAD: referencia válida y exclusiva; volátil para que no se
+            // omita por no leerse después.
+            unsafe { core::ptr::write_volatile(c, '\0') };
+        }
+        self.texto.clear();
     }
 }
 
@@ -123,16 +136,6 @@ impl Terminal {
             }
         }
         true
-    }
-
-    /// Las órdenes de `sistema.al_entrar`, como si se teclearan.
-    pub fn teclear(&mut self, ordenes: &str) {
-        for orden in ordenes.split(';').map(str::trim).filter(|o| !o.is_empty()) {
-            for c in orden.chars() {
-                self.enviar(Entrada::Tecla(Tecla { caracter: Some(c), presionada: true, ..Tecla::default() }));
-            }
-            self.enviar(Entrada::Tecla(Tecla { codigo: tecla::ENTRAR, presionada: true, ..Tecla::default() }));
-        }
     }
 }
 

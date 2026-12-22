@@ -7,8 +7,9 @@ use alloc::format;
 use alloc::string::String;
 
 use biblioteca as nv;
-use comun::archivos::ErrorArchivos;
+use comun::archivos::{Cambios, ErrorArchivos, Permisos};
 use entorno::ancla::proteccion;
+use entorno::configuracion;
 use entorno::llamar::Fallo;
 use entorno::sistema::Basico;
 use nv::Error;
@@ -78,6 +79,12 @@ pub fn instalar(
     dueno.fijar_contrasena(nombre, &datos.contrasena).map_err(|e| fallo(format!("poner la contraseña: {}", e)))?;
     si_falta("crear el grupo configuracion", dueno.alta_grupo(GRUPO_CONFIGURACION, None))?;
     si_falta("meter a la persona en el grupo configuracion", dueno.agregar_miembro(GRUPO_CONFIGURACION, nombre))?;
+    // El instalador escribió el archivo antes de que el grupo existiera.
+    let gid = dueno.info_grupo(GRUPO_CONFIGURACION).map_err(|e| fallo(format!("mirar el grupo {}: {}", GRUPO_CONFIGURACION, e)))?.gid;
+    let cambios = Cambios { grupo: Some(gid), permisos: Some(Permisos(0o664)), ..Cambios::NINGUNO };
+    archivos
+        .cambiar(configuracion::RUTA, &cambios, false)
+        .map_err(|e| fallo(format!("dar {} al grupo {}: {}", configuracion::RUTA, GRUPO_CONFIGURACION, e)))?;
     let sujeto = Sujeto::Usuario(String::from(nombre));
     for derecho in [derechos::APAGAR, derechos::MONTAR] {
         si_falta(derecho, dueno.dar_derecho(&sujeto, derecho))?;

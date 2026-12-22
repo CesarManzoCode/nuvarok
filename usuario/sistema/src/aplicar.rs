@@ -192,8 +192,10 @@ impl Aplicador {
             "apagar" => accion::APAGAR,
             "reiniciar" => accion::REINICIAR,
             "suspender" => accion::SUSPENDER,
-            "bloquear" => accion::BLOQUEAR,
-            "nada" | "ninguna" => accion::NINGUNA,
+            "nada" => accion::NINGUNA,
+            "hibernar" => {
+                return Err(String::from("energia.boton_encendido = hibernar no se aplica: hibernar escribe en un disco y Nuvarok todavía no lo hace"));
+            }
             otro => return Err(format!("energia.boton_encendido: no hay una acción «{}»", otro)),
         };
         poner(clave::ACCION_BOTON_ENCENDIDO, boton, "energia.boton_encendido")

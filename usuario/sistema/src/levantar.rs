@@ -27,7 +27,6 @@ use crate::base::{self, Base};
 /// si la instalación terminó.
 pub const CLAVE_DUENO: &str = "/sistema/dueno.clave";
 pub const DUENO: &str = "dueno";
-const CONFIGURACION_TXT: &str = "/sistema/configuracion.txt";
 
 const ESPERA: Duracion = Duracion::desde_s(30);
 
@@ -222,7 +221,6 @@ fn directorio(archivos: &archivos::Cliente, ruta: &str, avisos: &mut Vec<String>
 
 /// `/sistema` y `/personas`: enlaces a la partición o directorios en memoria.
 fn preparar_directorios(archivos: &archivos::Cliente, montado: bool, avisos: &mut Vec<String>) {
-    let configurado = montado.then(|| archivos.leer_todo(CONFIGURACION_TXT).ok()).flatten();
     for (ruta, destino) in [("/sistema", "/disco/sistema"), ("/personas", "/disco/personas")] {
         let actual = archivos.atributos_sin_seguir(ruta).ok().map(|a| a.tipo);
         let es_enlace = actual == Some(TipoNodo::EnlaceSimbolico);
@@ -250,13 +248,6 @@ fn preparar_directorios(archivos: &archivos::Cliente, montado: bool, avisos: &mu
         if let Err(e) = archivos.crear_simbolico(ruta, destino) {
             avisos.push(format!("enlazar {} → {}: {}", ruta, destino, e));
         }
-    }
-    // Lo que la persona configuró antes de instalar pasa a la instalación.
-    if let Some(texto) = configurado
-        && archivos.atributos(CONFIGURACION_TXT).is_err()
-        && let Err(e) = archivos.escribir_archivo(CONFIGURACION_TXT, &texto, 0o644)
-    {
-        avisos.push(format!("llevar la configuración a la instalación: {}", e));
     }
 }
 
@@ -341,11 +332,9 @@ fn lanzar_configuracion(
     Ok((c, l.proceso))
 }
 
-/// Con `con_disco` en falso todo queda en memoria y no se lee ningún aparato
-/// (la prueba de `inicio`).
-pub fn levantar(base: &Base, archivos: &archivos::Cliente, con_disco: bool) -> Maquina {
+pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquina {
     let mut avisos = Vec::new();
-    let disco = if con_disco { montar_disco(base, archivos, &mut avisos) } else { Disco::Memoria };
+    let disco = if para == Para::Prueba { Disco::Memoria } else { montar_disco(base, archivos, para, &mut avisos) };
     let montado = matches!(disco, Disco::Montado);
     preparar_directorios(archivos, montado, &mut avisos);
     let mut m = Maquina {
@@ -396,10 +385,7 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, con_disco: bool) -> M
         }
     }
     if let (Some(a), Some(c)) = (&m.ancla, &m.configuracion) {
-        let hecho = c.conectar().and_then(|otra| {
-            let canal = otra.0.en_canal();
-            a.0.pedir(ancla::orden::CONFIGURACION, &Escritor::default(), &[&canal]).map(drop)
-        });
+        let hecho = c.conectar().and_then(|otra| a.configuracion(otra.0.canal()));
         if let Err(f) = hecho {
             m.avisos.push(format!("darle la configuración a ancla: {}", f));
         }
@@ -477,5 +463,4 @@ fn desmontar_discos(archivos: &archivos::Cliente, avisos: &mut Vec<String>) {
             avisos.push(format!("desmontar {}: {}", m.punto, e));
         }
     }
-    avisos
 }
