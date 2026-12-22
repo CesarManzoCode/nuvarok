@@ -26,12 +26,14 @@
 //! | `ESPERAR_VSYNC` | — | `a` = instante del vsync |
 //! | `APAGAR` | — | apaga la salida (la enciende otra vez `FIJAR_MODO`) |
 //! | `SUSCRIBIR` | `a` = máscara de `evento::*` y una manija de canal (copia) | un `EventoVideo` por mensaje |
-//! | `COPIAR`, `LLENAR`, `MEZCLAR`, `ESCALAR`, `CONVERTIR` | `CuerpoCopia` | `a` = valla, `valor` = motor |
+//! | `COPIAR`, `LLENAR`, `MEZCLAR`, `ESCALAR`, `CONVERTIR` | `CuerpoCopia` | `a` = valla, `valor` = motor (0: la aceleración) |
 //! | `ESPERAR_VALLA` | `id` = motor, `a` = valla, `b` = plazo en ms | — |
 //! | `CREAR_BUFER` | `a` = bytes, `b` = 1 si en memoria del sistema | `SuperficieRed` y su manija |
 //! | `MAPEAR` | `id` = búfer, `a` = dirección, `b` = `permiso::*` | en el espacio de la conexión |
 //! | `DESMAPEAR` | `a` = dirección, `b` = bytes | — |
-//! | `ENVIAR` | `id` = motor, `a` = dirección del IB, `b` = palabras | `a` = valla |
+//! | `ENVIAR` | `id` = motor, las palabras de las órdenes | `a` = trabajo |
+//! | `DIBUJAR` | un `Cuadro` (`cuadro_red`) | `a` = trabajo |
+//! | `ESPERAR_TRABAJO` | `a` = trabajo | su resultado (la falla completa) |
 //! | `AUDIO` | — | `AudioRed`, el ELD y los descriptores de 3 bytes |
 //! | `PROBAR` | `a` = `parte::*` o 0 (todas) | texto: una línea «parte · nombre · bien|FALLO: …» por comprobación |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` |
@@ -46,6 +48,8 @@ use core::mem::size_of;
 use administrador::Plano;
 
 use crate::interfaz::Modo;
+
+pub mod cuadro_red;
 
 pub mod operacion {
     pub const INFORME: u32 = 1;
@@ -80,6 +84,8 @@ pub mod operacion {
     pub const PROBAR: u32 = 30;
     pub const ENERGIA: u32 = 31;
     pub const CONECTAR: u32 = 32;
+    pub const DIBUJAR: u32 = 33;
+    pub const ESPERAR_TRABAJO: u32 = 34;
 }
 
 /// Eventos a los suscriptores (bits de la máscara y `EventoVideo::tipo`).
@@ -144,6 +150,9 @@ pub mod formato {
     pub const ARGB8888: u32 = 2;
     pub const XRGB2101010: u32 = 3;
 }
+
+/// Las direcciones que una conexión puede usar en su espacio de la gráfica.
+pub use crate::dibujo::{FIN_CLIENTE, INICIO_CLIENTE};
 
 /// Bytes de texto por respuesta.
 pub const MAX_TEXTO: usize = 12 * 1024;
@@ -328,7 +337,8 @@ pub struct CuerpoCopia {
     pub destino: u32,
     pub rect_origen: Rectangulo,
     pub rect_destino: Rectangulo,
-    /// `LLENAR`: el píxel en el formato del destino.
+    /// `LLENAR`: el píxel en el formato del destino. `ESCALAR`: 1 bilineal,
+    /// 0 vecino más próximo.
     pub color: u32,
     /// `MEZCLAR`: opacidad global 0..=255.
     pub alfa: u32,
