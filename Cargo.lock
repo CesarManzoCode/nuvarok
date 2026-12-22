@@ -21,6 +21,7 @@ dependencies = [
  "red",
  "sonido",
  "usb",
+ "video",
 ]
 
 [[package]]
