@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usuarios
 depende_de: [comun, biblioteca, archivos]
 decisiones: [D-011, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-080, E-081, E-082]
+errores: [E-080, E-081, E-082, E-075]
 zonas_protegidas:
   - ruta: usuario/usuarios/src/argon2.rs#argon2id
     huella: ""
