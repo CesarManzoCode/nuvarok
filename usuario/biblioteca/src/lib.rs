@@ -63,5 +63,5 @@ pub use entrada::Inicio;
 pub use manija::{
     Aparato, Canal, Contadores, DominioDma, Espacio, Evento, Excepcion, Fijacion, Grupo, Hilo,
     Manija, MaquinaVirtual, Memoria, Paginador, ParEventos, ProcesadorVirtual, Proceso, Puerto,
-    Recurso, Suspension, Temporizador, TransporteDepuracion, VariableEfi,
+    Recurso, Respaldo, Suspension, Temporizador, TransporteDepuracion, VariableEfi,
 };
