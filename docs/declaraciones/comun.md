@@ -99,8 +99,11 @@ llamadas al núcleo. El contrato completo está en el comentario del módulo
   (banderas: enlaces duros y simbólicos, permisos, dueños, mayúsculas,
   creación, acceso, tiempos finos, aparatos, tuberías, enchufes, borrar
   abiertos, huecos, renombrar atómico, bits especiales, registro).
-- `ErrorArchivos` (24 casos, el último `Revocada`, con `nombre()` y `Display` que dice todo el
-  detalle, también `Corrupto { texto, numero }` y `Bloques(ErrorBloques)`).
+- `ErrorArchivos` (25 casos, con `nombre()` y `Display` que dice todo el
+  detalle, también `Corrupto { texto, numero }`, `Bloques(ErrorBloques)` y
+  `CuotaExcedida { grupo }`, agregado el 2026-12-21 para los límites de
+  cuota de un volumen, que el servicio `archivos` pasa con el código 28 y el
+  grupo de detalle).
 - Credenciales y permisos de archivos: `Credencial` (usuario, grupo, hasta
   `MAX_GRUPOS` adicionales, marca `todos_los_permisos`), `Acceso`, `Clase`,
   `clase_de` y `permite` (dueño/grupo/otros; la credencial con todos los

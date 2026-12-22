@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use btrfs::{
     AparatoBloques, Cambios, Compresion, DiscoMemoria, ErrorArchivos, ErrorBloques, Nodo, NodoNuevo, OpcionesMontaje, Permisos,
-    SistemaArchivos, Tiempo, TipoNodo, TipoSuma, Volumen,
+    Perfil, SistemaArchivos, Tiempo, TipoNodo, TipoSuma, Volumen,
 };
 use nv::Inicio;
 
@@ -375,7 +375,7 @@ pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
         for i in &imgs {
             detalle.push(format!("{}: {} bytes ({} tramos no nulos)", i.nombre, i.tamano, i.tramos.len()));
         }
-        exigir(imgs.len() == 11, || format!("btrfs.img trae {} imágenes y deben ser 11", imgs.len()))?;
+        exigir(imgs.len() == 12, || format!("btrfs.img trae {} imágenes y deben ser 12", imgs.len()))?;
         Ok(dice("arma las imágenes de BTRFS.IMG en memoria", format!("{} imágenes", imgs.len())))
     });
 
@@ -395,7 +395,7 @@ pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
             let mut d = DiscoMemoria::nuevo(b, 512).ok_or_else(|| Falla::texto("fat16"))?;
             exigir(!btrfs::reconocer(&mut d), || String::from("reconoce una imagen FAT16"))?;
         }
-        Ok(dice("las once imágenes sí; un disco de ceros y una FAT16 no", format!("{} reconocidas", si)))
+        Ok(dice("las doce imágenes sí; un disco de ceros y una FAT16 no", format!("{} reconocidas", si)))
     });
 
     principal(informe, &imgs);
@@ -416,6 +416,9 @@ pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
     balance(informe, &imgs);
     cuotas(informe, &imgs);
     registro_de_arbol(informe, &imgs);
+    cuotas_simples_y_limites(informe, &imgs);
+    registro_de_directorios(informe, &imgs);
+    perfiles_y_aparatos(informe, &imgs);
 }
 
 /// El volumen principal: lectura de lo conocido y después de todo un poco
@@ -1173,6 +1176,11 @@ fn cache_v1(informe: &mut Informe, imgs: &[Img]) {
         let r = revisar(&mut v, detalle)?;
         detalle.push(r);
         let mut v = montar(desmontar(v), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        // Al montar, el espacio libre de cada grupo sale de su caché.
+        let origenes: Vec<&str> = v.grupos().iter().map(|g| g.origen_libre).collect();
+        detalle.push(format!("espacio libre al montar: {:?}", origenes));
+        exigir(origenes.iter().all(|o| *o == "caché v1"), || format!("origen del espacio libre al montar: {:?}", origenes))?;
+        exigir(!v.avisos().iter().any(|a| a.contains("no cuadra")), || format!("avisos: {:?}", v.avisos()))?;
         exigir(leer_ruta(&mut v, "v1.bin")? == patron(1_500_000, 3), || String::from("v1.bin"))?;
         exigir(leer_ruta(&mut v, "comprimible.txt")? == comprimible(), || String::from("comprimible.txt"))?;
         let n = ruta(&mut v, "v1.bin")?;
@@ -1254,7 +1262,25 @@ fn cuotas(informe: &mut Informe, imgs: &[Img]) {
         detalle.push(r);
         let mut v = montar(desmontar(v), OpcionesMontaje::LECTURA_ESCRITURA)?;
         exigir(ex(&mut v, "al día", |v| v.cuotas_al_dia())?, || String::from("no están al día al volver a montar"))?;
-        Ok(dice("las cuentas llevadas en cada confirmación son las de contar de cero", format!("{} grupos de cuota", llevadas.len())))
+        // Un límite de exclusivo en el subvolumen 256.
+        let excl = ex(&mut v, "cuotas", |v| v.cuotas())?.iter().find(|c| c.0 == 256).map(|c| c.2).unwrap_or(0);
+        ex(&mut v, "poner límite", |v| v.poner_limite_cuota(256, None, Some(excl + 200_000)))?;
+        exigir(ex(&mut v, "leer límite", |v| v.limite_cuota(256))? == (None, Some(excl + 200_000)), || String::from("el límite leído no es el puesto"))?;
+        let sub = ruta(&mut v, "sub")?;
+        let g = ex(&mut v, "crear", |v| v.crear(sub, b"pasa.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        match v.escribir(g, 0, &patron(600_000, 2)) {
+            Err(ErrorArchivos::CuotaExcedida { grupo: 256 }) => {}
+            Ok(k) if k < 600_000 => {}
+            otro => return Err(Falla::texto(format!("escribir más allá del límite dio {:?}", otro))),
+        }
+        ex(&mut v, "quitar límite", |v| v.poner_limite_cuota(256, None, None))?;
+        escribir_todo(&mut v, g, 0, &patron(600_000, 2))?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        Ok(dice(
+            "las cuentas llevadas en cada confirmación son las de contar de cero; el límite de exclusivo frena la escritura",
+            format!("{} grupos de cuota", llevadas.len()),
+        ))
     });
 }
 
@@ -1305,6 +1331,209 @@ fn registro_de_arbol(informe: &mut Informe, imgs: &[Img]) {
         Ok(dice(
             "sincronizar no confirma; tras el corte el registro se reproduce y lo no sincronizado no está",
             format!("generación {} → {}", generacion, v.generacion()),
+        ))
+    });
+}
+
+/// Cuotas simples (squota): cada dueño lleva lo suyo, la revisión lo cuenta
+/// de cero, y los límites frenan con `CuotaExcedida`, también los de un
+/// grupo de nivel 1.
+fn cuotas_simples_y_limites(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar_con("btrfs: cuotas simples y límites", |detalle| {
+        let mut v = montar_varios(vec![disperso(imgs, "squota.img")?], OpcionesMontaje::LECTURA_ESCRITURA)?;
+        exigir(!v.solo_lectura(), || format!("quedó de solo lectura: {}", v.motivo_solo_lectura().unwrap_or("")))?;
+        exigir(v.cuotas_son_simples(), || String::from("no ve cuotas simples"))?;
+        // mkfs.btrfs deja el ítem de límites de 0/5 con basura: se limpia.
+        ex(&mut v, "limpiar límites", |v| v.poner_limite_cuota(5, None, None))?;
+        let raiz = v.raiz();
+        let a = ex(&mut v, "crear", |v| v.crear(raiz, b"a.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, a, 0, &patron(1_000_000, 31))?;
+        let s = ex(&mut v, "subvolumen", |v| v.crear_subvolumen(raiz, b"vol", Permisos(0o755), 0, 0))?;
+        let b = ex(&mut v, "crear", |v| v.crear(s, b"b.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, b, 0, &patron(300_000, 32))?;
+        ex(&mut v, "instantánea", |v| v.crear_instantanea(s, raiz, b"foto", false))?;
+        ex(&mut v, "vaciar", |v| v.vaciar())?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let c = ex(&mut v, "cuotas", |v| v.cuotas())?;
+        for (id, rfer, excl) in &c {
+            detalle.push(format!("{}/{}: referido {}, exclusivo {}", id >> 48, id & 0xffff_ffff_ffff, rfer, excl));
+        }
+        let de = |c: &[(u64, u64, u64)], q: u64| c.iter().find(|x| x.0 == q).map(|x| x.1);
+        let r5 = de(&c, 5).ok_or_else(|| Falla::texto("no hay grupo 0/5"))?;
+        exigir(r5 >= 1_000_000, || format!("0/5 tiene {} bytes", r5))?;
+        exigir(c.iter().all(|x| x.1 == x.2), || String::from("con cuotas simples referido y exclusivo deben ser iguales"))?;
+        exigir(c.len() >= 3, || format!("grupos {:?}", c))?;
+        // Borrar devuelve lo suyo al dueño.
+        ex(&mut v, "desenlazar", |v| v.desenlazar(raiz, b"a.bin"))?;
+        ex(&mut v, "vaciar", |v| v.vaciar())?;
+        let r5b = de(&ex(&mut v, "cuotas", |v| v.cuotas())?, 5).unwrap_or(0);
+        exigir(r5b + 1_000_000 <= r5 + 65_536, || format!("0/5 pasó de {} a {} al borrar a.bin", r5, r5b))?;
+        // Límite de referido en 0/5.
+        ex(&mut v, "límite", |v| v.poner_limite_cuota(5, Some(r5b + 512 * 1024), None))?;
+        let p = ex(&mut v, "crear", |v| v.crear(raiz, b"poco.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, p, 0, &patron(200_000, 33))?;
+        let m = ex(&mut v, "crear", |v| v.crear(raiz, b"mucho.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        match v.escribir(m, 0, &patron(1_000_000, 34)) {
+            Err(ErrorArchivos::CuotaExcedida { grupo: 5 }) => detalle.push(String::from("mucho.bin: cuota excedida en 0/5")),
+            Ok(k) if k < 1_000_000 => detalle.push(format!("mucho.bin: escritura corta de {} bytes por la cuota", k)),
+            otro => return Err(Falla::texto(format!("escribir más allá del límite de 0/5 dio {:?}", otro))),
+        }
+        ex(&mut v, "quitar límite", |v| v.poner_limite_cuota(5, None, None))?;
+        escribir_todo(&mut v, m, 0, &patron(1_000_000, 34))?;
+        // Un grupo de nivel 1 con el subvolumen y un límite de exclusivo.
+        let id_vol = ex(&mut v, "subvolúmenes", |v| v.subvolumenes())?
+            .iter()
+            .find(|x| x.nombre == b"vol")
+            .map(|x| x.id)
+            .ok_or_else(|| Falla::texto("no está el subvolumen vol"))?;
+        let nivel1 = (1u64 << 48) | 1;
+        ex(&mut v, "crear grupo 1/1", |v| v.crear_grupo_cuota(nivel1))?;
+        ex(&mut v, "relacionar", |v| v.relacionar_cuotas(id_vol, nivel1))?;
+        let c = ex(&mut v, "cuotas", |v| v.cuotas())?;
+        exigir(de(&c, nivel1) == de(&c, id_vol), || format!("1/1 = {:?} y su miembro {:?}", de(&c, nivel1), de(&c, id_vol)))?;
+        let base = de(&c, nivel1).unwrap_or(0);
+        ex(&mut v, "límite 1/1", |v| v.poner_limite_cuota(nivel1, None, Some(base + 100_000)))?;
+        let q = ex(&mut v, "crear", |v| v.crear(s, b"q.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        match v.escribir(q, 0, &patron(400_000, 35)) {
+            Err(ErrorArchivos::CuotaExcedida { grupo }) if grupo == nivel1 => {}
+            Ok(k) if k < 400_000 => {}
+            otro => return Err(Falla::texto(format!("escribir más allá del límite de 1/1 dio {:?}", otro))),
+        }
+        ex(&mut v, "separar", |v| v.separar_cuotas(id_vol, nivel1))?;
+        ex(&mut v, "quitar grupo 1/1", |v| v.quitar_grupo_cuota(nivel1))?;
+        escribir_todo(&mut v, q, 0, &patron(400_000, 35))?;
+        // El balance no cambia de dueño lo que mueve.
+        ex(&mut v, "balancear", |v| v.balancear())?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let mut v = montar_varios(v.en_aparatos(), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        exigir(leer_ruta(&mut v, "mucho.bin")? == patron(1_000_000, 34), || String::from("mucho.bin"))?;
+        exigir(leer_ruta(&mut v, "vol/q.bin")? == patron(400_000, 35), || String::from("vol/q.bin"))?;
+        ex(&mut v, "recontar", |v| v.recontar_cuotas())?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        Ok(dice(
+            "cada dueño lleva lo suyo, la revisión lo cuenta igual de cero, y los límites de 0/5 y de 1/1 frenan la escritura",
+            format!("0/5: {} bytes antes de borrar a.bin, {} después", r5, r5b),
+        ))
+    });
+}
+
+/// Sincronizar un directorio con el registro de árbol: entradas nuevas,
+/// un archivo movido de otro directorio, un subdirectorio nuevo con lo suyo
+/// y una entrada quitada.
+fn registro_de_directorios(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar_con("btrfs: fsync de directorios con el registro de árbol", |detalle| {
+        let mut v = montar(imagen(imgs, "zstd.img")?, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        ex(&mut v, "vaciar", |v| v.vaciar())?;
+        let generacion = v.generacion();
+        let raiz = v.raiz();
+        let d = ex(&mut v, "carpeta", |v| v.crear(raiz, b"nuevo", &NodoNuevo::directorio(Permisos(0o755), 0, 0)))?;
+        let a = ex(&mut v, "crear", |v| v.crear(d, b"a.txt", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, a, 0, &patron(50_000, 41))?;
+        let sub = ex(&mut v, "subcarpeta", |v| v.crear(d, b"sub", &NodoNuevo::directorio(Permisos(0o755), 0, 0)))?;
+        let c = ex(&mut v, "crear", |v| v.crear(sub, b"c.txt", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, c, 0, b"en la subcarpeta\n")?;
+        ex(&mut v, "mover chico.txt", |v| v.renombrar(raiz, b"chico.txt", d, b"movido.txt"))?;
+        ex(&mut v, "sincronizar la carpeta", |v| v.sincronizar_nodo(d))?;
+        exigir(v.generacion() == generacion, || String::from("sincronizar la carpeta confirmó"))?;
+        let bytes = v.abandonar().remove(0).en_datos();
+        let mut v = montar(bytes, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        for a in v.avisos() {
+            detalle.push(format!("aviso: {}", a));
+        }
+        exigir(v.avisos().iter().any(|a| a.contains("se reprodujo")), || String::from("no reprodujo el registro"))?;
+        exigir(leer_ruta(&mut v, "nuevo/a.txt")? == patron(50_000, 41), || String::from("nuevo/a.txt"))?;
+        exigir(leer_ruta(&mut v, "nuevo/sub/c.txt")? == b"en la subcarpeta\n", || String::from("nuevo/sub/c.txt"))?;
+        exigir(leer_ruta(&mut v, "nuevo/movido.txt")? == b"chico\n", || String::from("nuevo/movido.txt"))?;
+        exigir(v.buscar(v.raiz(), b"chico.txt").is_err(), || String::from("chico.txt sigue en la raíz"))?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        // Una entrada quitada y otra nueva en la raíz, sincronizando la raíz.
+        let raiz = v.raiz();
+        ex(&mut v, "desenlazar", |v| v.desenlazar(raiz, b"comprimible.txt"))?;
+        let o = ex(&mut v, "crear", |v| v.crear(raiz, b"otro.txt", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, o, 0, b"otro\n")?;
+        let generacion = v.generacion();
+        ex(&mut v, "sincronizar la raíz", |v| v.sincronizar_nodo(raiz))?;
+        exigir(v.generacion() == generacion, || String::from("sincronizar la raíz confirmó"))?;
+        let bytes = v.abandonar().remove(0).en_datos();
+        let mut v = montar(bytes, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        exigir(v.buscar(v.raiz(), b"comprimible.txt").is_err(), || String::from("comprimible.txt volvió"))?;
+        exigir(leer_ruta(&mut v, "otro.txt")? == b"otro\n", || String::from("otro.txt"))?;
+        exigir(leer_ruta(&mut v, "nuevo/movido.txt")? == b"chico\n", || String::from("nuevo/movido.txt tras la segunda vez"))?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        Ok(dice(
+            "sincronizar un directorio no confirma; tras el corte quedan sus entradas nuevas, lo movido y lo quitado",
+            "dos cortes",
+        ))
+    });
+}
+
+/// Perfiles y aparatos: agregar un aparato, convertir a RAID1, no poder
+/// quitar uno en RAID1, volver a single/DUP, quitar el principal y achicar
+/// el que queda.
+fn perfiles_y_aparatos(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar_con("btrfs: conversión de perfiles, agregar, quitar y achicar aparatos", |detalle| {
+        let mut v = montar_varios(vec![disperso(imgs, "principal.img")?], OpcionesMontaje::LECTURA_ESCRITURA)?;
+        let raiz = v.raiz();
+        let f = ex(&mut v, "crear", |v| v.crear(raiz, b"perfiles.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, f, 0, &patron(2_000_000, 51))?;
+        let comprobar = |v: &mut Volumen<Disperso>| -> Result<(), Falla> {
+            exigir(leer_ruta(v, "perfiles.bin")? == patron(2_000_000, 51), || String::from("perfiles.bin"))?;
+            exigir(leer_ruta(v, "grande.bin")? == grande(), || String::from("grande.bin"))?;
+            exigir(leer_ruta(v, "sub/dentro.txt")? == DENTRO, || String::from("sub/dentro.txt"))?;
+            Ok(())
+        };
+        let nuevo = Disperso { bloques: BTreeMap::new(), cantidad: (128 * 1024 * 1024 / BLOQUE_DISPERSO) as u64 };
+        let id = match v.agregar_aparato(nuevo) {
+            Ok(id) => id,
+            Err(r) => return Err(Falla::texto(format!("agregar: {} — {}", r.error, r.motivo))),
+        };
+        exigir(v.aparatos().len() == 2 && id == 2, || format!("aparatos {:?}", v.aparatos()))?;
+        let fallo = |f: btrfs::FalloBalance| Falla::texto(format!("{} — {}", f.error, f.motivo));
+        v.convertir_perfiles(Some(Perfil::Raid1), Some(Perfil::Raid1), Some(Perfil::Raid1)).map_err(fallo)?;
+        for g in v.grupos() {
+            detalle.push(format!("tras RAID1: grupo {:#x}: {} {} de {} bytes", g.inicio, g.tipo, g.perfil, g.largo));
+        }
+        exigir(v.grupos().iter().all(|g| g.perfil == "RAID1"), || String::from("quedaron grupos que no son RAID1"))?;
+        comprobar(&mut v)?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let mut v = montar_varios(v.en_aparatos(), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        comprobar(&mut v)?;
+        match v.quitar_aparato(1) {
+            Err(f) => {
+                exigir(f.motivo.contains("RAID1"), || format!("el motivo no dice el perfil: {}", f.motivo))?;
+                detalle.push(format!("quitar en RAID1: {}", f.motivo));
+            }
+            Ok(_) => return Err(Falla::texto("quitó un aparato de un RAID1 de dos")),
+        }
+        v.convertir_perfiles(Some(Perfil::Single), Some(Perfil::Dup), Some(Perfil::Dup)).map_err(fallo)?;
+        let (mut quitado, inf) = v.quitar_aparato(1).map_err(fallo)?;
+        detalle.push(format!("quitar el aparato 1 reubicó {} grupos", inf.grupos));
+        exigir(!btrfs::reconocer(&mut quitado), || String::from("el aparato quitado sigue teniendo superbloque"))?;
+        exigir(v.aparatos_presentes() == vec![2] && v.aparatos().len() == 1, || format!("aparatos {:?}", v.aparatos()))?;
+        comprobar(&mut v)?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let cien = 100 * 1024 * 1024;
+        v.cambiar_tamano_aparato(2, cien).map_err(fallo)?;
+        exigir(v.aparatos()[0].total == cien, || format!("aparatos {:?}", v.aparatos()))?;
+        comprobar(&mut v)?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let mut v = montar_varios(v.en_aparatos(), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        exigir(!v.solo_lectura(), || format!("quedó de solo lectura: {}", v.motivo_solo_lectura().unwrap_or("")))?;
+        comprobar(&mut v)?;
+        let (inc, _) = v.caracteristicas();
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        Ok(dice(
+            "agrega un aparato, convierte a RAID1, no quita en RAID1, vuelve a single/DUP, quita el principal y achica el otro",
+            format!("incompatibles {:#x}, aparato 2 de {} bytes", inc, cien),
         ))
     });
 }

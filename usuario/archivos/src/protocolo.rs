@@ -385,6 +385,8 @@ pub mod codigo_error {
     pub const BLOQUES_APARATO: u32 = 26;
     /// `ErrorArchivos::Revocada`.
     pub const REVOCADA: u32 = 27;
+    /// `ErrorArchivos::CuotaExcedida` (`detalle` = el grupo de cuota).
+    pub const CUOTA_EXCEDIDA: u32 = 28;
 }
 
 /// El código y el detalle con que viaja un error de archivos.
@@ -418,6 +420,7 @@ pub fn codificar_error(e: &ErrorArchivos) -> (u32, u64) {
         ErrorArchivos::Bloques(ErrorBloques::SoloLectura) => (c::BLOQUES_SOLO_LECTURA, 0),
         ErrorArchivos::Bloques(ErrorBloques::Aparato(codigo)) => (c::BLOQUES_APARATO, *codigo),
         ErrorArchivos::Revocada => (c::REVOCADA, 0),
+        ErrorArchivos::CuotaExcedida { grupo } => (c::CUOTA_EXCEDIDA, *grupo),
     }
 }
 
@@ -458,6 +461,7 @@ pub fn decodificar_error(codigo: u32, detalle: u64) -> Option<ErrorArchivos> {
         c::BLOQUES_SOLO_LECTURA => ErrorArchivos::Bloques(ErrorBloques::SoloLectura),
         c::BLOQUES_APARATO => ErrorArchivos::Bloques(ErrorBloques::Aparato(detalle)),
         c::REVOCADA => ErrorArchivos::Revocada,
+        c::CUOTA_EXCEDIDA => ErrorArchivos::CuotaExcedida { grupo: detalle },
         _ => return None,
     })
 }
