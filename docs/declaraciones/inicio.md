@@ -510,15 +510,6 @@ por el código de salida del hijo.
   nombre) y que la lista del servicio lo muestra libre;
   `PantallaObtener` mapeada en solo lectura; y, lo último de todo,
   `PuertosEs` con el puerto 0x80.
-- `sonido`: después de `aparatos`, pide su canal a `manejadores` (programa
-  propio `sonido.elf`, con una conexión nueva con el administrador,
-  `papel::CANAL` `aparatos`, y su canal `sonido`; o dentro del anfitrión);
-  va después de la sección de video, que enciende el audio de la HDMI. Pide
-  `REVISAR`, muestra su informe completo, lista salidas y entradas, comprueba
-  que está suscrito a los eventos de energía, prueba volumen y silencio, da un
-  tono de un segundo en cada salida conectada y en cada HDMI/DP, hace sonar dos
-  flujos a la vez mezclados y captura 0,3 s de una entrada midiendo sus niveles
-  sin guardar nada. Detalle en la declaración [sonido](sonido.md).
 - `video`: casi al final (ver «Orden de las últimas secciones»). Pide su canal
   a `manejadores`, que además de los aparatos le entrega lo suyo: los recursos
   `pantalla` y `memoria-fisica` y el microcódigo `gpu-*.bin` del paquete de
@@ -530,7 +521,19 @@ por el código de salida del hijo.
   triángulo de un cliente, el audio de la salida y los eventos, y pide a cada
   parte sus comprobaciones. Pase lo que pase suelta la pantalla y, si el
   servicio no responde, devuelve la consola al núcleo con `PantallaCambiar`.
+  Al final, sin dueña, corre las comprobaciones del motor de pantalla (la
+  imagen se apaga unos segundos), comprueba que el audio de la salida quedó
+  encendido y deja el servicio corriendo hasta el final.
   Detalle en la declaración [video](video.md).
+- `sonido`: después de `aparatos`, pide su canal a `manejadores` (programa
+  propio `sonido.elf`, con una conexión nueva con el administrador,
+  `papel::CANAL` `aparatos`, y su canal `sonido`; o dentro del anfitrión);
+  va después de la sección de video, que enciende el audio de la HDMI. Pide
+  `REVISAR`, muestra su informe completo, lista salidas y entradas, comprueba
+  que está suscrito a los eventos de energía, prueba volumen y silencio, da un
+  tono de un segundo en cada salida conectada y en cada HDMI/DP, hace sonar dos
+  flujos a la vez mezclados y captura 0,3 s de una entrada midiendo sus niveles
+  sin guardar nada. Detalle en la declaración [sonido](sonido.md).
 - `usb`: pide su canal a `manejadores` (programa propio `usb.elf`, o dentro del
   anfitrión: en la máquina de César ya corre desde la sección `disco`, porque
   comparte grupo de aislamiento con el SATA y la Ethernet). Su conexión con el

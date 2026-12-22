@@ -224,18 +224,6 @@ impl Servicio {
                 linea(&mut s, "atom", &nombre, &r);
             }
         }
-        let mut toco_pantalla = false;
-        if quiere(parte::PANTALLA) {
-            match (e.pantalla.as_mut(), e.atom.as_mut()) {
-                (Some(p), Some(atom)) => {
-                    toco_pantalla = true;
-                    for (nombre, r) in p.probar(&*e.regs, atom, &e.memorias) {
-                        linea(&mut s, "pantalla", &nombre, &r);
-                    }
-                }
-                _ => linea(&mut s, "pantalla", "disponibilidad", &Err(falta("la pantalla"))),
-            }
-        }
         if quiere(parte::GPU) {
             match &e.motores {
                 Some(m) => {
@@ -269,9 +257,33 @@ impl Servicio {
         if cual > parte::DIBUJO {
             s.push_str(&format!("video · parte {} · FALLO: no existe\n", cual));
         }
-        if toco_pantalla {
-            self.tras_probar_pantalla();
+        // La última: apaga la imagen unos segundos.
+        if quiere(parte::PANTALLA) {
+            self.probar_pantalla(&mut s);
         }
         s
+    }
+
+    fn probar_pantalla(&mut self, salida: &mut String) {
+        // Las comprobaciones cambian de modo: el audio se apaga antes.
+        self.apagar_audio();
+        let mut tocada = false;
+        match self.equipo.as_mut() {
+            Some(e) => match (e.pantalla.as_mut(), e.atom.as_mut()) {
+                (Some(p), Some(atom)) => {
+                    tocada = true;
+                    for (nombre, r) in p.probar(&*e.regs, atom, &e.memorias) {
+                        linea(salida, "pantalla", &nombre, &r);
+                    }
+                }
+                _ => linea(salida, "pantalla", "disponibilidad", &Err(falta("la pantalla"))),
+            },
+            None => linea(salida, "pantalla", "disponibilidad", &Err(falta("la gráfica"))),
+        }
+        if tocada {
+            self.tras_probar_pantalla();
+        } else {
+            self.encender_audio();
+        }
     }
 }
