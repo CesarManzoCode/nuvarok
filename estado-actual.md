@@ -4,7 +4,7 @@ Archivo de estado del trabajo del kernel completo ([D-049](docs/decisiones/D-049
 La lista completa sale de [I-006](docs/investigacion/externa/I-006.md); la
 arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nucleo.md).
 
-Última actualización: 2026-12-20.
+Última actualización: 2026-12-21.
 
 ## Dónde va
 
@@ -217,6 +217,16 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Virtualización AMD-V
 - [x] Interfaz estable versionada (`comun/src/llamadas.rs`)
 
+### Piezas del sistema agregadas el 2026-12-21 (puntos 10 a 13 de la lista)
+Cada una con su declaración y su sección en `inicio`; todas las pruebas de
+archivos trabajan sobre discos en memoria cargados de imágenes del paquete de
+arranque.
+- [~] Interfaz general de los sistemas de archivos (`comun`, módulo `archivos`)
+- [~] `ext4` (I-033), `btrfs` (I-034, E-065 a E-068), `ntfs` y la herramienta `crear-imagen-ntfs` (I-035, E-070 a E-072)
+- [~] Servicio `archivos`: árbol de nombres, montajes, permisos, caché de páginas y de bloques, escritura diferida, revocación (I-036, E-075 a E-077)
+- [~] `red`: TCP, IPv6, DNS, bucle local, reenvío y sockets (I-032, I-038, E-055 a E-058, E-085, E-086)
+- [~] Servicio `usuarios` (I-037, E-080 a E-082)
+
 ## Lo que falta de Nuvarok completo
 
 Lista dada a César el 2026-12-20, sacada de sus decisiones, de
@@ -239,10 +249,10 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 - [p] 9. Sonido: HD Audio y audio por HDMI/DP ([D-051](docs/decisiones/D-051.md)).
 
 **Piezas del sistema ([D-030](docs/decisiones/D-030.md))**
-- [ ] 10. Sistemas de archivos del disco (ext4, Btrfs, NTFS), caché de páginas y escritura diferida.
-- [ ] 11. Árbol de nombres, montajes y permisos de archivos.
-- [ ] 12. Pila de red TCP/IP y sockets.
-- [ ] 13. Usuarios y permisos.
+- [~] 10. Sistemas de archivos del disco (ext4, Btrfs, NTFS), caché de páginas y escritura diferida: interfaz general `comun::archivos`; formatos `ext4` (I-033), `btrfs` (I-034) y `ntfs` con su formateador (I-035), y `fat` adaptado; caché de páginas, caché de bloques y escritura diferida en el servicio `archivos` (I-036). Compila; sin probar en la máquina real.
+- [~] 11. Árbol de nombres, montajes y permisos de archivos: servicio `archivos` con espacios de nombres, montajes (de solo lectura, enlazados, apilados, doble montaje rechazado), permisos por la credencial de cada conexión, revocación y archivos mapeados con el paginador (I-036). Compila; sin probar en la máquina real.
+- [~] 12. Pila de red TCP/IP y sockets: en `red`, TCP (CUBIC, SACK, RACK/TLP, ECN, PLPMTUD), IPv4 con fragmentos, IPv6 (SLAAC, NDP, DHCPv6, MLDv2), bucle local, DNS con caché compartida, reenvío y sockets TCP y UDP de ambas familias (I-032, I-038). Compila; sin probar en la máquina real.
+- [~] 13. Usuarios y permisos: servicio `usuarios` con base de usuarios y grupos guardada por `archivos`, contraseñas Argon2id, sesiones que dan la conexión de `archivos` con su credencial, cambio de usuario y derechos con nombre (I-037). Compila; sin probar en la máquina real.
 - [ ] 14. Política de memoria de respaldo e intercambio.
 - [ ] 15. Cifrado de disco, RAID/LVM y sincronización de hora por red.
 - [ ] 16. Virtualización de aparatos para máquinas virtuales.
