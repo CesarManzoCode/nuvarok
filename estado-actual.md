@@ -305,6 +305,8 @@ Cada una con su declaración y su sección en `inicio`.
 Lista dada a César el 2026-12-20, sacada de sus decisiones, de
 [I-006](docs/investigacion/externa/I-006.md), de [I-004](docs/investigacion/propia/I-004.md)
 y de lo construido. César dice cuáles siguen; los números son los que él usa.
+El 2026-12-22 César ordenó corregirla: lo propio de Nuvarok va antes de la personalidad Linux
+([D-054](docs/decisiones/D-054.md)), y los puntos 17 a 25 cambiaron de número (los de Linux eran 17 a 20; los propios, 21 a 25).
 
 Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hecho y probado, `[p]` pausado.
 
@@ -330,18 +332,18 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 - [x] 15. Cifrado de disco, RAID/LVM y sincronización de hora por red. Probado en la máquina real el 2026-12-22.
 - [x] 16. Virtualización de aparatos para máquinas virtuales. Probado en la máquina real el 2026-12-22.
 
-**Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
-- [ ] 17. Llamadas al sistema de Linux atendidas por la personalidad.
-- [ ] 18. Señales, fork/exec, grupos y sesiones de procesos, terminales (tty/pty), tuberías, epoll y eventfd.
-- [ ] 19. Que los programas de Linux corran tal cual.
-- [ ] 20. Paquetes de varias distribuciones, cada una con su espacio ([D-044](docs/decisiones/D-044.md)).
+**Lo propio de Nuvarok (sin nada que dependa de Linux, [D-054](docs/decisiones/D-054.md))**
+- [ ] 17. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)).
+- [ ] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)).
+- [ ] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)).
+- [ ] 20. Elección y descarga del gestor de paquetes, y varios gestores con su guarda de super sudo ([D-028](docs/decisiones/D-028.md), [D-034](docs/decisiones/D-034.md)).
+- [ ] 21. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)).
 
-**Lo propio de Nuvarok**
-- [ ] 21. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)).
-- [ ] 22. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)).
-- [ ] 23. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)).
-- [ ] 24. Descarga del gestor de paquetes elegido (pacman) y varios gestores con su guarda de super sudo ([D-027](docs/decisiones/D-027.md), [D-028](docs/decisiones/D-028.md), [D-034](docs/decisiones/D-034.md)).
-- [ ] 25. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)).
+**Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
+- [ ] 22. Llamadas al sistema de Linux atendidas por la personalidad.
+- [ ] 23. Señales, fork/exec, grupos y sesiones de procesos, terminales (tty/pty), tuberías, epoll y eventfd.
+- [ ] 24. Que los programas de Linux corran tal cual, pacman entre ellos.
+- [ ] 25. Paquetes de varias distribuciones, cada una con su espacio ([D-044](docs/decisiones/D-044.md)).
 
 **Para usarlo como su sistema**
 - [ ] 26. Correr dentro de Nuvarok lo necesario para construirlo desde adentro (I-004).

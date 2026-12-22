@@ -21,7 +21,7 @@
 //! - `servicio`: el servicio mismo; lo corre `servir`.
 //!
 //! Lo que queda para otras piezas de la lista: el super sudo y el ancla de
-//! seguridad (punto 21) se suman encima de este servicio.
+//! seguridad (punto 17) se suman encima de este servicio.
 
 #![no_std]
 
