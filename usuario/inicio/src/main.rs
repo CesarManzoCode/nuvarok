@@ -70,6 +70,8 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::ntfs::ejecutar(&mut informe, &inicio);
     // El servicio de usuarios corre sobre su propio servicio de archivos (en memoria) y termina al acabar su sección.
     pruebas::servicio_usuarios::ejecutar(&mut informe, &ctx, &inicio);
+    // La configuración corre sobre sus propios archivos y usuarios, en memoria.
+    pruebas::configuracion::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::ancla_base::ejecutar(&mut informe, &ctx);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
