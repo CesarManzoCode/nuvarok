@@ -167,6 +167,7 @@ fn nombre_evento(tipo: u32) -> &'static str {
         evento_seguridad::CAMBIO_PRIVILEGIADO => "cambio privilegiado",
         evento_seguridad::CANARIO => "canario",
         evento_seguridad::PRUEBA => "prueba",
+        evento_seguridad::ANCLA => "ancla",
         _ => "?",
     }
 }

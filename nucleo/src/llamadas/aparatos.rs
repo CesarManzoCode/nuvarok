@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use comun::llamadas::{
     Error, FIJAR_CONTIGUO, InfoAparato, InfoPantalla, ModoInterrupcion, PlataformaInterrupcion, TipoRecurso, derechos,
-    mapeo, valor_acpi,
+    mapeo, proteccion_base, valor_acpi,
 };
 
 use super::objetos::{agregar_manija, proceso_actual};
@@ -116,7 +116,8 @@ pub fn aparato_config_leer(marco: &mut MarcoInterrupcion) -> Resultado {
 pub fn aparato_config_escribir(marco: &mut MarcoInterrupcion) -> Resultado {
     let [a, desplazamiento, ancho, valor, ..] = argumentos(marco);
     let a = aparato(a, derechos::ESCRIBIR)?;
-    a.config_escribir(desplazamiento, ancho, valor)?;
+    let todo = proceso_actual()?.levantada(proteccion_base::CONFIGURACION);
+    a.config_escribir(desplazamiento, ancho, valor, todo)?;
     Ok(Salida::NADA)
 }
 

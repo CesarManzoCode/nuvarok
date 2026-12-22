@@ -237,6 +237,7 @@ tabla_de_llamadas! {
     AnclaLevantar => ancla::ancla_levantar,
     MsrLeer => ancla::msr_leer,
     MsrEscribir => ancla::msr_escribir,
+    ConsolaInfo => objetos::consola_info,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -298,6 +299,8 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::RespaldoExcluir,
     Llamada::PantallaCambiar,
     Llamada::RelojParedGuardar,
+    Llamada::AnclaLevantar,
+    Llamada::MsrEscribir,
 ];
 
 /// Anota en el registro de seguridad las negaciones de derechos y los

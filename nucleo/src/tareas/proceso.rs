@@ -89,6 +89,9 @@ pub struct Proceso {
     puertos: Candado<Option<Box<MapaPuertos>>>,
     generacion_puertos: AtomicU64,
     ssbd: AtomicBool,
+    /// Protecciones de la base levantadas (`proteccion_base`). Nace en 0: no
+    /// se hereda de quien lo crea.
+    protecciones: AtomicU32,
     canales: CanalesExcepcion,
     reparo: RangosReparo,
     simbolos: Candado<Option<SimbolosPrograma>>,
@@ -124,6 +127,7 @@ impl Proceso {
             puertos: Candado::new(None),
             generacion_puertos: AtomicU64::new(1),
             ssbd: AtomicBool::new(false),
+            protecciones: AtomicU32::new(0),
             canales: CanalesExcepcion::nuevo(),
             reparo: RangosReparo::nuevo(),
             simbolos: Candado::new(None),
@@ -364,6 +368,24 @@ impl Proceso {
         // Si era el dueño de una imagen de hibernación sin terminar, el núcleo
         // la cancela y descongela todo (solo despierta a un hilo).
         crate::energia::hibernacion::proceso_terminado(self.id);
+    }
+
+    // --- Protecciones de la base ----------------------------------------------------
+
+    /// Protecciones de la base que tiene levantadas (`proteccion_base`).
+    pub fn protecciones_levantadas(&self) -> u32 {
+        self.protecciones.load(Ordering::Acquire)
+    }
+
+    /// Indica si tiene levantada la protección `bit`.
+    pub fn levantada(&self, bit: u32) -> bool {
+        self.protecciones_levantadas() & bit != 0
+    }
+
+    /// Reemplaza las protecciones levantadas y devuelve las que había. Lo que
+    /// el proceso obtuvo con una (un mapeo, unos puertos) no se le quita al bajarla.
+    pub fn levantar_protecciones(&self, mascara: u32) -> u32 {
+        self.protecciones.swap(mascara, Ordering::AcqRel)
     }
 
     // --- Puertos de E/S -----------------------------------------------------------

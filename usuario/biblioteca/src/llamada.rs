@@ -521,6 +521,13 @@ pub fn consola_escribir(texto: &str) -> Result<(), Error> {
     .nada()
 }
 
+/// Columnas y filas de la consola del núcleo donde corre el texto.
+pub fn consola_info() -> Result<(u32, u32), Error> {
+    let (columnas, filas) = sys!(Llamada::ConsolaInfo).par()?;
+    let corto = |v: u64| u32::try_from(v).map_err(|_| Error::Interno);
+    Ok((corto(columnas)?, corto(filas)?))
+}
+
 /// Lee el registro del núcleo desde una secuencia. Devuelve los bytes leídos y
 /// la siguiente secuencia.
 pub fn registro_leer(
@@ -2339,6 +2346,37 @@ pub fn hilo_pila_sombra(hilo: Bruta) -> Result<InfoPilaSombra, Error> {
     let mut info = InfoPilaSombra::default();
     sys!(Llamada::HiloPilaSombra, hilo as u64, dir_mut(&mut info)).nada()?;
     Ok(info)
+}
+
+// ---------------------------------------------------------------------------
+// Ancla: las protecciones de la base
+// ---------------------------------------------------------------------------
+
+/// Protecciones de la base (`proteccion_base::*`) que un proceso (0 = este)
+/// tiene levantadas, y las que este núcleo sabe levantar.
+pub fn ancla_info(recurso: Bruta, proceso: Bruta) -> Result<(u32, u32), Error> {
+    let (levantadas, conocidas) = sys!(Llamada::AnclaInfo, recurso as u64, proceso as u64).par()?;
+    let corta = |v: u64| u32::try_from(v).map_err(|_| Error::Interno);
+    Ok((corta(levantadas)?, corta(conocidas)?))
+}
+
+/// Reemplaza las protecciones de la base que un proceso (0 = este) tiene
+/// levantadas. Devuelve las que tenía.
+pub fn ancla_levantar(recurso: Bruta, proceso: Bruta, mascara: u32) -> Result<u32, Error> {
+    let anterior = sys!(Llamada::AnclaLevantar, recurso as u64, proceso as u64, u64::from(mascara)).valor()?;
+    u32::try_from(anterior).map_err(|_| Error::Interno)
+}
+
+/// Lee un MSR en la CPU `cpu`. `Hardware` si no existe.
+pub fn msr_leer(recurso: Bruta, cpu: u32, registro: u32) -> Result<u64, Error> {
+    let (_, valor) = sys!(Llamada::MsrLeer, recurso as u64, u64::from(cpu), u64::from(registro)).par()?;
+    Ok(valor)
+}
+
+/// Escribe un MSR en la CPU `cpu`. `Hardware` si no existe o no admite el
+/// valor. Un valor aceptado pero equivocado puede detener la máquina.
+pub fn msr_escribir(recurso: Bruta, cpu: u32, registro: u32, valor: u64) -> Result<(), Error> {
+    sys!(Llamada::MsrEscribir, recurso as u64, u64::from(cpu), u64::from(registro), valor).nada()
 }
 
 // ---------------------------------------------------------------------------
