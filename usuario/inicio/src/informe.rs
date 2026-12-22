@@ -106,6 +106,10 @@ pub struct Informe {
     sin_soporte: u32,
     fallos: Vec<String>,
     no_soportadas: Vec<String>,
+    /// El informe completo de la corrida en texto plano (sin colores): cada
+    /// sección, cada prueba con su resultado y su detalle. Es lo que se guarda
+    /// en la USB (`guardar.rs`).
+    texto: String,
 }
 
 impl Informe {
@@ -116,13 +120,22 @@ impl Informe {
             sin_soporte: 0,
             fallos: Vec::new(),
             no_soportadas: Vec::new(),
+            texto: String::new(),
         }
+    }
+
+    /// Agrega una línea al texto plano del informe.
+    pub fn linea(&mut self, linea: &str) {
+        self.texto.push_str(linea);
+        self.texto.push('\n');
     }
 
     /// Título de un grupo de pruebas.
     pub fn seccion(&mut self, titulo: &str) {
         println!();
         println!("{}== {} =={}", color::CIAN_VIVO, titulo, color::REINICIAR);
+        self.linea("");
+        self.linea(&format!("== {} ==", titulo));
     }
 
     /// Corre una prueba y escribe su línea: nombre, qué hizo, lo medido y
@@ -153,6 +166,7 @@ impl Informe {
                     color::REINICIAR
                 );
                 self.bien += 1;
+                self.texto.push_str(&format!("{} · {} · bien ({})\n", nombre, texto, duracion));
             }
             Err(falla) if falla.error() == Some(Error::NoSoportado) => {
                 println!(
@@ -163,15 +177,18 @@ impl Informe {
                 );
                 self.sin_soporte += 1;
                 self.no_soportadas.push(format!("{}: {}", nombre, falla));
+                self.texto.push_str(&format!("{} · no soportado: {}\n", nombre, falla));
             }
             Err(falla) => {
                 println!("{}FALLO: {}{}", color::ROJO_VIVO, falla, color::REINICIAR);
                 self.mal += 1;
                 self.fallos.push(format!("{}: {}", nombre, falla));
+                self.texto.push_str(&format!("{} · FALLO: {}\n", nombre, falla));
             }
         }
         for linea in detalle {
             println!("    {}{}{}", color::GRIS, linea, color::REINICIAR);
+            self.texto.push_str(&format!("    {}\n", linea));
         }
     }
 
@@ -191,10 +208,59 @@ impl Informe {
         self.bien + self.mal + self.sin_soporte
     }
 
-    /// Cuántas salieron bien y cuáles fallaron.
-    pub fn resumen(&self) {
+    /// El resumen en texto plano: cada falla, cada prueba no soportada y, al
+    /// final, la línea de la cuenta total.
+    pub fn texto_resumen(&self) -> String {
+        let mut t = String::new();
+        t.push_str("\n== resumen ==\n");
+        for fallo in &self.fallos {
+            t.push_str(&format!("  FALLO {}\n", fallo));
+        }
+        for fallo in &self.no_soportadas {
+            t.push_str(&format!("  NO SOPORTADO {}\n", fallo));
+        }
+        t.push_str(&format!(
+            "{} pruebas: {} bien, {} con fallo, {} no soportadas\n",
+            self.total(),
+            self.bien,
+            self.mal,
+            self.sin_soporte
+        ));
+        t
+    }
+
+    /// Todo lo que se guarda en la USB: el texto de la corrida, `adicional`
+    /// (secciones que `inicio` agrega al final, como el registro del servicio
+    /// USB) y el resumen, que termina con la cuenta total.
+    pub fn contenido_guardable(&self, adicional: &str) -> String {
+        let mut t = String::with_capacity(self.texto.len() + adicional.len() + 4096);
+        t.push_str(&self.texto);
+        t.push_str(adicional);
+        t.push_str(&self.texto_resumen());
+        t
+    }
+
+    /// Cuántas salieron bien y cuáles fallaron. `guardado` dice qué pasó al
+    /// guardar el informe en la USB (completo si falló). La línea de la cuenta
+    /// total va al final para que sea siempre lo último visible.
+    pub fn resumen(&self, guardado: &Result<String, String>) {
         println!();
         println!("{}== resumen =={}", color::CIAN_VIVO, color::REINICIAR);
+        for fallo in &self.fallos {
+            println!("  {}FALLO{} {}", color::ROJO_VIVO, color::REINICIAR, fallo);
+        }
+        for fallo in &self.no_soportadas {
+            println!(
+                "  {}NO SOPORTADO{} {}",
+                color::AMARILLO_VIVO,
+                color::REINICIAR,
+                fallo
+            );
+        }
+        match guardado {
+            Ok(texto) => println!("  {}INFORME GUARDADO{} {}", color::VERDE_VIVO, color::REINICIAR, texto),
+            Err(motivo) => println!("  {}INFORME NO GUARDADO{} {}", color::ROJO_VIVO, color::REINICIAR, motivo),
+        }
         println!(
             "{} pruebas: {}{} bien{}, {}{} con fallo{}, {}{} no soportadas{}",
             self.total(),
@@ -212,16 +278,5 @@ impl Informe {
             self.sin_soporte,
             color::REINICIAR
         );
-        for fallo in &self.fallos {
-            println!("  {}FALLO{} {}", color::ROJO_VIVO, color::REINICIAR, fallo);
-        }
-        for fallo in &self.no_soportadas {
-            println!(
-                "  {}NO SOPORTADO{} {}",
-                color::AMARILLO_VIVO,
-                color::REINICIAR,
-                fallo
-            );
-        }
     }
 }
