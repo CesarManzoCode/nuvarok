@@ -545,18 +545,24 @@ por el código de salida del hijo.
 - `rndis`: justo después de `usb`, la red por el celular Samsung
   (`04e8:6864`, «conexión compartida por USB»), que es el internet de César
   (detalle en las declaraciones [usb](usb.md) y [red](red.md)). Mira el árbol
-  del servicio `usb`: si el celular **no está conectado**, lo dice (y no es un
-  fallo) y termina; si está conectado y ningún manejador atiende su función
-  RNDIS (por ejemplo, el uso de internet por USB está apagado en el celular),
-  falla diciéndolo, con el registro del servicio `usb`. Con RNDIS atendido:
-  (1) espera hasta 20 s la interfaz externa `rndis` en el servicio `red` y
-  muestra su nombre, MAC, MTU, enlace (espera hasta 15 s a que lo tenga), el
-  diario del manejador y los contadores; (2) pide DHCP por el servicio `red`
-  (`dhcp`), espera hasta 40 s la dirección y muestra dirección, máscara,
-  puerta de enlace, servidores DNS, servidor y arrendamiento (falla si no
-  hay dirección, puerta o DNS); (3) hace hasta 4 pings a la puerta de enlace y
-  muestra el tiempo de ida y vuelta. Las tramas del DHCP, del ARP y del eco
-  salen de verdad por la red del celular; no se manda nada más.
+  del servicio `usb`: si el celular **no está conectado**, o está con la
+  conexión compartida apagada (otro producto de Samsung), es «no soportado» con
+  esa explicación y termina; si está como `04e8:6864` y ningún manejador atiende
+  su función RNDIS, falla diciéndolo, con el registro del servicio `usb`. Con
+  RNDIS atendido: (1) espera hasta 15 s la interfaz externa `rndis` en el
+  servicio `red` y muestra nombre, MAC, MTU, enlace (espera hasta 10 s),
+  diario del manejador y contadores; (2) pide DHCP por `red` (`dhcp`), espera
+  hasta 30 s y muestra dirección, máscara, puerta de enlace, DNS, servidor y
+  arrendamiento; (3) hasta 4 pings a la puerta; (4) muestra las rutas, exige que
+  la de omisión sea la del celular si la Ethernet no tiene cable y consulta
+  `example.com` al DNS que dio el celular; (5) pide `http://example.com/` por
+  TCP y exige un 200; (6) baja hasta 2 MB (como mucho 6 s) de un servidor de
+  pruebas y dice los Mbit/s; (7) si el celular anuncia router y prefijo de
+  IPv6, comprueba la dirección, hace ping a la puerta y, con dirección global,
+  consulta AAAA y HTTP (sin IPv6, «no soportado»); (8) muestra el detalle del
+  manejador RNDIS (contadores y mensajes con sus códigos) y lo que `red` dice de
+  la interfaz, y falla si el manejador no está en marcha. Lo que sale por la red
+  del celular no lleva ningún dato de la máquina.
 
 **Lo que no hace, a propósito.** No escribe ni vacía ningún disco (el servicio
 `disco` se usa solo con una conexión de solo lectura), no toca el USB de

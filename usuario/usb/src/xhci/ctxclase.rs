@@ -331,6 +331,19 @@ impl Controlador {
 }
 
 impl Controlador {
+    /// Lo que cada manejador sabe de su aparato, con un encabezado por aparato.
+    pub fn detalles(&self) -> String {
+        let mut texto = String::new();
+        for d in self.ranuras.iter().flatten() {
+            for m in &d.manejadores {
+                let Some(t) = m.objeto.as_ref().and_then(|o| o.detalle()) else { continue };
+                texto.push_str(&format!("{} ranura {} {:04x}:{:04x}\n", self.nombre, d.ranura, d.info.fabricante, d.info.producto));
+                texto.push_str(&t);
+            }
+        }
+        texto
+    }
+
     /// Los aparatos de almacenamiento masivo que hay: ranura, fabricante,
     /// producto y lo que se sabe de cada uno.
     pub fn almacenes(&mut self) -> Vec<(u8, u16, u16, InfoMasa)> {

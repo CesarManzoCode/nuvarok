@@ -149,7 +149,10 @@ interfaz cuando el celular ya contestó su MAC y su MTU (el MTU lo acota a
 1500), informa el enlace con la velocidad que dijo el celular y dúplex
 completo, entrega cada trama que le llega por USB y lee las tramas que `red`
 quiere sacar. Cuando se desconecta el celular suelta el canal y `red` quita la
-interfaz como en cualquier proveedor. `red` no sabe nada de RNDIS ni de USB.
+interfaz como en cualquier proveedor. Si el celular se desconecta o se apaga la
+conexión compartida y vuelve, la interfaz es nueva (otro número) y el DHCP
+empieza solo al subir el enlace. Con la Ethernet sin enlace, la ruta por omisión
+es la de esta interfaz. `red` no sabe nada de RNDIS ni de USB.
 
 ### Protocolo del servicio (`red::protocolo`)
 Por un canal, con `CanalLlamar` (la biblioteca pone el identificador de
@@ -883,8 +886,11 @@ Lanza el servicio con la conexión al administrador, y:
 La sección «Red por el celular (RNDIS por USB)» de `inicio` usa este servicio
 con el celular real: espera la interfaz externa `rndis` (MAC, MTU, enlace), le
 pide `DHCP`, muestra dirección, máscara, puerta de enlace y DNS (con
-`INTERFACES` y `DNS`) y hace `PING` a la puerta de enlace; si el celular no
-está conectado, lo dice.
+`INTERFACES` y `DNS`), hace `PING` a la puerta de enlace, comprueba con `RUTAS`
+que la ruta por omisión es la suya cuando la Ethernet no tiene cable, consulta
+`example.com` a su DNS, pide una página por TCP, mide una descarga de hasta 2 MB
+y, si el celular anuncia IPv6, comprueba la dirección de SLAAC, el ping a la
+puerta y HTTP; si el celular no está, es «no soportado».
 
 No toca ningún disco. Lo que no puede comprobar sin cable es el chip enviando
 y recibiendo por el medio real; la prueba dice «sin enlace» en ese caso.
