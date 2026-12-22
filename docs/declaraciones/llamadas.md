@@ -67,7 +67,8 @@ su código ([D-035](../decisiones/D-035.md)).
   búfer chico: `BuferChico` y el tamaño en `rdx`; escribir exige el tamaño
   exacto. Las de solo lectura dan `NoSoportado` al escribirse.
 - `tiempo.rs`: `RelojMonotonico`, `RelojPared` (0 si el reloj marca antes de
-  1970), `RelojParedFijar` y `RelojParedAjustar` (recurso `Reloj`), `Dormir`
+  1970), `RelojParedFijar`, `RelojParedAjustar` y `RelojParedGuardar` (269,
+  escribe el RTC; las tres con recurso `Reloj`), `Dormir`
   (plazo absoluto; interrumpible), `TemporizadorCrear` (con
   `TEMPORIZADOR_AVISA` pide el hilo con `AVISAR` y un número 1..=63),
   `TemporizadorArmar`, `TemporizadorCancelar` (`ESCRIBIR`).
@@ -172,7 +173,7 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 260 (la última es `DepuracionIntercambiar`, 259). Una llamada nueva que cambie algo con un
+- `CANTIDAD_LLAMADAS` = 270 (la última es `RelojParedGuardar`, 269). Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
 ## Pruebas

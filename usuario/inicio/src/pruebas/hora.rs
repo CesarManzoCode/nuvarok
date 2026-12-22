@@ -211,7 +211,9 @@ fn arrancar(ctx: &Ctx, programas: &[ProgramaInicial], red: &Red, detalle: &mut V
     let s = Servicio { cliente: Cliente::nuevo(propio), proceso: lanzado.proceso };
     // Antes de que nada pueda tocar el reloj (la primera corrección espera la
     // ráfaga entera, unos 6 s): observar, y sin servidores que no sean los de aquí.
-    let politica = Politica { modo: modo::OBSERVAR, predeterminados: false, dhcp: false, ..Politica::default() };
+    // Sin guardar en el RTC en toda la sección: las pruebas no lo escriben.
+    let politica =
+        Politica { modo: modo::OBSERVAR, predeterminados: false, dhcp: false, guardar_rtc: false, ..Politica::default() };
     s.cliente.fijar_politica(&politica).en("hora: FIJAR_POLITICA")?;
     exigir(s.cliente.politica().en("hora: POLITICA")? == politica, || String::from("la política que quedó no es la que se fijó"))?;
     let mala = Politica { sondeo_minimo: 1, ..politica };
@@ -225,10 +227,19 @@ fn arrancar(ctx: &Ctx, programas: &[ProgramaInicial], red: &Red, detalle: &mut V
     exigir(estado.saltos == 0 && estado.ajuste_ppb == 0 && s.cliente.servidores().en("hora: SERVIDORES")?.is_empty(), || {
         format!("antes de observar ya había tocado el reloj o quedaron servidores: {:?}", estado)
     })?;
+    exigir(!estado.guarda_rtc, || String::from("dice que guarda en el RTC estando observando"))?;
+    // La llamada que escribe el RTC, sin el recurso de reloj, se niega. Con él
+    // no se llama: el RTC de la máquina no se toca.
+    let otro = raiz.derivar(TipoRecurso::Registro).en("RecursoDerivar(Registro)")?;
+    let negada = otro.guardar_reloj_pared();
+    exigir(negada == Err(Error::SinDerechos), || {
+        format!("RelojParedGuardar con un recurso Registro dio {:?} y debía ser SinDerechos", negada)
+    })?;
+    detalle.push(String::from("RelojParedGuardar sin el recurso de reloj: SinDerechos"));
     *salida = Some(s);
     Ok(dice(
         "lanzó el servicio con su canal, el de red, los recursos de reloj y energía, y lo puso a observar",
-        "suscrito a red y energía; guardar en el RTC no lo permite el núcleo a un programa",
+        "suscrito a red y energía; guardar en el RTC apagado y negado sin el recurso de reloj",
     ))
 }
 
@@ -299,6 +310,7 @@ fn ajuste(s: &Servicio, red: &Red, reloj: &Recurso, detalle: &mut Vec<String>) -
     let mut simulados = [simulado(red, 7, Modo::Hora(50 * MS))?];
     s.cliente.agregar("127.0.0.1", simulados[0].puerto, 1).en("hora: AGREGAR")?;
     politica.modo = modo::DISCIPLINAR;
+    exigir(!politica.guardar_rtc, || String::from("la prueba no puede disciplinar guardando en el RTC"))?;
     let previo = s.cliente.estado().en("hora: ESTADO")?;
     let resultado = (|| -> R {
         s.cliente.fijar_politica(&politica).en("hora: FIJAR_POLITICA")?;

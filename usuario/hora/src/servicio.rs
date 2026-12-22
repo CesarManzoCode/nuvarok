@@ -42,6 +42,8 @@ const ESPERA_NOMBRE: Duracion = Duracion::desde_s(3);
 const REINTENTO_NOMBRE: i64 = 64 * SEGUNDO;
 /// Un aviso de red repetido antes de esto no lanza otra ráfaga.
 const ENTRE_AVISOS_DE_RED: i64 = 10 * SEGUNDO;
+/// Cada cuánto se guarda la hora en el RTC (lo de un Linux normal).
+const ENTRE_GUARDADOS: i64 = 11 * 60 * SEGUNDO;
 const PILA_RESOLUTOR: usize = 96 * 1024;
 
 const CLAVE_ENERGIA: u64 = 1 << 32;
@@ -123,6 +125,9 @@ struct Servicio {
     intercalar_en: Option<(i64, u32)>,
     intercalar_hecho_hasta: i64,
     red_hasta: i64,
+    /// Cuándo toca guardar en el RTC.
+    proximo_guardado: i64,
+    fallo_rtc: bool,
 }
 
 /// Corre el servicio en el hilo que lo llama.
@@ -194,6 +199,8 @@ impl Servicio {
             intercalar_en: None,
             intercalar_hecho_hasta: 0,
             red_hasta: 0,
+            proximo_guardado: 0,
+            fallo_rtc: false,
         };
         s.agregar_cliente(entradas.control).map_err(|e| ("ObjetoEsperarAsincrono (control)", e))?;
         if let Some(r) = &s.red {
@@ -252,6 +259,7 @@ impl Servicio {
             if !self.clientes.iter().any(|c| c.0 == control) {
                 // Nadie manda ya en el servicio: el reloj queda con su deriva corregida.
                 self.poner_ajuste(self.disciplina.deriva_ppb);
+                self.guardar_rtc();
                 return 0;
             }
             self.tareas_de_tiempo();
@@ -274,6 +282,9 @@ impl Servicio {
         }
         if self.ronda_hasta != 0 {
             plazo = plazo.min(self.ronda_hasta);
+        }
+        if self.se_guarda() {
+            plazo = plazo.min(self.proximo_guardado);
         }
         if let Some((en, _)) = self.intercalar_en {
             plazo = plazo.min(monotonico().saturating_add((en - pared()).max(0)));
@@ -313,6 +324,30 @@ impl Servicio {
             self.seleccionar_y_corregir();
         }
         self.intercalar_si_toca();
+        if ahora >= self.proximo_guardado {
+            self.guardar_rtc();
+        }
+    }
+
+    /// El RTC solo recibe una hora medida y que este servicio gobierna: nunca
+    /// al observar.
+    fn se_guarda(&self) -> bool {
+        self.politica.guardar_rtc && self.politica.modo == modo::DISCIPLINAR && self.reloj.is_some() && self.estado.sincronizado
+    }
+
+    fn guardar_rtc(&mut self) {
+        if !self.se_guarda() {
+            return;
+        }
+        self.proximo_guardado = monotonico() + ENTRE_GUARDADOS;
+        let Some(reloj) = &self.reloj else { return };
+        match reloj.guardar_reloj_pared() {
+            Ok(()) => self.fallo_rtc = false,
+            Err(e) => {
+                self.fallo_rtc = true;
+                self.avisar(format!("RelojParedGuardar falló: {} ({:?}): la hora no queda en el RTC", e.nombre(), e));
+            }
+        }
     }
 
     // --- Consultas ------------------------------------------------------------------------------
@@ -1034,6 +1069,7 @@ impl Servicio {
         let nombre = core::str::from_utf8(l.0).map_err(|_| Error::ArgumentoInvalido);
         match pedida {
             orden::ESTADO => {
+                self.estado.guarda_rtc = self.se_guarda() && !self.fallo_rtc;
                 self.estado.escribir(salida);
                 Ok(1)
             }
