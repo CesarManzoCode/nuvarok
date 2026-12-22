@@ -2404,3 +2404,20 @@ pub fn respaldo_expulsar(recurso: Bruta, objetivo: Bruta, paginas: u64) -> Resul
 pub fn respaldo_excluir(recurso: Bruta, proceso: Bruta, excluir: bool) -> Result<(), Error> {
     sys!(Llamada::RespaldoExcluir, recurso as u64, proceso as u64, u64::from(excluir)).nada()
 }
+
+// ---------------------------------------------------------------------------
+// Ancla
+// ---------------------------------------------------------------------------
+
+/// Las protecciones de la base levantadas para `proceso` (0: el que llama) y
+/// las que este núcleo sabe levantar.
+pub fn ancla_info(recurso: Bruta, proceso: Bruta) -> Result<(u32, u32), Error> {
+    let (levantadas, sabe) = sys!(Llamada::AnclaInfo, recurso as u64, proceso as u64).par()?;
+    Ok((levantadas as u32, sabe as u32))
+}
+
+/// Levanta `mascara` (en lugar de la anterior) para `proceso` (0: el que
+/// llama) y devuelve la que había.
+pub fn ancla_levantar(recurso: Bruta, proceso: Bruta, mascara: u32) -> Result<u32, Error> {
+    Ok(sys!(Llamada::AnclaLevantar, recurso as u64, proceso as u64, mascara as u64).valor()? as u32)
+}

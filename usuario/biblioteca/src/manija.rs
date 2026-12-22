@@ -1698,3 +1698,21 @@ impl ProcesadorVirtual {
         llamada::procesador_virtual_interrumpir(self.en_bruto(), vector)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Ancla
+// ---------------------------------------------------------------------------
+
+impl Recurso {
+    /// Las protecciones de la base levantadas para `proceso` (`None`: este) y
+    /// las que el núcleo sabe levantar (`proteccion_base`).
+    pub fn ancla_info(&self, proceso: Option<&Proceso>) -> Result<(u32, u32), Error> {
+        llamada::ancla_info(self.en_bruto(), proceso.map_or(0, |p| p.en_bruto()))
+    }
+
+    /// Levanta para `proceso` las protecciones de la base de `mascara`, en
+    /// lugar de las anteriores, que devuelve. Pide `Ancla` o el raíz.
+    pub fn ancla_levantar(&self, proceso: Option<&Proceso>, mascara: u32) -> Result<u32, Error> {
+        llamada::ancla_levantar(self.en_bruto(), proceso.map_or(0, |p| p.en_bruto()), mascara)
+    }
+}

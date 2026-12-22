@@ -1,6 +1,7 @@
 //! Las pruebas de cada mecanismo del núcleo, por área.
 
 pub mod administrador;
+pub mod ancla;
 pub mod aparatos;
 pub mod archivos;
 pub mod arranque;
