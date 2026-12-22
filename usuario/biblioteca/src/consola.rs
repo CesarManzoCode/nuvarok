@@ -76,6 +76,13 @@ pub fn escribir(texto: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Columnas y filas de la consola del núcleo.
+///
+/// SUSTITUTO hasta que la consola las diga: supone 80 por 25.
+pub fn tamano() -> Result<(u32, u32), Error> {
+    Ok((80, 25))
+}
+
 /// Búfer de pila que junta el texto con formato y lo entrega de una vez.
 pub struct Linea {
     datos: [u8; 512],
