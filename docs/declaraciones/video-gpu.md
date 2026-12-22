@@ -57,6 +57,8 @@ la máquina real**.
   `informe`); si un motor no arranca, `anillo(motor)` da `None` y lo demás sigue.
 - `interrupcion(regs)` devuelve `Vec<Evento>`: el servicio reparte los de
   `Pantalla` a quien maneje la pantalla.
+- `tomar_fallos(vmid)`: entrega y olvida los fallos de memoria de un espacio, sin
+  perder los demás sucesos, que quedan para `interrupcion`.
 - `vigilar(ahora_us)`: el servicio la llama cada tanto; recupera los anillos que
   llevan 10 s sin avanzar. `recuperar(motor)` lo hace a pedido.
 - `smu::reloj_pantalla(regs, RelojPantalla, khz)` y `smu::pantallas_encendidas`
