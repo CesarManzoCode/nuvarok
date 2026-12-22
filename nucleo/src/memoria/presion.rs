@@ -196,7 +196,8 @@ pub(super) enum Entrada {
 pub(super) fn agregar_pagina(dir: DirFisica, anonima: bool, donde: Entrada) {
     let m = marco(dir);
     if en_lista(m) {
-        // Solo su dueño la agrega, y tiene su cerrojo.
+        // Solo su dueño la agrega, y tiene su cerrojo. Si justo la están
+        // sacando para mirarla, quien la mira la devuelve.
         return;
     }
     if anonima {
@@ -205,6 +206,11 @@ pub(super) fn agregar_pagina(dir: DirFisica, anonima: bool, donde: Entrada) {
         m.banderas().fetch_and(!LISTA_ANONIMA, Ordering::AcqRel);
     }
     let mut l = listas_de(dir, m).lock();
+    // Se vuelve a mirar con el candado: mientras `siguiente_candidata` pasa la
+    // página de la activa a la inactiva, por un instante no figura en ninguna.
+    if en_lista(m) {
+        return;
+    }
     match donde {
         Entrada::Activa => {
             m.banderas().fetch_or(LISTA_ACTIVA, Ordering::Relaxed);
