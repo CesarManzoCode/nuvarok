@@ -1389,6 +1389,19 @@ impl Recurso {
         Ok((Memoria(envolver(bruta)), info))
     }
 
+    /// El dueño de la pantalla dice qué superficie se ve ahora (memoria de un
+    /// BAR del aparato de pantalla, desde un desplazamiento): la consola y la
+    /// pantalla de fallos del núcleo dibujan en ella. `None`: la que dejó el
+    /// firmware.
+    pub fn cambiar_pantalla(&self, superficie: Option<(&Memoria, u64, &InfoPantalla)>) -> Result<(), Error> {
+        match superficie {
+            Some((memoria, desplazamiento, info)) => {
+                llamada::pantalla_cambiar(self.en_bruto(), memoria.en_bruto(), desplazamiento, info)
+            }
+            None => llamada::pantalla_cambiar(self.en_bruto(), interfaz::MANIJA_INVALIDA, 0, &InfoPantalla::default()),
+        }
+    }
+
     /// Copia una tabla ACPI por su firma (`b"FACP"`, `b"APIC"`…) e índice.
     pub fn acpi_tabla(&self, firma: &[u8; 4], indice: u32) -> Result<Vec<u8>, Error> {
         let recurso = self.en_bruto();

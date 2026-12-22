@@ -1,7 +1,7 @@
 //! Anfitrión de manejadores de aparatos (modo usuario).
 //!
 //! Lo arranca `inicio` con `biblioteca::lanzar` cuando dos o más manejadores
-//! (`disco`, `usb`, `red`, `sonido`) manejan aparatos de un mismo grupo de
+//! (`disco`, `usb`, `red`, `sonido`, `video`) manejan aparatos de un mismo grupo de
 //! aislamiento de la IOMMU: el grupo tiene un solo dueño, así que todos corren
 //! en este proceso, cada uno en su hilo, sobre el mismo código que corre cada
 //! uno como programa propio. Qué recibe en su mensaje inicial y qué promete,
@@ -28,7 +28,7 @@ use anfitrion::{Enlaces, MANEJADORES, NOMBRE_CANAL_ADMINISTRADOR, Usa, indice_de
 use biblioteca as nv;
 use nv::hilo::{self, HiloUnido};
 use nv::interfaz::{TipoObjeto, papel};
-use nv::{Canal, Error, Inicio, eprintln};
+use nv::{Canal, Error, Inicio, Recurso, eprintln};
 
 nv::programa!(principal);
 
@@ -47,7 +47,12 @@ fn principal(mut inicio: Inicio) -> i64 {
     let mut administrador: Option<ClienteAdministrador> = None;
     // (índice en la tabla, canal de servicio)
     let mut servicios: Vec<(usize, Canal)> = Vec::new();
+    let mut recursos = Vec::new();
     for m in inicio.tomar_otras() {
+        if m.papel == papel::RECURSO && m.tipo == Some(TipoObjeto::Recurso) {
+            recursos.push((m.nombre, Recurso::desde_manija(m.manija)));
+            continue;
+        }
         if m.papel != papel::CANAL || m.tipo != Some(TipoObjeto::Canal) {
             eprintln!(
                 "anfitrion: manija inicial sin uso (papel {}, nombre «{}», tipo {:?}): se cierra",
@@ -97,6 +102,21 @@ fn principal(mut inicio: Inicio) -> i64 {
                 e.nombre(),
                 e
             ),
+        }
+    }
+
+    // Cada recurso y cada archivo van al manejador que los pide.
+    for (nombre, recurso) in recursos {
+        let pedido = servicios.iter().position(|(i, _)| MANEJADORES[*i].recursos.iter().any(|(_, n)| *n == nombre));
+        match pedido {
+            Some(k) => enlaces[k].recursos.push((nombre, recurso)),
+            None => eprintln!("anfitrion: el recurso «{}» no lo pide ningún manejador de este proceso: se cierra", nombre),
+        }
+    }
+    for p in inicio.tomar_programas() {
+        match servicios.iter().position(|(i, _)| (MANEJADORES[*i].archivos)(&p.nombre)) {
+            Some(k) => enlaces[k].archivos.push((p.nombre, p.memoria)),
+            None => eprintln!("anfitrion: el archivo «{}» no lo pide ningún manejador de este proceso", p.nombre),
         }
     }
 

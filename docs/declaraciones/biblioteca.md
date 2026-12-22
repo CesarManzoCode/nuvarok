@@ -62,6 +62,10 @@ y lleva su comentario `// SEGURIDAD:`.
   `soltar_sin_cerrar`.
 - `Aparato::suscribir_eventos(recurso, puerto, clave)` (`AparatoEventos`) y
   `Aparato::suscribir_errores(puerto, clave)` (`AparatoErrores`).
+- `Recurso::pantalla()` (`PantallaObtener`) y
+  `cambiar_pantalla(Some((memoria, desplazamiento, info)) | None)`
+  (`PantallaCambiar`; `None` es la del firmware); en `llamada`,
+  `pantalla_cambiar`.
 - `Recurso::contadores_errores()` (`ErroresContadores`),
   `suscribir_errores(puerto, clave)` (`ErroresSuscribir`) y
   `estado_aer(direccion)` (`ErroresAer`); en `llamada`: `errores_contadores`,

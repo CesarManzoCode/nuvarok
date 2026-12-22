@@ -23,3 +23,4 @@ disco = { path = "../disco" }
 usb = { path = "../usb" }
 red = { path = "../red" }
 sonido = { path = "../sonido" }
+video = { path = "../video" }
