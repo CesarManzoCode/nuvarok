@@ -103,7 +103,16 @@ fn widget_linea(w: &Widget) -> String {
 
 pub fn generar(s: &Servicio) -> String {
     let mut t = String::new();
-    let _ = writeln!(t, "sonido: {} controlador(es) tomado(s), {} códec(s), {} salida(s), {} entrada(s), {} flujo(s) abierto(s)", s.controladores.len(), s.codecs.len(), s.salidas.len(), s.entradas.len(), s.flujos.len());
+    let _ = writeln!(
+        t,
+        "sonido: {} controlador(es) tomado(s), {} códec(s), {} salida(s), {} entrada(s), {} flujo(s) de salida y {} de captura",
+        s.controladores.len(),
+        s.codecs.len(),
+        s.salidas.len(),
+        s.entradas.len(),
+        s.flujos.len(),
+        s.lectores.len()
+    );
     for c in &s.candidatos {
         let _ = writeln!(t, "candidato: {}", c);
     }
@@ -168,7 +177,7 @@ pub fn generar(s: &Servicio) -> String {
         let codec = &s.codecs[sa.codec].codec;
         let _ = writeln!(
             t,
-            "salida {} «{}» ({}): códec {}, ruta {}, conexión {}, volumen {} %{}{}{}",
+            "salida {} «{}» ({}): códec {}, ruta {}, conexión {}, volumen {} %{}{}{}{}",
             sa.id,
             sa.nombre,
             sonido::tipo_salida::nombre(sa.tipo),
@@ -181,7 +190,8 @@ pub fn generar(s: &Servicio) -> String {
                 None => String::new(),
             },
             if sa.utilizable { "" } else { " · NO UTILIZABLE" },
-            if sa.flujo.is_some() { " · en uso" } else { "" }
+            if s.flujos.iter().any(|f| f.salida == sa.id as usize) { " · en uso" } else { "" },
+            if s.predeterminada == Some(sa.id as usize) { " · PREDETERMINADA" } else { "" }
         );
         if let Some(e) = &sa.eld {
             let _ = writeln!(t, "    ELD: {}", e.resumen());
@@ -190,21 +200,60 @@ pub fn generar(s: &Servicio) -> String {
             let _ = writeln!(t, "    aviso: {}", sa.aviso);
         }
     }
-    for e in &s.entradas {
+    for (i, e) in s.entradas.iter().enumerate() {
         let _ = writeln!(
             t,
-            "entrada «{}»: ruta {}, conexión {}{}",
+            "entrada {} «{}» ({}): ruta {}, conexión {}, volumen {} %{}",
+            i,
             e.nombre,
+            sonido::tipo_entrada::nombre(e.tipo),
             e.ruta.nodos_texto(),
             conexion::nombre(e.conexion),
+            e.volumen,
             match &e.armada {
                 Ok(()) => String::new(),
                 Err(m) => format!(" · sin armar: {}", m),
             }
         );
     }
+    for m in &s.mezclas {
+        let _ = writeln!(
+            t,
+            "mezcla de la salida {}: {} Hz, {} bits, {} canales; {}; {} vacíos del anillo",
+            m.salida,
+            m.formato.frecuencia,
+            m.formato.bits,
+            m.formato.canales,
+            m.hw.descripcion(),
+            m.hw.vacios
+        );
+    }
     for f in &s.flujos {
-        let _ = writeln!(t, "flujo {} de la salida {}: {}; aceptados {} bytes, reproducidos {}, vacíos {}", f.id, f.salida, f.hw.descripcion(), f.hw.aceptados, f.hw.reproducidos, f.hw.vacios);
+        let _ = writeln!(
+            t,
+            "flujo {} de la salida {}{}: {} Hz, {} bits, {} canales, volumen {} %; aceptados {} bytes, reproducidos {}, vacíos {}{}",
+            f.id,
+            f.salida,
+            if f.destino == sonido::PREDETERMINADA { " (sigue a la predeterminada)" } else { "" },
+            f.formato.frecuencia,
+            f.formato.bits,
+            f.formato.canales,
+            f.volumen,
+            f.aceptados,
+            f.reproducidos,
+            f.vacios,
+            f.averia.as_ref().map(|a| format!(" · AVERIADO: {}", a)).unwrap_or_default()
+        );
+    }
+    for c in &s.capturas {
+        let _ = writeln!(t, "captura de la entrada {}: {} Hz, {} bits, {} canales; {}", c.entrada, c.formato.frecuencia, c.formato.bits, c.formato.canales, c.hw.descripcion());
+    }
+    for l in &s.lectores {
+        let _ = writeln!(
+            t,
+            "flujo {} de captura de la entrada {}: {} Hz, {} bits, {} canales; capturados {} bytes, entregados {}, perdidos {}",
+            l.id, l.entrada, l.formato.frecuencia, l.formato.bits, l.formato.canales, l.capturados, l.entregados, l.perdidos
+        );
     }
     for r in &s.registro_energia {
         let _ = writeln!(t, "energía: {}", r);

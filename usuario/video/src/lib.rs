@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+pub mod audio;
 pub mod interfaz;
 
 use biblioteca::{Canal, Error};

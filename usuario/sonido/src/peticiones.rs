@@ -1,8 +1,9 @@
 //! Lo que el servicio hace con cada petición de un cliente, con cada
-//! interrupción de un controlador y con cada aviso de un pin.
+//! interrupción de un controlador y con cada aviso de un pin, y el avance de
+//! las mezclas y capturas.
 
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -11,14 +12,12 @@ use biblioteca as nv;
 use nv::canal::{ManijaRecibida, Peticion as PeticionCanal};
 use nv::interfaz::TipoObjeto;
 use nv::{Canal, Error, eprintln};
-use sonido::{MAX_BYTES_ESCRITURA, MAX_TEXTO_RESPUESTA, Peticion, Respuesta, conexion, flujo_estado, operacion};
+use sonido::{FormatoPcm, MAX_BYTES_ESCRITURA, MAX_TEXTO_RESPUESTA, Peticion, Respuesta, flujo_estado, operacion};
 
 use crate::fallo::Fallo;
-use crate::flujo::{FlujoHw, formato_hda};
-use crate::hdmi;
 use crate::registros::*;
 use crate::ruta;
-use crate::servicio::{FlujoSrv, Servicio, medir_pin};
+use crate::servicio::Servicio;
 
 impl Servicio {
     // --- Conexiones -----------------------------------------------------------------------------
@@ -66,6 +65,10 @@ impl Servicio {
                 | operacion::POSICION
                 | operacion::VACIAR
                 | operacion::CERRAR
+                | operacion::REVISAR
+                | operacion::ABRIR_CAPTURA
+                | operacion::LEER
+                | operacion::VOLUMEN_ENTRADA
         );
         let resultado = if self.en_reposo && usa_hardware { Err(self.error_en_reposo()) } else { match cabecera.operacion {
             operacion::LISTAR => self.listar(posicion, id),
@@ -80,6 +83,12 @@ impl Servicio {
             operacion::SUSCRIBIR => self.op_suscribir(posicion, id, p.manijas),
             operacion::CONECTAR => self.op_conectar(posicion, id, p.manijas),
             operacion::ENERGIA => self.op_energia(posicion, id),
+            operacion::REVISAR => self.op_revisar(posicion, id),
+            operacion::ENTRADAS => self.op_entradas(posicion, id),
+            operacion::ABRIR_CAPTURA => self.op_abrir_captura(posicion, id, clave, &cabecera),
+            operacion::LEER => self.op_leer(posicion, id, clave, &cabecera),
+            operacion::VOLUMEN_FLUJO => self.op_volumen_flujo(posicion, id, clave, &cabecera),
+            operacion::VOLUMEN_ENTRADA => self.op_volumen_entrada(posicion, id, &cabecera),
             otra => Err(Fallo::nuevo(Error::NoSoportado, format!("la operación {} no existe", otra))),
         } };
         if let Err(f) = resultado {
@@ -121,6 +130,15 @@ impl Servicio {
         self.responder(posicion, id, r, "", &bytes)
     }
 
+    fn op_entradas(&self, posicion: usize, id: u32) -> Result<(), Fallo> {
+        let mut bytes = Vec::new();
+        for i in 0..self.entradas.len() {
+            bytes.extend_from_slice(bytes_de(&self.entrada_info(i)));
+        }
+        let r = Respuesta { cantidad: self.entradas.len() as u32, total: self.entradas.len() as u32, ..Respuesta::default() };
+        self.responder(posicion, id, r, "", &bytes)
+    }
+
     fn op_informe(&self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
         let texto = crate::informe::generar(self);
         let desde = (p.valor as usize).min(texto.len());
@@ -142,6 +160,12 @@ impl Servicio {
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
+    fn op_revisar(&mut self, posicion: usize, id: u32) -> Result<(), Fallo> {
+        let cambios = self.revisar()?;
+        let r = Respuesta { cantidad: cambios, ..Respuesta::default() };
+        self.responder(posicion, id, r, "", &[])
+    }
+
     fn op_volumen(&mut self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
         let si = p.id as usize;
         let volumen = p.valor.min(100);
@@ -157,11 +181,22 @@ impl Servicio {
             self.salidas[si].decimas_db = db;
         }
         let r = Respuesta { valor: volumen, ..Respuesta::default() };
-        let texto = match self.salidas[si].decimas_db {
-            Some(d) => format!("{}{}.{} dB", if d < 0 { "-" } else { "" }, d.abs() / 10, d.abs() % 10),
-            None => String::from("sin amplificador ajustable en la ruta"),
-        };
+        let texto = decibelios(self.salidas[si].decimas_db);
         self.responder(posicion, id, r, &texto, &[])
+    }
+
+    fn op_volumen_entrada(&mut self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
+        let ei = p.id as usize;
+        let volumen = p.valor.min(100);
+        let (ci, cd) = {
+            let e = self.entradas.get_mut(ei).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay entrada {}", ei)))?;
+            e.volumen = volumen;
+            (e.ctl, e.codec)
+        };
+        let (codec, ctl) = (&self.codecs[cd].codec, &mut self.controladores[ci]);
+        let db = ruta::aplicar_volumen_captura(ctl, codec, &self.entradas[ei].ruta, volumen).map_err(|f| f.en("aplicar el volumen de captura"))?;
+        let r = Respuesta { valor: volumen, ..Respuesta::default() };
+        self.responder(posicion, id, r, &decibelios(db), &[])
     }
 
     fn op_silencio(&mut self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
@@ -180,8 +215,16 @@ impl Servicio {
     }
 
     fn op_abrir(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion) -> Result<(), Fallo> {
-        let (flujo, bytes_bufer, bytes_fragmento) = self.abrir_flujo(dueno, p)?;
-        let r = Respuesta { valor: flujo, a: bytes_bufer as u64, b: bytes_fragmento as u64, ..Respuesta::default() };
+        let formato = FormatoPcm { frecuencia: p.frecuencia, bits: p.bits, canales: p.canales };
+        let (flujo, capacidad) = self.abrir_flujo(dueno, p.id, formato)?;
+        let r = Respuesta { valor: flujo, a: capacidad as u64, b: (capacidad / 4).min(MAX_BYTES_ESCRITURA) as u64, ..Respuesta::default() };
+        self.responder(posicion, id, r, "", &[])
+    }
+
+    fn op_abrir_captura(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion) -> Result<(), Fallo> {
+        let formato = FormatoPcm { frecuencia: p.frecuencia, bits: p.bits, canales: p.canales };
+        let (flujo, capacidad) = self.abrir_captura(dueno, p.id, formato)?;
+        let r = Respuesta { valor: flujo, a: capacidad as u64, ..Respuesta::default() };
         self.responder(posicion, id, r, "", &[])
     }
 
@@ -190,11 +233,37 @@ impl Servicio {
             .flujos
             .iter()
             .position(|f| f.id == id)
-            .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay flujo {}", id)))?;
+            .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay flujo de salida {}", id)))?;
         if self.flujos[i].dueno != dueno {
             return Err(Fallo::nuevo(Error::SinDerechos, format!("el flujo {} es de otra conexión", id)));
         }
         Ok(i)
+    }
+
+    fn posicion_lector(&self, id: u32, dueno: u64) -> Result<usize, Fallo> {
+        let i = self
+            .lectores
+            .iter()
+            .position(|l| l.id == id)
+            .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay flujo de captura {}", id)))?;
+        if self.lectores[i].dueno != dueno {
+            return Err(Fallo::nuevo(Error::SinDerechos, format!("el flujo {} es de otra conexión", id)));
+        }
+        Ok(i)
+    }
+
+    /// Mezcla lo que falte en la salida del flujo `i`.
+    fn avanzar(&mut self, i: usize) {
+        if let Some(mi) = self.mezcla_de(self.flujos[i].salida) {
+            self.mezclar(mi);
+        }
+    }
+
+    fn averia_de_flujo(&self, i: usize) -> Result<(), Fallo> {
+        match &self.flujos[i].averia {
+            Some(a) => Err(a.clone()),
+            None => Ok(()),
+        }
     }
 
     fn op_escribir(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion, datos: &[u8]) -> Result<(), Fallo> {
@@ -202,221 +271,131 @@ impl Servicio {
         if datos.len() > MAX_BYTES_ESCRITURA {
             return Err(Fallo::nuevo(Error::ArgumentoInvalido, format!("{} bytes de muestras en una petición; el máximo es {}", datos.len(), MAX_BYTES_ESCRITURA)));
         }
-        let f = &mut self.flujos[i];
-        let ctl = &mut self.controladores[f.ctl];
-        f.hw.actualizar(ctl);
-        if let Some(a) = f.hw.averia.take() {
-            return Err(self.averia_con_contexto(i, a));
-        }
-        let f = &mut self.flujos[i];
-        let n = f.hw.escribir(datos);
-        if !f.hw.corriendo && !f.hw.drenando && f.hw.pendientes() >= 2 * f.hw.bytes_fragmento as u64 {
-            f.hw.iniciar(&mut self.controladores[f.ctl]);
-        }
-        let r = Respuesta { valor: n as u32, total: f.hw.libres() as u32, ..Respuesta::default() };
+        self.avanzar(i);
+        self.averia_de_flujo(i)?;
+        let n = self.flujos[i].escribir(datos);
+        self.avanzar(i);
+        self.averia_de_flujo(i)?;
+        let r = Respuesta { valor: n as u32, total: self.flujos[i].libres() as u32, ..Respuesta::default() };
         self.responder(posicion, id, r, "", &[])
     }
 
     fn op_posicion(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion, vaciar: bool) -> Result<(), Fallo> {
         let i = self.posicion_flujo(p.id, dueno)?;
-        let f = &mut self.flujos[i];
-        let ctl = &mut self.controladores[f.ctl];
         if vaciar {
-            f.hw.vaciar(ctl);
+            self.flujos[i].drenando = true;
         }
-        f.hw.actualizar(ctl);
-        if let Some(a) = f.hw.averia.take() {
-            return Err(self.averia_con_contexto(i, a));
-        }
+        self.avanzar(i);
+        self.averia_de_flujo(i)?;
+        let corriendo = self.mezcla_de(self.flujos[i].salida).is_some_and(|m| self.mezclas[m].hw.corriendo);
         let f = &self.flujos[i];
+        let terminado = f.terminado();
         let mut estado = 0;
-        if f.hw.corriendo {
+        if corriendo && !terminado {
             estado |= flujo_estado::CORRIENDO;
         }
-        if f.hw.terminado() {
+        if terminado {
             estado |= flujo_estado::TERMINADO;
         }
         let r = Respuesta {
             valor: estado,
-            total: f.hw.libres() as u32,
-            a: f.hw.reproducidos,
-            b: f.hw.aceptados,
-            c: f.hw.vacios,
+            total: f.libres() as u32,
+            a: if terminado { f.aceptados } else { f.reproducidos },
+            b: f.aceptados,
+            c: f.vacios,
             ..Respuesta::default()
         };
         self.responder(posicion, id, r, "", &[])
     }
 
+    fn op_leer(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion) -> Result<(), Fallo> {
+        let i = self.posicion_lector(p.id, dueno)?;
+        if let Some(c) = self.captura_de(self.lectores[i].entrada) {
+            self.capturar(c);
+        }
+        if let Some(a) = &self.lectores[i].averia {
+            return Err(a.clone());
+        }
+        let l = &mut self.lectores[i];
+        let muestras = l.leer(p.valor as usize);
+        let r = Respuesta { valor: muestras.len() as u32, a: l.entregados, b: l.capturados, c: l.perdidos, ..Respuesta::default() };
+        self.responder(posicion, id, r, "", &muestras)
+    }
+
+    fn op_volumen_flujo(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion) -> Result<(), Fallo> {
+        let volumen = p.valor.min(100);
+        match self.posicion_flujo(p.id, dueno) {
+            Ok(i) => self.flujos[i].fijar_volumen(volumen),
+            Err(_) => {
+                let i = self.posicion_lector(p.id, dueno)?;
+                self.lectores[i].fijar_volumen(volumen);
+            }
+        }
+        let r = Respuesta { valor: volumen, ..Respuesta::default() };
+        self.responder(posicion, id, r, "", &[])
+    }
+
     fn op_cerrar(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion) -> Result<(), Fallo> {
-        self.posicion_flujo(p.id, dueno)?;
-        self.cerrar_flujo(p.id)?;
+        match self.posicion_flujo(p.id, dueno) {
+            Ok(i) => {
+                self.flujos.remove(i);
+                self.soltar_mezclas_vacias()?;
+            }
+            Err(_) => {
+                let i = self.posicion_lector(p.id, dueno)?;
+                self.lectores.remove(i);
+                self.soltar_capturas_vacias()?;
+            }
+        }
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
-    /// Completa la avería de un flujo con lo que dice del pin y, en HDMI/DP,
-    /// de la falta de manejador de video.
-    fn averia_con_contexto(&mut self, i: usize, a: Fallo) -> Fallo {
-        let (si, ci) = (self.flujos[i].salida, self.flujos[i].ctl);
+    /// Completa la avería de una mezcla con lo que dice del pin y del conversor.
+    pub fn averia_con_contexto(&mut self, mi: usize, a: Fallo) -> Fallo {
+        let (si, ci, etiqueta) = (self.mezclas[mi].salida, self.mezclas[mi].ctl, self.mezclas[mi].hw.etiqueta);
+        let hdmi = self.es_hdmi(si);
         let salida = &self.salidas[si];
         let mut texto = format!("{} (salida «{}»", a.texto, salida.nombre);
         if let Some(s) = &salida.sensor {
             texto.push_str(&format!(", sensor del pin {:#010x}", s.crudo));
         }
         texto.push(')');
-        let codec = &self.codecs[salida.codec].codec;
-        let d = codec.direccion;
+        let presente = salida.sensor.as_ref().is_some_and(|s| s.presente);
+        let d = self.codecs[salida.codec].codec.direccion;
         let conv = salida.ruta.conversor;
-        let etiqueta = self.flujos[i].hw.etiqueta;
         let ctl = &mut self.controladores[ci];
         let lf = ctl.v12(d, conv, V_LEER_FLUJO_CANAL, 0).map(|v| format!("{:#x}", v)).unwrap_or_else(|f| format!("sin respuesta ({})", f.texto));
         let ff = ctl.v4(d, conv, V4_LEER_FORMATO, 0).map(|v| format!("{:#x}", v)).unwrap_or_else(|f| format!("sin respuesta ({})", f.texto));
         texto.push_str(&format!(". Conversor {:#04x}: flujo y canal {} (se pidió etiqueta {}), formato {}", conv, lf, etiqueta, ff));
-        let es_hdmi = salida.tipo == sonido::tipo_salida::HDMI || salida.tipo == sonido::tipo_salida::DISPLAYPORT;
-        if es_hdmi {
-            texto.push_str(". El reloj de muestras de un puerto HDMI/DP lo da el bloque de audio de la GPU y lo programa el manejador de video; ");
-            texto.push_str(crate::servicio::SIN_VIDEO);
-            return Fallo::nuevo(Error::NoSoportado, texto);
+        if hdmi {
+            texto.push_str(". El reloj de muestras de un puerto HDMI/DP lo da el bloque de audio de la gráfica y lo programa el servicio de video (video::audio)");
+            if !presente {
+                texto.push_str(". ");
+                texto.push_str(crate::servicio::SIN_PRESENCIA);
+                return Fallo::nuevo(Error::NoSoportado, texto);
+            }
         }
         Fallo::nuevo(a.error, texto)
     }
 
-    // --- Flujos ------------------------------------------------------------------------------------
+    // --- Avance, interrupciones y avisos ----------------------------------------------------------
 
-    pub fn abrir_flujo(&mut self, dueno: u64, p: &Peticion) -> Result<(u32, usize, usize), Fallo> {
-        let si = p.id as usize;
-        let info = {
-            let s = self.salidas.get(si).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay salida {}", si)))?;
-            self.salida_info(s)
-        };
-        let (ci, cd, pin, conv, tipo) = {
-            let s = &self.salidas[si];
-            (s.ctl, s.codec, s.pin, s.ruta.conversor, s.tipo)
-        };
-        if self.salidas[si].flujo.is_some() {
-            return Err(Fallo::nuevo(Error::Ocupado, format!("la salida «{}» ya tiene un flujo abierto", self.salidas[si].nombre)));
-        }
-        if !self.salidas[si].utilizable {
-            return Err(Fallo::nuevo(Error::NoSoportado, format!("la salida «{}» no se puede usar: {}", self.salidas[si].nombre, self.salidas[si].aviso)));
-        }
-        if let Some(otra) = self.salidas.iter().find(|o| o.flujo.is_some() && o.ctl == ci && o.codec == cd && o.ruta.conversor == conv) {
-            return Err(Fallo::nuevo(
-                Error::Ocupado,
-                format!("el conversor {:#04x} de la salida «{}» lo está usando la salida «{}»", conv, self.salidas[si].nombre, otra.nombre),
-            ));
-        }
-        let (hz, bits, canales) = (p.frecuencia, p.bits, p.canales);
-        if !info.admite_frecuencia(hz) {
-            return Err(Fallo::nuevo(Error::NoSoportado, format!("la salida no admite {} Hz (máscara de frecuencias {:#05x})", hz, info.frecuencias)));
-        }
-        if !info.admite_bits(bits) {
-            return Err(Fallo::nuevo(Error::NoSoportado, format!("la salida no admite {} bits (máscara de profundidades {:#04x})", bits, info.profundidades)));
-        }
-        if canales == 0 || canales > u32::from(info.canales_max) {
-            return Err(Fallo::nuevo(Error::NoSoportado, format!("la salida admite hasta {} canales y se pidieron {}", info.canales_max, canales)));
-        }
-        let fmt = formato_hda(hz, bits, canales).ok_or_else(|| Fallo::nuevo(Error::NoSoportado, format!("{} Hz, {} bits, {} canales no tienen formato HDA", hz, bits, canales)))?;
-        let es_hdmi = tipo == sonido::tipo_salida::HDMI || tipo == sonido::tipo_salida::DISPLAYPORT;
-        if es_hdmi && hdmi::asignacion(canales).is_none() {
-            return Err(Fallo::nuevo(Error::NoSoportado, format!("HDMI/DP: {} canales no tienen asignación de canales (se manejan 1, 2, 6 y 8)", canales)));
-        }
-        let ctl_ref = &self.controladores[ci];
-        let sd = (ctl_ref.iss..ctl_ref.iss + ctl_ref.oss)
-            .find(|n| !self.flujos.iter().any(|f| f.ctl == ci && f.hw.sd == *n))
-            .ok_or_else(|| Fallo::nuevo(Error::SinRecursos, format!("el controlador {} tiene {} flujos de salida y todos están en uso", ctl_ref.nombre, ctl_ref.oss)))?;
-        let cuadro = match bits {
-            8 => 1,
-            16 => 2,
-            _ => 4,
-        } * canales as usize;
-        let bps = u64::from(hz) * cuadro as u64;
-        let (volumen, silencio) = (self.salidas[si].volumen, self.salidas[si].silencio);
-        let digital = self.codecs[cd].codec.widget(conv).is_some_and(|w| w.es_digital());
-        let d = self.codecs[cd].codec.direccion;
-        let ctl = &mut self.controladores[ci];
-        let codec = &self.codecs[cd].codec;
-        let db = ruta::preparar_salida(ctl, codec, &self.salidas[si].ruta, volumen, silencio).map_err(|f| f.en("armar la ruta de salida"))?;
-        let mut hw = FlujoHw::armar(ctl, sd, fmt, cuadro, bps).map_err(|f| f.en("armar el flujo"))?;
-        let etiqueta = hw.etiqueta;
-        let paso = (|| -> Result<(), Fallo> {
-            ctl.v12(d, conv, V_FIJAR_POTENCIA, 0)?;
-            ctl.v4(d, conv, V4_FIJAR_FORMATO, u32::from(fmt))?;
-            ctl.v12(d, conv, V_FIJAR_FLUJO_CANAL, u32::from(etiqueta) << 4)?;
-            if digital {
-                ctl.v12(d, conv, V_FIJAR_DIGITAL1, 0x01)?;
-            }
-            if es_hdmi {
-                hdmi::configurar_audio(ctl, d, pin, conv, canales).map_err(|f| f.en("configurar el audio HDMI/DP"))?;
-            }
-            let lf = ctl.v12(d, conv, V_LEER_FLUJO_CANAL, 0)? & 0xff;
-            let ff = ctl.v4(d, conv, V4_LEER_FORMATO, 0)? & 0xffff;
-            if lf != u32::from(etiqueta) << 4 || ff != u32::from(fmt) {
-                return Err(Fallo::hardware(format!(
-                    "el conversor {:#04x} no guardó lo escrito: flujo y canal {:#04x} (se escribió {:#04x}), formato {:#06x} (se escribió {:#06x})",
-                    conv,
-                    lf,
-                    u32::from(etiqueta) << 4,
-                    ff,
-                    fmt
-                )));
-            }
-            Ok(())
-        })();
-        if let Err(f) = paso {
-            hw.soltar(ctl);
-            return Err(f.en(&format!("configurar el conversor {:#04x} del códec {}", conv, d)));
-        }
-        let id = self.siguiente_flujo;
-        self.siguiente_flujo += 1;
-        let (bufer, fragmento) = (hw.bytes_bufer, hw.bytes_fragmento);
-        self.flujos.push(FlujoSrv { id, salida: si, ctl: ci, dueno, hw });
-        let s = &mut self.salidas[si];
-        s.flujo = Some(id);
-        s.preparada = true;
-        s.decimas_db = db;
-        Ok((id, bufer, fragmento))
-    }
-
-    pub fn cerrar_flujo(&mut self, id: u32) -> Result<(), Fallo> {
-        let i = self
-            .flujos
-            .iter()
-            .position(|f| f.id == id)
-            .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay flujo {}", id)))?;
-        let mut f = self.flujos.remove(i);
-        let ctl = &mut self.controladores[f.ctl];
-        f.hw.soltar(ctl);
-        let s = &mut self.salidas[f.salida];
-        s.flujo = None;
-        let (cd, conv, pin, tipo) = (s.codec, s.ruta.conversor, s.pin, s.tipo);
-        let d = self.codecs[cd].codec.direccion;
-        let mut errores: Vec<String> = Vec::new();
-        if let Err(e) = ctl.v12(d, conv, V_FIJAR_FLUJO_CANAL, 0) {
-            errores.push(e.texto);
-        }
-        if tipo == sonido::tipo_salida::HDMI || tipo == sonido::tipo_salida::DISPLAYPORT {
-            if let Err(e) = ctl.v12(d, pin, V_HDMI_FIJAR_ENVIO_DIP, 0) {
-                errores.push(e.texto);
-            }
-        }
-        if errores.is_empty() {
-            Ok(())
-        } else {
-            Err(Fallo::hardware(errores.join("; ")).en("cerrar el flujo"))
-        }
-    }
-
-    // --- Avance de los flujos, interrupciones y avisos -------------------------------------------
-
-    /// Lee la posición de cada flujo corriendo y limpia lo sonado.
+    /// Avanza cada mezcla y cada captura.
     pub fn servir_flujos(&mut self) {
-        for f in self.flujos.iter_mut() {
-            let ctl = &mut self.controladores[f.ctl];
-            f.hw.actualizar(ctl);
+        if self.en_reposo {
+            return;
+        }
+        // De atrás para adelante: una avería quita la suya de la lista.
+        for i in (0..self.mezclas.len()).rev() {
+            self.mezclar(i);
+        }
+        for i in (0..self.capturas.len()).rev() {
+            self.capturar(i);
         }
     }
 
     pub fn hay_flujos_corriendo(&self) -> bool {
-        self.flujos.iter().any(|f| f.hw.corriendo)
+        self.mezclas.iter().any(|m| m.hw.corriendo) || self.capturas.iter().any(|c| c.hw.corriendo)
     }
 
     pub fn hay_controlador_sin_interrupcion(&self) -> bool {
@@ -433,6 +412,8 @@ impl Servicio {
         let Some(ctl) = self.controladores.get_mut(i) else { return };
         let a = ctl.atender();
         ctl.interrupciones += u64::from(confirmar);
+        // Los códecs que aparezcan se recorren en `REVISAR`.
+        ctl.codecs |= a.codecs;
         if confirmar && let Some(irq) = &mut ctl.irq {
             irq.disparos += 1;
             if let Err(e) = irq.interrupcion.confirmar() {
@@ -446,94 +427,51 @@ impl Servicio {
             eprintln!("sonido: {}", t);
             self.fallos.push(t);
         }
-        if a.codecs != 0 {
-            let t = format!(
-                "{}: STATESTS cambió ({:#06x}); los códecs no se vuelven a recorrer mientras el servicio corre",
-                self.controladores[i].nombre, a.codecs
-            );
-            eprintln!("sonido: {}", t);
-            self.fallos.push(t);
-        }
         if a.flujos_con_error != 0 {
-            for f in self.flujos.iter_mut().filter(|f| f.ctl == i && a.flujos_con_error & (1 << f.hw.sd) != 0) {
-                if f.hw.averia.is_none() {
-                    f.hw.averia = Some(Fallo::hardware(format!("el controlador marcó error en el flujo {}: {}", f.hw.sd, a.errores.join("; "))));
+            let marcados = a.flujos_con_error;
+            let causa = a.errores.join("; ");
+            let de_salida = self.mezclas.iter_mut().map(|m| (m.ctl, &mut m.hw));
+            let de_entrada = self.capturas.iter_mut().map(|c| (c.ctl, &mut c.hw));
+            for (_, hw) in de_salida.chain(de_entrada).filter(|(ci, hw)| *ci == i && marcados & (1 << hw.sd) != 0) {
+                if hw.averia.is_none() {
+                    hw.averia = Some(Fallo::hardware(format!("el controlador marcó error en el flujo {}: {}", hw.sd, causa)));
                 }
             }
         }
         self.atender_no_solicitadas(i);
     }
 
-    /// Un pin avisó (respuesta no solicitada): se vuelve a medir y se avisa a los suscriptores si cambió.
+    /// Un pin avisó (respuesta no solicitada): se vuelven a medir los de su
+    /// códec y se avisa a los suscriptores si cambió algo.
     pub(crate) fn atender_no_solicitadas(&mut self, i: usize) {
         let pendientes = core::mem::take(&mut self.controladores[i].no_solicitadas);
         if pendientes.is_empty() {
             return;
         }
-        let mut codecs: Vec<u8> = Vec::new();
-        for (c, _) in pendientes {
-            if !codecs.contains(&c) {
-                codecs.push(c);
-            }
-        }
+        let avisaron = |s: &Servicio, codec: usize, con_aviso: bool| {
+            con_aviso && s.codecs[codec].ctl == i && pendientes.iter().any(|p| p.0 == s.codecs[codec].codec.direccion)
+        };
         let mut eventos = Vec::new();
-        for direccion in codecs {
-            for si in 0..self.salidas.len() {
-                let (cd, pin, con_aviso) = {
-                    let s = &self.salidas[si];
-                    (s.codec, s.pin, s.etiqueta_aviso.is_some())
-                };
-                if self.salidas[si].ctl != i || self.codecs[cd].codec.direccion != direccion || !con_aviso {
-                    continue;
-                }
-                let (codec, ctl) = (&self.codecs[cd].codec, &mut self.controladores[i]);
-                let Some(w) = codec.widget(pin) else { continue };
-                let m = medir_pin(ctl, codec, w);
-                let es_hdmi = w.pin.as_ref().is_some_and(|p| p.es_hdmi_dp());
-                let s = &mut self.salidas[si];
-                let anterior = s.conexion;
-                s.conexion = m.conexion;
-                s.sensor = m.sensor;
-                s.eld = m.eld;
-                s.aviso = m.aviso;
-                s.utilizable = !(es_hdmi && s.conexion != conexion::CONECTADA);
-                if s.conexion != anterior {
-                    let sin_preparar = !s.preparada && (s.conexion == conexion::CONECTADA || s.conexion == conexion::FIJA);
-                    if sin_preparar {
-                        match ruta::preparar_salida(ctl, codec, &s.ruta, s.volumen, s.silencio) {
-                            Ok(db) => {
-                                s.decimas_db = db;
-                                s.preparada = true;
-                            }
-                            Err(f) => s.aviso = format!("{}no se pudo armar la ruta: {}", if s.aviso.is_empty() { "" } else { "· " }, f),
-                        }
-                    }
-                    eventos.push((si, anterior));
-                }
-            }
-            for ei in 0..self.entradas.len() {
-                let (cd, pin, con_aviso) = {
-                    let e = &self.entradas[ei];
-                    (e.codec, e.ruta.pin, e.etiqueta_aviso.is_some())
-                };
-                if self.entradas[ei].ctl != i || self.codecs[cd].codec.direccion != direccion || !con_aviso {
-                    continue;
-                }
-                let (codec, ctl) = (&self.codecs[cd].codec, &mut self.controladores[i]);
-                let Some(w) = codec.widget(pin) else { continue };
-                let m = medir_pin(ctl, codec, w);
-                let e = &mut self.entradas[ei];
-                e.conexion = m.conexion;
-                e.sensor = m.sensor;
-                if m.conexion != conexion::DESCONECTADA && e.armada.is_err() {
-                    e.armada = ruta::preparar_entrada(ctl, codec, &e.ruta).map_err(|f| f.to_string());
-                }
+        for si in 0..self.salidas.len() {
+            if avisaron(self, self.salidas[si].codec, self.salidas[si].etiqueta_aviso.is_some())
+                && let Some(anterior) = self.medir_salida(si)
+            {
+                eventos.push((si, anterior));
             }
         }
-        for (si, anterior) in eventos {
-            let aviso = self.evento(&self.salidas[si], anterior);
-            self.suscriptores.retain(|c| c.escribir(bytes_de(&aviso)).is_ok());
+        for ei in 0..self.entradas.len() {
+            if avisaron(self, self.entradas[ei].codec, self.entradas[ei].etiqueta_aviso.is_some()) {
+                self.medir_entrada(ei);
+            }
         }
+        self.avisar_cambios(eventos);
+    }
+}
+
+fn decibelios(decimas: Option<i32>) -> String {
+    match decimas {
+        Some(d) => format!("{}{}.{} dB", if d < 0 { "-" } else { "" }, d.abs() / 10, d.abs() % 10),
+        None => String::from("sin amplificador ajustable en la ruta"),
     }
 }
 
