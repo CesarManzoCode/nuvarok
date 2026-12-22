@@ -210,6 +210,7 @@ impl Servicio {
                 self.proxima_revision = Instante::ahora().mas(PERIODO_CONEXION);
                 if !self.dormido {
                     self.revisar_conectores();
+                    self.vigilar_motores();
                 }
             }
         }
@@ -217,8 +218,10 @@ impl Servicio {
 
     fn atender_interrupcion(&mut self) {
         let Some(e) = self.equipo.as_mut() else { return };
-        if let Some(m) = e.motores.as_mut() {
-            m.interrupcion(&*e.regs);
+        let mut avisos = Vec::new();
+        if let Some(m) = e.motores.as_ref() {
+            m.interrupcion();
+            avisos = m.tomar_avisos();
         }
         if let (Some(d), Some(m)) = (e.dibujo.as_mut(), e.motores.as_ref()) {
             d.atender(m);
@@ -228,6 +231,20 @@ impl Servicio {
                 let texto = format!("FALLO interrupción: InterrupcionConfirmar: {:?} ({})", error, error.nombre());
                 self.anotar(texto);
             }
+        }
+        for a in avisos {
+            self.anotar(format!("aviso de la gráfica: {}", a));
+        }
+    }
+
+    /// Recupera los motores que dejaron de avanzar.
+    fn vigilar_motores(&mut self) {
+        let Some(m) = self.equipo.as_ref().and_then(|e| e.motores.as_ref()) else { return };
+        let ahora = Instante::ahora().como_ns() as u64 / 1000;
+        let mut hecho = m.vigilar(ahora);
+        hecho.extend(m.tomar_avisos());
+        for h in hecho {
+            self.anotar(format!("aviso de la gráfica: {}", h));
         }
     }
 
@@ -282,7 +299,7 @@ impl Servicio {
         self.dormido = true;
         self.terminar_aceleracion();
         self.apagar_audio();
-        let fallo = self.equipo.as_mut().and_then(|e| e.motores.as_mut()).and_then(|m| m.suspender().err());
+        let fallo = self.equipo.as_ref().and_then(|e| e.motores.as_ref()).and_then(|m| m.suspender().err());
         if let Some(f) = fallo {
             self.anotar(format!("FALLO al suspender el motor gráfico: {}", f));
         }
@@ -295,7 +312,7 @@ impl Servicio {
         let mut bien = true;
         if let Some(e) = self.equipo.as_mut() {
             let mut fallos = Vec::new();
-            if let Some(m) = e.motores.as_mut() {
+            if let Some(m) = e.motores.as_ref() {
                 if let Err(f) = m.reanudar() {
                     fallos.push(format!("el motor gráfico: {}", f));
                 }

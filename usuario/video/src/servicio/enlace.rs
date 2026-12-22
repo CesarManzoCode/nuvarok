@@ -5,13 +5,14 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use crate::aceleracion::Anillos;
 use crate::atom::{Atom, TipoConector};
 use crate::dibujo::Grafica;
 use crate::edid::Edid;
-use crate::gpu::Gpu;
 use crate::gpu::gart::Gart;
+use crate::gpu::{Evento, FalloMemoria, Gpu};
 use crate::interfaz::{Anillo, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Modo, Motor, R, Registros, Superficie};
 use crate::pantalla::{MotorPantalla, SalidaActiva};
 use crate::protocolo::tipo_conector;
@@ -117,31 +118,70 @@ impl Pantalla {
 }
 
 /// El motor gráfico, con las vistas que piden la aceleración y el dibujo.
-pub struct Motores(pub Gpu);
+pub struct Motores {
+    gpu: Gpu,
+    regs: Rc<dyn Registros>,
+    /// Fallos de memoria que la interrupción trajo y nadie recogió.
+    fallos: RefCell<Vec<FalloMemoria>>,
+    /// Lo que la interrupción trajo y va al informe.
+    avisos: RefCell<Vec<String>>,
+}
+
+/// Cuántos fallos sin recoger se guardan.
+const MAX_FALLOS: usize = 64;
 
 impl Motores {
     pub fn iniciar(regs: Rc<dyn Registros>, mem: &dyn MemoriaVideo, microcodigo: &[Microcodigo], gart: Rc<Gart>) -> R<Motores> {
-        Ok(Motores(Gpu::iniciar(regs, mem, microcodigo, gart)?))
+        let gpu = Gpu::iniciar(regs.clone(), gart, mem, microcodigo)?;
+        Ok(Motores { gpu, regs, fallos: RefCell::new(Vec::new()), avisos: RefCell::new(Vec::new()) })
     }
 
-    pub fn interrupcion(&mut self, regs: &dyn Registros) {
-        self.0.interrupcion(regs);
+    /// Resultado de cada etapa del arranque del motor.
+    pub fn etapas(&self) -> Vec<(String, R<String>)> {
+        self.gpu.etapas()
     }
 
-    pub fn suspender(&mut self) -> R<()> {
-        self.0.suspender()
+    /// Atiende el anillo de interrupciones.
+    pub fn interrupcion(&self) {
+        for evento in self.gpu.interrupcion(&*self.regs) {
+            match evento {
+                Evento::FalloMemoria(f) => {
+                    self.avisos.borrow_mut().push(f.texto());
+                    let mut fallos = self.fallos.borrow_mut();
+                    if fallos.len() == MAX_FALLOS {
+                        fallos.remove(0);
+                    }
+                    fallos.push(f);
+                }
+                Evento::OrdenRechazada(t) => self.avisos.borrow_mut().push(t),
+                Evento::Valla(_) | Evento::Pantalla(_) | Evento::Otro(_) => {}
+            }
+        }
     }
 
-    pub fn reanudar(&mut self) -> R<()> {
-        self.0.reanudar()
+    pub fn tomar_avisos(&self) -> Vec<String> {
+        core::mem::take(&mut *self.avisos.borrow_mut())
+    }
+
+    /// Recupera los anillos colgados; dice lo que hubo que hacer.
+    pub fn vigilar(&self, ahora_us: u64) -> Vec<String> {
+        self.gpu.vigilar(ahora_us)
+    }
+
+    pub fn suspender(&self) -> R<()> {
+        self.gpu.suspender()
+    }
+
+    pub fn reanudar(&self) -> R<()> {
+        self.gpu.reanudar()
     }
 
     pub fn informe(&self) -> String {
-        self.0.informe()
+        self.gpu.informe()
     }
 
-    pub fn probar(&mut self, mem: &dyn MemoriaVideo) -> Vec<(String, R<String>)> {
-        crate::gpu::probar(&mut self.0, mem)
+    pub fn probar(&self, mem: &dyn MemoriaVideo) -> Vec<(String, R<String>)> {
+        crate::gpu::probar(&self.gpu, mem)
     }
 }
 
@@ -156,25 +196,35 @@ impl Anillos for SinMotores {
 
 impl Anillos for Motores {
     fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
-        self.0.anillo(motor)
+        self.gpu.anillo(motor)
     }
 }
 
 impl Grafica for Motores {
     fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
-        self.0.anillo(motor)
+        self.gpu.anillo(motor)
     }
 
     fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
-        self.0.espacio_nuevo()
+        self.gpu.espacio_nuevo()
     }
 
     fn fallo_de(&self, vmid: u32) -> Option<String> {
-        self.0.fallo_de(vmid)
+        // Primero lo que la gráfica ya registró y todavía no se atendió.
+        self.interrupcion();
+        let mut fallos = self.fallos.borrow_mut();
+        let i = fallos.iter().position(|f| f.vmid == vmid)?;
+        Some(fallos.remove(i).texto())
     }
 
     fn reiniciar(&self, motor: Motor) -> R<Vec<Motor>> {
-        self.0.reiniciar(motor)
+        let hecho = self.gpu.recuperar(motor)?;
+        self.avisos.borrow_mut().push(hecho);
+        // Gráficos y cómputo comparten el motor y caen juntos.
+        Ok(match motor {
+            Motor::Copias => alloc::vec![Motor::Copias],
+            Motor::Graficos | Motor::Computo => alloc::vec![Motor::Graficos, Motor::Computo],
+        })
     }
 }
 
