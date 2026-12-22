@@ -506,7 +506,7 @@ fn claves(detalle: &mut Vec<String>) -> R {
 }
 
 fn cabeceras_danadas(detalle: &mut Vec<String>) -> R {
-    let mut disco = formateado(2, &opciones_de_prueba())?;
+    let disco = formateado(2, &opciones_de_prueba())?;
     let buena = disco.datos().to_vec();
     let con = |cambios: &[(usize, usize)]| -> Result<DiscoMemoria<Vec<u8>>, Falla> {
         let mut d = buena.clone();
