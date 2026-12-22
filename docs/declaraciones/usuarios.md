@@ -204,9 +204,10 @@ contra la escalada: solo el dueño o quien tiene `maquina.dueno` da ese
 derecho, cambia los datos o la contraseña del dueño, o agrega miembros o
 grupo principal a un grupo que lo lleva. Quitar un derecho vale al instante.
 
-**Listo para lo que viene.** El «super sudo» y el anclaje de seguridad (punto
-21) no están hechos, a propósito: toda decisión pasa ya por una sesión, una
-contraseña o un derecho con nombre, que es donde se les colgará.
+**Super sudo y ancla.** Son del servicio [ancla](ancla.md): aquí toda decisión
+pasa por una sesión, una contraseña o un derecho con nombre, y `ancla` reconoce
+a cada persona con un testigo de su sesión y guarda la llave del dueño con
+`usuarios::contrasenas`.
 
 Errores (`ErrorUsuarios`, con texto): `Credenciales`, `Esperar(ms)`,
 `CuentaBloqueada`, `CuentaVencida`, `ContrasenaVencida`, `SinSesion`,
