@@ -177,7 +177,9 @@ impl Terminal {
     /// con ctrl+D en un renglón vacío.
     pub fn leer_linea(&self, pregunta: &str, oculto: bool) -> Result<Option<String>, Error> {
         self.escribir(pregunta);
-        let mut linea: Vec<char> = Vec::new();
+        // Lo oculto son claves: con sitio de sobra, el renglón no se copia al
+        // crecer, y al entregarlo se borra.
+        let mut linea: Vec<char> = Vec::with_capacity(if oculto { 1024 } else { 0 });
         let mut pos = 0usize;
         let historia = self.historia.borrow().clone();
         let mut en = historia.len();
@@ -199,13 +201,20 @@ impl Terminal {
             let (antes, largo) = (pos, linea.len());
             if t.es_entrar() {
                 self.escribir("\n");
-                let texto: String = linea.into_iter().collect();
+                let mut texto = String::with_capacity(linea.iter().map(|c| c.len_utf8()).sum());
+                texto.extend(linea.iter());
+                if oculto {
+                    borrar_clave(&mut linea);
+                }
                 if !oculto && !texto.trim().is_empty() && historia.last() != Some(&texto) {
                     self.historia.borrow_mut().push(texto.clone());
                 }
                 return Ok(Some(texto));
             } else if t.es_ctrl('c') || (t.es_ctrl('d') && linea.is_empty()) {
                 self.escribir("\n");
+                if oculto {
+                    borrar_clave(&mut linea);
+                }
                 return Ok(None);
             } else if t.es_ctrl('u') {
                 linea.clear();
@@ -229,6 +238,7 @@ impl Terminal {
                 pos = linea.len();
             } else if let (Some(c), false, false) = (t.caracter, t.ctrl, t.alt)
                 && !c.is_control()
+                && (!oculto || linea.len() < linea.capacity())
             {
                 linea.insert(pos, c);
                 pos += 1;
@@ -238,4 +248,14 @@ impl Terminal {
             pintar(&linea, antes, pos, largo.saturating_sub(linea.len()));
         }
     }
+}
+
+/// Pone en cero lo que guardó una clave antes de soltar su memoria.
+fn borrar_clave(linea: &mut Vec<char>) {
+    for c in linea.iter_mut() {
+        // SEGURIDAD: `c` es una referencia válida y exclusiva; la escritura
+        // volátil impide que se omita por no leerse después.
+        unsafe { core::ptr::write_volatile(c, '\0') };
+    }
+    linea.clear();
 }

@@ -68,6 +68,14 @@ firmas son correctas: los libres que dice solo se informan
 etiqueta es la del directorio raíz o, si no hay, la del sector de arranque.
 Montar no escribe nada.
 
+### Formateo (`formato.rs`)
+`formatear(aparato, etiqueta, serie)` deja el aparato como un FAT32 vacío:
+clústeres de 4 KiB, o menores si hacen falta para llegar a los 65 525 que pide
+FAT32, dos FAT, FSInfo y copia del sector de arranque en el sector 6. Un tramo
+que no alcanza se rechaza sin escribir. El sector de arranque se escribe al
+final, después de una barrera. Lo usa el [instalador](instalador.md) para la
+partición de arranque. Sin probar en la máquina real.
+
 ### Operaciones (`lib.rs`)
 Rutas con `/`, con o sin `/` inicial; `.` y `..` como componentes se rechazan
 con `NombreInvalido` (resolverlos es del árbol de nombres de encima). Los
