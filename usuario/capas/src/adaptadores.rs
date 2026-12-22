@@ -290,6 +290,9 @@ pub fn crear_volumen(g: &volumenes::Grupo, nombre: &str, bytes: u64, tipo: capas
         T::Franjas { franjas, trozo } => volumenes::Tipo::Franjas { franjas, trozo },
         T::Espejo { copias } => volumenes::Tipo::Espejo { copias },
         T::Delgado => volumenes::Tipo::Delgado,
+        T::DelgadoEn { deposito } => volumenes::Tipo::DelgadoEn { deposito },
+        T::Deposito { bytes_bloque } => volumenes::Tipo::Deposito { bytes_bloque: u64::from(bytes_bloque) },
+        T::EspejoSinDiario { copias } => volumenes::Tipo::EspejoSinDiario { copias },
     };
     g.crear_volumen(nombre, bytes, tipo).map(|_| ()).map_err(|e| format!("crear el volumen {}: {}", nombre, e))
 }
