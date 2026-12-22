@@ -287,7 +287,7 @@ fn medir(detalle: &mut Vec<String>) -> R {
     }
     let mut items = Vec::new();
     g.escena(0, &mut items);
-    let datos = DatosBarra { actual: 0, ocupados: 1, titulo: "Diálogo", uso: Some((12, 3)), hora: Some((12, 34)) };
+    let datos = DatosBarra { actual: 0, ocupados: 1, titulo: "Diálogo", uso: Some((12, 3)), hora: Some((12, 34)), levantado: false };
     let barra = armar_barra(&estilo, g.medidas.barra_rect(), &datos);
     let mut avisos = Avisos::default();
     avisos.poner("Aviso", "un aviso a la vista mientras se mide", 0);

@@ -519,7 +519,7 @@ impl Editor<'_> {
             Suceso::Tecla(t) if t.presionada => self.tecla(t, app, &escena),
             Suceso::Rueda { pasos, .. } => {
                 let tope = self.texto.lineas().saturating_sub(1) as i64;
-                self.primera = (self.primera as i64 - i64::from(*pasos) * 3).clamp(0, tope) as usize;
+                self.primera = (self.primera as i64 - i64::from(*pasos)).clamp(0, tope) as usize;
             }
             Suceso::Raton { .. } => {
                 if let Some(m) = Raton::de(s) {

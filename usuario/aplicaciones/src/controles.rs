@@ -177,7 +177,7 @@ impl Lista {
 
     pub fn rueda(&mut self, pasos: i32, total: usize, visibles: usize) {
         let tope = total.saturating_sub(visibles) as i64;
-        self.primero = (self.primero as i64 - i64::from(pasos) * 3).clamp(0, tope) as usize;
+        self.primero = (self.primero as i64 - i64::from(pasos)).clamp(0, tope) as usize;
     }
 
     /// `area` incluye la barra, a la derecha.
@@ -556,7 +556,7 @@ impl Dialogo {
                     self.foco = (self.foco + 1).min(total - 1);
                 }
             }
-            Suceso::Rueda { pasos, .. } => self.primero = (self.primero as i64 - i64::from(*pasos) * 3).max(0) as usize,
+            Suceso::Rueda { pasos, .. } => self.primero = (self.primero as i64 - i64::from(*pasos)).max(0) as usize,
             Suceso::Raton { .. } => {
                 let m = Raton::de(s)?;
                 if let Some(campo) = &mut self.campo {

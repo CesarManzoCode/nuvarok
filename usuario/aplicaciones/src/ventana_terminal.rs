@@ -253,7 +253,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
                     }
                 }
                 Suceso::Rueda { pasos, .. } => {
-                    vista.rejilla.desplazar(pasos.saturating_mul(3));
+                    vista.rejilla.desplazar(pasos);
                     vista.seleccion = None;
                 }
                 Suceso::Cerrar => {

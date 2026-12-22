@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/aplicaciones
 depende_de: [comun, biblioteca, entorno, dibujo, archivos]
 decisiones: [D-015, D-019, D-029, D-035]
-errores: []
+errores: [E-235]
 zonas_protegidas:
   - ruta: usuario/aplicaciones/src/ventana_archivos.rs#pegar
     huella: ""
