@@ -11,6 +11,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ancla"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
+ "cripto",
+ "disco",
+ "entorno",
+ "usb",
+ "usuarios",
+]
+
+[[package]]
 name = "anfitrion"
 version = "0.1.0"
 dependencies = [
@@ -22,6 +36,17 @@ dependencies = [
  "sonido",
  "usb",
  "video",
+]
+
+[[package]]
+name = "aplicaciones"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
+ "dibujo",
+ "entorno",
 ]
 
 [[package]]
@@ -94,6 +119,17 @@ name = "comun"
 version = "0.1.0"
 
 [[package]]
+name = "configuracion"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
+ "entorno",
+ "usuarios",
+]
+
+[[package]]
 name = "cripto"
 version = "0.1.0"
 dependencies = [
@@ -111,12 +147,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "dibujo"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "entorno",
+]
+
+[[package]]
 name = "disco"
 version = "0.1.0"
 dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "entorno"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+]
+
+[[package]]
+name = "escritorio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "dibujo",
+ "entorno",
+ "teclado",
+ "usb",
+ "video",
 ]
 
 [[package]]
@@ -181,6 +247,33 @@ dependencies = [
  "usuarios",
  "video",
  "volumenes",
+]
+
+[[package]]
+name = "instalador"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
+ "disco",
+ "entorno",
+ "ext4",
+]
+
+[[package]]
+name = "interprete"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
+ "disco",
+ "entorno",
+ "ext4",
+ "fat",
+ "ntfs",
+ "usuarios",
 ]
 
 [[package]]
@@ -256,12 +349,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "sistema"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
+ "dibujo",
+ "disco",
+ "entorno",
+ "hora",
+ "politica-energia",
+ "red",
+ "sonido",
+ "teclado",
+ "usb",
+ "usuarios",
+ "video",
+]
+
+[[package]]
 name = "sonido"
 version = "0.1.0"
 dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "teclado"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "entorno",
+ "usb",
 ]
 
 [[package]]

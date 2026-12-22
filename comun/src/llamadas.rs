@@ -902,10 +902,27 @@ pub enum Llamada {
     /// (recurso de reloj) -> 0. Escribe la hora de pared (UTC, redondeada al
     /// segundo) en el RTC, que la conserva con la máquina apagada.
     RelojParedGuardar = 269,
+
+    // --- Ancla: las protecciones de la base ------------------------------------------
+    // El núcleo se protege de los programas aunque tengan el recurso raíz
+    // (W^X, su memoria, sus puertos, sus registros). Un recurso
+    // `TipoRecurso::Ancla` (o el raíz) puede levantar esas protecciones para
+    // un proceso (D-032). Ver `proteccion_base` y la declaración `nucleo-ancla`.
+    /// (recurso, proceso o 0 = el que llama) -> máscara levantada; rdx = las
+    /// que este núcleo sabe levantar.
+    AnclaInfo = 270,
+    /// (recurso, proceso o 0 = el que llama, máscara) -> máscara anterior. La
+    /// nueva reemplaza a la anterior; no la heredan los procesos que cree.
+    AnclaLevantar = 271,
+    /// (recurso, cpu, registro) -> 0; rdx = valor. Pide `REGISTROS` levantada.
+    /// Un registro que no existe es `Hardware`, sin fallo del núcleo.
+    MsrLeer = 272,
+    /// (recurso, cpu, registro, valor) -> 0. Pide `REGISTROS` levantada.
+    MsrEscribir = 273,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 270;
+pub const CANTIDAD_LLAMADAS: usize = 274;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -1117,6 +1134,8 @@ pub enum TipoRecurso {
     Depuracion = 17,
     /// Respaldo de la memoria anónima: `Respaldo*`.
     RespaldoMemoria = 18,
+    /// Levantar las protecciones de la base: `Ancla*`, `Msr*`.
+    Ancla = 19,
 }
 
 /// GUID de proveedor de una variable de UEFI, con la disposición de
@@ -2132,6 +2151,21 @@ pub const MIN_CLAVE_DEPURACION_RED: usize = 16;
 /// Largo máximo de la clave de la opción de arranque `depuracion_red` (y
 /// capacidad que pide `DepuracionConectar` con `modo_depurador::RED`).
 pub const MAX_CLAVE_DEPURACION_RED: usize = 64;
+
+/// Protecciones de la base que `AnclaLevantar` quita a un proceso.
+pub mod proteccion_base {
+    /// Mapeos con escritura y ejecución a la vez (W^X).
+    pub const W_X: u32 = 1 << 0;
+    /// `MemoriaFisica` sobre la memoria que administra el núcleo, la suya incluida.
+    pub const MEMORIA: u32 = 1 << 1;
+    /// `PuertosEs` sobre los puertos que usa el núcleo.
+    pub const PUERTOS: u32 = 1 << 2;
+    /// `AparatoConfigEscribir` sobre los bits que el núcleo conserva para sí.
+    pub const CONFIGURACION: u32 = 1 << 3;
+    /// `MsrLeer` y `MsrEscribir`.
+    pub const REGISTROS: u32 = 1 << 4;
+    pub const TODAS: u32 = (1 << 5) - 1;
+}
 
 /// Resultado de `DepuradorProbar`.
 #[repr(C)]

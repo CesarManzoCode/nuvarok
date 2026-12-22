@@ -1,0 +1,20 @@
+[package]
+name = "escritorio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "escritorio"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+entorno = { path = "../entorno" }
+dibujo = { path = "../dibujo" }
+teclado = { path = "../teclado" }
+usb = { path = "../usb" }
+video = { path = "../video" }

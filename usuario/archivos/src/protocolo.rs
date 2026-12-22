@@ -809,6 +809,8 @@ pub struct InfoMontaje {
     pub punto: String,
     /// De dónde viene (descripción del origen).
     pub origen: String,
+    /// El tramo de disco que ocupa, si está en uno.
+    pub disco: Option<crate::discos::Tramo>,
 }
 
 pub fn escribir_info_montaje(e: &mut Escritor, m: &InfoMontaje) {
@@ -821,6 +823,16 @@ pub fn escribir_info_montaje(e: &mut Escritor, m: &InfoMontaje) {
     e.texto(&m.formato);
     e.texto(&m.punto);
     e.texto(&m.origen);
+    let (clase, numero) = m.disco.map_or((0, 0), |t| t.origen.numeros());
+    e.u32(clase);
+    e.u32(numero);
+    e.u64(m.disco.map_or(0, |t| t.primero));
+    e.u64(m.disco.map_or(0, |t| t.cantidad));
+}
+
+fn leer_tramo(l: &mut Lector<'_>) -> Result<Option<crate::discos::Tramo>, Error> {
+    let (clase, numero, primero, cantidad) = (l.u32()?, l.u32()?, l.u64()?, l.u64()?);
+    Ok(crate::discos::Origen::de_numeros(clase, numero).map(|origen| crate::discos::Tramo { origen, primero, cantidad }))
 }
 
 pub fn leer_info_montaje(l: &mut Lector<'_>) -> Result<InfoMontaje, Error> {
@@ -834,6 +846,7 @@ pub fn leer_info_montaje(l: &mut Lector<'_>) -> Result<InfoMontaje, Error> {
         formato: l.cadena()?,
         punto: l.cadena()?,
         origen: l.cadena()?,
+        disco: leer_tramo(l)?,
     })
 }
 

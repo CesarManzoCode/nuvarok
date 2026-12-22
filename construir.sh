@@ -13,7 +13,10 @@
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
 #                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, RED.ELF, ARCHIVOS.ELF, USUARIOS.ELF, USB.ELF,
 #                             ANFITRION.ELF, DEPURACION-RED.ELF, CAPAS.ELF,
-#                             RESPALDO.ELF, HORA.ELF y VIDEO.ELF, el
+#                             RESPALDO.ELF, HORA.ELF y VIDEO.ELF, lo propio
+#                             del sistema: CONFIGURACION.ELF, ANCLA.ELF,
+#                             SISTEMA.ELF, INTERPRETE.ELF, INSTALADOR.ELF,
+#                             ESCRITORIO.ELF y APLICACIONES.ELF, el
 #                             cargador dinámico y su prueba)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
@@ -60,7 +63,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p depuracion-red -p capas -p respaldo -p hora -p video -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -397,6 +400,9 @@ mcopy -i "$part" "$anfitrion" ::/NUVAROK/PROGRAMAS/ANFITRION.ELF
 mcopy -i "$part" "$depuracion_red" ::/NUVAROK/PROGRAMAS/DEPURACION-RED.ELF
 mcopy -i "$part" "$usuario/capas" ::/NUVAROK/PROGRAMAS/CAPAS.ELF
 mcopy -i "$part" "$usuario/respaldo" ::/NUVAROK/PROGRAMAS/RESPALDO.ELF
+for p in configuracion ancla sistema interprete instalador escritorio aplicaciones; do
+    mcopy -i "$part" "$usuario/$p" "::/NUVAROK/PROGRAMAS/${p^^}.ELF"
+done
 mcopy -i "$part" "$usuario/hora" ::/NUVAROK/PROGRAMAS/HORA.ELF
 mcopy -i "$part" "$usuario/video" ::/NUVAROK/PROGRAMAS/VIDEO.ELF
 # Microcódigo de la gráfica: lo carga la propia gráfica (viene firmado por AMD).

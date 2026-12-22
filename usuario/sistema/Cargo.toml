@@ -1,0 +1,32 @@
+[package]
+name = "sistema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "sistema"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+entorno = { path = "../entorno" }
+teclado = { path = "../teclado" }
+archivos = { path = "../archivos" }
+usuarios = { path = "../usuarios" }
+usb = { path = "../usb" }
+video = { path = "../video" }
+red = { path = "../red" }
+hora = { path = "../hora" }
+sonido = { path = "../sonido" }
+politica-energia = { path = "../politica-energia" }
+disco = { path = "../disco" }
+dibujo = { path = "../dibujo" }

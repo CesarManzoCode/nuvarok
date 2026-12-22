@@ -13,9 +13,8 @@
 //!   lugar; comparte el volumen (y su caché), con su propia opción de solo
 //!   lectura.
 //!
-//! El servicio no monta nada del servicio `disco`: los aparatos de bloques
-//! reales se entregan con `Servicio::montar_aparato` por quien integre este
-//! servicio con ellos (ver la declaración).
+//! Cualquier otro aparato de bloques se entrega con `Servicio::montar_aparato`
+//! por quien integre este servicio con él (ver la declaración).
 //!
 //! # Desmontar
 //! Con algo abierto o con otro montaje encima o dentro, desmontar da `Ocupado`.
@@ -36,6 +35,7 @@ use comun::archivos::{Credencial, ErrorArchivos, OpcionesMontaje, Permisos, Tipo
 
 use crate::bloques::{AparatoMemoria, CacheBloques};
 use crate::codec::{Escritor, Lector};
+use crate::discos::Origen;
 use crate::estado::{ClaveVolumen, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Montaje, Propiedad, Salida, Ubicacion, Volumen};
 use crate::formatos::{Envoltura, Explicacion, Formato, VolumenMontado, reconocer_entre};
 use crate::memfs::MemFs;
@@ -45,6 +45,7 @@ use crate::protocolo::{
     leer_credencial, montar, origen,
 };
 use crate::servicio::Servicio;
+use crate::tramo::TramoDisco;
 
 impl Servicio {
     /// Agrega un volumen ya montado (sin ningún montaje todavía).
@@ -67,7 +68,7 @@ impl Servicio {
         };
         self.volumenes.insert(
             id,
-            Volumen { id, volumen, formato, caps, cache, usos: 0, abiertos: Default::default(), origen, clave },
+            Volumen { id, volumen, formato, caps, cache, usos: 0, abiertos: Default::default(), origen, tramo: None, clave },
         );
         self.est.volumenes += 1;
         id
@@ -809,6 +810,7 @@ impl Servicio {
                     formato,
                     punto: m.punto.clone(),
                     origen: m.origen.clone(),
+                    disco: self.volumenes.get(&m.volumen).and_then(|v| v.tramo),
                 },
             );
             cantidad += 1;
