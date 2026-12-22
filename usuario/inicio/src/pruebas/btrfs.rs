@@ -1364,8 +1364,13 @@ fn cuotas_simples_y_limites(informe: &mut Informe, imgs: &[Img]) {
         exigir(r5 >= 1_000_000, || format!("0/5 tiene {} bytes", r5))?;
         exigir(c.iter().all(|x| x.1 == x.2), || String::from("con cuotas simples referido y exclusivo deben ser iguales"))?;
         exigir(c.len() >= 3, || format!("grupos {:?}", c))?;
-        // Borrar devuelve lo suyo al dueño.
-        ex(&mut v, "desenlazar", |v| v.desenlazar(raiz, b"a.bin"))?;
+        // Borrar devuelve lo suyo al dueño. Desenlazar solo quita el nombre
+        // y deja el nodo huérfano con sus datos hasta que se libera (nadie
+        // lo tiene abierto: se libera enseguida, como hace el árbol de
+        // nombres; ver «Nodos huérfanos» en comun::archivos).
+        let d = ex(&mut v, "desenlazar", |v| v.desenlazar(raiz, b"a.bin"))?;
+        exigir(d.enlaces_restantes == 0, || format!("a.bin quedó con {} enlaces", d.enlaces_restantes))?;
+        ex(&mut v, "liberar a.bin", |v| v.liberar(d.nodo))?;
         ex(&mut v, "vaciar", |v| v.vaciar())?;
         let r5b = de(&ex(&mut v, "cuotas", |v| v.cuotas())?, 5).unwrap_or(0);
         exigir(r5b + 1_000_000 <= r5 + 65_536, || format!("0/5 pasó de {} a {} al borrar a.bin", r5, r5b))?;

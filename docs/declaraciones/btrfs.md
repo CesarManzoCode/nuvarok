@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/btrfs
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-065, E-066, E-067, E-068, E-077]
+errores: [E-065, E-066, E-067, E-068, E-077, E-110, E-111, E-112, E-113]
 zonas_protegidas:
   - ruta: usuario/btrfs/src/transaccion.rs#confirmar_adentro
     huella: ""
@@ -107,10 +107,15 @@ bloques de a lo sumo 4096 bytes.
     `ErrorArchivos::CuotaExcedida { grupo }`.
   - `activar_cache_espacio_v1()`: lo que en Linux es `space_cache=v1`.
   - `comprobar() -> Revision`: recorre todo y compara referencias, uso de
-    grupos, bytes usados y el árbol de espacio libre o la caché v1.
+    grupos, bytes usados, el árbol de espacio libre o la caché v1, y los
+    chunks del árbol de chunks con el arreglo del superbloque (cada chunk
+    del sistema está ahí y nada más) y con las extensiones del árbol de
+    aparatos (una por franja, ninguna de más) ([E-112](../errores/E-112.md)).
   - Estado: `generacion`, `confirmaciones`, `motivo_solo_lectura`,
     `ultimo_dano`, `avisos`, `grupos`, `tipo_suma`, `tamano_nodo`,
-    `tamano_sector`, `caracteristicas`, `ubicacion`, `raiz_arbol`,
+    `tamano_sector`, `caracteristicas` (las incompatibles, con lo que ya
+    agrega la transacción abierta: las que llevará el próximo superbloque;
+    [E-110](../errores/E-110.md)), `ubicacion`, `raiz_arbol`,
     `posiciones_fisicas`, `posiciones_en_aparatos`, `aparatos_presentes` y
     `extensiones_de(nodo)`.
   - `aparato()` y `aparato_mut()` (el principal).
@@ -149,11 +154,19 @@ bloques de a lo sumo 4096 bytes.
     faltan; si no, se rechaza con el chunk que no se puede leer.
   - Los chunks nuevos tienen el perfil de destino si se está convirtiendo, si
     no el del grupo más nuevo de ese tipo, en los aparatos con más lugar (sin
-    pasar del límite de un aparato que se achica o se quita), del 10 % del volumen como mucho,
-    con un tope de 1 GiB para datos, 256 MiB para metadatos y 32 MiB para
-    sistema. Un chunk de sistema nuevo entra también en el arreglo del
-    superbloque. Las copias del superbloque que caen en un chunk RAID5/6
-    dejan fuera la fila entera.
+    pasar del límite de un aparato que se achica o se quita). Su objetivo es
+    el 10 % del volumen, con un tope de 1 GiB para datos, 256 MiB para
+    metadatos y 8 MiB para sistema (solo guarda el árbol de chunks); cada
+    franja es lo más grande que cabe en cada aparato elegido (dos veces en
+    DUP) hasta ese objetivo ([E-113](../errores/E-113.md)). Un chunk de
+    sistema nuevo entra también en el arreglo del superbloque. Las copias
+    del superbloque que caen en un chunk RAID5/6 dejan fuera la fila entera.
+  - Crear chunks es todo o nada: primero se ubican en memoria todos los que
+    hacen falta (chunk, grupo, lugar físico, arreglo del superbloque y
+    características) y después se escriben sus ítems en los árboles de
+    chunks y de aparatos; si algo falla, todo vuelve a como estaba antes. Si
+    al sistema y a los metadatos les falta lugar a la vez, se crean juntos,
+    y cada uno toma bloques del otro ([E-112](../errores/E-112.md)).
 - **Árbol raíz y árboles de archivos**.
   - Subvolúmenes e instantáneas (`ROOT_ITEM`, `ROOT_REF`/`ROOT_BACKREF`,
     árbol de UUID).
@@ -187,7 +200,9 @@ bloques de a lo sumo 4096 bytes.
     antes de escribirlo, y solo se usa si ocupa menos; si no, va sin
     comprimir. Las sumas son de los bytes comprimidos.
   - La primera extensión lzo o zstd enciende su característica incompatible
-    en el superbloque.
+    en el superbloque que se confirma y en el del registro de árbol, y
+    `caracteristicas` la informa desde que se escribe
+    ([E-110](../errores/E-110.md)).
   - Una escritura sobre una extensión comprimida la reemplaza solo en el
     rango escrito.
 - **Directorios**: `DIR_ITEM` por hash y `DIR_INDEX` por orden.
@@ -446,6 +461,24 @@ Se rechaza, con el motivo, un volumen:
   - `asignar` solo crea chunks de datos;
   - durante una confirmación y durante la creación de un chunk no se usa la
     reserva de nodos.
+- **Un chunk a medias deja un volumen que no monta**
+  ([E-112](../errores/E-112.md)). El del sistema necesita bloques de
+  metadatos (árbol de aparatos) y el de metadatos bloques del sistema
+  (árbol de chunks). Por eso se ubican todos en memoria antes de escribir
+  ítems, y la creación vuelve atrás entera si falla: un `SinEspacio` que se
+  tolera nunca deja nada hecho. La revisión compara el árbol de chunks con
+  el arreglo del superbloque y el árbol de aparatos, porque en memoria un
+  chunk a medias funciona igual.
+- **Tamaño de los chunks en aparatos justos** ([E-113](../errores/E-113.md)):
+  la franja es lo más grande que cabe, no la mitad de la mitad del
+  objetivo; y el chunk del sistema no pasa de 8 MiB. Al convertir, los
+  chunks viejos siguen ocupando su lugar hasta que se reubican.
+- **Lo que se informa es el volumen en memoria** ([E-110](../errores/E-110.md)):
+  las características incompatibles salen de `incompat_vigentes()` (las
+  confirmadas, más las que agrega la transacción, menos las que dejó de
+  usar), y todo superbloque que se escribe con árboles que nombran algo
+  nuevo (también el del registro) lleva las que eso usa. Solo `generacion`
+  es, a propósito y con ese nombre, lo confirmado.
 - **La raíz del árbol raíz se copia en cada confirmación**: su generación
   tiene que ser la del superbloque, y otros sistemas lo comprueban.
 - **Ítems de hoja empaquetados**: el área de datos de una hoja va pegada al
@@ -601,7 +634,8 @@ Lo que se prueba:
   sincronizado no, una generación más, y la revisión no encuentra nada;
 - cuotas simples y límites: escribir en la raíz, en un subvolumen y una
   instantánea; la revisión cuenta igual de cero, referido igual a
-  exclusivo; borrar devuelve lo suyo a 0/5; un límite de referido en 0/5 y
+  exclusivo; borrar (desenlazar y liberar el huérfano, como el árbol de
+  nombres; [E-111](../errores/E-111.md)) devuelve lo suyo a 0/5; un límite de referido en 0/5 y
   uno de exclusivo en un grupo 1/1 con el subvolumen frenan la escritura;
   separar y quitar el grupo; balance y revisión; volver a montar, recontar
   y revisar;
