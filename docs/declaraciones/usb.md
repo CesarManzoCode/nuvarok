@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usb
 depende_de: [comun, biblioteca, aparatos, administrador, red, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045]
-errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171]
+errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
     huella: ""

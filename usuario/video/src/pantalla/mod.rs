@@ -52,6 +52,8 @@ pub struct SalidaActiva {
     pub dig: usize,
     pub reloj_khz: u32,
     pub hdmi: bool,
+    /// Es DisplayPort. Sin `hdmi` ni `dp` la señal es DVI, que no lleva sonido.
+    pub dp: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +91,7 @@ impl Cabeza {
             dig: self.camino.fe,
             reloj_khz: self.camino.modo.reloj_khz,
             hdmi: self.camino.hdmi,
+            dp: self.camino.dp,
         }
     }
 
@@ -237,6 +240,11 @@ impl MotorPantalla {
         self.cabezas.iter().find_map(|c| c.base.map(|(_, b)| (c.camino.modo, b.superficie)))
     }
 
+    /// El modo de la primera salida, aunque no se sepa describir lo que muestra.
+    pub fn modo_actual(&self) -> Option<Modo> {
+        self.cabezas.first().map(|c| c.camino.modo)
+    }
+
     pub fn salidas(&self) -> Vec<SalidaActiva> {
         self.cabezas.iter().map(Cabeza::activa).collect()
     }
@@ -268,7 +276,9 @@ impl MotorPantalla {
             Some(e) => e.clone(),
             None => Edid::leer(&self.leer_edid(regs, conector)?)?,
         };
-        if !edid.modos().iter().any(|m| iguales(m, modo)) {
+        // El modo que dejó el firmware ya se está viendo: vale aunque no figure.
+        let visto = |c: &Cabeza| c.conector == conector && iguales(&c.camino.modo, modo);
+        if !edid.modos().iter().any(|m| iguales(m, modo)) && !self.firmware.iter().any(visto) {
             return Err(falla!("el monitor {} no declara el modo {:?}", edid.nombre(), modo));
         }
         self.poner_modo(regs, atom, conector, modo, superficie, Some(edid))
@@ -416,7 +426,9 @@ impl MotorPantalla {
     /// mostrando no se resiente.
     fn preparar_relojes(&self, p: Puerto, c: &Cabeza, t: &Tiempos) -> R<Relojes> {
         let modos = || self.cabezas.iter().filter(|k| k.conector != c.conector).chain([c]);
-        let pixel = modos().map(|k| k.camino.modo.reloj_khz).max().unwrap_or(0);
+        // Lo que se ve ahora cuenta aunque vaya a cambiar: sigue leyéndose hasta
+        // que se apaga, y un reloj menor que el suyo lo deja en negro.
+        let pixel = self.cabezas.iter().chain([c]).map(|k| k.camino.modo.reloj_khz).max().unwrap_or(0);
         // Dos planos por salida: así agregar uno no cambia los plazos.
         let mut dormido = 0;
         for k in modos() {
@@ -464,16 +476,7 @@ impl MotorPantalla {
             f.poner_codificador(p);
         }
         salida::esperar_cuadros(p, c.camino.otg, 2, PLAZO_CUADRO_US)?;
-        for i in c.tuberias() {
-            let control = inst(HUBP_CONTROL, PASO_HUBP, i);
-            p.c(control, HUBP_AGOTADO_LIMPIAR, HUBP_AGOTADO_LIMPIAR);
-            p.c(control, HUBP_AGOTADO_LIMPIAR, 0);
-        }
-        salida::verificar(p, &c.camino)?;
-        match c.tuberias().into_iter().find(|&i| tuberia::agotada(p, i)) {
-            Some(i) => Err(falla!("la tubería {} no alcanza a leer la memoria: control {:#x}", i, p.l(inst(HUBP_CONTROL, PASO_HUBP, i)))),
-            None => Ok(()),
-        }
+        self.sana(p, c)
     }
 
     /// Apaga una salida entera: tapar, soltar planos, cortar. Sigue aunque un
@@ -787,7 +790,58 @@ impl MotorPantalla {
         anotar(self.comun.poner(p));
         anotar(self.contar(p, self.cabezas.len()));
         self.pedido.set((0, 0));
+        // Que de verdad se vea: si algo quedó sin datos se enciende de nuevo.
+        for i in 0..self.cabezas.len() {
+            if let Err(f) = self.sana(p, &self.cabezas[i]) {
+                let r = self.reencender(p, atom, i);
+                anotar(r.map_err(|v| falla!("la salida quedó mal ({}) y tampoco volvió al encenderla de nuevo: {}", f, v)));
+            }
+        }
         fallo
+    }
+
+    /// Una salida muestra: sus tiempos avanzan, el transmisor está encendido y
+    /// ni ella ni sus tuberías se quedan sin datos.
+    fn sana(&self, p: Puerto, c: &Cabeza) -> R<()> {
+        for i in c.tuberias() {
+            tuberia::olvidar_agotada(p, i);
+        }
+        salida::verificar(p, &c.camino)?;
+        match c.tuberias().into_iter().find(|&i| tuberia::agotada(p, i)) {
+            Some(i) => Err(falla!("la tubería {} no alcanza a leer la memoria: control {:#x}", i, p.l(inst(HUBP_CONTROL, PASO_HUBP, i)))),
+            None => Ok(()),
+        }
+    }
+
+    /// Apaga y vuelve a encender una salida con lo que mostraba.
+    fn reencender(&mut self, p: Puerto, atom: &mut Atom, i: usize) -> R<()> {
+        let mut c = self.cabezas[i].clone();
+        let _ = self.apagar_cabeza(p, atom, &c);
+        let r = self.encender_cabeza(p, atom, &mut c);
+        self.cabezas[i] = c;
+        r
+    }
+
+    /// Si la primera salida no muestra, o lo que sale es todo negro, la
+    /// enciende de nuevo. Solo tiene sentido cuando se sabe que hay algo que
+    /// mostrar. Dice qué hizo, o `None` si ya se veía.
+    pub fn asegurar_imagen(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<Option<String>> {
+        let p = Puerto::nuevo(regs);
+        let Some(c) = self.cabezas.first() else {
+            return Err(falla!("no hay ninguna salida encendida"));
+        };
+        let (otg, modo) = (c.camino.otg, c.camino.modo);
+        let mirar = |m: &Self| -> R<()> {
+            m.sana(p, &m.cabezas[0])?;
+            match salida::suma_imagen(p, otg, &modo)? {
+                [0, 0, 0] => Err(falla!("la imagen que sale es toda negra")),
+                _ => Ok(()),
+            }
+        };
+        let Err(motivo) = mirar(self) else { return Ok(None) };
+        self.reencender(p, atom, 0)?;
+        mirar(self).map_err(|f| falla!("{}; se encendió de nuevo y sigue: {}", motivo, f))?;
+        Ok(Some(alloc::format!("{}; se encendió de nuevo y ya se ve", motivo)))
     }
 }
 

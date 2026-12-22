@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/pantalla
 depende_de: [video-atom, video-edid, video-gpu]
 decisiones: [D-011, D-017, D-029, D-035]
-errores: []
+errores: [E-192, E-193]
 zonas_protegidas:
   - ruta: usuario/video/src/pantalla/mod.rs#encender_cabeza
     huella: ""
@@ -55,8 +55,13 @@ sabe volver. Lo aprendido del aparato está en
   interrupción. Ninguna espera de registro es sin plazo, y su error dice registro
   y valor ([D-035](../decisiones/D-035.md)).
 - **Volver** (`restaurar`): repone modo, tuberías, marcas y relojes de la foto; si
-  la señal no cambió, sin parpadeo. El mínimo de reloj de datos pedido al
+  la señal no cambió, sin parpadeo. Al final comprueba que la salida no se quede sin
+  datos y, si se queda, la enciende de nuevo. El mínimo de reloj de datos pedido al
   procesador de energía no se puede leer y por eso queda como estaba pedido.
+- **Que se vea** (`asegurar_imagen`): si la salida falla o lo que sale es todo negro,
+  la enciende de nuevo y dice qué hizo. Se llama cuando se sabe que hay algo que mostrar.
+- **Relojes:** DISPCLK y DPPCLK se leen de los contadores de la gráfica. Nunca se pide
+  menos de lo que necesita lo que se está viendo ([E-192](../errores/E-192.md)).
 - El transmisor se enciende con las órdenes del BIOS de video
   ([video-atom](video-atom.md)); no usa DMUB. Los relojes se piden por el buzón de
   pantalla de [video-gpu](video-gpu.md), que sirve aunque el motor gráfico no arranque.
@@ -86,6 +91,8 @@ debe dar 1 exacto) y los márgenes hacia arriba.
 - Los relojes y las marcas solo suben mientras el motor está en uso; bajan al
   restaurar.
 - `salida` caduca al cambiar de modo: se usa la que devuelve `fijar_modo`.
+- El firmware deja en `MPCC_ABAJO` valores que no usa: solo se sigue si el mezclador
+  está mezclando ([E-193](../errores/E-193.md)).
 - Un registro compartido entre salidas se cambia por campo, nunca entero.
 - Los registros de video de DP se numeran por codificador y los del enlace por
   transmisor; pueden no coincidir.

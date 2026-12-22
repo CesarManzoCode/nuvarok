@@ -130,10 +130,22 @@ fn principal(mut inicio: Inicio) -> i64 {
     // El video cambia lo que se ve: si la pantalla o la máquina se detienen,
     // queda guardado lo probado hasta aquí.
     guardar_parcial(&informe, &inicio, usb.as_ref(), "el video");
-    let _video = pruebas::video::ejecutar(&mut informe, &ctx, &inicio, administrador.as_ref(), &mut manejadores);
-    // El sonido va después del video, que prepara el audio de la salida HDMI, y
-    // después de la prueba de aparatos (que entrega y devuelve su controlador).
+    // Y desde aquí cada prueba deja dicho en la USB que empieza.
+    match guardar::Avance::nuevo(&inicio, usb.as_ref()) {
+        Ok(avance) => informe.seguir_avance(avance),
+        Err(texto) => println!("{}el avance no se guardará en la USB: {}{}", color::ROJO_VIVO, texto, color::REINICIAR),
+    }
+    let video = pruebas::video::ejecutar(&mut informe, &ctx, &inicio, administrador.as_ref(), &mut manejadores);
+    // El sonido va después del video y con su señal HDMI puesta (la que deja el
+    // firmware es DVI, que no lleva sonido), y después de la prueba de aparatos
+    // (que entrega y devuelve su controlador). Al terminar vuelve la consola.
+    let con_sonido = video.as_ref().and_then(|v| v.poner_con_sonido(&mut informe));
     pruebas::sonido::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
+    if let (Some(v), Some(superficie)) = (&video, con_sonido) {
+        v.soltar(&mut informe, &ctx);
+        drop(superficie);
+    }
+    informe.terminar_avance();
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.

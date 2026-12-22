@@ -4,7 +4,7 @@ Archivo de estado del trabajo del kernel completo ([D-049](docs/decisiones/D-049
 La lista completa sale de [I-006](docs/investigacion/externa/I-006.md); la
 arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nucleo.md).
 
-Última actualización: 2026-12-21.
+Última actualización: 2026-12-22.
 
 ## Dónde va
 
@@ -92,7 +92,13 @@ retomar con ello el video y el sonido ([D-052](docs/decisiones/D-052.md)). Las p
 que necesitan un disco de verdad escriben solo en la partición `NUVAROK-PRUEBAS` de la
 memoria USB desde la que corre Nuvarok. El respaldo
 de memoria del núcleo tuvo una revisión aparte antes de entregarse, que corrigió ocho
-errores. Todo está escrito y nada de esto ha corrido en la máquina real.
+errores.
+
+Prueba en la máquina real del 2026-12-22: 563 pruebas, 553 bien, 6 con fallo y 4 no
+soportadas. La pantalla quedó en negro desde la sección de video, pero la corrida
+terminó y el informe quedó en la USB. Cinco de los fallos son del video (E-192, E-193,
+E-194) y el otro era de la prueba de capas (E-196). La imagen siguiente los corrige y
+no ha corrido en la máquina real.
 
 ## Hecho
 

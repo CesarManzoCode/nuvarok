@@ -63,7 +63,7 @@ const REVISION: Duracion = Duracion::desde_ms(100);
 /// Revisión de los controladores que se sondean.
 const REVISION_SONDEO: Duracion = Duracion::desde_ms(5);
 /// Bytes de registro por respuesta.
-const BYTES_REGISTRO: usize = 32 * 1024;
+const BYTES_REGISTRO: usize = crate::MAX_TEXTO;
 
 struct Conexion {
     clave: u64,

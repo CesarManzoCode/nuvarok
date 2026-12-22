@@ -14,6 +14,8 @@ use nv::llamada::ErrorBufer;
 use nv::tiempo::Instante;
 use nv::{print, println};
 
+use crate::guardar::Avance;
+
 /// Por qué falló una prueba: un texto propio, un error del núcleo, o los dos.
 #[derive(Debug)]
 pub struct Falla {
@@ -110,6 +112,9 @@ pub struct Informe {
     /// sección, cada prueba con su resultado y su detalle. Es lo que se guarda
     /// en la USB (`guardar.rs`).
     texto: String,
+    /// Mientras está, cada prueba deja dicho en la USB que empieza; con él, desde
+    /// dónde del texto se guarda.
+    avance: Option<(Avance, usize)>,
 }
 
 impl Informe {
@@ -121,6 +126,29 @@ impl Informe {
             fallos: Vec::new(),
             no_soportadas: Vec::new(),
             texto: String::new(),
+            avance: None,
+        }
+    }
+
+    /// Desde aquí cada prueba guarda en la USB, antes de empezar, su nombre y
+    /// lo hecho hasta ella.
+    pub fn seguir_avance(&mut self, avance: Avance) {
+        self.avance = Some((avance, self.texto.len()));
+    }
+
+    /// Deja de guardar el avance, diciendo en la USB que se llegó hasta aquí.
+    pub fn terminar_avance(&mut self) {
+        self.guardar_avance("terminó: el informe completo va en INFORME.TXT");
+        self.avance = None;
+    }
+
+    fn guardar_avance(&mut self, estado: &str) {
+        let Some((avance, desde)) = &self.avance else { return };
+        if let Err(motivo) = avance.guardar(self.texto.get(*desde..).unwrap_or(""), estado) {
+            // No se insiste: cada intento espera los plazos de la USB.
+            self.avance = None;
+            println!("{}el avance ya no se guarda en la USB: {}{}", color::ROJO_VIVO, motivo, color::REINICIAR);
+            self.linea(&format!("el avance ya no se guarda en la USB: {}", motivo));
         }
     }
 
@@ -147,6 +175,7 @@ impl Informe {
     /// Como `probar`, y la prueba puede dejar líneas de detalle que se
     /// escriben debajo de su resultado.
     pub fn probar_con(&mut self, nombre: &str, prueba: impl FnOnce(&mut Vec<String>) -> R) {
+        self.guardar_avance(&format!("empezó y no se sabe que terminara: {}", nombre));
         // El nombre sale antes de correr la prueba: si el núcleo la deja
         // colgada, en pantalla queda dicho cuál fue.
         print!("{}{}{} · ", color::BLANCO_VIVO, nombre, color::REINICIAR);

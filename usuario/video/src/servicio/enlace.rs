@@ -56,6 +56,15 @@ impl Pantalla {
         self.0.estado_actual()
     }
 
+    pub fn modo_actual(&self) -> Option<Modo> {
+        self.0.modo_actual()
+    }
+
+    /// Enciende de nuevo la salida si no se ve nada en ella; dice qué hizo.
+    pub fn asegurar_imagen(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<Option<String>> {
+        self.0.asegurar_imagen(regs, atom)
+    }
+
     /// La salida encendida ahora (la del firmware o la del último modo fijado).
     pub fn salida_actual(&self) -> Option<SalidaActiva> {
         self.0.salidas().first().copied()

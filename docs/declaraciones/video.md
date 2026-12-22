@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/base/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs
 depende_de: [comun, biblioteca, administrador, aparatos, consola, llamadas, video-atom, video-edid, video-pantalla, video-gpu, video-aceleracion, video-dibujo, sonido]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-052]
-errores: []
+errores: [E-193]
 zonas_protegidas:
   - ruta: usuario/video/src/base/memoria.rs#Vram
     huella: ""
@@ -63,7 +63,9 @@ manejador; en la máquina de César la gráfica está sola en el suyo.
 Aparato, tabla, BIOS, memoria de video, pantalla (sin apagar nada), DMA, GART,
 MSI, motor gráfico (con sus etapas), aceleración (por el procesador si no hay
 motor) y dibujo. Cada etapa deja «bien» o «FALLO» con su causa en el informe.
-Si la salida del firmware tiene un monitor con audio, se enciende su audio (lo
+Si la salida del firmware tiene un monitor con audio y su señal lo lleva (HDMI o
+DisplayPort; en la máquina de César el firmware la deja como DVI, que no), se
+enciende su audio (lo
 usa [sonido](sonido.md)).
 
 ### La pantalla y el núcleo
@@ -72,6 +74,8 @@ usa [sonido](sonido.md)).
 - Cada modo y cada superficie mostrada se le dice al núcleo con
   `PantallaCambiar`: si el núcleo cae con el video en marcha, su pantalla de
   fallo sale en la imagen que se ve (D-035).
+- Después de soltar, con la consola ya dibujada, se comprueba que haya imagen; si
+  todo sale negro, la salida se enciende de nuevo.
 - Al soltar (`SOLTAR` o al cerrarse la conexión): audio apagado, cursor y
   plano fuera, `MotorPantalla::restaurar`, `PantallaCambiar(0)` y la manija.
 - El audio de la salida se apaga antes de cambiar de modo o de salida y se
