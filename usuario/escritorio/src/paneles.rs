@@ -51,6 +51,8 @@ pub struct DatosBarra<'a> {
     /// Porcentajes; `None` si no se saben.
     pub uso: Option<(u32, u32)>,
     pub hora: Option<(u8, u8)>,
+    /// La sesión tiene el super sudo levantado y hay que decirlo.
+    pub levantado: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -106,6 +108,9 @@ pub fn armar_barra(estilo: &Estilo, rect: Rect, datos: &DatosBarra<'_>) -> Barra
     let corte = estilo.partes.iter().position(|p| *p == Parte::Titulo);
     let mut izquierda = alloc::vec![rotulo(String::from("Programas"), Some(Clic::Lanzador), Clase::Texto, Icono::Programas)];
     let mut derecha = Vec::new();
+    if datos.levantado {
+        derecha.push(rotulo(String::from("super"), None, Clase::Activo, Icono::Ninguno));
+    }
     for (i, p) in estilo.partes.iter().enumerate() {
         let va_izquierda = corte.map_or(*p == Parte::Espacios, |c| i < c);
         parte(*p, if va_izquierda { &mut izquierda } else { &mut derecha });

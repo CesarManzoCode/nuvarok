@@ -137,7 +137,7 @@ claves! {
         "Tras escribir el super sudo, lo protegido queda abierto este tiempo y después se cierra solo. Con 0 dura hasta cerrar la sesión.",
         ["minutos = 5", "minutos = 0"];
     "ancla.aviso" SiNo, "si", YA, "Avisar mientras haya protecciones levantadas.",
-        "Con `si`, se muestra un aviso mientras la sesión tenga el super sudo levantado, para no olvidarlo abierto.",
+        "Con `si`, la barra del escritorio y el indicador del intérprete dicen `super` mientras la sesión tenga el super sudo levantado, para no olvidarlo abierto.",
         ["aviso = no"];
 
     "teclado.distribucion" Opcion(&["latinoamericano", "espanol", "ingles"]), "latinoamericano", YA, "Distribución del teclado.",
@@ -285,7 +285,7 @@ claves! {
         "Sin efecto con `barra = no`.",
         ["barra_alto = 24"];
     "escritorio.barra_partes" Lista(&["espacios", "titulo", "estado", "reloj"]), "espacios,titulo,estado,reloj", ESCRITORIO, "Qué muestra la barra.",
-        "`espacios`: los espacios de trabajo; `titulo`: el de la ventana activa; `estado`: red, sonido y memoria; `reloj`: la hora.",
+        "`espacios`: los espacios de trabajo; `titulo`: el de la ventana activa; `estado`: memoria y procesador en uso; `reloj`: la hora.",
         ["barra_partes = espacios,reloj"];
     "escritorio.espacios" Entero(1, 9), "9", ESCRITORIO, "Cuántos espacios de trabajo hay.",
         "Cada espacio es una pantalla aparte con sus propias ventanas.",

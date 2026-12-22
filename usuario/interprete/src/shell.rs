@@ -382,7 +382,11 @@ impl Shell {
             _ => self.dir.clone(),
         };
         let persona = format!("{}@{}", self.persona, self.maquina);
-        let (marca, super_) = if levantadas != 0 { ("#", " super") } else { ("$", "") };
+        let (marca, super_) = match levantadas {
+            0 => ("$", ""),
+            _ if self.configuracion.si("ancla.aviso").unwrap_or(true) => ("#", " super"),
+            _ => ("#", ""),
+        };
         let ancho = persona.chars().count() + 1 + dir.chars().count() + super_.len() + 2;
         (format!("\x1b[36m{}\x1b[0m:\x1b[34m{}\x1b[0m\x1b[31m{}\x1b[0m{} ", persona, dir, super_, marca), ancho)
     }

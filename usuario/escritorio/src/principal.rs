@@ -110,7 +110,7 @@ struct Escritorio {
     items: Vec<Item>,
     barra: Barra,
     /// Con qué se armó la barra, para no rehacerla en cada cuadro.
-    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect)>,
+    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool)>,
     menu: Option<(CualMenu, Menu)>,
     avisos: Avisos,
     puntero: (i32, i32),
@@ -128,6 +128,8 @@ struct Escritorio {
     portapapeles: String,
     uso: Option<(u32, u32)>,
     proximo_estado: u64,
+    levantado: bool,
+    proximo_ancla: u64,
     animando: bool,
     fallos_al_mostrar: u32,
     /// Si hay que terminar, por qué (`None`: se pidió salir).
@@ -924,17 +926,33 @@ impl Escritorio {
         if self
             .barra_de
             .as_ref()
-            .is_some_and(|b| b.0 == actual && b.1 == ocupados && b.2 == titulo && b.3 == uso && b.4 == hora && b.5 == rect)
+            .is_some_and(|b| b.0 == actual && b.1 == ocupados && b.2 == titulo && b.3 == uso && b.4 == hora && b.5 == rect && b.6 == self.levantado)
         {
             return;
         }
-        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora });
-        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect));
+        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado });
+        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado));
         if nueva != self.barra {
             self.danos.agregar(self.barra.rect);
             self.danos.agregar(nueva.rect);
             self.barra = nueva;
         }
+    }
+
+    /// Para `ancla.aviso`: si la sesión tiene el super sudo levantado.
+    fn mirar_ancla(&mut self, momento: u64) {
+        if momento < self.proximo_ancla || self.barra.rect.vacio() {
+            return;
+        }
+        self.proximo_ancla = momento + CADA_ESTADO_NS;
+        let hecho = self.sesion.configuracion.si("ancla.aviso").and_then(|avisar| {
+            Ok(avisar && self.sesion.ancla.estado()?.levantadas != 0)
+        });
+        self.levantado = hecho.unwrap_or_else(|f| {
+            nv::eprintln!("escritorio: no se sabrá si el super sudo está levantado: {}", f);
+            self.proximo_ancla = u64::MAX;
+            false
+        });
     }
 
     fn pedir_estado(&mut self, momento: u64) {
@@ -1276,6 +1294,7 @@ impl Atender for Escritorio {
         }
         self.contar_cambios();
         self.pedir_estado(momento);
+        self.mirar_ancla(momento);
         self.rehacer_barra();
         self.mover_puntero();
         if self.fin.is_none() {
@@ -1343,6 +1362,8 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         portapapeles: String::new(),
         uso: None,
         proximo_estado: 0,
+        levantado: false,
+        proximo_ancla: 0,
         animando: false,
         fallos_al_mostrar: 0,
         fin: None,

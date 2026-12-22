@@ -43,6 +43,8 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   azules, ventanas una debajo de otra).
 - Cada cambio de la configuración se aplica al momento; si `configuracion` no
   está, valores de fábrica y un aviso.
+- La barra dice `super` mientras la sesión tenga el super sudo levantado, si
+  `ancla.aviso` está puesta (lo mira cada 2 s).
 - `Suceso::Rueda` lleva renglones ya multiplicados por `raton.rueda`: quien lo
   recibe no le pone factor propio (E-235).
 - Las ventanas se van al cerrarse la conexión por la que se crearon (aunque el
