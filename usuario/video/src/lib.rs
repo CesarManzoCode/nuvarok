@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+pub mod aceleracion;
 pub mod interfaz;
 
 use biblioteca::{Canal, Error};
