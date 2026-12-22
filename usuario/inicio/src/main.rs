@@ -1,9 +1,9 @@
 //! Primer programa de usuario de Nuvarok: ejercita en la máquina real cada
 //! mecanismo del núcleo y escribe en pantalla una línea por prueba (qué
 //! mecanismo, qué hizo, lo medido y «bien» o el error exacto). Ninguna falla
-//! detiene las pruebas. Al final muestra el resumen con cada falla y se queda
-//! reescribiendo cada segundo un renglón con el tiempo encendido y la memoria
-//! libre.
+//! detiene las pruebas. Al final muestra el resumen con cada falla y entra a
+//! Nuvarok (`entrar`); si `sistema` no se sostiene, se queda reescribiendo cada
+//! segundo un renglón con el tiempo encendido y la memoria libre.
 
 #![no_std]
 #![no_main]
@@ -19,6 +19,7 @@ use nv::{Inicio, print, println};
 mod apoyo;
 mod ctx;
 mod ensamblador;
+mod entrar;
 mod guardar;
 mod hijos;
 mod informe;
@@ -140,12 +141,23 @@ fn principal(mut inicio: Inicio) -> i64 {
     // firmware es DVI, que no lleva sonido), y después de la prueba de aparatos
     // (que entrega y devuelve su controlador). Al terminar vuelve la consola.
     let con_sonido = video.as_ref().and_then(|v| v.poner_con_sonido(&mut informe));
-    pruebas::sonido::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
+    let sonido = pruebas::sonido::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
     if let (Some(v), Some(superficie)) = (&video, con_sonido) {
         v.soltar(&mut informe, &ctx);
         drop(superficie);
     }
     informe.terminar_avance();
+
+    // Lo que quedó corriendo es lo que recibirá `sistema`.
+    let vivos = entrar::Vivos {
+        usb: usb.as_ref(),
+        video: video.as_ref(),
+        red: red.as_ref(),
+        energia: politica.as_ref(),
+        disco: disco.as_ref(),
+        sonido: sonido.as_ref(),
+    };
+    pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 
     // La pantalla de fallo de un programa ocupa muchas líneas: va antes del
     // resumen para que el resumen quede a la vista al final.
@@ -164,6 +176,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     // Solo con la opción de arranque `probar_fallo`: el núcleo se detiene a
     // propósito y el arranque siguiente muestra su volcado.
     pruebas::seguridad::fallo_a_proposito(&ctx);
+    entrar::entrar(&ctx, &inicio, &vivos);
     vigilar(&ctx)
 }
 

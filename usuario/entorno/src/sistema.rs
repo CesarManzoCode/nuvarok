@@ -31,6 +31,10 @@ pub mod recibe {
     pub const DISCO: &str = "disco";
     /// Canal con un solo mensaje: `u32` id del aparato USB de arranque.
     pub const ARRANQUE: &str = "arranque";
+    /// Solo en la prueba de `inicio`: `sistema` levanta los servicios en
+    /// memoria, contesta por aquí un mensaje (`textos`: una línea por cosa
+    /// comprobada) y termina, sin consola ni disco.
+    pub const PRUEBA: &str = "prueba";
     // Además: papel::GRUPO_RAIZ, papel::RECURSO_RAIZ y cada archivo del
     // paquete de arranque con papel::PROGRAMA.
 }

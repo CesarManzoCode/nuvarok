@@ -1,0 +1,1067 @@
+//! El hilo principal: la consola de texto, las sesiones, los programas y los
+//! pedidos de `sistema`. Todo pasa por un solo puerto.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use entorno::Tecla;
+use entorno::llamar::Fallo;
+use entorno::servidor::{Atender, Servidor};
+use entorno::sistema::{self, energia};
+use entorno::terminal::{Entrada, tecla};
+use nv::canal::ManijaRecibida;
+use nv::interfaz::{PLAZO_INFINITO, Paquete, senales};
+use nv::tiempo::{Duracion, Instante, plazo_en};
+use nv::{Canal, Error, Manija, Proceso, print, println};
+use politica_energia::protocolo::{accion, aviso};
+use teclado::Teclado;
+use usb::EventoUsb;
+
+use crate::aplicar::{self, Aplicador};
+use crate::base::{self, Base};
+use crate::levantar::{self, DUENO, Disco, Maquina};
+use crate::pantalla::{self, Hecho, LIMPIAR, Renglon, Terminal};
+use crate::sesion::{self, Pedido, Sesion};
+
+const CLAVE_TECLADO: u64 = 1;
+const CLAVE_APLICADOR: u64 = 2;
+const CLAVE_ENERGIA: u64 = 3;
+const PRIMERA_CLAVE: u64 = 16;
+
+pub const INSTALADOR: &str = "instalador.elf";
+pub const INTERPRETE: &str = "interprete.elf";
+pub const ESCRITORIO: &str = "escritorio.elf";
+/// Los programas del paquete que no se lanzan en una sesión.
+const SERVICIOS: [&str; 20] = [
+    "administrador.elf",
+    "anfitrion.elf",
+    "ancla.elf",
+    "archivos.elf",
+    "capas.elf",
+    "configuracion.elf",
+    "depuracion-red.elf",
+    "disco.elf",
+    "hibernar.elf",
+    "hora.elf",
+    "inicio.elf",
+    "politica-energia.elf",
+    "red.elf",
+    "respaldo.elf",
+    "sistema.elf",
+    "sonido.elf",
+    "usb.elf",
+    "usuarios.elf",
+    "video.elf",
+    "cargador.elf",
+];
+/// Cuántas veces se vuelve a levantar solo si cae un servicio.
+const REINTENTOS: u32 = 3;
+/// Lo que se espera a que el instalador termine de decir lo suyo.
+const ESPERA_INSTALADOR: Duracion = Duracion::desde_s(10);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rol {
+    Instalador,
+    Interprete,
+    Escritorio,
+    Otro,
+}
+
+struct Programa {
+    /// También es la clave con la que se observa su proceso.
+    clave: u64,
+    nombre: String,
+    sesion: u32,
+    proceso: Proceso,
+    ancla: Option<entorno::ancla::Ancla>,
+    rol: Rol,
+}
+
+/// Qué se le está preguntando a quien está en la consola.
+enum Modo {
+    /// Nada: manda el programa en primer plano.
+    Terminal,
+    Nombre(Renglon),
+    Clave(String, Renglon),
+    /// Sin instalación y sin intérprete: Enter lo vuelve a abrir.
+    Reabrir(Renglon),
+    /// La partición de sistema no se pudo usar.
+    Disco(Renglon),
+}
+
+enum Pendiente {
+    Salir(u32),
+    Energia(u32),
+}
+
+pub struct Estado {
+    base: Base,
+    archivos: archivos::Cliente,
+    maquina: Option<Maquina>,
+    /// Claves con las que se observan los servicios de la sesión.
+    servicios: Vec<(u64, &'static str)>,
+    reintentos: u32,
+    sesiones: Vec<Sesion>,
+    siguiente_sesion: u32,
+    programas: Vec<Programa>,
+    /// Conexiones con `sistema`: conexión, sesión y programa.
+    conexiones: Vec<(u64, u32, u64)>,
+    siguiente_clave: u64,
+    teclado: Teclado,
+    teclas: Option<usb::Suscripcion>,
+    avisos_energia: Option<politica_energia::Suscripcion>,
+    aplicador: Option<Canal>,
+    ultima_actividad: Instante,
+    nombre: String,
+    terminal: Option<Terminal>,
+    frente: Option<u64>,
+    escritorio: Option<u64>,
+    modo: Modo,
+    confirmar_reinicio: bool,
+    pendientes: Vec<Pendiente>,
+    /// La sesión de la persona recién instalada, hasta que el instalador
+    /// termine.
+    tras_instalar: Option<(Sesion, Instante)>,
+    /// Sesiones que ya abrieron su intérprete.
+    con_interprete: Vec<u32>,
+    cpu_antes: (u64, u64),
+}
+
+fn fallo(texto: impl Into<String>) -> Fallo {
+    Fallo::nuevo(Error::ArgumentoInvalido, texto)
+}
+
+fn decir(avisos: &[String]) {
+    for a in avisos {
+        println!("sistema: {}", a);
+    }
+}
+
+impl Estado {
+    pub fn nuevo(base: Base, archivos: archivos::Cliente) -> Estado {
+        Estado {
+            base,
+            archivos,
+            maquina: None,
+            servicios: Vec::new(),
+            reintentos: 0,
+            sesiones: Vec::new(),
+            siguiente_sesion: 1,
+            programas: Vec::new(),
+            conexiones: Vec::new(),
+            siguiente_clave: PRIMERA_CLAVE,
+            teclado: Teclado::nueva("latinoamericano"),
+            teclas: None,
+            avisos_energia: None,
+            aplicador: None,
+            ultima_actividad: Instante::desde_ns(0),
+            nombre: String::from("nuvarok"),
+            terminal: None,
+            frente: None,
+            escritorio: None,
+            modo: Modo::Terminal,
+            confirmar_reinicio: false,
+            pendientes: Vec::new(),
+            tras_instalar: None,
+            con_interprete: Vec::new(),
+            cpu_antes: (0, 0),
+        }
+    }
+
+    fn clave(&mut self) -> u64 {
+        self.siguiente_clave += 1;
+        self.siguiente_clave
+    }
+
+    fn arrancar(&mut self, s: &mut Servidor) {
+        print!("{}", LIMPIAR);
+        match self.base.usb.as_ref().map(|u| u.suscribir(usb::mascara::ENTRADA)) {
+            Some(Ok(t)) => match s.observar(t.canal(), CLAVE_TECLADO, senales::LEGIBLE | senales::PAR_CERRADO) {
+                Ok(()) => self.teclas = Some(t),
+                Err(e) => println!("sistema: no se pudo observar el teclado: {} ({:?})", e.nombre(), e),
+            },
+            Some(Err(e)) => println!("sistema: no hay teclado, usb no dio los avisos: {} ({:?})", e.nombre(), e),
+            None => println!("sistema: no hay teclado: inicio no dio la conexión con usb"),
+        }
+        match self.base.energia.as_ref().map(|e| e.suscribir()) {
+            Some(Ok(a)) => {
+                if s.observar(a.canal(), CLAVE_ENERGIA, senales::LEGIBLE | senales::PAR_CERRADO).is_ok() {
+                    self.avisos_energia = Some(a);
+                }
+            }
+            Some(Err(e)) => println!("sistema: sin avisos de energía: {} ({:?})", e.nombre(), e),
+            None => {}
+        }
+        self.levantar(s);
+        self.entrada(s);
+    }
+
+    // ---- Los servicios ------------------------------------------------------
+
+    fn soltar(&mut self, s: &mut Servidor) {
+        for (clave, _) in self.servicios.drain(..) {
+            let _ = s.puerto.cancelar_espera(clave);
+        }
+        if let Some(m) = self.maquina.take() {
+            decir(&levantar::soltar(m, &self.archivos));
+        }
+    }
+
+    fn levantar(&mut self, s: &mut Servidor) {
+        self.soltar(s);
+        let mut m = levantar::levantar(&self.base, &self.archivos, true);
+        decir(&core::mem::take(&mut m.avisos));
+        for i in 0..m.procesos.len() {
+            let clave = self.clave();
+            let (nombre, proceso) = &m.procesos[i];
+            match s.observar(proceso, clave, senales::TERMINADO) {
+                Ok(()) => self.servicios.push((clave, *nombre)),
+                Err(e) => println!("sistema: no se pudo vigilar {}: {} ({:?})", nombre, e.nombre(), e),
+            }
+        }
+        self.maquina = Some(m);
+        if let Err(t) = self.lanzar_aplicador(s) {
+            println!("sistema: la configuración de la máquina no se aplica: {}", t);
+        }
+    }
+
+    fn lanzar_aplicador(&mut self, s: &mut Servidor) -> Result<(), String> {
+        if self.aplicador.take().is_some() {
+            let _ = s.puerto.cancelar_espera(CLAVE_APLICADOR);
+        }
+        let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
+        let c = m.configuracion.as_ref().ok_or_else(|| String::from("el servicio de configuración no corre"))?;
+        let c = c.conectar().map_err(|f| format!("otra conexión con configuracion: {}", f))?;
+        let usuarios = match m.usuarios.as_ref().map(|u| levantar::sesion_dueno(u, &self.archivos)) {
+            Some(Ok((u, _))) => Some(u),
+            Some(Err(t)) => {
+                println!("sistema: {}", t);
+                None
+            }
+            None => None,
+        };
+        let (nuestro, suyo) = base::par()?;
+        s.observar(&nuestro, CLAVE_APLICADOR, senales::LEGIBLE | senales::PAR_CERRADO)
+            .map_err(|e| format!("observar: {}", e.nombre()))?;
+        let aplicador = Aplicador::nuevo(&self.base, c, usuarios, suyo);
+        nv::hilo::lanzar("aplicador", move || aplicador.correr()).map_err(|e| format!("crear el hilo: {}", e.nombre()))?;
+        self.aplicador = Some(nuestro);
+        Ok(())
+    }
+
+    fn avisos_del_aplicador(&mut self, s: &mut Servidor) {
+        loop {
+            let Some(c) = &self.aplicador else { return };
+            let m = match c.leer() {
+                Ok(m) => m,
+                Err(Error::DebeEsperar) => return,
+                Err(_) => {
+                    let _ = s.puerto.cancelar_espera(CLAVE_APLICADOR);
+                    self.aplicador = None;
+                    return;
+                }
+            };
+            let mut l = entorno::codec::Lector(&m.datos);
+            let (Ok(que), Ok(valor)) = (l.texto(), l.texto()) else { continue };
+            match que.as_str() {
+                aplicar::NOMBRE => self.nombre = valor,
+                aplicar::DISTRIBUCION => self.teclado = Teclado::nueva(&valor),
+                _ => {
+                    println!("\nsistema: {}", valor);
+                    self.repintar();
+                }
+            }
+        }
+    }
+
+    fn servicio_caido(&mut self, s: &mut Servidor, clave: u64) {
+        let Some(i) = self.servicios.iter().position(|x| x.0 == clave) else { return };
+        let (_, nombre) = self.servicios.remove(i);
+        let _ = s.puerto.cancelar_espera(clave);
+        let codigo = self
+            .maquina
+            .as_ref()
+            .and_then(|m| m.procesos.iter().find(|p| p.0 == nombre))
+            .map(|p| p.1.codigo_salida());
+        match codigo {
+            Some(Ok(c)) => println!("\nsistema: {} terminó con el código {}", nombre, c),
+            _ => println!("\nsistema: {} terminó", nombre),
+        }
+        if self.reintentos >= REINTENTOS {
+            println!("sistema: ya se volvió a levantar {} veces; se queda así. Reinicie para recuperarlo.", REINTENTOS);
+            self.repintar();
+            return;
+        }
+        self.reintentos += 1;
+        println!("sistema: se cierra la sesión y se vuelven a levantar los servicios");
+        self.cerrar_todo(s);
+        self.levantar(s);
+        self.entrada(s);
+    }
+
+    // ---- Entrar -------------------------------------------------------------
+
+    fn instalada(&self) -> bool {
+        self.maquina.as_ref().is_some_and(|m| m.instalada)
+    }
+
+    /// El comienzo: según haya instalación, disco dañado o nada.
+    fn entrada(&mut self, s: &mut Servidor) {
+        if let Some(Maquina { disco: Disco::Fallo(texto), .. }) = &self.maquina {
+            println!("\nLa instalación no se puede usar:\n  {}", texto);
+            println!("\n  1) seguir con todo en memoria\n  2) reinstalar\n  3) reiniciar la máquina");
+            self.modo = Modo::Disco(Renglon::pedir(String::from("Elija 1, 2 o 3: "), false));
+            return;
+        }
+        if !self.instalada() {
+            self.abrir_dueno(s, true);
+            return;
+        }
+        let sola = self.configuracion("sistema.entrada_automatica").unwrap_or_default();
+        if !sola.is_empty() {
+            match self.entrar_sola(s, &sola) {
+                Ok(()) => return,
+                Err(t) => println!("sistema: no se pudo entrar sin preguntar como «{}»: {}", sola, t),
+            }
+        }
+        self.pedir_nombre();
+    }
+
+    fn pedir_nombre(&mut self) {
+        self.modo = Modo::Nombre(Renglon::pedir(format!("\n{} · nombre: ", self.nombre), false));
+    }
+
+    /// Lo que toca cuando se cierra una sesión.
+    fn volver(&mut self) {
+        if self.frente.is_some() || self.escritorio.is_some() || self.tras_instalar.is_some() {
+            return;
+        }
+        if self.instalada() {
+            self.pedir_nombre();
+        } else {
+            self.modo = Modo::Reabrir(Renglon::pedir(String::from("\nPulse Enter para abrir el intérprete. "), true));
+        }
+    }
+
+    fn configuracion(&self, clave: &str) -> Option<String> {
+        let c = self.maquina.as_ref()?.configuracion.as_ref()?;
+        match c.leer(clave) {
+            Ok(v) => Some(v),
+            Err(f) => {
+                println!("sistema: leer {}: {}", clave, f);
+                None
+            }
+        }
+    }
+
+    fn numero_de_sesion(&mut self) -> u32 {
+        self.siguiente_sesion += 1;
+        self.siguiente_sesion
+    }
+
+    fn armar_sesion(&mut self, usuarios: usuarios::Cliente, entrada: usuarios::cliente::Entrada) -> Result<Sesion, String> {
+        let id = self.numero_de_sesion();
+        let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
+        let mut avisos = Vec::new();
+        let sesion = Sesion::abrir(id, &self.base, m, usuarios, &entrada.info, entrada.archivos, &mut avisos);
+        decir(&avisos);
+        sesion
+    }
+
+    /// La sesión del dueño de la máquina; sin `usuarios`, una de emergencia.
+    fn sesion_del_dueno(&mut self) -> Result<Sesion, String> {
+        match self.maquina.as_ref().and_then(|m| m.usuarios.as_ref()).map(|u| levantar::sesion_dueno(u, &self.archivos)) {
+            Some(Ok((u, e))) => return self.armar_sesion(u, e),
+            Some(Err(t)) => println!("sistema: {}", t),
+            None => println!("sistema: usuarios no corre"),
+        }
+        println!("sistema: se abre una sesión de emergencia con la conexión del dueño a los archivos");
+        let id = self.numero_de_sesion();
+        Sesion::emergencia(id, &self.base, &self.archivos)
+    }
+
+    /// Sin contraseña (no hay instalación). Con `instalador`, primero él.
+    fn abrir_dueno(&mut self, s: &mut Servidor, instalador: bool) {
+        let sesion = match self.sesion_del_dueno() {
+            Ok(x) => x,
+            Err(t) => {
+                println!("sistema: no se pudo abrir la sesión: {}", t);
+                self.modo = Modo::Reabrir(Renglon::pedir(String::from("Pulse Enter para reintentar. "), true));
+                return;
+            }
+        };
+        let id = sesion.id;
+        self.sesiones.push(sesion);
+        if instalador && self.base.programa(INSTALADOR).is_some() {
+            if self.lanzar_en_consola(s, id, INSTALADOR, Rol::Instalador).is_ok() {
+                return;
+            }
+        } else if instalador {
+            println!("sistema: el paquete de arranque no trae {}", INSTALADOR);
+        }
+        self.abrir_interprete(s, id);
+    }
+
+    fn entrar_sola(&mut self, s: &mut Servidor, nombre: &str) -> Result<(), String> {
+        let primera = self.maquina.as_ref().and_then(|m| m.usuarios.as_ref()).ok_or_else(|| String::from("usuarios no corre"))?;
+        let (dueno, _) = levantar::sesion_dueno(primera, &self.archivos)?;
+        let otra = dueno.cambiar_de_usuario(nombre, None).map_err(|e| format!("{}", e))?;
+        let sesion = self.armar_sesion(otra.usuarios, usuarios::cliente::Entrada { info: otra.info, archivos: otra.archivos })?;
+        self.iniciar(s, sesion);
+        Ok(())
+    }
+
+    fn intentar(&mut self, s: &mut Servidor, nombre: &str, clave: &[u8]) {
+        match self.autenticar(nombre, clave) {
+            Ok(sesion) => {
+                self.reintentos = 0;
+                self.iniciar(s, sesion);
+            }
+            Err(t) => {
+                println!("no se pudo entrar: {}", t);
+                self.pedir_nombre();
+            }
+        }
+    }
+
+    fn autenticar(&mut self, nombre: &str, clave: &[u8]) -> Result<Sesion, String> {
+        let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
+        let primera = m.usuarios.as_ref().ok_or_else(|| String::from("usuarios no corre"))?;
+        let c = primera.abrir_conexion().map_err(|e| format!("{}", e))?.con_origen("consola");
+        let (usuarios, entrada) = match c.entrar(nombre, clave) {
+            Ok(e) => (c, e),
+            Err(e) if nombre == DUENO => {
+                // El dueño entra con la llave: `ancla` dice si es esa.
+                let (dueno, entrada) = levantar::sesion_dueno(primera, &self.archivos)?;
+                let ancla = m.ancla.as_ref().ok_or_else(|| format!("{} (y ancla no corre para probar el super sudo)", e))?;
+                let prueba = ancla.conectar().map_err(|f| format!("{} ({})", e, f))?;
+                let testigo = dueno.testigo().map_err(|x| format!("{}", x))?;
+                prueba.identificar(testigo.canal()).map_err(|f| format!("{}", f))?;
+                prueba
+                    .levantar(entorno::ancla::proteccion::TODAS, 1, clave)
+                    .map_err(|f| format!("ni es la contraseña del dueño ({}) ni el super sudo ({})", e, f))?;
+                let _ = prueba.bajar();
+                (dueno, entrada)
+            }
+            Err(e) => return Err(format!("{}", e)),
+        };
+        self.armar_sesion(usuarios, entrada)
+    }
+
+    /// Lo que ve quien acaba de entrar.
+    fn iniciar(&mut self, s: &mut Servidor, sesion: Sesion) {
+        let id = sesion.id;
+        self.sesiones.push(sesion);
+        print!("{}", LIMPIAR);
+        self.modo = Modo::Terminal;
+        if self.base.video.is_some() && self.configuracion("sistema.escritorio_al_entrar").as_deref() == Some("si") {
+            match self.lanzar_escritorio(s, id) {
+                Ok(()) => return,
+                Err(t) => println!("sistema: {}", t),
+            }
+        }
+        self.abrir_interprete(s, id);
+    }
+
+    fn abrir_interprete(&mut self, s: &mut Servidor, sesion: u32) {
+        if self.lanzar_en_consola(s, sesion, INTERPRETE, Rol::Interprete).is_err() {
+            self.cerrar_sesion(s, sesion);
+            self.modo = Modo::Reabrir(Renglon::pedir(String::from("\nPulse Enter para reintentar. "), true));
+            return;
+        }
+        if self.con_interprete.contains(&sesion) {
+            return;
+        }
+        self.con_interprete.push(sesion);
+        if let Some(ordenes) = self.configuracion("sistema.al_entrar")
+            && let Some(t) = &mut self.terminal
+        {
+            t.teclear(&ordenes);
+        }
+    }
+
+    // ---- Programas ----------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn lanzar(
+        &mut self,
+        s: &mut Servidor,
+        sesion: u32,
+        nombre: &str,
+        argumentos: &[String],
+        adjuntos: Vec<(String, Manija)>,
+        padre: u64,
+        rol: Rol,
+    ) -> Result<u64, String> {
+        let (nuestro, suyo) = base::par()?;
+        let conexion = s.agregar(nuestro).map_err(|e| format!("observar el canal del programa: {}", e.nombre()))?;
+        let lanzado = (|| {
+            let ses = self.sesiones.iter().find(|x| x.id == sesion).ok_or_else(|| String::from("la sesión ya no está"))?;
+            let ancla_de = self.programas.iter().find(|p| p.clave == padre).and_then(|p| p.ancla.as_ref());
+            sesion::lanzar(&self.base, ses, Pedido { programa: nombre, argumentos, adjuntos, ancla_de }, suyo)
+        })();
+        let (proceso, ancla) = match lanzado {
+            Ok(x) => x,
+            Err(t) => {
+                s.cerrar(conexion);
+                return Err(t);
+            }
+        };
+        let clave = self.clave();
+        if let Err(e) = s.observar(&proceso, clave, senales::TERMINADO) {
+            println!("sistema: no se pudo vigilar {}: {} ({:?})", nombre, e.nombre(), e);
+        }
+        self.programas.push(Programa { clave, nombre: String::from(nombre), sesion, proceso, ancla, rol });
+        self.conexiones.push((conexion, sesion, clave));
+        Ok(clave)
+    }
+
+    /// Un programa con la consola por terminal.
+    fn lanzar_en_consola(&mut self, s: &mut Servidor, sesion: u32, nombre: &str, rol: Rol) -> Result<(), ()> {
+        let hecho = (|| {
+            let (nuestro, suyo) = base::par()?;
+            let clave_terminal = self.clave();
+            s.observar(&nuestro, clave_terminal, senales::LEGIBLE | senales::PAR_CERRADO)
+                .map_err(|e| format!("observar la terminal: {}", e.nombre()))?;
+            let adjuntos = vec![(String::from(entorno::sesion::TERMINAL), suyo.en_manija())];
+            match self.lanzar(s, sesion, nombre, &[], adjuntos, 0, rol) {
+                Ok(clave) => Ok((Terminal::nueva(nuestro, clave_terminal), clave)),
+                Err(t) => {
+                    let _ = s.puerto.cancelar_espera(clave_terminal);
+                    Err(t)
+                }
+            }
+        })();
+        match hecho {
+            Ok((terminal, clave)) => {
+                self.cerrar_terminal(s);
+                self.terminal = Some(terminal);
+                self.frente = Some(clave);
+                self.modo = Modo::Terminal;
+                Ok(())
+            }
+            Err(t) => {
+                println!("sistema: {}", t);
+                Err(())
+            }
+        }
+    }
+
+    fn cerrar_terminal(&mut self, s: &mut Servidor) {
+        if let Some(t) = self.terminal.take() {
+            t.mostrar();
+            let _ = s.puerto.cancelar_espera(t.clave);
+        }
+    }
+
+    fn lanzar_escritorio(&mut self, s: &mut Servidor, sesion: u32) -> Result<(), String> {
+        if self.escritorio.is_some() {
+            return Err(String::from("el escritorio ya está a la vista"));
+        }
+        let video = self.base.video.as_ref().ok_or_else(|| String::from("no hay video: el servicio de pantalla no corre, no se puede abrir el escritorio"))?;
+        let video = video.conectar().map_err(|e| format!("no hay video: {}", e.texto))?.en_canal();
+        let usb = self.base.usb.as_ref().ok_or_else(|| String::from("no hay servicio usb para el escritorio"))?;
+        let usb = usb.conectar_canal().map_err(|e| format!("otra conexión con usb: {}", e.nombre()))?;
+        let adjuntos = vec![
+            (String::from(entorno::sesion::VIDEO), video.en_manija()),
+            (String::from(entorno::sesion::USB), usb.en_manija()),
+        ];
+        self.escritorio = Some(self.lanzar(s, sesion, ESCRITORIO, &[], adjuntos, 0, Rol::Escritorio)?);
+        Ok(())
+    }
+
+    fn programa_terminado(&mut self, s: &mut Servidor, clave: u64) {
+        let Some(i) = self.programas.iter().position(|p| p.clave == clave) else { return };
+        let p = self.programas.remove(i);
+        let _ = s.puerto.cancelar_espera(clave);
+        let codigo = p.proceso.codigo_salida().unwrap_or(-1);
+        let motivo = if codigo >= 0 {
+            format!("código {}", codigo)
+        } else {
+            match Error::desde_codigo(-codigo) {
+                Some(e) => format!("código {}: {}", codigo, e.nombre()),
+                None => format!("código {}", codigo),
+            }
+        };
+        if self.escritorio == Some(clave) {
+            self.escritorio = None;
+            print!("{}", LIMPIAR);
+            if codigo != 0 {
+                println!("sistema: el escritorio terminó con {}", motivo);
+            }
+            if self.frente.is_some() {
+                if let Some(t) = &mut self.terminal {
+                    t.enviar(pantalla::tamano());
+                    t.mostrar();
+                }
+            } else if self.con_interprete.contains(&p.sesion) {
+                self.cerrar_sesion(s, p.sesion);
+                self.volver();
+            } else if self.sesiones.iter().any(|x| x.id == p.sesion) {
+                self.abrir_interprete(s, p.sesion);
+            }
+            return;
+        }
+        if self.frente != Some(clave) {
+            return;
+        }
+        self.cerrar_terminal(s);
+        self.frente = None;
+        if codigo != 0 {
+            println!("sistema: {} terminó con {}", p.nombre, motivo);
+        }
+        match p.rol {
+            Rol::Instalador => {
+                if self.tras_instalar.is_some() {
+                    self.entrar_instalado(s);
+                } else if self.sesiones.iter().any(|x| x.id == p.sesion) {
+                    self.abrir_interprete(s, p.sesion);
+                }
+            }
+            Rol::Interprete if self.escritorio.is_none() => {
+                self.cerrar_sesion(s, p.sesion);
+                self.volver();
+            }
+            _ => {}
+        }
+    }
+
+    /// Termina la sesión y olvida sus programas.
+    fn cerrar_sesion(&mut self, s: &mut Servidor, sesion: u32) {
+        let Some(i) = self.sesiones.iter().position(|x| x.id == sesion) else { return };
+        let ses = self.sesiones.remove(i);
+        let frente = self.frente;
+        let mut era_frente = false;
+        let mut era_escritorio = false;
+        for p in self.programas.iter().filter(|p| p.sesion == sesion) {
+            let _ = s.puerto.cancelar_espera(p.clave);
+            era_frente |= frente == Some(p.clave);
+            era_escritorio |= self.escritorio == Some(p.clave);
+        }
+        ses.cerrar();
+        self.programas.retain(|p| p.sesion != sesion);
+        self.con_interprete.retain(|x| *x != sesion);
+        if era_frente {
+            self.cerrar_terminal(s);
+            self.frente = None;
+        }
+        if era_escritorio {
+            self.escritorio = None;
+            print!("{}", LIMPIAR);
+        }
+    }
+
+    fn cerrar_todo(&mut self, s: &mut Servidor) {
+        while let Some(id) = self.sesiones.first().map(|x| x.id) {
+            self.cerrar_sesion(s, id);
+        }
+        if let Some((sesion, _)) = self.tras_instalar.take() {
+            sesion.cerrar();
+        }
+    }
+
+    fn entrar_instalado(&mut self, s: &mut Servidor) {
+        let Some((sesion, _)) = self.tras_instalar.take() else { return };
+        while let Some(id) = self.sesiones.first().map(|x| x.id) {
+            self.cerrar_sesion(s, id);
+        }
+        self.iniciar(s, sesion);
+    }
+
+    // ---- Energía ------------------------------------------------------------
+
+    fn vaciar(&self) {
+        if let Err(e) = self.archivos.vaciar_todo() {
+            println!("sistema: no se pudo llevar al disco lo pendiente: {}", e);
+        }
+    }
+
+    fn apagar(&mut self, s: &mut Servidor, que: u32) {
+        let reiniciar = que == energia::REINICIAR;
+        self.escritorio = None;
+        println!("\n{}…", if reiniciar { "Reiniciando" } else { "Apagando" });
+        self.cerrar_todo(s);
+        self.soltar(s);
+        let a = if reiniciar { accion::REINICIAR } else { accion::APAGAR };
+        match self.base.energia.as_ref().map(|e| e.accion(a, true)) {
+            Some(Ok(())) => {
+                let _ = nv::llamada::dormir(plazo_en(Duracion::desde_s(20)));
+                println!("sistema: la política de energía aceptó y la máquina sigue encendida");
+            }
+            Some(Err(e)) => println!("sistema: la política de energía no pudo: {} ({:?})", e.nombre(), e),
+            None => println!("sistema: no hay servicio de política de energía"),
+        }
+        match &self.base.raiz {
+            Some(r) => {
+                let e = if reiniciar { r.reiniciar() } else { r.apagar() };
+                println!("sistema: el núcleo no pudo: {} ({:?})", e.nombre(), e);
+            }
+            None => println!("sistema: no hay recurso raíz"),
+        }
+        self.levantar(s);
+        self.entrada(s);
+    }
+
+    fn suspender(&mut self) -> Result<(), Fallo> {
+        self.vaciar();
+        let e = self.base.energia.as_ref().ok_or_else(|| fallo("no hay servicio de política de energía"))?;
+        e.accion(accion::SUSPENDER, false).map_err(|x| Fallo::nuevo(x, format!("suspender: {}", x.nombre())))
+    }
+
+    // ---- Teclado ------------------------------------------------------------
+
+    fn teclas(&mut self, s: &mut Servidor) {
+        for _ in 0..256 {
+            let Some(t) = &self.teclas else { return };
+            match t.canal().leer() {
+                Ok(m) => {
+                    if let Ok(e) = usb::leer::<EventoUsb>(&m.datos) {
+                        self.evento(s, &e);
+                    }
+                }
+                Err(Error::DebeEsperar) => return,
+                Err(e) => {
+                    println!("sistema: se cortaron los avisos del teclado: {} ({:?})", e.nombre(), e);
+                    let _ = s.puerto.cancelar_espera(CLAVE_TECLADO);
+                    self.teclas = None;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn evento(&mut self, s: &mut Servidor, e: &EventoUsb) {
+        if self.ultima_actividad.mas(Duracion::desde_s(1)).vencido() {
+            self.ultima_actividad = Instante::ahora();
+            if let Some(x) = &self.base.energia {
+                // Sin ella solo se pierde el aviso de que alguien está.
+                let _ = x.actividad();
+            }
+        }
+        if let Some(t) = self.teclado.traducir(e)
+            && t.presionada
+            && self.escritorio.is_none()
+        {
+            self.tecla(s, t);
+        }
+    }
+
+    fn repintar(&self) {
+        match &self.modo {
+            Modo::Nombre(r) | Modo::Clave(_, r) | Modo::Reabrir(r) | Modo::Disco(r) => r.pintar(),
+            Modo::Terminal => {}
+        }
+    }
+
+    fn tecla(&mut self, s: &mut Servidor, t: Tecla) {
+        if self.confirmar_reinicio {
+            self.confirmar_reinicio = false;
+            if t.caracter.is_some_and(|c| c.eq_ignore_ascii_case(&'s')) {
+                println!("s");
+                self.apagar(s, energia::REINICIAR);
+            } else {
+                println!("no");
+                self.repintar();
+            }
+            return;
+        }
+        if t.ctrl && t.alt && t.codigo == tecla::SUPRIMIR {
+            self.confirmar_reinicio = true;
+            print!("\n¿Reiniciar la máquina? (s/n) ");
+            return;
+        }
+        let hecho = match &mut self.modo {
+            Modo::Terminal => {
+                if let Some(x) = &mut self.terminal {
+                    x.enviar(Entrada::Tecla(t));
+                }
+                return;
+            }
+            Modo::Nombre(r) | Modo::Clave(_, r) | Modo::Reabrir(r) | Modo::Disco(r) => r.tecla(&t),
+        };
+        let texto = match hecho {
+            Hecho::Sigue => return,
+            Hecho::Listo(texto) => Some(texto),
+            Hecho::Cancelado => None,
+        };
+        match (core::mem::replace(&mut self.modo, Modo::Terminal), texto) {
+            (Modo::Nombre(_), Some(nombre)) if !nombre.trim().is_empty() => {
+                self.modo = Modo::Clave(String::from(nombre.trim()), Renglon::pedir(String::from("contraseña: "), true));
+            }
+            (Modo::Clave(nombre, _), Some(clave)) => {
+                let mut clave = clave.into_bytes();
+                self.intentar(s, &nombre, &clave);
+                clave.fill(0);
+            }
+            (Modo::Nombre(_) | Modo::Clave(..), _) => self.pedir_nombre(),
+            (Modo::Reabrir(_), _) => {
+                if self.instalada() {
+                    self.pedir_nombre();
+                } else {
+                    self.abrir_dueno(s, false);
+                }
+            }
+            (Modo::Disco(r), eleccion) => match eleccion.as_deref().map(str::trim) {
+                Some("1") => self.abrir_dueno(s, false),
+                Some("2") => self.abrir_dueno(s, true),
+                Some("3") => self.apagar(s, energia::REINICIAR),
+                _ => {
+                    r.pintar();
+                    self.modo = Modo::Disco(r);
+                }
+            },
+            (Modo::Terminal, _) => {}
+        }
+    }
+
+    // ---- Pedidos ------------------------------------------------------------
+
+    fn quien(&self, conexion: u64) -> Result<(u32, u64), Fallo> {
+        let (_, sesion, programa) =
+            *self.conexiones.iter().find(|c| c.0 == conexion).ok_or_else(|| fallo("la conexión no es de ninguna sesión"))?;
+        if !self.sesiones.iter().any(|x| x.id == sesion) {
+            return Err(Fallo::nuevo(Error::ParCerrado, "la sesión ya terminó"));
+        }
+        Ok((sesion, programa))
+    }
+
+    fn lanzables(&self) -> Vec<&str> {
+        self.base
+            .paquete
+            .iter()
+            .map(|p| p.nombre.as_str())
+            .filter(|n| n.ends_with(".elf") && !SERVICIOS.iter().any(|s| n.eq_ignore_ascii_case(s)))
+            .collect()
+    }
+
+    fn estado(&mut self, sesion: u32) -> sistema::Estado {
+        let mut e = sistema::Estado {
+            persona: self.sesiones.iter().find(|x| x.id == sesion).map(|x| x.persona.clone()).unwrap_or_default(),
+            maquina: self.nombre.clone(),
+            instalado: self.instalada(),
+            hay_video: self.base.video.is_some(),
+            ..Default::default()
+        };
+        let Some(r) = &self.base.raiz else { return e };
+        if let Ok(m) = r.mediciones_sistema() {
+            e.encendido_ns = m.tiempo_encendido_ns as u64;
+            e.memoria_total = m.memoria_total;
+            e.memoria_libre = m.memoria_libre;
+            e.cpus = m.cpus;
+            e.procesos = m.procesos as u32;
+            e.hilos = m.hilos as u32;
+        }
+        let (mut ocupado, mut total) = (0u64, 0u64);
+        for cpu in 0..e.cpus {
+            if let Ok(m) = r.mediciones_cpu(cpu) {
+                let o = (m.tiempo_usuario_ns + m.tiempo_nucleo_ns + m.tiempo_interrupciones_ns) as u64;
+                ocupado += o;
+                total += o + m.tiempo_inactivo_ns as u64;
+            }
+        }
+        let (o, t) = (ocupado.saturating_sub(self.cpu_antes.0), total.saturating_sub(self.cpu_antes.1));
+        self.cpu_antes = (ocupado, total);
+        e.uso_milesimas = (o.saturating_mul(1000) / t.max(1)).min(1000) as u32;
+        e
+    }
+
+    fn pedir_instalado(&mut self, s: &mut Servidor, conexion: u64, datos: &mut sistema::Basico) -> Result<(), Fallo> {
+        let (sesion, programa) = self.quien(conexion)?;
+        let dueno = self.sesiones.iter().any(|x| x.id == sesion && x.dueno);
+        if self.instalada() && !dueno {
+            return Err(Fallo::nuevo(Error::SinDerechos, "solo el dueño de la máquina puede volver a instalar"));
+        }
+        if self.tras_instalar.is_some() {
+            return Err(Fallo::nuevo(Error::Ocupado, "ya se terminó de instalar"));
+        }
+        if !usuarios::modelo::nombre_valido(&datos.persona) || datos.persona == DUENO {
+            return Err(fallo(format!("«{}» no sirve como nombre de persona", datos.persona)));
+        }
+        if datos.contrasena.is_empty() || datos.super_sudo.is_empty() {
+            return Err(fallo("faltan la contraseña o el super sudo"));
+        }
+        // Todo lo demás de las sesiones se termina antes de cambiar de disco.
+        for p in self.programas.iter().filter(|p| p.clave != programa) {
+            let _ = p.proceso.terminar(0);
+        }
+        self.levantar(s);
+        match self.maquina.as_ref().map(|m| &m.disco) {
+            Some(Disco::Montado) => {}
+            Some(Disco::Fallo(t)) => return Err(fallo(format!("el disco preparado no se pudo montar: {}", t))),
+            _ => return Err(fallo("ningún disco tiene ya la partición que se preparó")),
+        }
+        let persona = crate::instalar::instalar(
+            self.maquina.as_ref().ok_or_else(|| fallo("no hay servicios"))?,
+            &self.archivos,
+            datos,
+        )?;
+        if let Some(m) = &mut self.maquina {
+            m.instalada = true;
+        }
+        let sesion = self.armar_sesion(persona.0, persona.1).map_err(fallo)?;
+        self.tras_instalar = Some((sesion, Instante::ahora().mas(ESPERA_INSTALADOR)));
+        Ok(())
+    }
+}
+
+impl Atender for Estado {
+    fn peticion(
+        &mut self,
+        s: &mut Servidor,
+        conexion: u64,
+        operacion: u32,
+        cuerpo: &mut entorno::codec::Lector<'_>,
+        manijas: Vec<ManijaRecibida>,
+    ) -> entorno::llamar::R<entorno::servidor::Contestacion> {
+        use entorno::codec::Escritor;
+        use sistema::orden;
+        let (sesion, programa) = self.quien(conexion)?;
+        let mut e = Escritor::default();
+        match operacion {
+            orden::PROGRAMAS => {
+                e.textos(&self.lanzables());
+            }
+            orden::LANZAR => {
+                let mut nombre = cuerpo.texto()?;
+                let argumentos = cuerpo.textos()?;
+                let canales = cuerpo.textos()?;
+                if canales.len() != manijas.len() {
+                    return Err(fallo("los nombres de los canales no son tantos como los adjuntos"));
+                }
+                if !nombre.ends_with(".elf") {
+                    nombre.push_str(".elf");
+                }
+                if !self.lanzables().iter().any(|n| n.eq_ignore_ascii_case(&nombre)) {
+                    return Err(Fallo::nuevo(Error::NoEncontrado, format!("no hay ningún programa «{}»", nombre)));
+                }
+                let adjuntos = canales.into_iter().zip(manijas.into_iter().map(|m| m.manija)).collect();
+                let clave = self.lanzar(s, sesion, &nombre, &argumentos, adjuntos, programa, Rol::Otro).map_err(fallo)?;
+                let p = self.programas.iter().find(|p| p.clave == clave).ok_or_else(|| fallo("el programa no quedó"))?;
+                let copia = p.proceso.duplicar_igual()?;
+                return Ok(entorno::servidor::Contestacion { cuerpo: e, manijas: vec![copia] });
+            }
+            orden::ESTADO => self.estado(sesion).escribir(&mut e),
+            orden::ENERGIA => {
+                let que = cuerpo.u32()?;
+                if !self.sesiones.iter().any(|x| x.id == sesion && x.puede_apagar()) {
+                    return Err(Fallo::nuevo(Error::SinDerechos, "esta persona no tiene el derecho maquina.apagar"));
+                }
+                match que {
+                    energia::APAGAR | energia::REINICIAR => self.pendientes.push(Pendiente::Energia(que)),
+                    energia::SUSPENDER => self.suspender()?,
+                    _ => return Err(fallo("no hay tal pedido de energía")),
+                }
+            }
+            orden::SALIR => self.pendientes.push(Pendiente::Salir(sesion)),
+            orden::PROCESOS => {
+                let lista: Vec<&Programa> = self.programas.iter().filter(|p| p.sesion == sesion).collect();
+                e.u32(lista.len() as u32);
+                for p in lista {
+                    let info = p.proceso.info_proceso().ok();
+                    e.u64(p.proceso.id().unwrap_or(0))
+                        .texto(&p.nombre)
+                        .u64(info.as_ref().map_or(0, |i| i.memoria_residente as u64))
+                        .u64(info.as_ref().map_or(0, |i| (i.tiempo_usuario_ns + i.tiempo_nucleo_ns) as u64));
+                }
+            }
+            orden::TERMINAR => {
+                let id = cuerpo.u64()?;
+                let p = self
+                    .programas
+                    .iter()
+                    .find(|p| p.sesion == sesion && p.proceso.id() == Ok(id))
+                    .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "no hay tal proceso en esta sesión"))?;
+                p.proceso.terminar(-(Error::Interrumpido as i64))?;
+            }
+            orden::INSTALADO => {
+                let mut datos = sistema::Basico::leer(cuerpo)?;
+                let hecho = self.pedir_instalado(s, conexion, &mut datos);
+                datos.contrasena.fill(0);
+                datos.super_sudo.fill(0);
+                hecho?;
+            }
+            orden::ESCRITORIO => self.lanzar_escritorio(s, sesion).map_err(fallo)?,
+            _ => return Err(Fallo::nuevo(Error::NoSoportado, format!("sistema no tiene la orden {}", operacion))),
+        }
+        Ok(e.into())
+    }
+
+    fn abierta(&mut self, s: &mut Servidor, conexion: u64, de: Option<u64>) {
+        match de {
+            // La primera no es de nadie: con ella empieza todo.
+            None => self.arrancar(s),
+            Some(de) => {
+                if let Some(&(_, sesion, programa)) = self.conexiones.iter().find(|c| c.0 == de) {
+                    self.conexiones.push((conexion, sesion, programa));
+                }
+            }
+        }
+    }
+
+    fn cerrada(&mut self, _s: &mut Servidor, conexion: u64) {
+        self.conexiones.retain(|c| c.0 != conexion);
+    }
+
+    fn paquete(&mut self, s: &mut Servidor, p: &Paquete) {
+        match p.clave {
+            CLAVE_TECLADO => self.teclas(s),
+            CLAVE_APLICADOR => self.avisos_del_aplicador(s),
+            CLAVE_ENERGIA => {
+                let Some(a) = &self.avisos_energia else { return };
+                loop {
+                    match a.leer() {
+                        Ok(x) if x.tipo == aviso::ACCION => self.vaciar(),
+                        Ok(_) => {}
+                        Err(Error::DebeEsperar) => return,
+                        Err(_) => break,
+                    }
+                }
+                let _ = s.puerto.cancelar_espera(CLAVE_ENERGIA);
+                self.avisos_energia = None;
+            }
+            clave => {
+                if let Some(t) = &self.terminal
+                    && t.clave == clave
+                {
+                    if !t.mostrar() {
+                        let _ = s.puerto.cancelar_espera(clave);
+                    }
+                } else if self.servicios.iter().any(|x| x.0 == clave) {
+                    self.servicio_caido(s, clave);
+                } else {
+                    self.programa_terminado(s, clave);
+                }
+            }
+        }
+    }
+
+    fn plazo(&self) -> nv::interfaz::Instante {
+        if self.terminal.as_ref().is_some_and(Terminal::hay_pendiente) {
+            return plazo_en(Duracion::desde_ms(20));
+        }
+        self.tras_instalar.as_ref().map_or(PLAZO_INFINITO, |x| x.1.plazo())
+    }
+
+    fn vuelta(&mut self, s: &mut Servidor) {
+        // Lo que se hace después de haber contestado a quien lo pidió.
+        for p in core::mem::take(&mut self.pendientes) {
+            match p {
+                Pendiente::Salir(sesion) => {
+                    print!("{}", LIMPIAR);
+                    self.cerrar_sesion(s, sesion);
+                    self.volver();
+                }
+                Pendiente::Energia(que) => self.apagar(s, que),
+            }
+        }
+        if let Some(t) = &mut self.terminal {
+            t.vaciar();
+        }
+        if self.tras_instalar.as_ref().is_some_and(|x| x.1.vencido()) {
+            self.entrar_instalado(s);
+        }
+    }
+}
