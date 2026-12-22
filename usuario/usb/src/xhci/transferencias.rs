@@ -215,6 +215,10 @@ impl Controlador {
                 return Err(ErrorUsb::nuevo("transferencia de control", Causa::Desconectado));
             }
             if limite.vencido() {
+                // El trabajo sigue en el anillo: sin sacarlo, el endpoint 0 no atendería ninguna otra (E-170).
+                if let Err(e) = self.vaciar_endpoint(ranura, 1) {
+                    crate::nota!("{}: no se pudo sacar la transferencia de control vencida de la ranura {}: {}", self.nombre, ranura, e);
+                }
                 return Err(ErrorUsb::plazo(format!(
                     "transferencia de control (tipo {:#04x}, solicitud {:#04x}, valor {:#06x}, índice {:#06x}, largo {}) sin respuesta en 3 s",
                     s.tipo, s.solicitud, s.valor, s.indice, largo
@@ -328,7 +332,11 @@ impl Controlador {
         let dci = self.dci_de(ranura, direccion)?;
         let buffer = self.pool.reservar(largo, alineacion_de(largo)).map_err(|e| e.en("búfer de transferencia periódica"))?;
         match self.endpoint_mut(ranura, dci) {
-            Some(ep) if ep.periodica.is_none() && ep.entrada => ep.periodica = Some(Periodica { buffer, largo }),
+            // Quien la arma empieza de nuevo: los errores de antes no cuentan (E-171).
+            Some(ep) if ep.periodica.is_none() && ep.entrada => {
+                ep.periodica = Some(Periodica { buffer, largo });
+                ep.errores = 0;
+            }
             _ => {
                 self.pool.liberar(buffer);
                 return Err(ErrorUsb::nuevo(
@@ -383,12 +391,17 @@ impl Controlador {
     /// deja de rearmar la periódica.
     pub fn cancelar(&mut self, ranura: u8, direccion: u8) -> R<()> {
         let dci = self.dci_de(ranura, direccion)?;
-        let extra = (u32::from(ranura) << 24) | (u32::from(dci) << 16);
         if let Some(ep) = self.endpoint_mut(ranura, dci) {
             if let Some(p) = ep.periodica.take() {
                 self.pool.liberar(p.buffer);
             }
         }
+        self.vaciar_endpoint(ranura, dci)
+    }
+
+    /// Detiene un endpoint y le quita lo que tenía en el anillo, sin que nadie reciba su fin.
+    fn vaciar_endpoint(&mut self, ranura: u8, dci: u8) -> R<()> {
+        let extra = (u32::from(ranura) << 24) | (u32::from(dci) << 16);
         let r = self.comando("Detener endpoint", trb::DETENER_ENDPOINT, 0, 0, extra)?;
         if r.codigo != codigo::EXITO && r.codigo != codigo::ERROR_ESTADO_CONTEXTO {
             return Err(ErrorUsb::codigo(format!("Detener endpoint (ranura {}, endpoint {})", ranura, dci), r.codigo));

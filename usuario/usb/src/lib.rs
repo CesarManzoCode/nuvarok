@@ -17,6 +17,7 @@
 //! | `CONECTAR` | una manija de canal (copia) | — ; ese canal queda como otra conexión |
 //! | `REGISTRO` | `desde` = número de la primera línea | `total` = número de la línea siguiente, `cantidad` líneas y su texto |
 //! | `ALMACENES`, `ALMACEN_LEER`, `ALMACEN_ESCRIBIR`, `ALMACEN_VACIAR` | ver el módulo `almacen` | ver el módulo `almacen` |
+//! | `DETALLE` | — | texto: estado, contadores y mensajes de cada manejador que los cuente (hoy `rndis`) |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` (si el servicio oye los eventos de energía y cuántas veces suspendió, reanudó y volvió a tomar sus controladores) |
 //!
 //! # Lo que se ve
@@ -96,6 +97,9 @@ pub mod operacion {
     pub const ALMACEN_ESCRIBIR: u32 = 8;
     /// Vaciar la memoria intermedia de un aparato de almacenamiento masivo.
     pub const ALMACEN_VACIAR: u32 = 9;
+    /// Lo que los manejadores de clase saben de sus aparatos (texto tras la
+    /// `Respuesta`; hoy, el de la red del celular).
+    pub const DETALLE: u32 = 10;
 }
 
 /// Qué avisos pide un suscriptor (`Peticion::mascara`).
@@ -589,6 +593,15 @@ impl Cliente {
         let (_, mensaje) = self.llamar(&peticion, None)?;
         let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
         nv::energia::InformeEnergia::desde_bytes(cuerpo).ok_or(Error::FormatoInvalido)
+    }
+
+    /// Lo que los manejadores de clase cuentan de sus aparatos (`DETALLE`), en líneas.
+    pub fn detalle(&self) -> Result<Vec<String>, Error> {
+        let peticion = Peticion { operacion: operacion::DETALLE, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, None)?;
+        let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
+        let texto = core::str::from_utf8(cuerpo).map_err(|_| Error::FormatoInvalido)?;
+        Ok(texto.lines().map(String::from).collect())
     }
 
     /// Las líneas del registro del servicio desde la número `desde` (el
