@@ -2,13 +2,21 @@
 //! de bloques de árbol y de extensiones de datos, creación de chunks nuevos y
 //! el árbol de espacio libre.
 //!
-//! El espacio libre en memoria se arma del árbol de extensiones (la
-//! verdad del volumen) la primera vez que se escribe; el árbol de espacio
-//! libre se reescribe al confirmar para los grupos que cambiaron, y la
-//! revisión (`comprobar`) lo compara con lo que dice el árbol de extensiones.
+//! El espacio libre en memoria de cada grupo se toma, al montar con
+//! escritura, de lo que el volumen guarda (el árbol de espacio libre o la
+//! caché v1) si cuadra con el grupo: todos sus rangos dentro del grupo y,
+//! sin las copias del superbloque, tantos bytes libres como el largo del
+//! grupo menos lo usado y menos esas copias. Lo que no cuadra se descarta
+//! (con un aviso) y se vuelve a escribir en la próxima confirmación. Los
+//! grupos sin espacio libre guardado que sirva se arman del árbol de
+//! extensiones (la verdad del volumen) la primera vez que se escribe. El
+//! árbol de espacio libre o la caché se reescriben al confirmar para los
+//! grupos que cambiaron, y la revisión (`comprobar`) los compara con lo que
+//! dice el árbol de extensiones.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -31,6 +39,10 @@ pub struct InfoGrupo {
     /// «single», «DUP»…
     pub perfil: &'static str,
     pub usado: u64,
+    /// De dónde se tomó su espacio libre en memoria: «árbol de espacio
+    /// libre», «caché v1», «árbol de extensiones», «chunk nuevo», o vacío si
+    /// todavía no se cargó.
+    pub origen_libre: &'static str,
 }
 
 /// Agrega `[ini, ini+largo)` a un mapa de rangos, uniendo con los vecinos.
@@ -156,6 +168,8 @@ impl<B: AparatoBloques> Volumen<B> {
                     banderas,
                     usado: u64_en(&d, 0),
                     libres: BTreeMap::new(),
+                    libres_listos: false,
+                    origen_libre: "",
                     item_sucio: false,
                     libre_sucio: false,
                 },
@@ -201,58 +215,120 @@ impl<B: AparatoBloques> Volumen<B> {
         v
     }
 
-    /// Arma los mapas de espacio libre de todos los grupos a partir del árbol
-    /// de extensiones.
+    /// Las copias del superbloque dentro del grupo, como mapa de rangos.
+    fn mapa_super(&self, inicio: u64, largo: u64) -> BTreeMap<u64, u64> {
+        let mut m = BTreeMap::new();
+        for (a, l) in self.franjas_super(inicio, largo) {
+            agregar_rango(&mut m, a, l);
+        }
+        m
+    }
+
+    /// Al montar con escritura: el espacio libre de cada grupo según lo que
+    /// el volumen guarda (árbol de espacio libre o caché v1), si cuadra con
+    /// el grupo. Lo que no cuadra se descarta, se avisa y queda para
+    /// calcularse del árbol de extensiones y reescribirse.
+    pub(crate) fn cargar_libres_guardados(&mut self) -> R<()> {
+        let v1 = !self.arbol_libre && self.cache_v1_activa() && u64_en(&self.sb.bytes, sb::GEN_CACHE) == self.sb.generacion();
+        if !self.arbol_libre && !v1 {
+            return Ok(());
+        }
+        let que = if self.arbol_libre { "el árbol de espacio libre" } else { "la caché de espacio libre v1" };
+        let grupos: Vec<(u64, u64, u64)> = self.grupos.values().map(|g| (g.inicio, g.largo, g.usado)).collect();
+        for (ini, largo, usado) in grupos {
+            let leido: Result<BTreeMap<u64, u64>, String> = if self.arbol_libre {
+                match self.leer_espacio_libre(ini, largo)? {
+                    Some(m) => Ok(m),
+                    None => Err("no tiene información".into()),
+                }
+            } else {
+                match self.leer_cache_v1(ini)? {
+                    crate::cache_libre::CacheGrupo::Ninguna => continue,
+                    crate::cache_libre::CacheGrupo::Mal(m) => Err(m),
+                    crate::cache_libre::CacheGrupo::Rangos(m) => Ok(m),
+                }
+            };
+            let super_ = self.mapa_super(ini, largo);
+            let bytes_super: u64 = super_.values().sum();
+            let r = leido.and_then(|mut m| {
+                if let Some((&a, &l)) = m.iter().find(|&(&a, &l)| a < ini || a + l > ini + largo) {
+                    return Err(format!("tiene libre el rango {:#x}+{} fuera del grupo", a, l));
+                }
+                for (&a, &l) in &super_ {
+                    quitar_rango(&mut m, a, l);
+                }
+                let libre: u64 = m.values().sum();
+                let esperado = largo.saturating_sub(usado).saturating_sub(bytes_super);
+                if libre != esperado {
+                    return Err(format!(
+                        "dice {} bytes libres y el grupo, de {} bytes con {} usados y {} de copias del superbloque, tiene {}",
+                        libre, largo, usado, bytes_super, esperado
+                    ));
+                }
+                Ok(m)
+            });
+            match r {
+                Ok(m) => {
+                    let origen = if self.arbol_libre { "árbol de espacio libre" } else { "caché v1" };
+                    if let Some(g) = self.grupos.get_mut(&ini) {
+                        g.libres = m;
+                        g.libres_listos = true;
+                        g.origen_libre = origen;
+                    }
+                }
+                Err(motivo) => {
+                    self.avisos.push(format!(
+                        "grupo en {:#x}: {} no cuadra ({}); se descarta, se calcula del árbol de extensiones y se reescribe",
+                        ini, que, motivo
+                    ));
+                    if let Some(g) = self.grupos.get_mut(&ini) {
+                        g.libre_sucio = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Arma los mapas de espacio libre de los grupos que no lo tienen a
+    /// partir del árbol de extensiones (solo las extensiones de cada uno de
+    /// esos grupos).
     pub(crate) fn cargar_mapas(&mut self) -> R<()> {
         let nodo = self.nodo as u64;
-        let mut usados: Vec<(u64, u64)> = Vec::new();
-        self.recorrer(objeto::ARBOL_EXTENSIONES, Clave::MINIMA, &mut |k, _| {
-            if k.tipo == tipo::EXTENSION {
-                usados.push((k.objeto, k.desp));
-            } else if k.tipo == tipo::METADATOS {
-                usados.push((k.objeto, nodo));
-            }
-            true
-        })?;
-        let ids: Vec<u64> = self.grupos.keys().copied().collect();
-        for id in ids {
-            let (ini, largo) = {
-                let g = &self.grupos[&id];
-                (g.inicio, g.largo)
-            };
+        let faltan: Vec<(u64, u64)> = self.grupos.values().filter(|g| !g.libres_listos).map(|g| (g.inicio, g.largo)).collect();
+        for (ini, largo) in faltan {
+            let fin = ini + largo;
             let mut libres = BTreeMap::new();
             libres.insert(ini, largo);
             for (a, l) in self.franjas_super(ini, largo) {
                 quitar_rango(&mut libres, a, l);
             }
-            if let Some(g) = self.grupos.get_mut(&id) {
-                g.libres = libres;
-            }
-        }
-        for (a, l) in usados {
-            let id = match self.grupo_de(a) {
-                Some(id) => id,
-                None => {
+            let mut usados: Vec<(u64, u64)> = Vec::new();
+            self.recorrer(objeto::ARBOL_EXTENSIONES, Clave::nueva(ini, 0, 0), &mut |k, _| {
+                if k.objeto >= fin {
+                    return false;
+                }
+                if k.tipo == tipo::EXTENSION {
+                    usados.push((k.objeto, k.desp));
+                } else if k.tipo == tipo::METADATOS {
+                    usados.push((k.objeto, nodo));
+                }
+                true
+            })?;
+            for (a, l) in usados {
+                if a + l > fin {
                     return Err(self.danado(
-                        "extensión fuera de todo grupo de bloques",
+                        "extensión que pasa del final de su grupo de bloques",
                         a,
-                        format!("el árbol de extensiones tiene una extensión en {:#x} de {} bytes fuera de todo grupo", a, l),
+                        format!("la extensión en {:#x} de {} bytes pasa del grupo en {:#x}", a, l, ini),
                     ));
                 }
-            };
-            let fuera = {
-                let g = &self.grupos[&id];
-                a + l > g.fin()
-            };
-            if fuera {
-                return Err(self.danado(
-                    "extensión que pasa del final de su grupo de bloques",
-                    a,
-                    format!("la extensión en {:#x} de {} bytes pasa del grupo en {:#x}", a, l, id),
-                ));
+                quitar_rango(&mut libres, a, l);
             }
-            if let Some(g) = self.grupos.get_mut(&id) {
-                quitar_rango(&mut g.libres, a, l);
+            if let Some(g) = self.grupos.get_mut(&ini) {
+                g.libres = libres;
+                g.libres_listos = true;
+                g.origen_libre = "árbol de extensiones";
             }
         }
         for (&a, &l) in self.fijados.clone().iter() {
@@ -453,7 +529,10 @@ impl<B: AparatoBloques> Volumen<B> {
             })?;
             self.fisicos_usados = Some(usados);
         }
-        let total = self.items_aparato.get(&id).map(|d| u64_en(d, aparato::TOTAL)).unwrap_or(0).min(self.tamano_de(id));
+        let mut total = self.items_aparato.get(&id).map(|d| u64_en(d, aparato::TOTAL)).unwrap_or(0).min(self.tamano_de(id));
+        if let Some(&l) = self.limite_aparato.get(&id) {
+            total = total.min(l);
+        }
         let usados = self.fisicos_usados.as_ref().and_then(|u| u.get(&id)).cloned().unwrap_or_default();
         let mut huecos = Vec::new();
         let mut pos = MIB;
@@ -469,8 +548,9 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok(huecos)
     }
 
-    /// Crea un chunk y su grupo para el tipo pedido, con el mismo perfil que
-    /// los grupos que ya hay de ese tipo.
+    /// Crea un chunk y su grupo para el tipo pedido: con el perfil de
+    /// destino si se está convirtiendo, si no con el del grupo más nuevo de
+    /// ese tipo.
     pub(crate) fn nuevo_chunk(&mut self, tipo: u64) -> R<()> {
         if self.creando_chunk {
             return Err(ErrorArchivos::SinEspacio);
@@ -490,13 +570,16 @@ impl<B: AparatoBloques> Volumen<B> {
         } else {
             tipo & grupo::TIPOS
         };
-        let perfil = self
-            .grupos
-            .values()
-            .filter(|g| g.banderas & grupo::TIPOS == tipo_chunk)
-            .map(|g| g.banderas & grupo::PERFILES)
-            .next()
-            .unwrap_or(if tipo_chunk == grupo::DATOS { 0 } else { grupo::DUP });
+        let perfil = match self.perfil_destino.get(&tipo_chunk) {
+            Some(&p) => p,
+            None => self
+                .grupos
+                .values()
+                .filter(|g| g.banderas & grupo::TIPOS == tipo_chunk)
+                .map(|g| g.banderas & grupo::PERFILES)
+                .last()
+                .unwrap_or(if tipo_chunk == grupo::DATOS { 0 } else { grupo::DUP }),
+        };
         // Cuántas franjas, en cuántos aparatos, y cuántos datos lleva cada
         // una: (mínimo de aparatos, máximo, sub-franjas, paridad).
         let (minimo, maximo, sub, paridad): (usize, usize, u16, usize) = if perfil & grupo::DUP != 0 {
@@ -518,7 +601,7 @@ impl<B: AparatoBloques> Volumen<B> {
         } else {
             (1, 1, 1, 0)
         };
-        let total_volumen = u64_en(&self.sb.bytes, sb::TOTAL);
+        let total_volumen = self.total_bytes;
         let tope = if tipo_chunk & grupo::SISTEMA != 0 {
             32 * MIB
         } else if tipo_chunk == grupo::DATOS {
@@ -625,6 +708,8 @@ impl<B: AparatoBloques> Volumen<B> {
                 banderas: tipo_chunk | perfil,
                 usado: 0,
                 libres,
+                libres_listos: true,
+                origen_libre: "chunk nuevo",
                 item_sucio: true,
                 libre_sucio: true,
             },
@@ -688,9 +773,11 @@ impl<B: AparatoBloques> Volumen<B> {
         self.chunks_cambiados = true;
         if paridad > 0 {
             self.incompat_nuevas |= incompatible::RAID56;
+            self.incompat_quitadas &= !incompatible::RAID56;
         }
         if perfil & (grupo::RAID1C3 | grupo::RAID1C4) != 0 {
             self.incompat_nuevas |= incompatible::RAID1C34;
+            self.incompat_quitadas &= !incompatible::RAID1C34;
         }
         Ok(())
     }
@@ -857,6 +944,7 @@ impl<B: AparatoBloques> Volumen<B> {
                 tipo: mapa::nombre_tipo(g.banderas),
                 perfil: mapa::nombre_perfil(g.banderas),
                 usado: g.usado,
+                origen_libre: g.origen_libre,
             })
             .collect()
     }

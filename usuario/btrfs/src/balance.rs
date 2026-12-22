@@ -84,14 +84,14 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// Deja confirmado lo acumulado antes de empezar.
-    fn preparar_balance(&mut self) -> R<()> {
+    pub(crate) fn preparar_balance(&mut self) -> R<()> {
         if !self.mapas_listos {
             self.cargar_mapas()?;
         }
         self.confirmar()
     }
 
-    fn reubicar_adentro(&mut self, inicio: u64, inf: &mut InformeBalance) -> R<()> {
+    pub(crate) fn reubicar_adentro(&mut self, inicio: u64, inf: &mut InformeBalance) -> R<()> {
         self.cerrados.insert(inicio);
         let r = self.vaciar_grupo(inicio, inf);
         if r.is_err() {
@@ -240,6 +240,13 @@ impl<B: AparatoBloques> Volumen<B> {
                     }
                     v.ref_cambiar(e.disco, e.bytes_disco, false, 0, br, -1, false);
                     v.ref_cambiar(nuevo, e.bytes_disco, false, 0, br, 1, primera);
+                    if primera && v.cuotas_simples.is_some() {
+                        if let Some((ck, cd)) = v.buscar_item_extension(e.disco, false, 0, e.bytes_disco)? {
+                            if let Some(viejo) = crate::referencias::ItemExtension::leer(&ck, &cd) {
+                                v.ref_heredar(nuevo, viejo.dueno, viejo.generacion);
+                            }
+                        }
+                    }
                     if primera {
                         nuevos.insert(e.disco, nuevo);
                         inf.extensiones_datos += 1;
@@ -403,6 +410,7 @@ impl<B: AparatoBloques> Volumen<B> {
         self.grupos.remove(&inicio);
         self.chunks.remove(&inicio);
         self.chunks_cambiados = true;
+        self.actualizar_incompat_perfiles();
         Ok(())
     }
 }

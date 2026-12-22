@@ -553,6 +553,10 @@ impl<B: AparatoBloques> Volumen<B> {
                 if let Some(c) = self.comprimir_extension(alg, pedazo) {
                     let (disco, largo) = self.asignar(grupo::DATOS, c.len() as u64, self.sector, c.len() as u64)?;
                     let largo = largo.min(c.len() as u64);
+                    if let Err(e) = self.reservar_cuota(s, largo) {
+                        self.devolver_espacio(disco, largo);
+                        return Err(e);
+                    }
                     if let Err(e) = self.escribir_logico(disco, &c) {
                         self.devolver_espacio(disco, largo);
                         return Err(e);
@@ -583,6 +587,10 @@ impl<B: AparatoBloques> Volumen<B> {
             let pide = ((datos.len() - hecho) as u64).min(if algoritmo.is_some() { MAXIMO_COMPRIMIDA } else { EXTENSION_MAXIMA });
             let (disco, largo) = self.asignar_datos(pide)?;
             let largo = largo.min(pide);
+            if let Err(e) = self.reservar_cuota(s, largo) {
+                self.devolver_espacio(disco, largo);
+                return Err(e);
+            }
             let pedazo = &datos[hecho..hecho + largo as usize];
             if let Err(e) = self.escribir_logico(disco, pedazo) {
                 self.devolver_espacio(disco, largo);

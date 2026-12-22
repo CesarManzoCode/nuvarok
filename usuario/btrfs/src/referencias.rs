@@ -79,6 +79,9 @@ pub(crate) struct RefAcumulada {
     pub nuevo: bool,
     /// Banderas a encender en el ítem.
     pub banderas: u64,
+    /// Para una extensión nueva que reemplaza a otra (balance): el dueño
+    /// para las cuotas simples y la generación del ítem que tenía.
+    pub heredado: Option<(Option<u64>, u64)>,
     pub deltas: BTreeMap<Backref, i64>,
 }
 
@@ -238,6 +241,7 @@ impl<B: AparatoBloques> Volumen<B> {
             nivel,
             nuevo: false,
             banderas: 0,
+            heredado: None,
             deltas: BTreeMap::new(),
         });
         if nuevo {
@@ -250,6 +254,28 @@ impl<B: AparatoBloques> Volumen<B> {
         self.tocar_cuota(bytenr, arbol, nivel, largo, &b);
     }
 
+    /// Una extensión nueva conserva el dueño (cuotas simples) y la
+    /// generación de la extensión que reemplaza.
+    pub(crate) fn ref_heredar(&mut self, bytenr: u64, dueno: Option<u64>, generacion: u64) {
+        if let Some(e) = self.refs.get_mut(&bytenr) {
+            e.heredado = Some((dueno, generacion));
+        }
+    }
+
+    /// El dueño de un bloque de árbol: el de su cabecera.
+    fn dueno_bloque(&mut self, bytenr: u64, nivel: u8, deltas: &BTreeMap<Backref, i64>) -> R<u64> {
+        if let Some(b) = self.cache.get(&bytenr) {
+            return Ok(cab_dueno(b));
+        }
+        match self.bloque(bytenr, Some(nivel), None) {
+            Ok(b) => Ok(cab_dueno(&b)),
+            Err(e) => match deltas.keys().find_map(|b| if let Backref::Arbol(r) = b { Some(*r) } else { None }) {
+                Some(r) => Ok(r),
+                None => Err(e),
+            },
+        }
+    }
+
     /// Enciende banderas del ítem de un bloque de árbol.
     pub(crate) fn ref_bandera(&mut self, bytenr: u64, nivel: u8, banderas: u64) {
         let nodo = self.nodo as u64;
@@ -259,6 +285,7 @@ impl<B: AparatoBloques> Volumen<B> {
             nivel,
             nuevo: false,
             banderas: 0,
+            heredado: None,
             deltas: BTreeMap::new(),
         });
         e.banderas |= banderas;
@@ -510,12 +537,33 @@ impl<B: AparatoBloques> Volumen<B> {
             } else {
                 (Clave::nueva(bytenr, tipo::EXTENSION, largo), None)
             };
+            let simples = self.cuotas_simples.is_some() && self.cuotas_activas;
+            let (dueno, generacion) = match rp.heredado {
+                Some((d, g)) => (if rp.arbol { None } else { d }, g),
+                None => {
+                    let d = if simples && !rp.arbol {
+                        rp.deltas.iter().find_map(|(b, &d)| match b {
+                            Backref::Datos(r, _, _) if d > 0 => Some(*r),
+                            _ => None,
+                        })
+                    } else {
+                        None
+                    };
+                    (d, self.trans)
+                }
+            };
+            if simples {
+                let quien = if rp.arbol { Some(self.dueno_bloque(bytenr, rp.nivel, &rp.deltas)?) } else { dueno };
+                if let Some(q) = quien {
+                    self.delta_cuota_simple(q, generacion, largo as i64);
+                }
+            }
             let mut item = ItemExtension {
                 refs: suma as u64,
-                generacion: self.trans,
+                generacion,
                 banderas: (if rp.arbol { extension::ARBOL } else { extension::DATOS }) | rp.banderas,
                 info_arbol,
-                dueno: None,
+                dueno,
                 en_linea: Vec::new(),
             };
             let mut aparte: Vec<(Backref, u64)> = Vec::new();
@@ -649,6 +697,12 @@ impl<B: AparatoBloques> Volumen<B> {
                     bytenr,
                     format!("la extensión {:#x} quedó en 0 y todavía tiene {} referencias en línea", bytenr, item.en_linea.len()),
                 ));
+            }
+            if self.cuotas_simples.is_some() && self.cuotas_activas {
+                let quien = if rp.arbol { Some(self.dueno_bloque(bytenr, rp.nivel, &rp.deltas)?) } else { item.dueno };
+                if let Some(q) = quien {
+                    self.delta_cuota_simple(q, item.generacion, -(largo as i64));
+                }
             }
             self.borrar_item(objeto::ARBOL_EXTENSIONES, &clave)?;
             // Referencias aparte que pudieran quedar (no debería haber).

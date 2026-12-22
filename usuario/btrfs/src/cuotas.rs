@@ -25,9 +25,27 @@
 //! o se pide con `recontar_cuotas`, se cuentan de cero recorriendo todo el
 //! árbol de extensiones, y se quita la marca.
 //!
-//! Los límites se guardan tal como están; las cuotas simples (squota) solo
-//! se leen (el volumen se monta de solo lectura, como cualquier
-//! característica que esta pieza no escribe).
+//! Cuotas simples (squota, bandera SIMPLE_MODE del estado y característica
+//! SIMPLE_QUOTA): cada extensión cuenta para un solo subvolumen, su dueño, y
+//! solo si es de la generación en que se activaron o posterior. El dueño de
+//! una extensión de datos queda escrito en su ítem (referencia en línea
+//! OWNER_REF, la primera); el de un bloque de árbol es el dueño de su
+//! cabecera. Al crearse el ítem de una extensión se suma su largo al grupo
+//! de su dueño y a sus ancestros (referido y exclusivo por igual), y al
+//! quitarse se resta; nada se recorre. Una extensión de datos reubicada por
+//! el balance conserva su dueño y su generación, así que la cuenta no
+//! cambia. Los grupos de nivel mayor que 0 suman a sus miembros de nivel 0;
+//! al cambiar las relaciones se vuelven a sumar.
+//!
+//! Límites (ítem QGROUP_LIMIT, banderas MAX_RFER y MAX_EXCL): lo que agrega
+//! espacio a un subvolumen (escribir datos, crear nodos, nombres o
+//! atributos) reserva lo que va a ocupar en su grupo de nivel 0 y en todos
+//! sus ancestros: los datos que se asignan y un bloque de árbol por
+//! operación. Si con lo reservado en la transacción el referido o el
+//! exclusivo de alguno pasara de su límite, la operación falla con
+//! `CuotaExcedida` (el grupo que no alcanza) y no deja rastro. Lo reservado
+//! se suelta al confirmar, cuando las cuentas ya dicen lo ocupado. Quitar
+//! nunca falla por cuota.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -40,9 +58,51 @@ use crate::formato::*;
 
 type R<T> = Result<T, ErrorArchivos>;
 
+/// Los grupos que contienen a `q` (incluido él) según el mapa de padres.
+fn ancestros_de(padres: &BTreeMap<u64, Vec<u64>>, q: u64) -> BTreeSet<u64> {
+    let mut a = BTreeSet::new();
+    let mut pila = vec![q];
+    while let Some(x) = pila.pop() {
+        if a.insert(x) {
+            if let Some(ps) = padres.get(&x) {
+                pila.extend(ps.iter().copied());
+            }
+        }
+    }
+    a
+}
+
+/// Cuotas simples: cada grupo de nivel mayor que 0 es la suma de sus
+/// miembros de nivel 0 (cada uno una vez, aunque llegue por varios caminos).
+pub(crate) fn sumar_superiores(grupos: &mut BTreeMap<u64, [u64; 4]>, padres: &BTreeMap<u64, Vec<u64>>) {
+    for (&q, g) in grupos.iter_mut() {
+        if q >> 48 != 0 {
+            *g = [0; 4];
+        }
+    }
+    let base: Vec<(u64, [u64; 4])> = grupos.iter().filter(|(q, _)| *q >> 48 == 0).map(|(&q, &g)| (q, g)).collect();
+    for (q, g) in base {
+        for a in ancestros_de(padres, q) {
+            if a == q {
+                continue;
+            }
+            if let Some(s) = grupos.get_mut(&a) {
+                for i in 0..4 {
+                    s[i] = s[i].wrapping_add(g[i]);
+                }
+            }
+        }
+    }
+}
+
 /// Banderas del estado de las cuotas.
 const ACTIVAS: u64 = 1 << 0;
 const RECONTANDO: u64 = 1 << 1;
+const MODO_SIMPLE: u64 = 1 << 3;
+
+/// Banderas de un ítem de límites.
+const LIMITE_REFERIDO: u64 = 1 << 0;
+const LIMITE_EXCLUSIVO: u64 = 1 << 1;
 
 /// Bytes de un ítem de información de un grupo de cuota.
 const INFO: usize = 40;
@@ -57,7 +117,10 @@ impl<B: AparatoBloques> Volumen<B> {
     pub(crate) fn cargar_cuotas(&mut self) -> R<()> {
         self.cuotas_activas = false;
         self.cuotas_recontar = false;
+        self.cuotas_simples = None;
         self.cuotas_tocadas.clear();
+        self.cuotas_deltas.clear();
+        self.cuotas_reservadas.clear();
         if !self.raices.contains_key(&objeto::ARBOL_CUOTAS) {
             return Ok(());
         }
@@ -66,8 +129,95 @@ impl<B: AparatoBloques> Volumen<B> {
                 let f = u64_en(&d, ESTADO_CUOTAS_BANDERAS);
                 let generacion = u64_en(&d, 8);
                 self.cuotas_activas = f & ACTIVAS != 0;
-                self.cuotas_recontar = f & (cuota::INCONSISTENTE | RECONTANDO) != 0 || generacion != self.sb.generacion();
+                if f & MODO_SIMPLE != 0 && self.sb.incompat() & incompatible::CUOTAS_SIMPLES != 0 {
+                    if d.len() < 40 {
+                        return Err(self.danado(
+                            "estado de cuotas simples sin generación de activación",
+                            d.len() as u64,
+                            format!("el ítem de estado de las cuotas mide {} bytes y con cuotas simples son 40", d.len()),
+                        ));
+                    }
+                    self.cuotas_simples = Some(u64_en(&d, 32));
+                } else {
+                    self.cuotas_recontar = f & (cuota::INCONSISTENTE | RECONTANDO) != 0 || generacion != self.sb.generacion();
+                }
             }
+        }
+        Ok(())
+    }
+
+    /// Si un árbol cuenta para las cuotas (subvolúmenes e instantáneas; no el
+    /// de reubicación de datos).
+    pub(crate) fn cuenta_para_cuotas(id: u64) -> bool {
+        es_arbol_fs(id) && id != objeto::REUBICACION_DATOS && id >> 48 == 0
+    }
+
+    /// Cuotas simples: una extensión con dueño `dueno` y generación
+    /// `generacion` entra (`bytes` > 0) o sale (< 0) del volumen.
+    pub(crate) fn delta_cuota_simple(&mut self, dueno: u64, generacion: u64, bytes: i64) {
+        let desde = match self.cuotas_simples {
+            Some(g) if self.cuotas_activas => g,
+            _ => return,
+        };
+        if Self::cuenta_para_cuotas(dueno) && generacion >= desde {
+            *self.cuotas_deltas.entry(dueno).or_insert(0) += bytes;
+        }
+    }
+
+    /// Los grupos que contienen al grupo `q` (incluido él), por las
+    /// relaciones del árbol de cuotas.
+    fn ancestros_cuota(&mut self, q: u64) -> R<Vec<u64>> {
+        let mut out = Vec::new();
+        let mut pila = vec![q];
+        let mut vistos = BTreeSet::new();
+        while let Some(x) = pila.pop() {
+            if !vistos.insert(x) {
+                continue;
+            }
+            out.push(x);
+            self.recorrer(objeto::ARBOL_CUOTAS, Clave::nueva(x, tipo::CUOTA_RELACION, 0), &mut |k, _| {
+                if k.objeto != x || k.tipo != tipo::CUOTA_RELACION {
+                    return false;
+                }
+                if k.desp >> 48 > x >> 48 {
+                    pila.push(k.desp);
+                }
+                true
+            })?;
+        }
+        Ok(out)
+    }
+
+    /// Reserva `bytes` que el subvolumen `s` va a ocupar: falla con
+    /// `CuotaExcedida` si algún grupo que lo contiene pasaría de su límite.
+    pub(crate) fn reservar_cuota(&mut self, s: u64, bytes: u64) -> R<()> {
+        if !self.cuotas_activas || bytes == 0 || !Self::cuenta_para_cuotas(s) {
+            return Ok(());
+        }
+        let grupos = self.ancestros_cuota(s)?;
+        for &q in &grupos {
+            let lim = match self.item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_LIMITE, q))? {
+                Some(d) if d.len() >= 24 => d,
+                _ => continue,
+            };
+            let banderas = u64_en(&lim, 0);
+            if banderas & (LIMITE_REFERIDO | LIMITE_EXCLUSIVO) == 0 {
+                continue;
+            }
+            let (rfer, excl) = match self.item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_INFO, q))? {
+                Some(d) if d.len() >= INFO => (u64_en(&d, 8), u64_en(&d, 24)),
+                _ => (0, 0),
+            };
+            let reservado = self.cuotas_reservadas.get(&q).copied().unwrap_or(0);
+            let pasa = |actual: u64, maximo: u64| actual.saturating_add(reservado).saturating_add(bytes) > maximo;
+            if (banderas & LIMITE_REFERIDO != 0 && pasa(rfer, u64_en(&lim, 8)))
+                || (banderas & LIMITE_EXCLUSIVO != 0 && pasa(excl, u64_en(&lim, 16)))
+            {
+                return Err(ErrorArchivos::CuotaExcedida { grupo: q });
+            }
+        }
+        for q in grupos {
+            *self.cuotas_reservadas.entry(q).or_insert(0) += bytes;
         }
         Ok(())
     }
@@ -75,7 +225,7 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Anota una extensión cuyas referencias cambian, si puede contar para
     /// las cuotas.
     pub(crate) fn tocar_cuota(&mut self, bytenr: u64, arbol: bool, nivel: u8, largo: u64, b: &Backref) {
-        if !self.cuotas_activas {
+        if !self.cuotas_activas || self.cuotas_simples.is_some() {
             return;
         }
         let cuenta = match b {
@@ -90,7 +240,7 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Anota todo lo que alcanza el subárbol de `bytenr`: bloques y
     /// extensiones de datos.
     pub(crate) fn marcar_subarbol_cuotas(&mut self, bytenr: u64, nivel: u8) -> R<()> {
-        if !self.cuotas_activas {
+        if !self.cuotas_activas || self.cuotas_simples.is_some() {
             return Ok(());
         }
         let nodo = self.nodo as u64;
@@ -271,7 +421,7 @@ impl<B: AparatoBloques> Volumen<B> {
 
     /// Antes de confirmar: las raíces de antes de cada extensión tocada.
     pub(crate) fn cuotas_antes(&mut self) -> R<BTreeMap<u64, BTreeSet<u64>>> {
-        if !self.cuotas_activas || self.cuotas_recontar {
+        if !self.cuotas_activas || self.cuotas_recontar || self.cuotas_simples.is_some() {
             return Ok(BTreeMap::new());
         }
         let tocadas: Vec<(u64, Tocada)> = self.cuotas_tocadas.iter().map(|(&b, &t)| (b, t)).collect();
@@ -293,37 +443,10 @@ impl<B: AparatoBloques> Volumen<B> {
             self.cuotas_tocadas.clear();
             return Ok(());
         }
-        let t = self.trans;
-        // Grupos de cuota, sus relaciones y los subvolúmenes que existen.
-        let mut grupos: BTreeMap<u64, [u64; 4]> = BTreeMap::new();
-        let mut padres: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        self.recorrer(objeto::ARBOL_CUOTAS, Clave::MINIMA, &mut |k, d| {
-            match k.tipo {
-                tipo::CUOTA_INFO if d.len() >= INFO => {
-                    grupos.insert(k.desp, [u64_en(d, 8), u64_en(d, 16), u64_en(d, 24), u64_en(d, 32)]);
-                }
-                tipo::CUOTA_RELACION if k.desp >> 48 > k.objeto >> 48 => {
-                    padres.entry(k.objeto).or_default().push(k.desp);
-                }
-                _ => {}
-            }
-            true
-        })?;
-        let mut subvols: Vec<u64> = Vec::new();
-        self.recorrer(objeto::ARBOL_RAIZ, Clave::MINIMA, &mut |k, _| {
-            if k.tipo == tipo::RAIZ && es_arbol_fs(k.objeto) && k.objeto != objeto::REUBICACION_DATOS {
-                subvols.push(k.objeto);
-            }
-            true
-        })?;
-        // Cada subvolumen tiene su grupo de nivel 0, como lo crea Linux.
-        let mut nuevos: Vec<u64> = Vec::new();
-        for s in subvols {
-            if !grupos.contains_key(&s) {
-                grupos.insert(s, [0; 4]);
-                nuevos.push(s);
-            }
+        if self.cuotas_simples.is_some() {
+            return self.cuotas_simples_despues();
         }
+        let (mut grupos, padres, nuevos) = self.grupos_cuota()?;
         let antes = grupos.clone();
         // Ancestros de cada grupo (incluido él).
         let mut ancestros_memo: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
@@ -331,15 +454,7 @@ impl<B: AparatoBloques> Volumen<B> {
             if let Some(a) = ancestros_memo.get(&q) {
                 return a.clone();
             }
-            let mut a = BTreeSet::new();
-            let mut pila = vec![q];
-            while let Some(x) = pila.pop() {
-                if a.insert(x) {
-                    if let Some(ps) = padres.get(&x) {
-                        pila.extend(ps.iter().copied());
-                    }
-                }
-            }
+            let a = ancestros_de(&padres, q);
             ancestros_memo.insert(q, a.clone());
             a
         };
@@ -425,8 +540,50 @@ impl<B: AparatoBloques> Volumen<B> {
             }
         }
         self.cuotas_tocadas.clear();
-        // Ítems.
-        for (&q, g) in &grupos {
+        self.escribir_grupos_cuota(&grupos, &antes, &nuevos, recontar)
+    }
+
+    /// Los grupos de cuota con sus cuatro cuentas, los padres de cada uno y
+    /// los grupos de nivel 0 que faltan para subvolúmenes que existen (se
+    /// agregan en cero, como los crea Linux).
+    pub(crate) fn grupos_cuota(&mut self) -> R<(BTreeMap<u64, [u64; 4]>, BTreeMap<u64, Vec<u64>>, Vec<u64>)> {
+        let mut grupos: BTreeMap<u64, [u64; 4]> = BTreeMap::new();
+        let mut padres: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        self.recorrer(objeto::ARBOL_CUOTAS, Clave::MINIMA, &mut |k, d| {
+            match k.tipo {
+                tipo::CUOTA_INFO if d.len() >= INFO => {
+                    grupos.insert(k.desp, [u64_en(d, 8), u64_en(d, 16), u64_en(d, 24), u64_en(d, 32)]);
+                }
+                tipo::CUOTA_RELACION if k.desp >> 48 > k.objeto >> 48 => {
+                    padres.entry(k.objeto).or_default().push(k.desp);
+                }
+                _ => {}
+            }
+            true
+        })?;
+        let mut subvols: Vec<u64> = Vec::new();
+        self.recorrer(objeto::ARBOL_RAIZ, Clave::MINIMA, &mut |k, _| {
+            if k.tipo == tipo::RAIZ && Self::cuenta_para_cuotas(k.objeto) {
+                subvols.push(k.objeto);
+            }
+            true
+        })?;
+        let mut nuevos: Vec<u64> = Vec::new();
+        for s in subvols {
+            if !grupos.contains_key(&s) {
+                grupos.insert(s, [0; 4]);
+                nuevos.push(s);
+            }
+        }
+        Ok((grupos, padres, nuevos))
+    }
+
+    /// Escribe los ítems de los grupos que cambiaron (y los nuevos, con sus
+    /// límites en cero) y la generación del estado; si se contó de cero,
+    /// quita las marcas de inconsistentes y de recuento.
+    fn escribir_grupos_cuota(&mut self, grupos: &BTreeMap<u64, [u64; 4]>, antes: &BTreeMap<u64, [u64; 4]>, nuevos: &[u64], recontar: bool) -> R<()> {
+        let t = self.trans;
+        for (&q, g) in grupos {
             let es_nuevo = nuevos.contains(&q);
             if !es_nuevo && antes.get(&q) == Some(g) {
                 continue;
@@ -456,7 +613,79 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok(())
     }
 
-    /// Vuelve a contar las cuotas de cero y confirma.
+    /// Cuotas simples, al confirmar: suma lo que ganó o perdió cada dueño a
+    /// su grupo de nivel 0 (o, si se pidió, cuenta de cero desde el árbol de
+    /// extensiones) y vuelve a sumar los grupos de nivel mayor desde sus
+    /// miembros de nivel 0.
+    fn cuotas_simples_despues(&mut self) -> R<()> {
+        let (mut grupos, padres, nuevos) = self.grupos_cuota()?;
+        let antes = grupos.clone();
+        let deltas = core::mem::take(&mut self.cuotas_deltas);
+        let recontar = self.cuotas_recontar;
+        if recontar {
+            let cuentas = self.cuotas_simples_de_cero()?;
+            for (&q, g) in grupos.iter_mut() {
+                if q >> 48 == 0 {
+                    let c = cuentas.get(&q).copied().unwrap_or(0);
+                    *g = [c; 4];
+                }
+            }
+        } else {
+            for (dueno, d) in deltas {
+                if let Some(g) = grupos.get_mut(&dueno) {
+                    for x in g.iter_mut() {
+                        *x = (*x as i64).wrapping_add(d) as u64;
+                    }
+                }
+            }
+        }
+        sumar_superiores(&mut grupos, &padres);
+        self.escribir_grupos_cuota(&grupos, &antes, &nuevos, recontar)
+    }
+
+    /// Cuotas simples contadas de cero: lo que tiene cada dueño según el
+    /// árbol de extensiones (extensiones de datos por su OWNER_REF, bloques
+    /// de árbol por el dueño de su cabecera, solo las de la generación de
+    /// activación o posteriores).
+    pub(crate) fn cuotas_simples_de_cero(&mut self) -> R<BTreeMap<u64, u64>> {
+        let desde = self.cuotas_simples.unwrap_or(0);
+        let mut items: Vec<(Clave, Vec<u8>)> = Vec::new();
+        self.recorrer(objeto::ARBOL_EXTENSIONES, Clave::MINIMA, &mut |k, d| {
+            if k.tipo == tipo::EXTENSION || k.tipo == tipo::METADATOS {
+                items.push((*k, d.to_vec()));
+            }
+            true
+        })?;
+        let nodo = self.nodo as u64;
+        let mut cuentas: BTreeMap<u64, u64> = BTreeMap::new();
+        for (k, d) in items {
+            let item = match ItemExtension::leer(&k, &d) {
+                Some(i) => i,
+                None => continue,
+            };
+            if item.generacion < desde {
+                continue;
+            }
+            let es_arbol = k.tipo == tipo::METADATOS || item.banderas & extension::ARBOL != 0;
+            let (dueno, largo) = if es_arbol {
+                let nivel = if k.tipo == tipo::METADATOS { k.desp as u8 } else { item.info_arbol.map(|x| x.1).unwrap_or(0) };
+                let b = self.bloque(k.objeto, Some(nivel), None)?;
+                (cab_dueno(&b), nodo)
+            } else {
+                match item.dueno {
+                    Some(o) => (o, k.desp),
+                    None => continue,
+                }
+            };
+            if Self::cuenta_para_cuotas(dueno) {
+                *cuentas.entry(dueno).or_insert(0) += largo;
+            }
+        }
+        Ok(cuentas)
+    }
+
+    /// Vuelve a contar las cuotas de cero y confirma (con cuotas simples,
+    /// desde los dueños que dice el árbol de extensiones).
     pub fn recontar_cuotas(&mut self) -> Result<(), ErrorArchivos> {
         self.comprobar_escritura()?;
         if !self.cuotas_activas {
@@ -495,5 +724,174 @@ impl<B: AparatoBloques> Volumen<B> {
             Some(d) if d.len() >= 32 => Ok(u64_en(&d, ESTADO_CUOTAS_BANDERAS) & (cuota::INCONSISTENTE | RECONTANDO) == 0 && u64_en(&d, 8) == self.sb.generacion()),
             _ => Ok(false),
         }
+    }
+
+    /// Si las cuotas activas son simples (squota).
+    pub fn cuotas_son_simples(&self) -> bool {
+        self.cuotas_activas && self.cuotas_simples.is_some()
+    }
+
+    /// Comprueba que las cuotas estén activas y abre la transacción.
+    fn preparar_cambio_cuotas(&mut self) -> R<()> {
+        self.comprobar_escritura()?;
+        if !self.cuotas_activas {
+            return Err(ErrorArchivos::NoSoportado);
+        }
+        Ok(())
+    }
+
+    /// Los límites de un grupo de cuota: `(máximo referido, máximo
+    /// exclusivo)`, `None` donde no hay límite.
+    pub fn limite_cuota(&mut self, grupo: u64) -> Result<(Option<u64>, Option<u64>), ErrorArchivos> {
+        if !self.raices.contains_key(&objeto::ARBOL_CUOTAS) {
+            return Err(ErrorArchivos::NoSoportado);
+        }
+        if self.item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_INFO, grupo))?.is_none() {
+            return Err(ErrorArchivos::NoExiste);
+        }
+        Ok(match self.item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_LIMITE, grupo))? {
+            Some(d) if d.len() >= 24 => {
+                let f = u64_en(&d, 0);
+                (
+                    if f & LIMITE_REFERIDO != 0 { Some(u64_en(&d, 8)) } else { None },
+                    if f & LIMITE_EXCLUSIVO != 0 { Some(u64_en(&d, 16)) } else { None },
+                )
+            }
+            _ => (None, None),
+        })
+    }
+
+    /// Pone (o quita, con `None`) los límites de referido y exclusivo de un
+    /// grupo de cuota, y confirma. Las demás banderas del ítem se conservan.
+    pub fn poner_limite_cuota(&mut self, grupo: u64, max_referido: Option<u64>, max_exclusivo: Option<u64>) -> Result<(), ErrorArchivos> {
+        self.preparar_cambio_cuotas()?;
+        self.operacion(&mut |v| {
+            v.empezar()?;
+            if v.item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_INFO, grupo))?.is_none() {
+                return Err(ErrorArchivos::NoExiste);
+            }
+            let clave = Clave::nueva(0, tipo::CUOTA_LIMITE, grupo);
+            let mut d = match v.item(objeto::ARBOL_CUOTAS, clave)? {
+                Some(d) if d.len() >= LIMITE => d,
+                _ => vec![0u8; LIMITE],
+            };
+            let mut f = u64_en(&d, 0) & !(LIMITE_REFERIDO | LIMITE_EXCLUSIVO);
+            if let Some(m) = max_referido {
+                f |= LIMITE_REFERIDO;
+                poner_u64(&mut d, 8, m);
+            } else {
+                poner_u64(&mut d, 8, 0);
+            }
+            if let Some(m) = max_exclusivo {
+                f |= LIMITE_EXCLUSIVO;
+                poner_u64(&mut d, 16, m);
+            } else {
+                poner_u64(&mut d, 16, 0);
+            }
+            poner_u64(&mut d, 0, f);
+            v.poner_item(objeto::ARBOL_CUOTAS, clave, &d)
+        })?;
+        self.confirmar()
+    }
+
+    /// Crea un grupo de cuota vacío (sin límites), y confirma.
+    pub fn crear_grupo_cuota(&mut self, grupo: u64) -> Result<(), ErrorArchivos> {
+        self.preparar_cambio_cuotas()?;
+        self.operacion(&mut |v| {
+            v.empezar()?;
+            if v.item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_INFO, grupo))?.is_some() {
+                return Err(ErrorArchivos::YaExiste);
+            }
+            let mut d = vec![0u8; INFO];
+            poner_u64(&mut d, 0, v.trans);
+            v.insertar_item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_INFO, grupo), &d)?;
+            v.poner_item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_LIMITE, grupo), &[0u8; LIMITE])
+        })?;
+        self.confirmar()
+    }
+
+    /// Quita un grupo de cuota con sus límites y sus relaciones con los
+    /// grupos que lo contienen, y confirma. No se quita el grupo de un
+    /// subvolumen que existe ni uno que todavía tiene miembros.
+    pub fn quitar_grupo_cuota(&mut self, grupo: u64) -> Result<(), ErrorArchivos> {
+        self.preparar_cambio_cuotas()?;
+        self.operacion(&mut |v| {
+            v.empezar()?;
+            if v.item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_INFO, grupo))?.is_none() {
+                return Err(ErrorArchivos::NoExiste);
+            }
+            if grupo >> 48 == 0 && v.cargar_raiz(grupo)? {
+                return Err(ErrorArchivos::Ocupado);
+            }
+            let mut relaciones: Vec<u64> = Vec::new();
+            v.recorrer(objeto::ARBOL_CUOTAS, Clave::nueva(grupo, tipo::CUOTA_RELACION, 0), &mut |k, _| {
+                if k.objeto != grupo || k.tipo != tipo::CUOTA_RELACION {
+                    return false;
+                }
+                relaciones.push(k.desp);
+                true
+            })?;
+            if relaciones.iter().any(|&o| o >> 48 < grupo >> 48) {
+                return Err(ErrorArchivos::DirectorioNoVacio);
+            }
+            for o in relaciones {
+                v.borrar_item(objeto::ARBOL_CUOTAS, &Clave::nueva(grupo, tipo::CUOTA_RELACION, o))?;
+                v.borrar_item(objeto::ARBOL_CUOTAS, &Clave::nueva(o, tipo::CUOTA_RELACION, grupo))?;
+            }
+            v.borrar_item(objeto::ARBOL_CUOTAS, &Clave::nueva(0, tipo::CUOTA_INFO, grupo))?;
+            v.borrar_item(objeto::ARBOL_CUOTAS, &Clave::nueva(0, tipo::CUOTA_LIMITE, grupo))?;
+            v.cuotas_reservadas.remove(&grupo);
+            v.cuotas_recontar = v.cuotas_simples.is_none();
+            Ok(())
+        })?;
+        self.confirmar()
+    }
+
+    /// Hace a `hijo` miembro de `padre` (de nivel mayor), y confirma. Las
+    /// cuentas se ponen al día en la confirmación: con cuotas simples, los
+    /// grupos de nivel mayor se vuelven a sumar; con las de siempre, se
+    /// cuentan de cero.
+    pub fn relacionar_cuotas(&mut self, hijo: u64, padre: u64) -> Result<(), ErrorArchivos> {
+        self.cambiar_relacion_cuotas(hijo, padre, true)
+    }
+
+    /// Quita a `hijo` de `padre`, y confirma (las cuentas, como en
+    /// `relacionar_cuotas`).
+    pub fn separar_cuotas(&mut self, hijo: u64, padre: u64) -> Result<(), ErrorArchivos> {
+        self.cambiar_relacion_cuotas(hijo, padre, false)
+    }
+
+    fn cambiar_relacion_cuotas(&mut self, hijo: u64, padre: u64, unir: bool) -> R<()> {
+        self.preparar_cambio_cuotas()?;
+        if padre >> 48 <= hijo >> 48 {
+            return Err(ErrorArchivos::ArgumentoInvalido);
+        }
+        self.operacion(&mut |v| {
+            v.empezar()?;
+            for q in [hijo, padre] {
+                if v.item(objeto::ARBOL_CUOTAS, Clave::nueva(0, tipo::CUOTA_INFO, q))?.is_none() {
+                    return Err(ErrorArchivos::NoExiste);
+                }
+            }
+            let k1 = Clave::nueva(hijo, tipo::CUOTA_RELACION, padre);
+            let k2 = Clave::nueva(padre, tipo::CUOTA_RELACION, hijo);
+            let existe = v.item(objeto::ARBOL_CUOTAS, k1)?.is_some();
+            if unir {
+                if existe {
+                    return Err(ErrorArchivos::YaExiste);
+                }
+                v.insertar_item(objeto::ARBOL_CUOTAS, k1, &[])?;
+                v.poner_item(objeto::ARBOL_CUOTAS, k2, &[])?;
+            } else {
+                if !existe {
+                    return Err(ErrorArchivos::NoExiste);
+                }
+                v.borrar_item(objeto::ARBOL_CUOTAS, &k1)?;
+                v.borrar_item(objeto::ARBOL_CUOTAS, &k2)?;
+            }
+            v.cuotas_recontar = v.cuotas_simples.is_none();
+            Ok(())
+        })?;
+        self.confirmar()
     }
 }
