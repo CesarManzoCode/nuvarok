@@ -58,11 +58,15 @@ listar, a partir de lo que existe en ese momento.
   `reposo/<i>/{tipo, latencia_ns, entradas, tiempo_ns, intercepciones}`.
 - `planificador/`: `cambios`, `hilos_listos`, `latencia_maxima_ns`, `utilizacion` (lista por CPU).
 - `memoria/`: `total`, `libre`, `nucleo`, `tablas_paginas`, `recuperable`, `tamano_pagina`, `listas_cpu`,
-  `zonas/{dma32,normal}/{libre,total}`, `emergencia/{actual,objetivo}`, `paginas/<estado>` (en páginas), `presion/*`.
+  `zonas/{dma32,normal}/{libre,total}`, `emergencia/{actual,objetivo}`, `paginas/<estado>` (en páginas), `presion/*`,
+  `respaldo/`: `respaldos`, `ranuras`, `ocupadas` (sumas de los que existen), `guardando`, `cargando` (en vuelo),
+  `guardadas`, `cargadas`, `soltadas`, `fallos_guardar`, `fallos_cargar` (sumas de los que existen: bajan al irse uno),
+  `canceladas` (tocadas mientras se guardaban), `perdidas` (por la muerte de un respaldo) y `politica/<campo>`; en
+  páginas, y `DebeEsperar` si la central está tomada.
 - `procesos` (valor: cantidad) `/<id>/`: `nombre`, `terminado`, `iniciado`, `del_nucleo`, `codigo_salida`, `grupo`,
   `tiempo_usuario_ns`, `tiempo_nucleo_ns`, `fallos_pagina`, `manijas` y `hilos` (valor: cantidad) `/<id>/`:
   `nombre`, `del_nucleo`, `estado`, `estado_nombre`, `cpu`, tiempos, `cambios_contexto`, `clase`, `prioridad`.
-- `grupos/<id>/`: `padre`, `terminado`, `procesos`, `hilos`, `manijas`, `memoria`, `memoria_maxima`,
+- `grupos/<id>/`: `padre`, `terminado`, `procesos`, `hilos`, `manijas`, `memoria`, `memoria_maxima`, `memoria_guardada` (bytes en un respaldo),
   `limite_memoria_blando`, `limite_memoria_duro` (sin límite = `i64::MAX`), `tiempo_cpu_ns`, `limitaciones_cpu`.
 - `aparatos` (valor: cantidad) `/<segmento:bus:dispositivo.función>/`: `fabricante`, `aparato`, `clase`, `subclase`,
   `interfaz`, `revision`, `grupo`, `es_puente`, `del_sistema`, `vectores_msi`, `vectores_msix`, `entregado`, `retirado`,
