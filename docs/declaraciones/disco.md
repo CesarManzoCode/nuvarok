@@ -208,7 +208,7 @@ lanzarlo tiene todos los derechos.
 
 **Cliente.** `Cliente::nuevo(canal)`, `listar`, `identificar`, `particiones`,
 `leer`, `escribir`, `vaciar`, `leer_memoria`, `escribir_memoria`, `errores`, `energia`,
-`conectar(solo_lectura)` y `bloques(objetivo)`, que da un `Bloques` que
+`conectar(solo_lectura)` y `bloques(objetivo)`, que da un `Bloques` (con `AparatoBloques::identidad`: el disco y la partición, para que el servicio de archivos no monte dos veces lo mismo) que
 implementa `comun::bloques::AparatoBloques` (así [fat](fat.md) se monta sobre
 una partición real). `Objetivo::disco(n)` y `Objetivo::particion(n, p)`
 eligen el disco o una partición.

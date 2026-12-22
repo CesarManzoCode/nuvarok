@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -243,8 +243,13 @@ por el código de salida del hijo.
   (relativos, absolutos, ciclos y límite), enlaces duros y archivos abiertos,
   un montaje temporal, montajes enlazados y apilados, desmontar ocupado y
   diferido, las imágenes `fat12.img`, `fat16.img` y `fat32.img` del paquete
-  (copiadas a memoria propia) montadas por el servicio con sus archivos
-  conocidos y con cambios que sobreviven a desmontar y volver a montar,
+  (copiadas a memoria propia, cada una con su número de serie) montadas por
+  el servicio con sus archivos conocidos y con cambios que sobreviven a
+  desmontar y volver a montar; `ext4.img`, una imagen de `btrfs.img` (`zstd`) y
+  `ntfs.img` por el mismo camino, la reserva de ext4 según la credencial, el
+  doble montaje rechazado, los motivos completos de solo lectura y de rechazo y
+  el renombrar atómico de FAT (todo sobre discos en memoria, nunca `disco`).
+  Los archivos del paquete se buscan en minúsculas ([E-075](../errores/E-075.md)),
   permisos con varias credenciales (lo que debe negarse se niega), conexiones
   con otra credencial y espacios de nombres, las cachés con sus contadores
   (la segunda lectura no va al formato, lectura anticipada, tope de

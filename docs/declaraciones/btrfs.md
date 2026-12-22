@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/btrfs
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-065, E-066, E-067]
+errores: [E-065, E-066, E-067, E-077]
 zonas_protegidas:
   - ruta: usuario/btrfs/src/transaccion.rs#confirmar_adentro
     huella: ""

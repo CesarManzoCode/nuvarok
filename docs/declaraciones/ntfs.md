@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ntfs
 depende_de: [comun]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-031, D-035, D-038, D-045]
-errores: [E-070, E-071, E-072]
+errores: [E-070, E-071, E-072, E-077]
 zonas_protegidas:
   - ruta: usuario/ntfs/src/volumen.rs#Geometria::leer
     huella: ""
