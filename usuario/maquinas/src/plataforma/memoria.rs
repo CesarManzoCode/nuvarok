@@ -141,6 +141,14 @@ impl Ram {
     }
 }
 
+impl Drop for Ram {
+    fn drop(&mut self) {
+        // SEGURIDAD: el mapeo es de este valor; los punteros que entrega no
+        // salen de sus métodos.
+        let _ = unsafe { nv::memoria::desmapear(self.base, self.tamano) };
+    }
+}
+
 impl MemoriaInvitado for Ram {
     fn leer(&self, direccion: u64, destino: &mut [u8]) -> Result<(), FueraDeMemoria> {
         let largo = destino.len();
