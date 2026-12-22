@@ -14,13 +14,14 @@
 //! - Una operación del rasgo `SistemaArchivos` es atómica: si falla a medias, el
 //!   volumen vuelve a como estaba antes de ella (`atomico`).
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use comun::archivos::{ErrorArchivos, Tiempo};
+use comun::archivos::{Credencial, ErrorArchivos, Tiempo};
 use comun::bloques::AparatoBloques;
 
 use crate::crc::{crc16, crc32c};
@@ -29,6 +30,43 @@ use crate::formato::*;
 use crate::huerfanos::EstadoHuerfanos;
 
 pub(crate) type R<T> = Result<T, ErrorArchivos>;
+
+/// Lee bloques del formato (de `tb` bytes) de un aparato de bloques de `td` bytes.
+fn dev_leer(dev: &mut dyn AparatoBloques, td: usize, tb: usize, bloque: u64, destino: &mut [u8]) -> R<()> {
+    if td <= tb {
+        let ratio = (tb / td) as u64;
+        dev.leer(bloque * ratio, destino)?;
+    } else {
+        let desde = bloque * tb as u64;
+        let td = td as u64;
+        let ini = desde / td;
+        let fin = (desde + destino.len() as u64).div_ceil(td);
+        let mut tmp = vec![0u8; ((fin - ini) * td) as usize];
+        dev.leer(ini, &mut tmp)?;
+        let o = (desde - ini * td) as usize;
+        destino.copy_from_slice(&tmp[o..o + destino.len()]);
+    }
+    Ok(())
+}
+
+/// Escribe bloques del formato en un aparato de bloques de `td` bytes.
+fn dev_escribir(dev: &mut dyn AparatoBloques, td: usize, tb: usize, bloque: u64, origen: &[u8]) -> R<()> {
+    if td <= tb {
+        let ratio = (tb / td) as u64;
+        dev.escribir(bloque * ratio, origen)?;
+    } else {
+        let desde = bloque * tb as u64;
+        let td = td as u64;
+        let ini = desde / td;
+        let fin = (desde + origen.len() as u64).div_ceil(td);
+        let mut tmp = vec![0u8; ((fin - ini) * td) as usize];
+        dev.leer(ini, &mut tmp)?;
+        let o = (desde - ini * td) as usize;
+        tmp[o..o + origen.len()].copy_from_slice(origen);
+        dev.escribir(ini, &tmp)?;
+    }
+    Ok(())
+}
 
 /// Geometría del volumen, calculada al montar.
 #[derive(Clone, Copy, Debug)]
@@ -161,6 +199,9 @@ pub(crate) struct Instantanea {
 
 pub struct Volumen<B: AparatoBloques> {
     pub(crate) disp: B,
+    /// El aparato del diario, si está aparte, y su tamaño de bloque.
+    pub(crate) diario_dev: Option<Box<dyn AparatoBloques>>,
+    pub(crate) tb_diario: usize,
     pub(crate) tb: usize,
     pub(crate) tb_disp: usize,
     pub(crate) sb: Vec<u8>,
@@ -197,6 +238,16 @@ pub struct Volumen<B: AparatoBloques> {
     /// Hasta cuántos bloques sucios se acumulan antes de confirmar.
     pub(crate) umbral: usize,
     pub(crate) contador_diario: u64,
+    /// Quién pide las operaciones: decide si puede usar los bloques reservados.
+    pub(crate) credencial: Option<Credencial>,
+    /// Directorio con índice en el que se vienen vaciando hojas: (nodo, cuántas).
+    pub(crate) dir_vacios: (u32, u32),
+    /// Se está reproduciendo algo solo en memoria (montaje de solo lectura):
+    /// nada puede escribirse directo en el medio.
+    pub(crate) solo_memoria: bool,
+    /// Operaciones internas del propio volumen (reproducciones): pueden usar los
+    /// bloques reservados.
+    pub(crate) uso_interno: bool,
 }
 
 impl<B: AparatoBloques> Volumen<B> {
@@ -204,6 +255,8 @@ impl<B: AparatoBloques> Volumen<B> {
     pub(crate) fn crudo(disp: B, tb_disp: usize, sb: Vec<u8>) -> Volumen<B> {
         Volumen {
             disp,
+            diario_dev: None,
+            tb_diario: 1024,
             tb: 1024,
             tb_disp,
             sb,
@@ -248,6 +301,10 @@ impl<B: AparatoBloques> Volumen<B> {
             contador_generacion: 0x1234_5678,
             umbral: 256,
             contador_diario: 0,
+            credencial: None,
+            dir_vacios: (0, 0),
+            solo_memoria: false,
+            uso_interno: false,
         }
     }
 
@@ -280,41 +337,35 @@ impl<B: AparatoBloques> Volumen<B> {
     // -----------------------------------------------------------------------
 
     pub(crate) fn io_leer(&mut self, bloque: u64, destino: &mut [u8]) -> R<()> {
-        if self.tb_disp <= self.tb {
-            let ratio = (self.tb / self.tb_disp) as u64;
-            self.disp.leer(bloque * ratio, destino)?;
-        } else {
-            let desde = bloque * self.tb as u64;
-            let td = self.tb_disp as u64;
-            let ini = desde / td;
-            let fin = (desde + destino.len() as u64).div_ceil(td);
-            let mut tmp = vec![0u8; ((fin - ini) * td) as usize];
-            self.disp.leer(ini, &mut tmp)?;
-            let o = (desde - ini * td) as usize;
-            destino.copy_from_slice(&tmp[o..o + destino.len()]);
-        }
-        Ok(())
+        dev_leer(&mut self.disp, self.tb_disp, self.tb, bloque, destino)
     }
 
     pub(crate) fn io_escribir(&mut self, bloque: u64, origen: &[u8]) -> R<()> {
-        if self.tb_disp <= self.tb {
-            let ratio = (self.tb / self.tb_disp) as u64;
-            self.disp.escribir(bloque * ratio, origen)?;
-        } else {
-            let desde = bloque * self.tb as u64;
-            let td = self.tb_disp as u64;
-            let ini = desde / td;
-            let fin = (desde + origen.len() as u64).div_ceil(td);
-            let mut tmp = vec![0u8; ((fin - ini) * td) as usize];
-            self.disp.leer(ini, &mut tmp)?;
-            let o = (desde - ini * td) as usize;
-            tmp[o..o + origen.len()].copy_from_slice(origen);
-            self.disp.escribir(ini, &tmp)?;
-        }
-        Ok(())
+        dev_escribir(&mut self.disp, self.tb_disp, self.tb, bloque, origen)
     }
 
+    /// Lee un bloque del aparato del diario externo.
+    pub(crate) fn io_leer_diario(&mut self, bloque: u64, destino: &mut [u8]) -> R<()> {
+        match self.diario_dev.as_mut() {
+            Some(j) => dev_leer(&mut **j, self.tb_diario, self.tb, bloque, destino),
+            None => Err(ErrorArchivos::NoSoportado),
+        }
+    }
+
+    /// Escribe un bloque en el aparato del diario externo.
+    pub(crate) fn io_escribir_diario(&mut self, bloque: u64, origen: &[u8]) -> R<()> {
+        match self.diario_dev.as_mut() {
+            Some(j) => dev_escribir(&mut **j, self.tb_diario, self.tb, bloque, origen),
+            None => Err(ErrorArchivos::NoSoportado),
+        }
+    }
+
+    /// Vacía los aparatos: lo escrito antes queda en el medio. Con un diario
+    /// externo se vacían los dos (el orden entre los dos lo da quien llama).
     pub(crate) fn io_vaciar(&mut self) -> R<()> {
+        if let Some(j) = self.diario_dev.as_mut() {
+            j.vaciar()?;
+        }
         self.disp.vaciar()?;
         Ok(())
     }
@@ -460,6 +511,10 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Entre dos pasos de una operación larga: confirma lo hecho (cada paso
     /// deja el volumen consistente) y empieza a registrar de nuevo.
     pub(crate) fn paso_intermedio(&mut self) -> R<()> {
+        if self.uso_interno {
+            // Una reproducción (commit rápido) se confirma entera o no se confirma.
+            return Ok(());
+        }
         self.confirmar()?;
         if self.deshacer.is_some() {
             self.deshacer = Some(BTreeMap::new());
@@ -491,6 +546,22 @@ impl<B: AparatoBloques> Volumen<B> {
     pub(crate) fn reservados_sb(&self) -> u64 {
         let lo = l32(&self.sb, sb::RESERVADOS_LO) as u64;
         if self.r.es64 { lo | ((l32(&self.sb, sb::RESERVADOS_HI) as u64) << 32) } else { lo }
+    }
+
+    /// Los bloques que solo pueden usar el dueño de la máquina y el usuario o
+    /// grupo reservado del volumen (`s_def_resuid`, `s_def_resgid`).
+    pub(crate) fn puede_usar_reservados(&self) -> bool {
+        if self.uso_interno {
+            return true;
+        }
+        match &self.credencial {
+            None => false,
+            Some(c) => {
+                c.todos_los_permisos
+                    || c.usuario == l16(&self.sb, sb::RESERVA_USUARIO) as u32
+                    || c.es_miembro(l16(&self.sb, sb::RESERVA_GRUPO) as u32)
+            }
+        }
     }
 
     pub(crate) fn compat(&self) -> u32 {

@@ -192,14 +192,21 @@ por el código de salida del hijo.
 - `ext4` (después de `fat`, agregado el 2026-12-20): el sistema de archivos
   [ext4](ext4.md) sobre discos en memoria. `construir.sh` genera con e2fsprogs
   `ext4.img` (ext4 como lo deja `mkfs.ext4` hoy), `ext3.img` (mapa de bloques
-  clásico, nodos de 128 bytes) y `ext4j.img` (diario con transacciones
-  pendientes); cada una se copia del objeto de memoria de solo lectura a
+  clásico, nodos de 128 bytes), `ext4j.img` (diario con transacciones
+  pendientes), `ext4l.img` (datos en línea), `ext4f.img` (`fast_commit`, con
+  un commit rápido que arma la prueba en el área del diario), `ext4x.img` y
+  `diario.img` (diario en otro aparato, que la prueba entrega o no); cada una se copia del objeto de memoria de solo lectura a
   memoria propia y se monta como `DiscoMemoria`. Lee lo conocido, escribe,
   crea, renombra, borra, crece y trunca, desmonta y vuelve a montar, y cuenta
   los bloques de cada dueño contra los mapas de bits después de cada fase;
   además corta la escritura en decenas de puntos (un aparato que deja de
   aceptar escrituras) y comprueba que el diario deja el volumen consistente,
-  y daña a mano superbloque, nodos y bloques para ver el error completo. Nunca
+  y daña a mano superbloque, nodos y bloques para ver el error completo.
+  También prueba los datos en línea (leer, escribir, expandir, directorios
+  con posiciones estables), la compactación de un directorio con índice, los
+  bloques reservados con distintas credenciales, la tabla de nodos de un grupo
+  sin iniciar, el commit rápido pendiente (válido y dañado, con cortes de luz)
+  y el diario en otro aparato (entregado, no entregado y equivocado). Nunca
   toca un disco ni el servicio `disco`.
 - `archivos` (después de `fat`, agregado el 2026-12-20): la interfaz
   `comun::archivos` (ver [comun](comun.md)): reglas de permisos y credenciales,

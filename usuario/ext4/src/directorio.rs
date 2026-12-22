@@ -22,8 +22,9 @@
 //!   hash menor` de la entrada. Una división de hoja mueve entradas de bloque
 //!   pero no cambia su hash, así que la posición sigue valiendo (es el mismo
 //!   criterio que usa Linux).
-//! - Directorio en línea: `.` es 0, `..` es 1 y las demás 2 + el desplazamiento
-//!   dentro del área de entradas.
+//! - Directorio en línea: se lee como su futuro bloque 0 (ver `enlinea.rs`):
+//!   las mismas posiciones `(0 << 32) | desplazamiento` que tendrá después de
+//!   expandirse a un bloque, así que una lectura en curso sigue valiendo.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -243,8 +244,13 @@ impl<B: AparatoBloques> Volumen<B> {
 
     /// Intenta poner una entrada nueva en un bloque; devuelve si cupo.
     pub(crate) fn colocar_en(&mut self, pb: u64, d: &mut [u8], nombre: &[u8], ino: u32, ft: u8) -> R<bool> {
-        let necesario = largo_entrada(nombre.len());
         let lim = self.limite_hoja();
+        self.colocar_en_lim(pb, d, lim, nombre, ino, ft)
+    }
+
+    /// Como `colocar_en`, sobre una cadena de entradas que llega hasta `lim`.
+    pub(crate) fn colocar_en_lim(&mut self, pb: u64, d: &mut [u8], lim: usize, nombre: &[u8], ino: u32, ft: u8) -> R<bool> {
+        let necesario = largo_entrada(nombre.len());
         for e in self.entradas_de(pb, d, lim)? {
             if e.ino == 0 {
                 if e.rec >= necesario {
@@ -277,7 +283,7 @@ impl<B: AparatoBloques> Volumen<B> {
     // Directorios en línea
     // -----------------------------------------------------------------------
 
-    fn en_linea_areas(&mut self, dir: &Inodo) -> R<(u32, Vec<Vec<u8>>)> {
+    pub(crate) fn en_linea_areas(&mut self, dir: &Inodo) -> R<(u32, Vec<Vec<u8>>)> {
         let padre = l32(dir.bloque(), 0);
         let mut areas = vec![dir.bloque()[4..ino::LARGO_BLOQUE].to_vec()];
         let tam = dir.tamano(false) as usize;
@@ -311,33 +317,15 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok((padre, v))
     }
 
-    /// Pasa un directorio en línea a un bloque normal.
+    /// Pasa un directorio en línea a un bloque normal. Cada entrada queda en
+    /// el mismo desplazamiento de su bloque 0 que tenía en el bloque virtual,
+    /// así que las posiciones de lectura siguen valiendo.
     pub(crate) fn expandir_directorio_en_linea(&mut self, dir: &mut Inodo) -> R<()> {
-        let (padre, entradas) = self.dir_en_linea_entradas(dir)?;
+        let d = self.dir_bloque_virtual(dir)?;
         self.salir_de_en_linea(dir)?;
         dir.poner_tamano(0);
         let (_lb, pb) = self.dir_agregar_bloque(dir)?;
-        let mut d = self.hoja_vacia();
-        let lim = self.limite_hoja();
-        // «.» y «..»
-        poner_ent(&mut d, 0, dir.num, 12, b".", FT_DIRECTORIO, self.tb);
-        poner_ent(&mut d, 12, padre, lim - 12, b"..", FT_DIRECTORIO, self.tb);
-        self.dir_guardar(dir, pb, d.clone(), ClaseBloque::Hoja);
-        for e in entradas {
-            let mut bloque = self.meta(pb)?;
-            if !self.colocar_en(pb, &mut bloque, &e.nombre, e.ino, e.ft)? {
-                return Err(self.dano("directorio en línea: no cabe al expandirlo", dir.num as u64, 0, 0));
-            }
-            self.dir_guardar(dir, pb, bloque, ClaseBloque::Hoja);
-        }
-        Ok(())
-    }
-
-    /// Antes de modificar un directorio: si está en línea, se expande.
-    pub(crate) fn dir_preparar(&mut self, dir: &mut Inodo) -> R<()> {
-        if self.es_en_linea(dir) {
-            self.expandir_directorio_en_linea(dir)?;
-        }
+        self.dir_guardar(dir, pb, d, ClaseBloque::Hoja);
         Ok(())
     }
 
@@ -473,6 +461,12 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Agrega la entrada `nombre` → `ino`. El directorio ya está preparado
     /// (no está en línea) y el nombre no existe.
     pub(crate) fn dir_agregar(&mut self, dir: &mut Inodo, nombre: &[u8], ino_n: u32, ft: u8) -> R<()> {
+        if self.es_en_linea(dir) {
+            if self.dir_agregar_en_linea(dir, nombre, ino_n, ft)? {
+                return Ok(());
+            }
+            self.expandir_directorio_en_linea(dir)?;
+        }
         if dir.tiene_bandera(FLAG_INDICE) && self.r.indice_dir {
             return self.dx_insertar(dir, nombre, ino_n, ft);
         }
@@ -499,7 +493,10 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// Quita la entrada `nombre` y devuelve a qué nodo apuntaba.
-    pub(crate) fn dir_quitar(&mut self, dir: &Inodo, nombre: &[u8]) -> R<(u32, u8)> {
+    pub(crate) fn dir_quitar(&mut self, dir: &mut Inodo, nombre: &[u8]) -> R<(u32, u8)> {
+        if self.es_en_linea(dir) {
+            return self.dir_quitar_en_linea(dir, nombre);
+        }
         let u = match self.dir_localizar(dir, nombre)? {
             Some(u) => u,
             None => return Err(ErrorArchivos::NoExiste),
@@ -528,13 +525,23 @@ impl<B: AparatoBloques> Volumen<B> {
                 d[e.off + 7] = 0;
             }
         }
+        let hoja_vacia = clase == ClaseBloque::Hoja
+            && dir.tiene_bandera(FLAG_INDICE)
+            && self.r.indice_dir
+            && !self.entradas_de(pb, &d, self.limite_hoja())?.iter().any(|e| e.ino != 0);
         self.dir_guardar(dir, pb, d, clase);
+        if hoja_vacia {
+            self.dx_hoja_vaciada(dir)?;
+        }
         Ok((u.ino, u.ft))
     }
 
     /// Cambia a qué apunta la entrada `nombre` (reemplazo atómico de un
     /// nombre por otro nodo).
-    pub(crate) fn dir_reemplazar(&mut self, dir: &Inodo, nombre: &[u8], ino_n: u32, ft: u8) -> R<()> {
+    pub(crate) fn dir_reemplazar(&mut self, dir: &mut Inodo, nombre: &[u8], ino_n: u32, ft: u8) -> R<()> {
+        if self.es_en_linea(dir) {
+            return self.dir_reemplazar_en_linea(dir, nombre, ino_n, ft);
+        }
         let u = match self.dir_localizar(dir, nombre)? {
             Some(u) => u,
             None => return Err(ErrorArchivos::NoExiste),
@@ -564,6 +571,40 @@ impl<B: AparatoBloques> Volumen<B> {
         }
     }
 
+    /// Entrega las entradas vivas de una hoja a partir de `off_min`. Devuelve la
+    /// posición de la que no cupo, si la hubo.
+    fn leer_hoja_en_orden(
+        &mut self,
+        pb: u64,
+        d: &[u8],
+        lb: u64,
+        lim: usize,
+        off_min: usize,
+        entrega: &mut dyn FnMut(EntradaDirectorio<'_>) -> bool,
+        entregadas: &mut u32,
+    ) -> R<Option<u64>> {
+        let mut off = 0;
+        while off < lim {
+            let e = match ent_en(d, off, lim, self.tb) {
+                Some(e) => e,
+                None => return Err(self.dano("entrada de directorio inválida", pb, off as u64, 0)),
+            };
+            if e.off >= off_min && e.ino != 0 {
+                if e.ino > self.g.inodos {
+                    return Err(self.dano("entrada de directorio con un nodo fuera de rango", pb, self.g.inodos as u64, e.ino as u64));
+                }
+                let tipo = self.tipo_de_entrada(e.ino, e.ft)?;
+                let nombre = e.nombre(d);
+                if !entrega(EntradaDirectorio { nodo: e.ino as u64, tipo, nombre }) {
+                    return Ok(Some((lb << 32) | e.off as u64));
+                }
+                *entregadas += 1;
+            }
+            off += e.rec;
+        }
+        Ok(None)
+    }
+
     pub(crate) fn dir_leer_orden(
         &mut self,
         dir: &Inodo,
@@ -571,76 +612,36 @@ impl<B: AparatoBloques> Volumen<B> {
         entrega: &mut dyn FnMut(EntradaDirectorio<'_>) -> bool,
     ) -> R<LecturaDirectorio> {
         if self.es_en_linea(dir) {
-            return self.leer_en_linea(dir, posicion, entrega);
+            // Un directorio en línea se lee como su futuro bloque 0.
+            let mut entregadas = 0u32;
+            if posicion >> 32 != 0 {
+                return Ok(LecturaDirectorio { siguiente: 1 << 32, termino: true, entregadas });
+            }
+            let d = self.dir_bloque_virtual(dir)?;
+            let lim = self.limite_hoja();
+            if let Some(sig) = self.leer_hoja_en_orden(dir.num as u64, &d, 0, lim, posicion as usize, entrega, &mut entregadas)? {
+                return Ok(LecturaDirectorio { siguiente: sig, termino: false, entregadas });
+            }
+            return Ok(LecturaDirectorio { siguiente: 1 << 32, termino: true, entregadas });
         }
         if dir.tiene_bandera(FLAG_INDICE) && self.r.indice_dir {
             return self.dx_leer_orden(dir, posicion, entrega);
         }
         let nb = self.dir_bloques(dir);
         let mut lb = posicion >> 32;
-        let desde = (posicion & 0xFFFF_FFFF) as usize;
-        let mut off_min = desde;
+        let mut off_min = (posicion & 0xFFFF_FFFF) as usize;
         let mut entregadas = 0u32;
         while lb < nb {
             let (pb, d, clase) = self.dir_leer(dir, lb)?;
             if clase != ClaseBloque::Nodo {
                 let lim = if clase == ClaseBloque::Raiz { self.tb } else { self.limite_hoja() };
-                let mut off = 0;
-                while off < lim {
-                    let e = match ent_en(&d, off, lim, self.tb) {
-                        Some(e) => e,
-                        None => return Err(self.dano("entrada de directorio inválida", pb, off as u64, 0)),
-                    };
-                    if e.off >= off_min && e.ino != 0 {
-                        if e.ino > self.g.inodos {
-                            return Err(self.dano("entrada de directorio con un nodo fuera de rango", pb, self.g.inodos as u64, e.ino as u64));
-                        }
-                        let tipo = self.tipo_de_entrada(e.ino, e.ft)?;
-                        let nombre = e.nombre(&d);
-                        if !entrega(EntradaDirectorio { nodo: e.ino as u64, tipo, nombre }) {
-                            return Ok(LecturaDirectorio { siguiente: (lb << 32) | e.off as u64, termino: false, entregadas });
-                        }
-                        entregadas += 1;
-                    }
-                    off += e.rec;
+                if let Some(sig) = self.leer_hoja_en_orden(pb, &d, lb, lim, off_min, entrega, &mut entregadas)? {
+                    return Ok(LecturaDirectorio { siguiente: sig, termino: false, entregadas });
                 }
             }
             lb += 1;
             off_min = 0;
         }
         Ok(LecturaDirectorio { siguiente: nb << 32, termino: true, entregadas })
-    }
-
-    fn leer_en_linea(
-        &mut self,
-        dir: &Inodo,
-        posicion: u64,
-        entrega: &mut dyn FnMut(EntradaDirectorio<'_>) -> bool,
-    ) -> R<LecturaDirectorio> {
-        let (padre, entradas) = self.dir_en_linea_entradas(dir)?;
-        let mut entregadas = 0u32;
-        if posicion == 0 {
-            if !entrega(EntradaDirectorio { nodo: dir.num as u64, tipo: TipoNodo::Directorio, nombre: b"." }) {
-                return Ok(LecturaDirectorio { siguiente: 0, termino: false, entregadas });
-            }
-            entregadas += 1;
-        }
-        if posicion <= 1 {
-            let p = if dir.num == INODO_RAIZ { INODO_RAIZ } else { padre };
-            if !entrega(EntradaDirectorio { nodo: p as u64, tipo: TipoNodo::Directorio, nombre: b".." }) {
-                return Ok(LecturaDirectorio { siguiente: 1, termino: false, entregadas });
-            }
-            entregadas += 1;
-        }
-        // Posición de cada entrada: 2 + su orden (las entradas en línea son pocas).
-        let primera = posicion.saturating_sub(2) as usize;
-        for (i, e) in entradas.iter().enumerate().skip(primera) {
-            let tipo = self.tipo_de_entrada(e.ino, e.ft)?;
-            if !entrega(EntradaDirectorio { nodo: e.ino as u64, tipo, nombre: &e.nombre }) {
-                return Ok(LecturaDirectorio { siguiente: 2 + i as u64, termino: false, entregadas });
-            }
-            entregadas += 1;
-        }
-        Ok(LecturaDirectorio { siguiente: 2 + entradas.len() as u64, termino: true, entregadas })
     }
 }

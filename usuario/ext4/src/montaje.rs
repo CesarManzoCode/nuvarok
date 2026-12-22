@@ -17,6 +17,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -216,13 +217,12 @@ impl<B: AparatoBloques> Volumen<B> {
         let incompat = self.incompat();
         let ro = self.ro_compat();
         let mut v: Vec<String> = Vec::new();
-        let tabla_incompat: [(u32, &str); 6] = [
+        let tabla_incompat: [(u32, &str); 5] = [
             (INCOMPAT_INODO_EA, "valores de atributos en nodos aparte (ea_inode)"),
             (INCOMPAT_CIFRADO, "cifrado de archivos (encrypt)"),
             (INCOMPAT_MAYUSCULAS, "nombres sin distinguir mayúsculas (casefold)"),
             (INCOMPAT_COMPRESION, "compresión (compression)"),
             (INCOMPAT_MMP, "protección contra montajes múltiples (mmp)"),
-            (INCOMPAT_DIARIO_APARATO, "diario en un aparato aparte (journal_dev)"),
         ];
         for (b, t) in tabla_incompat {
             if incompat & b != 0 {
@@ -319,10 +319,35 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 }
 
-/// Monta el volumen ext2, ext3 o ext4 del aparato.
-pub fn montar<B: AparatoBloques>(mut aparato: B, opciones: OpcionesMontaje) -> Result<Volumen<B>, ErrorArchivos> {
+/// Monta el volumen ext2, ext3 o ext4 del aparato. Si su diario está en otro
+/// aparato y no se entrega (ver `montar_con_diario`), el volumen se monta de
+/// solo lectura y `motivo_solo_lectura` lo explica.
+pub fn montar<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> Result<Volumen<B>, ErrorArchivos> {
+    montar_interno(aparato, None, opciones)
+}
+
+/// Como `montar`, entregando el aparato del diario externo del volumen (el que
+/// `mke2fs -J device=…` deja). Si el volumen tiene el diario adentro, el
+/// aparato extra no se usa y se informa en los avisos.
+pub fn montar_con_diario<B: AparatoBloques, J: AparatoBloques + 'static>(
+    aparato: B,
+    diario: J,
+    opciones: OpcionesMontaje,
+) -> Result<Volumen<B>, ErrorArchivos> {
+    montar_interno(aparato, Some(Box::new(diario)), opciones)
+}
+
+fn montar_interno<B: AparatoBloques>(
+    mut aparato: B,
+    diario_dev: Option<Box<dyn AparatoBloques>>,
+    opciones: OpcionesMontaje,
+) -> Result<Volumen<B>, ErrorArchivos> {
     let sb = leer_sb_crudo(&mut aparato)?;
     let td = aparato.tamano_bloque();
+    if l16(&sb, sb::MAGIA) == MAGIA && l32(&sb, sb::INCOMPAT) & INCOMPAT_DIARIO_APARATO != 0 {
+        // El aparato es el diario externo de otro volumen, no un sistema de archivos.
+        return Err(ErrorArchivos::NoSoportado);
+    }
     if !sb_plausible(&sb) {
         return Err(ErrorArchivos::Corrupto { texto: "firma del superbloque", numero: l16(&sb, sb::MAGIA) as u64 });
     }
@@ -342,6 +367,12 @@ pub fn montar<B: AparatoBloques>(mut aparato: B, opciones: OpcionesMontaje) -> R
         ));
         return Err(ErrorArchivos::NoSoportado);
     }
+    if incompat & INCOMPAT_DIARIO_APARATO != 0 {
+        v.detalle_dano = Some(String::from(
+            "el aparato es el diario externo de otro volumen (journal_dev), no un sistema de archivos",
+        ));
+        return Err(ErrorArchivos::NoSoportado);
+    }
     if incompat & INCOMPAT_DATOS_DIR != 0 {
         v.detalle_dano = Some(String::from("el volumen usa datos dentro de las entradas de directorio (dirdata), que esta pieza no lee"));
         return Err(ErrorArchivos::NoSoportado);
@@ -351,21 +382,49 @@ pub fn montar<B: AparatoBloques>(mut aparato: B, opciones: OpcionesMontaje) -> R
     if aparato_solo_lectura {
         motivos.push(String::from("el aparato es de solo lectura"));
     }
+    // ¿El diario está en otro aparato?
+    let diario_externo = v.compat() & COMPAT_DIARIO != 0 && l32(&v.sb, sb::DIARIO_INODO) == 0;
+    let necesita_recuperar = incompat & INCOMPAT_RECUPERAR != 0;
+    let mut con_diario_externo = false;
+    if diario_externo {
+        match diario_dev {
+            Some(j) => {
+                v.tb_diario = j.tamano_bloque();
+                v.diario_dev = Some(j);
+                con_diario_externo = true;
+            }
+            None => {
+                motivos.push(String::from(if necesita_recuperar {
+                    "el diario está en otro aparato que no se entregó y tiene transacciones pendientes: no se pueden reproducir y lo que se ve puede estar atrasado"
+                } else {
+                    "el diario está en otro aparato que no se entregó: sin él no se puede escribir con seguridad"
+                }));
+            }
+        }
+    } else if diario_dev.is_some() {
+        v.avisos.push(String::from("se entregó un aparato de diario pero el volumen tiene el diario adentro: no se usa"));
+    }
     let escribir = !opciones.solo_lectura && motivos.is_empty();
 
     // Diario.
-    let necesita_recuperar = incompat & INCOMPAT_RECUPERAR != 0;
     let mut diario = None;
-    if incompat & INCOMPAT_DIARIO_APARATO != 0 {
-        if necesita_recuperar {
-            v.detalle_dano = Some(String::from("el diario está en otro aparato y tiene transacciones pendientes: esta pieza no lo puede reproducir"));
-            return Err(ErrorArchivos::NoSoportado);
-        }
+    let mut rapido: Option<crate::rapido::LecturaRapida> = None;
+    if diario_externo && !con_diario_externo {
+        // Sin el aparato del diario no hay nada que abrir ni que reproducir.
     } else if v.compat() & COMPAT_DIARIO != 0 {
         v.solo_lectura = !escribir;
-        let mut d = v.abrir_diario()?;
+        let mut d = if con_diario_externo { v.abrir_diario_externo()? } else { v.abrir_diario()? };
         if necesita_recuperar {
             let n = v.reproducir_diario(&mut d)?;
+            if let Some(tid) = d.fc_tid {
+                let lectura = v.leer_area_rapida(&d, tid)?;
+                if lectura.commits > 0 {
+                    rapido = Some(lectura);
+                } else {
+                    d.fc_tid = None;
+                    d.secuencia = tid.wrapping_add(1);
+                }
+            }
             v.cache.limpiar();
             if n > 0 || escribir {
                 v.recargar_sb()?;
@@ -404,6 +463,26 @@ pub fn montar<B: AparatoBloques>(mut aparato: B, opciones: OpcionesMontaje) -> R
     v.armar_zonas()?;
     v.iniciar_archivo_huerfanos()?;
 
+    // Solo lectura: el commit rápido pendiente se aplica en memoria.
+    if !escribir {
+        if let Some(l) = rapido.take() {
+            match v.reproducir_rapido(&l.ops, true) {
+                Ok(n) => v.avisos.push(format!(
+                    "el diario tenía {} commits rápidos pendientes ({} operaciones): se aplicaron solo en memoria porque el montaje es de solo lectura",
+                    l.commits, n
+                )),
+                Err(e) => {
+                    let detalle = v.detalle_dano().map(String::from).unwrap_or_else(|| format!("{:?}", e));
+                    v.avisos.push(format!(
+                        "el diario tiene commits rápidos pendientes que no se pudieron aplicar ({}): se ve el volumen como quedó en la última transacción completa",
+                        detalle
+                    ));
+                    v.detalle_dano = None;
+                }
+            }
+        }
+    }
+
     // Se comprueba que la raíz exista antes de escribir nada.
     let raiz = v.leer_inodo_crudo(INODO_RAIZ)?;
     if !raiz.es_directorio() || !v.inodo_asignado(INODO_RAIZ)? {
@@ -427,6 +506,11 @@ pub fn montar<B: AparatoBloques>(mut aparato: B, opciones: OpcionesMontaje) -> R
         v.escribir_sb_directo()?;
         v.io_vaciar()?;
         v.diario = diario;
+        if let Some(l) = rapido.take() {
+            let n = v.reproducir_rapido(&l.ops, false)?;
+            v.cerrar_rapido_escritura()?;
+            v.avisos.push(format!("se reprodujeron {} commits rápidos pendientes del diario ({} operaciones)", l.commits, n));
+        }
         let n = v.procesar_huerfanos()?;
         if n > 0 {
             v.avisos.push(Volumen::<B>::aviso_huerfanos(n));
@@ -483,10 +567,16 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// Desmonta: devuelve el aparato y el resultado del cierre.
-    pub fn desmontar(mut self) -> (B, Result<(), ErrorArchivos>) {
+    pub fn desmontar(self) -> (B, Result<(), ErrorArchivos>) {
+        let (aparato, _diario, r) = self.desmontar_con_diario();
+        (aparato, r)
+    }
+
+    /// Desmonta y devuelve también el aparato del diario externo, si lo había.
+    pub fn desmontar_con_diario(mut self) -> (B, Option<Box<dyn AparatoBloques>>, Result<(), ErrorArchivos>) {
         let r = self.cerrar();
-        let r2 = self.disp.vaciar().map_err(ErrorArchivos::from);
-        (self.disp, r.and(r2))
+        let r2 = self.io_vaciar();
+        (self.disp, self.diario_dev, r.and(r2))
     }
 
     /// Desmonta y devuelve el aparato (ver `desmontar` si hace falta saber si
