@@ -1,0 +1,52 @@
+---
+id: dibujo
+tipo: declaracion
+capa: pieza
+codigo: usuario/dibujo
+depende_de: [comun]
+decisiones: [D-015, D-019, D-029]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/dibujo/src/lib.rs#mezclar_opaco
+    huella: ""
+    motivo: "Tiene que dar los mismos píxeles que mezclar sobre algo opaco: el escritorio usa una u otra según el camino y repintar una zona debe dejarla igual."
+---
+
+# dibujo
+
+## Qué hace y qué promete
+Dibujo por el procesador sobre píxeles ARGB (alfa sin premultiplicar), para el
+escritorio y los programas con ventana. Todo se recorta a la imagen y a la
+zona de recorte; nada dibuja fuera.
+
+- `Lienzo`: poner, llenar (mezclando), rectángulos y marcos redondos con borde
+  suavizado y texto con la fuente 8×16 a escala entera.
+- `efectos`: degradados tramados, marco con degradado, copiar imágenes con
+  opacidad y esquinas redondas, sombra suave (se calcula una vez y se pone
+  alrededor, no debajo), desenfoque en caja y desenfoque amplio (reducir a la
+  cuarta parte, tres cajas y ampliar).
+- `rejilla`: la pantalla de una terminal con las secuencias de
+  `entorno::terminal`, 2000 renglones pasados, cambio de tamaño que no pierde lo
+  escrito y la paleta de 16 colores de la consola del núcleo.
+
+Solo aritmética entera (el objetivo no tiene coma flotante de hardware). Sobre
+un color o una imagen de un solo color, sombra aparte, las operaciones son
+exactas.
+
+## Se toca libremente
+El aspecto de la sombra, el tamaño del desenfoque y la paleta.
+
+## No tocar sin revisar
+- `mezclar_opaco`: mismos píxeles que `mezclar` sobre algo opaco.
+
+## Dónde tener más cuidado
+- Las firmas de `Lienzo`, `Rect` y `Rejilla` las usan el escritorio y los
+  programas.
+- Los bucles van por renglón y no reservan memoria: corren en cada cuadro.
+- `Desenfoque::aplicar` exige que la zona quepa en la imagen; si no, deja el
+  destino vacío.
+
+## Pruebas
+Sección `escritorio` de `inicio`: compara `mezclar_opaco` con `mezclar`,
+comprueba píxeles de formas, degradado, sombra y desenfoque, y la rejilla
+(texto, colores, historia y cambio de tamaño).

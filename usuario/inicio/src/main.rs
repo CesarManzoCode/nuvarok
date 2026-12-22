@@ -70,6 +70,8 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::ntfs::ejecutar(&mut informe, &inicio);
     // El servicio de usuarios corre sobre su propio servicio de archivos (en memoria) y termina al acabar su sección.
     pruebas::servicio_usuarios::ejecutar(&mut informe, &ctx, &inicio);
+    // El escritorio se prueba en memoria: no toma la pantalla.
+    pruebas::escritorio::ejecutar(&mut informe);
     pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
     // pide a él el aparato que toma y después se comprueban sus avisos.
