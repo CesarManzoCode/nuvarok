@@ -77,6 +77,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::terminal::ejecutar(&mut informe);
     pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::ancla_base::ejecutar(&mut informe, &ctx);
+    pruebas::ancla::ejecutar(&mut informe, &ctx, &inicio);
     // El administrador de aparatos queda corriendo; la prueba de aparatos le
     // pide a él el aparato que toma y después se comprueban sus avisos.
     let mut administrador = pruebas::administrador::ejecutar(&mut informe, &ctx, inicio.programas_con_indice());
