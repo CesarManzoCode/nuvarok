@@ -304,6 +304,7 @@ impl<B: AparatoBloques> Volumen<B> {
         let tb = self.tb as u64;
         let maximo_bloques = (TROZO / self.tb).max(1) as u64;
         let total = datos.len();
+        self.ceros_tras_el_fin(ino, pos.saturating_add(total as u64))?;
         let mut hecho = 0usize;
         while hecho < total {
             let cur = pos + hecho as u64;
@@ -366,20 +367,33 @@ impl<B: AparatoBloques> Volumen<B> {
     // Truncar
     // -----------------------------------------------------------------------
 
-    /// Pone en ceros lo que queda del último bloque después del nuevo tamaño.
-    fn poner_en_ceros_cola(&mut self, ino: &Inodo, nuevo: u64) -> R<()> {
+    /// Antes de que un archivo crezca, pone en ceros lo que queda de su
+    /// último bloque después del fin viejo. Ahí puede haber bytes de antes de
+    /// achicarlo: achicar no escribe datos (un dato escrito directo antes de
+    /// confirmar el tamaño nuevo quedaría a la vista si la luz se corta en el
+    /// medio; ver E-096), así que quien agranda limpia. Es una escritura de
+    /// datos como cualquier otra: va antes de la transacción que confirma el
+    /// tamaño mayor, y si la luz se corta antes, lo que cambió está después
+    /// del fin del archivo y no se ve.
+    fn ceros_tras_el_fin(&mut self, ino: &Inodo, nuevo_fin: u64) -> R<()> {
+        let viejo = ino.tamano(self.r.dir_grande);
+        if nuevo_fin <= viejo {
+            return Ok(());
+        }
         let tb = self.tb as u64;
-        let off = (nuevo % tb) as usize;
+        let off = (viejo % tb) as usize;
         if off == 0 {
             return Ok(());
         }
-        if let Mapeo::Mapeado { fisico, sin_iniciar: false, .. } = self.mapear(ino, nuevo / tb, 1)? {
+        if let Mapeo::Mapeado { fisico, sin_iniciar: false, .. } = self.mapear(ino, viejo / tb, 1)? {
             let mut b = vec![0u8; self.tb];
             self.leer_datos(fisico, &mut b)?;
-            for x in &mut b[off..] {
-                *x = 0;
+            if b[off..].iter().any(|&x| x != 0) {
+                for x in &mut b[off..] {
+                    *x = 0;
+                }
+                self.escribir_datos(fisico, &b)?;
             }
-            self.escribir_datos(fisico, &b)?;
         }
         Ok(())
     }
@@ -409,10 +423,13 @@ impl<B: AparatoBloques> Volumen<B> {
             return Err(ErrorArchivos::ArchivoGrande);
         }
         if nuevo >= viejo {
+            self.ceros_tras_el_fin(ino, nuevo)?;
             ino.poner_tamano(nuevo);
             return Ok(());
         }
-        self.poner_en_ceros_cola(ino, nuevo)?;
+        // Achicar solo cambia metadatos: los bytes que quedan en el último
+        // bloque después del fin nuevo se limpian cuando el archivo vuelva a
+        // crecer (`ceros_tras_el_fin`).
         ino.poner_tamano(nuevo);
         let tb = self.tb as u64;
         let desde = nuevo.div_ceil(tb);

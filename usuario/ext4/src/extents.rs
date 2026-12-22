@@ -548,6 +548,7 @@ impl<B: AparatoBloques> Volumen<B> {
             }
             let e = camino.nodos[nivel].ext(n - 1);
             if e.fin() <= desde {
+                self.ext_bajar_a_la_raiz(ino)?;
                 return Ok(true);
             }
             self.validar_rango(e.pb, e.largo as u64, "extent por liberar fuera del volumen o sobre el sistema")?;
@@ -573,6 +574,34 @@ impl<B: AparatoBloques> Volumen<B> {
                 return Ok(false);
             }
         }
+    }
+
+    /// Si lo que queda del mapa cabe en el propio nodo (hasta cuatro extents),
+    /// el árbol baja a la raíz y sus bloques internos se liberan (como
+    /// metadatos: se revocan). Así un archivo o directorio que se achica ocupa
+    /// solo sus datos, como uno que nunca creció (E-098).
+    fn ext_bajar_a_la_raiz(&mut self, ino: &mut Inodo) -> R<()> {
+        let raiz = self.ext_raiz(ino)?;
+        if raiz.prof() == 0 {
+            return Ok(());
+        }
+        let lista = self.ext_listar(ino)?;
+        if lista.len() > 4 {
+            return Ok(());
+        }
+        let internos = self.ext_bloques_arbol(ino)?;
+        self.ext_iniciar_raiz(ino);
+        let mut nueva = self.ext_raiz(ino)?;
+        for (i, e) in lista.iter().enumerate() {
+            nueva.poner_ext(i, e);
+        }
+        nueva.poner_entradas(lista.len());
+        self.ext_guardar(ino, &nueva)?;
+        for b in internos {
+            self.liberar_bloques(b, 1, true)?;
+            self.ajustar_bloques(ino, -1);
+        }
+        Ok(())
     }
 
     /// Pasa a «inicializado» el rango `[a, b)` de un extent sin inicializar.

@@ -255,6 +255,16 @@ fn arreglar_suma_superbloque(bytes: &mut [u8]) {
     bytes[1024 + 0x3FC..1024 + 0x400].copy_from_slice(&c.to_le_bytes());
 }
 
+/// Lo que se lee de un archivo cuyo bloque de datos reemplazó una transacción
+/// del diario que no tocó su nodo (como las que arma `debugfs journal_write`
+/// en las imágenes): el bloque nuevo, pero solo hasta el tamaño que el nodo
+/// guardaba, porque el tamaño es del nodo y el nodo no cambió (E-095).
+fn bloque_hasta(bloque: &[u8], tamano: usize) -> Vec<u8> {
+    let mut v = bloque.to_vec();
+    v.resize(tamano, 0);
+    v
+}
+
 fn huella(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
@@ -1104,9 +1114,13 @@ fn ext3(informe: &mut Informe, inicio: &Inicio) {
 // ---------------------------------------------------------------------------
 
 fn diario_pendiente(informe: &mut Informe, inicio: &Inicio) {
-    informe.seccion("diario jbd2 (EXT4J.IMG: tres transacciones pendientes, una con un bloque revocado)");
+    informe.seccion("diario jbd2 (EXT4J.IMG: dos transacciones pendientes, una revoca un bloque de la otra)");
     let mut original: Vec<u8> = Vec::new();
-    const FINAL: &[u8] = b"Nuvarok: contenido reproducido desde el diario.\n";
+    // leeme.txt tenía este texto; la segunda transacción le reemplaza el
+    // bloque de datos con el del diario, sin tocar su nodo: se lee el bloque
+    // nuevo hasta el tamaño viejo.
+    const LEEME_J: &[u8] = b"Nuvarok: volumen ext4 con diario pendiente.\n";
+    let final_ = bloque_hasta(b"Nuvarok: contenido reproducido desde el diario.\n", LEEME_J.len());
     const OTRO: &[u8] = b"otro archivo\n";
 
     informe.probar_con("diario: montaje de solo lectura reproduce en memoria sin escribir", |detalle| {
@@ -1119,7 +1133,7 @@ fn diario_pendiente(informe: &mut Informe, inicio: &Inicio) {
         exigir(v.avisos().iter().any(|a| a.contains("diario")), || String::from("no avisó del diario"))?;
         let n = ruta(&mut v, "/leeme.txt")?;
         let t = leer_todo(&mut v, n)?;
-        exigir(t == FINAL, || format!("leeme.txt dice {:?}", String::from_utf8_lossy(&t)))?;
+        exigir(t == final_, || format!("leeme.txt dice {:?}", String::from_utf8_lossy(&t)))?;
         let n = ruta(&mut v, "/otro.txt")?;
         let t = leer_todo(&mut v, n)?;
         exigir(t == OTRO, || format!("otro.txt dice {:?} (su bloque estaba revocado)", String::from_utf8_lossy(&t)))?;
@@ -1127,7 +1141,7 @@ fn diario_pendiente(informe: &mut Informe, inicio: &Inicio) {
         exigir(v.aparato().bloques_escritos == 0, || format!("se escribieron {} bloques", v.aparato().bloques_escritos))?;
         let bytes = desmontar(v)?;
         exigir(huella(&bytes) == huella_antes, || String::from("el disco cambió en un montaje de solo lectura"))?;
-        Ok(dice("reproduce tres transacciones con sumas v3 y una revocación, solo en memoria", "el disco queda idéntico"))
+        Ok(dice("reproduce dos transacciones con sumas v3 y una revocación, solo en memoria", "el disco queda idéntico"))
     });
 
     informe.probar_con("diario: montaje con escritura reproduce al disco y sigue escribiendo", |detalle| {
@@ -1138,7 +1152,7 @@ fn diario_pendiente(informe: &mut Informe, inicio: &Inicio) {
         }
         exigir(v.avisos().iter().any(|a| a.contains("reprodujeron")), || String::from("no avisó que reprodujo el diario"))?;
         let n = ruta(&mut v, "/leeme.txt")?;
-        exigir(leer_todo(&mut v, n)? == FINAL, || String::from("leeme.txt no quedó con el contenido del diario"))?;
+        exigir(leer_todo(&mut v, n)? == final_, || String::from("leeme.txt no quedó con el contenido del diario"))?;
         let o = ruta(&mut v, "/otro.txt")?;
         exigir(leer_todo(&mut v, o)? == OTRO, || String::from("otro.txt cambió"))?;
         sana(&mut v, "después de reproducir", detalle)?;
@@ -1155,7 +1169,7 @@ fn diario_pendiente(informe: &mut Informe, inicio: &Inicio) {
         let n = ruta(&mut r, "/despues-del-diario.bin")?;
         exigir(leer_todo(&mut r, n)? == datos, || String::from("el archivo nuevo no persistió"))?;
         let n = ruta(&mut r, "/leeme.txt")?;
-        exigir(leer_todo(&mut r, n)? == FINAL, || String::from("leeme.txt cambió"))?;
+        exigir(leer_todo(&mut r, n)? == final_, || String::from("leeme.txt cambió"))?;
         sana(&mut r, "después de desmontar", detalle)?;
         Ok(dice("reproducir, escribir 200000 bytes por el diario, desmontar y volver a montar", "queda limpio y todo persiste"))
     });
@@ -1488,9 +1502,13 @@ fn datos_en_linea(informe: &mut Informe, inicio: &Inicio) {
         exigir(k == 45 && parte[..45].iter().all(|&b| b == b'c'), || format!("leer a mitad dio {} bytes", k))?;
         let medianos: Vec<String> = (1..=8).map(|i| format!("f{}", i)).collect();
         let llenos: Vec<String> = (1..=40).map(|i| format!("archivo-numero-{}", i)).collect();
+        // mke2fs -d deja en línea solo lo que cabe en i_block (60 bytes): el
+        // directorio de ocho entradas ya lo pasa a un bloque, nunca usa la
+        // segunda área (E-097). La segunda área se prueba con un directorio
+        // que arma la pieza (prueba siguiente).
         let dirs: [(&str, Vec<String>, bool); 3] = [
             ("/sub", vec![String::from("f1"), String::from("f2"), String::from("f3")], true),
-            ("/mediano", medianos, true),
+            ("/mediano", medianos, false),
             ("/lleno", llenos, false),
         ];
         for (camino, esperados, linea) in dirs.iter() {
@@ -1510,13 +1528,20 @@ fn datos_en_linea(informe: &mut Informe, inicio: &Inicio) {
         }
         sana(&mut v, "datos en línea leídos", detalle)?;
         exigir(v.aparato().bloques_escritos == 0, || String::from("leer escribió"))?;
-        Ok(dice("tres archivos (uno que ya va a bloques) y tres directorios (dos en línea, el de 8 entradas con segunda área)", "se leen, se listan y se buscan"))
+        Ok(dice("tres archivos (uno que ya va a bloques) y tres directorios (uno en línea; el de 8 y el de 40 entradas, en bloques)", "se leen, se listan y se buscan"))
     });
 
     informe.probar_con("en línea: las posiciones de lectura valen aunque el directorio pase a bloques", |detalle| {
         let mut v = montar(original.clone(), OpcionesMontaje::LECTURA_ESCRITURA)?;
         reloj(&mut v, 410);
-        let med = ruta(&mut v, "/mediano")?;
+        // Un directorio en línea con ocho entradas: cuatro en i_block y cuatro
+        // en la segunda área (system.data).
+        let raiz = v.raiz();
+        let med = nuevo_dir(&mut v, raiz, "mediano-en-linea")?;
+        for k in 1..=8 {
+            con_contenido(&mut v, med, &format!("f{}", k), format!("{}\n", k).as_bytes())?;
+        }
+        exigir(en_linea(&mut v, med)?, || String::from("un directorio nuevo con ocho entradas debía seguir en línea (con segunda área)"))?;
         let mut tomadas: Vec<String> = Vec::new();
         let r = e(
             v.leer_directorio(med, 0, &mut |en| {
@@ -1561,9 +1586,9 @@ fn datos_en_linea(informe: &mut Informe, inicio: &Inicio) {
         esperada.extend(agregados.iter().cloned());
         exigir(completa == ordenados(esperada.clone()), || format!("la lista completa quedó {:?}", completa))?;
         sana(&mut v, "directorio expandido", detalle)?;
-        carpetas.push((String::from("/mediano"), esperada));
+        carpetas.push((String::from("/mediano-en-linea"), esperada));
         vol = Some(v);
-        Ok(dice("leer seis entradas, agregar hasta salir del nodo y seguir desde la posición vieja", "no salta ni repite ninguna"))
+        Ok(dice("un directorio en línea de ocho entradas: leer seis, agregar hasta salir del nodo y seguir desde la posición vieja", "no salta ni repite ninguna"))
     });
 
     informe.probar_con("en línea: escribir dentro del nodo, pasar a bloques al crecer y achicar", |detalle| {
@@ -2217,7 +2242,8 @@ fn rapido_ignorado(v: &mut Vol, detalle: &mut Vec<String>) -> Result<(), Falla> 
     espera(v.buscar(raiz, b"nd").map(|_| ()), ErrorArchivos::NoExiste, "nd no debía existir")?;
     ruta(v, "/c.txt")?;
     let a = ruta(v, "/a.txt")?;
-    exigir(leer_todo(v, a)? == b"contenido del diario\n", || String::from("a.txt no tiene lo que dejó la transacción normal del diario"))?;
+    let esperado = bloque_hasta(b"contenido del diario\n", b"contenido original\n".len());
+    exigir(leer_todo(v, a)? == esperado, || String::from("a.txt no tiene lo que dejó la transacción normal del diario"))?;
     let b = ruta(v, "/b.txt")?;
     exigir(leer_todo(v, b)?.len() == 3000, || String::from("b.txt cambió"))?;
     sana(v, "sin el commit rápido", detalle)?;
@@ -2365,7 +2391,9 @@ fn montar_con_diario(volumen: Vec<u8>, diario: &Rc<RefCell<Disco>>, opciones: Op
 fn diario_externo(informe: &mut Informe, inicio: &Inicio) {
     informe.seccion("ext4: diario en otro aparato (EXT4X.IMG con su aparato de diario DIARIO.IMG)");
     const ORIGINAL: &[u8] = b"contenido original\n";
-    const DEL_DIARIO: &[u8] = b"contenido del diario\n";
+    // La transacción del diario reemplaza el bloque de a.txt sin tocar su
+    // nodo: se lee el bloque nuevo hasta el tamaño viejo.
+    let del_diario = bloque_hasta(b"contenido del diario\n", ORIGINAL.len());
 
     informe.probar_con("diario externo: sin el aparato del diario se monta de solo lectura con el motivo", |detalle| {
         let volumen = cargar(inicio, "ext4x.img")?;
@@ -2403,7 +2431,7 @@ fn diario_externo(informe: &mut Informe, inicio: &Inicio) {
         }
         exigir(v.avisos().iter().any(|x| x.contains("diario")), || String::from("no avisó del diario"))?;
         let a = ruta(&mut v, "/a.txt")?;
-        exigir(leer_todo(&mut v, a)? == DEL_DIARIO, || String::from("a.txt no tiene lo que trae el diario externo"))?;
+        exigir(leer_todo(&mut v, a)? == del_diario, || String::from("a.txt no tiene lo que trae el diario externo"))?;
         let o = ruta(&mut v, "/otro.txt")?;
         exigir(leer_todo(&mut v, o)? == b"otro archivo\n", || String::from("otro.txt cambió"))?;
         sana(&mut v, "con el diario externo en memoria", detalle)?;
@@ -2423,7 +2451,7 @@ fn diario_externo(informe: &mut Informe, inicio: &Inicio) {
         exigir(v.avisos().iter().any(|x| x.contains("reprodujeron")), || format!("no avisó que reprodujo: {:?}", v.avisos()))?;
         exigir(v.tiene_diario(), || String::from("el volumen no usa su diario"))?;
         let a = ruta(&mut v, "/a.txt")?;
-        exigir(leer_todo(&mut v, a)? == DEL_DIARIO, || String::from("a.txt no tiene lo que trae el diario"))?;
+        exigir(leer_todo(&mut v, a)? == del_diario, || String::from("a.txt no tiene lo que trae el diario"))?;
         sana(&mut v, "después de reproducir", detalle)?;
         let raiz = v.raiz();
         let datos = patron(150_000, 31);
