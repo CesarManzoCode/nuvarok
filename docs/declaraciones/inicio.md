@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, virtio]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144]
 zonas_protegidas:
@@ -620,6 +620,10 @@ el servicio), no escribe la configuración de ningún
   `probar_fallo=canario` o `probar_fallo=pila_sombra`, espera 10 s y pide al
   núcleo que se detenga a propósito (`fallo_a_proposito`), para ver la
   pantalla de fallos y el volcado en el arranque siguiente.
+- **capas** (`pruebas/capas.rs`): lanza `CAPAS.ELF` y arma en su zona de la
+  USB de pruebas FAT sobre cifrado sobre volumen sobre RAID1; comprueba bases
+  pisadas y de solo lectura, nodos en uso, orden de cierre, volver a armar y
+  releer, clave incorrecta y apagado.
 - `maquinas_virtio` (sección «aparatos virtuales: PCI y virtio», llamada desde
   `maquinas`): un conductor de prueba hace de invitado sobre memoria, bus,
   buzón de MSI y línea INTx de prueba y ejercita el puente PCI y cada aparato
@@ -645,6 +649,7 @@ configura `apagar`, `reiniciar` ni `suspender`, ni le pone `ESTADO_SUSPENSION`
 en 4. Al servicio `hibernar` nunca le pide `HIBERNAR` si hay partición de
 hibernación, y nunca crea particiones ni toca una tabla de particiones. La interfaz de energía no trae temperatura, así que no se
 mide.
+- `respaldo` (memoria de respaldo e intercambio): va después de la USB y de la zona de pruebas. Lanza el servicio [respaldo](respaldo.md), le excluye el anfitrión o `usb`, `disco` y `administrador`, y expulsa la memoria de un proceso testigo (contenido conocido que tiene que volver igual) con la memoria comprimida, un aparato en memoria y la zona `Uso::Respaldo` de la USB. Al terminar quita todos los almacenes y termina el testigo y el servicio.
 
 **Volúmenes lógicos** (`volumenes.rs`, pieza [volumenes](volumenes.md)): en
 discos en memoria, cada operación con su contenido comprobado, cortes en cada
