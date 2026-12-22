@@ -59,8 +59,8 @@ fn escapar(t: &str, salida: &mut String) {
     }
 }
 
-/// Parte una línea en campos respetando los escapes.
-fn campos(linea: &str) -> Result<Vec<String>, String> {
+/// Parte una línea en campos respetando los escapes (un `:` escrito `\:` no separa).
+pub fn campos(linea: &str) -> Result<Vec<String>, String> {
     let mut v = Vec::new();
     let mut actual = String::new();
     let mut chars = linea.chars();

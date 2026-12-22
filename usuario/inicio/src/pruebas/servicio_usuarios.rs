@@ -1027,7 +1027,7 @@ fn lo_guardado(m: &mut Mundo, detalle: &mut Vec<String>) -> R {
     exigir(base.politica == POLITICA_DE_PRUEBA, || format!("la política guardada es {:?} y la última que se fijó es {:?}", base.politica, POLITICA_DE_PRUEBA))?;
     exigir(politica_txt.contains("intentos=3") && politica_txt.contains("memoria_kib=256"), || format!("el archivo de política no dice lo que se fijó: {}", politica_txt))?;
     // Los fallos de contraseña no se guardan: son de memoria, por origen.
-    exigir(!usuarios_txt.contains("fallos") && usuarios_txt.lines().skip(1).all(|l| l.split(':').count() == 13), || String::from("el archivo de usuarios guarda más campos de los que debe"))?;
+    exigir(!usuarios_txt.contains("fallos") && usuarios_txt.lines().skip(1).all(|l| formato::campos(l).is_ok_and(|c| c.len() == 13)), || String::from("el archivo de usuarios guarda más campos de los que debe"))?;
     let ana = base.usuario("ana").ok_or_else(|| Falla::texto("ana no está en la base guardada"))?;
     exigir(ana.completo == "Ana: López \\ Ruiz", || format!("el nombre completo de ana, con «:» y «\\», volvió como «{}»", ana.completo))?;
     exigir(base.usuario("temporal").is_none() && base.usuario("beto").is_some() && base.grupo("suplantadores").is_some_and(|g| g.gid == 4000), || {

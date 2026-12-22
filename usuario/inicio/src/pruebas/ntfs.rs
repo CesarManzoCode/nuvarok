@@ -1079,8 +1079,12 @@ fn nombres_cortos() -> R {
     for i in 0..30 {
         crear(&mut v, raiz, &format!("Parecidos entre si {:02}.dat", i), b"p")?;
     }
-    let p = buscar(&mut v, raiz, "PARECI~30.DAT")?;
-    exigir(leer_todo(&mut v, p)? == b"p", || String::from("PARECI~30.DAT no es el trigésimo"))?;
+    // La cola `~n` ocupa lugar del nombre de 8 caracteres: con una cifra quedan 6 de la base
+    // (`PARECI~9`) y con dos, 5 (`PAREC~30`).
+    let p9 = buscar(&mut v, raiz, "PARECI~9.DAT")?;
+    exigir(leer_todo(&mut v, p9)? == b"p", || String::from("PARECI~9.DAT no es el noveno"))?;
+    let p = buscar(&mut v, raiz, "PAREC~30.DAT")?;
+    exigir(leer_todo(&mut v, p)? == b"p", || String::from("PAREC~30.DAT no es el trigésimo"))?;
     revisar(&mut v, "con 30 nombres parecidos")?;
     let mut v = remontar(v)?;
     exigir(v.nombres_cortos(), || String::from("tras montar de nuevo no se detectan los nombres cortos"))?;

@@ -5,7 +5,7 @@ capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red]
 decisiones: [D-029, D-035, D-045]
-errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086]
+errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119]
 zonas_protegidas:
   - ruta: usuario/inicio/src/ensamblador.rs#codificacion
     huella: ""
@@ -584,6 +584,20 @@ mide.
 - **Un trozo de los datos de prueba se toma solo dentro de su largo**:
   `lineas()` de la prueba de NTFS mide 24 000 bytes; lo que pida más se arma
   repitiéndolas ([E-087](../errores/E-087.md)).
+- **Las pruebas de `servicio_archivos` comparten el espacio principal**: un
+  nombre que una prueba espera que «no exista» se elige distinto de todo lo que
+  otra deja (`/propio` es un enlace a sí mismo de la de enlaces simbólicos,
+  [E-117](../errores/E-117.md)).
+- **Las pruebas que montan y desmontan se corren con `probar_limpio`**: si
+  fallan a medias desmontan lo que dejaron, porque las imágenes copiadas llevan
+  el mismo identificador de volumen y el servicio rechaza montarlo dos veces;
+  un montaje que queda hace fallar a las siguientes con «ocupado»
+  ([E-118](../errores/E-118.md)). Las que dejan montajes a propósito no la usan.
+- **Lo que la prueba lee del texto guardado por `usuarios` lo parte con el
+  lector del formato** (`formato::campos`), no por cada «:», que también
+  aparece escapado dentro de un campo ([E-119](../errores/E-119.md)).
+- **Los nombres derivados que una prueba espera** (nombres cortos de NTFS) se
+  calculan con la regla de la declaración de la pieza ([E-115](../errores/E-115.md)).
 - **Lo que la prueba final del servicio `archivos` cuenta** (fallos de
   vaciado esperados) se pone al día cada vez que una prueba nueva provoca uno
   a propósito ([E-089](../errores/E-089.md)).

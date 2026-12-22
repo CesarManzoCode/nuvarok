@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usuarios
 depende_de: [comun, biblioteca, archivos]
 decisiones: [D-011, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-080, E-081, E-082, E-075]
+errores: [E-080, E-081, E-082, E-075, E-119]
 zonas_protegidas:
   - ruta: usuario/usuarios/src/argon2.rs#argon2id
     huella: ""
@@ -80,7 +80,9 @@ propio servicio de archivos, nunca por un disco directo:
   `politica`. Los dos primeros tienen un registro por línea, de campos
   separados por `:` al estilo de `passwd` y `group`, con un encabezado
   (`#nuvarok-usuarios 1 siguiente=N`) que lleva el contador de números; los
-  `\`, `:` y saltos de línea de los textos se escapan. El campo de contraseña
+  `\`, `:` y saltos de línea de los textos se escapan (`formato::campos` es
+  el único lector de dónde acaba un campo y es público: quien lea el texto
+  guardado lo usa, [E-119](../errores/E-119.md)). El campo de contraseña
   es `x` (ninguna), `sin` (**sin contraseña por marca explícita**) o el texto
   derivado. `politica` son líneas `clave=valor` (si falta el archivo se toma la
   política de fábrica; una clave repetida, desconocida o con un valor que no
