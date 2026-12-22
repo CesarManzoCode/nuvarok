@@ -12,8 +12,10 @@ use comun::bloques::AparatoBloques;
 
 use crate::nodos::{Base, Compartido, Ocupa};
 
-/// Bloques que se adelantan en cada paso de un trabajo de RAID o de una mudanza.
+/// Bloques que se adelantan en cada paso de un trabajo de RAID.
 const BLOQUES_POR_PASO: u64 = 256;
+/// Extensiones que se mueven en cada paso de una mudanza.
+const EXTENSIONES_POR_PASO: u64 = 1;
 
 /// Lo que es un nodo.
 pub enum Capa {
@@ -60,7 +62,7 @@ impl Capa {
             },
             Capa::Grupo { grupo, mudanza, avance } => {
                 let Some(fisico) = mudanza.clone() else { return Ok(()) };
-                match grupo.mover_extensiones(&fisico, BLOQUES_POR_PASO) {
+                match grupo.mover_extensiones(&fisico, EXTENSIONES_POR_PASO) {
                     Ok(a) => {
                         *avance = capas::Avance { hecho: a.hecho, total: a.total, terminado: a.terminado };
                         if a.terminado {
@@ -78,11 +80,24 @@ impl Capa {
         }
     }
 
+    /// El último fallo completo que la capa guarda, si guarda alguno.
+    pub fn ultimo_fallo(&self) -> Option<String> {
+        match self {
+            Capa::Base { aparato, .. } => Some(aparato.borrow().ultimo_fallo.borrow().clone()).filter(|t| !t.is_empty()),
+            Capa::Conjunto { conjunto, .. } => conjunto.borrow().ultimo_error().map(|e| format!("{}", e)),
+            Capa::Volumen(v) => v.borrow().ultimo_error().map(|e| format!("{}", e)),
+            Capa::Cifrado(_) | Capa::Grupo { .. } => None,
+        }
+    }
+
     /// Lo que la capa dice de sí (para el árbol).
     pub fn detalle(&self) -> String {
         match self {
             Capa::Base { aparato, .. } => aparato.borrow().ultimo_fallo.borrow().clone(),
-            Capa::Cifrado(c) => format!("{:?}", c.borrow().informacion()),
+            Capa::Cifrado(c) => match c.borrow().informacion() {
+                Ok(i) => format!("{:?}", i),
+                Err(e) => format!("sin información: {}", e),
+            },
             Capa::Conjunto { conjunto, .. } => format!("{:?}", conjunto.borrow().estado()),
             Capa::Grupo { grupo, .. } => format!("{:?}; volúmenes: {:?}", grupo.informacion(), grupo.volumenes()),
             Capa::Volumen(_) => String::new(),
@@ -250,7 +265,7 @@ pub fn abrir_grupo(fisicos: Vec<Box<dyn AparatoBloques>>, parcial: bool, solo_le
     volumenes::Grupo::abrir(fisicos, &o).map(grupo_nuevo).map_err(|e| format!("abrir el grupo: {}", e))
 }
 
-pub fn agregar_fisico(g: &mut volumenes::Grupo, a: Box<dyn AparatoBloques>) -> Result<(), String> {
+pub fn agregar_fisico(g: &volumenes::Grupo, a: Box<dyn AparatoBloques>) -> Result<(), String> {
     g.agregar_fisico(a).map(|_| ()).map_err(|e| format!("agregar el volumen físico: {}", e))
 }
 
@@ -264,11 +279,11 @@ pub fn fisico_de(g: &volumenes::Grupo, nodo: u32) -> Result<String, String> {
         .ok_or_else(|| format!("el nodo {} no es un volumen físico de este grupo", nodo))
 }
 
-pub fn quitar_fisico(g: &mut volumenes::Grupo, fisico: &str) -> Result<(), String> {
+pub fn quitar_fisico(g: &volumenes::Grupo, fisico: &str) -> Result<(), String> {
     g.quitar_fisico(fisico).map(|_| ()).map_err(|e| format!("quitar el volumen físico {}: {}", fisico, e))
 }
 
-pub fn crear_volumen(g: &mut volumenes::Grupo, nombre: &str, bytes: u64, tipo: capas::TipoVolumen) -> Result<(), String> {
+pub fn crear_volumen(g: &volumenes::Grupo, nombre: &str, bytes: u64, tipo: capas::TipoVolumen) -> Result<(), String> {
     use capas::TipoVolumen as T;
     let tipo = match tipo {
         T::Lineal => volumenes::Tipo::Lineal,
@@ -279,32 +294,32 @@ pub fn crear_volumen(g: &mut volumenes::Grupo, nombre: &str, bytes: u64, tipo: c
     g.crear_volumen(nombre, bytes, tipo).map(|_| ()).map_err(|e| format!("crear el volumen {}: {}", nombre, e))
 }
 
-pub fn borrar_volumen(g: &mut volumenes::Grupo, nombre: &str) -> Result<(), String> {
+pub fn borrar_volumen(g: &volumenes::Grupo, nombre: &str) -> Result<(), String> {
     g.borrar_volumen(nombre).map(|_| ()).map_err(|e| format!("borrar el volumen {}: {}", nombre, e))
 }
 
-pub fn renombrar(g: &mut volumenes::Grupo, nombre: &str, nuevo: &str) -> Result<(), String> {
+pub fn renombrar(g: &volumenes::Grupo, nombre: &str, nuevo: &str) -> Result<(), String> {
     g.renombrar(nombre, nuevo).map(|_| ()).map_err(|e| format!("renombrar {} a {}: {}", nombre, nuevo, e))
 }
 
-pub fn redimensionar(g: &mut volumenes::Grupo, nombre: &str, bytes: u64) -> Result<(), String> {
+pub fn redimensionar(g: &volumenes::Grupo, nombre: &str, bytes: u64) -> Result<(), String> {
     g.redimensionar(nombre, bytes).map(|_| ()).map_err(|e| format!("redimensionar {}: {}", nombre, e))
 }
 
-pub fn instantanea(g: &mut volumenes::Grupo, origen: &str, nombre: &str, bytes: u64) -> Result<(), String> {
+pub fn instantanea(g: &volumenes::Grupo, origen: &str, nombre: &str, bytes: u64) -> Result<(), String> {
     g.instantanea(origen, nombre, bytes).map(|_| ()).map_err(|e| format!("instantánea {} de {}: {}", nombre, origen, e))
 }
 
-pub fn unir(g: &mut volumenes::Grupo, nombre: &str) -> Result<(), String> {
+pub fn unir(g: &volumenes::Grupo, nombre: &str) -> Result<(), String> {
     g.unir_instantanea(nombre).map(|_| ()).map_err(|e| format!("unir la instantánea {}: {}", nombre, e))
 }
 
-pub fn abrir_volumen(g: &mut volumenes::Grupo, nombre: &str, solo_lectura: bool) -> Result<Capa, String> {
+pub fn abrir_volumen(g: &volumenes::Grupo, nombre: &str, solo_lectura: bool) -> Result<Capa, String> {
     g.abrir_volumen(nombre, solo_lectura)
         .map(|v| Capa::Volumen(Rc::new(RefCell::new(v))))
         .map_err(|e| format!("abrir el volumen {}: {}", nombre, e))
 }
 
-pub fn cerrar_grupo(g: volumenes::Grupo) {
-    drop(g.cerrar());
+pub fn cerrar_grupo(g: volumenes::Grupo) -> Result<(), String> {
+    g.cerrar().map_err(|e| format!("cerrar el grupo: {}", e))
 }

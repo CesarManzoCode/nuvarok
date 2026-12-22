@@ -399,6 +399,7 @@ impl Servicio {
             operacion::CONECTAR => self.conectar(posicion, id, p.manijas),
             operacion::REGISTRO => self.registro(posicion, id, cabecera.desde),
             operacion::ENERGIA => self.informe_energia(posicion, id),
+            operacion::DETALLE => self.detalle(posicion, id),
             operacion::ALMACENES => self.almacenes(posicion, id),
             operacion::ALMACEN_LEER | operacion::ALMACEN_ESCRIBIR | operacion::ALMACEN_VACIAR => {
                 self.orden_almacen(posicion, id, cabecera.operacion, &p.datos)
@@ -454,6 +455,19 @@ impl Servicio {
         let canal = Self::canal_recibido(manijas)?;
         self.agregar_conexion(canal)?;
         self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
+    }
+
+    /// `DETALLE`: lo que los manejadores saben de sus aparatos, como texto.
+    fn detalle(&self, posicion: usize, id: u32) -> Result<(), Error> {
+        let texto: String = self.controladores.iter().map(|c| c.detalles()).collect();
+        let mut largo = texto.len().min(BYTES_REGISTRO);
+        while !texto.is_char_boundary(largo) {
+            largo -= 1;
+        }
+        let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + largo);
+        bytes.extend_from_slice(bytes_de(&self.respuesta()));
+        bytes.extend_from_slice(&texto.as_bytes()[..largo]);
+        self.conexiones[posicion].canal.responder(id, &bytes)
     }
 
     /// `ENERGIA`: si el servicio oye los eventos de energía y lo que ha hecho con

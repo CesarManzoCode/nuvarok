@@ -1,20 +1,26 @@
 //! El estado del servicio de sonido y su arranque: controladores pedidos al
-//! administrador, códecs recorridos, salidas y entradas armadas.
+//! administrador, códecs recorridos, salidas y entradas armadas; volver a
+//! preguntar a los pines (por aviso o por `REVISAR`) y cuál salida es la
+//! predeterminada.
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use administrador::{Cliente as ClienteAparatos, EntradaAparato};
+use administrador::{Cliente as ClienteAparatos, EntradaAparato, bytes_de};
 use biblioteca as nv;
 use nv::energia::Oyente;
 use nv::{Canal, Error, Puerto, eprintln};
-use sonido::{EventoSalida, conexion, poner_texto};
+use sonido::{EventoSalida, conexion, poner_texto, tipo_entrada, tipo_salida};
 
-use crate::codec::{Codec, Widget};
+use crate::amd;
+use crate::captura::{LectorSrv, MotorCaptura};
+use crate::codec::{Codec, InfoPin, Widget};
 use crate::controlador::Controlador;
-use crate::flujo::{FlujoHw, bit_profundidad};
+use crate::fallo::Fallo;
 use crate::hdmi::{self, Eld};
+use crate::mezcla::{FlujoSrv, Mezcla};
+use crate::registros::*;
 use crate::ruta::{self, Ruta, Sensor};
 
 /// Clase y subclase PCI de un controlador de audio (multimedia, HD Audio).
@@ -36,8 +42,8 @@ pub const CLAVE_ENERGIA: u64 = 0;
 /// El nombre con que el servicio se registra como oyente de energía.
 const NOMBRE_ENERGIA: &str = "sonido";
 
-/// Lo que se dice cuando el audio de HDMI/DP no tiene monitor ni ELD.
-pub const SIN_VIDEO: &str = "Sin presencia ni ELD válido la GPU no le está anunciando monitor a este pin. El manejador de video está pausado (D-050) y la pantalla la dejó puesta el firmware: nada programó el bloque de audio de la GPU (ELD, reloj de muestras, paquetes de audio), así que el audio por HDMI/DP no puede sonar mientras no haya manejador de video.";
+/// Lo que se dice de un pin HDMI/DP sin presencia.
+pub const SIN_PRESENCIA: &str = "Sin presencia: la gráfica no anuncia audio en este pin. El audio de HDMI/DP lo enciende el servicio de video al fijar un modo en un monitor con audio; después llega el aviso del pin o se pide REVISAR.";
 
 pub struct CodecSrv {
     pub ctl: usize,
@@ -64,7 +70,6 @@ pub struct SalidaSrv {
     /// Por qué no se puede usar, o un aviso.
     pub aviso: String,
     pub utilizable: bool,
-    pub flujo: Option<u32>,
 }
 
 pub struct EntradaSrv {
@@ -76,15 +81,17 @@ pub struct EntradaSrv {
     pub sensor: Option<Sensor>,
     pub armada: Result<(), String>,
     pub etiqueta_aviso: Option<u8>,
+    /// `tipo_entrada::*`.
+    pub tipo: u8,
+    pub volumen: u32,
 }
 
-pub struct FlujoSrv {
-    pub id: u32,
-    pub salida: usize,
-    pub ctl: usize,
-    /// Clave de la conexión que lo abrió.
-    pub dueno: u64,
-    pub hw: FlujoHw,
+/// Lo que puede el aparato detrás de una salida, ya recortado por el monitor.
+#[derive(Clone, Copy, Default)]
+pub struct Capacidades {
+    pub canales: u32,
+    pub frecuencias: u32,
+    pub profundidades: u32,
 }
 
 pub struct Conexion {
@@ -98,7 +105,16 @@ pub struct Servicio {
     pub codecs: Vec<CodecSrv>,
     pub salidas: Vec<SalidaSrv>,
     pub entradas: Vec<EntradaSrv>,
+    /// Los flujos de salida de los clientes.
     pub flujos: Vec<FlujoSrv>,
+    /// Un flujo del controlador por salida que está mezclando.
+    pub mezclas: Vec<Mezcla>,
+    /// Los flujos de captura de los clientes.
+    pub lectores: Vec<LectorSrv>,
+    /// Un flujo del controlador por entrada que está capturando.
+    pub capturas: Vec<MotorCaptura>,
+    /// La salida a la que van los flujos de `PREDETERMINADA`.
+    pub predeterminada: Option<usize>,
     pub conexiones: Vec<Conexion>,
     pub suscriptores: Vec<Canal>,
     pub siguiente_flujo: u32,
@@ -132,6 +148,10 @@ impl Servicio {
             salidas: Vec::new(),
             entradas: Vec::new(),
             flujos: Vec::new(),
+            mezclas: Vec::new(),
+            lectores: Vec::new(),
+            capturas: Vec::new(),
+            predeterminada: None,
             conexiones: Vec::new(),
             suscriptores: Vec::new(),
             siguiente_flujo: 1,
@@ -158,6 +178,7 @@ impl Servicio {
         for c in s.controladores.iter_mut() {
             c.habilitar_interrupciones();
         }
+        s.predeterminada = s.elegir_predeterminada();
         Ok(s)
     }
 
@@ -264,192 +285,389 @@ impl Servicio {
             mostrar(&mut self.fallos, t);
         }
         for direccion in 0..15u8 {
-            if presentes & (1 << direccion) == 0 {
-                continue;
-            }
-            match Codec::recorrer(&mut self.controladores[i], direccion) {
-                Ok(c) => {
-                    for a in &c.avisos {
-                        let t = format!("{} códec {}: {}", self.controladores[i].nombre, direccion, a);
-                        mostrar(&mut self.fallos, t);
-                    }
-                    self.codecs.push(CodecSrv { ctl: i, codec: c });
-                }
-                Err(f) => {
-                    let t = format!("{} códec {}: no se pudo recorrer: {}", self.controladores[i].nombre, direccion, f);
-                    mostrar(&mut self.fallos, t);
-                }
+            if presentes & (1 << direccion) != 0 {
+                self.recorrer_codec(i, direccion);
             }
         }
+    }
+
+    fn recorrer_codec(&mut self, i: usize, direccion: u8) {
+        match Codec::recorrer(&mut self.controladores[i], direccion) {
+            Ok(c) => {
+                for a in &c.avisos {
+                    let t = format!("{} códec {}: {}", self.controladores[i].nombre, direccion, a);
+                    mostrar(&mut self.fallos, t);
+                }
+                self.codecs.push(CodecSrv { ctl: i, codec: c });
+            }
+            Err(f) => {
+                let t = format!("{} códec {}: no se pudo recorrer: {}", self.controladores[i].nombre, direccion, f);
+                mostrar(&mut self.fallos, t);
+            }
+        }
+    }
+
+    pub fn anotar_fallo(&mut self, texto: String) {
+        mostrar(&mut self.fallos, texto);
     }
 
     // --- Rutas ------------------------------------------------------------------------------------
 
-    fn armar_rutas(&mut self, ic: usize) {
-        let ctl_i = self.codecs[ic].ctl;
+    /// La siguiente etiqueta de aviso libre del códec `ic`.
+    fn etiqueta_libre(&self, ic: usize) -> u8 {
+        let usadas = self
+            .salidas
+            .iter()
+            .filter(|s| s.codec == ic)
+            .filter_map(|s| s.etiqueta_aviso)
+            .chain(self.entradas.iter().filter(|e| e.codec == ic).filter_map(|e| e.etiqueta_aviso));
+        (usadas.max().unwrap_or(0) % 0x3f) + 1
+    }
+
+    /// Pide el aviso de presencia de un pin, si lo sabe dar.
+    fn pedir_aviso(&mut self, ic: usize, pin: u16) -> Option<u8> {
+        let etiqueta = self.etiqueta_libre(ic);
+        let ci = self.codecs[ic].ctl;
+        let (codec, ctl) = (&self.codecs[ic].codec, &mut self.controladores[ci]);
+        let w = codec.widget(pin)?;
+        match ruta::armar_aviso(ctl, codec.direccion, w, etiqueta) {
+            Ok(true) => Some(etiqueta),
+            Ok(false) => None,
+            Err(f) => {
+                let t = format!("{} (pin {:#04x}): no se pudo pedir aviso por respuesta no solicitada: {}", ctl.nombre, pin, f);
+                mostrar(&mut self.fallos, t);
+                None
+            }
+        }
+    }
+
+    /// Arma las salidas y entradas del códec `ic` que todavía no estén (al
+    /// arrancar, todas; después, las que aparezcan). Devuelve cuántas salidas
+    /// agregó.
+    fn armar_rutas(&mut self, ic: usize) -> u32 {
+        let ci = self.codecs[ic].ctl;
         let rutas_salida = ruta::rutas_de_salida(&self.codecs[ic].codec);
         let rutas_entrada = ruta::rutas_de_entrada(&self.codecs[ic].codec);
-        let mut etiqueta: u8 = 1;
+        let mut nuevas = 0;
         for r in rutas_salida {
-            let (codec, ctl) = (&self.codecs[ic].codec, &mut self.controladores[ctl_i]);
-            let Some(w) = codec.widget(r.pin) else { continue };
-            let Some(pin) = &w.pin else { continue };
-            let nombre = format!("{}: {}", ctl.nombre, ruta::nombre_pin(r.pin, pin));
-            let medida = medir_pin(ctl, codec, w);
-            let armado = ruta::armar_aviso(ctl, codec.direccion, w, etiqueta);
-            let con_aviso = match armado {
-                Ok(true) => Some(etiqueta),
-                Ok(false) => None,
-                Err(f) => {
-                    let t = format!("{} ({}): no se pudo pedir aviso por respuesta no solicitada: {}", ctl.nombre, w.nid, f);
-                    mostrar(&mut self.fallos, t);
-                    None
-                }
-            };
-            if con_aviso.is_some() {
-                etiqueta = if etiqueta >= 0x3f { 1 } else { etiqueta + 1 };
+            if self.salidas.iter().any(|s| s.codec == ic && s.pin == r.pin) {
+                continue;
             }
+            let Some((nombre, tipo)) = self.nombre_y_pin(ic, r.pin).map(|(n, p)| (n, ruta::tipo_de_pin(&p))) else { continue };
+            let etiqueta_aviso = self.pedir_aviso(ic, r.pin);
             let id = self.salidas.len() as u32;
-            let mut s = SalidaSrv {
+            self.salidas.push(SalidaSrv {
                 id,
-                ctl: ctl_i,
+                ctl: ci,
                 codec: ic,
                 pin: r.pin,
-                tipo: ruta::tipo_de_pin(pin),
+                tipo,
                 ruta: r,
                 nombre,
-                conexion: medida.conexion,
-                sensor: medida.sensor,
-                eld: medida.eld,
+                conexion: conexion::DESCONECTADA,
+                sensor: None,
+                eld: None,
                 volumen: VOLUMEN_INICIAL,
                 silencio: false,
                 decimas_db: None,
                 preparada: false,
-                etiqueta_aviso: con_aviso,
-                aviso: medida.aviso,
-                utilizable: true,
-                flujo: None,
-            };
-            s.utilizable = !(pin.es_hdmi_dp() && s.conexion != conexion::CONECTADA);
-            if s.conexion == conexion::CONECTADA || s.conexion == conexion::FIJA {
-                match ruta::preparar_salida(ctl, codec, &s.ruta, s.volumen, s.silencio) {
-                    Ok(db) => {
-                        s.decimas_db = db;
-                        s.preparada = true;
-                    }
-                    Err(f) => {
-                        let t = format!("{}: no se pudo armar la ruta de salida: {}", s.nombre, f);
-                        mostrar(&mut self.fallos, t);
-                        s.aviso = format!("{}{}no se pudo armar la ruta: {}", s.aviso, if s.aviso.is_empty() { "" } else { " · " }, f);
-                    }
-                }
-            }
-            self.salidas.push(s);
+                etiqueta_aviso,
+                aviso: String::new(),
+                utilizable: false,
+            });
+            self.medir_salida(id as usize);
+            nuevas += 1;
         }
         for r in rutas_entrada {
-            let (codec, ctl) = (&self.codecs[ic].codec, &mut self.controladores[ctl_i]);
-            let Some(w) = codec.widget(r.pin) else { continue };
-            let Some(pin) = &w.pin else { continue };
-            let nombre = format!("{}: {}", ctl.nombre, ruta::nombre_pin(r.pin, pin));
-            let medida = medir_pin(ctl, codec, w);
-            let con_aviso = match ruta::armar_aviso(ctl, codec.direccion, w, etiqueta) {
-                Ok(true) => {
-                    let e = etiqueta;
-                    etiqueta = if etiqueta >= 0x3f { 1 } else { etiqueta + 1 };
-                    Some(e)
-                }
-                _ => None,
-            };
-            let armada = if medida.conexion == conexion::DESCONECTADA {
-                Ok(())
-            } else {
-                ruta::preparar_entrada(ctl, codec, &r).map_err(|f| f.to_string())
-            };
-            if let Err(t) = &armada {
-                let t = format!("{}: no se pudo armar la ruta de entrada: {}", nombre, t);
-                mostrar(&mut self.fallos, t);
+            if self.entradas.iter().any(|e| e.codec == ic && e.ruta.pin == r.pin) {
+                continue;
             }
+            let Some((nombre, pin)) = self.nombre_y_pin(ic, r.pin) else { continue };
+            let etiqueta_aviso = self.pedir_aviso(ic, r.pin);
+            let volumen = ruta::volumen_de_captura_inicial(&self.codecs[ic].codec, &r);
             self.entradas.push(EntradaSrv {
-                ctl: ctl_i,
+                ctl: ci,
                 codec: ic,
                 ruta: r,
                 nombre,
-                conexion: medida.conexion,
-                sensor: medida.sensor,
-                armada,
-                etiqueta_aviso: con_aviso,
+                conexion: conexion::DESCONECTADA,
+                sensor: None,
+                armada: Ok(()),
+                etiqueta_aviso,
+                tipo: match pin.dispositivo() {
+                    0xa => tipo_entrada::MICROFONO,
+                    0x3 | 0x8 | 0x9 => tipo_entrada::LINEA,
+                    0xc | 0xd => tipo_entrada::DIGITAL,
+                    _ => tipo_entrada::OTRA,
+                },
+                volumen,
             });
+            self.medir_entrada(self.entradas.len() - 1);
         }
+        nuevas
+    }
+
+    fn nombre_y_pin(&self, ic: usize, nid: u16) -> Option<(String, InfoPin)> {
+        let pin = self.codecs[ic].codec.widget(nid)?.pin.clone()?;
+        let ctl = &self.controladores[self.codecs[ic].ctl];
+        Some((format!("{}: {}", ctl.nombre, ruta::nombre_pin(nid, &pin)), pin))
+    }
+
+    // --- Volver a preguntar a los pines -----------------------------------------------------------
+
+    /// Mide la salida `si` y deja su estado al día. Devuelve la conexión que
+    /// tenía si cambió algo que un cliente ve.
+    pub fn medir_salida(&mut self, si: usize) -> Option<u8> {
+        let (ci, ic, pin) = {
+            let s = &self.salidas[si];
+            (s.ctl, s.codec, s.pin)
+        };
+        let (codec, ctl) = (&self.codecs[ic].codec, &mut self.controladores[ci]);
+        let w = codec.widget(pin)?;
+        let m = medir_pin(ctl, codec, w);
+        let es_hdmi = w.pin.as_ref().is_some_and(|p| p.es_hdmi_dp());
+        let s = &mut self.salidas[si];
+        let anterior = s.conexion;
+        let antes_utilizable = s.utilizable;
+        s.utilizable = !es_hdmi || (m.conexion == conexion::CONECTADA && m.eld.is_some());
+        s.conexion = m.conexion;
+        s.sensor = m.sensor;
+        s.eld = m.eld;
+        s.aviso = m.aviso;
+        if !s.preparada && (s.conexion == conexion::CONECTADA || s.conexion == conexion::FIJA) {
+            match ruta::preparar_salida(ctl, codec, &s.ruta, s.volumen, s.silencio) {
+                Ok(db) => {
+                    s.decimas_db = db;
+                    s.preparada = true;
+                }
+                Err(f) => {
+                    let t = format!("{}: no se pudo armar la ruta de salida: {}", s.nombre, f);
+                    s.aviso = format!("{}{}no se pudo armar la ruta: {}", s.aviso, if s.aviso.is_empty() { "" } else { " · " }, f);
+                    mostrar(&mut self.fallos, t);
+                }
+            }
+        }
+        let s = &self.salidas[si];
+        (s.conexion != anterior || s.utilizable != antes_utilizable).then_some(anterior)
+    }
+
+    /// Mide la entrada `ei`. Devuelve si cambió su conexión.
+    pub fn medir_entrada(&mut self, ei: usize) -> bool {
+        let (ci, ic, pin) = {
+            let e = &self.entradas[ei];
+            (e.ctl, e.codec, e.ruta.pin)
+        };
+        let (codec, ctl) = (&self.codecs[ic].codec, &mut self.controladores[ci]);
+        let Some(w) = codec.widget(pin) else { return false };
+        let m = medir_pin(ctl, codec, w);
+        let e = &mut self.entradas[ei];
+        let cambio = e.conexion != m.conexion;
+        e.conexion = m.conexion;
+        e.sensor = m.sensor;
+        // Armar una entrada silencia las otras de su mezclador: solo se hace
+        // al conectarse, y nunca mientras otra está capturando.
+        if cambio && m.conexion != conexion::DESCONECTADA && self.capturas.is_empty() {
+            e.armada = ruta::preparar_entrada(ctl, codec, &e.ruta).map_err(|f| f.to_string());
+            if let Err(t) = &e.armada {
+                let t = format!("{}: no se pudo armar la ruta de entrada: {}", e.nombre, t);
+                mostrar(&mut self.fallos, t);
+            }
+        }
+        cambio
+    }
+
+    /// El códec da su configuración de pin una vez; la de los de HDMI/DP la
+    /// pone la gráfica y puede cambiar cuando el video enciende el audio.
+    fn releer_pines_digitales(&mut self, ic: usize) -> Result<(), Fallo> {
+        let ci = self.codecs[ic].ctl;
+        let ctl = &mut self.controladores[ci];
+        let codec = &mut self.codecs[ic].codec;
+        let d = codec.direccion;
+        for w in codec.widgets.iter_mut() {
+            let Some(pin) = &mut w.pin else { continue };
+            if pin.es_hdmi_dp() {
+                pin.config = ctl.v12(d, w.nid, V_LEER_CONFIG_PREDETERMINADA, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `REVISAR`: recorre los códecs que hayan aparecido, vuelve a leer la
+    /// configuración de los pines HDMI/DP, arma las salidas nuevas y mide cada
+    /// pin. Devuelve cuántos cambios vio.
+    pub fn revisar(&mut self) -> Result<u32, Fallo> {
+        let mut cambios = 0;
+        for i in 0..self.controladores.len() {
+            for direccion in 0..15u8 {
+                let presente = self.controladores[i].codecs & (1 << direccion) != 0;
+                if presente && !self.codecs.iter().any(|c| c.ctl == i && c.codec.direccion == direccion) {
+                    self.recorrer_codec(i, direccion);
+                }
+            }
+        }
+        let salidas_antes = self.salidas.len();
+        for ic in 0..self.codecs.len() {
+            self.releer_pines_digitales(ic).map_err(|f| f.en("releer la configuración de los pines HDMI/DP"))?;
+            cambios += self.armar_rutas(ic);
+        }
+        let mut eventos = Vec::new();
+        for si in 0..salidas_antes {
+            if let Some(anterior) = self.medir_salida(si) {
+                eventos.push((si, anterior));
+                cambios += 1;
+            }
+        }
+        for si in salidas_antes..self.salidas.len() {
+            eventos.push((si, conexion::DESCONECTADA));
+        }
+        for ei in 0..self.entradas.len() {
+            cambios += u32::from(self.medir_entrada(ei));
+        }
+        self.avisar_cambios(eventos);
+        Ok(cambios)
+    }
+
+    /// Actualiza la predeterminada, mueve los flujos que la siguen y avisa a
+    /// los suscriptores.
+    pub fn avisar_cambios(&mut self, mut eventos: Vec<(usize, u8)>) {
+        let nueva = self.elegir_predeterminada();
+        if nueva != self.predeterminada {
+            self.predeterminada = nueva;
+            self.seguir_predeterminada();
+            if let Some(si) = nueva
+                && !eventos.iter().any(|e| e.0 == si)
+            {
+                eventos.push((si, self.salidas[si].conexion));
+            }
+        }
+        for (si, anterior) in eventos {
+            let aviso = self.evento(&self.salidas[si], anterior);
+            self.suscriptores.retain(|c| c.escribir(bytes_de(&aviso)).is_ok());
+        }
+    }
+
+    /// La salida preferida: audífonos conectados, altavoz fijo, salida de
+    /// línea conectada, HDMI/DP, S/PDIF, otra conectada y, si no hay nada
+    /// conectado, la primera que se pueda usar.
+    fn elegir_predeterminada(&self) -> Option<usize> {
+        self.salidas
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.utilizable)
+            .min_by_key(|(_, s)| {
+                if s.conexion != conexion::CONECTADA && s.conexion != conexion::FIJA {
+                    return 6;
+                }
+                match s.tipo {
+                    tipo_salida::AUDIFONOS => 0,
+                    tipo_salida::ALTAVOZ => 1,
+                    tipo_salida::LINEA => 2,
+                    tipo_salida::HDMI | tipo_salida::DISPLAYPORT => 3,
+                    tipo_salida::SPDIF => 4,
+                    _ => 5,
+                }
+            })
+            .map(|(i, _)| i)
     }
 
     // --- Lo que ve un cliente -----------------------------------------------------------------
 
-    pub fn salida_info(&self, s: &SalidaSrv) -> sonido::Salida {
+    pub fn capacidades(&self, s: &SalidaSrv) -> Capacidades {
         let codec = &self.codecs[s.codec].codec;
-        let conv = codec.widget(s.ruta.conversor);
+        let mut c = Capacidades::default();
+        if let Some(w) = codec.widget(s.ruta.conversor) {
+            c.canales = w.canales().min(16);
+            if let Some(v) = &w.conversor {
+                c.frecuencias = v.frecuencias;
+                c.profundidades = v.profundidades;
+            }
+            // Los conversores digitales de AMD declaran menos de lo que
+            // aceptan: 8 canales, de 32 a 192 kHz y hasta 24 bits.
+            if amd::es_amd(codec) && w.es_digital() {
+                c.canales = 8;
+                c.frecuencias |= 0x7f << 4;
+                c.profundidades |= 0x0e;
+            }
+        }
+        if s.tipo == tipo_salida::HDMI || s.tipo == tipo_salida::DISPLAYPORT {
+            let eld = s.eld.clone().unwrap_or_default();
+            c.canales = c.canales.min(u32::from(eld.canales_pcm_max()));
+            c.frecuencias &= eld.frecuencias(2);
+            c.profundidades &= eld.profundidades();
+        }
+        c
+    }
+
+    pub fn salida_info(&self, s: &SalidaSrv) -> sonido::Salida {
+        let caps = self.capacidades(s);
         let mut info = sonido::Salida {
             id: s.id,
             controlador: s.ctl as u8,
-            codec: codec.direccion,
+            codec: self.codecs[s.codec].codec.direccion,
             nid: s.pin,
             tipo: s.tipo,
             conexion: s.conexion,
             utilizable: u8::from(s.utilizable),
+            canales_max: caps.canales as u8,
+            frecuencias: caps.frecuencias,
+            profundidades: caps.profundidades,
             volumen: s.volumen as u8,
             silencio: u8::from(s.silencio),
-            en_uso: u8::from(s.flujo.is_some()),
+            en_uso: u8::from(self.flujos.iter().any(|f| f.salida == s.id as usize)),
+            predeterminada: u8::from(self.predeterminada == Some(s.id as usize)),
             ..sonido::Salida::default()
         };
-        if let Some(w) = conv {
-            info.canales_max = w.canales().min(16) as u8;
-            if let Some(c) = &w.conversor {
-                info.frecuencias = c.frecuencias;
-                info.profundidades = c.profundidades;
-            }
-        }
-        if let Some(e) = &s.eld {
-            info.canales_max = info.canales_max.min(e.canales_pcm_max());
-            if let Some(p) = e.sads.iter().find(|x| x.formato == 1) {
-                // ELD: bits 0..6 = 32, 44,1, 48, 88,2, 96, 176,4, 192 kHz → índices 4..10.
-                let mut f = 0u32;
-                for k in 0..7 {
-                    if p.frecuencias & (1 << k) != 0 {
-                        f |= 1 << (4 + k);
-                    }
-                }
-                info.frecuencias &= f;
-                let mut b = 0u32;
-                for (k, bits) in [(0, 16), (1, 20), (2, 24)] {
-                    if p.detalle & (1 << k) != 0
-                        && let Some(n) = bit_profundidad(bits)
-                    {
-                        b |= 1 << n;
-                    }
-                }
-                if b & (1 << 3) != 0
-                    && let Some(n) = bit_profundidad(32)
-                {
-                    b |= 1 << n;
-                }
-                info.profundidades &= b;
-            }
-        }
         poner_texto(&mut info.nombre, &s.nombre);
         poner_texto(&mut info.aviso, &s.aviso);
         info
     }
 
+    pub fn entrada_info(&self, i: usize) -> sonido::Entrada {
+        let e = &self.entradas[i];
+        let codec = &self.codecs[e.codec].codec;
+        let mut info = sonido::Entrada {
+            id: i as u32,
+            controlador: e.ctl as u8,
+            codec: codec.direccion,
+            nid: e.ruta.pin,
+            tipo: e.tipo,
+            conexion: e.conexion,
+            volumen: e.volumen as u8,
+            en_uso: u8::from(self.lectores.iter().any(|l| l.entrada == i)),
+            ..sonido::Entrada::default()
+        };
+        if let Some(w) = codec.widget(e.ruta.conversor)
+            && let Some(c) = &w.conversor
+        {
+            info.utilizable = u8::from(e.armada.is_ok());
+            info.canales_max = w.canales().min(2) as u8;
+            info.frecuencias = c.frecuencias;
+            info.profundidades = c.profundidades;
+        }
+        poner_texto(&mut info.nombre, &e.nombre);
+        info
+    }
+
     pub fn evento(&self, s: &SalidaSrv, anterior: u8) -> EventoSalida {
-        let mut e = EventoSalida { salida: s.id, conexion_anterior: anterior, conexion: s.conexion, ..EventoSalida::default() };
+        let mut e = EventoSalida {
+            salida: s.id,
+            conexion_anterior: anterior,
+            conexion: s.conexion,
+            predeterminada: u16::from(self.predeterminada == Some(s.id as usize)),
+            ..EventoSalida::default()
+        };
         poner_texto(&mut e.nombre, &s.nombre);
         e
     }
 
     /// Cierra todo lo de una conexión que se fue.
     pub fn cerrar_flujos_de(&mut self, clave: u64) {
-        let ids: Vec<u32> = self.flujos.iter().filter(|f| f.dueno == clave).map(|f| f.id).collect();
-        for id in ids {
-            let _ = self.cerrar_flujo(id);
+        self.flujos.retain(|f| f.dueno != clave);
+        self.lectores.retain(|l| l.dueno != clave);
+        if !self.en_reposo
+            && let Err(e) = self.soltar_mezclas_vacias().and(self.soltar_capturas_vacias())
+        {
+            self.anotar_fallo(format!("al cerrar los flujos de un cliente que se fue: {}", e));
         }
     }
 }
@@ -475,10 +693,27 @@ pub fn medir_pin(ctl: &mut Controlador, codec: &Codec, w: &Widget) -> Medida {
             None
         }
     };
-    let conexion = ruta::conexion_de(pin, sensor.as_ref());
+    // Los códecs de AMD no dan el ELD ni el bit que lo anuncia: sus verbos.
+    let de_amd = amd::es_amd(codec);
+    let conexion = ruta::conexion_de(pin, sensor.as_ref(), de_amd);
     let mut eld = None;
     if pin.es_hdmi_dp() {
         match &sensor {
+            Some(s) if !s.presente => aviso = format!("pin {:#04x}: sensor {:#010x}. {}", w.nid, s.crudo, SIN_PRESENCIA),
+            Some(_) if de_amd => {
+                let falta = match amd::leer_eld(ctl, codec, w.nid) {
+                    Ok(Some(e)) => {
+                        eld = Some(e);
+                        None
+                    }
+                    Ok(None) => Some(String::from("la gráfica no dio descriptores de audio")),
+                    Err(f) => Some(format!("no se pudo leer lo que el monitor acepta: {}", f)),
+                };
+                if let Some(falta) = falta {
+                    aviso = format!("pin {:#04x}: hay presencia pero {}; se supone el audio básico (PCM estéreo, 32, 44,1 y 48 kHz, 16 bits)", w.nid, falta);
+                    eld = Some(Eld::basico());
+                }
+            }
             Some(s) if s.eld_valido => match hdmi::leer_eld(ctl, codec.direccion, w.nid) {
                 Ok(e) => {
                     if e.is_none() {
@@ -488,16 +723,7 @@ pub fn medir_pin(ctl: &mut Controlador, codec: &Codec, w: &Widget) -> Medida {
                 }
                 Err(f) => aviso = format!("no se pudo leer el ELD del pin {:#04x}: {}", w.nid, f),
             },
-            Some(s) => {
-                aviso = format!(
-                    "pin {:#04x}: sensor {:#010x} (presencia {}, ELD válido {}). {}",
-                    w.nid,
-                    s.crudo,
-                    u8::from(s.presente),
-                    u8::from(s.eld_valido),
-                    SIN_VIDEO
-                );
-            }
+            Some(s) => aviso = format!("pin {:#04x}: sensor {:#010x}: hay presencia pero el ELD todavía no es válido", w.nid, s.crudo),
             None => {}
         }
     }

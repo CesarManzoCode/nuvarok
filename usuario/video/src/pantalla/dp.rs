@@ -1,0 +1,282 @@
+//! El enlace DisplayPort: capacidades del monitor, entrenamiento y el flujo de video.
+
+use super::conector::Conexion;
+use super::registros::*;
+use super::relojes;
+use super::calculo::Tiempos;
+use crate::atom::{AccionTransmisor, Atom, ModoSenal, Transmisor};
+use crate::interfaz::R;
+
+/// Un enlace entrenado: carriles y velocidad en múltiplos de 270 MHz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Enlace {
+    pub carriles: u8,
+    pub velocidad: u8,
+}
+
+/// Velocidades de DP 1.4, de mayor a menor (8,1, 5,4, 2,7 y 1,62 Gb/s).
+const VELOCIDADES: [u8; 4] = [30, 20, 10, 6];
+
+impl Enlace {
+    /// Reloj de símbolo, en kHz: un byte por carril y ciclo.
+    pub fn simbolo_khz(&self) -> u32 {
+        u32::from(self.velocidad) * 27_000
+    }
+
+    /// Alcanza para 24 bits por píxel, con lo que se pierde en el espectro ensanchado.
+    fn alcanza(&self, pixel_khz: u32) -> bool {
+        u64::from(pixel_khz) * 3 * 1000 <= u64::from(self.simbolo_khz()) * u64::from(self.carriles) * 994
+    }
+}
+
+/// Lo que dice el monitor de su enlace.
+#[derive(Clone, Copy, Debug)]
+pub struct Capacidades {
+    pub maximo: Enlace,
+    mejorado: bool,
+    patron3: bool,
+    patron4: bool,
+}
+
+pub fn capacidades(p: Puerto, c: &Conexion) -> R<Capacidades> {
+    let mut v = c.dpcd_leer(p, 0, 16)?;
+    // Los monitores 1.3 en adelante ponen lo verdadero en la zona extendida.
+    if v[0xe] & 0x80 != 0 {
+        if let Ok(e) = c.dpcd_leer(p, 0x2200, 16) {
+            v = e;
+        }
+    }
+    let carriles = v[2] & 0x1f;
+    let Some(&velocidad) = VELOCIDADES.iter().find(|&&x| x <= v[1].min(c.dp_maxima)) else {
+        return Err(falla!("el monitor DP declara una velocidad que no existe: {:02x?}", v));
+    };
+    if !matches!(carriles, 1 | 2 | 4) {
+        return Err(falla!("el monitor DP declara {} carriles: {:02x?}", carriles, v));
+    }
+    Ok(Capacidades {
+        maximo: Enlace { carriles, velocidad },
+        mejorado: v[2] & 0x80 != 0,
+        patron3: v[2] & 0x40 != 0,
+        patron4: v[3] & 0x80 != 0,
+    })
+}
+
+impl Capacidades {
+    /// El enlace más grande alcanza para ese reloj de píxel.
+    pub fn alcanza(&self, pixel_khz: u32) -> bool {
+        self.maximo.alcanza(pixel_khz)
+    }
+}
+
+fn transmisor(regs: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace, accion: AccionTransmisor, modo: u8, carriles: u8) -> R<()> {
+    atom.transmisor(
+        regs.regs,
+        &Transmisor {
+            phy: c.fisico as u8,
+            accion,
+            modo_o_ajuste: modo,
+            carriles,
+            reloj_simbolo_khz: e.simbolo_khz(),
+            hpd: c.presencia.map_or(0, |h| h as u8 + 1),
+            digs: 0,
+            conector: c.objeto,
+        },
+    )
+}
+
+/// Pone en el cable un patrón de entrenamiento (1 a 4).
+fn patron(p: Puerto, f: usize, cual: u8) {
+    let d = |r| inst(r, PASO_DIG, f);
+    p.c(d(DP_PATRON), 3, u32::from(cual - 1));
+    p.c(d(DP_ENLACE), 1 << 4, 0);
+    p.c(d(DP_FISICO), 0xf | 1 << 16, 0);
+    p.c(d(DP_PRBS), 1, 0);
+}
+
+/// Vuelve a mandar símbolos normales por el enlace ya entrenado.
+fn normal(p: Puerto, f: usize, mejorado: bool) {
+    let d = |r| inst(r, PASO_DIG, f);
+    p.e(d(DP_MODO_PANEL), 0);
+    p.c(d(DP_TRAMA), 0x3_ffff | 1 << 24 | 1 << 28, 0x2000 | u32::from(mejorado) << 28);
+    p.c(d(DP_ALEATORIO), 0x3ff << 8, 0x1ff << 8);
+    p.c(d(DP_ENLACE), 1 << 4, 1 << 4);
+    p.c(d(DP_FISICO), 0xf | 1 << 16, 0);
+    p.c(d(DP_PRBS), 1, 0);
+}
+
+/// Enciende el transmisor y entrena el enlace para `pixel_khz`. Empieza por lo
+/// más rápido que aguantan los dos lados y baja hasta que uno funcione.
+pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, pixel_khz: u32) -> R<Enlace> {
+    let cap = capacidades(p, c)?;
+    c.dpcd_escribir(p, 0x600, &[1])?;
+    p.pausa(1_000);
+    let mut ultimo = falla!("ningún enlace de hasta {:?} alcanza para {} kHz", cap.maximo, pixel_khz);
+    for carriles in [4u8, 2, 1] {
+        for velocidad in VELOCIDADES {
+            let e = Enlace { carriles, velocidad };
+            if carriles > cap.maximo.carriles || velocidad > cap.maximo.velocidad || !e.alcanza(pixel_khz) {
+                continue;
+            }
+            match entrenar_uno(p, atom, c, &cap, e) {
+                Ok(()) => return Ok(e),
+                Err(f) => {
+                    ultimo = falla!("{:?}: {}", e, f);
+                    let _ = c.dpcd_escribir(p, 0x102, &[0]);
+                    apagar_fisico(p, atom, c, &e)?;
+                }
+            }
+        }
+    }
+    Err(falla!("el enlace DP no entrenó; lo último: {}", ultimo))
+}
+
+pub fn apagar_fisico(p: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace) -> R<()> {
+    let r = transmisor(p, atom, c, e, AccionTransmisor::Apagar, ModoSenal::Dp as u8, e.carriles);
+    p.c(inst(FISICO_CONTROL6, PASO_FISICO, c.fisico), FISICO_REF_DP, 0);
+    r
+}
+
+fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: Enlace) -> R<()> {
+    let f = c.fisico;
+    p.c(inst(FISICO_CONTROL6, PASO_FISICO, f), FISICO_REF_DP, FISICO_REF_DP);
+    // Si el firmware de energía no lo conoce, el entrenamiento lo mostrará.
+    let _ = relojes::voltaje_enlace(p, e.simbolo_khz());
+    transmisor(p, atom, c, &e, AccionTransmisor::Encender, ModoSenal::Dp as u8, e.carriles)?;
+    p.e(inst(DP_CARRILES, PASO_DIG, f), u32::from(e.carriles) - 1);
+    c.dpcd_escribir(p, 0x107, &[0x10, 1])?;
+    c.dpcd_escribir(p, 0x100, &[e.velocidad, e.carriles | u8::from(cap.mejorado) << 7])?;
+
+    let mut ajuste = [0u8; 4];
+    let n = usize::from(e.carriles);
+    // Primera parte: que el monitor enganche el reloj de cada carril.
+    patron(p, f, 1);
+    aplicar(p, atom, c, &e, &ajuste)?;
+    c.dpcd_escribir(p, 0x102, &[0x21])?;
+    c.dpcd_escribir(p, 0x103, &con_topes(&ajuste)[..n])?;
+    let mut iguales = 0;
+    let mut vueltas = 0;
+    loop {
+        p.pausa(100);
+        let estado = c.dpcd_leer(p, 0x202, 6)?;
+        if (0..n).all(|k| carril(&estado, k) & 1 != 0) {
+            break;
+        }
+        let en_tope = ajuste[..n].iter().all(|a| a & 3 == 3);
+        let nuevo = pedido(&estado);
+        iguales = if nuevo[..n] == ajuste[..n] { iguales + 1 } else { 0 };
+        vueltas += 1;
+        if en_tope || iguales >= 5 || vueltas >= 20 {
+            return Err(falla!("sin reloj: estado {:02x?}, ajuste {:02x?}", estado, &ajuste[..n]));
+        }
+        ajuste = nuevo;
+        aplicar(p, atom, c, &e, &ajuste)?;
+        c.dpcd_escribir(p, 0x103, &con_topes(&ajuste)[..n])?;
+    }
+    // Segunda parte: ecualizar y alinear los carriles.
+    let (cual, codigo) = match () {
+        () if e.velocidad == 30 && cap.patron4 => (4, 0x07),
+        () if e.velocidad >= 20 && cap.patron3 => (3, 0x23),
+        () => (2, 0x22),
+    };
+    patron(p, f, cual);
+    c.dpcd_escribir(p, 0x102, &[codigo])?;
+    for _ in 0..6 {
+        p.pausa(400);
+        let estado = c.dpcd_leer(p, 0x202, 6)?;
+        if !(0..n).all(|k| carril(&estado, k) & 1 != 0) {
+            return Err(falla!("perdió el reloj al ecualizar: estado {:02x?}", estado));
+        }
+        if estado[2] & 1 != 0 && (0..n).all(|k| carril(&estado, k) & 7 == 7) {
+            c.dpcd_escribir(p, 0x102, &[0])?;
+            normal(p, f, cap.mejorado);
+            return Ok(());
+        }
+        ajuste = pedido(&estado);
+        aplicar(p, atom, c, &e, &ajuste)?;
+        c.dpcd_escribir(p, 0x103, &con_topes(&ajuste)[..n])?;
+    }
+    Err(falla!("no ecualizó: estado {:02x?}, ajuste {:02x?}", c.dpcd_leer(p, 0x202, 6)?, &ajuste[..n]))
+}
+
+/// Los cuatro bits de estado del carril `k`.
+fn carril(estado: &[u8], k: usize) -> u8 {
+    estado[k / 2] >> (4 * (k % 2)) & 0xf
+}
+
+/// El voltaje (bits 0-1) y preénfasis (3-4) que pide el monitor para cada
+/// carril; entre los dos no pueden pasar de 3.
+fn pedido(estado: &[u8]) -> [u8; 4] {
+    core::array::from_fn(|k| {
+        let v = carril(&estado[4..], k);
+        let voltaje = v & 3;
+        voltaje | (v >> 2).min(3 - voltaje) << 3
+    })
+}
+
+/// Marca los valores que ya no pueden subir, como los espera el monitor.
+fn con_topes(ajuste: &[u8; 4]) -> [u8; 4] {
+    ajuste.map(|a| {
+        let (v, e) = (a & 3, a >> 3 & 3);
+        a | u8::from(v == 3) << 2 | u8::from(v + e == 3) << 5
+    })
+}
+
+fn aplicar(p: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace, ajuste: &[u8; 4]) -> R<()> {
+    // Con esta acción, `carriles` es el número del carril que se ajusta.
+    (0..e.carriles).try_for_each(|k| transmisor(p, atom, c, e, AccionTransmisor::Voltaje, ajuste[usize::from(k)], k))
+}
+
+/// El enlace sigue entrenado, según el monitor.
+pub fn sano(p: Puerto, c: &Conexion, e: &Enlace) -> R<()> {
+    let estado = c.dpcd_leer(p, 0x202, 6)?;
+    if estado[2] & 1 != 0 && (0..usize::from(e.carriles)).all(|k| carril(&estado, k) & 7 == 7) {
+        return Ok(());
+    }
+    Err(falla!("el monitor DP perdió el enlace {:?}: estado {:02x?}", e, estado))
+}
+
+/// Describe el video dentro del flujo: formato y tiempos (24 bits, RGB).
+pub fn describir(p: Puerto, fe: usize, t: &Tiempos, h_positivo: bool, v_positivo: bool) {
+    let d = |r| inst(r, PASO_DIG, fe);
+    p.c(d(DP_PIXELES), 7 | 7 << 24, 1 << 24);
+    p.c(d(DP_COLORIMETRIA), 0xff << 24, 1 << 29);
+    p.e(d(DP_MISC), 0);
+    let (ancho, alto) = (t.h_borrado - t.h_activo, t.v_borrado - t.v_activo);
+    p.e(d(DP_TIEMPOS1), t.v_total | t.h_total << 16);
+    p.e(d(DP_TIEMPOS2), t.v_activo | t.h_activo << 16);
+    p.e(d(DP_TIEMPOS3), t.v_sinc | u32::from(!v_positivo) << 15 | t.h_sinc << 16 | u32::from(!h_positivo) << 31);
+    p.e(d(DP_TIEMPOS4), alto | ancho << 16);
+}
+
+/// Empieza a mandar video por el enlace.
+pub fn mostrar(p: Puerto, fe: usize, pixel_khz: u32, e: &Enlace) -> R<()> {
+    let d = |r| inst(r, PASO_DIG, fe);
+    const N: u32 = 0x8000;
+    p.c(d(DP_MN), 1 << 8, 0);
+    p.e(d(DP_N), N);
+    p.e(d(DP_M), (u64::from(pixel_khz) * u64::from(N) / u64::from(e.simbolo_khz())) as u32);
+    p.c(d(DP_MN), 1 << 8, 1 << 8);
+    p.c(d(DP_FLUJO), DP_FLUJO_ENCENDIDO, 0);
+    p.espera("flujo DP detenido", d(DP_FLUJO), DP_FLUJO_ESTADO, 0, 110_000)?;
+    p.c(d(DIG_FE), DIG_REINICIAR_FIFO, DIG_REINICIAR_FIFO);
+    p.pausa(1);
+    p.c(d(DIG_FE), DIG_REINICIAR_FIFO, 0);
+    p.c(d(DP_FIFO), 1, 1);
+    p.pausa(10);
+    p.c(d(DP_FIFO), 1, 0);
+    p.pausa(100);
+    p.c(d(DP_FLUJO), DP_FLUJO_ENCENDIDO, DP_FLUJO_ENCENDIDO);
+    Ok(())
+}
+
+/// Deja de mandar video, al final de un cuadro.
+pub fn callar(p: Puerto, fe: usize) -> R<()> {
+    let d = |r| inst(r, PASO_DIG, fe);
+    if p.l(d(DP_FLUJO)) & DP_FLUJO_ENCENDIDO == 0 {
+        return Ok(());
+    }
+    p.c(d(DP_FLUJO), DP_FLUJO_ENCENDIDO | 3 << 8, 2 << 8);
+    let r = p.espera("detener el flujo DP", d(DP_FLUJO), DP_FLUJO_ESTADO, 0, 110_000);
+    p.c(d(DP_FIFO), 1, 1);
+    r.map(drop)
+}
