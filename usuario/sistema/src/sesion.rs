@@ -42,41 +42,24 @@ impl Sesion {
         archivos: archivos::Cliente,
         avisos: &mut Vec<String>,
     ) -> Result<Sesion, String> {
+        // Una conexión sin identificar sale de la primera, que es la del
+        // sistema: nunca se entrega a un programa.
+        let testigo = || usuarios.testigo().map_err(|e| format!("usuarios no dio el testigo: {}", e));
         let ancla = maquina.ancla.as_ref().and_then(|a| {
-            let c = match a.conectar() {
-                Ok(c) => c,
-                Err(f) => {
-                    avisos.push(format!("la sesión no tiene ancla: {}", f));
-                    return None;
-                }
-            };
-            match usuarios.testigo() {
-                Ok(t) => {
-                    if let Err(f) = c.identificar(t.canal()) {
-                        avisos.push(format!("ancla no reconoció a la persona: {}", f));
-                    }
-                }
-                Err(e) => avisos.push(format!("usuarios no dio el testigo: {}", e)),
-            }
-            Some(c)
+            let hecho = testigo().and_then(|t| {
+                let c = a.conectar().map_err(|f| format!("{}", f))?;
+                c.identificar(t.canal()).map_err(|f| format!("{}", f))?;
+                Ok(c)
+            });
+            hecho.map_err(|t| avisos.push(format!("la sesión queda sin ancla: {}", t))).ok()
         });
         let configuracion = maquina.configuracion.as_ref().and_then(|a| {
-            let c = match a.conectar() {
-                Ok(c) => c,
-                Err(f) => {
-                    avisos.push(format!("la sesión no tiene configuración: {}", f));
-                    return None;
-                }
-            };
-            match usuarios.testigo() {
-                Ok(t) => {
-                    if let Err(f) = c.identificar(t.canal()) {
-                        avisos.push(format!("configuracion no reconoció a la persona: {}", f));
-                    }
-                }
-                Err(e) => avisos.push(format!("usuarios no dio el testigo: {}", e)),
-            }
-            Some(c)
+            let hecho = testigo().and_then(|t| {
+                let c = a.conectar().map_err(|f| format!("{}", f))?;
+                c.identificar(t.canal()).map_err(|f| format!("{}", f))?;
+                Ok(c)
+            });
+            hecho.map_err(|t| avisos.push(format!("la sesión queda sin configuración: {}", t))).ok()
         });
         Ok(Sesion {
             id,

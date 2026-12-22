@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use entorno::Tecla;
-use entorno::llamar::Fallo;
+use entorno::llamar::{Fallo, borrar};
 use entorno::servidor::{Atender, Servidor};
 use entorno::sistema::{self, energia};
 use entorno::terminal::{Entrada, tecla};
@@ -22,7 +22,7 @@ use usb::EventoUsb;
 
 use crate::aplicar::{self, Aplicador};
 use crate::base::{self, Base};
-use crate::levantar::{self, DUENO, Disco, Maquina};
+use crate::levantar::{self, DUENO, Disco, Maquina, Para};
 use crate::pantalla::{self, Hecho, LIMPIAR, Renglon, Terminal};
 use crate::sesion::{self, Pedido, Sesion};
 
@@ -35,7 +35,7 @@ pub const INSTALADOR: &str = "instalador.elf";
 pub const INTERPRETE: &str = "interprete.elf";
 pub const ESCRITORIO: &str = "escritorio.elf";
 /// Los programas del paquete que no se lanzan en una sesión.
-const SERVICIOS: [&str; 20] = [
+const SERVICIOS: [&str; 22] = [
     "administrador.elf",
     "anfitrion.elf",
     "ancla.elf",
@@ -56,6 +56,8 @@ const SERVICIOS: [&str; 20] = [
     "usuarios.elf",
     "video.elf",
     "cargador.elf",
+    "cargador-dinamico.elf",
+    "prueba-dinamica.elf",
 ];
 /// Cuántas veces se vuelve a levantar solo si cae un servicio.
 const REINTENTOS: u32 = 3;
@@ -65,6 +67,8 @@ const ESPERA_INSTALADOR: Duracion = Duracion::desde_s(10);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Rol {
     Instalador,
+    /// El intérprete que corre `sistema.al_entrar` antes de lo demás.
+    AlEntrar,
     Interprete,
     Escritorio,
     Otro,
@@ -95,6 +99,9 @@ enum Modo {
 enum Pendiente {
     Salir(u32),
     Energia(u32),
+    /// Instalar falló cuando los servicios ya se habían vuelto a levantar: las
+    /// conexiones del instalador ya no sirven.
+    FalloInstalar(String),
 }
 
 pub struct Estado {
@@ -128,6 +135,9 @@ pub struct Estado {
     /// Sesiones que ya abrieron su intérprete.
     con_interprete: Vec<u32>,
     cpu_antes: (u64, u64),
+    /// La conexión con `ancla` con que la consola prueba el super sudo del
+    /// dueño: siempre la misma, para que las claves malas hagan esperar.
+    llave_consola: Option<entorno::ancla::Ancla>,
 }
 
 fn fallo(texto: impl Into<String>) -> Fallo {
@@ -168,6 +178,7 @@ impl Estado {
             tras_instalar: None,
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
+            llave_consola: None,
         }
     }
 
@@ -195,7 +206,7 @@ impl Estado {
             Some(Err(e)) => println!("sistema: sin avisos de energía: {} ({:?})", e.nombre(), e),
             None => {}
         }
-        self.levantar(s);
+        self.levantar(s, Para::Arranque);
         self.entrada(s);
     }
 
@@ -205,14 +216,15 @@ impl Estado {
         for (clave, _) in self.servicios.drain(..) {
             let _ = s.puerto.cancelar_espera(clave);
         }
+        self.llave_consola = None;
         if let Some(m) = self.maquina.take() {
             decir(&levantar::soltar(m, &self.archivos));
         }
     }
 
-    fn levantar(&mut self, s: &mut Servidor) {
+    fn levantar(&mut self, s: &mut Servidor, para: Para) {
         self.soltar(s);
-        let mut m = levantar::levantar(&self.base, &self.archivos, true);
+        let mut m = levantar::levantar(&self.base, &self.archivos, para);
         decir(&core::mem::take(&mut m.avisos));
         for i in 0..m.procesos.len() {
             let clave = self.clave();
@@ -298,7 +310,7 @@ impl Estado {
         self.reintentos += 1;
         println!("sistema: se cierra la sesión y se vuelven a levantar los servicios");
         self.cerrar_todo(s);
-        self.levantar(s);
+        self.levantar(s, Para::Arranque);
         self.entrada(s);
     }
 
@@ -396,7 +408,7 @@ impl Estado {
         let id = sesion.id;
         self.sesiones.push(sesion);
         if instalador && self.base.programa(INSTALADOR).is_some() {
-            if self.lanzar_en_consola(s, id, INSTALADOR, Rol::Instalador).is_ok() {
+            if self.lanzar_en_consola(s, id, INSTALADOR, &[], Rol::Instalador).is_ok() {
                 return;
             }
         } else if instalador {
@@ -410,7 +422,7 @@ impl Estado {
         let (dueno, _) = levantar::sesion_dueno(primera, &self.archivos)?;
         let otra = dueno.cambiar_de_usuario(nombre, None).map_err(|e| format!("{}", e))?;
         let sesion = self.armar_sesion(otra.usuarios, usuarios::cliente::Entrada { info: otra.info, archivos: otra.archivos })?;
-        self.iniciar(s, sesion);
+        self.iniciar(s, sesion, true);
         Ok(())
     }
 
@@ -418,7 +430,7 @@ impl Estado {
         match self.autenticar(nombre, clave) {
             Ok(sesion) => {
                 self.reintentos = 0;
-                self.iniciar(s, sesion);
+                self.iniciar(s, sesion, true);
             }
             Err(t) => {
                 println!("no se pudo entrar: {}", t);
@@ -436,10 +448,14 @@ impl Estado {
             Err(e) if nombre == DUENO => {
                 // El dueño entra con la llave: `ancla` dice si es esa.
                 let (dueno, entrada) = levantar::sesion_dueno(primera, &self.archivos)?;
-                let ancla = m.ancla.as_ref().ok_or_else(|| format!("{} (y ancla no corre para probar el super sudo)", e))?;
-                let prueba = ancla.conectar().map_err(|f| format!("{} ({})", e, f))?;
-                let testigo = dueno.testigo().map_err(|x| format!("{}", x))?;
-                prueba.identificar(testigo.canal()).map_err(|f| format!("{}", f))?;
+                if self.llave_consola.is_none() {
+                    let ancla = m.ancla.as_ref().ok_or_else(|| format!("{} (y ancla no corre para probar el super sudo)", e))?;
+                    let nueva = ancla.conectar().map_err(|f| format!("{} ({})", e, f))?;
+                    let testigo = dueno.testigo().map_err(|x| format!("{}", x))?;
+                    nueva.identificar(testigo.canal()).map_err(|f| format!("{}", f))?;
+                    self.llave_consola = Some(nueva);
+                }
+                let prueba = self.llave_consola.as_ref().ok_or_else(|| String::from("sin conexión con ancla"))?;
                 prueba
                     .levantar(entorno::ancla::proteccion::TODAS, 1, clave)
                     .map_err(|f| format!("ni es la contraseña del dueño ({}) ni el super sudo ({})", e, f))?;
@@ -451,35 +467,45 @@ impl Estado {
         self.armar_sesion(usuarios, entrada)
     }
 
-    /// Lo que ve quien acaba de entrar.
-    fn iniciar(&mut self, s: &mut Servidor, sesion: Sesion) {
+    /// Lo que ve quien acaba de entrar: primero `sistema.al_entrar`.
+    fn iniciar(&mut self, s: &mut Servidor, sesion: Sesion, limpiar: bool) {
         let id = sesion.id;
         self.sesiones.push(sesion);
-        print!("{}", LIMPIAR);
+        if limpiar {
+            print!("{}", LIMPIAR);
+        }
         self.modo = Modo::Terminal;
+        if let Some(ordenes) = self.configuracion("sistema.al_entrar").filter(|o| !o.trim().is_empty()) {
+            let argumentos = [String::from("-c"), ordenes];
+            if self.lanzar_en_consola(s, id, INTERPRETE, &argumentos, Rol::AlEntrar).is_ok() {
+                return;
+            }
+        }
+        self.tras_al_entrar(s, id);
+    }
+
+    fn tras_al_entrar(&mut self, s: &mut Servidor, sesion: u32) {
+        // `al_entrar` pudo abrir el escritorio: al salir de él viene la consola.
+        if self.escritorio.is_some() || !self.sesiones.iter().any(|x| x.id == sesion) {
+            return;
+        }
         if self.base.video.is_some() && self.configuracion("sistema.escritorio_al_entrar").as_deref() == Some("si") {
-            match self.lanzar_escritorio(s, id) {
+            match self.lanzar_escritorio(s, sesion) {
                 Ok(()) => return,
                 Err(t) => println!("sistema: {}", t),
             }
         }
-        self.abrir_interprete(s, id);
+        self.abrir_interprete(s, sesion);
     }
 
     fn abrir_interprete(&mut self, s: &mut Servidor, sesion: u32) {
-        if self.lanzar_en_consola(s, sesion, INTERPRETE, Rol::Interprete).is_err() {
+        if self.lanzar_en_consola(s, sesion, INTERPRETE, &[], Rol::Interprete).is_err() {
             self.cerrar_sesion(s, sesion);
             self.modo = Modo::Reabrir(Renglon::pedir(String::from("\nPulse Enter para reintentar. "), true));
             return;
         }
-        if self.con_interprete.contains(&sesion) {
-            return;
-        }
-        self.con_interprete.push(sesion);
-        if let Some(ordenes) = self.configuracion("sistema.al_entrar")
-            && let Some(t) = &mut self.terminal
-        {
-            t.teclear(&ordenes);
+        if !self.con_interprete.contains(&sesion) {
+            self.con_interprete.push(sesion);
         }
     }
 
@@ -520,14 +546,21 @@ impl Estado {
     }
 
     /// Un programa con la consola por terminal.
-    fn lanzar_en_consola(&mut self, s: &mut Servidor, sesion: u32, nombre: &str, rol: Rol) -> Result<(), ()> {
+    fn lanzar_en_consola(
+        &mut self,
+        s: &mut Servidor,
+        sesion: u32,
+        nombre: &str,
+        argumentos: &[String],
+        rol: Rol,
+    ) -> Result<(), ()> {
         let hecho = (|| {
             let (nuestro, suyo) = base::par()?;
             let clave_terminal = self.clave();
             s.observar(&nuestro, clave_terminal, senales::LEGIBLE | senales::PAR_CERRADO)
                 .map_err(|e| format!("observar la terminal: {}", e.nombre()))?;
             let adjuntos = vec![(String::from(entorno::sesion::TERMINAL), suyo.en_manija())];
-            match self.lanzar(s, sesion, nombre, &[], adjuntos, 0, rol) {
+            match self.lanzar(s, sesion, nombre, argumentos, adjuntos, 0, rol) {
                 Ok(clave) => Ok((Terminal::nueva(nuestro, clave_terminal), clave)),
                 Err(t) => {
                     let _ = s.puerto.cancelar_espera(clave_terminal);
@@ -614,6 +647,7 @@ impl Estado {
             println!("sistema: {} terminó con {}", p.nombre, motivo);
         }
         match p.rol {
+            Rol::AlEntrar => self.tras_al_entrar(s, p.sesion),
             Rol::Instalador => {
                 if self.tras_instalar.is_some() {
                     self.entrar_instalado(s);
@@ -668,7 +702,8 @@ impl Estado {
         while let Some(id) = self.sesiones.first().map(|x| x.id) {
             self.cerrar_sesion(s, id);
         }
-        self.iniciar(s, sesion);
+        // Sin limpiar: lo último que dijo el instalador queda a la vista.
+        self.iniciar(s, sesion, false);
     }
 
     // ---- Energía ------------------------------------------------------------
@@ -701,7 +736,7 @@ impl Estado {
             }
             None => println!("sistema: no hay recurso raíz"),
         }
-        self.levantar(s);
+        self.levantar(s, Para::Arranque);
         self.entrada(s);
     }
 
@@ -794,7 +829,7 @@ impl Estado {
             (Modo::Clave(nombre, _), Some(clave)) => {
                 let mut clave = clave.into_bytes();
                 self.intentar(s, &nombre, &clave);
-                clave.fill(0);
+                borrar(&mut clave);
             }
             (Modo::Nombre(_) | Modo::Clave(..), _) => self.pedir_nombre(),
             (Modo::Reabrir(_), _) => {
@@ -887,13 +922,28 @@ impl Estado {
         for p in self.programas.iter().filter(|p| p.clave != programa) {
             let _ = p.proceso.terminar(0);
         }
-        self.levantar(s);
+        self.levantar(s, Para::Instalar(datos.particion));
+        let sesion = self.completar_instalacion(datos);
+        match sesion {
+            Ok(sesion) => {
+                self.tras_instalar = Some((sesion, Instante::ahora().mas(ESPERA_INSTALADOR)));
+                Ok(())
+            }
+            Err(f) => {
+                self.pendientes.push(Pendiente::FalloInstalar(format!("{}", f)));
+                Err(f)
+            }
+        }
+    }
+
+    /// Con los servicios ya sobre el disco.
+    fn completar_instalacion(&mut self, datos: &sistema::Basico) -> Result<Sesion, Fallo> {
         match self.maquina.as_ref().map(|m| &m.disco) {
             Some(Disco::Montado) => {}
             Some(Disco::Fallo(t)) => return Err(fallo(format!("el disco preparado no se pudo montar: {}", t))),
             _ => return Err(fallo("ningún disco tiene ya la partición que se preparó")),
         }
-        let persona = crate::instalar::instalar(
+        let (usuarios, entrada) = crate::instalar::instalar(
             self.maquina.as_ref().ok_or_else(|| fallo("no hay servicios"))?,
             &self.archivos,
             datos,
@@ -901,9 +951,7 @@ impl Estado {
         if let Some(m) = &mut self.maquina {
             m.instalada = true;
         }
-        let sesion = self.armar_sesion(persona.0, persona.1).map_err(fallo)?;
-        self.tras_instalar = Some((sesion, Instante::ahora().mas(ESPERA_INSTALADOR)));
-        Ok(())
+        self.armar_sesion(usuarios, entrada).map_err(fallo)
     }
 }
 
@@ -979,8 +1027,8 @@ impl Atender for Estado {
             orden::INSTALADO => {
                 let mut datos = sistema::Basico::leer(cuerpo)?;
                 let hecho = self.pedir_instalado(s, conexion, &mut datos);
-                datos.contrasena.fill(0);
-                datos.super_sudo.fill(0);
+                borrar(&mut datos.contrasena);
+                borrar(&mut datos.super_sudo);
                 hecho?;
             }
             orden::ESCRITORIO => self.lanzar_escritorio(s, sesion).map_err(fallo)?,
@@ -1055,6 +1103,12 @@ impl Atender for Estado {
                     self.volver();
                 }
                 Pendiente::Energia(que) => self.apagar(s, que),
+                Pendiente::FalloInstalar(texto) => {
+                    self.cerrar_todo(s);
+                    println!("\nsistema: no se terminó de instalar:\n  {}", texto);
+                    self.levantar(s, Para::Arranque);
+                    self.entrada(s);
+                }
             }
         }
         if let Some(t) = &mut self.terminal {
