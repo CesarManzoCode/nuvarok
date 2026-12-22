@@ -1,0 +1,71 @@
+//! La tabla de órdenes: de ella salen `ayuda` y el completado.
+
+pub struct Ficha {
+    pub nombre: &'static str,
+    pub otros: &'static [&'static str],
+    pub grupo: &'static str,
+    pub que: &'static str,
+    pub uso: &'static str,
+    pub ejemplos: &'static [&'static str],
+}
+
+/// Con una de estas, `super-sudo` es la orden que maneja la llave; con
+/// cualquier otra palabra, corre lo que sigue.
+pub const SUBORDENES_SUPER_SUDO: [&str; 5] = ["estado", "definir", "cambiar", "levantar", "bajar"];
+
+macro_rules! ficha {
+    ($n:expr, $o:expr, $g:expr, $q:expr, $u:expr, $e:expr) => {
+        Ficha { nombre: $n, otros: &$o, grupo: $g, que: $q, uso: $u, ejemplos: &$e }
+    };
+}
+
+pub static ORDENES: &[Ficha] = &[
+    ficha!("listar", ["ls"], "archivos", "lo que hay en un directorio", "listar [-l] [-a] [ruta…]", ["listar", "listar -la /sistema", "listar *.txt"]),
+    ficha!("ver", ["cat"], "archivos", "muestra el contenido de archivos", "ver [archivo…]", ["ver notas.txt", "ver a.txt b.txt > juntos.txt"]),
+    ficha!("ir", ["cd"], "archivos", "cambia de directorio", "ir [ruta]   (sin ruta, a su inicio; «ir -» al anterior)", ["ir /sistema", "ir ..", "ir -"]),
+    ficha!("donde", ["pwd"], "archivos", "dice el directorio actual", "donde", ["donde"]),
+    ficha!("copiar", ["cp"], "archivos", "copia archivos; los directorios piden -r", "copiar [-r] origen… destino", ["copiar a.txt b.txt", "copiar -r fotos respaldo/"]),
+    ficha!("mover", ["mv"], "archivos", "mueve o cambia de nombre", "mover origen… destino", ["mover a.txt b.txt", "mover *.jpg fotos/"]),
+    ficha!("borrar", ["rm"], "archivos", "borra; un directorio solo con -r", "borrar [-r] ruta…", ["borrar nota.txt", "borrar -r viejo/"]),
+    ficha!("crear", ["mkdir"], "archivos", "crea directorios (-p: también los de en medio)", "crear [-p] directorio…", ["crear proyectos", "crear -p a/b/c"]),
+    ficha!("enlazar", ["ln"], "archivos", "otro nombre para un archivo; -s enlace simbólico", "enlazar [-s] destino nombre", ["enlazar -s /personas/ana fotos"]),
+    ficha!("permisos", ["chmod"], "archivos", "muestra o cambia los permisos", "permisos [modo] ruta…", ["permisos 640 secreto.txt", "permisos u+x,go-w guion"]),
+    ficha!("dueño", ["dueno", "chown"], "archivos", "cambia la persona o el grupo dueños", "dueño persona[:grupo] ruta…", ["dueño ana notas.txt", "sudo dueño :familia /compartido"]),
+    ficha!("buscar", ["grep", "find"], "archivos", "busca en el texto de archivos o por nombre", "buscar texto [-i] <patrón> [ruta…]\n     buscar nombre <patrón> [directorio]", ["buscar texto error /sistema", "buscar nombre '*.txt'", "ver a.txt | buscar texto hola"]),
+    ficha!("escribir", ["echo"], "archivos", "escribe sus argumentos (-n: sin salto)", "escribir [-n] texto…", ["escribir hola $persona", "escribir 'una línea' >> notas.txt"]),
+    ficha!("contar", ["wc"], "archivos", "cuenta líneas, palabras y bytes", "contar [archivo…]", ["contar notas.txt", "listar | contar"]),
+    ficha!("editar", [], "archivos", "editor de pantalla completa", "editar archivo\n     ctrl+s guardar, ctrl+q salir, ctrl+f buscar, ctrl+g siguiente, ctrl+l ir a renglón, ctrl+k cortar renglón, ctrl+u pegar", ["editar notas.txt", "sudo editar /sistema/configuracion.txt"]),
+    ficha!("espacio", ["df"], "archivos", "cuánto queda en cada volumen montado", "espacio", ["espacio"]),
+    ficha!("configuracion", ["configuración"], "sistema", "todo lo que se puede decidir de la máquina", "configuracion leer <clave> | todo [sección] | fijar <clave> <valor> | quitar <clave>\n     | aplicar | problemas | guia [tema] | editar", ["configuracion guia", "configuracion fijar teclado.distribucion espanol", "configuracion todo escritorio"]),
+    ficha!("super-sudo", ["sudo"], "seguridad", "la llave del dueño: levanta las protecciones", "super-sudo estado | definir | cambiar | levantar [todo|nombres…] [minutos] | bajar\n     super-sudo <orden…>   (levanta, corre la orden y baja)", ["sudo borrar /sistema/viejo", "super-sudo levantar discos 10", "super-sudo bajar"]),
+    ficha!("yo", [], "personas", "quién es esta sesión", "yo", ["yo"]),
+    ficha!("contraseña", ["contrasena", "passwd"], "personas", "cambia su contraseña", "contraseña", ["contraseña"]),
+    ficha!("usuarios", [], "personas", "cuentas de la máquina", "usuarios [listar] | alta <nombre> | baja <nombre>", ["usuarios", "sudo usuarios alta ana"]),
+    ficha!("grupos", [], "personas", "grupos de personas", "grupos [listar] | alta <grupo> | baja <grupo> | meter <grupo> <persona> | sacar <grupo> <persona>", ["sudo grupos alta familia", "sudo grupos meter familia ana"]),
+    ficha!("derechos", [], "personas", "derechos con nombre (@nombre es un grupo)", "derechos [ver] | dar <quién> <derecho> | quitar <quién> <derecho>", ["derechos", "sudo derechos dar ana maquina.apagar"]),
+    ficha!("discos", [], "discos", "los discos y lo montado", "discos", ["discos"]),
+    ficha!("particiones", [], "discos", "ver y cambiar la tabla de particiones", "particiones ver <disco> | nueva <disco> | agregar <disco> <tamaño|max> <nombre> [linux|datos|efi|sistema|GUID]\n     | quitar <disco> <número>", ["particiones ver 1", "sudo particiones agregar 1 10G datos"]),
+    ficha!("formatear", [], "discos", "da formato a una partición (se pierde lo que tenga)", "formatear <ext4|ntfs> <disco> <número> [etiqueta]", ["sudo formatear ext4 1 3 RESPALDO"]),
+    ficha!("montar", [], "discos", "monta una partición en un directorio", "montar <disco> <número> <punto> [formato] [-l]", ["sudo montar 1 3 /respaldo", "sudo montar 1 3 /respaldo ext4 -l"]),
+    ficha!("desmontar", [], "discos", "desmonta", "desmontar <punto>", ["sudo desmontar /respaldo"]),
+    ficha!("programas", [], "programas", "los programas que se pueden lanzar", "programas", ["programas"]),
+    ficha!("lanzar", [], "programas", "corre un programa (--aparte: sin esperarlo)", "lanzar [--aparte] programa [argumentos…]", ["lanzar aplicaciones"]),
+    ficha!("procesos", ["ps"], "programas", "lo que corre en esta sesión", "procesos", ["procesos"]),
+    ficha!("terminar", ["kill"], "programas", "termina un proceso", "terminar <id>", ["terminar 12"]),
+    ficha!("estado", [], "equipo", "memoria, procesador y tiempo encendido", "estado", ["estado"]),
+    ficha!("fecha", ["date"], "equipo", "fecha y hora en su zona", "fecha", ["fecha"]),
+    ficha!("apagar", ["poweroff"], "equipo", "apaga la máquina", "apagar", ["apagar"]),
+    ficha!("reiniciar", ["reboot"], "equipo", "reinicia", "reiniciar", ["reiniciar"]),
+    ficha!("suspender", [], "equipo", "suspende", "suspender", ["suspender"]),
+    ficha!("salir", ["exit"], "equipo", "cierra la sesión", "salir", ["salir"]),
+    ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
+    ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
+    ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),
+    ficha!("limpiar", ["clear"], "equipo", "limpia la pantalla", "limpiar", ["limpiar"]),
+    ficha!("ayuda", ["help"], "equipo", "esta ayuda", "ayuda [orden]", ["ayuda", "ayuda buscar"]),
+];
+
+/// La ficha de una orden, por su nombre o por otro de los suyos.
+pub fn ficha(nombre: &str) -> Option<&'static Ficha> {
+    ORDENES.iter().find(|f| f.nombre == nombre || f.otros.contains(&nombre))
+}

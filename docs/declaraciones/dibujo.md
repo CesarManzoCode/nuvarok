@@ -40,6 +40,8 @@ El aspecto de la sombra, el tamaño del desenfoque y la paleta.
 - `mezclar_opaco`: mismos píxeles que `mezclar` sobre algo opaco.
 
 ## Dónde tener más cuidado
+- `aplicaciones` toma por colores propios los de una celda vacía, y cuenta con
+  que `Rejilla::desplazar` positivo va hacia lo pasado.
 - Las firmas de `Lienzo`, `Rect` y `Rejilla` las usan el escritorio y los
   programas.
 - Los bucles van por renglón y no reservan memoria: corren en cada cuadro.

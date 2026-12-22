@@ -1,0 +1,112 @@
+---
+id: ancla
+tipo: declaracion
+capa: pieza
+codigo: usuario/ancla
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, usb, disco, cripto]
+decisiones: [D-008, D-011, D-029, D-032, D-035]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/ancla/src/servicio.rs#exigir
+    huella: ""
+    motivo: "La comprobación de cada orden protegida. Lo abierto es lo que la configuración no pone más lo que la sesión levantó y no venció; saltarse la llamada o mirar la sesión de otra conexión entrega la máquina sin super sudo."
+  - ruta: usuario/ancla/src/servicio.rs#retirar_dado
+    huella: ""
+    motivo: "Retira lo entregado (conexiones del dueño con archivos y usuarios, protecciones de la base) al bajar, vencer, cambiar la configuración u olvidar la sesión. Un camino que no pase por aquí deja a un programa con el poder del dueño."
+  - ruta: usuario/ancla/src/servicio.rs#comprobar_llave
+    huella: ""
+    motivo: "La única puerta del super sudo: la espera por claves malas se mira antes de derivar y la clave se compara con usuarios::contrasenas, en tiempo constante."
+  - ruta: usuario/ancla/src/llave.rs#guardar
+    huella: ""
+    motivo: "Cómo queda la llave del dueño (derivada, 0600 en un directorio 0700, escritura atómica). Cambiar el formato o el lugar deja la máquina sin super sudo o permite definir otro encima."
+  - ruta: usuario/ancla/src/sesiones.rs#identificar
+    huella: ""
+    motivo: "Une una conexión a la sesión de una persona. La identidad y lo levantado son de la sesión; mezclarlas presta lo levantado por uno a otro."
+  - ruta: usuario/ancla/src/discos.rs#preparar_escritura
+    huella: ""
+    motivo: "Todo pedido de escritura pasa por aquí: el disco tiene que ser el mismo que se nombró, el tramo caber y lo que arranca una máquina quedar señalado. Aflojarla escribe en otro disco o deja una máquina sin arrancar."
+  - ruta: usuario/ancla/src/discos.rs#libre_de_montajes
+    huella: ""
+    motivo: "Impide escribir en crudo sobre un volumen montado, que lo corrompe."
+---
+
+# ancla
+
+## Qué hace y qué promete
+
+El servicio `ancla` (D-008, D-032). Es el único que tiene el recurso raíz, la
+conexión del dueño con `archivos`, una sesión del dueño con `usuarios` y la
+escritura en los discos; nadie los pide a otro. Contrato y cliente en
+`usuario/entorno/src/ancla.rs`.
+
+- **Identidad**: la primera conexión es de `sistema`. Una conexión nueva sale
+  con la sesión de la que la abrió. `IDENTIFICAR` la pasa a la sesión de una
+  persona con un testigo de `usuarios`; una sesión por entrada. Lo levantado es
+  de la sesión: bajar o vencer lo quita a todas sus conexiones. Al cerrarse su
+  última conexión se olvida y se retira lo entregado.
+- **Super sudo**: es la llave del dueño, no de una persona; quien la sabe
+  levanta. La definen `sistema` o el dueño cuando no la hay. Claves malas:
+  `cuentas.intentos` y `cuentas.espera_segundos`, la espera se duplica (tope
+  15 min) y es por sesión. Queda en `/sistema/ancla/super-sudo`.
+- **Protecciones** (`discos`, `sistema`, `arranque`, `aparatos`, `cuentas`,
+  `base`): puestas según las claves `ancla.*`; antes de tener configuración, o
+  si se pierde, todas. Cada negativa dice qué guarda, qué se puede romper y que
+  se levanta con `super-sudo <nombre>`. Lo levantado y lo negado quedan en un
+  registro en memoria (`REGISTRO`): `sistema` y el dueño lo ven entero; los
+  demás, lo suyo.
+- **Discos**: los USB (`usb`) y los internos (`disco`), todos con el mismo
+  trato: escribirlos o montarlos pide `discos`. El ancla le pone a cada uno un
+  id que no repite; el que se desconecta lo pierde y quien lo tenía recibe
+  `NoEncontrado`, aunque vuelva a conectarse. Escribir en una partición EFI de
+  cualquier disco pide además `arranque`; también todo un disco cuya tabla es
+  MBR o una GPT dañada, y el de arranque si no tiene GPT. No se escribe sobre lo montado
+  ni se monta un tramo con escritura sin vaciar. Montar y desmontar lo del
+  sistema (`/`, `/sistema`, `/personas`, `/disco` y lo que montó `sistema`)
+  pide además `sistema`.
+- `sistema` (la primera conexión) monta y desmonta sin super sudo.
+
+Límites que hay que saber:
+
+- Un recurso ya entregado (`RECURSO`, incluido `Ancla`) no se puede retirar:
+  bajar no lo quita.
+- Un recurso de aparatos deja llegar a un disco sin pasar por `ancla`: lo que
+  protege los discos vale para lo que va por aquí.
+- Lo que un programa haya hecho con la conexión de `usuarios` del dueño (abrir
+  otra sesión) puede sobrevivir a `BAJAR`.
+- Escribir la tabla de particiones de un disco con GPT solo pide `discos`.
+- Las claves llegan por el canal y quedan en cero después; las copias que hace
+  el núcleo al pasar el mensaje no dependen de esta pieza.
+
+## Se toca libremente
+
+Los textos de las negativas y del registro, el tamaño del registro y la
+descripción de cada protección.
+
+## No tocar sin revisar
+
+- `servicio.rs#exigir`, `servicio.rs#retirar_dado`, `servicio.rs#comprobar_llave`:
+  deciden quién puede y lo deshacen.
+- `llave.rs#guardar`: la llave guardada.
+- `sesiones.rs#identificar`: de quién es cada conexión.
+- `discos.rs#preparar_escritura`, `discos.rs#libre_de_montajes`: lo que protege
+  los discos.
+
+## Dónde tener más cuidado
+
+- El hilo que atiende no puede esperar a `configuracion`, que le pregunta al
+  ancla: por eso las claves las lee un hilo aparte.
+- `archivos`, al montar un tramo de un disco, tiene que respetar
+  `solo_lectura` en su aparato de bloques.
+- Una orden nueva que dé algo: decida qué protección pide y anótela en
+  `retirar_dado` si se puede retirar.
+
+## Pruebas
+
+Sección `ancla` de `inicio` (`pruebas/ancla.rs`): `archivos`, `usuarios` y
+`ancla` propios, con `usb` (dos discos en memoria), `disco` (uno interno) y
+`configuracion` simulados. Identidades; definir la llave; seguir las claves `ancla.*`; el texto
+de cada negativa; espera por claves malas; levantar, heredar, bajar y vencer,
+con las conexiones revocadas; recursos y base; escribir en los tres
+discos con super sudo y no sin él; sus particiones EFI; un disco que se
+desconecta y vuelve; montar y escribir sin pisarse; olvidar la sesión, cambiar la llave y el
+registro.

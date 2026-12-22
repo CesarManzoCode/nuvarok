@@ -1,0 +1,61 @@
+---
+id: configuracion
+tipo: declaracion
+capa: pieza
+codigo: usuario/configuracion
+depende_de: [comun, biblioteca, entorno, archivos, usuarios]
+decisiones: [D-009, D-029, D-033, D-035]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/configuracion/src/servicio.rs#evaluar
+    huella: ""
+    motivo: "Decide lo que rige: aquí una clave protegida editada a mano queda pendiente. Saltarse esa comprobación deja quitar las protecciones de la máquina editando un archivo."
+  - ruta: usuario/configuracion/src/servicio.rs#cambiar
+    huella: ""
+    motivo: "Comprueba quién pide el cambio y el super sudo antes de escribir y de aprobar."
+---
+
+# configuracion
+
+## Qué hace y qué promete
+Todo lo que el usuario decide está en `/sistema/configuracion.txt`, de texto, y
+cada cambio se aplica sin reconstruir (D-033).
+
+- `formato`: `[seccion]`, `nombre = valor`, comentarios con `#`. `#` abre un
+  comentario al principio de la línea o tras un espacio, salvo que empiece un
+  color; por eso un comentario al final de una línea lleva un espacio tras el
+  `#`. Editar una clave no toca nada más.
+- `esquema`: la única fuente de las claves (tipo, fábrica, si es protegida,
+  cuándo se nota, explicación y ejemplos). De ahí salen la comprobación, el
+  archivo inicial (`texto_inicial`, que usa el instalador) y la guía
+  `/sistema/configuracion-guia.txt`. Una clave nueva se agrega solo aquí.
+- `servicio`: crea el archivo si falta (dueño 0, grupo `configuracion` si
+  existe, 0664), lo mira cada segundo y avisa de las claves que cambiaron. Una
+  clave mala conserva su último valor bueno y el problema se dice con su línea.
+  Con líneas que no se entienden, las claves que falten tampoco cambian. Un
+  archivo sin fin de línea final se lee una vuelta después.
+- Cambiar por una conexión: la primera y las que salgan de ella, hasta que se
+  identifiquen; identificadas, el dueño o quien tenga `sistema.configurar`.
+- Las claves protegidas (`ancla.*`, `sistema.entrada_automatica`) piden super
+  sudo, también a la primera conexión. Lo aprobado está en
+  `/sistema/ancla/configuracion-aprobada.txt`; si no existe, se aprueba lo que
+  haya en el archivo.
+
+El servicio solo decide lo que rige: aplicar cada valor es de quien se suscribe.
+
+## Se toca libremente
+Las explicaciones, recetas y claves del esquema.
+
+## No tocar sin revisar
+`evaluar` y `cambiar` de `servicio.rs` (ver arriba).
+
+## Dónde tener más cuidado
+El servicio atiende en un solo hilo y llama a `ancla` y a `usuarios` dentro de
+una petición: `ancla` no puede esperar a `configuracion` mientras atiende un
+`VERIFICAR`. Quien entregue una conexión a un programa la identifica antes.
+
+## Pruebas
+Sección `configuracion` de `inicio`: edición del formato; cada clave con
+explicación, ejemplo y en la guía; creación del archivo y la guía; edición por
+fuera con su aviso; clave mala; FIJAR y QUITAR; protegida pendiente hasta el
+super sudo; derecho `sistema.configurar`.

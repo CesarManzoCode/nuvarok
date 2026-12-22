@@ -3,7 +3,7 @@ id: memoria
 tipo: declaracion
 capa: base
 codigo: nucleo/src/memoria/
-depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad]
+depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
@@ -256,8 +256,10 @@ En el arranque en la máquina de César:
   `nueva_anonima(tamano, redimensionable)`, cargada al grupo del proceso
   actual; `nueva_anonima_de(tamano, redimensionable, grupo)` la carga al
   grupo dado o a ninguno), **paginada** (contenido de un
-  `Paginador`), **física** (`nueva_fisica(DirFisica, largo)`, rango que no es
-  RAM administrada, MMIO o framebuffer; `nueva_fisica_nucleo` para marcos que
+  `Paginador`), **física** (`nueva_fisica(DirFisica, largo, administrada)`, rango que no es
+  RAM administrada, MMIO o framebuffer; con `administrada`, también RAM del
+  núcleo si el rango entero está en el mapa directo, sin fijar, contar ni
+  liberar sus marcos y solo con caché normal; `nueva_fisica_nucleo` para marcos que
   el núcleo garantiza, como la página de tiempo), **contigua**
   (`nueva_contigua(largo)`, en cero, para DMA, cargada entera al crearla) y
   **rebanada** (vista de un rango de otra, comparte sus páginas).
@@ -340,7 +342,8 @@ En el arranque en la máquina de César:
   (objeto raíz y desplazamiento, para esperas rápidas compartidas),
   `direccion_pagina_tiempo()`, `bytes_residentes()`, `fallos_de_pagina()`,
   `marcar_critico_memoria()`.
-- Permisos: W^X (escribir y ejecutar juntos es `ArgumentoInvalido`), ejecutar
+- Permisos: W^X (escribir y ejecutar juntos es `ArgumentoInvalido`, salvo que
+  el proceso que llama tenga levantada `W_X`, [nucleo-ancla](nucleo-ancla.md)), ejecutar
   pide el derecho `EJECUTAR` de la manija de memoria, escribir el derecho
   `ESCRIBIR`, y todo mapeo accesible es legible (el hardware no tiene
   escritura ni ejecución sin lectura).

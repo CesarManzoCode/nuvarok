@@ -87,6 +87,28 @@ memoria.
   y los contadores de grupo, para que una prueba demuestre que no se perdió
   ni se compartió ningún bloque. No es un `fsck`.
 
+### Formatear (`formatear.rs`, 2026-12-22)
+`formatear(aparato, &OpcionesFormato { etiqueta, uuid, ahora_s }) ->
+Result<B, ErrorFormato<B>>` borra el aparato y crea un ext4 vacío; si falla
+devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
+(8 MiB) a muchos TiB, con sectores de 512 a 4096 bytes.
+- Bloques de 1024 bytes bajo 64 MiB y de 4096 desde ahí; un nodo cada 4 KiB
+  bajo 512 MiB, cada 16 KiB hasta 4 TiB y cada 32 KiB más allá; nodos de 256
+  bytes; `64bit` solo si hacen falta más de 2^32 bloques.
+- Como `mkfs.ext4` menos el redimensionado: `has_journal`, `ext_attr`,
+  `dir_index`, `filetype`, `extent`, `flex_bg` (16 grupos), `sparse_super`,
+  `large_file`, `huge_file`, `dir_nlink`, `extra_isize`, `metadata_csum`; sin
+  `resize_inode` ni `orphan_file`; 5 % reservado. Raíz 0:0 `0755` y
+  `lost+found` de 16 KiB.
+- Diario en el nodo 8, con sumas v3 y el tamaño de la tabla de `mke2fs`
+  (1024 a 131072 bloques), a mitad del volumen, en hasta cuatro tramos.
+- **Tarda segundos en una USB lenta**: pone en ceros el primer MiB (firmas
+  viejas), escribe en trozos de hasta 1 MiB, solo escribe la tabla de nodos del
+  primer grupo (los demás quedan `INODE_UNINIT`, y `BLOCK_UNINIT` los que solo
+  tienen lo suyo) y del diario su primer MiB.
+- El superbloque primario va **al final**, detrás de una barrera: un formateo
+  cortado no se reconoce.
+
 ### Formato leído y escrito
 - **Superbloque y grupos**: descriptores de 32 y 64 bytes, `flex_bg`,
   `meta_bg`, grupos `INODE_UNINIT`/`BLOCK_UNINIT`, mapas de bits con las
@@ -288,7 +310,11 @@ usuarios, firma mala) es un error y no se monta.
     monta.
   - La reserva de bloques depende de que quien monta ponga la credencial; la
     interfaz de `comun::archivos` todavía no pasa una credencial por operación.
-  - No hay redimensionado en línea ni creación de volúmenes (`mkfs`).
+  - No hay redimensionado en línea. `formatear` no crea volúmenes con
+    `meta_bg`: un aparato cuyos descriptores no quepan en un grupo se rechaza
+    con `NoSoportado`.
+  - `formatear` no se ha probado todavía en la máquina ni con `e2fsck`; el
+    camino de `64bit` (más de 16 TiB) no lo recorre ninguna prueba.
 - **Las pruebas corren solo en la máquina real**, sobre discos en memoria: el
   2026-12-21 pasaron todas; ningún volumen de un disco real se ha montado. El
   formato se comprobó con volúmenes generados por e2fsprogs y verificados con
@@ -305,6 +331,13 @@ usuarios, firma mala) es un error y no se monta.
   que otra escritura está cambiando ([E-099](../errores/E-099.md)).
 
 ## Pruebas
+La sección `formatear_ext4` de [inicio](inicio.md) formatea discos en memoria
+de 16 MiB, 300 MiB, 3 GiB y 3 TiB llenos de basura al principio, los monta con
+escritura sin avisos, comprueba la raíz y `lost+found`, crea un directorio con
+índice y un archivo, vuelve a montar y relee (con `comprobar()` hasta 3 GiB);
+formatea encima de un volumen con archivos y comprueba los rechazos. El
+montaje `DISCO` formatea además una zona de la USB de pruebas.
+
 Corren en [inicio](inicio.md), sección «sistema de archivos ext4», con
 imágenes generadas por `construir.sh` con e2fsprogs (`EXT4.IMG`, `EXT3.IMG`,
 `EXT4J.IMG`, `EXT4L.IMG`, `EXT4F.IMG`, `EXT4X.IMG` y `DIARIO.IMG`) y discos en
