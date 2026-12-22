@@ -218,6 +218,8 @@ impl Drop for BuferVideo {
 struct Sistema {
     dominio: DominioDma,
     gart: Rc<Gart>,
+    /// Desplazamiento de la tabla de la GART en la memoria de video.
+    tabla: u64,
 }
 
 /// Memoria del sistema fijada y puesta en la GART.
@@ -288,10 +290,45 @@ impl Memorias {
     /// memoria del sistema. `dominio` es el de DMA del aparato.
     pub fn iniciar_gart(&self, dominio: DominioDma) -> R<Rc<Gart>> {
         let tabla = self.reservar_video(TABLA_GART, ALINEACION_GART)?;
+        let desplazamiento = tabla.desplazamiento();
         let regs: Rc<dyn Registros> = self.regs.clone();
         let gart = Rc::new(Gart::iniciar(regs, Box::new(tabla))?);
-        *self.sistema.borrow_mut() = Some(Sistema { dominio, gart: gart.clone() });
+        *self.sistema.borrow_mut() = Some(Sistema { dominio, gart: gart.clone(), tabla: desplazamiento });
         Ok(gart)
+    }
+
+    /// La GART en marcha.
+    pub fn gart(&self) -> Option<Rc<Gart>> {
+        self.sistema.borrow().as_ref().map(|s| s.gart.clone())
+    }
+
+    /// La tabla de la GART, para guardarla antes de dormir: si al volver se
+    /// perdió la memoria de video, sin ella los búferes del sistema ya
+    /// repartidos dejarían de verse desde la gráfica.
+    pub fn copiar_gart(&self) -> Option<Vec<u8>> {
+        let desde = self.sistema.borrow().as_ref()?.tabla;
+        let origen = self.vram.puntero(desde, TABLA_GART as u64);
+        self.vaciar();
+        let mut copia = alloc::vec![0u8; TABLA_GART];
+        // SEGURIDAD: el tramo es el de la tabla, entero dentro del mapeo.
+        unsafe { core::ptr::copy_nonoverlapping(origen, copia.as_mut_ptr(), TABLA_GART) };
+        Some(copia)
+    }
+
+    /// Escribe otra vez la tabla guardada y programa la GART.
+    pub fn reponer_gart(&self, copia: &[u8]) -> R<()> {
+        let (desde, gart) = match self.sistema.borrow().as_ref() {
+            Some(s) => (s.tabla, s.gart.clone()),
+            None => return Err(Falla::nueva("la GART nunca se encendió")),
+        };
+        if copia.len() != TABLA_GART {
+            return Err(Falla::nueva(format!("la copia de la GART mide {} bytes", copia.len())));
+        }
+        let destino = self.vram.puntero(desde, TABLA_GART as u64);
+        // SEGURIDAD: igual que en `copiar_gart`; la tabla sigue siendo de la GART.
+        unsafe { core::ptr::copy_nonoverlapping(copia.as_ptr(), destino, TABLA_GART) };
+        self.vaciar();
+        gart.reanudar()
     }
 
     pub fn hay_sistema(&self) -> bool {
@@ -358,8 +395,9 @@ impl Memorias {
         })
     }
 
-    /// Hace llegar a la gráfica lo escrito por el BAR 0 y descarta lo que ella
-    /// haya leído antes.
+    /// En los dos sentidos: hace llegar a la memoria lo escrito por el BAR 0 y
+    /// descarta lo que la gráfica haya leído antes; y deja que el procesador
+    /// lea lo que ella escribió.
     fn vaciar(&self) {
         sfence();
         self.regs.escribir(Bloque::Nbif, 2, HDP_VACIAR, 0);

@@ -3,7 +3,6 @@
 
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use biblioteca::Error;
 
@@ -11,7 +10,7 @@ use super::Servicio;
 use super::enlace::{SinMotores, falta};
 use super::peticiones::Fallo;
 use crate::aceleracion::{Equipo as EquipoAcel, Filtro, Imagen, Rect};
-use crate::dibujo::cuadro::Cuadro;
+use crate::dibujo::Cuadro;
 use crate::interfaz::{Motor, R, Valla};
 use crate::protocolo::{CuerpoCopia, Rectangulo, motor, operacion, parte, permiso};
 
@@ -225,10 +224,12 @@ impl Servicio {
                 linea(&mut s, "atom", &nombre, &r);
             }
         }
+        let mut toco_pantalla = false;
         if quiere(parte::PANTALLA) {
             match (e.pantalla.as_mut(), e.atom.as_mut()) {
                 (Some(p), Some(atom)) => {
-                    for (nombre, r) in p.probar(&*e.regs, atom) {
+                    toco_pantalla = true;
+                    for (nombre, r) in p.probar(&*e.regs, atom, &e.memorias) {
                         linea(&mut s, "pantalla", &nombre, &r);
                     }
                 }
@@ -236,9 +237,9 @@ impl Servicio {
             }
         }
         if quiere(parte::GPU) {
-            match e.motores.as_ref() {
+            match &e.motores {
                 Some(m) => {
-                    for (nombre, r) in m.probar(&e.memorias) {
+                    for (nombre, r) in crate::gpu::probar(m, &e.memorias) {
                         linea(&mut s, "gpu", &nombre, &r);
                     }
                 }
@@ -267,6 +268,9 @@ impl Servicio {
         }
         if cual > parte::DIBUJO {
             s.push_str(&format!("video · parte {} · FALLO: no existe\n", cual));
+        }
+        if toco_pantalla {
+            self.tras_probar_pantalla();
         }
         s
     }

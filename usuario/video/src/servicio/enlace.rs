@@ -1,21 +1,19 @@
-//! El punto de unión con las partes de la pantalla y del motor gráfico: las
-//! únicas llamadas a `pantalla` y a `gpu` del servicio están aquí.
+//! El punto de unión con las partes de la pantalla y del motor gráfico: lo
+//! que el servicio les pide y en qué forma.
 
-use alloc::boxed::Box;
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
 
 use crate::aceleracion::Anillos;
 use crate::atom::{Atom, TipoConector};
-use crate::dibujo::Grafica;
 use crate::edid::Edid;
-use crate::gpu::gart::Gart;
-use crate::gpu::{Evento, FalloMemoria, Gpu};
-use crate::interfaz::{Anillo, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Modo, Motor, R, Registros, Superficie};
-use crate::pantalla::{MotorPantalla, SalidaActiva};
-use crate::protocolo::tipo_conector;
+use crate::gpu::Gpu;
+use crate::interfaz::{Anillo, Falla, MemoriaVideo, Modo, Motor, R, Registros, Superficie};
+use crate::pantalla::{Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva};
+use crate::protocolo::{CuerpoPlano, ENTRADAS_GAMA, tipo_conector};
+
+/// Lo más que se espera un cuadro: más que el período del modo más lento.
+const PLAZO_CUADRO_US: u64 = 100_000;
 
 /// Un conector como lo ve el servicio.
 #[derive(Clone, Copy, Debug)]
@@ -36,9 +34,6 @@ fn tipo(t: TipoConector) -> u32 {
     }
 }
 
-/// Plano de encima: superficie, posición, tamaño en pantalla y opacidad.
-pub type Plano<'a> = (&'a Superficie, i32, i32, u32, u32, u8);
-
 pub struct Pantalla(MotorPantalla);
 
 impl Pantalla {
@@ -46,12 +41,12 @@ impl Pantalla {
         Ok(Pantalla(MotorPantalla::tomar(regs, atom)?))
     }
 
-    pub fn conectores(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<Vec<Conector>> {
-        Ok(self.0.conectores(regs, atom)?.iter().map(|c| Conector { tipo: tipo(c.tipo), conectado: c.conectado }).collect())
+    pub fn conectores(&self, regs: &dyn Registros) -> Vec<Conector> {
+        self.0.conectores(regs).iter().map(|c| Conector { tipo: tipo(c.tipo), conectado: c.presente }).collect()
     }
 
-    pub fn leer_edid(&mut self, regs: &dyn Registros, atom: &mut Atom, conector: usize) -> R<Vec<u8>> {
-        self.0.leer_edid(regs, atom, conector)
+    pub fn leer_edid(&self, regs: &dyn Registros, conector: usize) -> R<Vec<u8>> {
+        self.0.leer_edid(regs, conector)
     }
 
     pub fn estado_actual(&self) -> Option<(Modo, Superficie)> {
@@ -60,10 +55,9 @@ impl Pantalla {
 
     /// La salida encendida ahora (la del firmware o la del último modo fijado).
     pub fn salida_actual(&self) -> Option<SalidaActiva> {
-        self.0.salida_actual()
+        self.0.salidas().first().copied()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn fijar_modo(
         &mut self,
         regs: &dyn Registros,
@@ -76,28 +70,66 @@ impl Pantalla {
         self.0.fijar_modo(regs, atom, conector, modo, superficie, monitor)
     }
 
+    /// Cambia la superficie; con `en_vsync` vuelve cuando ya está en pantalla.
     pub fn cambiar_superficie(&mut self, regs: &dyn Registros, salida: &SalidaActiva, s: &Superficie, en_vsync: bool) -> R<()> {
-        self.0.cambiar_superficie(regs, salida, s, en_vsync)
+        self.0.cambiar_superficie(regs, salida, s, en_vsync)?;
+        if en_vsync {
+            self.esperar_vsync(regs, salida)?;
+            if self.0.cambio_pendiente(regs, salida)? {
+                self.esperar_vsync(regs, salida)?;
+            }
+        }
+        Ok(())
     }
 
-    pub fn plano(&mut self, regs: &dyn Registros, salida: &SalidaActiva, plano: Option<Plano<'_>>) -> R<()> {
-        self.0.plano(regs, salida, plano)
+    /// Pone la superficie entera encima de la imagen, o quita el segundo plano.
+    pub fn plano(&mut self, regs: &dyn Registros, salida: &SalidaActiva, plano: Option<(&Superficie, &CuerpoPlano)>) -> R<()> {
+        let plano = plano.map(|(s, c)| Plano {
+            superficie: *s,
+            origen: Recorte { x: 0, y: 0, ancho: s.ancho, alto: s.alto },
+            x: c.x,
+            y: c.y,
+            ancho: c.ancho,
+            alto: c.alto,
+            alfa: c.alfa.min(255) as u8,
+        });
+        self.0.plano(regs, salida, plano.as_ref())
     }
 
-    pub fn cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, forma: Option<&Superficie>, punto: (u32, u32)) -> R<()> {
-        self.0.cursor(regs, salida, forma, punto.0, punto.1)
+    /// La imagen del cursor (ARGB, de 64, 128 o 256 puntos de paso) y el punto
+    /// que señala; `None` lo quita.
+    pub fn cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, forma: Option<(&Superficie, (u32, u32))>) -> R<()> {
+        let imagen =
+            forma.map(|(s, punta)| ImagenCursor { direccion: s.direccion, ancho: s.ancho, alto: s.alto, paso: s.paso / 4, punta });
+        self.0.cursor(regs, salida, imagen.as_ref())
     }
 
     pub fn mover_cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, x: i32, y: i32) -> R<()> {
         self.0.mover_cursor(regs, salida, x, y)
     }
 
-    pub fn gama(&mut self, regs: &dyn Registros, salida: &SalidaActiva, tabla: Option<&[[u16; 3]; 256]>) -> R<()> {
-        self.0.gama(regs, salida, tabla)
+    pub fn gama(&mut self, regs: &dyn Registros, salida: &SalidaActiva, tabla: Option<&[[u16; 3]; ENTRADAS_GAMA]>) -> R<()> {
+        let curva = tabla.map(|t| Curva {
+            rojo: t.iter().map(|e| e[0]).collect(),
+            verde: t.iter().map(|e| e[1]).collect(),
+            azul: t.iter().map(|e| e[2]).collect(),
+        });
+        self.0.gama(regs, salida, curva.as_ref())
     }
 
-    pub fn esperar_vsync(&mut self, regs: &dyn Registros, salida: &SalidaActiva) -> R<()> {
-        self.0.esperar_vsync(regs, salida)
+    pub fn esperar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<()> {
+        self.0.esperar_vsync(regs, salida, PLAZO_CUADRO_US)
+    }
+
+    /// Pide o deja de pedir una interrupción por cuadro.
+    pub fn avisar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva, si: bool) -> R<()> {
+        self.0.avisar_vsync(regs, salida, si)
+    }
+
+    /// Atiende una interrupción de pantalla: las salidas que empezaron un
+    /// blanqueo.
+    pub fn atender_vsync(&self, regs: &dyn Registros) -> Vec<SalidaActiva> {
+        self.0.atender_vsync(regs)
     }
 
     pub fn apagar(&mut self, regs: &dyn Registros, atom: &mut Atom, salida: &SalidaActiva) -> R<()> {
@@ -112,76 +144,14 @@ impl Pantalla {
         self.0.informe(regs)
     }
 
-    pub fn probar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> Vec<(String, R<String>)> {
-        crate::pantalla::probar(&mut self.0, regs, atom)
+    pub fn probar(&mut self, regs: &dyn Registros, atom: &mut Atom, mem: &dyn MemoriaVideo) -> Vec<(String, R<String>)> {
+        crate::pantalla::probar(regs, atom, &mut self.0, mem)
     }
 }
 
-/// El motor gráfico, con las vistas que piden la aceleración y el dibujo.
-pub struct Motores {
-    gpu: Gpu,
-    regs: Rc<dyn Registros>,
-    /// Fallos de memoria que la interrupción trajo y nadie recogió.
-    fallos: RefCell<Vec<FalloMemoria>>,
-    /// Lo que la interrupción trajo y va al informe.
-    avisos: RefCell<Vec<String>>,
-}
-
-/// Cuántos fallos sin recoger se guardan.
-const MAX_FALLOS: usize = 64;
-
-impl Motores {
-    pub fn iniciar(regs: Rc<dyn Registros>, mem: &dyn MemoriaVideo, microcodigo: &[Microcodigo], gart: Rc<Gart>) -> R<Motores> {
-        let gpu = Gpu::iniciar(regs.clone(), gart, mem, microcodigo)?;
-        Ok(Motores { gpu, regs, fallos: RefCell::new(Vec::new()), avisos: RefCell::new(Vec::new()) })
-    }
-
-    /// Resultado de cada etapa del arranque del motor.
-    pub fn etapas(&self) -> Vec<(String, R<String>)> {
-        self.gpu.etapas()
-    }
-
-    /// Atiende el anillo de interrupciones.
-    pub fn interrupcion(&self) {
-        for evento in self.gpu.interrupcion(&*self.regs) {
-            match evento {
-                Evento::FalloMemoria(f) => {
-                    self.avisos.borrow_mut().push(f.texto());
-                    let mut fallos = self.fallos.borrow_mut();
-                    if fallos.len() == MAX_FALLOS {
-                        fallos.remove(0);
-                    }
-                    fallos.push(f);
-                }
-                Evento::OrdenRechazada(t) => self.avisos.borrow_mut().push(t),
-                Evento::Valla(_) | Evento::Pantalla(_) | Evento::Otro(_) => {}
-            }
-        }
-    }
-
-    pub fn tomar_avisos(&self) -> Vec<String> {
-        core::mem::take(&mut *self.avisos.borrow_mut())
-    }
-
-    /// Recupera los anillos colgados; dice lo que hubo que hacer.
-    pub fn vigilar(&self, ahora_us: u64) -> Vec<String> {
-        self.gpu.vigilar(ahora_us)
-    }
-
-    pub fn suspender(&self) -> R<()> {
-        self.gpu.suspender()
-    }
-
-    pub fn reanudar(&self) -> R<()> {
-        self.gpu.reanudar()
-    }
-
-    pub fn informe(&self) -> String {
-        self.gpu.informe()
-    }
-
-    pub fn probar(&self, mem: &dyn MemoriaVideo) -> Vec<(String, R<String>)> {
-        crate::gpu::probar(&self.gpu, mem)
+impl Anillos for Gpu {
+    fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
+        Gpu::anillo(self, motor)
     }
 }
 
@@ -191,40 +161,6 @@ pub struct SinMotores;
 impl Anillos for SinMotores {
     fn anillo(&self, _motor: Motor) -> Option<&dyn Anillo> {
         None
-    }
-}
-
-impl Anillos for Motores {
-    fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
-        self.gpu.anillo(motor)
-    }
-}
-
-impl Grafica for Motores {
-    fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
-        self.gpu.anillo(motor)
-    }
-
-    fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
-        self.gpu.espacio_nuevo()
-    }
-
-    fn fallo_de(&self, vmid: u32) -> Option<String> {
-        // Primero lo que la gráfica ya registró y todavía no se atendió.
-        self.interrupcion();
-        let mut fallos = self.fallos.borrow_mut();
-        let i = fallos.iter().position(|f| f.vmid == vmid)?;
-        Some(fallos.remove(i).texto())
-    }
-
-    fn reiniciar(&self, motor: Motor) -> R<Vec<Motor>> {
-        let hecho = self.gpu.recuperar(motor)?;
-        self.avisos.borrow_mut().push(hecho);
-        // Gráficos y cómputo comparten el motor y caen juntos.
-        Ok(match motor {
-            Motor::Copias => alloc::vec![Motor::Copias],
-            Motor::Graficos | Motor::Computo => alloc::vec![Motor::Graficos, Motor::Computo],
-        })
     }
 }
 

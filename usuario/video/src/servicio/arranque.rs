@@ -13,15 +13,17 @@ use nv::interfaz::ModoInterrupcion;
 use nv::manija::Interrupcion;
 use nv::{Aparato, Puerto, Recurso};
 
-use super::enlace::{Motores, Pantalla, SinMotores};
+use super::enlace::{Pantalla, SinMotores};
 use crate::aceleracion::Aceleracion;
 use crate::atom::Atom;
-use crate::base::aparato::{self, Identidad};
+use crate::base::aparato;
 use crate::base::descubrimiento::Tabla;
-use crate::base::memoria::{Memorias, Vram};
+use crate::base::memoria::{BuferVideo, Memorias, Vram};
 use crate::base::registros::{Mmio, TODOS};
 use crate::base::{Con, Mapa, bios};
 use crate::dibujo::Dibujo;
+use crate::gpu::Gpu;
+use crate::gpu::gart::Gart;
 use crate::interfaz::{Falla, Microcodigo, R, Registros};
 use crate::{PREFIJO_MICROCODIGO, SUFIJO_MICROCODIGO};
 
@@ -71,18 +73,20 @@ impl Etapas {
 
 /// La gráfica tomada y lo que arrancó de ella.
 pub struct Equipo {
-    pub identidad: Identidad,
-    pub tabla: Tabla,
     pub regs: Rc<Mmio>,
     pub memorias: Memorias,
     pub bios: Vec<u8>,
     pub atom: Option<Atom>,
     pub pantalla: Option<Pantalla>,
-    pub motores: Option<Motores>,
+    pub motores: Option<Gpu>,
     pub aceleracion: Option<Aceleracion>,
     pub dibujo: Option<Dibujo>,
     pub interrupcion: Option<Interrupcion>,
-    pub aparato: Aparato,
+    /// Para arrancar el motor otra vez si se pierde la memoria de video.
+    pub microcodigo: Vec<Microcodigo>,
+    /// Una página de memoria de video: al despertar dice si se conservó.
+    pub testigo: Option<BuferVideo>,
+    _aparato: Aparato,
 }
 
 fn elegir(aparatos: &ClienteAparatos) -> R<(Aparato, EntradaAparato)> {
@@ -225,6 +229,10 @@ pub fn arrancar(
     let detalle = apartar(&vram, atom.as_ref(), pantalla.as_ref());
     etapas.resultado("reservas de la memoria de video", Ok(detalle));
     let memorias = Memorias::nueva(vram, regs.clone());
+    let testigo = etapas.anotar(
+        "testigo de la memoria de video",
+        memorias.reservar_video(4096, 4096).map(|t| (t, String::from("para saber al despertar si se conservó"))),
+    );
 
     let dominio = etapas.anotar(
         "DMA y bus maestro",
@@ -237,15 +245,18 @@ pub fn arrancar(
         "interrupción",
         aparato::interrupcion(&aparato, puerto, clave_interrupcion).map(|i| (i, format!("{:?}", ModoInterrupcion::Msi))),
     );
+    let microcodigo = etapas.anotar("microcódigo", microcodigo(archivos).map(|m| {
+        let detalle = format!("{} archivos", m.len());
+        (m, detalle)
+    }));
+    let microcodigo = microcodigo.unwrap_or_default();
     let motores = etapas.anotar(
         "motor gráfico",
         match gart {
-            Some(gart) => microcodigo(archivos).and_then(|m| {
-                let compartidos: Rc<dyn Registros> = regs.clone();
-                let motores = Motores::iniciar(compartidos, &memorias, &m, gart)?;
-                let detalle = format!("en marcha con {} archivos de microcódigo", m.len());
-                Ok((motores, detalle))
-            }),
+            Some(gart) if !microcodigo.is_empty() => {
+                motor_grafico(&regs, gart, &memorias, &microcodigo).map(|m| (m, String::from("memoria reservada; sus etapas siguen")))
+            }
+            Some(_) => Err(Falla::nueva("sin microcódigo no arranca")),
             None => Err(Falla::nueva("sin la GART no arranca")),
         },
     );
@@ -272,5 +283,24 @@ pub fn arrancar(
             None => Err(Falla::nueva("sin motor gráfico no hay dibujo")),
         },
     );
-    Some(Equipo { identidad, tabla, regs, memorias, bios: rom, atom, pantalla, motores, aceleracion, dibujo, interrupcion, aparato })
+    Some(Equipo {
+        regs,
+        memorias,
+        bios: rom,
+        atom,
+        pantalla,
+        motores,
+        aceleracion,
+        dibujo,
+        interrupcion,
+        microcodigo,
+        testigo,
+        _aparato: aparato,
+    })
+}
+
+/// Arranca el motor gráfico sobre la GART ya encendida.
+pub fn motor_grafico(regs: &Rc<Mmio>, gart: Rc<Gart>, memorias: &Memorias, microcodigo: &[Microcodigo]) -> R<Gpu> {
+    let compartidos: Rc<dyn Registros> = regs.clone();
+    Gpu::iniciar(compartidos, gart, memorias, microcodigo)
 }

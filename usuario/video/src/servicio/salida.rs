@@ -232,12 +232,10 @@ impl Servicio {
 
     // --- Conectores y modos --------------------------------------------------------------
 
-    fn conectores_actuales(&mut self) -> Result<Vec<Conector>, Fallo> {
-        let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
-        let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else {
-            return Err(falta("la pantalla").into());
-        };
-        Ok(p.conectores(&*e.regs, atom)?)
+    fn conectores_actuales(&self) -> Result<Vec<Conector>, Fallo> {
+        let e = self.equipo.as_ref().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
+        let p = e.pantalla.as_ref().ok_or_else(|| Fallo::from(falta("la pantalla")))?;
+        Ok(p.conectores(&*e.regs))
     }
 
     pub fn mirar_conectores(&mut self) {
@@ -289,11 +287,9 @@ impl Servicio {
     }
 
     pub fn edid(&mut self, conector: usize) -> Result<Vec<u8>, Fallo> {
-        let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
-        let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else {
-            return Err(falta("la pantalla").into());
-        };
-        Ok(p.leer_edid(&*e.regs, atom, conector)?)
+        let e = self.equipo.as_ref().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
+        let p = e.pantalla.as_ref().ok_or_else(|| Fallo::from(falta("la pantalla")))?;
+        Ok(p.leer_edid(&*e.regs, conector)?)
     }
 
     fn monitor(&mut self, conector: usize) -> Result<Edid, Fallo> {
@@ -377,12 +373,13 @@ impl Servicio {
             return;
         }
         self.apagar_audio();
+        self.rearmar_vsync();
         if let Some(e) = self.equipo.as_mut() {
             if let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) {
                 let mut fallos = Vec::new();
                 if let Some(s) = self.salida.fijado.map(|f| f.salida) {
                     if self.salida.cursor.is_some() {
-                        fallos.extend(p.cursor(&*e.regs, &s, None, (0, 0)).err().map(|f| format!("apagar el cursor: {}", f)));
+                        fallos.extend(p.cursor(&*e.regs, &s, None).err().map(|f| format!("apagar el cursor: {}", f)));
                     }
                     if self.salida.plano.is_some() {
                         fallos.extend(p.plano(&*e.regs, &s, None).err().map(|f| format!("apagar el plano: {}", f)));
@@ -469,6 +466,7 @@ impl Servicio {
         };
         let superficie = self.para_mostrar(clave, id, &modo)?;
         self.apagar_audio();
+        self.rearmar_vsync();
         let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else {
             return Err(falta("la pantalla").into());
@@ -504,9 +502,6 @@ impl Servicio {
         let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let p = e.pantalla.as_mut().ok_or_else(|| Fallo::from(falta("la pantalla")))?;
         p.cambiar_superficie(&*e.regs, &f.salida, &superficie, en_vsync)?;
-        if en_vsync {
-            p.esperar_vsync(&*e.regs, &f.salida)?;
-        }
         self.salida.visible = Some(id);
         let instante = Instante::ahora().como_ns();
         self.informar_nucleo(id, &f.modo);
@@ -521,8 +516,7 @@ impl Servicio {
         };
         let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let p = e.pantalla.as_mut().ok_or_else(|| Fallo::from(falta("la pantalla")))?;
-        let alfa = c.alfa.min(255) as u8;
-        p.plano(&*e.regs, &f.salida, superficie.as_ref().map(|s| (s, c.x, c.y, c.ancho, c.alto, alfa)))?;
+        p.plano(&*e.regs, &f.salida, superficie.as_ref().map(|s| (s, &c)))?;
         self.salida.plano = (id != 0).then_some(id);
         Ok(())
     }
@@ -535,7 +529,7 @@ impl Servicio {
         };
         let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let p = e.pantalla.as_mut().ok_or_else(|| Fallo::from(falta("la pantalla")))?;
-        p.cursor(&*e.regs, &f.salida, forma.as_ref(), punto)?;
+        p.cursor(&*e.regs, &f.salida, forma.as_ref().map(|s| (s, punto)))?;
         self.salida.cursor = (id != 0).then_some(id);
         Ok(())
     }
@@ -590,6 +584,7 @@ impl Servicio {
     pub fn apagar(&mut self, clave: u64) -> Result<(), Fallo> {
         let f = self.fijado(clave)?;
         self.apagar_audio();
+        self.rearmar_vsync();
         let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else {
             return Err(falta("la pantalla").into());
@@ -602,6 +597,7 @@ impl Servicio {
     /// Vuelve a programar lo que se veía (tras dormir o reconectar el
     /// monitor). Dice si pudo.
     pub fn reponer_pantalla(&mut self) -> bool {
+        self.rearmar_vsync();
         let Some(e) = self.equipo.as_mut() else { return true };
         let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else { return true };
         let resultado = match (self.salida.fijado, self.salida.visible.and_then(|id| self.superficies.get(&id))) {
@@ -625,6 +621,18 @@ impl Servicio {
         }
         self.encender_audio();
         bien
+    }
+
+    pub fn salida_apagada(&self) -> bool {
+        self.salida.apagada
+    }
+
+    /// Las comprobaciones de la pantalla dejan lo del firmware: se vuelve a lo
+    /// que la dueña había fijado (sin plano ni cursor, que quedaron quitados).
+    pub fn tras_probar_pantalla(&mut self) {
+        self.salida.plano = None;
+        self.salida.cursor = None;
+        self.reponer_pantalla();
     }
 
     // --- Audio de la salida --------------------------------------------------------------

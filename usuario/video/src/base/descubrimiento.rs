@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::registros::{BLOQUES, Mmio};
-use super::{Con, Mapa};
+use super::Mapa;
 use crate::interfaz::{Bloque, Falla, R, Registros};
 
 /// Dónde queda desde el final de la memoria de video, y cuánto se lee.
