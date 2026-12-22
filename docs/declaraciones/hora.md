@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/hora/
 depende_de: [comun, biblioteca, red, reloj]
 decisiones: [D-011, D-017, D-029, D-031, D-035, D-045]
-errores: []
+errores: [E-212]
 zonas_protegidas:
   - ruta: usuario/hora/src/ntp.rs#validar
     huella: ""

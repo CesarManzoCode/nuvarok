@@ -10,6 +10,7 @@ mod computo;
 mod concentrador;
 mod copias;
 mod espacios;
+mod foto;
 pub mod gart;
 mod grafico;
 mod interrupciones;
@@ -36,7 +37,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use anillo::AnilloMotor;
 use core::cell::{Cell, RefCell};
+use computo::Lugar;
 use espacios::Espacios;
+use foto::Foto;
 use gart::Gart;
 use interrupciones::Interrupciones;
 use microcodigo::Trozo;
@@ -70,7 +73,28 @@ pub struct Gpu {
     /// Recuperaciones seguidas de cada motor y la última valla cumplida al
     /// hacer la más reciente.
     intentos: [Cell<(u32, u64)>; 3],
+    /// Dónde está la cola de cómputo.
+    lugar: Cell<Lugar>,
+    /// Los registros con cómputo y gráficos trabajando.
+    foto: RefCell<Option<Foto>>,
+    /// Lo que se vio en el último reinicio del motor gráfico.
+    visto: RefCell<String>,
 }
+
+/// Cómo se levanta el cómputo después de un reinicio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Forma {
+    /// Igual que al encender la máquina.
+    EnSuSitio,
+    /// La cola se pone con su procesador detenido.
+    MecDetenido,
+    /// Con la cola en la tubería siguiente.
+    OtraTuberia,
+}
+
+/// Una por reinicio completo, hasta que el cómputo vuelva. La primera se repite: en
+/// la máquina, el reinicio que sigue a uno del que no volvió sí lo trajo (E-216).
+const FORMAS: [Forma; 4] = [Forma::EnSuSitio, Forma::EnSuSitio, Forma::MecDetenido, Forma::OtraTuberia];
 
 impl Gpu {
     /// Reserva la memoria y arranca los motores. Solo es error que falte la
@@ -101,6 +125,9 @@ impl Gpu {
             configuracion: Cell::new(Configuracion::default()),
             etapas: RefCell::new(Vec::new()),
             intentos: Default::default(),
+            lugar: Cell::new(Lugar::default()),
+            foto: RefCell::new(None),
+            visto: RefCell::new(String::new()),
             microcodigo: microcodigo.to_vec(),
             espacios,
             gart,
@@ -148,7 +175,25 @@ impl Gpu {
         self.etapa("microcódigo de copias", &["PSP", "energía"], || self.cargar(microcodigo::copias));
         self.etapa("microcódigo gráfico", &["PSP", "energía"], || self.cargar(microcodigo::graficos));
         self.arrancar_copias();
-        self.arrancar_grafico();
+        self.graficos.poner_vivo(false);
+        self.computo.poner_vivo(false);
+        self.arrancar_rlc();
+        let hay_rlc = self.etapa_bien("RLC");
+        if hay_rlc {
+            // Lo que dejó el firmware, por si hay que reiniciar antes de que trabaje.
+            *self.foto.borrow_mut() = Some(Foto::tomar(regs, self.lugar.get()));
+        }
+        // Primero el cómputo: es quien abre la entrada de las campanas del CP, y
+        // sin ella el anillo de gráficos se queda a medio leer (E-199).
+        self.levantar_computo(Forma::EnSuSitio);
+        if hay_rlc && !self.computo.vivo() {
+            self.reiniciar_grafico();
+        } else {
+            self.arrancar_cp();
+        }
+        if self.graficos.vivo() && self.computo.vivo() {
+            *self.foto.borrow_mut() = Some(Foto::tomar(regs, self.lugar.get()));
+        }
     }
 
     fn arrancar_copias(&self) {
@@ -157,10 +202,8 @@ impl Gpu {
         self.copias.poner_vivo(self.etapa_bien("SDMA"));
     }
 
-    fn arrancar_grafico(&self) {
+    fn arrancar_rlc(&self) {
         let regs = &*self.regs;
-        self.graficos.poner_vivo(false);
-        self.computo.poner_vivo(false);
         self.etapa("RLC", &["memoria del motor gráfico", "energía", "microcódigo gráfico"], || {
             grafico::detener_cp(regs);
             let c = grafico::configurar(regs);
@@ -170,12 +213,34 @@ impl Gpu {
                 None => c.texto(),
             })
         });
-        // Primero el cómputo: es quien abre la entrada de las campanas del CP, y
-        // sin ella el anillo de gráficos se queda a medio leer (E-199).
-        self.etapa("cómputo", &["RLC"], || computo::arrancar(regs, &self.computo, &*self.cola));
-        self.computo.poner_vivo(self.etapa_bien("cómputo"));
-        self.etapa("gráficos", &["RLC"], || grafico::arrancar_cp(regs, &self.graficos));
+    }
+
+    fn arrancar_cp(&self) {
+        self.etapa("gráficos", &["RLC"], || grafico::arrancar_cp(&*self.regs, &self.graficos));
         self.graficos.poner_vivo(self.etapa_bien("gráficos"));
+    }
+
+    /// Pone la cola de cómputo y la prueba. Si no trabaja, el error dice en qué
+    /// se distingue el motor de cuando sí lo hacía.
+    fn levantar_computo(&self, forma: Forma) {
+        let regs = &*self.regs;
+        self.etapa("cómputo", &["RLC"], || {
+            if forma == Forma::OtraTuberia {
+                self.lugar.set(self.lugar.get().otra_tuberia());
+            }
+            let lugar = self.lugar.get();
+            computo::arrancar(regs, &self.computo, &*self.cola, lugar, forma == Forma::MecDetenido).map_err(|e| {
+                match &*self.foto.borrow() {
+                    Some(f) => Falla::nueva(format!("{e}; frente a la foto de antes: {}", f.comparar(regs, lugar))),
+                    None => e,
+                }
+            })
+        });
+        self.computo.poner_vivo(self.etapa_bien("cómputo"));
+    }
+
+    fn reponer_foto(&self) -> String {
+        self.foto.borrow().as_ref().map_or_else(|| String::from("sin foto de antes"), |f| f.reponer(&*self.regs))
     }
 
     fn psp(&self) -> R<&Psp> {
@@ -260,6 +325,10 @@ impl Gpu {
 
     /// Un motor que no volvió con el paso ligero y al que le falta el pesado.
     fn a_medias(&self, a: &AnilloMotor) -> bool {
+        if a.motor() == Motor::Computo && self.graficos.vivo() {
+            // Ya se intentó de todas las formas antes de arrancar gráficos.
+            return false;
+        }
         !a.vivo() && self.intentos[a.motor() as usize].get().0 == 1
     }
 
@@ -272,22 +341,15 @@ impl Gpu {
     }
 
     /// Recupera un motor colgado con un solo paso, de lo que menos rompe a lo
-    /// que más: volver a arrancarlo, cargarle también el microcódigo y, si se
-    /// sigue colgando, retirarlo (lo suyo pasa al procesador). Nunca reinicia la
+    /// que más: volver a arrancarlo, repetirlo desde más abajo y, si se sigue
+    /// colgando, retirarlo (lo suyo pasa al procesador). Nunca reinicia la
     /// gráfica entera: eso apagaría la pantalla.
     pub fn recuperar(&self, motor: Motor) -> R<String> {
         let regs = &*self.regs;
         let cuenta = &self.intentos[motor as usize];
-        let (seguidas, marca) = cuenta.get();
-        let hecha = self.motor(motor).completada();
-        // Las vallas perdidas cuentan como cumplidas: la marca se toma después.
-        let paso = if hecha.saturating_sub(marca) >= TRABAJOS_DE_CONFIANZA { 0 } else { seguidas };
+        let paso = self.seguidas(motor);
         let antes = format!("{motor:?} colgado. {}", volcado::motor(regs, self.motor(motor)));
-        let etapa = match motor {
-            Motor::Graficos => "gráficos",
-            Motor::Computo => "cómputo",
-            Motor::Copias => "SDMA",
-        };
+        let etapa = nombre_etapa(motor);
         let hecho = if motor != Motor::Copias && self.matar(motor) {
             // El motor está sano: el atorado era un trabajo, y no cuenta.
             return Ok(format!("{antes}\nRecuperado: trabajos matados en los sombreadores; el motor siguió"));
@@ -308,20 +370,45 @@ impl Gpu {
                 self.arrancar_copias();
                 "motor detenido y arrancado otra vez"
             }
-        } else if paso == 1 {
-            self.etapa("microcódigo gráfico", &["PSP", "energía"], || self.cargar(microcodigo::graficos));
-            self.reiniciar_grafico();
-            "motor gráfico reiniciado con el microcódigo cargado otra vez"
         } else {
             self.reiniciar_grafico();
-            "motor gráfico reiniciado"
+            "motor gráfico reiniciado, con el microcódigo cargado otra vez"
         };
         cuenta.set((paso + 1, self.motor(motor).completada()));
-        let r = self.etapas.borrow().iter().find(|(n, _)| *n == etapa).map(|(_, r)| r.clone());
-        match r {
-            Some(Err(e)) => Err(Falla::nueva(format!("{antes}\nNo se recuperó ({hecho}): {e}"))),
-            _ => Ok(format!("{antes}\nRecuperado: {hecho}")),
+        let hermano = self.revisar_hermano(motor);
+        match self.falla_de(motor) {
+            Some(e) => Err(Falla::nueva(format!("{antes}\nNo se recuperó ({hecho}): {e}{hermano}"))),
+            None => Ok(format!("{antes}\nRecuperado: {hecho}{hermano}")),
         }
+    }
+
+    /// Recuperaciones seguidas de un motor sin que haya vuelto a trabajar bien.
+    fn seguidas(&self, motor: Motor) -> u32 {
+        let (seguidas, marca) = self.intentos[motor as usize].get();
+        // Las vallas perdidas cuentan como cumplidas: la marca se toma después.
+        let desde = self.motor(motor).completada().saturating_sub(marca);
+        if desde >= TRABAJOS_DE_CONFIANZA { 0 } else { seguidas }
+    }
+
+    /// Por qué no está en marcha un motor, según su etapa.
+    fn falla_de(&self, motor: Motor) -> Option<Falla> {
+        let etapa = nombre_etapa(motor);
+        self.etapas.borrow().iter().find(|(n, _)| *n == etapa).and_then(|(_, r)| r.as_ref().err().cloned())
+    }
+
+    /// Gráficos y cómputo se reinician juntos. Si el otro no volvió, lo dice y lo
+    /// deja a medias para que se intente una vez más (E-209).
+    fn revisar_hermano(&self, motor: Motor) -> String {
+        let otro = match motor {
+            Motor::Graficos => Motor::Computo,
+            Motor::Computo => Motor::Graficos,
+            Motor::Copias => return String::new(),
+        };
+        let Some(e) = self.falla_de(otro) else { return String::new() };
+        if self.seguidas(otro) == 0 {
+            self.intentos[otro as usize].set((1, self.motor(otro).completada()));
+        }
+        format!("\nPero {otro:?} no volvió: {e}")
     }
 
     /// Deja fuera de uso un motor que se cuelga siempre.
@@ -334,7 +421,7 @@ impl Gpu {
             self.reiniciar_grafico();
             if motor == Motor::Computo && self.computo.vivo() {
                 // Ya no recibirá nada: que la cola no salga no cambia el resultado.
-                let _ = computo::parar(&*self.regs);
+                let _ = computo::parar(&*self.regs, self.lugar.get());
             }
         }
         self.motor(motor).poner_vivo(false);
@@ -364,19 +451,66 @@ impl Gpu {
         false
     }
 
+    /// Reinicia gráficos y cómputo. El cómputo vuelve antes de que gráficos
+    /// arranque, para poder repetir el reinicio entero sin quitarle nada a nadie:
+    /// reiniciar solo su procesador no rescata una tubería usada, y dejarlo trabado
+    /// cuelga también a gráficos (E-216).
     fn reiniciar_grafico(&self) {
+        self.graficos.poner_vivo(false);
+        self.computo.poner_vivo(false);
+        let mut visto = String::new();
+        for (n, forma) in (1..).zip(FORMAS) {
+            visto += &format!("intento {n} ({forma:?}): {}", self.bajar_grafico());
+            self.levantar_computo(forma);
+            match self.falla_de(Motor::Computo) {
+                None => {
+                    visto += "; el cómputo volvió";
+                    break;
+                }
+                Some(e) => visto += &format!("; el cómputo no volvió: {e}; "),
+            }
+        }
+        if !self.computo.vivo() {
+            // Sin cómputo, pero limpio y con su procesador detenido.
+            visto += &format!("se deja detenido: {}", self.bajar_grafico());
+            if self.etapa_bien("RLC") {
+                computo::abrir_campanas(&*self.regs);
+            }
+        }
+        *self.visto.borrow_mut() = visto;
+        self.arrancar_cp();
+    }
+
+    /// Reinicia el motor gráfico y lo deja con el RLC en marcha y los procesadores
+    /// de órdenes detenidos, con su microcódigo. Dice lo que vio.
+    fn bajar_grafico(&self) -> String {
+        let regs = &*self.regs;
         // El reinicio no borra la cola de cómputo. Si sigue activa, el MEC la
         // retoma a medias al volver y no cumple nada (E-207): se saca antes.
-        if self.etapa_bien("RLC") {
-            let _ = computo::parar(&*self.regs);
-        }
-        grafico::reiniciar(&*self.regs);
+        let salida = if self.etapa_bien("RLC") {
+            computo::parar(regs, self.lugar.get()).map_or_else(|e| e.texto, String::from)
+        } else {
+            String::from("no se tocó")
+        };
+        let antes = computo::estado_tuberias(regs);
+        let quedo = grafico::reiniciar(regs);
+        let despues = computo::estado_tuberias(regs);
+        // También se borra lo que puso el firmware de la máquina (E-210).
+        let repuesto = self.reponer_foto();
         self.etapa("memoria del motor gráfico", &[], || {
             self.gart.encender_grafico()?;
             self.espacios.reponer()?;
             Ok(String::from("GFXHUB programado otra vez"))
         });
-        self.arrancar_grafico();
+        // El reinicio alcanza también a lo que el PSP le cargó al MEC, y solo el
+        // PSP puede ponerlo: va después de reiniciar y antes de arrancar (E-209).
+        let estaba = self.etapa_bien("microcódigo gráfico");
+        self.etapa("microcódigo gráfico", &["PSP", "energía"], || match self.cargar(microcodigo::graficos) {
+            Err(e) if estaba => Ok(format!("sigue el de antes: no se pudo cargar otra vez: {e}")),
+            r => r,
+        });
+        self.arrancar_rlc();
+        format!("la cola de cómputo {salida}; antes, {antes}; después, {despues}; {quedo}; se repuso: {repuesto}")
     }
 
     /// Detiene los motores y devuelve al PSP lo suyo. Sigue aunque algo falle:
@@ -394,7 +528,7 @@ impl Gpu {
         if self.etapa_bien("energía") {
             copias::parar(regs);
             if self.etapa_bien("cómputo") {
-                fallas.extend(computo::parar(regs).err());
+                fallas.extend(computo::parar(regs, self.lugar.get()).err());
             }
             grafico::detener_cp(regs);
             if self.etapa_bien("RLC") {
@@ -451,6 +585,14 @@ impl Gpu {
             s += &format!("{}\n", f.texto());
         }
         s
+    }
+}
+
+fn nombre_etapa(motor: Motor) -> &'static str {
+    match motor {
+        Motor::Graficos => "gráficos",
+        Motor::Computo => "cómputo",
+        Motor::Copias => "SDMA",
     }
 }
 

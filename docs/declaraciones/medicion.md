@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/medicion/
 depende_de: [comun, sinc, cpu, memoria, reloj, consola, opciones, tareas, objetos, llamadas, fallos]
 decisiones: [D-029, D-035, D-045]
-errores: []
+errores: [E-011, E-211]
 zonas_protegidas:
   - ruta: nucleo/src/medicion/pmu.rs#cargar_aqui
     huella: ""

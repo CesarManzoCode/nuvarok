@@ -144,6 +144,12 @@ pub const RLC_ESTADO: Reg = gc1(0x4c04);
 pub const RLC_MODO_SEGURO: Reg = gc1(0x4c05);
 pub const RLC_ESTADO_GPM: Reg = gc1(0x4c40);
 pub const RLC_RELOJ_GRUESO: Reg = gc1(0x4c49);
+pub const RLC_RELOJ_GRUESO_3D: Reg = gc1(0x4cc5);
+/// Qué compuertas finas de reloj quedan sin usar.
+pub const RLC_RELOJ_FINO: Reg = gc1(0x4c48);
+pub const RLC_RELOJ: Reg = gc1(0x5b31);
+pub const RLC_SUENO_MEMORIA: Reg = gc1(0x4c06);
+pub const RLC_APAGADO: Reg = gc1(0x4c43);
 pub const RLC_SERIE_CU_OCUPADA: Reg = gc1(0x4c61);
 pub const RLC_SERIE_RESTO_OCUPADA: Reg = gc1(0x4c62);
 pub const RLC_MEDICION: Reg = gc1(0x4c71);
@@ -163,7 +169,13 @@ pub const CP_ATASCO1: Reg = gc0(0x19d);
 pub const CP_ATASCO2: Reg = gc0(0x19e);
 pub const CP_ATASCO3: Reg = gc0(0x19c);
 pub const CP_CPF_ESTADO: Reg = gc0(0x87);
+pub const CP_CPF_OCUPADO: Reg = gc0(0x88);
 pub const CP_CPF_ATASCO: Reg = gc0(0x89);
+/// Compuertas de reloj del buscador de órdenes (CPF) y del procesador de cómputo (CPC).
+pub const CPF_RELOJ: Reg = gc1(0x50b1);
+pub const CPC_RELOJ: Reg = gc1(0x50b2);
+/// En los dos: el reloj sigue corriendo aunque la pieza esté ociosa.
+pub const RELOJ_SIN_COMPUERTAS: u32 = 0xe0ff_0000;
 pub const CP_CPC_ESTADO: Reg = gc0(0x84);
 pub const CP_CPC_OCUPADO: Reg = gc0(0x85);
 pub const CP_CPC_ATASCO: Reg = gc0(0x86);
@@ -186,7 +198,45 @@ pub const CP_ANILLO_CAMPANA: Reg = gc0(0x1059);
 pub const CP_CAMPANA_DESDE: Reg = gc0(0x105a);
 pub const CP_CAMPANA_HASTA: Reg = gc0(0x105b);
 pub const CP_INTERRUPCIONES: Reg = gc0(0x106a);
+/// Traducción de direcciones del CP de gráficos y del de cómputo: si vieron un
+/// fallo o un reintento, y si se detuvieron por un fallo sin reintento.
+pub const CPG_TRADUCCION_ESTADO: Reg = gc0(0x11b4);
+pub const CPC_TRADUCCION_ESTADO: Reg = gc0(0x11b5);
+pub const CPF_TRADUCCION_ESTADO: Reg = gc0(0x11b6);
+pub const CPG_TRADUCCION_ERROR: Reg = gc0(0x105e);
+pub const CPC_TRADUCCION_ERROR: Reg = gc0(0x105f);
+/// Por dónde va el microcódigo de cada procesador de órdenes.
+pub const PFP_INSTRUCCION: Reg = gc0(0x1a5);
+pub const ME_INSTRUCCION: Reg = gc0(0x1a6);
+pub const MEC_INSTRUCCION: Reg = gc0(0x1a8);
 pub const CP_CONTEXTOS: Reg = gc0(0x10ae);
+// Ajustes que pone el firmware de la máquina y se conservan (`foto`).
+pub const CPC_SINCRONIA_RELOJ: Reg = gc0(0x1036);
+pub const CPG_TRADUCCION_CONTROL: Reg = gc0(0x103c);
+pub const CPC_TRADUCCION_CONTROL: Reg = gc0(0x103d);
+pub const CPF_TRADUCCION_CONTROL: Reg = gc0(0x103e);
+pub const CP_ENERGIA: Reg = gc0(0x1078);
+pub const CP_SUENO_MEMORIA: Reg = gc0(0x1079);
+pub const CP_AJUSTES: Reg = gc0(0x107f);
+pub const CPF_AJUSTES: Reg = gc0(0x1080);
+/// Umbrales de las memorias donde el buscador (CPF) deja lo que trae.
+pub const CP_UMBRALES_BUSQUEDA: Reg = gc0(0x1bc);
+pub const CP_UMBRALES_ORDENES: Reg = gc0(0x1bd);
+pub const CP_UMBRALES_BUSQUEDA1: Reg = gc0(0x1d5);
+pub const CP_UMBRALES_BUSQUEDA2: Reg = gc0(0x1d6);
+pub const CP_UMBRALES_ESTADO: Reg = gc0(0x1d7);
+pub const CP_UMBRALES_COLAS: Reg = gc0(0x1d8);
+pub const CP_UMBRALES_ME: Reg = gc0(0x1d9);
+pub const MEC_SONDEO_COLAS: Reg = gc0(0x1084);
+pub const CP_ESPERAS1: Reg = gc0(0x10af);
+pub const CP_ESPERAS2: Reg = gc0(0x10b0);
+pub const SPI_PRIORIDAD: Reg = gc0(0x11c0);
+pub const SPI_REPARTO_COMPUTO: Reg = gc0(0x11c9);
+pub const SPI_AJUSTES: Reg = gc1(0x2440);
+pub const SPI_AJUSTES1: Reg = gc1(0x2441);
+pub const SPI_AJUSTES2: Reg = gc1(0x2442);
+pub const SQ_AJUSTES: Reg = gc0(0x300);
+pub const TCP_AJUSTES: Reg = gc0(0xb05);
 pub const CP_ANILLO_BASE_ALTA: Reg = gc0(0x10b1);
 /// Campo de índice de campana, en los registros del CP y del SDMA (índice << 2).
 pub const CAMPANA_INDICE: u32 = 0x0fff_fffc;
@@ -202,6 +252,24 @@ pub const MEC_CAMPANA_HASTA: Reg = gc0(0x105d);
 pub const MEC_SONDEO: Reg = gc0(0x1083);
 pub const MEC_INTERRUPCIONES: Reg = gc0(0x1085);
 pub const MEC_ESTADO_COLAS: Reg = gc0(0x10b8);
+/// Últimas cabeceras de paquete que vio el MEC (una por lectura).
+pub const MEC_CABECERAS: Reg = gc0(0x8e);
+pub const MEC_INICIO: Reg = gc0(0x10a6);
+pub const MEC_INICIO_INTERRUPCION: Reg = gc0(0x10ab);
+pub const MEC_INTERRUPCIONES_NEGADAS: Reg = gc0(0x10bd);
+pub const MEC_CODIGO_BASE: Reg = gc0(0x10b9);
+pub const MEC_CODIGO_BASE_ALTA: Reg = gc0(0x10ba);
+pub const MEC_CODIGO_CONTROL: Reg = gc0(0x10bb);
+pub const MEC_PRIORIDAD_CUENTAS: Reg = gc0(0x1099);
+pub const MEC_PRIORIDAD: Reg = gc0(0x109a);
+/// Con copia por tubería: reparto de su memoria de órdenes, qué hace y cómo traduce.
+pub const TUBERIA_REPARTO_COLA: Reg = gc0(0x1240);
+/// Bits 0 a 4, en qué va la tubería (0, libre); 5 a 7, su cola; 8 a 15, colas con
+/// trabajo; con el bit 31 toma como estado los bits 20 a 24.
+pub const TUBERIA_ESTADO: Reg = gc0(0x1241);
+/// Suelta en los sombreadores la cola elegida en `GRBM_COLA`.
+pub const SPI_COLA_REINICIO: Reg = gc0(0x11db);
+pub const TUBERIA_TRADUCCION: Reg = gc0(0x1242);
 pub const COLA_MQD_BASE: Reg = gc0(0x1245);
 pub const COLA_MQD_BASE_ALTA: Reg = gc0(0x1246);
 pub const COLA_ACTIVA: Reg = gc0(0x1247);
@@ -220,7 +288,9 @@ pub const COLA_CONTROL: Reg = gc0(0x1256);
 pub const COLA_IB_CONTROL: Reg = gc0(0x125a);
 pub const COLA_IQ_RELOJ: Reg = gc0(0x125b);
 pub const COLA_SACAR: Reg = gc0(0x125d);
+pub const COLA_ESTADO: Reg = gc0(0x1265);
 pub const COLA_MQD_CONTROL: Reg = gc0(0x1267);
+pub const COLA_ESTADO1: Reg = gc0(0x1268);
 pub const COLA_EOP_BASE: Reg = gc0(0x126a);
 pub const COLA_EOP_BASE_ALTA: Reg = gc0(0x126b);
 pub const COLA_EOP_CONTROL: Reg = gc0(0x126c);

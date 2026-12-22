@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/gpu
 depende_de: [video]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-045]
-errores: [E-194, E-199, E-200, E-201, E-205, E-206, E-207]
+errores: [E-194, E-199, E-200, E-201, E-205, E-206, E-207, E-208, E-209, E-210, E-213, E-214, E-216, E-217]
 zonas_protegidas:
   - ruta: usuario/video/src/gpu/concentrador.rs#programar
     huella: ""
@@ -21,7 +21,7 @@ zonas_protegidas:
     motivo: "Orden del arranque: la SMU saca al motor gráfico de GFXOFF antes de tocar sus registros (si no, no contestan), el PSP recibe la TMR antes que cualquier pieza, el RLC arranca antes que el CP, y el cómputo antes que gráficos (E-199)."
   - ruta: usuario/video/src/gpu/grafico.rs#reiniciar
     huella: ""
-    motivo: "Solo reinicia CP, RLC y tuberías gráficas. Agregar el concentrador de memoria o usar los reinicios de gráfica entera (modos 1 y 2) apaga la pantalla. La cola de cómputo se saca antes de llamarla (E-207)."
+    motivo: "Solo reinicia el CP con sus tres partes (CPF, CPC y CPG; sin el CPF las colas quedan trabadas, E-214), el RLC y las tuberías gráficas. Agregar el concentrador de memoria o usar los reinicios de gráfica entera (modos 1 y 2) apaga la pantalla. La cola de cómputo se saca antes de llamarla (E-207) y el microcódigo se carga después (E-209), con los procesadores detenidos otra vez al soltar el reinicio (E-210). El CPF y el CPC tienen el reloj forzado mientras dura (E-216)."
 ---
 
 # video-gpu
@@ -34,9 +34,9 @@ Investigación: [I-052](../investigacion/externa/I-052.md). Vive en modo usuario
 ([D-011](../decisiones/D-011.md)).
 
 Estado al 2026-12-22: en la máquina real arrancan y trabajan los tres motores, y el
-dibujo del propio servicio sale bien. Los trabajos de clientes no terminaban
-([E-205](../errores/E-205.md)), un acceso sin mapa colgaba el motor ([E-206](../errores/E-206.md)) y el cómputo
-no volvía de un reinicio ([E-207](../errores/E-207.md)); los tres arreglos **no se han probado en la máquina**.
+dibujo del propio servicio, los trabajos de clientes y los accesos sin mapa salen bien. Gráficos y cómputo volvieron de los
+cinco reinicios de la novena corrida, todos al primer intento ([E-216](../errores/E-216.md)). El triángulo de un cliente
+faltó en la octava corrida y salió completo en la novena; la causa no se conoce ([E-217](../errores/E-217.md)).
 
 ## Qué hace y qué promete
 
@@ -89,12 +89,21 @@ accesos sin mapa o sin permiso no llegan a memoria de nadie y producen un
 hasta tener página: `Espacios::desviar` le da la de descarte de ese mismo espacio y el
 trabajo sigue ([E-206](../errores/E-206.md)). Mientras no se le da, el motor está detenido; por eso
 `esperar` y el envío a un anillo lleno atienden también los avisos.
+Para que el fallo salga con reintento, una entrada vacía nunca va en cero: lleva la marca de página en
+las tablas intermedias y la de ejecución en la última ([E-208](../errores/E-208.md)).
 Un espacio gasta como mucho la cuarta parte de la reserva de tablas (8 MiB).
 
 ### Recuperación
 Un paso por llamada, para que el servicio siga contestando ([E-201](../errores/E-201.md)). Gráficos y
 cómputo: matar los trabajos en los sombreadores, que no cuenta como paso; si no basta,
-reiniciar CP, RLC y tuberías; después, cargar otra vez el microcódigo y repetir. Copias:
+reiniciar CP, RLC y tuberías, cargar otra vez el microcódigo, que el reinicio alcanza
+([E-209](../errores/E-209.md)), y arrancar; después, repetirlo. Si uno de los dos vuelve y el otro no, se dice y
+se intenta una vez más.
+`foto` guarda la configuración con los motores trabajando y repone la que el reinicio borró. El cómputo se levanta antes de
+arrancar gráficos; si no vuelve, se repite el reinicio completo hasta cuatro veces en el mismo paso: dos en su mismo sitio,
+una poniendo la cola con el MEC detenido y una en la tubería siguiente ([E-216](../errores/E-216.md)). Cada intento fallido
+espera 250 ms. Si no vuelve de ninguna forma, se reinicia una vez más y el MEC queda detenido, para que no cuelgue a
+gráficos; se intenta otra vez en el siguiente reinicio. Lo mismo vale al arrancar. Antes de reiniciar, la cola sale sola, descartando su trabajo o apagada a mano, y se dice cómo. Copias:
 detener y arrancar; después, apagar y encender el motor por la SMU y cargarlo otra vez. Un
 motor que se cuelga tras los dos pasos se retira y su trabajo pasa al procesador. Con 8
 trabajos cumplidos sin colgarse se vuelve a empezar por el primer paso. Reiniciar gráficos reinicia también cómputo, porque
@@ -149,4 +158,7 @@ sucesos de pantalla que saque del anillo.
   le quitó, y los accesos sin mapa se informan con VMID y dirección.
 - `mapa de solo lectura`: la escritura no llega y el fallo dice que fue escritura.
 
-La recuperación de un motor colgado no tiene prueba automática: exige colgarlo.
+- `reinicio del motor gráfico`: lo reinicia cinco veces sin nada colgado; gráficos, cómputo y un
+  cliente que ya estaba tienen que seguir, y cada motor corre un sombreador de ese cliente. Dice qué dio cada intento.
+
+La recuperación de un motor de verdad colgado no tiene prueba automática: exige colgarlo.

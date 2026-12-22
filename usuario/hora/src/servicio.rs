@@ -37,7 +37,7 @@ const ENTRE_RAFAGA: i64 = 2 * SEGUNDO;
 const ESPERA_RESPUESTA: i64 = 2 * SEGUNDO;
 /// Cuánto se espera a que todos terminen su ráfaga antes de la primera corrección.
 const ESPERA_RONDA: i64 = 10 * SEGUNDO;
-const ESPERA_NOMBRE: Duracion = Duracion::desde_s(3);
+const ESPERA_NOMBRE: Duracion = Duracion::desde_s(10);
 /// Reintento de un nombre que no se resolvió: empieza aquí y se duplica.
 const REINTENTO_NOMBRE: i64 = 64 * SEGUNDO;
 /// Un aviso de red repetido antes de esto no lanza otra ráfaga.

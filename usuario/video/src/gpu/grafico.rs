@@ -51,6 +51,11 @@ fn interrupciones_de_ahorro(regs: &dyn Registros, encendidas: bool) {
 /// Detiene los procesadores de órdenes de gráficos y de cómputo.
 pub fn detener_cp(regs: &dyn Registros) {
     CP_CONTROL.cambiar(regs, CP_DETENIDO, CP_DETENIDO);
+    detener_mec(regs);
+}
+
+/// Detiene solo el procesador de cómputo.
+pub fn detener_mec(regs: &dyn Registros) {
     MEC_CONTROL.escribir(regs, MEC_DETENIDO);
     regs.pausa_us(50);
 }
@@ -188,18 +193,47 @@ pub fn matar_trabajo(regs: &dyn Registros, vmid: u32) -> R<()> {
     seguro.map(|_| ())
 }
 
-/// Reinicia CP, RLC y tuberías gráficas. No toca el concentrador de memoria ni
-/// la pantalla. Deja todo detenido: hay que volver a arrancar RLC y CP.
+/// Reinicia el CP entero, el RLC y las tuberías gráficas. No toca el concentrador de memoria ni
+/// la pantalla. Deja todo detenido: hay que volver a arrancar RLC y CP. Devuelve
+/// en texto cómo quedaron los controles de los dos procesadores al soltarlo.
 // Zona protegida: qué bits se reinician (docs/declaraciones/video-gpu.md).
-pub fn reiniciar(regs: &dyn Registros) {
-    const CP_RLC_Y_GRAFICOS: u32 = 1 | 1 << 2 | 1 << 16;
+pub fn reiniciar(regs: &dyn Registros) -> String {
+    // El bit del CP (0) no alcanza a sus tres partes: el buscador (CPF, 17) lleva
+    // las colas de cómputo, y sin reiniciarlo una tubería usada no vuelve (E-214).
+    const PARTES_DEL_CP: u32 = 1 << 17 | 1 << 18 | 1 << 19;
+    const CP_RLC_Y_GRAFICOS: u32 = 1 | 1 << 2 | 1 << 16 | PARTES_DEL_CP;
     // Si el RLC no se detiene por las buenas, el reinicio lo detiene igual.
     let _ = detener_rlc(regs);
     detener_cp(regs);
-    GRBM_REINICIO.cambiar(regs, CP_RLC_Y_GRAFICOS, CP_RLC_Y_GRAFICOS);
+    // Con el CPF ocioso, el cómputo no volvía del reinicio, y con el CPF ocupado sí
+    // (E-216): que tenga reloj mientras dura.
+    let relojes = [CPF_RELOJ, CPC_RELOJ].map(|r| (r, r.leer(regs)));
+    for (r, antes) in relojes {
+        r.escribir(regs, antes | RELOJ_SIN_COMPUERTAS);
+    }
+    regs.pausa_us(10);
+    let forzados = relojes.map(|(r, _)| r.leer(regs));
+    pulso(regs, CP_RLC_Y_GRAFICOS);
+    let quedo = format!(
+        "CP_CONTROL={:#x}, MEC_CONTROL={:#x}, relojes de CPF y CPC {:x?}, forzados {forzados:x?}",
+        CP_CONTROL.leer(regs),
+        MEC_CONTROL.leer(regs),
+        relojes.map(|(_, antes)| antes)
+    );
+    for (r, antes) in relojes {
+        r.escribir(regs, antes);
+    }
+    // El reinicio borra también la orden de estar detenidos: sin repetirla, los
+    // procesadores corren sin microcódigo mientras el PSP lo carga (E-210).
+    detener_cp(regs);
+    regs.pausa_us(50);
+    quedo
+}
+
+fn pulso(regs: &dyn Registros, bits: u32) {
+    GRBM_REINICIO.cambiar(regs, bits, bits);
     GRBM_REINICIO.leer(regs);
     regs.pausa_us(50);
-    GRBM_REINICIO.cambiar(regs, CP_RLC_Y_GRAFICOS, 0);
+    GRBM_REINICIO.cambiar(regs, bits, 0);
     GRBM_REINICIO.leer(regs);
-    regs.pausa_us(50);
 }

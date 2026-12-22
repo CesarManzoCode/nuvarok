@@ -103,6 +103,20 @@ pub fn copias(todos: &[Microcodigo]) -> R<Vec<Trozo<'_>>> {
     Ok(Vec::from([entero(todos, Pieza::Sdma0, "sdma")?]))
 }
 
+/// Las dos piezas del procesador de cómputo.
+pub fn computo(todos: &[Microcodigo]) -> R<Vec<Trozo<'_>>> {
+    let mec = Archivo::abrir(todos, "mec")?;
+    let (desde, largo) = mec.codigo()?;
+    let (saltos, saltos_largo) = (mec.palabra(36)? as usize * 4, mec.palabra(40)? as usize * 4);
+    let sin_saltos = largo
+        .checked_sub(saltos_largo)
+        .ok_or_else(|| Falla::nueva(format!("microcódigo «mec»: tabla de saltos de {saltos_largo:#x} bytes en {largo:#x}")))?;
+    Ok(Vec::from([
+        Trozo { pieza: Pieza::Mec, datos: mec.tramo(desde, sin_saltos)? },
+        Trozo { pieza: Pieza::MecSaltos, datos: mec.tramo(desde + saltos, saltos_largo)? },
+    ]))
+}
+
 /// Piezas del motor gráfico, en el orden en que se cargan: el RLC al final,
 /// detrás de sus listas.
 pub fn graficos(todos: &[Microcodigo]) -> R<Vec<Trozo<'_>>> {
@@ -112,14 +126,7 @@ pub fn graficos(todos: &[Microcodigo]) -> R<Vec<Trozo<'_>>> {
         entero(todos, Pieza::Me, "me")?,
     ]);
 
-    let mec = Archivo::abrir(todos, "mec")?;
-    let (desde, largo) = mec.codigo()?;
-    let (saltos, saltos_largo) = (mec.palabra(36)? as usize * 4, mec.palabra(40)? as usize * 4);
-    let sin_saltos = largo
-        .checked_sub(saltos_largo)
-        .ok_or_else(|| Falla::nueva(format!("microcódigo «mec»: tabla de saltos de {saltos_largo:#x} bytes en {largo:#x}")))?;
-    v.push(Trozo { pieza: Pieza::Mec, datos: mec.tramo(desde, sin_saltos)? });
-    v.push(Trozo { pieza: Pieza::MecSaltos, datos: mec.tramo(desde + saltos, saltos_largo)? });
+    v.extend(computo(todos)?);
 
     let rlc = Archivo::abrir(todos, "rlc")?;
     let (mayor, menor) = (rlc.palabra(8)? & 0xffff, rlc.palabra(8)? >> 16);

@@ -160,5 +160,5 @@ Las ejercita `inicio` (declaración [inicio](inicio.md)): la sección
 «manejadores de aparatos» muestra el reparto de esta máquina (cada manejador
 con sus aparatos y grupos, y los procesos resultantes) y las secciones `disco`,
 `red`, `sonido` y `usb` ejercitan cada manejador por su canal de servicio,
-corra solo o en el anfitrión. Esta declaración dice lo que hace el código; el
-anfitrión con `disco`, `usb` y `red` en la máquina real está por probarse.
+corra solo o en el anfitrión. El anfitrión con
+`disco`, `usb` y `red` corre en la máquina real.

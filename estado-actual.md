@@ -102,8 +102,42 @@ E-194) y el otro era de la prueba de capas (E-196).
 Tercera corrida del 2026-12-22: 579 pruebas, 571 bien, 5 con fallo y 3 no soportadas (piden
 Ethernet con enlace o IPv6 en el celular). La pantalla se ve, cambia de modo y vuelve, el
 sonido por HDMI sale y los tres motores de la gráfica trabajan. Los 5 fallos son de los
-trabajos de clientes en la gráfica (E-205, E-206, E-207). La imagen siguiente los corrige y
-no ha corrido en la máquina real.
+trabajos de clientes en la gráfica (E-205, E-206, E-207).
+
+Cuarta corrida del 2026-12-22: 571 pruebas, 566 bien, 2 con fallo y 3 no soportadas (piden
+Ethernet con enlace, IPv6 o la conexión compartida del celular). Los trabajos de clientes ya
+dibujan y copian. Los 2 fallos son el acceso sin mapa, que colgaba el motor de gráficos
+(E-208), y el cómputo, que no volvía después de reiniciarlo (E-209).
+
+Quinta corrida del 2026-12-22: 579 pruebas, 573 bien, 3 con fallo y 3 no soportadas (piden
+Ethernet con enlace o IPv6 en el celular). El acceso sin mapa quedó corregido (E-208). Dos de los
+fallos son uno solo: el cómputo de la gráfica no vuelve de un reinicio (E-210). El otro era de la
+prueba de contadores de rendimiento (E-211).
+
+Sexta corrida del 2026-12-22: 579 pruebas, 573 bien, 3 con fallo y 3 no soportadas (piden
+Ethernet con enlace o IPv6 en el celular). Todo el video salió bien: el cómputo vuelve del reinicio
+en otra tubería (E-210), y los contadores también. Los 3 fallos son uno solo: el DNS del celular
+contestó tarde y la respuesta se tiraba (E-212). La imagen siguiente trae ese arreglo y el de los
+reinicios seguidos del cómputo (E-213).
+
+Séptima corrida del 2026-12-22: 579 pruebas, 574 bien, 2 con fallo y 3 no soportadas (piden
+Ethernet con enlace o IPv6 en el celular). El DNS del celular quedó corregido (E-212). Los 2 fallos
+son uno solo: el cómputo volvió de tres reinicios seguidos y no del cuarto (E-214). La imagen
+siguiente trae ese arreglo y el del aviso repetido del USB (E-215).
+
+Octava corrida del 2026-12-22: 579 pruebas, 572 bien, 4 con fallo y 3 no soportadas (piden
+Ethernet con enlace o IPv6 en el celular). El aviso repetido del USB quedó corregido (E-215). Tres de
+los fallos vienen del cómputo, que no vuelve de todos los reinicios y al quedar trabado colgó a
+gráficos (E-216). El otro es el triángulo de un cliente, que no apareció y cuya causa no se conoce
+(E-217). La imagen siguiente trae el arreglo del cómputo y una prueba del triángulo que dice lo
+necesario para encontrar la causa.
+
+Novena corrida del 2026-12-22: 571 pruebas, 567 bien, 0 con fallo y 4 no soportadas (tres piden
+Ethernet con enlace o alguna salida a la red; la otra, la conexión compartida del celular, que esta vez estaba
+apagada y que en corridas anteriores del mismo día pasó). El cómputo volvió de los cinco reinicios al
+primer intento (E-216) y el triángulo salió en sus 4096 píxeles (E-217; por qué faltó una vez sigue
+sin conocerse). Con eso, los puntos 7, 8, 9, 14, 15 y 16 de la lista están hechos y probados en la
+máquina real.
 
 ## Hecho
 
@@ -213,8 +247,8 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 
 ### Piezas agregadas el 2026-12-20 (probadas en la máquina real el 2026-12-20)
 - [x] Árbol de estadísticas del núcleo expuesto a los programas: `EstadisticasListar` y `EstadisticasLeer`, recurso `Estadisticas`, funciones en la biblioteca y sección de pruebas en `inicio` (`estadisticas`, I-025, E-031)
-- [x] Manejador del disco SATA/AHCI de modo usuario, con GPT y servicio `disco` (`disco`, I-026); el administrador entrega el almacenamiento; sección de pruebas de solo lectura en `inicio`, aún sin probar en la máquina real
-- [x] Sonido Intel HD Audio en modo usuario: controladores `1022:15e3` y `1002:1637`, códecs, rutas, PCM y audio HDMI/DP (`sonido`, I-029); compila, sin probar en la máquina real
+- [x] Manejador del disco SATA/AHCI de modo usuario, con GPT y servicio `disco` (`disco`, I-026); el administrador entrega el almacenamiento; sección de pruebas de solo lectura en `inicio`, probada en la máquina real
+- [x] Sonido Intel HD Audio en modo usuario: controladores `1022:15e3` y `1002:1637`, códecs, rutas, PCM y audio HDMI/DP (`sonido`, I-029); probado en la máquina real el 2026-12-22
 - [x] Errores de hardware: machine check SMCA, memoria (UMC, ECC) y contadores (`errores`, I-023)
 - [x] Errores de PCIe (AER) con `_OSC`, avisos y reinicio del enlace (`aparatos`, I-023)
 - [x] Red en modo usuario: manejador del Ethernet Realtek RTL8168/8111, pila IPv4 (ARP, ICMP, UDP, DHCP), servicio con sockets UDP e interfaces externas (`red`, I-028)
@@ -224,8 +258,8 @@ Marcado `[ ]` pendiente, `[~]` en curso, `[x]` hecho y documentado.
 - [x] Pila sombra del procesador (CET) del núcleo y de los hilos de usuario, con #CP mostrado completo (`pila-sombra`, I-022)
 - [x] Registro de eventos de seguridad con lectura y avisos por paquete, y canarios de pila del compilador y al pie de cada pila del núcleo (`seguridad`, I-022)
 - [x] Volcado de memoria del fallo del núcleo, entregado a `inicio` en el arranque siguiente (`volcado`, I-022)
-- [x] Anfitrión de manejadores: `disco`, `usb`, `red` y `sonido` exponen su servicio como `servir` y los que comparten grupo de aislamiento corren juntos en `anfitrion.elf`, que es el único dueño del grupo; el administrador acepta conexiones del mismo dueño; da a `usb` su conexión con `red` cuando corren juntos (`anfitrion`, I-012, E-045, E-046); compila, sin probar en la máquina real
-- [x] Red por el celular Samsung (RNDIS por USB, `04e8:6864`): clase `rndis` en el servicio `usb` que registra su interfaz en el servicio `red`, y sección de pruebas en `inicio` (DHCP y ping a la puerta de enlace); `usb` recibe su conexión con `red` del anfitrión (si comparten proceso) o de `inicio` (`usb`, `red`, `anfitrion`, `inicio`, I-031, E-042, E-043); compila, sin probar con el celular
+- [x] Anfitrión de manejadores: `disco`, `usb`, `red` y `sonido` exponen su servicio como `servir` y los que comparten grupo de aislamiento corren juntos en `anfitrion.elf`, que es el único dueño del grupo; el administrador acepta conexiones del mismo dueño; da a `usb` su conexión con `red` cuando corren juntos (`anfitrion`, I-012, E-045, E-046); probado en la máquina real
+- [x] Red por el celular Samsung (RNDIS por USB, `04e8:6864`): clase `rndis` en el servicio `usb` que registra su interfaz en el servicio `red`, y sección de pruebas en `inicio` (DHCP y ping a la puerta de enlace); `usb` recibe su conexión con `red` del anfitrión (si comparten proceso) o de `inicio` (`usb`, `red`, `anfitrion`, `inicio`, I-031, E-042, E-043); probado con el celular el 2026-12-22
 - [x] Programa que escribe la imagen de hibernación en la partición GPT de hibernación de Nuvarok y entra a S4, con orden de hibernar por canal para `politica-energia` (`ESTADO_SUSPENSION` = 4, orden `HIBERNADOR`) (`hibernar`, I-024); en la máquina de César no hay partición: sin probar una hibernación real
 - [x] Eventos de energía para los manejadores de aparatos: una central por proceso y un oyente por manejador en la biblioteca (`biblioteca`, `energia`); `inicio` da a cada manejador, o al `anfitrion` una sola vez, un recurso de energía (`biblioteca`, `anfitrion`, `inicio`, E-048); compila, sin probar con una suspensión ni una hibernación reales
 - [x] `disco` atiende `SUSPENDIENDO` (lleva su caché al medio si se escribió) y `REANUDADO`: comprueba cada controlador AHCI y, si no conserva lo que se le programó, lo vuelve a tomar (reinicio, puertos, lista de comandos y FIS en la memoria de DMA que ya tenía, interrupción nueva, IDENTIFY igual); una orden en vuelo cuando el controlador se reinició no se da por buena y se repite (`disco`, E-048); el núcleo vuelve a encender la decodificación de memoria de las funciones PCI al restaurar una hibernación (`aparatos`)
@@ -255,7 +289,7 @@ arranque.
 - [x] `red`: TCP, IPv6, DNS, bucle local, reenvío y sockets (I-032, I-038, E-055 a E-058, E-085, E-086)
 - [x] Servicio `usuarios` (I-037, E-080 a E-082)
 
-### Piezas agregadas el 2026-12-21 (puntos 7, 8, 9, 14, 15 y 16; sin probar en la máquina real)
+### Piezas agregadas el 2026-12-21 (puntos 7, 8, 9, 14, 15 y 16; probadas en la máquina real el 2026-12-22)
 Cada una con su declaración y su sección en `inicio`.
 - [x] `video`: servicio y base (I-048), BIOS de video (`video-atom`, I-049), datos del monitor (`video-edid`, I-050), motor de pantalla DCN 2.1 (`video-pantalla`, I-051), motor de la gráfica (`video-gpu`, I-052), copias y composición 2D (`video-aceleracion`, I-053), triángulos con sombreadores y trabajos de clientes (`video-dibujo`, I-054). No trae OpenGL ni Vulkan ni decodificación de video por hardware.
 - [x] `usb`, `red`: red por el celular revisada contra los descriptores reales del aparato (I-031, E-167 a E-171)
@@ -283,18 +317,18 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 **Manejadores de aparatos (modo usuario)**
 - [x] 5. Disco (SATA/AHCI).
 - [x] 6. USB 3 (xHCI) con concentradores, teclado y ratón (HID).
-- [~] 7. Video Radeon, modos de pantalla y aceleración ([D-052](docs/decisiones/D-052.md)): escrito, sin probar en la máquina real.
-- [~] 8. Red: el celular por USB (RNDIS) y el Ethernet Realtek RTL8111H ([D-041](docs/decisiones/D-041.md)); el Ethernet probado; el celular, corregido contra sus descriptores reales (E-167 a E-171), sin probar en la máquina real.
-- [~] 9. Sonido: HD Audio y audio por HDMI/DP ([D-052](docs/decisiones/D-052.md)): la salida analógica probada; el audio HDMI, la mezcla y la captura, escritos sin probar en la máquina real.
+- [x] 7. Video Radeon, modos de pantalla y aceleración ([D-052](docs/decisiones/D-052.md)). Probado en la máquina real el 2026-12-22.
+- [x] 8. Red: el celular por USB (RNDIS) y el Ethernet Realtek RTL8111H ([D-041](docs/decisiones/D-041.md)); el Ethernet, probado sin cable; el celular, probado en la máquina real el 2026-12-22.
+- [x] 9. Sonido: HD Audio y audio por HDMI/DP ([D-052](docs/decisiones/D-052.md)): salida analógica, audio HDMI, mezcla y captura probados en la máquina real el 2026-12-22.
 
 **Piezas del sistema ([D-030](docs/decisiones/D-030.md))**
 - [x] 10. Sistemas de archivos del disco (ext4, Btrfs, NTFS), caché de páginas y escritura diferida: interfaz general `comun::archivos`; formatos `ext4` (I-033), `btrfs` (I-034) y `ntfs` con su formateador (I-035), y `fat` adaptado; caché de páginas, caché de bloques y escritura diferida en el servicio `archivos` (I-036). Probado en la máquina real el 2026-12-21.
 - [x] 11. Árbol de nombres, montajes y permisos de archivos: servicio `archivos` con espacios de nombres, montajes (de solo lectura, enlazados, apilados, doble montaje rechazado), permisos por la credencial de cada conexión, revocación y archivos mapeados con el paginador (I-036). Probado en la máquina real el 2026-12-21.
 - [x] 12. Pila de red TCP/IP y sockets: en `red`, TCP (CUBIC, SACK, RACK/TLP, ECN, PLPMTUD), IPv4 con fragmentos, IPv6 (SLAAC, NDP, DHCPv6, MLDv2), bucle local, DNS con caché compartida, reenvío y sockets TCP y UDP de ambas familias (I-032, I-038). Probado en la máquina real el 2026-12-21.
 - [x] 13. Usuarios y permisos: servicio `usuarios` con base de usuarios y grupos guardada por `archivos`, contraseñas Argon2id, sesiones que dan la conexión de `archivos` con su credencial, cambio de usuario y derechos con nombre (I-037). Probado en la máquina real el 2026-12-21.
-- [~] 14. Política de memoria de respaldo e intercambio: escrito, sin probar en la máquina real.
-- [~] 15. Cifrado de disco, RAID/LVM y sincronización de hora por red: escrito, sin probar en la máquina real.
-- [~] 16. Virtualización de aparatos para máquinas virtuales: escrito, sin probar en la máquina real.
+- [x] 14. Política de memoria de respaldo e intercambio. Probado en la máquina real el 2026-12-22.
+- [x] 15. Cifrado de disco, RAID/LVM y sincronización de hora por red. Probado en la máquina real el 2026-12-22.
+- [x] 16. Virtualización de aparatos para máquinas virtuales. Probado en la máquina real el 2026-12-22.
 
 **Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
 - [ ] 17. Llamadas al sistema de Linux atendidas por la personalidad.

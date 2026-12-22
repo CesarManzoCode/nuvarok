@@ -83,6 +83,31 @@ pub fn pm4_escribir(v: &mut Vec<u32>, direccion: u64, valor: u32) {
     pm4(v, ESCRIBIR_DATO, &[CONTROL, direccion as u32, (direccion >> 32) as u32, valor]);
 }
 
+/// Corre un hilo de cómputo con el programa en `codigo` (múltiplo de 256) y
+/// espera a que termine. Sirve en los anillos de gráficos y de cómputo.
+pub fn pm4_despachar(v: &mut Vec<u32>, codigo: u64) {
+    const REGISTROS_SOMBREADO: u32 = 0x76;
+    const DESPACHAR: u32 = 0x15;
+    const SUCESO: u32 = 0x46;
+    /// En la cabecera: el paquete es de cómputo.
+    const DE_COMPUTO: u32 = 1 << 1;
+    /// Coma flotante con denormales de 16 y 64 bits, y NaN recortado a cero.
+    const RECURSOS: u32 = 0xc0 << 12 | 1 << 21;
+    const TODAS: u32 = u32::MAX;
+    pm4(v, REGISTROS_SOMBREADO, &[0x204, 0, 0, 0]);
+    pm4(v, REGISTROS_SOMBREADO, &[0x207, 1, 1, 1]);
+    pm4(v, REGISTROS_SOMBREADO, &[0x20c, (codigo >> 8) as u32, (codigo >> 40) as u32]);
+    pm4(v, REGISTROS_SOMBREADO, &[0x212, RECURSOS, 0]);
+    pm4(v, REGISTROS_SOMBREADO, &[0x215, 0, TODAS, TODAS, 0, TODAS, TODAS]);
+    // Encendido, desde el hilo cero.
+    let despacho = v.len();
+    pm4(v, DESPACHAR, &[1, 1, 1, 1 | 1 << 2]);
+    v[despacho] |= DE_COMPUTO;
+    let espera = v.len();
+    pm4(v, SUCESO, &[7 | 4 << 8]);
+    v[espera] |= DE_COMPUTO;
+}
+
 pub fn pm4_sincronizar_pfp(v: &mut Vec<u32>) {
     pm4(v, PFP_ESPERA_ME, &[0]);
 }

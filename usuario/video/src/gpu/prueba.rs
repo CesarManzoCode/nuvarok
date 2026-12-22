@@ -19,11 +19,15 @@ const ANTES: u32 = 0xcafe_dead;
 
 /// Dónde se mapea cada cosa en el espacio de un cliente.
 const CLIENTE_IB: u64 = 0x10_0000;
+const CLIENTE_CODIGO: u64 = 0x20_0000;
 const CLIENTE_DATOS: u64 = 0x4000_0000;
 const CLIENTE_SIN_MAPA: u64 = 0x7_0000_0000;
 
 fn motor(gpu: &Gpu, m: Motor) -> R<&dyn Anillo> {
-    gpu.anillo(m).ok_or_else(|| Falla::nueva(format!("el motor de {m:?} no está en marcha; vea su etapa")))
+    gpu.anillo(m).ok_or_else(|| {
+        let causa = gpu.falla_de(m).map_or_else(|| String::from("su etapa salió bien"), |f| f.texto);
+        Falla::nueva(format!("el motor de {m:?} no está en marcha: {causa}"))
+    })
 }
 
 fn igual(que: &str, leido: u32, esperado: u32) -> R<()> {
@@ -215,6 +219,53 @@ fn reparto(gpu: &Gpu) -> R<String> {
     Ok(format!("{n} espacios y después: {error}"))
 }
 
+/// Reinicia el motor gráfico sin nada colgado: gráficos y cómputo tienen que
+/// volver, correr un sombreador y conservar el espacio de un cliente que ya estaba.
+/// Un reinicio más que tuberías tiene el cómputo: ninguna puede quedar inservible
+/// al usarla (E-214).
+fn reinicio(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> R<String> {
+    const JUNTOS: [Motor; 2] = [Motor::Graficos, Motor::Computo];
+    for m in JUNTOS {
+        motor(gpu, m)?;
+    }
+    let ib = mem.reservar(Clase::Sistema, 4096, 4096)?;
+    let datos = mem.reservar(Clase::Sistema, 4096, 4096)?;
+    let codigo = mem.reservar(Clase::Video, 4096, 4096)?;
+    const TERMINAR: u32 = 0xbf81_0000; // s_endpgm
+    poner32(&*codigo, 0, TERMINAR);
+    vaciar_hdp(&*gpu.regs);
+    let espacio = gpu.espacio_nuevo()?;
+    espacio.mapear(CLIENTE_IB, &*ib, false, true)?;
+    espacio.mapear(CLIENTE_CODIGO, &*codigo, false, true)?;
+    espacio.mapear(CLIENTE_DATOS, &*datos, true, false)?;
+    recuperado.set(true);
+    let comprobar = || -> R<()> {
+        for m in JUNTOS {
+            por_ib(gpu, mem, m)?;
+            poner32(&*datos, 0, ANTES);
+            correr(gpu, m, &*ib, &escribir(m, CLIENTE_DATOS, MARCA), CLIENTE_IB, espacio.vmid())?;
+            igual(&format!("{m:?}: valor del cliente después del reinicio"), sacar32(&*datos, 0), MARCA)?;
+            // Un anillo puede escribir valores y no poder lanzar hilos (E-216).
+            let mut v = Vec::new();
+            pm4_despachar(&mut v, CLIENTE_CODIGO);
+            correr(gpu, m, &*ib, &completar(m, v), CLIENTE_IB, espacio.vmid())
+                .map_err(|e| Falla::nueva(format!("{m:?}: sombreador del cliente después del reinicio: {e}")))?;
+        }
+        Ok(())
+    };
+    let mut visto = String::new();
+    for n in 1..=super::computo::TUBERIAS + 1 {
+        gpu.reiniciar_grafico();
+        // Cada intento dice cómo quedó, salga bien o mal.
+        visto += &format!("; reinicio {n}: {}", gpu.visto.borrow());
+        visto += &format!("; cómputo en {:?}", gpu.lugar.get());
+        if let Err(e) = comprobar() {
+            return Err(Falla::nueva(format!("después del reinicio {n}: {e}{visto}")));
+        }
+    }
+    Ok(format!("gráficos y cómputo volvieron de cada reinicio, con el cliente que ya estaba{visto}"))
+}
+
 fn interrupciones(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
     let ib = mem.reservar(Clase::Sistema, 4096, 4096)?;
     let mut s = String::new();
@@ -279,5 +330,6 @@ pub fn probar(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> Vec
         poner(format!("{m:?}: espacio de un cliente"), cliente(gpu, mem, m));
     }
     poner(String::from("mapa de solo lectura"), solo_lectura(gpu, mem));
+    poner(String::from("reinicio del motor gráfico"), reinicio(gpu, mem, recuperado));
     v
 }

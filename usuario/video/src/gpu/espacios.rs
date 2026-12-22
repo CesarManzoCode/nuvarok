@@ -3,7 +3,7 @@
 //! memoria de video que solo toca el manejador.
 
 use super::concentrador::{GENERAL, GRAFICO, Vaciado};
-use super::gart::{Gart, PAGINA, PTE_DIRECCION, PTE_EJECUTAR, PTE_ESCRIBIR, PTE_ESPIADA, PTE_LEER, PTE_SISTEMA, PTE_VALIDA};
+use super::gart::{Gart, PAGINA, PTE_DIRECCION, PTE_EJECUTAR, PTE_ESCRIBIR, PTE_ESPIADA, PTE_HOJA, PTE_LEER, PTE_SISTEMA, PTE_VALIDA};
 use super::registros::{limpiar, poner64};
 use crate::interfaz::{Bufer, Clase, EspacioGpu, Falla, R, Registros};
 use alloc::boxed::Box;
@@ -21,6 +21,13 @@ const ENTRADAS: u64 = 512;
 /// La mitad baja de los 48 bits: la alta exige extender el signo.
 const LIMITE: u64 = 1 << 47;
 const NIVEL_RAIZ: u32 = 3;
+
+/// Una entrada sin nada. En cero, el aparato la toma por una tabla rota: el fallo
+/// sale sin reintento y el CP se queda detenido aunque después haya página
+/// (E-208). Así la toma por una página que falta, y repite el acceso.
+fn vacia(nivel: u32) -> u64 {
+    if nivel == 0 { PTE_EJECUTAR } else { PTE_HOJA }
+}
 
 /// Lo que comparten todos los espacios y los anillos.
 pub struct Espacios {
@@ -48,7 +55,7 @@ impl Espacios {
         let Some(vmid) = (1..16).find(|&v| !self.vivo(v) && !ocupado(v)) else {
             return Err(Falla::nueva("espacios de la gráfica: los 15 VMID están repartidos o con trabajo pendiente"));
         };
-        let raiz = self.tomar_tabla()?;
+        let raiz = self.tomar_tabla(NIVEL_RAIZ)?;
         let arbol = Rc::new(Arbol {
             vmid,
             raiz: RefCell::new(Tabla { pagina: raiz, hijas: BTreeMap::new() }),
@@ -105,7 +112,7 @@ impl Espacios {
         let pagina = match arbol.descarte.get() {
             Some(p) => p,
             None => {
-                let p = self.tomar_tabla()?;
+                let p = self.tomar_pagina()?;
                 arbol.descarte.set(Some(p));
                 p
             }
@@ -127,7 +134,17 @@ impl Espacios {
         self.gart.video().a_fisica(self.reserva.direccion()) + u64::from(tabla) * PAGINA
     }
 
-    fn tomar_tabla(&self) -> R<u32> {
+    /// Una tabla de `nivel` sin nada puesto.
+    fn tomar_tabla(&self, nivel: u32) -> R<u32> {
+        let t = self.tomar_pagina()?;
+        for e in 0..ENTRADAS {
+            self.poner(t, e, vacia(nivel));
+        }
+        Ok(t)
+    }
+
+    /// Una página de la reserva, en cero.
+    fn tomar_pagina(&self) -> R<u32> {
         let Some(t) = self.libres.borrow_mut().pop() else {
             return Err(Falla::nueva(format!("espacios de la gráfica: agotada la reserva de {RESERVA_TABLAS:#x} bytes para tablas")));
         };
@@ -207,7 +224,7 @@ impl Arbol {
             if self.tablas.get() >= TABLAS_POR_ESPACIO {
                 return Err(Falla::nueva(format!("espacio VMID {}: pasa de {TABLAS_POR_ESPACIO} tablas de páginas", self.vmid)));
             }
-            let pagina = comun.tomar_tabla()?;
+            let pagina = comun.tomar_tabla(nivel - 1)?;
             self.tablas.set(self.tablas.get() + 1);
             comun.poner(t.pagina, e, comun.fisica(pagina) | PTE_VALIDA);
             t.hijas.insert(e, Hija::Tabla(Tabla { pagina, hijas: BTreeMap::new() }));
@@ -222,7 +239,7 @@ impl Arbol {
     /// devuelven a la reserva solo después de vaciar la TLB.
     fn quitar(&self, comun: &Espacios, t: &mut Tabla, direccion: u64, nivel: u32, sueltas: &mut Vec<u32>) {
         let e = entrada(direccion, nivel);
-        let vacia = match t.hijas.get_mut(&e) {
+        let quedo_vacia = match t.hijas.get_mut(&e) {
             Some(Hija::Tabla(h)) => {
                 self.quitar(comun, h, direccion, nivel - 1, sueltas);
                 if h.hijas.is_empty() {
@@ -233,9 +250,9 @@ impl Arbol {
             Some(Hija::Pagina(_)) => true,
             None => false,
         };
-        if vacia {
+        if quedo_vacia {
             t.hijas.remove(&e);
-            comun.poner(t.pagina, e, 0);
+            comun.poner(t.pagina, e, vacia(nivel));
         }
     }
 }

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usb
 depende_de: [comun, biblioteca, aparatos, administrador, red, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045]
-errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195]
+errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195, E-215]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
     huella: ""
@@ -390,7 +390,7 @@ toma la BOT). Todo asíncrono, una orden a la vez:
   fallido, bloques, tamaño de bloque, vendedor, modelo, revisión, error);
   `ALMACEN_LEER`, `ALMACEN_ESCRIBIR` (READ/WRITE(10), ≤ 32 KiB por pedido) y
   `ALMACEN_VACIAR` (SYNCHRONIZE CACHE; un aparato que lo rechaza como petición
-  ilegal, o sin dar ninguna causa, se da por vaciado; [E-143](../errores/E-143.md)). El servicio espera el fin de la orden sin dejar de
+  ilegal, o sin dar ninguna causa, se da por vaciado, y se avisa una vez por aparato; [E-143](../errores/E-143.md), [E-215](../errores/E-215.md)). El servicio espera el fin de la orden sin dejar de
   atender a los controladores (hasta 45 s). Un error vuelve como `-(Error)` con
   todo el texto de la causa tras la cabecera, y también sale en la consola y en
   el registro como `ERROR`.
@@ -507,7 +507,7 @@ la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
   (tamaños comprobados al compilar).
 
 ## Dónde tener más cuidado
-- **El RNDIS no se ha probado todavía con el celular.** Está escrito contra
+- **El RNDIS se probó con el celular el 2026-12-22** (DHCP, ping, DNS y HTTP), y solo con ese aparato. Está escrito contra
   MS-RNDIS y el comportamiento conocido del RNDIS de Android
   ([I-031](../investigacion/externa/I-031.md)); lo que el Samsung hace de más
   o de menos (qué configuración trae con el uso de internet por USB activo, qué
