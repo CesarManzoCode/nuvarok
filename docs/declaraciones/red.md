@@ -206,6 +206,7 @@ como `ErrorRed`.
 | `PREFIJOS6` (32) | `interfaz` (0 = todas) | `EntradaPrefijo6` (36 bytes) por prefijo que DHCPv6 delegó, con lo que le queda de preferido y de válido |
 | `REENVIO` (33) | `valor` 0 consulta, 1 fija (`CuerpoReenvio`: IPv4 e IPv6, 1 o 0) | `InfoReenvio` (40 bytes): lo que está encendido y cuántos paquetes se reenviaron y se descartaron por familia. **Fijar solo lo puede la conexión con la que arrancó el servicio**; otra recibe `SinDerechos` |
 | `SECRETO6` (34) | `valor` 0 pide, 1 entrega (`CuerpoSecreto6`, 16 bytes) | `CuerpoSecreto6` con el secreto que queda; `a` = 1 si se lo entregó quien arrancó el servicio y no lo generó él. **Solo la conexión con la que arrancó el servicio**; otra recibe `SinDerechos` |
+| `SERVIDORES_NTP` (35) | — | `EntradaDns` (dirección e interfaz) por servidor NTP que dio DHCP, sin repetir |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
@@ -335,7 +336,8 @@ Nuvarok; eso depende de la red del teléfono y no de Nuvarok (ver
 - **UDP.** Suma con pseudocabecera al enviar y al recibir (la suma mala se
   descarta); entrega al socket que tenga el puerto.
 - **DHCP** (cliente). DISCOVER, OFFER, REQUEST, ACK con las opciones 53, 1, 3,
-  6, 50, 51, 54, 56, 58 y 59 (el REQUEST agrega 61, 55 y 12 «nuvarok»).
+  6, 42, 50, 51, 54, 56, 58 y 59 (el REQUEST agrega 61, 55 y 12 «nuvarok»).
+  Los servidores NTP (opción 42) se piden en la 55 y salen en `SERVIDORES_NTP`.
   Reintenta el DISCOVER con 4, 8, 16, 32 y 64 s; el REQUEST hasta 4 veces antes
   de volver a buscar. Con la dirección puesta guarda T1 y T2 (por omisión la
   mitad y siete octavos del arrendamiento): en T1 renueva por unicast con quien
