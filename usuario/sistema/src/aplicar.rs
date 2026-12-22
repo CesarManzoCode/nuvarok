@@ -1,0 +1,368 @@
+//! Aplica las claves de la configuración que son de la máquina, al arrancar y
+//! en cada cambio. Corre en su propio hilo: un servicio que tarde o no conteste
+//! no detiene la consola. Las de `escritorio`, `colores`, `atajos`, `raton` y
+//! `pantalla` las aplica el escritorio; `hora.zona`, quien muestra la hora.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use entorno::codec::Escritor;
+use entorno::configuracion::Configuracion;
+use nv::interfaz::{PLAZO_INFINITO, TipoRecurso, papel};
+use nv::lanzar::{Archivo, Entrega};
+use nv::{Canal, Grupo, Memoria, Proceso, Recurso};
+use politica_energia::protocolo::{accion, clave, perfil};
+
+use crate::base::{self, Base};
+
+/// Lo que este hilo le manda al principal: textos `que`, `valor`.
+pub const PROBLEMA: &str = "problema";
+pub const NOMBRE: &str = "sistema.nombre";
+pub const DISTRIBUCION: &str = "teclado.distribucion";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grupos {
+    Nombre,
+    Teclado,
+    Energia,
+    Hora,
+    Red,
+    Sonido,
+    Memoria,
+    Cuentas,
+}
+
+const TODOS: [Grupos; 8] = [
+    Grupos::Nombre,
+    Grupos::Teclado,
+    Grupos::Energia,
+    Grupos::Hora,
+    Grupos::Red,
+    Grupos::Sonido,
+    Grupos::Memoria,
+    Grupos::Cuentas,
+];
+
+fn grupo_de(clave: &str) -> Option<Grupos> {
+    Some(match clave.split('.').next()? {
+        "sistema" => Grupos::Nombre,
+        "teclado" => Grupos::Teclado,
+        "energia" => Grupos::Energia,
+        "hora" => Grupos::Hora,
+        "red" => Grupos::Red,
+        "sonido" => Grupos::Sonido,
+        "memoria" => Grupos::Memoria,
+        "cuentas" => Grupos::Cuentas,
+        _ => return None,
+    })
+}
+
+/// Con qué lanzar el servicio de memoria comprimida y el que corre.
+struct Respaldo {
+    programa: Memoria,
+    grupo: Grupo,
+    raiz: Recurso,
+    corriendo: Option<(respaldo::Cliente, u32, Proceso)>,
+}
+
+pub struct Aplicador {
+    configuracion: Configuracion,
+    energia: Option<politica_energia::Cliente>,
+    hora: Option<hora::Cliente>,
+    red: Option<red::Cliente>,
+    sonido: Option<sonido::Cliente>,
+    /// Sesión del dueño, para la política de las cuentas.
+    usuarios: Option<usuarios::Cliente>,
+    respaldo: Option<Respaldo>,
+    avisos: Canal,
+}
+
+impl Aplicador {
+    /// Toma conexiones propias con cada servicio. `avisos` es por donde habla
+    /// con el hilo principal.
+    pub fn nuevo(base: &Base, configuracion: Configuracion, usuarios: Option<usuarios::Cliente>, avisos: Canal) -> Aplicador {
+        let respaldo = (|| {
+            let p = base.programa(respaldo::NOMBRE_ARCHIVO)?;
+            Some(Respaldo {
+                programa: Memoria::desde_manija(p.memoria.duplicar_igual().ok()?),
+                grupo: base.grupo_hijo().ok()?,
+                raiz: Recurso::desde_manija(base.raiz.as_ref()?.duplicar_igual().ok()?),
+                corriendo: None,
+            })
+        })();
+        Aplicador {
+            configuracion,
+            energia: base.energia.as_ref().and_then(|c| c.conectar().ok()),
+            hora: base.hora.as_ref().and_then(|c| c.conectar_canal().ok()).map(hora::Cliente::nuevo),
+            red: base.red.as_ref().and_then(|c| c.conectar_canal().ok()).map(red::Cliente::nuevo),
+            sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),
+            usuarios,
+            respaldo,
+            avisos,
+        }
+    }
+
+    /// Termina cuando `configuracion` se cierra.
+    pub fn correr(mut self) -> i64 {
+        let cambios = match self.configuracion.suscribir() {
+            Ok(c) => Some(c),
+            Err(f) => {
+                self.problema(&format!("no se pueden seguir los cambios de la configuración: {}", f));
+                None
+            }
+        };
+        for g in TODOS {
+            self.aplicar_y_decir(g);
+        }
+        if let Some(cambios) = cambios {
+            while let Ok(claves) = cambios.esperar(PLAZO_INFINITO) {
+                let grupos: Vec<Grupos> = claves.iter().filter_map(|c| grupo_de(c)).collect();
+                for g in TODOS {
+                    if grupos.contains(&g) {
+                        self.aplicar_y_decir(g);
+                    }
+                }
+            }
+        }
+        if let Err(t) = self.quitar_respaldo() {
+            self.problema(&t);
+        }
+        0
+    }
+
+    fn decir(&self, que: &str, valor: &str) {
+        let mut e = Escritor::default();
+        e.texto(que).texto(valor);
+        // Si el principal ya no escucha, no hay a quién decirlo.
+        let _ = self.avisos.escribir(&e.0);
+    }
+
+    fn problema(&self, texto: &str) {
+        self.decir(PROBLEMA, texto);
+    }
+
+    fn aplicar_y_decir(&mut self, g: Grupos) {
+        let hecho = match g {
+            Grupos::Nombre => self.leer(NOMBRE).map(|v| self.decir(NOMBRE, &v)),
+            Grupos::Teclado => self.leer(DISTRIBUCION).map(|v| self.decir(DISTRIBUCION, &v)),
+            Grupos::Energia => self.energia(),
+            Grupos::Hora => self.hora(),
+            Grupos::Red => self.red(),
+            Grupos::Sonido => self.sonido(),
+            Grupos::Memoria => self.memoria(),
+            Grupos::Cuentas => self.cuentas(),
+        };
+        if let Err(t) = hecho {
+            self.problema(&t);
+        }
+    }
+
+    fn leer(&self, clave: &str) -> Result<String, String> {
+        self.configuracion.leer(clave).map_err(|f| format!("leer {}: {}", clave, f))
+    }
+
+    fn entero(&self, clave: &str) -> Result<u64, String> {
+        let v = self.leer(clave)?;
+        v.parse().map_err(|_| format!("{} vale «{}», que no es un número", clave, v))
+    }
+
+    fn energia(&mut self) -> Result<(), String> {
+        let e = self.energia.as_ref().ok_or_else(|| String::from("energia.*: no hay servicio de política de energía"))?;
+        let poner = |c: u32, v: u64, de: &str| {
+            e.fijar(c, v).map_err(|x| format!("{}: poner {}: {} ({:?})", de, clave::nombre(c), x.nombre(), x))
+        };
+        let p = match self.leer("energia.perfil")?.as_str() {
+            "ahorro" => perfil::AHORRO,
+            "equilibrado" => perfil::EQUILIBRADO,
+            "rendimiento" => perfil::RENDIMIENTO,
+            otro => return Err(format!("energia.perfil: no hay un perfil «{}»", otro)),
+        };
+        e.perfil(p).map_err(|x| format!("energia.perfil: {} ({:?})", x.nombre(), x))?;
+        let minutos = self.entero("energia.suspender_minutos")?;
+        if minutos == 0 {
+            poner(clave::ACCION_INACTIVIDAD, accion::NINGUNA, "energia.suspender_minutos")?;
+        } else {
+            poner(clave::PLAZO_INACTIVIDAD_MS, minutos.saturating_mul(60_000), "energia.suspender_minutos")?;
+            poner(clave::ACCION_INACTIVIDAD, accion::SUSPENDER, "energia.suspender_minutos")?;
+        }
+        let boton = match self.leer("energia.boton_encendido")?.as_str() {
+            "apagar" => accion::APAGAR,
+            "reiniciar" => accion::REINICIAR,
+            "suspender" => accion::SUSPENDER,
+            "nada" => accion::NINGUNA,
+            "hibernar" => {
+                return Err(String::from("energia.boton_encendido = hibernar no se aplica: hibernar escribe en un disco y Nuvarok todavía no lo hace"));
+            }
+            otro => return Err(format!("energia.boton_encendido: no hay una acción «{}»", otro)),
+        };
+        poner(clave::ACCION_BOTON_ENCENDIDO, boton, "energia.boton_encendido")
+    }
+
+    fn hora(&mut self) -> Result<(), String> {
+        let h = self.hora.as_ref().ok_or_else(|| String::from("hora.*: el servicio de hora no corre"))?;
+        let texto = self.leer("hora.servidores")?;
+        let servidores: Vec<&str> = texto.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let sincronizar = self.leer("hora.sincronizar")? == "si";
+        let mut p = h.politica().map_err(|e| format!("hora: leer la política: {}", e.nombre()))?;
+        p.modo = if sincronizar { hora::protocolo::modo::DISCIPLINAR } else { hora::protocolo::modo::OBSERVAR };
+        p.predeterminados = servidores.is_empty();
+        p.dhcp = servidores.is_empty();
+        h.fijar_politica(&p).map_err(|e| format!("hora.sincronizar: {}", e.nombre()))?;
+        // Los que se agregaron antes y ya no están dichos se quitan.
+        let puestos = h.servidores().map_err(|e| format!("hora: leer los servidores: {}", e.nombre()))?;
+        for s in puestos.iter().filter(|s| s.origen == hora::protocolo::origen::USUARIO) {
+            if !servidores.contains(&s.nombre.as_str()) {
+                h.quitar(&s.nombre, 123).map_err(|e| format!("hora.servidores: quitar {}: {}", s.nombre, e.nombre()))?;
+            }
+        }
+        for s in &servidores {
+            if !puestos.iter().any(|p| p.nombre == *s) {
+                h.agregar(s, 123, 2).map_err(|e| format!("hora.servidores: agregar {}: {}", s, e.nombre()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn red(&mut self) -> Result<(), String> {
+        let r = self.red.as_ref().ok_or_else(|| String::from("red.*: el servicio de red no corre"))?;
+        let direccion = self.leer("red.direccion")?;
+        let puerta = self.leer("red.puerta")?;
+        let dns = self.leer("red.dns")?;
+        let reenvio = self.leer("red.reenvio")? == "si";
+        let interfaces = r.interfaces().map_err(|e| format!("red: listar las interfaces: {:?}", e))?;
+        let externas: Vec<_> = interfaces.iter().filter(|i| i.tipo != red::protocolo::tipo_interfaz::BUCLE).collect();
+        if direccion == "automatica" {
+            for i in externas.iter().filter(|i| i.configuracion == red::protocolo::configuracion::FIJA) {
+                r.quitar_fija(i.id).map_err(|e| format!("red.direccion: quitar la fija de {}: {:?}", i.nombre(), e))?;
+                r.dhcp(i.id).map_err(|e| format!("red.direccion: pedir dirección en {}: {:?}", i.nombre(), e))?;
+            }
+        } else {
+            let mal = || format!("red.direccion: «{}» no es automatica ni una dirección como 192.168.1.5/24", direccion);
+            let (ip, bits) = direccion.split_once('/').ok_or_else(mal)?;
+            let bits: u32 = bits.parse().ok().filter(|b| *b <= 32).ok_or_else(mal)?;
+            let mut config = red::ConfigFija {
+                direccion: leer_ip(ip).ok_or_else(mal)?,
+                mascara: u32::MAX.checked_shl(32 - bits).unwrap_or(0).to_be_bytes(),
+                ..Default::default()
+            };
+            if !puerta.is_empty() {
+                config.puerta = leer_ip(&puerta).ok_or_else(|| format!("red.puerta: «{}» no es una dirección", puerta))?;
+            }
+            for (lugar, texto) in config.dns.iter_mut().zip(dns.split(',').map(str::trim).filter(|t| !t.is_empty())) {
+                *lugar = leer_ip(texto).ok_or_else(|| format!("red.dns: «{}» no es una dirección", texto))?;
+            }
+            let i = externas
+                .iter()
+                .find(|i| i.enlace != 0)
+                .or(externas.first())
+                .ok_or_else(|| String::from("red.direccion: no hay ninguna interfaz a la que ponérsela"))?;
+            r.fijar(i.id, &config).map_err(|e| format!("red.direccion en {}: {:?}", i.nombre(), e))?;
+        }
+        let ahora = r.reenvio().map_err(|e| format!("red.reenvio: {:?}", e))?;
+        if (ahora.ipv4 != 0) != reenvio || (ahora.ipv6 != 0) != reenvio {
+            r.fijar_reenvio(reenvio, reenvio).map_err(|e| format!("red.reenvio: {:?}", e))?;
+        }
+        if direccion == "automatica" && !(puerta.is_empty() && dns.is_empty()) {
+            return Err(String::from("red.puerta y red.dns solo se aplican con una dirección fija en red.direccion"));
+        }
+        Ok(())
+    }
+
+    fn sonido(&mut self) -> Result<(), String> {
+        let s = self.sonido.as_ref().ok_or_else(|| String::from("sonido.*: el servicio de sonido no corre"))?;
+        let volumen = self.entero("sonido.volumen")?.min(100) as u32;
+        let silencio = self.leer("sonido.silencio")? == "si";
+        let salidas = s.salidas().map_err(|e| format!("sonido: listar las salidas: {}", e.texto))?;
+        let mut fallos = String::new();
+        for salida in salidas.iter().filter(|s| s.utilizable != 0) {
+            if let Err(e) = s.volumen(salida.id, volumen) {
+                fallos.push_str(&format!("sonido.volumen en «{}»: {}. ", salida.nombre(), e.texto));
+            }
+            if let Err(e) = s.silencio(salida.id, silencio) {
+                fallos.push_str(&format!("sonido.silencio en «{}»: {}. ", salida.nombre(), e.texto));
+            }
+        }
+        if fallos.is_empty() { Ok(()) } else { Err(fallos) }
+    }
+
+    fn memoria(&mut self) -> Result<(), String> {
+        if self.leer("memoria.respaldo")? != "si" {
+            return self.quitar_respaldo();
+        }
+        let r = self
+            .respaldo
+            .as_mut()
+            .ok_or_else(|| String::from("memoria.respaldo: no se puede, el paquete de arranque no trae el programa o falta el recurso raíz"))?;
+        if r.corriendo.is_some() {
+            return Ok(());
+        }
+        let (nuestro, suyo) = base::par()?;
+        let mut entregas = vec![base::entrega(suyo, respaldo::NOMBRE_CANAL)];
+        for (tipo, nombre) in [
+            (TipoRecurso::RespaldoMemoria, respaldo::RECURSO_RESPALDO),
+            (TipoRecurso::Mediciones, respaldo::RECURSO_MEDICIONES),
+            (TipoRecurso::Energia, nv::energia::NOMBRE_ENTREGA),
+        ] {
+            let d = r.raiz.derivar(tipo).map_err(|e| format!("memoria.respaldo: derivar {:?}: {}", tipo, e.nombre()))?;
+            entregas.push(Entrega { manija: d.en_manija(), papel: papel::RECURSO, indice: tipo as u32, nombre: String::from(nombre) });
+        }
+        let archivo = Archivo::entero(respaldo::NOMBRE_ARCHIVO, &r.programa).map_err(|e| format!("memoria.respaldo: {}", e.nombre()))?;
+        let l = nv::lanzar::lanzar(&r.grupo, "respaldo", &archivo, &[], entregas).map_err(|f| format!("memoria.respaldo: {}", f))?;
+        let cliente = respaldo::Cliente::nuevo(nuestro);
+        // Comprimido en memoria: no toca ningún disco.
+        match cliente.agregar_comprimida(0, 0) {
+            Ok(id) => {
+                r.corriendo = Some((cliente, id, l.proceso));
+                Ok(())
+            }
+            Err(e) => {
+                let _ = l.proceso.terminar(0);
+                Err(format!("memoria.respaldo: {}", e))
+            }
+        }
+    }
+
+    /// Devuelve a la memoria lo comprimido y termina el servicio. Si no se
+    /// puede devolver, sigue corriendo: terminarlo perdería páginas.
+    fn quitar_respaldo(&mut self) -> Result<(), String> {
+        let Some(r) = &mut self.respaldo else { return Ok(()) };
+        let Some((cliente, id, proceso)) = r.corriendo.take() else { return Ok(()) };
+        match cliente.quitar(id) {
+            Ok(_) => {
+                let _ = proceso.terminar(0);
+                Ok(())
+            }
+            Err(e) => {
+                r.corriendo = Some((cliente, id, proceso));
+                Err(format!("memoria.respaldo: no se pudo quitar y sigue puesto: {}", e))
+            }
+        }
+    }
+
+    fn cuentas(&mut self) -> Result<(), String> {
+        let u = self.usuarios.as_ref().ok_or_else(|| String::from("cuentas.*: no hay sesión del dueño en usuarios"))?;
+        let antes = u.politica().map_err(|e| format!("cuentas: leer la política: {}", e))?;
+        let numero = |c| -> Result<u32, String> { Ok(self.entero(c)?.try_into().unwrap_or(u32::MAX)) };
+        let mut p = antes;
+        p.intentos = numero("cuentas.intentos")?;
+        p.espera_inicial_ms = self.entero("cuentas.espera_segundos")?.saturating_mul(1000);
+        p.espera_maxima_ms = p.espera_maxima_ms.max(p.espera_inicial_ms);
+        p.largo_minimo = numero("cuentas.largo_minimo")?;
+        if p != antes {
+            u.configurar_politica(&p).map_err(|e| format!("cuentas.*: {}", e))?;
+        }
+        Ok(())
+    }
+}
+
+fn leer_ip(texto: &str) -> Option<[u8; 4]> {
+    let mut ip = [0u8; 4];
+    let mut partes = texto.split('.');
+    for b in &mut ip {
+        *b = partes.next()?.parse().ok()?;
+    }
+    partes.next().is_none().then_some(ip)
+}

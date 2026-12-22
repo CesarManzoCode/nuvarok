@@ -1,0 +1,145 @@
+//! La consola de texto: el renglón que se le pide a la persona antes de entrar
+//! y la terminal del programa que corre en primer plano.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use entorno::Tecla;
+use entorno::terminal::{Entrada, tecla};
+use nv::Canal;
+use nv::{print, println};
+
+use biblioteca as nv;
+
+const LARGO: usize = 256;
+pub const LIMPIAR: &str = "\x1b[0m\x1b[2J\x1b[?25h";
+
+pub enum Hecho {
+    Sigue,
+    Listo(String),
+    Cancelado,
+}
+
+/// Un renglón a medio escribir.
+#[derive(Default)]
+pub struct Renglon {
+    pregunta: String,
+    texto: Vec<char>,
+    oculto: bool,
+}
+
+impl Renglon {
+    pub fn pedir(pregunta: String, oculto: bool) -> Renglon {
+        // Con sitio de sobra, una clave no se copia al crecer el renglón.
+        let r = Renglon { pregunta, texto: Vec::with_capacity(LARGO), oculto };
+        r.pintar();
+        r
+    }
+
+    /// Vuelve a escribirlo, tras algo que se mostró en medio.
+    pub fn pintar(&self) {
+        print!("{}", self.pregunta);
+        if !self.oculto {
+            for c in &self.texto {
+                print!("{}", c);
+            }
+        }
+    }
+
+    pub fn tecla(&mut self, t: &Tecla) -> Hecho {
+        if t.es_entrar() {
+            println!();
+            let mut texto = String::with_capacity(self.texto.iter().map(|c| c.len_utf8()).sum());
+            texto.extend(self.texto.iter());
+            self.olvidar();
+            return Hecho::Listo(texto);
+        }
+        if t.es_ctrl('c') {
+            println!();
+            self.olvidar();
+            return Hecho::Cancelado;
+        }
+        if t.codigo == tecla::RETROCESO {
+            if self.texto.pop().is_some() && !self.oculto {
+                print!("\x08 \x08");
+            }
+        } else if let (Some(c), false, false) = (t.caracter, t.ctrl, t.alt)
+            && !c.is_control()
+            && self.texto.len() < LARGO
+        {
+            self.texto.push(c);
+            if !self.oculto {
+                print!("{}", c);
+            }
+        }
+        Hecho::Sigue
+    }
+
+    fn olvidar(&mut self) {
+        for c in &mut self.texto {
+            // SEGURIDAD: referencia válida y exclusiva; volátil para que no se
+            // omita por no leerse después.
+            unsafe { core::ptr::write_volatile(c, '\0') };
+        }
+        self.texto.clear();
+    }
+}
+
+/// La terminal que `sistema` muestra en la consola: el extremo propio del canal
+/// del programa en primer plano.
+pub struct Terminal {
+    pub canal: Canal,
+    /// Clave con la que se observa en el puerto.
+    pub clave: u64,
+    /// Lo que todavía no cupo en el canal (`sistema.al_entrar`).
+    pendiente: Vec<Entrada>,
+}
+
+impl Terminal {
+    pub fn nueva(canal: Canal, clave: u64) -> Terminal {
+        let t = Terminal { canal, clave, pendiente: Vec::new() };
+        // Es siempre el primer mensaje.
+        let _ = t.canal.escribir(&tamano().bytes());
+        t
+    }
+
+    pub fn enviar(&mut self, e: Entrada) {
+        self.pendiente.push(e);
+        self.vaciar();
+    }
+
+    pub fn hay_pendiente(&self) -> bool {
+        !self.pendiente.is_empty()
+    }
+
+    pub fn vaciar(&mut self) {
+        while let Some(e) = self.pendiente.first() {
+            match self.canal.escribir(&e.bytes()) {
+                Err(nv::Error::DebeEsperar) => return,
+                _ => self.pendiente.remove(0),
+            };
+        }
+    }
+
+    /// Escribe lo que haya; `false` si el otro lado se cerró.
+    pub fn mostrar(&self) -> bool {
+        // Con tope por vuelta: un programa que no para de escribir no puede
+        // dejar sin atender el teclado.
+        for _ in 0..64 {
+            match self.canal.leer() {
+                Ok(m) => {
+                    // Un error de la consola no se puede decir en la consola.
+                    let _ = nv::consola::escribir(&String::from_utf8_lossy(&m.datos));
+                }
+                Err(nv::Error::DebeEsperar) => return true,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+}
+
+pub fn tamano() -> Entrada {
+    let (c, f) = nv::consola::tamano().unwrap_or((80, 25));
+    Entrada::Tamano(c, f)
+}
