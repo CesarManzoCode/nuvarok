@@ -530,6 +530,8 @@ pub struct MensajeDhcp {
     /// Lista de búsqueda de dominios: la opción 119 (RFC 3397) o, si no viene, el nombre de
     /// dominio de la opción 15.
     pub dominios: Vec<String>,
+    /// Opción 42: servidores NTP.
+    pub ntp: Vec<Ip4>,
 }
 
 /// El tope de nombres de una lista de búsqueda y el largo máximo de uno (RFC 1035 2.3.4).
@@ -691,6 +693,7 @@ pub fn leer_dhcp(c: &[u8]) -> Result<MensajeDhcp, &'static str> {
             1 => m.mascara = ip_de(valor),
             3 => m.routers = lista_ip(valor),
             6 => m.dns = lista_ip(valor),
+            42 => m.ntp = lista_ip(valor),
             50 => m.ip_pedida = ip_de(valor),
             51 => m.arrendamiento = u32_de(valor),
             53 => m.tipo = valor.first().copied().unwrap_or(0),
@@ -764,6 +767,9 @@ pub fn construir_dhcp(m: &MensajeDhcp) -> Vec<u8> {
     if !m.dns.is_empty() {
         opcion_ips(&mut b, 6, &m.dns);
     }
+    if !m.ntp.is_empty() {
+        opcion_ips(&mut b, 42, &m.ntp);
+    }
     if let Some(ip) = &m.ip_pedida {
         opcion(&mut b, 50, ip);
     }
@@ -794,8 +800,8 @@ pub fn construir_dhcp(m: &MensajeDhcp) -> Vec<u8> {
         id.push(1);
         id.extend_from_slice(&m.chaddr);
         opcion(&mut b, 61, &id);
-        // Máscara, puerta, DNS, nombre de dominio, arrendamiento, T1, T2 y lista de búsqueda.
-        opcion(&mut b, 55, &[1, 3, 6, 15, 51, 58, 59, 119]);
+        // Máscara, puerta, DNS, nombre de dominio, NTP, arrendamiento, T1, T2 y lista de búsqueda.
+        opcion(&mut b, 55, &[1, 3, 6, 15, 42, 51, 58, 59, 119]);
         opcion(&mut b, 12, b"nuvarok");
     }
     b.push(255);

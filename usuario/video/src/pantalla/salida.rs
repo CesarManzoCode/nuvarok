@@ -1,0 +1,405 @@
+//! Una salida: los tiempos (OTG), el ajuste final de los píxeles (OPP), el
+//! codificador (DIG) y el transmisor. Aquí vive el orden de encender y apagar.
+
+use super::calculo::{Sincronia, Tiempos};
+use super::conector::Conexion;
+use super::dp::{self, Enlace};
+use super::registros::*;
+use super::relojes;
+use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, Transmisor};
+use crate::edid::Edid;
+use crate::infoframe;
+use crate::interfaz::{Modo, R};
+
+/// Por encima de este reloj HDMI va aleatorizado y con el reloj a un cuarto.
+pub const HDMI_RAPIDO_KHZ: u32 = 340_000;
+/// Plazo de cualquier espera de cuadro: cinco cuadros del modo más lento (20 Hz).
+pub const PLAZO_CUADRO_US: u64 = 250_000;
+
+/// Los bloques y la señal de una salida.
+#[derive(Clone, Debug)]
+pub struct Camino {
+    pub conexion: Conexion,
+    pub otg: usize,
+    pub opp: usize,
+    /// Codificador que arma la señal; el transmisor es `conexion.fisico`.
+    pub fe: usize,
+    pub modo: Modo,
+    pub hdmi: bool,
+    /// Es DisplayPort; el enlace se conoce al entrenarlo.
+    pub dp: bool,
+    pub enlace: Option<Enlace>,
+}
+
+impl Camino {
+    fn senal(&self) -> ModoSenal {
+        match (self.dp, self.hdmi) {
+            (true, _) => ModoSenal::Dp,
+            (_, true) => ModoSenal::Hdmi,
+            _ => ModoSenal::Dvi,
+        }
+    }
+}
+
+fn otg(r: u32, i: usize) -> u32 {
+    inst(r, PASO_OTG, i)
+}
+
+pub fn encendida(p: Puerto, i: usize) -> bool {
+    p.l(otg(OTG_CONTROL, i)) & OTG_ENCENDIDO_AHORA != 0
+}
+
+/// Retiene los cambios de una salida para que entren juntos en un cuadro.
+pub fn bloquear(p: Puerto, i: usize) -> R<()> {
+    p.c(otg(OTG_GLOBAL0, i), 7 << 25, (i as u32) << 25);
+    p.e(otg(OTG_CERROJO, i), 1);
+    p.espera("bloquear la salida", otg(OTG_CERROJO, i), 1 << 8, 1 << 8, 1_000).map(drop)
+}
+
+pub fn soltar(p: Puerto, i: usize) {
+    p.e(otg(OTG_CERROJO, i), 0);
+}
+
+pub fn cuadros(p: Puerto, i: usize) -> u32 {
+    p.l(otg(OTG_CUADROS, i)) & 0xff_ffff
+}
+
+/// Espera que empiecen `n` cuadros más.
+pub fn esperar_cuadros(p: Puerto, i: usize, n: u32, plazo_us: u64) -> R<()> {
+    let desde = cuadros(p, i);
+    let mut pasado = 0;
+    while cuadros(p, i).wrapping_sub(desde) & 0xff_ffff < n {
+        if pasado >= plazo_us || !encendida(p, i) {
+            return Err(falla!(
+                "la salida {} no avanzó {} cuadros en {} us: contador {:#x} desde {:#x}, control {:#x}, posición {:#x}",
+                i, n, pasado, cuadros(p, i), desde, p.l(otg(OTG_CONTROL, i)), p.l(otg(OTG_POSICION, i))
+            ));
+        }
+        p.pausa(50);
+        pasado += 50;
+    }
+    Ok(())
+}
+
+fn tiempos(p: Puerto, i: usize, m: &Modo, t: &Tiempos, dp: bool) {
+    let o = |r| otg(r, i);
+    p.e(o(OTG_H_TOTAL), t.h_total - 1);
+    p.e(o(OTG_H_BORRADO), t.h_borrado | t.h_activo << 16);
+    p.e(o(OTG_H_SINC), t.h_sinc << 16);
+    p.c(o(OTG_H_SINC_POL), 1, u32::from(!m.h_positivo));
+    p.c(o(OTG_H_DIV), 1, 0);
+    for r in [OTG_V_TOTAL, OTG_V_TOTAL_MIN, OTG_V_TOTAL_MAX] {
+        p.e(o(r), t.v_total - 1);
+    }
+    p.e(o(OTG_V_TOTAL_CONTROL), 0);
+    p.e(o(OTG_V_BORRADO), t.v_borrado | t.v_activo << 16);
+    p.e(o(OTG_V_SINC), t.v_sinc << 16);
+    p.c(o(OTG_V_SINC_POL), 1, u32::from(!m.v_positivo));
+    p.c(o(OTG_ENTRELAZADO), 1, 0);
+    p.c(o(OTG_CONTROL), 1 << 12 | 1 << 13, u32::from(dp) << 12);
+    p.c(o(OTG_BORRAR), 1 << 8 | 1 << 16, 0);
+}
+
+/// Cuándo se toman los cambios y se empieza a leer, dentro del blanqueo.
+pub fn sincronia(p: Puerto, i: usize, t: &Tiempos, s: &Sincronia) {
+    p.e(otg(OTG_VSTARTUP, i), s.inicio);
+    p.e(otg(OTG_VUPDATE, i), s.cambio | s.cambio_ancho << 16);
+    p.e(otg(OTG_VREADY, i), s.listo);
+    p.c(inst(VTG_CONTROL, 1, i), 0x7fff | 0x7fff << 16, s.fp2 | t.v_borrado << 16);
+}
+
+/// Tapa la imagen con negro (o la destapa) sin tocar lo que hay detrás.
+pub fn negro(p: Puerto, opp: usize, si: bool, m: &Modo) {
+    let o = |r| inst(r, PASO_OPP, opp);
+    for r in [DPG_ROJO, DPG_VERDE, DPG_AZUL, DPG_DESPLAZAMIENTO] {
+        p.e(o(r), 0);
+    }
+    if si {
+        p.e(o(DPG_TAMANO), m.alto | m.ancho << 16);
+    }
+    p.e(o(DPG_CONTROL), if si { DPG_NEGRO } else { 0 });
+}
+
+fn ajuste_final(p: Puerto, opp: usize) {
+    let o = |r| inst(r, PASO_OPP, opp);
+    p.e(o(FMT_EXPANSION), 0);
+    p.e(o(FMT_CONTROL), 0);
+    // Se trama a 8 bits por color: esconde los escalones de la gama y los 10 bits.
+    p.e(o(FMT_BITS), 1 << 8 | 1 << 11 | 1 << 14 | 1 << 15);
+    p.e(o(FMT_LIMITE), 0);
+    let s = |r| inst(r, PASO_MPC_SALIDA, opp);
+    p.e(s(MPC_DENORM), 0xfff << 12 | 2 << 24);
+    p.e(s(MPC_DENORM_G), 0xfff << 12);
+    p.e(s(MPC_DENORM_B), 0xfff << 12);
+    p.e(inst(MPC_CSC, PASO_MPC_CSC, opp), 0);
+}
+
+fn silenciar(p: Puerto, fe: usize, si: bool) {
+    p.c(inst(HDMI_GC, PASO_DIG, fe), 1 | 1 << 2, u32::from(si));
+}
+
+/// Pone el paquete `n` (0 a 3) en el codificador `fe`; `None` lo quita.
+fn paquete(p: Puerto, fe: usize, n: u32, bytes: Option<&[u8; 32]>) -> R<()> {
+    let d = |r| inst(r, PASO_DIG, fe);
+    let Some(b) = bytes else {
+        p.c(d(HDMI_GENERICOS), 0xf << (4 * n), 0);
+        return Ok(());
+    };
+    p.c(d(AFMT_CONTROL), 1, 1);
+    p.espera("escribir un paquete de HDMI", d(AFMT_VBI), 1 << 16, 0, 1_000)?;
+    p.c(d(AFMT_VBI), 1 << 17 | 0xf << 28, 1 << 17 | n << 28);
+    p.e(d(AFMT_CABECERA), u32::from_le_bytes([b[0], b[1], b[2], 0]));
+    for k in 0..8usize {
+        // Desde la suma: 29 bytes de paquete y el resto en cero.
+        let byte = |j: usize| b.get(3 + 4 * k + j).copied().unwrap_or(0);
+        p.e(d(AFMT_DATOS + k as u32), u32::from_le_bytes([byte(0), byte(1), byte(2), byte(3)]));
+    }
+    p.c(d(AFMT_ACTUALIZAR), 1 << (4 * n + 2), 1 << (4 * n + 2));
+    let lineas = if n < 2 { HDMI_LINEA_01 } else { HDMI_LINEA_23 };
+    let lado = 16 * (n % 2);
+    p.c(d(lineas), 0xffff << lado, 2 << lado);
+    p.c(d(HDMI_GENERICOS), 0xf << (4 * n), 3 << (4 * n));
+    Ok(())
+}
+
+fn atributos_hdmi(p: Puerto, c: &Camino, edid: Option<&Edid>) -> R<()> {
+    let d = |r| inst(r, PASO_DIG, c.fe);
+    let rapido = c.modo.reloj_khz > HDMI_RAPIDO_KHZ;
+    p.c(d(HDMI_DB), 1 << 12, 1 << 12);
+    p.c(
+        d(HDMI_CONTROL),
+        0x1f | 1 << 24 | 3 << 28,
+        1 | u32::from(rapido) << 1 | u32::from(rapido) << 2 | 1 << 3 | 1 << 4,
+    );
+    p.c(d(HDMI_VBI), 1 | HDMI_GC_ENVIAR | 1 << 5 | 1 << 12, 1 | HDMI_GC_ENVIAR | 1 << 5);
+    paquete(p, c.fe, 0, Some(&infoframe::avi(&c.modo, edid)))?;
+    // Solo los modos 4K de HDMI 1.4 necesitan el paquete de fabricante.
+    let propio = infoframe::vendor_hdmi(&c.modo);
+    paquete(p, c.fe, 1, (infoframe::vic_hdmi(&c.modo) != 0).then_some(&propio))?;
+    paquete(p, c.fe, 2, Some(&infoframe::spd("Nuvarok", "Radeon")))
+}
+
+fn preparar_flujo(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
+    atom.codificador(
+        p.regs,
+        &Codificador {
+            dig: c.fe as u8,
+            accion: AccionCodificador::PrepararFlujo,
+            senal: c.senal(),
+            carriles: c.enlace.map_or(4, |e| e.carriles),
+            reloj_pixel_khz: c.modo.reloj_khz,
+            bits_por_color: 8,
+            dp_270mhz: c.enlace.map_or(0, |e| e.velocidad),
+        },
+    )
+}
+
+fn transmisor_tmds(p: Puerto, atom: &mut Atom, c: &Camino, accion: AccionTransmisor) -> R<()> {
+    let k = &c.conexion;
+    atom.transmisor(
+        p.regs,
+        &Transmisor {
+            phy: k.fisico as u8,
+            accion,
+            modo_o_ajuste: c.senal() as u8,
+            carriles: 4,
+            reloj_simbolo_khz: c.modo.reloj_khz,
+            hpd: k.presencia.map_or(0, |h| h as u8 + 1),
+            digs: 0,
+            conector: k.objeto,
+        },
+    )
+}
+
+/// Reloj de píxel y tiempos en marcha, con la imagen tapada en negro. Después
+/// de esto se pueden conectar los planos.
+pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: &Sincronia) -> R<()> {
+    let i = c.otg;
+    for r in VGA_CONTROLES {
+        p.cr(r, 1, 0);
+    }
+    let optc = |r| inst(r, PASO_ODM, i);
+    p.c(optc(OPTC_RELOJ), 3, 3);
+    p.espera("reloj de la salida", optc(OPTC_RELOJ), 1 << 2, 1 << 2, 1_000)?;
+    p.c(otg(OTG_RELOJ, i), 3, 3);
+    p.espera("reloj de los tiempos", otg(OTG_RELOJ, i), 1 << 8, 1 << 8, 1_000)?;
+
+    atom.reloj_pixel(
+        p.regs,
+        &RelojPixel {
+            reloj_100hz: c.modo.reloj_khz * 10,
+            // Los PLL de los transmisores se cuentan desde 20; 0xff es el divisor de DP.
+            pll: if c.dp { 0xff } else { 20 + c.conexion.fisico as u8 },
+            codificador: c.conexion.codificador,
+            senal: c.senal(),
+            banderas: 0,
+            crtc: i as u8,
+            color_profundo: 0,
+        },
+    )?;
+    if c.dp {
+        relojes::pixel_dp(p, i, c.modo.reloj_khz);
+    }
+    tiempos(p, i, &c.modo, t, c.dp);
+    sincronia(p, i, t, s);
+    p.e(optc(OPTC_ORIGEN), (c.opp as u32) << 8 | 0xf << 12);
+    p.e(optc(OPTC_MEMORIA), 0);
+    p.c(inst(OPP_RELOJ, PASO_OPP, c.opp), 1, 1);
+    p.c(inst(OPPBUF, PASO_OPP, c.opp), 0x3fff, c.modo.ancho);
+    negro(p, c.opp, true, &c.modo);
+    ajuste_final(p, c.opp);
+    p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, VTG_ENCENDIDO);
+    p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8 | OTG_ENCENDIDO);
+    // En TMDS el reloj de píxel sale del transmisor, que aún está apagado: los
+    // cuadros se comprueban después de encenderlo.
+    Ok(())
+}
+
+/// Señal al monitor: codificador, paquetes y transmisor, en ese orden.
+pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, edid: Option<&Edid>) -> R<()> {
+    let (fe, fisico) = (c.fe, c.conexion.fisico);
+    let fe_reg = inst(DIG_FE, PASO_DIG, fe);
+    let be_reg = inst(DIG_BE, PASO_DIG, fisico);
+    if c.dp {
+        p.c(be_reg, 0x7f << 8, 1 << (8 + fe));
+        c.enlace = Some(dp::entrenar(p, atom, &c.conexion, c.modo.reloj_khz)?);
+        preparar_flujo(p, atom, c)?;
+        p.c(fe_reg, 7, c.otg as u32);
+        dp::describir(p, fe, t, c.modo.h_positivo, c.modo.v_positivo);
+        return Ok(());
+    }
+    let rapido = c.modo.reloj_khz > HDMI_RAPIDO_KHZ;
+    // El monitor debe saber cómo viene la señal antes de recibirla.
+    if c.hdmi && !c.conexion.scdc(p, rapido)? && rapido {
+        return Err(falla!("el monitor no tiene el control de HDMI 2.0 y {} kHz lo exige", c.modo.reloj_khz));
+    }
+    preparar_flujo(p, atom, c)?;
+    if c.hdmi {
+        atributos_hdmi(p, c, edid)?;
+        silenciar(p, fe, true);
+    } else {
+        p.c(inst(HDMI_VBI, PASO_DIG, fe), 1 | HDMI_GC_ENVIAR | 1 << 5, 0);
+        p.e(inst(HDMI_GENERICOS, PASO_DIG, fe), 0);
+        p.c(inst(HDMI_CONTROL, PASO_DIG, fe), 1 << 1 | 1 << 2, 0);
+    }
+    p.c(inst(TMDS_BITS, PASO_DIG, fe), 1, 1);
+    p.c(fe_reg, 7, c.otg as u32);
+    p.c(be_reg, 0x7f << 8, 1 << (8 + fe));
+    // Hay firmware de energía que no conoce este aviso y sube el voltaje solo;
+    // si de verdad faltara, el transmisor no engancha y `verificar` lo dice.
+    let _ = relojes::voltaje_enlace(p, c.modo.reloj_khz);
+    transmisor_tmds(p, atom, c, AccionTransmisor::Encender)?;
+    p.c(inst(DIG_PATRON_RELOJ, PASO_DIG, fisico), 0x3ff, 0x1f);
+    // Encender el transmisor puede cambiar el modo del codificador: se repite.
+    preparar_flujo(p, atom, c)?;
+    p.c(fe_reg, DIG_REINICIAR_FIFO, DIG_REINICIAR_FIFO);
+    p.pausa(1);
+    p.c(fe_reg, DIG_REINICIAR_FIFO, 0);
+    Ok(())
+}
+
+/// Con los planos puestos: quita el negro y el silencio.
+pub fn destapar(p: Puerto, c: &Camino) -> R<()> {
+    if let Some(e) = &c.enlace {
+        dp::mostrar(p, c.fe, c.modo.reloj_khz, e)?;
+    }
+    negro(p, c.opp, false, &c.modo);
+    if c.hdmi {
+        silenciar(p, c.fe, false);
+    }
+    Ok(())
+}
+
+/// Tapa la imagen antes de cortar la señal, para que el monitor no muestre basura.
+pub fn tapar(p: Puerto, c: &Camino) {
+    if c.hdmi {
+        p.c(inst(HDMI_VBI, PASO_DIG, c.fe), HDMI_GC_ENVIAR | 1 << 5, HDMI_GC_ENVIAR | 1 << 5);
+        silenciar(p, c.fe, true);
+    }
+    negro(p, c.opp, true, &c.modo);
+    // Dos cuadros para que el aviso llegue; si ya no avanza no hay nada que esperar.
+    let _ = esperar_cuadros(p, c.otg, 2, PLAZO_CUADRO_US);
+}
+
+/// Corta la señal y detiene los tiempos. Hace todos los pasos aunque alguno
+/// falle: a medio apagar no se puede volver a encender. Devuelve el primer fallo.
+pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
+    let mut fallo = Ok(());
+    let mut anotar = |r: R<()>| {
+        if fallo.is_ok() {
+            fallo = r;
+        }
+    };
+    if c.dp {
+        anotar(dp::callar(p, c.fe));
+    } else if c.hdmi && c.modo.reloj_khz > HDMI_RAPIDO_KHZ {
+        // El monitor vuelve a esperar señal normal, que es la que da el firmware.
+        anotar(c.conexion.scdc(p, false).map(drop));
+    }
+    // Los tiempos se detienen con su reloj todavía vivo: en TMDS lo da el
+    // transmisor, y sin él esta espera no terminaría.
+    let i = c.otg;
+    p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8);
+    p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, 0);
+    anotar(p.espera("detener los tiempos", otg(OTG_RELOJ, i), OTG_OCUPADO, 0, 100_000).map(drop));
+    if c.dp {
+        let e = c.enlace.unwrap_or(Enlace { carriles: 4, velocidad: 6 });
+        // Monitor a dormir; si ya se desconectó no contesta y no importa.
+        let _ = c.conexion.dpcd_escribir(p, 0x600, &[2]);
+        anotar(dp::apagar_fisico(p, atom, &c.conexion, &e));
+    } else {
+        anotar(transmisor_tmds(p, atom, c, AccionTransmisor::Apagar));
+    }
+    p.c(inst(DIG_BE, PASO_DIG, c.conexion.fisico), 0x7f << 8, 0);
+    p.e(inst(HDMI_GENERICOS, PASO_DIG, c.fe), 0);
+    p.c(otg(OTG_RELOJ, i), 1, 0);
+    p.c(inst(OPTC_RELOJ, PASO_ODM, i), 2, 0);
+    if c.dp {
+        p.cr(inst(RELOJ_PIXEL, PASO_RELOJ_OTG, i), DTO_HABILITADO, 0);
+    }
+    negro(p, c.opp, false, &c.modo);
+    p.c(inst(OPP_RELOJ, PASO_OPP, c.opp), 1, 0);
+    fallo
+}
+
+/// La salida de verdad muestra: tiempos andando, transmisor encendido y sin quejas.
+pub fn verificar(p: Puerto, c: &Camino) -> R<()> {
+    esperar_cuadros(p, c.otg, 3, PLAZO_CUADRO_US)?;
+    let optc = inst(OPTC_ENTRADA, PASO_ODM, c.otg);
+    // Al arrancar se queda sin datos un instante; cuenta lo que pase desde aquí.
+    p.c(optc, OPTC_AGOTADO_LIMPIAR, OPTC_AGOTADO_LIMPIAR);
+    p.c(optc, OPTC_AGOTADO_LIMPIAR, 0);
+    esperar_cuadros(p, c.otg, 3, PLAZO_CUADRO_US)?;
+    let f = c.conexion.fisico;
+    let be = p.l(inst(DIG_BE_HABILITADO, PASO_DIG, f));
+    let resultado = p.l(inst(FISICO_RESULTADO, PASO_FISICO, f)) & 0xff;
+    let entrada = p.l(optc);
+    if be & 1 == 0 || resultado != 0 {
+        return Err(falla!("el transmisor {} no encendió: habilitado {:#x}, etapa fallida {:#x}", f, be, resultado));
+    }
+    if entrada & OPTC_AGOTADO != 0 {
+        return Err(falla!("la salida {} se queda sin píxeles: entrada {:#x}", c.otg, entrada));
+    }
+    if let Some(e) = &c.enlace {
+        dp::sano(p, &c.conexion, e)?;
+    } else if c.hdmi && c.modo.reloj_khz > HDMI_RAPIDO_KHZ && !c.conexion.scdc_aleatorio(p)? {
+        return Err(falla!("el monitor no reconoce la señal aleatorizada a {} kHz", c.modo.reloj_khz));
+    }
+    Ok(())
+}
+
+/// Suma de comprobación de la imagen que sale: (rojo, verde, azul). Es la
+/// única forma de saber desde adentro que la pantalla no está negra.
+pub fn suma_imagen(p: Puerto, i: usize, m: &Modo) -> R<[u16; 3]> {
+    let o = |r| otg(r, i);
+    for (rx, ry) in [(OTG_CRC_X, OTG_CRC_Y), (OTG_CRC_X2, OTG_CRC_Y2)] {
+        p.e(o(rx), m.ancho << 16);
+        p.e(o(ry), m.alto << 16);
+    }
+    p.e(o(OTG_CRC), 1 | 1 << 4);
+    let r = esperar_cuadros(p, i, 3, PLAZO_CUADRO_US);
+    let (rg, b) = (p.l(o(OTG_CRC_RG)), p.l(o(OTG_CRC_B)));
+    p.e(o(OTG_CRC), 0);
+    r?;
+    Ok([rg as u16, (rg >> 16) as u16, b as u16])
+}

@@ -232,6 +232,7 @@ tabla_de_llamadas! {
     RespaldoExpulsar => respaldo::respaldo_expulsar,
     RespaldoExcluir => respaldo::respaldo_excluir,
     PantallaCambiar => aparatos::pantalla_cambiar,
+    RelojParedGuardar => tiempo::reloj_pared_guardar,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -292,6 +293,7 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::RespaldoPolitica,
     Llamada::RespaldoExcluir,
     Llamada::PantallaCambiar,
+    Llamada::RelojParedGuardar,
 ];
 
 /// Anota en el registro de seguridad las negaciones de derechos y los

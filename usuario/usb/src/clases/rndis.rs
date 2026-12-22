@@ -17,9 +17,12 @@
 //! - **Mensajes de control** (`SEND_ENCAPSULATED_COMMAND` y
 //!   `GET_ENCAPSULATED_RESPONSE` por el endpoint 0). Cada orden se manda y la
 //!   respuesta se pide cuando el aparato avisa con `RESPONSE_AVAILABLE` por el
-//!   endpoint de interrupción; si el aviso no llega en 300 ms se pregunta de
-//!   todos modos (cada 300 ms, hasta 5 s). El manejador nunca espera una
-//!   respuesta: avanza por pasos desde `completada` y `tic`.
+//!   endpoint de interrupción. El aviso viene en una de dos formas: la de
+//!   MS-RNDIS (8 bytes: un 1 de 32 bits y un reservado), que es la que manda
+//!   Android, o la de CDC (`0xA1 0x01 …`). Si no llega en 300 ms se pregunta
+//!   de todos modos (cada 300 ms, hasta 5 s); un `STALL` a esa pregunta es
+//!   «todavía no hay respuesta» (así contesta Android). El manejador nunca
+//!   espera una respuesta: avanza por pasos desde `completada` y `tic`.
 //! - **Secuencia al arrancar:** `INITIALIZE`, `QUERY` de la MAC (la permanente;
 //!   si no la da, la actual), del MTU (`OID_GEN_MAXIMUM_FRAME_SIZE`), del
 //!   estado del enlace (`OID_GEN_MEDIA_CONNECT_STATUS`) y de la velocidad
@@ -27,14 +30,23 @@
 //!   difusión y toda multidifusión). Lo que el aparato no contesta entre el
 //!   MTU, el enlace y la velocidad se anota y se sigue con valores por omisión
 //!   (1500, con enlace, velocidad desconocida); sin MAC o sin el filtro la
-//!   interfaz no arranca.
+//!   interfaz no arranca. Si el aparato dice que su tamaño máximo de mensaje no
+//!   alcanza para una trama del MTU, el MTU se baja hasta que quepa.
 //! - **Mantenimiento:** responde el `KEEPALIVE` del aparato y manda el suyo cada
 //!   5 s; tres sin respuesta seguidas, o un `INITIALIZE` sin respuesta, o cinco
 //!   errores seguidos de recepción, hacen un `RESET` y se repite la secuencia
-//!   (hasta 3 reinicios; después la interfaz queda sin enlace y el motivo en
-//!   el registro).
+//!   (hasta 3 reinicios).
+//! - **Rendirse y volver:** si agota los reinicios, o algo que la secuencia
+//!   necesita falla, manda `HALT`, deja la interfaz sin enlace con el motivo en
+//!   el registro y a los 5 s empieza otra vez desde `INITIALIZE` (hasta 5
+//!   veces). Desconectar o cambiar la función del celular siempre empieza de
+//!   nuevo: es otro aparato para el controlador.
 //! - **Enlace:** `INDICATE_STATUS` (`NDIS_STATUS_MEDIA_CONNECT` o
-//!   `…_DISCONNECT`), por el endpoint 0 o por el bulk.
+//!   `…_DISCONNECT`), por el endpoint 0 o por el bulk. Sin enlace se vuelve a
+//!   consultar cada 2 s, y si la caída salió de una consulta (no de un aviso),
+//!   una trama que llega la da por terminada.
+//! - **Errores de transferencia:** un bulk con `STALL` se destraba con
+//!   `CLEAR_FEATURE(ENDPOINT_HALT)`.
 //! - **Tramas:** cada trama Ethernet sale en un `RNDIS_PACKET_MSG` por el
 //!   bulk de salida (si el mensaje es múltiplo del paquete máximo se le agrega
 //!   un byte cero, que el mensaje no cuenta, para que el aparato lo dé por
@@ -50,6 +62,11 @@
 //! `red`, la interfaz se anota en el registro (MAC, MTU, enlace) y no se
 //! registra. Si `red` rechaza el registro (por ejemplo, la MAC de la interfaz
 //! anterior aún no se retira) se reintenta cada 500 ms, hasta 10 veces.
+//!
+//! # Lo que se puede mirar
+//! `detalle` (operación `DETALLE` del servicio) da el paso, lo que dijo el
+//! aparato, los contadores y la bitácora de los mensajes RNDIS de ida y vuelta
+//! con sus códigos.
 //!
 //! # Desconexión
 //! `desconectado` suelta el canal de tramas: `red` ve el par cerrado y quita la
@@ -70,8 +87,9 @@ use red::trama::Mac;
 use red::{Cliente, ErrorRed, InterfazExterna};
 
 use super::{Clase, Completada, ContextoClase, InfoDispositivo, Manejador, Reclamo};
-use crate::descriptores::{ConfiguracionUsb, InterfazUsb, SolicitudControl, TipoTransferencia, tipo_solicitud};
+use crate::descriptores::{ConfiguracionUsb, InterfazUsb, SolicitudControl, TipoTransferencia, solicitud, tipo_solicitud};
 use crate::error::{ErrorUsb, R};
+use crate::xhci::regs::{codigo, nombre_codigo};
 
 // --- Lo que dice la especificación ---------------------------------------------------------------
 
@@ -149,6 +167,11 @@ mod notificacion {
     pub const CAMBIO_DE_VELOCIDAD: u8 = 0x2a;
 }
 
+/// Primer campo del aviso `RESPONSE_AVAILABLE` en la forma de MS-RNDIS.
+const AVISO_RNDIS_RESPUESTA: u32 = 1;
+/// `bmRequestType` con que empieza una notificación en la forma de CDC.
+const AVISO_CDC: u8 = 0xa1;
+
 /// Éxito de una orden RNDIS.
 const ESTADO_EXITO: u32 = 0;
 /// Tipo de descriptor funcional de CDC y su subtipo «Union».
@@ -187,10 +210,22 @@ const MAX_EN_VUELO: usize = 8;
 const MAX_COLA_TX: usize = 128;
 /// Tramas que se leen del canal de `red` por aviso.
 const MAX_LECTURAS_POR_AVISO: usize = 64;
+/// Lo que un mensaje de paquete agrega a la carga: su cabecera y la de Ethernet.
+const SOBRECARGA_TRAMA: usize = 44 + 14;
 /// Lo más largo que se acepta de una trama Ethernet (con etiqueta VLAN).
 const MAX_TRAMA: usize = 1522;
 /// Errores que se anotan antes de callar.
 const MAX_ERRORES_ANOTADOS: u32 = 5;
+/// Cada cuánto se consulta el enlace mientras no lo hay.
+const PERIODO_SIN_ENLACE: Duracion = Duracion::desde_ms(2000);
+/// Tras rendirse: cuánto se espera para empezar otra vez, y cuántas veces.
+const ESPERA_VUELTA: Duracion = Duracion::desde_ms(5000);
+const MAX_VUELTAS: u32 = 5;
+/// Líneas de la bitácora: las primeras (el arranque) y las últimas.
+const BITACORA_PRIMERAS: usize = 60;
+const BITACORA_ULTIMAS: usize = 60;
+/// Tramas de cada sentido que se anotan en la bitácora.
+const TRAMAS_EN_BITACORA: u64 = 6;
 /// Nombre que se pide a `red`.
 const NOMBRE_INTERFAZ: &str = "rndis";
 
@@ -267,6 +302,13 @@ pub fn mensaje_keepalive_completado(id: u32) -> Vec<u8> {
     let mut v = con_cabecera(mensaje::KEEPALIVE_COMPLETADO, 16);
     poner32(&mut v, id);
     poner32(&mut v, ESTADO_EXITO);
+    v
+}
+
+/// `REMOTE_NDIS_HALT_MSG`: el aparato deja de enviar y olvida la sesión.
+pub fn mensaje_detener(id: u32) -> Vec<u8> {
+    let mut v = con_cabecera(mensaje::DETENER, 12);
+    poner32(&mut v, id);
     v
 }
 
@@ -347,6 +389,49 @@ pub fn leer_paquete(b: &[u8]) -> Result<&[u8], String> {
     let inicio = 8usize.saturating_add(desde);
     b.get(inicio..inicio.saturating_add(largo))
         .ok_or_else(|| format!("la trama ({} bytes desde {}) no cabe en el mensaje de {} bytes", largo, inicio, b.len()))
+}
+
+/// Nombre de un tipo de mensaje, para la bitácora.
+fn nombre_mensaje(tipo: u32) -> &'static str {
+    match tipo {
+        mensaje::PAQUETE => "PACKET",
+        mensaje::INICIALIZAR => "INITIALIZE",
+        mensaje::DETENER => "HALT",
+        mensaje::CONSULTA => "QUERY",
+        mensaje::FIJAR => "SET",
+        mensaje::REINICIO => "RESET",
+        mensaje::INDICAR_ESTADO => "INDICATE_STATUS",
+        mensaje::KEEPALIVE => "KEEPALIVE",
+        mensaje::INICIALIZAR_COMPLETADO => "INITIALIZE_CMPLT",
+        mensaje::CONSULTA_COMPLETADA => "QUERY_CMPLT",
+        mensaje::FIJAR_COMPLETADO => "SET_CMPLT",
+        mensaje::REINICIO_COMPLETADO => "RESET_CMPLT",
+        mensaje::KEEPALIVE_COMPLETADO => "KEEPALIVE_CMPLT",
+        _ => "desconocido",
+    }
+}
+
+/// Una línea de la bitácora con lo que dice un mensaje de control.
+fn describir_mensaje(b: &[u8]) -> String {
+    let Some((tipo, largo)) = cabecera_de(b) else { return format!("{} bytes sin cabecera: {:02x?}", b.len(), b) };
+    let c = |p| leer32(b, p).unwrap_or(0);
+    let extra = match tipo {
+        mensaje::INICIALIZAR => format!("id {}, versión {}.{}, acepta {} bytes", c(8), c(12), c(16), c(20)),
+        mensaje::CONSULTA => format!("id {}, OID {:#010x}", c(8), c(12)),
+        mensaje::FIJAR => format!("id {}, OID {:#010x}, valor {:#x}", c(8), c(12), c(28)),
+        mensaje::KEEPALIVE | mensaje::DETENER => format!("id {}", c(8)),
+        mensaje::INDICAR_ESTADO => format!("estado {:#010x}", c(8)),
+        mensaje::REINICIO_COMPLETADO => format!("estado {:#010x}, direccionamiento reiniciado {}", c(8), c(12)),
+        mensaje::CONSULTA_COMPLETADA => {
+            let datos = leer_consulta(b).map(|(_, d)| d).unwrap_or_default();
+            format!("id {}, estado {:#010x}, {} bytes: {:02x?}", c(8), c(12), datos.len(), &datos[..datos.len().min(16)])
+        }
+        mensaje::INICIALIZAR_COMPLETADO | mensaje::FIJAR_COMPLETADO | mensaje::KEEPALIVE_COMPLETADO => {
+            format!("id {}, estado {:#010x}", c(8), c(12))
+        }
+        _ => String::new(),
+    };
+    format!("{} ({:#010x}, {} bytes) {}", nombre_mensaje(tipo), tipo, largo, extra)
 }
 
 fn mbps(velocidad_100bps: u32) -> u16 {
@@ -488,6 +573,14 @@ struct Cuentas {
     rx_errores: u32,
     tx_errores: u32,
     mensajes_malos: u32,
+    avisos_rndis: u64,
+    avisos_cdc: u64,
+    ordenes: u64,
+    respuestas: u64,
+    /// Preguntas por una respuesta que aún no estaba.
+    sin_respuesta: u64,
+    keepalives: u64,
+    keepalives_del_aparato: u64,
 }
 
 pub struct Rndis {
@@ -530,6 +623,17 @@ pub struct Rndis {
     errores_rx_seguidos: u32,
     rx_armado: bool,
     cuentas: Cuentas,
+
+    /// La caída del enlace la dijo un aviso del aparato (no una consulta).
+    caida_avisada: bool,
+    /// Tras rendirse: cuándo empezar otra vez y cuántas veces ya se hizo.
+    proxima_vuelta: Option<Instante>,
+    vueltas: u32,
+    ultimo_fallo: Option<String>,
+
+    nacimiento: Instante,
+    primeras: Vec<String>,
+    ultimas: VecDeque<String>,
 }
 
 impl Rndis {
@@ -574,6 +678,13 @@ impl Rndis {
             errores_rx_seguidos: 0,
             rx_armado: false,
             cuentas: Cuentas::default(),
+            caida_avisada: false,
+            proxima_vuelta: None,
+            vueltas: 0,
+            ultimo_fallo: None,
+            nacimiento: Instante::ahora(),
+            primeras: Vec::new(),
+            ultimas: VecDeque::new(),
         }
     }
 
@@ -593,6 +704,25 @@ impl Rndis {
         ctx.anotar(format!("{}: {}", p, texto));
     }
 
+    /// Agrega una línea a la bitácora, con el tiempo desde que apareció el aparato.
+    fn bitacora(&mut self, texto: String) {
+        let ms = Instante::ahora().como_ns().saturating_sub(self.nacimiento.como_ns()) / 1_000_000;
+        let linea = format!("+{}.{:03} s {}", ms / 1000, ms % 1000, texto);
+        if self.primeras.len() < BITACORA_PRIMERAS {
+            self.primeras.push(linea);
+            return;
+        }
+        if self.ultimas.len() >= BITACORA_ULTIMAS {
+            self.ultimas.pop_front();
+        }
+        self.ultimas.push_back(linea);
+    }
+
+    /// Los mensajes de mantenimiento se cuentan; en la bitácora van solo los dos primeros.
+    fn es_rutina(&self, tipo: u32) -> bool {
+        matches!(tipo, mensaje::KEEPALIVE | mensaje::KEEPALIVE_COMPLETADO) && self.cuentas.keepalives > 2
+    }
+
     // --- Control ---------------------------------------------------------------------------------
 
     /// `SEND_ENCAPSULATED_COMMAND`.
@@ -608,7 +738,14 @@ impl Rndis {
 
     /// Manda una orden y deja anotado que se espera su respuesta.
     fn orden(&mut self, ctx: &mut dyn ContextoClase, mensaje: Vec<u8>, esperada: u32, id: u32) -> R<()> {
-        self.enviar_control(ctx, &mensaje)?;
+        self.cuentas.ordenes += 1;
+        if !self.es_rutina(cabecera_de(&mensaje).map_or(0, |c| c.0)) {
+            self.bitacora(format!("→ {}", describir_mensaje(&mensaje)));
+        }
+        if let Err(e) = self.enviar_control(ctx, &mensaje) {
+            self.bitacora(format!("no salió: {}", e));
+            return Err(e);
+        }
         let ahora = Instante::ahora();
         self.pendiente = Some(Pendiente { esperada, id, desde: ahora, sondeo: ahora });
         Ok(())
@@ -624,9 +761,12 @@ impl Rndis {
         );
         match ctx.control(s, &[], TAM_CONTROL) {
             Ok(bytes) if bytes.len() >= 8 => self.mensaje_de_control(ctx, &bytes),
-            Ok(_) => {} // «no hay respuesta»: un byte en cero
+            // «No hay respuesta»: un byte en cero (la especificación) o un STALL (Android).
+            Ok(_) => self.cuentas.sin_respuesta += 1,
+            Err(e) if e.codigo_xhci() == Some(codigo::STALL) => self.cuentas.sin_respuesta += 1,
             Err(e) => {
                 if !e.es_desconexion() {
+                    self.bitacora(format!("GET_ENCAPSULATED_RESPONSE falló: {}", e));
                     Rndis::nota(ctx, format!("GET_ENCAPSULATED_RESPONSE falló: {}", e));
                 }
             }
@@ -637,6 +777,10 @@ impl Rndis {
     fn mensaje_de_control(&mut self, ctx: &mut dyn ContextoClase, b: &[u8]) {
         let Some((tipo, largo)) = cabecera_de(b) else { return };
         let b = &b[..largo.max(8).min(b.len())];
+        self.cuentas.respuestas += 1;
+        if !self.es_rutina(tipo) {
+            self.bitacora(format!("← {}", describir_mensaje(b)));
+        }
         match tipo {
             mensaje::INICIALIZAR_COMPLETADO
             | mensaje::CONSULTA_COMPLETADA
@@ -645,6 +789,7 @@ impl Rndis {
             | mensaje::KEEPALIVE_COMPLETADO => self.respuesta_de_orden(ctx, tipo, b),
             mensaje::INDICAR_ESTADO => self.indicacion(ctx, b),
             mensaje::KEEPALIVE => {
+                self.cuentas.keepalives_del_aparato += 1;
                 let id = leer32(b, 8).unwrap_or(0);
                 if let Err(e) = self.enviar_control(ctx, &mensaje_keepalive_completado(id)) {
                     Rndis::nota(ctx, format!("no se pudo contestar el KEEPALIVE del aparato: {}", e));
@@ -676,6 +821,15 @@ impl Rndis {
                 self.volver_a_inicializar(ctx);
             }
             (_, mensaje::KEEPALIVE_COMPLETADO) => self.keepalive_perdidos = 0,
+            // En marcha, la consulta del enlace que se repite mientras no lo hay.
+            (Paso::Activo, mensaje::CONSULTA_COMPLETADA) => {
+                self.keepalive_perdidos = 0;
+                if let Ok((ESTADO_EXITO, d)) = leer_consulta(b) {
+                    if leer32(&d, 0) == Some(0) {
+                        self.cambio_de_enlace(ctx, true);
+                    }
+                }
+            }
             (Paso::ConsultandoMac | Paso::ConsultandoMtu | Paso::ConsultandoEnlace | Paso::ConsultandoVelocidad, mensaje::CONSULTA_COMPLETADA) => {
                 let r = match leer_consulta(b) {
                     Ok((ESTADO_EXITO, datos)) => Ok(datos),
@@ -721,6 +875,8 @@ impl Rndis {
             return;
         }
         self.inicio = r;
+        // La versión de una vuelta anterior no vale: el aparato empieza de cero.
+        self.probo_mac_actual = false;
         self.empezar(ctx, Paso::ConsultandoMac);
     }
 
@@ -792,6 +948,17 @@ impl Rndis {
                     Ok(d) => Rndis::nota(ctx, format!("la consulta del MTU dio {} bytes (se necesitan 4): se usa 1500", d.len())),
                     Err(m) => Rndis::nota(ctx, format!("no se pudo leer el MTU ({}): se usa 1500", m)),
                 }
+                // El mensaje de una trama entera (cabecera de 44 bytes y 14 de Ethernet) debe caber en lo que
+                // el aparato acepta de una vez.
+                let cabe = (self.inicio.max_transferencia as usize).saturating_sub(SOBRECARGA_TRAMA);
+                if self.inicio.max_transferencia != 0 && cabe < usize::from(self.mtu) {
+                    if cabe < 576 {
+                        self.fallo(ctx, format!("el aparato solo acepta mensajes de {} bytes: no cabe una trama de MTU 576", self.inicio.max_transferencia));
+                        return;
+                    }
+                    Rndis::nota(ctx, format!("el aparato acepta mensajes de {} bytes: el MTU baja a {}", self.inicio.max_transferencia, cabe));
+                    self.mtu = cabe as u16;
+                }
                 self.empezar(ctx, Paso::ConsultandoEnlace);
             }
             Paso::ConsultandoEnlace => {
@@ -829,8 +996,9 @@ impl Rndis {
         self.paso = Paso::Activo;
         self.pendiente = None;
         self.keepalive_perdidos = 0;
-        self.proximo_keepalive = Instante::ahora().mas(PERIODO_KEEPALIVE);
+        self.proximo_keepalive = Instante::ahora().mas(if self.enlace { PERIODO_KEEPALIVE } else { PERIODO_SIN_ENLACE });
         self.activado = true;
+        self.bitacora(format!("interfaz lista, enlace {}", if self.enlace { "sí" } else { "no" }));
         Rndis::nota(
             ctx,
             format!(
@@ -892,6 +1060,7 @@ impl Rndis {
                         self.clave_canal = Some(clave);
                         self.interfaz_red = Some(interfaz);
                         self.proximo_registro = None;
+                        self.bitacora(format!("registrada en red con id {}", id));
                         Rndis::nota(ctx, format!("registrada en red como interfaz externa con id {}", id));
                     }
                     Err(e) => {
@@ -910,6 +1079,7 @@ impl Rndis {
                     crate::error!("{}: red no registró la interfaz tras {} intentos; último error: {}", p, self.intentos_registro, e);
                     self.proximo_registro = None;
                 } else {
+                    self.bitacora(format!("red no registró la interfaz: {}", e));
                     Rndis::nota(ctx, format!("red no registró la interfaz (intento {} de {}): {}", self.intentos_registro, MAX_INTENTOS_REGISTRO, e));
                     self.proximo_registro = Some(Instante::ahora().mas(ESPERA_REGISTRO));
                 }
@@ -944,17 +1114,23 @@ impl Rndis {
         let estado = leer32(b, 8).unwrap_or(0);
         match estado {
             estado_ndis::MEDIO_CONECTADO => self.cambio_de_enlace(ctx, true),
-            estado_ndis::MEDIO_DESCONECTADO => self.cambio_de_enlace(ctx, false),
+            estado_ndis::MEDIO_DESCONECTADO => {
+                self.caida_avisada = true;
+                self.cambio_de_enlace(ctx, false);
+            }
             otro => Rndis::nota(ctx, format!("INDICATE_STATUS {:#010x} ({} bytes), se ignora", otro, b.len())),
         }
     }
 
     fn cambio_de_enlace(&mut self, ctx: &mut dyn ContextoClase, arriba: bool) {
         if self.enlace != arriba {
-            Rndis::nota(ctx, format!("INDICATE_STATUS: el enlace {}", if arriba { "subió" } else { "cayó" }));
+            self.bitacora(format!("el enlace {}", if arriba { "subió" } else { "cayó" }));
+            Rndis::nota(ctx, format!("el enlace {}", if arriba { "subió" } else { "cayó" }));
         }
         self.enlace = arriba;
-        if !arriba {
+        if arriba {
+            self.caida_avisada = false;
+        } else {
             self.cuentas.tx_descartadas += self.cola_tx.len() as u64;
             self.cola_tx.clear();
         }
@@ -963,16 +1139,70 @@ impl Rndis {
         }
     }
 
-    /// Se rinde: la interfaz queda sin enlace y el motivo, completo.
+    /// Se rinde: manda `HALT`, la interfaz queda sin enlace y el motivo,
+    /// completo; si quedan vueltas, más tarde empieza otra vez.
     fn fallo(&mut self, ctx: &mut dyn ContextoClase, motivo: String) {
         let p = Rndis::prefijo(ctx);
-        crate::error!("{}: {} (paso {:?}); la interfaz queda sin enlace", p, motivo, self.paso);
+        let vuelve = self.vueltas < MAX_VUELTAS;
+        crate::error!(
+            "{}: {} (paso {:?}); la interfaz queda sin enlace{}",
+            p,
+            motivo,
+            self.paso,
+            if vuelve { " y se vuelve a intentar en 5 s" } else { "; no se intenta más hasta que el aparato se reconecte" }
+        );
+        self.bitacora(format!("fallo en el paso {:?}: {}", self.paso, motivo));
+        self.ultimo_fallo = Some(motivo);
         self.paso = Paso::Fallido;
         self.pendiente = None;
         self.enlace = false;
-        self.cola_tx.clear();
+        self.soltar_transferencias(ctx);
+        // Mejor esfuerzo: si el aparato no la recibe, el `INITIALIZE` de la vuelta lo reemplaza.
+        let id = self.nuevo_id();
+        if let Err(e) = self.enviar_control(ctx, &mensaje_detener(id)) {
+            self.bitacora(format!("HALT no salió: {}", e));
+        }
+        self.proxima_vuelta = vuelve.then(|| Instante::ahora().mas(ESPERA_VUELTA));
         if self.activado {
             self.informar_enlace(ctx);
+        }
+    }
+
+    /// Vacía la cola y quita lo armado en los dos bulk.
+    fn soltar_transferencias(&mut self, ctx: &mut dyn ContextoClase) {
+        self.cuentas.tx_descartadas += self.cola_tx.len() as u64;
+        self.cola_tx.clear();
+        if self.rx_armado {
+            if let Err(e) = ctx.cancelar(self.ep_entrada) {
+                self.bitacora(format!("no se pudo cancelar la recepción: {}", e));
+            }
+            self.rx_armado = false;
+        }
+        if self.en_vuelo > 0 {
+            if let Err(e) = ctx.cancelar(self.ep_salida) {
+                self.bitacora(format!("no se pudo cancelar los envíos: {}", e));
+            }
+            self.en_vuelo = 0;
+        }
+    }
+
+    /// Otra vuelta entera tras haberse rendido.
+    fn volver_a_empezar(&mut self, ctx: &mut dyn ContextoClase) {
+        self.proxima_vuelta = None;
+        self.vueltas += 1;
+        self.reinicios = 0;
+        self.keepalive_perdidos = 0;
+        self.errores_rx_seguidos = 0;
+        self.caida_avisada = false;
+        Rndis::nota(ctx, format!("se empieza otra vez (vuelta {} de {})", self.vueltas, MAX_VUELTAS));
+        self.bitacora(format!("vuelta {} de {}", self.vueltas, MAX_VUELTAS));
+        // La lectura de avisos pudo quedar abandonada por sus errores: se arma de nuevo.
+        let armada = ctx.cancelar(self.ep_notificacion).and_then(|()| ctx.armar_periodica(self.ep_notificacion, self.largo_notificacion));
+        if let Err(e) = armada {
+            self.bitacora(format!("no se pudo volver a armar la notificación: {}", e));
+        }
+        if let Err(e) = self.enviar_inicializar(ctx) {
+            self.fallo(ctx, format!("no se pudo mandar INITIALIZE: {}", e));
         }
     }
 
@@ -984,18 +1214,13 @@ impl Rndis {
         }
         self.reinicios += 1;
         Rndis::nota(ctx, format!("{}; RESET {} de {}", motivo, self.reinicios, MAX_REINICIOS));
+        self.bitacora(format!("{}; RESET {} de {}", motivo, self.reinicios, MAX_REINICIOS));
         self.enlace = false;
-        self.cuentas.tx_descartadas += self.cola_tx.len() as u64;
-        self.cola_tx.clear();
-        self.en_vuelo = 0;
         self.errores_rx_seguidos = 0;
         if self.activado {
             self.informar_enlace(ctx);
         }
-        if self.rx_armado {
-            let _ = ctx.cancelar(self.ep_entrada);
-            self.rx_armado = false;
-        }
+        self.soltar_transferencias(ctx);
         self.pendiente = None;
         self.paso = Paso::Reiniciando;
         match self.orden(ctx, mensaje_reinicio(), mensaje::REINICIO_COMPLETADO, 0) {
@@ -1014,7 +1239,8 @@ impl Rndis {
     /// Venció el plazo de la orden pendiente.
     fn orden_vencida(&mut self, ctx: &mut dyn ContextoClase) {
         let Some(p) = self.pendiente.take() else { return };
-        let sin_respuesta = format!("sin respuesta en {} s a la orden con respuesta {:#010x}", PLAZO_ORDEN.como_s(), p.esperada);
+        let sin_respuesta = format!("sin respuesta en {} s a la orden que espera {}", PLAZO_ORDEN.como_s(), nombre_mensaje(p.esperada));
+        self.bitacora(sin_respuesta.clone());
         match self.paso {
             Paso::Inicializando => self.reiniciar(ctx, sin_respuesta),
             Paso::Reiniciando => {
@@ -1026,7 +1252,7 @@ impl Rndis {
             }
             Paso::FijandoFiltro => self.fallo(ctx, sin_respuesta),
             Paso::Activo => {
-                // Solo el KEEPALIVE queda pendiente en marcha.
+                // En marcha solo quedan pendientes el KEEPALIVE y la consulta del enlace.
                 self.keepalive_perdidos += 1;
                 self.proximo_keepalive = Instante::ahora().mas(PERIODO_KEEPALIVE);
                 Rndis::nota(ctx, format!("KEEPALIVE sin respuesta ({} seguidos)", self.keepalive_perdidos));
@@ -1086,6 +1312,12 @@ impl Rndis {
     fn paquete_recibido(&mut self, ctx: &mut dyn ContextoClase, b: &[u8]) {
         match leer_paquete(b) {
             Ok(trama) if trama.len() >= 14 && trama.len() <= MAX_TRAMA => {
+                if self.cuentas.rx_tramas + self.cuentas.rx_descartadas < TRAMAS_EN_BITACORA {
+                    self.bitacora(format!("← trama de {} bytes, tipo {:#06x}", trama.len(), u16::from_be_bytes([trama[12], trama[13]])));
+                }
+                if !self.enlace && !self.caida_avisada && self.paso == Paso::Activo {
+                    self.cambio_de_enlace(ctx, true);
+                }
                 self.cuentas.rx_bytes += trama.len() as u64;
                 match &self.interfaz_red {
                     Some(i) => match i.entregar_trama(trama) {
@@ -1145,6 +1377,9 @@ impl Rndis {
             let mensaje_b = mensaje_paquete(&trama, self.paquete_salida);
             let id = self.siguiente_id_tx;
             self.siguiente_id_tx += 1;
+            if self.cuentas.tx_tramas < TRAMAS_EN_BITACORA && trama.len() >= 14 {
+                self.bitacora(format!("→ trama de {} bytes, tipo {:#06x}", trama.len(), u16::from_be_bytes([trama[12], trama[13]])));
+            }
             match ctx.enviar(self.ep_salida, &mensaje_b, id) {
                 Ok(()) => {
                     self.en_vuelo += 1;
@@ -1165,17 +1400,39 @@ impl Rndis {
         if !c.bien() {
             self.cuentas.rx_errores += 1;
             if self.cuentas.rx_errores <= MAX_ERRORES_ANOTADOS {
-                Rndis::nota(ctx, format!("la notificación terminó con el código {} ({})", c.codigo, crate::xhci::regs::nombre_codigo(c.codigo)));
+                Rndis::nota(ctx, format!("la notificación terminó con el código {} ({})", c.codigo, nombre_codigo(c.codigo)));
             }
             return;
         }
-        if c.datos.len() < 8 {
-            return;
+        let d = &c.datos;
+        if d.first() == Some(&AVISO_CDC) && d.len() >= 8 {
+            match d[1] {
+                notificacion::RESPUESTA_DISPONIBLE => {
+                    self.cuentas.avisos_cdc += 1;
+                    self.pedir_respuesta(ctx);
+                }
+                notificacion::CONEXION_DE_RED | notificacion::CAMBIO_DE_VELOCIDAD => {}
+                otra => Rndis::nota(ctx, format!("notificación CDC {:#04x} que no se usa", otra)),
+            }
+        } else if leer32(d, 0) == Some(AVISO_RNDIS_RESPUESTA) {
+            self.cuentas.avisos_rndis += 1;
+            self.pedir_respuesta(ctx);
+        } else {
+            self.bitacora(format!("aviso de {} bytes que no se entiende: {:02x?}", d.len(), &d[..d.len().min(16)]));
         }
-        match c.datos[1] {
-            notificacion::RESPUESTA_DISPONIBLE => self.pedir_respuesta(ctx),
-            notificacion::CONEXION_DE_RED | notificacion::CAMBIO_DE_VELOCIDAD => {}
-            otra => Rndis::nota(ctx, format!("notificación CDC {:#04x} que no se usa", otra)),
+    }
+
+    /// `CLEAR_FEATURE(ENDPOINT_HALT)`: el aparato destraba un endpoint que contestó `STALL`
+    /// (el controlador ya reinició su lado).
+    fn destrabar(&mut self, ctx: &mut dyn ContextoClase, endpoint: u8) {
+        let s = SolicitudControl::nueva(
+            tipo_solicitud::SALIDA | tipo_solicitud::ESTANDAR | tipo_solicitud::ENDPOINT,
+            solicitud::BORRAR_CARACTERISTICA,
+            0,
+            u16::from(endpoint),
+        );
+        if let Err(e) = ctx.control(s, &[], 0) {
+            self.bitacora(format!("no se pudo destrabar el endpoint {:#04x}: {}", endpoint, e));
         }
     }
 }
@@ -1193,7 +1450,15 @@ impl Manejador for Rndis {
         ));
         ctx.armar_periodica(self.ep_notificacion, self.largo_notificacion)
             .map_err(|e| e.en("armar la notificación del RNDIS"))?;
-        self.enviar_inicializar(ctx).map_err(|e| e.en("INITIALIZE del RNDIS"))
+        match self.enviar_inicializar(ctx) {
+            Ok(()) => Ok(()),
+            Err(e) if e.es_desconexion() => Err(e.en("INITIALIZE del RNDIS")),
+            // Un aparato que todavía no atiende no se descarta: se vuelve a intentar.
+            Err(e) => {
+                self.fallo(ctx, format!("no se pudo mandar INITIALIZE: {}", e));
+                Ok(())
+            }
+        }
     }
 
     fn completada(&mut self, ctx: &mut dyn ContextoClase, c: Completada) {
@@ -1204,7 +1469,12 @@ impl Manejador for Rndis {
                 self.cuentas.rx_errores += 1;
                 self.errores_rx_seguidos += 1;
                 if self.cuentas.rx_errores <= MAX_ERRORES_ANOTADOS {
-                    Rndis::nota(ctx, format!("recepción con el código {} ({})", c.codigo, crate::xhci::regs::nombre_codigo(c.codigo)));
+                    let texto = format!("recepción con el código {} ({})", c.codigo, nombre_codigo(c.codigo));
+                    self.bitacora(texto.clone());
+                    Rndis::nota(ctx, texto);
+                }
+                if c.codigo == codigo::STALL {
+                    self.destrabar(ctx, self.ep_entrada);
                 }
                 if self.errores_rx_seguidos >= MAX_ERRORES_RX_SEGUIDOS && self.paso == Paso::Activo {
                     self.reiniciar(ctx, format!("{} errores de recepción seguidos", self.errores_rx_seguidos));
@@ -1218,7 +1488,15 @@ impl Manejador for Rndis {
             if !c.bien() {
                 self.cuentas.tx_errores += 1;
                 if self.cuentas.tx_errores <= MAX_ERRORES_ANOTADOS {
-                    Rndis::nota(ctx, format!("envío con el código {} ({})", c.codigo, crate::xhci::regs::nombre_codigo(c.codigo)));
+                    let texto = format!("envío con el código {} ({})", c.codigo, nombre_codigo(c.codigo));
+                    self.bitacora(texto.clone());
+                    Rndis::nota(ctx, texto);
+                }
+                // Al recuperar el endpoint el controlador descarta todo lo que había en él, sin avisar de
+                // cada envío: ya no queda ninguno en vuelo (E-168).
+                self.en_vuelo = 0;
+                if c.codigo == codigo::STALL {
+                    self.destrabar(ctx, self.ep_salida);
                 }
             }
             self.vaciar_cola(ctx);
@@ -1237,11 +1515,16 @@ impl Manejador for Rndis {
         if let (Some(t), Paso::Activo) = (self.proximo_registro, self.paso) {
             menor(t);
         }
+        if let (Some(t), Paso::Fallido) = (self.proxima_vuelta, self.paso) {
+            menor(t);
+        }
         plazo
     }
 
     fn tic(&mut self, ctx: &mut dyn ContextoClase, ahora: Instante) {
-        if let Some(p) = &self.pendiente {
+        if self.paso == Paso::Fallido && self.proxima_vuelta.is_some_and(|t| t <= ahora) {
+            self.volver_a_empezar(ctx);
+        } else if let Some(p) = &self.pendiente {
             if p.desde.mas(PLAZO_ORDEN) <= ahora {
                 self.orden_vencida(ctx);
             } else if p.sondeo.mas(SONDEO) <= ahora {
@@ -1251,10 +1534,17 @@ impl Manejador for Rndis {
                 self.pedir_respuesta(ctx);
             }
         } else if self.paso == Paso::Activo && self.proximo_keepalive <= ahora {
-            self.proximo_keepalive = ahora.mas(PERIODO_KEEPALIVE);
+            self.proximo_keepalive = ahora.mas(if self.enlace { PERIODO_KEEPALIVE } else { PERIODO_SIN_ENLACE });
             let id = self.nuevo_id();
-            if let Err(e) = self.orden(ctx, mensaje_keepalive(id), mensaje::KEEPALIVE_COMPLETADO, id) {
-                Rndis::nota(ctx, format!("no se pudo mandar el KEEPALIVE: {}", e));
+            // Sin enlace, lo que se manda es la pregunta por él (que además prueba que el aparato contesta).
+            let resultado = if self.enlace {
+                self.cuentas.keepalives += 1;
+                self.orden(ctx, mensaje_keepalive(id), mensaje::KEEPALIVE_COMPLETADO, id)
+            } else {
+                self.orden(ctx, mensaje_consulta(id, oid::ESTADO_ENLACE), mensaje::CONSULTA_COMPLETADA, id)
+            };
+            if let Err(e) = resultado {
+                Rndis::nota(ctx, format!("no se pudo mandar el mantenimiento: {}", e));
             }
         }
         if self.proximo_registro.is_some_and(|t| t <= ahora) && self.paso == Paso::Activo {
@@ -1270,6 +1560,73 @@ impl Manejador for Rndis {
         }
     }
 
+    fn detalle(&self) -> Option<String> {
+        let c = &self.cuentas;
+        let i = &self.inicio;
+        let mut t = format!(
+            "rndis: paso {:?}, enlace {}, {} en red{}; reinicios {}, vueltas {}\n",
+            self.paso,
+            if self.enlace { "sí" } else { "no" },
+            match &self.interfaz_red {
+                Some(r) => format!("registrada con id {}", r.id()),
+                None => String::from("sin registrar"),
+            },
+            match &self.ultimo_fallo {
+                Some(f) => format!("; último fallo: {}", f),
+                None => String::new(),
+            },
+            self.reinicios,
+            self.vueltas
+        );
+        t.push_str(&format!(
+            "interfaces {} (control) y {} (datos); notificación {:#04x}, bulk {:#04x} y {:#04x} (paquete {} bytes)\n",
+            self.interfaz_control, self.interfaz_datos, self.ep_notificacion, self.ep_entrada, self.ep_salida, self.paquete_salida
+        ));
+        t.push_str(&format!(
+            "aparato: versión {}.{}, medio {}, hasta {} paquetes por mensaje de {} bytes, alineación 2^{}; MAC {}, MTU {}, {} Mbit/s\n",
+            i.version_mayor,
+            i.version_menor,
+            i.medio,
+            i.max_paquetes,
+            i.max_transferencia,
+            i.alineacion,
+            texto_mac(&self.mac),
+            self.mtu,
+            self.velocidad
+        ));
+        t.push_str(&format!(
+            "tramas: recibidas {} ({} bytes), enviadas {} ({} bytes), descartadas al recibir {} y al enviar {}; errores de recepción {} y de envío {}; mensajes malos {}; en vuelo {}, en cola {}\n",
+            c.rx_tramas,
+            c.rx_bytes,
+            c.tx_tramas,
+            c.tx_bytes,
+            c.rx_descartadas,
+            c.tx_descartadas,
+            c.rx_errores,
+            c.tx_errores,
+            c.mensajes_malos,
+            self.en_vuelo,
+            self.cola_tx.len()
+        ));
+        t.push_str(&format!(
+            "control: {} órdenes, {} mensajes recibidos, avisos de respuesta {} (MS-RNDIS) y {} (CDC), {} preguntas sin respuesta todavía, {} KEEPALIVE propios y {} del aparato\n",
+            c.ordenes, c.respuestas, c.avisos_rndis, c.avisos_cdc, c.sin_respuesta, c.keepalives, c.keepalives_del_aparato
+        ));
+        t.push_str("bitácora (→ al aparato, ← del aparato):\n");
+        for l in &self.primeras {
+            t.push_str(l);
+            t.push('\n');
+        }
+        if !self.ultimas.is_empty() {
+            t.push_str("… (lo más reciente)\n");
+            for l in &self.ultimas {
+                t.push_str(l);
+                t.push('\n');
+            }
+        }
+        Some(t)
+    }
+
     fn desconectado(&mut self, ctx: &mut dyn ContextoClase) {
         let c = &self.cuentas;
         Rndis::nota(
@@ -1283,6 +1640,7 @@ impl Manejador for Rndis {
         self.cola_tx.clear();
         self.pendiente = None;
         self.proximo_registro = None;
+        self.proxima_vuelta = None;
         self.enlace = false;
         self.paso = Paso::Fallido;
     }

@@ -144,6 +144,29 @@ pub const V_HDMI_FIJAR_CANAL_RANURA: u32 = 0x734;
 pub const V_HDMI_FIJAR_CUENTA_CANALES: u32 = 0x72d;
 pub const V_HDMI_LEER_CUENTA_CANALES: u32 = 0xf2d;
 
+/// Verbos propios de los códecs HDMI/DP de AMD: en lugar de ELD dan los
+/// altavoces, los descriptores de audio, la identificación del monitor y el
+/// retraso por separado, y la asignación de canales y las ranuras se fijan
+/// con los suyos.
+pub mod amd {
+    pub const LEER_ALTAVOCES: u32 = 0xf70;
+    pub const FIJAR_DESCRIPTOR: u32 = 0x776;
+    pub const LEER_DESCRIPTOR: u32 = 0xf76;
+    pub const LEER_RETRASO: u32 = 0xf7b;
+    pub const FIJAR_INDICE_MONITOR: u32 = 0x780;
+    pub const LEER_DATO_MONITOR: u32 = 0xf81;
+    pub const FIJAR_ASIGNACION: u32 = 0x771;
+    pub const FIJAR_MEZCLA_ABAJO: u32 = 0x772;
+    /// Ranuras pares: este más la ranura entre 2; impares: el mismo más 0x0e.
+    pub const FIJAR_RANURA_PAR: u32 = 0x777;
+    pub const SALTO_RANURA_IMPAR: u32 = 0x0e;
+    pub const FIJAR_MODO_RANURAS: u32 = 0x789;
+    pub const LEER_HBR: u32 = 0xf7c;
+    pub const FIJAR_HBR: u32 = 0x77c;
+    /// En el conversor.
+    pub const FIJAR_RAMPA: u32 = 0x770;
+}
+
 // --- Parámetros (V_PARAMETRO) ----------------------------------------------------------------
 
 pub const P_VENDEDOR: u32 = 0x00;

@@ -20,7 +20,7 @@ use crate::medicion::{self, Contador, Modo, traza};
 use crate::energia::EstadisticaEstadoC;
 use crate::memoria::fisica::{self, EstadoMarco, EstadisticasFisica};
 use crate::memoria::presion::{self, Nivel};
-use crate::memoria::{self, PAGINA};
+use crate::memoria::{self, PAGINA, respaldo};
 use crate::tareas::{self, planificador};
 use crate::{aparatos, energia, llamadas, registro, reloj};
 
@@ -220,6 +220,27 @@ pub static RAIZ: Nodo = rama!("", [
             hoja!("recuperadas", natural!(|_c| presion::paginas_recuperadas())),
             hoja!("revisiones", natural!(|_c| presion::revisiones())),
         ]),
+        rama!("respaldo", [
+            hoja!("respaldos", natural!(|_c| respaldo::resumen_sin_esperar()?.respaldos)),
+            hoja!("ranuras", natural!(|_c| respaldo::resumen_sin_esperar()?.ranuras)),
+            hoja!("ocupadas", natural!(|_c| respaldo::resumen_sin_esperar()?.ocupadas)),
+            hoja!("guardando", natural!(|_c| respaldo::en_vuelo().0)),
+            hoja!("cargando", natural!(|_c| respaldo::en_vuelo().1)),
+            hoja!("guardadas", natural!(|_c| respaldo::resumen_sin_esperar()?.guardadas)),
+            hoja!("cargadas", natural!(|_c| respaldo::resumen_sin_esperar()?.cargadas)),
+            hoja!("soltadas", natural!(|_c| respaldo::resumen_sin_esperar()?.soltadas)),
+            hoja!("canceladas", natural!(|_c| respaldo::canceladas())),
+            hoja!("perdidas", natural!(|_c| respaldo::perdidas())),
+            hoja!("fallos_guardar", natural!(|_c| respaldo::resumen_sin_esperar()?.fallos_guardar)),
+            hoja!("fallos_cargar", natural!(|_c| respaldo::resumen_sin_esperar()?.fallos_cargar)),
+            rama!("politica", [
+                hoja!("empezar_milesimas", natural!(|_c| u64::from(respaldo::politica().empezar_milesimas))),
+                hoja!("parar_milesimas", natural!(|_c| u64::from(respaldo::politica().parar_milesimas))),
+                hoja!("preferencia_anonimas", natural!(|_c| u64::from(respaldo::politica().preferencia_anonimas))),
+                hoja!("maximo_en_vuelo", natural!(|_c| u64::from(respaldo::politica().maximo_en_vuelo))),
+                hoja!("lectura_adelantada", natural!(|_c| u64::from(respaldo::politica().lectura_adelantada))),
+            ]),
+        ]),
     ]),
     dinamica!("procesos", Some(natural!(|_c| u64::from(tareas::cantidad_procesos()))), &PROCESOS),
     dinamica!("grupos", Some(natural!(|_c| tareas::grupos_sin_esperar()?.len() as u64)), &GRUPOS),
@@ -391,6 +412,7 @@ pub static GRUPO: Nodo = rama!("<id>", [
     hoja!("manijas", natural!(|c| c.grupo()?.manijas_abiertas())),
     hoja!("memoria", natural!(|c| c.grupo()?.info().memoria)),
     hoja!("memoria_maxima", natural!(|c| c.grupo()?.info().memoria_maxima)),
+    hoja!("memoria_guardada", natural!(|c| c.grupo()?.memoria_guardada())),
     // Sin límite se ve como `i64::MAX`.
     hoja!("limite_memoria_blando", natural!(|c| c.grupo()?.limite_memoria_blando())),
     hoja!("limite_memoria_duro", natural!(|c| c.grupo()?.limite_memoria_duro())),

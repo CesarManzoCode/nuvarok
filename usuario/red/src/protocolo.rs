@@ -219,6 +219,9 @@ pub mod operacion {
     /// (con cuerpo `CuerpoSecreto6`). Respuesta: `CuerpoSecreto6` con el que queda y `a` = 1 si
     /// se lo entregó quien arrancó el servicio. Solo la conexión con la que arrancó el servicio.
     pub const SECRETO6: u32 = 34;
+    /// Respuesta: `cantidad` × `EntradaDns` (dirección e interfaz): los servidores NTP
+    /// que dio DHCP (opción 42).
+    pub const SERVIDORES_NTP: u32 = 35;
 }
 
 /// Motivos del servicio (`Respuesta::motivo`): dicen más que el `Error` del

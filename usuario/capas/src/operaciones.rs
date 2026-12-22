@@ -134,6 +134,8 @@ impl Servicio {
             operacion::RAID_MARCAR_FALLIDO => {
                 let i = l.u32().map_err(corto)?;
                 self.sobre_conjunto(c.nodo, |x| adaptadores::marcar_fallido(x, i))?;
+                // Si había un repuesto, ya entró y falta reconstruirlo.
+                self.trabajar(c.nodo);
             }
             operacion::RAID_QUITAR => {
                 let i = l.u32().map_err(corto)?;
@@ -481,7 +483,11 @@ impl Servicio {
                 Ok(c) => adaptadores::detener(c.into_inner()),
                 Err(_) => self.anotar(id, String::from("el conjunto seguía prestado al detenerlo")),
             },
-            Capa::Grupo { grupo, .. } => adaptadores::cerrar_grupo(grupo),
+            Capa::Grupo { grupo, .. } => {
+                if let Err(t) = adaptadores::cerrar_grupo(grupo) {
+                    self.anotar(id, t);
+                }
+            }
             Capa::Volumen(_) | Capa::Base { .. } => {}
         }
     }

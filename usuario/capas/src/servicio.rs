@@ -413,7 +413,8 @@ impl Servicio {
     fn ver_fallo(&mut self, nodo: u32, que: &str, lba: u64, r: Result<(), comun::bloques::ErrorBloques>) -> Result<(), Error> {
         use comun::bloques::ErrorBloques;
         r.map_err(|e| {
-            self.anotar(nodo, alloc::format!("{} en el bloque {}: {:?}", que, lba, e));
+            let causa = self.tabla.nodo(nodo).ok().and_then(|n| n.capa.ultimo_fallo()).unwrap_or_default();
+            self.anotar(nodo, alloc::format!("{} en el bloque {}: {:?} {}", que, lba, e, causa));
             match e {
                 ErrorBloques::SoloLectura => Error::SinDerechos,
                 ErrorBloques::FueraDeRango { .. } => Error::FueraDeRango,
