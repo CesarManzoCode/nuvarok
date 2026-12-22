@@ -196,7 +196,8 @@ pub mod incompatible {
         | ZONAS
         | CUOTAS_SIMPLES;
     /// Las que esta pieza sabe escribir sin dañar el volumen.
-    pub const CONOCIDAS_ESCRITURA: u64 = REFS_MIXTAS
+    pub const CONOCIDAS_ESCRITURA: u64 = RAID56
+        | REFS_MIXTAS
         | SUBVOL_PREDETERMINADO
         | GRUPOS_MIXTOS
         | LZO

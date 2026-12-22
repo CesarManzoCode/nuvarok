@@ -1,6 +1,10 @@
 //! Chunks: cómo una dirección lógica de Btrfs se vuelve una o más posiciones
-//! físicas en los aparatos (perfiles single, DUP, RAID1, RAID1C3/4, RAID0 y
-//! RAID10; RAID5/6 solo se reconocen).
+//! físicas en los aparatos (perfiles single, DUP, RAID1, RAID1C3/4, RAID0,
+//! RAID10, RAID5 y RAID6).
+//!
+//! En RAID5/6 cada fila de franjas tiene `n - p` franjas de datos (en orden
+//! lógico) y `p` de paridad (P, y Q en RAID6); la fila `f` empieza en el
+//! aparato `f % n` y la paridad va después de los datos, dando la vuelta.
 
 use alloc::vec::Vec;
 
@@ -30,15 +34,30 @@ pub struct Chunk {
 }
 
 /// Un pedazo físico de un rango lógico: `(aparato, posición física, largo)`.
-/// Un rango lógico puede dar varios pedazos seguidos (RAID0/10) y cada
+/// Un rango lógico puede dar varios pedazos seguidos (RAID0/10/5/6) y cada
 /// pedazo varias copias (DUP, RAID1…).
 #[derive(Clone, Debug)]
 pub struct Pedazo {
     /// Posición lógica donde empieza el pedazo.
     pub logico: u64,
     pub largo: u64,
-    /// Copias del pedazo: `(aparato, posición física)`.
+    /// Copias del pedazo: `(aparato, posición física)`. En RAID5/6, solo la
+    /// franja de datos.
     pub copias: Vec<(u64, u64)>,
+    /// En RAID5/6, la fila de franjas a la que pertenece.
+    pub paridad: Option<Fila>,
+}
+
+/// Una fila de franjas de RAID5/6 a la altura de un pedazo: dónde está, en
+/// cada franja, el rango que corresponde al pedazo.
+#[derive(Clone, Debug)]
+pub struct Fila {
+    /// Las franjas de datos en orden lógico: `(aparato, posición física)`.
+    pub datos: Vec<(u64, u64)>,
+    /// Cuál de ellas es la del pedazo.
+    pub indice: usize,
+    pub p: (u64, u64),
+    pub q: Option<(u64, u64)>,
 }
 
 impl Chunk {
@@ -100,16 +119,29 @@ impl Chunk {
         self.logico + self.largo
     }
 
-    /// Si el perfil es RAID5 o RAID6 (no se sabe leer).
+    /// Si el perfil es RAID5 o RAID6.
     pub fn es_paridad(&self) -> bool {
         self.tipo & (grupo::RAID5 | grupo::RAID6) != 0
+    }
+
+    /// Franjas de paridad por fila (0, 1 en RAID5, 2 en RAID6).
+    pub fn franjas_paridad(&self) -> usize {
+        if self.tipo & grupo::RAID6 != 0 {
+            2
+        } else if self.tipo & grupo::RAID5 != 0 {
+            1
+        } else {
+            0
+        }
     }
 
     /// Bytes de cada franja en el aparato.
     pub fn largo_por_franja(&self) -> u64 {
         let n = self.franjas.len() as u64;
         let t = self.tipo;
-        if t & grupo::RAID0 != 0 {
+        if self.es_paridad() {
+            self.largo / (n - self.franjas_paridad() as u64).max(1)
+        } else if t & grupo::RAID0 != 0 {
             self.largo / n.max(1)
         } else if t & grupo::RAID10 != 0 {
             let sub = self.sub_franjas.max(1) as u64;
@@ -125,9 +157,39 @@ impl Chunk {
         let mut v = Vec::new();
         let t = self.tipo;
         let desp = logico - self.logico;
+        if self.es_paridad() {
+            let n = self.franjas.len();
+            let np = self.franjas_paridad();
+            let nd = n.saturating_sub(np).max(1);
+            let lf = self.largo_franja.max(1);
+            let mut d = desp;
+            let fin = desp + largo;
+            while d < fin {
+                let nr = d / lf;
+                let dentro = d % lf;
+                let l = (lf - dentro).min(fin - d);
+                let fila = nr / nd as u64;
+                let indice = (nr % nd as u64) as usize;
+                let en = |k: usize| {
+                    let f = &self.franjas[(fila as usize + k) % n];
+                    (f.aparato, f.fisico + fila * lf + dentro)
+                };
+                let datos: Vec<(u64, u64)> = (0..nd).map(en).collect();
+                let p = en(nd);
+                let q = if np == 2 { Some(en(nd + 1)) } else { None };
+                v.push(Pedazo {
+                    logico: self.logico + d,
+                    largo: l,
+                    copias: alloc::vec![datos[indice]],
+                    paridad: Some(Fila { datos, indice, p, q }),
+                });
+                d += l;
+            }
+            return v;
+        }
         if t & (grupo::RAID0 | grupo::RAID10) == 0 {
             let copias = self.franjas.iter().map(|f| (f.aparato, f.fisico + desp)).collect();
-            v.push(Pedazo { logico, largo, copias });
+            v.push(Pedazo { logico, largo, copias, paridad: None });
             return v;
         }
         let lf = self.largo_franja.max(1);
@@ -147,7 +209,7 @@ impl Chunk {
                 let f = &self.franjas[(grupo_franja * sub + k) as usize];
                 copias.push((f.aparato, f.fisico + fisico_rel));
             }
-            v.push(Pedazo { logico: self.logico + d, largo: n, copias });
+            v.push(Pedazo { logico: self.logico + d, largo: n, copias, paridad: None });
             d += n;
         }
         v
@@ -165,7 +227,16 @@ impl Chunk {
                 continue;
             }
             let rel = fisico - f.fisico;
-            let logico = if t & (grupo::RAID0 | grupo::RAID10) != 0 {
+            let logico = if self.es_paridad() {
+                let n = self.franjas.len() as u64;
+                let nd = n - self.franjas_paridad() as u64;
+                let fila = rel / lf;
+                // Toda la fila: si una copia del superbloque cae en una
+                // franja (de datos o de paridad), la fila entera queda fuera,
+                // porque escribir en cualquier franja de datos reescribe la
+                // paridad.
+                self.logico + fila * nd * lf
+            } else if t & (grupo::RAID0 | grupo::RAID10) != 0 {
                 let sub = if t & grupo::RAID10 != 0 { self.sub_franjas.max(1) as u64 } else { 1 };
                 let grupos = (self.franjas.len() as u64 / sub).max(1);
                 let fila = rel / lf;

@@ -17,7 +17,7 @@ use crate::mapa::{self, Chunk, Franja};
 use crate::{AparatoBloques, ErrorArchivos, Grupo, R, Volumen};
 
 /// Bloques de árbol que se guardan para poder confirmar siempre.
-const RESERVA_NODOS: u64 = 64;
+pub(crate) const RESERVA_NODOS: u64 = 64;
 /// Un MiB.
 const MIB: u64 = 1024 * 1024;
 
@@ -178,11 +178,20 @@ impl<B: AparatoBloques> Volumen<B> {
             Some(c) => c,
             None => return v,
         };
-        for &pos in SUPER_COPIAS.iter() {
-            for l in c.logicos_de_fisico(self.aparato_id, pos) {
-                // La franja de 64 KiB que contiene la copia, como hace Btrfs.
-                let ini = l - (l - c.logico) % LARGO_FRANJA;
-                let fin = (ini + LARGO_FRANJA).min(inicio + largo);
+        let mut aparatos: Vec<u64> = c.franjas.iter().map(|f| f.aparato).collect();
+        aparatos.sort_unstable();
+        aparatos.dedup();
+        for (&pos, &ap) in SUPER_COPIAS.iter().flat_map(|p| aparatos.iter().map(move |a| (p, a))) {
+            for l in c.logicos_de_fisico(ap, pos) {
+                // La franja de 64 KiB que contiene la copia, como hace Btrfs
+                // (en RAID5/6, la fila entera).
+                let unidad = if c.es_paridad() {
+                    LARGO_FRANJA * (c.franjas.len() - c.franjas_paridad()) as u64
+                } else {
+                    LARGO_FRANJA
+                };
+                let ini = l - (l - c.logico) % unidad;
+                let fin = (ini + unidad).min(inicio + largo);
                 if ini < inicio + largo && fin > inicio {
                     let a = ini.max(inicio);
                     v.push((a, fin - a));
@@ -301,7 +310,11 @@ impl<B: AparatoBloques> Volumen<B> {
     // -----------------------------------------------------------------------
 
     fn libre_de_tipo(&self, tipo: u64) -> u64 {
-        self.grupos.values().filter(|g| g.banderas & tipo != 0).map(|g| g.libres.values().sum::<u64>()).sum()
+        self.grupos
+            .values()
+            .filter(|g| g.banderas & tipo != 0 && !self.cerrados.contains(&g.inicio))
+            .map(|g| g.libres.values().sum::<u64>())
+            .sum()
     }
 
     fn indice_cursor(tipo: u64) -> usize {
@@ -319,7 +332,7 @@ impl<B: AparatoBloques> Volumen<B> {
     fn buscar_libre(&self, tipo: u64, largo: u64, alinear: u64, minimo: u64) -> Option<(u64, u64)> {
         let cursor = self.cursor[Self::indice_cursor(tipo)];
         let mut candidatos: Vec<(u64, u64)> = Vec::new();
-        for g in self.grupos.values().filter(|g| g.banderas & tipo != 0) {
+        for g in self.grupos.values().filter(|g| g.banderas & tipo != 0 && !self.cerrados.contains(&g.inicio)) {
             for (&a, &l) in g.libres.iter() {
                 let ini = alinear_arriba(a, alinear);
                 if ini >= a + l {
@@ -346,7 +359,7 @@ impl<B: AparatoBloques> Volumen<B> {
             .filter(|&(_, d)| d >= minimo)
     }
 
-    fn tomar(&mut self, ini: u64, largo: u64, tipo: u64) {
+    pub(crate) fn tomar(&mut self, ini: u64, largo: u64, tipo: u64) {
         if let Some(id) = self.grupo_de(ini) {
             if let Some(g) = self.grupos.get_mut(&id) {
                 quitar_rango(&mut g.libres, ini, largo);
@@ -428,24 +441,20 @@ impl<B: AparatoBloques> Volumen<B> {
     // Chunks nuevos
     // -----------------------------------------------------------------------
 
-    /// Rangos físicos libres del aparato (sin extensiones de aparato).
-    fn huecos_fisicos(&mut self) -> R<Vec<(u64, u64)>> {
+    /// Rangos físicos libres del aparato `id` (sin extensiones de aparato).
+    fn huecos_fisicos(&mut self, id: u64) -> R<Vec<(u64, u64)>> {
         if self.fisicos_usados.is_none() {
-            let id = self.aparato_id;
-            let mut usados = BTreeMap::new();
-            self.recorrer(objeto::ARBOL_APARATOS, Clave::nueva(id, tipo::EXTENSION_APARATO, 0), &mut |k, d| {
-                if k.objeto != id || k.tipo != tipo::EXTENSION_APARATO {
-                    return k.objeto <= id;
-                }
-                if d.len() >= EXTENSION_APARATO {
-                    agregar_rango(&mut usados, k.desp, u64_en(d, 24));
+            let mut usados: BTreeMap<u64, BTreeMap<u64, u64>> = BTreeMap::new();
+            self.recorrer(objeto::ARBOL_APARATOS, Clave::MINIMA, &mut |k, d| {
+                if k.tipo == tipo::EXTENSION_APARATO && d.len() >= EXTENSION_APARATO {
+                    agregar_rango(usados.entry(k.objeto).or_default(), k.desp, u64_en(d, 24));
                 }
                 true
             })?;
             self.fisicos_usados = Some(usados);
         }
-        let total = u64_en(&self.sb.bytes, sb::APARATO + aparato::TOTAL).min(self.tamano_aparato());
-        let usados = self.fisicos_usados.clone().unwrap_or_default();
+        let total = self.items_aparato.get(&id).map(|d| u64_en(d, aparato::TOTAL)).unwrap_or(0).min(self.tamano_de(id));
+        let usados = self.fisicos_usados.as_ref().and_then(|u| u.get(&id)).cloned().unwrap_or_default();
         let mut huecos = Vec::new();
         let mut pos = MIB;
         for (&a, &l) in usados.iter() {
@@ -488,12 +497,28 @@ impl<B: AparatoBloques> Volumen<B> {
             .map(|g| g.banderas & grupo::PERFILES)
             .next()
             .unwrap_or(if tipo_chunk == grupo::DATOS { 0 } else { grupo::DUP });
-        if perfil & !grupo::DUP != 0 {
-            // Solo se crean chunks single o DUP (un aparato).
-            return Err(ErrorArchivos::SinEspacio);
-        }
-        let copias: u64 = if perfil & grupo::DUP != 0 { 2 } else { 1 };
-        let total = u64_en(&self.sb.bytes, sb::APARATO + aparato::TOTAL).min(self.tamano_aparato());
+        // Cuántas franjas, en cuántos aparatos, y cuántos datos lleva cada
+        // una: (mínimo de aparatos, máximo, sub-franjas, paridad).
+        let (minimo, maximo, sub, paridad): (usize, usize, u16, usize) = if perfil & grupo::DUP != 0 {
+            (1, 1, 1, 0)
+        } else if perfil & grupo::RAID1 != 0 {
+            (2, 2, 1, 0)
+        } else if perfil & grupo::RAID1C3 != 0 {
+            (3, 3, 1, 0)
+        } else if perfil & grupo::RAID1C4 != 0 {
+            (4, 4, 1, 0)
+        } else if perfil & grupo::RAID10 != 0 {
+            (2, usize::MAX, 2, 0)
+        } else if perfil & grupo::RAID0 != 0 {
+            (1, usize::MAX, 1, 0)
+        } else if perfil & grupo::RAID5 != 0 {
+            (2, usize::MAX, 1, 1)
+        } else if perfil & grupo::RAID6 != 0 {
+            (3, usize::MAX, 1, 2)
+        } else {
+            (1, 1, 1, 0)
+        };
+        let total_volumen = u64_en(&self.sb.bytes, sb::TOTAL);
         let tope = if tipo_chunk & grupo::SISTEMA != 0 {
             32 * MIB
         } else if tipo_chunk == grupo::DATOS {
@@ -501,63 +526,102 @@ impl<B: AparatoBloques> Volumen<B> {
         } else {
             256 * MIB
         };
-        let mut tamano = (total / 10).min(tope);
-        tamano -= tamano % MIB;
-        tamano = tamano.max(MIB);
-        let huecos = self.huecos_fisicos()?;
-        // Lugar para las copias: en el mismo hueco o en dos.
-        let mut fisicos: Vec<u64> = Vec::new();
+        let mut objetivo = (total_volumen / 10).min(tope);
+        objetivo -= objetivo % MIB;
+        objetivo = objetivo.max(MIB);
+        // Aparatos candidatos con su hueco más grande, de mayor a menor.
+        let mut candidatos: Vec<(u64, Vec<(u64, u64)>)> = Vec::new();
+        for id in self.ids_presentes() {
+            let h = self.huecos_fisicos(id)?;
+            if h.iter().any(|&(_, l)| l >= LARGO_FRANJA) {
+                candidatos.push((id, h));
+            }
+        }
+        candidatos.sort_by_key(|(_, h)| core::cmp::Reverse(h.iter().map(|&(_, l)| l).max().unwrap_or(0)));
+        let dup = perfil & grupo::DUP != 0;
+        let mut usar = candidatos.len().min(maximo);
+        if sub == 2 {
+            usar -= usar % 2;
+        }
+        if usar < minimo || usar == 0 {
+            return Err(ErrorArchivos::SinEspacio);
+        }
+        let elegidos = &candidatos[..usar];
+        let franjas_por_aparato: u64 = if dup { 2 } else { 1 };
+        let datos_por_fila: u64 = if sub == 2 {
+            (usar / 2) as u64
+        } else if paridad > 0 {
+            (usar - paridad) as u64
+        } else if perfil & grupo::RAID0 != 0 {
+            usar as u64
+        } else {
+            1
+        };
+        // Tamaño de cada franja: lo que pide el objetivo, sin pasar de lo que
+        // cabe en el aparato más justo (en DUP, dos veces en el mismo).
+        let mut franja = (objetivo / datos_por_fila).max(LARGO_FRANJA * 4);
+        franja -= franja % LARGO_FRANJA;
+        let mut fisicos: Vec<(u64, u64)>;
         loop {
-            fisicos.clear();
-            let mut hs: Vec<(u64, u64)> = huecos.clone();
-            for _ in 0..copias {
-                let pos = hs.iter().position(|&(_, l)| l >= tamano);
-                match pos {
-                    Some(i) => {
-                        let (a, l) = hs[i];
-                        fisicos.push(a);
-                        hs[i] = (a + tamano, l - tamano);
+            fisicos = Vec::new();
+            let mut cabe = true;
+            for (id, huecos) in elegidos {
+                let mut hs = huecos.clone();
+                for _ in 0..franjas_por_aparato {
+                    match hs.iter().position(|&(_, l)| l >= franja) {
+                        Some(i) => {
+                            let (a, l) = hs[i];
+                            fisicos.push((*id, a));
+                            hs[i] = (a + franja, l - franja);
+                        }
+                        None => cabe = false,
                     }
-                    None => break,
                 }
             }
-            if fisicos.len() as u64 == copias {
+            if cabe {
                 break;
             }
-            if tamano <= LARGO_FRANJA * 4 {
+            if franja <= LARGO_FRANJA * 4 {
                 return Err(ErrorArchivos::SinEspacio);
             }
-            tamano /= 2;
-            tamano -= tamano % LARGO_FRANJA;
+            franja /= 2;
+            franja -= franja % LARGO_FRANJA;
         }
+        let largo = franja * datos_por_fila;
         let logico = self.chunks.values().map(|c| c.fin()).max().unwrap_or(0).max(MIB);
         let logico = alinear_arriba(logico, LARGO_FRANJA);
-        let uuid_aparato = self.sb.aparato_uuid();
+        let franjas: Vec<Franja> = fisicos
+            .iter()
+            .map(|&(a, f)| {
+                let uuid_aparato = self.items_aparato.get(&a).map(|d| uuid_en(d, aparato::UUID)).unwrap_or([0; 16]);
+                Franja { aparato: a, fisico: f, uuid_aparato }
+            })
+            .collect();
         let chunk = Chunk {
             logico,
-            largo: tamano,
+            largo,
             dueno: objeto::ARBOL_EXTENSIONES,
             largo_franja: LARGO_FRANJA,
             tipo: tipo_chunk | perfil,
             alineacion: LARGO_FRANJA as u32,
             ancho: LARGO_FRANJA as u32,
             sector: self.sector as u32,
-            sub_franjas: 1,
-            franjas: fisicos.iter().map(|&f| Franja { aparato: self.aparato_id, fisico: f, uuid_aparato }).collect(),
+            sub_franjas: sub,
+            franjas,
         };
         let bytes_chunk = chunk.a_bytes();
         // El chunk y su grupo existen ya en memoria, para poder usarlos.
         self.chunks.insert(logico, chunk);
         let mut libres = BTreeMap::new();
-        libres.insert(logico, tamano);
-        for (a, l) in self.franjas_super(logico, tamano) {
+        libres.insert(logico, largo);
+        for (a, l) in self.franjas_super(logico, largo) {
             quitar_rango(&mut libres, a, l);
         }
         self.grupos.insert(
             logico,
             Grupo {
                 inicio: logico,
-                largo: tamano,
+                largo,
                 banderas: tipo_chunk | perfil,
                 usado: 0,
                 libres,
@@ -566,32 +630,45 @@ impl<B: AparatoBloques> Volumen<B> {
             },
         );
         if let Some(u) = self.fisicos_usados.as_mut() {
-            for &f in &fisicos {
-                agregar_rango(u, f, tamano);
+            for &(a, f) in &fisicos {
+                agregar_rango(u.entry(a).or_default(), f, franja);
             }
         }
-        // Árbol de chunks: el chunk y el aparato con sus bytes usados.
+        // Árbol de chunks: el chunk y cada aparato con sus bytes usados.
         self.insertar_item(objeto::ARBOL_CHUNKS, Clave::nueva(objeto::PRIMER_CHUNK, tipo::CHUNK, logico), &bytes_chunk)?;
-        self.aparato_usados += tamano * copias;
-        let usados = self.aparato_usados;
-        let id = self.aparato_id;
-        if !self.modificar_item(objeto::ARBOL_CHUNKS, Clave::nueva(objeto::APARATOS, tipo::APARATO, id), &mut |d| {
-            if d.len() >= aparato::TAMANO {
-                poner_u64(d, aparato::USADOS, usados);
-            }
-        })? {
-            return Err(self.danado("falta el ítem del aparato en el árbol de chunks", id, format!("no hay ítem (1, DEV_ITEM, {})", id)));
+        let mut por_aparato: BTreeMap<u64, u64> = BTreeMap::new();
+        for &(a, _) in &fisicos {
+            *por_aparato.entry(a).or_default() += franja;
         }
-        // Árbol de aparatos: una extensión por copia.
+        for (id, suma) in por_aparato {
+            let usados = match self.items_aparato.get_mut(&id) {
+                Some(d) => {
+                    let u = u64_en(d, aparato::USADOS) + suma;
+                    poner_u64(d, aparato::USADOS, u);
+                    u
+                }
+                None => {
+                    return Err(self.danado("falta el ítem de un aparato", id, format!("no hay ítem (1, DEV_ITEM, {})", id)));
+                }
+            };
+            if !self.modificar_item(objeto::ARBOL_CHUNKS, Clave::nueva(objeto::APARATOS, tipo::APARATO, id), &mut |d| {
+                if d.len() >= aparato::TAMANO {
+                    poner_u64(d, aparato::USADOS, usados);
+                }
+            })? {
+                return Err(self.danado("falta el ítem del aparato en el árbol de chunks", id, format!("no hay ítem (1, DEV_ITEM, {})", id)));
+            }
+        }
+        // Árbol de aparatos: una extensión por franja.
         let uuid_chunks = self.uuid_chunks;
-        for &f in &fisicos {
+        for &(a, f) in &fisicos {
             let mut d = vec![0u8; EXTENSION_APARATO];
             poner_u64(&mut d, 0, objeto::ARBOL_CHUNKS);
             poner_u64(&mut d, 8, objeto::PRIMER_CHUNK);
             poner_u64(&mut d, 16, logico);
-            poner_u64(&mut d, 24, tamano);
+            poner_u64(&mut d, 24, franja);
             d[32..48].copy_from_slice(&uuid_chunks);
-            self.insertar_item(objeto::ARBOL_APARATOS, Clave::nueva(id, tipo::EXTENSION_APARATO, f), &d)?;
+            self.insertar_item(objeto::ARBOL_APARATOS, Clave::nueva(a, tipo::EXTENSION_APARATO, f), &d)?;
         }
         // Los chunks del sistema también van en el arreglo del superbloque.
         if tipo_chunk & grupo::SISTEMA != 0 {
@@ -607,6 +684,13 @@ impl<B: AparatoBloques> Volumen<B> {
             arreglo.extend_from_slice(&k);
             arreglo.extend_from_slice(&bytes_chunk);
             self.arreglo_nuevo = Some(arreglo);
+        }
+        self.chunks_cambiados = true;
+        if paridad > 0 {
+            self.incompat_nuevas |= incompatible::RAID56;
+        }
+        if perfil & (grupo::RAID1C3 | grupo::RAID1C4) != 0 {
+            self.incompat_nuevas |= incompatible::RAID1C34;
         }
         Ok(())
     }
@@ -660,12 +744,16 @@ impl<B: AparatoBloques> Volumen<B> {
     pub(crate) fn escribir_espacio_libre(&mut self) -> R<bool> {
         let sucios: Vec<u64> = self.grupos.values().filter(|g| g.libre_sucio).map(|g| g.inicio).collect();
         if !self.arbol_libre {
+            let v1 = self.cache_v1_activa();
             for id in &sucios {
                 if let Some(g) = self.grupos.get_mut(id) {
                     g.libre_sucio = false;
                 }
+                if v1 {
+                    self.escribir_cache_v1(*id)?;
+                }
             }
-            return Ok(false);
+            return Ok(v1 && !sucios.is_empty());
         }
         let mut cambio = false;
         for id in sucios {
@@ -781,10 +869,12 @@ impl<B: AparatoBloques> Volumen<B> {
         } else {
             self.grupos.values().filter(|g| g.banderas & grupo::DATOS != 0).map(|g| g.largo - g.usado.min(g.largo)).sum()
         };
-        let sin_repartir = match self.huecos_fisicos() {
-            Ok(h) => h.iter().map(|(_, l)| *l).sum::<u64>(),
-            Err(_) => 0,
-        };
+        let mut sin_repartir = 0u64;
+        for id in self.ids_presentes() {
+            if let Ok(h) = self.huecos_fisicos(id) {
+                sin_repartir += h.iter().map(|(_, l)| *l).sum::<u64>();
+            }
+        }
         en_grupos + sin_repartir
     }
 }

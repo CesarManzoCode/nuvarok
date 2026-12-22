@@ -9,6 +9,7 @@
 //! interfaz general (`comun::archivos::SistemaArchivos`), más lo propio de
 //! Btrfs: subvolúmenes, instantáneas, atributos extendidos y la revisión.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -16,7 +17,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use btrfs::{
-    AparatoBloques, Cambios, DiscoMemoria, ErrorArchivos, ErrorBloques, Nodo, NodoNuevo, OpcionesMontaje, Permisos,
+    AparatoBloques, Cambios, Compresion, DiscoMemoria, ErrorArchivos, ErrorBloques, Nodo, NodoNuevo, OpcionesMontaje, Permisos,
     SistemaArchivos, Tiempo, TipoNodo, TipoSuma, Volumen,
 };
 use nv::Inicio;
@@ -193,8 +194,15 @@ fn desmontar(v: Vol) -> Vec<u8> {
     v.en_aparato().en_datos()
 }
 
-/// Las imágenes de `BTRFS.IMG`: nombre y bytes.
-fn imagenes(inicio: &Inicio) -> Result<Vec<(String, Vec<u8>)>, Falla> {
+/// Una imagen de `BTRFS.IMG`, tal como viene: sin sus bloques en cero.
+struct Img {
+    nombre: String,
+    tamano: usize,
+    tramos: Vec<(usize, Vec<u8>)>,
+}
+
+/// Las imágenes de `BTRFS.IMG`.
+fn imagenes(inicio: &Inicio) -> Result<Vec<Img>, Falla> {
     let m = inicio
         .programa("btrfs.img")
         .ok_or_else(|| Falla::con_error("btrfs.img no vino en el paquete de arranque", nv::Error::NoEncontrado))?;
@@ -223,7 +231,7 @@ fn imagenes(inicio: &Inicio) -> Result<Vec<(String, Vec<u8>)>, Falla> {
         let tam = u64::from_le_bytes(d[r].try_into().unwrap_or([0; 8])) as usize;
         let r = toma(4)?;
         let tramos = u32::from_le_bytes(d[r].try_into().unwrap_or([0; 4]));
-        let mut img = vec![0u8; tam];
+        let mut img = Img { nombre: nombre.clone(), tamano: tam, tramos: Vec::new() };
         for _ in 0..tramos {
             let r = toma(8)?;
             let pos = u64::from_le_bytes(d[r].try_into().unwrap_or([0; 8])) as usize;
@@ -231,18 +239,98 @@ fn imagenes(inicio: &Inicio) -> Result<Vec<(String, Vec<u8>)>, Falla> {
             let largo = u32::from_le_bytes(d[r].try_into().unwrap_or([0; 4])) as usize;
             let r = toma(largo)?;
             exigir(pos + largo <= tam, || format!("{}: tramo en {} de {} bytes fuera de la imagen", nombre, pos, largo))?;
-            img[pos..pos + largo].copy_from_slice(&d[r]);
+            img.tramos.push((pos, d[r].to_vec()));
         }
-        v.push((nombre, img));
+        v.push(img);
     }
     Ok(v)
 }
 
-fn imagen(imgs: &[(String, Vec<u8>)], nombre: &str) -> Result<Vec<u8>, Falla> {
-    imgs.iter()
-        .find(|(n, _)| n == nombre)
-        .map(|(_, b)| b.clone())
-        .ok_or_else(|| Falla::texto(format!("btrfs.img no trae {}", nombre)))
+fn buscar_img<'a>(imgs: &'a [Img], nombre: &str) -> Result<&'a Img, Falla> {
+    imgs.iter().find(|i| i.nombre == nombre).ok_or_else(|| Falla::texto(format!("btrfs.img no trae {}", nombre)))
+}
+
+/// La imagen entera en memoria.
+fn imagen(imgs: &[Img], nombre: &str) -> Result<Vec<u8>, Falla> {
+    let i = buscar_img(imgs, nombre)?;
+    let mut b = vec![0u8; i.tamano];
+    for (pos, t) in &i.tramos {
+        b[*pos..*pos + t.len()].copy_from_slice(t);
+    }
+    Ok(b)
+}
+
+/// La imagen como disco disperso: solo guarda los bloques que no son ceros.
+fn disperso(imgs: &[Img], nombre: &str) -> Result<Disperso, Falla> {
+    let i = buscar_img(imgs, nombre)?;
+    let mut d = Disperso { bloques: BTreeMap::new(), cantidad: (i.tamano / BLOQUE_DISPERSO) as u64 };
+    for (pos, t) in &i.tramos {
+        for (j, trozo) in t.chunks(BLOQUE_DISPERSO).enumerate() {
+            let mut b = vec![0u8; BLOQUE_DISPERSO];
+            b[..trozo.len()].copy_from_slice(trozo);
+            d.bloques.insert((*pos / BLOQUE_DISPERSO + j) as u64, b);
+        }
+    }
+    Ok(d)
+}
+
+const BLOQUE_DISPERSO: usize = 4096;
+
+/// Un disco en memoria que solo guarda los bloques escritos o no nulos (los
+/// volúmenes de varios aparatos miden 125 MiB cada uno y están casi vacíos).
+struct Disperso {
+    bloques: BTreeMap<u64, Vec<u8>>,
+    cantidad: u64,
+}
+
+impl Disperso {
+    /// Invierte bits de un byte (para simular daño).
+    fn danar(&mut self, pos: u64) {
+        let b = pos / BLOQUE_DISPERSO as u64;
+        let e = self.bloques.entry(b).or_insert_with(|| vec![0u8; BLOQUE_DISPERSO]);
+        e[(pos % BLOQUE_DISPERSO as u64) as usize] ^= 0x5a;
+    }
+}
+
+impl AparatoBloques for Disperso {
+    fn tamano_bloque(&self) -> usize {
+        BLOQUE_DISPERSO
+    }
+    fn cantidad_bloques(&self) -> u64 {
+        self.cantidad
+    }
+    fn leer(&mut self, bloque: u64, destino: &mut [u8]) -> Result<(), ErrorBloques> {
+        if destino.is_empty() || destino.len() % BLOQUE_DISPERSO != 0 {
+            return Err(ErrorBloques::LargoInvalido { largo: destino.len(), tamano_bloque: BLOQUE_DISPERSO });
+        }
+        let n = (destino.len() / BLOQUE_DISPERSO) as u64;
+        if bloque + n > self.cantidad {
+            return Err(ErrorBloques::FueraDeRango { bloque, pedidos: n, total: self.cantidad });
+        }
+        for (i, d) in destino.chunks_mut(BLOQUE_DISPERSO).enumerate() {
+            match self.bloques.get(&(bloque + i as u64)) {
+                Some(b) => d.copy_from_slice(b),
+                None => d.fill(0),
+            }
+        }
+        Ok(())
+    }
+    fn escribir(&mut self, bloque: u64, origen: &[u8]) -> Result<(), ErrorBloques> {
+        if origen.is_empty() || origen.len() % BLOQUE_DISPERSO != 0 {
+            return Err(ErrorBloques::LargoInvalido { largo: origen.len(), tamano_bloque: BLOQUE_DISPERSO });
+        }
+        let n = (origen.len() / BLOQUE_DISPERSO) as u64;
+        if bloque + n > self.cantidad {
+            return Err(ErrorBloques::FueraDeRango { bloque, pedidos: n, total: self.cantidad });
+        }
+        for (i, o) in origen.chunks(BLOQUE_DISPERSO).enumerate() {
+            self.bloques.insert(bloque + i as u64, o.to_vec());
+        }
+        Ok(())
+    }
+    fn vaciar(&mut self) -> Result<(), ErrorBloques> {
+        Ok(())
+    }
 }
 
 /// Un aparato que deja de escribir (sin avisar) después de cierta cantidad
@@ -281,21 +369,21 @@ impl AparatoBloques for Cortado {
 
 pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
     informe.seccion("sistema de archivos Btrfs (discos en memoria)");
-    let mut imgs: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut imgs: Vec<Img> = Vec::new();
     informe.probar_con("btrfs: imágenes del paquete de arranque", |detalle| {
         imgs = imagenes(inicio)?;
-        for (n, b) in &imgs {
-            detalle.push(format!("{}: {} bytes", n, b.len()));
+        for i in &imgs {
+            detalle.push(format!("{}: {} bytes ({} tramos no nulos)", i.nombre, i.tamano, i.tramos.len()));
         }
-        exigir(imgs.len() == 4, || format!("btrfs.img trae {} imágenes y deben ser 4", imgs.len()))?;
+        exigir(imgs.len() == 11, || format!("btrfs.img trae {} imágenes y deben ser 11", imgs.len()))?;
         Ok(dice("arma las imágenes de BTRFS.IMG en memoria", format!("{} imágenes", imgs.len())))
     });
 
     informe.probar("btrfs: reconocer", || {
         let mut si = 0;
-        for (n, b) in &imgs {
-            let mut d = DiscoMemoria::nuevo(b.clone(), 4096).ok_or_else(|| Falla::texto("tamaño de imagen"))?;
-            exigir(btrfs::reconocer(&mut d), || format!("no reconoce {}", n))?;
+        for i in &imgs {
+            let mut d = disperso(&imgs, &i.nombre)?;
+            exigir(btrfs::reconocer(&mut d), || format!("no reconoce {}", i.nombre))?;
             si += 1;
         }
         let mut ceros = DiscoMemoria::nuevo(vec![0u8; 1024 * 1024], 512).ok_or_else(|| Falla::texto("disco de ceros"))?;
@@ -307,7 +395,7 @@ pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
             let mut d = DiscoMemoria::nuevo(b, 512).ok_or_else(|| Falla::texto("fat16"))?;
             exigir(!btrfs::reconocer(&mut d), || String::from("reconoce una imagen FAT16"))?;
         }
-        Ok(dice("las cuatro imágenes sí; un disco de ceros y una FAT16 no", format!("{} reconocidas", si)))
+        Ok(dice("las once imágenes sí; un disco de ceros y una FAT16 no", format!("{} reconocidas", si)))
     });
 
     principal(informe, &imgs);
@@ -320,11 +408,19 @@ pub fn ejecutar(informe: &mut Informe, inicio: &Inicio) {
     }
     solo_lectura_y_dano(informe, &imgs);
     corte_de_luz(informe, &imgs);
+    compresion_al_escribir(informe, &imgs);
+    padre_de_subvolumen_ausente(informe, &imgs);
+    raid_con_paridad(informe, &imgs, "raid5", 2);
+    raid_con_paridad(informe, &imgs, "raid6", 3);
+    cache_v1(informe, &imgs);
+    balance(informe, &imgs);
+    cuotas(informe, &imgs);
+    registro_de_arbol(informe, &imgs);
 }
 
 /// El volumen principal: lectura de lo conocido y después de todo un poco
 /// de escritura, con desmontar y volver a montar.
-fn principal(informe: &mut Informe, imgs: &[(String, Vec<u8>)]) {
+fn principal(informe: &mut Informe, imgs: &[Img]) {
     let mut vol: Option<Vol> = None;
 
     informe.probar_con("btrfs principal: montar", |detalle| {
@@ -700,7 +796,7 @@ fn principal(informe: &mut Informe, imgs: &[(String, Vec<u8>)]) {
 
 /// Un volumen mixto comprimido: leer lo comprimido, escribir y volver a
 /// montar.
-fn comprimida(informe: &mut Informe, imgs: &[(String, Vec<u8>)], nombre: &str, suma: TipoSuma, algoritmo: &str) {
+fn comprimida(informe: &mut Informe, imgs: &[Img], nombre: &str, suma: TipoSuma, algoritmo: &str) {
     informe.probar_con(&format!("btrfs {}: leer comprimido con {} y sumas {}", nombre, algoritmo, suma.nombre()), |detalle| {
         let mut v = montar(imagen(imgs, nombre)?, OpcionesMontaje::LECTURA_ESCRITURA)?;
         exigir(v.tipo_suma() == suma, || format!("suma {}", v.tipo_suma().nombre()))?;
@@ -740,7 +836,7 @@ fn comprimida(informe: &mut Informe, imgs: &[(String, Vec<u8>)], nombre: &str, s
 }
 
 /// Solo lectura pedida, volumen de varios aparatos y bloque dañado sin copia.
-fn solo_lectura_y_dano(informe: &mut Informe, imgs: &[(String, Vec<u8>)]) {
+fn solo_lectura_y_dano(informe: &mut Informe, imgs: &[Img]) {
     informe.probar("btrfs: montaje de solo lectura no escribe nada", || {
         let original = imagen(imgs, "zlib.img")?;
         let mut v = montar(original.clone(), OpcionesMontaje::SOLO_LECTURA)?;
@@ -793,7 +889,7 @@ fn solo_lectura_y_dano(informe: &mut Informe, imgs: &[(String, Vec<u8>)]) {
 /// Cortes de luz en medio de una confirmación: lo que queda en el aparato
 /// monta siempre, con la generación anterior completa o con la nueva
 /// completa, y la revisión no encuentra nada.
-fn corte_de_luz(informe: &mut Informe, imgs: &[(String, Vec<u8>)]) {
+fn corte_de_luz(informe: &mut Informe, imgs: &[Img]) {
     informe.probar_con("btrfs: corte de luz en medio de la confirmación", |detalle| {
         let base = imagen(imgs, "zstd.img")?;
         let hora_fija = hora();
@@ -854,6 +950,361 @@ fn corte_de_luz(informe: &mut Informe, imgs: &[(String, Vec<u8>)]) {
         Ok(dice(
             format!("corta la confirmación en varios puntos de sus {} escrituras", total),
             format!("{} veces la generación anterior entera, {} la nueva entera", viejas, nuevas),
+        ))
+    });
+}
+
+/// Bytes con poca repetición (no se comprimen).
+fn azar(largo: usize, semilla: u64) -> Vec<u8> {
+    let mut x = semilla.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    (0..largo)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// Compresión al escribir: por la propiedad del archivo, por su bandera y
+/// por la opción del volumen.
+fn compresion_al_escribir(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar_con("btrfs: comprimir al escribir con zlib, lzo y zstd", |detalle| {
+        let mut v = montar(imagen(imgs, "principal.img")?, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        let raiz = v.raiz();
+        let datos = comprimible();
+        let mut casos: Vec<(&[u8], u8)> = Vec::new();
+        for (nombre, valor, codigo) in [(&b"c-zlib.txt"[..], &b"zlib"[..], 1u8), (b"c-lzo.txt", b"lzo", 2), (b"c-zstd.txt", b"zstd:3", 3)] {
+            let f = ex(&mut v, "crear", |v| v.crear(raiz, nombre, &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+            ex(&mut v, "propiedad de compresión", |v| v.poner_atributo_extendido(f, b"btrfs.compression", valor))?;
+            escribir_todo(&mut v, f, 0, &datos)?;
+            casos.push((nombre, codigo));
+        }
+        // La bandera del nodo (chattr +c): sin opción del volumen, zlib.
+        let f = ex(&mut v, "crear", |v| v.crear(raiz, b"c-bandera.txt", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        ex(&mut v, "bandera comprimir", |v| v.poner_banderas_nodo(f, 1 << 11, 0))?;
+        escribir_todo(&mut v, f, 0, &datos)?;
+        casos.push((b"c-bandera.txt", 1));
+        // La opción del volumen (compress=zstd).
+        v.poner_compresion(Some(Compresion::Zstd));
+        let f = ex(&mut v, "crear", |v| v.crear(raiz, b"c-volumen.txt", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, f, 0, &datos)?;
+        casos.push((b"c-volumen.txt", 3));
+        // Lo que no se achica queda sin comprimir.
+        let ruido = azar(300_000, 5);
+        let f = ex(&mut v, "crear", |v| v.crear(raiz, b"ruido.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, f, 0, &ruido)?;
+        casos.push((b"ruido.bin", 0));
+        v.poner_compresion(None);
+        for &(nombre, codigo) in &casos {
+            let n = ex(&mut v, "buscar", |v| v.buscar(raiz, nombre))?;
+            let ext = ex(&mut v, "extensiones", |v| v.extensiones_de(n))?;
+            let en_disco: u64 = ext.iter().map(|e| e.3).sum();
+            let del_archivo: u64 = ext.iter().map(|e| e.1).sum();
+            exigir(ext.iter().all(|e| e.4 == codigo), || {
+                format!("{}: compresiones {:?}, se esperaba {}", String::from_utf8_lossy(nombre), ext.iter().map(|e| e.4).collect::<Vec<_>>(), codigo)
+            })?;
+            if codigo != 0 {
+                exigir(en_disco * 3 < del_archivo, || format!("{}: {} bytes en disco para {}", String::from_utf8_lossy(nombre), en_disco, del_archivo))?;
+            }
+            detalle.push(format!("{}: {} extensiones, {} bytes en disco para {}", String::from_utf8_lossy(nombre), ext.len(), en_disco, del_archivo));
+        }
+        let (incompat, _) = v.caracteristicas();
+        exigir(incompat & (1 << 3) != 0 && incompat & (1 << 4) != 0, || format!("características incompatibles {:#x} sin LZO o ZSTD", incompat))?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let mut v = montar(desmontar(v), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        for &(nombre, codigo) in &casos {
+            let leido = leer_ruta(&mut v, core::str::from_utf8(nombre).unwrap_or(""))?;
+            let esperado = if codigo == 0 { &ruido } else { &datos };
+            exigir(&leido == esperado, || format!("{} distinto al volver a montar", String::from_utf8_lossy(nombre)))?;
+        }
+        // Reescribir en medio de lo comprimido.
+        let n = ruta(&mut v, "c-lzo.txt")?;
+        escribir_todo(&mut v, n, 700_000, b"EN MEDIO")?;
+        let mut esp = datos.clone();
+        esp[700_000..700_008].copy_from_slice(b"EN MEDIO");
+        exigir(leer_ruta(&mut v, "c-lzo.txt")? == esp, || String::from("c-lzo.txt tras escribir en medio"))?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        Ok(dice("cada archivo queda con su algoritmo y se lee igual tras volver a montar", format!("{} archivos", casos.len())))
+    });
+}
+
+/// El `..` de un subvolumen anidado que no se copió en dos instantáneas.
+fn padre_de_subvolumen_ausente(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar("btrfs: «..» exacto del lugar de un subvolumen anidado en instantáneas", || {
+        let mut v = montar(imagen(imgs, "principal.img")?, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        let raiz = v.raiz();
+        let sub = ruta(&mut v, "sub")?;
+        ex(&mut v, "subvolumen anidado", |v| v.crear_subvolumen(sub, b"anidado", Permisos(0o755), 0, 0))?;
+        let lugar = ex(&mut v, "carpeta", |v| v.crear(raiz, b"fotos", &NodoNuevo::directorio(Permisos(0o755), 0, 0)))?;
+        let f1 = ex(&mut v, "instantánea 1", |v| v.crear_instantanea(sub, raiz, b"foto1", false))?;
+        let f2 = ex(&mut v, "instantánea 2", |v| v.crear_instantanea(sub, lugar, b"foto2", true))?;
+        let mut vistos = Vec::new();
+        for (f, quien) in [(f1, "foto1"), (f2, "fotos/foto2")] {
+            let hueco = ex(&mut v, "buscar anidado", |v| v.buscar(f, b"anidado"))?;
+            let a = ex(&mut v, "atributos", |v| v.atributos(hueco))?;
+            exigir(a.tipo == TipoNodo::Directorio, || format!("{}/anidado no es un directorio", quien))?;
+            let arriba = ex(&mut v, "..", |v| v.buscar(hueco, b".."))?;
+            let (s_arriba, d_arriba) = ex(&mut v, "ubicación", |v| v.ubicacion(arriba))?;
+            let (s_foto, d_foto) = ex(&mut v, "ubicación", |v| v.ubicacion(f))?;
+            exigir((s_arriba, d_arriba) == (s_foto, d_foto), || {
+                format!("el «..» de {}/anidado es ({}, {}) y debía ser ({}, {})", quien, s_arriba, d_arriba, s_foto, d_foto)
+            })?;
+            vistos.push(format!("{}: ({}, {})", quien, s_arriba, d_arriba));
+        }
+        // Lo mismo después de volver a montar.
+        let mut v = montar(desmontar(v), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        let f2 = ruta(&mut v, "fotos/foto2")?;
+        let hueco = ex(&mut v, "buscar anidado", |v| v.buscar(f2, b"anidado"))?;
+        let arriba = ex(&mut v, "..", |v| v.buscar(hueco, b".."))?;
+        exigir(v.ubicacion(arriba).ok() == v.ubicacion(f2).ok(), || String::from("el «..» cambió al volver a montar"))?;
+        Ok(dice("cada lugar vacío vuelve a su propia instantánea", vistos.join("; ")))
+    });
+}
+
+fn montar_varios(mut discos: Vec<Disperso>, opciones: OpcionesMontaje) -> Result<Volumen<Disperso>, Falla> {
+    if discos.is_empty() {
+        return Err(Falla::texto("sin aparatos"));
+    }
+    let primero = discos.remove(0);
+    match btrfs::montar_aparatos(primero, discos, opciones) {
+        Ok(mut v) => {
+            v.poner_hora(hora());
+            Ok(v)
+        }
+        Err(f) => Err(Falla::texto(format!("montar varios: {} — {}", f.error, f.motivo))),
+    }
+}
+
+/// Un volumen RAID5 o RAID6 vacío hecho por mkfs.btrfs: escribir, leer,
+/// leer sin uno (o dos) de sus aparatos y reparar con la paridad.
+fn raid_con_paridad(informe: &mut Informe, imgs: &[Img], perfil: &str, aparatos: usize) {
+    informe.probar_con(&format!("btrfs {}: escribir, leer sin aparatos y reparar con la paridad", perfil), |detalle| {
+        let discos: Vec<Disperso> = (1..=aparatos).map(|i| disperso(imgs, &format!("{}-{}.img", perfil, i))).collect::<Result<_, _>>()?;
+        let mut v = montar_varios(discos, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        exigir(!v.solo_lectura(), || format!("quedó de solo lectura: {}", v.motivo_solo_lectura().unwrap_or("")))?;
+        exigir(v.aparatos_presentes().len() == aparatos, || format!("aparatos {:?}", v.aparatos_presentes()))?;
+        for g in v.grupos() {
+            detalle.push(format!("grupo {:#x}: {} {} de {} bytes", g.inicio, g.tipo, g.perfil, g.largo));
+        }
+        let raiz = v.raiz();
+        let grande = patron(3_000_000, 21);
+        let a = ex(&mut v, "crear", |v| v.crear(raiz, b"grande.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, a, 0, &grande)?;
+        let d = ex(&mut v, "carpeta", |v| v.crear(raiz, b"carpeta", &NodoNuevo::directorio(Permisos(0o755), 0, 0)))?;
+        for i in 0..200 {
+            let nombre = format!("f{:03}.txt", i);
+            let f = ex(&mut v, "crear", |v| v.crear(d, nombre.as_bytes(), &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+            escribir_todo(&mut v, f, 0, format!("archivo {} de {}\n", i, perfil).as_bytes())?;
+        }
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let ext = ex(&mut v, "extensiones", |v| v.extensiones_de(a))?;
+        let logico = ext.first().map(|e| e.2).unwrap_or(0);
+        let discos = v.en_aparatos();
+        let comprobar = |v: &mut Volumen<Disperso>| -> Result<(), Falla> {
+            exigir(leer_ruta(v, "grande.bin")? == patron(3_000_000, 21), || String::from("grande.bin distinto"))?;
+            for i in [0usize, 77, 199] {
+                let t = leer_ruta(v, &format!("carpeta/f{:03}.txt", i))?;
+                exigir(t == format!("archivo {} de {}\n", i, perfil).as_bytes(), || format!("carpeta/f{:03}.txt distinto", i))?;
+            }
+            Ok(())
+        };
+        // Todos.
+        let mut v = montar_varios(discos, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        comprobar(&mut v)?;
+        let posiciones = v.posiciones_en_aparatos(logico);
+        let mut discos = v.en_aparatos();
+        // Sin cada aparato (y sin cada par en RAID6).
+        let mut faltas: Vec<Vec<usize>> = (0..aparatos).map(|i| vec![i]).collect();
+        if perfil == "raid6" {
+            for i in 0..aparatos {
+                for j in i + 1..aparatos {
+                    faltas.push(vec![i, j]);
+                }
+            }
+        }
+        for falta in &faltas {
+            let parte: Vec<Disperso> = discos
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !falta.contains(i))
+                .map(|(_, d)| Disperso { bloques: d.bloques.clone(), cantidad: d.cantidad })
+                .collect();
+            let mut v = montar_varios(parte, OpcionesMontaje::LECTURA_ESCRITURA)?;
+            let motivo = String::from(v.motivo_solo_lectura().unwrap_or(""));
+            exigir(v.solo_lectura() && motivo.contains("faltan"), || format!("sin {:?}: solo lectura {} — {}", falta, v.solo_lectura(), motivo))?;
+            comprobar(&mut v).map_err(|f| Falla::texto(format!("sin los aparatos {:?}: {}", falta, f)))?;
+            detalle.push(format!("sin los aparatos {:?}: lee todo — {}", falta, motivo));
+        }
+        // Daño en una franja de datos: la suma lo ve y la paridad lo arregla.
+        let (aparato, fisico) = *posiciones.first().ok_or_else(|| Falla::texto("grande.bin sin posición"))?;
+        let indice = (aparato - 1) as usize;
+        for k in 0..64 {
+            discos[indice].danar(fisico + k * 97);
+        }
+        let mut v = montar_varios(discos, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        comprobar(&mut v).map_err(|f| Falla::texto(format!("con la franja dañada: {}", f)))?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        Ok(dice(
+            format!("escribe en {} aparatos, lee sin {} combinaciones de aparatos y repara una franja dañada", aparatos, faltas.len()),
+            format!("franja dañada en el aparato {} posición {:#x}", aparato, fisico),
+        ))
+    });
+}
+
+/// La caché de espacio libre v1 en un volumen sin árbol de espacio libre.
+fn cache_v1(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar_con("btrfs: caché de espacio libre v1", |detalle| {
+        let mut v = montar(imagen(imgs, "libre-v1.img")?, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        ex(&mut v, "activar la caché v1", |v| v.activar_cache_espacio_v1())?;
+        ex(&mut v, "vaciar", |v| v.vaciar())?;
+        let r = ex(&mut v, "revisar", |v| v.comprobar())?;
+        exigir(r.bien() && r.espacio_libre_revisado, || format!("revisión: {:?}", r.errores))?;
+        let raiz = v.raiz();
+        let f = ex(&mut v, "crear", |v| v.crear(raiz, b"v1.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, f, 0, &patron(1_500_000, 3))?;
+        ex(&mut v, "desenlazar", |v| v.desenlazar(raiz, b"chico.txt"))?;
+        ex(&mut v, "vaciar", |v| v.vaciar())?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let mut v = montar(desmontar(v), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        exigir(leer_ruta(&mut v, "v1.bin")? == patron(1_500_000, 3), || String::from("v1.bin"))?;
+        exigir(leer_ruta(&mut v, "comprimible.txt")? == comprimible(), || String::from("comprimible.txt"))?;
+        let n = ruta(&mut v, "v1.bin")?;
+        escribir_todo(&mut v, n, 100, b"otra vez")?;
+        let r = ex(&mut v, "revisar", |v| v.comprobar())?;
+        exigir(r.bien() && r.espacio_libre_revisado, || format!("revisión tras volver a montar: {:?}", r.errores))?;
+        Ok(dice("la caché de cada grupo se escribe y coincide con lo libre", "al día"))
+    });
+}
+
+/// Balance: todos los grupos se reubican y nada cambia para los archivos.
+fn balance(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar_con("btrfs: balance de todos los grupos", |detalle| {
+        let mut v = montar(imagen(imgs, "principal.img")?, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        let raiz = v.raiz();
+        let f = ex(&mut v, "crear", |v| v.crear(raiz, b"antes.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, f, 0, &patron(2_000_000, 9))?;
+        let sub = ruta(&mut v, "sub")?;
+        ex(&mut v, "instantánea", |v| v.crear_instantanea(sub, raiz, b"foto", true))?;
+        let antes: Vec<u64> = v.grupos().iter().map(|g| g.inicio).collect();
+        let inf = ex(&mut v, "balancear", |v| v.balancear())?;
+        let despues: Vec<u64> = v.grupos().iter().map(|g| g.inicio).collect();
+        for g in v.grupos() {
+            detalle.push(format!("grupo {:#x}: {} {} de {} bytes, {} usados", g.inicio, g.tipo, g.perfil, g.largo, g.usado));
+        }
+        exigir(inf.grupos == antes.len() as u64, || format!("reubicó {} de {} grupos", inf.grupos, antes.len()))?;
+        exigir(antes.iter().all(|g| !despues.contains(g)), || format!("quedan grupos viejos: antes {:x?}, después {:x?}", antes, despues))?;
+        let comprobar = |v: &mut Vol| -> Result<(), Falla> {
+            exigir(leer_ruta(v, "antes.bin")? == patron(2_000_000, 9), || String::from("antes.bin"))?;
+            exigir(leer_ruta(v, "grande.bin")? == grande(), || String::from("grande.bin"))?;
+            exigir(leer_ruta(v, "leeme.txt")? == LEEME, || String::from("leeme.txt"))?;
+            exigir(leer_ruta(v, "foto/dentro.txt")? == DENTRO, || String::from("foto/dentro.txt"))?;
+            exigir(leer_ruta(v, "sub/dentro.txt")? == DENTRO, || String::from("sub/dentro.txt"))?;
+            Ok(())
+        };
+        comprobar(&mut v)?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let mut v = montar(desmontar(v), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        comprobar(&mut v)?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        Ok(dice(
+            "reubica cada grupo, quita los viejos y los archivos siguen iguales",
+            format!("{} grupos, {} extensiones de datos ({} bytes), {} bloques de árbol", inf.grupos, inf.extensiones_datos, inf.bytes_datos, inf.bloques_arbol),
+        ))
+    });
+}
+
+/// Cuotas: lo que se lleva en cada confirmación es lo mismo que contar de
+/// cero.
+fn cuotas(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar_con("btrfs: cuotas al día", |detalle| {
+        let mut v = montar(imagen(imgs, "cuotas.img")?, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        ex(&mut v, "recontar", |v| v.recontar_cuotas())?;
+        exigir(ex(&mut v, "al día", |v| v.cuotas_al_dia())?, || String::from("no quedaron al día tras recontar"))?;
+        let inicial = ex(&mut v, "cuotas", |v| v.cuotas())?;
+        let raiz = v.raiz();
+        let f = ex(&mut v, "crear", |v| v.crear(raiz, b"cuota.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, f, 0, &patron(1_000_000, 4))?;
+        let sub = ruta(&mut v, "sub")?;
+        let g = ex(&mut v, "crear", |v| v.crear(sub, b"en-sub.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, g, 0, &patron(400_000, 6))?;
+        let foto = ex(&mut v, "instantánea", |v| v.crear_instantanea(sub, raiz, b"foto", false))?;
+        let h = ex(&mut v, "buscar", |v| v.buscar(foto, b"en-sub.bin"))?;
+        escribir_todo(&mut v, h, 0, &patron(100_000, 8))?;
+        ex(&mut v, "desenlazar", |v| v.desenlazar(raiz, b"grande.bin"))?;
+        ex(&mut v, "vaciar", |v| v.vaciar())?;
+        let llevadas = ex(&mut v, "cuotas", |v| v.cuotas())?;
+        exigir(ex(&mut v, "al día", |v| v.cuotas_al_dia())?, || String::from("no quedaron al día tras escribir"))?;
+        ex(&mut v, "recontar", |v| v.recontar_cuotas())?;
+        let contadas = ex(&mut v, "cuotas", |v| v.cuotas())?;
+        for (id, rfer, excl) in &llevadas {
+            detalle.push(format!("{}/{}: referido {}, exclusivo {}", id >> 48, id & 0xffff_ffff_ffff, rfer, excl));
+        }
+        exigir(llevadas == contadas, || format!("llevadas {:?} y contadas de cero {:?}", llevadas, contadas))?;
+        exigir(llevadas.len() >= inicial.len() + 1 && llevadas.iter().any(|c| c.0 == 256), || format!("grupos {:?}", llevadas))?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        let mut v = montar(desmontar(v), OpcionesMontaje::LECTURA_ESCRITURA)?;
+        exigir(ex(&mut v, "al día", |v| v.cuotas_al_dia())?, || String::from("no están al día al volver a montar"))?;
+        Ok(dice("las cuentas llevadas en cada confirmación son las de contar de cero", format!("{} grupos de cuota", llevadas.len())))
+    });
+}
+
+/// Registro de árbol: sincronizar sin confirmar, cortar la luz y reproducir
+/// al montar.
+fn registro_de_arbol(informe: &mut Informe, imgs: &[Img]) {
+    informe.probar_con("btrfs: registro de árbol (fsync) y su reproducción al montar", |detalle| {
+        let mut v = montar(imagen(imgs, "zstd.img")?, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        ex(&mut v, "vaciar", |v| v.vaciar())?;
+        let generacion = v.generacion();
+        let confirmaciones = v.confirmaciones();
+        let raiz = v.raiz();
+        let a = ex(&mut v, "crear", |v| v.crear(raiz, b"log.bin", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        escribir_todo(&mut v, a, 0, &patron(300_000, 13))?;
+        ex(&mut v, "sincronizar log.bin", |v| v.sincronizar_nodo(a))?;
+        let c = ruta(&mut v, "chico.txt")?;
+        escribir_todo(&mut v, c, 0, b"CAMBIO")?;
+        ex(&mut v, "sincronizar chico.txt", |v| v.sincronizar_nodo(c))?;
+        let n = ruta(&mut v, "comprimible.txt")?;
+        ex(&mut v, "renombrar", |v| v.renombrar(raiz, b"comprimible.txt", raiz, b"renombrado.txt"))?;
+        ex(&mut v, "sincronizar renombrado", |v| v.sincronizar_nodo(n))?;
+        ex(&mut v, "crear sin sincronizar", |v| v.crear(raiz, b"perdido.txt", &NodoNuevo::archivo(Permisos(0o644), 0, 0)))?;
+        exigir(v.generacion() == generacion && v.confirmaciones() == confirmaciones, || {
+            format!("sincronizar confirmó: generación {} → {}, confirmaciones {} → {}", generacion, v.generacion(), confirmaciones, v.confirmaciones())
+        })?;
+        // Corte de luz: lo que hay en el aparato es lo confirmado más el
+        // registro.
+        let disco = v.abandonar().remove(0);
+        let bytes = disco.en_datos();
+        // De solo lectura no se reproduce.
+        let mut ro = montar(bytes.clone(), OpcionesMontaje::SOLO_LECTURA)?;
+        exigir(ro.buscar(ro.raiz(), b"log.bin").is_err(), || String::from("en solo lectura se ve log.bin"))?;
+        exigir(ro.avisos().iter().any(|a| a.contains("registro")), || String::from("en solo lectura no avisa del registro"))?;
+        let mut v = montar(bytes, OpcionesMontaje::LECTURA_ESCRITURA)?;
+        for a in v.avisos() {
+            detalle.push(format!("aviso: {}", a));
+        }
+        exigir(!v.solo_lectura(), || format!("quedó de solo lectura: {}", v.motivo_solo_lectura().unwrap_or("")))?;
+        exigir(v.avisos().iter().any(|a| a.contains("se reprodujo")), || String::from("no dice que reprodujo el registro"))?;
+        exigir(leer_ruta(&mut v, "log.bin")? == patron(300_000, 13), || String::from("log.bin distinto tras reproducir"))?;
+        exigir(leer_ruta(&mut v, "chico.txt")? == b"CAMBIO", || format!("chico.txt: {:?}", leer_ruta(&mut v, "chico.txt").ok().map(|b| String::from_utf8_lossy(&b).into_owned())))?;
+        exigir(leer_ruta(&mut v, "renombrado.txt")? == comprimible(), || String::from("renombrado.txt"))?;
+        exigir(v.buscar(v.raiz(), b"comprimible.txt").is_err(), || String::from("sigue el nombre viejo comprimible.txt"))?;
+        exigir(v.buscar(v.raiz(), b"perdido.txt").is_err(), || String::from("apareció perdido.txt, que no se sincronizó"))?;
+        exigir(v.generacion() == generacion + 1, || format!("generación {} tras reproducir (antes {})", v.generacion(), generacion))?;
+        let r = revisar(&mut v, detalle)?;
+        detalle.push(r);
+        Ok(dice(
+            "sincronizar no confirma; tras el corte el registro se reproduce y lo no sincronizado no está",
+            format!("generación {} → {}", generacion, v.generacion()),
         ))
     });
 }

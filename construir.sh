@@ -18,8 +18,10 @@
 #   \NUVAROK\PROGRAMAS\EXT*.IMG y DIARIO.IMG imágenes ext2/ext3/ext4 de prueba,
 #                             que inicio monta sobre un disco en memoria
 #   \NUVAROK\PROGRAMAS\BTRFS.IMG volúmenes Btrfs de prueba (uno de 128 MiB
-#                             con metadatos DUP y tres mixtos de 16 MiB con
-#                             zstd, zlib y lzo), guardados sin sus bloques en
+#                             con metadatos DUP, tres mixtos de 16 MiB con
+#                             zstd, zlib y lzo, uno RAID5 de dos aparatos, uno
+#                             RAID6 de tres, uno sin árbol de espacio libre y
+#                             uno con cuotas), guardados sin sus bloques en
 #                             cero; inicio los arma en discos en memoria
 #
 # Solo usa herramientas del sistema anfitrión: cargo, sfdisk, mtools, e2fsprogs
@@ -239,11 +241,25 @@ for par in "zstd xxhash" "zlib sha256" "lzo blake2"; do
     truncate -s 16M "$btrfs_dir/$1.img"
     mkfs.btrfs -q -f -L "NUVAROK-$1" --mixed --csum "$2" --compress "$1" --rootdir "$bz" "$btrfs_dir/$1.img"
 done
+# Varios aparatos (vacíos: mkfs.btrfs solo llena volúmenes de un aparato),
+# uno sin árbol de espacio libre (para la caché v1) y uno con cuotas.
+for i in 1 2; do truncate -s 125M "$btrfs_dir/raid5-$i.img"; done
+mkfs.btrfs -q -f -L NUVAROK-RAID5 -m raid5 -d raid5 \
+    "$btrfs_dir/raid5-1.img" "$btrfs_dir/raid5-2.img" > /dev/null 2>&1
+for i in 1 2 3; do truncate -s 125M "$btrfs_dir/raid6-$i.img"; done
+mkfs.btrfs -q -f -L NUVAROK-RAID6 -m raid6 -d raid6 \
+    "$btrfs_dir/raid6-1.img" "$btrfs_dir/raid6-2.img" "$btrfs_dir/raid6-3.img" > /dev/null 2>&1
+truncate -s 64M "$btrfs_dir/libre-v1.img"
+mkfs.btrfs -q -f -L NUVAROK-V1 -O ^free-space-tree,^block-group-tree --rootdir "$bz" "$btrfs_dir/libre-v1.img"
+truncate -s 64M "$btrfs_dir/cuotas.img"
+mkfs.btrfs -q -f -L NUVAROK-CUOTAS -O quota --rootdir "$bc" -u rw:sub "$btrfs_dir/cuotas.img"
 # Formato de BTRFS.IMG (todo en little endian): «NVBTRFS1», cantidad (u32), y
 # por imagen: largo del nombre (u16), nombre, tamaño (u64), cantidad de
 # tramos (u32) y cada tramo con su posición (u64), su largo (u32) y sus bytes.
 python3 -I - "$btrfs_dir/btrfs.img" "$btrfs_dir"/principal.img "$btrfs_dir"/zstd.img \
-    "$btrfs_dir"/zlib.img "$btrfs_dir"/lzo.img <<'PY'
+    "$btrfs_dir"/zlib.img "$btrfs_dir"/lzo.img "$btrfs_dir"/raid5-1.img "$btrfs_dir"/raid5-2.img \
+    "$btrfs_dir"/raid6-1.img "$btrfs_dir"/raid6-2.img "$btrfs_dir"/raid6-3.img \
+    "$btrfs_dir"/libre-v1.img "$btrfs_dir"/cuotas.img <<'PY'
 import os, struct, sys
 salida, imagenes = sys.argv[1], sys.argv[2:]
 with open(salida, "wb") as f:

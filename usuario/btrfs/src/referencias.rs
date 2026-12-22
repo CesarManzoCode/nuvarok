@@ -247,6 +247,7 @@ impl<B: AparatoBloques> Volumen<B> {
             e.nivel = nivel;
         }
         *e.deltas.entry(b).or_insert(0) += delta;
+        self.tocar_cuota(bytenr, arbol, nivel, largo, &b);
     }
 
     /// Enciende banderas del ítem de un bloque de árbol.
