@@ -290,6 +290,16 @@ Mientras el objeto de memoria vive, cada pedido da otra manija del mismo;
 cuando desaparece (sin manijas ni mapeos) la consola recupera la pantalla
 (E-014).
 
+`PantallaCambiar` (recurso `Pantalla`) lo usa el manejador de video para
+decirle al núcleo cuál es la imagen a la vista: una memoria física (o
+rebanada), un desplazamiento y un `InfoPantalla`. El núcleo comprueba formato,
+medidas y que el tramo esté entero dentro de un BAR de un aparato de pantalla,
+mapea ese BAR una sola vez con combinación de escrituras y pasa la consola a
+esa superficie; con memoria 0 vuelve a la del firmware. Así la pantalla de
+fallos se ve aunque el modo haya cambiado (D-035). El núcleo no toca registros
+de pantalla: un cursor, un plano o una salida apagada siguen como estén
+([I-048](../investigacion/propia/I-048.md)).
+
 ### ACPI
 `AcpiTabla` copia una tabla (incluida la DSDT); `AcpiEvaluar` evalúa un
 objeto del espacio de nombres con argumentos y resultado serializados
@@ -303,7 +313,9 @@ derechos de la manija.
 
 ### Lo que pide a otras piezas
 - `consola::pantalla_firmware() -> Option<comun::arranque::Pantalla>`,
-  `consola::ceder_pantalla()` y `consola::recuperar_pantalla()`;
+  `consola::ceder_pantalla()`, `consola::recuperar_pantalla()`,
+  `consola::cambiar_superficie` y `consola::cabe_texto`;
+  `ObjetoMemoria::rango_fisico`;
   `ObjetoMemoria::al_desaparecer`.
 - `energia::reclamar_gpe`, `rearmar_gpe`, `soltar_gpe` para los GPE.
 - `cpu::idt::{reservar_vector, registrar}`, `cpu::ioapic::{enrutar,

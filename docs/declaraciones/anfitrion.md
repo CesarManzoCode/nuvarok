@@ -3,7 +3,7 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, disco, usb, red, sonido, aparatos, programas, llamadas]
+depende_de: [comun, biblioteca, administrador, disco, usb, red, sonido, video, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
@@ -43,10 +43,12 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
 ### Biblioteca (`lib.rs`)
 - `MANEJADORES`: la tabla de manejadores que el anfitrión sabe correr. Cada
   entrada trae el nombre de su canal de servicio (`disco`, `usb`, `red`,
-  `sonido`), su archivo propio en el paquete de arranque, cómo llama su
+  `sonido`, `video`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-  constantes: `disco::usa`, `usb::usa`, `red::usa`, `sonido::usa`), `cliente_de` (el
+  constantes: `disco::usa`, `usb::usa`, `red::usa`, `sonido::usa`, `video::usa`),
+  los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`), qué
+  `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:
   `usb` lo es de `red`, para registrar las interfaces RNDIS) y `servir`, que
   además de su canal, su conexión con el administrador y los aparatos del
@@ -62,7 +64,8 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
 - `Enlaces`: las conexiones que el anfitrión da a un manejador de las que lo
   unen con otro de su proceso: `servicio` (para un cliente: su conexión con el
   servicio de aquel) y `clientes` (para un servidor: los extremos que sus
-  clientes del mismo proceso usan con él).
+  clientes del mismo proceso usan con él), y los `recursos` y `archivos` que
+  ese manejador pidió, de los que llegaron al proceso.
 - `NOMBRE_CANAL_ADMINISTRADOR` (`administrador`), `NOMBRE_PROCESO`
   (`anfitrion`) y `ARCHIVO` (`anfitrion.elf`).
 

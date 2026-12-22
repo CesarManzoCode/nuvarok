@@ -39,6 +39,9 @@ Dibuja texto sobre un framebuffer lineal sin memoria dinámica ni candados.
   (fila inicial y filas), escala 1 a 4, cursor, colores, `\n`, `\r`, `\t`,
   retroceso, desplazamiento y `escribir_en`. El desplazamiento mueve celdas en
   memoria y dibuja solo las que cambian; nunca lee el framebuffer.
+- `Consola::cambiar_lienzo` pasa la consola a otro framebuffer (otra
+  resolución, formato o dirección) conservando las últimas filas y las columnas
+  que caben, y redibuja todo si no está oculta.
 - Secuencias de color: `ESC[n m` con 0, 30–37, 40–47, 90–97, 100–107, 39 y 49.
 - `Consola::reconstruir` retoma el cursor de `EstadoConsola` sobre el mismo
   framebuffer. La pantalla no se toca, pero las celdas empiezan vacías: lo
