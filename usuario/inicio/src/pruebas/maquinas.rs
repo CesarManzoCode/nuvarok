@@ -11,7 +11,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
-use maquinas::interfaz::{AparatoVirtual, EspacioBus, MemoriaInvitado};
+use maquinas::interfaz::{AparatoVirtual, EspacioBus};
 use maquinas::{Arranque, Configuracion, ErrorMaquina, Estado, Maquina};
 use nv::hilo;
 use nv::interfaz::TipoRecurso;

@@ -51,6 +51,15 @@ pub fn xcr0_anfitrion() -> u64 {
     (u64::from(alto) << 32) | u64::from(bajo)
 }
 
+/// Bytes del área de estado vectorial que usa el núcleo: la de los
+/// componentes activos en su XCR0 (`VECTORIAL` exige el largo exacto).
+pub fn tamano_vectorial() -> usize {
+    if __cpuid_count(1, 0).ecx & bit(27) == 0 {
+        return 512;
+    }
+    __cpuid_count(0xD, 0).ebx as usize
+}
+
 /// Bits que hacen falta para numerar `n` procesadores.
 fn bits_de_id(n: u32) -> u32 {
     n.next_power_of_two().trailing_zeros()

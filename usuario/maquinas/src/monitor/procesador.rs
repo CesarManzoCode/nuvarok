@@ -126,16 +126,9 @@ impl<'a> Vcpu<'a> {
         let g: RegistrosInvitado = leer(&pv, estado::GENERAL)?;
         let ev: EventosInvitado = leer(&pv, estado::EVENTOS)?;
         let ctl: ControlInvitado = leer(&pv, estado::CONTROL)?;
-        let mut vectorial = alloc::vec![0u8; 576];
-        // El área vectorial mide lo que diga el núcleo.
-        loop {
-            match pv.leer_estado(estado::VECTORIAL, &mut vectorial) {
-                Ok(()) => break,
-                Err(Error::BuferChico) if vectorial.len() < 1 << 16 => vectorial.resize(vectorial.len() + 64, 0),
-                Err(Error::ArgumentoInvalido) if vectorial.len() < 1 << 16 => vectorial.resize(vectorial.len() + 64, 0),
-                Err(e) => return Err(format!("leer el estado vectorial: {}", e.nombre())),
-            }
-        }
+        let mut vectorial = alloc::vec![0u8; cpuid::tamano_vectorial()];
+        pv.leer_estado(estado::VECTORIAL, &mut vectorial)
+            .map_err(|e| format!("leer el estado vectorial ({} bytes): {}", vectorial.len(), e.nombre()))?;
         placa.tejido.registrar(id, pv.clone());
         let mut v = Vcpu {
             placa,
@@ -287,6 +280,8 @@ impl<'a> Vcpu<'a> {
     pub fn correr(&mut self) -> Result<(), String> {
         let tejido = self.placa.tejido.clone();
         loop {
+            // Lo que se pida desde aquí impide la próxima entrada.
+            tejido.preparar(self.id);
             if tejido.salir.load(Ordering::SeqCst) {
                 return Ok(());
             }
@@ -300,7 +295,6 @@ impl<'a> Vcpu<'a> {
                 self.placa.control.aparcar();
                 continue;
             }
-            tejido.preparar(self.id);
             match tejido.tomar_senal(self.id) {
                 Some(Senal::Init) => {
                     // INIT al procesador de arranque reinicia la placa.
