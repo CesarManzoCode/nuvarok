@@ -50,19 +50,19 @@ pub fn ejecutar(
     programas: &[ProgramaInicial],
     admin: Option<&Administrador>,
     manejadores: &mut Manejadores,
-) {
+) -> Option<Cliente> {
     informe.seccion("sonido (HD Audio)");
     let Some(admin) = admin else {
         informe.probar("Lanzar el servicio de sonido", || {
             Err(Falla::texto("el administrador de aparatos no está corriendo: el servicio de sonido le pide sus controladores a él"))
         });
-        return;
+        return None;
     };
     let mut lanzamiento: Option<Cliente> = None;
     informe.probar("Lanzar el servicio de sonido (ProcesoCrear, ProcesoCargar, ProcesoDarManija, ProcesoIniciar)", || {
         lanzar_servicio(ctx, programas, admin, manejadores, &mut lanzamiento)
     });
-    let Some(cliente) = lanzamiento else { return };
+    let Some(cliente) = lanzamiento else { return None };
 
     informe.probar("Volver a preguntar a cada pin (REVISAR)", || {
         let cambios = cliente.revisar().map_err(|e| falla("REVISAR", e))?;
@@ -200,6 +200,8 @@ pub fn ejecutar(
     if let Some(e) = elegida {
         informe.probar_con(&format!("Captura de 0,3 s de «{}» (no se guarda)", e.nombre()), |detalle| capturar(&cliente, e, detalle));
     }
+    // El servicio queda corriendo: `sistema` recibe una conexión suya.
+    Some(cliente)
 }
 
 fn lanzar_servicio(

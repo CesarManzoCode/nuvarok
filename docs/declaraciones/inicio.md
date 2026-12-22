@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, escritorio, dibujo]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237]
 zonas_protegidas:
@@ -52,8 +52,18 @@ pueden salir líneas de detalle en gris.
 informe sigue. Al final provoca el fallo no atendido de un hijo (como una
 prueba más), guarda el informe en la USB, escribe el resumen (cada fallo, cada
 no soportada, si se pudo guardar el informe y, **al final, la línea de la
-cuenta total**: cuántas bien, con fallo y no soportadas) y se queda reescribiendo cada segundo, con cadencia fija
-y en el mismo renglón, el tiempo encendido y la memoria libre (E-016).
+cuenta total**: cuántas bien, con fallo y no soportadas).
+
+**Entrada a Nuvarok (`entrar.rs`).** Con el resumen a la vista espera 15
+segundos y lanza [sistema](sistema.md) en un grupo propio, con conexiones a los
+servicios que quedaron corriendo (usb, video, red, un `hora.elf` nuevo, sonido,
+política de energía y disco **de solo lectura**), el id del aparato de arranque,
+el recurso raíz y los programas del paquete. Lo que falte se dice y no lo
+impide; un fallo en las pruebas tampoco. Mientras `sistema` vive, `inicio` no
+escribe en la consola y conserva vivos los servicios. Si `sistema` termina, dice
+con qué código y lo vuelve a lanzar, hasta tres veces; después se queda
+reescribiendo cada segundo, con cadencia fija y en el mismo renglón, el tiempo
+encendido y la memoria libre (E-016).
 
 **Informe en la USB (`guardar.rs`).** La pantalla solo guarda lo último, así
 que con muchos fallos se pierden la cuenta y los primeros (D-035). `Informe`
@@ -85,7 +95,7 @@ partición `NUVAROK-PRUEBAS` de la USB desde la que corre Nuvarok: 256 MiB con t
 reconoce igual que para guardar el informe, y cada pieza recibe un aparato de
 bloques acotado a su zona (`Uso`), que rechaza todo pedido fuera de ella:
 respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, capas
-232–256 (la de capas la usa después el montaje `ALMACEN`). La partición no trae
+232–256 (la de capas la usa después el montaje `DISCO`). La partición no trae
 contenido conocido: cada prueba prepara su zona.
 
 **Orden de las últimas secciones.** El video va casi al final porque cambia lo
@@ -433,7 +443,7 @@ por el código de salida del hijo.
   Devuelve las conexiones con el servicio (`disco::Servicio`: la de todos los
   derechos y la de solo lectura); el servicio queda corriendo, en su proceso o
   en el `anfitrion` (lo guarda `manejadores`, `Manejadores::lanzado_de`); de la
-  conexión con todos los derechos sale la que se le da a `hibernar`.
+  conexión con todos los derechos salen las que se les dan a `hibernar` y a `sistema`.
 - `hibernar` (justo después de `disco`): lanza `hibernar.elf` del paquete de
   arranque con `biblioteca::lanzar` (canal `hibernar`, un recurso
   `Hibernacion` derivado y una conexión con escritura con el disco) y le pasa
@@ -636,6 +646,10 @@ el servicio), no escribe la configuración de ningún
   y `configuracion` simulados por hilos: identidades, super sudo, negativas,
   espera por claves malas, vencimiento y revocación, discos USB e internos,
   particiones EFI, un disco que se desconecta, montajes y registro (declaración `ancla`).
+- `sistema` (la última antes del fallo no atendido): arma las conexiones que
+  recibirá `sistema.elf`, lo lanza en modo de prueba (levanta sus servicios en
+  memoria) y comprueba que cada mensaje de `entorno` va y vuelve igual. No toma
+  la consola ni lee ningún disco.
 - `video`, parte de pantalla (la corre el servicio de video a pedido): cuentas
   de plazos contra lo leído de la gráfica en marcha, conectores y EDID, cuadros y
   aviso de blanqueo; después cambia la superficie, pone un segundo plano, un
@@ -719,11 +733,13 @@ grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
   por `offset_of!`; cualquier cambio de campos pide revisar `programas.rs`.
 - `pruebas/avisos.rs#inicio_leer_reparado`: el rango y el reparo.
 - `pruebas/aparatos.rs#elegir`: la regla que protege el almacenamiento.
+- `entrar.rs#conexiones`: la conexión con `disco` que recibe `sistema` puede
+  escribir; `sistema` solo se la pasa al ancla.
 - `pruebas/disco.rs`: toda petición va por la conexión de solo lectura; una
   prueba que escriba va en la zona de pruebas.
 - `pruebas/hibernar.rs`: `HIBERNAR` solo se pide cuando `BUSCAR` dijo que no
   hay partición; con partición, pedirlo apaga la máquina y escribe en el
-  disco ([D-012](../decisiones/D-012.md)).
+  disco.
 
 ## Dónde tener más cuidado
 - **Recursos de un solo dueño** (el transporte del depurador, un puerto

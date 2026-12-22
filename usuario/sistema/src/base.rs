@@ -1,0 +1,109 @@
+//! Lo que `inicio` le dio a `sistema` y con lo que se lanza todo lo demás.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use entorno::codec::Lector;
+use entorno::sesion::tomar_canal;
+use entorno::sistema::recibe;
+use nv::entrada::ProgramaInicial;
+use nv::interfaz::{TipoRecurso, papel};
+use nv::lanzar::{Archivo, Entrega, Lanzado};
+use nv::{Canal, Grupo, Inicio, Manija, Recurso};
+
+pub struct Base {
+    pub grupo: Option<Grupo>,
+    pub raiz: Option<Recurso>,
+    /// Los archivos del paquete de arranque.
+    pub paquete: Vec<ProgramaInicial>,
+    pub usb: Option<usb::Cliente>,
+    pub video: Option<video::cliente::Cliente>,
+    pub red: Option<red::Cliente>,
+    pub hora: Option<hora::Cliente>,
+    pub sonido: Option<sonido::Cliente>,
+    pub energia: Option<politica_energia::Cliente>,
+    pub disco: Option<disco::Cliente>,
+    /// Id en `usb` del disco desde el que arrancó Nuvarok.
+    pub arranque: Option<u32>,
+    /// Con este canal se corre la prueba de `inicio` y no se toca nada.
+    pub prueba: Option<Canal>,
+}
+
+impl Base {
+    pub fn tomar(inicio: &mut Inicio) -> Base {
+        let arranque = tomar_canal(inicio, recibe::ARRANQUE)
+            .and_then(|c| c.leer().ok())
+            .and_then(|m| Lector(&m.datos).u32().ok());
+        Base {
+            arranque,
+            usb: tomar_canal(inicio, recibe::USB).map(usb::Cliente::nuevo),
+            video: tomar_canal(inicio, recibe::VIDEO).map(video::cliente::Cliente::nuevo),
+            red: tomar_canal(inicio, recibe::RED).map(red::Cliente::nuevo),
+            hora: tomar_canal(inicio, recibe::HORA).map(hora::Cliente::nuevo),
+            sonido: tomar_canal(inicio, recibe::SONIDO).map(sonido::Cliente::nuevo),
+            energia: tomar_canal(inicio, recibe::ENERGIA).map(politica_energia::Cliente::nuevo),
+            disco: tomar_canal(inicio, recibe::DISCO).map(disco::Cliente::nuevo),
+            prueba: tomar_canal(inicio, recibe::PRUEBA),
+            grupo: inicio.tomar_grupo_raiz(),
+            raiz: inicio.tomar_recurso_raiz(),
+            paquete: inicio.tomar_programas(),
+        }
+    }
+
+    pub fn programa(&self, nombre: &str) -> Option<&ProgramaInicial> {
+        self.paquete.iter().find(|p| p.nombre.eq_ignore_ascii_case(nombre))
+    }
+
+    pub fn grupo_hijo(&self) -> Result<Grupo, String> {
+        let g = self.grupo.as_ref().ok_or_else(|| String::from("el mensaje inicial no trajo el grupo raíz"))?;
+        g.crear_hijo(0).map_err(|e| format!("GrupoCrear: {} ({:?})", e.nombre(), e))
+    }
+
+    /// Lanza un programa del paquete en `grupo`.
+    pub fn lanzar(&self, grupo: &Grupo, archivo: &str, entregas: Vec<Entrega>) -> Result<Lanzado, String> {
+        let p = self.programa(archivo).ok_or_else(|| format!("el paquete de arranque no trae «{}»", archivo))?;
+        let a = Archivo::entero(&p.nombre, &p.memoria).map_err(|e| format!("medir «{}»: {} ({:?})", archivo, e.nombre(), e))?;
+        let nombre = archivo.strip_suffix(".elf").unwrap_or(archivo);
+        nv::lanzar::lanzar(grupo, nombre, &a, &[], entregas).map_err(|f| format!("lanzar «{}»: {}", archivo, f))
+    }
+
+    /// Una copia del recurso raíz, para quien le toca tenerlo.
+    pub fn entrega_raiz(&self) -> Result<Entrega, String> {
+        let r = self.raiz.as_ref().ok_or_else(|| String::from("el mensaje inicial no trajo el recurso raíz"))?;
+        let manija = r.duplicar_igual().map_err(|e| format!("duplicar el recurso raíz: {} ({:?})", e.nombre(), e))?;
+        Ok(Entrega { manija, papel: papel::RECURSO_RAIZ, indice: 0, nombre: String::new() })
+    }
+
+    pub fn entrega_recurso(&self, tipo: TipoRecurso, nombre: &str) -> Result<Entrega, String> {
+        let r = self.raiz.as_ref().ok_or_else(|| String::from("el mensaje inicial no trajo el recurso raíz"))?;
+        let r = r.derivar(tipo).map_err(|e| format!("derivar el recurso {:?}: {} ({:?})", tipo, e.nombre(), e))?;
+        Ok(Entrega { manija: r.en_manija(), papel: papel::RECURSO, indice: tipo as u32, nombre: String::from(nombre) })
+    }
+}
+
+pub fn entrega(c: Canal, nombre: &str) -> Entrega {
+    Entrega { manija: c.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(nombre) }
+}
+
+pub fn entrega_manija(manija: Manija, nombre: &str) -> Entrega {
+    Entrega { manija, papel: papel::CANAL, indice: 0, nombre: String::from(nombre) }
+}
+
+pub fn par() -> Result<(Canal, Canal), String> {
+    Canal::crear().map_err(|e| format!("CanalCrear: {} ({:?})", e.nombre(), e))
+}
+
+/// Un canal sin nadie al otro lado: lo que recibe un programa en lugar de un
+/// servicio que no está, para que cada pedido falle en vez de faltarle.
+pub fn muerto() -> Result<Canal, String> {
+    par().map(|p| p.0)
+}
+
+/// Un canal con un solo mensaje ya escrito.
+pub fn mensaje(datos: &[u8]) -> Result<Canal, String> {
+    let (lectura, escritura) = par()?;
+    escritura.escribir(datos).map_err(|e| format!("CanalEscribir: {} ({:?})", e.nombre(), e))?;
+    Ok(lectura)
+}

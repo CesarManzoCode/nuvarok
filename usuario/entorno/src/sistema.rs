@@ -35,6 +35,10 @@ pub mod recibe {
     pub const DISCO: &str = "disco";
     /// Canal con un solo mensaje: `u32` id del aparato USB de arranque.
     pub const ARRANQUE: &str = "arranque";
+    /// Solo en la prueba de `inicio`: `sistema` levanta los servicios en
+    /// memoria, contesta por aquí un mensaje (`textos`: una línea por cosa
+    /// comprobada) y termina, sin consola ni disco.
+    pub const PRUEBA: &str = "prueba";
     // Además: papel::GRUPO_RAIZ, papel::RECURSO_RAIZ y cada archivo del
     // paquete de arranque con papel::PROGRAMA.
 }
@@ -202,9 +206,11 @@ impl Sistema {
     }
 
     pub fn instalado(&self, datos: &Basico) -> R<()> {
-        let mut e = Escritor::default();
+        // Lleva claves: sin crecer al escribirlas y con las copias en cero.
+        let largo = 16 + datos.persona.len() + datos.contrasena.len() + datos.super_sudo.len() + datos.particion.len();
+        let mut e = Escritor(Vec::with_capacity(largo));
         datos.escribir(&mut e);
-        self.0.pedir(orden::INSTALADO, &e, &[]).map(drop)
+        self.0.pedir_secreto(orden::INSTALADO, e)
     }
 
     pub fn escritorio(&self) -> R<()> {
