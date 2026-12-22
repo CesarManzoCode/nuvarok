@@ -307,6 +307,7 @@ Lista dada a César el 2026-12-20, sacada de sus decisiones, de
 y de lo construido. César dice cuáles siguen; los números son los que él usa.
 El 2026-12-22 César ordenó corregirla: lo propio de Nuvarok va antes de la personalidad Linux
 ([D-054](docs/decisiones/D-054.md)), y los puntos 17 a 25 cambiaron de número (los de Linux eran 17 a 20; los propios, 21 a 25).
+El gestor de paquetes (antes 24) quedó en la personalidad Linux, porque los gestores son programas de Linux.
 
 Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hecho y probado, `[p]` pausado.
 
@@ -336,13 +337,13 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 - [ ] 17. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)).
 - [ ] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)).
 - [ ] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)).
-- [ ] 20. Elección y descarga del gestor de paquetes, y varios gestores con su guarda de super sudo ([D-028](docs/decisiones/D-028.md), [D-034](docs/decisiones/D-034.md)).
-- [ ] 21. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)).
+- [ ] 20. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)).
 
 **Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
-- [ ] 22. Llamadas al sistema de Linux atendidas por la personalidad.
-- [ ] 23. Señales, fork/exec, grupos y sesiones de procesos, terminales (tty/pty), tuberías, epoll y eventfd.
-- [ ] 24. Que los programas de Linux corran tal cual, pacman entre ellos.
+- [ ] 21. Llamadas al sistema de Linux atendidas por la personalidad.
+- [ ] 22. Señales, fork/exec, grupos y sesiones de procesos, terminales (tty/pty), tuberías, epoll y eventfd.
+- [ ] 23. Que los programas de Linux corran tal cual.
+- [ ] 24. Elección y descarga del gestor de paquetes (pacman), y varios gestores con su guarda de super sudo ([D-028](docs/decisiones/D-028.md), [D-034](docs/decisiones/D-034.md)).
 - [ ] 25. Paquetes de varias distribuciones, cada una con su espacio ([D-044](docs/decisiones/D-044.md)).
 
 **Para usarlo como su sistema**
