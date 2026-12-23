@@ -313,10 +313,13 @@ usuarios, firma mala) es un error y no se monta.
   - No hay redimensionado en línea. `formatear` no crea volúmenes con
     `meta_bg`: un aparato cuyos descriptores no quepan en un grupo se rechaza
     con `NoSoportado`.
-  - `formatear` no se ha probado todavía en la máquina ni con `e2fsck`; el
+  - `formatear` pasó sus pruebas en la máquina real el 2026-12-22 y formateó
+    la partición de la instalación en la memoria USB, que Linux monta en solo
+    lectura; no se ha revisado con `e2fsck`. El
     camino de `64bit` (más de 16 TiB) no lo recorre ninguna prueba.
 - **Las pruebas corren solo en la máquina real**, sobre discos en memoria: el
-  2026-12-21 pasaron todas; ningún volumen de un disco real se ha montado. El
+  2026-12-21 pasaron todas. El 2026-12-22 se montó y se usó el primer volumen
+  de un aparato real: el de la instalación en la memoria USB. El
   formato se comprobó con volúmenes generados por e2fsprogs y verificados con
   `e2fsck` en el anfitrión.
 - El orden de operaciones de `confirmar_diario` y del montaje: tocarlo sin entender el

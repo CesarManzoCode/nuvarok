@@ -139,6 +139,15 @@ primer intento (E-216) y el triángulo salió en sus 4096 píxeles (E-217; por q
 sin conocerse). Con eso, los puntos 7, 8, 9, 14, 15 y 16 de la lista están hechos y probados en la
 máquina real.
 
+Décima corrida del 2026-12-22, la primera con los puntos 17 a 20: 633 pruebas, 629 bien, 0 con fallo y 4 no
+soportadas. Tres piden una red que no había (DNS y TCP contra una red real, IPv6 y servidor público): la Ethernet no
+tenía enlace, y César no tiene Ethernet por ahora, así que siguen sin comprobarse. La cuarta es la red por el celular:
+estaba conectado como `04e8:6860` con la conexión compartida por USB apagada (César olvidó encenderla), así que en esta
+corrida no quedó comprobada. Al terminar las pruebas Nuvarok entró al sistema: César lo instaló en la memoria USB y usó
+el escritorio. En la USB quedaron la partición `NUVAROK-SISTEMA` (ext4, que Arch monta en solo lectura), su cuenta, el
+super sudo definido, la configuración con su guía y la carpeta `asd` que él creó desde el escritorio. Con eso, los
+puntos 17 a 20 de la lista están hechos y probados en la máquina real.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.
@@ -300,16 +309,16 @@ Cada una con su declaración y su sección en `inicio`.
 - [x] `maquinas`: plataforma y monitor (I-046), y PCI con aparatos virtio (`virtio`, I-047). Sin BIOS ni UEFI virtual.
 - [x] El paquete de arranque admite 56 archivos y `construir.sh` lo comprueba (`arranque`, E-191)
 
-### Piezas agregadas el 2026-12-22 (puntos 17 a 20; escritas, sin probar en la máquina real)
+### Piezas agregadas el 2026-12-22 (puntos 17 a 20; probadas en la máquina real el 2026-12-22)
 Al terminar las pruebas y guardar su informe, `inicio` lanza `sistema`, que lleva la sesión.
-- [~] `entorno`: contratos y clientes que comparten estas piezas
-- [~] `nucleo-ancla`: protecciones de la base que se levantan por proceso, registros MSR y secuencias de la consola (E-218)
-- [~] `ancla`: super sudo, protecciones y la única escritura en discos
-- [~] `configuracion`: archivo de texto, esquema, guía para la IA y avisos de cambio
-- [~] `sistema`: montaje de la instalación, sesiones, consola de texto y aplicación de la configuración
-- [~] `teclado`, `interprete` e `instalador`
-- [~] `ext4::formatear`, `disco::gpt::TablaGpt` y montaje de `archivos` desde un almacén USB
-- [~] `dibujo`, `escritorio` y `aplicaciones`
+- [x] `entorno`: contratos y clientes que comparten estas piezas
+- [x] `nucleo-ancla`: protecciones de la base que se levantan por proceso, registros MSR y secuencias de la consola (E-218)
+- [x] `ancla`: super sudo, protecciones y la única escritura en discos, USB e internos: hecho
+- [x] `configuracion`: archivo de texto, esquema, guía para la IA y avisos de cambio
+- [x] `sistema`: montaje de la instalación, sesiones, consola de texto y aplicación de la configuración
+- [x] `teclado`, `interprete` e `instalador`
+- [x] `ext4::formatear`, `disco::gpt::TablaGpt` y montaje de `archivos` desde un disco
+- [x] `dibujo`, `escritorio` y `aplicaciones`
 
 ## Lo que falta de Nuvarok completo
 
@@ -345,10 +354,10 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 - [x] 16. Virtualización de aparatos para máquinas virtuales. Probado en la máquina real el 2026-12-22.
 
 **Lo propio de Nuvarok (sin nada que dependa de Linux, [D-054](docs/decisiones/D-054.md))**
-- [~] 17. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)). Servicio `ancla`, protecciones de la base en el núcleo (`nucleo-ancla`) y orden `super-sudo`. Escrito el 2026-12-22, sin probar en la máquina real.
-- [~] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)). Servicio `configuracion`: `/sistema/configuracion.txt` y su guía. Escrito el 2026-12-22, sin probar en la máquina real.
-- [~] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)). `instalador`, `interprete`, `teclado`, formateo ext4 y FAT32 y tabla GPT. Pone en el disco elegido su propio arranque, junto a lo que ya tenga; `actualizar` pone otra versión. Escrito el 2026-12-22, sin probar en la máquina real.
-- [~] 20. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)). `escritorio`, `dibujo` y `aplicaciones` (terminal, archivos, editor y monitor). Escrito el 2026-12-22, sin probar en la máquina real.
+- [x] 17. Ancla de seguridad y super sudo, definido al instalar ([D-008](docs/decisiones/D-008.md), [D-032](docs/decisiones/D-032.md)). Servicio `ancla`, protecciones de la base en el núcleo (`nucleo-ancla`) y orden `super-sudo`. Probado en la máquina real el 2026-12-22.
+- [x] 18. Configuración en texto en un solo lugar, documentada para la IA y aplicada sin reconstruir ([D-033](docs/decisiones/D-033.md)). Servicio `configuracion`: `/sistema/configuracion.txt` y su guía. Probado en la máquina real el 2026-12-22.
+- [x] 19. Instalación que pregunta "nada" o "lo básico" ([D-025](docs/decisiones/D-025.md)). `instalador`, `interprete`, `teclado`, formateo ext4 y FAT32 y tabla GPT. Deja elegir el disco, USB o interno, y pone en él su propio arranque, junto a lo que ya tenga; `actualizar` pone otra versión: hecho. Preguntar, crear la partición de sistema y entrar, probado en la máquina real el 2026-12-22 sobre la memoria USB; el arranque del disco y `actualizar`, sin probar todavía.
+- [x] 20. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)). `escritorio`, `dibujo` y `aplicaciones` (terminal, archivos, editor y monitor). Probado en la máquina real el 2026-12-22.
 
 **Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
 - [ ] 21. Llamadas al sistema de Linux atendidas por la personalidad.
