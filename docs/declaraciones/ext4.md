@@ -5,11 +5,11 @@ capa: pieza
 codigo: usuario/ext4
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-039, D-045]
-errores: [E-076, E-095, E-096, E-097, E-098, E-099, E-276, E-279]
+errores: [E-076, E-095, E-096, E-097, E-098, E-099, E-276, E-279, E-282]
 zonas_protegidas:
   - ruta: usuario/ext4/src/diario.rs#reproducir_diario
     huella: ""
-    motivo: "Reproduce las transacciones pendientes del diario: decide dónde acaba el diario, qué bloques revocan otros y qué se escribe en el volumen. Se comprueba todo antes de escribir; aflojar una suma o el orden de las pasadas puede escribir basura encima de metadatos buenos."
+    motivo: "Reproduce las transacciones pendientes del diario: decide dónde acaba el diario, qué bloques revocan otros y qué se escribe en el volumen. Se comprueba todo antes de escribir; aflojar una suma, o seguir en el mismo registro cuando `puede_seguir` dice que no, puede escribir basura encima de metadatos buenos."
   - ruta: usuario/ext4/src/diario.rs#confirmar_diario
     huella: ""
     motivo: "Escribe una transacción en el diario con el orden que da la garantía (datos, descriptor y bloques, vaciar, confirmación, vaciar, y solo entonces el lugar definitivo). Cambiar el orden o quitar un vaciar hace que un corte de luz deje el volumen a medias."
@@ -170,8 +170,9 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
   orden en `rapido.rs`.
 - **Diario jbd2**: superbloque v1 y v2, descriptores con etiquetas de las
   tres disposiciones (v1, v2 y v3, 32 y 64 bits), revocaciones, confirmaciones,
-  escape de la firma, suma v2 y v3; recuperación en cuatro pasadas
-  (explorar, revocar, comprobar todo, reproducir). Escritura por transacciones.
+  escape de la firma, suma v2 y v3; recuperación en un solo
+  recorrido, leído en trozos de hasta 256 bloques: se comprueba todo y después se
+  aplica solo la última versión de cada bloque. Escritura por transacciones.
   El diario puede estar en el propio volumen (nodo 8 u otro) o **en otro
   aparato**: se comprueba que el aparato sea de diario, que su UUID sea el que
   el volumen guarda y que el volumen figure entre sus usuarios; los bloques
@@ -210,6 +211,12 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
 - Al montar con escritura y diario, se marca `needs_recovery` antes de la primera
   escritura y se desmarca al desmontar limpio, después del punto de control; el
   estado «válido» del superbloque se quita al montar y se pone al desmontar.
+- Al montar con escritura y diario pendiente, los bloques van a su lugar sin prisa
+  y lo nuevo se escribe **a continuación en el mismo registro**, que los conserva
+  hasta el punto de control: montar no espera a que lleguen al medio
+  ([E-282](../errores/E-282.md)). Si el registro da la vuelta, le falta formato,
+  permite confirmar sin barrera o trae área de commits rápidos (`puede_seguir`),
+  se ponen todos, se vacía el aparato y el registro empieza de nuevo.
 - Un montaje de **solo lectura** con diario pendiente lo reproduce en una
   superposición en memoria (tope de 96 MiB) sin escribir un solo bloque al
   aparato; lo mismo vale para un commit rápido pendiente.

@@ -209,6 +209,7 @@ impl TablaProcesos {
 
     pub fn quitar(&self, pid: i32) {
         self.procesos.tomar().remove(&pid);
+        crate::procesos::informe::olvidar(pid);
     }
 
     /// Lo saca quien lo recoge. `false`: otro lo recogió antes.
@@ -217,6 +218,7 @@ impl TablaProcesos {
         let esta = procesos.get(&p.pid).is_some_and(|q| Arc::ptr_eq(p, q));
         if esta {
             procesos.remove(&p.pid);
+            crate::procesos::informe::olvidar(p.pid);
         }
         esta
     }

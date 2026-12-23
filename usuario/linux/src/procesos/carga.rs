@@ -432,7 +432,7 @@ fn seguir_guiones(h: &Hilo, origen: &Origen<'_>, argumentos: &mut Vec<Vec<u8>>) 
 fn credenciales(h: &Hilo, p: &Programa) -> Res<(Arc<Credenciales>, bool)> {
     let c = h.credenciales();
     let e = &p.estado;
-    let vale = c.raiz.is_some() && !con_opcion(&p.lugar, "nosuid") && !h.proceso.no_privilegios_nuevos.load(Ordering::SeqCst);
+    let vale = c.raiz.is_some() && c.espacio.is_none() && !con_opcion(&p.lugar, "nosuid") && !h.proceso.no_privilegios_nuevos.load(Ordering::SeqCst);
     let euid = (vale && e.modo & SETUID != 0).then_some(e.dueno);
     // Sin permiso de ejecutar para el grupo, ese bit es de otra cosa.
     let egid = (vale && e.modo & SETGID != 0 && e.modo & 0o010 != 0).then_some(e.grupo);
@@ -742,6 +742,8 @@ fn volverse_principal(h: &Arc<Hilo>) -> Arc<Hilo> {
     *nuevo.depuracion.tomar() = depuracion;
     let filtros = h.datos.filtros.tomar().clone();
     *nuevo.datos.filtros.tomar() = filtros;
+    let espacios = h.datos.espacios.tomar().clone();
+    *nuevo.datos.espacios.tomar() = espacios;
     nuevo.datos.holgura.store(h.datos.holgura.load(Ordering::Relaxed), Ordering::Relaxed);
     *p.hilos.tomar() = alloc::vec![nuevo.clone()];
     TABLA.quitar_hilo(h.tid);

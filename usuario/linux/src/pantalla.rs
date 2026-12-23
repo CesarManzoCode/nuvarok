@@ -35,6 +35,29 @@ use crate::mundo::Mundo;
 /// El nombre del socket dentro de `$XDG_RUNTIME_DIR`.
 const NOMBRE: &str = "wayland-0";
 
+/// Lo que un proceso tiene en la pantalla.
+#[derive(Clone, Copy, Default)]
+pub struct Vista {
+    pub superficies: usize,
+    pub pedidas: usize,
+    pub abiertas: usize,
+}
+
+/// Por servidor (el número de su hilo) y proceso.
+static VISTAS: Mutex<Vec<(usize, i32, Vista)>> = Mutex::new(Vec::new());
+
+/// Lo que `pid` tiene en la pantalla; `None` = no está conectado.
+pub fn vista(pid: i32) -> Option<Vista> {
+    let mut suma = None;
+    for (_, _, v) in VISTAS.tomar().iter().filter(|x| x.1 == pid) {
+        let s: &mut Vista = suma.get_or_insert_default();
+        s.superficies += v.superficies;
+        s.pedidas += v.pedidas;
+        s.abiertas += v.abiertas;
+    }
+    suma
+}
+
 /// Un servidor en marcha.
 struct EnMarcha {
     mundo: String,

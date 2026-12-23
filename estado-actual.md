@@ -178,6 +178,26 @@ real.
 El 2026-12-23 César dijo que los puntos 21 a 25 de la lista ya están probados. Con eso, la personalidad de Linux está hecha
 y probada en la máquina real, y de la lista faltan los puntos 26 a 29.
 
+El 2026-12-23, con Firefox instalado en Debian y recién abierto, la pantalla se congeló y el núcleo se detuvo con un
+doble fallo (E-281). El arreglo está en la imagen y en la memoria USB, sin probar todavía en la máquina real.
+
+En el arranque siguiente la pantalla quedó en negro antes de pedir el nombre, mientras se reproducía el diario que dejó ese
+doble fallo (E-282). El arreglo está en la imagen y en la memoria USB, sin probar todavía en la máquina real; se probó en
+Arch con una copia de esa partición, con cortes de luz simulados y comparando con `e2fsck`. La instalación de César sigue en
+la USB como estaba, con su diario pendiente.
+
+El 2026-12-23, en la prueba siguiente, César informó que el escritorio abre, con su terminal y el puntero del ratón. Al
+ejecutar `firefox` no apareció su ventana: salió `CanCreateUserNamespace() clone() failure: EPERM` y la terminal quedó
+ocupada. Ese aviso venía de que la personalidad negaba los espacios de nombres; en el código de Firefox, con ese fallo
+sigue abriendo con menos aislamiento, así que no explica la ventana que falta. La causa no se conoce. La imagen actual
+lleva los espacios de usuario, de red y de comunicación, y `Ctrl+T` en la terminal, que dice en qué está cada proceso.
+Las dos cosas compilan y no se han probado. Está en la memoria USB: se escribió solo la partición de arranque, y la
+instalación de César sigue como estaba.
+
+El 2026-12-23, en la prueba siguiente, César informó que Firefox corrió, que hizo una búsqueda y que todo salió bien. Por qué
+no aparecía antes su ventana sigue sin conocerse. Con eso César dio cierre a la fase de la personalidad de Linux (puntos 21
+a 25). De la lista faltan cuatro puntos: 26, 27, 28 y 29.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.

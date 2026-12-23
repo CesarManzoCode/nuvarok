@@ -4,15 +4,17 @@
 //! Declaración: `docs/declaraciones/linux-procesos.md`.
 
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64};
 
 use biblioteca::sinc::Mutex;
 
 pub mod bucle;
 pub mod carga;
 pub mod copia;
+pub mod espacios;
 pub mod fin;
 pub mod futex;
+pub mod informe;
 pub mod llamadas;
 pub mod nacer;
 pub mod planificacion;
@@ -37,6 +39,11 @@ pub struct DatosHilo {
     pub desvio: Mutex<Option<prctl::Desvio>>,
     /// `PR_SET_TIMERSLACK` (0 = el de fábrica).
     pub holgura: AtomicU64,
+    pub espacios: Mutex<espacios::Espacios>,
+    /// Qué está haciendo, desde cuándo y con qué, para `informe`.
+    pub en: AtomicI64,
+    pub desde: AtomicU64,
+    pub argumentos: [AtomicU64; 2],
 }
 
 /// Lo que de cada proceso solo usa este módulo.

@@ -337,16 +337,30 @@ impl Servidor {
                 self.proximo_cuadro = Instante::ahora().mas(self.periodo());
             }
             self.soltar_muertos();
+            self.publicar();
             if !queda {
                 let plazo = (!self.cuadros.is_empty()).then_some(self.proximo_cuadro);
                 self.timbre.dormir(plazo);
             }
         }
         vivo.store(false, Ordering::SeqCst);
+        let yo = Arc::as_ptr(&self.timbre) as usize;
+        super::VISTAS.tomar().retain(|x| x.0 != yo);
         self.escucha.cola().quitar(escucha_inscrita);
         for c in self.clientes.values() {
             c.extremo.cola().quitar(c.inscripcion);
         }
+    }
+
+    /// Deja a la vista lo que tiene cada cliente.
+    fn publicar(&self) {
+        let yo = Arc::as_ptr(&self.timbre) as usize;
+        let mut v = super::VISTAS.tomar();
+        v.retain(|x| x.0 != yo);
+        v.extend(self.clientes.values().map(|c| {
+            let abiertas = self.ventanas.iter().filter(|x| x.cliente == c.id).count();
+            (yo, c.pid, super::Vista { superficies: c.superficies.len(), pedidas: c.toplevels.len(), abiertas })
+        }));
     }
 
     /// Trabaja con un cliente fuera de la tabla, para tocar el resto a la vez.

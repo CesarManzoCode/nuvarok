@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
 decisiones: [D-012, D-025, D-029, D-028, D-032, D-033, D-034, D-035, D-044, D-055, D-057]
-errores: [E-270, E-275]
+errores: [E-270, E-275, E-282]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -99,6 +99,8 @@ Textos de la consola y el orden en que se aplican los grupos de claves.
   está; `levantar` la termina de poner si se cortó ahí.
 
 ## Dónde tener más cuidado
+- La pantalla se limpia antes de levantar: lo que pueda tardar por el medio dice
+  antes qué se espera ([E-282](../errores/E-282.md)).
 - `sistema` atiende en un solo hilo: las conexiones con `linux` y
   `distribuciones` se piden sin esperar respuesta (`conectar_sin_esperar`).
 - Las claves se borran de la memoria con `entorno::llamar::borrar` y se mandan

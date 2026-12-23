@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/cpu/
 depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas, aparatos, errores, pila-sombra, seguridad]
 decisiones: [D-011, D-029, D-035, D-045]
-errores: [E-008]
+errores: [E-008, E-281]
 zonas_protegidas:
   - ruta: nucleo/src/cpu/entradas.rs#ensamblador-de-entradas
     huella: ""
@@ -272,7 +272,8 @@ declaración `nucleo`.
 ## No tocar sin revisar
 - **Ensamblador de entradas** (`entradas.rs`): decisión de SWAPGS por CS en la
   entrada común y por comparación de GS_BASE contra `TODAS[TSC_AUX]` en la
-  paranoica; `lfence` tras la decisión; el ajuste de IST2 para NMI anidadas; el
+  paranoica; el paso de `#DB` de usuario a la pila del hilo y a su pila
+  sombra (E-281); `lfence` tras la decisión; el ajuste de IST2 para NMI anidadas; el
   formato del marco y la salida con `verw`.
 - **Entrada de `syscall`** (`llamada_sistema.rs`): se corre con la pila de
   usuario hasta cargar `gs:[8]`; la vuelta por SYSRET depende de las
@@ -289,6 +290,11 @@ declaración `nucleo`.
 - El manejador de NMI (`fallos::nmi`) debe usar menos de 8 KiB de pila: si
   dentro de él ocurre una excepción, una segunda NMI usa la mitad de abajo de
   la pila IST2; una tercera cae en la página de guarda (doble fallo visible).
+- En la entrada paranoica, si se interrumpió a un programa, `KERNEL_GS_BASE`
+  tiene el GS del núcleo y no el del programa: lo que se atiende ahí no lee ni
+  escribe las bases del hilo, no duerme y no cambia de hilo ni de marco. Lo que
+  necesite algo de eso va por la entrada común; por eso `#DB` desde usuario pasa
+  a ella (E-281).
 - `fallos::nmi` debe llamar a `ipi::detener_esta_cpu()` si
   `ipi::parada_solicitada()`.
 - `tareas::al_volver_a_usuario` se llama con interrupciones apagadas y debe

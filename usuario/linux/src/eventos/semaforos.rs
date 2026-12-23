@@ -85,7 +85,7 @@ impl Grupo {
 
 pub fn semget(h: &Hilo, clave: i32, cuantos: i32, banderas: u32) -> Res {
     let cuantos = usize::try_from(cuantos).ok().filter(|n| *n <= POR_GRUPO).ok_or(Errno::EINVAL)?;
-    ipc::de(&h.proceso.mundo).semaforos.obtener(
+    ipc::de_hilo(h).semaforos.obtener(
         h,
         clave,
         banderas,
@@ -168,7 +168,7 @@ pub fn semop(h: &Hilo, id: i32, dir: u64, cuantas: u64, tiempo: u64) -> Res {
         ops.push(Operacion { numero: b[0], cuanto: b[1] as i16, banderas: b[2] });
     }
     let plazo = if tiempo == 0 { None } else { Some(base::dentro_de(base::leer_ns(tiempo)?)) };
-    let g = ipc::de(&h.proceso.mundo).semaforos.buscar(id)?;
+    let g = ipc::de_hilo(h).semaforos.buscar(id)?;
     let escribe = ops.iter().any(|o| o.cuanto != 0);
     g.permisos().comprobar(h, if escribe { ipc::ESCRIBIR } else { ipc::LEER })?;
     let pid = h.proceso.pid;
@@ -216,7 +216,10 @@ pub fn semop(h: &Hilo, id: i32, dir: u64, cuantas: u64, tiempo: u64) -> Res {
 
 /// Aplica lo que `p` dejó con `SEM_UNDO`.
 pub fn al_morir(p: &Proceso) {
-    let grupos: Vec<_> = ipc::de(&p.mundo).semaforos.todos.tomar().values().cloned().collect();
+    let grupos: Vec<_> = ipc::donde_estuvo(&p.mundo)
+        .iter()
+        .flat_map(|e| e.semaforos.todos.tomar().values().cloned().collect::<Vec<_>>())
+        .collect();
     for g in grupos {
         {
             let mut d = g.datos.tomar();
@@ -234,7 +237,7 @@ pub fn al_morir(p: &Proceso) {
 }
 
 pub fn semctl(h: &Hilo, id: i32, numero: i32, orden: i32, argumento: u64) -> Res {
-    let tabla = &ipc::de(&h.proceso.mundo).semaforos;
+    let tabla = &ipc::de_hilo(h).semaforos;
     let orden = orden & !0x100;
     match orden {
         ipc::DATOS | INFORMACION => {

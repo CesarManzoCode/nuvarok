@@ -31,7 +31,10 @@ zonas_protegidas:
 - `futex`: claves por memoria y desplazamiento en lo compartido, por espacio y dirección en lo privado. Con herencia de prioridad se le presta al dueño por el futex del núcleo.
 - Memoria: el núcleo prohíbe escritura y ejecución a la vez. Una zona con las dos alterna página por página en el fallo; si dos hilos se la disputan, la escritura se corre sola, instrucción por instrucción, en `paso`.
 - `seccomp` estricto y por filtros BPF, interpretados; lo que un filtro permite sin mirar argumentos se guarda en una tabla. Sin oyente en otro proceso (`NEW_LISTENER` da `EINVAL`).
-- Lo que no existe contesta como un Linux sin eso: espacios de nombres `EPERM`, `CLONE_INTO_CGROUP` `EOPNOTSUPP`, `MAP_HUGETLB` `ENOMEM`, elegir el número de un proceso `EPERM`, `kcmp` de epoll `EOPNOTSUPP`.
+- Espacios de nombres (`espacios.rs`), con `clone`, `clone3` y `unshare`: de usuario, de red y de comunicación. El de usuario da todas las capacidades sobre él y ninguna sobre la distribución; su mapa admite un solo renglón, el de quien lo creó con su mismo número (los identificadores no se traducen), y `setuid` y `setgid` de un archivo no valen dentro. Con él, `chroot` sin ser root.
+- Los demás espacios dan `EPERM`. `unshare(CLONE_NEWPID)` se acepta, pero después crear un proceso da `ENOMEM`, como en uno cuyo primer proceso ya murió. `setns` no entra en ninguno.
+- `Ctrl+T` en una terminal en modo canónico escribe en ella qué hace cada proceso de su sesión (`informe.rs`): la llamada en que está su hilo principal, desde cuándo y sobre qué descriptores, cuántos hilos hay en cada llamada, qué tiene en la pantalla y qué llamadas pidió que no existen.
+- Lo que no existe contesta como un Linux sin eso: `CLONE_INTO_CGROUP` `EOPNOTSUPP`, `MAP_HUGETLB` `ENOMEM`, elegir el número de un proceso `EPERM`, `kcmp` de epoll `EOPNOTSUPP`.
 - `rseq` se registra con `cpu_id` sin iniciar: el núcleo no dice cuándo cambia de procesador a un hilo, y así las bibliotecas toman su camino normal. Una sección marcada se aborta si la corta una señal o una expulsión.
 
 ## Se toca libremente
@@ -49,6 +52,9 @@ Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve,
 - No se pregunta el tamaño de un archivo ni se suelta uno con el candado de las zonas tomado: puede contestar otra pieza.
 - Un archivo mapeado que creció se vuelve a mapear en el fallo; antes de eso, pasar de su fin da `SIGBUS`.
 - La tabla de descriptores compartida se separa sin cerrar nada (`separar_descriptores`): cerrar soltaría los candados de archivo del proceso.
+
+- `Credenciales::puede` es siempre sobre la distribución y dentro de un espacio de usuario da falso; solo lo que es del propio espacio pregunta `puede_en_su_espacio`. Cambiar una por otra deja que un programa aislado mande fuera.
+- Quien mira dentro de otro proceso (`ptrace`, su memoria, lo privado de `/proc`) pasa también por `espacios::alcanza`.
 
 ## Pruebas
 Ninguna automática todavía; se prueba con los programas de una distribución.

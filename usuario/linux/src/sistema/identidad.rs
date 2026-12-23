@@ -18,6 +18,7 @@ use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::proceso::TABLA;
+use crate::procesos::espacios::{EspacioUsuario, SIN_MAPA};
 use crate::usuario;
 
 /// `CAP_*`.
@@ -98,6 +99,7 @@ pub fn de_la_persona() -> Arc<Credenciales> {
         conserva_capacidades: false,
         archivos: c.archivos.clone(),
         raiz: None,
+        espacio: None,
     })
 }
 
@@ -120,6 +122,7 @@ pub fn de_raiz(dueno: &Cliente) -> Res<Arc<Credenciales>> {
         conserva_capacidades: false,
         archivos: raiz.clone(),
         raiz: Some(raiz),
+        espacio: None,
     }))
 }
 
@@ -145,6 +148,17 @@ pub fn con_ids(c: &Credenciales, euid: Option<u32>, egid: Option<u32>) -> Res<Ar
         n.capacidades[PERMITIDAS] = ambiente;
         n.capacidades[EFECTIVAS] = ambiente;
     }
+    conectar(&mut n)?;
+    Ok(Arc::new(n))
+}
+
+/// Las de quien entra en un espacio de usuario nuevo: la misma identidad, con
+/// todas las capacidades sobre ese espacio y ninguna sobre lo de fuera.
+pub fn en_espacio(c: &Credenciales, espacio: Arc<EspacioUsuario>) -> Res<Arc<Credenciales>> {
+    let mut n = c.clone();
+    n.espacio = Some(espacio);
+    n.capacidades = [cap::TODAS, cap::TODAS, 0, cap::TODAS, 0];
+    n.conserva_capacidades = false;
     conectar(&mut n)?;
     Ok(Arc::new(n))
 }
@@ -317,11 +331,14 @@ fn poner_tres(dirs: [u64; 3], v: [u32; 3]) -> Res {
 pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
     let c = h.credenciales();
     let [x, y, z] = [a[0] as u32, a[1] as u32, a[2] as u32];
+    // Sin mapa todavía, en su espacio no es nadie.
+    let uid = |n: u32| if c.espacio.as_ref().is_none_or(|e| e.con_uid()) { n } else { SIN_MAPA };
+    let gid = |n: u32| if c.espacio.as_ref().is_none_or(|e| e.con_gid()) { n } else { SIN_MAPA };
     match n {
-        102 => Ok(i64::from(c.uid)),
-        104 => Ok(i64::from(c.gid)),
-        107 => Ok(i64::from(c.euid)),
-        108 => Ok(i64::from(c.egid)),
+        102 => Ok(i64::from(uid(c.uid))),
+        104 => Ok(i64::from(gid(c.gid))),
+        107 => Ok(i64::from(uid(c.euid))),
+        108 => Ok(i64::from(gid(c.egid))),
         105 => cambiar(h, |c| set_uid(c, x)).map(|()| 0),
         106 => cambiar(h, |c| set_gid(c, x)).map(|()| 0),
         113 => cambiar(h, |c| {
@@ -352,8 +369,8 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
             Ok(())
         })
         .map(|()| 0),
-        118 => poner_tres([a[0], a[1], a[2]], [c.uid, c.euid, c.suid]),
-        120 => poner_tres([a[0], a[1], a[2]], [c.gid, c.egid, c.sgid]),
+        118 => poner_tres([a[0], a[1], a[2]], [c.uid, c.euid, c.suid].map(uid)),
+        120 => poner_tres([a[0], a[1], a[2]], [c.gid, c.egid, c.sgid].map(gid)),
         // setfsuid y setfsgid devuelven el anterior, cambien o no.
         122 => {
             if x != SIN_CAMBIO && (c.puede(cap::SETUID) || [c.uid, c.euid, c.suid, c.fsuid].contains(&x)) {
@@ -457,7 +474,7 @@ fn capset(h: &Hilo, cabecera: u64, datos: u64) -> Res {
     let (efectivas, permitidas, heredables) = (juntar(0), juntar(1), juntar(2));
     cambiar(h, |c| {
         let [antes_p, _, antes_h, limite, _] = c.capacidades;
-        permitido(c.puede(cap::SETPCAP) || heredables & !(antes_h | antes_p) == 0)?;
+        permitido(c.puede_en_su_espacio(cap::SETPCAP) || heredables & !(antes_h | antes_p) == 0)?;
         permitido(heredables & !(antes_h | limite) == 0)?;
         permitido(permitidas & !antes_p == 0)?;
         permitido(efectivas & !permitidas == 0)?;
@@ -491,12 +508,12 @@ pub fn prctl(h: &Hilo, opcion: u64, a2: u64, a3: u64) -> Option<Res> {
         // PR_CAPBSET_READ, PR_CAPBSET_DROP.
         23 => bit(a2).map(|b| i64::from(c.capacidades[LIMITE] & b != 0)),
         24 => bit(a2).and_then(|b| {
-            permitido(c.puede(cap::SETPCAP))?;
+            permitido(c.puede_en_su_espacio(cap::SETPCAP))?;
             poner(&|c| c.capacidades[LIMITE] &= !b)
         }),
         // PR_GET_SECUREBITS, PR_SET_SECUREBITS.
         27 => Ok(if c.conserva_capacidades { CONSERVAR as i64 } else { 0 }),
-        28 => permitido(c.puede(cap::SETPCAP)).and_then(|()| {
+        28 => permitido(c.puede_en_su_espacio(cap::SETPCAP)).and_then(|()| {
             if a2 & !CONSERVAR != 0 {
                 return Err(Errno::EINVAL);
             }

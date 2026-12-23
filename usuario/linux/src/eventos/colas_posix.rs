@@ -126,7 +126,20 @@ fn clave(h: &Hilo, nombre: u64) -> Res<(usize, Vec<u8>)> {
     if n.contains(&b'/') || n == b"." || n == b".." {
         return Err(Errno::EACCES);
     }
-    Ok((Arc::as_ptr(&h.proceso.mundo) as usize, n))
+    let aparte = h.datos.espacios.tomar().ipc.as_ref().map(|e| e.numero as usize);
+    Ok((aparte.unwrap_or(Arc::as_ptr(&h.proceso.mundo) as usize), n))
+}
+
+/// Se fue el espacio de comunicación `numero`: sus colas ya no tienen nombre.
+pub fn olvidar(numero: u64) {
+    let idas = {
+        let mut nombres = NOMBRES.tomar();
+        let (idas, quedan): (Nombres, Nombres) =
+            core::mem::take(&mut *nombres).into_iter().partition(|(k, _)| k.0 == numero as usize);
+        *nombres = quedan;
+        idas
+    };
+    drop(idas);
 }
 
 pub fn mq_open(h: &Hilo, nombre: u64, banderas: u32, permisos: u32, atributos: u64) -> Res {

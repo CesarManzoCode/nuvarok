@@ -130,7 +130,8 @@ pub(super) unsafe fn cargar() {
 
 // --- Despacho ------------------------------------------------------------------------
 
-/// Destino de la entrada común (todos los vectores salvo los paranoicos).
+/// Destino de la entrada común: todos los vectores salvo los paranoicos, y la
+/// depuración que viene de usuario (E-281).
 pub(super) extern "C" fn despachar_interrupcion(marco: &mut MarcoInterrupcion) {
     if marco.es_usuario() {
         // Antes de que el manejador habilite interrupciones (la puerta las apagó).
@@ -151,8 +152,8 @@ pub(super) extern "C" fn despachar_interrupcion(marco: &mut MarcoInterrupcion) {
     }
 }
 
-/// Destino de la entrada paranoica: depuración, NMI, doble fallo y machine
-/// check. Corre en una pila IST, así que nunca cambia de hilo; si el marco es
+/// Destino de la entrada paranoica: depuración del núcleo, NMI, doble fallo y
+/// machine check. Corre en una pila IST, así que nunca cambia de hilo; si el marco es
 /// de usuario y hace falta pasar por `tareas::al_volver_a_usuario` (un aviso
 /// por la excepción), se envía a sí misma la IPI `VECTOR_REVISAR`, que entra
 /// por el camino común en cuanto la IRETQ habilita las interrupciones.

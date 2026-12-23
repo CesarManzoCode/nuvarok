@@ -3,7 +3,8 @@
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use biblioteca as nv;
@@ -156,9 +157,49 @@ impl<T: Objeto> Tabla<T> {
 }
 
 pub struct Espacio {
+    /// El de `/proc/<pid>/ns/ipc`; 0 = el de una distribución.
+    pub numero: u64,
     pub memorias: Tabla<Segmento>,
     pub semaforos: Tabla<Grupo>,
     pub mensajes: Tabla<Buzon>,
+}
+
+/// Los que abrió `CLONE_NEWIPC`.
+static AISLADOS: Mutex<Vec<Weak<Espacio>>> = Mutex::new(Vec::new());
+
+impl Espacio {
+    fn nuevo(numero: u64) -> Arc<Espacio> {
+        Arc::new(Espacio { numero, memorias: Tabla::nueva(), semaforos: Tabla::nueva(), mensajes: Tabla::nueva() })
+    }
+
+    pub fn aislado(numero: u64) -> Arc<Espacio> {
+        let e = Espacio::nuevo(numero);
+        let mut v = AISLADOS.tomar();
+        v.retain(|x| x.strong_count() != 0);
+        v.push(Arc::downgrade(&e));
+        e
+    }
+}
+
+impl Drop for Espacio {
+    fn drop(&mut self) {
+        if self.numero != 0 {
+            super::colas_posix::olvidar(self.numero);
+        }
+    }
+}
+
+/// El de `h`: el suyo aparte o el de su distribución.
+pub fn de_hilo(h: &Hilo) -> Arc<Espacio> {
+    let suyo = h.datos.espacios.tomar().ipc.clone();
+    suyo.unwrap_or_else(|| de(&h.proceso.mundo))
+}
+
+/// Todos donde un proceso de `mundo` pudo dejar algo.
+pub fn donde_estuvo(mundo: &Arc<Mundo>) -> Vec<Arc<Espacio>> {
+    let mut v: Vec<Arc<Espacio>> = AISLADOS.tomar().iter().filter_map(Weak::upgrade).collect();
+    v.push(de(mundo));
+    v
 }
 
 static ESPACIOS: Mutex<BTreeMap<usize, Arc<Espacio>>> = Mutex::new(BTreeMap::new());
@@ -168,9 +209,7 @@ pub fn de(mundo: &Arc<Mundo>) -> Arc<Espacio> {
     ESPACIOS
         .tomar()
         .entry(Arc::as_ptr(mundo) as usize)
-        .or_insert_with(|| {
-            Arc::new(Espacio { memorias: Tabla::nueva(), semaforos: Tabla::nueva(), mensajes: Tabla::nueva() })
-        })
+        .or_insert_with(|| Espacio::nuevo(0))
         .clone()
 }
 
@@ -180,8 +219,8 @@ pub fn ahora() -> u64 {
 }
 
 /// Texto de `/proc/sysvipc/<nombre>` (`shm`, `sem`, `msg`).
-pub fn proc_sysvipc(mundo: &Arc<Mundo>, nombre: &str) -> Option<String> {
-    let e = de(mundo);
+pub fn proc_sysvipc(h: &Hilo, nombre: &str) -> Option<String> {
+    let e = de_hilo(h);
     let mut t = String::new();
     match nombre {
         "shm" => {

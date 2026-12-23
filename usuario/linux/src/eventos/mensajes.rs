@@ -79,7 +79,7 @@ impl Buzon {
 }
 
 pub fn msgget(h: &Hilo, clave: i32, banderas: u32) -> Res {
-    ipc::de(&h.proceso.mundo).mensajes.obtener(h, clave, banderas, |_| Ok(()), |permisos| {
+    ipc::de_hilo(h).mensajes.obtener(h, clave, banderas, |_| Ok(()), |permisos| {
         let datos = Datos {
             permisos,
             mensajes: VecDeque::new(),
@@ -106,7 +106,7 @@ pub fn msgsnd(h: &Hilo, id: i32, dir: u64, largo: u64, banderas: u32) -> Res {
     }
     let mut texto = ceros(largo as usize)?;
     usuario::leer_bytes(dir + 8, &mut texto)?;
-    let b = ipc::de(&h.proceso.mundo).mensajes.buscar(id)?;
+    let b = ipc::de_hilo(h).mensajes.buscar(id)?;
     b.permisos().comprobar(h, ipc::ESCRIBIR)?;
     let mut texto = Some(texto);
     esperar(h, &[(&b.cola, ev::TODOS)], None, || {
@@ -151,7 +151,7 @@ pub fn msgrcv(h: &Hilo, id: i32, dir: u64, largo: u64, tipo: i64, banderas: u32)
     {
         return Err(Errno::EINVAL);
     }
-    let b = ipc::de(&h.proceso.mundo).mensajes.buscar(id)?;
+    let b = ipc::de_hilo(h).mensajes.buscar(id)?;
     b.permisos().comprobar(h, ipc::LEER)?;
     let (t, texto) = esperar(h, &[(&b.cola, ev::TODOS)], None, || {
         let mut d = b.datos.tomar();
@@ -182,7 +182,7 @@ pub fn msgrcv(h: &Hilo, id: i32, dir: u64, largo: u64, tipo: i64, banderas: u32)
 }
 
 pub fn msgctl(h: &Hilo, id: i32, orden: i32, dir: u64) -> Res {
-    let tabla = &ipc::de(&h.proceso.mundo).mensajes;
+    let tabla = &ipc::de_hilo(h).mensajes;
     let orden = orden & !0x100;
     match orden {
         ipc::DATOS | INFORMACION => {

@@ -183,6 +183,9 @@ fn usar(
         Err(e) if e.archivos() != Some(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", sistema::PUNTO_DISCO, e)),
         _ => {}
     }
+    // Montar puede tardar segundos (un diario pendiente en un medio lento) y la
+    // pantalla está recién limpiada: que diga qué se espera (E-282).
+    nv::println!("\nAbriendo la instalación del disco «{}»...", c.disco.nombre);
     let (_, r) = discos
         .montar(archivos, sistema::PUNTO_DISCO, &c.disco, c.primero, c.cantidad, "", &Default::default())
         .map_err(|e| format!("montar la partición de sistema ({} bloques desde el {}): {}", c.cantidad, c.primero, e))?;

@@ -704,7 +704,7 @@ fn atar(h: &Hilo, pid: i32, dir: u64, opciones: u64, con_seize: bool) -> Res {
         && [o.gid, o.egid, o.sgid].iter().all(|g| *g == c.gid)
         && t.proceso.volcable.load(Ordering::SeqCst) != 0;
     // CAP_SYS_PTRACE.
-    if !igual && !c.puede(19) {
+    if !(igual && super::espacios::alcanza(&c, &o)) && !c.puede(19) {
         return Err(Errno::EPERM);
     }
     {

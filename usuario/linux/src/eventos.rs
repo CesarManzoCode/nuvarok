@@ -23,7 +23,7 @@ mod semaforos;
 mod sondeo;
 mod tubos;
 
-pub use ipc::proc_sysvipc;
+pub use ipc::{Espacio as EspacioIpc, proc_sysvipc};
 pub use pidfds::{pidfd, proceso_de};
 pub use tubos::{abrir_fifo, reabrir_tubo};
 
