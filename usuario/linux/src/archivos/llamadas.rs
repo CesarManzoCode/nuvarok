@@ -1419,7 +1419,7 @@ fn cambiar_a_abierto(h: &Hilo, fd: i32) -> Res {
 fn cambiar_raiz(h: &Hilo, ruta: u64) -> Res {
     let ruta = usuario::leer_ruta(ruta)?;
     let lugar = directorio_sostenido(h, ACTUAL, &ruta)?;
-    if !h.credenciales().puede(CAP_RAIZ) {
+    if !h.credenciales().puede_en_su_espacio(CAP_RAIZ) {
         return Err(Errno::EPERM);
     }
     *h.rutas().raiz.tomar() = lugar;

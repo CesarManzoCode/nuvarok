@@ -488,6 +488,14 @@ fn clave_abstracta(m: &Mundo, nombre: &[u8]) -> Clave {
     Clave::Abstracto(de, nombre.to_vec())
 }
 
+/// Como la ve `h`: un espacio de red aparte tiene los suyos.
+fn clave_abstracta_de(h: &Hilo, nombre: &[u8]) -> Clave {
+    match crate::procesos::espacios::red(h) {
+        Some(r) => Clave::Abstracto(r.numero as usize, nombre.to_vec()),
+        None => clave_abstracta(&h.proceso.mundo, nombre),
+    }
+}
+
 fn buscar(clave: &Clave) -> Option<Arc<Buzon>> {
     NOMBRES.tomar().get(clave).and_then(Weak::upgrade)
 }
@@ -502,8 +510,9 @@ fn registrar(clave: Clave, b: &Arc<Buzon>) -> bool {
     true
 }
 
-/// La ruta absoluta dentro de la distribución, sin enlaces en el camino.
-fn ruta_entera(h: &Hilo, ruta: &[u8]) -> Vec<u8> {
+/// La ruta absoluta dentro de la distribución, sin enlaces en el camino; `None`
+/// si `h` no llega hasta ahí.
+fn ruta_entera(h: &Hilo, ruta: &[u8]) -> Option<Vec<u8>> {
     match crate::archivos::rutas::resolver_padre(h, ACTUAL, ruta) {
         Ok((padre, nombre)) => {
             let mut v = padre.ruta;
@@ -511,17 +520,19 @@ fn ruta_entera(h: &Hilo, ruta: &[u8]) -> Vec<u8> {
                 v.push(b'/');
             }
             v.extend_from_slice(&nombre);
-            v
+            Some(v)
         }
-        Err(_) => ruta.to_vec(),
+        // Con la raíz cambiada, lo que no se ve no existe.
+        Err(_) => (h.rutas().raiz.tomar().ruta == b"/").then(|| ruta.to_vec()),
     }
 }
 
 /// El socket que hay en `ruta`.
 fn en_ruta(h: &Hilo, ruta: &[u8]) -> Res<Arc<Buzon>> {
     // Los de la personalidad se conocen por su ruta, tengan nodo o no.
-    let interno = Clave::Interno(distribucion(&h.proceso.mundo), ruta_entera(h, ruta));
-    if let Some(b) = buscar(&interno) {
+    if let Some(entera) = ruta_entera(h, ruta)
+        && let Some(b) = buscar(&Clave::Interno(distribucion(&h.proceso.mundo), entera))
+    {
         return Ok(b);
     }
     let lugar = crate::archivos::rutas::resolver(h, ACTUAL, ruta, OpcionesRuta::default())?;
@@ -548,7 +559,7 @@ fn en_ruta(h: &Hilo, ruta: &[u8]) -> Res<Arc<Buzon>> {
 fn destino(h: &Hilo, dir: &[u8], quiere: i32) -> Res<Arc<Buzon>> {
     let b = match leer_nombre(dir)? {
         Nombre::Ruta(r) => en_ruta(h, r)?,
-        Nombre::Abstracto(a) => buscar(&clave_abstracta(&h.proceso.mundo, a)).ok_or(Errno::ECONNREFUSED)?,
+        Nombre::Abstracto(a) => buscar(&clave_abstracta_de(h, a)).ok_or(Errno::ECONNREFUSED)?,
         Nombre::Ninguno => return Err(Errno::EINVAL),
     };
     if b.comun.tipo != quiere {
@@ -558,12 +569,12 @@ fn destino(h: &Hilo, dir: &[u8], quiere: i32) -> Res<Arc<Buzon>> {
 }
 
 /// Un nombre abstracto libre, como los que pone Linux solo.
-fn ligar_solo(mundo: &Mundo, b: &Arc<Buzon>) -> Res<()> {
+fn ligar_solo(h: &Hilo, b: &Arc<Buzon>) -> Res<()> {
     static SIGUIENTE: AtomicU32 = AtomicU32::new(1);
     for _ in 0..0x10_0000 {
         let n = SIGUIENTE.fetch_add(1, Ordering::Relaxed) & 0xf_ffff;
         let texto = alloc::format!("{:05x}", n);
-        let clave = clave_abstracta(mundo, texto.as_bytes());
+        let clave = clave_abstracta_de(h, texto.as_bytes());
         if registrar(clave.clone(), b) {
             let mut d = b.d.tomar();
             let mut nombre = alloc::vec![0u8];
@@ -670,9 +681,9 @@ impl Protocolo for SocketUnix {
             return Err(Errno::EINVAL);
         }
         match leer_nombre(dir)? {
-            Nombre::Ninguno => ligar_solo(&h.proceso.mundo, &self.b),
+            Nombre::Ninguno => ligar_solo(h, &self.b),
             Nombre::Abstracto(a) => {
-                let clave = clave_abstracta(&h.proceso.mundo, a);
+                let clave = clave_abstracta_de(h, a);
                 if !registrar(clave.clone(), &self.b) {
                     return Err(Errno::EADDRINUSE);
                 }
@@ -758,7 +769,7 @@ impl Protocolo for SocketUnix {
                 return Err(Errno::EPERM);
             }
             if self.b.comun.op.tomar().pasar_cred && self.b.d.tomar().clave.is_none() {
-                ligar_solo(&h.proceso.mundo, &self.b)?;
+                ligar_solo(h, &self.b)?;
             }
             let viejo = {
                 let mut d = self.b.d.tomar();
@@ -785,7 +796,7 @@ impl Protocolo for SocketUnix {
             return Err(Errno::EINVAL);
         }
         if self.b.comun.op.tomar().pasar_cred && self.b.d.tomar().clave.is_none() {
-            ligar_solo(&h.proceso.mundo, &self.b)?;
+            ligar_solo(h, &self.b)?;
         }
         let yo = efectivas(h);
         self.b.d.tomar().yo = yo;
@@ -853,7 +864,7 @@ impl Protocolo for SocketUnix {
         // Quien pide credenciales recibe con nombre a quien le escribe.
         let mut nombre = nombre;
         if pasar_cred && self.b.d.tomar().clave.is_none() && clase == tipo::DATAGRAMA {
-            ligar_solo(&h.proceso.mundo, &self.b)?;
+            ligar_solo(h, &self.b)?;
             nombre = self.b.d.tomar().nombre.clone();
         }
         let total = o.restante();

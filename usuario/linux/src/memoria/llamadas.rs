@@ -1384,7 +1384,7 @@ pub fn puede_ver(h: &Hilo, p: &Proceso) -> bool {
         return false;
     };
     let mismo = [otro.uid, otro.euid, otro.suid].iter().all(|u| *u == yo.uid) && [otro.gid, otro.egid, otro.sgid].iter().all(|g| *g == yo.gid);
-    mismo && p.volcable.load(Ordering::Relaxed) == 1
+    mismo && crate::procesos::espacios::alcanza(&yo, &otro) && p.volcable.load(Ordering::Relaxed) == 1
 }
 
 fn entre_procesos(h: &Hilo, a: &Args, escribir: bool) -> Res {

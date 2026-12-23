@@ -23,6 +23,7 @@ use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::memoria::EspacioLinux;
 use crate::proceso::{Proceso, Situacion, TABLA};
+use crate::procesos::espacios::{self, Mapa};
 use crate::sistema::limite;
 use crate::terminal::Terminal;
 use crate::terminal::linea::ArchivoTerminal;
@@ -487,10 +488,13 @@ fn loginuid_escribible(q: Quien) -> NodoV {
     )
 }
 
-/// `uid_map`, `gid_map` y `setgroups`: sin espacios de nombres de usuario, el
-/// mapa es la identidad y no se puede cambiar.
-fn mapa_de_ids(texto: &'static str) -> NodoV {
-    NodoV::escribible(0o644, move |_| Ok(texto.as_bytes().to_vec()), |_, _| Err(Errno::EPERM))
+/// `uid_map`, `gid_map` y `setgroups`.
+fn mapa_de_ids(q: Quien, cual: Mapa) -> NodoV {
+    NodoV::escribible(
+        0o644,
+        move |_| Ok(espacios::leer_mapa(&*q.hilo()?, cual).into_bytes()),
+        move |h, datos| espacios::escribir_mapa(h, &*q.hilo()?, cual, datos),
+    )
 }
 
 /// Sin módulo de seguridad de Linux no hay atributo que leer ni fijar.
@@ -744,15 +748,15 @@ const ESPACIOS: [(&str, u64); 10] = [
 
 fn espacio_de_nombres(q: Quien, nombre: &'static str, numero: u64) -> NodoV {
     let real = nombre.strip_suffix("_for_children").unwrap_or(nombre);
-    let texto = format!("{real}:[{numero}]");
-    let otro = texto.clone();
+    let cual = move || q.hilo().ok().and_then(|h| espacios::numero(&h, real)).unwrap_or(numero);
     NodoV::magico(
         0o777,
-        move |_| Ok(texto.clone().into_bytes()),
+        move |_| Ok(format!("{real}:[{}]", cual()).into_bytes()),
         move |_| {
+            let numero = cual();
             let mut nodo = NodoV::fijo(0o444, Vec::new()).en_volumen(magia::PROC);
             nodo.ino = numero;
-            Ok(Lugar { nodo: Arc::new(nodo), montaje: None, ruta: otro.clone().into_bytes() })
+            Ok(Lugar { nodo: Arc::new(nodo), montaje: None, ruta: format!("{real}:[{numero}]").into_bytes() })
         },
     )
     .privado(q.pid)
@@ -769,7 +773,11 @@ const REDES: [&str; 16] = [
 ];
 
 impl Carpeta for Red {
-    fn listar(&self, _h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
+    fn listar(&self, h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
+        // En un espacio de red aparte no hay nada que contar.
+        if espacios::red(h).is_some() {
+            return Ok(Vec::new());
+        }
         Ok(REDES
             .iter()
             .filter(|n| crate::red::proc_net(n).is_some())
@@ -777,7 +785,10 @@ impl Carpeta for Red {
             .collect())
     }
 
-    fn buscar(&self, _h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
+    fn buscar(&self, h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
+        if espacios::red(h).is_some() {
+            return Err(Errno::ENOENT);
+        }
         let n = REDES.iter().find(|n| n.as_bytes() == nombre).ok_or(Errno::ENOENT)?;
         crate::red::proc_net(n).ok_or(Errno::ENOENT)?;
         Ok(NodoV::texto(0o444, move |_| crate::red::proc_net(n).map(String::into_bytes).ok_or(Errno::ENOENT)))
@@ -799,7 +810,7 @@ fn contenido(q: Quien) -> Res<BTreeMap<Vec<u8>, NodoV>> {
         ("exe", exe(q)),
         ("fd", NodoV::carpeta(Descriptores { q, informe: false }, 0o500).privado(q.pid)),
         ("fdinfo", NodoV::carpeta(Descriptores { q, informe: true }, 0o500).privado(q.pid)),
-        ("gid_map", mapa_de_ids("         0          0 4294967295\n")),
+        ("gid_map", mapa_de_ids(q, Mapa::Gid)),
         ("io", secreto(q, io)),
         ("limits", texto(q, 0o444, limits)),
         ("loginuid", loginuid_escribible(q)),
@@ -814,13 +825,13 @@ fn contenido(q: Quien) -> Res<BTreeMap<Vec<u8>, NodoV>> {
         ("personality", texto(q, 0o400, personality).privado(q.pid)),
         ("root", lugar_de_rutas(q, true)),
         ("sessionid", texto(q, 0o444, sessionid)),
-        ("setgroups", mapa_de_ids("allow\n")),
+        ("setgroups", mapa_de_ids(q, Mapa::Grupos)),
         ("smaps", texto(q, 0o444, smaps).privado(q.pid)),
         ("smaps_rollup", texto(q, 0o444, smaps_rollup).privado(q.pid)),
         ("stat", texto(q, 0o444, stat)),
         ("statm", texto(q, 0o444, statm)),
         ("status", texto(q, 0o444, status)),
-        ("uid_map", mapa_de_ids("         0          0 4294967295\n")),
+        ("uid_map", mapa_de_ids(q, Mapa::Uid)),
         ("wchan", NodoV::fijo(0o444, "0")),
         ("schedstat", texto(q, 0o444, |q, p| Ok(format!("{} 0 {}\n", cuentas(q, p).usuario, cuentas(q, p).cambios)))),
         ("timerslack_ns", NodoV::fijo(0o444, "50000\n")),
@@ -982,7 +993,7 @@ pub fn raiz() -> NodoV {
     sysctl::poner(&mut a);
     for nombre in ["shm", "sem", "msg"] {
         let texto = move |h: &Hilo| {
-            crate::eventos::proc_sysvipc(&h.proceso.mundo, nombre).map(String::into_bytes).ok_or(Errno::ENOENT)
+            crate::eventos::proc_sysvipc(h, nombre).map(String::into_bytes).ok_or(Errno::ENOENT)
         };
         a.poner(&format!("sysvipc/{nombre}"), NodoV::texto(0o444, texto));
     }

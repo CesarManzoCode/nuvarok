@@ -19,7 +19,8 @@ Esperas y comunicación entre procesos de Linux dentro de `linux.elf`
 (`usuario/linux/src/eventos/`): tuberías y FIFO con `splice`, `tee` y
 `vmsplice`; `poll`, `select` y `epoll`; `eventfd`, `timerfd`, `signalfd`,
 `pidfd`, `inotify`, `memfd_create`; AIO; memoria, semáforos y mensajes de
-System V y colas POSIX, separados por distribución (`Mundo`). `fanotify` da
+System V y colas POSIX, separados por distribución (`Mundo`) y por espacio de
+comunicación (`CLONE_NEWIPC`). `fanotify` da
 `EPERM` e `io_uring` `ENOSYS`.
 
 Las demás partes tienen que llamar: `abrir_fifo` y `reabrir_tubo` (archivos),

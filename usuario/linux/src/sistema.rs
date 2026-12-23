@@ -31,6 +31,8 @@ pub struct Credenciales {
     pub archivos: Arc<archivos::Cliente>,
     /// Viene de un super sudo levantado: puede ser cualquiera (conexión del dueño).
     pub raiz: Option<Arc<archivos::Cliente>>,
+    /// Su espacio de usuario; `None` = el de la distribución.
+    pub espacio: Option<Arc<crate::procesos::espacios::EspacioUsuario>>,
 }
 
 impl Credenciales {
@@ -38,8 +40,14 @@ impl Credenciales {
         self.fsgid == gid || self.grupos.contains(&gid)
     }
 
-    /// Tiene efectiva la capacidad `n` (`CAP_*`).
+    /// Tiene efectiva la capacidad `n` (`CAP_*`) sobre la distribución: las de
+    /// un espacio de usuario aparte no cuentan.
     pub fn puede(&self, n: u32) -> bool {
+        self.espacio.is_none() && self.puede_en_su_espacio(n)
+    }
+
+    /// Tiene efectiva la capacidad `n` sobre lo que es de su espacio de usuario.
+    pub fn puede_en_su_espacio(&self, n: u32) -> bool {
         self.capacidades[1] & 1 << n != 0
     }
 }

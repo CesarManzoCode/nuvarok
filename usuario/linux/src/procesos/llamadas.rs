@@ -6,7 +6,7 @@ use core::cmp::Ordering as Orden;
 use core::sync::atomic::Ordering;
 
 use super::nacer::{self, clon};
-use super::{carga, fin, futex, planificacion, prctl, ptrace, rseq, seccomp};
+use super::{carga, espacios, fin, futex, planificacion, prctl, ptrace, rseq, seccomp};
 use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
@@ -149,6 +149,8 @@ fn separar(h: &Hilo, banderas: u64) -> Res {
     if banderas & !conocidas != 0 {
         return Err(Errno::EINVAL);
     }
+    // Un espacio de usuario es de todo el proceso y no comparte su raíz.
+    let banderas = if banderas & clon::USUARIOS != 0 { banderas | clon::HILO | clon::FS } else { banderas };
     let p = &h.proceso;
     if banderas & (clon::HILO | clon::SENALES | clon::VM) != 0 {
         // Solo se puede si ya no se comparten: quitárselos a los otros no es posible.
@@ -161,9 +163,11 @@ fn separar(h: &Hilo, banderas: u64) -> Res {
             return Err(Errno::EINVAL);
         }
     }
-    if banderas & (clon::ESPACIOS | clon::TIEMPO) != 0 {
-        return Err(Errno::EPERM);
-    }
+    let (credenciales, nuevos) = espacios::pedir(h, banderas, true)?;
+    *h.credenciales.tomar() = credenciales;
+    // Lo que tenía se suelta sin el candado.
+    let viejos = core::mem::replace(&mut *h.datos.espacios.tomar(), nuevos);
+    drop(viejos);
     if banderas & clon::FS != 0 {
         let copia = h.rutas().copiar();
         *h.rutas.tomar() = copia;
@@ -174,7 +178,7 @@ fn separar(h: &Hilo, banderas: u64) -> Res {
     Ok(0)
 }
 
-/// `setns`: no hay otros espacios de nombres en que entrar.
+/// `setns`: no se entra en los espacios de otro.
 fn entrar_en(h: &Hilo, fd: i32, clase: u64) -> Res {
     let abierto = h.descriptores().obtener(fd)?;
     let es_proceso = crate::eventos::proceso_de(&*abierto.archivo).is_some();

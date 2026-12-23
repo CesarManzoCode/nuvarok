@@ -108,6 +108,9 @@ pub(crate) struct Diario {
     /// El superbloque del diario en el disco no dice lo que esta pieza ya sabe
     /// (se vació o se reinició): hay que reescribirlo antes de escribir.
     pub sb_pendiente: bool,
+    /// Se montó con transacciones pendientes que siguen en el registro: lo
+    /// nuevo se escribe a continuación y el punto de control lo vacía.
+    pub sigue: bool,
 }
 
 impl Diario {
@@ -158,18 +161,46 @@ impl Diario {
     }
 }
 
-/// Recorrido del registro: lo que se aprende en la pasada de exploración.
-struct Info {
-    fin_transaccion: u32,
-    revocados: BTreeMap<u64, u32>,
+/// Un bloque del registro con destino en el volumen.
+#[derive(Clone, Copy)]
+struct Registrado {
+    destino: u64,
+    /// Dónde está en el diario.
+    pos: u32,
+    tid: u32,
+    escapado: bool,
+    /// Suma esperada y hallada, si no cuadran.
+    suma_mala: Option<(u32, u32)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pase {
-    Explorar,
-    Revocar,
-    Comprobar,
-    Reproducir,
+/// Lo que se aprende al recorrer el registro: solo transacciones confirmadas.
+struct Recorrido {
+    /// La primera secuencia que el registro no tiene completa.
+    fin_transaccion: u32,
+    /// El bloque del diario que sigue a la última confirmación.
+    fin: u32,
+    transacciones: u32,
+    revocados: BTreeMap<u64, u32>,
+    /// La última versión de cada bloque.
+    ultimos: BTreeMap<u64, Registrado>,
+    /// Los que no cuadran con su suma o caen fuera del volumen.
+    malos: Vec<Registrado>,
+}
+
+impl Recorrido {
+    fn revocado(&self, r: &Registrado) -> bool {
+        self.revocados.get(&r.destino).is_some_and(|&t| !tid_mayor(r.tid, t))
+    }
+}
+
+/// Bloques del diario que se leen de una vez: un aparato lento cobra por pedido.
+const BLOQUES_VENTANA: usize = 256;
+
+/// El tramo del diario que está en memoria mientras se recorre.
+#[derive(Default)]
+struct Ventana {
+    primero: u32,
+    datos: Vec<u8>,
 }
 
 fn tid_mayor(a: u32, b: u32) -> bool {
@@ -345,6 +376,7 @@ impl<B: AparatoBloques> Volumen<B> {
             fc_tid: None,
             sb_retenido: false,
             sb_pendiente: false,
+            sigue: false,
         })
     }
 
@@ -410,27 +442,60 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok(res)
     }
 
-    /// Una pasada por el registro. Devuelve cuántas transacciones se
-    /// recorrieron en la pasada (para informar).
-    fn pasar(&mut self, d: &Diario, pase: Pase, info: &mut Info) -> R<u32> {
+    /// Un bloque del diario, leído junto con los que le siguen en el medio.
+    fn bloque_en_ventana<'v>(&mut self, d: &Diario, v: &'v mut Ventana, b: u32) -> R<&'v [u8]> {
         let tb = self.tb;
+        let dentro = b >= v.primero && ((b - v.primero) as usize) < v.datos.len() / tb;
+        if !dentro {
+            let mut n = 1usize;
+            if let Some(f) = d.fisico(b) {
+                while n < BLOQUES_VENTANA && b + (n as u32) < d.usable() && d.fisico(b + n as u32) == Some(f + n as u64) {
+                    n += 1;
+                }
+            }
+            v.primero = b;
+            v.datos.resize(n * tb, 0);
+            if self.leer_bloque_diario(d, b, &mut v.datos).is_err() {
+                // Lo que no se deja leer puede ser algo que no hace falta.
+                v.datos.truncate(tb);
+                if let Err(e) = self.leer_bloque_diario(d, b, &mut v.datos) {
+                    v.datos.clear();
+                    return Err(e);
+                }
+            }
+        }
+        let i = (b - v.primero) as usize * tb;
+        Ok(&v.datos[i..i + tb])
+    }
+
+    /// Recorre el registro una sola vez, sin escribir nada. Lo de una
+    /// transacción solo cuenta al llegar a su confirmación.
+    fn recorrer(&mut self, d: &Diario) -> R<Recorrido> {
+        let tb = self.tb;
+        let mut res = Recorrido {
+            fin_transaccion: d.secuencia,
+            fin: d.inicio,
+            transacciones: 0,
+            revocados: BTreeMap::new(),
+            ultimos: BTreeMap::new(),
+            malos: Vec::new(),
+        };
+        let mut ventana = Ventana::default();
         let mut tid = d.secuencia;
         let mut pos = d.inicio;
-        let mut transacciones = 0u32;
-        let mut bloque = vec![0u8; tb];
-        let mut dato = vec![0u8; tb];
         let envolver = |p: u32| if p + 1 >= d.usable() { d.primero } else { p + 1 };
+        // Lo de la transacción que se está recorriendo.
+        let mut registrados: Vec<Registrado> = Vec::new();
+        let mut revocados: Vec<u64> = Vec::new();
+        let mut revocacion_mala: Option<(u32, usize)> = None;
         // Para no dar vueltas eternas sobre un registro lleno de basura.
         let mut vistos = 0u64;
         loop {
-            if pase != Pase::Explorar && !tid_mayor(info.fin_transaccion, tid) {
-                break;
-            }
             vistos += 1;
             if vistos > d.largo as u64 * 2 {
                 break;
             }
-            self.leer_bloque_diario(d, pos, &mut bloque)?;
+            let bloque = self.bloque_en_ventana(d, &mut ventana, pos)?.to_vec();
             let actual = pos;
             pos = envolver(pos);
             if b32(&bloque, 0) != MAGIA_DIARIO || b32(&bloque, 8) != tid {
@@ -439,173 +504,186 @@ impl<B: AparatoBloques> Volumen<B> {
             match b32(&bloque, 4) {
                 TIPO_DESCRIPTOR => {
                     if !self.firma_cola_ok(d, &bloque) {
-                        if pase == Pase::Explorar {
-                            break;
-                        }
-                        return Err(self.dano_texto(
-                            "suma de un descriptor del diario",
-                            d.fisico(actual).unwrap_or(0),
-                            alloc::format!("el bloque {} del diario (transacción {}) no cuadra con su suma", actual, tid),
-                        ));
+                        break;
                     }
-                    let etiquetas = self.leer_etiquetas(d, &bloque)?;
-                    for (destino, banderas, suma) in etiquetas {
+                    for (destino, banderas, suma) in self.leer_etiquetas(d, &bloque)? {
                         let dato_pos = pos;
                         pos = envolver(pos);
-                        match pase {
-                            Pase::Comprobar | Pase::Reproducir => {
-                                if banderas & ETIQ_BORRADO != 0 {
-                                    continue;
-                                }
-                                if let Some(&r) = info.revocados.get(&destino) {
-                                    if !tid_mayor(tid, r) {
-                                        continue;
-                                    }
-                                }
-                                self.leer_bloque_diario(d, dato_pos, &mut dato)?;
-                                if d.csum_v2_o_v3() {
-                                    let mut c = crc32c(d.semilla, &tid.to_be_bytes());
-                                    c = crc32c(c, &dato);
-                                    let (calc, hall) = if d.incompat & INC_CSUM_V3 != 0 {
-                                        (c, suma)
-                                    } else {
-                                        (c & 0xFFFF, suma & 0xFFFF)
-                                    };
-                                    if calc != hall {
-                                        return Err(self.dano_texto(
-                                            "suma de un bloque de datos del diario",
-                                            d.fisico(dato_pos).unwrap_or(0),
-                                            alloc::format!(
-                                                "bloque {} del diario (transacción {}, destino {}): suma esperada {:#x}, hallada {:#x}",
-                                                dato_pos, tid, destino, calc, hall
-                                            ),
-                                        ));
-                                    }
-                                }
-                                if destino >= self.g.bloques {
-                                    return Err(self.dano_texto(
-                                        "destino de un bloque del diario fuera del volumen",
-                                        destino,
-                                        alloc::format!(
-                                            "la transacción {} manda el bloque {} del diario al bloque {}, pero el volumen tiene {}",
-                                            tid, dato_pos, destino, self.g.bloques
-                                        ),
-                                    ));
-                                }
-                                if pase == Pase::Reproducir {
-                                    let mut copia = dato.clone();
-                                    if banderas & ETIQ_ESCAPADO != 0 {
-                                        eb32(&mut copia, 0, MAGIA_DIARIO);
-                                    }
-                                    if self.solo_lectura_montaje() {
-                                        self.superposicion.insert(destino, copia);
-                                        if self.superposicion.len() * tb > TOPE_SUPERPOSICION {
-                                            return Err(ErrorArchivos::NoSoportado);
-                                        }
-                                    } else {
-                                        self.cache.quitar(destino);
-                                        self.io_escribir(destino, &copia)?;
-                                    }
-                                }
-                            }
-                            _ => {}
+                        if banderas & ETIQ_BORRADO != 0 {
+                            continue;
                         }
+                        let mut suma_mala = None;
+                        if d.csum_v2_o_v3() {
+                            let dato = self.bloque_en_ventana(d, &mut ventana, dato_pos)?;
+                            let c = crc32c(crc32c(d.semilla, &tid.to_be_bytes()), dato);
+                            let (calc, hall) =
+                                if d.incompat & INC_CSUM_V3 != 0 { (c, suma) } else { (c & 0xFFFF, suma & 0xFFFF) };
+                            suma_mala = (calc != hall).then_some((calc, hall));
+                        }
+                        let escapado = banderas & ETIQ_ESCAPADO != 0;
+                        registrados.push(Registrado { destino, pos: dato_pos, tid, escapado, suma_mala });
                     }
                 }
                 TIPO_CONFIRMACION => {
                     if d.csum_v2_o_v3() {
                         let guardada = b32(&bloque, 16);
-                        let mut copia = bloque.clone();
+                        let mut copia = bloque;
                         eb32(&mut copia, 16, 0);
                         if crc32c(d.semilla, &copia) != guardada {
-                            if pase == Pase::Explorar {
-                                break;
-                            }
-                            return Err(self.dano_texto(
-                                "suma de una confirmación del diario",
-                                d.fisico(actual).unwrap_or(0),
-                                alloc::format!("la confirmación de la transacción {} no cuadra con su suma", tid),
-                            ));
+                            break;
                         }
                     }
+                    if let Some((b, usado)) = revocacion_mala {
+                        let tope = (tb - d.cola()) as u64;
+                        return Err(self.dano("largo de una revocación del diario", d.fisico(b).unwrap_or(0), tope, usado as u64));
+                    }
+                    for b in revocados.drain(..) {
+                        res.revocados.insert(b, tid);
+                    }
+                    for r in registrados.drain(..) {
+                        if r.suma_mala.is_some() || r.destino >= self.g.bloques {
+                            res.malos.push(r);
+                        }
+                        res.ultimos.insert(r.destino, r);
+                    }
                     tid = tid.wrapping_add(1);
-                    transacciones += 1;
+                    res.transacciones += 1;
+                    res.fin_transaccion = tid;
+                    res.fin = pos;
                 }
                 TIPO_REVOCACION => {
                     if !self.firma_cola_ok(d, &bloque) {
-                        if pase == Pase::Explorar {
-                            break;
-                        }
-                        return Err(self.dano_texto(
-                            "suma de una revocación del diario",
-                            d.fisico(actual).unwrap_or(0),
-                            alloc::format!("la revocación del bloque {} del diario (transacción {}) no cuadra con su suma", actual, tid),
-                        ));
+                        break;
                     }
-                    if pase == Pase::Revocar {
-                        let usado = b32(&bloque, 12) as usize;
-                        let ancho = if d.con_64bits() { 8 } else { 4 };
-                        let tope = tb - d.cola();
-                        if usado < 16 || usado > tope {
-                            return Err(self.dano("largo de una revocación del diario", d.fisico(actual).unwrap_or(0), tope as u64, usado as u64));
-                        }
-                        let mut p = 16;
-                        while p + ancho <= usado {
-                            let b = if ancho == 8 { b64(&bloque, p) } else { b32(&bloque, p) as u64 };
-                            let e = info.revocados.entry(b).or_insert(tid);
-                            if tid_mayor(tid, *e) {
-                                *e = tid;
-                            }
-                            p += ancho;
-                        }
+                    let usado = b32(&bloque, 12) as usize;
+                    let ancho = if d.con_64bits() { 8 } else { 4 };
+                    if usado < 16 || usado > tb - d.cola() {
+                        revocacion_mala = Some((actual, usado));
+                        continue;
+                    }
+                    let mut p = 16;
+                    while p + ancho <= usado {
+                        revocados.push(if ancho == 8 { b64(&bloque, p) } else { b32(&bloque, p) as u64 });
+                        p += ancho;
                     }
                 }
                 _ => break,
             }
         }
-        if pase == Pase::Explorar {
-            info.fin_transaccion = tid;
+        Ok(res)
+    }
+
+    /// Comprueba lo que la reproducción pondría en el volumen.
+    fn comprobar_recorrido(&mut self, d: &Diario, rec: &Recorrido) -> R<()> {
+        let Some(m) = rec.malos.iter().find(|m| !rec.revocado(m)).copied() else { return Ok(()) };
+        if let Some((calc, hall)) = m.suma_mala {
+            return Err(self.dano_texto(
+                "suma de un bloque de datos del diario",
+                d.fisico(m.pos).unwrap_or(0),
+                alloc::format!(
+                    "bloque {} del diario (transacción {}, destino {}): suma esperada {:#x}, hallada {:#x}",
+                    m.pos, m.tid, m.destino, calc, hall
+                ),
+            ));
         }
-        Ok(transacciones)
+        Err(self.dano_texto(
+            "destino de un bloque del diario fuera del volumen",
+            m.destino,
+            alloc::format!(
+                "la transacción {} manda el bloque {} del diario al bloque {}, pero el volumen tiene {}",
+                m.tid, m.pos, m.destino, self.g.bloques
+            ),
+        ))
     }
 
-    fn solo_lectura_montaje(&self) -> bool {
-        self.solo_lectura
+    /// Las características que el diario necesita para escribir en él.
+    fn incompat_para_escribir(&self, d: &Diario) -> u32 {
+        let mut f = d.incompat | INC_REVOCAR;
+        if self.r.csum && f & (INC_CSUM_V2 | INC_CSUM_V3) == 0 {
+            f |= INC_CSUM_V3;
+        }
+        if self.r.es64 && self.g.bloques > u32::MAX as u64 {
+            f |= INC_64BITS;
+        }
+        f
     }
 
-    /// Reproduce el diario (si hay algo que reproducir). En un montaje de solo
-    /// lectura lo deja en memoria sin escribir nada. Devuelve cuántas
+    /// Si después de lo pendiente se puede seguir escribiendo en el mismo
+    /// registro: no da la vuelta, ya tiene el formato con que esta pieza
+    /// escribe, y quien lo escribió ponía una barrera antes de cada
+    /// confirmación (si no, una confirmación suelta valdría con lo nuevo).
+    fn puede_seguir(&self, d: &Diario, rec: &Recorrido) -> bool {
+        !self.solo_lectura
+            && rec.transacciones > 0
+            && rec.fin > d.inicio
+            && d.tipo_sb == TIPO_SB_V2
+            && d.incompat & INC_ASINCRONO == 0
+            && (d.incompat & INC_COMMIT_RAPIDO == 0 || d.area_rapida().is_none())
+            && self.incompat_para_escribir(d) == d.incompat
+    }
+
+    /// Reproduce el diario (si hay algo que reproducir): de cada bloque, solo
+    /// su última versión. En un montaje de solo lectura queda en memoria sin
+    /// escribir nada. Si se puede seguir en el mismo registro, los bloques van
+    /// a su lugar sin prisa y el diario los conserva hasta el punto de control:
+    /// montar no espera a un medio lento (E-282). Devuelve cuántas
     /// transacciones aplicó.
     pub(crate) fn reproducir_diario(&mut self, d: &mut Diario) -> R<u32> {
         if d.inicio == 0 {
             d.cabeza = d.primero;
             return Ok(0);
         }
-        let mut info = Info { fin_transaccion: d.secuencia, revocados: BTreeMap::new() };
-        self.pasar(d, Pase::Explorar, &mut info)?;
-        self.pasar(d, Pase::Revocar, &mut info)?;
+        let rec = self.recorrer(d)?;
         // Primero se comprueba todo; solo si todo cuadra se escribe.
-        self.pasar(d, Pase::Comprobar, &mut info)?;
-        let n = self.pasar(d, Pase::Reproducir, &mut info)?;
+        self.comprobar_recorrido(d, &rec)?;
+        let seguir = self.puede_seguir(d, &rec);
+        let mut orden: Vec<Registrado> = rec.ultimos.values().filter(|r| !rec.revocado(r)).copied().collect();
+        orden.sort_unstable_by_key(|r| r.pos);
+        let mut dato = vec![0u8; self.tb];
+        for r in &orden {
+            self.leer_bloque_diario(d, r.pos, &mut dato)?;
+            if r.escapado {
+                eb32(&mut dato, 0, MAGIA_DIARIO);
+            }
+            if self.solo_lectura {
+                self.superposicion.insert(r.destino, dato.clone());
+                if self.superposicion.len() * self.tb > TOPE_SUPERPOSICION {
+                    return Err(ErrorArchivos::NoSoportado);
+                }
+                continue;
+            }
+            self.cache.quitar(r.destino);
+            if seguir {
+                self.io_colocar(r.destino, &dato)?;
+            } else {
+                self.io_escribir(r.destino, &dato)?;
+            }
+        }
+        if seguir {
+            d.cabeza = rec.fin;
+            d.secuencia = rec.fin_transaccion;
+            d.sigue = true;
+            return Ok(rec.transacciones);
+        }
         if !self.solo_lectura {
             self.io_vaciar()?;
         }
         // Reiniciar el registro en la transacción siguiente: invalida cualquier
         // confirmación vieja que quedara en él.
-        d.secuencia = info.fin_transaccion.wrapping_add(1);
+        d.secuencia = rec.fin_transaccion.wrapping_add(1);
         if d.incompat & INC_COMMIT_RAPIDO != 0 && d.area_rapida().is_some() {
             // El commit rápido que siga a la última transacción se reproduce
             // después, cuando el volumen ya está armado (ver `rapido.rs`). Lo
             // que esa reproducción confirme lleva la misma secuencia que el
             // commit rápido: si la luz se corta antes de que quede confirmado,
             // el commit rápido sigue valiendo en el próximo montaje.
-            d.fc_tid = Some(info.fin_transaccion);
-            d.secuencia = info.fin_transaccion;
+            d.fc_tid = Some(rec.fin_transaccion);
+            d.secuencia = rec.fin_transaccion;
         }
         d.inicio = 0;
         d.cabeza = d.primero;
         d.sb_pendiente = true;
-        Ok(n)
+        Ok(rec.transacciones)
     }
 
     // -----------------------------------------------------------------------
@@ -633,23 +711,17 @@ impl<B: AparatoBloques> Volumen<B> {
         self.escribir_bloque_diario(d, 0, &copia)
     }
 
-    /// Prepara el diario para escribir: lo deja vacío, con revocaciones y con
-    /// sumas si el volumen las usa. Solo con el diario vacío.
+    /// Prepara el diario para escribir: con revocaciones, con sumas si el
+    /// volumen las usa, y vacío salvo que se siga en el registro pendiente.
     pub(crate) fn preparar_diario_escritura(&mut self, d: &mut Diario) -> R<()> {
-        let mut cambio = d.sb_pendiente || d.inicio != 0 || d.tipo_sb != TIPO_SB_V2;
+        if d.sigue {
+            // `puede_seguir` ya vio que no hay nada que cambiarle.
+            return Ok(());
+        }
+        let incompat = self.incompat_para_escribir(d);
+        let cambio = d.sb_pendiente || d.inicio != 0 || d.tipo_sb != TIPO_SB_V2 || d.incompat != incompat;
         d.tipo_sb = TIPO_SB_V2;
-        if d.incompat & INC_REVOCAR == 0 {
-            d.incompat |= INC_REVOCAR;
-            cambio = true;
-        }
-        if self.r.csum && d.incompat & (INC_CSUM_V2 | INC_CSUM_V3) == 0 {
-            d.incompat |= INC_CSUM_V3;
-            cambio = true;
-        }
-        if self.r.es64 && d.incompat & INC_64BITS == 0 && self.g.bloques > u32::MAX as u64 {
-            d.incompat |= INC_64BITS;
-            cambio = true;
-        }
+        d.incompat = incompat;
         if cambio {
             d.inicio = 0;
             d.cabeza = d.primero;

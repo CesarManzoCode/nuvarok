@@ -4,6 +4,7 @@
 //!
 //! Declaración: `docs/declaraciones/linux-red.md`.
 
+mod aislado;
 mod inet;
 mod interfaces;
 mod mensajes;
@@ -32,6 +33,7 @@ use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::espera::{Cola, esperar};
 use crate::hilo::Hilo;
+use crate::procesos::espacios;
 use crate::senales::{Info, num};
 use crate::usuario::{self, Destino, Origen};
 
@@ -439,7 +441,7 @@ impl Archivo for Socket {
         alloc::vec![&self.p.comun().cola]
     }
 
-    fn control(&self, _h: &Hilo, orden: u32, argumento: u64) -> Res {
+    fn control(&self, h: &Hilo, orden: u32, argumento: u64) -> Res {
         const FIONREAD: u32 = 0x541b;
         const TIOCOUTQ: u32 = 0x5411;
         match orden {
@@ -451,6 +453,7 @@ impl Archivo for Socket {
                 usuario::escribir(argumento, &(n.min(i32::MAX as usize) as i32))?;
                 Ok(0)
             }
+            _ if espacios::red(h).is_some() => Err(Errno::ENODEV),
             _ => interfaces::control(orden, argumento),
         }
     }
@@ -573,6 +576,29 @@ fn socket_de(a: &Abierto) -> Res<&Socket> {
     a.archivo.como_cualquiera().downcast_ref::<Socket>().ok_or(Errno::ENOTSOCK)
 }
 
+/// Un socket en palabras, para `procesos::informe`; `None` = no es un socket.
+pub(crate) fn describir(a: &Abierto) -> Option<String> {
+    let s = a.archivo.como_cualquiera().downcast_ref::<Socket>()?;
+    let c = s.p.comun();
+    let clase = match c.dominio {
+        af::UNIX => "socket local",
+        af::NETLINK => "netlink",
+        _ => "socket de Internet",
+    };
+    let ruta = |v: &[u8]| {
+        let v = v.get(2..).filter(|_| c.dominio == af::UNIX)?;
+        let t: String = String::from_utf8_lossy(v).chars().map(|x| if x == '\0' { '@' } else { x }).collect();
+        (!t.is_empty()).then_some(t)
+    };
+    if let Some(r) = s.p.nombre_par().ok().and_then(|v| ruta(&v)) {
+        return Some(format!("{} con {}", clase, r));
+    }
+    Some(match ruta(&s.p.nombre_propio()) {
+        Some(r) => format!("{} en {}", clase, r),
+        None => format!("{} [{}]", clase, c.inodo),
+    })
+}
+
 /// Pone en la tabla un socket nuevo con las banderas de `socket` o `accept4`.
 fn instalar(h: &Hilo, p: Box<dyn Protocolo>, banderas: u32) -> Res<i32> {
     let estado = o::LEER_ESCRIBIR | banderas & o::SIN_ESPERAR;
@@ -592,6 +618,7 @@ fn partir_tipo(tipo: u32) -> Res<(i32, u32)> {
 
 fn crear(h: &Hilo, dominio: i32, clase: i32, protocolo: i32) -> Res<Box<dyn Protocolo>> {
     let c = h.credenciales();
+    let aparte = espacios::red(h).is_some();
     match dominio {
         af::UNIX => {
             if protocolo != 0 && protocolo != af::UNIX {
@@ -603,6 +630,9 @@ fn crear(h: &Hilo, dominio: i32, clase: i32, protocolo: i32) -> Res<Box<dyn Prot
             }
             Ok(Box::new(unix::SocketUnix::nuevo(h, Comun::nuevo(dominio, clase, 0, c.fsuid, c.fsgid))))
         }
+        af::INET | af::INET6 if aparte => aislado::crear(dominio, clase, protocolo, c.fsuid, c.fsgid),
+        // Sin interfaces ni rutas que preguntar.
+        af::NETLINK if aparte => Err(Errno::EPROTONOSUPPORT),
         af::INET | af::INET6 => inet::crear(dominio, clase, protocolo, c.fsuid, c.fsgid),
         af::NETLINK => {
             if !matches!(clase, tipo::CRUDO | tipo::DATAGRAMA) {

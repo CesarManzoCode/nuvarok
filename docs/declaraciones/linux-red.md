@@ -34,6 +34,10 @@ y `resolv.conf`. Los errores son los que da Linux.
   rutas y vecinos, con sus volcados y avisos de cambios); cambiar la red por
   aquí da `EPERM`. `KOBJECT_UEVENT` no avisa nada. Las demás familias,
   `EPROTONOSUPPORT`.
+- **Espacio de red aparte** (`CLONE_NEWNET`, `aislado.rs`): sin interfaces. Los
+  sockets de Internet se crean y conectar da `ENETUNREACH`; netlink da
+  `EPROTONOSUPPORT`; `/proc/net` va vacío; los nombres abstractos son propios.
+  Un socket sigue siendo del espacio donde se creó.
 - **Interfaces** (`interfaces.rs`): `lo` es la 1 y las demás su id más 1; los
   ioctl `SIOCGIF*`.
 - **Para la personalidad misma**: `escuchar_interno(mundo, ruta)` da una
@@ -60,7 +64,10 @@ servicio.
   esperar al servicio.
 - **Puertos y nombres son de la sesión**: el choque de puertos TCP se mira aquí
   antes de ligar; el definitivo lo decide el servicio al escuchar o conectar.
-- Nada de esto se ha probado en la máquina real.
+- Los sockets de la personalidad se conocen por su ruta: con la raíz cambiada,
+  una ruta que no se resuelve no llega a ellos (`ruta_entera`).
+- En la máquina real, Firefox en Debian hizo una búsqueda (dicho por César el
+  2026-12-23). Lo demás no se ha comprobado por separado.
 
 ## Pruebas
 No tiene.

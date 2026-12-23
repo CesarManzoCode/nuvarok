@@ -23,7 +23,7 @@ muestran depende del hilo que pregunta.
   posición 0 (y se conserva para las lecturas siguientes). Permisos por dueño;
   lo privado de un proceso pide ser él, su usuario o `CAP_SYS_PTRACE`.
 - Solo se puede escribir lo que tiene efecto (`comm`, `oom_score_adj`,
-  `loginuid`, `kernel/hostname`); lo demás es de solo lectura.
+  `loginuid`, `uid_map`, `gid_map`, `setgroups`, `kernel/hostname`); lo demás es de solo lectura.
 - `maquina.rs`: las cifras de la máquina salen del recurso `Estadisticas`, que
   llega en el mensaje inicial (`papel::RECURSO`, nombre `estadisticas`) y se
   toma con `tomar_recursos`. Sin él, los archivos que lo necesitan dan `EIO` y

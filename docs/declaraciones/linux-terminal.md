@@ -35,6 +35,9 @@ Las terminales que ve un programa de Linux.
 - `pty.rs`: `/dev/ptmx`, `/dev/pts`, modo paquete, `/dev/tty` y `/dev/console`
   (los dos, la terminal de control de quien abre).
 
+`Ctrl+T` con `ISIG` e `ICANON` no llega al programa: la terminal escribe
+`procesos::informe` (`linux-procesos`). En modo crudo es una tecla más.
+
 `TIOCSTI` da `EIO` sin ser root, como un Linux con `legacy_tiocsti` apagado.
 
 ## Se toca libremente

@@ -10,7 +10,7 @@ use biblioteca::interfaz::EstadoHuesped;
 use biblioteca::sinc::Mutex;
 
 use super::bucle::{self, Comienzo};
-use super::{carga, planificacion, ptrace, seccomp};
+use super::{carga, espacios, planificacion, ptrace, seccomp};
 use crate::archivo::{Abierto, o};
 use crate::archivos::rutas::ContextoRutas;
 use crate::descriptores::Tabla;
@@ -160,9 +160,6 @@ fn comprobar(h: &Hilo, q: &Pedido) -> Res<()> {
     {
         return Err(Errno::EINVAL);
     }
-    if con(clon::ESPACIOS | clon::TIEMPO) {
-        return Err(Errno::EPERM);
-    }
     if con(clon::TLS) && q.tls >= 1 << 47 {
         return Err(Errno::EPERM);
     }
@@ -244,6 +241,10 @@ fn poner_pidfd(h: &Hilo, p: &Arc<Proceso>, donde: u64) -> Res<i32> {
 
 fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
     comprobar(h, q)?;
+    let (credenciales, espacios) = espacios::pedir(h, q.banderas, false)?;
+    if espacios.sin_hijos && q.banderas & clon::HILO == 0 {
+        return Err(Errno::ENOMEM);
+    }
     if h.senal_por_atender() {
         // Que una señal al grupo no se le escape al que está por nacer.
         return Err(Errno::REINICIAR_SIEMPRE);
@@ -292,12 +293,13 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
         memoria: memoria.clone(),
         descriptores,
         rutas,
-        credenciales: h.credenciales(),
+        credenciales,
         nombre,
         senales,
         nice: h.nice.load(Ordering::Relaxed),
     });
     planificacion::heredar(h, &nuevo);
+    *nuevo.datos.espacios.tomar() = espacios;
     nuevo.datos.holgura.store(h.datos.holgura.load(Ordering::Relaxed), Ordering::Relaxed);
     if con(clon::LIMPIAR_TID) {
         nuevo.limpiar_tid.store(q.tid_hijo, Ordering::Relaxed);

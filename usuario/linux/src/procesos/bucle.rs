@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use biblioteca as nv;
 use nv::interfaz::SalidaHuesped;
 
-use super::{carga, copia, fin, planificacion, prctl, ptrace, rseq, seccomp};
+use super::{carga, copia, fin, informe, planificacion, prctl, ptrace, rseq, seccomp};
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::memoria;
@@ -58,6 +58,7 @@ pub fn arrancar(h: &Arc<Hilo>, comienzo: Comienzo) -> Res<()> {
 
 fn correr(h: Arc<Hilo>, comienzo: Comienzo) {
     copia::fijar_actual(Some(h.clone()));
+    informe::acabar(&h);
     if let Err(e) = preparar(&h, comienzo) {
         nv::eprintln!("linux: no se pudo preparar el hilo {} del proceso {}: {:?}", h.tid, h.proceso.pid, e);
         // Sin el reparo no se toca la memoria del programa.
@@ -164,7 +165,10 @@ fn excepcion(h: &Arc<Hilo>) {
             vsyscall(h, *n);
             return;
         }
-        if memoria::fallos::atender(h).is_ok() {
+        informe::empezar(h, informe::TRAYENDO_MEMORIA, [dir, 0]);
+        let r = memoria::fallos::atender(h);
+        informe::acabar(h);
+        if r.is_ok() {
             return;
         }
     }
@@ -216,14 +220,19 @@ fn llamada(h: &Arc<Hilo>) -> Option<Arc<Hilo>> {
         let r = &p.huesped.registros;
         (p.llamada, [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9])
     };
+    informe::empezar(h, n, [a[0], a[1]]);
     let resultado = match u64::try_from(n) {
         Ok(n) => crate::despacho::atender(h, n, &a),
         Err(_) => Err(Errno::ENOSYS),
     };
+    informe::acabar(h);
     let v = match resultado {
         Ok(v) => v,
         Err(carga::RELEVO) => return h.proceso.datos.relevo.tomar().take(),
         Err(e) => {
+            if e == Errno::ENOSYS {
+                informe::falta(h, n);
+            }
             if matches!(e, Errno::REINICIAR | Errno::REINICIAR_SIEMPRE | Errno::REINICIAR_SIN_MANEJADOR | Errno::REINICIAR_BLOQUE) {
                 // `antes_de_volver` decide si se repite.
                 h.mirar.store(true, Ordering::SeqCst);

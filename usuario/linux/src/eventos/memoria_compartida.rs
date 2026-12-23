@@ -82,7 +82,7 @@ impl Segmento {
 struct Enganche {
     segmento: Arc<Segmento>,
     largo: u64,
-    mundo: Arc<crate::mundo::Mundo>,
+    espacio: Arc<ipc::Espacio>,
     id: i32,
 }
 
@@ -101,7 +101,7 @@ fn desenganchar(e: &Enganche, pid: Option<i32>) {
         d.borrado && d.enganches == 0
     };
     if ultimo {
-        ipc::de(&e.mundo).memorias.todos.tomar().remove(&e.id);
+        e.espacio.memorias.todos.tomar().remove(&e.id);
     }
 }
 
@@ -130,7 +130,7 @@ pub fn al_copiar_espacio(padre: &EspacioLinux, hijo: &EspacioLinux) {
     let copias: Vec<(u64, Enganche)> = todos
         .range((padre.id, 0)..=(padre.id, u64::MAX))
         .map(|((_, d), e)| {
-            (*d, Enganche { segmento: e.segmento.clone(), largo: e.largo, mundo: e.mundo.clone(), id: e.id })
+            (*d, Enganche { segmento: e.segmento.clone(), largo: e.largo, espacio: e.espacio.clone(), id: e.id })
         })
         .collect();
     for (dir, e) in copias {
@@ -140,7 +140,7 @@ pub fn al_copiar_espacio(padre: &EspacioLinux, hijo: &EspacioLinux) {
 }
 
 pub fn shmget(h: &Hilo, clave: i32, tamano: u64, banderas: u32) -> Res {
-    ipc::de(&h.proceso.mundo).memorias.obtener(
+    ipc::de_hilo(h).memorias.obtener(
         h,
         clave,
         banderas,
@@ -166,7 +166,7 @@ pub fn shmget(h: &Hilo, clave: i32, tamano: u64, banderas: u32) -> Res {
 }
 
 pub fn shmat(h: &Hilo, id: i32, direccion: u64, banderas: u32) -> Res {
-    let s = ipc::de(&h.proceso.mundo).memorias.buscar(id)?;
+    let s = ipc::de_hilo(h).memorias.buscar(id)?;
     let mut direccion = direccion;
     if direccion % PAGINA != 0 {
         if banderas & REDONDEAR == 0 {
@@ -201,7 +201,7 @@ pub fn shmat(h: &Hilo, id: i32, direccion: u64, banderas: u32) -> Res {
         d.acceso = ipc::ahora();
         d.ultimo = h.proceso.pid;
     }
-    let e = Enganche { segmento: s, largo, mundo: h.proceso.mundo.clone(), id };
+    let e = Enganche { segmento: s, largo, espacio: ipc::de_hilo(h), id };
     ENGANCHES.tomar().insert((espacio.id, en), e);
     // Una dirección del programa cabe de sobra.
     Ok(en as i64)
@@ -216,7 +216,7 @@ pub fn shmdt(h: &Hilo, direccion: u64) -> Res {
 }
 
 pub fn shmctl(h: &Hilo, id: i32, orden: i32, dir: u64) -> Res {
-    let tabla = &ipc::de(&h.proceso.mundo).memorias;
+    let tabla = &ipc::de_hilo(h).memorias;
     match orden & !0x100 {
         ipc::LEER_ESTADO => {
             let s = tabla.buscar(id)?;

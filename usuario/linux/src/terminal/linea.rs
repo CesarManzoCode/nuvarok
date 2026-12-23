@@ -23,6 +23,7 @@ use crate::errno::{Errno, Res};
 use crate::espera::{Cola, esperar, ev};
 use crate::hilo::Hilo;
 use crate::proceso::{Proceso, TABLA};
+use crate::procesos::informe;
 use crate::senales::{self, Info, num};
 use crate::usuario::{self, Destino, Origen};
 
@@ -86,6 +87,8 @@ struct Interior {
 #[derive(Default)]
 struct Efectos {
     senales: Vec<i32>,
+    /// Pidieron saber en qué están los programas.
+    informe: bool,
 }
 
 /// Una terminal, vista desde el programa que corre en ella.
@@ -99,6 +102,9 @@ pub struct Terminal {
     abiertos: AtomicU32,
     veces_abierta: AtomicU32,
 }
+
+/// `Ctrl+T`: en qué está cada proceso de la terminal.
+const INFORME: u8 = 0x14;
 
 /// Mayor de los `/dev/pts/N`.
 pub const MAYOR_PTS: u32 = 136;
@@ -350,6 +356,11 @@ impl Interior {
             } else {
                 None
             };
+            // Un programa que lee tecla por tecla la recibe como cualquier otra.
+            if senal.is_none() && b == INFORME && self.canonico() {
+                efectos.informe = true;
+                return true;
+            }
             if let Some(s) = senal {
                 if !self.hay(l::NOFLSH) {
                     self.vaciar_entrada();
@@ -720,8 +731,16 @@ impl Terminal {
                 let _ = senales::a_grupo(frente, Info::del_sistema(s));
             }
         }
+        if efectos.informe {
+            let texto = informe::de_la_sesion(self.sesion());
+            let mut e = self.estado.tomar();
+            if e.columna != 0 {
+                e.sacar(b'\n');
+            }
+            texto.bytes().for_each(|b| e.sacar(b));
+        }
         self.cola.despertar(ev::LECTURA | ev::ESCRITURA | ev::URGENTE);
-        if con_salida {
+        if con_salida || efectos.informe {
             self.lado.hay_salida(self);
         }
         hechos

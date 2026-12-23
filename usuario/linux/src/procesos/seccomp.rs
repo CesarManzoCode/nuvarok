@@ -374,7 +374,7 @@ pub fn filtrar(h: &Hilo, banderas: u32, dir: u64) -> Res {
         return Err(Errno::EINVAL);
     }
     let p = &h.proceso;
-    if !p.no_privilegios_nuevos.load(Ordering::SeqCst) && !h.credenciales().puede(PUEDE_ADMINISTRAR) {
+    if !p.no_privilegios_nuevos.load(Ordering::SeqCst) && !h.credenciales().puede_en_su_espacio(PUEDE_ADMINISTRAR) {
         return Err(Errno::EACCES);
     }
     let programa = leer_programa(dir)?;

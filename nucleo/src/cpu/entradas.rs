@@ -18,7 +18,17 @@
 //!    lee GS_BASE y se compara con el `DatosCpu` de esta CPU, que se busca en
 //!    `percpu::TODAS` con el índice de `TSC_AUX` (leído con `rdtscp`, que no
 //!    depende de GS). Si no coinciden, se escribe el del núcleo y al salir se
-//!    restaura exactamente el valor que había. Nunca se usa SWAPGS aquí.
+//!    restaura exactamente el valor que había. Nunca se usa SWAPGS aquí, y
+//!    KERNEL_GS_BASE puede no tener el GS del programa: mientras se atiende
+//!    por aquí no se tocan las bases del hilo, no se duerme y no se cambia de
+//!    hilo ni de marco.
+//!
+//!    **La depuración que viene de usuario no se atiende aquí** (E-281): sí
+//!    necesita todo eso (entregar un aviso, salir del modo huésped, esperar a
+//!    un depurador). `nuvarok_cpu_depuracion_de_usuario` hace SWAPGS (con CS de
+//!    usuario GS es el del programa), deja la pila IST y la pila sombra de la
+//!    IST, pasa el marco del procesador a la pila del núcleo del hilo y sigue
+//!    por la entrada común, como cualquier otra excepción de un programa.
 //! 4. **NMI anidada:** la CPU bloquea NMI hasta el próximo IRET, pero si dentro
 //!    del manejador de NMI ocurre una excepción, su IRET las desbloquea y otra
 //!    NMI caería en el mismo tope IST2, pisando el marco de la primera. Por eso
@@ -314,6 +324,7 @@ nuvarok_cpu_entrada_comun:
     swapgs
 2:
     lfence
+nuvarok_cpu_entrada_con_gs:
     "#,
     guardar_generales!(),
     r#"
@@ -349,8 +360,43 @@ nuvarok_cpu_volver_a_usuario:
 4:
     iretq
 
+    /* #DB desde usuario: de la pila IST a la del hilo. Interrupciones
+       apagadas; en la pila: vector, código, rip, cs, rflags, rsp, ss. */
+    .balign 16
+nuvarok_cpu_depuracion_de_usuario:
+    swapgs
+    lfence
+    pushq %rax
+    pushq %rcx
+    /* Pila sombra: SSP está en el testigo de la IST (desde usuario el
+       procesador no guarda nada en ella). Se libera y se toma el del hilo. */
+    cmpb $0, %gs:{sombra}
+    je 2f
+    xorl %eax, %eax
+    rdsspq %rax
+    clrssbsy (%rax)
+    setssbsy
+2:
+    movq %rsp, %rax
+    movq %gs:{pila_nucleo}, %rsp
+    pushq 64(%rax)
+    pushq 56(%rax)
+    pushq 48(%rax)
+    pushq 40(%rax)
+    pushq 32(%rax)
+    pushq 24(%rax)
+    pushq 16(%rax)
+    movq (%rax), %rcx
+    movq 8(%rax), %rax
+    jmp nuvarok_cpu_entrada_con_gs
+
     .balign 16
 nuvarok_cpu_entrada_paranoica:
+    cmpq $1, (%rsp)
+    jne 1f
+    testb $3, 24(%rsp)
+    jnz nuvarok_cpu_depuracion_de_usuario
+1:
     "#,
     guardar_generales!(),
     r#"
@@ -428,5 +474,7 @@ nuvarok_cpu_entrada_paranoica:
     margen_nmi = const MARGEN_NMI,
     despl_isst2 = const percpu::DESPL_ISST + 2 * 8,
     margen_sombra_nmi = const super::pila_sombra::MARGEN_SOMBRA_NMI,
+    sombra = const percpu::DESPL_PILA_SOMBRA,
+    pila_nucleo = const percpu::DESPL_PILA_NUCLEO,
     options(att_syntax)
 );
