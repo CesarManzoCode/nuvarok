@@ -1,0 +1,235 @@
+//! Lo que un programa anota en la grabación de mediciones (opción de arranque
+//! `medir`, formatos en `comun::medicion`). Sin la opción, cada función cuesta
+//! una lectura atómica.
+//!
+//! `Canal` mide aquí, para todos los servicios, cuánto pasa entre leer una
+//! petición y contestarla.
+
+use alloc::format;
+use core::fmt::Debug;
+use core::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+pub use comun::medicion::nota;
+use comun::medicion::{BYTES_FILA, MAX_NOTA, OPERACIONES, SERVICIOS};
+
+use crate::{hilo, llamada};
+use crate::tiempo::monotonico;
+
+const SIN_PREGUNTAR: u8 = 0;
+const NO: u8 = 1;
+const SI: u8 = 2;
+static ESTADO: AtomicU8 = AtomicU8::new(SIN_PREGUNTAR);
+
+/// Cada cuánto manda una tabla lo que junta, como mucho.
+const CADA_NS: i64 = 100_000_000;
+
+/// Si se está grabando.
+#[inline]
+pub fn activa() -> bool {
+    match ESTADO.load(Ordering::Relaxed) {
+        SIN_PREGUNTAR => preguntar(),
+        estado => estado == SI,
+    }
+}
+
+#[cold]
+fn preguntar() -> bool {
+    let si = llamada::medicion_anotar(0, 0, &[]).unwrap_or(false);
+    ESTADO.store(if si { SI } else { NO }, Ordering::Relaxed);
+    si
+}
+
+/// El reloj si se está grabando, o 0: con qué empezar a contar.
+#[inline]
+pub fn ahora() -> i64 {
+    if activa() { monotonico() } else { 0 }
+}
+
+/// Lo que pasó desde `desde` (de `ahora`), o `None` si no se está grabando.
+#[inline]
+pub fn desde(desde: i64) -> Option<u64> {
+    (desde != 0).then(|| u64::try_from(monotonico() - desde).unwrap_or(0))
+}
+
+/// Anota; lo que pase de `MAX_NOTA` bytes no va.
+pub fn anotar(clave: u32, valor: u64, bytes: &[u8]) {
+    if activa() {
+        // Una nota que no entra no cambia nada de lo que hace el programa.
+        let _ = llamada::medicion_anotar(clave, valor, &bytes[..bytes.len().min(MAX_NOTA)]);
+    }
+}
+
+/// Un momento del uso (`nota::HITO`).
+pub fn hito(cual: &str) {
+    anotar(nota::HITO, 0, cual.as_bytes());
+}
+
+/// Anota cada número de `valores`, que se escribe con el `Debug` derivado
+/// (`Nombre { campo: 1, … }`), como `prefijo.campo`.
+pub fn contadores(prefijo: &str, valores: &dyn Debug) {
+    if !activa() {
+        return;
+    }
+    let texto = format!("{:?}", valores);
+    for campo in texto.split(['{', '}', ',']) {
+        let Some((nombre, valor)) = campo.split_once(':') else { continue };
+        if let Ok(valor) = valor.trim().parse::<u64>() {
+            anotar(nota::CONTADOR, valor, format!("{}.{}", prefijo, nombre.trim()).as_bytes());
+        }
+    }
+}
+
+struct Fila {
+    veces: AtomicU32,
+    total: AtomicU64,
+    maximo: AtomicU64,
+}
+
+/// Cuántas veces y cuánto tarda cada una de `N` cosas. Manda lo que junta cada
+/// `CADA_NS` como mucho, desde el que suma.
+pub struct Tabla<const N: usize> {
+    clave: u32,
+    filas: [Fila; N],
+    proximo: AtomicI64,
+}
+
+impl<const N: usize> Tabla<N> {
+    pub const fn nueva(clave: u32) -> Tabla<N> {
+        Tabla {
+            clave,
+            filas: [const { Fila { veces: AtomicU32::new(0), total: AtomicU64::new(0), maximo: AtomicU64::new(0) } }; N],
+            proximo: AtomicI64::new(0),
+        }
+    }
+
+    /// Lo que no tiene lugar propio va en el último.
+    pub fn sumar(&self, lugar: usize, ns: u64) {
+        let Some(fila) = self.filas.get(lugar.min(N.wrapping_sub(1))) else { return };
+        fila.veces.fetch_add(1, Ordering::Relaxed);
+        fila.total.fetch_add(ns, Ordering::Relaxed);
+        fila.maximo.fetch_max(ns, Ordering::Relaxed);
+        let ahora = monotonico();
+        let proximo = self.proximo.load(Ordering::Relaxed);
+        if ahora >= proximo && self.proximo.compare_exchange(proximo, ahora + CADA_NS, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            self.mandar();
+        }
+    }
+
+    fn mandar(&self) {
+        let mut bytes = [0u8; MAX_NOTA];
+        let mut largo = 0;
+        for (lugar, fila) in self.filas.iter().enumerate() {
+            let veces = fila.veces.swap(0, Ordering::Relaxed);
+            if veces == 0 {
+                continue;
+            }
+            if largo + BYTES_FILA > MAX_NOTA {
+                anotar(self.clave, 0, &bytes[..largo]);
+                largo = 0;
+            }
+            let b = &mut bytes[largo..largo + BYTES_FILA];
+            b[..2].copy_from_slice(&(lugar as u16).to_le_bytes());
+            b[2..6].copy_from_slice(&veces.to_le_bytes());
+            b[6..14].copy_from_slice(&fila.total.swap(0, Ordering::Relaxed).to_le_bytes());
+            b[14..22].copy_from_slice(&fila.maximo.swap(0, Ordering::Relaxed).to_le_bytes());
+            largo += BYTES_FILA;
+        }
+        if largo != 0 {
+            anotar(self.clave, 0, &bytes[..largo]);
+        }
+    }
+}
+
+// --- Peticiones de los servicios --------------------------------------------------
+
+/// Una petición leída y sin contestar.
+struct Abierta {
+    /// Manija del canal e identificador; 0 = libre.
+    cual: AtomicU64,
+    desde: AtomicI64,
+    operacion: AtomicU32,
+}
+
+/// Si dos caen en el mismo lugar, la primera se queda sin medir.
+static ABIERTAS: [Abierta; 256] =
+    [const { Abierta { cual: AtomicU64::new(0), desde: AtomicI64::new(0), operacion: AtomicU32::new(0) } }; 256];
+static ATENDIDAS: Tabla<{ OPERACIONES * SERVICIOS }> = Tabla::nueva(nota::SERVICIO);
+
+/// Los hilos que dijeron qué servicio son; el lugar 0 es de los demás.
+static HILOS: [AtomicU64; SERVICIOS] = [const { AtomicU64::new(0) }; SERVICIOS];
+
+/// Este hilo atiende el servicio `nombre`, junto con otros en el mismo proceso:
+/// lo suyo se cuenta aparte.
+pub fn servicio(nombre: &str) {
+    if !activa() {
+        return;
+    }
+    let Ok(id) = hilo::id() else { return };
+    for (n, h) in HILOS.iter().enumerate().skip(1) {
+        if h.compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            anotar(nota::SERVICIO_NOMBRE, n as u64, nombre.as_bytes());
+            return;
+        }
+    }
+}
+
+fn servicio_de_este_hilo() -> usize {
+    if HILOS[1].load(Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    let id = hilo::id().unwrap_or(0);
+    HILOS.iter().skip(1).position(|h| id != 0 && h.load(Ordering::Relaxed) == id).map_or(0, |n| n + 1)
+}
+
+fn lugar(canal: u32, id: u32) -> (u64, &'static Abierta) {
+    let cual = u64::from(canal) << 32 | u64::from(id);
+    let mezcla = cual.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
+    (cual, &ABIERTAS[mezcla as usize])
+}
+
+/// Se leyó una petición.
+pub(crate) fn peticion(canal: u32, id: u32, operacion: u32) {
+    let (cual, a) = lugar(canal, id);
+    a.desde.store(monotonico(), Ordering::Relaxed);
+    a.operacion.store(operacion, Ordering::Relaxed);
+    a.cual.store(cual, Ordering::Release);
+}
+
+/// Se va a contestar.
+pub(crate) fn respuesta(canal: u32, id: u32) {
+    if !activa() {
+        return;
+    }
+    let (cual, a) = lugar(canal, id);
+    if a.cual.load(Ordering::Acquire) != cual {
+        return;
+    }
+    let (inicio, operacion) = (a.desde.load(Ordering::Relaxed), a.operacion.load(Ordering::Relaxed));
+    if a.cual.compare_exchange(cual, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        let lugar = servicio_de_este_hilo() * OPERACIONES + (operacion as usize).min(OPERACIONES - 1);
+        ATENDIDAS.sumar(lugar, u64::try_from(monotonico() - inicio).unwrap_or(0));
+    }
+}
+
+/// Cada cuánto anota un servicio sus contadores.
+const CADA_CONTADORES_NS: i64 = 5_000_000_000;
+static PROXIMOS: [AtomicI64; SERVICIOS] = [const { AtomicI64::new(0) }; SERVICIOS];
+
+/// Si ya toca anotar los contadores del servicio (cada 5 s, y solo grabando).
+pub fn toca_contar() -> bool {
+    if !activa() {
+        return false;
+    }
+    let ahora = monotonico();
+    let proximo = &PROXIMOS[servicio_de_este_hilo()];
+    let toca = ahora >= proximo.load(Ordering::Relaxed);
+    if toca {
+        proximo.store(ahora + CADA_CONTADORES_NS, Ordering::Relaxed);
+    }
+    toca
+}
+
+/// Un contador suelto de un servicio (`nota::CONTADOR`).
+pub fn contador(nombre: &str, valor: u64) {
+    anotar(nota::CONTADOR, valor, nombre.as_bytes());
+}

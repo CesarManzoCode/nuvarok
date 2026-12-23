@@ -138,8 +138,12 @@ fn principal(mut inicio: Inicio) -> i64 {
             None => None,
         };
         let propios = propios.clone();
-        let servir = m.servir;
-        match hilo::crear(m.nombre, PILA_MANEJADOR, Box::new(move || servir(canal, conexion, propios, enlaces))) {
+        let (servir, nombre) = (m.servir, m.nombre);
+        let correr = move || {
+            nv::medir::servicio(nombre);
+            servir(canal, conexion, propios, enlaces)
+        };
+        match hilo::crear(m.nombre, PILA_MANEJADOR, Box::new(correr)) {
             Ok(h) => hilos.push((m.nombre, h)),
             Err(e) => eprintln!("anfitrion: {}: no se pudo crear su hilo: {} ({:?})", m.nombre, e.nombre(), e),
         }

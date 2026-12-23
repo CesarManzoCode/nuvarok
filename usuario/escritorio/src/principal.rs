@@ -272,6 +272,7 @@ impl Escritorio {
 
     /// `nombre` es el de su ventana de terminal y el de sus avisos.
     fn lanzar_programa(&mut self, s: &mut Servidor, nombre: &str, archivo: &str, argumentos: &[&str], con_terminal: bool) -> R<()> {
+        nv::medir::anotar(nv::medir::nota::LANZAR, 0, nombre.as_bytes());
         let (nuestro, suyo) = Canal::crear()?;
         let terminal = if con_terminal { Some(Canal::crear()?) } else { None };
         let mut canales = alloc::vec![(sesion::ESCRITORIO, &suyo)];
@@ -1312,9 +1313,16 @@ impl Escritorio {
             puntero: (!self.puntero_dibujado.vacio())
                 .then(|| (self.puntero_dibujado.x, self.puntero_dibujado.y, self.cursor.0.as_slice())),
         };
+        let desde = nv::medir::ahora();
         self.compositor.preparar(&escena, &mut self.danos);
         self.compositor.pintar(&escena, &self.danos);
+        let compuesto = nv::medir::desde(desde);
         let primero = self.pantalla.presentar(self.compositor.pixeles(), &self.danos);
+        if let (Some(componer), Some(total)) = (compuesto, nv::medir::desde(desde)) {
+            let corto = |ns: u64| u32::try_from(ns).unwrap_or(u32::MAX).to_le_bytes();
+            let partes = [corto(componer), corto(total.saturating_sub(componer))].concat();
+            nv::medir::anotar(nv::medir::nota::CUADRO, total, &partes);
+        }
         self.danos.limpiar();
         match primero {
             Ok(()) => {
@@ -1371,6 +1379,7 @@ impl Escritorio {
         if opciones & opcion::SIN_MARCO != 0 {
             self.gestor.quitar_marco(id, ahora());
         }
+        nv::medir::anotar(nv::medir::nota::VENTANA, u64::from(id), titulo.as_bytes());
         let (w, h) = self.gestor.tamano_cliente(id).unwrap_or(pedido);
         self.enlaces.push(Enlace {
             ventana: id,
@@ -1500,6 +1509,9 @@ impl Escritorio {
             return Err(Fallo::nuevo(Error::NoEncontrado, "la ventana ya no existe"));
         };
         let antes = v.contenido.translucido;
+        if v.contenido.pixeles.is_empty() {
+            nv::medir::anotar(nv::medir::nota::PRIMER_CUADRO, u64::from(ventana), &[]);
+        }
         let zona = copiar(memoria, &mut v.contenido, ancho as i32, alto as i32, nueva, cambiado)?;
         let entera = antes != v.contenido.translucido;
         if self.animando {

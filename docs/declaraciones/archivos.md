@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
-decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
 errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
@@ -358,6 +358,8 @@ el vaciado. Así ext4 aplica sus bloques reservados a quien corresponde.
 borrar abiertos, huecos, renombrar atómico, bits especiales), un tope de
 bytes y su propia hora. Es la raíz inicial, lo temporal y la raíz de los
 espacios nuevos.
+
+**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): sus estadísticas cada 5 s y lo que tarda en traer páginas de lo mapeado.
 
 ## Se toca libremente
 - El texto de los mensajes de error y del diario.

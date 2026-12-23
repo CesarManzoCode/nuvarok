@@ -528,6 +528,23 @@ pub fn consola_info() -> Result<(u32, u32), Error> {
     Ok((corto(columnas)?, corto(filas)?))
 }
 
+/// Anota en la grabación de mediciones; `false` si no se está grabando.
+pub fn medicion_anotar(clave: u32, valor: u64, bytes: &[u8]) -> Result<bool, Error> {
+    Ok(sys!(Llamada::MedicionAnotar, u64::from(clave), valor, bytes.as_ptr() as u64, bytes.len() as u64).valor()? == 1)
+}
+
+/// Saca registros de una CPU: los bytes escritos y los registros perdidos.
+pub fn medicion_leer(recurso: u32, cpu: u32, destino: &mut [u8]) -> Result<(usize, u64), Error> {
+    let r = sys!(Llamada::MedicionLeer, u64::from(recurso), u64::from(cpu), destino.as_mut_ptr() as u64, destino.len() as u64);
+    let (bytes, perdidos) = r.par()?;
+    Ok((usize::try_from(bytes).map_err(|_| Error::Interno)?, perdidos))
+}
+
+/// Las cuentas del núcleo (`comun::medicion::cuenta`): veces y ns de cada lugar.
+pub fn medicion_llamadas(recurso: u32, destino: &mut [[u64; 2]]) -> Result<usize, Error> {
+    sys!(Llamada::MedicionLlamadas, u64::from(recurso), destino.as_mut_ptr() as u64, destino.len() as u64).tamano()
+}
+
 /// Lee el registro del núcleo desde una secuencia. Devuelve los bytes leídos y
 /// la siguiente secuencia.
 pub fn registro_leer(

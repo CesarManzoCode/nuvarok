@@ -16,6 +16,7 @@ use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error, Grupo, Inicio, Manija, Proceso, println};
 
 use crate::ctx::Ctx;
+use crate::medir::Grabador;
 use crate::pruebas;
 
 /// Lo que se espera con el resumen de las pruebas a la vista antes de entrar, y
@@ -146,7 +147,11 @@ pub fn esperar() {
 }
 
 /// Entra a Nuvarok. Vuelve solo si `sistema` no se sostuvo.
-pub fn entrar(ctx: &Ctx, inicio: &Inicio, vivos: &Vivos<'_>) {
+pub fn entrar(ctx: &Ctx, inicio: &Inicio, vivos: &Vivos<'_>, grabador: Option<&Grabador>) {
+    nv::medir::hito("servicios encendidos");
+    if let Some(g) = grabador {
+        g.guardar_en(inicio, vivos.usb);
+    }
     let hora = match lanzar_hora(ctx, inicio, vivos.red) {
         Ok(c) => Some(c),
         Err(t) => {
@@ -156,7 +161,12 @@ pub fn entrar(ctx: &Ctx, inicio: &Inicio, vivos: &Vivos<'_>) {
     };
     for vez in 1..=VECES {
         let mut faltan = Vec::new();
-        let entregas = conexiones(ctx, inicio, vivos, hora.as_ref(), &mut faltan);
+        let mut entregas = conexiones(ctx, inicio, vivos, hora.as_ref(), &mut faltan);
+        match grabador.map(Grabador::canal) {
+            Some(Ok(c)) => entregas.push(canal(c, recibe::MEDICION)),
+            Some(Err(t)) => faltan.push(format!("{}: {}", recibe::MEDICION, t)),
+            None => {}
+        }
         for f in &faltan {
             decir(&format!("sistema se lanza sin {}", f));
         }

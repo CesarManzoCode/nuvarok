@@ -38,6 +38,9 @@ pub enum Uso {
     Volumenes,
     /// MiB 232..256.
     Capas,
+    /// MiB 64..232, las de `Cifrado`, `Raid` y `Volumenes`: solo se escribe
+    /// cuando sus pruebas ya terminaron (`medir`).
+    Medicion,
 }
 
 impl Uso {
@@ -49,6 +52,7 @@ impl Uso {
             Uso::Raid => (112, 64),
             Uso::Volumenes => (176, 56),
             Uso::Capas => (232, 24),
+            Uso::Medicion => (comun::medicion::ZONA_DESDE_MIB, comun::medicion::ZONA_MIB),
         }
     }
 }
@@ -94,39 +98,45 @@ pub fn buscar(informe: &mut Informe, usb: Option<&Usb>, inicio: &Inicio) -> Opti
     let mut zona = None;
     informe.probar("Encontrar la partición NUVAROK-PRUEBAS de la USB desde la que corre Nuvarok", || {
         let usb = usb.ok_or_else(|| Falla::texto("el servicio USB no está corriendo"))?;
-        let cliente = usb.cliente();
-        let almacenes = cliente.almacenes().map_err(|e| Falla::texto(format!("lista de almacenes USB: {}", e)))?;
-        let mut motivos: Vec<String> = Vec::new();
-        for a in almacenes.iter().filter(|a| a.listo()) {
-            if let Err(e) = guardar::examinar(cliente, a, inicio) {
-                motivos.push(format!("USB {:04x}:{:04x} (id {:#x}): {}", a.fabricante, a.producto, a.id, e));
-                continue;
-            }
-            let tam = a.tamano_bloque;
-            let mut entero = BloquesUsb::nuevo(cliente, a.id, tam, 0, a.bloques, true);
-            let tabla = gpt::leer_tabla(tam, a.bloques, &mut |lba, n| {
-                let mut v = vec![0u8; n as usize * tam as usize];
-                let r = entero.leer(lba, &mut v);
-                match r {
-                    Ok(()) => Ok(v),
-                    Err(e) => Err(format!("leer {} sectores desde el {}: {:?}{}", n, lba, e, guardar::detalle(&entero))),
-                }
-            })
-            .map_err(Falla::texto)?;
-            let p = tabla
-                .particiones
-                .iter()
-                .find(|p| gpt::guid_a_texto(&p.tipo) == TIPO_PRUEBAS)
-                .ok_or_else(|| Falla::texto(format!("la USB de arranque no tiene una partición de tipo {}", TIPO_PRUEBAS)))?;
-            let bytes = p.sectores() * u64::from(tam);
-            exigir(bytes >= MIB_PRUEBAS << 20, || format!("la partición de pruebas mide {} bytes y se esperaban {} MiB", bytes, MIB_PRUEBAS))?;
-            zona = Some(ZonaUsb { id: a.id, tamano_bloque: tam, primer_lba: p.primer_lba });
-            return Ok(dice(
-                "reconoció la USB por su paquete de arranque y leyó su GPT",
-                format!("partición {}, desde el sector {}, {} MiB", p.indice, p.primer_lba, bytes >> 20),
-            ));
-        }
-        Err(Falla::texto(format!("ninguna USB tiene el paquete de arranque que se cargó: {}", motivos.join(" | "))))
+        let (hallada, dicho) = encontrar(usb.cliente(), inicio)?;
+        zona = Some(hallada);
+        Ok(dicho)
     });
     zona
+}
+
+/// Busca la partición de pruebas en la USB de arranque y dice cuál es.
+pub fn encontrar(cliente: &usb::Cliente, inicio: &Inicio) -> Result<(ZonaUsb, String), Falla> {
+    let almacenes = cliente.almacenes().map_err(|e| Falla::texto(format!("lista de almacenes USB: {}", e)))?;
+    let mut motivos: Vec<String> = Vec::new();
+    for a in almacenes.iter().filter(|a| a.listo()) {
+        if let Err(e) = guardar::examinar(cliente, a, inicio) {
+            motivos.push(format!("USB {:04x}:{:04x} (id {:#x}): {}", a.fabricante, a.producto, a.id, e));
+            continue;
+        }
+        let tam = a.tamano_bloque;
+        let mut entero = BloquesUsb::nuevo(cliente, a.id, tam, 0, a.bloques, true);
+        let tabla = gpt::leer_tabla(tam, a.bloques, &mut |lba, n| {
+            let mut v = vec![0u8; n as usize * tam as usize];
+            let r = entero.leer(lba, &mut v);
+            match r {
+                Ok(()) => Ok(v),
+                Err(e) => Err(format!("leer {} sectores desde el {}: {:?}{}", n, lba, e, guardar::detalle(&entero))),
+            }
+        })
+        .map_err(Falla::texto)?;
+        let p = tabla
+            .particiones
+            .iter()
+            .find(|p| gpt::guid_a_texto(&p.tipo) == TIPO_PRUEBAS)
+            .ok_or_else(|| Falla::texto(format!("la USB de arranque no tiene una partición de tipo {}", TIPO_PRUEBAS)))?;
+        let bytes = p.sectores() * u64::from(tam);
+        exigir(bytes >= MIB_PRUEBAS << 20, || format!("la partición de pruebas mide {} bytes y se esperaban {} MiB", bytes, MIB_PRUEBAS))?;
+        let zona = ZonaUsb { id: a.id, tamano_bloque: tam, primer_lba: p.primer_lba };
+        return Ok((zona, dice(
+            "reconoció la USB por su paquete de arranque y leyó su GPT",
+            format!("partición {}, desde el sector {}, {} MiB", p.indice, p.primer_lba, bytes >> 20),
+        )));
+    }
+    Err(Falla::texto(format!("ninguna USB tiene el paquete de arranque que se cargó: {}", motivos.join(" | "))))
 }

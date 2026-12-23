@@ -259,6 +259,11 @@ impl Inicio {
         self.arranque.banderas & datos_arranque::DEPURACION_RED != 0
     }
 
+    /// Si se arrancó con la opción `medir`.
+    pub fn con_medicion(&self) -> bool {
+        self.arranque.banderas & datos_arranque::MEDIR != 0
+    }
+
     /// GUID único de la partición de la que se arrancó (los 16 bytes de la
     /// tabla GPT), si el firmware lo dijo.
     pub fn particion_de_arranque(&self) -> Option<[u8; 16]> {

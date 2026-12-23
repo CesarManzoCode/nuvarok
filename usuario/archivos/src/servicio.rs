@@ -389,6 +389,9 @@ impl Servicio {
                 self.atender_paquete(p);
             }
             self.mantenimiento();
+            if nv::medir::toca_contar() {
+                nv::medir::contadores("archivos", &self.estadisticas());
+            }
         }
     }
 
@@ -399,7 +402,11 @@ impl Servicio {
     fn atender_paquete(&mut self, p: Paquete) {
         if p.clave >= BASE_PAGINADOR {
             self.hubo_peticion = true;
+            let desde = nv::medir::ahora();
             self.atender_paginador(p);
+            if let Some(ns) = nv::medir::desde(desde) {
+                nv::medir::anotar(nv::medir::nota::PAGINADOR, ns, &[]);
+            }
         } else if p.clave >= BASE_CONEXION {
             self.atender_conexion(p.clave);
         } else {

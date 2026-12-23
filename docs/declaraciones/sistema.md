@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
-decisiones: [D-012, D-025, D-029, D-028, D-032, D-033, D-034, D-035, D-044, D-055, D-057]
+decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
 errores: [E-270, E-275, E-282]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
@@ -84,6 +84,8 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   `teclado.distribucion`; lo que no se puede aplicar se dice completo.
   `energia.boton_encendido = hibernar` no se aplica. `hora.zona` la aplica quien
   muestra la hora; lo del escritorio, `escritorio.elf`.
+
+**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): anota los momentos de la entrada y, al apagar o reiniciar, ya desmontado todo, le pide a `inicio` por el canal `medicion` que guarde lo último; espera 90 s como mucho.
 
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.

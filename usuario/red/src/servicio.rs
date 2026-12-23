@@ -691,6 +691,12 @@ impl Servicio {
                 self.atender_clave(p.clave);
             }
             self.tareas_de_tiempo();
+            if nv::medir::toca_contar() {
+                nv::medir::contadores("tcp", &self.tcp.est);
+                for i in &self.interfaces {
+                    nv::medir::contadores(&i.nombre, &i.est);
+                }
+            }
         }
     }
 

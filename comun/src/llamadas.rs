@@ -937,10 +937,24 @@ pub enum Llamada {
     /// () -> columnas; rdx = filas de la consola del núcleo donde corre el
     /// texto (`NoEncontrado` sin pantalla). Cambian si cambia la pantalla.
     ConsolaInfo = 274,
+
+    // --- Grabación de mediciones (opción de arranque `medir`) -------------------------
+    // Los formatos están en `comun::medicion`.
+    /// (clave, valor, *bytes, largo) -> 1 si se está grabando, 0 si no (y no hace
+    /// nada). Cualquier programa puede anotar, hasta `medicion::MAX_NOTA` bytes.
+    MedicionAnotar = 275,
+    /// (recurso, cpu, *buf, largo) -> bytes de registros enteros de esa CPU, que
+    /// no se vuelven a entregar; rdx = los perdidos por falta de lugar desde el
+    /// arranque. `EstadoIncorrecto` si no se está grabando.
+    MedicionLeer = 276,
+    /// (recurso, *[u64; 2], cantidad) -> cuántas escribió: por cada lugar de
+    /// `medicion::cuenta`, las veces y los ns en total, desde el arranque y entre
+    /// todas las CPU.
+    MedicionLlamadas = 277,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 275;
+pub const CANTIDAD_LLAMADAS: usize = 278;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -2346,6 +2360,8 @@ pub mod datos_arranque {
     pub const PRUEBAS: u32 = 1;
     /// La opción de arranque `depuracion_red` está puesta.
     pub const DEPURACION_RED: u32 = 2;
+    /// La opción de arranque `medir`: se graban mediciones.
+    pub const MEDIR: u32 = 4;
 }
 
 /// Resultado de `ProcesoCargar`: dónde quedó el programa en el espacio del

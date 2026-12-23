@@ -263,7 +263,7 @@ pub struct Escucha {
 }
 
 /// Contadores de TCP en el servicio (para `DETALLE`).
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct EstadisticasTcp {
     pub segmentos_rx: u64,
     pub descartados: u64,

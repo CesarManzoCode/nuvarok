@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
-decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059]
 errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
@@ -706,6 +706,8 @@ enrutamiento, AH ni ESP, sin jumbogramas, sin DAD optimista, sin direcciones
 temporales ni `RECONFIGURE` de DHCPv6, sin NAT64. En TCP: TCP Fast Open, datos urgentes, Eifel, ajuste automático de los
 búferes y pacing. DNS sin EDNS0 ni DNSSEC. La conexión a un nombre con dos
 familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
+
+**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): los contadores de cada interfaz y de TCP cada 5 s.
 
 ## Se toca libremente
 - Los textos de los diarios y de los fallos.

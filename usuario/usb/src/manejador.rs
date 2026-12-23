@@ -640,6 +640,7 @@ impl Servicio {
                 Orden::escribir(peticion.lba as u32, bloques as u16, cuerpo.to_vec())
             }
         };
+        let desde = nv::medir::ahora();
         if let Err(texto) = self.controladores[k].pedir_masa(ranura, orden) {
             return self.responder_error_texto(posicion, id, Error::Ocupado, &format!("{}: {}", nombre, texto));
         }
@@ -647,6 +648,20 @@ impl Servicio {
             Ok(r) => r,
             Err(texto) => return self.responder_error_texto(posicion, id, Error::PlazoVencido, &format!("{}: {}", nombre, texto)),
         };
+        if let Some(ns) = nv::medir::desde(desde) {
+            let que = match operacion {
+                operacion::ALMACEN_LEER => 0u8,
+                operacion::ALMACEN_ESCRIBIR => 1,
+                _ => 2,
+            };
+            let mut nota = [0u8; 21];
+            nota[0] = que;
+            nota[1..5].copy_from_slice(&dispositivo.to_le_bytes());
+            nota[5..13].copy_from_slice(&peticion.lba.to_le_bytes());
+            nota[13..17].copy_from_slice(&peticion.bloques.to_le_bytes());
+            nota[17..].copy_from_slice(&(tamano as u32).to_le_bytes());
+            nv::medir::anotar(nv::medir::nota::USB_ORDEN, ns, &nota);
+        }
         match resultado.termino {
             Termino::Bien => {
                 let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + resultado.datos.len());

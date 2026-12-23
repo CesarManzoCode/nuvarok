@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
 depende_de: [comun, biblioteca, administrador, disco, usb, red, sonido, video, aparatos, programas, llamadas]
-decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
   - ruta: usuario/anfitrion/src/lib.rs#planificar
@@ -118,6 +118,8 @@ escribe cuál terminó y con qué código.
   almacenamiento, pantalla o USB siguen impidiéndole tomar la Ethernet.
 - Las secciones de prueba de cada manejador en `inicio` siguen hablándole por
   su canal de servicio.
+
+**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada hilo dice qué servicio es, para que las peticiones de cada uno se cuenten aparte.
 
 ## Se toca libremente
 - Los textos de los fallos y el tamaño de la pila de cada hilo (mientras no

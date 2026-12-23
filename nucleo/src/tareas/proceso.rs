@@ -129,7 +129,9 @@ impl Proceso {
     ) -> Result<Arc<Proceso>, Error> {
         let proceso = Proceso::construir(grupo, nombre, espacio, manijas.then(|| anfitrion.manijas.clone()), false)?;
         let simbolos = anfitrion.simbolos.lock().clone();
+        let base = simbolos.as_ref().map_or(0, |s| s.base);
         *proceso.simbolos.lock() = simbolos;
+        crate::medicion::muestreo::programa(proceso.id, nombre, base);
         Ok(proceso)
     }
 

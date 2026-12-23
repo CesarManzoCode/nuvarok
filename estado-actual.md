@@ -198,6 +198,12 @@ El 2026-12-23, en la prueba siguiente, César informó que Firefox corrió, que 
 no aparecía antes su ventana sigue sin conocerse. Con eso César dio cierre a la fase de la personalidad de Linux (puntos 21
 a 25). De la lista faltan cuatro puntos: 26, 27, 28 y 29.
 
+2026-12-23: se agregó la medición de rendimiento ([D-059](docs/decisiones/D-059.md)): el núcleo, los servicios, la
+personalidad de Linux y el escritorio graban cómo rinden, `inicio` lo guarda en la USB y
+[leer-mediciones](docs/declaraciones/leer-mediciones.md) lo ordena. Compila; falta la primera medición en la máquina
+real, que es de donde sale el sprint de optimización. La USB de César tiene la imagen con `medir` encendida y
+`pruebas` apagada, y su instalación intacta.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.
@@ -426,5 +432,6 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 
 ## Imagen
 
-Se genera con `./construir.sh` en `imagen/nuvarok.img`, sin pruebas; con `./construir.sh pruebas`, con ellas encendidas
-(también se encienden en una imagen hecha: opción `pruebas`, [registro](docs/declaraciones/registro.md)).
+Se genera con `./construir.sh` en `imagen/nuvarok.img`, sin pruebas ni medición; con `./construir.sh pruebas`,
+`./construir.sh medir` o las dos, con ellas encendidas (también se encienden en una imagen hecha: opciones `pruebas` y
+`medir`, [registro](docs/declaraciones/registro.md)).

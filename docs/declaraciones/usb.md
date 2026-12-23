@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/usb
 depende_de: [comun, biblioteca, aparatos, administrador, red, programas, llamadas]
-decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045, D-059]
 errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195, E-215]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
@@ -478,6 +478,8 @@ aparato con sus ids, clase y descriptores, cada interfaz, qué clase la
 atiende, cada fallo de orden o de transferencia con el código exacto del
 controlador). Lo anotado con `error!` empieza con `ERROR ` y además sale por
 la consola ([D-035](../decisiones/D-035.md)). Se lee con `REGISTRO`.
+
+**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): anota cada orden de almacenamiento con su operación, bloque, tamaño y duración.
 
 ## Se toca libremente
 - Los textos del registro y de los errores.

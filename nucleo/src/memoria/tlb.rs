@@ -26,6 +26,9 @@ use comun::arranque::disposicion;
 
 use super::fisica::{self, ListaMarcos, MAX_ORDEN};
 use super::{DirFisica, DirVirtual, PAGINA, alinear_abajo, alinear_arriba, cpu_actual, cpu_tiene, cpus_en_marcha, pcid};
+use comun::medicion::cuenta;
+
+use crate::medicion::muestreo;
 use crate::cpu::percpu::MascaraCpus;
 use crate::cpu::registros::{self, cr4, tipo_invpcid};
 
@@ -262,7 +265,9 @@ impl LoteTlb {
             }
             atender(&peticion);
             if !destino.esta_vacia() {
+                let desde = muestreo::ahora();
                 crate::cpu::ipi::llamar_en(&destino, atender_ipi, &peticion as *const Peticion as usize, true);
+                muestreo::contar(cuenta::VACIADO_TLB, desde);
             }
         }
         self.liberar_marcos();
@@ -281,7 +286,9 @@ impl LoteTlb {
             }
             atender(&peticion);
             if !destino.esta_vacia() {
+                let desde = muestreo::ahora();
                 crate::cpu::ipi::llamar_en(&destino, atender_ipi, &peticion as *const Peticion as usize, true);
+                muestreo::contar(cuenta::VACIADO_TLB, desde);
             }
         }
         self.liberar_marcos();

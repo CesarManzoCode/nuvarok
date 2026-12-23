@@ -238,6 +238,9 @@ tabla_de_llamadas! {
     MsrLeer => ancla::msr_leer,
     MsrEscribir => ancla::msr_escribir,
     ConsolaInfo => objetos::consola_info,
+    MedicionAnotar => medicion::medicion_anotar,
+    MedicionLeer => medicion::medicion_leer,
+    MedicionLlamadas => medicion::medicion_llamadas,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -255,6 +258,7 @@ pub fn despachar(marco: &mut MarcoInterrupcion) {
     let numero = marco.rax;
     crate::medicion::traza::registrar(crate::medicion::traza::categoria::LLAMADAS, crate::medicion::traza::tipo::LLAMADA, numero, 0);
     let (a0, a1) = (marco.rdi, marco.rsi);
+    let desde = crate::medicion::muestreo::ahora();
     let resultado = if numero >= CANTIDAD_LLAMADAS as u64 {
         Err(Error::NoSoportado)
     } else {
@@ -262,6 +266,7 @@ pub fn despachar(marco: &mut MarcoInterrupcion) {
         let acotado = acotar_indice(numero as usize, CANTIDAD_LLAMADAS) as u64;
         llamar(acotado, marco)
     };
+    crate::medicion::muestreo::contar(usize::try_from(numero).unwrap_or(usize::MAX).min(CANTIDAD_LLAMADAS - 1), desde);
     anotar_seguridad(numero, a0, a1, &resultado);
     dejar_resultado(marco, numero, resultado);
 }

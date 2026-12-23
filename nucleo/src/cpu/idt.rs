@@ -143,7 +143,9 @@ pub(super) extern "C" fn despachar_interrupcion(marco: &mut MarcoInterrupcion) {
         vector => {
             let datos = percpu::actual();
             datos.anidamiento.fetch_add(1, Ordering::Relaxed);
+            let desde = crate::medicion::muestreo::ahora();
             atender_interrupcion(marco, vector as u8, datos);
+            crate::medicion::muestreo::contar(comun::medicion::cuenta::VECTORES + vector as usize, desde);
             datos.anidamiento.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -179,7 +181,10 @@ fn atender_interrupcion(marco: &mut MarcoInterrupcion, vector: u8, datos: &percp
         crate::medicion::traza::registrar(crate::medicion::traza::categoria::IPIS, crate::medicion::traza::tipo::IPI_RECIBIDA, u64::from(vector), 0);
     }
     match vector {
-        VECTOR_TEMPORIZADOR => crate::reloj::temporizadores::interrupcion(),
+        VECTOR_TEMPORIZADOR => {
+            crate::reloj::temporizadores::interrupcion();
+            crate::medicion::muestreo::al_interrumpir(marco);
+        }
         VECTOR_REPROGRAMAR => datos.reprogramar_pendiente().store(true, Ordering::Release),
         VECTOR_LLAMADA_REMOTA => ipi::atender_llamadas(),
         VECTOR_PARADA => {

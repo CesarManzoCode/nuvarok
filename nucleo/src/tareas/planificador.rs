@@ -254,8 +254,10 @@ pub(crate) fn anular_bloqueo() {
 /// Duerme el hilo actual si sigue marcado como bloqueado (paso 2).
 pub fn bloquear() {
     assert!(rcu::lectores_en_esta_cpu() == 0, "tareas: se quiso dormir dentro de una lectura RCU");
+    let desde = crate::medicion::muestreo::ahora();
     let estado = registros::apagar_interrupciones();
     planificar(Salida::Dormir);
+    crate::medicion::muestreo::tras_esperar(desde);
     registros::restaurar_interrupciones(estado);
 }
 

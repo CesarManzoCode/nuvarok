@@ -28,6 +28,7 @@ mod entrar;
 mod guardar;
 mod hijos;
 mod informe;
+mod medir;
 mod programas;
 mod pruebas;
 mod zona_usb;
@@ -46,8 +47,9 @@ fn principal(mut inicio: Inicio) -> i64 {
         probar_y_entrar(inicio)
     }
     let ctx = Ctx::nuevo(inicio.tomar_grupo_raiz(), inicio.tomar_recurso_raiz());
+    let grabador = medir::empezar(&ctx, &inicio);
     let encendidos = encender::encender(&ctx, &inicio);
-    entrar::entrar(&ctx, &inicio, &encendidos.vivos());
+    entrar::entrar(&ctx, &inicio, &encendidos.vivos(), grabador.as_ref());
     vigilar(&ctx)
 }
 
@@ -212,7 +214,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     pruebas::seguridad::fallo_a_proposito(&ctx);
     println!("\nEn {} segundos se entra a Nuvarok.", entrar::ESPERA_SEGUNDOS);
     entrar::esperar();
-    entrar::entrar(&ctx, &inicio, &vivos);
+    entrar::entrar(&ctx, &inicio, &vivos, medir::empezar(&ctx, &inicio).as_ref());
     vigilar(&ctx)
 }
 

@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/llamadas/
 depende_de: [nucleo, comun, cpu, objetos, avisos, tareas, memoria, reloj, registro, azar, consola, efi, depurador, programas, estadisticas, errores, aparatos, seguridad, pila-sombra, volcado, nucleo-ancla]
-decisiones: [D-016, D-029, D-031, D-035, D-045]
+decisiones: [D-016, D-029, D-031, D-035, D-045, D-059]
 errores: [E-024, E-031]
 zonas_protegidas:
   - ruta: nucleo/src/llamadas/despacho.rs
@@ -151,6 +151,8 @@ su código ([D-035](../decisiones/D-035.md)).
 - `ancla.rs`: `AnclaInfo` (270), `AnclaLevantar` (271), `MsrLeer` (272) y
   `MsrEscribir` (273), con el recurso `Ancla` o el raíz; `AnclaLevantar` y
   `MsrEscribir` están en `PRIVILEGIADAS`. Ver [nucleo-ancla](nucleo-ancla.md).
+- `MedicionAnotar` (275, sin recurso), `MedicionLeer` (276) y `MedicionLlamadas` (277), en `medicion.rs`: la
+  grabación de la opción `medir` ([medicion](medicion.md)). `despachar` cuenta ahí cada llamada.
 - `ConsolaInfo` (274, en `objetos.rs`, sin recurso): `rax` = columnas y `rdx` =
   filas de la región de texto, sin la barra. `ConsolaEscribir` deja en el
   registro el texto sin sus secuencias.
@@ -195,7 +197,7 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 275 (la última es `ConsolaInfo`, 274). Una llamada nueva que cambie algo con un
+- `CANTIDAD_LLAMADAS` = 278 (la última es `MedicionLlamadas`, 277). Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
 ## Pruebas

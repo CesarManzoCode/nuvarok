@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, linux]
-decisiones: [D-012, D-015, D-019, D-029, D-035, D-044]
+decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
 errores: [E-235, E-236, E-272]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
@@ -69,6 +69,8 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - Todo fallo se dice completo (D-035): en un aviso y en el registro; si el
   escritorio se corta, devuelve la pantalla, lo escribe en la consola y espera
   15 segundos antes de terminar, porque `sistema` limpia la consola al hacerlo.
+
+**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el

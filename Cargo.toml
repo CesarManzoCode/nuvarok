@@ -63,6 +63,7 @@ panic = "abort"
 opt-level = 3
 codegen-units = 1
 lto = "fat"
-debug = false
+# Para saber qué línea corría en una medición; no va en la imagen.
+debug = "line-tables-only"
 strip = false
 overflow-checks = true
