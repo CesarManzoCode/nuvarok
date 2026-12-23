@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -233,7 +233,8 @@ medio y lo suelta también.
 ### Archivos mapeados (`mapeos.rs`)
 `MAPEAR` crea un objeto de memoria paginado por el servicio
 (`Paginador::crear_memoria`) y entrega al cliente una copia con los derechos
-recortados. Lo que se lee por el mapeo sale de la misma caché de páginas
+recortados: leer, mapear y ejecutar, y escribir si se pidió. Si un archivo se deja
+ejecutar lo decide quien lo carga ([E-265](../errores/E-265.md)). Lo que se lee por el mapeo sale de la misma caché de páginas
 que las lecturas; lo que se escribe queda sucio en el núcleo y el servicio lo
 trae a la caché (y de ahí a la escritura diferida) antes de cualquier lectura,
 escritura o vaciado del archivo. Lo escrito con `ESCRIBIR` o por truncar se

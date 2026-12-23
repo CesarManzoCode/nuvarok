@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ancla
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, usb, disco, cripto]
 decisiones: [D-008, D-011, D-028, D-029, D-032, D-035]
-errores: [E-262]
+errores: [E-262, E-268]
 zonas_protegidas:
   - ruta: usuario/ancla/src/servicio.rs#exigir
     huella: ""

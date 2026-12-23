@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
 decisiones: [D-012, D-025, D-029, D-028, D-032, D-033, D-034, D-035, D-044, D-055]
-errores: []
+errores: [E-270]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -113,5 +113,5 @@ modo de prueba (`recibe::PRUEBA`), donde levanta `usuarios`, `ancla` y
 `configuracion` en memoria, abre la sesión del dueño, les pregunta algo, corre
 `interprete.elf -c` con la sesión entera y termina; y cada mensaje de `entorno`
 va y vuelve igual, incluidos los de `linux` y `distribuciones`; y
-`distribuciones` contesta su catálogo. No toma la consola ni lee ningún disco. La entrada, la
+`distribuciones`, que se lanza al pedirlo ([E-270](../errores/E-270.md)), contesta su catálogo. No toma la consola ni lee ningún disco. La entrada, la
 consola, la instalación y el apagado se prueban usando la máquina.

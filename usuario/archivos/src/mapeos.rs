@@ -111,7 +111,14 @@ impl Servicio {
             }
         };
         let m = self.mapeos.get_mut(&id).ok_or(Error::Interno)?;
-        let mut d = derechos::DUPLICAR | derechos::TRANSFERIR | derechos::LEER | derechos::MAPEAR | derechos::LEER_PROPIEDADES;
+        // Quien lee un archivo lo puede ejecutar: podría copiarlo y ejecutar la
+        // copia. Si el archivo se deja ejecutar lo decide quien lo carga (E-265).
+        let mut d = derechos::DUPLICAR
+            | derechos::TRANSFERIR
+            | derechos::LEER
+            | derechos::MAPEAR
+            | derechos::EJECUTAR
+            | derechos::LEER_PROPIEDADES;
         if escribible {
             d |= derechos::ESCRIBIR;
             m.escribible = true;

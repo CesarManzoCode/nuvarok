@@ -48,13 +48,12 @@ pub fn correr(base: &Base, archivos: &archivos::Cliente, canal: &Canal) -> i64 {
         }
     };
     if base.programa(entorno::distribuciones::NOMBRE_ARCHIVO).is_some() {
-        let catalogo = match &m.distribuciones {
-            Some((primera, _)) => base::conectar_sin_esperar(primera).and_then(|c| {
-                let d = entorno::distribuciones::Distribuciones::nuevo(c);
-                d.catalogo().map(|v| format!("{} distribuciones en el catálogo", v.len())).map_err(|f| format!("{}", f))
-            }),
-            None => Err(String::from("distribuciones no corre")),
-        };
+        // Se levanta cuando alguien lo pide, no con los demás.
+        let catalogo = levantar::lanzar_distribuciones(base, &m, archivos).and_then(|lanzado| {
+            let (primera, _) = m.distribuciones.insert(lanzado);
+            let d = entorno::distribuciones::Distribuciones::nuevo(base::conectar_sin_esperar(primera)?);
+            d.catalogo().map(|v| format!("{} distribuciones en el catálogo", v.len())).map_err(|f| format!("{}", f))
+        });
         anotar("distribuciones contesta", catalogo);
     }
     let dueno = match &m.usuarios {

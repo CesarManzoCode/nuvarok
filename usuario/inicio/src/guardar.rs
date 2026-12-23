@@ -13,7 +13,9 @@
 //!   archivos del paquete de arranque que `inicio` recibió, con el mismo
 //!   tamaño (en páginas enteras, que es como los entrega el núcleo) y, los
 //!   ejecutables (`.elf`, `.so`), byte por byte iguales. Si ninguna coincide,
-//!   o coinciden dos, no escribe nada y dice qué no coincidió.
+//!   o coinciden dos, no escribe nada y dice qué no coincidió. El contenido se
+//!   compara una vez por corrida; después, a esa misma partición se le miran
+//!   los nombres y los tamaños.
 //! - Después de escribir, vuelve a leer el archivo y lo compara. Escribe con
 //!   otro nombre (`INFORME.NUE`) y solo entonces quita el anterior y toma su
 //!   lugar: si la máquina se apaga a medias queda entero uno de los dos.
@@ -29,6 +31,7 @@ use comun::bloques::AparatoBloques;
 use disco::{estado_gpt, gpt};
 use fat::{Fat, Fecha};
 use nv::Inicio;
+use nv::sinc::Mutex;
 use nv::tiempo::FechaHora;
 use usb::{BloquesUsb, InfoAlmacen};
 
@@ -44,6 +47,11 @@ const RUTA_AVANCE: &str = "/NUVAROK/AVANCE.TXT";
 const DIRECTORIO_PROGRAMAS: &str = "/NUVAROK/PROGRAMAS";
 /// GUID de tipo de la partición de sistema EFI.
 const TIPO_ESP: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
+
+/// La partición cuyo contenido ya se comparó entero: el aparato, sus bloques y
+/// el GUID único de la partición. Leer el paquete completo de la USB tarda
+/// decenas de segundos y no cambia durante la corrida (E-269).
+static COMPARADA: Mutex<Option<(u32, u64, [u8; 16])>> = Mutex::new(None);
 
 /// El tamaño de página con que el núcleo redondea las memorias que entrega.
 const PAGINA: u64 = 4096;
@@ -246,8 +254,13 @@ pub fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Res
                 continue;
             }
         };
-        match verificar(&mut f, inicio) {
-            Ok(()) => coincidencias.push((p.primer_lba, p.sectores())),
+        let cual = (a.id, a.bloques, p.unica);
+        let comparada = *COMPARADA.tomar() == Some(cual);
+        match verificar(&mut f, inicio, !comparada) {
+            Ok(()) => {
+                *COMPARADA.tomar() = Some(cual);
+                coincidencias.push((p.primer_lba, p.sectores()));
+            }
             Err(e) => motivos.push(format!("la partición EFI {} no tiene el paquete de arranque que se cargó: {}{}", p.indice, e, detalle(f.aparato()))),
         }
     }
@@ -266,7 +279,9 @@ pub fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Res
 /// El núcleo entrega cada archivo en una memoria de páginas enteras, con ceros
 /// después del último byte: el tamaño del archivo se compara redondeado hacia
 /// arriba a páginas, y lo que sobra tiene que ser cero.
-fn verificar(f: &mut Fat<BloquesUsb<'_>>, inicio: &Inicio) -> Result<(), String> {
+///
+/// Sin `contenido` solo se miran los nombres y los tamaños.
+fn verificar(f: &mut Fat<BloquesUsb<'_>>, inicio: &Inicio, contenido: bool) -> Result<(), String> {
     let lista = f.listar(DIRECTORIO_PROGRAMAS).map_err(|e| format!("leer {}: {}", DIRECTORIO_PROGRAMAS, e))?;
     let mut vistos = 0usize;
     for (nombre, memoria) in inicio.programas() {
@@ -279,7 +294,7 @@ fn verificar(f: &mut Fat<BloquesUsb<'_>>, inicio: &Inicio) -> Result<(), String>
             return Err(format!("{} mide {} bytes en la USB y su memoria es de {}", nombre, e.tamano, tamano));
         }
         let minuscula = nombre.to_ascii_lowercase();
-        if minuscula.ends_with(".elf") || minuscula.ends_with(".so") {
+        if contenido && (minuscula.ends_with(".elf") || minuscula.ends_with(".so")) {
             let mut en_memoria = vec![0u8; tamano as usize];
             memoria.leer(0, &mut en_memoria).map_err(|e| format!("leer {} de la memoria: {} ({:?})", nombre, e.nombre(), e))?;
             let ruta = format!("{}/{}", DIRECTORIO_PROGRAMAS, e.nombre);

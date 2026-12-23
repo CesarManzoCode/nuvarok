@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/paquetes
 depende_de: [cripto, compresion]
 decisiones: [D-011, D-017, D-029, D-045]
-errores: []
+errores: [E-267]
 zonas_protegidas:
   - ruta: usuario/paquetes/src/openpgp.rs#Llavero
     huella: ""
@@ -38,7 +38,8 @@ Todo en flujo sobre el rasgo `Leer` (`Ok(0)` es el fin); TLS sobre `Transporte`
 
 - `openpgp::Llavero`: `leer`, `agregar`, `fijar(&[Huella])`, `verificar(datos, firma, ahora)`,
   `verificar_flujo`, `verificador` (por trozos) y `verificar_claro` (devuelve el texto
-  firmado: solo ese texto es de fiar). Sin `fijar` contesta `SinHuellasFijadas`.
+  firmado, con LF entre líneas y sin el salto que precede a la firma
+  ([E-267](../errores/E-267.md)): solo ese texto es de fiar). Sin `fijar` contesta `SinHuellasFijadas`.
   `Quien` trae la huella primaria, la de la clave que firmó y la fecha. Claves v4 y v6,
   firmas v4 y v6; RSA ≥ 2048, Ed25519 (algoritmos 22 y 27), ECDSA P-256 y P-384. La
   clave tiene que valer en `ahora` (no solo cuando firmó). Toda revocación invalida,

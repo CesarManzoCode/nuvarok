@@ -220,6 +220,7 @@ fn orden_interno(datos: &mut [u8], p: &disco::Peticion, cuerpo: &[u8], r: &mut d
                 return Err(Error::ArgumentoInvalido);
             }
             tramo.copy_from_slice(cuerpo);
+            r.valor = u64::from(p.largo);
             Ok(Vec::new())
         }
         op::VACIAR => Ok(Vec::new()),

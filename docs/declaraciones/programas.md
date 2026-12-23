@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/programas/
 depende_de: [nucleo, comun, memoria, tareas, objetos, registro, azar, volcado]
 decisiones: [D-029, D-035, D-045]
-errores: [E-191, E-242]
+errores: [E-191, E-242, E-266]
 zonas_protegidas:
   - ruta: nucleo/src/programas/mensaje.rs#bytes
     huella: ""
@@ -88,6 +88,8 @@ El mayor ELF que acepta `cargar_en` es `comun::llamadas::MAX_BYTES_PROGRAMA`
   reubicación y el motivo, y se devuelve `FormatoInvalido`.
 
 ### Carga (`carga.rs`)
+- El archivo se lee completo a una `zona_nucleo::Seguida`, así que cabe cualquiera
+  hasta `MAX_BYTES_PROGRAMA` ([E-266](../errores/E-266.md)).
 - Proceso `inicio` (nombre del archivo sin `.elf`) en el grupo raíz con
   `Proceso::nuevo` y un `Espacio::nuevo(None)`.
 - Base aleatoria uniforme (`azar`, con descarte para no favorecer posiciones)
