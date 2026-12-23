@@ -175,6 +175,9 @@ Nuvarok (E-277 comprobado). `firefox-esr` no: llegó al 29 % después de mucho t
 encima de esa terminal (E-279, E-280). La imagen actual lleva los arreglos de los dos, sin probar todavía en la máquina
 real.
 
+El 2026-12-23 César dijo que los puntos 21 a 25 de la lista ya están probados. Con eso, la personalidad de Linux está hecha
+y probada en la máquina real, y de la lista faltan los puntos 26 a 29.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.
@@ -387,11 +390,11 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 - [x] 20. Escritorio con ventanas y ratón ([D-015](docs/decisiones/D-015.md), [D-019](docs/decisiones/D-019.md)). `escritorio`, `dibujo` y `aplicaciones` (terminal, archivos, editor y monitor). Probado en la máquina real el 2026-12-22.
 
 **Personalidad Linux ([D-016](docs/decisiones/D-016.md), [D-022](docs/decisiones/D-022.md), [D-031](docs/decisiones/D-031.md))**
-- [~] 21. Llamadas al sistema de Linux atendidas por la personalidad. Escrito 2026-12-22: `usuario/linux` (`linux.elf`), una por sesión ([linux](docs/declaraciones/linux.md)); identidad, límites, tiempo y vDSO ([linux-sistema](docs/declaraciones/linux-sistema.md)), archivos ([linux-archivos](docs/declaraciones/linux-archivos.md), [linux-virtuales](docs/declaraciones/linux-virtuales.md)) y sockets ([linux-red](docs/declaraciones/linux-red.md)).
-- [~] 22. Señales, fork/exec, grupos y sesiones de procesos, terminales (tty/pty), tuberías, epoll y eventfd. Escrito 2026-12-22: [linux-senales](docs/declaraciones/linux-senales.md), [linux-procesos](docs/declaraciones/linux-procesos.md), [linux-terminal](docs/declaraciones/linux-terminal.md) y [linux-eventos](docs/declaraciones/linux-eventos.md).
-- [~] 23. Que los programas de Linux corran tal cual. Los corre quien elige esa personalidad al principio ([D-055](docs/decisiones/D-055.md)). Escrito 2026-12-22: carga de ELF y guiones, enlazador dinámico de la distribución, Wayland, X11 y sonido ([linux-pantalla](docs/declaraciones/linux-pantalla.md)); se lanzan desde el intérprete, el lanzador y el escritorio.
-- [~] 24. Elección y descarga del gestor de paquetes (pacman), y varios gestores con su guarda de super sudo ([D-028](docs/decisiones/D-028.md), [D-034](docs/decisiones/D-034.md)). Escrito 2026-12-22: `usuario/distribuciones` ([distribuciones](docs/declaraciones/distribuciones.md)) descarga el elegido y comprueba sus firmas (`paquetes`); más de uno pide super sudo (protección `ancla.gestores`).
-- [~] 25. Paquetes de varias distribuciones, cada una con su espacio ([D-044](docs/decisiones/D-044.md)). Escrito 2026-12-22: Arch (pacman), Debian (apt) y Fedora (dnf), cada una en `/linux/<id>/` (I-056).
+- [x] 21. Llamadas al sistema de Linux atendidas por la personalidad. Escrito 2026-12-22: `usuario/linux` (`linux.elf`), una por sesión ([linux](docs/declaraciones/linux.md)); identidad, límites, tiempo y vDSO ([linux-sistema](docs/declaraciones/linux-sistema.md)), archivos ([linux-archivos](docs/declaraciones/linux-archivos.md), [linux-virtuales](docs/declaraciones/linux-virtuales.md)) y sockets ([linux-red](docs/declaraciones/linux-red.md)). Probado en la máquina real, dicho por César el 2026-12-23.
+- [x] 22. Señales, fork/exec, grupos y sesiones de procesos, terminales (tty/pty), tuberías, epoll y eventfd. Escrito 2026-12-22: [linux-senales](docs/declaraciones/linux-senales.md), [linux-procesos](docs/declaraciones/linux-procesos.md), [linux-terminal](docs/declaraciones/linux-terminal.md) y [linux-eventos](docs/declaraciones/linux-eventos.md). Probado en la máquina real, dicho por César el 2026-12-23.
+- [x] 23. Que los programas de Linux corran tal cual. Los corre quien elige esa personalidad al principio ([D-055](docs/decisiones/D-055.md)). Escrito 2026-12-22: carga de ELF y guiones, enlazador dinámico de la distribución, Wayland, X11 y sonido ([linux-pantalla](docs/declaraciones/linux-pantalla.md)); se lanzan desde el intérprete, el lanzador y el escritorio. Probado en la máquina real, dicho por César el 2026-12-23.
+- [x] 24. Elección y descarga del gestor de paquetes (pacman), y varios gestores con su guarda de super sudo ([D-028](docs/decisiones/D-028.md), [D-034](docs/decisiones/D-034.md)). Escrito 2026-12-22: `usuario/distribuciones` ([distribuciones](docs/declaraciones/distribuciones.md)) descarga el elegido y comprueba sus firmas (`paquetes`); más de uno pide super sudo (protección `ancla.gestores`). Probado en la máquina real, dicho por César el 2026-12-23.
+- [x] 25. Paquetes de varias distribuciones, cada una con su espacio ([D-044](docs/decisiones/D-044.md)). Escrito 2026-12-22: Arch (pacman), Debian (apt) y Fedora (dnf), cada una en `/linux/<id>/` (I-056). Probado en la máquina real, dicho por César el 2026-12-23.
 
 **Para usarlo como su sistema**
 - [ ] 26. Correr dentro de Nuvarok lo necesario para construirlo desde adentro (I-004).
