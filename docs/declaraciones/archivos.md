@@ -4,8 +4,8 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
-decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -15,7 +15,7 @@ zonas_protegidas:
     motivo: "La resolución de rutas: pide permiso de buscar en cada directorio recorrido, sigue enlaces simbólicos con su límite y cruza los puntos de montaje en los dos sentidos. Es por donde pasa toda operación con un nombre; una regla de permisos omitida aquí deja a una credencial ver o tocar lo que no es suyo, y un error en el cruce de montajes deja salir de un espacio de nombres o apuntar al volumen equivocado."
   - ruta: usuario/archivos/src/montajes.rs#op_crear_conexion
     huella: ""
-    motivo: "Decide qué credencial puede tener una conexión nueva: solo una conexión con todos los permisos elige credencial ajena, una delegada nunca da todos los permisos ni delega, y las demás solo copian la propia. Aflojarla deja que un usuario común se haga pasar por otro o por el dueño de la máquina."
+    motivo: "Decide qué credencial puede tener una conexión nueva: solo una conexión con todos los permisos elige credencial ajena, una delegada nunca da todos los permisos ni delega, y las demás solo copian la propia; lo que sale de una limitada a un árbol hereda el límite. Aflojarla deja que un usuario común se haga pasar por otro o por el dueño de la máquina."
   - ruta: usuario/archivos/src/montajes.rs#op_revocar
     huella: ""
     motivo: "Decide quién puede revocar una conexión (solo quien la creó o un ascendiente, nunca ella misma ni una hermana) y qué queda cerrado al revocar (archivos abiertos, mapeos y el espacio de nombres, además de las conexiones creadas desde ella). Aflojarla deja que una conexión común anule la de otro usuario; dejar de cerrar algo deja a una conexión revocada con acceso a lo que ya tenía abierto (E-081)."
@@ -169,6 +169,17 @@ punto y origen).
   que no son el principal desaparecen, con sus montajes, al cerrarse su última
   conexión. La respuesta de `CREAR_CONEXION` trae en `a` la **clave** de la
   conexión nueva (el cliente la guarda: `Cliente::clave()`).
+- **Conexión limitada** (`conexion::LIMITADA`, `Cliente::crear_limitada`,
+  [D-058](../decisiones/D-058.md)): una credencial vale solo dentro de un árbol y otra, sin todos los
+  permisos, en lo demás. Solo la da una conexión con todos los permisos en todas
+  partes. Tiene su copia del espacio de nombres con ese directorio enlazado sobre
+  sí mismo: lo que se ve por ese montaje es la zona (`Ctx::para` da la credencial
+  que toca), y lo montado más adentro queda fuera. Lo que se cree desde ella puede
+  tener cualquier credencial, con el mismo límite y en su mismo espacio. No monta,
+  no desmonta ni configura, y enlazar o renombrar entre dentro y fuera es
+  `CruceDeVolumenes`.
+- `ENLAZAR` pide ser dueño del nodo, o poder leerlo y escribirlo si es un archivo
+  sin `FIJAR_USUARIO` ni `FIJAR_GRUPO` (`puede_enlazar`).
 - Rechazar un segundo montaje del mismo volumen obliga a quien monta y desmonta
   (las pruebas, por ejemplo) a no dejar montado nada al fallar: una imagen que
   quedó montada hace que otra con el mismo identificador salga «ocupado»
@@ -187,7 +198,9 @@ punto y origen).
   su espacio de nombres (si era el último que lo usaba, desaparece con sus
   montajes). La conexión revocada se queda en el servicio, para contestar con
   claridad, hasta que su cliente cierre el canal; revocar de nuevo no hace
-  nada (devuelve 0). La respuesta trae en `a` cuántas conexiones quedaron
+  nada (devuelve 0). De una ya cerrada se recuerda quién la creó mientras quede
+  abierta alguna que venga de ella: revocarla revoca a esas, y si no queda
+  ninguna devuelve 0 ([E-274](../errores/E-274.md)). La respuesta trae en `a` cuántas conexiones quedaron
   revocadas. El núcleo no interviene: el servicio simplemente deja de obedecer
   a esa conexión.
 - Montar, desmontar y `CONFIGURAR` piden todos los permisos.
@@ -204,8 +217,12 @@ sucias con su instante; `truncar` suelta las páginas más allá del nuevo final
 ### Caché de bloques (`bloques.rs`)
 Cada volumen monta su formato sobre una `CacheBloques` que implementa el
 aparato de bloques ([comun](comun.md)): lecturas con acierto sin ir al
-aparato, escrituras diferidas y **`vaciar` como barrera** (todo lo sucio, y
-solo entonces el `vaciar` del aparato). Un `AparatoMemoria` hace de aparato
+aparato, escrituras diferidas y **`vaciar` como barrera** (todo lo sucio menos lo
+que va sin prisa, y solo entonces el `vaciar` del aparato). Lo de `escribir_despues`
+va sin prisa: ya está en el diario del formato, sale solo 15 s después de su plazo o
+con `asentar` ([E-276](../errores/E-276.md)). Todo lo sucio sale por tandas ordenadas y
+juntando los bloques contiguos; al faltar lugar sale una tanda, nunca uno suelto
+([E-271](../errores/E-271.md)). Un `AparatoMemoria` hace de aparato
 sobre un objeto de memoria. Hay un tope por volumen (`maximo_bloques_bytes`).
 
 ### Escritura diferida
@@ -213,9 +230,20 @@ Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:
 - **Plazo** (`plazo_ms`, 5000 por omisión): lo sucio más viejo que eso.
 - **Exceso** (`maximo_sucio_paginas`, 4096 por omisión): al pasar de ese total,
   lo más viejo se lleva sin esperar el plazo.
-- **Petición**: `VACIAR` de un archivo, de un montaje o de todo.
+  El plazo y el exceso avanzan por tramos de 0,1 s y entre uno y otro se atiende a
+  los clientes; el tramo sube a 1 s pasado el máximo y a 5 s pasado el doble, para
+  que quien escribe vaya al paso del medio ([E-271](../errores/E-271.md)). Los
+  pasos se miden en tiempo, y lo que espera a la barrera de un formato no pasa de
+  4 MiB, porque la barrera lo escribe de una vez.
+- **Petición**: `VACIAR` de un archivo, de un montaje o de todo. Con el archivo van
+  otros sucios del volumen, hasta 4 MiB, en la misma transacción; si lo suyo ya
+  estaba en el medio, no se confirma lo ajeno ([E-279](../errores/E-279.md)).
 - **Desmontar** y **`SUSPENDIENDO`**: todo al medio antes de seguir; en la
   suspensión el servicio da su conformidad (`confirmar`) solo después.
+Tras cada tramo de vaciado los clientes tienen un turno igual de largo; solo lo
+corta quien escribe con lo sucio pasado de su máximo. El aparato no se vacía si no
+se le escribió nada desde la última vez ([E-279](../errores/E-279.md)).
+
 Los errores de lo diferido (por ejemplo, `SinEspacio` en un temporal lleno) no
 se saben al escribir: se informan en `VACIAR`, se cuentan
 (`fallos_de_vaciado`) y se escriben en el diario del servicio; la página
@@ -282,7 +310,8 @@ escribir se cambia el tamaño sin volver a pedir permiso
 ([E-244](../errores/E-244.md)).
 
 ### Biblioteca cliente (`cliente.rs`)
-`Cliente::nuevo(canal)` (con `con_plazo`) y por ruta: `abrir`, `abrir_lectura`,
+`Cliente::nuevo(canal)` (con `con_plazo`; por omisión espera lo que el medio
+tarde, [E-276](../errores/E-276.md)) y por ruta: `abrir`, `abrir_lectura`,
 `abrir_escritura`, `crear`, `crear_nuevo`, `abrir_directorio`, `leer_todo`,
 `escribir_archivo`, `directorio`, `atributos`, `atributos_sin_seguir`,
 `cambiar`, `acceso`, `crear_directorio`, `crear_simbolico`, `leer_enlace`,

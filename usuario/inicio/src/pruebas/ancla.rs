@@ -499,7 +499,8 @@ fn lanzar_todo(ctx: &Ctx, inicio: &Inicio, salida: &mut Option<Mundo>) -> R {
     );
 
     let (arranque, arranque_servicio) = Canal::crear().en("CanalCrear")?;
-    arranque.escribir(&ID_ARRANQUE.to_le_bytes()).en("CanalEscribir")?;
+    let (clase, numero) = archivos::discos::Origen::Usb(ID_ARRANQUE).numeros();
+    arranque.escribir(&[clase.to_le_bytes(), numero.to_le_bytes()].concat()).en("CanalEscribir")?;
     let (sistema, suyo) = Canal::crear().en("CanalCrear")?;
     let raiz = ctx.raiz()?.duplicar_igual().en("ManijaDuplicar(raíz)")?;
     // La sesión del dueño que el ancla recibe es suya: otra entrada.

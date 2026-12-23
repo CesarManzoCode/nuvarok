@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use archivos::discos::Origen;
 use biblioteca as nv;
 use entorno::codec::Lector;
 use entorno::sesion::tomar_canal;
@@ -25,8 +26,8 @@ pub struct Base {
     pub sonido: Option<sonido::Cliente>,
     pub energia: Option<politica_energia::Cliente>,
     pub disco: Option<disco::Cliente>,
-    /// Id en `usb` del disco desde el que arrancó Nuvarok.
-    pub arranque: Option<u32>,
+    /// El disco desde el que arrancó Nuvarok.
+    pub arranque: Option<Origen>,
     /// Con este canal se corre la prueba de `inicio` y no se toca nada.
     pub prueba: Option<Canal>,
 }
@@ -35,7 +36,10 @@ impl Base {
     pub fn tomar(inicio: &mut Inicio) -> Base {
         let arranque = tomar_canal(inicio, recibe::ARRANQUE)
             .and_then(|c| c.leer().ok())
-            .and_then(|m| Lector(&m.datos).u32().ok());
+            .and_then(|m| {
+                let mut l = Lector(&m.datos);
+                Origen::de_numeros(l.u32().ok()?, l.u32().ok()?)
+            });
         Base {
             arranque,
             usb: tomar_canal(inicio, recibe::USB).map(usb::Cliente::nuevo),

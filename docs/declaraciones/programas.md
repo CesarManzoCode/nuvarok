@@ -160,6 +160,7 @@ las manijas del mensaje:
 | `ESPACIO_PROPIO` | su espacio | por defecto | — |
 | `GRUPO_RAIZ` | grupo raíz | por defecto | — |
 | `RECURSO_RAIZ` | `Recurso::raiz()` | por defecto | — |
+| `ARRANQUE` | `DatosArranque`: si se pidieron las pruebas o la depuración por red, y el GUID de la partición de arranque | sin escribir ni ejecutar | — |
 | `REGISTRO_PREVIO` | copia de `registro::registro_previo()`, si sobrevivió y no está vacío | sin escribir ni ejecutar | — |
 | `VOLCADO_PREVIO` | copia del volcado del fallo del arranque anterior (`fallos::volcado::previo()`), si valida; después se borra en la región ([volcado](volcado.md)) | sin escribir ni ejecutar | — |
 | `PROGRAMA` | copia de cada otro archivo del paquete (índice 1 en adelante) | sin escribir ni ejecutar | nombre del archivo, índice en el paquete |
@@ -170,8 +171,8 @@ modo usuario (ver la declaración [biblioteca](biblioteca.md)).
 Las memorias tienen el tamaño en páginas enteras; los bytes de más son cero.
 Los bytes se arman campo por campo en little endian; una comprobación al
 compilar detiene la construcción si cambian el tamaño o los desplazamientos
-de `MensajeInicial` o `ManijaInicial`, o si el mensaje más grande posible (6
-manijas fijas y 31 archivos) no cabe en un mensaje de canal.
+de `MensajeInicial` o `ManijaInicial`, o si el mensaje más grande posible (8
+manijas fijas y 56 archivos) no cabe en un mensaje de canal.
 
 ### Arranque del hilo
 `Hilo::iniciar_primero(entrada, tope de la pila, rdi = manija del canal

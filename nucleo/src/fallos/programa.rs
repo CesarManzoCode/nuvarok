@@ -341,5 +341,5 @@ pub fn fallo_de_programa(hilo: &Arc<Hilo>, marco: &MarcoInterrupcion, excepcion:
         // Sin memoria o más largo de lo previsto: se muestra lo que alcanzó.
         crate::aviso!("programa: el informe del fallo quedó incompleto (sin memoria o demasiado largo)");
     }
-    crate::consola::escribir(&bloque.texto);
+    crate::consola::mensaje(&bloque.texto);
 }

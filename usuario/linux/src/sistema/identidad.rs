@@ -101,8 +101,10 @@ pub fn de_la_persona() -> Arc<Credenciales> {
     })
 }
 
-/// Credenciales de root con la conexión del dueño (super sudo levantado).
-pub fn de_raiz(dueno: Cliente) -> Res<Arc<Credenciales>> {
+/// Credenciales de root con esta conexión, que da todos los permisos: en toda la
+/// máquina con el super sudo, solo en la distribución con el sudo. Las que salen
+/// de ella para otras identidades tienen el mismo límite.
+pub fn de_raiz(dueno: &Cliente) -> Res<Arc<Credenciales>> {
     let raiz = Arc::new(dueno.crear_conexion(&Credencial::dueno_de_la_maquina(0, 0), 0).map_err(errno_de_servicio)?);
     Ok(Arc::new(Credenciales {
         uid: 0,

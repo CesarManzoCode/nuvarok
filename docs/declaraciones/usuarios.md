@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usuarios
 depende_de: [comun, biblioteca, archivos, cripto]
 decisiones: [D-011, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-080, E-081, E-082, E-075, E-119]
+errores: [E-080, E-081, E-082, E-075, E-119, E-274]
 zonas_protegidas:
   - ruta: usuario/usuarios/src/contrasenas.rs#verificar
     huella: ""

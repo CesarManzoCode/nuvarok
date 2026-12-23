@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Construye la imagen de arranque de Nuvarok: imagen/nuvarok.img
 #
+#   ./construir.sh           arranca directo a Nuvarok, sin pruebas (D-038)
+#   ./construir.sh pruebas   deja encendidas las pruebas de `inicio`
+#
+# En una imagen ya hecha se encienden escribiendo `pruebas` en la primera línea
+# de \NUVAROK\OPCIONES.TXT, y se apagan quitándolo.
+#
 # La imagen es un disco GPT con dos particiones. La segunda, NUVAROK-PRUEBAS
 # (256 MiB, tipo 4E555641-524F-4B00-8000-505255454241), es donde escriben las
 # pruebas de `inicio` que necesitan un disco de verdad; no tiene contenido
@@ -19,16 +25,19 @@
 #                             ESCRITORIO.ELF y APLICACIONES.ELF, la
 #                             personalidad de Linux (LINUX.ELF) y quien
 #                             trae las distribuciones (DISTRIBUCIONES.ELF),
-#                             el cargador dinámico y su prueba, y los
-#                             programas de Linux PRUEBA-LINUX*.ELF)
-#   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
+#                             y el cargador dinámico)
+#   \NUVAROK\PRUEBAS\*        lo que solo usan las pruebas; el cargador lo lee
+#                             si están encendidas: PRUEBA-HUESPED.ELF, la prueba
+#                             del cargador dinámico y los programas de Linux
+#                             PRUEBA-LINUX*.ELF
+#   \NUVAROK\PRUEBAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
-#   \NUVAROK\PROGRAMAS\NTFS.IMG imagen NTFS de prueba (hecha por usuario/ntfs
+#   \NUVAROK\PRUEBAS\NTFS.IMG imagen NTFS de prueba (hecha por usuario/ntfs
 #                             con herramientas/crear-imagen-ntfs), que inicio
 #                             monta sobre un disco en memoria
-#   \NUVAROK\PROGRAMAS\EXT*.IMG y DIARIO.IMG imágenes ext2/ext3/ext4 de prueba,
+#   \NUVAROK\PRUEBAS\EXT*.IMG y DIARIO.IMG imágenes ext2/ext3/ext4 de prueba,
 #                             que inicio monta sobre un disco en memoria
-#   \NUVAROK\PROGRAMAS\BTRFS.IMG volúmenes Btrfs de prueba (uno de 128 MiB
+#   \NUVAROK\PRUEBAS\BTRFS.IMG volúmenes Btrfs de prueba (uno de 128 MiB
 #                             con metadatos DUP, tres mixtos de 16 MiB con
 #                             zstd, zlib y lzo, uno RAID5 de dos aparatos, uno
 #                             RAID6 de tres, uno sin árbol de espacio libre y
@@ -45,6 +54,12 @@ set -euo pipefail
 
 raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$raiz"
+
+case "${1:-}" in
+    "") opciones="" ;;
+    pruebas) opciones="pruebas" ;;
+    *) echo "uso: $0 [pruebas]" >&2; exit 2 ;;
+esac
 
 perfil=release
 banderas_comunes="-C force-frame-pointers=yes"
@@ -388,18 +403,19 @@ GPT
 
 part="$img@@1M"
 mformat -i "$part" -F -T "$sectores_particion" -h 64 -s 32 -v NUVAROK ::
-mmd -i "$part" ::/EFI ::/EFI/BOOT ::/NUVAROK ::/NUVAROK/PROGRAMAS
+mmd -i "$part" ::/EFI ::/EFI/BOOT ::/NUVAROK ::/NUVAROK/PROGRAMAS ::/NUVAROK/PRUEBAS
+printf '%s\n' "$opciones" | mcopy -i "$part" - ::/NUVAROK/OPCIONES.TXT
 mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$part" "$nucleo" ::/NUVAROK/NUCLEO.ELF
 mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
 for f in fat12 fat16 fat32; do
-    mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
+    mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PRUEBAS/${f^^}.IMG"
 done
-mcopy -i "$part" target/ntfs-prueba/ntfs.img ::/NUVAROK/PROGRAMAS/NTFS.IMG
+mcopy -i "$part" target/ntfs-prueba/ntfs.img ::/NUVAROK/PRUEBAS/NTFS.IMG
 for f in ext4 ext3 ext4j ext4l ext4f ext4x diario; do
-    mcopy -i "$part" "$ext_dir/$f.img" "::/NUVAROK/PROGRAMAS/${f^^}.IMG"
+    mcopy -i "$part" "$ext_dir/$f.img" "::/NUVAROK/PRUEBAS/${f^^}.IMG"
 done
-mcopy -i "$part" "$btrfs_dir/btrfs.img" ::/NUVAROK/PROGRAMAS/BTRFS.IMG
+mcopy -i "$part" "$btrfs_dir/btrfs.img" ::/NUVAROK/PRUEBAS/BTRFS.IMG
 mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
 mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
 mcopy -i "$part" "$disco" ::/NUVAROK/PROGRAMAS/DISCO.ELF
@@ -426,14 +442,14 @@ for m in asd ce dmcub me mec pfp rlc sdma ta; do
     mcopy -i "$part" "$gpu_dir/gpu-$m.bin" "::/NUVAROK/PROGRAMAS/GPU-${m^^}.BIN"
 done
 # La prueba de huésped de `inicio` lanza esta copia suya en un proceso con huésped.
-mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/prueba-huesped.elf
+mcopy -i "$part" "$inicio" ::/NUVAROK/PRUEBAS/prueba-huesped.elf
 # Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
 mcopy -i "$part" "$usuario/cargador-dinamico" ::/NUVAROK/PROGRAMAS/cargador-dinamico.elf
-mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PROGRAMAS/libprueba.so
-mcopy -i "$part" "$usuario/prueba-dinamica" ::/NUVAROK/PROGRAMAS/prueba-dinamica.elf
+mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PRUEBAS/libprueba.so
+mcopy -i "$part" "$usuario/prueba-dinamica" ::/NUVAROK/PRUEBAS/prueba-dinamica.elf
 # Los de la sección «linux» de `inicio`, que los pone en su distribución de prueba.
 for p in prueba-linux prueba-linux-pie; do
-    mcopy -i "$part" "target/$p/x86_64-unknown-none/$perfil/prueba-linux" "::/NUVAROK/PROGRAMAS/$p.elf"
+    mcopy -i "$part" "target/$p/x86_64-unknown-none/$perfil/prueba-linux" "::/NUVAROK/PRUEBAS/$p.elf"
 done
 
 echo "== herramienta del lado de Arch: puente-depuracion"
@@ -445,7 +461,7 @@ cargo build --release --manifest-path herramientas/puente-depuracion/Cargo.toml 
 
 # El cargador admite hasta MAX_PROGRAMAS archivos en el paquete (E-191).
 tope=$(sed -n 's/^pub const MAX_PROGRAMAS: usize = \([0-9]*\);/\1/p' comun/src/arranque.rs)
-hay=$(mdir -/ -b -i "$part" ::/NUVAROK/PROGRAMAS | wc -l)
+hay=$( (mdir -/ -b -i "$part" ::/NUVAROK/PROGRAMAS; mdir -/ -b -i "$part" ::/NUVAROK/PRUEBAS) | wc -l)
 if [ "$hay" -gt "$tope" ]; then
     echo "el paquete de arranque lleva $hay archivos y el cargador admite $tope" >&2
     exit 1

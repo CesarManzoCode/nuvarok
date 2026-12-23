@@ -355,6 +355,8 @@ pub struct Consola<'a> {
     filas: usize,
     fila: usize,
     columna: usize,
+    /// Primera y última fila de lo escrito desde el último salto de línea.
+    renglon: (usize, usize),
     frente: Color,
     fondo: Color,
     frente_predeterminado: Color,
@@ -426,6 +428,7 @@ impl<'a> Consola<'a> {
             filas,
             fila: 0,
             columna: 0,
+            renglon: (0, 0),
             frente: Color::TEXTO,
             fondo: Color::FONDO,
             frente_predeterminado: Color::TEXTO,
@@ -468,6 +471,7 @@ impl<'a> Consola<'a> {
         let columna = x.div_ceil(ancho_celda);
         consola.fila = fila_pantalla.saturating_sub(fila_inicial).min(filas - 1);
         consola.columna = columna.min(consola.columnas);
+        consola.empezar_renglon();
         Ok(consola)
     }
 
@@ -497,7 +501,12 @@ impl<'a> Consola<'a> {
         self.quitar_cursor();
         self.fila = fila.min(self.filas - 1);
         self.columna = columna.min(self.columnas);
+        self.empezar_renglon();
         self.poner_cursor();
+    }
+
+    fn empezar_renglon(&mut self) {
+        self.renglon = (self.fila, self.fila);
     }
 
     /// Borra de la pantalla el cursor dibujado, si lo hay.
@@ -590,6 +599,8 @@ impl<'a> Consola<'a> {
             *celda = vacia;
         }
         self.fila = (self.fila - desfase).min(filas - 1);
+        let acomodar = |f: usize| f.saturating_sub(desfase).min(filas - 1);
+        self.renglon = (acomodar(self.renglon.0), acomodar(self.renglon.1));
         self.columna = self.columna.min(columnas);
         self.columnas = columnas;
         self.filas = filas;
@@ -700,6 +711,7 @@ impl<'a> Consola<'a> {
         self.borrar(0, 0, self.filas, 0);
         self.fila = 0;
         self.columna = 0;
+        self.empezar_renglon();
         self.poner_cursor();
         self.lienzo.sincronizar();
     }
@@ -773,7 +785,66 @@ impl<'a> Consola<'a> {
             self.fila += 1;
         } else {
             self.desplazar();
+            self.renglon = (self.renglon.0.saturating_sub(1), self.renglon.1.saturating_sub(1));
         }
+    }
+
+    /// Escribe `texto`, que termina en salto de línea, por encima de lo que
+    /// alguien tenga a medio escribir (una pregunta, una orden): eso y el cursor
+    /// quedan como estaban. Sin nada a medias, escribe como siempre.
+    pub fn intercalar(&mut self, texto: &str) {
+        if self.columna == 0 && self.renglon.0 == self.renglon.1 {
+            let _ = fmt::Write::write_str(self, texto);
+            return;
+        }
+        self.quitar_cursor();
+        let hacen_falta: usize = texto.lines().map(|l| l.chars().count().div_ceil(self.columnas).max(1)).sum();
+        let abajo = self.filas - 1 - self.renglon.1;
+        self.bajar_renglon(hacen_falta.saturating_sub(self.renglon.0).min(abajo));
+        if self.renglon.0 == 0 {
+            // Lo que está a medias llena la pantalla: no hay dónde ponerlo aparte.
+            self.poner_cursor();
+            let _ = fmt::Write::write_str(self, texto);
+            return;
+        }
+        let (fila, columna, renglon, filas) = (self.fila, self.columna, self.renglon, self.filas);
+        let colores = (self.frente, self.fondo, self.brillante, self.invertido, self.cursor_visible);
+        let lectura = (self.parametros, self.cantidad_parametros, self.parametro_actual, self.hay_parametro, self.privada, self.desconocida);
+        let analizador = core::mem::replace(&mut self.analizador, Analizador::Normal);
+        self.aplicar_color(0);
+        // Por un momento la consola es solo lo de arriba: ahí se desplaza el
+        // texto, y ninguna secuencia toca lo que está a medias.
+        self.filas = renglon.0;
+        self.fila = renglon.0 - 1;
+        let (cuerpo, cola) = texto.rsplit_once('\n').unwrap_or((texto, ""));
+        for c in core::iter::once('\n').chain(cuerpo.chars()).chain(cola.chars()) {
+            self.procesar(c);
+        }
+        self.filas = filas;
+        (self.fila, self.columna, self.renglon) = (fila, columna, renglon);
+        (self.frente, self.fondo, self.brillante, self.invertido, self.cursor_visible) = colores;
+        (self.parametros, self.cantidad_parametros, self.parametro_actual, self.hay_parametro, self.privada, self.desconocida) = lectura;
+        self.analizador = analizador;
+        self.poner_cursor();
+        self.lienzo.sincronizar();
+    }
+
+    /// Baja `cuantas` filas lo que está a medias, con lo que tenga debajo.
+    fn bajar_renglon(&mut self, cuantas: usize) {
+        if cuantas == 0 {
+            return;
+        }
+        let desde = self.renglon.0;
+        let vacia = Celda::vacia(self.frente_predeterminado, self.fondo_predeterminado);
+        for fila in (desde..self.filas).rev() {
+            for columna in 0..self.columnas {
+                let nueva = if fila >= desde + cuantas { self.celdas[(fila - cuantas) * self.columnas + columna] } else { vacia };
+                self.celdas[fila * self.columnas + columna] = nueva;
+                self.dibujar(fila, columna);
+            }
+        }
+        self.fila += cuantas;
+        self.renglon = (desde + cuantas, self.renglon.1 + cuantas);
     }
 
     fn poner(&mut self, caracter: char) {
@@ -784,6 +855,7 @@ impl<'a> Consola<'a> {
         self.celdas[self.fila * self.columnas + self.columna] = Celda { caracter, frente, fondo };
         self.dibujar(self.fila, self.columna);
         self.columna += 1;
+        self.renglon.1 = self.renglon.1.max(self.fila);
     }
 
     /// Los colores elegidos con `brillante` e `invertido` ya aplicados.
@@ -846,9 +918,21 @@ impl<'a> Consola<'a> {
                 let columna = usize::from(dados.get(1).copied().unwrap_or(0).max(1));
                 self.fila = (cantidad - 1).min(self.filas - 1);
                 self.columna = (columna - 1).min(ultima);
+                self.empezar_renglon();
             }
-            'A' => self.fila = self.fila.saturating_sub(cantidad),
-            'B' => self.fila = (self.fila + cantidad).min(self.filas - 1),
+            // Dentro de lo que está a medias, sigue siendo el mismo renglón.
+            'A' => {
+                self.fila = self.fila.saturating_sub(cantidad);
+                if self.fila < self.renglon.0 {
+                    self.empezar_renglon();
+                }
+            }
+            'B' => {
+                self.fila = (self.fila + cantidad).min(self.filas - 1);
+                if self.fila > self.renglon.1 {
+                    self.empezar_renglon();
+                }
+            }
             'C' => self.columna = (self.columna + cantidad).min(ultima),
             'D' => self.columna = self.columna.saturating_sub(cantidad),
             'J' if primero == 0 => self.borrar(self.fila, self.columna, self.filas, 0),
@@ -856,6 +940,7 @@ impl<'a> Consola<'a> {
                 self.borrar(0, 0, self.filas, 0);
                 self.fila = 0;
                 self.columna = 0;
+                self.empezar_renglon();
             }
             'K' if primero == 0 => self.borrar(self.fila, self.columna, self.fila, self.columnas),
             _ => {}
@@ -866,7 +951,10 @@ impl<'a> Consola<'a> {
         match self.analizador {
             Analizador::Normal => match c {
                 '\x1b' => self.analizador = Analizador::Escape,
-                '\n' => self.nueva_linea(),
+                '\n' => {
+                    self.nueva_linea();
+                    self.empezar_renglon();
+                }
                 '\r' => self.columna = 0,
                 '\t' => {
                     let siguiente = (self.columna / TABULADOR + 1) * TABULADOR;

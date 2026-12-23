@@ -12,6 +12,7 @@ use biblioteca::interfaz::{Instante, PLAZO_INFINITO};
 use biblioteca::{Canal, Error};
 
 use crate::codec::{Escritor, Lector};
+use crate::distribuciones::EnCurso;
 use crate::llamar::{Conexion, Fallo, R};
 
 pub const NOMBRE_ARCHIVO: &str = "linux.elf";
@@ -42,6 +43,10 @@ pub mod orden {
     pub const COMPLETAR: u32 = 4;
     /// Las distribuciones cambiaron: se vuelve a leer `/linux`.
     pub const RELEER: u32 = 5;
+    /// Texto distribución recién instalada; adjunta una conexión con `archivos`
+    /// que es root dentro de ella → canal con `distribuciones::Avance`. La
+    /// estrena y prueba que corra (D-057).
+    pub const ESTRENAR: u32 = 6;
 }
 
 /// Lo que se quiere correr.
@@ -58,8 +63,9 @@ pub struct Trabajo {
     /// Va adjunta una terminal (`entorno::terminal`), con este tamaño. Mientras
     /// el trabajo corre, solo él lee de ella.
     pub terminal: Option<(u32, u32)>,
-    /// Va adjunta una conexión con `ancla`. Si tiene abierta `SISTEMA`, el
-    /// programa corre como root de su distribución.
+    /// Va adjunta una conexión con `ancla`. Con el sudo abierto, el programa
+    /// corre como root de su distribución y en lo demás es la persona; con
+    /// `SISTEMA` abierta, es root en toda la máquina.
     pub ancla: bool,
     /// Va adjunta una conexión con el escritorio.
     pub escritorio: bool,
@@ -217,6 +223,10 @@ impl Linux {
 
     pub fn releer(&self) -> R<()> {
         self.0.orden(orden::RELEER).map(drop)
+    }
+
+    pub fn estrenar(&self, distribucion: &str, raiz: &Canal) -> R<EnCurso> {
+        Ok(EnCurso(self.0.pedir(orden::ESTRENAR, Escritor::default().texto(distribucion), &[raiz])?.canal()?))
     }
 
     pub fn conectar(&self) -> R<Linux> {

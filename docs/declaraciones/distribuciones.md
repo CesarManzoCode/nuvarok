@@ -3,9 +3,9 @@ id: distribuciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/distribuciones
-depende_de: [comun, biblioteca, entorno, archivos, red, cripto]
-decisiones: [D-008, D-011, D-028, D-029, D-034, D-035, D-044]
-errores: []
+depende_de: [comun, biblioteca, entorno, archivos, red, cripto, linux]
+decisiones: [D-008, D-011, D-028, D-029, D-034, D-035, D-044, D-057]
+errores: [E-276]
 zonas_protegidas:
   - ruta: usuario/distribuciones/src/catalogo.rs#CATALOGO
     huella: ""
@@ -35,7 +35,10 @@ contenedor).
   `instalada`, `al_estrenar` repetible) queda en `instalando` hasta terminar: cancelar, cortarse la red o apagar deja
   `AMedias`, e instalar de nuevo empieza de cero. Lo descargado se conserva en `/linux/<id>.descargas` y se reanuda.
 - Cancelar es `QUITAR` mientras está en curso; la deja a medias y un segundo `QUITAR` la borra.
-- `al_estrenar` son órdenes de la distribución que corre como root `linux` en el primer uso: llavero de pacman en Arch;
+- Al terminar la estrena y la prueba ([D-057](../decisiones/D-057.md)): se lo pide a la `linux` de la sesión, adjunta en `INSTALAR`, con una conexión que
+  es root solo en `/linux/<id>` y que se revoca al acabar. Si no se puede, la distribución queda instalada y el avance
+  acaba en `SinEstrenar` con el motivo completo.
+- `al_estrenar` son las órdenes de la distribución que `linux` corre entonces como root: llavero de pacman en Arch;
   `/var/lib/nuvarok/estrenar.sh` (registrar y configurar con `dpkg`) en Debian. Fedora no necesita ninguna.
 - Deja `resolv.conf`, `hosts`, `hostname`, `LANG=C.UTF-8`, la zona de `hora.zona` y ningún enlace de `*.wants`.
 - Un hilo por trabajo; el servicio sigue atendiendo.

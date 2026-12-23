@@ -132,7 +132,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         267 => leer_enlace(h, fd, a[1], a[2], a[3] as i64),
         268 => cambiar_ruta(h, fd, a[1], &permisos(a[2]), 0),
         269 => acceso(h, fd, a[1], a[2] as u32, 0),
-        277 => asegurar(h, fd, true),
+        277 => empezar_a_escribir(h, fd, a[1] as i64, a[2] as i64, a[3] as u32),
         280 => tiempos_en_ns(h, fd, a[1], a[2], a[3] as u32),
         285 => reservar(h, fd, a[1] as u32, a[2] as i64, a[3] as i64),
         292 => duplicar_con(h, fd, a[1] as i32, a[2] as u32),
@@ -726,6 +726,30 @@ fn aconsejar(h: &Hilo, fd: i32, consejo: u32) -> Res {
 fn asegurar(h: &Hilo, fd: i32, solo_datos: bool) -> Res {
     let a = de_verdad(h, fd)?;
     a.archivo.asegurar(h, solo_datos)?;
+    Ok(0)
+}
+
+/// `sync_file_range`: pide que se vaya escribiendo, no que quede asegurado
+/// (para eso está `fsync`). El servicio ya lleva solo lo escrito; se asegura
+/// nada más si además se pide esperar a que termine.
+fn empezar_a_escribir(h: &Hilo, fd: i32, desde: i64, largo: i64, banderas: u32) -> Res {
+    const ESPERAR_ANTES: u32 = 1;
+    const ESCRIBIR: u32 = 2;
+    const ESPERAR_DESPUES: u32 = 4;
+    let a = de_verdad(h, fd)?;
+    if banderas & !(ESPERAR_ANTES | ESCRIBIR | ESPERAR_DESPUES) != 0
+        || desde < 0
+        || largo < 0
+        || desde.checked_add(largo).is_none()
+    {
+        return Err(Errno::EINVAL);
+    }
+    if !a.archivo.posicionable() {
+        return Err(Errno::ESPIPE);
+    }
+    if banderas & (ESCRIBIR | ESPERAR_DESPUES) == ESCRIBIR | ESPERAR_DESPUES {
+        a.archivo.asegurar(h, true)?;
+    }
     Ok(0)
 }
 

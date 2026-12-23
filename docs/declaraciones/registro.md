@@ -4,8 +4,8 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/registro.rs
 depende_de: [comun, sinc, cpu, reloj, memoria, consola, volcado]
-decisiones: [D-011, D-029, D-035]
-errores: []
+decisiones: [D-011, D-029, D-035, D-038, D-056]
+errores: [E-273]
 zonas_protegidas:
   - ruta: nucleo/src/registro.rs#formato-de-entrada
     huella: ""
@@ -32,7 +32,9 @@ que forma parte de esta pieza). Investigación base:
   de 1 MiB (`registro_previo()`) y empieza un anillo nuevo.
 - Cada mensaje queda en el anillo y, salvo `depurar!`, en la consola (error en
   rojo, aviso en amarillo) con prefijo `[segundos.micros cpuN]`. `depurar!` solo
-  va a la consola si la opción `depurar` está activa.
+  va a la consola si la opción `depurar` está activa. Terminado el arranque
+  (`arranque_terminado`), `info!` deja de salir a la consola y queda solo en el
+  registro, salvo con `pruebas` o `depurar` ([E-273](../errores/E-273.md)).
 - Seguro desde interrupciones y desde varias CPU: el `Candado` apaga
   interrupciones. Sin memoria dinámica: el mensaje se formatea en un búfer fijo
   de 512 bytes y, si no cabe, se recorta con «…».
@@ -49,6 +51,7 @@ que forma parte de esta pieza). Investigación base:
 | `registro_previo() -> Option<&'static [u8]>` | Entradas del arranque anterior |
 | `leer_desde(secuencia, &mut [u8]) -> (bytes, siguiente)` | Entradas completas desde la secuencia dada |
 | `ultimas_lineas(n, &mut dyn fmt::Write) -> fmt::Result` | Últimas `n` líneas en texto |
+| `arranque_terminado()` | Desde ahí lo informativo no sale a la consola |
 | `cpu_lista()` / `cpu_actual() -> usize` | Activa el índice real de CPU |
 | `modo_panico()` | Toma el registro aunque otra CPU detenida lo tuviera |
 | `Nivel`, `CABECERA_ENTRADA`, `LARGO_MAXIMO_TEXTO`, `TAMANO_MAXIMO_ENTRADA` | Formato |
@@ -82,6 +85,7 @@ o pares `clave=valor`. Si una clave se repite, gana la última. API:
 
 | Opción | Efecto | Quién la lee |
 |---|---|---|
+| `pruebas` | `inicio` corre todas sus pruebas y guarda el informe antes de entrar a Nuvarok; el cargador trae además `\NUVAROK\PRUEBAS`. Apagada de fábrica (D-038, D-056) | `arranque`, `programas`, `registro` |
 | `depurar` | Los mensajes `depurar!` también salen a la consola | `registro` |
 | `serie=no` | No se toca el puerto serie COM1 | `consola` |
 | `cpus=N` | Cantidad máxima de CPU que se arrancan | `cpu` |

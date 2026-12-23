@@ -101,6 +101,14 @@ impl Prueba {
     }
 }
 
+/// Lanza el servicio sin probarlo.
+pub fn encender(ctx: &Ctx, programas: &[ProgramaInicial]) -> Result<Prueba, Falla> {
+    let mut lanzamiento = None;
+    lanzar_servicio(ctx, programas, &mut lanzamiento)?;
+    let (lanzado, cliente) = lanzamiento.ok_or_else(|| Falla::texto("no quedó lanzado"))?;
+    Ok(Prueba { lanzado, cliente, suscripcion: None, avisos: None, lista: Vec::new() })
+}
+
 pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial]) -> Option<Prueba> {
     informe.seccion("administrador de aparatos");
     let mut lanzamiento: Option<(Lanzado, Cliente)> = None;

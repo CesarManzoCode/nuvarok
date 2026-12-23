@@ -105,6 +105,19 @@ struct Par {
     id: u32,
 }
 
+/// Lanza el servicio sin probarlo.
+pub fn encender(
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    administrador: Option<&PruebaAdministrador>,
+    manejadores: &mut Manejadores,
+) -> Result<Prueba, Falla> {
+    let mut lanzamiento = None;
+    lanzar_servicio(ctx, programas, administrador, manejadores, &mut lanzamiento)?;
+    let (proceso, cliente) = lanzamiento.ok_or_else(|| Falla::texto("no quedó lanzado"))?;
+    Ok(Prueba { proceso, cliente, par: None })
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,

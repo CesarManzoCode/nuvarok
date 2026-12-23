@@ -240,6 +240,7 @@ fn arranque_final(dato: usize) {
     memoria::liberar_datos_arranque();
     medicion::marcar_nucleo_listo();
     crate::info!("nuvarok: arranque terminado");
+    registro::arranque_terminado();
 }
 
 /// Entrada de cada CPU secundaria, con su `DatosCpu`, sus tablas y su APIC

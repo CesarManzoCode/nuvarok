@@ -5,7 +5,7 @@ capa: base
 codigo: comun/
 depende_de: []
 decisiones: [D-011, D-029, D-030, D-031, D-035]
-errores: [E-076, E-218]
+errores: [E-076, E-218, E-273, E-276, E-279]
 zonas_protegidas:
   - ruta: comun/src/fuente.rs#glifos
     huella: ""
@@ -18,7 +18,7 @@ zonas_protegidas:
 # comun
 
 Código que comparten el cargador, el núcleo y los programas. Esta declaración
-cubre `fuente`, `texto`, `elf`, `nombres`, `bloques`, `paridad` y `archivos`. `arranque` y `llamadas` están
+cubre `fuente`, `texto`, `elf`, `nombres`, `opciones`, `bloques`, `paridad` y `archivos`. `arranque` y `llamadas` están
 declaradas con el núcleo (ver `nucleo`); `hibernacion`, en la declaración
 [hibernacion](hibernacion.md).
 
@@ -57,6 +57,11 @@ Dibuja texto sobre un framebuffer lineal sin memoria dinámica ni candados.
   dentro de la región y se recortan a ella. Una secuencia puede llegar partida
   entre escrituras. Una desconocida se consume entera sin mostrarla; una que se
   corta con otro `ESC` o un control deja paso a lo que sigue (E-218).
+- `Consola::intercalar` escribe líneas completas por encima de lo que esté a medio
+  escribir (todo lo que va desde el último salto de línea, aunque ocupe varias
+  filas), que queda igual, con su cursor y sus colores
+  ([E-273](../errores/E-273.md)). Si lo que está a medias llena la pantalla, escribe
+  donde esté el cursor.
 - El cursor visible es un dibujo sobre la pantalla, nunca una celda: se quita
   antes de cada cambio y se pone al final.
 - `SinSecuencias(&str)`: el mismo texto sin las secuencias, para un registro.
@@ -76,6 +81,10 @@ Traduce nombres de símbolos de Rust (esquema «legacy» y esquema v0) a forma
 legible escribiendo en un `core::fmt::Write`. Si no reconoce el formato, escribe
 el nombre tal cual.
 
+### `opciones`
+Lee la línea de opciones de arranque: `opcion(texto, nombre)` y `bandera(texto, nombre)`,
+las mismas para el cargador y el núcleo ([registro](registro.md)).
+
 ### `estadisticas`
 Formato de las estadísticas del núcleo, sin memoria dinámica ni nada del
 núcleo: constantes (`MAX_RUTA`, `MAX_SEGMENTOS`, `MAX_NOMBRE`,
@@ -89,7 +98,9 @@ núcleo. La implementan los manejadores de almacenamiento (la pieza [disco](disc
 - `AparatoBloques`: `tamano_bloque` (potencia de dos, al menos 512, fijo),
   `cantidad_bloques` (fija), `leer` y `escribir` de bloques enteros desde un
   número de bloque, `vaciar` (vuelve con todo lo escrito en el medio
-  permanente) y `solo_lectura` (por defecto `false`).
+  permanente) y `solo_lectura` (por defecto `false`). `escribir_despues` es para lo
+  que ya está a salvo en un diario: `vaciar` no lo espera, `asentar` sí (por defecto
+  son `escribir` y `vaciar`).
 - Contrato: el búfer mide `n * tamano_bloque` con `n >= 1` o es
   `LargoInvalido`; un rango que pasa del final es `FueraDeRango`; en los dos
   casos no se toca nada. Una lectura ve lo escrito antes aunque no haya
@@ -139,7 +150,7 @@ llamadas al núcleo. El contrato completo está en el comentario del módulo
   `propiedad_de_nodo_nuevo` (herencia de grupo) y `comprobar_nombre`.
 - Rasgo `SistemaArchivos` (se usa como `dyn`): por número de nodo y nombres de
   una componente; raíz, capacidades, información del volumen, `poner_hora`
-  (el formato no tiene reloj), `poner_credencial` (método con implementación
+  (el formato no tiene reloj), `asegurar` (la barrera de un solo nodo; por omisión, `vaciar`), `poner_credencial` (método con implementación
   vacía por omisión: quién pide las operaciones que siguen, para lo que depende
   de quién opera, como la reserva de ext4; el formato no comprueba permisos con
   ella; el árbol de nombres la llama antes de cada operación que modifica y de

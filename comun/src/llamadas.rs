@@ -2308,6 +2308,44 @@ pub mod papel {
     /// la pantalla de fallos en el arranque anterior (formato en
     /// `comun::volcado`). Se entrega una sola vez.
     pub const VOLCADO_PREVIO: u32 = 12;
+    /// Memoria de solo lectura con los datos del arranque (`DatosArranque`).
+    pub const ARRANQUE: u32 = 13;
+}
+
+/// Lo que `inicio` necesita saber de cómo se arrancó (`papel::ARRANQUE`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DatosArranque {
+    /// Combinación de `datos_arranque`.
+    pub banderas: u32,
+    pub _relleno: u32,
+    /// GUID único (los 16 bytes de la tabla GPT) de la partición de la que se
+    /// arrancó; en cero si el firmware no lo dijo.
+    pub particion: [u8; 16],
+}
+
+impl DatosArranque {
+    pub const BYTES: usize = 24;
+
+    pub fn en_bytes(&self) -> [u8; Self::BYTES] {
+        let mut b = [0u8; Self::BYTES];
+        b[..4].copy_from_slice(&self.banderas.to_le_bytes());
+        b[8..].copy_from_slice(&self.particion);
+        b
+    }
+
+    pub fn desde_bytes(b: &[u8; Self::BYTES]) -> DatosArranque {
+        let mut d = DatosArranque { banderas: u32::from_le_bytes([b[0], b[1], b[2], b[3]]), ..Default::default() };
+        d.particion.copy_from_slice(&b[8..]);
+        d
+    }
+}
+
+pub mod datos_arranque {
+    /// La opción de arranque `pruebas`: `inicio` corre todas sus pruebas.
+    pub const PRUEBAS: u32 = 1;
+    /// La opción de arranque `depuracion_red` está puesta.
+    pub const DEPURACION_RED: u32 = 2;
 }
 
 /// Resultado de `ProcesoCargar`: dónde quedó el programa en el espacio del

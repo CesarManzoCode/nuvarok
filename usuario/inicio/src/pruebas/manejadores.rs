@@ -84,12 +84,23 @@ fn entregar_lo_suyo(ctx: &Ctx, programas: &[ProgramaInicial], indice: usize, ent
 }
 
 impl Manejadores {
+    /// Cada manejador en su propio programa, sin mirar los grupos.
+    fn sueltos() -> Manejadores {
+        Manejadores { plan: (0..MANEJADORES.len()).map(|i| vec![i]).collect(), lanzados: Vec::new(), canales: Vec::new() }
+    }
+
+    /// El reparto, sin probarlo.
+    pub fn repartir(administrador: &Administrador) -> Result<Manejadores, Falla> {
+        let (lista, _) = administrador.listar_actual()?;
+        Ok(Manejadores { plan: planificar(&lista), ..Manejadores::sueltos() })
+    }
+
     /// Pide la lista al administrador y reparte los manejadores en procesos.
     /// Sin administrador cada manejador queda solo (y su sección dirá que sin
     /// administrador no tiene de dónde tomar sus aparatos).
     pub fn planificar(informe: &mut Informe, administrador: Option<&Administrador>) -> Manejadores {
         informe.seccion("manejadores de aparatos: qué comparte grupo de aislamiento");
-        let mut m = Manejadores { plan: (0..MANEJADORES.len()).map(|i| vec![i]).collect(), lanzados: Vec::new(), canales: Vec::new() };
+        let mut m = Manejadores::sueltos();
         informe.probar_con("Reparto de los manejadores en procesos (grupos de aislamiento de sus aparatos)", |detalle| {
             let admin = administrador.ok_or_else(|| {
                 Falla::con_error(

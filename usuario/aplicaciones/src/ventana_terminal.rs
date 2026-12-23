@@ -274,13 +274,17 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
             Err(e) => return Err(format!("se perdió la ventana: {}", e.nombre())),
         };
         for suceso in &sucesos {
-            sucia = true;
+            // Mover el ratón por encima solo cambia lo que se ve si elige texto.
+            let antes = vista.seleccion;
+            let de_paso = matches!(suceso, Suceso::Raton { .. } | Suceso::Fuera);
+            sucia |= !de_paso;
             match *suceso {
                 Suceso::Tecla(t) => vista.tecla(t, &app),
                 Suceso::Raton { .. } => {
                     if let Some(m) = Raton::de(suceso) {
                         vista.raton(m, app.tema.escala.clamp(1, 4) as i32);
                     }
+                    sucia |= vista.seleccion != antes;
                 }
                 Suceso::Rueda { x, y, pasos } => {
                     let e = app.tema.escala.clamp(1, 4) as i32;

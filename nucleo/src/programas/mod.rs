@@ -165,6 +165,8 @@ pub(crate) struct Paquete<'a> {
     largos: [u64; MAX_PROGRAMAS],
     /// Archivos retenidos, desde el primero.
     retenidos: usize,
+    /// GUID único de la partición de la que se arrancó (cero si no se sabe).
+    particion: [u8; 16],
 }
 
 impl<'a> Paquete<'a> {
@@ -214,7 +216,7 @@ impl<'a> Paquete<'a> {
         }
 
         // Desde aquí, si algo falla, soltar el paquete devuelve lo retenido.
-        let mut paquete = Paquete { programas, nombres, largos, retenidos: 0 };
+        let mut paquete = Paquete { programas, nombres, largos, retenidos: 0, particion: info.particion };
         for (i, programa) in programas.iter().enumerate() {
             if let Err(error) = memoria::retener_rango(DirFisica(programa.fisica), largos[i]) {
                 crate::error!(
@@ -257,6 +259,11 @@ impl<'a> Paquete<'a> {
     /// Cantidad de archivos del paquete (el primero es `inicio.elf`).
     pub(crate) fn cantidad(&self) -> usize {
         self.programas.len()
+    }
+
+    /// GUID único de la partición de la que se arrancó.
+    pub(crate) fn particion(&self) -> [u8; 16] {
+        self.particion
     }
 
     /// Nombre del archivo `i`.

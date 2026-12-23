@@ -251,7 +251,7 @@ impl Shell {
         let mut palabras = &o.palabras[..];
         let mut bajar = false;
         if let [primera, segunda, ..] = palabras
-            && (primera.es("super-sudo") || primera.es("sudo"))
+            && primera.es("super-sudo")
             && !ayuda::SUBORDENES_SUPER_SUDO.iter().any(|s| segunda.es(s))
         {
             palabras = &palabras[1..];

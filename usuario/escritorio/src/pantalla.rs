@@ -18,6 +18,8 @@ use crate::dano::Danos;
 
 /// Cuánto se espera una copia de la gráfica antes de seguir sin ella.
 const PLAZO_COPIA: Duracion = Duracion::desde_ms(500);
+/// Puntos por lado que se leen para comprobar una copia de la gráfica.
+const MUESTRAS: usize = 32;
 
 fn dice(que: &str, e: ErrorVideo) -> String {
     format!("video: {}: {}", que, e)
@@ -201,8 +203,48 @@ impl Pantalla {
         Ok(())
     }
 
+    /// Comprueba que la gráfica deja en `s` lo que el procesador puso en el
+    /// puente: copia el cuadro al revés, que no se confunde con nada de lo que
+    /// hubiera, y lee puntos repartidos. Deja `s` por dibujar entera.
+    fn copia_fiel(&self, puente: &Superficie, lienzo: &[u32], s: &Superficie) -> Result<(), String> {
+        let (ancho, alto) = (self.modo.ancho as usize, self.modo.alto as usize);
+        let mut fila = Vec::with_capacity(ancho);
+        for y in 0..alto {
+            fila.clear();
+            fila.extend(lienzo[y * ancho..(y + 1) * ancho].iter().map(|p| !p));
+            puente.escribir(y * puente.datos.paso as usize, bytes(&fila));
+        }
+        let todo = Rectangulo { x: 0, y: 0, ancho: ancho as u32, alto: alto as u32 };
+        let cuerpo = CuerpoCopia { origen: puente.id(), destino: s.id(), rect_origen: todo, rect_destino: todo, color: 0, alfa: 255 };
+        let (motor, valla) = self.video.operar(operacion::COPIAR, &cuerpo).map_err(|e| dice("COPIAR", e))?;
+        self.video.esperar_valla(motor, valla, PLAZO_COPIA).map_err(|e| dice("ESPERAR_VALLA", e))?;
+        let punto = |i: usize, lado: usize| (2 * i + 1) * lado / (2 * MUESTRAS);
+        let mut malos = 0;
+        let mut primero = None;
+        for (x, y) in (0..MUESTRAS * MUESTRAS).map(|k| (punto(k % MUESTRAS, ancho), punto(k / MUESTRAS, alto))) {
+            let (hay, va) = (s.pixel(x as u32, y as u32) & 0xff_ffff, !lienzo[y * ancho + x] & 0xff_ffff);
+            if hay != va {
+                malos += 1;
+                primero.get_or_insert((x, y, hay, va));
+            }
+        }
+        match primero {
+            None => Ok(()),
+            Some((x, y, hay, va)) => Err(format!(
+                "la gráfica dijo haber copiado y {} de {} puntos no llegaron; el primero, ({}, {}): {:#08x} en vez de {:#08x}",
+                malos,
+                MUESTRAS * MUESTRAS,
+                x,
+                y,
+                hay,
+                va
+            )),
+        }
+    }
+
     /// Mide un cuadro entero por el procesador y con la gráfica copiando desde
-    /// memoria del sistema, y se queda con el camino más rápido.
+    /// memoria del sistema, y se queda con el camino más rápido. El de la
+    /// gráfica, solo si se comprobó que copia bien (E-272).
     fn medir(&mut self, lienzo: &[u32]) {
         self.medido = true;
         let (ancho, alto) = self.tamano();
@@ -216,7 +258,13 @@ impl Pantalla {
         let hecho = self.copiar_con_grafica(&puente, lienzo, ancho as usize, &todo, oculta.id());
         let grafica = desde.transcurrido().como_us();
         match hecho {
-            Ok(()) if grafica * 10 < procesador * 8 => self.puente = Some(puente),
+            Ok(()) if grafica * 10 < procesador * 8 => match self.copia_fiel(&puente, lienzo, oculta) {
+                Ok(()) => self.puente = Some(puente),
+                Err(e) => {
+                    self.avisos.push(format!("{}; se copia con el procesador", e));
+                    let _ = self.video.destruir(puente);
+                }
+            },
             Ok(()) => drop(self.video.destruir(puente)),
             Err(e) => {
                 self.avisos.push(dice("la copia con la gráfica falló; se copia con el procesador", e));

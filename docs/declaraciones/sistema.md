@@ -4,12 +4,12 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
-decisiones: [D-012, D-025, D-029, D-028, D-032, D-033, D-034, D-035, D-044, D-055]
-errores: [E-270]
+decisiones: [D-012, D-025, D-029, D-028, D-032, D-033, D-034, D-035, D-044, D-055, D-057]
+errores: [E-270, E-275]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
-    motivo: "Lo único que escribe en un medio: solo la partición de sistema del aparato de arranque."
+    motivo: "Lo único que escribe en un medio: solo particiones de sistema, primero las del disco de arranque."
   - ruta: usuario/sistema/src/sesion.rs#abrir
     huella: ""
     motivo: "Una conexión sin identificar con ancla o configuracion tiene más que la de la persona."
@@ -21,15 +21,15 @@ zonas_protegidas:
 # sistema
 
 ## Qué hace y qué promete
-`sistema.elf`: la entrada a Nuvarok. `inicio` lo lanza al terminar, con las
+`sistema.elf`: la entrada a Nuvarok. `inicio` lo lanza con las
 conexiones de `entorno::sistema::recibe`, y queda con la consola hasta que la
 máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 
 - **Servicios** (`levantar.rs`): su propio `archivos` (raíz en memoria, una sola
-  vez), la partición de sistema del aparato de arranque en `/disco` con
+  vez), la partición de sistema del disco de la instalación en `/disco` con
   `/sistema` y `/personas` enlazados a ella, y `usuarios`, `ancla` y
   `configuracion`. Sin partición, todo queda en memoria. Al volver a levantar
-  lleva lo sucio al medio, termina los servicios en orden inverso y desmonta
+  lleva lo sucio al medio, termina todos los servicios a la vez ([E-275](../errores/E-275.md)) y desmonta
   todo lo que haya sobre el aparato USB, también lo montado por `ancla`.
 - **Disco que no sirve**: partición dañada, sin terminar de instalar o que no
   monta: se dice por qué y se elige seguir en memoria, reinstalar o reiniciar.
@@ -75,7 +75,8 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   cuenta del dueño una contraseña al azar guardada en `/sistema/dueno.clave`
   (solo la lee el dueño). Ese archivo marca que la instalación terminó. Si algo
   falla después de levantar, se dice y se vuelve al comienzo. Si después el
-  instalador pide `CANAL`, recibe conexiones de la sesión nueva y se espera a
+  instalador pide `CANAL`, recibe conexiones de la sesión nueva (también la de
+  su `linux.elf`, que estrena la distribución) y se espera a
   que termine antes de entrar.
 - **Configuración** (`aplicar.rs`): en su propio hilo aplica al arrancar y en
   cada cambio `energia.*`, `hora.*`, `red.*`, `sonido.*`, `memoria.respaldo`
@@ -89,7 +90,7 @@ Textos de la consola y el orden en que se aplican los grupos de claves.
 
 ## No tocar sin revisar
 - `montar_disco`: solo particiones de tipo `sistema::TIPO_SISTEMA`, de cualquier
-  disco; primero las del disco con que se arrancó (su id lo da `inicio`). Una
+  disco; primero las del disco con que se arrancó, USB o interno (lo da `inicio`). Una
   sin terminar no se usa. Al terminar de instalar, solo la que tiene el GUID
   único que dijo el instalador.
 - `Sesion::abrir`: la primera conexión con `ancla` y con `configuracion`, y las

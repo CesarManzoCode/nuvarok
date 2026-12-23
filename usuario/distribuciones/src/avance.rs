@@ -65,12 +65,8 @@ impl Progreso {
     }
 
     /// El último mensaje: este sí espera a que haya lugar.
-    pub fn terminar(self, resultado: Result<(), String>) {
-        let bytes = match resultado {
-            Ok(()) => Avance::Lista,
-            Err(t) => Avance::Fallo(t),
-        }
-        .bytes();
+    pub fn terminar(self, resultado: Result<Avance, String>) {
+        let bytes = resultado.unwrap_or_else(Avance::Fallo).bytes();
         let plazo = plazo_en(Duracion::desde_s(30));
         while let Err(Error::DebeEsperar) = self.canal.escribir(&bytes) {
             if self.canal.esperar(senales::ESCRIBIBLE | senales::PAR_CERRADO, plazo).is_err_and(|e| e != Error::Interrumpido) {

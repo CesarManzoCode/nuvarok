@@ -3,8 +3,8 @@
 //!
 //! Lo que la distribución tiene que saber de Nuvarok (la persona en `passwd` y
 //! `group`, `resolv.conf`, el nombre de la máquina, `machine-id`) se sirve
-//! superpuesto, sin tocar el disco, que es de root. La primera vez que alguien
-//! llega con super sudo las cuentas se escriben de verdad y se quitan sus
+//! superpuesto, sin tocar el disco, que es de root. Al estrenarla, o la primera
+//! vez que alguien llega como root, las cuentas se escriben de verdad y se quitan sus
 //! superpuestos, para que las herramientas de root las puedan reemplazar.
 
 use alloc::format;
@@ -85,8 +85,15 @@ impl Mundo {
 #[derive(Default)]
 pub struct Ficha {
     pub path: String,
+    /// Su gestor de paquetes.
+    pub gestor: String,
+    /// Lo que falta por hacer.
     pub al_estrenar: Vec<String>,
 }
+
+/// Dentro de la distribución, donde solo escribe su root: las órdenes de
+/// `al_estrenar` ya hechas, una por renglón.
+const ESTRENADAS: &str = "/var/lib/nuvarok/estrenadas";
 
 fn ruta_ficha(nombre: &str) -> String {
     format!("{}/{}.conf", DISTRIBUCIONES, nombre)
@@ -107,11 +114,12 @@ pub fn ficha(nombre: &str) -> Option<Ficha> {
     }
     let archivos = &contexto().archivos;
     let texto = archivos.leer_todo(&ruta_ficha(nombre)).ok()?;
-    let mut f = Ficha { path: String::from(PATH_DE_FABRICA), al_estrenar: Vec::new() };
+    let mut f = Ficha { path: String::from(PATH_DE_FABRICA), gestor: String::new(), al_estrenar: Vec::new() };
     let mut lista = false;
     for (clave, valor) in String::from_utf8_lossy(&texto).lines().filter_map(clave_valor) {
         match clave {
             "estado" => lista = valor == entorno::linux::ESTADO_LISTA,
+            "gestor" => f.gestor = String::from(valor),
             "path" if !valor.is_empty() => f.path = String::from(valor),
             "al_estrenar" if !valor.is_empty() => f.al_estrenar.push(String::from(valor)),
             _ => {}
@@ -121,26 +129,39 @@ pub fn ficha(nombre: &str) -> Option<Ficha> {
         return None;
     }
     let raiz = archivos.atributos(&format!("{}/{}", DISTRIBUCIONES, nombre)).ok()?;
-    (raiz.tipo == TipoNodo::Directorio).then_some(f)
+    if raiz.tipo != TipoNodo::Directorio {
+        return None;
+    }
+    if !f.al_estrenar.is_empty() {
+        let hechas = archivos.leer_todo(&format!("{}/{}{}", DISTRIBUCIONES, nombre, ESTRENADAS)).unwrap_or_default();
+        let hechas = String::from_utf8_lossy(&hechas);
+        f.al_estrenar.retain(|o| !hechas.lines().any(|h| h == o));
+    }
+    Some(f)
 }
 
-/// Marca hecha una orden de `al_estrenar`, con la conexión del dueño.
-pub fn marcar_estrenada(nombre: &str, orden: &str, dueno: &archivos::Cliente) -> Result<(), String> {
-    let ruta = ruta_ficha(nombre);
-    let texto = dueno.leer_todo(&ruta).map_err(|e| format!("no se pudo leer {}: {}", ruta, e))?;
-    let mut nuevo = String::new();
-    let mut hecha = false;
-    for renglon in String::from_utf8_lossy(&texto).lines() {
-        if !hecha && clave_valor(renglon) == Some(("al_estrenar", orden)) {
-            nuevo.push_str("estrenada = ");
-            nuevo.push_str(orden);
-            hecha = true;
-        } else {
-            nuevo.push_str(renglon);
-        }
-        nuevo.push('\n');
+/// Marca hecha una orden de `al_estrenar`, con la conexión de root.
+pub fn marcar_estrenada(nombre: &str, orden: &str, root: &archivos::Cliente) -> Result<(), String> {
+    use comun::archivos::ErrorArchivos;
+    let ruta = format!("{}/{}{}", DISTRIBUCIONES, nombre, ESTRENADAS);
+    let carpeta = ruta.rsplit_once('/').map_or("/", |p| p.0);
+    match root.crear_directorio(carpeta, 0o755) {
+        Err(e) if e.archivos() != Some(ErrorArchivos::YaExiste) => return Err(format!("no se pudo crear {}: {}", carpeta, e)),
+        _ => {}
     }
-    escribir(dueno, &ruta, nuevo.as_bytes(), 0o644)
+    let mut texto = match root.leer_todo(&ruta) {
+        Ok(t) => t,
+        Err(e) if e.archivos() == Some(ErrorArchivos::NoExiste) => Vec::new(),
+        Err(e) => return Err(format!("no se pudo leer {}: {}", ruta, e)),
+    };
+    texto.extend_from_slice(orden.as_bytes());
+    texto.push(b'\n');
+    escribir(root, &ruta, &texto, 0o644)
+}
+
+/// Lo que se sabía de una distribución que se acaba de instalar era de otra.
+pub fn olvidar(nombre: &str) {
+    contexto().mundos.tomar().retain(|m| m.nombre != nombre);
 }
 
 /// La distribución `nombre`, lista para usarse (`Err` si no está instalada).

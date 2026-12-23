@@ -4,7 +4,7 @@ Archivo de estado del trabajo del kernel completo ([D-049](docs/decisiones/D-049
 La lista completa sale de [I-006](docs/investigacion/externa/I-006.md); la
 arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nucleo.md).
 
-Última actualización: 2026-12-22.
+Última actualización: 2026-12-23.
 
 ## Dónde va
 
@@ -154,6 +154,26 @@ corregidas en el código: E-265 (18 fallos), E-266 (1), E-267 (1), E-268 (3) y E
 reconocer la USB. Falta comprobarlas en la máquina real. Ningún programa de Linux ha corrido todavía en ella. Después de
 la corrida César instaló Nuvarok en la USB y empezó a instalar Arch: la descarga quedó en 86 752 890 de 127 777 964
 bytes, iguales a los del original; por qué se detuvo no se sabe.
+
+Corrida del 2026-12-23: 696 pruebas, 693 bien, 0 con fallo y 3 no soportadas. Después, al usarlo, César encontró
+que Arch no se instalaba por un plazo vencido (E-271), que el escritorio quedaba en negro (E-272), que los mensajes
+se encimaban en «nombre:» (E-273) y mensajes en rojo al instalar (E-274, E-275). La imagen actual lleva esos arreglos,
+sin probar todavía en la máquina real; del escritorio en negro no está confirmada la causa. Lleva también el
+interruptor de las pruebas, apagado ([D-056](docs/decisiones/D-056.md)).
+
+Al volver a instalar Arch con esa imagen, el mismo día, pasó el desempaquetado y venció el plazo en «Ajustando la
+distribución» (E-276). Con ese arreglo, el mismo día, Debian quedó instalada, pero ningún programa suyo cargó: `sudo apt
+install fastfetch` falló con `ENOENT` (E-277) y los avisos salieron desalineados (E-278). La imagen actual lleva esos dos
+arreglos, sin probar todavía en la máquina real.
+
+Lleva además, escrito el 2026-12-23 y sin probar todavía en la máquina real: el sudo normal, que con la contraseña de la
+persona es root solo dentro de la distribución ([D-058](docs/decisiones/D-058.md)), y la distribución estrenada y probada desde su instalación
+([D-057](docs/decisiones/D-057.md)).
+
+Con esa imagen, el mismo día, César instaló `fastfetch` en Debian y corre: muestra Debian como sistema y el kernel de
+Nuvarok (E-277 comprobado). `firefox-esr` no: llegó al 29 % después de mucho tiempo y se quedó ahí, con el ratón trabado
+encima de esa terminal (E-279, E-280). La imagen actual lleva los arreglos de los dos, sin probar todavía en la máquina
+real.
 
 ## Hecho
 
@@ -317,7 +337,7 @@ Cada una con su declaración y su sección en `inicio`.
 - [x] El paquete de arranque admite 56 archivos y `construir.sh` lo comprueba (`arranque`, E-191)
 
 ### Piezas agregadas el 2026-12-22 (puntos 17 a 20; probadas en la máquina real el 2026-12-22)
-Al terminar las pruebas y guardar su informe, `inicio` lanza `sistema`, que lleva la sesión.
+`inicio` enciende los servicios y lanza `sistema`, que lleva la sesión; con la opción `pruebas`, después de correrlas y guardar su informe.
 - [x] `entorno`: contratos y clientes que comparten estas piezas
 - [x] `nucleo-ancla`: protecciones de la base que se levantan por proceso, registros MSR y secuencias de la consola (E-218)
 - [x] `ancla`: super sudo, protecciones y la única escritura en discos, USB e internos: hecho
@@ -383,4 +403,5 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 
 ## Imagen
 
-Se genera con `./construir.sh` en `imagen/nuvarok.img`.
+Se genera con `./construir.sh` en `imagen/nuvarok.img`, sin pruebas; con `./construir.sh pruebas`, con ellas encendidas
+(también se encienden en una imagen hecha: opción `pruebas`, [registro](docs/declaraciones/registro.md)).

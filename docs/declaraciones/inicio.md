@@ -4,7 +4,7 @@ tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
-decisiones: [D-029, D-035, D-045]
+decisiones: [D-029, D-035, D-045, D-038, D-056]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237, E-269]
 zonas_protegidas:
   - ruta: usuario/inicio/src/zona_usb.rs#ZonaUsb
@@ -28,7 +28,9 @@ zonas_protegidas:
 
 El primer programa de usuario de Nuvarok (`usuario/inicio`, crate `inicio`).
 Lo carga el núcleo y lo arranca con el mensaje inicial y las manijas iniciales
-(grupo raíz, recurso raíz, su proceso y su hilo). Su trabajo es **ejercitar en
+(grupo raíz, recurso raíz, su proceso y su hilo). Enciende los servicios y entra a
+Nuvarok. Con la opción de arranque `pruebas` hace además lo que pide
+[D-035](../decisiones/D-035.md): **ejercitar en
 la máquina real cada mecanismo del núcleo y mostrarlo en pantalla**, una línea
 por prueba, para probar el núcleo arrancando desde USB y ver sin adivinar qué
 funciona y qué no ([D-035](../decisiones/D-035.md)). Es una de las piezas de
@@ -40,6 +42,14 @@ Código en Rust `#![no_std]` con `alloc`, sin dependencias fuera del
 espacio de trabajo, para `x86_64-unknown-none`, como ejecutable estático
 independiente de la posición. Usa la biblioteca (`use biblioteca as nv;`) y,
 donde la biblioteca no envuelve una llamada, la usa directo con `nv::llamada`.
+
+**Con pruebas o sin ellas ([D-056](../decisiones/D-056.md)).** De fábrica no corre
+ninguna: `encender.rs` pone en marcha los servicios que recibe `sistema`, con las
+mismas funciones `encender` que usa cada sección de prueba, y entra enseguida, sin
+informe. Lo que no enciende se dice completo y no detiene lo demás. Con la opción
+`pruebas` ([registro](registro.md)) hace todo lo que sigue. Se enciende con
+`./construir.sh pruebas` o escribiendo `pruebas` en la primera línea de
+`\NUVAROK\OPCIONES.TXT` de la memoria USB.
 
 **Formato de cada línea.** Antes de correr cada prueba escribe su nombre; así,
 si el núcleo la deja colgada, queda en pantalla cuál fue. Al terminar escribe
@@ -54,10 +64,10 @@ prueba más), guarda el informe en la USB, escribe el resumen (cada fallo, cada
 no soportada, si se pudo guardar el informe y, **al final, la línea de la
 cuenta total**: cuántas bien, con fallo y no soportadas).
 
-**Entrada a Nuvarok (`entrar.rs`).** Con el resumen a la vista espera 15
-segundos y lanza [sistema](sistema.md) en un grupo propio, con conexiones a los
+**Entrada a Nuvarok (`entrar.rs`).** Tras las pruebas espera 15 segundos con el
+resumen a la vista; sin ellas no espera. Lanza [sistema](sistema.md) en un grupo propio, con conexiones a los
 servicios que quedaron corriendo (usb, video, red, un `hora.elf` nuevo, sonido,
-política de energía y disco **de solo lectura**), el id del aparato de arranque,
+política de energía y disco **de solo lectura**), el disco de arranque (USB o interno),
 el recurso raíz y los programas del paquete. Lo que falte se dice y no lo
 impide; un fallo en las pruebas tampoco. Mientras `sistema` vive, `inicio` no
 escribe en la consola y conserva vivos los servicios. Si `sistema` termina, dice

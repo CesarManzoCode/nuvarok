@@ -11,6 +11,7 @@
 //! - `archivos`: interfaz general de los sistemas de archivos, permisos de archivos y credenciales.
 //! - `hibernacion`: formato de la imagen de hibernación (S4) y de su partición.
 //! - `volcado`: formato del volcado de memoria de un fallo del núcleo.
+//! - `opciones`: lectura de la línea de opciones de arranque.
 //! - `paridad`: aritmética de paridad de RAID5 y RAID6.
 
 #![no_std]
@@ -24,6 +25,7 @@ pub mod fuente;
 pub mod hibernacion;
 pub mod llamadas;
 pub mod nombres;
+pub mod opciones;
 pub mod paridad;
 pub mod texto;
 pub mod volcado;

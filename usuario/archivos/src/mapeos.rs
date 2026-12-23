@@ -46,7 +46,7 @@ use nv::tiempo::Instante;
 use nv::{Error, Memoria, eprintln};
 use comun::archivos::ErrorArchivos;
 
-use crate::estado::{Ctx, Fallo, Mapeo, Salida};
+use crate::estado::{Ctx, Fallo, Mapeo, Salida, credencial_en};
 use crate::paginas::{IdVolumen, PAGINA, Secuencia};
 use crate::protocolo::{Peticion, mapear};
 use crate::servicio::{BASE_PAGINADOR, Servicio};
@@ -269,7 +269,7 @@ impl Servicio {
         let (vid, nodo) = (m.volumen, m.ubicacion.nodo);
         // Lo que escribe un mapeo lo escribe quien lo creó: con su credencial
         // se lleva al formato.
-        let quien = self.conexiones.get(&m.escritor).map(|x| x.credencial);
+        let quien = self.conexiones.get(&m.escritor).map(|x| credencial_en(&x.credencial, x.zona.as_ref(), m.ubicacion.montaje));
         let mut buf = vec![0u8; largo as usize];
         // El núcleo dijo que estas páginas están presentes: leerlas no espera.
         if let Err(e) = m.memoria.leer(desplazamiento, &mut buf) {

@@ -134,6 +134,9 @@ static PREVIO_LARGO: AtomicUsize = AtomicUsize::new(0);
 static PREVIO_LISTO: AtomicBool = AtomicBool::new(false);
 
 static DEPURAR_EN_CONSOLA: AtomicBool = AtomicBool::new(false);
+/// Los mensajes informativos también salen a la consola: durante el arranque, y
+/// siempre con `pruebas` o `depurar`.
+static INFORMAR_EN_CONSOLA: AtomicBool = AtomicBool::new(true);
 static CPU_LISTA: AtomicBool = AtomicBool::new(false);
 
 // Copias del estado del anillo para leerlas sin tomar `ANILLO` (las escribe
@@ -643,7 +646,12 @@ pub fn registrar(nivel: Nivel, argumentos: fmt::Arguments<'_>) {
     // tienen los dos a la vez en este sentido.
     ANILLO.lock().agregar(nivel, instante, cpu, mensaje.texto().as_bytes());
 
-    if nivel == Nivel::Depurar && !DEPURAR_EN_CONSOLA.load(Ordering::Relaxed) {
+    let sale = match nivel {
+        Nivel::Depurar => DEPURAR_EN_CONSOLA.load(Ordering::Relaxed),
+        Nivel::Info => INFORMAR_EN_CONSOLA.load(Ordering::Relaxed),
+        _ => true,
+    };
+    if !sale {
         return;
     }
     let (inicio_color, fin_color) = match nivel {
@@ -652,15 +660,44 @@ pub fn registrar(nivel: Nivel, argumentos: fmt::Arguments<'_>) {
         _ => ("", ""),
     };
     let (segundos, micros) = partir_instante(instante);
-    consola::escribir_fmt(format_args!(
-        "{}[{}.{:06} cpu{}] {}{}\n",
-        inicio_color,
-        segundos,
-        micros,
-        cpu,
-        mensaje.texto(),
-        fin_color
-    ));
+    let mut linea = Renglon { bytes: [0; LARGO_RENGLON], largo: 0 };
+    let _ = fmt::write(
+        &mut linea,
+        format_args!("{}[{}.{:06} cpu{}] {}{}\n", inicio_color, segundos, micros, cpu, mensaje.texto(), fin_color),
+    );
+    consola::mensaje(linea.texto());
+}
+
+/// El arranque terminó y la consola es de quien usa la máquina: desde ahora lo
+/// informativo queda solo en el registro, salvo con `pruebas` o `depurar`. Los
+/// avisos y los errores siguen saliendo.
+pub fn arranque_terminado() {
+    if !opciones::bandera("pruebas") && !opciones::bandera("depurar") {
+        INFORMAR_EN_CONSOLA.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Un mensaje con su instante, sus colores y su salto.
+const LARGO_RENGLON: usize = LARGO_MAXIMO_TEXTO + 80;
+
+struct Renglon {
+    bytes: [u8; LARGO_RENGLON],
+    largo: usize,
+}
+
+impl Renglon {
+    fn texto(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.largo]).unwrap_or("")
+    }
+}
+
+impl fmt::Write for Renglon {
+    fn write_str(&mut self, texto: &str) -> fmt::Result {
+        let fin = self.largo + texto.len();
+        self.bytes.get_mut(self.largo..fin).ok_or(fmt::Error)?.copy_from_slice(texto.as_bytes());
+        self.largo = fin;
+        Ok(())
+    }
 }
 
 /// Lo que el registro sabe de sí mismo, leído sin tomar su candado.

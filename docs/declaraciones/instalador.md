@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/instalador
 depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion, distribuciones]
-decisiones: [D-012, D-020, D-025, D-032, D-034, D-035, D-055]
+decisiones: [D-012, D-020, D-025, D-032, D-034, D-035, D-055, D-057]
 errores: []
 zonas_protegidas:
   - ruta: usuario/instalador/src/main.rs#particion
@@ -36,7 +36,7 @@ zonas_protegidas:
   salir de cada intento y un fallo deja volver a intentar.
 - **Gestor de paquetes** (D-034), con la personalidad de Linux: ofrece los del catálogo de `distribuciones`
   o «ninguno», lo anota en `linux.distribucion` y, ya instalado Nuvarok, lo
-  descarga con las conexiones nuevas que pide a `sistema`. Si falla (sin red…)
+  descarga, estrena y prueba con las conexiones nuevas que pide a `sistema`. Si falla (sin red…)
   lo dice y cómo instalarlo después; la instalación queda terminada.
 - No instala sobre una instalación en uso.
 - **Arranque** (`arranque.rs`, `uefi.rs`): el disco elegido arranca solo. Copia,

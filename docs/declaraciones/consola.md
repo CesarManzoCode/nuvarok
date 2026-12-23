@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/consola/
 depende_de: [comun, sinc, cpu, registro, reloj]
 decisiones: [D-011, D-029, D-035]
-errores: [E-218]
+errores: [E-218, E-273]
 zonas_protegidas:
   - ruta: nucleo/src/consola/serie.rs
     huella: ""
@@ -48,6 +48,8 @@ Investigación base: [I-007](../investigacion/externa/I-007.md) (partes 4 y 5) e
 |---|---|
 | `iniciar(&InfoArranque)` | Lee `escala` y `serie`, detecta COM1, arma la consola |
 | `escribir(&str)` | Pantalla y serie |
+| `mensaje(&str)` | Un mensaje del núcleo: va en sus propios renglones, por encima de lo que un programa tenga a medio escribir (E-273) |
+| `escribir_de(proceso, &str, completa)` | Lo que escribe un programa; si son líneas completas y otro dejó algo a medias, van por encima |
 | `escribir_fmt(fmt::Arguments)` | Igual, con formato; el candado se toma una sola vez |
 | `barra_escribir(fila, texto, frente, fondo)` | Fila 0 o 1 de la barra; recorta al ancho y rellena con el fondo; solo pantalla |
 | `dimensiones() -> Option<(columnas, filas)>` | Rejilla total, incluida la barra |

@@ -5,6 +5,7 @@
 //! Nuvarok no trae ninguna: se elige en la instalación o después. La primera
 //! es libre; con una ya instalada, otra pide la protección `GESTORES` abierta
 //! en la conexión con `ancla` que se adjunta. Quitar una pide `SISTEMA`.
+//! Queda estrenada y probada al terminar de instalarse (D-057).
 
 use alloc::format;
 use alloc::string::String;
@@ -15,6 +16,7 @@ use biblioteca::{Canal, Error};
 
 use crate::ancla::Ancla;
 use crate::codec::{Escritor, Lector};
+use crate::linux::Linux;
 use crate::llamar::{Conexion, Fallo, R};
 
 pub const NOMBRE_ARCHIVO: &str = "distribuciones.elf";
@@ -23,7 +25,8 @@ pub const NOMBRE_CANAL: &str = "distribuciones";
 pub mod orden {
     /// → `u32` cuántas y cada `Distribucion`.
     pub const CATALOGO: u32 = 1;
-    /// Texto id; adjunta una conexión con `ancla` → canal con `Avance`.
+    /// Texto id; adjunta una conexión con `ancla` y otra con la `linux` de la
+    /// sesión, que la estrena → canal con `Avance`.
     pub const INSTALAR: u32 = 2;
     /// Texto id; adjunta una conexión con `ancla` → canal con `Avance`.
     pub const QUITAR: u32 = 3;
@@ -79,12 +82,16 @@ impl Distribucion {
     }
 }
 
-/// Lo que va diciendo una instalación. El último es `Lista` o `Fallo`.
+/// Lo que va diciendo una instalación. El último es `Lista`, `SinEstrenar` o
+/// `Fallo`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Avance {
     /// En qué va; `total` 0 = no se sabe cuánto falta.
     Paso { texto: String, hecho: u64, total: u64 },
     Lista,
+    /// Quedó instalada, pero no se pudo estrenar o no pasó la prueba: por qué.
+    /// Se vuelve a intentar con el primer `sudo`.
+    SinEstrenar(String),
     Fallo(String),
 }
 
@@ -95,6 +102,7 @@ impl Avance {
             Avance::Paso { texto, hecho, total } => e.u32(1).texto(texto).u64(*hecho).u64(*total),
             Avance::Lista => e.u32(2),
             Avance::Fallo(t) => e.u32(3).texto(t),
+            Avance::SinEstrenar(t) => e.u32(4).texto(t),
         };
         e.0
     }
@@ -105,6 +113,7 @@ impl Avance {
             1 => Ok(Avance::Paso { texto: l.texto()?, hecho: l.u64()?, total: l.u64()? }),
             2 => Ok(Avance::Lista),
             3 => Ok(Avance::Fallo(l.texto()?)),
+            4 => Ok(Avance::SinEstrenar(l.texto()?)),
             _ => Err(Error::FormatoInvalido),
         }
     }
@@ -143,16 +152,13 @@ impl Distribuciones {
         (0..n).map(|_| Distribucion::leer(&mut l).map_err(Fallo::from)).collect()
     }
 
-    pub fn instalar(&self, id: &str, ancla: &Ancla) -> R<EnCurso> {
-        self.trabajo(orden::INSTALAR, id, ancla)
+    pub fn instalar(&self, id: &str, ancla: &Ancla, linux: &Linux) -> R<EnCurso> {
+        let adjuntas = [ancla.0.canal().manija(), linux.0.canal().manija()];
+        Ok(EnCurso(self.0.pedir(orden::INSTALAR, Escritor::default().texto(id), &adjuntas)?.canal()?))
     }
 
     pub fn quitar(&self, id: &str, ancla: &Ancla) -> R<EnCurso> {
-        self.trabajo(orden::QUITAR, id, ancla)
-    }
-
-    fn trabajo(&self, que: u32, id: &str, ancla: &Ancla) -> R<EnCurso> {
-        Ok(EnCurso(self.0.pedir(que, Escritor::default().texto(id), &[ancla.0.canal()])?.canal()?))
+        Ok(EnCurso(self.0.pedir(orden::QUITAR, Escritor::default().texto(id), &[ancla.0.canal()])?.canal()?))
     }
 
     pub fn conectar(&self) -> R<Distribuciones> {

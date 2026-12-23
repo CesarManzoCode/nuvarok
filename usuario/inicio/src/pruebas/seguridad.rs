@@ -409,7 +409,7 @@ fn volcado_prueba(ctx: &Ctx) -> R {
     })
 }
 
-fn volcado_previo(inicio: &Inicio, detalle: &mut Vec<String>) -> R {
+pub fn volcado_previo(inicio: &Inicio, detalle: &mut Vec<String>) -> R {
     let Some(memoria) = inicio.volcado_previo() else {
         return Ok(dice(
             "buscó el volcado del arranque anterior en el mensaje inicial",
