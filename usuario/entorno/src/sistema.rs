@@ -65,6 +65,11 @@ pub mod orden {
     pub const INSTALADO: u32 = 8;
     /// Entra al escritorio; contesta en cuanto lo lanza.
     pub const ESCRITORIO: u32 = 9;
+    /// Texto nombre (`sesion::LINUX` o `sesion::DISTRIBUCIONES`) → otra
+    /// conexión, levantando el servicio si murió. Al instalador, una vez
+    /// hecho `INSTALADO`, `sesion::ANCLA` y `sesion::DISTRIBUCIONES` de la
+    /// sesión recién creada; desde que las pide se espera a que termine.
+    pub const CANAL: u32 = 10;
 }
 
 pub mod energia {
@@ -215,6 +220,10 @@ impl Sistema {
 
     pub fn escritorio(&self) -> R<()> {
         self.0.orden(orden::ESCRITORIO).map(drop)
+    }
+
+    pub fn canal(&self, nombre: &str) -> R<Canal> {
+        self.0.pedir(orden::CANAL, Escritor::default().texto(nombre), &[])?.canal()
     }
 
     pub fn conectar(&self) -> R<Sistema> {

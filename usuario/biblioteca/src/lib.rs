@@ -53,7 +53,7 @@ pub mod lanzar;
 pub mod llamada;
 pub mod manija;
 pub mod memoria;
-mod panico;
+pub mod panico;
 pub mod puerto;
 pub mod sinc;
 pub mod tiempo;

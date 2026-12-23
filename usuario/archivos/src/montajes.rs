@@ -308,10 +308,8 @@ impl Servicio {
     /// nombres si era el último que lo usaba.
     pub(crate) fn cerrar_conexion(&mut self, clave: u64) {
         let _ = self.puerto.cancelar_espera(clave);
-        let ids: Vec<u64> = self.mapeos.values().filter(|m| m.conexion == clave).map(|m| m.id).collect();
-        for id in ids {
-            self.quitar_mapeo(id);
-        }
+        self.soltar_mapeos_de_conexion(clave);
+        self.soltar_candados(clave, None);
         let Some(conexion) = self.conexiones.remove(&clave) else { return };
         for (_, f) in conexion.archivos {
             self.cerrar_nodo(f.ubicacion);
@@ -367,10 +365,8 @@ impl Servicio {
         for h in hijas {
             cuenta += self.revocar_conexion(h);
         }
-        let ids: Vec<u64> = self.mapeos.values().filter(|m| m.conexion == clave).map(|m| m.id).collect();
-        for id in ids {
-            self.quitar_mapeo(id);
-        }
+        self.soltar_mapeos_de_conexion(clave);
+        self.soltar_candados(clave, None);
         let Some(conexion) = self.conexiones.get_mut(&clave) else { return cuenta };
         if conexion.revocada {
             return cuenta;

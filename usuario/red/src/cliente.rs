@@ -19,7 +19,7 @@ use nv::{Canal, Error};
 
 use crate::protocolo::{
     CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTcp, CabeceraTrama, CuerpoAbrirUdp, CuerpoCacheDns, CuerpoConectarTcp, CuerpoConfig6,
-    CuerpoEnviar, CuerpoEscucharTcp, CuerpoFijar, CuerpoOpcionTcp, CuerpoPing, CuerpoPingIp, CuerpoRegistrar, DireccionSocket, EntradaDireccion6,
+    CuerpoEnviar, CuerpoEscucharTcp, CuerpoLigarUdp, EntradaVecino, UDP_REUSAR, CuerpoFijar, CuerpoOpcionTcp, CuerpoPing, CuerpoPingIp, CuerpoRegistrar, DireccionSocket, EntradaDireccion6,
     CuerpoReenvio, CuerpoSecreto6, EntradaDns, EntradaDnsIp, EntradaDominio, EntradaOrden, EntradaPrefijo6, EntradaRuta, EntradaRuta6, EventoRed,
     InfoConexionTcp, InfoInterfaz, InfoReenvio, InfoTcp,
     MAX_CARGA_UDP_FRAGMENTADA, MAX_DATOS_TCP, Peticion, Respuesta, accion_config6, familia, motivo, opcion_tcp, operacion, tipo_datagrama,
@@ -477,6 +477,29 @@ impl Cliente {
         Ok(SocketIp { id: r.a as u32, puerto: r.b as u16, canal })
     }
 
+    /// Abre un socket UDP ligado a `local` (dirección en 0 = cualquiera, puerto 0 =
+    /// uno libre; familia como `abrir_udp_ip`). `reusar` comparte el puerto.
+    pub fn abrir_udp_en(&self, local: DireccionSocket, interfaz: u32, reusar: bool) -> Result<SocketIp, ErrorRed> {
+        let cuerpo = CuerpoLigarUdp { local, banderas: if reusar { UDP_REUSAR } else { 0 }, _relleno: 0 };
+        let p = Peticion { operacion: operacion::ABRIR_UDP_EN, interfaz, ..Peticion::default() };
+        let (r, mut m) = self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        let canal = Self::canal_de_respuesta(&mut m)?;
+        Ok(SocketIp { id: r.a as u32, puerto: r.b as u16, canal })
+    }
+
+    /// El socket entra al grupo de multidifusión (o sale) por `interfaz` (0 = la
+    /// elige el servicio).
+    pub fn grupo_udp(&self, socket: &SocketIp, grupo: DireccionSocket, interfaz: u32, entra: bool) -> Result<(), ErrorRed> {
+        let p = Peticion { operacion: operacion::GRUPO_UDP, interfaz, socket: socket.id, valor: u32::from(entra) };
+        self.llamar(&p, bytes_de(&grupo), None, Duracion::CERO)?;
+        Ok(())
+    }
+
+    /// Los vecinos (ARP y NDP) de todas las interfaces.
+    pub fn vecinos(&self) -> Result<Vec<EntradaVecino>, ErrorRed> {
+        self.lista(operacion::VECINOS, 0)
+    }
+
     /// Un eco ICMP o ICMPv6 a `destino` (el puerto no cuenta; una dirección de enlace local lleva
     /// su ámbito). `interfaz` ≠ 0 fuerza la interfaz de salida.
     pub fn ping_ip(&self, destino: DirSocket, interfaz: u32, opciones: &OpcionesPing) -> Result<RespuestaPingIp, ErrorRed> {
@@ -788,6 +811,18 @@ impl Cliente {
         Ok(())
     }
 
+    /// Como `cerrar_udp` para un `SocketIp` (el canal se suelta aparte).
+    pub fn cerrar_udp_ip(&self, socket: &SocketIp) -> Result<(), ErrorRed> {
+        self.simple(operacion::CERRAR_UDP, 0, socket.id, 0)?;
+        Ok(())
+    }
+
+    /// Como `cerrar_escucha` cuando el que escucha se suelta aparte.
+    pub fn soltar_escucha(&self, escucha: &EscuchaTcp) -> Result<(), ErrorRed> {
+        self.simple(operacion::CERRAR_TCP, 0, escucha.id, 0)?;
+        Ok(())
+    }
+
     /// Cierra el puerto que escucha; lo que no se aceptó se reinicia.
     pub fn cerrar_escucha(&self, escucha: EscuchaTcp) -> Result<(), ErrorRed> {
         self.simple(operacion::CERRAR_TCP, 0, escucha.id, 0)?;
@@ -814,6 +849,115 @@ impl Cliente {
         let p = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
         self.llamar(&p, &[], Some(&suyo), Duracion::CERO)?;
         Ok(nuestro)
+    }
+}
+
+/// Peticiones que no se esperan: se envían y la respuesta llega por el canal
+/// (que se puede observar en un puerto) cuando el servicio la tenga. Cada una
+/// lleva una etiqueta menor que 2^31 que la identifica. Sirve para conectar y
+/// hacer ping sin un hilo por cada uno.
+#[derive(Debug)]
+pub struct Diferidas {
+    canal: Canal,
+}
+
+/// Lo que contestó una petición diferida.
+pub struct Contestada {
+    pub etiqueta: u32,
+    respuesta: Respuesta,
+    mensaje: Mensaje,
+}
+
+impl Contestada {
+    fn fallo(&self) -> Option<ErrorRed> {
+        let r = &self.respuesta;
+        if r.estado == 0 {
+            return None;
+        }
+        Some(if r.motivo != motivo::NINGUNO {
+            ErrorRed::desde_motivo(r.motivo)
+        } else {
+            match nv::interfaz::resultado(i64::from(r.estado)) {
+                Ok(_) => ErrorRed::Formato,
+                Err(e) => ErrorRed::Sistema(e),
+            }
+        })
+    }
+
+    /// El resultado de un `conectar_tcp`.
+    pub fn conexion(self) -> Result<ConexionTcp, ErrorRed> {
+        match self.fallo() {
+            Some(e) => Err(e),
+            None => Cliente::conexion_de_respuesta(&self.respuesta, self.mensaje),
+        }
+    }
+
+    /// El resultado de un `ping`.
+    pub fn eco(self) -> Result<RespuestaPingIp, ErrorRed> {
+        if let Some(e) = self.fallo() {
+            return Err(e);
+        }
+        let de = self.mensaje.datos.get(size_of::<Respuesta>()..).and_then(|c| leer::<DireccionSocket>(c).ok()).and_then(|d| d.dir_ip());
+        let r = &self.respuesta;
+        Ok(RespuestaPingIp { ida_y_vuelta: Duracion::desde_ns(r.a), limite: (r.b & 0xff) as u8, bytes: ((r.b >> 16) & 0xffff) as u16, de })
+    }
+}
+
+impl Diferidas {
+    /// Sobre una conexión propia con el servicio (`Cliente::conectar_canal`): nadie
+    /// más la usa.
+    pub fn nuevo(canal: Canal) -> Diferidas {
+        Diferidas { canal }
+    }
+
+    pub fn canal(&self) -> &Canal {
+        &self.canal
+    }
+
+    fn enviar(&self, etiqueta: u32, peticion: &Peticion, cuerpo: &[u8]) -> Result<(), ErrorRed> {
+        let mut bytes = Vec::with_capacity(4 + size_of::<Peticion>() + cuerpo.len());
+        bytes.extend_from_slice(&etiqueta.to_le_bytes());
+        bytes.extend_from_slice(bytes_de(peticion));
+        bytes.extend_from_slice(cuerpo);
+        self.canal.escribir(&bytes).map_err(ErrorRed::from)
+    }
+
+    /// Como `Cliente::conectar_tcp`.
+    pub fn conectar_tcp(&self, etiqueta: u32, remoto: DirSocket, local: Option<DirSocket>, opciones: u32) -> Result<(), ErrorRed> {
+        let cuerpo = CuerpoConectarTcp {
+            remoto: remoto.a_protocolo(),
+            local: local.map_or_else(DireccionSocket::ninguna, |l| l.a_protocolo()),
+            opciones,
+            _relleno: 0,
+        };
+        let p = Peticion { operacion: operacion::CONECTAR_TCP, ..Peticion::default() };
+        self.enviar(etiqueta, &p, bytes_de(&cuerpo))
+    }
+
+    /// Como `Cliente::ping_ip`.
+    pub fn ping(&self, etiqueta: u32, destino: DirSocket, interfaz: u32, opciones: &OpcionesPing) -> Result<(), ErrorRed> {
+        let cuerpo = CuerpoPingIp {
+            destino: destino.a_protocolo(),
+            plazo_ms: opciones.plazo.como_ms().min(u64::from(u32::MAX)) as u32,
+            identificador: opciones.identificador,
+            secuencia: opciones.secuencia,
+            largo: opciones.largo,
+            _relleno: 0,
+            limite: 0,
+        };
+        let p = Peticion { operacion: operacion::PING_IP, interfaz, ..Peticion::default() };
+        self.enviar(etiqueta, &p, bytes_de(&cuerpo))
+    }
+
+    /// La próxima respuesta, si ya llegó.
+    pub fn recoger(&self) -> Option<Contestada> {
+        loop {
+            let mut mensaje = self.canal.leer().ok()?;
+            let Some(etiqueta) = mensaje.datos.get(..4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes) else { continue };
+            mensaje.datos.drain(..4);
+            let Ok(respuesta) = quitar_respuesta(&mensaje) else { continue };
+            return Some(Contestada { etiqueta, respuesta, mensaje });
+        }
     }
 }
 
@@ -938,6 +1082,8 @@ pub struct DatagramaIp {
     pub local: DirSocket,
     /// Por qué interfaz llegó.
     pub interfaz: u16,
+    /// Límite de saltos con que llegó.
+    pub limite: u8,
     pub datos: Vec<u8>,
 }
 
@@ -956,6 +1102,7 @@ fn leer_datagrama_ip(m: Mensaje) -> Result<DatagramaIp, ErrorRed> {
             remoto: DirSocket::desde_protocolo(&cab.remoto).ok_or(ErrorRed::Formato)?,
             local: DirSocket::desde_protocolo(&cab.local).ok_or(ErrorRed::Formato)?,
             interfaz: cab.interfaz,
+            limite: (cab.valor & 0xff) as u8,
             datos: m.datos[size_of::<CabeceraDatagramaIp>()..].to_vec(),
         }),
         tipo_datagrama::ERROR => Err(ErrorRed::desde_motivo(cab.valor)),
@@ -986,11 +1133,16 @@ impl SocketIp {
 
     /// Como `enviar_a`, con la interfaz de salida (`0` = por ruta) y, si se quiere, la dirección propia de origen.
     pub fn enviar_desde(&self, interfaz: u16, destino: DirSocket, origen: Option<DirIp>, datos: &[u8]) -> Result<(), ErrorRed> {
+        self.enviar_con(interfaz, destino, origen, 0, datos)
+    }
+
+    /// Como `enviar_desde`, con límite de saltos y banderas (`protocolo::envio_udp`).
+    pub fn enviar_con(&self, interfaz: u16, destino: DirSocket, origen: Option<DirIp>, valor: u32, datos: &[u8]) -> Result<(), ErrorRed> {
         if datos.len() > MAX_CARGA_UDP_FRAGMENTADA {
             return Err(ErrorRed::DatagramaGrande);
         }
         let local = origen.map_or_else(DireccionSocket::ninguna, |o| DireccionSocket::de_dir(o, 0, 0));
-        let cab = CabeceraDatagramaIp { tipo: tipo_datagrama::ENVIAR, interfaz, valor: 0, remoto: destino.a_protocolo(), local };
+        let cab = CabeceraDatagramaIp { tipo: tipo_datagrama::ENVIAR, interfaz, valor, remoto: destino.a_protocolo(), local };
         let mut bytes = Vec::with_capacity(size_of::<CabeceraDatagramaIp>() + datos.len());
         bytes.extend_from_slice(bytes_de(&cab));
         bytes.extend_from_slice(datos);

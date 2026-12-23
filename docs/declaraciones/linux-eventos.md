@@ -1,0 +1,55 @@
+---
+id: linux-eventos
+tipo: declaracion
+capa: personalidad
+codigo: usuario/linux/src/eventos.rs
+depende_de: [biblioteca]
+decisiones: [D-016, D-017, D-021, D-031, D-035, D-044, D-054]
+errores: [E-263]
+zonas_protegidas:
+  - ruta: usuario/linux/src/eventos/epoll.rs#cosechar
+    huella: ""
+    motivo: "No perder avisos entre hilos y que esperar cueste lo listo."
+---
+
+# linux-eventos
+
+## Qué hace y qué promete
+Esperas y comunicación entre procesos de Linux dentro de `linux.elf`
+(`usuario/linux/src/eventos/`): tuberías y FIFO con `splice`, `tee` y
+`vmsplice`; `poll`, `select` y `epoll`; `eventfd`, `timerfd`, `signalfd`,
+`pidfd`, `inotify`, `memfd_create`; AIO; memoria, semáforos y mensajes de
+System V y colas POSIX, separados por distribución (`Mundo`). `fanotify` da
+`EPERM` e `io_uring` `ENOSYS`.
+
+Las demás partes tienen que llamar: `abrir_fifo` y `reabrir_tubo` (archivos),
+`avisos_archivos::avisar` tras cada cambio, `pidfd` y `proceso_de`,
+`al_morir` (al terminar un proceso), `al_soltar_espacio` (al salir o hacer
+`exec`), `al_copiar_espacio` (`fork`), `al_desmapear` (`munmap`) y
+`proc_sysvipc` (`/proc/sysvipc`).
+
+`avisar` recibe el `Mundo`: las vigilancias de `inotify` son por la ruta real en
+los archivos de Nuvarok, así que un cambio en lo compartido (`/home`,
+`/nuvarok`) avisa a todas las distribuciones (E-263).
+
+Límites conocidos:
+- `mq_notify` con `SIGEV_THREAD` da `ENOSYS` (pide netlink).
+- `EPOLLEXCLUSIVE` se valida pero despierta a todos.
+
+## Se toca libremente
+Límites, textos de `/proc` y órdenes nuevas de `ctl`.
+
+## No tocar sin revisar
+`cosechar`: el interés sale de la lista antes de mirar su archivo, para que un
+aviso simultáneo lo vuelva a meter.
+
+## Dónde tener más cuidado
+- `Cola::despertar` llama a `Interes::avisar` y `Sondeo::avisar` en el hilo que
+  avisa: no pueden consultar el archivo ni dormir.
+- Las colas de `signalfd` son las señales de quien mira (`base::colas_de`), no
+  `Archivo::colas`.
+- Ninguna copia de la memoria del programa puede dejar un tubo a medias: lo que
+  no se entregó se devuelve.
+
+## Pruebas
+Ninguna propia todavía.

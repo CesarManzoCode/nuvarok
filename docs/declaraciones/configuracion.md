@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/configuracion
 depende_de: [comun, biblioteca, entorno, archivos, usuarios]
 decisiones: [D-009, D-029, D-033, D-035]
-errores: [E-236]
+errores: [E-236, E-261]
 zonas_protegidas:
   - ruta: usuario/configuracion/src/servicio.rs#evaluar
     huella: ""

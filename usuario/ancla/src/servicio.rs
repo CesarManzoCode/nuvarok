@@ -76,6 +76,10 @@ fn descripcion(p: u32) -> (&'static str, &'static str) {
             "colgar la máquina, dañar datos o dejar un aparato sin responder",
         ),
         proteccion::CUENTAS => ("las cuentas de otras personas", "dejar fuera a alguien o actuar en su nombre"),
+        proteccion::GESTORES => (
+            "tener más de un gestor de paquetes",
+            "tener dos gestores que instalen lo mismo y no saber de cuál salió cada programa",
+        ),
         _ => ("las protecciones de la base del núcleo", "dejar que un programa pise el núcleo y la máquina se caiga"),
     }
 }
@@ -392,7 +396,7 @@ impl Ancla {
         self.exigir(conexion, proteccion::DISCOS, que)?;
         let del_sistema = punto == "/"
             // En `/disco` está la instalación, que `sistema` pudo montar antes.
-            || ["/sistema", "/personas", PUNTO_DISCO].iter().any(|d| punto.strip_prefix(d).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+            || ["/sistema", "/personas", entorno::linux::RUTA, PUNTO_DISCO].iter().any(|d| punto.strip_prefix(d).is_some_and(|r| r.is_empty() || r.starts_with('/')))
             || self.discos.punto_del_sistema(punto);
         if del_sistema {
             self.exigir(conexion, proteccion::SISTEMA, que)?;

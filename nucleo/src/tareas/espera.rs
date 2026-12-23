@@ -17,7 +17,8 @@
 //!
 //! # Interrupción
 //! - `Interrumpible::Si`: termina con `Interrumpido` si llega un aviso no
-//!   enmascarado o se pide terminar el hilo.
+//!   enmascarado, se pide terminar el hilo o se lo expulsa del modo huésped
+//!   mientras está en él.
 //! - `Interrumpible::SoloTerminar`: solo por terminación.
 //! - `Interrumpible::No`: nunca (solo despertar o plazo).
 //! Quien entrega un aviso o pide terminar solo despierta al hilo
@@ -380,7 +381,13 @@ pub(super) fn interrumpido(hilo: &Hilo, modo: Interrumpible) -> bool {
     match modo {
         Interrumpible::No => false,
         Interrumpible::SoloTerminar => hilo.terminacion_pedida(),
-        Interrumpible::Si => hilo.terminacion_pedida() || hilo.avisos().hay_pendiente_no_enmascarado(),
+        // En modo huésped solo se espera dentro de un fallo de página del
+        // huésped, que se repite solo: una expulsión también lo corta.
+        Interrumpible::Si => {
+            hilo.terminacion_pedida()
+                || hilo.avisos().hay_pendiente_no_enmascarado()
+                || (hilo.avisos().expulsion_pendiente() && hilo.huesped().en_huesped())
+        }
     }
 }
 

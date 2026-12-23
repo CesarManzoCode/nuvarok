@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/objetos/
 depende_de: [nucleo, sinc, reloj, tareas, avisos, hibernacion, llamadas, seguridad]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
-errores: []
+errores: [E-238]
 zonas_protegidas:
   - ruta: nucleo/src/objetos/senales.rs#lista
     huella: ""
@@ -63,14 +63,24 @@ arma sobre esto sus descriptores, epoll y señales
   observador ve las transiciones exactas y en orden.
 
 ### Manijas (`objetos::manijas`)
-- Manija = `generacion << 20 | indice`; generación 1..=4095 (una ranura que la
-  agotaría se retira); hasta 2^20 ranuras; 0 nunca es manija.
+- Manija = `generacion << 20 | indice`; generación 1..=4095; hasta 2^20
+  ranuras; 0 nunca es manija. Una ranura que agota sus generaciones se retira,
+  y solo si no queda otra vuelve a usarse, desde la 1 y empezando por la que
+  lleva más tiempo retirada.
+- Las ranuras van en bloques de 128, una página cada uno: la tabla crece hasta
+  el tope sin pedir memoria contigua, que el montón da hasta 4 MiB
+  ([E-238](../errores/E-238.md)). Un bloque no se devuelve hasta cerrar la
+  tabla.
 - `TablaManijas::new()` (const, sin grupo) y `con_grupo(Arc<Grupo>)` (cada
   manija abierta se carga con `Grupo::cargar_manijas`).
 - `agregar`, `obtener`, `obtener_como::<T>(manija, derechos)` (errores en orden
   `ManijaInvalida`, `TipoIncorrecto`, `SinDerechos`), `obtener_con`, `quitar`
   (quita y cierra), `duplicar` (requiere `DUPLICAR`), `reemplazar` (atómico),
-  `info`, `cerrar_todas` (y no admite más), `cantidad`.
+  `info`, `cantidad`.
+- Una tabla puede ser de varios procesos (`PROCESO_MANIJAS_COMPARTIDAS`):
+  nace con un usuario; `sostener` suma uno (`EstadoIncorrecto` si ya se cerró)
+  y `dejar_de_sostener` lo quita y, con el último, cierra todas y no admite
+  más. Las manijas las paga el grupo con que se creó la tabla.
 - Mensajes: `sacar_para_mensaje(&[ManijaEnMensaje], prohibidos)` (todas o
   ninguna; `TRANSFERIR`, y `DUPLICAR` para `MANIJA_DUPLICAR`; tipo pedido;
   sin repetidas; nunca el propio canal ni su par), `poner_en_vuelo` (todas o
@@ -189,6 +199,9 @@ Los cuerpos de las funciones mientras cumplan estos contratos; los límites
   desde una interrupción y con candados tomados; `Grupo::cargar_manijas`,
   `descargar_manijas`, `cargar_memoria` y `descargar_memoria` no duermen.
 
+- Ningún `Vec` del núcleo pasa de 4 MiB: una lista cuyo tope mida más va por
+  bloques ([E-238](../errores/E-238.md)).
+
 ## Pruebas
 `inicio` crea canales y se pasa manijas entre dos procesos (movidas y
 duplicadas, con menos derechos), llena una cola hasta `DebeEsperar`, lee con
@@ -197,6 +210,8 @@ mensajes pendientes (el otro los sigue leyendo y ve `PAR_CERRADO`), hace
 `CanalLlamar` con respuesta y con plazo vencido, registra esperas en los cuatro
 modos sobre un evento y un puerto que observa otro puerto, intenta un ciclo de
 puertos, y arma temporizadores con y sin aviso. Muestra en pantalla el
-resultado de cada paso.
+resultado de cada paso. La sección «modo huésped» abre un millón de manijas en
+una tabla y comparte una entre procesos.
+
 
 Fecha de esta declaración: 2026-12-19.

@@ -20,9 +20,11 @@ el servicio y quien lo usa los toman de este crate.
 - `llamar`: el cliente general; un fallo trae el texto completo (D-035).
 - `servidor`: el servicio general, de un solo hilo, con `CONECTAR`.
 - `sesion`: lo que recibe todo programa de una sesión.
-- `ancla`, `configuracion`, `sistema`, `ventanas`: contrato y cliente de cada
-  uno.
-- `terminal`: el canal entre una terminal y su programa.
+- `ancla`, `configuracion`, `sistema`, `ventanas`, `linux`, `distribuciones`:
+  contrato y cliente de cada uno.
+- `terminal`: el canal entre una terminal y su programa (texto con secuencias de
+  xterm hacia la terminal; teclas, tamaño, ratón, foco, pegado y respuestas
+  hacia el programa, los últimos solo si los pidió).
 
 ## Se toca libremente
 Ayudas de los clientes.

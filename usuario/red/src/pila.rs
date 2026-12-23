@@ -64,7 +64,7 @@ use red::rtl8168::{ErrorTx, EstadoEnlace};
 use red::trama::{
     Arp, DirIp, IP_DIFUSION, Ip4, Ipv4, MAC_DIFUSION, Mac, MensajeDhcp, Udp, codigo_inalcanzable, construir_arp, construir_dhcp,
     construir_ethernet, construir_icmp, construir_ipv4, construir_ipv4_fragmento, construir_udp, dhcp, es_de_grupo, leer_arp,
-    leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp, operacion_arp, poner_tos_ipv4, protocolo_ip, tipo_ethernet, tipo_icmp,
+    leer_dhcp, leer_ethernet, leer_icmp, leer_ipv4, leer_udp, operacion_arp, suma_palabras, poner_tos_ipv4, protocolo_ip, tipo_ethernet, tipo_icmp,
 };
 
 use crate::fragmentos::{Clave as ClaveFragmento, Resultado};
@@ -84,6 +84,7 @@ const SALTOS_EN_ESPERA: usize = 8;
 const ENTRADAS_ARP: usize = 64;
 /// Paquetes y bytes que pueden esperar en la cola del bucle local.
 const MAX_BUCLE_PAQUETES: usize = 8192;
+const PROTOCOLO_IGMP: u8 = 2;
 const MAX_BUCLE_BYTES: usize = 32 * 1024 * 1024;
 /// Paquetes del bucle que se procesan por vuelta del bucle principal.
 const BUCLE_POR_VUELTA: usize = 256;
@@ -427,9 +428,10 @@ impl Servicio {
         // MTU del camino y manda a propósito sondas más grandes que el aprendido
         // (RFC 4821): a eso solo lo limita la interfaz (E-136).
         let mtu = if no_fragmentar { usize::from(self.interfaces[idx].mtu) } else { self.mtu_efectiva(idx, &destino_ip) };
+        let vida = if self.limite_salida != 0 { self.limite_salida } else { 64 };
         if 20 + carga.len() <= mtu {
             let id = self.siguiente_id_ip();
-            let mut paquete = construir_ipv4_fragmento(&origen_ip, &destino_ip, protocolo, 64, id, no_fragmentar, false, 0, carga);
+            let mut paquete = construir_ipv4_fragmento(&origen_ip, &destino_ip, protocolo, vida, id, no_fragmentar, false, 0, carga);
             if tos != 0 {
                 poner_tos_ipv4(&mut paquete, tos);
             }
@@ -450,7 +452,7 @@ impl Servicio {
                 &origen_ip,
                 &destino_ip,
                 protocolo,
-                64,
+                vida,
                 id,
                 false,
                 hasta < carga.len(),
@@ -509,6 +511,11 @@ impl Servicio {
         }
         if difusion {
             return self.enviar_trama(idx, construir_ethernet(&MAC_DIFUSION, &mac, tipo_ethernet::IPV4, &paquete));
+        }
+        // Un grupo tiene su dirección Ethernet, sin ARP (RFC 1112).
+        if salto[0] & 0xf0 == 0xe0 {
+            let grupo = [0x01, 0x00, 0x5e, salto[1] & 0x7f, salto[2], salto[3]];
+            return self.enviar_trama(idx, construir_ethernet(&grupo, &mac, tipo_ethernet::IPV4, &paquete));
         }
         let ahora = monotonico();
         if let Some(destino) = self.arp_buscar(idx, &salto, ahora) {
@@ -728,6 +735,8 @@ impl Servicio {
                     ip.destino == c.direccion
                         || ip.destino == IP_DIFUSION
                         || ip.destino == difusion_dirigida(&c.direccion, &c.mascara)
+                        || (ip.destino[0] & 0xf0 == 0xe0
+                            && (ip.destino == [224, 0, 0, 1] || self.grupo_unido(DirIp::V4(ip.destino), self.interfaces[idx].id)))
                         || (self.reenvio4 && self.es_local(&ip.destino))
                 }
                 None => true,
@@ -771,6 +780,7 @@ impl Servicio {
                 let paquete = PaqueteIp { origen: DirIp::V4(ip.origen), destino: DirIp::V4(ip.destino), ecn: ip.tos & 3, carga: ip.carga };
                 self.tcp_recibido_ip(idx, &paquete)
             }
+            PROTOCOLO_IGMP => self.igmp_recibido(idx, ip),
             _ => self.interfaces[idx].est.descartadas += 1,
         }
     }
@@ -903,6 +913,46 @@ impl Servicio {
         self.enviar_paquete(idx, salto, false, origen, destino, protocolo_ip::ICMP, &icmp, false, Origen::Ping(pid))
     }
 
+    // --- IGMPv2 (RFC 2236) ----------------------------------------------------------------------------
+
+    /// Informa que se entra a `grupo` (o que se sale).
+    pub fn enviar_igmp(&mut self, idx: usize, grupo: Ip4, entra: bool) {
+        if matches!(self.interfaces[idx].medio, Medio::Bucle) || !self.interfaces[idx].enlace.arriba {
+            return;
+        }
+        let Some(origen) = self.interfaces[idx].config.as_ref().map(|c| c.direccion) else { return };
+        let (tipo, destino) = if entra { (0x16, grupo) } else { (0x17, [224, 0, 0, 2]) };
+        let mut m = [tipo, 0, 0, 0, grupo[0], grupo[1], grupo[2], grupo[3]];
+        let mut suma = suma_palabras(&m, 0);
+        while suma > 0xffff {
+            suma = (suma & 0xffff) + (suma >> 16);
+        }
+        m[2..4].copy_from_slice(&(!(suma as u16)).to_be_bytes());
+        let id = self.siguiente_id_ip();
+        let paquete = construir_ipv4(&origen, &destino, PROTOCOLO_IGMP, 1, id, &m);
+        let _ = self.enviar_ip(idx, destino, false, paquete, Origen::Ninguno);
+    }
+
+    /// Una consulta se contesta con un informe por grupo al que se entró.
+    fn igmp_recibido(&mut self, idx: usize, ip: &Ipv4<'_>) {
+        let Some(&[0x11, _, _, _, a, b, c, d]) = ip.carga.get(..8) else { return };
+        let pedido = [a, b, c, d];
+        let id = self.interfaces[idx].id;
+        let mut grupos: Vec<Ip4> = Vec::new();
+        for (g, interfaz) in self.sockets.iter().flat_map(|s| s.grupos.iter()) {
+            if let DirIp::V4(g) = g
+                && *interfaz == id
+                && (pedido == [0; 4] || pedido == *g)
+                && !grupos.contains(g)
+            {
+                grupos.push(*g);
+            }
+        }
+        for g in grupos {
+            self.enviar_igmp(idx, g, true);
+        }
+    }
+
     // --- UDP ------------------------------------------------------------------------------------------
 
     fn udp_recibido(&mut self, idx: usize, ip: &Ipv4<'_>) {
@@ -925,7 +975,7 @@ impl Servicio {
             self.interfaces[idx].est.descartadas += 1;
             return;
         }
-        if !self.entregar_udp_ip(idx, DirIp::V4(ip.origen), 0, DirIp::V4(ip.destino), &u) {
+        if !self.entregar_udp_ip(idx, DirIp::V4(ip.origen), 0, DirIp::V4(ip.destino), ip.ttl, &u) {
             self.interfaces[idx].est.sin_socket += 1;
             self.puerto_inalcanzable4(idx, ip);
         }
@@ -974,7 +1024,14 @@ impl Servicio {
                 && i.enlace.arriba
                 && i.config.as_ref().is_some_and(|c| c.mascara != [255; 4] && destino == difusion_dirigida(&c.direccion, &c.mascara))
         });
-        let (idx, salto, difusion) = if destino == IP_DIFUSION {
+        let multi = destino[0] & 0xf0 == 0xe0;
+        let (idx, salto, difusion) = if multi {
+            let idx = match forzada {
+                0 => self.interfaz_difusion(0)?,
+                id => self.indice_de(id).ok_or(motivo::INTERFAZ_INEXISTENTE)?,
+            };
+            (idx, destino, false)
+        } else if destino == IP_DIFUSION {
             (self.interfaz_difusion(forzada)?, destino, true)
         } else if let Some(idx) = dirigida {
             (idx, destino, true)
@@ -985,6 +1042,16 @@ impl Servicio {
         let propia = self.interfaces[idx].config.as_ref().map_or([0; 4], |c| c.direccion);
         let origen = if self.es_local(&destino) { destino } else { propia };
         let udp = construir_udp(&origen, &destino, puerto_local, puerto, datos);
+        if multi {
+            if !self.sin_bucle_multi && self.grupo_unido(DirIp::V4(destino), self.interfaces[idx].id) {
+                let propio = Udp { puerto_origen: puerto_local, puerto_destino: puerto, carga: datos };
+                self.entregar_udp_ip(idx, DirIp::V4(origen), 0, DirIp::V4(destino), self.limite_salida.max(1), &propio);
+            }
+            // Por el bucle solo existe lo que ya se entregó.
+            if matches!(self.interfaces[idx].medio, Medio::Bucle) {
+                return Ok(());
+            }
+        }
         // Sin «no fragmentar»: si no cabe en el MTU del camino se parte.
         self.enviar_paquete(idx, salto, difusion, origen, destino, protocolo_ip::UDP, &udp, false, Origen::Udp(socket))
     }

@@ -61,7 +61,7 @@ static HILOS_DEL_SISTEMA: AtomicBool = AtomicBool::new(false);
 pub fn iniciar() -> Result<(), Error> {
     let raiz = Grupo::raiz();
     let espacio = crate::memoria::Espacio::nuevo(None)?;
-    let nucleo = Proceso::construir(&raiz, "nucleo", espacio, true)?;
+    let nucleo = Proceso::construir(&raiz, "nucleo", espacio, None, true)?;
     GRUPO_RAIZ.iniciar(raiz).map_err(|_| Error::EstadoIncorrecto)?;
     PROCESO_NUCLEO.iniciar(nucleo).map_err(|_| Error::EstadoIncorrecto)?;
     Ok(())

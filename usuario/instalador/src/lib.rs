@@ -28,6 +28,29 @@ pub fn elegido(texto: &str, cuantos: usize) -> Option<usize> {
     texto.trim().parse().ok().filter(|n| (1..=cuantos).contains(n)).map(|n: usize| n - 1)
 }
 
+/// El gestor que se escribió, por número o por nombre: `Some(None)` es
+/// «ninguno».
+pub fn gestor_elegido(texto: &str, gestores: &[&str]) -> Option<Option<usize>> {
+    let t = texto.trim();
+    if t == "ninguno" {
+        return Some(None);
+    }
+    elegido(t, gestores.len()).or_else(|| gestores.iter().position(|g| *g == t)).map(Some)
+}
+
+/// Las personalidades que hay, con lo que hace cada una (P-13).
+pub const PERSONALIDADES: [(&str, &str); 2] = [
+    ("linux", "corre los programas de Linux"),
+    ("ninguna", "solo Nuvarok: nada de Linux se carga ni se ofrece"),
+];
+
+/// La personalidad que se escribió, por número o por nombre.
+pub fn personalidad_elegida(texto: &str) -> Option<&'static str> {
+    let t = texto.trim();
+    let i = elegido(t, PERSONALIDADES.len()).or_else(|| PERSONALIDADES.iter().position(|p| p.0 == t))?;
+    PERSONALIDADES.get(i).map(|p| p.0)
+}
+
 /// Lo menos que ocupa NUVAROK-SISTEMA.
 pub const MINIMO: u64 = 512 << 20;
 pub const NOMBRE_PARTICION: &str = "NUVAROK-SISTEMA";

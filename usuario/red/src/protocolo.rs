@@ -107,7 +107,7 @@ pub const MAX_CARGA_UDP_FRAGMENTADA: usize = 65507;
 /// Bytes de datos de un mensaje de un canal TCP como mucho.
 pub const MAX_DATOS_TCP: usize = 32768;
 /// Sockets TCP (conexiones y puertos que escuchan) como mucho.
-pub const MAX_SOCKETS_TCP: usize = 256;
+pub const MAX_SOCKETS_TCP: usize = 1024;
 /// Interfaces como mucho (integradas y externas).
 pub const MAX_INTERFACES: usize = 16;
 /// Largo del nombre de una interfaz.
@@ -225,6 +225,62 @@ pub mod operacion {
     /// `interfaz` y `valor` = la métrica de sus rutas de las dos familias (la menor
     /// gana a igual prefijo); 0 vuelve a la de su tipo.
     pub const METRICA: u32 = 36;
+    /// Como `ABRIR_UDP_IP`, ligado a una dirección propia: `interfaz` = 0 o la
+    /// interfaz y cuerpo `CuerpoLigarUdp`. Un datagrama va al socket ligado a
+    /// su dirección antes que al que atiende cualquiera; los de difusión y
+    /// multidifusión, a todos los del puerto.
+    pub const ABRIR_UDP_EN: u32 = 37;
+    /// `socket`, `interfaz` (0 = la elige el servicio), `valor` = 1 entra al
+    /// grupo de multidifusión y 0 sale; cuerpo `DireccionSocket` con el grupo.
+    pub const GRUPO_UDP: u32 = 38;
+    /// Respuesta: `cantidad` × `EntradaVecino` (ARP y vecinos de IPv6).
+    pub const VECINOS: u32 = 39;
+}
+
+/// En `CabeceraDatagramaIp::valor` al enviar: los 8 bits bajos son el límite de
+/// saltos (0 = el de siempre) y `SIN_BUCLE` pide que un datagrama de
+/// multidifusión no vuelva a los sockets de esta máquina. Al recibir, `valor`
+/// es el límite de saltos con que llegó.
+pub mod envio_udp {
+    pub const SIN_BUCLE: u32 = 1 << 8;
+}
+
+/// `CuerpoLigarUdp::banderas`: comparte el puerto con otros que también lo pidan.
+pub const UDP_REUSAR: u32 = 1;
+
+/// Estado de un vecino (`EntradaVecino::estado`), con los números de Linux.
+pub mod estado_vecino_red {
+    pub const INCOMPLETO: u8 = 1;
+    pub const ALCANZABLE: u8 = 2;
+    pub const VIEJO: u8 = 4;
+}
+
+/// Cuerpo de `ABRIR_UDP_EN`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoLigarUdp {
+    /// Familia como en `CuerpoAbrirUdp` (0 = las dos), puerto (0 = uno libre) y
+    /// dirección (toda en 0 = cualquiera).
+    pub local: DireccionSocket,
+    /// `UDP_REUSAR`.
+    pub banderas: u32,
+    pub _relleno: u32,
+}
+
+/// Un vecino de una interfaz.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntradaVecino {
+    /// Una IPv4 va en los primeros 4 bytes.
+    pub direccion: [u8; 16],
+    /// `familia::*`.
+    pub familia: u16,
+    /// `estado_vecino_red::*`.
+    pub estado: u8,
+    pub _relleno: u8,
+    pub interfaz: u32,
+    pub mac: Mac,
+    pub _relleno2: [u8; 2],
 }
 
 /// Motivos del servicio (`Respuesta::motivo`): dicen más que el `Error` del
@@ -1122,6 +1178,8 @@ const _: () = {
     assert!(size_of::<CuerpoReenvio>() == 8);
     assert!(size_of::<InfoReenvio>() == 40);
     assert!(size_of::<CuerpoSecreto6>() == 16);
+    assert!(size_of::<CuerpoLigarUdp>() == 32);
+    assert!(size_of::<EntradaVecino>() == 32);
 };
 
 // SEGURIDAD: todos son `repr(C)`, solo tienen enteros y arreglos de enteros,
@@ -1160,6 +1218,8 @@ unsafe impl Plano for InfoConexionTcp {}
 unsafe impl Plano for CuerpoOpcionTcp {}
 unsafe impl Plano for CabeceraTcp {}
 unsafe impl Plano for InfoTcp {}
+unsafe impl Plano for CuerpoLigarUdp {}
+unsafe impl Plano for EntradaVecino {}
 
 /// Copia `nombre` en un campo de largo fijo.
 pub fn poner_texto(campo: &mut [u8], nombre: &str) {

@@ -3,8 +3,20 @@
 //! Una manija (`u32`, nunca 0) es `generacion << 20 | indice`: el índice
 //! elige la ranura y la generación (1..=4095) cambia cada vez que la ranura se
 //! libera, así una manija vieja no nombra al objeto que ocupó después su
-//! ranura (I-011, sección 2). Una ranura cuya generación se agotaría se retira
-//! para siempre.
+//! ranura (I-011, sección 2). Una ranura cuya generación se agota se retira;
+//! solo cuando no queda ninguna otra (2^32 manijas después) vuelven a usarse
+//! las retiradas, empezando por la que lleva más tiempo quieta.
+//!
+//! Las ranuras van en bloques de una página que nunca se mueven: la tabla
+//! crece hasta `MAX_MANIJAS` sin pedir memoria contigua ni copiar lo que ya
+//! hay con el candado tomado (E-238).
+//!
+//! Una tabla puede ser de varios procesos (`PROCESO_MANIJAS_COMPARTIDAS`).
+//! `usuarios` cuenta los que la sostienen: el que la creó desde que nace y
+//! cada uno de los que se unen desde que arranca, hasta que terminan. Con el
+//! último se cierran todas. Uno unido que no arrancó no la sostiene: así una
+//! tabla que guarda la manija de un proceso sin arrancar que la usa no se
+//! mantiene viva a sí misma.
 //!
 //! Los derechos de una manija solo se reducen: duplicar o transferir nunca da
 //! más de los que tiene la manija original.
@@ -15,10 +27,14 @@
 //! `al_cerrar_ultima_manija` puede tomar otros candados.
 //!
 //! Si la tabla tiene grupo, cada manija abierta se carga al grupo
-//! (`Grupo::cargar_manijas`), que aplica su límite.
+//! (`Grupo::cargar_manijas`), que aplica su límite. Es el del proceso que creó
+//! la tabla, la abra quien la abra.
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::mem::size_of;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use comun::llamadas::{Error, InfoManija, MANIJA_DUPLICAR, MANIJA_MOVER, Manija, ManijaEnMensaje, derechos};
 
@@ -34,19 +50,28 @@ pub const MAX_MANIJAS: usize = 1 << BITS_INDICE;
 const MASCARA_INDICE: u32 = (1 << BITS_INDICE) - 1;
 /// Mayor generación; una ranura que la alcanza se retira al liberarse.
 const MAX_GENERACION: u32 = (1 << (32 - BITS_INDICE)) - 1;
-/// Fin de la lista de ranuras libres.
+/// Fin de una lista de ranuras.
 const SIN_LIBRE: u32 = u32::MAX;
+/// Ranuras de un bloque: las que caben en una página.
+const RANURAS_BLOQUE: usize = 128;
 
 /// Tabla de manijas. Ver la documentación del módulo.
 pub struct TablaManijas {
     interno: CandadoLectura<Interno>,
     grupo: Option<Arc<Grupo>>,
+    /// Procesos que la sostienen (ver la documentación del módulo).
+    usuarios: AtomicU32,
 }
 
 struct Interno {
-    ranuras: Vec<Ranura>,
+    bloques: Vec<Box<Bloque>>,
+    /// Ranuras usadas alguna vez: los índices `[0, largo)`.
+    largo: usize,
     /// Primera ranura libre (`SIN_LIBRE` si no hay).
     libre: u32,
+    /// Ranuras con la generación agotada, de la más vieja a la más nueva.
+    retirada_primera: u32,
+    retirada_ultima: u32,
     ocupadas: usize,
     /// `cerrar_todas` ya corrió: no se agregan más manijas.
     cerrada: bool,
@@ -55,7 +80,19 @@ struct Interno {
 struct Ranura {
     generacion: u32,
     entrada: Option<Entrada>,
-    siguiente_libre: u32,
+    /// Siguiente en la lista en la que esté (libres o retiradas).
+    siguiente: u32,
+}
+
+type Bloque = [Ranura; RANURAS_BLOQUE];
+const _: () = assert!(size_of::<Bloque>() == 4096);
+
+/// Bloque nuevo de ranuras sin usar, reservado sin pasar por la pila.
+fn bloque_nuevo() -> Result<Box<Bloque>, Error> {
+    let mut ranuras: Vec<Ranura> = Vec::new();
+    ranuras.try_reserve_exact(RANURAS_BLOQUE).map_err(|_| Error::SinMemoria)?;
+    ranuras.extend((0..RANURAS_BLOQUE).map(|_| Ranura { generacion: 1, entrada: None, siguiente: SIN_LIBRE }));
+    ranuras.into_boxed_slice().try_into().map_err(|_| Error::Interno)
 }
 
 #[derive(Clone)]
@@ -128,17 +165,50 @@ pub(crate) fn reducir(tiene: u32, pedidos: u32) -> Result<u32, Error> {
 }
 
 impl Interno {
+    const fn nuevo() -> Interno {
+        Interno {
+            bloques: Vec::new(),
+            largo: 0,
+            libre: SIN_LIBRE,
+            retirada_primera: SIN_LIBRE,
+            retirada_ultima: SIN_LIBRE,
+            ocupadas: 0,
+            cerrada: false,
+        }
+    }
+
+    /// Ranura de un índice menor que `largo`.
+    fn ranura(&self, indice: u32) -> &Ranura {
+        let indice = indice as usize;
+        &self.bloques[indice / RANURAS_BLOQUE][indice % RANURAS_BLOQUE]
+    }
+
+    fn ranura_mut(&mut self, indice: u32) -> &mut Ranura {
+        let indice = indice as usize;
+        &mut self.bloques[indice / RANURAS_BLOQUE][indice % RANURAS_BLOQUE]
+    }
+
     fn entrada(&self, manija: Manija) -> Result<&Entrada, Error> {
         let (indice, generacion) = partir(manija);
-        let indice = indice as usize;
-        if generacion == 0 || indice >= self.ranuras.len() {
+        if generacion == 0 || indice as usize >= self.largo {
             return Err(Error::ManijaInvalida);
         }
-        let ranura = &self.ranuras[acotar_indice(indice, self.ranuras.len())];
+        let ranura = self.ranura(acotar_indice(indice as usize, self.largo) as u32);
         match &ranura.entrada {
             Some(entrada) if ranura.generacion == generacion => Ok(entrada),
             _ => Err(Error::ManijaInvalida),
         }
+    }
+
+    /// Ranuras de la lista que empieza en `primera`, contando hasta `maximo`.
+    fn contar_lista(&self, primera: u32, maximo: usize) -> usize {
+        let mut cuenta = 0;
+        let mut actual = primera;
+        while actual != SIN_LIBRE && cuenta < maximo {
+            cuenta += 1;
+            actual = self.ranura(actual).siguiente;
+        }
+        cuenta
     }
 
     /// Lugar para `cantidad` manijas nuevas: reserva memoria sin ocupar nada.
@@ -146,58 +216,74 @@ impl Interno {
         if self.cerrada {
             return Err(Error::EstadoIncorrecto);
         }
-        let mut libres = 0usize;
-        let mut actual = self.libre;
-        while actual != SIN_LIBRE && libres < cantidad {
-            libres += 1;
-            actual = self.ranuras[actual as usize].siguiente_libre;
-        }
-        let faltan = cantidad - libres;
-        if faltan == 0 {
-            return Ok(());
-        }
-        if self.ranuras.len() + faltan > MAX_MANIJAS {
+        let faltan = cantidad - self.contar_lista(self.libre, cantidad);
+        let nuevas = faltan.min(MAX_MANIJAS - self.largo);
+        let retiradas = faltan - nuevas;
+        if self.contar_lista(self.retirada_primera, retiradas) < retiradas {
             return Err(Error::SinRecursos);
         }
-        self.ranuras.try_reserve(faltan).map_err(|_| Error::SinMemoria)?;
+        while self.bloques.len() * RANURAS_BLOQUE < self.largo + nuevas {
+            self.bloques.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            self.bloques.push(bloque_nuevo()?);
+        }
         Ok(())
+    }
+
+    /// Índice de una ranura vacía, con lugar ya preparado: una libre, una
+    /// nueva o, si no queda otra, la retirada más vieja.
+    fn tomar_ranura(&mut self) -> u32 {
+        if self.libre != SIN_LIBRE {
+            let indice = self.libre;
+            self.libre = core::mem::replace(&mut self.ranura_mut(indice).siguiente, SIN_LIBRE);
+            return indice;
+        }
+        if self.largo < MAX_MANIJAS {
+            assert!(self.largo < self.bloques.len() * RANURAS_BLOQUE, "manijas: se ocupó una ranura sin prepararla");
+            self.largo += 1;
+            return (self.largo - 1) as u32;
+        }
+        let indice = self.retirada_primera;
+        assert!(indice != SIN_LIBRE, "manijas: se ocupó una ranura sin prepararla");
+        let ranura = self.ranura_mut(indice);
+        ranura.generacion = 1;
+        let siguiente = core::mem::replace(&mut ranura.siguiente, SIN_LIBRE);
+        self.retirada_primera = siguiente;
+        if siguiente == SIN_LIBRE {
+            self.retirada_ultima = SIN_LIBRE;
+        }
+        indice
     }
 
     /// Ocupa una ranura (con lugar ya preparado) y devuelve la manija.
     fn ocupar(&mut self, entrada: Entrada) -> Manija {
-        let indice = if self.libre != SIN_LIBRE {
-            let indice = self.libre;
-            let ranura = &mut self.ranuras[indice as usize];
-            self.libre = ranura.siguiente_libre;
-            ranura.siguiente_libre = SIN_LIBRE;
-            ranura.entrada = Some(entrada);
-            indice
-        } else {
-            assert!(
-                self.ranuras.len() < self.ranuras.capacity() && self.ranuras.len() < MAX_MANIJAS,
-                "manijas: se ocupó una ranura sin prepararla"
-            );
-            let indice = self.ranuras.len() as u32;
-            self.ranuras.push(Ranura { generacion: 1, entrada: Some(entrada), siguiente_libre: SIN_LIBRE });
-            indice
-        };
+        let indice = self.tomar_ranura();
         self.ocupadas += 1;
-        armar(indice, self.ranuras[indice as usize].generacion)
+        let ranura = self.ranura_mut(indice);
+        ranura.entrada = Some(entrada);
+        armar(indice, ranura.generacion)
     }
 
     /// Vacía la ranura de una manija válida y devuelve su entrada.
     fn vaciar(&mut self, manija: Manija) -> Result<Entrada, Error> {
         self.entrada(manija)?;
         let (indice, _) = partir(manija);
-        let ranura = &mut self.ranuras[indice as usize];
+        let libre = self.libre;
+        let ranura = self.ranura_mut(indice);
         let entrada = match ranura.entrada.take() {
             Some(entrada) => entrada,
             None => panic!("manijas: ranura validada sin entrada"),
         };
         if ranura.generacion < MAX_GENERACION {
             ranura.generacion += 1;
-            ranura.siguiente_libre = self.libre;
+            ranura.siguiente = libre;
             self.libre = indice;
+        } else {
+            ranura.siguiente = SIN_LIBRE;
+            match self.retirada_ultima {
+                SIN_LIBRE => self.retirada_primera = indice,
+                ultima => self.ranura_mut(ultima).siguiente = indice,
+            }
+            self.retirada_ultima = indice;
         }
         self.ocupadas -= 1;
         Ok(entrada)
@@ -207,17 +293,29 @@ impl Interno {
 impl TablaManijas {
     /// Tabla vacía, sin grupo (sin límite de grupo).
     pub const fn new() -> TablaManijas {
-        TablaManijas {
-            interno: CandadoLectura::new(Interno { ranuras: Vec::new(), libre: SIN_LIBRE, ocupadas: 0, cerrada: false }),
-            grupo: None,
-        }
+        TablaManijas { interno: CandadoLectura::new(Interno::nuevo()), grupo: None, usuarios: AtomicU32::new(1) }
     }
 
     /// Tabla vacía cuyas manijas se cargan a `grupo`.
     pub fn con_grupo(grupo: Arc<Grupo>) -> TablaManijas {
-        TablaManijas {
-            interno: CandadoLectura::new(Interno { ranuras: Vec::new(), libre: SIN_LIBRE, ocupadas: 0, cerrada: false }),
-            grupo: Some(grupo),
+        TablaManijas { interno: CandadoLectura::new(Interno::nuevo()), grupo: Some(grupo), usuarios: AtomicU32::new(1) }
+    }
+
+    /// Suma un proceso que la sostiene. Falla con `EstadoIncorrecto` si ya no
+    /// la sostenía ninguno (sus manijas se cerraron o se están cerrando).
+    pub fn sostener(&self) -> Result<(), Error> {
+        self.usuarios
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| if n == 0 { None } else { n.checked_add(1) })
+            .map(|_| ())
+            .map_err(|_| Error::EstadoIncorrecto)
+    }
+
+    /// Resta un proceso que la sostenía; con el último se cierran todas.
+    pub fn dejar_de_sostener(&self) {
+        let antes = self.usuarios.fetch_sub(1, Ordering::AcqRel);
+        assert!(antes != 0, "manijas: una tabla perdió más procesos de los que la sostenían");
+        if antes == 1 {
+            self.cerrar_todas();
         }
     }
 
@@ -327,20 +425,23 @@ impl TablaManijas {
         })
     }
 
-    /// Cierra todas las manijas y no admite más (fin del proceso).
-    pub fn cerrar_todas(&self) {
-        let ranuras = {
+    /// Cierra todas las manijas y no admite más (fin del último proceso).
+    fn cerrar_todas(&self) {
+        let bloques = {
             let mut interno = self.interno.escribir();
-            interno.cerrada = true;
-            interno.libre = SIN_LIBRE;
-            interno.ocupadas = 0;
-            core::mem::take(&mut interno.ranuras)
+            let vacio = Interno { cerrada: true, ..Interno::nuevo() };
+            core::mem::replace(&mut *interno, vacio).bloques
         };
         let mut cerradas = 0usize;
-        for ranura in ranuras {
-            if let Some(entrada) = ranura.entrada {
-                cerradas += 1;
-                cerrar_manija(&entrada.objeto);
+        for mut bloque in bloques {
+            for ranura in bloque.iter_mut() {
+                if let Some(entrada) = ranura.entrada.take() {
+                    cerradas += 1;
+                    cerrar_manija(&entrada.objeto);
+                }
+            }
+            if crate::cpu::registros::interrupciones_habilitadas() {
+                crate::tareas::planificador::punto_de_preferencia();
             }
         }
         self.descargar(cerradas);

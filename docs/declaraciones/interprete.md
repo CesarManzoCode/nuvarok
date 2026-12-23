@@ -3,8 +3,8 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat]
-decisiones: [D-025, D-026, D-032, D-033, D-035]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones]
+decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044]
 errores: []
 zonas_protegidas: []
 ---
@@ -22,6 +22,13 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
   alimenta el tabulador (órdenes y rutas).
 - Lo que no es una orden se lanza como programa, con la terminal por medio: su
   salida se puede redirigir y ctrl+C lo termina. No recibe `|` ni `<`.
+- Lo que Nuvarok no tiene se busca en Linux, si es la personalidad elegida (una ruta que exista, o un nombre
+  que alguna distribución tenga) y se le presta la terminal, el ancla (con el
+  super sudo corre como root), el escritorio si hay y las asignaciones de
+  delante. ctrl+C le llega como tecla; el código distinto de 0 se dice. `linux
+  <distribucion> <orden…>` elige. El tabulador completa sus órdenes.
+- `distribuciones` lista, instala y quita (pide «si»), con el avance; ctrl+C
+  deja de esperar y el trabajo sigue.
 - ctrl+C corta también las órdenes propias entre archivo y archivo o trozo y
   trozo, y un formateo en su siguiente escritura.
 - Con el super sudo levantado, archivos y cuentas van por las conexiones del

@@ -859,13 +859,14 @@ impl ObjetoMemoria {
         let mut i = 0;
         while i < est.mapeos.len() {
             let m = &est.mapeos[i];
-            let Some(zona) = m.zona.upgrade() else {
-                est.mapeos.swap_remove(i);
-                continue;
-            };
+            // Primero si toca el rango: un objeto puede tener miles de mapeos.
             let a = desde.max(m.pagina);
             let b = hasta.min(m.pagina + m.paginas);
             if a < b {
+                let Some(zona) = m.zona.upgrade() else {
+                    est.mapeos.swap_remove(i);
+                    continue;
+                };
                 let v0 = m.inicio + (a - m.pagina) * PAGINA;
                 let v1 = m.inicio + (b - m.pagina) * PAGINA;
                 zona.cambiar_entradas(v0, v1, accion);

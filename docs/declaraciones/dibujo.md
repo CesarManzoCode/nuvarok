@@ -25,16 +25,23 @@ zona de recorte; nada dibuja fuera.
   opacidad y esquinas redondas, sombra suave (se calcula una vez y se pone
   alrededor, no debajo), desenfoque en caja y desenfoque amplio (reducir a la
   cuarta parte, tres cajas y ampliar).
-- `rejilla`: la pantalla de una terminal con las secuencias de
-  `entorno::terminal`, 2000 renglones pasados, cambio de tamaño que no pierde lo
-  escrito y la paleta de 16 colores de la consola del núcleo.
+- `rejilla`: el único emulador de terminal del sistema, con las secuencias de
+  xterm que describe `entorno::terminal` (pantalla alterna, regiones, 256
+  colores y directo, atributos, anchos dobles, líneas, consultas, ratón, foco,
+  pegado), 2000 renglones pasados y cambio de tamaño que no pierde lo escrito.
+  Lo que no entiende lo descarta entero. Lo que hay que mandarle al programa
+  sale de `respuestas`, `raton`, `rueda`, `foco` y `pegado`. Con `con_espejo`
+  repite la pantalla en quien solo entiende las secuencias de la consola del
+  núcleo (`tomar_espejo`): lo que ella hace igual va tal cual y lo demás se
+  repinta con sus 16 colores.
 
 Solo aritmética entera (el objetivo no tiene coma flotante de hardware). Sobre
 un color o una imagen de un solo color, sombra aparte, las operaciones son
 exactas.
 
 ## Se toca libremente
-El aspecto de la sombra, el tamaño del desenfoque y la paleta.
+El aspecto de la sombra, el tamaño del desenfoque, la paleta y cómo se dibujan
+los adornos de una celda.
 
 ## No tocar sin revisar
 - `mezclar_opaco`: mismos píxeles que `mezclar` sobre algo opaco.
@@ -42,8 +49,10 @@ El aspecto de la sombra, el tamaño del desenfoque y la paleta.
 ## Dónde tener más cuidado
 - `aplicaciones` toma por colores propios los de una celda vacía, y cuenta con
   que `Rejilla::desplazar` positivo va hacia lo pasado.
-- Las firmas de `Lienzo`, `Rect` y `Rejilla` las usan el escritorio y los
-  programas.
+- Las firmas de `Lienzo`, `Rect` y `Rejilla` las usan el escritorio, los
+  programas y `sistema`.
+- El espejo tiene que mover el cursor de la consola de forma relativa en la
+  pantalla principal: la consola trae texto anterior que la rejilla no tiene.
 - Los bucles van por renglón y no reservan memoria: corren en cada cuadro.
 - `Desenfoque::aplicar` exige que la zona quepa en la imagen; si no, deja el
   destino vacío.

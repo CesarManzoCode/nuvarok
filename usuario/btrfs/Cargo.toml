@@ -11,3 +11,4 @@ test = false
 [dependencies]
 comun = { path = "../../comun" }
 cripto = { path = "../cripto" }
+compresion = { path = "../compresion" }

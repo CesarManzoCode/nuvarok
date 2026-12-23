@@ -1,0 +1,71 @@
+---
+id: linux-virtuales
+tipo: declaracion
+capa: personalidad
+codigo: usuario/linux/src/archivos/virtuales.rs, usuario/linux/src/archivos/virtuales/
+depende_de: [biblioteca, estadisticas, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
+decisiones: [D-031, D-035, D-044]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/linux/src/archivos/virtuales/procesos.rs#Quien
+    huella: ""
+    motivo: "Los nodos guardan números de proceso e hilo, nunca referencias: con referencias, un /proc abierto retendría procesos terminados y sus descriptores."
+---
+
+# linux-virtuales
+
+## Qué hace y qué promete
+`/proc`, `/sys`, `/dev` y `/run/udev` de la personalidad: `raiz_proc()`,
+`raiz_sys()`, `raiz_dev()` y `raiz_udev()`. Los árboles son los mismos para todas las distribuciones; lo que
+muestran depende del hilo que pregunta.
+
+- `motor.rs`: el único tipo de nodo. El texto se genera al leer desde la
+  posición 0 (y se conserva para las lecturas siguientes). Permisos por dueño;
+  lo privado de un proceso pide ser él, su usuario o `CAP_SYS_PTRACE`.
+- Solo se puede escribir lo que tiene efecto (`comm`, `oom_score_adj`,
+  `loginuid`, `kernel/hostname`); lo demás es de solo lectura.
+- `maquina.rs`: las cifras de la máquina salen del recurso `Estadisticas`, que
+  llega en el mensaje inicial (`papel::RECURSO`, nombre `estadisticas`) y se
+  toma con `tomar_recursos`. Sin él, los archivos que lo necesitan dan `EIO` y
+  se dice una vez.
+- Lo que Nuvarok no mide no se inventa: la carga de `loadavg` es la de ahora en
+  los tres plazos; `interrupts` da totales por CPU y por aparato sin repartir;
+  no hay intercambio, aparatos de bloques ni fuentes de energía que listar;
+  `power/state` va vacío; `read_bytes` y `write_bytes` de `io` son 0.
+- `/proc/sysvipc` sale de `eventos::proc_sysvipc`, según la distribución.
+- Abrir `/proc/<pid>/fd/N` de algo sin ruta: una tubería da otro extremo, una
+  terminal se vuelve a abrir, un socket y los descriptores anónimos dan `ENXIO`.
+- `aparatos.rs` es la única lista de aparatos: los de `APARATOS` (la clase sale
+  del nombre y del mayor), la tarjeta de sonido, la temperatura y las
+  interfaces. De ella salen `/sys/devices` (con `uevent`, `subsystem`, `dev`),
+  `class`, `bus`, `dev/char` y `udev.rs`. Hoy no hay aparatos de entrada, de
+  gráficos ni de bloques.
+- `udev.rs`: sin demonio ni `control`; `data/` y `tags/seat/` para lo que lee
+  `libudev`. Las interfaces van como `n<número>`.
+- `asound.rs`: `/proc/asound`, solo si hay tarjeta; los flujos se preguntan con
+  `sonido::informe`.
+- `/dev/kmsg` es el registro de lo que los programas escriben en él, no el del
+  núcleo.
+- `/sys/class/net`: nombres y contadores de `red::proc_net("dev")`; los
+  atributos (`address`, `mtu`…) de `red::proc_net("sys/<interfaz>/<nombre>")`,
+  y los que `red` no dé no aparecen.
+
+## Se toca libremente
+Qué archivos hay y su texto; la tabla de `sysctl.rs`; las banderas de CPU.
+
+## No tocar sin revisar
+`procesos.rs#Quien`: guardar `Arc<Proceso>` o `Arc<Hilo>` en un nodo retiene
+procesos terminados y puede cerrar un ciclo con su tabla de descriptores.
+
+## Dónde tener más cuidado
+- Un generador puede correr mientras el lector tiene tomada la posición de su
+  descriptor: nada de aquí espera por la posición de un `Abierto`.
+- Ningún candado queda tomado al copiar a la memoria del programa.
+- `/sys` y `/proc/asound` se arman al montar: la tarjeta se registra antes
+  (`sonido::arrancar`). Un aparato registrado después no aparece en `/sys`.
+- Depende de otras partes: `EspacioLinux::{mapas, cuentas, leer_ajena,
+  escribir_ajena}`, `rutas::resolver`, `Terminal::{numero, grupo_frente}`,
+  `Proceso::{auxv, ejecutable, argumentos, entorno}`.
+
+## Pruebas
+Ninguna escrita.

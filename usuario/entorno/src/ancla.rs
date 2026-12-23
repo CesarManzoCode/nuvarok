@@ -44,16 +44,19 @@ pub mod proteccion {
     pub const CUENTAS: u32 = 1 << 4;
     /// Las protecciones de la base (`AnclaLevantar`).
     pub const BASE: u32 = 1 << 5;
-    pub const TODAS: u32 = (1 << 6) - 1;
+    /// Tener más de un gestor de paquetes (D-028).
+    pub const GESTORES: u32 = 1 << 6;
+    pub const TODAS: u32 = (1 << 7) - 1;
 
     /// Nombre corto (el de la clave `ancla.<nombre>` de la configuración).
-    pub const NOMBRES: [(u32, &str); 6] = [
+    pub const NOMBRES: [(u32, &str); 7] = [
         (DISCOS, "discos"),
         (SISTEMA, "sistema"),
         (ARRANQUE, "arranque"),
         (APARATOS, "aparatos"),
         (CUENTAS, "cuentas"),
         (BASE, "base"),
+        (GESTORES, "gestores"),
     ];
 }
 

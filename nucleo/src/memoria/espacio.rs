@@ -48,6 +48,7 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::mem::size_of;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 use comun::arranque::disposicion::{HUESPED_FIN, USUARIO_FIN, USUARIO_INICIO};
@@ -60,12 +61,15 @@ use super::tlb::LoteTlb;
 use super::{DirFisica, DirVirtual, PAGINA, alinear_abajo, alinear_arriba, cpu_actual, pcid};
 use crate::cpu::MascaraCpus;
 use crate::objetos::{Objeto, Senales};
-use crate::sinc::{Cerrojo, Una};
+use crate::sinc::{CandadoLectura, Cerrojo, Una};
 
 /// Separación mínima entre una región que ubica el núcleo y sus vecinas.
 const GUARDA: u64 = PAGINA;
-/// Regiones como mucho por zona.
+/// Regiones como mucho por zona. El vector lleno mide lo mismo que el bloque
+/// más grande que da el montón (ver `Region`): con más no podría crecer.
 const MAX_REGIONES: usize = 65536;
+/// Direcciones de futex compartidos que se pueden registrar por zona.
+const MAX_FUTEX_COMPARTIDOS: usize = 4096;
 /// Intentos de ubicar una región al azar antes de buscar el primer hueco.
 const INTENTOS_AZAR: u32 = 64;
 /// Bytes que cubre una entrada del PML4.
@@ -144,16 +148,17 @@ impl Rangos {
 // Regiones
 // ---------------------------------------------------------------------------
 
-/// Una región mapeada.
+/// Una región mapeada. Mide 64 bytes para que `MAX_REGIONES` quepan en un
+/// bloque del montón (E-238); por eso los permisos van en un byte.
 struct Region {
     inicio: u64,
     largo: u64,
-    /// `mapeo::LEER/ESCRIBIR/EJECUTAR` actuales.
-    permisos: u32,
-    /// Lo más que se puede pedir (de los derechos de la manija de memoria).
-    maximos: u32,
     /// `mapeo::CRECE_ABAJO` y las demás opciones con que se mapeó.
     opciones: u32,
+    /// `mapeo::LEER/ESCRIBIR/EJECUTAR` actuales.
+    permisos: PermisosRegion,
+    /// Lo más que se puede pedir (de los derechos de la manija de memoria).
+    maximos: PermisosRegion,
     /// El objeto tal como se mapeó (puede ser una rebanada).
     memoria: Arc<ObjetoMemoria>,
     /// Desplazamiento en `memoria` de `inicio`.
@@ -161,6 +166,24 @@ struct Region {
     /// Página de la raíz de `memoria` que está en `inicio`.
     pagina_raiz: u64,
     registro: RegistroMapeo,
+}
+
+const _: () = assert!(size_of::<Region>() == 64);
+
+/// `mapeo::PERMISOS` en un byte.
+#[derive(Clone, Copy)]
+struct PermisosRegion(u8);
+
+const _: () = assert!(mapeo::PERMISOS <= u8::MAX as u32);
+
+impl PermisosRegion {
+    fn nuevos(permisos: u32) -> PermisosRegion {
+        PermisosRegion((permisos & mapeo::PERMISOS) as u8)
+    }
+
+    fn valor(self) -> u32 {
+        u32::from(self.0)
+    }
 }
 
 impl Region {
@@ -325,6 +348,15 @@ pub(super) struct Zona {
     /// Espacios excluidos del respaldo que usan esta zona (una anfitriona
     /// puede ser de varios): con alguno, lo mapeado en ella no sale.
     excluidos: AtomicU32,
+    /// Espacios que la usan. El último que se destruye la vacía (E-241).
+    usuarios: AtomicU32,
+    /// Dirección de la página de tiempo, si vive en esta zona (0 = sin
+    /// mapear): una sola para todos los que comparten una anfitriona.
+    pagina_tiempo: AtomicU64,
+    /// Direcciones registradas con `FutexCompartido`, en orden.
+    futex_compartidos: CandadoLectura<Vec<u64>>,
+    /// Cuántas hay, para no tomar el candado cuando no hay ninguna.
+    cantidad_futex: AtomicU32,
 }
 
 impl Zona {
@@ -345,7 +377,22 @@ impl Zona {
             huesped: info_huesped,
             mascara: MascaraCpus::vacia(),
             excluidos: AtomicU32::new(0),
+            usuarios: AtomicU32::new(1),
+            pagina_tiempo: AtomicU64::new(0),
+            futex_compartidos: CandadoLectura::new(Vec::new()),
+            cantidad_futex: AtomicU32::new(0),
         }))
+    }
+
+    /// Olvida los futex compartidos de `[a, b)`, que se está desmapeando.
+    fn olvidar_futex(&self, a: u64, b: u64) {
+        if self.cantidad_futex.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut lista = self.futex_compartidos.escribir();
+        let (i, j) = (lista.partition_point(|&d| d < a), lista.partition_point(|&d| d < b));
+        lista.drain(i..j);
+        self.cantidad_futex.store(lista.len() as u32, Ordering::Release);
     }
 
     /// Indica si la usa algún proceso excluido del respaldo.
@@ -594,6 +641,7 @@ impl Zona {
         // mapeo, ninguna operación suya puede dejar una hoja vieja con permisos de más.
         self.secuencia.fetch_add(1, Ordering::AcqRel);
         self.limpiar_tablas(a, b);
+        self.olvidar_futex(a, b);
         sacadas.extend(regiones.drain(i..j));
         Ok(sacadas)
     }
@@ -691,8 +739,8 @@ pub struct Espacio {
     anfitriona: Option<Arc<Zona>>,
     /// Ranuras del PML4 de la zona huésped.
     ranuras_huesped: Option<(u32, u32)>,
-    /// Dirección de la página de tiempo (0 = sin mapear todavía).
-    pagina_tiempo: AtomicU64,
+    /// La zona anfitriona nació con otro espacio (`PROCESO_ANFITRION_COMPARTIDO`).
+    anfitriona_ajena: bool,
     /// Fallos de página atendidos en este espacio.
     fallos: AtomicU64,
     /// Proceso del que depende la memoria del sistema (paginadores, política):
@@ -731,14 +779,19 @@ pub fn memoria_pagina_tiempo() -> Arc<ObjetoMemoria> {
 }
 
 impl Espacio {
-    fn construir(principal: Arc<Zona>, anfitriona: Option<Arc<Zona>>, ranuras_huesped: Option<(u32, u32)>) -> Arc<Espacio> {
+    fn construir(
+        principal: Arc<Zona>,
+        anfitriona: Option<Arc<Zona>>,
+        ranuras_huesped: Option<(u32, u32)>,
+        anfitriona_ajena: bool,
+    ) -> Arc<Espacio> {
         Arc::new(Espacio {
             id: crate::objetos::nuevo_id(),
             senales: Senales::new(0),
             principal,
             anfitriona,
             ranuras_huesped,
-            pagina_tiempo: AtomicU64::new(0),
+            anfitriona_ajena,
             fallos: AtomicU64::new(0),
             critico: AtomicBool::new(false),
             exclusion: Arc::new(AtomicBool::new(false)),
@@ -751,13 +804,13 @@ impl Espacio {
     pub fn nuevo(con_huesped: Option<(u32, u32)>) -> Result<Arc<Espacio>, Error> {
         let Some(ranuras) = con_huesped else {
             let principal = Zona::nueva(ClaseZona::Unica, [(USUARIO_INICIO, USUARIO_FIN), (0, 0)])?;
-            return Ok(Self::construir(principal, None, None));
+            return Ok(Self::construir(principal, None, None, false));
         };
         let (huesped, anfitrion) = tramos_huesped(ranuras)?;
         let principal = Zona::nueva(ClaseZona::Huesped, [huesped, (0, 0)])?;
         let anfitriona = Zona::nueva(ClaseZona::Anfitriona, anfitrion)?;
         Self::unir(&anfitriona, &principal)?;
-        Ok(Self::construir(principal, Some(anfitriona), Some(ranuras)))
+        Ok(Self::construir(principal, Some(anfitriona), Some(ranuras), false))
     }
 
     /// Espacio con zona huésped que comparte la zona anfitriona de `otro`
@@ -772,7 +825,9 @@ impl Espacio {
         let (huesped, _) = tramos_huesped(ranuras)?;
         let principal = Zona::nueva(ClaseZona::Huesped, [huesped, (0, 0)])?;
         Self::unir(&anfitriona, &principal)?;
-        Ok(Self::construir(principal, Some(anfitriona), Some(ranuras)))
+        // `otro` la usa mientras dure esta función: la cuenta no está en 0.
+        anfitriona.usuarios.fetch_add(1, Ordering::AcqRel);
+        Ok(Self::construir(principal, Some(anfitriona), Some(ranuras), true))
     }
 
     /// Hace que la U de `principal` apunte las tablas de `anfitriona`.
@@ -944,8 +999,8 @@ impl Espacio {
             let region = Region {
                 inicio,
                 largo,
-                permisos: opciones & mapeo::PERMISOS,
-                maximos,
+                permisos: PermisosRegion::nuevos(opciones),
+                maximos: PermisosRegion::nuevos(maximos),
                 opciones: opciones & (mapeo::CRECE_ABAJO | mapeo::ZONA_HUESPED | OPCION_PILA_SOMBRA),
                 memoria: memoria.clone(),
                 desplazamiento,
@@ -1031,7 +1086,7 @@ impl Espacio {
         let mut i = primera_desde(&regiones, direccion);
         while cursor < fin {
             let r = regiones.get(i).filter(|r| r.inicio <= cursor).ok_or(Error::NoEncontrado)?;
-            validar_permisos(permisos, r.maximos, w_x)?;
+            validar_permisos(permisos, r.maximos.valor(), w_x)?;
             cursor = r.fin();
             i += 1;
         }
@@ -1040,10 +1095,10 @@ impl Espacio {
         let i = primera_desde(&regiones, direccion);
         let mut restringe = false;
         for r in regiones[i..].iter_mut().take_while(|r| r.inicio < fin) {
-            if r.permisos & !permisos != 0 {
+            if r.permisos.valor() & !permisos != 0 {
                 restringe = true;
             }
-            r.permisos = permisos;
+            r.permisos = PermisosRegion::nuevos(permisos);
         }
         if restringe {
             zona.secuencia.fetch_add(1, Ordering::AcqRel);
@@ -1073,7 +1128,7 @@ impl Espacio {
                 let a = r.inicio.max(direccion);
                 let b = r.fin().min(fin);
                 let escribe = matches!(operacion, OperacionMemoria::Descartar | OperacionMemoria::Cero);
-                if escribe && r.permisos & mapeo::ESCRIBIR == 0 {
+                if escribe && r.permisos.valor() & mapeo::ESCRIBIR == 0 {
                     return Err(Error::SinDerechos);
                 }
                 tramos.try_reserve(1).map_err(|_| Error::SinMemoria)?;
@@ -1147,7 +1202,7 @@ impl Espacio {
                 },
             };
             let r = &regiones[i];
-            let p = r.permisos;
+            let p = r.permisos.valor();
             let sombra = r.opciones & OPCION_PILA_SOMBRA != 0;
             let permitido = match pedido {
                 Pedido::Leer | Pedido::Confirmar => p != 0,
@@ -1353,7 +1408,7 @@ impl Espacio {
             let info = InfoRegion {
                 inicio: r.inicio,
                 largo: r.largo,
-                permisos: r.permisos,
+                permisos: r.permisos.valor(),
                 opciones: r.opciones,
                 id_memoria: r.memoria.id(),
                 desplazamiento: r.desplazamiento,
@@ -1374,11 +1429,48 @@ impl Espacio {
         Some((r.raiz().id(), desplazamiento))
     }
 
+    /// Zona de `direccion`; para una fuera de todas, la principal.
+    fn zona_o_principal(&self, direccion: u64) -> &Zona {
+        self.zona_de(direccion).unwrap_or(&self.principal)
+    }
+
+    /// Identificador de la zona donde está `direccion`, que nunca se repite:
+    /// los espacios que comparten zona anfitriona ven el mismo en ella.
+    pub fn id_de_zona(&self, direccion: u64) -> u64 {
+        self.zona_o_principal(direccion).id
+    }
+
+    /// Marca `direccion` como futex compartido entre procesos
+    /// (`FutexCompartido`). La marca es de la zona y se va al desmapearla.
+    pub fn registrar_futex_compartido(&self, direccion: u64) -> Result<(), Error> {
+        let zona = self.zona_de(direccion).ok_or(Error::DireccionInvalida)?;
+        // Con el cerrojo de regiones: no se desmapea entre mirar y registrar.
+        let regiones = zona.regiones.lock();
+        buscar(&regiones, direccion).ok_or(Error::DireccionInvalida)?;
+        let mut lista = zona.futex_compartidos.escribir();
+        if let Err(posicion) = lista.binary_search(&direccion) {
+            if lista.len() >= MAX_FUTEX_COMPARTIDOS {
+                return Err(Error::SinRecursos);
+            }
+            lista.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            lista.insert(posicion, direccion);
+            zona.cantidad_futex.store(lista.len() as u32, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    pub fn es_futex_compartido(&self, direccion: u64) -> bool {
+        let zona = self.zona_o_principal(direccion);
+        zona.cantidad_futex.load(Ordering::Acquire) != 0
+            && zona.futex_compartidos.leer().binary_search(&direccion).is_ok()
+    }
+
     /// Bytes residentes en las regiones del espacio (una página compartida
-    /// por dos regiones cuenta dos veces).
+    /// por dos regiones cuenta dos veces). Una zona anfitriona compartida
+    /// cuenta solo en el espacio que la creó.
     pub fn bytes_residentes(&self) -> Result<u64, Error> {
         let mut tramos: Vec<(Arc<ObjetoMemoria>, u64, u64)> = Vec::new();
-        for zona in core::iter::once(&self.principal).chain(self.anfitriona.iter()) {
+        for zona in core::iter::once(&self.principal).chain(self.anfitriona.iter().filter(|_| !self.anfitriona_ajena)) {
             let regiones = zona.regiones.lock();
             tramos.try_reserve(regiones.len()).map_err(|_| Error::SinMemoria)?;
             for r in regiones.iter() {
@@ -1446,7 +1538,7 @@ impl Espacio {
             let tramo = self.zona_de(cursor).and_then(|zona| {
                 let regiones = zona.regiones.lock();
                 let r = &regiones[buscar(&regiones, cursor)?];
-                if r.maximos & requerido == 0 {
+                if r.maximos.valor() & requerido == 0 {
                     return None;
                 }
                 let n = (r.fin() - cursor).min(fin - cursor).min(TRAMO_COPIA);
@@ -1474,16 +1566,17 @@ impl Espacio {
     // --- Página de tiempo ---------------------------------------------------
 
     /// Dirección de la página de tiempo de este proceso (solo lectura, en una
-    /// dirección al azar). La mapea la primera vez.
+    /// dirección al azar). La mapea la primera vez; los que comparten zona
+    /// anfitriona usan la misma.
     pub fn direccion_pagina_tiempo(&self) -> Result<u64, Error> {
-        let actual = self.pagina_tiempo.load(Ordering::Acquire);
+        let zona = self.anfitriona.as_ref().unwrap_or(&self.principal);
+        let actual = zona.pagina_tiempo.load(Ordering::Acquire);
         if actual != 0 {
             return Ok(actual);
         }
         let memoria = memoria_pagina_tiempo();
-        let zona = self.anfitriona.as_ref().unwrap_or(&self.principal);
         let dir = self.mapear_en(zona, mapeo::LEER, false, 0, &memoria, mapeo::LEER, 0, PAGINA)?;
-        match self.pagina_tiempo.compare_exchange(0, dir, Ordering::AcqRel, Ordering::Acquire) {
+        match zona.pagina_tiempo.compare_exchange(0, dir, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => Ok(dir),
             Err(otra) => {
                 // Otro hilo la mapeó a la vez: queda la suya.
@@ -1491,6 +1584,18 @@ impl Espacio {
                 Ok(otra)
             }
         }
+    }
+
+    /// Indica si `[a, b)` no toca ninguna región.
+    pub fn esta_libre(&self, a: u64, b: u64) -> bool {
+        self.zonas_en(a, b).all(|zona| libre(&zona.regiones.lock(), a, b))
+    }
+
+    /// Tramos de direcciones donde vive el código del programa: los de la
+    /// zona anfitriona o, sin huésped, todo el espacio de usuario. Alguno
+    /// puede ser vacío.
+    pub fn tramos_de_programa(&self) -> [(u64, u64); 2] {
+        self.anfitriona.as_ref().unwrap_or(&self.principal).tramos
     }
 }
 
@@ -1533,7 +1638,7 @@ impl Drop for Espacio {
             anfitriona.excluidos.fetch_sub(1, Ordering::AcqRel);
         }
         if let Some(anfitriona) = &self.anfitriona
-            && Arc::strong_count(anfitriona) == 1
+            && anfitriona.usuarios.fetch_sub(1, Ordering::AcqRel) == 1
         {
             // Último espacio que usa esta zona anfitriona: nadie más puede llegar a ella.
             vaciar_zona(anfitriona);

@@ -25,6 +25,21 @@ zonas_protegidas:
   - ruta: usuario/cripto/src/xts.rs#Xts
     huella: ""
     motivo: "Cómo queda cifrado cada sector en el disco: cambiar el ajuste, el multiplicador o el robo de texto deja ilegibles los volúmenes existentes."
+  - ruta: usuario/cripto/src/entero.rs#montgomery
+    huella: ""
+    motivo: "De esta multiplicación dependen RSA y las curvas: un error no falla al compilar, rechaza firmas buenas o acepta malas."
+  - ruta: usuario/cripto/src/rsa.rs#Publica
+    huella: ""
+    motivo: "Aflojar la comparación del relleno permite falsificar firmas."
+  - ruta: usuario/cripto/src/ec.rs#Grupo
+    huella: ""
+    motivo: "La validación de puntos y escalares y la multiplicación sin saltos por la clave privada."
+  - ruta: usuario/cripto/src/ed25519.rs#verificar
+    huella: ""
+    motivo: "Las comprobaciones de codificación canónica y de orden pequeño."
+  - ruta: usuario/cripto/src/gcm.rs#multiplicar
+    huella: ""
+    motivo: "La autenticación de AES-GCM, sin tablas ni saltos por la clave."
   - ruta: usuario/cripto/src/lib.rs#borrar_todo
     huella: ""
     motivo: "Las escrituras volátiles son lo que impide que el compilador quite el borrado de las claves."
@@ -35,7 +50,8 @@ zonas_protegidas:
 La caja de primitivas de cifrado del modo usuario (`usuario/cripto`), escrita
 el 2026-12-21 a partir de las especificaciones, sin copiar código
 ([D-011](../decisiones/D-011.md), [D-029](../decisiones/D-029.md)). La usan
-[cifrado](cifrado.md), [usuarios](usuarios.md) y [btrfs](btrfs.md). Lo
+[cifrado](cifrado.md), [usuarios](usuarios.md), [btrfs](btrfs.md) y
+[paquetes](paquetes.md) (lo de claves públicas y AEAD, del 2026-12-22). Lo
 aprendido está en [I-041](../investigacion/externa/I-041.md).
 
 ## Qué hace y qué promete
@@ -49,6 +65,13 @@ aprendido está en [I-041](../investigacion/externa/I-041.md).
 - `sha1`, `sha256`, `sha512` (incrementales por `resumen::Resumen`, o por
   nombre con `Algoritmo`), `hmac` y `pbkdf2`.
 - `argon2::{argon2id, argon2i}` y `blake2b`.
+- `Hash` (SHA-1, 224, 256, 384 y 512 elegidos en el momento, por partes y con
+  HMAC) y `hkdf`.
+- `gcm::Gcm` y `chacha` (ChaCha20-Poly1305): cifran en su sitio; al descifrar,
+  si la etiqueta no es, no tocan nada.
+- `rsa::Publica` (PKCS#1 v1.5 y PSS, 1024 a 8192 bits), `ed25519::verificar`,
+  `ec` (P-256 y P-384: ECDSA y ECDH) y `x25519`. No firman. Puntos, escalares y
+  claves se validan.
 - `igual_constante`, `borrar`, `borrar_todo`. Las claves expandidas de `Aes`
   se borran al soltarlas.
 
@@ -64,6 +87,8 @@ pasar los vectores de la sección de pruebas de [inicio](inicio.md), con todos
 los motores.
 
 ## Dónde tener más cuidado
+- Lo de claves públicas, HKDF y AEAD no tiene todavía vectores en
+  [inicio](inicio.md).
 - La versión por software de AES es mucho más lenta que la del procesador.
 - El borrado cubre las claves que guarda la caja; no los registros ni las
   copias que el compilador deje en la pila.

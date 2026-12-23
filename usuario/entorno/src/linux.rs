@@ -1,0 +1,225 @@
+//! Contrato de `linux`, la personalidad que corre los programas de Linux
+//! (puntos 21 a 25, D-016, D-031 y D-044), y su cliente. Hay una por sesión:
+//! la arranca `sistema` y le llega a cada programa como `sesion::LINUX`.
+//!
+//! La personalidad le habla a quien le pidió un trabajo por el canal que le
+//! da al empezarlo; al cerrarlo, el programa recibe `SIGHUP`.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca::interfaz::{Instante, PLAZO_INFINITO};
+use biblioteca::{Canal, Error};
+
+use crate::codec::{Escritor, Lector};
+use crate::llamar::{Conexion, Fallo, R};
+
+pub const NOMBRE_ARCHIVO: &str = "linux.elf";
+/// La primera conexión, en el mensaje inicial de `linux.elf`: la de `sistema`.
+pub const NOMBRE_CANAL: &str = "linux";
+/// Donde viven las distribuciones: `/linux/<id>/` es la raíz de cada una y
+/// `/linux/<id>.conf` lo que se sabe de ella (`entorno::distribuciones`).
+pub const RUTA: &str = "/linux";
+/// El `estado` de `/linux/<id>.conf` cuando está instalada del todo; con cualquier
+/// otro no se corre nada de ella.
+pub const ESTADO_LISTA: &str = "lista";
+
+/// La clave con la que el usuario elige su personalidad (P-13), y el valor con
+/// que corren los programas de Linux.
+pub const CLAVE_PERSONALIDAD: &str = "sistema.personalidad";
+pub const PERSONALIDAD: &str = "linux";
+
+pub mod orden {
+    /// `Trabajo` → canal del trabajo. Adjuntas, en este orden y solo las que
+    /// digan sus banderas: terminal, ancla, escritorio.
+    pub const EJECUTAR: u32 = 1;
+    /// Textos distribución (vacío = todas, la predeterminada primero) y orden
+    /// → textos distribución y ruta dentro de ella. `NoEncontrado` si no está.
+    pub const BUSCAR: u32 = 2;
+    /// → `u32` cuántas y cada `Aplicacion`.
+    pub const APLICACIONES: u32 = 3;
+    /// Texto prefijo → textos: órdenes de todas las distribuciones que empiezan así.
+    pub const COMPLETAR: u32 = 4;
+    /// Las distribuciones cambiaron: se vuelve a leer `/linux`.
+    pub const RELEER: u32 = 5;
+}
+
+/// Lo que se quiere correr.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trabajo {
+    /// Vacía = la primera que tenga la orden, empezando por la predeterminada.
+    pub distribucion: String,
+    /// La orden (nombre o ruta de Linux) y sus argumentos.
+    pub argumentos: Vec<String>,
+    /// Variables que se agregan a las del entorno normal (`NOMBRE=valor`).
+    pub entorno: Vec<String>,
+    /// Directorio actual, en rutas de Nuvarok (vacío = el inicio de la persona).
+    pub directorio: String,
+    /// Va adjunta una terminal (`entorno::terminal`), con este tamaño. Mientras
+    /// el trabajo corre, solo él lee de ella.
+    pub terminal: Option<(u32, u32)>,
+    /// Va adjunta una conexión con `ancla`. Si tiene abierta `SISTEMA`, el
+    /// programa corre como root de su distribución.
+    pub ancla: bool,
+    /// Va adjunta una conexión con el escritorio.
+    pub escritorio: bool,
+}
+
+impl Trabajo {
+    pub fn escribir(&self, e: &mut Escritor) {
+        let (columnas, filas) = self.terminal.unwrap_or_default();
+        let banderas = u32::from(self.terminal.is_some()) | u32::from(self.ancla) << 1 | u32::from(self.escritorio) << 2;
+        e.texto(&self.distribucion).textos(&self.argumentos).textos(&self.entorno).texto(&self.directorio);
+        e.u32(banderas).u32(columnas).u32(filas);
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<Trabajo, Error> {
+        let (distribucion, argumentos, entorno, directorio) = (l.texto()?, l.textos()?, l.textos()?, l.texto()?);
+        let (b, columnas, filas) = (l.u32()?, l.u32()?, l.u32()?);
+        Ok(Trabajo {
+            distribucion,
+            argumentos,
+            entorno,
+            directorio,
+            terminal: (b & 1 != 0).then_some((columnas, filas)),
+            ancla: b & 2 != 0,
+            escritorio: b & 4 != 0,
+        })
+    }
+}
+
+/// Una aplicación con ventana instalada en una distribución (su `.desktop`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Aplicacion {
+    pub distribucion: String,
+    /// Nombre del archivo, sin `.desktop`.
+    pub id: String,
+    pub nombre: String,
+    pub comentario: String,
+    pub argumentos: Vec<String>,
+    pub en_terminal: bool,
+}
+
+impl Aplicacion {
+    pub fn escribir(&self, e: &mut Escritor) {
+        e.texto(&self.distribucion).texto(&self.id).texto(&self.nombre).texto(&self.comentario);
+        e.textos(&self.argumentos).u32(u32::from(self.en_terminal));
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<Aplicacion, Error> {
+        Ok(Aplicacion {
+            distribucion: l.texto()?,
+            id: l.texto()?,
+            nombre: l.texto()?,
+            comentario: l.texto()?,
+            argumentos: l.textos()?,
+            en_terminal: l.u32()? != 0,
+        })
+    }
+}
+
+/// Cómo acabó un trabajo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Final {
+    /// Terminó con este código.
+    Codigo(i32),
+    /// Lo mató esta señal.
+    Senal(i32),
+}
+
+impl Final {
+    pub fn bytes(self) -> Vec<u8> {
+        let mut e = Escritor::default();
+        match self {
+            Final::Codigo(c) => e.u32(1).i32(c),
+            Final::Senal(s) => e.u32(2).i32(s),
+        };
+        e.0
+    }
+
+    pub fn leer(datos: &[u8]) -> Result<Final, Error> {
+        let mut l = Lector(datos);
+        match (l.u32()?, l.i32()?) {
+            (1, c) => Ok(Final::Codigo(c)),
+            (2, s) => Ok(Final::Senal(s)),
+            _ => Err(Error::FormatoInvalido),
+        }
+    }
+
+    /// El código como lo da un intérprete (128 + señal).
+    pub fn como_codigo(self) -> i32 {
+        match self {
+            Final::Codigo(c) => c,
+            Final::Senal(s) => 128 + s,
+        }
+    }
+}
+
+/// Un trabajo corriendo.
+#[derive(Debug)]
+pub struct EnMarcha(pub Canal);
+
+impl EnMarcha {
+    /// Espera a que termine. `ParCerrado` si la personalidad se fue.
+    pub fn esperar(&self) -> Result<Final, Error> {
+        self.esperar_hasta(PLAZO_INFINITO)
+    }
+
+    pub fn esperar_hasta(&self, plazo: Instante) -> Result<Final, Error> {
+        loop {
+            match self.0.esperar_mensaje(plazo) {
+                Ok(m) => return Final::leer(&m.datos),
+                Err(Error::Interrumpido) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Linux(pub Conexion);
+
+impl Linux {
+    pub fn nuevo(canal: Canal) -> Linux {
+        Linux(Conexion::nueva(canal))
+    }
+
+    /// `t` dice cuáles de los canales van; se envía una copia de cada uno.
+    pub fn ejecutar(&self, t: &Trabajo, terminal: Option<&Canal>, ancla: Option<&Canal>, escritorio: Option<&Canal>) -> R<EnMarcha> {
+        let t = Trabajo {
+            terminal: terminal.map(|_| t.terminal.unwrap_or((80, 25))),
+            ancla: ancla.is_some(),
+            escritorio: escritorio.is_some(),
+            ..t.clone()
+        };
+        let mut e = Escritor::default();
+        t.escribir(&mut e);
+        let adjuntas: Vec<&biblioteca::Manija> = [terminal, ancla, escritorio].into_iter().flatten().map(|c| c.manija()).collect();
+        Ok(EnMarcha(self.0.pedir(orden::EJECUTAR, &e, &adjuntas)?.canal()?))
+    }
+
+    pub fn buscar(&self, distribucion: &str, orden: &str) -> R<(String, String)> {
+        let v = self.0.pedir(orden::BUSCAR, Escritor::default().texto(distribucion).texto(orden), &[])?;
+        let mut l = v.lector();
+        Ok((l.texto()?, l.texto()?))
+    }
+
+    pub fn aplicaciones(&self) -> R<Vec<Aplicacion>> {
+        let v = self.0.orden(orden::APLICACIONES)?;
+        let mut l = v.lector();
+        let n = l.u32()?;
+        (0..n).map(|_| Aplicacion::leer(&mut l).map_err(Fallo::from)).collect()
+    }
+
+    pub fn completar(&self, prefijo: &str) -> R<Vec<String>> {
+        Ok(self.0.pedir(orden::COMPLETAR, Escritor::default().texto(prefijo), &[])?.lector().textos()?)
+    }
+
+    pub fn releer(&self) -> R<()> {
+        self.0.orden(orden::RELEER).map(drop)
+    }
+
+    pub fn conectar(&self) -> R<Linux> {
+        Ok(Linux::nuevo(self.0.conectar_canal()?))
+    }
+}

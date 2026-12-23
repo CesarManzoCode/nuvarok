@@ -6,7 +6,6 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use comun::arranque::disposicion::{USUARIO_FIN, USUARIO_INICIO};
 use comun::elf::Elf;
 use comun::llamadas::{Error, Manija, derechos, mapeo, papel};
 
@@ -19,6 +18,8 @@ use crate::tareas::{self, Grupo, Hilo, MAX_NOMBRE, Proceso, SimbolosPrograma};
 
 /// Tamaño de la pila del hilo principal.
 pub(super) const TAMANO_PILA: u64 = 1 << 20;
+/// Intentos de encontrar una base de carga libre.
+const INTENTOS_BASE: u32 = 64;
 /// Nombre del hilo principal.
 const NOMBRE_HILO: &str = "principal";
 
@@ -148,7 +149,7 @@ pub(super) fn cargar_imagen(
     cargo: Option<Arc<Grupo>>,
 ) -> Result<Imagen, Error> {
     let nombre = proceso.nombre();
-    let base = elegir_base(plan.tamano_imagen, plan.alineacion).inspect_err(|_| {
+    let base = elegir_base(espacio, plan.tamano_imagen, plan.alineacion).inspect_err(|_| {
         crate::error!(
             "programas: la imagen de «{nombre}» ({} bytes, alineación {:#x}) no cabe en el espacio de usuario",
             plan.tamano_imagen,
@@ -275,20 +276,40 @@ fn armar(paquete: &Paquete<'_>, plan: &Plan<'_>, proceso: &Arc<Proceso>, espacio
     })
 }
 
-/// Base de carga al azar, uniforme entre todas las posiciones válidas:
-/// múltiplo de `alineacion`, con la imagen entera dentro del espacio de
-/// usuario y una página libre a cada lado.
-fn elegir_base(tamano_imagen: u64, alineacion: u64) -> Result<u64, Error> {
-    let primera = alinear_arriba(USUARIO_INICIO + PAGINA, alineacion).ok_or(Error::FueraDeRango)?;
-    let ultima = USUARIO_FIN
-        .checked_sub(PAGINA)
-        .and_then(|tope| tope.checked_sub(tamano_imagen))
-        .ok_or(Error::FueraDeRango)?;
-    if ultima < primera {
+/// Base de carga al azar, uniforme entre todas las posiciones válidas de los
+/// tramos donde vive el código del programa (en un espacio con huésped, los de
+/// la zona anfitriona: la imagen, como la pila, nunca cae en la zona huésped):
+/// múltiplo de `alineacion`, con la imagen entera dentro de un tramo y una
+/// página libre a cada lado. Prueba hasta dar con un lugar libre: en una zona
+/// anfitriona compartida puede haber ya otras regiones.
+fn elegir_base(espacio: &Espacio, tamano_imagen: u64, alineacion: u64) -> Result<u64, Error> {
+    let posiciones = espacio.tramos_de_programa().map(|(inicio, fin)| posiciones_en(inicio, fin, tamano_imagen, alineacion));
+    let total = posiciones[0].1 + posiciones[1].1;
+    if total == 0 {
         return Err(Error::FueraDeRango);
     }
-    let posiciones = (ultima - primera) / alineacion + 1;
-    Ok(primera + aleatorio_menor_que(posiciones) * alineacion)
+    for _ in 0..INTENTOS_BASE {
+        let k = aleatorio_menor_que(total);
+        let base = if k < posiciones[0].1 {
+            posiciones[0].0 + k * alineacion
+        } else {
+            posiciones[1].0 + (k - posiciones[0].1) * alineacion
+        };
+        if espacio.esta_libre(base - PAGINA, base + tamano_imagen + PAGINA) {
+            return Ok(base);
+        }
+    }
+    Err(Error::SinRecursos)
+}
+
+/// Primera base posible en `[inicio, fin)` y cuántas hay (0 si no cabe).
+fn posiciones_en(inicio: u64, fin: u64, tamano_imagen: u64, alineacion: u64) -> (u64, u64) {
+    let primera = inicio.checked_add(PAGINA).and_then(|a| alinear_arriba(a, alineacion));
+    let ultima = fin.checked_sub(PAGINA).and_then(|tope| tope.checked_sub(tamano_imagen));
+    match (primera, ultima) {
+        (Some(primera), Some(ultima)) if primera <= ultima => (primera, (ultima - primera) / alineacion + 1),
+        _ => (0, 0),
+    }
 }
 
 /// Número al azar uniforme en `[0, n)`, con `n > 0`: descarta los valores de

@@ -8,13 +8,18 @@
 //!   (`terminar`): a cada hilo vivo se le pide terminar (cada uno muere al
 //!   volver a usuario o al despertar de una espera interrumpible) y el último
 //!   en morir lo finaliza. Si nunca arrancó, se finaliza en el acto.
-//! - Al finalizar: guarda el código de salida, cierra todas sus manijas,
-//!   suelta el mapa de puertos, los símbolos y los futex compartidos, sale de
-//!   su grupo y activa `TERMINADO`. El objeto sigue vivo mientras haya
-//!   manijas (para leer el código); su espacio se libera con la última
-//!   referencia (el proceso o las manijas del espacio).
+//! - Al finalizar: guarda el código de salida, deja de sostener su tabla de
+//!   manijas (que se cierra entera si era el último proceso que la sostenía),
+//!   suelta el mapa de puertos y los símbolos, sale de su grupo y activa
+//!   `TERMINADO`. El objeto sigue vivo mientras haya manijas (para leer el
+//!   código); su espacio se libera con la última referencia (el proceso o las
+//!   manijas del espacio).
 //! - Si se cierra la última manija de un proceso que nunca arrancó, se
 //!   finaliza (así no quedan ciclos de manijas).
+//!
+//! La tabla de manijas es propia o la de otro proceso
+//! (`PROCESO_MANIJAS_COMPARTIDAS`, ver `objetos::manijas`): uno que se une la
+//! sostiene desde que arranca, no antes.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -34,8 +39,6 @@ use crate::sinc::Candado;
 
 /// Largo máximo del nombre de un proceso o de un hilo, en bytes.
 pub const MAX_NOMBRE: usize = 32;
-/// Direcciones de futex compartidos que puede registrar un proceso.
-pub const MAX_FUTEX_COMPARTIDOS: usize = 4096;
 
 /// Derechos de una manija nueva de proceso.
 const DERECHOS_PROCESO: u32 = derechos::DUPLICAR
@@ -51,6 +54,7 @@ const DERECHOS_PROCESO: u32 = derechos::DUPLICAR
 
 /// ELF del programa registrado con `ProcesoSimbolos`, para traducir
 /// direcciones a nombres al mostrar sus fallos.
+#[derive(Clone)]
 pub struct SimbolosPrograma {
     pub memoria: Arc<ObjetoMemoria>,
     pub desplazamiento: u64,
@@ -74,7 +78,11 @@ pub struct Proceso {
     id: u64,
     nombre: String,
     espacio: Arc<Espacio>,
-    manijas: TablaManijas,
+    manijas: Arc<TablaManijas>,
+    /// La tabla es de otro proceso: la sostiene desde que arranca.
+    manijas_ajenas: bool,
+    /// Cuenta en `TablaManijas::sostener`.
+    sostiene_manijas: AtomicBool,
     grupo: Arc<Grupo>,
     senales: Senales,
     /// Proceso del núcleo (dueño de los hilos del núcleo).
@@ -95,7 +103,6 @@ pub struct Proceso {
     canales: CanalesExcepcion,
     reparo: RangosReparo,
     simbolos: Candado<Option<SimbolosPrograma>>,
-    futex_compartidos: Candado<Vec<u64>>,
     /// Tiempos de los hilos que ya murieron (ciclos del TSC).
     usuario_muertos: AtomicU64,
     nucleo_muertos: AtomicU64,
@@ -105,16 +112,43 @@ pub struct Proceso {
 impl Proceso {
     /// Proceso nuevo, sin hilos, en `grupo` y con el espacio `espacio`.
     pub fn nuevo(grupo: &Arc<Grupo>, nombre: &str, espacio: Arc<Espacio>) -> Result<Arc<Proceso>, Error> {
-        Proceso::construir(grupo, nombre, espacio, false)
+        Proceso::construir(grupo, nombre, espacio, None, false)
     }
 
-    pub(super) fn construir(grupo: &Arc<Grupo>, nombre: &str, espacio: Arc<Espacio>, del_nucleo: bool) -> Result<Arc<Proceso>, Error> {
+    /// Como `nuevo`, para un `espacio` que comparte la zona anfitriona de
+    /// `anfitrion`: hereda los símbolos que tenga ahora (es el mismo
+    /// programa) y, con `manijas`, usa su misma tabla de manijas.
+    /// `anfitrion` puede haber terminado: su zona sigue mientras haya manijas
+    /// suyas, y su tabla mientras otro proceso la sostenga.
+    pub fn nuevo_junto_a(
+        grupo: &Arc<Grupo>,
+        nombre: &str,
+        espacio: Arc<Espacio>,
+        anfitrion: &Proceso,
+        manijas: bool,
+    ) -> Result<Arc<Proceso>, Error> {
+        let proceso = Proceso::construir(grupo, nombre, espacio, manijas.then(|| anfitrion.manijas.clone()), false)?;
+        let simbolos = anfitrion.simbolos.lock().clone();
+        *proceso.simbolos.lock() = simbolos;
+        Ok(proceso)
+    }
+
+    pub(super) fn construir(
+        grupo: &Arc<Grupo>,
+        nombre: &str,
+        espacio: Arc<Espacio>,
+        manijas_de: Option<Arc<TablaManijas>>,
+        del_nucleo: bool,
+    ) -> Result<Arc<Proceso>, Error> {
         let nombre = copiar_nombre(nombre)?;
+        let manijas_ajenas = manijas_de.is_some();
         let proceso = Arc::new(Proceso {
             id: objetos::nuevo_id(),
             nombre,
             espacio,
-            manijas: TablaManijas::con_grupo(grupo.clone()),
+            manijas: manijas_de.unwrap_or_else(|| Arc::new(TablaManijas::con_grupo(grupo.clone()))),
+            manijas_ajenas,
+            sostiene_manijas: AtomicBool::new(!manijas_ajenas),
             grupo: grupo.clone(),
             senales: Senales::new(0),
             del_nucleo,
@@ -131,7 +165,6 @@ impl Proceso {
             canales: CanalesExcepcion::nuevo(),
             reparo: RangosReparo::nuevo(),
             simbolos: Candado::new(None),
-            futex_compartidos: Candado::new(Vec::new()),
             usuario_muertos: AtomicU64::new(0),
             nucleo_muertos: AtomicU64::new(0),
             huesped_muertos: AtomicU64::new(0),
@@ -254,9 +287,15 @@ impl Proceso {
             return Err(Error::EstadoIncorrecto);
         }
         if primero {
-            if self.iniciado.swap(true, Ordering::AcqRel) {
+            if self.iniciado.load(Ordering::Acquire) {
                 return Err(Error::EstadoIncorrecto);
             }
+            if self.manijas_ajenas {
+                // Con la tabla ya cerrada no arranca y queda como sin iniciar.
+                self.manijas.sostener()?;
+                self.sostiene_manijas.store(true, Ordering::Release);
+            }
+            self.iniciado.store(true, Ordering::Release);
         } else if !self.iniciado.load(Ordering::Acquire) && !self.del_nucleo {
             return Err(Error::EstadoIncorrecto);
         }
@@ -357,9 +396,11 @@ impl Proceso {
         drop(restantes);
         *self.puertos.lock() = None;
         self.generacion_puertos.fetch_add(1, Ordering::AcqRel);
-        self.manijas.cerrar_todas();
-        drop(self.simbolos.lock().take());
-        drop(core::mem::take(&mut *self.futex_compartidos.lock()));
+        if self.sostiene_manijas.swap(false, Ordering::AcqRel) {
+            self.manijas.dejar_de_sostener();
+        }
+        let simbolos = self.simbolos.lock().take();
+        drop(simbolos);
         if self.en_grupo.swap(false, Ordering::AcqRel) {
             self.grupo.quitar_proceso(self);
             PROCESOS_VIVOS.fetch_sub(1, Ordering::Relaxed);
@@ -458,28 +499,6 @@ impl Proceso {
     /// usuario (para aplicar un cambio de puertos o de SSBD).
     fn avisar_hilos_corriendo(&self) {
         self.para_cada_hilo(|h| h.revisar_si_corre());
-    }
-
-    // --- Futex compartidos -------------------------------------------------------
-
-    /// Marca `direccion` como futex compartido entre procesos (`FutexCompartido`).
-    pub fn registrar_futex_compartido(&self, direccion: u64) -> Result<(), Error> {
-        let mut lista = self.futex_compartidos.lock();
-        match lista.binary_search(&direccion) {
-            Ok(_) => Ok(()),
-            Err(posicion) => {
-                if lista.len() >= MAX_FUTEX_COMPARTIDOS {
-                    return Err(Error::SinRecursos);
-                }
-                lista.try_reserve(1).map_err(|_| Error::SinMemoria)?;
-                lista.insert(posicion, direccion);
-                Ok(())
-            }
-        }
-    }
-
-    pub fn es_futex_compartido(&self, direccion: u64) -> bool {
-        self.futex_compartidos.lock().binary_search(&direccion).is_ok()
     }
 
     // --- Información ---------------------------------------------------------------

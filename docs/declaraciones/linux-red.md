@@ -1,0 +1,66 @@
+---
+id: linux-red
+tipo: declaracion
+capa: personalidad
+codigo: usuario/linux/src/red.rs y usuario/linux/src/red/
+depende_de: [linux, red, biblioteca]
+decisiones: [D-011, D-016, D-017, D-022, D-029, D-031, D-035, D-054]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/linux/src/red/unix.rs#recolectar
+    huella: ""
+    motivo: "Vacía las colas de sockets que solo se nombran entre sí desde mensajes sin recibir. Si cuenta de menos una referencia de fuera, borra los datos de un socket que un programa todavía usa."
+---
+
+# linux-red
+
+## Qué hace y qué promete
+Las llamadas de sockets de Linux (`red::atender`) y los archivos de `/proc/net`
+y `resolv.conf`. Los errores son los que da Linux.
+
+- **Internet** (`inet/`): TCP, UDP y sockets de ping sobre el servicio
+  [red](red.md), alcanzado por `contexto().red`. Sin ese canal dan `ENETDOWN`.
+  Los sockets crudos y `AF_PACKET` dan `EPERM`. `connect` sin espera da
+  `EINPROGRESS` y deja el resultado en `SO_ERROR`. Lo que llega lo mueve el
+  reactor a una cola propia, así que `poll`, `MSG_PEEK` y los plazos son exactos.
+  Las opciones que el servicio tiene (sin retraso, keepalive, búferes, TTL,
+  grupos, atadura a interfaz) actúan; las que solo afinan se guardan y se
+  devuelven; las demás dan `ENOPROTOOPT`.
+- **Locales** (`unix.rs`): flujo, datagrama y paquetes en orden, con nodo en el
+  árbol, nombre abstracto (por distribución; los que empiezan con `nuvarok` son
+  de todas) o sin nombre; `SCM_RIGHTS`, credenciales, `SO_PEERCRED`,
+  `SO_PEERPIDFD`. Funcionan sin el servicio de red.
+- **Netlink** (`netlink.rs`): `NETLINK_ROUTE` de consulta (enlaces, direcciones,
+  rutas y vecinos, con sus volcados y avisos de cambios); cambiar la red por
+  aquí da `EPERM`. `KOBJECT_UEVENT` no avisa nada. Las demás familias,
+  `EPROTONOSUPPORT`.
+- **Interfaces** (`interfaces.rs`): `lo` es la 1 y las demás su id más 1; los
+  ioctl `SIOCGIF*`.
+- **Para la personalidad misma**: `escuchar_interno(mundo, ruta)` da una
+  `Escucha` cuyas `ConexionInterna` leen y escriben con descriptores sin ser un
+  proceso de Linux, con una `Cola` que despierta. Conectar funciona por la ruta
+  aunque no haya nodo; `crear_nodos_internos(hilo)` pone los nodos.
+
+No hay: datos urgentes (`MSG_OOB`), cola de errores (`MSG_ERRQUEUE`, `IP_RECVERR`),
+segmentación UDP, TLS en el transporte ni otro control de congestión que el del
+servicio.
+
+## Se toca libremente
+- Los textos de `/proc/net`.
+- Qué opciones de afinar se aceptan y sus valores por omisión.
+- Los límites de colas, ecos y descriptores en vuelo.
+
+## No tocar sin revisar
+- `unix.rs#recolectar`: ver la zona protegida.
+
+## Dónde tener más cuidado
+- **Nunca dos candados de `Buzon` a la vez** y nunca soltar un descriptor con un
+  candado tomado: cerrar un socket toma los de su par.
+- **El reactor entrega las respuestas y los datos**: un observador no puede
+  esperar al servicio.
+- **Puertos y nombres son de la sesión**: el choque de puertos TCP se mira aquí
+  antes de ligar; el definitivo lo decide el servicio al escuchar o conectar.
+- Nada de esto se ha probado en la máquina real.
+
+## Pruebas
+No tiene.

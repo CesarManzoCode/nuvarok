@@ -13,6 +13,8 @@ extern crate alloc;
 pub mod ancla;
 pub mod codec;
 pub mod configuracion;
+pub mod distribuciones;
+pub mod linux;
 pub mod llamar;
 pub mod servidor;
 pub mod sesion;

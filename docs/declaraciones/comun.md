@@ -33,7 +33,9 @@ en Q lo fija cada formato. La usan [btrfs](btrfs.md) y [raid](raid.md).
 ### `fuente`
 Tipografía de mapa de bits propia de 8×16, dibujada glifo por glifo. Cubre
 ASCII imprimible, Latin-1 (`0xA0`–`0xFF`), unos pocos signos más (— – • … → ←)
-y un recuadro como glifo de reemplazo. Los acentos se componen al compilar
+las cajas y bloques (U+2500–U+259F) y los demás signos del juego de líneas de
+las terminales (trazados al compilar en `fuente/cajas.rs`), y un recuadro como
+glifo de reemplazo. Los acentos se componen al compilar
 sobre la letra base. Trazos de 1 píxel; mayúsculas de 10 píxeles; descendentes
 bajo la línea base.
 
@@ -116,7 +118,12 @@ llamadas al núcleo. El contrato completo está en el comentario del módulo
   `OpcionesMontaje` (solo lectura, no actualizar acceso) y `Capacidades`
   (banderas: enlaces duros y simbólicos, permisos, dueños, mayúsculas,
   creación, acceso, tiempos finos, aparatos, tuberías, enchufes, borrar
-  abiertos, huecos, renombrar atómico, bits especiales, registro).
+  abiertos, huecos, renombrar atómico, bits especiales, registro, revivir
+  huérfanos).
+- Atributos extendidos en el rasgo: `listar_extendidos`, `leer_extendido` y
+  `fijar_extendido` (`None` quita), con implementación por omisión que da
+  `NoSoportado`. `REVIVIR_HUERFANOS`: `enlazar` admite un nodo sin nombres que
+  sigue vivo.
 - `ErrorArchivos` (25 casos, con `nombre()` y `Display` que dice todo el
   detalle, también `Corrupto { texto, numero }`, `Bloques(ErrorBloques)` y
   `CuotaExcedida { grupo }`, agregado el 2026-12-21 para los límites de

@@ -30,7 +30,8 @@ use core::mem;
 
 use comun::elf::Elf;
 use comun::llamadas::{
-    ArgumentosProceso, ManijaInicial, MensajeInicial, ProgramaCargado, VERSION_INTERFAZ, derechos, papel,
+    ArgumentosProceso, ManijaInicial, MensajeInicial, PROCESO_CON_HUESPED, ProgramaCargado, VERSION_INTERFAZ,
+    derechos, papel,
 };
 
 use crate::llamada::{self, Error};
@@ -70,6 +71,16 @@ pub struct Entrega {
     pub indice: u32,
     /// Nombre (se recorta a 47 bytes sin partir un carácter).
     pub nombre: String,
+}
+
+/// Cómo se arma el proceso del programa. `Default`: un proceso común.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Opciones {
+    /// Con zona huésped en estas ranuras `[inicio, fin)` del nivel superior de
+    /// las tablas de páginas (512 GiB cada una, `(0, 0)` = la mitad baja). El
+    /// programa, su pila y la página de tiempo quedan en la zona anfitriona,
+    /// que es el resto del espacio de usuario.
+    pub huesped: Option<(u32, u32)>,
 }
 
 /// Un programa arrancado.
@@ -188,6 +199,18 @@ pub fn lanzar(
     disponibles: &[Archivo<'_>],
     entregas: Vec<Entrega>,
 ) -> Result<Lanzado, Fallo> {
+    lanzar_con(grupo, nombre, programa, disponibles, entregas, &Opciones::default())
+}
+
+/// Como `lanzar`, con las `opciones` del proceso.
+pub fn lanzar_con(
+    grupo: &Grupo,
+    nombre: &str,
+    programa: &Archivo<'_>,
+    disponibles: &[Archivo<'_>],
+    entregas: Vec<Entrega>,
+    opciones: &Opciones,
+) -> Result<Lanzado, Fallo> {
     if nombre.is_empty() {
         return Err(fallo("nombre del proceso", Error::ArgumentoInvalido, String::from("el nombre está vacío")));
     }
@@ -224,9 +247,13 @@ pub fn lanzar(
         None => programa,
     };
 
+    let ranuras = opciones.huesped.unwrap_or((0, 0));
     let argumentos = ArgumentosProceso {
         nombre: nombre.as_ptr() as u64,
         largo_nombre: nombre.len() as u64,
+        opciones: if opciones.huesped.is_some() { PROCESO_CON_HUESPED } else { 0 },
+        ranura_huesped_inicio: ranuras.0,
+        ranura_huesped_fin: ranuras.1,
         ..Default::default()
     };
     let (proceso, espacio) = Proceso::crear(grupo, &argumentos)

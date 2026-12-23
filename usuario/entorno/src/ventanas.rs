@@ -38,11 +38,94 @@ pub mod orden {
     pub const PEGAR: u32 = 7;
     /// Textos título y cuerpo: un aviso a la vista unos segundos.
     pub const AVISAR: u32 = 8;
+    /// `u32` madre, `i32` x, `i32` y (desde la esquina del contenido de la
+    /// madre), `u32` ancho, `u32` alto, `u32` `opcion::*`; adjunta el canal de
+    /// sucesos → `u32` ventana. Una ventana hija: sin marco, encima de todo lo
+    /// de su madre, puede salirse de ella y se va con ella.
+    pub const CREAR_HIJA: u32 = 9;
+    /// `u32` ventana hija, `i32` x, `i32` y.
+    pub const COLOCAR: u32 = 10;
+    /// → `Monitor`.
+    pub const PANTALLA: u32 = 11;
+    /// `u32` ventana → `i32` x, `i32` y, `u32` ancho, `u32` alto de su
+    /// contenido en la pantalla.
+    pub const LUGAR: u32 = 12;
+    /// `u32` ventana, `u32` `cursor::*`; con `cursor::IMAGEN` siguen `i32` punta
+    /// x, `i32` punta y, `u32` ancho, `u32` alto (hasta 64) y se adjunta la
+    /// memoria ARGB. El puntero que se ve sobre el contenido de esa ventana.
+    pub const CURSOR: u32 = 13;
+    /// `u32` ventana, `u32` `captura::*`.
+    pub const CAPTURAR: u32 = 14;
+    /// `u32` ventana, `u32` `cambio::*`.
+    pub const CAMBIAR: u32 = 15;
+    /// `u32` ventana, `u32` lados (1 izquierda, 2 derecha, 4 arriba, 8 abajo;
+    /// 0 = moverla): el botón que está apretado sobre ella pasa a arrastrarla.
+    pub const ARRASTRAR: u32 = 16;
 }
 
 pub mod opcion {
     /// Tamaño fijo y flotante.
     pub const DIALOGO: u32 = 1 << 0;
+    /// Quien la crea muestra ventanas de otros programas: cerrarla a la fuerza
+    /// nunca termina su proceso.
+    pub const SIN_TERMINAR: u32 = 1 << 1;
+    /// Sin borde ni título: todo el marco es del programa.
+    pub const SIN_MARCO: u32 = 1 << 2;
+    /// Hija: un clic fuera de ella y de su madre le pide cerrarse.
+    pub const AGARRE: u32 = 1 << 3;
+}
+
+/// El puntero sobre una ventana (`orden::CURSOR`).
+pub mod cursor {
+    pub const FLECHA: u32 = 0;
+    pub const OCULTO: u32 = 1;
+    pub const TEXTO: u32 = 2;
+    pub const MANO: u32 = 3;
+    pub const ESPERA: u32 = 4;
+    pub const PROHIBIDO: u32 = 5;
+    pub const CRUZ: u32 = 6;
+    pub const MOVER: u32 = 7;
+    pub const HORIZONTAL: u32 = 8;
+    pub const VERTICAL: u32 = 9;
+    pub const DIAGONAL_PRINCIPAL: u32 = 10;
+    pub const DIAGONAL_CONTRARIA: u32 = 11;
+    pub const IMAGEN: u32 = 12;
+}
+
+/// Qué pasa con el ratón mientras la ventana tiene el foco (`orden::CAPTURAR`).
+pub mod captura {
+    pub const NINGUNA: u32 = 0;
+    /// El puntero se queda quieto y oculto; llegan `Suceso::Movimiento`.
+    pub const FIJAR: u32 = 1;
+    /// El puntero no sale del contenido.
+    pub const CONFINAR: u32 = 2;
+    /// Se suma a las otras: además, avisar cuánto se movió el ratón.
+    pub const RELATIVO: u32 = 4;
+}
+
+/// Lo que un programa pide para su ventana (`orden::CAMBIAR`).
+pub mod cambio {
+    pub const COMPLETA: u32 = 1;
+    pub const NO_COMPLETA: u32 = 2;
+    pub const MINIMIZAR: u32 = 3;
+    /// Traerla a la vista con el foco.
+    pub const ENFOCAR: u32 = 4;
+}
+
+/// Bits de `Suceso::Estado`.
+pub mod estado {
+    pub const COMPLETA: u32 = 1 << 0;
+    pub const MINIMIZADA: u32 = 1 << 1;
+    /// En el mosaico: el tamaño lo pone el escritorio.
+    pub const TESELADA: u32 = 1 << 2;
+}
+
+/// La pantalla donde están las ventanas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Monitor {
+    pub ancho: u32,
+    pub alto: u32,
+    pub refresco_mhz: u32,
 }
 
 /// Lo que un programa necesita para verse como el resto.
@@ -99,6 +182,12 @@ pub enum Suceso {
     Cerrar,
     /// Cambió la configuración que da `TEMA`.
     Tema,
+    /// El ratón se movió esto (solo con `captura::*`).
+    Movimiento { dx: i32, dy: i32 },
+    /// Bits de `estado::*`, cuando cambian.
+    Estado(u32),
+    /// Empezó o dejó de tener efecto lo pedido con `CAPTURAR`.
+    Captura(bool),
 }
 
 impl Suceso {
@@ -130,6 +219,15 @@ impl Suceso {
             Suceso::Tema => {
                 e.u32(8);
             }
+            Suceso::Movimiento { dx, dy } => {
+                e.u32(9).i32(*dx).i32(*dy);
+            }
+            Suceso::Estado(bits) => {
+                e.u32(10).u32(*bits);
+            }
+            Suceso::Captura(si) => {
+                e.u32(11).u32(u32::from(*si));
+            }
         }
         e.0
     }
@@ -145,6 +243,9 @@ impl Suceso {
             6 => Suceso::Foco(l.u32()? != 0),
             7 => Suceso::Cerrar,
             8 => Suceso::Tema,
+            9 => Suceso::Movimiento { dx: l.i32()?, dy: l.i32()? },
+            10 => Suceso::Estado(l.u32()?),
+            11 => Suceso::Captura(l.u32()? != 0),
             _ => return Err(Error::FormatoInvalido),
         })
     }
@@ -197,6 +298,56 @@ impl Escritorio {
             None => self.0.pedir(orden::PRESENTAR, &e, &[]),
         }
         .map(drop)
+    }
+
+    /// Una hija de `madre` en `(x, y)` desde la esquina de su contenido.
+    pub fn crear_hija(&self, madre: u32, x: i32, y: i32, ancho: u32, alto: u32, opciones: u32) -> R<Ventana> {
+        let (sucesos, suyo) = Canal::crear()?;
+        let mut e = Escritor::default();
+        e.u32(madre).i32(x).i32(y).u32(ancho).u32(alto).u32(opciones);
+        let v = self.0.pedir(orden::CREAR_HIJA, &e, &[&suyo])?;
+        Ok(Ventana { id: v.lector().u32()?, ancho, alto, sucesos })
+    }
+
+    pub fn colocar(&self, ventana: u32, x: i32, y: i32) -> R<()> {
+        self.0.pedir(orden::COLOCAR, Escritor::default().u32(ventana).i32(x).i32(y), &[]).map(drop)
+    }
+
+    pub fn pantalla(&self) -> R<Monitor> {
+        let v = self.0.orden(orden::PANTALLA)?;
+        let mut l = v.lector();
+        Ok(Monitor { ancho: l.u32()?, alto: l.u32()?, refresco_mhz: l.u32()? })
+    }
+
+    /// x, y, ancho y alto del contenido de la ventana en la pantalla.
+    pub fn lugar(&self, ventana: u32) -> R<(i32, i32, u32, u32)> {
+        let v = self.0.pedir(orden::LUGAR, Escritor::default().u32(ventana), &[])?;
+        let mut l = v.lector();
+        Ok((l.i32()?, l.i32()?, l.u32()?, l.u32()?))
+    }
+
+    /// El puntero sobre esa ventana: una forma de `cursor::*`.
+    pub fn cursor(&self, ventana: u32, forma: u32) -> R<()> {
+        self.0.pedir(orden::CURSOR, Escritor::default().u32(ventana).u32(forma), &[]).map(drop)
+    }
+
+    /// El puntero sobre esa ventana como una imagen ARGB de hasta 64×64.
+    pub fn cursor_imagen(&self, ventana: u32, punta: (i32, i32), ancho: u32, alto: u32, memoria: &Memoria) -> R<()> {
+        let mut e = Escritor::default();
+        e.u32(ventana).u32(cursor::IMAGEN).i32(punta.0).i32(punta.1).u32(ancho).u32(alto);
+        self.0.pedir(orden::CURSOR, &e, &[memoria]).map(drop)
+    }
+
+    pub fn capturar(&self, ventana: u32, modo: u32) -> R<()> {
+        self.0.pedir(orden::CAPTURAR, Escritor::default().u32(ventana).u32(modo), &[]).map(drop)
+    }
+
+    pub fn cambiar(&self, ventana: u32, que: u32) -> R<()> {
+        self.0.pedir(orden::CAMBIAR, Escritor::default().u32(ventana).u32(que), &[]).map(drop)
+    }
+
+    pub fn arrastrar(&self, ventana: u32, lados: u32) -> R<()> {
+        self.0.pedir(orden::ARRASTRAR, Escritor::default().u32(ventana).u32(lados), &[]).map(drop)
     }
 
     pub fn titulo(&self, v: &Ventana, titulo: &str) -> R<()> {

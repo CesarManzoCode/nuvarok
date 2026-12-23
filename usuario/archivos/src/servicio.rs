@@ -45,7 +45,7 @@ use comun::archivos::{Credencial, ErrorArchivos, Permisos, Tiempo};
 use crate::bloques::CacheBloques;
 use crate::codec::{Escritor, Lector};
 use crate::estado::{
-    Compartido, Conexion, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Mapeo, Montaje, Salida, Ubicacion, Volumen,
+    Candado, Compartido, Conexion, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Mapeo, Montaje, Salida, Ubicacion, Volumen,
 };
 use crate::formatos::Formato;
 use crate::paginas::{CachePaginas, IdVolumen};
@@ -71,7 +71,7 @@ pub const CONFIGURACION_PREDETERMINADA: Configuracion = Configuracion {
     maximo_paginas: 16_384,
     maximo_bloques_bytes: 16 * 1024 * 1024,
     anticipacion_maxima: 32,
-    maximo_abiertos: 1_024,
+    maximo_abiertos: 65_536,
 };
 
 /// Espera tras la que se vuelve a mirar si sigue la presión de memoria.
@@ -99,6 +99,10 @@ pub struct Servicio {
     pub(crate) paginas: CachePaginas,
     pub(crate) mapeos: BTreeMap<u64, Mapeo>,
     pub(crate) siguiente_mapeo: u64,
+    /// Candados de tramos de cada nodo de cada volumen.
+    pub(crate) candados: BTreeMap<(IdVolumen, u64), Vec<Candado>>,
+    /// Para los nombres de paso (sin nombre, intercambiar).
+    pub(crate) siguiente_paso: u64,
     /// Paquetes que se sacaron del puerto mientras se esperaba otra cosa.
     pub(crate) pendientes: VecDeque<Paquete>,
     pub(crate) config: Configuracion,
@@ -153,6 +157,13 @@ fn nombre_de_operacion(op: u32) -> &'static str {
         operacion::CONFIGURAR => "configurar",
         operacion::ACCESO => "acceso",
         operacion::REVOCAR => "revocar conexión",
+        operacion::RESOLVER => "resolver",
+        operacion::CREAR_NODO => "crear nodo especial",
+        operacion::LEER_EXTENDIDO => "leer atributo extendido",
+        operacion::FIJAR_EXTENDIDO => "fijar atributo extendido",
+        operacion::LISTAR_EXTENDIDOS => "listar atributos extendidos",
+        operacion::BLOQUEAR => "bloquear",
+        operacion::CREAR_SIN_NOMBRE => "crear sin nombre",
         _ => "operación desconocida",
     }
 }
@@ -204,6 +215,8 @@ impl Servicio {
             ),
             mapeos: BTreeMap::new(),
             siguiente_mapeo: 1,
+            candados: BTreeMap::new(),
+            siguiente_paso: 1,
             pendientes: VecDeque::new(),
             config,
             est: Estadisticas::default(),
@@ -424,6 +437,13 @@ impl Servicio {
             operacion::CONFIGURAR => self.op_configurar(c, l),
             operacion::ACCESO => self.op_acceso(c, p, l),
             operacion::REVOCAR => self.op_revocar(c, p),
+            operacion::RESOLVER => self.op_resolver(c, p, l),
+            operacion::CREAR_NODO => self.op_crear_nodo(c, p, l),
+            operacion::LEER_EXTENDIDO => self.op_leer_extendido(c, p, l),
+            operacion::FIJAR_EXTENDIDO => self.op_fijar_extendido(c, p, l),
+            operacion::LISTAR_EXTENDIDOS => self.op_listar_extendidos(c, p, l),
+            operacion::BLOQUEAR => self.op_bloquear(c, p, l),
+            operacion::CREAR_SIN_NOMBRE => self.op_crear_sin_nombre(c, p, l),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         }
     }

@@ -10,7 +10,9 @@ use entorno::ancla::Ancla;
 use entorno::codec::Escritor;
 use entorno::configuracion::Configuracion;
 use entorno::sesion;
-use nv::{Canal, Grupo, Manija, Proceso};
+use nv::interfaz::{TipoRecurso, papel};
+use nv::lanzar::Entrega;
+use nv::{Canal, Grupo, Manija, Proceso, println};
 use usuarios::protocolo::derechos;
 
 use crate::base::{self, Base};
@@ -163,6 +165,19 @@ pub fn lanzar(base: &Base, s: &Sesion, p: Pedido<'_>, sistema: Canal) -> Result<
     let mut args = Escritor::default();
     args.textos(p.argumentos);
     entregas.extend(vec![base::entrega(base::mensaje(&args.0)?, sesion::ARGUMENTOS)]);
-    let l = base.lanzar(&s.grupo, p.programa, entregas)?;
+    // `linux` corre programas en una zona huésped suya.
+    let es_linux = p.programa.eq_ignore_ascii_case(entorno::linux::NOMBRE_ARCHIVO);
+    let huesped = es_linux.then_some((0, 252));
+    if es_linux {
+        // Sus programas nacen en el grupo de la sesión, y con estas cuentas
+        // contesta lo que pregunten de la máquina.
+        let manija = s.grupo.duplicar_igual().map_err(|e| format!("duplicar el grupo de la sesión: {} ({:?})", e.nombre(), e))?;
+        entregas.push(Entrega { manija, papel: papel::GRUPO_RAIZ, indice: 0, nombre: String::new() });
+        match base.entrega_recurso(TipoRecurso::Estadisticas, "estadisticas") {
+            Ok(e) => entregas.push(e),
+            Err(t) => println!("sistema: linux corre sin las cuentas de la máquina: {}", t),
+        }
+    }
+    let l = base.lanzar_con(&s.grupo, p.programa, entregas, &nv::lanzar::Opciones { huesped })?;
     Ok((l.proceso, suya))
 }

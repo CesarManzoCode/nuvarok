@@ -6,6 +6,13 @@
 //! inicial, ver `entrada`). Un programa que no arranca con ese mensaje debe
 //! entregarla con `fijar_espacio` antes de reservar memoria.
 //!
+//! En un programa de varios procesos (`Proceso::crear_huesped`) todos mapean y
+//! desmapean por esa misma manija, la del espacio del primero: sin
+//! `ZONA_HUESPED`, un mapeo hecho en cualquiera de sus espacios va a la zona
+//! anfitriona, que es una sola. La manija está en la tabla que comparten, que
+//! sigue abierta mientras quede uno, y sostiene el espacio por sí misma: vale
+//! igual si el primer proceso termina.
+//!
 //! # Asignador
 //! `Asignador` es el `#[global_allocator]`. Pide al núcleo regiones grandes
 //! (`MemoriaCrear` + `EspacioMapear`) y las reparte así:
@@ -34,7 +41,8 @@ use crate::sinc::Mutex;
 /// Tamaño de página.
 pub const TAMANO_PAGINA: usize = 4096;
 
-/// Manija en bruto del espacio de direcciones propio (0 = todavía no se conoce).
+/// Manija en bruto del espacio de direcciones propio (0 = todavía no se
+/// conoce). No cambia ni se cierra nunca: ver «Espacio propio».
 static ESPACIO: AtomicU32 = AtomicU32::new(0);
 
 /// Registra la manija del espacio propio (la usa la entrada del programa).

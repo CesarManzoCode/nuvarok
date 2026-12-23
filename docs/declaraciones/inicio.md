@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
 decisiones: [D-029, D-035, D-045]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237]
 zonas_protegidas:
@@ -181,6 +181,13 @@ por el código de salida del hijo.
 - `huesped`: proceso con `PROCESO_CON_HUESPED`, hilo anfitrión que entra con
   `HuespedEntrar`, huésped que ejecuta y hace `syscall`, excepciones #UD y #PF
   del huésped, `HuespedExpulsar` desde otro hilo, tiempo en modo huésped.
+  Después lanza una copia de `inicio` (`prueba-huesped.elf` en el paquete) con
+  `lanzar_con` y huésped en 0..252; esa copia corre `huesped/adentro.rs` y manda
+  cada resultado por un canal: carga, manijas compartidas, futex y donación
+  entre procesos, fin de un proceso, `hilo::crear_en`, `RangoReparo` sobre la
+  zona huésped, copia al escribir (cadena, procesos hijos, escritores a la vez),
+  expulsión, estado vectorial entre CPU, límites, y seguir sin el primer
+  proceso. Si no contesta en 60 s se da por fallada y se termina su grupo.
 - `plataforma`: `AcpiTabla` (cabeceras y sumas), `AcpiEvaluar` de `\_S5`,
   `\_S3` y otros objetos, `EnergiaInfo`, `EnergiaFrecuencia` (cambia y
   restaura), `RelojParedAjustar` sin corrección, eventos de energía.
@@ -646,6 +653,19 @@ el servicio), no escribe la configuración de ningún
   y `configuracion` simulados por hilos: identidades, super sudo, negativas,
   espera por claves malas, vencimiento y revocación, discos USB e internos,
   particiones EFI, un disco que se desconecta, montajes y registro (declaración `ancla`).
+- `firmas` (después de `terminal`, agregado el 2026-12-22): las firmas y
+  cifrados de [cripto](cripto.md) (RSA, Ed25519, ECDSA y ECDH, X25519,
+  AES-GCM, ChaCha20-Poly1305, HKDF) y lo que lee [paquetes](paquetes.md)
+  (OpenPGP, zstd, xz, gzip, tar, cpio, ar y rutas que quieren salirse), con
+  vectores publicados o generados con claves desechables. Todo en memoria.
+- `linux` (después de `firmas`, agregado el 2026-12-22): lanza `archivos.elf` y
+  `usuarios.elf` propios, escribe en su memoria una distribución mínima
+  (`/linux/prueba/` y `prueba.conf`) con [prueba-linux](prueba-linux.md), y
+  lanza `linux.elf` como lo hace `sistema`, con una configuración vacía en un
+  hilo y red y sonido sin nadie al otro lado. Cada prueba se pide por
+  `entorno::linux` con una terminal que recoge lo que escribe y 40 s de plazo;
+  además una orden que no existe, un ELF roto y un guion sin intérprete. Si
+  `linux.elf` deja de contestar no se intentan las demás. No toca ningún disco.
 - `sistema` (la última antes del fallo no atendido): arma las conexiones que
   recibirá `sistema.elf`, lo lanza en modo de prueba (levanta sus servicios en
   memoria) y comprueba que cada mensaje de `entorno` va y vuelve igual. No toma

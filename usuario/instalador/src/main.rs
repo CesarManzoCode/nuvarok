@@ -10,6 +10,7 @@ mod arranque;
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 
 use archivos::Cliente as Archivos;
@@ -18,9 +19,11 @@ use comun::archivos::ErrorArchivos;
 use comun::bloques::AparatoBloques;
 use disco::InfoParticion;
 use disco::gpt::{self, TablaGpt};
-use entorno::ancla::{Disco, proteccion};
+use entorno::ancla::{Ancla, Disco, proteccion};
+use entorno::distribuciones::{Avance, Distribuciones, renglon_de_paso};
 use entorno::sistema::{ACTUALIZAR, Basico, PUNTO_DISCO, TIPO_SISTEMA};
-use entorno::{Sesion, Terminal};
+use entorno::terminal::Entrada;
+use entorno::{Sesion, Terminal, sesion};
 use instalador::{NOMBRE_ARRANQUE, NOMBRE_PARTICION, PLAN, Paso, TAMANO_ARRANQUE};
 use usuarios::modelo::{MAX_CONTRASENA, NOMBRE_SERVICIO, Politica, nombre_valido};
 
@@ -46,6 +49,8 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
         creada: None,
         arranque: None,
         paquete: None,
+        personalidad: entorno::linux::PERSONALIDAD,
+        distribucion: None,
     };
     match sesion.argumentos.split_first() {
         Some((orden, resto)) if orden == ACTUALIZAR => i.actualizar(resto),
@@ -62,6 +67,9 @@ struct Instalador<'a> {
     arranque: Option<(InfoParticion, bool)>,
     /// Lo que se pone en ella.
     paquete: Option<arranque::Paquete>,
+    personalidad: &'static str,
+    /// La distribución de Linux que se descargará al terminar.
+    distribucion: Option<String>,
 }
 
 struct Datos {
@@ -142,6 +150,16 @@ impl Instalador<'_> {
     }
 
     fn preguntar(&mut self) -> i64 {
+        self.personalidad = loop {
+            match self.personalidad() {
+                Ok(p) => break p,
+                Err(e) => self.mal(&e),
+            }
+        };
+        // Rige ya, también con «nada»; al instalar se anota además en el disco.
+        if let Err(f) = self.s.configuracion.fijar(entorno::linux::CLAVE_PERSONALIDAD, self.personalidad, None) {
+            self.mal(&format!("no se pudo poner la personalidad «{}»: {}", self.personalidad, f));
+        }
         loop {
             self.decir("\n¿Cómo quiere Nuvarok?");
             self.decir("  nada       la terminal pelada: no instala nada; usted hace todo.");
@@ -215,6 +233,8 @@ impl Instalador<'_> {
         } else {
             self.clave_nueva("Super sudo, la llave del dueño", minimo)?
         };
+        // Los gestores son programas de Linux.
+        self.distribucion = if self.personalidad == entorno::linux::PERSONALIDAD { self.gestor()? } else { None };
         self.decir(&format!(
             "Se trabajará en el disco «{}» ({} MiB): se agrega una partición {} en su espacio libre y Nuvarok se pone en su partición de arranque, junto a lo que tenga; lo demás del disco no cambia.",
             disco.nombre,
@@ -242,10 +262,108 @@ impl Instalador<'_> {
                 }
             }
         }
+        if let Some(id) = self.distribucion.clone() {
+            self.descargar(&id);
+        }
         self.decir("\nListo: Nuvarok quedó instalado, sin escritorio abierto y sin nada añadido.");
         self.decir("  «escritorio» entra al escritorio.");
         self.decir("  «configuracion guia» explica cómo cambiarlo todo.");
         Ok(Some(0))
+    }
+
+    /// Qué personalidad tendrá la máquina (P-13).
+    fn personalidad(&self) -> Result<&'static str, String> {
+        self.decir("\n¿Qué personalidad? Se cambia cuando quiera con «configuracion fijar sistema.personalidad …».");
+        for (i, (nombre, que)) in instalador::PERSONALIDADES.iter().enumerate() {
+            self.decir(&format!("  {}  {:<8} {}", i + 1, nombre, que));
+        }
+        loop {
+            let r = self.leer("Escriba el número o el nombre: ", false)?;
+            match instalador::personalidad_elegida(&r) {
+                Some(p) => return Ok(p),
+                None => self.mal("no es ninguna de la lista"),
+            }
+        }
+    }
+
+    /// Qué gestor de paquetes, de los del catálogo (D-034). `None`: ninguno.
+    fn gestor(&self) -> Result<Option<String>, String> {
+        // Se pide hasta aquí: sin la personalidad de Linux ni siquiera se lanza.
+        let pedido = self.s.sistema.canal(sesion::DISTRIBUCIONES).map(Distribuciones::nuevo);
+        let catalogo = match pedido.and_then(|d| d.catalogo()) {
+            Ok(c) if !c.is_empty() => c,
+            otro => {
+                let por_que = match otro {
+                    Err(f) => f.to_string(),
+                    Ok(_) => String::from("el catálogo está vacío"),
+                };
+                self.mal(&format!("No se puede ofrecer un gestor de paquetes: {}", por_que));
+                self.decir("Después se instala con «distribuciones instalar <id>».");
+                return Ok(None);
+            }
+        };
+        self.decir("\n¿Qué gestor de paquetes? Se descarga al terminar (hace falta red).");
+        for (i, d) in catalogo.iter().enumerate() {
+            self.decir(&format!("  {}  {:<8} {}: {}", i + 1, d.gestor, d.nombre, d.descripcion));
+        }
+        self.decir("     ninguno");
+        let gestores: Vec<&str> = catalogo.iter().map(|d| d.gestor.as_str()).collect();
+        loop {
+            let r = self.leer("Escriba el número, el gestor o «ninguno»: ", false)?;
+            match instalador::gestor_elegido(&r, &gestores) {
+                Some(i) => return Ok(i.and_then(|i| catalogo.get(i)).map(|d| d.id.clone())),
+                None => self.mal("no es ninguno de la lista"),
+            }
+        }
+    }
+
+    /// Descarga la distribución en el sistema recién instalado. Si no se puede,
+    /// se dice y la instalación queda terminada igual.
+    fn descargar(&self, id: &str) {
+        self.decir(&format!("\nDescargando «{}» (ctrl+C: seguir sin esperarla)…", id));
+        if let Err(t) = self.esperar_descarga(id) {
+            self.mal(&format!("No se instaló «{}»: {}", id, t));
+            self.decir(&format!("Quedó anotada como su distribución: después, «distribuciones instalar {}».", id));
+        }
+    }
+
+    fn esperar_descarga(&self, id: &str) -> Result<(), String> {
+        // Las conexiones de antes de instalar ya no sirven: `sistema` da las de
+        // la sesión nueva.
+        let canal = |nombre| self.s.sistema.canal(nombre).map_err(|f| f.to_string());
+        let ancla = Ancla::nueva(canal(sesion::ANCLA)?);
+        let distribuciones = Distribuciones::nuevo(canal(sesion::DISTRIBUCIONES)?);
+        let en_curso = distribuciones.instalar(id, &ancla).map_err(|f| f.to_string())?;
+        let mut anterior = String::new();
+        loop {
+            while let Ok(e) = self.t.leer(nv::tiempo::plazo_en(nv::tiempo::Duracion::CERO)) {
+                if let Entrada::Tecla(k) = e
+                    && k.es_ctrl('c')
+                {
+                    self.decir("\nSigue en segundo plano; «distribuciones» dice cómo va.");
+                    return Ok(());
+                }
+            }
+            match en_curso.siguiente(nv::tiempo::plazo_en(nv::tiempo::Duracion::desde_ms(200))) {
+                Ok(Avance::Paso { texto, hecho, total }) => {
+                    if !anterior.is_empty() && anterior != texto {
+                        self.t.escribir("\n");
+                    }
+                    self.t.escribir(&format!("\r{}\x1b[K", renglon_de_paso(&texto, hecho, total)));
+                    anterior = texto;
+                }
+                Ok(Avance::Lista) => {
+                    self.decir("\nDistribución instalada.");
+                    return Ok(());
+                }
+                Ok(Avance::Fallo(t)) => {
+                    self.t.escribir("\n");
+                    return Err(t);
+                }
+                Err(nv::Error::PlazoVencido | nv::Error::Interrumpido) => {}
+                Err(e) => return Err(format!("se perdió el avance: {}", e.nombre())),
+            }
+        }
     }
 
     fn paso(&self, p: Paso) {
@@ -378,7 +496,10 @@ impl Instalador<'_> {
         directorio(&fs, &format!("{}/sistema", PUNTO_DISCO))?;
         directorio(&fs, &format!("{}/personas", PUNTO_DISCO))?;
         let ruta = format!("{}{}", PUNTO_DISCO, entorno::configuracion::RUTA);
-        let texto = configuracion::texto_inicial(&[]);
+        // La elegida queda anotada aunque su descarga falle.
+        let mut cambios = vec![(entorno::linux::CLAVE_PERSONALIDAD, self.personalidad)];
+        cambios.extend(self.distribucion.iter().map(|d| ("linux.distribucion", d.as_str())));
+        let texto = configuracion::texto_inicial(&cambios);
         fs.escribir_archivo(&ruta, texto.as_bytes(), 0o644).map_err(|e| format!("{}: {}", ruta, e))
     }
 

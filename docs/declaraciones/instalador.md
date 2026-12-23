@@ -3,8 +3,8 @@ id: instalador
 tipo: declaracion
 capa: pieza
 codigo: usuario/instalador
-depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion]
-decisiones: [D-012, D-025, D-032, D-035]
+depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion, distribuciones]
+decisiones: [D-012, D-020, D-025, D-032, D-034, D-035, D-055]
 errores: []
 zonas_protegidas:
   - ruta: usuario/instalador/src/main.rs#particion
@@ -21,7 +21,10 @@ zonas_protegidas:
 # instalador
 
 ## Qué hace y qué promete
-`instalador.elf` pregunta «nada» o «lo básico» (D-025).
+`instalador.elf` pregunta primero la personalidad (D-055) y después «nada» o
+«lo básico» (D-025).
+- **Personalidad:** `linux` o `ninguna`. Rige desde ese momento, también con
+  «nada» (`sistema.personalidad`), y al instalar se anota en el disco.
 - **Nada:** no instala nada; ofrece definir el super sudo y sale con 0.
 - **Lo básico:** pregunta en qué disco, USB o interno, de los que da `ancla`;
   pide nombre, contraseña y super sudo; en ese disco agrega NUVAROK-SISTEMA en el espacio libre más grande
@@ -31,6 +34,10 @@ zonas_protegidas:
   tiene una GPT que se lea, pregunta antes de escribirle una nueva (nunca al de
   arranque). El super sudo queda bajado al
   salir de cada intento y un fallo deja volver a intentar.
+- **Gestor de paquetes** (D-034), con la personalidad de Linux: ofrece los del catálogo de `distribuciones`
+  o «ninguno», lo anota en `linux.distribucion` y, ya instalado Nuvarok, lo
+  descarga con las conexiones nuevas que pide a `sistema`. Si falla (sin red…)
+  lo dice y cómo instalarlo después; la instalación queda terminada.
 - No instala sobre una instalación en uso.
 - **Arranque** (`arranque.rs`, `uefi.rs`): el disco elegido arranca solo. Copia,
   del disco desde el que corre, el cargador a `\EFI\NUVAROK\BOOTX64.EFI` y el
@@ -63,5 +70,5 @@ El orden de los pasos: el super sudo va antes de tocar el disco.
 
 ## Pruebas
 `inicio`, sección `terminal`: partición anterior, elección del disco y del espacio, claves,
-plan y opciones de arranque del firmware. No toca ningún disco ni el firmware. Poner
+plan, elección del gestor y opciones de arranque del firmware. No toca ningún disco ni el firmware. Poner
 el arranque y `actualizar` se prueban usándolos: sin probar en la máquina real.

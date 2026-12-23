@@ -27,7 +27,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 
 use comun::arranque::disposicion::USUARIO_FIN;
 use comun::llamadas::{
@@ -37,6 +37,7 @@ use comun::llamadas::{
 
 use super::{Excepcion, bases_actuales, fijar_bases_actuales, validar_bases};
 use crate::cpu::MarcoInterrupcion;
+use crate::cpu::caracteristicas::caracteristicas;
 use crate::cpu::fpu::{self, AreaVectorial};
 use crate::cpu::registros::sin_interrupciones;
 use crate::llamadas::usuario::{self, Plano};
@@ -76,6 +77,8 @@ struct Guardado {
     tamano_area_vectorial: u64,
     /// Registros de depuración pedidos (con `HUESPED_DEPURACION`).
     depuracion: RegistrosDepuracion,
+    /// PKRU del anfitrión (0 sin PKU o con el estado vectorial propio, que ya lo lleva).
+    pkru_anfitrion: u32,
 }
 
 /// Estados vectoriales separados (con `HUESPED_VECTORIAL_PROPIO`).
@@ -93,6 +96,10 @@ pub struct EstadoHuespedHilo {
     /// Registros de depuración cargados mientras corre el huésped.
     depuracion: Candado<Option<RegistrosDepuracion>>,
     areas: Candado<Option<AreasHuesped>>,
+    /// PKRU del huésped mientras corre el anfitrión. El huésped lo cambia con
+    /// `wrpkru`, sin permiso de nadie: si siguiera puesto al salir, negaría al
+    /// anfitrión su propia memoria (E-249).
+    pkru: AtomicU32,
 }
 
 impl EstadoHuespedHilo {
@@ -102,6 +109,7 @@ impl EstadoHuespedHilo {
             guardado: Candado::new(None),
             depuracion: Candado::new(None),
             areas: Candado::new(None),
+            pkru: AtomicU32::new(0),
         }
     }
 
@@ -274,6 +282,7 @@ pub fn entrar(marco: &mut MarcoInterrupcion, direccion: u64, opciones: u32) -> R
         area_vectorial: estado.area_vectorial,
         tamano_area_vectorial: estado.tamano_area_vectorial,
         depuracion: estado.depuracion,
+        pkru_anfitrion: if vectorial { 0 } else { leer_pkru() },
     };
     sin_interrupciones(|| {
         if vectorial {
@@ -293,13 +302,41 @@ pub fn entrar(marco: &mut MarcoInterrupcion, direccion: u64, opciones: u32) -> R
         // respetarla. La del anfitrión se aparta y vuelve al salir (I-022).
         hilo.cet().entrar_huesped();
         estado_hilo_huesped.en_huesped.store(true, Ordering::Release);
+        // Pareja de `EstadoAvisos::pedir_expulsion`: `al_volver_a_usuario`
+        // mira la expulsión después de esta barrera.
+        fence(Ordering::SeqCst);
         espacio.activar_en_esta_cpu(true);
+        if !vectorial {
+            escribir_pkru(estado_hilo_huesped.pkru.load(Ordering::Relaxed));
+        }
         // Validadas arriba con `validar_bases`: no pueden fallar.
         if fijar_bases_actuales(registros.fs_base, registros.gs_base).is_err() {
             panic!("huesped: bases de FS y GS del huésped validadas y rechazadas");
         }
     });
     Ok(Salida::MarcoCambiado)
+}
+
+/// PKRU de esta CPU (0 = todo permitido, también si no hay PKU).
+fn leer_pkru() -> u32 {
+    if !caracteristicas().pku {
+        return 0;
+    }
+    let valor: u32;
+    // SEGURIDAD: con PKU, `cpu` puso CR4.PKE en todas las CPU; ECX = 0 como
+    // exige la instrucción, que solo escribe EAX y EDX.
+    unsafe { asm!("rdpkru", in("ecx") 0, out("eax") valor, out("edx") _, options(nomem, nostack, preserves_flags)) };
+    valor
+}
+
+/// Pone PKRU en esta CPU; sin PKU no hace nada.
+fn escribir_pkru(valor: u32) {
+    if caracteristicas().pku {
+        // SEGURIDAD: CR4.PKE puesto (ver `leer_pkru`) y ECX = EDX = 0. Solo
+        // quita o da acceso a páginas de usuario, que el núcleo toca siempre
+        // con recuperación.
+        unsafe { asm!("wrpkru", in("ecx") 0, in("edx") 0, in("eax") valor, options(nostack, preserves_flags)) };
+    }
 }
 
 /// Reserva las áreas vectoriales del hilo la primera vez.
@@ -371,6 +408,11 @@ fn salir_interno(marco: &mut MarcoInterrupcion, motivo: SalidaHuesped, excepcion
                 None => panic!("huesped: huésped con estado vectorial propio sin áreas"),
             }
         }
+        if guardado.opciones & HUESPED_VECTORIAL_PROPIO == 0 {
+            // Antes de tocar memoria de usuario: PKRU también rige al núcleo.
+            estado_hilo_huesped.pkru.store(leer_pkru(), Ordering::Relaxed);
+            escribir_pkru(guardado.pkru_anfitrion);
+        }
         estado_hilo_huesped.en_huesped.store(false, Ordering::Release);
         hilo.cet().salir_huesped();
         // La raíz unificada va antes de cualquier escritura en el anfitrión.
@@ -401,8 +443,10 @@ fn salir_interno(marco: &mut MarcoInterrupcion, motivo: SalidaHuesped, excepcion
     }
 }
 
-/// `HuespedExpulsar`: obliga a `hilo` a salir del modo huésped. Si no está
-/// en modo huésped, la expulsión queda pendiente para su próxima entrada.
+/// `HuespedExpulsar`: obliga a `hilo` (de cualquier proceso) a salir del modo
+/// huésped, también si duerme en un fallo de página del huésped. Si no está
+/// en modo huésped, la expulsión queda pendiente para su próxima entrada y no
+/// lo despierta de lo que espere.
 pub fn expulsar(hilo: &Arc<Hilo>) -> Result<(), Error> {
     if hilo.estado() == estado_hilo::TERMINADO {
         return Err(Error::EstadoIncorrecto);

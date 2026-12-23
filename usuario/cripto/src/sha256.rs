@@ -85,3 +85,28 @@ pub fn sha256(datos: &[u8]) -> [u8; 32] {
     r.terminar_en(&mut salida);
     salida
 }
+
+const INICIAL_224: [u32; 8] = [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4];
+
+/// SHA-224: SHA-256 con otro estado inicial y los primeros 28 bytes.
+#[derive(Clone)]
+pub struct Sha224(Sha256);
+
+impl Resumen for Sha224 {
+    const LARGO: usize = 28;
+    const BLOQUE: usize = 64;
+
+    fn nuevo() -> Sha224 {
+        Sha224(Sha256 { h: INICIAL_224, acumulado: Acumulador::nuevo() })
+    }
+
+    fn agregar(&mut self, datos: &[u8]) {
+        self.0.agregar(datos);
+    }
+
+    fn terminar_en(self, salida: &mut [u8]) {
+        let mut entero = [0u8; 32];
+        self.0.terminar_en(&mut entero);
+        salida[..Self::LARGO].copy_from_slice(&entero[..Self::LARGO]);
+    }
+}

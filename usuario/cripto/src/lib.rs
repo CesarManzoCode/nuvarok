@@ -1,4 +1,4 @@
-//! Primitivas de cifrado compartidas por las piezas de modo usuario: AES, XTS, resúmenes, HMAC, derivación de claves y Argon2id.
+//! Primitivas de cifrado compartidas por las piezas de modo usuario: cifras, resúmenes, derivación de claves, firmas y acuerdo de claves.
 //! Declaración: `docs/declaraciones/cripto.md`.
 //!
 //! - `aes`: AES-128, 192 y 256 (FIPS-197), con AES-NI o VAES cuando CPUID lo
@@ -8,6 +8,10 @@
 //!   por nombre (`Algoritmo`).
 //! - `hmac` y `pbkdf2` (RFC 2104 y 8018).
 //! - `argon2` (RFC 9106) y `blake2b` (RFC 7693).
+//! - `hash` (el resumen elegido en el momento, por partes) y `hkdf` (RFC 5869).
+//! - `gcm` (AES-GCM) y `chacha` (ChaCha20-Poly1305, RFC 8439).
+//! - Claves públicas: `rsa` (solo verificar), `ed25519` (solo verificar),
+//!   `ec` (P-256 y P-384: ECDSA y ECDH) y `x25519`.
 //! - `igual_constante` y `borrar`: comparar sin delatar y borrar secretos.
 
 #![no_std]
@@ -18,14 +22,25 @@ pub mod aes;
 mod aes_x86;
 pub mod argon2;
 pub mod blake2b;
+pub mod chacha;
+mod curva25519;
+pub mod ec;
+pub mod ed25519;
+mod entero;
+pub mod gcm;
+pub mod hash;
+pub mod hkdf;
 pub mod hmac;
 pub mod pbkdf2;
 pub mod resumen;
+pub mod rsa;
 pub mod sha1;
 pub mod sha256;
 pub mod sha512;
+pub mod x25519;
 pub mod xts;
 
+pub use hash::Hash;
 pub use hmac::hmac;
 pub use pbkdf2::pbkdf2;
 pub use resumen::{Algoritmo, Resumen};

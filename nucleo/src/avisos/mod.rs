@@ -17,7 +17,7 @@ pub mod huesped;
 pub mod marco;
 
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use comun::arranque::disposicion::USUARIO_FIN;
 use comun::llamadas::{Error, estado_hilo};
@@ -179,9 +179,12 @@ impl EstadoAvisos {
         *self.manejador.lock()
     }
 
-    /// Deja pendiente una expulsión del modo huésped.
+    /// Deja pendiente una expulsión del modo huésped. La barrera es la pareja
+    /// de la de `huesped::entrar`: o quien expulsa ve al hilo en modo huésped,
+    /// o el hilo ve la expulsión antes de volver a usuario (E-239).
     pub fn pedir_expulsion(&self) {
         self.expulsion.store(true, Ordering::Release);
+        fence(Ordering::SeqCst);
     }
 
     /// Consume la expulsión pendiente, si hay.

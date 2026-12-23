@@ -10,7 +10,7 @@ use entorno::sesion::tomar_canal;
 use entorno::sistema::recibe;
 use nv::entrada::ProgramaInicial;
 use nv::interfaz::{TipoRecurso, papel};
-use nv::lanzar::{Archivo, Entrega, Lanzado};
+use nv::lanzar::{Archivo, Entrega, Lanzado, Opciones};
 use nv::{Canal, Grupo, Inicio, Manija, Recurso};
 
 pub struct Base {
@@ -63,10 +63,14 @@ impl Base {
 
     /// Lanza un programa del paquete en `grupo`.
     pub fn lanzar(&self, grupo: &Grupo, archivo: &str, entregas: Vec<Entrega>) -> Result<Lanzado, String> {
+        self.lanzar_con(grupo, archivo, entregas, &Opciones::default())
+    }
+
+    pub fn lanzar_con(&self, grupo: &Grupo, archivo: &str, entregas: Vec<Entrega>, opciones: &Opciones) -> Result<Lanzado, String> {
         let p = self.programa(archivo).ok_or_else(|| format!("el paquete de arranque no trae «{}»", archivo))?;
         let a = Archivo::entero(&p.nombre, &p.memoria).map_err(|e| format!("medir «{}»: {} ({:?})", archivo, e.nombre(), e))?;
         let nombre = archivo.strip_suffix(".elf").unwrap_or(archivo);
-        nv::lanzar::lanzar(grupo, nombre, &a, &[], entregas).map_err(|f| format!("lanzar «{}»: {}", archivo, f))
+        nv::lanzar::lanzar_con(grupo, nombre, &a, &[], entregas, opciones).map_err(|f| format!("lanzar «{}»: {}", archivo, f))
     }
 
     /// Una copia del recurso raíz, para quien le toca tenerlo.
@@ -99,6 +103,21 @@ pub fn par() -> Result<(Canal, Canal), String> {
 /// servicio que no está, para que cada pedido falle en vez de faltarle.
 pub fn muerto() -> Result<Canal, String> {
     par().map(|p| p.0)
+}
+
+/// Otra conexión por `primera` con el servicio que la atiende, sin esperar su
+/// respuesta: un servicio que aún arranca, o que no contesta, no frena a
+/// `sistema`. Lo que se pida por ella queda en cola hasta que la atienda.
+pub fn conectar_sin_esperar(primera: &Canal) -> Result<Canal, String> {
+    // Las respuestas de las veces anteriores.
+    while primera.leer().is_ok() {}
+    let (nuestro, suyo) = par()?;
+    let mut pedido = [0u8; 8];
+    pedido[4..].copy_from_slice(&entorno::llamar::CONECTAR.to_le_bytes());
+    primera
+        .escribir_moviendo(&pedido, alloc::vec![suyo.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))?;
+    Ok(nuestro)
 }
 
 /// Un canal con un solo mensaje ya escrito.

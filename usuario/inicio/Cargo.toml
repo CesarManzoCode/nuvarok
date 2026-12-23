@@ -31,6 +31,7 @@ red = { path = "../red" }
 usb = { path = "../usb" }
 escritorio = { path = "../escritorio" }
 cripto = { path = "../cripto" }
+paquetes = { path = "../paquetes" }
 cifrado = { path = "../cifrado" }
 raid = { path = "../raid" }
 volumenes = { path = "../volumenes" }

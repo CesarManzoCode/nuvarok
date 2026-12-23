@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -240,6 +240,9 @@ escritura o vaciado del archivo. Lo escrito con `ESCRIBIR` o por truncar se
 invalida del mapeo. Un mapeo cubre el tamaño del archivo al mapearlo
 (redondeado a página). Un mapeo escribible exige que el archivo esté abierto
 para escribir. `DESMAPEAR` y el cierre de la conexión sueltan el mapeo.
+Hay **un objeto por archivo** (volumen y nodo), redimensionable: todos los que
+lo mapean comparten las páginas ([E-243](../errores/E-243.md)), crece y se
+recorta con el archivo, y se suelta cuando el último uso se va.
 
 ### Protocolo (`protocolo.rs`)
 Una petición de 40 bytes (`Peticion`: operación, manija, opciones, permisos y
@@ -262,6 +265,20 @@ archivos trae su código en `error` y el detalle de los que lo tienen
 en el cuerpo ([D-035](../decisiones/D-035.md)). `ESTADISTICAS` devuelve los
 contadores de las dos cachés, del formato, del aparato y del servicio.
 `ENERGIA` devuelve el informe de energía como los demás servicios.
+
+Operaciones 34 a 40: `RESOLVER` (recorre una ruta sin seguir enlaces y
+devuelve a dónde llegó, el enlace o lo que falta; con `ABRIR` además abre o
+crea en la misma vuelta), `CREAR_NODO` (tuberías, enchufes y aparatos; estos,
+solo con todos los permisos), `LEER_EXTENDIDO`, `FIJAR_EXTENDIDO`,
+`LISTAR_EXTENDIDOS` (permisos por espacio de nombres del atributo), `BLOQUEAR`
+(candados por tramos o enteros, de la conexión y la manija; se sueltan al
+cerrar; nunca se espera en el servicio) y `CREAR_SIN_NOMBRE` (archivo huérfano
+que después puede recibir nombre con `ENLAZAR` + `ABIERTO`, en formatos con
+`REVIVIR_HUERFANOS`). `RENOMBRAR` admite `SIN_REEMPLAZAR` e `INTERCAMBIAR`;
+`ESCRIBIR` en `POSICION_FIN` agrega al final y devuelve dónde quedó. Cada
+conexión puede tener 65 536 archivos abiertos. Por un archivo abierto para
+escribir se cambia el tamaño sin volver a pedir permiso
+([E-244](../errores/E-244.md)).
 
 ### Biblioteca cliente (`cliente.rs`)
 `Cliente::nuevo(canal)` (con `con_plazo`) y por ruta: `abrir`, `abrir_lectura`,

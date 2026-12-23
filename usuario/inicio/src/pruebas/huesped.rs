@@ -1,24 +1,35 @@
 //! Modo huésped: un proceso con zona huésped cuyo hilo anfitrión entra al
 //! huésped, que ejecuta instrucciones propias y sale por `syscall`, por
-//! excepciones y por expulsión desde otro hilo.
+//! excepciones y por expulsión desde otro hilo. Después, un programa con
+//! huésped de varios procesos que comparten zona anfitriona y manijas
+//! (`adentro`).
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use core::sync::atomic::Ordering;
 
 use biblioteca as nv;
-use nv::interfaz::{EstadoHuesped, PROCESO_CON_HUESPED, mapeo, motivo_fallo};
+use nv::interfaz::{EstadoHuesped, PROCESO_CON_HUESPED, derechos, mapeo, motivo_fallo, papel, senales};
+use nv::lanzar::{Archivo, Entrega, Opciones, lanzar_con};
 use nv::llamada;
 use nv::tiempo::{Duracion, Instante};
-use nv::{Error, Memoria};
+use nv::{Canal, Error, Inicio, Memoria};
 
-use crate::apoyo::plazo_ms;
+use crate::apoyo::{esperar_senal, plazo_ms};
 use crate::ctx::Ctx;
 use crate::hijos::{
     BASE_CODIGO_HUESPED, BASE_COMPARTIDA, BASE_DATOS_HUESPED, Compartida, Hijo,
 };
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 use crate::programas::{self, Huesped};
+
+pub mod adentro;
+
+/// Copia de `inicio` en el paquete de arranque, para lanzarla con huésped.
+const PROGRAMA: &str = "prueba-huesped.elf";
+/// Lo más que puede tardar cada prueba de `adentro`.
+const PLAZO_ADENTRO_MS: u64 = 60_000;
 
 const RONDAS: usize = 4;
 const TAM_DATOS: u64 = 0x1_0000;
@@ -29,7 +40,7 @@ struct Escenario {
     guest: Huesped,
 }
 
-pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
+pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio) {
     informe.seccion("modo huésped");
     let mut escenario: Option<Escenario> = None;
     informe.probar("ProcesoCrear(PROCESO_CON_HUESPED) y zona huésped", || {
@@ -57,6 +68,95 @@ pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
     informe.probar("Fin del anfitrión y contabilidad del huésped", || {
         fin(necesario(&escenario)?)
     });
+    varios_procesos(informe, ctx, inicio);
+}
+
+/// Si este `inicio` es la copia que lanza `varios_procesos`, el canal por
+/// donde contesta y las CPU del sistema, que viajan en su índice.
+pub fn canal_de_adentro(inicio: &mut Inicio) -> Option<(Canal, u32)> {
+    let suelta = inicio.tomar_papel(papel::CANAL, Some(adentro::ENTREGA))?;
+    Some((Canal::desde_manija(suelta.manija), suelta.indice))
+}
+
+/// Lanza la copia de `inicio` con huésped en 0..252 y anota lo que contesta.
+fn varios_procesos(informe: &mut Informe, ctx: &Ctx, inicio: &Inicio) {
+    let mut lanzado = None;
+    informe.probar("lanzar_con(huésped en 0..252)", || {
+        let memoria = inicio
+            .programa(PROGRAMA)
+            .ok_or_else(|| Falla::texto(format!("falta «{PROGRAMA}» en el paquete de arranque")))?;
+        let programa = Archivo::entero(PROGRAMA, memoria).en("MemoriaTamano")?;
+        let grupo = ctx.grupo()?.crear_hijo(0).en("GrupoCrear")?;
+        let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
+        let entregas = vec![
+            Entrega { papel: papel::CANAL, indice: ctx.cpus, nombre: String::from(adentro::ENTREGA), manija: suyo.en_manija() },
+            Entrega {
+                papel: papel::GRUPO_RAIZ,
+                indice: 0,
+                nombre: String::new(),
+                manija: grupo.duplicar(derechos::MISMOS).en("ManijaDuplicar")?,
+            },
+        ];
+        let opciones = Opciones { huesped: Some(adentro::RANURAS) };
+        let nuevo = lanzar_con(&grupo, "prueba-huesped", &programa, &[], entregas, &opciones)
+            .map_err(|f| Falla::con_error(format!("{}: {}", f.paso, f.detalle), f.error))?;
+        let texto = dice("el programa arranca en la zona anfitriona", format!("base {:#x}", nuevo.cargado.base));
+        lanzado = Some((grupo, nuestro));
+        Ok(texto)
+    });
+    let Some((grupo, canal)) = lanzado else { return };
+    let mut termino = false;
+    while !termino {
+        match recibir(&canal) {
+            Ok(linea) if linea == "fin" => termino = true,
+            Ok(linea) => match linea.strip_prefix("empieza|") {
+                Some(nombre) => {
+                    let mut seguir = true;
+                    informe.probar(nombre, || {
+                        let respuesta = recibir(&canal).inspect_err(|_| seguir = false)?;
+                        resultado_de(&respuesta)
+                    });
+                    if !seguir {
+                        break;
+                    }
+                }
+                None => informe.probar("Programa con huésped", || resultado_de(&linea)),
+            },
+            Err(falla) => {
+                informe.probar("Programa con huésped de varios procesos", || Err(falla));
+                break;
+            }
+        }
+    }
+    // Si algo quedó colgado, no sigue detrás de las demás pruebas.
+    let _ = grupo.terminar(0);
+}
+
+/// La línea siguiente que manda `adentro`.
+fn recibir(canal: &Canal) -> Result<String, Falla> {
+    match canal.leer() {
+        Ok(m) => return Ok(String::from_utf8_lossy(&m.datos).into_owned()),
+        Err(Error::DebeEsperar) => {}
+        Err(e) => return Err(Falla::con_error("el programa con huésped terminó sin mandar todo (ver la consola)", e)),
+    }
+    esperar_senal(canal, senales::LEGIBLE | senales::PAR_CERRADO, PLAZO_ADENTRO_MS)
+        .map_err(|e| Falla::con_error("el programa con huésped no contestó", e))?;
+    let m = canal
+        .leer()
+        .map_err(|e| Falla::con_error("el programa con huésped terminó sin mandar todo (ver la consola)", e))?;
+    Ok(String::from_utf8_lossy(&m.datos).into_owned())
+}
+
+/// Resultado de una línea `estado|nombre|texto`.
+fn resultado_de(linea: &str) -> R {
+    let mut partes = linea.splitn(3, '|');
+    let estado = partes.next().unwrap_or("");
+    let texto = String::from(partes.nth(1).unwrap_or(linea));
+    match estado {
+        "bien" => Ok(texto),
+        "nosop" => Err(Falla::con_error(texto, Error::NoSoportado)),
+        _ => Err(Falla::texto(texto)),
+    }
 }
 
 fn necesario(escenario: &Option<Escenario>) -> Result<&Escenario, Falla> {

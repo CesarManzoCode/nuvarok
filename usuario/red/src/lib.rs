@@ -56,7 +56,7 @@ pub use manejador::{servir, servir_en_anfitrion};
 pub use servicio::{VecinoPropio, usa};
 
 pub use cliente::{
-    Candidata, Cliente, ConexionTcp, ConfigFija, Datagrama, DatagramaIp, DirSocket, ErrorRed, EscuchaTcp, InterfazExterna, OpcionesPing,
+    Candidata, Cliente, ConexionTcp, ConfigFija, Contestada, Datagrama, Diferidas, DatagramaIp, DirSocket, ErrorRed, EscuchaTcp, InterfazExterna, OpcionesPing,
     RespuestaPing, RespuestaPingIp, Socket, SocketIp, Suscripcion,
 };
 pub use protocolo::{

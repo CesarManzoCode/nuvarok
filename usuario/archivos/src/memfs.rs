@@ -18,7 +18,7 @@
 //!   aunque se creen o borren entradas entre dos lecturas, como pide el
 //!   contrato.
 //! - **Huérfanos**: un nodo sin enlaces se queda en la tabla (datos incluidos)
-//!   hasta `liberar`.
+//!   hasta `liberar`; mientras, `enlazar` puede volver a darle nombre.
 //! - **Límite**: `limite_bytes` acota páginas de datos y destinos de enlaces
 //!   simbólicos; al llegar, `escribir` escribe lo que cabe y después da
 //!   `SinEspacio`.
@@ -38,6 +38,9 @@ pub const PAGINA: usize = 4096;
 
 /// Enlaces duros (o subdirectorios) como mucho de un nodo.
 const MAX_ENLACES: u32 = 65_000;
+
+/// Bytes de atributos extendidos como mucho por nodo.
+const MAX_EXTENDIDOS: usize = 128 * 1024;
 
 /// Límite predeterminado de datos: 256 MiB.
 pub const LIMITE_PREDETERMINADO: u64 = 256 * 1024 * 1024;
@@ -73,6 +76,7 @@ struct NodoMem {
     cambio: Tiempo,
     creacion: Tiempo,
     contenido: Contenido,
+    extendidos: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 /// El sistema de archivos en memoria.
@@ -107,6 +111,7 @@ impl MemFs {
                 modificacion: hora,
                 cambio: hora,
                 creacion: hora,
+                extendidos: BTreeMap::new(),
                 contenido: Contenido::Directorio {
                     padre: RAIZ,
                     siguiente: 0,
@@ -230,6 +235,7 @@ impl MemFs {
                 modificacion: h,
                 cambio: h,
                 creacion: h,
+                extendidos: BTreeMap::new(),
                 contenido,
             },
         );
@@ -311,6 +317,7 @@ impl SistemaArchivos for MemFs {
             | Capacidades::TUBERIAS
             | Capacidades::ENCHUFES
             | Capacidades::BORRAR_ABIERTOS
+            | Capacidades::REVIVIR_HUERFANOS
             | Capacidades::HUECOS
             | Capacidades::RENOMBRAR_ATOMICO
             | Capacidades::PRESERVA_MAYUSCULAS
@@ -636,9 +643,6 @@ impl SistemaArchivos for MemFs {
         if m.tipo == TipoNodo::Directorio {
             return Err(ErrorArchivos::EsDirectorio);
         }
-        if m.enlaces == 0 {
-            return Err(ErrorArchivos::NodoInvalido);
-        }
         if m.enlaces >= MAX_ENLACES {
             return Err(ErrorArchivos::DemasiadosEnlaces);
         }
@@ -775,6 +779,41 @@ impl SistemaArchivos for MemFs {
         let bytes = MemFs::bytes_de(m);
         self.nodos.remove(&nodo);
         self.bytes_usados -= bytes;
+        Ok(())
+    }
+
+    fn listar_extendidos(&mut self, nodo: Nodo, entrega: &mut dyn FnMut(&[u8])) -> Result<(), ErrorArchivos> {
+        for nombre in self.nodo(nodo)?.extendidos.keys() {
+            entrega(nombre);
+        }
+        Ok(())
+    }
+
+    fn leer_extendido(&mut self, nodo: Nodo, nombre: &[u8], destino: &mut [u8]) -> Result<Option<usize>, ErrorArchivos> {
+        Ok(self.nodo(nodo)?.extendidos.get(nombre).map(|v| {
+            let cabe = v.len().min(destino.len());
+            destino[..cabe].copy_from_slice(&v[..cabe]);
+            v.len()
+        }))
+    }
+
+    fn fijar_extendido(&mut self, nodo: Nodo, nombre: &[u8], valor: Option<&[u8]>) -> Result<(), ErrorArchivos> {
+        self.modificable()?;
+        let hora = self.hora;
+        let m = self.nodo_mut(nodo)?;
+        match valor {
+            Some(v) => {
+                let otros: usize = m.extendidos.iter().filter(|(n, _)| n.as_slice() != nombre).map(|(n, v)| n.len() + v.len()).sum();
+                if otros + nombre.len() + v.len() > MAX_EXTENDIDOS {
+                    return Err(ErrorArchivos::SinEspacio);
+                }
+                m.extendidos.insert(nombre.to_vec(), v.to_vec());
+            }
+            None => {
+                m.extendidos.remove(nombre).ok_or(ErrorArchivos::NoExiste)?;
+            }
+        }
+        m.cambio = hora;
         Ok(())
     }
 }

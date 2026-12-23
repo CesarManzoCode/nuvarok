@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/programas/
 depende_de: [nucleo, comun, memoria, tareas, objetos, registro, azar, volcado]
 decisiones: [D-029, D-035, D-045]
-errores: [E-191]
+errores: [E-191, E-242]
 zonas_protegidas:
   - ruta: nucleo/src/programas/mensaje.rs#bytes
     huella: ""
@@ -91,9 +91,11 @@ El mayor ELF que acepta `cargar_en` es `comun::llamadas::MAX_BYTES_PROGRAMA`
 - Proceso `inicio` (nombre del archivo sin `.elf`) en el grupo raíz con
   `Proceso::nuevo` y un `Espacio::nuevo(None)`.
 - Base aleatoria uniforme (`azar`, con descarte para no favorecer posiciones)
-  entre todas las que dejan la imagen entera en `[USUARIO_INICIO,
-  USUARIO_FIN)` con una página libre a cada lado, múltiplo de la mayor
-  alineación de los segmentos.
+  entre todas las que dejan la imagen entera en un tramo de
+  `Espacio::tramos_de_programa` con una página libre a cada lado, múltiplo de la
+  mayor alineación de los segmentos: todo el espacio de usuario o, con huésped,
+  la zona anfitriona ([E-242](../errores/E-242.md)). Si el lugar está ocupado
+  prueba otro, hasta 64 veces (`SinRecursos`); si no cabe, `FueraDeRango`.
 - Un `ObjetoMemoria` anónimo por segmento, del tamaño del segmento en páginas,
   con el contenido del archivo copiado con `ObjetoMemoria::escribir`; el bss
   queda en cero por demanda. Las reubicaciones se escriben desde el núcleo
@@ -133,6 +135,9 @@ El mayor ELF que acepta `cargar_en` es `comun::llamadas::MAX_BYTES_PROGRAMA`
 - La memoria de la imagen, de la pila y de la copia del ELF se carga al grupo
   del proceso cargado (`ObjetoMemoria::nueva_anonima_de`), no al de quien
   llama: la paga el programa cargado.
+- En un proceso con huésped todo queda en la zona anfitriona. Con las ranuras
+  0..252 le quedan 4 (2 TiB) para el programa, su montón y sus pilas, y al
+  huésped todo desde `USUARIO_INICIO` (`0x10000`).
 - No crea hilos, canales ni manijas: eso lo hace quien llama (modelo de crear
   el proceso vacío y llenarlo desde afuera; en la biblioteca, `lanzar`). Si
   falla a medias, lo mapeado queda en el espacio del proceso y quien llama
@@ -223,6 +228,8 @@ USB:
   desplazamiento fuera de la memoria (`FueraDeRango`) y un largo 0
   (`ArgumentoInvalido`); `politica-energia.elf` se lanza con su canal y dos
   recursos y responde por su canal.
+- `inicio`, sección «modo huésped»: una copia de `inicio` se carga en un proceso
+  con huésped en 0..252 y comprueba dónde quedó cada cosa.
 - `inicio`, secciones «cargador dinámico», «administrador de aparatos» y «USB»:
   `ProcesoCargar` en un proceso vacío (y el rechazo de un programa con
   intérprete), y los servicios lanzados con `lanzar`.

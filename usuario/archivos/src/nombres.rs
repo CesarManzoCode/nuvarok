@@ -58,6 +58,14 @@ pub enum Camino {
     Padre(Ubicacion, Vec<u8>, bool),
 }
 
+/// Hasta dónde llegó un recorrido que no sigue enlaces.
+pub enum Recorrido {
+    Llego { en: Ubicacion, recorridos: u64 },
+    Enlace { en: Ubicacion, recorridos: u64 },
+    /// Todo existe menos el último componente.
+    Falta { dir: Ubicacion, nombre: Vec<u8>, recorridos: u64 },
+}
+
 impl Servicio {
     /// Cruza los montajes que cubren `u` (el último montado manda).
     pub(crate) fn cruzar(&self, mut u: Ubicacion) -> Ubicacion {
@@ -99,6 +107,61 @@ impl Servicio {
             a.grupo = prop.grupo;
         }
         Ok(a)
+    }
+
+    /// Recorre una ruta sin seguir ningún enlace simbólico: para quien arma su
+    /// propio árbol de nombres y necesita ver dónde hay enlaces. Cuenta los
+    /// componentes recorridos.
+    pub(crate) fn recorrer_sin_seguir(
+        &mut self,
+        c: &Ctx,
+        base: Option<Ubicacion>,
+        ruta: &[u8],
+    ) -> Result<Recorrido, ErrorArchivos> {
+        if ruta.len() > MAX_RUTA {
+            return Err(ErrorArchivos::NombreLargo);
+        }
+        if ruta.contains(&0) {
+            return Err(ErrorArchivos::NombreInvalido);
+        }
+        let raiz = self.raiz_de(c.espacio)?;
+        let mut actual = match base {
+            Some(b) if ruta.first() != Some(&b'/') => b,
+            _ => raiz,
+        };
+        let mut recorridos = 0u64;
+        let mut partes = ruta.split(|b| *b == b'/').filter(|p| !p.is_empty()).peekable();
+        while let Some(comp) = partes.next() {
+            let da = self.atributos_en(actual)?;
+            if da.tipo != TipoNodo::Directorio {
+                return Err(ErrorArchivos::NoEsDirectorio);
+            }
+            if !permite(&da, &c.credencial, Acceso::EJECUTAR) {
+                return Err(ErrorArchivos::SinPermiso);
+            }
+            recorridos += 1;
+            if comp == b"." {
+                continue;
+            }
+            if comp == b".." {
+                let arriba = self.subir(actual)?;
+                actual = self.cruzar(arriba);
+                continue;
+            }
+            let nodo = match self.buscar_en(actual, comp) {
+                Ok(n) => n,
+                Err(ErrorArchivos::NoExiste) if partes.peek().is_none() => {
+                    return Ok(Recorrido::Falta { dir: actual, nombre: comp.to_vec(), recorridos: recorridos - 1 });
+                }
+                Err(e) => return Err(e),
+            };
+            let sig = Ubicacion { montaje: actual.montaje, nodo };
+            if self.atributos_en(sig)?.tipo == TipoNodo::EnlaceSimbolico {
+                return Ok(Recorrido::Enlace { en: sig, recorridos });
+            }
+            actual = self.cruzar(sig);
+        }
+        Ok(Recorrido::Llego { en: actual, recorridos })
     }
 
     /// El nodo `nombre` de un directorio.
@@ -351,8 +414,10 @@ impl Servicio {
         self.montajes.values().any(|m| m.volumen == vid && m.raiz == nodo && !m.desmontando && m.padre.is_some())
     }
 
-    /// Texto de una ruta para los mensajes de error.
+    /// Texto de una ruta para los mensajes de error: recortado, para que el
+    /// mensaje siempre quepa en la respuesta.
     pub(crate) fn texto_ruta(ruta: &[u8]) -> String {
-        String::from_utf8_lossy(ruta).into_owned()
+        let largo = ruta.len().min(1024);
+        String::from_utf8_lossy(&ruta[..largo]).into_owned()
     }
 }

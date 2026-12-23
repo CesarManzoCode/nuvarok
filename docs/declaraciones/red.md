@@ -207,6 +207,9 @@ como `ErrorRed`.
 | `REENVIO` (33) | `valor` 0 consulta, 1 fija (`CuerpoReenvio`: IPv4 e IPv6, 1 o 0) | `InfoReenvio` (40 bytes): lo que está encendido y cuántos paquetes se reenviaron y se descartaron por familia. **Fijar solo lo puede la conexión con la que arrancó el servicio**; otra recibe `SinDerechos` |
 | `SECRETO6` (34) | `valor` 0 pide, 1 entrega (`CuerpoSecreto6`, 16 bytes) | `CuerpoSecreto6` con el secreto que queda; `a` = 1 si se lo entregó quien arrancó el servicio y no lo generó él. **Solo la conexión con la que arrancó el servicio**; otra recibe `SinDerechos` |
 | `SERVIDORES_NTP` (35) | — | `EntradaDns` (dirección e interfaz) por servidor NTP que dio DHCP, sin repetir |
+| `ABRIR_UDP_EN` (37) | `interfaz` + `CuerpoLigarUdp` (dirección, puerto y familia; `UDP_REUSAR`) | como `ABRIR_UDP_IP`, ligado a esa dirección |
+| `GRUPO_UDP` (38) | `socket`, `interfaz`, `valor` 1 entra o 0 sale + `DireccionSocket` del grupo | vacía; entrar dos veces da `YaExiste`, salir sin estar `NoEncontrado` |
+| `VECINOS` (39) | — | `EntradaVecino` (32 bytes) por vecino ARP o NDP: dirección, MAC, interfaz y estado |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
@@ -224,7 +227,10 @@ de TCP (ver «Sockets TCP») y las de IPv6: `abrir_udp_ip` → `SocketIp`, `ping
 `forzar_dhcp6`, `pedir_prefijo6` y `rapid_commit6`, `dominios`, `prefijos6`,
 `reenvio` y `fijar_reenvio`, `secreto6` y `fijar_secreto6`, `ordenar_direcciones` y
 `cache_dns_buscar`, `cache_dns_guardar` y `cache_dns_limpiar`. `DirSocket` (IP de cualquier familia, puerto y ámbito) es la
-dirección que usan todas. Espera cada respuesta hasta 5 segundos (más el
+dirección que usan todas. También `abrir_udp_en`, `grupo_udp`, `vecinos`,
+`cerrar_udp_ip`, `soltar_escucha` y `Diferidas` (conectar TCP y hacer ping sin
+esperar: cada petición lleva una etiqueta por un canal propio y `recoger` entrega
+las respuestas que llegaron, con su conexión o su eco). Espera cada respuesta hasta 5 segundos (más el
 plazo de un ping, de un `aceptar` o de un `conectar_tcp`).
 
 ### Sockets UDP (lo que usará la depuración por red)
@@ -532,6 +538,16 @@ IPv4, de IPv6 o de las dos; una dirección `::ffff:a.b.c.d` es IPv4. Investigaci
   Tabla de 256 sockets en total y 256 TIME_WAIT.
 - **Rechazo**: un SYN a un puerto sin escucha recibe RST; el que conecta recibe
   `ConexionRechazada`.
+
+**Ligado, multidifusión y vida.** `abrir_udp_en` liga a una dirección propia, de
+difusión o de grupo (o a ninguna) y con `UDP_REUSAR` comparte el puerto con los
+que también lo pidieron; el datagrama va primero al socket de su dirección
+exacta, y la difusión y la multidifusión a todos los del puerto. `grupo_udp`
+une el socket a un grupo (hasta 32 por socket); la interfaz lo anuncia con IGMPv2
+o MLD y solo recibe `224.0.0.1` y los grupos unidos. En `CabeceraDatagramaIp`,
+`valor` al enviar son 8 bits de TTL o límite de saltos (0 = el normal) y el bit
+`SIN_BUCLE` (no entregar aquí la multidifusión propia); al recibir, el TTL con
+que llegó. Hay hasta 1024 sockets y 256 pings a la vez en todo el servicio.
 
 ### Sockets TCP (protocolo y cliente)
 - **`escuchar_tcp(dirección, cola, opciones) → EscuchaTcp`**: devuelve un

@@ -15,9 +15,9 @@ use comun::archivos::ErrorArchivos;
 use dibujo::Rect;
 use entorno::ancla::proteccion;
 use entorno::configuracion;
-use entorno::sesion::Sesion;
+use entorno::sesion::{self, Sesion};
 use entorno::terminal::{Tecla, tecla};
-use entorno::ventanas::{Escritorio, Suceso};
+use entorno::ventanas::{Escritorio, NOMBRE_APLICACIONES, Suceso};
 use nv::Canal;
 use nv::interfaz::PLAZO_INFINITO;
 
@@ -41,6 +41,11 @@ const GUARDAR_COMO: u32 = 7;
 const TODO: u32 = 8;
 
 const BOTONES: [&str; 7] = ["Guardar", "Deshacer", "Rehacer", "Copiar", "Cortar", "Pegar", "Buscar"];
+/// Con la configuración abierta hay además este: es donde se cambian los
+/// ajustes.
+const BOTONES_DE_AJUSTES: [&str; 8] =
+    ["Guardar", "Deshacer", "Rehacer", "Copiar", "Cortar", "Pegar", "Buscar", "Distribuciones"];
+const DISTRIBUCIONES: u32 = 9;
 
 enum Para {
     Nada,
@@ -82,7 +87,7 @@ struct Zonas {
 
 impl Editor<'_> {
     fn zonas(&self, escena: &Escena) -> Zonas {
-        let (botones, mut y) = botonera(escena, &BOTONES);
+        let (botones, mut y) = botonera(escena, self.botones());
         let (em, r) = (escena.em(), escena.renglon());
         let buscar = Rect::nuevo(9 * em, y, escena.ancho - 10 * em, 24 * escena.e);
         if self.buscando.is_some() {
@@ -324,8 +329,22 @@ impl Editor<'_> {
         }
     }
 
+    fn botones(&self) -> &'static [&'static str] {
+        if self.ruta.as_deref() == Some(configuracion::RUTA) { &BOTONES_DE_AJUSTES } else { &BOTONES }
+    }
+
+    fn abrir_distribuciones(&mut self, app: &App) {
+        let hecho = app.esc.0.conectar_canal().and_then(|c| {
+            self.s.sistema.lanzar(NOMBRE_APLICACIONES, &["distribuciones"], &[(sesion::ESCRITORIO, &c)])
+        });
+        if let Err(f) = hecho {
+            self.fallo("No se pudo abrir", format!("{}", f));
+        }
+    }
+
     fn hacer(&mut self, que: u32, app: &App) {
         match que {
+            DISTRIBUCIONES => self.abrir_distribuciones(app),
             GUARDAR => self.guardar(false),
             GUARDAR_COMO => self.pedir_ruta(false),
             DESHACER | REHACER => {
@@ -467,7 +486,7 @@ impl Editor<'_> {
         if m.pulsado(IZQUIERDO)
             && let Some(i) = z.botones.iter().position(|r| m.en(*r))
         {
-            return self.hacer(i as u32, app);
+            return self.hacer(if i == BOTONES.len() { DISTRIBUCIONES } else { i as u32 }, app);
         }
         let visibles = (z.texto.alto / alto).max(1) as usize;
         if let Some(p) = self.barra.raton(z.barra, m, visibles, self.texto.lineas()) {
@@ -536,7 +555,7 @@ impl Editor<'_> {
         let z = self.zonas(&escena);
         let (em, e) = (escena.em(), escena.e);
         let alto = 16 * e;
-        for (r, texto) in z.botones.iter().zip(BOTONES) {
+        for (r, texto) in z.botones.iter().zip(self.botones()) {
             boton(&mut escena, *r, texto, false);
         }
         if let Some(campo) = &mut self.buscando {

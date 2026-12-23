@@ -35,7 +35,7 @@ pub const INSTALADOR: &str = "instalador.elf";
 pub const INTERPRETE: &str = "interprete.elf";
 pub const ESCRITORIO: &str = "escritorio.elf";
 /// Los programas del paquete que no se lanzan en una sesión.
-const SERVICIOS: [&str; 22] = [
+const SERVICIOS: [&str; 24] = [
     "administrador.elf",
     "anfitrion.elf",
     "ancla.elf",
@@ -58,6 +58,8 @@ const SERVICIOS: [&str; 22] = [
     "cargador.elf",
     "cargador-dinamico.elf",
     "prueba-dinamica.elf",
+    "linux.elf",
+    "distribuciones.elf",
 ];
 /// Cuántas veces se vuelve a levantar solo si cae un servicio.
 const REINTENTOS: u32 = 3;
@@ -71,6 +73,8 @@ pub enum Rol {
     AlEntrar,
     Interprete,
     Escritorio,
+    /// La personalidad de Linux de una sesión.
+    Linux,
     Otro,
 }
 
@@ -130,8 +134,12 @@ pub struct Estado {
     confirmar_reinicio: bool,
     pendientes: Vec<Pendiente>,
     /// La sesión de la persona recién instalada, hasta que el instalador
-    /// termine.
-    tras_instalar: Option<(Sesion, Instante)>,
+    /// termine; sin plazo mientras descarga una distribución.
+    tras_instalar: Option<(Sesion, Option<Instante>)>,
+    /// La `linux.elf` de cada sesión: sesión, primera conexión y programa.
+    linux: Vec<(u32, Canal, u64)>,
+    /// La clave con la que se observa a `distribuciones.elf`.
+    clave_distribuciones: Option<u64>,
     /// Sesiones que ya abrieron su intérprete.
     con_interprete: Vec<u32>,
     cpu_antes: (u64, u64),
@@ -176,6 +184,8 @@ impl Estado {
             confirmar_reinicio: false,
             pendientes: Vec::new(),
             tras_instalar: None,
+            linux: Vec::new(),
+            clave_distribuciones: None,
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
             llave_consola: None,
@@ -217,6 +227,9 @@ impl Estado {
             let _ = s.puerto.cancelar_espera(clave);
         }
         self.llave_consola = None;
+        if let Some(clave) = self.clave_distribuciones.take() {
+            let _ = s.puerto.cancelar_espera(clave);
+        }
         if let Some(m) = self.maquina.take() {
             decir(&levantar::soltar(m, &self.archivos));
         }
@@ -235,6 +248,7 @@ impl Estado {
             }
         }
         self.maquina = Some(m);
+        self.observar_distribuciones(s);
         if let Err(t) = self.lanzar_aplicador(s) {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
@@ -312,6 +326,134 @@ impl Estado {
         self.cerrar_todo(s);
         self.levantar(s, Para::Arranque);
         self.entrada(s);
+    }
+
+    // ---- Linux --------------------------------------------------------------
+
+    fn observar_distribuciones(&mut self, s: &mut Servidor) {
+        let clave = self.clave();
+        let Some((_, proceso)) = self.maquina.as_ref().and_then(|m| m.distribuciones.as_ref()) else { return };
+        match s.observar(proceso, clave, senales::TERMINADO) {
+            Ok(()) => self.clave_distribuciones = Some(clave),
+            Err(e) => println!("sistema: no se pudo vigilar distribuciones.elf: {} ({:?})", e.nombre(), e),
+        }
+    }
+
+    fn distribuciones_caido(&mut self, s: &mut Servidor) {
+        if let Some(clave) = self.clave_distribuciones.take() {
+            let _ = s.puerto.cancelar_espera(clave);
+        }
+        let Some((_, p)) = self.maquina.as_mut().and_then(|m| m.distribuciones.take()) else { return };
+        println!(
+            "\nsistema: distribuciones.elf terminó con el código {}; se vuelve a levantar para lo siguiente",
+            p.codigo_salida().unwrap_or(-1)
+        );
+        self.repintar();
+    }
+
+    /// El usuario eligió la personalidad de Linux (P-13).
+    fn con_linux(&self) -> bool {
+        self.configuracion(entorno::linux::CLAVE_PERSONALIDAD).is_none_or(|p| p == entorno::linux::PERSONALIDAD)
+    }
+
+    /// Hay alguna distribución en el disco: sin ninguna, `linux.elf` no tiene
+    /// nada que correr y solo se lanza si alguien la pide.
+    fn hay_distribucion(&self) -> bool {
+        self.archivos.directorio(entorno::linux::RUTA).is_ok_and(|v| v.iter().any(|e| e.nombre.ends_with(b".conf")))
+    }
+
+    /// Otra conexión con `distribuciones`, levantándolo si hace falta.
+    fn canal_distribuciones(&mut self, s: &mut Servidor) -> Option<Canal> {
+        let termino = |p: &Proceso| p.esperar(senales::TERMINADO, Instante::ahora().plazo()).is_ok();
+        if self.maquina.as_ref().and_then(|m| m.distribuciones.as_ref()).is_some_and(|d| termino(&d.1)) {
+            self.distribuciones_caido(s);
+        }
+        let falta = self.maquina.as_ref().is_some_and(|m| m.distribuciones.is_none());
+        if falta && self.base.programa(entorno::distribuciones::NOMBRE_ARCHIVO).is_some() {
+            let m = self.maquina.as_ref()?;
+            match levantar::lanzar_distribuciones(&self.base, m, &self.archivos) {
+                Ok(d) => {
+                    if let Some(m) = &mut self.maquina {
+                        m.distribuciones = Some(d);
+                    }
+                    self.observar_distribuciones(s);
+                }
+                Err(t) => println!("sistema: {}", t),
+            }
+        }
+        let (primera, _) = self.maquina.as_ref()?.distribuciones.as_ref()?;
+        base::conectar_sin_esperar(primera).map_err(|t| println!("sistema: otra conexión con distribuciones: {}", t)).ok()
+    }
+
+    /// Otra conexión con la `linux.elf` de la sesión, lanzándola la primera
+    /// vez o si murió. No espera a que arranque.
+    fn canal_linux(&mut self, s: &mut Servidor, sesion: u32) -> Option<Canal> {
+        if let Some(clave) = self.linux.iter().find(|l| l.0 == sesion).map(|l| l.2) {
+            let termino = self
+                .programas
+                .iter()
+                .find(|p| p.clave == clave)
+                .is_none_or(|p| p.proceso.esperar(senales::TERMINADO, Instante::ahora().plazo()).is_ok());
+            if termino {
+                self.programa_terminado(s, clave);
+                self.linux.retain(|l| l.0 != sesion);
+            }
+        }
+        if !self.linux.iter().any(|l| l.0 == sesion) {
+            self.base.programa(entorno::linux::NOMBRE_ARCHIVO)?;
+            match self.lanzar_linux(s, sesion) {
+                Ok(l) => self.linux.push(l),
+                Err(t) => println!("sistema: {}", t),
+            }
+        }
+        let (_, primera, _) = self.linux.iter().find(|l| l.0 == sesion)?;
+        base::conectar_sin_esperar(primera).map_err(|t| println!("sistema: otra conexión con linux: {}", t)).ok()
+    }
+
+    fn lanzar_linux(&mut self, s: &mut Servidor, sesion: u32) -> Result<(u32, Canal, u64), String> {
+        let (nuestro, suyo) = base::par()?;
+        let red = match self.base.red.as_ref().map(|r| r.conectar_canal()) {
+            Some(Ok(c)) => c,
+            _ => base::muerto()?,
+        };
+        let sonido = match self.base.sonido.as_ref().map(|x| x.conectar()) {
+            Some(Ok(c)) => c.en_canal(),
+            _ => base::muerto()?,
+        };
+        let adjuntos = vec![
+            (String::from(entorno::linux::NOMBRE_CANAL), suyo.en_manija()),
+            (String::from(entorno::sesion::RED), red.en_manija()),
+            (String::from(entorno::sesion::SONIDO), sonido.en_manija()),
+        ];
+        let clave = self.lanzar(s, sesion, entorno::linux::NOMBRE_ARCHIVO, &[], adjuntos, 0, Rol::Linux)?;
+        Ok((sesion, nuestro, clave))
+    }
+
+    /// La conexión que pide un programa: la suya o, si es el instalador que ya
+    /// terminó de instalar, la de la sesión recién creada.
+    fn canal_pedido(&mut self, s: &mut Servidor, sesion: u32, programa: u64, nombre: &str) -> Result<Canal, Fallo> {
+        let instalado = self.tras_instalar.is_some()
+            && self.programas.iter().any(|p| p.clave == programa && p.rol == Rol::Instalador);
+        if [entorno::sesion::LINUX, entorno::sesion::DISTRIBUCIONES].contains(&nombre) && !instalado && !self.con_linux() {
+            return Err(Fallo::nuevo(
+                Error::NoEncontrado,
+                "la personalidad elegida no es la de Linux: «configuracion fijar sistema.personalidad linux» la pone",
+            ));
+        }
+        let canal = match nombre {
+            entorno::sesion::LINUX => self.canal_linux(s, sesion),
+            entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
+            entorno::sesion::ANCLA if instalado => {
+                let ancla = self.tras_instalar.as_ref().and_then(|x| x.0.ancla.as_ref());
+                Some(ancla.ok_or_else(|| fallo("la sesión nueva quedó sin ancla"))?.conectar()?.0.en_canal())
+            }
+            _ => return Err(fallo(format!("«{}» no es una conexión que se pida así", nombre))),
+        };
+        let canal = canal.ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("«{}» no corre", nombre)))?;
+        if instalado && let Some(x) = &mut self.tras_instalar {
+            x.1 = None;
+        }
+        Ok(canal)
     }
 
     // ---- Entrar -------------------------------------------------------------
@@ -518,10 +660,29 @@ impl Estado {
         sesion: u32,
         nombre: &str,
         argumentos: &[String],
-        adjuntos: Vec<(String, Manija)>,
+        mut adjuntos: Vec<(String, Manija)>,
         padre: u64,
         rol: Rol,
     ) -> Result<u64, String> {
+        // Con la personalidad de Linux, cada programa de la sesión recibe sus dos
+        // conexiones. El instalador las pide él, ya elegida la personalidad.
+        let con_linux = self.con_linux();
+        let trae = |a: &[(String, Manija)], n: &str| a.iter().any(|x| x.0 == n);
+        if con_linux
+            && !matches!(rol, Rol::Linux | Rol::Instalador)
+            && !trae(&adjuntos, entorno::sesion::LINUX)
+            && self.hay_distribucion()
+            && let Some(c) = self.canal_linux(s, sesion)
+        {
+            adjuntos.push((String::from(entorno::sesion::LINUX), c.en_manija()));
+        }
+        if con_linux
+            && rol != Rol::Instalador
+            && !trae(&adjuntos, entorno::sesion::DISTRIBUCIONES)
+            && let Some(c) = self.canal_distribuciones(s)
+        {
+            adjuntos.push((String::from(entorno::sesion::DISTRIBUCIONES), c.en_manija()));
+        }
         let (nuestro, suyo) = base::par()?;
         let conexion = s.agregar(nuestro).map_err(|e| format!("observar el canal del programa: {}", e.nombre()))?;
         let lanzado = (|| {
@@ -638,6 +799,12 @@ impl Estado {
             }
             return;
         }
+        if p.rol == Rol::Linux {
+            self.linux.retain(|l| l.2 != clave);
+            println!("\nsistema: linux.elf terminó con {}; se vuelve a levantar para lo siguiente", motivo);
+            self.repintar();
+            return;
+        }
         if self.frente != Some(clave) {
             return;
         }
@@ -677,6 +844,7 @@ impl Estado {
         }
         ses.cerrar();
         self.programas.retain(|p| p.sesion != sesion);
+        self.linux.retain(|l| l.0 != sesion);
         self.con_interprete.retain(|x| *x != sesion);
         if era_frente {
             self.cerrar_terminal(s);
@@ -922,11 +1090,16 @@ impl Estado {
         for p in self.programas.iter().filter(|p| p.clave != programa) {
             let _ = p.proceso.terminar(0);
         }
+        // Las `linux.elf` se olvidan aquí: que terminen no es una caída.
+        for (_, _, clave) in core::mem::take(&mut self.linux) {
+            let _ = s.puerto.cancelar_espera(clave);
+            self.programas.retain(|p| p.clave != clave);
+        }
         self.levantar(s, Para::Instalar(datos.particion));
         let sesion = self.completar_instalacion(datos);
         match sesion {
             Ok(sesion) => {
-                self.tras_instalar = Some((sesion, Instante::ahora().mas(ESPERA_INSTALADOR)));
+                self.tras_instalar = Some((sesion, Some(Instante::ahora().mas(ESPERA_INSTALADOR))));
                 Ok(())
             }
             Err(f) => {
@@ -1032,6 +1205,11 @@ impl Atender for Estado {
                 hecho?;
             }
             orden::ESCRITORIO => self.lanzar_escritorio(s, sesion).map_err(fallo)?,
+            orden::CANAL => {
+                let nombre = cuerpo.texto()?;
+                let canal = self.canal_pedido(s, sesion, programa, &nombre)?;
+                return Ok(entorno::servidor::Contestacion { cuerpo: e, manijas: vec![canal.en_manija()] });
+            }
             _ => return Err(Fallo::nuevo(Error::NoSoportado, format!("sistema no tiene la orden {}", operacion))),
         }
         Ok(e.into())
@@ -1077,6 +1255,8 @@ impl Atender for Estado {
                     if !t.mostrar() {
                         let _ = s.puerto.cancelar_espera(clave);
                     }
+                } else if self.clave_distribuciones == Some(clave) {
+                    self.distribuciones_caido(s);
                 } else if self.servicios.iter().any(|x| x.0 == clave) {
                     self.servicio_caido(s, clave);
                 } else {
@@ -1090,7 +1270,7 @@ impl Atender for Estado {
         if self.terminal.as_ref().is_some_and(Terminal::hay_pendiente) {
             return plazo_en(Duracion::desde_ms(20));
         }
-        self.tras_instalar.as_ref().map_or(PLAZO_INFINITO, |x| x.1.plazo())
+        self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo)
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
@@ -1114,7 +1294,7 @@ impl Atender for Estado {
         if let Some(t) = &mut self.terminal {
             t.vaciar();
         }
-        if self.tras_instalar.as_ref().is_some_and(|x| x.1.vencido()) {
+        if self.tras_instalar.as_ref().and_then(|x| x.1).is_some_and(Instante::vencido) {
             self.entrar_instalado(s);
         }
     }

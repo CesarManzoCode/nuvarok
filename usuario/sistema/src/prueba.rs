@@ -47,6 +47,16 @@ pub fn correr(base: &Base, archivos: &archivos::Cliente, canal: &Canal) -> i64 {
             lineas.push(format!("FALLO {}: {}", que, t));
         }
     };
+    if base.programa(entorno::distribuciones::NOMBRE_ARCHIVO).is_some() {
+        let catalogo = match &m.distribuciones {
+            Some((primera, _)) => base::conectar_sin_esperar(primera).and_then(|c| {
+                let d = entorno::distribuciones::Distribuciones::nuevo(c);
+                d.catalogo().map(|v| format!("{} distribuciones en el catálogo", v.len())).map_err(|f| format!("{}", f))
+            }),
+            None => Err(String::from("distribuciones no corre")),
+        };
+        anotar("distribuciones contesta", catalogo);
+    }
     let dueno = match &m.usuarios {
         Some(u) => levantar::sesion_dueno(u, archivos),
         None => Err(String::from("usuarios no corre")),

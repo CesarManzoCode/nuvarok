@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, hibernacion, fallos, medicion, llamadas, pila-sombra, seguridad]
 decisiones: [D-029, D-035, D-045]
-errores: [E-004, E-008, E-024]
+errores: [E-004, E-008, E-024, E-239, E-240, E-241]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
@@ -58,12 +58,24 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
 
 ### Objetos
 - `Proceso` (`TipoObjeto::Proceso`): espacio, tabla de manijas, grupo,
-  hilos, símbolos del programa, mapa de puertos, SSBD, futex compartidos,
-  código de salida. `Proceso::nuevo(grupo, nombre, espacio)`. Termina con
+  hilos, símbolos del programa, mapa de puertos, SSBD, código de salida.
+  `Proceso::nuevo(grupo, nombre, espacio)`. Termina con
   `terminar(codigo)` o cuando muere su último hilo arrancado; al finalizar
-  cierra todas sus manijas, suelta puertos, símbolos y futex compartidos,
+  cierra todas sus manijas (o deja la tabla, si es compartida), suelta puertos
+  y símbolos,
   sale de su grupo y activa `TERMINADO`. Un proceso nunca arrancado termina
   al cerrarse su última manija. Nombres de hasta 32 bytes.
+- `Proceso::nuevo_junto_a(grupo, nombre, espacio, &anfitrion, manijas)`:
+  comparte la zona anfitriona de otro, hereda los símbolos que tenga en ese
+  momento y, con `manijas` (`PROCESO_MANIJAS_COMPARTIDAS`), usa su misma tabla.
+  - La tabla la sostiene desde que arranca, no antes: uno sin arrancar no
+    mantiene abierta la manija que lo mantiene vivo (no hay ciclo), y si termina
+    sin arrancar no la toca. Con la tabla ya cerrada, arrancar es
+    `EstadoIncorrecto`.
+  - Las manijas de la tabla las paga el grupo de quien la creó.
+  - Los hilos, avisos, rangos de reparo, puertos y canales de excepciones son
+    de cada proceso. `anfitrion` puede haber terminado: su zona sigue.
+  - `ProcesoDarManija` entre dos con la misma tabla solo cambia el número.
 - `Hilo` (`TipoObjeto::Hilo`): `Hilo::nuevo(&proceso, nombre)`,
   `iniciar_usuario`, `iniciar_primero` (el primero del proceso), prioridad,
   afinidad, suspensión (`Suspension`, el hilo sigue suspendido mientras
@@ -132,9 +144,12 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   `EstadoIncorrecto`. Un hilo que muere suelta todo lo que recibía.
 
 ### Futex (I-010, sección 10)
-- Tabla fija de 4096 cubetas. Clave privada (espacio + dirección) o
-  compartida (objeto de memoria + desplazamiento) para direcciones
-  registradas con `FutexCompartido`.
+- Tabla fija de 4096 cubetas. Clave privada (identificador de la zona +
+  dirección), la misma para todos los procesos que comparten zona anfitriona,
+  o compartida (objeto de memoria + desplazamiento) para direcciones
+  registradas con `FutexCompartido`. El registro es de la zona
+  ([memoria](memoria.md)), así que vale para todos ellos.
+- La donación con dueño va de hilo a hilo, sean o no del mismo proceso.
 - `FutexEsperar` compara el valor con la cubeta tomada; si la página no está,
   suelta la cubeta, la trae y reintenta. `ValorDistinto` si no coincide,
   `PlazoVencido`, `Interrumpido`.
@@ -222,6 +237,15 @@ arriba. El texto de los mensajes de pánico.
 - **RFLAGS iniciales (E-008).** Todo hilo de usuario arranca con
   `banderas_seguras(0)`: solo IF y el bit reservado 1. `BANDERAS_USUARIO` es
   la máscara de lo que un programa puede elegir, nunca un valor inicial.
+- **Lo que queda cargado en la CPU se anota siempre
+  ([E-240](../errores/E-240.md)).** `cambiar` refresca las cachés de FS, GS y
+  raíz huésped de la CPU y descarga los registros de depuración también cuando
+  el hilo que sale ha muerto; lo único que un muerto se ahorra es guardar su
+  propio estado.
+- **Una expulsión corta un fallo de página del huésped
+  ([E-239](../errores/E-239.md)).** `espera::interrumpido` la mira solo con el
+  hilo en modo huésped, donde lo único que espera es un fallo que se repite
+  solo. Cualquier otra espera no se entera.
 - **Bases de FS y GS antes de arrancar (E-013).** Un hilo creado y sin
   arrancar acepta que se lean y fijen sus bases (`con_bases_sin_arrancar`);
   `arrancar` las toma con el mismo candado y son las del hilo en su primera
@@ -250,6 +274,9 @@ arriba. El texto de los mensajes de pánico.
   volver a usuario.
 - La pila sombra de usuario se desmapea solo con interrupciones encendidas
   (`CetHilo::soltar` no hace nada con ellas apagadas: la suelta el objeto).
+- Si un hilo no llega a arrancar, se suelta la pila sombra que se le acababa
+  de crear: la zona anfitriona puede vivir más que su proceso
+  ([E-241](../errores/E-241.md)).
 
 ## Pruebas
 No hay pruebas automáticas ([D-038](../decisiones/D-038.md)). La prueba real
@@ -258,7 +285,7 @@ las mediciones de cada CPU (utilización, latencias, hilos listos) muestran
 el planificador funcionando; un bloqueo o un invariante roto aparece como
 pantalla de fallo completa.
 
-Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-20.
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-22.
 La sección «seguridad» de `inicio` comprueba la pila sombra de usuario
 de un hilo (`HiloPilaSombra`), el #CP de un hijo y los canarios al pie que
 comprueba cada cambio de hilo.

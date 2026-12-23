@@ -3,7 +3,8 @@
 //! Tabla fija de 4096 cubetas con candado; cada una guarda una lista de
 //! esperas (nodos en la pila de quien espera) de las claves que caen en ella.
 //! Claves:
-//! - **privada:** espacio de direcciones + dirección;
+//! - **privada:** zona del espacio donde está la dirección + dirección: los
+//!   procesos que comparten zona anfitriona se encuentran en ella;
 //! - **compartida** (direcciones registradas con `FutexCompartido`): objeto de
 //!   memoria + desplazamiento, para que procesos distintos que mapean la
 //!   misma memoria se encuentren.
@@ -39,14 +40,14 @@ pub const CUBETAS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Clave {
-    Privada { espacio: usize, direccion: u64 },
+    Privada { zona: u64, direccion: u64 },
     Compartida { objeto: u64, desplazamiento: u64 },
 }
 
 impl Clave {
     fn cubeta(&self) -> usize {
         let (a, b) = match *self {
-            Clave::Privada { espacio, direccion } => (espacio as u64, direccion),
+            Clave::Privada { zona, direccion } => (zona, direccion),
             Clave::Compartida { objeto, desplazamiento } => (objeto ^ 0x9E37_79B9_7F4A_7C15, desplazamiento),
         };
         let mut x = a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.rotate_left(29);
@@ -135,11 +136,12 @@ fn clave_de(direccion: u64) -> Result<Clave, Error> {
         return Err(Error::DireccionInvalida);
     }
     let proceso = super::proceso_actual().ok_or(Error::EstadoIncorrecto)?;
-    if proceso.es_futex_compartido(direccion) {
-        let (objeto, desplazamiento) = proceso.espacio().clave_compartida(direccion).ok_or(Error::DireccionInvalida)?;
+    let espacio = proceso.espacio();
+    if espacio.es_futex_compartido(direccion) {
+        let (objeto, desplazamiento) = espacio.clave_compartida(direccion).ok_or(Error::DireccionInvalida)?;
         return Ok(Clave::Compartida { objeto, desplazamiento });
     }
-    Ok(Clave::Privada { espacio: Arc::as_ptr(proceso.espacio()) as usize, direccion })
+    Ok(Clave::Privada { zona: espacio.id_de_zona(direccion), direccion })
 }
 
 /// Lee la palabra con el candado de una cubeta tomado. Con interrupciones
@@ -151,7 +153,7 @@ fn leer_sin_fallos(direccion: u64) -> Option<u32> {
     bajo::leer_u32_usuario(direccion).ok()
 }
 
-/// Registra `direccion` como futex compartido del proceso actual.
+/// Registra `direccion` como futex compartido en el espacio actual.
 pub fn compartir(direccion: u64) -> Result<(), Error> {
     if direccion % 4 != 0 {
         return Err(Error::ArgumentoInvalido);
@@ -160,8 +162,7 @@ pub fn compartir(direccion: u64) -> Result<(), Error> {
         return Err(Error::DireccionInvalida);
     }
     let proceso = super::proceso_actual().ok_or(Error::EstadoIncorrecto)?;
-    proceso.espacio().clave_compartida(direccion).ok_or(Error::DireccionInvalida)?;
-    proceso.registrar_futex_compartido(direccion)
+    proceso.espacio().registrar_futex_compartido(direccion)
 }
 
 /// Espera mientras `*direccion == esperado`, hasta `plazo`. Con `dueno`, le

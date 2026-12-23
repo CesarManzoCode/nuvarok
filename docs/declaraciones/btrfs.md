@@ -3,7 +3,7 @@ id: btrfs
 tipo: declaracion
 capa: pieza
 codigo: usuario/btrfs
-depende_de: [comun, cripto]
+depende_de: [comun, cripto, compresion]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-065, E-066, E-067, E-068, E-077, E-110, E-111, E-112, E-113]
 zonas_protegidas:
@@ -373,7 +373,8 @@ bloques de a lo sumo 4096 bytes.
   Btrfs los directorios guardan 1.
 - Un nodo que queda sin nombres mientras se usa queda huérfano con su ítem
   `ORPHAN`. `liberar` lo borra; si nadie lo libera, lo borra el próximo
-  montaje de escritura.
+  montaje de escritura. `enlazar` le puede devolver un nombre antes
+  (`REVIVIR_HUERFANOS`).
 - Un subvolumen quitado queda con referencias en 0, la bandera de muerto y
   su huérfano en el árbol raíz. Su árbol se suelta entero en `liberar` o al
   montar, pasando a referencia compartida los bloques que comparte con otros.

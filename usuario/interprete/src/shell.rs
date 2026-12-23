@@ -12,7 +12,10 @@ use biblioteca as nv;
 use comun::archivos::TipoNodo;
 use entorno::ancla::{Ancla, proteccion};
 use entorno::configuracion::Configuracion;
+use entorno::distribuciones::Distribuciones;
+use entorno::linux::Linux;
 use entorno::sistema::Sistema;
+use entorno::ventanas::Escritorio;
 use entorno::{Sesion, sistema};
 use interprete::analisis::{self, Letra, Orden, Palabra, Redireccion, Tuberia};
 use interprete::completar::{self, Sitio};
@@ -41,6 +44,13 @@ pub struct Shell {
     pub ancla: Ancla,
     pub configuracion: Configuracion,
     pub sistema: Sistema,
+    /// Faltan si esa pieza no corre; se piden otra vez a `sistema` al usarlas.
+    pub linux: Option<Linux>,
+    pub distribuciones: Option<Distribuciones>,
+    /// El escritorio, si el intérprete corre en una ventana suya.
+    pub escritorio: Option<Escritorio>,
+    /// Las asignaciones delante de la orden en curso (`nombre=valor`).
+    pub entorno_orden: Vec<String>,
     pub dir: String,
     pub casa: String,
     pub anterior: Option<String>,
@@ -69,6 +79,10 @@ impl Shell {
             ancla: s.ancla,
             configuracion: s.configuracion,
             sistema: s.sistema,
+            linux: s.linux,
+            distribuciones: s.distribuciones,
+            escritorio: s.escritorio,
+            entorno_orden: Vec::new(),
             dir: casa.clone(),
             casa,
             anterior: None,
@@ -249,6 +263,7 @@ impl Shell {
             }
         }
         let argumentos: Vec<String> = palabras.iter().flat_map(|p| self.argumentos(p)).collect();
+        self.entorno_orden = o.asignaciones.iter().map(|(n, v)| format!("{}={}", n, v.texto(&|n| self.variable(n)))).collect();
         let hecho = self.con_redirecciones(o, argumentos, entrada, hacia_tubo);
         if bajar {
             if let Err(f) = self.ancla.bajar() {
@@ -348,6 +363,12 @@ impl Shell {
             let mut nombres: Vec<String> = ayuda::ORDENES.iter().map(|o| String::from(o.nombre)).collect();
             let programas = self.sistema.programas().unwrap_or_default();
             nombres.extend(programas.iter().map(|p| String::from(p.trim_end_matches(".elf"))));
+            // Sin nada escrito serían miles.
+            if let Some(l) = &self.linux
+                && !s.palabra.is_empty()
+            {
+                nombres.extend(l.completar(&s.palabra).unwrap_or_default());
+            }
             return completar::candidatos(&nombres, &s.palabra);
         }
         let (dir, base) = s.palabra.rsplit_once('/').map_or(("", s.palabra.as_str()), |(d, b)| (d, b));

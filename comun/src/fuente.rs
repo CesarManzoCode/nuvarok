@@ -10,8 +10,11 @@
 //! una función constante los convierte en bytes al compilar. Las letras con
 //! acento se componen al compilar: letra base más una marca propia.
 //! Cubre ASCII imprimible (0x20–0x7E), el suplemento Latin-1 (0xA0–0xFF), unos
-//! pocos signos más (— – • … → ←) y un glifo de reemplazo (un recuadro) para
-//! todo lo demás.
+//! pocos signos más (— – • … → ←), las cajas y bloques (U+2500–U+259F, que
+//! `cajas` traza) con los demás signos del juego de líneas de las terminales, y
+//! un glifo de reemplazo (un recuadro) para todo lo demás.
+
+mod cajas;
 
 /// Ancho de cada glifo en píxeles.
 pub const ANCHO: usize = 8;
@@ -1929,5 +1932,10 @@ fn indice(c: char) -> usize {
 /// Glifo de un carácter: 16 filas, una por byte, el bit 7 es el píxel izquierdo.
 /// Los caracteres que la tipografía no cubre devuelven el glifo de reemplazo.
 pub fn glifo(c: char) -> &'static [u8; ALTO] {
-    &TABLA[indice(c)]
+    cajas::glifo(c).unwrap_or(&TABLA[indice(c)])
+}
+
+/// La tipografía tiene un glifo propio para el carácter.
+pub fn cubre(c: char) -> bool {
+    cajas::glifo(c).is_some() || indice(c) != INDICE_REEMPLAZO
 }

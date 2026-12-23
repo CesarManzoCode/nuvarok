@@ -29,12 +29,12 @@ use nv::tiempo::monotonico;
 use nv::{Canal, Error, Manija, Puerto, eprintln};
 
 use red::protocolo::{
-    CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTrama, CuerpoCacheDns, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar,
+    CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTrama, CuerpoCacheDns, CuerpoLigarUdp, EntradaVecino, UDP_REUSAR, envio_udp, estado_vecino_red, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar,
     DireccionSocket, EntradaDns, EntradaRuta, EventoRed, InfoInterfaz, MAX_ENTRADAS_RESPUESTA, MAX_INTERFACES, Peticion,
     Respuesta, configuracion, error_de_motivo, estado_dhcp, evento, familia, motivo, operacion, tipo_datagrama, tipo_interfaz, tipo_trama,
 };
 use red::rtl8168::{self, EstadoEnlace, Rtl8168};
-use red::trama::{DirIp, Ip4, Mac, MensajeDhcp};
+use red::trama::{DirIp, IP_DIFUSION, Ip4, Mac, MensajeDhcp};
 
 use crate::fragmentos::Reensamblador;
 use crate::pila6::{EntradaMtu6, Estado6};
@@ -62,8 +62,8 @@ pub const SEGUNDO: i64 = 1_000_000_000;
 /// no haya llegado ninguna interrupción.
 pub const PERIODO_SONDEO: i64 = SEGUNDO;
 /// Sockets y pings pendientes como mucho.
-pub const MAX_SOCKETS: usize = 64;
-pub const MAX_PINGS: usize = 32;
+pub const MAX_SOCKETS: usize = 1024;
+pub const MAX_PINGS: usize = 256;
 /// Líneas del diario de una interfaz como mucho.
 const MAX_DIARIO: usize = 64;
 /// Lo más largo que puede ser el texto de `DETALLE` (cabe en la respuesta).
@@ -232,6 +232,12 @@ pub struct SocketUdp {
     pub ampliado: bool,
     /// A dónde envió hace poco (para creerle a un ICMP de error solo si cita algo de esto).
     pub ultimos: Vec<(DirIp, u16)>,
+    /// La dirección propia a la que está ligado (`None` = cualquiera).
+    pub direccion: Option<DirIp>,
+    /// Comparte el puerto con otros que también lo pidieron.
+    pub reusar: bool,
+    /// Grupos de multidifusión a los que entró, con la interfaz.
+    pub grupos: Vec<(DirIp, u32)>,
 }
 
 /// Un ping esperando su eco.
@@ -255,6 +261,9 @@ pub struct EntradaCacheDns {
     pub valor: Vec<u8>,
     pub expira: i64,
 }
+
+/// Grupos de multidifusión por socket como mucho.
+const MAX_GRUPOS_SOCKET: usize = 32;
 
 /// Entradas de la caché de DNS, bytes de un valor y vida más larga que se acepta.
 pub const MAX_CACHE_DNS: usize = 512;
@@ -346,6 +355,10 @@ pub struct Servicio {
     pub reenviados6: u64,
     pub descartados4: u64,
     pub descartados6: u64,
+    /// Límite de saltos pedido por el datagrama que se está enviando (0 = el de siempre).
+    pub limite_salida: u8,
+    /// El datagrama que se envía no vuelve a los sockets de esta máquina.
+    pub sin_bucle_multi: bool,
     /// La caché de DNS que comparten los clientes.
     pub cache_dns: Vec<EntradaCacheDns>,
     /// Todo lo de TCP: conexiones, puertos que escuchan, secretos y límites.
@@ -419,6 +432,8 @@ impl Servicio {
             reenviados6: 0,
             descartados4: 0,
             descartados6: 0,
+            limite_salida: 0,
+            sin_bucle_multi: false,
             cache_dns: Vec::new(),
             tcp: TablaTcp::nueva(ahora),
             proximo_sondeo: ahora + PERIODO_SONDEO,
@@ -920,9 +935,12 @@ impl Servicio {
                             continue;
                         };
                         let local = cab.local.dir_ip();
-                        if let Err(motivo) =
-                            self.enviar_udp_ip(id, u32::from(cab.interfaz), destino, cab.remoto.ambito, cab.remoto.puerto, local, datos)
-                        {
+                        self.limite_salida = (cab.valor & 0xff) as u8;
+                        self.sin_bucle_multi = cab.valor & envio_udp::SIN_BUCLE != 0;
+                        let r = self.enviar_udp_ip(id, u32::from(cab.interfaz), destino, cab.remoto.ambito, cab.remoto.puerto, local, datos);
+                        self.limite_salida = 0;
+                        self.sin_bucle_multi = false;
+                        if let Err(motivo) = r {
                             self.error_socket(id, motivo, destino, cab.remoto.puerto);
                         }
                         continue;
@@ -951,7 +969,11 @@ impl Servicio {
 
     pub fn cerrar_socket(&mut self, id: u32) {
         let _ = self.puerto.cancelar_espera(BASE_SOCKET + u64::from(id));
+        let grupos = self.sockets.iter_mut().find(|s| s.id == id).map(|s| core::mem::take(&mut s.grupos)).unwrap_or_default();
         self.sockets.retain(|s| s.id != id);
+        for (grupo, interfaz) in grupos {
+            self.grupo_cambiado(grupo, interfaz, false);
+        }
     }
 
     /// Le avisa a un socket que no se pudo enviar algo. Si su canal no recibe
@@ -1051,6 +1073,9 @@ impl Servicio {
             operacion::PREFIJOS6 => self.op_prefijos6(cabecera.interfaz),
             operacion::REENVIO => self.op_reenvio(clave, cabecera.valor, &p),
             operacion::SECRETO6 => self.op_secreto6(clave, cabecera.valor, &p),
+            operacion::ABRIR_UDP_EN => self.op_abrir_udp_en(clave, cabecera.interfaz, &p),
+            operacion::GRUPO_UDP => self.op_grupo_udp(clave, cabecera.socket, cabecera.interfaz, cabecera.valor != 0, &p),
+            operacion::VECINOS => self.op_vecinos(),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         };
         match resultado {
@@ -1136,6 +1161,19 @@ impl Servicio {
 
     /// Abre un socket UDP de la familia dada (0 = las dos) y devuelve su canal.
     pub fn abrir_udp(&mut self, conexion: u64, interfaz: u32, puerto: u32, fam: u16, ampliado: bool) -> Resultado {
+        self.abrir_udp_ligado(conexion, interfaz, puerto, fam, ampliado, None, false)
+    }
+
+    fn abrir_udp_ligado(
+        &mut self,
+        conexion: u64,
+        interfaz: u32,
+        puerto: u32,
+        fam: u16,
+        ampliado: bool,
+        direccion: Option<DirIp>,
+        reusar: bool,
+    ) -> Resultado {
         if puerto > 65535 {
             return Err(Fallo::Sistema(Error::ArgumentoInvalido));
         }
@@ -1149,7 +1187,7 @@ impl Servicio {
             self.puerto_efimero(fam).ok_or(Fallo::Motivo(motivo::LIMITE))?
         } else {
             let p = puerto as u16;
-            if self.puerto_udp_ocupado(p, fam) {
+            if self.puerto_udp_ocupado(p, fam, direccion, reusar) {
                 return Err(Fallo::Motivo(motivo::PUERTO_OCUPADO));
             }
             p
@@ -1158,7 +1196,7 @@ impl Servicio {
         let id = self.siguiente_socket;
         self.siguiente_socket += 1;
         self.puerto.observar(&nuestro, BASE_SOCKET + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
-        self.sockets.push(SocketUdp { id, canal: nuestro, puerto, interfaz, conexion, familia: fam, ampliado, ultimos: Vec::new() });
+        self.sockets.push(SocketUdp { id, canal: nuestro, puerto, interfaz, conexion, familia: fam, ampliado, ultimos: Vec::new(), direccion, reusar, grupos: Vec::new() });
         Ok(Some(Salida {
             respuesta: Respuesta { a: u64::from(id), b: u64::from(puerto), ..Respuesta::default() },
             cuerpo: Vec::new(),
@@ -1171,16 +1209,137 @@ impl Servicio {
     fn puerto_efimero(&mut self, fam: u16) -> Option<u16> {
         for _ in 0..16384 {
             let p = 49152 + (self.tcp.azar.u32() % 16384) as u16;
-            if !self.puerto_udp_ocupado(p, fam) {
+            if !self.puerto_udp_ocupado(p, fam, None, false) {
                 return Some(p);
             }
         }
         None
     }
 
-    /// Dos sockets chocan en un puerto si sus familias se tocan (las dos choca con todo).
-    fn puerto_udp_ocupado(&self, puerto: u16, fam: u16) -> bool {
-        self.sockets.iter().any(|s| s.puerto == puerto && (s.familia == 0 || fam == 0 || s.familia == fam))
+    /// Dos sockets chocan en un puerto si sus familias y sus direcciones se tocan
+    /// (las dos y cualquiera chocan con todo), salvo que ambos lo compartan.
+    fn puerto_udp_ocupado(&self, puerto: u16, fam: u16, direccion: Option<DirIp>, reusar: bool) -> bool {
+        self.sockets.iter().any(|s| {
+            s.puerto == puerto
+                && (s.familia == 0 || fam == 0 || s.familia == fam)
+                && (direccion.is_none() || s.direccion.is_none() || s.direccion == direccion)
+                && !(reusar && s.reusar)
+        })
+    }
+
+    fn op_abrir_udp_en(&mut self, conexion: u64, interfaz: u32, p: &PeticionCanal) -> Resultado {
+        let c: CuerpoLigarUdp = cuerpo_de(p)?;
+        let fam = match c.local.familia {
+            0 | familia::IPV4 | familia::IPV6 => c.local.familia,
+            _ => return Err(Fallo::Motivo(motivo::FAMILIA_NO_SOPORTADA)),
+        };
+        let direccion = c.local.dir_ip().filter(|_| c.local.direccion != [0; 16]);
+        let propia = match direccion {
+            None => true,
+            Some(DirIp::V4(a)) => {
+                a[0] & 0xf0 == 0xe0
+                    || a == IP_DIFUSION
+                    || self.es_local(&a)
+                    || self.interfaces.iter().any(|i| i.config.as_ref().is_some_and(|c| difusion_dirigida(&c.direccion, &c.mascara) == a))
+            }
+            Some(DirIp::V6(a)) => a[0] == 0xff || self.es_local6(&a),
+        };
+        if !propia {
+            return Err(Fallo::Motivo(motivo::SIN_DIRECCION));
+        }
+        self.abrir_udp_ligado(conexion, interfaz, u32::from(c.local.puerto), fam, true, direccion, c.banderas & UDP_REUSAR != 0)
+    }
+
+    /// Algún socket entró a `grupo` por la interfaz `id`.
+    pub fn grupo_unido(&self, grupo: DirIp, id: u32) -> bool {
+        self.sockets.iter().any(|s| s.grupos.contains(&(grupo, id)))
+    }
+
+    /// Avisa a la red que la máquina entró al grupo o salió de él.
+    fn grupo_cambiado(&mut self, grupo: DirIp, interfaz: u32, entra: bool) {
+        let Some(idx) = self.indice_de(interfaz) else { return };
+        match grupo {
+            DirIp::V4(g) => {
+                if entra || !self.grupo_unido(grupo, interfaz) {
+                    self.enviar_igmp(idx, g, entra);
+                }
+            }
+            DirIp::V6(_) => self.sincronizar_grupos(idx),
+        }
+    }
+
+    fn op_grupo_udp(&mut self, conexion: u64, socket: u32, interfaz: u32, entra: bool, p: &PeticionCanal) -> Resultado {
+        let d: DireccionSocket = cuerpo_de(p)?;
+        let grupo = match d.dir_ip() {
+            Some(DirIp::V4(a)) if a[0] & 0xf0 == 0xe0 => DirIp::V4(a),
+            Some(DirIp::V6(a)) if a[0] == 0xff => DirIp::V6(a),
+            _ => return Err(Fallo::Sistema(Error::ArgumentoInvalido)),
+        };
+        let Some(pos) = self.sockets.iter().position(|s| s.id == socket && s.conexion == conexion) else {
+            return Err(Fallo::Motivo(motivo::SOCKET_INEXISTENTE));
+        };
+        let interfaz = if interfaz != 0 {
+            interfaz
+        } else if !entra {
+            self.sockets[pos].grupos.iter().find(|(g, _)| *g == grupo).map_or(0, |g| g.1)
+        } else {
+            // La de la ruta por defecto; sin ella, la primera con enlace.
+            let defecto = self.calcular_rutas().iter().find(|r| r.destino == [0; 4] && r.mascara == [0; 4]).map(|r| r.interfaz);
+            defecto
+                .or_else(|| self.interfaces.iter().find(|i| i.enlace.arriba && i.tipo != tipo_interfaz::BUCLE).map(|i| i.id))
+                .or_else(|| self.interfaces.iter().find(|i| i.tipo == tipo_interfaz::BUCLE).map(|i| i.id))
+                .unwrap_or(0)
+        };
+        if entra {
+            if self.indice_de(interfaz).is_none() {
+                return Err(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE));
+            }
+            if self.sockets[pos].grupos.contains(&(grupo, interfaz)) {
+                return Err(Fallo::Sistema(Error::YaExiste));
+            }
+            if self.sockets[pos].grupos.len() >= MAX_GRUPOS_SOCKET {
+                return Err(Fallo::Motivo(motivo::LIMITE));
+            }
+            self.sockets[pos].grupos.push((grupo, interfaz));
+        } else {
+            let Some(g) = self.sockets[pos].grupos.iter().position(|g| *g == (grupo, interfaz)) else {
+                return Err(Fallo::Sistema(Error::NoEncontrado));
+            };
+            self.sockets[pos].grupos.remove(g);
+        }
+        self.grupo_cambiado(grupo, interfaz, entra);
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_vecinos(&mut self) -> Resultado {
+        let ahora = monotonico();
+        let mut lista: Vec<EntradaVecino> = Vec::new();
+        for i in &self.interfaces {
+            let v4 = |ip: &Ip4, mac: Mac, estado: u8| {
+                let mut direccion = [0u8; 16];
+                direccion[..4].copy_from_slice(ip);
+                EntradaVecino { direccion, familia: familia::IPV4, estado, interfaz: i.id, mac, ..EntradaVecino::default() }
+            };
+            for e in &i.arp {
+                let estado = if e.expira > ahora { estado_vecino_red::ALCANZABLE } else { estado_vecino_red::VIEJO };
+                lista.push(v4(&e.ip, e.mac, estado));
+            }
+            for e in &i.espera_arp {
+                lista.push(v4(&e.salto, [0; 6], estado_vecino_red::INCOMPLETO));
+            }
+            for n in &i.v6.vecinos {
+                let estado = if n.mac == [0; 6] { estado_vecino_red::INCOMPLETO } else { estado_vecino_red::ALCANZABLE };
+                lista.push(EntradaVecino { direccion: n.ip, familia: familia::IPV6, estado, interfaz: i.id, mac: n.mac, ..EntradaVecino::default() });
+            }
+        }
+        // Lo que cabe en una respuesta.
+        lista.truncate(500);
+        let mut cuerpo = Vec::with_capacity(lista.len() * size_of::<EntradaVecino>());
+        for e in &lista {
+            cuerpo.extend_from_slice(bytes_de(e));
+        }
+        let respuesta = Respuesta { total: lista.len() as u32, cantidad: lista.len() as u32, ..Respuesta::default() };
+        Ok(Some(Salida { respuesta, cuerpo, manijas: Vec::new() }))
     }
 
     fn op_enviar_udp(&mut self, conexion: u64, socket: u32, p: &PeticionCanal) -> Resultado {

@@ -65,6 +65,11 @@ impl Consola {
         self.cortado.set(false);
     }
 
+    /// Como si se hubiera pulsado ctrl+C: no corre lo que quedaba del renglón.
+    pub fn cortar(&self) {
+        self.cortado.set(true);
+    }
+
     /// Recoge sin esperar lo que se haya tecleado; `Err` si hubo ctrl+C.
     pub fn seguir(&self) -> Result<(), String> {
         if let Some(t) = &self.terminal {
@@ -245,16 +250,23 @@ impl Consola {
         }
     }
 
-    /// Corre un programa con esta terminal por medio: lo que escribe va a
-    /// `salida` (o a la pantalla) y ctrl+C lo termina.
-    pub fn atender_programa(&self, canal: Canal, proceso: &nv::Proceso, mut salida: Option<&mut Vec<u8>>) -> Result<(), String> {
+    /// Presta la terminal a lo que habla por `canal` hasta que `fin` muestre
+    /// alguna de `final_en`: lo que escribe va a `salida` (o a la pantalla).
+    /// Con `matar`, ctrl+C termina ese proceso; sin él, se le pasa como tecla.
+    pub fn atender(
+        &self,
+        canal: &Canal,
+        (fin, final_en): (&nv::Manija, u32),
+        matar: Option<&nv::Proceso>,
+        mut salida: Option<&mut Vec<u8>>,
+    ) -> Result<(), String> {
         const TECLADO: u64 = 1;
         const PROGRAMA: u64 = 2;
         const FIN: u64 = 3;
         let falla = |e: Error| format!("no se puede atender al programa: {}", e.nombre());
         let puerto = Puerto::crear().map_err(falla)?;
-        puerto.observar(proceso.manija(), FIN, senales::TERMINADO, modo_espera::NIVEL).map_err(falla)?;
-        puerto.observar(&canal, PROGRAMA, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
+        puerto.observar(fin, FIN, final_en, modo_espera::NIVEL).map_err(falla)?;
+        puerto.observar(canal, PROGRAMA, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
         if let Some(t) = &self.terminal {
             let (c, f) = t.tamano();
             let _ = canal.escribir(&Entrada::Tamano(c, f).bytes());
@@ -276,32 +288,38 @@ impl Consola {
             let p = puerto.esperar_uno(PLAZO_INFINITO).map_err(falla)?;
             match p.clave {
                 PROGRAMA => {
-                    if pasar(&canal) != Error::DebeEsperar {
+                    if pasar(canal) != Error::DebeEsperar {
                         let _ = puerto.cancelar_espera(PROGRAMA);
                     }
                 }
                 TECLADO => {
                     let Some(t) = &self.terminal else { continue };
-                    match t.leer(plazo_en(Duracion::desde_ns(0))) {
-                        Ok(Entrada::Tecla(k)) if k.es_ctrl('c') => {
+                    match (t.leer(plazo_en(Duracion::desde_ns(0))), matar) {
+                        (Ok(Entrada::Tecla(k)), Some(proceso)) if k.es_ctrl('c') => {
                             self.cortado.set(true);
                             proceso.terminar(-1).map_err(|e| format!("ctrl+C: no se pudo terminar el programa: {}", e.nombre()))?;
                         }
-                        Ok(e) => {
+                        (Ok(e), _) => {
                             let _ = canal.escribir(&e.bytes());
                         }
-                        Err(Error::ParCerrado) => {
+                        (Err(Error::ParCerrado), _) => {
                             let _ = puerto.cancelar_espera(TECLADO);
                         }
-                        Err(_) => {}
+                        (Err(_), _) => {}
                     }
                 }
                 _ => {
-                    pasar(&canal);
+                    pasar(canal);
                     break;
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Corre un programa con esta terminal por medio; ctrl+C lo termina.
+    pub fn atender_programa(&self, canal: Canal, proceso: &nv::Proceso, salida: Option<&mut Vec<u8>>) -> Result<(), String> {
+        self.atender(&canal, (proceso.manija(), senales::TERMINADO), Some(proceso), salida)?;
         if self.cortado.get() {
             return Err(String::from(CORTADO));
         }

@@ -8,6 +8,11 @@
 //! - `Una<T>`: inicialización única.
 //! - `Semaforo`: semáforo con contador.
 //!
+//! Todo vale también entre los procesos de un programa que comparten zona
+//! anfitriona y tabla de manijas (`Proceso::crear_huesped`): el núcleo
+//! identifica la dirección por su zona, la misma para todos, y la manija del
+//! dueño es de la tabla común.
+//!
 //! Nada de este módulo reserva memoria, de modo que el asignador global puede
 //! usar `Mutex`. Un manejador de avisos no debe tomar un `Mutex` que el hilo
 //! interrumpido pueda tener tomado (se bloquearía a sí mismo).
@@ -32,7 +37,8 @@ const VUELTAS_GIRO: u32 = 100;
 
 /// Duerme mientras `*direccion == valor`. Devuelve `Ok` si se despertó o si el
 /// valor ya era otro. Cuando hay un dueño y el núcleo no lo acepta (el hilo
-/// ya terminó, por ejemplo), reintenta sin dueño.
+/// ya terminó, o el dueño se leyó antes de cambiar y con él las esperas
+/// harían un círculo o una cadena demasiado larga), reintenta sin dueño.
 fn dormir_en(
     direccion: &AtomicU32,
     valor: u32,
@@ -40,9 +46,13 @@ fn dormir_en(
     dueno: Bruta,
 ) -> Result<(), Error> {
     let resultado = match llamada::futex_esperar(direccion, valor, plazo, dueno) {
-        Err(Error::ManijaInvalida | Error::TipoIncorrecto | Error::SinDerechos) if dueno != 0 => {
-            llamada::futex_esperar(direccion, valor, plazo, 0)
-        }
+        Err(
+            Error::ManijaInvalida
+            | Error::TipoIncorrecto
+            | Error::SinDerechos
+            | Error::EstadoIncorrecto
+            | Error::SinRecursos,
+        ) if dueno != 0 => llamada::futex_esperar(direccion, valor, plazo, 0),
         otro => otro,
     };
     match resultado {

@@ -57,14 +57,15 @@ impl CetHilo {
     }
 
     /// Crea y mapea la pila sombra de usuario del hilo en `espacio`, cargada
-    /// a `grupo`. Si la pila sombra de usuario no está elegida, no hace nada.
+    /// a `grupo`. Si la pila sombra de usuario no está elegida o el hilo ya la
+    /// tiene, no hace nada. Devuelve si la creó.
     pub fn crear(
         &self,
         espacio: &crate::memoria::Espacio,
         grupo: Arc<super::Grupo>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         if !pila_sombra::usuario_activa() || self.memoria.lock().is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let memoria = ObjetoMemoria::nueva_anonima_de(TAMANO_PILA_SOMBRA_USUARIO, false, Some(grupo))?;
         let base = espacio.mapear_pila_sombra(&memoria)?;
@@ -75,7 +76,7 @@ impl CetHilo {
         self.u_cet.store(SH_STK_EN, Ordering::Release);
         *self.memoria.lock() = Some(memoria);
         pila_sombra::contar_creada_usuario();
-        Ok(())
+        Ok(true)
     }
 
     /// Quita la pila sombra del espacio (el hilo ya no vuelve a usuario). Con

@@ -1,0 +1,38 @@
+---
+id: linux-sistema
+tipo: declaracion
+capa: personalidad
+codigo: usuario/linux/src/sistema.rs, usuario/linux/src/sistema/, usuario/linux/src/procesos/planificacion.rs
+depende_de: [biblioteca, comun, archivos, entorno, configuracion, sistema]
+decisiones: [D-016, D-021, D-031, D-044]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/linux/src/sistema/identidad.rs#conectar
+    huella: ""
+    motivo: Decide con qué identidad se llega a los archivos.
+  - ruta: usuario/linux/src/sistema/vdso.rs#global_asm
+    huella: ""
+    motivo: Corre dentro de cada programa y depende de la forma de PaginaTiempo.
+---
+
+# linux-sistema
+
+## Qué hace y qué promete
+- Credenciales de cada hilo con las reglas de Linux (uid, gid, grupos, capacidades). La conexión con `archivos` de `Credenciales` lleva siempre la identidad de `fsuid`, `fsgid` y grupos: con la del dueño se sacan las demás (una por identidad, mientras viva la del dueño); sin ella solo existe la de la persona.
+- Tiempo, esperas, límites, uso de recursos, nombre de la máquina y azar. Lo administrativo que Nuvarok no da a Linux contesta el error de un Linux sin permiso (`EPERM`) o sin esa parte (`ENOSYS`, `EOPNOTSUPP`). La hora de la máquina y el registro del núcleo no se tocan desde Linux.
+- vDSO propio (`__vdso_*`, `LINUX_2.6`) con la página de tiempo del núcleo; sin TSC confiable hace la llamada.
+- Prioridades, políticas y afinidad puestas en el hilo del núcleo. `SCHED_DEADLINE` corre como FIFO 99; `ioprio` se guarda y se devuelve, el núcleo no ordena la entrada y salida.
+
+## Se toca libremente
+Los valores informativos (`uname`, `sysinfo`, `adjtimex`) y los errores de lo administrativo.
+
+## No tocar sin revisar
+- `conectar`: una identidad de más o una caché mal indexada da archivos ajenos.
+- El vDSO: el código se copia en bloque y solo puede referirse a sí mismo y a la página que está 0x2000 bytes atrás; la manija que se mapea no permite escribir.
+
+## Dónde tener más cuidado
+- El núcleo no hereda prioridad ni afinidad: quien crea un hilo llama a `planificacion::heredar`, y quien le pone hilo del núcleo (también en `exec`), a `planificacion::aplicar`.
+- No se llama a un servicio con el candado de la sesión tomado.
+
+## Pruebas
+Ninguna automática todavía; se prueba con los programas de una distribución.

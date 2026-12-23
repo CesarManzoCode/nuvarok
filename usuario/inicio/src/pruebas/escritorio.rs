@@ -254,7 +254,7 @@ fn exacta() -> R {
     let mut items = Vec::new();
     g.escena(0, &mut items);
     let avisos = Avisos::default();
-    let escena = Escena { estilo: &estilo, gestor: &g, items: &items, barra: None, menu: None, avisos: &avisos, puntero: None };
+    let escena = Escena { estilo: &estilo, gestor: &g, items: &items, barra: None, menu: None, hijas: &[], avisos: &avisos, puntero: None };
     let mut c = Compositor::nuevo(640, 480, &estilo).ok_or_else(|| Falla::texto("sin memoria"))?;
     let mut d = Danos::nuevos(640, 480);
     d.todo();
@@ -293,6 +293,7 @@ fn medir(detalle: &mut Vec<String>) -> R {
     avisos.poner("Aviso", "un aviso a la vista mientras se mide", 0);
     let (imagen, _) = cursor::imagen(Forma::Flecha, 1);
     let escena = Escena {
+        hijas: &[],
         estilo: &estilo,
         gestor: &g,
         items: &items,
