@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/biblioteca
 depende_de: [comun, nucleo, reloj]
-decisiones: [D-029, D-030]
+decisiones: [D-029, D-030, D-059]
 errores: [E-048, E-264]
 zonas_protegidas:
   - ruta: usuario/biblioteca/src/llamada.rs#syscall
@@ -307,6 +307,8 @@ Ver [nucleo-ancla](nucleo-ancla.md).
   el núcleo busca su testigo hacia arriba ([pila-sombra](pila-sombra.md)).
 - Un programa que reemplace su pila a mano o salte sin `ret` (corrutinas,
   `longjmp`) debe usar las instrucciones de pila sombra o recibirá #CP.
+
+**`medir`** ([medicion](medicion.md), opción de arranque `medir`): `anotar`, `hito`, `Tabla` (veces, total y máximo por lugar), `contadores` y `contador`. `Canal` mide solo, para todos los servicios, cuánto pasa entre leer una petición y contestarla; la operación es el primer `u32` de todo protocolo. Sin la opción cuesta una lectura atómica.
 
 ## Se toca libremente
 - Los cuerpos de las funciones, mientras cumplan la interfaz de

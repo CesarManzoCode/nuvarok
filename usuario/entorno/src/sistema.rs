@@ -40,6 +40,9 @@ pub mod recibe {
     /// memoria, contesta por aquí un mensaje (`textos`: una línea por cosa
     /// comprobada) y termina, sin consola ni disco.
     pub const PRUEBA: &str = "prueba";
+    /// Solo con la opción de arranque `medir`: una petición vacía por aquí hace
+    /// que `inicio` guarde lo último que midió; contesta cuando está en la USB.
+    pub const MEDICION: &str = "medicion";
     // Además: papel::GRUPO_RAIZ, papel::RECURSO_RAIZ y cada archivo del
     // paquete de arranque con papel::PROGRAMA.
 }

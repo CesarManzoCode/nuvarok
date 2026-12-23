@@ -224,6 +224,7 @@ pub(super) fn cargar_imagen(
     let simbolos = SimbolosPrograma { memoria: copia_elf, desplazamiento: 0, largo: plan.datos().len() as u64, base };
     let anteriores = proceso.simbolos().lock().replace(simbolos);
     drop(anteriores);
+    crate::medicion::muestreo::programa(proceso.id(), nombre, base);
 
     let entrada = base.checked_add(plan.entrada).ok_or(Error::Interno)?;
     Ok(Imagen { base, entrada, tamano_imagen: plan.tamano_imagen, pila, tope_pila, pagina_tiempo })
@@ -422,6 +423,9 @@ fn armar_entregas(
     }
     if crate::opciones::opcion("depuracion_red").is_some() {
         banderas |= datos_arranque::DEPURACION_RED;
+    }
+    if crate::medicion::muestreo::activa() {
+        banderas |= datos_arranque::MEDIR;
     }
     let datos = DatosArranque { banderas, particion: paquete.particion(), ..Default::default() };
     let memoria = copiar_a_memoria(&datos.en_bytes(), None)

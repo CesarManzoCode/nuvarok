@@ -4,7 +4,7 @@ tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
 depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
-decisiones: [D-029, D-035, D-045, D-038, D-056]
+decisiones: [D-029, D-035, D-038, D-045, D-056, D-059]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237, E-269]
 zonas_protegidas:
   - ruta: usuario/inicio/src/zona_usb.rs#ZonaUsb
@@ -109,6 +109,15 @@ bloques acotado a su zona (`Uso`), que rechaza todo pedido fuera de ella:
 respaldo 0–64 MiB, cifrado 64–112, RAID 112–176, volúmenes 176–232, capas
 232–256 (la de capas la usa después el montaje `DISCO`). La partición no trae
 contenido conocido: cada prueba prepara su zona.
+
+**Grabador de mediciones (`medir.rs`).** Solo con la opción de arranque `medir`
+([D-059](../decisiones/D-059.md)). Desde que empieza, un hilo vacía los anillos de
+[medicion](medicion.md) cada 100 ms y junta en memoria: cada pila distinta una vez, con sus cuentas. Otro
+escribe un trozo cada 60 s, en crudo, en los MiB 64–232 de `NUVAROK-PRUEBAS` (`Uso::Medicion`, las zonas de
+cifrado, RAID y volúmenes), y el último cuando `sistema` lo pide por el canal `medicion`, antes de apagar. La
+cabecera de cada trozo se escribe al final, así que uno a medias no se lee. Cada arranque con `medir`
+reemplaza lo medido antes. Si la zona se llena o la USB falla, lo dice y deja de guardar. Con `pruebas` a la
+vez, graba desde que las pruebas terminan. Lo lee [leer-mediciones](leer-mediciones.md).
 
 **Orden de las últimas secciones.** El video va casi al final porque cambia lo
 que se ve. Antes de los discos de prueba, de las máquinas virtuales, de la

@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/medicion/
 depende_de: [comun, sinc, cpu, memoria, reloj, consola, opciones, tareas, objetos, llamadas, fallos]
-decisiones: [D-029, D-035, D-045]
+decisiones: [D-029, D-035, D-045, D-059]
 errores: [E-011, E-211]
 zonas_protegidas:
   - ruta: nucleo/src/medicion/pmu.rs#cargar_aqui
@@ -46,10 +46,21 @@ trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
   escrito por su CPU, que se lee sin candados. Nueve categorías con una máscara
   global (opción de arranque `traza=N`, llamada `TrazaControlar`); apagadas, un
   evento cuesta una lectura atómica relajada.
-- **Llamadas** (`llamadas/medicion.rs`): `MedicionesCpu`, `MedicionesSistema`,
+- **Grabación** (`muestreo`), solo con la opción `medir` ([D-059](../decisiones/D-059.md)); formato en
+  `comun::medicion`. Cada CPU tiene un anillo de 8192 registros de 256 bytes que solo ella escribe; lleno, lo
+  nuevo se pierde y se cuenta. Graba:
+  - una **muestra** cada 2 ms de la función que corre y de quién la llamó, en el núcleo y en el programa, con
+    los ciclos, instrucciones, fallos de L2 y de TLB y saltos fallados desde la anterior. Las CPU sin nada
+    que hacer no dan muestras;
+  - cada **espera** de 50 µs o más, con su pila (`planificador::bloquear`);
+  - cada **giro** de 1 µs o más por un candado tomado, con su pila (`sinc::candado`);
+  - las **notas** de los programas y dónde quedó cargado cada uno.
+  Además cuenta veces y tiempo de cada llamada, fallo de página, giro, vaciado de TLB e interrupción. Mientras
+  graba, la PMU es suya: `ContadoresCrear` da `Ocupado`. Apagada, cada punto cuesta una lectura atómica.
+- **Llamadas** (`llamadas/medicion.rs`): `MedicionAnotar` (sin recurso), `MedicionLeer`, `MedicionLlamadas`, `MedicionesCpu`, `MedicionesSistema`,
   `ContadoresCrear`, `ContadoresLeer`, `ContadoresControlar`, `TrazaControlar`,
   `TrazaLeer`, y `DepuradorProbar` (la prueba de la declaración `depurador`);
-  todas exigen un recurso `Mediciones`.
+  todas las demás exigen un recurso `Mediciones`.
 
 ### Interfaz (`crate::medicion`)
 
@@ -95,6 +106,9 @@ del muestreador, mientras se cumplan las promesas de arriba.
   motivos arriba.
 
 ## Dónde tener más cuidado
+- `muestreo` corre dentro de la interrupción del temporizador y con candados tomados: no toma candados, no
+  pide memoria y no toca memoria del programa por su dirección (la lee por las tablas y el mapa directo).
+- Lo que el núcleo corre con interrupciones apagadas sale en el punto donde las vuelve a encender.
 - Un conjunto de contadores de hilo empieza a contar de inmediato si su hilo
   corre ahora en alguna CPU (se carga allí con una llamada a todas las CPU),
   o cuando entre a una; uno de CPU, de inmediato (E-011).

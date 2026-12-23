@@ -30,6 +30,8 @@ pub struct Base {
     pub arranque: Option<Origen>,
     /// Con este canal se corre la prueba de `inicio` y no se toca nada.
     pub prueba: Option<Canal>,
+    /// Con quien se guarda lo medido antes de apagar.
+    pub medicion: Option<Canal>,
 }
 
 impl Base {
@@ -50,6 +52,7 @@ impl Base {
             energia: tomar_canal(inicio, recibe::ENERGIA).map(politica_energia::Cliente::nuevo),
             disco: tomar_canal(inicio, recibe::DISCO).map(disco::Cliente::nuevo),
             prueba: tomar_canal(inicio, recibe::PRUEBA),
+            medicion: tomar_canal(inicio, recibe::MEDICION),
             grupo: inicio.tomar_grupo_raiz(),
             raiz: inicio.tomar_recurso_raiz(),
             paquete: inicio.tomar_programas(),

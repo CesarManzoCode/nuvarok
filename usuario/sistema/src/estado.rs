@@ -488,6 +488,7 @@ impl Estado {
     }
 
     fn pedir_nombre(&mut self) {
+        nv::medir::hito("pide el nombre");
         self.modo = Modo::Nombre(Renglon::pedir(format!("\n{} · nombre: ", self.nombre), false));
     }
 
@@ -614,6 +615,7 @@ impl Estado {
 
     /// Lo que ve quien acaba de entrar: primero `sistema.al_entrar`.
     fn iniciar(&mut self, s: &mut Servidor, sesion: Sesion, limpiar: bool) {
+        nv::medir::hito("entra una persona");
         let id = sesion.id;
         self.sesiones.push(sesion);
         if limpiar {
@@ -758,6 +760,7 @@ impl Estado {
         if self.escritorio.is_some() {
             return Err(String::from("el escritorio ya está a la vista"));
         }
+        nv::medir::hito("se lanza el escritorio");
         let video = self.base.video.as_ref().ok_or_else(|| String::from("no hay video: el servicio de pantalla no corre, no se puede abrir el escritorio"))?;
         let video = video.conectar().map_err(|e| format!("no hay video: {}", e.texto))?.en_canal();
         let usb = self.base.usb.as_ref().ok_or_else(|| String::from("no hay servicio usb para el escritorio"))?;
@@ -894,6 +897,12 @@ impl Estado {
         println!("\n{}…", if reiniciar { "Reiniciando" } else { "Apagando" });
         self.cerrar_todo(s);
         self.soltar(s);
+        if let Some(c) = &self.base.medicion {
+            println!("Guardando las mediciones…");
+            if let Err(e) = c.llamar(&[], plazo_en(Duracion::desde_s(90))) {
+                println!("sistema: no se guardó lo último que se midió: {} ({:?})", e.nombre(), e);
+            }
+        }
         let a = if reiniciar { accion::REINICIAR } else { accion::APAGAR };
         match self.base.energia.as_ref().map(|e| e.accion(a, true)) {
             Some(Ok(())) => {

@@ -15,7 +15,7 @@ use super::{Resultado, Salida, a_largo, a_u32, argumentos, usuario};
 use crate::cpu::MarcoInterrupcion;
 use crate::cpu::percpu;
 use crate::medicion::pmu::CONTADORES;
-use crate::medicion::{self, Contadores, traza};
+use crate::medicion::{self, Contadores, muestreo, traza};
 use crate::objetos::Objeto;
 use crate::objetos::recurso::exigir;
 use crate::tareas::{self, Hilo};
@@ -145,4 +145,59 @@ pub fn depurador_probar(marco: &mut MarcoInterrupcion) -> Resultado {
     let resultado = crate::depurador::probar()?;
     usuario::escribir(destino, &resultado)?;
     Ok(Salida::NADA)
+}
+
+/// `MedicionAnotar(clave, valor, *bytes, largo) -> 1` si se está grabando.
+pub fn medicion_anotar(marco: &mut MarcoInterrupcion) -> Resultado {
+    if !muestreo::activa() {
+        return Ok(Salida::uno(0));
+    }
+    let [clave, valor, origen, largo, ..] = argumentos(marco);
+    let clave = a_u32(clave)?;
+    let largo = a_largo(largo)?;
+    if largo > comun::medicion::MAX_NOTA {
+        return Err(Error::ArgumentoInvalido);
+    }
+    // La clave 0 solo pregunta.
+    if clave != 0 {
+        let mut bytes = [0u8; comun::medicion::MAX_NOTA];
+        usuario::leer_en(origen, &mut bytes[..largo])?;
+        let proceso = tareas::proceso_actual().ok_or(Error::Interno)?;
+        muestreo::nota(proceso.id(), clave, valor, &bytes[..largo]);
+    }
+    Ok(Salida::uno(1))
+}
+
+/// `MedicionLeer(recurso, cpu, *buf, largo) -> bytes`; `rdx` = registros perdidos.
+pub fn medicion_leer(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [recurso, cpu, destino, largo, ..] = argumentos(marco);
+    exigir(a_u32(recurso)?, TipoRecurso::Mediciones)?;
+    let cpu = a_largo(cpu)?;
+    if cpu >= percpu::cantidad() {
+        return Err(Error::FueraDeRango);
+    }
+    let largo = a_largo(largo)?.min(muestreo::MAX_LECTURA);
+    let largo = largo - largo % comun::medicion::BYTES_REGISTRO;
+    if largo == 0 {
+        return Err(Error::BuferChico);
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    bytes.try_reserve_exact(largo).map_err(|_| Error::SinMemoria)?;
+    let perdidos = muestreo::leer(cpu, largo, &mut bytes)?;
+    usuario::escribir_bytes(destino, &bytes)?;
+    Ok(Salida::dos(bytes.len() as u64, perdidos))
+}
+
+/// `MedicionLlamadas(recurso, *[u64; 2], cantidad) -> cantidad`.
+pub fn medicion_llamadas(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [recurso, destino, cantidad, ..] = argumentos(marco);
+    exigir(a_u32(recurso)?, TipoRecurso::Mediciones)?;
+    let cantidad = a_largo(cantidad)?.min(comun::medicion::cuenta::TOTAL);
+    let mut valores: Vec<u64> = Vec::new();
+    valores.try_reserve_exact(cantidad * 2).map_err(|_| Error::SinMemoria)?;
+    for i in 0..cantidad {
+        valores.extend(muestreo::cuenta(i));
+    }
+    usuario::escribir_arreglo(destino, &valores)?;
+    Ok(Salida::uno(cantidad as u64))
 }

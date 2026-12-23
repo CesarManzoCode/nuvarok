@@ -3,10 +3,13 @@
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use biblioteca as nv;
+use comun::medicion::LINUX_FALLO;
 use nv::interfaz::SalidaHuesped;
+use nv::medir;
 
 use super::{carga, copia, fin, informe, planificacion, prctl, ptrace, rseq, seccomp};
 use crate::errno::{Errno, Res};
@@ -65,6 +68,11 @@ fn correr(h: Arc<Hilo>, comienzo: Comienzo) {
         h.limpiar_tid.store(0, Ordering::Relaxed);
         h.lista_robusta.store(0, Ordering::Relaxed);
         fin::terminar_proceso(&h, num::KILL);
+    }
+    if h.tid == h.proceso.pid && medir::activa() {
+        // Desde su propio hilo: la nota lleva el proceso del núcleo donde corre.
+        let programa = h.proceso.ejecutable.tomar().clone();
+        medir::anotar(medir::nota::LINUX_PROGRAMA, h.proceso.pid as u64, programa.as_bytes());
     }
     let relevo = dar_vueltas(&h);
     copia::fijar_actual(None);
@@ -165,9 +173,13 @@ fn excepcion(h: &Arc<Hilo>) {
             vsyscall(h, *n);
             return;
         }
+        let desde = medir::ahora();
         informe::empezar(h, informe::TRAYENDO_MEMORIA, [dir, 0]);
         let r = memoria::fallos::atender(h);
         informe::acabar(h);
+        if let Some(ns) = medir::desde(desde) {
+            LLAMADAS.sumar(LINUX_FALLO, ns);
+        }
         if r.is_ok() {
             return;
         }
@@ -196,6 +208,25 @@ fn vsyscall(h: &Arc<Hilo>, n: u64) {
     (r.rax, r.rip, r.rsp) = (v as u64, vuelta, r.rsp.wrapping_add(8));
 }
 
+/// Lo que tarda cada llamada (opción de arranque `medir`).
+static LLAMADAS: medir::Tabla<{ LINUX_FALLO + 1 }> = medir::Tabla::nueva(medir::nota::LINUX);
+/// Desde cuánto se anota una llamada sola.
+const LARGA_NS: u64 = 5_000_000;
+/// Las que solo esperan a que pase algo: poll, select, pause, nanosleep, accept,
+/// wait4, rt_sigtimedwait, rt_sigsuspend, futex, clock_nanosleep, epoll_wait,
+/// waitid, pselect6, ppoll, epoll_pwait, accept4 y epoll_pwait2.
+const DE_ESPERAR: [i64; 17] = [7, 23, 34, 35, 43, 61, 128, 130, 202, 230, 232, 247, 270, 271, 281, 288, 441];
+
+fn medida(h: &Hilo, n: i64, ns: u64) {
+    LLAMADAS.sumar(usize::try_from(n).map_or(LINUX_FALLO - 1, |n| n.min(LINUX_FALLO - 1)), ns);
+    if ns >= LARGA_NS && !DE_ESPERAR.contains(&n) {
+        let mut nota = Vec::from((n as u32).to_le_bytes());
+        nota.extend_from_slice(&(h.proceso.pid as u32).to_le_bytes());
+        nota.extend_from_slice(h.proceso.ejecutable.tomar().as_bytes());
+        medir::anotar(medir::nota::LINUX_LARGA, ns, &nota);
+    }
+}
+
 /// Atiende un `syscall`. `Some`: hizo `exec` y sigue otro hilo del núcleo.
 fn llamada(h: &Arc<Hilo>) -> Option<Arc<Hilo>> {
     {
@@ -220,12 +251,16 @@ fn llamada(h: &Arc<Hilo>) -> Option<Arc<Hilo>> {
         let r = &p.huesped.registros;
         (p.llamada, [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9])
     };
+    let desde = medir::ahora();
     informe::empezar(h, n, [a[0], a[1]]);
     let resultado = match u64::try_from(n) {
         Ok(n) => crate::despacho::atender(h, n, &a),
         Err(_) => Err(Errno::ENOSYS),
     };
     informe::acabar(h);
+    if let Some(ns) = medir::desde(desde) {
+        medida(h, n, ns);
+    }
     let v = match resultado {
         Ok(v) => v,
         Err(carga::RELEVO) => return h.proceso.datos.relevo.tomar().take(),

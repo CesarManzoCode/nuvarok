@@ -94,12 +94,14 @@ impl<T: ?Sized> Candado<T> {
             self.direccion() as u64,
             0,
         );
+        let desde = crate::medicion::muestreo::ahora();
         let mut vigilancia = Vigilancia::nueva();
         while self.atendiendo.load(Ordering::Acquire) != ticket {
             if vigilancia.vuelta() {
                 crate::fallos::bloqueo_candado(self.direccion(), self.duena.load(Ordering::Relaxed));
             }
         }
+        crate::medicion::muestreo::tras_girar(desde);
     }
 
     /// Toma el candado solo si está libre ahora mismo, sin esperar.

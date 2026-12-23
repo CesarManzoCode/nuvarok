@@ -27,6 +27,7 @@ use alloc::sync::Arc;
 
 use comun::arranque::disposicion::MITAD_ALTA;
 use comun::llamadas::{Error, motivo_fallo};
+use comun::medicion::cuenta;
 
 use super::espacio::{Espacio, Pedido, Resolucion};
 use super::respaldo::Paciencia;
@@ -44,6 +45,7 @@ mod codigo {
     /// Acceso de pila sombra (CET).
     pub const PILA_SOMBRA: u64 = 1 << 6;
     pub const PRESENTE: u64 = 1 << 0;
+    pub const USUARIO: u64 = 1 << 2;
 }
 
 /// Cómo terminó el intento de resolver.
@@ -60,6 +62,7 @@ enum Final {
 pub fn fallo_de_pagina(marco: &mut MarcoInterrupcion) {
     let cr2 = registros::leer_cr2();
     crate::medicion::contar(crate::medicion::Contador::FallosPagina);
+    let desde = crate::medicion::muestreo::ahora();
     let error = marco.codigo_error;
     crate::medicion::traza::registrar(crate::medicion::traza::categoria::FALLOS_PAGINA, crate::medicion::traza::tipo::FALLO_DE_PAGINA, cr2, error as u32);
 
@@ -72,6 +75,8 @@ pub fn fallo_de_pagina(marco: &mut MarcoInterrupcion) {
     } else {
         fallo_en_usuario(marco, cr2, error);
     }
+    let lugar = if error & codigo::USUARIO != 0 { cuenta::FALLO_USUARIO } else { cuenta::FALLO_NUCLEO };
+    crate::medicion::muestreo::contar(lugar, desde);
     // `preparar_vuelta_usuario` y la vuelta al núcleo esperan las
     // interrupciones apagadas (el `iretq` restaura las del marco).
     registros::deshabilitar_interrupciones();

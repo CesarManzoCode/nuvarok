@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: comun/
 depende_de: []
-decisiones: [D-011, D-029, D-030, D-031, D-035]
+decisiones: [D-011, D-029, D-030, D-031, D-035, D-059]
 errores: [E-076, E-218, E-273, E-276, E-279]
 zonas_protegidas:
   - ruta: comun/src/fuente.rs#glifos
@@ -200,7 +200,9 @@ describe ahora la región persistente entera (registro y volcado).
 
 Agregado el 2026-12-22: 270 a 273 (`AnclaInfo`, `AnclaLevantar`, `MsrLeer`,
 `MsrEscribir`) con `proteccion_base::*` ([nucleo-ancla](nucleo-ancla.md)), 274
-`ConsolaInfo`, `CANTIDAD_LLAMADAS` = 275 y `evento_seguridad::ANCLA` (11).
+`ConsolaInfo`, `CANTIDAD_LLAMADAS` = 278 y `evento_seguridad::ANCLA` (11).
+
+**`medicion`**: el formato de la grabación de mediciones (registros del núcleo, notas de los programas, trozos en la USB), que comparten el núcleo, la biblioteca, `inicio` y [leer-mediciones](leer-mediciones.md).
 
 ## Se toca libremente
 - Los dibujos de glifos, mientras sigan en la geometría de 8×16.

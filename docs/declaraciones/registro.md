@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/registro.rs
 depende_de: [comun, sinc, cpu, reloj, memoria, consola, volcado]
-decisiones: [D-011, D-029, D-035, D-038, D-056]
+decisiones: [D-011, D-029, D-035, D-038, D-056, D-059]
 errores: [E-273]
 zonas_protegidas:
   - ruta: nucleo/src/registro.rs#formato-de-entrada
@@ -86,6 +86,7 @@ o pares `clave=valor`. Si una clave se repite, gana la última. API:
 | Opción | Efecto | Quién la lee |
 |---|---|---|
 | `pruebas` | `inicio` corre todas sus pruebas y guarda el informe antes de entrar a Nuvarok; el cargador trae además `\NUVAROK\PRUEBAS`. Apagada de fábrica (D-038, D-056) | `arranque`, `programas`, `registro` |
+| `medir` | Graba en la USB de arranque cómo rinde todo mientras se usa ([medicion](medicion.md), [inicio](inicio.md)). Se puede poner junto con `pruebas`. Apagada de fábrica (D-059) | `medicion`, `programas` |
 | `depurar` | Los mensajes `depurar!` también salen a la consola | `registro` |
 | `serie=no` | No se toca el puerto serie COM1 | `consola` |
 | `cpus=N` | Cantidad máxima de CPU que se arrancan | `cpu` |

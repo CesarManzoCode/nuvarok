@@ -24,6 +24,7 @@ pub mod estadisticas;
 pub mod fuente;
 pub mod hibernacion;
 pub mod llamadas;
+pub mod medicion;
 pub mod nombres;
 pub mod opciones;
 pub mod paridad;

@@ -1,0 +1,17 @@
+# Herramienta del lado de Arch: saca de la memoria USB lo que grabó la opción de
+# arranque `medir`, le pone nombre a cada función y lo ordena por peso. Es su
+# propio espacio de trabajo: se compila para el anfitrión, con std.
+[package]
+name = "leer-mediciones"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "leer-mediciones"
+path = "src/main.rs"
+
+[dependencies]
+comun = { path = "../../comun" }
+
+[workspace]

@@ -3,9 +3,13 @@
 #
 #   ./construir.sh           arranca directo a Nuvarok, sin pruebas (D-038)
 #   ./construir.sh pruebas   deja encendidas las pruebas de `inicio`
+#   ./construir.sh medir     deja encendida la medición de rendimiento (D-059)
 #
-# En una imagen ya hecha se encienden escribiendo `pruebas` en la primera línea
-# de \NUVAROK\OPCIONES.TXT, y se apagan quitándolo.
+# Se pueden pedir las dos. En una imagen ya hecha se encienden escribiendo
+# `pruebas` o `medir`, separadas por un espacio, en la primera línea de
+# \NUVAROK\OPCIONES.TXT, y se apagan quitándolas. Lo medido se lee con
+# target/herramientas/release/leer-mediciones, que necesita los símbolos que
+# cada construcción deja en imagen/simbolos.
 #
 # La imagen es un disco GPT con dos particiones. La segunda, NUVAROK-PRUEBAS
 # (256 MiB, tipo 4E555641-524F-4B00-8000-505255454241), es donde escriben las
@@ -48,18 +52,20 @@
 #                             (Cezanne), descomprimido de linux-firmware de la
 #                             máquina que construye; no vive en el proyecto
 #
-# Solo usa herramientas del sistema anfitrión: cargo, sfdisk, mtools, e2fsprogs
+# Solo usa herramientas del sistema anfitrión: cargo, llvm, sfdisk, mtools, e2fsprogs
 # y, para las imágenes Btrfs, mkfs.btrfs (btrfs-progs), setfattr y python3.
 set -euo pipefail
 
 raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$raiz"
 
-case "${1:-}" in
-    "") opciones="" ;;
-    pruebas) opciones="pruebas" ;;
-    *) echo "uso: $0 [pruebas]" >&2; exit 2 ;;
-esac
+for o in "$@"; do
+    case "$o" in
+        pruebas | medir) ;;
+        *) echo "uso: $0 [pruebas] [medir]" >&2; exit 2 ;;
+    esac
+done
+opciones="$*"
 
 perfil=release
 banderas_comunes="-C force-frame-pointers=yes"
@@ -105,8 +111,27 @@ NUVAROK_PRUEBA_LINUX_PIE=1 RUSTFLAGS="$banderas_comunes" \
     cargo build --profile "$perfil" -p prueba-linux --target x86_64-unknown-none \
     --target-dir target/prueba-linux-pie
 
+echo "== símbolos"
+# A la imagen van los programas sin la información de líneas, que ocupa memoria
+# y no se usa en la máquina; completos se guardan con la huella del que va en la
+# imagen, para que leer-mediciones diga qué función y qué línea.
+cargo build --release --manifest-path herramientas/leer-mediciones/Cargo.toml \
+    --target-dir target/herramientas
+paquete="target/paquete"
+rm -rf "$paquete" imagen/simbolos
+mkdir -p "$paquete" imagen/simbolos
+for p in "$usuario"/*; do
+    if [ -f "$p" ] && [ -x "$p" ] && [ "${p%.so}" = "$p" ]; then
+        llvm-objcopy --strip-debug "$p" "$paquete/$(basename "$p")"
+    fi
+done
+llvm-objcopy --strip-debug "target/nucleo/x86_64-unknown-none/$perfil/nucleo" "$paquete/nucleo"
+target/herramientas/release/leer-mediciones simbolos "$paquete" "$usuario" imagen/simbolos
+cp "target/nucleo/x86_64-unknown-none/$perfil/nucleo" imagen/simbolos/nucleo
+
 efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
-nucleo="target/nucleo/x86_64-unknown-none/$perfil/nucleo"
+nucleo="$paquete/nucleo"
+usuario="$paquete"
 inicio="$usuario/inicio"
 politica_energia="$usuario/politica-energia"
 administrador="$usuario/administrador"
@@ -468,4 +493,5 @@ if [ "$hay" -gt "$tope" ]; then
 fi
 
 echo "== listo: $raiz/$img"
+echo "   lector de mediciones: $raiz/target/herramientas/release/leer-mediciones"
 echo "   puente de depuración: $raiz/target/herramientas/release/puente-depuracion"

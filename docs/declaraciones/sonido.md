@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/sonido
 depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia, video]
-decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-052]
+decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-052, D-059]
 errores: [E-009, E-023, E-045, E-046, E-186, E-187, E-188, E-189, E-190]
 zonas_protegidas:
   - ruta: usuario/sonido/src/controlador.rs#reiniciar
@@ -297,6 +297,8 @@ clientes, el registro de energía y cada `FALLO`.
 `Captura` (con `leer`, `cerrar`); los dos se cierran al soltarlos; `suscribir` →
 `Suscripcion`, `conectar`, `energia`, `en_canal`; `tono` genera un tono
 senoidal en el formato pedido.
+
+**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada vez que un flujo se queda sin datos.
 
 ## Se toca libremente
 - Los textos, los nombres de pines, la latencia y las colas (`mezcla.rs`,

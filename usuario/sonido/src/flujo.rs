@@ -360,6 +360,7 @@ impl FlujoHw {
         }
         if self.reproducidos > self.escritos {
             self.vacios += 1;
+            nv::medir::contador("sonido.vacios", self.vacios);
             self.silencio_insertado += self.reproducidos - self.escritos;
             // Se sigue escribiendo delante del DMA y en un límite de cuadro:
             // la posición del DMA puede caer en medio de uno.

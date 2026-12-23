@@ -6,6 +6,7 @@
 //! - `pmu`: contadores de rendimiento de Zen como objeto del núcleo.
 //! - `traza`: anillo de eventos por CPU con categorías que se encienden aparte.
 //! - `barra`: las dos filas de la pantalla.
+//! - `muestreo`: con la opción `medir`, qué corre y dónde se espera.
 //!
 //! Los datos los entregan las demás piezas con llamadas baratas y sin
 //! candados (`contabilizar`, `contar`, `traza::registrar`,
@@ -17,6 +18,7 @@
 //! `marcar_nucleo_listo()` cuando el núcleo termina de arrancar.
 
 pub mod barra;
+pub mod muestreo;
 pub mod pmu;
 pub mod tiempos;
 pub mod traza;
@@ -70,6 +72,7 @@ pub fn iniciar(info: &InfoArranque) {
     traza::iniciar();
     tiempos::iniciar();
     pmu::iniciar();
+    muestreo::iniciar(info);
     crate::info!(
         "medicion: barra {}, trazas {:#x}, PMU {}",
         if barra::activa() { "encendida" } else { "apagada" },
@@ -83,6 +86,7 @@ pub fn iniciar_cpu() {
     traza::iniciar_cpu();
     pmu::reiniciar_cpu();
     tiempos::iniciar_cpu();
+    muestreo::iniciar_cpu();
 }
 
 /// El núcleo terminó de arrancar: fija el instante que usa la barra.

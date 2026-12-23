@@ -26,6 +26,7 @@ use comun::llamadas::{
 
 use crate::llamada::{self, Error};
 use crate::manija::{Canal, Excepcion, Hilo, Manija, tipo_desde_u32};
+use crate::medir;
 
 /// Bytes de respuesta que `llamar` está dispuesto a recibir.
 pub const CAPACIDAD_RESPUESTA: usize = 16 * 1024;
@@ -267,17 +268,28 @@ impl Canal {
     /// Lee una petición de `CanalLlamar` sin esperar.
     pub fn leer_peticion(&self) -> Result<Peticion, Error> {
         let mensaje = self.leer()?;
-        separar_peticion(mensaje)
+        self.recibida(separar_peticion(mensaje)?)
     }
 
     /// Espera una petición de `CanalLlamar` hasta el plazo.
     pub fn esperar_peticion(&self, plazo: Instante) -> Result<Peticion, Error> {
         let mensaje = self.esperar_mensaje(plazo)?;
-        separar_peticion(mensaje)
+        self.recibida(separar_peticion(mensaje)?)
+    }
+
+    /// Todos los protocolos empiezan por la operación (`u32`): con ella se mide
+    /// cuánto tarda cada una hasta su respuesta.
+    fn recibida(&self, p: Peticion) -> Result<Peticion, Error> {
+        if medir::activa() {
+            let operacion = p.datos.first_chunk::<4>().map_or(0, |b| u32::from_le_bytes(*b));
+            medir::peticion(self.en_bruto(), p.id, operacion);
+        }
+        Ok(p)
     }
 
     /// Responde una petición con el mismo identificador de transacción.
     pub fn responder(&self, id: u32, datos: &[u8]) -> Result<(), Error> {
+        medir::respuesta(self.en_bruto(), id);
         self.escribir(&con_identificador(id, datos))
     }
 
@@ -288,6 +300,7 @@ impl Canal {
         datos: &[u8],
         manijas: Vec<Manija>,
     ) -> Result<(), ErrorEnvio> {
+        medir::respuesta(self.en_bruto(), id);
         self.escribir_moviendo(&con_identificador(id, datos), manijas)
     }
 

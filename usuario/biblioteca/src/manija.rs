@@ -1533,6 +1533,16 @@ impl Recurso {
         llamada::mediciones_sistema(self.en_bruto())
     }
 
+    /// Saca registros de la grabación de una CPU: bytes y registros perdidos.
+    pub fn medicion_leer(&self, cpu: u32, destino: &mut [u8]) -> Result<(usize, u64), Error> {
+        llamada::medicion_leer(self.en_bruto(), cpu, destino)
+    }
+
+    /// Las cuentas del núcleo mientras se graba.
+    pub fn medicion_llamadas(&self, destino: &mut [[u64; 2]]) -> Result<usize, Error> {
+        llamada::medicion_llamadas(self.en_bruto(), destino)
+    }
+
     /// Contadores de rendimiento de un hilo o CPU.
     pub fn crear_contadores(&self, configuracion: &ConfigContadores) -> Result<Contadores, Error> {
         Ok(Contadores(envolver(llamada::contadores_crear(

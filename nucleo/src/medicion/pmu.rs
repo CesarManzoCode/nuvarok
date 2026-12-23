@@ -74,6 +74,39 @@ pub fn iniciar() {
     DISPONIBLE.store(hay, Ordering::Release);
 }
 
+/// Eventos de `muestreo`, en el orden de `comun::medicion::Procesador`: ciclos sin
+/// dormir, instrucciones, fallos de la L2 (instrucciones y datos), recorridos de
+/// tablas por el TLB de datos y saltos mal adivinados.
+const EVENTOS_MUESTREO: [u64; 5] = [0x0076, 0x00C0, 0x0964, 0xF045, 0x00C3];
+/// `muestreo` usa los contadores: no se prestan.
+static TOMADA: AtomicBool = AtomicBool::new(false);
+
+/// Pone los contadores de esta CPU a contar para `muestreo`, hasta el apagado.
+pub fn tomar_cpu() {
+    if !disponible() {
+        return;
+    }
+    TOMADA.store(true, Ordering::Relaxed);
+    for (n, evento) in EVENTOS_MUESTREO.iter().enumerate() {
+        let desplazamiento = 2 * n as u32;
+        // SEGURIDAD: la PMU extendida existe; se detiene el contador antes de
+        // ponerlo en 0 y el control solo lleva evento, `USR`, `OS` y `EN`.
+        unsafe {
+            registros::escribir_msr(MSR_CTL + desplazamiento, 0);
+            registros::escribir_msr(MSR_CTR + desplazamiento, 0);
+            registros::escribir_msr(MSR_CTL + desplazamiento, evento | BIT_USR | BIT_OS | BIT_EN);
+        }
+    }
+}
+
+/// Los contadores de `tomar_cpu` en esta CPU, o ceros si no hay PMU.
+pub fn leer_cpu() -> [u64; 5] {
+    if !disponible() {
+        return [0; 5];
+    }
+    core::array::from_fn(|n| leer_msr(MSR_CTR + 2 * n as u32) & MASCARA_CONTADOR)
+}
+
 /// `true` si esta máquina tiene los seis contadores extendidos.
 pub fn disponible() -> bool {
     DISPONIBLE.load(Ordering::Acquire)
@@ -112,6 +145,9 @@ impl Contadores {
     pub fn crear(cpu: usize, hilo_id: Option<u64>, eventos: &[u64]) -> Result<Arc<Contadores>, Error> {
         if !disponible() {
             return Err(Error::NoSoportado);
+        }
+        if TOMADA.load(Ordering::Relaxed) {
+            return Err(Error::Ocupado);
         }
         if eventos.is_empty() || eventos.len() > CONTADORES {
             return Err(Error::ArgumentoInvalido);

@@ -22,6 +22,7 @@
 //! - `hilo`: crear y unir hilos, dormir, ceder, almacenamiento local.
 //! - `tiempo`: relojes sin entrar al núcleo, instantes, duraciones y calendario.
 //! - `avisos`: manejador de avisos asíncronos, máscaras y envío.
+//! - `medir`: anotar en la grabación de mediciones (opción de arranque `medir`).
 //! - `estadisticas`: recorrer y leer el árbol de estadísticas del núcleo.
 //! - `consola`: `escribir`, `print!`, `println!`, `eprint!`, `eprintln!`, colores.
 //! - `canal`, `puerto`: mensajes con manijas, llamadas con respuesta y paquetes.
@@ -52,6 +53,7 @@ pub mod hilo;
 pub mod lanzar;
 pub mod llamada;
 pub mod manija;
+pub mod medir;
 pub mod memoria;
 pub mod panico;
 pub mod puerto;
