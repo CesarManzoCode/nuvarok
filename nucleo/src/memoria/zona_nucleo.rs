@@ -1,6 +1,7 @@
 //! Zona virtual del núcleo (`ZONA_NUCLEO_INICIO..ZONA_NUCLEO_FIN`): pilas del
-//! núcleo con página de guarda y mapeos de registros de aparatos (MMIO) y de
-//! tablas en memoria reservada (I-009, sección 3).
+//! núcleo con página de guarda, mapeos de registros de aparatos (MMIO) y de
+//! tablas en memoria reservada (I-009, sección 3), y memoria seguida más grande
+//! que lo que da el montón (`Seguida`).
 //!
 //! La zona se divide en dos partes con su propio asignador de rangos: el
 //! primer TiB para pilas (así un fallo en esa parte se reconoce como desborde
@@ -37,6 +38,7 @@ pub const MAX_PAGINAS_PILA: usize = 256;
 enum Uso {
     Pila,
     Mmio,
+    Seguida,
 }
 
 /// Rango usado: `[inicio, inicio + paginas * PAGINA)`, guarda incluida.
@@ -356,6 +358,90 @@ pub fn es_pila_sombra(dir: DirVirtual) -> bool {
     }
     let u = r.usados[i - 1];
     u.uso == Uso::Pila && u.sombra > 0 && dir.0 >= u.inicio + PAGINA && dir.0 < u.inicio + (u.sombra + 1) * PAGINA
+}
+
+// ---------------------------------------------------------------------------
+// Memoria seguida
+// ---------------------------------------------------------------------------
+
+/// Páginas que se mapean o se quitan con la tabla maestra tomada una vez.
+const PAGINAS_POR_VUELTA: u64 = 256;
+
+/// Bytes seguidos solo en direcciones, sobre páginas físicas sueltas: para lo
+/// que pasa de los 4 MiB seguidos que da el montón (E-266). Nace en cero y se
+/// libera al soltarla.
+pub struct Seguida {
+    base: u64,
+    largo: usize,
+    /// Páginas ya mapeadas, desde la primera.
+    mapeadas: u64,
+}
+
+impl Seguida {
+    pub fn nueva(largo: usize) -> Result<Seguida, Error> {
+        if largo == 0 {
+            return Err(Error::ArgumentoInvalido);
+        }
+        let paginas = (largo as u64).div_ceil(PAGINA);
+        let base = GENERAL.lock().reservar(paginas, Uso::Seguida)?;
+        // Desde aquí, si algo falla, soltarla devuelve lo que ya tenga.
+        let mut nueva = Seguida { base, largo, mapeadas: 0 };
+        while nueva.mapeadas < paginas {
+            let tope = paginas.min(nueva.mapeadas + PAGINAS_POR_VUELTA);
+            TablaPaginas::nucleo(|maestra| -> Result<(), Error> {
+                while nueva.mapeadas < tope {
+                    let marco = fisica::reservar_pagina_cero()?;
+                    let virt = DirVirtual(base + nueva.mapeadas * PAGINA);
+                    if let Err(e) = maestra.mapear(virt, marco, Permisos::ESCRIBIR, Cache::Normal) {
+                        fisica::liberar_pagina(marco);
+                        return Err(e);
+                    }
+                    nueva.mapeadas += 1;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(nueva)
+    }
+}
+
+impl core::ops::Deref for Seguida {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SEGURIDAD: `nueva` solo entrega la memoria con sus `largo` bytes
+        // mapeados y en cero; son solo suyos hasta que se suelta.
+        unsafe { core::slice::from_raw_parts(self.base as *const u8, self.largo) }
+    }
+}
+
+impl core::ops::DerefMut for Seguida {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SEGURIDAD: igual que `deref`, y `&mut self` es la única referencia.
+        unsafe { core::slice::from_raw_parts_mut(self.base as *mut u8, self.largo) }
+    }
+}
+
+impl Drop for Seguida {
+    fn drop(&mut self) {
+        let usado = quitar_registro(&GENERAL, self.base);
+        let mut hechas = 0;
+        while hechas < self.mapeadas {
+            let tope = self.mapeadas.min(hechas + PAGINAS_POR_VUELTA);
+            let mut lote = LoteTlb::nuevo();
+            TablaPaginas::nucleo(|maestra| {
+                for i in hechas..tope {
+                    if let Some((marco, _)) = maestra.desmapear(DirVirtual(self.base + i * PAGINA)) {
+                        lote.liberar_despues(marco, 0);
+                    }
+                }
+            });
+            lote.agregar_rango(DirVirtual(self.base + hechas * PAGINA), DirVirtual(self.base + tope * PAGINA));
+            lote.ejecutar_nucleo();
+            hechas = tope;
+        }
+        GENERAL.lock().devolver(usado);
+    }
 }
 
 // ---------------------------------------------------------------------------

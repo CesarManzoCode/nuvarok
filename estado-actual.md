@@ -148,6 +148,13 @@ el escritorio. En la USB quedaron la partición `NUVAROK-SISTEMA` (ext4, que Arc
 super sudo definido, la configuración con su guía y la carpeta `asd` que él creó desde el escritorio. Con eso, los
 puntos 17 a 20 de la lista están hechos y probados en la máquina real.
 
+Undécima corrida del 2026-12-22, la primera con la personalidad de Linux: 677 pruebas, 650 bien, 24 con fallo y 3 no
+soportadas (dos por la Ethernet sin cable y una porque la red del celular no da IPv6). Las causas de los 24 fallos son cinco y están
+corregidas en el código: E-265 (18 fallos), E-266 (1), E-267 (1), E-268 (3) y E-270 (1); además E-269, la demora al
+reconocer la USB. Falta comprobarlas en la máquina real. Ningún programa de Linux ha corrido todavía en ella. Después de
+la corrida César instaló Nuvarok en la USB y empezó a instalar Arch: la descarga quedó en 86 752 890 de 127 777 964
+bytes, iguales a los del original; por qué se detuvo no se sabe.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.

@@ -84,6 +84,7 @@ pub(super) fn desarmar(d: &[u8]) -> Result<Cow<'_, [u8]>, Motivo> {
 pub(super) struct Claro {
     /// Lo que entra en la firma: líneas unidas con CR LF.
     pub canonico: Vec<u8>,
+    /// Lo mismo con LF. El último salto, el de antes de la firma, no es del texto.
     pub texto: Vec<u8>,
     /// El bloque de firma, con su armadura.
     pub firma: Vec<u8>,
@@ -131,11 +132,11 @@ pub(super) fn claro(d: &[u8]) -> Result<Claro, Motivo> {
         let x = &x[..recortada(x)];
         if !primera {
             canonico.extend_from_slice(b"\r\n");
+            texto.push(b'\n');
         }
         primera = false;
         canonico.extend_from_slice(x);
         texto.extend_from_slice(x);
-        texto.push(b'\n');
     }
     let mut cerrada = false;
     for x in l {

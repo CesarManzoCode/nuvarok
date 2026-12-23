@@ -41,13 +41,13 @@ mod imagen;
 mod mensaje;
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use comun::arranque::{InfoArranque, LARGO_NOMBRE, MAX_PROGRAMAS, Programa};
 use comun::elf::Elf;
 use comun::llamadas::{Error, MAX_BYTES_PROGRAMA};
 
+use crate::memoria::zona_nucleo::Seguida;
 use crate::memoria::{self, DirFisica, ObjetoMemoria, PAGINA};
 use crate::tareas::Proceso;
 
@@ -116,10 +116,11 @@ pub(crate) fn cargar_en(
         );
         return Err(if largo == 0 { Error::ArgumentoInvalido } else { Error::FueraDeRango });
     }
+    // Páginas sueltas: el montón no da más de 4 MiB seguidos (E-266).
     // `largo <= MAX_BYTES_PROGRAMA`, que cabe en `usize`.
-    let mut datos: Vec<u8> = Vec::new();
-    datos.try_reserve_exact(largo as usize).map_err(|_| Error::SinMemoria)?;
-    datos.resize(largo as usize, 0);
+    let mut datos = Seguida::nueva(largo as usize).inspect_err(|e| {
+        crate::error!("programas: no hay memoria para leer los {largo} bytes de «{nombre}»: {}", e.nombre());
+    })?;
     memoria.leer(desplazamiento, &mut datos)?;
     let elf = Elf::leer(&datos).map_err(|e| imagen::invalido(nombre, format_args!("no es un ELF válido: {e}")))?;
     let plan = imagen::validar(&elf, nombre)?;

@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
-errores: [E-238, E-241]
+errores: [E-238, E-241, E-266]
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
     huella: ""
@@ -157,6 +157,9 @@ en bytes).
   desplazamiento dentro de la página; rechaza caché distinta de normal sobre
   RAM del mapa directo), `desmapear(DirVirtual, largo)`,
   `es_guarda_de_pila(DirVirtual)` (usable desde un manejador de fallos).
+- `Seguida::nueva(largo)`: bytes en cero, seguidos solo en direcciones y sobre
+  páginas sueltas, para lo que pasa de los 4 MiB del montón; se usa como `[u8]` y se
+  libera al soltarla ([E-266](../errores/E-266.md)).
 
 ### Protección (`proteccion.rs`)
 Al iniciar: imagen con texto R+X, solo lectura R y datos RW sin ejecución
