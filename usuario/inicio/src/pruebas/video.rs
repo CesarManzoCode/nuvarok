@@ -135,6 +135,18 @@ fn lanzar(
     ))
 }
 
+/// Lanza el servicio sin probarlo; vuelve cuando ya contesta.
+pub fn encender(
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    admin: &Administrador,
+    manejadores: &mut Manejadores,
+) -> Result<Prueba, Falla> {
+    let mut cliente = None;
+    lanzar(ctx, programas, admin, manejadores, &mut cliente)?;
+    cliente.map(|cliente| Prueba { cliente }).ok_or_else(|| Falla::texto("no quedó lanzado"))
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,

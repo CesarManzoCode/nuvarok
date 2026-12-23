@@ -1,5 +1,6 @@
 //! El servicio: quién pide, qué protege cada orden y cómo se atiende.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -23,6 +24,10 @@ use crate::llave::{self, de_archivos};
 use crate::registro::Registro;
 use crate::sesiones::{SISTEMA, Sesion, Sesiones};
 
+/// El grupo de quienes administran la máquina: el que `sistema` le da a la
+/// persona al instalar y el que puede cambiar la configuración.
+const ADMINISTRADORES: &str = "configuracion";
+
 const CLAVE_USB: u64 = 1;
 const PRIMERA_CLAVE_CONFIGURACION: u64 = 16;
 
@@ -38,8 +43,8 @@ pub struct Entregas {
     pub usb: Option<Canal>,
     /// Conexión con `disco` que puede escribir.
     pub disco: Option<Canal>,
-    /// Id en `usb` del disco desde el que arrancó Nuvarok.
-    pub arranque: Option<u32>,
+    /// El disco desde el que arrancó Nuvarok.
+    pub arranque: Option<archivos::discos::Origen>,
 }
 
 struct Ancla {
@@ -47,6 +52,9 @@ struct Ancla {
     usuarios: usuarios::Cliente,
     raiz: Recurso,
     sesiones: Sesiones,
+    /// Las conexiones con el sudo normal abierto y las claves de las de
+    /// `archivos` que se le dieron a cada una.
+    con_sudo: BTreeMap<u64, Vec<u64>>,
     discos: Discos,
     ajustes: Ajustes,
     /// El hilo que lee la configuración: su clave en el puerto y su canal.
@@ -184,17 +192,21 @@ impl Ancla {
         Err(self.negar(conexion, f))
     }
 
+    fn revocar(&self, claves: Vec<u64>, persona: &str) {
+        for clave in claves {
+            match self.archivos.revocar_clave(clave) {
+                Ok(_) => {}
+                // Ya la habían cerrado.
+                Err(e) if e.es(ErrorArchivos::NoExiste) => {}
+                Err(e) => eprintln!("ancla: no se pudo revocar una conexión con archivos de «{}»: {}", persona, e),
+            }
+        }
+    }
+
     /// Retira lo entregado con protecciones que la sesión ya no tiene abiertas.
     fn retirar_dado(&mut self, s: &mut SesionDada, abiertas: u32) {
         if abiertas & proteccion::SISTEMA == 0 {
-            for clave in core::mem::take(&mut s.dado.archivos) {
-                match self.archivos.revocar_clave(clave) {
-                    Ok(_) => {}
-                    // Ya la habían cerrado.
-                    Err(e) if e.es(ErrorArchivos::NoExiste) => {}
-                    Err(e) => eprintln!("ancla: no se pudo revocar una conexión con archivos de «{}»: {}", s.persona, e),
-                }
-            }
+            self.revocar(core::mem::take(&mut s.dado.archivos), &s.persona);
         }
         if abiertas & proteccion::CUENTAS == 0 {
             for (u, _archivos) in core::mem::take(&mut s.dado.usuarios) {
@@ -286,6 +298,83 @@ impl Ancla {
         Ok(Contestacion::default())
     }
 
+    /// El sudo normal: la contraseña de la persona, que comprueba `usuarios` con
+    /// su propia espera por contraseñas malas (D-058).
+    fn sudo(&mut self, conexion: u64, clave: &[u8]) -> R<Contestacion> {
+        let id = self.sesiones.de(conexion);
+        let sesion = self.sesiones.sesion(id);
+        if sesion.credencial.is_none() {
+            let f = Fallo::nuevo(Error::SinDerechos, "esta conexión no habla por ninguna persona: no hay contraseña que comprobar");
+            return Err(self.negar(conexion, f));
+        }
+        let (persona, dueno) = (sesion.persona.clone(), sesion.dueno);
+        if dueno {
+            // La cuenta del dueño no tiene otra contraseña que su llave.
+            self.comprobar_llave(conexion, clave)?;
+        } else {
+            let de_usuarios = |que: &str, e: usuarios::ErrorServicio| Fallo::nuevo(Error::SinDerechos, format!("{}: {}", que, e));
+            let administra = self
+                .usuarios
+                .info_grupo(ADMINISTRADORES)
+                .and_then(|g| Ok(self.usuarios.info_usuario(&persona)?.grupos.contains(&g.gid)))
+                .map_err(|e| de_usuarios("no se pudo saber si administra la máquina", e))?;
+            if !administra {
+                let f = Fallo::nuevo(
+                    Error::SinDerechos,
+                    format!(
+                        "«{}» no está en el grupo «{}», el de quienes administran esta máquina; el dueño la mete con «super-sudo grupos meter {} {}»",
+                        persona, ADMINISTRADORES, ADMINISTRADORES, persona
+                    ),
+                );
+                return Err(self.negar(conexion, f));
+            }
+            let entrada = self
+                .usuarios
+                .abrir_conexion()
+                .map_err(|e| de_usuarios("otra conexión con usuarios", e))?
+                .con_origen("sudo");
+            if let Err(e) = entrada.entrar(&persona, clave) {
+                let f = de_usuarios("la contraseña no se aceptó", e);
+                return Err(self.negar(conexion, f));
+            }
+            // Solo era para comprobarla.
+            if let Err(e) = entrada.salir() {
+                eprintln!("ancla: no se pudo cerrar la sesión con que se comprobó la contraseña de «{}»: {}", persona, e);
+            }
+        }
+        self.con_sudo.entry(conexion).or_default();
+        self.anotar(conexion, "abrió el sudo");
+        Ok(Contestacion::default())
+    }
+
+    /// La conexión de root de una distribución.
+    fn distribucion(&mut self, conexion: u64, id: &str) -> R<Contestacion> {
+        if !self.con_sudo.contains_key(&conexion) {
+            let f = Fallo::nuevo(Error::SinDerechos, format!("sin derechos para ser root en «{}»: se corre con «sudo»", id));
+            return Err(self.negar(conexion, f));
+        }
+        if id.is_empty() || id.starts_with('.') || id.contains('/') {
+            return Err(Fallo::nuevo(Error::ArgumentoInvalido, format!("«{}» no es una distribución", id)));
+        }
+        let sesion = self.sesiones.de(conexion);
+        let Some(fuera) = self.sesiones.sesion(sesion).credencial else {
+            return Err(Fallo::nuevo(Error::EstadoIncorrecto, "la sesión quedó sin su credencial"));
+        };
+        let raiz = format!("{}/{}", entorno::linux::RUTA, id);
+        // Un enlace llevaría la zona a otro lugar.
+        let tipo = self.archivos.atributos_sin_seguir(&raiz).map_err(|e| de_archivos(e, "mirar la distribución"))?.tipo;
+        if tipo != TipoNodo::Directorio {
+            return Err(Fallo::nuevo(Error::ArgumentoInvalido, format!("{} no es un directorio", raiz)));
+        }
+        let c = self
+            .archivos
+            .crear_limitada(&Credencial::dueno_de_la_maquina(0, 0), &fuera, &raiz)
+            .map_err(|e| de_archivos(e, "crear la conexión de root de la distribución"))?;
+        self.con_sudo.entry(conexion).or_default().push(c.clave());
+        self.anotar(conexion, &format!("fue root en «{}»", id));
+        Ok(c.en_canal().into())
+    }
+
     fn definir(&mut self, conexion: u64, clave: &[u8]) -> R<Contestacion> {
         let sesion = self.sesiones.de(conexion);
         if sesion != SISTEMA && !self.sesiones.sesion(sesion).dueno {
@@ -312,6 +401,14 @@ impl Ancla {
             .verificar(&testigo, None)
             .map_err(|e| Fallo::nuevo(Error::SinDerechos, format!("usuarios no reconoce el testigo: {}", e)))?;
         let vieja = self.sesiones.identificar(conexion, &i.nombre, i.dueno, (i.sesion, i.uid));
+        let mut credencial = Credencial::nueva(i.uid, i.gid);
+        for g in &i.grupos {
+            if !credencial.agregar_grupo(*g) {
+                break;
+            }
+        }
+        let sesion = self.sesiones.de(conexion);
+        self.sesiones.sesion(sesion).credencial = Some(credencial);
         self.olvidar(vieja);
         Ok(Contestacion::default())
     }
@@ -428,7 +525,9 @@ impl Ancla {
                 let sesion = self.sesiones.sesion(id);
                 let levantadas = if sesion.vence.vencido() { 0 } else { sesion.levantadas };
                 let vence_ns = if levantadas == 0 || sesion.vence == Instante::INFINITO { 0 } else { sesion.vence.como_ns() as u64 };
-                Estado { definido, puestas, levantadas, vence_ns, base, persona: sesion.persona.clone() }.escribir(&mut e);
+                let (persona, dueno) = (sesion.persona.clone(), sesion.dueno);
+                let sudo = self.con_sudo.contains_key(&conexion);
+                Estado { definido, puestas, levantadas, vence_ns, base, persona, dueno, sudo }.escribir(&mut e);
             }
             orden::DEFINIR => return self.definir(conexion, l.trozo()?),
             orden::CAMBIAR => {
@@ -440,6 +539,8 @@ impl Ancla {
             }
             orden::LEVANTAR => return self.levantar(conexion, l, 60),
             orden::LEVANTAR_SEGUNDOS => return self.levantar(conexion, l, 1),
+            orden::SUDO => return self.sudo(conexion, l.trozo()?),
+            orden::DISTRIBUCION => return self.distribucion(conexion, &l.texto()?),
             orden::BAJAR => {
                 let id = self.sesiones.de(conexion);
                 let sesion = self.sesiones.sesion(id);
@@ -560,6 +661,10 @@ impl Atender for Ancla {
 
     fn cerrada(&mut self, _s: &mut Servidor, conexion: u64) {
         self.discos.cerrada(conexion);
+        if let Some(claves) = self.con_sudo.remove(&conexion) {
+            let persona = self.persona(conexion);
+            self.revocar(claves, &persona);
+        }
         let s = self.sesiones.cerrar(conexion);
         self.olvidar(s);
     }
@@ -638,6 +743,7 @@ pub fn servir(e: Entregas) -> i64 {
         usuarios: usuarios::Cliente::nuevo(e.usuarios),
         raiz: e.raiz,
         sesiones: Sesiones::nuevas(),
+        con_sudo: BTreeMap::new(),
         discos,
         ajustes: Ajustes::default(),
         configuracion: None,
@@ -647,6 +753,9 @@ pub fn servir(e: Entregas) -> i64 {
     };
     let codigo = servidor.atender(e.canal, &mut ancla);
     // Nada de lo entregado sobrevive al ancla.
+    for claves in core::mem::take(&mut ancla.con_sudo).into_values() {
+        ancla.revocar(claves, "al terminar");
+    }
     for id in ancla.sesiones.ids() {
         let dado = core::mem::take(&mut ancla.sesiones.sesion(id).dado);
         ancla.retirar_dado(&mut SesionDada { persona: String::from("al terminar"), dado }, 0);

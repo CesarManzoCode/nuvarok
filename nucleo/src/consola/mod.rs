@@ -83,6 +83,8 @@ struct Estado {
     /// sin dibujarlo, sigue por el puerto serie y el registro, y vuelve a
     /// dibujar cuando el programa la suelta o para la pantalla de fallos.
     cedida: bool,
+    /// Proceso que escribió lo último (0 = el núcleo).
+    ultimo: u64,
     columnas: usize,
     filas: usize,
     serie: Serie,
@@ -100,10 +102,27 @@ impl Estado {
         escala_pedida: 1,
         firmware: None,
         cedida: false,
+        ultimo: 0,
         columnas: 0,
         filas: 0,
         serie: Serie::AUSENTE,
     };
+}
+
+impl Estado {
+    fn intercalar(&mut self, texto: &str) {
+        if let Some(pantalla) = self.pantalla.as_mut() {
+            pantalla.intercalar(texto);
+        }
+        self.a_la_serie(texto);
+    }
+
+    fn a_la_serie(&mut self, texto: &str) {
+        if !SERIE_RESERVADA.load(Ordering::Acquire) {
+            self.serie.enviar(texto.as_bytes());
+            SERIE_PRESENTE.store(self.serie.activo(), Ordering::Release);
+        }
+    }
 }
 
 impl fmt::Write for Estado {
@@ -112,10 +131,7 @@ impl fmt::Write for Estado {
             // Cedida, la consola está oculta: el texto queda en las celdas.
             let _ = pantalla.write_str(texto);
         }
-        if !SERIE_RESERVADA.load(Ordering::Acquire) {
-            self.serie.enviar(texto.as_bytes());
-            SERIE_PRESENTE.store(self.serie.activo(), Ordering::Release);
-        }
+        self.a_la_serie(texto);
         Ok(())
     }
 }
@@ -329,6 +345,24 @@ pub fn recuperar_pantalla() {
 pub fn escribir(texto: &str) {
     let mut estado = CONSOLA.lock();
     let _ = estado.write_str(texto);
+}
+
+/// Un mensaje del núcleo, con su salto de línea al final: no se mezcla con lo
+/// que un programa tenga a medio escribir (E-273).
+pub fn mensaje(texto: &str) {
+    CONSOLA.lock().intercalar(texto);
+}
+
+/// Lo que escribe el proceso `quien`. Una línea completa de uno no se mezcla
+/// con lo que otro dejó a medias; `completa` lo dice quien llama.
+pub fn escribir_de(quien: u64, texto: &str, completa: bool) {
+    let mut estado = CONSOLA.lock();
+    if completa && quien != estado.ultimo {
+        estado.intercalar(texto);
+    } else {
+        estado.ultimo = quien;
+        let _ = estado.write_str(texto);
+    }
 }
 
 /// Escribe texto con formato. No debe llamarse desde dentro de un `Display`

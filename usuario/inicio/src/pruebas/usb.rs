@@ -29,6 +29,8 @@ use crate::apoyo::plazo_ms;
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
+/// Cuánto espera cada pedido al servicio.
+const ESPERA_RESPUESTA: Duracion = Duracion::desde_s(20);
 /// Cuánto se espera a que la enumeración de los puertos se asiente.
 const ESPERA_ENUMERACION_S: u64 = 12;
 /// Cuánto se muestran las teclas y los movimientos que llegan.
@@ -49,6 +51,21 @@ impl Prueba {
     }
 }
 
+/// Lanza el servicio sin probarlo.
+pub fn encender(
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    administrador: Option<&Administrador>,
+    red: Option<&PruebaRed>,
+    manejadores: &mut Manejadores,
+) -> Result<Prueba, Falla> {
+    let mut lanzamiento = None;
+    lanzar_servicio(ctx, programas, administrador, red, manejadores, &mut lanzamiento)?;
+    let mut cliente: Cliente = lanzamiento.ok_or_else(|| Falla::texto("no quedó lanzado"))?;
+    cliente.espera = ESPERA_RESPUESTA;
+    Ok(Prueba { cliente })
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,
@@ -63,7 +80,7 @@ pub fn ejecutar(
         lanzar_servicio(ctx, programas, administrador, red, manejadores, &mut lanzamiento)
     });
     let mut cliente = lanzamiento?;
-    cliente.espera = Duracion::desde_s(20);
+    cliente.espera = ESPERA_RESPUESTA;
     let prueba = Prueba { cliente };
 
     let mut arbol: Vec<EntradaUsb> = Vec::new();

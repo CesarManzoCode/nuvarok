@@ -6,10 +6,11 @@
 //! - Escribe `\NUVAROK\INFORME.TXT` en la partición de sistema EFI de la USB,
 //!   reemplazando el de la corrida anterior, con `fat` sobre
 //!   `usb::BloquesUsb` (los bloques de esa partición por el servicio `usb`).
-//! - Para saber cuál es la USB desde la que corre, mira
-//!   cada aparato de almacenamiento masivo que el servicio USB dejó listo,
-//!   lee su tabla GPT y monta en solo lectura cada partición de sistema EFI;
-//!   la USB de arranque es aquella cuyo `\NUVAROK\PROGRAMAS` tiene todos los
+//! - Para saber cuál es la USB desde la que corre, lee la tabla GPT de cada
+//!   aparato de almacenamiento masivo que el servicio USB dejó listo y busca la
+//!   partición cuyo GUID único dijo el cargador.
+//! - Si el firmware no se lo dijo al cargador, monta en solo lectura cada partición de sistema EFI;
+//!   la USB de arranque es aquella cuyo `\NUVAROK\PROGRAMAS` y `\NUVAROK\PRUEBAS` tienen todos los
 //!   archivos del paquete de arranque que `inicio` recibió, con el mismo
 //!   tamaño (en páginas enteras, que es como los entrega el núcleo) y, los
 //!   ejecutables (`.elf`, `.so`), byte por byte iguales. Si ninguna coincide,
@@ -26,16 +27,18 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use archivos::discos::Origen;
 use biblioteca as nv;
 use comun::bloques::AparatoBloques;
 use disco::{estado_gpt, gpt};
 use fat::{Fat, Fecha};
 use nv::Inicio;
 use nv::sinc::Mutex;
-use nv::tiempo::FechaHora;
+use nv::tiempo::{Duracion, FechaHora, Instante};
 use usb::{BloquesUsb, InfoAlmacen};
 
 use crate::informe::Informe;
+use crate::pruebas::disco::Servicio;
 use crate::pruebas::usb::Prueba;
 
 /// Dónde queda el informe, tal como se ve desde Linux.
@@ -44,7 +47,8 @@ const RUTA: &str = "/NUVAROK/INFORME.TXT";
 /// Donde se escribe antes de reemplazar al anterior.
 const RUTA_NUEVO: &str = "/NUVAROK/INFORME.NUE";
 const RUTA_AVANCE: &str = "/NUVAROK/AVANCE.TXT";
-const DIRECTORIO_PROGRAMAS: &str = "/NUVAROK/PROGRAMAS";
+/// Las carpetas del paquete de arranque.
+const CARPETAS: [&str; 2] = ["/NUVAROK/PROGRAMAS", "/NUVAROK/PRUEBAS"];
 /// GUID de tipo de la partición de sistema EFI.
 const TIPO_ESP: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
 
@@ -79,18 +83,21 @@ pub fn detalle(e: &BloquesUsb<'_>) -> String {
     }
 }
 
-/// La partición EFI de la USB de arranque: el aparato, su primer bloque y sus bloques.
-fn buscar(cliente: &usb::Cliente, inicio: &Inicio) -> Result<(InfoAlmacen, u64, u64), String> {
+/// La USB de arranque: el aparato, el primer bloque de su partición EFI y sus
+/// bloques. `None` si ninguna lo es, con el porqué de cada una.
+type Hallada = Result<Option<(InfoAlmacen, u64, u64)>, String>;
+
+fn mirar(cliente: &usb::Cliente, inicio: &Inicio, motivos: &mut Vec<String>) -> Hallada {
+    motivos.clear();
     let almacenes = cliente
         .almacenes()
         .map_err(|e| format!("no se pudo pedir al servicio USB la lista de aparatos de almacenamiento: {}", e))?;
     if almacenes.is_empty() {
-        return Err(String::from(
+        motivos.push(String::from(
             "el servicio USB no tiene ningún aparato de almacenamiento masivo (la memoria USB de arranque no quedó atendida por la clase `masa`)",
         ));
     }
     let mut encontrados: Vec<(InfoAlmacen, u64, u64)> = Vec::new();
-    let mut motivos: Vec<String> = Vec::new();
     for a in &almacenes {
         if !a.listo() {
             motivos.push(format!("{}: no quedó listo: {}", nombre_de(a), a.error()));
@@ -102,16 +109,12 @@ fn buscar(cliente: &usb::Cliente, inicio: &Inicio) -> Result<(InfoAlmacen, u64, 
         }
     }
     match encontrados.len() {
-        1 => Ok(encontrados[0]),
-        0 => Err(format!(
-            "no se encontró la USB de la que arrancó Nuvarok entre {} aparatos de almacenamiento; no se escribió nada. {}",
-            almacenes.len(),
-            motivos.join(" | ")
-        )),
+        0 => Ok(None),
+        1 => Ok(Some(encontrados[0])),
         n => {
             let nombres: Vec<String> = encontrados.iter().map(|(a, _, _)| nombre_de(a)).collect();
             Err(format!(
-                "{} USB tienen el mismo paquete de arranque ({}); no se sabe en cuál se corre y no se escribió nada",
+                "{} USB son iguales a la de arranque ({}); no se sabe en cuál se corre y no se escribió nada",
                 n,
                 nombres.join(", ")
             ))
@@ -119,10 +122,47 @@ fn buscar(cliente: &usb::Cliente, inicio: &Inicio) -> Result<(InfoAlmacen, u64, 
     }
 }
 
-/// El id del aparato USB desde el que se arrancó (lo necesita `sistema`).
-pub fn id_de_arranque(inicio: &Inicio, usb: Option<&Prueba>) -> Result<u32, String> {
-    let prueba = usb.ok_or_else(|| String::from("el servicio USB no corre"))?;
-    buscar(prueba.cliente(), inicio).map(|(a, _, _)| a.id)
+fn buscar(cliente: &usb::Cliente, inicio: &Inicio) -> Result<(InfoAlmacen, u64, u64), String> {
+    let mut motivos = Vec::new();
+    mirar(cliente, inicio, &mut motivos)?.ok_or_else(|| no_esta(&motivos))
+}
+
+fn no_esta(motivos: &[String]) -> String {
+    format!("no se encontró la USB de la que arrancó Nuvarok; no se escribió nada. {}", motivos.join(" | "))
+}
+
+/// Cuánto se espera a que aparezca el disco de arranque: recién encendido, el
+/// servicio USB todavía está recorriendo los puertos.
+const ESPERA_ARRANQUE: Duracion = Duracion::desde_s(20);
+
+/// El disco desde el que se arrancó, USB o interno (lo necesita `sistema`).
+pub fn disco_de_arranque(inicio: &Inicio, usb: Option<&Prueba>, disco: Option<&Servicio>) -> Result<Origen, String> {
+    let limite = Instante::ahora().mas(ESPERA_ARRANQUE);
+    let mut motivos = Vec::new();
+    loop {
+        let fin = limite.vencido();
+        if let Some(indice) = interno_de_arranque(inicio, disco) {
+            return Ok(Origen::Interno(indice));
+        }
+        let cliente = usb.ok_or_else(|| String::from("no es ningún disco interno y el servicio USB no corre"))?.cliente();
+        if let Some((a, _, _)) = mirar(cliente, inicio, &mut motivos)? {
+            return Ok(Origen::Usb(a.id));
+        }
+        if fin {
+            return Err(format!("no se encontró el disco del que arrancó Nuvarok: {}", motivos.join(" | ")));
+        }
+        nv::hilo::dormir(Duracion::desde_ms(100));
+    }
+}
+
+/// El disco interno que tiene la partición de la que arrancó el cargador.
+fn interno_de_arranque(inicio: &Inicio, disco: Option<&Servicio>) -> Option<u32> {
+    let (guid, disco) = (inicio.particion_de_arranque()?, disco?);
+    let discos = disco.lectura.listar().ok()?;
+    discos
+        .iter()
+        .find(|d| disco.lectura.particiones(d.indice).is_ok_and(|(_, ps)| ps.iter().any(|p| p.unica == guid)))
+        .map(|d| d.indice)
 }
 
 /// Escribe un archivo en la partición EFI ya reconocida, lo lleva al medio y
@@ -243,6 +283,10 @@ pub fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Res
     if tabla.info.estado != estado_gpt::VALIDA && tabla.info.estado != estado_gpt::SOLO_RESPALDO {
         return Err(format!("no tiene una tabla GPT válida (estado {}, {} bloques de {} bytes)", tabla.info.estado, a.bloques, tam));
     }
+    if let Some(guid) = inicio.particion_de_arranque() {
+        let p = tabla.particiones.iter().find(|p| p.unica == guid);
+        return p.map(|p| (p.primer_lba, p.sectores())).ok_or_else(|| String::from("ninguna de sus particiones es la de arranque"));
+    }
     let mut coincidencias: Vec<(u64, u64)> = Vec::new();
     let mut motivos: Vec<String> = Vec::new();
     for p in tabla.particiones.iter().filter(|p| gpt::guid_a_texto(&p.tipo) == TIPO_ESP) {
@@ -272,7 +316,7 @@ pub fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Res
     }
 }
 
-/// `Ok` si el volumen tiene en `\NUVAROK\PROGRAMAS` todos los archivos del
+/// `Ok` si el volumen tiene en `CARPETAS` todos los archivos del
 /// paquete de arranque con el mismo tamaño y, los ejecutables, iguales; si no,
 /// qué no coincide.
 ///
@@ -282,12 +326,16 @@ pub fn examinar(cliente: &usb::Cliente, a: &InfoAlmacen, inicio: &Inicio) -> Res
 ///
 /// Sin `contenido` solo se miran los nombres y los tamaños.
 fn verificar(f: &mut Fat<BloquesUsb<'_>>, inicio: &Inicio, contenido: bool) -> Result<(), String> {
-    let lista = f.listar(DIRECTORIO_PROGRAMAS).map_err(|e| format!("leer {}: {}", DIRECTORIO_PROGRAMAS, e))?;
+    let mut lista = Vec::new();
+    for carpeta in CARPETAS {
+        let suyos = f.listar(carpeta).map_err(|e| format!("leer {}: {}", carpeta, e))?;
+        lista.extend(suyos.into_iter().map(|e| (carpeta, e)));
+    }
     let mut vistos = 0usize;
     for (nombre, memoria) in inicio.programas() {
-        let e = lista
+        let (carpeta, e) = lista
             .iter()
-            .find(|e| !e.es_directorio() && (e.nombre.eq_ignore_ascii_case(nombre) || e.nombre_corto.eq_ignore_ascii_case(nombre)))
+            .find(|(_, e)| !e.es_directorio() && (e.nombre.eq_ignore_ascii_case(nombre) || e.nombre_corto.eq_ignore_ascii_case(nombre)))
             .ok_or_else(|| format!("falta {}", nombre))?;
         let tamano = memoria.tamano().map_err(|e| format!("tamaño en memoria de {}: {} ({:?})", nombre, e.nombre(), e))?;
         if u64::from(e.tamano).next_multiple_of(PAGINA) != tamano {
@@ -297,7 +345,7 @@ fn verificar(f: &mut Fat<BloquesUsb<'_>>, inicio: &Inicio, contenido: bool) -> R
         if contenido && (minuscula.ends_with(".elf") || minuscula.ends_with(".so")) {
             let mut en_memoria = vec![0u8; tamano as usize];
             memoria.leer(0, &mut en_memoria).map_err(|e| format!("leer {} de la memoria: {} ({:?})", nombre, e.nombre(), e))?;
-            let ruta = format!("{}/{}", DIRECTORIO_PROGRAMAS, e.nombre);
+            let ruta = format!("{}/{}", carpeta, e.nombre);
             let mut en_usb = f.leer_todo(&ruta).map_err(|e| format!("leer {}: {}", ruta, e))?;
             en_usb.resize(tamano as usize, 0);
             if let Some(k) = en_usb.iter().zip(&en_memoria).position(|(a, b)| a != b) {

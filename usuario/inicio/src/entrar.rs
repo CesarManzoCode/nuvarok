@@ -1,4 +1,4 @@
-//! La entrada a Nuvarok: hechas las pruebas, lanza `sistema.elf` con
+//! La entrada a Nuvarok: encendidos los servicios, lanza `sistema.elf` con
 //! conexiones a los servicios que quedaron corriendo y, si cae, lo vuelve a
 //! lanzar. Mientras `sistema` vive, `inicio` no escribe en la consola y
 //! conserva vivos los servicios.
@@ -18,9 +18,9 @@ use nv::{Canal, Error, Grupo, Inicio, Manija, Proceso, println};
 use crate::ctx::Ctx;
 use crate::pruebas;
 
-/// Lo que se espera con el resumen a la vista antes de entrar (y antes de
-/// volver a lanzar, para leer por qué cayó).
-const ESPERA_SEGUNDOS: u64 = 15;
+/// Lo que se espera con el resumen de las pruebas a la vista antes de entrar, y
+/// antes de volver a lanzar, para leer por qué cayó.
+pub const ESPERA_SEGUNDOS: u64 = 15;
 /// La primera vez y tres más.
 const VECES: u32 = 4;
 
@@ -68,9 +68,10 @@ pub fn conexiones(
     }));
     // `sistema` se la da al ancla, que decide quién escribe.
     dar(recibe::DISCO, vivos.disco.map(|s| s.completa.conectar_canal(false).map_err(error)));
-    let arranque = crate::guardar::id_de_arranque(inicio, vivos.usb).and_then(|id| {
+    let arranque = crate::guardar::disco_de_arranque(inicio, vivos.usb, vivos.disco).and_then(|origen| {
+        let (clase, numero) = origen.numeros();
         let (lectura, escritura) = Canal::crear().map_err(error)?;
-        escritura.escribir(&id.to_le_bytes()).map_err(error)?;
+        escritura.escribir(&[clase.to_le_bytes(), numero.to_le_bytes()].concat()).map_err(error)?;
         Ok(lectura)
     });
     dar(recibe::ARRANQUE, Some(arranque));
@@ -140,10 +141,12 @@ pub fn final_de(proceso: &Proceso) -> String {
     }
 }
 
+pub fn esperar() {
+    let _ = nv::llamada::dormir(plazo_en(Duracion::desde_s(ESPERA_SEGUNDOS)));
+}
+
 /// Entra a Nuvarok. Vuelve solo si `sistema` no se sostuvo.
 pub fn entrar(ctx: &Ctx, inicio: &Inicio, vivos: &Vivos<'_>) {
-    println!("\nEn {} segundos se entra a Nuvarok.", ESPERA_SEGUNDOS);
-    let _ = nv::llamada::dormir(plazo_en(Duracion::desde_s(ESPERA_SEGUNDOS)));
     let hora = match lanzar_hora(ctx, inicio, vivos.red) {
         Ok(c) => Some(c),
         Err(t) => {
@@ -173,7 +176,7 @@ pub fn entrar(ctx: &Ctx, inicio: &Inicio, vivos: &Vivos<'_>) {
         }
         if vez < VECES {
             println!("se vuelve a lanzar en {} segundos ({} de {})", ESPERA_SEGUNDOS, vez, VECES - 1);
-            let _ = nv::llamada::dormir(plazo_en(Duracion::desde_s(ESPERA_SEGUNDOS)));
+            esperar();
         }
     }
     decir("sistema no se sostiene; no se vuelve a lanzar");

@@ -167,6 +167,8 @@ pub struct ArchivoAbierto {
 pub struct Conexion {
     pub canal: Canal,
     pub credencial: Credencial,
+    /// Si está, `credencial` solo vale dentro de ella.
+    pub zona: Option<Zona>,
     pub espacio: IdEspacio,
     /// Puede crear conexiones con credenciales de otros usuarios (nunca con
     /// todos los permisos).
@@ -192,6 +194,7 @@ impl Conexion {
         Conexion {
             canal,
             credencial,
+            zona: None,
             espacio,
             delegar,
             archivos: BTreeMap::new(),
@@ -245,12 +248,48 @@ pub struct Compartido {
     pub parar: core::sync::atomic::AtomicBool,
 }
 
+/// El árbol al que está limitada una conexión: lo que se ve por ese montaje.
+/// Fuera de él la conexión tiene otra credencial, sin todos los permisos.
+#[derive(Clone, Copy)]
+pub struct Zona {
+    pub montaje: IdMontaje,
+    pub fuera: Credencial,
+}
+
+/// La credencial que vale para lo que se ve por `montaje`.
+pub fn credencial_en(identidad: &Credencial, zona: Option<&Zona>, montaje: IdMontaje) -> Credencial {
+    match zona {
+        Some(z) if z.montaje != montaje => z.fuera,
+        _ => *identidad,
+    }
+}
+
 /// Quién pide y desde qué conexión.
 pub struct Ctx {
     pub clave: u64,
-    pub credencial: Credencial,
+    /// Para comprobar permisos se usa `para`, que cuenta con la zona.
+    pub identidad: Credencial,
+    pub zona: Option<Zona>,
     pub espacio: IdEspacio,
     pub delegar: bool,
+}
+
+impl Ctx {
+    pub fn para(&self, montaje: IdMontaje) -> Credencial {
+        credencial_en(&self.identidad, self.zona.as_ref(), montaje)
+    }
+
+    /// Todos los permisos, y en todas partes: lo que no es de ningún archivo
+    /// (montar, configurar el servicio).
+    pub fn manda(&self) -> bool {
+        self.identidad.todos_los_permisos && self.zona.is_none()
+    }
+
+    /// Uno está dentro de la zona y el otro fuera. Nada pasa de un lado al otro
+    /// sin copiarse: con otro nombre dentro, lo ajeno quedaría al alcance.
+    pub fn cruza(&self, uno: IdMontaje, otro: IdMontaje) -> bool {
+        self.zona.is_some_and(|z| (uno == z.montaje) != (otro == z.montaje))
+    }
 }
 
 /// Por qué falla una petición.

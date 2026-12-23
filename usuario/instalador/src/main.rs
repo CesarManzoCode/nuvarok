@@ -21,6 +21,7 @@ use disco::InfoParticion;
 use disco::gpt::{self, TablaGpt};
 use entorno::ancla::{Ancla, Disco, proteccion};
 use entorno::distribuciones::{Avance, Distribuciones, renglon_de_paso};
+use entorno::linux::Linux;
 use entorno::sistema::{ACTUALIZAR, Basico, PUNTO_DISCO, TIPO_SISTEMA};
 use entorno::terminal::Entrada;
 use entorno::{Sesion, Terminal, sesion};
@@ -333,7 +334,9 @@ impl Instalador<'_> {
         let canal = |nombre| self.s.sistema.canal(nombre).map_err(|f| f.to_string());
         let ancla = Ancla::nueva(canal(sesion::ANCLA)?);
         let distribuciones = Distribuciones::nuevo(canal(sesion::DISTRIBUCIONES)?);
-        let en_curso = distribuciones.instalar(id, &ancla).map_err(|f| f.to_string())?;
+        // La que la estrena al terminar.
+        let linux = Linux::nuevo(canal(sesion::LINUX)?);
+        let en_curso = distribuciones.instalar(id, &ancla, &linux).map_err(|f| f.to_string())?;
         let mut anterior = String::new();
         loop {
             while let Ok(e) = self.t.leer(nv::tiempo::plazo_en(nv::tiempo::Duracion::CERO)) {
@@ -353,7 +356,13 @@ impl Instalador<'_> {
                     anterior = texto;
                 }
                 Ok(Avance::Lista) => {
-                    self.decir("\nDistribución instalada.");
+                    self.decir("\nDistribución instalada, estrenada y probada.");
+                    return Ok(());
+                }
+                Ok(Avance::SinEstrenar(t)) => {
+                    self.t.escribir("\n");
+                    self.mal(&format!("«{}» quedó instalada, pero sin estrenar: {}", id, t));
+                    self.decir("Se vuelve a intentar con el primer «sudo».");
                     return Ok(());
                 }
                 Ok(Avance::Fallo(t)) => {

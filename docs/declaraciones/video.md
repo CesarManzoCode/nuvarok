@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/base/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs
 depende_de: [comun, biblioteca, administrador, aparatos, consola, llamadas, video-atom, video-edid, video-pantalla, video-gpu, video-aceleracion, video-dibujo, sonido]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-052]
-errores: [E-193, E-201]
+errores: [E-193, E-201, E-272]
 zonas_protegidas:
   - ruta: usuario/video/src/base/memoria.rs#Vram
     huella: ""
@@ -74,6 +74,10 @@ usa [sonido](sonido.md)).
 - Cada modo y cada superficie mostrada se le dice al núcleo con
   `PantallaCambiar`: si el núcleo cae con el video en marcha, su pantalla de
   fallo sale en la imagen que se ve (D-035).
+- Al fijar un modo, si la superficie tiene algo que mostrar y sale todo negro, la
+  salida se enciende de nuevo; si sigue negra, `FIJAR_MODO` falla con la causa y los
+  registros ([E-272](../errores/E-272.md)). Antes de fijar o mostrar se vacía lo
+  escrito por el procesador en la memoria de video.
 - Después de soltar, con la consola ya dibujada, se comprueba que haya imagen; si
   todo sale negro, la salida se enciende de nuevo.
 - Al soltar (`SOLTAR` o al cerrarse la conexión): audio apagado, cursor y

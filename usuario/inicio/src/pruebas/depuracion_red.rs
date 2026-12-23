@@ -65,6 +65,13 @@ pub struct Prueba {
     _lanzado: Lanzado,
 }
 
+/// Lanza el programa sin probarlo (solo con la opción `depuracion_red`).
+pub fn encender(ctx: &Ctx, programas: &[ProgramaInicial], red: &PruebaRed) -> Result<Prueba, Falla> {
+    let mut lanzado = None;
+    lanzar_programa(ctx, programas, red, &mut lanzado)?;
+    lanzado.map(|l| Prueba { _lanzado: l }).ok_or_else(|| Falla::texto("no quedó lanzado"))
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,

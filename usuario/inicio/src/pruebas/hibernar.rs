@@ -35,6 +35,21 @@ pub struct Prueba {
     pub cliente: Cliente,
 }
 
+/// Lanza el servicio y se lo da a la política de energía, sin probarlo.
+pub fn encender(
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    disco: &ServicioDisco,
+    manejadores: &Manejadores,
+    politica: Option<&politica_energia::Cliente>,
+) -> Result<Prueba, Falla> {
+    let mut lanzamiento = None;
+    lanzar_servicio(ctx, programas, disco, manejadores, &mut lanzamiento)?;
+    let p = lanzamiento.ok_or_else(|| Falla::texto("no quedó lanzado"))?;
+    hibernador(&p, politica)?;
+    Ok(p)
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,

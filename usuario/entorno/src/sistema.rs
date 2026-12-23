@@ -33,7 +33,8 @@ pub mod recibe {
     pub const ENERGIA: &str = "politica-energia";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";
-    /// Canal con un solo mensaje: `u32` id del aparato USB de arranque.
+    /// Canal con un solo mensaje: el disco de arranque, USB o interno, como lo
+    /// da `archivos::discos::Origen::numeros` (`u32` clase y `u32` número).
     pub const ARRANQUE: &str = "arranque";
     /// Solo en la prueba de `inicio`: `sistema` levanta los servicios en
     /// memoria, contesta por aquí un mensaje (`textos`: una línea por cosa

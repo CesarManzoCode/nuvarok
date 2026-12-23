@@ -182,7 +182,13 @@ pub fn armar(mundo: &Mundo) -> Res<()> {
         return Ok(());
     }
     let persona = &crate::contexto::contexto().persona;
-    let disco = |ruta: &str| -> Arc<dyn Nodo> { Real::nuevo(ruta.as_bytes().to_vec()) };
+    // La raíz de un montaje es una ruta física. En Nuvarok instalado `/linux` y
+    // `/personas` son enlaces a la partición: se siguen aquí, porque son de
+    // Nuvarok y no de la distribución (E-277).
+    let disco = |ruta: &str| -> Arc<dyn Nodo> {
+        let fisica = crate::aplicaciones::resolver("", ruta).map_or_else(|| ruta.to_string(), |(fin, _)| fin);
+        Real::nuevo(fisica.into_bytes())
+    };
     // El formato de verdad del volumen de cada uno.
     let formato = |ruta: &str| {
         let c = &crate::contexto::contexto().archivos;

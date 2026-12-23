@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: arranque/
 depende_de: [comun]
-decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-049]
+decisiones: [D-011, D-012, D-021, D-029, D-031, D-035, D-045, D-049, D-038, D-056]
 errores: [E-191]
 zonas_protegidas:
   - ruta: arranque/src/cpu.rs#saltar_al_nucleo
@@ -42,9 +42,13 @@ Arranca desde el disco en el que está, USB o interno, y deja al núcleo corrien
 3. Lee del volumen de arranque `\NUVAROK\NUCLEO.ELF`, todos los archivos de
    `\NUVAROK\PROGRAMAS\` (`inicio.elf` primero, el resto alfabético, nombres en
    minúsculas con extensión) y `\NUVAROK\OPCIONES.TXT` si existe (solo su
-   primera línea, UTF-8, hasta 255 bytes). Sin
+   primera línea, UTF-8, hasta 255 bytes). Con la opción `pruebas`
+   ([registro](registro.md)) lee además `\NUVAROK\PRUEBAS\`, lo que solo usan las
+   pruebas ([D-056](../decisiones/D-056.md)). Anota el GUID de la partición de la
+   que arrancó (`InfoArranque.particion`), en cero si el firmware no lo dice. Sin
    `\NUVAROK` usa `\NUVAROK.ANT`, la versión anterior que deja una
-   [actualización](instalador.md) cortada, y lo avisa. Cada archivo queda en páginas propias.
+   [actualización](instalador.md) cortada, y lo avisa. Con `pruebas` y sin
+   `\NUVAROK\PRUEBAS` avisa y sigue. Cada archivo queda en páginas propias.
 4. Valida el ELF del núcleo con `comun::elf`. Lo copia a páginas físicas
    contiguas, pone a cero el bss y aplica las reubicaciones
    `R_X86_64_RELATIVE` con una base virtual aleatoria. Cualquier otra

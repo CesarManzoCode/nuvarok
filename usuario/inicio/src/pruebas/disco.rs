@@ -56,6 +56,21 @@ pub struct Servicio {
     pub lectura: Cliente,
 }
 
+/// Lanza el servicio sin probarlo.
+pub fn encender(
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    admin: &administrador::Prueba,
+    manejadores: &mut Manejadores,
+) -> Result<Servicio, Falla> {
+    let mut e = Estado { lectura: None, completa: None, discos: Vec::new(), gpt: Vec::new() };
+    lanzar_servicio(ctx, programas, admin, manejadores, &mut e)?;
+    match (e.completa, e.lectura) {
+        (Some(completa), Some(lectura)) => Ok(Servicio { completa, lectura }),
+        _ => Err(Falla::texto("no quedó lanzado")),
+    }
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,

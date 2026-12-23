@@ -343,12 +343,15 @@ pub fn objeto_escribir_propiedad(marco: &mut MarcoInterrupcion) -> Resultado {
 
 /// `ConsolaEscribir(*texto, largo) -> 0`. El texto va a la consola tal cual
 /// y al registro del núcleo, una entrada por línea, con el proceso que lo
-/// escribió y sin las secuencias de la terminal.
+/// escribió y sin las secuencias de la terminal. Si otro proceso dejó algo a
+/// medio escribir y lo de este son líneas completas, van por encima.
 pub fn consola_escribir(marco: &mut MarcoInterrupcion) -> Resultado {
     let [texto, largo, ..] = argumentos(marco);
     let texto = usuario::leer_texto(texto, a_largo(largo)?)?;
-    crate::consola::escribir(&texto);
     let proceso = proceso_actual().map(|proceso| Objeto::id(&*proceso)).unwrap_or(0);
+    // Completa: después del último salto solo quedan secuencias (el color).
+    let completa = texto.rsplit_once('\n').is_some_and(|(_, cola)| SinSecuencias(cola).esta_vacio());
+    crate::consola::escribir_de(proceso, &texto, completa);
     for linea in texto.lines().map(SinSecuencias).filter(|linea| !linea.esta_vacio()) {
         registro::registrar(Nivel::Depurar, format_args!("programa {}: {}", proceso, linea));
     }

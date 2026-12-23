@@ -38,8 +38,8 @@ use core::mem;
 use core::ptr;
 
 use comun::llamadas::{
-    MAX_MANIJAS_MENSAJE, ManijaEnMensaje, ManijaInicial, MensajeInicial, PaginaTiempo, TipoObjeto,
-    VERSION_INTERFAZ, derechos, papel,
+    DatosArranque, MAX_MANIJAS_MENSAJE, ManijaEnMensaje, ManijaInicial, MensajeInicial, PaginaTiempo, TipoObjeto,
+    VERSION_INTERFAZ, datos_arranque, derechos, papel,
 };
 
 use crate::consola;
@@ -89,6 +89,7 @@ pub struct Inicio {
     programas: Vec<ProgramaInicial>,
     registro_previo: Option<Memoria>,
     volcado_previo: Option<Memoria>,
+    arranque: DatosArranque,
     otras: Vec<ManijaSuelta>,
 }
 
@@ -105,6 +106,7 @@ impl Inicio {
             programas: Vec::new(),
             registro_previo: None,
             volcado_previo: None,
+            arranque: DatosArranque::default(),
             otras: Vec::new(),
         }
     }
@@ -146,6 +148,12 @@ impl Inicio {
                 if self.volcado_previo.is_none() =>
             {
                 self.volcado_previo = Some(Memoria::desde_manija(manija));
+            }
+            (papel::ARRANQUE, Some(TipoObjeto::Memoria)) => {
+                let mut b = [0u8; DatosArranque::BYTES];
+                if Memoria::desde_manija(manija).leer(0, &mut b).is_ok() {
+                    self.arranque = DatosArranque::desde_bytes(&b);
+                }
             }
             _ => self.otras.push(ManijaSuelta {
                 papel: descriptor.papel,
@@ -239,6 +247,22 @@ impl Inicio {
     /// arranque anterior (formato `comun::volcado`), si lo hubo.
     pub fn volcado_previo(&self) -> Option<&Memoria> {
         self.volcado_previo.as_ref()
+    }
+
+    /// Si se arrancó con la opción `pruebas`.
+    pub fn con_pruebas(&self) -> bool {
+        self.arranque.banderas & datos_arranque::PRUEBAS != 0
+    }
+
+    /// Si se arrancó con la opción `depuracion_red`.
+    pub fn con_depuracion_red(&self) -> bool {
+        self.arranque.banderas & datos_arranque::DEPURACION_RED != 0
+    }
+
+    /// GUID único de la partición de la que se arrancó (los 16 bytes de la
+    /// tabla GPT), si el firmware lo dijo.
+    pub fn particion_de_arranque(&self) -> Option<[u8; 16]> {
+        (self.arranque.particion != [0; 16]).then_some(self.arranque.particion)
     }
 
     /// Manijas iniciales sin papel conocido.

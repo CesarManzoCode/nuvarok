@@ -44,6 +44,18 @@ fn es_analogica(s: &Salida) -> bool {
     matches!(s.tipo, tipo_salida::LINEA | tipo_salida::ALTAVOZ | tipo_salida::AUDIFONOS)
 }
 
+/// Lanza el servicio sin probarlo.
+pub fn encender(
+    ctx: &Ctx,
+    programas: &[ProgramaInicial],
+    admin: &Administrador,
+    manejadores: &mut Manejadores,
+) -> Result<Cliente, Falla> {
+    let mut lanzamiento = None;
+    lanzar_servicio(ctx, programas, admin, manejadores, &mut lanzamiento)?;
+    lanzamiento.ok_or_else(|| Falla::texto("no quedó lanzado"))
+}
+
 pub fn ejecutar(
     informe: &mut Informe,
     ctx: &Ctx,

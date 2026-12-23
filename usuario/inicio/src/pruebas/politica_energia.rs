@@ -41,6 +41,13 @@ struct Estado {
     control: u32,
 }
 
+/// Lanza el servicio sin probarlo.
+pub fn encender(ctx: &Ctx, programas: &[ProgramaInicial]) -> Result<Cliente, Falla> {
+    let mut estado = Estado { cliente: None, proceso: None, control: 0 };
+    cargar(ctx, programas, &mut estado, &mut Vec::new())?;
+    estado.cliente.ok_or_else(|| Falla::texto("no quedó lanzado"))
+}
+
 /// Devuelve la conexión de control con el servicio, que sigue corriendo (la
 /// sección del servicio `hibernar` le da por ella su conexión con él).
 pub fn ejecutar(informe: &mut Informe, ctx: &Ctx, programas: &[ProgramaInicial]) -> Option<Cliente> {

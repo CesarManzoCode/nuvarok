@@ -4,8 +4,8 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/ancla
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, usb, disco, cripto]
-decisiones: [D-008, D-011, D-028, D-029, D-032, D-035]
-errores: [E-262, E-268]
+decisiones: [D-008, D-011, D-028, D-029, D-032, D-035, D-058]
+errores: [E-262, E-268, E-275]
 zonas_protegidas:
   - ruta: usuario/ancla/src/servicio.rs#exigir
     huella: ""
@@ -48,6 +48,13 @@ escritura en los discos; nadie los pide a otro. Contrato y cliente en
   levanta. La definen `sistema` o el dueño cuando no la hay. Claves malas:
   `cuentas.intentos` y `cuentas.espera_segundos`, la espera se duplica (tope
   15 min) y es por sesión. Queda en `/sistema/ancla/super-sudo`.
+- **Sudo** (`SUDO`, [D-058](../decisiones/D-058.md)): con la contraseña de su cuenta, que comprueba
+  `usuarios` con su propia espera, quien está en el grupo `configuracion` (el que
+  `sistema` le da a la persona al instalar) puede ser root dentro de una
+  distribución (`DISTRIBUCION`), con una conexión limitada a `/linux/<id>`; en lo
+  demás sigue siendo la persona. En la sesión del dueño la clave es el super sudo.
+  No levanta protecciones y es de esa conexión, no de la sesión: al cerrarse, lo
+  entregado se revoca.
 - **Protecciones** (`discos`, `sistema`, `arranque`, `aparatos`, `cuentas`,
   `base`, `gestores`): puestas según las claves `ancla.*`; antes de tener configuración, o
   si se pierde, todas. Cada negativa dice qué guarda, qué se puede romper y que
@@ -84,6 +91,7 @@ descripción de cada protección.
 
 ## No tocar sin revisar
 
+- `servicio.rs#sudo`, `servicio.rs#distribucion`: quién es root de una distribución, y solo de ella.
 - `servicio.rs#exigir`, `servicio.rs#retirar_dado`, `servicio.rs#comprobar_llave`:
   deciden quién puede y lo deshacen.
 - `llave.rs#guardar`: la llave guardada.

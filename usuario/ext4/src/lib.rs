@@ -32,7 +32,8 @@
 //! los datos se escriben directo antes de confirmar. La pieza no guarda datos
 //! en memoria intermedia más allá de la transacción en curso: la caché y la
 //! escritura diferida son del servicio `archivos`. `vaciar` es una barrera:
-//! confirma, deja el diario vacío y pide al aparato que vacíe.
+//! confirma y pide al aparato que vacíe; lo que falte poner en su lugar lo tiene
+//! el diario, que se deja vacío al llenarse y al desmontar.
 
 #![no_std]
 
@@ -269,7 +270,11 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
         if self.solo_lectura {
             return Ok(());
         }
-        self.sincronizar()
+        self.barrera()
+    }
+
+    fn asegurar(&mut self, nodo: Nodo) -> Result<(), ErrorArchivos> {
+        self.asegurar_nodo(nodo)
     }
 
     fn buscar(&mut self, directorio: Nodo, nombre: &[u8]) -> Result<Nodo, ErrorArchivos> {

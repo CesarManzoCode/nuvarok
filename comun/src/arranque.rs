@@ -8,7 +8,7 @@
 /// Firma de `InfoArranque`: "NUVAROK\0" en little endian.
 pub const FIRMA_INFO: u64 = u64::from_le_bytes(*b"NUVAROK\0");
 /// Versión del formato de `InfoArranque`. Cambia con cualquier cambio de campos.
-pub const VERSION_INFO: u32 = 1;
+pub const VERSION_INFO: u32 = 2;
 
 /// Tamaño de página base.
 pub const PAGINA: u64 = 4096;
@@ -92,6 +92,10 @@ pub struct InfoArranque {
     /// Línea de opciones del núcleo (texto UTF-8 terminado en 0), leída de
     /// `\NUVAROK\OPCIONES.TXT` si existe.
     pub opciones: [u8; LARGO_OPCIONES],
+
+    /// GUID único (los 16 bytes de la tabla GPT) de la partición de la que el
+    /// firmware cargó el cargador; en cero si el firmware no lo dice.
+    pub particion: [u8; 16],
 
     pub cantidad_regiones: u32,
     pub cantidad_programas: u32,

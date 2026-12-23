@@ -37,8 +37,10 @@ use crate::protocolo::{
 /// y el texto de un error con su ruta.
 const CAPACIDAD_CORTA: usize = 8 * 1024;
 
-/// Plazo predeterminado de cada petición.
-pub const PLAZO_PREDETERMINADO: Duracion = Duracion::desde_s(30);
+/// Plazo predeterminado de cada petición: el que haga falta. Que el medio sea
+/// lento no es un fallo (E-276); si el servicio muere, el canal lo dice
+/// (`ParCerrado`), y si el aparato no contesta, vence el plazo de su manejador.
+pub const PLAZO_PREDETERMINADO: Duracion = Duracion::MAXIMA;
 
 type R<T> = Result<T, ErrorServicio>;
 
@@ -663,6 +665,19 @@ impl Cliente {
         let mut e = Escritor::nuevo();
         escribir_credencial(&mut e, credencial);
         let p = Peticion { operacion: operacion::CREAR_CONEXION, opciones, ..Peticion::default() };
+        let r = self.pedir(p, &e.en_bytes(), &[Adjunto::igual(del_servicio.manija())])?;
+        Ok(Cliente { canal: mio, plazo: self.plazo, clave: r.respuesta.a })
+    }
+
+    /// Otra conexión con la credencial `dentro` solo en el árbol `arbol`, y
+    /// con `fuera` (sin todos los permisos) en lo demás (`conexion::LIMITADA`).
+    pub fn crear_limitada(&self, dentro: &Credencial, fuera: &Credencial, arbol: &str) -> R<Cliente> {
+        let (mio, del_servicio) = Canal::crear()?;
+        let mut e = Escritor::nuevo();
+        escribir_credencial(&mut e, dentro);
+        escribir_credencial(&mut e, fuera);
+        e.trozo(arbol.as_bytes());
+        let p = Peticion { operacion: operacion::CREAR_CONEXION, opciones: conexion::LIMITADA, ..Peticion::default() };
         let r = self.pedir(p, &e.en_bytes(), &[Adjunto::igual(del_servicio.manija())])?;
         Ok(Cliente { canal: mio, plazo: self.plazo, clave: r.respuesta.a })
     }

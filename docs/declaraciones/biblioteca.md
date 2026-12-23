@@ -110,6 +110,7 @@ y lleva su comentario `// SEGURIDAD:`.
   `grupo_raiz`, `recurso_raiz`, `registro_previo`, `volcado_previo`,
   `programas`), las toma
   (`tomar_*`) y conserva las de papel desconocido en `otras`.
+  `con_pruebas`, `con_depuracion_red` y `particion_de_arranque` dicen cómo se arrancó.
   `tomar_papel(papel, nombre)` saca de `otras` la primera con ese papel (y
   ese nombre, si se da): así recibe un programa las manijas que le da quien
   lo lanza (`papel::CANAL`, `papel::RECURSO`…).

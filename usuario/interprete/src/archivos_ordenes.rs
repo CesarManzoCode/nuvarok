@@ -109,6 +109,7 @@ impl Shell {
             "ayuda" => self.ayuda(args, es),
             "configuracion" => self.ordenes_configuracion(args, es),
             "super-sudo" => self.super_sudo(args, es),
+            "sudo" => self.sudo(args, es),
             "linux" => self.orden_linux(args, es),
             "distribuciones" => self.orden_distribuciones(args, es),
             "yo" | "contraseña" | "usuarios" | "grupos" | "derechos" => self.personas(ficha.nombre, args, es),

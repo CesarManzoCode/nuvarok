@@ -19,12 +19,13 @@
 //!
 //! # Cómo escribe esta pieza
 //!
-//! Cada confirmación escribe la transacción completa al final del registro,
+//! Cada confirmación escribe los datos y la transacción completa al final del registro,
 //! pide al aparato `vaciar`, escribe el bloque de confirmación y vuelve a
-//! `vaciar`; recién entonces escribe los bloques en su lugar definitivo. Cuando
-//! el registro se llena, o cuando alguien pide `vaciar` o desmonta, se hace un
-//! *punto de control*: `vaciar` para que lo escrito en su lugar esté en el
-//! medio y marcar el diario vacío. El registro no da la vuelta nunca: después
+//! `vaciar`; recién entonces escribe los bloques en su lugar definitivo, sin
+//! prisa (`escribir_despues`): lo confirmado ya no se pierde. Solo cuando el
+//! registro se llena o se desmonta se hace un *punto de control*: `asentar` para
+//! que lo escrito en su lugar esté en el medio y marcar el diario vacío. En un
+//! medio lento lo caro es esto último, porque son bloques salteados (E-276). El registro no da la vuelta nunca: después
 //! de un punto de control vuelve a empezar en `s_first`.
 //!
 //! # Errores de reproducción
@@ -681,6 +682,7 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         if self.sucios.is_empty() && self.revocados.is_empty() {
             self.liberados.clear();
+            self.por_confirmar.clear();
             return Ok(());
         }
         // Contadores del superbloque dentro de la misma transacción.
@@ -692,6 +694,7 @@ impl<B: AparatoBloques> Volumen<B> {
         match r {
             Ok(()) => {
                 self.liberados.clear();
+                self.por_confirmar.clear();
                 Ok(())
             }
             Err(e) => {
@@ -735,12 +738,6 @@ impl<B: AparatoBloques> Volumen<B> {
 
     fn confirmar_diario(&mut self, d: &mut Diario) -> R<()> {
         let tb = self.tb;
-        // Los datos van antes de que la transacción que los alcanza quede
-        // confirmada.
-        if self.datos_pendientes {
-            self.io_vaciar()?;
-            self.datos_pendientes = false;
-        }
         let bloques: Vec<(u64, Vec<u8>)> = core::mem::take(&mut self.sucios).into_iter().collect();
         let revocar: Vec<u64> = core::mem::take(&mut self.revocados).into_iter().collect();
 
@@ -892,7 +889,10 @@ impl<B: AparatoBloques> Volumen<B> {
             d.inicio = inicio_nuevo;
             self.escribir_sb_diario(d)?;
         }
+        // Una sola barrera para los datos y el registro: entre ellos el orden
+        // no importa, solo que estén antes que la confirmación que los alcanza.
         self.io_vaciar()?;
+        self.datos_pendientes = false;
 
         // Confirmación.
         bloque.iter_mut().for_each(|x| *x = 0);
@@ -915,7 +915,7 @@ impl<B: AparatoBloques> Volumen<B> {
 
         // Ahora sí, cada bloque a su lugar definitivo.
         for (b, datos) in bloques {
-            self.io_escribir(b, &datos)?;
+            self.io_colocar(b, &datos)?;
         }
         Ok(())
     }
@@ -926,7 +926,7 @@ impl<B: AparatoBloques> Volumen<B> {
         if d.inicio == 0 && d.cabeza == d.primero {
             return Ok(());
         }
-        self.io_vaciar()?;
+        self.io_asentar()?;
         d.inicio = 0;
         d.cabeza = d.primero;
         self.escribir_sb_diario(d)?;
@@ -934,7 +934,29 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok(())
     }
 
-    /// Barrera completa: confirma, deja todo en el medio y el diario vacío.
+    /// Barrera: al volver, un corte de luz no pierde nada de lo hecho. Lo que
+    /// falte poner en su lugar lo tiene el diario.
+    pub(crate) fn barrera(&mut self) -> R<()> {
+        if self.solo_lectura {
+            return Ok(());
+        }
+        self.confirmar()?;
+        self.io_vaciar()
+    }
+
+    /// Barrera de un solo nodo: si no cambió en la transacción en curso, lo que
+    /// otros dejaron en ella no se confirma por él (E-279).
+    pub(crate) fn asegurar_nodo(&mut self, nodo: u64) -> R<()> {
+        if self.solo_lectura {
+            return Ok(());
+        }
+        if u32::try_from(nodo).map_or(true, |n| self.por_confirmar.contains(&n)) {
+            self.confirmar()?;
+        }
+        self.io_vaciar()
+    }
+
+    /// Para desmontar: confirma, deja todo en su lugar y el diario vacío.
     pub(crate) fn sincronizar(&mut self) -> R<()> {
         if self.solo_lectura {
             return Ok(());

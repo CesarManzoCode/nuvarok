@@ -10,6 +10,11 @@
 //!
 //! Lo levantado vale para la conexión que lo levantó y para las que salgan de
 //! ella después (los programas que lanza esa sesión).
+//!
+//! El **sudo** normal es aparte (D-058): con la contraseña de su cuenta, quien
+//! administra la máquina es root dentro de las distribuciones de Linux y de
+//! nada más. No levanta ninguna protección, y vale para esa sola conexión hasta
+//! que se cierra.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -107,6 +112,12 @@ pub mod orden {
     pub const REGISTRO: u32 = 19;
     /// Como `LEVANTAR`, con la duración en segundos.
     pub const LEVANTAR_SEGUNDOS: u32 = 20;
+    /// Trozo contraseña de la persona (en la sesión del dueño, el super sudo):
+    /// abre el sudo normal para esta conexión, hasta que se cierre.
+    pub const SUDO: u32 = 21;
+    /// Texto id de una distribución → conexión con `archivos` con todos los
+    /// permisos solo dentro de ella; fuera, los de la persona. Pide `SUDO`.
+    pub const DISTRIBUCION: u32 = 22;
 }
 
 /// Cómo está el ancla para esta conexión.
@@ -124,6 +135,10 @@ pub struct Estado {
     pub base: u32,
     /// La persona de esta conexión.
     pub persona: String,
+    /// Es la sesión del dueño de la máquina.
+    pub dueno: bool,
+    /// Esta conexión tiene abierto el sudo normal.
+    pub sudo: bool,
 }
 
 impl Estado {
@@ -134,6 +149,7 @@ impl Estado {
 
     pub fn escribir(&self, e: &mut Escritor) {
         e.u32(u32::from(self.definido)).u32(self.puestas).u32(self.levantadas).u64(self.vence_ns).u32(self.base).texto(&self.persona);
+        e.u32(u32::from(self.dueno)).u32(u32::from(self.sudo));
     }
 
     pub fn leer(l: &mut Lector<'_>) -> Result<Estado, Error> {
@@ -144,6 +160,8 @@ impl Estado {
             vence_ns: l.u64()?,
             base: l.u32()?,
             persona: l.texto()?,
+            dueno: l.u32()? != 0,
+            sudo: l.u32()? != 0,
         })
     }
 }
@@ -239,6 +257,16 @@ impl Ancla {
 
     pub fn bajar(&self) -> R<()> {
         self.0.orden(orden::BAJAR).map(drop)
+    }
+
+    pub fn sudo(&self, clave: &[u8]) -> R<()> {
+        let mut e = Escritor(Vec::with_capacity(4 + clave.len()));
+        e.trozo(clave);
+        self.0.pedir_secreto(orden::SUDO, e)
+    }
+
+    pub fn distribucion(&self, id: &str) -> R<Canal> {
+        self.0.pedir(orden::DISTRIBUCION, Escritor::default().texto(id), &[])?.canal()
     }
 
     pub fn verificar(&self, protecciones: u32, otra: Option<&Canal>) -> R<u32> {

@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use comun::elf::Elf;
-use comun::llamadas::{Error, Manija, derechos, mapeo, papel};
+use comun::llamadas::{DatosArranque, Error, Manija, datos_arranque, derechos, mapeo, papel};
 
 use super::Paquete;
 use super::imagen::{self, Plan, Segmento};
@@ -400,7 +400,7 @@ fn copiar_a_memoria(datos: &[u8], cargo: Option<Arc<Grupo>>) -> Result<Arc<Objet
 }
 
 /// Las manijas iniciales de `inicio`, en orden: proceso, hilo, espacio, grupo
-/// raíz, recurso raíz, registro previo (si sobrevivió), volcado del fallo
+/// raíz, recurso raíz, datos del arranque, registro previo (si sobrevivió), volcado del fallo
 /// previo (si el arranque anterior terminó en uno) y cada otro archivo del
 /// paquete como memoria de solo lectura con su nombre y su índice.
 fn armar_entregas(
@@ -416,6 +416,17 @@ fn armar_entregas(
     lista.push(Entrega::nueva(espacio.clone(), papel::ESPACIO_PROPIO, 0, ""));
     lista.push(Entrega::nueva(tareas::grupo_raiz(), papel::GRUPO_RAIZ, 0, ""));
     lista.push(Entrega::nueva(Recurso::raiz(), papel::RECURSO_RAIZ, 0, ""));
+    let mut banderas = 0;
+    if crate::opciones::bandera("pruebas") {
+        banderas |= datos_arranque::PRUEBAS;
+    }
+    if crate::opciones::opcion("depuracion_red").is_some() {
+        banderas |= datos_arranque::DEPURACION_RED;
+    }
+    let datos = DatosArranque { banderas, particion: paquete.particion(), ..Default::default() };
+    let memoria = copiar_a_memoria(&datos.en_bytes(), None)
+        .inspect_err(|e| crate::error!("programas: no se pudieron entregar los datos del arranque: {}", e.nombre()))?;
+    lista.push(Entrega::solo_lectura(memoria, papel::ARRANQUE, 0, ""));
     if let Some(previo) = crate::registro::registro_previo()
         && !previo.is_empty()
     {

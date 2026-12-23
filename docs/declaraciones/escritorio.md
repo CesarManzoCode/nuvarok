@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, linux]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044]
-errores: [E-235, E-236]
+errores: [E-235, E-236, E-272]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -27,8 +27,9 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - Toma la pantalla, usa el modo de `pantalla.modo` (automático: el puesto),
   compone en memoria normal y copia solo lo dañado a la superficie oculta, que
   muestra en vsync. Cursor de la gráfica y, si falla, dibujado por programa.
-  Copia con la gráfica solo si medida resulta más rápida; si falla, sigue con el
-  procesador. Atiende cambios de monitor y la recuperación de la gráfica.
+  Copia con la gráfica solo si medida resulta más rápida y se comprobó, leyendo
+  puntos repartidos, que lo copiado llega ([E-272](../errores/E-272.md)); si falla,
+  sigue con el procesador. Atiende cambios de monitor y la recuperación de la gráfica.
 - Ventanas en mosaico (se parte el lado largo de la que tiene el foco) o
   flotantes, hasta 64, en hasta 20 espacios, con diálogos y pantalla completa.
   Todo se hace con los atajos de `atajos.*` y también solo con el ratón: barra

@@ -86,6 +86,7 @@ struct Paquete {
     programas: [Programa; MAX_PROGRAMAS],
     cantidad: usize,
     opciones: [u8; LARGO_OPCIONES],
+    particion: [u8; 16],
 }
 
 /// # Seguridad
@@ -340,6 +341,7 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
     info.registro_previo = registro;
     info.registro_previo_tamano = if registro != 0 { (registro_paginas as u64) * PAGINA } else { 0 };
     info.opciones = paquete.opciones;
+    info.particion = paquete.particion;
     info.cantidad_regiones = cantidad_regiones as u32;
     info.cantidad_programas = paquete.cantidad as u32;
     info.programas = paquete.programas;
@@ -407,31 +409,6 @@ fn leer_paquete(firmware: &Firmware) -> Result<Paquete, Fallo> {
     let nucleo = archivos::leer_ruta(firmware, &raiz, utf16!("NUCLEO.ELF"), "Leer NUCLEO.ELF")?;
     hecho!("{} bytes", nucleo.tamano);
 
-    paso!("Abriendo PROGRAMAS");
-    let directorio = raiz
-        .abrir(utf16!("PROGRAMAS"))
-        .map_err(|e| Fallo::nuevo("Abrir PROGRAMAS", Causa::UefiEn("abrir el directorio", e)))?;
-    let mut entradas = [Entrada::VACIA; MAX_PROGRAMAS];
-    let cantidad = archivos::listar(&directorio, &mut entradas, "Listar PROGRAMAS")?;
-    if cantidad == 0 || entradas[0].nombre() != b"inicio.elf" {
-        return Err(Fallo::mensaje("Listar PROGRAMAS", "falta INICIO.ELF, el primer programa"));
-    }
-    hecho!("{} programas", cantidad);
-
-    let mut programas = [Programa::VACIO; MAX_PROGRAMAS];
-    for (i, entrada) in entradas.iter().take(cantidad).enumerate() {
-        paso!("Leyendo programa {}", core::str::from_utf8(entrada.nombre()).unwrap_or("?"));
-        let archivo = directorio
-            .abrir(&entrada.original[..=entrada.largo])
-            .map_err(|e| Fallo::nuevo("Abrir un programa", Causa::UefiEn("abrir el archivo", e)))?;
-        let leido = archivos::leer_completo(firmware, &archivo, "Leer un programa")?;
-        programas[i].nombre[..entrada.largo].copy_from_slice(entrada.nombre());
-        debug_assert!(entrada.largo < LARGO_NOMBRE);
-        programas[i].fisica = leido.fisica;
-        programas[i].tamano = leido.tamano;
-        hecho!("{} bytes", leido.tamano);
-    }
-
     paso!("Leyendo OPCIONES.TXT");
     let mut opciones = [0u8; LARGO_OPCIONES];
     match archivos::leer_ruta_opcional(firmware, &raiz, utf16!("OPCIONES.TXT"), "Leer OPCIONES.TXT")? {
@@ -444,7 +421,76 @@ fn leer_paquete(firmware: &Firmware) -> Result<Paquete, Fallo> {
             hecho!("{} bytes de opciones", largo);
         }
     }
-    Ok(Paquete { nucleo, programas, cantidad, opciones })
+
+    let mut programas = [Programa::VACIO; MAX_PROGRAMAS];
+    let mut cantidad = 0;
+    leer_carpeta(firmware, &raiz, "PROGRAMAS", utf16!("PROGRAMAS"), &mut programas, &mut cantidad)?;
+    if cantidad == 0 || !programas[0].nombre.starts_with(b"inicio.elf\0") {
+        return Err(Fallo::mensaje("Listar PROGRAMAS", "falta INICIO.ELF, el primer programa"));
+    }
+    // Lo que solo usan las pruebas no se lee si no se pidieron.
+    if comun::opciones::bandera(texto_opciones(&opciones), "pruebas") {
+        // Una instalación en disco no las lleva.
+        if matches!(raiz.abrir(utf16!("PRUEBAS")), Err(NO_ENCONTRADO)) {
+            paso!("Abriendo PRUEBAS");
+            aviso!("no está: se piden pruebas y este disco no trae sus archivos");
+        } else {
+            leer_carpeta(firmware, &raiz, "PRUEBAS", utf16!("PRUEBAS"), &mut programas, &mut cantidad)?;
+        }
+    }
+
+    paso!("Reconociendo la partición de arranque");
+    let particion = match archivos::particion_de_arranque(firmware) {
+        Some(guid) => {
+            hecho!();
+            guid
+        }
+        None => {
+            hecho!("el firmware no la dice");
+            [0; 16]
+        }
+    };
+    Ok(Paquete { nucleo, programas, cantidad, opciones, particion })
+}
+
+/// Agrega al paquete los archivos de una carpeta de `\NUVAROK`; `raiz` es
+/// `\NUVAROK`.
+fn leer_carpeta(
+    firmware: &Firmware,
+    raiz: &Archivo,
+    carpeta: &str,
+    ruta: &[u16],
+    programas: &mut [Programa; MAX_PROGRAMAS],
+    cantidad: &mut usize,
+) -> Result<(), Fallo> {
+    paso!("Abriendo {}", carpeta);
+    let directorio =
+        raiz.abrir(ruta).map_err(|e| Fallo::nuevo("Abrir una carpeta de programas", Causa::UefiEn("abrir el directorio", e)))?;
+    let mut entradas = [Entrada::VACIA; MAX_PROGRAMAS];
+    let hay = archivos::listar(&directorio, &mut entradas, *cantidad, "Listar una carpeta de programas")?;
+    hecho!("{} archivos", hay);
+    for entrada in entradas.iter().take(hay) {
+        paso!("Leyendo {}", core::str::from_utf8(entrada.nombre()).unwrap_or("?"));
+        let archivo = directorio
+            .abrir(&entrada.original[..=entrada.largo])
+            .map_err(|e| Fallo::nuevo("Abrir un programa", Causa::UefiEn("abrir el archivo", e)))?;
+        let leido = archivos::leer_completo(firmware, &archivo, "Leer un programa")?;
+        // `listar` no deja pasar del máximo entre todas las carpetas.
+        let programa = &mut programas[*cantidad];
+        programa.nombre[..entrada.largo].copy_from_slice(entrada.nombre());
+        debug_assert!(entrada.largo < LARGO_NOMBRE);
+        programa.fisica = leido.fisica;
+        programa.tamano = leido.tamano;
+        *cantidad += 1;
+        hecho!("{} bytes", leido.tamano);
+    }
+    Ok(())
+}
+
+/// La línea de opciones ya copiada (`copiar_opciones` la validó).
+fn texto_opciones(opciones: &[u8; LARGO_OPCIONES]) -> &str {
+    let largo = opciones.iter().position(|&b| b == 0).unwrap_or(LARGO_OPCIONES);
+    core::str::from_utf8(&opciones[..largo]).unwrap_or("")
 }
 
 /// Copia la primera línea del archivo de opciones, validada como UTF-8.

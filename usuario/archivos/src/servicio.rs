@@ -16,6 +16,15 @@
 //! puerto un aviso para que el hilo del servicio lleve al medio lo vencido.
 //! Así el vaciado nunca corre a la vez que una petición.
 //!
+//! El vaciado va **por partes** ([`Vaciado`]): un tramo de tiempo acotado y
+//! vuelta a atender a los clientes, hasta terminar. En un medio lento, llevar
+//! todo de una vez dejaba a todos los clientes esperando más que su plazo
+//! (E-271). Cuanto más pasa lo sucio de su máximo, más largo es el tramo: así
+//! quien escribe más rápido que el medio va al paso del medio. Después de cada
+//! tramo los clientes tienen un turno igual de largo: quien hace una petición
+//! tras otra no espera un tramo por cada una (E-279). Solo a quien escribe con
+//! lo sucio pasado de su máximo se le corta el turno.
+//!
 //! # Energía
 //! Como `disco` y `red`: `SUSPENDIENDO` lleva **todo** al medio antes de dar
 //! la conformidad (`confirmar`); `REANUDADO` solo se anota.
@@ -69,7 +78,7 @@ pub const CONFIGURACION_PREDETERMINADA: Configuracion = Configuracion {
     plazo_ms: 5_000,
     maximo_sucio_paginas: 4_096,
     maximo_paginas: 16_384,
-    maximo_bloques_bytes: 16 * 1024 * 1024,
+    maximo_bloques_bytes: 64 * 1024 * 1024,
     anticipacion_maxima: 32,
     maximo_abiertos: 65_536,
 };
@@ -78,6 +87,50 @@ pub const CONFIGURACION_PREDETERMINADA: Configuracion = Configuracion {
 const ESPERA_PRESION_NS: i64 = 1_000_000_000;
 /// Espera tras la que se reintenta cerrar una caché de bloques que falló.
 const ESPERA_CIERRE_NS: i64 = 1_000_000_000;
+
+/// Peticiones de una misma conexión que se atienden antes de mirar a las demás.
+const PETICIONES_POR_TURNO: usize = 64;
+/// Páginas de un archivo que se llevan al formato en un paso del vaciado.
+const PAGINAS_POR_PASO: usize = 64;
+/// Bloques que se llevan al aparato, como mucho, en un paso del vaciado, que
+/// dura `TRAMO_NS`.
+const BLOQUES_POR_PASO: usize = 8192;
+/// Bloques que se dejan acumular para la barrera de un formato, que los escribe
+/// de una vez.
+const BLOQUES_POR_BARRERA: usize = 8192;
+/// Páginas de otros archivos que van con el que se pide asegurar: lo que pesa
+/// una barrera (4 MiB).
+const PAGINAS_ACOMPANANTES: usize = 1024;
+/// Cuánto dura el tramo de vaciado entre dos tandas de peticiones: con lo sucio
+/// dentro de su máximo, pasado el máximo y pasado el doble.
+const TRAMO_NS: i64 = 100_000_000;
+const TRAMO_CON_EXCESO_NS: i64 = 1_000_000_000;
+const TRAMO_CON_DOBLE_NS: i64 = 5_000_000_000;
+
+/// Un vaciado en curso: qué falta llevar al medio. Avanza por pasos.
+pub(crate) struct Vaciado {
+    /// Lo pidió el exceso de lo sucio (si no, el plazo).
+    por_exceso: bool,
+    /// Se lleva lo sucio desde este instante o antes.
+    limite: i64,
+    /// El archivo que se está llevando y cuántas páginas sucias tenía al
+    /// empezar que falten: lo que se escriba mientras tanto espera su plazo.
+    archivo: Option<(IdVolumen, u64, usize)>,
+    /// Los volúmenes a los que se les llevó algún archivo.
+    tocados: Vec<IdVolumen>,
+    /// Terminados los archivos, lo que falta de cada caché de bloques.
+    bloques: Option<VecDeque<BloquesPorLlevar>>,
+    /// Hubo algún archivo que llevar.
+    hubo: bool,
+}
+
+struct BloquesPorLlevar {
+    volumen: IdVolumen,
+    limite: i64,
+    /// Al final va la barrera del formato (se le llevaron archivos).
+    barrera: bool,
+    escribio: bool,
+}
 
 /// El servicio.
 pub struct Servicio {
@@ -88,6 +141,9 @@ pub struct Servicio {
     pub(crate) formatos: Vec<Formato>,
     pub(crate) conexiones: BTreeMap<u64, Conexion>,
     pub(crate) siguiente_conexion: u64,
+    /// Conexiones ya cerradas de las que todavía cuelga alguna, con su creador:
+    /// sin esto, lo que ellas crearon no se podría revocar.
+    pub(crate) cerradas: BTreeMap<u64, Option<u64>>,
     pub(crate) espacios: BTreeMap<IdEspacio, Espacio>,
     pub(crate) siguiente_espacio: IdEspacio,
     pub(crate) espacio_principal: IdEspacio,
@@ -111,6 +167,14 @@ pub struct Servicio {
     pub(crate) hilo: Option<HiloUnido>,
     pub(crate) cierres_fallidos: Vec<(String, CacheBloques)>,
     pub(crate) rearmar_presion: Option<i64>,
+    pub(crate) vaciado: Option<Vaciado>,
+    /// Hasta cuándo es el turno de los clientes con un vaciado a medias (reloj
+    /// monotónico, ns).
+    pub(crate) turno_hasta: i64,
+    /// Algún cliente pidió algo desde que empezó el último tramo.
+    pub(crate) hubo_peticion: bool,
+    /// Alguien escribió con lo sucio pasado de su máximo: toca un tramo ya.
+    pub(crate) frenar: bool,
     /// La hora de la petición que se atiende (reloj de pared).
     pub(crate) hora: Tiempo,
     /// El instante de la petición que se atiende (reloj monotónico, ns).
@@ -200,6 +264,7 @@ impl Servicio {
             formatos,
             conexiones: BTreeMap::new(),
             siguiente_conexion: 1,
+            cerradas: BTreeMap::new(),
             espacios: BTreeMap::new(),
             siguiente_espacio: 1,
             espacio_principal: 0,
@@ -224,6 +289,10 @@ impl Servicio {
             hilo: None,
             cierres_fallidos: Vec::new(),
             rearmar_presion: None,
+            vaciado: None,
+            turno_hasta: 0,
+            hubo_peticion: false,
+            frenar: false,
             hora: Tiempo::ORIGEN,
             ahora_ns: 0,
             contexto: String::new(),
@@ -294,19 +363,25 @@ impl Servicio {
     pub fn atender(&mut self) -> i64 {
         loop {
             let mut paquetes: Vec<Paquete> = self.pendientes.drain(..).collect();
-            if paquetes.is_empty() {
-                let plazo = match self.rearmar_presion {
+            // Con un vaciado a medias se espera, a lo más, lo que quede del
+            // turno de los clientes, y solo si alguno está pidiendo.
+            let plazo = if !paquetes.is_empty() || (self.vaciado.is_some() && !self.es_turno_de_clientes()) {
+                Instante::ahora().plazo()
+            } else if self.vaciado.is_some() {
+                Instante::desde_ns(self.turno_hasta).plazo()
+            } else {
+                match self.rearmar_presion {
                     Some(t) => Instante::desde_ns(t).plazo(),
                     None => Instante::INFINITO.plazo(),
-                };
-                match self.puerto.esperar_varios(64, plazo) {
-                    Ok(p) => paquetes = p,
-                    Err(Error::PlazoVencido) | Err(Error::Interrumpido) => {}
-                    Err(e) => {
-                        eprintln!("archivos: PuertoEsperar falló: {} ({:?}); el servicio termina", e.nombre(), e);
-                        self.compartido.parar.store(true, Ordering::Release);
-                        return -(e as i64);
-                    }
+                }
+            };
+            match self.puerto.esperar_varios(64, plazo) {
+                Ok(p) => paquetes.extend(p),
+                Err(Error::PlazoVencido) | Err(Error::Interrumpido) => {}
+                Err(e) => {
+                    eprintln!("archivos: PuertoEsperar falló: {} ({:?}); el servicio termina", e.nombre(), e);
+                    self.compartido.parar.store(true, Ordering::Release);
+                    return -(e as i64);
                 }
             }
             self.actualizar_hora();
@@ -317,8 +392,13 @@ impl Servicio {
         }
     }
 
+    fn es_turno_de_clientes(&self) -> bool {
+        self.hubo_peticion && !self.frenar && monotonico() < self.turno_hasta
+    }
+
     fn atender_paquete(&mut self, p: Paquete) {
         if p.clave >= BASE_PAGINADOR {
+            self.hubo_peticion = true;
             self.atender_paginador(p);
         } else if p.clave >= BASE_CONEXION {
             self.atender_conexion(p.clave);
@@ -334,8 +414,14 @@ impl Servicio {
 
     // ---- Conexiones y peticiones ----------------------------------------
 
+    /// Atiende lo que haya llegado por la conexión, hasta un tope: lo que
+    /// quede sigue señalado en el puerto. Con lo sucio pasado de su máximo, el
+    /// tope es una petición que escriba (ver el comentario del módulo).
     fn atender_conexion(&mut self, clave: u64) {
-        loop {
+        for turno in 0..PETICIONES_POR_TURNO {
+            if turno > 0 && self.frenar {
+                return;
+            }
             let Some(conexion) = self.conexiones.get(&clave) else { return };
             match conexion.canal.leer_peticion() {
                 Ok(p) => self.atender_peticion(clave, p),
@@ -356,6 +442,7 @@ impl Servicio {
     fn atender_peticion(&mut self, clave: u64, mut peticion: PeticionCanal) {
         self.actualizar_hora();
         self.est.peticiones += 1;
+        self.hubo_peticion = true;
         let id = peticion.id;
         let mut manijas = core::mem::take(&mut peticion.manijas);
         let Some(conexion) = self.conexiones.get(&clave) else { return };
@@ -373,7 +460,8 @@ impl Servicio {
         }
         let c = Ctx {
             clave,
-            credencial: conexion.credencial,
+            identidad: conexion.credencial,
+            zona: conexion.zona,
             espacio: conexion.espacio,
             delegar: conexion.delegar,
         };
@@ -505,6 +593,22 @@ impl Servicio {
         self.paginas.vaciar_nodo(vid, vol.volumen.como_sistema(), nodo, h, ns)
     }
 
+    /// Lleva al formato lo sucio de otros archivos del volumen, para que vaya en
+    /// la misma transacción que el que se pide asegurar: quien asegura muchos
+    /// archivos seguidos paga una y no una por archivo (E-279). Un fallo es de
+    /// esos archivos y no de quien pidió: se reintenta y se dice como lo
+    /// diferido.
+    pub(crate) fn acompanar(&mut self, vid: IdVolumen) {
+        let (h, ns) = (self.hora, self.ahora_ns);
+        let Some(vol) = self.volumenes.get_mut(&vid) else { return };
+        for nodo in self.paginas.sucios_que_caben(vid, PAGINAS_ACOMPANANTES, ns) {
+            if let Err(e) = self.paginas.vaciar_nodo(vid, vol.volumen.como_sistema(), nodo, h, ns) {
+                self.est.fallos_de_vaciado += 1;
+                eprintln!("archivos: no se pudo llevar al medio el nodo {} del volumen {}: {}", nodo, vid, e);
+            }
+        }
+    }
+
     /// Todo lo sucio del volumen al medio: páginas, formato y bloques.
     pub(crate) fn vaciar_volumen_completo(&mut self, vid: IdVolumen) -> Result<(), ErrorArchivos> {
         let ids: Vec<u64> = self.mapeos.values().filter(|m| m.volumen == vid).map(|m| m.id).collect();
@@ -540,43 +644,156 @@ impl Servicio {
     /// Lo vencido va al medio (aviso del hilo de escritura diferida).
     fn atender_diferido(&mut self) {
         self.compartido.pedido.store(false, Ordering::Release);
-        let plazo_ns = (self.config.plazo_ms as i64).saturating_mul(1_000_000);
-        let ahora = self.ahora_ns;
-        let limite = ahora.saturating_sub(plazo_ns);
-        let nodos = self.paginas.sucios_hasta(limite, ahora);
-        let mut tocados: Vec<IdVolumen> = Vec::new();
-        if !nodos.is_empty() {
-            self.est.vaciados_por_plazo += 1;
+        if self.vaciado.is_none() {
+            let plazo_ns = (self.config.plazo_ms as i64).saturating_mul(1_000_000);
+            self.empezar_vaciado(false, self.ahora_ns.saturating_sub(plazo_ns));
         }
-        for (v, n) in nodos {
-            match self.vaciar_nodo_completo(v, n) {
-                Ok(()) => {
-                    if !tocados.contains(&v) {
-                        tocados.push(v);
+    }
+
+    fn empezar_vaciado(&mut self, por_exceso: bool, limite: i64) {
+        self.vaciado = Some(Vaciado { por_exceso, limite, archivo: None, tocados: Vec::new(), bloques: None, hubo: false });
+    }
+
+    /// Un tramo del vaciado en curso, si lo hay o si lo sucio pasó de su
+    /// máximo.
+    fn avanzar_vaciado(&mut self) {
+        if self.vaciado.is_none() && self.paginas.sucias() > self.paginas.maximo_sucias {
+            self.empezar_vaciado(true, i64::MAX);
+        }
+        let Some(mut v) = self.vaciado.take() else { return };
+        let empezo = monotonico();
+        loop {
+            self.ahora_ns = monotonico();
+            let terminado = match v.bloques {
+                None => {
+                    self.paso_de_archivos(&mut v);
+                    false
+                }
+                Some(ref mut cola) => self.paso_de_bloques(cola),
+            };
+            if terminado {
+                break;
+            }
+            let maximo = self.paginas.maximo_sucias;
+            let tramo = match self.paginas.sucias() {
+                n if n > maximo.saturating_mul(2) => TRAMO_CON_DOBLE_NS,
+                n if n > maximo => TRAMO_CON_EXCESO_NS,
+                _ => TRAMO_NS,
+            };
+            if monotonico().saturating_sub(empezo) >= tramo {
+                self.vaciado = Some(v);
+                return;
+            }
+        }
+        if v.por_exceso {
+            self.est.vaciados_por_exceso += 1;
+        } else {
+            if v.hubo {
+                self.est.vaciados_por_plazo += 1;
+            }
+            self.reintentar_cierres();
+        }
+    }
+
+    /// Lleva unas páginas de un archivo al formato, o pasa a los bloques si no
+    /// quedan archivos que llevar.
+    fn paso_de_archivos(&mut self, v: &mut Vaciado) {
+        if v.por_exceso && self.paginas.sucias() <= self.paginas.maximo_sucias / 2 {
+            return self.pasar_a_bloques(v);
+        }
+        // Un fallo aquí lo da la barrera, que los vuelve a intentar.
+        let cargado = self.volumenes.values().filter_map(|v| v.cache.as_ref()).find(|c| c.con_prisa() > BLOQUES_POR_BARRERA);
+        if cargado.is_some_and(|c| c.escribir_hasta(self.ahora_ns, BLOQUES_POR_PASO, self.ahora_ns + TRAMO_NS).is_ok()) {
+            return;
+        }
+        let (vid, nodo, quedan) = match v.archivo {
+            Some(a) => a,
+            None => {
+                let Some((vid, nodo)) = self.paginas.primer_sucio(v.limite, self.ahora_ns) else {
+                    return self.pasar_a_bloques(v);
+                };
+                self.sincronizar_mapeos_de(vid, nodo);
+                (vid, nodo, self.paginas.de_nodo(vid, nodo).1)
+            }
+        };
+        v.hubo = true;
+        if !v.tocados.contains(&vid) {
+            v.tocados.push(vid);
+        }
+        let (h, ns) = (self.hora, self.ahora_ns);
+        let resultado = match self.volumenes.get_mut(&vid) {
+            Some(vol) => self.paginas.vaciar_parte(vid, vol.volumen.como_sistema(), nodo, h, ns, PAGINAS_POR_PASO),
+            // El volumen se desmontó entre dos pasos, y al desmontar se lleva
+            // todo.
+            None => {
+                v.archivo = None;
+                self.paginas.olvidar_volumen(vid);
+                return;
+            }
+        };
+        v.archivo = match resultado {
+            Ok(true) => None,
+            Ok(false) if quedan > PAGINAS_POR_PASO => Some((vid, nodo, quedan - PAGINAS_POR_PASO)),
+            Ok(false) => {
+                self.paginas.renovar_plazo(vid, nodo, ns);
+                None
+            }
+            Err(e) => {
+                self.est.fallos_de_vaciado += 1;
+                eprintln!("archivos: no se pudo llevar al medio el nodo {} del volumen {}: {}", nodo, vid, e);
+                if v.por_exceso {
+                    self.pasar_a_bloques(v);
+                }
+                None
+            }
+        };
+    }
+
+    fn pasar_a_bloques(&mut self, v: &mut Vaciado) {
+        let mut cola = VecDeque::new();
+        for vid in self.volumenes.keys().copied() {
+            if v.tocados.contains(&vid) {
+                cola.push_back(BloquesPorLlevar { volumen: vid, limite: self.ahora_ns, barrera: true, escribio: false });
+            } else if !v.por_exceso {
+                cola.push_back(BloquesPorLlevar { volumen: vid, limite: v.limite, barrera: false, escribio: false });
+            }
+        }
+        v.bloques = Some(cola);
+    }
+
+    /// Lleva unos bloques al aparato y, cuando no quedan, pone la barrera.
+    /// Devuelve `true` si no queda ningún volumen.
+    fn paso_de_bloques(&mut self, cola: &mut VecDeque<BloquesPorLlevar>) -> bool {
+        let Some(b) = cola.front_mut() else { return true };
+        let Some(vol) = self.volumenes.get_mut(&b.volumen) else {
+            cola.pop_front();
+            return cola.is_empty();
+        };
+        if let Some(cache) = &vol.cache {
+            match cache.escribir_hasta(b.limite, BLOQUES_POR_PASO, monotonico() + TRAMO_NS) {
+                Ok((n, quedan)) => {
+                    b.escribio |= n > 0;
+                    if quedan {
+                        return false;
                     }
                 }
                 Err(e) => {
-                    self.est.fallos_de_vaciado += 1;
-                    eprintln!("archivos: la escritura diferida del nodo {} del volumen {} falló: {}", n, v, e);
-                }
-            }
-        }
-        for v in tocados {
-            if let Some(vol) = self.volumenes.get_mut(&v) {
-                if let Err(e) = vol.volumen.como_sistema().vaciar() {
-                    self.est.fallos_de_vaciado += 1;
-                    eprintln!("archivos: la barrera del volumen {} tras la escritura diferida falló: {}", v, e);
-                }
-            }
-        }
-        for vol in self.volumenes.values() {
-            if let Some(c) = &vol.cache {
-                if let Err(e) = c.escribir_viejos(ahora, plazo_ns) {
                     eprintln!("archivos: no se pudo escribir bloques viejos de «{}»: {:?}", vol.origen, e);
                 }
             }
         }
-        self.reintentar_cierres();
+        if b.barrera {
+            if let Err(e) = vol.volumen.como_sistema().vaciar() {
+                self.est.fallos_de_vaciado += 1;
+                eprintln!("archivos: la barrera del volumen {} tras la escritura diferida falló: {}", b.volumen, e);
+            }
+        } else if b.escribio {
+            if let Some(Err(e)) = vol.cache.as_ref().map(|c| c.vaciar_aparato()) {
+                eprintln!("archivos: no se pudo vaciar el aparato de «{}»: {:?}", vol.origen, e);
+            }
+        }
+        cola.pop_front();
+        cola.is_empty()
     }
 
     fn reintentar_cierres(&mut self) {
@@ -592,13 +809,18 @@ impl Servicio {
         }
     }
 
-    /// Lo que se hace tras cada tanda de eventos: contener la caché, llevar
-    /// al medio el exceso de lo sucio y decirle al hilo cuándo vence lo
+    /// Lo que se hace tras cada tanda de eventos: contener la caché, avanzar
+    /// un tramo del vaciado en curso y decirle al hilo cuándo vence lo
     /// siguiente.
     fn mantenimiento(&mut self) {
         self.paginas.desalojar_exceso();
-        if self.paginas.sucias() > self.paginas.maximo_sucias {
-            self.vaciar_por_exceso();
+        if self.vaciado.is_none() || !self.es_turno_de_clientes() {
+            let empezo = monotonico();
+            self.hubo_peticion = false;
+            self.frenar = false;
+            self.avanzar_vaciado();
+            let fin = monotonico();
+            self.turno_hasta = fin.saturating_add(fin.saturating_sub(empezo));
         }
         if let Some(t) = self.rearmar_presion {
             if self.ahora_ns >= t {
@@ -609,36 +831,12 @@ impl Servicio {
         self.publicar_vencimiento();
     }
 
-    fn vaciar_por_exceso(&mut self) {
-        self.est.vaciados_por_exceso += 1;
-        let objetivo = self.paginas.maximo_sucias / 2;
-        let mut tocados: Vec<IdVolumen> = Vec::new();
-        while self.paginas.sucias() > objetivo {
-            let Some((v, n)) = self.paginas.sucios_hasta(i64::MAX, self.ahora_ns).into_iter().next() else { break };
-            match self.vaciar_nodo_completo(v, n) {
-                Ok(()) => {
-                    if !tocados.contains(&v) {
-                        tocados.push(v);
-                    }
-                }
-                Err(e) => {
-                    self.est.fallos_de_vaciado += 1;
-                    eprintln!("archivos: no se pudo llevar al medio el nodo {} del volumen {} por exceso de sucio: {}", n, v, e);
-                    break;
-                }
-            }
-        }
-        for v in tocados {
-            if let Some(vol) = self.volumenes.get_mut(&v) {
-                if let Err(e) = vol.volumen.como_sistema().vaciar() {
-                    self.est.fallos_de_vaciado += 1;
-                    eprintln!("archivos: la barrera del volumen {} falló: {}", v, e);
-                }
-            }
-        }
-    }
-
     fn publicar_vencimiento(&mut self) {
+        if self.vaciado.is_some() {
+            // Ya se está llevando: al terminar se publica lo siguiente.
+            self.compartido.vence_ns.store(i64::MAX, Ordering::Release);
+            return;
+        }
         let plazo_ns = (self.config.plazo_ms as i64).saturating_mul(1_000_000);
         let mut v = self.paginas.proximo_vencimiento(plazo_ns).unwrap_or(i64::MAX);
         for vol in self.volumenes.values() {

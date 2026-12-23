@@ -13,9 +13,9 @@ use nv::canal::ManijaRecibida;
 use nv::interfaz::{TipoObjeto, derechos};
 use nv::{Error, Memoria};
 use comun::archivos::{
-    Acceso, Aparato, Atributos, Cambios, Capacidades, ErrorArchivos, NodoNuevo, Permisos, TipoNodo, comprobar_cambios,
+    Acceso, Aparato, Atributos, Cambios, Capacidades, Credencial, ErrorArchivos, NodoNuevo, Permisos, TipoNodo, comprobar_cambios,
     comprobar_nombre, permisos_al_cambiar, permisos_al_cambiar_dueno, permite, propiedad_de_nodo_nuevo,
-    puede_crear_entrada, puede_quitar_entrada,
+    puede_crear_entrada, puede_enlazar, puede_quitar_entrada,
 };
 
 use crate::codec::{Escritor, Lector};
@@ -69,16 +69,16 @@ impl Servicio {
         if da.tipo != TipoNodo::Directorio {
             return Err(ErrorArchivos::NoEsDirectorio);
         }
-        if !puede_crear_entrada(&da, &c.credencial) {
+        if !puede_crear_entrada(&da, &c.para(dir.montaje)) {
             return Err(ErrorArchivos::SinPermiso);
         }
-        let (dueno, grupo, perm) = propiedad_de_nodo_nuevo(&da, &c.credencial, tipo, permisos);
+        let (dueno, grupo, perm) = propiedad_de_nodo_nuevo(&da, &c.para(dir.montaje), tipo, permisos);
         let vid = self.volumen_de(dir.montaje)?;
         let h = self.hora;
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(c.para(dir.montaje)));
         let nodo = fs.crear(dir.nodo, nombre, &NodoNuevo { tipo, permisos: perm, dueno, grupo, aparato: None })?;
         Ok(Ubicacion { montaje: dir.montaje, nodo })
     }
@@ -143,7 +143,7 @@ impl Servicio {
                     if escribe {
                         return Err(ErrorArchivos::EsDirectorio.into());
                     }
-                    if lee && !permite(&a, &c.credencial, Acceso::LEER) {
+                    if lee && !permite(&a, &c.para(u.montaje), Acceso::LEER) {
                         return Err(ErrorArchivos::SinPermiso.into());
                     }
                 }
@@ -151,11 +151,11 @@ impl Servicio {
                     if o & abrir::DIRECTORIO != 0 {
                         return Err(ErrorArchivos::NoEsDirectorio.into());
                     }
-                    if lee && !permite(&a, &c.credencial, Acceso::LEER) {
+                    if lee && !permite(&a, &c.para(u.montaje), Acceso::LEER) {
                         return Err(ErrorArchivos::SinPermiso.into());
                     }
                     if escribe {
-                        if !permite(&a, &c.credencial, Acceso::ESCRIBIR) {
+                        if !permite(&a, &c.para(u.montaje), Acceso::ESCRIBIR) {
                             return Err(ErrorArchivos::SinPermiso.into());
                         }
                         self.comprobar_escritura(u.montaje)?;
@@ -179,7 +179,7 @@ impl Servicio {
             self.sincronizar_mapeos_de(vid, u.nodo);
             let (h, ns) = (self.hora, self.ahora_ns);
             let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
-            self.paginas.escritor = Some(c.credencial);
+            self.paginas.escritor = Some(c.para(u.montaje));
             self.paginas.truncar(vid, vol.volumen.como_sistema(), u.nodo, 0, h, ns)?;
             self.ajustar_mapeos_de(vid, u.nodo, 0, true);
             self.invalidar_mapeos_rango(vid, u.nodo, 0, u64::MAX);
@@ -276,13 +276,13 @@ impl Servicio {
             TipoNodo::AparatoCaracteres | TipoNodo::AparatoBloques => (Capacidades::APARATOS, true),
             _ => return Err(Error::ArgumentoInvalido.into()),
         };
-        if es_aparato && !c.credencial.todos_los_permisos {
-            return Err(ErrorArchivos::SinPermiso.into());
-        }
         let base = self.base_de(c, p.manija)?;
         let Some((dir, nombre, barra)) = self.resolver_padre(c, base, &ruta)? else {
             return Err(ErrorArchivos::YaExiste.into());
         };
+        if es_aparato && !c.para(dir.montaje).todos_los_permisos {
+            return Err(ErrorArchivos::SinPermiso.into());
+        }
         if barra {
             return Err(ErrorArchivos::NoExiste.into());
         }
@@ -292,11 +292,11 @@ impl Servicio {
         if da.tipo != TipoNodo::Directorio {
             return Err(ErrorArchivos::NoEsDirectorio.into());
         }
-        if !puede_crear_entrada(&da, &c.credencial) {
+        if !puede_crear_entrada(&da, &c.para(dir.montaje)) {
             return Err(ErrorArchivos::SinPermiso.into());
         }
         let permisos = Permisos::desde_bits((p.permisos & 0o7777) as u16);
-        let (dueno, grupo, permisos) = propiedad_de_nodo_nuevo(&da, &c.credencial, tipo, permisos);
+        let (dueno, grupo, permisos) = propiedad_de_nodo_nuevo(&da, &c.para(dir.montaje), tipo, permisos);
         let aparato = es_aparato.then_some(Aparato { mayor: p.a as u32, menor: p.b as u32 });
         let vid = self.volumen_de(dir.montaje)?;
         let h = self.hora;
@@ -306,7 +306,7 @@ impl Servicio {
         }
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(c.para(dir.montaje)));
         fs.crear(dir.nodo, &nombre, &NodoNuevo { tipo, permisos, dueno, grupo, aparato })?;
         Ok(Salida::vacia())
     }
@@ -345,7 +345,7 @@ impl Servicio {
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(c.para(dir.montaje)));
         let d = fs.desenlazar(dir.nodo, &nombre)?;
         self.tras_desenlace(vid, d.nodo, d.enlaces_restantes);
         let (id, _) = abierto?;
@@ -422,10 +422,11 @@ impl Servicio {
         } else {
             pos_pedida
         };
-        self.paginas.escritor = Some(c.credencial);
+        self.paginas.escritor = Some(c.para(montaje));
         let n = self.paginas.escribir(vid, fs, nodo, pos, datos, h, ns)?;
         let fin = pos + n as u64;
         if n > 0 {
+            self.frenar |= self.paginas.sucias() > self.paginas.maximo_sucias;
             self.ajustar_mapeos_de(vid, nodo, fin, false);
             self.invalidar_mapeos_rango(vid, nodo, pos, n as u64);
         }
@@ -585,7 +586,7 @@ impl Servicio {
         self.comprobar_escritura(u.montaje)?;
         let a = self.atributos_en(u)?;
         if !permitido {
-            comprobar_cambios(&a, &c.credencial, &cambios, tiempos_ahora)?;
+            comprobar_cambios(&a, &c.para(u.montaje), &cambios, tiempos_ahora)?;
         }
         let vid = self.volumen_de(u.montaje)?;
         let mut resto = cambios;
@@ -598,7 +599,7 @@ impl Servicio {
             self.sincronizar_mapeos_de(vid, u.nodo);
             let (h, ns) = (self.hora, self.ahora_ns);
             let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
-            self.paginas.escritor = Some(c.credencial);
+            self.paginas.escritor = Some(c.para(u.montaje));
             self.paginas.truncar(vid, vol.volumen.como_sistema(), u.nodo, t, h, ns)?;
             self.ajustar_mapeos_de(vid, u.nodo, t, true);
             self.invalidar_mapeos_rango(vid, u.nodo, 0, u64::MAX);
@@ -607,13 +608,13 @@ impl Servicio {
         let cambia_dueno = resto.dueno.map(|d| d != a.dueno).unwrap_or(false)
             || resto.grupo.map(|g| g != a.grupo).unwrap_or(false);
         if let Some(pedidos) = resto.permisos {
-            let mut finales = permisos_al_cambiar(&a, &c.credencial, pedidos);
-            if cambia_dueno && !c.credencial.todos_los_permisos && a.tipo != TipoNodo::Directorio {
+            let mut finales = permisos_al_cambiar(&a, &c.para(u.montaje), pedidos);
+            if cambia_dueno && !c.para(u.montaje).todos_los_permisos && a.tipo != TipoNodo::Directorio {
                 finales = finales.sin(Permisos::FIJAR_USUARIO).sin(Permisos::FIJAR_GRUPO);
             }
             resto.permisos = Some(finales);
         } else if cambia_dueno {
-            let nuevos = permisos_al_cambiar_dueno(&a, &c.credencial);
+            let nuevos = permisos_al_cambiar_dueno(&a, &c.para(u.montaje));
             if nuevos != a.permisos {
                 resto.permisos = Some(nuevos);
             }
@@ -629,7 +630,7 @@ impl Servicio {
             let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
             let fs = vol.volumen.como_sistema();
             fs.poner_hora(h);
-            fs.poner_credencial(Some(c.credencial));
+            fs.poner_credencial(Some(c.para(u.montaje)));
             fs.cambiar_atributos(u.nodo, &resto)?;
         }
         let a = self.atributos_en(u)?;
@@ -720,10 +721,10 @@ impl Servicio {
         if da.tipo != TipoNodo::Directorio {
             return Err(ErrorArchivos::NoEsDirectorio.into());
         }
-        if !puede_crear_entrada(&da, &c.credencial) {
+        if !puede_crear_entrada(&da, &c.para(dir.montaje)) {
             return Err(ErrorArchivos::SinPermiso.into());
         }
-        let (dueno, grupo, _) = propiedad_de_nodo_nuevo(&da, &c.credencial, TipoNodo::EnlaceSimbolico, Permisos::RWX);
+        let (dueno, grupo, _) = propiedad_de_nodo_nuevo(&da, &c.para(dir.montaje), TipoNodo::EnlaceSimbolico, Permisos::RWX);
         let vid = self.volumen_de(dir.montaje)?;
         let h = self.hora;
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
@@ -732,7 +733,7 @@ impl Servicio {
         }
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(c.para(dir.montaje)));
         fs.crear_simbolico(dir.nodo, &nombre, &destino, dueno, grupo)?;
         Ok(Salida::vacia())
     }
@@ -773,14 +774,17 @@ impl Servicio {
         comprobar_nombre(&nombre)?;
         self.comprobar_escritura(dir.montaje)?;
         let (vo, vd) = (self.volumen_de(origen.montaje)?, self.volumen_de(dir.montaje)?);
-        if vo != vd {
+        if vo != vd || c.cruza(origen.montaje, dir.montaje) {
             return Err(ErrorArchivos::CruceDeVolumenes.into());
+        }
+        if !puede_enlazar(&ao, &c.para(origen.montaje)) {
+            return Err(ErrorArchivos::SinPermiso.into());
         }
         let da = self.atributos_en(dir)?;
         if da.tipo != TipoNodo::Directorio {
             return Err(ErrorArchivos::NoEsDirectorio.into());
         }
-        if !puede_crear_entrada(&da, &c.credencial) {
+        if !puede_crear_entrada(&da, &c.para(dir.montaje)) {
             return Err(ErrorArchivos::SinPermiso.into());
         }
         let h = self.hora;
@@ -790,7 +794,7 @@ impl Servicio {
         }
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(c.para(dir.montaje)));
         fs.enlazar(dir.nodo, &nombre, origen.nodo)?;
         // Ya tiene nombre: al cerrarlo no se libera.
         if let Some(a) = vol.abiertos.get_mut(&origen.nodo) {
@@ -816,7 +820,7 @@ impl Servicio {
         self.comprobar_escritura(dir_o.montaje)?;
         self.comprobar_escritura(dir_d.montaje)?;
         let (vo, vd) = (self.volumen_de(dir_o.montaje)?, self.volumen_de(dir_d.montaje)?);
-        if vo != vd {
+        if vo != vd || c.cruza(dir_o.montaje, dir_d.montaje) {
             return Err(ErrorArchivos::CruceDeVolumenes.into());
         }
         let nodo_o = self.buscar_en(dir_o, &nom_o)?;
@@ -830,7 +834,7 @@ impl Servicio {
         if dao.tipo != TipoNodo::Directorio || dad.tipo != TipoNodo::Directorio {
             return Err(ErrorArchivos::NoEsDirectorio.into());
         }
-        if !puede_quitar_entrada(&dao, &ao, &c.credencial) {
+        if !puede_quitar_entrada(&dao, &ao, &c.para(dir_o.montaje)) {
             return Err(ErrorArchivos::SinPermiso.into());
         }
         let caps = self.volumenes.get(&vo).map(|v| v.caps).unwrap_or(Capacidades::NINGUNA);
@@ -846,7 +850,7 @@ impl Servicio {
                         return Err(ErrorArchivos::Ocupado.into());
                     }
                     let at = self.atributos_en(u_d)?;
-                    if !puede_quitar_entrada(&dad, &at, &c.credencial) {
+                    if !puede_quitar_entrada(&dad, &at, &c.para(dir_d.montaje)) {
                         return Err(ErrorArchivos::SinPermiso.into());
                     }
                     if !caps.contiene(Capacidades::BORRAR_ABIERTOS)
@@ -858,31 +862,31 @@ impl Servicio {
                 }
             }
             Err(ErrorArchivos::NoExiste) if !intercambiar => {
-                if !puede_crear_entrada(&dad, &c.credencial) {
+                if !puede_crear_entrada(&dad, &c.para(dir_d.montaje)) {
                     return Err(ErrorArchivos::SinPermiso.into());
                 }
             }
             Err(e) => return Err(e.into()),
         }
         if ao.tipo == TipoNodo::Directorio && (dir_o.nodo != dir_d.nodo || dir_o.montaje != dir_d.montaje) {
-            if !permite(&ao, &c.credencial, Acceso::ESCRIBIR) {
+            if !permite(&ao, &c.para(dir_o.montaje), Acceso::ESCRIBIR) {
                 return Err(ErrorArchivos::SinPermiso.into());
             }
         }
         if intercambiar {
-            self.intercambiar(c, vo, (dir_o, &nom_o), (dir_d, &nom_d))?;
+            self.intercambiar(c.para(dir_o.montaje), vo, (dir_o, &nom_o), (dir_d, &nom_d))?;
         } else {
-            self.mover(c, vo, (dir_o.nodo, &nom_o), (dir_d.nodo, &nom_d))?;
+            self.mover(c.para(dir_o.montaje), vo, (dir_o.nodo, &nom_o), (dir_d.nodo, &nom_d))?;
         }
         Ok(Salida::vacia())
     }
 
-    fn mover(&mut self, c: &Ctx, vid: IdVolumen, de: (u64, &[u8]), a: (u64, &[u8])) -> Result<(), ErrorArchivos> {
+    fn mover(&mut self, quien: Credencial, vid: IdVolumen, de: (u64, &[u8]), a: (u64, &[u8])) -> Result<(), ErrorArchivos> {
         let h = self.hora;
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(quien));
         if let Some(d) = fs.renombrar(de.0, de.1, a.0, a.1)? {
             self.tras_desenlace(vid, d.nodo, d.enlaces_restantes);
         }
@@ -893,7 +897,7 @@ impl Servicio {
     /// más se atiende entre medias y, si un paso falla, se deshacen los otros.
     fn intercambiar(
         &mut self,
-        c: &Ctx,
+        quien: Credencial,
         vid: IdVolumen,
         uno: (Ubicacion, &[u8]),
         otro: (Ubicacion, &[u8]),
@@ -903,21 +907,21 @@ impl Servicio {
         }
         let paso = self.nombre_de_paso(uno.0)?;
         let (d1, d2) = (uno.0.nodo, otro.0.nodo);
-        self.mover(c, vid, (d1, uno.1), (d1, &paso))?;
-        if let Err(e) = self.mover(c, vid, (d2, otro.1), (d1, uno.1)) {
-            self.deshacer(c, vid, (d1, &paso), (d1, uno.1));
+        self.mover(quien, vid, (d1, uno.1), (d1, &paso))?;
+        if let Err(e) = self.mover(quien, vid, (d2, otro.1), (d1, uno.1)) {
+            self.deshacer(quien, vid, (d1, &paso), (d1, uno.1));
             return Err(e);
         }
-        if let Err(e) = self.mover(c, vid, (d1, &paso), (d2, otro.1)) {
-            self.deshacer(c, vid, (d1, uno.1), (d2, otro.1));
-            self.deshacer(c, vid, (d1, &paso), (d1, uno.1));
+        if let Err(e) = self.mover(quien, vid, (d1, &paso), (d2, otro.1)) {
+            self.deshacer(quien, vid, (d1, uno.1), (d2, otro.1));
+            self.deshacer(quien, vid, (d1, &paso), (d1, uno.1));
             return Err(e);
         }
         Ok(())
     }
 
-    fn deshacer(&mut self, c: &Ctx, vid: IdVolumen, de: (u64, &[u8]), a: (u64, &[u8])) {
-        if let Err(e) = self.mover(c, vid, de, a) {
+    fn deshacer(&mut self, quien: Credencial, vid: IdVolumen, de: (u64, &[u8]), a: (u64, &[u8])) {
+        if let Err(e) = self.mover(quien, vid, de, a) {
             nv::eprintln!(
                 "archivos: un intercambio a medias no se pudo deshacer: «{}» se quedó en lugar de «{}»: {}",
                 Servicio::texto_ruta(de.1),
@@ -953,7 +957,7 @@ impl Servicio {
             }
         }
         let da = self.atributos_en(dir)?;
-        if !puede_quitar_entrada(&da, &a, &c.credencial) {
+        if !puede_quitar_entrada(&da, &a, &c.para(dir.montaje)) {
             return Err(ErrorArchivos::SinPermiso.into());
         }
         if self.nodo_en_montaje(vid, nodo, dir.montaje) {
@@ -970,7 +974,7 @@ impl Servicio {
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(c.para(dir.montaje)));
         let d = if directorio { fs.quitar_directorio(dir.nodo, &nombre)? } else { fs.desenlazar(dir.nodo, &nombre)? };
         self.tras_desenlace(vid, d.nodo, d.enlaces_restantes);
         Ok(Salida::vacia())
@@ -992,9 +996,14 @@ impl Servicio {
                 let f = self.archivo(c, p.manija)?;
                 (f.volumen, f.ubicacion.nodo)
             };
+            self.sincronizar_mapeos_de(vid, nodo);
+            let habia = self.paginas.esta_sucio(vid, nodo);
             self.vaciar_nodo_completo(vid, nodo)?;
+            if habia {
+                self.acompanar(vid);
+            }
             let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
-            vol.volumen.como_sistema().vaciar()?;
+            vol.volumen.como_sistema().asegurar(nodo)?;
         } else if p.opciones & vaciar::MONTAJE != 0 {
             let m = self.montajes.get(&(p.a as IdMontaje)).ok_or(ErrorArchivos::NoExiste)?;
             if m.espacio != c.espacio {
@@ -1023,7 +1032,7 @@ impl Servicio {
         let fs = vol.volumen.como_sistema();
         fs.poner_hora(h);
         // Lo que está disponible depende de quién pregunta (la reserva de ext4).
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(c.para(u.montaje)));
         let mut info = fs.info_volumen()?;
         info.solo_lectura |= ro;
         let mut e = Escritor::nuevo();
@@ -1039,13 +1048,13 @@ impl Servicio {
         let a = self.atributos_en(u)?;
         let pedido = Acceso((p.permisos & 7) as u8);
         let escribe = pedido.contiene(Acceso::ESCRIBIR);
-        let permitido = permite(&a, &c.credencial, pedido) && !(escribe && self.comprobar_escritura(u.montaje).is_err());
+        let permitido = permite(&a, &c.para(u.montaje), pedido) && !(escribe && self.comprobar_escritura(u.montaje).is_err());
         Ok(Salida::con_a(u64::from(permitido)))
     }
 
     pub(crate) fn op_credencial(&mut self, c: &Ctx) -> Result<Salida, Fallo> {
         let mut e = Escritor::nuevo();
-        escribir_credencial(&mut e, &c.credencial);
+        escribir_credencial(&mut e, &c.identidad);
         let mut s = Salida::con_cuerpo(e.en_bytes());
         s.respuesta.a = u64::from(c.delegar);
         Ok(s)
@@ -1099,7 +1108,7 @@ impl Servicio {
     }
 
     pub(crate) fn op_configurar(&mut self, c: &Ctx, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
-        if !c.credencial.todos_los_permisos {
+        if !c.manda() {
             return Err(ErrorArchivos::SinPermiso.into());
         }
         let nueva = Configuracion::leer(l)?;

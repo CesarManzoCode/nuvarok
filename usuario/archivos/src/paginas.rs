@@ -186,15 +186,43 @@ impl CachePaginas {
         self.sucios.iter().next().map(|(d, _, _)| *d)
     }
 
-    /// Los archivos sucios desde hace `limite` o más (instante límite en el
-    /// reloj monotónico) que ya pueden reintentarse, los más viejos primero.
-    pub fn sucios_hasta(&self, limite: i64, ahora: i64) -> Vec<(IdVolumen, Nodo)> {
+    /// El archivo que lleva más tiempo sucio, si lo está desde el instante
+    /// `limite` (reloj monotónico) o antes y ya puede reintentarse.
+    pub fn primer_sucio(&self, limite: i64, ahora: i64) -> Option<(IdVolumen, Nodo)> {
         self.sucios
             .iter()
             .take_while(|(d, _, _)| *d <= limite)
-            .filter(|(_, v, n)| self.nodos.get(&(*v, *n)).map(|e| e.reintentar_desde <= ahora).unwrap_or(false))
+            .find(|(_, v, n)| self.nodos.get(&(*v, *n)).map(|e| e.reintentar_desde <= ahora).unwrap_or(false))
             .map(|(_, v, n)| (*v, *n))
-            .collect()
+    }
+
+    /// Los archivos sucios de un volumen que se pueden llevar ya, los más viejos
+    /// primero, mientras quepan enteros en `maximo` páginas.
+    pub fn sucios_que_caben(&self, vol: IdVolumen, maximo: usize, ahora: i64) -> Vec<Nodo> {
+        let mut quedan = maximo;
+        let mut elegidos = Vec::new();
+        for (_, v, nodo) in &self.sucios {
+            if quedan == 0 {
+                break;
+            }
+            let Some(e) = self.nodos.get(&(*v, *nodo)).filter(|e| *v == vol && e.reintentar_desde <= ahora) else { continue };
+            // Uno sin páginas (tamaño u hora) también cuesta.
+            let cuesta = e.sucias.len().max(1);
+            if cuesta <= quedan {
+                quedan -= cuesta;
+                elegidos.push(*nodo);
+            }
+        }
+        elegidos
+    }
+
+    /// El archivo sigue sucio, pero lo que tenía de antes ya se llevó al
+    /// formato: su plazo vuelve a contar desde `ahora`.
+    pub fn renovar_plazo(&mut self, vol: IdVolumen, nodo: Nodo, ahora: i64) {
+        if self.esta_sucio(vol, nodo) {
+            self.quitar_sucio(vol, nodo);
+            self.poner_sucio(vol, nodo, ahora);
+        }
     }
 
     /// El instante (reloj monotónico, ns) en que vence el primer archivo
@@ -662,18 +690,36 @@ impl CachePaginas {
         ahora: Tiempo,
         ahora_ns: i64,
     ) -> Result<(), ErrorArchivos> {
-        let Some(e) = self.nodos.get(&(vol, nodo)) else { return Ok(()) };
+        self.vaciar_parte(vol, fs, nodo, ahora, ahora_ns, usize::MAX).map(|_| ())
+    }
+
+    /// Como `vaciar_nodo`, pero lleva a lo más `maximo` páginas. Devuelve
+    /// `true` si el archivo quedó entero en el formato.
+    pub fn vaciar_parte(
+        &mut self,
+        vol: IdVolumen,
+        fs: &mut dyn SistemaArchivos,
+        nodo: Nodo,
+        ahora: Tiempo,
+        ahora_ns: i64,
+        maximo: usize,
+    ) -> Result<bool, ErrorArchivos> {
+        let Some(e) = self.nodos.get(&(vol, nodo)) else { return Ok(true) };
         if !e.necesita_vaciar() {
             self.quitar_sucio(vol, nodo);
-            return Ok(());
+            return Ok(true);
         }
         let hora = e.mtime.unwrap_or(ahora);
-        let sucias: Vec<u64> = e.sucias.iter().copied().collect();
+        let sucias: Vec<u64> = e.sucias.iter().take(maximo).copied().collect();
         let tamano = e.tamano;
         let quien = e.escritor;
         fs.poner_hora(hora);
         fs.poner_credencial(quien);
         let resultado = self.escribir_paginas(vol, fs, nodo, &sucias, tamano);
+        if resultado.is_ok() && !self.est(vol, nodo).sucias.is_empty() {
+            self.est_mut(vol, nodo).reintentar_desde = 0;
+            return Ok(false);
+        }
         let resultado = resultado.and_then(|()| {
             let e = self.est(vol, nodo);
             if e.tamano_formato != tamano {
@@ -688,7 +734,7 @@ impl CachePaginas {
                 e.mtime = None;
                 e.reintentar_desde = 0;
                 self.quitar_sucio(vol, nodo);
-                Ok(())
+                Ok(true)
             }
             Err(error) => {
                 self.contadores.fallos_de_vaciado += 1;

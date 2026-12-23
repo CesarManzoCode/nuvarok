@@ -71,11 +71,11 @@ impl Servicio {
         let nombre = l.trozo()?.to_vec();
         let (u, a) = self.nodo_de_extendido(c, p, &ruta)?;
         match espacio_de(&nombre)? {
-            Espacio::Usuario if !permite(&a, &c.credencial, Acceso::LEER) => {
+            Espacio::Usuario if !permite(&a, &c.para(u.montaje), Acceso::LEER) => {
                 return Err(ErrorArchivos::SinPermiso.into());
             }
             // Para quien no puede, no existe.
-            Espacio::Confiable if !c.credencial.todos_los_permisos => return Ok(Salida::vacia()),
+            Espacio::Confiable if !c.para(u.montaje).todos_los_permisos => return Ok(Salida::vacia()),
             _ => {}
         }
         let mut valor = vec![0u8; MAX_DATOS];
@@ -96,13 +96,13 @@ impl Servicio {
         let nombre = l.trozo()?.to_vec();
         let valor: Option<Vec<u8>> = if l.u8()? != 0 { Some(l.trozo()?.to_vec()) } else { None };
         let (u, a) = self.nodo_de_extendido(c, p, &ruta)?;
-        let todos = c.credencial.todos_los_permisos;
+        let todos = c.para(u.montaje).todos_los_permisos;
         let puede = match espacio_de(&nombre)? {
             Espacio::Usuario => {
-                matches!(a.tipo, TipoNodo::Archivo | TipoNodo::Directorio) && permite(&a, &c.credencial, Acceso::ESCRIBIR)
+                matches!(a.tipo, TipoNodo::Archivo | TipoNodo::Directorio) && permite(&a, &c.para(u.montaje), Acceso::ESCRIBIR)
             }
             Espacio::Confiable | Espacio::Seguridad => todos,
-            Espacio::Sistema => todos || a.dueno == c.credencial.usuario,
+            Espacio::Sistema => todos || a.dueno == c.para(u.montaje).usuario,
         };
         if !puede {
             return Err(ErrorArchivos::SinPermiso.into());
@@ -112,7 +112,7 @@ impl Servicio {
         }
         self.comprobar_escritura(u.montaje)?;
         let fs = self.formato_de(u)?;
-        fs.poner_credencial(Some(c.credencial));
+        fs.poner_credencial(Some(c.para(u.montaje)));
         let estaba = fs.leer_extendido(u.nodo, &nombre, &mut [])?.is_some();
         let mut s = Salida::vacia();
         s.respuesta.a = u64::from(estaba);
@@ -129,7 +129,7 @@ impl Servicio {
     pub(crate) fn op_listar_extendidos(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
         let ruta = l.trozo()?.to_vec();
         let (u, _) = self.nodo_de_extendido(c, p, &ruta)?;
-        let todos = c.credencial.todos_los_permisos;
+        let todos = c.para(u.montaje).todos_los_permisos;
         let mut e = Escritor::nuevo();
         let mut cantidad = 0u32;
         let mut sobra = false;

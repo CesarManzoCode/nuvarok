@@ -4,7 +4,9 @@
 extern crate alloc;
 
 use ancla::{Entregas, servir};
+use archivos::discos::Origen;
 use biblioteca as nv;
+use entorno::codec::Lector;
 use entorno::sesion::{self, tomar_canal};
 use entorno::sistema::recibe;
 use nv::tiempo::{Duracion, Instante};
@@ -29,7 +31,8 @@ fn principal(mut inicio: Inicio) -> i64 {
     let usb = tomar_canal(&mut inicio, sesion::USB);
     let arranque = tomar_canal(&mut inicio, recibe::ARRANQUE).and_then(|c| {
         let m = c.esperar_mensaje(Instante::ahora().mas(Duracion::desde_s(2)).plazo()).ok()?;
-        Some(u32::from_le_bytes(m.datos.get(..4)?.try_into().ok()?))
+        let mut l = Lector(&m.datos);
+        Origen::de_numeros(l.u32().ok()?, l.u32().ok()?)
     });
     let disco = tomar_canal(&mut inicio, recibe::DISCO);
     for (cual, falta) in [(sesion::USB, usb.is_none()), (recibe::DISCO, disco.is_none())] {

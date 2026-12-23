@@ -1,10 +1,11 @@
 //! Las órdenes de Linux, que corre `linux`, y las distribuciones.
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use entorno::ancla::{Ancla, proteccion};
 use entorno::distribuciones::{Avance, Distribuciones, Situacion, renglon_de_paso};
 use entorno::linux::{Final, Linux, Trabajo};
 use entorno::llamar::{Fallo, R};
@@ -13,6 +14,7 @@ use nv::interfaz::senales;
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error};
 
+use crate::ayuda;
 use crate::consola::CORTADO;
 use crate::shell::{Es, Hecho, Shell};
 
@@ -62,7 +64,7 @@ impl Shell {
             }
         };
         match esta {
-            Ok(true) => self.correr_linux("", a, es),
+            Ok(true) => self.correr_linux("", a, None, es),
             Ok(false) => Err(self.no_hay()),
             Err(f) => Err(format!("no hay tal orden en Nuvarok y no se pudo buscar en Linux: {}", f)),
         }
@@ -86,14 +88,50 @@ impl Shell {
 
     pub fn orden_linux(&mut self, args: &[String], es: &mut Es) -> Hecho {
         match args.split_first() {
-            Some((distribucion, orden)) if !orden.is_empty() => self.correr_linux(distribucion, orden, es),
+            Some((distribucion, orden)) if !orden.is_empty() => self.correr_linux(distribucion, orden, None, es),
             _ => Err(String::from("uso: linux <distribucion> <orden…>")),
         }
     }
 
-    /// Corre una orden de Linux prestándole la terminal, el ancla y el
-    /// escritorio, y espera su final.
-    fn correr_linux(&mut self, distribucion: &str, argumentos: &[String], es: &mut Es) -> Hecho {
+    /// `sudo orden…`: root de la distribución, con la contraseña de la persona
+    /// (D-058). Lo protegido de Nuvarok es del super sudo.
+    pub fn sudo(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        const USO: &str = "uso: sudo <orden de Linux…> | sudo linux <distribucion> <orden…>";
+        let (distribucion, orden) = match args {
+            [linux, distribucion, orden @ ..] if linux == "linux" => (distribucion.as_str(), orden),
+            _ => ("", args),
+        };
+        let Some(nombre) = orden.first().filter(|n| !n.starts_with('-')) else { return Err(String::from(USO)) };
+        if !nombre.contains('/')
+            && let Err(f) = self.con_linux(|l| l.buscar(distribucion, nombre))
+        {
+            if distribucion.is_empty() && ayuda::ficha(nombre).is_some() {
+                return Err(format!(
+                    "«{}» es de Nuvarok, y «sudo» manda solo dentro de las distribuciones de Linux; lo protegido de Nuvarok se abre con «super-sudo {}»",
+                    nombre,
+                    orden.join(" ")
+                ));
+            }
+            return Err(if f.error == Error::NoEncontrado && distribucion.is_empty() { self.no_hay() } else { format!("{}", f) });
+        }
+        let estado = self.ancla.estado().map_err(|f| f.to_string())?;
+        // Con el super sudo levantado ya es root.
+        if estado.abiertas() & proteccion::SISTEMA != 0 {
+            return self.correr_linux(distribucion, orden, None, es);
+        }
+        let pregunta =
+            if estado.dueno { String::from("clave del super sudo: ") } else { format!("contraseña de {}: ", estado.persona) };
+        let clave = self.consola.clave(&pregunta)?;
+        // Una conexión para esta orden: al soltarla se acaba el sudo.
+        let ancla = self.ancla.conectar().map_err(|f| format!("otra conexión con ancla: {}", f))?;
+        ancla.sudo(&clave.0).map_err(|f| f.to_string())?;
+        drop(clave);
+        self.correr_linux(distribucion, orden, Some(ancla), es)
+    }
+
+    /// Corre una orden de Linux prestándole la terminal, el ancla (`con`, o una
+    /// conexión nueva) y el escritorio, y espera su final.
+    fn correr_linux(&mut self, distribucion: &str, argumentos: &[String], con: Option<Ancla>, es: &mut Es) -> Hecho {
         if es.entrada.is_some() {
             return Err(String::from("los programas no reciben «|» ni «<»; solo las órdenes del intérprete"));
         }
@@ -112,8 +150,13 @@ impl Shell {
             None => None,
         };
         // Lo levantado pasa a la conexión nueva: con él, el programa es root.
-        let ancla = self.ancla.conectar().map_err(|f| format!("otra conexión con ancla: {}", f));
-        let ancla = ancla.map_err(|t| self.aviso(&t)).ok();
+        let ancla = match con {
+            Some(a) => Some(a),
+            None => {
+                let nueva = self.ancla.conectar().map_err(|f| format!("otra conexión con ancla: {}", f));
+                nueva.map_err(|t| self.aviso(&t)).ok()
+            }
+        };
         let escritorio = self.escritorio.as_ref().and_then(|e| e.0.conectar_canal().ok());
         let en_marcha = self
             .con_linux(|l| {
@@ -165,9 +208,14 @@ impl Shell {
 
     fn trabajo_de_distribucion(&mut self, id: &str, quitar: bool, es: &mut Es) -> Hecho {
         let ancla = self.ancla.conectar().map_err(|f| format!("otra conexión con ancla: {}", f))?;
-        let en_curso = self
-            .con_distribuciones(|d| if quitar { d.quitar(id, &ancla) } else { d.instalar(id, &ancla) })
-            .map_err(|f: Fallo| format!("{}", f))?;
+        let en_curso = if quitar {
+            self.con_distribuciones(|d| d.quitar(id, &ancla))
+        } else {
+            // La que la estrena al terminar.
+            let linux = self.con_linux(Linux::conectar).map_err(|f| format!("no hay quien la estrene: {}", f))?;
+            self.con_distribuciones(|d| d.instalar(id, &ancla, &linux))
+        }
+        .map_err(|f: Fallo| format!("{}", f))?;
         let mut anterior = String::new();
         loop {
             if self.consola.seguir().is_err() {
@@ -196,8 +244,12 @@ impl Shell {
                     }
                     return match fin {
                         Avance::Fallo(t) => Err(t),
+                        Avance::SinEstrenar(t) => Err(format!(
+                            "quedó instalada, pero sin estrenar: {}\nSe vuelve a intentar con el primer «sudo».",
+                            t
+                        )),
                         _ => {
-                            self.linea(es, if quitar { "quitada" } else { "instalada" });
+                            self.linea(es, if quitar { "quitada" } else { "instalada, estrenada y probada" });
                             Ok(())
                         }
                     };

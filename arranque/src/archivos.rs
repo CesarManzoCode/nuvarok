@@ -20,6 +20,41 @@ pub struct Archivo {
     protocolo: *mut ProtocoloArchivo,
 }
 
+/// GUID único de la partición GPT desde la que arrancó la imagen, tal como está
+/// en la tabla. Sale de la ruta de aparato del firmware: una lista de nodos
+/// (tipo, subtipo, largo de 16 bits y datos) que termina en el de tipo 0x7F; el
+/// de partición (4, 1) lleva su firma y de qué clase es (2 = GUID). `None` si
+/// el firmware no la da o la partición no es de una GPT.
+pub fn particion_de_arranque(firmware: &Firmware) -> Option<[u8; 16]> {
+    const LARGO_MAXIMO: usize = 4096;
+    const LARGO_PARTICION: usize = 42;
+    let imagen = firmware.manejar_protocolo(firmware.imagen, &GUID_IMAGEN_CARGADA).ok()? as *mut ImagenCargada;
+    // SEGURIDAD: el firmware entregó la interfaz de la imagen cargada, válida
+    // mientras duran los servicios de arranque.
+    let dispositivo = unsafe { (*imagen).dispositivo };
+    let ruta = firmware.manejar_protocolo(dispositivo, &GUID_RUTA_APARATO).ok()? as *const u8;
+    let mut desde = 0usize;
+    while desde < LARGO_MAXIMO {
+        // SEGURIDAD: la ruta es una lista de nodos seguidos del firmware; cada
+        // uno tiene al menos los 4 bytes de su cabecera y se avanza lo que él
+        // dice medir. No se pide alineación: son bytes.
+        let cabecera = unsafe { (ruta.add(desde) as *const [u8; 4]).read() };
+        let largo = usize::from(u16::from_le_bytes([cabecera[2], cabecera[3]]));
+        if cabecera[0] == 0x7F || largo < 4 {
+            return None;
+        }
+        if cabecera[0] == 4 && cabecera[1] == 1 && largo >= LARGO_PARTICION {
+            // SEGURIDAD: el nodo mide `largo` bytes, que alcanzan.
+            let nodo = unsafe { (ruta.add(desde) as *const [u8; LARGO_PARTICION]).read() };
+            let mut guid = [0u8; 16];
+            guid.copy_from_slice(&nodo[24..40]);
+            return (nodo[41] == 2 && guid != [0; 16]).then_some(guid);
+        }
+        desde += largo;
+    }
+    None
+}
+
 impl Archivo {
     /// Raíz del volumen desde el que arrancó la imagen.
     pub fn raiz(firmware: &Firmware) -> Result<Archivo, Estado> {
@@ -199,10 +234,12 @@ impl Entrada {
 }
 
 /// Lista los archivos de un directorio (sin subdirectorios), ordenados con
-/// `inicio.elf` primero y luego alfabéticamente. Devuelve la cantidad.
+/// `inicio.elf` primero y luego alfabéticamente. Devuelve la cantidad. `previos`
+/// son los archivos que el paquete ya lleva de otro directorio.
 pub fn listar(
     directorio: &Archivo,
     entradas: &mut [Entrada; MAX_PROGRAMAS],
+    previos: usize,
     paso: &'static str,
 ) -> Result<usize, Fallo> {
     let mut cantidad = 0usize;
@@ -242,13 +279,13 @@ pub fn listar(
             largo += 1;
         }
         entrada.largo = largo;
-        if cantidad >= MAX_PROGRAMAS {
+        if previos + cantidad >= MAX_PROGRAMAS {
             return Err(Fallo::mensaje(paso, "hay más programas de los que caben en el paquete de arranque"));
         }
         entradas[cantidad] = entrada;
         cantidad += 1;
     }
-    // Ordenación por inserción: son a lo sumo 32 entradas.
+    // Ordenación por inserción: son a lo sumo `MAX_PROGRAMAS` entradas.
     for i in 1..cantidad {
         let mut j = i;
         while j > 0 && entradas[j].clave() < entradas[j - 1].clave() {

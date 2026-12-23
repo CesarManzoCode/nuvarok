@@ -441,7 +441,10 @@ impl Estado {
             ));
         }
         let canal = match nombre {
-            entorno::sesion::LINUX => self.canal_linux(s, sesion),
+            entorno::sesion::LINUX => {
+                let nueva = self.tras_instalar.as_ref().filter(|_| instalado).map(|x| x.0.id);
+                self.canal_linux(s, nueva.unwrap_or(sesion))
+            }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
             entorno::sesion::ANCLA if instalado => {
                 let ancla = self.tras_instalar.as_ref().and_then(|x| x.0.ancla.as_ref());
@@ -686,7 +689,7 @@ impl Estado {
         let (nuestro, suyo) = base::par()?;
         let conexion = s.agregar(nuestro).map_err(|e| format!("observar el canal del programa: {}", e.nombre()))?;
         let lanzado = (|| {
-            let ses = self.sesiones.iter().find(|x| x.id == sesion).ok_or_else(|| String::from("la sesión ya no está"))?;
+            let ses = self.sesion(sesion).ok_or_else(|| String::from("la sesión ya no está"))?;
             let ancla_de = self.programas.iter().find(|p| p.clave == padre).and_then(|p| p.ancla.as_ref());
             sesion::lanzar(&self.base, ses, Pedido { programa: nombre, argumentos, adjuntos, ancla_de }, suyo)
         })();
@@ -861,7 +864,10 @@ impl Estado {
             self.cerrar_sesion(s, id);
         }
         if let Some((sesion, _)) = self.tras_instalar.take() {
-            sesion.cerrar();
+            // Se cierra como las demás, con lo que ya corra en ella.
+            let id = sesion.id;
+            self.sesiones.push(sesion);
+            self.cerrar_sesion(s, id);
         }
     }
 
@@ -1022,10 +1028,17 @@ impl Estado {
 
     // ---- Pedidos ------------------------------------------------------------
 
+    /// Una sesión abierta, o la de la persona recién instalada que espera a que
+    /// el instalador termine: ya tiene su `linux.elf`, que estrena la
+    /// distribución (D-057).
+    fn sesion(&self, id: u32) -> Option<&Sesion> {
+        self.sesiones.iter().chain(self.tras_instalar.as_ref().map(|x| &x.0)).find(|x| x.id == id)
+    }
+
     fn quien(&self, conexion: u64) -> Result<(u32, u64), Fallo> {
         let (_, sesion, programa) =
             *self.conexiones.iter().find(|c| c.0 == conexion).ok_or_else(|| fallo("la conexión no es de ninguna sesión"))?;
-        if !self.sesiones.iter().any(|x| x.id == sesion) {
+        if self.sesion(sesion).is_none() {
             return Err(Fallo::nuevo(Error::ParCerrado, "la sesión ya terminó"));
         }
         Ok((sesion, programa))

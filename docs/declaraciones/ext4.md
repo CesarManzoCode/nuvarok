@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ext4
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-039, D-045]
-errores: [E-076, E-095, E-096, E-097, E-098, E-099]
+errores: [E-076, E-095, E-096, E-097, E-098, E-099, E-276, E-279]
 zonas_protegidas:
   - ruta: usuario/ext4/src/diario.rs#reproducir_diario
     huella: ""
@@ -191,10 +191,14 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
   los datos se vacían y después los metadatos se escriben por número de bloque,
   sin garantía ante un corte (como el ext2 de siempre; lo repara `e2fsck`), y
   las capacidades `REGISTRO` y `RENOMBRAR_ATOMICO` no se declaran.
-- Una transacción confirma así: bloques al diario, `vaciar`, confirmación,
-  `vaciar`, lugar definitivo, y el diario se marca vacío cuando todo está en su
-  lugar (punto de control). `vaciar()` del rasgo es una barrera completa:
-  confirma, hace el punto de control y vacía el aparato.
+- `asegurar(nodo)` solo confirma si ese nodo cambió en la transacción en curso
+  ([E-279](../errores/E-279.md)): toda operación tiene que escribir los nodos que toca.
+- Una transacción confirma así: datos a su lugar y bloques al diario, `vaciar`, confirmación,
+  `vaciar`, lugar definitivo sin prisa (`escribir_despues`), y el diario se marca
+  vacío cuando todo está en su lugar (punto de control, con `asentar`), al llenarse
+  o al desmontar. `vaciar()` del rasgo es una barrera: confirma y vacía el aparato;
+  lo que falte poner en su lugar lo tiene el diario
+  ([E-276](../errores/E-276.md)).
 - Cada operación del rasgo es **atómica**: se toma una instantánea del estado
   en memoria (contadores, superbloque, huérfanos) y un mapa de deshacer, y si
   algo falla a medias todo vuelve a como estaba. Las operaciones largas

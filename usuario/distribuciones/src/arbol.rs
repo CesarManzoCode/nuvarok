@@ -12,10 +12,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use archivos::Cliente;
-use archivos::codec::{Escritor, Lector};
-use archivos::protocolo::{Peticion, Respuesta, cambiar, escribir_cambios, operacion};
-use biblioteca::interfaz::MAX_BYTES_MENSAJE;
-use biblioteca::tiempo::{Duracion, plazo_en};
+use archivos::protocolo::cambiar;
 use comun::archivos::{Cambios, ErrorArchivos, Permisos, Tiempo, TipoNodo};
 
 use crate::fuentes::{Archivador, Entrada, Flujo, Tipo, poner_atributo};
@@ -175,27 +172,12 @@ impl<'a> Arbol<'a> {
         }
     }
 
-    /// Los cambios sobre el nombre mismo, aunque sea un enlace (la biblioteca
-    /// de `archivos` solo cambia siguiéndolo).
+    /// Los cambios sobre el nombre mismo, aunque sea un enlace.
     fn cambiar_nombre_mismo(&self, ruta: &str, cambios: &Cambios) -> R<()> {
-        let absoluta = self.absoluta(ruta);
-        let mut cuerpo = Escritor::nuevo();
-        cuerpo.trozo(absoluta.as_bytes());
-        escribir_cambios(&mut cuerpo, cambios);
-        let mut e = Escritor::nuevo();
-        Peticion { operacion: operacion::CAMBIAR_RUTA, opciones: cambiar::NO_SEGUIR, ..Peticion::default() }.escribir(&mut e);
-        e.crudo(&cuerpo.en_bytes());
-        let fallo = |que: &dyn core::fmt::Debug| format!("cambiar {}: {:?}", absoluta, que);
-        let m = self
-            .archivos
-            .canal()
-            .llamar_con_capacidad(&e.en_bytes(), &[], MAX_BYTES_MENSAJE, 4, plazo_en(Duracion::desde_s(30)))
-            .map_err(|x| fallo(&x))?;
-        let r = Respuesta::leer(&mut Lector::nuevo(&m.datos)).map_err(|x| fallo(&x))?;
-        if r.estado != 0 || r.error != 0 {
-            return Err(fallo(&(r.estado, r.error)));
-        }
-        Ok(())
+        self.archivos
+            .cambiar_ruta_en(0, self.absoluta(ruta).as_bytes(), cambios, cambiar::NO_SEGUIR)
+            .map(|_| ())
+            .map_err(|e| self.fallo("cambiar", ruta, e))
     }
 
     /// Dueño antes que permisos y atributos: cambiar el dueño quita setuid y

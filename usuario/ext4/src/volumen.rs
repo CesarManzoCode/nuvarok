@@ -218,6 +218,9 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) sucios: BTreeMap<u64, Vec<u8>>,
     pub(crate) deshacer: Option<BTreeMap<u64, Option<Vec<u8>>>>,
     pub(crate) revocados: BTreeSet<u64>,
+    /// Nodos que cambiaron en la transacción en curso. Toda operación escribe
+    /// los nodos que toca, así que lo de un nodo que no está aquí ya se confirmó.
+    pub(crate) por_confirmar: BTreeSet<u32>,
     /// Bloques liberados en la transacción en curso: no se reasignan hasta
     /// confirmarla (si no, una caída podría dejar datos ajenos en un archivo).
     pub(crate) liberados: BTreeMap<u64, u64>,
@@ -288,6 +291,7 @@ impl<B: AparatoBloques> Volumen<B> {
             sucios: BTreeMap::new(),
             deshacer: None,
             revocados: BTreeSet::new(),
+            por_confirmar: BTreeSet::new(),
             liberados: BTreeMap::new(),
             superposicion: BTreeMap::new(),
             datos_pendientes: false,
@@ -344,6 +348,16 @@ impl<B: AparatoBloques> Volumen<B> {
         dev_escribir(&mut self.disp, self.tb_disp, self.tb, bloque, origen)
     }
 
+    /// Escribe en su lugar un bloque que el diario ya tiene confirmado: puede
+    /// llegar al medio en cualquier momento antes del punto de control.
+    pub(crate) fn io_colocar(&mut self, bloque: u64, origen: &[u8]) -> R<()> {
+        if self.tb_disp > self.tb {
+            return self.io_escribir(bloque, origen);
+        }
+        self.disp.escribir_despues(bloque * (self.tb / self.tb_disp) as u64, origen)?;
+        Ok(())
+    }
+
     /// Lee un bloque del aparato del diario externo.
     pub(crate) fn io_leer_diario(&mut self, bloque: u64, destino: &mut [u8]) -> R<()> {
         match self.diario_dev.as_mut() {
@@ -367,6 +381,15 @@ impl<B: AparatoBloques> Volumen<B> {
             j.vaciar()?;
         }
         self.disp.vaciar()?;
+        Ok(())
+    }
+
+    /// Como `io_vaciar`, y también lo que se puso con `io_colocar`.
+    pub(crate) fn io_asentar(&mut self) -> R<()> {
+        if let Some(j) = self.diario_dev.as_mut() {
+            j.vaciar()?;
+        }
+        self.disp.asentar()?;
         Ok(())
     }
 
@@ -898,6 +921,7 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         bloque[off..off + tam].copy_from_slice(&datos);
         self.poner_meta(b, bloque);
+        self.por_confirmar.insert(i.num);
         Ok(())
     }
 

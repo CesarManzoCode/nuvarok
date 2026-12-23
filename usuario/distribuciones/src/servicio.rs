@@ -10,15 +10,17 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use archivos::Cliente;
 use biblioteca as nv;
+use comun::archivos::Credencial;
 use entorno::ancla::{Ancla, proteccion};
 use entorno::codec::{Escritor, Lector};
 use entorno::configuracion::Configuracion;
-use entorno::distribuciones::{Distribucion, Situacion, orden};
-use entorno::linux::RUTA;
+use entorno::distribuciones::{Avance, Distribucion, Situacion, orden};
+use entorno::linux::{Linux, RUTA};
 use entorno::llamar::{Fallo, R};
 use entorno::servidor::{Atender, Contestacion, Servidor, canal_adjunto};
 use nv::canal::ManijaRecibida;
 use nv::sinc::Mutex;
+use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error, eprintln};
 use red::cliente::Cliente as Red;
 
@@ -31,6 +33,9 @@ use crate::recetas::{self, Obra};
 use crate::web::Web;
 
 const PILA: usize = 1024 * 1024;
+/// Sin ningún permiso propio: lo que es root de una distribución al estrenarla
+/// no toca nada de fuera.
+const NADIE: u32 = 65534;
 
 struct Trabajo {
     id: &'static str,
@@ -108,7 +113,7 @@ impl Servicio {
     }
 
     /// Anota el trabajo, lanza su hilo y devuelve el canal del avance.
-    fn lanzar(&mut self, d: &'static Distro, hacer: impl FnOnce(&mut Progreso) -> Result<(), String> + Send + 'static) -> R<Contestacion> {
+    fn lanzar(&mut self, d: &'static Distro, hacer: impl FnOnce(&mut Progreso) -> Result<Avance, String> + Send + 'static) -> R<Contestacion> {
         let (nuestro, suyo) = Canal::crear()?;
         let cancelar = Arc::new(AtomicBool::new(false));
         self.trabajos.tomar().push(Trabajo { id: d.id, cancelar: cancelar.clone() });
@@ -131,7 +136,7 @@ impl Servicio {
         Ok(suyo.into())
     }
 
-    fn instalar(&mut self, d: &'static Distro, prueba: &Canal) -> R<Contestacion> {
+    fn instalar(&mut self, d: &'static Distro, prueba: &Canal, linux: Linux) -> R<Contestacion> {
         match self.situacion(d.id) {
             Situacion::EnCurso => return Err(Fallo::nuevo(Error::Ocupado, format!("ya se está trabajando en {}", d.nombre))),
             Situacion::Lista => {
@@ -159,7 +164,13 @@ impl Servicio {
         }
         let (archivos, red) = self.conexiones()?;
         let ajustes = Ajustes { equipo: self.ajuste("sistema.nombre", "nuvarok"), zona: self.ajuste("hora.zona", "+00:00") };
-        self.lanzar(d, move |p| instalar(d, &archivos, red, p, &ajustes))
+        self.lanzar(d, move |p| {
+            instalar(d, &archivos, red, p, &ajustes)?;
+            Ok(match estrenar(d, &archivos, &linux, p) {
+                Ok(()) => Avance::Lista,
+                Err(t) => Avance::SinEstrenar(t),
+            })
+        })
     }
 
     fn quitar(&mut self, d: &'static Distro, prueba: &Canal) -> R<Contestacion> {
@@ -176,14 +187,14 @@ impl Servicio {
                 let (nuestro, suyo) = Canal::crear()?;
                 let mut p = Progreso::nuevo(nuestro, Arc::default());
                 let _ = p.paso(format!("Cancelado lo que se hacía con {}; si quedó a medias, «quitar» otra vez la borra", d.nombre), 0);
-                p.terminar(Ok(()));
+                p.terminar(Ok(Avance::Lista));
                 return Ok(suyo.into());
             }
             Situacion::Lista | Situacion::AMedias => {}
         }
         let (credencial, _) = self.archivos.credencial().map_err(interno)?;
         let archivos = self.archivos.crear_conexion(&credencial, 0).map_err(interno)?;
-        self.lanzar(d, move |p| quitar(d, &archivos, p))
+        self.lanzar(d, move |p| quitar(d, &archivos, p).map(|()| Avance::Lista))
     }
 }
 
@@ -232,6 +243,40 @@ fn instalar(d: &Distro, archivos: &Cliente, red: Red, progreso: &mut Progreso, a
     Ok(())
 }
 
+/// La `linux` de la sesión estrena lo recién instalado y prueba que corra
+/// (D-057). Solo para eso se le da ser root, y solo dentro de la distribución.
+fn estrenar(d: &Distro, archivos: &Cliente, linux: &Linux, progreso: &mut Progreso) -> Result<(), String> {
+    progreso.paso(format!("Estrenando {}", d.nombre), 0)?;
+    let raiz = archivos
+        .crear_limitada(&Credencial::dueno_de_la_maquina(0, 0), &Credencial::nueva(NADIE, NADIE), &conf::ruta(d.id, ""))
+        .map_err(|e| format!("dar la conexión de root de {}: {}", d.nombre, e))?;
+    let clave = raiz.clave();
+    let hecho = seguir_estreno(d, linux, &raiz.en_canal(), progreso);
+    if let Err(e) = archivos.revocar_clave(clave) {
+        eprintln!("distribuciones: no se pudo revocar la conexión con que se estrenó {}: {}", d.nombre, e);
+    }
+    hecho?;
+    archivos.vaciar_todo().map_err(|e| format!("vaciar al disco: {}", e))
+}
+
+fn seguir_estreno(d: &Distro, linux: &Linux, raiz: &Canal, progreso: &mut Progreso) -> Result<(), String> {
+    let en_curso = linux.estrenar(d.id, raiz).map_err(|f| format!("linux no empezó a estrenar {}: {}", d.nombre, f))?;
+    loop {
+        // Al soltar el canal, `linux` corta lo que esté corriendo.
+        progreso.seguir()?;
+        match en_curso.siguiente(plazo_en(Duracion::desde_ms(200))) {
+            Ok(Avance::Paso { texto, hecho, total }) => {
+                progreso.paso(texto, total)?;
+                progreso.va(hecho)?;
+            }
+            Ok(Avance::Lista) => return Ok(()),
+            Ok(Avance::SinEstrenar(t) | Avance::Fallo(t)) => return Err(t),
+            Err(Error::PlazoVencido | Error::Interrumpido) => {}
+            Err(e) => return Err(format!("linux se fue sin decir cómo quedó {}: {}", d.nombre, e.nombre())),
+        }
+    }
+}
+
 fn quitar(d: &Distro, archivos: &Cliente, progreso: &mut Progreso) -> Result<(), String> {
     progreso.paso(format!("Quitando {}", d.nombre), 0)?;
     let raiz = conf::ruta(d.id, "");
@@ -278,8 +323,13 @@ impl Atender for Servicio {
                 let id = cuerpo.texto()?;
                 let d = buscar(&id)
                     .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay ninguna distribución «{}»", id)))?;
-                let prueba = canal_adjunto(manijas)?;
-                if operacion == orden::INSTALAR { self.instalar(d, &prueba) } else { self.quitar(d, &prueba) }
+                let mut manijas = manijas.into_iter();
+                let prueba = canal_adjunto(manijas.next().into_iter().collect())?;
+                if operacion == orden::QUITAR {
+                    return self.quitar(d, &prueba);
+                }
+                let linux = Linux::nuevo(canal_adjunto(manijas.collect())?);
+                self.instalar(d, &prueba, linux)
             }
             _ => Err(Fallo::nuevo(Error::NoSoportado, format!("la orden {} no existe", operacion))),
         }

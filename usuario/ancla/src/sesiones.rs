@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use biblioteca::Proceso;
 use biblioteca::tiempo::{Duracion, Instante};
+use comun::archivos::Credencial;
 
 /// La sesión de la primera conexión y de las que salen de ella sin identificarse.
 pub const SISTEMA: u64 = 0;
@@ -32,6 +33,8 @@ pub struct Sesion {
     pub dueno: bool,
     /// La sesión de entrada en `usuarios` y su número de usuario.
     entrada: Option<(u64, u32)>,
+    /// Con qué permisos ve los archivos la persona.
+    pub credencial: Option<Credencial>,
     conexiones: usize,
     pub levantadas: u32,
     /// `INFINITO` si no vence.
@@ -48,6 +51,7 @@ impl Sesion {
             persona: String::from(persona),
             dueno,
             entrada,
+            credencial: None,
             conexiones: 0,
             levantadas: 0,
             vence: Instante::INFINITO,

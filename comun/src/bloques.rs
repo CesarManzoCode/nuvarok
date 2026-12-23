@@ -38,6 +38,8 @@ pub enum ErrorBloques {
 /// - `vaciar` vuelve cuando todo lo escrito antes está en el medio
 ///   permanente. Un aparato sin memoria intermedia devuelve bien sin hacer
 ///   nada.
+/// - Lo escrito con `escribir_despues` es la excepción: ya está a salvo en otro
+///   sitio (un diario), así que `vaciar` no tiene que esperarlo; `asentar` sí.
 pub trait AparatoBloques {
     /// Bytes de cada bloque.
     fn tamano_bloque(&self) -> usize;
@@ -49,6 +51,15 @@ pub trait AparatoBloques {
     fn escribir(&mut self, bloque: u64, origen: &[u8]) -> Result<(), ErrorBloques>;
     /// Lleva al medio permanente todo lo escrito.
     fn vaciar(&mut self) -> Result<(), ErrorBloques>;
+    /// Como `escribir`, pero sin prisa: puede llegar al medio después de
+    /// cualquier `vaciar`, hasta el próximo `asentar`.
+    fn escribir_despues(&mut self, bloque: u64, origen: &[u8]) -> Result<(), ErrorBloques> {
+        self.escribir(bloque, origen)
+    }
+    /// Lleva al medio permanente todo, también lo de `escribir_despues`.
+    fn asentar(&mut self) -> Result<(), ErrorBloques> {
+        self.vaciar()
+    }
     /// Si el aparato rechaza toda escritura.
     fn solo_lectura(&self) -> bool {
         false

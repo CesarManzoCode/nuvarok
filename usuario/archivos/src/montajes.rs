@@ -39,7 +39,7 @@ use comun::archivos::{Credencial, ErrorArchivos, OpcionesMontaje, Permisos, Tipo
 use crate::bloques::{AparatoMemoria, CacheBloques};
 use crate::codec::{Escritor, Lector};
 use crate::discos::Origen;
-use crate::estado::{ClaveVolumen, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Montaje, Propiedad, Salida, Ubicacion, Volumen};
+use crate::estado::{ClaveVolumen, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Montaje, Propiedad, Salida, Ubicacion, Volumen, Zona};
 use crate::formatos::{Envoltura, Explicacion, Formato, VolumenMontado, reconocer_entre};
 use crate::memfs::MemFs;
 use crate::paginas::IdVolumen;
@@ -311,6 +311,9 @@ impl Servicio {
         self.soltar_mapeos_de_conexion(clave);
         self.soltar_candados(clave, None);
         let Some(conexion) = self.conexiones.remove(&clave) else { return };
+        // Lo que creó puede seguir en uso: se recuerda de quién venía.
+        self.cerradas.insert(clave, conexion.creador);
+        self.olvidar_cerradas(clave);
         for (_, f) in conexion.archivos {
             self.cerrar_nodo(f.ubicacion);
         }
@@ -318,6 +321,25 @@ impl Servicio {
         if !conexion.revocada {
             self.soltar_espacio_de_conexion(conexion.espacio);
         }
+    }
+
+    /// Olvida la conexión cerrada `clave` si ya no queda nada creado desde
+    /// ella, y lo mismo con las cerradas de las que venía.
+    fn olvidar_cerradas(&mut self, clave: u64) {
+        let mut actual = Some(clave);
+        while let Some(c) = actual {
+            let tiene_hijas = self.conexiones.values().any(|x| x.creador == Some(c)) || self.cerradas.values().any(|x| *x == Some(c));
+            if tiene_hijas {
+                return;
+            }
+            // La que sigue abierta no está en `cerradas`: ahí se acaba.
+            actual = self.cerradas.remove(&c).flatten();
+        }
+    }
+
+    /// Quién creó una conexión, abierta o ya cerrada.
+    fn creador_de(&self, clave: u64) -> Option<u64> {
+        self.conexiones.get(&clave).map(|c| c.creador).or_else(|| self.cerradas.get(&clave).copied()).flatten()
     }
 
     /// Una conexión menos en el espacio de nombres; si era la última y el
@@ -338,10 +360,10 @@ impl Servicio {
     /// Si `ascendiente` es la conexión `clave` o está en su cadena de
     /// creadores.
     fn es_ascendiente(&self, ascendiente: u64, clave: u64) -> bool {
-        let mut actual = self.conexiones.get(&clave).and_then(|c| c.creador);
+        let mut actual = self.creador_de(clave);
         // La cadena no puede dar más vueltas que conexiones hay (no hay
         // ciclos: un creador siempre es anterior a lo que crea).
-        let mut pasos = self.conexiones.len();
+        let mut pasos = self.conexiones.len() + self.cerradas.len();
         while let Some(c) = actual {
             if c == ascendiente {
                 return true;
@@ -350,7 +372,7 @@ impl Servicio {
                 return false;
             }
             pasos -= 1;
-            actual = self.conexiones.get(&c).and_then(|x| x.creador);
+            actual = self.creador_de(c);
         }
         false
     }
@@ -360,7 +382,9 @@ impl Servicio {
     /// cuántas quedaron revocadas (las que ya lo estaban no cuentan).
     fn revocar_conexion(&mut self, clave: u64) -> u64 {
         // Primero las creadas desde ella, para no recorrer cadenas rotas.
-        let hijas: Vec<u64> = self.conexiones.iter().filter(|(_, c)| c.creador == Some(clave)).map(|(k, _)| *k).collect();
+        let abiertas = self.conexiones.iter().filter(|(_, c)| c.creador == Some(clave)).map(|(k, _)| *k);
+        let cerradas = self.cerradas.iter().filter(|(_, c)| **c == Some(clave)).map(|(k, _)| *k);
+        let hijas: Vec<u64> = abiertas.chain(cerradas).collect();
         let mut cuenta = 0;
         for h in hijas {
             cuenta += self.revocar_conexion(h);
@@ -383,7 +407,12 @@ impl Servicio {
 
     pub(crate) fn op_revocar(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
         let objetivo = p.a;
-        if !self.conexiones.contains_key(&objetivo) {
+        if !self.conexiones.contains_key(&objetivo) && !self.cerradas.contains_key(&objetivo) {
+            let nueva = crate::servicio::BASE_CONEXION + self.siguiente_conexion;
+            if (crate::servicio::BASE_CONEXION..nueva).contains(&objetivo) {
+                // Ya se cerró, y nada de lo que creó sigue abierto (E-274).
+                return Ok(Salida::con_a(0));
+            }
             return Err(ErrorArchivos::NoExiste.into());
         }
         // Se revoca lo que uno creó (o lo que crearon los que uno creó); no a
@@ -405,7 +434,7 @@ impl Servicio {
         l: &mut Lector<'_>,
         manijas: &mut Vec<biblioteca::canal::ManijaRecibida>,
     ) -> Result<Salida, Fallo> {
-        if !c.credencial.todos_los_permisos {
+        if !c.manda() {
             return Err(ErrorArchivos::SinPermiso.into());
         }
         let punto = l.trozo()?.to_vec();
@@ -748,7 +777,7 @@ impl Servicio {
     }
 
     pub(crate) fn op_desmontar(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
-        if !c.credencial.todos_los_permisos {
+        if !c.manda() {
             return Err(ErrorArchivos::SinPermiso.into());
         }
         let id = if p.opciones & desmontar::POR_ID != 0 {
@@ -862,13 +891,21 @@ impl Servicio {
         let delegar = p.opciones & conexion::DELEGAR != 0;
         // La credencial no la elige quien la usa: la conexión del dueño de la
         // máquina da cualquiera; la delegada, cualquiera sin todos los
-        // permisos; las demás, solo una copia de la suya.
-        let permitido = if c.credencial.todos_los_permisos {
-            true
+        // permisos; la limitada a una zona, cualquiera con esa misma zona; las
+        // demás, solo una copia de la suya.
+        let limitar = p.opciones & conexion::LIMITADA != 0;
+        let otro_espacio = p.opciones & (conexion::ESPACIO_NUEVO | conexion::ESPACIO_COPIA) != 0;
+        let permitido = if c.manda() {
+            !limitar || !(delegar || otro_espacio)
+        } else if limitar {
+            false
+        } else if c.identidad.todos_los_permisos {
+            !delegar && !otro_espacio
         } else if c.delegar {
             !nueva.todos_los_permisos && !delegar
         } else {
-            nueva == c.credencial && !delegar
+            // Una copia de la limitada sigue limitada, en su mismo espacio.
+            nueva == c.identidad && !delegar && !(c.zona.is_some() && otro_espacio)
         };
         if !permitido {
             return Err(ErrorArchivos::SinPermiso.into());
@@ -878,6 +915,11 @@ impl Servicio {
             return Err(biblioteca::Error::TipoIncorrecto.into());
         }
         let canal = Canal::desde_manija(recibida.manija);
+        if limitar {
+            let fuera = leer_credencial(l)?;
+            let ruta = l.trozo()?.to_vec();
+            return Ok(Salida::con_a(self.crear_limitada(c, nueva, fuera, &ruta, canal)?));
+        }
         let espacio = if p.opciones & conexion::ESPACIO_NUEVO != 0 {
             self.crear_espacio_nuevo(nueva.usuario, nueva.grupo, Permisos::desde_bits(0o755), false)?
         } else if p.opciones & conexion::ESPACIO_COPIA != 0 {
@@ -886,13 +928,61 @@ impl Servicio {
             c.espacio
         };
         let clave = self.agregar_conexion(canal, nueva, espacio, delegar, Some(c.clave))?;
+        if let Some(x) = self.conexiones.get_mut(&clave) {
+            x.zona = c.zona;
+        }
         Ok(Salida::con_a(clave))
+    }
+
+    /// Una conexión con la credencial `dentro` solo en el árbol `ruta`, y con
+    /// `fuera` en lo demás. Tiene su copia del espacio de nombres, con ese
+    /// directorio enlazado sobre sí mismo: lo que se ve por ese montaje es la
+    /// zona, y lo que esté montado más adentro queda fuera.
+    fn crear_limitada(&mut self, c: &Ctx, dentro: Credencial, fuera: Credencial, ruta: &[u8], canal: Canal) -> Result<u64, Fallo> {
+        if fuera.todos_los_permisos {
+            return Err(biblioteca::Error::ArgumentoInvalido.into());
+        }
+        self.contexto = Servicio::texto_ruta(ruta);
+        let espacio = self.copiar_espacio(c.espacio)?;
+        let hecho = self.armar_limitada(c, dentro, fuera, ruta, canal, espacio);
+        if hecho.is_err() {
+            self.destruir_espacio(espacio);
+        }
+        hecho
+    }
+
+    fn armar_limitada(
+        &mut self,
+        c: &Ctx,
+        dentro: Credencial,
+        fuera: Credencial,
+        ruta: &[u8],
+        canal: Canal,
+        espacio: IdEspacio,
+    ) -> Result<u64, Fallo> {
+        let alli = Ctx { clave: c.clave, identidad: c.identidad, zona: None, espacio, delegar: false };
+        let raiz = self.resolver(&alli, None, ruta, true)?;
+        if self.atributos_en(raiz)?.tipo != TipoNodo::Directorio {
+            return Err(ErrorArchivos::NoEsDirectorio.into());
+        }
+        let (vid, propiedad, solo_lectura) = {
+            let m = self.montajes.get(&raiz.montaje).ok_or(ErrorArchivos::NodoInvalido)?;
+            (m.volumen, m.propiedad, m.solo_lectura)
+        };
+        let texto = String::from_utf8_lossy(ruta).into_owned();
+        let origen = alloc::format!("zona de {}", texto);
+        let montaje = self.agregar_montaje(espacio, vid, raiz.nodo, Some(raiz), solo_lectura, true, propiedad, texto, origen);
+        let clave = self.agregar_conexion(canal, dentro, espacio, false, Some(c.clave))?;
+        if let Some(x) = self.conexiones.get_mut(&clave) {
+            x.zona = Some(Zona { montaje, fuera });
+        }
+        Ok(clave)
     }
 
     /// La conexión del dueño de la máquina, para lo que hace el propio
     /// servicio (montar aparatos que le entregan al integrarlo).
     pub(crate) fn contexto_dueno(&self) -> Result<Ctx, Fallo> {
         let espacio = self.espacio_principal;
-        Ok(Ctx { clave: 0, credencial: Credencial::dueno_de_la_maquina(0, 0), espacio, delegar: false })
+        Ok(Ctx { clave: 0, identidad: Credencial::dueno_de_la_maquina(0, 0), zona: None, espacio, delegar: false })
     }
 }

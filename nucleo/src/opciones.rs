@@ -54,15 +54,7 @@ pub fn texto() -> &'static str {
 /// Valor de la opción `nombre=valor`. Devuelve `None` si no está o si se
 /// escribió como bandera sin valor. Si se repite, devuelve la última.
 pub fn opcion(nombre: &str) -> Option<&'static str> {
-    let mut encontrada = None;
-    for elemento in texto().split_ascii_whitespace() {
-        if let Some((clave, valor)) = elemento.split_once('=') {
-            if clave == nombre {
-                encontrada = Some(valor);
-            }
-        }
-    }
-    encontrada
+    comun::opciones::opcion(texto(), nombre)
 }
 
 /// Valor numérico decimal de la opción (`cpus=4`). `None` si falta o no es un número.
@@ -74,20 +66,5 @@ pub fn opcion_numero(nombre: &str) -> Option<u64> {
 /// afirmativo (`depurar=si`, `depurar=1`, `depurar=true`). `depurar=no`, `=0`
 /// o `=false` la apagan. Si se repite, gana la última mención.
 pub fn bandera(nombre: &str) -> bool {
-    let mut encendida = false;
-    for elemento in texto().split_ascii_whitespace() {
-        match elemento.split_once('=') {
-            None => {
-                if elemento == nombre {
-                    encendida = true;
-                }
-            }
-            Some((clave, valor)) => {
-                if clave == nombre {
-                    encendida = matches!(valor, "si" | "1" | "true");
-                }
-            }
-        }
-    }
-    encendida
+    comun::opciones::bandera(texto(), nombre)
 }

@@ -136,7 +136,7 @@ impl Servicio {
             if da.tipo != TipoNodo::Directorio {
                 return Err(ErrorArchivos::NoEsDirectorio);
             }
-            if !permite(&da, &c.credencial, Acceso::EJECUTAR) {
+            if !permite(&da, &c.para(actual.montaje), Acceso::EJECUTAR) {
                 return Err(ErrorArchivos::SinPermiso);
             }
             recorridos += 1;
@@ -257,7 +257,7 @@ impl Servicio {
             if da.tipo != TipoNodo::Directorio {
                 return Err(ErrorArchivos::NoEsDirectorio);
             }
-            if !permite(&da, &c.credencial, Acceso::EJECUTAR) {
+            if !permite(&da, &c.para(actual.montaje), Acceso::EJECUTAR) {
                 return Err(ErrorArchivos::SinPermiso);
             }
             if ultimo && modo == Modo::Padre && comp != b"." && comp != b".." {

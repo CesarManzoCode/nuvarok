@@ -969,6 +969,18 @@ pub fn puede_crear_entrada(directorio: &Atributos, credencial: &Credencial) -> b
     permite(directorio, credencial, Acceso::ESCRIBIR | Acceso::EJECUTAR)
 }
 
+/// Quién puede darle otro nombre a un nodo que ya existe (`enlazar`): su dueño,
+/// o quien puede leerlo y escribirlo si es un archivo que no corre con la
+/// identidad de otro. Así nadie deja al alcance de otro lo que no es suyo.
+pub fn puede_enlazar(atributos: &Atributos, credencial: &Credencial) -> bool {
+    credencial.todos_los_permisos
+        || credencial.usuario == atributos.dueno
+        || atributos.tipo == TipoNodo::Archivo
+            && !atributos.permisos.contiene(Permisos::FIJAR_USUARIO)
+            && !atributos.permisos.contiene(Permisos::FIJAR_GRUPO)
+            && permite(atributos, credencial, Acceso::LEER | Acceso::ESCRIBIR)
+}
+
 /// Dueño, grupo y permisos con que debe crearse un nodo nuevo dentro de
 /// `directorio` para `credencial` con los permisos pedidos `pedidos` (ya
 /// recortados por la máscara de creación de quien llama): el dueño es el
@@ -1105,6 +1117,13 @@ pub trait SistemaArchivos {
     /// de lo hecho antes. En un montaje de solo lectura no hace nada y
     /// devuelve bien.
     fn vaciar(&mut self) -> Result<(), ErrorArchivos>;
+
+    /// Al volver, una caída no pierde nada de lo hecho antes en `nodo`; de los
+    /// demás no promete nada. Un formato que sepa que lo de ese nodo ya está en
+    /// el medio no tiene que escribir lo ajeno. Por omisión, `vaciar`.
+    fn asegurar(&mut self, _nodo: Nodo) -> Result<(), ErrorArchivos> {
+        self.vaciar()
+    }
 
     // ---- Consulta --------------------------------------------------------
 

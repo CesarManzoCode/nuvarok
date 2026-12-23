@@ -1,9 +1,13 @@
-//! Primer programa de usuario de Nuvarok: ejercita en la máquina real cada
-//! mecanismo del núcleo y escribe en pantalla una línea por prueba (qué
-//! mecanismo, qué hizo, lo medido y «bien» o el error exacto). Ninguna falla
-//! detiene las pruebas. Al final muestra el resumen con cada falla y entra a
-//! Nuvarok (`entrar`); si `sistema` no se sostiene, se queda reescribiendo cada
-//! segundo un renglón con el tiempo encendido y la memoria libre.
+//! Primer programa de usuario de Nuvarok: enciende los servicios (`encender`)
+//! y entra a Nuvarok (`entrar`). Si `sistema` no se sostiene, se queda
+//! reescribiendo cada segundo un renglón con el tiempo encendido y la memoria
+//! libre.
+//!
+//! Con la opción de arranque `pruebas` (D-038), antes de entrar ejercita en la
+//! máquina real cada mecanismo del núcleo y cada pieza, y escribe en pantalla
+//! una línea por prueba (qué mecanismo, qué hizo, lo medido y «bien» o el error
+//! exacto). Ninguna falla detiene las pruebas. Al final muestra el resumen con
+//! cada falla y guarda el informe en la USB.
 
 #![no_std]
 #![no_main]
@@ -18,6 +22,7 @@ use nv::{Inicio, print, println};
 
 mod apoyo;
 mod ctx;
+mod encender;
 mod ensamblador;
 mod entrar;
 mod guardar;
@@ -37,6 +42,18 @@ fn principal(mut inicio: Inicio) -> i64 {
     if let Some((canal, cpus)) = pruebas::huesped::canal_de_adentro(&mut inicio) {
         return pruebas::huesped::adentro::correr(canal, cpus, inicio);
     }
+    if inicio.con_pruebas() {
+        probar_y_entrar(inicio)
+    }
+    let ctx = Ctx::nuevo(inicio.tomar_grupo_raiz(), inicio.tomar_recurso_raiz());
+    let encendidos = encender::encender(&ctx, &inicio);
+    entrar::entrar(&ctx, &inicio, &encendidos.vivos());
+    vigilar(&ctx)
+}
+
+/// Corre todas las pruebas, guarda el informe y entra a Nuvarok con los
+/// servicios que quedaron corriendo.
+fn probar_y_entrar(mut inicio: Inicio) -> ! {
     println!(
         "{}Nuvarok · inicio · prueba de todos los mecanismos del núcleo{}",
         color::CIAN_VIVO,
@@ -193,6 +210,8 @@ fn principal(mut inicio: Inicio) -> i64 {
     // Solo con la opción de arranque `probar_fallo`: el núcleo se detiene a
     // propósito y el arranque siguiente muestra su volcado.
     pruebas::seguridad::fallo_a_proposito(&ctx);
+    println!("\nEn {} segundos se entra a Nuvarok.", entrar::ESPERA_SEGUNDOS);
+    entrar::esperar();
     entrar::entrar(&ctx, &inicio, &vivos);
     vigilar(&ctx)
 }

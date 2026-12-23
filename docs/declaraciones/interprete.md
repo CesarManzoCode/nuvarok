@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones]
-decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044]
+decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058]
 errores: []
 zonas_protegidas: []
 ---
@@ -24,7 +24,7 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
   salida se puede redirigir y ctrl+C lo termina. No recibe `|` ni `<`.
 - Lo que Nuvarok no tiene se busca en Linux, si es la personalidad elegida (una ruta que exista, o un nombre
   que alguna distribución tenga) y se le presta la terminal, el ancla (con el
-  super sudo corre como root), el escritorio si hay y las asignaciones de
+  super sudo levantado corre como root), el escritorio si hay y las asignaciones de
   delante. ctrl+C le llega como tecla; el código distinto de 0 se dice. `linux
   <distribucion> <orden…>` elige. El tabulador completa sus órdenes.
 - `distribuciones` lista, instala y quita (pide «si»), con el avance; ctrl+C
@@ -34,6 +34,8 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
 - Con el super sudo levantado, archivos y cuentas van por las conexiones del
   dueño (`ancla.archivos()`, `ancla.usuarios()`). `super-sudo <orden>` levanta,
   corre esa orden con sus redirecciones y baja.
+- `sudo <orden de Linux…>` pide la contraseña de la persona y la corre como root de su distribución ([D-058](../decisiones/D-058.md)); no pasa por
+  las órdenes propias. Si la orden es de Nuvarok y Linux no la tiene, dice que es de `super-sudo` antes de pedir nada.
 - Antes de destruir (tabla nueva, quitar partición, formatear, baja de cuenta)
   dice qué se pierde y exige «si».
 - `editar`: pantalla completa; no abre lo que no es texto.

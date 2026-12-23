@@ -7,17 +7,24 @@
 //! - `escribir` deja los bloques en la caché marcados como sucios; no llega al
 //!   aparato hasta que algo lo pida (ver abajo). Una lectura posterior ve lo
 //!   escrito (contrato de `AparatoBloques`).
-//! - `vaciar` es la **barrera**: todo lo escrito antes llega al aparato (los
-//!   bloques sucios, juntos los contiguos en una escritura) y después se
-//!   vacía el aparato. Lo escrito antes de la barrera queda en el medio antes
+//! - `escribir_despues` deja los bloques sucios y **sin prisa**: el formato ya
+//!   los tiene a salvo en su diario. La barrera no los espera y salen solos
+//!   más tarde (`TARDANZA_NS`); reescritos mientras tanto, salen una sola vez.
+//! - `vaciar` es la **barrera**: todo lo escrito antes, menos lo que va sin
+//!   prisa, llega al aparato (los bloques sucios, juntos los contiguos en una
+//!   escritura) y después se vacía el aparato. `asentar` lleva también lo que
+//!   va sin prisa. Lo escrito antes de la barrera queda en el medio antes
 //!   de que la barrera vuelva; lo escrito después no pudo adelantarse, porque
 //!   el formato no escribe hasta que la barrera vuelve (el servicio atiende
 //!   un volumen de a una operación).
 //!
 //! Los bloques sucios llegan al aparato por tres caminos, todos válidos para
-//! un formato que solo supone orden en las barreras: `vaciar`; el desalojo
-//! del bloque menos usado cuando la caché está llena; y la escritura diferida
-//! del servicio (`escribir_viejos`, lo sucio pasado el plazo). Un bloque
+//! un formato que solo supone orden en las barreras: `vaciar`; la falta de
+//! lugar cuando la caché está llena; y la escritura diferida del servicio
+//! (`escribir_hasta`, lo sucio desde antes de un instante, por partes). Los
+//! tres escriben por tandas ordenadas y juntando los contiguos: un aparato
+//! lento cobra por pedido y no por byte, así que nunca se escribe un bloque
+//! suelto habiendo otros sucios que pueden ir con él (E-271). Un bloque
 //! sucio nunca se pierde: si el aparato falla al escribirlo, queda sucio, el
 //! error se guarda (`ultimo_fallo`) y se devuelve a quien pidió la barrera.
 //!
@@ -29,7 +36,7 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use core::cell::RefCell;
 
 use biblioteca::tiempo::monotonico;
@@ -40,6 +47,14 @@ use comun::bloques::{AparatoBloques, ErrorBloques, comprobar_pedido};
 pub const CODIGO_CERRADO: u64 = 0xC1E2_2AD0;
 /// Bloques contiguos como mucho en una escritura al aparato.
 pub const BLOQUES_POR_ESCRITURA: usize = 256;
+/// Por falta de lugar se escribe, de una vez, esta parte de la caché (un
+/// octavo).
+const PARTE_POR_FALTA_DE_LUGAR: usize = 8;
+/// Lo que dura, como mucho, escribir esa tanda; lo que falte sale en la
+/// siguiente.
+const TRAMO_POR_FALTA_DE_LUGAR_NS: i64 = 100_000_000;
+/// Cuánto más espera lo que va sin prisa.
+const TARDANZA_NS: i64 = 15_000_000_000;
 
 /// Contadores de una caché de bloques.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,9 +83,15 @@ pub struct ContadoresBloques {
 
 struct Bloque {
     datos: Vec<u8>,
-    /// Desde cuándo está sucio (reloj monotónico, ns); `None` si está limpio.
-    sucio_desde: Option<i64>,
     uso: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Sucio {
+    /// Desde cuándo cuenta su plazo (reloj monotónico, ns); el de lo que va
+    /// sin prisa está adelantado en `TARDANZA_NS`.
+    desde: i64,
+    sin_prisa: bool,
 }
 
 struct Interno {
@@ -85,9 +106,16 @@ struct Interno {
     lru: BTreeMap<u64, u64>,
     reloj: u64,
     maximo: usize,
-    sucios: usize,
+    sucios: BTreeMap<u64, Sucio>,
+    /// Cuántos de los sucios van sin prisa.
+    sin_prisa: usize,
+    /// Los mismos, por antigüedad.
+    antiguos: BTreeSet<(i64, u64)>,
     contadores: ContadoresBloques,
     fallo: Option<ErrorBloques>,
+    /// Se le escribió algo al aparato desde su último `vaciar` (o no se sabe):
+    /// sin nada escrito, vaciarlo otra vez solo cuesta (E-279).
+    aparato_por_vaciar: bool,
 }
 
 /// Una caché de bloques sobre un aparato. Ver el módulo.
@@ -111,20 +139,35 @@ impl Interno {
         }
     }
 
-    /// Escribe en el aparato los bloques sucios que cumplen `filtro`, juntando
-    /// los contiguos. Devuelve cuántos bloques escribió. Ante un fallo se
+    /// Un bloque que ya estaba sucio conserva su plazo, y la prisa si la tenía.
+    fn ensuciar(&mut self, bloque: u64, sin_prisa: bool) {
+        if let Some(s) = self.sucios.get(&bloque) {
+            if sin_prisa || !s.sin_prisa {
+                return;
+            }
+            self.limpiar(bloque);
+        }
+        let desde = monotonico().saturating_add(if sin_prisa { TARDANZA_NS } else { 0 });
+        self.sucios.insert(bloque, Sucio { desde, sin_prisa });
+        self.antiguos.insert((desde, bloque));
+        self.sin_prisa += usize::from(sin_prisa);
+    }
+
+    fn limpiar(&mut self, bloque: u64) {
+        if let Some(s) = self.sucios.remove(&bloque) {
+            self.antiguos.remove(&(s.desde, bloque));
+            self.sin_prisa -= usize::from(s.sin_prisa);
+        }
+    }
+
+    /// Escribe en el aparato los bloques sucios de `elegidos` (en orden de
+    /// número), juntando los contiguos, hasta el instante `fin` (el primer
+    /// tramo se escribe siempre). Devuelve cuántos escribió. Ante un fallo se
     /// detiene: lo que ya escribió queda limpio, el resto sigue sucio.
-    fn escribir_sucios(&mut self, filtro: &dyn Fn(i64) -> bool) -> Result<usize, ErrorBloques> {
-        let elegidos: Vec<u64> = self
-            .bloques
-            .iter()
-            .filter(|(_, b)| matches!(b.sucio_desde, Some(d) if filtro(d)))
-            .map(|(n, _)| *n)
-            .collect();
+    fn escribir_elegidos(&mut self, elegidos: &[u64], fin: i64) -> Result<usize, ErrorBloques> {
         let tamano = self.tamano;
-        let mut escritos = 0usize;
         let mut i = 0usize;
-        while i < elegidos.len() {
+        while i < elegidos.len() && (i == 0 || fin == i64::MAX || monotonico() < fin) {
             let inicio = elegidos[i];
             let mut j = i + 1;
             while j < elegidos.len() && j - i < BLOQUES_POR_ESCRITURA && elegidos[j] == elegidos[j - 1] + 1 {
@@ -132,45 +175,67 @@ impl Interno {
             }
             let n = j - i;
             let mut buf = Vec::with_capacity(n * tamano);
-            for k in 0..n {
-                buf.extend_from_slice(&self.bloques[&(inicio + k as u64)].datos);
+            for bloque in &elegidos[i..j] {
+                buf.extend_from_slice(&self.bloques[bloque].datos);
             }
             let aparato = self.aparato.as_mut().ok_or_else(error_cerrado)?;
             self.contadores.escrituras_aparato += 1;
+            self.aparato_por_vaciar = true;
             if let Err(e) = aparato.escribir(inicio, &buf) {
                 self.fallo = Some(e);
                 return Err(e);
             }
             self.contadores.escritos_aparato += n as u64;
-            for k in 0..n {
-                if let Some(b) = self.bloques.get_mut(&(inicio + k as u64)) {
-                    if b.sucio_desde.take().is_some() {
-                        self.sucios -= 1;
-                    }
-                }
+            for bloque in &elegidos[i..j] {
+                self.limpiar(*bloque);
             }
-            escritos += n;
             i = j;
         }
-        Ok(escritos)
+        Ok(i)
     }
 
-    /// Hace lugar para un bloque más: saca el menos usado (escribiéndolo si
-    /// estaba sucio).
+    /// Escribe en el aparato todos los bloques sucios; los que van sin prisa,
+    /// solo con `tambien_sin_prisa`.
+    fn escribir_todos(&mut self, tambien_sin_prisa: bool) -> Result<(), ErrorBloques> {
+        let elegidos: Vec<u64> =
+            self.sucios.iter().filter(|(_, s)| tambien_sin_prisa || !s.sin_prisa).map(|(n, _)| *n).collect();
+        self.escribir_elegidos(&elegidos, i64::MAX).map(|_| ())
+    }
+
+    fn vaciar(&mut self, tambien_sin_prisa: bool) -> Result<(), ErrorBloques> {
+        if self.aparato.is_none() {
+            return Err(error_cerrado());
+        }
+        self.escribir_todos(tambien_sin_prisa)?;
+        self.fallo = None;
+        self.vaciar_aparato()
+    }
+
+    fn vaciar_aparato(&mut self) -> Result<(), ErrorBloques> {
+        if self.aparato_por_vaciar
+            && let Some(a) = self.aparato.as_mut()
+        {
+            a.vaciar()?;
+            self.aparato_por_vaciar = false;
+        }
+        self.contadores.vaciados += 1;
+        Ok(())
+    }
+
+    /// Hace lugar para un bloque más: saca el menos usado. Si estaba sucio,
+    /// lo escribe junto con una tanda de los sucios menos usados que le
+    /// siguen: los próximos en salir ya estarán limpios.
     fn hacer_lugar(&mut self) -> Result<(), ErrorBloques> {
         while self.bloques.len() >= self.maximo.max(1) {
             let Some((&uso, &bloque)) = self.lru.iter().next() else { return Ok(()) };
-            let sucio = self.bloques.get(&bloque).map(|b| b.sucio_desde.is_some()).unwrap_or(false);
-            if sucio {
-                let aparato = self.aparato.as_mut().ok_or_else(error_cerrado)?;
-                let datos = self.bloques[&bloque].datos.clone();
-                self.contadores.escrituras_aparato += 1;
-                if let Err(e) = aparato.escribir(bloque, &datos) {
-                    self.fallo = Some(e);
-                    return Err(e);
-                }
-                self.contadores.escritos_aparato += 1;
-                self.sucios -= 1;
+            if self.sucios.contains_key(&bloque) {
+                let tanda = (self.maximo / PARTE_POR_FALTA_DE_LUGAR).max(1);
+                let mut elegidos: Vec<u64> =
+                    self.lru.values().copied().filter(|n| self.sucios.contains_key(n)).take(tanda).collect();
+                elegidos.sort_unstable();
+                // Desde el que tiene que salir: es el que se escribe seguro.
+                let desde = elegidos.partition_point(|n| *n < bloque);
+                self.escribir_elegidos(&elegidos[desde..], monotonico().saturating_add(TRAMO_POR_FALTA_DE_LUGAR_NS))?;
             }
             self.lru.remove(&uso);
             self.bloques.remove(&bloque);
@@ -179,23 +244,32 @@ impl Interno {
         Ok(())
     }
 
-    fn insertar(&mut self, numero: u64, datos: &[u8], sucio: bool) -> Result<(), ErrorBloques> {
+    fn insertar(&mut self, numero: u64, datos: &[u8]) -> Result<(), ErrorBloques> {
         if let Some(b) = self.bloques.get_mut(&numero) {
             b.datos.copy_from_slice(datos);
-            if sucio && b.sucio_desde.is_none() {
-                b.sucio_desde = Some(monotonico());
-                self.sucios += 1;
-            }
             self.tocar(numero);
-            return Ok(());
+        } else {
+            self.hacer_lugar()?;
+            self.reloj += 1;
+            let uso = self.reloj;
+            self.lru.insert(uso, numero);
+            self.bloques.insert(numero, Bloque { datos: datos.to_vec(), uso });
         }
-        self.hacer_lugar()?;
-        self.reloj += 1;
-        let uso = self.reloj;
-        self.lru.insert(uso, numero);
-        self.bloques.insert(numero, Bloque { datos: datos.to_vec(), sucio_desde: if sucio { Some(monotonico()) } else { None }, uso });
-        if sucio {
-            self.sucios += 1;
+        Ok(())
+    }
+
+    fn escribir(&mut self, bloque: u64, origen: &[u8], sin_prisa: bool) -> Result<(), ErrorBloques> {
+        let t = self.tamano;
+        if self.solo_lectura {
+            return Err(ErrorBloques::SoloLectura);
+        }
+        comprobar_pedido(t, self.cantidad, bloque, origen.len())?;
+        if self.aparato.is_none() {
+            return Err(error_cerrado());
+        }
+        for (n, datos) in (bloque..).zip(origen.chunks_exact(t)) {
+            self.insertar(n, datos)?;
+            self.ensuciar(n, sin_prisa);
         }
         Ok(())
     }
@@ -220,9 +294,12 @@ impl CacheBloques {
                 lru: BTreeMap::new(),
                 reloj: 0,
                 maximo,
-                sucios: 0,
+                sucios: BTreeMap::new(),
+                sin_prisa: 0,
+                antiguos: BTreeSet::new(),
                 contadores: ContadoresBloques::default(),
                 fallo: None,
+                aparato_por_vaciar: true,
             })),
         }
     }
@@ -238,7 +315,13 @@ impl CacheBloques {
 
     /// Bloques sucios (todavía no escritos en el aparato).
     pub fn sucios(&self) -> usize {
-        self.interno.borrow().sucios
+        self.interno.borrow().sucios.len()
+    }
+
+    /// Bloques sucios que la próxima barrera tiene que llevar al aparato.
+    pub fn con_prisa(&self) -> usize {
+        let i = self.interno.borrow();
+        i.sucios.len() - i.sin_prisa
     }
 
     /// El fallo más reciente del aparato al escribir un bloque sucio, si lo
@@ -247,10 +330,10 @@ impl CacheBloques {
         self.interno.borrow().fallo
     }
 
-    /// El instante (reloj monotónico, ns) en que está sucio el bloque sucio
-    /// más viejo.
+    /// El instante (reloj monotónico, ns) desde el que cuenta el plazo del
+    /// bloque sucio más viejo; el de lo que va sin prisa puede no haber llegado.
     pub fn sucio_mas_viejo(&self) -> Option<i64> {
-        self.interno.borrow().bloques.values().filter_map(|b| b.sucio_desde).min()
+        self.interno.borrow().antiguos.first().map(|(desde, _)| *desde)
     }
 
     /// Cambia el máximo de bloques (en bytes); si ahora sobra, desaloja.
@@ -263,20 +346,25 @@ impl CacheBloques {
         Ok(())
     }
 
-    /// Lleva al aparato los bloques sucios desde hace al menos `desde_hace_ns`
-    /// y, si escribió algo, vacía el aparato. Es la escritura diferida: no es
-    /// una barrera del formato. Devuelve cuántos bloques escribió.
-    pub fn escribir_viejos(&self, ahora: i64, desde_hace_ns: i64) -> Result<usize, ErrorBloques> {
+    /// Lleva al aparato, hasta el instante `fin`, a lo más `maximo` bloques de
+    /// los sucios desde el instante `limite` o antes, los más viejos primero.
+    /// Se mide en tiempo porque lo que tarda un bloque salteado en un medio
+    /// lento va de milésimas a segundos (E-276). Es la escritura diferida: no
+    /// es una barrera del formato ni vacía el aparato (`vaciar_aparato`).
+    /// Devuelve cuántos escribió y si puede quedar alguno tan viejo.
+    pub fn escribir_hasta(&self, limite: i64, maximo: usize, fin: i64) -> Result<(usize, bool), ErrorBloques> {
         let mut i = self.interno.borrow_mut();
-        let n = i.escribir_sucios(&|d| ahora.saturating_sub(d) >= desde_hace_ns)?;
-        if n > 0 {
-            i.contadores.escritos_diferidos += n as u64;
-            if let Some(a) = i.aparato.as_mut() {
-                a.vaciar()?;
-            }
-            i.contadores.vaciados += 1;
-        }
-        Ok(n)
+        let mut elegidos: Vec<u64> =
+            i.antiguos.iter().take_while(|(desde, _)| *desde <= limite).take(maximo).map(|(_, n)| *n).collect();
+        elegidos.sort_unstable();
+        let escritos = i.escribir_elegidos(&elegidos, fin)?;
+        i.contadores.escritos_diferidos += escritos as u64;
+        Ok((escritos, escritos < elegidos.len() || elegidos.len() == maximo))
+    }
+
+    /// Vacía el aparato: lo que ya se le escribió queda en el medio.
+    pub fn vaciar_aparato(&self) -> Result<(), ErrorBloques> {
+        self.interno.borrow_mut().vaciar_aparato()
     }
 
     /// Suelta hasta `cuantos` bloques limpios, los menos usados (presión de
@@ -286,7 +374,7 @@ impl CacheBloques {
         let candidatos: Vec<(u64, u64)> = i
             .lru
             .iter()
-            .filter(|(_, n)| i.bloques.get(n).map(|b| b.sucio_desde.is_none()).unwrap_or(false))
+            .filter(|(_, n)| !i.sucios.contains_key(n))
             .take(cuantos)
             .map(|(u, n)| (*u, *n))
             .collect();
@@ -303,14 +391,9 @@ impl CacheBloques {
     /// viva con sus bloques sucios.
     pub fn cerrar(&self) -> Result<Box<dyn AparatoBloques>, ErrorBloques> {
         let mut i = self.interno.borrow_mut();
-        i.escribir_sucios(&|_| true)?;
-        if let Some(a) = i.aparato.as_mut() {
-            a.vaciar()?;
-        }
-        i.contadores.vaciados += 1;
+        i.vaciar(true)?;
         i.bloques.clear();
         i.lru.clear();
-        i.sucios = 0;
         i.aparato.take().ok_or_else(error_cerrado)
     }
 }
@@ -355,7 +438,7 @@ impl AparatoBloques for CacheBloques {
             i.contadores.fallos += traidos;
             for q in k..fin {
                 let trozo = destino[q * t..(q + 1) * t].to_vec();
-                i.insertar(bloque + q as u64, &trozo, false)?;
+                i.insertar(bloque + q as u64, &trozo)?;
             }
             k = fin;
         }
@@ -363,33 +446,19 @@ impl AparatoBloques for CacheBloques {
     }
 
     fn escribir(&mut self, bloque: u64, origen: &[u8]) -> Result<(), ErrorBloques> {
-        let mut i = self.interno.borrow_mut();
-        let t = i.tamano;
-        if i.solo_lectura {
-            return Err(ErrorBloques::SoloLectura);
-        }
-        comprobar_pedido(t, i.cantidad, bloque, origen.len())?;
-        if i.aparato.is_none() {
-            return Err(error_cerrado());
-        }
-        for k in 0..origen.len() / t {
-            i.insertar(bloque + k as u64, &origen[k * t..(k + 1) * t], true)?;
-        }
-        Ok(())
+        self.interno.borrow_mut().escribir(bloque, origen, false)
+    }
+
+    fn escribir_despues(&mut self, bloque: u64, origen: &[u8]) -> Result<(), ErrorBloques> {
+        self.interno.borrow_mut().escribir(bloque, origen, true)
     }
 
     fn vaciar(&mut self) -> Result<(), ErrorBloques> {
-        let mut i = self.interno.borrow_mut();
-        if i.aparato.is_none() {
-            return Err(error_cerrado());
-        }
-        i.escribir_sucios(&|_| true)?;
-        i.fallo = None;
-        if let Some(a) = i.aparato.as_mut() {
-            a.vaciar()?;
-        }
-        i.contadores.vaciados += 1;
-        Ok(())
+        self.interno.borrow_mut().vaciar(false)
+    }
+
+    fn asentar(&mut self) -> Result<(), ErrorBloques> {
+        self.interno.borrow_mut().vaciar(true)
     }
 
     fn solo_lectura(&self) -> bool {

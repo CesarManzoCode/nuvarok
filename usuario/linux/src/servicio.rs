@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use biblioteca as nv;
 use entorno::ancla::{Ancla, proteccion};
 use entorno::codec::{Escritor, Lector};
+use entorno::distribuciones::Avance;
 use entorno::linux::{Final, Trabajo, orden};
 use entorno::llamar::{Fallo, MAX_RESPUESTA, R};
 use entorno::servidor::{Atender, Contestacion, Servidor};
@@ -18,7 +19,7 @@ use entorno::{Sesion, sesion};
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{TipoObjeto, senales};
 use nv::sinc::Mutex;
-use nv::tiempo::{Duracion, Instante};
+use nv::tiempo::{Duracion, Instante, plazo_en};
 use nv::{Canal, Error};
 
 use crate::aplicaciones::{self, a_linux, unir};
@@ -149,6 +150,7 @@ impl Atender for Trabajos {
         let mut e = Escritor::default();
         match operacion {
             orden::EJECUTAR => return ejecutar(Trabajo::leer(cuerpo)?, manijas),
+            orden::ESTRENAR => return estrenar_nueva(cuerpo.texto()?, manijas),
             orden::BUSCAR => {
                 let (distribucion, nombre) = (cuerpo.texto()?, cuerpo.texto()?);
                 let (d, ruta) = aplicaciones::buscar(&distribucion, &nombre).ok_or_else(|| no_esta(&distribucion, &nombre))?;
@@ -213,8 +215,10 @@ struct Pedido {
     mundo: Arc<Mundo>,
     programa: String,
     credenciales: Arc<Credenciales>,
-    /// Conexión del dueño, si el trabajo va como root.
-    dueno: Option<archivos::Cliente>,
+    /// Conexión de root, si el trabajo va como root.
+    root: Option<archivos::Cliente>,
+    /// Viva hasta que el trabajo acabe: al cerrarla, `ancla` retira el sudo.
+    _ancla: Option<Ancla>,
     terminal: Option<Canal>,
     escritorio: Option<Canal>,
     avisos: Canal,
@@ -237,6 +241,11 @@ fn directorio(trabajo: &Trabajo, mundo_raiz: &str) -> String {
     let pedido = if trabajo.directorio.is_empty() { inicio } else { &trabajo.directorio };
     let sirve = contexto().archivos.atributos(pedido).is_ok_and(|a| a.tipo == comun::archivos::TipoNodo::Directorio);
     a_linux(mundo_raiz, if sirve { pedido } else { inicio })
+}
+
+fn de_root(conexion: &archivos::Cliente) -> R<Arc<Credenciales>> {
+    identidad::de_raiz(conexion)
+        .map_err(|e| Fallo::nuevo(Error::SinDerechos, format!("no se pudo correr como root: {}", e.nombre())))
 }
 
 fn ejecutar(trabajo: Trabajo, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
@@ -271,19 +280,27 @@ fn ejecutar(trabajo: Trabajo, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
     })?;
 
     let mut credenciales = identidad::de_la_persona();
-    let mut dueno = None;
-    if let Some(a) = &ancla
-        && a.estado()?.abiertas() & proteccion::SISTEMA != 0
-    {
-        let conexion = || -> R<archivos::Cliente> { Ok(archivos::Cliente::nuevo(a.archivos()?)) };
-        credenciales = identidad::de_raiz(conexion()?).map_err(|e| {
-            Fallo::nuevo(Error::SinDerechos, format!("no se pudo correr como root: {}", e.nombre()))
-        })?;
-        dueno = Some(conexion()?);
+    let mut root = None;
+    if let Some(a) = &ancla {
+        let e = a.estado()?;
+        // Con el super sudo, root de toda la máquina; con el sudo, solo de su
+        // distribución, y en lo demás la persona (D-058).
+        let conexion = if e.abiertas() & proteccion::SISTEMA != 0 {
+            Some(a.archivos()?)
+        } else if e.sudo {
+            Some(a.distribucion(distribucion)?)
+        } else {
+            None
+        };
+        if let Some(c) = conexion {
+            let c = archivos::Cliente::nuevo(c);
+            credenciales = de_root(&c)?;
+            root = Some(c);
+        }
     }
 
     let (avisos, suyo) = Canal::crear()?;
-    let pedido = Pedido { trabajo, mundo, programa, credenciales, dueno, terminal, escritorio, avisos };
+    let pedido = Pedido { trabajo, mundo, programa, credenciales, root, _ancla: ancla, terminal, escritorio, avisos };
     let hilo = nv::hilo::crear(
         "trabajo",
         512 * 1024,
@@ -298,14 +315,22 @@ fn ejecutar(trabajo: Trabajo, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
 
 /// Dónde se le habla a quien pidió el trabajo mientras la personalidad todavía
 /// no corre su programa.
-struct Voz(Option<Canal>);
+enum Voz {
+    Terminal(Canal),
+    Registro,
+    /// A quien espera el estreno, como un paso más.
+    Avance(Canal),
+}
 
 impl Voz {
     fn decir(&self, texto: &str) {
-        match &self.0 {
+        match self {
             // Si la terminal se cerró, ya no hay a quién decirlo.
-            Some(c) => drop(c.escribir(format!("{}\n", texto).as_bytes())),
-            None => nv::println!("linux: {}", texto),
+            // En la terminal de Linux `\n` solo baja; con `\r` vale en los
+            // dos modos (E-278).
+            Voz::Terminal(c) => drop(c.escribir(format!("{}\r\n", texto).as_bytes())),
+            Voz::Registro => nv::println!("linux: {}", texto),
+            Voz::Avance(c) => drop(c.escribir(&Avance::Paso { texto: String::from(texto), hecho: 0, total: 0 }.bytes())),
         }
     }
 }
@@ -375,8 +400,8 @@ pub fn descriptores(terminal: Option<&Arc<dyn Archivo>>) -> Res<Arc<Tabla>> {
             [uno.clone(), uno.clone(), uno]
         }
         None => {
-            let registro = abrir(Arc::new(SinTerminal { registra: true, renglon: Mutex::new(Vec::new()) }));
-            [abrir(Arc::new(SinTerminal { registra: false, renglon: Mutex::new(Vec::new()) })), registro.clone(), registro]
+            let registro = abrir(Arc::new(SinTerminal::nuevo(Salida::Registro)));
+            [abrir(Arc::new(SinTerminal::nuevo(Salida::Nada))), registro.clone(), registro]
         }
     };
     for a in tres {
@@ -387,7 +412,7 @@ pub fn descriptores(terminal: Option<&Arc<dyn Archivo>>) -> Res<Arc<Tabla>> {
 
 fn atender_trabajo(p: Pedido) {
     let copia = p.terminal.as_ref().and_then(|c| c.manija().duplicar_igual().ok()).map(Canal::desde_manija);
-    let voz = Voz(copia);
+    let voz = copia.map_or(Voz::Registro, Voz::Terminal);
     let (columnas, filas) = p.trabajo.terminal.unwrap_or((80, 25));
     let mut terminal = None;
     let mut archivo = None;
@@ -408,8 +433,14 @@ fn atender_trabajo(p: Pedido) {
     let arranque = Arranque { mundo: &p.mundo, credenciales: &p.credenciales, terminal: terminal.as_ref(), archivo: archivo.as_ref() };
 
     let mut seguir = true;
-    if let Some(dueno) = &p.dueno {
-        seguir = estrenar(&arranque, dueno, &entorno, &vigia, &voz);
+    if let Some(root) = &p.root {
+        match estrenar(&arranque, root, &entorno, &vigia, &voz) {
+            Ok(()) => {}
+            Err(Corte::Pedido) => seguir = false,
+            // Lo que falte se intenta la próxima vez; la orden pedida corre
+            // igual, que puede ser la que lo arregle.
+            Err(Corte::Fallo(texto)) => voz.decir(&format!("linux: {}", texto)),
+        }
     }
 
     let fin = if !seguir {
@@ -545,53 +576,142 @@ impl Arranque<'_> {
         })?;
         Ok(vigia.esperar(&proceso))
     }
+
+    /// Corre un renglón de `sh` y exige que salga bien.
+    fn orden(&self, orden: &str, entorno: &[(String, String)], vigia: &Vigia<'_>) -> Result<(), Corte> {
+        if vigia.cerrado() {
+            return Err(Corte::Pedido);
+        }
+        let argumentos = ["sh", "-c", orden].map(|a| a.as_bytes().to_vec()).into();
+        match self.correr("/bin/sh", "/", argumentos, entorno, vigia) {
+            Ok(Final::Codigo(0)) => Ok(()),
+            Ok(Final::Senal(s)) if s == num::INT || s == num::HUP => Err(Corte::Pedido),
+            Ok(fin) => Err(Corte::Fallo(format!("«{}» terminó con código {}", orden, fin.como_codigo()))),
+            Err((errno, texto)) => Err(Corte::Fallo(format!("«{}»: {} ({})", orden, texto, errno.nombre()))),
+        }
+    }
 }
 
-/// La primera vez que alguien llega con super sudo: las cuentas en el disco y
-/// las órdenes de `al_estrenar`. `false` si quien lo pidió lo cortó.
-fn estrenar(a: &Arranque<'_>, dueno: &archivos::Cliente, entorno: &[(String, String)], vigia: &Vigia<'_>, voz: &Voz) -> bool {
+/// Por qué no se terminó un estreno.
+enum Corte {
+    /// Lo cortó quien lo pidió.
+    Pedido,
+    Fallo(String),
+}
+
+/// Al instalarla, o la primera vez que alguien llega como root si entonces no
+/// se pudo: las cuentas en el disco y las órdenes de `al_estrenar`.
+fn estrenar(a: &Arranque<'_>, root: &archivos::Cliente, entorno: &[(String, String)], vigia: &Vigia<'_>, voz: &Voz) -> Result<(), Corte> {
     let _turno = a.mundo.turno_de_estreno();
     let nombre = &a.mundo.nombre;
-    if let Err(texto) = mundo::escribir_cuentas(a.mundo, dueno) {
+    if let Err(texto) = mundo::escribir_cuentas(a.mundo, root) {
         voz.decir(&format!("linux: {}", texto));
     }
-    let Some(ficha) = mundo::ficha(nombre) else { return true };
+    let Some(ficha) = mundo::ficha(nombre) else { return Ok(()) };
     let total = ficha.al_estrenar.len();
     for (i, orden) in ficha.al_estrenar.iter().enumerate() {
-        if vigia.cerrado() {
-            return false;
-        }
         voz.decir(&format!("Preparando {} por primera vez ({} de {}): {}", nombre, i + 1, total, orden));
-        let argumentos = ["sh", "-c", orden.as_str()].map(|a| a.as_bytes().to_vec()).into();
-        match a.correr("/bin/sh", "/", argumentos, entorno, vigia) {
-            Ok(Final::Codigo(0)) => {
-                if let Err(texto) = mundo::marcar_estrenada(nombre, orden, dueno) {
-                    voz.decir(&format!("linux: {}", texto));
-                }
-            }
-            Ok(Final::Senal(s)) if s == num::INT || s == num::HUP => return false,
-            // Lo que falte se intenta la próxima vez; la orden pedida corre
-            // igual, que puede ser la que lo arregle.
-            Ok(fin) => {
-                voz.decir(&format!("linux: esa preparación de {} falló (código {})", nombre, fin.como_codigo()));
-                return true;
-            }
-            Err((errno, texto)) => {
-                voz.decir(&format!("linux: no se pudo preparar {}: {} ({})", nombre, texto, errno.nombre()));
-                return true;
-            }
+        a.orden(orden, entorno, vigia).map_err(|c| match c {
+            Corte::Fallo(t) => Corte::Fallo(format!("no se pudo preparar {}: {}", nombre, t)),
+            c => c,
+        })?;
+        if let Err(texto) = mundo::marcar_estrenada(nombre, orden, root) {
+            voz.decir(&format!("linux: {}", texto));
         }
     }
-    true
+    Ok(())
 }
 
-/// La entrada (`/dev/null`) y la salida (al registro) de un trabajo sin terminal.
+/// Estrena una distribución que se acaba de instalar y prueba que corra (D-057).
+fn estrenar_nueva(distribucion: String, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+    let root = entorno::servidor::canal_adjunto(manijas)?;
+    let (avisos, suyo) = Canal::crear()?;
+    let hilo = nv::hilo::crear(
+        "estreno",
+        512 * 1024,
+        Box::new(move || {
+            let guardada = Arc::new(Mutex::new(Vec::new()));
+            let fin = match estreno_con_prueba(&distribucion, archivos::Cliente::nuevo(root), &avisos, &guardada) {
+                Ok(()) => Avance::Lista,
+                Err(Corte::Pedido) => Avance::Fallo(String::from("se cortó antes de terminar")),
+                Err(Corte::Fallo(texto)) => {
+                    let dicho = guardada.tomar();
+                    let dicho = String::from_utf8_lossy(&dicho);
+                    let dicho = dicho.trim();
+                    Avance::Fallo(if dicho.is_empty() { texto } else { format!("{}. Lo último que dijo:\n{}", texto, dicho) })
+                }
+            };
+            decir_final(&avisos, &fin);
+            0
+        }),
+    )?;
+    hilo.desprender();
+    Ok(Contestacion::from(suyo))
+}
+
+/// El último mensaje: espera a que haya lugar.
+fn decir_final(avisos: &Canal, fin: &Avance) {
+    let bytes = fin.bytes();
+    let plazo = plazo_en(Duracion::desde_s(30));
+    while let Err(Error::DebeEsperar) = avisos.escribir(&bytes) {
+        if avisos.esperar(senales::ESCRIBIBLE | senales::PAR_CERRADO, plazo).is_err_and(|e| e != Error::Interrumpido) {
+            break;
+        }
+    }
+}
+
+fn estreno_con_prueba(nombre: &str, root: archivos::Cliente, avisos: &Canal, guardada: &Arc<Mutex<Vec<u8>>>) -> Result<(), Corte> {
+    let fallo = |t: String| Corte::Fallo(t);
+    aplicaciones::olvidar();
+    mundo::releer();
+    mundo::olvidar(nombre);
+    let mundo = mundo::obtener(nombre).map_err(|e| fallo(format!("no se pudo preparar la distribución «{}»: {}", nombre, e.nombre())))?;
+    let copia = avisos.manija().duplicar_igual().map_err(|e| fallo(format!("duplicar el canal del avance: {}", e.nombre())))?;
+    let voz = Voz::Avance(Canal::desde_manija(copia));
+    let vigia = Vigia::nuevo(avisos);
+    let salida: Arc<dyn Archivo> = Arc::new(SinTerminal::nuevo(Salida::Guardada(guardada.clone())));
+
+    let credenciales = de_root(&root).map_err(|f| fallo(format!("{}", f)))?;
+    let entorno = entorno_normal(&mundo, &credenciales, "/");
+    let como_root = Arranque { mundo: &mundo, credenciales: &credenciales, terminal: None, archivo: Some(&salida) };
+    estrenar(&como_root, &root, &entorno, &vigia, &voz)?;
+
+    // La prueba es lo que hará la persona: correr un programa suyo.
+    let Some(gestor) = mundo::ficha(nombre).map(|f| f.gestor).filter(|g| !g.is_empty()) else { return Ok(()) };
+    guardada.tomar().clear();
+    let orden = format!("{} --version", gestor);
+    voz.decir(&format!("Probando {}: {}", nombre, orden));
+    let credenciales = identidad::de_la_persona();
+    let entorno = entorno_normal(&mundo, &credenciales, "/");
+    let como_persona = Arranque { credenciales: &credenciales, ..como_root };
+    como_persona.orden(&orden, &entorno, &vigia).map_err(|c| match c {
+        Corte::Fallo(t) => Corte::Fallo(format!("{} no pasó la prueba: {}", nombre, t)),
+        c => c,
+    })
+}
+
+/// A dónde va lo que escribe un trabajo sin terminal.
+enum Salida {
+    Nada,
+    Registro,
+    /// Lo último, para decirlo completo si falla.
+    Guardada(Arc<Mutex<Vec<u8>>>),
+}
+
+/// Lo que se conserva de una salida guardada.
+const MAXIMO_GUARDADO: usize = 8 * 1024;
+
+/// La entrada (`/dev/null`) y la salida de un trabajo sin terminal.
 struct SinTerminal {
-    registra: bool,
+    salida: Salida,
     renglon: Mutex<Vec<u8>>,
 }
 
 impl SinTerminal {
+    fn nuevo(salida: Salida) -> SinTerminal {
+        SinTerminal { salida, renglon: Mutex::new(Vec::new()) }
+    }
+
     fn anotar(renglon: &[u8]) {
         nv::println!("linux: {}", String::from_utf8_lossy(renglon));
     }
@@ -608,8 +728,16 @@ impl Archivo for SinTerminal {
         while origen.restante() > 0 {
             let n = origen.sacar(&mut trozo)?;
             total += n;
-            if !self.registra {
-                continue;
+            match &self.salida {
+                Salida::Nada => continue,
+                Salida::Guardada(g) => {
+                    let mut g = g.tomar();
+                    g.extend_from_slice(&trozo[..n]);
+                    let sobra = g.len().saturating_sub(MAXIMO_GUARDADO);
+                    g.drain(..sobra);
+                    continue;
+                }
+                Salida::Registro => {}
             }
             // Se anota por renglones enteros, fuera del candado.
             let mut enteros = Vec::new();

@@ -329,6 +329,11 @@ pub mod conexion {
     pub const ESPACIO_COPIA: u32 = 1 << 1;
     /// El espacio de nombres es nuevo y vacío: solo una raíz en memoria.
     pub const ESPACIO_NUEVO: u32 = 1 << 2;
+    /// La credencial vale solo dentro de un árbol; fuera de él, la conexión
+    /// tiene otra, sin todos los permisos. Tras la credencial van la de fuera y
+    /// la ruta del árbol. Solo la da una conexión con todos los permisos en
+    /// todas partes; lo que se cree desde la limitada queda igual de limitado.
+    pub const LIMITADA: u32 = 1 << 3;
 }
 
 /// `Peticion::opciones` de `CAMBIAR` y `CAMBIAR_RUTA`.

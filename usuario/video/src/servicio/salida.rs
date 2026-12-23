@@ -18,7 +18,7 @@ use super::peticiones::Fallo;
 use crate::audio;
 use crate::base::memoria::{BuferSistema, BuferVideo};
 use crate::edid::Edid;
-use crate::interfaz::{Bufer, FormatoPixel, Modo, Superficie as SuperficieGpu};
+use crate::interfaz::{Bufer, FormatoPixel, MemoriaVideo, Modo, Superficie as SuperficieGpu};
 use crate::pantalla::SalidaActiva;
 use crate::protocolo::{
     ConectorRed, CuerpoModo, CuerpoPlano, CuerpoSuperficie, ENTRADAS_GAMA, EstadoRed, ModoRed, SuperficieRed, evento,
@@ -29,6 +29,8 @@ use crate::protocolo::{
 const LADO_MAXIMO: u32 = 16384;
 /// El paso de una superficie es múltiplo de esto (lo pide el motor).
 const PASO: u32 = 256;
+/// Cuántos puntos se miran, por lado, para saber si una superficie tiene algo.
+const MUESTRAS: u32 = 48;
 
 #[derive(Clone)]
 pub enum Almacen {
@@ -439,6 +441,40 @@ impl Servicio {
         }
     }
 
+    /// Tras fijar un modo: si la superficie tiene algo que mostrar y lo que sale
+    /// es todo negro, enciende de nuevo la salida, y si sigue negra lo dice en
+    /// vez de darlo por hecho (E-272).
+    fn exigir_imagen(&mut self, id: u32) -> Result<(), Fallo> {
+        let Some(s) = self.superficies.get(&id) else { return Ok(()) };
+        let Almacen::Video(bufer) = &s.almacen else { return Ok(()) };
+        let (base, d) = (bufer.puntero(), &s.datos);
+        let visible = |x: u32, y: u32| {
+            let lugar = y as usize * d.paso as usize + x as usize * 4;
+            // SEGURIDAD: `x` e `y` caen dentro de la superficie, que ocupa
+            // `paso * alto` bytes de este búfer, mapeado mientras exista.
+            unsafe { core::ptr::read_volatile(base.add(lugar).cast::<u32>()) & 0x00ff_ffff != 0 }
+        };
+        // Al centro de cada cuadro de la cuadrícula.
+        let punto = |i: u32, lado: u32| (u64::from(2 * i + 1) * u64::from(lado) / u64::from(2 * MUESTRAS)) as u32;
+        if !(0..MUESTRAS).any(|j| (0..MUESTRAS).any(|i| visible(punto(i, d.ancho), punto(j, d.alto)))) {
+            return Ok(());
+        }
+        let Some(e) = self.equipo.as_mut() else { return Ok(()) };
+        let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else { return Ok(()) };
+        match p.asegurar_imagen(&*e.regs, atom) {
+            Ok(None) => Ok(()),
+            Ok(Some(que)) => {
+                self.anotar(format!("pantalla: al fijar el modo, {}", que));
+                Ok(())
+            }
+            Err(f) => {
+                let registros = p.informe(&*e.regs);
+                self.anotar(format!("FALLO la imagen fijada no se ve: {}", f));
+                Err(Fallo::nuevo(Error::Hardware, format!("la imagen no sale por la pantalla: {}\n{}", f, registros)))
+            }
+        }
+    }
+
     /// Le dice al núcleo cuál es la imagen a la vista, para que la consola y la
     /// pantalla de fallo salgan en ella.
     fn informar_nucleo(&mut self, id: u32, modo: &Modo) {
@@ -503,6 +539,8 @@ impl Servicio {
         let (Some(p), Some(atom)) = (e.pantalla.as_mut(), e.atom.as_mut()) else {
             return Err(falta("la pantalla").into());
         };
+        // La pantalla lee la memoria directamente: que ya esté lo escrito.
+        e.memorias.vaciar_hdp();
         let resultado = p.fijar_modo(&*e.regs, atom, conector, &modo, &superficie, monitor.as_ref().ok());
         match resultado {
             Ok(salida) => {
@@ -510,8 +548,9 @@ impl Servicio {
                 self.salida.visible = Some(id);
                 self.salida.apagada = false;
                 self.informar_nucleo(id, &modo);
+                let vista = self.exigir_imagen(id);
                 self.encender_audio();
-                Ok(id)
+                vista.map(|()| id)
             }
             Err(f) => {
                 // La pantalla volvió sola a lo anterior: el audio también.
@@ -533,6 +572,7 @@ impl Servicio {
         let superficie = self.para_mostrar(clave, id, &f.modo)?;
         let e = self.equipo.as_mut().ok_or_else(|| Fallo::from(falta("la gráfica")))?;
         let p = e.pantalla.as_mut().ok_or_else(|| Fallo::from(falta("la pantalla")))?;
+        e.memorias.vaciar_hdp();
         p.cambiar_superficie(&*e.regs, &f.salida, &superficie, en_vsync)?;
         self.salida.visible = Some(id);
         let instante = Instante::ahora().como_ns();

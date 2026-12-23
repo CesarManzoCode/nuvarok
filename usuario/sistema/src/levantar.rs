@@ -122,8 +122,7 @@ fn conexiones_de_discos(base: &Base) -> Result<discos::Discos, String> {
 /// Las particiones de sistema de todos los discos; primero las del disco desde
 /// el que arrancó Nuvarok. En `fallos` queda lo que impide saber si ese disco
 /// tiene una; lo que pase con los demás solo se avisa.
-fn buscar(discos: &discos::Discos, arranque: Option<u32>, fallos: &mut Vec<String>, avisos: &mut Vec<String>) -> Vec<Candidata> {
-    let arranque = arranque.map(discos::Origen::Usb);
+fn buscar(discos: &discos::Discos, arranque: Option<discos::Origen>, fallos: &mut Vec<String>, avisos: &mut Vec<String>) -> Vec<Candidata> {
     let mut lista = discos.listar();
     if arranque.is_some_and(|o| lista.discos.iter().all(|d| d.origen != o)) {
         fallos.push(format!("no está el disco desde el que arrancó Nuvarok: {}", lista.fallos.join("; ")));
@@ -303,8 +302,11 @@ fn lanzar_ancla(
         let c = d.conectar_canal(false).map_err(|e| format!("otra conexión con disco: {} ({:?})", e.nombre(), e))?;
         entregas.push(base::entrega(c, sistema::recibe::DISCO));
     }
-    if let Some(id) = base.arranque {
-        entregas.push(base::entrega(base::mensaje(&id.to_le_bytes())?, sistema::recibe::ARRANQUE));
+    if let Some(origen) = base.arranque {
+        let (clase, numero) = origen.numeros();
+        let mut e = Escritor::default();
+        e.u32(clase).u32(numero);
+        entregas.push(base::entrega(base::mensaje(&e.0)?, sistema::recibe::ARRANQUE));
     }
     let l = base.lanzar(grupo, ancla::NOMBRE_ARCHIVO, entregas)?;
     let mut a = Ancla::nueva(nuestro);
@@ -453,15 +455,17 @@ pub fn soltar(m: Maquina, archivos: &archivos::Cliente) -> Vec<String> {
             Err(f) => avisos.push(format!("pedir a ancla los discos para vaciarlos: {}", f)),
         }
     }
+    // Todos a la vez: se necesitan entre sí, y el que quedara vivo se quejaría de
+    // haber perdido a los demás (E-275).
+    if let Some(g) = &m.grupo {
+        let _ = g.terminar(0);
+    }
     let distribuciones = m.distribuciones.as_ref().map(|d| ("distribuciones", &d.1));
     for (nombre, p) in distribuciones.into_iter().chain(m.procesos.iter().rev().map(|x| (x.0, &x.1))) {
         let _ = p.terminar(0);
         if let Err(e) = p.esperar(senales::TERMINADO, plazo_en(Duracion::desde_s(3))) {
             avisos.push(format!("{} no terminó: {} ({:?})", nombre, e.nombre(), e));
         }
-    }
-    if let Some(g) = &m.grupo {
-        let _ = g.terminar(0);
     }
     if let Err(e) = archivos.vaciar_todo() {
         avisos.push(format!("llevar al disco lo pendiente: {}", e));

@@ -119,7 +119,7 @@ fn bloques_de_un_pedido(p: &Puesto, bytes: usize) -> R<u64> {
 }
 
 impl Discos {
-    pub fn nuevos(usb: Option<usb::Cliente>, internos: Option<disco::Cliente>, arranque: Option<u32>) -> Discos {
+    pub fn nuevos(usb: Option<usb::Cliente>, internos: Option<disco::Cliente>, arranque: Option<Origen>) -> Discos {
         let avisos = usb.as_ref().and_then(|u| match u.suscribir(mascara::CONEXION) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -129,7 +129,7 @@ impl Discos {
         });
         let mut d = Discos {
             aparatos: Aparatos { usb, internos },
-            arranque: arranque.map(Origen::Usb),
+            arranque,
             avisos,
             puestos: Vec::new(),
             siguiente: 1,

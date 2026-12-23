@@ -8,7 +8,8 @@ use biblioteca as nv;
 use dibujo::Rect;
 use entorno::ancla::proteccion;
 use entorno::distribuciones::{Avance, Distribucion, EnCurso, Situacion, renglon_de_paso};
-use entorno::sesion::Sesion;
+use entorno::linux::Linux;
+use entorno::sesion::{self, Sesion};
 use entorno::ventanas::{Escritorio, Suceso};
 use nv::interfaz::{PLAZO_INFINITO, modo_espera, senales};
 use nv::tiempo::Instante;
@@ -149,6 +150,10 @@ impl Vista {
                     continue;
                 }
                 Ok(Avance::Lista) => self.avance = String::from("Hecho."),
+                Ok(Avance::SinEstrenar(t)) => {
+                    self.avance = String::from("Quedó instalada, pero sin estrenar; se vuelve a intentar con el primer «sudo».");
+                    self.error = t;
+                }
                 Ok(Avance::Fallo(t)) => {
                     self.avance.clear();
                     self.error = t;
@@ -242,7 +247,13 @@ fn empezar(s: &Sesion, id: &str, quitar: bool) -> Result<EnCurso, entorno::Fallo
     let d = s.distribuciones.as_ref().ok_or_else(|| entorno::Fallo::nuevo(Error::NoEncontrado, "el servicio de distribuciones no corre"))?;
     // Una conexión nueva: hereda lo levantado.
     let ancla = s.ancla.conectar()?;
-    if quitar { d.quitar(id, &ancla) } else { d.instalar(id, &ancla) }
+    if quitar {
+        return d.quitar(id, &ancla);
+    }
+    // La que la estrena al terminar: `sistema` la da aunque todavía no haya
+    // ninguna distribución.
+    let linux = Linux::nuevo(s.sistema.canal(sesion::LINUX)?);
+    d.instalar(id, &ancla, &linux)
 }
 
 pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {

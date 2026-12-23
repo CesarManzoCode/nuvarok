@@ -4,12 +4,12 @@ tipo: declaracion
 capa: personalidad
 codigo: usuario/linux/src/main.rs, usuario/linux/src/servicio.rs, usuario/linux/src/mundo.rs, usuario/linux/src/aplicaciones.rs, usuario/linux/src/contexto.rs, usuario/linux/src/despacho.rs, usuario/linux/src/espera.rs, usuario/linux/src/reactor.rs, usuario/linux/src/archivo.rs, usuario/linux/src/descriptores.rs, usuario/linux/src/usuario.rs, usuario/linux/src/errno.rs
 depende_de: [avisos, llamadas, biblioteca, entorno, sistema, ancla, archivos, usuarios, configuracion, distribuciones, linux-procesos, linux-senales, linux-archivos, linux-virtuales, linux-eventos, linux-terminal, linux-red, linux-sistema, linux-pantalla]
-decisiones: [D-011, D-016, D-017, D-020, D-021, D-022, D-028, D-029, D-031, D-034, D-035, D-044, D-054]
-errores: [E-265]
+decisiones: [D-011, D-016, D-017, D-020, D-021, D-022, D-028, D-029, D-031, D-034, D-035, D-044, D-054, D-057, D-058]
+errores: [E-265, E-278]
 zonas_protegidas:
   - ruta: usuario/linux/src/servicio.rs#ejecutar
     huella: ""
-    motivo: Decide si un programa corre como root (super sudo) o como la persona.
+    motivo: Decide si un programa corre como root (de su distribución con el sudo, de la máquina con el super sudo) o como la persona.
   - ruta: usuario/linux/src/servicio.rs#al_morir
     huella: ""
     motivo: Tras un pánico la memoria compartida quedó a medias; ningún programa puede seguir sobre ella.
@@ -29,14 +29,20 @@ Nada de Linux vive fuera de aquí y de `distribuciones` (D-021, D-031, D-054).
   grupo de la sesión (`papel::GRUPO_RAIZ`), del que saca uno propio para sus programas, y el recurso «estadisticas».
 - Toda la personalidad es la zona anfitriona de un proceso con huésped. Cada espacio de memoria de Linux es otro proceso del
   núcleo que comparte esa zona y la tabla de manijas (I-011); cada hilo de Linux es un hilo del núcleo.
-- `servicio`: las órdenes de `entorno::linux` (ejecutar, buscar, listar aplicaciones, completar, releer). Cada trabajo
+- `servicio`: las órdenes de `entorno::linux` (ejecutar, buscar, listar aplicaciones, completar, releer, estrenar). Cada trabajo
   tiene su hilo; al cerrarse su canal se cuelga su grupo (`SIGHUP`).
 - `mundo`: una distribución (`/linux/<id>/`) con sus montajes, sus cuentas y su idioma. La persona aparece en
   `/etc/passwd` y `/etc/group` con lo suyo superpuesto. Solo corre lo de una distribución cuyo `.conf` dice que está
-  lista. La primera vez que alguien llega con super sudo se corren las órdenes de `al_estrenar`.
+  lista.
+- `ESTRENAR` la pide `distribuciones` al terminar de instalar ([D-057](../decisiones/D-057.md)), con una conexión que es root solo ahí:
+  escribe las cuentas, corre las órdenes de `al_estrenar` y prueba que el gestor de paquetes conteste `--version` como la
+  persona. Lo que falte se intenta la primera vez que alguien llega como root. Las hechas se anotan en
+  `/linux/<id>/var/lib/nuvarok/estrenadas`; en un `.conf` viejo pueden estar como `estrenada`.
 - Las personas se ven en `/home`, la distribución en `/` y el resto de Nuvarok en `/nuvarok`: todas comparten los archivos
   del usuario y la pantalla (D-044).
-- Quien llega con super sudo levantado es root; si no, es la persona. La guarda de los varios gestores (D-028) la pone
+- Quien llega con el sudo es root de esa distribución y en lo demás es la persona; con el super sudo levantado, root en
+  toda la máquina; si no, es la persona ([D-058](../decisiones/D-058.md)). El sudo dura lo que el trabajo: lo que deje corriendo pierde el acceso
+  a los archivos al terminar. La guarda de los varios gestores (D-028) la pone
   `distribuciones` con `ancla`.
 - `despacho` reparte cada número a la parte que lo atiende. Lo que no existe contesta como un Linux que no lo tiene.
 - `espera` y `reactor`: todo lo que se espera es una `Cola`; lo que avisa el núcleo llega a ellas por un solo puerto.
@@ -51,6 +57,8 @@ Los textos, el entorno de fábrica de un trabajo y cómo se buscan las aplicacio
 - `usuario`: la memoria del programa puede desaparecer en cualquier momento; toda copia pasa por el reparo de fallos.
 
 ## Dónde tener más cuidado
+- Lo que la personalidad escribe por su cuenta en la terminal acaba en `\r\n`: ahí `\n` solo baja
+  ([E-278](../errores/E-278.md)).
 - Todos los programas de la sesión comparten la memoria de la personalidad: un pánico los termina a todos. Con datos de
   un programa, cuentas comprobadas y ningún índice sin revisar.
 - Nadie termina un proceso del núcleo desde fuera mientras la personalidad siga: se le pide al hilo que muera y él sale,
