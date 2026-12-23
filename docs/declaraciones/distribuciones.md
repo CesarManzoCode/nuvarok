@@ -1,0 +1,59 @@
+---
+id: distribuciones
+tipo: declaracion
+capa: pieza
+codigo: usuario/distribuciones
+depende_de: [comun, biblioteca, entorno, archivos, red, cripto]
+decisiones: [D-008, D-011, D-028, D-029, D-034, D-035, D-044]
+errores: []
+zonas_protegidas:
+  - ruta: usuario/distribuciones/src/catalogo.rs#CATALOGO
+    huella: ""
+    motivo: "Las claves y huellas fijadas son de donde sale la confianza en todo lo que se instala (I-056)."
+  - ruta: usuario/distribuciones/src/arbol.rs#resolver
+    huella: ""
+    motivo: "Impide que una imagen escriba fuera de su raíz: un enlace absoluto, seguido por archivos, apunta a lo de Nuvarok."
+  - ruta: usuario/distribuciones/src/servicio.rs#instalar
+    huella: ""
+    motivo: "La guarda de un segundo gestor (D-028)."
+  - ruta: usuario/distribuciones/src/servicio.rs#quitar
+    huella: ""
+    motivo: "Quitar pide SISTEMA."
+---
+
+# distribuciones
+
+## Qué hace y qué promete
+Descarga, instala y quita distribuciones de Linux (D-034, D-044); contrato en `usuario/entorno/src/distribuciones.rs`.
+Catálogo como datos: Arch (imagen de arranque), Debian estable (esenciales, requeridos y apt) y Fedora (imagen de
+contenedor).
+
+- Mensaje inicial: `distribuciones`, `archivos` (del dueño), `red`, `ancla` y `configuracion`.
+- La primera es libre; con otra lista o en curso, instalar pide `GESTORES`. Quitar pide `SISTEMA`.
+- Todo se verifica con una firma cuya huella está fijada en el código (I-056); HTTPS y las sumas sin firma no bastan.
+- Se arma en `/linux/<id>.nueva` y se renombra al final. `/linux/<id>.conf` (`nombre`, `gestor`, `estado`, `path`,
+  `instalada`, `al_estrenar` repetible) queda en `instalando` hasta terminar: cancelar, cortarse la red o apagar deja
+  `AMedias`, e instalar de nuevo empieza de cero. Lo descargado se conserva en `/linux/<id>.descargas` y se reanuda.
+- Cancelar es `QUITAR` mientras está en curso; la deja a medias y un segundo `QUITAR` la borra.
+- `al_estrenar` son órdenes de la distribución que corre como root `linux` en el primer uso: llavero de pacman en Arch;
+  `/var/lib/nuvarok/estrenar.sh` (registrar y configurar con `dpkg`) en Debian. Fedora no necesita ninguna.
+- Deja `resolv.conf`, `hosts`, `hostname`, `LANG=C.UTF-8`, la zona de `hora.zona` y ningún enlace de `*.wants`.
+- Un hilo por trabajo; el servicio sigue atendiendo.
+
+## Se toca libremente
+`catalogo.rs` (espejos, descripciones), `ajustes.rs`, los textos de avance.
+
+## No tocar sin revisar
+- Claves de `claves/` y huellas: se cambian solo con dos fuentes oficiales y se anota en I-056.
+- `arbol.rs`: todo lo del árbol nuevo se resuelve ahí; no se le da a `archivos` una ruta que pase por un enlace.
+- Las dos guardas de `servicio.rs`.
+
+## Dónde tener más cuidado
+- `fuentes.rs` es el único archivo que toca `usuario/paquetes` y los atributos extendidos de `archivos`. Sus funciones
+  contestan un error hasta que se enlacen: así no se instala nada.
+- Sin atributos extendidos en el servicio de archivos, las capacidades de la imagen se pierden (se avisa al instalar).
+- Los aparatos y tuberías de una imagen se omiten.
+- Las claves caducan y Fedora estrena una por versión: una versión nueva pide agregar su clave.
+
+## Pruebas
+Ninguna automática todavía: se prueba instalando cada una en la máquina real.

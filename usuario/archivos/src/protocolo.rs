@@ -58,6 +58,10 @@ pub const MAX_BYTES_DIRECTORIO: usize = 32 * 1024;
 /// archivo abierto.
 pub const POSICION_ACTUAL: u64 = u64::MAX;
 
+/// `Peticion::a` de `ESCRIBIR` y `ESCRIBIR_MEMORIA`: al final del archivo, sin
+/// que nada se meta entre medias. `Respuesta::b` dice dónde quedó el final.
+pub const POSICION_FIN: u64 = u64::MAX - 1;
+
 /// Operaciones.
 pub mod operacion {
     /// `manija` = base, `opciones` = `abrir::*`, `permisos` = permisos al
@@ -152,6 +156,88 @@ pub mod operacion {
     /// abiertos y mapeos se cierran. Respuesta: `a` = cuántas conexiones
     /// quedaron revocadas (la pedida y sus descendientes).
     pub const REVOCAR: u32 = 33;
+    /// Para quien arma su propio árbol de nombres: recorre la ruta **sin
+    /// seguir ningún enlace simbólico**. `manija` = base (con la ruta vacía,
+    /// cualquier archivo abierto: él mismo); `opciones` = `abrir::*` y
+    /// `resolver::ABRIR`; `permisos` = los de un archivo que se crea; cuerpo:
+    /// ruta. Respuesta: `cantidad` = `resolver::{LLEGO, ENLACE, FALTA}`, `a` =
+    /// componentes recorridos (con el del enlace), `b` = volumen; cuerpo:
+    /// atributos (del nodo, del enlace o del directorio donde falta), archivo
+    /// abierto (u32, 0 si no se abrió) y destino del enlace (vacío si no es).
+    /// Con `ABRIR` abre lo que sea archivo o directorio y, con `abrir::CREAR`,
+    /// crea el último componente si falta.
+    pub const RESOLVER: u32 = 34;
+    /// Nodo especial. `manija` = base; `opciones` = tipo (`tipo_a_u8`);
+    /// `permisos`; `a` y `b` = mayor y menor (aparatos); cuerpo: ruta.
+    pub const CREAR_NODO: u32 = 35;
+    /// `manija` y ruta (vacía = el propio archivo abierto); cuerpo: ruta y
+    /// nombre. Respuesta: `a` = 1 si lo tiene; cuerpo: el valor.
+    pub const LEER_EXTENDIDO: u32 = 36;
+    /// Como `LEER_EXTENDIDO`; cuerpo: ruta, nombre, y si hay valor (u8) y el
+    /// valor (sin él, se quita). `opciones` = `extendido::*`. Respuesta: `a` =
+    /// 1 si lo tenía.
+    pub const FIJAR_EXTENDIDO: u32 = 37;
+    /// Como `LEER_EXTENDIDO`; cuerpo: ruta. Respuesta: `cantidad` nombres;
+    /// cuerpo: cada uno con su largo.
+    pub const LISTAR_EXTENDIDOS: u32 = 38;
+    /// Candados de tramos de un archivo, del que los pide (su conexión y ese
+    /// archivo abierto). `opciones` = clase (`candado::TRAMOS` o `ENTERO`) y
+    /// `candado::PROBAR`; cuerpo: cantidad (u32) y cada tramo (desde u64,
+    /// hasta u64 incluido, exclusivo u8). **Reemplazan** a los que ya tenía de
+    /// esa clase; si alguno choca con los de otro, `Ocupado` y no cambia nada.
+    /// Se sueltan al cerrar el archivo. No obligan a leer ni a escribir.
+    pub const BLOQUEAR: u32 = 39;
+    /// Un archivo sin nombre en un directorio (`manija` = base; `permisos`;
+    /// cuerpo: ruta del directorio), abierto para leer y escribir. `ENLAZAR`
+    /// con `enlazar::ABIERTO` le da nombre. Respuesta como `ABRIR`.
+    /// `NoSoportado` si el formato no puede dar nombre a lo que no lo tiene.
+    pub const CREAR_SIN_NOMBRE: u32 = 40;
+}
+
+/// `Peticion::opciones` de `RESOLVER` (además de `abrir::*`) y lo que dice su
+/// respuesta en `cantidad`.
+pub mod resolver {
+    pub const ABRIR: u32 = 1 << 16;
+    pub const LLEGO: u32 = 0;
+    pub const ENLACE: u32 = 1;
+    /// Existe todo menos el último componente.
+    pub const FALTA: u32 = 2;
+    /// Faltaba, y se creó y abrió.
+    pub const CREADO: u32 = 3;
+}
+
+/// `Peticion::opciones` de `ENLAZAR`.
+pub mod enlazar {
+    /// `manija` es el archivo abierto al que se le da el nombre; la ruta
+    /// existente va vacía.
+    pub const ABIERTO: u32 = 1 << 0;
+}
+
+/// `Peticion::opciones` de `RENOMBRAR`.
+pub mod renombrar {
+    /// Si el destino existe, `YaExiste`.
+    pub const SIN_REEMPLAZAR: u32 = 1 << 0;
+    /// Los dos deben existir y cambian de lugar.
+    pub const INTERCAMBIAR: u32 = 1 << 1;
+}
+
+/// `Peticion::opciones` de `FIJAR_EXTENDIDO`.
+pub mod extendido {
+    /// Falla con `YaExiste` si ya está.
+    pub const CREAR: u32 = 1 << 0;
+    /// Falla (`a` = 0) si no está.
+    pub const REEMPLAZAR: u32 = 1 << 1;
+}
+
+/// `Peticion::opciones` de `BLOQUEAR`.
+pub mod candado {
+    pub const TRAMOS: u32 = 0;
+    pub const ENTERO: u32 = 1;
+    pub const CLASE: u32 = 0xff;
+    /// Solo dice si se podría; no cambia nada.
+    pub const PROBAR: u32 = 1 << 8;
+    /// Tramos como mucho en una petición.
+    pub const MAXIMO: usize = 1024;
 }
 
 /// Bits de `Peticion::opciones` en `ABRIR`.

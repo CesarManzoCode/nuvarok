@@ -18,10 +18,15 @@ pub enum Direccion {
 pub enum Accion {
     /// `terminal`, `archivos`, `editor`, `monitor` o un programa del sistema.
     Abrir(String),
+    /// Una aplicación de Linux (`entorno::linux::Aplicacion`).
+    Linux { nombre: String, distribucion: String, argumentos: Vec<String>, en_terminal: bool },
     Lanzador,
     Cerrar,
     PantallaCompleta,
     Flotante,
+    Minimizar,
+    /// Vuelve a la vista una minimizada.
+    Restaurar(u32),
     Foco(Direccion),
     Mover(Direccion),
     /// Desde 0.
@@ -125,6 +130,7 @@ pub fn accion(texto: &str) -> Option<Accion> {
         "cerrar" => Accion::Cerrar,
         "pantalla_completa" => Accion::PantallaCompleta,
         "flotante" => Accion::Flotante,
+        "minimizar" => Accion::Minimizar,
         "foco" => Accion::Foco(direccion()?),
         "mover" => Accion::Mover(direccion()?),
         "espacio" => Accion::Espacio(numero()?),
@@ -137,13 +143,14 @@ pub fn accion(texto: &str) -> Option<Accion> {
 
 /// Los de fábrica (los de `configuracion`); `flechas` y `1..9` valen por las
 /// cuatro y las nueve teclas.
-const FABRICA: [(&str, &str); 12] = [
+const FABRICA: [(&str, &str); 13] = [
     ("super+enter", "abrir terminal"),
     ("super+e", "abrir archivos"),
     ("super+d", "lanzador"),
     ("super+q", "cerrar"),
     ("super+f", "pantalla_completa"),
     ("super+v", "flotante"),
+    ("super+h", "minimizar"),
     ("super+flechas", "foco"),
     ("super+mayus+flechas", "mover"),
     ("super+1..9", "espacio"),

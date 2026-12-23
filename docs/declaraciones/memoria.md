@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
-errores: []
+errores: [E-238, E-241]
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
     huella: ""
@@ -323,10 +323,15 @@ En el arranque en la máquina de César:
   `Espacio::nuevo_con_anfitriona(ranuras, &otro)` comparte la zona anfitriona
   de `otro` (`PROCESO_ANFITRION_COMPARTIDO`; mismas ranuras huésped): mismas
   regiones y tablas, y cada cambio vacía el TLB de todos los que la usan.
+  La zona cuenta sus espacios (`Zona::usuarios`) y la vacía el último que se
+  destruye ([E-241](../errores/E-241.md)). Son de la zona, y por eso comunes a
+  todos, la página de tiempo y los futex compartidos.
   Las entradas del PML4 de la mitad baja se crean por demanda y no se quitan.
 - Regiones en un vector ordenado por dirección con búsqueda binaria (inserción
   con `try_reserve`; un `BTreeMap` no puede fallar al insertar), como mucho
-  `MAX_REGIONES` por zona. Región: inicio, largo, permisos, máximos (de los
+  `MAX_REGIONES` (65536) por zona; `Region` mide 64 bytes para que el vector
+  lleno quepa en los 4 MiB contiguos que da el montón
+  ([E-238](../errores/E-238.md)). Región: inicio, largo, permisos, máximos (de los
   derechos de la manija de memoria), opciones (`CRECE_ABAJO`), objeto,
   desplazamiento. Sin `FIJA` la dirección se elige al azar
   (`azar::u64_aleatorio`) dejando una página de guarda a cada lado; si 64
@@ -340,8 +345,15 @@ En el arranque en la máquina de César:
   `leer_parcial`/`escribir_parcial` (bytes hasta el primer hueco; escribir
   solo donde la manija de memoria tenía escritura), `clave_compartida(dir)`
   (objeto raíz y desplazamiento, para esperas rápidas compartidas),
-  `direccion_pagina_tiempo()`, `bytes_residentes()`, `fallos_de_pagina()`,
+  `direccion_pagina_tiempo()`, `bytes_residentes()` (una anfitriona compartida
+  cuenta solo en el espacio que la creó), `fallos_de_pagina()`,
   `marcar_critico_memoria()`.
+- `id_de_zona(dir)` (nunca se repite; clave de las esperas rápidas privadas),
+  `registrar_futex_compartido(dir)` (`DireccionInvalida` sin región; hasta
+  4096 por zona, `SinRecursos`; se olvida al desmapear) y
+  `es_futex_compartido(dir)` (sin candado si la zona no tiene ninguno).
+- `tramos_de_programa()` y `esta_libre(a, b)`: dónde puede ir una imagen
+  ([programas](programas.md)).
 - Permisos: W^X (escribir y ejecutar juntos es `ArgumentoInvalido`, salvo que
   el proceso que llama tenga levantada `W_X`, [nucleo-ancla](nucleo-ancla.md)), ejecutar
   pide el derecho `EJECUTAR` de la manija de memoria, escribir el derecho
@@ -373,7 +385,8 @@ En el arranque en la máquina de César:
   raíz G cargada la zona anfitriona no existe.
 - Fallo de usuario sin resolver: primero un rango de reparo del proceso
   (`avisos::buscar_reparo`, sigue con `rax = -DireccionInvalida`; no en la
-  raíz G), si no `avisos::excepcion_de_usuario` con vector 14, el código de
+  raíz G; vale para cualquier motivo, también al tocar la zona huésped desde el
+  anfitrión; una dirección no canónica da #GP y no se repara), si no `avisos::excepcion_de_usuario` con vector 14, el código de
   error, CR2 y `motivo_fallo` (`NO_MAPEADO`, `PERMISO`, `SIN_MEMORIA`,
   `PAGINADOR`). Se cuenta cada fallo en `medicion` (`FallosPagina`) y por
   espacio. Vuelve con las interrupciones apagadas.
@@ -499,6 +512,17 @@ regiones sube la secuencia y limpia las tablas antes de cambiar los registros
 de mapeo de los objetos. Soltar una zona o un objeto no toma cerrojos de
 otros objetos vivos.
 
+`Zona::futex_compartidos` es giratorio y se toma con el cerrojo de regiones
+puesto, nunca al revés.
+
+### Clonar muchas veces
+Un clon de copia al escribir no cuelga del objeto de que salió: los dos tienen
+los mismos marcos con `COPIAR` y una referencia más, así que clonar en cadena no
+alarga nada ni hace más caro un fallo. Solo un clon de memoria paginada
+conserva un padre, siempre la raíz. Quien clona paga cada página que comparte.
+Quitar entradas de un objeto con muchos mapeos mira primero el rango de cada
+uno (`actuar_en_mapeos`).
+
 ### Cuidados de la segunda mitad
 - Nunca se copia memoria de usuario ni se espera al paginador o a un respaldo con un cerrojo
   de memoria tomado: un fallo dentro de la copia tomaría el mismo cerrojo.
@@ -518,4 +542,7 @@ máquina de César: los fallos por CPU y por proceso en las mediciones; un
 programa que mapea, escribe, clona con copia al escribir, desmapea y compara
 `memoria::estadisticas()` antes y después (todo vuelve a su valor); cada
 invariante rota (árbol sin vaciar, marco liberado en una lista, espacio
-cargado al destruirse) se detiene con su estado completo.
+cargado al destruirse) se detiene con su estado completo. La sección «modo
+huésped» de `inicio` clona en cadena 5000 veces, hace 300 procesos hijos con su
+copia, clona con cuatro escritores a la vez en tres procesos y pone 40000
+regiones en un espacio.

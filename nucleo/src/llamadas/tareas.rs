@@ -4,7 +4,7 @@
 //! - Proceso: `ESCRIBIR` para crearle hilos, arrancarlo, cargarle un programa
 //!   (`ProcesoCargar`) y darle manijas (`ProcesoDarManija`, que además pide
 //!   `TRANSFERIR` sobre la manija que se da), `ADMINISTRAR` para
-//!   terminarlo o compartir su zona anfitriona, `ESCRIBIR_PROPIEDADES` para
+//!   terminarlo o compartir su zona anfitriona y su tabla de manijas, `ESCRIBIR_PROPIEDADES` para
 //!   registrar sus símbolos, `LEER_PROPIEDADES` para su información.
 //! - Hilo: `ESCRIBIR` para arrancarlo, `ESCRIBIR_PROPIEDADES` para prioridad
 //!   y afinidad, `DEPURAR` para leer o escribir su estado, `ADMINISTRAR` para
@@ -21,7 +21,7 @@ use core::sync::atomic::Ordering;
 
 use comun::llamadas::{
     ArgumentosProceso, ESTADO_DEPURACION, ESTADO_GENERAL, ESTADO_VECTORIAL, Error, PROCESO_ANFITRION_COMPARTIDO,
-    PROCESO_CON_HUESPED, ProgramaCargado, RegistrosDepuracion, RegistrosGenerales, derechos,
+    PROCESO_CON_HUESPED, PROCESO_MANIJAS_COMPARTIDAS, ProgramaCargado, RegistrosDepuracion, RegistrosGenerales, derechos,
 };
 
 use super::objetos::{agregar_manija, con_manijas, proceso_actual as proceso_del_hilo};
@@ -65,31 +65,28 @@ pub fn proceso_crear(marco: &mut MarcoInterrupcion) -> Resultado {
     let [grupo, direccion, ..] = argumentos(marco);
     let grupo = obtener::<Grupo>(grupo, derechos::ADMINISTRAR)?;
     let args: ArgumentosProceso = usuario::leer(direccion)?;
-    if args.opciones & !(PROCESO_CON_HUESPED | PROCESO_ANFITRION_COMPARTIDO) != 0 {
+    if args.opciones & !(PROCESO_CON_HUESPED | PROCESO_ANFITRION_COMPARTIDO | PROCESO_MANIJAS_COMPARTIDAS) != 0 {
         return Err(Error::ArgumentoInvalido);
     }
     let nombre = leer_nombre(args.nombre, args.largo_nombre)?;
     let con_huesped = args.opciones & PROCESO_CON_HUESPED != 0;
     let compartido = args.opciones & PROCESO_ANFITRION_COMPARTIDO != 0;
+    let manijas_compartidas = args.opciones & PROCESO_MANIJAS_COMPARTIDAS != 0;
+    if (compartido && !con_huesped) || (manijas_compartidas && !compartido) {
+        return Err(Error::ArgumentoInvalido);
+    }
     let ranuras = (args.ranura_huesped_inicio, args.ranura_huesped_fin);
-    let espacio = if compartido {
-        if !con_huesped {
-            return Err(Error::ArgumentoInvalido);
-        }
+    if !compartido && (args.anfitrion != 0 || (!con_huesped && ranuras != (0, 0))) {
+        return Err(Error::ArgumentoInvalido);
+    }
+    let (proceso, espacio) = if compartido {
         let anfitrion = obtener::<Proceso>(u64::from(args.anfitrion), derechos::ADMINISTRAR)?;
-        Espacio::nuevo_con_anfitriona(ranuras, anfitrion.espacio())?
-    } else if con_huesped {
-        if args.anfitrion != 0 {
-            return Err(Error::ArgumentoInvalido);
-        }
-        Espacio::nuevo(Some(ranuras))?
+        let espacio = Espacio::nuevo_con_anfitriona(ranuras, anfitrion.espacio())?;
+        (Proceso::nuevo_junto_a(&grupo, &nombre, espacio.clone(), &anfitrion, manijas_compartidas)?, espacio)
     } else {
-        if args.anfitrion != 0 || ranuras != (0, 0) {
-            return Err(Error::ArgumentoInvalido);
-        }
-        Espacio::nuevo(None)?
+        let espacio = Espacio::nuevo(con_huesped.then_some(ranuras))?;
+        (Proceso::nuevo(&grupo, &nombre, espacio.clone())?, espacio)
     };
-    let proceso = Proceso::nuevo(&grupo, &nombre, espacio.clone())?;
     let manija_proceso = agregar_manija(proceso)?;
     match agregar_manija(espacio) {
         Ok(manija_espacio) => Ok(Salida::dos(u64::from(manija_proceso), u64::from(manija_espacio))),

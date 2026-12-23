@@ -515,6 +515,9 @@ impl Capacidades {
     /// El formato lleva un registro (journal / copia en escritura) y una caída
     /// deja el volumen consistente sin reparación larga.
     pub const REGISTRO: Capacidades = Capacidades(1 << 16);
+    /// Un huérfano conservado puede volver a tener nombre con `enlazar` (lo
+    /// que hace falta para crear un archivo sin nombre y dárselo después).
+    pub const REVIVIR_HUERFANOS: Capacidades = Capacidades(1 << 17);
 
     pub const NINGUNA: Capacidades = Capacidades(0);
 
@@ -541,7 +544,7 @@ impl core::ops::BitOr for Capacidades {
 
 impl fmt::Debug for Capacidades {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        const NOMBRES: [(Capacidades, &str); 17] = [
+        const NOMBRES: [(Capacidades, &str); 18] = [
             (Capacidades::ENLACES_DUROS, "enlaces-duros"),
             (Capacidades::ENLACES_SIMBOLICOS, "enlaces-simbólicos"),
             (Capacidades::PERMISOS, "permisos"),
@@ -559,6 +562,7 @@ impl fmt::Debug for Capacidades {
             (Capacidades::PRESERVA_MAYUSCULAS, "preserva-mayúsculas"),
             (Capacidades::BITS_ESPECIALES, "bits-especiales"),
             (Capacidades::REGISTRO, "registro"),
+            (Capacidades::REVIVIR_HUERFANOS, "revivir-huérfanos"),
         ];
         let mut primera = true;
         write!(f, "{{")?;
@@ -1222,4 +1226,25 @@ pub trait SistemaArchivos {
     /// abierto. `ArgumentoInvalido` si el nodo aún tiene enlaces; `NodoInvalido`
     /// si no es un huérfano conservado.
     fn liberar(&mut self, nodo: Nodo) -> Result<(), ErrorArchivos>;
+
+    // ---- Atributos extendidos --------------------------------------------
+
+    // Pares nombre-valor de un nodo, con el nombre completo («user.x»). Los
+    // formatos que no los guardan dejan lo de por omisión.
+
+    /// Llama a `entrega` con cada nombre que tiene el nodo.
+    fn listar_extendidos(&mut self, _nodo: Nodo, _entrega: &mut dyn FnMut(&[u8])) -> Result<(), ErrorArchivos> {
+        Err(ErrorArchivos::NoSoportado)
+    }
+
+    /// Copia en `destino` lo que quepa del valor y devuelve su largo total;
+    /// `None` si el nodo no lo tiene.
+    fn leer_extendido(&mut self, _nodo: Nodo, _nombre: &[u8], _destino: &mut [u8]) -> Result<Option<usize>, ErrorArchivos> {
+        Err(ErrorArchivos::NoSoportado)
+    }
+
+    /// Lo pone (`Some`) o lo quita (`None`; `NoExiste` si no estaba).
+    fn fijar_extendido(&mut self, _nodo: Nodo, _nombre: &[u8], _valor: Option<&[u8]>) -> Result<(), ErrorArchivos> {
+        Err(ErrorArchivos::NoSoportado)
+    }
 }

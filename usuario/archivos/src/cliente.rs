@@ -22,15 +22,20 @@ use biblioteca::energia::InformeEnergia;
 use biblioteca::interfaz::MAX_BYTES_MENSAJE;
 use biblioteca::tiempo::{Duracion, plazo_en};
 use biblioteca::{Canal, Error, Memoria};
-use comun::archivos::{Acceso, Atributos, Cambios, Credencial, ErrorArchivos, Etiqueta};
+use comun::archivos::{Acceso, Atributos, Cambios, Credencial, ErrorArchivos, Etiqueta, Permisos, Tiempo, TipoNodo};
 
 use crate::codec::{Escritor, Lector};
 use crate::protocolo::{
     Configuracion, EntradaDir, ErrorServicio, Estadisticas, InfoMontaje, InfoVolumenCliente, MAX_BYTES_DIRECTORIO,
-    MAX_DATOS, POSICION_ACTUAL, Peticion, Respuesta, ResultadoMontaje, abrir, cambiar, conexion, decodificar_error, desmontar, desde,
+    MAX_DATOS, POSICION_ACTUAL, POSICION_FIN, Peticion, Respuesta, ResultadoMontaje, abrir, cambiar, candado, conexion,
+    decodificar_error, desmontar, desde, tipo_a_u8,
     escribir_cambios, escribir_credencial, leer_atributos, leer_credencial, leer_info_montaje, leer_info_volumen,
     leer_resultado_montaje, mapear, montar, operacion, origen, tipo_desde_u8, vaciar,
 };
+
+/// Sitio para una respuesta sin contenido: atributos, el destino de un enlace
+/// y el texto de un error con su ruta.
+const CAPACIDAD_CORTA: usize = 8 * 1024;
 
 /// Plazo predeterminado de cada petición.
 pub const PLAZO_PREDETERMINADO: Duracion = Duracion::desde_s(30);
@@ -78,6 +83,23 @@ pub struct Cliente {
     clave: u64,
 }
 
+/// Lo que dice `Cliente::resolver`.
+#[derive(Clone, Debug)]
+pub struct Resuelto {
+    /// `resolver::{LLEGO, ENLACE, FALTA, CREADO}`.
+    pub codigo: u32,
+    /// Componentes recorridos (con el del enlace).
+    pub recorridos: u64,
+    /// El volumen del nodo.
+    pub volumen: u64,
+    /// Del nodo, del enlace o del directorio donde falta.
+    pub atributos: Atributos,
+    /// El archivo abierto (0 si no se abrió).
+    pub manija: u32,
+    /// El destino, si es un enlace.
+    pub destino: Vec<u8>,
+}
+
 /// Un montaje hecho, con lo que el servicio dice de él (`montar_memoria_explicado`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MontajeExplicado {
@@ -123,7 +145,20 @@ impl Cliente {
         p.escribir(&mut e);
         e.crudo(cuerpo);
         let bytes = e.en_bytes();
-        let mensaje = self.canal.llamar_con_capacidad(&bytes, adjuntas, MAX_BYTES_MENSAJE, 4, plazo_en(self.plazo))?;
+        // El sitio de la respuesta se pide según la operación: reservar siempre
+        // el máximo cuesta memoria nueva en cada petición.
+        let capacidad = match p.operacion {
+            operacion::LEER => (p.b as usize).saturating_add(CAPACIDAD_CORTA).min(MAX_BYTES_MENSAJE),
+            operacion::LEER_DIRECTORIO
+            | operacion::LEER_EXTENDIDO
+            | operacion::LISTAR_EXTENDIDOS
+            | operacion::MONTAR
+            | operacion::MONTAJES
+            | operacion::ESTADISTICAS
+            | operacion::ENERGIA => MAX_BYTES_MENSAJE,
+            _ => CAPACIDAD_CORTA,
+        };
+        let mensaje = self.canal.llamar_con_capacidad(&bytes, adjuntas, capacidad, 4, plazo_en(self.plazo))?;
         let mut l = Lector::nuevo(&mensaje.datos);
         let respuesta = Respuesta::leer(&mut l)?;
         let cuerpo = l.resto().to_vec();
@@ -237,6 +272,193 @@ impl Cliente {
     pub fn acceso(&self, ruta: &str, acceso: Acceso) -> R<bool> {
         let r = self.simple(operacion::ACCESO, 0, 0, u32::from(acceso.0), 0, &Cliente::con_ruta(ruta))?;
         Ok(r.respuesta.a != 0)
+    }
+
+    // ---- Para quien arma su propio árbol de nombres ----------------------
+    //
+    // Los nombres van en bytes (no todos son texto) y los archivos abiertos se
+    // manejan por su número. `base` 0 es la raíz.
+
+    fn cuerpo(partes: &[&[u8]]) -> Vec<u8> {
+        let mut e = Escritor::con_capacidad(partes.iter().map(|p| p.len() + 4).sum());
+        for p in partes {
+            e.trozo(p);
+        }
+        e.en_bytes()
+    }
+
+    /// Recorre una ruta sin seguir enlaces y, si se pide, abre o crea lo que
+    /// hay al final (ver `protocolo::operacion::RESOLVER`).
+    pub fn resolver(&self, base: u32, ruta: &[u8], opciones: u32, permisos: u32) -> R<Resuelto> {
+        let r = self.simple(operacion::RESOLVER, base, opciones, permisos, 0, &Cliente::cuerpo(&[ruta]))?;
+        let mut l = Lector::nuevo(&r.cuerpo);
+        let atributos = leer_atributos(&mut l)?;
+        let manija = l.u32()?;
+        let destino = l.trozo()?.to_vec();
+        Ok(Resuelto {
+            codigo: r.respuesta.cantidad,
+            recorridos: r.respuesta.a,
+            volumen: r.respuesta.b,
+            atributos,
+            manija,
+            destino,
+        })
+    }
+
+    /// Un archivo abierto que se tiene por su número: se usa sin cerrarlo al
+    /// soltarlo. Quien lo tiene lo cierra con `cerrar`.
+    /// Sus `atributos` van en blanco: se piden con `Archivo::atributos`.
+    pub fn prestar(&self, manija: u32) -> core::mem::ManuallyDrop<Archivo<'_>> {
+        let cero = Tiempo::ORIGEN;
+        let atributos = Atributos {
+            nodo: 0,
+            tipo: TipoNodo::Archivo,
+            permisos: Permisos(0),
+            dueno: 0,
+            grupo: 0,
+            tamano: 0,
+            enlaces: 0,
+            bloques: 0,
+            aparato: None,
+            acceso: cero,
+            modificacion: cero,
+            cambio: cero,
+            creacion: cero,
+        };
+        core::mem::ManuallyDrop::new(Archivo { cliente: self, id: manija, atributos })
+    }
+
+    pub fn cerrar(&self, manija: u32) -> R<()> {
+        self.simple(operacion::CERRAR, manija, 0, 0, 0, &[])?;
+        Ok(())
+    }
+
+    pub fn desmapear(&self, clave: u64) -> R<()> {
+        self.simple(operacion::DESMAPEAR, 0, 0, 0, clave, &[])?;
+        Ok(())
+    }
+
+    pub fn crear_directorio_en(&self, base: u32, ruta: &[u8], permisos: u32) -> R<()> {
+        self.simple(operacion::CREAR_DIRECTORIO, base, 0, permisos, 0, &Cliente::cuerpo(&[ruta]))?;
+        Ok(())
+    }
+
+    pub fn crear_simbolico_en(&self, base: u32, ruta: &[u8], destino: &[u8]) -> R<()> {
+        self.simple(operacion::CREAR_SIMBOLICO, base, 0, 0, 0, &Cliente::cuerpo(&[ruta, destino]))?;
+        Ok(())
+    }
+
+    /// Una tubería, un enchufe o un aparato (`tipo`); `aparato` = mayor y menor.
+    pub fn crear_nodo(&self, base: u32, ruta: &[u8], tipo: TipoNodo, permisos: u32, aparato: (u32, u32)) -> R<()> {
+        let p = Peticion {
+            operacion: operacion::CREAR_NODO,
+            manija: base,
+            opciones: u32::from(tipo_a_u8(tipo)),
+            permisos,
+            a: u64::from(aparato.0),
+            b: u64::from(aparato.1),
+            c: 0,
+        };
+        self.pedir(p, &Cliente::cuerpo(&[ruta]), &[])?;
+        Ok(())
+    }
+
+    /// Un archivo sin nombre en el directorio `ruta`, abierto para leer y
+    /// escribir: su número y sus atributos.
+    pub fn crear_sin_nombre(&self, base: u32, ruta: &[u8], permisos: u32) -> R<(u32, Atributos)> {
+        let r = self.simple(operacion::CREAR_SIN_NOMBRE, base, 0, permisos, 0, &Cliente::cuerpo(&[ruta]))?;
+        let atributos = leer_atributos(&mut Lector::nuevo(&r.cuerpo))?;
+        Ok((r.respuesta.a as u32, atributos))
+    }
+
+    /// Enlace duro. Con `enlazar::ABIERTO`, `base_existente` es el archivo
+    /// abierto y `existente` va vacío.
+    pub fn enlazar_en(&self, base_existente: u32, existente: &[u8], base_nueva: u32, nueva: &[u8], opciones: u32) -> R<()> {
+        let cuerpo = Cliente::cuerpo(&[existente, nueva]);
+        self.simple(operacion::ENLAZAR, base_existente, opciones, 0, u64::from(base_nueva), &cuerpo)?;
+        Ok(())
+    }
+
+    /// Renombra (`renombrar::*`).
+    pub fn renombrar_en(&self, base_origen: u32, origen: &[u8], base_destino: u32, destino: &[u8], opciones: u32) -> R<()> {
+        let cuerpo = Cliente::cuerpo(&[origen, destino]);
+        self.simple(operacion::RENOMBRAR, base_origen, opciones, 0, u64::from(base_destino), &cuerpo)?;
+        Ok(())
+    }
+
+    pub fn borrar_en(&self, base: u32, ruta: &[u8], directorio: bool) -> R<()> {
+        let op = if directorio { operacion::QUITAR_DIRECTORIO } else { operacion::BORRAR };
+        self.simple(op, base, 0, 0, 0, &Cliente::cuerpo(&[ruta]))?;
+        Ok(())
+    }
+
+    pub fn cambiar_ruta_en(&self, base: u32, ruta: &[u8], cambios: &Cambios, opciones: u32) -> R<Atributos> {
+        let mut e = Escritor::nuevo();
+        e.trozo(ruta);
+        escribir_cambios(&mut e, cambios);
+        let r = self.simple(operacion::CAMBIAR_RUTA, base, opciones, 0, 0, &e.en_bytes())?;
+        Ok(leer_atributos(&mut Lector::nuevo(&r.cuerpo))?)
+    }
+
+    pub fn info_volumen_en(&self, base: u32, ruta: &[u8]) -> R<InfoVolumenCliente> {
+        let r = self.simple(operacion::INFO_VOLUMEN, base, 0, 0, 0, &Cliente::cuerpo(&[ruta]))?;
+        Ok(leer_info_volumen(&mut Lector::nuevo(&r.cuerpo))?)
+    }
+
+    /// El valor de un atributo extendido (ruta vacía: el archivo abierto
+    /// `base`); `None` si no lo tiene.
+    pub fn leer_extendido(&self, base: u32, ruta: &[u8], nombre: &[u8], opciones: u32) -> R<Option<Vec<u8>>> {
+        let r = self.simple(operacion::LEER_EXTENDIDO, base, opciones, 0, 0, &Cliente::cuerpo(&[ruta, nombre]))?;
+        Ok((r.respuesta.a != 0).then_some(r.cuerpo))
+    }
+
+    /// Lo pone (o lo quita, sin valor). Dice si ya lo tenía.
+    pub fn fijar_extendido(&self, base: u32, ruta: &[u8], nombre: &[u8], valor: Option<&[u8]>, opciones: u32) -> R<bool> {
+        let mut e = Escritor::nuevo();
+        e.trozo(ruta);
+        e.trozo(nombre);
+        e.u8(u8::from(valor.is_some()));
+        if let Some(v) = valor {
+            e.trozo(v);
+        }
+        let r = self.simple(operacion::FIJAR_EXTENDIDO, base, opciones, 0, 0, &e.en_bytes())?;
+        Ok(r.respuesta.a != 0)
+    }
+
+    pub fn listar_extendidos(&self, base: u32, ruta: &[u8], opciones: u32) -> R<Vec<Vec<u8>>> {
+        let r = self.simple(operacion::LISTAR_EXTENDIDOS, base, opciones, 0, 0, &Cliente::cuerpo(&[ruta]))?;
+        let mut l = Lector::nuevo(&r.cuerpo);
+        let mut v = Vec::new();
+        for _ in 0..r.respuesta.cantidad {
+            v.push(l.trozo()?.to_vec());
+        }
+        Ok(v)
+    }
+
+    fn cuerpo_candados(tramos: &[(u64, u64, bool)]) -> Vec<u8> {
+        let mut e = Escritor::con_capacidad(4 + tramos.len() * 17);
+        e.u32(tramos.len() as u32);
+        for (desde, hasta, exclusivo) in tramos {
+            e.u64(*desde);
+            e.u64(*hasta);
+            e.u8(u8::from(*exclusivo));
+        }
+        e.en_bytes()
+    }
+
+    /// Reemplaza los candados de esa clase (`candado::*`) que tiene este
+    /// archivo abierto; `Ocupado` si chocan con los de otro. Cada tramo: desde,
+    /// hasta (incluido) y si es exclusivo.
+    pub fn bloquear(&self, manija: u32, clase: u32, tramos: &[(u64, u64, bool)]) -> R<()> {
+        self.simple(operacion::BLOQUEAR, manija, clase, 0, 0, &Cliente::cuerpo_candados(tramos))?;
+        Ok(())
+    }
+
+    /// El candado de otro que impediría esos, si lo hay.
+    pub fn probar_candado(&self, manija: u32, clase: u32, tramos: &[(u64, u64, bool)]) -> R<Option<(u64, u64, bool)>> {
+        let opciones = clase | candado::PROBAR;
+        let r = self.simple(operacion::BLOQUEAR, manija, opciones, 0, 0, &Cliente::cuerpo_candados(tramos))?;
+        Ok((r.respuesta.cantidad != 0).then_some((r.respuesta.a, r.respuesta.b, r.respuesta.cantidad == 2)))
     }
 
     // ---- Nombres ---------------------------------------------------------
@@ -628,6 +850,29 @@ impl<'a> Archivo<'a> {
         };
         let r = self.cliente.pedir(p, &[], &[Adjunto::igual(memoria.manija())])?;
         Ok(r.respuesta.a)
+    }
+
+    /// Escribe al final sin que nada se meta entre medias: cuántos bytes y
+    /// dónde quedó el final. Como mucho `MAX_DATOS` de una vez.
+    pub fn agregar(&self, datos: &[u8]) -> R<(usize, u64)> {
+        let n = datos.len().min(MAX_DATOS);
+        let p = Peticion { operacion: operacion::ESCRIBIR, manija: self.id, a: POSICION_FIN, ..Peticion::default() };
+        let r = self.cliente.pedir(p, &datos[..n], &[])?;
+        Ok((r.respuesta.a as usize, r.respuesta.b))
+    }
+
+    /// Como `agregar`, desde una memoria compartida y sin límite de largo.
+    pub fn agregar_desde_memoria(&self, memoria: &Memoria, desplazamiento: u64, largo: u64) -> R<(u64, u64)> {
+        let p = Peticion {
+            operacion: operacion::ESCRIBIR_MEMORIA,
+            manija: self.id,
+            a: POSICION_FIN,
+            b: largo,
+            c: desplazamiento,
+            ..Peticion::default()
+        };
+        let r = self.cliente.pedir(p, &[], &[Adjunto::igual(memoria.manija())])?;
+        Ok((r.respuesta.a, r.respuesta.b))
     }
 
     /// Mueve la posición actual y devuelve la nueva (`desde::*`).

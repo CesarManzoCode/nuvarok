@@ -1,0 +1,20 @@
+[package]
+name = "distribuciones"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "distribuciones"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+paquetes = { path = "../paquetes" }
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+entorno = { path = "../entorno" }
+archivos = { path = "../archivos" }
+red = { path = "../red" }
+cripto = { path = "../cripto" }

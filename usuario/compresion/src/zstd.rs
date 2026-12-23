@@ -3,20 +3,21 @@
 //! literales con Huffman (uno o cuatro flujos, con árbol o repitiendo el
 //! anterior), secuencias con FSE (predefinidas, repetidas, comprimidas o
 //! reutilizadas), desplazamientos repetidos y la suma xxhash64 del
-//! contenido. No admite diccionarios (Btrfs no los usa).
+//! contenido. No admite diccionarios.
 //!
-//! Se descomprime de una vez en un búfer que tiene todo lo producido, así que
-//! el tamaño de ventana no limita nada.
+//! `marco` y `descomprimir` lo hacen de una vez, en un búfer que tiene todo lo
+//! producido (la ventana no limita nada). Quien descomprime en flujo usa
+//! `Cabecera` y `bloque_comprimido` y guarda él la ventana.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::sumas::Xxhash64;
+use crate::xxhash::Xxhash64;
 
 pub type Error = &'static str;
 
-const FIRMA: u32 = 0xFD2F_B528;
-const BLOQUE_MAXIMO: usize = 128 * 1024;
+pub const FIRMA: u32 = 0xFD2F_B528;
+pub const BLOQUE_MAXIMO: usize = 128 * 1024;
 
 // ---------------------------------------------------------------------------
 // Lectores de bits
@@ -399,12 +400,92 @@ const OF_PREDEF: [i16; 29] =
     [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1];
 
 /// Lo que se arrastra de un bloque al siguiente dentro de un marco.
-struct EstadoMarco {
+pub struct EstadoMarco {
     huffman: Option<Huffman>,
     ll: Option<Fse>,
     of: Option<Fse>,
     ml: Option<Fse>,
     repetidos: [usize; 3],
+}
+
+impl EstadoMarco {
+    /// El de un marco que empieza.
+    pub fn nuevo() -> EstadoMarco {
+        EstadoMarco { huffman: None, ll: None, of: None, ml: None, repetidos: [1, 4, 8] }
+    }
+}
+
+impl Default for EstadoMarco {
+    fn default() -> EstadoMarco {
+        EstadoMarco::nuevo()
+    }
+}
+
+/// La cabecera de un marco, sin su firma.
+pub struct Cabecera {
+    /// Hasta dónde puede mirar atrás una coincidencia.
+    pub ventana: u64,
+    /// El tamaño del contenido, si lo declara.
+    pub contenido: Option<u64>,
+    pub con_suma: bool,
+}
+
+impl Cabecera {
+    /// Bytes que ocupa la cabecera cuyo primer byte (el descriptor) es `fhd`,
+    /// contándolo.
+    pub fn largo(fhd: u8) -> usize {
+        let unico = (fhd >> 5) & 1 == 1;
+        let fcs = match fhd >> 6 {
+            0 => usize::from(unico),
+            1 => 2,
+            2 => 4,
+            _ => 8,
+        };
+        1 + usize::from(!unico) + [0, 1, 2, 4][(fhd & 3) as usize] + fcs
+    }
+
+    /// Lee la cabecera de `d`, que mide justo `largo(d[0])`.
+    pub fn leer(d: &[u8]) -> Result<Cabecera, Error> {
+        let fhd = *d.first().ok_or("zstd: cabecera de marco cortada")?;
+        if fhd & 0x08 != 0 {
+            return Err("zstd: bit reservado de la cabecera del marco encendido");
+        }
+        if d.len() < Cabecera::largo(fhd) {
+            return Err("zstd: cabecera de marco cortada");
+        }
+        let unico = (fhd >> 5) & 1 == 1;
+        let mut p = 1;
+        let mut ventana = 0u64;
+        if !unico {
+            let w = d[p];
+            let base = 1u64 << (10 + (w >> 3));
+            ventana = base + base / 8 * u64::from(w & 7);
+            p += 1;
+        }
+        let largo_dic = [0usize, 1, 2, 4][(fhd & 3) as usize];
+        if d[p..p + largo_dic].iter().any(|&b| b != 0) {
+            return Err("zstd: el marco pide un diccionario");
+        }
+        p += largo_dic;
+        let n = match fhd >> 6 {
+            0 => usize::from(unico),
+            1 => 2,
+            2 => 4,
+            _ => 8,
+        };
+        let mut v = 0u64;
+        for i in 0..n {
+            v |= u64::from(d[p + i]) << (8 * i);
+        }
+        if n == 2 {
+            v += 256;
+        }
+        let contenido = (n > 0).then_some(v);
+        if unico {
+            ventana = v;
+        }
+        Ok(Cabecera { ventana, contenido, con_suma: (fhd >> 2) & 1 == 1 })
+    }
 }
 
 fn tabla_secuencia(
@@ -526,7 +607,17 @@ fn literales(d: &[u8], est: &mut EstadoMarco) -> Result<(Vec<u8>, usize), Error>
     }
 }
 
-fn bloque_comprimido(d: &[u8], est: &mut EstadoMarco, salida: &mut Vec<u8>, inicio_marco: usize, limite: usize) -> Result<(), Error> {
+/// Descomprime un bloque comprimido agregando a `salida`, que desde
+/// `inicio_marco` tiene lo ya producido por el marco (basta la ventana). Ningún
+/// desplazamiento pasa de `ventana` ni `salida` de `limite` bytes.
+pub fn bloque_comprimido(
+    d: &[u8],
+    est: &mut EstadoMarco,
+    salida: &mut Vec<u8>,
+    inicio_marco: usize,
+    ventana: usize,
+    limite: usize,
+) -> Result<(), Error> {
     let (lits, n) = literales(d, est)?;
     let d = &d[n..];
     let mut p = 0usize;
@@ -633,7 +724,7 @@ fn bloque_comprimido(d: &[u8], est: &mut EstadoMarco, salida: &mut Vec<u8>, inic
         salida.extend_from_slice(&lits[pos_lit..pos_lit + largo_ll]);
         pos_lit += largo_ll;
         let hechos = salida.len() - inicio_marco;
-        if desplazamiento == 0 || desplazamiento > hechos {
+        if desplazamiento == 0 || desplazamiento > hechos.min(ventana) {
             return Err("zstd: desplazamiento hacia antes del comienzo del marco");
         }
         let desde = salida.len() - desplazamiento;
@@ -716,42 +807,11 @@ pub fn marco(d: &[u8], salida: &mut Vec<u8>, limite: usize) -> Result<usize, Err
         return Err("zstd: falta la firma del marco");
     }
     let fhd = *d.get(4).ok_or("zstd: cabecera de marco cortada")?;
-    if fhd & 0x08 != 0 {
-        return Err("zstd: bit reservado de la cabecera del marco encendido");
-    }
-    let unico = (fhd >> 5) & 1 == 1;
-    let con_suma = (fhd >> 2) & 1 == 1;
-    let mut p = 5usize;
-    if !unico {
-        p += 1;
-    }
-    let largo_dic = [0usize, 1, 2, 4][(fhd & 3) as usize];
-    if p + largo_dic > d.len() {
-        return Err("zstd: cabecera de marco cortada");
-    }
-    if d[p..p + largo_dic].iter().any(|&b| b != 0) {
-        return Err("zstd: el marco pide un diccionario");
-    }
-    p += largo_dic;
-    let largo_fcs = match fhd >> 6 {
-        0 => {
-            if unico {
-                1
-            } else {
-                0
-            }
-        }
-        1 => 2,
-        2 => 4,
-        _ => 8,
-    };
-    if p + largo_fcs > d.len() {
-        return Err("zstd: cabecera de marco cortada");
-    }
-    let declarado = tamano_contenido(d);
-    p += largo_fcs;
+    let fin = 4 + Cabecera::largo(fhd);
+    let Cabecera { contenido: declarado, con_suma, .. } = Cabecera::leer(d.get(4..fin).unwrap_or(&d[4..]))?;
+    let mut p = fin;
     let inicio = salida.len();
-    let mut est = EstadoMarco { huffman: None, ll: None, of: None, ml: None, repetidos: [1, 4, 8] };
+    let mut est = EstadoMarco::nuevo();
     loop {
         if p + 3 > d.len() {
             return Err("zstd: cabecera de bloque cortada");
@@ -784,7 +844,7 @@ pub fn marco(d: &[u8], salida: &mut Vec<u8>, limite: usize) -> Result<usize, Err
                 if tamano > BLOQUE_MAXIMO || p + tamano > d.len() {
                     return Err("zstd: bloque comprimido más largo que la entrada");
                 }
-                bloque_comprimido(&d[p..p + tamano], &mut est, salida, inicio, limite)?;
+                bloque_comprimido(&d[p..p + tamano], &mut est, salida, inicio, usize::MAX, limite)?;
                 p += tamano;
             }
             _ => return Err("zstd: bloque de tipo reservado"),

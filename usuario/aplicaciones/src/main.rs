@@ -1,5 +1,7 @@
 //! Los programas con ventana del escritorio; el primer argumento de la sesión
 //! dice cuál. Declaración: `docs/declaraciones/aplicaciones.md`.
+//! `linux <distribucion> <orden…>` abre una aplicación de Linux con ventana
+//! propia y `terminal <distribucion> <orden…>` una de terminal.
 
 #![no_std]
 #![no_main]
@@ -8,7 +10,9 @@ extern crate alloc;
 
 mod base;
 mod controles;
+mod linux;
 mod ventana_archivos;
+mod ventana_distribuciones;
 mod ventana_editor;
 mod ventana_monitor;
 mod ventana_terminal;
@@ -26,6 +30,7 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
         Err(cual) => return sesion::falta("aplicaciones", cual),
     };
     let cual = s.argumentos.first().cloned().unwrap_or_default();
+    let mut codigo = 0;
     let resultado = match s.escritorio.take() {
         None => Err(format!("«{}» necesita el escritorio y no se le dio el canal «{}»", cual, sesion::ESCRITORIO)),
         Some(esc) => match cual.as_str() {
@@ -33,11 +38,13 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
             "archivos" => ventana_archivos::correr(&s, esc),
             "editor" => ventana_editor::correr(&s, esc),
             "monitor" => ventana_monitor::correr(&s, esc),
-            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor o monitor", cual)),
+            "distribuciones" => ventana_distribuciones::correr(&s, esc),
+            "linux" => linux::correr_aparte(&s, &esc, s.argumentos.get(1..).unwrap_or_default()).map(|c| codigo = c),
+            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, distribuciones o linux", cual)),
         },
     };
     match resultado {
-        Ok(()) => 0,
+        Ok(()) => codigo,
         Err(texto) => {
             nv::eprintln!("aplicaciones: {}", texto);
             if let Some(t) = &s.terminal {

@@ -1,0 +1,954 @@
+//! Archivos del disco, por el servicio `archivos`: los nodos ([`Real`]), lo
+//! abierto ([`RealAbierto`]) y los mapeos.
+//!
+//! Un nodo se nombra por su ruta en Nuvarok y, si está abierto o es un punto de
+//! partida, además por el número de un archivo abierto en el servicio, que
+//! sigue valiendo aunque lo renombren o le quiten el nombre.
+//!
+//! Los permisos los comprueba el servicio con la conexión de quien pide
+//! (`Credenciales::archivos`). No se guarda ningún atributo entre llamadas: el
+//! disco lo cambian a la vez otros programas de Nuvarok.
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::any::Any;
+use core::mem::ManuallyDrop;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use archivos::Cliente;
+use archivos::cliente::Resuelto;
+use archivos::protocolo::{ErrorServicio, MAX_DATOS, abrir, cambiar, enlazar, extendido, renombrar, resolver};
+use biblioteca as nv;
+use comun::archivos::{Atributos, Cambios, ErrorArchivos, Permisos, Tiempo, TipoNodo};
+use nv::Memoria;
+use nv::interfaz::mapeo;
+use nv::sinc::Mutex;
+
+use crate::archivo::{
+    Archivo, CambioEstado, Entrada, Estado, EstadoVolumen, Mapeable, Marca, Nodo, modo, numero_aparato, o,
+};
+use crate::errno::{Errno, Res};
+use crate::hilo::Hilo;
+use crate::usuario::{Destino, Origen};
+
+/// El error de Linux de cada error del servicio.
+pub fn errno_de(e: &ErrorArchivos) -> Errno {
+    match e {
+        ErrorArchivos::NoExiste | ErrorArchivos::NodoInvalido => Errno::ENOENT,
+        ErrorArchivos::YaExiste => Errno::EEXIST,
+        ErrorArchivos::NoEsDirectorio => Errno::ENOTDIR,
+        ErrorArchivos::EsDirectorio => Errno::EISDIR,
+        ErrorArchivos::DirectorioNoVacio => Errno::ENOTEMPTY,
+        ErrorArchivos::SinPermiso | ErrorArchivos::Revocada => Errno::EACCES,
+        ErrorArchivos::SoloLectura => Errno::EROFS,
+        ErrorArchivos::SinEspacio | ErrorArchivos::SinNodos => Errno::ENOSPC,
+        ErrorArchivos::CuotaExcedida { .. } => Errno::EDQUOT,
+        ErrorArchivos::NombreLargo | ErrorArchivos::EnlaceLargo => Errno::ENAMETOOLONG,
+        ErrorArchivos::NombreInvalido | ErrorArchivos::ArgumentoInvalido => Errno::EINVAL,
+        ErrorArchivos::DemasiadosEnlaces => Errno::EMLINK,
+        ErrorArchivos::ArchivoGrande => Errno::EFBIG,
+        ErrorArchivos::Ocupado => Errno::EBUSY,
+        ErrorArchivos::CruceDeVolumenes => Errno::EXDEV,
+        ErrorArchivos::NoSoportado => Errno::EOPNOTSUPP,
+        ErrorArchivos::DemasiadosSimbolicos => Errno::ELOOP,
+        ErrorArchivos::SinMemoria => Errno::ENOMEM,
+        ErrorArchivos::Corrupto { .. } | ErrorArchivos::Bloques(_) => Errno::EIO,
+    }
+}
+
+/// El error de Linux de cada fallo de una petición.
+pub fn errno(e: ErrorServicio) -> Errno {
+    match e {
+        ErrorServicio::Archivos { error, texto } => {
+            // Un volumen dañado o un disco que falla se ven enteros (D-035).
+            if matches!(error, ErrorArchivos::Corrupto { .. } | ErrorArchivos::Bloques(_)) {
+                nv::eprintln!("linux: {}", texto);
+            }
+            errno_de(&error)
+        }
+        ErrorServicio::Sistema(nv::Error::SinRecursos) => Errno::ENFILE,
+        ErrorServicio::Sistema(nv::Error::NoSoportado) => Errno::EOPNOTSUPP,
+        ErrorServicio::Sistema(e) => Errno::from(e),
+    }
+}
+
+/// Un archivo abierto en el servicio; se cierra al soltar el último.
+pub struct Manija {
+    pub cliente: Arc<Cliente>,
+    pub id: u32,
+}
+
+impl Manija {
+    fn archivo(&self) -> ManuallyDrop<archivos::cliente::Archivo<'_>> {
+        self.cliente.prestar(self.id)
+    }
+}
+
+impl Drop for Manija {
+    fn drop(&mut self) {
+        // Si la conexión se revocó, el servicio ya lo cerró.
+        let _ = self.cliente.cerrar(self.id);
+    }
+}
+
+fn marca(t: Tiempo) -> Marca {
+    Marca { segundos: t.segundos, nanosegundos: i64::from(t.nanosegundos) }
+}
+
+fn tiempo(m: Option<Marca>) -> Tiempo {
+    match m {
+        Some(m) => Tiempo::nuevo(m.segundos, m.nanosegundos.clamp(0, 999_999_999) as u32),
+        None => ahora(),
+    }
+}
+
+/// La hora de ahora.
+pub fn ahora() -> Tiempo {
+    let ns = nv::tiempo::pared();
+    Tiempo::nuevo(ns.div_euclid(1_000_000_000), ns.rem_euclid(1_000_000_000) as u32)
+}
+
+fn bits_de_tipo(t: TipoNodo) -> u32 {
+    match t {
+        TipoNodo::Archivo => modo::REGULAR,
+        TipoNodo::Directorio => modo::DIRECTORIO,
+        TipoNodo::EnlaceSimbolico => modo::ENLACE,
+        TipoNodo::AparatoBloques => modo::BLOQUES,
+        TipoNodo::AparatoCaracteres => modo::CARACTERES,
+        TipoNodo::Tuberia => modo::TUBERIA,
+        TipoNodo::Enchufe => modo::SOCKET,
+    }
+}
+
+/// `st_dev` de un volumen del servicio: como un disco, con su número.
+pub fn aparato_de(volumen: u64) -> u64 {
+    numero_aparato(8, volumen as u32)
+}
+
+pub fn estado_desde(a: &Atributos, volumen: u64) -> Estado {
+    Estado {
+        aparato: aparato_de(volumen),
+        nodo: a.nodo,
+        modo: bits_de_tipo(a.tipo) | u32::from(a.permisos.bits()),
+        enlaces: a.enlaces,
+        dueno: a.dueno,
+        grupo: a.grupo,
+        aparato_propio: a.aparato.map(|d| numero_aparato(d.mayor, d.menor)).unwrap_or(0),
+        tamano: a.tamano,
+        tamano_bloque: 4096,
+        bloques: a.bloques,
+        acceso: marca(a.acceso),
+        modificacion: marca(a.modificacion),
+        cambio: marca(a.cambio),
+        creacion: marca(a.creacion),
+    }
+}
+
+/// `dir` + `/` + `nombre`.
+pub fn unir(dir: &[u8], nombre: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(dir.len() + 1 + nombre.len());
+    v.extend_from_slice(dir);
+    if v.last() != Some(&b'/') && !nombre.is_empty() {
+        v.push(b'/');
+    }
+    v.extend_from_slice(nombre);
+    v
+}
+
+/// Lo que hay en una ruta ya comprobada: si ahora es otra cosa (un enlace en
+/// medio, o falta), no existe.
+fn mirar(cliente: &Cliente, base: u32, ruta: &[u8]) -> Res<Resuelto> {
+    let r = cliente.resolver(base, ruta, 0, 0).map_err(errno)?;
+    let componentes = ruta.split(|b| *b == b'/').filter(|c| !c.is_empty()).count() as u64;
+    if r.codigo == resolver::FALTA || r.codigo == resolver::ENLACE && r.recorridos < componentes {
+        return Err(Errno::ENOENT);
+    }
+    Ok(r)
+}
+
+// ---- Nodos ---------------------------------------------------------------
+
+/// Un nodo del disco.
+pub struct Real {
+    ruta: Vec<u8>,
+    manija: Option<Arc<Manija>>,
+    /// Los atributos que dio la resolución que lo encontró, para que el primer
+    /// `estado` no vuelva a preguntar. Se gastan al usarse.
+    reciente: Mutex<Option<Estado>>,
+    /// Lo mismo con el destino, si es un enlace (`readlink`).
+    destino: Mutex<Option<Vec<u8>>>,
+}
+
+impl Real {
+    pub fn nuevo(ruta: Vec<u8>) -> Arc<Real> {
+        Real::con(ruta, None, None)
+    }
+
+    pub fn con(ruta: Vec<u8>, manija: Option<Arc<Manija>>, estado: Option<Estado>) -> Arc<Real> {
+        Arc::new(Real { ruta, manija, reciente: Mutex::new(estado), destino: Mutex::new(None) })
+    }
+
+    /// El de un enlace que la resolución ya leyó.
+    pub fn enlace(ruta: Vec<u8>, estado: Estado, destino: Vec<u8>) -> Arc<Real> {
+        Arc::new(Real { ruta, manija: None, reciente: Mutex::new(Some(estado)), destino: Mutex::new(Some(destino)) })
+    }
+
+    /// Su ruta en Nuvarok.
+    pub fn ruta(&self) -> &[u8] {
+        &self.ruta
+    }
+
+    pub fn manija(&self) -> Option<&Arc<Manija>> {
+        self.manija.as_ref()
+    }
+
+    /// Cómo pedirlo por la conexión `c`: por su archivo abierto si es de ella,
+    /// o por su ruta.
+    pub fn base(&self, c: &Arc<Cliente>) -> (u32, &[u8]) {
+        match &self.manija {
+            Some(m) if Arc::ptr_eq(&m.cliente, c) => (m.id, b""),
+            _ => (0, &self.ruta),
+        }
+    }
+
+    /// Cómo pedir `nombre` dentro de él.
+    pub fn dentro(&self, c: &Arc<Cliente>, nombre: &[u8]) -> (u32, Vec<u8>) {
+        match &self.manija {
+            Some(m) if Arc::ptr_eq(&m.cliente, c) => (m.id, nombre.to_vec()),
+            _ => (0, unir(&self.ruta, nombre)),
+        }
+    }
+
+    /// Los atributos tal como están, sin gastar ni usar los recientes.
+    fn mirar(&self, h: &Hilo) -> Res<Resuelto> {
+        let c = h.credenciales();
+        let (base, ruta) = self.base(&c.archivos);
+        mirar(&c.archivos, base, ruta)
+    }
+
+    fn convertir(c: &CambioEstado) -> (Cambios, bool) {
+        let tiempos = [c.acceso, c.modificacion];
+        let solo_ahora = tiempos.iter().all(|t| !matches!(t, Some(Some(_))));
+        let cambios = Cambios {
+            permisos: c.permisos.map(|p| Permisos::desde_bits((p & 0o7777) as u16)),
+            dueno: c.dueno,
+            grupo: c.grupo,
+            tamano: c.tamano,
+            acceso: c.acceso.map(tiempo),
+            modificacion: c.modificacion.map(tiempo),
+            cambio: None,
+            creacion: None,
+        };
+        (cambios, solo_ahora && tiempos.iter().any(Option::is_some))
+    }
+}
+
+impl Nodo for Real {
+    fn estado(&self, h: &Hilo) -> Res<Estado> {
+        if let Some(e) = self.reciente.tomar().take() {
+            return Ok(e);
+        }
+        let r = self.mirar(h)?;
+        Ok(estado_desde(&r.atributos, r.volumen))
+    }
+
+    fn abrir(self: Arc<Self>, h: &Hilo, banderas: u32) -> Res<Arc<dyn Archivo>> {
+        let c = h.credenciales();
+        let (base, ruta) = self.base(&c.archivos);
+        let r = c.archivos.resolver(base, ruta, resolver::ABRIR | opciones_de(banderas), 0).map_err(errno)?;
+        if r.codigo != resolver::LLEGO {
+            return Err(if r.codigo == resolver::ENLACE { Errno::ELOOP } else { Errno::ENOENT });
+        }
+        abrir_resuelto(h, &c.archivos, &r, &self.ruta, banderas).map(|(a, _)| a)
+    }
+
+    fn cambiar(&self, h: &Hilo, cambios: &CambioEstado) -> Res<()> {
+        let (cambios, tiempos_ahora) = Real::convertir(cambios);
+        if cambios.es_vacio() {
+            return Ok(());
+        }
+        let c = h.credenciales();
+        let (base, ruta) = self.base(&c.archivos);
+        if ruta.is_empty() && base != 0 {
+            c.archivos.prestar(base).cambiar(&cambios, tiempos_ahora).map_err(errno)?;
+        } else {
+            let mut opciones = cambiar::NO_SEGUIR;
+            if tiempos_ahora {
+                opciones |= cambiar::TIEMPOS_AHORA;
+            }
+            c.archivos.cambiar_ruta_en(base, ruta, &cambios, opciones).map_err(errno)?;
+        }
+        Ok(())
+    }
+
+    fn buscar(&self, h: &Hilo, nombre: &[u8]) -> Res<Arc<dyn Nodo>> {
+        let c = h.credenciales();
+        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        let r = mirar(&c.archivos, base, &ruta)?;
+        let estado = estado_desde(&r.atributos, r.volumen);
+        Ok(Real::con(unir(&self.ruta, nombre), None, Some(estado)))
+    }
+
+    fn crear(&self, h: &Hilo, nombre: &[u8], modo_pedido: u32, aparato: u64) -> Res<Arc<dyn Nodo>> {
+        let c = h.credenciales();
+        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        let permisos = modo_pedido & 0o7777;
+        let tipo = match modo_pedido & modo::TIPO {
+            0 | modo::REGULAR => TipoNodo::Archivo,
+            modo::DIRECTORIO => TipoNodo::Directorio,
+            modo::TUBERIA => TipoNodo::Tuberia,
+            modo::SOCKET => TipoNodo::Enchufe,
+            modo::CARACTERES => TipoNodo::AparatoCaracteres,
+            modo::BLOQUES => TipoNodo::AparatoBloques,
+            _ => return Err(Errno::EINVAL),
+        };
+        match tipo {
+            TipoNodo::Archivo => {
+                let opciones = resolver::ABRIR | abrir::CREAR | abrir::EXCLUSIVO;
+                let r = c.archivos.resolver(base, &ruta, opciones, permisos).map_err(errno)?;
+                if r.codigo != resolver::CREADO {
+                    return Err(Errno::EEXIST);
+                }
+                let _ = c.archivos.cerrar(r.manija);
+            }
+            TipoNodo::Directorio => c.archivos.crear_directorio_en(base, &ruta, permisos).map_err(errno)?,
+            _ => {
+                let mayor = ((aparato >> 8) & 0xfff | (aparato >> 32) & !0xfff) as u32;
+                let menor = (aparato & 0xff | (aparato >> 12) & !0xff) as u32;
+                c.archivos.crear_nodo(base, &ruta, tipo, permisos, (mayor, menor)).map_err(sin_soporte_es_eperm)?;
+            }
+        }
+        Ok(Real::nuevo(unir(&self.ruta, nombre)))
+    }
+
+    fn crear_enlace(&self, h: &Hilo, nombre: &[u8], destino: &[u8]) -> Res<()> {
+        let c = h.credenciales();
+        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        c.archivos.crear_simbolico_en(base, &ruta, destino).map_err(sin_soporte_es_eperm)
+    }
+
+    fn enlazar(&self, h: &Hilo, nombre: &[u8], existente: &Arc<dyn Nodo>) -> Res<()> {
+        let existente = existente.como_cualquiera().downcast_ref::<Real>().ok_or(Errno::EXDEV)?;
+        let c = h.credenciales();
+        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        let (base_e, ruta_e) = existente.base(&c.archivos);
+        let opciones = if ruta_e.is_empty() && base_e != 0 { enlazar::ABIERTO } else { 0 };
+        c.archivos.enlazar_en(base_e, ruta_e, base, &ruta, opciones).map_err(sin_soporte_es_eperm)
+    }
+
+    fn quitar(&self, h: &Hilo, nombre: &[u8], directorio: bool) -> Res<()> {
+        let c = h.credenciales();
+        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        c.archivos.borrar_en(base, &ruta, directorio).map_err(errno)?;
+        // Lo que quedaba mapeado sin usarse ya no retiene el espacio.
+        soltar_mapeos_sin_uso();
+        Ok(())
+    }
+
+    fn renombrar(&self, h: &Hilo, nombre: &[u8], a: &Arc<dyn Nodo>, nuevo: &[u8], banderas: u32) -> Res<()> {
+        const SIN_REEMPLAZAR: u32 = 1;
+        const INTERCAMBIAR: u32 = 2;
+        let a = a.como_cualquiera().downcast_ref::<Real>().ok_or(Errno::EXDEV)?;
+        let opciones = match banderas {
+            0 => 0,
+            SIN_REEMPLAZAR => renombrar::SIN_REEMPLAZAR,
+            INTERCAMBIAR => renombrar::INTERCAMBIAR,
+            _ => return Err(Errno::EINVAL),
+        };
+        let c = h.credenciales();
+        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        let (base_a, ruta_a) = a.dentro(&c.archivos, nuevo);
+        c.archivos.renombrar_en(base, &ruta, base_a, &ruta_a, opciones).map_err(errno)?;
+        soltar_mapeos_sin_uso();
+        Ok(())
+    }
+
+    fn leer_enlace(&self, h: &Hilo) -> Res<Vec<u8>> {
+        if let Some(d) = self.destino.tomar().take() {
+            return Ok(d);
+        }
+        let r = self.mirar(h)?;
+        if r.codigo != resolver::ENLACE {
+            return Err(Errno::EINVAL);
+        }
+        Ok(r.destino)
+    }
+
+    fn volumen(&self, h: &Hilo) -> Res<EstadoVolumen> {
+        let i = h.credenciales().archivos.info_volumen_en(0, &self.ruta).map_err(errno)?;
+        let tipo = match i.formato.as_str() {
+            "ext2" | "ext3" | "ext4" => 0xEF53,
+            "btrfs" => 0x9123_683E,
+            "ntfs" => 0x5346_544E,
+            f if f.starts_with("fat") || f.starts_with("vfat") || f.starts_with("FAT") => 0x4D44,
+            // Lo que vive en memoria.
+            _ => 0x0102_1994,
+        };
+        Ok(EstadoVolumen {
+            tipo,
+            tamano_bloque: u64::from(i.tamano_bloque),
+            bloques: i.bloques_totales,
+            libres: i.bloques_libres,
+            disponibles: i.bloques_disponibles,
+            nodos: i.nodos_totales,
+            nodos_libres: i.nodos_libres,
+            nombre_maximo: u64::from(i.nombre_maximo),
+            banderas: u64::from(i.solo_lectura),
+        })
+    }
+
+    fn atributo_extendido(&self, h: &Hilo, nombre: &[u8]) -> Res<Vec<u8>> {
+        let c = h.credenciales();
+        let (base, ruta) = self.base(&c.archivos);
+        c.archivos.leer_extendido(base, ruta, nombre, abrir::NO_SEGUIR).map_err(errno)?.ok_or(Errno::ENODATA)
+    }
+
+    fn fijar_atributo_extendido(&self, h: &Hilo, nombre: &[u8], valor: Option<&[u8]>, banderas: u32) -> Res<()> {
+        const CREAR: u32 = 1;
+        const REEMPLAZAR: u32 = 2;
+        let mut opciones = abrir::NO_SEGUIR;
+        if banderas & CREAR != 0 {
+            opciones |= extendido::CREAR;
+        }
+        if banderas & REEMPLAZAR != 0 {
+            opciones |= extendido::REEMPLAZAR;
+        }
+        let c = h.credenciales();
+        let (base, ruta) = self.base(&c.archivos);
+        let estaba = c.archivos.fijar_extendido(base, ruta, nombre, valor, opciones).map_err(errno)?;
+        if !estaba && (valor.is_none() || banderas & REEMPLAZAR != 0) {
+            return Err(Errno::ENODATA);
+        }
+        Ok(())
+    }
+
+    fn atributos_extendidos(&self, h: &Hilo) -> Res<Vec<Vec<u8>>> {
+        let c = h.credenciales();
+        let (base, ruta) = self.base(&c.archivos);
+        match c.archivos.listar_extendidos(base, ruta, abrir::NO_SEGUIR).map_err(errno) {
+            // Un formato que no los guarda no tiene ninguno.
+            Err(Errno::EOPNOTSUPP) => Ok(Vec::new()),
+            r => r,
+        }
+    }
+
+    fn como_cualquiera(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Lo que un formato no sabe hacer (enlaces en FAT) es `EPERM` en Linux.
+fn sin_soporte_es_eperm(e: ErrorServicio) -> Errno {
+    match errno(e) {
+        Errno::EOPNOTSUPP => Errno::EPERM,
+        e => e,
+    }
+}
+
+// ---- Abrir ---------------------------------------------------------------
+
+/// Las `abrir::*` del servicio para unas banderas `o::*` (sin crear). Agregar
+/// no se le pide: `F_SETFL` puede cambiarlo, así que se escribe al final cada
+/// vez.
+pub fn opciones_de(banderas: u32) -> u32 {
+    if banderas & o::RUTA != 0 {
+        return if banderas & o::DIRECTORIO != 0 { abrir::DIRECTORIO } else { 0 };
+    }
+    let mut v = match banderas & o::MODO {
+        o::SOLO_LEER => abrir::LEER,
+        o::SOLO_ESCRIBIR => abrir::ESCRIBIR,
+        _ => abrir::LEER | abrir::ESCRIBIR,
+    };
+    if banderas & o::TRUNCAR != 0 {
+        v |= abrir::TRUNCAR;
+    }
+    if banderas & o::DIRECTORIO != 0 {
+        v |= abrir::DIRECTORIO;
+    }
+    v
+}
+
+/// Lo abierto de lo que dijo `resolver` (con `ABRIR`, o el nodo especial que
+/// encontró), y su nodo. `ruta` es la suya en Nuvarok.
+pub fn abrir_resuelto(
+    h: &Hilo,
+    cliente: &Arc<Cliente>,
+    r: &Resuelto,
+    ruta: &[u8],
+    banderas: u32,
+) -> Res<(Arc<dyn Archivo>, Arc<Real>)> {
+    let estado = estado_desde(&r.atributos, r.volumen);
+    if r.manija != 0 {
+        let manija = Arc::new(Manija { cliente: cliente.clone(), id: r.manija });
+        let abierto = RealAbierto {
+            manija: manija.clone(),
+            aparato: estado.aparato,
+            nodo: estado.nodo,
+            directorio: estado.es(modo::DIRECTORIO),
+            solo_ruta: banderas & o::RUTA != 0,
+            banderas: AtomicU32::new(banderas),
+            lista: Mutex::new(None),
+            ruta: ruta.to_vec(),
+        };
+        return Ok((Arc::new(abierto), Real::con(ruta.to_vec(), Some(manija), None)));
+    }
+    let nodo = Real::nuevo(ruta.to_vec());
+    let archivo = abrir_especial(h, &estado, banderas, nodo.clone())?;
+    Ok((archivo, nodo))
+}
+
+/// Si la identidad de `h` puede abrir así un nodo especial (el servicio solo
+/// comprueba lo que abre él).
+pub fn puede_abrir(h: &Hilo, e: &Estado, banderas: u32) -> bool {
+    const SALTARSE_PERMISOS: u32 = 1;
+    let c = h.credenciales();
+    if c.puede(SALTARSE_PERMISOS) {
+        return true;
+    }
+    let pide = match banderas & o::MODO {
+        o::SOLO_LEER => 4,
+        o::SOLO_ESCRIBIR => 2,
+        _ => 6,
+    };
+    let bits = if c.fsuid == e.dueno {
+        e.modo >> 6
+    } else if c.es_del_grupo(e.grupo) {
+        e.modo >> 3
+    } else {
+        e.modo
+    };
+    bits & pide == pide
+}
+
+/// Lo que no es archivo ni directorio: tuberías y aparatos con nombre; con
+/// `O_PATH`, cualquier cosa.
+pub fn abrir_especial(h: &Hilo, estado: &Estado, banderas: u32, nodo: Arc<dyn Nodo>) -> Res<Arc<dyn Archivo>> {
+    if banderas & o::RUTA != 0 {
+        return Ok(Arc::new(SoloRuta { nodo }));
+    }
+    if banderas & o::DIRECTORIO != 0 {
+        return Err(Errno::ENOTDIR);
+    }
+    if !puede_abrir(h, estado, banderas) {
+        return Err(Errno::EACCES);
+    }
+    match estado.modo & modo::TIPO {
+        modo::TUBERIA => crate::eventos::abrir_fifo(h, estado.aparato, estado.nodo, banderas),
+        tipo @ (modo::CARACTERES | modo::BLOQUES) => {
+            let aparato = crate::archivos::virtuales::APARATOS
+                .tomar()
+                .iter()
+                .find(|a| a.modo & modo::TIPO == tipo && numero_aparato(a.mayor, a.menor) == estado.aparato_propio)
+                .cloned()
+                .ok_or(Errno::ENXIO)?;
+            (aparato.abrir)(h, banderas)
+        }
+        modo::ENLACE => Err(Errno::ELOOP),
+        // Un enchufe no se abre: se conecta.
+        _ => Err(Errno::ENXIO),
+    }
+}
+
+/// Algo abierto con `O_PATH` que el servicio no tiene abierto.
+pub struct SoloRuta {
+    pub nodo: Arc<dyn Nodo>,
+}
+
+impl Archivo for SoloRuta {
+    fn estado(&self, h: &Hilo) -> Res<Estado> {
+        self.nodo.estado(h)
+    }
+
+    fn nombre(&self) -> String {
+        String::new()
+    }
+
+    fn como_cualquiera(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ---- Lo abierto ----------------------------------------------------------
+
+/// Bytes de cada memoria de traslado.
+const TRASLADO: usize = 1 << 20;
+
+/// Las que se guardan para la siguiente transferencia.
+const TRASLADOS_GUARDADOS: usize = 4;
+
+/// Memoria compartida con el servicio para mover mucho de una vez.
+struct Traslado {
+    memoria: Memoria,
+    direccion: usize,
+}
+
+static TRASLADOS: Mutex<Vec<Traslado>> = Mutex::new(Vec::new());
+
+impl Traslado {
+    fn tomar() -> Res<Traslado> {
+        if let Some(t) = TRASLADOS.tomar().pop() {
+            return Ok(t);
+        }
+        let memoria = Memoria::crear(TRASLADO as u64)?;
+        let direccion = nv::memoria::mapear(&memoria, 0, TRASLADO, mapeo::LEER | mapeo::ESCRIBIR)?;
+        Ok(Traslado { memoria, direccion })
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        // SEGURIDAD: el mapeo es de `TRASLADO` bytes y solo lo tiene quien
+        // tiene este `Traslado`; el servicio escribe en él mientras esperamos
+        // su respuesta, sin ninguna referencia viva.
+        unsafe { core::slice::from_raw_parts_mut(self.direccion as *mut u8, TRASLADO) }
+    }
+
+    fn devolver(self) {
+        let mut libres = TRASLADOS.tomar();
+        if libres.len() < TRASLADOS_GUARDADOS {
+            libres.push(self);
+            return;
+        }
+        drop(libres);
+        // SEGURIDAD: nadie más tiene la dirección.
+        let _ = unsafe { nv::memoria::desmapear(self.direccion, TRASLADO) };
+    }
+}
+
+/// Un archivo o directorio del disco abierto.
+pub struct RealAbierto {
+    manija: Arc<Manija>,
+    aparato: u64,
+    nodo: u64,
+    directorio: bool,
+    solo_ruta: bool,
+    banderas: AtomicU32,
+    /// Las entradas tal como estaban al empezar a leer el directorio: las
+    /// posiciones de `getdents` son índices en ellas y no se mueven.
+    lista: Mutex<Option<Arc<Vec<Entrada>>>>,
+    ruta: Vec<u8>,
+}
+
+impl RealAbierto {
+    pub fn manija(&self) -> &Arc<Manija> {
+        &self.manija
+    }
+
+    pub fn es_directorio(&self) -> bool {
+        self.directorio
+    }
+
+    /// `(st_dev, st_ino)`.
+    pub fn identidad(&self) -> (u64, u64) {
+        (self.aparato, self.nodo)
+    }
+
+    fn sincrono(&self) -> Res<()> {
+        if self.banderas.load(Ordering::Relaxed) & (o::DSYNC | o::SYNC) != 0 {
+            self.manija.archivo().vaciar().map_err(errno)?;
+        }
+        Ok(())
+    }
+
+    /// Escribe `o` en `posicion`, o al final si es `None`. Devuelve cuánto y
+    /// dónde quedó el final de lo escrito.
+    fn mandar(&self, posicion: Option<u64>, o: &mut Origen<'_>) -> Res<(usize, u64)> {
+        let total = o.restante();
+        let archivo = self.manija.archivo();
+        let mut hecho = 0usize;
+        let mut fin = posicion.unwrap_or(0);
+        let mut traslado = if total > MAX_DATOS { Some(Traslado::tomar()?) } else { None };
+        let mut chico = if traslado.is_none() { vec![0u8; total] } else { Vec::new() };
+        let resultado = loop {
+            let destino: &mut [u8] = match &mut traslado {
+                Some(t) => t.bytes(),
+                None => &mut chico,
+            };
+            let pedir = (total - hecho).min(destino.len());
+            let sacados = match o.sacar(&mut destino[..pedir]) {
+                Ok(n) => n.min(pedir),
+                Err(e) => break Err(e),
+            };
+            if sacados == 0 {
+                break Ok(());
+            }
+            let lugar = posicion.map(|p| p + hecho as u64);
+            let escrito = match (&traslado, lugar) {
+                (Some(t), Some(p)) => archivo
+                    .escribir_desde_memoria(p, &t.memoria, 0, sacados as u64)
+                    .map(|n| (n as usize, p + n)),
+                (Some(t), None) => {
+                    archivo.agregar_desde_memoria(&t.memoria, 0, sacados as u64).map(|(n, f)| (n as usize, f))
+                }
+                (None, Some(p)) => archivo.escribir_en(p, &chico[..sacados]).map(|n| (n, p + n as u64)),
+                (None, None) => archivo.agregar(&chico[..sacados]),
+            };
+            match escrito {
+                Ok((n, f)) => {
+                    hecho += n;
+                    fin = f;
+                    if n < sacados || hecho >= total {
+                        break Ok(());
+                    }
+                }
+                Err(e) => break Err(errno(e)),
+            }
+        };
+        if let Some(t) = traslado {
+            t.devolver();
+        }
+        match resultado {
+            Err(e) if hecho == 0 => Err(e),
+            _ => {
+                self.sincrono()?;
+                Ok((hecho, fin))
+            }
+        }
+    }
+
+    /// Pone ceros en `[desde, hasta)`.
+    fn poner_ceros(&self, desde: u64, hasta: u64) -> Res<()> {
+        let ceros = vec![0u8; MAX_DATOS];
+        let archivo = self.manija.archivo();
+        let mut p = desde;
+        while p < hasta {
+            let n = (hasta - p).min(MAX_DATOS as u64) as usize;
+            let hecho = archivo.escribir_en(p, &ceros[..n]).map_err(errno)?;
+            if hecho == 0 {
+                return Err(Errno::ENOSPC);
+            }
+            p += hecho as u64;
+        }
+        Ok(())
+    }
+
+    fn leer_lista(&self) -> Res<Vec<Entrada>> {
+        let entradas = self.manija.archivo().entradas().map_err(errno)?;
+        Ok(entradas.into_iter().map(|e| Entrada { nodo: e.nodo, tipo: e.tipo, nombre: e.nombre }).collect())
+    }
+}
+
+impl Archivo for RealAbierto {
+    fn leer(&self, _h: &Hilo, posicion: u64, d: &mut Destino<'_>, _espera: bool) -> Res<usize> {
+        if self.directorio {
+            return Err(Errno::EISDIR);
+        }
+        let total = d.restante();
+        let archivo = self.manija.archivo();
+        if total <= MAX_DATOS {
+            let mut b = vec![0u8; total];
+            let n = archivo.leer_en(posicion, &mut b).map_err(errno)?;
+            return d.poner(&b[..n]);
+        }
+        let mut traslado = Traslado::tomar()?;
+        let mut hecho = 0usize;
+        let resultado = loop {
+            let pedir = (total - hecho).min(TRASLADO);
+            let n = match archivo.leer_a_memoria(posicion + hecho as u64, &traslado.memoria, 0, pedir as u64) {
+                Ok(n) => (n as usize).min(pedir),
+                Err(e) => break Err(errno(e)),
+            };
+            match d.poner(&traslado.bytes()[..n]) {
+                Ok(puestos) => {
+                    hecho += puestos;
+                    if puestos < pedir || hecho >= total {
+                        break Ok(());
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        traslado.devolver();
+        match resultado {
+            Err(e) if hecho == 0 => Err(e),
+            _ => Ok(hecho),
+        }
+    }
+
+    fn escribir(&self, _h: &Hilo, posicion: u64, o: &mut Origen<'_>, _espera: bool) -> Res<usize> {
+        self.mandar(Some(posicion), o).map(|(n, _)| n)
+    }
+
+    fn agregar(&self, _h: &Hilo, o: &mut Origen<'_>, _espera: bool) -> Res<(usize, u64)> {
+        self.mandar(None, o)
+    }
+
+    fn posicionable(&self) -> bool {
+        true
+    }
+
+    fn buscar_posicion(&self, h: &Hilo, _actual: u64, desplazamiento: i64, desde: u32) -> Option<Res<u64>> {
+        const DATOS: u32 = 3;
+        const HUECO: u32 = 4;
+        if desde != DATOS && desde != HUECO {
+            return None;
+        }
+        // El servicio no dice dónde están los huecos: todo el archivo son datos
+        // y el único hueco es el final.
+        let tamano = match self.estado(h) {
+            Ok(e) => e.tamano,
+            Err(e) => return Some(Err(e)),
+        };
+        Some(match u64::try_from(desplazamiento) {
+            Ok(p) if p < tamano => Ok(if desde == DATOS { p } else { tamano }),
+            _ => Err(Errno::ENXIO),
+        })
+    }
+
+    fn estado(&self, _h: &Hilo) -> Res<Estado> {
+        let r = self.manija.cliente.resolver(self.manija.id, b"", 0, 0).map_err(errno)?;
+        Ok(estado_desde(&r.atributos, r.volumen))
+    }
+
+    fn entradas(&self, _h: &Hilo, posicion: u64, f: &mut dyn FnMut(Entrada, u64) -> bool) -> Res<()> {
+        if !self.directorio {
+            return Err(Errno::ENOTDIR);
+        }
+        let guardada = self.lista.tomar().clone();
+        let lista = match guardada {
+            Some(l) if posicion != 0 => l,
+            _ => {
+                let l = Arc::new(self.leer_lista()?);
+                *self.lista.tomar() = Some(l.clone());
+                l
+            }
+        };
+        let desde = usize::try_from(posicion).unwrap_or(usize::MAX);
+        for (i, e) in lista.iter().enumerate().skip(desde) {
+            if !f(e.clone(), i as u64 + 1) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn mapear(&self, h: &Hilo, escribible: bool) -> Res<Mapeable> {
+        if self.directorio || self.solo_ruta {
+            return Err(Errno::ENODEV);
+        }
+        let tamano = self.estado(h)?.tamano;
+        let memoria = mapear(self, escribible)?;
+        Ok(Mapeable::Memoria { memoria, tamano })
+    }
+
+    fn cambiar(&self, _h: &Hilo, cambios: &CambioEstado) -> Res<()> {
+        let (cambios, tiempos_ahora) = Real::convertir(cambios);
+        if !cambios.es_vacio() {
+            self.manija.archivo().cambiar(&cambios, tiempos_ahora).map_err(errno)?;
+        }
+        Ok(())
+    }
+
+    fn asegurar(&self, _h: &Hilo, _solo_datos: bool) -> Res<()> {
+        self.manija.archivo().vaciar().map_err(errno)
+    }
+
+    fn reservar(&self, h: &Hilo, modo_pedido: u32, desde: u64, largo: u64) -> Res<()> {
+        const CONSERVAR: u32 = 0x01;
+        const PERFORAR: u32 = 0x02;
+        const CEROS: u32 = 0x10;
+        let hasta = desde.checked_add(largo).ok_or(Errno::EFBIG)?;
+        let tamano = self.estado(h)?.tamano;
+        match modo_pedido {
+            0 if hasta > tamano => {
+                self.manija.archivo().truncar(hasta).map_err(errno)?;
+            }
+            // Reservar sin cambiar el tamaño no tiene nada que hacer: los
+            // formatos asignan al escribir.
+            0 | CONSERVAR => {}
+            m if m == PERFORAR | CONSERVAR => self.poner_ceros(desde, hasta.min(tamano))?,
+            m if m & !CONSERVAR == CEROS => {
+                self.poner_ceros(desde, hasta.min(tamano))?;
+                if m & CONSERVAR == 0 && hasta > tamano {
+                    self.manija.archivo().truncar(hasta).map_err(errno)?;
+                }
+            }
+            _ => return Err(Errno::EOPNOTSUPP),
+        }
+        Ok(())
+    }
+
+    fn banderas(&self, nuevas: u32) {
+        self.banderas.store(nuevas, Ordering::Relaxed);
+    }
+
+    fn nombre(&self) -> String {
+        String::from_utf8_lossy(&self.ruta).into_owned()
+    }
+
+    fn como_cualquiera(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ---- Mapeos --------------------------------------------------------------
+
+/// Lo que se tiene mapeado de un nodo por una conexión. El servicio da un solo
+/// objeto de memoria por nodo; aquí se guardan las manijas entregadas para
+/// saber cuándo nadie lo usa ya.
+struct Mapeado {
+    memorias: Vec<Arc<Memoria>>,
+    escribible: bool,
+    cliente: Arc<Cliente>,
+    clave: u64,
+}
+
+/// Por `(st_dev, st_ino, conexión)`.
+static MAPEOS: Mutex<BTreeMap<(u64, u64, usize), Mapeado>> = Mutex::new(BTreeMap::new());
+
+fn mapear(a: &RealAbierto, escribible: bool) -> Res<Arc<Memoria>> {
+    soltar_mapeos_sin_uso();
+    let cliente = &a.manija.cliente;
+    let id = (a.aparato, a.nodo, Arc::as_ptr(cliente) as usize);
+    if let Some(m) = MAPEOS.tomar().get(&id) {
+        if m.escribible || !escribible {
+            if let Some(memoria) = m.memorias.last() {
+                return Ok(memoria.clone());
+            }
+        }
+    }
+    let r = a.manija.archivo().mapear(escribible).map_err(errno)?;
+    let memoria = Arc::new(r.memoria);
+    let mut mapeos = MAPEOS.tomar();
+    let m = mapeos.entry(id).or_insert_with(|| Mapeado {
+        memorias: Vec::new(),
+        escribible: false,
+        cliente: cliente.clone(),
+        clave: r.clave,
+    });
+    // El servicio cuenta un uso por cada petición: se sueltan tantos como
+    // manijas se guardan.
+    m.clave = r.clave;
+    m.escribible |= escribible;
+    m.memorias.push(memoria.clone());
+    Ok(memoria)
+}
+
+/// Suelta en el servicio los mapeos cuya memoria ya nadie tiene: lo escrito por
+/// ellos pasa al archivo.
+///
+/// Quien mapea guarda el `Arc<Memoria>` mientras exista la zona (ver
+/// `Mapeable::Memoria`).
+pub fn soltar_mapeos_sin_uso() {
+    let mut fuera = Vec::new();
+    {
+        let mut mapeos = MAPEOS.tomar();
+        if mapeos.is_empty() {
+            return;
+        }
+        let libres: Vec<(u64, u64, usize)> = mapeos
+            .iter()
+            .filter(|(_, m)| m.memorias.iter().all(|x| Arc::strong_count(x) == 1))
+            .map(|(k, _)| *k)
+            .collect();
+        for k in libres {
+            fuera.extend(mapeos.remove(&k));
+        }
+    }
+    for m in fuera {
+        for _ in &m.memorias {
+            let _ = m.cliente.desmapear(m.clave);
+        }
+    }
+}

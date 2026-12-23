@@ -7,6 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use dibujo::rejilla::{Celda, pintar_celda};
 use dibujo::{Lienzo, Rect};
 use entorno::ventanas::{Escritorio, Suceso, Tema, Ventana};
 use nv::interfaz::{Instante, mapeo};
@@ -22,6 +23,8 @@ pub enum Pieza {
     Texto { texto: String, color: u32 },
     /// Celdas de ancho fijo: carácter, frente y fondo.
     Celdas(Vec<(char, u32, u32)>),
+    /// Un renglón de una terminal. Un fondo 0 no se pinta.
+    Terminal(Vec<Celda>),
 }
 
 /// Lo que se ve, de abajo hacia arriba.
@@ -301,6 +304,19 @@ fn pintar(l: &mut Lienzo<'_>, r: Rect, pieza: &Pieza, e: i32, sucio: Rect) {
                     l.llenar(Rect::nuevo(x, r.y, 8 * e, r.alto), fondo);
                 }
                 l.caracter(x, r.y, c, e, frente);
+            }
+            l.recortar(antes);
+        }
+        Pieza::Terminal(celdas) => {
+            let antes = l.recortar(r.cruzar(&sucio));
+            // Primero los fondos: un carácter ancho invade la celda siguiente.
+            for (i, c) in celdas.iter().enumerate() {
+                if c.fondo != 0 {
+                    l.llenar(Rect::nuevo(r.x + i as i32 * 8 * e, r.y, 8 * e, r.alto), c.fondo);
+                }
+            }
+            for (i, c) in celdas.iter().enumerate() {
+                pintar_celda(l, r.x + i as i32 * 8 * e, r.y, c, e);
             }
             l.recortar(antes);
         }

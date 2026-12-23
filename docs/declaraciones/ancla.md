@@ -4,8 +4,8 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/ancla
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, usb, disco, cripto]
-decisiones: [D-008, D-011, D-029, D-032, D-035]
-errores: []
+decisiones: [D-008, D-011, D-028, D-029, D-032, D-035]
+errores: [E-262]
 zonas_protegidas:
   - ruta: usuario/ancla/src/servicio.rs#exigir
     huella: ""
@@ -49,7 +49,7 @@ escritura en los discos; nadie los pide a otro. Contrato y cliente en
   `cuentas.intentos` y `cuentas.espera_segundos`, la espera se duplica (tope
   15 min) y es por sesión. Queda en `/sistema/ancla/super-sudo`.
 - **Protecciones** (`discos`, `sistema`, `arranque`, `aparatos`, `cuentas`,
-  `base`): puestas según las claves `ancla.*`; antes de tener configuración, o
+  `base`, `gestores`): puestas según las claves `ancla.*`; antes de tener configuración, o
   si se pierde, todas. Cada negativa dice qué guarda, qué se puede romper y que
   se levanta con `super-sudo <nombre>`. Lo levantado y lo negado quedan en un
   registro en memoria (`REGISTRO`): `sistema` y el dueño lo ven entero; los
@@ -61,7 +61,7 @@ escritura en los discos; nadie los pide a otro. Contrato y cliente en
   cualquier disco pide además `arranque`; también todo un disco cuya tabla es
   MBR o una GPT dañada, y el de arranque si no tiene GPT. No se escribe sobre lo montado
   ni se monta un tramo con escritura sin vaciar. Montar y desmontar lo del
-  sistema (`/`, `/sistema`, `/personas`, `/disco` y lo que montó `sistema`)
+  sistema (`/`, `/sistema`, `/personas`, `/linux`, `/disco` y lo que montó `sistema`)
   pide además `sistema`.
 - `sistema` (la primera conexión) monta y desmonta sin super sudo.
 

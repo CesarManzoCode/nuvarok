@@ -1,4 +1,5 @@
-//! La terminal: muestra la rejilla y lleva al intérprete lo que se teclea.
+//! La terminal: muestra la rejilla y lleva al intérprete, o a una orden de
+//! Linux, lo que se teclea.
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -7,7 +8,8 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use dibujo::Rect;
-use dibujo::rejilla::Rejilla;
+use dibujo::rejilla::{Celda, FormaCursor, Rejilla};
+use entorno::linux::{EnMarcha, Final};
 use entorno::sesion::{self, Sesion};
 use entorno::terminal::{Entrada, Tecla, tecla};
 use entorno::ventanas::{Escritorio, Suceso};
@@ -51,19 +53,15 @@ impl Vista {
         self.pendientes.push_back(e.bytes());
     }
 
-    fn pulsar(&mut self, codigo: u16, caracter: Option<char>) {
-        self.mandar(Entrada::Tecla(Tecla { codigo, caracter, presionada: true, ..Tecla::default() }));
+    fn mandar_todas(&mut self, v: impl IntoIterator<Item = Entrada>) {
+        for e in v {
+            self.mandar(e);
+        }
     }
 
     fn pegar(&mut self, texto: &str) {
-        for c in texto.replace("\r\n", "\n").chars() {
-            match c {
-                '\n' => self.pulsar(tecla::ENTRAR, None),
-                '\t' => self.pulsar(tecla::TABULADOR, Some('\t')),
-                c if !c.is_control() => self.pulsar(0, Some(c)),
-                _ => {}
-            }
-        }
+        let v = self.rejilla.pegado(texto);
+        self.mandar_todas(v);
     }
 
     fn elegido(&self) -> Option<(Punto, Punto)> {
@@ -80,7 +78,7 @@ impl Vista {
         for f in a.1..=b.1 {
             let desde = if f == a.1 { a.0 } else { 0 };
             let hasta = if f == b.1 { b.0 + 1 } else { self.columnas };
-            let linea: String = (desde..hasta.min(self.columnas)).map(|c| self.rejilla.celda(c, f).c).collect();
+            let linea = self.rejilla.texto(f, desde, hasta.min(self.columnas));
             if f > a.1 {
                 s.push('\n');
             }
@@ -119,7 +117,12 @@ impl Vista {
         let columna = ((m.x - margen(e)).max(0) / (8 * e)) as u32;
         let fila = ((m.y - margen(e)).max(0) / (16 * e)) as u32;
         let p = (columna.min(self.columnas - 1), fila.min(self.filas - 1));
-        if m.pulsado(IZQUIERDO) {
+        // Con el programa pidiendo el ratón, es suyo.
+        if self.rejilla.quiere_raton() && self.rejilla.atras() == 0 {
+            self.seleccion = None;
+            let v = self.rejilla.raton_de_bits(m.botones, m.cambiados, p.0, p.1);
+            self.mandar_todas(v);
+        } else if m.pulsado(IZQUIERDO) {
             self.seleccion = Some((p, p));
             self.seleccionando = true;
         } else if self.seleccionando && m.botones & IZQUIERDO != 0 {
@@ -136,6 +139,7 @@ impl Vista {
         let (e, t) = (escena.e, escena.tema);
         let elegido = self.elegido();
         let cursor = self.rejilla.cursor();
+        let forma = self.rejilla.forma_cursor();
         for f in 0..self.filas {
             let celdas = (0..self.columnas)
                 .map(|c| {
@@ -155,20 +159,24 @@ impl Vista {
                     if elegido.is_some_and(|(a, b)| (f, c) >= (a.1, a.0) && (f, c) <= (b.1, b.0)) {
                         fondo = t.realce;
                     }
-                    if app.foco && cursor == Some((c, f)) {
+                    if app.foco && forma == FormaCursor::Bloque && cursor == Some((c, f)) {
                         (frente, fondo) = (t.fondo, t.acento);
                     }
-                    (if celda.c == '\0' { ' ' } else { celda.c }, frente, fondo)
+                    Celda { frente, fondo, ..celda }
                 })
                 .collect();
             let r = Rect::nuevo(margen(e), margen(e) + f as i32 * 16 * e, self.columnas as i32 * 8 * e, 16 * e);
-            escena.poner(r, Pieza::Celdas(celdas));
+            escena.poner(r, Pieza::Terminal(celdas));
         }
-        if !app.foco
-            && let Some((c, f)) = cursor
-        {
-            let r = Rect::nuevo(margen(e) + c as i32 * 8 * e, margen(e) + f as i32 * 16 * e, 8 * e, 16 * e);
-            escena.poner(r, Pieza::Marco { radio: 0, grueso: e, color: t.acento });
+        if let Some((c, f)) = cursor {
+            let (x, y) = (margen(e) + c as i32 * 8 * e, margen(e) + f as i32 * 16 * e);
+            if !app.foco {
+                escena.poner(Rect::nuevo(x, y, 8 * e, 16 * e), Pieza::Marco { radio: 0, grueso: e, color: t.acento });
+            } else if forma == FormaCursor::Subrayado {
+                escena.fondo(Rect::nuevo(x, y + 14 * e, 8 * e, 2 * e), t.acento);
+            } else if forma == FormaCursor::Barra {
+                escena.fondo(Rect::nuevo(x, y, 2 * e, 16 * e), t.acento);
+            }
         }
         app.mostrar(escena);
     }
@@ -185,14 +193,34 @@ impl Vista {
     }
 }
 
-fn lanzar(s: &Sesion, app: &App) -> Result<(Canal, Proceso), String> {
+/// Lo que corre en la terminal.
+enum Corre {
+    Interprete(Proceso),
+    Linux(EnMarcha),
+}
+
+impl Corre {
+    fn final_en(&self) -> (&nv::Manija, u32) {
+        match self {
+            Corre::Interprete(p) => (p.manija(), senales::TERMINADO),
+            Corre::Linux(e) => (e.0.manija(), senales::LEGIBLE | senales::PAR_CERRADO),
+        }
+    }
+}
+
+/// `linux`: la distribución y la orden; vacío = el intérprete.
+fn lanzar(s: &Sesion, app: &App, linux: &[String], tamano: (u32, u32)) -> Result<(Canal, Corre), String> {
     let (nuestro, suyo) = Canal::crear().map_err(|e| format!("no se pudo crear el canal de la terminal: {}", e.nombre()))?;
+    if !linux.is_empty() {
+        let en_marcha = crate::linux::empezar(s, &app.esc, linux, &suyo, tamano)?;
+        return Ok((nuestro, Corre::Linux(en_marcha)));
+    }
     let escritorio = app.esc.0.conectar_canal().map_err(|f| format!("no hay otra conexión con el escritorio: {}", f))?;
     let proceso = s
         .sistema
         .lanzar(INTERPRETE, &[], &[(sesion::TERMINAL, &suyo), (sesion::ESCRITORIO, &escritorio)])
         .map_err(|f| format!("no se pudo lanzar {}: {}", INTERPRETE, f))?;
-    Ok((nuestro, proceso))
+    Ok((nuestro, Corre::Interprete(proceso)))
 }
 
 pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
@@ -210,7 +238,8 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         pendientes: VecDeque::new(),
     };
     vista.mandar(Entrada::Tamano(columnas, filas));
-    let (canal, proceso) = match lanzar(s, &app) {
+    let de_linux = s.argumentos.get(1..).unwrap_or_default();
+    let (mut canal, mut corre) = match lanzar(s, &app, de_linux, (columnas, filas)) {
         Ok((c, p)) => (Some(c), Some(p)),
         // La ventana se queda abierta con el fallo entero a la vista.
         Err(texto) => {
@@ -221,9 +250,10 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
     let puerto = Puerto::crear().map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
     let observar = |r: Result<(), Error>| r.map_err(|e| format!("no se pudo esperar: {}", e.nombre()));
     observar(puerto.observar(app.v.sucesos.manija(), 1, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL))?;
-    if let (Some(c), Some(p)) = (&canal, &proceso) {
+    if let (Some(c), Some(p)) = (&canal, &corre) {
         observar(puerto.observar(c.manija(), 2, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL))?;
-        observar(puerto.observar(p.manija(), 3, senales::TERMINADO, modo_espera::UNA_VEZ))?;
+        let (fin, cuando) = p.final_en();
+        observar(puerto.observar(fin, 3, cuando, modo_espera::UNA_VEZ))?;
     }
     let mut ultimo = Instante::desde_ns(0);
     let mut sucia = true;
@@ -252,9 +282,17 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
                         vista.raton(m, app.tema.escala.clamp(1, 4) as i32);
                     }
                 }
-                Suceso::Rueda { pasos, .. } => {
-                    vista.rejilla.desplazar(pasos);
+                Suceso::Rueda { x, y, pasos } => {
+                    let e = app.tema.escala.clamp(1, 4) as i32;
+                    let columna = (((x - margen(e)).max(0) / (8 * e)) as u32).min(vista.columnas - 1);
+                    let fila = (((y - margen(e)).max(0) / (16 * e)) as u32).min(vista.filas - 1);
+                    let v = vista.rejilla.rueda(pasos, columna, fila);
+                    vista.mandar_todas(v);
                     vista.seleccion = None;
+                }
+                Suceso::Foco(tiene) => {
+                    let v = vista.rejilla.foco(tiene);
+                    vista.mandar_todas(v);
                 }
                 Suceso::Cerrar => {
                     app.cerrar();
@@ -271,14 +309,16 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
             vista.mandar(Entrada::Tamano(medida.0, medida.1));
             sucia = true;
         }
-        let terminado = proceso
-            .as_ref()
-            .is_some_and(|p| p.esperar(senales::TERMINADO, Instante::ahora().plazo()).is_ok());
+        let terminado = corre.as_ref().is_some_and(|p| {
+            let (fin, cuando) = p.final_en();
+            fin.esperar(cuando, Instante::ahora().plazo()).is_ok()
+        });
+        let mut leido = true;
+        let mut cerrado = false;
         if let Some(c) = &canal {
             // Se junta lo que haya, con un tope para no dejar de dibujar.
             let hasta = Instante::ahora().mas(CUADRO);
             let mut junto = String::new();
-            let mut cerrado = false;
             while junto.len() < 256 * 1024 && !hasta.vencido() {
                 match c.leer() {
                     Ok(m) => junto.push_str(&String::from_utf8_lossy(&m.datos)),
@@ -291,10 +331,16 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
             }
             if !junto.is_empty() {
                 vista.rejilla.escribir(&junto);
+                let v = vista.rejilla.respuestas();
+                vista.mandar_todas(v);
+                if let Some(titulo) = vista.rejilla.titulo_nuevo() {
+                    app.titular(String::from(titulo));
+                }
                 vista.seleccion = None;
                 sucia = true;
             }
-            if cerrado || (terminado && junto.is_empty()) {
+            leido = junto.is_empty();
+            if matches!(corre, Some(Corre::Interprete(_))) && (cerrado || (terminado && junto.is_empty())) {
                 app.cerrar();
                 return Ok(());
             }
@@ -305,6 +351,25 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
             vista.escribir_pendientes(c);
         } else {
             vista.pendientes.clear();
+        }
+        if cerrado {
+            let _ = puerto.cancelar_espera(2);
+            canal = None;
+        }
+        // Una orden de Linux que salió bien cierra la ventana; si no, se queda
+        // con lo que dijo a la vista.
+        if terminado && leido && let Some(Corre::Linux(e)) = &corre {
+            let como = e.esperar_hasta(Instante::ahora().plazo());
+            if como == Ok(Final::Codigo(0)) {
+                app.cerrar();
+                return Ok(());
+            }
+            vista.rejilla.escribir(&match como {
+                Ok(f) => format!("\r\n[terminó con código {}]\r\n", f.como_codigo()),
+                Err(e) => format!("\r\n[linux se fue: {}]\r\n", e.nombre()),
+            });
+            let _ = puerto.cancelar_espera(2);
+            (canal, corre, sucia) = (None, None, true);
         }
         if sucia && ultimo.mas(CUADRO).vencido() {
             vista.dibujar(&mut app);

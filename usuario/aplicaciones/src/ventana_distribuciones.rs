@@ -1,0 +1,282 @@
+//! Las distribuciones de Linux: cuáles hay, instalarlas y quitarlas.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use dibujo::Rect;
+use entorno::ancla::proteccion;
+use entorno::distribuciones::{Avance, Distribucion, EnCurso, Situacion, renglon_de_paso};
+use entorno::sesion::Sesion;
+use entorno::ventanas::{Escritorio, Suceso};
+use nv::interfaz::{PLAZO_INFINITO, modo_espera, senales};
+use nv::tiempo::Instante;
+use nv::{Error, Puerto};
+
+use crate::base::{App, Escena};
+use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+
+const BOTONES: [&str; 3] = ["Instalar", "Quitar", "Actualizar"];
+const VENTANA: u64 = 1;
+const PROGRESO: u64 = 2;
+
+enum Para {
+    Quitar(String),
+    ConSuperSudo(String, bool),
+}
+
+#[derive(Default)]
+struct Vista {
+    catalogo: Vec<Distribucion>,
+    lista: Lista,
+    /// Lo que se está instalando o quitando.
+    curso: Option<EnCurso>,
+    avance: String,
+    parte: (u64, u64),
+    error: String,
+    dialogo: Option<(Dialogo, Para)>,
+}
+
+struct Zonas {
+    botones: Vec<Rect>,
+    lista: Rect,
+    barra: Rect,
+    avance: Rect,
+    error: Rect,
+}
+
+fn zonas(escena: &Escena) -> Zonas {
+    let (em, r) = (escena.em(), escena.renglon());
+    let (botones, y) = botonera(escena, &BOTONES);
+    let ancho = escena.ancho - em;
+    let error = Rect::nuevo(em / 2, escena.alto - r - em / 2, ancho, r);
+    let barra = Rect::nuevo(em / 2, error.y - r / 2 - em / 2, ancho, r / 2);
+    let avance = Rect::nuevo(em / 2, barra.y - r, ancho, r);
+    let lista = Rect::nuevo(em / 2, y, ancho, avance.y - y - em / 2);
+    Zonas { botones, lista, barra, avance, error }
+}
+
+/// Alto de cada distribución, en renglones de la lista.
+const RENGLONES: i32 = 2;
+
+impl Vista {
+    fn cargar(&mut self, s: &Sesion) {
+        let Some(d) = &s.distribuciones else {
+            self.error = String::from("el servicio de distribuciones no corre");
+            return;
+        };
+        match d.catalogo() {
+            Ok(c) => self.catalogo = c,
+            Err(f) => self.error = format!("{}", f),
+        }
+    }
+
+    fn elegida(&self) -> Option<&Distribucion> {
+        self.catalogo.get(self.lista.elegido)
+    }
+
+    /// Empieza el trabajo; si lo niega una protección, pide el super sudo.
+    fn pedir(&mut self, s: &Sesion, id: String, quitar: bool) {
+        self.error.clear();
+        match empezar(s, &id, quitar) {
+            Ok(c) => {
+                self.curso = Some(c);
+                self.avance = String::from(if quitar { "Quitando…" } else { "Instalando…" });
+                self.parte = (0, 0);
+            }
+            Err(f) if f.error == Error::SinDerechos => {
+                let mut campo = Campo::nuevo("");
+                campo.oculto = true;
+                let d = Dialogo::nuevo("Super sudo", format!("{}", f), Some(campo), &["Seguir", "Cancelar"]);
+                self.dialogo = Some((d, Para::ConSuperSudo(id, quitar)));
+            }
+            Err(f) => self.error = format!("{}", f),
+        }
+    }
+
+    fn contestar(&mut self, s: &Sesion, boton: usize) {
+        let Some((d, para)) = self.dialogo.take() else { return };
+        if boton != 0 {
+            return;
+        }
+        match para {
+            Para::Quitar(id) => self.pedir(s, id, true),
+            Para::ConSuperSudo(id, quitar) => {
+                let clave = d.campo.as_ref().map(Campo::valor).unwrap_or_default();
+                let que = if quitar { proteccion::SISTEMA } else { proteccion::GESTORES };
+                if let Err(f) = s.ancla.levantar(que, 1, clave.as_bytes()) {
+                    self.error = format!("el super sudo no se levantó: {}", f);
+                    return;
+                }
+                self.pedir(s, id, quitar);
+                if let Err(f) = s.ancla.bajar() {
+                    self.error = format!("el super sudo no se pudo bajar: {}", f);
+                }
+            }
+        }
+    }
+
+    fn apretado(&mut self, s: &Sesion, i: usize) {
+        if i == 2 {
+            self.error.clear();
+            return self.cargar(s);
+        }
+        let Some(d) = self.elegida() else { return };
+        let (id, nombre, situacion) = (d.id.clone(), d.nombre.clone(), d.situacion);
+        if self.curso.is_some() || situacion == Situacion::EnCurso {
+            self.error = String::from("ya hay un trabajo en curso");
+        } else if i == 0 {
+            self.pedir(s, id, false);
+        } else if situacion == Situacion::SinInstalar {
+            self.error = format!("«{}» no está instalada", nombre);
+        } else {
+            let texto = format!("Quitar «{}» con todo lo instalado en ella.", nombre);
+            let mut d = Dialogo::nuevo("Quitar distribución", texto, None, &["Quitar", "Cancelar"]);
+            d.enfocar(1);
+            self.dialogo = Some((d, Para::Quitar(id)));
+        }
+    }
+
+    /// Lo que haya llegado del trabajo; `true` si terminó.
+    fn seguir(&mut self, s: &Sesion) -> bool {
+        loop {
+            let Some(c) = &self.curso else { return false };
+            match c.siguiente(Instante::ahora().plazo()) {
+                Ok(Avance::Paso { texto, hecho, total }) => {
+                    self.avance = renglon_de_paso(&texto, hecho, total);
+                    self.parte = (hecho, total);
+                    continue;
+                }
+                Ok(Avance::Lista) => self.avance = String::from("Hecho."),
+                Ok(Avance::Fallo(t)) => {
+                    self.avance.clear();
+                    self.error = t;
+                }
+                Err(Error::PlazoVencido | Error::Interrumpido) => return false,
+                Err(e) => self.error = format!("se perdió el avance: {}", e.nombre()),
+            }
+            self.curso = None;
+            self.parte = (0, 0);
+            self.cargar(s);
+            // Que las órdenes y aplicaciones nuevas aparezcan enseguida.
+            if let Some(Err(f)) = s.linux.as_ref().map(|l| l.releer()) {
+                self.error = format!("linux no volvió a leer las distribuciones: {}", f);
+            }
+            return true;
+        }
+    }
+
+    fn suceso(&mut self, x: &Suceso, app: &App, s: &Sesion) {
+        let escena = app.escena();
+        let z = zonas(&escena);
+        if let Some((d, _)) = &mut self.dialogo {
+            if let Some(b) = d.suceso(&escena, x, &app.esc) {
+                self.contestar(s, b);
+            }
+            return;
+        }
+        let alto = RENGLONES * escena.renglon();
+        let visibles = Lista::visibles(z.lista, alto);
+        match x {
+            Suceso::Tecla(t) if t.presionada => {
+                self.lista.tecla(t, self.catalogo.len(), visibles);
+            }
+            Suceso::Rueda { pasos, .. } => self.lista.rueda(*pasos, self.catalogo.len(), visibles),
+            Suceso::Raton { .. } => {
+                let Some(m) = Raton::de(x) else { return };
+                if m.pulsado(IZQUIERDO)
+                    && let Some(i) = z.botones.iter().position(|r| m.en(*r))
+                {
+                    return self.apretado(s, i);
+                }
+                self.lista.raton(z.lista, alto, escena.e, self.catalogo.len(), m);
+            }
+            _ => {}
+        }
+    }
+
+    fn dibujar(&mut self, app: &mut App) {
+        let mut escena = app.escena();
+        let t = escena.tema;
+        let z = zonas(&escena);
+        let (em, r) = (escena.em(), escena.renglon());
+        for (rect, texto) in z.botones.iter().zip(BOTONES) {
+            boton(&mut escena, *rect, texto, false);
+        }
+        let alto = RENGLONES * r;
+        let visibles = Lista::visibles(z.lista, alto);
+        self.lista.ajustar(self.catalogo.len(), visibles);
+        for (n, i) in (self.lista.primero..self.catalogo.len()).take(visibles).enumerate() {
+            let Some(d) = self.catalogo.get(i) else { break };
+            let fila = Rect::nuevo(z.lista.x, z.lista.y + n as i32 * alto, z.lista.ancho, alto);
+            if i == self.lista.elegido {
+                escena.redondo(fila, t.realce);
+            }
+            let como = match d.situacion {
+                Situacion::SinInstalar => "",
+                Situacion::Lista => " · instalada",
+                Situacion::EnCurso => " · en curso",
+                Situacion::AMedias => " · a medias",
+            };
+            let texto = Rect::nuevo(fila.x + em, fila.y, fila.ancho - 2 * em, r);
+            escena.texto(texto, format!("{} ({}){}", d.nombre, d.gestor, como), t.texto);
+            escena.texto(Rect::nuevo(texto.x, fila.y + r, texto.ancho, r), d.descripcion.as_str(), t.tenue);
+        }
+        escena.texto(z.avance, self.avance.as_str(), t.texto);
+        let (hecho, total) = self.parte;
+        if total > 0 {
+            escena.redondo(z.barra, t.realce);
+            let ancho = (u128::from(hecho.min(total)) * z.barra.ancho.max(0) as u128 / u128::from(total)) as i32;
+            escena.redondo(Rect::nuevo(z.barra.x, z.barra.y, ancho, z.barra.alto), t.acento);
+        }
+        escena.texto(z.error, self.error.as_str(), t.error);
+        if let Some((d, _)) = &mut self.dialogo {
+            d.dibujar(&mut escena);
+        }
+        app.mostrar(escena);
+    }
+}
+
+fn empezar(s: &Sesion, id: &str, quitar: bool) -> Result<EnCurso, entorno::Fallo> {
+    let d = s.distribuciones.as_ref().ok_or_else(|| entorno::Fallo::nuevo(Error::NoEncontrado, "el servicio de distribuciones no corre"))?;
+    // Una conexión nueva: hereda lo levantado.
+    let ancla = s.ancla.conectar()?;
+    if quitar { d.quitar(id, &ancla) } else { d.instalar(id, &ancla) }
+}
+
+pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
+    let mut app = App::nueva(esc, "Distribuciones de Linux", 620, 440)?;
+    let mut x = Vista::default();
+    x.cargar(s);
+    let falla = |e: Error| format!("no se pudo esperar: {}", e.nombre());
+    let puerto = Puerto::crear().map_err(falla)?;
+    puerto.observar(app.v.sucesos.manija(), VENTANA, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
+    let mut observando = false;
+    loop {
+        if let Some(c) = &x.curso
+            && !observando
+        {
+            puerto.observar(c.0.manija(), PROGRESO, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
+            observando = true;
+        }
+        x.dibujar(&mut app);
+        match puerto.esperar_uno(PLAZO_INFINITO) {
+            Ok(_) => {}
+            Err(e) => return Err(falla(e)),
+        }
+        if x.seguir(s) && observando {
+            let _ = puerto.cancelar_espera(PROGRESO);
+            observando = false;
+        }
+        let sucesos = app.pendientes().map_err(|e| format!("se perdió la ventana: {}", e.nombre()))?;
+        for suceso in &sucesos {
+            if *suceso == Suceso::Cerrar {
+                // Lo que esté en curso sigue sin la ventana.
+                app.cerrar();
+                return Ok(());
+            }
+            x.suceso(suceso, &app, s);
+        }
+    }
+}

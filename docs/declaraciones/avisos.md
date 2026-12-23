@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/avisos/
 depende_de: [nucleo, cpu, sinc, tareas, memoria, objetos, llamadas, fallos, depurador, pila-sombra]
 decisiones: [D-016, D-029, D-031, D-035, D-045]
-errores: []
+errores: [E-239, E-249]
 zonas_protegidas:
   - ruta: nucleo/src/avisos/marco.rs
     huella: ""
@@ -95,7 +95,8 @@ completa ([D-035](../decisiones/D-035.md)).
 - `RangosReparo` (const `nuevo()`): hasta 16; `fijar(inicio, fin, reparo)`
   (`reparo == 0` quita, `NoEncontrado` si no estaba; un rango nuevo que pisa a
   otro da `YaExiste`; `SinRecursos` sin lugar), `buscar(rip)`.
-  `buscar_reparo(&Proceso, rip)` para `memoria::fallo`.
+  `buscar_reparo(&Proceso, rip)` para `memoria::fallo`. Son de cada proceso:
+  los que comparten zona anfitriona registran cada uno los suyos.
 
 ### Modo huésped (`avisos::huesped`)
 - `EstadoHuespedHilo` (const `nuevo()`, `en_huesped()`, `al_sacar_de_cpu()`,
@@ -117,9 +118,17 @@ completa ([D-035](../decisiones/D-035.md)).
   entonces escribe `EstadoHuesped` (y el área vectorial) en su memoria. Si esa
   escritura falla, `rax = -DireccionInvalida`. Nunca va a un canal de excepciones.
 - `expulsar(&Arc<Hilo>)`: deja la expulsión pendiente; si el hilo está en modo
-  huésped, lo hace revisar (interrupción a su CPU).
+  huésped, lo hace revisar (interrupción a su CPU, o corta la espera del fallo
+  de página en que duerma). El hilo puede ser de otro proceso. No despierta
+  ninguna otra espera, varias sin consumir cuentan como una y a un hilo
+  terminado es `EstadoIncorrecto`.
+- Sin `HUESPED_VECTORIAL_PROPIO` el estado vectorial es uno solo por hilo y lo
+  conserva el cambio de hilo entero (x87, SSE, AVX y PKRU), también entre CPU.
+  Un hilo pone el suyo con `xrstor` desde modo usuario: el núcleo no interviene.
 
 ### Pila sombra de usuario
+- PKRU nunca se comparte: cada entrada pone el del huésped y cada salida el del
+  anfitrión, antes de escribir en su memoria (E-249).
 - Al armar un aviso con la pila sombra de usuario activa, `marco::armar`
   escribe con `WRUSS` el testigo `ssp | TESTIGO_AVISO_PILA_SOMBRA` en
   `ssp − 8` y deja `PL3_SSP` debajo; `AvisoVolver` busca hacia arriba el
@@ -172,6 +181,11 @@ Los cuerpos de las funciones mientras cumplan estos contratos;
   `al_poner_en_cpu` del estado de huésped al cambiar de hilo, y vuelve a
   revisar lo pendiente después de `avisos::al_volver_a_usuario`.
 
+- Quien expulsa escribe la marca y mira `en_huesped`; quien entra escribe
+  `en_huesped` y mira la marca. Los dos lados llevan una barrera `SeqCst` entre
+  escribir y mirar: sin ella la expulsión se pierde
+  ([E-239](../errores/E-239.md)).
+
 ## Pruebas
 `inicio` instala un manejador con pila alterna, se envía avisos a sí mismo y a
 otro hilo (enmascarados y no), comprueba el marco (registros, estado vectorial
@@ -181,7 +195,9 @@ excepciones del proceso (cambiando `rip`) y otra que nadie resuelve (el
 proceso termina y su fallo aparece completo), usa un rango de reparo, entra en
 modo huésped con estado vectorial propio y sale por `syscall`, por excepción,
 por aviso y por expulsión desde otro hilo, y con un punto de depuración del
-huésped. Muestra en pantalla el resultado de cada paso.
+huésped. Muestra en pantalla el resultado de cada paso. La expulsión se prueba
+además contra un hilo de otro proceso: corriendo, dormido en un futex, esperando
+al paginador, terminado y 20000 veces justo al entrar.
 
 Con la pila sombra de usuario activa, todas las pruebas de avisos de
 `inicio` pasan por el testigo de aviso.

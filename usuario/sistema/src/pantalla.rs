@@ -3,6 +3,9 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use dibujo::rejilla::Rejilla;
 
 use entorno::Tecla;
 use entorno::terminal::{Entrada, tecla};
@@ -93,17 +96,30 @@ pub struct Terminal {
     pub clave: u64,
     /// Lo que todavía no cupo en el canal (`sistema.al_entrar`).
     pendiente: Vec<Entrada>,
+    /// El emulador de la terminal: la consola del núcleo solo entiende unas
+    /// pocas secuencias y recibe lo que él le repite.
+    rejilla: RefCell<Rejilla>,
 }
 
 impl Terminal {
     pub fn nueva(canal: Canal, clave: u64) -> Terminal {
-        let t = Terminal { canal, clave, pendiente: Vec::new() };
+        let medida = tamano();
+        let (columnas, filas) = match medida {
+            Entrada::Tamano(c, f) => (c, f),
+            _ => (80, 25),
+        };
+        let mut rejilla = Rejilla::nueva(columnas, filas);
+        rejilla.con_espejo();
+        let t = Terminal { canal, clave, pendiente: Vec::new(), rejilla: RefCell::new(rejilla) };
         // Es siempre el primer mensaje.
-        let _ = t.canal.escribir(&tamano().bytes());
+        let _ = t.canal.escribir(&medida.bytes());
         t
     }
 
     pub fn enviar(&mut self, e: Entrada) {
+        if let Entrada::Tamano(c, f) = e {
+            self.rejilla.borrow_mut().cambiar_tamano(c, f);
+        }
         self.pendiente.push(e);
         self.vaciar();
     }
@@ -128,8 +144,14 @@ impl Terminal {
         for _ in 0..64 {
             match self.canal.leer() {
                 Ok(m) => {
+                    let mut rejilla = self.rejilla.borrow_mut();
+                    rejilla.escribir(&String::from_utf8_lossy(&m.datos));
                     // Un error de la consola no se puede decir en la consola.
-                    let _ = nv::consola::escribir(&String::from_utf8_lossy(&m.datos));
+                    let _ = nv::consola::escribir(&rejilla.tomar_espejo());
+                    for respuesta in rejilla.respuestas() {
+                        // Un programa que no lee pierde lo que pidió.
+                        let _ = self.canal.escribir(&respuesta.bytes());
+                    }
                 }
                 Err(nv::Error::DebeEsperar) => return true,
                 Err(_) => return false,

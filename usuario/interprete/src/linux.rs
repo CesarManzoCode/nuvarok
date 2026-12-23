@@ -1,0 +1,210 @@
+//! Las órdenes de Linux, que corre `linux`, y las distribuciones.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use entorno::distribuciones::{Avance, Distribuciones, Situacion, renglon_de_paso};
+use entorno::linux::{Final, Linux, Trabajo};
+use entorno::llamar::{Fallo, R};
+use entorno::sesion;
+use nv::interfaz::senales;
+use nv::tiempo::{Duracion, plazo_en};
+use nv::{Canal, Error};
+
+use crate::consola::CORTADO;
+use crate::shell::{Es, Hecho, Shell};
+
+const SENAL_INTERRUPCION: i32 = 2;
+
+impl Shell {
+    /// Pide algo a `linux`; si murió, le pide a `sistema` la que la reemplaza.
+    fn con_linux<T>(&mut self, pedir: impl Fn(&Linux) -> R<T>) -> R<T> {
+        if let Some(l) = &self.linux {
+            match pedir(l) {
+                Err(f) if f.error == Error::ParCerrado => {}
+                r => return r,
+            }
+        }
+        let nueva = Linux::nuevo(self.sistema.canal(sesion::LINUX)?);
+        pedir(self.linux.insert(nueva))
+    }
+
+    fn con_distribuciones<T>(&mut self, pedir: impl Fn(&Distribuciones) -> R<T>) -> R<T> {
+        if let Some(d) = &self.distribuciones {
+            match pedir(d) {
+                Err(f) if f.error == Error::ParCerrado => {}
+                r => return r,
+            }
+        }
+        let nueva = Distribuciones::nuevo(self.sistema.canal(sesion::DISTRIBUCIONES)?);
+        pedir(self.distribuciones.insert(nueva))
+    }
+
+    /// Lo que no es una orden: un programa de Nuvarok o una orden de Linux.
+    pub fn desconocida(&mut self, a: &[String], es: &mut Es) -> Hecho {
+        let Some((nombre, args)) = a.split_first() else { return Ok(()) };
+        let programas = self.sistema.programas().map_err(|f| format!("{}", f))?;
+        if programas.iter().any(|p| p == nombre || p.strip_suffix(".elf") == Some(nombre)) {
+            return self.lanzar(nombre, args, false, es);
+        }
+        // Una ruta a un programa de Linux, o un nombre que alguna distribución
+        // tiene.
+        let esta = if nombre.contains('/') {
+            let ruta = self.ruta(nombre);
+            Ok(self.fs().atributos(&ruta).is_ok())
+        } else {
+            match self.con_linux(|l| l.buscar("", nombre)) {
+                Ok(_) => Ok(true),
+                Err(f) if f.error == Error::NoEncontrado => Ok(false),
+                Err(f) => Err(f),
+            }
+        };
+        match esta {
+            Ok(true) => self.correr_linux("", a, es),
+            Ok(false) => Err(self.no_hay()),
+            Err(f) => Err(format!("no hay tal orden en Nuvarok y no se pudo buscar en Linux: {}", f)),
+        }
+    }
+
+    fn no_hay(&mut self) -> String {
+        let mut texto = String::from("no hay tal orden ni programa");
+        if let Ok(catalogo) = self.con_distribuciones(Distribuciones::catalogo)
+            && !catalogo.iter().any(|d| d.situacion == Situacion::Lista)
+        {
+            texto.push_str(
+                "\n  No hay ninguna distribución de Linux instalada: «distribuciones» dice cuáles hay y\n  «distribuciones instalar <id>» instala una.",
+            );
+            let elegida = self.configuracion.leer("linux.distribucion").unwrap_or_default();
+            if !elegida.is_empty() {
+                texto.push_str(&format!(" La elegida: «distribuciones instalar {}».", elegida));
+            }
+        }
+        texto
+    }
+
+    pub fn orden_linux(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        match args.split_first() {
+            Some((distribucion, orden)) if !orden.is_empty() => self.correr_linux(distribucion, orden, es),
+            _ => Err(String::from("uso: linux <distribucion> <orden…>")),
+        }
+    }
+
+    /// Corre una orden de Linux prestándole la terminal, el ancla y el
+    /// escritorio, y espera su final.
+    fn correr_linux(&mut self, distribucion: &str, argumentos: &[String], es: &mut Es) -> Hecho {
+        if es.entrada.is_some() {
+            return Err(String::from("los programas no reciben «|» ni «<»; solo las órdenes del intérprete"));
+        }
+        let orden = argumentos.first().cloned().unwrap_or_default();
+        let (columnas, filas) = self.consola.tamano();
+        let trabajo = Trabajo {
+            distribucion: String::from(distribucion),
+            argumentos: argumentos.to_vec(),
+            entorno: self.entorno_orden.clone(),
+            directorio: self.dir.clone(),
+            terminal: Some((columnas as u32, filas as u32)),
+            ..Trabajo::default()
+        };
+        let terminal = match self.consola.terminal {
+            Some(_) => Some(Canal::crear().map_err(|e| String::from(e.nombre()))?),
+            None => None,
+        };
+        // Lo levantado pasa a la conexión nueva: con él, el programa es root.
+        let ancla = self.ancla.conectar().map_err(|f| format!("otra conexión con ancla: {}", f));
+        let ancla = ancla.map_err(|t| self.aviso(&t)).ok();
+        let escritorio = self.escritorio.as_ref().and_then(|e| e.0.conectar_canal().ok());
+        let en_marcha = self
+            .con_linux(|l| {
+                let suya = terminal.as_ref().map(|t| &t.1);
+                l.ejecutar(&trabajo, suya, ancla.as_ref().map(|a| a.0.canal()), escritorio.as_ref())
+            })
+            .map_err(|f| format!("no se pudo correr «{}»: {}", orden, f))?;
+        if let Some((mio, suyo)) = terminal {
+            drop(suyo);
+            let fin = (en_marcha.0.manija(), senales::LEGIBLE | senales::PAR_CERRADO);
+            self.consola.atender(&mio, fin, None, es.salida.as_mut())?;
+        }
+        match en_marcha.esperar() {
+            Ok(Final::Codigo(0)) => Ok(()),
+            Ok(Final::Senal(SENAL_INTERRUPCION)) => {
+                self.consola.cortar();
+                Err(String::from(CORTADO))
+            }
+            Ok(f @ Final::Codigo(_)) => Err(format!("«{}» terminó con código {}", orden, f.como_codigo())),
+            Ok(f @ Final::Senal(s)) => Err(format!("«{}» terminó por la señal {} (código {})", orden, s, f.como_codigo())),
+            Err(e) => Err(format!("linux se fue sin decir cómo terminó «{}»: {}", orden, e.nombre())),
+        }
+    }
+
+    pub fn orden_distribuciones(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match args[..] {
+            [] | ["lista"] => {
+                for d in self.con_distribuciones(Distribuciones::catalogo).map_err(|f| format!("{}", f))? {
+                    let como = match d.situacion {
+                        Situacion::SinInstalar => "",
+                        Situacion::Lista => "instalada",
+                        Situacion::EnCurso => "en curso",
+                        Situacion::AMedias => "a medias",
+                    };
+                    let s = format!("{:<8} {:<18} {:<8} {:<10} {}", d.id, d.nombre, d.gestor, como, d.descripcion);
+                    self.linea(es, &s);
+                }
+                Ok(())
+            }
+            ["instalar", id] => self.trabajo_de_distribucion(id, false, es),
+            ["quitar", id] => {
+                self.consola.confirmar(&format!("Se quita «{}» con todo lo instalado en ella.", id))?;
+                self.trabajo_de_distribucion(id, true, es)
+            }
+            _ => Err(String::from("ver «ayuda distribuciones»")),
+        }
+    }
+
+    fn trabajo_de_distribucion(&mut self, id: &str, quitar: bool, es: &mut Es) -> Hecho {
+        let ancla = self.ancla.conectar().map_err(|f| format!("otra conexión con ancla: {}", f))?;
+        let en_curso = self
+            .con_distribuciones(|d| if quitar { d.quitar(id, &ancla) } else { d.instalar(id, &ancla) })
+            .map_err(|f: Fallo| format!("{}", f))?;
+        let mut anterior = String::new();
+        loop {
+            if self.consola.seguir().is_err() {
+                self.consola.escribir("\n");
+                self.linea(es, "sigue en segundo plano; «distribuciones» dice cómo va");
+                return Err(String::from(CORTADO));
+            }
+            match en_curso.siguiente(plazo_en(Duracion::desde_ms(200))) {
+                Ok(Avance::Paso { texto, hecho, total }) => {
+                    // Cada paso en su renglón; su avance se escribe encima.
+                    if es.salida.is_none() {
+                        if !anterior.is_empty() && anterior != texto {
+                            self.consola.escribir("\n");
+                        }
+                        self.consola.escribir(&format!("\r{}\x1b[K", renglon_de_paso(&texto, hecho, total)));
+                        anterior = texto;
+                    }
+                }
+                Ok(fin) => {
+                    if !anterior.is_empty() {
+                        self.consola.escribir("\n");
+                    }
+                    // Que las órdenes nuevas se encuentren enseguida.
+                    if let Err(f) = self.con_linux(Linux::releer) {
+                        self.aviso(&format!("linux no volvió a leer las distribuciones: {}", f));
+                    }
+                    return match fin {
+                        Avance::Fallo(t) => Err(t),
+                        _ => {
+                            self.linea(es, if quitar { "quitada" } else { "instalada" });
+                            Ok(())
+                        }
+                    };
+                }
+                Err(Error::PlazoVencido | Error::Interrumpido) => {}
+                Err(e) => return Err(format!("se perdió el avance: {}", e.nombre())),
+            }
+        }
+    }
+}

@@ -50,6 +50,10 @@ pub struct Ventana {
     pub dialogo: bool,
     pub flotante: bool,
     pub completa: bool,
+    /// Fuera de la vista hasta que se restaure.
+    pub minimizada: bool,
+    /// Sin borde ni título.
+    pub sin_marco: bool,
     pub espacio: usize,
     /// El tamaño que pidió para su contenido.
     pub pedido: (i32, i32),
@@ -258,7 +262,58 @@ impl Gestor {
     }
 
     pub fn ocupado(&self, espacio: usize) -> bool {
-        self.ventanas.iter().any(|v| v.espacio == espacio)
+        self.ventanas.iter().any(|v| v.espacio == espacio && !v.minimizada)
+    }
+
+    /// Un número que no usa ninguna ventana del mosaico.
+    pub fn numero_nuevo(&mut self) -> u32 {
+        let id = self.siguiente;
+        self.siguiente += 1;
+        id
+    }
+
+    pub fn quitar_marco(&mut self, id: u32, ahora: u64) {
+        if let Some(v) = self.ventana_mut(id) {
+            v.sin_marco = true;
+        }
+        self.acomodar(ahora);
+    }
+
+    /// Las minimizadas y sus títulos.
+    pub fn minimizadas(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.ventanas.iter().filter(|v| v.minimizada).map(|v| (v.id, v.titulo.as_str()))
+    }
+
+    pub fn minimizar(&mut self, id: u32, ahora: u64) {
+        let Some(v) = self.ventana_mut(id) else { return };
+        if v.minimizada {
+            return;
+        }
+        v.minimizada = true;
+        v.completa = false;
+        let n = v.espacio;
+        self.espacios[n].arbol.quitar(id);
+        self.espacios[n].historia.retain(|x| *x != id);
+        if self.arrastre.is_some_and(|a| a.0 == id) {
+            self.arrastre = None;
+        }
+        self.acomodar(ahora);
+    }
+
+    /// Vuelve a la vista, en el espacio actual y con el foco.
+    pub fn restaurar(&mut self, id: u32, ahora: u64) {
+        let actual = self.actual;
+        let Some(v) = self.ventana_mut(id) else { return };
+        if !v.minimizada {
+            return;
+        }
+        (v.minimizada, v.espacio) = (false, actual);
+        if !v.flotante {
+            let junto = self.espacios[actual].historia.last().copied();
+            self.espacios[actual].arbol.insertar(id, junto);
+        }
+        self.espacios[actual].historia.push(id);
+        self.acomodar(ahora);
     }
 
     pub fn foco(&self) -> Option<u32> {
@@ -286,6 +341,8 @@ impl Gestor {
             dialogo,
             flotante,
             completa: false,
+            minimizada: false,
+            sin_marco: false,
             espacio: self.actual,
             pedido,
             libre,
@@ -335,6 +392,9 @@ impl Gestor {
     }
 
     pub fn enfocar(&mut self, id: u32, ahora: u64) {
+        if self.ventana(id).is_some_and(|v| v.minimizada) {
+            self.restaurar(id, ahora);
+        }
         let Some(v) = self.ventana(id) else { return };
         let (espacio, flotante) = (v.espacio, v.flotante);
         self.ir_a(espacio, ahora);
@@ -512,7 +572,7 @@ impl Gestor {
             });
         };
         let todas = &self.ventanas;
-        let aqui = || todas.iter().filter(move |v| v.espacio == n);
+        let aqui = || todas.iter().filter(move |v| v.espacio == n && !v.minimizada);
         if let Some(c) = self.completa_de(n) {
             aqui().filter(|v| v.id == c).for_each(&mut poner);
             aqui().filter(|v| v.dialogo && v.id != c).for_each(&mut poner);
@@ -547,11 +607,13 @@ impl Gestor {
 
     /// Si la ventana está en el espacio a la vista.
     pub fn a_la_vista(&self, id: u32) -> bool {
-        self.ventana(id).is_some_and(|v| v.espacio == self.actual && self.completa_de(v.espacio).is_none_or(|c| c == id || v.dialogo))
+        self.ventana(id).is_some_and(|v| {
+            !v.minimizada && v.espacio == self.actual && self.completa_de(v.espacio).is_none_or(|c| c == id || v.dialogo)
+        })
     }
 
     pub fn titulo_de(&self, v: &Ventana) -> i32 {
-        if v.completa {
+        if v.completa || v.sin_marco {
             0
         } else if v.dialogo {
             alto_de_titulo(self.medidas.escala)
@@ -562,7 +624,7 @@ impl Gestor {
 
     /// El lugar del contenido dentro de un marco.
     pub fn cliente(&self, v: &Ventana, marco: Rect) -> Rect {
-        if v.completa {
+        if v.completa || v.sin_marco {
             return marco;
         }
         let (b, t) = (self.medidas.borde, self.titulo_de(v));
@@ -593,7 +655,7 @@ impl Gestor {
         for item in escena.iter().rev() {
             let v = self.ventana(item.id)?;
             let r = v.marco;
-            if v.completa {
+            if v.completa || v.sin_marco {
                 if r.contiene(x, y) {
                     return Some((v.id, Zona::Contenido(x - r.x, y - r.y)));
                 }

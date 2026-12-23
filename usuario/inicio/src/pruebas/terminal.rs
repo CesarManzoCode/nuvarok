@@ -238,6 +238,19 @@ fn instalacion() -> R {
     Ok(String::from("partición anterior, espacio libre, claves, plan y opción de arranque (sin tocar discos)"))
 }
 
+fn gestores() -> R {
+    let hay = ["pacman", "apt"];
+    let elegidos = ["1", " apt ", "ninguno", "3", "yum", ""].map(|t| instalador::gestor_elegido(t, &hay));
+    exigir(elegidos == [Some(Some(0)), Some(Some(1)), Some(None), None, None, None], || format!("{:?}", elegidos))?;
+    Ok(String::from("número, nombre, «ninguno» y lo que no está"))
+}
+
+fn personalidades() -> R {
+    let elegidas = ["1", " ninguna ", "linux", "2", "3", "windows", ""].map(instalador::personalidad_elegida);
+    exigir(elegidas == [Some("linux"), Some("ninguna"), Some("linux"), Some("ninguna"), None, None, None], || format!("{:?}", elegidas))?;
+    Ok(String::from("número, nombre y lo que no está"))
+}
+
 pub fn ejecutar(informe: &mut Informe) {
     informe.seccion("terminal: teclado, renglón, intérprete e instalador");
     informe.probar("Distribuciones de teclado", distribuciones);
@@ -247,4 +260,6 @@ pub fn ejecutar(informe: &mut Informe) {
     informe.probar("Comodines y rutas", comodines);
     informe.probar("Completado, permisos y editor", completado_permisos_y_texto);
     informe.probar("Plan de la instalación", instalacion);
+    informe.probar("Personalidad en la instalación", personalidades);
+    informe.probar("Gestor de paquetes en la instalación", gestores);
 }

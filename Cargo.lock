@@ -81,6 +81,7 @@ dependencies = [
 name = "btrfs"
 version = "0.1.0"
 dependencies = [
+ "compresion",
  "comun",
  "cripto",
 ]
@@ -115,6 +116,10 @@ dependencies = [
  "comun",
  "cripto",
 ]
+
+[[package]]
+name = "compresion"
+version = "0.1.0"
 
 [[package]]
 name = "comun"
@@ -164,6 +169,19 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "distribuciones"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
+ "cripto",
+ "entorno",
+ "paquetes",
+ "red",
 ]
 
 [[package]]
@@ -246,6 +264,7 @@ dependencies = [
  "interprete",
  "maquinas",
  "ntfs",
+ "paquetes",
  "politica-energia",
  "raid",
  "red",
@@ -289,6 +308,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "linux"
+version = "0.1.0"
+dependencies = [
+ "archivos",
+ "biblioteca",
+ "comun",
+ "entorno",
+ "red",
+ "sonido",
+ "usuarios",
+]
+
+[[package]]
 name = "maquinas"
 version = "0.1.0"
 dependencies = [
@@ -312,6 +344,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "paquetes"
+version = "0.1.0"
+dependencies = [
+ "compresion",
+ "cripto",
+]
+
+[[package]]
 name = "politica-energia"
 version = "0.1.0"
 dependencies = [
@@ -330,6 +370,10 @@ dependencies = [
 
 [[package]]
 name = "prueba-dinamica-biblioteca"
+version = "0.1.0"
+
+[[package]]
+name = "prueba-linux"
 version = "0.1.0"
 
 [[package]]

@@ -52,6 +52,8 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("lanzar", [], "programas", "corre un programa (--aparte: sin esperarlo)", "lanzar [--aparte] programa [argumentos…]", ["lanzar aplicaciones"]),
     ficha!("procesos", ["ps"], "programas", "lo que corre en esta sesión", "procesos", ["procesos"]),
     ficha!("terminar", ["kill"], "programas", "termina un proceso", "terminar <id>", ["terminar 12"]),
+    ficha!("linux", [], "programas", "corre una orden de una distribución de Linux concreta", "linux <distribucion> <orden…>\n     (sin «linux», una orden que Nuvarok no tiene se busca en las distribuciones instaladas)", ["linux arch pacman -S htop", "sudo linux debian apt install htop"]),
+    ficha!("distribuciones", [], "programas", "las distribuciones de Linux y sus gestores de paquetes", "distribuciones [lista] | instalar <id> | quitar <id>\n     (la primera es libre; otra más y quitar piden el super sudo)", ["distribuciones", "distribuciones instalar arch", "sudo distribuciones instalar debian"]),
     ficha!("estado", [], "equipo", "memoria, procesador y tiempo encendido", "estado", ["estado"]),
     ficha!("fecha", ["date"], "equipo", "fecha y hora en su zona", "fecha", ["fecha"]),
     ficha!("apagar", ["poweroff"], "equipo", "apaga la máquina", "apagar", ["apagar"]),

@@ -13,6 +13,7 @@ mod consola;
 mod editor;
 mod equipo;
 mod gestion;
+mod linux;
 mod shell;
 
 use biblioteca as nv;

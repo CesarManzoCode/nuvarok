@@ -462,8 +462,12 @@ pub enum Llamada {
     ///   anfitrión y huésped comparten los registros vectoriales.
     HuespedEntrar = 86,
     /// (hilo) -> 0. Obliga a un hilo en modo huésped a salir (con
-    /// `SalidaHuesped::Expulsado`). Si el hilo no está en modo huésped, la
-    /// expulsión queda pendiente y su próxima entrada sale al instante.
+    /// `SalidaHuesped::Expulsado`), también si espera a que se resuelva un
+    /// fallo de página del huésped (el acceso se repite en la próxima entrada).
+    /// Si el hilo no está en modo huésped, la expulsión queda pendiente y su
+    /// próxima entrada sale al instante; no lo despierta de una espera. Vale
+    /// para hilos de otros procesos; sobre uno terminado es `EstadoIncorrecto`.
+    /// Varias expulsiones sin consumir cuentan como una.
     HuespedExpulsar = 87,
     /// (mascara) -> número de aviso. Consume de forma atómica el aviso
     /// pendiente de menor número dentro de `mascara` (aunque esté bloqueado);
@@ -473,6 +477,10 @@ pub enum Llamada {
     /// una instrucción en `[inicio, fin)` produce un fallo de página que no se
     /// puede resolver, el núcleo continúa en `reparo` con `rax = -DireccionInvalida`
     /// en vez de entregar una excepción. Hasta 16 rangos por proceso; `reparo == 0` quita el rango.
+    /// Vale para cualquier fallo de página sin resolver (sin región, sin
+    /// permiso, paginador que falla, sin memoria), también del código anfitrión
+    /// sobre la zona huésped. Es de cada proceso: los que comparten zona
+    /// anfitriona lo registra cada uno para sí. No vale para el código huésped.
     RangoReparo = 89,
 
     // --- Memoria ------------------------------------------------------------
@@ -534,6 +542,10 @@ pub enum Llamada {
     FutexMover = 130,
     /// (direccion) -> 0. Marca la dirección como compartida entre procesos:
     /// las esperas sobre ella se identifican por objeto de memoria y desplazamiento.
+    /// Sin marcar, una dirección se identifica por la zona de memoria donde está:
+    /// los procesos que comparten zona anfitriona se encuentran en ella sin
+    /// marcarla. La marca es de la zona (vale para todos los que la comparten) y
+    /// se va al desmapear la dirección. Hasta 4096 por zona.
     FutexCompartido = 131,
 
     // --- Canales, puertos y eventos ---------------------------------------
@@ -701,8 +713,9 @@ pub enum Llamada {
     /// desplazamiento + largo)` de `memoria`, con las mismas reglas con que el
     /// núcleo carga `inicio`: base aleatoria, reubicaciones `R_X86_64_RELATIVE`
     /// aplicadas, W^X, RELRO, pila de 1 MiB y página de tiempo; registra el ELF
-    /// como sus símbolos. La memoria que ocupa la paga el grupo del proceso
-    /// cargado, no el de quien llama. No crea ni arranca hilos. Pide `ESCRIBIR`
+    /// como sus símbolos. En un proceso con huésped todo queda en la zona
+    /// anfitriona. La memoria que ocupa la paga el grupo del proceso cargado, no
+    /// el de quien llama. No crea ni arranca hilos. Pide `ESCRIBIR`
     /// sobre el proceso y `LEER` sobre la memoria. `largo` 0 es
     /// `ArgumentoInvalido`; un rango fuera de la memoria o de más de
     /// `MAX_BYTES_PROGRAMA`, `FueraDeRango`; un ELF que no se puede cargar (también
@@ -713,7 +726,8 @@ pub enum Llamada {
     /// manija propia (`TRANSFERIR`) a la tabla del proceso (`ESCRIBIR`; puede no
     /// haber arrancado), con los mismos derechos (`derechos::MISMOS`) o menos
     /// (si no son un subconjunto, `SinDerechos`). Si falla, la manija sigue en
-    /// la tabla propia con el mismo valor.
+    /// la tabla propia con el mismo valor. Con un proceso que comparte la tabla
+    /// (`PROCESO_MANIJAS_COMPARTIDAS`) solo cambia el valor de la manija.
     ProcesoDarManija = 240,
 
     // --- Avisos de aparatos -------------------------------------------------------
@@ -957,6 +971,13 @@ pub const PROCESO_CON_HUESPED: u32 = 1 << 0;
 /// La zona anfitriona se comparte con el proceso `anfitrion` (mismas tablas de
 /// esa zona): todos los procesos huésped de una personalidad ven la misma.
 pub const PROCESO_ANFITRION_COMPARTIDO: u32 = 1 << 1;
+/// Con `PROCESO_ANFITRION_COMPARTIDO`: el proceso usa la misma tabla de
+/// manijas que `anfitrion`, así que una manija vale igual en todos los
+/// procesos que la comparten. Las manijas se cobran al grupo del proceso que
+/// creó la tabla. Un proceso cuenta como usuario de la tabla desde que arranca
+/// (el que la creó, desde que nace) hasta que termina; con el último se
+/// cierran todas las manijas y los que no llegaron a arrancar ya no pueden.
+pub const PROCESO_MANIJAS_COMPARTIDAS: u32 = 1 << 2;
 
 /// Argumentos de `ProcesoCrear`.
 #[repr(C)]
@@ -1739,6 +1760,8 @@ pub struct InfoProceso {
     pub terminado: u32,
     pub hilos: u32,
     pub codigo_salida: i64,
+    /// Bytes residentes de sus regiones. Una zona anfitriona compartida cuenta
+    /// solo en el proceso que la creó.
     pub memoria_residente: u64,
     pub tiempo_usuario_ns: u64,
     pub tiempo_nucleo_ns: u64,

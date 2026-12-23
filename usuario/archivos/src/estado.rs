@@ -202,10 +202,27 @@ impl Conexion {
     }
 }
 
-/// Un archivo mapeado en memoria con las páginas de la caché.
+/// Un tramo bloqueado por un archivo abierto de una conexión.
+#[derive(Clone, Copy)]
+pub struct Candado {
+    pub conexion: u64,
+    pub manija: u32,
+    pub clase: u32,
+    pub desde: u64,
+    /// Incluido.
+    pub hasta: u64,
+    pub exclusivo: bool,
+}
+
+/// Un archivo mapeado en memoria con las páginas de la caché. Hay uno por nodo:
+/// todos los que lo mapean comparten el mismo objeto de memoria.
 pub struct Mapeo {
     pub id: u64,
-    pub conexion: u64,
+    /// Cuántas veces lo mapeó cada conexión.
+    pub usos: Vec<(u64, u32)>,
+    /// La conexión que lo mapeó para escribir por última vez: con su
+    /// credencial se lleva al formato lo escrito por el mapeo.
+    pub escritor: u64,
     pub volumen: IdVolumen,
     pub ubicacion: Ubicacion,
     /// La memoria paginada (la manija que se queda el servicio).

@@ -640,22 +640,25 @@ fn cambiar(cc: &ColaCpu, previo: *const Hilo, siguiente: *const Hilo, entra_inac
         let es_inactivo_p = local.modo == Modo::Inactiva;
         let modo_nuevo = if entra_inactivo { Modo::Inactiva } else { Modo::Nucleo };
         contabilidad::transicion(cc, local, (!es_inactivo_p).then_some(p), modo_nuevo, ahora);
+        if !p.es_del_nucleo() {
+            // Lo que queda cargado en la CPU se anota aunque el hilo haya
+            // muerto: con esto decide `entrar_a` qué le falta al siguiente
+            // (E-240).
+            local.fs = registros::leer_msr(msr::FS_BASE);
+            local.gs = registros::leer_msr(msr::KERNEL_GS_BASE);
+            // `avisos::huesped` cambia de raíz al entrar y salir del huésped:
+            // la cargada es la que corresponde al estado de ahora.
+            local.espacio_huesped = p.huesped().en_huesped();
+            p.huesped().al_sacar_de_cpu();
+        }
         if !p.es_del_nucleo() && p.estado_interno() != hilo::estado::MUERTO {
-            let fs = registros::leer_msr(msr::FS_BASE);
-            let gs = registros::leer_msr(msr::KERNEL_GS_BASE);
-            p.fs_base().store(fs, Ordering::Release);
-            p.gs_base().store(gs, Ordering::Release);
-            local.fs = fs;
-            local.gs = gs;
+            p.fs_base().store(local.fs, Ordering::Release);
+            p.gs_base().store(local.gs, Ordering::Release);
             // SEGURIDAD: hilo actual, interrupciones apagadas; su estado
             // vectorial está en los registros (se cargó al entrar).
             unsafe { p.area_vectorial().guardar() };
             local.vectorial_de = previo;
             p.ultima_cpu_vectorial.store(cc.indice as u32, Ordering::Release);
-            // `avisos::huesped` cambia de raíz al entrar y salir del huésped:
-            // la cargada es la que corresponde al estado de ahora.
-            local.espacio_huesped = p.huesped().en_huesped();
-            p.huesped().al_sacar_de_cpu();
             p.cet().guardar_de_cpu();
         }
         if p.estado_interno() == hilo::estado::MUERTO && local.vectorial_de == previo {

@@ -77,7 +77,8 @@ memoria.
 - Atributos extendidos: `listar_atributos_extendidos`,
   `leer_atributo_extendido`, `poner_atributo_extendido`,
   `quitar_atributo_extendido`, `separar_nombre`, `Atributo`. El rasgo
-  `SistemaArchivos` aún no los lleva; los usa quien necesite ACL o etiquetas.
+  `SistemaArchivos` los da con `listar_extendidos`, `leer_extendido` y
+  `fijar_extendido`.
 - Diagnóstico y pruebas: `diagnosticar(nodo)` (`DiagnosticoNodo`: extents,
   profundidad, tramos, índice, datos en línea, enlace rápido, bloques,
   primer bloque), `ubicacion_del_nodo`, `bloque_fisico(nodo, bloque_lógico)`,

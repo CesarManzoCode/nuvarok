@@ -60,6 +60,59 @@ fn levantar(ctx: &Ctx, inicio: &nv::Inicio, vivos: &Vivos<'_>, detalle: &mut Vec
     Ok(dice("lanzó sistema en modo de prueba", format!("terminó con {}", como)))
 }
 
+/// Los mensajes de `linux` y de `distribuciones`.
+fn linux_y_distribuciones() -> R {
+    use entorno::distribuciones::{Avance, Distribucion, Situacion, renglon_de_paso};
+    use entorno::linux::{Aplicacion, Final, Trabajo};
+
+    let trabajo = Trabajo {
+        distribucion: String::from("arch"),
+        argumentos: alloc::vec![String::from("pacman"), String::from("-S"), String::from("htop")],
+        entorno: alloc::vec![String::from("LANG=C")],
+        directorio: String::from("/personas/ana"),
+        terminal: Some((120, 40)),
+        ancla: true,
+        escritorio: false,
+    };
+    let mut e = Escritor::default();
+    trabajo.escribir(&mut e);
+    let otro = Trabajo::leer(&mut Lector(&e.0)).en("Trabajo")?;
+    exigir(otro == trabajo, || format!("Trabajo volvió como {:?}", otro))?;
+
+    let aplicacion = Aplicacion {
+        distribucion: String::from("debian"),
+        id: String::from("gimp"),
+        nombre: String::from("GIMP"),
+        comentario: String::from("imágenes"),
+        argumentos: alloc::vec![String::from("gimp")],
+        en_terminal: true,
+    };
+    let mut e = Escritor::default();
+    aplicacion.escribir(&mut e);
+    let otra = Aplicacion::leer(&mut Lector(&e.0)).en("Aplicacion")?;
+    exigir(otra == aplicacion, || format!("Aplicacion volvió como {:?}", otra))?;
+
+    for situacion in [Situacion::SinInstalar, Situacion::Lista, Situacion::EnCurso, Situacion::AMedias] {
+        let d = Distribucion { id: String::from("arch"), gestor: String::from("pacman"), situacion, ..Distribucion::default() };
+        let mut e = Escritor::default();
+        d.escribir(&mut e);
+        let otra = Distribucion::leer(&mut Lector(&e.0)).en("Distribucion")?;
+        exigir(otra == d, || format!("Distribucion volvió como {:?}", otra))?;
+    }
+    let paso = Avance::Paso { texto: String::from("bajando"), hecho: 3, total: 4 };
+    for a in [paso, Avance::Lista, Avance::Fallo(String::from("sin red"))] {
+        let otro = Avance::leer(&a.bytes()).en("Avance")?;
+        exigir(otro == a, || format!("{:?} volvió como {:?}", a, otro))?;
+    }
+    for f in [Final::Codigo(3), Final::Senal(2)] {
+        let otro = Final::leer(&f.bytes()).en("Final")?;
+        exigir(otro == f, || format!("{:?} volvió como {:?}", f, otro))?;
+    }
+    let renglones = [renglon_de_paso("a", 1, 4), renglon_de_paso("a", 9, 4), renglon_de_paso("a", 9, 0)];
+    exigir(renglones == ["a: 25%", "a: 100%", "a"], || format!("avance: {:?}", renglones))?;
+    Ok(String::new())
+}
+
 fn ida_y_vuelta() -> R {
     let estado = Estado {
         persona: String::from("ana"),
@@ -125,5 +178,7 @@ fn ida_y_vuelta() -> R {
     let otro = entorno::ancla::Disco::leer(&mut Lector(&e.0)).en("Disco")?;
     exigir(otro == disco, || format!("Disco volvió como {:?}", otro))?;
 
-    Ok(dice("escribió y leyó Estado, Basico, Entrada, Suceso (los 8), Tema y Disco", "todos iguales"))
+    linux_y_distribuciones()?;
+
+    Ok(dice("escribió y leyó Estado, Basico, Entrada, Suceso (los 8), Tema, Disco y lo de Linux", "todos iguales"))
 }

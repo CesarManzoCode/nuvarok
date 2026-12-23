@@ -10,11 +10,12 @@ use biblioteca as nv;
 use dibujo::Rect;
 use entorno::codec::{Escritor, Lector};
 use entorno::configuracion::Cambios;
+use entorno::linux::{Aplicacion, Linux};
 use entorno::llamar::{Fallo, MAX_RESPUESTA, R};
 use entorno::servidor::{Atender, Contestacion, Servidor, canal_adjunto};
 use entorno::sistema::energia;
 use entorno::terminal::{Tecla, tecla};
-use entorno::ventanas::{NOMBRE_APLICACIONES, NOMBRE_ARCHIVO, Suceso, opcion, orden};
+use entorno::ventanas::{NOMBRE_APLICACIONES, NOMBRE_ARCHIVO, Suceso, cambio, captura, cursor as puntero_de, estado, opcion, orden};
 use entorno::{Sesion, sesion};
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{Instante, Paquete, TipoObjeto, modo_espera, senales};
@@ -64,6 +65,29 @@ struct Enlace {
     avisado: (i32, i32),
     /// Se le pidió cerrarse en ese instante y no ha dicho nada desde entonces.
     cierre: Option<u64>,
+    /// `opcion::*` con que se creó.
+    opciones: u32,
+    /// El último `Suceso::Estado` que se le mandó.
+    estado: u32,
+}
+
+/// Una ventana hija: menús y listas que un programa pone junto a la suya.
+struct Hija {
+    id: u32,
+    madre: u32,
+    /// Desde la esquina del contenido de la madre.
+    x: i32,
+    y: i32,
+    agarre: bool,
+    contenido: Contenido,
+}
+
+/// El puntero que un programa puso sobre su ventana.
+struct Puntero {
+    ventana: u32,
+    forma: Forma,
+    imagen: Vec<u32>,
+    punta: (u32, u32),
 }
 
 struct Programa {
@@ -101,6 +125,13 @@ struct Escritorio {
     conexiones: Vec<(u64, u32)>,
     programas: Vec<Programa>,
     enlaces: Vec<Enlace>,
+    /// De atrás hacia delante.
+    hijas: Vec<Hija>,
+    punteros: Vec<Puntero>,
+    /// Ventanas que pidieron capturar el ratón, con sus `captura::*`.
+    capturas: Vec<(u32, u32)>,
+    /// La que lo tiene ahora (con el foco y sin menú).
+    captada: Option<u32>,
     consolas: Vec<(u32, Consola)>,
     /// Esperas del puerto de lo ya soltado, por cancelar.
     por_cancelar: Vec<u64>,
@@ -227,7 +258,7 @@ impl Escritorio {
     }
 
     fn lanzar(&mut self, s: &mut Servidor, nombre: &str) -> R<()> {
-        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor");
+        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "distribuciones");
         let con_punto = format!("{}.elf", nombre);
         let (archivo, argumentos): (&str, &[&str]) = if de_ventana {
             (NOMBRE_APLICACIONES, &[nombre])
@@ -236,8 +267,13 @@ impl Escritorio {
         } else {
             (&con_punto, &[])
         };
+        self.lanzar_programa(s, nombre, archivo, argumentos, !de_ventana)
+    }
+
+    /// `nombre` es el de su ventana de terminal y el de sus avisos.
+    fn lanzar_programa(&mut self, s: &mut Servidor, nombre: &str, archivo: &str, argumentos: &[&str], con_terminal: bool) -> R<()> {
         let (nuestro, suyo) = Canal::crear()?;
-        let terminal = if de_ventana { None } else { Some(Canal::crear()?) };
+        let terminal = if con_terminal { Some(Canal::crear()?) } else { None };
         let mut canales = alloc::vec![(sesion::ESCRITORIO, &suyo)];
         if let Some((_, suya)) = &terminal {
             canales.push((sesion::TERMINAL, suya));
@@ -258,6 +294,30 @@ impl Escritorio {
         Ok(())
     }
 
+    /// Las de terminal van en la ventana de terminal; las demás abren sus
+    /// ventanas, y lo que escriban va a una terminal aparte.
+    fn abrir_de_linux(&mut self, s: &mut Servidor, nombre: &str, distribucion: &str, orden: &[String], en_terminal: bool) {
+        let mut argumentos = alloc::vec![if en_terminal { "terminal" } else { "linux" }, distribucion];
+        argumentos.extend(orden.iter().map(String::as_str));
+        if let Err(f) = self.lanzar_programa(s, nombre, NOMBRE_APLICACIONES, &argumentos, !en_terminal) {
+            self.aviso(&format!("No se pudo abrir «{}»", nombre), &f.to_string());
+        }
+    }
+
+    /// Las aplicaciones de las distribuciones instaladas.
+    fn aplicaciones_de_linux(&mut self) -> R<Vec<Aplicacion>> {
+        if let Some(l) = &self.sesion.linux {
+            match l.aplicaciones() {
+                Err(f) if f.error == Error::ParCerrado => {}
+                r => return r,
+            }
+        }
+        // La primera vez o si murió: `sistema` da la que la reemplaza.
+        let mut nueva = Linux::nuevo(self.sesion.sistema.canal(sesion::LINUX)?);
+        nueva.0.espera = Duracion::desde_s(5);
+        self.sesion.linux.insert(nueva).aplicaciones()
+    }
+
     fn termino(&mut self, id: u32) {
         let Some(i) = self.programas.iter().position(|p| p.id == id) else { return };
         let p = self.programas.remove(i);
@@ -273,6 +333,12 @@ impl Escritorio {
             let (programa, consola) = &mut self.consolas[i];
             let programa = *programa;
             let (cambio, cerrada) = consola.leer();
+            if let (Some(id), Some(titulo)) = (consola.ventana, consola.rejilla.titulo_nuevo())
+                && let Some(v) = self.gestor.ventana_mut(id)
+            {
+                v.titulo = String::from(titulo);
+                self.danos.todo();
+            }
             if cambio && consola.ventana.is_none() && self.gestor.cuantas() < MAXIMO_VENTANAS {
                 let e = self.estilo.escala;
                 let id = self.gestor.crear(&consola.nombre, (80 * 8 * e, 25 * 16 * e), false, ahora());
@@ -335,10 +401,12 @@ impl Escritorio {
             let consola = &mut self.consolas[i].1;
             match s {
                 Suceso::Tecla(t) => consola.tecla(t),
-                Suceso::Rueda { pasos, .. } => {
-                    consola.rejilla.desplazar(pasos);
+                Suceso::Rueda { x, y, pasos } => {
+                    consola.rueda(x, y, pasos);
                     self.pintar_consola(i);
                 }
+                Suceso::Raton { x, y, botones, cambiados } => consola.raton(x, y, botones, cambiados),
+                Suceso::Foco(tiene) => consola.foco(tiene),
                 _ => {}
             }
             return true;
@@ -369,6 +437,18 @@ impl Escritorio {
                 self.pintar_consola(i);
             }
         }
+        for i in 0..self.enlaces.len() {
+            let Some(v) = self.gestor.ventana(self.enlaces[i].ventana) else { continue };
+            let bits = u32::from(v.completa) * estado::COMPLETA
+                | u32::from(v.minimizada) * estado::MINIMIZADA
+                | u32::from(!v.flotante && !v.completa) * estado::TESELADA;
+            if bits != self.enlaces[i].estado
+                && self.enlaces[i].sucesos.escribir(&Suceso::Estado(bits).bytes()) != Err(Error::DebeEsperar)
+            {
+                self.enlaces[i].estado = bits;
+            }
+        }
+        self.contar_captura();
         let foco = self.gestor.foco();
         if foco != self.foco_avisado {
             if let Some(v) = self.foco_avisado {
@@ -382,9 +462,23 @@ impl Escritorio {
         }
     }
 
-    /// Quita una ventana; con `terminar`, su programa si no le queda otra.
+    /// Quita una ventana y sus hijas; con `terminar`, su programa si no le
+    /// queda otra.
     fn quitar_ventana(&mut self, id: u32, terminar: bool) {
-        self.gestor.quitar(id, ahora());
+        // Las hijas se crean después que su madre: no hay ciclos.
+        while let Some(h) = self.hijas.iter().find(|h| h.madre == id).map(|h| h.id) {
+            self.quitar_ventana(h, false);
+        }
+        self.punteros.retain(|p| p.ventana != id);
+        self.capturas.retain(|c| c.0 != id);
+        if self.captada == Some(id) {
+            self.captada = None;
+        }
+        let es_hija = self.hijas.iter().any(|h| h.id == id);
+        self.hijas.retain(|h| h.id != id);
+        if !es_hija {
+            self.gestor.quitar(id, ahora());
+        }
         let programa = if let Some(i) = self.consola_de(id) {
             // Al soltar el canal el programa ve su terminal cerrada.
             let programa = self.consolas.remove(i).0;
@@ -392,7 +486,8 @@ impl Escritorio {
             Some(programa)
         } else {
             let i = self.enlaces.iter().position(|e| e.ventana == id);
-            i.map(|i| self.enlaces.remove(i).programa)
+            let e = i.map(|i| self.enlaces.remove(i));
+            e.filter(|e| e.opciones & opcion::SIN_TERMINAR == 0 && !es_hija).map(|e| e.programa)
         };
         if let Some(programa) = programa
             && terminar
@@ -409,8 +504,88 @@ impl Escritorio {
         if self.sobre == Some(id) {
             self.sobre = None;
         }
-        self.gesto = Gesto::Nada;
+        // Cerrar un menú no suelta lo que se estaba haciendo en otra ventana.
+        if matches!(self.gesto, Gesto::Dentro(v) | Gesto::Mover { id: v, .. } | Gesto::Estirar { id: v, .. } if v == id) {
+            self.gesto = Gesto::Nada;
+        }
         self.danos.todo();
+    }
+
+    // --- Ventanas hijas, punteros y captura ------------------------------------------
+
+    /// Dónde se ve una hija; `None` si su madre no está a la vista.
+    fn rect_hija(&self, id: u32) -> Option<Rect> {
+        let h = self.hijas.iter().find(|h| h.id == id)?;
+        let base = if self.hijas.iter().any(|m| m.id == h.madre) {
+            self.rect_hija(h.madre)?
+        } else {
+            let v = self.gestor.ventana(h.madre).filter(|_| self.gestor.a_la_vista(h.madre))?;
+            self.gestor.cliente(v, v.visto)
+        };
+        Some(Rect::nuevo(base.x.saturating_add(h.x), base.y.saturating_add(h.y), h.contenido.ancho, h.contenido.alto))
+    }
+
+    /// La ventana del mosaico de la que cuelga una hija.
+    fn raiz_de(&self, mut id: u32) -> u32 {
+        while let Some(h) = self.hijas.iter().find(|h| h.id == id) {
+            id = h.madre;
+        }
+        id
+    }
+
+    fn golpe_hija(&self, x: i32, y: i32) -> Option<u32> {
+        self.hijas.iter().rev().map(|h| h.id).find(|id| self.rect_hija(*id).is_some_and(|r| r.contiene(x, y)))
+    }
+
+    fn ensuciar_hija(&mut self, id: u32) {
+        if let Some(r) = self.rect_hija(id) {
+            self.danos.agregar(r);
+        }
+    }
+
+    /// El puntero que toca sobre el contenido de `id`.
+    fn puntero_sobre(&mut self, id: u32) {
+        match self.punteros.iter().find(|p| p.ventana == id) {
+            Some(p) if p.forma == Forma::Propia => {
+                if self.forma != Forma::Propia || self.cursor.0 != p.imagen || self.cursor.1 != p.punta {
+                    self.cursor = (p.imagen.clone(), p.punta);
+                    self.forma = Forma::Propia;
+                    self.pantalla.forma(&self.cursor.0, self.cursor.1);
+                    self.danos.agregar(self.puntero_dibujado);
+                }
+            }
+            Some(p) => {
+                let forma = p.forma;
+                self.poner_forma(forma, false);
+            }
+            None => self.poner_forma(Forma::Flecha, false),
+        }
+    }
+
+    /// Activa o suelta la captura según quién tiene el foco.
+    fn contar_captura(&mut self) {
+        let debe = self
+            .gestor
+            .foco()
+            .filter(|f| self.menu.is_none() && self.capturas.iter().any(|c| c.0 == *f && c.1 != captura::NINGUNA));
+        if debe == self.captada {
+            return;
+        }
+        if let Some(v) = self.captada {
+            self.enviar(v, Suceso::Captura(false));
+            self.poner_forma(Forma::Flecha, false);
+        }
+        self.captada = debe;
+        if let Some(v) = debe {
+            self.enviar(v, Suceso::Captura(true));
+            if self.modo_de_captura(v) & 3 == captura::FIJAR {
+                self.poner_forma(Forma::Oculto, false);
+            }
+        }
+    }
+
+    fn modo_de_captura(&self, ventana: u32) -> u32 {
+        self.capturas.iter().find(|c| c.0 == ventana).map_or(captura::NINGUNA, |c| c.1)
     }
 
     fn pedir_cerrar(&mut self, id: u32) {
@@ -455,6 +630,30 @@ impl Escritorio {
                         }
                     }
                     Err(f) => self.aviso("No se pudo pedir la lista de programas", &f.to_string()),
+                }
+                let personalidad = self.sesion.configuracion.leer(entorno::linux::CLAVE_PERSONALIDAD);
+                let con_linux = personalidad.map_or(true, |p| p == entorno::linux::PERSONALIDAD);
+                match if con_linux { self.aplicaciones_de_linux() } else { Ok(Vec::new()) } {
+                    Ok(aplicaciones) => {
+                        for a in aplicaciones {
+                            lista.push(Entrada {
+                                texto: format!("{} ({})", a.nombre, a.distribucion),
+                                accion: Accion::Linux {
+                                    nombre: a.nombre,
+                                    distribucion: a.distribucion,
+                                    argumentos: a.argumentos,
+                                    en_terminal: a.en_terminal,
+                                },
+                            });
+                        }
+                    }
+                    Err(f) => self.aviso("No se pudieron ver las aplicaciones de Linux", &f.to_string()),
+                }
+                if con_linux {
+                    lista.push(entrada("Distribuciones de Linux…", Accion::Abrir(String::from("distribuciones"))));
+                }
+                for (id, titulo) in self.gestor.minimizadas() {
+                    lista.push(entrada(&format!("Restaurar: {}", titulo), Accion::Restaurar(id)));
                 }
                 lista.push(entrada("Salir, apagar, reiniciar…", Accion::Menu));
                 ("Programas", lista, true)
@@ -502,6 +701,10 @@ impl Escritorio {
                 self.cerrar_menu();
                 self.abrir(s, &nombre);
             }
+            Accion::Linux { nombre, distribucion, argumentos, en_terminal } => {
+                self.cerrar_menu();
+                self.abrir_de_linux(s, &nombre, &distribucion, &argumentos, en_terminal);
+            }
             Accion::Lanzador => return self.alternar_menu(CualMenu::Lanzador),
             Accion::Menu => return self.alternar_menu(CualMenu::Salida),
             Accion::Cerrar => {
@@ -519,6 +722,12 @@ impl Escritorio {
                     self.gestor.alternar_flotante(f, momento);
                 }
             }
+            Accion::Minimizar => {
+                if let Some(f) = foco {
+                    self.gestor.minimizar(f, momento);
+                }
+            }
+            Accion::Restaurar(id) => self.gestor.restaurar(id, momento),
             Accion::Foco(d) => self.gestor.foco_hacia(d, momento),
             Accion::Mover(d) => self.gestor.mover_hacia(d, momento),
             Accion::Espacio(n) => self.gestor.ir_a(n, momento),
@@ -612,8 +821,12 @@ impl Escritorio {
 
     /// Coordenadas del puntero dentro del contenido de una ventana.
     fn dentro_de(&self, id: u32) -> Option<(i32, i32)> {
-        let v = self.gestor.ventana(id)?;
-        let c = self.gestor.cliente(v, v.marco);
+        let c = if let Some(r) = self.rect_hija(id) {
+            r
+        } else {
+            let v = self.gestor.ventana(id)?;
+            self.gestor.cliente(v, v.marco)
+        };
         Some((self.puntero.0 - c.x, self.puntero.1 - c.y))
     }
 
@@ -627,6 +840,32 @@ impl Escritorio {
     fn raton(&mut self, s: &mut Servidor, e: &EventoUsb) {
         let (ancho, alto) = self.pantalla.tamano();
         let v = self.estilo.raton_velocidad;
+        // Con la tecla del logotipo el ratón vuelve a ser del escritorio.
+        let captada = self.captada.filter(|_| !self.superior);
+        let modo = captada.map_or(captura::NINGUNA, |c| self.modo_de_captura(c));
+        if let Some(id) = captada
+            && (e.dx != 0 || e.dy != 0)
+            && (modo & 3 == captura::FIJAR || modo & captura::RELATIVO != 0)
+        {
+            let escalar = |d: i32| d.clamp(-4096, 4096) * v / 100;
+            self.enviar(id, Suceso::Movimiento { dx: escalar(e.dx), dy: escalar(e.dy) });
+        }
+        if let Some(id) = captada
+            && modo & 3 == captura::FIJAR
+        {
+            let cambiados = e.botones ^ self.botones;
+            self.botones = e.botones;
+            if cambiados != 0 {
+                self.raton_a(id, cambiados);
+            }
+            if e.rueda != 0 {
+                let sentido = if self.estilo.raton_invertir { -1 } else { 1 };
+                let pasos = e.rueda.clamp(-32, 32) * sentido * self.estilo.raton_rueda;
+                let (x, y) = self.dentro_de(id).unwrap_or_default();
+                self.enviar(id, Suceso::Rueda { x, y, pasos });
+            }
+            return;
+        }
         let mover = |p: i32, resto: i32, d: i32, tope: i32| {
             let total = resto.saturating_add(d.clamp(-4096, 4096) * v);
             ((p + total / 100).clamp(0, tope - 1), total % 100)
@@ -634,6 +873,14 @@ impl Escritorio {
         let antes = self.puntero;
         (self.puntero.0, self.resto.0) = mover(self.puntero.0, self.resto.0, e.dx, ancho);
         (self.puntero.1, self.resto.1) = mover(self.puntero.1, self.resto.1, e.dy, alto);
+        if let Some(id) = captada
+            && modo & 3 == captura::CONFINAR
+            && let Some(w) = self.gestor.ventana(id)
+        {
+            let r = self.gestor.cliente(w, w.visto);
+            self.puntero.0 = self.puntero.0.min(r.derecha() - 1).max(r.x);
+            self.puntero.1 = self.puntero.1.min(r.abajo() - 1).max(r.y);
+        }
         let apretados = e.botones & !self.botones;
         let soltados = self.botones & !e.botones;
         self.botones = e.botones;
@@ -658,6 +905,8 @@ impl Escritorio {
         let (x, y) = self.puntero;
         let momento = ahora();
         let mut forma = Forma::Flecha;
+        // Sobre el contenido de una ventana manda el puntero que ella puso.
+        let mut de_ventana = None;
         match self.gesto {
             Gesto::Mover { id, dx, dy, desde, mut empezado } => {
                 forma = Forma::Mover;
@@ -675,7 +924,10 @@ impl Escritorio {
                 self.gesto = Gesto::Estirar { id, lados, x, y };
                 self.danos.todo();
             }
-            Gesto::Dentro(id) => self.raton_a(id, 0),
+            Gesto::Dentro(id) => {
+                de_ventana = Some(id);
+                self.raton_a(id, 0);
+            }
             Gesto::Nada => {
                 if let Some((_, menu)) = &mut self.menu {
                     if let GolpeMenu::Entrada(i) = menu.golpe(x, y)
@@ -685,11 +937,17 @@ impl Escritorio {
                         self.danos.agregar(menu.rect);
                     }
                 } else {
-                    let golpe = if self.barra_visible() && self.barra.rect.contiene(x, y) { None } else { self.gestor.golpe(x, y) };
-                    let contenido = match golpe {
+                    let hija = self.golpe_hija(x, y);
+                    let golpe = if hija.is_some() || self.barra_visible() && self.barra.rect.contiene(x, y) {
+                        None
+                    } else {
+                        self.gestor.golpe(x, y)
+                    };
+                    let contenido = hija.or(match golpe {
                         Some((id, Zona::Contenido(..))) => Some(id),
                         _ => None,
-                    };
+                    });
+                    de_ventana = contenido;
                     if let Some(v) = self.sobre.filter(|v| Some(*v) != contenido) {
                         self.enviar(v, Suceso::Fuera);
                     }
@@ -709,7 +967,10 @@ impl Escritorio {
                 }
             }
         }
-        self.poner_forma(forma, false);
+        match de_ventana {
+            Some(id) => self.puntero_sobre(id),
+            None => self.poner_forma(forma, false),
+        }
     }
 
     fn apretar(&mut self, s: &mut Servidor, b: u32) {
@@ -723,6 +984,29 @@ impl Escritorio {
                 _ => {}
             }
             return;
+        }
+        if let Some(h) = self.golpe_hija(x, y)
+            && !self.superior
+        {
+            let raiz = self.raiz_de(h);
+            if self.gestor.foco() != Some(raiz) {
+                self.gestor.enfocar(raiz, momento);
+                self.danos.todo();
+            }
+            self.gesto = Gesto::Dentro(h);
+            self.raton_a(h, b);
+            return;
+        }
+        // Un clic fuera de los menús abiertos y de sus ventanas los cierra.
+        let agarran: Vec<u32> = self.hijas.iter().filter(|h| h.agarre).map(|h| h.id).collect();
+        if !agarran.is_empty() {
+            let en_la_madre = matches!(self.gestor.golpe(x, y), Some((id, Zona::Contenido(..))) if agarran.iter().any(|h| self.raiz_de(*h) == id));
+            if !en_la_madre {
+                for h in agarran.into_iter().rev() {
+                    self.enviar(h, Suceso::Cerrar);
+                }
+                return;
+            }
         }
         let avisos = self.avisos.rects(&self.estilo, self.gestor.medidas.area());
         if let Some(i) = avisos.iter().position(|r| r.contiene(x, y)) {
@@ -768,6 +1052,10 @@ impl Escritorio {
         }
         match zona {
             Zona::Titulo if izquierdo => self.gesto = mover,
+            Zona::Titulo if b == boton::MEDIO => {
+                self.gestor.minimizar(id, momento);
+                self.danos.todo();
+            }
             Zona::Boton(que) if izquierdo => match que {
                 Boton::Cerrar => self.pedir_cerrar(id),
                 Boton::Completa => self.ejecutar(s, Accion::PantallaCompleta),
@@ -812,6 +1100,14 @@ impl Escritorio {
             self.danos.agregar(menu.rect);
             return;
         }
+        if !self.superior
+            && let Some(h) = self.golpe_hija(x, y)
+        {
+            let (cx, cy) = self.dentro_de(h).unwrap_or_default();
+            let pasos = muescas * self.estilo.raton_rueda;
+            self.enviar(h, Suceso::Rueda { x: cx, y: cy, pasos });
+            return;
+        }
         let cambiar_espacio = |g: &mut Gestor| {
             let n = g.actual as i32 - muescas.signum();
             if n >= 0 {
@@ -844,6 +1140,7 @@ impl Escritorio {
         self.forma = forma;
         self.cursor = cursor::imagen(forma, self.estilo.escala);
         self.pantalla.forma(&self.cursor.0, self.cursor.1);
+        self.danos.agregar(self.puntero_dibujado);
     }
 
     // --- Entrada del USB -------------------------------------------------------------
@@ -1001,7 +1298,11 @@ impl Escritorio {
             return;
         }
         self.gestor.escena(momento, &mut self.items);
+        let lugares: Vec<(Rect, usize)> =
+            self.hijas.iter().enumerate().filter_map(|(i, h)| self.rect_hija(h.id).map(|r| (r, i))).collect();
+        let hijas: Vec<(Rect, &Contenido)> = lugares.into_iter().map(|(r, i)| (r, &self.hijas[i].contenido)).collect();
         let escena = Escena {
+            hijas: &hijas,
             estilo: &self.estilo,
             gestor: &self.gestor,
             items: &self.items,
@@ -1067,12 +1368,102 @@ impl Escritorio {
         let pedido = (ancho.clamp(1, LADO_MAXIMO) as i32, alto.clamp(1, LADO_MAXIMO) as i32);
         self.cerrar_menu();
         let id = self.gestor.crear(&titulo, pedido, opciones & opcion::DIALOGO != 0, ahora());
+        if opciones & opcion::SIN_MARCO != 0 {
+            self.gestor.quitar_marco(id, ahora());
+        }
         let (w, h) = self.gestor.tamano_cliente(id).unwrap_or(pedido);
-        self.enlaces.push(Enlace { ventana: id, programa, conexion, sucesos, memoria: None, avisado: (w, h), cierre: None });
+        self.enlaces.push(Enlace {
+            ventana: id,
+            programa,
+            conexion,
+            sucesos,
+            memoria: None,
+            avisado: (w, h),
+            cierre: None,
+            opciones,
+            estado: 0,
+        });
         self.danos.todo();
         let mut r = Escritor::default();
         r.u32(id).u32(w as u32).u32(h as u32);
         Ok(r.into())
+    }
+
+    fn crear_hija(&mut self, programa: u32, conexion: u64, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+        let madre = cuerpo.u32()?;
+        let (x, y) = (cuerpo.i32()?.clamp(-16384, 16384), cuerpo.i32()?.clamp(-16384, 16384));
+        let (_, _, opciones) = (cuerpo.u32()?, cuerpo.u32()?, cuerpo.u32()?);
+        let sucesos = canal_adjunto(manijas)?;
+        self.suya(programa, madre)?;
+        if self.gestor.cuantas() + self.hijas.len() >= MAXIMO_VENTANAS {
+            return Err(Fallo::nuevo(Error::Ocupado, format!("ya hay {} ventanas", MAXIMO_VENTANAS)));
+        }
+        let id = self.gestor.numero_nuevo();
+        self.hijas.push(Hija { id, madre, x, y, agarre: opciones & opcion::AGARRE != 0, contenido: Contenido::default() });
+        self.enlaces.push(Enlace {
+            ventana: id,
+            programa,
+            conexion,
+            sucesos,
+            memoria: None,
+            avisado: (0, 0),
+            cierre: None,
+            opciones,
+            estado: 0,
+        });
+        let mut r = Escritor::default();
+        r.u32(id);
+        Ok(r.into())
+    }
+
+    fn fijar_puntero(&mut self, programa: u32, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+        let ventana = cuerpo.u32()?;
+        let que = cuerpo.u32()?;
+        self.suya(programa, ventana)?;
+        let (mut imagen, mut punta) = (Vec::new(), (0, 0));
+        let forma = match que {
+            puntero_de::OCULTO => Forma::Oculto,
+            puntero_de::TEXTO => Forma::Texto,
+            puntero_de::MANO => Forma::Mano,
+            puntero_de::ESPERA => Forma::Espera,
+            puntero_de::PROHIBIDO => Forma::Prohibido,
+            puntero_de::CRUZ => Forma::Cruz,
+            puntero_de::MOVER => Forma::Mover,
+            puntero_de::HORIZONTAL => Forma::Horizontal,
+            puntero_de::VERTICAL => Forma::Vertical,
+            puntero_de::DIAGONAL_PRINCIPAL => Forma::DiagonalPrincipal,
+            puntero_de::DIAGONAL_CONTRARIA => Forma::DiagonalContraria,
+            puntero_de::IMAGEN => {
+                let (x, y) = (cuerpo.i32()?, cuerpo.i32()?);
+                let (ancho, alto) = (cuerpo.u32()? as usize, cuerpo.u32()? as usize);
+                if ancho == 0 || alto == 0 || ancho > LADO || alto > LADO {
+                    return Err(Fallo::nuevo(Error::ArgumentoInvalido, "el puntero mide de 1 a 64 puntos de lado"));
+                }
+                let Some(m) = manijas.into_iter().next().filter(|m| m.tipo == Some(TipoObjeto::Memoria)) else {
+                    return Err(Fallo::nuevo(Error::TipoIncorrecto, "falta la memoria del puntero"));
+                };
+                let mut crudo = alloc::vec![0u8; ancho * alto * 4];
+                Memoria::desde_manija(m.manija)
+                    .leer(0, &mut crudo)
+                    .map_err(|e| Fallo::nuevo(e, "no se pudo leer la memoria del puntero"))?;
+                let pixeles: Vec<u32> = crudo.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                imagen = cursor::propia(&pixeles, ancho);
+                punta = (x.clamp(0, LADO as i32 - 1) as u32, y.clamp(0, LADO as i32 - 1) as u32);
+                Forma::Propia
+            }
+            _ => Forma::Flecha,
+        };
+        self.punteros.retain(|p| p.ventana != ventana);
+        self.punteros.push(Puntero { ventana, forma, imagen, punta });
+        let (x, y) = self.puntero;
+        let debajo = self.golpe_hija(x, y).or_else(|| match self.gestor.golpe(x, y) {
+            Some((id, Zona::Contenido(..))) => Some(id),
+            _ => None,
+        });
+        if debajo == Some(ventana) && self.menu.is_none() && self.captada != Some(ventana) {
+            self.puntero_sobre(ventana);
+        }
+        Ok(Contestacion::default())
     }
 
     fn presentar_ventana(&mut self, programa: u32, cuerpo: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
@@ -1097,11 +1488,19 @@ impl Escritorio {
         let Some(memoria) = &self.enlaces[i].memoria else {
             return Err(Fallo::nuevo(Error::EstadoIncorrecto, "todavía no se adjuntó la memoria de esta ventana"));
         };
+        let cambiado = Rect::nuevo(cambio[0], cambio[1], cambio[2], cambio[3]);
+        if let Some(h) = self.hijas.iter().position(|h| h.id == ventana) {
+            self.ensuciar_hija(ventana);
+            let Some(memoria) = &self.enlaces[i].memoria else { return Ok(Contestacion::default()) };
+            copiar(memoria, &mut self.hijas[h].contenido, ancho as i32, alto as i32, nueva, cambiado)?;
+            self.ensuciar_hija(ventana);
+            return Ok(Contestacion::default());
+        }
         let Some(v) = self.gestor.ventana_mut(ventana) else {
             return Err(Fallo::nuevo(Error::NoEncontrado, "la ventana ya no existe"));
         };
         let antes = v.contenido.translucido;
-        let zona = copiar(memoria, &mut v.contenido, ancho as i32, alto as i32, nueva, Rect::nuevo(cambio[0], cambio[1], cambio[2], cambio[3]))?;
+        let zona = copiar(memoria, &mut v.contenido, ancho as i32, alto as i32, nueva, cambiado)?;
         let entera = antes != v.contenido.translucido;
         if self.animando {
             self.danos.todo();
@@ -1224,6 +1623,83 @@ impl Atender for Escritorio {
                 self.danos.todo();
                 Ok(Contestacion::default())
             }
+            orden::CREAR_HIJA => self.crear_hija(programa, conexion, cuerpo, manijas),
+            orden::COLOCAR => {
+                let ventana = cuerpo.u32()?;
+                let (x, y) = (cuerpo.i32()?, cuerpo.i32()?);
+                self.suya(programa, ventana)?;
+                self.ensuciar_hija(ventana);
+                if let Some(h) = self.hijas.iter_mut().find(|h| h.id == ventana) {
+                    (h.x, h.y) = (x.clamp(-16384, 16384), y.clamp(-16384, 16384));
+                }
+                self.ensuciar_hija(ventana);
+                Ok(Contestacion::default())
+            }
+            orden::PANTALLA => {
+                let m = self.pantalla.modo();
+                let mut r = Escritor::default();
+                r.u32(m.ancho).u32(m.alto).u32(u32::try_from(m.milihertz()).unwrap_or(60_000));
+                Ok(r.into())
+            }
+            orden::LUGAR => {
+                let ventana = cuerpo.u32()?;
+                self.suya(programa, ventana)?;
+                let lugar = self.rect_hija(ventana).or_else(|| {
+                    let v = self.gestor.ventana(ventana)?;
+                    Some(self.gestor.cliente(v, v.marco))
+                });
+                let r = lugar.unwrap_or_default();
+                let mut e = Escritor::default();
+                e.i32(r.x).i32(r.y).u32(r.ancho.max(0) as u32).u32(r.alto.max(0) as u32);
+                Ok(e.into())
+            }
+            orden::CURSOR => self.fijar_puntero(programa, cuerpo, manijas),
+            orden::CAPTURAR => {
+                let ventana = cuerpo.u32()?;
+                let modo = cuerpo.u32()?;
+                self.suya(programa, ventana)?;
+                self.capturas.retain(|c| c.0 != ventana);
+                if modo != captura::NINGUNA {
+                    self.capturas.push((ventana, modo));
+                }
+                // Al soltarla y volverla a pedir se avisa de nuevo.
+                if self.captada == Some(ventana) {
+                    self.captada = None;
+                    self.poner_forma(Forma::Flecha, false);
+                }
+                Ok(Contestacion::default())
+            }
+            orden::CAMBIAR => {
+                let ventana = cuerpo.u32()?;
+                let que = cuerpo.u32()?;
+                self.suya(programa, ventana)?;
+                let completa = self.gestor.ventana(ventana).is_some_and(|v| v.completa);
+                match que {
+                    cambio::COMPLETA if !completa => self.gestor.alternar_completa(ventana, ahora()),
+                    cambio::NO_COMPLETA if completa => self.gestor.alternar_completa(ventana, ahora()),
+                    cambio::MINIMIZAR => self.gestor.minimizar(ventana, ahora()),
+                    cambio::ENFOCAR => self.gestor.enfocar(ventana, ahora()),
+                    _ => {}
+                }
+                self.danos.todo();
+                Ok(Contestacion::default())
+            }
+            orden::ARRASTRAR => {
+                let ventana = cuerpo.u32()?;
+                let lados = (cuerpo.u32()? & 15) as u8;
+                self.suya(programa, ventana)?;
+                let apretado = matches!(self.gesto, Gesto::Dentro(v) if self.raiz_de(v) == ventana);
+                if apretado && let Some(v) = self.gestor.ventana(ventana) {
+                    let (x, y) = self.puntero;
+                    let marco = v.marco;
+                    self.gesto = if lados == 0 {
+                        Gesto::Mover { id: ventana, dx: x - marco.x, dy: y - marco.y, desde: (x, y), empezado: false }
+                    } else {
+                        Gesto::Estirar { id: ventana, lados, x, y }
+                    };
+                }
+                Ok(Contestacion::default())
+            }
             otra => Err(Fallo::nuevo(Error::NoSoportado, format!("el escritorio no tiene la orden {}", otra))),
         }
     }
@@ -1338,6 +1814,10 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         conexiones: Vec::new(),
         programas: Vec::new(),
         enlaces: Vec::new(),
+        hijas: Vec::new(),
+        punteros: Vec::new(),
+        capturas: Vec::new(),
+        captada: None,
         consolas: Vec::new(),
         por_cancelar: Vec::new(),
         siguiente_programa: 1,
@@ -1369,6 +1849,9 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         fin: None,
     };
     e.sesion.sistema.0.espera = Duracion::desde_s(10);
+    if let Some(l) = &mut e.sesion.linux {
+        l.0.espera = Duracion::desde_s(5);
+    }
     for p in problemas {
         e.aviso("Configuración", &p);
     }

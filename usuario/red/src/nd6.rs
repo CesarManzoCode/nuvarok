@@ -51,7 +51,7 @@ use alloc::vec::Vec;
 use biblioteca::tiempo::monotonico;
 
 use red::protocolo::{estado_direccion6, origen_direccion6};
-use red::trama::{Ip6, Mac};
+use red::trama::{DirIp, Ip6, Mac};
 use red::trama6::{
     Icmp6, InfoPrefijo, Ipv6, MAX_ERROR_ICMP6, MLD_ROUTERS, NO_ESPECIFICADA, SALTO_ALERTA_ROUTER, TODOS_NODOS, TODOS_ROUTERS,
     aplicar_prefijo, bandera_na, bandera_ra, construir_icmp6, construir_informe_mld2, construir_ipv6, es_enlace_local, es_multicast,
@@ -259,6 +259,16 @@ impl Servicio {
                 let g = solicitado_de(&d.dir);
                 if !deseados.contains(&g) {
                     deseados.push(g);
+                }
+            }
+            // Los que pidieron los sockets.
+            let id = self.interfaces[idx].id;
+            for (g, interfaz) in self.sockets.iter().flat_map(|s| s.grupos.iter()) {
+                if let DirIp::V6(g) = g
+                    && *interfaz == id
+                    && !deseados.contains(g)
+                {
+                    deseados.push(*g);
                 }
             }
         }

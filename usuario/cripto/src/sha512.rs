@@ -97,3 +97,28 @@ pub fn sha512(datos: &[u8]) -> [u8; 64] {
     r.terminar_en(&mut salida);
     salida
 }
+
+const INICIAL_384: [u64; 8] = [0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4];
+
+/// SHA-384: SHA-512 con otro estado inicial y los primeros 48 bytes.
+#[derive(Clone)]
+pub struct Sha384(Sha512);
+
+impl Resumen for Sha384 {
+    const LARGO: usize = 48;
+    const BLOQUE: usize = 128;
+
+    fn nuevo() -> Sha384 {
+        Sha384(Sha512 { h: INICIAL_384, acumulado: Acumulador::nuevo() })
+    }
+
+    fn agregar(&mut self, datos: &[u8]) {
+        self.0.agregar(datos);
+    }
+
+    fn terminar_en(self, salida: &mut [u8]) {
+        let mut entero = [0u8; 64];
+        self.0.terminar_en(&mut entero);
+        salida[..Self::LARGO].copy_from_slice(&entero[..Self::LARGO]);
+    }
+}

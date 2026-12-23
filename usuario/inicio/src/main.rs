@@ -33,6 +33,10 @@ use informe::Informe;
 nv::programa!(principal);
 
 fn principal(mut inicio: Inicio) -> i64 {
+    // Lanzado por la prueba de huésped, este mismo programa es lo que se prueba.
+    if let Some((canal, cpus)) = pruebas::huesped::canal_de_adentro(&mut inicio) {
+        return pruebas::huesped::adentro::correr(canal, cpus, inicio);
+    }
     println!(
         "{}Nuvarok · inicio · prueba de todos los mecanismos del núcleo{}",
         color::CIAN_VIVO,
@@ -52,7 +56,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::dinamico::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::avisos::ejecutar(&mut informe);
     pruebas::excepciones::ejecutar(&mut informe, &ctx);
-    pruebas::huesped::ejecutar(&mut informe, &ctx);
+    pruebas::huesped::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::plataforma::ejecutar(&mut informe, &ctx);
     pruebas::efi::ejecutar(&mut informe, &ctx);
     // El servicio queda corriendo; su conexión de control se guarda para darle
@@ -78,6 +82,9 @@ fn principal(mut inicio: Inicio) -> i64 {
     pruebas::configuracion::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::aplicaciones::ejecutar(&mut informe);
     pruebas::terminal::ejecutar(&mut informe);
+    pruebas::firmas::ejecutar(&mut informe);
+    // La personalidad de Linux corre sobre sus propios archivos y usuarios, en memoria.
+    pruebas::linux::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::seguridad::ejecutar(&mut informe, &ctx, &inicio);
     pruebas::ancla_base::ejecutar(&mut informe, &ctx);
     pruebas::ancla::ejecutar(&mut informe, &ctx, &inicio);

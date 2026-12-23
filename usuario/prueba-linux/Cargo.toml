@@ -1,0 +1,15 @@
+[package]
+name = "prueba-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Programa de Linux de verdad (ELF x86_64 sin biblioteca de C) con las pruebas
+# de la personalidad de Linux que corre `inicio` (ver su declaración).
+[[bin]]
+name = "prueba-linux"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]

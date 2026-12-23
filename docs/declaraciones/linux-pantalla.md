@@ -1,0 +1,92 @@
+---
+id: linux-pantalla
+tipo: declaracion
+capa: personalidad
+codigo: usuario/linux/src/{pantalla,sonido}
+depende_de: [linux, escritorio, entorno, sonido]
+decisiones: [D-015, D-021, D-031, D-035]
+errores: [E-252]
+zonas_protegidas:
+  - ruta: usuario/linux/src/pantalla/superficie.rs#aplicar
+    huella: ""
+    motivo: "Lee la memoria que da un programa con medidas que él dice: se acotan antes de reservar y la lectura falla en vez de salirse."
+  - ruta: usuario/linux/src/pantalla/cable.rs#Args
+    huella: ""
+    motivo: "Todo lo que manda un cliente entra por aquí."
+  - ruta: usuario/linux/src/pantalla/x11/cable.rs#Vista
+    huella: ""
+    motivo: "Todo lo que manda el servidor de X, que es un programa de la distribución, entra por aquí."
+---
+
+# linux-pantalla
+
+## Qué hace y qué promete
+Los programas de Linux con ventana y con sonido.
+
+**Ventanas.** La personalidad es el compositor de Wayland: un servidor por
+`Mundo`, en `$XDG_RUNTIME_DIR/wayland-0`, con su propio hilo y su propia
+conexión con el escritorio. `pantalla::preparar` lo arranca y devuelve las
+variables de entorno, que además hacen dibujar por programa (no hay
+aceleración). Cada ventana de nivel superior es una ventana del escritorio y
+cada menú una ventana hija; el marco lo pone el escritorio.
+
+- Portapapeles unido al de Nuvarok (solo texto entre los dos; cualquier tipo
+  entre programas de Linux); selección primaria; arrastrar dentro del programa.
+- Teclado con el mapa XKB de `xkeyboard-config` de la distribución según
+  `teclado.distribucion`; la repetición la hace el programa.
+- El escritorio no escala (escala 1) y no tiene método de entrada: `text-input`
+  solo dice dónde está el foco. La inhibición de inactividad no hace nada
+  porque no hay inactividad. Sin táctil ni `dmabuf`.
+- Los búferes compartidos se copian al `commit` leyendo la memoria (no se
+  mapean) y se sueltan al momento.
+
+**Sonido.** Una tarjeta ALSA en `/dev/snd` (`controlC0`, `pcmC0D0p`,
+`pcmC0D0c`, `timer`), solo si hay servicio `sonido`. Varios flujos a la vez
+(los mezcla el servicio), con `mmap` o con lectura y escritura. Se suena en la
+salida predeterminada y se graba de la primera entrada conectada.
+
+## X11
+Lo sirve el Xwayland de la distribución (`/usr/bin/Xwayland`) como cliente de este servidor; sin él no hay `DISPLAY`.
+- La personalidad escucha en `/tmp/.X11-unix/X<n>` y en el abstracto del mismo nombre (el primer número libre), con su
+  `/tmp/.X<n>-lock`, y `preparar` agrega `DISPLAY=:<n>`. Con la primera conexión arranca
+  `Xwayland -rootless -shm -listenfd … -wm <fd> -displayfd <fd>` con las credenciales de la persona y
+  `WAYLAND_SOCKET`, sin `-auth` (entran las conexiones locales). Si termina, lo arranca la conexión siguiente; si
+  termina sin haber estado listo, se cierran las que esperaban.
+- `xwayland_shell_v1` solo se anuncia a ese cliente.
+- El gestor de ventanas (`x11/gestor.rs`) casa cada ventana con su superficie por `WL_SURFACE_SERIAL` (o
+  `WL_SURFACE_ID` en un Xwayland viejo). Las gestionadas son ventanas del escritorio, que decide tamaño y lugar: a
+  un cambio pedido por el programa se le contesta lo que tiene. Las posiciones en X siguen a las del escritorio (al
+  cambiar tamaño o foco y antes de cada clic). Las `override-redirect` son hijas de su ventana madre.
+- Maximizar solo se anota (el mosaico reparte el sitio); pantalla completa y minimizar van al escritorio; el foco va en
+  los dos sentidos.
+- Portapapeles y selección primaria en los dos sentidos (`x11/seleccion.rs`, con `INCR`), cualquier tipo entre X y
+  Wayland y solo texto con Nuvarok. El arrastrar (XDND) es entre ventanas de X y el gestor no lo toca.
+
+## Se toca libremente
+Las variables de entorno, las versiones y formatos que se anuncian, los nombres
+de la tarjeta y sus controles, los límites de `parametros`.
+
+## No tocar sin revisar
+- `Superficie::aplicar`: medidas acotadas antes de reservar y de leer.
+- `cable::Args`: ningún dato del cliente se usa sin comprobar.
+- `x11::cable::Vista` y `largo_de_mensaje`: lo que se sale de un mensaje da cero y los largos tienen tope.
+
+## Dónde tener más cuidado
+- Un cliente que no lee o manda sin parar no puede parar a los demás: las
+  escrituras no esperan y tienen tope, y las lecturas van por turnos.
+- Las listas de objetos, superficies, ventanas y lo guardado por cliente tienen
+  tope; todo lo de un cliente se quita cuando se va.
+- El servidor no comparte su estado: lo que venga de otros hilos entra por
+  colas y canales y toca su timbre.
+- El gestor de X nunca espera una respuesta: Xwayland puede estar esperando a este mismo hilo. Cada petición con
+  respuesta deja anotado qué hacer con ella, en orden.
+- En PCM las posiciones van módulo `boundary` y la página de control es la que
+  manda sobre la posición del programa.
+- Los servidores de sonido buscan las tarjetas por `udev`, `/sys/class/sound` y
+  `/proc/asound`; eso lo dan los archivos virtuales (`linux-virtuales`), que
+  preguntan con `sonido::hay` e `informe`. Nombre, sentidos y números de la
+  tarjeta tienen que coincidir en los dos.
+
+## Pruebas
+No hay pruebas automáticas: se prueba con programas de la distribución
+(`weston-info`, `foot`, un programa GTK, `xterm`, `xeyes`, `xclip`, `aplay`, `arecord`, `speaker-test`).

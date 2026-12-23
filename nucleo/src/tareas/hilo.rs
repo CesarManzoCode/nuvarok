@@ -541,8 +541,14 @@ impl Hilo {
         // El valor de retorno falso: 0 en [rsp], escrito antes de arrancar.
         self.proceso.espacio().escribir(rsp, &0u64.to_ne_bytes())?;
         // Su pila sombra de usuario, si está elegida (I-022).
-        self.cet.crear(self.proceso.espacio(), self.proceso.grupo().clone())?;
-        self.arrancar(Arranque::Usuario(regs), primero)
+        let creada = self.cet.crear(self.proceso.espacio(), self.proceso.grupo().clone())?;
+        self.arrancar(Arranque::Usuario(regs), primero).inspect_err(|_| {
+            // Si no arrancó, la pila sombra que se acaba de crear no queda
+            // mapeada: la zona anfitriona puede vivir más que este proceso.
+            if creada {
+                self.cet.soltar(self.proceso.espacio());
+            }
+        })
     }
 
     /// Arranca un hilo del núcleo que corre `funcion(dato)`.

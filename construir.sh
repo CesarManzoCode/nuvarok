@@ -16,8 +16,11 @@
 #                             RESPALDO.ELF, HORA.ELF y VIDEO.ELF, lo propio
 #                             del sistema: CONFIGURACION.ELF, ANCLA.ELF,
 #                             SISTEMA.ELF, INTERPRETE.ELF, INSTALADOR.ELF,
-#                             ESCRITORIO.ELF y APLICACIONES.ELF, el
-#                             cargador dinámico y su prueba)
+#                             ESCRITORIO.ELF y APLICACIONES.ELF, la
+#                             personalidad de Linux (LINUX.ELF) y quien
+#                             trae las distribuciones (DISTRIBUCIONES.ELF),
+#                             el cargador dinámico y su prueba, y los
+#                             programas de Linux PRUEBA-LINUX*.ELF)
 #   \NUVAROK\PROGRAMAS\FAT*.IMG imágenes FAT12, FAT16 y FAT32 de prueba, que
 #                             inicio monta sobre un disco en memoria
 #   \NUVAROK\PROGRAMAS\NTFS.IMG imagen NTFS de prueba (hecha por usuario/ntfs
@@ -63,7 +66,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -76,6 +79,16 @@ RUSTFLAGS="$banderas_comunes" \
 NUVAROK_LIBPRUEBA="$raiz/$usuario/libprueba" RUSTFLAGS="$banderas_comunes" \
     cargo build --profile "$perfil" -p prueba-dinamica --target x86_64-unknown-none \
     --target-dir target/usuario
+
+echo "== programas de Linux de prueba"
+# Fijo y independiente de su posición; cada uno en su carpeta de salida porque
+# cambian las banderas.
+RUSTFLAGS="$banderas_comunes -C relocation-model=static" \
+    cargo build --profile "$perfil" -p prueba-linux --target x86_64-unknown-none \
+    --target-dir target/prueba-linux
+NUVAROK_PRUEBA_LINUX_PIE=1 RUSTFLAGS="$banderas_comunes" \
+    cargo build --profile "$perfil" -p prueba-linux --target x86_64-unknown-none \
+    --target-dir target/prueba-linux-pie
 
 efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
 nucleo="target/nucleo/x86_64-unknown-none/$perfil/nucleo"
@@ -400,7 +413,7 @@ mcopy -i "$part" "$anfitrion" ::/NUVAROK/PROGRAMAS/ANFITRION.ELF
 mcopy -i "$part" "$depuracion_red" ::/NUVAROK/PROGRAMAS/DEPURACION-RED.ELF
 mcopy -i "$part" "$usuario/capas" ::/NUVAROK/PROGRAMAS/CAPAS.ELF
 mcopy -i "$part" "$usuario/respaldo" ::/NUVAROK/PROGRAMAS/RESPALDO.ELF
-for p in configuracion ancla sistema interprete instalador escritorio aplicaciones; do
+for p in configuracion ancla sistema interprete instalador escritorio aplicaciones linux distribuciones; do
     mcopy -i "$part" "$usuario/$p" "::/NUVAROK/PROGRAMAS/${p^^}.ELF"
 done
 mcopy -i "$part" "$usuario/hora" ::/NUVAROK/PROGRAMAS/HORA.ELF
@@ -412,10 +425,16 @@ for m in asd ce dmcub me mec pfp rlc sdma ta; do
     zstd -q -d -f "/usr/lib/firmware/amdgpu/green_sardine_$m.bin.zst" -o "$gpu_dir/gpu-$m.bin"
     mcopy -i "$part" "$gpu_dir/gpu-$m.bin" "::/NUVAROK/PROGRAMAS/GPU-${m^^}.BIN"
 done
+# La prueba de huésped de `inicio` lanza esta copia suya en un proceso con huésped.
+mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/prueba-huesped.elf
 # Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
 mcopy -i "$part" "$usuario/cargador-dinamico" ::/NUVAROK/PROGRAMAS/cargador-dinamico.elf
 mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PROGRAMAS/libprueba.so
 mcopy -i "$part" "$usuario/prueba-dinamica" ::/NUVAROK/PROGRAMAS/prueba-dinamica.elf
+# Los de la sección «linux» de `inicio`, que los pone en su distribución de prueba.
+for p in prueba-linux prueba-linux-pie; do
+    mcopy -i "$part" "target/$p/x86_64-unknown-none/$perfil/prueba-linux" "::/NUVAROK/PROGRAMAS/$p.elf"
+done
 
 echo "== herramienta del lado de Arch: puente-depuracion"
 # No entra a la imagen: corre en la computadora con Arch y hace de puente

@@ -208,6 +208,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
             .con(Capacidades::TUBERIAS)
             .con(Capacidades::ENCHUFES)
             .con(Capacidades::BORRAR_ABIERTOS)
+            .con(Capacidades::REVIVIR_HUERFANOS)
             .con(Capacidades::HUECOS)
             .con(Capacidades::PRESERVA_MAYUSCULAS)
             .con(Capacidades::BITS_ESPECIALES);
@@ -352,5 +353,30 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
 
     fn liberar(&mut self, nodo: Nodo) -> Result<(), ErrorArchivos> {
         self.op_liberar(nodo)
+    }
+
+    fn listar_extendidos(&mut self, nodo: Nodo, entrega: &mut dyn FnMut(&[u8])) -> Result<(), ErrorArchivos> {
+        let n = u32::try_from(nodo).map_err(|_| ErrorArchivos::NodoInvalido)?;
+        for nombre in self.listar_atributos_extendidos(n)? {
+            entrega(&nombre);
+        }
+        Ok(())
+    }
+
+    fn leer_extendido(&mut self, nodo: Nodo, nombre: &[u8], destino: &mut [u8]) -> Result<Option<usize>, ErrorArchivos> {
+        let n = u32::try_from(nodo).map_err(|_| ErrorArchivos::NodoInvalido)?;
+        Ok(self.leer_atributo_extendido(n, nombre)?.map(|v| {
+            let cabe = v.len().min(destino.len());
+            destino[..cabe].copy_from_slice(&v[..cabe]);
+            v.len()
+        }))
+    }
+
+    fn fijar_extendido(&mut self, nodo: Nodo, nombre: &[u8], valor: Option<&[u8]>) -> Result<(), ErrorArchivos> {
+        let n = u32::try_from(nodo).map_err(|_| ErrorArchivos::NodoInvalido)?;
+        match valor {
+            Some(v) => self.poner_atributo_extendido(n, nombre, v),
+            None => self.quitar_atributo_extendido(n, nombre),
+        }
     }
 }

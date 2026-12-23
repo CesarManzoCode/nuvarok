@@ -10,7 +10,7 @@ use dibujo::{Lienzo, Rect, alto_texto, ancho_texto, cobertura, mezclar_opaco};
 use crate::cursor::LADO;
 use crate::dano::Danos;
 use crate::estilo::Estilo;
-use crate::gestor::{Boton, Gestor, Item, Ventana};
+use crate::gestor::{Boton, Contenido, Gestor, Item, Ventana};
 use crate::paneles::{self, Avisos, Barra, Menu};
 
 /// Tamaño, caída y alfa de la sombra.
@@ -27,6 +27,8 @@ pub struct Escena<'a> {
     pub items: &'a [Item],
     pub barra: Option<&'a Barra>,
     pub menu: Option<&'a Menu>,
+    /// Ventanas hijas a la vista, de atrás hacia delante, con su lugar.
+    pub hijas: &'a [(Rect, &'a Contenido)],
     pub avisos: &'a Avisos,
     /// Puntero dibujado por programa: dónde va su esquina y su imagen.
     pub puntero: Option<(i32, i32, &'a [u32])>,
@@ -314,6 +316,14 @@ impl Taller<'_> {
             }
             barra.pintar(l, escena.estilo);
         }
+        for &(r, c) in escena.hijas {
+            let r_visto = r.cruzar(&zona);
+            if r_visto.vacio() || c.ancho != r.ancho || c.alto != r.alto || c.pixeles.len() != r.ancho as usize * r.alto as usize {
+                continue;
+            }
+            let fuente = Fuente::Imagen { pixeles: &c.pixeles, paso: c.ancho.max(1) as usize, x: r.x, y: r.y, opaca: !c.translucido };
+            pintar_forma(l, r, r, 0, fuente, 255);
+        }
         if let Some(menu) = escena.menu
             && !escena.alcance(menu.rect).cruzar(&zona).vacio()
         {
@@ -376,7 +386,7 @@ impl Taller<'_> {
         let r = item.rect;
         let gestor = escena.gestor;
         let alfa = escena.opacidad(item);
-        if v.completa {
+        if v.completa || v.sin_marco {
             pintar_contenido(l, v, gestor.cliente(v, r), r, 0, item.estirar, item.alfa, estilo.fondo());
             return;
         }
@@ -439,7 +449,7 @@ impl Taller<'_> {
         let gestor = escena.gestor;
         let r = item.rect;
         let area = gestor.cliente(v, r);
-        if v.completa {
+        if v.completa || v.sin_marco {
             pintar_contenido(l, v, area, r, 0, false, 255, estilo.fondo());
             return;
         }

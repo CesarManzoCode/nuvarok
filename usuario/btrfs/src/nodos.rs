@@ -917,6 +917,7 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
             | Capacidades::TUBERIAS
             | Capacidades::ENCHUFES
             | Capacidades::BORRAR_ABIERTOS
+            | Capacidades::REVIVIR_HUERFANOS
             | Capacidades::HUECOS
             | Capacidades::RENOMBRAR_ATOMICO
             | Capacidades::PRESERVA_MAYUSCULAS
@@ -1243,7 +1244,9 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
         if i.es_directorio() {
             return Err(ErrorArchivos::EsDirectorio);
         }
-        if i.enlaces == 0 {
+        // Un huérfano conservado puede volver a tener nombre.
+        let huerfano = i.enlaces == 0;
+        if huerfano && self.item(s, Self::clave_huerfano(ino))?.is_none() {
             return Err(ErrorArchivos::NoExiste);
         }
         if i.enlaces >= ENLACES_MAXIMOS {
@@ -1259,6 +1262,9 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
             v.agregar_ref_nodo(s, ino, dir, indice, nombre)?;
             let mut i = v.leer_inodo(s, ino)?;
             v.agregar_entrada(s, dir, nombre, Clave::nueva(ino, tipo::INODO, 0), entrada_de_tipo(tipo_de_modo(i.modo)), indice)?;
+            if huerfano {
+                v.borrar_item(s, &Self::clave_huerfano(ino))?;
+            }
             i.enlaces += 1;
             v.marcar_cambio(&mut i, false);
             v.guardar_inodo(s, ino, &i)
@@ -1432,5 +1438,30 @@ impl<B: AparatoBloques> SistemaArchivos for Volumen<B> {
             return Err(ErrorArchivos::NodoInvalido);
         }
         self.operacion(&mut |v| v.liberar_nodo(s, ino))
+    }
+
+    fn listar_extendidos(&mut self, nodo: Nodo, entrega: &mut dyn FnMut(&[u8])) -> Result<(), ErrorArchivos> {
+        for nombre in self.atributos_extendidos(nodo)? {
+            entrega(&nombre);
+        }
+        Ok(())
+    }
+
+    fn leer_extendido(&mut self, nodo: Nodo, nombre: &[u8], destino: &mut [u8]) -> Result<Option<usize>, ErrorArchivos> {
+        Ok(self.leer_atributo_extendido(nodo, nombre)?.map(|v| {
+            let cabe = v.len().min(destino.len());
+            destino[..cabe].copy_from_slice(&v[..cabe]);
+            v.len()
+        }))
+    }
+
+    fn fijar_extendido(&mut self, nodo: Nodo, nombre: &[u8], valor: Option<&[u8]>) -> Result<(), ErrorArchivos> {
+        match valor {
+            Some(v) => self.poner_atributo_extendido(nodo, nombre, v),
+            None => match self.quitar_atributo_extendido(nodo, nombre)? {
+                true => Ok(()),
+                false => Err(ErrorArchivos::NoExiste),
+            },
+        }
     }
 }

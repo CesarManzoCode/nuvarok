@@ -18,8 +18,11 @@
 //! - Lo que se escribe con `ESCRIBIR` o se trunca después se descarta del
 //!   mapeo (`Invalidar`): la siguiente vez que el cliente lo toque, se vuelve
 //!   a leer de la caché.
-//! - Un mapeo cubre el tamaño que tenía el archivo al mapearlo (redondeado a
-//!   página); si el archivo crece después, lo nuevo no se ve por ese mapeo.
+//! - Cada nodo mapeado tiene **un solo objeto de memoria**, que comparten todos
+//!   los que lo mapean: lo que uno escribe lo ven los demás al momento (E-243).
+//! - El objeto cubre el tamaño del archivo redondeado a página y lo sigue: al
+//!   crecer o truncarse el archivo cambia de tamaño. Quien ya lo mapeó ve lo
+//!   que su mapeo cubría; para ver lo nuevo mapea otra vez.
 //!
 //! # Cuidado
 //! El servicio **nunca** debe leer ni escribir (`Memoria::leer`/`escribir`) un
@@ -38,7 +41,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
-use nv::interfaz::{OperacionPaginador, Paquete, derechos, paquete};
+use nv::interfaz::{MEMORIA_REDIMENSIONABLE, OperacionPaginador, Paquete, derechos, paquete};
 use nv::tiempo::Instante;
 use nv::{Error, Memoria, eprintln};
 use comun::archivos::ErrorArchivos;
@@ -75,32 +78,58 @@ impl Servicio {
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let tamano_archivo = self.paginas.tamano(vid, vol.volumen.como_sistema(), u.nodo)?;
         let tamano = tamano_archivo.max(1).div_ceil(PAGINA as u64) * PAGINA as u64;
-        let id = self.siguiente_mapeo;
-        self.siguiente_mapeo += 1;
-        let paginador = self.paginador.as_ref().ok_or(Error::NoSoportado)?;
-        let memoria = paginador.crear_memoria(&self.puerto, BASE_PAGINADOR + id, tamano, 0)?;
+        // El objeto que ya tenga ese nodo: dos mapeos de un archivo ven las
+        // mismas páginas (E-243).
+        let existe = self.mapeos.values().find(|m| m.volumen == vid && m.ubicacion.nodo == u.nodo).map(|m| m.id);
+        let id = match existe {
+            Some(id) => {
+                self.ajustar_mapeo(id, tamano);
+                id
+            }
+            None => {
+                let id = self.siguiente_mapeo;
+                let paginador = self.paginador.as_ref().ok_or(Error::NoSoportado)?;
+                let memoria = paginador.crear_memoria(&self.puerto, BASE_PAGINADOR + id, tamano, MEMORIA_REDIMENSIONABLE)?;
+                self.siguiente_mapeo += 1;
+                self.abrir_nodo(u);
+                self.mapeos.insert(
+                    id,
+                    Mapeo {
+                        id,
+                        usos: Vec::new(),
+                        escritor: c.clave,
+                        volumen: vid,
+                        ubicacion: u,
+                        memoria,
+                        tamano,
+                        escribible: false,
+                        posible_sucio: false,
+                        por_marcar: false,
+                    },
+                );
+                id
+            }
+        };
+        let m = self.mapeos.get_mut(&id).ok_or(Error::Interno)?;
         let mut d = derechos::DUPLICAR | derechos::TRANSFERIR | derechos::LEER | derechos::MAPEAR | derechos::LEER_PROPIEDADES;
         if escribible {
             d |= derechos::ESCRIBIR;
+            m.escribible = true;
+            m.escritor = c.clave;
         }
-        let copia = memoria.manija().duplicar(d)?;
-        self.abrir_nodo(u);
-        self.mapeos.insert(
-            id,
-            Mapeo {
-                id,
-                conexion: c.clave,
-                volumen: vid,
-                ubicacion: u,
-                memoria,
-                tamano,
-                escribible,
-                posible_sucio: false,
-                por_marcar: false,
-            },
-        );
+        let copia = match m.memoria.manija().duplicar(d) {
+            Ok(copia) => copia,
+            Err(e) => {
+                self.soltar_si_sin_usos(id);
+                return Err(e.into());
+            }
+        };
+        match m.usos.iter_mut().find(|(k, _)| *k == c.clave) {
+            Some((_, n)) => *n = n.saturating_add(1),
+            None => m.usos.push((c.clave, 1)),
+        }
         let mut s = Salida::vacia();
-        s.respuesta.a = tamano;
+        s.respuesta.a = m.tamano;
         s.respuesta.b = id;
         s.manijas.push(copia);
         Ok(s)
@@ -108,12 +137,36 @@ impl Servicio {
 
     pub(crate) fn op_desmapear(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
         let id = p.a;
-        match self.mapeos.get(&id) {
-            Some(m) if m.conexion == c.clave => {}
-            _ => return Err(ErrorArchivos::NoExiste.into()),
+        let uso = self.mapeos.get_mut(&id).and_then(|m| {
+            let i = m.usos.iter().position(|(k, _)| *k == c.clave)?;
+            Some((m, i))
+        });
+        let Some((m, i)) = uso else { return Err(ErrorArchivos::NoExiste.into()) };
+        m.usos[i].1 -= 1;
+        if m.usos[i].1 == 0 {
+            m.usos.remove(i);
         }
-        self.quitar_mapeo(id);
+        self.soltar_si_sin_usos(id);
         Ok(Salida::vacia())
+    }
+
+    fn soltar_si_sin_usos(&mut self, id: u64) {
+        if self.mapeos.get(&id).is_some_and(|m| m.usos.is_empty()) {
+            self.quitar_mapeo(id);
+        }
+    }
+
+    /// La conexión se fue: sus usos de mapeos también.
+    pub(crate) fn soltar_mapeos_de_conexion(&mut self, clave: u64) {
+        let ids: Vec<u64> = self.mapeos.values().filter(|m| m.usos.iter().any(|(k, _)| *k == clave)).map(|m| m.id).collect();
+        for id in ids {
+            // Lo que escribió va al formato mientras su credencial existe.
+            self.sincronizar_mapeo(id);
+            if let Some(m) = self.mapeos.get_mut(&id) {
+                m.usos.retain(|(k, _)| *k != clave);
+            }
+            self.soltar_si_sin_usos(id);
+        }
     }
 
     /// Suelta un mapeo: lo que el cliente escribió en él pasa a la caché.
@@ -121,6 +174,34 @@ impl Servicio {
         self.sincronizar_mapeo(id);
         if let Some(m) = self.mapeos.remove(&id) {
             self.cerrar_nodo(m.ubicacion);
+        }
+    }
+
+    /// El objeto de un mapeo sigue el tamaño de su archivo.
+    fn ajustar_mapeo(&mut self, id: u64, tamano: u64) {
+        let Some(m) = self.mapeos.get_mut(&id) else { return };
+        if m.tamano == tamano {
+            return;
+        }
+        match m.memoria.redimensionar(tamano) {
+            Ok(()) => m.tamano = tamano,
+            // Con páginas fijadas no se puede encoger: se queda como está.
+            Err(e) => eprintln!("archivos: no se pudo cambiar el tamaño del mapeo {}: {} ({:?})", id, e.nombre(), e),
+        }
+    }
+
+    /// Los mapeos del nodo crecen hasta cubrir `fin`; si el archivo se trunca,
+    /// encogen.
+    pub(crate) fn ajustar_mapeos_de(&mut self, vid: IdVolumen, nodo: u64, fin: u64, truncado: bool) {
+        if self.mapeos.is_empty() {
+            return;
+        }
+        let tamano = fin.max(1).div_ceil(PAGINA as u64).saturating_mul(PAGINA as u64);
+        let id = self.mapeos.values().find(|m| m.volumen == vid && m.ubicacion.nodo == nodo).map(|m| (m.id, m.tamano));
+        if let Some((id, actual)) = id {
+            if tamano > actual || truncado {
+                self.ajustar_mapeo(id, tamano);
+            }
         }
     }
 
@@ -181,7 +262,7 @@ impl Servicio {
         let (vid, nodo) = (m.volumen, m.ubicacion.nodo);
         // Lo que escribe un mapeo lo escribe quien lo creó: con su credencial
         // se lleva al formato.
-        let quien = self.conexiones.get(&m.conexion).map(|x| x.credencial);
+        let quien = self.conexiones.get(&m.escritor).map(|x| x.credencial);
         let mut buf = vec![0u8; largo as usize];
         // El núcleo dijo que estas páginas están presentes: leerlas no espera.
         if let Err(e) = m.memoria.leer(desplazamiento, &mut buf) {

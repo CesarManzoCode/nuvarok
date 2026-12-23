@@ -58,7 +58,7 @@ fn letra_de(t: TipoNodo) -> char {
 impl Shell {
     pub fn despachar(&mut self, a: &[String], es: &mut Es) -> Hecho {
         let args = &a[1..];
-        let Some(ficha) = ayuda::ficha(&a[0]) else { return self.lanzar(&a[0], args, false, es) };
+        let Some(ficha) = ayuda::ficha(&a[0]) else { return self.desconocida(a, es) };
         // `grep` y `find` son atajos de las dos formas de buscar.
         match (ficha.nombre, a[0].as_str()) {
             ("buscar", "grep") => {
@@ -109,6 +109,8 @@ impl Shell {
             "ayuda" => self.ayuda(args, es),
             "configuracion" => self.ordenes_configuracion(args, es),
             "super-sudo" => self.super_sudo(args, es),
+            "linux" => self.orden_linux(args, es),
+            "distribuciones" => self.orden_distribuciones(args, es),
             "yo" | "contraseña" | "usuarios" | "grupos" | "derechos" => self.personas(ficha.nombre, args, es),
             "discos" | "particiones" | "formatear" | "montar" | "desmontar" => self.discos(ficha.nombre, args, es),
             otra => self.equipo(otra, args, es),

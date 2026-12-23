@@ -63,7 +63,9 @@ use red::protocolo::{
     EntradaOrden, EntradaRuta6, MAX_CARGA_UDP_FRAGMENTADA, accion_config6, estado_direccion6, evento, familia, flags6,
     motivo, origen_direccion6, origen_ruta6, tipo_datagrama, tipo_interfaz,
 };
-use red::trama::{DirIp, Ip6, Mac, Udp, construir_ethernet, tipo_ethernet};
+use red::trama::{DirIp, IP_DIFUSION, Ip6, Mac, Udp, construir_ethernet, tipo_ethernet};
+
+use crate::servicio::difusion_dirigida;
 use red::trama6::{
     BUCLE6, FalloExt, Ipv6, MTU_MINIMO6, NO_ESPECIFICADA, ambito, ambito_de, aplicar_prefijo, codigo_inalcanzable6,
     construir_fragmento6, construir_icmp6, construir_ipv6, construir_udp6, es_enlace_local, es_mapeada_v4, es_multicast, es_no_especificada,
@@ -694,6 +696,7 @@ impl Servicio {
         // el MTU del camino y sus sondas lo pasan a propósito (E-136).
         let mtu = if no_fragmentar { self.mtu_enlace6(idx) } else { self.mtu_efectiva6(idx, &destino_ip) };
         let limite = if matches!(self.interfaces[idx].medio, Medio::Bucle) { LIMITE_POR_OMISION } else { self.limite_saltos(idx) };
+        let limite = if self.limite_salida != 0 { self.limite_salida } else { limite };
         if 40 + carga.len() <= mtu {
             let paquete = construir_ipv6(&origen_ip, &destino_ip, protocolo, limite, clase, 0, carga);
             return self.enviar_ip6(idx, salto, paquete, origen);
@@ -1082,7 +1085,7 @@ impl Servicio {
             return;
         }
         let ambito = if es_enlace_local(&ip.origen) { id_interfaz } else { 0 };
-        let entregado = self.entregar_udp_ip(idx, DirIp::V6(ip.origen), ambito, DirIp::V6(ip.destino), &u);
+        let entregado = self.entregar_udp_ip(idx, DirIp::V6(ip.origen), ambito, DirIp::V6(ip.destino), ip.limite, &u);
         if !entregado {
             self.interfaces[idx].est.sin_socket += 1;
             // Nadie escucha: se avisa «puerto inalcanzable» (nunca por multidifusión).
@@ -1094,50 +1097,79 @@ impl Servicio {
 
     // --- Datagramas de sockets ------------------------------------------------------------------------
 
-    /// Entrega un datagrama al socket que tiene el puerto y la familia. `false` si no hay.
-    pub fn entregar_udp_ip(&mut self, idx: usize, origen: DirIp, ambito: u32, destino: DirIp, u: &Udp<'_>) -> bool {
+    /// Entrega un datagrama al socket que tiene el puerto y la familia: el ligado a
+    /// esa dirección antes que el de cualquiera; los de difusión y multidifusión,
+    /// a todos. `false` si no hay.
+    pub fn entregar_udp_ip(&mut self, idx: usize, origen: DirIp, ambito: u32, destino: DirIp, limite: u8, u: &Udp<'_>) -> bool {
         let id_interfaz = self.interfaces[idx].id;
         let fam = match origen {
             DirIp::V4(_) => familia::IPV4,
             DirIp::V6(_) => familia::IPV6,
         };
-        let Some(s) = self.sockets.iter().find(|s| {
-            s.puerto == u.puerto_destino && (s.interfaz == 0 || s.interfaz == id_interfaz) && (s.familia == 0 || s.familia == fam)
-        }) else {
-            return false;
+        let para_todos = match destino {
+            DirIp::V4(d) => {
+                d[0] & 0xf0 == 0xe0
+                    || d == IP_DIFUSION
+                    || self.interfaces[idx].config.as_ref().is_some_and(|c| c.mascara != [255; 4] && difusion_dirigida(&c.direccion, &c.mascara) == d)
+            }
+            DirIp::V6(d) => es_multicast(&d),
         };
-        let bytes = if s.ampliado {
-            let cab = CabeceraDatagramaIp {
-                tipo: tipo_datagrama::RECIBIDO,
-                interfaz: id_interfaz as u16,
-                valor: 0,
-                remoto: DireccionSocket::de_dir(origen, u.puerto_origen, ambito),
-                local: DireccionSocket::de_dir(destino, u.puerto_destino, if matches!(destino, DirIp::V6(d) if es_enlace_local(&d)) { id_interfaz } else { 0 }),
-            };
-            let mut b = Vec::with_capacity(size_of::<CabeceraDatagramaIp>() + u.carga.len());
-            b.extend_from_slice(bytes_de(&cab));
-            b.extend_from_slice(u.carga);
-            b
+        let sirve = |s: &&crate::servicio::SocketUdp| {
+            s.puerto == u.puerto_destino
+                && (s.interfaz == 0 || s.interfaz == id_interfaz)
+                && (s.familia == 0 || s.familia == fam)
+                && (s.direccion.is_none() || s.direccion == Some(destino))
+        };
+        let elegidos: Vec<usize> = if para_todos {
+            self.sockets.iter().enumerate().filter(|(_, s)| sirve(s)).map(|(k, _)| k).collect()
         } else {
-            let (DirIp::V4(o), DirIp::V4(d)) = (origen, destino) else { return false };
-            let cab = CabeceraDatagrama {
-                tipo: tipo_datagrama::RECIBIDO,
-                puerto: u.puerto_origen,
-                direccion: o,
-                local: d,
-                puerto_local: u.puerto_destino,
-                interfaz: id_interfaz as u16,
-                valor: 0,
-            };
-            let mut b = Vec::with_capacity(size_of::<CabeceraDatagrama>() + u.carga.len());
-            b.extend_from_slice(bytes_de(&cab));
-            b.extend_from_slice(u.carga);
-            b
+            let mejor = self
+                .sockets
+                .iter()
+                .position(|s| sirve(&s) && s.direccion.is_some())
+                .or_else(|| self.sockets.iter().position(|s| sirve(&s)));
+            mejor.into_iter().collect()
         };
-        if s.canal.escribir(&bytes).is_err() {
-            // Cola llena o cliente ido: el datagrama se pierde, como en UDP.
-            self.interfaces[idx].est.datagramas_perdidos += 1;
+        if elegidos.is_empty() {
+            return false;
         }
+        let mut perdidos = 0;
+        for k in elegidos {
+            let s = &self.sockets[k];
+            let bytes = if s.ampliado {
+                let cab = CabeceraDatagramaIp {
+                    tipo: tipo_datagrama::RECIBIDO,
+                    interfaz: id_interfaz as u16,
+                    valor: u32::from(limite),
+                    remoto: DireccionSocket::de_dir(origen, u.puerto_origen, ambito),
+                    local: DireccionSocket::de_dir(destino, u.puerto_destino, if matches!(destino, DirIp::V6(d) if es_enlace_local(&d)) { id_interfaz } else { 0 }),
+                };
+                let mut b = Vec::with_capacity(size_of::<CabeceraDatagramaIp>() + u.carga.len());
+                b.extend_from_slice(bytes_de(&cab));
+                b.extend_from_slice(u.carga);
+                b
+            } else {
+                let (DirIp::V4(o), DirIp::V4(d)) = (origen, destino) else { continue };
+                let cab = CabeceraDatagrama {
+                    tipo: tipo_datagrama::RECIBIDO,
+                    puerto: u.puerto_origen,
+                    direccion: o,
+                    local: d,
+                    puerto_local: u.puerto_destino,
+                    interfaz: id_interfaz as u16,
+                    valor: 0,
+                };
+                let mut b = Vec::with_capacity(size_of::<CabeceraDatagrama>() + u.carga.len());
+                b.extend_from_slice(bytes_de(&cab));
+                b.extend_from_slice(u.carga);
+                b
+            };
+            if s.canal.escribir(&bytes).is_err() {
+                // Cola llena o cliente ido: el datagrama se pierde, como en UDP.
+                perdidos += 1;
+            }
+        }
+        self.interfaces[idx].est.datagramas_perdidos += perdidos;
         true
     }
 
@@ -1212,6 +1244,11 @@ impl Servicio {
                 };
                 self.recordar_destino(socket, DirIp::V6(d), puerto);
                 let udp = construir_udp6(&origen_ip, &d, puerto_local, puerto, datos);
+                if es_multicast(&d) && !self.sin_bucle_multi && self.grupo_unido(DirIp::V6(d), self.interfaces[idx].id) {
+                    let propio = Udp { puerto_origen: puerto_local, puerto_destino: puerto, carga: datos };
+                    let ambito = if es_enlace_local(&origen_ip) { self.interfaces[idx].id } else { 0 };
+                    self.entregar_udp_ip(idx, DirIp::V6(origen_ip), ambito, DirIp::V6(d), self.limite_salida.max(1), &propio);
+                }
                 self.enviar_paquete6(idx, salto, origen_ip, d, proto6::UDP, &udp, 0, false, Origen::Udp(socket))
             }
         }

@@ -3,8 +3,8 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos]
-decisiones: [D-015, D-019, D-029, D-035]
+depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones]
+decisiones: [D-015, D-019, D-028, D-029, D-035, D-044]
 errores: [E-235]
 zonas_protegidas:
   - ruta: usuario/aplicaciones/src/ventana_archivos.rs#pegar
@@ -25,7 +25,8 @@ muestra entero y el programa sigue.
 
 - **terminal:** lanza `interprete.elf` con un canal de terminal y la muestra
   con `dibujo::rejilla`. Rueda y Mayús+RePág para lo pasado, selección con el
-  ratón, Ctrl+Mayús+C y V. Junta el texto y dibuja a lo más una vez cada 16 ms.
+  ratón, Ctrl+Mayús+C y V. Si el programa pide el ratón, es suyo. El título que
+  ponga es el de la ventana. Junta el texto y dibuja a lo más una vez cada 16 ms.
   Se cierra al terminar el intérprete.
 - **archivos:** lista con tamaño y fecha (zona `hora.zona`), volver, subir,
   ruta editable, abrir (lo que no es carpeta va al editor), carpeta nueva,
@@ -38,6 +39,14 @@ muestra entero y el programa sigue.
   de `/sistema` da «sin permiso», ofrece hacerlo con el super sudo.
 - **monitor:** memoria, procesador del último minuto, procesos de la sesión
   (terminar uno, con confirmación) y estado del equipo.
+
+- **distribuciones:** el catálogo con su estado; instalar y quitar (con
+  confirmación), barra de avance y, si una protección lo niega, el super sudo.
+  Se abre desde el lanzador y desde el editor con la configuración abierta.
+- **linux** y **terminal** con `<distribucion> <orden…>`: una aplicación de
+  Linux. La primera no tiene ventana propia: presta la terminal que le dio el
+  escritorio y sale con su código. La segunda la muestra en la ventana de
+  terminal, que se queda abierta si no salió con 0.
 
 Todo se maneja con ratón y con teclado.
 

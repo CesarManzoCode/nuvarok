@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// Cada clave protegida con su valor de fábrica.
-pub const PROTEGIDAS: [(&str, &str); 9] = [
+pub const PROTEGIDAS: [(&str, &str); 10] = [
     ("sistema.entrada_automatica", ""),
     ("ancla.discos", "si"),
     ("ancla.sistema", "si"),
@@ -13,6 +13,7 @@ pub const PROTEGIDAS: [(&str, &str); 9] = [
     ("ancla.aparatos", "si"),
     ("ancla.cuentas", "si"),
     ("ancla.base", "si"),
+    ("ancla.gestores", "si"),
     ("ancla.minutos", "15"),
     ("ancla.aviso", "si"),
 ];

@@ -1,54 +1,67 @@
-//! El emulador de terminal que comparten quienes muestran una en una ventana:
-//! entiende las secuencias que describe `entorno::terminal` y guarda los
-//! renglones pasados.
+//! El emulador de terminal que comparten quienes muestran una: entiende las
+//! secuencias que describe `entorno::terminal` (las de xterm), guarda los
+//! renglones pasados y dice qué mandarle al programa (respuestas, ratón, foco
+//! y pegado). `espejo` lo repite en quien solo entiende las secuencias de la
+//! consola del núcleo.
+
+mod anchos;
+mod celdas;
+mod espejo;
+mod modos;
+mod operaciones;
+mod secuencias;
+mod trato;
 
 use alloc::collections::VecDeque;
+use alloc::string::String;
 use alloc::vec::Vec;
 
-/// Un carácter a la vista, con sus colores ARGB ya resueltos.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Celda {
-    pub c: char,
-    pub frente: u32,
-    pub fondo: u32,
-}
+pub use celdas::{Celda, FormaCursor, adorno, pintar_celda};
+use celdas::{Pluma, Renglon, VACIA, renglon};
+use espejo::Espejo;
+use secuencias::Analizador;
 
 /// Renglones pasados que se conservan.
 pub const RENGLONES_PASADOS: usize = 2000;
 /// Lado máximo de la rejilla.
 const LADO_MAXIMO: u32 = 1000;
-/// Índice de «el color de siempre».
-const PROPIO: u8 = 16;
 const TABULADOR: u32 = 8;
 
-/// Los 16 colores ANSI (los de la consola del núcleo).
-const PALETA: [u32; 16] = [
-    0xff00_0000, 0xffaa_0000, 0xff00_aa00, 0xffaa_5500, 0xff00_00aa, 0xffaa_00aa, 0xff00_aaaa, 0xffaa_aaaa,
-    0xff55_5555, 0xffff_5555, 0xff55_ff55, 0xffff_ff55, 0xff55_55ff, 0xffff_55ff, 0xff55_ffff, 0xffff_ffff,
-];
-
-#[derive(Clone, Copy, Debug)]
-struct Guardada {
-    c: char,
-    frente: u8,
-    fondo: u8,
-    invertida: bool,
+/// Modos que un programa enciende y apaga (bits de `Rejilla::modos`).
+mod modo {
+    pub const AUTOMARGEN: u32 = 1 << 0;
+    pub const ORIGEN: u32 = 1 << 1;
+    pub const INSERTAR: u32 = 1 << 2;
+    /// `\n` vuelve al inicio, `\x08` sube al renglón seguido y `2J` lleva al
+    /// inicio: lo que promete `entorno::terminal`. Sin él, como xterm.
+    pub const SALTO_COMPLETO: u32 = 1 << 3;
+    pub const CURSOR_OCULTO: u32 = 1 << 4;
+    pub const INVERSA: u32 = 1 << 5;
+    pub const CURSOR_APLICACION: u32 = 1 << 6;
+    pub const TECLADO_APLICACION: u32 = 1 << 7;
+    pub const PEGADO: u32 = 1 << 8;
+    pub const FOCO: u32 = 1 << 9;
+    pub const RATON_PULSAR: u32 = 1 << 10;
+    pub const RATON_ARRASTRE: u32 = 1 << 11;
+    pub const RATON_TODO: u32 = 1 << 12;
+    pub const RATON_X10: u32 = 1 << 13;
+    pub const RATON_SGR: u32 = 1 << 14;
+    pub const SINCRONIZADO: u32 = 1 << 15;
+    pub const ALTERNA: u32 = 1 << 16;
+    pub const RUEDA_ALTERNA: u32 = 1 << 17;
+    pub const RATON: u32 = RATON_PULSAR | RATON_ARRASTRE | RATON_TODO | RATON_X10;
+    pub const DE_FABRICA: u32 = AUTOMARGEN | SALTO_COMPLETO | RUEDA_ALTERNA;
 }
 
-const VACIA: Guardada = Guardada { c: ' ', frente: PROPIO, fondo: PROPIO, invertida: false };
-
-#[derive(Clone, Debug)]
-struct Renglon {
-    celdas: Vec<Guardada>,
-    /// Sigue al de arriba porque el texto no cupo en él.
-    seguido: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Lectura {
-    Normal,
-    Escape,
-    Secuencia,
+/// Lo que guarda `ESC 7`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Guardado {
+    fila: u32,
+    columna: u32,
+    pluma: Pluma,
+    origen: bool,
+    graficos: [bool; 2],
+    juego: usize,
 }
 
 #[derive(Debug)]
@@ -56,23 +69,40 @@ pub struct Rejilla {
     columnas: u32,
     filas: u32,
     pantalla: VecDeque<Renglon>,
+    /// La pantalla principal mientras está la alterna.
+    principal: Option<VecDeque<Renglon>>,
     pasados: VecDeque<Renglon>,
     fila: u32,
     /// Vale `columnas` cuando el siguiente carácter baja de renglón.
     columna: u32,
-    frente: u8,
-    fondo: u8,
-    negrita: bool,
-    invertida: bool,
-    sin_cursor: bool,
-    lectura: Lectura,
-    parametros: [u32; 16],
-    cuantos: usize,
-    privada: bool,
+    pluma: Pluma,
+    modos: u32,
+    /// Región que se desplaza, con las dos incluidas.
+    arriba: u32,
+    abajo: u32,
+    paradas: Vec<bool>,
+    /// Los juegos G0 y G1 son el de líneas, y cuál está puesto.
+    graficos: [bool; 2],
+    juego: usize,
+    /// Uno por pantalla.
+    guardado: [Guardado; 2],
+    ultimo: char,
+    forma: FormaCursor,
+    analizador: Analizador,
+    /// Lo que la terminal le contesta al programa, por mandar.
+    respuestas: String,
+    /// Pidieron que se repita el tamaño.
+    pide_tamano: bool,
+    titulo: String,
+    titulo_nuevo: bool,
     /// Cuántos renglones hacia atrás se está mirando.
     atras: usize,
     propio_frente: u32,
     propio_fondo: u32,
+    /// Botón apretado y última celda informada al programa.
+    boton: Option<u8>,
+    senalada: (u32, u32),
+    espejo: Option<Espejo>,
 }
 
 impl Rejilla {
@@ -82,21 +112,31 @@ impl Rejilla {
             columnas,
             filas,
             pantalla: (0..filas).map(|_| renglon(columnas, VACIA)).collect(),
+            principal: None,
             pasados: VecDeque::new(),
             fila: 0,
             columna: 0,
-            frente: PROPIO,
-            fondo: PROPIO,
-            negrita: false,
-            invertida: false,
-            sin_cursor: false,
-            lectura: Lectura::Normal,
-            parametros: [0; 16],
-            cuantos: 0,
-            privada: false,
+            pluma: Pluma::default(),
+            modos: modo::DE_FABRICA,
+            arriba: 0,
+            abajo: filas - 1,
+            paradas: paradas(columnas),
+            graficos: [false; 2],
+            juego: 0,
+            guardado: [Guardado::default(); 2],
+            ultimo: ' ',
+            forma: FormaCursor::Bloque,
+            analizador: Analizador::default(),
+            respuestas: String::new(),
+            pide_tamano: false,
+            titulo: String::new(),
+            titulo_nuevo: false,
             atras: 0,
             propio_frente: 0xffc0_caf5,
             propio_fondo: 0xff1a_1b26,
+            boton: None,
+            senalada: (0, 0),
+            espejo: None,
         }
     }
 
@@ -119,66 +159,117 @@ impl Rejilla {
         for c in texto.chars() {
             self.caracter(c);
         }
+        self.terminar_espejo();
+    }
+
+    /// El título que puso el programa, si cambió desde la última vez.
+    pub fn titulo_nuevo(&mut self) -> Option<&str> {
+        core::mem::take(&mut self.titulo_nuevo).then_some(self.titulo.as_str())
     }
 
     pub fn cambiar_tamano(&mut self, columnas: u32, filas: u32) {
         let (columnas, filas) = (columnas.clamp(1, LADO_MAXIMO), filas.clamp(1, LADO_MAXIMO));
-        for r in &mut self.pantalla {
-            r.celdas.resize(columnas as usize, VACIA);
+        // La pantalla principal conserva lo que ya no cabe; la alterna se corta.
+        let mut fila = self.fila;
+        let alterna = self.principal.is_some();
+        let mut principal = match self.principal.take() {
+            Some(p) => {
+                fila = self.guardado[0].fila;
+                p
+            }
+            None => core::mem::take(&mut self.pantalla),
+        };
+        for r in &mut principal {
+            r.medir(columnas);
         }
         // Lo que ya no cabe arriba pasa a los renglones pasados; si sobra
         // lugar, vuelven de ellos.
-        while self.pantalla.len() > filas as usize {
-            if self.fila + 1 < self.pantalla.len() as u32 {
-                self.pantalla.pop_back();
-            } else if let Some(r) = self.pantalla.pop_front() {
+        while principal.len() > filas as usize {
+            if fila + 1 < principal.len() as u32 {
+                principal.pop_back();
+            } else if let Some(r) = principal.pop_front() {
                 self.guardar(r);
-                self.fila = self.fila.saturating_sub(1);
+                fila = fila.saturating_sub(1);
             }
         }
-        while self.pantalla.len() < filas as usize {
+        while principal.len() < filas as usize {
             match self.pasados.pop_back() {
                 Some(mut r) => {
-                    r.celdas.resize(columnas as usize, VACIA);
-                    self.pantalla.push_front(r);
-                    self.fila += 1;
+                    r.medir(columnas);
+                    principal.push_front(r);
+                    fila += 1;
                 }
-                None => self.pantalla.push_back(renglon(columnas, VACIA)),
+                None => principal.push_back(renglon(columnas, VACIA)),
             }
+        }
+        if alterna {
+            for r in &mut self.pantalla {
+                r.medir(columnas);
+            }
+            self.pantalla.resize(filas as usize, renglon(columnas, VACIA));
+            self.principal = Some(principal);
+            self.guardado[0].fila = fila.min(filas - 1);
+        } else {
+            self.pantalla = principal;
+            self.fila = fila;
         }
         self.columnas = columnas;
         self.filas = filas;
         self.fila = self.fila.min(filas - 1);
         self.columna = self.columna.min(columnas);
+        (self.arriba, self.abajo) = (0, filas - 1);
+        self.paradas = paradas(columnas);
         self.atras = self.atras.min(self.pasados.len());
+        self.senalada = (0, 0);
+        self.olvidar_sombra();
     }
 
     /// Mira `renglones` más atrás en lo ya pasado (negativo, hacia lo nuevo).
     pub fn desplazar(&mut self, renglones: i32) {
+        if self.hay(modo::ALTERNA) {
+            self.atras = 0;
+            return;
+        }
         let atras = self.atras as i64 + i64::from(renglones);
         self.atras = atras.clamp(0, self.pasados.len() as i64) as usize;
     }
 
-    pub fn celda(&self, columna: u32, fila: u32) -> Celda {
+    fn visto(&self, fila: u32) -> Option<&Renglon> {
         let n = fila as usize;
         let antes = self.atras;
-        let r = if n < antes { self.pasados.get(self.pasados.len() - antes + n) } else { self.pantalla.get(n - antes) };
-        let g = r.and_then(|r| r.celdas.get(columna as usize)).copied().unwrap_or(VACIA);
-        let color = |indice: u8, propio: u32| PALETA.get(indice as usize).copied().unwrap_or(propio);
-        let (mut frente, mut fondo) = (color(g.frente, self.propio_frente), color(g.fondo, self.propio_fondo));
-        if g.invertida {
-            core::mem::swap(&mut frente, &mut fondo);
+        if n < antes { self.pasados.get(self.pasados.len() - antes + n) } else { self.pantalla.get(n - antes) }
+    }
+
+    pub fn celda(&self, columna: u32, fila: u32) -> Celda {
+        let g = self.visto(fila).and_then(|r| r.celdas.get(columna as usize)).copied().unwrap_or(VACIA);
+        g.a_la_vista(self.propio_frente, self.propio_fondo, self.hay(modo::INVERSA))
+    }
+
+    /// El texto de las columnas `[desde, hasta)` de un renglón a la vista.
+    pub fn texto(&self, fila: u32, desde: u32, hasta: u32) -> String {
+        let mut s = String::new();
+        let Some(r) = self.visto(fila) else { return s };
+        for g in r.celdas.iter().take(hasta as usize).skip(desde as usize) {
+            g.agregar(&mut s);
         }
-        Celda { c: g.c, frente, fondo }
+        s
     }
 
     /// Columna y fila del cursor a la vista.
     pub fn cursor(&self) -> Option<(u32, u32)> {
         let fila = self.fila as usize + self.atras;
-        if self.sin_cursor || fila >= self.filas as usize {
+        if self.hay(modo::CURSOR_OCULTO) || fila >= self.filas as usize {
             return None;
         }
         Some((self.columna.min(self.columnas - 1), fila as u32))
+    }
+
+    pub fn forma_cursor(&self) -> FormaCursor {
+        self.forma
+    }
+
+    fn hay(&self, m: u32) -> bool {
+        self.modos & m != 0
     }
 
     fn guardar(&mut self, r: Renglon) {
@@ -187,158 +278,8 @@ impl Rejilla {
             self.pasados.pop_front();
         }
     }
-
-    fn hueco(&self) -> Guardada {
-        Guardada { c: ' ', frente: self.frente, fondo: self.fondo, invertida: self.invertida }
-    }
-
-    fn bajar(&mut self, seguido: bool) {
-        self.columna = 0;
-        if self.fila + 1 < self.filas {
-            self.fila += 1;
-        } else if let Some(r) = self.pantalla.pop_front() {
-            self.guardar(r);
-            self.pantalla.push_back(renglon(self.columnas, self.hueco()));
-            // Quien mira lo pasado sigue viendo lo mismo.
-            if self.atras > 0 {
-                self.atras = (self.atras + 1).min(self.pasados.len());
-            }
-        }
-        self.pantalla[self.fila as usize].seguido = seguido;
-    }
-
-    fn poner(&mut self, c: char) {
-        if self.columna >= self.columnas {
-            self.bajar(true);
-        }
-        let frente = match self.frente {
-            f @ 0..8 if self.negrita => f + 8,
-            f => f,
-        };
-        let celda = Guardada { c, frente, fondo: self.fondo, invertida: self.invertida };
-        self.pantalla[self.fila as usize].celdas[self.columna as usize] = celda;
-        self.columna += 1;
-    }
-
-    fn caracter(&mut self, c: char) {
-        match self.lectura {
-            Lectura::Normal => match c {
-                '\x1b' => self.lectura = Lectura::Escape,
-                '\n' => self.bajar(false),
-                '\r' => self.columna = 0,
-                '\t' => {
-                    let hasta = ((self.columna / TABULADOR + 1) * TABULADOR).min(self.columnas);
-                    while self.columna < hasta {
-                        self.poner(' ');
-                    }
-                }
-                '\x08' => {
-                    if self.columna > 0 {
-                        self.columna -= 1;
-                    } else if self.fila > 0 && self.pantalla[self.fila as usize].seguido {
-                        // Quien edita un renglón largo vuelve al de arriba.
-                        self.fila -= 1;
-                        self.columna = self.columnas - 1;
-                    }
-                }
-                c if c.is_control() => {}
-                c => self.poner(c),
-            },
-            Lectura::Escape => {
-                if c == '[' {
-                    self.lectura = Lectura::Secuencia;
-                    self.parametros = [0; 16];
-                    self.cuantos = 0;
-                    self.privada = false;
-                } else {
-                    self.lectura = Lectura::Normal;
-                    self.caracter(c);
-                }
-            }
-            Lectura::Secuencia => match c {
-                '0'..='9' => {
-                    self.cuantos = self.cuantos.max(1);
-                    if let Some(p) = self.parametros.get_mut(self.cuantos - 1) {
-                        *p = p.saturating_mul(10).saturating_add(c as u32 - '0' as u32).min(65535);
-                    }
-                }
-                ';' => self.cuantos = self.cuantos.max(1).saturating_add(1),
-                '?' => self.privada = true,
-                _ => {
-                    self.lectura = Lectura::Normal;
-                    self.secuencia(c);
-                }
-            },
-        }
-    }
-
-    fn secuencia(&mut self, orden: char) {
-        let cuantos = self.cuantos.min(self.parametros.len());
-        let primero = self.parametros[0];
-        let veces = primero.max(1);
-        if self.privada {
-            if primero == 25 && (orden == 'h' || orden == 'l') {
-                self.sin_cursor = orden == 'l';
-            }
-            return;
-        }
-        match orden {
-            'm' => {
-                for i in 0..cuantos.max(1) {
-                    self.color(self.parametros[i]);
-                }
-            }
-            'H' => {
-                self.fila = (primero.max(1) - 1).min(self.filas - 1);
-                self.columna = (self.parametros[1].max(1) - 1).min(self.columnas - 1);
-            }
-            'A' => self.fila = self.fila.saturating_sub(veces),
-            'B' => self.fila = (self.fila + veces).min(self.filas - 1),
-            'C' => self.columna = (self.columna + veces).min(self.columnas - 1),
-            'D' => self.columna = self.columna.min(self.columnas - 1).saturating_sub(veces),
-            'J' => {
-                let desde = if primero == 2 {
-                    self.fila = 0;
-                    self.columna = 0;
-                    (0, 0)
-                } else {
-                    (self.fila, self.columna)
-                };
-                let hueco = self.hueco();
-                for f in desde.0..self.filas {
-                    let c = if f == desde.0 { desde.1.min(self.columnas) } else { 0 };
-                    self.pantalla[f as usize].celdas[c as usize..].fill(hueco);
-                }
-            }
-            'K' => {
-                let hueco = self.hueco();
-                let c = self.columna.min(self.columnas) as usize;
-                self.pantalla[self.fila as usize].celdas[c..].fill(hueco);
-            }
-            _ => {}
-        }
-    }
-
-    fn color(&mut self, p: u32) {
-        match p {
-            0 => {
-                (self.frente, self.fondo) = (PROPIO, PROPIO);
-                (self.negrita, self.invertida) = (false, false);
-            }
-            1 => self.negrita = true,
-            7 => self.invertida = true,
-            27 => self.invertida = false,
-            30..=37 => self.frente = (p - 30) as u8,
-            39 => self.frente = PROPIO,
-            40..=47 => self.fondo = (p - 40) as u8,
-            49 => self.fondo = PROPIO,
-            90..=97 => self.frente = (p - 90) as u8 + 8,
-            100..=107 => self.fondo = (p - 100) as u8 + 8,
-            _ => {}
-        }
-    }
 }
 
-fn renglon(columnas: u32, hueco: Guardada) -> Renglon {
-    Renglon { celdas: alloc::vec![hueco; columnas as usize], seguido: false }
+fn paradas(columnas: u32) -> Vec<bool> {
+    (0..columnas).map(|c| c != 0 && c % TABULADOR == 0).collect()
 }

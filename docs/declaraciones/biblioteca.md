@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/biblioteca
 depende_de: [comun, nucleo, reloj]
 decisiones: [D-029, D-030]
-errores: [E-048]
+errores: [E-048, E-264]
 zonas_protegidas:
   - ruta: usuario/biblioteca/src/llamada.rs#syscall
     huella: ""
@@ -118,6 +118,8 @@ y lleva su comentario `// SEGURIDAD:`.
 El único mecanismo con que un programa arranca otro (D-017, E-002); lo usan
 `inicio` (para `politica-energia`, `administrador` y el programa de prueba
 dinámico) y lo puede usar cualquier servicio.
+- `lanzar_con(…, &Opciones { huesped })` hace lo mismo con un proceso con
+  huésped en esa zona; `lanzar` es sin ella.
 - `lanzar(grupo, nombre, programa: &Archivo, disponibles: &[Archivo],
   entregas: Vec<Entrega>) -> Result<Lanzado, Fallo>`: crea el proceso en
   `grupo`, que paga su memoria (`ProcesoCrear`); carga con `ProcesoCargar`
@@ -144,6 +146,30 @@ dinámico) y lo puede usar cualquier servicio.
   programa que carga) y `leer_archivo(memoria)` lee una memoria entera. Los
   tamaños de `MensajeInicial` y `ManijaInicial` se comprueban al compilar
   contra los que lee `programa!`.
+
+- `lanzar_con(…, &Opciones)`: lo mismo con `Opciones { huesped: Option<(u32,
+  u32)> }`, que le da al proceso una zona huésped en esas ranuras; `lanzar` la
+  llama con `Opciones::default()`.
+
+### Programas de varios procesos
+Un programa con huésped puede tener más procesos: `Proceso::crear_huesped(grupo,
+nombre, &anfitrion, ranuras)` crea uno que comparte su zona anfitriona y su
+tabla de manijas, y `hilo::crear_en(&proceso, nombre, pila, primero, cierre)`
+pone en él un hilo de la biblioteca (`primero` arranca el proceso). Todos ven el
+mismo código, las mismas variables y las mismas manijas:
+- `Mutex`, `Condvar`, `Una`, `Semaforo` y `Local` valen entre ellos, con
+  donación de prioridad: el dueño se nombra por una manija de la tabla común.
+- El asignador y `memoria` mapean por el espacio del primero, en la zona común.
+  Su manija sostiene ese espacio, así que sigue sirviendo cuando ese proceso
+  termina.
+- `hilo::crear` pone el hilo siempre en el primero, y falla si terminó.
+- Un hilo desprendido libera su pila al terminar aunque sea el último de su
+  proceso. Si al proceso lo terminan desde fuera, la pila y lo que tuviera
+  tomado quedan así: se terminan haciendo que sus hilos salgan.
+- Los rangos de reparo, los avisos y los puertos son de cada proceso.
+- Un pánico termina el proceso de quien lo tuvo y el primero, después de correr
+  lo registrado con `panico::al_morir(fn())`, que es donde el programa termina
+  los demás (sin tomar ningún `Mutex` ni reservar memoria).
 
 ### `dinamico`
 - Lo que el cargador dinámico le pasa a un programa enlazado con bibliotecas
@@ -172,7 +198,8 @@ dinámico) y lo puede usar cualquier servicio.
 ### `sinc`
 - `Mutex<T>` sobre futex: 0 libre, 1 tomado, 2 con esperas; quien lo toma
   publica su hilo como dueño y los que esperan lo pasan a `FutexEsperar` para la
-  herencia de prioridad. Nunca reserva memoria. `Condvar`, `Una<T>`,
+  herencia de prioridad; si el núcleo no acepta a ese dueño (terminó, o ya cambió
+  y haría un círculo), esperan sin él ([E-264](../errores/E-264.md)). Nunca reserva memoria. `Condvar`, `Una<T>`,
   `Semaforo`.
 
 ### `energia`

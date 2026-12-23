@@ -34,6 +34,13 @@
 //!
 //! Los hilos que no crea esta biblioteca no tienen bloque y no pueden usar
 //! `Mutex`, `Local` ni `crear`.
+//!
+//! # Programas de varios procesos
+//! Un programa con huésped puede tener más procesos que comparten su zona
+//! anfitriona y su tabla de manijas (`Proceso::crear_huesped`). Todos ven el
+//! mismo código, las mismas variables y las mismas manijas, así que todo lo de
+//! la biblioteca (`Mutex`, `Local`, el asignador) vale entre ellos. `crear`
+//! pone el hilo siempre en el primero; `crear_en`, en el que se le diga.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -47,7 +54,7 @@ use comun::llamadas::{Error, Llamada, PLAZO_INFINITO, mapeo, propiedad, senales}
 use crate::avisos;
 use crate::dinamico;
 use crate::llamada::{self, Bruta};
-use crate::manija::Hilo;
+use crate::manija::{Hilo, Proceso};
 use crate::memoria::{self, TAMANO_PAGINA};
 use crate::sinc::Mutex;
 use crate::tiempo::{Duracion, Instante};
@@ -139,6 +146,10 @@ pub(crate) fn iniciar_principal() -> Result<(), Error> {
         return Err(e);
     }
     BLOQUE_LISTO.store(true, Ordering::Release);
+    // Se pide ya, desde el hilo principal: si el programa llega a tener varios
+    // procesos, el propio es el primero y no el que antes cree un hilo. Si
+    // falla, `crear` lo vuelve a pedir y devuelve el error.
+    let _ = proceso_propio();
     Ok(())
 }
 
@@ -269,8 +280,9 @@ struct Lanzamiento {
     compartido: Arc<Compartido>,
 }
 
-/// Manija del proceso propio (se pide una vez y se conserva).
-fn proceso_propio() -> Result<Bruta, Error> {
+/// Manija del proceso propio (se pide una vez y se conserva); en un programa
+/// de varios procesos, la del primero.
+pub(crate) fn proceso_propio() -> Result<Bruta, Error> {
     static PROCESO: AtomicU32 = AtomicU32::new(0);
     let conocida = PROCESO.load(Ordering::Acquire);
     if conocida != 0 {
@@ -287,7 +299,7 @@ fn proceso_propio() -> Result<Bruta, Error> {
     }
 }
 
-/// Un hilo creado con `crear`. Si se suelta sin `unir`, el hilo sigue corriendo
+/// Un hilo creado con `crear` o `crear_en`. Si se suelta sin `unir`, el hilo sigue corriendo
 /// desprendido y su pila se libera cuando termina.
 pub struct HiloUnido {
     hilo: Hilo,
@@ -304,7 +316,41 @@ pub fn crear(
     cierre: Box<dyn FnOnce() -> i64 + Send>,
 ) -> Result<HiloUnido, Error> {
     iniciar_principal()?;
-    let proceso = proceso_propio()?;
+    crear_con(proceso_propio()?, nombre, pila_bytes, false, cierre)
+}
+
+/// Como `crear`, pero el hilo corre en `proceso`, que tiene que compartir con
+/// este la zona anfitriona y la tabla de manijas (`Proceso::crear_huesped`).
+/// `primero` arranca con él el proceso (`ProcesoIniciar`); los demás hilos se
+/// crean después.
+///
+/// La pila y el bloque van en la zona compartida, por el espacio del primer
+/// proceso: desprendido, el hilo libera su pila aunque el suyo sea el último
+/// hilo de su proceso, porque la zona no depende de ese proceso. Su manija
+/// propia sale de la tabla compartida, así que no se repite en ningún otro
+/// hilo del programa y sirve como dueño de un `Mutex` en todos sus procesos.
+///
+/// A un hilo desprendido cuyo proceso se termina desde fuera nadie le libera
+/// la pila, y lo que tuviera tomado queda tomado: los procesos de un programa
+/// se terminan haciendo que sus hilos salgan.
+pub fn crear_en(
+    proceso: &Proceso,
+    nombre: &str,
+    pila_bytes: usize,
+    primero: bool,
+    cierre: Box<dyn FnOnce() -> i64 + Send>,
+) -> Result<HiloUnido, Error> {
+    iniciar_principal()?;
+    crear_con(proceso.en_bruto(), nombre, pila_bytes, primero, cierre)
+}
+
+fn crear_con(
+    proceso: Bruta,
+    nombre: &str,
+    pila_bytes: usize,
+    primero: bool,
+    cierre: Box<dyn FnOnce() -> i64 + Send>,
+) -> Result<HiloUnido, Error> {
     let util = pila_bytes
         .max(PILA_MINIMA)
         .checked_next_multiple_of(TAMANO_PAGINA)
@@ -357,16 +403,14 @@ pub fn crear(
         cierre,
         compartido: Arc::clone(&compartido),
     }));
-    // SEGURIDAD: `entrada_hilo` es una `extern "C" fn(u64, u64) -> !` de este
-    // programa; la pila termina justo bajo el TLS y el bloque del hilo y es de
-    // uso exclusivo suyo; `arg0` es el puntero que `entrada_hilo` reconstruye.
-    let inicio = unsafe {
-        hilo.iniciar(
-            entrada_hilo as *const () as u64,
-            tope_pila as u64,
-            lanzamiento as u64,
-            0,
-        )
+    let entrada = entrada_hilo as *const () as u64;
+    let inicio = if primero {
+        llamada::proceso_iniciar(proceso, hilo.en_bruto(), entrada, tope_pila as u64, lanzamiento as u64, 0)
+    } else {
+        // SEGURIDAD: `entrada_hilo` es una `extern "C" fn(u64, u64) -> !` de este
+        // programa; la pila termina justo bajo el TLS y el bloque del hilo y es de
+        // uso exclusivo suyo; `arg0` es el puntero que `entrada_hilo` reconstruye.
+        unsafe { hilo.iniciar(entrada, tope_pila as u64, lanzamiento as u64, 0) }
     };
     if let Err(e) = inicio {
         // SEGURIDAD: el hilo no arrancó, así que nadie más tiene `lanzamiento`,
@@ -446,7 +490,7 @@ impl Drop for HiloUnido {
     }
 }
 
-/// Entrada de todo hilo creado con `crear`.
+/// Entrada de todo hilo creado con `crear` o `crear_en`.
 extern "C" fn entrada_hilo(arg0: u64, _arg1: u64) -> ! {
     // SEGURIDAD: `arg0` es el puntero de `Box::into_raw` que `crear` pasó; el
     // núcleo arranca el hilo una sola vez, así que se reconstruye una sola vez.

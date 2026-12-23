@@ -14,6 +14,14 @@ pub enum Forma {
     /// De arriba a la izquierda a abajo a la derecha.
     DiagonalPrincipal,
     DiagonalContraria,
+    Texto,
+    Mano,
+    Espera,
+    Prohibido,
+    Cruz,
+    Oculto,
+    /// La imagen que dio un programa.
+    Propia,
 }
 
 const FLECHA: [&str; 19] = [
@@ -41,6 +49,42 @@ const FLECHA: [&str; 19] = [
 const NEGRO: u32 = 0xff00_0000;
 const BLANCO: u32 = 0xffff_ffff;
 
+const BARRA_I: [&str; 17] = [
+    "### ###", "#..#..#", "###.###", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#", "  #.#",
+    "  #.#", "###.###", "#..#..#", "### ###",
+];
+
+const MANO: [&str; 18] = [
+    "    ##", "   #..#", "   #..#", "   #..#", "   #..###", "   #..#..###", "   #..#..#..#", "## #..#..#..##", "#..##.......#.#",
+    "#...#.........#", " #............#", "  #...........#", "  #..........#", "   #.........#", "   #........#", "    #.......#",
+    "    #.......#", "    #########",
+];
+
+const RELOJ: [&str; 17] = [
+    "#########", "#.......#", "#########", " #.....#", " #.###.#", "  #.#.#", "   #.#", "    #", "   #.#", "  #...#", " #..#..#",
+    " #.###.#", "#########", "#.......#", "#########", "", "",
+];
+
+const VETO: [&str; 16] = [
+    "     ######", "   ##......##", "  #...####...#", " #...#    #...#", " #....#    #..#", "#..#...#    #..#", "#..##...#   #..#",
+    "#..# #...#  #..#", "#..#  #...# #..#", "#..#   #...##..#", " #..#   #.....#", " #...#   #....#", "  #...####...#",
+    "   ##......##", "     ######", "",
+];
+
+/// La imagen que dio un programa (ARGB sin premultiplicar), hecha de puntos
+/// opacos o transparentes como las demás.
+pub fn propia(pixeles: &[u32], ancho: usize) -> Vec<u32> {
+    let mut p = alloc::vec![0u32; LADO * LADO];
+    for (y, fila) in pixeles.chunks(ancho.max(1)).take(LADO).enumerate() {
+        for (x, c) in fila.iter().take(LADO).enumerate() {
+            if c >> 24 >= 128 {
+                p[y * LADO + x] = c | 0xff00_0000;
+            }
+        }
+    }
+    p
+}
+
 /// La imagen y el punto de ella que señala.
 pub fn imagen(forma: Forma, escala: i32) -> (Vec<u32>, (u32, u32)) {
     let mut p = alloc::vec![0u32; LADO * LADO];
@@ -55,8 +99,17 @@ pub fn imagen(forma: Forma, escala: i32) -> (Vec<u32>, (u32, u32)) {
             }
         }
     };
-    if forma == Forma::Flecha {
-        for (y, fila) in FLECHA.iter().enumerate() {
+    let dibujo: Option<(&[&str], (u32, u32))> = match forma {
+        Forma::Flecha => Some((&FLECHA, (0, 0))),
+        Forma::Texto => Some((&BARRA_I, (3, 8))),
+        Forma::Mano => Some((&MANO, (4, 0))),
+        Forma::Espera => Some((&RELOJ, (4, 7))),
+        Forma::Prohibido => Some((&VETO, (8, 7))),
+        Forma::Oculto | Forma::Propia => return (p, (0, 0)),
+        _ => None,
+    };
+    if let Some((filas, punta)) = dibujo {
+        for (y, fila) in filas.iter().enumerate() {
             for (x, c) in fila.chars().enumerate() {
                 match c {
                     '#' => poner(x as i32, y as i32, NEGRO),
@@ -65,7 +118,7 @@ pub fn imagen(forma: Forma, escala: i32) -> (Vec<u32>, (u32, u32)) {
                 }
             }
         }
-        return (p, (0, 0));
+        return (p, (punta.0 * e as u32, punta.1 * e as u32));
     }
     // Flechas dobles: un trazo de 3 con punta en cada extremo, en (10, 10).
     let direcciones: &[(i32, i32)] = match forma {
@@ -73,6 +126,7 @@ pub fn imagen(forma: Forma, escala: i32) -> (Vec<u32>, (u32, u32)) {
         Forma::Vertical => &[(0, 1)],
         Forma::DiagonalPrincipal => &[(1, 1)],
         Forma::DiagonalContraria => &[(1, -1)],
+        Forma::Cruz => &[(1, 0), (0, 1)],
         _ => &[(1, 0), (0, 1)],
     };
     let mut puntos = Vec::new();
@@ -80,7 +134,8 @@ pub fn imagen(forma: Forma, escala: i32) -> (Vec<u32>, (u32, u32)) {
         for t in -8..=8i32 {
             puntos.push((10 + t * dx, 10 + t * dy));
         }
-        for lado in [-1, 1] {
+        // La cruz no lleva puntas.
+        for lado in [-1, 1].into_iter().filter(|_| forma != Forma::Cruz) {
             let (fx, fy) = (10 + 8 * dx * lado, 10 + 8 * dy * lado);
             for k in 1..=4 {
                 for j in -k..=k {

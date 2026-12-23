@@ -1,12 +1,17 @@
-//! La terminal: quien la muestra (la consola de `sistema` o una ventana del
-//! escritorio) y el programa que corre en ella hablan por un canal.
+//! La terminal: quien la muestra (la consola de `sistema` o una ventana) y el
+//! programa que corre en ella hablan por un canal.
 //!
-//! Del programa a la terminal van mensajes con texto UTF-8. Se entienden
-//! `\r`, `\n` (baja y vuelve al inicio), `\t`, `\x08` (una columna atrás, sin
-//! borrar) y las secuencias `ESC [` … `m` (colores 0, 1, 7, 27, 30–37, 39,
-//! 40–47, 49, 90–97, 100–107), `f;cH` (desde 1), `nA` `nB` `nC` `nD`, `J` y
-//! `2J` (`2J` también lleva al inicio), `K` (hasta el fin del renglón),
-//! `?25l` y `?25h` (cursor). De la terminal al programa van `Entrada`.
+//! Del programa a la terminal van mensajes con texto UTF-8. La terminal
+//! entiende los caracteres de control y las secuencias de xterm (las
+//! implementa `dibujo::rejilla`): mover el cursor, borrar, insertar, regiones,
+//! pantalla alterna, 256 colores y color directo, atributos, juego de líneas,
+//! título, consultas, ratón, foco y pegado entre corchetes; lo que no entiende
+//! lo descarta entero. De fábrica tiene puesto el modo 20 (`ESC [ 20 h`): `\n`
+//! baja y vuelve al inicio, `\x08` sube al renglón seguido y `ESC [ 2 J` lleva
+//! también al inicio; con `ESC [ 20 l` se porta como xterm. `ESC [ ? 18 t`
+//! pide que se repita `Entrada::Tamano`. De la terminal al programa van
+//! `Entrada`; las de ratón, foco y pegado, y las respuestas, solo si el
+//! programa las pidió con su secuencia.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -83,12 +88,51 @@ impl Tecla {
     }
 }
 
+/// Botones de un `Raton`.
+pub mod boton {
+    pub const IZQUIERDO: u8 = 0;
+    pub const MEDIO: u8 = 1;
+    pub const DERECHO: u8 = 2;
+    /// Movimiento sin ninguno apretado.
+    pub const NINGUNO: u8 = 3;
+    pub const RUEDA_ARRIBA: u8 = 4;
+    pub const RUEDA_ABAJO: u8 = 5;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pulso {
+    #[default]
+    Apretado,
+    Soltado,
+    Movido,
+}
+
+/// El ratón sobre una celda, contada desde 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Raton {
+    /// `boton::*`.
+    pub boton: u8,
+    pub pulso: Pulso,
+    pub columna: u32,
+    pub fila: u32,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub mayus: bool,
+}
+
 /// Lo que la terminal le manda al programa.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entrada {
     Tecla(Tecla),
     /// Columnas y filas. Es siempre el primer mensaje, y otra vez si cambia.
     Tamano(u32, u32),
+    Raton(Raton),
+    /// Un texto pegado, quizá en varios mensajes.
+    Pegado { texto: String, empieza: bool, acaba: bool },
+    /// La terminal ganó o perdió el foco.
+    Foco(bool),
+    /// Lo que la terminal contesta a una consulta del programa.
+    Respuesta(String),
 }
 
 impl Entrada {
@@ -102,6 +146,24 @@ impl Entrada {
             Entrada::Tamano(c, f) => {
                 e.u32(2).u32(*c).u32(*f);
             }
+            Entrada::Raton(r) => {
+                let pulso = match r.pulso {
+                    Pulso::Apretado => 0,
+                    Pulso::Soltado => 1,
+                    Pulso::Movido => 2,
+                };
+                let banderas = u32::from(r.ctrl) | u32::from(r.alt) << 1 | u32::from(r.mayus) << 2;
+                e.u32(3).u32(u32::from(r.boton)).u32(pulso).u32(r.columna).u32(r.fila).u32(banderas);
+            }
+            Entrada::Pegado { texto, empieza, acaba } => {
+                e.u32(4).u32(u32::from(*empieza) | u32::from(*acaba) << 1).texto(texto);
+            }
+            Entrada::Foco(tiene) => {
+                e.u32(5).u32(u32::from(*tiene));
+            }
+            Entrada::Respuesta(texto) => {
+                e.u32(6).texto(texto);
+            }
         }
         e.0
     }
@@ -111,6 +173,22 @@ impl Entrada {
         match l.u32()? {
             1 => Ok(Entrada::Tecla(Tecla::leer(&mut l)?)),
             2 => Ok(Entrada::Tamano(l.u32()?, l.u32()?)),
+            3 => {
+                let boton = l.u32()? as u8;
+                let pulso = match l.u32()? {
+                    0 => Pulso::Apretado,
+                    1 => Pulso::Soltado,
+                    _ => Pulso::Movido,
+                };
+                let (columna, fila, b) = (l.u32()?, l.u32()?, l.u32()?);
+                Ok(Entrada::Raton(Raton { boton, pulso, columna, fila, ctrl: b & 1 != 0, alt: b & 2 != 0, mayus: b & 4 != 0 }))
+            }
+            4 => {
+                let b = l.u32()?;
+                Ok(Entrada::Pegado { texto: l.texto()?, empieza: b & 1 != 0, acaba: b & 2 != 0 })
+            }
+            5 => Ok(Entrada::Foco(l.u32()? != 0)),
+            6 => Ok(Entrada::Respuesta(l.texto()?)),
             _ => Err(Error::FormatoInvalido),
         }
     }

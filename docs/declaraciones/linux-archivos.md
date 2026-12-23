@@ -1,0 +1,102 @@
+---
+id: linux-archivos
+tipo: declaracion
+capa: personalidad
+codigo: usuario/linux/src/archivos
+depende_de: [archivos, comun, biblioteca]
+decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
+errores: [E-243, E-244]
+zonas_protegidas:
+  - ruta: usuario/linux/src/archivos/rutas.rs#resolver
+    huella: ""
+    motivo: "Es por donde pasa toda llamada con una ruta: la raíz del proceso, los montajes, los enlaces simbólicos y los límites de openat2. Un error deja salir de una distribución a Nuvarok o a otra."
+  - ruta: usuario/linux/src/archivos/candados.rs#fcntl
+    huella: ""
+    motivo: "Bases de datos y gestores de paquetes confían en estos candados para no corromper sus datos."
+  - ruta: usuario/linux/src/archivos/reales.rs#mapear
+    huella: ""
+    motivo: "El objeto de memoria de un archivo mapeado se comparte entre quienes lo mapean; soltarlo con una zona viva la deja sin paginador."
+---
+
+# linux-archivos
+
+Los archivos de la personalidad de Linux: rutas, montajes, los archivos del
+disco (por el [servicio de archivos](archivos.md)), los sistemas en memoria, los
+candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
+`virtuales.rs`, con su propia parte.
+
+## Qué hace y qué promete
+
+### Rutas (`rutas.rs`)
+- Se resuelven aquí, contra la raíz y el directorio actual del proceso, con los
+  montajes de la distribución. Un enlace absoluto es relativo a **la raíz del
+  proceso**; `..` no sale de ella. A lo más 40 enlaces.
+- En el disco se pregunta la ruta entera de una vez (`RESOLVER` del servicio):
+  `stat` y `open` cuestan una vuelta. Solo se parte donde hay un montaje o un
+  enlace. No hay caché de atributos: lo que cambian otros se ve enseguida.
+- `openat2` (`RESOLVE_*`), `O_NOFOLLOW`, `O_PATH`, `O_TMPFILE`, `AT_EMPTY_PATH`.
+  `RESOLVE_CACHED` responde `EAGAIN`.
+- El directorio actual, la raíz y los `dirfd` se sostienen con una apertura en
+  el servicio: siguen siendo el mismo aunque se renombren. Renombrar actualiza
+  las rutas guardadas de los procesos del mismo mundo.
+
+### Montajes (`montajes.rs`)
+- Una distribución: su carpeta como raíz, `/home` (las personas de Nuvarok),
+  `/nuvarok` (la raíz de Nuvarok), `/proc`, `/sys`, `/dev`, `/dev/pts`, y en
+  memoria `/dev/shm`, `/run`, `/run/user/<uid>` y `/tmp`.
+- `mount` (con `CAP_SYS_ADMIN`): enlazados, mover, remontar, tmpfs, proc, sysfs,
+  devtmpfs y devpts; los demás tipos, `ENODEV`. La propagación se acepta sin
+  efecto. `pivot_root` responde `EINVAL`; la interfaz nueva de montajes,
+  `ENOSYS`.
+- La lista de montajes es una por mundo: `unshare` no la separa.
+
+### Disco (`reales.rs`)
+- Cada apertura usa la conexión de la credencial del proceso: los permisos los
+  comprueba el servicio.
+- Hasta 32 KiB van en el mensaje; lo mayor, en memorias prestadas de 1 MiB.
+- Los mapeos de un archivo comparten un objeto de memoria con `read` y `write`;
+  se desmapea en el servicio cuando ninguna zona lo sostiene.
+- `getdents` toma la lista al empezar y las posiciones no cambian hasta
+  rebobinar.
+- FIFO y aparatos son nodos del disco: la FIFO la abre `eventos`, el aparato
+  sale de `virtuales::APARATOS` por mayor y menor (`ENXIO` si no está). Abrir un
+  enchufe del disco da `ENXIO`.
+- Atributos extendidos, nodos especiales, `O_TMPFILE` y borrar abiertos: lo que
+  dé el formato; si no, el error del servicio.
+
+### En memoria (`memoria_temporal.rs`)
+tmpfs completo (permisos, enlaces, huecos, atributos extendidos, `mmap`
+compartido) con un tope de 8 GiB por instancia; `memfd` con sellos.
+
+### Candados (`candados.rs`)
+`flock`, POSIX (por proceso, con partir y unir rangos, `EDEADLK`, espera) y OFD,
+sueltos al cerrar y al morir (`al_morir`). En el disco, la unión de los de la
+sesión se refleja en el servicio (`BLOQUEAR`) y así valen contra otras
+sesiones; la espera contra otra sesión vuelve a probar cada 50 ms. Sin
+arriendos (`F_SETLEASE` da `EINVAL`).
+
+### Llamadas (`llamadas.rs`)
+Todo lo que `despacho.rs` manda a `archivos`, con los errores de Linux y los
+avisos de `inotify`. Sin equivalente y por eso con su error: clonar tramos
+(`EOPNOTSUPP`), `name_to_handle_at` (`EOPNOTSUPP`), `quotactl_fd`,
+`cachestat`, `statmount`, `listmount` (`ENOSYS`). `fadvise` y `readahead` no
+hacen nada.
+
+## Se toca libremente
+- Los tamaños de las memorias de transferencia, el tope de tmpfs y el intervalo
+  de reintento de candados.
+
+## No tocar sin revisar
+Las zonas de arriba, por su motivo.
+
+## Dónde tener más cuidado
+- El servicio atiende una petición cada vez: nada de aquí debe pedirle que
+  espere (los candados se prueban, no se esperan allí).
+- No llamar a código de otra parte ni al servicio con la lista de montajes o
+  las tablas de candados tomadas.
+- Quien mapea guarda el `Arc` de la memoria mientras exista la zona: de eso
+  depende cuándo se desmapea.
+- `sync` solo vacía lo del servicio; los sistemas en memoria no tienen qué.
+
+## Pruebas
+Ninguna propia todavía: se ejerce al correr los programas de una distribución.

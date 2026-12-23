@@ -37,6 +37,8 @@ pub mod paginas;
 pub mod protocolo;
 pub mod servicio;
 
+mod candados;
+mod extendidos;
 mod mapeos;
 mod montajes;
 mod nombres;

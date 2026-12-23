@@ -43,8 +43,7 @@ mod referencias;
 mod subvolumenes;
 pub mod sumas;
 mod transaccion;
-pub mod zlib;
-pub mod zstd;
+pub use ::compresion::{zlib, zstd};
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;

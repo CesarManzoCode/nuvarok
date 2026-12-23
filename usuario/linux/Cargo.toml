@@ -1,0 +1,20 @@
+[package]
+name = "linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "linux"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+entorno = { path = "../entorno" }
+archivos = { path = "../archivos" }
+usuarios = { path = "../usuarios" }
+red = { path = "../red" }
+sonido = { path = "../sonido" }

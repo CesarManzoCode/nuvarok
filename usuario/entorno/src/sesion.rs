@@ -14,6 +14,8 @@ use nv::{Canal, Error, Inicio, Manija};
 use crate::ancla::Ancla;
 use crate::codec::Lector;
 use crate::configuracion::Configuracion;
+use crate::distribuciones::Distribuciones;
+use crate::linux::Linux;
 use crate::sistema::Sistema;
 use crate::terminal::Terminal;
 use crate::ventanas::Escritorio;
@@ -29,6 +31,14 @@ pub const SISTEMA: &str = "sistema";
 pub const TERMINAL: &str = "terminal";
 /// Solo si corre dentro del escritorio.
 pub const ESCRITORIO: &str = "escritorio";
+/// Conexión con la personalidad de Linux de la sesión (`linux::Linux`).
+pub const LINUX: &str = "linux";
+/// Conexión con el servicio de distribuciones (`distribuciones::Distribuciones`).
+pub const DISTRIBUCIONES: &str = "distribuciones";
+/// Solo `linux.elf` y `distribuciones.elf`: conexión con `red`; y solo
+/// `linux.elf`: conexión con `sonido`.
+pub const RED: &str = "red";
+pub const SONIDO: &str = "sonido";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
 pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.
@@ -45,6 +55,9 @@ pub struct Sesion {
     pub sistema: Sistema,
     pub terminal: Option<Terminal>,
     pub escritorio: Option<Escritorio>,
+    /// Faltan si esa pieza no corre.
+    pub linux: Option<Linux>,
+    pub distribuciones: Option<Distribuciones>,
     pub argumentos: Vec<String>,
 }
 
@@ -84,6 +97,8 @@ impl Sesion {
             sistema,
             terminal: tomar_canal(inicio, TERMINAL).map(Terminal::nueva),
             escritorio: tomar_canal(inicio, ESCRITORIO).map(Escritorio::nuevo),
+            linux: tomar_canal(inicio, LINUX).map(Linux::nuevo),
+            distribuciones: tomar_canal(inicio, DISTRIBUCIONES).map(Distribuciones::nuevo),
             argumentos,
         })
     }

@@ -84,6 +84,7 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("sonido", "El sonido."),
     ("memoria", "La memoria."),
     ("cuentas", "Las reglas de las contraseñas."),
+    ("linux", "Los programas de Linux."),
     ("escritorio", "El escritorio gráfico (se abre con la orden `escritorio`; sin él la máquina trabaja en la consola de texto)."),
     ("colores", "Colores del texto y de las aplicaciones de Nuvarok."),
     ("atajos", "Combinaciones de teclas del escritorio. Aquí las claves son libres: la combinación = la acción."),
@@ -105,6 +106,9 @@ claves! {
     "sistema.nombre" NombreMaquina, "nuvarok", YA, "Nombre de esta máquina.",
         "El nombre con que la máquina se presenta a la persona (en el indicador de la consola y al preguntar el estado) y en la red.",
         ["nombre = taller"];
+    "sistema.personalidad" Opcion(&["linux", "ninguna"]), "linux", "en lo que se abra después", "Personalidad de la máquina: qué programas, además de los de Nuvarok, puede correr.",
+        "Con `linux` corren los programas de Linux y se pueden instalar sus gestores de paquetes. Con `ninguna` la máquina es solo Nuvarok: nada de Linux se carga, se busca ni se ofrece; lo que hubiera descargado se queda en el disco, y vuelve al elegir `linux`.",
+        ["personalidad = ninguna"];
     "sistema.entrada_automatica" Persona, "", "en el siguiente arranque", "Cuenta que entra sola al arrancar, sin contraseña; vacío = preguntar.",
         "Si tiene el nombre de una cuenta, al encender se abre su sesión sin preguntar nombre ni contraseña: cualquiera que encienda la máquina queda dentro. Vacío es lo normal: se pregunta quién es.",
         ["entrada_automatica = ana", "entrada_automatica ="];
@@ -133,12 +137,19 @@ claves! {
     "ancla.base" SiNo, "si", "al momento, una vez aprobado", "Proteger las protecciones del propio núcleo.",
         "Con `si`, desactivar para un programa las protecciones de memoria y procesador del núcleo pide super sudo.",
         ["base = si"];
+    "ancla.gestores" SiNo, "si", "al momento, una vez aprobado", "Proteger tener más de un gestor de paquetes.",
+        "Con `si`, instalar una distribución de Linux cuando ya hay otra pide super sudo: varios gestores a la vez pueden confundir de dónde salió cada programa. La primera es libre.",
+        ["gestores = si"];
     "ancla.minutos" Entero(0, 1440), "15", "en el siguiente super sudo", "Minutos que dura un super sudo levantado (0 = hasta cerrar la sesión).",
         "Tras escribir el super sudo, lo protegido queda abierto este tiempo y después se cierra solo. Con 0 dura hasta cerrar la sesión.",
         ["minutos = 5", "minutos = 0"];
     "ancla.aviso" SiNo, "si", YA, "Avisar mientras haya protecciones levantadas.",
         "Con `si`, la barra del escritorio y el indicador del intérprete dicen `super` mientras la sesión tenga el super sudo levantado, para no olvidarlo abierto.",
         ["aviso = no"];
+
+    "linux.distribucion" Texto, "", YA, "Distribución de Linux que se usa primero.",
+        "Al escribir una orden que Nuvarok no tiene, se busca primero en esta distribución (arch, debian o fedora) y después en las demás instaladas. Vacío = la primera que se instaló.",
+        ["distribucion = arch", "distribucion ="];
 
     "teclado.distribucion" Opcion(&["latinoamericano", "espanol", "ingles"]), "latinoamericano", YA, "Distribución del teclado.",
         "Dice qué carácter escribe cada tecla. Tiene que coincidir con lo impreso en las teclas: latinoamericano, español de España o inglés de EE. UU.",
@@ -326,6 +337,7 @@ pub fn atajos_de_fabrica() -> Vec<(String, String)> {
         ("super+q", "cerrar"),
         ("super+f", "pantalla_completa"),
         ("super+v", "flotante"),
+        ("super+h", "minimizar"),
         ("super+tab", "siguiente"),
         ("super+mayus+e", "salir"),
     ]
@@ -356,6 +368,7 @@ const ACCIONES: &[(&str, &str)] = &[
     ("cerrar", "cierra la ventana activa"),
     ("pantalla_completa", "la ventana activa ocupa toda la pantalla, o vuelve"),
     ("flotante", "la ventana activa sale del mosaico, o vuelve a él"),
+    ("minimizar", "guarda la ventana activa; se restaura desde la lista de programas"),
     ("foco DIRECCION", "pasa el teclado a la ventana de la izquierda, derecha, arriba o abajo"),
     ("mover DIRECCION", "mueve la ventana activa hacia la izquierda, derecha, arriba o abajo"),
     ("espacio N", "va al espacio de trabajo N (1 a 9)"),
@@ -395,7 +408,7 @@ fn nombre_de_programa(n: &str) -> bool {
 fn accion(texto: &str) -> Result<String, String> {
     let palabras: Vec<&str> = texto.split_whitespace().collect();
     let buena = match palabras[..] {
-        ["lanzador" | "cerrar" | "pantalla_completa" | "flotante" | "siguiente" | "salir" | "nada"] => true,
+        ["lanzador" | "cerrar" | "pantalla_completa" | "flotante" | "minimizar" | "siguiente" | "salir" | "nada"] => true,
         ["abrir", p] => nombre_de_programa(p),
         ["foco" | "mover", d] => DIRECCIONES.contains(&d),
         ["espacio" | "llevar", n] => matches!(n.parse::<u32>(), Ok(1..=9)),

@@ -443,6 +443,32 @@ impl Proceso {
         Ok((Proceso(envolver(proceso)), Espacio(envolver(espacio))))
     }
 
+    /// Crea otro proceso para este mismo programa: comparte la zona anfitriona
+    /// y la tabla de manijas de `anfitrion` y trae su propia zona huésped, en
+    /// las mismas `ranuras` que `anfitrion`. Se arranca con
+    /// `hilo::crear_en(…, primero = true, …)`. Lo paga `grupo`, salvo las
+    /// manijas, que las paga el grupo del que creó la tabla.
+    ///
+    /// Los rangos de reparo, los avisos y los puertos son de cada proceso.
+    pub fn crear_huesped(
+        grupo: &Grupo,
+        nombre: &str,
+        anfitrion: &Proceso,
+        ranuras: (u32, u32),
+    ) -> Result<(Proceso, Espacio), Error> {
+        let argumentos = ArgumentosProceso {
+            nombre: nombre.as_ptr() as u64,
+            largo_nombre: nombre.len() as u64,
+            opciones: interfaz::PROCESO_CON_HUESPED
+                | interfaz::PROCESO_ANFITRION_COMPARTIDO
+                | interfaz::PROCESO_MANIJAS_COMPARTIDAS,
+            anfitrion: anfitrion.en_bruto(),
+            ranura_huesped_inicio: ranuras.0,
+            ranura_huesped_fin: ranuras.1,
+        };
+        Proceso::crear(grupo, &argumentos)
+    }
+
     /// Arranca el primer hilo del proceso (`entrada` con `rdi = arg0`, `rsi = arg1`).
     pub fn iniciar(
         &self,

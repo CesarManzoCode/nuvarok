@@ -3,8 +3,8 @@ id: escritorio
 tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
-depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb]
-decisiones: [D-012, D-015, D-019, D-029, D-035]
+depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, linux]
+decisiones: [D-012, D-015, D-019, D-029, D-035, D-044]
 errores: [E-235, E-236]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
@@ -37,12 +37,26 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - Lanzador que filtra al escribir (los cuatro programas con ventana y los del
   sistema; estos últimos en una terminal propia del escritorio) y menú de salir,
   suspender, reiniciar y apagar.
+- Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones con su distribución y
+  «Distribuciones de Linux…». No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
+  que lo hace, para no esperar a quien se conecta con él.
 - Tres estilos: `estetico` (esquinas redondas, borde con degradado, sombra,
   opacidad, desenfoque, animaciones y fondo en degradado), `sencillo` (sin
   efectos) y `crudo` (como una página sin estilos: blanco, negro, enlaces
   azules, ventanas una debajo de otra).
 - Cada cambio de la configuración se aplica al momento; si `configuracion` no
   está, valores de fábrica y un aviso.
+- Ventanas hijas (`CREAR_HIJA`): los menús de un programa, sin marco, encima de
+  todo lo de su madre, que pueden salirse de ella y se van con ella; con
+  `AGARRE`, un clic fuera les pide cerrarse.
+- Cada ventana puede poner su puntero (formas propias o imagen de hasta 64×64),
+  capturar el ratón (fijo o confinado, solo mientras tiene el foco; la tecla del
+  logotipo lo devuelve), pedir pantalla completa, minimizarse, enfocarse y que
+  se la arrastre.
+- Minimizar: clic del medio en el título o el atajo `minimizar`; se restauran
+  desde «Programas» o al enfocarlas.
+- Una ventana creada con `SIN_TERMINAR` nunca termina su proceso al cerrarla a
+  la fuerza; con `SIN_MARCO` no lleva borde ni título.
 - La barra dice `super` mientras la sesión tenga el super sudo levantado, si
   `ancla.aviso` está puesta (lo mira cada 2 s).
 - `Suceso::Rueda` lleva renglones ya multiplicados por `raton.rueda`: quien lo

@@ -15,7 +15,7 @@ use comun::bloques::AparatoBloques;
 use entorno::ancla::{self, Ancla};
 use entorno::codec::Escritor;
 use entorno::configuracion::{self, Configuracion};
-use entorno::{sesion, sistema};
+use entorno::{distribuciones, sesion, sistema};
 use nv::interfaz::senales;
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Grupo, Proceso};
@@ -59,6 +59,9 @@ pub struct Maquina {
     pub usuarios: Option<usuarios::Cliente>,
     pub ancla: Option<Ancla>,
     pub configuracion: Option<Configuracion>,
+    /// La primera conexión con `distribuciones` y su proceso. No es de los tres
+    /// de arriba: si cae, no se cierra nada y se vuelve a levantar al usarla.
+    pub distribuciones: Option<(Canal, Proceso)>,
     pub disco: Disco,
     pub instalada: bool,
     pub avisos: Vec<String>,
@@ -219,9 +222,10 @@ fn directorio(archivos: &archivos::Cliente, ruta: &str, avisos: &mut Vec<String>
     }
 }
 
-/// `/sistema` y `/personas`: enlaces a la partición o directorios en memoria.
+/// `/sistema`, `/personas` y `/linux`: enlaces a la partición o directorios en memoria.
 fn preparar_directorios(archivos: &archivos::Cliente, montado: bool, avisos: &mut Vec<String>) {
-    for (ruta, destino) in [("/sistema", "/disco/sistema"), ("/personas", "/disco/personas")] {
+    let enlaces = [("/sistema", "/disco/sistema"), ("/personas", "/disco/personas"), (entorno::linux::RUTA, "/disco/linux")];
+    for (ruta, destino) in enlaces {
         let actual = archivos.atributos_sin_seguir(ruta).ok().map(|a| a.tipo);
         let es_enlace = actual == Some(TipoNodo::EnlaceSimbolico);
         if !montado {
@@ -343,6 +347,7 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
         usuarios: None,
         ancla: None,
         configuracion: None,
+        distribuciones: None,
         instalada: montado && archivos.atributos(CLAVE_DUENO).is_ok(),
         disco,
         avisos,
@@ -394,6 +399,34 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     m
 }
 
+/// El servicio de distribuciones, con los archivos del dueño y la red. Lo que
+/// no corre le llega como canal muerto.
+pub fn lanzar_distribuciones(base: &Base, m: &Maquina, archivos: &archivos::Cliente) -> Result<(Canal, Proceso), String> {
+    let grupo = m.grupo.as_ref().ok_or_else(|| String::from("no hay grupo de servicios"))?;
+    let (nuestro, suyo) = base::par()?;
+    let red = match base.red.as_ref().map(|r| r.conectar_canal()) {
+        Some(Ok(c)) => c,
+        _ => base::muerto()?,
+    };
+    let del_ancla = match m.ancla.as_ref().map(Ancla::conectar) {
+        Some(Ok(a)) => a.0.en_canal(),
+        _ => base::muerto()?,
+    };
+    let de_configuracion = match m.configuracion.as_ref().map(Configuracion::conectar) {
+        Some(Ok(c)) => c.0.en_canal(),
+        _ => base::muerto()?,
+    };
+    let entregas = vec![
+        base::entrega(suyo, distribuciones::NOMBRE_CANAL),
+        base::entrega(conexion_archivos(archivos)?, sesion::ARCHIVOS),
+        base::entrega(red, sesion::RED),
+        base::entrega(del_ancla, sesion::ANCLA),
+        base::entrega(de_configuracion, sesion::CONFIGURACION),
+    ];
+    let l = base.lanzar(grupo, distribuciones::NOMBRE_ARCHIVO, entregas)?;
+    Ok((nuestro, l.proceso))
+}
+
 fn asegurar_clave_dueno(primera: &usuarios::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {
     let clave = archivos.leer_todo(CLAVE_DUENO).map_err(|e| format!("leer {}: {}", CLAVE_DUENO, e))?;
     let (c, _) = sesion_dueno(primera, archivos)?;
@@ -420,7 +453,8 @@ pub fn soltar(m: Maquina, archivos: &archivos::Cliente) -> Vec<String> {
             Err(f) => avisos.push(format!("pedir a ancla los discos para vaciarlos: {}", f)),
         }
     }
-    for (nombre, p) in m.procesos.iter().rev() {
+    let distribuciones = m.distribuciones.as_ref().map(|d| ("distribuciones", &d.1));
+    for (nombre, p) in distribuciones.into_iter().chain(m.procesos.iter().rev().map(|x| (x.0, &x.1))) {
         let _ = p.terminar(0);
         if let Err(e) = p.esperar(senales::TERMINADO, plazo_en(Duracion::desde_s(3))) {
             avisos.push(format!("{} no terminó: {} ({:?})", nombre, e.nombre(), e));

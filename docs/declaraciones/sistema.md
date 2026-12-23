@@ -3,8 +3,8 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo]
-decisiones: [D-012, D-025, D-029, D-032, D-033, D-035]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
+decisiones: [D-012, D-025, D-029, D-028, D-032, D-033, D-034, D-035, D-044, D-055]
 errores: []
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
@@ -42,6 +42,18 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   de `sistema.entrada_automatica`. Después corre `sistema.al_entrar` con
   `interprete.elf -c`, y el escritorio si lo dice
   `sistema.escritorio_al_entrar`.
+- **Personalidad** (P-13, D-055): la elige el usuario en `sistema.personalidad`.
+  Con «ninguna» no se lanzan `linux.elf` ni `distribuciones.elf` ni se dan
+  conexiones con ellas. El instalador las pide él, ya elegida la personalidad.
+  Con «linux», `linux.elf` se lanza si hay alguna distribución o si alguien la pide.
+- **Linux** (D-044): `/linux` se enlaza a la partición como `/sistema`.
+  `distribuciones.elf` arranca con el primer programa que la necesita (archivos del dueño, red,
+  ancla, configuración). Cada sesión tiene su `linux.elf`, en su grupo (ahí se
+  paga la memoria de los programas de Linux) y con zona huésped; se lanza con
+  el primer programa que la necesita y no se espera a que conteste. Cada
+  programa recibe conexiones con las dos (el instalador, solo con
+  `distribuciones`). Si una muere se dice y se vuelve a levantar para lo
+  siguiente, sin cerrar la sesión; `CANAL` da la conexión nueva.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
@@ -50,7 +62,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   y lo traduce [teclado](teclado.md). Con el escritorio a la vista no toma
   teclas; si el escritorio cae, dice el código y vuelve. Ctrl+Alt+Supr ofrece
   reiniciar. Cada entrada avisa actividad a `politica-energia`, como mucho una
-  vez por segundo.
+  vez por segundo. Lo que escribe el programa pasa por `dibujo::rejilla`, que
+  le contesta sus consultas y deja en la consola del núcleo lo que ella sabe
+  mostrar.
 - **Energía**: apagan, reinician y suspenden el dueño o quien tenga
   `maquina.apagar`. Antes se cierran las sesiones y se vacía y desmonta; si
   `politica-energia` no puede, se usa el recurso raíz.
@@ -60,7 +74,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   `maquina.apagar` y `volumenes.montar`, define el super sudo y le pone a la
   cuenta del dueño una contraseña al azar guardada en `/sistema/dueno.clave`
   (solo la lee el dueño). Ese archivo marca que la instalación terminó. Si algo
-  falla después de levantar, se dice y se vuelve al comienzo.
+  falla después de levantar, se dice y se vuelve al comienzo. Si después el
+  instalador pide `CANAL`, recibe conexiones de la sesión nueva y se espera a
+  que termine antes de entrar.
 - **Configuración** (`aplicar.rs`): en su propio hilo aplica al arrancar y en
   cada cambio `energia.*`, `hora.*`, `red.*`, `sonido.*`, `memoria.respaldo`
   (solo memoria comprimida, sin disco), `cuentas.*`, `sistema.nombre` y
@@ -82,6 +98,8 @@ Textos de la consola y el orden en que se aplican los grupos de claves.
   está; `levantar` la termina de poner si se cortó ahí.
 
 ## Dónde tener más cuidado
+- `sistema` atiende en un solo hilo: las conexiones con `linux` y
+  `distribuciones` se piden sin esperar respuesta (`conectar_sin_esperar`).
 - Las claves se borran de la memoria con `entorno::llamar::borrar` y se mandan
   con `pedir_secreto`.
 - El instalador escribe la configuración antes de que exista el grupo
@@ -94,5 +112,6 @@ Sección `sistema` de `inicio`: arma las conexiones que recibirá; lo lanza en
 modo de prueba (`recibe::PRUEBA`), donde levanta `usuarios`, `ancla` y
 `configuracion` en memoria, abre la sesión del dueño, les pregunta algo, corre
 `interprete.elf -c` con la sesión entera y termina; y cada mensaje de `entorno`
-va y vuelve igual. No toma la consola ni lee ningún disco. La entrada, la
+va y vuelve igual, incluidos los de `linux` y `distribuciones`; y
+`distribuciones` contesta su catálogo. No toma la consola ni lee ningún disco. La entrada, la
 consola, la instalación y el apagado se prueban usando la máquina.
