@@ -733,7 +733,7 @@ impl Traslado {
     }
 }
 
-/// Un archivo o directorio del disco abierto.
+/// Un archivo o directorio del disco abierto; con `O_PATH`, cualquier nodo suyo.
 pub struct RealAbierto {
     manija: Arc<Manija>,
     aparato: u64,

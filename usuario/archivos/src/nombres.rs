@@ -63,7 +63,7 @@ pub enum Camino {
 /// el que se encontró, si se pasó por él.
 pub enum Recorrido {
     Llego { en: Ubicacion, dir: Option<Nodo>, atributos: Option<Atributos>, recorridos: u64 },
-    Enlace { en: Ubicacion, atributos: Atributos, recorridos: u64 },
+    Enlace { en: Ubicacion, dir: Option<Nodo>, atributos: Atributos, recorridos: u64 },
     /// Todo existe menos el último componente; los atributos son del directorio.
     Falta { dir: Ubicacion, atributos: Atributos, nombre: Vec<u8>, recorridos: u64 },
 }
@@ -171,7 +171,7 @@ impl Servicio {
             let sig = Ubicacion { montaje: actual.montaje, nodo };
             let a = self.atributos_en(sig)?;
             if a.tipo == TipoNodo::EnlaceSimbolico {
-                return Ok(Recorrido::Enlace { en: sig, atributos: a, recorridos });
+                return Ok(Recorrido::Enlace { en: sig, dir: Some(actual.nodo), atributos: a, recorridos });
             }
             let contiene = actual.nodo;
             actual = self.cruzar(sig);
@@ -255,7 +255,7 @@ impl Servicio {
     }
 
     /// Con qué nombre está `nodo` en `dir`.
-    fn nombre_en(&mut self, dir: Ubicacion, nodo: Nodo) -> Result<Vec<u8>, ErrorArchivos> {
+    pub(crate) fn nombre_en(&mut self, dir: Ubicacion, nodo: Nodo) -> Result<Vec<u8>, ErrorArchivos> {
         let vid = self.montajes.get(&dir.montaje).ok_or(ErrorArchivos::NodoInvalido)?.volumen;
         let h = self.hora;
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;

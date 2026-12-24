@@ -166,7 +166,8 @@ pub mod operacion {
     /// atributos (del nodo, del enlace o del directorio donde falta), archivo
     /// abierto (u32, 0 si no se abrió) y destino del enlace (vacío si no es).
     /// Con `ABRIR` abre lo que sea archivo o directorio y, con `abrir::CREAR`,
-    /// crea el último componente si falta.
+    /// crea el último componente si falta. Con `resolver::PUNTO`, también lo
+    /// demás.
     pub const RESOLVER: u32 = 34;
     /// Nodo especial. `manija` = base; `opciones` = tipo (`tipo_a_u8`);
     /// `permisos`; `a` y `b` = mayor y menor (aparatos); cuerpo: ruta.
@@ -193,10 +194,10 @@ pub mod operacion {
     /// con `enlazar::ABIERTO` le da nombre. Respuesta como `ABRIR`.
     /// `NoSoportado` si el formato no puede dar nombre a lo que no lo tiene.
     pub const CREAR_SIN_NOMBRE: u32 = 40;
-    /// Dónde está ahora un directorio abierto (`manija`), aunque lo hayan
-    /// movido: `a` = base y cuerpo: ruta (sin enlaces; vacía = la propia base)
+    /// Dónde está ahora algo abierto (`manija`), aunque lo hayan movido: `a` = base y cuerpo: ruta (sin enlaces; vacía = la propia base)
     /// de un directorio que lo contiene. Cuerpo de la respuesta: la ruta desde
-    /// ese directorio (vacía si son el mismo). `NoExiste` si no está debajo.
+    /// ese directorio (vacía si son el mismo). `NoExiste` si no está debajo, o si
+    /// no es un directorio y no se sabe con qué nombre está (tiene varios).
     /// Tampoco pide permiso para recorrer la ruta.
     pub const UBICAR: u32 = 41;
     /// Cede lo que esta conexión tiene abierto (`manija`) a quien ella le pase la
@@ -230,6 +231,11 @@ pub mod resolver {
     /// Con `COMPROBAR`: alguno ya no está ahí, y no se hizo nada. Los atributos
     /// son los suyos.
     pub const MOVIDO: u32 = 4;
+    /// Con `ABRIR` y sin leer ni escribir: abre como punto de partida también lo
+    /// que no es archivo ni directorio (tuberías, enchufes, aparatos, sin tocar el
+    /// aparato), y con `abrir::NO_SEGUIR` el enlace que esté al final de la ruta
+    /// (el código sigue siendo `ENLACE`).
+    pub const PUNTO: u32 = 1 << 18;
 }
 
 /// `Peticion::opciones` de `ENLAZAR`.

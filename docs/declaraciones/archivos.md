@@ -334,9 +334,10 @@ solo con todos los permisos), `LEER_EXTENDIDO`, `FIJAR_EXTENDIDO`,
 (candados por tramos o enteros, de la conexión y la manija; se sueltan al
 cerrar; nunca se espera en el servicio) y `CREAR_SIN_NOMBRE` (archivo huérfano
 que después puede recibir nombre con `ENLAZAR` + `ABIERTO`, en formatos con
-`REVIVIR_HUERFANOS`), `UBICAR` (la ruta que tiene ahora un directorio abierto
-desde otro que lo contiene, subiendo por sus padres; recorre las entradas de cada
-uno, así que solo se pide cuando algo se movió), y `CEDER` y `RECIBIR` (una
+`REVIVIR_HUERFANOS`), `UBICAR` (la ruta que tiene ahora algo abierto desde un
+directorio que lo contiene, subiendo por sus padres; lo que no es directorio, por
+el directorio donde está, y si tiene varios nombres no se sabe y es `NoExiste`;
+recorre las entradas de cada uno, así que se pide poco), y `CEDER` y `RECIBIR` (una
 conexión cede a propósito algo que tiene abierto y otra lo recibe como punto de
 partida, sin leer ni escribir y con sus propios permisos). Lo cedido se
 representa con un objeto del núcleo del que el servicio solo guarda el
@@ -349,7 +350,10 @@ actualiza ese directorio en lo que esté abierto. `RESOLVER` con `COMPROBAR` mir
 antes que unos directorios abiertos sigan en su ruta; si no, contesta `MOVIDO` y
 no hace nada. Ni esa comprobación ni `UBICAR` piden permiso para recorrer la
 ruta: solo reconocen lo que quien pide ya tiene abierto, y si no se llega no
-dicen por qué. `INFO_VOLUMEN` con la
+dicen por qué. `RESOLVER` con `ABRIR` y `PUNTO` abre como punto de partida
+también lo que no es archivo ni directorio, sin leer ni escribir y sin tocar el
+aparato; un enlace, solo si está al final y se pide `NO_SEGUIR`. Con la ruta
+vacía sobre un enlace abierto contesta `ENLACE` y su destino. `INFO_VOLUMEN` con la
 ruta vacía es del propio archivo abierto. Todo esto, de
 [E-289](../errores/E-289.md) (2026-12-23, escrito, sin probar en la máquina
 real). `RENOMBRAR` admite `SIN_REEMPLAZAR` e `INTERCAMBIAR`;

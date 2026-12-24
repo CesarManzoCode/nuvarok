@@ -46,13 +46,24 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   `ContextoRutas::raiz` y `actual`), aplica los que le falten, en orden y una
   sola vez; si no hay ninguno, solo compara un número. Da igual dónde estuviera
   guardado: en una tabla, en un mensaje entre procesos o a medio abrir.
-- A un directorio abierto al que le toca un cambio de nombre se le pregunta al
-  servicio dónde está (`UBICAR`): un viaje, una vez por cambio. Lo demás conserva
-  la ruta calculada.
+- De lo abierto en el servicio al que le toca un cambio de nombre se le pregunta
+  a él dónde está (`UBICAR`): un viaje, una vez por cambio. Si no lo sabe (un
+  archivo con varios nombres) se queda la ruta calculada.
+- `getcwd` y `/proc/<pid>/cwd` y `root` preguntan siempre, para ver también lo
+  que renombró un programa de Nuvarok, y corrigen el lugar guardado
+  (`ContextoRutas::actual_preguntado` y `raiz_preguntada`): un viaje, ninguno si
+  es la raíz de un montaje.
+- `O_PATH` abre en el servicio cualquier nodo del disco como punto de partida
+  (`RESOLVER` con `PUNTO`), también un enlace, un enchufe, una tubería o un
+  aparato, sin abrir el aparato: `fstat`, `readlinkat(fd, "")`, `fchownat` con
+  `AT_EMPTY_PATH` y `/proc/self/fd/N` son de ese nodo aunque lo renombren.
+  Cambiar los permisos de un enlace da `EOPNOTSUPP`.
 - Al juntarse 256 cambios se corrige todo lo guardado y quedan los últimos 128;
   a lo que le falten más se le pregunta con `UBICAR` (`recortar_cambios`).
 - Un cambio de nombre de directorio y su anotación van de uno en uno
-  (`RENOMBRANDO`), en el orden del disco. Los archivos no se anotan: su texto en
+  (`RENOMBRANDO`), en el orden del disco. `mount` y `umount` toman ese mismo
+  turno tras resolver sus rutas, y las corrigen antes de tocar la lista. Se
+  suelta antes de `recortar_cambios`. Los archivos no se anotan: su texto en
   `/proc/<pid>/fd` conserva el nombre con que se abrieron.
 - Lo que se resuelve desde uno de ellos se nombra por esa apertura y lo que hay
   que bajar (`Real::bajar`), también tras un enlace, un nombre que falta o un
