@@ -36,6 +36,7 @@ use super::registros;
 use crate::sinc::Vigilancia;
 
 /// Petición de llamada remota de una CPU.
+#[repr(align(64))]
 struct Peticion {
     /// `fn(usize)` guardada como dirección.
     funcion: AtomicUsize,

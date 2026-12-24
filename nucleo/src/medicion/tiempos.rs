@@ -30,7 +30,9 @@ pub const PERIODO_NS: i64 = 1_000_000_000;
 /// Cuánto puede retrasarse el disparo para juntarse con otros.
 const HOLGURA_NS: u64 = 500_000_000;
 
-/// Acumuladores de tiempo de una CPU, en ns.
+/// Acumuladores de tiempo de una CPU, en ns. En líneas propias, como `Cuentas`:
+/// las escribe su CPU en cada transición.
+#[repr(align(64))]
 struct Tiempos {
     usuario: AtomicU64,
     nucleo: AtomicU64,
@@ -40,6 +42,7 @@ struct Tiempos {
 }
 
 /// Cuentas de eventos de una CPU.
+#[repr(align(64))]
 struct Cuentas {
     cambios: AtomicU64,
     fallos_pagina: AtomicU64,

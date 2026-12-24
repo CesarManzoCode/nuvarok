@@ -121,7 +121,13 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   `medicion::al_cambiar_hilo(saliente, entrante)` y
   `medicion::contar(CambiosContexto)`; el bucle inactivo también late.
 - El bucle inactivo duerme con `energia::reposo(esperado_ns)` y suelta el
-  espacio del último proceso si nadie más lo tiene.
+  espacio del último proceso si ya solo lo sostienen las CPU que lo tienen
+  cargado (`ESPACIOS` anota cuál sostiene cada una; solo se compara). Así dos CPU
+  ociosas con el mismo espacio muerto no se esperan entre sí. Si las cuentas
+  cambian mientras se miran, lo peor es volver a cargar un espacio vivo.
+- Al dejar el hilo inactivo por otro, `planificar` avisa a
+  `energia::al_empezar_trabajo` (gobernador de frecuencia);
+  `planificador::inactiva(cpu)` dice si una CPU corre su hilo inactivo.
 - Los hilos que se quedan sin cuota de su grupo esperan el próximo periodo
   al volver a usuario.
 
@@ -161,7 +167,9 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
 `tareas::al_volver_a_usuario(marco)` (con interrupciones apagadas) repite
 hasta que no quede nada: reprogramación pendiente, terminación pedida,
 suspensión, cuota del grupo agotada, `avisos::al_volver_a_usuario`; después
-carga el estado de usuario del hilo. Pasa por el estado quieto de RCU.
+carga el estado de usuario del hilo. Pasa por el estado quieto de RCU. La cuota
+se mira con `Grupo::limitado_ahora`, que solo lee el reloj si algún grupo de la
+cadena se quedó alguna vez sin ella.
 
 ### Llamadas al sistema (`nucleo/src/llamadas/tareas.rs`)
 ProcesoCrear, ProcesoIniciar, ProcesoSalir, ProcesoTerminar,
@@ -285,7 +293,9 @@ las mediciones de cada CPU (utilización, latencias, hilos listos) muestran
 el planificador funcionando; un bloqueo o un invariante roto aparece como
 pantalla de fallo completa.
 
-Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-22.
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-22 y el 2026-12-23
+(espacios de CPU ociosas y cuota al volver: está escrito, sin probar en la máquina
+real).
 La sección «seguridad» de `inicio` comprueba la pila sombra de usuario
 de un hilo (`HiloPilaSombra`), el #CP de un hijo y los canarios al pie que
 comprueba cada cambio de hilo.

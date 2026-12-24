@@ -26,9 +26,10 @@
 //! Un temporizador por CPU cada 1 ms (con 1 ms de holgura) lee
 //! `tareas::planificador::utilizacion(cpu)` (0..=1024) y pide
 //! `deseado = alto × util × margen / 1024`. Sube de inmediato y baja de a
-//! un octavo de la distancia por vuelta. Sin trabajo y ya en el piso, el
-//! temporizador no se rearma: una CPU dormida no se despierta por esto. Lo
-//! vuelve a armar la salida del reposo.
+//! un octavo de la distancia por vuelta. Si al vencer la CPU está ociosa, no se
+//! rearma y queda lo último pedido: una CPU dormida no se despierta por esto.
+//! Lo vuelve a armar `tareas` cuando la CPU deja su hilo inactivo por otro; una
+//! interrupción que no da trabajo a nadie no lo arma.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
@@ -413,7 +414,7 @@ fn evaluar(_dato: usize) {
     let util = crate::tareas::planificador::utilizacion(indice).min(UTILIZACION_MAXIMA as u32);
     let margen = if modo == MODO_AHORRO { 4 } else { 5 };
     let actual = cpu.pedido.load(Ordering::Relaxed);
-    let (nuevo, piso) = match control() {
+    let nuevo = match control() {
         CONTROL_CPPC => {
             let c = Capacidades::de(cpu.capacidades.load(Ordering::Relaxed));
             let alto = c.tope(modo == MODO_EQUILIBRADO);
@@ -422,7 +423,7 @@ fn evaluar(_dato: usize) {
             } else {
                 (escalar(alto, util, margen).min(u64::from(alto)) as u32).max(c.no_lineal.min(alto))
             };
-            (suavizar(actual, objetivo), c.mas_bajo)
+            suavizar(actual, objetivo)
         }
         CONTROL_ESTADOS_P => {
             let Some(tabla) = ESTADOS_P.intentar_obtener() else {
@@ -439,8 +440,7 @@ fn evaluar(_dato: usize) {
                 (0..tabla.cantidad).rev().find(|&i| u64::from(capacidad(i)) >= necesario).unwrap_or(0) as u32
             };
             // Índice mayor = más lento: subir de velocidad es inmediato; bajar, de a un estado.
-            let nuevo = if objetivo <= actual { objetivo } else { actual + 1 };
-            (nuevo, ultimo)
+            if objetivo <= actual { objetivo } else { actual + 1 }
         }
         _ => {
             cpu.armado.store(false, Ordering::Release);
@@ -451,7 +451,7 @@ fn evaluar(_dato: usize) {
         cpu.pedido.store(nuevo, Ordering::Relaxed);
         escribir_politica(cpu, nuevo);
     }
-    if util == 0 && nuevo == piso {
+    if crate::tareas::planificador::inactiva(indice) {
         cpu.armado.store(false, Ordering::Release);
     } else {
         let plazo = crate::reloj::monotonico().saturating_add(PERIODO_NS);
@@ -459,8 +459,9 @@ fn evaluar(_dato: usize) {
     }
 }
 
-/// Al salir del reposo: si el gobernador se durmió, se vuelve a armar.
-pub fn al_salir_de_reposo() {
+/// La CPU deja su hilo inactivo por otro (interrupciones apagadas, sin
+/// candados): si el gobernador se durmió, se vuelve a armar.
+pub fn al_empezar_trabajo() {
     if control() == CONTROL_NINGUNO || !gobernado(MODO.load(Ordering::Relaxed)) {
         return;
     }

@@ -23,8 +23,8 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use comun::llamadas::{Error, Instante};
 
 use super::{
-    CPUS_VERIFICADAS, Escala, LISTO, NS_POR_SEGUNDO, PARED, ULTIMO_CPU, ULTIMO_GLOBAL, USAR_TSC, convertir,
-    escala_actual, guardar_escala, hpet, monotonico, recalcular_confianza, republicar, rtc, temporizadores, tsc,
+    CPUS_VERIFICADAS, Escala, LISTO, NS_POR_SEGUNDO, PARED, ULTIMO_GLOBAL, USAR_TSC, convertir, escala_actual,
+    guardar_escala, hpet, monotonico, recalcular_confianza, republicar, rtc, temporizadores, tsc,
 };
 use crate::cpu::percpu::indice;
 
@@ -45,19 +45,15 @@ pub fn suspender() {
         return;
     }
     let tsc_ahora = tsc::leer_corregido();
-    // El valor que daría el monotónico ahora, calculado sin tocar los últimos
-    // devueltos, y el mayor que ya devolvió en cualquier CPU: al despertar
-    // ninguna lo verá retroceder.
+    // El valor que daría el monotónico ahora, calculado sin tocar el último
+    // devuelto, y el mayor que devolvió sin TSC confiable: con las demás CPU
+    // ya estacionadas, al despertar ninguna lo verá retroceder.
     let ahora: Instante = if USAR_TSC.load(Ordering::Relaxed) {
         convertir(&escala_actual(), tsc_ahora)
     } else {
         i64::try_from(hpet::nanosegundos()).unwrap_or(i64::MAX)
     };
-    let ultimo = ULTIMO_CPU
-        .0
-        .iter()
-        .map(|valor| valor.load(Ordering::Relaxed))
-        .fold(ahora.max(ULTIMO_GLOBAL.load(Ordering::Acquire)), Ord::max);
+    let ultimo = ahora.max(ULTIMO_GLOBAL.load(Ordering::Acquire));
     TSC_ANOTADO.store(tsc_ahora, Ordering::Relaxed);
     MONOTONICO_ANOTADO.store(ultimo, Ordering::Relaxed);
     ANOTADO.store(true, Ordering::Release);

@@ -39,7 +39,9 @@ sus totales. Investigación: [I-023](../investigacion/externa/I-023.md).
   lo tiene); umbral del contador de corregidos en 16 (cuenta precargada en
   0xFFF − 16), interrupción por APIC si hay LVT. Pone CR4.MCE (el núcleo no
   lo ponía: sin él un no corregido apaga el procesador sin rastro). Arma un
-  sondeo de 5 s (1 s de holgura) en cada CPU.
+  sondeo de 5 s (1 s de holgura) en cada CPU, cada una en su lugar del periodo
+  para que no se esperen en el candado de la cola (2026-12-23: está escrito, sin
+  probar en la máquina real).
 - `escanear(origen)`: lee STATUS, ADDR, MISC0, IPID, SYND y DESTAT/DEADDR
   de cada banco, guarda la copia cruda en una cola fija de 64 (los que no
   caben se cuentan como perdidos) y limpia. Origen: arranque, sondeo o

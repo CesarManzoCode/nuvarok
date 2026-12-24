@@ -61,6 +61,7 @@ type Registro = [AtomicU64; PALABRAS];
 /// Veces y ciclos de cada lugar de `comun::medicion::cuenta`.
 type Cuentas = [[AtomicU64; 2]; cuenta::TOTAL];
 
+#[repr(align(64))]
 struct Anillo {
     base: AtomicPtr<Registro>,
     cuentas: AtomicPtr<Cuentas>,

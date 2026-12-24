@@ -4,7 +4,8 @@
 //! reserva su `DatosCpu`, sus pilas IST y su pila de arranque, arma su GDT y
 //! TSS, la publica en `percpu::TODAS`, instala el trampolín con sus datos y
 //! envía INIT, espera 10 ms, SIPI, espera 200 µs, SIPI. Después espera hasta
-//! 1 s a que la CPU se marque en línea. Si no llega, se registra hasta qué
+//! 1 s a que la CPU se marque en línea y la atiende hasta que mide el desfase
+//! de su TSC. Si no llega a estar en línea, se registra hasta qué
 //! etapa del trampolín llegó, se le envía otra INIT (queda esperando una SIPI
 //! y no puede despertar más tarde sobre los datos de otra CPU) y se sigue con
 //! la siguiente. La memoria de una CPU que no arrancó no se libera: su
@@ -140,6 +141,7 @@ pub fn arrancar_secundarias(trampolin_fisica: u64) -> Result<ResumenSmp, Error> 
             }
         }
     }
+    crate::reloj::declarar_tsc();
     resumen.en_linea = percpu::cantidad();
     crate::info!(
         "smp: {} CPU en línea, {} no arrancaron, {} omitidas",
@@ -191,6 +193,7 @@ fn arrancar_una(apic_id: u32, indice: usize, cr3: u64, trampolin_fisica: u64) ->
         return Err(MotivoFallo::Trampolin(e));
     }
 
+    let medidas = crate::reloj::cpus_medidas();
     let pagina_vector = (trampolin_fisica >> 12) as u8;
     apic::enviar_init(apic_id);
     crate::reloj::esperar_ns(ESPERA_INIT_NS);
@@ -210,6 +213,20 @@ fn arrancar_una(apic_id: u32, indice: usize, cr3: u64, trampolin_fisica: u64) ->
         registros::pausa();
     }
     percpu::sumar_en_linea(datos);
+
+    // Lo primero que hace la CPU nueva es medir el desfase de su TSC contra el
+    // de esta, y se rinde si en 50 ms nadie la atiende. Arrancar cada CPU tarda
+    // más de 10 ms: se la atiende ya, no después de arrancar las demás.
+    let inicio = registros::leer_tsc();
+    while crate::reloj::cpus_medidas() == medidas {
+        if registros::leer_tsc().wrapping_sub(inicio) > limite {
+            crate::aviso!("smp: la CPU {} no terminó de medir su TSC en {} ms", indice, LIMITE_ARRANQUE_NS / 1_000_000);
+            break;
+        }
+        if !crate::reloj::atender_sincronizacion_tsc() {
+            registros::pausa();
+        }
+    }
     Ok(())
 }
 

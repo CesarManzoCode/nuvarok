@@ -240,7 +240,7 @@ pub fn al_volver_a_usuario(marco: &mut MarcoInterrupcion) {
             h.detener_suspendido(marco);
             continue;
         }
-        if h.proceso().grupo().limitado(crate::reloj::monotonico()) {
+        if h.proceso().grupo().limitado_ahora() {
             // SEGURIDAD: sin candados; la espera duerme.
             unsafe { registros::habilitar_interrupciones() };
             h.proceso().grupo().esperar_cuota();

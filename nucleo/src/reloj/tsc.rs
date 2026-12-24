@@ -6,7 +6,9 @@
 //! la de arranque se mide con un protocolo de ida y vuelta entre las dos CPU: la
 //! de destino anota su TSC (t1), avisa, la de origen anota el suyo (t2) y
 //! responde, y el destino anota otra vez (t3); el desfase es `(t1 + t3)/2 − t2`
-//! de la ronda con menor ida y vuelta. Si supera el umbral se corrige con el
+//! de la ronda con menor ida y vuelta. Además, en ninguna ronda puede salir
+//! t1 > t2 ni t2 > t3: sería la hora retrocediendo de una CPU a la otra, y
+//! entonces los programas no leen el TSC. Si supera el umbral se corrige con el
 //! MSR TSC_ADJUST cuando existe, y si no se guarda un desfase por CPU que
 //! `leer_corregido` resta.
 //!
@@ -46,8 +48,12 @@ const DISPERSION_AVISO_MILESIMAS: u128 = 1;
 
 /// Desfase (en ciclos) por debajo del cual no se corrige ni se desconfía.
 pub const UMBRAL_DESFASE: i64 = 256;
-/// Rondas de ida y vuelta por medición.
-const RONDAS: u64 = 64;
+/// Rondas de ida y vuelta por medición. Son muchas para que un retroceso entre
+/// las dos CPU, si lo hay, se vea en alguna; todas juntas no llegan a 1 ms.
+const RONDAS: u64 = 512;
+/// Bits de la marca de una ronda que llevan su número.
+const BITS_RONDA: u32 = 16;
+const _: () = assert!(RONDAS < 1 << BITS_RONDA);
 /// Plazo de una sesión de sincronía y de cada espera dentro de ella.
 const PLAZO_SESION_NS: u64 = 50_000_000;
 /// Correcciones por hardware que intenta una CPU secundaria al volver de S3
@@ -62,6 +68,10 @@ static INVARIANTE: AtomicBool = AtomicBool::new(false);
 /// Se pone en `true` ante cualquier hallazgo que impida a los programas leer el TSC directo.
 static NO_CONFIABLE: AtomicBool = AtomicBool::new(false);
 static DESFASE_MAXIMO: AtomicU64 = AtomicU64::new(0);
+/// La mayor, entre las CPU, de sus menores idas y vueltas (en ciclos).
+static IDA_Y_VUELTA_MAXIMA: AtomicU64 = AtomicU64::new(0);
+/// Mayor retroceso visto entre una CPU y la de arranque, en ciclos.
+static RETROCESO_MAXIMO: AtomicU64 = AtomicU64::new(0);
 /// Desfase por software de cada CPU (positivo: su TSC va adelantada).
 static DESFASE: PorCpu<AtomicI64> = PorCpu([const { AtomicI64::new(0) }; MAX_CPUS]);
 
@@ -88,6 +98,17 @@ pub fn desfase_de_cpu(cpu: usize) -> i64 {
 /// Mayor desfase residual medido, en ciclos.
 pub fn desfase_maximo() -> u64 {
     DESFASE_MAXIMO.load(Ordering::Relaxed)
+}
+
+/// La mayor, entre las CPU, de sus menores idas y vueltas con la de arranque, en
+/// ciclos: la precisión con que se midió el desfase.
+pub(super) fn ida_y_vuelta_maxima() -> u64 {
+    IDA_Y_VUELTA_MAXIMA.load(Ordering::Relaxed)
+}
+
+/// Mayor retroceso visto entre una CPU y la de arranque, en ciclos.
+pub(super) fn retroceso_maximo() -> u64 {
+    RETROCESO_MAXIMO.load(Ordering::Relaxed)
 }
 
 /// Frecuencia del TSC en Hz (0 hasta calibrar).
@@ -350,6 +371,47 @@ static PING: AtomicU64 = AtomicU64::new(0);
 static PONG: AtomicU64 = AtomicU64::new(0);
 static MARCA_ORIGEN: AtomicU64 = AtomicU64::new(0);
 
+/// Marca de una ronda: distinta en cada ronda de cada sesión.
+fn marca_de(generacion: u64, ronda: u64) -> u64 {
+    (generacion << BITS_RONDA) | ronda
+}
+
+/// Lo que se midió contra la CPU de arranque.
+#[derive(Clone, Copy)]
+struct Medicion {
+    /// En ciclos, positivo si el TSC de esta CPU va adelantado.
+    desfase: i64,
+    /// Menor ida y vuelta, en ciclos.
+    ida_y_vuelta: u64,
+    /// Mayor retroceso visto en cualquier ronda, en ciclos (0 = ninguno).
+    retroceso: u64,
+}
+
+impl Medicion {
+    fn supera_umbral(&self) -> bool {
+        self.desfase.unsigned_abs() > UMBRAL_DESFASE as u64
+    }
+
+    /// Anota la medición con que queda la CPU `yo`. Si sigue sobre el umbral o la
+    /// hora retrocedió en alguna ronda, los programas no leen el TSC directo.
+    fn anotar(&self, yo: usize) {
+        DESFASE_MAXIMO.fetch_max(self.desfase.unsigned_abs(), Ordering::Relaxed);
+        IDA_Y_VUELTA_MAXIMA.fetch_max(self.ida_y_vuelta, Ordering::Relaxed);
+        RETROCESO_MAXIMO.fetch_max(self.retroceso, Ordering::Relaxed);
+        if self.supera_umbral() || self.retroceso != 0 {
+            NO_CONFIABLE.store(true, Ordering::Relaxed);
+            crate::aviso!(
+                "TSC: la CPU {} queda con {} ciclos de desfase (umbral {}), {} de retroceso visto y {} de ida y vuelta: el TSC no se declara confiable",
+                yo,
+                self.desfase,
+                UMBRAL_DESFASE,
+                self.retroceso,
+                self.ida_y_vuelta
+            );
+        }
+    }
+}
+
 /// Lado de origen del protocolo: la CPU de arranque lo llama mientras espera a
 /// que cada CPU secundaria termine de iniciarse. Si hay una CPU pidiendo
 /// medir su desfase, la atiende y devuelve `true`; si no, devuelve `false` al
@@ -370,7 +432,7 @@ pub fn atender_sincronizacion() -> bool {
     let plazo = ns_a_tsc(PLAZO_SESION_NS);
     sin_interrupciones(|| {
         for ronda in 1..=RONDAS {
-            let marca = (generacion << 8) | ronda;
+            let marca = marca_de(generacion, ronda);
             let inicio = leer();
             while PING.load(Ordering::Acquire) != marca {
                 if leer().wrapping_sub(inicio) > plazo {
@@ -386,9 +448,8 @@ pub fn atender_sincronizacion() -> bool {
     true
 }
 
-/// Lado de destino: mide el desfase (en ciclos, positivo si el TSC de esta CPU
-/// va adelantado) contra la CPU que atienda la sesión.
-fn medir_desfase() -> Result<i64, Error> {
+/// Lado de destino: mide el desfase contra la CPU que atienda la sesión.
+fn medir_desfase() -> Result<Medicion, Error> {
     let plazo = ns_a_tsc(PLAZO_SESION_NS);
     sin_interrupciones(|| {
         let inicio = leer();
@@ -433,10 +494,9 @@ fn medir_desfase() -> Result<i64, Error> {
         }
 
         // 3. Rondas de ida y vuelta; se queda la de menor ida y vuelta.
-        let mut mejor_ida_y_vuelta = u64::MAX;
-        let mut desfase = 0i64;
+        let mut medicion = Medicion { desfase: 0, ida_y_vuelta: u64::MAX, retroceso: 0 };
         for ronda in 1..=RONDAS {
-            let marca = (generacion << 8) | ronda;
+            let marca = marca_de(generacion, ronda);
             let t1 = leer_corregido();
             PING.store(marca, Ordering::Release);
             let espera = leer();
@@ -449,19 +509,22 @@ fn medir_desfase() -> Result<i64, Error> {
             }
             let t3 = leer_corregido();
             let t2 = MARCA_ORIGEN.load(Ordering::Relaxed);
+            // t1 se leyó antes que t2 y t2 antes que t3, de una CPU a otra.
+            let retroceso = (t1.wrapping_sub(t2) as i64).max(t2.wrapping_sub(t3) as i64).max(0);
+            medicion.retroceso = medicion.retroceso.max(retroceso as u64);
             let ida_y_vuelta = t3.wrapping_sub(t1);
-            if ida_y_vuelta < mejor_ida_y_vuelta {
-                mejor_ida_y_vuelta = ida_y_vuelta;
+            if ida_y_vuelta < medicion.ida_y_vuelta {
+                medicion.ida_y_vuelta = ida_y_vuelta;
                 let medio = t1.wrapping_add(ida_y_vuelta / 2);
-                desfase = medio.wrapping_sub(t2) as i64;
+                medicion.desfase = medio.wrapping_sub(t2) as i64;
             }
         }
         SESION.store(libre, Ordering::Release);
-        Ok(desfase)
+        Ok(medicion)
     })
 }
 
-fn medir_o_marcar() -> Result<i64, Error> {
+fn medir_o_marcar() -> Result<Medicion, Error> {
     medir_desfase().inspect_err(|_| NO_CONFIABLE.store(true, Ordering::Relaxed))
 }
 
@@ -500,8 +563,10 @@ fn tiene_tsc_adjust() -> bool {
 }
 
 /// Mide el desfase del TSC de esta CPU contra la de arranque y lo corrige si
-/// supera `UMBRAL_DESFASE`. Se llama en cada CPU secundaria, después de
-/// calibrar y mientras la CPU de arranque atiende con `atender_sincronizacion`.
+/// supera `UMBRAL_DESFASE`; si la hora se ve retroceder entre las dos, el TSC
+/// deja de considerarse confiable para los programas. Se llama en cada CPU
+/// secundaria, después de calibrar y mientras la CPU de arranque atiende con
+/// `atender_sincronizacion`.
 ///
 /// Si la medición no se puede hacer (nadie atiende en 50 ms), devuelve el error
 /// y el TSC deja de considerarse confiable para los programas.
@@ -514,9 +579,9 @@ pub fn sincronizar_con_arranque() -> Result<(), Error> {
         return Ok(());
     }
     let yo = indice();
-    let primero = medir_o_marcar()?;
-    let mut residual = primero;
-    if primero.unsigned_abs() > UMBRAL_DESFASE as u64 {
+    let mut medicion = medir_o_marcar()?;
+    let primero = medicion.desfase;
+    if medicion.supera_umbral() {
         if tiene_tsc_adjust() {
             let actual = leer_msr(MSR_TSC_ADJUST);
             // SEGURIDAD: la CPU anuncia IA32_TSC_ADJUST (CPUID 7, EBX bit 1);
@@ -525,13 +590,13 @@ pub fn sincronizar_con_arranque() -> Result<(), Error> {
             // medida del TSC en curso; el desplazamiento la alinea con la de
             // arranque y se mide de nuevo enseguida.
             unsafe { escribir_msr(MSR_TSC_ADJUST, actual.wrapping_sub(primero as u64)) };
-            residual = medir_o_marcar()?;
+            medicion = medir_o_marcar()?;
             crate::info!("TSC: CPU {} corregida con TSC_ADJUST: {} ciclos", yo, primero);
         } else {
             DESFASE.actual().store(primero, Ordering::Relaxed);
             // Los programas no pueden restar un desfase por CPU al leer el TSC.
             NO_CONFIABLE.store(true, Ordering::Relaxed);
-            residual = medir_o_marcar()?;
+            medicion = medir_o_marcar()?;
             crate::aviso!(
                 "TSC: la CPU {} va {} ciclos {}; se guarda el desfase por software",
                 yo,
@@ -540,11 +605,7 @@ pub fn sincronizar_con_arranque() -> Result<(), Error> {
             );
         }
     }
-    DESFASE_MAXIMO.fetch_max(residual.unsigned_abs(), Ordering::Relaxed);
-    if residual.unsigned_abs() > UMBRAL_DESFASE as u64 {
-        NO_CONFIABLE.store(true, Ordering::Relaxed);
-        crate::aviso!("TSC: la CPU {} queda con {} ciclos de desfase residual", yo, residual);
-    }
+    medicion.anotar(yo);
     Ok(())
 }
 
@@ -593,7 +654,8 @@ pub(super) fn continuar_desde(objetivo: u64) -> Result<(), Error> {
 /// escribiendo IA32_TSC. Escribir IA32_TSC deja el TSC atrasado en lo que
 /// tarda la escritura en surtir efecto; ese sesgo se estima con lo que queda
 /// tras cada escritura y se compensa en la siguiente, hasta
-/// `INTENTOS_REANUDACION` veces. Si aun así queda por encima de
+/// `INTENTOS_REANUDACION` veces, mientras pase del umbral o la hora se vea
+/// retroceder entre las dos CPU. Si aun así queda por encima de
 /// `UMBRAL_DESFASE`, se suma al desfase por software (que `leer_corregido`
 /// resta) y los programas dejan de leer el TSC directo.
 ///
@@ -611,11 +673,12 @@ pub(super) fn sincronizar_al_reanudar() -> Result<(), Error> {
     }
     let yo = indice();
     let con_ajuste = tiene_tsc_adjust();
-    let inicial = medir_o_marcar()?;
-    let mut residual = inicial;
+    let mut medicion = medir_o_marcar()?;
+    let inicial = medicion.desfase;
     let mut sesgo = 0i64;
     let mut intentos = 0u32;
-    while residual.unsigned_abs() > UMBRAL_DESFASE as u64 && intentos < INTENTOS_REANUDACION {
+    while (medicion.supera_umbral() || medicion.retroceso != 0) && intentos < INTENTOS_REANUDACION {
+        let residual = medicion.desfase;
         if con_ajuste {
             let ajuste = leer_msr(MSR_TSC_ADJUST);
             // SEGURIDAD: la CPU anuncia IA32_TSC_ADJUST; cambiarlo solo
@@ -631,20 +694,19 @@ pub(super) fn sincronizar_al_reanudar() -> Result<(), Error> {
             // que con TSC_ADJUST.
             unsafe { escribir_msr(MSR_TSC, valor) };
         }
-        let despues = medir_o_marcar()?;
+        medicion = medir_o_marcar()?;
         if !con_ajuste {
-            sesgo = sesgo.saturating_sub(despues);
+            sesgo = sesgo.saturating_sub(medicion.desfase);
         }
-        residual = despues;
         intentos += 1;
     }
     let metodo = if con_ajuste { "TSC_ADJUST" } else { "IA32_TSC" };
-    if residual.unsigned_abs() > UMBRAL_DESFASE as u64 {
-        DESFASE.actual().fetch_add(residual, Ordering::Relaxed);
+    if medicion.supera_umbral() {
+        DESFASE.actual().fetch_add(medicion.desfase, Ordering::Relaxed);
         // Los programas no pueden restar un desfase por CPU al leer el TSC.
         NO_CONFIABLE.store(true, Ordering::Relaxed);
-        let sin_corregir = residual;
-        residual = medir_o_marcar()?;
+        let sin_corregir = medicion.desfase;
+        medicion = medir_o_marcar()?;
         crate::aviso!(
             "TSC: al volver de S3 la CPU {} quedó a {} ciclos de la de arranque tras {} escrituras de {}; se guarda el desfase por software",
             yo,
@@ -661,14 +723,6 @@ pub(super) fn sincronizar_al_reanudar() -> Result<(), Error> {
             intentos
         );
     }
-    DESFASE_MAXIMO.fetch_max(residual.unsigned_abs(), Ordering::Relaxed);
-    if residual.unsigned_abs() > UMBRAL_DESFASE as u64 {
-        NO_CONFIABLE.store(true, Ordering::Relaxed);
-        crate::aviso!(
-            "TSC: la CPU {} queda con {} ciclos de desfase residual al volver de S3",
-            yo,
-            residual
-        );
-    }
+    medicion.anotar(yo);
     Ok(())
 }

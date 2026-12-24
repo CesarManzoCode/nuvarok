@@ -107,7 +107,11 @@ que el núcleo hace: S0, S3 y S5 si el firmware los declara, y S4 si además
 la máquina puede tomar la instantánea (`hibernacion::disponible`).
 
 ### Estados C
-Residencia objetivo = 2 × latencia de `_CST`. Candidato: el más hondo cuya
+Residencia objetivo = 10 × latencia de `_CST` (C2 desde 180 µs y C3 desde
+3,5 ms en la máquina de César): lo que tarda en salir no pasa de un 10 % de lo que
+se durmió. Era 2 × hasta el 2026-12-23, y un servicio que espera 0,7 ms a la USB
+podía caer en C3, que declara 350 µs de salida; el valor nuevo está escrito, sin
+probar en la máquina real. Candidato: el más hondo cuya
 residencia cabe en el tiempo hasta el próximo temporizador. Historial por CPU
 de la duración real de cada reposo, que decae un octavo por muestra; si más
 de la mitad de lo reciente cayó en estados más someros que el candidato, se
@@ -123,8 +127,10 @@ Política (`PoliticaFrecuencia.modo`): 0 equilibrado (gobernador con margen
 el nominal, sin impulso), 3 fija (el valor pedido; con CPPC el impulso queda
 encendido si el valor pasa del nominal). La preferencia de energía (EPP) es
 la que pide el programa. El gobernador sube de inmediato y baja de a un
-octavo; sin trabajo y en el piso no se rearma, y la salida del reposo lo
-vuelve a armar. Al despertar de S3 cada CPU vuelve a activar CPPC y escribe
+octavo. Si al vencer su temporizador la CPU está ociosa, no se rearma y queda lo
+último pedido; lo vuelve a armar `energia::al_empezar_trabajo`, que llama `tareas`
+cuando la CPU deja su hilo inactivo por otro (2026-12-23: está escrito, sin probar
+en la máquina real). Una interrupción que no da trabajo a nadie no lo arma. Al despertar de S3 cada CPU vuelve a activar CPPC y escribe
 lo último pedido.
 
 ### Eventos
@@ -274,8 +280,8 @@ Pendientes; ninguna escrita todavía. Lo que hay que verificar en la máquina
 real, arrancando desde USB:
 - Estados C: las cuentas de `estadisticas` crecen en C1, C2 y C3 con la
   máquina inactiva y el tiempo dentro se acerca al tiempo inactivo.
-- Frecuencia: con carga, el pedido sube al más alto; sin carga baja al piso
-  y el temporizador deja de rearmarse; `fija` y `rendimiento` se reflejan en
+- Frecuencia: con carga, el pedido sube al más alto; con la CPU ociosa
+  el temporizador deja de rearmarse; `fija` y `rendimiento` se reflejan en
   APERF/MPERF.
 - Botón de encendido con y sin programa suscrito.
 - S5 y reinicio desde una llamada.

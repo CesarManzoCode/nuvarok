@@ -8,10 +8,11 @@
 //!
 //! # Elección
 //! Cada estado tiene latencia de salida (la del firmware) y residencia
-//! objetivo (el doble de la latencia): no conviene entrar si se va a dormir
-//! menos que eso. El candidato es el estado más hondo cuya residencia cabe en
-//! el tiempo esperado hasta el próximo temporizador, que da `tareas` exacto
-//! (no hay tic). Después se corrige con lo que pasó de verdad: cada despertar
+//! objetivo (diez veces la latencia): si se va a dormir menos que eso, lo que
+//! tarda en salir pesa más de un 10 % en lo que espera quien duerme (un
+//! servicio que aguarda 0,7 ms a la USB no puede pagar 350 µs en cada vuelta).
+//! El candidato es el estado más hondo cuya residencia cabe en el tiempo
+//! esperado hasta el próximo temporizador, que da `tareas` exacto (no hay tic). Después se corrige con lo que pasó de verdad: cada despertar
 //! suma su duración real al cubo del estado que le correspondía, en un
 //! historial que decae (cada muestra pesa 1024 y todo se reduce un octavo por
 //! muestra). Si más de la mitad de los despertares recientes cayó en cubos
@@ -57,7 +58,7 @@ const ESPACIO_FFH: u8 = 0x7F;
 const CLASE_FFH_HLT: u8 = 1;
 const CLASE_FFH_MWAIT: u8 = 2;
 /// Residencia objetivo = latencia × este factor.
-const FACTOR_RESIDENCIA: u64 = 2;
+const FACTOR_RESIDENCIA: u64 = 10;
 /// Peso de una muestra del historial y cuánto decae (un octavo por muestra).
 const PESO_MUESTRA: u32 = 1024;
 const DECAIMIENTO: u32 = 3;
@@ -104,6 +105,7 @@ struct Tabla {
 }
 
 /// Cuentas de una CPU. Solo las escribe su CPU; las demás las leen.
+#[repr(align(64))]
 struct Cuentas {
     entradas: [AtomicU64; MAX_ESTADOS_C],
     tiempo_ns: [AtomicU64; MAX_ESTADOS_C],
@@ -390,7 +392,6 @@ pub fn reposo(esperado_ns: u64) {
     let fin = registros::leer_tsc();
     cuentas.actual.store(0, Ordering::Relaxed);
     anotar(tabla, cuentas, elegido, crate::reloj::tsc_a_ns(fin.wrapping_sub(inicio)));
-    super::frecuencia::al_salir_de_reposo();
     if !habilitadas {
         // SEGURIDAD: el hilo inactivo no tiene candados tomados; el contrato
         // de `reposo` es volver con las interrupciones habilitadas.

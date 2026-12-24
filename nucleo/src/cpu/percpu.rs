@@ -21,6 +21,7 @@
 
 use core::arch::asm;
 use core::mem::offset_of;
+use core::ops::Deref;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -357,6 +358,20 @@ impl<T> PorCpu<T> {
     #[inline]
     pub fn de(&self, indice: usize) -> Option<&T> {
         self.0.get(indice)
+    }
+}
+
+/// Valor en su propia línea de caché. Para los `PorCpu` pequeños que cada CPU
+/// escribe a cada rato: juntos, varias CPU se quitarían la misma línea.
+#[repr(align(64))]
+pub struct LineaPropia<T>(pub T);
+
+impl<T> Deref for LineaPropia<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
     }
 }
 
