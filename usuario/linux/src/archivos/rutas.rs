@@ -10,7 +10,10 @@
 //!
 //! Lo que se resuelve desde un directorio abierto parte siempre de esa apertura
 //! (`Real::bajar`), también tras un enlace o un `..` que vuelve hacia él: su
-//! nombre pudo cambiar (E-289).
+//! nombre pudo cambiar (E-289). `..` desde el propio directorio abierto va por la
+//! ruta donde se cree que está, y la siguiente pregunta al servicio lleva la
+//! comprobación de que sigue ahí (`Sitio`); si se movió, se le pregunta dónde
+//! está y se empieza de nuevo con esa ruta.
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -18,18 +21,18 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use archivos::Cliente;
-use archivos::cliente::Resuelto;
+use archivos::cliente::{self, Resuelto};
 use archivos::protocolo::{abrir as abrir_s, resolver as resolver_s};
 use biblioteca::sinc::Mutex;
 use comun::archivos::TipoNodo;
 
 use super::montajes::Montaje;
-use super::reales::{self, Real};
+use super::reales::{self, Manija, Real};
 use crate::archivo::{Abierto, Archivo, Estado, Nodo, modo, o};
 use crate::errno::{Errno, Res};
 use crate::eventos::avisos_archivos::{avisar, en};
 use crate::hilo::Hilo;
+use crate::sistema::Credenciales;
 
 /// Directorio actual (`AT_FDCWD`).
 pub const ACTUAL: i32 = -100;
@@ -105,6 +108,9 @@ const MAX_NOMBRE: usize = 255;
 /// Componentes que se le juntan al servicio antes de preguntarle.
 const MAX_JUNTOS: usize = 128;
 
+/// Veces que se empieza de nuevo porque lo que se movió se sigue moviendo.
+const MAX_REPETIDAS: u32 = 8;
+
 /// Lo que se pide con el último componente.
 #[derive(Clone, Copy, Default)]
 struct Final {
@@ -124,7 +130,8 @@ enum Fin {
 enum Vaciado {
     /// `actual` ya es el final de ellos.
     Llego(Option<Resuelto>),
-    /// Había un enlace: cambió lo que queda por recorrer.
+    /// Había un enlace, o se movió algo de lo que se partía: cambió lo que queda
+    /// por recorrer.
     Reinicio,
     Falta { nombre: Vec<u8> },
 }
@@ -207,11 +214,27 @@ fn lugar_de(h: &Hilo, lista: &[Arc<Montaje>], ruta: &[u8]) -> Res<Lugar> {
     Ok(Lugar { nodo, montaje: Some(montaje), ruta: ruta.to_vec() })
 }
 
+/// Un directorio abierto del que se subió por su ruta, y dónde debe estar para
+/// que esa ruta valga.
+struct Sitio {
+    lugar: Lugar,
+    manija: Arc<Manija>,
+    /// Es la raíz del proceso.
+    raiz: bool,
+    abierto: u32,
+    base: u32,
+    ruta: Vec<u8>,
+}
+
 struct Paseo<'a> {
     h: &'a Hilo,
+    /// La ruta pedida.
+    texto: &'a [u8],
     lista: Vec<Arc<Montaje>>,
-    cliente: Arc<Cliente>,
+    credenciales: Arc<Credenciales>,
     raiz: Lugar,
+    /// Dónde se empieza, con la ruta de `inicio`.
+    partida: (Arc<dyn Nodo>, Option<Arc<Montaje>>),
     /// Hasta donde está comprobado.
     actual: Lugar,
     /// Componentes bajo `actual` (del disco) sin preguntar todavía.
@@ -225,10 +248,22 @@ struct Paseo<'a> {
     /// `actual` seguro que es un directorio.
     directorio_sabido: bool,
     enlaces: u32,
+    /// Lo que tiene que comprobar la siguiente pregunta al servicio. Vacío
+    /// siempre que `actual` no es del disco.
+    por_comprobar: Vec<Sitio>,
+    /// Dónde dijo el servicio que están los que se movieron.
+    corregidas: Vec<(Arc<Manija>, Vec<u8>)>,
+    /// Veces que hubo que empezar de nuevo.
+    repetidas: u32,
+}
+
+/// Si una ruta solo puede acabar en un directorio.
+fn pide_directorio(ruta: &[u8]) -> bool {
+    ruta.last() == Some(&b'/') || ruta == b"." || ruta.ends_with(b"/.")
 }
 
 impl<'a> Paseo<'a> {
-    fn nuevo(h: &'a Hilo, dirfd: i32, ruta: &[u8], o: Opciones) -> Res<Paseo<'a>> {
+    fn nuevo(h: &'a Hilo, dirfd: i32, ruta: &'a [u8], o: Opciones) -> Res<Paseo<'a>> {
         if ruta.is_empty() {
             return Err(Errno::ENOENT);
         }
@@ -257,22 +292,131 @@ impl<'a> Paseo<'a> {
         if o.resolver & restringir::COMO_RAIZ != 0 {
             raiz = actual.clone();
         }
-        let exigir_directorio = ruta.last() == Some(&b'/') || ruta == b"." || ruta.ends_with(b"/.");
         Ok(Paseo {
             h,
+            texto: ruta,
             lista,
-            cliente: h.credenciales().archivos.clone(),
+            credenciales: h.credenciales(),
             raiz,
+            partida: (actual.nodo.clone(), actual.montaje.clone()),
             inicio: actual.ruta.clone(),
             actual,
             pendientes: Vec::new(),
             cola: partes(ruta).map(<[u8]>::to_vec).collect(),
             restricciones: o.resolver,
             sin_seguir_ultimo: o.sin_seguir_ultimo,
-            exigir_directorio,
+            exigir_directorio: pide_directorio(ruta),
             directorio_sabido: true,
             enlaces: 0,
+            por_comprobar: Vec::new(),
+            corregidas: Vec::new(),
+            repetidas: 0,
         })
+    }
+
+    /// Vuelve al punto de partida, con lo que ya se sabe de lo que se movió.
+    fn empezar(&mut self) {
+        let (nodo, montaje) = self.partida.clone();
+        self.actual = Lugar { nodo, montaje, ruta: self.inicio.clone() };
+        self.pendientes.clear();
+        self.cola = partes(self.texto).map(<[u8]>::to_vec).collect();
+        self.exigir_directorio = pide_directorio(self.texto);
+        self.directorio_sabido = true;
+        self.enlaces = 0;
+        self.por_comprobar.clear();
+    }
+
+    /// Antes de subir por la ruta de `actual`: si es un directorio abierto, su
+    /// ruta (y la de la raíz del proceso) tendrá que comprobarse.
+    fn situar(&mut self) {
+        let Some(manija) = es_real(&self.actual.nodo).and_then(Real::abierto).cloned() else { return };
+        if let Some((_, ruta)) = self.corregidas.iter().find(|(m, _)| Arc::ptr_eq(m, &manija)) {
+            self.actual.ruta = ruta.clone();
+        }
+        self.anotar_sitio(self.actual.clone(), false);
+        // La de la distribución es la de su ruta: no se mueve.
+        if self.raiz.ruta != b"/" {
+            self.anotar_sitio(self.raiz.clone(), true);
+        }
+    }
+
+    fn anotar_sitio(&mut self, lugar: Lugar, raiz: bool) {
+        let Some(real) = es_real(&lugar.nodo) else { return };
+        let Some(manija) = real.abierto().cloned() else { return };
+        // Tapado por un montaje que no es del disco no hay con qué comparar.
+        let Ok(esperado) = lugar_de(self.h, &self.lista, &lugar.ruta) else { return };
+        let Some(donde) = es_real(&esperado.nodo) else { return };
+        if donde.abierto().is_some_and(|m| Arc::ptr_eq(m, &manija)) {
+            return;
+        }
+        // Sin su número en esta conexión solo queda la ruta.
+        let (abierto, []) = real.base(&self.credenciales) else { return };
+        let (base, ruta) = donde.base(&self.credenciales);
+        let ruta = ruta.to_vec();
+        self.por_comprobar.push(Sitio { lugar, manija, raiz, abierto, base, ruta });
+    }
+
+    /// Hace ya la comprobación que quede, para seguir fuera del disco o decidir
+    /// por la ruta. `false` = algo se movió y se empieza de nuevo.
+    fn asegurar_sitio(&mut self) -> Res<bool> {
+        if self.por_comprobar.is_empty() {
+            return Ok(true);
+        }
+        let r = self.preguntar(0, b"/", Final::default())?;
+        if r.codigo == resolver_s::MOVIDO {
+            self.reubicar()?;
+            return Ok(false);
+        }
+        self.por_comprobar.clear();
+        Ok(true)
+    }
+
+    /// `RESOLVER`, con lo que haya por comprobar.
+    fn preguntar(&self, base: u32, ruta: &[u8], p: Final) -> Res<Resuelto> {
+        let sitios: Vec<cliente::Sitio<'_>> =
+            self.por_comprobar.iter().map(|s| cliente::Sitio { abierto: s.abierto, base: s.base, ruta: &s.ruta }).collect();
+        self.credenciales.archivos.resolver_si(&sitios, base, ruta, p.opciones, p.permisos).map_err(reales::errno)
+    }
+
+    /// Algo no está donde se creía: pregunta dónde está y empieza de nuevo.
+    fn reubicar(&mut self) -> Res<()> {
+        self.repetidas += 1;
+        if self.repetidas > MAX_REPETIDAS {
+            return Err(Errno::ENOENT);
+        }
+        let mut cambio = false;
+        for s in core::mem::take(&mut self.por_comprobar) {
+            let ruta = self.sitio_actual(&s)?;
+            cambio |= ruta != s.lugar.ruta;
+            if s.raiz {
+                self.raiz.ruta = ruta;
+            } else {
+                self.corregidas.retain(|(m, _)| !Arc::ptr_eq(m, &s.manija));
+                self.corregidas.push((s.manija, ruta));
+            }
+        }
+        // Está donde se creía y aun así no se llega por ahí: no se puede pasar.
+        if !cambio && self.repetidas > 1 {
+            return Err(Errno::EACCES);
+        }
+        self.empezar();
+        Ok(())
+    }
+
+    /// La ruta de un directorio abierto en la distribución, ahora. `ENOENT` si
+    /// ya no está en su montaje.
+    fn sitio_actual(&self, s: &Sitio) -> Res<Vec<u8>> {
+        let id = s.lugar.montaje.as_ref().map(|m| m.id).ok_or(Errno::ENOENT)?;
+        let m = self.lista.iter().find(|m| m.id == id).ok_or(Errno::ENOENT)?;
+        let raiz = es_real(&m.raiz).ok_or(Errno::ENOENT)?;
+        let (base, ruta) = raiz.base(&self.credenciales);
+        let resto = self.credenciales.archivos.ubicar(s.abierto, base, ruta).map_err(reales::errno)?;
+        let ruta = if resto.is_empty() { m.punto.clone() } else { hijo(&m.punto, &resto) };
+        // Otro montaje lo tapa: por esa ruta se ve otra cosa.
+        if montaje_de(&self.lista, &ruta).is_none_or(|x| x.id != id) {
+            return Err(Errno::ENOENT);
+        }
+        Ok(ruta)
     }
 
     fn seguir_ultimo(&self) -> bool {
@@ -328,23 +472,28 @@ impl<'a> Paseo<'a> {
         let Some(real) = es_real(&actual) else { return Ok(Vaciado::Llego(None)) };
         if self.pendientes.is_empty() {
             // Ya comprobado; solo hay que preguntar si se quiere abrirlo o
-            // saber que es un directorio.
-            let pregunta =
-                pedido.is_some_and(|p| p.opciones != 0 || self.exigir_directorio && !self.directorio_sabido);
+            // saber que es un directorio, o si falta comprobar de dónde se subió.
+            let pregunta = pedido.is_some_and(|p| {
+                p.opciones != 0 || self.exigir_directorio && !self.directorio_sabido || !self.por_comprobar.is_empty()
+            });
             if !pregunta {
                 return Ok(Vaciado::Llego(None));
             }
         }
         let juntos = self.pendientes.join(&b'/');
         let (base, ruta) = if juntos.is_empty() {
-            let (base, ruta) = real.base(&self.cliente);
+            let (base, ruta) = real.base(&self.credenciales);
             (base, ruta.to_vec())
         } else {
-            real.dentro(&self.cliente, &juntos)
+            real.dentro(&self.credenciales, &juntos)
         };
         let prefijo = partes(&ruta).count().saturating_sub(self.pendientes.len());
-        let p = pedido.unwrap_or_default();
-        let r = self.cliente.resolver(base, &ruta, p.opciones, p.permisos).map_err(reales::errno)?;
+        let r = self.preguntar(base, &ruta, pedido.unwrap_or_default())?;
+        if r.codigo == resolver_s::MOVIDO {
+            self.reubicar()?;
+            return Ok(Vaciado::Reinicio);
+        }
+        self.por_comprobar.clear();
         match r.codigo {
             resolver_s::ENLACE => {
                 // Cuál de los pendientes es el enlace (0 = el propio `actual`,
@@ -387,7 +536,7 @@ impl<'a> Paseo<'a> {
                 if (pedido.is_none() || self.exigir_directorio) && r.atributos.tipo != TipoNodo::Directorio {
                     // Con el archivo ya abierto, se cierra.
                     if r.manija != 0 {
-                        let _ = self.cliente.cerrar(r.manija);
+                        let _ = self.credenciales.archivos.cerrar(r.manija);
                     }
                     return Err(Errno::ENOTDIR);
                 }
@@ -412,8 +561,6 @@ impl<'a> Paseo<'a> {
         let estado = reales::estado_desde(&r.atributos, r.volumen);
         let nodo: Arc<dyn Nodo> = if r.codigo == resolver_s::ENLACE {
             real.bajar(juntos, Some(estado), Some(r.destino.clone()))
-        } else if self.pendientes.is_empty() {
-            self.actual.nodo.clone()
         } else {
             real.bajar(juntos, Some(estado), None)
         };
@@ -498,7 +645,24 @@ impl<'a> Paseo<'a> {
                     if self.restricciones & restringir::DEBAJO != 0 && self.actual.ruta == self.inicio {
                         return Err(Errno::EXDEV);
                     }
+                    // Con `RESOLVE_IN_ROOT` la raíz es el propio directorio.
+                    if self.restricciones & restringir::COMO_RAIZ == 0 || self.actual.ruta != self.raiz.ruta {
+                        self.situar();
+                    }
+                    // Lo que quedó fuera de la raíz del proceso no tiene arriba.
+                    if debajo_de(&self.actual.ruta, &self.raiz.ruta).is_none() {
+                        if !self.asegurar_sitio()? {
+                            continue;
+                        }
+                        return Err(Errno::ENOENT);
+                    }
                     if self.actual.ruta != self.raiz.ruta {
+                        // Lo que se decide sin preguntarle al servicio se decide
+                        // ya comprobado.
+                        let en_disco = montaje_de(&self.lista, padre(&self.actual.ruta)).is_some_and(|m| es_real(&m.raiz).is_some());
+                        if (!en_disco || self.restricciones & restringir::SIN_CRUZAR != 0) && !self.asegurar_sitio()? {
+                            continue;
+                        }
                         // `..` en un archivo no existe.
                         if es_real(&self.actual.nodo).is_none() && !self.actual.nodo.estado(self.h)?.es(modo::DIRECTORIO) {
                             return Err(Errno::ENOTDIR);
@@ -516,6 +680,9 @@ impl<'a> Paseo<'a> {
                 let ruta = hijo(&self.ruta_total(), &c);
                 if let Some(m) = montado_en(&self.lista, &ruta).cloned() {
                     if self.vaciar_antes_de(c)?.is_none() {
+                        continue;
+                    }
+                    if es_real(&m.raiz).is_none() && !self.asegurar_sitio()? {
                         continue;
                     }
                     self.comprobar_cruce(Some(&m))?;
@@ -701,7 +868,7 @@ pub fn abrir_con(
     if crear && paseo.exigir_directorio {
         return Err(Errno::EISDIR);
     }
-    let cliente = paseo.cliente.clone();
+    let cliente = paseo.credenciales.archivos.clone();
     let mut creado = false;
     let (archivo, lugar): (Arc<dyn Archivo>, Lugar) = match paseo.andar(pedido)? {
         Fin::Falta { dir, nombre } => {
@@ -814,8 +981,9 @@ fn abrir_sin_nombre(
     let mut lugar = dir.clone();
     lugar.ruta = hijo(&dir.ruta, b"#sin-nombre");
     let archivo: Arc<dyn Archivo> = if let Some(real) = es_real(&dir.nodo) {
-        let cliente = h.credenciales().archivos.clone();
-        let (base, r) = real.base(&cliente);
+        let credenciales = h.credenciales();
+        let cliente = credenciales.archivos.clone();
+        let (base, r) = real.base(&credenciales);
         // Aquí el servicio no acepta la ruta vacía.
         let r = if r.is_empty() { &b"."[..] } else { r };
         let (manija, atributos) = cliente.crear_sin_nombre(base, r, permisos).map_err(reales::errno)?;

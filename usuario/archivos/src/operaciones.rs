@@ -89,7 +89,7 @@ impl Servicio {
     pub(crate) fn op_abrir(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
         let ruta = l.trozo()?.to_vec();
         self.contexto = Servicio::texto_ruta(&ruta);
-        self.comprobar_sitio_para_abrir(c)?;
+        self.comprobar_sitio_para_abrir(c.clave)?;
         let base = self.base_de(c, p.manija)?;
         let o = p.opciones;
         let crear = o & abrir::CREAR != 0;
@@ -122,8 +122,8 @@ impl Servicio {
         Ok(s)
     }
 
-    fn comprobar_sitio_para_abrir(&self, c: &Ctx) -> Result<(), Fallo> {
-        let abiertos = self.conexiones.get(&c.clave).map(|x| x.archivos.len()).unwrap_or(0);
+    fn comprobar_sitio_para_abrir(&self, clave: u64) -> Result<(), Fallo> {
+        let abiertos = self.conexiones.get(&clave).map(|x| x.archivos.len()).unwrap_or(0);
         if abiertos as u64 >= self.config.maximo_abiertos {
             return Err(Error::SinRecursos.into());
         }
@@ -141,7 +141,7 @@ impl Servicio {
         o: u32,
         creado: bool,
     ) -> Result<(u32, Atributos), Fallo> {
-        self.comprobar_sitio_para_abrir(c)?;
+        self.comprobar_sitio_para_abrir(c.clave)?;
         let escribe = o & (abrir::ESCRIBIR | abrir::TRUNCAR | abrir::AGREGAR) != 0;
         let lee = o & abrir::LEER != 0;
         let mut a = match atributos {
@@ -225,6 +225,17 @@ impl Servicio {
         let ruta = l.trozo()?.to_vec();
         self.contexto = Servicio::texto_ruta(&ruta);
         let o = p.opciones;
+        if o & resolver::COMPROBAR != 0 {
+            for _ in 0..l.u32()? {
+                let (abierto, base) = (l.u32()?, l.u32()?);
+                let en = l.trozo()?;
+                let u = self.archivo(c, abierto)?.ubicacion;
+                if !self.sigue_en(c, u, base, en)? {
+                    let a = self.atributos_en(u)?;
+                    return self.salida_resuelto(resolver::MOVIDO, u, &a, 0, 0, &[]);
+                }
+            }
+        }
         // Con la ruta vacía, la base es el propio archivo (sea del tipo que sea).
         let recorrido = if ruta.is_empty() && p.manija != 0 {
             Recorrido::Llego { en: self.archivo(c, p.manija)?.ubicacion, atributos: None, recorridos: 0 }
@@ -258,7 +269,7 @@ impl Servicio {
                     if ruta.last() == Some(&b'/') {
                         return Err(ErrorArchivos::EsDirectorio.into());
                     }
-                    self.comprobar_sitio_para_abrir(c)?;
+                    self.comprobar_sitio_para_abrir(c.clave)?;
                     let permisos = Permisos::desde_bits((p.permisos & 0o7777) as u16);
                     let nuevo = self.crear_nodo(c, dir, &nombre, TipoNodo::Archivo, permisos)?;
                     let a;
@@ -269,16 +280,105 @@ impl Servicio {
                 }
             }
         };
+        self.salida_resuelto(codigo, u, &a, recorridos, manija, &destino)
+    }
+
+    /// La respuesta de `RESOLVER`.
+    fn salida_resuelto(
+        &self,
+        codigo: u32,
+        u: Ubicacion,
+        a: &Atributos,
+        recorridos: u64,
+        manija: u32,
+        destino: &[u8],
+    ) -> Result<Salida, Fallo> {
         let vid = self.volumen_de(u.montaje)?;
         let mut e = Escritor::nuevo();
-        escribir_atributos(&mut e, &a);
+        escribir_atributos(&mut e, a);
         e.u32(manija);
-        e.trozo(&destino);
+        e.trozo(destino);
         let mut s = Salida::con_cuerpo(e.en_bytes());
         s.respuesta.cantidad = codigo;
         s.respuesta.a = recorridos;
         s.respuesta.b = u64::from(vid);
         Ok(s)
+    }
+
+    /// Si lo abierto en `u` es lo que hay en `ruta` (vacía = la propia base). Lo
+    /// que ya no tiene ningún nombre no pudo irse a otro sitio.
+    fn sigue_en(&mut self, c: &Ctx, u: Ubicacion, base: u32, ruta: &[u8]) -> Result<bool, Fallo> {
+        let vid = self.volumen_de(u.montaje)?;
+        if self.volumenes.get(&vid).and_then(|v| v.abiertos.get(&u.nodo)).is_some_and(|a| a.huerfano) {
+            return Ok(true);
+        }
+        if ruta.is_empty() && base != 0 {
+            return Ok(self.archivo(c, base)?.ubicacion == u);
+        }
+        let desde = self.base_de(c, base)?;
+        Ok(matches!(self.recorrer_sin_seguir(c, desde, ruta), Ok(Recorrido::Llego { en, .. }) if en == u))
+    }
+
+    pub(crate) fn op_ubicar(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
+        let ruta = l.trozo()?.to_vec();
+        self.contexto = Servicio::texto_ruta(&ruta);
+        let f = self.archivo(c, p.manija)?;
+        if !f.directorio {
+            return Err(ErrorArchivos::NoEsDirectorio.into());
+        }
+        let u = f.ubicacion;
+        let base = p.a as u32;
+        let raiz = if ruta.is_empty() && base != 0 {
+            self.archivo(c, base)?.ubicacion
+        } else {
+            let desde = self.base_de(c, base)?;
+            match self.recorrer_sin_seguir(c, desde, &ruta)? {
+                Recorrido::Llego { en, .. } => en,
+                _ => return Err(ErrorArchivos::NoExiste.into()),
+            }
+        };
+        let camino = self.camino_desde(raiz, u)?;
+        let mut e = Escritor::nuevo();
+        e.trozo(&camino);
+        Ok(Salida::con_cuerpo(e.en_bytes()))
+    }
+
+    pub(crate) fn op_compartir(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
+        let (origen, destino) = (p.a, p.b);
+        // Quien creó una conexión ya manda en ella (`REVOCAR`); nadie más saca
+        // ni mete nada en la de otro.
+        if [origen, destino].iter().any(|&x| x != c.clave && !self.es_ascendiente(c.clave, x)) {
+            return Err(ErrorArchivos::SinPermiso.into());
+        }
+        let de = self.conexiones.get(&origen).ok_or(ErrorArchivos::NoExiste)?;
+        let a = self.conexiones.get(&destino).ok_or(ErrorArchivos::NoExiste)?;
+        if a.revocada {
+            return Err(ErrorArchivos::Revocada.into());
+        }
+        // Un montaje de otro espacio no es del árbol que ve quien lo recibe.
+        if de.espacio != a.espacio {
+            return Err(ErrorArchivos::SinPermiso.into());
+        }
+        let f = de.archivos.get(&p.manija).ok_or(Error::ManijaInvalida)?;
+        let copia = ArchivoAbierto {
+            ubicacion: f.ubicacion,
+            volumen: f.volumen,
+            leer: false,
+            escribir: false,
+            agregar: false,
+            directorio: f.directorio,
+            posicion: 0,
+            posicion_dir: 0,
+            secuencia: Secuencia::default(),
+            regular: f.regular,
+        };
+        self.comprobar_sitio_para_abrir(destino)?;
+        self.abrir_nodo(copia.ubicacion);
+        let conexion = self.conexiones.get_mut(&destino).ok_or(ErrorArchivos::NoExiste)?;
+        let id = conexion.siguiente;
+        conexion.siguiente += 1;
+        conexion.archivos.insert(id, copia);
+        Ok(Salida::con_a(u64::from(id)))
     }
 
     pub(crate) fn op_crear_nodo(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
@@ -349,7 +449,7 @@ impl Servicio {
         if !caps.contiene(Capacidades::BORRAR_ABIERTOS | Capacidades::REVIVIR_HUERFANOS) {
             return Err(ErrorArchivos::NoSoportado.into());
         }
-        self.comprobar_sitio_para_abrir(c)?;
+        self.comprobar_sitio_para_abrir(c.clave)?;
         // El formato solo sabe crear con nombre: nace con uno y lo pierde ya
         // abierto, sin que nadie se atienda entre medias.
         let nombre = self.nombre_de_paso(dir)?;
@@ -1045,8 +1145,12 @@ impl Servicio {
     pub(crate) fn op_info_volumen(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
         let ruta = l.trozo()?.to_vec();
         self.contexto = Servicio::texto_ruta(&ruta);
-        let base = self.base_de(c, p.manija)?;
-        let u = self.resolver(c, base, &ruta, true)?;
+        let u = if ruta.is_empty() && p.manija != 0 {
+            self.archivo(c, p.manija)?.ubicacion
+        } else {
+            let base = self.base_de(c, p.manija)?;
+            self.resolver(c, base, &ruta, true)?
+        };
         let (vid, ro) = {
             let m = self.montajes.get(&u.montaje).ok_or(ErrorArchivos::NodoInvalido)?;
             (m.volumen, m.solo_lectura)

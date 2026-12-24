@@ -43,8 +43,18 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   que bajar (`Real::bajar`), también tras un enlace, un nombre que falta o un
   `..` que vuelve hacia ella: no depende de su nombre
   ([E-289](../errores/E-289.md); 2026-12-23, escrito, sin probar en la máquina
-  real). Van por el nombre el `..` desde el propio directorio de partida, su
-  `statfs` y lo que se pide con otra credencial que la que lo abrió.
+  real).
+- `..` desde el propio directorio abierto sube por su ruta, y la siguiente
+  pregunta al servicio comprueba por identidad que siga en ella (`Sitio`,
+  `RESOLVER` con `COMPROBAR`); si se movió, se pregunta dónde está (`UBICAR`) y
+  se empieza de nuevo. No suma viajes salvo que después no hubiera ninguna
+  pregunta al servicio (`../x` al crear, borrar o renombrar, o pasar de ahí a
+  un montaje en memoria): entonces es uno. Lo que quedó fuera de la raíz del
+  proceso o de su montaje no tiene `..`: `ENOENT`.
+- Con otra credencial que la que lo abrió, la conexión del dueño (`raiz`) le da
+  la apertura a la nueva la primera vez (`Manija::numero_en`, `COMPARTIR`) y se
+  cierra con ella. Lo abierto por una conexión que no viene de la misma (la de
+  la persona y la de un sudo) va por su ruta.
 - Un nodo así sostiene abierto el directorio del que parte; soltar el último le
   habla al servicio, así que no se suelta con la lista de montajes tomada. Lo
   que baja nunca empieza con `/`: para el servicio sería desde la raíz.

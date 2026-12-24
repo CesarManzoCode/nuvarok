@@ -30,7 +30,7 @@ use crate::protocolo::{
     MAX_DATOS, POSICION_ACTUAL, POSICION_FIN, Peticion, Respuesta, ResultadoMontaje, abrir, cambiar, candado, conexion,
     decodificar_error, desmontar, desde, tipo_a_u8,
     escribir_cambios, escribir_credencial, leer_atributos, leer_credencial, leer_info_montaje, leer_info_volumen,
-    leer_resultado_montaje, mapear, montar, operacion, origen, tipo_desde_u8, vaciar,
+    leer_resultado_montaje, mapear, montar, operacion, origen, resolver, tipo_desde_u8, vaciar,
 };
 
 /// Sitio para una respuesta sin contenido: atributos, el destino de un enlace
@@ -88,7 +88,7 @@ pub struct Cliente {
 /// Lo que dice `Cliente::resolver`.
 #[derive(Clone, Debug)]
 pub struct Resuelto {
-    /// `resolver::{LLEGO, ENLACE, FALTA, CREADO}`.
+    /// `resolver::{LLEGO, ENLACE, FALTA, CREADO, MOVIDO}`.
     pub codigo: u32,
     /// Componentes recorridos (con el del enlace).
     pub recorridos: u64,
@@ -100,6 +100,14 @@ pub struct Resuelto {
     pub manija: u32,
     /// El destino, si es un enlace.
     pub destino: Vec<u8>,
+}
+
+/// Dónde debe seguir un directorio abierto (`Cliente::resolver_si`).
+pub struct Sitio<'a> {
+    pub abierto: u32,
+    pub base: u32,
+    /// Vacía = la propia base.
+    pub ruta: &'a [u8],
 }
 
 /// Un montaje hecho, con lo que el servicio dice de él (`montar_memoria_explicado`).
@@ -292,7 +300,26 @@ impl Cliente {
     /// Recorre una ruta sin seguir enlaces y, si se pide, abre o crea lo que
     /// hay al final (ver `protocolo::operacion::RESOLVER`).
     pub fn resolver(&self, base: u32, ruta: &[u8], opciones: u32, permisos: u32) -> R<Resuelto> {
-        let r = self.simple(operacion::RESOLVER, base, opciones, permisos, 0, &Cliente::cuerpo(&[ruta]))?;
+        self.resolver_si(&[], base, ruta, opciones, permisos)
+    }
+
+    /// Como `resolver`, si todos esos directorios abiertos siguen en su sitio;
+    /// si no, `resolver::MOVIDO` y no hace nada.
+    pub fn resolver_si(&self, sitios: &[Sitio<'_>], base: u32, ruta: &[u8], opciones: u32, permisos: u32) -> R<Resuelto> {
+        let mut opciones = opciones;
+        let mut cuerpo = Cliente::cuerpo(&[ruta]);
+        if !sitios.is_empty() {
+            opciones |= resolver::COMPROBAR;
+            let mut e = Escritor::nuevo();
+            e.u32(sitios.len() as u32);
+            for s in sitios {
+                e.u32(s.abierto);
+                e.u32(s.base);
+                e.trozo(s.ruta);
+            }
+            cuerpo.extend_from_slice(&e.en_bytes());
+        }
+        let r = self.simple(operacion::RESOLVER, base, opciones, permisos, 0, &cuerpo)?;
         let mut l = Lector::nuevo(&r.cuerpo);
         let atributos = leer_atributos(&mut l)?;
         let manija = l.u32()?;
@@ -305,6 +332,21 @@ impl Cliente {
             manija,
             destino,
         })
+    }
+
+    /// La ruta de un directorio abierto desde otro que lo contiene, tal como
+    /// está ahora (ver `protocolo::operacion::UBICAR`).
+    pub fn ubicar(&self, abierto: u32, base: u32, ruta: &[u8]) -> R<Vec<u8>> {
+        let r = self.simple(operacion::UBICAR, abierto, 0, 0, u64::from(base), &Cliente::cuerpo(&[ruta]))?;
+        Ok(Lector::nuevo(&r.cuerpo).trozo()?.to_vec())
+    }
+
+    /// Da a `para` lo que `de` tiene abierto, como punto de partida; devuelve
+    /// su número en `para`, que lo cierra aparte. Las dos deben ser esta
+    /// conexión o venir de ella (ver `protocolo::operacion::COMPARTIR`).
+    pub fn compartir(&self, abierto: u32, de: &Cliente, para: &Cliente) -> R<u32> {
+        let p = Peticion { operacion: operacion::COMPARTIR, manija: abierto, a: de.clave, b: para.clave, ..Peticion::default() };
+        Ok(self.pedir(p, &[], &[])?.respuesta.a as u32)
     }
 
     /// Un archivo abierto que se tiene por su número: se usa sin cerrarlo al
