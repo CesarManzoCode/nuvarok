@@ -61,14 +61,24 @@ fn tabla_de(c: u8) -> [u8; 256] {
 
 /// `destino ^= origen`.
 pub fn sumar(destino: &mut [u8], origen: &[u8]) {
-    for (d, o) in destino.iter_mut().zip(origen) {
+    let n = destino.len().min(origen.len());
+    let (palabras, resto) = destino[..n].as_chunks_mut::<8>();
+    let (otras, resto_otras) = origen[..n].as_chunks::<8>();
+    for (d, o) in palabras.iter_mut().zip(otras) {
+        *d = (u64::from_ne_bytes(*d) ^ u64::from_ne_bytes(*o)).to_ne_bytes();
+    }
+    for (d, o) in resto.iter_mut().zip(resto_otras) {
         *d ^= *o;
     }
 }
 
 /// `destino ^= gⁱ·origen`: la parte de la franja de lugar `i` en Q.
 pub fn sumar_por(destino: &mut [u8], origen: &[u8], i: usize) {
-    let t = tabla_de(pot(i));
+    let factor = pot(i);
+    if factor == 1 {
+        return sumar(destino, origen);
+    }
+    let t = tabla_de(factor);
     for (d, o) in destino.iter_mut().zip(origen) {
         *d ^= t[*o as usize];
     }
