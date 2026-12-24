@@ -43,6 +43,9 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
 - `formatear` ofrece ext4 y ntfs.
 - `actualizar [imagen]` lanza el [instalador](instalador.md) para poner otra versión de Nuvarok en el disco donde está instalado.
 
+- Cada renglón va a la terminal en un solo mensaje; `ver` y `contar` leen de a 32 KiB; el tabulador solo pregunta
+  adónde apuntan los enlaces cuyo nombre cuadra con lo escrito (2026-12-23, escrito, sin probar en la máquina real).
+
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.
 

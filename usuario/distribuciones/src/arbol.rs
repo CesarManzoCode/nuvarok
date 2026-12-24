@@ -15,11 +15,13 @@ use archivos::Cliente;
 use archivos::protocolo::cambiar;
 use comun::archivos::{Cambios, ErrorArchivos, Permisos, Tiempo, TipoNodo};
 
-use crate::fuentes::{Archivador, Entrada, Flujo, Tipo, poner_atributo};
+use crate::fuentes::{Archivador, Entrada, Flujo, Tipo, llenar, poner_atributo};
 
 const MAX_ENLACES: u32 = 40;
 /// Lo más que se lee de vuelta de un archivo del árbol.
 const MAX_LEIDO: u64 = 64 * 1024 * 1024;
+/// Lo que se junta de un archivo antes de escribirlo.
+const TROZO: usize = 256 * 1024;
 
 pub type R<T> = Result<T, String>;
 
@@ -42,6 +44,8 @@ pub struct Arbol<'a> {
     raiz: String,
     nodos: BTreeMap<String, Nodo>,
     carpetas: BTreeMap<String, Meta>,
+    /// El búfer de desempaquetar, el mismo para todos los archivos.
+    trozo: Vec<u8>,
     /// Aparatos y tuberías no puestos (`/dev` lo pone la personalidad).
     pub especiales: u32,
     /// Atributos extendidos que no se pudieron poner, y por qué el último.
@@ -64,7 +68,15 @@ impl<'a> Arbol<'a> {
         // La raíz también se viste al final, como de root y para todos.
         let raiz_meta = Meta { uid: 0, gid: 0, modo: 0o755, modificado: (biblioteca::tiempo::pared() / 1_000_000_000, 0) };
         let carpetas = BTreeMap::from([(String::new(), raiz_meta)]);
-        Ok(Arbol { archivos, raiz, nodos: BTreeMap::new(), carpetas, especiales: 0, sin_atributo: (0, String::new()) })
+        Ok(Arbol {
+            archivos,
+            raiz,
+            nodos: BTreeMap::new(),
+            carpetas,
+            trozo: Vec::new(),
+            especiales: 0,
+            sin_atributo: (0, String::new()),
+        })
     }
 
     pub fn raiz(&self) -> &str {
@@ -181,12 +193,14 @@ impl<'a> Arbol<'a> {
     }
 
     /// Dueño antes que permisos y atributos: cambiar el dueño quita setuid y
-    /// las capacidades.
-    fn vestir(&mut self, ruta: &str, e: &Entrada) -> R<()> {
+    /// las capacidades. Con `con_dueno` el nodo ya nació con ese dueño y grupo.
+    fn vestir(&mut self, ruta: &str, e: &Entrada, con_dueno: bool) -> R<()> {
         let cuando = Tiempo::nuevo(e.modificado.0, e.modificado.1.min(999_999_999));
         let enlace = e.tipo == Tipo::Simbolico;
-        let dueno = Cambios { dueno: Some(e.uid), grupo: Some(e.gid), ..Cambios::NINGUNO };
-        self.cambiar_nombre_mismo(ruta, &dueno)?;
+        if !con_dueno {
+            let dueno = Cambios { dueno: Some(e.uid), grupo: Some(e.gid), ..Cambios::NINGUNO };
+            self.cambiar_nombre_mismo(ruta, &dueno)?;
+        }
         let resto = Cambios {
             permisos: (!enlace).then_some(Permisos(e.modo & 0o7777)),
             modificacion: Some(cuando),
@@ -233,10 +247,12 @@ impl<'a> Arbol<'a> {
                 let absoluta = self.absoluta(&ruta);
                 let a = self.archivos.crear_nuevo(&absoluta, 0o600).map_err(|x| self.fallo("crear", &ruta, x))?;
                 self.nodos.insert(ruta.clone(), Nodo::Otro);
-                let mut trozo = vec![0u8; 256 * 1024];
+                let con_dueno = (a.atributos.dueno, a.atributos.grupo) == (e.uid, e.gid);
+                let mut trozo = core::mem::take(&mut self.trozo);
+                trozo.resize(TROZO, 0);
                 let mut escrito = 0u64;
                 loop {
-                    let n = datos.leer(&mut trozo)?;
+                    let n = llenar(datos, &mut trozo)?;
                     if n == 0 {
                         break;
                     }
@@ -248,10 +264,11 @@ impl<'a> Arbol<'a> {
                     avance(n as u64)?;
                 }
                 drop(a);
+                self.trozo = trozo;
                 if escrito != e.tamano {
                     return Err(self.fallo("desempaquetar", &ruta, "llegó cortado"));
                 }
-                self.vestir(&ruta, e)?;
+                self.vestir(&ruta, e, con_dueno)?;
             }
             Tipo::Simbolico => {
                 // Sobre una carpeta con cosas no se pone un enlace (como dpkg).
@@ -261,7 +278,7 @@ impl<'a> Arbol<'a> {
                 self.quitar_resuelta(&ruta)?;
                 self.archivos.crear_simbolico(&self.absoluta(&ruta), &e.enlace).map_err(|x| self.fallo("enlazar", &ruta, x))?;
                 self.nodos.insert(ruta.clone(), Nodo::Enlace(e.enlace.clone()));
-                self.vestir(&ruta, e)?;
+                self.vestir(&ruta, e, false)?;
             }
             Tipo::Duro => {
                 let destino = self.resolver(&e.enlace, false, false)?;
@@ -333,7 +350,7 @@ impl<'a> Arbol<'a> {
         let carpetas = core::mem::take(&mut self.carpetas);
         for (ruta, m) in carpetas.iter().rev() {
             let e = Entrada { tipo: Tipo::Directorio, modo: m.modo, uid: m.uid, gid: m.gid, modificado: m.modificado, ..Entrada::default() };
-            self.vestir(ruta, &e)?;
+            self.vestir(ruta, &e, false)?;
         }
         Ok(())
     }
