@@ -75,6 +75,10 @@ aprendido está en [I-041](../investigacion/externa/I-041.md).
 - `igual_constante`, `borrar`, `borrar_todo`. Las claves expandidas de `Aes`
   se borran al soltarlas.
 
+El crate llega al proceso de Linux (por `usuarios` y por `archivos` y `btrfs`): lo
+nuevo no usa registros vectoriales. El flujo de AES-GCM y ChaCha20 se suma por
+palabras de 64 bits (2026-12-23, escrito sin probar en la máquina real).
+
 `depuracion-red` conserva su propio SHA-256 y HMAC: no se cambió.
 
 ## Se toca libremente

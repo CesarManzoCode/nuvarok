@@ -72,7 +72,8 @@ Las zonas del encabezado, cada una con su motivo.
 ## Dónde tener más cuidado
 - Al comprobar un archivo grande por firma suelta, comprobar antes de usarlo, no a la
   vez que se desempaqueta.
-- El deflate decodifica bit a bit: correcto pero no rápido.
+- El deflate solo decodifica bit a bit los códigos de más de 9 bits
+  ([compresion](compresion.md), 2026-12-23, escrito sin probar en la máquina real).
 
 ## Pruebas
 Todavía no hay ninguna en [inicio](inicio.md): la pieza compila y no se ha ejecutado.
