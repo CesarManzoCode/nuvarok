@@ -54,7 +54,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use comun::arranque::disposicion::{HUESPED_FIN, USUARIO_FIN, USUARIO_INICIO};
 use comun::llamadas::{Cache, Error, InfoRegion, OperacionMemoria, TipoObjeto, derechos, mapeo, proteccion_base};
 
-use super::objeto::{Acceso, Espera, Falta, ObjetoMemoria, PaginaLista, RegistroMapeo, preferencia};
+use super::objeto::{Acceso, Espera, Falta, ObjetoMemoria, PaginaLista, RegistroMapeo, VECINAS, preferencia};
 use super::paginas::{Permisos, TablaPaginas, bits, raiz_nucleo};
 use super::respaldo::{self, Paciencia};
 use super::tlb::LoteTlb;
@@ -443,33 +443,21 @@ impl Zona {
         }
     }
 
-    /// Vacía `rangos` en todas las raíces que ven esta zona y después ejecuta
-    /// `final_lote` (con los marcos a liberar).
-    fn vaciar(&self, t: &Tablas, rangos: &Rangos, mut final_lote: LoteTlb) {
-        if rangos.esta_vacio() && final_lote.esta_vacio() {
+    /// Vacía `rangos` y lo de `lote` en todas las raíces que ven esta zona, y
+    /// después libera los marcos de `lote`.
+    fn vaciar(&self, t: &Tablas, rangos: &Rangos, mut lote: LoteTlb) {
+        if rangos.esta_vacio() && lote.esta_vacio() {
             return;
         }
+        rangos.a_lote(&mut lote);
         match self.clase {
             ClaseZona::Unica | ClaseZona::Huesped => {
-                if let Some((raiz_g, id_g)) = self.huesped {
-                    let mut lote = LoteTlb::nuevo();
-                    rangos.a_lote(&mut lote);
-                    lote.ejecutar_espacio(&self.mascara, raiz_g, id_g);
-                }
-                rangos.a_lote(&mut final_lote);
-                final_lote.ejecutar_espacio(&self.mascara, self.raiz, self.id);
+                lote.ejecutar_espacios(&mut core::iter::once((self.raiz, self.id)).chain(self.huesped));
             }
+            // R_A nunca se carga: solo la ven las raíces de los miembros.
             ClaseZona::Anfitriona => {
-                for m in &t.miembros {
-                    if let Some(zona) = m.upgrade() {
-                        let mut lote = LoteTlb::nuevo();
-                        rangos.a_lote(&mut lote);
-                        lote.ejecutar_espacio(&zona.mascara, zona.raiz, zona.id);
-                    }
-                }
-                // R_A nunca se carga: su lote solo marca viejo su PCID y libera.
-                rangos.a_lote(&mut final_lote);
-                final_lote.ejecutar_espacio(&MascaraCpus::vacia(), self.raiz, self.id);
+                let miembros = t.miembros.iter().filter_map(Weak::upgrade);
+                lote.ejecutar_espacios(&mut miembros.map(|zona| (zona.raiz, zona.id)));
             }
         }
     }
@@ -539,9 +527,11 @@ impl Zona {
         }
     }
 
-    /// Quita las hojas de `[a, b)`, poda tablas vacías y vacía el TLB. Se
-    /// vacía siempre el rango entero: las tablas podadas pueden estar en las
-    /// cachés de recorrido aunque no quedaran hojas.
+    /// Quita las hojas de `[a, b)`, poda tablas vacías y vacía el TLB. Si se
+    /// quitó algo se vacía el rango entero: las tablas podadas pueden estar en
+    /// las cachés de recorrido aunque no quedaran hojas. Sin hojas ni tablas
+    /// quitadas no hay nada que vaciar: el procesador no guarda entradas no
+    /// presentes, y quien quitó una presente ya vació antes de soltar `tablas`.
     fn limpiar_tablas(&self, a: u64, b: u64) {
         if a >= b {
             return;
@@ -556,9 +546,11 @@ impl Zona {
                 preferencia();
             }
         });
-        rangos.agregar(a, b);
         let mut lote = LoteTlb::nuevo();
         t.raiz.liberar_tablas_vacias_bajo_raiz(DirVirtual(a), DirVirtual(b), &mut lote);
+        if vistas > 0 || !lote.esta_vacio() {
+            rangos.agregar(a, b);
+        }
         self.vaciar(&*t, &rangos, lote);
     }
 
@@ -865,7 +857,7 @@ impl Espacio {
         };
         self.principal.mascara.poner(cpu_actual());
         // La CPU debe figurar en la máscara antes de que pueda usar las
-        // tablas (pareja de la barrera de `LoteTlb::ejecutar_espacio`).
+        // tablas (pareja de la barrera de `LoteTlb::ejecutar_espacios`).
         fence(Ordering::SeqCst);
         pcid::cargar_espacio(raiz, id);
     }
@@ -1192,7 +1184,7 @@ impl Espacio {
     }
 
     fn resolver_en(&self, zona: &Arc<Zona>, dir: u64, pedido: Pedido, emergencia: bool) -> Resolucion {
-        let (raiz, pagina, permisos, opciones, secuencia) = {
+        let (raiz, pagina, permisos, opciones, ventana, primera, secuencia) = {
             let mut regiones = zona.regiones.lock();
             let i = match buscar(&regiones, dir) {
                 Some(i) => i,
@@ -1215,7 +1207,17 @@ impl Espacio {
                 return Resolucion::Permiso;
             }
             let pagina = r.pagina_raiz + (dir - r.inicio) / PAGINA;
-            (r.raiz().clone(), pagina, p, r.opciones, zona.secuencia.load(Ordering::Acquire))
+            // Direcciones de alrededor que se pueden dejar puestas de paso. La
+            // ventana está alineada: cabe en la misma tabla de nivel 1.
+            // `Confirmar` va página por página y no las necesita.
+            let ventana = if sombra || pedido == Pedido::Confirmar {
+                (dir, dir)
+            } else {
+                let a = alinear_abajo(dir, VECINAS * PAGINA);
+                (a.max(r.inicio), (a + VECINAS * PAGINA).min(r.fin()))
+            };
+            let primera = r.pagina_raiz + (ventana.0 - r.inicio) / PAGINA;
+            (r.raiz().clone(), pagina, p, r.opciones, ventana, primera, zona.secuencia.load(Ordering::Acquire))
         };
         let acceso = match pedido {
             Pedido::Escribir => Acceso::Escribir,
@@ -1227,15 +1229,34 @@ impl Espacio {
             _ => Acceso::Leer,
         };
         let cache = raiz.cache_de_mapeo();
-        let mut instalar = |lista: PaginaLista| -> Result<(), Error> {
+        let mut instalar = |lista: PaginaLista, vecinas: &[(u64, PaginaLista)]| -> Result<(), Error> {
             let mut t = zona.tablas.lock();
             if zona.secuencia.load(Ordering::Acquire) != secuencia {
                 // La región cambió mientras tanto: el acceso se repite y vuelve a fallar si hace falta.
                 return Ok(());
             }
-            zona.instalar(&mut t, dir, lista.fisica, permisos_hoja(permisos, opciones, lista.escribible), cache)
+            zona.instalar(&mut t, dir, lista.fisica, permisos_hoja(permisos, opciones, lista.escribible), cache)?;
+            if vecinas.is_empty() {
+                return Ok(());
+            }
+            // Solo donde no hay hoja: así no hay nada que vaciar del TLB.
+            let mut ocupadas = 0u64;
+            t.raiz.recorrer(DirVirtual(ventana.0), DirVirtual(ventana.1), &mut |v, _| {
+                ocupadas |= 1u64 << (v.0.saturating_sub(ventana.0) / PAGINA);
+            });
+            for &(vecina, lista) in vecinas {
+                let k = vecina - primera;
+                if ocupadas & (1u64 << k) == 0 {
+                    let v = DirVirtual(ventana.0 + k * PAGINA);
+                    // Si no se pudo, tocarla vuelve a fallar y se resuelve sola.
+                    let _ = t.raiz.mapear(v, lista.fisica, permisos_hoja(permisos, opciones, lista.escribible), cache);
+                }
+            }
+            Ok(())
         };
-        match raiz.resolver_e_instalar(pagina, acceso, emergencia, &mut instalar) {
+        let vecinas = primera..primera + (ventana.1 - ventana.0) / PAGINA;
+        let compartidas = permisos & mapeo::ESCRIBIR == 0;
+        match raiz.resolver_e_instalar(pagina, acceso, emergencia, vecinas, compartidas, &mut instalar) {
             Ok(()) => Resolucion::Resuelta,
             Err(Falta::Esperar(espera)) => Resolucion::Esperar(espera),
             Err(Falta::Memoria(e)) => Resolucion::SinMemoria(e),

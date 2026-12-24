@@ -34,6 +34,10 @@ use crate::tareas::{self, Proceso};
 
 /// Bytes por tramo al copiar entre memoria de usuario y un objeto.
 const TRAMO: usize = 64 * 1024;
+/// Hasta estos bytes el búfer va en la pila del núcleo, sin pasar por el
+/// montón: casi todas las copias son de unos pocos bytes. La pila mide 16 KiB
+/// y la copia puede fallar una página encima: no conviene subirlo.
+const COPIA_CHICA: usize = 256;
 
 fn proceso() -> Result<Arc<Proceso>, Error> {
     tareas::proceso_actual().ok_or(Error::EstadoIncorrecto)
@@ -109,13 +113,16 @@ fn derechos_operacion(operacion: OperacionMemoria) -> u32 {
     }
 }
 
-/// Búfer del núcleo de hasta `TRAMO` bytes.
-fn bufer(largo: u64) -> Result<Vec<u8>, Error> {
-    let n = (largo as usize).min(TRAMO);
+/// Corre `copiar` con un búfer del núcleo de `largo` bytes, `TRAMO` como mucho.
+fn con_bufer(largo: u64, copiar: impl FnOnce(&mut [u8]) -> Resultado) -> Resultado {
+    if largo <= COPIA_CHICA as u64 {
+        return copiar(&mut [0u8; COPIA_CHICA][..largo as usize]);
+    }
+    let n = largo.min(TRAMO as u64) as usize;
     let mut v = Vec::new();
     v.try_reserve_exact(n).map_err(|_| Error::SinMemoria)?;
     v.resize(n, 0);
-    Ok(v)
+    copiar(&mut v)
 }
 
 // ---------------------------------------------------------------------------
@@ -143,16 +150,17 @@ pub fn memoria_leer(marco: &mut MarcoInterrupcion) -> Resultado {
     drop(proceso);
     desplazamiento.checked_add(largo).ok_or(Error::FueraDeRango)?;
     destino.checked_add(largo).ok_or(Error::DireccionInvalida)?;
-    let mut tramo = bufer(largo)?;
-    let mut hecho = 0u64;
-    while hecho < largo {
-        let n = (largo - hecho).min(tramo.len() as u64) as usize;
-        memoria.leer(desplazamiento + hecho, &mut tramo[..n])?;
-        usuario::escribir_bytes(destino + hecho, &tramo[..n])?;
-        hecho += n as u64;
-        tareas::planificador::punto_de_preferencia();
-    }
-    Ok(Salida::NADA)
+    con_bufer(largo, |tramo| {
+        let mut hecho = 0u64;
+        while hecho < largo {
+            let n = (largo - hecho).min(tramo.len() as u64) as usize;
+            memoria.leer(desplazamiento + hecho, &mut tramo[..n])?;
+            usuario::escribir_bytes(destino + hecho, &tramo[..n])?;
+            hecho += n as u64;
+            tareas::planificador::punto_de_preferencia();
+        }
+        Ok(Salida::NADA)
+    })
 }
 
 /// `MemoriaEscribir(memoria, *buf, desplazamiento, largo) -> 0`.
@@ -163,16 +171,17 @@ pub fn memoria_escribir(marco: &mut MarcoInterrupcion) -> Resultado {
     drop(proceso);
     desplazamiento.checked_add(largo).ok_or(Error::FueraDeRango)?;
     origen.checked_add(largo).ok_or(Error::DireccionInvalida)?;
-    let mut tramo = bufer(largo)?;
-    let mut hecho = 0u64;
-    while hecho < largo {
-        let n = (largo - hecho).min(tramo.len() as u64) as usize;
-        usuario::leer_en(origen + hecho, &mut tramo[..n])?;
-        memoria.escribir(desplazamiento + hecho, &tramo[..n])?;
-        hecho += n as u64;
-        tareas::planificador::punto_de_preferencia();
-    }
-    Ok(Salida::NADA)
+    con_bufer(largo, |tramo| {
+        let mut hecho = 0u64;
+        while hecho < largo {
+            let n = (largo - hecho).min(tramo.len() as u64) as usize;
+            usuario::leer_en(origen + hecho, &mut tramo[..n])?;
+            memoria.escribir(desplazamiento + hecho, &tramo[..n])?;
+            hecho += n as u64;
+            tareas::planificador::punto_de_preferencia();
+        }
+        Ok(Salida::NADA)
+    })
 }
 
 /// `MemoriaTamano(memoria) -> tamaño`.
@@ -397,23 +406,24 @@ pub fn proceso_leer_memoria(marco: &mut MarcoInterrupcion) -> Resultado {
     let [p, direccion, destino, largo, ..] = argumentos(marco);
     let espacio = espacio_de_proceso(p)?;
     let largo = largo.min(MAX_BLOQUE as u64);
-    let mut tramo = bufer(largo)?;
-    let mut hecho = 0u64;
-    while hecho < largo {
-        let n = (largo - hecho).min(tramo.len() as u64) as usize;
-        let origen = direccion.checked_add(hecho).ok_or(Error::FueraDeRango)?;
-        let leidos = match espacio.leer_parcial(origen, &mut tramo[..n]) {
-            Ok(l) => l,
-            Err(e) if hecho == 0 => return Err(e),
-            Err(_) => break,
-        };
-        usuario::escribir_bytes(destino.checked_add(hecho).ok_or(Error::DireccionInvalida)?, &tramo[..leidos])?;
-        hecho += leidos as u64;
-        if leidos < n {
-            break;
+    con_bufer(largo, |tramo| {
+        let mut hecho = 0u64;
+        while hecho < largo {
+            let n = (largo - hecho).min(tramo.len() as u64) as usize;
+            let origen = direccion.checked_add(hecho).ok_or(Error::FueraDeRango)?;
+            let leidos = match espacio.leer_parcial(origen, &mut tramo[..n]) {
+                Ok(l) => l,
+                Err(e) if hecho == 0 => return Err(e),
+                Err(_) => break,
+            };
+            usuario::escribir_bytes(destino.checked_add(hecho).ok_or(Error::DireccionInvalida)?, &tramo[..leidos])?;
+            hecho += leidos as u64;
+            if leidos < n {
+                break;
+            }
         }
-    }
-    Ok(Salida::uno(hecho))
+        Ok(Salida::uno(hecho))
+    })
 }
 
 /// `ProcesoEscribirMemoria(proceso, direccion, *buf, largo) -> bytes`.
@@ -422,23 +432,24 @@ pub fn proceso_escribir_memoria(marco: &mut MarcoInterrupcion) -> Resultado {
     let [p, direccion, origen, largo, ..] = argumentos(marco);
     let espacio = espacio_de_proceso(p)?;
     let largo = largo.min(MAX_BLOQUE as u64);
-    let mut tramo = bufer(largo)?;
-    let mut hecho = 0u64;
-    while hecho < largo {
-        let n = (largo - hecho).min(tramo.len() as u64) as usize;
-        usuario::leer_en(origen.checked_add(hecho).ok_or(Error::DireccionInvalida)?, &mut tramo[..n])?;
-        let destino = direccion.checked_add(hecho).ok_or(Error::FueraDeRango)?;
-        let escritos = match espacio.escribir_parcial(destino, &tramo[..n]) {
-            Ok(l) => l,
-            Err(e) if hecho == 0 => return Err(e),
-            Err(_) => break,
-        };
-        hecho += escritos as u64;
-        if escritos < n {
-            break;
+    con_bufer(largo, |tramo| {
+        let mut hecho = 0u64;
+        while hecho < largo {
+            let n = (largo - hecho).min(tramo.len() as u64) as usize;
+            usuario::leer_en(origen.checked_add(hecho).ok_or(Error::DireccionInvalida)?, &mut tramo[..n])?;
+            let destino = direccion.checked_add(hecho).ok_or(Error::FueraDeRango)?;
+            let escritos = match espacio.escribir_parcial(destino, &tramo[..n]) {
+                Ok(l) => l,
+                Err(e) if hecho == 0 => return Err(e),
+                Err(_) => break,
+            };
+            hecho += escritos as u64;
+            if escritos < n {
+                break;
+            }
         }
-    }
-    Ok(Salida::uno(hecho))
+        Ok(Salida::uno(hecho))
+    })
 }
 
 /// Espacio del proceso de la manija `p`, que debe tener `DEPURAR`.

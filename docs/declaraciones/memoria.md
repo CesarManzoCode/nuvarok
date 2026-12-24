@@ -30,7 +30,9 @@ Memoria del núcleo, escrita el 2026-12-19 en dos mitades. La primera:
 memoria física, tablas de páginas, PCID, TLB, montón, zona virtual del núcleo
 y protección de la imagen. La segunda, sobre esa base: objetos de memoria,
 espacios de usuario, fallos de página, copia al escribir, paginadores y
-presión de memoria (sección «Segunda mitad»).
+presión de memoria (sección «Segunda mitad»). El 2026-12-23 se le bajó el
+costo sin cambiar lo que recibe ni lo que entrega (las partes lo dicen donde
+toca); está escrito, sin probar en la máquina real.
 Investigación de base: [I-009](../investigacion/externa/I-009.md) e
 [I-006](../investigacion/externa/I-006.md) (parte 3).
 
@@ -102,6 +104,9 @@ en bytes).
   copia la hibernación.
 - `ListaMarcos`: lista doble de marcos sin memoria propia, con los enlaces del
   `Marco`; la usan el asignador, el montón y la usa la segunda mitad.
+- Buscar el tramo de un marco (en toda reserva y liberación) prueba primero el
+  tramo con más páginas, donde están casi todos, y solo si no es ese hace la
+  búsqueda binaria.
 
 ### Tablas de páginas (`paginas.rs`)
 - `TablaPaginas`: `TablaPaginas::nucleo(|maestra| ...)` (la maestra con su
@@ -124,6 +129,8 @@ en bytes).
   tablas intermedias de usuario llevan usuario+escritura; el control va en la hoja.
 - `Permisos` (`LEER` implícito, `ESCRIBIR`, `EJECUTAR`, `USUARIO`, `GLOBAL`);
   `comun::llamadas::Cache` se traduce a PWT/PCD/PAT según `comun::arranque::pat`.
+- `recorrer` y las podas miran en cada nivel solo las entradas que tocan el
+  rango pedido.
 - `TablaPaginas` no es `Sync`: la protege su dueño.
 
 ### PCID (`pcid.rs`) y TLB (`tlb.rs`)
@@ -132,11 +139,16 @@ en bytes).
   una vez. 16 ranuras por CPU recuerdan espacios recientes.
   `cargar_espacio(raiz, id_espacio) -> bool` (si hubo vaciado),
   `espacio_actual()`, `activo()`. `ID_NUCLEO = 0` es la maestra.
-- `vaciar_local`, `vaciar_espacio(mascara, raiz, id, inicio, fin)` con una IPI
-  agrupada a las CPU que tienen el espacio e invalidación diferida (ranura
-  vieja) en las demás; `vaciar_nucleo(inicio, fin)` a todas; más de 32
-  páginas vacía todo. `LoteTlb` junta rangos y marcos y libera los marcos
-  solo tras la confirmación de todas las CPU.
+- `vaciar_local`; `vaciar_nucleo(inicio, fin)` a todas las CPU; más de 32
+  páginas vacía todo. `LoteTlb` junta rangos y marcos y libera los marcos solo
+  tras la confirmación de todas las CPU: `ejecutar_nucleo` y
+  `ejecutar_espacios(espacios)`, que recibe todas las raíces que ven las
+  tablas cambiadas (U y G, o la U de cada proceso de una zona anfitriona) y las
+  vacía juntas: una sola IPI por cada 16 raíces, a las CPU que tienen cargada
+  alguna, e invalidación diferida (ranura vieja) en las demás.
+- A quién se avisa lo dice el estado de PCID de cada CPU, leído con su candado,
+  y no la máscara del espacio (que solo comprueba que nadie lo tenga cargado al
+  destruirlo).
 
 ### Montón (`monton.rs`)
 - Asignador global: clases de 16 a 4096 bytes con losas de una página (los
@@ -194,7 +206,8 @@ W+X ahí solo se informa.
 Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de
 `nucleo`; las constantes de ajuste (`LOTE_CPU`, `MAXIMO_CPU`,
 `RESERVA_EMERGENCIA`, `CAPACIDAD`, `LOTE`, `MAX_VACIAS`, `UMBRAL_PAGINAS`,
-`RANURAS`; en la segunda mitad `RAFAGA_PAGINADOR`, `PAGINAS_POR_TRAMO`,
+`RANURAS`, `MAX_ESPACIOS`; en la segunda mitad `RAFAGA_PAGINADOR`,
+`VENTANA_PAGINADOR`, `VECINAS` (mientras quepa en una tabla de nivel 1), `PAGINAS_POR_TRAMO`,
 `GUARDA`, `MAX_REGIONES`, `INTENTOS_AZAR`, `TRAMO_PROVEER` y las de
 `presion.rs`) según lo que digan las mediciones.
 
@@ -220,6 +233,10 @@ Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de
 - **Nunca se espera una IPI con un `Candado` tomado** (apaga interrupciones y
   otra CPU puede estar girando por él sin atender la IPI): se suelta el
   candado y después se ejecuta el `LoteTlb`.
+- **Entre elegir a qué CPU se avisa y que todas confirmen no puede haber cambio
+  de CPU:** `LoteTlb` lo hace con las interrupciones apagadas. Hasta el
+  2026-12-23 no lo hacía: un hilo que cambiara de CPU en medio dejaba sin vaciar
+  la que había contado como suya, con traducciones de marcos ya liberados.
 - `cpu::ipi::llamar_en(.., esperar = true)` tiene que atender las llamadas que
   le lleguen mientras espera; si no, dos CPU que se vacían una a la otra se
   bloquean.
@@ -383,7 +400,12 @@ En el arranque en la máquina de César:
 - La resolución corre con interrupciones habilitadas: región, permisos,
   demanda, copia al escribir, paginador (espera interrumpible; si la
   interrumpe un aviso, el acceso se repite después), crecimiento de pilas e
-  instalación. Sin memoria: una recuperación directa y otro intento y, si hay
+  instalación. Un fallo deja puestas también las páginas de su ventana
+  alineada de 16 que ya están en el objeto y no tienen hoja, dentro de la
+  misma región y con sus permisos; no crea, trae ni ensucia ninguna, así que lo
+  residente y lo cargado al grupo no cambian. No entran las que se están
+  guardando en un respaldo ni, donde se puede escribir, las compartidas por
+  copia al escribir. Sin memoria: una recuperación directa y otro intento y, si hay
   un respaldo, la espera de «Respaldo de la memoria anónima». Con la
   raíz G cargada la zona anfitriona no existe.
 - Fallo de usuario sin resolver: primero un rango de reparo del proceso
@@ -397,13 +419,22 @@ En el arranque en la máquina de César:
 ### Paginadores (`paginador.rs`)
 - `Paginador` (implementa `Objeto`, tipo `Paginador`). `crear_memoria(puerto,
   clave, tamano, opciones)`. Paquetes: `PAGINADOR_LEER` (hasta 16 páginas
-  juntas), `PAGINADOR_ESCRIBIR` (primera escritura de una página limpia, no
+  juntas; ver «Lectura en secuencia»), `PAGINADOR_ESCRIBIR` (primera escritura de una página limpia, no
   detiene), `PAGINADOR_SUCIAS` (un paquete por tramo tras `ConsultarSucias`),
   `PAGINADOR_CERRADA` (una vez, cuando no quedan manijas, mapeos ni clones).
 - `proveer` mueve páginas desde una memoria anónima (sin copiar si son solo
   de ella) y despierta a los que esperan; `operar`: `Fallar` (las páginas
   pedidas fallan con ese error hasta que se provean o invaliden), `Escrito`,
   `ConsultarSucias`, `Invalidar` (descarta las limpias).
+- Lectura en secuencia: un fallo justo donde terminó lo último que se pidió de
+  esa memoria pide el doble que la vez anterior, hasta 64 páginas, en paquetes
+  de 16; quien espera despierta con el primero. Con presión de memoria no se
+  adelanta. Las que nadie tocó llevan la marca `ADELANTADA`: si el paginador
+  falla su rango vuelven a estar ausentes en vez de fallidas, y se piden de
+  verdad cuando alguien las toca.
+- Si una entrega se guarda solo en parte por falta de memoria, las que quedaron
+  pedidas vuelven a estar ausentes, para que quien las espera las pida otra vez:
+  el paginador recibe un acierto y no las mandaría de nuevo.
 - Sucias: limpia (mapeada sin escritura) → al escribir, sucia → consultada,
   en escritura de vuelta y otra vez sin escritura → `Escrito`, limpia; si se
   escribe en medio, vuelve a sucia. La escritura se detecta atrapándola y no
@@ -525,6 +556,9 @@ alarga nada ni hace más caro un fallo. Solo un clon de memoria paginada
 conserva un padre, siempre la raíz. Quien clona paga cada página que comparte.
 Quitar entradas de un objeto con muchos mapeos mira primero el rango de cada
 uno (`actuar_en_mapeos`).
+
+Desmapear un rango que nunca se tocó no vacía ningún TLB: el procesador no
+guarda entradas no presentes, y quien quitó una presente ya lo vació.
 
 ### Cuidados de la segunda mitad
 - Nunca se copia memoria de usuario ni se espera al paginador o a un respaldo con un cerrojo
