@@ -155,7 +155,8 @@ fn losa_de(objeto: usize, clase: usize) -> (NumeroMarco, &'static Marco) {
         TAMANOS[clase],
         marco.estado().nombre()
     );
-    assert!(objeto % TAMANOS[clase] == 0, "memoria: se liberó {objeto:#x}, que no es el inicio de un objeto");
+    // Los tamaños son potencias de dos: con máscara no hace falta dividir.
+    assert!(objeto & (TAMANOS[clase] - 1) == 0, "memoria: se liberó {objeto:#x}, que no es el inicio de un objeto");
     (numero, marco)
 }
 

@@ -314,6 +314,9 @@ impl Segmento {
 struct TablaSegmentos {
     segmentos: [Segmento; MAX_SEGMENTOS],
     cantidad: usize,
+    /// Índice del segmento con más páginas: se prueba antes que la búsqueda,
+    /// porque casi todos los marcos son suyos.
+    mayor: usize,
     total_paginas: u64,
 }
 
@@ -323,6 +326,10 @@ impl TablaSegmentos {
     }
 
     fn por_pfn(&self, pfn: u64) -> Option<&Segmento> {
+        let mayor = &self.segmentos[self.mayor];
+        if pfn.wrapping_sub(mayor.pfn_inicio) < mayor.paginas {
+            return Some(mayor);
+        }
         let lista = self.lista();
         let i = lista.partition_point(|g| g.pfn_inicio <= pfn);
         if i == 0 {
@@ -333,6 +340,10 @@ impl TablaSegmentos {
     }
 
     fn por_indice(&self, indice: u32) -> &Segmento {
+        let mayor = &self.segmentos[self.mayor];
+        if u64::from(indice.wrapping_sub(mayor.indice_base)) < mayor.paginas {
+            return mayor;
+        }
         let lista = self.lista();
         let i = lista.partition_point(|g| g.indice_base <= indice);
         assert!(i > 0, "memoria: índice de marco {indice} fuera de todo segmento");
@@ -348,6 +359,7 @@ impl TablaSegmentos {
 static SEGMENTOS: EscrituraUnica<TablaSegmentos> = EscrituraUnica::new(TablaSegmentos {
     segmentos: [Segmento::VACIO; MAX_SEGMENTOS],
     cantidad: 0,
+    mayor: 0,
     total_paginas: 0,
 });
 
@@ -1349,6 +1361,7 @@ fn construir_segmentos(tabla: &mut TablaSegmentos, mapa: &MapaFisico) -> Result<
         tabla.segmentos[i].indice_base = base as u32;
         base += paginas;
     }
+    tabla.mayor = (0..tabla.cantidad).max_by_key(|&i| tabla.segmentos[i].paginas).unwrap_or(0);
     tabla.total_paginas = base;
     Ok(())
 }

@@ -46,6 +46,7 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use comun::llamadas::{Cache, Error, PLAZO_INFINITO, Paquete, TipoObjeto, derechos, paquete};
@@ -89,6 +90,9 @@ pub(super) mod entrada {
     /// Anónima sin marco: su contenido está en un respaldo, en el `Lugar` que
     /// dicen los bits de `DIRECCION`.
     pub const GUARDADA: u64 = 1 << 8;
+    /// Paginada, con `PEDIDA`: nadie la tocó, se pidió por adelantado. Si el
+    /// paginador falla el rango vuelve a estar ausente, y quien la toque la pide.
+    pub const ADELANTADA: u64 = 1 << 9;
     /// Número del vuelo de una página `GUARDANDO`.
     pub const VUELO: u64 = 0xfff << 52;
     pub const DESPLAZAMIENTO_VUELO: u32 = 52;
@@ -96,10 +100,16 @@ pub(super) mod entrada {
     pub const DIRECCION: u64 = 0x000f_ffff_ffff_f000;
 }
 
-use entrada::{BLOQUEADA, COPIAR, DIRECCION, ESCRIBIENDO, FALLIDA, GUARDADA, GUARDANDO, PEDIDA, PRESENTE, SUCIA, VUELO};
+use entrada::{ADELANTADA, BLOQUEADA, COPIAR, DIRECCION, ESCRIBIENDO, FALLIDA, GUARDADA, GUARDANDO, PEDIDA, PRESENTE, SUCIA, VUELO};
 
-/// Páginas que se piden juntas al paginador en un fallo (lectura adelantada).
+/// Páginas de cada pedido al paginador (lectura adelantada).
 const RAFAGA_PAGINADOR: u64 = 16;
+/// Páginas que se piden como mucho en un fallo, en pedidos de
+/// `RAFAGA_PAGINADOR`, cuando los fallos van en secuencia.
+const VENTANA_PAGINADOR: u64 = 64;
+/// Páginas de la ventana alineada que un fallo puede dejar instalada (ver
+/// `ObjetoMemoria::resolver_e_instalar`).
+pub(super) const VECINAS: u64 = 16;
 /// Páginas entre dos puntos de preferencia en operaciones largas.
 const PAGINAS_POR_TRAMO: u64 = 64;
 
@@ -252,6 +262,10 @@ struct Estado {
     guardadas: u64,
     /// Alguna vez se mapeó la página cero para este objeto.
     cero_mapeada: bool,
+    /// Paginada: página donde terminó lo último que se pidió, y cuántas se
+    /// pidieron. Un fallo justo ahí es una lectura en secuencia.
+    fin_pedido: u64,
+    ventana_pedido: u64,
 }
 
 impl Estado {
@@ -267,6 +281,8 @@ impl Estado {
             cargado: 0,
             guardadas: 0,
             cero_mapeada: false,
+            fin_pedido: 0,
+            ventana_pedido: 0,
         }
     }
 }
@@ -983,33 +999,62 @@ impl ObjetoMemoria {
         Falta::Esperar(Espera::Paginas(self.arc(), self.generacion.load(Ordering::Acquire)))
     }
 
-    /// Pide al paginador las páginas desde `pagina` (lectura adelantada) y
-    /// devuelve la espera.
+    /// Marca con `marca` las páginas ausentes seguidas desde `desde` (hasta
+    /// `hasta` como mucho) y las pide al paginador en un paquete. Devuelve
+    /// dónde terminan. Si falla no deja ninguna marcada.
+    fn pedir_tramo(&self, est: &mut Estado, desde: u64, hasta: u64, marca: u64) -> Result<u64, Falta> {
+        let mut fin = desde;
+        while fin < hasta && est.paginas.obtener(fin) == 0 {
+            fin += 1;
+        }
+        if fin == desde {
+            return Ok(fin);
+        }
+        for i in desde..fin {
+            if let Err(e) = self.poner_entrada(est, i, marca, false) {
+                for j in desde..i {
+                    self.quitar_entrada(est, j);
+                }
+                return Err(Falta::Memoria(e));
+            }
+        }
+        if let Err(e) = self.encolar(paquete::PAGINADOR_LEER, desde * PAGINA, (fin - desde) * PAGINA) {
+            for j in desde..fin {
+                self.quitar_entrada(est, j);
+            }
+            return Err(Falta::Paginador(e));
+        }
+        Ok(fin)
+    }
+
+    /// Pide al paginador las páginas desde `pagina`, que está ausente, y
+    /// devuelve la espera. Si el fallo sigue justo donde terminó lo pedido
+    /// antes, pide cada vez el doble, hasta `VENTANA_PAGINADOR`. Lo de más va
+    /// en paquetes aparte: quien espera despierta con el primero, y un error
+    /// más adelante no alcanza a lo que sí pidió.
     fn pedir(&self, est: &mut Estado, pagina: u64) -> Falta {
         let p = self.paginado().expect("memoria: petición a un paginador de una memoria sin paginador");
         if p.paginador.esta_cerrado() {
             return Falta::Paginador(Error::ParCerrado);
         }
         let total = est.tamano / PAGINA;
-        let mut fin = pagina + 1;
-        while fin < total && fin - pagina < RAFAGA_PAGINADOR && est.paginas.obtener(fin) == 0 {
-            fin += 1;
-        }
-        for i in pagina..fin {
-            if let Err(e) = self.poner_entrada(est, i, PEDIDA, false) {
-                for j in pagina..i {
-                    self.quitar_entrada(est, j);
-                }
-                return Falta::Memoria(e);
-            }
-        }
         let espera = self.espera();
-        if let Err(e) = self.encolar(paquete::PAGINADOR_LEER, pagina * PAGINA, (fin - pagina) * PAGINA) {
-            for j in pagina..fin {
-                self.quitar_entrada(est, j);
+        let mut fin = match self.pedir_tramo(est, pagina, total.min(pagina + RAFAGA_PAGINADOR), PEDIDA) {
+            Ok(fin) => fin,
+            Err(falta) => return falta,
+        };
+        let en_secuencia = pagina == est.fin_pedido && presion::nivel() == presion::Nivel::Normal;
+        est.ventana_pedido =
+            if en_secuencia { (est.ventana_pedido * 2).clamp(RAFAGA_PAGINADOR, VENTANA_PAGINADOR) } else { RAFAGA_PAGINADOR };
+        let limite = total.min(pagina + est.ventana_pedido);
+        while fin < limite {
+            match self.pedir_tramo(est, fin, limite.min(fin + RAFAGA_PAGINADOR), PEDIDA | ADELANTADA) {
+                Ok(hasta) if hasta > fin => fin = hasta,
+                // Ya hay páginas ahí, o no se pudo: lo pide quien lo toque.
+                _ => break,
             }
-            return Falta::Paginador(e);
         }
+        est.fin_pedido = fin;
         espera
     }
 
@@ -1540,8 +1585,7 @@ impl ObjetoMemoria {
                 e = self.cancelar_guardado(est, pagina, e);
             }
             if acceso == Acceso::Leer {
-                let escribible = e & COPIAR == 0 && !(paginada && e & SUCIA == 0);
-                return Ok(PaginaLista { fisica: DirFisica(e & DIRECCION), escribible });
+                return Ok(lista_para_leer(e, paginada));
             }
             if e & COPIAR != 0 {
                 e = self.romper_copia(est, pagina, e, emergencia).map_err(Falta::Memoria)?;
@@ -1640,19 +1684,59 @@ impl ObjetoMemoria {
     /// Resuelve una página de esta raíz para un fallo o un llenado de mapeo e
     /// instala el resultado con `instalar` sin soltar el cerrojo del objeto
     /// (así el marco no puede desaparecer entre resolver e instalar).
+    ///
+    /// `instalar` recibe también, con su número de página, las de `vecinas`
+    /// (`VECINAS` como mucho) que ya están en el objeto, para que tocarlas no
+    /// cueste otro fallo. Aquí no se crea, se pide ni se cambia ninguna. Las
+    /// que se comparten por copia al escribir van solo con `compartidas`:
+    /// donde se puede escribir, instalarlas obligaría a quitarlas al copiarlas.
     pub(super) fn resolver_e_instalar(
         &self,
         pagina: u64,
         acceso: Acceso,
         emergencia: bool,
-        instalar: &mut dyn FnMut(PaginaLista) -> Result<(), Error>,
+        vecinas: Range<u64>,
+        compartidas: bool,
+        instalar: &mut dyn FnMut(PaginaLista, &[(u64, PaginaLista)]) -> Result<(), Error>,
     ) -> Result<(), Falta> {
         let mut est = self.estado.lock();
         let lista = self.pagina_en(&mut *est, pagina, acceso, false, emergencia)?;
         if es_pagina_cero(lista.fisica) {
             est.cero_mapeada = true;
         }
-        instalar(lista).map_err(Falta::Memoria)
+        let mut cercanas = [(pagina, lista); VECINAS as usize];
+        let mut cantidad = 0;
+        self.vecinas_listas(&est, vecinas, compartidas, &mut |vecina, lista| {
+            if vecina != pagina && cantidad < cercanas.len() {
+                cercanas[cantidad] = (vecina, lista);
+                cantidad += 1;
+            }
+        });
+        instalar(lista, &cercanas[..cantidad]).map_err(Falta::Memoria)
+    }
+
+    /// Llama a `poner` con cada página de `vecinas` que se puede mapear para
+    /// leer tal como está.
+    fn vecinas_listas(&self, est: &Estado, vecinas: Range<u64>, compartidas: bool, poner: &mut dyn FnMut(u64, PaginaLista)) {
+        let hasta = vecinas.end.min(est.tamano / PAGINA);
+        match &self.clase {
+            Clase::Fisica { base, .. } | Clase::Contigua { base, .. } => {
+                for pagina in vecinas.start..hasta {
+                    poner(pagina, PaginaLista { fisica: DirFisica(base.0 + pagina * PAGINA), escribible: true });
+                }
+            }
+            Clase::Anonima | Clase::Paginada(_) => {
+                let paginada = self.es_paginada();
+                est.paginas.recorrer(vecinas.start, hasta, &mut |pagina, celda| {
+                    let e = celda.load(Ordering::Relaxed);
+                    // Una `GUARDANDO` está fuera de las tablas a propósito.
+                    if e & (PRESENTE | GUARDANDO) == PRESENTE && (compartidas || e & COPIAR == 0) {
+                        poner(pagina, lista_para_leer(e, paginada));
+                    }
+                });
+            }
+            Clase::Rebanada { .. } => {}
+        }
     }
 
     /// Caché a usar en los mapeos.
@@ -2436,6 +2520,16 @@ impl ObjetoMemoria {
                 }
             }
         }
+        if error.is_some() && guardadas != 0 {
+            // El paginador no se entera de que faltaron: las que quedaron
+            // pedidas vuelven a estar ausentes, para que quien las espera las
+            // pida de nuevo en vez de esperar algo que ya no viene.
+            for pagina in desde..desde + marcos.len() as u64 {
+                if est.paginas.obtener(pagina) & (PRESENTE | PEDIDA) == PEDIDA {
+                    self.quitar_entrada(&mut *est, pagina);
+                }
+            }
+        }
         drop(est);
         self.avanzar();
         presion::revisar();
@@ -2446,16 +2540,23 @@ impl ObjetoMemoria {
     }
 
     /// `Fallar`: las páginas pedidas de `[desde, hasta)` quedan fallidas con
-    /// `error` hasta que el paginador las provea o las invalide.
+    /// `error` hasta que el paginador las provea o las invalide. Las que se
+    /// pidieron por adelantado vuelven a estar ausentes.
     pub(super) fn fallar_paginas(&self, desde: u64, hasta: u64, error: Error) {
-        let est = self.estado.lock();
+        let mut est = self.estado.lock();
         let marca = entrada_fallida(error);
+        let mut hubo_adelantadas = false;
         est.paginas.recorrer(desde, hasta, &mut |_, celda| {
             let e = celda.load(Ordering::Relaxed);
             if e & PRESENTE == 0 && e & PEDIDA != 0 {
-                celda.store(marca, Ordering::Relaxed);
+                let adelantada = e & ADELANTADA != 0;
+                hubo_adelantadas |= adelantada;
+                celda.store(if adelantada { 0 } else { marca }, Ordering::Relaxed);
             }
         });
+        if hubo_adelantadas {
+            self.podar(&mut *est, desde, hasta);
+        }
         drop(est);
         self.avanzar();
     }
@@ -2590,6 +2691,13 @@ impl ObjetoMemoria {
         let (raiz, base) = self.raiz_y_base();
         raiz.residentes_en(base, base + self.tamano().div_ceil(PAGINA))
     }
+}
+
+/// La página presente `e` para leerla: se mapea con escritura solo si escribir
+/// en ella no exige nada antes (copiarla, o avisar al paginador).
+fn lista_para_leer(e: u64, paginada: bool) -> PaginaLista {
+    let escribible = e & COPIAR == 0 && !(paginada && e & SUCIA == 0);
+    PaginaLista { fisica: DirFisica(e & DIRECCION), escribible }
 }
 
 /// Indica si `e` es de una página que guarda el vuelo `vuelo`.

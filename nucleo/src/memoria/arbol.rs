@@ -350,13 +350,11 @@ impl Drop for ArbolPaginas {
 
 fn recorrer_nodo(actual: DirFisica, nivel: u32, base: u64, desde: u64, hasta: u64, f: &mut dyn FnMut(u64, &AtomicU64)) {
     let paso = cubre(nivel);
-    for (i, celda) in nodo(actual).iter().enumerate() {
+    let primero = (desde.saturating_sub(base) / paso) as usize;
+    for (i, celda) in nodo(actual).iter().enumerate().skip(primero) {
         let inicio = base + i as u64 * paso;
         if inicio >= hasta {
             break;
-        }
-        if inicio + paso <= desde {
-            continue;
         }
         let e = celda.load(Ordering::Relaxed);
         if e == 0 {
@@ -397,13 +395,11 @@ fn podar_nodo(actual: DirFisica, nivel: u32, base: u64, desde: u64, hasta: u64, 
         return;
     }
     let paso = cubre(nivel);
-    for (i, celda) in nodo(actual).iter().enumerate() {
+    let primero = (desde.saturating_sub(base) / paso) as usize;
+    for (i, celda) in nodo(actual).iter().enumerate().skip(primero) {
         let inicio = base + i as u64 * paso;
         if inicio >= hasta {
             break;
-        }
-        if inicio + paso <= desde {
-            continue;
         }
         let e = celda.load(Ordering::Relaxed);
         if e == 0 {

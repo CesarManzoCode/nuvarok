@@ -197,31 +197,38 @@ pub fn espacio_actual() -> (DirFisica, u64) {
     (DirFisica(e.actual_raiz), e.actual_id)
 }
 
-/// En la CPU `cpu`: si tiene cargado `id_espacio` devuelve `true` (hay que
-/// mandarle IPI); si no, marca su ranura como vieja y devuelve `false`.
-pub(super) fn marcar_viejo_o_cargado(cpu: usize, id_espacio: u64) -> bool {
+/// En la CPU `cpu`: marca como viejas las ranuras de `espacios` (raíz e
+/// identificador) que no tiene cargados, y devuelve si tiene cargado alguno
+/// (hay que mandarle IPI).
+pub(super) fn marcar_viejos_o_cargado(cpu: usize, espacios: &[(DirFisica, u64)]) -> bool {
     let mut e = ESTADOS.0[cpu].lock();
-    if e.actual_id == id_espacio {
-        return true;
+    let mut cargado = false;
+    for &(_, id) in espacios {
+        if e.actual_id == id {
+            cargado = true;
+        } else {
+            e.marcar_viejo(id);
+        }
     }
-    e.marcar_viejo(id_espacio);
-    false
+    cargado
 }
 
-/// En la CPU actual: si tiene cargado `id_espacio`, ejecuta `vaciar` con el
-/// estado tomado (el espacio no puede cambiar mientras tanto); si no, marca
-/// su ranura como vieja.
-pub(super) fn en_cpu_actual(id_espacio: u64, raiz: DirFisica, vaciar: impl FnOnce()) {
+/// En la CPU actual: si tiene cargado alguno de `espacios` (raíz e
+/// identificador), ejecuta `vaciar` con el estado tomado (el espacio no puede
+/// cambiar mientras tanto); las ranuras de los demás se marcan como viejas.
+pub(super) fn en_cpu_actual(espacios: &[(DirFisica, u64)], vaciar: impl Fn()) {
     let mut e = ESTADOS.0[cpu_actual()].lock();
-    if e.actual_id == id_espacio {
-        assert!(
-            e.actual_raiz == raiz.0,
-            "memoria: el espacio {id_espacio} está cargado con raíz {:#x}, no {:?}",
-            e.actual_raiz,
-            raiz
-        );
-        vaciar();
-    } else {
-        e.marcar_viejo(id_espacio);
+    for &(raiz, id) in espacios {
+        if e.actual_id == id {
+            assert!(
+                e.actual_raiz == raiz.0,
+                "memoria: el espacio {id} está cargado con raíz {:#x}, no {:?}",
+                e.actual_raiz,
+                raiz
+            );
+            vaciar();
+        } else {
+            e.marcar_viejo(id);
+        }
     }
 }
