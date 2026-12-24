@@ -460,8 +460,8 @@ servicio consigo mismo.
 - **Con escritor nadie más escribe ni vacía el aparato**: se saltaría el orden de la cola.
 - **Un `VACIAR` sin contestar mantiene abierto su archivo**: quien agregue otra forma
   de cerrar una conexión llama antes a `terminar_asegurados_de`.
-- **La cola del escritor, el lector y lo que se aplaza** (2026-12-23, [E-306](../errores/E-306.md)): está escrito, sin probar
-  en la máquina real.
+- **La cola del escritor, el lector y lo que se aplaza** (2026-12-23, [E-306](../errores/E-306.md)): probado en la
+  máquina real el 2026-12-23, salvo un diario pendiente al montar.
 - **Errores de espacio o de tamaño aparecen al vaciar**, no al escribir
   (escritura diferida): un programa que necesite saberlo pide `VACIAR`.
 - **`ABRIR` con `NO_SEGUIR` sobre un enlace simbólico** da
