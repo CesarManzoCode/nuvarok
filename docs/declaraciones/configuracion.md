@@ -30,7 +30,9 @@ cada cambio se aplica sin reconstruir (D-033).
   archivo inicial (`texto_inicial`, que usa el instalador) y la guía
   `/sistema/configuracion-guia.txt`. Una clave nueva se agrega solo aquí.
 - `servicio`: crea el archivo si falta (dueño 0, grupo `configuracion` si
-  existe, 0664), lo mira cada segundo y avisa de las claves que cambiaron. Una
+  existe, 0664), lo mira cada segundo y avisa de las claves que cambiaron (la
+  guía, que sale del esquema, se mira cada 10 s desde 2026-12-23: si alguien la
+  toca, se reescribe en ese plazo). Una
   clave mala conserva su último valor bueno y el problema se dice con su línea.
   Con líneas que no se entienden, las claves que falten tampoco cambian. Un
   archivo sin fin de línea final se lee una vuelta después.

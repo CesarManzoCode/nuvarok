@@ -71,10 +71,13 @@ No toca ningún controlador que nadie le haya entregado.
 2. Activa AHCI (`GHC.AE`), hace el traspaso BIOS/SO (`CAP2.BOH`, `BOHC`) con
    plazo y reinicia el controlador (`GHC.HR`).
 3. Elige la interrupción: MSI-X, si no MSI, si no línea, si no sondeo.
-4. Por cada puerto del `PI` con un dispositivo presente (`SSTS.DET` = 3) y la
-   firma de ATA, detiene el motor, le da su memoria DMA contigua, arranca
-   `FRE` y `ST`, y lo identifica con IDENTIFY DEVICE. Si el enlace no sube se
-   reintenta con COMRESET y se escribe lo que falló.
+4. Detiene cada puerto del `PI` y le lanza COMRESET, todos antes de esperar a
+   ninguno (2026-12-23): los 400 ms que se le dan a un puerto vacío corren a la
+   vez y no uno tras otro. Con arranque escalonado (`CAP.SSS`) van de uno en
+   uno, para no encender los discos juntos. Después, por cada puerto con un
+   dispositivo presente (`SSTS.DET` = 3) y la firma de ATA, le da su memoria
+   DMA contigua, arranca `FRE` y `ST`, y lo identifica con IDENTIFY DEVICE. Si
+   el enlace no sube se escribe lo que falló.
 5. Al final enciende `GHC.IE`.
 
 Memoria DMA de cada puerto: un bloque contiguo de 0x51000 bytes (lista de
