@@ -38,7 +38,12 @@ cada menú una ventana hija; el marco lo pone el escritorio.
   solo dice dónde está el foco. La inhibición de inactividad no hace nada
   porque no hay inactividad. Sin táctil ni `dmabuf`.
 - Los búferes compartidos se copian al `commit` leyendo la memoria (no se
-  mapean) y se sueltan al momento.
+  mapean) y se sueltan al momento. ARGB8888 y XRGB8888 se leen directamente a lo que guarda la superficie (de una
+  sola vez si los renglones van seguidos).
+- Componer (2026-12-23; escrito, sin probar en la máquina real): solo la zona que cambió. Sin giro ni escalado real
+  (también con escala o `wp_viewport` si cada punto del búfer es uno de la superficie) se copia por filas, el daño
+  que sube es el copiado, la superficie de más atrás que tapa la zona se copia sin mezclar y los tramos opacos de 16
+  puntos no se mezclan.
 
 **Sonido.** Una tarjeta ALSA en `/dev/snd` (`controlC0`, `pcmC0D0p`,
 `pcmC0D0c`, `timer`), solo si hay servicio `sonido`. Varios flujos a la vez
@@ -68,6 +73,8 @@ de la tarjeta y sus controles, los límites de `parametros`.
 
 ## No tocar sin revisar
 - `Superficie::aplicar`: medidas acotadas antes de reservar y de leer.
+- El lienzo de una ventana no conserva lo anterior: `componer` lo pasa a alfa suelto en su sitio para escribirlo;
+  solo vale dentro de la zona que se está componiendo.
 - `cable::Args`: ningún dato del cliente se usa sin comprobar.
 - `x11::cable::Vista` y `largo_de_mensaje`: lo que se sale de un mensaje da cero y los largos tienen tope.
 

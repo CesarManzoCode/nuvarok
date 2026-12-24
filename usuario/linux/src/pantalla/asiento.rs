@@ -525,7 +525,7 @@ impl Servidor {
             return;
         }
         let mut lienzo = alloc::vec![0u32; (ancho * alto) as usize];
-        sup.pintar(&mut lienzo, ancho as usize, Caja::nueva(0, 0, ancho, alto), 0, 0);
+        sup.pintar(&mut lienzo, ancho as usize, Caja::nueva(0, 0, ancho, alto), 0, 0, false);
         let bytes: Vec<u8> = lienzo.iter().flat_map(|p| superficie::sin_premultiplicar(*p).to_le_bytes()).collect();
         let memoria = Memoria::crear(bytes.len() as u64).and_then(|m| m.escribir(0, &bytes).map(|()| m));
         let id = self.ventanas[i].v.id;
