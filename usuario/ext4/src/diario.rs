@@ -796,6 +796,7 @@ impl<B: AparatoBloques> Volumen<B> {
         let bloques: Vec<(u64, Vec<u8>)> = core::mem::take(&mut self.sucios).into_iter().collect();
         for (b, datos) in bloques {
             self.io_escribir(b, &datos)?;
+            self.cache.poner(b, datos);
         }
         self.revocados.clear();
         Ok(())
@@ -988,6 +989,7 @@ impl<B: AparatoBloques> Volumen<B> {
         // Ahora sí, cada bloque a su lugar definitivo.
         for (b, datos) in bloques {
             self.io_colocar(b, &datos)?;
+            self.cache.poner(b, datos);
         }
         Ok(())
     }

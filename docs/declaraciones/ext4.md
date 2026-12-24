@@ -43,8 +43,8 @@ el formato es solo una pieza más ([D-029](../decisiones/D-029.md)).
 
 ## Qué hace y qué promete
 
-Código en Rust `#![no_std]` con `alloc`, sin `unsafe` y sin dependencias fuera
-de `comun`. No llama al núcleo: corre en cualquier programa de usuario que le
+Código en Rust `#![no_std]` con `alloc`, sin dependencias fuera de `comun` y sin
+`unsafe` salvo la instrucción `crc32` del procesador (`crc.rs`). No llama al núcleo: corre en cualquier programa de usuario que le
 dé un aparato de bloques (`comun::bloques::AparatoBloques`). **Solo
 trabaja sobre el aparato que le entregan**; las pruebas usan discos en
 memoria.
@@ -158,7 +158,9 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
   huérfanos (`orphan_file`). Un nodo desenlazado que se conserva hasta
   `liberar` queda anotado en el disco; al montar con escritura se recogen los
   que dejó un cierre sin terminar. Los truncamientos grandes se hacen por
-  tandas de 1024 bloques protegidas por la lista.
+  tandas protegidas por la lista: en un archivo con extents, de 16384 bloques o
+  hasta que la transacción llega a su umbral; con el mapa clásico y en los
+  directorios, de 1024 bloques.
 - **Commits rápidos (`fast_commit`) pendientes**: el área del final del
   diario (`s_num_fc_blks` bloques, 256 si vale cero) se lee al montar si el
   volumen pide recuperar y el diario trae la característica. Se aplican los
@@ -244,6 +246,26 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
 - `poner_hora` se llama antes de las operaciones que modifican. `atime` sigue
   la regla relativa (`relatime`) y se puede apagar con
   `no_actualizar_acceso`.
+
+### Lecturas y memoria (2026-12-23, escrito, sin probar en la máquina real)
+- **Datos**: `leer_datos` pide cada tramo contiguo de una sola vez; solo los
+  bloques que están en la transacción o en la superposición salen de ahí.
+- **Metadatos**: los limpios quedan en `Cache` (hasta 32 MiB). `traer` deja un
+  bloque en memoria y `ver` lo muestra sin copiarlo; `meta` lo entrega copiado,
+  para modificarlo. Si hay que ir al aparato, en las zonas fijas (descriptores,
+  mapas de bits, tablas de nodos) viene la ventana alineada de 32 KiB, y en un
+  directorio, los bloques que le siguen en él y en el medio (hasta 32 KiB). Si
+  esa lectura falla se lee solo el bloque pedido.
+- Un bloque está en `sucios` o en `Cache`, **nunca en los dos**: `poner_meta` lo
+  saca de la caché, lo leído por adelantado no entra si ya está en memoria (el
+  aparato puede tener una versión vieja) y al confirmar pasa de uno a otra. Toda
+  escritura directa al aparato saca de la caché los bloques que pisa.
+- **Sumas**: `crc32c` usa la instrucción `crc32` (CPUID una vez) y, sin ella, la
+  tabla. `crc_meta` recuerda la última suma calculada de cada bloque limpio con su
+  semilla y su largo, y la olvida con el bloque; la comparación se hace siempre.
+- Al deshacer una operación fallida, los bloques que había liberado dejan de estar
+  por revocar: revocar uno que sigue en uso haría que una reproducción se saltara
+  su última versión.
 
 ### Posiciones de directorio
 Un directorio lineal usa `(bloque lógico << 32) | desplazamiento` y entrega

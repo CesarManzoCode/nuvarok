@@ -96,6 +96,23 @@ pub(crate) fn poner_ent(d: &mut [u8], off: usize, ino: u32, rec: usize, nombre: 
     d[off + 8..off + 8 + nombre.len()].copy_from_slice(nombre);
 }
 
+/// Busca `nombre` entre las entradas vivas de un bloque: la entrada y el
+/// desplazamiento de la anterior. El error es el desplazamiento de una entrada
+/// que no es válida.
+pub(crate) fn buscar_en_bloque(d: &[u8], limite: usize, tb: usize, nombre: &[u8]) -> Result<Option<(Ent, Option<usize>)>, usize> {
+    let mut ant: Option<usize> = None;
+    let mut off = 0;
+    while off < limite {
+        let e = ent_en(d, off, limite, tb).ok_or(off)?;
+        if e.ino != 0 && e.nlen == nombre.len() && e.nombre(d) == nombre {
+            return Ok(Some((e, ant)));
+        }
+        ant = Some(off);
+        off += e.rec;
+    }
+    Ok(None)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ClaseBloque {
     Hoja,
@@ -158,27 +175,46 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Lee el bloque `lb` de un directorio, lo clasifica y, si es una hoja con
     /// suma, la comprueba.
     pub(crate) fn dir_leer(&mut self, dir: &Inodo, lb: u64) -> R<(u64, Vec<u8>, ClaseBloque)> {
+        let (pb, clase) = self.dir_traer(dir, lb)?;
+        Ok((pb, self.ver(pb).to_vec(), clase))
+    }
+
+    /// Como `dir_leer`, sin copiar el bloque: queda en memoria para `ver`. Si
+    /// hay que ir al aparato, vienen con él los que le siguen en el directorio
+    /// y en el medio.
+    pub(crate) fn dir_traer(&mut self, dir: &Inodo, lb: u64) -> R<(u64, ClaseBloque)> {
         let pb = self.dir_pb(dir, lb)?;
         self.validar_rango(pb, 1, "bloque de directorio fuera del volumen o sobre el sistema")?;
-        let d = self.meta(pb)?;
+        let mut seguidos = 1;
+        if !self.en_memoria(pb) {
+            let max = self.dir_bloques(dir).saturating_sub(lb).min(self.adelanto());
+            if max > 1
+                && let Ok(Mapeo::Mapeado { cantidad, .. }) = self.mapear(dir, lb, max)
+            {
+                seguidos = cantidad;
+            }
+        }
+        self.traer_seguidos(pb, seguidos)?;
+        let d = self.ver(pb);
         let clase = if lb == 0 && dir.tiene_bandera(FLAG_INDICE) {
             ClaseBloque::Raiz
-        } else if l32(&d, 0) == 0 && rec_len_leer(l16(&d, 4), self.tb) == self.tb {
+        } else if l32(d, 0) == 0 && rec_len_leer(l16(d, 4), self.tb) == self.tb {
             ClaseBloque::Nodo
         } else {
             ClaseBloque::Hoja
         };
         if clase == ClaseBloque::Hoja && self.r.csum {
-            if !self.tiene_cola(&d) {
-                return Err(self.dano("bloque de directorio sin la cola de la suma", pb, FT_COLA_CSUM as u64, d[self.tb - 5] as u64));
+            let (con_cola, marca, h) = (self.tiene_cola(d), d[self.tb - 5], l32(d, self.tb - 4));
+            if !con_cola {
+                return Err(self.dano("bloque de directorio sin la cola de la suma", pb, FT_COLA_CSUM as u64, marca as u64));
             }
-            let c = self.csum_hoja(dir, &d);
-            let h = l32(&d, self.tb - 4);
+            let s = self.semilla_inodo(dir.num, dir.generacion());
+            let c = self.crc_meta(pb, s, self.tb - 12);
             if c != h {
                 return Err(self.dano("suma del bloque de directorio", pb, c as u64, h as u64));
             }
         }
-        Ok((pb, d, clase))
+        Ok((pb, clase))
     }
 
     /// Escribe un bloque de directorio en la transacción, con su suma.
@@ -337,29 +373,21 @@ impl<B: AparatoBloques> Volumen<B> {
     pub(crate) fn dir_localizar_lineal(&mut self, dir: &Inodo, nombre: &[u8]) -> R<Option<Ubic>> {
         let nb = self.dir_bloques(dir);
         for lb in 0..nb {
-            let (pb, d, clase) = self.dir_leer(dir, lb)?;
+            let (pb, clase) = self.dir_traer(dir, lb)?;
             if clase == ClaseBloque::Nodo {
                 continue;
             }
             let lim = if clase == ClaseBloque::Raiz { self.tb } else { self.limite_hoja() };
-            let mut ant: Option<usize> = None;
-            let mut off = 0;
-            while off < lim {
-                let e = match ent_en(&d, off, lim, self.tb) {
-                    Some(e) => e,
-                    None => {
-                        return Err(self.dano_texto(
-                            "entrada de directorio inválida",
-                            pb,
-                            alloc::format!("en el bloque {} desplazamiento {}", pb, off),
-                        ));
-                    }
-                };
-                if e.ino != 0 && e.nlen == nombre.len() && e.nombre(&d) == nombre {
-                    return Ok(Some(Ubic { lb, pb, off, ant, ino: e.ino, ft: e.ft }));
+            match buscar_en_bloque(self.ver(pb), lim, self.tb, nombre) {
+                Ok(Some((e, ant))) => return Ok(Some(Ubic { lb, pb, off: e.off, ant, ino: e.ino, ft: e.ft })),
+                Ok(None) => {}
+                Err(off) => {
+                    return Err(self.dano_texto(
+                        "entrada de directorio inválida",
+                        pb,
+                        alloc::format!("en el bloque {} desplazamiento {}", pb, off),
+                    ));
                 }
-                ant = Some(off);
-                off += e.rec;
             }
         }
         Ok(None)
