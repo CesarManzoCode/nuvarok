@@ -63,6 +63,9 @@ Todo en flujo sobre el rasgo `Leer` (`Ok(0)` es el fin); TLS sobre `Transporte`
 - `rutas::sanear` (lo hacen ya los archivadores) y `rutas::resolver`: quien desempaqueta
   crea cada cosa en lo que devuelve `resolver` con los enlaces que ya haya puesto.
 
+- TLS pide al transporte hasta 32 KiB de una vez y guarda, cifrado, lo que sobre del registro en curso: tras la
+  conexión no se lee del transporte por fuera de ella (2026-12-23, escrito, sin probar en la máquina real).
+
 ## Se toca libremente
 Formatos y algoritmos nuevos; rendimiento; mensajes.
 
