@@ -2,9 +2,10 @@
 //! usuario, sobre cualquier aparato de bloques (`comun::bloques`).
 //!
 //! Lee, crea, escribe, trunca, renombra, mueve y borra archivos y
-//! directorios. No guarda nada en memoria intermedia salvo un sector de la
-//! FAT: cada operación queda escrita en el aparato al volver, y `sincronizar`
-//! escribe FSInfo y pide al aparato que vacíe lo suyo.
+//! directorios. No guarda escrituras en memoria: cada operación queda escrita
+//! en el aparato al volver, y `sincronizar` escribe FSInfo y pide al aparato
+//! que vacíe lo suyo. Guarda para no releerlos un tramo de la FAT, cadenas de
+//! clústeres ya recorridas y directorios ya interpretados.
 //!
 //! Las rutas usan `/` como separador, empiezan o no con `/`, y no admiten los
 //! componentes `.` ni `..` (resolverlos es del árbol de nombres de encima).
@@ -24,7 +25,8 @@ mod formato;
 pub mod nombres;
 pub mod volumen;
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -49,6 +51,13 @@ pub mod atributo {
 
 /// Lo más que puede medir un archivo en FAT.
 pub const TAMANO_MAXIMO: u64 = u32::MAX as u64;
+/// Bytes de la FAT que se traen de una vez.
+const BYTES_VENTANA_FAT: u32 = 32 * 1024;
+/// Lo más que se pide al aparato en una sola lectura o escritura.
+const BYTES_PEDIDO: u64 = 128 * 1024;
+/// Cadenas y directorios que se recuerdan de cada clase; al llenarse se tiran
+/// todos.
+const RECORDADOS: usize = 32;
 /// Lo más que puede tener un directorio, en entradas de 32 bytes.
 const RANURAS_MAXIMAS: usize = 65536;
 /// Marcas de un reemplazo por renombrado a medias (`Fat::reemplazar`), en el
@@ -296,8 +305,15 @@ enum Objetivo {
 pub struct Fat<A: AparatoBloques> {
     aparato: A,
     g: Geometria,
-    /// Un sector de la FAT activa: (índice dentro de la FAT, bytes).
+    /// Sectores seguidos de la FAT activa: (índice del primero dentro de la
+    /// FAT, bytes).
     cache_fat: Option<(u32, Vec<u8>)>,
+    /// Cadenas ya recorridas, por su primer clúster. Se vacía al escribir la
+    /// FAT (`fat_poner`).
+    cadenas: BTreeMap<u32, Rc<Vec<u32>>>,
+    /// Directorios ya interpretados, por su primer clúster (0 la raíz fija).
+    /// Se vacía con cualquier escritura (`fat_poner`, `escribir_sector`).
+    listados: BTreeMap<u32, Rc<Listado>>,
     /// Clústeres libres, si ya se contaron.
     libres: Option<u32>,
     /// Dónde empezar a buscar un clúster libre.
@@ -328,6 +344,8 @@ impl<A: AparatoBloques> Fat<A> {
             proximo: 2,
             g,
             cache_fat: None,
+            cadenas: BTreeMap::new(),
+            listados: BTreeMap::new(),
             libres: None,
             libres_fsinfo: None,
             fsinfo_pendiente: false,
@@ -728,7 +746,7 @@ impl<A: AparatoBloques> Fat<A> {
         // Lo que sobra no cambia lo que se ve: las ranuras largas del origen
         // y el espacio del destino viejo.
         self.borrar_ranuras(&ho)?;
-        for c in cadena_vieja {
+        for &c in cadena_vieja.iter() {
             self.liberar(c)?;
         }
         if let Some((s, mut sector)) = arriba {
@@ -777,7 +795,7 @@ impl<A: AparatoBloques> Fat<A> {
                 Err(ErrorFat::CadenaRota(_)) => continue,
                 Err(e) => return Err(e),
             };
-            for h in listado.hallados {
+            for h in &listado.hallados {
                 if h.crudo[12] & MARCA_ORIGEN != 0 {
                     origenes.push(h.clone());
                 } else if h.crudo[12] & MARCA_DESTINO != 0 {
@@ -841,7 +859,7 @@ impl<A: AparatoBloques> Fat<A> {
         // Primero la entrada: si algo se corta en medio, quedan clústeres
         // perdidos y no una entrada que apunta a clústeres libres.
         self.borrar_ranuras(&h)?;
-        for c in cadena {
+        for &c in cadena.iter() {
             self.liberar(c)?;
         }
         Ok(())
@@ -857,7 +875,7 @@ impl<A: AparatoBloques> Fat<A> {
         if let Dir::Cadena(c) = raiz {
             match self.cadena(c) {
                 Ok(cadena) => {
-                    for x in cadena {
+                    for &x in cadena.iter() {
                         alcanzado[x as usize] = true;
                     }
                 }
@@ -886,7 +904,7 @@ impl<A: AparatoBloques> Fat<A> {
                     Err(e) => return Err(e),
                 };
                 let ya_visto = cadena.first().is_some_and(|&x| alcanzado[x as usize]);
-                for &x in &cadena {
+                for &x in cadena.iter() {
                     if alcanzado[x as usize] {
                         r.cruzados += 1;
                     } else {
@@ -929,12 +947,16 @@ impl<A: AparatoBloques> Fat<A> {
 
     // ---- Sectores ----
 
+    /// Lee los sectores seguidos que caben en `destino`, desde `s`.
     fn leer_sector(&mut self, s: u64, destino: &mut [u8]) -> R<()> {
         self.aparato.leer(s, destino)?;
         Ok(())
     }
 
+    /// Escribe sectores seguidos desde `s`. Todo lo que no es la FAT pasa por
+    /// aquí, así que aquí se olvidan los directorios interpretados.
     fn escribir_sector(&mut self, s: u64, origen: &[u8]) -> R<()> {
+        self.listados.clear();
         self.aparato.escribir(s, origen)?;
         Ok(())
     }
@@ -949,51 +971,65 @@ impl<A: AparatoBloques> Fat<A> {
         self.g.sectores_reservados as u64 + copia as u64 * self.g.sectores_fat as u64
     }
 
-    /// Carga en la caché el sector `indice` de la FAT activa.
-    fn cargar_fat(&mut self, indice: u32) -> R<()> {
-        if matches!(&self.cache_fat, Some((i, _)) if *i == indice) {
-            return Ok(());
+    /// Deja en la caché el sector `indice` de la FAT activa, junto con los que
+    /// lo rodean, y devuelve dónde empieza dentro de ella.
+    fn cargar_fat(&mut self, indice: u32) -> R<usize> {
+        let bps = self.g.bytes_sector as usize;
+        if let Some((primero, datos)) = &self.cache_fat
+            && indice >= *primero
+            && ((indice - primero) as usize) < datos.len() / bps
+        {
+            return Ok((indice - primero) as usize * bps);
         }
-        let mut datos = match self.cache_fat.take() {
-            Some((_, d)) => d,
-            None => vec![0u8; self.g.bytes_sector as usize],
-        };
-        let s = self.fat_inicio(self.g.fat_activa.unwrap_or(0)) + indice as u64;
-        self.leer_sector(s, &mut datos)?;
-        self.cache_fat = Some((indice, datos));
-        Ok(())
+        let por_ventana = (BYTES_VENTANA_FAT / self.g.bytes_sector).max(1);
+        let mut primero = indice - indice % por_ventana;
+        let cuantos = por_ventana.min(self.g.sectores_fat - primero);
+        let mut datos = self.cache_fat.take().map(|(_, d)| d).unwrap_or_default();
+        datos.resize(cuantos as usize * bps, 0);
+        let base = self.fat_inicio(self.g.fat_activa.unwrap_or(0));
+        if self.leer_sector(base + primero as u64, &mut datos).is_err() {
+            // Un sector malo del resto de la ventana no debe hacer fallar a
+            // quien pidió otro: se lee solo el pedido.
+            primero = indice;
+            datos.truncate(bps);
+            self.leer_sector(base + indice as u64, &mut datos)?;
+        }
+        self.cache_fat = Some((primero, datos));
+        Ok((indice - primero) as usize * bps)
     }
 
     fn fat_byte(&mut self, desplazamiento: u64) -> R<u8> {
         let bps = self.g.bytes_sector as u64;
-        self.cargar_fat((desplazamiento / bps) as u32)?;
+        let base = self.cargar_fat((desplazamiento / bps) as u32)?;
         let (_, datos) = self.cache_fat.as_ref().expect("caché de la FAT cargada");
-        Ok(datos[(desplazamiento % bps) as usize])
+        Ok(datos[base + (desplazamiento % bps) as usize])
     }
 
     /// Escribe bytes de la FAT en la caché y en cada copia que se usa.
     fn fat_poner(&mut self, desplazamiento: u64, bytes: &[u8]) -> R<()> {
+        self.cadenas.clear();
+        self.listados.clear();
         let bps = self.g.bytes_sector as u64;
+        let (primera, fin) = match self.g.fat_activa {
+            Some(n) => (n, n + 1),
+            None => (0, self.g.cantidad_fats),
+        };
         let mut i = 0;
         while i < bytes.len() {
             let pos = desplazamiento + i as u64;
             let indice = (pos / bps) as u32;
-            self.cargar_fat(indice)?;
+            let base = self.cargar_fat(indice)?;
             let (_, datos) = self.cache_fat.as_mut().expect("caché de la FAT cargada");
             let mut p = (pos % bps) as usize;
             while i < bytes.len() && p < bps as usize {
-                datos[p] = bytes[i];
+                datos[base + p] = bytes[i];
                 p += 1;
                 i += 1;
             }
-            let datos = datos.clone();
-            let copias: Vec<u32> = match self.g.fat_activa {
-                Some(n) => vec![n],
-                None => (0..self.g.cantidad_fats).collect(),
-            };
-            for copia in copias {
+            for copia in primera..fin {
                 let s = self.fat_inicio(copia) + indice as u64;
-                self.escribir_sector(s, &datos)?;
+                let (_, datos) = self.cache_fat.as_ref().expect("caché de la FAT cargada");
+                self.aparato.escribir(s, &datos[base..base + bps as usize])?;
             }
         }
         Ok(())
@@ -1039,10 +1075,13 @@ impl<A: AparatoBloques> Fat<A> {
     }
 
     /// La cadena que empieza en `primero` (vacía si es 0).
-    fn cadena(&mut self, primero: u32) -> R<Vec<u32>> {
+    fn cadena(&mut self, primero: u32) -> R<Rc<Vec<u32>>> {
+        if let Some(cadena) = self.cadenas.get(&primero) {
+            return Ok(cadena.clone());
+        }
         let mut cadena = Vec::new();
         if primero == 0 {
-            return Ok(cadena);
+            return Ok(Rc::new(cadena));
         }
         let mut c = primero;
         loop {
@@ -1052,6 +1091,8 @@ impl<A: AparatoBloques> Fat<A> {
             cadena.push(c);
             let v = self.entrada_fat(c)?;
             if self.g.es_fin(v) {
+                let cadena = Rc::new(cadena);
+                self.recordar_cadena(primero, cadena.clone());
                 return Ok(cadena);
             }
             if !self.g.es_cluster(v) {
@@ -1059,6 +1100,13 @@ impl<A: AparatoBloques> Fat<A> {
             }
             c = v;
         }
+    }
+
+    fn recordar_cadena(&mut self, primero: u32, cadena: Rc<Vec<u32>>) {
+        if self.cadenas.len() >= RECORDADOS {
+            self.cadenas.clear();
+        }
+        self.cadenas.insert(primero, cadena);
     }
 
     /// Toma un clúster libre, lo marca fin de cadena y lo engancha a `previo`.
@@ -1117,12 +1165,8 @@ impl<A: AparatoBloques> Fat<A> {
     }
 
     fn poner_en_cero(&mut self, c: u32) -> R<()> {
-        let cero = vec![0u8; self.g.bytes_sector as usize];
-        let s = self.g.sector_de(c);
-        for i in 0..self.g.sectores_cluster as u64 {
-            self.escribir_sector(s + i, &cero)?;
-        }
-        Ok(())
+        let cero = vec![0u8; self.g.bytes_cluster() as usize];
+        self.escribir_sector(self.g.sector_de(c), &cero)
     }
 
     // ---- Directorios ----
@@ -1167,7 +1211,7 @@ impl<A: AparatoBloques> Fat<A> {
             Dir::RaizFija => Ok((self.g.inicio_raiz..self.g.inicio_raiz + self.g.sectores_raiz as u64).collect()),
             Dir::Cadena(c) => {
                 let mut sectores = Vec::new();
-                for x in self.cadena(c)? {
+                for &x in self.cadena(c)?.iter() {
                     let s = self.g.sector_de(x);
                     sectores.extend(s..s + self.g.sectores_cluster as u64);
                 }
@@ -1176,10 +1220,26 @@ impl<A: AparatoBloques> Fat<A> {
         }
     }
 
-    fn listar_dir(&mut self, d: Dir) -> R<Listado> {
+    fn listar_dir(&mut self, d: Dir) -> R<Rc<Listado>> {
+        let clave = match d {
+            Dir::RaizFija => 0,
+            Dir::Cadena(c) => c,
+        };
+        if let Some(l) = self.listados.get(&clave) {
+            return Ok(l.clone());
+        }
+        let l = Rc::new(self.leer_listado(d)?);
+        if self.listados.len() >= RECORDADOS {
+            self.listados.clear();
+        }
+        self.listados.insert(clave, l.clone());
+        Ok(l)
+    }
+
+    fn leer_listado(&mut self, d: Dir) -> R<Listado> {
         let sectores = self.sectores_dir(d)?;
         let bps = self.g.bytes_sector as usize;
-        let mut sector = vec![0u8; bps];
+        let mut tramo = Vec::new();
         let mut l = Listado { hallados: Vec::new(), ranuras: Vec::new(), etiqueta: None };
         let mut fin = false;
         // Nombre largo en curso: partes por orden, suma, próximo orden esperado.
@@ -1187,75 +1247,85 @@ impl<A: AparatoBloques> Fat<A> {
         let mut pos_largas: Vec<Pos> = Vec::new();
         let mut suma_larga = 0u8;
         let mut esperado = 0u8;
-        for s in sectores {
-            self.leer_sector(s, &mut sector)?;
-            for desplazamiento in (0..bps).step_by(32) {
-                let pos = Pos { sector: s, desplazamiento };
-                let mut e = [0u8; 32];
-                e.copy_from_slice(&sector[desplazamiento..desplazamiento + 32]);
-                if fin || e[0] == 0x00 {
-                    fin = true;
-                    l.ranuras.push((pos, true));
-                    continue;
-                }
-                if e[0] == 0xE5 {
-                    l.ranuras.push((pos, true));
-                    partes.clear();
-                    continue;
-                }
-                l.ranuras.push((pos, false));
-                if e[11] & 0x3F == atributo::NOMBRE_LARGO {
-                    let orden = e[0] & 0x1F;
-                    if e[0] & 0x40 != 0 && (1..=20).contains(&orden) {
-                        partes = vec![[0u16; 13]; orden as usize];
-                        partes[orden as usize - 1] = nombres::unidades_de(&e);
-                        pos_largas = vec![pos];
-                        suma_larga = e[13];
-                        esperado = orden - 1;
-                    } else if !partes.is_empty() && orden >= 1 && orden == esperado && e[13] == suma_larga {
-                        partes[orden as usize - 1] = nombres::unidades_de(&e);
-                        pos_largas.push(pos);
-                        esperado -= 1;
-                    } else {
-                        partes.clear();
-                    }
-                    continue;
-                }
-                if e[11] & atributo::ETIQUETA != 0 {
-                    let mut etiqueta = [0u8; 11];
-                    etiqueta.copy_from_slice(&e[..11]);
-                    l.etiqueta = Some(etiqueta);
-                    partes.clear();
-                    continue;
-                }
-                let mut corto = [0u8; 11];
-                corto.copy_from_slice(&e[..11]);
-                if corto[0] == b'.' {
-                    partes.clear();
-                    continue;
-                }
-                let mut ranuras = Vec::new();
-                let mut nombre = String::new();
-                if !partes.is_empty() && esperado == 0 && nombres::suma(&corto) == suma_larga {
-                    let unidades = partes.iter().flatten().copied().take_while(|&u| u != 0);
-                    nombre = char::decode_utf16(unidades).map(|r| r.unwrap_or('\u{FFFD}')).collect();
-                    ranuras.extend_from_slice(&pos_largas);
-                }
-                if nombre.is_empty() {
-                    nombre = nombres::corto_a_texto(&corto, e[12]);
-                    ranuras.clear();
-                }
-                ranuras.push(pos);
-                partes.clear();
-                l.hallados.push(Hallada { nombre, crudo: e, ranuras });
+        let por_pedido = (BYTES_PEDIDO as usize / bps).max(1);
+        let mut i = 0;
+        while i < sectores.len() {
+            let mut j = i + 1;
+            while j < sectores.len() && j - i < por_pedido && sectores[j] == sectores[j - 1] + 1 {
+                j += 1;
             }
+            tramo.resize((j - i) * bps, 0);
+            self.leer_sector(sectores[i], &mut tramo)?;
+            for (&s, sector) in sectores[i..j].iter().zip(tramo.chunks_exact(bps)) {
+                for desplazamiento in (0..bps).step_by(32) {
+                    let pos = Pos { sector: s, desplazamiento };
+                    let mut e = [0u8; 32];
+                    e.copy_from_slice(&sector[desplazamiento..desplazamiento + 32]);
+                    if fin || e[0] == 0x00 {
+                        fin = true;
+                        l.ranuras.push((pos, true));
+                        continue;
+                    }
+                    if e[0] == 0xE5 {
+                        l.ranuras.push((pos, true));
+                        partes.clear();
+                        continue;
+                    }
+                    l.ranuras.push((pos, false));
+                    if e[11] & 0x3F == atributo::NOMBRE_LARGO {
+                        let orden = e[0] & 0x1F;
+                        if e[0] & 0x40 != 0 && (1..=20).contains(&orden) {
+                            partes = vec![[0u16; 13]; orden as usize];
+                            partes[orden as usize - 1] = nombres::unidades_de(&e);
+                            pos_largas = vec![pos];
+                            suma_larga = e[13];
+                            esperado = orden - 1;
+                        } else if !partes.is_empty() && orden >= 1 && orden == esperado && e[13] == suma_larga {
+                            partes[orden as usize - 1] = nombres::unidades_de(&e);
+                            pos_largas.push(pos);
+                            esperado -= 1;
+                        } else {
+                            partes.clear();
+                        }
+                        continue;
+                    }
+                    if e[11] & atributo::ETIQUETA != 0 {
+                        let mut etiqueta = [0u8; 11];
+                        etiqueta.copy_from_slice(&e[..11]);
+                        l.etiqueta = Some(etiqueta);
+                        partes.clear();
+                        continue;
+                    }
+                    let mut corto = [0u8; 11];
+                    corto.copy_from_slice(&e[..11]);
+                    if corto[0] == b'.' {
+                        partes.clear();
+                        continue;
+                    }
+                    let mut ranuras = Vec::new();
+                    let mut nombre = String::new();
+                    if !partes.is_empty() && esperado == 0 && nombres::suma(&corto) == suma_larga {
+                        let unidades = partes.iter().flatten().copied().take_while(|&u| u != 0);
+                        nombre = char::decode_utf16(unidades).map(|r| r.unwrap_or('\u{FFFD}')).collect();
+                        ranuras.extend_from_slice(&pos_largas);
+                    }
+                    if nombre.is_empty() {
+                        nombre = nombres::corto_a_texto(&corto, e[12]);
+                        ranuras.clear();
+                    }
+                    ranuras.push(pos);
+                    partes.clear();
+                    l.hallados.push(Hallada { nombre, crudo: e, ranuras });
+                }
+            }
+            i = j;
         }
         Ok(l)
     }
 
     fn buscar(&mut self, d: Dir, nombre: &str) -> R<Option<Hallada>> {
         let l = self.listar_dir(d)?;
-        Ok(l.hallados.into_iter().find(|h| coincide(h, nombre)))
+        Ok(l.hallados.iter().find(|h| coincide(h, nombre)).cloned())
     }
 
     fn componentes(ruta: &str) -> R<Vec<&str>> {
@@ -1493,17 +1563,20 @@ impl<A: AparatoBloques> Fat<A> {
         let mut hecho = 0usize;
         while hecho < n {
             let pos = desplazamiento + hecho as u64;
-            let c = cadena[(pos / bc) as usize];
+            let i = (pos / bc) as usize;
             let dentro = pos % bc;
-            let s = self.g.sector_de(c) + dentro / bps;
+            let s = self.g.sector_de(cadena[i]) + dentro / bps;
             let off = (dentro % bps) as usize;
-            let cuanto = (bps as usize - off).min(n - hecho);
-            if cuanto == bps as usize {
+            let cuanto = if off == 0 && n - hecho >= bps as usize {
+                let cuanto = self.tramo_seguido(&cadena, pos, n - hecho);
                 self.leer_sector(s, &mut destino[hecho..hecho + cuanto])?;
+                cuanto
             } else {
+                let cuanto = (bps as usize - off).min(n - hecho);
                 self.leer_sector(s, &mut sector)?;
                 destino[hecho..hecho + cuanto].copy_from_slice(&sector[off..off + cuanto]);
-            }
+                cuanto
+            };
             hecho += cuanto;
         }
         Ok(n)
@@ -1526,7 +1599,10 @@ impl<A: AparatoBloques> Fat<A> {
         }
         let bc = self.g.bytes_cluster() as u64;
         let primero = self.cluster_de(&h.crudo);
-        let mut cadena = self.cadena(primero)?;
+        let mut recorrida = self.cadena(primero)?;
+        // Sin la copia recordada, alargarla no la duplica.
+        self.cadenas.remove(&primero);
+        let cadena = Rc::make_mut(&mut recorrida);
         let habia = cadena.len();
         let necesarios = fin.div_ceil(bc) as usize;
         while cadena.len() < necesarios {
@@ -1554,20 +1630,25 @@ impl<A: AparatoBloques> Fat<A> {
         let mut hecho = 0usize;
         while hecho < datos.len() {
             let pos = desplazamiento + hecho as u64;
-            let c = cadena[(pos / bc) as usize];
+            let i = (pos / bc) as usize;
             let dentro = pos % bc;
-            let s = self.g.sector_de(c) + dentro / bps;
+            let s = self.g.sector_de(cadena[i]) + dentro / bps;
             let off = (dentro % bps) as usize;
-            let cuanto = (bps as usize - off).min(datos.len() - hecho);
-            if cuanto == bps as usize {
+            let cuanto = if off == 0 && datos.len() - hecho >= bps as usize {
+                let cuanto = self.tramo_seguido(cadena, pos, datos.len() - hecho);
                 self.escribir_sector(s, &datos[hecho..hecho + cuanto])?;
+                cuanto
             } else {
+                let cuanto = (bps as usize - off).min(datos.len() - hecho);
                 self.leer_sector(s, &mut sector)?;
                 sector[off..off + cuanto].copy_from_slice(&datos[hecho..hecho + cuanto]);
                 self.escribir_sector(s, &sector)?;
-            }
+                cuanto
+            };
             hecho += cuanto;
         }
+        let primer_cluster = cadena[0];
+        self.recordar_cadena(primer_cluster, recorrida);
         if fin > h.tamano() as u64 {
             h.poner_tamano(fin as u32);
         }
@@ -1575,6 +1656,21 @@ impl<A: AparatoBloques> Fat<A> {
         self.tocar(&mut crudo);
         h.crudo = crudo;
         self.escribir_corta(h)
+    }
+
+    /// Cuántos bytes de sectores enteros, de los `quedan` que faltan desde la
+    /// posición `pos` (al principio de un sector), están seguidos en el aparato.
+    fn tramo_seguido(&self, cadena: &[u32], pos: u64, quedan: usize) -> usize {
+        let bps = self.g.bytes_sector as u64;
+        let bc = self.g.bytes_cluster() as u64;
+        let quiere = (quedan as u64 / bps * bps).min(BYTES_PEDIDO);
+        let mut i = (pos / bc) as usize;
+        let mut largo = bc - pos % bc;
+        while largo < quiere && i + 1 < cadena.len() && cadena[i + 1] == cadena[i] + 1 {
+            largo += bc;
+            i += 1;
+        }
+        largo.min(quiere) as usize
     }
 
     /// Alarga el archivo con ceros hasta `hasta`.
