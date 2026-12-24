@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -442,7 +442,9 @@ servicio consigo mismo.
 - **Una petición se atiende entera antes de la siguiente**: una operación
   lenta de un formato (un aparato que tarda) detiene a todas las conexiones
   mientras dura. Lo que escribe el escritor no, pero una lectura que tenga que ir
-  al aparato espera su turno en él.
+  al aparato espera su turno en él: en la USB de César una escritura de 4 KiB
+  puede tardar de 1,3 a 5,5 s, y lo que va sin prisa sale por plazo aunque
+  alguien esté leyendo ([E-306](../errores/E-306.md), sin arreglar).
 - **Con algo en vuelo no se toca el aparato para escribir ni para vaciarlo** sin
   recogerlo antes (`Interno::recoger`): una barrera que no lo espere daría por
   guardado lo que todavía no llegó.
