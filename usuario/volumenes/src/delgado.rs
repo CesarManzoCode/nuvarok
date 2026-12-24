@@ -26,16 +26,26 @@ const XOR_INDICE: u32 = 160_478;
 const POR_MAPA: u64 = (BLOQUE as u64 - 16) * 4;
 const MAX_MAPAS_META: u64 = 255;
 
-fn crc32c(datos: &[u8]) -> u32 {
+const fn tabla_crc32c() -> [u32; 256] {
     let mut tabla = [0u32; 256];
-    for (i, t) in tabla.iter_mut().enumerate() {
+    let mut i = 0;
+    while i < 256 {
         let mut c = i as u32;
-        for _ in 0..8 {
+        let mut k = 0;
+        while k < 8 {
             c = if c & 1 != 0 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
+            k += 1;
         }
-        *t = c;
+        tabla[i] = c;
+        i += 1;
     }
-    datos.iter().fold(!0u32, |c, &b| (c >> 8) ^ tabla[((c ^ u32::from(b)) & 255) as usize])
+    tabla
+}
+
+static TABLA_CRC32C: [u32; 256] = tabla_crc32c();
+
+fn crc32c(datos: &[u8]) -> u32 {
+    datos.iter().fold(!0u32, |c, &b| (c >> 8) ^ TABLA_CRC32C[((c ^ u32::from(b)) & 255) as usize])
 }
 
 fn sellar(b: &mut [u8], xor: u32) {

@@ -85,6 +85,18 @@ pub fn igual_constante(a: &[u8], b: &[u8]) -> bool {
     core::hint::black_box(d) == 0
 }
 
+/// `datos ^= flujo`, por palabras de 64 bits; `flujo` mide al menos lo mismo.
+pub(crate) fn sumar_flujo(datos: &mut [u8], flujo: &[u8]) {
+    let (palabras, resto) = datos.as_chunks_mut::<8>();
+    let hecho = palabras.len() * 8;
+    for (d, k) in palabras.iter_mut().zip(flujo.as_chunks::<8>().0) {
+        *d = (u64::from_ne_bytes(*d) ^ u64::from_ne_bytes(*k)).to_ne_bytes();
+    }
+    for (d, k) in resto.iter_mut().zip(&flujo[hecho..]) {
+        *d ^= k;
+    }
+}
+
 /// Pone en cero un secreto con escrituras que el compilador no puede quitar
 /// aunque nadie vuelva a leer el búfer.
 pub fn borrar(datos: &mut [u8]) {

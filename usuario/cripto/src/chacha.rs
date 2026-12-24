@@ -53,9 +53,7 @@ fn cifrar_flujo(clave: &[u8; 32], nonce: &[u8; 12], datos: &mut [u8]) {
     let mut contador = 1u32;
     for parte in datos.chunks_mut(64) {
         let k = bloque(clave, contador, nonce);
-        for (d, k) in parte.iter_mut().zip(k) {
-            *d ^= k;
-        }
+        crate::sumar_flujo(parte, &k);
         contador = contador.wrapping_add(1);
     }
 }

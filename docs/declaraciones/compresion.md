@@ -27,6 +27,16 @@ Lo que comparten quienes descomprimen (`usuario/compresion`), sacado de
 - `zlib`: `descomprimir` e `inflar` de una vez; `Inflador` por tramos. `adler32`.
 - `xxhash`, y en `sumas` CRC-32 y CRC-64.
 
+## Costos (2026-12-23, escrito sin probar en la máquina real)
+- CRC-32 y CRC-64 van de 8 en 8 bytes, con 8 tablas cada uno (8 y 16 KiB).
+- zstd carga 8 bytes de una vez al leer bits; en zstd y deflate las coincidencias se
+  copian por bloques, también las que se pisan a sí mismas.
+- Deflate resuelve con una tabla los códigos de hasta 9 bits y los largos bit a bit.
+  Solo pide un byte más si el código no cabe en los que ya tiene: la cuenta de bytes
+  usados que devuelve `inflar` depende de eso.
+- El crate llega al proceso de Linux (por `archivos` y `btrfs`): sin registros
+  vectoriales.
+
 ## Se toca libremente
 El rendimiento, mientras den lo mismo.
 
