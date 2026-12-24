@@ -224,7 +224,14 @@ bajó de 268 886 896 llamadas a 749 407 y la memoria libre no bajó de 13 760 Mi
 2026-12-23: César ordenó corregir todo lo que hubiera que corregir de esa medición. El servicio de archivos ya no se detiene por la
 USB para escribir, para las barreras ni, en ext4, para leer lo que solo se mira; y el menú no espera a las aplicaciones de Linux
 (E-306, E-307). Compila; sin probar en la máquina real. La USB de César tiene esta imagen, con `medir` encendida y `pruebas` apagada:
-se escribió solo la partición de arranque, y su instalación sigue como estaba. Sigue repetir la medición.
+se escribió solo la partición de arranque, y su instalación sigue como estaba.
+
+2026-12-23: tercera medición en la máquina real, con esos arreglos (251 s: Firefox, fastfetch, instalar y usar nano, Geany), en
+`imagen/mediciones/2026-12-23-tercera`. Sin registros perdidos; el sistema de archivos de la USB quedó sin errores (`e2fsck -fn`).
+Desde que empieza su primer programa hasta su ventana, Firefox tardó 17,8 s en frío (antes 108 s), con la USB leyendo sin parar a
+unos 15 MiB/s; la terminal, 0,014 s (antes 5,2 s); Geany, 1,0 s; la lista de aplicaciones de Linux, 15,7 ms (antes 13,6 s).
+`apt install nano` tardó 99 s: unos 77 s esperando a la red (0,69 MB; la medición no dice por qué) y 15 s, ya instalado, en los que
+`apt` escribió su caché de 47 MB al paso de la USB. Quedan escrituras de más de 0,5 s: 32 de 1842, 42,0 de los 53,7 s de escritura.
 
 ## Hecho
 

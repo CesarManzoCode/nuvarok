@@ -112,7 +112,7 @@ puntero.
 - Sin ratón o sin teclado todo lo de salir tiene que seguir alcanzable.
 - Lo que el escritorio le pide a un servicio con `pedir` lo detiene entero mientras espera. Lo que dependa del medio se manda
   y se recoge después: las aplicaciones de Linux se agregan al menú, ya abierto, cuando llegan
-  ([E-307](../errores/E-307.md); 2026-12-23, sin probar en la máquina real).
+  ([E-307](../errores/E-307.md); 2026-12-23, sin probar en la máquina real con una lista que tarde).
 
 ## Pruebas
 Sección `escritorio` de `inicio`, sin tomar la pantalla: mosaico, daño, rejilla,
