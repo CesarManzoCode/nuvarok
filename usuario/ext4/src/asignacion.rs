@@ -97,6 +97,12 @@ impl<B: AparatoBloques> Volumen<B> {
         a < self.zonas.len() && self.zonas[a].0 < fin
     }
 
+    /// La zona fija donde cae el bloque `b`, si cae en una.
+    pub(crate) fn zona_de(&self, b: u64) -> Option<(u64, u64)> {
+        let i = self.zonas.partition_point(|z| z.1 <= b);
+        self.zonas.get(i).copied().filter(|z| z.0 <= b)
+    }
+
     /// Comprueba que un rango de bloques de datos esté dentro del volumen y no
     /// pise zonas del sistema. Si no, el volumen está dañado.
     pub(crate) fn validar_rango(&mut self, ini: u64, n: u64, quien: &'static str) -> R<()> {
@@ -151,7 +157,7 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         let bm = self.meta(gd.bm_bloques)?;
         if self.r.csum {
-            let calc = crc32c(self.semilla, &bm[..(self.g.bpg / 8) as usize]);
+            let calc = self.crc_meta(gd.bm_bloques, self.semilla, (self.g.bpg / 8) as usize);
             let (c, h) = self.recortar_csum(calc, gd.csum_bm_bloques);
             if c != h {
                 return Err(self.dano("suma del mapa de bits de bloques", gd.bm_bloques, c as u64, h as u64));
@@ -185,18 +191,25 @@ impl<B: AparatoBloques> Volumen<B> {
             self.marcar_relleno(&mut bm, self.g.ipg as usize);
             return Ok(bm);
         }
+        self.traer_mapa_inodos(g, &gd)?;
+        Ok(self.ver(gd.bm_inodos).to_vec())
+    }
+
+    /// Deja en memoria, comprobado, el mapa de bits de nodos de un grupo ya
+    /// iniciado.
+    fn traer_mapa_inodos(&mut self, g: u32, gd: &Gd) -> R<()> {
         if gd.bm_inodos == 0 || gd.bm_inodos >= self.g.bloques {
             return Err(self.dano("mapa de bits de nodos fuera del volumen", gd.bm_inodos, self.g.bloques, g as u64));
         }
-        let bm = self.meta(gd.bm_inodos)?;
+        self.traer(gd.bm_inodos)?;
         if self.r.csum {
-            let calc = crc32c(self.semilla, &bm[..(self.g.ipg / 8) as usize]);
+            let calc = self.crc_meta(gd.bm_inodos, self.semilla, (self.g.ipg / 8) as usize);
             let (c, h) = self.recortar_csum(calc, gd.csum_bm_inodos);
             if c != h {
                 return Err(self.dano("suma del mapa de bits de nodos", gd.bm_inodos, c as u64, h as u64));
             }
         }
-        Ok(bm)
+        Ok(())
     }
 
     fn guardar_bitmap_bloques(&mut self, g: u32, bm: Vec<u8>, gd: &mut Gd) -> R<()> {
@@ -594,7 +607,7 @@ impl<B: AparatoBloques> Volumen<B> {
         if self.usa_banderas_grupo() && gd.banderas & GD_INODOS_SIN_INICIAR != 0 {
             return Ok(false);
         }
-        let bm = self.bitmap_inodos(g)?;
-        Ok(bit(&bm, idx))
+        self.traer_mapa_inodos(g, &gd)?;
+        Ok(bit(self.ver(gd.bm_inodos), idx))
     }
 }
