@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/cpu/
 depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas, aparatos, errores, pila-sombra, seguridad]
 decisiones: [D-011, D-029, D-035, D-045]
-errores: [E-008, E-281]
+errores: [E-008, E-281, E-292]
 zonas_protegidas:
   - ruta: nucleo/src/cpu/entradas.rs#ensamblador-de-entradas
     huella: ""
