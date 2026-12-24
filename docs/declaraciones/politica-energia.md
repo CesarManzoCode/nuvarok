@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/politica-energia
 depende_de: [comun, biblioteca, nucleo, energia, aspm, hibernar, programas]
 decisiones: [D-009, D-011, D-021, D-029, D-030, D-031, D-035, D-045]
-errores: []
+errores: [E-288]
 zonas_protegidas:
   - ruta: usuario/politica-energia/src/protocolo.rs#forma
     huella: ""
@@ -182,6 +182,8 @@ Solo escribe si no puede arrancar, si el núcleo rechaza el perfil inicial o
 una acción que no pidió un cliente (botón, tapa, inactividad), o si falla la
 espera o la lectura de eventos ([D-035](../decisiones/D-035.md)). Lo que pide
 un cliente vuelve con su error en la respuesta.
+
+Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay lugar; `avisos_perdidos` cuenta solo los que no entran en el buzón. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 - Los textos de la consola y los nombres de `nombre()`.

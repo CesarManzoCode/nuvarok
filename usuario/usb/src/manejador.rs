@@ -52,6 +52,8 @@ pub fn usa(e: &administrador::EntradaAparato) -> bool {
 /// Las conexiones con clientes usan claves desde aquí; las interrupciones de
 /// los controladores, su índice.
 const PRIMERA_CLAVE_CONEXION: u64 = 16;
+/// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
+const CLAVE_SALIDA: u64 = 1 << 30;
 /// La clave del evento de energía en el puerto: arriba de las de las conexiones
 /// (que empiezan en `PRIMERA_CLAVE_CONEXION`) y debajo de las de los
 /// manejadores de clase (`clases::BASE_CLAVE_MANEJADOR`).
@@ -81,7 +83,7 @@ struct Conexion {
 }
 
 struct Suscriptor {
-    canal: Canal,
+    canal: nv::canal::Buzon,
     mascara: u32,
 }
 
@@ -275,6 +277,7 @@ impl Servicio {
             if self.almacen_en_curso() {
                 plazo = plazo.min(ahora.mas(if sondeo { SONDEO_ALMACEN } else { REVISION_ALMACEN }));
             }
+            nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, self.suscriptores.iter_mut().map(|s| &mut s.canal));
             let paquetes = match self.puerto.esperar_varios(64, plazo.plazo()) {
                 Ok(p) => p,
                 Err(Error::PlazoVencido) | Err(Error::Interrumpido) => Vec::new(),
@@ -408,15 +411,15 @@ impl Servicio {
         }
     }
 
-    /// Escribe un evento a cada suscriptor que lo pidió; el que no lo recibe
-    /// (cerró o tiene la cola llena) deja de estar suscrito.
+    /// Manda un evento a cada suscriptor que lo pidió; a quien va lento se le
+    /// guarda. El que cerró, o no lee en absoluto, deja de estar suscrito.
     fn repartir(&mut self, evento: &EventoUsb) {
         let bit = match evento.tipo {
             tipo_evento::TECLA | tipo_evento::RATON => mascara::ENTRADA,
             tipo_evento::CONEXION | tipo_evento::DESCONEXION => mascara::CONEXION,
             _ => mascara::TODO,
         };
-        self.suscriptores.retain(|s| s.mascara & bit == 0 || s.canal.escribir(bytes_de(evento)).is_ok());
+        self.suscriptores.retain_mut(|s| s.mascara & bit == 0 || s.canal.enviar(bytes_de(evento)).is_ok());
     }
 
     // --- Conexiones ---------------------------------------------------------------------
@@ -509,7 +512,7 @@ impl Servicio {
 
     fn suscribir(&mut self, posicion: usize, id: u32, manijas: Vec<nv::canal::ManijaRecibida>, mascara: u32) -> Result<(), Error> {
         let canal = Self::canal_recibido(manijas)?;
-        self.suscriptores.push(Suscriptor { canal, mascara });
+        self.suscriptores.push(Suscriptor { canal: nv::canal::Buzon::nuevo(canal), mascara });
         self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
     }
 

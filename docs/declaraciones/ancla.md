@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ancla
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, usb, disco, cripto]
 decisiones: [D-008, D-011, D-028, D-029, D-032, D-035, D-058]
-errores: [E-262, E-268, E-275]
+errores: [E-262, E-268, E-275, E-288]
 zonas_protegidas:
   - ruta: usuario/ancla/src/servicio.rs#exigir
     huella: ""
@@ -86,6 +86,8 @@ Límites que hay que saber:
 - Escribir la tabla de particiones de un disco con GPT solo pide `discos`.
 - Las claves llegan por el canal y quedan en cero después; las copias que hace
   el núcleo al pasar el mensaje no dependen de esta pieza.
+
+El hilo que sigue la configuración espera lugar en vez de dejar de seguirla con el canal lleno. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 
