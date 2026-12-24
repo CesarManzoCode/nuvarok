@@ -411,9 +411,9 @@ impl<B: AparatoBloques> Volumen<B> {
         Ok(())
     }
 
-    /// Cambia el tamaño de un nodo con mapa. `proteger`: si hay que liberar
-    /// mucho, el nodo se anota como huérfano mientras tanto.
-    pub(crate) fn truncar_contenido_interno(&mut self, ino: &mut Inodo, nuevo: u64, proteger: bool) -> R<()> {
+    /// Cambia el tamaño de un nodo con mapa. Si hay que liberar mucho, el nodo
+    /// se anota como huérfano mientras tanto.
+    pub(crate) fn truncar_contenido_interno(&mut self, ino: &mut Inodo, nuevo: u64) -> R<()> {
         let viejo = ino.tamano(self.r.dir_grande);
         if self.es_en_linea(ino) {
             if nuevo == viejo {
@@ -453,7 +453,7 @@ impl<B: AparatoBloques> Volumen<B> {
             return Ok(());
         }
         let mut anotado = false;
-        if proteger && !self.huerfanos.en_lista.contains(&ino.num) {
+        if !self.huerfanos.en_lista.contains(&ino.num) {
             self.huerfano_agregar(ino)?;
             anotado = true;
         }
@@ -467,6 +467,32 @@ impl<B: AparatoBloques> Volumen<B> {
             self.huerfano_quitar(ino)?;
         }
         Ok(())
+    }
+
+    /// Libera lo que el mapa de un nodo tiene más allá de su tamaño, por tandas
+    /// con una confirmación entre ellas: el nodo tiene que estar de huérfano.
+    fn liberar_tras_el_fin(&mut self, ino: &mut Inodo) -> R<()> {
+        let desde = ino.tamano(self.r.dir_grande).div_ceil(self.tb as u64);
+        let tanda = if self.con_extents(ino) && !ino.es_directorio() { PRESUPUESTO_EXTENTS } else { PRESUPUESTO_CLASICO };
+        loop {
+            let mut presup = tanda;
+            if self.liberar_desde(ino, desde, &mut presup)? {
+                return Ok(());
+            }
+            self.escribir_inodo(ino)?;
+            self.paso_intermedio()?;
+        }
+    }
+
+    /// Termina de achicar un huérfano con enlaces: su tamaño ya es el nuevo y
+    /// falta liberar lo que le sobra.
+    pub(crate) fn terminar_de_liberar(&mut self, n: u32) -> R<()> {
+        let mut ino = self.leer_inodo_crudo(n)?;
+        if self.tiene_mapa(&ino) {
+            self.liberar_tras_el_fin(&mut ino)?;
+        }
+        self.huerfano_quitar(&mut ino)?;
+        self.escribir_inodo(&ino)
     }
 
     // -----------------------------------------------------------------------
@@ -516,7 +542,10 @@ impl<B: AparatoBloques> Volumen<B> {
     pub(crate) fn liberar_nodo_total(&mut self, ino: &mut Inodo) -> R<()> {
         let era_dir = ino.es_directorio();
         if self.tiene_mapa(ino) {
-            self.truncar_contenido_interno(ino, 0, false)?;
+            // Aunque el tamaño ya sea cero: puede ser un borrado que se cortó
+            // a medias, con bloques todavía en el mapa.
+            ino.poner_tamano(0);
+            self.liberar_tras_el_fin(ino)?;
         } else if self.es_en_linea(ino) {
             for x in ino.bloque_mut().iter_mut() {
                 *x = 0;
