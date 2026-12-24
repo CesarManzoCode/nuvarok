@@ -117,6 +117,9 @@ impl ClaveVolumen {
 /// Un montaje.
 pub struct Montaje {
     pub id: IdMontaje,
+    /// El primero del que es copia (él mismo si no lo es): el mismo montaje en
+    /// cada espacio de nombres.
+    pub familia: IdMontaje,
     pub espacio: IdEspacio,
     pub volumen: IdVolumen,
     /// El nodo que es la raíz de este montaje (la del volumen, o el
@@ -148,6 +151,8 @@ pub struct Espacio {
 /// Un archivo abierto por una conexión.
 pub struct ArchivoAbierto {
     pub ubicacion: Ubicacion,
+    /// El directorio del mismo montaje en el que se encontró, si se sabe.
+    pub dir: Option<Nodo>,
     pub volumen: IdVolumen,
     pub leer: bool,
     pub escribir: bool,

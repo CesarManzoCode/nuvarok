@@ -82,7 +82,7 @@ pub struct Manija {
     pub cliente: Arc<Cliente>,
     pub id: u32,
     /// Lo mismo en las conexiones de otras identidades que lo usaron, con su
-    /// número allí (0 = no se le puede dar).
+    /// número allí (0 = en su espacio de nombres no se ve).
     compartida: Mutex<Vec<(Arc<Cliente>, u32)>>,
 }
 
@@ -91,21 +91,20 @@ impl Manija {
         Arc::new(Manija { cliente, id, compartida: Mutex::new(Vec::new()) })
     }
 
-    /// Su número en la conexión de `c`. Si la abrió otra identidad del mismo
-    /// dueño, la conexión de la que salieron las dos se lo da, una sola vez.
+    /// Su número en la conexión de `c`. Si lo abrió otra identidad, su conexión se
+    /// lo cede a la de `c` la primera vez.
     fn numero_en(&self, c: &Credenciales) -> Option<u32> {
         if Arc::ptr_eq(&self.cliente, &c.archivos) {
             return Some(self.id);
         }
-        let raiz = c.raiz.as_ref()?;
         let anotado = |v: &[(Arc<Cliente>, u32)]| v.iter().find(|(x, _)| Arc::ptr_eq(x, &c.archivos)).map(|(_, id)| *id);
         let hay = anotado(&self.compartida.tomar());
         let id = match hay {
             Some(id) => id,
             None => {
-                let nuevo = match raiz.compartir(self.id, &self.cliente, &c.archivos) {
+                let nuevo = match self.cliente.ceder(self.id).and_then(|m| c.archivos.recibir(&m)) {
                     Ok(id) => id,
-                    Err(e) if e.es(ErrorArchivos::SinPermiso) => 0,
+                    Err(e) if e.es(ErrorArchivos::NoExiste) => 0,
                     Err(_) => return None,
                 };
                 let mut v = self.compartida.tomar();

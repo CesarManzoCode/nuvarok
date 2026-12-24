@@ -198,14 +198,16 @@ pub mod operacion {
     /// de un directorio que lo contiene. Cuerpo de la respuesta: la ruta desde
     /// ese directorio (vacía si son el mismo). `NoExiste` si no está debajo.
     pub const UBICAR: u32 = 41;
-    /// Da a una conexión lo que otra tiene abierto, solo como punto de partida:
-    /// sin leer ni escribir, y con los permisos de quien lo recibe en lo que
-    /// haga con él. `manija` = archivo abierto de la conexión de clave `a`;
-    /// `b` = clave de la que lo recibe. Solo lo pide quien es, o creó
-    /// (directamente o no), a las dos, y solo en un mismo espacio de nombres:
-    /// si no, `SinPermiso`. Respuesta: `a` = su número en la que lo recibe, que
-    /// lo cierra aparte.
-    pub const COMPARTIR: u32 = 42;
+    /// Cede lo que esta conexión tiene abierto (`manija`) a quien ella le pase la
+    /// manija del núcleo que viene en la respuesta. Vale una sola vez, y mientras
+    /// siga abierto. Sigue abierto aquí.
+    pub const CEDER: u32 = 42;
+    /// Recibe lo cedido: se adjunta la manija que dio `CEDER`. Queda abierto en
+    /// esta conexión solo como punto de partida, sin leer ni escribir, y lo que
+    /// se haga desde él es con los permisos de esta. Respuesta: `a` = su número,
+    /// que se cierra aparte. `NoExiste` si en su espacio de nombres no hay ningún
+    /// montaje que lo muestre.
+    pub const RECIBIR: u32 = 43;
 }
 
 /// `Peticion::opciones` de `RESOLVER` (además de `abrir::*`) y lo que dice su

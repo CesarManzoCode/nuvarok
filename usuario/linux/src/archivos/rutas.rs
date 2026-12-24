@@ -29,6 +29,7 @@ use comun::archivos::TipoNodo;
 use super::montajes::Montaje;
 use super::reales::{self, Manija, Real};
 use crate::archivo::{Abierto, Archivo, Estado, Nodo, modo, o};
+use crate::descriptores::Tabla;
 use crate::errno::{Errno, Res};
 use crate::eventos::avisos_archivos::{avisar, en};
 use crate::hilo::Hilo;
@@ -649,13 +650,9 @@ impl<'a> Paseo<'a> {
                     if self.restricciones & restringir::COMO_RAIZ == 0 || self.actual.ruta != self.raiz.ruta {
                         self.situar();
                     }
-                    // Lo que quedó fuera de la raíz del proceso no tiene arriba.
-                    if debajo_de(&self.actual.ruta, &self.raiz.ruta).is_none() {
-                        if !self.asegurar_sitio()? {
-                            continue;
-                        }
-                        return Err(Errno::ENOENT);
-                    }
+                    // La raíz del proceso detiene a quien llega a ella; desde
+                    // fuera se sube hasta la de la distribución, que es su
+                    // propio directorio de arriba.
                     if self.actual.ruta != self.raiz.ruta {
                         // Lo que se decide sin preguntarle al servicio se decide
                         // ya comprobado.
@@ -747,7 +744,7 @@ impl<'a> Paseo<'a> {
 /// El directorio de un descriptor.
 fn directorio_de(h: &Hilo, dirfd: i32) -> Res<Lugar> {
     let abierto = h.descriptores().obtener(dirfd)?;
-    let lugar = abierto.lugar.clone().ok_or(Errno::ENOTDIR)?;
+    let lugar = abierto.lugar().ok_or(Errno::ENOTDIR)?;
     let es_directorio = match abierto.archivo.como_cualquiera().downcast_ref::<reales::RealAbierto>() {
         Some(r) => r.es_directorio(),
         None => lugar.nodo.estado(h)?.es(modo::DIRECTORIO),
@@ -783,8 +780,8 @@ pub fn lugar_de_descriptor(h: &Hilo, fd: i32) -> Res<Lugar> {
         return Ok(a);
     }
     let abierto = h.descriptores().obtener(fd)?;
-    Ok(match &abierto.lugar {
-        Some(l) => l.clone(),
+    Ok(match abierto.lugar() {
+        Some(l) => l,
         None => {
             let ruta = abierto.archivo.nombre().into_bytes();
             Lugar { nodo: Arc::new(DeAbierto(abierto)), montaje: None, ruta }
@@ -1007,36 +1004,58 @@ fn abrir_sin_nombre(
     Ok(Abierto::nuevo(archivo, banderas & !o::DIRECTORIO, Some(lugar)))
 }
 
-/// Tras cambiar de nombre `viejo` por `nuevo` (rutas de la distribución): los
-/// directorios actuales, las raíces y los montajes que estaban debajo lo
-/// siguen.
-pub fn renombrado(h: &Hilo, viejo: &[u8], nuevo: &[u8]) {
+/// Tras cambiar de nombre `viejo` por `nuevo` (rutas de la distribución; ninguna
+/// debajo de la otra): los montajes, los directorios actuales y las raíces que
+/// estaban debajo lo siguen, y si es un `directorio`, también lo abierto por
+/// cualquier proceso.
+///
+/// Nunca hay dos candados tomados a la vez: la lista de montajes, y después, sobre
+/// copias, el lugar de cada contexto y de cada abierto.
+pub fn renombrado(h: &Hilo, viejo: &[u8], nuevo: &[u8], directorio: bool) {
     let mover = |ruta: &[u8]| debajo_de(ruta, viejo).map(|r| if r.is_empty() { nuevo.to_vec() } else { hijo(nuevo, r) });
-    let mut vistos: Vec<*const ContextoRutas> = Vec::new();
+    let mut movidos: Vec<Arc<Montaje>> = Vec::new();
+    for m in h.proceso.mundo.montajes.lista.tomar().iter_mut() {
+        if let Some(punto) = mover(&m.punto) {
+            let mut nuevo_montaje = (**m).clone();
+            nuevo_montaje.punto = punto;
+            *m = Arc::new(nuevo_montaje);
+            movidos.push(m.clone());
+        }
+    }
+    let corregir = |l: &mut Lugar| {
+        if let Some(ruta) = mover(&l.ruta) {
+            l.ruta = ruta;
+        }
+        if let Some(m) = l.montaje.as_ref().and_then(|x| movidos.iter().find(|m| m.id == x.id)) {
+            l.montaje = Some(m.clone());
+        }
+    };
+    // Se guardan, y no solo su dirección, para que otra no la reutilice.
+    let mut contextos: Vec<Arc<ContextoRutas>> = Vec::new();
+    let mut tablas: Vec<Arc<Tabla>> = Vec::new();
     for p in crate::proceso::TABLA.todos() {
         if !Arc::ptr_eq(&p.mundo, &h.proceso.mundo) {
             continue;
         }
         for hilo in p.hilos() {
             let contexto = hilo.rutas();
-            if vistos.contains(&Arc::as_ptr(&contexto)) {
+            if !contextos.iter().any(|c| Arc::ptr_eq(c, &contexto)) {
+                corregir(&mut contexto.raiz.tomar());
+                corregir(&mut contexto.actual.tomar());
+                contextos.push(contexto);
+            }
+            if !directorio {
                 continue;
             }
-            vistos.push(Arc::as_ptr(&contexto));
-            for lugar in [&contexto.raiz, &contexto.actual] {
-                let mut l = lugar.tomar();
-                if let Some(ruta) = mover(&l.ruta) {
-                    l.ruta = ruta;
+            let tabla = hilo.descriptores();
+            if !tablas.iter().any(|t| Arc::ptr_eq(t, &tabla)) {
+                // Uno que esté en varias tablas ya no está debajo de `viejo` la
+                // segunda vez.
+                for (_, d) in tabla.todos() {
+                    d.abierto.corregir_lugar(&corregir);
                 }
+                tablas.push(tabla);
             }
-        }
-    }
-    let mut lista = h.proceso.mundo.montajes.lista.tomar();
-    for m in lista.iter_mut() {
-        if let Some(punto) = mover(&m.punto) {
-            let mut nuevo_montaje = (**m).clone();
-            nuevo_montaje.punto = punto;
-            *m = Arc::new(nuevo_montaje);
         }
     }
 }

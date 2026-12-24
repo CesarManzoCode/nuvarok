@@ -12,10 +12,10 @@ use biblioteca as nv;
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{TipoObjeto, derechos};
 use nv::tiempo::monotonico;
-use nv::{Error, Memoria};
+use nv::{Error, Memoria, Puerto};
 use comun::archivos::{
-    Acceso, Aparato, Atributos, Cambios, Capacidades, Credencial, ErrorArchivos, NodoNuevo, Permisos, TipoNodo, comprobar_cambios,
-    comprobar_nombre, permisos_al_cambiar, permisos_al_cambiar_dueno, permite, propiedad_de_nodo_nuevo,
+    Acceso, Aparato, Atributos, Cambios, Capacidades, Credencial, ErrorArchivos, Nodo, NodoNuevo, Permisos, TipoNodo,
+    comprobar_cambios, comprobar_nombre, permisos_al_cambiar, permisos_al_cambiar_dueno, permite, propiedad_de_nodo_nuevo,
     puede_crear_entrada, puede_enlazar, puede_quitar_entrada,
 };
 
@@ -114,7 +114,7 @@ impl Servicio {
             }
             Err(e) => return Err(e.into()),
         };
-        let (id, a) = self.abrir_ubicacion(c, u, None, o, creado)?;
+        let (id, a) = self.abrir_ubicacion(c, u, None, None, o, creado)?;
         let mut e = Escritor::nuevo();
         escribir_atributos(&mut e, &a);
         let mut s = Salida::con_cuerpo(e.en_bytes());
@@ -132,11 +132,13 @@ impl Servicio {
 
     /// Abre un nodo ya encontrado (`o` = `abrir::*`): comprueba los permisos,
     /// trunca si se pide y lo anota en la conexión. `atributos` son los suyos,
-    /// si se acaban de mirar.
+    /// si se acaban de mirar; `dir`, el directorio en el que se encontró, si se
+    /// sabe.
     fn abrir_ubicacion(
         &mut self,
         c: &Ctx,
         u: Ubicacion,
+        dir: Option<Nodo>,
         atributos: Option<Atributos>,
         o: u32,
         creado: bool,
@@ -205,6 +207,7 @@ impl Servicio {
             id,
             ArchivoAbierto {
                 ubicacion: u,
+                dir,
                 volumen: vid,
                 leer: lee,
                 escribir: escribe,
@@ -238,7 +241,8 @@ impl Servicio {
         }
         // Con la ruta vacía, la base es el propio archivo (sea del tipo que sea).
         let recorrido = if ruta.is_empty() && p.manija != 0 {
-            Recorrido::Llego { en: self.archivo(c, p.manija)?.ubicacion, atributos: None, recorridos: 0 }
+            let f = self.archivo(c, p.manija)?;
+            Recorrido::Llego { en: f.ubicacion, dir: f.dir, atributos: None, recorridos: 0 }
         } else {
             let base = self.base_de(c, p.manija)?;
             self.recorrer_sin_seguir(c, base, &ruta)?
@@ -247,7 +251,7 @@ impl Servicio {
         let mut manija = 0u32;
         let mut destino = Vec::new();
         let (codigo, u, a, recorridos) = match recorrido {
-            Recorrido::Llego { en, atributos, recorridos } => {
+            Recorrido::Llego { en, dir, atributos, recorridos } => {
                 if o & abrir::CREAR != 0 && o & abrir::EXCLUSIVO != 0 {
                     return Err(ErrorArchivos::YaExiste.into());
                 }
@@ -256,7 +260,7 @@ impl Servicio {
                     None => self.atributos_en(en)?,
                 };
                 if abre && matches!(a.tipo, TipoNodo::Archivo | TipoNodo::Directorio) {
-                    (manija, a) = self.abrir_ubicacion(c, en, Some(a), o, false)?;
+                    (manija, a) = self.abrir_ubicacion(c, en, dir, Some(a), o, false)?;
                 }
                 (resolver::LLEGO, en, a, recorridos)
             }
@@ -273,7 +277,7 @@ impl Servicio {
                     let permisos = Permisos::desde_bits((p.permisos & 0o7777) as u16);
                     let nuevo = self.crear_nodo(c, dir, &nombre, TipoNodo::Archivo, permisos)?;
                     let a;
-                    (manija, a) = self.abrir_ubicacion(c, nuevo, None, o, true)?;
+                    (manija, a) = self.abrir_ubicacion(c, nuevo, Some(dir.nodo), None, o, true)?;
                     (resolver::CREADO, nuevo, a, recorridos + 1)
                 } else {
                     (resolver::FALTA, dir, atributos, recorridos)
@@ -343,42 +347,61 @@ impl Servicio {
         Ok(Salida::con_cuerpo(e.en_bytes()))
     }
 
-    pub(crate) fn op_compartir(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
-        let (origen, destino) = (p.a, p.b);
-        // Quien creó una conexión ya manda en ella (`REVOCAR`); nadie más saca
-        // ni mete nada en la de otro.
-        if [origen, destino].iter().any(|&x| x != c.clave && !self.es_ascendiente(c.clave, x)) {
-            return Err(ErrorArchivos::SinPermiso.into());
+    pub(crate) fn op_ceder(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
+        self.archivo(c, p.manija)?;
+        let sin_recibir = self.cesiones.values().filter(|(conexion, _)| *conexion == c.clave).count();
+        if sin_recibir as u64 >= self.config.maximo_abiertos {
+            return Err(Error::SinRecursos.into());
         }
-        let de = self.conexiones.get(&origen).ok_or(ErrorArchivos::NoExiste)?;
-        let a = self.conexiones.get(&destino).ok_or(ErrorArchivos::NoExiste)?;
-        if a.revocada {
-            return Err(ErrorArchivos::Revocada.into());
+        // Un objeto que solo sirve para reconocerlo: su identificador no se
+        // repite nunca, y el núcleo no deja tener una manija suya a quien no se
+        // la dieron.
+        let prenda = Puerto::crear()?;
+        self.cesiones.insert(prenda.info()?.id, (c.clave, p.manija));
+        let mut s = Salida::vacia();
+        s.manijas.push(prenda.into());
+        Ok(s)
+    }
+
+    pub(crate) fn op_recibir(&mut self, c: &Ctx, manijas: &mut Vec<ManijaRecibida>) -> Result<Salida, Fallo> {
+        let recibida = manijas.pop().ok_or(Error::ArgumentoInvalido)?;
+        if recibida.tipo != Some(TipoObjeto::Puerto) {
+            return Err(Error::TipoIncorrecto.into());
         }
-        // Un montaje de otro espacio no es del árbol que ve quien lo recibe.
-        if de.espacio != a.espacio {
-            return Err(ErrorArchivos::SinPermiso.into());
-        }
-        let f = de.archivos.get(&p.manija).ok_or(Error::ManijaInvalida)?;
-        let copia = ArchivoAbierto {
-            ubicacion: f.ubicacion,
-            volumen: f.volumen,
-            leer: false,
-            escribir: false,
-            agregar: false,
-            directorio: f.directorio,
-            posicion: 0,
-            posicion_dir: 0,
-            secuencia: Secuencia::default(),
-            regular: f.regular,
-        };
-        self.comprobar_sitio_para_abrir(destino)?;
-        self.abrir_nodo(copia.ubicacion);
-        let conexion = self.conexiones.get_mut(&destino).ok_or(ErrorArchivos::NoExiste)?;
+        self.comprobar_sitio_para_abrir(c.clave)?;
+        let prenda = recibida.manija.info()?.id;
+        let (de, abierto) = self.cesiones.remove(&prenda).ok_or(Error::ManijaInvalida)?;
+        let f = self.conexiones.get(&de).and_then(|x| x.archivos.get(&abierto)).ok_or(Error::ManijaInvalida)?;
+        let (alli, dir, volumen, directorio, regular) = (f.ubicacion, f.dir, f.volumen, f.directorio, f.regular);
+        let montaje = self.montaje_para(c, alli, directorio, dir)?;
+        let ubicacion = Ubicacion { montaje, nodo: alli.nodo };
+        self.abrir_nodo(ubicacion);
+        let conexion = self.conexiones.get_mut(&c.clave).ok_or(Error::ManijaInvalida)?;
         let id = conexion.siguiente;
         conexion.siguiente += 1;
-        conexion.archivos.insert(id, copia);
+        conexion.archivos.insert(
+            id,
+            ArchivoAbierto {
+                ubicacion,
+                dir,
+                volumen,
+                leer: false,
+                escribir: false,
+                agregar: false,
+                directorio,
+                posicion: 0,
+                posicion_dir: 0,
+                secuencia: Secuencia::default(),
+                regular,
+            },
+        );
         Ok(Salida::con_a(u64::from(id)))
+    }
+
+    /// Lo cedido sin recibir deja de valer al cerrarse (`None` = todo lo de la
+    /// conexión).
+    pub(crate) fn olvidar_cesiones(&mut self, conexion: u64, abierto: Option<u32>) {
+        self.cesiones.retain(|_, (de, id)| *de != conexion || abierto.is_some_and(|a| a != *id));
     }
 
     pub(crate) fn op_crear_nodo(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
@@ -455,7 +478,7 @@ impl Servicio {
         let nombre = self.nombre_de_paso(dir)?;
         let permisos = Permisos::desde_bits((p.permisos & 0o7777) as u16);
         let u = self.crear_nodo(c, dir, &nombre, TipoNodo::Archivo, permisos)?;
-        let abierto = self.abrir_ubicacion(c, u, None, abrir::LEER | abrir::ESCRIBIR, true);
+        let abierto = self.abrir_ubicacion(c, u, None, None, abrir::LEER | abrir::ESCRIBIR, true);
         let h = self.hora;
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
@@ -476,6 +499,7 @@ impl Servicio {
         let conexion = self.conexiones.get_mut(&c.clave).ok_or(Error::ManijaInvalida)?;
         let f = conexion.archivos.remove(&p.manija).ok_or(Error::ManijaInvalida)?;
         self.soltar_candados(c.clave, Some(p.manija));
+        self.olvidar_cesiones(c.clave, Some(p.manija));
         self.cerrar_nodo(f.ubicacion);
         Ok(Salida::vacia())
     }

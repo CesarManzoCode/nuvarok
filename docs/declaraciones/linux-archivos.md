@@ -30,7 +30,9 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 ### Rutas (`rutas.rs`)
 - Se resuelven aquí, contra la raíz y el directorio actual del proceso, con los
   montajes de la distribución. Un enlace absoluto es relativo a **la raíz del
-  proceso**; `..` no sale de ella. A lo más 40 enlaces.
+  proceso**; `..` desde dentro de ella no sale, y desde fuera (un directorio
+  abierto antes del `chroot`) sube hasta la de la distribución, que nunca se
+  pasa. A lo más 40 enlaces.
 - En el disco se pregunta la ruta entera de una vez (`RESOLVER` del servicio):
   `stat` y `open` cuestan una vuelta. Solo se parte donde hay un montaje o un
   enlace. No hay caché de atributos: lo que cambian otros se ve enseguida.
@@ -38,7 +40,11 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   `RESOLVE_CACHED` responde `EAGAIN`.
 - El directorio actual, la raíz y los `dirfd` se sostienen con una apertura en
   el servicio: siguen siendo el mismo aunque se renombren. Renombrar actualiza
-  las rutas guardadas de los procesos del mismo mundo.
+  las rutas guardadas de los procesos del mismo mundo (`renombrado`): los
+  montajes, los directorios actuales y las raíces, y si es un directorio,
+  también lo abierto (`Abierto::lugar`). Un candado a la vez y sobre copias:
+  primero la lista de montajes, después cada contexto y cada abierto. No llega a
+  los descriptores que viajan en un mensaje.
 - Lo que se resuelve desde uno de ellos se nombra por esa apertura y lo que hay
   que bajar (`Real::bajar`), también tras un enlace, un nombre que falta o un
   `..` que vuelve hacia ella: no depende de su nombre
@@ -49,12 +55,14 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   `RESOLVER` con `COMPROBAR`); si se movió, se pregunta dónde está (`UBICAR`) y
   se empieza de nuevo. No suma viajes salvo que después no hubiera ninguna
   pregunta al servicio (`../x` al crear, borrar o renombrar, o pasar de ahí a
-  un montaje en memoria): entonces es uno. Lo que quedó fuera de la raíz del
-  proceso o de su montaje no tiene `..`: `ENOENT`.
-- Con otra credencial que la que lo abrió, la conexión del dueño (`raiz`) le da
-  la apertura a la nueva la primera vez (`Manija::numero_en`, `COMPARTIR`) y se
-  cierra con ella. Lo abierto por una conexión que no viene de la misma (la de
-  la persona y la de un sudo) va por su ruta.
+  un montaje en memoria): entonces es uno. Lo que quedó fuera de su montaje no
+  tiene `..`: `ENOENT`.
+- Con otra credencial que la que lo abrió (también entre la persona y un sudo),
+  la conexión que lo abrió se lo cede a la otra la primera vez
+  (`Manija::numero_en`, `CEDER` y `RECIBIR`: dos viajes) y se cierra con ella.
+  Los permisos al resolver son los de quien lo usa; leer y escribir va siempre
+  por la que lo abrió. Si no se puede ceder (revocada, o su espacio de nombres no
+  lo muestra), va por su ruta.
 - Un nodo así sostiene abierto el directorio del que parte; soltar el último le
   habla al servicio, así que no se suelta con la lista de montajes tomada. Lo
   que baja nunca empieza con `/`: para el servicio sería desde la raíz.

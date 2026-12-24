@@ -59,9 +59,10 @@ pub enum Camino {
 }
 
 /// Hasta dónde llegó un recorrido que no sigue enlaces, con los atributos de
-/// ese lugar si hubo que mirarlos.
+/// ese lugar si hubo que mirarlos. `dir` es el directorio del mismo montaje en
+/// el que se encontró, si se pasó por él.
 pub enum Recorrido {
-    Llego { en: Ubicacion, atributos: Option<Atributos>, recorridos: u64 },
+    Llego { en: Ubicacion, dir: Option<Nodo>, atributos: Option<Atributos>, recorridos: u64 },
     Enlace { en: Ubicacion, atributos: Atributos, recorridos: u64 },
     /// Todo existe menos el último componente; los atributos son del directorio.
     Falta { dir: Ubicacion, atributos: Atributos, nombre: Vec<u8>, recorridos: u64 },
@@ -132,6 +133,7 @@ impl Servicio {
         };
         // Los atributos de `actual`, si ya se miraron al llegar a él.
         let mut conocidos: Option<Atributos> = None;
+        let mut dir: Option<Nodo> = None;
         let mut recorridos = 0u64;
         let mut partes = ruta.split(|b| *b == b'/').filter(|p| !p.is_empty()).peekable();
         while let Some(comp) = partes.next() {
@@ -153,6 +155,7 @@ impl Servicio {
             if comp == b".." {
                 let arriba = self.subir(actual)?;
                 actual = self.cruzar(arriba);
+                dir = None;
                 continue;
             }
             let nodo = match self.buscar_en(actual, comp) {
@@ -167,10 +170,12 @@ impl Servicio {
             if a.tipo == TipoNodo::EnlaceSimbolico {
                 return Ok(Recorrido::Enlace { en: sig, atributos: a, recorridos });
             }
+            let contiene = actual.nodo;
             actual = self.cruzar(sig);
+            dir = (actual == sig).then_some(contiene);
             conocidos = (actual == sig).then_some(a);
         }
-        Ok(Recorrido::Llego { en: actual, atributos: conocidos, recorridos })
+        Ok(Recorrido::Llego { en: actual, dir, atributos: conocidos, recorridos })
     }
 
     /// El nodo `nombre` de un directorio.
@@ -270,6 +275,81 @@ impl Servicio {
             }
             posicion = r.siguiente;
         }
+    }
+
+    /// Por qué montaje del espacio de nombres de `c` se ve lo que otra conexión
+    /// tiene abierto en `u`. `dir` es el directorio en el que lo encontró, si se
+    /// sabe. `NoExiste` si por ninguno.
+    ///
+    /// En una conexión limitada, lo que está en su zona se ve por ella, donde
+    /// tiene su otra credencial. Un archivo no sabe en qué directorio está: si ya
+    /// no está en `dir`, se toma como de fuera, que nunca da más permisos.
+    pub(crate) fn montaje_para(
+        &mut self,
+        c: &Ctx,
+        u: Ubicacion,
+        directorio: bool,
+        dir: Option<Nodo>,
+    ) -> Result<IdMontaje, ErrorArchivos> {
+        let m = self.montajes.get(&u.montaje).ok_or(ErrorArchivos::NodoInvalido)?;
+        if m.espacio == c.espacio {
+            return Ok(u.montaje);
+        }
+        let volumen = m.volumen;
+        let zona = c.zona.and_then(|z| self.montajes.get(&z.montaje)).filter(|z| z.volumen == volumen);
+        if let Some(raiz) = zona.map(|z| Ubicacion { montaje: z.id, nodo: z.raiz }) {
+            let desde = match dir {
+                _ if directorio => Some(u.nodo),
+                Some(d) => match self.nombre_en(Ubicacion { montaje: u.montaje, nodo: d }, u.nodo) {
+                    Ok(_) => Some(d),
+                    Err(ErrorArchivos::NoExiste | ErrorArchivos::NodoInvalido | ErrorArchivos::NoEsDirectorio) => None,
+                    Err(e) => return Err(e),
+                },
+                None => None,
+            };
+            if let Some(nodo) = desde
+                && self.cuelga_de(raiz, nodo)?
+            {
+                return Ok(raiz.montaje);
+            }
+        }
+        // El mismo montaje en el otro espacio; y si es un directorio enlazado
+        // sobre sí mismo (la zona de otra conexión), el que tiene debajo.
+        let mut actual = u.montaje;
+        loop {
+            let m = self.montajes.get(&actual).ok_or(ErrorArchivos::NodoInvalido)?;
+            let mut suyos = self.montajes.values().filter(|x| x.espacio == c.espacio && !x.desmontando);
+            if let Some(x) = suyos.find(|x| x.familia == m.familia) {
+                return Ok(x.id);
+            }
+            let debajo = m.padre.filter(|p| p.nodo == m.raiz).ok_or(ErrorArchivos::NoExiste)?;
+            if self.montajes.get(&debajo.montaje).is_none_or(|x| x.volumen != volumen) {
+                return Err(ErrorArchivos::NoExiste);
+            }
+            actual = debajo.montaje;
+        }
+    }
+
+    /// Si el directorio `nodo` es `raiz` o está debajo, en el mismo volumen. Lo
+    /// que ya no tiene nombre no está debajo de nada.
+    fn cuelga_de(&mut self, raiz: Ubicacion, nodo: Nodo) -> Result<bool, ErrorArchivos> {
+        let vid = self.montajes.get(&raiz.montaje).ok_or(ErrorArchivos::NodoInvalido)?.volumen;
+        if self.volumenes.get(&vid).and_then(|v| v.abiertos.get(&nodo)).is_some_and(|a| a.huerfano) {
+            return Ok(false);
+        }
+        let mut actual = Ubicacion { montaje: raiz.montaje, nodo };
+        // Con tope: en un volumen dañado los padres pueden dar vueltas.
+        for _ in 0..MAX_RUTA {
+            if actual == raiz {
+                return Ok(true);
+            }
+            let arriba = self.buscar_en(actual, b"..")?;
+            if arriba == actual.nodo {
+                return Ok(false);
+            }
+            actual.nodo = arriba;
+        }
+        Ok(false)
     }
 
     /// Recorre una ruta (ver el comentario del módulo).

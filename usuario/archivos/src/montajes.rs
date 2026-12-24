@@ -99,6 +99,7 @@ impl Servicio {
             id,
             Montaje {
                 id,
+                familia: id,
                 espacio,
                 volumen,
                 raiz,
@@ -168,6 +169,7 @@ impl Servicio {
             }
             let copia = Montaje {
                 id: nuevo_id,
+                familia: m.familia,
                 espacio: id,
                 volumen: m.volumen,
                 raiz: m.raiz,
@@ -311,6 +313,7 @@ impl Servicio {
         self.terminar_asegurados_de(clave);
         self.soltar_mapeos_de_conexion(clave);
         self.soltar_candados(clave, None);
+        self.olvidar_cesiones(clave, None);
         let Some(conexion) = self.conexiones.remove(&clave) else { return };
         // Lo que creó puede seguir en uso: se recuerda de quién venía.
         self.cerradas.insert(clave, conexion.creador);
@@ -360,7 +363,7 @@ impl Servicio {
 
     /// Si `ascendiente` es la conexión `clave` o está en su cadena de
     /// creadores.
-    pub(crate) fn es_ascendiente(&self, ascendiente: u64, clave: u64) -> bool {
+    fn es_ascendiente(&self, ascendiente: u64, clave: u64) -> bool {
         let mut actual = self.creador_de(clave);
         // La cadena no puede dar más vueltas que conexiones hay (no hay
         // ciclos: un creador siempre es anterior a lo que crea).
@@ -393,6 +396,7 @@ impl Servicio {
         self.terminar_asegurados_de(clave);
         self.soltar_mapeos_de_conexion(clave);
         self.soltar_candados(clave, None);
+        self.olvidar_cesiones(clave, None);
         let Some(conexion) = self.conexiones.get_mut(&clave) else { return cuenta };
         if conexion.revocada {
             return cuenta;

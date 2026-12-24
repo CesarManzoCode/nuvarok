@@ -21,7 +21,7 @@ use biblioteca::canal::{Adjunto, ManijaRecibida};
 use biblioteca::energia::InformeEnergia;
 use biblioteca::interfaz::MAX_BYTES_MENSAJE;
 use biblioteca::tiempo::{Duracion, plazo_en};
-use biblioteca::{Canal, Error, Memoria};
+use biblioteca::{Canal, Error, Manija, Memoria};
 use comun::archivos::{Acceso, Atributos, Cambios, Credencial, ErrorArchivos, Etiqueta, Permisos, Tiempo, TipoNodo};
 
 use crate::codec::{Escritor, Lector};
@@ -341,12 +341,18 @@ impl Cliente {
         Ok(Lector::nuevo(&r.cuerpo).trozo()?.to_vec())
     }
 
-    /// Da a `para` lo que `de` tiene abierto, como punto de partida; devuelve
-    /// su número en `para`, que lo cierra aparte. Las dos deben ser esta
-    /// conexión o venir de ella (ver `protocolo::operacion::COMPARTIR`).
-    pub fn compartir(&self, abierto: u32, de: &Cliente, para: &Cliente) -> R<u32> {
-        let p = Peticion { operacion: operacion::COMPARTIR, manija: abierto, a: de.clave, b: para.clave, ..Peticion::default() };
-        Ok(self.pedir(p, &[], &[])?.respuesta.a as u32)
+    /// Cede lo abierto a quien reciba la manija que devuelve, una sola vez (ver
+    /// `protocolo::operacion::CEDER`).
+    pub fn ceder(&self, abierto: u32) -> R<Manija> {
+        let mut r = self.simple(operacion::CEDER, abierto, 0, 0, 0, &[])?;
+        Ok(r.manijas.pop().ok_or(Error::FormatoInvalido)?.manija)
+    }
+
+    /// Recibe lo que otra conexión cedió, como punto de partida; devuelve su
+    /// número en esta, que lo cierra aparte (ver `protocolo::operacion::RECIBIR`).
+    pub fn recibir(&self, cedido: &Manija) -> R<u32> {
+        let p = Peticion { operacion: operacion::RECIBIR, ..Peticion::default() };
+        Ok(self.pedir(p, &[], &[Adjunto::igual(cedido)])?.respuesta.a as u32)
     }
 
     /// Un archivo abierto que se tiene por su número: se usa sin cerrarlo al
