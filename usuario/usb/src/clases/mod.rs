@@ -113,12 +113,21 @@ pub trait ContextoClase {
     /// Deja armada una transferencia de entrada en el endpoint (de
     /// interrupción o bulk) que se vuelve a armar cada vez que termina.
     fn armar_periodica(&mut self, endpoint: u8, largo: usize) -> R<()>;
+    /// Como `armar_periodica`, con hasta `cuantas` transferencias a la vez (las
+    /// que quepan en la memoria DMA; una, siempre): el aparato sigue mandando
+    /// mientras se atiende lo que ya llegó. Llegan en orden.
+    fn armar_periodicas(&mut self, endpoint: u8, largo: usize, cuantas: usize) -> R<()>;
     /// Arma una transferencia de salida (interrupción o bulk).
     fn enviar(&mut self, endpoint: u8, datos: &[u8], id: u64) -> R<()>;
     /// Arma una transferencia de entrada, una sola vez.
     fn recibir(&mut self, endpoint: u8, largo: usize, id: u64) -> R<()>;
     /// Cancela lo armado en el endpoint (y deja de rearmar la periódica).
     fn cancelar(&mut self, endpoint: u8) -> R<()>;
+    /// Vuelve a cero la secuencia de paquetes (DATA0) del lado del controlador
+    /// en un endpoint recién cancelado. Va con el `CLEAR_FEATURE(ENDPOINT_HALT)`
+    /// que hace lo mismo en el aparato: si solo uno vuelve a cero, el siguiente
+    /// paquete se descarta por repetido.
+    fn reiniciar_secuencia(&mut self, endpoint: u8) -> R<()>;
     /// Manda un evento a los suscriptores.
     fn publicar(&mut self, evento: EventoUsb);
     /// Anota una línea en el registro del servicio.

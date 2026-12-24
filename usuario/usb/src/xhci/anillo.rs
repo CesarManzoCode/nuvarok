@@ -203,6 +203,11 @@ impl AnilloEventos {
         Ok(AnilloEventos { segmento, tabla, n, deq: 0, ciclo: 1 })
     }
 
+    /// `true` si el controlador ya escribió un evento que no se ha sacado.
+    pub fn hay(&self) -> bool {
+        leer_trb(self.segmento.virt, self.deq).control & trb::CICLO == self.ciclo
+    }
+
     /// Saca el siguiente evento, si el controlador ya lo escribió.
     pub fn siguiente(&mut self) -> Option<Trb> {
         let t = leer_trb(self.segmento.virt, self.deq);

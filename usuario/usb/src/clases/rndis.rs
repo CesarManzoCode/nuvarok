@@ -190,6 +190,8 @@ const TAM_CONTROL: usize = 1025;
 const TAM_MAX_TRANSFERENCIA: u32 = 16384;
 /// El búfer de cada transferencia de entrada por el bulk (más que lo anunciado).
 const TAM_RECEPCION: usize = 32768;
+/// Transferencias de entrada armadas a la vez.
+const RECEPCIONES: usize = 4;
 /// Cuánto se espera la respuesta de una orden antes de darla por perdida.
 const PLAZO_ORDEN: Duracion = Duracion::desde_ms(5000);
 /// Cada cuánto se pregunta por una respuesta cuyo aviso no llegó.
@@ -208,6 +210,10 @@ const MAX_REINICIOS: u32 = 3;
 /// Transferencias de salida en vuelo a la vez, y tramas esperando turno.
 const MAX_EN_VUELO: usize = 8;
 const MAX_COLA_TX: usize = 128;
+/// Tramas recibidas que esperan lugar en el canal de `red` cuando está lleno, y
+/// cada cuánto se vuelve a probar.
+const MAX_COLA_RX: usize = 4096;
+const ESPERA_RX: Duracion = Duracion::desde_ms(1);
 /// Tramas que se leen del canal de `red` por aviso.
 const MAX_LECTURAS_POR_AVISO: usize = 64;
 /// Lo que un mensaje de paquete agrega a la carga: su cabecera y la de Ethernet.
@@ -618,6 +624,10 @@ pub struct Rndis {
 
     // Tramas.
     cola_tx: VecDeque<Vec<u8>>,
+    /// Lo que no cupo en el canal de `red`, en orden, y cuándo se reintenta
+    /// (`Some` mientras haya algo).
+    cola_rx: VecDeque<Vec<u8>>,
+    reintento_rx: Option<Instante>,
     en_vuelo: usize,
     siguiente_id_tx: u64,
     errores_rx_seguidos: u32,
@@ -673,6 +683,8 @@ impl Rndis {
             proximo_registro: None,
             sin_red_anotado: false,
             cola_tx: VecDeque::new(),
+            cola_rx: VecDeque::new(),
+            reintento_rx: None,
             en_vuelo: 0,
             siguiente_id_tx: 1,
             errores_rx_seguidos: 0,
@@ -1012,7 +1024,7 @@ impl Rndis {
         // La recepción se arma antes de decirle a `red` que hay enlace: lo
         // primero que sale es un DHCP, y su respuesta no debe perderse.
         if !self.rx_armado {
-            match ctx.armar_periodica(self.ep_entrada, TAM_RECEPCION) {
+            match ctx.armar_periodicas(self.ep_entrada, TAM_RECEPCION, RECEPCIONES) {
                 Ok(()) => self.rx_armado = true,
                 Err(e) => {
                     self.fallo(ctx, format!("no se pudo armar la recepción por el bulk {:#04x}: {}", self.ep_entrada, e));
@@ -1105,6 +1117,9 @@ impl Rndis {
         if self.interfaz_red.take().is_some() {
             Rndis::nota(ctx, format!("se suelta la interfaz de red: {}", motivo));
         }
+        self.cuentas.rx_descartadas += self.cola_rx.len() as u64;
+        self.cola_rx.clear();
+        self.reintento_rx = None;
         self.proximo_registro = None;
     }
 
@@ -1319,13 +1334,7 @@ impl Rndis {
                     self.cambio_de_enlace(ctx, true);
                 }
                 self.cuentas.rx_bytes += trama.len() as u64;
-                match &self.interfaz_red {
-                    Some(i) => match i.entregar_trama(trama) {
-                        Ok(()) => self.cuentas.rx_tramas += 1,
-                        Err(_) => self.cuentas.rx_descartadas += 1,
-                    },
-                    None => self.cuentas.rx_descartadas += 1,
-                }
+                self.entregar(trama);
             }
             Ok(trama) => {
                 self.cuentas.rx_descartadas += 1;
@@ -1339,6 +1348,49 @@ impl Rndis {
                     Rndis::nota(ctx, format!("mensaje de paquete malo: {}", m));
                 }
             }
+        }
+    }
+
+    /// Da una trama a `red`; si su canal está lleno, espera en `cola_rx`.
+    fn entregar(&mut self, trama: &[u8]) {
+        let Some(i) = &self.interfaz_red else {
+            self.cuentas.rx_descartadas += 1;
+            return;
+        };
+        if self.cola_rx.is_empty() {
+            match i.entregar_trama(trama) {
+                Ok(()) => {
+                    self.cuentas.rx_tramas += 1;
+                    return;
+                }
+                Err(ErrorRed::Sistema(Error::DebeEsperar)) => self.reintento_rx = Some(Instante::ahora().mas(ESPERA_RX)),
+                Err(_) => {
+                    self.cuentas.rx_descartadas += 1;
+                    return;
+                }
+            }
+        }
+        if self.cola_rx.len() < MAX_COLA_RX {
+            self.cola_rx.push_back(trama.to_vec());
+        } else {
+            self.cuentas.rx_descartadas += 1;
+        }
+    }
+
+    /// Da a `red` lo que esperaba lugar en su canal, hasta donde quepa.
+    fn vaciar_cola_rx(&mut self) {
+        self.reintento_rx = None;
+        let Some(i) = &self.interfaz_red else { return };
+        while let Some(trama) = self.cola_rx.front() {
+            match i.entregar_trama(trama) {
+                Ok(()) => self.cuentas.rx_tramas += 1,
+                Err(ErrorRed::Sistema(Error::DebeEsperar)) => {
+                    self.reintento_rx = Some(Instante::ahora().mas(ESPERA_RX));
+                    return;
+                }
+                Err(_) => self.cuentas.rx_descartadas += 1,
+            }
+            self.cola_rx.pop_front();
         }
     }
 
@@ -1512,6 +1564,9 @@ impl Manejador for Rndis {
         } else if self.paso == Paso::Activo {
             menor(self.proximo_keepalive);
         }
+        if let Some(t) = self.reintento_rx {
+            menor(t);
+        }
         if let (Some(t), Paso::Activo) = (self.proximo_registro, self.paso) {
             menor(t);
         }
@@ -1522,6 +1577,9 @@ impl Manejador for Rndis {
     }
 
     fn tic(&mut self, ctx: &mut dyn ContextoClase, ahora: Instante) {
+        if self.reintento_rx.is_some_and(|t| t <= ahora) {
+            self.vaciar_cola_rx();
+        }
         if self.paso == Paso::Fallido && self.proxima_vuelta.is_some_and(|t| t <= ahora) {
             self.volver_a_empezar(ctx);
         } else if let Some(p) = &self.pendiente {
