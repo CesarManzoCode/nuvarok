@@ -54,6 +54,12 @@ sabe volver. Lo aprendido del aparato está en
 - **Cuadros:** `esperar_vsync` con plazo, o `avisar_vsync` y `atender_vsync` por
   interrupción. Ninguna espera de registro es sin plazo, y su error dice registro
   y valor ([D-035](../decisiones/D-035.md)).
+  Desde el 2026-12-23 (escrito, sin probar en la máquina real) `esperar_vsync` duerme en vez de girar: calcula
+  el comienzo del cuadro siguiente con el período del modo y el último que vio, despierta 0,6 ms antes y mira
+  el contador. Sin fase vista (la primera vez, tras 120 cuadros sin esperar, con otro período o si durmió de
+  más) mira el contador el cuadro entero. Vuelve en el mismo momento que antes: al empezar el cuadro.
+  `Registros` da para esto `dormir_us` y `ahora_ns`. Las esperas de encender, apagar y comprobar siguen
+  mirando el contador.
 - **Volver** (`restaurar`): repone modo, tuberías, marcas y relojes de la foto; si
   la señal no cambió, sin parpadeo. Al final comprueba que la salida no se quede sin
   datos y, si se queda, la enciende de nuevo. El mínimo de reloj de datos pedido al

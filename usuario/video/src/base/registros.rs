@@ -172,4 +172,12 @@ impl Registros for Mmio {
             core::hint::spin_loop();
         }
     }
+
+    fn dormir_us(&self, us: u64) {
+        nv::hilo::dormir(Duracion::desde_us(us));
+    }
+
+    fn ahora_ns(&self) -> u64 {
+        Instante::ahora().como_ns() as u64
+    }
 }
