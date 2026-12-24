@@ -243,6 +243,9 @@ pub struct Volumen<B: AparatoBloques> {
     /// La última búsqueda de bloques falló habiendo `liberados`: confirmando la
     /// transacción puede que quepa (E-290).
     pub(crate) espera_confirmar: bool,
+    /// Directorio que la operación en curso achicó sin terminar de liberar lo
+    /// que le sobra: queda de huérfano y se termina al cerrarla.
+    pub(crate) cola_pendiente: Option<u32>,
     /// Bloques del diario reproducidos solo en memoria (montaje de solo
     /// lectura con diario pendiente).
     pub(crate) superposicion: BTreeMap<u64, Vec<u8>>,
@@ -314,6 +317,7 @@ impl<B: AparatoBloques> Volumen<B> {
             por_confirmar: BTreeSet::new(),
             liberados: BTreeMap::new(),
             espera_confirmar: false,
+            cola_pendiente: None,
             superposicion: BTreeMap::new(),
             datos_pendientes: false,
             zonas: Vec::new(),
@@ -615,11 +619,30 @@ impl<B: AparatoBloques> Volumen<B> {
         if self.solo_lectura {
             return Err(ErrorArchivos::SoloLectura);
         }
-        match self.intentar(&f) {
+        let v = match self.intentar(&f) {
             // Un fallo al confirmar deja el volumen de solo lectura: ahí no se repite.
             Err(ErrorArchivos::SinEspacio) if self.espera_confirmar && !self.solo_lectura => {
                 self.confirmar()?;
-                self.intentar(&f)
+                self.intentar(&f)?
+            }
+            r => r?,
+        };
+        if let Some(n) = self.cola_pendiente.take() {
+            self.soltar_cola(n)?;
+        }
+        Ok(v)
+    }
+
+    /// Libera lo que le sobra a un directorio que una operación ya terminada
+    /// dejó achicado y de huérfano.
+    fn soltar_cola(&mut self, n: u32) -> R<()> {
+        match self.intentar(&|s: &mut Self| s.terminar_de_liberar(n)) {
+            Err(e) if !self.solo_lectura => {
+                // La operación ya está hecha entera; el directorio sigue de
+                // huérfano y el próximo montaje termina de liberarlo.
+                let detalle = format!("no se terminó de liberar lo que le sobra al directorio {}: {:?}", n, e);
+                self.avisos.push(detalle);
+                Ok(())
             }
             r => r,
         }
@@ -627,6 +650,7 @@ impl<B: AparatoBloques> Volumen<B> {
 
     fn intentar<T>(&mut self, f: &impl Fn(&mut Self) -> R<T>) -> R<T> {
         self.espera_confirmar = false;
+        self.cola_pendiente = None;
         self.punto = Some(self.instantanea());
         self.deshacer = Some(BTreeMap::new());
         let r = f(self);

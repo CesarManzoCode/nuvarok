@@ -132,7 +132,12 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
   árbol sobre los mismos bloques y se liberan los que sobran (solo si así
   queda en la mitad o menos). Un directorio que queda sin entradas vuelve a
   ser lineal, de un bloque. El orden es el del hash, que no cambia, así que
-  las posiciones de lectura siguen valiendo.
+  las posiciones de lectura siguen valiendo. Solo se compacta si el índice nuevo
+  cabe en el umbral de la transacción; si no, se vuelve a mirar más adelante.
+  Lo que sobra se libera en la misma operación, en una tanda de 1024 bloques; si
+  queda más, el directorio (con su tamaño ya reducido) queda de huérfano en esa
+  transacción y el resto se libera por tandas al terminar la operación
+  (`cola_pendiente`, `soltar_cola`): `dir_liberar_cola` nunca confirma.
 - **`metadata_csum` y `gdt_csum`**: se comprueban al leer y se recalculan al
   escribir en superbloque, descriptores, mapas, nodos, extents, directorios,
   índice, atributos, archivo de huérfanos y diario. Una suma que no cuadra da
@@ -157,7 +162,9 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
 - **Huérfanos**: lista clásica (`s_last_orphan` y `i_dtime`) y archivo de
   huérfanos (`orphan_file`). Un nodo desenlazado que se conserva hasta
   `liberar` queda anotado en el disco; al montar con escritura se recogen los
-  que dejó un cierre sin terminar. Los truncamientos grandes se hacen por
+  que dejó un cierre sin terminar: uno sin enlaces se libera entero, aunque su
+  tamaño ya sea cero, y a uno con enlaces (archivo o directorio) se le libera
+  todo lo que el mapa tiene más allá de su tamaño. Los truncamientos grandes se hacen por
   tandas protegidas por la lista: en un archivo con extents, de 16384 bloques o
   hasta que la transacción llega a su umbral; con el mapa clásico y en los
   directorios, de 1024 bloques.
@@ -169,7 +176,10 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
   rangos de extents (`ADD_RANGE`, `DEL_RANGE`) y nombres (`CREAT`, `LINK`,
   `UNLINK`). Lo que viene después de un commit incompleto o con la suma o la
   secuencia mal no se aplica y no es un error: es lo que Linux hace. Detalle y
-  orden en `rapido.rs`.
+  orden en `rapido.rs`. Mientras se reproduce, los bloques que nombran los
+  `ADD_RANGE` no se asignan para nada más, y los que la reproducción libera sí
+  se pueden usar: solo reciben metadatos, que van al diario en la misma
+  transacción (escrito el 2026-12-23, sin probar en la máquina real).
 - **Diario jbd2**: superbloque v1 y v2, descriptores con etiquetas de las
   tres disposiciones (v1, v2 y v3, 32 y 64 bits), revocaciones, confirmaciones,
   escape de la firma, suma v2 y v3; recuperación en un solo
@@ -208,7 +218,8 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
   (truncar mucho, escribir mucho) confirman por tandas en lugares seguros
   (`paso_intermedio`), siempre con el nodo protegido por la lista de huérfanos.
 - Un bloque **liberado en la transacción abierta no se reutiliza** hasta que se
-  confirma; los de metadatos liberados (directorios y enlaces lentos incluidos)
+  confirma (salvo en la reproducción de un commit rápido, que no escribe datos);
+  los de metadatos liberados (directorios y enlaces lentos incluidos)
   se **revocan** para que una reproducción posterior no los pise.
 - Al montar con escritura y diario, se marca `needs_recovery` antes de la primera
   escritura y se desmarca al desmontar limpio, después del punto de control; el
