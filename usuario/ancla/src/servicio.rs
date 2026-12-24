@@ -62,6 +62,8 @@ struct Ancla {
     siguiente_clave: u64,
     registro: Registro,
     primera: Option<u64>,
+    /// La llave guardada ya leída (`ESTADO` se pide seguido).
+    llave_vista: Option<llave::Marca>,
 }
 
 /// Qué protege cada una y qué se puede romper con ella.
@@ -518,7 +520,7 @@ impl Ancla {
         match operacion {
             orden::IDENTIFICAR => return self.identificar(conexion, manijas),
             orden::ESTADO => {
-                let definido = llave::guardada(&self.archivos)?.is_some();
+                let definido = llave::definida(&self.archivos, &mut self.llave_vista)?;
                 let base = self.raiz.ancla_info(None).map_or(0, |i| i.1);
                 let id = self.sesiones.de(conexion);
                 let puestas = self.ajustes.puestas;
@@ -750,6 +752,7 @@ pub fn servir(e: Entregas) -> i64 {
         siguiente_clave: PRIMERA_CLAVE_CONFIGURACION,
         registro: Registro::default(),
         primera: None,
+        llave_vista: None,
     };
     let codigo = servidor.atender(e.canal, &mut ancla);
     // Nada de lo entregado sobrevive al ancla.

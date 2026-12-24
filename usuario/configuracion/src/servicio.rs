@@ -34,6 +34,9 @@ pub const GRUPO: &str = "configuracion";
 const MAX_ARCHIVO: u64 = 256 * 1024;
 const MAX_PROBLEMAS: usize = 100;
 const MAX_SUSCRITOS: usize = 64;
+/// Cada cuántas miradas al archivo (una por segundo) se mira la guía, que sale
+/// del esquema y solo cambia si alguien la toca.
+const VUELTAS_POR_GUIA: u32 = 10;
 
 /// Lo que cambia si el archivo se escribe o se reemplaza.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,6 +72,8 @@ struct Configuracion {
     identidades: BTreeMap<u64, Identidad>,
     suscritos: Vec<Canal>,
     proximo: Momento,
+    /// Miradas que faltan para la de la guía.
+    para_guia: u32,
 }
 
 fn fallo_archivos(que: &str, e: archivos::ErrorServicio) -> Fallo {
@@ -552,10 +557,16 @@ impl Atender for Configuracion {
             return;
         }
         self.proximo = Momento::ahora().mas(Duracion::desde_s(1));
-        for hecho in [self.revisar(false, None), self.revisar_guia()] {
-            if let Err(f) = hecho {
-                eprintln!("configuracion: {}", f);
-            }
+        if let Err(f) = self.revisar(false, None) {
+            eprintln!("configuracion: {}", f);
+        }
+        if self.para_guia > 0 {
+            self.para_guia -= 1;
+            return;
+        }
+        self.para_guia = VUELTAS_POR_GUIA - 1;
+        if let Err(f) = self.revisar_guia() {
+            eprintln!("configuracion: {}", f);
         }
     }
 }
@@ -581,6 +592,7 @@ pub fn servir(primera: Canal, archivos: Canal, usuarios: Canal, ancla: Canal) ->
         identidades: BTreeMap::new(),
         suscritos: Vec::new(),
         proximo: Momento::ahora(),
+        para_guia: VUELTAS_POR_GUIA - 1,
     };
     // Con un fallo al arrancar sigue: rige lo de fábrica y se reintenta cada segundo.
     if let Err(f) = c.arrancar() {
