@@ -50,7 +50,7 @@ Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve,
 
 ## Dónde tener más cuidado
 - `informe::empezar` corre en cada llamada y lee el reloj, que sin TSC confiable es otra entrada al núcleo. Las de `INMEDIATAS` (la hora, la identidad, `sched_yield`) no lo leen y se muestran como recién empezadas: ahí solo va una que nunca espere (2026-12-23, sin probar en la máquina real).
-- `exec` lee de una vez hasta 4096 bytes del principio (`PRINCIPIO`) y de ahí saca la tabla de segmentos y la ruta del intérprete si caen dentro; qué es el archivo se decide con los primeros 256 (`CABECERA`). El archivo se mapea con su primer segmento y los demás usan el mismo `Objeto` (`Pedido::objeto`); dos segmentos seguidos con los mismos permisos quedan como una sola zona, igual que en Linux (2026-12-23, sin probar en la máquina real).
+- `exec` lee de una vez hasta 4096 bytes del principio (`PRINCIPIO`) y de ahí saca la tabla de segmentos y la ruta del intérprete si caen dentro; qué es el archivo se decide con los primeros 256 (`CABECERA`). El archivo se mapea con su primer segmento y los demás usan el mismo `Objeto` (`Pedido::objeto`), menos el que tenga los permisos del anterior, que lo pide aparte para seguir siendo otra zona en `/proc/PID/maps` (2026-12-23, sin probar en la máquina real).
 - Quien crea un hilo vuelve a mirar `saliendo` y `ejecutando` después de ponerlo en la lista: el que los cuenta pudo no verlo.
 - `EspacioLinux::entrar` y `salir` cuentan los hilos; con el último se vacía la zona de huéspedes, aunque `/proc` tenga todavía el objeto.
 - No se pregunta el tamaño de un archivo ni se suelta uno con el candado de las zonas tomado: puede contestar otra pieza.
