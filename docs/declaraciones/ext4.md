@@ -266,9 +266,16 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
 - Al deshacer una operación fallida, los bloques que había liberado dejan de estar
   por revocar: revocar uno que sigue en uso haría que una reproducción se saltara
   su última versión ([E-284](../errores/E-284.md)).
-- Abierto: con el volumen casi lleno, los bloques recién liberados cuentan como
-  libres pero no se asignan hasta confirmar, y puede salir `SinEspacio`
-  ([E-290](../errores/E-290.md)).
+- **Casi lleno**: los bloques recién liberados cuentan como libres pero no se
+  asignan hasta confirmar. Si por eso no se encuentra lugar (`espera_confirmar`),
+  `atomico` deshace la operación, confirma y la corre entera otra vez, una sola;
+  una escritura que ya llevaba una parte confirma ahí y sigue. `SinEspacio` sale
+  si tampoco entonces cabe ([E-290](../errores/E-290.md)). Por eso lo que se pasa
+  a `atomico` puede correr dos veces: lee del volumen todo lo que cambia, y
+  después de un `paso_intermedio` no pide bloques, salvo escribir, que al
+  repetirse pone lo mismo en el mismo lugar.
+- Después de un `paso_intermedio`, un fallo vuelve al estado de ese paso (`punto`),
+  no al del comienzo de la operación.
 
 ### Posiciones de directorio
 Un directorio lineal usa `(bloque lógico << 32) | desplazamiento` y entrega

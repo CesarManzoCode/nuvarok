@@ -310,6 +310,7 @@ impl<B: AparatoBloques> Volumen<B> {
         let total = datos.len();
         self.ceros_tras_el_fin(ino, pos.saturating_add(total as u64))?;
         let mut hecho = 0usize;
+        let mut confirmado = false;
         while hecho < total {
             let cur = pos + hecho as u64;
             let lb = cur / tb;
@@ -321,6 +322,14 @@ impl<B: AparatoBloques> Volumen<B> {
                     let tope = necesarios.min(maximo_bloques).min(hasta.saturating_sub(lb)).max(1);
                     match self.asignar_rango(ino, lb, tope) {
                         Ok((pb, got)) => (pb, got, true, false),
+                        Err(ErrorArchivos::SinEspacio) if hecho > 0 && self.espera_confirmar && !confirmado => {
+                            // Lo escrito hasta aquí es un lugar seguro, como al
+                            // llegar al umbral: se confirma y se sigue (E-290).
+                            confirmado = true;
+                            self.escribir_inodo(ino)?;
+                            self.paso_intermedio()?;
+                            continue;
+                        }
                         Err(ErrorArchivos::SinEspacio) | Err(ErrorArchivos::SinNodos) if hecho > 0 => break,
                         Err(e) => return Err(e),
                     }
