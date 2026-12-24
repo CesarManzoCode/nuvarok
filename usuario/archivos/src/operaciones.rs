@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{TipoObjeto, derechos};
+use nv::tiempo::monotonico;
 use nv::{Error, Memoria};
 use comun::archivos::{
     Acceso, Aparato, Atributos, Cambios, Capacidades, Credencial, ErrorArchivos, NodoNuevo, Permisos, TipoNodo, comprobar_cambios,
@@ -19,7 +20,7 @@ use comun::archivos::{
 };
 
 use crate::codec::{Escritor, Lector};
-use crate::estado::{ArchivoAbierto, Ctx, Fallo, IdMontaje, Salida, Ubicacion};
+use crate::estado::{ArchivoAbierto, Asegurando, Ctx, Fallo, IdMontaje, Salida, Ubicacion};
 use crate::nombres::{Camino, Modo, Recorrido};
 use crate::paginas::{IdVolumen, Secuencia};
 use crate::protocolo::{
@@ -29,7 +30,7 @@ use crate::protocolo::{
 use crate::servicio::Servicio;
 
 /// Bytes que se copian de una vez entre una memoria compartida y la caché.
-const TROZO_MEMORIA: usize = 64 * 1024;
+const TROZO_MEMORIA: usize = 256 * 1024;
 
 impl Servicio {
     pub(crate) fn comprobar_escritura(&self, montaje: IdMontaje) -> Result<(), ErrorArchivos> {
@@ -113,7 +114,7 @@ impl Servicio {
             }
             Err(e) => return Err(e.into()),
         };
-        let (id, a) = self.abrir_ubicacion(c, u, o, creado)?;
+        let (id, a) = self.abrir_ubicacion(c, u, None, o, creado)?;
         let mut e = Escritor::nuevo();
         escribir_atributos(&mut e, &a);
         let mut s = Salida::con_cuerpo(e.en_bytes());
@@ -130,12 +131,23 @@ impl Servicio {
     }
 
     /// Abre un nodo ya encontrado (`o` = `abrir::*`): comprueba los permisos,
-    /// trunca si se pide y lo anota en la conexión.
-    fn abrir_ubicacion(&mut self, c: &Ctx, u: Ubicacion, o: u32, creado: bool) -> Result<(u32, Atributos), Fallo> {
+    /// trunca si se pide y lo anota en la conexión. `atributos` son los suyos,
+    /// si se acaban de mirar.
+    fn abrir_ubicacion(
+        &mut self,
+        c: &Ctx,
+        u: Ubicacion,
+        atributos: Option<Atributos>,
+        o: u32,
+        creado: bool,
+    ) -> Result<(u32, Atributos), Fallo> {
         self.comprobar_sitio_para_abrir(c)?;
         let escribe = o & (abrir::ESCRIBIR | abrir::TRUNCAR | abrir::AGREGAR) != 0;
         let lee = o & abrir::LEER != 0;
-        let a = self.atributos_en(u)?;
+        let mut a = match atributos {
+            Some(a) => a,
+            None => self.atributos_en(u)?,
+        };
         if !creado {
             match a.tipo {
                 TipoNodo::EnlaceSimbolico => return Err(ErrorArchivos::DemasiadosSimbolicos.into()),
@@ -183,8 +195,8 @@ impl Servicio {
             self.paginas.truncar(vid, vol.volumen.como_sistema(), u.nodo, 0, h, ns)?;
             self.ajustar_mapeos_de(vid, u.nodo, 0, true);
             self.invalidar_mapeos_rango(vid, u.nodo, 0, u64::MAX);
+            a = self.atributos_en(u)?;
         }
-        let a = self.atributos_en(u)?;
         self.abrir_nodo(u);
         let conexion = self.conexiones.get_mut(&c.clave).ok_or(Error::ManijaInvalida)?;
         let id = conexion.siguiente;
@@ -215,7 +227,7 @@ impl Servicio {
         let o = p.opciones;
         // Con la ruta vacía, la base es el propio archivo (sea del tipo que sea).
         let recorrido = if ruta.is_empty() && p.manija != 0 {
-            Recorrido::Llego { en: self.archivo(c, p.manija)?.ubicacion, recorridos: 0 }
+            Recorrido::Llego { en: self.archivo(c, p.manija)?.ubicacion, atributos: None, recorridos: 0 }
         } else {
             let base = self.base_de(c, p.manija)?;
             self.recorrer_sin_seguir(c, base, &ruta)?
@@ -224,21 +236,24 @@ impl Servicio {
         let mut manija = 0u32;
         let mut destino = Vec::new();
         let (codigo, u, a, recorridos) = match recorrido {
-            Recorrido::Llego { en, recorridos } => {
+            Recorrido::Llego { en, atributos, recorridos } => {
                 if o & abrir::CREAR != 0 && o & abrir::EXCLUSIVO != 0 {
                     return Err(ErrorArchivos::YaExiste.into());
                 }
-                let mut a = self.atributos_en(en)?;
+                let mut a = match atributos {
+                    Some(a) => a,
+                    None => self.atributos_en(en)?,
+                };
                 if abre && matches!(a.tipo, TipoNodo::Archivo | TipoNodo::Directorio) {
-                    (manija, a) = self.abrir_ubicacion(c, en, o, false)?;
+                    (manija, a) = self.abrir_ubicacion(c, en, Some(a), o, false)?;
                 }
                 (resolver::LLEGO, en, a, recorridos)
             }
-            Recorrido::Enlace { en, recorridos } => {
+            Recorrido::Enlace { en, atributos, recorridos } => {
                 destino = self.leer_enlace(en)?;
-                (resolver::ENLACE, en, self.atributos_en(en)?, recorridos)
+                (resolver::ENLACE, en, atributos, recorridos)
             }
-            Recorrido::Falta { dir, nombre, recorridos } => {
+            Recorrido::Falta { dir, atributos, nombre, recorridos } => {
                 if abre && o & abrir::CREAR != 0 {
                     if ruta.last() == Some(&b'/') {
                         return Err(ErrorArchivos::EsDirectorio.into());
@@ -247,10 +262,10 @@ impl Servicio {
                     let permisos = Permisos::desde_bits((p.permisos & 0o7777) as u16);
                     let nuevo = self.crear_nodo(c, dir, &nombre, TipoNodo::Archivo, permisos)?;
                     let a;
-                    (manija, a) = self.abrir_ubicacion(c, nuevo, o, true)?;
+                    (manija, a) = self.abrir_ubicacion(c, nuevo, None, o, true)?;
                     (resolver::CREADO, nuevo, a, recorridos + 1)
                 } else {
-                    (resolver::FALTA, dir, self.atributos_en(dir)?, recorridos)
+                    (resolver::FALTA, dir, atributos, recorridos)
                 }
             }
         };
@@ -340,7 +355,7 @@ impl Servicio {
         let nombre = self.nombre_de_paso(dir)?;
         let permisos = Permisos::desde_bits((p.permisos & 0o7777) as u16);
         let u = self.crear_nodo(c, dir, &nombre, TipoNodo::Archivo, permisos)?;
-        let abierto = self.abrir_ubicacion(c, u, abrir::LEER | abrir::ESCRIBIR, true);
+        let abierto = self.abrir_ubicacion(c, u, None, abrir::LEER | abrir::ESCRIBIR, true);
         let h = self.hora;
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
         let fs = vol.volumen.como_sistema();
@@ -367,7 +382,7 @@ impl Servicio {
 
     // ---- Contenido -------------------------------------------------------
 
-    fn leer_bytes(&mut self, c: &Ctx, id: u32, pos_pedida: u64, largo: usize) -> Result<Vec<u8>, Fallo> {
+    fn leer_bytes(&mut self, c: &Ctx, id: u32, pos_pedida: u64, destino: &mut [u8]) -> Result<usize, Fallo> {
         let (vid, nodo, leer, regular, directorio, pos) = {
             let f = self.archivo(c, id)?;
             let pos = if pos_pedida == POSICION_ACTUAL { f.posicion } else { pos_pedida };
@@ -383,16 +398,14 @@ impl Servicio {
             return Err(ErrorArchivos::SinPermiso.into());
         }
         self.sincronizar_mapeos_de(vid, nodo);
-        let mut buf = vec![0u8; largo];
         let conexion = self.conexiones.get_mut(&c.clave).ok_or(Error::ManijaInvalida)?;
         let f = conexion.archivos.get_mut(&id).ok_or(Error::ManijaInvalida)?;
         let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
-        let n = self.paginas.leer(vid, vol.volumen.como_sistema(), nodo, pos, &mut buf, &mut f.secuencia)?;
-        buf.truncate(n);
+        let n = self.paginas.leer(vid, vol.volumen.como_sistema(), nodo, pos, destino, &mut f.secuencia)?;
         if pos_pedida == POSICION_ACTUAL {
             f.posicion = pos + n as u64;
         }
-        Ok(buf)
+        Ok(n)
     }
 
     /// Escribe y dice cuántos bytes y dónde quedó el final de lo escrito.
@@ -438,8 +451,10 @@ impl Servicio {
 
     pub(crate) fn op_leer(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
         let largo = (p.b as usize).min(crate::protocolo::MAX_DATOS);
-        let datos = self.leer_bytes(c, p.manija, p.a, largo)?;
-        let mut s = Salida::con_a(datos.len() as u64);
+        let mut datos = vec![0u8; largo];
+        let n = self.leer_bytes(c, p.manija, p.a, &mut datos)?;
+        datos.truncate(n);
+        let mut s = Salida::con_a(n as u64);
         s.cuerpo = datos;
         Ok(s)
     }
@@ -475,20 +490,21 @@ impl Servicio {
             return Err(Error::SinDerechos.into());
         }
         let total = p.b as usize;
+        let mut buf = vec![0u8; total.min(TROZO_MEMORIA)];
         let mut hecho = 0usize;
         let mut pos = p.a;
         while hecho < total {
             let trozo = (total - hecho).min(TROZO_MEMORIA);
-            let datos = self.leer_bytes(c, p.manija, pos, trozo)?;
-            if datos.is_empty() {
+            let n = self.leer_bytes(c, p.manija, pos, &mut buf[..trozo])?;
+            if n == 0 {
                 break;
             }
-            memoria.escribir(p.c + hecho as u64, &datos)?;
-            hecho += datos.len();
+            memoria.escribir(p.c + hecho as u64, &buf[..n])?;
+            hecho += n;
             if pos != POSICION_ACTUAL {
-                pos += datos.len() as u64;
+                pos += n as u64;
             }
-            if datos.len() < trozo {
+            if n < trozo {
                 break;
             }
         }
@@ -506,15 +522,15 @@ impl Servicio {
             return Err(Error::SinDerechos.into());
         }
         let total = p.b as usize;
+        let mut buf = vec![0u8; total.min(TROZO_MEMORIA)];
         let mut hecho = 0usize;
         let mut pos = p.a;
         let mut fin = 0u64;
         while hecho < total {
             let trozo = (total - hecho).min(TROZO_MEMORIA);
-            let mut buf = vec![0u8; trozo];
-            memoria.leer(p.c + hecho as u64, &mut buf)?;
+            memoria.leer(p.c + hecho as u64, &mut buf[..trozo])?;
             let n;
-            (n, fin) = self.escribir_bytes(c, p.manija, pos, &buf)?;
+            (n, fin) = self.escribir_bytes(c, p.manija, pos, &buf[..trozo])?;
             hecho += n;
             if pos != POSICION_ACTUAL && pos != POSICION_FIN {
                 pos += n as u64;
@@ -992,15 +1008,23 @@ impl Servicio {
 
     pub(crate) fn op_vaciar(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
         if p.manija != 0 {
-            let (vid, nodo) = {
+            let (vid, ubicacion) = {
                 let f = self.archivo(c, p.manija)?;
-                (f.volumen, f.ubicacion.nodo)
+                (f.volumen, f.ubicacion)
             };
+            let nodo = ubicacion.nodo;
             self.sincronizar_mapeos_de(vid, nodo);
             let habia = self.paginas.esta_sucio(vid, nodo);
             self.vaciar_nodo_completo(vid, nodo)?;
             if habia {
                 self.acompanar(vid);
+            }
+            // Lo que va de fondo no detiene a los demás: se contesta después.
+            let limite = monotonico();
+            if self.falta_escribir(vid, limite) {
+                self.abrir_nodo(ubicacion);
+                self.asegurando.push_back(Asegurando { conexion: c.clave, peticion: c.peticion, volumen: vid, ubicacion, limite });
+                return Ok(Salida { aplazada: true, ..Salida::vacia() });
             }
             let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
             vol.volumen.como_sistema().asegurar(nodo)?;

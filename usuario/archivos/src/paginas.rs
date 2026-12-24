@@ -5,7 +5,9 @@
 //!   que falta se pide en una sola lectura por tramo de páginas seguidas. Si
 //!   quien lee va en secuencia (cada lectura empieza donde terminó la
 //!   anterior) se **anticipa** la lectura: se traen las páginas siguientes
-//!   con una ventana que se duplica hasta un máximo configurable.
+//!   con una ventana que se duplica hasta un máximo configurable. Lo que se
+//!   anticipa solo se anota (`Anticipo`): el servicio lo trae por partes
+//!   después de contestar, así que nadie espera por ello ni recibe su fallo.
 //! - **Escritura**: se escribe en la caché y la página queda **sucia**; no
 //!   llega al formato hasta que alguien la lleva (`vaciar_nodo`: por el plazo
 //!   de la escritura diferida, por exceso de sucio, por `vaciar`, al cerrar el
@@ -26,12 +28,12 @@
 //!
 //! Corre en un solo hilo (el del servicio); no usa candados.
 
-use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::vec;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 
 use comun::archivos::{Atributos, Credencial, ErrorArchivos, Nodo, SistemaArchivos, Tiempo, TipoNodo};
+
+use crate::marcos::{Enlaces, Lista, Marcos};
 
 /// Bytes de una página de la caché (el tamaño de página del núcleo).
 pub const PAGINA: usize = 4096;
@@ -40,7 +42,6 @@ pub const PAGINA: usize = 4096;
 pub type IdVolumen = u32;
 
 type ClaveNodo = (IdVolumen, Nodo);
-type ClavePagina = (IdVolumen, Nodo, u64);
 
 /// Páginas seguidas como mucho en una escritura al formato.
 const PAGINAS_POR_ESCRITURA: usize = 64;
@@ -49,10 +50,20 @@ const PAGINAS_POR_ESCRITURA: usize = 64;
 /// escritura diferida (ns).
 const ESPERA_TRAS_FALLO_NS: i64 = 5_000_000_000;
 
+/// Páginas que se anticipan de una vez: lo que puede tener que esperar una
+/// petición que llegue entre tanto.
+const PAGINAS_POR_ANTICIPO: u64 = 32;
+/// Anticipos anotados como mucho; si no caben, se olvida el más viejo.
+const MAXIMO_ANTICIPOS: usize = 32;
+/// Primera ventana de quien lee en secuencia.
+const VENTANA_INICIAL: u32 = 4;
+
+/// De quién es lo que hay en un marco. Los datos están en `Marcos`.
 struct Pagina {
-    datos: Box<[u8; PAGINA]>,
+    vol: IdVolumen,
+    nodo: Nodo,
+    numero: u64,
     sucia: bool,
-    uso: u64,
 }
 
 /// Lo que la caché sabe de un archivo.
@@ -63,7 +74,8 @@ struct EstadoNodo {
     tamano_formato: u64,
     /// Hora de modificación que el formato todavía no recibió.
     mtime: Option<Tiempo>,
-    paginas: usize,
+    /// Página del archivo → marco.
+    paginas: BTreeMap<u64, u32>,
     sucias: BTreeSet<u64>,
     sucio_desde: Option<i64>,
     /// No reintentar la escritura diferida antes de este instante.
@@ -86,6 +98,21 @@ pub struct Secuencia {
     pub fin_esperado: u64,
     /// Páginas que se anticipan; 0 = sin anticipar.
     pub ventana: u32,
+    /// La primera página que todavía no se pidió por adelantado.
+    pub anticipado: u64,
+}
+
+/// Páginas `[desde, hasta]` de un archivo que conviene tener antes de que las
+/// pidan.
+#[derive(Clone, Copy, Debug)]
+pub struct Anticipo {
+    pub vol: IdVolumen,
+    pub nodo: Nodo,
+    pub desde: u64,
+    pub hasta: u64,
+    /// Quien lee va en secuencia: las va a pedir. Si no, son una suposición y
+    /// solo se traen sin nada más que hacer.
+    pub seguro: bool,
 }
 
 /// Contadores de la caché de páginas.
@@ -113,14 +140,23 @@ pub struct ContadoresPaginas {
 
 /// La caché de páginas de todos los volúmenes del servicio.
 pub struct CachePaginas {
-    paginas: BTreeMap<ClavePagina, Pagina>,
-    /// Orden de uso: marca → página.
-    lru: BTreeMap<u64, ClavePagina>,
+    marcos: Marcos,
+    /// Por número de marco.
+    paginas: Vec<Pagina>,
+    cantidad: usize,
+    enlaces: Enlaces,
+    /// Las limpias, por orden de uso.
+    limpias: Lista,
     nodos: BTreeMap<ClaveNodo, EstadoNodo>,
+    /// Archivos que se quedaron sin páginas o sin nada por llevar: `podar` mira
+    /// solo estos.
+    por_podar: Vec<ClaveNodo>,
     /// Archivos con algo sin llevar al formato, por antigüedad.
     sucios: BTreeSet<(i64, IdVolumen, Nodo)>,
-    reloj: u64,
     total_sucias: usize,
+    anticipos: VecDeque<Anticipo>,
+    /// Donde se juntan las páginas de una lectura o una escritura al formato.
+    trabajo: Vec<u8>,
     /// Páginas como mucho (se desalojan limpias al pasar).
     pub maximo_paginas: usize,
     /// Páginas sucias, en total, a partir de las cuales el servicio lleva lo
@@ -136,19 +172,20 @@ pub struct CachePaginas {
     pub escritor: Option<Credencial>,
 }
 
-fn pagina_en_ceros() -> Box<[u8; PAGINA]> {
-    Box::new([0u8; PAGINA])
-}
-
 impl CachePaginas {
     pub fn nueva(maximo_paginas: usize, maximo_sucias: usize, anticipacion_maxima: u32) -> CachePaginas {
         CachePaginas {
-            paginas: BTreeMap::new(),
-            lru: BTreeMap::new(),
+            marcos: Marcos::nuevo(PAGINA),
+            paginas: Vec::new(),
+            cantidad: 0,
+            enlaces: Enlaces::default(),
+            limpias: Lista::nueva(),
             nodos: BTreeMap::new(),
+            por_podar: Vec::new(),
             sucios: BTreeSet::new(),
-            reloj: 0,
             total_sucias: 0,
+            anticipos: VecDeque::new(),
+            trabajo: Vec::new(),
             maximo_paginas: maximo_paginas.max(16),
             maximo_sucias: maximo_sucias.max(8),
             anticipacion_maxima,
@@ -159,7 +196,7 @@ impl CachePaginas {
 
     /// Páginas que hay en la caché.
     pub fn cantidad(&self) -> usize {
-        self.paginas.len()
+        self.cantidad
     }
 
     /// Páginas sucias, en total.
@@ -170,14 +207,20 @@ impl CachePaginas {
     /// Páginas del archivo que hay en la caché y cuántas están sucias.
     pub fn de_nodo(&self, vol: IdVolumen, nodo: Nodo) -> (usize, usize) {
         match self.nodos.get(&(vol, nodo)) {
-            Some(e) => (e.paginas, e.sucias.len()),
+            Some(e) => (e.paginas.len(), e.sucias.len()),
             None => (0, 0),
         }
     }
 
     /// Si la caché guarda la página.
     pub fn tiene(&self, vol: IdVolumen, nodo: Nodo, pagina: u64) -> bool {
-        self.paginas.contains_key(&(vol, nodo, pagina))
+        self.marco_de(vol, nodo, pagina).is_some()
+    }
+
+    /// Cuántas páginas seguidas desde `desde` están en la caché, hasta `maximo`.
+    pub fn seguidas(&self, vol: IdVolumen, nodo: Nodo, desde: u64, maximo: usize) -> usize {
+        let Some(e) = self.nodos.get(&(vol, nodo)) else { return 0 };
+        e.paginas.range(desde..).take(maximo).zip(desde..).take_while(|((p, _), esperada)| **p == *esperada).count()
     }
 
     /// El instante, en el reloj monotónico, desde el que hay algo sucio más
@@ -253,57 +296,75 @@ impl CachePaginas {
 
     // ---- Internos --------------------------------------------------------
 
-    fn tocar(&mut self, clave: ClavePagina) {
-        self.reloj += 1;
-        let nuevo = self.reloj;
-        if let Some(p) = self.paginas.get_mut(&clave) {
-            self.lru.remove(&p.uso);
-            p.uso = nuevo;
-            self.lru.insert(nuevo, clave);
+    fn marco_de(&self, vol: IdVolumen, nodo: Nodo, pagina: u64) -> Option<u32> {
+        self.nodos.get(&(vol, nodo))?.paginas.get(&pagina).copied()
+    }
+
+    /// Lo sucio no está en la lista: no se puede soltar.
+    fn tocar(&mut self, marco: u32) {
+        if !self.paginas[marco as usize].sucia {
+            self.limpias.quitar(&mut self.enlaces, marco);
+            self.limpias.poner(&mut self.enlaces, marco);
         }
     }
 
-    fn insertar_pagina(&mut self, clave: ClavePagina, datos: Box<[u8; PAGINA]>, sucia: bool) {
-        self.reloj += 1;
-        let uso = self.reloj;
-        if let Some(vieja) = self.paginas.insert(clave, Pagina { datos, sucia, uso }) {
-            self.lru.remove(&vieja.uso);
-            if vieja.sucia {
-                self.total_sucias -= 1;
-            }
-            if let Some(e) = self.nodos.get_mut(&(clave.0, clave.1)) {
-                e.paginas -= 1;
-                if vieja.sucia {
-                    e.sucias.remove(&clave.2);
-                }
-            }
+    /// Una página que no estaba, limpia, de un archivo con su estado asegurado.
+    /// Quien la pide llena el marco entero.
+    fn agregar_pagina(&mut self, vol: IdVolumen, nodo: Nodo, numero: u64) -> u32 {
+        let marco = self.marcos.tomar();
+        let pagina = Pagina { vol, nodo, numero, sucia: false };
+        match self.paginas.get_mut(marco as usize) {
+            Some(p) => *p = pagina,
+            None => self.paginas.push(pagina),
         }
-        self.lru.insert(uso, clave);
-        if let Some(e) = self.nodos.get_mut(&(clave.0, clave.1)) {
-            e.paginas += 1;
-            if sucia {
-                e.sucias.insert(clave.2);
-            }
+        self.limpias.poner(&mut self.enlaces, marco);
+        self.est_mut(vol, nodo).paginas.insert(numero, marco);
+        self.cantidad += 1;
+        marco
+    }
+
+    fn ensuciar_pagina(&mut self, marco: u32) {
+        let p = &mut self.paginas[marco as usize];
+        if core::mem::replace(&mut p.sucia, true) {
+            return;
         }
-        if sucia {
-            self.total_sucias += 1;
+        let (vol, nodo, numero) = (p.vol, p.nodo, p.numero);
+        self.limpias.quitar(&mut self.enlaces, marco);
+        self.total_sucias += 1;
+        self.est_mut(vol, nodo).sucias.insert(numero);
+    }
+
+    /// La página ya está en el formato.
+    fn limpiar_pagina(&mut self, marco: u32) {
+        let p = &mut self.paginas[marco as usize];
+        if !core::mem::replace(&mut p.sucia, false) {
+            return;
         }
+        let (vol, nodo, numero) = (p.vol, p.nodo, p.numero);
+        self.limpias.poner(&mut self.enlaces, marco);
+        self.total_sucias -= 1;
+        self.est_mut(vol, nodo).sucias.remove(&numero);
     }
 
     /// Saca una página de la caché (limpia o sucia, sin escribirla).
-    fn quitar_pagina(&mut self, clave: ClavePagina) {
-        if let Some(p) = self.paginas.remove(&clave) {
-            self.lru.remove(&p.uso);
-            if p.sucia {
-                self.total_sucias -= 1;
-            }
-            if let Some(e) = self.nodos.get_mut(&(clave.0, clave.1)) {
-                e.paginas -= 1;
-                if p.sucia {
-                    e.sucias.remove(&clave.2);
-                }
-            }
+    fn quitar_pagina(&mut self, marco: u32) {
+        let p = &self.paginas[marco as usize];
+        let (vol, nodo, numero, sucia) = (p.vol, p.nodo, p.numero, p.sucia);
+        if sucia {
+            self.total_sucias -= 1;
+        } else {
+            self.limpias.quitar(&mut self.enlaces, marco);
         }
+        let e = self.est_mut(vol, nodo);
+        e.paginas.remove(&numero);
+        if sucia {
+            e.sucias.remove(&numero);
+        }
+        if e.paginas.is_empty() {
+            self.por_podar.push((vol, nodo));
+        }
+        self.marcos.soltar(marco);
+        self.cantidad -= 1;
     }
 
     fn poner_sucio(&mut self, vol: IdVolumen, nodo: Nodo, ahora_ns: i64) {
@@ -341,13 +402,14 @@ impl CachePaginas {
                 tamano: a.tamano,
                 tamano_formato: a.tamano,
                 mtime: None,
-                paginas: 0,
+                paginas: BTreeMap::new(),
                 sucias: BTreeSet::new(),
                 sucio_desde: None,
                 reintentar_desde: 0,
                 escritor: None,
             },
         );
+        self.por_podar.push((vol, nodo));
         Ok(())
     }
 
@@ -370,13 +432,43 @@ impl CachePaginas {
         n: usize,
         anticipada: bool,
     ) -> Result<(), ErrorArchivos> {
-        let tamano_formato = self.est(vol, nodo).tamano_formato;
-        let mut buf = vec![0u8; n * PAGINA];
-        let inicio = primera * PAGINA as u64;
-        if inicio < tamano_formato {
-            let mut hecho = 0usize;
-            while hecho < buf.len() {
-                let leidos = fs.leer(nodo, inicio + hecho as u64, &mut buf[hecho..])?;
+        let mut buf = core::mem::take(&mut self.trabajo);
+        if buf.len() < n * PAGINA {
+            buf.resize(n * PAGINA, 0);
+        }
+        let traido = self.leer_del_formato(vol, fs, nodo, primera * PAGINA as u64, &mut buf[..n * PAGINA]);
+        if traido.is_ok() {
+            for (p, datos) in (primera..).zip(buf[..n * PAGINA].chunks_exact(PAGINA)) {
+                if self.tiene(vol, nodo, p) {
+                    continue;
+                }
+                let marco = self.agregar_pagina(vol, nodo, p);
+                self.marcos.datos_mut(marco).copy_from_slice(datos);
+                if anticipada {
+                    self.contadores.anticipadas += 1;
+                } else {
+                    self.contadores.fallos += 1;
+                }
+            }
+        }
+        self.trabajo = buf;
+        traido
+    }
+
+    /// Llena `destino` con lo que el formato tiene desde `inicio`, y con ceros
+    /// lo que pasa de su final.
+    fn leer_del_formato(
+        &mut self,
+        vol: IdVolumen,
+        fs: &mut dyn SistemaArchivos,
+        nodo: Nodo,
+        inicio: u64,
+        destino: &mut [u8],
+    ) -> Result<(), ErrorArchivos> {
+        let mut hecho = 0usize;
+        if inicio < self.est(vol, nodo).tamano_formato {
+            while hecho < destino.len() {
+                let leidos = fs.leer(nodo, inicio + hecho as u64, &mut destino[hecho..])?;
                 if leidos == 0 {
                     break;
                 }
@@ -385,20 +477,7 @@ impl CachePaginas {
             self.contadores.lecturas_formato += 1;
             self.contadores.bytes_leidos_formato += hecho as u64;
         }
-        for k in 0..n {
-            let clave = (vol, nodo, primera + k as u64);
-            if self.paginas.contains_key(&clave) {
-                continue;
-            }
-            let mut datos = pagina_en_ceros();
-            datos.copy_from_slice(&buf[k * PAGINA..(k + 1) * PAGINA]);
-            self.insertar_pagina(clave, datos, false);
-            if anticipada {
-                self.contadores.anticipadas += 1;
-            } else {
-                self.contadores.fallos += 1;
-            }
-        }
+        destino[hecho..].fill(0);
         Ok(())
     }
 
@@ -414,7 +493,7 @@ impl CachePaginas {
     ) -> Result<(), ErrorArchivos> {
         let mut p = desde;
         while p <= hasta {
-            if self.paginas.contains_key(&(vol, nodo, p)) {
+            if self.tiene(vol, nodo, p) {
                 if !anticipada {
                     self.contadores.aciertos += 1;
                 }
@@ -422,7 +501,7 @@ impl CachePaginas {
                 continue;
             }
             let mut fin = p + 1;
-            while fin <= hasta && !self.paginas.contains_key(&(vol, nodo, fin)) {
+            while fin <= hasta && !self.tiene(vol, nodo, fin) {
                 fin += 1;
             }
             self.cargar_tramo(vol, fs, nodo, p, (fin - p) as usize, anticipada)?;
@@ -484,33 +563,80 @@ impl CachePaginas {
             let actual = pos + hecho as u64;
             let dentro = (actual % PAGINA as u64) as usize;
             let trozo = (PAGINA - dentro).min(n - hecho);
-            let clave = (vol, nodo, p);
-            if let Some(pagina) = self.paginas.get(&clave) {
-                destino[hecho..hecho + trozo].copy_from_slice(&pagina.datos[dentro..dentro + trozo]);
+            if let Some(marco) = self.marco_de(vol, nodo, p) {
+                destino[hecho..hecho + trozo].copy_from_slice(&self.marcos.datos(marco)[dentro..dentro + trozo]);
+                self.tocar(marco);
             }
-            self.tocar(clave);
             hecho += trozo;
         }
-        // Lectura anticipada si va en secuencia.
+        // Lectura anticipada si va en secuencia: lo que quede por delante nunca
+        // baja de media ventana.
         let en_secuencia = pos == sec.fin_esperado;
         sec.fin_esperado = pos + n as u64;
-        if en_secuencia && self.anticipacion_maxima > 0 {
-            let doble = if sec.ventana == 0 { 4 } else { sec.ventana.saturating_mul(2) };
-            sec.ventana = doble.min(self.anticipacion_maxima);
-        } else {
+        let maxima = self.ventana_maxima();
+        if !en_secuencia || maxima == 0 {
             sec.ventana = 0;
+            sec.anticipado = 0;
+            return Ok(n);
         }
-        if sec.ventana > 0 {
-            let ultima = (tamano - 1) / PAGINA as u64;
-            let desde = p1 + 1;
-            let hasta = (p1 + u64::from(sec.ventana)).min(ultima);
-            if desde <= hasta {
-                // La anticipación es de mejor esfuerzo: un fallo del formato
-                // aquí lo volverá a encontrar la lectura que sí la pida.
-                let _ = self.asegurar_paginas(vol, fs, nodo, desde, hasta, true);
-            }
+        sec.ventana = if sec.ventana == 0 { VENTANA_INICIAL } else { sec.ventana.saturating_mul(2) }.min(maxima);
+        let ventana = u64::from(sec.ventana);
+        let siguiente = p1 + 1;
+        let desde = sec.anticipado.max(siguiente);
+        let hasta = (p1 + ventana).min((tamano - 1) / PAGINA as u64);
+        if desde - siguiente <= ventana / 2 && desde <= hasta {
+            sec.anticipado = hasta + 1;
+            self.anotar_anticipo(Anticipo { vol, nodo, desde, hasta, seguro: true });
         }
         Ok(n)
+    }
+
+    // ---- Lectura anticipada ----------------------------------------------
+
+    /// Páginas que se anticipan como mucho: lo configurado, sin que eche a lo
+    /// demás de una caché chica.
+    pub fn ventana_maxima(&self) -> u32 {
+        (self.anticipacion_maxima as usize).min(self.maximo_paginas / 4) as u32
+    }
+
+    pub fn anotar_anticipo(&mut self, a: Anticipo) {
+        if self.anticipos.len() >= MAXIMO_ANTICIPOS {
+            self.anticipos.pop_front();
+        }
+        self.anticipos.push_back(a);
+    }
+
+    pub fn hay_anticipos(&self) -> bool {
+        !self.anticipos.is_empty()
+    }
+
+    /// Si hay alguno de quien lee en secuencia.
+    pub fn hay_anticipo_seguro(&self) -> bool {
+        self.anticipos.iter().any(|a| a.seguro)
+    }
+
+    /// Una parte del próximo anticipo, a lo más `PAGINAS_POR_ANTICIPO`. Los que
+    /// no son seguros, solo con `ocioso`.
+    pub fn siguiente_anticipo(&mut self, ocioso: bool) -> Option<Anticipo> {
+        let i = self.anticipos.iter().position(|a| a.seguro).or_else(|| (ocioso && self.hay_anticipos()).then_some(0))?;
+        let a = &mut self.anticipos[i];
+        let parte = Anticipo { hasta: a.hasta.min(a.desde + PAGINAS_POR_ANTICIPO - 1), ..*a };
+        a.desde = parte.hasta + 1;
+        if a.desde > a.hasta {
+            self.anticipos.remove(i);
+        }
+        Some(parte)
+    }
+
+    /// Trae lo que falte de un anticipo, si la caché todavía conoce el archivo.
+    /// Es de mejor esfuerzo: un fallo del formato aquí lo vuelve a encontrar la
+    /// lectura que sí lo pida.
+    pub fn anticipar(&mut self, fs: &mut dyn SistemaArchivos, a: &Anticipo) {
+        let Some(tamano) = self.nodos.get(&(a.vol, a.nodo)).map(|e| e.tamano) else { return };
+        let hasta = a.hasta.min(tamano.div_ceil(PAGINA as u64).saturating_sub(1));
+        if tamano > 0 && a.desde <= hasta {
+            let _ = self.asegurar_paginas(a.vol, fs, a.nodo, a.desde, hasta, true);
+        }
     }
 
     /// Escribe en la caché; las páginas tocadas quedan sucias. Devuelve
@@ -540,27 +666,20 @@ impl CachePaginas {
             let p = actual / PAGINA as u64;
             let dentro = (actual % PAGINA as u64) as usize;
             let trozo = (PAGINA - dentro).min(origen.len() - hecho);
-            let clave = (vol, nodo, p);
-            if !self.paginas.contains_key(&clave) {
-                if dentro == 0 && trozo == PAGINA {
-                    self.insertar_pagina(clave, pagina_en_ceros(), false);
-                } else if let Err(e) = self.cargar_tramo(vol, fs, nodo, p, 1, false) {
+            if !self.tiene(vol, nodo, p) && (dentro != 0 || trozo != PAGINA) {
+                if let Err(e) = self.cargar_tramo(vol, fs, nodo, p, 1, false) {
                     if hecho == 0 {
                         return Err(e);
                     }
                     break;
                 }
             }
-            let ya_sucia = {
-                let pagina = self.paginas.get_mut(&clave).expect("recién puesta");
-                pagina.datos[dentro..dentro + trozo].copy_from_slice(&origen[hecho..hecho + trozo]);
-                core::mem::replace(&mut pagina.sucia, true)
+            let marco = match self.marco_de(vol, nodo, p) {
+                Some(marco) => marco,
+                None => self.agregar_pagina(vol, nodo, p),
             };
-            if !ya_sucia {
-                self.total_sucias += 1;
-                self.est_mut(vol, nodo).sucias.insert(p);
-            }
-            self.tocar(clave);
+            self.marcos.datos_mut(marco)[dentro..dentro + trozo].copy_from_slice(&origen[hecho..hecho + trozo]);
+            self.ensuciar_pagina(marco);
             hecho += trozo;
         }
         let quien = self.escritor;
@@ -603,15 +722,14 @@ impl CachePaginas {
                 self.est_mut(vol, nodo).tamano_formato = nuevo;
             }
             let primera_fuera = nuevo.div_ceil(PAGINA as u64);
-            let fuera: Vec<ClavePagina> =
-                self.paginas.range((vol, nodo, primera_fuera)..=(vol, nodo, u64::MAX)).map(|(k, _)| *k).collect();
+            let fuera: Vec<u32> = self.est(vol, nodo).paginas.range(primera_fuera..).map(|(_, m)| *m).collect();
             for k in fuera {
                 self.quitar_pagina(k);
             }
             let resto = (nuevo % PAGINA as u64) as usize;
             if resto != 0 {
-                if let Some(p) = self.paginas.get_mut(&(vol, nodo, nuevo / PAGINA as u64)) {
-                    p.datos[resto..].fill(0);
+                if let Some(marco) = self.marco_de(vol, nodo, nuevo / PAGINA as u64) {
+                    self.marcos.datos_mut(marco)[resto..].fill(0);
                 }
             }
             let e = self.est_mut(vol, nodo);
@@ -650,11 +768,15 @@ impl CachePaginas {
             return Ok(());
         }
         let validos = ((tamano - inicio).min(PAGINA as u64)) as usize;
-        let mut nueva = pagina_en_ceros();
         let n = validos.min(datos.len());
-        nueva[..n].copy_from_slice(&datos[..n]);
-        let clave = (vol, nodo, pagina);
-        self.insertar_pagina(clave, nueva, true);
+        let marco = match self.marco_de(vol, nodo, pagina) {
+            Some(marco) => marco,
+            None => self.agregar_pagina(vol, nodo, pagina),
+        };
+        let copia = self.marcos.datos_mut(marco);
+        copia[..n].copy_from_slice(&datos[..n]);
+        copia[n..].fill(0);
+        self.ensuciar_pagina(marco);
         let quien = self.escritor;
         let e = self.est_mut(vol, nodo);
         e.mtime = Some(ahora);
@@ -666,12 +788,9 @@ impl CachePaginas {
     /// Descarta la copia de las páginas limpias de un rango (cambió por otro
     /// camino) y devuelve cuántas quitó.
     pub fn invalidar_rango(&mut self, vol: IdVolumen, nodo: Nodo, desde: u64, hasta: u64) -> usize {
-        let limpias: Vec<ClavePagina> = self
-            .paginas
-            .range((vol, nodo, desde)..=(vol, nodo, hasta))
-            .filter(|(_, p)| !p.sucia)
-            .map(|(k, _)| *k)
-            .collect();
+        let Some(e) = self.nodos.get(&(vol, nodo)) else { return 0 };
+        let limpias: Vec<u32> =
+            e.paginas.range(desde..=hasta).map(|(_, m)| *m).filter(|m| !self.paginas[*m as usize].sucia).collect();
         let n = limpias.len();
         for k in limpias {
             self.quitar_pagina(k);
@@ -715,7 +834,9 @@ impl CachePaginas {
         let quien = e.escritor;
         fs.poner_hora(hora);
         fs.poner_credencial(quien);
-        let resultado = self.escribir_paginas(vol, fs, nodo, &sucias, tamano);
+        let mut buf = core::mem::take(&mut self.trabajo);
+        let resultado = self.escribir_paginas(vol, fs, nodo, &sucias, tamano, &mut buf);
+        self.trabajo = buf;
         if resultado.is_ok() && !self.est(vol, nodo).sucias.is_empty() {
             self.est_mut(vol, nodo).reintentar_desde = 0;
             return Ok(false);
@@ -734,6 +855,7 @@ impl CachePaginas {
                 e.mtime = None;
                 e.reintentar_desde = 0;
                 self.quitar_sucio(vol, nodo);
+                self.por_podar.push((vol, nodo));
                 Ok(true)
             }
             Err(error) => {
@@ -751,6 +873,7 @@ impl CachePaginas {
         nodo: Nodo,
         sucias: &[u64],
         tamano: u64,
+        buf: &mut Vec<u8>,
     ) -> Result<(), ErrorArchivos> {
         let mut i = 0usize;
         while i < sucias.len() {
@@ -759,7 +882,9 @@ impl CachePaginas {
             if inicio >= tamano {
                 // Una página entera después del final no debería existir:
                 // se descarta.
-                self.quitar_pagina((vol, nodo, primera));
+                if let Some(marco) = self.marco_de(vol, nodo, primera) {
+                    self.quitar_pagina(marco);
+                }
                 i += 1;
                 continue;
             }
@@ -769,12 +894,11 @@ impl CachePaginas {
             }
             let fin_bytes = ((sucias[j - 1] + 1) * PAGINA as u64).min(tamano);
             let largo = (fin_bytes - inicio) as usize;
-            let mut buf = Vec::with_capacity(largo);
-            for k in i..j {
-                if let Some(p) = self.paginas.get(&(vol, nodo, sucias[k])) {
-                    buf.extend_from_slice(&p.datos[..]);
-                } else {
-                    buf.extend_from_slice(&[0u8; PAGINA]);
+            buf.clear();
+            for p in &sucias[i..j] {
+                match self.marco_de(vol, nodo, *p) {
+                    Some(marco) => buf.extend_from_slice(self.marcos.datos(marco)),
+                    None => buf.extend_from_slice(&[0u8; PAGINA]),
                 }
             }
             buf.truncate(largo);
@@ -792,15 +916,10 @@ impl CachePaginas {
             if inicio + largo as u64 > e.tamano_formato {
                 e.tamano_formato = inicio + largo as u64;
             }
-            for k in i..j {
-                let clave = (vol, nodo, sucias[k]);
-                if let Some(p) = self.paginas.get_mut(&clave) {
-                    if p.sucia {
-                        p.sucia = false;
-                        self.total_sucias -= 1;
-                    }
+            for p in &sucias[i..j] {
+                if let Some(marco) = self.marco_de(vol, nodo, *p) {
+                    self.limpiar_pagina(marco);
                 }
-                self.est_mut(vol, nodo).sucias.remove(&sucias[k]);
             }
             i = j;
         }
@@ -830,9 +949,9 @@ impl CachePaginas {
 
     /// Olvida todo lo del archivo, sucio incluido (el archivo ya no existe).
     pub fn olvidar_nodo(&mut self, vol: IdVolumen, nodo: Nodo) {
-        let claves: Vec<ClavePagina> = self.paginas.range((vol, nodo, 0)..=(vol, nodo, u64::MAX)).map(|(k, _)| *k).collect();
-        for k in claves {
-            self.quitar_pagina(k);
+        let marcos: Vec<u32> = self.nodos.get(&(vol, nodo)).map(|e| e.paginas.values().copied().collect()).unwrap_or_default();
+        for m in marcos {
+            self.quitar_pagina(m);
         }
         self.quitar_sucio(vol, nodo);
         self.nodos.remove(&(vol, nodo));
@@ -849,44 +968,37 @@ impl CachePaginas {
     /// Suelta el estado de los archivos que ya no tienen páginas ni nada por
     /// llevar.
     fn podar(&mut self) {
-        let vacios: Vec<ClaveNodo> =
-            self.nodos.iter().filter(|(_, e)| e.paginas == 0 && !e.necesita_vaciar()).map(|(k, _)| *k).collect();
-        for k in vacios {
-            self.nodos.remove(&k);
+        while let Some(k) = self.por_podar.pop() {
+            if self.nodos.get(&k).is_some_and(|e| e.paginas.is_empty() && !e.necesita_vaciar()) {
+                self.nodos.remove(&k);
+            }
         }
     }
 
     /// Saca páginas limpias, las menos usadas, hasta que la caché no pase de
     /// su máximo. Devuelve cuántas páginas de más quedan (todas sucias).
     pub fn desalojar_exceso(&mut self) -> usize {
-        while self.paginas.len() > self.maximo_paginas {
-            let candidata = self.lru.values().copied().find(|k| self.paginas.get(k).map(|p| !p.sucia).unwrap_or(false));
-            match candidata {
-                Some(k) => {
-                    self.quitar_pagina(k);
-                    self.contadores.desalojadas += 1;
-                }
-                None => break,
-            }
+        while self.cantidad > self.maximo_paginas
+            && let Some(marco) = self.limpias.primero()
+        {
+            self.quitar_pagina(marco);
+            self.contadores.desalojadas += 1;
         }
         self.podar();
-        self.paginas.len().saturating_sub(self.maximo_paginas)
+        self.cantidad.saturating_sub(self.maximo_paginas)
     }
 
     /// Suelta hasta `cuantas` páginas limpias, las menos usadas (presión de
-    /// memoria). Devuelve cuántas soltó.
+    /// memoria), y devuelve su memoria al núcleo. Dice cuántas soltó.
     pub fn liberar_limpias(&mut self, cuantas: usize) -> usize {
-        let elegidas: Vec<ClavePagina> = self
-            .lru
-            .values()
-            .copied()
-            .filter(|k| self.paginas.get(k).map(|p| !p.sucia).unwrap_or(false))
-            .take(cuantas)
-            .collect();
-        let n = elegidas.len();
-        for k in elegidas {
-            self.quitar_pagina(k);
+        let mut n = 0usize;
+        while n < cuantas
+            && let Some(marco) = self.limpias.primero()
+        {
+            self.quitar_pagina(marco);
+            n += 1;
         }
+        self.marcos.devolver();
         self.contadores.liberadas_por_presion += n as u64;
         self.podar();
         n
