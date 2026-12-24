@@ -106,9 +106,7 @@ impl Gcm {
                 n = n.wrapping_add(1);
             }
             self.aes.cifrar_bloques(&mut k);
-            for (d, k) in parte.iter_mut().zip(k) {
-                *d ^= k;
-            }
+            crate::sumar_flujo(parte, &k);
         }
     }
 

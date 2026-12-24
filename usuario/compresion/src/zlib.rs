@@ -16,9 +16,7 @@ struct Bits {
 impl Bits {
     fn bit(&mut self, fuente: &mut impl FnMut() -> Option<u8>, n: u32) -> Result<u32, Error> {
         while self.cuenta < n {
-            let b = fuente().ok_or("zlib: el flujo comprimido se acaba antes de tiempo")?;
-            self.acumulado |= (b as u32) << self.cuenta;
-            self.cuenta += 8;
+            self.cargar(fuente)?;
         }
         let v = if n == 32 { self.acumulado } else { self.acumulado & ((1u32 << n) - 1) };
         self.acumulado = if n == 32 { 0 } else { self.acumulado >> n };
@@ -26,16 +24,30 @@ impl Bits {
         Ok(v)
     }
 
+    fn cargar(&mut self, fuente: &mut impl FnMut() -> Option<u8>) -> Result<(), Error> {
+        let b = fuente().ok_or("zlib: el flujo comprimido se acaba antes de tiempo")?;
+        self.acumulado |= (b as u32) << self.cuenta;
+        self.cuenta += 8;
+        Ok(())
+    }
+
     fn alinear(&mut self) {
         self.acumulado = 0;
         self.cuenta = 0;
     }
 }
+
+/// Los códigos de hasta estos bits se resuelven con una consulta.
+const BITS_TABLA: u32 = 9;
+
 /// Código de Huffman canónico: cuántos códigos hay de cada largo y los
 /// símbolos ordenados por código.
 struct Huffman {
     cuenta: [u16; 16],
     simbolos: Vec<u16>,
+    /// Por cada valor de los próximos `BITS_TABLA` bits, `símbolo << 4 | largo`
+    /// del código con que empiezan; 0 si ninguno corto.
+    rapida: Vec<u16>,
 }
 
 impl Huffman {
@@ -58,17 +70,49 @@ impl Huffman {
         for l in 1..15 {
             desp[l + 1] = desp[l] + cuenta[l];
         }
+        // El primer código de cada largo.
+        let mut siguiente = [0u16; 16];
+        for l in 1..16 {
+            siguiente[l] = (siguiente[l - 1] + cuenta[l - 1]) << 1;
+        }
         let mut simbolos = alloc::vec![0u16; largos.len()];
+        let mut rapida = alloc::vec![0u16; 1 << BITS_TABLA];
         for (s, &l) in largos.iter().enumerate() {
             if l != 0 {
                 simbolos[desp[l as usize] as usize] = s as u16;
                 desp[l as usize] += 1;
+                if u32::from(l) <= BITS_TABLA {
+                    let codigo = siguiente[l as usize];
+                    siguiente[l as usize] += 1;
+                    // En el flujo el código llega con su primer bit abajo.
+                    let mut i = usize::from(codigo.reverse_bits() >> (16 - l));
+                    while i < rapida.len() {
+                        rapida[i] = (s as u16) << 4 | u16::from(l);
+                        i += 1 << l;
+                    }
+                }
             }
         }
-        Ok(Huffman { cuenta, simbolos })
+        Ok(Huffman { cuenta, simbolos, rapida })
     }
 
     fn decodificar(&self, bits: &mut Bits, fuente: &mut impl FnMut() -> Option<u8>) -> Result<u16, Error> {
+        // Solo se pide otro byte si el código no cabe en los bits que ya hay:
+        // así no se lee nada más allá del final del flujo.
+        loop {
+            let e = self.rapida[bits.acumulado as usize & ((1 << BITS_TABLA) - 1)];
+            let largo = u32::from(e & 15);
+            if largo != 0 && largo <= bits.cuenta {
+                bits.acumulado >>= largo;
+                bits.cuenta -= largo;
+                return Ok(e >> 4);
+            }
+            if bits.cuenta >= BITS_TABLA {
+                break;
+            }
+            bits.cargar(fuente)?;
+        }
+        // Un código largo o inválido, bit a bit.
         let mut codigo: i32 = 0;
         let mut primero: i32 = 0;
         let mut indice: i32 = 0;
@@ -265,9 +309,13 @@ impl Inflador {
                             return Err("zlib: los datos descomprimidos pasan del tamaño esperado");
                         }
                         let inicio = salida.len() - distancia;
-                        for i in 0..largo {
-                            let b = salida[inicio + i];
-                            salida.push(b);
+                        // Si la coincidencia se pisa a sí misma, lo copiado
+                        // es periódico y cada vuelta puede copiar el doble.
+                        let mut quedan = largo;
+                        while quedan > 0 {
+                            let n = quedan.min(salida.len() - inicio);
+                            salida.extend_from_within(inicio..inicio + n);
+                            quedan -= n;
                         }
                     }
                 }
