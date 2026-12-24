@@ -257,10 +257,7 @@ impl<B: AparatoBloques> Volumen<B> {
         if ino.enlaces() == 0 {
             self.liberar_nodo_total(&mut ino)?;
         } else {
-            let tam = ino.tamano(self.r.dir_grande);
-            self.truncar_contenido_interno(&mut ino, tam, false)?;
-            self.huerfano_quitar(&mut ino)?;
-            self.escribir_inodo(&ino)?;
+            self.terminar_de_liberar(n)?;
         }
         self.paso_intermedio()
     }
