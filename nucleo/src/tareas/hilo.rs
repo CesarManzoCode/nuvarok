@@ -538,6 +538,10 @@ impl Hilo {
             rflags: crate::cpu::interrupciones::banderas_seguras(0),
             ..RegistrosGenerales::default()
         };
+        if self.proceso.esta_terminado() {
+            // Su espacio ya no tiene memoria: el error es este, no el de escribir.
+            return Err(Error::EstadoIncorrecto);
+        }
         // El valor de retorno falso: 0 en [rsp], escrito antes de arrancar.
         self.proceso.espacio().escribir(rsp, &0u64.to_ne_bytes())?;
         // Su pila sombra de usuario, si está elegida (I-022).

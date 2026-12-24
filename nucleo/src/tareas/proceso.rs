@@ -10,10 +10,9 @@
 //!   en morir lo finaliza. Si nunca arrancó, se finaliza en el acto.
 //! - Al finalizar: guarda el código de salida, deja de sostener su tabla de
 //!   manijas (que se cierra entera si era el último proceso que la sostenía),
-//!   suelta el mapa de puertos y los símbolos, sale de su grupo y activa
-//!   `TERMINADO`. El objeto sigue vivo mientras haya manijas (para leer el
-//!   código); su espacio se libera con la última referencia (el proceso o las
-//!   manijas del espacio).
+//!   suelta el mapa de puertos, los símbolos y la memoria de su espacio
+//!   (`Espacio::cerrar`), sale de su grupo y activa `TERMINADO`. El objeto
+//!   sigue vivo mientras haya manijas (para leer el código), ya sin memoria.
 //! - Si se cierra la última manija de un proceso que nunca arrancó, se
 //!   finaliza (así no quedan ciclos de manijas).
 //!
@@ -118,8 +117,8 @@ impl Proceso {
     /// Como `nuevo`, para un `espacio` que comparte la zona anfitriona de
     /// `anfitrion`: hereda los símbolos que tenga ahora (es el mismo
     /// programa) y, con `manijas`, usa su misma tabla de manijas.
-    /// `anfitrion` puede haber terminado: su zona sigue mientras haya manijas
-    /// suyas, y su tabla mientras otro proceso la sostenga.
+    /// `anfitrion` puede haber terminado: su zona sigue mientras la use otro
+    /// proceso sin terminar, y su tabla mientras otro proceso la sostenga.
     pub fn nuevo_junto_a(
         grupo: &Arc<Grupo>,
         nombre: &str,
@@ -317,7 +316,12 @@ impl Proceso {
             let posicion = hilos.lista.iter().position(|h| core::ptr::eq(Arc::as_ptr(h), hilo));
             let quitado = posicion.map(|i| hilos.lista.swap_remove(i));
             hilos.vivos -= 1;
-            (hilos.vivos == 0 && !self.del_nucleo, quitado)
+            let ultimo = hilos.vivos == 0 && !self.del_nucleo;
+            if ultimo {
+                // Desde aquí no arranca otro: `finalizar` suelta la memoria.
+                hilos.terminando = true;
+            }
+            (ultimo, quitado)
         };
         drop(quitado);
         if ultimo {
@@ -378,7 +382,9 @@ impl Proceso {
         }
     }
 
-    /// Finaliza el proceso (una sola vez).
+    /// Finaliza el proceso (una sola vez), sin hilos vivos: ninguno vuelve a
+    /// usuario ni toca memoria de usuario. Cerrar manijas y soltar el espacio
+    /// toma cerrojos: corre en un hilo, con interrupciones y sin candados.
     fn finalizar(&self) {
         if self.terminado.swap(true, Ordering::AcqRel) {
             return;
@@ -403,6 +409,9 @@ impl Proceso {
         }
         let simbolos = self.simbolos.lock().take();
         drop(simbolos);
+        // Antes de `TERMINADO`: quien espera el fin ve la memoria ya libre,
+        // aunque queden manijas del proceso, de sus hilos o del espacio.
+        self.espacio.cerrar();
         if self.en_grupo.swap(false, Ordering::AcqRel) {
             self.grupo.quitar_proceso(self);
             PROCESOS_VIVOS.fetch_sub(1, Ordering::Relaxed);
