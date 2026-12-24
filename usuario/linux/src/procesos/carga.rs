@@ -16,7 +16,7 @@ use biblioteca as nv;
 use nv::interfaz::EstadoHuesped;
 
 use super::bucle::{self, Comienzo};
-use super::{fin, futex, prctl, ptrace, rseq};
+use super::{fin, futex, landlock, prctl, ptrace, rseq};
 use crate::archivo::{Abierto, Estado, modo, o};
 use crate::archivos::rutas::{self, ACTUAL, Lugar, Opciones};
 use crate::errno::{Errno, Res};
@@ -141,7 +141,11 @@ fn con_opcion(l: &Lugar, cual: &str) -> bool {
 
 impl Programa {
     fn abrir(h: &Hilo, origen: &Origen<'_>) -> Res<Programa> {
-        let lugar = rutas::resolver(h, origen.dirfd, origen.ruta, origen.opciones)?;
+        let mut lugar = rutas::resolver(h, origen.dirfd, origen.ruta, origen.opciones)?;
+        if landlock::de_archivos(h).is_some() {
+            // Que lo comprobado sea lo que se abre.
+            lugar = rutas::sostener(h, &lugar)?;
+        }
         let estado = lugar.nodo.estado(h)?;
         if origen.opciones.sin_seguir_ultimo && estado.es(modo::ENLACE) {
             return Err(Errno::ELOOP);
@@ -149,6 +153,7 @@ impl Programa {
         if !estado.es(modo::REGULAR) || con_opcion(&lugar, "noexec") || !puede_ejecutar(h, &estado) {
             return Err(Errno::EACCES);
         }
+        landlock::al_ejecutar(h, &lugar, &estado)?;
         let archivo = lugar.nodo.clone().abrir(h, o::SOLO_LEER)?;
         let abierto = Abierto::nuevo(archivo, o::SOLO_LEER, Some(lugar.clone()));
         // Pasar del fin costaría otra lectura solo para saber que acabó.
@@ -767,6 +772,7 @@ fn volverse_principal(h: &Arc<Hilo>) -> Arc<Hilo> {
     *nuevo.depuracion.tomar() = depuracion;
     let filtros = h.datos.filtros.tomar().clone();
     *nuevo.datos.filtros.tomar() = filtros;
+    landlock::heredar(h, &nuevo);
     let espacios = h.datos.espacios.tomar().clone();
     *nuevo.datos.espacios.tomar() = espacios;
     nuevo.datos.holgura.store(h.datos.holgura.load(Ordering::Relaxed), Ordering::Relaxed);

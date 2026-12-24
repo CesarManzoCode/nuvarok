@@ -15,6 +15,7 @@ pub mod espacios;
 pub mod fin;
 pub mod futex;
 pub mod informe;
+pub mod landlock;
 pub mod llamadas;
 pub mod nacer;
 pub mod planificacion;
@@ -33,6 +34,8 @@ pub struct DatosHilo {
     /// Ya no usa la memoria con que nació: quien hizo `vfork` puede seguir.
     pub solto_memoria: AtomicBool,
     pub filtros: Mutex<seccomp::Estado>,
+    /// Lo que se prohibió a sí mismo o heredó prohibido.
+    pub dominio: Mutex<Option<Arc<landlock::Dominio>>>,
     /// Hay algo que mirar antes de cada llamada (`filtros` o `desvio`).
     pub vigilado: AtomicBool,
     /// `PR_SET_SYSCALL_USER_DISPATCH`.

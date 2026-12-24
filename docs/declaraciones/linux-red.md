@@ -3,9 +3,9 @@ id: linux-red
 tipo: declaracion
 capa: personalidad
 codigo: usuario/linux/src/red.rs y usuario/linux/src/red/
-depende_de: [linux, red, biblioteca]
+depende_de: [linux, linux-procesos, red, biblioteca]
 decisiones: [D-011, D-016, D-017, D-022, D-029, D-031, D-035, D-054]
-errores: []
+errores: [E-308]
 zonas_protegidas:
   - ruta: usuario/linux/src/red/unix.rs#recolectar
     huella: ""
@@ -38,6 +38,11 @@ y `resolv.conf`. Los errores son los que da Linux.
   sockets de Internet se crean y conectar da `ENETUNREACH`; netlink da
   `EPROTONOSUPPORT`; `/proc/net` va vacío; los nombres abstractos son propios.
   Un socket sigue siendo del espacio donde se creó.
+- **Landlock** ([linux-procesos](linux-procesos.md)): se comprueba el puerto al
+  ligar, conectar y mandar datagramas con destino, y de los locales, quién creó
+  el enchufe al que se le habla (`Comun::dominio_creador`)
+  ([E-308](../errores/E-308.md); 2026-12-23, escrito, sin probar en la máquina
+  real).
 - **Interfaces** (`interfaces.rs`): `lo` es la 1 y las demás su id más 1; los
   ioctl `SIOCGIF*`.
 - **Para la personalidad misma**: `escuchar_interno(mundo, ruta)` da una

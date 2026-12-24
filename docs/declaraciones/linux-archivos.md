@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -58,6 +58,13 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   aparato, sin abrir el aparato: `fstat`, `readlinkat(fd, "")`, `fchownat` con
   `AT_EMPTY_PATH` y `/proc/self/fd/N` son de ese nodo aunque lo renombren.
   Cambiar los permisos de un enlace da `EOPNOTSUPP`.
+- Con un dominio de Landlock ([linux-procesos](linux-procesos.md)) abrir va en
+  dos pasos (`abrir_restringido`): primero se sostiene lo que nombra la ruta,
+  como con `O_PATH`, y se le pregunta al servicio dónde está; después se
+  comprueba y se abre esa misma apertura. Crear, quitar, renombrar, enlazar,
+  truncar y ejecutar sostienen antes su lugar (`sostener`). Son varios viajes
+  más, solo para quien se restringió ([E-308](../errores/E-308.md); 2026-12-23,
+  escrito, sin probar en la máquina real).
 - Al juntarse 256 cambios se corrige todo lo guardado y quedan los últimos 128;
   a lo que le falten más se le pregunta con `UBICAR` (`recortar_cambios`).
 - Un cambio de nombre de directorio y su anotación van de uno en uno

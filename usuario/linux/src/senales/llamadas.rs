@@ -191,13 +191,17 @@ fn info_de(h: &Hilo, s: i32, cod: i32) -> Info {
     Info::de_proceso(s, cod, h.proceso.pid, h.credenciales().uid)
 }
 
-/// `h` puede mandarle `s` a `p` (`kill(2)`).
-fn permitido(h: &Hilo, p: &Proceso, s: i32) -> bool {
+/// `h` puede mandarle `s` a `p`, o a su hilo `t` (`kill(2)`).
+fn permitido(h: &Hilo, p: &Proceso, t: Option<&Hilo>, s: i32) -> bool {
     if p.pid == h.proceso.pid {
         return true;
     }
     // Un zombi sin hilos no recibe nada: no hay qué proteger.
-    let Some(destino) = p.hilo_principal().map(|t| t.credenciales()) else { return true };
+    let Some(principal) = p.hilo_principal() else { return true };
+    if !crate::procesos::landlock::puede_avisar(h, t.unwrap_or(&principal)) {
+        return false;
+    }
+    let destino = principal.credenciales();
     let c = h.credenciales();
     // CAP_KILL.
     c.puede(5)
@@ -215,7 +219,7 @@ fn kill(h: &Hilo, pid: i32, s: i32) -> Res {
     let i = info_de(h, s, codigo::USUARIO);
     if pid > 0 {
         let p = proceso_de_numero(pid)?;
-        if !permitido(h, &p, s) {
+        if !permitido(h, &p, None, s) {
             return Err(Errno::EPERM);
         }
         a_proceso(&p, i)?;
@@ -235,7 +239,7 @@ fn kill(h: &Hilo, pid: i32, s: i32) -> Res {
     let mut mandada = false;
     let mut fallo = Errno::EPERM;
     for p in destinos {
-        if permitido(h, &p, s) {
+        if permitido(h, &p, None, s) {
             match a_proceso(&p, i) {
                 Ok(()) => mandada = true,
                 Err(e) => fallo = e,
@@ -260,7 +264,7 @@ fn tgkill(h: &Hilo, tgid: Option<i32>, tid: i32, s: i32) -> Res {
         None => TABLA.hilo(tid).ok_or(Errno::ESRCH)?,
     };
     comprobar_numero(s)?;
-    if !permitido(h, &t.proceso, s) {
+    if !permitido(h, &t.proceso, Some(&t), s) {
         return Err(Errno::EPERM);
     }
     a_hilo(&t, info_de(h, s, codigo::HILO))?;
@@ -276,7 +280,7 @@ fn encolar_del_programa(h: &Hilo, p: &Arc<Proceso>, t: Option<&Arc<Hilo>>, s: i3
     if (i.codigo >= 0 || i.codigo == codigo::HILO) && p.pid != h.proceso.pid {
         return Err(Errno::EPERM);
     }
-    if !permitido(h, p, s) {
+    if !permitido(h, p, t.map(|t| &**t), s) {
         return Err(Errno::EPERM);
     }
     match t {
@@ -297,13 +301,13 @@ fn pidfd_send_signal(h: &Hilo, fd: i32, s: i32, info: u64, banderas: u64) -> Res
         return Err(Errno::ESRCH);
     }
     comprobar_numero(s)?;
-    if !permitido(h, &p, s) {
+    if !permitido(h, &p, None, s) {
         return Err(Errno::EPERM);
     }
     if banderas == 4 {
         let grupo = p.grupo.load(Ordering::SeqCst);
         let i = info_de(h, s, codigo::USUARIO);
-        for q in TABLA.del_grupo(grupo).iter().filter(|q| permitido(h, q, s)) {
+        for q in TABLA.del_grupo(grupo).iter().filter(|q| permitido(h, q, None, s)) {
             a_proceso(q, i)?;
         }
         return Ok(0);

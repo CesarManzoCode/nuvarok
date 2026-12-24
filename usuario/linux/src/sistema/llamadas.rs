@@ -507,7 +507,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         246 | 320 => sin_soporte(h, cap::SYS_BOOT),
 
         // sysfs, modify_ldt, _sysctl, módulos viejos, quotactl, nfsservctl,
-        // getpmsg, vserver, llaves, perf, bpf, landlock y lsm: este Linux no
+        // getpmsg, vserver, llaves, perf, bpf y lsm: este Linux no
         // los tiene.
         _ => Err(Errno::ENOSYS),
     }

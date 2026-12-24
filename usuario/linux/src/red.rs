@@ -33,13 +33,13 @@ use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::espera::{Cola, esperar};
 use crate::hilo::Hilo;
-use crate::procesos::espacios;
+use crate::procesos::{espacios, landlock};
 use crate::senales::{Info, num};
 use crate::usuario::{self, Destino, Origen};
 
 use mensajes::{Control, Envio, Recibido};
 
-mod af {
+pub(crate) mod af {
     pub const UNIX: i32 = 1;
     pub const INET: i32 = 2;
     pub const INET6: i32 = 10;
@@ -47,7 +47,7 @@ mod af {
     pub const PACKET: i32 = 17;
 }
 
-mod tipo {
+pub(crate) mod tipo {
     pub const FLUJO: i32 = 1;
     pub const DATAGRAMA: i32 = 2;
     pub const CRUDO: i32 = 3;
@@ -163,6 +163,8 @@ pub(crate) struct Comun {
     pub gid: u32,
     pub cola: Cola,
     pub op: Mutex<Opciones>,
+    /// Donde estaba el hilo que lo creó, si es local (`procesos::landlock`).
+    pub dominio_creador: Mutex<Option<Arc<landlock::Dominio>>>,
 }
 
 static INODOS: AtomicU64 = AtomicU64::new(1000);
@@ -193,6 +195,7 @@ impl Comun {
                 minimo: 1,
                 otras: BTreeMap::new(),
             }),
+            dominio_creador: Mutex::new(None),
         })
     }
 
@@ -397,6 +400,9 @@ pub(crate) struct Socket {
 
 impl Socket {
     fn enviar_con_senal(&self, h: &Hilo, origen: &mut Origen<'_>, e: &mut Envio, espera: bool) -> Res<usize> {
+        if let Some(dir) = e.destino.as_deref().filter(|_| self.p.comun().tipo == tipo::DATAGRAMA) {
+            landlock::al_salir(h, self.p.comun(), dir, || self.p.nombre_propio())?;
+        }
         let r = self.p.enviar(h, origen, e, espera);
         if r == Err(Errno::EPIPE) && self.p.comun().tipo == tipo::FLUJO && e.banderas & msg::NOSIGNAL == 0 {
             tubo_roto(h);
@@ -478,7 +484,9 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         42 => {
             let dir = mensajes::leer_direccion(a[1], a[2])?;
             let abierto = h.descriptores().obtener(fd)?;
-            socket_de(&abierto)?.p.conectar(h, &dir, abierto.espera()).map(|()| 0)
+            let p = &socket_de(&abierto)?.p;
+            landlock::al_salir(h, p.comun(), &dir, || p.nombre_propio())?;
+            p.conectar(h, &dir, abierto.espera()).map(|()| 0)
         }
         43 => aceptar(h, fd, a[1], a[2], 0),
         288 => aceptar(h, fd, a[1], a[2], a[3] as u32),
@@ -524,7 +532,9 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         49 => {
             let dir = mensajes::leer_direccion(a[1], a[2])?;
             let abierto = h.descriptores().obtener(fd)?;
-            socket_de(&abierto)?.p.ligar(h, &dir).map(|()| 0)
+            let p = &socket_de(&abierto)?.p;
+            landlock::al_ligar(h, p.comun(), &dir)?;
+            p.ligar(h, &dir).map(|()| 0)
         }
         50 => {
             let abierto = h.descriptores().obtener(fd)?;

@@ -3,9 +3,9 @@ id: linux-procesos
 tipo: declaracion
 capa: personalidad
 codigo: usuario/linux/src/procesos.rs, usuario/linux/src/procesos/, usuario/linux/src/memoria.rs, usuario/linux/src/memoria/, usuario/linux/src/hilo.rs, usuario/linux/src/proceso.rs
-depende_de: [biblioteca, comun, llamadas, memoria, linux-sistema]
+depende_de: [biblioteca, comun, llamadas, memoria, linux-sistema, linux-archivos, linux-red]
 decisiones: [D-011, D-021, D-029, D-031, D-035, D-059]
-errores: []
+errores: [E-308]
 zonas_protegidas:
   - ruta: usuario/linux/src/procesos/copia.rs#copiar
     huella: ""
@@ -19,6 +19,9 @@ zonas_protegidas:
   - ruta: usuario/linux/src/memoria/paso.rs#correr_una
     huella: ""
     motivo: Corre una instrucción del programa fuera de su lugar.
+  - ruta: usuario/linux/src/procesos/landlock.rs
+    huella: ""
+    motivo: Es el encierro que un programa se pone a sí mismo; un error lo deja salir sin que nadie lo note.
 ---
 
 # linux-procesos
@@ -31,6 +34,12 @@ zonas_protegidas:
 - `futex`: claves por memoria y desplazamiento en lo compartido, por espacio y dirección en lo privado. Con herencia de prioridad se le presta al dueño por el futex del núcleo.
 - Memoria: el núcleo prohíbe escritura y ejecución a la vez. Una zona con las dos alterna página por página en el fallo; si dos hilos se la disputan, la escritura se corre sola, instrucción por instrucción, en `paso`.
 - `seccomp` estricto y por filtros BPF, interpretados; lo que un filtro permite sin mirar argumentos se guarda en una tabla. Sin oyente en otro proceso (`NEW_LISTENER` da `EINVAL`).
+- Landlock (`landlock.rs`), versión 11 ([E-308](../errores/E-308.md); 2026-12-23, escrito, sin probar en la máquina real). Las reglas son un descriptor; `restrict_self` hace con su copia una capa más del dominio del hilo (16 como mucho), que se hereda, sobrevive a `exec` y no se quita. Algo se permite si lo permiten todas las capas.
+  - Archivos: los 17 derechos. Una regla sobre un directorio vale para todo lo que esté debajo, por cualquier montaje; sobre otra cosa, solo para ella. Lo que no está en el árbol (tuberías, `memfd`) no se restringe. Truncar y controlar aparatos se deciden al abrir y viajan con el descriptor.
+  - Mover o enlazar entre directorios distintos pide siempre permiso (`EXDEV` si falta), y nada puede ganar derechos al moverse. Montar y desmontar dan `EPERM`.
+  - Red: ligar y salir por puerto, TCP y UDP (`EACCES`). Enchufes abstractos y señales hacia fuera del dominio, `EPERM`.
+  - Mirar dentro de otro proceso (`ptrace`, su memoria, `pidfd_getfd`, lo privado de `/proc`) solo hacia el mismo dominio o uno de más adentro.
+  - Las banderas de registro se aceptan sin efecto: no hay auditoría.
 - Espacios de nombres (`espacios.rs`), con `clone`, `clone3` y `unshare`: de usuario, de red y de comunicación. El de usuario da todas las capacidades sobre él y ninguna sobre la distribución; su mapa admite un solo renglón, el de quien lo creó con su mismo número (los identificadores no se traducen), y `setuid` y `setgid` de un archivo no valen dentro. Con él, `chroot` sin ser root.
 - Los demás espacios dan `EPERM`. `unshare(CLONE_NEWPID)` se acepta, pero después crear un proceso da `ENOMEM`, como en uno cuyo primer proceso ya murió. `setns` no entra en ninguno.
 - `Ctrl+T` en una terminal en modo canónico escribe en ella qué hace cada proceso de su sesión (`informe.rs`): la llamada en que está su hilo principal, desde cuándo y sobre qué descriptores, cuántos hilos hay en cada llamada, qué tiene en la pantalla y qué llamadas pidió que no existen.
@@ -46,6 +55,7 @@ Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve,
 - `copiar`: devuelve cuántos bytes pudo, exacto; `leer_cadena` y los `iovec` dependen de eso.
 - `confirmar` y `relevar`: desde que se arranca el hilo nuevo, el viejo no vuelve a tocar el `Hilo`.
 - `salir_hilo`: primero lo que toca memoria del programa (`limpiar_tid`, lista robusta), después soltar la memoria, después los descriptores y al final salir de las tablas.
+- `landlock.rs`: se comprueba lo que ya se sostiene abierto, y se usa eso mismo; comprobar una ruta y después volver a resolverla deja cambiarla en medio.
 - `correr_una`: la copia de la instrucción corrige `rip`, la dirección que deja un `call` y los registros que presta.
 
 ## Dónde tener más cuidado
@@ -58,7 +68,7 @@ Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve,
 - La tabla de descriptores compartida se separa sin cerrar nada (`separar_descriptores`): cerrar soltaría los candados de archivo del proceso.
 
 - `Credenciales::puede` es siempre sobre la distribución y dentro de un espacio de usuario da falso; solo lo que es del propio espacio pregunta `puede_en_su_espacio`. Cambiar una por otra deja que un programa aislado mande fuera.
-- Quien mira dentro de otro proceso (`ptrace`, su memoria, lo privado de `/proc`) pasa también por `espacios::alcanza`.
+- Quien mira dentro de otro proceso (`ptrace`, su memoria, lo privado de `/proc`) pasa también por `espacios::alcanza` y `landlock::alcanza`.
 
 ## Pruebas
 Ninguna automática todavía; se prueba con los programas de una distribución.

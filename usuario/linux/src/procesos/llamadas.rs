@@ -6,7 +6,7 @@ use core::cmp::Ordering as Orden;
 use core::sync::atomic::Ordering;
 
 use super::nacer::{self, clon};
-use super::{carga, espacios, fin, futex, planificacion, prctl, ptrace, rseq, seccomp};
+use super::{carga, espacios, fin, futex, landlock, planificacion, prctl, ptrace, rseq, seccomp};
 use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
@@ -76,6 +76,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         317 => seccomp::atender(h, a[0] as u32, a[1] as u32, a[2]),
         322 => carga::execveat(&propio(h)?, a),
         334 => rseq::registrar(h, a[0], a[1] as u32, a[2] as u32, a[3] as u32),
+        444..=446 => landlock::atender(h, n, a),
         435 => nacer::clone3(&propio(h)?, a[0], a[1]),
         // `set_thread_area` y `get_thread_area` son de 32 bits.
         _ => Err(Errno::ENOSYS),
