@@ -35,30 +35,40 @@ pub struct Dev<B: AparatoBloques> {
     /// reproducir el diario `$LogFile` y revisar el resultado antes de decidir
     /// si se confirma en el aparato o se descarta sin haberlo tocado.
     sim: Option<BTreeMap<u64, Vec<u8>>>,
+    /// Bytes traídos por adelantado (`adelantar`) y la posición del aparato
+    /// desde la que valen; `None` si no valen. Toda escritura los invalida.
+    ventana: Vec<u8>,
+    ventana_pos: Option<u64>,
 }
 
 /// Lo más que se pide al aparato en una sola llamada.
 const MAX_LLAMADA: usize = 128 * 1024;
+/// Lo que se trae de una vez al leer registros de la MFT y bloques de índice,
+/// que vienen seguidos y se piden de a uno.
+const VENTANA: usize = 32 * 1024;
 
 impl<B: AparatoBloques> Dev<B> {
     pub fn nuevo(aparato: B) -> Dev<B> {
         let bloque = aparato.tamano_bloque();
-        Dev { aparato, bloque, tmp: vec![0u8; bloque], sim: None }
+        Dev { aparato, bloque, tmp: vec![0u8; bloque], sim: None, ventana: Vec::new(), ventana_pos: None }
     }
 
     /// Empieza una simulación: de aquí en adelante nada se escribe en el aparato.
     pub fn iniciar_simulacion(&mut self) {
+        self.ventana_pos = None;
         self.sim = Some(BTreeMap::new());
     }
 
     /// Tira lo simulado: el aparato queda como estaba.
     pub fn descartar_simulacion(&mut self) {
+        self.ventana_pos = None;
         self.sim = None;
     }
 
     /// Escribe en el aparato todo lo simulado, de menor a mayor bloque, y
     /// termina la simulación. No vacía el aparato.
     pub fn confirmar_simulacion(&mut self) -> Result<(), ErrorBloques> {
+        self.ventana_pos = None;
         if let Some(sim) = self.sim.take() {
             for (blk, datos) in sim.iter() {
                 self.aparato.escribir(*blk, datos)?;
@@ -105,7 +115,39 @@ impl<B: AparatoBloques> Dev<B> {
         self.aparato.cantidad_bloques().saturating_mul(self.bloque as u64)
     }
 
+    /// Trae de una vez el tramo del contenido de `runs` (de `VENTANA` bytes,
+    /// alineado) donde está `offset`, para que las lecturas que caigan dentro
+    /// no vayan al aparato. Si el tramo no está seguido en el aparato o no se
+    /// puede leer entero, no hace nada: la lectura pedida va sola.
+    pub fn adelantar(&mut self, runs: &[Ejecucion], cluster: u64, offset: u64) {
+        let ini = offset - offset % VENTANA as u64;
+        let vcn = ini / cluster;
+        let Some(r) = ejecuciones::localizar(runs, vcn).map(|i| runs[i]) else { return };
+        let Some(l) = r.lcn else { return };
+        if ini.saturating_add(VENTANA as u64) > r.fin_vcn().saturating_mul(cluster) {
+            return;
+        }
+        let Some(dev) = l.saturating_add(vcn - r.vcn).checked_mul(cluster).and_then(|x| x.checked_add(ini % cluster)) else { return };
+        if self.ventana_pos == Some(dev) {
+            return;
+        }
+        self.ventana_pos = None;
+        let mut ventana = core::mem::take(&mut self.ventana);
+        ventana.resize(VENTANA, 0);
+        let leida = self.leer(dev, &mut ventana).is_ok();
+        self.ventana = ventana;
+        self.ventana_pos = leida.then_some(dev);
+    }
+
     pub fn leer(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), ErrorBloques> {
+        if let Some(desde) = self.ventana_pos
+            && offset >= desde
+            && offset.saturating_add(buf.len() as u64) <= desde.saturating_add(self.ventana.len() as u64)
+        {
+            let o = (offset - desde) as usize;
+            buf.copy_from_slice(&self.ventana[o..o + buf.len()]);
+            return Ok(());
+        }
         let bs = self.bloque as u64;
         let mut hecho = 0usize;
         while hecho < buf.len() {
@@ -134,6 +176,7 @@ impl<B: AparatoBloques> Dev<B> {
     }
 
     pub fn escribir(&mut self, offset: u64, datos: &[u8]) -> Result<(), ErrorBloques> {
+        self.ventana_pos = None;
         if self.sim.is_some() {
             return self.escribir_simulado(offset, datos);
         }
@@ -453,6 +496,7 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         let mut buf = vec![0u8; rec as usize];
         let cl = self.g.bytes_cluster as u64;
+        self.dev.adelantar(&self.mft_runs, cl, off);
         self.dev.leer_runs(&self.mft_runs, cl, off, &mut buf)?;
         if &buf[0..4] != b"FILE" {
             if buf.iter().all(|&b| b == 0) {
