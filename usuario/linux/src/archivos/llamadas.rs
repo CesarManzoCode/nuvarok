@@ -1073,6 +1073,27 @@ impl Nombre {
         Ok(Nombre { dir, nombre, barra: ruta.last() == Some(&b'/') })
     }
 
+    /// Los dos de `rename`. Casi siempre su directorio está escrito igual:
+    /// entonces se resuelve una sola vez.
+    fn leer_dos(h: &Hilo, dirfd_a: i32, a: u64, dirfd_b: i32, b: u64) -> Res<(Nombre, Nombre)> {
+        let ruta_a = usuario::leer_ruta(a)?;
+        let (dir_a, nombre_a) = rutas::partir(&ruta_a)?;
+        let primero = Nombre {
+            dir: rutas::resolver(h, dirfd_a, dir_a, Opciones::default())?,
+            nombre: nombre_a.to_vec(),
+            barra: ruta_a.last() == Some(&b'/'),
+        };
+        let ruta_b = usuario::leer_ruta(b)?;
+        let (dir_b, nombre_b) = rutas::partir(&ruta_b)?;
+        let dir = if dirfd_a == dirfd_b && dir_a == dir_b {
+            primero.dir.clone()
+        } else {
+            rutas::resolver(h, dirfd_b, dir_b, Opciones::default())?
+        };
+        let segundo = Nombre { dir, nombre: nombre_b.to_vec(), barra: ruta_b.last() == Some(&b'/') };
+        Ok((primero, segundo))
+    }
+
     /// Si no es un nombre de verdad (`.`, `..` o la raíz).
     fn especial(&self) -> bool {
         matches!(self.nombre.as_slice(), b"" | b"." | b"..")
@@ -1197,8 +1218,7 @@ fn renombrar(h: &Hilo, dirfd_viejo: i32, viejo: u64, dirfd_nuevo: i32, nuevo: u6
     if !matches!(banderas, 0 | SIN_REEMPLAZAR | INTERCAMBIAR) {
         return Err(Errno::EINVAL);
     }
-    let v = Nombre::leer(h, dirfd_viejo, viejo)?;
-    let n = Nombre::leer(h, dirfd_nuevo, nuevo)?;
+    let (v, n) = Nombre::leer_dos(h, dirfd_viejo, viejo, dirfd_nuevo, nuevo)?;
     if !mismo_montaje(&v.dir, &n.dir) {
         return Err(Errno::EXDEV);
     }
