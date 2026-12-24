@@ -44,4 +44,4 @@ Nada.
 - Los nombres de las operaciones se sacan de las fuentes; una que cambió de número sale con el de ahora.
 
 ## Pruebas
-Ninguna todavía con una medición de la máquina real.
+2026-12-23: leyó la primera medición de la máquina real (1088 s, 19 trozos, ningún registro perdido). `comparar` no se ha usado.

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -394,6 +394,8 @@ servicio consigo mismo.
 - **`ABRIR` con `NO_SEGUIR` sobre un enlace simbólico** da
   `DemasiadosSimbolicos` (como `O_NOFOLLOW`), y abrir con `CREAR` un enlace
   simbólico colgante da `YaExiste`: el nombre existe.
+- **Las conexiones se observan por nivel**: `drenar_paginador` no puede sacar del puerto hasta vaciarlo mientras haya una
+  petición sin leer ([E-283](../errores/E-283.md), sin arreglar).
 - **Un mapeo cubre el tamaño que tenía el archivo**; si crece, hay que volver
   a mapear. No pasar un mapeo del mismo servicio a `LEER_MEMORIA` ni a
   `ESCRIBIR_MEMORIA`.
