@@ -90,14 +90,15 @@ siguiente. El servicio atiende aunque no tenga ningún controlador.
 ### Un controlador (`xhci`)
 1. **Reinicio.** Espera que esté listo, lo detiene, `HCRST`, espera que esté
    listo otra vez.
-2. **Memoria.** Un solo bloque contiguo de 1 MiB (si no hay, 512 o 256 KiB)
+2. **Memoria.** Un solo bloque contiguo de 2 MiB (si no hay, 1 MiB, 512 o 256 KiB)
    fijado en el dominio DMA del aparato (`MemoriaContigua`, `DominioFijar`
    contiguo): DCBAA, tabla de scratchpads y scratchpads (los que pida el
    controlador, del tamaño de página que diga), anillo de órdenes y de
    eventos de 256 TRB, contextos de cada ranura, anillos de transferencia
    (64 TRB; 16 los de interrupción) y búferes. Se reparte en unidades de 256
    bytes con la alineación relativa a la dirección de bus. Lo que se reserva
-   sale en ceros.
+   sale en ceros, salvo los búferes de `enviar` y `recibir`
+   (`reservar_sin_limpiar`), de los que solo se usa lo que se escribió.
 3. **Registros.** Número de ranuras, DCBAA, anillo de órdenes, interruptor 0
    (una tabla de un segmento, ERDP, ERSTBA al final).
 4. **Interrupción.** Un solo interruptor (el 0). Prueba MSI-X, después MSI y
@@ -105,7 +106,10 @@ siguiente. El servicio atiende aunque no tenga ningún controlador.
    ninguna, se sondea. La interrupción solo despierta al servicio: el anillo
    de eventos se lee también por sondeo, y el servicio vuelve a revisar a lo
    sumo cada 100 ms (5 ms si algún controlador se sondea), así que una
-   interrupción perdida retrasa y no cuelga.
+   interrupción perdida retrasa y no cuelga. Los eventos se buscan en el
+   anillo, en memoria: los registros de estado solo se leen si hay un evento,
+   si llegó una interrupción o cada 10 ms (`REVISION_ESTADO`), y
+   `InterrupcionConfirmar` se llama con esas dos últimas (2026-12-23).
 5. **Arranque.** Bus maestro, `Run`, energía de los puertos y los que ya
    tienen algo conectado se anotan para atenderse.
 
@@ -188,6 +192,11 @@ concentradores.
   deja de leer y se anota, y volver a armarla empieza la cuenta (E-171). La
   recuperación descarta los demás trabajos del endpoint sin terminarlos: quien
   cuente lo que tiene en vuelo lo pone en cero ante el error (E-168).
+  `armar_periodicas` deja varias a la vez, que se rearman cada una con su búfer;
+  las que pasan de una solo se arman si queda libre más de la mitad del bloque
+  DMA. `cancelar` sirve también en un endpoint que un error ya detuvo, y suelta
+  los búferes después de detenerlo. `reiniciar_secuencia` pone en DATA0 un endpoint
+  cancelado (lo quita y lo agrega con «Configurar endpoint»).
 - Un evento que no corresponde a ningún trabajo pendiente se anota y se
   ignora (algunos controladores AMD mandan un «éxito» espurio).
 - **Todo corre en un solo hilo.** Una orden o una transferencia de control es
@@ -222,9 +231,11 @@ trait ContextoClase {   // lo que el controlador da al manejador
     fn aparato(&self) -> &InfoDispositivo;                             // ids, clase, velocidad, cadenas
     fn control(&mut self, SolicitudControl, salida: &[u8], max_entrada: usize) -> R<Vec<u8>>; // bloquea (3 s)
     fn armar_periodica(&mut self, endpoint: u8, largo: usize) -> R<()>; // entrada que se rearma sola
+    fn armar_periodicas(&mut self, endpoint: u8, largo: usize, cuantas: usize) -> R<()>; // varias a la vez
     fn enviar(&mut self, endpoint: u8, datos: &[u8], id: u64) -> R<()>; // salida (bulk o interrupción)
     fn recibir(&mut self, endpoint: u8, largo: usize, id: u64) -> R<()>; // entrada, una vez
     fn cancelar(&mut self, endpoint: u8) -> R<()>;
+    fn reiniciar_secuencia(&mut self, endpoint: u8) -> R<()>;           // DATA0 tras cancelar
     fn publicar(&mut self, EventoUsb);                                  // a los suscriptores
     fn anotar(&mut self, String);                                       // al registro del servicio
     fn observar(&mut self, &Canal) -> R<u64>;                           // despierta a Manejador::senal
@@ -315,7 +326,7 @@ y `tic`.
 3. `SET` del filtro de paquetes (`OID_GEN_CURRENT_PACKET_FILTER`) a directos,
    difusión y toda la multidifusión. Si el aparato lo rechaza, la interfaz no
    arranca.
-4. Se arma la recepción por el bulk de entrada (búfer de 32 KiB), se registra
+4. Se arma la recepción por el bulk de entrada (hasta 4 transferencias de 32 KiB a la vez), se registra
    la interfaz en `red` y se le informa el enlace. Si el aparato declaró un
    tamaño máximo de transferencia menor que el MTU más 58 bytes, el MTU baja.
 
@@ -338,7 +349,9 @@ aparato se reconecte. Solo una desconexión durante el arranque lo descarta.
   bytes de trama) se entrega a `red` por el canal. Un mensaje malo corta la
   transferencia y se cuenta; si el aparato alinea los mensajes y el siguiente no
   empieza donde acaba el anterior, se busca en el siguiente límite de
-  alineación que declaró.
+  alineación que declaró. Si el canal de `red` está lleno, las tramas esperan
+  en orden (hasta 4096) y se vuelve a probar cada 1 ms; solo se descarta lo que
+  pase de ahí (2026-12-23).
 - *Enlace.* `INDICATE_STATUS` con `NDIS_STATUS_MEDIA_CONNECT` o
   `…_DISCONNECT`, por el endpoint 0 o por el bulk; se informa a `red` (dúplex
   completo, con la velocidad que dijo el aparato; el USB tiene un canal por
@@ -379,25 +392,37 @@ toma la BOT). Todo asíncrono, una orden a la vez:
   tarda en estar listo) y READ CAPACITY(10). Si algo falla, el aparato queda
   `FALLIDO` con el motivo completo, que sale en `ALMACENES`, en el registro y
   en la consola.
-- **Una orden:** CBW por el bulk de salida, datos (a lo más 32 KiB), CSW de 13
-  bytes. STALL en los datos o en el CSW: `CLEAR_FEATURE(ENDPOINT_HALT)` y el CSW
+- **Una orden:** CBW por el bulk de salida, datos (a lo más 60 KiB), CSW de 13
+  bytes. Las tres etapas se arman de una vez (2026-12-23) y sus finales se
+  atienden en el orden del protocolo aunque lleguen en otro. Si una falla, lo
+  armado detrás en su endpoint sale con la recuperación del endpoint; tras un STALL en datos de entrada el
+  CSW se arma otra vez, y tras uno en datos de salida sirve el que
+  ya estaba. STALL en los datos o en el CSW: `CLEAR_FEATURE(ENDPOINT_HALT)` y el CSW
   se lee de nuevo una vez. CSW con estado 1: REQUEST SENSE y la causa (clave,
   ASC, ASCQ) vuelve en el error. CSW inválido, error de transferencia, error de
   fase o plazo vencido (5 s al arrancar, 20 s después): recuperación de
-  reinicio (detener los dos endpoints, `Bulk-Only Mass Storage Reset`,
+  reinicio (detener los dos endpoints y volver su secuencia a cero, `Bulk-Only Mass Storage Reset`,
   `CLEAR_FEATURE` en los dos) y el error dice qué etapa y qué falló.
 - **Servicio:** `ALMACENES` lista los aparatos (`InfoAlmacen`: id, listo o
   fallido, bloques, tamaño de bloque, vendedor, modelo, revisión, error);
-  `ALMACEN_LEER`, `ALMACEN_ESCRIBIR` (READ/WRITE(10), ≤ 32 KiB por pedido) y
+  `ALMACEN_LEER`, `ALMACEN_ESCRIBIR` (READ/WRITE(10), ≤ 60 KiB por pedido) y
   `ALMACEN_VACIAR` (SYNCHRONIZE CACHE; un aparato que lo rechaza como petición
-  ilegal, o sin dar ninguna causa, se da por vaciado, y se avisa una vez por aparato; [E-143](../errores/E-143.md), [E-215](../errores/E-215.md)). El servicio espera el fin de la orden sin dejar de
-  atender a los controladores (hasta 45 s). Un error vuelve como `-(Error)` con
+  ilegal, o sin dar ninguna causa, se da por vaciado, y se avisa una vez por aparato; [E-143](../errores/E-143.md), [E-215](../errores/E-215.md)). El servicio no
+  se detiene mientras la orden corre (hasta 45 s): guarda el
+  pedido, manda uno a la vez por aparato en el orden en que llegaron (un
+  vaciado va después de las escrituras que se pidieron antes) y contesta al
+  terminar; entretanto atiende las demás conexiones, el teclado, el ratón y la
+  red del celular. Con 64 pedidos sin contestar deja de leer más hasta que haya
+  lugar. Lo despierta la interrupción del controlador, con una revisión cada 5 ms
+  por si se pierde (100 µs si se sondea). Antes de confirmar `SUSPENDIENDO`
+  termina las órdenes en curso. Un error vuelve como `-(Error)` con
   todo el texto de la causa tras la cabecera, y también sale en la consola y en
   el registro como `ERROR`.
 - **Cliente:** `Cliente::almacenes()` y `usb::BloquesUsb`, un trozo (aparato o
   partición) como `comun::bloques::AparatoBloques` para montar [fat](fat.md);
   `solo_lectura` se comprueba antes de salir al servicio y `ultimo_error` guarda
-  el texto del último fallo.
+  el texto del último fallo. Lo que no cabe en un pedido se parte en el menor
+  número de pedidos, parejos y de páginas de 4 KiB enteras.
 
 ### Protocolo (`usb::{Peticion, Respuesta, …}`)
 Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion` (16

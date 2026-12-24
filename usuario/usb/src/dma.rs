@@ -5,6 +5,8 @@
 //! aquí, así que la IOMMU solo deja pasar esta memoria.
 
 use alloc::format;
+use alloc::vec::Vec;
+use core::sync::atomic::{Ordering, fence};
 
 use biblioteca as nv;
 use nv::interfaz::{FIJAR_CONTIGUO, mapeo};
@@ -17,7 +19,7 @@ pub const UNIDAD: usize = 256;
 /// Tamaño de página.
 pub const PAGINA: usize = 4096;
 /// Tamaños que se intentan para el bloque, del mayor al menor.
-const TAMANOS: [usize; 3] = [1024 * 1024, 512 * 1024, 256 * 1024];
+const TAMANOS: [usize; 4] = [2 * 1024 * 1024, 1024 * 1024, 512 * 1024, 256 * 1024];
 /// Palabras del mapa de bits para el bloque mayor.
 const PALABRAS: usize = TAMANOS[0] / UNIDAD / 64;
 
@@ -87,15 +89,13 @@ impl Bloque {
         }
     }
 
-    /// Copia bytes del trozo.
-    pub fn copiar_de(&self, desplazamiento: usize, destino: &mut [u8]) {
-        if desplazamiento + destino.len() <= self.largo {
-            // SEGURIDAD: como `copiar_a`; el controlador pudo haber escrito, así
-            // que se lee con una copia volátil byte a byte.
-            for (i, b) in destino.iter_mut().enumerate() {
-                *b = unsafe { core::ptr::read_volatile((self.virt + desplazamiento + i) as *const u8) };
-            }
-        }
+    /// Los primeros `largo` bytes del trozo, que el controlador ya terminó de
+    /// escribir (llegó el evento de su transferencia).
+    pub fn a_vec(&self, largo: usize) -> Vec<u8> {
+        fence(Ordering::Acquire);
+        // SEGURIDAD: el rango está dentro del trozo reservado y, terminada la
+        // transferencia, ya nadie lo escribe mientras se copia.
+        unsafe { core::slice::from_raw_parts(self.virt as *const u8, largo.min(self.largo)) }.to_vec()
     }
 }
 
@@ -175,6 +175,14 @@ impl PoolDma {
     /// Reserva `bytes` (redondeado a la unidad) alineados a `alineacion`
     /// (potencia de dos) respecto de la dirección de bus. El trozo sale en ceros.
     pub fn reservar(&mut self, bytes: usize, alineacion: usize) -> R<Bloque> {
+        let bloque = self.reservar_sin_limpiar(bytes, alineacion)?;
+        bloque.limpiar();
+        Ok(bloque)
+    }
+
+    /// Como `reservar`, con lo que hubiera antes en el trozo: para los búferes
+    /// de transferencias, de los que solo se usa lo que se escribió.
+    pub fn reservar_sin_limpiar(&mut self, bytes: usize, alineacion: usize) -> R<Bloque> {
         let largo = bytes.max(1).next_multiple_of(UNIDAD);
         let unidades = largo / UNIDAD;
         let paso = (alineacion.max(UNIDAD) / UNIDAD).max(1);
@@ -197,9 +205,6 @@ impl PoolDma {
             }
             self.en_uso += unidades;
             let desplazamiento = u * UNIDAD;
-            // SEGURIDAD: el rango está dentro del bloque mapeado de este proceso
-            // y nadie más lo usa (acaba de reservarse).
-            unsafe { core::ptr::write_bytes((self.virt + desplazamiento) as *mut u8, 0, largo) };
             return Ok(Bloque { desplazamiento, largo, virt: self.virt + desplazamiento, bus: self.bus + desplazamiento as u64 });
         }
         Err(ErrorUsb::nuevo(

@@ -203,6 +203,7 @@ impl Controlador {
             tipo: TipoTransferencia::Control,
             entrada: false,
             mps,
+            descriptor: None,
             anillo,
             tds: VecDeque::new(),
             periodica: None,
@@ -461,6 +462,7 @@ impl Controlador {
                 tipo: ep.tipo(),
                 entrada: ep.es_entrada(),
                 mps: ep.tamano_paquete(),
+                descriptor: Some(*ep),
                 anillo,
                 tds: VecDeque::new(),
                 periodica: None,
@@ -488,6 +490,23 @@ impl Controlador {
         Ok(())
     }
 
+    /// Vuelve a cero la secuencia de paquetes de un endpoint detenido y sin
+    /// trabajos: la orden de configuración lo quita y lo agrega otra vez.
+    pub fn reiniciar_secuencia(&mut self, ranura: u8, direccion: u8) -> R<()> {
+        let dci = self.dci_de(ranura, direccion)?;
+        let ep = self
+            .dispositivo(ranura)?
+            .eps
+            .get(usize::from(dci))
+            .and_then(|e| e.as_ref())
+            .and_then(|e| e.descriptor)
+            .ok_or_else(|| ErrorUsb::descriptor(format!("endpoint {:#04x} sin descriptor", direccion)))?;
+        let b = self.preparar_entrada(ranura, 1 | 1 << dci, None, &[ep])?;
+        b.escribir32(0, 1 << dci);
+        self.comando_ok("Configurar endpoint (secuencia a cero)", trb::CONFIGURAR_ENDPOINT, b.bus, 0, u32::from(ranura) << 24)?;
+        Ok(())
+    }
+
     /// Libera el anillo y lo que tenga un endpoint (sin hablar con el controlador).
     fn quitar_endpoint(&mut self, ranura: u8, dci: u8) {
         let ep = self
@@ -502,8 +521,8 @@ impl Controlador {
                     self.pool.liberar(b);
                 }
             }
-            if let Some(p) = ep.periodica.take() {
-                self.pool.liberar(p.buffer);
+            for b in ep.periodica.take().into_iter().flat_map(|p| p.buferes) {
+                self.pool.liberar(b);
             }
             ep.anillo.liberar(&mut self.pool);
         }
@@ -654,8 +673,8 @@ impl Controlador {
                         self.pool.liberar(b);
                     }
                 }
-                if let Some(p) = e.periodica.take() {
-                    self.pool.liberar(p.buffer);
+                for b in e.periodica.take().into_iter().flat_map(|p| p.buferes) {
+                    self.pool.liberar(b);
                 }
                 e.anillo.liberar(&mut self.pool);
             }

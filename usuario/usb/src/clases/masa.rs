@@ -16,7 +16,12 @@
 //!
 //! # Una orden BOT
 //! CBW por el bulk de salida → datos (si hay) por el bulk de entrada o de
-//! salida → CSW de 13 bytes por el bulk de entrada. Un STALL en los datos o en
+//! salida → CSW de 13 bytes por el bulk de entrada. Las tres se dejan armadas
+//! de una vez: el aparato contesta «todavía no» (NAK) a la entrada hasta que
+//! tiene qué mandar, y el controlador pasa de una a otra sin esperar al
+//! programa. Sus finales se atienden en el orden del protocolo aunque lleguen
+//! en otro. Un error en un endpoint retira lo armado detrás en él (el
+//! controlador, al recuperarlo). Un STALL en los datos o en
 //! el CSW se limpia con `CLEAR_FEATURE(ENDPOINT_HALT)` (el CSW se vuelve a leer
 //! una vez). Un CSW con estado 1 (falla) dispara un REQUEST SENSE y la causa
 //! SCSI (clave, ASC y ASCQ) vuelve en el resultado. Cualquier otra cosa (un CSW
@@ -67,7 +72,7 @@ const ESPERA_PREPARAR: Duracion = Duracion::desde_ms(250);
 /// Cuántos TEST UNIT READY se intentan.
 const MAX_PREPARAR: u32 = 40;
 /// Bytes de datos que cabe una orden (una transferencia del controlador).
-pub const MAX_BYTES_ORDEN: usize = 32 * 1024;
+pub const MAX_BYTES_ORDEN: usize = usb::MAX_BYTES_ALMACEN;
 
 const ETAPA_CBW: u64 = 1;
 const ETAPA_DATOS: u64 = 2;
@@ -294,6 +299,17 @@ enum Fase {
     Csw,
 }
 
+impl Fase {
+    /// La etapa cuyo fin se espera en esta fase.
+    fn etapa(self) -> u64 {
+        match self {
+            Fase::Cbw => ETAPA_CBW,
+            Fase::Datos => ETAPA_DATOS,
+            Fase::Csw => ETAPA_CSW,
+        }
+    }
+}
+
 /// Para qué se mandó una orden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Proposito {
@@ -312,6 +328,8 @@ struct EnVuelo {
     etiqueta: u32,
     fase: Fase,
     datos: Vec<u8>,
+    /// Lo que terminó y no se ha atendido (lo de una etapa posterior espera).
+    llegadas: Vec<Completada>,
     limite: Instante,
     csw_repetido: bool,
 }
@@ -426,6 +444,11 @@ impl Masa {
         r
     }
 
+    /// Hay una orden de un cliente pedida cuyo resultado no se ha tomado.
+    pub fn ocupada(&self) -> bool {
+        self.cliente_ocupado
+    }
+
     fn id(&self, etapa: u64) -> u64 {
         (self.generacion << 4) | etapa
     }
@@ -438,7 +461,7 @@ impl Masa {
         }
     }
 
-    /// Manda el CBW de una orden. No hay ninguna en vuelo.
+    /// Arma las etapas de una orden: CBW, datos y CSW. No hay ninguna en vuelo.
     fn empezar(&mut self, ctx: &mut dyn ContextoClase, orden: Orden, proposito: Proposito) {
         self.generacion += 1;
         self.etiqueta = self.etiqueta.wrapping_add(1);
@@ -457,13 +480,24 @@ impl Masa {
             etiqueta: self.etiqueta,
             fase: Fase::Cbw,
             datos: Vec::new(),
+            llegadas: Vec::new(),
             limite: Instante::ahora().mas(plazo),
             csw_repetido: false,
         };
-        let id = self.id(ETAPA_CBW);
-        match ctx.enviar(self.salida, &cbw, id) {
+        if let Err(e) = ctx.enviar(self.salida, &cbw, self.id(ETAPA_CBW)) {
+            self.roto(ctx, ev, format!("no se pudo armar el CBW: {}", e));
+            return;
+        }
+        let datos = if ev.orden.largo == 0 {
+            Ok(())
+        } else if ev.orden.entrada {
+            ctx.recibir(self.entrada, ev.orden.largo, self.id(ETAPA_DATOS))
+        } else {
+            ctx.enviar(self.salida, &ev.orden.salida, self.id(ETAPA_DATOS))
+        };
+        match datos.and_then(|()| ctx.recibir(self.entrada, LARGO_CSW, self.id(ETAPA_CSW))) {
             Ok(()) => self.actual = Some(ev),
-            Err(e) => self.roto(ctx, ev, format!("no se pudo armar el CBW: {}", e)),
+            Err(e) => self.roto(ctx, ev, format!("no se pudo armar la etapa siguiente: {}", e)),
         }
     }
 
@@ -494,6 +528,8 @@ impl Masa {
         for ep in [self.salida, self.entrada] {
             if let Err(e) = ctx.cancelar(ep) {
                 notas.push_str(&format!("; no se pudo detener el endpoint {:#04x}: {}", ep, e));
+            } else if let Err(e) = ctx.reiniciar_secuencia(ep) {
+                notas.push_str(&format!("; no se pudo volver a cero la secuencia del endpoint {:#04x}: {}", ep, e));
             }
         }
         let reinicio = SolicitudControl::nueva(
@@ -619,74 +655,50 @@ impl Masa {
         }
         self.siguiente(ctx);
     }
-}
 
-impl Manejador for Masa {
-    fn nombre(&self) -> String {
-        String::from("almacenamiento-masivo")
-    }
-
-    fn iniciar(&mut self, ctx: &mut dyn ContextoClase) -> R<()> {
-        ctx.anotar(format!(
-            "masa: interfaz {}, bulk de entrada {:#04x}, bulk de salida {:#04x}",
-            self.interfaz, self.entrada, self.salida
-        ));
-        self.lanzar(ctx, Orden::inquiry(), Proposito::Inquiry);
-        Ok(())
-    }
-
-    fn completada(&mut self, ctx: &mut dyn ContextoClase, c: Completada) {
-        // Lo de una orden anterior (ya abandonada) se ignora.
-        if c.id >> 4 != self.generacion {
-            return;
-        }
-        let etapa = c.id & 0xf;
+    /// Terminó la etapa que se esperaba de la orden en vuelo.
+    fn etapa(&mut self, ctx: &mut dyn ContextoClase, c: Completada) {
         let Some(mut ev) = self.actual.take() else { return };
-        match (ev.fase, etapa) {
-            (Fase::Cbw, ETAPA_CBW) => {
+        match ev.fase {
+            Fase::Cbw => {
                 if !c.bien() {
                     self.roto(ctx, ev, format!("el CBW no salió: {}", describir(&c)));
                     return;
                 }
-                let r = if ev.orden.largo > 0 {
-                    ev.fase = Fase::Datos;
-                    if ev.orden.entrada {
-                        ctx.recibir(self.entrada, ev.orden.largo, self.id(ETAPA_DATOS))
-                    } else {
-                        ctx.enviar(self.salida, &ev.orden.salida, self.id(ETAPA_DATOS))
-                    }
-                } else {
-                    ev.fase = Fase::Csw;
-                    ctx.recibir(self.entrada, LARGO_CSW, self.id(ETAPA_CSW))
-                };
-                match r {
-                    Ok(()) => self.actual = Some(ev),
-                    Err(e) => self.roto(ctx, ev, format!("no se pudo armar la etapa siguiente: {}", e)),
-                }
+                ev.fase = if ev.orden.largo > 0 { Fase::Datos } else { Fase::Csw };
+                self.actual = Some(ev);
             }
-            (Fase::Datos, ETAPA_DATOS) => {
+            Fase::Datos => {
+                ev.fase = Fase::Csw;
                 if c.bien() {
                     if ev.orden.entrada {
                         ev.datos = c.datos;
                     }
-                } else if c.codigo == codigo::STALL {
-                    // El aparato cortó los datos: se limpia el halt y se lee el CSW.
-                    let ep = if ev.orden.entrada { self.entrada } else { self.salida };
-                    if let Err(e) = self.limpiar_halt(ctx, ep) {
-                        self.roto(ctx, ev, format!("STALL en los datos y no se pudo limpiar: {}", e));
-                        return;
-                    }
-                } else {
+                    self.actual = Some(ev);
+                    return;
+                }
+                if c.codigo != codigo::STALL {
+                    ev.fase = Fase::Datos;
                     self.roto(ctx, ev, format!("la etapa de datos falló: {}", describir(&c)));
                     return;
                 }
-                ev.fase = Fase::Csw;
-                match ctx.recibir(self.entrada, LARGO_CSW, self.id(ETAPA_CSW)) {
-                    Ok(()) => self.actual = Some(ev),
-                    Err(e) => self.roto(ctx, ev, format!("no se pudo armar la lectura del CSW: {}", e)),
+                // El aparato cortó los datos: se limpia el halt y se lee el CSW. El que estaba armado
+                // sigue ahí si los datos eran de salida; si eran de entrada, se fue con la recuperación.
+                let ep = if ev.orden.entrada { self.entrada } else { self.salida };
+                if let Err(e) = self.limpiar_halt(ctx, ep) {
+                    ev.fase = Fase::Datos;
+                    self.roto(ctx, ev, format!("STALL en los datos y no se pudo limpiar: {}", e));
+                    return;
                 }
+                if ev.orden.entrada
+                    && let Err(e) = ctx.recibir(self.entrada, LARGO_CSW, self.id(ETAPA_CSW))
+                {
+                    self.roto(ctx, ev, format!("no se pudo armar la lectura del CSW: {}", e));
+                    return;
+                }
+                self.actual = Some(ev);
             }
-            (Fase::Csw, ETAPA_CSW) => {
+            Fase::Csw => {
                 if c.codigo == codigo::STALL && !ev.csw_repetido {
                     ev.csw_repetido = true;
                     if let Err(e) = self.limpiar_halt(ctx, self.entrada) {
@@ -737,10 +749,38 @@ impl Manejador for Masa {
                     otro => self.roto(ctx, ev, format!("el CSW dice estado {} (error de fase)", otro)),
                 }
             }
-            _ => {
-                // Una transferencia que no corresponde a la fase: se deja como estaba.
-                self.actual = Some(ev);
-            }
+        }
+    }
+}
+
+impl Manejador for Masa {
+    fn nombre(&self) -> String {
+        String::from("almacenamiento-masivo")
+    }
+
+    fn iniciar(&mut self, ctx: &mut dyn ContextoClase) -> R<()> {
+        ctx.anotar(format!(
+            "masa: interfaz {}, bulk de entrada {:#04x}, bulk de salida {:#04x}",
+            self.interfaz, self.entrada, self.salida
+        ));
+        self.lanzar(ctx, Orden::inquiry(), Proposito::Inquiry);
+        Ok(())
+    }
+
+    fn completada(&mut self, ctx: &mut dyn ContextoClase, c: Completada) {
+        // Lo de una orden anterior (ya abandonada) se ignora.
+        if c.id >> 4 != self.generacion {
+            return;
+        }
+        let Some(ev) = self.actual.as_mut() else { return };
+        ev.llegadas.push(c);
+        loop {
+            let generacion = self.generacion;
+            let Some(ev) = self.actual.as_mut() else { return };
+            let esperada = (generacion << 4) | ev.fase.etapa();
+            let Some(p) = ev.llegadas.iter().position(|c| c.id == esperada) else { return };
+            let c = ev.llegadas.remove(p);
+            self.etapa(ctx, c);
         }
     }
 

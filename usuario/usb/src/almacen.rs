@@ -29,8 +29,9 @@ use comun::bloques::{AparatoBloques, ErrorBloques, comprobar_pedido};
 
 use crate::{Cliente, Peticion, Plano, Respuesta, bytes_de, estado_a_resultado, leer, operacion, texto};
 
-/// Bytes de datos de un pedido de lectura o escritura.
-pub const MAX_BYTES_ALMACEN: usize = 32 * 1024;
+/// Bytes de datos de un pedido de lectura o escritura: las páginas que caben en
+/// un mensaje de canal junto con las cabeceras.
+pub const MAX_BYTES_ALMACEN: usize = 60 * 1024;
 /// Largo del texto de error de una `InfoAlmacen`.
 pub const LARGO_ERROR_ALMACEN: usize = 128;
 /// Cuánto se espera la respuesta de una orden de almacenamiento.
@@ -104,6 +105,8 @@ impl Default for InfoAlmacen {
 
 const _: () = {
     assert!(size_of::<PeticionAlmacen>() == 24);
+    assert!(4 + size_of::<PeticionAlmacen>() + MAX_BYTES_ALMACEN <= biblioteca::interfaz::MAX_BYTES_MENSAJE);
+    assert!(4 + size_of::<Respuesta>() + MAX_BYTES_ALMACEN <= biblioteca::interfaz::MAX_BYTES_MENSAJE);
     assert!(size_of::<InfoAlmacen>() == 64 + LARGO_ERROR_ALMACEN);
 };
 
@@ -249,6 +252,16 @@ impl<'a> Bloques<'a> {
         self.ultimo_error.as_ref()
     }
 
+    /// Cuántos bloques van en el pedido que sigue si faltan `resto`: con el
+    /// menor número de pedidos, parejos y de páginas enteras (dos de 32 KiB y
+    /// no uno de 60 y otro de 4, que en una memoria USB cuesta casi lo mismo
+    /// que uno de 32).
+    fn por_pedido(&self, resto: usize) -> usize {
+        let maximo = (MAX_BYTES_ALMACEN / self.tamano).max(1);
+        let pagina = (4096 / self.tamano).max(1);
+        resto.div_ceil(resto.div_ceil(maximo).max(1)).next_multiple_of(pagina).min(maximo).min(resto)
+    }
+
     fn registrar(&mut self, e: ErrorAlmacen) -> ErrorBloques {
         let codigo = e.error as u64;
         self.ultimo_error = Some(e);
@@ -267,10 +280,9 @@ impl AparatoBloques for Bloques<'_> {
 
     fn leer(&mut self, bloque: u64, destino: &mut [u8]) -> Result<(), ErrorBloques> {
         comprobar_pedido(self.tamano, self.cantidad, bloque, destino.len())?;
-        let por_pedido = (MAX_BYTES_ALMACEN / self.tamano).max(1);
         let mut hecho = 0usize;
         while hecho < destino.len() / self.tamano {
-            let n = (destino.len() / self.tamano - hecho).min(por_pedido);
+            let n = self.por_pedido(destino.len() / self.tamano - hecho);
             let trozo = &mut destino[hecho * self.tamano..(hecho + n) * self.tamano];
             if let Err(e) = self.cliente.almacen_leer(self.id, self.desde + bloque + hecho as u64, n as u32, trozo) {
                 return Err(self.registrar(e));
@@ -285,10 +297,9 @@ impl AparatoBloques for Bloques<'_> {
             return Err(ErrorBloques::SoloLectura);
         }
         comprobar_pedido(self.tamano, self.cantidad, bloque, origen.len())?;
-        let por_pedido = (MAX_BYTES_ALMACEN / self.tamano).max(1);
         let mut hecho = 0usize;
         while hecho < origen.len() / self.tamano {
-            let n = (origen.len() / self.tamano - hecho).min(por_pedido);
+            let n = self.por_pedido(origen.len() / self.tamano - hecho);
             let trozo = &origen[hecho * self.tamano..(hecho + n) * self.tamano];
             if let Err(e) = self.cliente.almacen_escribir(self.id, self.desde + bloque + hecho as u64, n as u32, trozo) {
                 return Err(self.registrar(e));

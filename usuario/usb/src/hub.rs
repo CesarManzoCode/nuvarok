@@ -207,7 +207,7 @@ impl Controlador {
         );
         // 6. Se arma la lectura de cambios y se da energía a los puertos.
         let bitmap = (usize::from(n_puertos) + 8) / 8;
-        self.armar_periodica(ranura, ep.direccion, bitmap.min(usize::from(ep.tamano_paquete()).max(1)))?;
+        self.armar_periodica(ranura, ep.direccion, bitmap.min(usize::from(ep.tamano_paquete()).max(1)), 1)?;
         for p in 1..=u16::from(n_puertos) {
             if let Err(e) = self.pedir_clase(
                 ranura,
