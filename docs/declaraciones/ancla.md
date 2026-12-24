@@ -48,6 +48,9 @@ escritura en los discos; nadie los pide a otro. Contrato y cliente en
   levanta. La definen `sistema` o el dueño cuando no la hay. Claves malas:
   `cuentas.intentos` y `cuentas.espera_segundos`, la espera se duplica (tope
   15 min) y es por sesión. Queda en `/sistema/ancla/super-sudo`.
+  `ESTADO`, que el escritorio pide cada 2 s, solo vuelve a leer ese archivo si
+  cambió su nodo, tamaño, modificación o cambio (2026-12-23); comprobar una
+  clave lo lee siempre.
 - **Sudo** (`SUDO`, [D-058](../decisiones/D-058.md)): con la contraseña de su cuenta, que comprueba
   `usuarios` con su propia espera, quien está en el grupo `configuracion` (el que
   `sistema` le da a la persona al instalar) puede ser root dentro de una

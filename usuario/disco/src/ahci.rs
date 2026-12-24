@@ -8,10 +8,11 @@
 //! 2. Traspaso del firmware (BIOS/OS handoff, `CAP2.BOH` y `BOHC`).
 //! 3. Reinicio del controlador (`GHC.HR`) y `GHC.AE` otra vez.
 //! 4. Interrupción: MSI-X, MSI o línea, la primera que el aparato dé.
-//! 5. Por cada puerto implementado (`PI`): detenerlo, `COMRESET`, esperar el
-//!    enlace (`SSTS.DET` = 3), esperar que el aparato salga de ocupado, leer su
-//!    firma. Si es un disco ATA: reservar su memoria de DMA (lista de
-//!    comandos, FIS recibidos, tablas de comandos y un búfer), fijarla en el
+//! 5. A los puertos implementados (`PI`): detenerlos y `COMRESET`, todos antes
+//!    de esperar a ninguno (con arranque escalonado, de uno en uno). Después,
+//!    puerto por puerto: esperar el enlace (`SSTS.DET` = 3), esperar que el
+//!    aparato salga de ocupado y leer su firma. Si es un disco ATA: reservar
+//!    su memoria de DMA (lista de comandos, FIS recibidos, tablas de comandos y un búfer), fijarla en el
 //!    dominio, encender el bus maestro, arrancar el puerto e identificar el
 //!    disco.
 //! 6. `GHC.IE` = 1.
@@ -1215,17 +1216,26 @@ impl Controlador {
             largo
         );
 
-        // 5. Puertos.
+        // 5. Puertos. Se reinician todos antes de esperar a ninguno: el plazo de
+        // los puertos vacíos corre a la vez. Con arranque escalonado van de uno
+        // en uno, que es para no encender todos los discos juntos.
+        let escalonado = cap & cap::SSS != 0;
+        let declarados = (0..32usize).filter(|&n| pi & (1 << n) != 0);
+        let cabe = |n: usize| reg::PUERTO0 + reg::PUERTO_PASO * (n + 1) <= largo;
+        let juntos: Vec<_> = if escalonado {
+            Vec::new()
+        } else {
+            declarados.clone().filter(|&n| cabe(n)).map(|n| Self::reiniciar_puerto(&comp, n as u32, false)).collect()
+        };
+        let mut juntos = juntos.into_iter();
         let mut puertos = Vec::new();
-        for n in 0..32usize {
-            if pi & (1 << n) == 0 {
-                continue;
-            }
-            if reg::PUERTO0 + reg::PUERTO_PASO * (n + 1) > largo {
+        for n in declarados {
+            if !cabe(n) {
                 notas.push(format!("puerto {} fuera del BAR ({} bytes): no se usa", n, largo));
                 continue;
             }
-            match Self::preparar_puerto(&comp, n as u32, cap & cap::SSS != 0) {
+            let (p, inicio) = juntos.next().unwrap_or_else(|| Self::reiniciar_puerto(&comp, n as u32, escalonado));
+            match Self::preparar_puerto(p, inicio) {
                 Hallazgo::Vacio => notas.push(format!("puerto {}: sin aparato", n)),
                 Hallazgo::Puerto(p) => puertos.push(p),
             }
@@ -1456,8 +1466,9 @@ impl Controlador {
         Ok(nota)
     }
 
-    /// Reinicia un puerto y, si hay un disco ATA, lo deja identificado.
-    fn preparar_puerto(comp: &Rc<Compartido>, numero: u32, escalonado: bool) -> Hallazgo {
+    /// Detiene un puerto y le lanza el `COMRESET`. Devuelve desde cuándo se
+    /// cuenta la espera del enlace.
+    fn reiniciar_puerto(comp: &Rc<Compartido>, numero: u32, escalonado: bool) -> (PuertoSata, Instante) {
         let mut p = PuertoSata {
             comp: comp.clone(),
             numero,
@@ -1483,11 +1494,16 @@ impl Controlador {
         if escalonado {
             comp.mmio.modificar(p.base() + preg::CMD, 0, cmd::SUD);
         }
-        // COMRESET y espera del enlace: sin aparato, DET se queda en 0.
         p.wr(preg::SCTL, 1 | SCTL_SIN_AHORRO);
         pausa(Duracion::desde_ms(2));
         p.wr(preg::SCTL, SCTL_SIN_AHORRO);
-        let inicio = Instante::ahora();
+        (p, Instante::ahora())
+    }
+
+    /// Espera el enlace de un puerto recién reiniciado y, si hay un disco ATA,
+    /// lo deja identificado.
+    fn preparar_puerto(mut p: PuertoSata, inicio: Instante) -> Hallazgo {
+        // Sin aparato, DET se queda en 0.
         let mut det;
         loop {
             det = p.rd(preg::SSTS) & 0xF;
