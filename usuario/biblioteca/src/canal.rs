@@ -14,9 +14,9 @@
 //! esos 4 bytes; el servidor recibe una `Peticion` con su `id` y responde con
 //! `responder`.
 
-use alloc::vec;
 use alloc::vec::Vec;
-use core::mem;
+use core::arch::asm;
+use core::mem::{self, MaybeUninit};
 use core::ptr;
 
 use comun::llamadas::{
@@ -32,6 +32,14 @@ use crate::medir;
 pub const CAPACIDAD_RESPUESTA: usize = 16 * 1024;
 /// Manijas de respuesta que `llamar` está dispuesto a recibir.
 pub const MANIJAS_RESPUESTA: usize = 16;
+
+/// Bytes de un mensaje, con su identificador, que se envían y se reciben por la
+/// pila sin reservar memoria.
+const EN_PILA: usize = 1024;
+
+/// Lugar en la pila, sin iniciar, para lo que se recibe.
+type Pila = [MaybeUninit<u8>; EN_PILA];
+type PilaManijas = [MaybeUninit<ManijaEnMensaje>; MAX_MANIJAS_MENSAJE];
 
 /// Una manija recibida en un mensaje.
 #[derive(Debug)]
@@ -97,9 +105,21 @@ pub struct EventoExcepcion {
     pub excepcion: Excepcion,
 }
 
+/// Deja en cero lo que se recibió, ya copiado a su `Vec`. Un mensaje puede traer
+/// una clave, y el servicio que la borra solo ve ese `Vec`.
+fn borrar_copia(copia: &mut [MaybeUninit<u8>]) {
+    let inicio = copia.as_mut_ptr();
+    // SEGURIDAD: escribe solo dentro de `copia`, que admite cualquier byte. El
+    // ensamblador vacío puede leer esa memoria, así el compilador no quita la
+    // escritura aunque nadie más la lea.
+    unsafe {
+        ptr::write_bytes(inicio, 0, copia.len());
+        asm!("/* {} */", in(reg) inicio, options(nostack, preserves_flags));
+    }
+}
+
 /// Convierte lo recibido por el núcleo en un `Mensaje`.
-fn construir(mut datos: Vec<u8>, bytes: usize, recibidas: &[ManijaEnMensaje]) -> Mensaje {
-    datos.truncate(bytes);
+fn construir(datos: &[u8], recibidas: &[ManijaEnMensaje]) -> Mensaje {
     let manijas = recibidas
         .iter()
         .map(|m| ManijaRecibida {
@@ -110,7 +130,7 @@ fn construir(mut datos: Vec<u8>, bytes: usize, recibidas: &[ManijaEnMensaje]) ->
             derechos: m.derechos,
         })
         .collect();
-    Mensaje { datos, manijas }
+    Mensaje { datos: datos.to_vec(), manijas }
 }
 
 /// Entradas de envío para manijas que se duplican.
@@ -168,25 +188,45 @@ impl Canal {
 
     /// Lee un mensaje sin esperar. `DebeEsperar` si no hay ninguno.
     pub fn leer(&self) -> Result<Mensaje, Error> {
-        let mut bytes = vec![0u8; 256];
-        let mut manijas = vec![ManijaEnMensaje::default(); 4];
+        self.recibir(construir)
+    }
+
+    /// Lee un mensaje sin esperar y lo entrega a `armar` desde el búfer en que
+    /// llegó: la pila, o memoria a su medida si no cabe en ella.
+    #[inline(never)]
+    fn recibir<R>(&self, armar: fn(&[u8], &[ManijaEnMensaje]) -> R) -> Result<R, Error> {
+        let mut pila: Pila = [const { MaybeUninit::uninit() }; EN_PILA];
+        let mut manijas: PilaManijas = [const { MaybeUninit::uninit() }; MAX_MANIJAS_MENSAJE];
+        let mut grande: Vec<u8> = Vec::new();
         loop {
-            match llamada::canal_leer(self.en_bruto(), &mut bytes, &mut manijas) {
-                Ok((n_bytes, n_manijas)) => {
-                    let recibidas = manijas.get(..n_manijas).ok_or(Error::Interno)?;
-                    return Ok(construir(bytes, n_bytes, recibidas));
+            let bytes = if grande.capacity() == 0 {
+                &mut pila[..]
+            } else {
+                grande.spare_capacity_mut()
+            };
+            let capacidad = bytes.len();
+            match llamada::canal_leer_en(self.en_bruto(), bytes, &mut manijas) {
+                Ok((datos, recibidas)) => {
+                    let largo = datos.len();
+                    let armado = armar(datos, recibidas);
+                    let copia = if grande.capacity() == 0 {
+                        &mut pila[..largo]
+                    } else {
+                        &mut grande.spare_capacity_mut()[..largo]
+                    };
+                    borrar_copia(copia);
+                    return Ok(armado);
                 }
                 Err(e) if e.es_bufer_chico() => {
-                    let (necesarios, necesarias) = (e.bytes_canal(), e.manijas_canal());
-                    if necesarios > MAX_BYTES_MENSAJE || necesarias > MAX_MANIJAS_MENSAJE {
+                    let necesarios = e.bytes_canal();
+                    if necesarios > MAX_BYTES_MENSAJE || e.manijas_canal() > MAX_MANIJAS_MENSAJE {
                         return Err(Error::Interno);
                     }
-                    if necesarios <= bytes.len() && necesarias <= manijas.len() {
+                    if necesarios <= capacidad {
                         // El núcleo dice que no cabe pero lo ofrecido alcanza: no se repite.
                         return Err(Error::BuferChico);
                     }
-                    bytes.resize(necesarios.max(bytes.len()), 0);
-                    manijas.resize(necesarias.max(manijas.len()), ManijaEnMensaje::default());
+                    grande = Vec::with_capacity(necesarios);
                 }
                 Err(e) => return Err(e.error),
             }
@@ -196,8 +236,13 @@ impl Canal {
     /// Espera un mensaje hasta el plazo (instante monotónico absoluto).
     /// `ParCerrado` si el otro extremo se cerró sin dejar mensajes.
     pub fn esperar_mensaje(&self, plazo: Instante) -> Result<Mensaje, Error> {
+        self.esperar_con(plazo, Canal::leer)
+    }
+
+    /// Repite `leer` hasta que haya un mensaje o venza el plazo.
+    fn esperar_con<R>(&self, plazo: Instante, leer: fn(&Canal) -> Result<R, Error>) -> Result<R, Error> {
         loop {
-            match self.leer() {
+            match leer(self) {
                 Err(Error::DebeEsperar) => {
                     let observadas =
                         self.esperar(senales::LEGIBLE | senales::PAR_CERRADO, plazo)?;
@@ -242,39 +287,36 @@ impl Canal {
         capacidad_manijas: usize,
         plazo: Instante,
     ) -> Result<Mensaje, Error> {
-        let mut envio = Vec::with_capacity(4 + datos.len());
-        envio.extend_from_slice(&[0u8; 4]);
-        envio.extend_from_slice(datos);
         let entradas = entradas_duplicar(adjuntas);
-        let mut recibo = vec![0u8; capacidad_bytes.saturating_add(4)];
-        let mut manijas = vec![ManijaEnMensaje::default(); capacidad_manijas];
-        let (n_bytes, n_manijas) = llamada::canal_llamar(
-            self.en_bruto(),
-            &envio,
-            &entradas,
-            &mut recibo,
-            &mut manijas,
-            plazo,
-        )?;
-        let recibidas = manijas.get(..n_manijas).ok_or(Error::Interno)?;
-        let mut mensaje = construir(recibo, n_bytes, recibidas);
-        if mensaje.datos.len() < 4 {
-            return Err(Error::FormatoInvalido);
-        }
-        mensaje.datos.drain(..4);
-        Ok(mensaje)
+        let capacidad = capacidad_bytes.saturating_add(4);
+        let mut pila: Pila = [const { MaybeUninit::uninit() }; EN_PILA];
+        let mut grande: Vec<u8> = Vec::new();
+        let recibo = if capacidad <= EN_PILA {
+            &mut pila[..capacidad]
+        } else {
+            grande.reserve_exact(capacidad);
+            &mut grande.spare_capacity_mut()[..capacidad]
+        };
+        let mut manijas: PilaManijas = [const { MaybeUninit::uninit() }; MAX_MANIJAS_MENSAJE];
+        let manijas = &mut manijas[..capacidad_manijas.min(MAX_MANIJAS_MENSAJE)];
+        let (bytes, recibidas) = con_identificador(0, datos, move |envio| {
+            llamada::canal_llamar_en(self.en_bruto(), envio, &entradas, recibo, manijas, plazo)
+        })?;
+        let respuesta = separar_peticion(bytes, recibidas)?;
+        Ok(Mensaje {
+            datos: respuesta.datos,
+            manijas: respuesta.manijas,
+        })
     }
 
     /// Lee una petición de `CanalLlamar` sin esperar.
     pub fn leer_peticion(&self) -> Result<Peticion, Error> {
-        let mensaje = self.leer()?;
-        self.recibida(separar_peticion(mensaje)?)
+        self.recibida(self.recibir(separar_peticion)??)
     }
 
     /// Espera una petición de `CanalLlamar` hasta el plazo.
     pub fn esperar_peticion(&self, plazo: Instante) -> Result<Peticion, Error> {
-        let mensaje = self.esperar_mensaje(plazo)?;
-        self.recibida(separar_peticion(mensaje)?)
+        self.esperar_con(plazo, Canal::leer_peticion)
     }
 
     /// Todos los protocolos empiezan por la operación (`u32`): con ella se mide
@@ -290,7 +332,7 @@ impl Canal {
     /// Responde una petición con el mismo identificador de transacción.
     pub fn responder(&self, id: u32, datos: &[u8]) -> Result<(), Error> {
         medir::respuesta(self.en_bruto(), id);
-        self.escribir(&con_identificador(id, datos))
+        con_identificador(id, datos, |mensaje| self.escribir(mensaje))
     }
 
     /// Responde una petición entregando manijas; si falla, las devuelve.
@@ -301,7 +343,7 @@ impl Canal {
         manijas: Vec<Manija>,
     ) -> Result<(), ErrorEnvio> {
         medir::respuesta(self.en_bruto(), id);
-        self.escribir_moviendo(&con_identificador(id, datos), manijas)
+        con_identificador(id, datos, |mensaje| self.escribir_moviendo(mensaje, manijas))
     }
 
     /// Espera una excepción de un canal de excepciones (de un hilo, proceso o grupo).
@@ -330,24 +372,35 @@ impl Canal {
     }
 }
 
-/// Antepone el identificador de transacción a los bytes de una respuesta.
-fn con_identificador(id: u32, datos: &[u8]) -> Vec<u8> {
-    let mut mensaje = Vec::with_capacity(4 + datos.len());
-    mensaje.extend_from_slice(&id.to_ne_bytes());
+/// Llama a `enviar` con el identificador de transacción seguido de los bytes.
+fn con_identificador<R>(id: u32, datos: &[u8], enviar: impl FnOnce(&[u8]) -> R) -> R {
+    let id = id.to_ne_bytes();
+    let largo = id.len() + datos.len();
+    if largo <= EN_PILA {
+        let mut pila: Pila = [const { MaybeUninit::uninit() }; EN_PILA];
+        let (cabeza, resto) = pila[..largo].split_at_mut(id.len());
+        cabeza.write_copy_of_slice(&id);
+        resto.write_copy_of_slice(datos);
+        // SEGURIDAD: se acaban de escribir los `largo` primeros bytes de `pila`.
+        return enviar(unsafe { core::slice::from_raw_parts(pila.as_ptr().cast::<u8>(), largo) });
+    }
+    let mut mensaje = Vec::with_capacity(largo);
+    mensaje.extend_from_slice(&id);
     mensaje.extend_from_slice(datos);
-    mensaje
+    enviar(&mensaje)
 }
 
-/// Separa el identificador de transacción de una petición.
-fn separar_peticion(mut mensaje: Mensaje) -> Result<Peticion, Error> {
-    let Some(cabecera) = mensaje.datos.get(..4) else {
+/// Separa el identificador de transacción de lo recibido.
+fn separar_peticion(bytes: &[u8], recibidas: &[ManijaEnMensaje]) -> Result<Peticion, Error> {
+    let Some((id, datos)) = bytes.split_first_chunk::<4>() else {
+        // Las manijas ya son de este proceso: se cierran al soltar el mensaje.
+        drop(construir(bytes, recibidas));
         return Err(Error::FormatoInvalido);
     };
-    let id = u32::from_ne_bytes([cabecera[0], cabecera[1], cabecera[2], cabecera[3]]);
-    mensaje.datos.drain(..4);
+    let Mensaje { datos, manijas } = construir(datos, recibidas);
     Ok(Peticion {
-        id,
-        datos: mensaje.datos,
-        manijas: mensaje.manijas,
+        id: u32::from_ne_bytes(*id),
+        datos,
+        manijas,
     })
 }
