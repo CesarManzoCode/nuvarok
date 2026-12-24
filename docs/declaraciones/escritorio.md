@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, linux]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
-errores: [E-235, E-236, E-272]
+errores: [E-235, E-236, E-272, E-288]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -66,6 +66,8 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   programa caiga y sus hijos sigan con las suyas).
 - Nunca espera a un programa que no lee: el suceso se pierde, y al que no
   atiende un segundo pedido de cerrar se le cierra la ventana y el proceso.
+- En sus terminales, lo que no cabe hacia el programa (teclas, tamaño, ratón, pegado) se guarda en orden y sale
+  cuando hay lugar ([E-288](../errores/E-288.md); 2026-12-23, sin probar en la máquina real).
 - Todo fallo se dice completo (D-035): en un aviso y en el registro; si el
   escritorio se corta, devuelve la pantalla, lo escribe en la consola y espera
   15 segundos antes de terminar, porque `sistema` limpia la consola al hacerlo.

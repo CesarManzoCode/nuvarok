@@ -1,6 +1,7 @@
 //! Una terminal que muestra el escritorio en una ventana propia, para los
 //! programas del sistema que se abren desde el lanzador y no dibujan la suya.
 
+use alloc::collections::VecDeque;
 use alloc::string::String;
 
 use biblioteca as nv;
@@ -19,21 +20,44 @@ pub struct Consola {
     pub ventana: Option<u32>,
     /// La escala con que se dibujó, para saber en qué celda está el ratón.
     escala: i32,
+    /// Lo que no cupo en el canal, en el orden en que se produjo.
+    pendientes: VecDeque<Entrada>,
 }
 
 impl Consola {
     pub fn nueva(canal: Canal, nombre: String) -> Consola {
-        let c = Consola { canal, nombre, rejilla: Rejilla::nueva(80, 25), ventana: None, escala: 1 };
+        let mut c = Consola { canal, nombre, rejilla: Rejilla::nueva(80, 25), ventana: None, escala: 1, pendientes: VecDeque::new() };
         c.mandar(Entrada::Tamano(80, 25));
         c
     }
 
-    fn mandar(&self, e: Entrada) {
-        // Un programa que no lee pierde lo que se le manda.
-        let _ = self.canal.escribir(&e.bytes());
+    fn mandar(&mut self, e: Entrada) {
+        // De dos tamaños seguidos solo importa el último.
+        if matches!(e, Entrada::Tamano(..))
+            && let Some(ultima @ Entrada::Tamano(..)) = self.pendientes.back_mut()
+        {
+            *ultima = e;
+        } else {
+            self.pendientes.push_back(e);
+        }
+        self.vaciar();
     }
 
-    fn mandar_todas(&self, v: impl IntoIterator<Item = Entrada>) {
+    /// Manda en orden lo que quepa, sin esperar; `true` si algo aguarda lugar.
+    pub fn vaciar(&mut self) -> bool {
+        while let Some(e) = self.pendientes.front() {
+            match self.canal.escribir(&e.bytes()) {
+                Err(Error::DebeEsperar) => return true,
+                // Sin nadie al otro lado no hay a quién mandarlo.
+                Err(Error::ParCerrado) => self.pendientes.clear(),
+                // Entregado, o un mensaje que nunca se podrá mandar.
+                _ => drop(self.pendientes.pop_front()),
+            }
+        }
+        false
+    }
+
+    fn mandar_todas(&mut self, v: impl IntoIterator<Item = Entrada>) {
         for e in v {
             self.mandar(e);
         }
@@ -58,7 +82,8 @@ impl Consola {
     }
 
     pub fn foco(&mut self, tiene: bool) {
-        self.mandar_todas(self.rejilla.foco(tiene));
+        let v = self.rejilla.foco(tiene);
+        self.mandar_todas(v);
     }
 
     /// Lee lo que escribió: (hay algo nuevo, el programa cerró el canal).

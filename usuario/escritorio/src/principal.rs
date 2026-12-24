@@ -41,6 +41,8 @@ const CLAVE_VIDEO: u64 = 3;
 const CLAVE_ESTADO: u64 = 4;
 const CLAVE_ANCLA: u64 = 5;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
+/// Lugar en una terminal con algo pendiente: solo despierta.
+const CLAVE_ESCRIBIR: u64 = 0x80_0000;
 const CLAVE_PROCESO: u64 = 0x100_0000;
 /// Ventanas a la vez como mucho.
 const MAXIMO_VENTANAS: usize = 64;
@@ -366,6 +368,7 @@ impl Escritorio {
             }
             if cerrada {
                 let _ = s.puerto.cancelar_espera(CLAVE_CONSOLA + u64::from(programa));
+                let _ = s.puerto.cancelar_espera(CLAVE_ESCRIBIR + u64::from(programa));
                 if consola.ventana.is_some() {
                     consola.rejilla.escribir("\n[el programa terminó]\n");
                 }
@@ -376,6 +379,19 @@ impl Escritorio {
             // La que se quedó sin programa y sin ventana ya no hace nada.
             if cerrada && self.consolas[i].1.ventana.is_none() {
                 self.consolas.remove(i);
+            }
+        }
+    }
+
+    /// Manda lo que no cupo en las terminales y pide despertar cuando haya lugar.
+    fn vaciar_consolas(&mut self, s: &mut Servidor) {
+        for (programa, consola) in &mut self.consolas {
+            if consola.vaciar() {
+                let clave = CLAVE_ESCRIBIR + u64::from(*programa);
+                // Una sola espera por terminal.
+                let _ = s.puerto.cancelar_espera(clave);
+                let senales = senales::ESCRIBIBLE | senales::PAR_CERRADO;
+                let _ = s.puerto.observar(&consola.canal, clave, senales, modo_espera::UNA_VEZ);
             }
         }
     }
@@ -502,6 +518,7 @@ impl Escritorio {
             // Al soltar el canal el programa ve su terminal cerrada.
             let programa = self.consolas.remove(i).0;
             self.por_cancelar.push(CLAVE_CONSOLA + u64::from(programa));
+            self.por_cancelar.push(CLAVE_ESCRIBIR + u64::from(programa));
             Some(programa)
         } else {
             let i = self.enlaces.iter().position(|e| e.ventana == id);
@@ -1873,6 +1890,8 @@ impl Atender for Escritorio {
                 despertar_con(s, c, CLAVE_VIDEO);
             }
         }
+        // Al final: todo lo de la vuelta puede haber dejado algo sin mandar.
+        self.vaciar_consolas(s);
         if self.fin.is_some() {
             s.terminar = true;
         }
