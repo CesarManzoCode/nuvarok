@@ -42,6 +42,9 @@ contenedor).
   `/var/lib/nuvarok/estrenar.sh` (registrar y configurar con `dpkg`) en Debian. Fedora no necesita ninguna.
 - Deja `resolv.conf`, `hosts`, `hostname`, `LANG=C.UTF-8`, la zona de `hora.zona` y ningún enlace de `*.wants`.
 - Un hilo por trabajo; el servicio sigue atendiendo.
+- Lo descargado y lo desempaquetado se junta en trozos (128 y 256 KiB) antes de escribirlo; si la descarga se corta, lo
+  juntado se escribe igual. A un archivo que ya nació con su dueño y grupo no se le cambian (2026-12-23, escrito, sin
+  probar en la máquina real).
 
 ## Se toca libremente
 `catalogo.rs` (espejos, descripciones), `ajustes.rs`, los textos de avance.

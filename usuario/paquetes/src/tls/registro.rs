@@ -17,6 +17,8 @@ pub(super) const DATOS: u8 = 23;
 /// Lo que mide como mucho el contenido de un registro.
 const CLARO_MAXIMO: usize = 1 << 14;
 const ETIQUETA: usize = 16;
+/// Lo que se le pide de una vez al transporte.
+const ADELANTO: usize = 32 * 1024;
 
 enum Cifra {
     Gcm(Gcm),
@@ -156,11 +158,17 @@ pub(super) struct Canal<T: Transporte> {
     pub escritura: Option<Proteccion>,
     /// Si ya salió el primer saludo.
     saludado: bool,
+    /// Lo leído del transporte sin gastar, todavía cifrado: cada lectura es un
+    /// viaje al servicio de red y un registro serían dos.
+    adelanto: Vec<u8>,
+    desde: usize,
+    hasta: usize,
 }
 
 impl<T: Transporte> Canal<T> {
     pub fn nuevo(transporte: T) -> Canal<T> {
-        Canal { transporte, lectura: None, escritura: None, saludado: false }
+        let adelanto = vec![0; ADELANTO];
+        Canal { transporte, lectura: None, escritura: None, saludado: false, adelanto, desde: 0, hasta: 0 }
     }
 
     fn escribir_todo(&mut self, mut datos: &[u8]) -> Result<(), ErrorTls> {
@@ -176,11 +184,20 @@ impl<T: Transporte> Canal<T> {
 
     fn leer_todo(&mut self, mut destino: &mut [u8]) -> Result<(), ErrorTls> {
         while !destino.is_empty() {
-            let n = self.transporte.leer(destino).map_err(ErrorTls::Transporte)?;
-            if n == 0 {
-                return Err(ErrorTls::Cortado);
+            if self.desde == self.hasta {
+                let n = self.transporte.leer(&mut self.adelanto).map_err(ErrorTls::Transporte)?;
+                if n == 0 {
+                    return Err(ErrorTls::Cortado);
+                }
+                if n > self.adelanto.len() {
+                    return Err(ErrorTls::Protocolo("el transporte dice haber leído de más"));
+                }
+                (self.desde, self.hasta) = (0, n);
             }
-            destino = destino.get_mut(n..).ok_or(ErrorTls::Protocolo("el transporte dice haber leído de más"))?;
+            let n = destino.len().min(self.hasta - self.desde);
+            destino[..n].copy_from_slice(&self.adelanto[self.desde..self.desde + n]);
+            self.desde += n;
+            destino = &mut destino[n..];
         }
         Ok(())
     }
