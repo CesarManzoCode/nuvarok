@@ -1111,6 +1111,16 @@ impl Nombre {
     fn ruta(&self) -> Vec<u8> {
         hijo(&self.dir.ruta, &self.nombre)
     }
+
+    /// Lo que no es un directorio no se crea en `a/`. Como en Linux, si `a` ya
+    /// está gana `EEXIST`: con él `ln` sabe que `a/` es la carpeta donde enlazar.
+    fn sin_barra(&self, h: &Hilo) -> Res<()> {
+        if !self.barra {
+            return Ok(());
+        }
+        self.dir.nodo.buscar(h, &self.nombre)?;
+        Err(Errno::EEXIST)
+    }
 }
 
 fn crear_directorio(h: &Hilo, dirfd: i32, ruta: u64, modo_pedido: u32) -> Res {
@@ -1137,9 +1147,7 @@ fn crear_nodo(h: &Hilo, dirfd: i32, ruta: u64, modo_pedido: u32, aparato: u64) -
     if n.especial() || rutas::es_montaje(h, &n.ruta()) {
         return Err(Errno::EEXIST);
     }
-    if n.barra {
-        return Err(Errno::ENOENT);
-    }
+    n.sin_barra(h)?;
     modificable(n.dir.montaje.as_ref())?;
     let mascara = h.rutas().mascara.load(Ordering::Relaxed);
     landlock::al_crear(h, &n.dir, &n.nombre, tipo)?;
@@ -1185,9 +1193,7 @@ fn crear_enlace(h: &Hilo, destino: u64, dirfd: i32, ruta: u64) -> Res {
     if n.especial() || rutas::es_montaje(h, &n.ruta()) {
         return Err(Errno::EEXIST);
     }
-    if n.barra {
-        return Err(Errno::ENOENT);
-    }
+    n.sin_barra(h)?;
     modificable(n.dir.montaje.as_ref())?;
     landlock::al_crear(h, &n.dir, &n.nombre, modo::ENLACE)?;
     n.dir.nodo.crear_enlace(h, &n.nombre, &destino)?;
@@ -1214,9 +1220,7 @@ fn enlazar(h: &Hilo, dirfd_viejo: i32, viejo: u64, dirfd_nuevo: i32, nuevo: u64,
     if n.especial() || rutas::es_montaje(h, &n.ruta()) {
         return Err(Errno::EEXIST);
     }
-    if n.barra {
-        return Err(Errno::ENOENT);
-    }
+    n.sin_barra(h)?;
     if !mismo_montaje(&origen, &n.dir) {
         return Err(Errno::EXDEV);
     }

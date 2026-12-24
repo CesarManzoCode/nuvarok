@@ -95,6 +95,12 @@ pub fn archivos() -> R {
     let k = sis::ll3(n::READLINK, blando.p(), destino.as_mut_ptr() as u64, 64).en("readlink")? as usize;
     exigir!(&destino[..k] == b"b", "readlink: se esperaba «b» y da «{}»", sis::texto(&destino[..k]));
     contiene(&blando, b"hola mundo!")?;
+    // `ln -s algo carpeta/` depende de que lo que ya está gane a la barra final.
+    let con_barra = ruta!("/tmp/pl-{}/", pid);
+    let falta = ruta!("/tmp/pl-{}/falta/", pid);
+    sis::ll2(n::SYMLINK, ruta!("b").p(), con_barra.p()).da(sis::EEXIST, "symlink sobre «carpeta/»")?;
+    sis::ll2(n::LINK, b.p(), con_barra.p()).da(sis::EEXIST, "link sobre «carpeta/»")?;
+    sis::ll2(n::SYMLINK, ruta!("b").p(), falta.p()).da(sis::ENOENT, "symlink sobre «falta/»")?;
     let l = estado(n::LSTAT, blando.p(), "lstat")?;
     exigir!(l.modo & 0o170000 == 0o120000, "lstat del simbólico: modo {:o}", l.modo);
     for nombre in [&b"b"[..], b"duro", b"blando", b".", b".."] {

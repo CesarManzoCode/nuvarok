@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -156,6 +156,10 @@ avisos de `inotify`. Sin equivalente y por eso con su error: clonar tramos
 `cachestat`, `statmount`, `listmount` (`ENOSYS`). `fadvise` y `readahead` no
 hacen nada. `sync_file_range` solo asegura si pide escribir y esperar a que termine
 ([E-279](../errores/E-279.md)).
+
+`symlink`, `link` y `mknod` sobre `a/` dan `EEXIST` si `a` ya está y `ENOENT`
+solo si falta: de eso depende `ln` ([E-310](../errores/E-310.md); 2026-12-24,
+escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 - Los tamaños de las memorias de transferencia, el tope de tmpfs y el intervalo
