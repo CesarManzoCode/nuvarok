@@ -13,7 +13,7 @@ use cripto::{Resumen, sha256::Sha256};
 use super::{Obra, abrir_tar, desempaquetar};
 use crate::arbol::{Arbol, DeArchivo};
 use crate::catalogo::Contenedor;
-use crate::fuentes::{Archivador, Compresion, Flujo, R, descomprimir, tar, verificar_en_claro};
+use crate::fuentes::{Archivador, Compresion, Flujo, R, descomprimir, tar, verificar_en_claro, llenar};
 use crate::json::{self, Valor};
 use crate::web::{Falta, ahora, hexa};
 
@@ -102,7 +102,7 @@ fn abrir_imagen(obra: &mut Obra<'_>, imagen: &str) -> R<Vec<u8>> {
             let mut s = Sha256::nuevo();
             loop {
                 obra.progreso.seguir()?;
-                let n = oci.leer(&mut trozo)?;
+                let n = llenar(&mut *oci, &mut trozo)?;
                 if n == 0 {
                     break;
                 }

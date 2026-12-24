@@ -23,6 +23,21 @@ pub trait Flujo {
     fn leer(&mut self, destino: &mut [u8]) -> R<usize>;
 }
 
+/// Llena `destino` salvo al final del flujo; cuántos bytes puso. Los flujos
+/// entregan de a pocos (un registro TLS, el resto de un búfer) y cada trozo
+/// suelto sería una petición aparte a `archivos`.
+pub fn llenar<F: Flujo + ?Sized>(de: &mut F, destino: &mut [u8]) -> R<usize> {
+    let mut hay = 0;
+    while hay < destino.len() {
+        let n = de.leer(&mut destino[hay..])?;
+        if n == 0 {
+            break;
+        }
+        hay += n;
+    }
+    Ok(hay)
+}
+
 /// Una conexión: se lee y se escribe.
 pub trait Transporte: Flujo {
     fn escribir_todo(&mut self, datos: &[u8]) -> R<()>;

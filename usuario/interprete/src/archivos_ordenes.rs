@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use archivos::Cliente as Archivos;
-use archivos::protocolo::abrir;
+use archivos::protocolo::{MAX_DATOS, abrir};
 use comun::archivos::{Atributos, Cambios, ErrorArchivos, Permisos, TipoNodo};
 use interprete::analisis::Letra;
 use interprete::{permisos, rutas};
@@ -282,7 +282,8 @@ impl Shell {
             return Ok(());
         }
         let fs = self.fs();
-        let mut trozo = vec![0u8; 16 * 1024];
+        // Lo más que da una petición.
+        let mut trozo = vec![0u8; MAX_DATOS];
         for pedida in args {
             let ruta = self.ruta(pedida);
             let a = match fs.abrir_lectura(&ruta) {
