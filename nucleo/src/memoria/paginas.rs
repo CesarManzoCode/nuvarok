@@ -676,11 +676,11 @@ impl TablaPaginas {
     pub fn liberar_tablas_vacias_bajo_raiz(&mut self, inicio: DirVirtual, fin: DirVirtual, lote: &mut LoteTlb) {
         let fin = fin.0.min(disposicion::USUARIO_FIN);
         let raiz = tabla(self.raiz);
-        for (i, celda) in raiz[..ENTRADAS / 2].iter().enumerate() {
+        let primera = (inicio.0 >> 39) as usize;
+        for (i, celda) in raiz[..ENTRADAS / 2].iter().enumerate().skip(primera) {
             let desde = (i as u64) << 39;
-            let ultimo = desde + ((1u64 << 39) - 1);
-            if ultimo < inicio.0 || desde >= fin {
-                continue;
+            if desde >= fin {
+                break;
             }
             let e = celda.load(Ordering::Acquire);
             if e & PRESENTE == 0 || e & GRANDE != 0 {
@@ -799,10 +799,22 @@ fn recorrer_tabla(
 ) {
     let largo = 1u64 << (12 + 9 * nivel);
     let t = tabla(actual);
-    for (i, celda) in t.iter().enumerate() {
+    // Las direcciones canónicas suben con el índice, también al pasar a la
+    // mitad alta: se recorre solo de la entrada de `inicio` a la de `fin`.
+    let primera = if nivel < 3 {
+        (inicio.saturating_sub(base) / largo) as usize
+    } else if DirVirtual(inicio).es_canonica() {
+        DirVirtual(inicio).indice(3)
+    } else {
+        0
+    };
+    for (i, celda) in t.iter().enumerate().skip(primera) {
         let desde = canonica(base + i as u64 * largo);
+        if desde >= fin {
+            break;
+        }
         let ultimo = desde + (largo - 1);
-        if ultimo < inicio || desde >= fin {
+        if ultimo < inicio {
             continue;
         }
         let e = celda.load(Ordering::Acquire);
@@ -824,11 +836,11 @@ fn podar(actual: DirFisica, nivel: u32, base: u64, inicio: u64, fin: u64, lote: 
     let largo = 1u64 << (12 + 9 * nivel);
     let t = tabla(actual);
     if nivel > 0 {
-        for (i, celda) in t.iter().enumerate() {
+        let primera = (inicio.saturating_sub(base) / largo) as usize;
+        for (i, celda) in t.iter().enumerate().skip(primera) {
             let desde = base + i as u64 * largo;
-            let ultimo = desde + (largo - 1);
-            if ultimo < inicio || desde >= fin || desde >= disposicion::USUARIO_FIN {
-                continue;
+            if desde >= fin || desde >= disposicion::USUARIO_FIN {
+                break;
             }
             let e = celda.load(Ordering::Acquire);
             if e & PRESENTE == 0 || e & GRANDE != 0 {
