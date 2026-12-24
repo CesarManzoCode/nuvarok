@@ -45,6 +45,11 @@ Límites, textos de `/proc` y órdenes nuevas de `ctl`.
 aviso simultáneo lo vuelva a meter.
 
 ## Dónde tener más cuidado
+- `poll` y `select` miran primero los archivos y solo arman las colas si van a
+  dormir (`sondeo::sondear`, `esperar_mirado`). Un plazo de cero o menos es
+  `base::VENCIDO` y no lee el reloj: se compara con `ya_vencio`, y nadie puede
+  tomarlo como la hora en que se pidió (2026-12-23, sin probar en la máquina
+  real).
 - `Cola::despertar` llama a `Interes::avisar` y `Sondeo::avisar` en el hilo que
   avisa: no pueden consultar el archivo ni dormir.
 - Las colas de `signalfd` son las señales de quien mira (`base::colas_de`), no

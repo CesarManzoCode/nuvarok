@@ -188,6 +188,8 @@ pub struct Pedido<'a> {
     pub permisos: u32,
     pub banderas: u32,
     pub archivo: Option<(&'a Arc<Abierto>, u64)>,
+    /// El de `archivo`, si otra zona ya lo mapeó: no se le vuelve a pedir.
+    pub objeto: Option<Arc<Objeto>>,
     pub nombre: Option<Arc<str>>,
     pub limite_espacio: u64,
     pub limite_datos: u64,
@@ -202,6 +204,7 @@ impl Pedido<'_> {
             permisos: permisos & prot::TODO,
             banderas,
             archivo: None,
+            objeto: None,
             nombre: None,
             limite_espacio: u64::MAX,
             limite_datos: u64::MAX,
@@ -264,13 +267,19 @@ impl EspacioLinux {
                 if compartida && !abierto.puede_escribir() {
                     maximos &= !prot::ESCRIBIR;
                 }
-                match abierto.archivo.mapear(h, compartida && abierto.puede_escribir())? {
-                    Mapeable::Anonima if compartida => {
+                let del_archivo = match &p.objeto {
+                    Some(o) => Some(o.clone()),
+                    None => match abierto.archivo.mapear(h, compartida && abierto.puede_escribir())? {
+                        Mapeable::Anonima => None,
+                        Mapeable::Memoria { memoria, .. } => Some(Objeto::de(memoria, None)?),
+                    },
+                };
+                match del_archivo {
+                    None if compartida => {
                         Fondo::Objeto { objeto: Objeto::anonimo(largo)?, desplazamiento: 0, propia: false, fuente: None }
                     }
-                    Mapeable::Anonima => Fondo::Anonima,
-                    Mapeable::Memoria { memoria, .. } => {
-                        let objeto = Objeto::de(memoria, None)?;
+                    None => Fondo::Anonima,
+                    Some(objeto) => {
                         let fuente = Some(Fuente { abierto: abierto.clone(), objeto: objeto.clone(), desplazamiento });
                         Fondo::Objeto { objeto, desplazamiento, propia: false, fuente }
                     }
