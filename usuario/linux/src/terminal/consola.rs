@@ -81,28 +81,47 @@ struct Consola {
 impl Consola {
     /// Junta UTF-8 válido y anota los modos.
     fn juntar(&self, e: &mut Escritura, bytes: Vec<u8>) {
-        e.resto.extend(bytes);
-        let mut texto = String::new();
-        let mut hecho = 0;
-        while hecho < e.resto.len() {
-            match core::str::from_utf8(&e.resto[hecho..]) {
-                Ok(t) => {
-                    texto.push_str(t);
-                    hecho = e.resto.len();
-                }
-                Err(x) => {
-                    let bueno = hecho + x.valid_up_to();
-                    texto.push_str(core::str::from_utf8(&e.resto[hecho..bueno]).unwrap_or_default());
-                    hecho = bueno;
-                    let Some(malos) = x.error_len() else { break };
-                    texto.push('\u{fffd}');
-                    hecho += malos;
+        let mut junto = core::mem::take(&mut e.resto);
+        if junto.is_empty() {
+            junto = bytes;
+        } else {
+            junto.extend(bytes);
+        }
+        // Lo normal es que sea válido entero: pasa sin copiarse.
+        let texto = String::from_utf8(junto).unwrap_or_else(|x| {
+            let junto = x.into_bytes();
+            let mut texto = String::new();
+            let mut hecho = 0;
+            while hecho < junto.len() {
+                match core::str::from_utf8(&junto[hecho..]) {
+                    Ok(t) => {
+                        texto.push_str(t);
+                        hecho = junto.len();
+                    }
+                    Err(x) => {
+                        let bueno = hecho + x.valid_up_to();
+                        texto.push_str(core::str::from_utf8(&junto[hecho..bueno]).unwrap_or_default());
+                        hecho = bueno;
+                        let Some(malos) = x.error_len() else { break };
+                        texto.push('\u{fffd}');
+                        hecho += malos;
+                    }
                 }
             }
-        }
-        e.resto.drain(..hecho);
-        for c in texto.chars() {
+            e.resto.extend_from_slice(&junto[hecho..]);
+            texto
+        });
+        let mut falta = texto.as_str();
+        loop {
+            // En el texto corriente solo importa el `ESC`.
+            if matches!(e.mirando, Mirando::Texto) {
+                let Some(i) = falta.find('\x1b') else { break };
+                falta = &falta[i..];
+            }
+            let mut letras = falta.chars();
+            let Some(c) = letras.next() else { break };
             self.mirar(&mut e.mirando, c);
+            falta = letras.as_str();
         }
         e.pendiente = texto;
     }

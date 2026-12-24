@@ -127,6 +127,18 @@ fn convertir(formato: u32, b: &[u8]) -> u32 {
     }
 }
 
+/// Los puntos como están en memoria (x86: el byte bajo primero).
+pub fn como_bytes(p: &[u32]) -> &[u8] {
+    // SEGURIDAD: `u32` no tiene relleno y `u8` no pide alineación.
+    unsafe { core::slice::from_raw_parts(p.as_ptr().cast(), size_of_val(p)) }
+}
+
+fn como_bytes_mut(p: &mut [u32]) -> &mut [u8] {
+    let largo = size_of_val(p);
+    // SEGURIDAD: como `como_bytes`, y cualquier byte vale en un `u32`.
+    unsafe { core::slice::from_raw_parts_mut(p.as_mut_ptr().cast(), largo) }
+}
+
 /// Un `wl_buffer`.
 pub enum Bufer {
     Compartido { almacen: Arc<Almacen>, desplazamiento: u64, ancho: i32, alto: i32, paso: u32, formato: u32 },
@@ -153,16 +165,33 @@ impl Bufer {
             Bufer::Compartido { ref almacen, desplazamiento, paso, formato, .. } => {
                 let Some(bpp) = bytes_por_punto(formato) else { return false };
                 let bpp = bpp as usize;
-                let mut renglon = alloc::vec![0u8; zona.ancho as usize * bpp];
-                for y in zona.y..zona.abajo() {
+                let n = zona.ancho as usize;
+                // ARGB8888 y XRGB8888 ya vienen como se guardan: se leen en su
+                // sitio, sin renglón intermedio.
+                let tal_cual = formato <= 1;
+                // Si además los renglones van seguidos en los dos lados, se leen
+                // todos de una vez.
+                let juntos = tal_cual && n == ancho && paso as usize == ancho * 4;
+                let por_vez = if juntos { zona.alto as usize } else { 1 };
+                let mut renglon = alloc::vec![0u8; if tal_cual { 0 } else { n * bpp }];
+                for y in (zona.y..zona.abajo()).step_by(por_vez.max(1)) {
                     let donde = desplazamiento + u64::from(paso) * y as u64 + (zona.x as usize * bpp) as u64;
-                    if almacen.memoria.leer(donde, &mut renglon).is_err() {
-                        return false;
-                    }
                     let desde = y as usize * ancho + zona.x as usize;
-                    let Some(puntos) = destino.get_mut(desde..desde + zona.ancho as usize) else { return false };
-                    for (d, o) in puntos.iter_mut().zip(renglon.chunks_exact(bpp)) {
-                        *d = convertir(formato, o);
+                    let Some(puntos) = destino.get_mut(desde..desde + n * por_vez) else { return false };
+                    if tal_cual {
+                        if almacen.memoria.leer(donde, como_bytes_mut(puntos)).is_err() {
+                            return false;
+                        }
+                        if formato == 1 {
+                            puntos.iter_mut().for_each(|p| *p |= 0xff00_0000);
+                        }
+                    } else {
+                        if almacen.memoria.leer(donde, &mut renglon).is_err() {
+                            return false;
+                        }
+                        for (d, o) in puntos.iter_mut().zip(renglon.chunks_exact(bpp)) {
+                            *d = convertir(formato, o);
+                        }
                     }
                 }
                 true
@@ -310,6 +339,26 @@ impl Superficie {
         (a / self.escala.max(1), b / self.escala.max(1))
     }
 
+    /// Cuánto hay que correr un punto suyo para dar con el del búfer, cuando
+    /// no se gira ni se escala y todo lo que se ve cae dentro de él.
+    fn traslacion(&self) -> Option<(usize, usize)> {
+        if self.transformacion != 0 {
+            return None;
+        }
+        let (w, h) = self.medidas();
+        let e = i64::from(self.escala.max(1));
+        let [x, y, ancho, alto] = self.origen.map_or([0, 0, i64::from(self.ancho_bufer) * 256, i64::from(self.alto_bufer) * 256], |o| {
+            o.map(|v| i64::from(v) * e)
+        });
+        if ancho != i64::from(w) * 256 || alto != i64::from(h) * 256 {
+            return None;
+        }
+        // El centro de cada punto.
+        let (du, dv) = ((x + 128) / 256, (y + 128) / 256);
+        let cabe = du + i64::from(w) <= i64::from(self.ancho_bufer) && dv + i64::from(h) <= i64::from(self.alto_bufer);
+        cabe.then_some((du as usize, dv as usize))
+    }
+
     /// Aplica lo pendiente. Devuelve la zona que cambió (en sus coordenadas),
     /// el `wl_buffer` que ya se puede soltar y si cambió de medidas; `Err` si la
     /// memoria del búfer no alcanza.
@@ -376,7 +425,13 @@ impl Superficie {
         let (ancho, alto) = self.medidas();
         let todo = Caja::nueva(0, 0, ancho.max(antes.0), alto.max(antes.1));
         let complejo = self.transformacion != 0 || self.origen.is_some() || self.destino.is_some();
-        let zona = if entera || complejo && !copiado.vacia() {
+        let zona = if entera {
+            todo
+        } else if self.traslacion() == Some((0, 0)) {
+            // Cada punto del búfer es el mismo de la superficie, aunque haya
+            // escala o `wp_viewport`: solo cambió lo que se copió.
+            copiado.cruzar(&todo)
+        } else if complejo && !copiado.vacia() {
             todo
         } else {
             let e = self.escala.max(1);
@@ -386,36 +441,53 @@ impl Superficie {
         Ok((zona, soltar, antes != (ancho, alto)))
     }
 
+    /// Puesta en `(x, y)` del lienzo, tapa `zona` entera.
+    pub fn tapa(&self, zona: Caja, x: i32, y: i32) -> bool {
+        let (w, h) = self.medidas();
+        Caja::nueva(x, y, w, h).cruzar(&zona) == zona
+    }
+
     /// Pinta `zona` del lienzo (de `ancho` puntos por renglón) con esta
-    /// superficie puesta en `(x, y)` del lienzo.
-    pub fn pintar(&self, lienzo: &mut [u32], ancho: usize, zona: Caja, x: i32, y: i32) {
+    /// superficie puesta en `(x, y)` del lienzo. Con `limpio` no hay nada
+    /// debajo: se escribe sin mirar lo que hubiera.
+    pub fn pintar(&self, lienzo: &mut [u32], ancho: usize, zona: Caja, x: i32, y: i32, limpio: bool) {
         let (w, h) = self.medidas();
         let dentro = Caja::nueva(x, y, w, h).cruzar(&zona);
         if dentro.vacia() || !self.con_contenido() {
             return;
         }
-        let directa = self.transformacion == 0 && self.escala == 1 && self.origen.is_none() && self.destino.is_none();
+        let traslacion = self.traslacion();
         let (tw, th) = self.girado();
         let e = i64::from(self.escala.max(1));
         // La parte del búfer girado que se ve, en 1/256 de punto.
         let origen = self.origen.map_or([0, 0, i64::from(tw) * 256, i64::from(th) * 256], |o| {
             [i64::from(o[0]) * e, i64::from(o[1]) * e, i64::from(o[2]) * e, i64::from(o[3]) * e]
         });
+        // El punto `s` de la superficie, en el eje que empieza en `o0`, mide
+        // `o1` y tiene `lado` puntos.
+        let punto = |s: i32, o0: i64, o1: i64, mide: i32, lado: i32| {
+            ((o0 + (2 * i64::from(s) + 1) * o1 / (2 * i64::from(mide))) / 256).clamp(0, i64::from(lado) - 1) as i32
+        };
+        // Las columnas son las mismas en todos los renglones.
+        let columnas: Vec<i32> = if traslacion.is_some() {
+            Vec::new()
+        } else {
+            (dentro.x - x..dentro.derecha() - x).map(|sx| punto(sx, origen[0], origen[2], w, tw)).collect()
+        };
         for fila in dentro.y..dentro.abajo() {
             let i = fila as usize * ancho + dentro.x as usize;
             let Some(destino) = lienzo.get_mut(i..i + dentro.ancho as usize) else { return };
-            if directa {
-                let j = (fila - y) as usize * self.ancho_bufer as usize + (dentro.x - x) as usize;
-                if let Some(o) = self.pixeles.get(j..j + destino.len()) {
-                    destino.iter_mut().zip(o).for_each(|(d, o)| *d = encima(*d, *o));
+            if let Some((du, dv)) = traslacion {
+                let j = ((fila - y) as usize + dv) * self.ancho_bufer as usize + (dentro.x - x) as usize + du;
+                match self.pixeles.get(j..j + destino.len()) {
+                    Some(o) if limpio => destino.copy_from_slice(o),
+                    Some(o) => mezclar(destino, o),
+                    None => {}
                 }
                 continue;
             }
-            for (n, d) in destino.iter_mut().enumerate() {
-                let (sx, sy) = (i64::from(dentro.x - x) + n as i64, i64::from(fila - y));
-                let u = (origen[0] + (2 * sx + 1) * origen[2] / (2 * i64::from(w))) / 256;
-                let v = (origen[1] + (2 * sy + 1) * origen[3] / (2 * i64::from(h))) / 256;
-                let (u, v) = (u.clamp(0, i64::from(tw) - 1) as i32, v.clamp(0, i64::from(th) - 1) as i32);
+            let v = punto(fila - y, origen[1], origen[3], h, th);
+            for (d, &u) in destino.iter_mut().zip(&columnas) {
                 let (bx, by) = match self.transformacion {
                     1 => (th - 1 - v, u),
                     2 => (tw - 1 - u, th - 1 - v),
@@ -427,7 +499,8 @@ impl Superficie {
                     _ => (u, v),
                 };
                 let j = by as usize * self.ancho_bufer as usize + bx as usize;
-                *d = encima(*d, self.pixeles.get(j).copied().unwrap_or(0));
+                let o = self.pixeles.get(j).copied().unwrap_or(0);
+                *d = if limpio { o } else { encima(*d, o) };
             }
         }
     }
@@ -447,9 +520,31 @@ fn encima(d: u32, o: u32) -> u32 {
     if o == 0 {
         return d;
     }
-    let resto = 255 - a;
-    let canal = |n: u32| (((o >> n) & 255) + (((d >> n) & 255) * resto + 127) / 255).min(255) << n;
-    canal(0) | canal(8) | canal(16) | canal(24)
+    // `min(255, o + (d * (255 - a) + 127) / 255)` en los cuatro canales a la
+    // vez, cada uno en 16 bits.
+    const CANALES: u64 = 0x00ff_00ff_00ff_00ff;
+    const UNOS: u64 = 0x0001_0001_0001_0001;
+    let abrir = |p: u32| (u64::from(p) | u64::from(p) << 24) & CANALES;
+    let t = abrir(d) * u64::from(255 - a) + 127 * UNOS;
+    // `(t + 1 + (t >> 8)) >> 8` es `t / 255` exacto hasta 65534.
+    let suma = ((t + UNOS + ((t >> 8) & CANALES)) >> 8 & CANALES) + abrir(o);
+    let tope = (suma | (suma >> 8 & UNOS) * 255) & CANALES;
+    (tope | tope >> 24) as u32
+}
+
+/// `o` sobre `destino`, por tramos: el que es todo opaco se copia.
+fn mezclar(destino: &mut [u32], o: &[u32]) {
+    const TRAMO: usize = 16;
+    let mut d = destino.chunks_exact_mut(TRAMO);
+    let mut s = o.chunks_exact(TRAMO);
+    for (d, s) in d.by_ref().zip(s.by_ref()) {
+        if s.iter().fold(u32::MAX, |a, p| a & p) >> 24 == 255 {
+            d.copy_from_slice(s);
+        } else {
+            d.iter_mut().zip(s).for_each(|(d, o)| *d = encima(*d, *o));
+        }
+    }
+    d.into_remainder().iter_mut().zip(s.remainder()).for_each(|(d, o)| *d = encima(*d, *o));
 }
 
 /// De premultiplicado al alfa suelto que pide el escritorio.

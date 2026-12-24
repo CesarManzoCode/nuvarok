@@ -171,6 +171,24 @@ impl Interior {
         }
     }
 
+    /// Lo que escribe el programa: los tramos sin caracteres de control pasan
+    /// enteros.
+    fn sacar_todo(&mut self, mut b: &[u8]) {
+        let of = self.ajustes.salida;
+        let mayusculas = of & ob::OPOST != 0 && of & ob::OLCUC != 0;
+        let utf8 = self.ajustes.entrada & i::IUTF8 != 0;
+        while !b.is_empty() {
+            let n = if mayusculas { 0 } else { b.iter().position(|&c| c < 0x20 || c == 0x7f).unwrap_or(b.len()) };
+            let (letras, resto) = b.split_at(n);
+            let sin_columna = if utf8 { letras.iter().filter(|&&c| c & 0xc0 == 0x80).count() } else { 0 };
+            self.columna += letras.len() - sin_columna;
+            self.salida.extend(letras);
+            let Some((&c, resto)) = resto.split_first() else { break };
+            self.sacar(c);
+            b = resto;
+        }
+    }
+
     // ---- Eco -----------------------------------------------------------------
 
     fn eco(&mut self, b: u8) {
@@ -761,7 +779,13 @@ impl Terminal {
                 return Vec::new();
             }
             let n = e.salida.len().min(maximo);
-            e.salida.drain(..n).collect()
+            let mut v = Vec::with_capacity(n);
+            let (a, b) = e.salida.as_slices();
+            let de_a = n.min(a.len());
+            v.extend_from_slice(&a[..de_a]);
+            v.extend_from_slice(&b[..n - de_a]);
+            e.salida.drain(..n);
+            v
         };
         if !v.is_empty() {
             self.cola.despertar(ev::ESCRITURA);
@@ -905,10 +929,7 @@ impl Terminal {
                 Err(_) if total > 0 => break,
                 Err(x) => return Err(x),
             };
-            {
-                let mut e = self.estado.tomar();
-                trozo[..n].iter().for_each(|&b| e.sacar(b));
-            }
+            self.estado.tomar().sacar_todo(&trozo[..n]);
             total += n;
             self.cola.despertar(ev::LECTURA);
             self.lado.hay_salida(self);
