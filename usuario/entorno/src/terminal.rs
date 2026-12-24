@@ -17,7 +17,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use biblioteca::interfaz::{Instante, PLAZO_INFINITO, senales};
+use biblioteca::interfaz::{Instante, PLAZO_INFINITO};
 use biblioteca::{Canal, Error};
 
 use crate::codec::{Escritor, Lector};
@@ -225,13 +225,11 @@ impl Terminal {
                 n -= 1;
             }
             let (parte, otra) = resto.split_at(n);
-            match self.canal.escribir(parte.as_bytes()) {
-                Ok(()) => resto = otra,
-                // Lleno: se repite el mismo trozo cuando haya lugar.
-                Err(Error::DebeEsperar) if self.canal.esperar(senales::ESCRIBIBLE | senales::PAR_CERRADO, PLAZO_INFINITO).is_ok() => {}
-                // Una terminal cerrada se nota al leer.
-                Err(_) => return,
+            // Una terminal cerrada se nota al leer.
+            if self.canal.escribir_esperando(parte.as_bytes(), PLAZO_INFINITO).is_err() {
+                return;
             }
+            resto = otra;
         }
     }
 

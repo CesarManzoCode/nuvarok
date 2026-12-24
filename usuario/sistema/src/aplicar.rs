@@ -136,8 +136,9 @@ impl Aplicador {
     fn decir(&self, que: &str, valor: &str) {
         let mut e = Escritor::default();
         e.texto(que).texto(valor);
-        // Si el principal ya no escucha, no hay a quién decirlo.
-        let _ = self.avisos.escribir(&e.0);
+        // Corre en su hilo: puede esperar. Si el principal ya no escucha, no hay
+        // a quién decirlo.
+        let _ = self.avisos.escribir_esperando(&e.0, PLAZO_INFINITO);
     }
 
     fn problema(&self, texto: &str) {

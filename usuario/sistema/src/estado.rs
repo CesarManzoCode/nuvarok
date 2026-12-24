@@ -750,7 +750,7 @@ impl Estado {
     }
 
     fn cerrar_terminal(&mut self, s: &mut Servidor) {
-        if let Some(t) = self.terminal.take() {
+        if let Some(mut t) = self.terminal.take() {
             t.mostrar();
             let _ = s.puerto.cancelar_espera(t.clave);
         }
@@ -1271,7 +1271,7 @@ impl Atender for Estado {
                 self.avisos_energia = None;
             }
             clave => {
-                if let Some(t) = &self.terminal
+                if let Some(t) = &mut self.terminal
                     && t.clave == clave
                 {
                     if !t.mostrar() {

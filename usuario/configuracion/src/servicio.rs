@@ -67,7 +67,7 @@ struct Configuracion {
     guia: String,
     guia_vista: Option<Marca>,
     identidades: BTreeMap<u64, Identidad>,
-    suscritos: Vec<Canal>,
+    suscritos: Vec<nv::canal::Buzon>,
     proximo: Momento,
 }
 
@@ -260,7 +260,7 @@ impl Configuracion {
     fn avisar(&mut self, claves: &[String]) {
         let mut e = Escritor::default();
         e.textos(claves);
-        self.suscritos.retain(|c| match c.escribir(&e.0) {
+        self.suscritos.retain_mut(|c| match c.enviar(&e.0) {
             Ok(()) => true,
             Err(Error::ParCerrado) => false,
             Err(error) => {
@@ -456,6 +456,9 @@ impl Configuracion {
     }
 }
 
+/// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
+const CLAVE_SALIDA: u64 = 1;
+
 impl Atender for Configuracion {
     fn peticion(
         &mut self,
@@ -512,7 +515,7 @@ impl Atender for Configuracion {
                         return Err(Fallo::nuevo(Error::SinRecursos, format!("ya hay {} suscriptores", MAX_SUSCRITOS)));
                     }
                 }
-                self.suscritos.push(canal_adjunto(manijas)?);
+                self.suscritos.push(nv::canal::Buzon::nuevo(canal_adjunto(manijas)?));
             }
             orden::IDENTIFICAR => {
                 if !matches!(self.identidades.get(&conexion), Some(Identidad::Todo)) {
@@ -547,7 +550,8 @@ impl Atender for Configuracion {
         self.proximo.plazo()
     }
 
-    fn vuelta(&mut self, _s: &mut Servidor) {
+    fn vuelta(&mut self, s: &mut Servidor) {
+        nv::canal::vaciar_buzones(&s.puerto, CLAVE_SALIDA, self.suscritos.iter_mut());
         if !self.proximo.vencido() {
             return;
         }

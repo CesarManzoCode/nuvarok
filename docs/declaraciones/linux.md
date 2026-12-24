@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/main.rs, usuario/linux/src/servicio.rs, usuario/linux/src/mundo.rs, usuario/linux/src/aplicaciones.rs, usuario/linux/src/contexto.rs, usuario/linux/src/despacho.rs, usuario/linux/src/espera.rs, usuario/linux/src/reactor.rs, usuario/linux/src/archivo.rs, usuario/linux/src/descriptores.rs, usuario/linux/src/usuario.rs, usuario/linux/src/errno.rs
 depende_de: [avisos, llamadas, biblioteca, entorno, sistema, ancla, archivos, usuarios, configuracion, distribuciones, linux-procesos, linux-senales, linux-archivos, linux-virtuales, linux-eventos, linux-terminal, linux-red, linux-sistema, linux-pantalla]
 decisiones: [D-011, D-016, D-017, D-020, D-021, D-022, D-028, D-029, D-031, D-034, D-035, D-044, D-054, D-057, D-058]
-errores: [E-265, E-278]
+errores: [E-265, E-278, E-288]
 zonas_protegidas:
   - ruta: usuario/linux/src/servicio.rs#ejecutar
     huella: ""
@@ -46,6 +46,8 @@ Nada de Linux vive fuera de aquí y de `distribuciones` (D-021, D-031, D-054).
   `distribuciones` con `ancla`.
 - `despacho` reparte cada número a la parte que lo atiende. Lo que no existe contesta como un Linux que no lo tiene.
 - `espera` y `reactor`: todo lo que se espera es una `Cola`; lo que avisa el núcleo llega a ellas por un solo puerto.
+
+Lo que la personalidad dice en la terminal de un trabajo espera lugar hasta 30 s. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 Los textos, el entorno de fábrica de un trabajo y cómo se buscan las aplicaciones.

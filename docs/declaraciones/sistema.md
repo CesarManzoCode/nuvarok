@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
-errores: [E-270, E-275, E-282]
+errores: [E-270, E-275, E-282, E-288]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -86,6 +86,8 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   muestra la hora; lo del escritorio, `escritorio.elf`.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): anota los momentos de la entrada y, al apagar o reiniciar, ya desmontado todo, le pide a `inicio` por el canal `medicion` que guarde lo último; espera 90 s como mucho.
+
+Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.

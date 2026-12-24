@@ -14,6 +14,7 @@
 //! esos 4 bytes; el servidor recibe una `Peticion` con su `id` y responde con
 //! `responder`.
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::mem::{self, MaybeUninit};
@@ -21,11 +22,11 @@ use core::ptr;
 
 use comun::llamadas::{
     self as interfaz, Instante, MANIJA_DUPLICAR, MANIJA_MOVER, MAX_BYTES_MENSAJE,
-    MAX_MANIJAS_MENSAJE, ManijaEnMensaje, MensajeExcepcion, TipoObjeto, senales,
+    MAX_MANIJAS_MENSAJE, ManijaEnMensaje, MensajeExcepcion, TipoObjeto, modo_espera, senales,
 };
 
 use crate::llamada::{self, Error};
-use crate::manija::{Canal, Excepcion, Hilo, Manija, tipo_desde_u32};
+use crate::manija::{Canal, Excepcion, Hilo, Manija, Puerto, tipo_desde_u32};
 use crate::medir;
 
 /// Bytes de respuesta que `llamar` está dispuesto a recibir.
@@ -163,6 +164,19 @@ impl Canal {
     /// Envía bytes.
     pub fn escribir(&self, datos: &[u8]) -> Result<(), Error> {
         llamada::canal_escribir(self.en_bruto(), datos, &[])
+    }
+
+    /// Como `escribir`, pero con el canal lleno espera lugar hasta `plazo`.
+    pub fn escribir_esperando(&self, datos: &[u8], plazo: Instante) -> Result<(), Error> {
+        loop {
+            match self.escribir(datos) {
+                Err(Error::DebeEsperar) => match self.esperar(senales::ESCRIBIBLE | senales::PAR_CERRADO, plazo) {
+                    Ok(_) | Err(Error::Interrumpido) => {}
+                    Err(e) => return Err(e),
+                },
+                otro => return otro,
+            }
+        }
     }
 
     /// Envía bytes y copias de manijas; el emisor conserva las suyas.
@@ -369,6 +383,75 @@ impl Canal {
             hilo: Hilo::desde_manija(hilo.manija),
             excepcion: Excepcion::desde_manija(excepcion.manija),
         })
+    }
+}
+
+/// Mensajes que un `Buzon` guarda como mucho: quien lleva tantos sin leer no lee.
+const TOPE_BUZON: usize = 4096;
+
+/// Un canal al que se le manda sin esperar: lo que no cabe queda aquí, en
+/// orden. Quien lo tiene llama a `vaciar_buzones` antes de dormir.
+#[derive(Debug)]
+pub struct Buzon {
+    pub canal: Canal,
+    cola: VecDeque<Vec<u8>>,
+}
+
+impl Buzon {
+    pub fn nuevo(canal: Canal) -> Buzon {
+        Buzon { canal, cola: VecDeque::new() }
+    }
+
+    /// Manda o guarda. `ParCerrado` si ya no hay quien lo reciba y
+    /// `DebeEsperar` si el buzón está en su tope y el mensaje se pierde.
+    pub fn enviar(&mut self, datos: &[u8]) -> Result<(), Error> {
+        self.vaciar()?;
+        if self.cola.is_empty() {
+            match self.canal.escribir(datos) {
+                Err(Error::DebeEsperar) => {}
+                otro => return otro,
+            }
+        }
+        if self.cola.len() >= TOPE_BUZON {
+            return Err(Error::DebeEsperar);
+        }
+        self.cola.push_back(datos.to_vec());
+        Ok(())
+    }
+
+    /// Manda en orden lo que quepa. `ParCerrado` suelta lo pendiente.
+    pub fn vaciar(&mut self) -> Result<(), Error> {
+        while let Some(m) = self.cola.front() {
+            match self.canal.escribir(m) {
+                Err(Error::DebeEsperar) => break,
+                Err(Error::ParCerrado) => {
+                    self.cola.clear();
+                    return Err(Error::ParCerrado);
+                }
+                // Entregado, o un mensaje que nunca se podrá mandar.
+                _ => drop(self.cola.pop_front()),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn pendiente(&self) -> bool {
+        !self.cola.is_empty()
+    }
+}
+
+/// Vacía lo que quepa y pide que `puerto` despierte con `clave` cuando alguno de
+/// los que quedan con algo admita más. La clave es solo para esto.
+pub fn vaciar_buzones<'a>(puerto: &Puerto, clave: u64, buzones: impl Iterator<Item = &'a mut Buzon>) {
+    let mut cancelado = false;
+    for b in buzones {
+        if b.vaciar().is_ok() && b.pendiente() {
+            if !cancelado {
+                let _ = puerto.cancelar_espera(clave);
+                cancelado = true;
+            }
+            let _ = puerto.observar(&b.canal, clave, senales::ESCRIBIBLE | senales::PAR_CERRADO, modo_espera::UNA_VEZ);
+        }
     }
 }
 
