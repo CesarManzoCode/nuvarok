@@ -130,35 +130,49 @@ pub(crate) struct Gd {
     pub csum_bm_inodos: u32,
 }
 
-/// Caché de bloques de metadatos limpios (los sucios viven en `sucios`).
+/// Cuánto se lee de una vez cuando se sabe que lo que sigue también es
+/// metadato: un pedido a un aparato lento cuesta casi lo mismo por uno que por
+/// ocho bloques.
+const ADELANTO: usize = 32 << 10;
+
+/// Un bloque de metadatos limpio.
+struct EnCache {
+    datos: Vec<u8>,
+    uso: u64,
+    /// La última suma calculada sobre estos bytes: (semilla, largo, suma).
+    suma: Option<(u32, usize, u32)>,
+}
+
+/// Caché de bloques de metadatos limpios (los sucios viven en `sucios`, y un
+/// bloque nunca está en los dos sitios).
 pub(crate) struct Cache {
-    mapa: BTreeMap<u64, (Vec<u8>, u64)>,
+    mapa: BTreeMap<u64, EnCache>,
     tick: u64,
     maximo: usize,
 }
 
 impl Cache {
     fn nueva(tb: usize) -> Cache {
-        Cache { mapa: BTreeMap::new(), tick: 0, maximo: ((8 << 20) / tb).max(512) }
+        Cache { mapa: BTreeMap::new(), tick: 0, maximo: ((32 << 20) / tb).max(512) }
     }
 
-    fn obtener(&mut self, b: u64) -> Option<Vec<u8>> {
+    /// Si el bloque está; lo cuenta como usado.
+    fn tocar(&mut self, b: u64) -> bool {
         self.tick += 1;
-        let t = self.tick;
         match self.mapa.get_mut(&b) {
             Some(e) => {
-                e.1 = t;
-                Some(e.0.clone())
+                e.uso = self.tick;
+                true
             }
-            None => None,
+            None => false,
         }
     }
 
-    fn poner(&mut self, b: u64, datos: Vec<u8>) {
+    pub(crate) fn poner(&mut self, b: u64, datos: Vec<u8>) {
         self.tick += 1;
-        self.mapa.insert(b, (datos, self.tick));
+        self.mapa.insert(b, EnCache { datos, uso: self.tick, suma: None });
         if self.mapa.len() > self.maximo {
-            let mut usos: Vec<(u64, u64)> = self.mapa.iter().map(|(&k, v)| (v.1, k)).collect();
+            let mut usos: Vec<(u64, u64)> = self.mapa.iter().map(|(&k, v)| (v.uso, k)).collect();
             usos.sort_unstable();
             for &(_, k) in usos.iter().take(self.maximo / 4) {
                 self.mapa.remove(&k);
@@ -398,24 +412,88 @@ impl<B: AparatoBloques> Volumen<B> {
     // -----------------------------------------------------------------------
 
     /// Lee un bloque de metadatos (lo último que se escribió, aunque esté en
-    /// una transacción sin confirmar).
+    /// una transacción sin confirmar). Quien solo lo mira usa `traer` y `ver`,
+    /// que no lo copian.
     pub(crate) fn meta(&mut self, b: u64) -> R<Vec<u8>> {
+        self.traer(b)?;
+        Ok(self.ver(b).to_vec())
+    }
+
+    /// Bloques que se leen juntos (ver `ADELANTO`).
+    pub(crate) fn adelanto(&self) -> u64 {
+        (ADELANTO / self.tb).max(1) as u64
+    }
+
+    /// Si el bloque de metadatos ya está en memoria.
+    pub(crate) fn en_memoria(&self, b: u64) -> bool {
+        self.sucios.contains_key(&b) || self.superposicion.contains_key(&b) || self.cache.mapa.contains_key(&b)
+    }
+
+    /// Deja en memoria un bloque de metadatos, para mirarlo con `ver`.
+    pub(crate) fn traer(&mut self, b: u64) -> R<()> {
+        self.traer_seguidos(b, 1)
+    }
+
+    /// Como `traer`, sabiendo que los `seguidos` bloques desde `b` son de la
+    /// misma estructura: si hay que ir al aparato vienen juntos. En las zonas
+    /// fijas (descriptores, mapas de bits, tablas de nodos) todo es metadato y
+    /// viene siempre la ventana de `adelanto` bloques donde cae `b`.
+    pub(crate) fn traer_seguidos(&mut self, b: u64, seguidos: u64) -> R<()> {
         if b >= self.g.bloques {
             return Err(self.dano("bloque de metadatos fuera del volumen", b, self.g.bloques, b));
         }
-        if let Some(d) = self.sucios.get(&b) {
-            return Ok(d.clone());
+        if self.sucios.contains_key(&b) || self.superposicion.contains_key(&b) || self.cache.tocar(b) {
+            return Ok(());
         }
-        if let Some(d) = self.superposicion.get(&b) {
-            return Ok(d.clone());
+        let (mut ini, mut fin) = (b, b + seguidos.max(1));
+        if let Some((a, z)) = self.zona_de(b) {
+            let ventana = self.adelanto();
+            let base = b - b % ventana;
+            ini = base.max(a);
+            fin = (base + ventana).min(z);
         }
-        if let Some(d) = self.cache.obtener(b) {
-            return Ok(d);
+        let tb = self.tb;
+        let mut d = vec![0u8; (fin - ini) as usize * tb];
+        if fin - ini == 1 || self.io_leer(ini, &mut d).is_err() {
+            // Uno solo, o alguno de los otros no se deja leer: solo el pedido.
+            d.truncate(tb);
+            self.io_leer(b, &mut d)?;
+            self.cache.poner(b, d);
+            return Ok(());
         }
-        let mut d = vec![0u8; self.tb];
-        self.io_leer(b, &mut d)?;
-        self.cache.poner(b, d.clone());
-        Ok(d)
+        for (x, trozo) in (ini..fin).zip(d.chunks_exact(tb)) {
+            // De lo que ya está en memoria, el aparato puede tener una versión vieja.
+            if !self.en_memoria(x) {
+                self.cache.poner(x, trozo.to_vec());
+            }
+        }
+        Ok(())
+    }
+
+    /// Los bytes de un bloque de metadatos que se acaba de `traer`.
+    pub(crate) fn ver(&self, b: u64) -> &[u8] {
+        self.sucios
+            .get(&b)
+            .or_else(|| self.superposicion.get(&b))
+            .or_else(|| self.cache.mapa.get(&b).map(|e| &e.datos))
+            .expect("bloque de metadatos sin traer")
+    }
+
+    /// `crc32c` de los primeros `largo` bytes de un bloque que se acaba de
+    /// `traer`. Mientras el bloque siga limpio en memoria no se vuelve a
+    /// calcular; quien llama compara siempre.
+    pub(crate) fn crc_meta(&mut self, b: u64, semilla: u32, largo: usize) -> u32 {
+        if let Some((s, l, c)) = self.cache.mapa.get(&b).and_then(|e| e.suma)
+            && s == semilla
+            && l == largo
+        {
+            return c;
+        }
+        let c = crc32c(semilla, &self.ver(b)[..largo]);
+        if let Some(e) = self.cache.mapa.get_mut(&b) {
+            e.suma = Some((semilla, largo, c));
+        }
+        c
     }
 
     /// Deja un bloque de metadatos modificado en la transacción en curso.
@@ -452,29 +530,34 @@ impl<B: AparatoBloques> Volumen<B> {
 
     /// Escribe datos de un archivo directo en el aparato.
     pub(crate) fn escribir_datos(&mut self, b: u64, origen: &[u8]) -> R<()> {
-        self.cache.quitar(b);
+        self.cache.quitar_rango(b, b + (origen.len() / self.tb) as u64);
         self.datos_pendientes = true;
         self.io_escribir(b, origen)
     }
 
     pub(crate) fn leer_datos(&mut self, b: u64, destino: &mut [u8]) -> R<()> {
-        if !self.superposicion.is_empty() || !self.sucios.is_empty() {
-            // Datos que alguna vez fueron metadatos y siguen en la
-            // transacción o en la reproducción en memoria.
-            let tb = self.tb;
-            let n = destino.len() / tb;
-            for i in 0..n {
-                let bb = b + i as u64;
-                let trozo = &mut destino[i * tb..(i + 1) * tb];
-                if let Some(d) = self.sucios.get(&bb).or_else(|| self.superposicion.get(&bb)) {
-                    trozo.copy_from_slice(d);
-                } else {
-                    self.io_leer(bb, trozo)?;
-                }
+        // Lo que está en la transacción o en la reproducción en memoria (un
+        // enlace simbólico largo, por ejemplo) sale de ahí; lo demás, de una
+        // sola lectura por tramo.
+        let tb = self.tb;
+        let fin = b + (destino.len() / tb) as u64;
+        let mut x = b;
+        while x < fin {
+            let sucio = self.sucios.range(x..fin).next().map(|(&k, _)| k);
+            let superpuesto = self.superposicion.range(x..fin).next().map(|(&k, _)| k);
+            let hasta = sucio.unwrap_or(fin).min(superpuesto.unwrap_or(fin));
+            if hasta > x {
+                self.io_leer(x, &mut destino[(x - b) as usize * tb..(hasta - b) as usize * tb])?;
             }
-            return Ok(());
+            if let Some(d) = self.sucios.get(&hasta).or_else(|| self.superposicion.get(&hasta))
+                && hasta < fin
+            {
+                let o = (hasta - b) as usize * tb;
+                destino[o..o + tb].copy_from_slice(d);
+            }
+            x = hasta + 1;
         }
-        self.io_leer(b, destino)
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -494,6 +577,10 @@ impl<B: AparatoBloques> Volumen<B> {
         if let Some(u) = u {
             for (b, previo) in u {
                 self.cache.quitar(b);
+                // Si la operación lo había liberado, vuelve a tener dueño:
+                // revocarlo haría que una reproducción se saltara su última
+                // versión. (Uno liberado antes de ella no pudo tocarlo.)
+                self.revocados.remove(&b);
                 match previo {
                     Some(d) => {
                         self.sucios.insert(b, d);
@@ -812,9 +899,8 @@ impl<B: AparatoBloques> Volumen<B> {
 
     pub(crate) fn gd_leer(&mut self, g: u32) -> R<Gd> {
         let (b, off) = self.gd_ubicacion(g);
-        let bloque = self.meta(b)?;
-        let tam = self.g.tam_desc;
-        Ok(self.gd_interpretar(&bloque[off..off + tam]))
+        self.traer(b)?;
+        Ok(self.gd_interpretar(&self.ver(b)[off..off + self.g.tam_desc]))
     }
 
     /// Escribe un descriptor de grupo (con su suma) en la transacción.
@@ -848,16 +934,18 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     fn inodo_csum(&self, num: u32, b: &[u8]) -> u32 {
-        let mut copia = b.to_vec();
-        e16(&mut copia, ino::CSUM_LO, 0);
-        let extra = if copia.len() > TAM_INODO_BASE + 1 { l16(&copia, ino::EXTRA) as usize } else { 0 };
-        let con_hi = extra >= 4 && copia.len() >= ino::CSUM_HI + 2;
-        if con_hi {
-            e16(&mut copia, ino::CSUM_HI, 0);
+        let extra = if b.len() > TAM_INODO_BASE + 1 { l16(b, ino::EXTRA) as usize } else { 0 };
+        let con_hi = extra >= 4 && b.len() >= ino::CSUM_HI + 2;
+        // Los campos de la propia suma cuentan como ceros.
+        let mut c = self.semilla_inodo(num, l32(b, ino::GENERACION));
+        c = crc32c(c, &b[..ino::CSUM_LO]);
+        c = crc32c(c, &[0, 0]);
+        if !con_hi {
+            return crc32c(c, &b[ino::CSUM_LO + 2..]) & 0xFFFF;
         }
-        let s = self.semilla_inodo(num, l32(b, ino::GENERACION));
-        let c = crc32c(s, &copia);
-        if con_hi { c } else { c & 0xFFFF }
+        c = crc32c(c, &b[ino::CSUM_LO + 2..ino::CSUM_HI]);
+        c = crc32c(c, &[0, 0]);
+        crc32c(c, &b[ino::CSUM_HI + 2..])
     }
 
     pub(crate) fn ubicacion_de_inodo(&mut self, n: u32) -> R<(u64, usize)> {
@@ -882,9 +970,8 @@ impl<B: AparatoBloques> Volumen<B> {
     /// Lee los bytes de un nodo y comprueba su suma. No mira el mapa de bits.
     pub(crate) fn leer_inodo_crudo(&mut self, n: u32) -> R<Inodo> {
         let (b, off) = self.inodo_ubicacion(n)?;
-        let bloque = self.meta(b)?;
-        let tam = self.g.tam_inodo;
-        let datos = bloque[off..off + tam].to_vec();
+        self.traer(b)?;
+        let datos = self.ver(b)[off..off + self.g.tam_inodo].to_vec();
         if self.r.csum {
             let extra = if datos.len() > TAM_INODO_BASE + 1 { l16(&datos, ino::EXTRA) as usize } else { 0 };
             let con_hi = extra >= 4 && datos.len() >= ino::CSUM_HI + 2;

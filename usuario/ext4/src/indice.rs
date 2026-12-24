@@ -32,7 +32,7 @@ use comun::archivos::{EntradaDirectorio, ErrorArchivos, LecturaDirectorio, TipoN
 use comun::bloques::AparatoBloques;
 
 use crate::crc::crc32c;
-use crate::directorio::{ent_en, poner_ent, rec_len_escribir, ClaseBloque, Ent, Ubic};
+use crate::directorio::{buscar_en_bloque, ent_en, poner_ent, rec_len_escribir, ClaseBloque, Ent, Ubic};
 use crate::formato::*;
 use crate::hash;
 use crate::volumen::{R, Volumen};
@@ -277,20 +277,14 @@ impl<B: AparatoBloques> Volumen<B> {
         let mut ruta = self.dx_descender(dir, h)?;
         loop {
             let lb = ruta.hoja();
-            let (pb, d) = self.dx_leer_hoja(dir, lb)?;
-            let limite = self.limite_hoja();
-            let mut ant: Option<usize> = None;
-            let mut off = 0;
-            while off < limite {
-                let e = match ent_en(&d, off, limite, self.tb) {
-                    Some(e) => e,
-                    None => return Err(self.dano("entrada de directorio inválida", pb, off as u64, 0)),
-                };
-                if e.ino != 0 && e.nlen == nombre.len() && e.nombre(&d) == nombre {
-                    return Ok(Some(Ubic { lb, pb, off, ant, ino: e.ino, ft: e.ft }));
-                }
-                ant = Some(off);
-                off += e.rec;
+            let (pb, clase) = self.dir_traer(dir, lb)?;
+            if clase != ClaseBloque::Hoja {
+                return Err(self.dano("se esperaba una hoja del índice", pb, 0, 0));
+            }
+            match buscar_en_bloque(self.ver(pb), self.limite_hoja(), self.tb, nombre) {
+                Ok(Some((e, ant))) => return Ok(Some(Ubic { lb, pb, off: e.off, ant, ino: e.ino, ft: e.ft })),
+                Ok(None) => {}
+                Err(off) => return Err(self.dano("entrada de directorio inválida", pb, off as u64, 0)),
             }
             match self.dx_hash_siguiente(&ruta) {
                 Some(hs) if hs & !1 == h => {
