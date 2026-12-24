@@ -525,7 +525,7 @@ fn exe(q: Quien) -> NodoV {
 fn lugar_de_rutas(q: Quien, raiz: bool) -> NodoV {
     let lugar = move || -> Res<Lugar> {
         let r = q.hilo()?.rutas();
-        Ok(if raiz { r.raiz() } else { r.actual() })
+        Ok(if raiz { r.raiz_preguntada() } else { r.actual_preguntado() })
     };
     NodoV::magico(0o777, move |_| lugar().map(|l| texto_de(&l)), move |_| lugar()).privado(q.pid)
 }

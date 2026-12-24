@@ -944,6 +944,10 @@ fn dueno(uid: u64, gid: u64) -> CambioEstado {
 }
 
 fn cambiar_lugar(h: &Hilo, lugar: &Lugar, c: &CambioEstado) -> Res {
+    // Los permisos de un enlace no se cambian, tampoco por su descriptor.
+    if c.permisos.is_some() && lugar.nodo.estado(h)?.es(modo::ENLACE) {
+        return Err(Errno::EOPNOTSUPP);
+    }
     modificable(lugar.montaje.as_ref())?;
     lugar.nodo.cambiar(h, c)?;
     avisar_en(h, &lugar.ruta, en::ATRIBUTOS, 0);
@@ -976,11 +980,7 @@ fn cambiar_en(h: &Hilo, dirfd: i32, ruta: u64, c: &CambioEstado, banderas: u32) 
             None => a.archivo.cambiar(h, c).map(|()| 0),
         };
     }
-    let lugar = lugar_en(h, dirfd, ruta, banderas)?;
-    if c.permisos.is_some() && banderas & AT_SIN_SEGUIR != 0 && lugar.nodo.estado(h)?.es(modo::ENLACE) {
-        return Err(Errno::EOPNOTSUPP);
-    }
-    cambiar_lugar(h, &lugar, c)
+    cambiar_ruta(h, dirfd, ruta, c, banderas)
 }
 
 // ---- Tiempos -----------------------------------------------------------------
@@ -1379,8 +1379,8 @@ fn entradas(h: &Hilo, fd: i32, destino: u64, maximo: usize, nueva: bool) -> Res 
 
 fn directorio_actual(h: &Hilo, destino: u64, largo: u64) -> Res {
     let contexto = h.rutas();
-    let actual = contexto.actual().ruta;
-    let raiz = contexto.raiz().ruta;
+    let actual = contexto.actual_preguntado().ruta;
+    let raiz = contexto.raiz_preguntada().ruta;
     let mut v: Vec<u8> = match debajo_de(&actual, &raiz) {
         Some(r) => reales::unir(b"/", r),
         None => {
@@ -1490,13 +1490,19 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         }
     }
     if banderas & REMONTAR != 0 {
+        let turno = rutas::RENOMBRANDO.tomar();
+        destino.corregir();
         montajes.remontar(&destino.ruta, opciones, solo_lectura)?;
+        drop(turno);
         rutas::recortar_cambios(h);
         return Ok(0);
     }
     if banderas & MOVER != 0 {
         let fuente = usuario::leer_ruta(fuente)?;
-        let origen = rutas::resolver(h, ACTUAL, &fuente, Opciones::default())?;
+        let mut origen = rutas::resolver(h, ACTUAL, &fuente, Opciones::default())?;
+        let turno = rutas::RENOMBRANDO.tomar();
+        origen.corregir();
+        destino.corregir();
         if origen.ruta == b"/" || !rutas::es_montaje(h, &origen.ruta) {
             return Err(Errno::EINVAL);
         }
@@ -1505,6 +1511,7 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         }
         let padre = destino.montaje.as_ref().ok_or(Errno::EINVAL)?.id;
         montajes.mover(&origen.ruta, &destino.ruta, padre)?;
+        drop(turno);
         rutas::recortar_cambios(h);
         return Ok(0);
     }
@@ -1559,6 +1566,8 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         opciones.push_str(&datos);
     }
     let fuente = if fuente.is_empty() { &tipo } else { &fuente };
+    let _turno = rutas::RENOMBRANDO.tomar();
+    destino.corregir();
     montajes.montar(&destino.ruta, raiz, fuente, &tipo, &opciones, solo_lectura);
     Ok(0)
 }
@@ -1575,10 +1584,12 @@ fn desmontar(h: &Hilo, punto: u64, banderas: u32) -> Res {
     }
     let punto = usuario::leer_ruta(punto)?;
     let opciones = Opciones { sin_seguir_ultimo: banderas & SIN_SEGUIR != 0, vacia: false, resolver: 0 };
-    let lugar = rutas::resolver(h, ACTUAL, &punto, opciones)?;
+    let mut lugar = rutas::resolver(h, ACTUAL, &punto, opciones)?;
     if banderas & EXPIRAR != 0 {
         return Err(Errno::EAGAIN);
     }
+    let _turno = rutas::RENOMBRANDO.tomar();
+    lugar.corregir();
     // Ocupado si algún proceso tiene ahí su directorio o algo abierto.
     if banderas & SOLTAR == 0 && rutas::es_montaje(h, &lugar.ruta) && en_uso(h, &lugar.ruta) {
         return Err(Errno::EBUSY);

@@ -152,7 +152,9 @@ impl Servicio {
         };
         if !creado {
             match a.tipo {
-                TipoNodo::EnlaceSimbolico => return Err(ErrorArchivos::DemasiadosSimbolicos.into()),
+                TipoNodo::EnlaceSimbolico if o & resolver::PUNTO == 0 => {
+                    return Err(ErrorArchivos::DemasiadosSimbolicos.into());
+                }
                 TipoNodo::Directorio => {
                     if escribe {
                         return Err(ErrorArchivos::EsDirectorio.into());
@@ -242,7 +244,13 @@ impl Servicio {
         // Con la ruta vacía, la base es el propio archivo (sea del tipo que sea).
         let recorrido = if ruta.is_empty() && p.manija != 0 {
             let f = self.archivo(c, p.manija)?;
-            Recorrido::Llego { en: f.ubicacion, dir: f.dir, atributos: None, recorridos: 0 }
+            let (en, dir) = (f.ubicacion, f.dir);
+            let atributos = self.atributos_en(en)?;
+            if atributos.tipo == TipoNodo::EnlaceSimbolico {
+                Recorrido::Enlace { en, dir, atributos, recorridos: 0 }
+            } else {
+                Recorrido::Llego { en, dir, atributos: Some(atributos), recorridos: 0 }
+            }
         } else {
             let base = self.base_de(c, p.manija)?;
             self.recorrer_sin_seguir(c, true, base, &ruta)?
@@ -259,14 +267,20 @@ impl Servicio {
                     Some(a) => a,
                     None => self.atributos_en(en)?,
                 };
-                if abre && matches!(a.tipo, TipoNodo::Archivo | TipoNodo::Directorio) {
+                if abre && (o & resolver::PUNTO != 0 || matches!(a.tipo, TipoNodo::Archivo | TipoNodo::Directorio)) {
                     (manija, a) = self.abrir_ubicacion(c, en, dir, Some(a), o, false)?;
                 }
                 (resolver::LLEGO, en, a, recorridos)
             }
-            Recorrido::Enlace { en, atributos, recorridos } => {
+            Recorrido::Enlace { en, dir, atributos, recorridos } => {
                 destino = self.leer_enlace(en)?;
-                (resolver::ENLACE, en, atributos, recorridos)
+                let mut a = atributos;
+                let partes = ruta.split(|b| *b == b'/').filter(|x| !x.is_empty()).count();
+                let pedido = resolver::PUNTO | abrir::NO_SEGUIR;
+                if abre && o & pedido == pedido && recorridos == partes as u64 {
+                    (manija, a) = self.abrir_ubicacion(c, en, dir, Some(a), o, false)?;
+                }
+                (resolver::ENLACE, en, a, recorridos)
             }
             Recorrido::Falta { dir, atributos, nombre, recorridos } => {
                 if abre && o & abrir::CREAR != 0 {
@@ -328,10 +342,7 @@ impl Servicio {
         let ruta = l.trozo()?.to_vec();
         self.contexto = Servicio::texto_ruta(&ruta);
         let f = self.archivo(c, p.manija)?;
-        if !f.directorio {
-            return Err(ErrorArchivos::NoEsDirectorio.into());
-        }
-        let u = f.ubicacion;
+        let (u, dir, directorio) = (f.ubicacion, f.dir, f.directorio);
         let base = p.a as u32;
         let raiz = if ruta.is_empty() && base != 0 {
             self.archivo(c, base)?.ubicacion
@@ -344,7 +355,27 @@ impl Servicio {
                 _ => return Err(ErrorArchivos::NoExiste.into()),
             }
         };
-        let camino = self.camino_desde(raiz, u)?;
+        let camino = if directorio || u == raiz {
+            self.camino_desde(raiz, u)?
+        } else {
+            let en = Ubicacion { montaje: u.montaje, nodo: dir.ok_or(ErrorArchivos::NoExiste)? };
+            // Con varios nombres no se sabe por cuál se abrió.
+            if self.atributos_en(u)?.enlaces > 1 {
+                return Err(ErrorArchivos::NoExiste.into());
+            }
+            let nombre = match self.nombre_en(en, u.nodo) {
+                Err(ErrorArchivos::NodoInvalido | ErrorArchivos::NoEsDirectorio) => {
+                    return Err(ErrorArchivos::NoExiste.into());
+                }
+                r => r?,
+            };
+            let mut camino = self.camino_desde(raiz, en)?;
+            if !camino.is_empty() {
+                camino.push(b'/');
+            }
+            camino.extend_from_slice(&nombre);
+            camino
+        };
         let mut e = Escritor::nuevo();
         e.trozo(&camino);
         Ok(Salida::con_cuerpo(e.en_bytes()))

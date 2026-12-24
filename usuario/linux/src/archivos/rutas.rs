@@ -85,11 +85,14 @@ impl Lugar {
         }
     }
 
-    /// Si es un directorio abierto, el servicio dice dónde está.
+    /// Si está abierto en el servicio, él dice dónde está ahora.
     fn reencontrar(&mut self) {
         let Some(m) = self.montaje.clone() else { return };
         let hallado = es_real(&self.nodo).and_then(Real::abierto).and_then(|a| {
-            let resto = a.cliente.ubicar(a.id, 0, &m.dentro).ok()?;
+            // Desde la raíz del montaje: su apertura si es de la misma conexión.
+            let raiz = es_real(&m.raiz).and_then(Real::abierto).filter(|r| Arc::ptr_eq(&r.cliente, &a.cliente));
+            let (base, ruta) = raiz.map_or((0, &m.dentro[..]), |r| (r.id, &b""[..]));
+            let resto = a.cliente.ubicar(a.id, base, ruta).ok()?;
             Some((Real::con(reales::unir(&m.dentro, &resto), Some(a.clone())), resto))
         });
         if let Some((nodo, resto)) = hallado {
@@ -107,12 +110,34 @@ pub fn al_corriente(m: &Mutex<Lugar>) -> Lugar {
     }
     let mut ahora = antes.clone();
     ahora.corregir();
+    guardar(m, &antes, &ahora);
+    ahora
+}
+
+/// Cambia el lugar guardado en `m`, que era `antes`, por `ahora`.
+fn guardar(m: &Mutex<Lugar>, antes: &Lugar, ahora: &Lugar) {
     // Otro pudo corregirlo o cambiarlo entre tanto: entonces vale lo suyo.
     let mut guardado = m.tomar();
     let mismo = guardado.al_dia == antes.al_dia && Arc::ptr_eq(&guardado.nodo, &antes.nodo);
     let viejo = mismo.then(|| core::mem::replace(&mut *guardado, ahora.clone()));
+    // Fuera del candado: puede cerrar algo en el servicio.
     drop(guardado);
     drop(viejo);
+}
+
+/// Como `al_corriente`, preguntándole además al servicio: también lo pudo mover
+/// un programa de Nuvarok. Es un viaje.
+fn preguntado(m: &Mutex<Lugar>) -> Lugar {
+    let antes = al_corriente(m);
+    // La raíz de un montaje está donde él.
+    if antes.montaje.as_ref().is_none_or(|x| x.punto == antes.ruta) {
+        return antes;
+    }
+    let mut ahora = antes.clone();
+    ahora.reencontrar();
+    if ahora.ruta != antes.ruta {
+        guardar(m, &antes, &ahora);
+    }
     ahora
 }
 
@@ -160,6 +185,16 @@ impl ContextoRutas {
     /// El directorio actual, donde está ahora.
     pub fn actual(&self) -> Lugar {
         al_corriente(&self.actual)
+    }
+
+    /// `raiz`, preguntando dónde está (`getcwd`, `/proc/<pid>/root`).
+    pub fn raiz_preguntada(&self) -> Lugar {
+        preguntado(&self.raiz)
+    }
+
+    /// `actual`, preguntando dónde está (`getcwd`, `/proc/<pid>/cwd`).
+    pub fn actual_preguntado(&self) -> Lugar {
+        preguntado(&self.actual)
     }
 
     pub fn fijar_raiz(&self, lugar: Lugar) {
@@ -637,7 +672,13 @@ impl<'a> Paseo<'a> {
             real.dentro(&self.credenciales, &juntos)
         };
         let prefijo = partes(&ruta).count().saturating_sub(self.pendientes.len());
-        let r = match self.preguntar(base, &ruta, pedido.unwrap_or_default()) {
+        let mut p = pedido.unwrap_or_default();
+        // Un enlace solo se abre si no hay que seguirlo; el propio `actual` puede
+        // serlo si se llegó por `/proc/<pid>/fd`, y ahí acaba la ruta.
+        if p.opciones & resolver_s::PUNTO != 0 && (self.pendientes.is_empty() || !self.seguir_ultimo()) {
+            p.opciones |= abrir_s::NO_SEGUIR;
+        }
+        let r = match self.preguntar(base, &ruta, p) {
             Err(Errno::EACCES) if self.subida.is_some() => {
                 self.abrir_subida()?;
                 return Ok(Vaciado::Reinicio);
@@ -656,6 +697,16 @@ impl<'a> Paseo<'a> {
                 // que solo puede serlo si es el final).
                 let k = usize::try_from(r.recorridos).ok().and_then(|n| n.checked_sub(prefijo)).unwrap_or(0);
                 let n = self.pendientes.len();
+                if n == 0 && pedido.is_some() && r.recorridos == prefijo as u64 {
+                    if self.exigir_directorio {
+                        if r.manija != 0 {
+                            let _ = self.credenciales.archivos.cerrar(r.manija);
+                        }
+                        return Err(Errno::ENOTDIR);
+                    }
+                    self.llegar(real, &juntos, &r);
+                    return Ok(Vaciado::Llego(Some(r)));
+                }
                 if k > n || (k == 0 && n != 0) {
                     return Err(Errno::ENOENT);
                 }
@@ -1035,6 +1086,9 @@ pub fn abrir_con(
     if exclusivo {
         pedido.opciones |= abrir_s::EXCLUSIVO;
     }
+    if solo_ruta {
+        pedido.opciones |= resolver_s::PUNTO;
+    }
     let paseo = Paseo::nuevo(h, dirfd, ruta, opciones)?;
     if crear && paseo.exigir_directorio {
         return Err(Errno::EISDIR);
@@ -1066,20 +1120,18 @@ pub fn abrir_con(
                 if !solo_ruta {
                     return Err(Errno::ELOOP);
                 }
-                (Arc::new(reales::SoloRuta { nodo: lugar.nodo.clone() }), lugar)
-            } else {
-                if crear && r.atributos.tipo == TipoNodo::Directorio {
-                    if r.manija != 0 {
-                        let _ = cliente.cerrar(r.manija);
-                    }
-                    return Err(Errno::EISDIR);
-                }
-                let encontrado = lugar.nodo.clone();
-                let real = es_real(&encontrado).ok_or(Errno::ENOENT)?;
-                let (archivo, nodo) = reales::abrir_resuelto(h, &cliente, &r, real, banderas)?;
-                lugar.nodo = nodo;
-                (archivo, lugar)
             }
+            if crear && r.atributos.tipo == TipoNodo::Directorio {
+                if r.manija != 0 {
+                    let _ = cliente.cerrar(r.manija);
+                }
+                return Err(Errno::EISDIR);
+            }
+            let encontrado = lugar.nodo.clone();
+            let real = es_real(&encontrado).ok_or(Errno::ENOENT)?;
+            let (archivo, nodo) = reales::abrir_resuelto(h, &cliente, &r, real, banderas)?;
+            lugar.nodo = nodo;
+            (archivo, lugar)
         }
         Fin::Lugar { lugar, resuelto: None } => {
             if exclusivo {

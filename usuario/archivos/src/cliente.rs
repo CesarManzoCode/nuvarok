@@ -334,7 +334,7 @@ impl Cliente {
         })
     }
 
-    /// La ruta de un directorio abierto desde otro que lo contiene, tal como
+    /// La ruta de algo abierto desde un directorio que lo contiene, tal como
     /// está ahora (ver `protocolo::operacion::UBICAR`).
     pub fn ubicar(&self, abierto: u32, base: u32, ruta: &[u8]) -> R<Vec<u8>> {
         let r = self.simple(operacion::UBICAR, abierto, 0, 0, u64::from(base), &Cliente::cuerpo(&[ruta]))?;
