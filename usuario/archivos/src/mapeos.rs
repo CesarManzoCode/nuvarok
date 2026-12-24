@@ -24,6 +24,12 @@
 //!   crecer o truncarse el archivo cambia de tamaño. Quien ya lo mapeó ve lo
 //!   que su mapeo cubría; para ver lo nuevo mapea otra vez.
 //!
+//! # Lo que se entrega de más
+//! El núcleo pide a lo más 16 páginas por vez. A quien recorre el mapeo en
+//! secuencia se le entregan de paso las que siguen y ya están en la caché, y
+//! detrás se anticipan otras; al que salta se le trae, sin prisa, lo que rodea
+//! a lo que pidió. Las páginas que el objeto ya tenía no se reemplazan.
+//!
 //! # Cuidado
 //! El servicio **nunca** debe leer ni escribir (`Memoria::leer`/`escribir`) un
 //! objeto de memoria paginado por él mismo en una página que no está
@@ -47,9 +53,17 @@ use nv::{Error, Memoria, eprintln};
 use comun::archivos::ErrorArchivos;
 
 use crate::estado::{Ctx, Fallo, Mapeo, Salida, credencial_en};
-use crate::paginas::{IdVolumen, PAGINA, Secuencia};
+use crate::paginas::{Anticipo, IdVolumen, PAGINA, Secuencia};
 use crate::protocolo::{Peticion, mapear};
 use crate::servicio::{BASE_PAGINADOR, CLAVE_MARCA, Servicio};
+
+/// Bytes que se entregan de una vez, como mucho, a quien va en secuencia.
+const BYTES_ENTREGA: u64 = 256 * 1024;
+/// Las páginas que pide el núcleo de una vez: menos de eso no se anticipa.
+const VENTANA_INICIAL: u32 = 16;
+/// Páginas que se traen alrededor de un salto, como mucho: el trozo de este
+/// tamaño, y alineado a él, donde cayó.
+const PAGINAS_ALREDEDOR: u64 = 32;
 
 impl Servicio {
     pub(crate) fn op_mapear(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
@@ -80,7 +94,7 @@ impl Servicio {
         let tamano = tamano_archivo.max(1).div_ceil(PAGINA as u64) * PAGINA as u64;
         // El objeto que ya tenga ese nodo: dos mapeos de un archivo ven las
         // mismas páginas (E-243).
-        let existe = self.mapeos.values().find(|m| m.volumen == vid && m.ubicacion.nodo == u.nodo).map(|m| m.id);
+        let existe = self.mapeo_de_nodo.get(&(vid, u.nodo)).copied();
         let id = match existe {
             Some(id) => {
                 self.ajustar_mapeo(id, tamano);
@@ -92,6 +106,7 @@ impl Servicio {
                 let memoria = paginador.crear_memoria(&self.puerto, BASE_PAGINADOR + id, tamano, MEMORIA_REDIMENSIONABLE)?;
                 self.siguiente_mapeo += 1;
                 self.abrir_nodo(u);
+                self.mapeo_de_nodo.insert((vid, u.nodo), id);
                 self.mapeos.insert(
                     id,
                     Mapeo {
@@ -105,6 +120,7 @@ impl Servicio {
                         escribible: false,
                         posible_sucio: false,
                         por_marcar: false,
+                        secuencia: Secuencia::default(),
                     },
                 );
                 id
@@ -180,6 +196,7 @@ impl Servicio {
     pub(crate) fn quitar_mapeo(&mut self, id: u64) {
         self.sincronizar_mapeo(id);
         if let Some(m) = self.mapeos.remove(&id) {
+            self.mapeo_de_nodo.remove(&(m.volumen, m.ubicacion.nodo));
             self.cerrar_nodo(m.ubicacion);
         }
     }
@@ -200,15 +217,10 @@ impl Servicio {
     /// Los mapeos del nodo crecen hasta cubrir `fin`; si el archivo se trunca,
     /// encogen.
     pub(crate) fn ajustar_mapeos_de(&mut self, vid: IdVolumen, nodo: u64, fin: u64, truncado: bool) {
-        if self.mapeos.is_empty() {
-            return;
-        }
+        let Some(id) = self.mapeo_de_nodo.get(&(vid, nodo)).copied() else { return };
         let tamano = fin.max(1).div_ceil(PAGINA as u64).saturating_mul(PAGINA as u64);
-        let id = self.mapeos.values().find(|m| m.volumen == vid && m.ubicacion.nodo == nodo).map(|m| (m.id, m.tamano));
-        if let Some((id, actual)) = id {
-            if tamano > actual || truncado {
-                self.ajustar_mapeo(id, tamano);
-            }
+        if truncado || self.mapeos.get(&id).is_some_and(|m| tamano > m.tamano) {
+            self.ajustar_mapeo(id, tamano);
         }
     }
 
@@ -231,35 +243,78 @@ impl Servicio {
     /// Entrega al cliente las páginas que faltan, sacadas de la caché.
     fn servir_lectura(&mut self, id: u64, desplazamiento: u64, largo: u64) {
         let Some(m) = self.mapeos.get(&id) else { return };
-        let (vid, nodo) = (m.volumen, m.ubicacion.nodo);
-        let mut buf = vec![0u8; largo as usize];
-        // Sin lectura anticipada: el núcleo ya pide hasta 16 páginas juntas.
-        let mut sec = Secuencia { fin_esperado: u64::MAX, ventana: 0 };
-        let resultado = match self.volumenes.get_mut(&vid) {
+        let (vid, nodo, mut sec) = (m.volumen, m.ubicacion.nodo, m.secuencia);
+        let fin = desplazamiento + largo;
+        let en_secuencia = desplazamiento == sec.fin_esperado;
+        let mut total = largo;
+        if en_secuencia {
+            sec.ventana = sec.ventana.max(VENTANA_INICIAL);
+            let caben = BYTES_ENTREGA.saturating_sub(largo).min(m.tamano.saturating_sub(fin)) / PAGINA as u64;
+            total += self.paginas.seguidas(vid, nodo, fin / PAGINA as u64, caben as usize) as u64 * PAGINA as u64;
+        }
+        let mut buf = core::mem::take(&mut self.trabajo);
+        if buf.len() < total as usize {
+            buf.resize(total as usize, 0);
+        }
+        let datos = &mut buf[..total as usize];
+        let leido = match self.volumenes.get_mut(&vid) {
             Some(vol) => self
                 .paginas
-                .leer(vid, vol.volumen.como_sistema(), nodo, desplazamiento, &mut buf, &mut sec)
+                .leer(vid, vol.volumen.como_sistema(), nodo, desplazamiento, datos, &mut sec)
                 .map_err(|_| Error::Hardware),
             None => Err(Error::EstadoIncorrecto),
         };
-        let Some(m) = self.mapeos.get(&id) else { return };
-        let Some(paginador) = self.paginador.as_ref() else { return };
-        let entrega = resultado.and_then(|_| {
-            let fuente = Memoria::crear(largo)?;
-            fuente.escribir(0, &buf)?;
-            paginador.proveer(&m.memoria, desplazamiento, largo, &fuente, 0)
+        let entrega = leido.and_then(|n| {
+            datos[n..].fill(0);
+            self.entregar(id, desplazamiento, datos).or_else(|e| {
+                // Lo que nadie pidió no puede hacer fallar lo pedido.
+                if total > largo { self.entregar(id, desplazamiento, &datos[..largo as usize]) } else { Err(e) }
+            })
         });
-        if let Err(e) = entrega {
-            eprintln!(
-                "archivos: no se pudo entregar el rango {:#x}+{:#x} del mapeo {}: {} ({:?})",
-                desplazamiento,
-                largo,
-                id,
-                e.nombre(),
-                e
-            );
-            let _ = paginador.operar(&m.memoria, OperacionPaginador::Fallar, desplazamiento, largo, e as u64);
+        self.trabajo = buf;
+        match entrega {
+            Ok(()) => {
+                if let Some(m) = self.mapeos.get_mut(&id) {
+                    m.secuencia = sec;
+                }
+                let alrededor = PAGINAS_ALREDEDOR.min(u64::from(self.paginas.ventana_maxima()));
+                if !en_secuencia && alrededor > 0 {
+                    let desde = desplazamiento / PAGINA as u64 / alrededor * alrededor;
+                    let hasta = desde + alrededor - 1;
+                    self.paginas.anotar_anticipo(Anticipo { vol: vid, nodo, desde, hasta, seguro: false });
+                }
+            }
+            Err(e) => {
+                eprintln!(
+                    "archivos: no se pudo entregar el rango {:#x}+{:#x} del mapeo {}: {} ({:?})",
+                    desplazamiento,
+                    largo,
+                    id,
+                    e.nombre(),
+                    e
+                );
+                if let (Some(m), Some(paginador)) = (self.mapeos.get(&id), self.paginador.as_ref()) {
+                    let _ = paginador.operar(&m.memoria, OperacionPaginador::Fallar, desplazamiento, largo, e as u64);
+                }
+            }
         }
+    }
+
+    /// Mueve páginas enteras al objeto de un mapeo. Pasan por una memoria que se
+    /// reutiliza: al entregarlas, las suyas quedan en ceros.
+    fn entregar(&mut self, id: u64, desplazamiento: u64, datos: &[u8]) -> Result<(), Error> {
+        let largo = datos.len() as u64;
+        let (Some(m), Some(paginador)) = (self.mapeos.get(&id), self.paginador.as_ref()) else {
+            return Err(Error::EstadoIncorrecto);
+        };
+        let fuente = match self.fuente.take() {
+            Some((memoria, tamano)) if tamano >= largo => (memoria, tamano),
+            _ => (Memoria::crear(largo.max(BYTES_ENTREGA))?, largo.max(BYTES_ENTREGA)),
+        };
+        fuente.0.escribir(0, datos)?;
+        paginador.proveer(&m.memoria, desplazamiento, largo, &fuente.0, 0)?;
+        self.fuente = Some(fuente);
+        Ok(())
     }
 
     /// Copia a la caché un tramo que el núcleo dijo que está sucio.
@@ -291,16 +346,7 @@ impl Servicio {
     /// Pasa a la caché lo que los clientes escribieron en los mapeos del
     /// archivo.
     pub(crate) fn sincronizar_mapeos_de(&mut self, vid: IdVolumen, nodo: u64) {
-        if self.mapeos.is_empty() {
-            return;
-        }
-        let ids: Vec<u64> = self
-            .mapeos
-            .values()
-            .filter(|m| m.escribible && m.volumen == vid && m.ubicacion.nodo == nodo)
-            .map(|m| m.id)
-            .collect();
-        for id in ids {
+        if let Some(id) = self.mapeo_de_nodo.get(&(vid, nodo)).copied() {
             self.sincronizar_mapeo(id);
         }
     }
@@ -374,25 +420,15 @@ impl Servicio {
     /// Descarta de los mapeos del archivo las páginas limpias de un rango
     /// (cambió por otro camino).
     pub(crate) fn invalidar_mapeos_rango(&mut self, vid: IdVolumen, nodo: u64, pos: u64, largo: u64) {
-        if self.mapeos.is_empty() {
+        let Some(m) = self.mapeo_de_nodo.get(&(vid, nodo)).and_then(|id| self.mapeos.get(id)) else { return };
+        let Some(paginador) = self.paginador.as_ref() else { return };
+        let desde = pos / PAGINA as u64 * PAGINA as u64;
+        let hasta = pos.saturating_add(largo).div_ceil(PAGINA as u64).saturating_mul(PAGINA as u64).min(m.tamano);
+        if hasta <= desde {
             return;
         }
-        let Some(paginador) = self.paginador.as_ref() else { return };
-        for m in self.mapeos.values() {
-            if m.volumen != vid || m.ubicacion.nodo != nodo {
-                continue;
-            }
-            let desde = pos / PAGINA as u64 * PAGINA as u64;
-            if desde >= m.tamano {
-                continue;
-            }
-            let hasta = pos.saturating_add(largo).div_ceil(PAGINA as u64).saturating_mul(PAGINA as u64).min(m.tamano);
-            if hasta <= desde {
-                continue;
-            }
-            if let Err(e) = paginador.operar(&m.memoria, OperacionPaginador::Invalidar, desde, hasta - desde, 0) {
-                eprintln!("archivos: Invalidar del mapeo {} falló: {} ({:?})", m.id, e.nombre(), e);
-            }
+        if let Err(e) = paginador.operar(&m.memoria, OperacionPaginador::Invalidar, desde, hasta - desde, 0) {
+            eprintln!("archivos: Invalidar del mapeo {} falló: {} ({:?})", m.id, e.nombre(), e);
         }
     }
 }
