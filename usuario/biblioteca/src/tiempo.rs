@@ -33,19 +33,12 @@ pub(crate) fn fijar_pagina(direccion: usize) {
 
 /// La página de tiempo de este proceso, si el núcleo la da. Si todavía no se
 /// conoce su dirección, la pide al núcleo (y cierra la manija sobrante).
+#[inline]
 pub fn pagina() -> Option<&'static PaginaTiempo> {
-    let mut direccion = PAGINA.load(Ordering::Acquire);
-    if direccion == SIN_INTENTAR {
-        direccion = match llamada::pagina_tiempo() {
-            Ok((dir, manija)) => {
-                // La página ya está mapeada: la manija de memoria no hace falta.
-                let _ = llamada::manija_cerrar(manija);
-                if dir == 0 { NO_DISPONIBLE } else { dir }
-            }
-            Err(_) => NO_DISPONIBLE,
-        };
-        PAGINA.store(direccion, Ordering::Release);
-    }
+    let direccion = match PAGINA.load(Ordering::Acquire) {
+        SIN_INTENTAR => pedir_pagina(),
+        conocida => conocida,
+    };
     if direccion == NO_DISPONIBLE {
         return None;
     }
@@ -53,6 +46,21 @@ pub fn pagina() -> Option<&'static PaginaTiempo> {
     // toda la vida del proceso; nunca se escribe desde aquí y los campos que
     // el núcleo actualiza se leen con lecturas volátiles (`Muestra::leer`).
     Some(unsafe { &*(direccion as *const PaginaTiempo) })
+}
+
+/// Pide la página al núcleo la primera vez; devuelve el nuevo valor de `PAGINA`.
+#[cold]
+fn pedir_pagina() -> usize {
+    let direccion = match llamada::pagina_tiempo() {
+        Ok((dir, manija)) => {
+            // La página ya está mapeada: la manija de memoria no hace falta.
+            let _ = llamada::manija_cerrar(manija);
+            if dir == 0 { NO_DISPONIBLE } else { dir }
+        }
+        Err(_) => NO_DISPONIBLE,
+    };
+    PAGINA.store(direccion, Ordering::Release);
+    direccion
 }
 
 /// Contador de tiempo del procesador, ordenado respecto de las lecturas anteriores.
@@ -86,7 +94,8 @@ struct Muestra {
 
 impl Muestra {
     /// Lee la página con el protocolo de secuencia. `None` si el TSC no es
-    /// confiable.
+    /// confiable, sin leer nada más.
+    #[inline]
     fn leer(pagina: &PaginaTiempo) -> Option<Muestra> {
         let p: *const PaginaTiempo = pagina;
         loop {
@@ -94,16 +103,20 @@ impl Muestra {
             // (viene de una referencia); se lee con lecturas volátiles porque
             // el núcleo la modifica en cualquier momento.
             let antes = unsafe { ptr::read_volatile(&raw const (*p).secuencia) };
+            fence(Ordering::Acquire);
+            // Entre las dos lecturas de la secuencia: un «sí» solo vale si no cambió.
+            // SEGURIDAD: igual que arriba.
+            if unsafe { ptr::read_volatile(&raw const (*p).tsc_confiable) } == 0 {
+                return None;
+            }
             if antes & 1 != 0 {
                 core::hint::spin_loop();
                 continue;
             }
-            fence(Ordering::Acquire);
             let tsc = leer_tsc();
             // SEGURIDAD: igual que arriba.
-            let (confiable, tsc_base, ns_base, multiplicador, desplazamiento, pared) = unsafe {
+            let (tsc_base, ns_base, multiplicador, desplazamiento, pared) = unsafe {
                 (
-                    ptr::read_volatile(&raw const (*p).tsc_confiable),
                     ptr::read_volatile(&raw const (*p).tsc_base),
                     ptr::read_volatile(&raw const (*p).ns_base),
                     ptr::read_volatile(&raw const (*p).multiplicador),
@@ -117,9 +130,6 @@ impl Muestra {
             if antes != despues {
                 core::hint::spin_loop();
                 continue;
-            }
-            if confiable == 0 {
-                return None;
             }
             return Some(Muestra {
                 tsc,

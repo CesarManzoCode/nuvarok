@@ -20,13 +20,18 @@
 //!   clase tiene una lista de bloques liberados y un tramo de una región
 //!   grande del que saca bloques nuevos. La memoria de estas clases no se
 //!   devuelve al núcleo, se reutiliza.
-//! - más de 32 KiB: un mapeo propio, redondeado a páginas, que se desmapea al
+//! - de 32 KiB a 4 MiB: un mapeo propio por bloque, en tamaños escalonados
+//!   (cuatro por cada potencia de dos). Al liberarlo se guarda para la próxima
+//!   reserva de su tamaño, hasta `GUARDADO_TOTAL` bytes en todo el proceso; lo
+//!   que pasa de ahí se desmapea.
+//! - más de 4 MiB: un mapeo propio, redondeado a páginas, que se desmapea al
 //!   liberar.
 //! - alineaciones de hasta 4096 bytes; más que eso no se admite (la reserva falla).
 //!
-//! Las clases de tamaño comparten un candado de futex (`sinc::Mutex`); un
-//! manejador de avisos no debe reservar memoria si el hilo interrumpido puede
-//! estar dentro del asignador.
+//! Cada clase tiene su candado de futex (`sinc::Mutex`), y hay uno para la
+//! región grande y otro para los bloques grandes guardados. Un manejador de
+//! avisos no debe reservar memoria si el hilo interrumpido puede estar dentro
+//! del asignador.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
@@ -254,84 +259,136 @@ const REGION_BYTES: usize = 1024 * 1024;
 /// Tamaño mínimo de un tramo que se asigna a una clase.
 const TRAMO_MENOR: usize = 16 * 1024;
 
-/// Estado de las clases de tamaño, protegido por un candado.
-struct Estado {
-    /// Primer bloque liberado de cada clase (0 = ninguno). Cada bloque libre
-    /// guarda en su primera palabra la dirección del siguiente.
-    libres: [usize; CLASES],
-    /// Próximo bloque virgen del tramo actual de cada clase.
-    actual: [usize; CLASES],
-    /// Fin del tramo actual de cada clase.
-    fin: [usize; CLASES],
-    /// Parte sin repartir de la región grande actual.
-    region_actual: usize,
-    region_fin: usize,
+/// Bloque más grande que se guarda al liberarlo.
+const GRANDE_MAYOR: usize = 4 * 1024 * 1024;
+/// Tamaños escalonados entre una potencia de dos y la siguiente.
+const ESCALONES: usize = 4;
+/// Cantidad de tamaños de bloque grande: de `CLASE_MAYOR` a `GRANDE_MAYOR`.
+const GRANDES: usize = (GRANDE_MAYOR / CLASE_MAYOR).ilog2() as usize * ESCALONES;
+/// Bytes que suman como mucho los bloques grandes guardados.
+const GUARDADO_TOTAL: usize = 16 * 1024 * 1024;
+
+/// Una clase de tamaño.
+struct Clase {
+    /// Primer bloque liberado (0 = ninguno). Cada bloque libre guarda en su
+    /// primera palabra la dirección del siguiente.
+    libre: usize,
+    /// Próximo bloque virgen del tramo actual (0 = sin tramo).
+    actual: usize,
+    /// Fin del tramo actual.
+    fin: usize,
 }
 
-impl Estado {
-    const fn nuevo() -> Estado {
-        Estado {
-            libres: [0; CLASES],
-            actual: [0; CLASES],
-            fin: [0; CLASES],
-            region_actual: 0,
-            region_fin: 0,
-        }
-    }
-
-    /// Saca un bloque de la clase; 0 si no hay memoria.
-    fn reservar(&mut self, clase: usize) -> usize {
-        let libre = self.libres[clase];
+impl Clase {
+    /// Saca un bloque de `tamano` bytes, el de la clase; 0 si no hay memoria.
+    fn reservar(&mut self, tamano: usize) -> usize {
+        let libre = self.libre;
         if libre != 0 {
             // SEGURIDAD: `libre` es un bloque de esta clase que `liberar` dejó
             // en la lista; su primera palabra es la dirección del siguiente y
             // el bloque no está en uso.
-            self.libres[clase] = unsafe { ptr::read(libre as *const usize) };
+            self.libre = unsafe { ptr::read(libre as *const usize) };
             return libre;
         }
-        let tamano = CLASE_MENOR << clase;
-        let cabe = self.actual[clase]
-            .checked_add(tamano)
-            .is_some_and(|fin| self.actual[clase] != 0 && fin <= self.fin[clase]);
-        if !cabe && !self.nuevo_tramo(clase) {
-            return 0;
+        // Los tramos miden un múltiplo del bloque: o cabe entero o no queda nada.
+        if self.actual == self.fin {
+            let tramo = TRAMO_MENOR.max(tamano * 4);
+            let Some(inicio) = REGION.tomar().tramo(tramo) else {
+                return 0;
+            };
+            self.actual = inicio;
+            self.fin = inicio + tramo;
         }
-        let bloque = self.actual[clase];
-        self.actual[clase] = bloque + tamano;
+        let bloque = self.actual;
+        self.actual = bloque + tamano;
         bloque
     }
 
-    /// Devuelve un bloque a la lista de su clase.
-    fn liberar(&mut self, clase: usize, bloque: usize) {
+    /// Devuelve un bloque a la lista.
+    fn liberar(&mut self, bloque: usize) {
         // SEGURIDAD: el bloque es de esta clase y ya no está en uso (lo exige
         // `dealloc`), así que su primera palabra es nuestra.
-        unsafe { ptr::write(bloque as *mut usize, self.libres[clase]) };
-        self.libres[clase] = bloque;
-    }
-
-    /// Le da a la clase un tramo nuevo, sacándolo de la región grande actual
-    /// (que se renueva si no alcanza). `false` si el núcleo no dio memoria.
-    fn nuevo_tramo(&mut self, clase: usize) -> bool {
-        let tamano = CLASE_MENOR << clase;
-        let tramo = TRAMO_MENOR.max(tamano * 4);
-        if self.region_fin - self.region_actual < tramo {
-            let region = REGION_BYTES.max(tramo);
-            match mapear_anonima_bruta(region, mapeo::LEER | mapeo::ESCRIBIR) {
-                Ok(direccion) => {
-                    self.region_actual = direccion;
-                    self.region_fin = direccion + region;
-                }
-                Err(_) => return false,
-            }
-        }
-        self.actual[clase] = self.region_actual;
-        self.fin[clase] = self.region_actual + tramo;
-        self.region_actual += tramo;
-        true
+        unsafe { ptr::write(bloque as *mut usize, self.libre) };
+        self.libre = bloque;
     }
 }
 
-static ESTADO: Mutex<Estado> = Mutex::new(Estado::nuevo());
+/// Parte sin repartir de la región grande actual.
+struct Reparto {
+    actual: usize,
+    fin: usize,
+}
+
+impl Reparto {
+    /// Un tramo nuevo; pide otra región al núcleo si no alcanza la actual.
+    /// `None` si no dio memoria.
+    fn tramo(&mut self, tramo: usize) -> Option<usize> {
+        if self.fin - self.actual < tramo {
+            let region = REGION_BYTES.max(tramo);
+            let direccion = mapear_anonima_bruta(region, mapeo::LEER | mapeo::ESCRIBIR).ok()?;
+            self.actual = direccion;
+            self.fin = direccion + region;
+        }
+        let inicio = self.actual;
+        self.actual += tramo;
+        Some(inicio)
+    }
+}
+
+/// Bloques grandes liberados, que siguen mapeados.
+struct Guardados {
+    /// Primer bloque de cada tamaño (0 = ninguno), encadenados como en `Clase`.
+    libres: [usize; GRANDES],
+    /// Bytes que suman.
+    bytes: usize,
+}
+
+impl Guardados {
+    /// Saca un bloque del tamaño `n`; 0 si no hay.
+    fn sacar(&mut self, n: usize) -> usize {
+        let bloque = self.libres[n];
+        if bloque != 0 {
+            // SEGURIDAD: `bloque` está libre y mapeado; `guardar` dejó en su
+            // primera palabra la dirección del siguiente.
+            self.libres[n] = unsafe { ptr::read(bloque as *const usize) };
+            self.bytes -= bytes_de_grande(n);
+        }
+        bloque
+    }
+
+    /// Guarda un bloque del tamaño `n`.
+    fn guardar(&mut self, n: usize, bloque: usize) {
+        // SEGURIDAD: el bloque ya no está en uso (lo exige `dealloc`) y sigue
+        // mapeado con escritura.
+        unsafe { ptr::write(bloque as *mut usize, self.libres[n]) };
+        self.libres[n] = bloque;
+        self.bytes += bytes_de_grande(n);
+    }
+
+    /// Saca un bloque si hay más de lo que se guarda, empezando por los más
+    /// grandes de otro tamaño que `n`, el que se está usando. Devuelve su
+    /// dirección y su largo.
+    fn sobrante(&mut self, n: usize) -> Option<(usize, usize)> {
+        if self.bytes <= GUARDADO_TOTAL {
+            return None;
+        }
+        let cual = (0..GRANDES)
+            .rev()
+            .find(|&otro| otro != n && self.libres[otro] != 0)
+            .unwrap_or(n);
+        Some((self.sacar(cual), bytes_de_grande(cual)))
+    }
+}
+
+/// Cada clase en su línea de caché: los hilos no se estorban entre clases.
+#[repr(align(64))]
+struct EnSuLinea(Mutex<Clase>);
+
+static CLASES_LIBRES: [EnSuLinea; CLASES] =
+    [const { EnSuLinea(Mutex::new(Clase { libre: 0, actual: 0, fin: 0 })) }; CLASES];
+/// Se toma con el candado de una clase tomado, nunca al revés.
+static REGION: Mutex<Reparto> = Mutex::new(Reparto { actual: 0, fin: 0 });
+static GUARDADOS: Mutex<Guardados> = Mutex::new(Guardados { libres: [0; GRANDES], bytes: 0 });
 
 /// Para avisar una sola vez que se pidió memoria sin espacio propio.
 static AVISADO_SIN_ESPACIO: AtomicBool = AtomicBool::new(false);
@@ -349,28 +406,102 @@ fn clase_de(tamano: usize, alineacion: usize) -> Option<usize> {
     Some((potencia / CLASE_MENOR).trailing_zeros() as usize)
 }
 
+/// Tamaño escalonado de un bloque grande (más de `CLASE_MAYOR`); `None` si pasa
+/// de `GRANDE_MAYOR`.
+fn grande_de(tamano: usize) -> Option<usize> {
+    if tamano > GRANDE_MAYOR {
+        return None;
+    }
+    // La potencia de dos que queda por debajo de `tamano`, sin llegar a serlo.
+    let doble = ((tamano - 1) / CLASE_MAYOR).ilog2() as usize;
+    let potencia = CLASE_MAYOR << doble;
+    Some(doble * ESCALONES + (tamano - 1 - potencia) / (potencia / ESCALONES))
+}
+
+/// Bytes de un bloque del tamaño `n` de `grande_de`.
+fn bytes_de_grande(n: usize) -> usize {
+    let potencia = CLASE_MAYOR << (n / ESCALONES);
+    potencia + potencia / ESCALONES * (n % ESCALONES + 1)
+}
+
+/// Bytes que se mapean para una reserva que no va por clases; `None` si desborda.
+fn largo_grande(tamano: usize) -> Option<usize> {
+    match grande_de(tamano) {
+        Some(n) => Some(bytes_de_grande(n)),
+        None => a_paginas(tamano),
+    }
+}
+
 /// El asignador global de los programas de Nuvarok.
 pub struct Asignador;
 
 impl Asignador {
-    fn reservar_grande(&self, tamano: usize, alineacion: usize) -> *mut u8 {
+    /// Un bloque grande y si viene en ceros (recién mapeado); nulo si no se pudo.
+    fn reservar_grande(&self, tamano: usize, alineacion: usize) -> (*mut u8, bool) {
         if alineacion > TAMANO_PAGINA {
-            return ptr::null_mut();
+            return (ptr::null_mut(), false);
         }
-        match mapear_anonima_bruta(tamano, mapeo::LEER | mapeo::ESCRIBIR) {
-            Ok(direccion) => direccion as *mut u8,
-            Err(_) => ptr::null_mut(),
+        if let Some(n) = grande_de(tamano) {
+            let bloque = GUARDADOS.tomar().sacar(n);
+            if bloque != 0 {
+                return (bloque as *mut u8, false);
+            }
         }
+        let direccion = largo_grande(tamano)
+            .and_then(|largo| mapear_anonima_bruta(largo, mapeo::LEER | mapeo::ESCRIBIR).ok());
+        (direccion.unwrap_or(0) as *mut u8, true)
     }
 
     fn liberar_grande(&self, puntero: *mut u8, tamano: usize) {
-        let Some(largo) = a_paginas(tamano) else {
+        let Some(n) = grande_de(tamano) else {
+            if let Some(largo) = a_paginas(tamano) {
+                self.devolver(puntero as usize, largo);
+            }
             return;
         };
-        // SEGURIDAD: `puntero` vino de `reservar_grande` con este tamaño y el
+        GUARDADOS.tomar().guardar(n, puntero as usize);
+        loop {
+            // En su propia línea para desmapear sin el candado.
+            let sobrante = GUARDADOS.tomar().sobrante(n);
+            let Some((bloque, largo)) = sobrante else {
+                return;
+            };
+            self.devolver(bloque, largo);
+        }
+    }
+
+    /// Devuelve al núcleo un bloque grande.
+    fn devolver(&self, bloque: usize, largo: usize) {
+        // SEGURIDAD: `bloque` vino de `reservar_grande` con este largo y el
         // contrato de `dealloc` dice que ya nadie lo usa. Si el desmapeo
         // fallara, la región se pierde pero el programa sigue siendo correcto.
-        let _ = unsafe { desmapear(puntero as usize, largo) };
+        let _ = unsafe { desmapear(bloque, largo) };
+    }
+
+    /// Un bloque para `layout` y si viene en ceros; nulo si no se pudo.
+    #[inline]
+    fn reservar(&self, layout: Layout) -> (*mut u8, bool) {
+        if espacio_bruto() == 0 {
+            avisar_sin_espacio();
+            return (ptr::null_mut(), false);
+        }
+        match clase_de(layout.size(), layout.align()) {
+            Some(clase) => {
+                let bloque = CLASES_LIBRES[clase].0.tomar().reservar(CLASE_MENOR << clase);
+                (bloque as *mut u8, false)
+            }
+            None => self.reservar_grande(layout.size(), layout.align()),
+        }
+    }
+}
+
+#[cold]
+fn avisar_sin_espacio() {
+    if !AVISADO_SIN_ESPACIO.swap(true, Ordering::Relaxed) {
+        let _ = llamada::consola_escribir(
+            "asignador: el programa no tiene espacio de direcciones propio \
+             (falta papel::ESPACIO_PROPIO o memoria::fijar_espacio)\n",
+        );
     }
 }
 
@@ -379,38 +510,21 @@ impl Asignador {
 // uso; `dealloc` solo recibe bloques que salieron de aquí con su mismo `Layout`.
 unsafe impl GlobalAlloc for Asignador {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if espacio_bruto() == 0 {
-            if !AVISADO_SIN_ESPACIO.swap(true, Ordering::Relaxed) {
-                let _ = llamada::consola_escribir(
-                    "asignador: el programa no tiene espacio de direcciones propio \
-                     (falta papel::ESPACIO_PROPIO o memoria::fijar_espacio)\n",
-                );
-            }
-            return ptr::null_mut();
-        }
-        match clase_de(layout.size(), layout.align()) {
-            Some(clase) => {
-                let bloque = ESTADO.tomar().reservar(clase);
-                bloque as *mut u8
-            }
-            None => self.reservar_grande(layout.size(), layout.align()),
-        }
+        self.reservar(layout).0
     }
 
     unsafe fn dealloc(&self, puntero: *mut u8, layout: Layout) {
         match clase_de(layout.size(), layout.align()) {
-            Some(clase) => ESTADO.tomar().liberar(clase, puntero as usize),
+            Some(clase) => CLASES_LIBRES[clase].0.tomar().liberar(puntero as usize),
             None => self.liberar_grande(puntero, layout.size()),
         }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SEGURIDAD: se cumple el contrato de `alloc` con el mismo `layout`.
-        let puntero = unsafe { self.alloc(layout) };
-        if !puntero.is_null() && clase_de(layout.size(), layout.align()).is_some() {
+        let (puntero, en_ceros) = self.reservar(layout);
+        if !puntero.is_null() && !en_ceros {
             // SEGURIDAD: el bloque tiene al menos `layout.size()` bytes propios;
-            // los bloques reutilizados traen contenido viejo. Los mapeos propios
-            // nuevos ya vienen en ceros.
+            // los bloques reutilizados traen contenido viejo.
             unsafe { ptr::write_bytes(puntero, 0, layout.size()) };
         }
         puntero
@@ -423,7 +537,7 @@ unsafe impl GlobalAlloc for Asignador {
             (Some(a), Some(b)) if a == b => return puntero,
             (None, None)
                 if layout.align() <= TAMANO_PAGINA
-                    && a_paginas(layout.size()) == a_paginas(nuevo_tamano) =>
+                    && largo_grande(layout.size()) == largo_grande(nuevo_tamano) =>
             {
                 return puntero;
             }

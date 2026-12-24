@@ -244,12 +244,17 @@ impl<T: ?Sized> Drop for GuardaMutex<'_, T> {
 /// Variable de condición para usar con `Mutex`.
 pub struct Condvar {
     secuencia: AtomicU32,
+    /// Hilos que esperan o están por dormirse: sin ninguno, avisar no entra al
+    /// núcleo. Si a uno lo terminan esperando queda de más, y solo se pierde
+    /// ese ahorro.
+    esperando: AtomicU32,
 }
 
 impl Condvar {
     pub const fn new() -> Condvar {
         Condvar {
             secuencia: AtomicU32::new(0),
+            esperando: AtomicU32::new(0),
         }
     }
 
@@ -268,9 +273,15 @@ impl Condvar {
         plazo: Instante,
     ) -> (GuardaMutex<'a, T>, bool) {
         let mutex = guarda.mutex;
-        let secuencia = self.secuencia.load(Ordering::Relaxed);
+        // Primero se anota y después lee la secuencia; quien avisa lo hace al
+        // revés. Así, o el aviso ve a este hilo, o este hilo lee la secuencia
+        // nueva, que es la de un aviso anterior a su espera.
+        self.esperando.fetch_add(1, Ordering::SeqCst);
+        let secuencia = self.secuencia.load(Ordering::SeqCst);
         drop(guarda);
-        let vencido = match dormir_en(&self.secuencia, secuencia, plazo, 0) {
+        let resultado = dormir_en(&self.secuencia, secuencia, plazo, 0);
+        self.esperando.fetch_sub(1, Ordering::SeqCst);
+        let vencido = match resultado {
             Err(Error::PlazoVencido) => true,
             // Un aviso (`Interrumpido`) cuenta como despertar sin aviso.
             Ok(()) | Err(Error::Interrumpido) => false,
@@ -309,14 +320,19 @@ impl Condvar {
 
     /// Despierta a un hilo que espera.
     pub fn avisar_uno(&self) {
-        self.secuencia.fetch_add(1, Ordering::Release);
-        despertar(&self.secuencia, 1);
+        self.avisar(1);
     }
 
     /// Despierta a todos los hilos que esperan.
     pub fn avisar_todos(&self) {
-        self.secuencia.fetch_add(1, Ordering::Release);
-        despertar(&self.secuencia, u32::MAX);
+        self.avisar(u32::MAX);
+    }
+
+    fn avisar(&self, cantidad: u32) {
+        self.secuencia.fetch_add(1, Ordering::SeqCst);
+        if self.esperando.load(Ordering::SeqCst) > 0 {
+            despertar(&self.secuencia, cantidad);
+        }
     }
 }
 
@@ -377,6 +393,10 @@ impl<T> Una<T> {
     /// El valor; si no se había iniciado, lo inicia con `crear` (que corre una
     /// sola vez, en un solo hilo; los demás esperan a que termine).
     pub fn obtener_o_iniciar(&self, crear: impl FnOnce() -> T) -> &T {
+        // Lo normal es que ya esté: así los hilos no se disputan su línea de caché.
+        if let Some(valor) = self.obtener() {
+            return valor;
+        }
         loop {
             match self.estado.compare_exchange(
                 VACIA,

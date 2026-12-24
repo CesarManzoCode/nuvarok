@@ -185,12 +185,17 @@ mismo código, las mismas variables y las mismas manijas:
   comprobación al compilar exige que el bloque del hilo quepa).
 
 ### `memoria`
-- `#[global_allocator]` propio: pide regiones de 1 MiB al núcleo
-  (`MemoriaCrear` + `EspacioMapear`), reparte con 12 clases de tamaño (16 B a
-  32 KiB, potencias de dos) con listas libres, protegido por un `sinc::Mutex`.
-  Lo que pasa de 32 KiB se mapea aparte y se desmapea al liberar. La memoria de
-  las clases se reutiliza pero no se devuelve al núcleo. Alineaciones de hasta
-  4096.
+- `#[global_allocator]` propio. Hasta 32 KiB, 12 clases de tamaño (16 B a
+  32 KiB, potencias de dos) con listas libres, que salen de regiones de 1 MiB
+  (`MemoriaCrear` + `EspacioMapear`); se reutilizan y no se devuelven al núcleo.
+  Cada clase tiene su `sinc::Mutex` en su propia línea de caché (2026-12-23).
+- De 32 KiB a 4 MiB, cada bloque es un mapeo propio en tamaños escalonados
+  (cuatro por cada potencia de dos: 40, 48, 56, 64, 80 KiB…). Al liberarlo queda
+  mapeado para la próxima reserva de ese tamaño, hasta 16 MiB por proceso; si se
+  pasa, se desmapean primero los más grandes de otros tamaños (2026-12-23, sin
+  probar en la máquina real). Más de 4 MiB se mapea y se desmapea cada vez.
+- `alloc_zeroed` pone en cero lo reutilizado; solo un mapeo recién hecho ya viene
+  en ceros. Alineaciones de hasta 4096.
 - `mapear`, `mapear_en`, `desmapear`, `proteger`, `mapear_anonima` (con
   `Region`, que se desmapea al soltarla), `fijar_espacio`.
 - No se define `alloc_error_handler` (no es estable): se usa el manejador por
@@ -201,7 +206,9 @@ mismo código, las mismas variables y las mismas manijas:
   publica su hilo como dueño y los que esperan lo pasan a `FutexEsperar` para la
   herencia de prioridad; si el núcleo no acepta a ese dueño (terminó, o ya cambió
   y haría un círculo), esperan sin él ([E-264](../errores/E-264.md)). Nunca reserva memoria. `Condvar`, `Una<T>`,
-  `Semaforo`.
+  `Semaforo`. `Condvar` cuenta los hilos que esperan: avisar sin ninguno no entra
+  al núcleo. Quien espera se anota antes de leer la secuencia y quien avisa la
+  cambia antes de mirar la cuenta, todo `SeqCst`; ese orden evita perder un aviso.
 
 ### `energia`
 Eventos de energía repartidos entre los hilos de un proceso
@@ -243,7 +250,7 @@ en el mensaje no hay central y `oyente` da `NoEncontrado`.
 ### `tiempo`
 - Lee la `PaginaTiempo` sin entrar al núcleo con el protocolo de secuencia
   (repite si la secuencia es impar o cambió) y `rdtsc`; si `tsc_confiable` es 0
-  o no hay página, usa `RelojMonotonico` y `RelojPared`.
+  (se mira antes de leer el TSC y lo demás) o no hay página, usa `RelojMonotonico` y `RelojPared`.
 - `monotonico`, `pared`, `Instante`, `Duracion`, `plazo_en`, y `FechaHora`
   (ns desde 1970 ↔ fecha y hora con calendario gregoriano propio).
 
@@ -282,6 +289,10 @@ en `tipo_desde_u32`. En `llamada`: `depuracion_conectar`,
   (`escribir_duplicando`) o mover (`escribir_moviendo`, que devuelve las manijas
   si falla); llamadas con respuesta que manejan solas el identificador de
   transacción (`llamar`, `esperar_peticion`, `responder`); `esperar_excepcion`.
+  Los mensajes de hasta 1 KiB, con su identificador, pasan por la pila; los
+  mayores, por memoria a su medida, sin ponerla antes en cero. `datos` mide lo que
+  llegó, no la capacidad pedida. La copia por la que se leyó un mensaje se deja en
+  cero, porque los servicios que reciben claves solo pueden borrar `datos`.
 - `puerto`: `esperar_paquetes`, `esperar_uno`, `esperar_varios`, `encolar`,
   `observar`, `cancelar_espera`.
 
@@ -356,6 +367,8 @@ Ver [nucleo-ancla](nucleo-ancla.md).
   por llamada al núcleo (la usa `inicio` para explicar la contabilidad, E-020).
 - La lectura de la página de tiempo y el cálculo de nanosegundos deben cambiar
   junto con `nucleo/src/reloj/pagina_tiempo.rs` (ver `reloj`).
+- En el asignador, el candado de `REGION` se toma con el de una clase tomado,
+  nunca al revés, y los bloques guardados se desmapean sin ningún candado.
 - El asignador y `Mutex` se usan antes que casi todo lo demás: no pueden
   reservar memoria ni depender de nada que la reserve. Un manejador de avisos
   que tome un `Mutex` o reserve memoria puede bloquear al hilo que interrumpió.

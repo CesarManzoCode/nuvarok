@@ -1414,6 +1414,77 @@ pub fn canal_leer(
     }
 }
 
+/// Lo que el núcleo escribió en los búferes de un mensaje: los primeros
+/// `escritos.0` bytes y las primeras `escritos.1` manijas.
+fn recibido<'a>(
+    bytes: &'a [MaybeUninit<u8>],
+    manijas: &'a [MaybeUninit<ManijaEnMensaje>],
+    escritos: (u64, u64),
+) -> Result<(&'a [u8], &'a [ManijaEnMensaje]), ErrorBufer> {
+    let bytes = bytes.get(..escritos.0 as usize).ok_or(Error::Interno)?;
+    let manijas = manijas.get(..escritos.1 as usize).ok_or(Error::Interno)?;
+    // SEGURIDAD: el núcleo acaba de escribir esos bytes y esas manijas, desde
+    // el comienzo de cada búfer; `MaybeUninit<T>` se representa igual que `T`.
+    Ok(unsafe {
+        (
+            &*(bytes as *const [MaybeUninit<u8>] as *const [u8]),
+            &*(manijas as *const [MaybeUninit<ManijaEnMensaje>] as *const [ManijaEnMensaje]),
+        )
+    })
+}
+
+/// Como `canal_leer`, en búferes sin iniciar; devuelve lo recibido.
+pub(crate) fn canal_leer_en<'a>(
+    canal: Bruta,
+    bytes: &'a mut [MaybeUninit<u8>],
+    manijas: &'a mut [MaybeUninit<ManijaEnMensaje>],
+) -> Result<(&'a [u8], &'a [ManijaEnMensaje]), ErrorBufer> {
+    let r = sys!(
+        Llamada::CanalLeer,
+        canal as u64,
+        dir_s_mut(bytes),
+        bytes.len() as u64,
+        dir_s_mut(manijas),
+        manijas.len() as u64
+    );
+    match r.par() {
+        Ok(escritos) => recibido(bytes, manijas, escritos),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Como `canal_llamar`, con la respuesta en búferes sin iniciar; devuelve lo
+/// recibido.
+pub(crate) fn canal_llamar_en<'a>(
+    canal: Bruta,
+    bytes_envio: &[u8],
+    manijas_envio: &[ManijaEnMensaje],
+    bytes_recibo: &'a mut [MaybeUninit<u8>],
+    manijas_recibo: &'a mut [MaybeUninit<ManijaEnMensaje>],
+    plazo: Instante,
+) -> Result<(&'a [u8], &'a [ManijaEnMensaje]), ErrorBufer> {
+    let argumentos = LlamadaCanal {
+        bytes_envio: dir_s(bytes_envio),
+        manijas_envio: dir_s(manijas_envio),
+        bytes_recibo: dir_s_mut(bytes_recibo),
+        manijas_recibo: dir_s_mut(manijas_recibo),
+        largo_envio: bytes_envio.len() as u32,
+        cantidad_manijas_envio: manijas_envio.len() as u32,
+        capacidad_recibo: bytes_recibo.len() as u32,
+        capacidad_manijas_recibo: manijas_recibo.len() as u32,
+    };
+    let r = sys!(
+        Llamada::CanalLlamar,
+        canal as u64,
+        dir(&argumentos),
+        plazo as u64
+    );
+    match r.par() {
+        Ok(escritos) => recibido(bytes_recibo, manijas_recibo, escritos),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
 /// Escribe y espera la respuesta con el mismo identificador de transacción.
 /// Los primeros 4 bytes de cada mensaje son el identificador (lo pone el
 /// núcleo al enviar). Devuelve los bytes y las manijas recibidos.
