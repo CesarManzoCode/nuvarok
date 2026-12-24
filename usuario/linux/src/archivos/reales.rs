@@ -3,7 +3,8 @@
 //!
 //! Un nodo se nombra por su ruta en Nuvarok y, si está abierto o es un punto de
 //! partida, además por el número de un archivo abierto en el servicio, que
-//! sigue valiendo aunque lo renombren o le quiten el nombre.
+//! sigue valiendo aunque lo renombren o le quiten el nombre. Lo que se encuentra
+//! desde un directorio abierto se nombra por él y lo que hay que bajar.
 //!
 //! Los permisos los comprueba el servicio con la conexión de quien pide
 //! (`Credenciales::archivos`). No se guarda ningún atributo entre llamadas: el
@@ -175,6 +176,9 @@ fn mirar(cliente: &Cliente, base: u32, ruta: &[u8]) -> Res<Resuelto> {
 pub struct Real {
     ruta: Vec<u8>,
     manija: Option<Arc<Manija>>,
+    /// Lo que hay que bajar desde `manija` hasta él, sin enlaces ni `..`;
+    /// vacío si `manija` es él mismo.
+    bajo: Vec<u8>,
     /// Los atributos que dio la resolución que lo encontró, para que el primer
     /// `estado` no vuelva a preguntar. Se gastan al usarse.
     reciente: Mutex<Option<Estado>>,
@@ -184,16 +188,46 @@ pub struct Real {
 
 impl Real {
     pub fn nuevo(ruta: Vec<u8>) -> Arc<Real> {
-        Real::con(ruta, None, None)
+        Real::con(ruta, None)
     }
 
-    pub fn con(ruta: Vec<u8>, manija: Option<Arc<Manija>>, estado: Option<Estado>) -> Arc<Real> {
-        Arc::new(Real { ruta, manija, reciente: Mutex::new(estado), destino: Mutex::new(None) })
+    fn con(ruta: Vec<u8>, manija: Option<Arc<Manija>>) -> Arc<Real> {
+        Arc::new(Real { ruta, manija, bajo: Vec::new(), reciente: Mutex::new(None), destino: Mutex::new(None) })
     }
 
-    /// El de un enlace que la resolución ya leyó.
-    pub fn enlace(ruta: Vec<u8>, estado: Estado, destino: Vec<u8>) -> Arc<Real> {
-        Arc::new(Real { ruta, manija: None, reciente: Mutex::new(Some(estado)), destino: Mutex::new(Some(destino)) })
+    /// El de `nombre` (uno o varios componentes ya comprobados, sin `..`; vacío
+    /// = él mismo) dentro de este: parte de la misma apertura. `estado` y, si es
+    /// un enlace, `destino` son los que leyó la resolución.
+    pub fn bajar(&self, nombre: &[u8], estado: Option<Estado>, destino: Option<Vec<u8>>) -> Arc<Real> {
+        Arc::new(Real {
+            ruta: unir(&self.ruta, nombre),
+            manija: self.manija.clone(),
+            bajo: if self.manija.is_some() { self.desde_manija(nombre) } else { Vec::new() },
+            reciente: Mutex::new(estado),
+            destino: Mutex::new(destino),
+        })
+    }
+
+    /// El directorio que lo contiene, si está por debajo de la apertura de la
+    /// que parte.
+    pub fn subir(&self) -> Option<Arc<Real>> {
+        if self.bajo.is_empty() {
+            return None;
+        }
+        let corte = self.bajo.iter().rposition(|b| *b == b'/').unwrap_or(0);
+        Some(Arc::new(Real {
+            ruta: super::rutas::padre(&self.ruta).to_vec(),
+            manija: self.manija.clone(),
+            bajo: self.bajo[..corte].to_vec(),
+            reciente: Mutex::new(None),
+            destino: Mutex::new(None),
+        }))
+    }
+
+    /// `nombre` dentro de él, visto desde `manija`. Nunca empieza con `/`: para
+    /// el servicio eso sería desde la raíz.
+    fn desde_manija(&self, nombre: &[u8]) -> Vec<u8> {
+        if self.bajo.is_empty() { nombre.to_vec() } else { unir(&self.bajo, nombre) }
     }
 
     /// Su ruta en Nuvarok.
@@ -205,11 +239,11 @@ impl Real {
         self.manija.as_ref()
     }
 
-    /// Cómo pedirlo por la conexión `c`: por su archivo abierto si es de ella,
+    /// Cómo pedirlo por la conexión `c`: desde el archivo abierto si es de ella,
     /// o por su ruta.
     pub fn base(&self, c: &Arc<Cliente>) -> (u32, &[u8]) {
         match &self.manija {
-            Some(m) if Arc::ptr_eq(&m.cliente, c) => (m.id, b""),
+            Some(m) if Arc::ptr_eq(&m.cliente, c) => (m.id, &self.bajo),
             _ => (0, &self.ruta),
         }
     }
@@ -217,7 +251,7 @@ impl Real {
     /// Cómo pedir `nombre` dentro de él.
     pub fn dentro(&self, c: &Arc<Cliente>, nombre: &[u8]) -> (u32, Vec<u8>) {
         match &self.manija {
-            Some(m) if Arc::ptr_eq(&m.cliente, c) => (m.id, nombre.to_vec()),
+            Some(m) if Arc::ptr_eq(&m.cliente, c) => (m.id, self.desde_manija(nombre)),
             _ => (0, unir(&self.ruta, nombre)),
         }
     }
@@ -262,7 +296,7 @@ impl Nodo for Real {
         if r.codigo != resolver::LLEGO {
             return Err(if r.codigo == resolver::ENLACE { Errno::ELOOP } else { Errno::ENOENT });
         }
-        abrir_resuelto(h, &c.archivos, &r, &self.ruta, banderas).map(|(a, _)| a)
+        abrir_resuelto(h, &c.archivos, &r, &self, banderas).map(|(a, _)| a)
     }
 
     fn cambiar(&self, h: &Hilo, cambios: &CambioEstado) -> Res<()> {
@@ -289,7 +323,7 @@ impl Nodo for Real {
         let (base, ruta) = self.dentro(&c.archivos, nombre);
         let r = mirar(&c.archivos, base, &ruta)?;
         let estado = estado_desde(&r.atributos, r.volumen);
-        Ok(Real::con(unir(&self.ruta, nombre), None, Some(estado)))
+        Ok(self.bajar(nombre, Some(estado), None))
     }
 
     fn crear(&self, h: &Hilo, nombre: &[u8], modo_pedido: u32, aparato: u64) -> Res<Arc<dyn Nodo>> {
@@ -321,7 +355,7 @@ impl Nodo for Real {
                 c.archivos.crear_nodo(base, &ruta, tipo, permisos, (mayor, menor)).map_err(sin_soporte_es_eperm)?;
             }
         }
-        Ok(Real::nuevo(unir(&self.ruta, nombre)))
+        Ok(self.bajar(nombre, None, None))
     }
 
     fn crear_enlace(&self, h: &Hilo, nombre: &[u8], destino: &[u8]) -> Res<()> {
@@ -383,7 +417,13 @@ impl Nodo for Real {
     }
 
     fn volumen(&self, h: &Hilo) -> Res<EstadoVolumen> {
-        let i = h.credenciales().archivos.info_volumen_en(0, &self.ruta).map_err(errno)?;
+        let c = h.credenciales();
+        // El servicio no acepta aquí la ruta vacía: lo abierto va por su ruta.
+        let (base, ruta) = match self.base(&c.archivos) {
+            (_, []) => (0, self.ruta()),
+            b => b,
+        };
+        let i = c.archivos.info_volumen_en(base, ruta).map_err(errno)?;
         let tipo = match i.formato.as_str() {
             "ext2" | "ext3" | "ext4" => 0xEF53,
             "btrfs" => 0x9123_683E,
@@ -477,12 +517,12 @@ pub fn opciones_de(banderas: u32) -> u32 {
 }
 
 /// Lo abierto de lo que dijo `resolver` (con `ABRIR`, o el nodo especial que
-/// encontró), y su nodo. `ruta` es la suya en Nuvarok.
+/// encontró), y su nodo. `encontrado` es el nodo por el que se preguntó.
 pub fn abrir_resuelto(
     h: &Hilo,
     cliente: &Arc<Cliente>,
     r: &Resuelto,
-    ruta: &[u8],
+    encontrado: &Real,
     banderas: u32,
 ) -> Res<(Arc<dyn Archivo>, Arc<Real>)> {
     let estado = estado_desde(&r.atributos, r.volumen);
@@ -496,11 +536,11 @@ pub fn abrir_resuelto(
             solo_ruta: banderas & o::RUTA != 0,
             banderas: AtomicU32::new(banderas),
             lista: Mutex::new(None),
-            ruta: ruta.to_vec(),
+            ruta: encontrado.ruta.clone(),
         };
-        return Ok((Arc::new(abierto), Real::con(ruta.to_vec(), Some(manija), None)));
+        return Ok((Arc::new(abierto), Real::con(encontrado.ruta.clone(), Some(manija))));
     }
-    let nodo = Real::nuevo(ruta.to_vec());
+    let nodo = encontrado.bajar(b"", None, None);
     let archivo = abrir_especial(h, &estado, banderas, nodo.clone())?;
     Ok((archivo, nodo))
 }
