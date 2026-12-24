@@ -16,6 +16,8 @@
 //! - `bloques`: la caché de bloques con escritura diferida y el aparato sobre
 //!   un objeto de memoria.
 //! - `paginas`: la caché de páginas de los archivos.
+//! - `marcos`: la memoria de las dos cachés. `escritor`: el hilo que escribe en
+//!   un disco sin detener al servicio.
 //! - `formatos`: los formatos que se saben montar y cómo sumar otro.
 //! - `codec`: lectura y escritura de los mensajes.
 //! - El resto (`servicio`, `nombres`, `montajes`, `operaciones`, `mapeos`)
@@ -38,8 +40,10 @@ pub mod protocolo;
 pub mod servicio;
 
 mod candados;
+mod escritor;
 mod extendidos;
 mod mapeos;
+mod marcos;
 mod montajes;
 mod nombres;
 mod operaciones;

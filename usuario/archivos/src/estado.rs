@@ -236,6 +236,8 @@ pub struct Mapeo {
     pub posible_sucio: bool,
     /// Se copiaron páginas sucias a la caché y falta marcarlas escritas.
     pub por_marcar: bool,
+    /// Si quien lo recorre va en secuencia.
+    pub secuencia: Secuencia,
 }
 
 /// Lo que comparten el servicio y su hilo de escritura diferida.
@@ -264,9 +266,23 @@ pub fn credencial_en(identidad: &Credencial, zona: Option<&Zona>, montaje: IdMon
     }
 }
 
+/// Un `VACIAR` de un archivo, con sus páginas ya en el formato, que espera a que
+/// el escritor lleve los bloques al aparato.
+pub struct Asegurando {
+    pub conexion: u64,
+    pub peticion: u32,
+    pub volumen: IdVolumen,
+    /// El archivo, que se queda abierto mientras tanto.
+    pub ubicacion: Ubicacion,
+    /// Lo sucio desde este instante o antes es lo que espera.
+    pub limite: i64,
+}
+
 /// Quién pide y desde qué conexión.
 pub struct Ctx {
     pub clave: u64,
+    /// El número de la petición, para contestarla más tarde.
+    pub peticion: u32,
     /// Para comprobar permisos se usa `para`, que cuenta con la zona.
     pub identidad: Credencial,
     pub zona: Option<Zona>,
@@ -316,11 +332,13 @@ pub struct Salida {
     pub respuesta: Respuesta,
     pub cuerpo: Vec<u8>,
     pub manijas: Vec<biblioteca::Manija>,
+    /// Todavía no se contesta: lo hará `Servicio::avanzar_asegurados`.
+    pub aplazada: bool,
 }
 
 impl Salida {
     pub fn vacia() -> Salida {
-        Salida { respuesta: Respuesta::default(), cuerpo: Vec::new(), manijas: Vec::new() }
+        Salida { respuesta: Respuesta::default(), cuerpo: Vec::new(), manijas: Vec::new(), aplazada: false }
     }
 
     pub fn con_a(a: u64) -> Salida {
