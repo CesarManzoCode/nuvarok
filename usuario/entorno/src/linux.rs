@@ -54,7 +54,8 @@ pub mod orden {
 pub struct Trabajo {
     /// Vacía = la primera que tenga la orden, empezando por la predeterminada.
     pub distribucion: String,
-    /// La orden (nombre o ruta de Linux) y sus argumentos.
+    /// La orden (nombre o ruta de Linux) y sus argumentos. Vacío = la terminal
+    /// de la persona: su shell, de entrada si no hay escritorio.
     pub argumentos: Vec<String>,
     /// Variables que se agregan a las del entorno normal (`NOMBRE=valor`).
     pub entorno: Vec<String>,
@@ -69,12 +70,14 @@ pub struct Trabajo {
     pub ancla: bool,
     /// Va adjunta una conexión con el escritorio.
     pub escritorio: bool,
+    /// Quien lo pide atiende `Aviso::Nuvarok` en la terminal que presta.
+    pub nuvarok: bool,
 }
 
 impl Trabajo {
     pub fn escribir(&self, e: &mut Escritor) {
         let (columnas, filas) = self.terminal.unwrap_or_default();
-        let banderas = u32::from(self.terminal.is_some()) | u32::from(self.ancla) << 1 | u32::from(self.escritorio) << 2;
+        let banderas = u32::from(self.terminal.is_some()) | u32::from(self.ancla) << 1 | u32::from(self.escritorio) << 2 | u32::from(self.nuvarok) << 3;
         e.texto(&self.distribucion).textos(&self.argumentos).textos(&self.entorno).texto(&self.directorio);
         e.u32(banderas).u32(columnas).u32(filas);
     }
@@ -90,6 +93,7 @@ impl Trabajo {
             terminal: (b & 1 != 0).then_some((columnas, filas)),
             ancla: b & 2 != 0,
             escritorio: b & 4 != 0,
+            nuvarok: b & 8 != 0,
         })
     }
 }
@@ -161,6 +165,41 @@ impl Final {
     }
 }
 
+/// Un programa del trabajo pide la terminal de Nuvarok (`nuvarok [orden…]`).
+#[derive(Debug)]
+pub struct Peticion {
+    /// Dónde está, en rutas de Nuvarok (vacío = no se sabe).
+    pub directorio: String,
+    /// La orden y sus argumentos; vacío = el intérprete, hasta que se salga.
+    pub orden: Vec<String>,
+    /// Por aquí se contesta el código (`u32`). Cerrarlo es no atenderla.
+    respuesta: Canal,
+}
+
+impl Peticion {
+    const TIPO: u32 = 3;
+
+    pub fn bytes(directorio: &str, orden: &[String]) -> Vec<u8> {
+        let mut e = Escritor::default();
+        e.u32(Peticion::TIPO).texto(directorio).textos(orden);
+        e.0
+    }
+
+    pub fn contestar(self, codigo: u32) {
+        let mut e = Escritor::default();
+        e.u32(codigo);
+        // Si quien la pidió ya terminó, no hay a quién decírselo.
+        let _ = self.respuesta.escribir(&e.0);
+    }
+}
+
+/// Lo que un trabajo le dice a quien lo pidió.
+#[derive(Debug)]
+pub enum Aviso {
+    Final(Final),
+    Nuvarok(Peticion),
+}
+
 /// Un trabajo corriendo.
 #[derive(Debug)]
 pub struct EnMarcha(pub Canal);
@@ -169,6 +208,25 @@ impl EnMarcha {
     /// Espera a que termine. `ParCerrado` si la personalidad se fue.
     pub fn esperar(&self) -> Result<Final, Error> {
         self.esperar_hasta(PLAZO_INFINITO)
+    }
+
+    /// El siguiente aviso, para quien pidió el trabajo con `nuvarok`.
+    pub fn siguiente(&self) -> Result<Aviso, Error> {
+        loop {
+            let m = match self.0.esperar_mensaje(PLAZO_INFINITO) {
+                Ok(m) => m,
+                Err(Error::Interrumpido) => continue,
+                Err(e) => return Err(e),
+            };
+            let mut l = Lector(&m.datos);
+            if l.u32()? != Peticion::TIPO {
+                return Final::leer(&m.datos).map(Aviso::Final);
+            }
+            let (directorio, orden) = (l.texto()?, l.textos()?);
+            let respuesta = m.manijas.into_iter().next().ok_or(Error::FormatoInvalido)?;
+            let respuesta = Canal::desde_manija(respuesta.manija);
+            return Ok(Aviso::Nuvarok(Peticion { directorio, orden, respuesta }));
+        }
     }
 
     pub fn esperar_hasta(&self, plazo: Instante) -> Result<Final, Error> {

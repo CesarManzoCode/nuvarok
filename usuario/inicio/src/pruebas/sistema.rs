@@ -73,6 +73,7 @@ fn linux_y_distribuciones() -> R {
         terminal: Some((120, 40)),
         ancla: true,
         escritorio: false,
+        nuvarok: true,
     };
     let mut e = Escritor::default();
     trabajo.escribir(&mut e);

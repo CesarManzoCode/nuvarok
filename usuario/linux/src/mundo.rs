@@ -262,6 +262,7 @@ fn preparar(nombre: &str) -> Res<Arc<Mundo>> {
     {
         superponer(&mundo, b"/etc/mtab", Contenido::Montajes(Arc::downgrade(&mundo.montajes)));
     }
+    superponer(&mundo, &punto_de(&mundo.raiz, crate::terminal::nuvarok::RUTA), Contenido::Guion(crate::terminal::nuvarok::GUION));
     *mundo.listo.tomar() = true;
     Ok(Arc::new(mundo))
 }
@@ -299,6 +300,53 @@ pub fn escribir_cuentas(mundo: &Mundo, dueno: &archivos::Cliente) -> Result<(), 
     mundo.montajes.lista.tomar().retain(|m| !quitar.contains(&m.id));
     mundo.cuentas_en_disco.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Deja que el `sudo` de la distribución corra lo que pida la persona sin volver
+/// a preguntar: quien llega a ser root ya dio su contraseña (`sistema::sudo`).
+/// Con el turno de estreno tomado.
+pub fn permitir_sudo(mundo: &Mundo, dueno: &archivos::Cliente) -> Result<(), String> {
+    use comun::archivos::ErrorArchivos;
+    if dueno.atributos(&format!("{}/etc/sudoers", mundo.raiz)).is_err() {
+        // No está instalado.
+        return Ok(());
+    }
+    let carpeta = format!("{}/etc/sudoers.d", mundo.raiz);
+    match dueno.crear_directorio(&carpeta, 0o750) {
+        Err(e) if e.archivos() != Some(ErrorArchivos::YaExiste) => return Err(format!("no se pudo crear {}: {}", carpeta, e)),
+        _ => {}
+    }
+    let ruta = format!("{}/nuvarok", carpeta);
+    let mut texto = match dueno.leer_todo(&ruta) {
+        Ok(t) => String::from_utf8_lossy(&t).into_owned(),
+        Err(e) if e.archivos() == Some(ErrorArchivos::NoExiste) => {
+            String::from("# Escrito por Nuvarok: la contraseña ya la pidió su sudo.\n")
+        }
+        Err(e) => return Err(format!("no se pudo leer {}: {}", ruta, e)),
+    };
+    let renglon = format!("#{} ALL=(ALL:ALL) NOPASSWD: ALL", contexto().persona.uid);
+    if texto.lines().any(|r| r == renglon) {
+        return Ok(());
+    }
+    if !texto.ends_with('\n') {
+        texto.push('\n');
+    }
+    texto.push_str(&renglon);
+    texto.push('\n');
+    escribir(dueno, &ruta, texto.as_bytes(), 0o440)
+}
+
+/// La shell que la persona tiene en `/etc/passwd` (`chsh`), si se puede ejecutar;
+/// si no, la de siempre.
+pub fn shell_de_la_persona(mundo: &Mundo) -> String {
+    let nombre = campo(&contexto().persona.nombre);
+    let suya = leer_en(&mundo.raiz, "/etc/passwd").and_then(|(_, t)| {
+        let r = t.lines().find(|r| r.split(':').next() == Some(nombre.as_str()))?;
+        r.split(':').nth(6).map(String::from)
+    });
+    suya.filter(|s| s.starts_with('/'))
+        .and_then(|s| crate::aplicaciones::localizar(&mundo.nombre, &s, "/"))
+        .unwrap_or_else(|| String::from(shell(&mundo.raiz)))
 }
 
 /// Reemplaza un archivo entero sin que se vea a medias, con su dueño y modo.
@@ -470,6 +518,8 @@ enum Contenido {
     Resolv,
     Montajes(Weak<Montajes>),
     Fijo(String),
+    /// Un guion que se puede ejecutar.
+    Guion(&'static str),
 }
 
 struct Superpuesto {
@@ -507,6 +557,7 @@ impl Superpuesto {
                 t.into_bytes()
             }
             Contenido::Fijo(t) => t.clone().into_bytes(),
+            Contenido::Guion(t) => Vec::from(t.as_bytes()),
         }
     }
 
@@ -514,7 +565,7 @@ impl Superpuesto {
         Estado {
             aparato: 0x4e56,
             nodo: self.nodo,
-            modo: modo::REGULAR | 0o444,
+            modo: modo::REGULAR | if matches!(self.contenido, Contenido::Guion(_)) { 0o555 } else { 0o444 },
             enlaces: 1,
             tamano: largo as u64,
             tamano_bloque: 4096,

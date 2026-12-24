@@ -99,6 +99,7 @@ pub fn de_la_persona() -> Arc<Credenciales> {
         conserva_capacidades: false,
         archivos: c.archivos.clone(),
         raiz: None,
+        sudo: None,
         espacio: None,
     })
 }
@@ -122,6 +123,7 @@ pub fn de_raiz(dueno: &Cliente) -> Res<Arc<Credenciales>> {
         conserva_capacidades: false,
         archivos: raiz.clone(),
         raiz: Some(raiz),
+        sudo: None,
         espacio: None,
     }))
 }

@@ -29,7 +29,7 @@ pub fn a_linux(raiz: &str, ruta: &str) -> String {
 }
 
 /// La inversa; `None` si eso vive en memoria y no en los archivos de Nuvarok.
-fn a_nuvarok(raiz: &str, ruta: &str) -> Option<String> {
+pub fn a_nuvarok(raiz: &str, ruta: &str) -> Option<String> {
     let dentro = |prefijo: &str| ruta.strip_prefix(prefijo).filter(|r| r.is_empty() || r.starts_with('/'));
     if ["/proc", "/sys", "/dev", "/run", "/tmp"].iter().any(|p| dentro(p).is_some()) {
         return None;

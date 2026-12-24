@@ -58,6 +58,8 @@ pub struct Shell {
     pub maquina: String,
     variables: BTreeMap<String, String>,
     pub salir: bool,
+    /// Se abrió con «nuvarok» desde la terminal de Linux: al salir se vuelve a ella.
+    pub desde_linux: bool,
     bien: bool,
 }
 
@@ -90,6 +92,7 @@ impl Shell {
             maquina: estado.maquina,
             variables: BTreeMap::new(),
             salir: false,
+            desde_linux: false,
             bien: true,
         }
     }
@@ -201,6 +204,15 @@ impl Shell {
             }
         }
         rutas::expandir(&letras, &self.dir, &mut |d| self.nombres_en(d))
+    }
+
+    /// Atiende la terminal hasta que se pida salir.
+    pub fn conversar(&mut self) {
+        while !self.salir {
+            let (indicador, ancho) = self.indicador();
+            let Some(renglon) = self.consola.renglon(&indicador, ancho, &|s| self.completa(s)) else { break };
+            self.correr(&renglon);
+        }
     }
 
     /// Corre un renglón entero; `false` si lo último falló.

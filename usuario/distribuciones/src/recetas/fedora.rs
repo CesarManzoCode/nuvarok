@@ -210,6 +210,6 @@ pub fn traer(r: &Contenedor, obra: &mut Obra<'_>, arbol: &mut Arbol<'_>) -> R<Ve
         let mut capa = tar(flujo)?;
         poner_capa(&mut *capa, arbol, obra)?;
     }
-    // La imagen ya trae su base de paquetes: no hay nada que estrenar.
-    Ok(Vec::new())
+    // La imagen ya trae su base de paquetes; solo le falta el sudo.
+    Ok(Vec::from([String::from("test -x /usr/bin/sudo || /usr/bin/dnf -y install sudo")]))
 }

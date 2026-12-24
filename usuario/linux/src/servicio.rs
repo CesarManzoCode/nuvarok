@@ -34,7 +34,7 @@ use crate::proceso::{Proceso, Situacion, TABLA};
 use crate::procesos::nacer::{self, Primero};
 use crate::senales::{Info, num};
 use crate::sistema::{Credenciales, Limites, identidad, limite};
-use crate::terminal::{Terminal, consola};
+use crate::terminal::{Terminal, consola, nuvarok};
 use crate::usuario::{Destino, Origen};
 
 pub fn correr(mut inicio: nv::Inicio) -> i64 {
@@ -53,6 +53,7 @@ pub fn correr(mut inicio: nv::Inicio) -> i64 {
     }
     crate::archivos::virtuales::tomar_recursos(&mut inicio);
     crate::terminal::pty::arrancar();
+    crate::terminal::nuvarok::arrancar();
     crate::sonido::arrancar();
     let mut servidor = match Servidor::nuevo("linux") {
         Ok(s) => s,
@@ -248,16 +249,28 @@ fn de_root(conexion: &archivos::Cliente) -> R<Arc<Credenciales>> {
         .map_err(|e| Fallo::nuevo(Error::SinDerechos, format!("no se pudo correr como root: {}", e.nombre())))
 }
 
-fn ejecutar(trabajo: Trabajo, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+fn ejecutar(mut trabajo: Trabajo, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
+    let mut shell = false;
     let mut manijas = manijas.into_iter();
     let terminal = adjunta(trabajo.terminal.is_some(), "la terminal", &mut manijas)?;
     let ancla = adjunta(trabajo.ancla, "ancla", &mut manijas)?.map(Ancla::nueva);
     let escritorio = adjunta(trabajo.escritorio, "el escritorio", &mut manijas)?;
+    let instaladas = mundo::instaladas();
+    if trabajo.argumentos.is_empty() {
+        // La terminal de la persona, en la distribución predeterminada.
+        let d = if trabajo.distribucion.is_empty() { instaladas.first() } else { Some(&trabajo.distribucion) };
+        let d = d.cloned().ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "no hay ninguna distribución de Linux instalada"))?;
+        let mundo = mundo::obtener(&d).map_err(|e| {
+            Fallo::nuevo(Error::NoEncontrado, format!("no se pudo preparar la distribución «{}»: {}", d, e.nombre()))
+        })?;
+        trabajo.argumentos.push(mundo::shell_de_la_persona(&mundo));
+        trabajo.distribucion = d;
+        shell = true;
+    }
     let Some(nombre) = trabajo.argumentos.first().filter(|n| !n.is_empty()) else {
         return Err(Fallo::nuevo(Error::ArgumentoInvalido, "no se dijo qué orden correr"));
     };
 
-    let instaladas = mundo::instaladas();
     let candidatas: Vec<&String> =
         instaladas.iter().filter(|d| trabajo.distribucion.is_empty() || **d == trabajo.distribucion).collect();
     let hallada = candidatas.iter().find_map(|d| {
@@ -299,6 +312,12 @@ fn ejecutar(trabajo: Trabajo, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
         }
     }
 
+    if shell {
+        // El nombre con que Linux la llama: el guion es que es la de entrada, la
+        // que lee `/etc/profile`; una ventana abre una corriente.
+        let corto = programa.rsplit('/').next().unwrap_or(&programa);
+        trabajo.argumentos[0] = if escritorio.is_some() { String::from(corto) } else { format!("-{}", corto) };
+    }
     let (avisos, suyo) = Canal::crear()?;
     let pedido = Pedido { trabajo, mundo, programa, credenciales, root, _ancla: ancla, terminal, escritorio, avisos };
     let hilo = nv::hilo::crear(
@@ -341,14 +360,14 @@ fn entorno_normal(mundo: &Mundo, credenciales: &Credenciales, cwd: &str) -> Vec<
     let root = credenciales.euid == 0;
     let usuario = if root { String::from("root") } else { mundo::campo(&persona.nombre) };
     let casa = if root { String::from("/root") } else { a_linux(&mundo.raiz, &persona.inicio) };
-    let shell = aplicaciones::localizar(&mundo.nombre, "bash", "/").map_or("/bin/sh", |_| "/bin/bash");
+    let shell = mundo::shell_de_la_persona(mundo);
     let path = mundo::ficha(&mundo.nombre).map(|f| f.path).unwrap_or_default();
     let mut v: Vec<(String, String)> = [
         ("PATH", path.as_str()),
         ("HOME", &casa),
         ("USER", &usuario),
         ("LOGNAME", &usuario),
-        ("SHELL", shell),
+        ("SHELL", shell.as_str()),
         ("LANG", mundo.idioma),
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
@@ -427,6 +446,10 @@ fn atender_trabajo(p: Pedido) {
         }
     }
 
+    let atendida = match (&terminal, p.avisos.manija().duplicar_igual()) {
+        (Some(t), Ok(m)) if p.trabajo.nuvarok => Some(nuvarok::atender(t, Canal::desde_manija(m))),
+        _ => None,
+    };
     let vigia = Vigia::nuevo(&p.avisos);
     let cwd = directorio(&p.trabajo, &p.mundo.raiz);
     let mut entorno = entorno_normal(&p.mundo, &p.credenciales, &cwd);
@@ -465,6 +488,8 @@ fn atender_trabajo(p: Pedido) {
     if let Some(t) = &terminal {
         consola::soltar(t);
     }
+    drop((atendida, terminal, archivo));
+    crate::sistema::sudo::recoger();
     avisar(&p.avisos, fin);
 }
 

@@ -60,7 +60,7 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("apagar", ["poweroff"], "equipo", "apaga la máquina", "apagar", ["apagar"]),
     ficha!("reiniciar", ["reboot"], "equipo", "reinicia", "reiniciar", ["reiniciar"]),
     ficha!("suspender", [], "equipo", "suspende", "suspender", ["suspender"]),
-    ficha!("salir", ["exit"], "equipo", "cierra la sesión", "salir", ["salir"]),
+    ficha!("salir", ["exit"], "equipo", "cierra la sesión; si entró con «nuvarok», vuelve a la terminal de Linux", "salir", ["salir"]),
     ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
     ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
     ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),

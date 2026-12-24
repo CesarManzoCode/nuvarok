@@ -66,5 +66,7 @@ pub fn traer(r: &Arranque, obra: &mut Obra<'_>, arbol: &mut Arbol<'_>) -> R<Vec<
     Ok(Vec::from([
         String::from("/usr/bin/pacman-key --init"),
         String::from("/usr/bin/pacman-key --populate archlinux"),
+        // La imagen no lo trae, y la terminal de la persona lo necesita.
+        String::from("/usr/bin/pacman -Syu --noconfirm --needed sudo"),
     ]))
 }

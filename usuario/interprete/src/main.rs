@@ -1,5 +1,5 @@
 //! El intérprete de órdenes de Nuvarok (`interprete.elf`). Sin argumentos
-//! atiende la terminal; con `-c <texto>` corre ese renglón y sale.
+//! atiende la terminal (la de Linux, si es la personalidad elegida); con `-c <texto>` corre ese renglón y sale.
 //! Declaración: `docs/declaraciones/interprete.md`.
 
 #![no_std]
@@ -45,12 +45,13 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
         None => {
             // El primer mensaje de la terminal es su tamaño.
             let _ = shell.consola.seguir();
-            shell.consola.escribir("Nuvarok. «ayuda» dice las órdenes; «escritorio» entra al escritorio.\n");
-            while !shell.salir {
-                let (indicador, ancho) = shell.indicador();
-                let Some(renglon) = shell.consola.renglon(&indicador, ancho, &|s| shell.completa(s)) else { break };
-                shell.correr(&renglon);
+            // Con la personalidad de Linux y una distribución, la terminal es la
+            // de Linux; esta se abre con «nuvarok», o si la otra no arranca.
+            if shell.linux.is_some() && shell.terminal_de_linux() {
+                return 0;
             }
+            shell.consola.escribir("Nuvarok. «ayuda» dice las órdenes; «escritorio» entra al escritorio.\n");
+            shell.conversar();
             0
         }
     }

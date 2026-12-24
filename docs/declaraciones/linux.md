@@ -4,8 +4,8 @@ tipo: declaracion
 capa: personalidad
 codigo: usuario/linux/src/main.rs, usuario/linux/src/servicio.rs, usuario/linux/src/mundo.rs, usuario/linux/src/aplicaciones.rs, usuario/linux/src/contexto.rs, usuario/linux/src/despacho.rs, usuario/linux/src/espera.rs, usuario/linux/src/reactor.rs, usuario/linux/src/archivo.rs, usuario/linux/src/descriptores.rs, usuario/linux/src/usuario.rs, usuario/linux/src/errno.rs
 depende_de: [avisos, llamadas, biblioteca, entorno, sistema, ancla, archivos, usuarios, configuracion, distribuciones, linux-procesos, linux-senales, linux-archivos, linux-virtuales, linux-eventos, linux-terminal, linux-red, linux-sistema, linux-pantalla]
-decisiones: [D-011, D-016, D-017, D-020, D-021, D-022, D-028, D-029, D-031, D-034, D-035, D-044, D-054, D-057, D-058]
-errores: [E-265, E-278, E-288]
+decisiones: [D-011, D-016, D-017, D-020, D-021, D-022, D-028, D-029, D-031, D-034, D-035, D-044, D-054, D-057, D-058, D-060]
+errores: [E-265, E-278, E-288, E-309]
 zonas_protegidas:
   - ruta: usuario/linux/src/servicio.rs#ejecutar
     huella: ""
@@ -44,6 +44,8 @@ Nada de Linux vive fuera de aquí y de `distribuciones` (D-021, D-031, D-054).
   toda la máquina; si no, es la persona ([D-058](../decisiones/D-058.md)). El sudo dura lo que el trabajo: lo que deje corriendo pierde el acceso
   a los archivos al terminar. La guarda de los varios gestores (D-028) la pone
   `distribuciones` con `ancla`.
+- Un trabajo sin argumentos es la terminal de la persona: la shell que tiene en `/etc/passwd`, de entrada en la consola y
+  corriente en una ventana ([D-060](../decisiones/D-060.md)). En cada distribución hay superpuesto un `/usr/local/bin/nuvarok` (2026-12-24, escrito, sin probar en la máquina real).
 - `despacho` reparte cada número a la parte que lo atiende. Lo que no existe contesta como un Linux que no lo tiene.
 - `espera` y `reactor`: todo lo que se espera es una `Cola`; lo que avisa el núcleo llega a ellas por un solo puerto.
 
@@ -54,6 +56,7 @@ Los textos, el entorno de fábrica de un trabajo y cómo se buscan las aplicacio
 
 ## No tocar sin revisar
 - `ejecutar`: root sale solo de la conexión con `ancla` que trae el trabajo, nunca de lo que diga el trabajo.
+  La otra entrada es `sistema::sudo` (`linux-sistema`), que también pasa por `ancla`.
 - `al_morir`: no toma candados ni pide memoria, y si el pánico fue en un hilo de un programa termina primero el proceso
   principal, porque el grupo se lleva también al hilo que lo pide.
 - `usuario`: la memoria del programa puede desaparecer en cualquier momento; toda copia pasa por el reparo de fallos.

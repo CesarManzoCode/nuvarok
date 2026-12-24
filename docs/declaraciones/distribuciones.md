@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/distribuciones
 depende_de: [comun, biblioteca, entorno, archivos, red, cripto, linux]
-decisiones: [D-008, D-011, D-028, D-029, D-034, D-035, D-044, D-057]
+decisiones: [D-008, D-011, D-028, D-029, D-034, D-035, D-044, D-057, D-060]
 errores: [E-276]
 zonas_protegidas:
   - ruta: usuario/distribuciones/src/catalogo.rs#CATALOGO
@@ -38,8 +38,9 @@ contenedor).
 - Al terminar la estrena y la prueba ([D-057](../decisiones/D-057.md)): se lo pide a la `linux` de la sesión, adjunta en `INSTALAR`, con una conexión que
   es root solo en `/linux/<id>` y que se revoca al acabar. Si no se puede, la distribución queda instalada y el avance
   acaba en `SinEstrenar` con el motivo completo.
-- `al_estrenar` son las órdenes de la distribución que `linux` corre entonces como root: llavero de pacman en Arch;
-  `/var/lib/nuvarok/estrenar.sh` (registrar y configurar con `dpkg`) en Debian. Fedora no necesita ninguna.
+- `al_estrenar` son las órdenes de la distribución que `linux` corre entonces como root: llavero de pacman y `sudo` en Arch;
+  `/var/lib/nuvarok/estrenar.sh` (registrar y configurar con `dpkg`) en Debian, que trae `sudo` entre sus paquetes; `sudo` en Fedora si falta
+  ([D-060](../decisiones/D-060.md); 2026-12-24, escrito, sin probar en la máquina real).
 - Deja `resolv.conf`, `hosts`, `hostname`, `LANG=C.UTF-8`, la zona de `hora.zona` y ningún enlace de `*.wants`.
 - Un hilo por trabajo; el servicio sigue atendiendo.
 - Lo descargado y lo desempaquetado se junta en trozos (128 y 256 KiB) antes de escribirlo; si la descarga se corta, lo
