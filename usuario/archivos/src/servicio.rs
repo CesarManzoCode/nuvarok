@@ -69,6 +69,8 @@ pub const BASE_PAGINADOR: u64 = 2 << 32;
 const CLAVE_ENERGIA: u64 = 1;
 const CLAVE_GRUPO: u64 = 2;
 const CLAVE_DIFERIDO: u64 = 3;
+/// Marca que el servicio se pone a sí mismo (`mapeos.rs#drenar_paginador`).
+pub(crate) const CLAVE_MARCA: u64 = 4;
 
 /// Nombre con que el servicio se anota para los eventos de energía.
 const NOMBRE_ENERGIA: &str = "archivos";
