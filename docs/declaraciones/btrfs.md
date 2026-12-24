@@ -132,7 +132,10 @@ bloques de a lo sumo 4096 bytes.
     cada uno con su propio ítem de aparato, con la ranura de respaldo de
     raíces rotando.
 - **Sumas**: crc32c, xxhash64, sha256 (la de [cripto](cripto.md)) y blake2b-256, en metadatos y en datos
-  (árbol de sumas). Archivos con `NODATASUM` no las llevan.
+  (árbol de sumas). Archivos con `NODATASUM` no las llevan. Desde el
+  2026-12-23 (escrito, sin probar en la máquina real) crc32c usa la
+  instrucción `crc32` (SSE4.2, sobre registros generales) si CPUID la anuncia,
+  y la tabla si no; las lecturas de sectores enteros van derecho al destino.
 - **Árboles B con copia al escribir**.
   - Hojas y nodos se verifican al leer.
   - Al cambiar un árbol se copia el camino desde la raíz. Los bloques ya

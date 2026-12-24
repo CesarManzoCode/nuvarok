@@ -204,7 +204,7 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) proximo_nodo: BTreeMap<u64, u64>,
     pub(crate) proximo_indice: BTreeMap<(u64, u64), u64>,
     pub(crate) dano: Option<String>,
-    pub(crate) descomprimida: Option<(u64, u8, Vec<u8>)>,
+    pub(crate) descomprimida: Option<(u64, u8, Rc<Vec<u8>>)>,
     pub(crate) cambio_en_operacion: bool,
     pub(crate) uuid_al_dia: bool,
     /// Si las cuotas por grupos están activas, si hay que contarlas de

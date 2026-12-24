@@ -191,7 +191,12 @@ solo lectura o se pidió solo lectura no hay motivo que decir.
   `crear_comprimido`. Cifrados: se reconocen (`info_ntfs().cifrado`) y leer o
   escribir es `NoSoportado`.
 - Todo cambio queda escrito en el aparato al volver la operación; la pieza no
-  guarda caché ni escribe en diferido (eso es del servicio `archivos`). La
+  guarda caché de datos ni escribe en diferido (eso es del servicio
+  `archivos`). Desde el 2026-12-23 (escrito, sin probar en la máquina real)
+  los registros de la MFT y los bloques de índice se traen en tramos de 32 KiB
+  (`Dev::adelantar`), que toda escritura por `Dev` invalida, y los clústeres
+  libres se cuentan leyendo `$Bitmap` de a 128 KiB: una escritura al aparato
+  que no pase por `Dev` dejaría ese tramo viejo. La
   única excepción: los tamaños y tiempos que NTFS repite en la entrada del
   índice del directorio (`$FILE_NAME`) se actualizan en `vaciar`, `en_aparato`
   y al renombrar, no en cada escritura. `vaciar` hace además `vaciar` del
@@ -240,6 +245,7 @@ registros reservados 12 a 15. Usa el mismo código de asignación, registros e
 
 ## Se toca libremente
 - Los cuerpos de las funciones, mientras cumplan esta hoja.
+- El tamaño del tramo que se trae por adelantado.
 - El tamaño de la reserva por delante al crecer, el umbral de 16 clústeres
   para volver disperso, la cantidad de cursores de directorio, el reparto de
   la zona de la MFT y los tamaños del formateador.

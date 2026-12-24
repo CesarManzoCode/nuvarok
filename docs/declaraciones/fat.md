@@ -98,9 +98,13 @@ una entrada por su nombre largo o por su nombre corto.
 | `sincronizar()`, `desmontar()` | Escribe FSInfo (FAT32) si algo cambió y pide `vaciar` al aparato; `desmontar` además devuelve el aparato. |
 | `poner_reloj(fn() -> Fecha)` | De dónde salen las fechas; sin reloj, 1980-01-01. |
 
-Todo cambio queda escrito en el aparato al volver la operación; solo se
-guarda en memoria un sector de la FAT activa (la caché se escribe a la vez en
-cada copia). Con un aparato de solo lectura toda operación que cambia algo
+Todo cambio queda escrito en el aparato al volver la operación. Desde el
+2026-12-23 (escrito, sin probar en la máquina real) se guarda en memoria para
+no releerlo: un tramo de 32 KiB de la FAT activa (los cambios se escriben a la
+vez en cada copia), hasta 32 cadenas de clústeres ya recorridas (se olvidan al
+escribir la FAT) y hasta 32 directorios ya interpretados (se olvidan con
+cualquier escritura). Datos y directorios seguidos en el aparato se piden en
+un solo pedido, de hasta 128 KiB. Con un aparato de solo lectura toda operación que cambia algo
 devuelve `SoloLectura` sin escribir.
 
 ### Adaptación a la interfaz de archivos (`archivos.rs`)
@@ -232,7 +236,8 @@ clústeres que tomó se devuelven y el archivo queda como estaba.
 
 ## Se toca libremente
 - Los cuerpos de las funciones, mientras cumplan esta hoja.
-- El tamaño de la caché de la FAT y de los búferes de ceros.
+- El tamaño del tramo de la FAT, cuántas cadenas y directorios se recuerdan,
+  lo que se pide de una vez y los búferes de ceros.
 - La política de asignación (dónde se empieza a buscar), mientras se mantenga
   el orden «marcar fin, luego enganchar».
 
@@ -250,6 +255,9 @@ clústeres que tomó se devuelven y el archivo queda como estaba.
   antes de engancharlo; al truncar a cero, la entrada queda sin clúster antes
   de liberar. Si algo se corta en medio, quedan clústeres perdidos (que
   `comprobar` cuenta), nunca una entrada que apunta a clústeres libres.
+- **Lo recordado.** La FAT solo se escribe por `fat_poner` y lo demás solo por
+  `escribir_sector`: ahí se olvida lo recordado. Una escritura al aparato por
+  otro camino dejaría cadenas o directorios viejos.
 - **Cadenas rotas.** Toda cadena se recorre con límite (la cantidad de
   clústeres) y comprobando cada número; un ciclo o un número fuera del volumen
   es `CadenaRota` con el clúster, nunca un bucle sin fin ni un acceso fuera.
