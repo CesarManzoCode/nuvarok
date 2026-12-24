@@ -203,8 +203,15 @@ personalidad de Linux y el escritorio graban cómo rinden, `inicio` lo guarda en
 [leer-mediciones](docs/declaraciones/leer-mediciones.md) lo ordena. César hizo la primera medición en la máquina real
 (1088 s: fastfetch, instalar y usar Geany, Firefox); está en `imagen/mediciones/2026-12-23-antes`, y de ahí sale el sprint de
 optimización. Desde el segundo 661 la domina una falla del servicio de archivos ([E-283](docs/errores/E-283.md)), arreglada
-después y sin probar todavía en la máquina real. La USB de César tiene la imagen con `medir` encendida y
-`pruebas` apagada, y su instalación intacta.
+después y sin probar todavía en la máquina real.
+
+2026-12-23: sprint de optimización, sin cambiar lo que entra ni lo que sale de cada pieza. Se optimizaron el núcleo (memoria,
+turnos, candados, reloj), la biblioteca, el servicio de archivos y sus formatos, el USB, la red, el video, el escritorio y las
+aplicaciones, la personalidad de Linux, el cifrado y el arranque; el detalle está en cada declaración. Al leer el código
+salieron errores que ya existían, de [E-284](docs/errores/E-284.md) a [E-305](docs/errores/E-305.md), todos arreglados por orden
+de César de no dejar ninguno. Compila; ni la optimización ni esos arreglos se han probado en la máquina real. La USB de César
+tiene esta imagen, con `medir` encendida y `pruebas` apagada: se escribió solo la partición de arranque, y su instalación sigue
+como estaba. Sigue repetir en la máquina real la prueba de la primera medición y comparar las dos.
 
 ## Hecho
 
