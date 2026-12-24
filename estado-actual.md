@@ -211,7 +211,14 @@ aplicaciones, la personalidad de Linux, el cifrado y el arranque; el detalle est
 salieron errores que ya existían, de [E-284](docs/errores/E-284.md) a [E-305](docs/errores/E-305.md), todos arreglados por orden
 de César de no dejar ninguno. Compila; ni la optimización ni esos arreglos se han probado en la máquina real. La USB de César
 tiene esta imagen, con `medir` encendida y `pruebas` apagada: se escribió solo la partición de arranque, y su instalación sigue
-como estaba. Sigue repetir en la máquina real la prueba de la primera medición y comparar las dos.
+como estaba.
+
+2026-12-23: segunda medición en la máquina real, ya con la optimización (739 s), en `imagen/mediciones/2026-12-23-despues`. César
+informó que al principio todo fue lentísimo (hasta completar con Tab), que Firefox tardó muchísimo la primera vez y después abrió
+casi al instante, que volvió a salir el aviso de plazo vencido en la lista de programas, y que después de un rato todo era casi al
+instante. El procesador estuvo entre 97 y 100 % sin nada que hacer; la espera es de la USB ([E-306](docs/errores/E-306.md)) y el
+aviso, de un plazo del escritorio ([E-307](docs/errores/E-307.md)); los dos sin arreglar. Lo de E-283 no volvió a pasar: `PuertoEsperar`
+bajó de 268 886 896 llamadas a 749 407 y la memoria libre no bajó de 13 760 MiB.
 
 ## Hecho
 

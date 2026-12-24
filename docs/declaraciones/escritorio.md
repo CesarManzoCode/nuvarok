@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/escritorio
 depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, linux]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
-errores: [E-235, E-236, E-272, E-288]
+errores: [E-235, E-236, E-272, E-288, E-307]
 zonas_protegidas:
   - ruta: usuario/escritorio/src/pantalla.rs#soltar
     huella: ""
@@ -110,6 +110,9 @@ puntero.
   (`Compositor::preparar`).
 - No se reserva memoria en cada cuadro.
 - Sin ratón o sin teclado todo lo de salir tiene que seguir alcanzable.
+- Lo que el escritorio le pide a un servicio lo detiene entero mientras espera, y
+  un servicio que lee de la USB puede tardar más de 10 s
+  ([E-307](../errores/E-307.md), sin arreglar).
 
 ## Pruebas
 Sección `escritorio` de `inicio`, sin tomar la pantalla: mosaico, daño, rejilla,

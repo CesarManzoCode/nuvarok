@@ -44,4 +44,5 @@ Nada.
 - Los nombres de las operaciones se sacan de las fuentes; una que cambió de número sale con el de ahora.
 
 ## Pruebas
-2026-12-23: leyó la primera medición de la máquina real (1088 s, 19 trozos, ningún registro perdido). `comparar` no se ha usado.
+2026-12-23: leyó la primera medición de la máquina real (1088 s, 19 trozos, ningún registro perdido). El mismo
+día leyó la segunda (739 s, 13 trozos, ningún registro perdido) y `comparar` puso las dos lado a lado.
