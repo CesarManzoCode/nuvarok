@@ -549,7 +549,8 @@ impl Servicio {
                 self.salida.apagada = false;
                 self.informar_nucleo(id, &modo);
                 let vista = self.exigir_imagen(id);
-                self.encender_audio();
+                // El monitor ya se leyó: leerlo por I2C cuesta decenas de ms.
+                self.encender_audio_con(monitor.ok());
                 vista.map(|()| id)
             }
             Err(f) => {
@@ -720,10 +721,15 @@ impl Servicio {
 
     /// Prepara el audio de la salida encendida si su monitor lo declara.
     pub fn encender_audio(&mut self) {
+        self.encender_audio_con(None);
+    }
+
+    /// Igual, con el monitor de esa salida si esta petición ya lo leyó.
+    fn encender_audio_con(&mut self, leido: Option<Edid>) {
         self.apagar_audio();
         self.salida.audio_fallo.clear();
         let Some(salida) = self.salida_actual() else { return };
-        let Ok(monitor) = self.monitor(salida.conector) else { return };
+        let Some(monitor) = leido.or_else(|| self.monitor(salida.conector).ok()) else { return };
         let Some(audio_monitor) = monitor.audio() else { return };
         if !salida.hdmi && !salida.dp {
             // No es un fallo: así enciende la salida el firmware.

@@ -78,6 +78,8 @@ usa [sonido](sonido.md)).
   salida se enciende de nuevo; si sigue negra, `FIJAR_MODO` falla con la causa y los
   registros ([E-272](../errores/E-272.md)). Antes de fijar o mostrar se vacía lo
   escrito por el procesador en la memoria de video.
+- Al fijar un modo el monitor se lee una sola vez por I2C: el audio se enciende con
+  lo ya leído (desde el 2026-12-23, sin probar en la máquina real).
 - Después de soltar, con la consola ya dibujada, se comprueba que haya imagen; si
   todo sale negro, la salida se enciende de nuevo.
 - Al soltar (`SOLTAR` o al cerrarse la conexión): audio apagado, cursor y

@@ -53,6 +53,12 @@ impl<'a> Puerto<'a> {
     pub fn pausa(&self, us: u64) {
         self.regs.pausa_us(us);
     }
+    pub fn dormir(&self, us: u64) {
+        self.regs.dormir_us(us);
+    }
+    pub fn ahora_ns(&self) -> u64 {
+        self.regs.ahora_ns()
+    }
 }
 
 /// Registro de la instancia `i`.

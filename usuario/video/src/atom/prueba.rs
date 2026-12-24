@@ -33,6 +33,10 @@ impl Registros for Fingidos {
     fn campana32(&self, _: u32, _: u32) {}
     fn campana64(&self, _: u32, _: u64) {}
     fn pausa_us(&self, _: u64) {}
+    fn dormir_us(&self, _: u64) {}
+    fn ahora_ns(&self) -> u64 {
+        0
+    }
 }
 
 /// Una imagen mínima y válida con las tablas de órdenes `tablas` (su código).
