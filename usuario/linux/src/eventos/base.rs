@@ -100,9 +100,15 @@ pub fn escribir_ns(dir: u64, ns: i64) -> Res<()> {
     usuario::escribir(dir, &[m.segundos, m.nanosegundos])
 }
 
-/// El instante que está a `ns` de ahora.
+/// Un plazo que ya venció, sin mirar el reloj.
+const VENCIDO: Instante = Instante::desde_ns(0);
+
+/// El plazo que vence dentro de `ns`.
 pub fn dentro_de(ns: i64) -> Instante {
-    Instante::ahora().mas(Duracion::desde_ns(ns.max(0) as u64))
+    if ns <= 0 {
+        return VENCIDO;
+    }
+    Instante::ahora().mas(Duracion::desde_ns(ns as u64))
 }
 
 /// Plazo de un `timespec` absoluto del reloj de pared; `None` si no hay.
@@ -114,6 +120,10 @@ pub fn plazo_de_pared(dir: u64) -> Res<Option<Instante>> {
     Ok(Some(dentro_de(fin.saturating_sub(nv::tiempo::pared()))))
 }
 
+pub fn ya_vencio(plazo: Option<Instante>) -> bool {
+    plazo.is_some_and(|p| p == VENCIDO || p.vencido())
+}
+
 /// Como `esperar`, pero el plazo vencido no es un error: `Ok(None)`. Con el
 /// plazo ya vencido mira una vez y no lo cortan las señales.
 pub fn esperar_o_plazo<T>(
@@ -122,7 +132,7 @@ pub fn esperar_o_plazo<T>(
     plazo: Option<Instante>,
     mut condicion: impl FnMut() -> Option<Res<T>>,
 ) -> Res<Option<T>> {
-    if plazo.is_some_and(|p| p.vencido()) {
+    if ya_vencio(plazo) {
         return condicion().transpose();
     }
     match esperar(h, colas, plazo, condicion) {
