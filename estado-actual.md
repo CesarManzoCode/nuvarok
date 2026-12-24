@@ -233,6 +233,13 @@ unos 15 MiB/s; la terminal, 0,014 s (antes 5,2 s); Geany, 1,0 s; la lista de apl
 `apt install nano` tardó 99 s: unos 77 s esperando a la red (0,69 MB; la medición no dice por qué) y 15 s, ya instalado, en los que
 `apt` escribió su caché de 47 MB al paso de la USB. Quedan escrituras de más de 0,5 s: 32 de 1842, 42,0 de los 53,7 s de escritura.
 
+El 2026-12-23, con esa medición, César ordenó el cierre de la optimización ([D-059](docs/decisiones/D-059.md)). La imagen optimizada
+corrió en la máquina real en la segunda y la tercera medición. Lo que una hoja o una declaración marca «sin probar» es ese caso
+concreto, que no se comprobó aparte. De la lista faltan cuatro puntos: 26, 27, 28 y 29.
+
+Nuvarok está instalado en el SSD de César, junto a Arch: su partición NUVAROK-SISTEMA (128 GiB) y su arranque en la partición EFI del
+disco, con su entrada en el menú que sale al encender. Falta probar que arranque desde ahí.
+
 ## Hecho
 
 - Lista completa de lo que hace un kernel de uso general: I-006.
