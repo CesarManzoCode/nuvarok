@@ -42,6 +42,7 @@ const CLAVE_ESTADO: u64 = 4;
 const CLAVE_ANCLA: u64 = 5;
 /// Lugar en el canal de una ventana con sucesos pendientes: solo despierta.
 const CLAVE_SUCESOS: u64 = 6;
+const CLAVE_LINUX: u64 = 7;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 /// Lugar en una terminal con algo pendiente: solo despierta.
 const CLAVE_ESCRIBIR: u64 = 0x80_0000;
@@ -56,6 +57,18 @@ const CADA_VISTAZO: Duracion = Duracion::desde_ms(500);
 const CADA_ESTADO_NS: u64 = 2_000_000_000;
 /// Lo que hay que mover el ratón para que un clic sea un arrastre.
 const UMBRAL: i32 = 4;
+
+/// Lo que `linux` tarda en contestar es lo que tarda el medio; si muere, se sabe
+/// porque su canal se cierra.
+const ESPERA_LINUX: Duracion = Duracion::desde_s(3600);
+const SIN_APLICACIONES: &str = "No se pudieron ver las aplicaciones de Linux";
+
+fn entrada_de_linux(a: Aplicacion) -> Entrada {
+    Entrada {
+        texto: format!("{} ({})", a.nombre, a.distribucion),
+        accion: Accion::Linux { nombre: a.nombre, distribucion: a.distribucion, argumentos: a.argumentos, en_terminal: a.en_terminal },
+    }
+}
 
 fn ahora() -> u64 {
     nv::tiempo::Instante::ahora().como_ns().max(0) as u64
@@ -179,6 +192,9 @@ struct Escritorio {
     /// Lo pedido a `sistema` y a `ancla`, por contestar.
     estado_pedido: Option<Pendiente>,
     ancla_pedida: Option<Pendiente>,
+    /// Las aplicaciones de Linux pedidas para el menú, y si el puerto ya despierta con
+    /// ellas.
+    aplicaciones_pedidas: Option<(Pendiente, bool)>,
     /// El cuadro enviado a mostrar: cuándo se empezó y cuánto costó componerlo.
     midiendo: Option<(i64, u64)>,
     animando: bool,
@@ -327,18 +343,67 @@ impl Escritorio {
         }
     }
 
-    /// Las aplicaciones de las distribuciones instaladas.
-    fn aplicaciones_de_linux(&mut self) -> R<Vec<Aplicacion>> {
-        if let Some(l) = &self.sesion.linux {
-            match l.aplicaciones() {
-                Err(f) if f.error == Error::ParCerrado => {}
-                r => return r,
-            }
+    /// Pide las aplicaciones de las distribuciones instaladas: el menú no las espera,
+    /// porque leerlas puede tardar lo que tarde el medio (E-307).
+    fn pedir_aplicaciones(&mut self) -> R<()> {
+        if self.aplicaciones_pedidas.is_some() {
+            return Ok(());
         }
-        // La primera vez o si murió: `sistema` da la que la reemplaza.
-        let mut nueva = Linux::nuevo(self.sesion.sistema.canal(sesion::LINUX)?);
-        nueva.0.espera = Duracion::desde_s(5);
-        self.sesion.linux.insert(nueva).aplicaciones()
+        let pedidas = match self.sesion.linux.as_ref().map(|l| l.pedir_aplicaciones()) {
+            Some(Err(f)) if f.error == Error::ParCerrado => None,
+            r => r,
+        };
+        let p = match pedidas {
+            Some(r) => r?,
+            // La primera vez o si murió: `sistema` da la que la reemplaza.
+            None => {
+                let mut nueva = Linux::nuevo(self.sesion.sistema.canal(sesion::LINUX)?);
+                nueva.0.espera = ESPERA_LINUX;
+                self.sesion.linux.insert(nueva).pedir_aplicaciones()?
+            }
+        };
+        self.aplicaciones_pedidas = Some((p, false));
+        Ok(())
+    }
+
+    /// Si ya llegaron, las agrega al menú que las pidió, si sigue abierto.
+    fn recibir_aplicaciones(&mut self, s: &mut Servidor) {
+        let Some((p, observadas)) = self.aplicaciones_pedidas else { return };
+        let Some(l) = &self.sesion.linux else {
+            self.aplicaciones_pedidas = None;
+            return;
+        };
+        let Some(llegaron) = l.mirar_aplicaciones(&p) else {
+            if !observadas {
+                despertar_con(s, l.0.canal(), CLAVE_LINUX);
+                self.aplicaciones_pedidas = Some((p, true));
+            }
+            return;
+        };
+        self.aplicaciones_pedidas = None;
+        let _ = s.puerto.cancelar_espera(CLAVE_LINUX);
+        let abierto = matches!(self.menu, Some((CualMenu::Lanzador, _)));
+        match llegaron {
+            Ok(aplicaciones) => {
+                let nuevas: Vec<Entrada> = aplicaciones.into_iter().map(entrada_de_linux).collect();
+                if let Some((CualMenu::Lanzador, m)) = &mut self.menu
+                    && !nuevas.is_empty()
+                {
+                    let distribuciones = |e: &Entrada| e.accion == Accion::Abrir(String::from("distribuciones"));
+                    m.agregar(&self.estilo, self.compositor.pantalla(), nuevas, distribuciones);
+                    self.danos.todo();
+                }
+            }
+            // Murió antes de contestar: se le piden a la que la reemplaza.
+            Err(f) if f.error == Error::ParCerrado && abierto => {
+                self.sesion.linux = None;
+                if let Err(f) = self.pedir_aplicaciones() {
+                    self.aviso(SIN_APLICACIONES, &f.to_string());
+                }
+            }
+            Err(f) if abierto => self.aviso(SIN_APLICACIONES, &f.to_string()),
+            Err(_) => {}
+        }
     }
 
     fn termino(&mut self, id: u32) {
@@ -673,23 +738,10 @@ impl Escritorio {
                 }
                 let personalidad = self.sesion.configuracion.leer(entorno::linux::CLAVE_PERSONALIDAD);
                 let con_linux = personalidad.map_or(true, |p| p == entorno::linux::PERSONALIDAD);
-                match if con_linux { self.aplicaciones_de_linux() } else { Ok(Vec::new()) } {
-                    Ok(aplicaciones) => {
-                        for a in aplicaciones {
-                            lista.push(Entrada {
-                                texto: format!("{} ({})", a.nombre, a.distribucion),
-                                accion: Accion::Linux {
-                                    nombre: a.nombre,
-                                    distribucion: a.distribucion,
-                                    argumentos: a.argumentos,
-                                    en_terminal: a.en_terminal,
-                                },
-                            });
-                        }
-                    }
-                    Err(f) => self.aviso("No se pudieron ver las aplicaciones de Linux", &f.to_string()),
-                }
                 if con_linux {
+                    if let Err(f) = self.pedir_aplicaciones() {
+                        self.aviso(SIN_APLICACIONES, &f.to_string());
+                    }
                     lista.push(entrada("Distribuciones de Linux…", Accion::Abrir(String::from("distribuciones"))));
                 }
                 for (id, titulo) in self.gestor.minimizadas() {
@@ -1882,6 +1934,7 @@ impl Atender for Escritorio {
         self.contar_cambios();
         self.pedir_estado(s, momento);
         self.mirar_ancla(s, momento);
+        self.recibir_aplicaciones(s);
         self.rehacer_barra();
         self.mover_puntero();
         if self.fin.is_none() {
@@ -1968,6 +2021,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         avisar_ancla,
         estado_pedido: None,
         ancla_pedida: None,
+        aplicaciones_pedidas: None,
         midiendo: None,
         animando: false,
         fallos_al_mostrar: 0,
@@ -1975,7 +2029,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
     };
     e.sesion.sistema.0.espera = Duracion::desde_s(10);
     if let Some(l) = &mut e.sesion.linux {
-        l.0.espera = Duracion::desde_s(5);
+        l.0.espera = ESPERA_LINUX;
     }
     for p in problemas {
         e.aviso("Configuración", &p);

@@ -266,6 +266,21 @@ impl Menu {
         Menu { titulo, filtrable, entradas, filtro: String::new(), elegida: 0, primera: 0, rect, filas, alto_fila, cabecera }
     }
 
+    /// Agrega entradas delante de la primera que cumpla `antes_de` (o al final), sin
+    /// perder lo escrito ni lo elegido.
+    pub fn agregar(&mut self, estilo: &Estilo, pantalla: Rect, nuevas: Vec<Entrada>, antes_de: impl Fn(&Entrada) -> bool) {
+        let elegida = self.filtradas().get(self.elegida).map(|x| x.texto.clone());
+        let mut entradas = core::mem::take(&mut self.entradas);
+        let lugar = entradas.iter().position(antes_de).unwrap_or(entradas.len());
+        entradas.splice(lugar..lugar, nuevas);
+        let filtro = core::mem::take(&mut self.filtro);
+        *self = Menu { filtro, ..Menu::nuevo(estilo, pantalla, self.titulo, entradas, self.filtrable) };
+        if let Some(i) = elegida.and_then(|t| self.filtradas().iter().position(|x| x.texto == t)) {
+            self.elegida = i;
+            self.mover(0);
+        }
+    }
+
     pub fn filtradas(&self) -> Vec<&Entrada> {
         let f = self.filtro.to_lowercase();
         self.entradas.iter().filter(|x| x.texto.to_lowercase().contains(&f)).collect()

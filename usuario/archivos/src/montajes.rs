@@ -47,7 +47,7 @@ use crate::protocolo::{
     Peticion, ResultadoMontaje, bandera_montaje, conexion, desmontar, escribir_info_montaje, escribir_resultado_montaje,
     leer_credencial, montar, origen,
 };
-use crate::servicio::{CLAVE_ESCRITO, Servicio};
+use crate::servicio::{CLAVE_ESCRITO, CLAVE_LEIDO, Servicio};
 use crate::tramo::TramoDisco;
 
 impl Servicio {
@@ -310,6 +310,7 @@ impl Servicio {
     /// nombres si era el último que lo usaba.
     pub(crate) fn cerrar_conexion(&mut self, clave: u64) {
         let _ = self.puerto.cancelar_espera(clave);
+        self.olvidar_aplazados_de(clave);
         self.terminar_asegurados_de(clave);
         self.soltar_mapeos_de_conexion(clave);
         self.soltar_candados(clave, None);
@@ -569,6 +570,7 @@ impl Servicio {
                 };
                 let (origen_texto, tramo) = (aparato.texto(), aparato.tramo());
                 let para_escribir = if solo_lectura { None } else { Some(aparato.otra_conexion()) };
+                let para_leer = aparato.otra_conexion();
                 let cache = CacheBloques::nueva(Box::new(aparato), self.config.maximo_bloques_bytes as usize);
                 let volumen = self.montar_formato(&formato, &cache, opciones)?;
                 if let Some(otra) = para_escribir {
@@ -577,6 +579,15 @@ impl Servicio {
                     });
                     if let Err(motivo) = puesto {
                         eprintln!("archivos: se escribirá en «{}» deteniendo a los clientes: {}", origen_texto, motivo);
+                    }
+                }
+                let nombre = volumen.formato();
+                if self.formatos.iter().any(|f| f.nombre == nombre && f.repetible) {
+                    let puesto = para_leer.and_then(|a| {
+                        cache.poner_lector(Box::new(a), self.puerto.clone(), CLAVE_LEIDO).map_err(|e| alloc::format!("{:?}", e))
+                    });
+                    if let Err(motivo) = puesto {
+                        eprintln!("archivos: se leerá de «{}» deteniendo a los clientes: {}", origen_texto, motivo);
                     }
                 }
                 let (id, explicacion) =

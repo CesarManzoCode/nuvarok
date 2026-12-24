@@ -985,6 +985,12 @@ impl<B: AparatoBloques> Volumen<B> {
         d.cabeza = pos;
         d.secuencia = tid.wrapping_add(1);
         self.contador_diario += 1;
+        // Al pasar la mitad y los tres cuartos se pide llevar lo confirmado a su
+        // lugar: con eso hecho, vaciar el registro lleno cuesta poco.
+        let cuarto = |p: u32| u64::from(p - d.primero) * 4 / u64::from(d.usable() - d.primero).max(1);
+        if cuarto(pos) >= 2 && cuarto(pos) > cuarto(inicio_nuevo) {
+            self.disp.asentar_pronto();
+        }
 
         // Ahora sí, cada bloque a su lugar definitivo.
         for (b, datos) in bloques {

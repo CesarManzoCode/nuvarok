@@ -110,9 +110,9 @@ puntero.
   (`Compositor::preparar`).
 - No se reserva memoria en cada cuadro.
 - Sin ratón o sin teclado todo lo de salir tiene que seguir alcanzable.
-- Lo que el escritorio le pide a un servicio lo detiene entero mientras espera, y
-  un servicio que lee de la USB puede tardar más de 10 s
-  ([E-307](../errores/E-307.md), sin arreglar).
+- Lo que el escritorio le pide a un servicio con `pedir` lo detiene entero mientras espera. Lo que dependa del medio se manda
+  y se recoge después: las aplicaciones de Linux se agregan al menú, ya abierto, cuando llegan
+  ([E-307](../errores/E-307.md); 2026-12-23, sin probar en la máquina real).
 
 ## Pruebas
 Sección `escritorio` de `inicio`, sin tomar la pantalla: mosaico, daño, rejilla,

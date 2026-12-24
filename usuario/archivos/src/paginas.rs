@@ -631,12 +631,34 @@ impl CachePaginas {
     /// Trae lo que falte de un anticipo, si la caché todavía conoce el archivo.
     /// Es de mejor esfuerzo: un fallo del formato aquí lo vuelve a encontrar la
     /// lectura que sí lo pida.
-    pub fn anticipar(&mut self, fs: &mut dyn SistemaArchivos, a: &Anticipo) {
-        let Some(tamano) = self.nodos.get(&(a.vol, a.nodo)).map(|e| e.tamano) else { return };
+    pub fn anticipar(&mut self, fs: &mut dyn SistemaArchivos, a: &Anticipo) -> Result<(), ErrorArchivos> {
+        let Some(tamano) = self.nodos.get(&(a.vol, a.nodo)).map(|e| e.tamano) else { return Ok(()) };
         let hasta = a.hasta.min(tamano.div_ceil(PAGINA as u64).saturating_sub(1));
         if tamano > 0 && a.desde <= hasta {
-            let _ = self.asegurar_paginas(a.vol, fs, a.nodo, a.desde, hasta, true);
+            self.asegurar_paginas(a.vol, fs, a.nodo, a.desde, hasta, true)?;
         }
+        Ok(())
+    }
+
+    /// Trae las páginas que una escritura de `[pos, fin)` tocaría solo en parte.
+    pub fn traer_orillas(
+        &mut self,
+        vol: IdVolumen,
+        fs: &mut dyn SistemaArchivos,
+        nodo: Nodo,
+        pos: u64,
+        fin: u64,
+    ) -> Result<(), ErrorArchivos> {
+        self.asegurar(vol, fs, nodo)?;
+        let tamano = self.est(vol, nodo).tamano;
+        for orilla in [pos, fin] {
+            let p = orilla / PAGINA as u64;
+            // Después del final no hay páginas que traer.
+            if orilla % PAGINA as u64 != 0 && p * (PAGINA as u64) < tamano && !self.tiene(vol, nodo, p) {
+                self.cargar_tramo(vol, fs, nodo, p, 1, false)?;
+            }
+        }
+        Ok(())
     }
 
     /// Escribe en la caché; las páginas tocadas quedan sucias. Devuelve

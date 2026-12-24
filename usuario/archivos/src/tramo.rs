@@ -12,8 +12,9 @@ use usb::{EventoUsb, Suscripcion, mascara, tipo_evento};
 
 use crate::discos::{Bloques, Disco, Discos, Origen, Tramo};
 
-/// Una USB lenta puede tardar mucho en una barrera.
-const ESPERA_S: u64 = 30;
+/// Una orden a una USB lenta puede tardar más de 10 s, y delante puede haber una
+/// de cada conexión (E-306).
+const ESPERA_S: u64 = 120;
 
 pub(crate) struct TramoDisco {
     discos: Discos,

@@ -11,13 +11,13 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{TipoObjeto, derechos};
-use nv::tiempo::monotonico;
 use nv::{Error, Memoria, Puerto};
 use comun::archivos::{
     Acceso, Aparato, Atributos, Cambios, Capacidades, Credencial, ErrorArchivos, Nodo, NodoNuevo, Permisos, TipoNodo,
     comprobar_cambios, comprobar_nombre, permisos_al_cambiar, permisos_al_cambiar_dueno, permite, propiedad_de_nodo_nuevo,
     puede_crear_entrada, puede_enlazar, puede_quitar_entrada,
 };
+use comun::bloques::ErrorBloques;
 
 use crate::codec::{Escritor, Lector};
 use crate::estado::{ArchivoAbierto, Asegurando, Ctx, Fallo, IdMontaje, Salida, Ubicacion};
@@ -335,7 +335,11 @@ impl Servicio {
             return Ok(self.archivo(c, base)?.ubicacion == u);
         }
         let desde = self.base_de(c, base)?;
-        Ok(matches!(self.recorrer_sin_seguir(c, false, desde, ruta), Ok(Recorrido::Llego { en, .. }) if en == u))
+        match self.recorrer_sin_seguir(c, false, desde, ruta) {
+            Ok(Recorrido::Llego { en, .. }) => Ok(en == u),
+            Err(e @ ErrorArchivos::Bloques(ErrorBloques::Pendiente)) => Err(e.into()),
+            _ => Ok(false),
+        }
     }
 
     pub(crate) fn op_ubicar(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
@@ -597,7 +601,6 @@ impl Servicio {
         let n = self.paginas.escribir(vid, fs, nodo, pos, datos, h, ns)?;
         let fin = pos + n as u64;
         if n > 0 {
-            self.frenar |= self.paginas.sucias() > self.paginas.maximo_sucias;
             self.ajustar_mapeos_de(vid, nodo, fin, false);
             self.invalidar_mapeos_rango(vid, nodo, pos, n as u64);
         }
@@ -647,6 +650,13 @@ impl Servicio {
         if d & derechos::ESCRIBIR == 0 {
             return Err(Error::SinDerechos.into());
         }
+        let r = self.leer_a_memoria(c, p, &memoria);
+        // Si hay que repetir la petición, la memoria tiene que seguir en ella.
+        manijas.push(ManijaRecibida { manija: memoria.en_manija(), tipo: Some(TipoObjeto::Memoria), derechos: d });
+        r
+    }
+
+    fn leer_a_memoria(&mut self, c: &Ctx, p: &Peticion, memoria: &Memoria) -> Result<Salida, Fallo> {
         let total = p.b as usize;
         let mut buf = vec![0u8; total.min(TROZO_MEMORIA)];
         let mut hecho = 0usize;
@@ -1199,27 +1209,85 @@ impl Servicio {
             if habia {
                 self.acompanar(vid);
             }
-            // Lo que va de fondo no detiene a los demás: se contesta después.
-            let limite = monotonico();
-            if self.falta_escribir(vid, limite) {
-                self.abrir_nodo(ubicacion);
-                self.asegurando.push_back(Asegurando { conexion: c.clave, peticion: c.peticion, volumen: vid, ubicacion, limite });
-                return Ok(Salida { aplazada: true, ..Salida::vacia() });
-            }
-            let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
-            vol.volumen.como_sistema().asegurar(nodo)?;
+            // Nadie se detiene por el medio: se contesta después.
+            self.abrir_nodo(ubicacion);
+            let marcas = vec![(vid, self.marca(vid))];
+            let archivo = Some((vid, ubicacion));
+            self.asegurando.push_back(Asegurando { conexion: c.clave, peticion: c.peticion, archivo, marcas });
         } else if p.opciones & vaciar::MONTAJE != 0 {
             let m = self.montajes.get(&(p.a as IdMontaje)).ok_or(ErrorArchivos::NoExiste)?;
             if m.espacio != c.espacio {
                 return Err(ErrorArchivos::NoExiste.into());
             }
             let vid = m.volumen;
-            self.vaciar_volumen_completo(vid)?;
+            self.llevar_volumen(vid)?;
+            let marcas = vec![(vid, self.marca(vid))];
+            self.asegurando.push_back(Asegurando { conexion: c.clave, peticion: c.peticion, archivo: None, marcas });
         } else {
-            self.vaciar_todo()?;
+            self.llevar_todo()?;
+            let marcas = self.volumenes.keys().map(|v| (*v, self.marca(*v))).collect();
+            self.asegurando.push_back(Asegurando { conexion: c.clave, peticion: c.peticion, archivo: None, marcas });
         }
-        self.est.vaciados_pedidos += 1;
-        Ok(Salida::vacia())
+        Ok(Salida { aplazada: true, ..Salida::vacia() })
+    }
+
+    // ---- Traer antes lo que hará falta -----------------------------------
+
+    /// Mira lo que una petición que cambia algo va a necesitar del aparato, para que
+    /// ella ya no tenga que esperarlo. `Pendiente` si falta algo; ningún otro fallo
+    /// importa aquí: lo encuentra, y lo dice, la petición.
+    pub(crate) fn calentar(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<(), Fallo> {
+        use crate::protocolo::operacion as op;
+        let segunda = match p.operacion {
+            op::RENOMBRAR | op::ENLAZAR => Some(p.a as u32),
+            op::ABRIR
+            | op::RESOLVER
+            | op::CAMBIAR_RUTA
+            | op::CREAR_DIRECTORIO
+            | op::CREAR_SIMBOLICO
+            | op::CREAR_NODO
+            | op::CREAR_SIN_NOMBRE
+            | op::FIJAR_EXTENDIDO
+            | op::BORRAR
+            | op::QUITAR_DIRECTORIO => None,
+            op::ESCRIBIR => return self.calentar_escritura(c, p.manija, p.a, l.resto().len() as u64),
+            op::ESCRIBIR_MEMORIA => return self.calentar_escritura(c, p.manija, p.a, p.b),
+            op::MAPEAR | op::POSICION | op::VACIAR | op::CAMBIAR if p.manija != 0 => {
+                let u = self.archivo(c, p.manija)?.ubicacion;
+                self.atributos_en(u)?;
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        for base in [Some(p.manija), segunda].into_iter().flatten() {
+            let ruta = l.trozo()?.to_vec();
+            if ruta.is_empty() {
+                continue;
+            }
+            let base = self.base_de(c, base)?;
+            self.recorrer_sin_seguir(c, false, base, &ruta)?;
+        }
+        Ok(())
+    }
+
+    /// Las páginas del archivo que se van a escribir solo en parte.
+    fn calentar_escritura(&mut self, c: &Ctx, id: u32, pos: u64, largo: u64) -> Result<(), Fallo> {
+        let f = self.archivo(c, id)?;
+        if !f.regular || !f.escribir || largo == 0 {
+            return Ok(());
+        }
+        let (vid, nodo, agregar, posicion) = (f.volumen, f.ubicacion.nodo, f.agregar, f.posicion);
+        let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+        let fs = vol.volumen.como_sistema();
+        let tamano = self.paginas.tamano(vid, fs, nodo)?;
+        let pos = match pos {
+            _ if agregar => tamano,
+            POSICION_FIN => tamano,
+            POSICION_ACTUAL => posicion,
+            p => p,
+        };
+        self.paginas.traer_orillas(vid, fs, nodo, pos, pos.saturating_add(largo))?;
+        Ok(())
     }
 
     pub(crate) fn op_info_volumen(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {

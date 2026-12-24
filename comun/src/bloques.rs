@@ -22,6 +22,9 @@ pub enum ErrorBloques {
     /// El aparato informó un fallo propio; el código lo define quien implementa
     /// la interfaz y debe decirlo en su declaración.
     Aparato(u64),
+    /// No es un fallo: lo pedido todavía no está y ya se sabe qué falta traer. Solo
+    /// lo da quien avisó que no esperaría; la operación se repite entera después.
+    Pendiente,
 }
 
 /// Un aparato de bloques.
@@ -37,7 +40,8 @@ pub enum ErrorBloques {
 ///   aunque aún no haya llegado al medio.
 /// - `vaciar` vuelve cuando todo lo escrito antes está en el medio
 ///   permanente. Un aparato sin memoria intermedia devuelve bien sin hacer
-///   nada.
+///   nada. Una caché puede volver antes si garantiza el orden (nada de lo escrito
+///   después llega al medio antes) y dice aparte cuándo llegó.
 /// - Lo escrito con `escribir_despues` es la excepción: ya está a salvo en otro
 ///   sitio (un diario), así que `vaciar` no tiene que esperarlo; `asentar` sí.
 pub trait AparatoBloques {
@@ -60,6 +64,9 @@ pub trait AparatoBloques {
     fn asentar(&mut self) -> Result<(), ErrorBloques> {
         self.vaciar()
     }
+    /// Pronto hará falta `asentar`: lo de `escribir_despues` ya no debe esperar a
+    /// que nadie use el aparato.
+    fn asentar_pronto(&mut self) {}
     /// Si el aparato rechaza toda escritura.
     fn solo_lectura(&self) -> bool {
         false

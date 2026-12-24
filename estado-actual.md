@@ -217,8 +217,14 @@ como estaba.
 informó que al principio todo fue lentísimo (hasta completar con Tab), que Firefox tardó muchísimo la primera vez y después abrió
 casi al instante, que volvió a salir el aviso de plazo vencido en la lista de programas, y que después de un rato todo era casi al
 instante. El procesador estuvo entre 97 y 100 % sin nada que hacer; la espera es de la USB ([E-306](docs/errores/E-306.md)) y el
-aviso, de un plazo del escritorio ([E-307](docs/errores/E-307.md)); los dos sin arreglar. Lo de E-283 no volvió a pasar: `PuertoEsperar`
+aviso, de un plazo del escritorio ([E-307](docs/errores/E-307.md)); los dos arreglados después,
+sin probar todavía en la máquina real. Lo de E-283 no volvió a pasar: `PuertoEsperar`
 bajó de 268 886 896 llamadas a 749 407 y la memoria libre no bajó de 13 760 MiB.
+
+2026-12-23: César ordenó corregir todo lo que hubiera que corregir de esa medición. El servicio de archivos ya no se detiene por la
+USB para escribir, para las barreras ni, en ext4, para leer lo que solo se mira; y el menú no espera a las aplicaciones de Linux
+(E-306, E-307). Compila; sin probar en la máquina real. La USB de César tiene esta imagen, con `medir` encendida y `pruebas` apagada:
+se escribió solo la partición de arranque, y su instalación sigue como estaba. Sigue repetir la medición.
 
 ## Hecho
 

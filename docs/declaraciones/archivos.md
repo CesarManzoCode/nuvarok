@@ -85,13 +85,14 @@ Todo el estado cambia en **un solo hilo**: un puerto recibe lo que llega por
 todas las conexiones, los eventos de energía, la señal de presión del grupo,
 los paquetes del paginador y los avisos de los otros hilos. Una
 petición se atiende entera antes de empezar la siguiente, así que ni los
-volúmenes ni las cachés llevan candados; la excepción es el `VACIAR` de un
-archivo, que se contesta después (ver «Escritura diferida»). El hilo `archivos-diferido` solo mira
+volúmenes ni las cachés llevan candados; si le falta algo del aparato se aplaza y se repite entera, y un `VACIAR`
+se contesta después (ver «Escritura diferida»). El hilo `archivos-diferido` solo mira
 el instante en que vence lo sucio más viejo (que el principal le publica) y
 encola un paquete de usuario cuando llega; nunca toca el estado. Cada montaje
 de `DISCO` que se puede escribir tiene además un hilo `archivos-escritor`
-(`escritor.rs`, 2026-12-23) con su propia conexión con el disco: recibe una
-copia de los bloques, los escribe y avisa; tampoco toca el estado.
+(`escritor.rs`, 2026-12-23) con su propia conexión con el disco: recibe
+copias de los bloques, los escribe en orden y avisa; y, si el formato es `repetible`, un hilo `archivos-lector`
+(`lector.rs`) con la suya: trae lo que se le encarga y avisa. Ninguno toca el estado.
 
 ### Árbol de nombres (`nombres.rs`)
 - **Espacios de nombres** independientes: el principal (permanente) y los que
@@ -229,8 +230,9 @@ Cada volumen monta su formato sobre una `CacheBloques` que implementa el
 aparato de bloques ([comun](comun.md)): lecturas con acierto sin ir al
 aparato, escrituras diferidas y **`vaciar` como barrera** (todo lo sucio menos lo
 que va sin prisa, y solo entonces el `vaciar` del aparato). Lo de `escribir_despues`
-va sin prisa: ya está en el diario del formato, sale solo 15 s después de su plazo o
-con `asentar` ([E-276](../errores/E-276.md)). Todo lo sucio sale por tandas ordenadas y
+va sin prisa: ya está en el diario del formato y sale solo cuando el aparato lleva 3 s sin que nadie lo use
+(y al menos 15 s después de su plazo), cuando el formato avisa que pronto lo necesitará (`asentar_pronto`) o con
+`asentar` ([E-276](../errores/E-276.md)). Todo lo sucio sale por tandas ordenadas y
 juntando los bloques contiguos; al faltar lugar sale una tanda, nunca uno suelto
 ([E-271](../errores/E-271.md)). Un `AparatoMemoria` hace de aparato
 sobre un objeto de memoria. Hay un tope por volumen (`maximo_bloques_bytes`, 256 MiB
@@ -238,35 +240,45 @@ por omisión), y de lo sucio 64 MiB o la mitad de la caché. Los bloques se guar
 cuadros de una página; lo leído una sola vez sale antes que lo que se volvió a pedir,
 para que los datos de los archivos no echen a los metadatos.
 
-**Escritura de fondo** (`escribir_de_fondo`, 2026-12-23): lo que se le da al
-escritor, hasta 1 MiB por vez, queda «en vuelo»: sigue en la caché, no se puede
-soltar, y lo que se reescriba entre tanto vuelve a quedar sucio. Nada más escribe ni
-vacía el aparato con algo en vuelo: la barrera lo espera antes. Lo que el escritor no
-alcanzó a escribir vuelve a quedar sucio con su plazo; tras un fallo se escribe
-esperando, como sin escritor, hasta que una barrera salga bien.
+**Escribir sin detenerse** (`escritor.rs`, 2026-12-23, [E-306](../errores/E-306.md)): en un montaje de `DISCO` nada se
+escribe en el hilo del servicio. Cada tanda es un **envío** numerado a la cola del escritor, con una copia de los bloques,
+que quedan «en vuelo»: siguen en la caché, no se pueden soltar, y lo que se reescriba entre tanto vuelve a quedar sucio y va
+en un envío posterior. El escritor los lleva en orden.
+- **La barrera de un formato no espera**: es un envío que acaba vaciando el aparato. El orden de la cola es lo que deja
+  consistente al volumen tras un corte de luz. Que algo ya está en el medio se pregunta con `marca` y `llego`, o se espera con
+  `esperar`. Vale para volúmenes de un solo aparato: entre dos colas no hay orden.
+- **Lo que va sin prisa** se deja a medias si llega otro envío, si el servicio está detenido o si alguien lee, y lo que
+  faltó vuelve a quedar sucio. `asentar` lo vuelve firme (`afirmar`) antes de contarlo como suyo. Con `asentar_pronto` ya no
+  cede ante las lecturas.
+- **Turnos**: tras cada escritura, quien esté leyendo tiene un turno igual de largo.
+- **Fallos**: tres intentos; después la cola se detiene ahí sin saltarse nada y se reintenta cada 5 s. La barrera siguiente
+  lo intenta esperando y, si sigue, el formato recibe el error.
+- Con más de 8 MiB en la cola lo de fondo espera; con más de 64 MiB se detiene el servicio hasta que baje a la mitad.
+
+**Leer sin detenerse** (`lector.rs`, 2026-12-23, E-306): con lector, `esperar_lecturas(false)` hace que lo que no está en la
+caché dé `ErrorBloques::Pendiente`. `pedir_falta` lo encarga y `recoger_lecturas` dice qué llegó; lo que se escribió mientras
+tanto no se pisa con lo leído. Solo lo tienen los formatos `repetible` (hoy ext4): Btrfs, ante un error de lectura, prueba la
+otra copia y lo anota, así que sigue leyendo como antes, y NTFS y FAT también.
 
 ### Escritura diferida
 Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:
 - **Plazo** (`plazo_ms`, 5000 por omisión): lo sucio más viejo que eso.
 - **Exceso** (`maximo_sucio_paginas`, 4096 por omisión): al pasar de ese total,
-  lo más viejo se lleva sin esperar el plazo.
-  El plazo y el exceso avanzan por tramos de 0,1 s y entre uno y otro se atiende a
-  los clientes; el tramo sube a 1 s pasado el máximo y a 5 s pasado el doble, para
-  que quien escribe vaya al paso del medio ([E-271](../errores/E-271.md)). Los
-  pasos se miden en tiempo, y lo que espera a la barrera de un formato no pasa de
-  4 MiB, porque la barrera lo escribe de una vez.
+  lo más viejo se lleva sin esperar el plazo, y quien quiera escribir más se aplaza hasta que baje: va al paso del medio él,
+  y no los demás. El plazo y el exceso avanzan por tramos de 0,1 s y entre uno y otro se atiende a los clientes
+  ([E-271](../errores/E-271.md)). Lo que espera a la barrera de un formato no pasa de 4 MiB.
 - **Petición**: `VACIAR` de un archivo, de un montaje o de todo. Con el archivo van
   otros sucios del volumen, hasta 4 MiB, en la misma transacción; si lo suyo ya
   estaba en el medio, no se confirma lo ajeno ([E-279](../errores/E-279.md)).
 - **Desmontar** y **`SUSPENDIENDO`**: todo al medio antes de seguir; en la
   suspensión el servicio da su conformidad (`confirmar`) solo después.
-En un montaje de `DISCO` los bloques los escribe el escritor y los clientes se
-atienden mientras tanto; solo lo espera quien escribe con lo sucio pasado de su
-máximo. El `VACIAR` de un archivo lleva sus páginas al formato, deja sus bloques al
-escritor y se contesta cuando están en el aparato y el formato lo aseguró
-(`avanzar_asegurados`): entre tanto se atienden otras peticiones, también de la misma
-conexión. Si la conexión se cierra o se revoca, se termina en ese momento. Lo que el
-formato escribe y espera por su cuenta (su diario y la barrera) sí detiene al servicio.
+En un montaje de `DISCO` ningún cliente espera por el medio de otro. Un `VACIAR` se contesta cuando su marca llega: primero lo
+que ya había en la cola, después el formato asegura el archivo (una confirmación sirve a todos los que esperan) y después
+eso. Una petición que solo mira (`solo_mira`) se corre sin esperar al aparato y, si le falta algo, se **aplaza** y se repite
+entera cuando llega; a una que cambia algo se le trae antes lo que se sabe que va a necesitar (`calentar`) y después corre
+esperando lo poco que falte. Igual las páginas de lo mapeado y los anticipos (dos a la vez, detrás de lo que alguien espera).
+A los 64 intentos se corre esperando. Se sigue esperando al desmontar, al dormir, con falta de memoria y en los formatos sin
+lector.
 Tras cada tramo de vaciado los clientes tienen un turno igual de largo; solo lo
 corta quien escribe con lo sucio pasado de su máximo. El aparato no se vacía si no
 se le escribió nada desde la última vez ([E-279](../errores/E-279.md)).
@@ -439,20 +451,17 @@ servicio consigo mismo.
 - **Quien reparte conexiones debe guardar la clave de cada una**, o el
   `Cliente` que la creó, para poder revocarla: sin la clave no hay cómo
   señalarla.
-- **Una petición se atiende entera antes de la siguiente**: una operación
-  lenta de un formato (un aparato que tarda) detiene a todas las conexiones
-  mientras dura. Lo que escribe el escritor no, pero una lectura que tenga que ir
-  al aparato espera su turno en él: en la USB de César una escritura de 4 KiB
-  puede tardar de 1,3 a 5,5 s, y lo que va sin prisa sale por plazo aunque
-  alguien esté leyendo ([E-306](../errores/E-306.md), sin arreglar).
-- **Con algo en vuelo no se toca el aparato para escribir ni para vaciarlo** sin
-  recogerlo antes (`Interno::recoger`): una barrera que no lo espere daría por
-  guardado lo que todavía no llegó.
+- **Una petición se atiende entera antes de la siguiente, o se aplaza y se repite entera**: una operación de `solo_mira` no
+  puede dejar nada hecho si devuelve `Pendiente`, ni tragarse ese error. Lo que sí deja algo (la posición del archivo) se
+  repone en `atender_peticion`.
+- **Lo que se recibe de un mapeo no se puede repetir**: `sincronizar_mapeo` siempre espera las lecturas.
+- **Quien resetea un diario depende de `asentar`**: todo lo que va sin prisa tiene que estar en un envío anterior o en ese. Lo
+  que esté en la cola y se pueda dejar a medias no cuenta.
+- **Con escritor nadie más escribe ni vacía el aparato**: se saltaría el orden de la cola.
 - **Un `VACIAR` sin contestar mantiene abierto su archivo**: quien agregue otra forma
   de cerrar una conexión llama antes a `terminar_asegurados_de`.
-- **La escritura de fondo, los marcos, las cachés grandes y lo que se entrega de más
-  a los mapeos** (2026-12-23, [D-059](../decisiones/D-059.md)): está escrito, sin probar en la
-  máquina real.
+- **La cola del escritor, el lector y lo que se aplaza** (2026-12-23, [E-306](../errores/E-306.md)): está escrito, sin probar
+  en la máquina real.
 - **Errores de espacio o de tamaño aparecen al vaciar**, no al escribir
   (escritura diferida): un programa que necesite saberlo pide `VACIAR`.
 - **`ABRIR` con `NO_SEGUIR` sobre un enlace simbólico** da
