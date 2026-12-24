@@ -142,8 +142,14 @@ impl Shell {
     }
 
     pub fn linea(&self, es: &mut Es, texto: &str) {
-        self.di(es, texto);
-        self.di(es, "\n");
+        match &mut es.salida {
+            Some(s) => {
+                s.extend_from_slice(texto.as_bytes());
+                s.push(b'\n');
+            }
+            // Un solo mensaje: el texto y el salto por separado serían dos.
+            None => self.consola.escribir(&format!("{}\n", texto)),
+        }
     }
 
     /// El texto con color, solo si va a la pantalla.
@@ -384,12 +390,17 @@ impl Shell {
         let nombres: Vec<String> = entradas
             .iter()
             .filter(|e| base.starts_with('.') || !e.nombre.starts_with(b"."))
-            .map(|e| {
+            .filter_map(|e| {
                 let nombre = e.nombre_texto();
+                // Antes de preguntar adónde apunta cada enlace: cada pregunta
+                // es un viaje a `archivos`.
+                if !nombre.starts_with(base) {
+                    return None;
+                }
                 let es_dir = e.tipo == TipoNodo::Directorio
                     || (e.tipo == TipoNodo::EnlaceSimbolico
                         && fs.atributos(&rutas::unir(&donde, &nombre)).is_ok_and(|a| a.tipo == TipoNodo::Directorio));
-                format!("{}{}{}", con_barra, nombre, if es_dir { "/" } else { "" })
+                Some(format!("{}{}{}", con_barra, nombre, if es_dir { "/" } else { "" }))
             })
             .collect();
         completar::candidatos(&nombres, &s.palabra)

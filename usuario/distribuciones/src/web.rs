@@ -405,19 +405,35 @@ impl Web {
                     let mut trozo = vec![0u8; 128 * 1024];
                     progreso.va(posicion)?;
                     loop {
-                        let n = r.cuerpo.leer(&mut trozo)?;
-                        if n == 0 {
-                            return Ok(());
+                        // TLS entrega de a 16 KiB: se juntan antes de escribir.
+                        // Lo juntado se escribe aunque algo falle, para seguir
+                        // después desde ahí.
+                        let mut hay = 0;
+                        let mut acabo = None;
+                        while hay < trozo.len() && acabo.is_none() {
+                            match r.cuerpo.leer(&mut trozo[hay..]) {
+                                Ok(0) => acabo = Some(Ok(())),
+                                Ok(n) => {
+                                    let fin = posicion.saturating_add((hay + n) as u64);
+                                    if fin > maximo {
+                                        acabo = Some(Err(Falta::Fallo(format!("{} es más grande de lo que debe", direccion))));
+                                    } else {
+                                        hay += n;
+                                        if let Err(t) = progreso.va(fin) {
+                                            acabo = Some(Err(Falta::Fallo(t)));
+                                        }
+                                    }
+                                }
+                                Err(t) => acabo = Some(Err(Falta::Fallo(t))),
+                            }
                         }
-                        let fin = posicion.saturating_add(n as u64);
-                        if fin > maximo {
-                            return Err(Falta::Fallo(format!("{} es más grande de lo que debe", direccion)));
-                        }
-                        if a.escribir_en(posicion, &trozo[..n]).map_err(disco)? != n {
+                        if a.escribir_en(posicion, &trozo[..hay]).map_err(disco)? != hay {
                             return Err(Falta::Fallo(format!("{}: no cupo, ¿queda espacio?", destino)));
                         }
-                        posicion = fin;
-                        progreso.va(posicion)?;
+                        posicion = posicion.saturating_add(hay as u64);
+                        if let Some(fin) = acabo {
+                            return fin;
+                        }
                     }
                 })();
                 let Err(falta) = hecho else { break };
