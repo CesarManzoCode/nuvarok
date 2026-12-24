@@ -144,7 +144,8 @@ su código ([D-035](../decisiones/D-035.md)).
   declaración [seguridad](seguridad.md).
 - `despacho` anota en el registro de seguridad cada llamada que termina en
   `SinDerechos` (`SIN_DERECHOS`) y cada llamada correcta de la lista
-  `PRIVILEGIADAS` (`CAMBIO_PRIVILEGIADO`), con su número, rdi y rsi.
+  `PRIVILEGIADAS` (`CAMBIO_PRIVILEGIADO`), con su número, rdi y rsi. Se mira en un
+  mapa de bits que se arma al compilar desde esa lista.
   `DepuracionConectar` está en la lista: cada transporte del depurador que
   se conecta queda en el registro de seguridad.
 

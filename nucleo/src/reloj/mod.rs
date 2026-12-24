@@ -32,7 +32,7 @@ pub use temporizadores::Temporizador;
 pub use tsc::{esperar_ns, frecuencia_tsc, ns_a_tsc};
 
 use crate::cpu::caracteristicas;
-use crate::cpu::percpu::{MAX_CPUS, PorCpu, cantidad, indice};
+use crate::cpu::percpu::{cantidad, indice};
 use crate::sinc::Candado;
 
 const NS_POR_SEGUNDO: i64 = 1_000_000_000;
@@ -58,6 +58,11 @@ static LISTO: AtomicBool = AtomicBool::new(false);
 static USAR_TSC: AtomicBool = AtomicBool::new(true);
 /// CPU secundarias cuyo TSC ya se verificó.
 static CPUS_VERIFICADAS: AtomicUsize = AtomicUsize::new(0);
+/// CPU secundarias que ya midieron su TSC al arrancar, hayan podido o no.
+static CPUS_MEDIDAS: AtomicUsize = AtomicUsize::new(0);
+/// Una CPU a la vez decide si el TSC es confiable: así lo último que queda
+/// escrito cuenta todo lo que hallaron las demás.
+static DECISION: Candado<()> = Candado::new(());
 static CONFIABLE: AtomicBool = AtomicBool::new(false);
 
 static SECUENCIA: AtomicU32 = AtomicU32::new(0);
@@ -67,10 +72,9 @@ static MULTIPLICADOR: AtomicU64 = AtomicU64::new(0);
 static DESPLAZAMIENTO: AtomicU32 = AtomicU32::new(0);
 static ESCRITOR_ESCALA: Candado<()> = Candado::new(());
 
-/// Último valor devuelto, para que `monotonico` nunca retroceda: global si el
-/// TSC no es confiable entre CPU, por CPU si lo es.
+/// Último valor devuelto mientras el TSC no es confiable entre CPU, para que
+/// `monotonico` nunca retroceda.
 static ULTIMO_GLOBAL: AtomicI64 = AtomicI64::new(0);
-static ULTIMO_CPU: PorCpu<AtomicI64> = PorCpu([const { AtomicI64::new(0) }; MAX_CPUS]);
 
 fn guardar_escala(escala: Escala) {
     let _escritor = ESCRITOR_ESCALA.lock();
@@ -125,15 +129,13 @@ pub fn monotonico() -> Instante {
     }
     let tsc = tsc::leer_corregido();
     let ns = convertir(&escala_actual(), tsc);
-    // Con el TSC confiable las CPU difieren como mucho unos cientos de ciclos,
-    // menos que lo que tarda una señal en pasar de una CPU a otra, así que
-    // basta con que no retroceda en cada CPU. Si no, se usa un máximo global.
-    let anterior = if CONFIABLE.load(Ordering::Relaxed) {
-        ULTIMO_CPU.actual().fetch_max(ns, Ordering::Relaxed)
-    } else {
-        ULTIMO_GLOBAL.fetch_max(ns, Ordering::AcqRel)
-    };
-    anterior.max(ns)
+    // Con el TSC confiable no hace falta recordar nada: en cada CPU solo avanza,
+    // y entre CPU se comprobó que ninguna ve la hora de otra por delante de la
+    // suya. Si no lo es, un máximo global.
+    if CONFIABLE.load(Ordering::Relaxed) {
+        return ns;
+    }
+    ULTIMO_GLOBAL.fetch_max(ns, Ordering::AcqRel).max(ns)
 }
 
 /// Convierte una lectura absoluta de TSC (por ejemplo, la que tomó el cargador)
@@ -157,6 +159,7 @@ pub fn tsc_confiable() -> bool {
 }
 
 fn recalcular_confianza() -> bool {
+    let _decision = DECISION.lock();
     let confiable = USAR_TSC.load(Ordering::Relaxed)
         && tsc::sin_incidentes()
         && CPUS_VERIFICADAS.load(Ordering::Relaxed) + 1 >= cantidad();
@@ -392,6 +395,7 @@ pub fn iniciar_cpu() -> Result<(), Error> {
                 e
             ),
         }
+        CPUS_MEDIDAS.fetch_add(1, Ordering::Release);
     }
     let resultado = temporizadores::iniciar_cpu();
     recalcular_confianza();
@@ -404,4 +408,28 @@ pub fn iniciar_cpu() -> Result<(), Error> {
 /// iniciarse. Devuelve `true` si atendió a alguna.
 pub fn atender_sincronizacion_tsc() -> bool {
     tsc::atender_sincronizacion()
+}
+
+/// CPU secundarias que ya midieron su TSC al arrancar, hayan podido o no.
+pub fn cpus_medidas() -> usize {
+    CPUS_MEDIDAS.load(Ordering::Acquire)
+}
+
+/// Decide si los programas leen el TSC directo, con todas las CPU ya arrancadas,
+/// y registra el resultado con los números de los que sale.
+pub fn declarar_tsc() {
+    let confiable = recalcular_confianza();
+    republicar();
+    crate::info!(
+        "reloj: el TSC {} confiable para los programas: {}, {} de {} CPU secundarias medidas bien, desfase máximo {} ciclos (umbral {}), \
+         retroceso máximo {}, ida y vuelta de hasta {}",
+        if confiable { "es" } else { "NO es" },
+        if tsc::invariante() { "invariante" } else { "no invariante" },
+        CPUS_VERIFICADAS.load(Ordering::Relaxed),
+        cantidad().saturating_sub(1),
+        tsc::desfase_maximo(),
+        tsc::UMBRAL_DESFASE,
+        tsc::retroceso_maximo(),
+        tsc::ida_y_vuelta_maxima()
+    );
 }

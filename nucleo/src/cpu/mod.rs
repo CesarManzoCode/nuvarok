@@ -44,7 +44,7 @@ use comun::llamadas::Error;
 pub use caracteristicas::{barrera_prediccion, caracteristicas};
 pub use entradas::MarcoInterrupcion;
 pub use llamada_sistema::entrar_usuario;
-pub use percpu::{DatosCpu, MAX_CPUS, MascaraCpus, PorCpu};
+pub use percpu::{DatosCpu, LineaPropia, MAX_CPUS, MascaraCpus, PorCpu};
 
 /// Interrupciones: el marco y el registro de manejadores, con los nombres del
 /// contrato de la declaración `nucleo`.

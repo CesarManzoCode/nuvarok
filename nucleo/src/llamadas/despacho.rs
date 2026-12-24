@@ -18,10 +18,10 @@ use super::{
     ancla, aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, respaldo, seguridad,
     tareas, tiempo, virtualizacion,
 };
-use crate::cpu::{MAX_CPUS, MarcoInterrupcion, PorCpu};
+use crate::cpu::{LineaPropia, MAX_CPUS, MarcoInterrupcion, PorCpu};
 
 /// Llamadas atendidas por cada CPU.
-static CANTIDADES: PorCpu<AtomicU64> = PorCpu([const { AtomicU64::new(0) }; MAX_CPUS]);
+static CANTIDADES: PorCpu<LineaPropia<AtomicU64>> = PorCpu([const { LineaPropia(AtomicU64::new(0)) }; MAX_CPUS]);
 
 /// Llamadas atendidas por la CPU `cpu` desde el arranque.
 pub fn cantidad(cpu: usize) -> u64 {
@@ -249,7 +249,8 @@ tabla_de_llamadas! {
 /// `SalidaHuesped::Llamada`.
 pub fn despachar(marco: &mut MarcoInterrupcion) {
     CANTIDADES.actual().fetch_add(1, Ordering::Relaxed);
-    if let Some(hilo) = crate::tareas::hilo_actual_opcional()
+    // SEGURIDAD: nulo, o el hilo actual, que vive mientras corre.
+    if let Some(hilo) = unsafe { crate::tareas::hilo_actual_crudo().as_ref() }
         && hilo.huesped().en_huesped()
     {
         crate::avisos::huesped::salir(marco, SalidaHuesped::Llamada);
@@ -308,13 +309,34 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::MsrEscribir,
 ];
 
+/// Un bit por número de llamada, encendido en las de `PRIVILEGIADAS`: se mira
+/// en cada llamada que termina bien.
+static MAPA_PRIVILEGIADAS: [u64; CANTIDAD_LLAMADAS.div_ceil(64)] = {
+    let mut mapa = [0u64; CANTIDAD_LLAMADAS.div_ceil(64)];
+    let mut i = 0;
+    while i < PRIVILEGIADAS.len() {
+        let numero = PRIVILEGIADAS[i] as usize;
+        mapa[numero / 64] |= 1u64 << (numero % 64);
+        i += 1;
+    }
+    mapa
+};
+
+fn es_privilegiada(numero: u64) -> bool {
+    let Some(numero) = usize::try_from(numero).ok().filter(|n| *n < CANTIDAD_LLAMADAS) else {
+        return false;
+    };
+    let numero = acotar_indice(numero, CANTIDAD_LLAMADAS);
+    MAPA_PRIVILEGIADAS[numero / 64] & (1u64 << (numero % 64)) != 0
+}
+
 /// Anota en el registro de seguridad las negaciones de derechos y los
 /// cambios con recursos privilegiados.
 fn anotar_seguridad(numero: u64, a0: u64, a1: u64, resultado: &Resultado) {
     use comun::llamadas::evento_seguridad::{CAMBIO_PRIVILEGIADO, SIN_DERECHOS};
     match resultado {
         Err(Error::SinDerechos) => crate::seguridad::registrar_llamada(SIN_DERECHOS, numero, a0, a1),
-        Ok(_) if PRIVILEGIADAS.iter().any(|l| *l as u64 == numero) => {
+        Ok(_) if es_privilegiada(numero) => {
             crate::seguridad::registrar_llamada(CAMBIO_PRIVILEGIADO, numero, a0, a1)
         }
         _ => {}

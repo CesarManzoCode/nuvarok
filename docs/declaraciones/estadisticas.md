@@ -34,7 +34,9 @@ sin copiar nada de otros sistemas ([D-011](../decisiones/D-011.md)); nada propio
 - La ruta son nombres separados por `/`, sin `/` al principio ni al final; la vacía es la raíz. Hasta 256 bytes,
   8 segmentos y 64 bytes por segmento: si no, `ArgumentoInvalido`. Un nodo que no existe es `NoEncontrado`.
 - Si la respuesta no cabe: `BuferChico` con los bytes necesarios en `rdx` (se escribe antes del primer `?`, E-024).
-  Una respuesta de más de 256 KiB es `FueraDeRango`.
+  Una respuesta de más de 256 KiB es `FueraDeRango`. La respuesta se arma primero
+  en 1 KiB y solo si no cabe se arma otra vez con el tamaño entero (2026-12-23:
+  está escrito, sin probar en la máquina real).
 - Si algo bajo candado está tomado, `DebeEsperar`: la biblioteca repite la llamada.
 
 ### Formato (`comun::estadisticas`)

@@ -241,26 +241,39 @@ impl Puerto {
     /// descarta; si siguen activas, se entrega y se vuelve a encolar. Las de
     /// una vez se retiran al entregarse.
     fn sacar(&self, maximo: usize) -> Result<Vec<Paquete>, Error> {
-        let maximo = maximo.min(MAX_LOTE);
+        // La señal nunca está en desacuerdo con las colas: sin ella no hay nada.
+        if self.senales.estado() & senales::LEGIBLE == 0 {
+            return Ok(Vec::new());
+        }
+        // Se mide lo que hay, se reserva sin el candado y se saca solo de eso: lo
+        // que llegue entre medias, o lo de nivel que se vuelve a encolar, lleva una
+        // secuencia mayor que `limite` y queda para la próxima.
+        let (cantidad, ranuras, limite) = {
+            let estado = self.interno.lock();
+            let ranuras = estado.ranuras.len();
+            ((estado.valores.len() + ranuras).min(maximo).min(MAX_LOTE), ranuras, estado.secuencia)
+        };
         let mut salida: Vec<Paquete> = Vec::new();
-        salida.try_reserve_exact(maximo).map_err(|_| Error::SinMemoria)?;
-        let mut rearmar: Vec<Arc<EsperaAsincrona>> = Vec::new();
-        rearmar.try_reserve_exact(maximo).map_err(|_| Error::SinMemoria)?;
-        let mut retiradas: Vec<Arc<EsperaAsincrona>> = Vec::new();
-        retiradas.try_reserve_exact(maximo).map_err(|_| Error::SinMemoria)?;
-        // Las reservas sacadas se sueltan sin el candado: si su dueño ya la
-        // soltó, esta es la última referencia y su `Drop` toma el candado.
-        let mut soltar: Vec<Arc<ReservaPaquete>> = Vec::new();
-        soltar.try_reserve_exact(maximo).map_err(|_| Error::SinMemoria)?;
+        salida.try_reserve_exact(cantidad).map_err(|_| Error::SinMemoria)?;
+        // Lo que se suelta sin el candado: las esperas de una vez, después de
+        // quitar su observador, y las reservas (si su dueño ya la soltó, esta es la
+        // última referencia y su `Drop` toma el candado).
+        let mut soltar: Vec<Pendiente> = Vec::new();
+        soltar.try_reserve_exact(ranuras.min(cantidad)).map_err(|_| Error::SinMemoria)?;
         {
             let mut estado = self.interno.lock();
-            while salida.len() < maximo {
-                let tomar_valor = match (estado.valores.front(), estado.ranuras.front()) {
+            while salida.len() < cantidad {
+                let valor = estado.valores.front().map(|v| v.0);
+                let ranura = estado.ranuras.front().map(|r| r.0);
+                let (tomar_valor, secuencia) = match (valor, ranura) {
                     (None, None) => break,
-                    (Some(_), None) => true,
-                    (None, Some(_)) => false,
-                    (Some(valor), Some(ranura)) => valor.0 < ranura.0,
+                    (Some(v), None) => (true, v),
+                    (None, Some(r)) => (false, r),
+                    (Some(v), Some(r)) => (v < r, v.min(r)),
                 };
+                if secuencia > limite {
+                    break;
+                }
                 if tomar_valor {
                     if let Some((_, paquete)) = estado.valores.pop_front() {
                         salida.push(paquete);
@@ -274,7 +287,7 @@ impl Puerto {
                     Pendiente::Reserva(reserva) => {
                         reserva.en_cola.store(false, Ordering::Release);
                         salida.push(*reserva.paquete.lock());
-                        soltar.push(reserva);
+                        soltar.push(Pendiente::Reserva(reserva));
                     }
                     Pendiente::Espera(espera) => {
                         espera.en_cola.store(false, Ordering::Release);
@@ -285,13 +298,15 @@ impl Puerto {
                                 if actuales != 0 {
                                     paquete.datos[0] = u64::from(actuales);
                                     salida.push(paquete);
-                                    rearmar.push(espera);
+                                    if espera.activa.load(Ordering::Acquire) {
+                                        self.poner_espera(&mut estado, espera);
+                                    }
                                 }
                             }
                             modo_espera::UNA_VEZ => {
                                 salida.push(paquete);
                                 if let Some(quitada) = estado.quitar_registro(&espera) {
-                                    retiradas.push(quitada);
+                                    soltar.push(Pendiente::Espera(quitada));
                                 }
                             }
                             _ => salida.push(paquete),
@@ -299,22 +314,15 @@ impl Puerto {
                     }
                 }
             }
-            for espera in rearmar.drain(..) {
-                if espera.activa.load(Ordering::Acquire)
-                    && !espera.en_cola.load(Ordering::Acquire)
-                    && espera.objeto.senales().estado() & espera.mascara != 0
-                {
-                    self.poner_espera(&mut estado, espera);
-                }
-            }
             if estado.vacio() {
                 self.senales.limpiar(senales::LEGIBLE);
             }
         }
-        for espera in &retiradas {
-            espera.objeto.senales().quitar_observador(&espera.observador);
+        for pendiente in &soltar {
+            if let Pendiente::Espera(espera) = pendiente {
+                espera.objeto.senales().quitar_observador(&espera.observador);
+            }
         }
-        drop(soltar);
         Ok(salida)
     }
 
