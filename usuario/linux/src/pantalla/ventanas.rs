@@ -187,6 +187,15 @@ pub fn geometria(c: &Cliente, s: u32) -> Caja {
     }
 }
 
+/// Deja transparente `zona` de un lienzo de `ancho` puntos por renglón.
+fn borrar(lienzo: &mut [u32], ancho: usize, zona: Caja) {
+    for y in zona.y as usize..zona.abajo() as usize {
+        if let Some(r) = lienzo.get_mut(y * ancho + zona.x as usize..y * ancho + zona.derecha() as usize) {
+            r.fill(0);
+        }
+    }
+}
+
 impl Servidor {
     /// La ventana de la superficie raíz `s`.
     pub fn ventana_de(&self, cliente: u64, s: u32) -> Option<usize> {
@@ -869,23 +878,36 @@ impl Servidor {
             if zona.vacia() {
                 continue;
             }
-            let filas = zona.y as usize..zona.abajo() as usize;
-            let columnas = zona.x as usize..zona.derecha() as usize;
-            for y in filas.clone() {
-                if let Some(r) = v.lienzo.get_mut(y * ancho + columnas.start..y * ancho + columnas.end) {
-                    r.fill(0);
-                }
-            }
             let lienzo = &mut v.lienzo;
-            superficie::recorrer(&c.superficies, s, &mut |_, sup, x, y| sup.pintar(lienzo, ancho, zona, x - g.x, y - g.y));
+            // Si lo de más atrás tapa la zona, se copia tal cual; si no, antes
+            // se deja transparente.
+            let mut primera = true;
+            superficie::recorrer(&c.superficies, s, &mut |_, sup, x, y| {
+                let (x, y) = (x - g.x, y - g.y);
+                let limpio = primera && sup.tapa(zona, x, y);
+                if primera && !limpio {
+                    borrar(lienzo, ancho, zona);
+                }
+                primera = false;
+                sup.pintar(lienzo, ancho, zona, x, y, limpio);
+            });
+            if primera {
+                borrar(lienzo, ancho, zona);
+            }
             let Some((memoria, _)) = &v.memoria else { continue };
-            let mut renglon = Vec::with_capacity(columnas.len() * 4);
+            // Se pasa a alfa suelto en el mismo lienzo y de él se escribe: fuera
+            // de la zona no se vuelve a leer y dentro se rehace cada vez. Si la
+            // zona es de lado a lado van varios renglones en cada escritura.
+            let columnas = zona.x as usize..zona.derecha() as usize;
+            let por_vez = if columnas.len() == ancho { (16 * 1024 / ancho).max(1) } else { 1 };
+            let abajo = zona.abajo() as usize;
             let mut fallo = None;
-            for y in filas {
-                let Some(r) = v.lienzo.get(y * ancho + columnas.start..y * ancho + columnas.end) else { break };
-                renglon.clear();
-                r.iter().for_each(|p| renglon.extend_from_slice(&superficie::sin_premultiplicar(*p).to_le_bytes()));
-                if let Err(e) = memoria.escribir(((y * ancho + columnas.start) * 4) as u64, &renglon) {
+            for y in (zona.y as usize..abajo).step_by(por_vez) {
+                let desde = y * ancho + columnas.start;
+                let largo = (por_vez.min(abajo - y) - 1) * ancho + columnas.len();
+                let Some(r) = v.lienzo.get_mut(desde..desde + largo) else { break };
+                r.iter_mut().filter(|p| **p >> 24 != 255).for_each(|p| *p = superficie::sin_premultiplicar(*p));
+                if let Err(e) = memoria.escribir((desde * 4) as u64, superficie::como_bytes(r)) {
                     fallo = Some(e);
                     break;
                 }
