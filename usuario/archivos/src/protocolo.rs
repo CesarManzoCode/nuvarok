@@ -197,6 +197,7 @@ pub mod operacion {
     /// movido: `a` = base y cuerpo: ruta (sin enlaces; vacía = la propia base)
     /// de un directorio que lo contiene. Cuerpo de la respuesta: la ruta desde
     /// ese directorio (vacía si son el mismo). `NoExiste` si no está debajo.
+    /// Tampoco pide permiso para recorrer la ruta.
     pub const UBICAR: u32 = 41;
     /// Cede lo que esta conexión tiene abierto (`manija`) a quien ella le pase la
     /// manija del núcleo que viene en la respuesta. Vale una sola vez, y mientras
@@ -223,7 +224,8 @@ pub mod resolver {
     /// Antes de nada comprueba que unos directorios abiertos sigan donde se
     /// cree. Tras la ruta van la cantidad (u32) y de cada uno: el archivo
     /// abierto (u32), y la base (u32) y la ruta (vacía = la propia base) donde
-    /// debe estar. Uno sin ningún nombre ya no está en ninguna parte: vale.
+    /// debe estar. Uno sin ningún nombre ya no está en ninguna parte: vale. No
+    /// pide permiso para recorrer esas rutas.
     pub const COMPROBAR: u32 = 1 << 17;
     /// Con `COMPROBAR`: alguno ya no está ahí, y no se hizo nada. Los atributos
     /// son los suyos.

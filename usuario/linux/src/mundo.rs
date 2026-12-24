@@ -186,7 +186,7 @@ pub fn obtener(nombre: &str) -> Res<Arc<Mundo>> {
 /// La distribución en la que está montado `m`; `None` si ya se desmontó.
 pub fn de_montaje(m: &Arc<crate::archivos::montajes::Montaje>) -> Option<Arc<Mundo>> {
     let mundos = contexto().mundos.tomar().clone();
-    mundos.into_iter().find(|x| x.montajes.lista.tomar().iter().any(|y| Arc::ptr_eq(m, y)))
+    mundos.into_iter().find(|x| x.montajes.lista.tomar().iter().any(|y| y.id == m.id))
 }
 
 /// Las instaladas, la predeterminada primero.
@@ -591,18 +591,19 @@ pub fn superponer_texto(mundo: &Mundo, punto: &str, texto: String) {
 /// Tapa `punto` con lo que diga `contenido`; devuelve el número del montaje.
 fn superponer(mundo: &Mundo, punto: &[u8], contenido: Contenido) -> u32 {
     let debajo = format!("{}{}", mundo.raiz, String::from_utf8_lossy(punto));
-    let mut lista = mundo.montajes.lista.tomar();
     let id = crate::archivos::montajes::numero_nuevo();
-    let padre = lista.iter().find(|m| m.punto == b"/").map_or(1, |m| m.id);
-    lista.push(Arc::new(Montaje {
+    mundo.montajes.agregar(Montaje {
         id,
-        padre,
+        padre: id,
         punto: punto.to_vec(),
+        sistema: id,
+        dentro: b"/".to_vec(),
+        conjunto: Arc::downgrade(&mundo.montajes),
         raiz: Arc::new(Superpuesto { debajo, nodo: u64::from(id), contenido }),
         fuente: String::from("nuvarok"),
         tipo: String::from("nuvarok"),
         opciones: String::from("ro"),
         solo_lectura: true,
-    }));
+    });
     id
 }

@@ -1240,17 +1240,12 @@ fn renombrar(h: &Hilo, dirfd_viejo: i32, viejo: u64, dirfd_nuevo: i32, nuevo: u6
     }
     let otro_es_dir =
         banderas == INTERCAMBIAR && n.dir.nodo.buscar(h, &n.nombre)?.estado(h)?.es(modo::DIRECTORIO);
-    v.dir.nodo.renombrar(h, &v.nombre, &n.dir.nodo, &n.nombre, banderas)?;
-    if antes != despues {
-        if banderas == INTERCAMBIAR {
-            // Por un nombre que no puede existir, para no mezclar los dos.
-            let paso = hijo(padre(&antes), b"\0");
-            rutas::renombrado(h, &antes, &paso, es_dir);
-            rutas::renombrado(h, &despues, &antes, otro_es_dir);
-            rutas::renombrado(h, &paso, &despues, es_dir);
-        } else {
-            rutas::renombrado(h, &antes, &despues, es_dir);
-        }
+    if es_dir || otro_es_dir {
+        rutas::renombrar_directorio(h, (&v.dir, &v.nombre, es_dir), (&n.dir, &n.nombre, otro_es_dir), || {
+            v.dir.nodo.renombrar(h, &v.nombre, &n.dir.nodo, &n.nombre, banderas)
+        })?;
+    } else {
+        v.dir.nodo.renombrar(h, &v.nombre, &n.dir.nodo, &n.nombre, banderas)?;
     }
     let galleta = GALLETA.fetch_add(1, Ordering::Relaxed);
     let directorio = if es_dir { en::ES_DIRECTORIO } else { 0 };
@@ -1384,8 +1379,8 @@ fn entradas(h: &Hilo, fd: i32, destino: u64, maximo: usize, nueva: bool) -> Res 
 
 fn directorio_actual(h: &Hilo, destino: u64, largo: u64) -> Res {
     let contexto = h.rutas();
-    let actual = contexto.actual.tomar().ruta.clone();
-    let raiz = contexto.raiz.tomar().ruta.clone();
+    let actual = contexto.actual().ruta;
+    let raiz = contexto.raiz().ruta;
     let mut v: Vec<u8> = match debajo_de(&actual, &raiz) {
         Some(r) => reales::unir(b"/", r),
         None => {
@@ -1426,7 +1421,7 @@ fn directorio_sostenido(h: &Hilo, dirfd: i32, ruta: &[u8]) -> Res<Lugar> {
 fn cambiar_directorio(h: &Hilo, dirfd: i32, ruta: u64) -> Res {
     let ruta = usuario::leer_ruta(ruta)?;
     let lugar = directorio_sostenido(h, dirfd, &ruta)?;
-    *h.rutas().actual.tomar() = lugar;
+    h.rutas().fijar_actual(lugar);
     Ok(0)
 }
 
@@ -1434,7 +1429,7 @@ fn cambiar_a_abierto(h: &Hilo, fd: i32) -> Res {
     let a = obtener(h, fd)?;
     let lugar = a.lugar().ok_or(Errno::ENOTDIR)?;
     let lugar = para_entrar(h, lugar)?;
-    *h.rutas().actual.tomar() = lugar;
+    h.rutas().fijar_actual(lugar);
     Ok(0)
 }
 
@@ -1444,7 +1439,7 @@ fn cambiar_raiz(h: &Hilo, ruta: u64) -> Res {
     if !h.credenciales().puede_en_su_espacio(CAP_RAIZ) {
         return Err(Errno::EPERM);
     }
-    *h.rutas().raiz.tomar() = lugar;
+    h.rutas().fijar_raiz(lugar);
     Ok(0)
 }
 
@@ -1481,7 +1476,7 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         Ok(String::from_utf8_lossy(&usuario::leer_cadena(dir, 4095, Errno::ENAMETOOLONG)?).into_owned())
     };
     let punto = usuario::leer_ruta(punto)?;
-    let destino = rutas::resolver(h, ACTUAL, &punto, Opciones::default())?;
+    let mut destino = rutas::resolver(h, ACTUAL, &punto, Opciones::default())?;
     let montajes = &h.proceso.mundo.montajes;
     // Sin espacios de montaje separados no hay propagación que cambiar.
     if banderas & PROPAGACION != 0 && banderas & (REMONTAR | ENLAZADO | MOVER) == 0 {
@@ -1495,12 +1490,8 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         }
     }
     if banderas & REMONTAR != 0 {
-        let mut lista = montajes.lista.tomar();
-        let m = lista.iter_mut().rev().find(|m| m.punto == destino.ruta).ok_or(Errno::EINVAL)?;
-        let mut nuevo = (**m).clone();
-        nuevo.solo_lectura = solo_lectura;
-        nuevo.opciones = opciones;
-        *m = Arc::new(nuevo);
+        montajes.remontar(&destino.ruta, opciones, solo_lectura)?;
+        rutas::recortar_cambios(h);
         return Ok(0);
     }
     if banderas & MOVER != 0 {
@@ -1512,25 +1503,33 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         if debajo_de(&destino.ruta, &origen.ruta).is_some() {
             return Err(Errno::ELOOP);
         }
-        rutas::renombrado(h, &origen.ruta, &destino.ruta, true);
+        let padre = destino.montaje.as_ref().ok_or(Errno::EINVAL)?.id;
+        montajes.mover(&origen.ruta, &destino.ruta, padre)?;
+        rutas::recortar_cambios(h);
         return Ok(0);
     }
     if banderas & ENLAZADO != 0 {
         let fuente_ruta = usuario::leer_ruta(fuente)?;
-        let origen = rutas::resolver(h, ACTUAL, &fuente_ruta, Opciones::default())?;
+        // Abierto: se enlaza ese directorio, se llame como se llame después.
+        let abierto = rutas::abrir(h, ACTUAL, &fuente_ruta, o::RUTA, 0)?;
+        // Que nada cambie de nombre hasta que esté en la lista.
+        let _turno = rutas::RENOMBRANDO.tomar();
+        let origen = abierto.lugar().ok_or(Errno::EINVAL)?;
+        destino.corregir();
         let es_dir = |l: &Lugar| -> Res<bool> { Ok(l.nodo.estado(h)?.es(modo::DIRECTORIO)) };
         if es_dir(&origen)? != es_dir(&destino)? {
             return Err(Errno::ENOTDIR);
         }
         let de = origen.montaje.as_ref().ok_or(Errno::EINVAL)?;
         let lista = montajes.lista.tomar().clone();
-        montajes.montar(&destino.ruta, origen.nodo.clone(), &de.fuente, &de.tipo, &de.opciones, de.solo_lectura);
+        let dentro = de.por_dentro(&origen.ruta).ok_or(Errno::EINVAL)?;
+        montajes.enlazar(&destino.ruta, origen.nodo.clone(), de, dentro);
         // Con `MS_REC`, también lo que había montado debajo.
         if banderas & RECURSIVO != 0 {
             for m in lista {
                 if let Some(resto) = debajo_de(&m.punto, &origen.ruta).filter(|r| !r.is_empty()) {
                     let en = hijo(&destino.ruta, resto);
-                    montajes.montar(&en, m.raiz.clone(), &m.fuente, &m.tipo, &m.opciones, m.solo_lectura);
+                    montajes.enlazar(&en, m.raiz.clone(), &m, m.dentro.clone());
                 }
             }
         }
@@ -1593,7 +1592,7 @@ fn en_uso(h: &Hilo, punto: &[u8]) -> bool {
     crate::proceso::TABLA.todos().iter().filter(|p| Arc::ptr_eq(&p.mundo, &h.proceso.mundo)).any(|p| {
         p.hilos().iter().any(|hilo| {
             let rutas = hilo.rutas();
-            let actual = dentro(&rutas.actual.tomar().ruta);
+            let actual = dentro(&rutas.actual().ruta);
             actual
                 || hilo.descriptores().todos().iter().any(|(_, d)| {
                     d.abierto.lugar().is_some_and(|l| l.montaje.is_some() && dentro(&l.ruta))

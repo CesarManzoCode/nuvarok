@@ -12,7 +12,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::any::Any;
@@ -28,6 +28,7 @@ use nv::Memoria;
 use nv::interfaz::mapeo;
 use nv::sinc::Mutex;
 
+use super::rutas::{Par, debajo_de, trasladar};
 use crate::archivo::{
     Archivo, CambioEstado, Entrada, Estado, EstadoVolumen, Mapeable, Marca, Nodo, modo, numero_aparato, o,
 };
@@ -82,8 +83,9 @@ pub struct Manija {
     pub cliente: Arc<Cliente>,
     pub id: u32,
     /// Lo mismo en las conexiones de otras identidades que lo usaron, con su
-    /// número allí (0 = en su espacio de nombres no se ve).
-    compartida: Mutex<Vec<(Arc<Cliente>, u32)>>,
+    /// número allí (0 = no se le puede dar). No sostiene esas conexiones: al
+    /// cerrarse una, lo suyo ya se cerró.
+    compartida: Mutex<Vec<(Weak<Cliente>, u32)>>,
 }
 
 impl Manija {
@@ -93,18 +95,21 @@ impl Manija {
 
     /// Su número en la conexión de `c`. Si lo abrió otra identidad, su conexión se
     /// lo cede a la de `c` la primera vez.
-    fn numero_en(&self, c: &Credenciales) -> Option<u32> {
+    pub fn numero_en(&self, c: &Credenciales) -> Option<u32> {
         if Arc::ptr_eq(&self.cliente, &c.archivos) {
             return Some(self.id);
         }
-        let anotado = |v: &[(Arc<Cliente>, u32)]| v.iter().find(|(x, _)| Arc::ptr_eq(x, &c.archivos)).map(|(_, id)| *id);
+        let anotado = |v: &[(Weak<Cliente>, u32)]| {
+            v.iter().find(|(x, _)| x.as_ptr() == Arc::as_ptr(&c.archivos)).map(|(_, id)| *id)
+        };
         let hay = anotado(&self.compartida.tomar());
         let id = match hay {
             Some(id) => id,
             None => {
                 let nuevo = match self.cliente.ceder(self.id).and_then(|m| c.archivos.recibir(&m)) {
                     Ok(id) => id,
-                    Err(e) if e.es(ErrorArchivos::NoExiste) => 0,
+                    // Ni en su espacio de nombres se ve, ni la revocada vuelve.
+                    Err(e) if e.es(ErrorArchivos::NoExiste) || e.es(ErrorArchivos::Revocada) => 0,
                     Err(_) => return None,
                 };
                 let mut v = self.compartida.tomar();
@@ -118,7 +123,8 @@ impl Manija {
                         otro
                     }
                     None => {
-                        v.push((c.archivos.clone(), nuevo));
+                        v.retain(|(x, _)| x.strong_count() != 0);
+                        v.push((Arc::downgrade(&c.archivos), nuevo));
                         nuevo
                     }
                 }
@@ -137,7 +143,9 @@ impl Drop for Manija {
         // Si la conexión se revocó, el servicio ya lo cerró.
         let _ = self.cliente.cerrar(self.id);
         for (cliente, id) in self.compartida.tomar().drain(..) {
-            if id != 0 {
+            if id != 0
+                && let Some(cliente) = cliente.upgrade()
+            {
                 let _ = cliente.cerrar(id);
             }
         }
@@ -240,7 +248,8 @@ impl Real {
         Real::con(ruta, None)
     }
 
-    fn con(ruta: Vec<u8>, manija: Option<Arc<Manija>>) -> Arc<Real> {
+    /// El que está abierto en `manija`.
+    pub fn con(ruta: Vec<u8>, manija: Option<Arc<Manija>>) -> Arc<Real> {
         Arc::new(Real { ruta, manija, bajo: Vec::new(), reciente: Mutex::new(None), destino: Mutex::new(None) })
     }
 
@@ -271,6 +280,23 @@ impl Real {
             reciente: Mutex::new(None),
             destino: Mutex::new(None),
         }))
+    }
+
+    /// El mismo tras cambiar de nombre esos directorios; `None` si no le toca.
+    pub fn renombrado(&self, pares: &[Par]) -> Option<Arc<Real>> {
+        let ruta = trasladar(&self.ruta, pares)?;
+        let (mut manija, mut bajo) = (self.manija.clone(), Vec::new());
+        if !self.bajo.is_empty() {
+            let apertura = &self.ruta[..self.ruta.len().saturating_sub(self.bajo.len())];
+            let apertura = apertura.strip_suffix(b"/").unwrap_or(apertura);
+            let ahora = trasladar(apertura, pares);
+            match debajo_de(&ruta, ahora.as_deref().unwrap_or(apertura)) {
+                Some(resto) => bajo = resto.to_vec(),
+                // Salió de debajo de la apertura.
+                None => manija = None,
+            }
+        }
+        Some(Arc::new(Real { ruta, manija, bajo, reciente: Mutex::new(None), destino: Mutex::new(None) }))
     }
 
     /// `nombre` dentro de él, visto desde `manija`. Nunca empieza con `/`: para

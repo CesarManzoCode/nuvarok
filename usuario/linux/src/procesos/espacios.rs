@@ -102,7 +102,7 @@ fn usuario_nuevo(h: &Hilo, c: &Credenciales) -> Res<Arc<Credenciales>> {
     // Quien no tiene número en el suyo no puede dárselo a otro, y con la raíz
     // cambiada las capacidades nuevas dejarían salir de ella.
     let con_numeros = c.espacio.as_ref().is_none_or(|e| e.con_uid() && e.con_gid());
-    if !con_numeros || h.rutas().raiz.tomar().ruta != b"/" {
+    if !con_numeros || h.rutas().raiz().ruta != b"/" {
         return Err(Errno::EPERM);
     }
     let nuevo = EspacioUsuario { numero: numero_nuevo(), padre: c.espacio.clone(), nivel, mapas: Mutex::new(Mapas::default()) };
