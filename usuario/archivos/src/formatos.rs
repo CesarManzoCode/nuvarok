@@ -107,6 +107,10 @@ pub struct Formato {
     pub reconocer: fn(&mut CacheBloques) -> bool,
     /// Monta el aparato (la caché de bloques) con las opciones dadas.
     pub montar: fn(CacheBloques, OpcionesMontaje) -> Result<Box<dyn VolumenMontado>, FalloMontaje>,
+    /// Lo que solo mira se puede cortar en cualquier lectura del aparato
+    /// (`ErrorBloques::Pendiente`) y repetir entero: el error sale tal cual, sin
+    /// tomarse por un daño ni probar con otra copia, y no queda nada a medias.
+    pub repetible: bool,
 }
 
 /// Un volumen de un formato concreto `V`, con la manera de desmontarlo.
@@ -190,6 +194,7 @@ macro_rules! formato_de_crate {
                     $explicar,
                 )) as ::alloc::boxed::Box<dyn $crate::formatos::VolumenMontado>)
             },
+            repetible: false,
         }
     };
 }
@@ -205,13 +210,16 @@ pub fn formatos_del_sistema() -> Vec<Formato> {
             |aparato, opciones| fat::montar(aparato, opciones).map_err(FalloMontaje::sin_motivo),
             |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
         ),
-        formato_de_crate!(
-            "ext4",
-            ext4,
-            |aparato, opciones| ext4::montar_explicado(aparato, opciones)
-                .map_err(|f| FalloMontaje { error: f.error, motivo: f.motivo }),
-            |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
-        ),
+        Formato {
+            repetible: true,
+            ..formato_de_crate!(
+                "ext4",
+                ext4,
+                |aparato, opciones| ext4::montar_explicado(aparato, opciones)
+                    .map_err(|f| FalloMontaje { error: f.error, motivo: f.motivo }),
+                |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
+            )
+        },
         formato_de_crate!(
             "btrfs",
             btrfs,

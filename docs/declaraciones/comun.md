@@ -100,7 +100,10 @@ núcleo. La implementan los manejadores de almacenamiento (la pieza [disco](disc
   número de bloque, `vaciar` (vuelve con todo lo escrito en el medio
   permanente) y `solo_lectura` (por defecto `false`). `escribir_despues` es para lo
   que ya está a salvo en un diario: `vaciar` no lo espera, `asentar` sí (por defecto
-  son `escribir` y `vaciar`).
+  son `escribir` y `vaciar`); `asentar_pronto` avisa que falta poco para pedirlo. Una caché puede dar
+  `vaciar` por bueno sin haberlo terminado si garantiza el orden y dice aparte cuándo llegó
+  ([archivos](archivos.md)). `ErrorBloques::Pendiente` no es un fallo: lo da solo a quien avisó que no
+  esperaría, y la operación se repite entera.
 - Contrato: el búfer mide `n * tamano_bloque` con `n >= 1` o es
   `LargoInvalido`; un rango que pasa del final es `FueraDeRango`; en los dos
   casos no se toca nada. Una lectura ve lo escrito antes aunque no haya

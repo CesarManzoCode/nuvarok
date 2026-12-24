@@ -51,11 +51,12 @@ use nv::interfaz::{MEMORIA_REDIMENSIONABLE, OperacionPaginador, Paquete, derecho
 use nv::tiempo::Instante;
 use nv::{Error, Memoria, eprintln};
 use comun::archivos::ErrorArchivos;
+use comun::bloques::ErrorBloques;
 
-use crate::estado::{Ctx, Fallo, Mapeo, Salida, credencial_en};
+use crate::estado::{Ctx, Fallo, Mapeo, QueAplazado, Salida, credencial_en};
 use crate::paginas::{Anticipo, IdVolumen, PAGINA, Secuencia};
 use crate::protocolo::{Peticion, mapear};
-use crate::servicio::{BASE_PAGINADOR, CLAVE_MARCA, Servicio};
+use crate::servicio::{BASE_PAGINADOR, CLAVE_MARCA, INTENTOS_SIN_ESPERAR, Servicio};
 
 /// Bytes que se entregan de una vez, como mucho, a quien va en secuencia.
 const BYTES_ENTREGA: u64 = 256 * 1024;
@@ -226,10 +227,18 @@ impl Servicio {
 
     // ---- Paquetes del paginador -----------------------------------------
 
-    pub(crate) fn atender_paginador(&mut self, p: Paquete) {
+    /// `intentos` son las veces que ya se aplazó.
+    pub(crate) fn atender_paginador(&mut self, p: Paquete, intentos: u32) {
         let id = p.clave - BASE_PAGINADOR;
         match p.tipo {
-            paquete::PAGINADOR_LEER => self.servir_lectura(id, p.datos[1], p.datos[2]),
+            paquete::PAGINADOR_LEER => {
+                let antes = self.esperar_lecturas(intentos >= INTENTOS_SIN_ESPERAR);
+                let falta = !self.servir_lectura(id, p.datos[1], p.datos[2]);
+                if falta {
+                    self.aplazar(QueAplazado::Pagina(p), intentos);
+                }
+                self.esperar_lecturas(antes);
+            }
             paquete::PAGINADOR_ESCRIBIR => {
                 if let Some(m) = self.mapeos.get_mut(&id) {
                     m.posible_sucio = true;
@@ -240,9 +249,10 @@ impl Servicio {
         }
     }
 
-    /// Entrega al cliente las páginas que faltan, sacadas de la caché.
-    fn servir_lectura(&mut self, id: u64, desplazamiento: u64, largo: u64) {
-        let Some(m) = self.mapeos.get(&id) else { return };
+    /// Entrega al cliente las páginas que faltan, sacadas de la caché. `false` si hay
+    /// que repetirlo cuando llegue lo que falta.
+    fn servir_lectura(&mut self, id: u64, desplazamiento: u64, largo: u64) -> bool {
+        let Some(m) = self.mapeos.get(&id) else { return true };
         let (vid, nodo, mut sec) = (m.volumen, m.ubicacion.nodo, m.secuencia);
         let fin = desplazamiento + largo;
         let en_secuencia = desplazamiento == sec.fin_esperado;
@@ -261,9 +271,13 @@ impl Servicio {
             Some(vol) => self
                 .paginas
                 .leer(vid, vol.volumen.como_sistema(), nodo, desplazamiento, datos, &mut sec)
-                .map_err(|_| Error::Hardware),
+                .map_err(|e| if e == ErrorArchivos::Bloques(ErrorBloques::Pendiente) { Error::DebeEsperar } else { Error::Hardware }),
             None => Err(Error::EstadoIncorrecto),
         };
+        if leido == Err(Error::DebeEsperar) {
+            self.trabajo = buf;
+            return false;
+        }
         let entrega = leido.and_then(|n| {
             datos[n..].fill(0);
             self.entregar(id, desplazamiento, datos).or_else(|e| {
@@ -298,6 +312,7 @@ impl Servicio {
                 }
             }
         }
+        true
     }
 
     /// Mueve páginas enteras al objeto de un mapeo. Pasan por una memoria que se
@@ -363,8 +378,12 @@ impl Servicio {
             eprintln!("archivos: ConsultarSucias del mapeo {} falló: {} ({:?})", id, e.nombre(), e);
             return;
         }
+        // Lo que está sucio en el núcleo se recibe entero ahora: no se puede dejar a
+        // medias aunque se esté atendiendo algo que no espera.
+        let antes = self.esperar_lecturas(true);
         self.drenar_paginador();
         self.marcar_escritas();
+        self.esperar_lecturas(antes);
     }
 
     /// Atiende los paquetes `PAGINADOR_SUCIAS`, que ya están en el puerto
@@ -389,7 +408,7 @@ impl Servicio {
             }
             match self.puerto.esperar_uno(Instante::ahora().plazo()) {
                 Ok(p) if p.clave == CLAVE_MARCA => return,
-                Ok(p) if p.clave >= BASE_PAGINADOR => self.atender_paginador(p),
+                Ok(p) if p.clave >= BASE_PAGINADOR => self.atender_paginador(p, 0),
                 Ok(p) => {
                     if !self.pendientes.iter().any(|x| x.clave == p.clave) {
                         self.pendientes.push_back(p);

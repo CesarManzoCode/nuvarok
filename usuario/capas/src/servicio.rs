@@ -419,6 +419,7 @@ impl Servicio {
                 ErrorBloques::FueraDeRango { .. } => Error::FueraDeRango,
                 ErrorBloques::LargoInvalido { .. } => Error::ArgumentoInvalido,
                 ErrorBloques::Aparato(_) => Error::Hardware,
+                ErrorBloques::Pendiente => Error::DebeEsperar,
             }
         })
     }

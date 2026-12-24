@@ -19,22 +19,28 @@
 //! El vaciado va **por partes** ([`Vaciado`]): un tramo de tiempo acotado y
 //! vuelta a atender a los clientes, hasta terminar. En un medio lento, llevar
 //! todo de una vez dejaba a todos los clientes esperando más que su plazo
-//! (E-271). Cuanto más pasa lo sucio de su máximo, más largo es el tramo: así
-//! quien escribe más rápido que el medio va al paso del medio. Después de cada
+//! (E-271). Después de cada
 //! tramo los clientes tienen un turno igual de largo: quien hace una petición
-//! tras otra no espera un tramo por cada una (E-279). Solo a quien escribe con
-//! lo sucio pasado de su máximo se le corta el turno.
+//! tras otra no espera un tramo por cada una (E-279).
 //!
 //! # Lo que no detiene a los clientes
-//! Escribir en un disco lo hace otro hilo (`escritor`), a partir de una copia: el
-//! servicio le da una parte de lo sucio, sigue atendiendo y continúa el vaciado
-//! cuando le avisa (`CLAVE_ESCRITO`). Un `VACIAR` de un archivo también espera
-//! así a sus bloques y se contesta al terminar (`avanzar_asegurados`); la
-//! barrera del formato, que viene después, sí se atiende entera. Solo quien
-//! escribe con lo sucio pasado de su máximo hace que se espere al escritor.
+//! El servicio no espera al medio (E-306):
+//! - **Escribir** en un disco lo hace otro hilo (`escritor`), en orden, a partir de
+//!   copias; ni las barreras de los formatos esperan. Un `VACIAR` se contesta
+//!   cuando lo suyo ya llegó (`avanzar_asegurados`).
+//! - **Leer** lo hace otro (`lector`), en los formatos que se pueden repetir. Una
+//!   petición que solo mira se corre sin esperar: si le falta algo del aparato, se
+//!   encarga, la petición se **aplaza** y se repite entera cuando llega. Una que
+//!   cambia algo no se puede cortar a medias: antes se mira así lo que va a
+//!   necesitar (`calentar`) y después corre esperando lo poco que falte. Lo mismo con
+//!   las páginas de lo mapeado y con lo que se anticipa.
+//! - Quien **escribe** con lo sucio pasado de su máximo se aplaza hasta que baje: va
+//!   al paso del medio él, y no los demás.
 //!
-//! Lo que se lee por adelantado va igual: primero se contesta, y las páginas
-//! siguientes se traen por partes entre tanda y tanda de peticiones.
+//! Sí se espera al desmontar, al dormir y cuando falta memoria.
+//!
+//! Lo que se lee por adelantado va después de contestar, por partes entre tanda y
+//! tanda de peticiones.
 //!
 //! # Energía
 //! Como `disco` y `red`: `SUSPENDIENDO` lleva **todo** al medio antes de dar
@@ -61,16 +67,18 @@ use nv::interfaz::{Paquete, modo_espera, senales};
 use nv::tiempo::{Instante, monotonico, pared};
 use nv::{Canal, Error, Grupo, Memoria, Paginador, Puerto, eprintln};
 use comun::archivos::{Credencial, ErrorArchivos, Permisos, Tiempo};
+use comun::bloques::ErrorBloques;
 
 use crate::bloques::CacheBloques;
 use crate::codec::{Escritor, Lector};
 use crate::estado::{
-    Asegurando, Candado, Compartido, Conexion, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Mapeo, Montaje, Salida, Ubicacion, Volumen,
+    Aplazado, Asegurando, Candado, Compartido, Conexion, Ctx, Espacio, Espera, Fallo, IdEspacio, IdMontaje, Mapeo, Montaje,
+    QueAplazado, Salida, Ubicacion, Volumen,
 };
 use crate::formatos::Formato;
-use crate::paginas::{CachePaginas, IdVolumen};
+use crate::paginas::{Anticipo, CachePaginas, IdVolumen, Secuencia};
 use crate::protocolo::{
-    Configuracion, Estadisticas, Peticion, Respuesta, codificar_error, operacion,
+    Configuracion, Estadisticas, Peticion, Respuesta, abrir, codificar_error, operacion,
 };
 
 /// Las claves de conexión van desde aquí.
@@ -82,8 +90,10 @@ const CLAVE_GRUPO: u64 = 2;
 const CLAVE_DIFERIDO: u64 = 3;
 /// Marca que el servicio se pone a sí mismo (`mapeos.rs#drenar_paginador`).
 pub(crate) const CLAVE_MARCA: u64 = 4;
-/// Un escritor terminó lo que tenía.
+/// Algo salió de la cola de un escritor.
 pub(crate) const CLAVE_ESCRITO: u64 = 5;
+/// Un lector trajo algo.
+pub(crate) const CLAVE_LEIDO: u64 = 6;
 
 /// Nombre con que el servicio se anota para los eventos de energía.
 const NOMBRE_ENERGIA: &str = "archivos";
@@ -103,9 +113,17 @@ const ESPERA_PRESION_NS: i64 = 1_000_000_000;
 /// Espera tras la que se reintenta cerrar una caché de bloques que falló.
 const ESPERA_CIERRE_NS: i64 = 1_000_000_000;
 
-/// Cada cuánto se mira si un escritor terminó, por si su aviso no cupo en el
-/// puerto.
-const ESPERA_ESCRITOR_NS: i64 = 100_000_000;
+/// Cada cuánto se mira si un escritor o un lector terminó, por si su aviso no cupo
+/// en el puerto.
+const ESPERA_AVISO_NS: i64 = 100_000_000;
+/// Veces que algo se corre sin esperar al aparato; después, esperando: así termina
+/// aunque lo que trae se vaya antes de usarse.
+pub(crate) const INTENTOS_SIN_ESPERAR: u32 = 64;
+/// Anticipos que se le encargan al lector a la vez.
+const ANTICIPOS_A_LA_VEZ: usize = 2;
+/// Tras un fallo al llevar algo al formato, cuánto no se aplaza a quien escribe: lo
+/// sucio puede no bajar nunca.
+const SIN_FRENO_TRAS_FALLO_NS: i64 = 5_000_000_000;
 
 /// Peticiones de una misma conexión que se atienden antes de mirar a las demás.
 const PETICIONES_POR_TURNO: usize = 64;
@@ -120,11 +138,8 @@ const BLOQUES_POR_BARRERA: usize = 8192;
 /// Páginas de otros archivos que van con el que se pide asegurar: lo que pesa
 /// una barrera (4 MiB).
 const PAGINAS_ACOMPANANTES: usize = 1024;
-/// Cuánto dura el tramo de vaciado entre dos tandas de peticiones: con lo sucio
-/// dentro de su máximo, pasado el máximo y pasado el doble.
+/// Cuánto dura el tramo de vaciado entre dos tandas de peticiones.
 const TRAMO_NS: i64 = 100_000_000;
-const TRAMO_CON_EXCESO_NS: i64 = 1_000_000_000;
-const TRAMO_CON_DOBLE_NS: i64 = 5_000_000_000;
 
 /// Un vaciado en curso: qué falta llevar al medio. Avanza por pasos.
 pub(crate) struct Vaciado {
@@ -185,6 +200,10 @@ pub struct Servicio {
     pub(crate) trabajo: Vec<u8>,
     /// Los `VACIAR` sin contestar, en el orden en que llegaron.
     pub(crate) asegurando: VecDeque<Asegurando>,
+    /// Lo que se repite cuando llegue lo que espera, en el orden en que llegó.
+    pub(crate) aplazados: Vec<Aplazado>,
+    /// Lo que se está haciendo no espera al aparato.
+    pub(crate) sin_esperar: bool,
     /// Candados de tramos de cada nodo de cada volumen.
     pub(crate) candados: BTreeMap<(IdVolumen, u64), Vec<Candado>>,
     /// Para los nombres de paso (sin nombre, intercambiar).
@@ -203,8 +222,8 @@ pub struct Servicio {
     pub(crate) turno_hasta: i64,
     /// Algún cliente pidió algo desde que empezó el último tramo.
     pub(crate) hubo_peticion: bool,
-    /// Alguien escribió con lo sucio pasado de su máximo: toca un tramo ya.
-    pub(crate) frenar: bool,
+    /// Cuándo falló por última vez llevar algo al formato (reloj monotónico, ns).
+    pub(crate) fallo_al_vaciar: Option<i64>,
     /// La hora de la petición que se atiende (reloj de pared).
     pub(crate) hora: Tiempo,
     /// El instante de la petición que se atiende (reloj monotónico, ns).
@@ -265,6 +284,29 @@ fn nombre_de_operacion(op: u32) -> &'static str {
     }
 }
 
+/// Si la petición solo mira: se puede cortar en cualquier lectura y repetir entera.
+fn solo_mira(p: &Peticion) -> bool {
+    match p.operacion {
+        operacion::ABRIR | operacion::RESOLVER => p.opciones & (abrir::CREAR | abrir::TRUNCAR) == 0,
+        operacion::LEER
+        | operacion::LEER_MEMORIA
+        | operacion::ATRIBUTOS
+        | operacion::ATRIBUTOS_RUTA
+        | operacion::LEER_DIRECTORIO
+        | operacion::LEER_ENLACE
+        | operacion::LEER_EXTENDIDO
+        | operacion::LISTAR_EXTENDIDOS
+        | operacion::INFO_VOLUMEN
+        | operacion::ACCESO
+        | operacion::UBICAR => true,
+        _ => false,
+    }
+}
+
+fn es_pendiente<T>(r: &Result<T, Fallo>) -> bool {
+    matches!(r, Err(Fallo::Archivos(ErrorArchivos::Bloques(ErrorBloques::Pendiente))))
+}
+
 impl Servicio {
     /// Prepara el servicio: su puerto, la suscripción a energía y presión,
     /// el espacio de nombres principal (con una raíz en memoria), la primera
@@ -318,6 +360,8 @@ impl Servicio {
             fuente: None,
             trabajo: Vec::new(),
             asegurando: VecDeque::new(),
+            aplazados: Vec::new(),
+            sin_esperar: false,
             candados: BTreeMap::new(),
             siguiente_paso: 1,
             pendientes: VecDeque::new(),
@@ -330,7 +374,7 @@ impl Servicio {
             vaciado: None,
             turno_hasta: 0,
             hubo_peticion: false,
-            frenar: false,
+            fallo_al_vaciar: None,
             hora: Tiempo::ORIGEN,
             ahora_ns: 0,
             contexto: String::new(),
@@ -401,19 +445,15 @@ impl Servicio {
     pub fn atender(&mut self) -> i64 {
         loop {
             let mut paquetes: Vec<Paquete> = self.pendientes.drain(..).collect();
-            // Con un vaciado a medias se espera, a lo más, lo que quede del
-            // turno de los clientes, y solo si alguno está pidiendo; si lo que
-            // falta es un escritor, a que avise.
-            let plazo = if !paquetes.is_empty() || self.paginas.hay_anticipos() {
+            let plazo = if !paquetes.is_empty() || (self.paginas.hay_anticipos() && self.cabe_anticipo()) {
                 Instante::ahora().plazo()
-            } else if self.hay_vuelo() || !self.asegurando.is_empty() {
-                Instante::desde_ns(monotonico().saturating_add(ESPERA_ESCRITOR_NS)).plazo()
-            } else if self.vaciado.is_some() && !self.es_turno_de_clientes() {
-                Instante::ahora().plazo()
-            } else if self.vaciado.is_some() {
-                Instante::desde_ns(self.turno_hasta).plazo()
             } else {
-                match self.rearmar_presion {
+                // Lo que falta puede ser el fin del turno de los clientes, un
+                // escritor, un lector (avisan) o mirar otra vez la presión.
+                let turno = self.toca_vaciar().then_some(if self.es_turno_de_clientes() { self.turno_hasta } else { 0 });
+                let aviso = (self.hay_vuelo() || !self.asegurando.is_empty() || !self.aplazados.is_empty())
+                    .then(|| monotonico().saturating_add(ESPERA_AVISO_NS));
+                match [turno, aviso, self.rearmar_presion].into_iter().flatten().min() {
                     Some(t) => Instante::desde_ns(t).plazo(),
                     None => Instante::INFINITO.plazo(),
                 }
@@ -432,9 +472,10 @@ impl Servicio {
             for p in paquetes {
                 self.atender_paquete(p);
             }
-            self.avanzar_asegurados();
             self.anticipar(ocioso);
             self.mantenimiento();
+            self.reanudar_aplazados();
+            self.avanzar_asegurados();
             if nv::medir::toca_contar() {
                 nv::medir::contadores("archivos", &self.estadisticas());
             }
@@ -443,21 +484,117 @@ impl Servicio {
 
     /// Trae una parte de lo que conviene leer por adelantado.
     fn anticipar(&mut self, ocioso: bool) {
-        let Some(a) = self.paginas.siguiente_anticipo(ocioso) else { return };
-        if let Some(vol) = self.volumenes.get_mut(&a.vol) {
-            self.paginas.anticipar(vol.volumen.como_sistema(), &a);
+        if self.cabe_anticipo()
+            && let Some(a) = self.paginas.siguiente_anticipo(ocioso)
+        {
+            self.traer_anticipo(a, 0);
         }
     }
 
+    /// Los demás anticipos esperan a que vuelva alguno: el lector no se llena de lo
+    /// que nadie ha pedido.
+    fn cabe_anticipo(&self) -> bool {
+        self.aplazados.iter().filter(|a| matches!(a.que, QueAplazado::Anticipo(_))).count() < ANTICIPOS_A_LA_VEZ
+    }
+
+    fn traer_anticipo(&mut self, a: Anticipo, intentos: u32) {
+        let antes = self.esperar_lecturas(intentos >= INTENTOS_SIN_ESPERAR);
+        let r = match self.volumenes.get_mut(&a.vol) {
+            Some(vol) => self.paginas.anticipar(vol.volumen.como_sistema(), &a),
+            None => Ok(()),
+        };
+        if r == Err(ErrorArchivos::Bloques(ErrorBloques::Pendiente)) {
+            self.aplazar(QueAplazado::Anticipo(a), intentos);
+        }
+        self.esperar_lecturas(antes);
+    }
+
     fn es_turno_de_clientes(&self) -> bool {
-        self.hubo_peticion && !self.frenar && monotonico() < self.turno_hasta
+        self.hubo_peticion && monotonico() < self.turno_hasta
+    }
+
+    // ---- Lo que no se espera --------------------------------------------
+
+    /// Si lo que se haga desde ahora espera al aparato o da `Pendiente`. Devuelve
+    /// cómo estaba.
+    pub(crate) fn esperar_lecturas(&mut self, si: bool) -> bool {
+        let antes = !core::mem::replace(&mut self.sin_esperar, !si);
+        for c in self.volumenes.values().filter_map(|v| v.cache.as_ref()) {
+            c.esperar_lecturas(si);
+        }
+        antes
+    }
+
+    /// Encarga lo que faltó y deja `que` para repetirlo cuando llegue. Se llama antes
+    /// de volver a cambiar si se esperan las lecturas.
+    pub(crate) fn aplazar(&mut self, que: QueAplazado, intentos: u32) {
+        let urgente = !matches!(que, QueAplazado::Anticipo(_));
+        let pedir = |c: &CacheBloques| c.pedir_falta(urgente);
+        let pedido = self.volumenes.iter().find_map(|(id, v)| Some(Espera::Lectura(*id, v.cache.as_ref().and_then(pedir)?)));
+        self.aplazados.push(Aplazado { que, espera: pedido.unwrap_or(Espera::Nada), intentos: intentos + 1 });
+    }
+
+    pub(crate) fn olvidar_aplazados_de(&mut self, conexion: u64) {
+        self.aplazados.retain(|a| !matches!(a.que, QueAplazado::Peticion { clave, .. } if clave == conexion));
+    }
+
+    /// Repite lo aplazado que ya tiene lo que esperaba.
+    fn reanudar_aplazados(&mut self) {
+        let mut listas = Vec::new();
+        for (id, v) in &self.volumenes {
+            if let Some(c) = &v.cache {
+                listas.extend(c.recoger_lecturas().into_iter().map(|(numero, sirvio)| (*id, numero, sirvio)));
+            }
+        }
+        if self.aplazados.is_empty() {
+            return;
+        }
+        let hay_sitio = !self.falta_sitio();
+        let mut listos = Vec::new();
+        for mut a in core::mem::take(&mut self.aplazados) {
+            let listo = match a.espera {
+                Espera::Nada => true,
+                Espera::Sitio => hay_sitio,
+                Espera::Lectura(vid, _) if !self.volumenes.contains_key(&vid) => true,
+                Espera::Lectura(vid, numero) => match listas.iter().find(|l| (l.0, l.1) == (vid, numero)) {
+                    Some((_, _, sirvio)) => {
+                        if !sirvio {
+                            // El fallo lo da, completo, quien lo encuentre esperando.
+                            a.intentos = INTENTOS_SIN_ESPERAR;
+                        }
+                        true
+                    }
+                    None => false,
+                },
+            };
+            if listo { listos.push(a) } else { self.aplazados.push(a) }
+        }
+        for a in listos {
+            match a.que {
+                QueAplazado::Peticion { clave, peticion } => self.atender_peticion(clave, peticion, a.intentos),
+                QueAplazado::Pagina(p) => self.atender_paginador(p, a.intentos),
+                QueAplazado::Anticipo(x) => self.traer_anticipo(x, a.intentos),
+            }
+        }
+    }
+
+    /// Lo sucio pasó de su máximo y está bajando: quien quiera escribir más espera.
+    fn falta_sitio(&self) -> bool {
+        self.paginas.sucias() > self.paginas.maximo_sucias
+            && self.fallo_al_vaciar.is_none_or(|t| monotonico().saturating_sub(t) > SIN_FRENO_TRAS_FALLO_NS)
+    }
+
+    /// Dónde va leyendo un archivo abierto.
+    fn lugar_de_lectura(&mut self, clave: u64, manija: u32) -> Option<(&mut u64, &mut Secuencia)> {
+        let f = self.conexiones.get_mut(&clave)?.archivos.get_mut(&manija)?;
+        Some((&mut f.posicion, &mut f.secuencia))
     }
 
     fn atender_paquete(&mut self, p: Paquete) {
         if p.clave >= BASE_PAGINADOR {
             self.hubo_peticion = true;
             let desde = nv::medir::ahora();
-            self.atender_paginador(p);
+            self.atender_paginador(p, 0);
             if let Some(ns) = nv::medir::desde(desde) {
                 nv::medir::anotar(nv::medir::nota::PAGINADOR, ns, &[]);
             }
@@ -476,17 +613,16 @@ impl Servicio {
     // ---- Conexiones y peticiones ----------------------------------------
 
     /// Atiende lo que haya llegado por la conexión, hasta un tope: lo que
-    /// quede sigue señalado en el puerto. Con lo sucio pasado de su máximo, el
-    /// tope es una petición que escriba (ver el comentario del módulo); con una
-    /// lectura en secuencia, la que da qué anticipar.
+    /// quede sigue señalado en el puerto. Con una lectura en secuencia, el tope es
+    /// la que da qué anticipar.
     fn atender_conexion(&mut self, clave: u64) {
         for turno in 0..PETICIONES_POR_TURNO {
-            if turno > 0 && (self.frenar || self.paginas.hay_anticipo_seguro()) {
+            if turno > 0 && self.paginas.hay_anticipo_seguro() && self.cabe_anticipo() {
                 return;
             }
             let Some(conexion) = self.conexiones.get(&clave) else { return };
             match conexion.canal.leer_peticion() {
-                Ok(p) => self.atender_peticion(clave, p),
+                Ok(p) => self.atender_peticion(clave, p, 0),
                 Err(Error::DebeEsperar) => return,
                 Err(Error::FormatoInvalido) => continue,
                 Err(Error::ParCerrado) => {
@@ -501,9 +637,10 @@ impl Servicio {
         }
     }
 
-    fn atender_peticion(&mut self, clave: u64, mut peticion: PeticionCanal) {
+    /// `intentos` son las veces que ya se aplazó.
+    fn atender_peticion(&mut self, clave: u64, mut peticion: PeticionCanal, intentos: u32) {
         self.actualizar_hora();
-        self.est.peticiones += 1;
+        self.est.peticiones += u64::from(intentos == 0);
         self.hubo_peticion = true;
         let id = peticion.id;
         let mut manijas = core::mem::take(&mut peticion.manijas);
@@ -538,7 +675,49 @@ impl Servicio {
                 return;
             }
         };
-        let resultado = self.ejecutar(&c, &cabecera, &mut l, &mut manijas);
+        if matches!(cabecera.operacion, operacion::ESCRIBIR | operacion::ESCRIBIR_MEMORIA) && self.falta_sitio() {
+            peticion.manijas = manijas;
+            // No cuenta como intento: no es algo que falte traer.
+            let que = QueAplazado::Peticion { clave, peticion };
+            self.aplazados.push(Aplazado { que, espera: Espera::Sitio, intentos: intentos.max(1) });
+            return;
+        }
+        let hay_lector = self.volumenes.values().any(|v| v.cache.as_ref().is_some_and(|c| c.tiene_lector()));
+        let sin_esperar = hay_lector && intentos < INTENTOS_SIN_ESPERAR;
+        let resultado = if sin_esperar && solo_mira(&cabecera) {
+            let antes = self.lugar_de_lectura(clave, cabecera.manija).map(|(p, s)| (*p, *s));
+            self.esperar_lecturas(false);
+            let r = self.ejecutar(&c, &cabecera, &mut l, &mut manijas);
+            if es_pendiente(&r) {
+                // Lo que alcanzó a leer se vuelve a leer desde el principio.
+                if let (Some((p, s)), Some(antes)) = (self.lugar_de_lectura(clave, cabecera.manija), antes) {
+                    (*p, *s) = antes;
+                }
+            }
+            r
+        } else if sin_esperar {
+            self.esperar_lecturas(false);
+            let r = self.calentar(&c, &cabecera, &mut l);
+            if !es_pendiente(&r) {
+                self.esperar_lecturas(true);
+                let mut l = Lector::nuevo(&peticion.datos);
+                match Peticion::leer(&mut l) {
+                    Ok(_) => self.ejecutar(&c, &cabecera, &mut l, &mut manijas),
+                    Err(e) => Err(Fallo::Sistema(e)),
+                }
+            } else {
+                Err(ErrorArchivos::Bloques(ErrorBloques::Pendiente).into())
+            }
+        } else {
+            self.ejecutar(&c, &cabecera, &mut l, &mut manijas)
+        };
+        if es_pendiente(&resultado) {
+            peticion.manijas = manijas;
+            self.aplazar(QueAplazado::Peticion { clave, peticion }, intentos);
+            self.esperar_lecturas(true);
+            return;
+        }
+        self.esperar_lecturas(true);
         match resultado {
             Ok(salida) if salida.aplazada => {}
             Ok(salida) => self.responder(clave, id, salida),
@@ -660,42 +839,65 @@ impl Servicio {
         self.paginas.vaciar_nodo(vid, vol.volumen.como_sistema(), nodo, h, ns)
     }
 
-    /// Si el escritor del volumen tiene, o acaba de recibir, algo que un
-    /// `VACIAR` tiene que esperar: lo sucio con prisa desde `limite` o antes.
-    pub(crate) fn falta_escribir(&self, vid: IdVolumen, limite: i64) -> bool {
-        let cache = self.volumenes.get(&vid).and_then(|v| v.cache.as_ref());
-        cache.is_some_and(|c| c.en_vuelo() || c.escribir_de_fondo(limite, false))
+    /// Hasta dónde tiene que llegar la cola del volumen para que lo hecho hasta ahora
+    /// esté en el medio.
+    pub(crate) fn marca(&self, vid: IdVolumen) -> u64 {
+        self.volumenes.get(&vid).and_then(|v| v.cache.as_ref()).map_or(0, |c| c.marca())
     }
 
-    /// Sigue con los `VACIAR` sin contestar: cuando sus bloques ya están en el
-    /// aparato, el formato asegura el archivo y se contesta. Si el escritor no
-    /// pudo, el fallo lo da el formato, que los vuelve a escribir.
-    fn avanzar_asegurados(&mut self) {
-        while let Some(a) = self.asegurando.front() {
-            if self.falta_escribir(a.volumen, a.limite) {
-                return;
+    fn llegaron(&self, marcas: &[(IdVolumen, u64)]) -> Result<bool, ErrorBloques> {
+        for (vid, marca) in marcas {
+            if let Some(c) = self.volumenes.get(vid).and_then(|v| v.cache.as_ref())
+                && !c.llego(*marca)?
+            {
+                return Ok(false);
             }
-            let Some(a) = self.asegurando.pop_front() else { return };
-            self.actualizar_hora();
-            self.terminar_asegurado(a);
+        }
+        Ok(true)
+    }
+
+    /// Sigue con los `VACIAR` sin contestar: cuando llega lo que ya había en la cola
+    /// el formato asegura el archivo, y cuando llega eso se contesta.
+    fn avanzar_asegurados(&mut self) {
+        let mut i = 0;
+        while i < self.asegurando.len() {
+            let r = match self.llegaron(&self.asegurando[i].marcas) {
+                Ok(false) => {
+                    i += 1;
+                    continue;
+                }
+                Ok(true) => Ok(()),
+                Err(e) => Err(ErrorArchivos::Bloques(e)),
+            };
+            if self.asegurando[i].archivo.is_some() {
+                let asegurado = self.asegurar_archivo(i);
+                if r.is_ok() && asegurado.is_ok() {
+                    continue;
+                }
+                self.contestar_asegurado(i, r.and(asegurado));
+            } else {
+                self.contestar_asegurado(i, r);
+            }
         }
     }
 
-    /// Termina ya los `VACIAR` sin contestar de una conexión que se cierra o se
-    /// revoca: no pueden seguir reteniendo sus archivos.
-    pub(crate) fn terminar_asegurados_de(&mut self, conexion: u64) {
-        while let Some(i) = self.asegurando.iter().position(|a| a.conexion == conexion) {
-            let Some(a) = self.asegurando.remove(i) else { return };
-            self.terminar_asegurado(a);
-        }
-    }
-
-    fn terminar_asegurado(&mut self, a: Asegurando) {
-        let resultado = match self.volumenes.get_mut(&a.volumen) {
-            Some(vol) => vol.volumen.como_sistema().asegurar(a.ubicacion.nodo),
+    /// El formato asegura el archivo de un `VACIAR`, que deja de retenerlo; falta que
+    /// llegue al medio.
+    fn asegurar_archivo(&mut self, i: usize) -> Result<(), ErrorArchivos> {
+        let Some((vid, u)) = self.asegurando[i].archivo.take() else { return Ok(()) };
+        self.actualizar_hora();
+        let r = match self.volumenes.get_mut(&vid) {
+            Some(vol) => vol.volumen.como_sistema().asegurar(u.nodo),
             None => Err(ErrorArchivos::NodoInvalido),
         };
-        match resultado {
+        self.asegurando[i].marcas = alloc::vec![(vid, self.marca(vid))];
+        self.cerrar_nodo(u);
+        r
+    }
+
+    fn contestar_asegurado(&mut self, i: usize, r: Result<(), ErrorArchivos>) {
+        let Some(a) = self.asegurando.remove(i) else { return };
+        match r {
             Ok(()) => {
                 self.est.vaciados_pedidos += 1;
                 self.responder(a.conexion, a.peticion, Salida::vacia());
@@ -706,7 +908,21 @@ impl Servicio {
                 self.responder_fallo(a.conexion, a.peticion, nombre_de_operacion(operacion::VACIAR), e.into());
             }
         }
-        self.cerrar_nodo(a.ubicacion);
+    }
+
+    /// Los `VACIAR` sin contestar de una conexión que se cierra o se revoca dejan ya
+    /// de retener sus archivos.
+    pub(crate) fn terminar_asegurados_de(&mut self, conexion: u64) {
+        let mut i = 0;
+        while i < self.asegurando.len() {
+            if self.asegurando[i].conexion == conexion
+                && let Err(e) = self.asegurar_archivo(i)
+            {
+                self.contestar_asegurado(i, Err(e));
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// Si algún escritor tiene algo.
@@ -730,8 +946,9 @@ impl Servicio {
         }
     }
 
-    /// Todo lo sucio del volumen al medio: páginas, formato y bloques.
-    pub(crate) fn vaciar_volumen_completo(&mut self, vid: IdVolumen) -> Result<(), ErrorArchivos> {
+    /// Todo lo sucio del volumen, camino del medio: páginas, formato y bloques. Llega
+    /// cuando la cola pase de su `marca`.
+    pub(crate) fn llevar_volumen(&mut self, vid: IdVolumen) -> Result<(), ErrorArchivos> {
         let ids: Vec<u64> = self.mapeos.values().filter(|m| m.volumen == vid).map(|m| m.id).collect();
         for id in ids {
             self.sincronizar_mapeo(id);
@@ -744,22 +961,37 @@ impl Servicio {
         paginas.and(barrera)
     }
 
-    /// Todo lo sucio de todos los volúmenes al medio. Sigue con los demás si
-    /// uno falla y devuelve el primer error.
+    /// Lo mismo con todos los volúmenes. Sigue con los demás si uno falla y devuelve
+    /// el primer error.
+    pub(crate) fn llevar_todo(&mut self) -> Result<(), ErrorArchivos> {
+        self.con_cada_volumen(Self::llevar_volumen)
+    }
+
+    /// Todo lo sucio del volumen al medio, esperando a que llegue.
+    pub(crate) fn vaciar_volumen_completo(&mut self, vid: IdVolumen) -> Result<(), ErrorArchivos> {
+        let llevado = self.llevar_volumen(vid);
+        let llego = match self.volumenes.get(&vid).and_then(|v| v.cache.as_ref()) {
+            Some(c) => c.esperar().map_err(ErrorArchivos::Bloques),
+            None => Ok(()),
+        };
+        llevado.and(llego)
+    }
+
     pub(crate) fn vaciar_todo(&mut self) -> Result<(), ErrorArchivos> {
+        self.con_cada_volumen(Self::vaciar_volumen_completo)
+    }
+
+    fn con_cada_volumen(&mut self, f: impl Fn(&mut Self, IdVolumen) -> Result<(), ErrorArchivos>) -> Result<(), ErrorArchivos> {
         let ids: Vec<IdVolumen> = self.volumenes.keys().copied().collect();
         let mut primero = None;
         for v in ids {
-            if let Err(e) = self.vaciar_volumen_completo(v) {
+            if let Err(e) = f(self, v) {
                 eprintln!("archivos: no se pudo llevar todo al medio en el volumen {}: {}", v, e);
                 self.est.fallos_de_vaciado += 1;
                 primero.get_or_insert(e);
             }
         }
-        match primero {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        primero.map_or(Ok(()), Err)
     }
 
     /// Lo vencido va al medio (aviso del hilo de escritura diferida).
@@ -775,10 +1007,20 @@ impl Servicio {
         self.vaciado = Some(Vaciado { por_exceso, limite, archivo: None, tocados: Vec::new(), bloques: None, hubo: false });
     }
 
+    /// Si hay algo que llevar y un escritor que lo reciba.
+    fn toca_vaciar(&self) -> bool {
+        (self.vaciado.is_some() || self.falta_sitio()) && !self.hay_carga()
+    }
+
+    /// Un escritor ya tiene bastante: se sigue cuando avise.
+    fn hay_carga(&self) -> bool {
+        self.volumenes.values().filter_map(|v| v.cache.as_ref()).any(|c| c.cargada())
+    }
+
     /// Un tramo del vaciado en curso, si lo hay o si lo sucio pasó de su
-    /// máximo. Termina antes si le toca a un escritor, salvo con `frenar`.
-    fn avanzar_vaciado(&mut self, frenar: bool) {
-        if self.vaciado.is_none() && self.paginas.sucias() > self.paginas.maximo_sucias {
+    /// máximo. Termina antes si un escritor ya tiene bastante.
+    fn avanzar_vaciado(&mut self) {
+        if self.vaciado.is_none() && self.falta_sitio() {
             self.empezar_vaciado(true, i64::MAX);
         }
         let Some(mut v) = self.vaciado.take() else { return };
@@ -795,20 +1037,7 @@ impl Servicio {
             if terminado {
                 break;
             }
-            if self.hay_vuelo() {
-                if !frenar {
-                    self.vaciado = Some(v);
-                    return;
-                }
-                self.esperar_escritores();
-            }
-            let maximo = self.paginas.maximo_sucias;
-            let tramo = match self.paginas.sucias() {
-                n if n > maximo.saturating_mul(2) => TRAMO_CON_DOBLE_NS,
-                n if n > maximo => TRAMO_CON_EXCESO_NS,
-                _ => TRAMO_NS,
-            };
-            if monotonico().saturating_sub(empezo) >= tramo {
+            if self.hay_carga() || monotonico().saturating_sub(empezo) >= TRAMO_NS {
                 self.vaciado = Some(v);
                 return;
             }
@@ -823,12 +1052,6 @@ impl Servicio {
         }
     }
 
-    fn esperar_escritores(&self) {
-        for cache in self.volumenes.values().filter_map(|v| v.cache.as_ref()) {
-            cache.esperar_vuelo();
-        }
-    }
-
     /// Lleva unas páginas de un archivo al formato, o pasa a los bloques si no
     /// quedan archivos que llevar.
     fn paso_de_archivos(&mut self, v: &mut Vaciado) {
@@ -837,9 +1060,9 @@ impl Servicio {
         }
         // Un fallo aquí lo da la barrera, que los vuelve a intentar.
         let cargado = self.volumenes.values().filter_map(|v| v.cache.as_ref()).find(|c| c.con_prisa() > BLOQUES_POR_BARRERA);
-        if cargado.is_some_and(|c| {
-            c.escribir_de_fondo(self.ahora_ns, true)
-                || c.escribir_hasta(self.ahora_ns, BLOQUES_POR_PASO, self.ahora_ns + TRAMO_NS).is_ok()
+        if cargado.is_some_and(|c| match c.tiene_escritor() {
+            true => c.enviar_viejos(i64::MAX),
+            false => c.escribir_hasta(self.ahora_ns, BLOQUES_POR_PASO, self.ahora_ns + TRAMO_NS).is_ok(),
         }) {
             return;
         }
@@ -877,6 +1100,7 @@ impl Servicio {
             }
             Err(e) => {
                 self.est.fallos_de_vaciado += 1;
+                self.fallo_al_vaciar = Some(ns);
                 eprintln!("archivos: no se pudo llevar al medio el nodo {} del volumen {}: {}", nodo, vid, e);
                 if v.por_exceso {
                     self.pasar_a_bloques(v);
@@ -906,11 +1130,9 @@ impl Servicio {
             cola.pop_front();
             return cola.is_empty();
         };
-        if let Some(cache) = &vol.cache {
-            if cache.escribir_de_fondo(b.limite, true) {
-                b.escribio = true;
-                return false;
-            }
+        if let Some(cache) = vol.cache.as_ref().filter(|c| c.tiene_escritor()) {
+            b.escribio |= cache.enviar_viejos(b.limite);
+        } else if let Some(cache) = &vol.cache {
             match cache.escribir_hasta(b.limite, BLOQUES_POR_PASO, monotonico() + TRAMO_NS) {
                 Ok((n, quedan)) => {
                     b.escribio |= n > 0;
@@ -955,17 +1177,17 @@ impl Servicio {
     /// siguiente.
     fn mantenimiento(&mut self) {
         self.paginas.desalojar_exceso();
-        let escribiendo = self.hay_vuelo();
-        if self.frenar || (!escribiendo && (self.vaciado.is_none() || !self.es_turno_de_clientes())) {
+        if self.toca_vaciar() && !self.es_turno_de_clientes() {
             let empezo = monotonico();
             self.hubo_peticion = false;
-            let frenar = core::mem::replace(&mut self.frenar, false);
-            if escribiendo {
-                self.esperar_escritores();
-            }
-            self.avanzar_vaciado(frenar);
+            self.avanzar_vaciado();
             let fin = monotonico();
             self.turno_hasta = fin.saturating_add(fin.saturating_sub(empezo));
+        }
+        let plazo_ns = (self.config.plazo_ms as i64).saturating_mul(1_000_000);
+        for c in self.volumenes.values().filter_map(|v| v.cache.as_ref()) {
+            c.reintentar(self.ahora_ns);
+            c.enviar_sin_prisa(self.ahora_ns, plazo_ns);
         }
         if let Some(t) = self.rearmar_presion {
             if self.ahora_ns >= t {
@@ -986,16 +1208,13 @@ impl Servicio {
         let mut v = self.paginas.proximo_vencimiento(plazo_ns).unwrap_or(i64::MAX);
         for vol in self.volumenes.values() {
             if let Some(c) = &vol.cache {
-                if let Some(d) = c.sucio_mas_viejo() {
-                    v = v.min(d.saturating_add(plazo_ns));
+                if let Some(t) = c.proximo(plazo_ns) {
+                    v = v.min(t);
                 }
             }
         }
         if !self.cierres_fallidos.is_empty() {
             v = v.min(self.ahora_ns.saturating_add(ESPERA_CIERRE_NS));
-        }
-        if self.paginas.sucias() > self.paginas.maximo_sucias {
-            v = self.ahora_ns;
         }
         self.compartido.vence_ns.store(v, Ordering::Release);
     }

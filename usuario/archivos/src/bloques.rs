@@ -8,21 +8,18 @@
 //!   aparato hasta que algo lo pida (ver abajo). Una lectura posterior ve lo
 //!   escrito (contrato de `AparatoBloques`).
 //! - `escribir_despues` deja los bloques sucios y **sin prisa**: el formato ya
-//!   los tiene a salvo en su diario. La barrera no los espera y salen solos
-//!   más tarde (`TARDANZA_NS`); reescritos mientras tanto, salen una sola vez.
-//! - `vaciar` es la **barrera**: todo lo escrito antes, menos lo que va sin
-//!   prisa, llega al aparato (los bloques sucios, juntos los contiguos en una
-//!   escritura) y después se vacía el aparato. `asentar` lleva también lo que
-//!   va sin prisa. Lo escrito antes de la barrera queda en el medio antes
-//!   de que la barrera vuelva; lo escrito después no pudo adelantarse, porque
-//!   el formato no escribe hasta que la barrera vuelve (el servicio atiende
-//!   un volumen de a una operación).
+//!   los tiene a salvo en su diario. La barrera no los lleva y salen solos cuando
+//!   nadie usa el aparato (`CALMA_NS`); reescritos mientras tanto, salen una sola
+//!   vez. Con `asentar_pronto` dejan de esperar la calma.
+//! - `vaciar` es la **barrera**: nada de lo escrito después llega al medio antes
+//!   que todo lo escrito antes, menos lo que va sin prisa (los bloques sucios,
+//!   juntos los contiguos en una escritura, y después se vacía el aparato).
+//!   `asentar` lleva también lo que va sin prisa.
 //!
 //! Los bloques sucios llegan al aparato por tres caminos, todos válidos para
 //! un formato que solo supone orden en las barreras: `vaciar`; la falta de
 //! lugar cuando la caché está llena; y la escritura diferida del servicio
-//! (`escribir_hasta` y `escribir_de_fondo`, lo sucio desde antes de un
-//! instante, por partes). Los tres escriben por tandas ordenadas y juntando los contiguos: un aparato
+//! (lo sucio desde antes de un instante). Los tres escriben por tandas ordenadas y juntando los contiguos: un aparato
 //! lento cobra por pedido y no por byte, así que nunca se escribe un bloque
 //! suelto habiendo otros sucios que pueden ir con él (E-271). Un bloque
 //! sucio nunca se pierde: si el aparato falla al escribirlo, queda sucio, el
@@ -40,15 +37,25 @@
 //! datos de los archivos pasan por aquí una vez (después los tiene la caché de
 //! páginas) y no echan a los metadatos.
 //!
-//! # Escritura de fondo
-//! Con un escritor (`poner_escritor`), `escribir_de_fondo` entrega bloques
-//! sucios a otro hilo y vuelve en el acto; mientras tanto están «en vuelo»:
-//! siguen en la caché y no salen de ella. Lo que se reescribe en vuelo queda
-//! sucio otra vez. Nada más escribe ni vacía el aparato con algo en vuelo:
-//! la barrera, la falta de lugar y `escribir_hasta` lo esperan antes. Lo que el
-//! escritor no llegó a escribir vuelve a quedar sucio con el plazo y la prisa
-//! que tenía, y mientras haya un fallo sin resolver no se escribe de fondo: lo
-//! encuentra, y lo dice, quien escribe esperando.
+//! # Con escritor
+//! Con un escritor (`poner_escritor`) nada se escribe en el hilo del servicio: cada
+//! tanda es un **envío** a la cola de `escritor`, que los lleva en orden. Mientras
+//! tanto sus bloques están «en vuelo»: siguen en la caché y no salen de ella, y lo
+//! que se reescribe queda sucio otra vez y va en un envío posterior.
+//!
+//! Ahí la barrera **no espera**: es un envío que acaba vaciando el aparato. El orden
+//! de la cola da lo que un formato necesita para que un corte de luz lo deje
+//! consistente; que lo suyo ya está en el medio lo pregunta quien lo tiene que
+//! prometer (`marca` y `llego`, o `esperar`). Un fallo detiene la cola sin saltarse
+//! nada, y la barrera siguiente vuelve a intentarlo esperando: si sigue, el formato
+//! recibe el error. Esto vale para un volumen de un solo aparato: entre dos colas no
+//! hay orden.
+//!
+//! # Con lector
+//! Con un lector (`poner_lector`) el servicio puede pedir no esperar
+//! (`esperar_lecturas(false)`): lo que no está en la caché da `Pendiente` y se anota.
+//! `pedir_falta` se lo encarga al lector, y cuando `recoger_lecturas` dice que llegó
+//! la operación se repite.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -62,16 +69,20 @@ use biblioteca::tiempo::monotonico;
 use biblioteca::{Error, Memoria, Puerto};
 use comun::bloques::{AparatoBloques, ErrorBloques, comprobar_pedido};
 
-use crate::escritor::{Escritor, Espera};
+use crate::escritor::{Envio, Escritor, Uso};
+use crate::lector::Lector;
 use crate::marcos::{Enlaces, Lista, Marcos};
 
 /// Código de `ErrorBloques::Aparato` cuando la caché ya se cerró.
 pub const CODIGO_CERRADO: u64 = 0xC1E2_2AD0;
 /// Bytes contiguos como mucho en una escritura al aparato.
 pub const BYTES_POR_ESCRITURA: usize = 256 * 1024;
-/// Bytes que se le dan al escritor de una vez: lo que una barrera puede tener
-/// que esperar.
-const BYTES_DE_FONDO: usize = 1024 * 1024;
+/// Bytes sin prisa que se le dan al escritor de una vez.
+const BYTES_SIN_PRISA: usize = 1024 * 1024;
+/// Bytes en la cola del escritor con los que ya no se le da más de fondo, y con
+/// los que quien escribe espera a que baje.
+const CARGA: usize = 8 * 1024 * 1024;
+const TOPE_EN_COLA: usize = 64 * 1024 * 1024;
 /// Bytes sucios como mucho, y nunca más de la mitad de la caché.
 const MAXIMO_SUCIO: usize = 64 * 1024 * 1024;
 /// Por falta de lugar se escribe, de una vez, esta parte de lo sucio (un
@@ -82,6 +93,10 @@ const PARTE_POR_FALTA_DE_LUGAR: usize = 8;
 const TRAMO_POR_FALTA_DE_LUGAR_NS: i64 = 100_000_000;
 /// Cuánto más espera lo que va sin prisa.
 const TARDANZA_NS: i64 = 15_000_000_000;
+/// Cuánto tiene que llevar el aparato sin que nadie lo use para que salga (E-306).
+const CALMA_NS: i64 = 3_000_000_000;
+/// Cuánto se espera tras un fallo para volver a escribir lo vencido.
+const TRAS_FALLO_NS: i64 = 5_000_000_000;
 
 /// Contadores de una caché de bloques.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,20 +152,25 @@ impl Cuadro {
     }
 }
 
-/// Un bloque que tiene el escritor, con lo que hace falta para volver a
-/// ensuciarlo si no lo escribió.
-struct EnVuelo {
-    bloque: u64,
-    sin_prisa: bool,
-    desde: i64,
-}
-
+/// Un envío que tiene el escritor.
 struct Vuelo {
-    bloques: Vec<EnVuelo>,
+    /// Cada bloque y desde cuándo contaba su plazo.
+    bloques: Vec<(u64, i64)>,
     /// Bloques de cada tramo, en el orden en que se escriben.
     tramos: Vec<usize>,
+    /// Lo que no se escriba vuelve a quedar sucio.
+    sin_prisa: bool,
     /// Lo pidió la escritura diferida.
     diferido: bool,
+}
+
+/// Lo que se le pidió al lector.
+struct Leyendo {
+    numero: u64,
+    bloque: u64,
+    bloques: usize,
+    /// Se escribió algo de esto mientras tanto: lo que llegue puede ser viejo.
+    estropeada: bool,
 }
 
 struct Interno {
@@ -179,15 +199,33 @@ struct Interno {
     presentes: usize,
     con_prisa: usize,
     sin_prisa: usize,
-    /// Los cuadros sucios por antigüedad; `true` es la parte que va sin prisa.
-    antiguos: BTreeSet<(i64, u32, bool)>,
+    /// Los cuadros sucios por antigüedad: los de `prisa` y los de `tarde`.
+    antiguos: [BTreeSet<(i64, u32)>; 2],
     contadores: ContadoresBloques,
     fallo: Option<ErrorBloques>,
     /// Se le escribió algo al aparato desde su último `vaciar` (o no se sabe):
     /// sin nada escrito, vaciarlo otra vez solo cuesta (E-279).
     aparato_por_vaciar: bool,
     escritor: Option<Escritor>,
-    vuelo: Option<Vuelo>,
+    /// Por número de envío.
+    vuelos: BTreeMap<u64, Vuelo>,
+    /// El último envío en el que va cada bloque en vuelo.
+    ultimo_vuelo: BTreeMap<u64, u64>,
+    /// El número del último envío.
+    enviado: u64,
+    /// Cuándo se envió por última vez algo con prisa.
+    con_prisa_desde: i64,
+    /// Lo que va sin prisa no espera la calma.
+    apuro: bool,
+    /// Hasta cuándo no se vuelve a escribir lo vencido, tras un fallo.
+    reintentar_desde: i64,
+    uso: Arc<Uso>,
+    lector: Option<Lector>,
+    leyendo: Vec<Leyendo>,
+    pedidas: u64,
+    /// Lo que falte se anota en `falta` en vez de esperarlo.
+    sin_esperar: bool,
+    falta: Option<(u64, usize)>,
     /// Donde se juntan los bloques de una escritura.
     trabajo: Vec<u8>,
 }
@@ -232,15 +270,15 @@ impl Interno {
         (c.prisa, c.tarde, c.vuelo) = nuevo;
         if antes.prisa == 0 && c.prisa != 0 {
             c.desde = desde;
-            self.antiguos.insert((desde, marco, false));
+            self.antiguos[0].insert((desde, marco));
         } else if antes.prisa != 0 && c.prisa == 0 {
-            self.antiguos.remove(&(antes.desde, marco, false));
+            self.antiguos[0].remove(&(antes.desde, marco));
         }
         if antes.tarde == 0 && c.tarde != 0 {
             c.desde_tarde = desde_tarde;
-            self.antiguos.insert((desde_tarde, marco, true));
+            self.antiguos[1].insert((desde_tarde, marco));
         } else if antes.tarde != 0 && c.tarde == 0 {
-            self.antiguos.remove(&(antes.desde_tarde, marco, true));
+            self.antiguos[1].remove(&(antes.desde_tarde, marco));
         }
         let ahora = *c;
         self.con_prisa = self.con_prisa + ahora.prisa.count_ones() as usize - antes.prisa.count_ones() as usize;
@@ -283,22 +321,21 @@ impl Interno {
         }
     }
 
-    /// Los bloques sucios desde el instante `limite` o antes, los más viejos
-    /// primero, hasta juntar `maximo`; quedan en orden de número. Los que van
-    /// sin prisa, solo con `tambien_sin_prisa`.
-    fn elegir(&self, limite: i64, maximo: usize, tambien_sin_prisa: bool) -> Vec<u64> {
+    /// Los bloques sucios de cada clase desde su instante o antes, los más viejos
+    /// primero, hasta juntar `maximo`; quedan en orden de número.
+    fn elegir(&self, prisa: Option<i64>, tarde: Option<i64>, maximo: usize) -> Vec<u64> {
         let mut elegidos = Vec::new();
-        for &(_, marco, tarde) in self.antiguos.iter().take_while(|a| a.0 <= limite) {
-            if elegidos.len() >= maximo {
-                break;
+        for (clase, limite) in [prisa, tarde].into_iter().enumerate() {
+            let Some(limite) = limite else { continue };
+            for &(_, marco) in self.antiguos[clase].iter().take_while(|a| a.0 <= limite) {
+                if elegidos.len() >= maximo {
+                    break;
+                }
+                let c = &self.cuadros[marco as usize];
+                let bits = if clase == 0 { c.prisa } else { c.tarde };
+                let primero = c.numero << self.por_cuadro.trailing_zeros();
+                elegidos.extend((0..self.por_cuadro).filter(|k| bits & mascara(*k, 1) != 0).map(|k| primero + k as u64));
             }
-            if tarde && !tambien_sin_prisa {
-                continue;
-            }
-            let c = &self.cuadros[marco as usize];
-            let bits = if tarde { c.tarde } else { c.prisa };
-            let primero = c.numero << self.por_cuadro.trailing_zeros();
-            elegidos.extend((0..self.por_cuadro).filter(|k| bits & mascara(*k, 1) != 0).map(|k| primero + k as u64));
         }
         elegidos.sort_unstable();
         elegidos
@@ -353,103 +390,162 @@ impl Interno {
         Ok(i)
     }
 
-    /// Escribe en el aparato todos los bloques sucios; los que van sin prisa,
-    /// solo con `tambien_sin_prisa`.
-    fn escribir_todos(&mut self, tambien_sin_prisa: bool) -> Result<(), ErrorBloques> {
-        let elegidos = self.elegir(i64::MAX, usize::MAX, tambien_sin_prisa);
-        self.escribir_elegidos(&elegidos, i64::MAX).map(|_| ())
-    }
-
+    /// La barrera (ver el módulo). Con escritor no espera.
     fn vaciar(&mut self, tambien_sin_prisa: bool) -> Result<(), ErrorBloques> {
         if self.aparato.is_none() {
             return Err(error_cerrado());
         }
-        self.recoger(Espera::Cortar);
-        self.escribir_todos(tambien_sin_prisa)?;
-        self.fallo = None;
-        self.vaciar_aparato()
+        if self.escritor.as_ref().is_some_and(|e| e.fallo().is_some()) {
+            self.esperar(self.enviado)?;
+        }
+        if tambien_sin_prisa && let Some(e) = &self.escritor {
+            // Lo que va sin prisa y está en la cola también es de esta barrera: si se
+            // dejara a medias, quien la pidió daría por asentado lo que no está.
+            e.afirmar();
+        }
+        self.recoger();
+        let elegidos = self.elegir(Some(i64::MAX), tambien_sin_prisa.then_some(i64::MAX), usize::MAX);
+        if self.escritor.is_some() {
+            if !elegidos.is_empty() || self.aparato_por_vaciar {
+                self.enviar(&elegidos, false, true);
+            }
+            self.contadores.vaciados += 1;
+            self.aliviar(TOPE_EN_COLA)?;
+        } else {
+            self.escribir_elegidos(&elegidos, i64::MAX)?;
+            self.fallo = None;
+            self.vaciar_aparato()?;
+        }
+        self.apuro &= !tambien_sin_prisa;
+        Ok(())
     }
 
+    /// Lo que ya se le dio al aparato llega al medio antes que lo que se le dé.
     fn vaciar_aparato(&mut self) -> Result<(), ErrorBloques> {
-        self.recoger(Espera::Cortar);
-        if self.aparato_por_vaciar
-            && let Some(a) = self.aparato.as_mut()
-        {
-            a.vaciar()?;
-            self.aparato_por_vaciar = false;
+        if self.aparato_por_vaciar {
+            if self.escritor.is_some() {
+                self.enviar(&[], false, true);
+            } else if let Some(a) = self.aparato.as_mut() {
+                a.vaciar()?;
+                self.aparato_por_vaciar = false;
+            }
         }
         self.contadores.vaciados += 1;
         Ok(())
     }
 
-    // ---- Escritura de fondo ----------------------------------------------
+    // ---- La cola del escritor --------------------------------------------
 
-    fn escribir_de_fondo(&mut self, limite: i64, tambien_sin_prisa: bool) -> bool {
-        if self.vuelo.is_some() || self.fallo.is_some() || self.escritor.is_none() {
-            return false;
-        }
-        let elegidos = self.elegir(limite, (BYTES_DE_FONDO / self.tamano).max(1), tambien_sin_prisa);
-        if elegidos.is_empty() {
-            return false;
-        }
-        let mut vuelo = Vuelo { bloques: Vec::with_capacity(elegidos.len()), tramos: Vec::new(), diferido: tambien_sin_prisa };
-        let mut encargo = Vec::new();
+    /// Le da al escritor una copia de unos bloques sucios (en orden de número), que
+    /// quedan en vuelo.
+    fn enviar(&mut self, elegidos: &[u64], sin_prisa: bool, vaciar: bool) {
+        self.enviado += 1;
+        let numero = self.enviado;
+        let mut vuelo = Vuelo { bloques: Vec::with_capacity(elegidos.len()), tramos: Vec::new(), sin_prisa, diferido: false };
+        let mut tramos = Vec::new();
         let mut i = 0usize;
         while i < elegidos.len() {
             let tramo = &elegidos[i..i + self.seguidos(&elegidos[i..])];
             let mut datos = Vec::with_capacity(tramo.len() * self.tamano);
             self.copiar(tramo, &mut datos);
-            encargo.push((tramo[0], datos));
+            tramos.push((tramo[0], datos));
             vuelo.tramos.push(tramo.len());
             for &bloque in tramo {
                 let Some((marco, bit)) = self.marco_de(bloque) else { continue };
                 let c = self.cuadros[marco as usize];
-                let sin_prisa = c.prisa & bit == 0;
-                vuelo.bloques.push(EnVuelo { bloque, sin_prisa, desde: if sin_prisa { c.desde_tarde } else { c.desde } });
+                vuelo.bloques.push((bloque, if c.prisa & bit == 0 { c.desde_tarde } else { c.desde }));
+                self.ultimo_vuelo.insert(bloque, numero);
                 self.marcar(marco, (c.prisa & !bit, c.tarde & !bit, c.vuelo | bit), 0, 0);
             }
             i += tramo.len();
         }
-        self.vuelo = Some(vuelo);
-        self.aparato_por_vaciar = true;
-        if let Some(e) = &self.escritor {
-            e.encargar(encargo);
+        self.vuelos.insert(numero, vuelo);
+        self.aparato_por_vaciar = !vaciar;
+        if !sin_prisa {
+            self.con_prisa_desde = monotonico();
         }
-        true
+        if let Some(e) = &self.escritor {
+            e.enviar(Envio { numero, tramos, sin_prisa, apuro: self.apuro, vaciar });
+        }
     }
 
-    /// Pone al día lo que estaba en vuelo si el escritor terminó. Si se espera,
-    /// después no queda nada en vuelo.
-    fn recoger(&mut self, espera: Espera) {
-        if self.vuelo.is_none() {
-            return;
+    /// Pone al día lo que ya salió de la cola.
+    fn recoger(&mut self) {
+        let Some(hechos) = self.escritor.as_ref().map(|e| e.hechos()) else { return };
+        for (numero, tramos) in hechos {
+            let Some(vuelo) = self.vuelos.remove(&numero) else { continue };
+            let escritos: usize = vuelo.tramos[..tramos].iter().sum();
+            self.contadores.escrituras_aparato += tramos as u64;
+            self.contadores.escritos_aparato += escritos as u64;
+            if vuelo.diferido {
+                self.contadores.escritos_diferidos += escritos as u64;
+            }
+            for (k, &(bloque, desde)) in vuelo.bloques.iter().enumerate() {
+                // El que va en un envío posterior sigue en vuelo, y ese lo escribe.
+                if self.ultimo_vuelo.get(&bloque) != Some(&numero) {
+                    continue;
+                }
+                self.ultimo_vuelo.remove(&bloque);
+                let Some((marco, bit)) = self.marco_de(bloque) else { continue };
+                let c = self.cuadros[marco as usize];
+                let falta = if k >= escritos && vuelo.sin_prisa { bit & !c.prisa } else { 0 };
+                self.marcar(marco, (c.prisa, c.tarde | falta, c.vuelo & !bit), desde, desde);
+            }
         }
-        let Some((tramos, fallo)) = self.escritor.as_ref().and_then(|e| e.recoger(espera)) else { return };
-        let Some(vuelo) = self.vuelo.take() else { return };
-        let escritos: usize = vuelo.tramos[..tramos].iter().sum();
-        self.contadores.escrituras_aparato += (tramos + usize::from(fallo.is_some())) as u64;
-        self.contadores.escritos_aparato += escritos as u64;
-        if vuelo.diferido {
-            self.contadores.escritos_diferidos += escritos as u64;
-        }
-        for (k, b) in vuelo.bloques.iter().enumerate() {
-            let Some((marco, bit)) = self.marco_de(b.bloque) else { continue };
-            let c = self.cuadros[marco as usize];
-            let vuelo = c.vuelo & !bit;
-            // Lo no escrito que se reescribió entre tanto conserva la prisa que
-            // tenía, como todo lo que ya estaba sucio.
-            let nuevo = if k < escritos {
-                (c.prisa, c.tarde, vuelo)
-            } else if b.sin_prisa {
-                (c.prisa, c.tarde | bit & !c.prisa, vuelo)
-            } else {
-                (c.prisa | bit, c.tarde & !bit, vuelo)
-            };
-            self.marcar(marco, nuevo, b.desde, b.desde);
-        }
+    }
+
+    /// Detiene al servicio hasta que salga el envío `numero`.
+    fn esperar(&mut self, numero: u64) -> Result<(), ErrorBloques> {
+        let Some(e) = &self.escritor else { return Ok(()) };
+        let r = e.esperar(numero);
+        self.fallo = r.err();
+        self.recoger();
+        r
+    }
+
+    /// Si la cola del escritor está detenida por un fallo. Se vuelve a mirar en un
+    /// rato.
+    fn detenido(&mut self) -> bool {
+        let fallo = self.escritor.as_ref().and_then(|e| e.fallo());
         if fallo.is_some() {
             self.fallo = fallo;
+            self.reintentar_desde = monotonico().saturating_add(TRAS_FALLO_NS);
         }
+        fallo.is_some()
+    }
+
+    fn marcar_diferido(&mut self) {
+        if let Some(v) = self.vuelos.get_mut(&self.enviado) {
+            v.diferido = true;
+        }
+    }
+
+    /// Cuándo puede salir lo que va sin prisa: vencido su plazo y con el aparato en
+    /// calma, o ya si hay apuro. `None` si no hay nada o el escritor está ocupado.
+    fn salida_sin_prisa(&self, plazo_ns: i64) -> Option<i64> {
+        let mas_viejo = self.antiguos[1].first()?.0;
+        let escritor = self.escritor.as_ref()?;
+        if !self.vuelos.is_empty() || escritor.fallo().is_some() {
+            return None;
+        }
+        if self.apuro {
+            return Some(0);
+        }
+        Some(mas_viejo.saturating_add(plazo_ns).max(self.uso.ultima().max(self.con_prisa_desde).saturating_add(CALMA_NS)))
+    }
+
+    /// Con más de `tope` bytes en la cola, detiene al servicio hasta que quede la
+    /// mitad.
+    fn aliviar(&mut self, tope: usize) -> Result<(), ErrorBloques> {
+        let bytes = |s: &Self| s.escritor.as_ref().map_or(0, |e| e.bytes());
+        if bytes(self) > tope {
+            while bytes(self) > tope / 2
+                && let Some(primero) = self.vuelos.keys().next().copied()
+            {
+                self.esperar(primero)?;
+            }
+        }
+        Ok(())
     }
 
     // ---- Lugar -----------------------------------------------------------
@@ -474,7 +570,13 @@ impl Interno {
     /// bloques.
     fn escribir_tanda(&mut self) -> Result<usize, ErrorBloques> {
         let tanda = (self.sucios() / PARTE_POR_FALTA_DE_LUGAR).max(1);
-        let elegidos = self.elegir(i64::MAX, tanda, true);
+        let elegidos = self.elegir(Some(i64::MAX), Some(i64::MAX), tanda);
+        if self.escritor.is_some() {
+            if !elegidos.is_empty() {
+                self.enviar(&elegidos, false, false);
+            }
+            return Ok(elegidos.len());
+        }
         self.escribir_elegidos(&elegidos, monotonico().saturating_add(TRAMO_POR_FALTA_DE_LUGAR_NS))
     }
 
@@ -484,8 +586,8 @@ impl Interno {
         while self.indice.len() >= self.maximo {
             if let Some(bloques) = self.sacar_limpio() {
                 self.contadores.desalojados += bloques as u64;
-            } else if self.vuelo.is_some() {
-                self.recoger(Espera::Cortar);
+            } else if let Some(primero) = self.vuelos.keys().next().copied() {
+                self.esperar(primero)?;
             } else if self.escribir_tanda()? == 0 {
                 break;
             }
@@ -561,8 +663,13 @@ impl Interno {
             // Un tramo de bloques que faltan, de una sola lectura.
             let faltan = self.faltan(b, n - k);
             if faltan > 0 {
+                if self.sin_esperar {
+                    self.falta.get_or_insert((b, faltan));
+                    return Err(ErrorBloques::Pendiente);
+                }
                 let trozo = &mut destino[k * t..(k + faltan) * t];
-                self.aparato.as_mut().ok_or_else(error_cerrado)?.leer(b, trozo)?;
+                let aparato = self.aparato.as_mut().ok_or_else(error_cerrado)?;
+                self.uso.leer(|| aparato.leer(b, trozo))?;
                 self.contadores.lecturas_aparato += 1;
                 self.contadores.leidos_aparato += faltan as u64;
                 self.contadores.fallos += faltan as u64;
@@ -591,10 +698,73 @@ impl Interno {
             return Err(error_cerrado());
         }
         if self.sucios() * self.tamano >= MAXIMO_SUCIO.min(self.maximo_bytes / 2) {
-            self.recoger(Espera::Cortar);
             self.escribir_tanda()?;
+            self.aliviar(TOPE_EN_COLA)?;
+        }
+        let fin = bloque + (origen.len() / self.tamano) as u64;
+        for l in self.leyendo.iter_mut().filter(|l| l.bloque < fin && bloque < l.bloque + l.bloques as u64) {
+            l.estropeada = true;
         }
         self.guardar(bloque, origen, Some(sin_prisa))
+    }
+
+    // ---- Lecturas que no se esperan --------------------------------------
+
+    /// Le encarga al lector lo último que faltó y da el número del pedido.
+    fn pedir_falta(&mut self, urgente: bool) -> Option<u64> {
+        let (bloque, bloques) = self.falta.take()?;
+        let lector = self.lector.as_ref()?;
+        let fin = bloque + bloques as u64;
+        if let Some(l) = self.leyendo.iter().find(|l| !l.estropeada && l.bloque <= bloque && fin <= l.bloque + l.bloques as u64) {
+            if urgente {
+                lector.apurar(l.numero);
+            }
+            return Some(l.numero);
+        }
+        self.pedidas += 1;
+        self.leyendo.push(Leyendo { numero: self.pedidas, bloque, bloques, estropeada: false });
+        lector.pedir(self.pedidas, bloque, bloques * self.tamano, urgente);
+        Some(self.pedidas)
+    }
+
+    /// Guarda lo que trajo el lector: el número de cada pedido y si sirvió.
+    fn recoger_lecturas(&mut self) -> Vec<(u64, bool)> {
+        let hechos = self.lector.as_ref().map(|l| l.hechos()).unwrap_or_default();
+        let mut listos = Vec::with_capacity(hechos.len());
+        for (numero, datos) in hechos {
+            let Some(i) = self.leyendo.iter().position(|l| l.numero == numero) else { continue };
+            let l = self.leyendo.swap_remove(i);
+            let guardado = match &datos {
+                // Lo estropeado se vuelve a pedir al repetir la operación.
+                Some(_) if l.estropeada => Ok(()),
+                Some(d) => self.guardar_lo_que_falta(l.bloque, d),
+                None => Err(error_cerrado()),
+            };
+            listos.push((numero, guardado.is_ok()));
+        }
+        listos
+    }
+
+    /// Lo leído de los bloques que siguen sin estar: de los que están, la caché
+    /// puede tener algo más nuevo.
+    fn guardar_lo_que_falta(&mut self, bloque: u64, datos: &[u8]) -> Result<(), ErrorBloques> {
+        let t = self.tamano;
+        let n = datos.len() / t;
+        let mut k = 0usize;
+        while k < n {
+            let b = bloque + k as u64;
+            let faltan = self.faltan(b, n - k);
+            if faltan == 0 {
+                k += 1;
+                continue;
+            }
+            self.guardar(b, &datos[k * t..(k + faltan) * t], None)?;
+            self.contadores.lecturas_aparato += 1;
+            self.contadores.leidos_aparato += faltan as u64;
+            self.contadores.fallos += faltan as u64;
+            k += faltan;
+        }
+        Ok(())
     }
 
     fn poner_maximo(&mut self, maximo_bytes: usize) {
@@ -629,30 +799,75 @@ impl CacheBloques {
             presentes: 0,
             con_prisa: 0,
             sin_prisa: 0,
-            antiguos: BTreeSet::new(),
+            antiguos: [BTreeSet::new(), BTreeSet::new()],
             contadores: ContadoresBloques::default(),
             fallo: None,
             aparato_por_vaciar: true,
             escritor: None,
-            vuelo: None,
+            vuelos: BTreeMap::new(),
+            ultimo_vuelo: BTreeMap::new(),
+            enviado: 0,
+            con_prisa_desde: 0,
+            apuro: false,
+            reintentar_desde: 0,
+            uso: Arc::new(Uso::default()),
+            lector: None,
+            leyendo: Vec::new(),
+            pedidas: 0,
+            sin_esperar: false,
+            falta: None,
             trabajo: Vec::new(),
         };
         interno.poner_maximo(maximo_bytes);
         CacheBloques { interno: Rc::new(RefCell::new(interno)) }
     }
 
-    /// Desde ahora se puede escribir de fondo por `aparato`, que es el mismo
-    /// aparato por otra conexión. Cada vez que el escritor termina encola en
-    /// `puerto` un paquete con `clave`.
+    /// Desde ahora escribe otro hilo, por `aparato`, que es el mismo aparato por otra
+    /// conexión (ver el módulo). Cada vez que saca algo de su cola encola en `puerto`
+    /// un paquete con `clave`.
     pub(crate) fn poner_escritor(
         &self,
         aparato: Box<dyn AparatoBloques + Send>,
         puerto: Arc<Puerto>,
         clave: u64,
     ) -> Result<(), Error> {
-        let escritor = Escritor::nuevo(aparato, puerto, clave)?;
-        self.interno.borrow_mut().escritor = Some(escritor);
+        let mut i = self.interno.borrow_mut();
+        i.escritor = Some(Escritor::nuevo(aparato, i.uso.clone(), puerto, clave)?);
         Ok(())
+    }
+
+    /// Desde ahora se puede leer sin esperar, por `aparato`: como `poner_escritor`.
+    pub(crate) fn poner_lector(
+        &self,
+        aparato: Box<dyn AparatoBloques + Send>,
+        puerto: Arc<Puerto>,
+        clave: u64,
+    ) -> Result<(), Error> {
+        let mut i = self.interno.borrow_mut();
+        i.lector = Some(Lector::nuevo(aparato, i.uso.clone(), puerto, clave)?);
+        Ok(())
+    }
+
+    pub(crate) fn tiene_lector(&self) -> bool {
+        self.interno.borrow().lector.is_some()
+    }
+
+    /// Con `false`, lo que no esté en la caché da `Pendiente` (solo con lector).
+    pub(crate) fn esperar_lecturas(&self, si: bool) {
+        let mut i = self.interno.borrow_mut();
+        i.sin_esperar = !si && i.lector.is_some();
+        i.falta = None;
+    }
+
+    /// Encarga lo que faltó desde `esperar_lecturas(false)`: el número del pedido. Lo
+    /// `urgente` va antes que lo demás.
+    pub(crate) fn pedir_falta(&self, urgente: bool) -> Option<u64> {
+        self.interno.borrow_mut().pedir_falta(urgente)
+    }
+
+    /// Los pedidos que terminaron y si lo suyo ya está en la caché.
+    pub(crate) fn recoger_lecturas(&self) -> Vec<(u64, bool)> {
+        self.interno.borrow_mut().recoger_lecturas()
     }
 
     pub fn contadores(&self) -> ContadoresBloques {
@@ -667,7 +882,7 @@ impl CacheBloques {
     /// Bloques sucios (todavía no escritos en el aparato).
     pub fn sucios(&self) -> usize {
         let i = self.interno.borrow();
-        i.sucios() + i.vuelo.as_ref().map_or(0, |v| v.bloques.len())
+        i.sucios() + i.ultimo_vuelo.len()
     }
 
     /// Bloques sucios que la próxima barrera tiene que llevar al aparato, sin
@@ -682,10 +897,27 @@ impl CacheBloques {
         self.interno.borrow().fallo
     }
 
-    /// El instante (reloj monotónico, ns) desde el que cuenta el plazo del
-    /// bloque sucio más viejo; el de lo que va sin prisa puede no haber llegado.
-    pub fn sucio_mas_viejo(&self) -> Option<i64> {
-        self.interno.borrow().antiguos.first().map(|(desde, ..)| *desde)
+    /// Cuándo (reloj monotónico, ns) hay que volver a mirar si algo sucio ya tiene
+    /// que salir, con el plazo de la escritura diferida.
+    pub(crate) fn proximo(&self, plazo_ns: i64) -> Option<i64> {
+        let i = self.interno.borrow();
+        let prisa = i.antiguos[0].first().map(|a| a.0.saturating_add(plazo_ns).max(i.reintentar_desde));
+        let detenida = i.escritor.as_ref().and_then(|e| e.fallo()).map(|_| i.reintentar_desde);
+        [prisa, detenida, i.salida_sin_prisa(plazo_ns)].into_iter().flatten().min()
+    }
+
+    /// Si la cola del escritor se detuvo por un fallo, vuelve a intentar cada tanto.
+    pub(crate) fn reintentar(&self, ahora: i64) {
+        let mut i = self.interno.borrow_mut();
+        let Some(fallo) = i.escritor.as_ref().and_then(|e| e.fallo()) else { return };
+        i.fallo = Some(fallo);
+        if i.reintentar_desde > ahora {
+            return;
+        }
+        i.reintentar_desde = ahora.saturating_add(TRAS_FALLO_NS);
+        if let Some(e) = &i.escritor {
+            e.reintentar();
+        }
     }
 
     /// Cambia el máximo de bloques (en bytes); si ahora sobra, desaloja.
@@ -699,37 +931,84 @@ impl CacheBloques {
 
     /// Lleva al aparato, hasta el instante `fin`, unos `maximo` bloques de los
     /// sucios desde el instante `limite` o antes, los más viejos primero.
+    /// Es para un aparato sin escritor.
     /// Se mide en tiempo porque lo que tarda un bloque salteado en un medio
     /// lento va de milésimas a segundos (E-276). Es la escritura diferida: no
     /// es una barrera del formato ni vacía el aparato (`vaciar_aparato`).
     /// Devuelve cuántos escribió y si puede quedar alguno tan viejo.
     pub fn escribir_hasta(&self, limite: i64, maximo: usize, fin: i64) -> Result<(usize, bool), ErrorBloques> {
         let mut i = self.interno.borrow_mut();
-        i.recoger(Espera::Cortar);
-        let elegidos = i.elegir(limite, maximo, true);
+        let elegidos = i.elegir(Some(limite), Some(limite), maximo);
         let escritos = i.escribir_elegidos(&elegidos, fin)?;
         i.contadores.escritos_diferidos += escritos as u64;
         Ok((escritos, escritos < elegidos.len() || elegidos.len() >= maximo))
     }
 
-    /// Le da al escritor una parte de los bloques sucios desde el instante
-    /// `limite` o antes, los más viejos primero; los que van sin prisa, solo con
-    /// `tambien_sin_prisa`, que es la escritura diferida. Devuelve `false` si no le dio nada: no hay ninguno,
-    /// o hay que escribir esperando (`escribir_hasta`).
-    pub(crate) fn escribir_de_fondo(&self, limite: i64, tambien_sin_prisa: bool) -> bool {
-        self.interno.borrow_mut().escribir_de_fondo(limite, tambien_sin_prisa)
+    pub(crate) fn tiene_escritor(&self) -> bool {
+        self.interno.borrow().escritor.is_some()
     }
 
-    /// Si el escritor tiene bloques. Los que ya terminó se ponen al día aquí.
+    /// Le da al escritor lo que tiene prisa y está sucio desde el instante `limite` o
+    /// antes. Dice si había algo.
+    pub(crate) fn enviar_viejos(&self, limite: i64) -> bool {
+        let mut i = self.interno.borrow_mut();
+        i.recoger();
+        let elegidos = i.elegir(Some(limite), None, usize::MAX);
+        if elegidos.is_empty() || i.detenido() {
+            return false;
+        }
+        i.enviar(&elegidos, false, false);
+        i.marcar_diferido();
+        true
+    }
+
+    /// Le da al escritor una parte de lo que va sin prisa, si ya es hora.
+    pub(crate) fn enviar_sin_prisa(&self, ahora: i64, plazo_ns: i64) {
+        let mut i = self.interno.borrow_mut();
+        i.recoger();
+        if i.antiguos[1].is_empty() && i.vuelos.is_empty() {
+            i.apuro = false;
+        }
+        if i.salida_sin_prisa(plazo_ns).is_none_or(|t| t > ahora) {
+            return;
+        }
+        let limite = if i.apuro { i64::MAX } else { ahora.saturating_sub(plazo_ns) };
+        let elegidos = i.elegir(None, Some(limite), (BYTES_SIN_PRISA / i.tamano).max(1));
+        if !elegidos.is_empty() {
+            i.enviar(&elegidos, true, false);
+            i.marcar_diferido();
+        }
+    }
+
+    /// El escritor ya tiene bastante: lo de fondo espera.
+    pub(crate) fn cargada(&self) -> bool {
+        let i = self.interno.borrow();
+        i.escritor.as_ref().is_some_and(|e| e.bytes() > CARGA && e.fallo().is_none())
+    }
+
+    /// Si el escritor tiene algo. Lo que ya terminó se pone al día aquí.
     pub(crate) fn en_vuelo(&self) -> bool {
         let mut i = self.interno.borrow_mut();
-        i.recoger(Espera::No);
-        i.vuelo.is_some()
+        i.recoger();
+        !i.vuelos.is_empty()
     }
 
-    /// Espera a que el escritor escriba todo lo que tiene.
-    pub(crate) fn esperar_vuelo(&self) {
-        self.interno.borrow_mut().recoger(Espera::Todo);
+    /// Hasta dónde hay que esperar para que lo dado hasta ahora esté en el medio, si
+    /// acabó con una barrera (ver `llego`).
+    pub(crate) fn marca(&self) -> u64 {
+        self.interno.borrow().enviado
+    }
+
+    /// Si todo hasta `marca` ya llegó; con el escritor detenido, por qué no.
+    pub(crate) fn llego(&self, marca: u64) -> Result<bool, ErrorBloques> {
+        self.interno.borrow().escritor.as_ref().map_or(Ok(true), |e| e.llego(marca))
+    }
+
+    /// Detiene al servicio hasta que el escritor termine con todo lo que tiene.
+    pub(crate) fn esperar(&self) -> Result<(), ErrorBloques> {
+        let mut i = self.interno.borrow_mut();
+        let marca = i.enviado;
+        i.esperar(marca)
     }
 
     /// Vacía el aparato: lo que ya se le escribió queda en el medio.
@@ -757,9 +1036,12 @@ impl CacheBloques {
     pub fn cerrar(&self) -> Result<Box<dyn AparatoBloques>, ErrorBloques> {
         let mut i = self.interno.borrow_mut();
         i.vaciar(true)?;
+        let marca = i.enviado;
+        i.esperar(marca)?;
         while i.sacar_limpio().is_some() {}
         i.marcos.devolver();
         i.escritor = None;
+        i.lector = None;
         i.aparato.take().ok_or_else(error_cerrado)
     }
 }
@@ -791,6 +1073,10 @@ impl AparatoBloques for CacheBloques {
 
     fn asentar(&mut self) -> Result<(), ErrorBloques> {
         self.interno.borrow_mut().vaciar(true)
+    }
+
+    fn asentar_pronto(&mut self) {
+        self.interno.borrow_mut().apuro = true;
     }
 
     fn solo_lectura(&self) -> bool {

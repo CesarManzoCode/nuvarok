@@ -209,7 +209,7 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
 - Una transacción confirma así: datos a su lugar y bloques al diario, `vaciar`, confirmación,
   `vaciar`, lugar definitivo sin prisa (`escribir_despues`), y el diario se marca
   vacío cuando todo está en su lugar (punto de control, con `asentar`), al llenarse
-  o al desmontar. `vaciar()` del rasgo es una barrera: confirma y vacía el aparato;
+  o al desmontar; al pasar la mitad y los tres cuartos lo avisa (`asentar_pronto`), para que al llenarse quede poco. `vaciar()` del rasgo es una barrera: confirma y vacía el aparato;
   lo que falte poner en su lugar lo tiene el diario
   ([E-276](../errores/E-276.md)).
 - Cada operación del rasgo es **atómica**: se toma una instantánea del estado

@@ -271,16 +271,40 @@ pub fn credencial_en(identidad: &Credencial, zona: Option<&Zona>, montaje: IdMon
     }
 }
 
-/// Un `VACIAR` de un archivo, con sus páginas ya en el formato, que espera a que
-/// el escritor lleve los bloques al aparato.
+/// Un `VACIAR` sin contestar. Lo que pidió ya está en la cola de cada escritor.
 pub struct Asegurando {
     pub conexion: u64,
     pub peticion: u32,
-    pub volumen: IdVolumen,
-    /// El archivo, que se queda abierto mientras tanto.
-    pub ubicacion: Ubicacion,
-    /// Lo sucio desde este instante o antes es lo que espera.
-    pub limite: i64,
+    /// El archivo, que se queda abierto mientras tanto, si falta que el formato lo
+    /// asegure: se le pide cuando llega lo que ya había en la cola, y así una
+    /// confirmación sirve a todos los que esperan.
+    pub archivo: Option<(IdVolumen, Ubicacion)>,
+    /// Hasta dónde tiene que llegar la cola de cada volumen (`CacheBloques::marca`).
+    pub marcas: Vec<(IdVolumen, u64)>,
+}
+
+/// Algo que no se pudo hacer sin esperar y se repite entero después.
+pub struct Aplazado {
+    pub que: QueAplazado,
+    pub espera: Espera,
+    /// Las veces que ya se intentó.
+    pub intentos: u32,
+}
+
+pub enum QueAplazado {
+    Peticion { clave: u64, peticion: biblioteca::canal::Peticion },
+    /// Un paquete `PAGINADOR_LEER`.
+    Pagina(biblioteca::interfaz::Paquete),
+    Anticipo(crate::paginas::Anticipo),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Espera {
+    /// Un pedido al lector del volumen.
+    Lectura(IdVolumen, u64),
+    /// Que lo sucio baje de su máximo.
+    Sitio,
+    Nada,
 }
 
 /// Quién pide y desde qué conexión.

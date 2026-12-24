@@ -549,6 +549,8 @@ pub fn codificar_error(e: &ErrorArchivos) -> (u32, u64) {
         ErrorArchivos::Bloques(ErrorBloques::LargoInvalido { largo, .. }) => (c::BLOQUES_LARGO, *largo as u64),
         ErrorArchivos::Bloques(ErrorBloques::SoloLectura) => (c::BLOQUES_SOLO_LECTURA, 0),
         ErrorArchivos::Bloques(ErrorBloques::Aparato(codigo)) => (c::BLOQUES_APARATO, *codigo),
+        // No sale del servicio: la petición se repite.
+        ErrorArchivos::Bloques(ErrorBloques::Pendiente) => (c::BLOQUES_APARATO, biblioteca::Error::DebeEsperar as u64),
         ErrorArchivos::Revocada => (c::REVOCADA, 0),
         ErrorArchivos::CuotaExcedida { grupo } => (c::CUOTA_EXCEDIDA, *grupo),
     }

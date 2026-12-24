@@ -13,7 +13,7 @@ use biblioteca::{Canal, Error};
 
 use crate::codec::{Escritor, Lector};
 use crate::distribuciones::EnCurso;
-use crate::llamar::{Conexion, Fallo, R};
+use crate::llamar::{Conexion, Fallo, Pendiente, R, Vuelta};
 
 pub const NOMBRE_ARCHIVO: &str = "linux.elf";
 /// La primera conexión, en el mensaje inicial de `linux.elf`: la de `sistema`.
@@ -210,11 +210,19 @@ impl Linux {
         Ok((l.texto()?, l.texto()?))
     }
 
-    pub fn aplicaciones(&self) -> R<Vec<Aplicacion>> {
-        let v = self.0.orden(orden::APLICACIONES)?;
-        let mut l = v.lector();
-        let n = l.u32()?;
-        (0..n).map(|_| Aplicacion::leer(&mut l).map_err(Fallo::from)).collect()
+    /// Pide las aplicaciones sin esperarlas: se recogen con `mirar_aplicaciones`.
+    pub fn pedir_aplicaciones(&self) -> R<Pendiente> {
+        self.0.enviar(orden::APLICACIONES, &Escritor::default())
+    }
+
+    /// `None` si todavía no llegan.
+    pub fn mirar_aplicaciones(&self, p: &Pendiente) -> Option<R<Vec<Aplicacion>>> {
+        let leer = |v: Vuelta| {
+            let mut l = v.lector();
+            let n = l.u32()?;
+            (0..n).map(|_| Aplicacion::leer(&mut l).map_err(Fallo::from)).collect()
+        };
+        Some(self.0.mirar(p)?.and_then(leer))
     }
 
     pub fn completar(&self, prefijo: &str) -> R<Vec<String>> {
