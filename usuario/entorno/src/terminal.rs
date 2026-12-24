@@ -216,6 +216,7 @@ impl Terminal {
         self.tamano.get()
     }
 
+    /// Manda todo el texto: con el canal lleno espera a que la terminal lea.
     pub fn escribir(&self, texto: &str) {
         let mut resto = texto;
         while !resto.is_empty() {
@@ -225,7 +226,7 @@ impl Terminal {
             }
             let (parte, otra) = resto.split_at(n);
             // Una terminal cerrada se nota al leer.
-            if self.canal.escribir(parte.as_bytes()).is_err() {
+            if self.canal.escribir_esperando(parte.as_bytes(), PLAZO_INFINITO).is_err() {
                 return;
             }
             resto = otra;

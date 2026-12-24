@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/respaldo
 depende_de: [comun, biblioteca, cripto, disco, usb, memoria, llamadas]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045]
-errores: [E-150]
+errores: [E-150, E-288]
 zonas_protegidas:
   - ruta: usuario/respaldo/src/servicio.rs#Servicio::atender_almacen
     huella: ""
@@ -43,6 +43,8 @@ Lo que un almacén rechaza el núcleo lo ofrece al de menor prioridad; tras 64 r
 **Energía.** Antes de suspender vacía los aparatos; al reanudar comprueba sus cabeceras y avisa si alguna falta. La imagen de hibernación trae la memoria del servicio, con la clave y las sumas.
 
 **Límites.** Un solo hilo: un aparato lento retrasa a los demás almacenes. Solo se puede terminar a quien se declaró, porque el núcleo no deja enumerar procesos. La memoria comprimida no va cifrada. La suma por página no es un código de autenticación.
+
+Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 Los valores por omisión de la política que no fijen un comportamiento, los textos del registro, el formato interno de la memoria comprimida y del compresor (nada de eso sobrevive al arranque).

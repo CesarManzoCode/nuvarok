@@ -48,6 +48,8 @@ nv::programa!(principal);
 const CLAVE_NUCLEO: u64 = 1;
 /// Las conexiones usan claves desde aquí.
 const PRIMERA_CLAVE_CONEXION: u64 = 16;
+/// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
+const CLAVE_SALIDA: u64 = 1 << 30;
 
 /// Una conexión con un cliente.
 struct Conexion {
@@ -69,7 +71,7 @@ struct Servicio {
     /// aparato, 0 si ninguno.
     duenos: Vec<u64>,
     conexiones: Vec<Conexion>,
-    suscriptores: Vec<Canal>,
+    suscriptores: Vec<nv::canal::Buzon>,
     /// Generación del último aviso del núcleo aplicado.
     generacion: u64,
     siguiente_clave: u64,
@@ -199,6 +201,7 @@ impl Servicio {
     /// El bucle del servicio. No vuelve salvo que el puerto falle.
     fn atender(&mut self) -> i64 {
         loop {
+            nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, self.suscriptores.iter_mut());
             let paquetes = match self.puerto.esperar_varios(64, PLAZO_INFINITO) {
                 Ok(p) => p,
                 Err(Error::Interrumpido) => continue,
@@ -316,10 +319,10 @@ impl Servicio {
         }
     }
 
-    /// Escribe un aviso a cada suscriptor; el que no lo recibe (cerró o tiene
-    /// la cola llena) deja de estar suscrito.
+    /// Manda un aviso a cada suscriptor; a quien va lento se le guarda. El que
+    /// cerró, o no lee en absoluto, deja de estar suscrito.
     fn repartir(&mut self, aviso: &EventoAparato) {
-        self.suscriptores.retain(|c| c.escribir(bytes_de(aviso)).is_ok());
+        self.suscriptores.retain_mut(|c| c.enviar(bytes_de(aviso)).is_ok());
     }
 
     // --- Conexiones ---------------------------------------------------------------------
@@ -399,7 +402,7 @@ impl Servicio {
 
     fn suscribir(&mut self, posicion: usize, id: u32, manijas: Vec<nv::canal::ManijaRecibida>) -> Result<(), Error> {
         let canal = Self::canal_recibido(manijas)?;
-        self.suscriptores.push(canal);
+        self.suscriptores.push(nv::canal::Buzon::nuevo(canal));
         self.conexiones[posicion].canal.responder(id, bytes_de(&self.respuesta()))
     }
 

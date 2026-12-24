@@ -71,7 +71,7 @@ fn seguir(c: Configuracion, hacia: Canal) {
         let mut e = Escritor::default();
         e.u32(a.puestas).u32(a.intentos).u32(a.espera_s as u32);
         // Falla cuando el ancla dejó de escuchar (llegó otra configuración).
-        if hacia.escribir(&e.0).is_err() {
+        if hacia.escribir_esperando(&e.0, PLAZO_INFINITO).is_err() {
             return;
         }
         loop {

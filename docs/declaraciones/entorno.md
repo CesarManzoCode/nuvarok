@@ -42,8 +42,9 @@ Quien manda sin esperar no puede leer ese canal para otra cosa. Con `pedir`, la 
 espera su respuesta: dos servicios que se llamen uno al otro a la
 vez se quedan esperando hasta que venza el plazo.
 
-Abierto: `Terminal::escribir` pierde el resto del texto si el canal está lleno
-([E-288](../errores/E-288.md)).
+`Terminal::escribir` espera sin plazo mientras el canal está lleno (2026-12-23; escrito, sin probar en la máquina
+real; [E-288](../errores/E-288.md)). Por eso quien está al otro lado sigue leyendo ese canal y nunca espera para
+escribir en él: guarda lo que no cabe y lo reintenta, o lo descarta. Si deja de atenderlo, lo cierra.
 
 ## Pruebas
 Las de cada servicio que usa sus contratos.

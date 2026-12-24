@@ -38,6 +38,8 @@ const CLAVE_ENERGIA: u64 = 0;
 const CLAVE_INTERRUPCION: u64 = 1;
 /// Las conexiones usan claves desde aquí.
 const PRIMERA_CLAVE: u64 = 16;
+/// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
+const CLAVE_SALIDA: u64 = 1 << 30;
 const NOMBRE_ENERGIA: &str = "video";
 /// Cada cuánto se mira si se conectó o desconectó un monitor.
 const PERIODO_CONEXION: Duracion = Duracion::desde_ms(500);
@@ -68,7 +70,7 @@ struct Conexion {
     /// Los trabajos que mandó.
     trabajos: Vec<u64>,
     /// Canal de eventos y máscara.
-    suscripcion: Option<(Canal, u32)>,
+    suscripcion: Option<(nv::canal::Buzon, u32)>,
 }
 
 pub(crate) struct Servicio {
@@ -227,6 +229,8 @@ impl Servicio {
             } else {
                 PLAZO_INFINITO
             };
+            let buzones = self.conexiones.iter_mut().filter_map(|c| c.suscripcion.as_mut().map(|s| &mut s.0));
+            nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, buzones);
             match self.puerto.esperar_varios(64, plazo) {
                 Ok(paquetes) => {
                     for p in paquetes {
@@ -376,12 +380,21 @@ impl Servicio {
         self.conexiones.iter().any(|c| c.suscripcion.as_ref().is_some_and(|s| s.1 & tipo != 0))
     }
 
-    /// Manda un evento a quien lo pidió; quien no lo lee lo pierde.
+    /// Manda un evento a quien lo pidió; a quien va lento se le guarda, salvo el
+    /// vsync, que lo repone el siguiente.
     fn avisar(&mut self, tipo: u32, a: u32, b: u64) {
         let e = EventoVideo { tipo, a, b };
         for c in &mut self.conexiones {
-            let Some((canal, mascara)) = &c.suscripcion else { continue };
-            if mascara & tipo != 0 && canal.escribir(bytes_de(&e)) == Err(Error::ParCerrado) {
+            let Some((buzon, mascara)) = &mut c.suscripcion else { continue };
+            if *mascara & tipo == 0 {
+                continue;
+            }
+            let enviado = if tipo == evento::VSYNC {
+                if buzon.pendiente() { Ok(()) } else { buzon.canal.escribir(bytes_de(&e)) }
+            } else {
+                buzon.enviar(bytes_de(&e))
+            };
+            if enviado == Err(Error::ParCerrado) {
                 c.suscripcion = None;
             }
         }

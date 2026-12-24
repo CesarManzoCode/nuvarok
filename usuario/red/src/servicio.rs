@@ -54,6 +54,8 @@ pub const BASE_TCP: u64 = 6 << 16;
 pub const BASE_TCP_ESCRIBIBLE: u64 = 7 << 16;
 /// El canal de un puerto TCP que escucha.
 pub const BASE_ESCUCHA: u64 = 8 << 16;
+/// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
+const CLAVE_SALIDA: u64 = 9 << 16;
 /// El nombre con que el servicio se registra como oyente de energía.
 const NOMBRE_ENERGIA: &str = "red";
 
@@ -323,7 +325,7 @@ pub struct Servicio {
     pub vecino_propio: Option<VecinoPropio>,
     pub interfaces: Vec<Interfaz>,
     pub conexiones: Vec<Conexion>,
-    pub suscriptores: Vec<Canal>,
+    pub suscriptores: Vec<nv::canal::Buzon>,
     pub sockets: Vec<SocketUdp>,
     pub pings: Vec<PingPendiente>,
     pub siguiente_interfaz: u32,
@@ -682,6 +684,7 @@ impl Servicio {
     pub fn atender(&mut self) -> i64 {
         loop {
             let plazo = self.proximo_plazo();
+            nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, self.suscriptores.iter_mut());
             let paquetes = match self.puerto.esperar_varios(64, plazo) {
                 Ok(p) => p,
                 Err(Error::PlazoVencido) | Err(Error::Interrumpido) => Vec::new(),
@@ -1546,7 +1549,7 @@ impl Servicio {
 
     fn op_suscribir(&mut self, manijas: Vec<ManijaRecibida>) -> Resultado {
         let canal = canal_recibido(manijas)?;
-        self.suscriptores.push(canal);
+        self.suscriptores.push(nv::canal::Buzon::nuevo(canal));
         Ok(Some(Salida::default()))
     }
 
@@ -1629,10 +1632,11 @@ impl Servicio {
 
     // --- Avisos ---------------------------------------------------------------------------------
 
-    /// Un aviso a cada suscriptor; el que no lo recibe deja de estar suscrito.
+    /// Un aviso a cada suscriptor; a quien va lento se le guarda. El que cerró,
+    /// o no lee en absoluto, deja de estar suscrito.
     pub fn emitir(&mut self, tipo: u32, interfaz: u32, valor: u64) {
         let e = EventoRed { tipo, interfaz, valor };
-        self.suscriptores.retain(|c| c.escribir(bytes_de(&e)).is_ok());
+        self.suscriptores.retain_mut(|c| c.enviar(bytes_de(&e)).is_ok());
     }
 }
 

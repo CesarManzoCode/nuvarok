@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sonido
 depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia, video]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-052, D-059]
-errores: [E-009, E-023, E-045, E-046, E-186, E-187, E-188, E-189, E-190]
+errores: [E-009, E-023, E-045, E-046, E-186, E-187, E-188, E-189, E-190, E-288]
 zonas_protegidas:
   - ruta: usuario/sonido/src/controlador.rs#reiniciar
     huella: ""
@@ -299,6 +299,8 @@ clientes, el registro de energía y cada `FALLO`.
 senoidal en el formato pedido.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada vez que un flujo se queda sin datos.
+
+Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay lugar; solo se le quita si cierra o si su buzón está en el tope. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 - Los textos, los nombres de pines, la latencia y las colas (`mezcla.rs`,

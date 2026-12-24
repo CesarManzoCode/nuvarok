@@ -71,7 +71,7 @@ struct Servicio {
     vivo: Vivo,
     clientes: Vec<Canal>,
     inhibiciones: Vec<Inhibicion>,
-    suscriptores: Vec<Canal>,
+    suscriptores: Vec<nv::canal::Buzon>,
     siguiente_inhibicion: u64,
     ultima_actividad: Instante,
     /// Ya se actuó por inactividad en este período sin actividad.
@@ -171,6 +171,13 @@ impl Servicio {
                 elementos.push(elemento(&inhibicion.extremo, senales::PAR_CERRADO));
             }
 
+            let fin_inhibiciones = elementos.len();
+            // Al final: solo despiertan la espera; los índices de arriba no cambian.
+            for s in &mut self.suscriptores {
+                if s.vaciar().is_ok() && s.pendiente() {
+                    elementos.push(elemento(&s.canal, senales::ESCRIBIBLE | senales::PAR_CERRADO));
+                }
+            }
             let limite = plazo.map_or(PLAZO_INFINITO, Instante::plazo);
             let resultado = if elementos.is_empty() {
                 nv::llamada::dormir(limite)
@@ -200,7 +207,7 @@ impl Servicio {
             }
 
             // Inhibiciones cuyo otro extremo se cerró.
-            let cantidad_inhibiciones = elementos.len() - primera_inhibicion;
+            let cantidad_inhibiciones = fin_inhibiciones - primera_inhibicion;
             let mut quitar: Vec<u64> = Vec::new();
             for i in 0..cantidad_inhibiciones.min(self.inhibiciones.len()) {
                 if elementos[primera_inhibicion + i].observadas & senales::PAR_CERRADO != 0 {
@@ -467,7 +474,7 @@ impl Servicio {
     fn avisar(&mut self, tipo: u32, de_donde: u32, dato: u64) {
         let bytes = Aviso { tipo, origen: de_donde, dato, instante: Instante::ahora().como_ns() }.a_bytes();
         let mut perdidos = 0u64;
-        self.suscriptores.retain(|canal| match canal.escribir(&bytes) {
+        self.suscriptores.retain_mut(|canal| match canal.enviar(&bytes) {
             Ok(()) => true,
             Err(Error::ParCerrado) => false,
             Err(_) => {
@@ -566,7 +573,7 @@ impl Servicio {
                         if self.suscriptores.len() >= MAX_SUSCRIPTORES {
                             Err(Error::SinRecursos)
                         } else {
-                            self.suscriptores.push(canal);
+                            self.suscriptores.push(nv::canal::Buzon::nuevo(canal));
                             Ok(0)
                         }
                     } else if self.clientes.len() >= MAX_CLIENTES {
