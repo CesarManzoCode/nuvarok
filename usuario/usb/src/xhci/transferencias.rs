@@ -35,18 +35,17 @@ impl Controlador {
         let ranura = t.ranura();
         let dci = t.endpoint();
         let cod = t.codigo();
-        let nombre = self.nombre.clone();
         let exito = cod == codigo::EXITO || cod == codigo::PAQUETE_CORTO;
         let detenido_por_orden = matches!(
             cod,
             codigo::DETENIDO | codigo::DETENIDO_LARGO_INVALIDO | codigo::DETENIDO_PAQUETE_CORTO | codigo::COMANDO_ABORTADO
         );
         let Some(Some(dev)) = self.ranuras.get_mut(usize::from(ranura)) else {
-            crate::nota!("{}: evento de transferencia de la ranura {} que no existe (código {})", nombre, ranura, cod);
+            crate::nota!("{}: evento de transferencia de la ranura {} que no existe (código {})", self.nombre, ranura, cod);
             return;
         };
         let Some(Some(ep)) = dev.eps.get_mut(usize::from(dci)) else {
-            crate::nota!("{}: evento de transferencia del endpoint {} de la ranura {} que no existe (código {})", nombre, dci, ranura, cod);
+            crate::nota!("{}: evento de transferencia del endpoint {} de la ranura {} que no existe (código {})", self.nombre, dci, ranura, cod);
             return;
         };
         let indice = ep.anillo.indice_de(t.parametro);
@@ -58,7 +57,7 @@ impl Controlador {
         let Some(posicion) = posicion else {
             crate::nota!(
                 "{}: evento de transferencia sin trabajo pendiente (ranura {}, endpoint {}, TRB {:#x}, código {} {})",
-                nombre,
+                self.nombre,
                 ranura,
                 dci,
                 t.parametro,
@@ -77,9 +76,12 @@ impl Controlador {
         // Los trabajos anteriores que no avisaron se descartan.
         let descartados: Vec<Td> = ep.tds.drain(..posicion).collect();
         let Some(td) = ep.tds.pop_front() else { return };
+        let mut rearmar: Vec<Bloque> = Vec::new();
         for d in descartados {
-            if let (Some(b), false) = (d.datos, d.periodica) {
-                self.pool.liberar(b);
+            match d.datos {
+                Some(b) if d.periodica => rearmar.push(b),
+                Some(b) => self.pool.liberar(b),
+                None => {}
             }
         }
         let residuo = if td.cantidad == 1 { t.residuo() } else { td.residuo.unwrap_or(0) } as usize;
@@ -87,8 +89,7 @@ impl Controlador {
         let mut datos = Vec::new();
         if td.entrada && exito {
             if let Some(b) = td.datos {
-                datos.resize(transferidos.min(b.largo), 0);
-                b.copiar_de(0, &mut datos);
+                datos = b.a_vec(transferidos);
             }
         }
         if let (Some(b), false) = (td.datos, td.periodica) {
@@ -113,8 +114,11 @@ impl Controlador {
                 self.recuperar.push((ranura, dci));
             }
         } else if exito && periodica {
-            if let Err(e) = self.rearmar_periodica(ranura, dci) {
-                crate::nota!("{}: no se pudo rearmar la transferencia periódica: {}", nombre, e);
+            rearmar.extend(td.datos);
+            for b in rearmar {
+                if let Err(e) = self.encolar_periodica(ranura, dci, b) {
+                    crate::nota!("{}: no se pudo rearmar la transferencia periódica: {}", self.nombre, e);
+                }
             }
         }
     }
@@ -303,9 +307,23 @@ impl Controlador {
         }
     }
 
+    /// Arma todas las transferencias periódicas del endpoint, que no tiene
+    /// ninguna en el anillo.
     fn rearmar_periodica(&mut self, ranura: u8, dci: u8) -> R<()> {
-        let (buffer, largo) = match self.endpoint_mut(ranura, dci).and_then(|ep| ep.periodica.as_ref()) {
-            Some(p) => (p.buffer, p.largo),
+        let buferes = match self.endpoint_mut(ranura, dci).and_then(|ep| ep.periodica.as_ref()) {
+            Some(p) => p.buferes.clone(),
+            None => return Ok(()),
+        };
+        for b in buferes {
+            self.encolar_periodica(ranura, dci, b)?;
+        }
+        Ok(())
+    }
+
+    /// Arma la transferencia periódica de un búfer (nada si ya se canceló).
+    fn encolar_periodica(&mut self, ranura: u8, dci: u8, buffer: Bloque) -> R<()> {
+        let largo = match self.endpoint_mut(ranura, dci).and_then(|ep| ep.periodica.as_ref()) {
+            Some(p) => p.largo,
             None => return Ok(()),
         };
         let t = Trb { parametro: buffer.bus, estado: largo as u32, control: trb::tipo(trb::NORMAL) | trb::IOC | trb::ISP };
@@ -313,7 +331,7 @@ impl Controlador {
         Ok(())
     }
 
-    fn dci_de(&mut self, ranura: u8, direccion: u8) -> R<u8> {
+    pub fn dci_de(&self, ranura: u8, direccion: u8) -> R<u8> {
         let dev = self
             .ranuras
             .get(usize::from(ranura))
@@ -327,18 +345,29 @@ impl Controlador {
             .ok_or_else(|| ErrorUsb::nuevo(format!("el endpoint {:#04x} no está configurado", direccion), Causa::NoSoportado))
     }
 
-    /// Deja armada una transferencia de entrada que se rearma sola.
-    pub fn armar_periodica(&mut self, ranura: u8, direccion: u8, largo: usize) -> R<()> {
+    /// Deja armadas hasta `cuantas` transferencias de entrada que se rearman
+    /// solas; de la segunda en adelante, solo si queda libre más de la mitad
+    /// de la memoria DMA.
+    pub fn armar_periodica(&mut self, ranura: u8, direccion: u8, largo: usize, cuantas: usize) -> R<()> {
         let dci = self.dci_de(ranura, direccion)?;
-        let buffer = self.pool.reservar(largo, alineacion_de(largo)).map_err(|e| e.en("búfer de transferencia periódica"))?;
+        let primero = self.pool.reservar(largo, alineacion_de(largo)).map_err(|e| e.en("búfer de transferencia periódica"))?;
+        let mut buferes = Vec::from([primero]);
+        while buferes.len() < cuantas && self.pool.libre() > self.pool.largo() / 2 {
+            match self.pool.reservar(largo, alineacion_de(largo)) {
+                Ok(b) => buferes.push(b),
+                Err(_) => break,
+            }
+        }
         match self.endpoint_mut(ranura, dci) {
             // Quien la arma empieza de nuevo: los errores de antes no cuentan (E-171).
             Some(ep) if ep.periodica.is_none() && ep.entrada => {
-                ep.periodica = Some(Periodica { buffer, largo });
+                ep.periodica = Some(Periodica { buferes, largo });
                 ep.errores = 0;
             }
             _ => {
-                self.pool.liberar(buffer);
+                for b in buferes {
+                    self.pool.liberar(b);
+                }
                 return Err(ErrorUsb::nuevo(
                     format!("el endpoint {:#04x} no es de entrada o ya tiene una transferencia periódica", direccion),
                     Causa::NoSoportado,
@@ -354,7 +383,7 @@ impl Controlador {
         if datos.len() > 65536 {
             return Err(ErrorUsb::nuevo("transferencia de salida de más de 64 KiB", Causa::NoSoportado));
         }
-        let b = self.pool.reservar(datos.len(), alineacion_de(datos.len())).map_err(|e| e.en("búfer de salida"))?;
+        let b = self.pool.reservar_sin_limpiar(datos.len(), alineacion_de(datos.len())).map_err(|e| e.en("búfer de salida"))?;
         b.copiar_a(0, datos);
         let t = Trb {
             parametro: b.bus,
@@ -376,7 +405,7 @@ impl Controlador {
         if largo == 0 || largo > 65536 {
             return Err(ErrorUsb::nuevo("transferencia de entrada vacía o de más de 64 KiB", Causa::NoSoportado));
         }
-        let b = self.pool.reservar(largo, alineacion_de(largo)).map_err(|e| e.en("búfer de entrada"))?;
+        let b = self.pool.reservar_sin_limpiar(largo, alineacion_de(largo)).map_err(|e| e.en("búfer de entrada"))?;
         let t = Trb { parametro: b.bus, estado: largo as u32, control: trb::tipo(trb::NORMAL) | trb::IOC | trb::ISP };
         match self.encolar_td(ranura, dci, &[t], Some(b), largo, true, false, Some(id)) {
             Ok(_) => Ok(()),
@@ -391,12 +420,15 @@ impl Controlador {
     /// deja de rearmar la periódica.
     pub fn cancelar(&mut self, ranura: u8, direccion: u8) -> R<()> {
         let dci = self.dci_de(ranura, direccion)?;
-        if let Some(ep) = self.endpoint_mut(ranura, dci) {
-            if let Some(p) = ep.periodica.take() {
-                self.pool.liberar(p.buffer);
-            }
+        // Sin `periodica`, lo que termine mientras se detiene no se rearma. Sus
+        // búferes se sueltan cuando el controlador ya no los usa; si no se pudo
+        // detener, no se sueltan.
+        let periodica = self.endpoint_mut(ranura, dci).and_then(|ep| ep.periodica.take());
+        self.vaciar_endpoint(ranura, dci)?;
+        for b in periodica.into_iter().flat_map(|p| p.buferes) {
+            self.pool.liberar(b);
         }
-        self.vaciar_endpoint(ranura, dci)
+        Ok(())
     }
 
     /// Detiene un endpoint y le quita lo que tenía en el anillo, sin que nadie reciba su fin.
@@ -405,6 +437,12 @@ impl Controlador {
         let r = self.comando("Detener endpoint", trb::DETENER_ENDPOINT, 0, 0, extra)?;
         if r.codigo != codigo::EXITO && r.codigo != codigo::ERROR_ESTADO_CONTEXTO {
             return Err(ErrorUsb::codigo(format!("Detener endpoint (ranura {}, endpoint {})", ranura, dci), r.codigo));
+        }
+        if self.endpoint_mut(ranura, dci).is_some_and(|ep| ep.detenido) {
+            // Un error lo paró antes: de ese estado se sale reiniciándolo.
+            self.recuperar_endpoint(ranura, dci)?;
+            self.completadas.retain(|c| !(c.ranura == ranura && c.dci == dci));
+            return Ok(());
         }
         let deq = self
             .endpoint_mut(ranura, dci)
