@@ -584,7 +584,7 @@ impl EspacioLinux {
                     }
                 };
                 ultimo = Some((cual, aparato, nodo));
-                nombre.get_or_insert_with(|| match &f.abierto.lugar {
+                nombre.get_or_insert_with(|| match f.abierto.lugar() {
                     Some(l) => String::from_utf8_lossy(&l.ruta).replace('\n', "\\012"),
                     None => f.abierto.archivo.nombre(),
                 });
@@ -727,7 +727,7 @@ impl EspacioLinux {
 
 /// El archivo está en un montaje `noexec`.
 fn sin_ejecutar(a: &Abierto) -> bool {
-    a.lugar.as_ref().and_then(|l| l.montaje.as_ref()).is_some_and(|m| m.opciones.split(',').any(|o| o == "noexec"))
+    a.montaje().is_some_and(|m| m.opciones.split(',').any(|o| o == "noexec"))
 }
 
 // ---------------------------------------------------------------------------

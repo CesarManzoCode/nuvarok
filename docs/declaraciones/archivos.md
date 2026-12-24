@@ -326,7 +326,7 @@ en el cuerpo ([D-035](../decisiones/D-035.md)). `ESTADISTICAS` devuelve los
 contadores de las dos cachés, del formato, del aparato y del servicio.
 `ENERGIA` devuelve el informe de energía como los demás servicios.
 
-Operaciones 34 a 42: `RESOLVER` (recorre una ruta sin seguir enlaces y
+Operaciones 34 a 43: `RESOLVER` (recorre una ruta sin seguir enlaces y
 devuelve a dónde llegó, el enlace o lo que falta; con `ABRIR` además abre o
 crea en la misma vuelta), `CREAR_NODO` (tuberías, enchufes y aparatos; estos,
 solo con todos los permisos), `LEER_EXTENDIDO`, `FIJAR_EXTENDIDO`,
@@ -336,10 +336,15 @@ cerrar; nunca se espera en el servicio) y `CREAR_SIN_NOMBRE` (archivo huérfano
 que después puede recibir nombre con `ENLAZAR` + `ABIERTO`, en formatos con
 `REVIVIR_HUERFANOS`), `UBICAR` (la ruta que tiene ahora un directorio abierto
 desde otro que lo contiene, subiendo por sus padres; recorre las entradas de cada
-uno, así que solo se pide cuando algo se movió) y `COMPARTIR` (da a otra conexión
-lo abierto, sin leer ni escribir, como punto de partida; lo pide solo quien es o
-creó a las dos, la misma regla de `REVOCAR`, y dentro de un mismo espacio de
-nombres). `RESOLVER` con `COMPROBAR` mira antes que unos directorios abiertos
+uno, así que solo se pide cuando algo se movió), y `CEDER` y `RECIBIR` (una
+conexión cede a propósito algo que tiene abierto y otra lo recibe como punto de
+partida, sin leer ni escribir y con sus propios permisos). Lo cedido se
+representa con un objeto del núcleo del que el servicio solo guarda el
+identificador: sin su manija no se puede recibir, vale una vez y se olvida al
+cerrarse lo abierto o su conexión. Si quien recibe tiene otro espacio de nombres,
+queda en el montaje que allí muestra lo mismo (`nombres.rs#montaje_para`): el de
+su zona solo si está dentro de ella, comprobado por identidad; un archivo que ya
+no está en el directorio donde se encontró cuenta como de fuera. `RESOLVER` con `COMPROBAR` mira antes que unos directorios abiertos
 sigan en su ruta; si no, contesta `MOVIDO` y no hace nada. `INFO_VOLUMEN` con la
 ruta vacía es del propio archivo abierto. Todo esto, de
 [E-289](../errores/E-289.md) (2026-12-23, escrito, sin probar en la máquina

@@ -108,7 +108,7 @@ fn nombrar(a: &Abierto) -> String {
     if let Some(s) = crate::red::describir(a) {
         return s;
     }
-    match &a.lugar {
+    match a.lugar() {
         Some(l) => String::from_utf8_lossy(&l.ruta).into_owned(),
         None => a.archivo.nombre(),
     }

@@ -598,9 +598,9 @@ fn abierto_de(q: Quien, fd: i32) -> Res<Arc<Abierto>> {
 }
 
 fn nombre_abierto(a: &Abierto, h: &Hilo) -> Vec<u8> {
-    match &a.lugar {
+    match a.lugar() {
         Some(l) => {
-            let mut t = texto_de(l);
+            let mut t = texto_de(&l);
             if a.archivo.estado(h).is_ok_and(|e| e.enlaces == 0) {
                 t.extend_from_slice(b" (deleted)");
             }
@@ -617,8 +617,8 @@ fn enlace_fd(q: Quien, fd: i32, abierto: &Abierto) -> NodoV {
         move |h| Ok(nombre_abierto(&*abierto_de(q, fd)?, h)),
         move |_| {
             let abierto = abierto_de(q, fd)?;
-            Ok(match &abierto.lugar {
-                Some(l) => l.clone(),
+            Ok(match abierto.lugar() {
+                Some(l) => l,
                 None => {
                     let ruta = abierto.archivo.nombre().into_bytes();
                     Lugar { nodo: Arc::new(SinRuta { abierto }), montaje: None, ruta }
@@ -637,7 +637,7 @@ fn fdinfo(q: Quien, fd: i32) -> NodoV {
         let posicion = a.posicion.intentar_tomar().map_or(0, |p| *p);
         let cerrar = h.descriptores().descriptor(fd).is_ok_and(|d| d.cerrar_al_ejecutar);
         let banderas = a.banderas() | if cerrar { o::CERRAR_AL_EJECUTAR } else { 0 };
-        let montaje = a.lugar.as_ref().and_then(|l| l.montaje.as_ref()).map_or(0, |m| m.id);
+        let montaje = a.montaje().map_or(0, |m| m.id);
         let ino = a.archivo.estado(&h).map_or(0, |e| e.nodo);
         Ok(format!("pos:\t{posicion}\nflags:\t0{banderas:o}\nmnt_id:\t{montaje}\nino:\t{ino}\n").into_bytes())
     })
