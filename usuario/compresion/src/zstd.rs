@@ -45,12 +45,11 @@ impl<'a> BitsAtras<'a> {
     fn cargar(&self, inicio: usize, n: u32) -> u64 {
         let byte = inicio / 8;
         let corrimiento = inicio % 8;
-        let mut v: u64 = 0;
-        for i in 0..8 {
-            if byte + i < self.d.len() {
-                v |= (self.d[byte + i] as u64) << (8 * i);
-            }
-        }
+        let v = match self.d.get(byte..).and_then(|r| r.first_chunk::<8>()) {
+            Some(ocho) => u64::from_le_bytes(*ocho),
+            // Cerca del final no hay 8 bytes: lo que falta vale cero.
+            None => self.d.iter().skip(byte).enumerate().fold(0u64, |v, (i, &b)| v | u64::from(b) << (8 * i)),
+        };
         (v >> corrimiento) & ((1u64 << n) - 1)
     }
 
@@ -728,13 +727,13 @@ pub fn bloque_comprimido(
             return Err("zstd: desplazamiento hacia antes del comienzo del marco");
         }
         let desde = salida.len() - desplazamiento;
-        if desplazamiento >= largo_ml {
-            salida.extend_from_within(desde..desde + largo_ml);
-        } else {
-            for k in 0..largo_ml {
-                let x = salida[desde + k];
-                salida.push(x);
-            }
+        // Si la coincidencia se pisa a sí misma, lo copiado es periódico y
+        // cada vuelta puede copiar el doble.
+        let mut quedan = largo_ml;
+        while quedan > 0 {
+            let n = quedan.min(salida.len() - desde);
+            salida.extend_from_within(desde..desde + n);
+            quedan -= n;
         }
     }
     if b.pos != 0 {
