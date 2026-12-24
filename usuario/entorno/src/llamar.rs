@@ -5,10 +5,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use biblioteca as nv;
-use nv::canal::{Adjunto, ManijaRecibida};
-use nv::interfaz::TipoObjeto;
+use nv::canal::{ManijaRecibida, Mensaje};
+use nv::interfaz::{Instante, MANIJA_DUPLICAR, ManijaEnMensaje, TipoObjeto, derechos};
+use nv::manija::tipo_desde_u32;
+use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error, Manija, llamada};
 
@@ -83,16 +86,47 @@ impl Vuelta {
     }
 }
 
+/// Una petición mandada sin esperar su respuesta.
+#[derive(Clone, Copy, Debug)]
+pub struct Pendiente {
+    txid: u32,
+    plazo: Instante,
+}
+
 /// Una conexión con un servicio.
-#[derive(Debug)]
 pub struct Conexion {
     canal: Canal,
     pub espera: Duracion,
+    /// El búfer de las respuestas, que se reutiliza: uno de `MAX_RESPUESTA` es
+    /// un mapeo de memoria aparte en cada petición.
+    recibo: Mutex<Vec<u8>>,
+    /// Número de la última petición sin espera. Sin el bit 31, que es de los
+    /// que pone el núcleo: así su respuesta queda en la cola del canal.
+    numero: AtomicU32,
+}
+
+impl fmt::Debug for Conexion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Conexion").field("canal", &self.canal).field("espera", &self.espera).finish_non_exhaustive()
+    }
+}
+
+/// El cuerpo de una respuesta (estado y lo que sigue) como resultado.
+fn contestado(mut datos: Vec<u8>, manijas: Vec<ManijaRecibida>) -> R<Vuelta> {
+    let estado = Lector(&datos).i32()?;
+    datos.drain(..4);
+    if estado == 0 {
+        return Ok(Vuelta { cuerpo: datos, manijas });
+    }
+    Err(Fallo {
+        error: Error::desde_codigo(i64::from(estado)).unwrap_or(Error::FormatoInvalido),
+        texto: String::from_utf8_lossy(&datos).into_owned(),
+    })
 }
 
 impl Conexion {
     pub fn nueva(canal: Canal) -> Conexion {
-        Conexion { canal, espera: Duracion::desde_s(60) }
+        Conexion { canal, espera: Duracion::desde_s(60), recibo: Mutex::new(Vec::new()), numero: AtomicU32::new(0) }
     }
 
     pub fn canal(&self) -> &Canal {
@@ -103,22 +137,88 @@ impl Conexion {
         self.canal
     }
 
-    pub fn pedir(&self, operacion: u32, cuerpo: &Escritor, adjuntas: &[&Manija]) -> R<Vuelta> {
-        let mut bytes = Vec::with_capacity(4 + cuerpo.0.len());
+    /// El mensaje de una petición: el identificador, la operación y el cuerpo.
+    fn mensaje(txid: u32, operacion: u32, cuerpo: &Escritor) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(8 + cuerpo.0.len());
+        bytes.extend_from_slice(&txid.to_le_bytes());
         bytes.extend_from_slice(&operacion.to_le_bytes());
         bytes.extend_from_slice(&cuerpo.0);
-        let adjuntos: Vec<Adjunto<'_>> = adjuntas.iter().map(|m| Adjunto::igual(m)).collect();
-        let mut mensaje =
-            self.canal.llamar_con_capacidad(&bytes, &adjuntos, MAX_RESPUESTA, 16, plazo_en(self.espera))?;
-        let estado = Lector(&mensaje.datos).i32()?;
-        mensaje.datos.drain(..4);
-        if estado == 0 {
-            return Ok(Vuelta { cuerpo: mensaje.datos, manijas: mensaje.manijas });
+        bytes
+    }
+
+    pub fn pedir(&self, operacion: u32, cuerpo: &Escritor, adjuntas: &[&Manija]) -> R<Vuelta> {
+        // El identificador lo pone el núcleo.
+        let envio = Self::mensaje(0, operacion, cuerpo);
+        let entradas: Vec<ManijaEnMensaje> = adjuntas
+            .iter()
+            .map(|m| ManijaEnMensaje { manija: m.en_bruto(), operacion: MANIJA_DUPLICAR, derechos: derechos::MISMOS, tipo: 0 })
+            .collect();
+        // Con otro hilo usándolo, esta petición lleva uno suyo.
+        let mut recibo = self.recibo.intentar_tomar().map(|mut b| core::mem::take(&mut *b)).unwrap_or_default();
+        recibo.resize(MAX_RESPUESTA + 4, 0);
+        let mut manijas = [ManijaEnMensaje::default(); 16];
+        let hecho = llamada::canal_llamar(self.canal.en_bruto(), &envio, &entradas, &mut recibo, &mut manijas, plazo_en(self.espera));
+        let mut largo = 0;
+        let respuesta = match hecho {
+            Err(e) => Err(Fallo::from(e.error)),
+            Ok((n, m)) => {
+                largo = n.min(recibo.len());
+                let recibidas: Vec<ManijaRecibida> = manijas
+                    .iter()
+                    .take(m)
+                    .map(|m| ManijaRecibida {
+                        // SEGURIDAD: el núcleo acaba de crear esta manija en
+                        // este proceso para este mensaje y nadie más la conoce.
+                        manija: unsafe { Manija::desde_bruto(m.manija) },
+                        tipo: tipo_desde_u32(m.tipo),
+                        derechos: m.derechos,
+                    })
+                    .collect();
+                recibo
+                    .get(4..largo)
+                    .ok_or_else(|| Fallo::from(Error::FormatoInvalido))
+                    .and_then(|d| contestado(d.to_vec(), recibidas))
+            }
+        };
+        // Lo recibido no se queda en el búfer que se guarda.
+        recibo[..largo].fill(0);
+        if let Some(mut b) = self.recibo.intentar_tomar() {
+            *b = recibo;
         }
-        Err(Fallo {
-            error: Error::desde_codigo(i64::from(estado)).unwrap_or(Error::FormatoInvalido),
-            texto: String::from_utf8_lossy(&mensaje.datos).into_owned(),
-        })
+        respuesta
+    }
+
+    /// Manda una petición sin manijas y sigue; la respuesta se recoge con
+    /// `mirar` cuando el canal tenga algo que leer.
+    pub fn enviar(&self, operacion: u32, cuerpo: &Escritor) -> R<Pendiente> {
+        let txid = self.numero.fetch_add(1, Ordering::Relaxed).wrapping_add(1) & 0x7fff_ffff;
+        self.canal.escribir(&Self::mensaje(txid, operacion, cuerpo))?;
+        Ok(Pendiente { txid, plazo: plazo_en(self.espera) })
+    }
+
+    /// La respuesta de `p` sin su identificador; `None` si todavía no llegó.
+    /// Con `esperar`, duerme hasta que llegue o venza su plazo.
+    pub fn mirar_mensaje(&self, p: &Pendiente, esperar: bool) -> Option<R<Mensaje>> {
+        loop {
+            let leido = if esperar { self.canal.esperar_mensaje(p.plazo) } else { self.canal.leer() };
+            match leido {
+                Ok(mut m) if m.datos.get(..4) == Some(&p.txid.to_le_bytes()[..]) => {
+                    m.datos.drain(..4);
+                    return Some(Ok(m));
+                }
+                // La de una petición que ya se dio por perdida.
+                Ok(_) => {}
+                Err(Error::DebeEsperar) => {
+                    return (plazo_en(Duracion::CERO) >= p.plazo).then(|| Err(Error::PlazoVencido.into()));
+                }
+                Err(e) => return Some(Err(e.into())),
+            }
+        }
+    }
+
+    /// Como `mirar_mensaje`, ya entendida como la de `pedir`; sin esperar.
+    pub fn mirar(&self, p: &Pendiente) -> Option<R<Vuelta>> {
+        Some(self.mirar_mensaje(p, false)?.and_then(|m| contestado(m.datos, m.manijas)))
     }
 
     /// Como `pedir`, sin manijas ni respuesta, para cuerpos con claves: las

@@ -70,7 +70,20 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   escritorio se corta, devuelve la pantalla, lo escribe en la consola y espera
   15 segundos antes de terminar, porque `sistema` limpia la consola al hacerlo.
 
-**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
+**Lo que cuesta** (2026-12-23; escrito, sin probar en la máquina real):
+
+- `MOSTRAR` se pide sin esperar el vsync: hasta su respuesta no se compone otro
+  cuadro ni se mueve el cursor de la gráfica (el servicio no lo atendería), y se
+  sigue atendiendo teclado, ratón y programas. Un fallo llega con la respuesta.
+- El estado de `sistema` y el de `ancla` se piden sin esperar; `ancla.aviso` se
+  toma de la configuración ya leída mientras lleguen sus cambios.
+- Al puente de la gráfica solo se le lleva lo del cuadro en curso (conserva lo
+  anterior); la gráfica copia a cada superficie todo su daño pendiente.
+- No se pinta el fondo ni los elementos que otro de encima tapa por completo,
+  salvo que en la zona haya un desenfoque por rehacer, que lee los vecinos.
+- El desenfoque sobre ventanas se rehace solo si la imagen reducida cambió.
+
+**Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar, hasta que queda a la vista), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el
@@ -84,6 +97,11 @@ puntero.
 
 ## Dónde tener más cuidado
 - Leer una superficie de video es lentísimo: se compone en memoria normal.
+- El puente tiene que ser siempre igual a lo compuesto fuera del daño en curso:
+  lo que lo ensucie (comprobar la copia, recuperar la gráfica) obliga a llevarlo
+  entero (`puente_al_dia`).
+- `Escena::tapa` solo puede dar lo que ese elemento escribe sin leer lo de
+  debajo: si cambia cómo se dibuja una ventana, cambia con ella.
 - El desenfoque de lo que hay sobre otras ventanas lee lo ya compuesto: su
   rectángulo entero tiene que repintarse cuando cambia algo dentro
   (`Compositor::preparar`).

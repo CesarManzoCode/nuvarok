@@ -100,10 +100,14 @@ impl Lienzo<'_> {
         let esquina = radio.max(grueso);
         let visto = r.cruzar(&self.recorte());
         for y in visto.y..visto.abajo() {
-            // En el medio solo hay borde a los lados.
+            // En el medio solo hay borde a los lados, y entre las esquinas de
+            // un renglón que no es el del borde, tampoco.
             let medio = y >= r.y + esquina && y < r.abajo() - esquina;
+            let entre_bordes = !dentro.vacio() && y >= dentro.y && y < dentro.abajo() && 2 * esquina < r.ancho;
             let tramos = if medio {
                 [(r.x, grueso.min(r.ancho)), (r.derecha() - grueso, grueso.min(r.ancho))]
+            } else if entre_bordes {
+                [(r.x, esquina), (r.derecha() - esquina, esquina)]
             } else {
                 [(r.x, r.ancho), (0, 0)]
             };
@@ -234,11 +238,18 @@ impl Sombra {
                 // La parte recta del renglón tiene un solo alfa.
                 let recto = (s.x + self.radio.min(s.ancho / 2), s.derecha() - self.radio.min(s.ancho / 2));
                 let constante = self.alfa(0, dy);
-                for (i, p) in p.iter_mut().enumerate() {
-                    let x = x0 + i as i32;
-                    let a = if x >= recto.0 && x < recto.1 { constante } else { self.alfa(self.entra(x, s.x, s.ancho), dy) };
-                    if a != 0 {
-                        *p = crate::mezclar_opaco(*p, 0xff00_0000, a);
+                let largo = p.len() as i32;
+                let desde_recto = (recto.0 - x0).clamp(0, largo) as usize;
+                let hasta_recto = (recto.1 - x0).clamp(desde_recto as i32, largo) as usize;
+                let (antes, resto) = p.split_at_mut(desde_recto);
+                let (en_recto, despues) = resto.split_at_mut(hasta_recto - desde_recto);
+                crate::tenir_renglon(en_recto, 0xff00_0000, constante);
+                for (tramo, inicio) in [(antes, x0), (despues, x0 + hasta_recto as i32)] {
+                    for (i, p) in tramo.iter_mut().enumerate() {
+                        let a = self.alfa(self.entra(inicio + i as i32, s.x, s.ancho), dy);
+                        if a != 0 {
+                            *p = crate::mezclar_opaco(*p, 0xff00_0000, a);
+                        }
                     }
                 }
             }
@@ -303,13 +314,37 @@ impl Desenfoque {
     /// una imagen de `paso` píxeles por renglón; `zona` tiene que caber en ella.
     pub fn aplicar(&mut self, origen: &[u32], paso: usize, zona: Rect, destino: &mut Vec<u32>) {
         destino.clear();
-        if zona.vacio() || zona.x < 0 || zona.y < 0 || zona.derecha() as usize > paso {
+        if self.reducir(origen, paso, zona) {
+            self.ampliar(zona.ancho as usize, zona.alto as usize, destino);
+        }
+    }
+
+    /// Como `aplicar`, para un `destino` que ya tiene el resultado anterior de
+    /// una zona igual: si la imagen reducida sale como la de `antes`, se deja.
+    /// Quien llama vacía `antes` cuando la zona cambia de medidas o de sitio.
+    pub fn rehacer(&mut self, origen: &[u32], paso: usize, zona: Rect, antes: &mut Vec<u32>, destino: &mut Vec<u32>) {
+        if !self.reducir(origen, paso, zona) {
+            antes.clear();
+            destino.clear();
             return;
+        }
+        let (ancho, alto) = (zona.ancho as usize, zona.alto as usize);
+        if destino.len() == ancho * alto && *antes == self.chico {
+            return;
+        }
+        antes.clone_from(&self.chico);
+        self.ampliar(ancho, alto, destino);
+    }
+
+    /// Deja en `chico` la zona a la cuarta parte; `false` si no cabe en `origen`.
+    fn reducir(&mut self, origen: &[u32], paso: usize, zona: Rect) -> bool {
+        if zona.vacio() || zona.x < 0 || zona.y < 0 || zona.derecha() as usize > paso {
+            return false;
         }
         let (ancho, alto) = (zona.ancho as usize, zona.alto as usize);
         let (x0, y0) = (zona.x as usize, zona.y as usize);
         if origen.len() < (y0 + alto - 1) * paso + x0 + ancho {
-            return;
+            return false;
         }
         let (cw, ch) = (ancho.div_ceil(REDUCCION), alto.div_ceil(REDUCCION));
         self.chico.clear();
@@ -329,6 +364,12 @@ impl Desenfoque {
                 self.chico[cy * cw + cx] = 0xff00_0000 | ((rb >> 16) / n) << 16 | (g / n) << 8 | ((rb & 0xffff) / n);
             }
         }
+        true
+    }
+
+    /// Desenfoca `chico` y lo amplía suavizado a `ancho`×`alto`.
+    fn ampliar(&mut self, ancho: usize, alto: usize, destino: &mut Vec<u32>) {
+        let (cw, ch) = (ancho.div_ceil(REDUCCION), alto.div_ceil(REDUCCION));
         caja(&mut self.chico, cw, ch, 3, 3, &mut self.aux);
 
         destino.resize(ancho * alto, 0);

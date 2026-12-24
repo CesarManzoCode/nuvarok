@@ -8,6 +8,9 @@ extern crate alloc;
 
 pub mod efectos;
 pub mod rejilla;
+mod sse;
+
+pub use sse::{mezclar_renglon, opaco, tenir_renglon};
 
 use comun::fuente::{self, ALTO, ANCHO};
 
@@ -74,6 +77,10 @@ pub fn mezclar(debajo: u32, encima: u32, cobertura: u32) -> u32 {
         _ => {}
     }
     let da = debajo >> 24;
+    // El caso de siempre, sin dividir (mismos píxeles).
+    if da == 255 {
+        return mezclar_opaco(debajo, encima, cobertura);
+    }
     // Sobre algo opaco el resultado es opaco; si no, se compone el alfa.
     let ra = a + da * (255 - a) / 255;
     let mut sale = ra << 24;
@@ -212,13 +219,35 @@ impl<'a> Lienzo<'a> {
 
     pub fn caracter(&mut self, x: i32, y: i32, c: char, escala: i32, color: u32) {
         let caja = Rect::nuevo(x, y, ANCHO as i32 * escala, ALTO as i32 * escala);
-        if c == ' ' || caja.cruzar(&self.recorte).vacio() {
+        let visto = caja.cruzar(&self.recorte);
+        if c == ' ' || visto.vacio() {
             return;
         }
-        for (fila, bits) in fuente::glifo(c).iter().enumerate() {
-            for col in 0..ANCHO as i32 {
-                if bits & (0x80 >> col) != 0 {
-                    self.llenar(Rect::nuevo(x + col * escala, y + fila as i32 * escala, escala, escala), color);
+        let glifo = fuente::glifo(c);
+        for py in visto.y..visto.abajo() {
+            let bits = glifo[((py - y) / escala) as usize];
+            if bits == 0 {
+                continue;
+            }
+            let Some((x0, p)) = self.renglon(py, visto.x, visto.ancho) else { continue };
+            let fin = x0 + p.len() as i32;
+            // Los píxeles encendidos seguidos se ponen de una vez.
+            let mut col = 0;
+            while col < ANCHO as i32 {
+                if bits & (0x80 >> col) == 0 {
+                    col += 1;
+                    continue;
+                }
+                let desde = col;
+                while col < ANCHO as i32 && bits & (0x80 >> col) != 0 {
+                    col += 1;
+                }
+                let (a, b) = ((x + desde * escala).clamp(x0, fin), (x + col * escala).clamp(x0, fin));
+                let tramo = &mut p[(a - x0) as usize..(b - x0) as usize];
+                if color >> 24 == 255 {
+                    tramo.fill(color);
+                } else {
+                    tramo.iter_mut().for_each(|p| *p = mezclar(*p, color, 255));
                 }
             }
         }

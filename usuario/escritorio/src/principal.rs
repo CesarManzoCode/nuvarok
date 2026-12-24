@@ -11,7 +11,7 @@ use dibujo::Rect;
 use entorno::codec::{Escritor, Lector};
 use entorno::configuracion::Cambios;
 use entorno::linux::{Aplicacion, Linux};
-use entorno::llamar::{Fallo, MAX_RESPUESTA, R};
+use entorno::llamar::{Fallo, MAX_RESPUESTA, Pendiente, R};
 use entorno::servidor::{Atender, Contestacion, Servidor, canal_adjunto};
 use entorno::sistema::energia;
 use entorno::terminal::{Tecla, tecla};
@@ -23,7 +23,6 @@ use nv::tiempo::{Duracion, FechaHora, plazo_en};
 use nv::{Canal, Error, Memoria, Proceso};
 use teclado::Teclado;
 use usb::{EventoUsb, boton, estado_tecla, mascara, modificador, pagina, tipo_evento};
-use video::cliente::Cliente as Video;
 
 use crate::atajos::{Accion, Atajos};
 use crate::compositor::{Compositor, Escena};
@@ -37,6 +36,10 @@ use crate::pantalla::Pantalla;
 
 const CLAVE_USB: u64 = 1;
 const CLAVE_CONFIGURACION: u64 = 2;
+/// Respuestas que llegan sin que nadie las esté esperando.
+const CLAVE_VIDEO: u64 = 3;
+const CLAVE_ESTADO: u64 = 4;
+const CLAVE_ANCLA: u64 = 5;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 const CLAVE_PROCESO: u64 = 0x100_0000;
 /// Ventanas a la vez como mucho.
@@ -52,6 +55,12 @@ const UMBRAL: i32 = 4;
 
 fn ahora() -> u64 {
     nv::tiempo::Instante::ahora().como_ns().max(0) as u64
+}
+
+/// Deja que el puerto despierte cuando llegue algo por `canal`, una sola vez.
+/// Si no se puede, se recoge en la siguiente vuelta.
+fn despertar_con(s: &Servidor, canal: &Canal, clave: u64) {
+    let _ = s.puerto.observar(canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::UNA_VEZ);
 }
 
 /// La ventana de un programa: por dónde se le avisa y la memoria que comparte.
@@ -161,6 +170,13 @@ struct Escritorio {
     proximo_estado: u64,
     levantado: bool,
     proximo_ancla: u64,
+    /// `ancla.aviso` de la configuración leída (`None`: se pregunta cada vez).
+    avisar_ancla: Option<bool>,
+    /// Lo pedido a `sistema` y a `ancla`, por contestar.
+    estado_pedido: Option<Pendiente>,
+    ancla_pedida: Option<Pendiente>,
+    /// El cuadro enviado a mostrar: cuándo se empezó y cuánto costó componerlo.
+    midiendo: Option<(i64, u64)>,
     animando: bool,
     fallos_al_mostrar: u32,
     /// Si hay que terminar, por qué (`None`: se pidió salir).
@@ -177,7 +193,7 @@ impl Escritorio {
     // --- Configuración ---------------------------------------------------------------
 
     /// Lee la configuración; si no se puede, valores de fábrica y se dice.
-    fn leer_configuracion(sesion: &Sesion) -> (Estilo, Atajos, Vec<String>) {
+    fn leer_configuracion(sesion: &Sesion) -> (Estilo, Atajos, Vec<String>, Option<bool>) {
         match sesion.configuracion.todo() {
             Ok(pares) => {
                 let estilo = Estilo::de(|clave| pares.iter().find(|p| p.0 == clave).map(|p| p.1.as_str()));
@@ -186,17 +202,19 @@ impl Escritorio {
                     if hay.peek().is_none() { (Atajos::fabrica(), Vec::new()) } else { Atajos::de(hay) };
                 let mut atajos = atajos;
                 atajos.1 = estilo.distribucion == "ingles";
-                (estilo, atajos, problemas)
+                let avisar = pares.iter().find(|p| p.0 == "ancla.aviso").map(|p| p.1 == "si");
+                (estilo, atajos, problemas, avisar)
             }
             Err(f) => {
                 let problema = format!("la configuración no está disponible; valores de fábrica: {}", f);
-                (Estilo::fabrica(), Atajos::fabrica(), alloc::vec![problema])
+                (Estilo::fabrica(), Atajos::fabrica(), alloc::vec![problema], None)
             }
         }
     }
 
     fn aplicar_configuracion(&mut self) {
-        let (estilo, atajos, problemas) = Self::leer_configuracion(&self.sesion);
+        let (estilo, atajos, problemas, avisar) = Self::leer_configuracion(&self.sesion);
+        self.avisar_ancla = avisar;
         for p in problemas {
             self.aviso("Configuración", &p);
         }
@@ -1237,28 +1255,66 @@ impl Escritorio {
         }
     }
 
-    /// Para `ancla.aviso`: si la sesión tiene el super sudo levantado.
-    fn mirar_ancla(&mut self, momento: u64) {
+    /// Para `ancla.aviso`: si la sesión tiene el super sudo levantado. Se
+    /// pregunta sin esperar: el escritorio no se para por `ancla`.
+    fn mirar_ancla(&mut self, s: &mut Servidor, momento: u64) {
+        if let Some(p) = self.ancla_pedida {
+            let Some(hecho) = self.sesion.ancla.mirar_estado(&p) else { return };
+            self.ancla_pedida = None;
+            match hecho {
+                Ok(e) => self.levantado = e.levantadas != 0,
+                Err(f) => self.sin_ancla(f),
+            }
+            return;
+        }
         if momento < self.proximo_ancla || self.barra.rect.vacio() {
             return;
         }
         self.proximo_ancla = momento + CADA_ESTADO_NS;
-        let hecho = self.sesion.configuracion.si("ancla.aviso").and_then(|avisar| {
-            Ok(avisar && self.sesion.ancla.estado()?.levantadas != 0)
-        });
-        self.levantado = hecho.unwrap_or_else(|f| {
-            nv::eprintln!("escritorio: no se sabrá si el super sudo está levantado: {}", f);
-            self.proximo_ancla = u64::MAX;
-            false
-        });
+        let avisar = match self.avisar_ancla {
+            // Sin los cambios, lo leído puede haber quedado viejo.
+            Some(a) if self.cambios.is_some() => Ok(a),
+            _ => self.sesion.configuracion.si("ancla.aviso"),
+        };
+        match avisar {
+            Ok(false) => self.levantado = false,
+            Ok(true) => match self.sesion.ancla.pedir_estado() {
+                Ok(p) => {
+                    self.ancla_pedida = Some(p);
+                    despertar_con(s, self.sesion.ancla.0.canal(), CLAVE_ANCLA);
+                }
+                Err(f) => self.sin_ancla(f),
+            },
+            Err(f) => self.sin_ancla(f),
+        }
     }
 
-    fn pedir_estado(&mut self, momento: u64) {
-        if momento < self.proximo_estado || self.barra.rect.vacio() || !self.estilo.partes.contains(&Parte::Estado) {
-            return;
-        }
-        self.proximo_estado = momento + CADA_ESTADO_NS;
-        match self.sesion.sistema.estado() {
+    fn sin_ancla(&mut self, f: Fallo) {
+        nv::eprintln!("escritorio: no se sabrá si el super sudo está levantado: {}", f);
+        self.proximo_ancla = u64::MAX;
+        self.levantado = false;
+    }
+
+    fn pedir_estado(&mut self, s: &mut Servidor, momento: u64) {
+        let hecho = if let Some(p) = self.estado_pedido {
+            let Some(hecho) = self.sesion.sistema.mirar_estado(&p) else { return };
+            self.estado_pedido = None;
+            hecho
+        } else {
+            if momento < self.proximo_estado || self.barra.rect.vacio() || !self.estilo.partes.contains(&Parte::Estado) {
+                return;
+            }
+            self.proximo_estado = momento + CADA_ESTADO_NS;
+            match self.sesion.sistema.pedir_estado() {
+                Ok(p) => {
+                    self.estado_pedido = Some(p);
+                    despertar_con(s, self.sesion.sistema.0.canal(), CLAVE_ESTADO);
+                    return;
+                }
+                Err(f) => Err(f),
+            }
+        };
+        match hecho {
             Ok(e) => {
                 let usada = e.memoria_total.saturating_sub(e.memoria_libre);
                 let memoria = (usada.saturating_mul(100) / e.memoria_total.max(1)) as u32;
@@ -1289,6 +1345,11 @@ impl Escritorio {
     }
 
     fn cuadro(&mut self) {
+        // Con un cuadro por mostrarse no se compone otro: lo que cambie se
+        // junta mientras tanto y el escritorio sigue atendiendo.
+        if self.pantalla.mostrando() {
+            return;
+        }
         let momento = ahora();
         let sigue = self.gestor.animar(momento);
         if sigue || self.animando {
@@ -1317,19 +1378,35 @@ impl Escritorio {
         self.compositor.preparar(&escena, &mut self.danos);
         self.compositor.pintar(&escena, &self.danos);
         let compuesto = nv::medir::desde(desde);
-        let primero = self.pantalla.presentar(self.compositor.pixeles(), &self.danos);
-        if let (Some(componer), Some(total)) = (compuesto, nv::medir::desde(desde)) {
+        let presentado = self.pantalla.presentar(self.compositor.pixeles(), &self.danos);
+        self.midiendo = compuesto.map(|c| (desde, c));
+        self.danos.limpiar();
+        match presentado {
+            Ok(a_la_vista) => {
+                // El cursor y la gama se pueden poner desde que hay modo fijado.
+                self.pantalla.gama(self.estilo.brillo, self.estilo.gama);
+                if a_la_vista {
+                    self.a_la_vista(Ok(()));
+                }
+            }
+            Err(e) => self.a_la_vista(Err(e)),
+        }
+        for a in core::mem::take(&mut self.pantalla.avisos) {
+            self.aviso("Pantalla", &a);
+        }
+    }
+
+    /// El último cuadro quedó a la vista, o no se pudo.
+    fn a_la_vista(&mut self, hecho: Result<(), String>) {
+        if let Some((desde, componer)) = self.midiendo.take()
+            && let Some(total) = nv::medir::desde(desde)
+        {
             let corto = |ns: u64| u32::try_from(ns).unwrap_or(u32::MAX).to_le_bytes();
             let partes = [corto(componer), corto(total.saturating_sub(componer))].concat();
             nv::medir::anotar(nv::medir::nota::CUADRO, total, &partes);
         }
-        self.danos.limpiar();
-        match primero {
-            Ok(()) => {
-                self.fallos_al_mostrar = 0;
-                // El cursor y la gama se pueden poner desde que hay modo fijado.
-                self.pantalla.gama(self.estilo.brillo, self.estilo.gama);
-            }
+        match hecho {
+            Ok(()) => self.fallos_al_mostrar = 0,
             Err(e) => {
                 self.fallos_al_mostrar += 1;
                 nv::eprintln!("escritorio: {}", e);
@@ -1346,9 +1423,6 @@ impl Escritorio {
                     self.aviso("Pantalla", &e);
                 }
             }
-        }
-        for a in core::mem::take(&mut self.pantalla.avisos) {
-            self.aviso("Pantalla", &a);
         }
     }
 
@@ -1560,7 +1634,7 @@ fn copiar(memoria: &Memoria, c: &mut Contenido, ancho: i32, alto: i32, toda: boo
     let mut translucido = false;
     for y in zona.y..zona.abajo() {
         let i = y as usize * ancho as usize + zona.x as usize;
-        translucido |= c.pixeles[i..i + zona.ancho as usize].iter().fold(u32::MAX, |a, p| a & p) >> 24 != 255;
+        translucido = translucido || !dibujo::opaco(&c.pixeles[i..i + zona.ancho as usize]);
     }
     c.translucido = if zona == completa { translucido } else { c.translucido || translucido };
     Ok(zona)
@@ -1748,13 +1822,17 @@ impl Atender for Escritorio {
     }
 
     fn plazo(&self) -> Instante {
-        if self.animando || !self.danos.vacio() {
+        // Mostrando, despierta la respuesta: no hay nada que hacer antes.
+        if !self.pantalla.mostrando() && (self.animando || !self.danos.vacio()) {
             return plazo_en(Duracion::CERO);
         }
         plazo_en(CADA_VISTAZO)
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
+        if let Some(hecho) = self.pantalla.mostrado(false) {
+            self.a_la_vista(hecho);
+        }
         self.atender_entrada(s);
         let mut cambio = false;
         while let Some(c) = &self.cambios {
@@ -1781,12 +1859,19 @@ impl Atender for Escritorio {
             self.danos.todo();
         }
         self.contar_cambios();
-        self.pedir_estado(momento);
-        self.mirar_ancla(momento);
+        self.pedir_estado(s, momento);
+        self.mirar_ancla(s, momento);
         self.rehacer_barra();
         self.mover_puntero();
         if self.fin.is_none() {
+            let esperaba = self.pantalla.mostrando();
             self.cuadro();
+            if !esperaba
+                && self.pantalla.mostrando()
+                && let Some(c) = self.pantalla.respuestas()
+            {
+                despertar_con(s, c, CLAVE_VIDEO);
+            }
         }
         if self.fin.is_some() {
             s.terminar = true;
@@ -1797,14 +1882,14 @@ impl Atender for Escritorio {
 /// Toma la pantalla, atiende hasta que se pida salir y la devuelve. `Err` dice
 /// completo por qué no se pudo o por qué se cortó.
 pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
-    let (estilo, atajos, problemas) = Escritorio::leer_configuracion(&sesion);
+    let (estilo, atajos, problemas, avisar_ancla) = Escritorio::leer_configuracion(&sesion);
     let mut s = Servidor::nuevo("escritorio").map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
     let usb = usb::Cliente::nuevo(usb);
     let entrada = usb.suscribir(mascara::ENTRADA).map_err(|e| format!("sin teclado ni ratón: usb: SUSCRIBIR: {}", e.nombre()))?;
     s.observar(entrada.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)
         .map_err(|e| format!("no se pudo observar la entrada: {}", e.nombre()))?;
 
-    let pantalla = Pantalla::tomar(Video::nuevo(video), &estilo.modo)?;
+    let pantalla = Pantalla::tomar(video, &estilo.modo)?;
     let (ancho, alto) = pantalla.tamano();
     let compositor =
         Compositor::nuevo(ancho, alto, &estilo).ok_or_else(|| format!("no hay memoria para componer {}×{}", ancho, alto))?;
@@ -1856,6 +1941,10 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         proximo_estado: 0,
         levantado: false,
         proximo_ancla: 0,
+        avisar_ancla,
+        estado_pedido: None,
+        ancla_pedida: None,
+        midiendo: None,
         animando: false,
         fallos_al_mostrar: 0,
         fin: None,
