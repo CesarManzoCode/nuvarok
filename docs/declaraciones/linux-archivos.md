@@ -59,6 +59,11 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - Hasta 32 KiB van en el mensaje; lo mayor, en memorias prestadas de 1 MiB.
 - Los mapeos de un archivo comparten un objeto de memoria con `read` y `write`;
   se desmapea en el servicio cuando ninguna zona lo sostiene.
+- Cuánto se le pregunta al servicio (2026-12-23, escrito, sin probar en la
+  máquina real): `readlink` de lo que no es un enlace se contesta con la
+  resolución que lo encontró, y `rename` con el mismo directorio escrito en las
+  dos rutas lo resuelve una vez. Mapear sí le pregunta siempre, aunque el
+  archivo ya esté mapeado: así una conexión revocada recibe su rechazo.
 - `getdents` toma la lista al empezar y las posiciones no cambian hasta
   rebobinar.
 - FIFO y aparatos son nodos del disco: la FIFO la abre `eventos`, el aparato

@@ -613,6 +613,13 @@ pub fn lugar_de_descriptor(h: &Hilo, fd: i32) -> Res<Lugar> {
 /// El directorio que contiene (o contendría) `ruta`, y su último nombre (sin
 /// las `/` del final; puede ser `.`, `..` o vacío si es la raíz).
 pub fn resolver_padre(h: &Hilo, dirfd: i32, ruta: &[u8]) -> Res<(Lugar, Vec<u8>)> {
+    let (dir, nombre) = partir(ruta)?;
+    let lugar = resolver(h, dirfd, dir, Opciones::default())?;
+    Ok((lugar, nombre.to_vec()))
+}
+
+/// Parte `ruta` en la de su directorio y su último nombre, sin resolver nada.
+pub fn partir(ruta: &[u8]) -> Res<(&[u8], &[u8])> {
     if ruta.is_empty() {
         return Err(Errno::ENOENT);
     }
@@ -627,8 +634,7 @@ pub fn resolver_padre(h: &Hilo, dirfd: i32, ruta: &[u8]) -> Res<(Lugar, Vec<u8>)
     if nombre.len() > MAX_NOMBRE {
         return Err(Errno::ENAMETOOLONG);
     }
-    let lugar = resolver(h, dirfd, dir, Opciones::default())?;
-    Ok((lugar, nombre.to_vec()))
+    Ok((dir, nombre))
 }
 
 /// Si lo pedido escribe.
