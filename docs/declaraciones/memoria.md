@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
-errores: [E-238, E-241, E-266, E-286, E-287]
+errores: [E-238, E-241, E-266, E-286, E-287, E-291]
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
     huella: ""
