@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
-errores: [E-238, E-241, E-266]
+errores: [E-238, E-241, E-266, E-286, E-287]
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
     huella: ""
@@ -236,7 +236,8 @@ Los cuerpos de las funciones mientras cumplan esta hoja y los contratos de
 - **Entre elegir a qué CPU se avisa y que todas confirmen no puede haber cambio
   de CPU:** `LoteTlb` lo hace con las interrupciones apagadas. Hasta el
   2026-12-23 no lo hacía: un hilo que cambiara de CPU en medio dejaba sin vaciar
-  la que había contado como suya, con traducciones de marcos ya liberados.
+  la que había contado como suya, con traducciones de marcos ya liberados
+  ([E-286](../errores/E-286.md)).
 - `cpu::ipi::llamar_en(.., esperar = true)` tiene que atender las llamadas que
   le lleguen mientras espera; si no, dos CPU que se vacían una a la otra se
   bloquean.
@@ -434,7 +435,8 @@ En el arranque en la máquina de César:
   verdad cuando alguien las toca.
 - Si una entrega se guarda solo en parte por falta de memoria, las que quedaron
   pedidas vuelven a estar ausentes, para que quien las espera las pida otra vez:
-  el paginador recibe un acierto y no las mandaría de nuevo.
+  el paginador recibe un acierto y no las mandaría de nuevo
+  ([E-287](../errores/E-287.md)).
 - Sucias: limpia (mapeada sin escritura) → al escribir, sucia → consultada,
   en escritura de vuelta y otra vez sin escritura → `Escrito`, limpia; si se
   escribe en medio, vuelve a sucia. La escritura se detecta atrapándola y no

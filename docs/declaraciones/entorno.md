@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/entorno
 depende_de: [comun, biblioteca]
 decisiones: [D-029, D-035]
-errores: []
+errores: [E-288]
 zonas_protegidas: []
 ---
 
@@ -41,6 +41,9 @@ Los números y cuerpos de las órdenes: se agregan al final, no se cambian.
 Quien manda sin esperar no puede leer ese canal para otra cosa. Con `pedir`, la petición
 espera su respuesta: dos servicios que se llamen uno al otro a la
 vez se quedan esperando hasta que venza el plazo.
+
+Abierto: `Terminal::escribir` pierde el resto del texto si el canal está lleno
+([E-288](../errores/E-288.md)).
 
 ## Pruebas
 Las de cada servicio que usa sus contratos.

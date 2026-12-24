@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ext4
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-039, D-045]
-errores: [E-076, E-095, E-096, E-097, E-098, E-099, E-276, E-279, E-282]
+errores: [E-076, E-095, E-096, E-097, E-098, E-099, E-276, E-279, E-282, E-284, E-290]
 zonas_protegidas:
   - ruta: usuario/ext4/src/diario.rs#reproducir_diario
     huella: ""
@@ -265,7 +265,10 @@ devuelve el aparato, el error y en qué paso fue. Sirve de `MINIMO_FORMATO`
   semilla y su largo, y la olvida con el bloque; la comparación se hace siempre.
 - Al deshacer una operación fallida, los bloques que había liberado dejan de estar
   por revocar: revocar uno que sigue en uso haría que una reproducción se saltara
-  su última versión.
+  su última versión ([E-284](../errores/E-284.md)).
+- Abierto: con el volumen casi lleno, los bloques recién liberados cuentan como
+  libres pero no se asignan hasta confirmar, y puede salir `SinEspacio`
+  ([E-290](../errores/E-290.md)).
 
 ### Posiciones de directorio
 Un directorio lineal usa `(bloque lógico << 32) | desplazamiento` y entrega
