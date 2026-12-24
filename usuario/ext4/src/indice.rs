@@ -675,7 +675,8 @@ impl<B: AparatoBloques> Volumen<B> {
             return Ok(false);
         }
         let total_nuevo: u64 = 1 + hojas.len() as u64 + por_nivel.iter().sum::<usize>() as u64;
-        if total_nuevo * 2 > nb {
+        // Se reescribe en una sola transacción, que tiene que caber en el diario.
+        if total_nuevo * 2 > nb || total_nuevo > self.umbral as u64 {
             return Ok(false);
         }
         // Bloques lógicos: 0 raíz, 1.. hojas, después los nodos de abajo hacia arriba.
@@ -746,15 +747,22 @@ impl<B: AparatoBloques> Volumen<B> {
         }
     }
 
-    /// Libera los bloques de un directorio desde el bloque lógico `desde`.
+    /// Libera los bloques de un directorio desde el bloque lógico `desde`, que
+    /// ya es su tamaño. Corre en medio de otra operación, así que nunca
+    /// confirma: si son muchos, el directorio queda de huérfano en esta misma
+    /// transacción y `atomico` libera el resto cuando la operación terminó.
+    /// Una reproducción se confirma entera: ahí se libera todo de una vez.
     pub(crate) fn dir_liberar_cola(&mut self, dir: &mut Inodo, desde: u64) -> R<()> {
         loop {
             let mut presup = 1024i64;
             if self.liberar_desde(dir, desde, &mut presup)? {
                 return Ok(());
             }
-            self.escribir_inodo(dir)?;
-            self.paso_intermedio()?;
+            if !self.uso_interno {
+                self.huerfano_agregar(dir)?;
+                self.cola_pendiente = Some(dir.num);
+                return Ok(());
+            }
         }
     }
 }

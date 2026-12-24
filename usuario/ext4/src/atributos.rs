@@ -454,12 +454,11 @@ impl<B: AparatoBloques> Volumen<B> {
         if indice == 7 && resto == b"data" {
             return Err(ErrorArchivos::ArgumentoInvalido);
         }
-        let valor = valor.to_vec();
         self.atomico(|s| {
             let mut ino = s.nodo_vivo(nodo)?;
             let mut todos = s.atr_leer_todos(&ino)?;
             todos.retain(|a| !(a.indice == indice && a.nombre == resto));
-            todos.push(Atributo { indice, nombre: resto, valor, nodo_valor: 0 });
+            todos.push(Atributo { indice, nombre: resto.clone(), valor: valor.to_vec(), nodo_valor: 0 });
             s.atr_guardar(&mut ino, &todos)?;
             let ahora = s.tiempo_ahora();
             ino.poner_cambio(ahora);
