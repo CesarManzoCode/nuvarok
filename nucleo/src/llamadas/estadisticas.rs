@@ -19,6 +19,9 @@ use crate::objetos::recurso::exigir;
 /// Más bytes que se arman para una respuesta, aunque el programa dé un búfer
 /// mayor. Una respuesta que necesita más es `FueraDeRango`.
 const MAX_BYTES_RESPUESTA: usize = 256 * 1024;
+/// Bytes con que se arma primero: casi toda respuesta cabe, y así no se pone en
+/// cero el búfer entero que ofrezca el programa.
+const BYTES_PRIMERO: usize = 1024;
 
 /// Lee la ruta de usuario y arma la respuesta con `producir`, que escribe en
 /// el `Escritor` y devuelve un número que va en `rdx` (la cantidad de hijos).
@@ -26,7 +29,7 @@ const MAX_BYTES_RESPUESTA: usize = 256 * 1024;
 /// necesarios en `rdx`.
 fn responder(
     marco: &mut MarcoInterrupcion,
-    producir: impl FnOnce(&str, &mut Escritor) -> Result<usize, Error>,
+    producir: impl Fn(&str, &mut Escritor) -> Result<usize, Error>,
 ) -> Resultado {
     // `rdx` trae el tercer argumento: se lee antes de ponerlo en 0, porque
     // solo dice algo en `BuferChico` (los bytes necesarios).
@@ -39,12 +42,20 @@ fn responder(
     }
     let ruta = usuario::leer_texto(ruta, largo_ruta)?;
     let capacidad = a_largo(largo)?.min(MAX_BYTES_RESPUESTA);
-    let mut bytes: Vec<u8> = Vec::new();
-    bytes.try_reserve_exact(capacidad).map_err(|_| Error::SinMemoria)?;
-    bytes.resize(capacidad, 0);
-    let mut escritor = Escritor::nuevo(&mut bytes);
-    let extra = producir(&ruta, &mut escritor)?;
-    let necesario = escritor.necesario();
+    let mut reservado = capacidad.min(BYTES_PRIMERO);
+    let (bytes, necesario, extra) = loop {
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.try_reserve_exact(reservado).map_err(|_| Error::SinMemoria)?;
+        bytes.resize(reservado, 0);
+        let mut escritor = Escritor::nuevo(&mut bytes);
+        let extra = producir(&ruta, &mut escritor)?;
+        let necesario = escritor.necesario();
+        if necesario <= reservado || reservado == capacidad {
+            break (bytes, necesario, extra);
+        }
+        // No cupo en lo primero y el programa dio más: se arma de nuevo entero.
+        reservado = capacidad;
+    };
     if necesario > capacidad {
         if necesario > MAX_BYTES_RESPUESTA {
             return Err(Error::FueraDeRango);

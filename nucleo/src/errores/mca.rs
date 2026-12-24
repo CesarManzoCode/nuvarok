@@ -411,7 +411,12 @@ fn sondear(_dato: usize) {
     if escanear(Origen::Sondeo) > 0 {
         super::despertar();
     }
-    let plazo = crate::reloj::monotonico().saturating_add(PERIODO_SONDEO_NS);
+    // Cada CPU tiene su lugar en el periodo: todas a la vez se esperarían en el
+    // candado de la cola, dentro de una interrupción.
+    let cantidad = percpu::cantidad().max(1) as i64;
+    let lugar = PERIODO_SONDEO_NS / cantidad * (percpu::indice() as i64 % cantidad);
+    let desde = crate::reloj::monotonico().saturating_sub(lugar);
+    let plazo = desde - desde.rem_euclid(PERIODO_SONDEO_NS) + PERIODO_SONDEO_NS + lugar;
     TEMPORIZADOR.actual().armar(plazo, HOLGURA_SONDEO_NS, sondear, 0);
 }
 

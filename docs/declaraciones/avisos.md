@@ -59,7 +59,9 @@ completa ([D-035](../decisiones/D-035.md)).
 - `bases_actuales() -> (fs, gs)`: las bases de usuario del hilo actual tal
   como están en la CPU (`FS_BASE` y `KERNEL_GS_BASE`; el programa puede
   cambiarlas con `wrfsbase`). `fijar_bases_actuales(fs, gs)` las valida y las
-  carga en la CPU; `tareas` las guarda al sacar el hilo.
+  carga en la CPU; `tareas` las guarda al sacar el hilo. Aquí, al entrar al huésped
+  y al salir solo se escribe la base que cambia (`cambiar_bases`), comparada con la
+  que se acaba de leer de la CPU.
 
 ### Marco de aviso (`avisos::marco`)
 - En la pila alterna si está configurada y el hilo no está ya en ella; si no,
@@ -202,4 +204,5 @@ al paginador, terminado y 20000 veces justo al entrar.
 Con la pila sombra de usuario activa, todas las pruebas de avisos de
 `inicio` pasan por el testigo de aviso.
 
-Fecha de esta declaración: 2026-12-20.
+Fecha de esta declaración: 2026-12-20; actualizada el 2026-12-23 (bases de FS y GS:
+está escrito, sin probar en la máquina real).

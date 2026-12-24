@@ -456,6 +456,13 @@ impl Grupo {
         self.limitante(ahora).is_some()
     }
 
+    /// `limitado` en este instante. Solo lee el reloj si algún grupo de la
+    /// cadena se quedó alguna vez sin cuota: corre en cada vuelta a usuario.
+    pub(crate) fn limitado_ahora(&self) -> bool {
+        self.cadena().any(|g| g.limitado_hasta.load(Ordering::Acquire) != 0)
+            && self.limitado(crate::reloj::monotonico())
+    }
+
     /// Detiene al hilo actual hasta que la cuota de su cadena vuelva a
     /// alcanzar (o se quite). Solo se interrumpe por terminación.
     pub(crate) fn esperar_cuota(&self) {

@@ -214,19 +214,30 @@ pub fn validar_bases(fs_base: u64, gs_base: u64) -> Result<(), Error> {
 /// base de GS de usuario está en `KERNEL_GS_BASE`). `tareas` las guarda y las
 /// repone en cada cambio de hilo.
 pub fn bases_actuales() -> (u64, u64) {
-    (registros::leer_msr(msr::FS_BASE), registros::leer_msr(msr::KERNEL_GS_BASE))
+    (registros::leer_base_fs(), registros::leer_msr(msr::KERNEL_GS_BASE))
 }
 
 /// Carga en la CPU las bases de FS y GS de usuario del hilo actual. Valida
 /// con `validar_bases` antes de cambiar nada.
 pub fn fijar_bases_actuales(fs_base: u64, gs_base: u64) -> Result<(), Error> {
-    validar_bases(fs_base, gs_base)?;
+    cambiar_bases(bases_actuales(), (fs_base, gs_base))
+}
+
+/// `fijar_bases_actuales` para quien ya sabe cuáles están cargadas (`cargadas`,
+/// de `bases_actuales`): solo escribe las que cambian. El huésped y su anfitrión
+/// suelen tener la misma de GS, y escribir su MSR es de lo más caro de la vuelta.
+fn cambiar_bases(cargadas: (u64, u64), nuevas: (u64, u64)) -> Result<(), Error> {
+    validar_bases(nuevas.0, nuevas.1)?;
     // SEGURIDAD: valores canónicos de la mitad de usuario (validados arriba),
-    // así que `wrmsr` no falla; FS_BASE y KERNEL_GS_BASE solo los usa el
+    // así que escribirlos no falla; FS_BASE y KERNEL_GS_BASE solo los usa el
     // programa del hilo actual (el núcleo no usa FS y su GS está en GS_BASE).
     unsafe {
-        registros::escribir_msr(msr::FS_BASE, fs_base);
-        registros::escribir_msr(msr::KERNEL_GS_BASE, gs_base);
+        if nuevas.0 != cargadas.0 {
+            registros::escribir_base_fs(nuevas.0);
+        }
+        if nuevas.1 != cargadas.1 {
+            registros::escribir_msr(msr::KERNEL_GS_BASE, nuevas.1);
+        }
     }
     Ok(())
 }
@@ -285,11 +296,12 @@ pub fn al_volver_a_usuario(marco: &mut MarcoInterrupcion) {
     if !marco.es_usuario() {
         return;
     }
-    let Some(hilo) = tareas::hilo_actual_opcional() else {
+    // SEGURIDAD: nulo, o el hilo actual, que vive mientras corre.
+    let Some(actual) = (unsafe { tareas::hilo_actual_crudo().as_ref() }) else {
         return;
     };
-    let avisos = hilo.avisos();
-    let en_huesped = hilo.huesped().en_huesped();
+    let avisos = actual.avisos();
+    let en_huesped = actual.huesped().en_huesped();
     if !avisos.hay_pendiente_no_enmascarado() && !(en_huesped && avisos.expulsion_pendiente()) {
         return;
     }
@@ -304,8 +316,8 @@ pub fn al_volver_a_usuario(marco: &mut MarcoInterrupcion) {
             huesped::salir(marco, comun::llamadas::SalidaHuesped::Aviso);
         }
     }
-    if !hilo.huesped().en_huesped() {
-        marco::entregar_pendientes(&hilo, marco);
+    if !actual.huesped().en_huesped() {
+        marco::entregar_pendientes(&tareas::hilo_actual(), marco);
     }
     crate::cpu::registros::deshabilitar_interrupciones();
 }

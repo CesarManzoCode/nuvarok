@@ -35,7 +35,7 @@ use comun::llamadas::{
     estado_hilo,
 };
 
-use super::{Excepcion, bases_actuales, fijar_bases_actuales, validar_bases};
+use super::{Excepcion, bases_actuales, cambiar_bases, validar_bases};
 use crate::cpu::MarcoInterrupcion;
 use crate::cpu::caracteristicas::caracteristicas;
 use crate::cpu::fpu::{self, AreaVectorial};
@@ -310,7 +310,7 @@ pub fn entrar(marco: &mut MarcoInterrupcion, direccion: u64, opciones: u32) -> R
             escribir_pkru(estado_hilo_huesped.pkru.load(Ordering::Relaxed));
         }
         // Validadas arriba con `validar_bases`: no pueden fallar.
-        if fijar_bases_actuales(registros.fs_base, registros.gs_base).is_err() {
+        if cambiar_bases((fs_anfitrion, gs_anfitrion), (registros.fs_base, registros.gs_base)).is_err() {
             panic!("huesped: bases de FS y GS del huésped validadas y rechazadas");
         }
     });
@@ -418,7 +418,7 @@ fn salir_interno(marco: &mut MarcoInterrupcion, motivo: SalidaHuesped, excepcion
         // La raíz unificada va antes de cualquier escritura en el anfitrión.
         espacio.activar_en_esta_cpu(false);
         // Las bases del anfitrión eran las de la CPU al entrar: ya válidas.
-        if fijar_bases_actuales(guardado.fs_anfitrion, guardado.gs_anfitrion).is_err() {
+        if cambiar_bases((fs_huesped, gs_huesped), (guardado.fs_anfitrion, guardado.gs_anfitrion)).is_err() {
             panic!("huesped: bases de FS y GS del anfitrión guardadas inválidas");
         }
         guardado

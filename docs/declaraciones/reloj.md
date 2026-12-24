@@ -37,7 +37,9 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
 2. `reloj::iniciar()` en la CPU de arranque.
 3. En cada CPU, con su APIC local ya iniciado, `reloj::iniciar_cpu()` (la de
    arranque primero). Mientras espera a una secundaria, la de arranque llama en
-   bucle a `reloj::atender_sincronizacion_tsc()`.
+   bucle a `reloj::atender_sincronizacion_tsc()`, hasta que `reloj::cpus_medidas()`
+   cuenta a esa CPU: lo hace `cpu::smp` antes de arrancar la siguiente. Con todas
+   arrancadas, `reloj::declarar_tsc()` decide y lo deja en el registro.
 4. Suspensión a RAM (S3): `reloj::suspender()` al dormir, `reloj::reanudar()`
    en la CPU de arranque al despertar y `reloj::reanudar_cpu()` en cada
    secundaria (ver «Suspensión y reanudación»).
@@ -46,9 +48,9 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
 - `monotonico() -> Instante`: ns desde que arrancó el reloj; nunca retrocede.
   Sale del TSC (`ns_base + ((tsc − tsc_base) × multiplicador) >> desplazamiento`).
   Si el TSC no es invariante y hay HPET de 64 bits, sale del HPET. Con el TSC
-  confiable se garantiza no retroceder en cada CPU y las CPU difieren como
-  mucho `UMBRAL_DESFASE` ciclos (256); si no, un máximo global lo garantiza
-  entre CPU.
+  confiable no recuerda nada: en cada CPU solo avanza, y contra la de arranque se
+  comprobó que ninguna ve la hora de la otra por delante de la suya; si no lo es,
+  un máximo global lo garantiza entre CPU.
 - `pared() -> i64`: ns desde 1970 UTC. Se toma del RTC al iniciar (resolución de
   un segundo) como un desplazamiento sobre el monotónico.
 - `fijar_pared(ns) -> Result<(), Error>`; `ajustar_pared(ppb) -> Result<(), Error>`
@@ -69,8 +71,10 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
 - Escala: se elige el mayor desplazamiento (hasta 63) con multiplicador menor
   que 2⁶³; el producto cabe en 128 bits y el resultado en 64 durante décadas.
 - Sincronía entre CPU: protocolo de ida y vuelta con atómicos entre la CPU que
-  se inicia (destino) y la de arranque (origen), con 64 rondas y la de menor
-  ida y vuelta. Desfase mayor de 256 ciclos: se corrige con el MSR TSC_ADJUST si
+  se inicia (destino) y la de arranque (origen), con 512 rondas y la de menor
+  ida y vuelta. En ninguna ronda puede verse la hora retroceder de una CPU a la
+  otra (t1 > t2 o t2 > t3): si pasa, el TSC no es confiable aunque el desfase
+  estimado quede bajo el umbral. Desfase mayor de 256 ciclos: se corrige con el MSR TSC_ADJUST si
   existe (CPUID 7, EBX bit 1) y si no se guarda un desfase por CPU que
   `leer_corregido` resta; en ese caso los programas no pueden leer el TSC
   directo (`tsc_confiable = 0`). En Zen 3 no hay TSC_ADJUST
@@ -81,7 +85,11 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
   siguiente quede entre ese valor y 1 ms más; `sincronizar_al_reanudar()`
   alinea una secundaria con la de arranque por hardware (ver abajo).
 - `tsc_confiable` es 1 solo si el TSC es invariante, ninguna comprobación
-  halló un problema y todas las CPU secundarias ya se verificaron.
+  halló un problema y todas las CPU secundarias ya se verificaron. Lo decide una
+  CPU a la vez, para que la última escritura cuente lo que hallaron todas.
+- El registro del arranque dice si quedó confiable y con qué números: invariante,
+  CPU medidas bien y cuántas hay, desfase máximo, retroceso máximo e ida y vuelta.
+  Cada CPU que no se pudo medir o quedó mal tiene además su propia línea.
 
 ### HPET (`reloj::hpet`)
 Mapeado sin caché, contador en cero y corriendo, comparadores sin interrupciones
@@ -145,8 +153,8 @@ Ninguna de las tres funciones hace llamadas remotas ni duerme.
 
 - `suspender()`: en la CPU de arranque, con IF = 0 y las demás estacionadas.
   Solo anota el TSC de esa CPU y el mayor monotónico que pudo haber visto
-  cualquier CPU (el valor actual calculado sin tocar los últimos devueltos y
-  el máximo de los últimos por CPU y global). No cambia nada: si al final no
+  cualquier CPU (el valor actual calculado sin tocar el último devuelto y el
+  máximo global). No cambia nada: si al final no
   se duerme, el reloj sigue igual. Antes de `iniciar` no hace nada.
 - `reanudar() -> Result<(), Error>`: en la CPU de arranque, con IF = 0, el
   APIC local ya iniciado y las demás todavía dormidas.
@@ -180,7 +188,8 @@ Ninguna de las tres funciones hace llamadas remotas ni duerme.
   retrocede) y lo corrige por hardware: con TSC_ADJUST si existe; si no,
   escribiendo IA32_TSC con `TSC − desfase + sesgo`, donde el sesgo (lo que
   la escritura tarda en surtir efecto) se estima con lo que queda tras cada
-  escritura; hasta 4 escrituras. Si sigue por encima de `UMBRAL_DESFASE`, se
+  escritura; hasta 4 escrituras, mientras pase del umbral o se vea retroceder la
+  hora entre las dos CPU. Si sigue por encima de `UMBRAL_DESFASE`, se
   suma al desfase por software y el TSC deja de ser confiable. Se alinea
   aunque el TSC no sea invariante. Después cuenta la CPU como verificada,
   rearma su temporizador del APIC y vuelve a publicar la página. Falla con
@@ -202,6 +211,12 @@ Los cuerpos de las funciones, mientras cumplan estos contratos y los de
 - `tsc.rs#escala`: `calcular_escala`.
 
 ## Dónde tener más cuidado
+- Una CPU secundaria mide su TSC apenas está en línea y se rinde a los 50 ms si
+  nadie la atiende; con una sola que se rinda, ningún programa lee la hora sin
+  entrar al núcleo y `monotonico` usa el máximo global. Arrancar cada CPU tarda más
+  de 10 ms: atenderlas recién al final llega tarde. Así estaba hasta el 2026-12-23;
+  que fuera eso lo que dejó al TSC sin declarar en la máquina real se dedujo del
+  código.
 - Orden de candados: la hora de pared (`PARED`) antes que la escritura de la
   página de tiempo; la cola de una CPU antes de nada del APIC; los candados de
   ioapic, del CMOS y de la escala son hojas. Nunca se cancela el temporizador de
@@ -236,4 +251,6 @@ Los cuerpos de las funciones, mientras cumplan estos contratos y los de
   la hora de pared salta lo dormido, los temporizadores pendientes se
   disparan y ninguna espera vigilada da un bloqueo falso.
 
-Fecha de esta declaración: 2026-12-19.
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-23 (atención de cada
+CPU al arrancar, retroceso entre CPU y registro del resultado: está escrito, sin
+probar en la máquina real).
