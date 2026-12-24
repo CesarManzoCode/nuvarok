@@ -58,12 +58,13 @@ pub enum Camino {
     Padre(Ubicacion, Vec<u8>, bool),
 }
 
-/// Hasta dónde llegó un recorrido que no sigue enlaces.
+/// Hasta dónde llegó un recorrido que no sigue enlaces, con los atributos de
+/// ese lugar si hubo que mirarlos.
 pub enum Recorrido {
-    Llego { en: Ubicacion, recorridos: u64 },
-    Enlace { en: Ubicacion, recorridos: u64 },
-    /// Todo existe menos el último componente.
-    Falta { dir: Ubicacion, nombre: Vec<u8>, recorridos: u64 },
+    Llego { en: Ubicacion, atributos: Option<Atributos>, recorridos: u64 },
+    Enlace { en: Ubicacion, atributos: Atributos, recorridos: u64 },
+    /// Todo existe menos el último componente; los atributos son del directorio.
+    Falta { dir: Ubicacion, atributos: Atributos, nombre: Vec<u8>, recorridos: u64 },
 }
 
 impl Servicio {
@@ -129,10 +130,15 @@ impl Servicio {
             Some(b) if ruta.first() != Some(&b'/') => b,
             _ => raiz,
         };
+        // Los atributos de `actual`, si ya se miraron al llegar a él.
+        let mut conocidos: Option<Atributos> = None;
         let mut recorridos = 0u64;
         let mut partes = ruta.split(|b| *b == b'/').filter(|p| !p.is_empty()).peekable();
         while let Some(comp) = partes.next() {
-            let da = self.atributos_en(actual)?;
+            let da = match conocidos.take() {
+                Some(a) => a,
+                None => self.atributos_en(actual)?,
+            };
             if da.tipo != TipoNodo::Directorio {
                 return Err(ErrorArchivos::NoEsDirectorio);
             }
@@ -141,6 +147,7 @@ impl Servicio {
             }
             recorridos += 1;
             if comp == b"." {
+                conocidos = Some(da);
                 continue;
             }
             if comp == b".." {
@@ -151,17 +158,19 @@ impl Servicio {
             let nodo = match self.buscar_en(actual, comp) {
                 Ok(n) => n,
                 Err(ErrorArchivos::NoExiste) if partes.peek().is_none() => {
-                    return Ok(Recorrido::Falta { dir: actual, nombre: comp.to_vec(), recorridos: recorridos - 1 });
+                    return Ok(Recorrido::Falta { dir: actual, atributos: da, nombre: comp.to_vec(), recorridos: recorridos - 1 });
                 }
                 Err(e) => return Err(e),
             };
             let sig = Ubicacion { montaje: actual.montaje, nodo };
-            if self.atributos_en(sig)?.tipo == TipoNodo::EnlaceSimbolico {
-                return Ok(Recorrido::Enlace { en: sig, recorridos });
+            let a = self.atributos_en(sig)?;
+            if a.tipo == TipoNodo::EnlaceSimbolico {
+                return Ok(Recorrido::Enlace { en: sig, atributos: a, recorridos });
             }
             actual = self.cruzar(sig);
+            conocidos = (actual == sig).then_some(a);
         }
-        Ok(Recorrido::Llego { en: actual, recorridos })
+        Ok(Recorrido::Llego { en: actual, atributos: conocidos, recorridos })
     }
 
     /// El nodo `nombre` de un directorio.
@@ -231,6 +240,8 @@ impl Servicio {
         let mut resto: Vec<u8> = ruta.to_vec();
         let mut i = 0usize;
         let mut simbolicos = 0u32;
+        // Los atributos de `actual`, si ya se miraron al llegar a él.
+        let mut conocidos: Option<Atributos> = None;
         loop {
             while i < resto.len() && resto[i] == b'/' {
                 i += 1;
@@ -253,7 +264,10 @@ impl Servicio {
             let ultimo = j >= resto.len();
             let barra_final = ultimo && j > i;
 
-            let da = self.atributos_en(actual)?;
+            let da = match conocidos.take() {
+                Some(a) => a,
+                None => self.atributos_en(actual)?,
+            };
             if da.tipo != TipoNodo::Directorio {
                 return Err(ErrorArchivos::NoEsDirectorio);
             }
@@ -264,6 +278,7 @@ impl Servicio {
                 return Ok(Camino::Padre(actual, comp, barra_final));
             }
             if comp == b"." {
+                conocidos = Some(da);
                 continue;
             }
             if comp == b".." {
@@ -293,6 +308,7 @@ impl Servicio {
                 continue;
             }
             actual = self.cruzar(sig);
+            conocidos = (actual == sig).then_some(a);
         }
     }
 

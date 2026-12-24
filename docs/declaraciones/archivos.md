@@ -83,11 +83,15 @@ La raíz del espacio de nombres principal es un sistema en memoria propio.
 ### Un solo hilo y una cola
 Todo el estado cambia en **un solo hilo**: un puerto recibe lo que llega por
 todas las conexiones, los eventos de energía, la señal de presión del grupo,
-los paquetes del paginador y el aviso del hilo de la escritura diferida. Una
+los paquetes del paginador y los avisos de los otros hilos. Una
 petición se atiende entera antes de empezar la siguiente, así que ni los
-volúmenes ni las cachés llevan candados. El hilo `archivos-diferido` solo mira
+volúmenes ni las cachés llevan candados; la excepción es el `VACIAR` de un
+archivo, que se contesta después (ver «Escritura diferida»). El hilo `archivos-diferido` solo mira
 el instante en que vence lo sucio más viejo (que el principal le publica) y
-encola un paquete de usuario cuando llega; nunca toca el estado.
+encola un paquete de usuario cuando llega; nunca toca el estado. Cada montaje
+de `DISCO` que se puede escribir tiene además un hilo `archivos-escritor`
+(`escritor.rs`, 2026-12-23) con su propia conexión con el disco: recibe una
+copia de los bloques, los escribe y avisa; tampoco toca el estado.
 
 ### Árbol de nombres (`nombres.rs`)
 - **Espacios de nombres** independientes: el principal (permanente) y los que
@@ -208,11 +212,17 @@ punto y origen).
 ### Caché de páginas (`paginas.rs`)
 Páginas de 4096 bytes por (volumen, nodo, número). Una lectura que cae en
 páginas presentes no va al formato. **Lectura anticipada**: con lecturas en
-secuencia la ventana crece (se duplica hasta `anticipacion_maxima`) y con un
-salto vuelve a empezar, sin anticipar nada. Las escrituras marcan páginas
+secuencia la ventana crece (se duplica hasta `anticipacion_maxima`, 128 páginas
+por omisión, sin pasar de un cuarto de la caché) y con un
+salto vuelve a empezar, sin anticipar nada. Lo que se anticipa solo se anota: el
+servicio contesta primero y lo trae después, hasta 32 páginas entre tanda y tanda
+de peticiones; si falla, nadie lo nota hasta que alguien pida esas páginas. Las escrituras marcan páginas
 sucias con su instante; `truncar` suelta las páginas más allá del nuevo final.
 `desalojar_exceso` suelta las limpias menos usadas cuando se pasa
-`maximo_paginas`; lo sucio nunca se suelta sin haberse escrito.
+`maximo_paginas` (262 144, 1 GiB, por omisión); lo sucio nunca se suelta sin haberse escrito.
+Los datos de las dos cachés están en marcos de objetos de memoria propios
+(`marcos.rs`), porque el asignador del programa no devuelve al núcleo lo que se
+libera; con presión de memoria, los marcos libres sí se le devuelven.
 
 ### Caché de bloques (`bloques.rs`)
 Cada volumen monta su formato sobre una `CacheBloques` que implementa el
@@ -223,7 +233,17 @@ va sin prisa: ya está en el diario del formato, sale solo 15 s después de su p
 con `asentar` ([E-276](../errores/E-276.md)). Todo lo sucio sale por tandas ordenadas y
 juntando los bloques contiguos; al faltar lugar sale una tanda, nunca uno suelto
 ([E-271](../errores/E-271.md)). Un `AparatoMemoria` hace de aparato
-sobre un objeto de memoria. Hay un tope por volumen (`maximo_bloques_bytes`).
+sobre un objeto de memoria. Hay un tope por volumen (`maximo_bloques_bytes`, 256 MiB
+por omisión), y de lo sucio 64 MiB o la mitad de la caché. Los bloques se guardan en
+cuadros de una página; lo leído una sola vez sale antes que lo que se volvió a pedir,
+para que los datos de los archivos no echen a los metadatos.
+
+**Escritura de fondo** (`escribir_de_fondo`, 2026-12-23): lo que se le da al
+escritor, hasta 1 MiB por vez, queda «en vuelo»: sigue en la caché, no se puede
+soltar, y lo que se reescriba entre tanto vuelve a quedar sucio. Nada más escribe ni
+vacía el aparato con algo en vuelo: la barrera lo espera antes. Lo que el escritor no
+alcanzó a escribir vuelve a quedar sucio con su plazo; tras un fallo se escribe
+esperando, como sin escritor, hasta que una barrera salga bien.
 
 ### Escritura diferida
 Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:
@@ -240,6 +260,13 @@ Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:
   estaba en el medio, no se confirma lo ajeno ([E-279](../errores/E-279.md)).
 - **Desmontar** y **`SUSPENDIENDO`**: todo al medio antes de seguir; en la
   suspensión el servicio da su conformidad (`confirmar`) solo después.
+En un montaje de `DISCO` los bloques los escribe el escritor y los clientes se
+atienden mientras tanto; solo lo espera quien escribe con lo sucio pasado de su
+máximo. El `VACIAR` de un archivo lleva sus páginas al formato, deja sus bloques al
+escritor y se contesta cuando están en el aparato y el formato lo aseguró
+(`avanzar_asegurados`): entre tanto se atienden otras peticiones, también de la misma
+conexión. Si la conexión se cierra o se revoca, se termina en ese momento. Lo que el
+formato escribe y espera por su cuenta (su diario y la barrera) sí detiene al servicio.
 Tras cada tramo de vaciado los clientes tienen un turno igual de largo; solo lo
 corta quien escribe con lo sucio pasado de su máximo. El aparato no se vacía si no
 se le escribió nada desde la última vez ([E-279](../errores/E-279.md)).
@@ -254,7 +281,7 @@ cambia); devuelve la configuración que queda.
 
 ### Presión de memoria
 Observa `PRESION_MEMORIA` y `MEMORIA_CRITICA` del grupo (re-armado). Con
-presión suelta páginas y bloques **limpios** menos usados hasta que la señal
+presión suelta páginas y bloques **limpios** menos usados, y devuelve su memoria al núcleo, hasta que la señal
 se apague o no quede nada limpio; si sigue o es crítica, lleva lo sucio al
 medio y lo suelta también.
 
@@ -272,6 +299,10 @@ para escribir. `DESMAPEAR` y el cierre de la conexión sueltan el mapeo.
 Hay **un objeto por archivo** (volumen y nodo), redimensionable: todos los que
 lo mapean comparten las páginas ([E-243](../errores/E-243.md)), crece y se
 recorta con el archivo, y se suelta cuando el último uso se va.
+A quien recorre el mapeo en secuencia se le entregan de una vez, además de lo que el
+núcleo pide, las páginas siguientes que ya están en la caché (hasta 256 KiB), y se
+anticipan otras; en un salto se traen después, solo con el servicio desocupado, las 32
+que lo rodean. Si no se puede entregar lo de más, se entrega solo lo pedido.
 
 ### Protocolo (`protocolo.rs`)
 Una petición de 40 bytes (`Peticion`: operación, manija, opciones, permisos y
@@ -388,7 +419,16 @@ servicio consigo mismo.
   señalarla.
 - **Una petición se atiende entera antes de la siguiente**: una operación
   lenta de un formato (un aparato que tarda) detiene a todas las conexiones
-  mientras dura.
+  mientras dura. Lo que escribe el escritor no, pero una lectura que tenga que ir
+  al aparato espera su turno en él.
+- **Con algo en vuelo no se toca el aparato para escribir ni para vaciarlo** sin
+  recogerlo antes (`Interno::recoger`): una barrera que no lo espere daría por
+  guardado lo que todavía no llegó.
+- **Un `VACIAR` sin contestar mantiene abierto su archivo**: quien agregue otra forma
+  de cerrar una conexión llama antes a `terminar_asegurados_de`.
+- **La escritura de fondo, los marcos, las cachés grandes y lo que se entrega de más
+  a los mapeos** (2026-12-23, [D-059](../decisiones/D-059.md)): está escrito, sin probar en la
+  máquina real.
 - **Errores de espacio o de tamaño aparecen al vaciar**, no al escribir
   (escritura diferida): un programa que necesite saberlo pide `VACIAR`.
 - **`ABRIR` con `NO_SEGUIR` sobre un enlace simbólico** da
