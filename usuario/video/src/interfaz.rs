@@ -69,6 +69,10 @@ pub trait Registros {
     fn campana64(&self, indice: u32, valor: u64);
     /// Espera ocupada con precisión de microsegundos.
     fn pausa_us(&self, us: u64);
+    /// Duerme sin gastar procesador; puede volver algo tarde.
+    fn dormir_us(&self, us: u64);
+    /// Reloj monotónico en nanosegundos, para calcular cuánto falta.
+    fn ahora_ns(&self) -> u64;
 
     /// Cambia solo los bits de `mascara` (el valor ya desplazado).
     fn cambiar(&self, bloque: Bloque, segmento: usize, registro: u32, mascara: u32, valor: u32) {
