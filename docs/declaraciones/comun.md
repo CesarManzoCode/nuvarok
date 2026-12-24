@@ -27,7 +27,7 @@ declaradas con el núcleo (ver `nucleo`); `hibernacion`, en la declaración
 ### `paridad`
 Aritmética de P y Q de RAID5 y RAID6 (cuerpo de 256 elementos, polinomio
 0x11d, generador 2) sobre franjas de bytes, sin reservar memoria: sumar,
-sumar con coeficiente, rearmar una con Q y rearmar dos. El lugar de cada franja
+sumar con coeficiente, rearmar una con Q y rearmar dos. `sumar` va por palabras de 64 bits, con el resto byte a byte. El lugar de cada franja
 en Q lo fija cada formato. La usan [btrfs](btrfs.md) y [raid](raid.md).
 
 ### `fuente`
