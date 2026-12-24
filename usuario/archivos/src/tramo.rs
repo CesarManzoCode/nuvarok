@@ -24,6 +24,9 @@ pub(crate) struct TramoDisco {
     /// Dice si el disco USB se desconectó: su número puede pasar a otro.
     avisos: Option<Suscripcion>,
     perdido: bool,
+    /// La otra conexión del mismo montaje es la que dice en pantalla que el
+    /// disco se desconectó.
+    callado: bool,
 }
 
 impl TramoDisco {
@@ -67,7 +70,18 @@ impl TramoDisco {
         if cantidad == 0 || primero.checked_add(cantidad).is_none_or(|fin| fin > d.bloques) {
             return Err(format!("{} bloques desde el {} no caben en el disco {}, que tiene {}", cantidad, primero, origen, d.bloques));
         }
-        Ok(TramoDisco { discos, disco: d, primero, cantidad, solo_lectura, avisos, perdido: false })
+        Ok(TramoDisco { discos, disco: d, primero, cantidad, solo_lectura, avisos, perdido: false, callado: false })
+    }
+
+    /// El mismo tramo por otra conexión, para usarlo desde otro hilo.
+    pub(crate) fn otra_conexion(&self) -> Result<TramoDisco, String> {
+        let origen = self.disco.origen;
+        let canal = self
+            .discos
+            .conectar_canal(origen)
+            .map_err(|e| format!("abrir otra conexión para el disco {}: {:?}", origen, e))?;
+        let otra = TramoDisco::abrir(canal, origen, self.disco.tamano_bloque, self.primero, self.cantidad, self.solo_lectura)?;
+        Ok(TramoDisco { callado: true, ..otra })
     }
 
     /// Lo que dice el origen del montaje.
@@ -93,7 +107,9 @@ impl TramoDisco {
             };
             if se_fue && !self.perdido {
                 self.perdido = true;
-                eprintln!("archivos: el disco {} «{}» se desconectó", self.disco.origen, self.disco.nombre);
+                if !self.callado {
+                    eprintln!("archivos: el disco {} «{}» se desconectó", self.disco.origen, self.disco.nombre);
+                }
             }
         }
         if self.perdido { Err(ErrorBloques::Aparato(Error::NoEncontrado as u64)) } else { Ok(()) }

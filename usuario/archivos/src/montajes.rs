@@ -47,7 +47,7 @@ use crate::protocolo::{
     Peticion, ResultadoMontaje, bandera_montaje, conexion, desmontar, escribir_info_montaje, escribir_resultado_montaje,
     leer_credencial, montar, origen,
 };
-use crate::servicio::Servicio;
+use crate::servicio::{CLAVE_ESCRITO, Servicio};
 use crate::tramo::TramoDisco;
 
 impl Servicio {
@@ -308,6 +308,7 @@ impl Servicio {
     /// nombres si era el último que lo usaba.
     pub(crate) fn cerrar_conexion(&mut self, clave: u64) {
         let _ = self.puerto.cancelar_espera(clave);
+        self.terminar_asegurados_de(clave);
         self.soltar_mapeos_de_conexion(clave);
         self.soltar_candados(clave, None);
         let Some(conexion) = self.conexiones.remove(&clave) else { return };
@@ -389,6 +390,7 @@ impl Servicio {
         for h in hijas {
             cuenta += self.revocar_conexion(h);
         }
+        self.terminar_asegurados_de(clave);
         self.soltar_mapeos_de_conexion(clave);
         self.soltar_candados(clave, None);
         let Some(conexion) = self.conexiones.get_mut(&clave) else { return cuenta };
@@ -562,8 +564,17 @@ impl Servicio {
                     }
                 };
                 let (origen_texto, tramo) = (aparato.texto(), aparato.tramo());
+                let para_escribir = if solo_lectura { None } else { Some(aparato.otra_conexion()) };
                 let cache = CacheBloques::nueva(Box::new(aparato), self.config.maximo_bloques_bytes as usize);
                 let volumen = self.montar_formato(&formato, &cache, opciones)?;
+                if let Some(otra) = para_escribir {
+                    let puesto = otra.and_then(|a| {
+                        cache.poner_escritor(Box::new(a), self.puerto.clone(), CLAVE_ESCRITO).map_err(|e| alloc::format!("{:?}", e))
+                    });
+                    if let Err(motivo) = puesto {
+                        eprintln!("archivos: se escribirá en «{}» deteniendo a los clientes: {}", origen_texto, motivo);
+                    }
+                }
                 let (id, explicacion) =
                     self.montar_volumen(c, volumen, Some(cache), destino, solo_lectura, propiedad, punto_texto, origen_texto)?;
                 if let Some(v) = self.montajes.get(&id).and_then(|m| self.volumenes.get_mut(&m.volumen)) {
@@ -960,7 +971,7 @@ impl Servicio {
         canal: Canal,
         espacio: IdEspacio,
     ) -> Result<u64, Fallo> {
-        let alli = Ctx { clave: c.clave, identidad: c.identidad, zona: None, espacio, delegar: false };
+        let alli = Ctx { clave: c.clave, peticion: c.peticion, identidad: c.identidad, zona: None, espacio, delegar: false };
         let raiz = self.resolver(&alli, None, ruta, true)?;
         if self.atributos_en(raiz)?.tipo != TipoNodo::Directorio {
             return Err(ErrorArchivos::NoEsDirectorio.into());
@@ -983,6 +994,6 @@ impl Servicio {
     /// servicio (montar aparatos que le entregan al integrarlo).
     pub(crate) fn contexto_dueno(&self) -> Result<Ctx, Fallo> {
         let espacio = self.espacio_principal;
-        Ok(Ctx { clave: 0, identidad: Credencial::dueno_de_la_maquina(0, 0), zona: None, espacio, delegar: false })
+        Ok(Ctx { clave: 0, peticion: 0, identidad: Credencial::dueno_de_la_maquina(0, 0), zona: None, espacio, delegar: false })
     }
 }
