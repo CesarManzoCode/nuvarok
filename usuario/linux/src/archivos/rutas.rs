@@ -28,12 +28,13 @@ use comun::archivos::TipoNodo;
 
 use super::montajes::{Montaje, Montajes};
 use super::reales::{self, Manija, Real};
-use crate::archivo::{Abierto, Archivo, Estado, Nodo, modo, o};
+use crate::archivo::{Abierto, Archivo, CambioEstado, Estado, Nodo, modo, o};
 use crate::descriptores::Tabla;
 use crate::errno::{Errno, Res};
 use crate::eventos::avisos_archivos::{avisar, en};
 use crate::hilo::Hilo;
 use crate::mundo::Mundo;
+use crate::procesos::landlock::{self, Dominio};
 use crate::sistema::Credenciales;
 
 /// Directorio actual (`AT_FDCWD`).
@@ -87,19 +88,62 @@ impl Lugar {
 
     /// Si está abierto en el servicio, él dice dónde está ahora.
     fn reencontrar(&mut self) {
-        let Some(m) = self.montaje.clone() else { return };
-        let hallado = es_real(&self.nodo).and_then(Real::abierto).and_then(|a| {
-            // Desde la raíz del montaje: su apertura si es de la misma conexión.
-            let raiz = es_real(&m.raiz).and_then(Real::abierto).filter(|r| Arc::ptr_eq(&r.cliente, &a.cliente));
-            let (base, ruta) = raiz.map_or((0, &m.dentro[..]), |r| (r.id, &b""[..]));
-            let resto = a.cliente.ubicar(a.id, base, ruta).ok()?;
-            Some((Real::con(reales::unir(&m.dentro, &resto), Some(a.clone())), resto))
-        });
-        if let Some((nodo, resto)) = hallado {
+        if let Some((nodo, ruta)) = self.hallar() {
             self.nodo = nodo;
-            self.ruta = reales::unir(&m.punto, &resto);
+            self.ruta = ruta;
         }
     }
+
+    /// Su nodo y su ruta de ahora, según el servicio. `None` si no está abierto
+    /// ahí o ya no está en su montaje.
+    fn hallar(&self) -> Option<(Arc<Real>, Vec<u8>)> {
+        let m = self.montaje.as_ref()?;
+        let a = es_real(&self.nodo).and_then(Real::abierto)?;
+        // Desde la raíz del montaje: su apertura si es de la misma conexión.
+        let raiz = es_real(&m.raiz).and_then(Real::abierto).filter(|r| Arc::ptr_eq(&r.cliente, &a.cliente));
+        let (base, ruta) = raiz.map_or((0, &m.dentro[..]), |r| (r.id, &b""[..]));
+        let resto = a.cliente.ubicar(a.id, base, ruta).ok()?;
+        Some((Real::con(reales::unir(&m.dentro, &resto), Some(a.clone())), reales::unir(&m.punto, &resto)))
+    }
+}
+
+/// El mismo lugar, abierto como punto de partida si es del disco, y con su ruta
+/// de ahora: lo que se compruebe de él y lo que se haga después es de lo mismo,
+/// aunque entre tanto cambien los nombres. `lugar` ya no tiene enlaces.
+pub fn sostener(h: &Hilo, lugar: &Lugar) -> Res<Lugar> {
+    let mut l = lugar.clone();
+    l.corregir();
+    let Some(real) = es_real(&l.nodo) else { return Ok(l) };
+    if real.abierto().is_none() {
+        let c = h.credenciales();
+        let (base, ruta) = real.base(&c);
+        let opciones = resolver_s::ABRIR | resolver_s::PUNTO | abrir_s::NO_SEGUIR;
+        let r = c.archivos.resolver(base, ruta, opciones, 0).map_err(reales::errno)?;
+        let manija = (r.manija != 0).then(|| Manija::nueva(c.archivos.clone(), r.manija));
+        // Un enlace en medio: ya no es la ruta que se encontró.
+        if r.codigo == resolver_s::FALTA || r.codigo == resolver_s::ENLACE && r.recorridos < partes(ruta).count() as u64 {
+            return Err(Errno::ENOENT);
+        }
+        if manija.is_some() {
+            let nodo = Real::con(real.ruta().to_vec(), manija);
+            l.nodo = nodo;
+        }
+    }
+    l.reencontrar();
+    Ok(l)
+}
+
+/// Dónde está ahora un directorio que se sostiene; `None` si ya lo quitaron o
+/// salió de su montaje. Es un viaje, si no es la raíz de un montaje.
+pub fn donde_esta(h: &Hilo, lugar: &Lugar) -> Option<Lugar> {
+    if lugar.montaje.as_ref()?.punto == lugar.ruta {
+        return Some(lugar.clone());
+    }
+    if es_real(&lugar.nodo).is_none() {
+        return lugar.nodo.estado(h).is_ok_and(|e| e.enlaces != 0).then(|| lugar.clone());
+    }
+    let (nodo, ruta) = lugar.hallar()?;
+    Some(Lugar { nodo, ruta, ..lugar.clone() })
 }
 
 /// Una copia del lugar guardado en `m`, puesto al día.
@@ -1060,14 +1104,186 @@ pub fn abrir_con(
     modo_pedido: u32,
     restricciones: u64,
 ) -> Res<Arc<Abierto>> {
+    match landlock::de_archivos(h) {
+        // Con `O_PATH` no se restringe nada.
+        Some(d) if banderas & o::RUTA == 0 => abrir_restringido(h, &d, dirfd, ruta, banderas, modo_pedido, restricciones),
+        _ => abrir_libre(h, dirfd, ruta, banderas, modo_pedido, restricciones),
+    }
+}
+
+/// Los permisos de lo que se crea.
+fn permisos_nuevos(h: &Hilo, modo_pedido: u32) -> u32 {
+    modo_pedido & 0o7777 & !h.rutas().mascara.load(Ordering::Relaxed)
+}
+
+/// Abrir en un dominio de Landlock: primero se sostiene lo que nombra la ruta,
+/// después se comprueba y por último se abre eso mismo.
+fn abrir_restringido(
+    h: &Hilo,
+    d: &Dominio,
+    dirfd: i32,
+    ruta: &[u8],
+    banderas: u32,
+    modo_pedido: u32,
+    restricciones: u64,
+) -> Res<Arc<Abierto>> {
+    let permisos = permisos_nuevos(h, modo_pedido);
+    if banderas & o::TEMPORAL == o::TEMPORAL {
+        if banderas & o::MODO == o::SOLO_LEER || banderas & o::CREAR != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let dir = resolver(h, dirfd, ruta, Opciones { resolver: restricciones, ..Opciones::default() })?;
+        let dir = sostener(h, &dir)?;
+        landlock::exigir(h, d, &dir, None, landlock::para_abrir(banderas & !o::TRUNCAR, false))?;
+        let a = abrir_sin_nombre(h, dir.clone(), banderas, permisos)?;
+        landlock::anotar(h, d, &a, &dir, None);
+        return Ok(a);
+    }
+    let crear = banderas & o::CREAR != 0;
+    if crear && banderas & o::DIRECTORIO != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let exclusivo = crear && banderas & o::EXCLUSIVO != 0;
+    for _ in 0..MAX_REPETIDAS {
+        let mut como = o::RUTA | banderas & (o::SIN_SEGUIR | o::DIRECTORIO);
+        if exclusivo {
+            como |= o::SIN_SEGUIR;
+        }
+        if crear && pide_directorio(ruta) {
+            return Err(Errno::EISDIR);
+        }
+        let punto = match abrir_libre(h, dirfd, ruta, como, 0, restricciones) {
+            Err(Errno::ENOENT) if crear => None,
+            r => Some(r?),
+        };
+        let hecho = match punto {
+            Some(_) if exclusivo => return Err(Errno::EEXIST),
+            Some(punto) => {
+                let estado = punto.archivo.estado(h)?;
+                let lugar = punto.lugar().ok_or(Errno::ENOENT)?;
+                abrir_comprobado(h, d, sostener(h, &lugar)?, &estado, banderas)?
+            }
+            None => crear_comprobado(h, d, dirfd, ruta, banderas, permisos, restricciones)?,
+        };
+        // `None`: cambió mientras se comprobaba.
+        if let Some(a) = hecho {
+            return Ok(a);
+        }
+    }
+    Err(Errno::ENOENT)
+}
+
+/// Abre lo que ya se sostiene en `lugar`, si el dominio lo permite.
+fn abrir_comprobado(h: &Hilo, d: &Dominio, mut lugar: Lugar, estado: &Estado, banderas: u32) -> Res<Option<Arc<Abierto>>> {
+    let directorio = estado.es(modo::DIRECTORIO);
+    if estado.es(modo::ENLACE) {
+        return Err(Errno::ELOOP);
+    }
+    if directorio && (escribe(banderas) || banderas & o::CREAR != 0) {
+        return Err(Errno::EISDIR);
+    }
+    let regular = estado.es(modo::REGULAR);
+    if regular && escribe(banderas) {
+        solo_lectura(&lugar)?;
+    }
+    // Truncar solo le hace algo a un archivo.
+    let pedidas = if regular { banderas } else { banderas & !o::TRUNCAR };
+    landlock::exigir(h, d, &lugar, Some(estado), landlock::para_abrir(pedidas, directorio))?;
+    let banderas_nodo = banderas & !(o::CREAR | o::EXCLUSIVO);
+    let sostenido = lugar.nodo.clone();
+    let archivo = if let Some(real) = es_real(&sostenido) {
+        let c = h.credenciales();
+        let (base, camino) = real.base(&c);
+        let opciones = resolver_s::ABRIR | abrir_s::NO_SEGUIR | reales::opciones_de(banderas_nodo & !o::TRUNCAR);
+        let r = c.archivos.resolver(base, camino, opciones, 0).map_err(reales::errno)?;
+        let (archivo, nodo) = reales::abrir_resuelto(h, &c.archivos, &r, real, banderas_nodo)?;
+        let abierto = reales::estado_desde(&r.atributos, r.volumen);
+        if (abierto.aparato, abierto.nodo) != (estado.aparato, estado.nodo) {
+            return Ok(None);
+        }
+        if regular && banderas & o::TRUNCAR != 0 {
+            nodo.clone().cambiar(h, &CambioEstado { tamano: Some(0), ..CambioEstado::default() })?;
+        }
+        lugar.nodo = nodo;
+        archivo
+    } else {
+        abrir_nodo(h, &sostenido, banderas_nodo)?
+    };
+    let (sitio, estado) = (lugar.clone(), *estado);
+    let a = terminar_apertura(h, archivo, banderas, lugar, false);
+    landlock::anotar(h, d, &a, &sitio, Some(&estado));
+    Ok(Some(a))
+}
+
+/// Crea y abre lo que falta al final de `ruta`, si el dominio lo permite.
+fn crear_comprobado(
+    h: &Hilo,
+    d: &Dominio,
+    dirfd: i32,
+    ruta: &[u8],
+    banderas: u32,
+    permisos: u32,
+    restricciones: u64,
+) -> Res<Option<Arc<Abierto>>> {
+    let exclusivo = banderas & o::EXCLUSIVO != 0;
+    let opciones =
+        Opciones { sin_seguir_ultimo: exclusivo || banderas & o::SIN_SEGUIR != 0, vacia: false, resolver: restricciones };
+    let Fin::Falta { dir, nombre } = Paseo::nuevo(h, dirfd, ruta, opciones)?.andar(Final::default())? else {
+        return Ok(None);
+    };
+    let dir = sostener(h, &dir)?;
+    solo_lectura(&dir)?;
+    let pedidos = landlock::en_archivo::CREAR_ARCHIVO | landlock::para_abrir(banderas & !o::TRUNCAR, false);
+    landlock::exigir(h, d, &dir, None, pedidos)?;
+    let ya_esta = |e: Errno| if e == Errno::EEXIST && !exclusivo { Ok(None) } else { Err(e) };
+    let banderas_nodo = banderas & !(o::CREAR | o::EXCLUSIVO | o::TRUNCAR);
+    let (archivo, nodo): (Arc<dyn Archivo>, Arc<dyn Nodo>) = if let Some(real) = es_real(&dir.nodo) {
+        let c = h.credenciales();
+        let (base, camino) = real.dentro(&c, &nombre);
+        let opciones =
+            resolver_s::ABRIR | abrir_s::CREAR | abrir_s::EXCLUSIVO | abrir_s::NO_SEGUIR | reales::opciones_de(banderas_nodo);
+        let r = match c.archivos.resolver(base, &camino, opciones, permisos).map_err(reales::errno) {
+            Ok(r) => r,
+            Err(e) => return ya_esta(e),
+        };
+        let nuevo = real.bajar(&nombre, None, None);
+        let (archivo, nodo) = reales::abrir_resuelto(h, &c.archivos, &r, &nuevo, banderas_nodo)?;
+        if r.codigo != resolver_s::CREADO {
+            return ya_esta(Errno::EEXIST);
+        }
+        (archivo, nodo)
+    } else {
+        let nodo = match dir.nodo.crear(h, &nombre, modo::REGULAR | permisos, 0) {
+            Ok(n) => n,
+            Err(e) => return ya_esta(e),
+        };
+        (nodo.clone().abrir(h, banderas_nodo)?, nodo)
+    };
+    let lugar = Lugar { nodo, ruta: hijo(&dir.ruta, &nombre), ..dir.clone() };
+    let a = terminar_apertura(h, archivo, banderas, lugar, true);
+    landlock::anotar(h, d, &a, &dir, None);
+    Ok(Some(a))
+}
+
+fn abrir_libre(
+    h: &Hilo,
+    dirfd: i32,
+    ruta: &[u8],
+    banderas: u32,
+    modo_pedido: u32,
+    restricciones: u64,
+) -> Res<Arc<Abierto>> {
     if restricciones & restringir::DE_CACHE != 0 {
         return Err(Errno::EAGAIN);
     }
-    let mascara = h.rutas().mascara.load(Ordering::Relaxed);
-    let permisos = modo_pedido & 0o7777 & !mascara;
+    let permisos = permisos_nuevos(h, modo_pedido);
     let solo_ruta = banderas & o::RUTA != 0;
     if !solo_ruta && banderas & o::TEMPORAL == o::TEMPORAL {
-        return abrir_sin_nombre(h, dirfd, ruta, banderas, permisos, restricciones);
+        if banderas & o::MODO == o::SOLO_LEER || banderas & o::CREAR != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let dir = resolver(h, dirfd, ruta, Opciones { resolver: restricciones, ..Opciones::default() })?;
+        return abrir_sin_nombre(h, dir, banderas, permisos);
     }
     let crear = !solo_ruta && banderas & o::CREAR != 0;
     if crear && banderas & o::DIRECTORIO != 0 {
@@ -1146,6 +1362,12 @@ pub fn abrir_con(
             (abrir_nodo(h, &lugar.nodo, banderas)?, lugar)
         }
     };
+    Ok(terminar_apertura(h, archivo, banderas, lugar, creado))
+}
+
+/// Lo avisa y lo deja listo para un descriptor.
+fn terminar_apertura(h: &Hilo, archivo: Arc<dyn Archivo>, banderas: u32, lugar: Lugar, creado: bool) -> Arc<Abierto> {
+    let solo_ruta = banderas & o::RUTA != 0;
     let carpeta = padre(&lugar.ruta);
     let nombre = debajo_de(&lugar.ruta, carpeta).unwrap_or_default();
     if creado {
@@ -1157,7 +1379,7 @@ pub fn abrir_con(
             avisar(&h.proceso.mundo, carpeta, nombre, en::MODIFICADO, 0);
         }
     }
-    Ok(Abierto::nuevo(archivo, banderas, Some(lugar)))
+    Abierto::nuevo(archivo, banderas, Some(lugar))
 }
 
 /// Abre un nodo ya encontrado.
@@ -1188,18 +1410,7 @@ fn solo_lectura(lugar: &Lugar) -> Res<()> {
 }
 
 /// `O_TMPFILE`: un archivo sin nombre en un directorio.
-fn abrir_sin_nombre(
-    h: &Hilo,
-    dirfd: i32,
-    ruta: &[u8],
-    banderas: u32,
-    permisos: u32,
-    restricciones: u64,
-) -> Res<Arc<Abierto>> {
-    if banderas & o::MODO == o::SOLO_LEER || banderas & o::CREAR != 0 {
-        return Err(Errno::EINVAL);
-    }
-    let dir = resolver(h, dirfd, ruta, Opciones { resolver: restricciones, ..Opciones::default() })?;
+fn abrir_sin_nombre(h: &Hilo, dir: Lugar, banderas: u32, permisos: u32) -> Res<Arc<Abierto>> {
     solo_lectura(&dir)?;
     let mut lugar = dir.clone();
     lugar.ruta = hijo(&dir.ruta, b"#sin-nombre");

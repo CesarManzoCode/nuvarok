@@ -15,6 +15,7 @@ use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::eventos::avisos_archivos::{avisar, en, vigilan};
 use crate::hilo::Hilo;
+use crate::procesos::landlock;
 use crate::sistema::limite;
 use crate::usuario::{self, Destino, Origen};
 
@@ -669,7 +670,7 @@ fn exigir_tamano(h: &Hilo, tamano: i64) -> Res<u64> {
 fn truncar(h: &Hilo, ruta: u64, tamano: i64) -> Res {
     let tamano = exigir_tamano(h, tamano)?;
     let ruta = usuario::leer_ruta(ruta)?;
-    let lugar = rutas::resolver(h, ACTUAL, &ruta, Opciones::default())?;
+    let lugar = para_comprobar(h, rutas::resolver(h, ACTUAL, &ruta, Opciones::default())?)?;
     let e = lugar.nodo.estado(h)?;
     if e.es(modo::DIRECTORIO) {
         return Err(Errno::EISDIR);
@@ -678,6 +679,7 @@ fn truncar(h: &Hilo, ruta: u64, tamano: i64) -> Res {
         return Err(Errno::EINVAL);
     }
     modificable(lugar.montaje.as_ref())?;
+    landlock::al_truncar(h, &lugar, &e)?;
     lugar.nodo.cambiar(h, &CambioEstado { tamano: Some(tamano), ..CambioEstado::default() })?;
     avisar_en(h, &lugar.ruta, en::MODIFICADO, 0);
     Ok(0)
@@ -689,6 +691,7 @@ fn truncar_abierto(h: &Hilo, fd: i32, tamano: i64) -> Res {
     if !a.puede_escribir() || !a.archivo.estado(h)?.es(modo::REGULAR) {
         return Err(Errno::EINVAL);
     }
+    landlock::al_truncar_abierto(&a)?;
     a.archivo.cambiar(h, &CambioEstado { tamano: Some(tamano), ..CambioEstado::default() })?;
     avisar_de(h, &a, en::MODIFICADO);
     Ok(0)
@@ -1058,6 +1061,11 @@ fn tiempos_en_ns(h: &Hilo, dirfd: i32, ruta: u64, dir: u64, banderas: u32) -> Re
 
 // ---- Nombres -----------------------------------------------------------------
 
+/// Un lugar que Landlock va a comprobar: que sea el mismo cuando se use.
+fn para_comprobar(h: &Hilo, lugar: Lugar) -> Res<Lugar> {
+    if landlock::de_archivos(h).is_some() { rutas::sostener(h, &lugar) } else { Ok(lugar) }
+}
+
 /// El directorio y el nombre nuevo o viejo de una ruta.
 struct Nombre {
     dir: Lugar,
@@ -1070,6 +1078,7 @@ impl Nombre {
     fn leer(h: &Hilo, dirfd: i32, ruta: u64) -> Res<Nombre> {
         let ruta = usuario::leer_ruta(ruta)?;
         let (dir, nombre) = rutas::resolver_padre(h, dirfd, &ruta)?;
+        let dir = para_comprobar(h, dir)?;
         Ok(Nombre { dir, nombre, barra: ruta.last() == Some(&b'/') })
     }
 
@@ -1079,7 +1088,7 @@ impl Nombre {
         let ruta_a = usuario::leer_ruta(a)?;
         let (dir_a, nombre_a) = rutas::partir(&ruta_a)?;
         let primero = Nombre {
-            dir: rutas::resolver(h, dirfd_a, dir_a, Opciones::default())?,
+            dir: para_comprobar(h, rutas::resolver(h, dirfd_a, dir_a, Opciones::default())?)?,
             nombre: nombre_a.to_vec(),
             barra: ruta_a.last() == Some(&b'/'),
         };
@@ -1088,7 +1097,7 @@ impl Nombre {
         let dir = if dirfd_a == dirfd_b && dir_a == dir_b {
             primero.dir.clone()
         } else {
-            rutas::resolver(h, dirfd_b, dir_b, Opciones::default())?
+            para_comprobar(h, rutas::resolver(h, dirfd_b, dir_b, Opciones::default())?)?
         };
         let segundo = Nombre { dir, nombre: nombre_b.to_vec(), barra: ruta_b.last() == Some(&b'/') };
         Ok((primero, segundo))
@@ -1111,6 +1120,7 @@ fn crear_directorio(h: &Hilo, dirfd: i32, ruta: u64, modo_pedido: u32) -> Res {
     }
     modificable(n.dir.montaje.as_ref())?;
     let mascara = h.rutas().mascara.load(Ordering::Relaxed);
+    landlock::al_crear(h, &n.dir, &n.nombre, modo::DIRECTORIO)?;
     n.dir.nodo.crear(h, &n.nombre, modo::DIRECTORIO | (modo_pedido & 0o1777 & !mascara), 0)?;
     avisar(&h.proceso.mundo, &n.dir.ruta, &n.nombre, en::CREADO | en::ES_DIRECTORIO, 0);
     Ok(0)
@@ -1132,6 +1142,7 @@ fn crear_nodo(h: &Hilo, dirfd: i32, ruta: u64, modo_pedido: u32, aparato: u64) -
     }
     modificable(n.dir.montaje.as_ref())?;
     let mascara = h.rutas().mascara.load(Ordering::Relaxed);
+    landlock::al_crear(h, &n.dir, &n.nombre, tipo)?;
     let (mayor, menor) = mayor_menor(aparato & 0xffff_ffff);
     n.dir.nodo.crear(h, &n.nombre, tipo | (modo_pedido & 0o7777 & !mascara), numero_aparato(mayor, menor))?;
     avisar(&h.proceso.mundo, &n.dir.ruta, &n.nombre, en::CREADO, 0);
@@ -1157,6 +1168,7 @@ fn quitar(h: &Hilo, dirfd: i32, ruta: u64, directorio: bool) -> Res {
         let es_dir = n.dir.nodo.buscar(h, &n.nombre)?.estado(h)?.es(modo::DIRECTORIO);
         return Err(if es_dir { Errno::EISDIR } else { Errno::ENOTDIR });
     }
+    landlock::al_quitar(h, &n.dir, &n.nombre, directorio)?;
     n.dir.nodo.quitar(h, &n.nombre, directorio)?;
     let que = if directorio { en::BORRADO | en::ES_DIRECTORIO } else { en::BORRADO };
     avisar(&h.proceso.mundo, &n.dir.ruta, &n.nombre, que, 0);
@@ -1177,6 +1189,7 @@ fn crear_enlace(h: &Hilo, destino: u64, dirfd: i32, ruta: u64) -> Res {
         return Err(Errno::ENOENT);
     }
     modificable(n.dir.montaje.as_ref())?;
+    landlock::al_crear(h, &n.dir, &n.nombre, modo::ENLACE)?;
     n.dir.nodo.crear_enlace(h, &n.nombre, &destino)?;
     avisar(&h.proceso.mundo, &n.dir.ruta, &n.nombre, en::CREADO, 0);
     Ok(0)
@@ -1192,7 +1205,9 @@ fn enlazar(h: &Hilo, dirfd_viejo: i32, viejo: u64, dirfd_nuevo: i32, nuevo: u64,
     }
     let sin_seguir = if banderas & AT_SEGUIR != 0 { 0 } else { AT_SIN_SEGUIR };
     let origen = lugar_en(h, dirfd_viejo, viejo, sin_seguir | (banderas & AT_VACIA))?;
-    if origen.nodo.estado(h)?.es(modo::DIRECTORIO) {
+    let origen = para_comprobar(h, origen)?;
+    let estado = origen.nodo.estado(h)?;
+    if estado.es(modo::DIRECTORIO) {
         return Err(Errno::EPERM);
     }
     let n = Nombre::leer(h, dirfd_nuevo, nuevo)?;
@@ -1206,6 +1221,7 @@ fn enlazar(h: &Hilo, dirfd_viejo: i32, viejo: u64, dirfd_nuevo: i32, nuevo: u64,
         return Err(Errno::EXDEV);
     }
     modificable(n.dir.montaje.as_ref())?;
+    landlock::al_enlazar(h, &origen, &estado, &n.dir, &n.nombre)?;
     n.dir.nodo.enlazar(h, &n.nombre, &origen.nodo)?;
     avisar(&h.proceso.mundo, &n.dir.ruta, &n.nombre, en::CREADO, 0);
     avisar_en(h, &origen.ruta, en::ATRIBUTOS, 0);
@@ -1240,6 +1256,10 @@ fn renombrar(h: &Hilo, dirfd_viejo: i32, viejo: u64, dirfd_nuevo: i32, nuevo: u6
     }
     let otro_es_dir =
         banderas == INTERCAMBIAR && n.dir.nodo.buscar(h, &n.nombre)?.estado(h)?.es(modo::DIRECTORIO);
+    if banderas == SIN_REEMPLAZAR && landlock::de_archivos(h).is_some() && n.dir.nodo.buscar(h, &n.nombre).is_ok() {
+        return Err(Errno::EEXIST);
+    }
+    landlock::al_renombrar(h, (&v.dir, &v.nombre), (&n.dir, &n.nombre), banderas == INTERCAMBIAR)?;
     if es_dir || otro_es_dir {
         rutas::renombrar_directorio(h, (&v.dir, &v.nombre, es_dir), (&n.dir, &n.nombre, otro_es_dir), || {
             v.dir.nodo.renombrar(h, &v.nombre, &n.dir.nodo, &n.nombre, banderas)
@@ -1446,6 +1466,7 @@ fn cambiar_raiz(h: &Hilo, ruta: u64) -> Res {
 /// `pivot_root`: la raíz de una distribución no se mueve, como la de un Linux
 /// que sigue en su `rootfs` inicial.
 fn cambiar_raiz_del_sistema(h: &Hilo) -> Res {
+    landlock::al_montar(h)?;
     Err(if h.credenciales().puede(CAP_ADMINISTRAR) { Errno::EINVAL } else { Errno::EPERM })
 }
 
@@ -1469,6 +1490,7 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
     if !h.credenciales().puede(CAP_ADMINISTRAR) {
         return Err(Errno::EPERM);
     }
+    landlock::al_montar(h)?;
     let texto = |dir: u64| -> Res<String> {
         if dir == 0 {
             return Ok(String::new());
@@ -1582,6 +1604,7 @@ fn desmontar(h: &Hilo, punto: u64, banderas: u32) -> Res {
     if !h.credenciales().puede(CAP_ADMINISTRAR) {
         return Err(Errno::EPERM);
     }
+    landlock::al_montar(h)?;
     let punto = usuario::leer_ruta(punto)?;
     let opciones = Opciones { sin_seguir_ultimo: banderas & SIN_SEGUIR != 0, vacia: false, resolver: 0 };
     let mut lugar = rutas::resolver(h, ACTUAL, &punto, opciones)?;
@@ -1789,6 +1812,7 @@ fn ioctl(h: &Hilo, fd: i32, orden: u32, argumento: u64) -> Res {
     const FICLONERANGE: u32 = 0x4020_940D;
     const FIDEDUPERANGE: u32 = 0xC018_9436;
     let a = de_verdad(h, fd)?;
+    landlock::al_controlar(h, &a, orden)?;
     match orden {
         FIOCLEX | FIONCLEX => h.descriptores().fijar_cerrar_al_ejecutar(fd, orden == FIOCLEX).map(|()| 0),
         FIONBIO | FIOASYNC => {

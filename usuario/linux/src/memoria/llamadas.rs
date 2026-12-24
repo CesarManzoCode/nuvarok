@@ -1386,10 +1386,14 @@ pub fn puede_ver(h: &Hilo, p: &Proceso) -> bool {
         return true;
     }
     let yo = h.credenciales();
+    let principal = p.hilo_principal();
+    if principal.as_ref().is_some_and(|o| !crate::procesos::landlock::alcanza(h, o)) {
+        return false;
+    }
     if yo.puede(RASTREAR) {
         return true;
     }
-    let Some(otro) = p.hilo_principal().map(|o| o.credenciales()) else {
+    let Some(otro) = principal.map(|o| o.credenciales()) else {
         return false;
     };
     let mismo = [otro.uid, otro.euid, otro.suid].iter().all(|u| *u == yo.uid) && [otro.gid, otro.egid, otro.sgid].iter().all(|g| *g == yo.gid);

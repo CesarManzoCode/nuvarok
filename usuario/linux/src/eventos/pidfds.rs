@@ -67,7 +67,7 @@ pub fn getfd(h: &Hilo, pidfd: i32, fd: i32, banderas: u32) -> Res {
     let otro = p.hilo_principal().filter(|_| !p.es_zombi()).ok_or(Errno::ESRCH)?;
     let (yo, el) = (h.credenciales(), otro.credenciales());
     let mismo = yo.euid == el.uid && yo.euid == el.euid && yo.euid == el.suid;
-    if !mismo && !yo.puede(CAP_SYS_PTRACE) {
+    if !mismo && !yo.puede(CAP_SYS_PTRACE) || !crate::procesos::landlock::alcanza(h, &otro) {
         return Err(Errno::EPERM);
     }
     let abierto = otro.descriptores().obtener(fd)?;

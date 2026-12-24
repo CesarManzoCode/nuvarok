@@ -11,7 +11,7 @@ use crate::proceso::Proceso;
 
 mod aio;
 pub mod avisos_archivos;
-mod base;
+pub mod base;
 mod colas_posix;
 mod contadores;
 mod epoll;

@@ -10,7 +10,7 @@ use biblioteca::interfaz::EstadoHuesped;
 use biblioteca::sinc::Mutex;
 
 use super::bucle::{self, Comienzo};
-use super::{carga, espacios, planificacion, ptrace, seccomp};
+use super::{carga, espacios, landlock, planificacion, ptrace, seccomp};
 use crate::archivo::{Abierto, o};
 use crate::archivos::rutas::ContextoRutas;
 use crate::descriptores::Tabla;
@@ -324,6 +324,7 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
     }
     TABLA.agregar_hilo(&nuevo);
     seccomp::heredar(h, &nuevo);
+    landlock::heredar(h, &nuevo);
     if con(clon::HILO) && (proceso.saliendo.tomar().is_some() || proceso.datos.ejecutando.load(Ordering::SeqCst)) {
         // Quien los cuenta pudo no verlo.
         nuevo.morir.store(true, Ordering::SeqCst);

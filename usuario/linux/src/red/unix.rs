@@ -14,12 +14,13 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use biblioteca::sinc::Mutex;
 
-use crate::archivo::{Abierto, modo};
-use crate::archivos::rutas::{ACTUAL, Opciones as OpcionesRuta};
+use crate::archivo::{Abierto, Estado, modo};
+use crate::archivos::rutas::{ACTUAL, Lugar, Opciones as OpcionesRuta};
 use crate::errno::{Errno, Res};
 use crate::espera::{Cola, ev};
 use crate::hilo::Hilo;
 use crate::mundo::Mundo;
+use crate::procesos::landlock;
 use crate::usuario::{Destino, Origen};
 
 use super::mensajes::{Control, Credencial, Envio, Recibido};
@@ -533,9 +534,18 @@ fn en_ruta(h: &Hilo, ruta: &[u8]) -> Res<Arc<Buzon>> {
     if let Some(entera) = ruta_entera(h, ruta)
         && let Some(b) = buscar(&Clave::Interno(distribucion(&h.proceso.mundo), entera))
     {
+        if landlock::de_archivos(h).is_some() {
+            let (padre, nombre) = crate::archivos::rutas::resolver_padre(h, ACTUAL, ruta)?;
+            let estado = padre.nodo.buscar(h, &nombre).and_then(|n| n.estado(h)).ok();
+            let lugar = Lugar { ruta: crate::archivos::rutas::hijo(&padre.ruta, &nombre), ..padre };
+            permitido(h, &lugar, estado.as_ref(), &b)?;
+        }
         return Ok(b);
     }
-    let lugar = crate::archivos::rutas::resolver(h, ACTUAL, ruta, OpcionesRuta::default())?;
+    let mut lugar = crate::archivos::rutas::resolver(h, ACTUAL, ruta, OpcionesRuta::default())?;
+    if landlock::de_archivos(h).is_some() {
+        lugar = crate::archivos::rutas::sostener(h, &lugar)?;
+    }
     let e = lugar.nodo.estado(h)?;
     if !e.es(modo::SOCKET) {
         return Err(Errno::ECONNREFUSED);
@@ -552,14 +562,30 @@ fn en_ruta(h: &Hilo, ruta: &[u8]) -> Res<Arc<Buzon>> {
     if e.modo & bit == 0 && !c.puede(1) {
         return Err(Errno::EACCES);
     }
-    buscar(&Clave::Nodo(e.aparato, e.nodo)).ok_or(Errno::ECONNREFUSED)
+    let b = buscar(&Clave::Nodo(e.aparato, e.nodo)).ok_or(Errno::ECONNREFUSED)?;
+    permitido(h, &lugar, Some(&e), &b)?;
+    Ok(b)
 }
 
-/// El socket con ese nombre, del mismo tipo que quien lo busca.
-fn destino(h: &Hilo, dir: &[u8], quiere: i32) -> Res<Arc<Buzon>> {
+/// Landlock deja que `h` le hable a `b`, que está en `lugar`.
+fn permitido(h: &Hilo, lugar: &Lugar, estado: Option<&Estado>, b: &Buzon) -> Res<()> {
+    let suyo = b.comun.dominio_creador.tomar().clone();
+    landlock::al_enchufe_en(h, lugar, estado, suyo.as_deref())
+}
+
+/// El socket con ese nombre, del mismo tipo que quien lo busca. A `ya`, con el
+/// que está unido, siempre se le puede hablar.
+fn destino(h: &Hilo, dir: &[u8], quiere: i32, ya: Option<&Arc<Buzon>>) -> Res<Arc<Buzon>> {
     let b = match leer_nombre(dir)? {
         Nombre::Ruta(r) => en_ruta(h, r)?,
-        Nombre::Abstracto(a) => buscar(&clave_abstracta_de(h, a)).ok_or(Errno::ECONNREFUSED)?,
+        Nombre::Abstracto(a) => {
+            let b = buscar(&clave_abstracta_de(h, a)).ok_or(Errno::ECONNREFUSED)?;
+            if !ya.is_some_and(|y| Arc::ptr_eq(y, &b)) {
+                let suyo = b.comun.dominio_creador.tomar().clone();
+                landlock::al_enchufe_abstracto(h, suyo.as_deref())?;
+            }
+            b
+        }
         Nombre::Ninguno => return Err(Errno::EINVAL),
     };
     if b.comun.tipo != quiere {
@@ -595,12 +621,16 @@ pub(crate) struct SocketUnix {
 
 impl SocketUnix {
     pub fn nuevo(h: &Hilo, comun: Arc<Comun>) -> SocketUnix {
+        *comun.dominio_creador.tomar() = landlock::de(h);
         SocketUnix { b: nuevo_buzon(comun, efectivas(h)) }
     }
 }
 
 /// `socketpair`.
 pub(crate) fn par(h: &Hilo, uno: Arc<Comun>, dos: Arc<Comun>) -> (SocketUnix, SocketUnix) {
+    for c in [&uno, &dos] {
+        *c.dominio_creador.tomar() = landlock::de(h);
+    }
     let yo = efectivas(h);
     let (a, b) = (nuevo_buzon(uno, yo.clone()), nuevo_buzon(dos, yo.clone()));
     for (x, y) in [(&a, &b), (&b, &a)] {
@@ -696,7 +726,12 @@ impl Protocolo for SocketUnix {
                 if r.is_empty() {
                     return Err(Errno::ENOENT);
                 }
-                let (padre, nombre) = crate::archivos::rutas::resolver_padre(h, ACTUAL, r)?;
+                let (mut padre, nombre) = crate::archivos::rutas::resolver_padre(h, ACTUAL, r)?;
+                if landlock::de_archivos(h).is_some() {
+                    padre = crate::archivos::rutas::sostener(h, &padre)?;
+                    landlock::al_crear(h, &padre, &nombre, modo::SOCKET)
+                        .map_err(|e| if e == Errno::EEXIST { Errno::EADDRINUSE } else { e })?;
+                }
                 let permisos = 0o777 & !h.rutas().mascara.load(Ordering::Relaxed);
                 let nodo = padre.nodo.crear(h, &nombre, modo::SOCKET | permisos, 0).map_err(|e| {
                     if e == Errno::EEXIST { Errno::EADDRINUSE } else { e }
@@ -760,7 +795,7 @@ impl Protocolo for SocketUnix {
                 d.nombre_par = sin_nombre();
                 return Ok(());
             }
-            let otro = destino(h, dir, clase)?;
+            let otro = destino(h, dir, clase, None)?;
             let (su_nombre, suyo, su_par) = {
                 let d = otro.d.tomar();
                 (d.nombre.clone(), d.yo.clone(), d.par.clone())
@@ -791,7 +826,7 @@ impl Protocolo for SocketUnix {
                 return Err(Errno::EISCONN);
             }
         }
-        let oyente = destino(h, dir, clase)?;
+        let oyente = destino(h, dir, clase, None)?;
         if Arc::ptr_eq(&oyente, &self.b) {
             return Err(Errno::EINVAL);
         }
@@ -849,7 +884,7 @@ impl Protocolo for SocketUnix {
             return Err(Errno::EPIPE);
         }
         let destino_de = match &e.destino {
-            Some(d) if clase == tipo::DATAGRAMA => destino(h, d, clase)?,
+            Some(d) if clase == tipo::DATAGRAMA => destino(h, d, clase, par.as_ref())?,
             Some(_) if flujo => return Err(if unido { Errno::EISCONN } else { Errno::EOPNOTSUPP }),
             _ => match par {
                 Some(p) => p,

@@ -242,7 +242,11 @@ pub fn puede_mirar(h: &Hilo, pid: i32) -> Res<()> {
     let p = crate::proceso::TABLA.proceso(pid).ok_or(Errno::ESRCH)?;
     let (uid, gid) = duenos(&p);
     let c = h.credenciales();
-    let alcanza = p.hilo_principal().is_none_or(|o| crate::procesos::espacios::alcanza(&c, &o.credenciales()));
+    let principal = p.hilo_principal();
+    if principal.as_ref().is_some_and(|o| !crate::procesos::landlock::alcanza(h, o)) {
+        return Err(Errno::EACCES);
+    }
+    let alcanza = principal.is_none_or(|o| crate::procesos::espacios::alcanza(&c, &o.credenciales()));
     if c.puede(cap::PTRACE) || alcanza && c.fsuid == uid && c.fsgid == gid {
         Ok(())
     } else {

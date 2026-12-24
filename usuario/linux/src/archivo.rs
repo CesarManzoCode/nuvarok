@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use biblioteca::Memoria;
 use biblioteca::sinc::Mutex;
@@ -282,6 +282,8 @@ pub struct Abierto {
     /// `F_SETOWN` y `F_SETSIG`.
     pub dueno: AtomicI32,
     pub senal: AtomicI32,
+    /// Lo que quien lo abrió no podía hacer (`procesos::landlock`).
+    negados: AtomicU64,
 }
 
 /// El último cierre: se van sus candados y se avisa (`inotify`).
@@ -314,6 +316,7 @@ impl Abierto {
             lugar: lugar.map(Mutex::new),
             dueno: AtomicI32::new(0),
             senal: AtomicI32::new(0),
+            negados: AtomicU64::new(0),
         })
     }
 
@@ -328,6 +331,14 @@ impl Abierto {
 
     pub fn montaje(&self) -> Option<Arc<Montaje>> {
         self.lugar().and_then(|l| l.montaje)
+    }
+
+    pub fn negados(&self) -> u64 {
+        self.negados.load(Ordering::Relaxed)
+    }
+
+    pub fn negar(&self, que: u64) {
+        self.negados.fetch_or(que, Ordering::Relaxed);
     }
 
     pub fn banderas(&self) -> u32 {
