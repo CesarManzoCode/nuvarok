@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279]
+errores: [E-243, E-244, E-277, E-279, E-289]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -39,6 +39,9 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - El directorio actual, la raíz y los `dirfd` se sostienen con una apertura en
   el servicio: siguen siendo el mismo aunque se renombren. Renombrar actualiza
   las rutas guardadas de los procesos del mismo mundo.
+- Abierto: con un enlace o un nombre que falta tras un directorio intermedio se
+  sigue por la ruta con la que se abrió el de partida; si se renombró puede dar
+  `ENOENT` ([E-289](../errores/E-289.md)).
 
 ### Montajes (`montajes.rs`)
 - Una distribución: su carpeta como raíz, `/home` (las personas de Nuvarok),
