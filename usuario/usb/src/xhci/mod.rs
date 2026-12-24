@@ -27,7 +27,7 @@ use nv::{Aparato, Memoria, Puerto};
 use usb::EventoUsb;
 
 use crate::clases::{Clase, Completada, InfoDispositivo, Manejador};
-use crate::descriptores::{ConfiguracionUsb, DescAparato, TipoTransferencia};
+use crate::descriptores::{ConfiguracionUsb, DescAparato, EndpointUsb, TipoTransferencia};
 use crate::dma::{Bloque, PAGINA, PoolDma};
 use crate::error::{Causa, ConLugar, ErrorUsb, R};
 use crate::hub::Hub;
@@ -45,6 +45,9 @@ use regs::{cmd, crcr, hcc1, iman, portsc, sts, trb};
 
 /// TRB de cada anillo de órdenes y de eventos.
 const TRB_ANILLO_GRANDE: usize = 256;
+/// Cada cuánto se leen los registros de estado aunque no haya eventos ni
+/// interrupción: así se nota un controlador que dejó de responder.
+const REVISION_ESTADO: Duracion = Duracion::desde_ms(10);
 
 /// Acceso a los registros mapeados del controlador.
 pub struct Mmio {
@@ -137,9 +140,9 @@ pub struct Td {
     pub periodica: bool,
 }
 
-/// Una transferencia periódica armada en un endpoint.
+/// Las transferencias periódicas armadas en un endpoint, una por búfer.
 pub struct Periodica {
-    pub buffer: Bloque,
+    pub buferes: Vec<Bloque>,
     pub largo: usize,
 }
 
@@ -151,6 +154,8 @@ pub struct Endpoint {
     pub tipo: TipoTransferencia,
     pub entrada: bool,
     pub mps: u16,
+    /// Con qué se configuró (`None` en el endpoint 0).
+    pub descriptor: Option<EndpointUsb>,
     pub anillo: Anillo,
     pub tds: VecDeque<Td>,
     pub periodica: Option<Periodica>,
@@ -257,6 +262,8 @@ pub struct Controlador {
     pub siguiente_td: u64,
     /// Una interrupción llegó desde la última vez que se sirvió.
     pub interrupcion_pendiente: bool,
+    /// Cuándo toca leer los registros de estado (`REVISION_ESTADO`).
+    pub revisar_en: Instante,
     /// Otra manija del puerto del servicio: los manejadores de clase observan
     /// por ella sus canales (`ContextoClase::observar`).
     pub puerto_servicio: Puerto,
@@ -410,6 +417,7 @@ impl Controlador {
             en_marcha: false,
             siguiente_td: 1,
             interrupcion_pendiente: false,
+            revisar_en: Instante::desde_ns(0),
             puerto_servicio,
         };
         c.reiniciar()?;
@@ -573,8 +581,7 @@ impl Controlador {
     // --- Eventos -----------------------------------------------------------------------
 
     /// El controlador dejó de responder o avisó un error del sistema.
-    fn revisar_estado(&mut self) {
-        let estado = self.leer_op(regs::OP_STS);
+    fn revisar_estado(&mut self, estado: u32) {
         // Un controlador que se detuvo sin que se le pidiera (`en_marcha` sigue
         // en alto) es uno que se reinició: lo que está en vuelo no vale. Si el
         // servicio recibe `REANUDADO`, `reanudar` lo vuelve a tomar.
@@ -596,15 +603,23 @@ impl Controlador {
     }
 
     /// Saca todos los eventos del anillo y anota lo que dicen. Devuelve cuántos.
+    /// Los eventos se ven en memoria: los registros, que cuestan cerca de un
+    /// microsegundo cada uno, solo se tocan si hay alguno, si llegó una
+    /// interrupción o cada `REVISION_ESTADO`.
     pub fn procesar_eventos(&mut self) -> usize {
-        if !self.en_marcha {
+        if !self.en_marcha || self.muerto {
             return 0;
         }
-        self.revisar_estado();
+        let ahora = Instante::ahora();
+        if !self.interrupcion_pendiente && ahora < self.revisar_en && !self.eventos.hay() {
+            return 0;
+        }
+        self.revisar_en = ahora.mas(REVISION_ESTADO);
+        let estado = self.leer_op(regs::OP_STS);
+        self.revisar_estado(estado);
         if self.muerto {
             return 0;
         }
-        let estado = self.leer_op(regs::OP_STS);
         if estado & sts::EINT != 0 {
             self.escribir_op(regs::OP_STS, sts::EINT);
         }

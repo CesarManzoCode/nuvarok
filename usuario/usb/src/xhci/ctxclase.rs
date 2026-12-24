@@ -49,7 +49,11 @@ impl ContextoClase for CtxDisp<'_> {
     }
 
     fn armar_periodica(&mut self, endpoint: u8, largo: usize) -> R<()> {
-        self.ctl.armar_periodica(self.ranura, endpoint, largo)
+        self.ctl.armar_periodica(self.ranura, endpoint, largo, 1)
+    }
+
+    fn armar_periodicas(&mut self, endpoint: u8, largo: usize, cuantas: usize) -> R<()> {
+        self.ctl.armar_periodica(self.ranura, endpoint, largo, cuantas)
     }
 
     fn enviar(&mut self, endpoint: u8, datos: &[u8], id: u64) -> R<()> {
@@ -62,6 +66,10 @@ impl ContextoClase for CtxDisp<'_> {
 
     fn cancelar(&mut self, endpoint: u8) -> R<()> {
         self.ctl.cancelar(self.ranura, endpoint)
+    }
+
+    fn reiniciar_secuencia(&mut self, endpoint: u8) -> R<()> {
+        self.ctl.reiniciar_secuencia(self.ranura, endpoint)
     }
 
     fn publicar(&mut self, evento: EventoUsb) {
@@ -206,8 +214,12 @@ impl Controlador {
         if !self.en_marcha || self.muerto {
             return;
         }
+        // Confirmar solo reabre una INTx, que se cierra con cada disparo. Se
+        // hace con cada interrupción que llegó y, por si su aviso se perdió, con
+        // cada revisión de los registros.
+        let confirmar = self.interrupcion_pendiente || self.revisar_en.vencido();
         self.procesar_eventos();
-        if let Some(i) = &self.interrupcion {
+        if confirmar && let Some(i) = &self.interrupcion {
             let _ = i.confirmar();
         }
         self.interrupcion_pendiente = false;
@@ -384,6 +396,14 @@ impl Controlador {
             }
         });
         r
+    }
+
+    /// `true` si el aparato de almacenamiento de la ranura tiene una orden sin
+    /// terminar; uno que se fue (aunque otro ocupe su ranura) no la tiene.
+    pub fn masa_ocupada(&mut self, ranura: u8) -> bool {
+        let Some(i) = self.indice_masa(ranura) else { return false };
+        let Some(Some(d)) = self.ranuras.get_mut(usize::from(ranura)) else { return false };
+        d.manejadores.get_mut(i).and_then(|m| m.objeto.as_mut()).and_then(|o| o.masa()).is_some_and(|m| m.ocupada())
     }
 
     /// El resultado de la orden pedida, si ya terminó.
