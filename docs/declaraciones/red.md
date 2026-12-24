@@ -520,8 +520,11 @@ IPv4, de IPv6 o de las dos; una dirección `::ffff:a.b.c.d` es IPv4. Investigaci
   (enseguida si está fuera de orden, si llena un hueco o es uno de los
   primeros 16 segmentos); **keepalive** apagado por omisión, con los valores de
   Linux (2 h, 75 s, 9 sondas) al activarlo o los que se den.
-- **Búferes**: 256 KiB por conexión de cada lado por omisión; mínimo 64 KiB y
-  máximo 4 MiB.
+- **Búferes**: por omisión y por conexión, 256 KiB de envío y 1 MiB de
+  recepción (desde el 2026-12-23: la ventana anunciada limita la descarga a
+  ventana por ida y vuelta, y por una red de celular 256 KiB se quedaban
+  cortos; la escala que se anuncia es 5); mínimo 64 KiB y máximo 4 MiB. Un
+  búfer que se vacía conserva hasta 64 KiB reservados.
 - **Defensas** (`tcp/entrada.rs#validacion`, RFC 5961, 1337, 7323): el RST solo
   reinicia con la secuencia exacta; dentro de la ventana pero distinta da un
   ACK de desafío (con tope de tasa); un SYN en una conexión establecida da el
@@ -583,6 +586,15 @@ que llegó. Hay hasta 1024 sockets y 256 pings a la vez en todo el servicio.
   `ESCRIBIBLE`). Al revés, solo lee el canal del cliente mientras el búfer de
   envío tiene espacio, así que un cliente más rápido que la red espera en la
   cola de su canal (hasta 4 MiB) y después en `DebeEsperar`.
+- **Entrega por tandas** (2026-12-23): mientras se atienden las tramas que ya
+  están en una interfaz, los datos de cada conexión se juntan y pasan a su canal
+  al final de la tanda o al llenar un mensaje (`MAX_DATOS_TCP`); el FIN, el
+  reinicio, el error y el cierre pasan enseguida, con los datos delante. Los ACK
+  salen igual, segmento a segmento. De una interfaz externa se leen 64 tramas por
+  vuelta del bucle y el puerto (espera por nivel) vuelve a avisar, así que una
+  descarga continua no deja sin atender a los demás. Quien agregue otra entrada
+  de tramas y la envuelva en `tcp_juntar` tiene que cerrarla con
+  `tcp_entregar_juntado` en todos los caminos.
 - **Errores**: el reinicio (`ConexionReiniciada`), el tiempo agotado y el
   cierre llegan por el canal de datos y salen en la siguiente `recibir` o
   `estado_tcp`, y también en el siguiente `enviar`: la `ConexionTcp` revisa

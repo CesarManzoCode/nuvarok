@@ -64,6 +64,9 @@ pub const PERIODO_SONDEO: i64 = SEGUNDO;
 /// Sockets y pings pendientes como mucho.
 pub const MAX_SOCKETS: usize = 1024;
 pub const MAX_PINGS: usize = 256;
+/// Tramas que se leen de una interfaz externa sin volver al puerto: con una
+/// descarga continua el canal no se vacía y los demás clientes esperarían.
+const TRAMAS_POR_TANDA: usize = 64;
 /// Líneas del diario de una interfaz como mucho.
 const MAX_DIARIO: usize = 64;
 /// Lo más largo que puede ser el texto de `DETALLE` (cabe en la respuesta).
@@ -831,9 +834,11 @@ impl Servicio {
             Medio::Integrada(r) => r.atender_interrupcion(),
             _ => return,
         };
+        self.tcp_juntar();
         for t in tramas {
             self.recibir_trama(idx, &t);
         }
+        self.tcp_entregar_juntado();
         if let Some(e) = enlace {
             self.cambio_enlace(idx, e);
         }
@@ -859,8 +864,17 @@ impl Servicio {
     }
 
     fn atender_externa(&mut self, id: u32) {
+        self.tcp_juntar();
+        self.leer_externa(id);
+        self.tcp_entregar_juntado();
+    }
+
+    /// Lo que haya en el canal de una interfaz externa, hasta `TRAMAS_POR_TANDA`:
+    /// si queda más, el puerto vuelve a avisar (espera por nivel) después de
+    /// atender a los demás.
+    fn leer_externa(&mut self, id: u32) {
         let Some(mut idx) = self.indice_de(id) else { return };
-        loop {
+        for _ in 0..TRAMAS_POR_TANDA {
             let mensaje = match &self.interfaces[idx].medio {
                 Medio::Externa(c) => c.leer(),
                 _ => return,
@@ -872,10 +886,7 @@ impl Servicio {
                         continue;
                     };
                     match cab.tipo {
-                        tipo_trama::TRAMA => {
-                            let trama = m.datos[size_of::<CabeceraTrama>()..].to_vec();
-                            self.recibir_trama(idx, &trama);
-                        }
+                        tipo_trama::TRAMA => self.recibir_trama(idx, &m.datos[size_of::<CabeceraTrama>()..]),
                         tipo_trama::ENLACE => {
                             let arriba = cab.valor & 1 != 0;
                             let nuevo = EstadoEnlace {

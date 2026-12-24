@@ -75,7 +75,7 @@ use crate::servicio::{
     BASE_ESCUCHA, BASE_TCP, BASE_TCP_ESCRIBIBLE, Fallo, Origen, Resultado, SEGUNDO, Salida, Servicio, cuerpo_de,
 };
 use crate::siphash::siphash24;
-use crate::tcp::{BUFER_POR_OMISION, Estado, Keepalive, Parametros, Tcb, ev};
+use crate::tcp::{BUFER_POR_OMISION, BUFER_RECEPCION_POR_OMISION, Estado, Keepalive, Parametros, Tcb, ev};
 use red::trama6::{MTU_MINIMO6, ambito_de, es_enlace_local, es_mapeada_v4, es_multicast, es_no_especificada, proto6};
 
 /// Conexiones por aceptar que admite un puerto si el cliente no dice otra cosa.
@@ -289,6 +289,10 @@ pub struct TablaTcp {
     contador_puertos: u32,
     desafios: Cubeta,
     rst: Cubeta,
+    /// Se está atendiendo una tanda de tramas: los datos se pasan a los canales al final.
+    juntando: bool,
+    /// Las conexiones de la tanda con datos todavía sin pasar.
+    por_entregar: Vec<u32>,
     pub est: EstadisticasTcp,
 }
 
@@ -306,6 +310,8 @@ impl TablaTcp {
             contador_puertos,
             desafios: Cubeta::nueva(200, 100),
             rst: Cubeta::nueva(200, 100),
+            juntando: false,
+            por_entregar: Vec::new(),
             est: EstadisticasTcp::default(),
         }
     }
@@ -420,7 +426,7 @@ impl Servicio {
             mtu_enlace: self.mtu_enlace(idx, remoto),
             cabecera_ip: remoto.cabecera_ip(),
             bufer_envio: BUFER_POR_OMISION,
-            bufer_recepcion: BUFER_POR_OMISION,
+            bufer_recepcion: BUFER_RECEPCION_POR_OMISION,
             sin_retraso: opciones & opciones_tcp::SIN_RETRASO != 0,
             keepalive: if opciones & opciones_tcp::KEEPALIVE != 0 { Some(KEEPALIVE_OMISION) } else { None },
             desplazamiento_marcas: self.desplazamiento_marcas(local, remoto),
@@ -765,7 +771,7 @@ impl Servicio {
             let reloj = ((ahora / 1_000_000) as u32) & !0x1f;
             opc.marca = Some((reloj | (ofrece << 4) | w, val));
             if ofrece == 1 {
-                opc.escala = Some(crate::tcp::escala_de_recepcion(BUFER_POR_OMISION));
+                opc.escala = Some(crate::tcp::escala_de_recepcion(BUFER_RECEPCION_POR_OMISION));
             }
         }
         let sg = SegmentoTcp {
@@ -774,7 +780,7 @@ impl Servicio {
             seq: iss,
             ack: seg.seq.wrapping_add(1),
             banderas: bt::SYN | bt::ACK,
-            ventana: 65535.min(BUFER_POR_OMISION as u32) as u16,
+            ventana: 65535.min(BUFER_RECEPCION_POR_OMISION as u32) as u16,
             opciones: opc,
             carga: Vec::new(),
             ect: false,
@@ -876,13 +882,45 @@ impl Servicio {
         if eventos & ev::ESTABLECIDA != 0 {
             self.tcp_establecida(id);
         }
-        if eventos & (ev::DATOS | ev::FIN | ev::RESET | ev::ERROR | ev::CERRADA | ev::ESTABLECIDA) != 0 {
+        let de_estado = eventos & (ev::FIN | ev::RESET | ev::ERROR | ev::CERRADA | ev::ESTABLECIDA) != 0;
+        if de_estado || (eventos & ev::DATOS != 0 && !self.aplazar_entrega(id)) {
             self.entregar_tcp(id);
         }
         if eventos & ev::ESPACIO != 0 {
             self.leer_tcp_canal(id);
         }
         self.tcp_limpiar(id);
+    }
+
+    /// Empieza una tanda de tramas: lo que llegue a una conexión se junta y va
+    /// en menos mensajes a su canal, que despiertan menos veces al cliente. Los
+    /// ACK salen igual, segmento a segmento. Cierra con `tcp_entregar_juntado`.
+    pub fn tcp_juntar(&mut self) {
+        self.tcp.juntando = true;
+    }
+
+    /// Termina la tanda y pasa a los canales lo que quedó junto.
+    pub fn tcp_entregar_juntado(&mut self) {
+        self.tcp.juntando = false;
+        for id in core::mem::take(&mut self.tcp.por_entregar) {
+            self.entregar_tcp(id);
+        }
+    }
+
+    /// `true` si los datos de `id` esperan al final de la tanda: solo mientras
+    /// no llenen un mensaje entero.
+    fn aplazar_entrega(&mut self, id: u32) -> bool {
+        if !self.tcp.juntando {
+            return false;
+        }
+        let Some(pos) = self.posicion_tcp(id) else { return false };
+        if self.tcp.conexiones[pos].tcb.datos_pendientes() >= MAX_DATOS_TCP {
+            return false;
+        }
+        if !self.tcp.por_entregar.contains(&id) {
+            self.tcp.por_entregar.push(id);
+        }
+        true
     }
 
     /// La conexión se estableció: pasa a la cola de aceptar de su puerto o responde a `CONECTAR_TCP`.
@@ -1034,10 +1072,14 @@ impl Servicio {
             let c = &mut self.tcp.conexiones[pos];
             let Some(canal) = c.canal.as_ref() else { break };
             let resultado = if c.tcb.datos_pendientes() > 0 {
-                let datos = c.tcb.ver(MAX_DATOS_TCP);
-                match escribir_tcp(canal, tipo_tcp::DATOS, 0, &datos) {
+                let n = c.tcb.datos_pendientes().min(MAX_DATOS_TCP);
+                let cab = CabeceraTcp { tipo: tipo_tcp::DATOS, _relleno: 0, valor: 0 };
+                let mut msg = Vec::with_capacity(size_of::<CabeceraTcp>() + n);
+                msg.extend_from_slice(bytes_de(&cab));
+                c.tcb.ver_en(n, &mut msg);
+                match canal.escribir(&msg) {
                     Ok(()) => {
-                        c.tcb.consumir(datos.len());
+                        c.tcb.consumir(n);
                         consumido = true;
                         continue;
                     }

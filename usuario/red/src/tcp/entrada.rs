@@ -340,7 +340,7 @@ impl Tcb {
         let vuelo_antes = self.en_vuelo();
         self.env.drain(..datos);
         if self.env.is_empty() {
-            self.env.shrink_to(0);
+            self.env.shrink_to(CAPACIDAD_EN_REPOSO);
         }
         self.bytes_tx += datos as u64;
         self.snd_una = ack;

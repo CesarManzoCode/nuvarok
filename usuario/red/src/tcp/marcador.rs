@@ -188,6 +188,15 @@ impl FueraDeOrden {
         if datos.is_empty() {
             return true;
         }
+        // Lo corriente tras una pérdida: sigue justo al último trozo. Se le
+        // agrega sin copiar de nuevo todo lo que ya tenía.
+        if let Some((i, d)) = self.trozos.last_mut()
+            && i.wrapping_add(d.len() as u32) == seq
+        {
+            d.extend_from_slice(datos);
+            self.reciente = Some(*i);
+            return true;
+        }
         let mut ini = seq;
         let mut fin = seq.wrapping_add(datos.len() as u32);
         let mut nuevo: Vec<u8> = datos.to_vec();
