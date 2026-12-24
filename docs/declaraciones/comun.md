@@ -5,7 +5,7 @@ capa: base
 codigo: comun/
 depende_de: []
 decisiones: [D-011, D-029, D-030, D-031, D-035, D-059]
-errores: [E-076, E-218, E-273, E-276, E-279]
+errores: [E-076, E-218, E-273, E-276, E-279, E-311]
 zonas_protegidas:
   - ruta: comun/src/fuente.rs#glifos
     huella: ""
@@ -149,7 +149,7 @@ llamadas al núcleo. El contrato completo está en el comentario del módulo
   permisos pasa todo salvo ejecutar un archivo sin ningún bit de ejecución);
   `puede_cambiar_permisos`, `permisos_al_cambiar`, `puede_cambiar_dueno`,
   `permisos_al_cambiar_dueno`, `puede_cambiar_tiempos`, `comprobar_cambios`,
-  `puede_quitar_entrada` (con la regla del bit pegajoso), `puede_crear_entrada`,
+  `puede_quitar_entrada` y `comprobar_quitar_entrada` (con la regla del bit pegajoso; la segunda dice el motivo, [E-311](../errores/E-311.md)), `puede_crear_entrada`,
   `propiedad_de_nodo_nuevo` (herencia de grupo) y `comprobar_nombre`.
 - Rasgo `SistemaArchivos` (se usa como `dyn`): por número de nodo y nombres de
   una componente; raíz, capacidades, información del volumen, `poner_hora`

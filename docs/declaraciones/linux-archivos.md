@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -122,6 +122,9 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 ### Disco (`reales.rs`)
 - Cada apertura usa la conexión de la credencial del proceso: los permisos los
   comprueba el servicio.
+- Lo reservado al dueño o a root (`NoPermitido`) es `EPERM`; lo que niegan los bits (`SinPermiso`), `EACCES`: `fakeroot`, con el
+  que empaqueta `makepkg`, solo pasa por alto el primero ([E-311](../errores/E-311.md); 2026-12-24, escrito, sin probar en la
+  máquina real).
 - Hasta 32 KiB van en el mensaje; lo mayor, en memorias prestadas de 1 MiB.
 - Los mapeos de un archivo comparten un objeto de memoria con `read` y `write`;
   se desmapea en el servicio cuando ninguna zona lo sostiene.
@@ -158,8 +161,8 @@ hacen nada. `sync_file_range` solo asegura si pide escribir y esperar a que term
 ([E-279](../errores/E-279.md)).
 
 `symlink`, `link` y `mknod` sobre `a/` dan `EEXIST` si `a` ya está y `ENOENT`
-solo si falta: de eso depende `ln` ([E-310](../errores/E-310.md); 2026-12-24,
-escrito, sin probar en la máquina real).
+solo si falta: de eso depende `ln` ([E-310](../errores/E-310.md); probado en la
+máquina real por César el 2026-12-24).
 
 ## Se toca libremente
 - Los tamaños de las memorias de transferencia, el tope de tmpfs y el intervalo

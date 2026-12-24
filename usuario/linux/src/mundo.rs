@@ -263,6 +263,9 @@ fn preparar(nombre: &str) -> Res<Arc<Mundo>> {
         superponer(&mundo, b"/etc/mtab", Contenido::Montajes(Arc::downgrade(&mundo.montajes)));
     }
     superponer(&mundo, &punto_de(&mundo.raiz, crate::terminal::nuvarok::RUTA), Contenido::Guion(crate::terminal::nuvarok::GUION));
+    for orden in crate::sistema::energia::ORDENES {
+        superponer(&mundo, &punto_de(&mundo.raiz, orden), Contenido::Guion(crate::sistema::energia::GUION));
+    }
     *mundo.listo.tomar() = true;
     Ok(Arc::new(mundo))
 }

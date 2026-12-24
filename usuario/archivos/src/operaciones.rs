@@ -15,7 +15,7 @@ use nv::{Error, Memoria, Puerto};
 use comun::archivos::{
     Acceso, Aparato, Atributos, Cambios, Capacidades, Credencial, ErrorArchivos, Nodo, NodoNuevo, Permisos, TipoNodo,
     comprobar_cambios, comprobar_nombre, permisos_al_cambiar, permisos_al_cambiar_dueno, permite, propiedad_de_nodo_nuevo,
-    puede_crear_entrada, puede_enlazar, puede_quitar_entrada,
+    comprobar_quitar_entrada, puede_crear_entrada, puede_enlazar,
 };
 use comun::bloques::ErrorBloques;
 
@@ -457,7 +457,7 @@ impl Servicio {
             return Err(ErrorArchivos::YaExiste.into());
         };
         if es_aparato && !c.para(dir.montaje).todos_los_permisos {
-            return Err(ErrorArchivos::SinPermiso.into());
+            return Err(ErrorArchivos::NoPermitido.into());
         }
         if barra {
             return Err(ErrorArchivos::NoExiste.into());
@@ -962,7 +962,7 @@ impl Servicio {
             return Err(ErrorArchivos::CruceDeVolumenes.into());
         }
         if !puede_enlazar(&ao, &c.para(origen.montaje)) {
-            return Err(ErrorArchivos::SinPermiso.into());
+            return Err(ErrorArchivos::NoPermitido.into());
         }
         let da = self.atributos_en(dir)?;
         if da.tipo != TipoNodo::Directorio {
@@ -1018,9 +1018,7 @@ impl Servicio {
         if dao.tipo != TipoNodo::Directorio || dad.tipo != TipoNodo::Directorio {
             return Err(ErrorArchivos::NoEsDirectorio.into());
         }
-        if !puede_quitar_entrada(&dao, &ao, &c.para(dir_o.montaje)) {
-            return Err(ErrorArchivos::SinPermiso.into());
-        }
+        comprobar_quitar_entrada(&dao, &ao, &c.para(dir_o.montaje))?;
         let caps = self.volumenes.get(&vo).map(|v| v.caps).unwrap_or(Capacidades::NINGUNA);
         let intercambiar = p.opciones & renombrar::INTERCAMBIAR != 0;
         let nodo_d = match self.buscar_en(dir_d, &nom_d) {
@@ -1034,9 +1032,7 @@ impl Servicio {
                         return Err(ErrorArchivos::Ocupado.into());
                     }
                     let at = self.atributos_en(u_d)?;
-                    if !puede_quitar_entrada(&dad, &at, &c.para(dir_d.montaje)) {
-                        return Err(ErrorArchivos::SinPermiso.into());
-                    }
+                    comprobar_quitar_entrada(&dad, &at, &c.para(dir_d.montaje))?;
                     if !caps.contiene(Capacidades::BORRAR_ABIERTOS)
                         && self.esta_abierto(vd, nd)
                         && (at.tipo == TipoNodo::Directorio || at.enlaces <= 1)
@@ -1163,9 +1159,7 @@ impl Servicio {
             }
         }
         let da = self.atributos_en(dir)?;
-        if !puede_quitar_entrada(&da, &a, &c.para(dir.montaje)) {
-            return Err(ErrorArchivos::SinPermiso.into());
-        }
+        comprobar_quitar_entrada(&da, &a, &c.para(dir.montaje))?;
         if self.nodo_en_montaje(vid, nodo, dir.montaje) {
             return Err(ErrorArchivos::Ocupado.into());
         }

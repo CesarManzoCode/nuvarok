@@ -599,6 +599,10 @@ pub enum ErrorArchivos {
     /// El usuario no tiene permiso (lo devuelve el árbol de nombres al aplicar
     /// las reglas de permisos; un formato lo usa solo si su medio lo exige).
     SinPermiso,
+    /// Lo pedido está reservado al dueño del nodo o a quien tiene todos los
+    /// permisos: los bits del nodo no lo pueden dar (cambiar dueño, permisos o
+    /// una hora cualquiera, quitar lo ajeno de un directorio pegajoso…).
+    NoPermitido,
     /// El montaje es de solo lectura.
     SoloLectura,
     /// No quedan bloques libres.
@@ -661,6 +665,7 @@ impl ErrorArchivos {
             ErrorArchivos::EsDirectorio => "es un directorio",
             ErrorArchivos::DirectorioNoVacio => "el directorio no está vacío",
             ErrorArchivos::SinPermiso => "sin permiso",
+            ErrorArchivos::NoPermitido => "reservado al dueño o a quien tiene todos los permisos",
             ErrorArchivos::SoloLectura => "volumen de solo lectura",
             ErrorArchivos::SinEspacio => "sin espacio en el volumen",
             ErrorArchivos::CuotaExcedida { .. } => "se pasaría el límite de una cuota del volumen",
@@ -905,8 +910,9 @@ pub fn puede_cambiar_tiempos(atributos: &Atributos, credencial: &Credencial, a_a
 }
 
 /// Comprueba de una vez todos los cambios de atributos de `cambios` para
-/// `credencial` con las reglas de arriba, y devuelve `SinPermiso` si alguno no
-/// se puede. `tiempos_a_ahora` dice si los tiempos pedidos son «ahora». Un
+/// `credencial` con las reglas de arriba. Si alguno no se puede devuelve
+/// `NoPermitido`, o `SinPermiso` si lo que falta es poder escribir (el tamaño y
+/// los tiempos a la hora actual). `tiempos_a_ahora` dice si los tiempos pedidos son «ahora». Un
 /// cambio de tamaño exige poder escribir ([`Acceso::ESCRIBIR`]); cada
 /// campo de dueño, grupo, permisos y tiempos, su regla. No aplica los cambios
 /// ni toca los permisos que deben limpiarse (para eso, [`permisos_al_cambiar`]
@@ -918,12 +924,12 @@ pub fn comprobar_cambios(
     tiempos_a_ahora: bool,
 ) -> Result<(), ErrorArchivos> {
     if cambios.permisos.is_some() && !puede_cambiar_permisos(atributos, credencial) {
-        return Err(ErrorArchivos::SinPermiso);
+        return Err(ErrorArchivos::NoPermitido);
     }
     if (cambios.dueno.is_some() || cambios.grupo.is_some())
         && !puede_cambiar_dueno(atributos, credencial, cambios.dueno, cambios.grupo)
     {
-        return Err(ErrorArchivos::SinPermiso);
+        return Err(ErrorArchivos::NoPermitido);
     }
     if cambios.tamano.is_some() && !permite(atributos, credencial, Acceso::ESCRIBIR) {
         return Err(ErrorArchivos::SinPermiso);
@@ -931,7 +937,7 @@ pub fn comprobar_cambios(
     let pide_tiempos =
         cambios.acceso.is_some() || cambios.modificacion.is_some() || cambios.cambio.is_some() || cambios.creacion.is_some();
     if pide_tiempos && !puede_cambiar_tiempos(atributos, credencial, tiempos_a_ahora) {
-        return Err(ErrorArchivos::SinPermiso);
+        return Err(if tiempos_a_ahora { ErrorArchivos::SinPermiso } else { ErrorArchivos::NoPermitido });
     }
     Ok(())
 }
@@ -953,13 +959,27 @@ pub fn comprobar_cambios(
 /// padre, además hace falta poder escribir el directorio movido (para
 /// cambiar su `..`).
 pub fn puede_quitar_entrada(directorio: &Atributos, objetivo: &Atributos, credencial: &Credencial) -> bool {
+    comprobar_quitar_entrada(directorio, objetivo, credencial).is_ok()
+}
+
+/// La regla de [`puede_quitar_entrada`], con su motivo: `SinPermiso` si no se
+/// puede escribir el directorio, `NoPermitido` si lo impide el bit pegajoso.
+pub fn comprobar_quitar_entrada(
+    directorio: &Atributos,
+    objetivo: &Atributos,
+    credencial: &Credencial,
+) -> Result<(), ErrorArchivos> {
     if !permite(directorio, credencial, Acceso::ESCRIBIR | Acceso::EJECUTAR) {
-        return false;
+        return Err(ErrorArchivos::SinPermiso);
     }
-    if !directorio.permisos.contiene(Permisos::PEGAJOSO) || credencial.todos_los_permisos {
-        return true;
+    if !directorio.permisos.contiene(Permisos::PEGAJOSO)
+        || credencial.todos_los_permisos
+        || credencial.usuario == objetivo.dueno
+        || credencial.usuario == directorio.dueno
+    {
+        return Ok(());
     }
-    credencial.usuario == objetivo.dueno || credencial.usuario == directorio.dueno
+    Err(ErrorArchivos::NoPermitido)
 }
 
 /// Quién puede crear una entrada nueva en un directorio (`crear`,

@@ -114,6 +114,8 @@ pub fn archivos() -> R {
     exigir!(e.modo & 0o7777 == 0, "chmod 000: el modo quedó {:o}", e.modo);
     if sis::ll0(n::GETEUID).en("geteuid")? != 0 {
         sis::abrir(&b, sis::LECTURA, 0).da(sis::EACCES, "abrir sin permiso de leer")?;
+        // `fakeroot` solo pasa por alto `EPERM`.
+        sis::ll3(n::CHOWN, b.p(), 0, 0).da(sis::EPERM, "regalar un archivo")?;
     }
     sis::ll2(n::CHMOD, b.p(), 0o600).en("chmod 600")?;
 

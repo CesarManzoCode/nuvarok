@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306, E-311]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -156,9 +156,11 @@ punto y origen).
 ### Permisos y conexiones
 - Cada conexión lleva su **`Credencial`** (de `comun::archivos`); el servicio
   usa la de la conexión, nunca una que diga la petición. Aplica las reglas de
-  `comun::archivos` (`permite`, `puede_quitar_entrada`, `puede_crear_entrada`,
+  `comun::archivos` (`permite`, `comprobar_quitar_entrada`, `puede_crear_entrada`,
   `propiedad_de_nodo_nuevo`, `comprobar_cambios`…) antes de cada operación: el
-  formato no comprueba nada.
+  formato no comprueba nada. Lo que niegan los bits es `SinPermiso`; lo reservado
+  al dueño o a quien tiene todos los permisos, `NoPermitido`
+  ([E-311](../errores/E-311.md)).
 - Los formatos sin dueños ni permisos (FAT) muestran los de las opciones del
   montaje (por omisión dueño 0, grupo 0, archivos `0o644`, directorios
   `0o755`); lo que no pueden guardar se rechaza con `NoSoportado`.

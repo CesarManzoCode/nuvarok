@@ -53,6 +53,7 @@ pub mod n {
     pub const SYMLINK: u64 = 88;
     pub const READLINK: u64 = 89;
     pub const CHMOD: u64 = 90;
+    pub const CHOWN: u64 = 92;
     pub const GETUID: u64 = 102;
     pub const GETEUID: u64 = 107;
     pub const SETPGID: u64 = 109;
