@@ -196,7 +196,7 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         self.atomico(|s| {
             let mut ino = s.nodo_vivo(ino.num)?;
-            s.truncar_contenido_interno(&mut ino, tamano, true)?;
+            s.truncar_contenido_interno(&mut ino, tamano)?;
             s.marcar_modificado(&mut ino);
             s.escribir_inodo(&ino)
         })
@@ -245,7 +245,7 @@ impl<B: AparatoBloques> Volumen<B> {
             let mut tocar_tiempos = false;
             if let Some(t) = c.tamano {
                 if t != ino.tamano(s.r.dir_grande) {
-                    s.truncar_contenido_interno(&mut ino, t, true)?;
+                    s.truncar_contenido_interno(&mut ino, t)?;
                     tocar_tiempos = true;
                 }
             }

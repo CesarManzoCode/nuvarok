@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/administrador
 depende_de: [comun, biblioteca, aparatos, programas, llamadas, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-035, D-045, D-009]
-errores: [E-023, E-045]
+errores: [E-023, E-045, E-288]
 zonas_protegidas:
   - ruta: usuario/administrador/src/main.rs#obtener
     huella: ""
@@ -119,6 +119,8 @@ el que no lo recibe (cerró o tiene la cola llena) deja de estar suscrito.
 - La manija se mueve en la respuesta: el servicio no se queda con ella. Si
   la respuesta no sale, la manija se cierra y el núcleo suelta el aparato
   (y avisa `SOLTADO`).
+
+Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay lugar; solo se le quita si cierra o si su buzón está en el tope. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 - Los prefijos de `prefijo_clase` mientras no se hayan dado nombres a

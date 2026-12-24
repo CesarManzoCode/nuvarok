@@ -46,6 +46,11 @@
 //! - Al final, los nodos tocados que quedaron sin enlaces se liberan por
 //!   completo y a los demás se les recalcula `i_blocks` del mapa.
 //!
+//! Los bloques que hacen falta para el mapa o los nombres salen de lo libre y
+//! de lo que la propia reproducción liberó, nunca de los que un `ADD_RANGE`
+//! nombra. Todo lo que se pone en ellos son metadatos y va por el diario, así
+//! que un corte antes de confirmar deja intacto lo que tenían.
+//!
 //! Todo se arma en la transacción del volumen: con escritura se confirma de
 //! una vez y recién entonces se invalida el área rápida; en solo lectura
 //! queda en la superposición en memoria, sin escribir nada.
@@ -204,6 +209,16 @@ impl<B: AparatoBloques> Volumen<B> {
         self.solo_lectura = false;
         self.uso_interno = true;
         self.solo_memoria = solo_memoria;
+        // Los bloques que el commit da a sus archivos no se asignan para otra
+        // cosa (un nodo de extents, un directorio que crece), aunque el mapa de
+        // bits todavía los dé por libres: tendrían dos dueños.
+        for op in ops {
+            if let OpRapida::Rango { largo, pb, .. } = op
+                && *largo > 0
+            {
+                self.anotar_liberados(*pb, *largo as u64);
+            }
+        }
         let r = self.aplicar_rapido(ops);
         self.uso_interno = false;
         self.solo_memoria = false;

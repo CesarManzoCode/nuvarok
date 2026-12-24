@@ -40,7 +40,11 @@ const CLAVE_CONFIGURACION: u64 = 2;
 const CLAVE_VIDEO: u64 = 3;
 const CLAVE_ESTADO: u64 = 4;
 const CLAVE_ANCLA: u64 = 5;
+/// Lugar en el canal de una ventana con sucesos pendientes: solo despierta.
+const CLAVE_SUCESOS: u64 = 6;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
+/// Lugar en una terminal con algo pendiente: solo despierta.
+const CLAVE_ESCRIBIR: u64 = 0x80_0000;
 const CLAVE_PROCESO: u64 = 0x100_0000;
 /// Ventanas a la vez como mucho.
 const MAXIMO_VENTANAS: usize = 64;
@@ -69,7 +73,7 @@ struct Enlace {
     programa: u32,
     /// Por la que se creó: si se cierra (aun sin avisar), la ventana se va.
     conexion: u64,
-    sucesos: Canal,
+    sucesos: nv::canal::Buzon,
     memoria: Option<Memoria>,
     avisado: (i32, i32),
     /// Se le pidió cerrarse en ese instante y no ha dicho nada desde entonces.
@@ -366,6 +370,7 @@ impl Escritorio {
             }
             if cerrada {
                 let _ = s.puerto.cancelar_espera(CLAVE_CONSOLA + u64::from(programa));
+                let _ = s.puerto.cancelar_espera(CLAVE_ESCRIBIR + u64::from(programa));
                 if consola.ventana.is_some() {
                     consola.rejilla.escribir("\n[el programa terminó]\n");
                 }
@@ -376,6 +381,19 @@ impl Escritorio {
             // La que se quedó sin programa y sin ventana ya no hace nada.
             if cerrada && self.consolas[i].1.ventana.is_none() {
                 self.consolas.remove(i);
+            }
+        }
+    }
+
+    /// Manda lo que no cupo en las terminales y pide despertar cuando haya lugar.
+    fn vaciar_consolas(&mut self, s: &mut Servidor) {
+        for (programa, consola) in &mut self.consolas {
+            if consola.vaciar() {
+                let clave = CLAVE_ESCRIBIR + u64::from(*programa);
+                // Una sola espera por terminal.
+                let _ = s.puerto.cancelar_espera(clave);
+                let senales = senales::ESCRIBIBLE | senales::PAR_CERRADO;
+                let _ = s.puerto.observar(&consola.canal, clave, senales, modo_espera::UNA_VEZ);
             }
         }
     }
@@ -414,7 +432,8 @@ impl Escritorio {
 
     // --- Sucesos hacia las ventanas ----------------------------------------------------
 
-    /// Manda un suceso sin esperar: `false` si no se pudo (canal lleno o cerrado).
+    /// Manda un suceso sin esperar; con el canal lleno queda guardado. `false`
+    /// si no salió ya (canal lleno o cerrado).
     fn enviar(&mut self, ventana: u32, s: Suceso) -> bool {
         if let Some(i) = self.consola_de(ventana) {
             let consola = &mut self.consolas[i].1;
@@ -430,8 +449,8 @@ impl Escritorio {
             }
             return true;
         }
-        let Some(e) = self.enlaces.iter().find(|e| e.ventana == ventana) else { return false };
-        e.sucesos.escribir(&s.bytes()).is_ok()
+        let Some(e) = self.enlaces.iter_mut().find(|e| e.ventana == ventana) else { return false };
+        e.sucesos.enviar(&s.bytes()).is_ok() && !e.sucesos.pendiente()
     }
 
     /// Cuenta a cada ventana su tamaño y el foco cuando cambian.
@@ -441,8 +460,8 @@ impl Escritorio {
             let Some(medida) = self.gestor.tamano_cliente(ventana) else { continue };
             if medida != self.enlaces[i].avisado {
                 let suceso = Suceso::Tamano { ancho: medida.0 as u32, alto: medida.1 as u32 };
-                // Con el canal lleno se vuelve a intentar en la vuelta siguiente.
-                if self.enlaces[i].sucesos.escribir(&suceso.bytes()) != Err(Error::DebeEsperar) {
+                // Con algo pendiente se cuenta después, ya con la medida de entonces.
+                if !self.enlaces[i].sucesos.pendiente() && self.enlaces[i].sucesos.enviar(&suceso.bytes()) != Err(Error::DebeEsperar) {
                     self.enlaces[i].avisado = medida;
                 }
             }
@@ -462,7 +481,8 @@ impl Escritorio {
                 | u32::from(v.minimizada) * estado::MINIMIZADA
                 | u32::from(!v.flotante && !v.completa) * estado::TESELADA;
             if bits != self.enlaces[i].estado
-                && self.enlaces[i].sucesos.escribir(&Suceso::Estado(bits).bytes()) != Err(Error::DebeEsperar)
+                && !self.enlaces[i].sucesos.pendiente()
+                && self.enlaces[i].sucesos.enviar(&Suceso::Estado(bits).bytes()) != Err(Error::DebeEsperar)
             {
                 self.enlaces[i].estado = bits;
             }
@@ -502,6 +522,7 @@ impl Escritorio {
             // Al soltar el canal el programa ve su terminal cerrada.
             let programa = self.consolas.remove(i).0;
             self.por_cancelar.push(CLAVE_CONSOLA + u64::from(programa));
+            self.por_cancelar.push(CLAVE_ESCRIBIR + u64::from(programa));
             Some(programa)
         } else {
             let i = self.enlaces.iter().position(|e| e.ventana == id);
@@ -1459,7 +1480,7 @@ impl Escritorio {
             ventana: id,
             programa,
             conexion,
-            sucesos,
+            sucesos: nv::canal::Buzon::nuevo(sucesos),
             memoria: None,
             avisado: (w, h),
             cierre: None,
@@ -1487,7 +1508,7 @@ impl Escritorio {
             ventana: id,
             programa,
             conexion,
-            sucesos,
+            sucesos: nv::canal::Buzon::nuevo(sucesos),
             memoria: None,
             avisado: (0, 0),
             cierre: None,
@@ -1873,6 +1894,9 @@ impl Atender for Escritorio {
                 despertar_con(s, c, CLAVE_VIDEO);
             }
         }
+        // Al final: todo lo de la vuelta puede haber dejado algo sin mandar.
+        self.vaciar_consolas(s);
+        nv::canal::vaciar_buzones(&s.puerto, CLAVE_SUCESOS, self.enlaces.iter_mut().map(|e| &mut e.sucesos));
         if self.fin.is_some() {
             s.terminar = true;
         }
@@ -1976,7 +2000,8 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
     let codigo = s.atender(primera, &mut e);
 
     for enlace in &e.enlaces {
-        let _ = enlace.sucesos.escribir(&Suceso::Cerrar.bytes());
+        // Al salir ya no hay vueltas que esperen lugar.
+        let _ = enlace.sucesos.canal.escribir(&Suceso::Cerrar.bytes());
     }
     let soltada = e.pantalla.soltar();
     match (e.fin.take(), soltada) {

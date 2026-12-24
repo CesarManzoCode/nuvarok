@@ -251,14 +251,20 @@ impl<B: AparatoBloques> Volumen<B> {
         self.liberados.range(a..z).next().map(|(&s, _)| s)
     }
 
-    fn anotar_liberados(&mut self, ini: u64, n: u64) {
-        if let Some((&s, &l)) = self.liberados.range(..=ini).next_back() {
-            if s + l == ini {
-                self.liberados.insert(s, l + n);
-                return;
+    /// Los rangos anotados nunca se pisan ni se tocan: `pendiente_que_cubre`
+    /// solo mira uno. Lo que liberó una operación deshecha sigue anotado hasta
+    /// confirmar, y puede volver a liberarse con otros límites.
+    pub(crate) fn anotar_liberados(&mut self, ini: u64, n: u64) {
+        let (mut a, mut z) = (ini, ini + n);
+        while let Some((&s, &l)) = self.liberados.range(..=z).next_back() {
+            if s + l < a {
+                break;
             }
+            self.liberados.remove(&s);
+            a = a.min(s);
+            z = z.max(s + l);
         }
-        self.liberados.insert(ini, n);
+        self.liberados.insert(a, z - a);
     }
 
     // -----------------------------------------------------------------------
@@ -332,6 +338,9 @@ impl<B: AparatoBloques> Volumen<B> {
                 return Ok((abs, n));
             }
         }
+        // Las cuentas dicen que cabe y no se encontró: si algo espera la
+        // confirmación, quien llama decide dónde se puede confirmar.
+        self.espera_confirmar = !self.liberados.is_empty();
         Err(ErrorArchivos::SinEspacio)
     }
 
@@ -366,7 +375,12 @@ impl<B: AparatoBloques> Volumen<B> {
             self.libres_bloques += cuenta;
             b = tope;
         }
-        self.anotar_liberados(ini, n);
+        if !self.uso_interno {
+            // Lo que toma una reproducción es siempre metadato y va al diario
+            // en su misma transacción: reusar lo que ella liberó no toca el
+            // medio antes de confirmar (ver `reproducir_rapido`).
+            self.anotar_liberados(ini, n);
+        }
         self.cache.quitar_rango(ini, ini + n);
         if meta {
             for x in ini..ini + n {

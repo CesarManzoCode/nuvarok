@@ -267,12 +267,15 @@ impl Consola {
         let puerto = Puerto::crear().map_err(falla)?;
         puerto.observar(fin, FIN, final_en, modo_espera::NIVEL).map_err(falla)?;
         puerto.observar(canal, PROGRAMA, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
+        // Lo que el programa aún no recibió. No se espera a que haya lugar: él
+        // puede estar esperando a que se lea lo que escribe.
+        let mut entradas: VecDeque<Vec<u8>> = VecDeque::new();
         if let Some(t) = &self.terminal {
             let (c, f) = t.tamano();
-            let _ = canal.escribir(&Entrada::Tamano(c, f).bytes());
+            entradas.push_back(Entrada::Tamano(c, f).bytes());
             puerto.observar(t.canal(), TECLADO, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL).map_err(falla)?;
             for k in self.pendientes.borrow_mut().drain(..) {
-                let _ = canal.escribir(&Entrada::Tecla(k).bytes());
+                entradas.push_back(Entrada::Tecla(k).bytes());
             }
         }
         let mut pasar = |canal: &Canal| loop {
@@ -285,7 +288,18 @@ impl Consola {
             }
         };
         loop {
-            let p = puerto.esperar_uno(PLAZO_INFINITO).map_err(falla)?;
+            while let Some(m) = entradas.front() {
+                match canal.escribir(m) {
+                    Err(Error::DebeEsperar) => break,
+                    // Entregado, o ya no hay quien lo reciba.
+                    _ => drop(entradas.pop_front()),
+                }
+            }
+            let plazo = if entradas.is_empty() { PLAZO_INFINITO } else { plazo_en(Duracion::desde_ms(20)) };
+            let p = match puerto.esperar_uno(plazo) {
+                Err(Error::PlazoVencido) => continue,
+                otro => otro.map_err(falla)?,
+            };
             match p.clave {
                 PROGRAMA => {
                     if pasar(canal) != Error::DebeEsperar {
@@ -299,9 +313,7 @@ impl Consola {
                             self.cortado.set(true);
                             proceso.terminar(-1).map_err(|e| format!("ctrl+C: no se pudo terminar el programa: {}", e.nombre()))?;
                         }
-                        (Ok(e), _) => {
-                            let _ = canal.escribir(&e.bytes());
-                        }
+                        (Ok(e), _) => entradas.push_back(e.bytes()),
                         (Err(Error::ParCerrado), _) => {
                             let _ = puerto.cancelar_espera(TECLADO);
                         }

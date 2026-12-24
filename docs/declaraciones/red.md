@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212, E-288]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
@@ -720,6 +720,8 @@ búferes y pacing. DNS sin EDNS0 ni DNSSEC. La conexión a un nombre con dos
 familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): los contadores de cada interfaz y de TCP cada 5 s.
+
+Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay lugar; solo se le quita si cierra o si su buzón está en el tope. Los datagramas y los avisos de error de un socket se siguen perdiendo con la cola llena, como en UDP. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 - Los textos de los diarios y de los fallos.
