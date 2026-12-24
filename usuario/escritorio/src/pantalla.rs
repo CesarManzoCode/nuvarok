@@ -8,6 +8,9 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use dibujo::Rect;
+use entorno::codec::Escritor;
+use entorno::llamar::{Conexion, Pendiente};
+use nv::Canal;
 use nv::tiempo::{Duracion, Instante, plazo_en};
 use video::cliente::{Cliente, ErrorVideo, Superficie, Suscripcion};
 use video::interfaz::Modo;
@@ -18,6 +21,8 @@ use crate::dano::Danos;
 
 /// Cuánto se espera una copia de la gráfica antes de seguir sin ella.
 const PLAZO_COPIA: Duracion = Duracion::desde_ms(500);
+/// Cuánto se espera que una superficie quede a la vista (lo que `Cliente`).
+const PLAZO_MOSTRAR: Duracion = Duracion::desde_s(20);
 /// Puntos por lado que se leen para comprobar una copia de la gráfica.
 const MUESTRAS: usize = 32;
 
@@ -92,6 +97,12 @@ struct Anterior {
 
 pub struct Pantalla {
     video: Cliente,
+    /// La misma conexión, para pedir `MOSTRAR` sin quedarse esperando el
+    /// vsync; `None` si no se pudo duplicar (se muestra esperando).
+    directo: Option<Conexion>,
+    /// El `MOSTRAR` pedido: hasta su respuesta, la superficie que se veía
+    /// no se puede tocar.
+    en_vuelo: Option<Pendiente>,
     sucesos: Option<Suscripcion>,
     conector: u32,
     modo: Modo,
@@ -102,6 +113,8 @@ pub struct Pantalla {
     fijado: bool,
     /// Superficie en memoria del sistema para que copie la gráfica, si conviene.
     puente: Option<Superficie>,
+    /// El puente tiene el cuadro entero: basta llevarle lo que cambie.
+    puente_al_dia: bool,
     medido: bool,
     cursor: Option<Superficie>,
     punta: (u32, u32),
@@ -119,12 +132,20 @@ pub struct Pantalla {
 impl Pantalla {
     /// Toma la pantalla con el modo pedido. El modo se fija al mostrar el
     /// primer cuadro, así no se ve una superficie vacía.
-    pub fn tomar(video: Cliente, pedido: &str) -> Result<Pantalla, String> {
+    pub fn tomar(video: Canal, pedido: &str) -> Result<Pantalla, String> {
+        let directo = video.duplicar_igual().ok().map(|m| {
+            let mut c = Conexion::nueva(Canal::desde_manija(m));
+            c.espera = PLAZO_MOSTRAR;
+            c
+        });
+        let video = Cliente::nuevo(video);
         let (conector, modo, aviso) = elegir(&video, pedido)?;
         video.tomar().map_err(|e| dice("TOMAR", e))?;
         // Desde aquí soltar al fallar lo hace `Drop`.
         let mut p = Pantalla {
             video,
+            directo,
+            en_vuelo: None,
             sucesos: None,
             conector,
             modo,
@@ -133,6 +154,7 @@ impl Pantalla {
             oculta: 0,
             fijado: false,
             puente: None,
+            puente_al_dia: false,
             medido: false,
             cursor: None,
             punta: (0, 0),
@@ -172,6 +194,7 @@ impl Pantalla {
 
     /// Las dos superficies están por dibujarse enteras.
     pub fn repintar(&mut self) {
+        self.puente_al_dia = false;
         let (ancho, alto) = self.tamano();
         for p in &mut self.pendientes {
             *p = Danos::nuevos(ancho, alto);
@@ -187,8 +210,17 @@ impl Pantalla {
         }
     }
 
-    fn copiar_con_grafica(&self, puente: &Superficie, lienzo: &[u32], ancho: usize, zonas: &[Rect], a: u32) -> Result<(), ErrorVideo> {
-        for &r in zonas {
+    /// Lleva `nuevas` al puente y hace que la gráfica copie `zonas` a `a`.
+    fn copiar_con_grafica(
+        &self,
+        puente: &Superficie,
+        lienzo: &[u32],
+        ancho: usize,
+        nuevas: &[Rect],
+        zonas: &[Rect],
+        a: u32,
+    ) -> Result<(), ErrorVideo> {
+        for &r in nuevas {
             Self::escribir(puente, lienzo, ancho, r);
         }
         let mut vallas = Vec::with_capacity(zonas.len());
@@ -255,7 +287,7 @@ impl Pantalla {
         let procesador = desde.transcurrido().como_us();
         let Ok(puente) = self.video.crear_superficie(ancho as u32, alto as u32, formato::XRGB8888, true) else { return };
         let desde = Instante::ahora();
-        let hecho = self.copiar_con_grafica(&puente, lienzo, ancho as usize, &todo, oculta.id());
+        let hecho = self.copiar_con_grafica(&puente, lienzo, ancho as usize, &todo, &todo, oculta.id());
         let grafica = desde.transcurrido().como_us();
         match hecho {
             Ok(()) if grafica * 10 < procesador * 8 => match self.copia_fiel(&puente, lienzo, oculta) {
@@ -273,8 +305,52 @@ impl Pantalla {
         }
     }
 
+    /// Si hay un `MOSTRAR` sin contestar.
+    pub fn mostrando(&self) -> bool {
+        self.en_vuelo.is_some()
+    }
+
+    /// El canal por el que llega la respuesta de `MOSTRAR`.
+    pub fn respuestas(&self) -> Option<&Canal> {
+        self.directo.as_ref().map(Conexion::canal)
+    }
+
+    /// Recoge la respuesta del `MOSTRAR` pedido; `None` si no hay ninguno o,
+    /// sin `esperar`, si todavía no llegó. Si falló, la superficie pedida
+    /// sigue siendo la oculta.
+    pub fn mostrado(&mut self, esperar: bool) -> Option<Result<(), String>> {
+        let (directo, p) = (self.directo.as_ref()?, self.en_vuelo?);
+        let hecho = match directo.mirar_mensaje(&p, esperar)? {
+            Ok(m) => contestado(&m.datos),
+            Err(f) => Err(ErrorVideo { error: f.error, texto: f.texto }),
+        };
+        self.en_vuelo = None;
+        Some(hecho.map_err(|e| {
+            self.oculta = 1 - self.oculta;
+            self.repintar();
+            dice("MOSTRAR", e)
+        }))
+    }
+
+    /// Pide que `id` quede a la vista en el vsync, sin esperarlo si se puede.
+    /// `true` si ya está a la vista.
+    fn pedir_mostrar(&mut self, id: u32) -> Result<bool, ErrorVideo> {
+        let Some(directo) = &self.directo else { return self.video.mostrar(id, true).map(|_| true) };
+        // El cuerpo de `Peticion`: identificador, `a` = en vsync y `b`.
+        let mut cuerpo = Escritor::default();
+        cuerpo.u32(id).u64(1).u64(0);
+        let p = directo.enviar(operacion::MOSTRAR, &cuerpo).map_err(|f| ErrorVideo { error: f.error, texto: f.texto })?;
+        self.en_vuelo = Some(p);
+        Ok(false)
+    }
+
     /// Lleva a la superficie oculta lo que le falta y la muestra en vsync.
-    pub fn presentar(&mut self, lienzo: &[u32], danos: &Danos) -> Result<(), String> {
+    /// `false` si eso último queda por contestar (`mostrado`).
+    pub fn presentar(&mut self, lienzo: &[u32], danos: &Danos) -> Result<bool, String> {
+        // La oculta era la que se veía: hasta el vsync no se toca.
+        if let Some(hecho) = self.mostrado(true) {
+            hecho?;
+        }
         let (ancho, alto) = self.tamano();
         if lienzo.len() < (ancho * alto) as usize {
             return Err(String::from("el cuadro compuesto no mide lo que la pantalla"));
@@ -290,8 +366,11 @@ impl Pantalla {
         let zonas = self.pendientes[i].zonas();
         let mut hecho = false;
         if let Some(puente) = &self.puente {
-            match self.copiar_con_grafica(puente, lienzo, ancho as usize, zonas, s.id()) {
-                Ok(()) => hecho = true,
+            // El puente conserva lo anterior: solo le falta este cuadro.
+            let todo = [Rect::nuevo(0, 0, ancho, alto)];
+            let nuevas = if self.puente_al_dia { danos.zonas() } else { &todo[..] };
+            match self.copiar_con_grafica(puente, lienzo, ancho as usize, nuevas, zonas, s.id()) {
+                Ok(()) => (hecho, self.puente_al_dia) = (true, true),
                 Err(e) => {
                     self.avisos.push(dice("la copia con la gráfica falló; se sigue con el procesador", e));
                     if let Some(puente) = self.puente.take() {
@@ -306,8 +385,9 @@ impl Pantalla {
             }
         }
         let id = s.id();
+        let mut a_la_vista = true;
         if self.fijado {
-            self.video.mostrar(id, true).map_err(|e| dice("MOSTRAR", e))?;
+            a_la_vista = self.pedir_mostrar(id).map_err(|e| dice("MOSTRAR", e))?;
         } else if let Err(e) = self.video.fijar_modo(self.conector, &self.modo, Some(id)) {
             return Err(self.volver(dice("FIJAR_MODO", e)));
         } else {
@@ -322,7 +402,7 @@ impl Pantalla {
         }
         self.pendientes[i].limpiar();
         self.oculta = 1 - i;
-        Ok(())
+        Ok(a_la_vista)
     }
 
     /// Cambia de modo o de monitor según `pedido`. `true` si cambia: entonces
@@ -332,6 +412,9 @@ impl Pantalla {
         self.avisos.extend(aviso);
         if conector == self.conector && modo == self.modo {
             return Ok(false);
+        }
+        if let Some(Err(e)) = self.mostrado(true) {
+            self.avisos.push(e);
         }
         let superficies = self.crear(modo)?;
         let anterior = Anterior { conector: self.conector, modo: self.modo, superficies: core::mem::replace(&mut self.superficies, superficies) };
@@ -387,7 +470,8 @@ impl Pantalla {
     }
 
     pub fn mover_cursor(&mut self, x: i32, y: i32) {
-        if !self.cursor_hw || !self.fijado || self.cursor.is_none() || self.puesto == Some((x, y)) {
+        // El servicio no lo atendería hasta el vsync: se mueve al contestar.
+        if self.mostrando() || !self.cursor_hw || !self.fijado || self.cursor.is_none() || self.puesto == Some((x, y)) {
             return;
         }
         self.puesto = Some((x, y));
@@ -459,6 +543,20 @@ impl Drop for Pantalla {
             nv::eprintln!("escritorio: {}", e);
         }
     }
+}
+
+/// Lo que dice la `Respuesta` del servicio (sin el identificador): el estado
+/// al principio, el largo del texto en el byte 12 y el texto desde el 32.
+fn contestado(r: &[u8]) -> Result<(), ErrorVideo> {
+    let palabra = |i: usize| r.get(i..i + 4).and_then(|b| b.first_chunk::<4>()).map(|b| u32::from_le_bytes(*b));
+    let (Some(estado), Some(largo)) = (palabra(0), palabra(12)) else { return Err(nv::Error::FormatoInvalido.into()) };
+    if estado == 0 {
+        return Ok(());
+    }
+    let resto = r.get(32..).unwrap_or(&[]);
+    let texto = String::from_utf8_lossy(&resto[..(largo as usize).min(resto.len())]).into_owned();
+    let error = nv::Error::desde_codigo(i64::from(estado as i32)).unwrap_or(nv::Error::FormatoInvalido);
+    Err(ErrorVideo { error, texto })
 }
 
 /// Logaritmo natural de un número positivo (sin biblioteca matemática).

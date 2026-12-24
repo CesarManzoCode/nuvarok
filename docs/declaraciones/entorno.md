@@ -17,7 +17,12 @@ están aquí y en un solo lugar (números de orden, cuerpos y nombres de canal),
 el servicio y quien lo usa los toman de este crate.
 
 - `codec`: enteros y trozos con su largo.
-- `llamar`: el cliente general; un fallo trae el texto completo (D-035).
+- `llamar`: el cliente general; un fallo trae el texto completo (D-035). Cada
+  conexión reutiliza el búfer de sus respuestas (uno de 60 KiB por petición es
+  un mapeo de memoria aparte) y lo deja en cero tras copiar lo recibido. También
+  manda sin esperar (`enviar` y `mirar`): la respuesta queda en la cola del canal
+  porque su identificador va sin el bit 31, que es de los del núcleo
+  (2026-12-23; escrito, sin probar en la máquina real).
 - `servidor`: el servicio general, de un solo hilo, con `CONECTAR`.
 - `sesion`: lo que recibe todo programa de una sesión.
 - `ancla`, `configuracion`, `sistema`, `ventanas`, `linux`, `distribuciones`:
@@ -33,7 +38,8 @@ Ayudas de los clientes.
 Los números y cuerpos de las órdenes: se agregan al final, no se cambian.
 
 ## Dónde tener más cuidado
-Una petición espera su respuesta: dos servicios que se llamen uno al otro a la
+Quien manda sin esperar no puede leer ese canal para otra cosa. Con `pedir`, la petición
+espera su respuesta: dos servicios que se llamen uno al otro a la
 vez se quedan esperando hasta que venza el plazo.
 
 ## Pruebas

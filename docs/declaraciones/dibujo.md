@@ -35,6 +35,11 @@ zona de recorte; nada dibuja fuera.
   núcleo (`tomar_espejo`): lo que ella hace igual va tal cual y lo demás se
   repinta con sus 16 colores.
 
+`mezclar_renglon`, `tenir_renglon` y `opaco` recorren los píxeles de a cuatro
+o más con SSE2 en ensamblador, con los mismos resultados que `mezclar_opaco`
+(2026-12-23; escrito, sin probar en la máquina real). Por usar registros
+vectoriales, este crate no se enlaza en programas que corran programas de Linux.
+
 Solo aritmética entera (el objetivo no tiene coma flotante de hardware). Sobre
 un color o una imagen de un solo color, sombra aparte, las operaciones son
 exactas.
@@ -44,7 +49,8 @@ El aspecto de la sombra, el tamaño del desenfoque, la paleta y cómo se dibujan
 los adornos de una celda.
 
 ## No tocar sin revisar
-- `mezclar_opaco`: mismos píxeles que `mezclar` sobre algo opaco.
+- `mezclar_opaco`: mismos píxeles que `mezclar` sobre algo opaco (`mezclar` lo
+  usa en ese caso) y que las pasadas SSE2 de `sse.rs`.
 
 ## Dónde tener más cuidado
 - `aplicaciones` toma por colores propios los de una celda vacía, y cuenta con
