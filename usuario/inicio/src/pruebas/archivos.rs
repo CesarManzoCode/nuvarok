@@ -142,7 +142,7 @@ fn cambios_de_atributos() -> R {
     let pide = Cambios { permisos: Some(Permisos(0o600)), modificacion: Some(t), ..Cambios::NINGUNO };
     exigir(Cambios::NINGUNO.es_vacio() && !pide.es_vacio(), || "Cambios::es_vacio mal".into())?;
     exigir(comprobar_cambios(&a, &dueno, &pide, false).is_ok(), || "el dueño debía poder cambiar permisos y tiempos".into())?;
-    exigir(comprobar_cambios(&a, &otro, &pide, false) == Err(ErrorArchivos::SinPermiso), || "un ajeno debía recibir SinPermiso".into())?;
+    exigir(comprobar_cambios(&a, &otro, &pide, false) == Err(ErrorArchivos::NoPermitido), || "un ajeno debía recibir NoPermitido".into())?;
     let tam = Cambios { tamano: Some(0), ..Cambios::NINGUNO };
     exigir(comprobar_cambios(&a, &otro, &tam, false) == Err(ErrorArchivos::SinPermiso), || "truncar sin poder escribir debía fallar".into())?;
     Ok(dice("chmod, chown, chgrp, tiempos y truncar", "ok"))
@@ -188,6 +188,7 @@ fn nombres_y_errores() -> R {
         ErrorArchivos::EsDirectorio,
         ErrorArchivos::DirectorioNoVacio,
         ErrorArchivos::SinPermiso,
+        ErrorArchivos::NoPermitido,
         ErrorArchivos::SoloLectura,
         ErrorArchivos::SinEspacio,
         ErrorArchivos::SinNodos,

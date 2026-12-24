@@ -22,7 +22,7 @@ pub fn de_archivos(e: ErrorServicio, que: &str) -> Fallo {
         ErrorServicio::Archivos { error, .. } => match error {
             ErrorArchivos::NoExiste => Error::NoEncontrado,
             ErrorArchivos::YaExiste => Error::YaExiste,
-            ErrorArchivos::SinPermiso | ErrorArchivos::SoloLectura => Error::SinDerechos,
+            ErrorArchivos::SinPermiso | ErrorArchivos::NoPermitido | ErrorArchivos::SoloLectura => Error::SinDerechos,
             ErrorArchivos::Ocupado => Error::Ocupado,
             ErrorArchivos::NoSoportado => Error::NoSoportado,
             _ => Error::EstadoIncorrecto,

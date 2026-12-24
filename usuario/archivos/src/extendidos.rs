@@ -99,13 +99,17 @@ impl Servicio {
         let todos = c.para(u.montaje).todos_los_permisos;
         let puede = match espacio_de(&nombre)? {
             Espacio::Usuario => {
-                matches!(a.tipo, TipoNodo::Archivo | TipoNodo::Directorio) && permite(&a, &c.para(u.montaje), Acceso::ESCRIBIR)
+                let admite = matches!(a.tipo, TipoNodo::Archivo | TipoNodo::Directorio);
+                if admite && !permite(&a, &c.para(u.montaje), Acceso::ESCRIBIR) {
+                    return Err(ErrorArchivos::SinPermiso.into());
+                }
+                admite
             }
             Espacio::Confiable | Espacio::Seguridad => todos,
             Espacio::Sistema => todos || a.dueno == c.para(u.montaje).usuario,
         };
         if !puede {
-            return Err(ErrorArchivos::SinPermiso.into());
+            return Err(ErrorArchivos::NoPermitido.into());
         }
         if valor.as_ref().is_some_and(|v| v.len() > MAX_DATOS) {
             return Err(ErrorArchivos::SinEspacio.into());

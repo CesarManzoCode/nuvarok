@@ -46,6 +46,7 @@ pub fn errno_de(e: &ErrorArchivos) -> Errno {
         ErrorArchivos::EsDirectorio => Errno::EISDIR,
         ErrorArchivos::DirectorioNoVacio => Errno::ENOTEMPTY,
         ErrorArchivos::SinPermiso | ErrorArchivos::Revocada => Errno::EACCES,
+        ErrorArchivos::NoPermitido => Errno::EPERM,
         ErrorArchivos::SoloLectura => Errno::EROFS,
         ErrorArchivos::SinEspacio | ErrorArchivos::SinNodos => Errno::ENOSPC,
         ErrorArchivos::CuotaExcedida { .. } => Errno::EDQUOT,

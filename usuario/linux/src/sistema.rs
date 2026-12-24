@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+pub mod energia;
 pub mod identidad;
 pub mod llamadas;
 pub mod sudo;

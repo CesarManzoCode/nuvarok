@@ -633,14 +633,14 @@ fn permisos(c: &Cliente, detalle: &mut Vec<String>) -> R {
     drop(f1);
     let a = ok(u1.atributos("/perm/publico/de1"), "atributos")?;
     exigir(a.dueno == 1000 && a.grupo == 1000, || format!("el archivo creado tiene dueño {} y grupo {}", a.dueno, a.grupo))?;
-    niega(u2.borrar("/perm/publico/de1"), ErrorArchivos::SinPermiso, "borrar lo de otro en un directorio pegajoso")?;
-    niega(u2.renombrar("/perm/publico/de1", "/perm/publico/robado"), ErrorArchivos::SinPermiso, "renombrar lo de otro en un directorio pegajoso")?;
+    niega(u2.borrar("/perm/publico/de1"), ErrorArchivos::NoPermitido, "borrar lo de otro en un directorio pegajoso")?;
+    niega(u2.renombrar("/perm/publico/de1", "/perm/publico/robado"), ErrorArchivos::NoPermitido, "renombrar lo de otro en un directorio pegajoso")?;
     niega(u2.abrir_escritura("/perm/publico/de1"), ErrorArchivos::SinPermiso, "escribir lo de otro")?;
     ok(u1.borrar("/perm/publico/de1"), "el dueño borra lo suyo")?;
     // Cambiar permisos y dueño.
     niega(
         u1.cambiar("/perm/solo-dueno", &Cambios { permisos: Some(Permisos(0o777)), ..Cambios::NINGUNO }, false),
-        ErrorArchivos::SinPermiso,
+        ErrorArchivos::NoPermitido,
         "chmod de un archivo ajeno",
     )?;
     ok(c.escribir_archivo("/perm/publico/mio", b"m", 0o644), "crear mio como dueño")?;
@@ -648,7 +648,7 @@ fn permisos(c: &Cliente, detalle: &mut Vec<String>) -> R {
     ok(u1.cambiar("/perm/publico/mio", &Cambios { permisos: Some(Permisos(0o600)), ..Cambios::NINGUNO }, false), "chmod del propio")?;
     niega(
         u1.cambiar("/perm/publico/mio", &Cambios { dueno: Some(2000), ..Cambios::NINGUNO }, false),
-        ErrorArchivos::SinPermiso,
+        ErrorArchivos::NoPermitido,
         "regalar un archivo",
     )?;
     niega(u2.leer_todo("/perm/publico/mio"), ErrorArchivos::SinPermiso, "leer un archivo 600 de otro")?;
@@ -658,7 +658,7 @@ fn permisos(c: &Cliente, detalle: &mut Vec<String>) -> R {
     ok(u1.cambiar("/perm/solo-dueno", &Cambios { modificacion: Some(t), ..Cambios::NINGUNO }, true), "tocar a la hora actual con permiso de escribir")?;
     niega(
         u1.cambiar("/perm/solo-dueno", &Cambios { modificacion: Some(t), ..Cambios::NINGUNO }, false),
-        ErrorArchivos::SinPermiso,
+        ErrorArchivos::NoPermitido,
         "fijar una hora cualquiera sin ser dueño",
     )?;
     // Montar y desmontar solo con todos los permisos.
@@ -675,7 +675,7 @@ fn permisos(c: &Cliente, detalle: &mut Vec<String>) -> R {
     exigir(ok(c.leer_todo("/perm/privado/secreto"), "leer como dueño de la máquina")? == b"secreto", || String::from("el dueño de la máquina no pudo leer"))?;
     Ok(dice(
         "dos usuarios sin permisos especiales frente a archivos y directorios 700, 755, 644, 600 y 1777",
-        "bien; cada negación llegó como SinPermiso",
+        "bien; cada negación llegó como SinPermiso, o NoPermitido lo reservado al dueño",
     ))
 }
 

@@ -49,7 +49,7 @@ static DOMINIOS: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
 
 /// Una manija propia del canal de la sesión que elija `cual`: se pide sin
 /// tener tomado el candado mientras el servicio contesta.
-fn canal_propio(cual: impl FnOnce(&entorno::Sesion) -> &Canal) -> Option<Canal> {
+pub(super) fn canal_propio(cual: impl FnOnce(&entorno::Sesion) -> &Canal) -> Option<Canal> {
     let copia = {
         let sesion = CONTEXTO.obtener()?.sesion.tomar();
         cual(&sesion).duplicar_igual()
@@ -493,7 +493,8 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
             0..=10 => Err(Errno::EPERM),
             _ => Err(Errno::EINVAL),
         },
-        169 | 153 => Err(Errno::EPERM),
+        169 => super::energia::reboot(h, a[0], a[1], a[2]),
+        153 => Err(Errno::EPERM),
         // pivot_root: la raíz de una distribución no se cambia.
         155 => Err(if h.credenciales().puede(cap::SYS_ADMIN) { Errno::EINVAL } else { Errno::EPERM }),
         163 => sin_soporte(h, cap::SYS_PACCT),

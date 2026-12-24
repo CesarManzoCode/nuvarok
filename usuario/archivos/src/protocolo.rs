@@ -517,6 +517,8 @@ pub mod codigo_error {
     pub const REVOCADA: u32 = 27;
     /// `ErrorArchivos::CuotaExcedida` (`detalle` = el grupo de cuota).
     pub const CUOTA_EXCEDIDA: u32 = 28;
+    /// `ErrorArchivos::NoPermitido`.
+    pub const NO_PERMITIDO: u32 = 29;
 }
 
 /// El código y el detalle con que viaja un error de archivos.
@@ -529,6 +531,7 @@ pub fn codificar_error(e: &ErrorArchivos) -> (u32, u64) {
         ErrorArchivos::EsDirectorio => (c::ES_DIRECTORIO, 0),
         ErrorArchivos::DirectorioNoVacio => (c::DIRECTORIO_NO_VACIO, 0),
         ErrorArchivos::SinPermiso => (c::SIN_PERMISO, 0),
+        ErrorArchivos::NoPermitido => (c::NO_PERMITIDO, 0),
         ErrorArchivos::SoloLectura => (c::SOLO_LECTURA, 0),
         ErrorArchivos::SinEspacio => (c::SIN_ESPACIO, 0),
         ErrorArchivos::SinNodos => (c::SIN_NODOS, 0),
@@ -568,6 +571,7 @@ pub fn decodificar_error(codigo: u32, detalle: u64) -> Option<ErrorArchivos> {
         c::ES_DIRECTORIO => ErrorArchivos::EsDirectorio,
         c::DIRECTORIO_NO_VACIO => ErrorArchivos::DirectorioNoVacio,
         c::SIN_PERMISO => ErrorArchivos::SinPermiso,
+        c::NO_PERMITIDO => ErrorArchivos::NoPermitido,
         c::SOLO_LECTURA => ErrorArchivos::SoloLectura,
         c::SIN_ESPACIO => ErrorArchivos::SinEspacio,
         c::SIN_NODOS => ErrorArchivos::SinNodos,
