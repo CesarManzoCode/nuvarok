@@ -87,11 +87,18 @@ pub fn escribir<T: Plano>(dir: u64, v: &T) -> Res<()> {
 pub fn leer_lista<T: Plano>(dir: u64, cantidad: usize) -> Res<Vec<T>> {
     let total = cantidad.checked_mul(size_of::<T>()).ok_or(Errno::EINVAL)?;
     comprobar(dir, total)?;
-    let mut v = Vec::new();
+    let mut v: Vec<T> = Vec::new();
     v.try_reserve_exact(cantidad).map_err(|_| Errno::ENOMEM)?;
-    for i in 0..cantidad {
-        v.push(leer::<T>(dir + (i * size_of::<T>()) as u64)?);
-    }
+    // SEGURIDAD: hay sitio reservado para `cantidad` elementos (`total` bytes),
+    // que se ponen en cero antes de verlos como bytes.
+    let bytes = unsafe {
+        v.as_mut_ptr().write_bytes(0, cantidad);
+        core::slice::from_raw_parts_mut(v.as_mut_ptr().cast::<u8>(), total)
+    };
+    leer_bytes(dir, bytes)?;
+    // SEGURIDAD: los `cantidad` están iniciados y son `Plano`: cualquier patrón
+    // de bits es un valor.
+    unsafe { v.set_len(cantidad) };
     Ok(v)
 }
 

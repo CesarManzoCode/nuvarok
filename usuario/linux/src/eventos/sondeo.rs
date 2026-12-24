@@ -8,7 +8,7 @@ use biblioteca::tiempo::Instante;
 use super::base::{self, NS};
 use crate::archivo::{Abierto, o};
 use crate::errno::{Errno, Res};
-use crate::espera::{Cola, ev};
+use crate::espera::{Cola, esperar_mirado, ev};
 use crate::hilo::Hilo;
 use crate::usuario;
 
@@ -19,8 +19,25 @@ struct Vigilado {
     visto: u32,
 }
 
+/// Anota lo que tiene cada uno y devuelve cuántos tienen algo.
+fn mirar(h: &Hilo, v: &mut [Vigilado]) -> usize {
+    let mut n = 0;
+    for x in v {
+        if let Some(a) = &x.abierto {
+            x.visto = a.archivo.listo(h) & x.quiere;
+        }
+        n += usize::from(x.visto != 0);
+    }
+    n
+}
+
 /// Espera a que alguno tenga algo y devuelve cuántos.
 fn sondear(h: &Hilo, v: &mut [Vigilado], plazo: Option<Instante>) -> Res<usize> {
+    // Las colas solo hacen falta para dormir.
+    let n = mirar(h, v);
+    if n > 0 || base::ya_vencio(plazo) {
+        return Ok(n);
+    }
     // Los abiertos en una lista aparte: las colas los toman prestados mientras
     // se escribe lo visto.
     let abiertos: Vec<Option<Arc<Abierto>>> = v.iter().map(|x| x.abierto.clone()).collect();
@@ -30,17 +47,11 @@ fn sondear(h: &Hilo, v: &mut [Vigilado], plazo: Option<Instante>) -> Res<usize> 
             colas.extend(base::colas_de(h, &*a.archivo).into_iter().map(|c| (c, x.quiere)));
         }
     }
-    let listos = base::esperar_o_plazo(h, &colas, plazo, || {
-        let mut n = 0;
-        for (a, x) in abiertos.iter().zip(v.iter_mut()) {
-            if let Some(a) = a {
-                x.visto = a.archivo.listo(h) & x.quiere;
-            }
-            n += usize::from(x.visto != 0);
-        }
+    let r = esperar_mirado(h, &colas, plazo, || {
+        let n = mirar(h, v);
         (n > 0).then_some(Ok(n))
-    })?;
-    Ok(listos.unwrap_or(0))
+    });
+    if r == Err(Errno::ETIMEDOUT) { Ok(0) } else { r }
 }
 
 fn leer_pollfd(h: &Hilo, dir: u64, cuantos: u64) -> Res<Vec<Vigilado>> {

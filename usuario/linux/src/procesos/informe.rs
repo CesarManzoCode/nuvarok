@@ -22,6 +22,13 @@ pub const TRAYENDO_MEMORIA: i64 = -2;
 /// Llamadas que un programa pidió y no existen, por proceso.
 static FALTAS: Mutex<BTreeSet<(i32, i64)>> = Mutex::new(BTreeSet::new());
 const MAXIMO_FALTAS: usize = 1024;
+/// Las que nunca esperan y los programas piden sin parar: sched_yield, getpid,
+/// gettimeofday, getuid, getgid, geteuid, getegid, getppid, gettid, time,
+/// clock_gettime, clock_getres y getcpu. No leen la hora al empezar: sin un TSC
+/// confiable es otra entrada al núcleo, tan cara como la propia llamada.
+const INMEDIATAS: [i64; 13] = [24, 39, 96, 102, 104, 107, 108, 110, 186, 201, 228, 229, 309];
+/// `DatosHilo::desde` de lo que acaba de empezar.
+const RECIEN: u64 = 0;
 /// Descriptores que se nombran de una espera.
 const MAXIMO_ESPERADOS: usize = 12;
 
@@ -30,7 +37,8 @@ pub fn empezar(h: &Hilo, en: i64, argumentos: [u64; 2]) {
     let d = &h.datos;
     d.argumentos[0].store(argumentos[0], Ordering::Relaxed);
     d.argumentos[1].store(argumentos[1], Ordering::Relaxed);
-    d.desde.store(nv::tiempo::monotonico() as u64, Ordering::Relaxed);
+    let desde = if INMEDIATAS.contains(&en) { RECIEN } else { nv::tiempo::monotonico() as u64 };
+    d.desde.store(desde, Ordering::Relaxed);
     d.en.store(en, Ordering::Release);
 }
 
@@ -152,7 +160,11 @@ fn de_proceso(p: &Arc<Proceso>, t: &mut String) {
         }
         t.push_str(&format!(": {}", nombre(en)));
         if en != EN_EL_PROGRAMA {
-            let decimas = ahora.saturating_sub(d.desde.load(Ordering::Relaxed)) / 100_000_000;
+            let desde = match d.desde.load(Ordering::Relaxed) {
+                RECIEN => ahora,
+                desde => desde,
+            };
+            let decimas = ahora.saturating_sub(desde) / 100_000_000;
             t.push_str(&format!(" desde hace {}.{} s", decimas / 10, decimas % 10));
             let argumentos = [d.argumentos[0].load(Ordering::Relaxed), d.argumentos[1].load(Ordering::Relaxed)];
             for x in esperados(&h, en, argumentos) {
