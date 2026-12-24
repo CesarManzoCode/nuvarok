@@ -2,6 +2,10 @@
 //! y blake2b de 256 bits. Cada una escrita a partir de su especificación
 //! pública (ver I-034); sha256 es la de la caja `cripto`.
 
+use core::arch::asm;
+use core::arch::x86_64::__cpuid;
+use core::sync::atomic::{AtomicU8, Ordering};
+
 pub use compresion::xxhash::{Xxhash64, xxhash64};
 pub use cripto::sha256::sha256;
 
@@ -81,10 +85,48 @@ static TABLA_CRC32C: [u32; 256] = tabla_crc32c();
 /// Actualiza un estado de CRC-32C sin inversión inicial ni final (la forma
 /// que usan los hashes de nombres y de referencias de datos).
 pub fn crc32c_crudo(mut estado: u32, datos: &[u8]) -> u32 {
+    if hay_instruccion_crc32c() {
+        // SAFETY: CPUID dijo que el procesador tiene la instrucción.
+        return unsafe { crc32c_instruccion(estado, datos) };
+    }
     for &b in datos {
         estado = TABLA_CRC32C[((estado ^ b as u32) & 0xFF) as usize] ^ (estado >> 8);
     }
     estado
+}
+
+/// Si el procesador tiene la instrucción `crc32` (SSE4.2), que calcula este
+/// mismo polinomio sobre registros generales. CPUID se pregunta una vez.
+fn hay_instruccion_crc32c() -> bool {
+    /// 0 sin preguntar, 1 no la tiene, 2 la tiene.
+    static HAY: AtomicU8 = AtomicU8::new(0);
+    match HAY.load(Ordering::Relaxed) {
+        0 => {
+            let hay = __cpuid(1).ecx & (1 << 20) != 0;
+            HAY.store(if hay { 2 } else { 1 }, Ordering::Relaxed);
+            hay
+        }
+        n => n == 2,
+    }
+}
+
+/// `crc32c_crudo` con la instrucción, de a ocho bytes.
+///
+/// # Safety
+/// El procesador debe tener SSE4.2.
+unsafe fn crc32c_instruccion(estado: u32, datos: &[u8]) -> u32 {
+    let mut e = u64::from(estado);
+    let (ochos, resto) = datos.as_chunks::<8>();
+    for trozo in ochos {
+        // SAFETY: la instrucción existe (contrato de la función) y solo opera
+        // sobre los dos registros.
+        unsafe { asm!("crc32 {e}, {v}", e = inout(reg) e, v = in(reg) u64::from_le_bytes(*trozo), options(pure, nomem, nostack, preserves_flags)) };
+    }
+    for &b in resto {
+        // SAFETY: como arriba.
+        unsafe { asm!("crc32 {e:e}, {v}", e = inout(reg) e, v = in(reg_byte) b, options(pure, nomem, nostack, preserves_flags)) };
+    }
+    e as u32
 }
 
 /// CRC-32C estándar: estado inicial con todos los bits en 1 y resultado

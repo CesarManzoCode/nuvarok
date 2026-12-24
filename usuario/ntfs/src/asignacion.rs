@@ -14,6 +14,8 @@ use crate::registro::*;
 use crate::volumen::{R, Volumen};
 
 const TROZO: usize = 4096;
+/// Lo que se lee de una vez al contar los libres de todo el volumen.
+const TROZO_CUENTA: usize = 128 * 1024;
 
 impl<B: AparatoBloques> Volumen<B> {
     // ---- Clústeres -------------------------------------------------------
@@ -175,10 +177,10 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         let total = self.g.total_clusteres;
         let mut libres = 0u64;
-        let mut trozo = vec![0u8; TROZO];
+        let mut trozo = vec![0u8; TROZO_CUENTA];
         let mut byte = 0u64;
         while byte * 8 < total {
-            let n = ((total + 7) / 8 - byte).min(TROZO as u64) as usize;
+            let n = ((total + 7) / 8 - byte).min(TROZO_CUENTA as u64) as usize;
             self.leer_bitmap(byte, &mut trozo[..n])?;
             for (i, &b) in trozo[..n].iter().enumerate() {
                 let base = (byte + i as u64) * 8;

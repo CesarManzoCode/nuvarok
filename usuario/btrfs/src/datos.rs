@@ -4,6 +4,7 @@
 //! nodo o el volumen lo piden) y truncado.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -226,7 +227,7 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// La extensión comprimida entera, descomprimida (con una de memoria).
-    fn extension_descomprimida(&mut self, ext: &ExtensionArchivo, verificar: bool, quien: (u64, u64)) -> R<Vec<u8>> {
+    fn extension_descomprimida(&mut self, ext: &ExtensionArchivo, verificar: bool, quien: (u64, u64)) -> R<Rc<Vec<u8>>> {
         if let Some((d, c, v)) = &self.descomprimida {
             if *d == ext.disco && *c == ext.compresion && v.len() as u64 == ext.bytes_ram {
                 return Ok(v.clone());
@@ -234,7 +235,7 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         let mut crudo = vec![0u8; ext.bytes_disco as usize];
         self.leer_datos_disco(ext.disco, &mut crudo, verificar, quien)?;
-        let v = self.descomprimir(ext.compresion, &crudo, ext.bytes_ram, ext.disco)?;
+        let v = Rc::new(self.descomprimir(ext.compresion, &crudo, ext.bytes_ram, ext.disco)?);
         self.descomprimida = Some((ext.disco, ext.compresion, v.clone()));
         Ok(v)
     }
@@ -294,6 +295,12 @@ impl<B: AparatoBloques> Volumen<B> {
             let dir = t.ext.disco + t.ext.desplazamiento + (ini - t.desp);
             let a0 = alinear_abajo(dir, sector);
             let a1 = alinear_arriba(dir + dst.len() as u64, sector).min(t.ext.disco + t.ext.bytes_disco).max(dir + dst.len() as u64);
+            if a0 == dir && a1 - a0 == dst.len() as u64 {
+                // Pedido de sectores enteros: se lee en el destino, sin copia.
+                let verificar_aqui = verificar && (a1 - a0) % sector == 0;
+                self.leer_datos_disco(a0, dst, verificar_aqui, (s, ino))?;
+                continue;
+            }
             let mut buf = vec![0u8; (a1 - a0) as usize];
             let verificar_aqui = verificar && (a1 - a0) % sector == 0;
             self.leer_datos_disco(a0, &mut buf, verificar_aqui, (s, ino))?;

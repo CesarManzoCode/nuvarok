@@ -117,6 +117,9 @@ impl<B: AparatoBloques> Volumen<B> {
                 return Err(self.corrupto(d, "bloque de índice (VCN)", vcn));
             }
         };
+        if let Some(nr) = f.atributos[i].no_res() {
+            self.dev.adelantar(&nr.runs, self.g.bytes_cluster as u64, off);
+        }
         let mut buf = vec![0u8; tam];
         let n = self.leer_atributo(&f.atributos[i], off, &mut buf)?;
         if n < tam {
