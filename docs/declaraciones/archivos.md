@@ -394,8 +394,8 @@ servicio consigo mismo.
 - **`ABRIR` con `NO_SEGUIR` sobre un enlace simbólico** da
   `DemasiadosSimbolicos` (como `O_NOFOLLOW`), y abrir con `CREAR` un enlace
   simbólico colgante da `YaExiste`: el nombre existe.
-- **Las conexiones se observan por nivel**: `drenar_paginador` no puede sacar del puerto hasta vaciarlo mientras haya una
-  petición sin leer ([E-283](../errores/E-283.md), sin arreglar).
+- **Las conexiones se observan por nivel**: con una petición sin leer, el puerto no queda vacío nunca. Por
+  eso `drenar_paginador` saca hasta una marca propia (`CLAVE_MARCA`) y guarda un paquete por clave ([E-283](../errores/E-283.md)).
 - **Un mapeo cubre el tamaño que tenía el archivo**; si crece, hay que volver
   a mapear. No pasar un mapeo del mismo servicio a `LEER_MEMORIA` ni a
   `ESCRIBIR_MEMORIA`.

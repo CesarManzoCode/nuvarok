@@ -49,7 +49,7 @@ use comun::archivos::ErrorArchivos;
 use crate::estado::{Ctx, Fallo, Mapeo, Salida, credencial_en};
 use crate::paginas::{IdVolumen, PAGINA, Secuencia};
 use crate::protocolo::{Peticion, mapear};
-use crate::servicio::{BASE_PAGINADOR, Servicio};
+use crate::servicio::{BASE_PAGINADOR, CLAVE_MARCA, Servicio};
 
 impl Servicio {
     pub(crate) fn op_mapear(&mut self, c: &Ctx, p: &Peticion) -> Result<Salida, Fallo> {
@@ -321,20 +321,36 @@ impl Servicio {
         self.marcar_escritas();
     }
 
-    /// Los paquetes `PAGINADOR_SUCIAS` ya están en el puerto cuando
-    /// `ConsultarSucias` vuelve: se sacan (los demás paquetes se atienden
-    /// enseguida si son del paginador, o se guardan para después).
+    /// Atiende los paquetes `PAGINADOR_SUCIAS`, que ya están en el puerto
+    /// cuando `ConsultarSucias` vuelve. Se pone una marca detrás de ellos y se
+    /// saca hasta encontrarla: el puerto puede no quedar vacío nunca, porque
+    /// una conexión con peticiones sin leer vuelve a él cada vez que se saca
+    /// (E-283). Los demás paquetes del paginador se atienden enseguida; de lo
+    /// demás se guarda un paquete por clave, que es lo único que se usa de él.
     fn drenar_paginador(&mut self) {
+        let mut puesta = false;
         loop {
+            if !puesta {
+                match self.puerto.encolar_usuario(CLAVE_MARCA, [0; 4]) {
+                    Ok(()) => puesta = true,
+                    // No cabe: se saca un paquete y se vuelve a intentar.
+                    Err(Error::SinRecursos) | Err(Error::SinMemoria) => {}
+                    Err(e) => {
+                        eprintln!("archivos: no se pudo marcar el puerto: {} ({:?})", e.nombre(), e);
+                        return;
+                    }
+                }
+            }
             match self.puerto.esperar_uno(Instante::ahora().plazo()) {
+                Ok(p) if p.clave == CLAVE_MARCA => return,
+                Ok(p) if p.clave >= BASE_PAGINADOR => self.atender_paginador(p),
                 Ok(p) => {
-                    if p.clave >= BASE_PAGINADOR {
-                        self.atender_paginador(p);
-                    } else {
+                    if !self.pendientes.iter().any(|x| x.clave == p.clave) {
                         self.pendientes.push_back(p);
                     }
                 }
-                Err(Error::PlazoVencido) | Err(Error::Interrumpido) => return,
+                Err(Error::Interrumpido) => {}
+                Err(Error::PlazoVencido) => return,
                 Err(e) => {
                     eprintln!("archivos: no se pudo sacar paquetes del puerto: {} ({:?})", e.nombre(), e);
                     return;
