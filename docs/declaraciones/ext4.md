@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ext4
 depende_de: [comun]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-039, D-045]
-errores: [E-076, E-095, E-096, E-097, E-098, E-099, E-276, E-279, E-282, E-284, E-290]
+errores: [E-076, E-095, E-096, E-097, E-098, E-099, E-276, E-279, E-282, E-284, E-290, E-294, E-295, E-296, E-297, E-298, E-299, E-300, E-301]
 zonas_protegidas:
   - ruta: usuario/ext4/src/diario.rs#reproducir_diario
     huella: ""
