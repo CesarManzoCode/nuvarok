@@ -213,6 +213,9 @@ impl Shell {
             "suspender" => return self.energia(energia::SUSPENDER),
             "salir" => {
                 self.salir = true;
+                if self.desde_linux {
+                    return Ok(());
+                }
                 return self.sistema.salir().map_err(|f| f.to_string());
             }
             "escritorio" => return self.sistema.escritorio().map_err(|f| f.to_string()),

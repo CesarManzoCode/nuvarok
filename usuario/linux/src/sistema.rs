@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 pub mod identidad;
 pub mod llamadas;
+pub mod sudo;
 pub mod vdso;
 
 pub use llamadas::atender;
@@ -29,8 +30,11 @@ pub struct Credenciales {
     /// Con lo que se llega a los archivos: el servicio `archivos` aplica la
     /// identidad de esta conexión, que siempre es la de `fsuid` y `fsgid`.
     pub archivos: Arc<archivos::Cliente>,
-    /// Viene de un super sudo levantado: puede ser cualquiera (conexión del dueño).
+    /// Viene del sudo o de un super sudo levantado: puede ser cualquiera (conexión de root).
     pub raiz: Option<Arc<archivos::Cliente>>,
+    /// El sudo que abrió un programa (`sudo::elevar`): `ancla` lo retira cuando
+    /// se sueltan las últimas credenciales que salen de él.
+    pub sudo: Option<Arc<sudo::Abierto>>,
     /// Su espacio de usuario; `None` = el de la distribución.
     pub espacio: Option<Arc<crate::procesos::espacios::EspacioUsuario>>,
 }

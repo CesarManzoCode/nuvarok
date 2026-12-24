@@ -937,6 +937,57 @@ impl Terminal {
         Ok(total)
     }
 
+    /// Escribe `texto` de parte de la personalidad, no de un programa.
+    pub fn decir(&self, texto: &str) {
+        self.estado.tomar().sacar_todo(texto.as_bytes());
+        self.lado.hay_salida(self);
+    }
+
+    /// Pregunta algo que no se ve al teclearlo, en nombre del programa que `h` va
+    /// a ejecutar. Lo tecleado antes se tira. `EACCES` si se contesta con el fin de
+    /// archivo.
+    pub fn pedir_clave(&self, h: &Hilo, pregunta: &str) -> Res<Vec<u8>> {
+        self.comprobar_fondo(h, num::TTIN)?;
+        let antes = {
+            let mut e = self.estado.tomar();
+            let antes = e.ajustes;
+            let mut nuevos = antes;
+            nuevos.entrada |= i::ICRNL;
+            nuevos.local = nuevos.local & !(l::ECHO | l::EXTPROC) | l::ICANON | l::ISIG | l::ECHONL;
+            e.vaciar_entrada();
+            e.cambiar_ajustes(nuevos);
+            antes
+        };
+        self.decir(pregunta);
+        let colas = [(&self.cola, ev::LECTURA | ev::ERROR | ev::COLGADO)];
+        let dado = esperar(h, &colas, None, || {
+            if let Err(x) = self.comprobar_fondo(h, num::TTIN) {
+                return Some(Err(x));
+            }
+            let mut e = self.estado.tomar();
+            if e.colgada {
+                return Some(Err(Errno::EIO));
+            }
+            let r = e.renglones.pop_front()?;
+            e.en_renglones = e.en_renglones.saturating_sub(r.len().max(1));
+            Some(Ok(r))
+        });
+        self.estado.tomar().cambiar_ajustes(antes);
+        let mut r = dado?;
+        match r.pop() {
+            Some(b'\n') => Ok(r),
+            // Un renglón cortado con `^D` vale sin su salto.
+            Some(b) => {
+                r.push(b);
+                Ok(r)
+            }
+            None => {
+                self.decir("\n");
+                Err(Errno::EACCES)
+            }
+        }
+    }
+
     /// Lo que está listo del lado del programa.
     fn listo(&self) -> u32 {
         let e = self.estado.tomar();

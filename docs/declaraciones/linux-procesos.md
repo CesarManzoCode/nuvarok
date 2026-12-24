@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/procesos.rs, usuario/linux/src/procesos/, usuario/linux/src/memoria.rs, usuario/linux/src/memoria/, usuario/linux/src/hilo.rs, usuario/linux/src/proceso.rs
 depende_de: [biblioteca, comun, llamadas, memoria, linux-sistema, linux-archivos, linux-red]
 decisiones: [D-011, D-021, D-029, D-031, D-035, D-059]
-errores: [E-308]
+errores: [E-308, E-309]
 zonas_protegidas:
   - ruta: usuario/linux/src/procesos/copia.rs#copiar
     huella: ""
@@ -40,6 +40,7 @@ zonas_protegidas:
   - Red: ligar y salir por puerto, TCP y UDP (`EACCES`). Enchufes abstractos y señales hacia fuera del dominio, `EPERM`.
   - Mirar dentro de otro proceso (`ptrace`, su memoria, `pidfd_getfd`, lo privado de `/proc`) solo hacia el mismo dominio o uno de más adentro.
   - Las banderas de registro se aceptan sin efecto: no hay auditoría.
+- El setuid y setgid de un archivo valen para quien ya es root o abre el sudo al ejecutar `sudo` o `su` (`linux-sistema`, [E-309](../errores/E-309.md)); a los demás se les ignora.
 - Espacios de nombres (`espacios.rs`), con `clone`, `clone3` y `unshare`: de usuario, de red y de comunicación. El de usuario da todas las capacidades sobre él y ninguna sobre la distribución; su mapa admite un solo renglón, el de quien lo creó con su mismo número (los identificadores no se traducen), y `setuid` y `setgid` de un archivo no valen dentro. Con él, `chroot` sin ser root.
 - Los demás espacios dan `EPERM`. `unshare(CLONE_NEWPID)` se acepta, pero después crear un proceso da `ENOMEM`, como en uno cuyo primer proceso ya murió. `setns` no entra en ninguno.
 - `Ctrl+T` en una terminal en modo canónico escribe en ella qué hace cada proceso de su sesión (`informe.rs`): la llamada en que está su hilo principal, desde cuándo y sobre qué descriptores, cuántos hilos hay en cada llamada, qué tiene en la pantalla y qué llamadas pidió que no existen.

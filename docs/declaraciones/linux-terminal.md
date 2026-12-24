@@ -4,8 +4,8 @@ tipo: declaracion
 capa: personalidad
 codigo: usuario/linux/src/terminal
 depende_de: [comun, biblioteca, entorno]
-decisiones: [D-011, D-016, D-029, D-031, D-035, D-044]
-errores: []
+decisiones: [D-011, D-016, D-029, D-031, D-035, D-044, D-060]
+errores: [E-309]
 zonas_protegidas:
   - ruta: usuario/linux/src/terminal/consola.rs#soltar
     huella: ""
@@ -34,6 +34,14 @@ Las terminales que ve un programa de Linux.
   no esta parte.
 - `pty.rs`: `/dev/ptmx`, `/dev/pts`, modo paquete, `/dev/tty` y `/dev/console`
   (los dos, la terminal de control de quien abre).
+
+- `nuvarok.rs`: `nuvarok [orden…]` desde un programa de Linux ([D-060](../decisiones/D-060.md)). El guion
+  escribe en `/dev/nuvarok` y lee el código; la petición va por el canal de
+  avisos del trabajo a quien prestó la terminal, si dijo que la atiende. Solo en
+  primer plano y en esa misma terminal: dentro de otra (tmux) da error
+  (2026-12-24, escrito, sin probar en la máquina real).
+- `Terminal::pedir_clave`: pregunta sin eco en nombre de la personalidad y deja
+  los ajustes como estaban; lo tecleado antes se tira.
 
 `Ctrl+T` con `ISIG` e `ICANON` no llega al programa: la terminal escribe
 `procesos::informe` (`linux-procesos`). En modo crudo es una tecla más.

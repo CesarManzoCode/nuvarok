@@ -102,7 +102,7 @@ pub static CATALOGO: [Distro; 3] = [
             espejos: &["http://deb.debian.org/debian/", "http://ftp.us.debian.org/debian/", "http://ftp.de.debian.org/debian/"],
             suite: "stable",
             arquitectura: "amd64",
-            paquetes: &["apt"],
+            paquetes: &["apt", "sudo"],
             seguridad: "http://security.debian.org/debian-security",
         }),
     },

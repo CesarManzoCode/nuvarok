@@ -27,7 +27,7 @@ use crate::memoria::llamadas::{Pedido, mapa};
 use crate::memoria::zonas::{GUARDA_PILA, MINIMA, PAGINA, TOPE, prot};
 use crate::proceso::TABLA;
 use crate::senales::{self, SenalesHilo, num};
-use crate::sistema::{Credenciales, identidad, limite, vdso};
+use crate::sistema::{Credenciales, identidad, limite, sudo, vdso};
 use crate::usuario::{self, Destino, FIN};
 
 /// Lo que devuelve un `exec` que salió bien, para `bucle`: sigue el hilo que
@@ -457,17 +457,21 @@ fn seguir_guiones(h: &Hilo, origen: &Origen<'_>, argumentos: &mut Vec<Vec<u8>>) 
     Ok(p)
 }
 
-/// Con qué credenciales queda, y si ganó privilegios. Solo un super sudo
-/// levantado puede ser otro; a los demás se les ignora, como en `nosuid`.
-fn credenciales(h: &Hilo, p: &Programa) -> Res<(Arc<Credenciales>, bool)> {
-    let c = h.credenciales();
+/// Con qué credenciales queda, y si ganó privilegios. Solo quien ya llegó como
+/// root puede ser otro, o quien abre el sudo con su contraseña al correr `sudo` o
+/// `su`; a los demás se les ignora, como en `nosuid`.
+fn credenciales(h: &Hilo, p: &Programa, argumentos: &[Vec<u8>]) -> Res<(Arc<Credenciales>, bool)> {
     let e = &p.estado;
+    let elevadas = if e.modo & SETUID != 0 && e.dueno == 0 { sudo::elevar(h, &p.lugar, argumentos)? } else { None };
+    let abrio = elevadas.is_some();
+    let c = elevadas.unwrap_or_else(|| h.credenciales());
     let vale = c.raiz.is_some() && c.espacio.is_none() && !con_opcion(&p.lugar, "nosuid") && !h.proceso.no_privilegios_nuevos.load(Ordering::SeqCst);
     let euid = (vale && e.modo & SETUID != 0).then_some(e.dueno);
     // Sin permiso de ejecutar para el grupo, ese bit es de otra cosa.
     let egid = (vale && e.modo & SETGID != 0 && e.modo & 0o010 != 0).then_some(e.grupo);
     let nuevas = identidad::con_ids(&c, euid, egid)?;
-    let seguro = nuevas.euid != nuevas.uid || nuevas.egid != nuevas.gid;
+    // El entorno es de quien lo llamó, aunque ya sea root del todo (`su`).
+    let seguro = abrio || nuevas.euid != nuevas.uid || nuevas.egid != nuevas.gid;
     Ok((nuevas, seguro))
 }
 
@@ -485,7 +489,7 @@ pub fn preparar(
     }
     let nombre = origen.nombre();
     let p = seguir_guiones(h, &origen, &mut argumentos)?;
-    let (nuevas, seguro) = credenciales(h, &p)?;
+    let (nuevas, seguro) = credenciales(h, &p, &argumentos)?;
     let elf = Elf::leer(h, &p)?;
     let interprete = match elf.interprete(h, &p)? {
         None => None,

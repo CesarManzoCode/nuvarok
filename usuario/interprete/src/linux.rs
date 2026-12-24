@@ -7,11 +7,11 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use entorno::ancla::{Ancla, proteccion};
 use entorno::distribuciones::{Avance, Distribuciones, Situacion, renglon_de_paso};
-use entorno::linux::{Final, Linux, Trabajo};
+use entorno::linux::{Aviso, Final, Linux, Peticion, Trabajo};
 use entorno::llamar::{Fallo, R};
 use entorno::sesion;
 use nv::interfaz::senales;
-use nv::tiempo::{Duracion, plazo_en};
+use nv::tiempo::{Duracion, Instante, plazo_en};
 use nv::{Canal, Error};
 
 use crate::ayuda;
@@ -19,6 +19,22 @@ use crate::consola::CORTADO;
 use crate::shell::{Es, Hecho, Shell};
 
 const SENAL_INTERRUPCION: i32 = 2;
+
+/// Una shell que acaba mal antes de esto no llegó a servir.
+const ARRANQUE_DE_SHELL: Duracion = Duracion::desde_s(2);
+
+/// `\n` también vuelve al principio, como espera el intérprete; en la de Linux
+/// solo baja.
+const MODO_NUVAROK: &str = "\x1b[20h";
+const MODO_LINUX: &str = "\x1b[20l";
+
+/// `a` como se escribe para que el intérprete la lea entera y sin sustituir nada.
+fn citar(a: &str) -> String {
+    if !a.is_empty() && a.chars().all(|c| c.is_alphanumeric() || "_-./:=@,+%".contains(c)) {
+        return String::from(a);
+    }
+    format!("'{}'", a.replace('\'', "'\\''"))
+}
 
 impl Shell {
     /// Pide algo a `linux`; si murió, le pide a `sistema` la que la reemplaza.
@@ -136,9 +152,69 @@ impl Shell {
             return Err(String::from("los programas no reciben «|» ni «<»; solo las órdenes del intérprete"));
         }
         let orden = argumentos.first().cloned().unwrap_or_default();
+        match self.trabajo_linux(distribucion, argumentos, con, es.salida.as_mut())? {
+            Final::Codigo(0) => Ok(()),
+            Final::Senal(SENAL_INTERRUPCION) => {
+                self.consola.cortar();
+                Err(String::from(CORTADO))
+            }
+            f @ Final::Codigo(_) => Err(format!("«{}» terminó con código {}", orden, f.como_codigo())),
+            f @ Final::Senal(s) => Err(format!("«{}» terminó por la señal {} (código {})", orden, s, f.como_codigo())),
+        }
+    }
+
+    /// La terminal de Linux de la persona. `false` si no se pudo abrir o acabó mal
+    /// nada más empezar: entonces queda la de Nuvarok.
+    pub fn terminal_de_linux(&mut self) -> bool {
+        if self.escritorio.is_none() {
+            self.consola.escribir("La terminal de Nuvarok se abre con «nuvarok»; «nuvarok escritorio» entra al escritorio.\n");
+        }
+        let empezo = Instante::ahora();
+        let como = match self.trabajo_linux("", &[], None, None) {
+            Ok(Final::Codigo(0)) => return true,
+            Ok(_) if Instante::ahora().duracion_desde(empezo) > ARRANQUE_DE_SHELL => return true,
+            Ok(f) => format!("terminó con código {}", f.como_codigo()),
+            Err(t) => t,
+        };
+        self.aviso(&format!("la terminal de Linux no se pudo usar: {}\nEsta es la de Nuvarok.", como));
+        false
+    }
+
+    /// `nuvarok [orden…]` desde un programa de Linux.
+    fn atender_peticion(&mut self, p: Peticion) {
+        self.consola.escribir(MODO_NUVAROK);
+        if !p.directorio.is_empty() && self.fs().atributos(&p.directorio).is_ok() {
+            self.dir = p.directorio.clone();
+        }
+        let antes = core::mem::replace(&mut self.desde_linux, true);
+        let bien = if p.orden.is_empty() {
+            self.consola.escribir("Nuvarok. «ayuda» dice las órdenes; «salir» vuelve a Linux.\n");
+            self.conversar();
+            true
+        } else {
+            let partes: Vec<String> = p.orden.iter().map(|a| citar(a)).collect();
+            self.correr(&partes.join(" "))
+        };
+        self.salir = false;
+        self.desde_linux = antes;
+        self.consola.escribir(MODO_LINUX);
+        p.contestar(u32::from(!bien));
+    }
+
+    /// Corre un trabajo de Linux en esta terminal y espera su final; sin
+    /// argumentos, la shell de la persona.
+    fn trabajo_linux(
+        &mut self,
+        distribucion: &str,
+        argumentos: &[String],
+        con: Option<Ancla>,
+        mut salida: Option<&mut Vec<u8>>,
+    ) -> Result<Final, String> {
+        let orden = argumentos.first().map_or("la terminal", String::as_str);
         let (columnas, filas) = self.consola.tamano();
         let trabajo = Trabajo {
             distribucion: String::from(distribucion),
+            nuvarok: self.consola.terminal.is_some() && salida.is_none(),
             argumentos: argumentos.to_vec(),
             entorno: self.entorno_orden.clone(),
             directorio: self.dir.clone(),
@@ -164,20 +240,17 @@ impl Shell {
                 l.ejecutar(&trabajo, suya, ancla.as_ref().map(|a| a.0.canal()), escritorio.as_ref())
             })
             .map_err(|f| format!("no se pudo correr «{}»: {}", orden, f))?;
-        if let Some((mio, suyo)) = terminal {
-            drop(suyo);
-            let fin = (en_marcha.0.manija(), senales::LEGIBLE | senales::PAR_CERRADO);
-            self.consola.atender(&mio, fin, None, es.salida.as_mut())?;
-        }
-        match en_marcha.esperar() {
-            Ok(Final::Codigo(0)) => Ok(()),
-            Ok(Final::Senal(SENAL_INTERRUPCION)) => {
-                self.consola.cortar();
-                Err(String::from(CORTADO))
+        let mia = terminal.map(|(mio, _)| mio);
+        loop {
+            if let Some(mio) = &mia {
+                let fin = (en_marcha.0.manija(), senales::LEGIBLE | senales::PAR_CERRADO);
+                self.consola.atender(mio, fin, None, salida.as_deref_mut())?;
             }
-            Ok(f @ Final::Codigo(_)) => Err(format!("«{}» terminó con código {}", orden, f.como_codigo())),
-            Ok(f @ Final::Senal(s)) => Err(format!("«{}» terminó por la señal {} (código {})", orden, s, f.como_codigo())),
-            Err(e) => Err(format!("linux se fue sin decir cómo terminó «{}»: {}", orden, e.nombre())),
+            match en_marcha.siguiente() {
+                Ok(Aviso::Final(f)) => return Ok(f),
+                Ok(Aviso::Nuvarok(p)) => self.atender_peticion(p),
+                Err(e) => return Err(format!("linux se fue sin decir cómo terminó «{}»: {}", orden, e.nombre())),
+            }
         }
     }
 
@@ -245,7 +318,7 @@ impl Shell {
                     return match fin {
                         Avance::Fallo(t) => Err(t),
                         Avance::SinEstrenar(t) => Err(format!(
-                            "quedó instalada, pero sin estrenar: {}\nSe vuelve a intentar con el primer «sudo».",
+                            "quedó instalada, pero sin estrenar: {}\nSe vuelve a intentar con «sudo true», en esta terminal de Nuvarok.",
                             t
                         )),
                         _ => {

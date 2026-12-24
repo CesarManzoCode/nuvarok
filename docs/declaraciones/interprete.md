@@ -4,7 +4,7 @@ tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones]
-decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058]
+decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
 ---
@@ -14,6 +14,10 @@ zonas_protegidas: []
 ## Qué hace y qué promete
 `interprete.elf`, el intérprete de órdenes de la consola. Sin argumentos
 atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
+- Con la personalidad de Linux y una distribución, la terminal es la shell de Linux de la persona ([D-060](../decisiones/D-060.md)); al salir de ella
+  se cierra la sesión o la ventana. Si no se puede abrir, o acaba mal antes de 2 s, dice por qué y queda la de Nuvarok.
+- `nuvarok` desde Linux abre este intérprete en la misma terminal y directorio, y `salir` vuelve; `nuvarok <orden…>` corre
+  solo esa orden y devuelve 0 o 1 (2026-12-24, escrito, sin probar en la máquina real).
 - Comillas, `\`, `;`, `&&`, `|` entre órdenes propias, `<` `>` `>>`,
   variables (`x=1`, `$x`, `$persona`, `$maquina`, `$dir`, `$inicio`,
   `$estado`), `~` y comodines `*` `?`. Una variable sin comillas no se parte
