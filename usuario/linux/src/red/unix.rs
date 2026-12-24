@@ -523,7 +523,7 @@ fn ruta_entera(h: &Hilo, ruta: &[u8]) -> Option<Vec<u8>> {
             Some(v)
         }
         // Con la raíz cambiada, lo que no se ve no existe.
-        Err(_) => (h.rutas().raiz.tomar().ruta == b"/").then(|| ruta.to_vec()),
+        Err(_) => (h.rutas().raiz().ruta == b"/").then(|| ruta.to_vec()),
     }
 }
 

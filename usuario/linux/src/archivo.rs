@@ -17,6 +17,8 @@ use biblioteca::Memoria;
 use biblioteca::sinc::Mutex;
 use comun::archivos::TipoNodo;
 
+use crate::archivos::montajes::Montaje;
+use crate::archivos::rutas::{Lugar, al_corriente};
 use crate::errno::{Errno, Res};
 use crate::espera::{Cola, ev};
 use crate::eventos::avisos_archivos::{avisar, en};
@@ -172,7 +174,7 @@ pub trait Nodo: Send + Sync {
         Err(Errno::EINVAL)
     }
     /// Enlaces que no se resuelven por su texto (`/proc/self/fd/3`, `/proc/self/exe`).
-    fn seguir(&self, _h: &Hilo) -> Option<Res<crate::archivos::rutas::Lugar>> {
+    fn seguir(&self, _h: &Hilo) -> Option<Res<Lugar>> {
         None
     }
     fn volumen(&self, _h: &Hilo) -> Res<EstadoVolumen> {
@@ -275,8 +277,8 @@ pub struct Abierto {
     banderas: AtomicU32,
     /// Con el candado tomado durante cada lectura y escritura que la mueve.
     pub posicion: Mutex<u64>,
-    /// De dónde salió, si tiene nombre.
-    pub lugar: Option<crate::archivos::rutas::Lugar>,
+    /// De dónde salió, si tiene nombre. Se lee con `lugar`, que lo pone al día.
+    lugar: Option<Mutex<Lugar>>,
     /// `F_SETOWN` y `F_SETSIG`.
     pub dueno: AtomicI32,
     pub senal: AtomicI32,
@@ -290,7 +292,7 @@ impl Drop for Abierto {
         if banderas & o::RUTA != 0 || !crate::eventos::avisos_archivos::vigilan() {
             return;
         }
-        let Some(lugar) = &self.lugar else { return };
+        let Some(lugar) = self.lugar() else { return };
         let Some(mundo) = lugar.montaje.as_ref().and_then(crate::mundo::de_montaje) else { return };
         let carpeta = crate::archivos::rutas::padre(&lugar.ruta);
         let nombre = crate::archivos::rutas::debajo_de(&lugar.ruta, carpeta).unwrap_or_default();
@@ -303,16 +305,29 @@ impl Drop for Abierto {
 }
 
 impl Abierto {
-    pub fn nuevo(archivo: Arc<dyn Archivo>, banderas: u32, lugar: Option<crate::archivos::rutas::Lugar>) -> Arc<Abierto> {
+    pub fn nuevo(archivo: Arc<dyn Archivo>, banderas: u32, lugar: Option<Lugar>) -> Arc<Abierto> {
         let quitar = o::CREAR | o::EXCLUSIVO | o::TRUNCAR | o::SIN_TERMINAL | o::CERRAR_AL_EJECUTAR;
         Arc::new(Abierto {
             archivo,
             banderas: AtomicU32::new(banderas & !quitar),
             posicion: Mutex::new(0),
-            lugar,
+            lugar: lugar.map(Mutex::new),
             dueno: AtomicI32::new(0),
             senal: AtomicI32::new(0),
         })
+    }
+
+    /// De dónde salió, tal como está ahora.
+    pub fn lugar(&self) -> Option<Lugar> {
+        self.lugar.as_ref().map(al_corriente)
+    }
+
+    pub fn tiene_lugar(&self) -> bool {
+        self.lugar.is_some()
+    }
+
+    pub fn montaje(&self) -> Option<Arc<Montaje>> {
+        self.lugar().and_then(|l| l.montaje)
     }
 
     pub fn banderas(&self) -> u32 {

@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-293]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -326,7 +326,7 @@ en el cuerpo ([D-035](../decisiones/D-035.md)). `ESTADISTICAS` devuelve los
 contadores de las dos cachés, del formato, del aparato y del servicio.
 `ENERGIA` devuelve el informe de energía como los demás servicios.
 
-Operaciones 34 a 40: `RESOLVER` (recorre una ruta sin seguir enlaces y
+Operaciones 34 a 43: `RESOLVER` (recorre una ruta sin seguir enlaces y
 devuelve a dónde llegó, el enlace o lo que falta; con `ABRIR` además abre o
 crea en la misma vuelta), `CREAR_NODO` (tuberías, enchufes y aparatos; estos,
 solo con todos los permisos), `LEER_EXTENDIDO`, `FIJAR_EXTENDIDO`,
@@ -334,7 +334,29 @@ solo con todos los permisos), `LEER_EXTENDIDO`, `FIJAR_EXTENDIDO`,
 (candados por tramos o enteros, de la conexión y la manija; se sueltan al
 cerrar; nunca se espera en el servicio) y `CREAR_SIN_NOMBRE` (archivo huérfano
 que después puede recibir nombre con `ENLAZAR` + `ABIERTO`, en formatos con
-`REVIVIR_HUERFANOS`). `RENOMBRAR` admite `SIN_REEMPLAZAR` e `INTERCAMBIAR`;
+`REVIVIR_HUERFANOS`), `UBICAR` (la ruta que tiene ahora algo abierto desde un
+directorio que lo contiene, subiendo por sus padres; lo que no es directorio, por
+el directorio donde está, y si tiene varios nombres no se sabe y es `NoExiste`;
+recorre las entradas de cada uno, así que se pide poco), y `CEDER` y `RECIBIR` (una
+conexión cede a propósito algo que tiene abierto y otra lo recibe como punto de
+partida, sin leer ni escribir y con sus propios permisos). Lo cedido se
+representa con un objeto del núcleo del que el servicio solo guarda el
+identificador: sin su manija no se puede recibir, vale una vez y se olvida al
+cerrarse lo abierto o su conexión. Si quien recibe tiene otro espacio de nombres,
+queda en el montaje que allí muestra lo mismo (`nombres.rs#montaje_para`): el de
+su zona solo si está dentro de ella, comprobado por identidad; un archivo que ya
+no está en el directorio donde se encontró cuenta como de fuera, y `RENOMBRAR`
+actualiza ese directorio en lo que esté abierto. `RESOLVER` con `COMPROBAR` mira
+antes que unos directorios abiertos sigan en su ruta; si no, contesta `MOVIDO` y
+no hace nada. Ni esa comprobación ni `UBICAR` piden permiso para recorrer la
+ruta: solo reconocen lo que quien pide ya tiene abierto, y si no se llega no
+dicen por qué. `RESOLVER` con `ABRIR` y `PUNTO` abre como punto de partida
+también lo que no es archivo ni directorio, sin leer ni escribir y sin tocar el
+aparato; un enlace, solo si está al final y se pide `NO_SEGUIR`. Con la ruta
+vacía sobre un enlace abierto contesta `ENLACE` y su destino. `INFO_VOLUMEN` con la
+ruta vacía es del propio archivo abierto. Todo esto, de
+[E-289](../errores/E-289.md) (2026-12-23, escrito, sin probar en la máquina
+real). `RENOMBRAR` admite `SIN_REEMPLAZAR` e `INTERCAMBIAR`;
 `ESCRIBIR` en `POSICION_FIN` agrega al final y devuelve dónde quedó. Cada
 conexión puede tener 65 536 archivos abiertos. Por un archivo abierto para
 escribir se cambia el tamaño sin volver a pedir permiso

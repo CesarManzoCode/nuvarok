@@ -125,7 +125,7 @@ fn espejo_de(a: &Abierto) -> Res<Option<Arc<Manija>>> {
     if r.manija == 0 {
         return Ok(None);
     }
-    Ok(Some(Arc::new(Manija { cliente: m.cliente.clone(), id: r.manija })))
+    Ok(Some(Manija::nueva(m.cliente.clone(), r.manija)))
 }
 
 /// Los tramos que cubren todos los candados, exclusivos donde alguno lo es.
