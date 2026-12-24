@@ -90,8 +90,15 @@ pub const REINTENTOS_SYN: u32 = 6;
 pub const REINTENTOS_SYNACK: u32 = 5;
 /// Retransmisiones de datos antes de rendirse.
 pub const REINTENTOS_DATOS: u32 = 12;
-/// Tamaño por omisión de los búferes.
+/// Tamaño por omisión del búfer de envío.
 pub const BUFER_POR_OMISION: usize = 256 * 1024;
+/// El de recepción, que es la ventana que se anuncia: por una red de celular,
+/// con decenas de ms de ida y vuelta, 256 KiB frenaban la descarga a unos
+/// 29 Mbit/s por conexión.
+pub const BUFER_RECEPCION_POR_OMISION: usize = 1024 * 1024;
+/// Capacidad que un búfer vacío conserva sin devolverla: soltarlo cada vez que
+/// se vacía obliga a volver a pedirlo con el segmento siguiente.
+pub(crate) const CAPACIDAD_EN_REPOSO: usize = 64 * 1024;
 /// No baja de lo que cabe en dos mensajes del canal del socket.
 pub const BUFER_MINIMO: usize = 64 * 1024;
 pub const BUFER_MAXIMO: usize = 4 * 1024 * 1024;
@@ -796,15 +803,13 @@ impl Tcb {
         self.rec.len()
     }
 
-    /// Hasta `max` bytes de lo recibido, sin sacarlos (se sacan con `consumir`).
-    pub fn ver(&self, max: usize) -> Vec<u8> {
+    /// Agrega a `v` hasta `max` bytes de lo recibido, sin sacarlos (se sacan con `consumir`).
+    pub fn ver_en(&self, max: usize, v: &mut Vec<u8>) {
         let n = max.min(self.rec.len());
         let (a, b) = self.rec.as_slices();
-        let mut v = Vec::with_capacity(n);
         let de_a = n.min(a.len());
         v.extend_from_slice(&a[..de_a]);
         v.extend_from_slice(&b[..n - de_a]);
-        v
     }
 
     /// La aplicación se quedó con `n` bytes: si eso abre la ventana lo bastante,
@@ -813,7 +818,7 @@ impl Tcb {
         let n = n.min(self.rec.len());
         self.rec.drain(..n);
         if self.rec.is_empty() {
-            self.rec.shrink_to(0);
+            self.rec.shrink_to(CAPACIDAD_EN_REPOSO);
         }
         let prometido = if mayor(self.rcv_adv, self.rcv_nxt) { self.rcv_adv.wrapping_sub(self.rcv_nxt) as usize } else { 0 };
         let umbral = (2 * self.mss_otro.min(self.mss_local)).min(self.cap_rec / 2).max(1);
