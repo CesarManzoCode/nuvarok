@@ -33,6 +33,7 @@ use crate::archivo::{
 };
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
+use crate::sistema::Credenciales;
 use crate::usuario::{Destino, Origen};
 
 /// El error de Linux de cada error del servicio.
@@ -80,9 +81,53 @@ pub fn errno(e: ErrorServicio) -> Errno {
 pub struct Manija {
     pub cliente: Arc<Cliente>,
     pub id: u32,
+    /// Lo mismo en las conexiones de otras identidades que lo usaron, con su
+    /// número allí (0 = no se le puede dar).
+    compartida: Mutex<Vec<(Arc<Cliente>, u32)>>,
 }
 
 impl Manija {
+    pub fn nueva(cliente: Arc<Cliente>, id: u32) -> Arc<Manija> {
+        Arc::new(Manija { cliente, id, compartida: Mutex::new(Vec::new()) })
+    }
+
+    /// Su número en la conexión de `c`. Si la abrió otra identidad del mismo
+    /// dueño, la conexión de la que salieron las dos se lo da, una sola vez.
+    fn numero_en(&self, c: &Credenciales) -> Option<u32> {
+        if Arc::ptr_eq(&self.cliente, &c.archivos) {
+            return Some(self.id);
+        }
+        let raiz = c.raiz.as_ref()?;
+        let anotado = |v: &[(Arc<Cliente>, u32)]| v.iter().find(|(x, _)| Arc::ptr_eq(x, &c.archivos)).map(|(_, id)| *id);
+        let hay = anotado(&self.compartida.tomar());
+        let id = match hay {
+            Some(id) => id,
+            None => {
+                let nuevo = match raiz.compartir(self.id, &self.cliente, &c.archivos) {
+                    Ok(id) => id,
+                    Err(e) if e.es(ErrorArchivos::SinPermiso) => 0,
+                    Err(_) => return None,
+                };
+                let mut v = self.compartida.tomar();
+                match anotado(&v) {
+                    // Otro hilo lo pidió a la vez: sobra el de este.
+                    Some(otro) => {
+                        drop(v);
+                        if nuevo != 0 {
+                            let _ = c.archivos.cerrar(nuevo);
+                        }
+                        otro
+                    }
+                    None => {
+                        v.push((c.archivos.clone(), nuevo));
+                        nuevo
+                    }
+                }
+            }
+        };
+        (id != 0).then_some(id)
+    }
+
     fn archivo(&self) -> ManuallyDrop<archivos::cliente::Archivo<'_>> {
         self.cliente.prestar(self.id)
     }
@@ -92,6 +137,11 @@ impl Drop for Manija {
     fn drop(&mut self) {
         // Si la conexión se revocó, el servicio ya lo cerró.
         let _ = self.cliente.cerrar(self.id);
+        for (cliente, id) in self.compartida.tomar().drain(..) {
+            if id != 0 {
+                let _ = cliente.cerrar(id);
+            }
+        }
     }
 }
 
@@ -235,31 +285,32 @@ impl Real {
         &self.ruta
     }
 
-    pub fn manija(&self) -> Option<&Arc<Manija>> {
-        self.manija.as_ref()
+    /// Su propia apertura, si está abierto él y no un directorio de arriba.
+    pub fn abierto(&self) -> Option<&Arc<Manija>> {
+        self.manija.as_ref().filter(|_| self.bajo.is_empty())
     }
 
-    /// Cómo pedirlo por la conexión `c`: desde el archivo abierto si es de ella,
-    /// o por su ruta.
-    pub fn base(&self, c: &Arc<Cliente>) -> (u32, &[u8]) {
-        match &self.manija {
-            Some(m) if Arc::ptr_eq(&m.cliente, c) => (m.id, &self.bajo),
-            _ => (0, &self.ruta),
+    /// Cómo pedirlo por la conexión de `c`: desde el archivo abierto, o por su
+    /// ruta si no lo hay o no se le puede dar a ella.
+    pub fn base(&self, c: &Credenciales) -> (u32, &[u8]) {
+        match self.manija.as_ref().and_then(|m| m.numero_en(c)) {
+            Some(id) => (id, &self.bajo),
+            None => (0, &self.ruta),
         }
     }
 
     /// Cómo pedir `nombre` dentro de él.
-    pub fn dentro(&self, c: &Arc<Cliente>, nombre: &[u8]) -> (u32, Vec<u8>) {
-        match &self.manija {
-            Some(m) if Arc::ptr_eq(&m.cliente, c) => (m.id, self.desde_manija(nombre)),
-            _ => (0, unir(&self.ruta, nombre)),
+    pub fn dentro(&self, c: &Credenciales, nombre: &[u8]) -> (u32, Vec<u8>) {
+        match self.manija.as_ref().and_then(|m| m.numero_en(c)) {
+            Some(id) => (id, self.desde_manija(nombre)),
+            None => (0, unir(&self.ruta, nombre)),
         }
     }
 
     /// Los atributos tal como están, sin gastar ni usar los recientes.
     fn mirar(&self, h: &Hilo) -> Res<Resuelto> {
         let c = h.credenciales();
-        let (base, ruta) = self.base(&c.archivos);
+        let (base, ruta) = self.base(&c);
         mirar(&c.archivos, base, ruta)
     }
 
@@ -291,7 +342,7 @@ impl Nodo for Real {
 
     fn abrir(self: Arc<Self>, h: &Hilo, banderas: u32) -> Res<Arc<dyn Archivo>> {
         let c = h.credenciales();
-        let (base, ruta) = self.base(&c.archivos);
+        let (base, ruta) = self.base(&c);
         let r = c.archivos.resolver(base, ruta, resolver::ABRIR | opciones_de(banderas), 0).map_err(errno)?;
         if r.codigo != resolver::LLEGO {
             return Err(if r.codigo == resolver::ENLACE { Errno::ELOOP } else { Errno::ENOENT });
@@ -305,7 +356,7 @@ impl Nodo for Real {
             return Ok(());
         }
         let c = h.credenciales();
-        let (base, ruta) = self.base(&c.archivos);
+        let (base, ruta) = self.base(&c);
         if ruta.is_empty() && base != 0 {
             c.archivos.prestar(base).cambiar(&cambios, tiempos_ahora).map_err(errno)?;
         } else {
@@ -320,7 +371,7 @@ impl Nodo for Real {
 
     fn buscar(&self, h: &Hilo, nombre: &[u8]) -> Res<Arc<dyn Nodo>> {
         let c = h.credenciales();
-        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        let (base, ruta) = self.dentro(&c, nombre);
         let r = mirar(&c.archivos, base, &ruta)?;
         let estado = estado_desde(&r.atributos, r.volumen);
         Ok(self.bajar(nombre, Some(estado), None))
@@ -328,7 +379,7 @@ impl Nodo for Real {
 
     fn crear(&self, h: &Hilo, nombre: &[u8], modo_pedido: u32, aparato: u64) -> Res<Arc<dyn Nodo>> {
         let c = h.credenciales();
-        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        let (base, ruta) = self.dentro(&c, nombre);
         let permisos = modo_pedido & 0o7777;
         let tipo = match modo_pedido & modo::TIPO {
             0 | modo::REGULAR => TipoNodo::Archivo,
@@ -360,22 +411,22 @@ impl Nodo for Real {
 
     fn crear_enlace(&self, h: &Hilo, nombre: &[u8], destino: &[u8]) -> Res<()> {
         let c = h.credenciales();
-        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        let (base, ruta) = self.dentro(&c, nombre);
         c.archivos.crear_simbolico_en(base, &ruta, destino).map_err(sin_soporte_es_eperm)
     }
 
     fn enlazar(&self, h: &Hilo, nombre: &[u8], existente: &Arc<dyn Nodo>) -> Res<()> {
         let existente = existente.como_cualquiera().downcast_ref::<Real>().ok_or(Errno::EXDEV)?;
         let c = h.credenciales();
-        let (base, ruta) = self.dentro(&c.archivos, nombre);
-        let (base_e, ruta_e) = existente.base(&c.archivos);
+        let (base, ruta) = self.dentro(&c, nombre);
+        let (base_e, ruta_e) = existente.base(&c);
         let opciones = if ruta_e.is_empty() && base_e != 0 { enlazar::ABIERTO } else { 0 };
         c.archivos.enlazar_en(base_e, ruta_e, base, &ruta, opciones).map_err(sin_soporte_es_eperm)
     }
 
     fn quitar(&self, h: &Hilo, nombre: &[u8], directorio: bool) -> Res<()> {
         let c = h.credenciales();
-        let (base, ruta) = self.dentro(&c.archivos, nombre);
+        let (base, ruta) = self.dentro(&c, nombre);
         c.archivos.borrar_en(base, &ruta, directorio).map_err(errno)?;
         // Lo que quedaba mapeado sin usarse ya no retiene el espacio.
         soltar_mapeos_sin_uso();
@@ -393,8 +444,8 @@ impl Nodo for Real {
             _ => return Err(Errno::EINVAL),
         };
         let c = h.credenciales();
-        let (base, ruta) = self.dentro(&c.archivos, nombre);
-        let (base_a, ruta_a) = a.dentro(&c.archivos, nuevo);
+        let (base, ruta) = self.dentro(&c, nombre);
+        let (base_a, ruta_a) = a.dentro(&c, nuevo);
         c.archivos.renombrar_en(base, &ruta, base_a, &ruta_a, opciones).map_err(errno)?;
         soltar_mapeos_sin_uso();
         Ok(())
@@ -418,11 +469,7 @@ impl Nodo for Real {
 
     fn volumen(&self, h: &Hilo) -> Res<EstadoVolumen> {
         let c = h.credenciales();
-        // El servicio no acepta aquí la ruta vacía: lo abierto va por su ruta.
-        let (base, ruta) = match self.base(&c.archivos) {
-            (_, []) => (0, self.ruta()),
-            b => b,
-        };
+        let (base, ruta) = self.base(&c);
         let i = c.archivos.info_volumen_en(base, ruta).map_err(errno)?;
         let tipo = match i.formato.as_str() {
             "ext2" | "ext3" | "ext4" => 0xEF53,
@@ -447,7 +494,7 @@ impl Nodo for Real {
 
     fn atributo_extendido(&self, h: &Hilo, nombre: &[u8]) -> Res<Vec<u8>> {
         let c = h.credenciales();
-        let (base, ruta) = self.base(&c.archivos);
+        let (base, ruta) = self.base(&c);
         c.archivos.leer_extendido(base, ruta, nombre, abrir::NO_SEGUIR).map_err(errno)?.ok_or(Errno::ENODATA)
     }
 
@@ -462,7 +509,7 @@ impl Nodo for Real {
             opciones |= extendido::REEMPLAZAR;
         }
         let c = h.credenciales();
-        let (base, ruta) = self.base(&c.archivos);
+        let (base, ruta) = self.base(&c);
         let estaba = c.archivos.fijar_extendido(base, ruta, nombre, valor, opciones).map_err(errno)?;
         if !estaba && (valor.is_none() || banderas & REEMPLAZAR != 0) {
             return Err(Errno::ENODATA);
@@ -472,7 +519,7 @@ impl Nodo for Real {
 
     fn atributos_extendidos(&self, h: &Hilo) -> Res<Vec<Vec<u8>>> {
         let c = h.credenciales();
-        let (base, ruta) = self.base(&c.archivos);
+        let (base, ruta) = self.base(&c);
         match c.archivos.listar_extendidos(base, ruta, abrir::NO_SEGUIR).map_err(errno) {
             // Un formato que no los guarda no tiene ninguno.
             Err(Errno::EOPNOTSUPP) => Ok(Vec::new()),
@@ -527,7 +574,7 @@ pub fn abrir_resuelto(
 ) -> Res<(Arc<dyn Archivo>, Arc<Real>)> {
     let estado = estado_desde(&r.atributos, r.volumen);
     if r.manija != 0 {
-        let manija = Arc::new(Manija { cliente: cliente.clone(), id: r.manija });
+        let manija = Manija::nueva(cliente.clone(), r.manija);
         let abierto = RealAbierto {
             manija: manija.clone(),
             aparato: estado.aparato,

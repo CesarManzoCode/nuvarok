@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos
 depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
-errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283]
+errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289]
 zonas_protegidas:
   - ruta: usuario/archivos/src/protocolo.rs#formas
     huella: ""
@@ -326,7 +326,7 @@ en el cuerpo ([D-035](../decisiones/D-035.md)). `ESTADISTICAS` devuelve los
 contadores de las dos cachés, del formato, del aparato y del servicio.
 `ENERGIA` devuelve el informe de energía como los demás servicios.
 
-Operaciones 34 a 40: `RESOLVER` (recorre una ruta sin seguir enlaces y
+Operaciones 34 a 42: `RESOLVER` (recorre una ruta sin seguir enlaces y
 devuelve a dónde llegó, el enlace o lo que falta; con `ABRIR` además abre o
 crea en la misma vuelta), `CREAR_NODO` (tuberías, enchufes y aparatos; estos,
 solo con todos los permisos), `LEER_EXTENDIDO`, `FIJAR_EXTENDIDO`,
@@ -334,7 +334,16 @@ solo con todos los permisos), `LEER_EXTENDIDO`, `FIJAR_EXTENDIDO`,
 (candados por tramos o enteros, de la conexión y la manija; se sueltan al
 cerrar; nunca se espera en el servicio) y `CREAR_SIN_NOMBRE` (archivo huérfano
 que después puede recibir nombre con `ENLAZAR` + `ABIERTO`, en formatos con
-`REVIVIR_HUERFANOS`). `RENOMBRAR` admite `SIN_REEMPLAZAR` e `INTERCAMBIAR`;
+`REVIVIR_HUERFANOS`), `UBICAR` (la ruta que tiene ahora un directorio abierto
+desde otro que lo contiene, subiendo por sus padres; recorre las entradas de cada
+uno, así que solo se pide cuando algo se movió) y `COMPARTIR` (da a otra conexión
+lo abierto, sin leer ni escribir, como punto de partida; lo pide solo quien es o
+creó a las dos, la misma regla de `REVOCAR`, y dentro de un mismo espacio de
+nombres). `RESOLVER` con `COMPROBAR` mira antes que unos directorios abiertos
+sigan en su ruta; si no, contesta `MOVIDO` y no hace nada. `INFO_VOLUMEN` con la
+ruta vacía es del propio archivo abierto. Todo esto, de
+[E-289](../errores/E-289.md) (2026-12-23, escrito, sin probar en la máquina
+real). `RENOMBRAR` admite `SIN_REEMPLAZAR` e `INTERCAMBIAR`;
 `ESCRIBIR` en `POSICION_FIN` agrega al final y devuelve dónde quedó. Cada
 conexión puede tener 65 536 archivos abiertos. Por un archivo abierto para
 escribir se cambia el tamaño sin volver a pedir permiso

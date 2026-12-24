@@ -360,7 +360,7 @@ impl Servicio {
 
     /// Si `ascendiente` es la conexión `clave` o está en su cadena de
     /// creadores.
-    fn es_ascendiente(&self, ascendiente: u64, clave: u64) -> bool {
+    pub(crate) fn es_ascendiente(&self, ascendiente: u64, clave: u64) -> bool {
         let mut actual = self.creador_de(clave);
         // La cadena no puede dar más vueltas que conexiones hay (no hay
         // ciclos: un creador siempre es anterior a lo que crea).

@@ -124,7 +124,8 @@ pub mod operacion {
     pub const DESMONTAR: u32 = 22;
     /// Lista los montajes del espacio de nombres de la conexión.
     pub const MONTAJES: u32 = 23;
-    /// `manija` = base; cuerpo: ruta de algo dentro del volumen.
+    /// `manija` = base; cuerpo: ruta de algo dentro del volumen (vacía = el
+    /// propio archivo abierto).
     pub const INFO_VOLUMEN: u32 = 24;
     /// Otra conexión, con otra credencial (y, si se pide, otro espacio de
     /// nombres). Adjunta el extremo del canal que quedará como conexión.
@@ -192,6 +193,19 @@ pub mod operacion {
     /// con `enlazar::ABIERTO` le da nombre. Respuesta como `ABRIR`.
     /// `NoSoportado` si el formato no puede dar nombre a lo que no lo tiene.
     pub const CREAR_SIN_NOMBRE: u32 = 40;
+    /// Dónde está ahora un directorio abierto (`manija`), aunque lo hayan
+    /// movido: `a` = base y cuerpo: ruta (sin enlaces; vacía = la propia base)
+    /// de un directorio que lo contiene. Cuerpo de la respuesta: la ruta desde
+    /// ese directorio (vacía si son el mismo). `NoExiste` si no está debajo.
+    pub const UBICAR: u32 = 41;
+    /// Da a una conexión lo que otra tiene abierto, solo como punto de partida:
+    /// sin leer ni escribir, y con los permisos de quien lo recibe en lo que
+    /// haga con él. `manija` = archivo abierto de la conexión de clave `a`;
+    /// `b` = clave de la que lo recibe. Solo lo pide quien es, o creó
+    /// (directamente o no), a las dos, y solo en un mismo espacio de nombres:
+    /// si no, `SinPermiso`. Respuesta: `a` = su número en la que lo recibe, que
+    /// lo cierra aparte.
+    pub const COMPARTIR: u32 = 42;
 }
 
 /// `Peticion::opciones` de `RESOLVER` (además de `abrir::*`) y lo que dice su
@@ -204,6 +218,14 @@ pub mod resolver {
     pub const FALTA: u32 = 2;
     /// Faltaba, y se creó y abrió.
     pub const CREADO: u32 = 3;
+    /// Antes de nada comprueba que unos directorios abiertos sigan donde se
+    /// cree. Tras la ruta van la cantidad (u32) y de cada uno: el archivo
+    /// abierto (u32), y la base (u32) y la ruta (vacía = la propia base) donde
+    /// debe estar. Uno sin ningún nombre ya no está en ninguna parte: vale.
+    pub const COMPROBAR: u32 = 1 << 17;
+    /// Con `COMPROBAR`: alguno ya no está ahí, y no se hizo nada. Los atributos
+    /// son los suyos.
+    pub const MOVIDO: u32 = 4;
 }
 
 /// `Peticion::opciones` de `ENLAZAR`.

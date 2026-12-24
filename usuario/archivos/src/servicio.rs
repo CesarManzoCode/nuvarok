@@ -255,6 +255,8 @@ fn nombre_de_operacion(op: u32) -> &'static str {
         operacion::LISTAR_EXTENDIDOS => "listar atributos extendidos",
         operacion::BLOQUEAR => "bloquear",
         operacion::CREAR_SIN_NOMBRE => "crear sin nombre",
+        operacion::UBICAR => "ubicar",
+        operacion::COMPARTIR => "compartir lo abierto",
         _ => "operación desconocida",
     }
 }
@@ -589,6 +591,8 @@ impl Servicio {
             operacion::LISTAR_EXTENDIDOS => self.op_listar_extendidos(c, p, l),
             operacion::BLOQUEAR => self.op_bloquear(c, p, l),
             operacion::CREAR_SIN_NOMBRE => self.op_crear_sin_nombre(c, p, l),
+            operacion::UBICAR => self.op_ubicar(c, p, l),
+            operacion::COMPARTIR => self.op_compartir(c, p),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         }
     }

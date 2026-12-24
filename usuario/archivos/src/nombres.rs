@@ -216,6 +216,62 @@ impl Servicio {
         Ok(Ubicacion { montaje: actual.montaje, nodo })
     }
 
+    /// La ruta de `u` (un directorio) desde `raiz`, subiendo por sus padres:
+    /// los dos se reconocen por su ubicación, no por un nombre. `NoExiste` si
+    /// `u` no está debajo de `raiz`.
+    pub(crate) fn camino_desde(&mut self, raiz: Ubicacion, u: Ubicacion) -> Result<Vec<u8>, ErrorArchivos> {
+        let mut nombres: Vec<Vec<u8>> = Vec::new();
+        let mut largo = 0usize;
+        let mut actual = u;
+        while actual != raiz {
+            let m = self.montajes.get(&actual.montaje).ok_or(ErrorArchivos::NodoInvalido)?;
+            if actual.nodo == m.raiz {
+                actual = m.padre.filter(|_| !m.desmontando).ok_or(ErrorArchivos::NoExiste)?;
+                continue;
+            }
+            let arriba = Ubicacion { montaje: actual.montaje, nodo: self.buscar_en(actual, b"..")? };
+            // La raíz del volumen, por fuera del directorio que se montó.
+            if arriba == actual {
+                return Err(ErrorArchivos::NoExiste);
+            }
+            let nombre = self.nombre_en(arriba, actual.nodo)?;
+            largo += nombre.len() + 1;
+            if largo > MAX_RUTA {
+                return Err(ErrorArchivos::NombreLargo);
+            }
+            nombres.push(nombre);
+            actual = arriba;
+        }
+        nombres.reverse();
+        Ok(nombres.join(&b'/'))
+    }
+
+    /// Con qué nombre está `nodo` en `dir`.
+    fn nombre_en(&mut self, dir: Ubicacion, nodo: Nodo) -> Result<Vec<u8>, ErrorArchivos> {
+        let vid = self.montajes.get(&dir.montaje).ok_or(ErrorArchivos::NodoInvalido)?.volumen;
+        let h = self.hora;
+        let vol = self.volumenes.get_mut(&vid).ok_or(ErrorArchivos::NodoInvalido)?;
+        let fs = vol.volumen.como_sistema();
+        fs.poner_hora(h);
+        let mut hallado: Option<Vec<u8>> = None;
+        let mut posicion = 0u64;
+        loop {
+            let r = fs.leer_directorio(dir.nodo, posicion, &mut |e| {
+                if e.nodo == nodo && e.nombre != b"." && e.nombre != b".." {
+                    hallado = Some(e.nombre.to_vec());
+                }
+                hallado.is_none()
+            })?;
+            if let Some(nombre) = hallado {
+                return Ok(nombre);
+            }
+            if r.termino || r.siguiente == posicion {
+                return Err(ErrorArchivos::NoExiste);
+            }
+            posicion = r.siguiente;
+        }
+    }
+
     /// Recorre una ruta (ver el comentario del módulo).
     pub(crate) fn caminar(
         &mut self,
