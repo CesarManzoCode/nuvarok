@@ -33,6 +33,8 @@ pub struct Recursos {
 }
 
 const CLAVE_ENERGIA: u64 = 1;
+/// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
+const CLAVE_SALIDA: u64 = 2;
 /// Claves de las conexiones: desde esta.
 const CLAVE_CONEXION: u64 = 1 << 32;
 /// Clave del fin de la retirada de un almacén: esta más su id.
@@ -140,7 +142,7 @@ struct Servicio {
     politica: Politica,
     almacenes: Vec<Almacen>,
     conexiones: Vec<Conexion>,
-    suscriptores: Vec<Canal>,
+    suscriptores: Vec<nv::canal::Buzon>,
     vigilados: Vec<Vigilado>,
     limites: Vec<LimiteGrupo>,
     /// Procesos excluidos (identificadores).
@@ -170,7 +172,7 @@ impl Servicio {
     }
 
     fn avisar(&mut self, texto: String) {
-        self.suscriptores.retain(|c| c.escribir(texto.as_bytes()) != Err(Error::ParCerrado));
+        self.suscriptores.retain_mut(|c| c.enviar(texto.as_bytes()) != Err(Error::ParCerrado));
         self.anotar(texto);
     }
 
@@ -899,7 +901,7 @@ impl Servicio {
             }
             operacion::SUSCRIBIR => {
                 let canal = Self::canal(&mut manijas)?;
-                self.suscriptores.push(canal);
+                self.suscriptores.push(nv::canal::Buzon::nuevo(canal));
                 listo(0)
             }
             operacion::ENERGIA => {
@@ -1097,6 +1099,7 @@ impl Servicio {
         loop {
             let ocioso = self.almacenes.is_empty() && self.vigilados.is_empty();
             let plazo = if ocioso { PLAZO_INFINITO } else { plazo_en(RITMO) };
+            nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, self.suscriptores.iter_mut());
             match self.puerto.esperar_varios(64, plazo) {
                 Ok(paquetes) => {
                     for q in paquetes {

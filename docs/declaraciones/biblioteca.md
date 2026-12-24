@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/biblioteca
 depende_de: [comun, nucleo, reloj]
 decisiones: [D-029, D-030, D-059]
-errores: [E-048, E-264]
+errores: [E-048, E-264, E-288]
 zonas_protegidas:
   - ruta: usuario/biblioteca/src/llamada.rs#syscall
     huella: ""
@@ -320,6 +320,8 @@ Ver [nucleo-ancla](nucleo-ancla.md).
   `longjmp`) debe usar las instrucciones de pila sombra o recibirá #CP.
 
 **`medir`** ([medicion](medicion.md), opción de arranque `medir`): `anotar`, `hito`, `Tabla` (veces, total y máximo por lugar), `contadores` y `contador`. `Canal` mide solo, para todos los servicios, cuánto pasa entre leer una petición y contestarla; la operación es el primer `u32` de todo protocolo. Sin la opción cuesta una lectura atómica.
+
+Para mandar sin perder datos: `Canal::escribir_esperando` en quien puede esperar; `canal::Buzon` y `vaciar_buzones` (antes de dormir, con una clave del puerto solo para eso) en un servicio que no. El buzón guarda hasta 4096 mensajes. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 - Los cuerpos de las funciones, mientras cumplan la interfaz de

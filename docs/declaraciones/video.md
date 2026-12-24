@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/base/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs
 depende_de: [comun, biblioteca, administrador, aparatos, consola, llamadas, video-atom, video-edid, video-pantalla, video-gpu, video-aceleracion, video-dibujo, sonido]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-052]
-errores: [E-193, E-201, E-272]
+errores: [E-193, E-201, E-272, E-288]
 zonas_protegidas:
   - ruta: usuario/video/src/base/memoria.rs#Vram
     huella: ""
@@ -116,6 +116,8 @@ testigo en la memoria de video y guarda la tabla de la GART. Al volver:
   clientes y lo que había en la memoria de video se pierden.
 En los dos casos se vuelve a programar el modo fijado (o el del firmware) y se
 avisa `RECUPERADO` (`a` = 1 si se perdió la memoria de video).
+
+Los avisos de un suscriptor lento se guardan en su buzón y salen cuando hay lugar, menos el vsync, que lo repone el siguiente. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 Textos del informe, operaciones nuevas del protocolo y plazos.

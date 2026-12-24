@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/configuracion
 depende_de: [comun, biblioteca, entorno, archivos, usuarios]
 decisiones: [D-009, D-029, D-033, D-035]
-errores: [E-236, E-261]
+errores: [E-236, E-261, E-288]
 zonas_protegidas:
   - ruta: usuario/configuracion/src/servicio.rs#evaluar
     huella: ""
@@ -42,6 +42,8 @@ cada cambio se aplica sin reconstruir (D-033).
   haya en el archivo.
 
 El servicio solo decide lo que rige: aplicar cada valor es de quien se suscribe.
+
+Los avisos de cambios a un suscriptor lento se guardan en su buzón y salen cuando hay lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
 ## Se toca libremente
 Las explicaciones, recetas y claves del esquema.

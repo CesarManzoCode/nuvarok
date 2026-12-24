@@ -95,7 +95,10 @@ impl Consola {
                 Ok(m) => {
                     self.rejilla.escribir(&String::from_utf8_lossy(&m.datos));
                     let respuestas = self.rejilla.respuestas();
-                    self.mandar_todas(respuestas);
+                    // Uno que pregunta sin leer no hace crecer la cola sin fin.
+                    if self.pendientes.len() < 4096 {
+                        self.mandar_todas(respuestas);
+                    }
                     cambio = true;
                 }
                 Err(Error::DebeEsperar) => return (cambio, false),

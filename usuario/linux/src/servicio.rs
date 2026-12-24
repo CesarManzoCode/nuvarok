@@ -328,7 +328,7 @@ impl Voz {
             // Si la terminal se cerró, ya no hay a quién decirlo.
             // En la terminal de Linux `\n` solo baja; con `\r` vale en los
             // dos modos (E-278).
-            Voz::Terminal(c) => drop(c.escribir(format!("{}\r\n", texto).as_bytes())),
+            Voz::Terminal(c) => drop(c.escribir_esperando(format!("{}\r\n", texto).as_bytes(), plazo_en(Duracion::desde_s(30)))),
             Voz::Registro => nv::println!("linux: {}", texto),
             Voz::Avance(c) => drop(c.escribir(&Avance::Paso { texto: String::from(texto), hecho: 0, total: 0 }.bytes())),
         }
@@ -651,13 +651,7 @@ fn estrenar_nueva(distribucion: String, manijas: Vec<ManijaRecibida>) -> R<Conte
 
 /// El último mensaje: espera a que haya lugar.
 fn decir_final(avisos: &Canal, fin: &Avance) {
-    let bytes = fin.bytes();
-    let plazo = plazo_en(Duracion::desde_s(30));
-    while let Err(Error::DebeEsperar) = avisos.escribir(&bytes) {
-        if avisos.esperar(senales::ESCRIBIBLE | senales::PAR_CERRADO, plazo).is_err_and(|e| e != Error::Interrumpido) {
-            break;
-        }
-    }
+    let _ = avisos.escribir_esperando(&fin.bytes(), plazo_en(Duracion::desde_s(30)));
 }
 
 fn estreno_con_prueba(nombre: &str, root: archivos::Cliente, avisos: &Canal, guardada: &Arc<Mutex<Vec<u8>>>) -> Result<(), Corte> {

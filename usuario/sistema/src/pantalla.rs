@@ -110,9 +110,9 @@ impl Terminal {
         };
         let mut rejilla = Rejilla::nueva(columnas, filas);
         rejilla.con_espejo();
-        let t = Terminal { canal, clave, pendiente: Vec::new(), rejilla: RefCell::new(rejilla) };
+        let mut t = Terminal { canal, clave, pendiente: Vec::new(), rejilla: RefCell::new(rejilla) };
         // Es siempre el primer mensaje.
-        let _ = t.canal.escribir(&medida.bytes());
+        t.enviar(medida);
         t
     }
 
@@ -138,7 +138,7 @@ impl Terminal {
     }
 
     /// Escribe lo que haya; `false` si el otro lado se cerró.
-    pub fn mostrar(&self) -> bool {
+    pub fn mostrar(&mut self) -> bool {
         // Con tope por vuelta: un programa que no para de escribir no puede
         // dejar sin atender el teclado.
         for _ in 0..64 {
@@ -148,10 +148,12 @@ impl Terminal {
                     rejilla.escribir(&String::from_utf8_lossy(&m.datos));
                     // Un error de la consola no se puede decir en la consola.
                     let _ = nv::consola::escribir(&rejilla.tomar_espejo());
-                    for respuesta in rejilla.respuestas() {
-                        // Un programa que no lee pierde lo que pidió.
-                        let _ = self.canal.escribir(&respuesta.bytes());
+                    // Uno que pregunta sin leer no hace crecer la cola sin fin.
+                    if self.pendiente.len() < 4096 {
+                        self.pendiente.extend(rejilla.respuestas());
                     }
+                    drop(rejilla);
+                    self.vaciar();
                 }
                 Err(nv::Error::DebeEsperar) => return true,
                 Err(_) => return false,
