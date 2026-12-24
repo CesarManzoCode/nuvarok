@@ -1,6 +1,8 @@
 //! Una salida: los tiempos (OTG), el ajuste final de los píxeles (OPP), el
 //! codificador (DIG) y el transmisor. Aquí vive el orden de encender y apagar.
 
+use core::cell::Cell;
+
 use super::calculo::{Sincronia, Tiempos};
 use super::conector::Conexion;
 use super::dp::{self, Enlace};
@@ -9,12 +11,28 @@ use super::relojes;
 use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, Transmisor};
 use crate::edid::Edid;
 use crate::infoframe;
-use crate::interfaz::{Modo, R};
+use crate::interfaz::{Falla, Modo, R};
 
 /// Por encima de este reloj HDMI va aleatorizado y con el reloj a un cuarto.
 pub const HDMI_RAPIDO_KHZ: u32 = 340_000;
 /// Plazo de cualquier espera de cuadro: cinco cuadros del modo más lento (20 Hz).
 pub const PLAZO_CUADRO_US: u64 = 250_000;
+/// Cuánto antes de lo previsto se despierta para seguir mirando el contador: el
+/// sueño puede volver algo tarde.
+const MARGEN_NS: u64 = 600_000;
+/// Más separadas que esto, dos lecturas no dicen cuándo empezó el cuadro.
+const SEGUIDAS_NS: u64 = 200_000;
+/// Pasados estos cuadros, el error del período acumulado ya no deja predecir.
+const FASE_VIEJA: u32 = 120;
+
+/// Cuándo se vio empezar un cuadro: con el período del modo dice cuánto falta
+/// para cualquiera de los siguientes.
+#[derive(Clone, Copy, Debug)]
+pub struct Fase {
+    cuadro: u32,
+    ns: u64,
+    periodo_ns: u64,
+}
 
 /// Los bloques y la señal de una salida.
 #[derive(Clone, Debug)]
@@ -70,15 +88,55 @@ pub fn esperar_cuadros(p: Puerto, i: usize, n: u32, plazo_us: u64) -> R<()> {
     let mut pasado = 0;
     while cuadros(p, i).wrapping_sub(desde) & 0xff_ffff < n {
         if pasado >= plazo_us || !encendida(p, i) {
-            return Err(falla!(
-                "la salida {} no avanzó {} cuadros en {} us: contador {:#x} desde {:#x}, control {:#x}, posición {:#x}",
-                i, n, pasado, cuadros(p, i), desde, p.l(otg(OTG_CONTROL, i)), p.l(otg(OTG_POSICION, i))
-            ));
+            return Err(sin_avanzar(p, i, n, pasado, desde));
         }
         p.pausa(50);
         pasado += 50;
     }
     Ok(())
+}
+
+fn sin_avanzar(p: Puerto, i: usize, n: u32, pasado: u64, desde: u32) -> Falla {
+    falla!(
+        "la salida {} no avanzó {} cuadros en {} us: contador {:#x} desde {:#x}, control {:#x}, posición {:#x}",
+        i, n, pasado, cuadros(p, i), desde, p.l(otg(OTG_CONTROL, i)), p.l(otg(OTG_POSICION, i))
+    )
+}
+
+/// Espera el cuadro siguiente durmiendo casi todo lo que falta, según la fase
+/// vista antes; el último tramo, o todo si no hay fase, mirando el contador.
+pub fn esperar_cuadro(p: Puerto, i: usize, periodo_ns: u64, fase: &Cell<Option<Fase>>, plazo_us: u64) -> R<()> {
+    let inicio = p.ahora_ns();
+    let desde = cuadros(p, i);
+    if let Some(f) = fase.get().filter(|f| f.periodo_ns == periodo_ns) {
+        let pasados = desde.wrapping_sub(f.cuadro) & 0xff_ffff;
+        if pasados < FASE_VIEJA {
+            let previsto = f.ns + u64::from(pasados + 1) * periodo_ns;
+            // Nunca más de un cuadro: una fase mala no alarga la espera.
+            let falta = previsto.saturating_sub(inicio).min(periodo_ns);
+            if falta > MARGEN_NS {
+                p.dormir((falta - MARGEN_NS) / 1_000);
+            }
+        }
+    }
+    let mut antes = inicio;
+    loop {
+        let cuadro = cuadros(p, i);
+        let ahora = p.ahora_ns();
+        if cuadro != desde {
+            // Si se durmió de más no se sabe cuándo empezó: la próxima vez se
+            // mira el cuadro entero.
+            let visto = ahora.saturating_sub(antes) < SEGUIDAS_NS;
+            fase.set(visto.then_some(Fase { cuadro, ns: ahora, periodo_ns }));
+            return Ok(());
+        }
+        let pasado = ahora.saturating_sub(inicio) / 1_000;
+        if pasado >= plazo_us || !encendida(p, i) {
+            return Err(sin_avanzar(p, i, 1, pasado, desde));
+        }
+        antes = ahora;
+        p.pausa(50);
+    }
 }
 
 fn tiempos(p: Puerto, i: usize, m: &Modo, t: &Tiempos, dp: bool) {

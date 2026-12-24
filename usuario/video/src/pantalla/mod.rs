@@ -34,7 +34,7 @@ use calculo::{Relojes, Tiempos};
 use conector::Conexion;
 use foto::{FotoComun, FotoSalida};
 use registros::*;
-use salida::{Camino, PLAZO_CUADRO_US};
+use salida::{Camino, Fase, PLAZO_CUADRO_US};
 
 /// Reloj TMDS que admite cualquier entrada DVI sencilla.
 const DVI_KHZ: u32 = 165_000;
@@ -81,6 +81,8 @@ struct Cabeza {
     posicion: (i32, i32),
     gama: Option<Curva>,
     edid: Option<Edid>,
+    /// El último comienzo de cuadro visto, para esperar el siguiente sin girar.
+    fase: Cell<Option<Fase>>,
 }
 
 impl Cabeza {
@@ -205,6 +207,7 @@ impl MotorPantalla {
             posicion: (0, 0),
             gama: None,
             edid: None,
+            fase: Cell::new(None),
         })
     }
 
@@ -402,6 +405,7 @@ impl MotorPantalla {
             posicion: (0, 0),
             gama: None,
             edid: None,
+            fase: Cell::new(None),
         })
     }
 
@@ -710,8 +714,11 @@ impl MotorPantalla {
 
     /// Espera el comienzo del próximo cuadro, como mucho `plazo_us`.
     pub fn esperar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva, plazo_us: u64) -> R<()> {
-        let i = self.indice(salida)?;
-        salida::esperar_cuadros(Puerto::nuevo(regs), self.cabezas[i].camino.otg, 1, plazo_us)
+        let c = &self.cabezas[self.indice(salida)?];
+        let m = &c.camino.modo;
+        let puntos = u64::from(m.h_total) * u64::from(m.v_total);
+        let periodo_ns = (puntos * 1_000_000).checked_div(u64::from(m.reloj_khz)).unwrap_or(0);
+        salida::esperar_cuadro(Puerto::nuevo(regs), c.camino.otg, periodo_ns, &c.fase, plazo_us)
     }
 
     /// Pide (o deja de pedir) una interrupción en cada blanqueo vertical.
