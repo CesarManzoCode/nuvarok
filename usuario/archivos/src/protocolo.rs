@@ -124,7 +124,8 @@ pub mod operacion {
     pub const DESMONTAR: u32 = 22;
     /// Lista los montajes del espacio de nombres de la conexión.
     pub const MONTAJES: u32 = 23;
-    /// `manija` = base; cuerpo: ruta de algo dentro del volumen.
+    /// `manija` = base; cuerpo: ruta de algo dentro del volumen (vacía = el
+    /// propio archivo abierto).
     pub const INFO_VOLUMEN: u32 = 24;
     /// Otra conexión, con otra credencial (y, si se pide, otro espacio de
     /// nombres). Adjunta el extremo del canal que quedará como conexión.
@@ -165,7 +166,8 @@ pub mod operacion {
     /// atributos (del nodo, del enlace o del directorio donde falta), archivo
     /// abierto (u32, 0 si no se abrió) y destino del enlace (vacío si no es).
     /// Con `ABRIR` abre lo que sea archivo o directorio y, con `abrir::CREAR`,
-    /// crea el último componente si falta.
+    /// crea el último componente si falta. Con `resolver::PUNTO`, también lo
+    /// demás.
     pub const RESOLVER: u32 = 34;
     /// Nodo especial. `manija` = base; `opciones` = tipo (`tipo_a_u8`);
     /// `permisos`; `a` y `b` = mayor y menor (aparatos); cuerpo: ruta.
@@ -192,6 +194,22 @@ pub mod operacion {
     /// con `enlazar::ABIERTO` le da nombre. Respuesta como `ABRIR`.
     /// `NoSoportado` si el formato no puede dar nombre a lo que no lo tiene.
     pub const CREAR_SIN_NOMBRE: u32 = 40;
+    /// Dónde está ahora algo abierto (`manija`), aunque lo hayan movido: `a` = base y cuerpo: ruta (sin enlaces; vacía = la propia base)
+    /// de un directorio que lo contiene. Cuerpo de la respuesta: la ruta desde
+    /// ese directorio (vacía si son el mismo). `NoExiste` si no está debajo, o si
+    /// no es un directorio y no se sabe con qué nombre está (tiene varios).
+    /// Tampoco pide permiso para recorrer la ruta.
+    pub const UBICAR: u32 = 41;
+    /// Cede lo que esta conexión tiene abierto (`manija`) a quien ella le pase la
+    /// manija del núcleo que viene en la respuesta. Vale una sola vez, y mientras
+    /// siga abierto. Sigue abierto aquí.
+    pub const CEDER: u32 = 42;
+    /// Recibe lo cedido: se adjunta la manija que dio `CEDER`. Queda abierto en
+    /// esta conexión solo como punto de partida, sin leer ni escribir, y lo que
+    /// se haga desde él es con los permisos de esta. Respuesta: `a` = su número,
+    /// que se cierra aparte. `NoExiste` si en su espacio de nombres no hay ningún
+    /// montaje que lo muestre.
+    pub const RECIBIR: u32 = 43;
 }
 
 /// `Peticion::opciones` de `RESOLVER` (además de `abrir::*`) y lo que dice su
@@ -204,6 +222,20 @@ pub mod resolver {
     pub const FALTA: u32 = 2;
     /// Faltaba, y se creó y abrió.
     pub const CREADO: u32 = 3;
+    /// Antes de nada comprueba que unos directorios abiertos sigan donde se
+    /// cree. Tras la ruta van la cantidad (u32) y de cada uno: el archivo
+    /// abierto (u32), y la base (u32) y la ruta (vacía = la propia base) donde
+    /// debe estar. Uno sin ningún nombre ya no está en ninguna parte: vale. No
+    /// pide permiso para recorrer esas rutas.
+    pub const COMPROBAR: u32 = 1 << 17;
+    /// Con `COMPROBAR`: alguno ya no está ahí, y no se hizo nada. Los atributos
+    /// son los suyos.
+    pub const MOVIDO: u32 = 4;
+    /// Con `ABRIR` y sin leer ni escribir: abre como punto de partida también lo
+    /// que no es archivo ni directorio (tuberías, enchufes, aparatos, sin tocar el
+    /// aparato), y con `abrir::NO_SEGUIR` el enlace que esté al final de la ruta
+    /// (el código sigue siendo `ENLACE`).
+    pub const PUNTO: u32 = 1 << 18;
 }
 
 /// `Peticion::opciones` de `ENLAZAR`.

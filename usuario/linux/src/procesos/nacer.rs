@@ -400,7 +400,7 @@ pub fn primero(p: Primero) -> Result<Arc<Proceso>, (Errno, String)> {
         estado: EstadoHuesped::default(),
         memoria: memoria.clone(),
         descriptores: p.descriptores,
-        rutas: ContextoRutas::inicial(&p.directorio),
+        rutas: ContextoRutas::inicial(&proceso.mundo.montajes, &p.directorio),
         credenciales: p.credenciales,
         nombre: String::new(),
         senales: SenalesHilo::default(),

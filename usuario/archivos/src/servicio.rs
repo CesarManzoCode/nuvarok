@@ -163,6 +163,9 @@ pub struct Servicio {
     /// Conexiones ya cerradas de las que todavía cuelga alguna, con su creador:
     /// sin esto, lo que ellas crearon no se podría revocar.
     pub(crate) cerradas: BTreeMap<u64, Option<u64>>,
+    /// Lo cedido y sin recibir (`CEDER`): el identificador del objeto que lo
+    /// representa, y la conexión y el número de lo abierto.
+    pub(crate) cesiones: BTreeMap<u64, (u64, u32)>,
     pub(crate) espacios: BTreeMap<IdEspacio, Espacio>,
     pub(crate) siguiente_espacio: IdEspacio,
     pub(crate) espacio_principal: IdEspacio,
@@ -255,6 +258,9 @@ fn nombre_de_operacion(op: u32) -> &'static str {
         operacion::LISTAR_EXTENDIDOS => "listar atributos extendidos",
         operacion::BLOQUEAR => "bloquear",
         operacion::CREAR_SIN_NOMBRE => "crear sin nombre",
+        operacion::UBICAR => "ubicar",
+        operacion::CEDER => "ceder lo abierto",
+        operacion::RECIBIR => "recibir lo cedido",
         _ => "operación desconocida",
     }
 }
@@ -292,6 +298,7 @@ impl Servicio {
             conexiones: BTreeMap::new(),
             siguiente_conexion: 1,
             cerradas: BTreeMap::new(),
+            cesiones: BTreeMap::new(),
             espacios: BTreeMap::new(),
             siguiente_espacio: 1,
             espacio_principal: 0,
@@ -589,6 +596,9 @@ impl Servicio {
             operacion::LISTAR_EXTENDIDOS => self.op_listar_extendidos(c, p, l),
             operacion::BLOQUEAR => self.op_bloquear(c, p, l),
             operacion::CREAR_SIN_NOMBRE => self.op_crear_sin_nombre(c, p, l),
+            operacion::UBICAR => self.op_ubicar(c, p, l),
+            operacion::CEDER => self.op_ceder(c, p),
+            operacion::RECIBIR => self.op_recibir(c, manijas),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         }
     }

@@ -13,7 +13,7 @@ use super::{candados, memoria_temporal, virtuales};
 use crate::archivo::{Abierto, CambioEstado, Estado, EstadoVolumen, Marca, Nodo, modo, numero_aparato, o};
 use crate::despacho::Args;
 use crate::errno::{Errno, Res};
-use crate::eventos::avisos_archivos::{avisar, en};
+use crate::eventos::avisos_archivos::{avisar, en, vigilan};
 use crate::hilo::Hilo;
 use crate::sistema::limite;
 use crate::usuario::{self, Destino, Origen};
@@ -316,7 +316,11 @@ fn abrir_dos(h: &Hilo, dirfd: i32, ruta: u64, como: u64, largo: usize) -> Res {
 
 /// Avisa (`inotify`) de algo que le pasó a lo abierto.
 fn avisar_de(h: &Hilo, a: &Abierto, que: u32) {
-    if let Some(l) = a.lugar.as_ref().filter(|l| l.montaje.is_some()) {
+    // Se mira antes: esto pasa en cada lectura y escritura.
+    if !vigilan() {
+        return;
+    }
+    if let Some(l) = a.lugar().filter(|l| l.montaje.is_some()) {
         avisar_en(h, &l.ruta, que, 0);
     }
 }
@@ -652,10 +656,6 @@ fn modificable(montaje: Option<&Arc<Montaje>>) -> Res<()> {
     Ok(())
 }
 
-fn montaje_de(a: &Abierto) -> Option<&Arc<Montaje>> {
-    a.lugar.as_ref().and_then(|l| l.montaje.as_ref())
-}
-
 fn exigir_tamano(h: &Hilo, tamano: i64) -> Res<u64> {
     let tamano = u64::try_from(tamano).map_err(|_| Errno::EINVAL)?;
     let limite = limite_de(h, limite::ARCHIVO);
@@ -824,7 +824,7 @@ fn estado_en(h: &Hilo, dirfd: i32, ruta: u64, banderas: u32) -> Res<(Estado, Opt
     if es_el_descriptor(dirfd, ruta, banderas)? {
         let a = obtener(h, dirfd)?;
         let e = a.archivo.estado(h)?;
-        let (m, r) = a.lugar.as_ref().map(|l| (l.montaje.clone(), l.ruta.clone())).unwrap_or_default();
+        let (m, r) = a.lugar().map(|l| (l.montaje, l.ruta)).unwrap_or_default();
         return Ok((e, m, r));
     }
     let lugar = lugar_en(h, dirfd, ruta, banderas)?;
@@ -944,6 +944,10 @@ fn dueno(uid: u64, gid: u64) -> CambioEstado {
 }
 
 fn cambiar_lugar(h: &Hilo, lugar: &Lugar, c: &CambioEstado) -> Res {
+    // Los permisos de un enlace no se cambian, tampoco por su descriptor.
+    if c.permisos.is_some() && lugar.nodo.estado(h)?.es(modo::ENLACE) {
+        return Err(Errno::EOPNOTSUPP);
+    }
     modificable(lugar.montaje.as_ref())?;
     lugar.nodo.cambiar(h, c)?;
     avisar_en(h, &lugar.ruta, en::ATRIBUTOS, 0);
@@ -957,7 +961,7 @@ fn cambiar_ruta(h: &Hilo, dirfd: i32, ruta: u64, c: &CambioEstado, banderas: u32
 
 fn cambiar_abierto(h: &Hilo, fd: i32, c: &CambioEstado) -> Res {
     let a = de_verdad(h, fd)?;
-    modificable(montaje_de(&a))?;
+    modificable(a.montaje().as_ref())?;
     a.archivo.cambiar(h, c)?;
     avisar_de(h, &a, en::ATRIBUTOS);
     Ok(0)
@@ -971,16 +975,12 @@ fn cambiar_en(h: &Hilo, dirfd: i32, ruta: u64, c: &CambioEstado, banderas: u32) 
     if es_el_descriptor(dirfd, ruta, banderas)? {
         // También lo abierto con `O_PATH`.
         let a = obtener(h, dirfd)?;
-        return match &a.lugar {
-            Some(l) => cambiar_lugar(h, l, c),
+        return match a.lugar() {
+            Some(l) => cambiar_lugar(h, &l, c),
             None => a.archivo.cambiar(h, c).map(|()| 0),
         };
     }
-    let lugar = lugar_en(h, dirfd, ruta, banderas)?;
-    if c.permisos.is_some() && banderas & AT_SIN_SEGUIR != 0 && lugar.nodo.estado(h)?.es(modo::ENLACE) {
-        return Err(Errno::EOPNOTSUPP);
-    }
-    cambiar_lugar(h, &lugar, c)
+    cambiar_ruta(h, dirfd, ruta, c, banderas)
 }
 
 // ---- Tiempos -----------------------------------------------------------------
@@ -1238,17 +1238,14 @@ fn renombrar(h: &Hilo, dirfd_viejo: i32, viejo: u64, dirfd_nuevo: i32, nuevo: u6
     if es_dir && debajo_de(&despues, &antes).is_some_and(|r| !r.is_empty()) {
         return Err(Errno::EINVAL);
     }
-    v.dir.nodo.renombrar(h, &v.nombre, &n.dir.nodo, &n.nombre, banderas)?;
-    if antes != despues {
-        if banderas == INTERCAMBIAR {
-            // Por un nombre que no puede existir, para no mezclar los dos.
-            let paso = hijo(&antes, b"\0");
-            rutas::renombrado(h, &antes, &paso);
-            rutas::renombrado(h, &despues, &antes);
-            rutas::renombrado(h, &paso, &despues);
-        } else {
-            rutas::renombrado(h, &antes, &despues);
-        }
+    let otro_es_dir =
+        banderas == INTERCAMBIAR && n.dir.nodo.buscar(h, &n.nombre)?.estado(h)?.es(modo::DIRECTORIO);
+    if es_dir || otro_es_dir {
+        rutas::renombrar_directorio(h, (&v.dir, &v.nombre, es_dir), (&n.dir, &n.nombre, otro_es_dir), || {
+            v.dir.nodo.renombrar(h, &v.nombre, &n.dir.nodo, &n.nombre, banderas)
+        })?;
+    } else {
+        v.dir.nodo.renombrar(h, &v.nombre, &n.dir.nodo, &n.nombre, banderas)?;
     }
     let galleta = GALLETA.fetch_add(1, Ordering::Relaxed);
     let directorio = if es_dir { en::ES_DIRECTORIO } else { 0 };
@@ -1357,8 +1354,8 @@ fn entradas(h: &Hilo, fd: i32, destino: u64, maximo: usize, nueva: bool) -> Res 
         })?;
     }
     if !lleno {
-        if let Some(lugar) = a.lugar.as_ref().filter(|l| l.montaje.is_some()) {
-            let extras = montajes_sin_entrada(h, lugar);
+        if let Some(lugar) = a.lugar().filter(|l| l.montaje.is_some()) {
+            let extras = montajes_sin_entrada(h, &lugar);
             let hechas = siguiente.saturating_sub(DE_MONTAJES) as usize;
             for (i, nombre) in extras.iter().enumerate().skip(hechas) {
                 let sig = DE_MONTAJES + i as u64 + 1;
@@ -1382,8 +1379,8 @@ fn entradas(h: &Hilo, fd: i32, destino: u64, maximo: usize, nueva: bool) -> Res 
 
 fn directorio_actual(h: &Hilo, destino: u64, largo: u64) -> Res {
     let contexto = h.rutas();
-    let actual = contexto.actual.tomar().ruta.clone();
-    let raiz = contexto.raiz.tomar().ruta.clone();
+    let actual = contexto.actual_preguntado().ruta;
+    let raiz = contexto.raiz_preguntada().ruta;
     let mut v: Vec<u8> = match debajo_de(&actual, &raiz) {
         Some(r) => reales::unir(b"/", r),
         None => {
@@ -1417,22 +1414,22 @@ fn para_entrar(h: &Hilo, lugar: Lugar) -> Res<Lugar> {
 /// mismo aunque lo renombren.
 fn directorio_sostenido(h: &Hilo, dirfd: i32, ruta: &[u8]) -> Res<Lugar> {
     let a = rutas::abrir(h, dirfd, ruta, o::RUTA | o::DIRECTORIO, 0)?;
-    let lugar = a.lugar.clone().ok_or(Errno::ENOTDIR)?;
+    let lugar = a.lugar().ok_or(Errno::ENOTDIR)?;
     para_entrar(h, lugar)
 }
 
 fn cambiar_directorio(h: &Hilo, dirfd: i32, ruta: u64) -> Res {
     let ruta = usuario::leer_ruta(ruta)?;
     let lugar = directorio_sostenido(h, dirfd, &ruta)?;
-    *h.rutas().actual.tomar() = lugar;
+    h.rutas().fijar_actual(lugar);
     Ok(0)
 }
 
 fn cambiar_a_abierto(h: &Hilo, fd: i32) -> Res {
     let a = obtener(h, fd)?;
-    let lugar = a.lugar.clone().ok_or(Errno::ENOTDIR)?;
+    let lugar = a.lugar().ok_or(Errno::ENOTDIR)?;
     let lugar = para_entrar(h, lugar)?;
-    *h.rutas().actual.tomar() = lugar;
+    h.rutas().fijar_actual(lugar);
     Ok(0)
 }
 
@@ -1442,7 +1439,7 @@ fn cambiar_raiz(h: &Hilo, ruta: u64) -> Res {
     if !h.credenciales().puede_en_su_espacio(CAP_RAIZ) {
         return Err(Errno::EPERM);
     }
-    *h.rutas().raiz.tomar() = lugar;
+    h.rutas().fijar_raiz(lugar);
     Ok(0)
 }
 
@@ -1479,7 +1476,7 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         Ok(String::from_utf8_lossy(&usuario::leer_cadena(dir, 4095, Errno::ENAMETOOLONG)?).into_owned())
     };
     let punto = usuario::leer_ruta(punto)?;
-    let destino = rutas::resolver(h, ACTUAL, &punto, Opciones::default())?;
+    let mut destino = rutas::resolver(h, ACTUAL, &punto, Opciones::default())?;
     let montajes = &h.proceso.mundo.montajes;
     // Sin espacios de montaje separados no hay propagación que cambiar.
     if banderas & PROPAGACION != 0 && banderas & (REMONTAR | ENLAZADO | MOVER) == 0 {
@@ -1493,42 +1490,53 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         }
     }
     if banderas & REMONTAR != 0 {
-        let mut lista = montajes.lista.tomar();
-        let m = lista.iter_mut().rev().find(|m| m.punto == destino.ruta).ok_or(Errno::EINVAL)?;
-        let mut nuevo = (**m).clone();
-        nuevo.solo_lectura = solo_lectura;
-        nuevo.opciones = opciones;
-        *m = Arc::new(nuevo);
+        let turno = rutas::RENOMBRANDO.tomar();
+        destino.corregir();
+        montajes.remontar(&destino.ruta, opciones, solo_lectura)?;
+        drop(turno);
+        rutas::recortar_cambios(h);
         return Ok(0);
     }
     if banderas & MOVER != 0 {
         let fuente = usuario::leer_ruta(fuente)?;
-        let origen = rutas::resolver(h, ACTUAL, &fuente, Opciones::default())?;
+        let mut origen = rutas::resolver(h, ACTUAL, &fuente, Opciones::default())?;
+        let turno = rutas::RENOMBRANDO.tomar();
+        origen.corregir();
+        destino.corregir();
         if origen.ruta == b"/" || !rutas::es_montaje(h, &origen.ruta) {
             return Err(Errno::EINVAL);
         }
         if debajo_de(&destino.ruta, &origen.ruta).is_some() {
             return Err(Errno::ELOOP);
         }
-        rutas::renombrado(h, &origen.ruta, &destino.ruta);
+        let padre = destino.montaje.as_ref().ok_or(Errno::EINVAL)?.id;
+        montajes.mover(&origen.ruta, &destino.ruta, padre)?;
+        drop(turno);
+        rutas::recortar_cambios(h);
         return Ok(0);
     }
     if banderas & ENLAZADO != 0 {
         let fuente_ruta = usuario::leer_ruta(fuente)?;
-        let origen = rutas::resolver(h, ACTUAL, &fuente_ruta, Opciones::default())?;
+        // Abierto: se enlaza ese directorio, se llame como se llame después.
+        let abierto = rutas::abrir(h, ACTUAL, &fuente_ruta, o::RUTA, 0)?;
+        // Que nada cambie de nombre hasta que esté en la lista.
+        let _turno = rutas::RENOMBRANDO.tomar();
+        let origen = abierto.lugar().ok_or(Errno::EINVAL)?;
+        destino.corregir();
         let es_dir = |l: &Lugar| -> Res<bool> { Ok(l.nodo.estado(h)?.es(modo::DIRECTORIO)) };
         if es_dir(&origen)? != es_dir(&destino)? {
             return Err(Errno::ENOTDIR);
         }
         let de = origen.montaje.as_ref().ok_or(Errno::EINVAL)?;
         let lista = montajes.lista.tomar().clone();
-        montajes.montar(&destino.ruta, origen.nodo.clone(), &de.fuente, &de.tipo, &de.opciones, de.solo_lectura);
+        let dentro = de.por_dentro(&origen.ruta).ok_or(Errno::EINVAL)?;
+        montajes.enlazar(&destino.ruta, origen.nodo.clone(), de, dentro);
         // Con `MS_REC`, también lo que había montado debajo.
         if banderas & RECURSIVO != 0 {
             for m in lista {
                 if let Some(resto) = debajo_de(&m.punto, &origen.ruta).filter(|r| !r.is_empty()) {
                     let en = hijo(&destino.ruta, resto);
-                    montajes.montar(&en, m.raiz.clone(), &m.fuente, &m.tipo, &m.opciones, m.solo_lectura);
+                    montajes.enlazar(&en, m.raiz.clone(), &m, m.dentro.clone());
                 }
             }
         }
@@ -1558,6 +1566,8 @@ fn montar(h: &Hilo, fuente: u64, punto: u64, tipo: u64, banderas: u64, datos: u6
         opciones.push_str(&datos);
     }
     let fuente = if fuente.is_empty() { &tipo } else { &fuente };
+    let _turno = rutas::RENOMBRANDO.tomar();
+    destino.corregir();
     montajes.montar(&destino.ruta, raiz, fuente, &tipo, &opciones, solo_lectura);
     Ok(0)
 }
@@ -1574,10 +1584,12 @@ fn desmontar(h: &Hilo, punto: u64, banderas: u32) -> Res {
     }
     let punto = usuario::leer_ruta(punto)?;
     let opciones = Opciones { sin_seguir_ultimo: banderas & SIN_SEGUIR != 0, vacia: false, resolver: 0 };
-    let lugar = rutas::resolver(h, ACTUAL, &punto, opciones)?;
+    let mut lugar = rutas::resolver(h, ACTUAL, &punto, opciones)?;
     if banderas & EXPIRAR != 0 {
         return Err(Errno::EAGAIN);
     }
+    let _turno = rutas::RENOMBRANDO.tomar();
+    lugar.corregir();
     // Ocupado si algún proceso tiene ahí su directorio o algo abierto.
     if banderas & SOLTAR == 0 && rutas::es_montaje(h, &lugar.ruta) && en_uso(h, &lugar.ruta) {
         return Err(Errno::EBUSY);
@@ -1591,10 +1603,10 @@ fn en_uso(h: &Hilo, punto: &[u8]) -> bool {
     crate::proceso::TABLA.todos().iter().filter(|p| Arc::ptr_eq(&p.mundo, &h.proceso.mundo)).any(|p| {
         p.hilos().iter().any(|hilo| {
             let rutas = hilo.rutas();
-            let actual = dentro(&rutas.actual.tomar().ruta);
+            let actual = dentro(&rutas.actual().ruta);
             actual
                 || hilo.descriptores().todos().iter().any(|(_, d)| {
-                    d.abierto.lugar.as_ref().is_some_and(|l| l.montaje.is_some() && dentro(&l.ruta))
+                    d.abierto.lugar().is_some_and(|l| l.montaje.is_some() && dentro(&l.ruta))
                 })
         })
     })
@@ -1656,8 +1668,8 @@ fn estado_volumen(h: &Hilo, ruta: u64, destino: u64) -> Res {
 
 fn estado_volumen_abierto(h: &Hilo, fd: i32, destino: u64) -> Res {
     let a = obtener(h, fd)?;
-    match &a.lugar {
-        Some(l) if l.montaje.is_some() => volumen_de(h, l, destino),
+    match a.lugar() {
+        Some(l) if l.montaje.is_some() => volumen_de(h, &l, destino),
         _ => {
             // Tuberías, sockets y los sueltos.
             let e = a.archivo.estado(h)?;
@@ -1713,7 +1725,7 @@ fn fcntl(h: &Hilo, fd: i32, orden: u32, argumento: u64) -> Res {
         PONER_DESCRIPTOR => h.descriptores().fijar_cerrar_al_ejecutar(fd, argumento & 1 != 0).map(|()| 0),
         VER_BANDERAS => {
             // En x86_64 todo archivo abierto es «grande».
-            let grande = if a.lugar.is_some() && a.banderas() & o::RUTA == 0 { o::GRANDE } else { 0 };
+            let grande = if a.tiene_lugar() && a.banderas() & o::RUTA == 0 { o::GRANDE } else { 0 };
             Ok(i64::from(a.banderas() | grande))
         }
         PONER_BANDERAS => {

@@ -30,18 +30,66 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 ### Rutas (`rutas.rs`)
 - Se resuelven aquí, contra la raíz y el directorio actual del proceso, con los
   montajes de la distribución. Un enlace absoluto es relativo a **la raíz del
-  proceso**; `..` no sale de ella. A lo más 40 enlaces.
+  proceso**; `..` desde dentro de ella no sale, y desde fuera (un directorio
+  abierto antes del `chroot`) sube hasta la de la distribución, que nunca se
+  pasa. A lo más 40 enlaces.
 - En el disco se pregunta la ruta entera de una vez (`RESOLVER` del servicio):
   `stat` y `open` cuestan una vuelta. Solo se parte donde hay un montaje o un
   enlace. No hay caché de atributos: lo que cambian otros se ve enseguida.
 - `openat2` (`RESOLVE_*`), `O_NOFOLLOW`, `O_PATH`, `O_TMPFILE`, `AT_EMPTY_PATH`.
   `RESOLVE_CACHED` responde `EAGAIN`.
 - El directorio actual, la raíz y los `dirfd` se sostienen con una apertura en
-  el servicio: siguen siendo el mismo aunque se renombren. Renombrar actualiza
-  las rutas guardadas de los procesos del mismo mundo.
-- Abierto: con un enlace o un nombre que falta tras un directorio intermedio se
-  sigue por la ruta con la que se abrió el de partida; si se renombró puede dar
-  `ENOENT` ([E-289](../errores/E-289.md)).
+  el servicio: siguen siendo el mismo aunque se renombren.
+- Renombrar un directorio, mover un montaje o remontarlo se anota con un número
+  en los `Montajes` de cada distribución que lo muestra (`Cambio`). Cada `Lugar`
+  guarda hasta cuál está al día y, al leerse (`Abierto::lugar`,
+  `ContextoRutas::raiz` y `actual`), aplica los que le falten, en orden y una
+  sola vez; si no hay ninguno, solo compara un número. Da igual dónde estuviera
+  guardado: en una tabla, en un mensaje entre procesos o a medio abrir.
+- De lo abierto en el servicio al que le toca un cambio de nombre se le pregunta
+  a él dónde está (`UBICAR`): un viaje, una vez por cambio. Si no lo sabe (un
+  archivo con varios nombres) se queda la ruta calculada.
+- `getcwd` y `/proc/<pid>/cwd` y `root` preguntan siempre, para ver también lo
+  que renombró un programa de Nuvarok, y corrigen el lugar guardado
+  (`ContextoRutas::actual_preguntado` y `raiz_preguntada`): un viaje, ninguno si
+  es la raíz de un montaje.
+- `O_PATH` abre en el servicio cualquier nodo del disco como punto de partida
+  (`RESOLVER` con `PUNTO`), también un enlace, un enchufe, una tubería o un
+  aparato, sin abrir el aparato: `fstat`, `readlinkat(fd, "")`, `fchownat` con
+  `AT_EMPTY_PATH` y `/proc/self/fd/N` son de ese nodo aunque lo renombren.
+  Cambiar los permisos de un enlace da `EOPNOTSUPP`.
+- Al juntarse 256 cambios se corrige todo lo guardado y quedan los últimos 128;
+  a lo que le falten más se le pregunta con `UBICAR` (`recortar_cambios`).
+- Un cambio de nombre de directorio y su anotación van de uno en uno
+  (`RENOMBRANDO`), en el orden del disco. `mount` y `umount` toman ese mismo
+  turno tras resolver sus rutas, y las corrigen antes de tocar la lista. Se
+  suelta antes de `recortar_cambios`. Los archivos no se anotan: su texto en
+  `/proc/<pid>/fd` conserva el nombre con que se abrieron.
+- Lo que se resuelve desde uno de ellos se nombra por esa apertura y lo que hay
+  que bajar (`Real::bajar`), también tras un enlace, un nombre que falta o un
+  `..` que vuelve hacia ella: no depende de su nombre
+  ([E-289](../errores/E-289.md); 2026-12-23, escrito, sin probar en la máquina
+  real).
+- `..` desde el propio directorio abierto sube por su ruta, y la siguiente
+  pregunta al servicio comprueba por identidad que siga en ella (`Sitio`,
+  `RESOLVER` con `COMPROBAR`); si se movió, se pregunta dónde está (`UBICAR`) y
+  se empieza de nuevo. No suma viajes salvo que después no hubiera ninguna
+  pregunta al servicio (`../x` al crear, borrar o renombrar, o pasar de ahí a
+  un montaje en memoria): entonces es uno. Lo que quedó fuera de su montaje no
+  tiene `..`: `ENOENT`.
+- Como en Linux, ese `..` solo pide permiso en los directorios que se dejan, no
+  en los de más arriba: si por la ruta da `EACCES`, se vuelve a pedir subiendo
+  desde la propia apertura (`Paseo::abrir_subida`), con la misma comprobación.
+  Es un viaje más, solo en ese caso.
+- Con otra credencial que la que lo abrió (también entre la persona y un sudo),
+  la conexión que lo abrió se lo cede a la otra la primera vez
+  (`Manija::numero_en`, `CEDER` y `RECIBIR`: dos viajes) y se cierra con ella.
+  Los permisos al resolver son los de quien lo usa; leer y escribir va siempre
+  por la que lo abrió. Si no se puede ceder (revocada, o su espacio de nombres no
+  lo muestra), va por su ruta.
+- Un nodo así sostiene abierto el directorio del que parte; soltar el último le
+  habla al servicio, así que no se suelta con la lista de montajes tomada. Lo
+  que baja nunca empieza con `/`: para el servicio sería desde la raíz.
 
 ### Montajes (`montajes.rs`)
 - Una distribución: su carpeta como raíz, `/home` (las personas de Nuvarok),
@@ -55,6 +103,14 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   efecto. `pivot_root` responde `EINVAL`; la interfaz nueva de montajes,
   `ENOSYS`.
 - La lista de montajes es una por mundo: `unshare` no la separa.
+- El número de un montaje no se repite entre distribuciones, tampoco el de sus
+  raíces, y lo conserva al remontarse, moverse o cambiar de sitio: es lo que lo
+  identifica (`mundo::de_montaje`). Lo ya abierto ve las opciones nuevas.
+- Cada uno sabe qué sistema de archivos muestra y desde dónde (`sistema` y
+  `dentro`): un directorio renombrado se corrige por todos los montajes que lo
+  muestran, en todas las distribuciones, con lo que tengan montado debajo.
+- Un enlazado sostiene abierto su origen: sigue siendo ese directorio aunque se
+  renombre.
 
 ### Disco (`reales.rs`)
 - Cada apertura usa la conexión de la credencial del proceso: los permisos los
@@ -106,6 +162,11 @@ Las zonas de arriba, por su motivo.
   espere (los candados se prueban, no se esperan allí).
 - No llamar a código de otra parte ni al servicio con la lista de montajes o
   las tablas de candados tomadas.
+- No tomar la lista de montajes con los cambios (`Montajes::cambios`) tomados: el
+  orden es la lista y después los cambios. Un montaje viejo se suelta después de
+  soltar la lista.
+- No leer la raíz, el directorio actual ni el lugar de algo abierto con uno de
+  esos candados tomado: ponerlos al día puede hablarle al servicio.
 - Quien mapea guarda el `Arc` de la memoria mientras exista la zona: de eso
   depende cuándo se desmapea.
 - `sync` solo vacía lo del servicio; los sistemas en memoria no tienen qué.
