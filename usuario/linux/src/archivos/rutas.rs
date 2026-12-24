@@ -7,6 +7,10 @@
 //! montaje o el final. Si el servicio encuentra un enlace, dice dónde: su
 //! destino entra en lo que queda por recorrer (un destino absoluto es desde la
 //! raíz del proceso, la de la distribución salvo `chroot`).
+//!
+//! Lo que se resuelve desde un directorio abierto parte siempre de esa apertura
+//! (`Real::bajar`), también tras un enlace o un `..` que vuelve hacia él: su
+//! nombre pudo cambiar (E-289).
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -192,7 +196,7 @@ fn lugar_de(h: &Hilo, lista: &[Arc<Montaje>], ruta: &[u8]) -> Res<Lugar> {
     let nodo = if resto.is_empty() {
         montaje.raiz.clone()
     } else if let Some(r) = es_real(&montaje.raiz) {
-        Real::nuevo(reales::unir(r.ruta(), resto))
+        r.bajar(resto, None, None)
     } else {
         let mut nodo = montaje.raiz.clone();
         for parte in partes(resto) {
@@ -339,7 +343,6 @@ impl<'a> Paseo<'a> {
             real.dentro(&self.cliente, &juntos)
         };
         let prefijo = partes(&ruta).count().saturating_sub(self.pendientes.len());
-        let ruta_real = reales::unir(real.ruta(), &juntos);
         let p = pedido.unwrap_or_default();
         let r = self.cliente.resolver(base, &ruta, p.opciones, p.permisos).map_err(reales::errno)?;
         match r.codigo {
@@ -352,7 +355,7 @@ impl<'a> Paseo<'a> {
                     return Err(Errno::ENOENT);
                 }
                 if pedido.is_some() && k == n && !self.seguir_ultimo() {
-                    self.llegar(ruta_real, &r);
+                    self.llegar(real, &juntos, &r);
                     return Ok(Vaciado::Llego(Some(r)));
                 }
                 if k == 0 {
@@ -362,12 +365,8 @@ impl<'a> Paseo<'a> {
                 let mut resto: Vec<Vec<u8>> = self.pendientes.split_off(k);
                 self.pendientes.truncate(k - 1);
                 if !self.pendientes.is_empty() {
-                    let dir = self.ruta_total();
-                    let real_dir = reales::unir(real.ruta(), &self.pendientes.join(&b'/'));
-                    self.actual.nodo = Real::nuevo(real_dir);
-                    self.actual.ruta = dir;
+                    self.bajar_pendientes(real);
                 }
-                self.pendientes.clear();
                 while let Some(parte) = resto.pop() {
                     self.cola.push_front(parte);
                 }
@@ -380,11 +379,7 @@ impl<'a> Paseo<'a> {
                 }
                 let nombre = self.pendientes.pop().ok_or(Errno::ENOENT)?;
                 if !self.pendientes.is_empty() {
-                    let dir = self.ruta_total();
-                    let real_dir = reales::unir(real.ruta(), &self.pendientes.join(&b'/'));
-                    self.actual.nodo = Real::nuevo(real_dir);
-                    self.actual.ruta = dir;
-                    self.pendientes.clear();
+                    self.bajar_pendientes(real);
                 }
                 Ok(Vaciado::Falta { nombre })
             }
@@ -396,23 +391,31 @@ impl<'a> Paseo<'a> {
                     }
                     return Err(Errno::ENOTDIR);
                 }
-                self.llegar(ruta_real, &r);
+                self.llegar(real, &juntos, &r);
                 Ok(Vaciado::Llego(Some(r)))
             }
         }
     }
 
-    /// `actual` pasa a ser lo que el servicio encontró.
-    fn llegar(&mut self, ruta_real: Vec<u8>, r: &Resuelto) {
+    /// `actual` (que es `real`) baja por los pendientes, que son directorios.
+    fn bajar_pendientes(&mut self, real: &Real) {
+        self.actual.ruta = self.ruta_total();
+        self.actual.nodo = real.bajar(&self.pendientes.join(&b'/'), None, None);
+        self.pendientes.clear();
+    }
+
+    /// `actual` (que es `real`) pasa a ser lo que el servicio encontró en
+    /// `juntos`.
+    fn llegar(&mut self, real: &Real, juntos: &[u8], r: &Resuelto) {
         let ruta = self.ruta_total();
         // El archivo abierto, si lo hay, se lo queda `reales::abrir_resuelto`.
         let estado = reales::estado_desde(&r.atributos, r.volumen);
         let nodo: Arc<dyn Nodo> = if r.codigo == resolver_s::ENLACE {
-            Real::enlace(ruta_real, estado, r.destino.clone())
+            real.bajar(juntos, Some(estado), Some(r.destino.clone()))
         } else if self.pendientes.is_empty() {
             self.actual.nodo.clone()
         } else {
-            Real::con(ruta_real, None, Some(estado))
+            real.bajar(juntos, Some(estado), None)
         };
         self.actual.nodo = nodo;
         self.actual.ruta = ruta;
@@ -428,6 +431,18 @@ impl<'a> Paseo<'a> {
             Vaciado::Reinicio => None,
             _ => self.cola.pop_front(),
         })
+    }
+
+    /// El directorio que contiene a `actual`: por la apertura de la que se
+    /// bajó, o por su ruta si no se bajó de ninguna o ahí empieza un montaje.
+    fn arriba(&self) -> Res<Lugar> {
+        let ruta = padre(&self.actual.ruta);
+        if montado_en(&self.lista, &self.actual.ruta).is_none()
+            && let Some(nodo) = es_real(&self.actual.nodo).and_then(Real::subir)
+        {
+            return Ok(Lugar { nodo, montaje: self.actual.montaje.clone(), ruta: ruta.to_vec() });
+        }
+        lugar_de(self.h, &self.lista, ruta)
     }
 
     /// Un componente en un sistema que no es del disco. `Some` = la ruta
@@ -488,7 +503,7 @@ impl<'a> Paseo<'a> {
                         if es_real(&self.actual.nodo).is_none() && !self.actual.nodo.estado(self.h)?.es(modo::DIRECTORIO) {
                             return Err(Errno::ENOTDIR);
                         }
-                        let arriba = lugar_de(self.h, &self.lista, padre(&self.actual.ruta))?;
+                        let arriba = self.arriba()?;
                         self.comprobar_cruce(arriba.montaje.as_ref())?;
                         self.actual = arriba;
                         self.directorio_sabido = true;
@@ -721,8 +736,9 @@ pub fn abrir_con(
                     }
                     return Err(Errno::EISDIR);
                 }
-                let ruta_real = es_real(&lugar.nodo).map(|n| n.ruta().to_vec()).unwrap_or_default();
-                let (archivo, nodo) = reales::abrir_resuelto(h, &cliente, &r, &ruta_real, banderas)?;
+                let encontrado = lugar.nodo.clone();
+                let real = es_real(&encontrado).ok_or(Errno::ENOENT)?;
+                let (archivo, nodo) = reales::abrir_resuelto(h, &cliente, &r, real, banderas)?;
                 lugar.nodo = nodo;
                 (archivo, lugar)
             }
@@ -800,6 +816,8 @@ fn abrir_sin_nombre(
     let archivo: Arc<dyn Archivo> = if let Some(real) = es_real(&dir.nodo) {
         let cliente = h.credenciales().archivos.clone();
         let (base, r) = real.base(&cliente);
+        // Aquí el servicio no acepta la ruta vacía.
+        let r = if r.is_empty() { &b"."[..] } else { r };
         let (manija, atributos) = cliente.crear_sin_nombre(base, r, permisos).map_err(reales::errno)?;
         let volumen = cliente.resolver(manija, b"", 0, 0).map_err(reales::errno)?.volumen;
         let r = Resuelto {
@@ -810,7 +828,7 @@ fn abrir_sin_nombre(
             manija,
             destino: Vec::new(),
         };
-        let (archivo, nodo) = reales::abrir_resuelto(h, &cliente, &r, real.ruta(), banderas & !o::DIRECTORIO)?;
+        let (archivo, nodo) = reales::abrir_resuelto(h, &cliente, &r, real, banderas & !o::DIRECTORIO)?;
         lugar.nodo = nodo;
         archivo
     } else {

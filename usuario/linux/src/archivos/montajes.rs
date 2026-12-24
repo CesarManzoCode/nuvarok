@@ -85,10 +85,15 @@ impl Montajes {
                 return Err(Errno::EBUSY);
             }
         }
-        lista.remove(i);
+        let mut quitados = alloc::vec![lista.remove(i)];
         if con_lo_de_abajo {
+            quitados.extend(lista.iter().filter(|m| dentro(m)).cloned());
             lista.retain(|m| !dentro(m));
         }
+        // La raíz de un enlazado puede tener la última referencia a un
+        // directorio abierto, y cerrarlo le habla al servicio: sin la lista.
+        drop(lista);
+        drop(quitados);
         Ok(())
     }
 

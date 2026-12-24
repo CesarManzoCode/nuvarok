@@ -39,9 +39,15 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - El directorio actual, la raíz y los `dirfd` se sostienen con una apertura en
   el servicio: siguen siendo el mismo aunque se renombren. Renombrar actualiza
   las rutas guardadas de los procesos del mismo mundo.
-- Abierto: con un enlace o un nombre que falta tras un directorio intermedio se
-  sigue por la ruta con la que se abrió el de partida; si se renombró puede dar
-  `ENOENT` ([E-289](../errores/E-289.md)).
+- Lo que se resuelve desde uno de ellos se nombra por esa apertura y lo que hay
+  que bajar (`Real::bajar`), también tras un enlace, un nombre que falta o un
+  `..` que vuelve hacia ella: no depende de su nombre
+  ([E-289](../errores/E-289.md); 2026-12-23, escrito, sin probar en la máquina
+  real). Van por el nombre el `..` desde el propio directorio de partida, su
+  `statfs` y lo que se pide con otra credencial que la que lo abrió.
+- Un nodo así sostiene abierto el directorio del que parte; soltar el último le
+  habla al servicio, así que no se suelta con la lista de montajes tomada. Lo
+  que baja nunca empieza con `/`: para el servicio sería desde la raíz.
 
 ### Montajes (`montajes.rs`)
 - Una distribución: su carpeta como raíz, `/home` (las personas de Nuvarok),
