@@ -218,7 +218,7 @@ impl<B: AparatoBloques> Volumen<B> {
                 return Err(self.dano("bloque de extents: sin lugar para la suma", bloque, self.tb as u64, (cola + 4) as u64));
             }
             let s = self.semilla_inodo(ino.num, ino.generacion());
-            let calc = crc32c(s, &d[..cola]);
+            let calc = self.crc_meta(bloque, s, cola);
             let hall = l32(&d, cola);
             if calc != hall {
                 return Err(self.dano("suma del bloque de extents", bloque, calc as u64, hall as u64));
@@ -528,7 +528,8 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// Libera todos los bloques del archivo desde el bloque lógico `desde`
-    /// hasta el final. Se detiene cuando libró `presupuesto` bloques o más;
+    /// hasta el final. Se detiene cuando libró `presupuesto` bloques o más, o
+    /// cuando la transacción ya es grande;
     /// devuelve `true` si terminó. Cada vuelta deja el árbol consistente.
     pub(crate) fn ext_truncar(&mut self, ino: &mut Inodo, desde: u64, presupuesto: &mut i64) -> R<bool> {
         loop {
@@ -570,7 +571,14 @@ impl<B: AparatoBloques> Volumen<B> {
             let copia = camino.nodos[nivel].clone();
             self.ext_guardar(ino, &copia)?;
             *presupuesto -= liberados as i64;
-            if *presupuesto <= 0 {
+            // Un archivo muy partido ensucia mucho por cada bloque que libera:
+            // la tanda también acaba cuando la transacción ya es grande. No vale
+            // para un directorio, que se achica en medio de otra operación (no
+            // se puede confirmar a medias), ni para una reproducción.
+            let llena = !self.uso_interno
+                && !ino.es_directorio()
+                && (self.sucios.len() >= self.umbral || self.revocados.len() >= self.umbral);
+            if *presupuesto <= 0 || llena {
                 return Ok(false);
             }
         }

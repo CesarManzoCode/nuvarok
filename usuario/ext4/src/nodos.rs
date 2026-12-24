@@ -22,8 +22,12 @@ use crate::extents::Mapeo;
 use crate::formato::*;
 use crate::volumen::{R, Volumen};
 
-/// Cuántos bloques se liberan por transacción al truncar.
-const PRESUPUESTO_TRUNCAR: i64 = 1024;
+/// Cuántos bloques se liberan por transacción al truncar un archivo con extents.
+/// La tanda también se corta por lo que ensucia (`ext_truncar`), así que puede ser grande:
+/// cada tanda es una transacción con sus dos barreras.
+const PRESUPUESTO_EXTENTS: i64 = 16384;
+/// Lo mismo con el mapa clásico y en los directorios, donde solo corta este tope.
+const PRESUPUESTO_CLASICO: i64 = 1024;
 /// Cuánto se lee o escribe de una vez, en bytes.
 const TROZO: usize = 1 << 20;
 
@@ -433,7 +437,8 @@ impl<B: AparatoBloques> Volumen<B> {
         ino.poner_tamano(nuevo);
         let tb = self.tb as u64;
         let desde = nuevo.div_ceil(tb);
-        let mut presup = PRESUPUESTO_TRUNCAR;
+        let tanda = if self.con_extents(ino) && !ino.es_directorio() { PRESUPUESTO_EXTENTS } else { PRESUPUESTO_CLASICO };
+        let mut presup = tanda;
         let mut terminado = self.liberar_desde(ino, desde, &mut presup)?;
         if terminado {
             return Ok(());
@@ -446,7 +451,7 @@ impl<B: AparatoBloques> Volumen<B> {
         while !terminado {
             self.escribir_inodo(ino)?;
             self.paso_intermedio()?;
-            presup = PRESUPUESTO_TRUNCAR;
+            presup = tanda;
             terminado = self.liberar_desde(ino, desde, &mut presup)?;
         }
         if anotado {
