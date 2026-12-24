@@ -200,8 +200,9 @@ a 25). De la lista faltan cuatro puntos: 26, 27, 28 y 29.
 
 2026-12-23: se agregó la medición de rendimiento ([D-059](docs/decisiones/D-059.md)): el núcleo, los servicios, la
 personalidad de Linux y el escritorio graban cómo rinden, `inicio` lo guarda en la USB y
-[leer-mediciones](docs/declaraciones/leer-mediciones.md) lo ordena. Compila; falta la primera medición en la máquina
-real, que es de donde sale el sprint de optimización. La USB de César tiene la imagen con `medir` encendida y
+[leer-mediciones](docs/declaraciones/leer-mediciones.md) lo ordena. César hizo la primera medición en la máquina real
+(1088 s: fastfetch, instalar y usar Geany, Firefox); está en `imagen/mediciones/2026-12-23-antes`, y de ahí sale el sprint de
+optimización. Desde el segundo 661 la domina una falla del servicio de archivos, sin arreglar ([E-283](docs/errores/E-283.md)). La USB de César tiene la imagen con `medir` encendida y
 `pruebas` apagada, y su instalación intacta.
 
 ## Hecho
