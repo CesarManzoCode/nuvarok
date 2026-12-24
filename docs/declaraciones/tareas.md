@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, hibernacion, fallos, medicion, llamadas, pila-sombra, seguridad]
 decisiones: [D-029, D-035, D-045]
-errores: [E-004, E-008, E-024, E-239, E-240, E-241]
+errores: [E-004, E-008, E-024, E-239, E-240, E-241, E-291]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
