@@ -344,8 +344,12 @@ identificador: sin su manija no se puede recibir, vale una vez y se olvida al
 cerrarse lo abierto o su conexión. Si quien recibe tiene otro espacio de nombres,
 queda en el montaje que allí muestra lo mismo (`nombres.rs#montaje_para`): el de
 su zona solo si está dentro de ella, comprobado por identidad; un archivo que ya
-no está en el directorio donde se encontró cuenta como de fuera. `RESOLVER` con `COMPROBAR` mira antes que unos directorios abiertos
-sigan en su ruta; si no, contesta `MOVIDO` y no hace nada. `INFO_VOLUMEN` con la
+no está en el directorio donde se encontró cuenta como de fuera, y `RENOMBRAR`
+actualiza ese directorio en lo que esté abierto. `RESOLVER` con `COMPROBAR` mira
+antes que unos directorios abiertos sigan en su ruta; si no, contesta `MOVIDO` y
+no hace nada. Ni esa comprobación ni `UBICAR` piden permiso para recorrer la
+ruta: solo reconocen lo que quien pide ya tiene abierto, y si no se llega no
+dicen por qué. `INFO_VOLUMEN` con la
 ruta vacía es del propio archivo abierto. Todo esto, de
 [E-289](../errores/E-289.md) (2026-12-23, escrito, sin probar en la máquina
 real). `RENOMBRAR` admite `SIN_REEMPLAZAR` e `INTERCAMBIAR`;

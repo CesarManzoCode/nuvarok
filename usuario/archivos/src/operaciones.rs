@@ -245,7 +245,7 @@ impl Servicio {
             Recorrido::Llego { en: f.ubicacion, dir: f.dir, atributos: None, recorridos: 0 }
         } else {
             let base = self.base_de(c, p.manija)?;
-            self.recorrer_sin_seguir(c, base, &ruta)?
+            self.recorrer_sin_seguir(c, true, base, &ruta)?
         };
         let abre = o & resolver::ABRIR != 0;
         let mut manija = 0u32;
@@ -309,7 +309,8 @@ impl Servicio {
         Ok(s)
     }
 
-    /// Si lo abierto en `u` es lo que hay en `ruta` (vacía = la propia base). Lo
+    /// Si lo abierto en `u` es lo que hay en `ruta` (vacía = la propia base), se
+    /// pueda o no recorrer con los permisos de quien pide: solo dice sí o no. Lo
     /// que ya no tiene ningún nombre no pudo irse a otro sitio.
     fn sigue_en(&mut self, c: &Ctx, u: Ubicacion, base: u32, ruta: &[u8]) -> Result<bool, Fallo> {
         let vid = self.volumen_de(u.montaje)?;
@@ -320,7 +321,7 @@ impl Servicio {
             return Ok(self.archivo(c, base)?.ubicacion == u);
         }
         let desde = self.base_de(c, base)?;
-        Ok(matches!(self.recorrer_sin_seguir(c, desde, ruta), Ok(Recorrido::Llego { en, .. }) if en == u))
+        Ok(matches!(self.recorrer_sin_seguir(c, false, desde, ruta), Ok(Recorrido::Llego { en, .. }) if en == u))
     }
 
     pub(crate) fn op_ubicar(&mut self, c: &Ctx, p: &Peticion, l: &mut Lector<'_>) -> Result<Salida, Fallo> {
@@ -336,8 +337,10 @@ impl Servicio {
             self.archivo(c, base)?.ubicacion
         } else {
             let desde = self.base_de(c, base)?;
-            match self.recorrer_sin_seguir(c, desde, &ruta)? {
-                Recorrido::Llego { en, .. } => en,
+            match self.recorrer_sin_seguir(c, false, desde, &ruta) {
+                Ok(Recorrido::Llego { en, .. }) => en,
+                Err(e @ (ErrorArchivos::Corrupto { .. } | ErrorArchivos::Bloques(_))) => return Err(e.into()),
+                // Por dónde falla no se dice: no se miraron los permisos.
                 _ => return Err(ErrorArchivos::NoExiste.into()),
             }
         };
@@ -979,7 +982,7 @@ impl Servicio {
         }
         let caps = self.volumenes.get(&vo).map(|v| v.caps).unwrap_or(Capacidades::NINGUNA);
         let intercambiar = p.opciones & renombrar::INTERCAMBIAR != 0;
-        match self.buscar_en(dir_d, &nom_d) {
+        let nodo_d = match self.buscar_en(dir_d, &nom_d) {
             Ok(nd) => {
                 if p.opciones & renombrar::SIN_REEMPLAZAR != 0 {
                     return Err(ErrorArchivos::YaExiste.into());
@@ -1000,14 +1003,16 @@ impl Servicio {
                         return Err(ErrorArchivos::Ocupado.into());
                     }
                 }
+                Some(nd)
             }
             Err(ErrorArchivos::NoExiste) if !intercambiar => {
                 if !puede_crear_entrada(&dad, &c.para(dir_d.montaje)) {
                     return Err(ErrorArchivos::SinPermiso.into());
                 }
+                None
             }
             Err(e) => return Err(e.into()),
-        }
+        };
         if ao.tipo == TipoNodo::Directorio && (dir_o.nodo != dir_d.nodo || dir_o.montaje != dir_d.montaje) {
             if !permite(&ao, &c.para(dir_o.montaje), Acceso::ESCRIBIR) {
                 return Err(ErrorArchivos::SinPermiso.into());
@@ -1018,7 +1023,27 @@ impl Servicio {
         } else {
             self.mover(c.para(dir_o.montaje), vo, (dir_o.nodo, &nom_o), (dir_d.nodo, &nom_d))?;
         }
+        // Dos nombres del mismo archivo se quedan como estaban.
+        if nodo_d != Some(nodo_o) {
+            self.cambio_de_directorio(vo, nodo_o, dir_o.nodo, dir_d.nodo);
+            if let Some(nd) = nodo_d.filter(|_| intercambiar) {
+                self.cambio_de_directorio(vo, nd, dir_d.nodo, dir_o.nodo);
+            }
+        }
         Ok(Salida::vacia())
+    }
+
+    /// `nodo` pasó del directorio `de` al `a`: lo saben quienes lo abrieron por
+    /// ahí.
+    fn cambio_de_directorio(&mut self, vid: IdVolumen, nodo: Nodo, de: Nodo, a: Nodo) {
+        if de == a || !self.esta_abierto(vid, nodo) {
+            return;
+        }
+        for f in self.conexiones.values_mut().flat_map(|c| c.archivos.values_mut()) {
+            if f.volumen == vid && f.ubicacion.nodo == nodo && f.dir == Some(de) {
+                f.dir = Some(a);
+            }
+        }
     }
 
     fn mover(&mut self, quien: Credencial, vid: IdVolumen, de: (u64, &[u8]), a: (u64, &[u8])) -> Result<(), ErrorArchivos> {

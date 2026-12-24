@@ -39,12 +39,21 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - `openat2` (`RESOLVE_*`), `O_NOFOLLOW`, `O_PATH`, `O_TMPFILE`, `AT_EMPTY_PATH`.
   `RESOLVE_CACHED` responde `EAGAIN`.
 - El directorio actual, la raíz y los `dirfd` se sostienen con una apertura en
-  el servicio: siguen siendo el mismo aunque se renombren. Renombrar actualiza
-  las rutas guardadas de los procesos del mismo mundo (`renombrado`): los
-  montajes, los directorios actuales y las raíces, y si es un directorio,
-  también lo abierto (`Abierto::lugar`). Un candado a la vez y sobre copias:
-  primero la lista de montajes, después cada contexto y cada abierto. No llega a
-  los descriptores que viajan en un mensaje.
+  el servicio: siguen siendo el mismo aunque se renombren.
+- Renombrar un directorio, mover un montaje o remontarlo se anota con un número
+  en los `Montajes` de cada distribución que lo muestra (`Cambio`). Cada `Lugar`
+  guarda hasta cuál está al día y, al leerse (`Abierto::lugar`,
+  `ContextoRutas::raiz` y `actual`), aplica los que le falten, en orden y una
+  sola vez; si no hay ninguno, solo compara un número. Da igual dónde estuviera
+  guardado: en una tabla, en un mensaje entre procesos o a medio abrir.
+- A un directorio abierto al que le toca un cambio de nombre se le pregunta al
+  servicio dónde está (`UBICAR`): un viaje, una vez por cambio. Lo demás conserva
+  la ruta calculada.
+- Al juntarse 256 cambios se corrige todo lo guardado y quedan los últimos 128;
+  a lo que le falten más se le pregunta con `UBICAR` (`recortar_cambios`).
+- Un cambio de nombre de directorio y su anotación van de uno en uno
+  (`RENOMBRANDO`), en el orden del disco. Los archivos no se anotan: su texto en
+  `/proc/<pid>/fd` conserva el nombre con que se abrieron.
 - Lo que se resuelve desde uno de ellos se nombra por esa apertura y lo que hay
   que bajar (`Real::bajar`), también tras un enlace, un nombre que falta o un
   `..` que vuelve hacia ella: no depende de su nombre
@@ -57,6 +66,10 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   pregunta al servicio (`../x` al crear, borrar o renombrar, o pasar de ahí a
   un montaje en memoria): entonces es uno. Lo que quedó fuera de su montaje no
   tiene `..`: `ENOENT`.
+- Como en Linux, ese `..` solo pide permiso en los directorios que se dejan, no
+  en los de más arriba: si por la ruta da `EACCES`, se vuelve a pedir subiendo
+  desde la propia apertura (`Paseo::abrir_subida`), con la misma comprobación.
+  Es un viaje más, solo en ese caso.
 - Con otra credencial que la que lo abrió (también entre la persona y un sudo),
   la conexión que lo abrió se lo cede a la otra la primera vez
   (`Manija::numero_en`, `CEDER` y `RECIBIR`: dos viajes) y se cierra con ella.
@@ -79,6 +92,14 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
   efecto. `pivot_root` responde `EINVAL`; la interfaz nueva de montajes,
   `ENOSYS`.
 - La lista de montajes es una por mundo: `unshare` no la separa.
+- El número de un montaje no se repite entre distribuciones, tampoco el de sus
+  raíces, y lo conserva al remontarse, moverse o cambiar de sitio: es lo que lo
+  identifica (`mundo::de_montaje`). Lo ya abierto ve las opciones nuevas.
+- Cada uno sabe qué sistema de archivos muestra y desde dónde (`sistema` y
+  `dentro`): un directorio renombrado se corrige por todos los montajes que lo
+  muestran, en todas las distribuciones, con lo que tengan montado debajo.
+- Un enlazado sostiene abierto su origen: sigue siendo ese directorio aunque se
+  renombre.
 
 ### Disco (`reales.rs`)
 - Cada apertura usa la conexión de la credencial del proceso: los permisos los
@@ -130,6 +151,11 @@ Las zonas de arriba, por su motivo.
   espere (los candados se prueban, no se esperan allí).
 - No llamar a código de otra parte ni al servicio con la lista de montajes o
   las tablas de candados tomadas.
+- No tomar la lista de montajes con los cambios (`Montajes::cambios`) tomados: el
+  orden es la lista y después los cambios. Un montaje viejo se suelta después de
+  soltar la lista.
+- No leer la raíz, el directorio actual ni el lugar de algo abierto con uno de
+  esos candados tomado: ponerlos al día puede hablarle al servicio.
 - Quien mapea guarda el `Arc` de la memoria mientras exista la zona: de eso
   depende cuándo se desmapea.
 - `sync` solo vacía lo del servicio; los sistemas en memoria no tienen qué.

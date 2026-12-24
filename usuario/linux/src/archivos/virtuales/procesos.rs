@@ -375,9 +375,7 @@ fn smaps_rollup(q: Quien, p: &Arc<Proceso>) -> Res<String> {
 
 /// La raíz de quien se mira: con `chroot` ve solo los montajes de debajo.
 fn raiz_de(q: Quien) -> Res<Vec<u8>> {
-    let r = q.hilo()?.rutas();
-    let ruta = r.raiz.tomar().ruta.clone();
-    Ok(ruta)
+    Ok(q.hilo()?.rutas().raiz().ruta)
 }
 
 fn mounts(q: Quien, p: &Arc<Proceso>) -> Res<String> {
@@ -527,8 +525,7 @@ fn exe(q: Quien) -> NodoV {
 fn lugar_de_rutas(q: Quien, raiz: bool) -> NodoV {
     let lugar = move || -> Res<Lugar> {
         let r = q.hilo()?.rutas();
-        let lugar = if raiz { r.raiz.tomar().clone() } else { r.actual.tomar().clone() };
-        Ok(lugar)
+        Ok(if raiz { r.raiz() } else { r.actual() })
     };
     NodoV::magico(0o777, move |_| lugar().map(|l| texto_de(&l)), move |_| lugar()).privado(q.pid)
 }
@@ -621,7 +618,7 @@ fn enlace_fd(q: Quien, fd: i32, abierto: &Abierto) -> NodoV {
                 Some(l) => l,
                 None => {
                     let ruta = abierto.archivo.nombre().into_bytes();
-                    Lugar { nodo: Arc::new(SinRuta { abierto }), montaje: None, ruta }
+                    Lugar { nodo: Arc::new(SinRuta { abierto }), montaje: None, ruta, al_dia: 0 }
                 }
             })
         },
@@ -756,7 +753,8 @@ fn espacio_de_nombres(q: Quien, nombre: &'static str, numero: u64) -> NodoV {
             let numero = cual();
             let mut nodo = NodoV::fijo(0o444, Vec::new()).en_volumen(magia::PROC);
             nodo.ino = numero;
-            Ok(Lugar { nodo: Arc::new(nodo), montaje: None, ruta: format!("{real}:[{numero}]").into_bytes() })
+            let ruta = format!("{real}:[{numero}]").into_bytes();
+            Ok(Lugar { nodo: Arc::new(nodo), montaje: None, ruta, al_dia: 0 })
         },
     )
     .privado(q.pid)

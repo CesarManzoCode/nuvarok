@@ -113,10 +113,13 @@ impl Servicio {
 
     /// Recorre una ruta sin seguir ningún enlace simbólico: para quien arma su
     /// propio árbol de nombres y necesita ver dónde hay enlaces. Cuenta los
-    /// componentes recorridos.
+    /// componentes recorridos. Sin `exigir` no mira los permisos de los
+    /// directorios: solo para reconocer lo que ya se tiene abierto, sin decir nada
+    /// de lo que hay por el camino.
     pub(crate) fn recorrer_sin_seguir(
         &mut self,
         c: &Ctx,
+        exigir: bool,
         base: Option<Ubicacion>,
         ruta: &[u8],
     ) -> Result<Recorrido, ErrorArchivos> {
@@ -144,7 +147,7 @@ impl Servicio {
             if da.tipo != TipoNodo::Directorio {
                 return Err(ErrorArchivos::NoEsDirectorio);
             }
-            if !permite(&da, &c.para(actual.montaje), Acceso::EJECUTAR) {
+            if exigir && !permite(&da, &c.para(actual.montaje), Acceso::EJECUTAR) {
                 return Err(ErrorArchivos::SinPermiso);
             }
             recorridos += 1;

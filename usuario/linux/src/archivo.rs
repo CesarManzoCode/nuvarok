@@ -18,7 +18,7 @@ use biblioteca::sinc::Mutex;
 use comun::archivos::TipoNodo;
 
 use crate::archivos::montajes::Montaje;
-use crate::archivos::rutas::Lugar;
+use crate::archivos::rutas::{Lugar, al_corriente};
 use crate::errno::{Errno, Res};
 use crate::espera::{Cola, ev};
 use crate::eventos::avisos_archivos::{avisar, en};
@@ -277,7 +277,7 @@ pub struct Abierto {
     banderas: AtomicU32,
     /// Con el candado tomado durante cada lectura y escritura que la mueve.
     pub posicion: Mutex<u64>,
-    /// De dónde salió, si tiene nombre. Lo corrige `rutas::renombrado`.
+    /// De dónde salió, si tiene nombre. Se lee con `lugar`, que lo pone al día.
     lugar: Option<Mutex<Lugar>>,
     /// `F_SETOWN` y `F_SETSIG`.
     pub dueno: AtomicI32,
@@ -319,7 +319,7 @@ impl Abierto {
 
     /// De dónde salió, tal como está ahora.
     pub fn lugar(&self) -> Option<Lugar> {
-        self.lugar.as_ref().map(|l| l.tomar().clone())
+        self.lugar.as_ref().map(al_corriente)
     }
 
     pub fn tiene_lugar(&self) -> bool {
@@ -327,14 +327,7 @@ impl Abierto {
     }
 
     pub fn montaje(&self) -> Option<Arc<Montaje>> {
-        self.lugar.as_ref().and_then(|l| l.tomar().montaje.clone())
-    }
-
-    /// `corregir` se llama con el lugar tomado: no puede hablarle al servicio.
-    pub fn corregir_lugar(&self, corregir: impl Fn(&mut Lugar)) {
-        if let Some(l) = &self.lugar {
-            corregir(&mut l.tomar());
-        }
+        self.lugar().and_then(|l| l.montaje)
     }
 
     pub fn banderas(&self) -> u32 {
