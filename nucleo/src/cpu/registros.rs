@@ -259,6 +259,39 @@ pub unsafe fn escribir_cr8(valor: u64) {
     unsafe { asm!("mov cr8, {}", in(reg) valor, options(nomem, nostack, preserves_flags)) };
 }
 
+// --- Base de FS ---------------------------------------------------------------------
+
+/// Base de FS cargada, con `rdfsbase` si `cpu` lo habilitó: cuesta mucho menos
+/// que leer el MSR y se hace en cada vuelta del huésped.
+#[inline]
+pub fn leer_base_fs() -> u64 {
+    if !super::caracteristicas::caracteristicas().fsgsbase {
+        return leer_msr(msr::FS_BASE);
+    }
+    let valor: u64;
+    // SEGURIDAD: con FSGSBASE, todas las CPU tienen CR4.FSGSBASE puesto; solo
+    // copia la base a un registro.
+    unsafe { asm!("rdfsbase {}", out(reg) valor, options(nomem, nostack, preserves_flags)) };
+    valor
+}
+
+/// Carga la base de FS, con `wrfsbase` si `cpu` lo habilitó.
+///
+/// # Seguridad
+/// `valor` canónico (si no, #GP). El núcleo no usa FS: solo cambia lo que ve el
+/// programa del hilo actual.
+#[inline]
+pub unsafe fn escribir_base_fs(valor: u64) {
+    if super::caracteristicas::caracteristicas().fsgsbase {
+        // SEGURIDAD: CR4.FSGSBASE puesto (ver `leer_base_fs`); lo demás lo
+        // garantiza quien llama.
+        unsafe { asm!("wrfsbase {}", in(reg) valor, options(nomem, nostack, preserves_flags)) };
+    } else {
+        // SEGURIDAD: lo garantiza quien llama.
+        unsafe { escribir_msr(msr::FS_BASE, valor) };
+    }
+}
+
 // --- XCR0 -------------------------------------------------------------------------
 
 /// Lee XCR0.

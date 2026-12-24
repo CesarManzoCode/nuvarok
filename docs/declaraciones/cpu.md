@@ -117,7 +117,11 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
   `interrupciones_atendidas(i)`, `id_para_candado()`,
   `fijar_pila_nucleo(tope)` (gs:[8] y RSP0 del TSS; la llama `tareas` en cada
   cambio de hilo, con interrupciones apagadas).
-- `PorCpu<T>(pub [T; MAX_CPUS])` con `actual()` y `de(i)`.
+- `PorCpu<T>(pub [T; MAX_CPUS])` con `actual()` y `de(i)`. Los elementos van
+  seguidos: lo que cada CPU escribe a menudo va en `LineaPropia<T>` (alineado a
+  64), para que las CPU no se quiten la línea de caché unas a otras.
+- `registros::leer_base_fs()` y `escribir_base_fs(valor)`: `rdfsbase` y
+  `wrfsbase` si la CPU los tiene; si no, el MSR.
 - `MascaraCpus` (256 bits atómicos): `vacia`, `en_linea`, `solo`, `poner`,
   `quitar`, `quitar_si_estaba`, `contiene`, `esta_vacia`, `cantidad`,
   `vaciar`, `instantanea`, `iterar`.
@@ -238,6 +242,9 @@ programa, con el #GP reparado; `reparo(rip)` lo usa `fallos::excepcion`. Ver
 - `arrancar_secundarias`: de a una, INIT, 10 ms, SIPI, 200 µs, SIPI, hasta 1 s
   de espera; registra cada CPU que arrancó (y cuánto tardó) y cada una que no,
   con la etapa del trampolín a la que llegó; a la que falla se le envía INIT.
+  Con cada una en línea atiende la medición de su TSC hasta que termina (1 s como
+  mucho, con aviso) antes de seguir con la siguiente; al final llama a
+  `reloj::declarar_tsc()`.
 - El trampolín se copia a `InfoArranque.trampolin_fisica`, con una tabla de
   páginas temporal bajo 4 GiB (identidad de la página y mitad alta del
   núcleo). `instalar_trampolin(entrada_64, cr3, pila, datos_cpu)` sirve también
@@ -327,4 +334,6 @@ de usuario con direcciones inválidas y llamadas remotas.
 Las de la pila sombra están en la declaración [pila-sombra](pila-sombra.md)
 y en la sección «seguridad» de `inicio`.
 
-Fecha de esta declaración: 2026-12-20.
+Fecha de esta declaración: 2026-12-20; actualizada el 2026-12-23 (`LineaPropia`,
+base de FS y medición del TSC al arrancar cada CPU: está escrito, sin probar en la
+máquina real).

@@ -129,6 +129,9 @@ arma sobre esto sus descriptores, epoll y señales
   activo), `ACTIVIDAD` (cada activación, aunque ya estuviera activa). Todos
   encolan al registrarse si alguna señal pedida ya está activa. Un paquete
   todavía en cola acumula señales (`datos[0]`) y cuenta (`datos[1]`).
+- Sacar paquetes mide con el candado cuántos hay, reserva la memoria sin él y
+  vuelve a tomarlo; un puerto sin nada no reserva. Las esperas de una vez y
+  las reservas que se entregan se sueltan sin el candado del puerto.
 - Puertos que observan puertos: sin ciclos (`ArgumentoInvalido`) y cadenas de
   hasta `MAX_ANIDAMIENTO` (4) puertos (`FueraDeRango`).
 - Cerrar la última manija cancela todas las esperas y descarta los paquetes.
@@ -214,4 +217,5 @@ resultado de cada paso. La sección «modo huésped» abre un millón de manijas
 una tabla y comparte una entre procesos.
 
 
-Fecha de esta declaración: 2026-12-19.
+Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-23 (sacar paquetes:
+está escrito, sin probar en la máquina real).

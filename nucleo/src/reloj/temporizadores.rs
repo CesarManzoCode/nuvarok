@@ -27,7 +27,7 @@ use comun::llamadas::{Error, Instante, PLAZO_INFINITO};
 
 use super::tsc;
 use crate::cpu::apic;
-use crate::cpu::percpu::{MAX_CPUS, PorCpu, indice};
+use crate::cpu::percpu::{LineaPropia, MAX_CPUS, PorCpu, indice};
 use crate::cpu::registros::sin_interrupciones;
 use crate::sinc::Candado;
 
@@ -51,8 +51,8 @@ const SIN_COLA: usize = usize::MAX;
 static FRECUENCIA_APIC: AtomicU64 = AtomicU64::new(0);
 static CALIBRANDO: AtomicBool = AtomicBool::new(false);
 
-static INTERRUPCIONES: PorCpu<AtomicU64> = PorCpu([const { AtomicU64::new(0) }; MAX_CPUS]);
-static DISPAROS: PorCpu<AtomicU64> = PorCpu([const { AtomicU64::new(0) }; MAX_CPUS]);
+static INTERRUPCIONES: PorCpu<LineaPropia<AtomicU64>> = PorCpu([const { LineaPropia(AtomicU64::new(0)) }; MAX_CPUS]);
+static DISPAROS: PorCpu<LineaPropia<AtomicU64>> = PorCpu([const { LineaPropia(AtomicU64::new(0)) }; MAX_CPUS]);
 
 /// Temporizador del núcleo. Ver la documentación del módulo.
 pub struct Temporizador {
@@ -183,6 +183,8 @@ impl Drop for Temporizador {
 
 // --- Cola (montículo de emparejamiento intrusivo) ---------------------------------------
 
+// Alineada: cada CPU usa la suya a cada rato y no comparte línea con otra.
+#[repr(align(64))]
 struct Cola {
     raiz: AtomicPtr<Temporizador>,
     /// Plazo duro para el que está programado el APIC de esta CPU (el APIC

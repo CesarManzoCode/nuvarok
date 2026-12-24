@@ -40,10 +40,16 @@ use crate::sinc::rcu;
 use crate::cpu::contexto;
 use crate::cpu::registros::{self, msr};
 use crate::cpu::{MAX_CPUS, MascaraCpus, caracteristicas, gdt, ipi, percpu};
+use crate::memoria::Espacio;
 use crate::sinc::GuardaCandado;
 
 /// Colas de cada CPU (se crean en `iniciar_cpu`).
 static COLAS: [AtomicPtr<ColaCpu>; MAX_CPUS] = [const { AtomicPtr::new(ptr::null_mut()) }; MAX_CPUS];
+
+/// Espacio que sostiene cada CPU en `Local::espacio` (nulo si ninguno). Solo
+/// se compara, nunca se sigue: sirve para saber si a un espacio ya solo lo
+/// sostienen CPU ociosas.
+static ESPACIOS: [AtomicPtr<Espacio>; MAX_CPUS] = [const { AtomicPtr::new(ptr::null_mut()) }; MAX_CPUS];
 
 /// CPU que corren su hilo inactivo.
 pub(super) static INACTIVAS: MascaraCpus = MascaraCpus::vacia();
@@ -150,6 +156,11 @@ pub fn utilizacion(cpu: usize) -> u32 {
     let desde = cc.util_desde_ns.load(Ordering::Relaxed);
     let ahora = crate::reloj::monotonico().max(0) as u64;
     super::estadistica::decaido(promedio, desde, ahora).min(1024) as u32
+}
+
+/// `cpu` corre su hilo inactivo.
+pub(crate) fn inactiva(cpu: usize) -> bool {
+    INACTIVAS.contiene(cpu)
 }
 
 /// Latencia de despertar a correr en `cpu`: percentiles 50, 90, 99 y máximo, en ns.
@@ -562,6 +573,9 @@ fn planificar(salida: Salida) {
 
     if siguiente != previo {
         let entra_inactivo = siguiente == inactivo;
+        if es_inactivo {
+            crate::energia::al_empezar_trabajo();
+        }
         cambiar(cc, previo, siguiente, entra_inactivo, ahora);
     }
     soltar_espacios_pendientes();
@@ -718,6 +732,7 @@ fn entrar_a(cc: &ColaCpu, siguiente: *const Hilo) {
                 local.soltar = Some(viejo);
             }
         }
+        ESPACIOS[cc.indice].store(Arc::as_ptr(espacio).cast_mut(), Ordering::Release);
         local.espacio = Some(espacio.clone());
         local.espacio_huesped = huesped;
     }
@@ -937,27 +952,42 @@ pub fn bucle_inactivo() -> ! {
     }
 }
 
-/// Si esta CPU es la única que sostiene el espacio que tiene cargado, pasa a
-/// la tabla del núcleo y lo suelta (así un proceso muerto no queda vivo por
-/// una CPU ociosa).
+/// Si al espacio que esta CPU tiene cargado ya solo lo sostienen las CPU que lo
+/// tienen cargado, pasa a la tabla del núcleo y lo suelta (así un proceso muerto
+/// no queda vivo por una CPU ociosa, ni por varias que se esperen entre sí).
+/// Si alguna de las cuentas cambia mientras se miran, lo peor es soltar un
+/// espacio vivo (se vuelve a cargar al entrar) o mirarlo otra vez al despertar.
 fn soltar_espacio_ocioso(cc: &ColaCpu) {
     let viejo = {
         // SEGURIDAD: esta CPU, interrupciones apagadas.
         let local = unsafe { cc.local() };
         match local.espacio.as_ref() {
-            Some(e) if Arc::strong_count(e) == 1 => {}
+            Some(e) if solo_en_cpus(e) => {}
             _ => return,
         }
         crate::memoria::pcid::cargar_espacio(crate::memoria::paginas::raiz_nucleo(), crate::memoria::pcid::ID_NUCLEO);
         let viejo = local.espacio.take().expect("tareas: el espacio cargado desapareció");
         viejo.desactivar_en_esta_cpu();
         local.vectorial_de = ptr::null();
+        // Antes de soltarlo: después esta CPU puede cargar otro.
+        ESPACIOS[cc.indice].store(ptr::null_mut(), Ordering::Release);
         viejo
     };
     // SEGURIDAD: hilo inactivo sin candados tomados.
     unsafe { registros::habilitar_interrupciones() };
     drop(viejo);
     registros::deshabilitar_interrupciones();
+}
+
+/// Todas las referencias a `e` son de CPU que lo tienen cargado.
+fn solo_en_cpus(e: &Arc<Espacio>) -> bool {
+    let referencias = Arc::strong_count(e);
+    let cpus = percpu::cantidad();
+    if referencias == 1 || referencias > cpus {
+        return referencias == 1;
+    }
+    let cargado = |p: &&AtomicPtr<Espacio>| ptr::eq(p.load(Ordering::Acquire), Arc::as_ptr(e));
+    ESPACIOS[..cpus].iter().filter(cargado).count() >= referencias
 }
 
 /// Hilo recolector: suelta la referencia de planificación de los hilos

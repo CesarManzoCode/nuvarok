@@ -24,11 +24,11 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use comun::llamadas::PLAZO_INFINITO;
 
 use crate::cpu::interrupciones::VECTOR_REVISAR;
-use crate::cpu::{MAX_CPUS, MascaraCpus, PorCpu, percpu, registros};
+use crate::cpu::{LineaPropia, MAX_CPUS, MascaraCpus, PorCpu, percpu, registros};
 use crate::tareas::espera::{ColaEspera, Interrumpible};
 
 /// Lectores abiertos en cada CPU.
-static LECTORES: PorCpu<AtomicU32> = PorCpu([const { AtomicU32::new(0) }; MAX_CPUS]);
+static LECTORES: PorCpu<LineaPropia<AtomicU32>> = PorCpu([const { LineaPropia(AtomicU32::new(0)) }; MAX_CPUS]);
 /// Número del último periodo empezado y del último terminado.
 static EMPEZADO: AtomicU64 = AtomicU64::new(0);
 static TERMINADO: AtomicU64 = AtomicU64::new(0);
