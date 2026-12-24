@@ -370,6 +370,11 @@ impl Nodo for Real {
         if let Some(d) = self.destino.tomar().take() {
             return Ok(d);
         }
+        // Si la resolución que lo acaba de encontrar ya dijo que es otra cosa,
+        // no hay que preguntar de nuevo (`realpath` prueba así cada parte).
+        if self.reciente.tomar().take().is_some_and(|e| !e.es(modo::ENLACE)) {
+            return Err(Errno::EINVAL);
+        }
         let r = self.mirar(h)?;
         if r.codigo != resolver::ENLACE {
             return Err(Errno::EINVAL);
@@ -823,12 +828,14 @@ impl Archivo for RealAbierto {
         Ok(())
     }
 
-    fn mapear(&self, h: &Hilo, escribible: bool) -> Res<Mapeable> {
+    fn mapear(&self, _h: &Hilo, escribible: bool) -> Res<Mapeable> {
         if self.directorio || self.solo_ruta {
             return Err(Errno::ENODEV);
         }
-        let tamano = self.estado(h)?.tamano;
         let memoria = mapear(self, escribible)?;
+        // El objeto mide lo que el archivo, en páginas enteras, y el servicio lo
+        // ajusta cuando cambia: preguntarle a él el tamaño sería otro viaje.
+        let tamano = memoria.tamano()?;
         Ok(Mapeable::Memoria { memoria, tamano })
     }
 

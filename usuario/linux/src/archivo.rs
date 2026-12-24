@@ -195,7 +195,8 @@ pub trait Nodo: Send + Sync {
 pub enum Mapeable {
     /// Objeto de memoria con el contenido: `mmap` lo mapea (compartido) o
     /// mapea un clon con copia al escribir (privado). El desplazamiento del
-    /// archivo es el de la memoria. `tamano` son los bytes válidos.
+    /// archivo es el de la memoria. `tamano` son los bytes válidos (en los
+    /// del disco, en páginas enteras: lo que mide el objeto).
     ///
     /// Quien mapea guarda el `Arc` mientras exista la zona (o un clon suyo): es
     /// como el archivo sabe que sigue en uso.
