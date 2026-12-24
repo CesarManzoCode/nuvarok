@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 
 use dibujo::efectos::{Desenfoque, Sentido, Sombra};
-use dibujo::{Lienzo, Rect, alto_texto, ancho_texto, cobertura, mezclar_opaco};
+use dibujo::{Lienzo, Rect, alto_texto, ancho_texto, cobertura, mezclar_opaco, mezclar_renglon, tenir_renglon};
 
 use crate::cursor::LADO;
 use crate::dano::Danos;
@@ -55,6 +55,40 @@ impl Escena<'_> {
         if self.estilo.sombra { r.encoger(-SOMBRA - 1).unir(&Rect::nuevo(r.x, r.y + CAIDA, r.ancho, r.alto).encoger(-SOMBRA - 1)) } else { r }
     }
 
+    /// Lo que ese elemento deja escrito por entero sin depender de lo que
+    /// hubiera debajo (vacío si no hay nada así). `borroso`: hay fondo
+    /// desenfocado que copiar.
+    fn tapa(&self, i: &Item, borroso: bool) -> Rect {
+        let Some(v) = self.ventana(i) else { return Rect::default() };
+        let (estilo, r) = (self.estilo, i.rect);
+        let sin_marco = v.completa || v.sin_marco;
+        // La página pone su fondo tal cual sobre todo su marco.
+        if estilo.crudo() && !sin_marco {
+            return r;
+        }
+        // Lo que el programa no dibujó se rellena con el color de fondo.
+        let lleno = !v.contenido.translucido && estilo.fondo() >> 24 == 255;
+        if sin_marco {
+            return if lleno && (estilo.crudo() || i.alfa >= 255) { r } else { Rect::default() };
+        }
+        if i.alfa < 255 {
+            return Rect::default();
+        }
+        let radio = estilo.radio.min(r.ancho / 2).min(r.alto / 2).max(0);
+        // Las filas de las esquinas quedan fuera: ahí se ve lo de detrás.
+        let filas = |r: Rect, radio: i32| Rect::nuevo(r.x, r.y + radio, r.ancho, r.alto - 2 * radio);
+        if self.pide_fondo(i) {
+            // El desenfoque se copia sobre todo el marco antes que lo demás.
+            return if borroso { filas(r, radio) } else { Rect::default() };
+        }
+        let titulo = if i.activa { estilo.realce() } else { estilo.fondo() };
+        if !lleno || titulo >> 24 != 255 || self.opacidad(i) < 255 {
+            return Rect::default();
+        }
+        let borde = self.gestor.medidas.borde;
+        filas(r.encoger(borde), (radio - borde).max(0))
+    }
+
     /// Si entre el fondo y `r` hay alguna ventana (de las `n` primeras).
     fn hay_debajo(&self, n: usize, r: Rect) -> bool {
         // Sin contar sombras: la que caiga detrás se pierde en el desenfoque.
@@ -66,6 +100,8 @@ struct Trasero {
     id: u32,
     rect: Rect,
     pixeles: Vec<u32>,
+    /// La imagen reducida de la que salieron: si no cambia, tampoco ellos.
+    reducida: Vec<u32>,
     vale: bool,
     usado: bool,
 }
@@ -152,7 +188,7 @@ impl Compositor {
             let k = match self.traseros.iter().position(|t| t.id == id) {
                 Some(k) => k,
                 None => {
-                    self.traseros.push(Trasero { id, rect, pixeles: Vec::new(), vale: false, usado: true });
+                    self.traseros.push(Trasero { id, rect, pixeles: Vec::new(), reducida: Vec::new(), vale: false, usado: true });
                     self.traseros.len() - 1
                 }
             };
@@ -160,6 +196,7 @@ impl Compositor {
             t.usado = true;
             if t.rect != rect {
                 (t.rect, t.vale) = (rect, false);
+                t.reducida.clear();
             }
             // Cualquier daño dentro puede venir de abajo: se rehace.
             if danos.toca(rect) || !t.vale {
@@ -206,7 +243,7 @@ impl Fuente<'_> {
                 if alfa >= 255 && c >> 24 == 255 {
                     destino.fill(c);
                 } else {
-                    destino.iter_mut().for_each(|d| *d = mezclar_opaco(*d, c, alfa));
+                    tenir_renglon(destino, c, alfa);
                 }
             }
             Fuente::Imagen { pixeles, paso, x: ix, y: iy, opaca } => {
@@ -215,9 +252,7 @@ impl Fuente<'_> {
                 if alfa >= 255 && opaca {
                     destino.copy_from_slice(origen);
                 } else {
-                    for (d, o) in destino.iter_mut().zip(origen) {
-                        *d = mezclar_opaco(*d, *o, alfa);
-                    }
+                    mezclar_renglon(destino, origen, alfa);
                 }
             }
         }
@@ -292,13 +327,18 @@ fn pintar_contenido(l: &mut Lienzo<'_>, v: &Ventana, area: Rect, forma: Rect, ra
 impl Taller<'_> {
     fn zona(&mut self, l: &mut Lienzo<'_>, escena: &Escena<'_>) {
         let zona = l.recorte();
-        let paso = l.paso;
-        let pantalla = l.todo();
-        let del_fondo = Fuente::Imagen { pixeles: self.fondo, paso, x: 0, y: 0, opaca: true };
-        pintar_forma(l, pantalla, pantalla, 0, del_fondo, 255);
+        // Lo que una ventana tapa por completo no se pinta debajo de ella,
+        // salvo que haya un desenfoque por rehacer, que lee lo de sus vecinos.
+        let ahorrar = !self.traseros.iter().any(|t| !t.vale && !t.rect.cruzar(&zona).vacio());
+        self.fondo_visto(l, escena, zona, if ahorrar { 0 } else { escena.items.len() });
 
         for (n, item) in escena.items.iter().enumerate() {
-            if escena.alcance(item.rect).cruzar(&zona).vacio() {
+            let visto = escena.alcance(item.rect).cruzar(&zona);
+            if visto.vacio() {
+                continue;
+            }
+            let borroso = !self.borroso.is_empty();
+            if ahorrar && escena.items[n + 1..].iter().any(|s| escena.tapa(s, borroso).cruzar(&visto) == visto) {
                 continue;
             }
             let Some(v) = escena.ventana(item) else { continue };
@@ -358,6 +398,33 @@ impl Taller<'_> {
         }
     }
 
+    /// El fondo en `zona`, menos lo que los elementos desde `desde` van a tapar.
+    fn fondo_visto(&self, l: &mut Lienzo<'_>, escena: &Escena<'_>, zona: Rect, desde: usize) {
+        if zona.vacio() {
+            return;
+        }
+        let borroso = !self.borroso.is_empty();
+        for (n, item) in escena.items.iter().enumerate().skip(desde) {
+            let t = escena.tapa(item, borroso).cruzar(&zona);
+            if t.vacio() {
+                continue;
+            }
+            let alrededor = [
+                Rect::nuevo(zona.x, zona.y, zona.ancho, t.y - zona.y),
+                Rect::nuevo(zona.x, t.abajo(), zona.ancho, zona.abajo() - t.abajo()),
+                Rect::nuevo(zona.x, t.y, t.x - zona.x, t.alto),
+                Rect::nuevo(t.derecha(), t.y, zona.derecha() - t.derecha(), t.alto),
+            ];
+            for parte in alrededor {
+                self.fondo_visto(l, escena, parte, n + 1);
+            }
+            return;
+        }
+        let pantalla = l.todo();
+        let del_fondo = Fuente::Imagen { pixeles: self.fondo, paso: l.paso, x: 0, y: 0, opaca: true };
+        pintar_forma(l, zona, pantalla, 0, del_fondo, 255);
+    }
+
     /// El fondo desenfocado detrás de `forma`, cuando debajo no hay ventanas.
     fn fondo_borroso(&mut self, l: &mut Lienzo<'_>, zona: Rect, forma: Rect, radio: i32, alfa: u32) {
         if self.borroso.is_empty() {
@@ -372,7 +439,7 @@ impl Taller<'_> {
     fn fondo_vivo(&mut self, l: &mut Lienzo<'_>, id: u32, forma: Rect, radio: i32, alfa: u32) {
         let Some(t) = self.traseros.iter_mut().find(|t| t.id == id) else { return };
         if !t.vale {
-            self.desenfoque.aplicar(l.pixeles, l.paso, t.rect, &mut t.pixeles);
+            self.desenfoque.rehacer(l.pixeles, l.paso, t.rect, &mut t.reducida, &mut t.pixeles);
             t.vale = true;
         }
         if t.pixeles.len() == t.rect.ancho.max(0) as usize * t.rect.alto.max(0) as usize {

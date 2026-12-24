@@ -26,7 +26,7 @@ use nv::interfaz::TipoRecurso;
 use nv::{Canal, Error, Proceso, Recurso};
 
 use crate::codec::{Escritor, Lector};
-use crate::llamar::{Conexion, Fallo, R};
+use crate::llamar::{Conexion, Fallo, Pendiente, R};
 
 pub const NOMBRE_ARCHIVO: &str = "ancla.elf";
 /// La primera conexión, en el mensaje inicial del servicio: la de `sistema`,
@@ -217,6 +217,16 @@ impl Ancla {
 
     pub fn estado(&self) -> R<Estado> {
         Ok(Estado::leer(&mut self.0.orden(orden::ESTADO)?.lector())?)
+    }
+
+    /// Como `estado`, sin esperar la respuesta.
+    pub fn pedir_estado(&self) -> R<Pendiente> {
+        self.0.enviar(orden::ESTADO, &Escritor::default())
+    }
+
+    /// Lo pedido con `pedir_estado`; `None` si todavía no llegó.
+    pub fn mirar_estado(&self, p: &Pendiente) -> Option<R<Estado>> {
+        Some(self.0.mirar(p)?.and_then(|v| Ok(Estado::leer(&mut v.lector())?)))
     }
 
     pub fn definir(&self, clave: &[u8]) -> R<()> {
