@@ -39,6 +39,9 @@ const ELIBBAD: Errno = Errno(80);
 
 /// Bytes de un archivo con que se decide qué es.
 const CABECERA: usize = 256;
+/// Lo que se lee de entrada: ahí suelen caer también la tabla de segmentos y
+/// la ruta del intérprete, y no hay que volver a pedirlas.
+const PRINCIPIO: u64 = 4096;
 /// `#!` de `#!` como mucho.
 const NIVELES: u32 = 5;
 /// Una cadena de los argumentos, y lo mínimo que se deja a todos.
@@ -113,7 +116,7 @@ struct Programa {
     abierto: Arc<Abierto>,
     estado: Estado,
     lugar: Lugar,
-    cabeza: Vec<u8>,
+    principio: Vec<u8>,
 }
 
 fn puede_ejecutar(h: &Hilo, e: &Estado) -> bool {
@@ -148,8 +151,24 @@ impl Programa {
         }
         let archivo = lugar.nodo.clone().abrir(h, o::SOLO_LEER)?;
         let abierto = Abierto::nuevo(archivo, o::SOLO_LEER, Some(lugar.clone()));
-        let cabeza = leer(h, &abierto, 0, CABECERA)?;
-        Ok(Programa { abierto, estado, lugar, cabeza })
+        // Pasar del fin costaría otra lectura solo para saber que acabó.
+        let largo = estado.tamano.clamp(CABECERA as u64, PRINCIPIO) as usize;
+        let principio = leer(h, &abierto, 0, largo)?;
+        Ok(Programa { abierto, estado, lugar, principio })
+    }
+
+    /// Los bytes con que se decide qué es.
+    fn cabeza(&self) -> &[u8] {
+        &self.principio[..self.principio.len().min(CABECERA)]
+    }
+
+    /// Como `leer`, sin volver al archivo si ya se leyó.
+    fn parte(&self, h: &Hilo, posicion: u64, largo: usize) -> Res<Vec<u8>> {
+        let leido = usize::try_from(posicion).ok().and_then(|d| self.principio.get(d..d.checked_add(largo)?));
+        match leido {
+            Some(b) => Ok(b.to_vec()),
+            None => leer(h, &self.abierto, posicion, largo),
+        }
     }
 }
 
@@ -246,7 +265,7 @@ impl Elf {
     /// Lee y comprueba todo lo que después se usa sin volver a mirar.
     fn leer(h: &Hilo, p: &Programa) -> Res<Elf> {
         const ENTRADA: usize = 56;
-        let c = &p.cabeza;
+        let c = p.cabeza();
         let tipo = n16(c, 16);
         if c.len() < 64 || !c.starts_with(b"\x7fELF") || c[4] != 2 || c[5] != 1 || !matches!(tipo, 2 | 3) || n16(c, 18) != 62 {
             return Err(Errno::ENOEXEC);
@@ -255,7 +274,7 @@ impl Elf {
         if usize::from(n16(c, 54)) != ENTRADA || cuantos == 0 || cuantos * ENTRADA > 65536 {
             return Err(Errno::ENOEXEC);
         }
-        let crudo = leer(h, &p.abierto, tabla, cuantos * ENTRADA)?;
+        let crudo = p.parte(h, tabla, cuantos * ENTRADA)?;
         if crudo.len() < cuantos * ENTRADA {
             return Err(Errno::ENOEXEC);
         }
@@ -322,7 +341,7 @@ impl Elf {
         if !(2..=4096).contains(&s.en_archivo) {
             return Err(Errno::ENOEXEC);
         }
-        let mut ruta = leer(h, &p.abierto, s.desplazamiento, s.en_archivo as usize)?;
+        let mut ruta = p.parte(h, s.desplazamiento, s.en_archivo as usize)?;
         if ruta.len() as u64 != s.en_archivo || ruta.pop() != Some(0) {
             return Err(Errno::ENOEXEC);
         }
@@ -334,6 +353,8 @@ impl Elf {
 
     /// Mapea los segmentos con `salto` sumado a sus direcciones.
     fn mapear(&self, h: &Hilo, m: &EspacioLinux, p: &Programa, salto: u64) -> Res<()> {
+        // El archivo se pide con el primer segmento; los demás usan lo mismo.
+        let mut objeto = None;
         for s in self.cargables() {
             let dir = salto + s.direccion;
             let dentro = dir % PAGINA;
@@ -344,7 +365,9 @@ impl Elf {
             if s.en_archivo != 0 {
                 let mut q = Pedido::nuevo(dir - dentro, s.en_archivo + dentro, permisos, fijo);
                 q.archivo = Some((&p.abierto, s.desplazamiento - dentro));
+                q.objeto = objeto.take();
                 m.mapear_pedido(h, &q)?;
+                objeto = m.zonas.tomar().buscar(dir).and_then(|z| z.fuente.as_ref()).map(|f| f.objeto.clone());
                 anonimo = fin_archivo.next_multiple_of(PAGINA);
                 // Lo que sobra de la última página es `.bss`. En una zona que
                 // no se escribe queda lo del archivo, como en Linux.
@@ -404,7 +427,7 @@ fn seguir_guiones(h: &Hilo, origen: &Origen<'_>, argumentos: &mut Vec<Vec<u8>>) 
     let mut p = Programa::abrir(h, origen)?;
     let mut nombre = origen.nombre();
     for nivel in 0.. {
-        let Some((ruta, argumento)) = guion(&p.cabeza)? else {
+        let Some((ruta, argumento)) = guion(p.cabeza())? else {
             break;
         };
         if nivel >= NIVELES {

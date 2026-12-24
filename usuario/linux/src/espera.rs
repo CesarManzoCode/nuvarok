@@ -135,6 +135,26 @@ pub fn esperar_con<T>(
     if let Some(r) = condicion() {
         return r;
     }
+    dormir_hasta(h, colas, plazo, interrumpible, condicion)
+}
+
+/// Como `esperar`, para quien ya probó `condicion` y no dio nada.
+pub fn esperar_mirado<T>(
+    h: &Hilo,
+    colas: &[(&Cola, u32)],
+    plazo: Option<Instante>,
+    condicion: impl FnMut() -> Option<Res<T>>,
+) -> Res<T> {
+    dormir_hasta(h, colas, plazo, true, condicion)
+}
+
+fn dormir_hasta<T>(
+    h: &Hilo,
+    colas: &[(&Cola, u32)],
+    plazo: Option<Instante>,
+    interrumpible: bool,
+    mut condicion: impl FnMut() -> Option<Res<T>>,
+) -> Res<T> {
     let timbre: Weak<dyn Avisable> = h.timbre_debil();
     let _inscripciones: Vec<Inscripcion<'_>> = colas.iter().map(|(c, e)| c.inscribir(*e, timbre.clone())).collect();
     loop {
