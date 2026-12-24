@@ -7,7 +7,7 @@ use alloc::string::String;
 
 use archivos::{Cliente, ErrorServicio};
 use biblioteca::Error;
-use comun::archivos::{Cambios, ErrorArchivos, Permisos};
+use comun::archivos::{Cambios, ErrorArchivos, Nodo, Permisos, Tiempo};
 use entorno::ancla::RUTA;
 use entorno::llamar::{Fallo, R};
 use usuarios::contrasenas;
@@ -56,6 +56,28 @@ pub fn guardada(a: &Cliente) -> R<Option<String>> {
         Err(e) if e.es(ErrorArchivos::NoExiste) => Ok(None),
         Err(e) => Err(de_archivos(e, &ruta)),
     }
+}
+
+/// Lo que cambia si la llave guardada se escribe o se reemplaza: nodo, tamaño,
+/// modificación y cambio.
+pub type Marca = (Nodo, u64, Tiempo, Tiempo);
+
+/// Si hay super sudo. `vista` es la del archivo que ya se leyó entero y estaba
+/// bien: mientras siga igual basta preguntar por sus atributos, una petición a
+/// `archivos` en vez de abrir, leer y cerrar.
+pub fn definida(a: &Cliente, vista: &mut Option<Marca>) -> R<bool> {
+    let ruta = ruta();
+    let marca = match a.atributos(&ruta) {
+        Ok(x) => (x.nodo, x.tamano, x.modificacion, x.cambio),
+        Err(e) if e.es(ErrorArchivos::NoExiste) => return Ok(false),
+        Err(e) => return Err(de_archivos(e, &ruta)),
+    };
+    if *vista == Some(marca) {
+        return Ok(true);
+    }
+    let hay = guardada(a)?.is_some();
+    *vista = hay.then_some(marca);
+    Ok(hay)
 }
 
 pub fn comprobar(clave: &[u8], guardada: &str) -> R<bool> {
