@@ -87,8 +87,17 @@ impl<B: AparatoBloques> Volumen<B> {
             let (pb, got) = self.asignar_bloques(meta, n)?;
             self.ajustar_bloques(ino, got as i64);
             let ext = Ext { lb: lb as u32, largo: got as u32, pb, sin_iniciar: false };
-            self.ext_insertar(ino, ext)?;
-            Ok((pb, got))
+            match self.ext_insertar(ino, ext) {
+                Ok(()) => Ok((pb, got)),
+                Err(ErrorArchivos::SinEspacio) => {
+                    // No hubo lugar para el árbol: quien escribe puede quedarse
+                    // con lo que ya llevaba, y estos bloques no son de nadie.
+                    self.liberar_bloques(pb, got, false)?;
+                    self.ajustar_bloques(ino, -(got as i64));
+                    Err(ErrorArchivos::SinEspacio)
+                }
+                Err(e) => Err(e),
+            }
         } else {
             if lb >= self.ind_maximo() {
                 return Err(ErrorArchivos::ArchivoGrande);

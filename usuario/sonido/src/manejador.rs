@@ -41,6 +41,7 @@ fn atender(s: &mut Servicio) -> i64 {
         } else {
             PLAZO_INFINITO
         };
+        nv::canal::vaciar_buzones(&s.puerto, crate::servicio::CLAVE_SALIDA, s.suscriptores.iter_mut());
         match s.puerto.esperar_varios(64, plazo) {
             Ok(paquetes) => {
                 for p in paquetes {

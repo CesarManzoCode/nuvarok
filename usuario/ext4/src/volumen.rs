@@ -231,6 +231,8 @@ pub struct Volumen<B: AparatoBloques> {
     pub(crate) cache: Cache,
     pub(crate) sucios: BTreeMap<u64, Vec<u8>>,
     pub(crate) deshacer: Option<BTreeMap<u64, Option<Vec<u8>>>>,
+    /// El estado al que se vuelve junto con `deshacer`.
+    pub(crate) punto: Option<Instantanea>,
     pub(crate) revocados: BTreeSet<u64>,
     /// Nodos que cambiaron en la transacción en curso. Toda operación escribe
     /// los nodos que toca, así que lo de un nodo que no está aquí ya se confirmó.
@@ -238,6 +240,12 @@ pub struct Volumen<B: AparatoBloques> {
     /// Bloques liberados en la transacción en curso: no se reasignan hasta
     /// confirmarla (si no, una caída podría dejar datos ajenos en un archivo).
     pub(crate) liberados: BTreeMap<u64, u64>,
+    /// La última búsqueda de bloques falló habiendo `liberados`: confirmando la
+    /// transacción puede que quepa (E-290).
+    pub(crate) espera_confirmar: bool,
+    /// Directorio que la operación en curso achicó sin terminar de liberar lo
+    /// que le sobra: queda de huérfano y se termina al cerrarla.
+    pub(crate) cola_pendiente: Option<u32>,
     /// Bloques del diario reproducidos solo en memoria (montaje de solo
     /// lectura con diario pendiente).
     pub(crate) superposicion: BTreeMap<u64, Vec<u8>>,
@@ -304,9 +312,12 @@ impl<B: AparatoBloques> Volumen<B> {
             cache: Cache::nueva(1024),
             sucios: BTreeMap::new(),
             deshacer: None,
+            punto: None,
             revocados: BTreeSet::new(),
             por_confirmar: BTreeSet::new(),
             liberados: BTreeMap::new(),
+            espera_confirmar: false,
+            cola_pendiente: None,
             superposicion: BTreeMap::new(),
             datos_pendientes: false,
             zonas: Vec::new(),
@@ -598,21 +609,62 @@ impl<B: AparatoBloques> Volumen<B> {
     }
 
     /// Corre `f` como una operación atómica: o queda toda, o no queda nada.
-    pub(crate) fn atomico<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+    ///
+    /// Si no hubo lugar pero hay bloques liberados que esperan la confirmación,
+    /// con la operación ya deshecha se confirma y se corre entera otra vez, una
+    /// sola (E-290). Por eso `f` lee del volumen todo lo que cambia. De las que
+    /// confirman a medias (`paso_intermedio`), solo escribir pide bloques
+    /// después, y repetirla pone los mismos datos en el mismo lugar.
+    pub(crate) fn atomico<T>(&mut self, f: impl Fn(&mut Self) -> R<T>) -> R<T> {
         if self.solo_lectura {
             return Err(ErrorArchivos::SoloLectura);
         }
-        let snap = self.instantanea();
+        let v = match self.intentar(&f) {
+            // Un fallo al confirmar deja el volumen de solo lectura: ahí no se repite.
+            Err(ErrorArchivos::SinEspacio) if self.espera_confirmar && !self.solo_lectura => {
+                self.confirmar()?;
+                self.intentar(&f)?
+            }
+            r => r?,
+        };
+        if let Some(n) = self.cola_pendiente.take() {
+            self.soltar_cola(n)?;
+        }
+        Ok(v)
+    }
+
+    /// Libera lo que le sobra a un directorio que una operación ya terminada
+    /// dejó achicado y de huérfano.
+    fn soltar_cola(&mut self, n: u32) -> R<()> {
+        match self.intentar(&|s: &mut Self| s.terminar_de_liberar(n)) {
+            Err(e) if !self.solo_lectura => {
+                // La operación ya está hecha entera; el directorio sigue de
+                // huérfano y el próximo montaje termina de liberarlo.
+                let detalle = format!("no se terminó de liberar lo que le sobra al directorio {}: {:?}", n, e);
+                self.avisos.push(detalle);
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    fn intentar<T>(&mut self, f: &impl Fn(&mut Self) -> R<T>) -> R<T> {
+        self.espera_confirmar = false;
+        self.cola_pendiente = None;
+        self.punto = Some(self.instantanea());
         self.deshacer = Some(BTreeMap::new());
         let r = f(self);
         let u = self.deshacer.take();
+        let punto = self.punto.take();
         match r {
             Ok(v) => {
                 self.cerrar_operacion()?;
                 Ok(v)
             }
             Err(e) => {
-                self.revertir(u, snap);
+                if let Some(s) = punto {
+                    self.revertir(u, s);
+                }
                 Err(e)
             }
         }
@@ -627,7 +679,9 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         self.confirmar()?;
         if self.deshacer.is_some() {
+            // Lo confirmado ya no se deshace: tampoco sus cuentas.
             self.deshacer = Some(BTreeMap::new());
+            self.punto = Some(self.instantanea());
         }
         Ok(())
     }

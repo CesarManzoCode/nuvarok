@@ -238,7 +238,7 @@ impl Servicio {
                 let mascara = p.a as u32;
                 let c = self.conexiones.iter_mut().find(|c| c.clave == clave);
                 if let Some(c) = c {
-                    c.suscripcion = Some((canal, mascara));
+                    c.suscripcion = Some((nv::canal::Buzon::nuevo(canal), mascara));
                 }
                 self.mirar_conectores();
                 Contesta::default()

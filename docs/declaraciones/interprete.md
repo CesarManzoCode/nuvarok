@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/interprete
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058]
-errores: []
+errores: [E-288]
 zonas_protegidas: []
 ---
 

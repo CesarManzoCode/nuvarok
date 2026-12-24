@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/memoria/
 depende_de: [nucleo, comun, cpu, sinc, registro, tareas, objetos, avisos, fallos, reloj, azar, medicion, pila-sombra, seguridad, nucleo-ancla]
 decisiones: [D-021, D-029, D-035, D-045]
-errores: [E-238, E-241, E-266, E-286, E-287]
+errores: [E-238, E-241, E-266, E-286, E-287, E-291]
 zonas_protegidas:
   - ruta: nucleo/src/memoria/fisica.rs#Marco
     huella: ""
@@ -344,9 +344,16 @@ En el arranque en la máquina de César:
   `Espacio::nuevo_con_anfitriona(ranuras, &otro)` comparte la zona anfitriona
   de `otro` (`PROCESO_ANFITRION_COMPARTIDO`; mismas ranuras huésped): mismas
   regiones y tablas, y cada cambio vacía el TLB de todos los que la usan.
-  La zona cuenta sus espacios (`Zona::usuarios`) y la vacía el último que se
-  destruye ([E-241](../errores/E-241.md)). Son de la zona, y por eso comunes a
+  La zona cuenta sus espacios sin cerrar (`Zona::usuarios`) y la vacía el último
+  que se cierra ([E-241](../errores/E-241.md)). Son de la zona, y por eso comunes a
   todos, la página de tiempo y los futex compartidos.
+  `cerrar()` suelta la memoria del espacio aunque queden referencias: quita todas
+  las regiones de la zona principal y, si es el último que la usa, de la
+  anfitriona. Lo llama `Proceso::finalizar`; si nadie lo hizo, el espacio al
+  destruirse. En una zona cerrada mapear da `EstadoIncorrecto` y lo demás
+  contesta como sin regiones. Por la manija de un espacio cerrado se sigue
+  usando la zona anfitriona mientras otro la use, y `nuevo_con_anfitriona` la
+  comparte; con la zona ya cerrada da `EstadoIncorrecto`.
   Las entradas del PML4 de la mitad baja se crean por demanda y no se quitan.
 - Regiones en un vector ordenado por dirección con búsqueda binaria (inserción
   con `try_reserve`; un `BTreeMap` no puede fallar al insertar), como mucho
@@ -572,8 +579,15 @@ guarda entradas no presentes, y quien quitó una presente ya lo vació.
   lo tiene (todo marco con una sola referencia y sin `COPIAR` ya fue adoptado,
   también los que se copian al clonar); el objeto lo saca de las listas antes de
   soltarlo, y la recuperación lee el dueño con el candado de las listas tomado.
-- Un espacio se destruye sin ninguna CPU en su máscara; primero limpia las
-  tablas de sus tramos y después suelta las regiones.
+- Un espacio se destruye sin ninguna CPU en su máscara. `Espacio::cerrar` sí
+  corre con el espacio cargado en alguna CPU (la del hilo que muere, las
+  ociosas): sube la secuencia, limpia las tablas de sus tramos con su vaciado de
+  TLB y después suelta las regiones; las raíces y sus tablas de nivel 3 quedan
+  hasta que se destruye. Toma cerrojos: desde un hilo, con interrupciones y sin
+  candados. Escrito el 2026-12-23, sin probar en la máquina real.
+- Lo que está a medias cuando se cierra (una copia de `ProcesoLeerMemoria`, un
+  fallo, un guardado en un respaldo) sostiene el objeto de memoria, no la región:
+  termina bien y la memoria se libera con su referencia.
 
 ### Pruebas de la segunda mitad
 Sin comprobaciones automáticas ([D-038](../decisiones/D-038.md)). En la

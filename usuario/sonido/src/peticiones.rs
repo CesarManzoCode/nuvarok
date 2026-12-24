@@ -150,7 +150,7 @@ impl Servicio {
 
     fn op_suscribir(&mut self, posicion: usize, id: u32, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
         let canal = Self::canal_recibido(manijas)?;
-        self.suscriptores.push(canal);
+        self.suscriptores.push(nv::canal::Buzon::nuevo(canal));
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 

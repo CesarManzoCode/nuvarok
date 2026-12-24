@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, hibernacion, fallos, medicion, llamadas, pila-sombra, seguridad]
 decisiones: [D-029, D-035, D-045]
-errores: [E-004, E-008, E-024, E-239, E-240, E-241]
+errores: [E-004, E-008, E-024, E-239, E-240, E-241, E-291]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
@@ -62,8 +62,8 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
   `Proceso::nuevo(grupo, nombre, espacio)`. Termina con
   `terminar(codigo)` o cuando muere su último hilo arrancado; al finalizar
   cierra todas sus manijas (o deja la tabla, si es compartida), suelta puertos
-  y símbolos,
-  sale de su grupo y activa `TERMINADO`. Un proceso nunca arrancado termina
+  y símbolos, suelta la memoria de su espacio (`Espacio::cerrar`,
+  [memoria](memoria.md)), sale de su grupo y activa `TERMINADO`. Un proceso nunca arrancado termina
   al cerrarse su última manija. Nombres de hasta 32 bytes.
 - `Proceso::nuevo_junto_a(grupo, nombre, espacio, &anfitrion, manijas)`:
   comparte la zona anfitriona de otro, hereda los símbolos que tenga en ese
@@ -74,7 +74,8 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
     `EstadoIncorrecto`.
   - Las manijas de la tabla las paga el grupo de quien la creó.
   - Los hilos, avisos, rangos de reparo, puertos y canales de excepciones son
-    de cada proceso. `anfitrion` puede haber terminado: su zona sigue.
+    de cada proceso. `anfitrion` puede haber terminado: su zona sigue mientras
+    la use otro proceso sin terminar; si no queda ninguno, `EstadoIncorrecto`.
   - `ProcesoDarManija` entre dos con la misma tabla solo cambia el número.
 - `Hilo` (`TipoObjeto::Hilo`): `Hilo::nuevo(&proceso, nombre)`,
   `iniciar_usuario`, `iniciar_primero` (el primero del proceso), prioridad,
@@ -282,6 +283,18 @@ arriba. El texto de los mensajes de pánico.
   volver a usuario.
 - La pila sombra de usuario se desmapea solo con interrupciones encendidas
   (`CetHilo::soltar` no hace nada con ellas apagadas: la suelta el objeto).
+- **Un proceso terminado no conserva memoria.** Las manijas del proceso, de sus
+  hilos o del espacio solo mantienen los objetos: código de salida, nombre,
+  estado, tiempos y fallos de página contestan igual; leer o escribir su memoria
+  da `NoEncontrado` (salvo la zona anfitriona que use otro proceso) y mapear en
+  su espacio, `EstadoIncorrecto`. La memoria se suelta antes de `TERMINADO`, así
+  que quien espera el fin la ve ya libre. Quien necesite leerla (el informe del
+  fallo, un depurador por su canal de excepciones) lo hace antes de `terminar`.
+- `Proceso::finalizar` corre en el último hilo que muere o en quien termina un
+  proceso sin hilos vivos: con interrupciones y sin candados ni cerrojos de
+  memoria, porque cerrar manijas y soltar el espacio toma cerrojos. Al morir el
+  último hilo se marca `terminando` con la lista de hilos tomada: no arranca otro
+  mientras se finaliza.
 - Si un hilo no llega a arrancar, se suelta la pila sombra que se le acababa
   de crear: la zona anfitriona puede vivir más que su proceso
   ([E-241](../errores/E-241.md)).
@@ -294,8 +307,8 @@ el planificador funcionando; un bloqueo o un invariante roto aparece como
 pantalla de fallo completa.
 
 Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-22 y el 2026-12-23
-(espacios de CPU ociosas y cuota al volver: está escrito, sin probar en la máquina
-real).
+(espacios de CPU ociosas, cuota al volver y memoria soltada al finalizar: está
+escrito, sin probar en la máquina real).
 La sección «seguridad» de `inicio` comprueba la pila sombra de usuario
 de un hilo (`HiloPilaSombra`), el #CP de un hijo y los canarios al pie que
 comprueba cada cambio de hilo.

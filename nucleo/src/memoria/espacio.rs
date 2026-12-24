@@ -348,8 +348,11 @@ pub(super) struct Zona {
     /// Espacios excluidos del respaldo que usan esta zona (una anfitriona
     /// puede ser de varios): con alguno, lo mapeado en ella no sale.
     excluidos: AtomicU32,
-    /// Espacios que la usan. El último que se destruye la vacía (E-241).
+    /// Espacios sin cerrar que la usan. El último que se cierra la vacía (E-241).
     usuarios: AtomicU32,
+    /// Ya no la usa ningún proceso: no acepta regiones. Se pone y se mira con
+    /// el cerrojo de regiones.
+    cerrada: AtomicBool,
     /// Dirección de la página de tiempo, si vive en esta zona (0 = sin
     /// mapear): una sola para todos los que comparten una anfitriona.
     pagina_tiempo: AtomicU64,
@@ -378,6 +381,7 @@ impl Zona {
             mascara: MascaraCpus::vacia(),
             excluidos: AtomicU32::new(0),
             usuarios: AtomicU32::new(1),
+            cerrada: AtomicBool::new(false),
             pagina_tiempo: AtomicU64::new(0),
             futex_compartidos: CandadoLectura::new(Vec::new()),
             cantidad_futex: AtomicU32::new(0),
@@ -733,6 +737,8 @@ pub struct Espacio {
     ranuras_huesped: Option<(u32, u32)>,
     /// La zona anfitriona nació con otro espacio (`PROCESO_ANFITRION_COMPARTIDO`).
     anfitriona_ajena: bool,
+    /// Ya soltó sus zonas (`cerrar`).
+    cerrado: AtomicBool,
     /// Fallos de página atendidos en este espacio.
     fallos: AtomicU64,
     /// Proceso del que depende la memoria del sistema (paginadores, política):
@@ -784,6 +790,7 @@ impl Espacio {
             anfitriona,
             ranuras_huesped,
             anfitriona_ajena,
+            cerrado: AtomicBool::new(false),
             fallos: AtomicU64::new(0),
             critico: AtomicBool::new(false),
             exclusion: Arc::new(AtomicBool::new(false)),
@@ -807,7 +814,8 @@ impl Espacio {
 
     /// Espacio con zona huésped que comparte la zona anfitriona de `otro`
     /// (`PROCESO_ANFITRION_COMPARTIDO`). Las ranuras de la zona huésped deben
-    /// ser las mismas que las de `otro`.
+    /// ser las mismas que las de `otro`. `otro` puede estar cerrado si algún
+    /// espacio sin cerrar usa esa zona; si no, `EstadoIncorrecto`.
     pub fn nuevo_con_anfitriona(ranuras: (u32, u32), otro: &Espacio) -> Result<Arc<Espacio>, Error> {
         let anfitriona = otro.anfitriona.clone().ok_or(Error::ArgumentoInvalido)?;
         let normalizar = |r: (u32, u32)| if r == (0, 0) { (0, (HUESPED_FIN / RANURA) as u32) } else { r };
@@ -817,8 +825,11 @@ impl Espacio {
         let (huesped, _) = tramos_huesped(ranuras)?;
         let principal = Zona::nueva(ClaseZona::Huesped, [huesped, (0, 0)])?;
         Self::unir(&anfitriona, &principal)?;
-        // `otro` la usa mientras dure esta función: la cuenta no está en 0.
-        anfitriona.usuarios.fetch_add(1, Ordering::AcqRel);
+        // En 0 ya la vació el último: no se vuelve a usar.
+        anfitriona
+            .usuarios
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| if n == 0 { None } else { n.checked_add(1) })
+            .map_err(|_| Error::EstadoIncorrecto)?;
         Ok(Self::construir(principal, Some(anfitriona), Some(ranuras), true))
     }
 
@@ -967,6 +978,9 @@ impl Espacio {
         let mut sacadas = Vec::new();
         let resultado = (|| -> Result<u64, Error> {
             let mut regiones = zona.regiones.lock();
+            if zona.cerrada.load(Ordering::Acquire) {
+                return Err(Error::EstadoIncorrecto);
+            }
             if regiones.len() >= MAX_REGIONES {
                 return Err(Error::SinRecursos);
             }
@@ -1612,6 +1626,24 @@ impl Espacio {
         self.zonas_en(a, b).all(|zona| libre(&zona.regiones.lock(), a, b))
     }
 
+    /// Suelta la memoria del espacio: quita todas sus regiones y no acepta
+    /// más. La zona anfitriona solo la vacía el último espacio que la usa; los
+    /// demás la siguen usando, también con las manijas de este. Lo llama el
+    /// proceso al finalizar, cuando ya no corre ninguno de sus hilos; una CPU
+    /// puede tenerlo todavía cargado (las raíces quedan hasta que se
+    /// destruya). Toma cerrojos: desde un hilo y sin candados.
+    pub fn cerrar(&self) {
+        if self.cerrado.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        vaciar_zona(&self.principal);
+        if let Some(anfitriona) = &self.anfitriona
+            && anfitriona.usuarios.fetch_sub(1, Ordering::AcqRel) == 1
+        {
+            vaciar_zona(anfitriona);
+        }
+    }
+
     /// Tramos de direcciones donde vive el código del programa: los de la
     /// zona anfitriona o, sin huésped, todo el espacio de usuario. Alguno
     /// puede ser vacío.
@@ -1631,11 +1663,16 @@ fn soltar_regiones(regiones: Vec<Region>) {
     }
 }
 
-/// Quita todas las regiones de una zona que deja de usarse: primero las
+/// Cierra una zona que deja de usarse y quita todas sus regiones: primero las
 /// hojas de sus tramos (así las tablas se destruyen sin hojas), después los
-/// mapeos de los objetos.
+/// mapeos de los objetos. Un fallo que ya había copiado su región no la
+/// instala: la secuencia cambió.
 fn vaciar_zona(zona: &Zona) {
-    let regiones = core::mem::take(&mut *zona.regiones.lock());
+    let regiones = {
+        let mut regiones = zona.regiones.lock();
+        zona.cerrada.store(true, Ordering::Release);
+        core::mem::take(&mut *regiones)
+    };
     zona.secuencia.fetch_add(1, Ordering::AcqRel);
     for &(t0, t1) in &zona.tramos {
         zona.limpiar_tablas(t0, t1);
@@ -1650,19 +1687,14 @@ impl Drop for Espacio {
             "memoria: se destruyó el espacio {} mientras alguna CPU lo tenía cargado",
             self.id
         );
-        // Las regiones se sueltan aquí, sin cerrojos, y no en `Zona::drop`
-        // (que puede correr dentro del cerrojo de un objeto).
-        vaciar_zona(&self.principal);
+        // Las regiones se sueltan aquí (si el proceso no las soltó al
+        // finalizar), sin cerrojos, y no en `Zona::drop` (que puede correr
+        // dentro del cerrojo de un objeto).
+        self.cerrar();
         if self.esta_excluido()
             && let Some(anfitriona) = &self.anfitriona
         {
             anfitriona.excluidos.fetch_sub(1, Ordering::AcqRel);
-        }
-        if let Some(anfitriona) = &self.anfitriona
-            && anfitriona.usuarios.fetch_sub(1, Ordering::AcqRel) == 1
-        {
-            // Último espacio que usa esta zona anfitriona: nadie más puede llegar a ella.
-            vaciar_zona(anfitriona);
         }
     }
 }

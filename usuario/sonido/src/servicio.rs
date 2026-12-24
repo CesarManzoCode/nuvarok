@@ -37,6 +37,8 @@ pub fn usa(e: &EntradaAparato) -> bool {
 pub const VOLUMEN_INICIAL: u32 = 50;
 /// Las conexiones con clientes usan claves desde aquí; las de los controladores van de 1 a 15.
 pub const PRIMERA_CLAVE_CONEXION: u64 = 16;
+/// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
+pub const CLAVE_SALIDA: u64 = 1 << 30;
 /// La clave del evento de energía en el puerto (la 0 no la usa nada más).
 pub const CLAVE_ENERGIA: u64 = 0;
 /// El nombre con que el servicio se registra como oyente de energía.
@@ -116,7 +118,7 @@ pub struct Servicio {
     /// La salida a la que van los flujos de `PREDETERMINADA`.
     pub predeterminada: Option<usize>,
     pub conexiones: Vec<Conexion>,
-    pub suscriptores: Vec<Canal>,
+    pub suscriptores: Vec<nv::canal::Buzon>,
     pub siguiente_flujo: u32,
     pub siguiente_clave: u64,
     /// Todo lo que no salió bien al arrancar, completo.
@@ -542,7 +544,7 @@ impl Servicio {
         }
         for (si, anterior) in eventos {
             let aviso = self.evento(&self.salidas[si], anterior);
-            self.suscriptores.retain(|c| c.escribir(bytes_de(&aviso)).is_ok());
+            self.suscriptores.retain_mut(|c| c.enviar(bytes_de(&aviso)).is_ok());
         }
     }
 
