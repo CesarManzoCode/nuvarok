@@ -1,7 +1,7 @@
-//! Otras tablas ACPI: HPET, MCFG, IVRS, FACS, SRAT y SLIT.
+//! Otras tablas ACPI: HPET, MCFG, IVRS, DMAR, FACS, SRAT y SLIT.
 //!
 //! Aquí solo se localizan e interpretan los campos estáticos. La IOMMU
-//! interpreta la IVRS, el reparto de memoria por nodos usará SRAT y SLIT, y
+//! interpreta la IVRS o la DMAR, el reparto de memoria por nodos usará SRAT y SLIT, y
 //! energía usa el FACS.
 
 use core::ptr::{read_volatile, write_volatile};
@@ -83,12 +83,17 @@ pub fn regiones_ecam() -> impl Iterator<Item = RegionEcam> {
     })
 }
 
-// --- IVRS, SRAT, SLIT ----------------------------------------------------------------
+// --- IVRS, DMAR, SRAT, SLIT ----------------------------------------------------------------
 
 /// La tabla IVRS completa (cabecera de 36 bytes, `IVinfo` en el 36 y las
 /// definiciones de hardware desde el 48). La interpreta la pieza de la IOMMU.
 pub fn ivrs() -> Option<&'static [u8]> {
     tabla(*b"IVRS", 0)
+}
+
+/// La tabla DMAR completa (Intel VT-d). La interpreta la pieza de la IOMMU.
+pub fn dmar() -> Option<&'static [u8]> {
+    tabla(*b"DMAR", 0)
 }
 
 /// La tabla HEST (fuentes de errores de hardware): la lee `aparatos` para
@@ -335,6 +340,9 @@ pub fn resumen() {
     }
     if let Some(i) = ivrs() {
         crate::info!("ACPI: IVRS presente ({} bytes), la IOMMU la interpreta", i.len());
+    }
+    if let Some(d) = dmar() {
+        crate::info!("ACPI: DMAR presente ({} bytes), la IOMMU la interpreta", d.len());
     }
     if let Some(s) = srat() {
         crate::info!("ACPI: SRAT presente ({} bytes)", s.len());

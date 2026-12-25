@@ -877,6 +877,7 @@ fn entrar_s4((tipo_a, tipo_b): (u8, u8)) -> Result<(), Error> {
         f.fijar_vector_reactivacion_32(0);
         let _ = f.fijar_vector_reactivacion_64(0);
     }
+    crate::aparatos::iommu::apagar_para_salir();
     registros::wbinvd();
     let escrito = registros_acpi::escribir_reposo(tipo_a, tipo_b);
     if escrito.is_ok() {

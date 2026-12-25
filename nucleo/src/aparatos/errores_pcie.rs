@@ -446,11 +446,11 @@ fn preparar_mensajes(f: &Funcion) -> (Mensajes, Option<TablaInterrupciones>) {
         return (Mensajes::Ninguno, None);
     };
     let tabla = if remapea {
-        let preparada = TablaInterrupciones::nueva(entradas).and_then(|t| {
+        let preparada = TablaInterrupciones::nueva(f, entradas).and_then(|t| {
             for k in 0..entradas {
                 t.fijar(k, vector, apic)?;
             }
-            iommu::poner_interrupciones(f, Some(&t))?;
+            iommu::poner_interrupciones(f, &t)?;
             Ok(t)
         });
         match preparada {
@@ -463,7 +463,7 @@ fn preparar_mensajes(f: &Funcion) -> (Mensajes, Option<TablaInterrupciones>) {
     } else {
         None
     };
-    let mensaje = |k: u16| if tabla.is_some() { Mensaje::remapeado(k) } else { Mensaje::directo(apic, vector) };
+    let mensaje = |k: u16| tabla.as_ref().map_or_else(|| Mensaje::directo(apic, vector), |t| t.mensaje(k));
     if f.caps.msi.is_some() {
         return (Mensajes::Msi { mensaje: mensaje(0) }, tabla);
     }

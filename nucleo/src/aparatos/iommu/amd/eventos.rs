@@ -2,28 +2,18 @@
 //! errores de tablas y de comandos.
 //!
 //! Cada evento va al registro del núcleo con el aparato (dirección PCI), el
-//! dominio y la dirección. Un aparato que falla mucho no inunda el registro:
-//! de cada uno se registran los primeros `LIMITE_REGISTRO` fallos de cada
-//! segundo, y si llega a `LIMITE_CORTE` en un segundo se le apaga el bus
-//! maestro (deja de hacer DMA hasta que su dueño lo vuelva a habilitar).
+//! dominio y la dirección; `anotar_fallo` pone el límite por aparato.
 
 use core::ptr::read_volatile;
-use core::sync::atomic::{AtomicU64, Ordering};
 
+use super::super::anotar_fallo;
 use super::unidad::{Unidad, estado, registro};
 use crate::aparatos::pci::Direccion;
 
 /// Entradas del anillo de eventos.
 const ENTRADAS: u64 = 256;
-/// Fallos registrados por aparato y por segundo.
-const LIMITE_REGISTRO: u32 = 8;
-/// Fallos por segundo con los que se apaga el bus maestro del aparato.
-const LIMITE_CORTE: u32 = 256;
 /// Cada cuánto se revisa el registro si la unidad no tiene interrupción.
 pub(super) const PERIODO_SONDEO_NS: i64 = 250_000_000;
-
-/// Cuenta de fallos de aparatos que el núcleo no conoce.
-static FALLOS_DESCONOCIDOS: AtomicU64 = AtomicU64::new(0);
 
 mod codigo {
     pub const ENTRADA_INVALIDA: u32 = 0x1;
@@ -34,19 +24,6 @@ mod codigo {
     pub const ERROR_COMANDO: u32 = 0x6;
     pub const VENCIO_IOTLB: u32 = 0x7;
     pub const PEDIDO_INVALIDO: u32 = 0x8;
-}
-
-/// Suma un fallo a la cuenta del segundo en curso y devuelve la cuenta.
-fn contar(cuenta: &AtomicU64) -> u32 {
-    let segundo = (crate::reloj::monotonico().max(0) as u64 / 1_000_000_000) & 0xFFFF_FFFF;
-    let mut actual = cuenta.load(Ordering::Relaxed);
-    loop {
-        let n = if actual >> 32 == segundo { (actual as u32).saturating_add(1) } else { 1 };
-        match cuenta.compare_exchange_weak(actual, (segundo << 32) | u64::from(n), Ordering::AcqRel, Ordering::Relaxed) {
-            Ok(_) => return n,
-            Err(v) => actual = v,
-        }
-    }
 }
 
 /// Lee y registra todos los eventos pendientes de la unidad. Se llama desde
@@ -89,25 +66,9 @@ fn informar(u: &Unidad, w: [u32; 4]) {
     let id = w[0] as u16;
     let d = Direccion::desde_id(u.segmento, id);
     let direccion = u64::from(w[2]) | (u64::from(w[3]) << 32);
-    let funcion = crate::aparatos::funcion_por_id(u.segmento, id);
-    if let Some(f) = funcion {
-        f.fallos_dma_total.fetch_add(1, Ordering::Relaxed);
-    }
-    let n = contar(funcion.map_or(&FALLOS_DESCONOCIDOS, |f| &f.fallos_dma));
-    if n == LIMITE_CORTE
-        && let Some(f) = funcion
-    {
-        f.apagar_bus_maestro();
-        crate::error!(
-            "iommu: {} llegó a {} fallos en un segundo; se le apagó el bus maestro (su dueño puede volver a habilitarlo)",
-            d,
-            LIMITE_CORTE
-        );
-    }
-    if n > LIMITE_REGISTRO {
+    let Some(omision) = anotar_fallo(d) else {
         return;
-    }
-    let omision = if n == LIMITE_REGISTRO { " (se omiten los siguientes de este segundo)" } else { "" };
+    };
     match tipo {
         codigo::FALLO_PAGINA => {
             let dominio = w[1] & 0xFFFF;

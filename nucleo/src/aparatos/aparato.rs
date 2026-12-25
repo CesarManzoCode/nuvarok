@@ -295,7 +295,7 @@ impl Aparato {
             return Ok(d.clone());
         }
         if let Some(t) = dominio.traduccion() {
-            iommu::poner_dominio(f, Some(&**t))?;
+            iommu::poner_dominio(f, Some(t))?;
         }
         est.dominio = Some(dominio.clone());
         Ok(dominio)
@@ -574,7 +574,7 @@ fn soltar(f: &'static Funcion, aparato: u64) {
     // está apagado.
     if dominio.as_ref().is_some_and(|d| d.traduccion().is_some()) {
         let otro = if f.comparte_solicitante { dominio_de_alias(f) } else { None };
-        if let Err(e) = iommu::poner_dominio(f, otro.as_ref().and_then(|d| d.traduccion()).map(|t| &**t)) {
+        if let Err(e) = iommu::poner_dominio(f, otro.as_ref().and_then(|d| d.traduccion())) {
             crate::error!(
                 "aparatos: no se confirmó el cambio de {} en la IOMMU al soltarlo ({:?}); su bus maestro queda apagado",
                 f.direccion,

@@ -602,7 +602,7 @@ fn quitar_activa(f: &Funcion, est: &mut EstadoFuncion, indice: u16) {
 fn cerrar_remapeo(f: &Funcion, est: &mut EstadoFuncion, indice: u16) {
     if let Some(t) = &est.interrupciones.remapeo {
         let _ = t.limpiar(indice);
-        if let Err(e) = iommu::invalidar_interrupciones(f) {
+        if let Err(e) = iommu::invalidar_interrupciones(f, t) {
             crate::error!("aparatos: {}: no se confirmó la invalidación de su tabla de remapeo ({:?})", f.direccion, e);
         }
     }
@@ -622,7 +622,7 @@ pub(super) fn desactivar_modo(f: &Funcion, est: &mut EstadoFuncion) {
     }
     f.modificar16(reg::COMANDO, 0, comando::SIN_INTX);
     if let Some(t) = est.interrupciones.remapeo.take() {
-        match iommu::poner_interrupciones(f, None) {
+        match iommu::quitar_interrupciones(f, &t) {
             Ok(()) => drop(t),
             Err(e) => {
                 // La unidad puede seguir leyendo la tabla: no se reutiliza.
@@ -658,9 +658,9 @@ fn programar_mensaje(f: &Funcion, est: &mut EstadoFuncion, fuente: Fuente, d: De
     let mensaje = match &est.interrupciones.remapeo {
         Some(t) => {
             t.fijar(indice, d.vector, d.apic)?;
-            iommu::invalidar_interrupciones(f)?;
+            iommu::invalidar_interrupciones(f, t)?;
             // MSI: el aparato suma el número de mensaje al dato base 0.
-            Mensaje::remapeado(if es_msix { indice } else { 0 })
+            t.mensaje(if es_msix { indice } else { 0 })
         }
         None => Mensaje::directo(d.apic, d.vector),
     };
@@ -772,10 +772,10 @@ fn activar_modo(f: &Funcion, est: &mut EstadoFuncion, modo: ModoInterrupcion) ->
         // Con mensajes, el INTx queda apagado.
         f.modificar16(reg::COMANDO, 0, comando::SIN_INTX);
         if remapea(f) {
-            let t = iommu::TablaInterrupciones::nueva(capacidad(f, modo))?;
-            if let Err(e) = iommu::poner_interrupciones(f, Some(&t)) {
+            let t = iommu::TablaInterrupciones::nueva(f, capacidad(f, modo))?;
+            if let Err(e) = iommu::poner_interrupciones(f, &t) {
                 // Si tampoco se puede sacar, la unidad puede seguir leyéndola.
-                match iommu::poner_interrupciones(f, None) {
+                match iommu::quitar_interrupciones(f, &t) {
                     Ok(()) => drop(t),
                     Err(_) => core::mem::forget(t),
                 }
