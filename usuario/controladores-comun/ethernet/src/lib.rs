@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod buferes;
 pub mod cabeceras;
+pub mod energia;
 pub mod mac;
 pub mod mii;
 pub mod vigia;
