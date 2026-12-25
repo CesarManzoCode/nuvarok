@@ -206,7 +206,7 @@ pub enum TipoObjeto {
     Excepcion = 17,
     /// Hilo suspendido: mientras exista la manija, el hilo no corre.
     Suspension = 18,
-    /// Máquina virtual (virtualización con AMD-V).
+    /// Máquina virtual (virtualización con AMD-V o Intel VT-x).
     MaquinaVirtual = 19,
     /// Procesador virtual de una máquina virtual.
     ProcesadorVirtual = 20,
@@ -2520,6 +2520,10 @@ pub mod virtualizacion {
     pub const TAMANO_MAPA_MSR: usize = 8192;
 
     /// Instrucciones que salen al usuario según `ControlInvitado::instrucciones`.
+    ///
+    /// En Intel, `ProcesadorVirtualEscribirEstado(CONTROL)` da `NoSoportado` si se
+    /// piden las lecturas de CR0, CR2 o CR4, las escrituras de CR2, `INTN`, o una
+    /// sola de `LECTURA_TABLAS` y `ESCRITURA_TABLAS`: el procesador no las saca.
     pub mod control {
         pub const CPUID: u32 = 1 << 0;
         pub const HLT: u32 = 1 << 1;
@@ -2675,7 +2679,8 @@ pub mod virtualizacion {
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct DetalleSalida {
-        /// Código de salida de SVM (`u64::MAX` = estado inválido).
+        /// Código de salida de SVM (`u64::MAX` = estado inválido); en Intel el
+        /// núcleo traduce el suyo a este y a sus `info1` e `info2`.
         pub codigo: u64,
         pub info1: u64,
         pub info2: u64,

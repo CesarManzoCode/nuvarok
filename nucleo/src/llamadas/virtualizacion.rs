@@ -11,7 +11,7 @@
 //!   `LEER`; `ProcesadorVirtualEscribirEstado` y
 //!   `ProcesadorVirtualInterrumpir`: `ESCRIBIR`.
 //!
-//! Sin SVM, o con SVM apagado por el firmware, todas devuelven `NoSoportado`
+//! Sin SVM ni VT-x, o apagados por el firmware, todas devuelven `NoSoportado`
 //! (el registro del arranque dice por qué).
 
 use alloc::sync::Arc;

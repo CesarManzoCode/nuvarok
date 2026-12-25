@@ -437,6 +437,12 @@ impl Maquina {
         objeto.leer(desplazamiento, destino)
     }
 
+    /// Entradas de la tabla anidada que cubren `gpa`, de la raíz a la hoja
+    /// (para mostrarlas cuando el procesador las rechaza). No duerme.
+    pub fn entradas_anidadas(&self, gpa: u64) -> [u64; 5] {
+        self.memoria.lock().tabla.entradas(gpa)
+    }
+
     // --- Trampas ---------------------------------------------------------------
 
     fn trampa_traslapa(&self, tipo: u32, inicio: u64, fin: u64) -> bool {

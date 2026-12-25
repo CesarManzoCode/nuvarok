@@ -7,6 +7,7 @@ use comun::llamadas::{Cache, Error};
 use super::activacion::Soporte;
 use super::amd::npt;
 use super::intel::ept;
+use crate::memoria::fisica::{self, EstadoMarco};
 use crate::memoria::{DirFisica, PAGINA};
 use crate::tareas::Grupo;
 
@@ -65,6 +66,14 @@ impl TablaAnidada {
         }
     }
 
+    /// Entradas que cubren `gpa`, de la raíz a la hoja (0 donde no hay).
+    pub fn entradas(&self, gpa: u64) -> [u64; 5] {
+        match self {
+            TablaAnidada::Npt(t) => [t.consultar(gpa), 0, 0, 0, 0],
+            TablaAnidada::Ept(t) => t.entradas(gpa),
+        }
+    }
+
     /// Quita lo instalado en `[desde, hasta)`. Los TLB los vacía la máquina
     /// antes de soltar las páginas.
     pub fn quitar(&mut self, desde: u64, hasta: u64) {
@@ -77,6 +86,21 @@ impl TablaAnidada {
                 }
             }
             TablaAnidada::Ept(t) => t.quitar(desde, hasta),
+        }
+    }
+}
+
+/// Página en cero para una tabla anidada, cargada a `grupo`.
+pub fn reservar_tabla(grupo: &Arc<Grupo>) -> Result<DirFisica, Error> {
+    grupo.cargar_memoria(PAGINA)?;
+    match fisica::reservar_pagina_cero() {
+        Ok(dir) => {
+            fisica::cambiar_estado(dir, 1, EstadoMarco::TablasPaginas);
+            Ok(dir)
+        }
+        Err(error) => {
+            grupo.descargar_memoria(PAGINA);
+            Err(error)
         }
     }
 }

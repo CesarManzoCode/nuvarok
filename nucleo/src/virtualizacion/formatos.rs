@@ -94,6 +94,8 @@ pub mod ioio {
 pub mod npf {
     pub const PRESENTE: u64 = 1 << 0;
     pub const ESCRITURA: u64 = 1 << 1;
+    /// Siempre en uno: todo acceso a la tabla anidada cuenta como de usuario.
+    pub const USUARIO: u64 = 1 << 2;
     pub const RESERVADO: u64 = 1 << 3;
     pub const EJECUCION: u64 = 1 << 4;
     /// El fallo fue en la traducción final del acceso.

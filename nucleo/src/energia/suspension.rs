@@ -502,11 +502,15 @@ fn contextos() -> &'static [ContextoCpu] {
 fn fase(generacion: usize) {
     let generacion = generacion as u64;
     let Some(ctx) = contextos().get(percpu::indice()) else { return };
+    // VT-x se apaga antes de guardar el estado (CR4 queda sin VMXE) y vuelve
+    // con el VMCS que esta CPU tenía.
+    crate::virtualizacion::suspender_cpu();
     if ctx.datos.indice() == 0 {
         coordinar(ctx, generacion);
     } else {
         estacionar(ctx, generacion);
     }
+    crate::virtualizacion::reanudar_cpu();
 }
 
 fn estacionar(ctx: &ContextoCpu, generacion: u64) {
