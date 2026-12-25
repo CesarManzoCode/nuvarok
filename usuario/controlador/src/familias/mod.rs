@@ -42,6 +42,7 @@ pub mod periferico;
 pub mod plataforma;
 pub mod red;
 pub mod sonido;
+pub mod usb;
 pub mod video;
 pub mod wifi;
 
