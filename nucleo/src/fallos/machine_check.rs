@@ -1,4 +1,5 @@
-//! Machine check (#MC, vector 18) en AMD con MCA y SMCA (Zen).
+//! Machine check (#MC, vector 18): AMD con MCA y SMCA, e Intel con y sin
+//! recuperación por software.
 //!
 //! El manejador corre en la pila IST de machine check, sin candados ni
 //! memoria dinámica. Lee los bancos de error (con los MSR de SMCA, que además
@@ -13,6 +14,12 @@
 //!   temporizador del vigilante), porque aquí no se puede tomar el candado del
 //!   registro.
 //!
+//! En Intel el #MC suele llegar a todas las CPU a la vez, casi todas sin error
+//! propio. Cada una mira en su turno: si no tiene nada, vuelve. Con recuperación
+//! (`errores::bancos`), un error que no tocó a nadie solo aparta su página, y uno
+//! que tocó a un programa le llega como excepción 18 (la Linux la vuelve
+//! `SIGBUS`), desde la IPI `VECTOR_REVISAR` que se envía al salir de aquí.
+//!
 //! Bits y registros según el manual de arquitectura AMD64 vol. 2 y el PPR de
 //! la familia 19h (por confirmar en la máquina real, ver I-014, "Por
 //! investigar"): la decodificación imprime siempre los valores crudos junto al
@@ -22,8 +29,11 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::texto;
+use crate::avisos::{self, Excepcion};
+use crate::errores::bancos::{self, Gravedad};
 use crate::cpu::entradas::MarcoInterrupcion;
 use crate::cpu::registros::{self, cpuid};
+use crate::cpu::percpu::{MAX_CPUS, PorCpu};
 use crate::cpu::{ipi, percpu};
 
 const MSR_MCG_CAP: u32 = 0x179;
@@ -69,6 +79,19 @@ const BITS_STATUS: [(u64, &str); 15] = [
     (ST_DIFERIDO, "DIFERIDO"),
     (ST_ENVENENADO, "ENVENENADO"),
     (ST_SCRUB, "SCRUB"),
+];
+
+/// Los mismos bits en Intel: 56 y 55 son otra cosa, y no hay más.
+const BITS_STATUS_INTEL: [(u64, &str); 9] = [
+    (ST_VAL, "VAL"),
+    (ST_OVER, "OVER"),
+    (ST_UC, "UC"),
+    (ST_EN, "EN"),
+    (ST_MISCV, "MISCV"),
+    (ST_ADDRV, "ADDRV"),
+    (ST_PCC, "PCC"),
+    (ST_ERRCOREIDVAL, "S"),
+    (ST_TCC, "AR"),
 ];
 
 /// Un banco de error con error válido.
@@ -122,6 +145,78 @@ static ULTIMO_STATUS: AtomicU64 = AtomicU64::new(0);
 static ULTIMO_ADDR: AtomicU64 = AtomicU64::new(0);
 static ULTIMO_IPID: AtomicU64 = AtomicU64::new(0);
 
+/// Ninguna página.
+const NINGUNA: u64 = u64::MAX;
+/// Página dañada que leyó el programa que corre en cada CPU.
+static LEIDA: PorCpu<AtomicU64> = PorCpu([const { AtomicU64::new(NINGUNA) }; MAX_CPUS]);
+/// Páginas dañadas que nadie leyó, para el hilo «errores».
+static POR_APARTAR: [AtomicU64; 8] = [const { AtomicU64::new(NINGUNA) }; 8];
+
+/// Hay páginas que `sacar_paginas_por_apartar` daría.
+pub fn hay_paginas_por_apartar() -> bool {
+    POR_APARTAR.iter().any(|p| p.load(Ordering::Relaxed) != NINGUNA)
+}
+
+/// Pasa a `destino` las páginas dañadas que dejó un machine check.
+pub fn sacar_paginas_por_apartar(destino: &mut alloc::vec::Vec<u64>) {
+    for lugar in &POR_APARTAR {
+        if lugar.load(Ordering::Relaxed) != NINGUNA && destino.try_reserve(1).is_ok() {
+            destino.push(lugar.swap(NINGUNA, Ordering::AcqRel));
+        }
+    }
+}
+
+fn apartar_despues(pagina: u64) {
+    for lugar in &POR_APARTAR {
+        if lugar.compare_exchange(NINGUNA, pagina, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+            return;
+        }
+    }
+}
+
+/// Si el programa interrumpido leyó memoria dañada, la aparta y se lo dice con
+/// la excepción 18. En la pila normal del hilo, sin nada tomado.
+pub fn memoria_danada(marco: &mut MarcoInterrupcion) {
+    let pagina = LEIDA.actual().swap(NINGUNA, Ordering::AcqRel);
+    if pagina == NINGUNA {
+        return;
+    }
+    crate::error!("fallos: un programa leyó memoria dañada en {:#x} (rip {:#x}); se le avisa", pagina, marco.rip);
+    crate::memoria::apartar_danada(pagina);
+    avisos::excepcion_de_usuario(marco, Excepcion { vector: 18, codigo: 0, direccion: marco.rip, motivo_fallo: 0 });
+}
+
+/// Qué hacer con un banco de un Intel: el motivo si es fatal (vacío si no) y si
+/// se limpia.
+fn atender_intel(b: &BancoMc, mcg_cap: u64, mcg_status: u64, marco: &MarcoInterrupcion) -> (&'static str, bool) {
+    if b.status & ST_EN == 0 {
+        // No dispara #MC: lo recoge el sondeo.
+        return ("", false);
+    }
+    let pagina = bancos::pagina_intel(b.status, b.addr, b.misc);
+    match bancos::gravedad_intel(b.status, mcg_cap & bancos::CAP_SER != 0) {
+        Gravedad::Fatal(motivo) => (motivo, false),
+        // No dispararon esto: los recoge el sondeo, que los registra enteros.
+        Gravedad::Corregido | Gravedad::SinUsar => ("", false),
+        Gravedad::Seguible => {
+            if let Some(pagina) = pagina {
+                apartar_despues(pagina);
+            }
+            ("", true)
+        }
+        // El banco se comparte y el error es de otra CPU: es suyo.
+        Gravedad::DatoPerdido if mcg_status & MCG_STATUS_EIPV == 0 => ("", false),
+        Gravedad::DatoPerdido if !marco.es_usuario() => ("el núcleo leyó memoria dañada", false),
+        Gravedad::DatoPerdido => match pagina {
+            Some(pagina) => {
+                LEIDA.actual().store(pagina, Ordering::Release);
+                ("", true)
+            }
+            None => ("un programa leyó memoria dañada y el procesador no dice cuál", false),
+        },
+    }
+}
+
 /// MSR de un registro del banco `banco`. `desplazamiento`: 1 STATUS, 2 ADDR,
 /// 3 MISC (MISC0 en SMCA), 5 IPID, 6 SYND (los dos últimos solo existen en SMCA).
 fn msr_banco(banco: usize, desplazamiento: u32, smca: bool) -> u32 {
@@ -147,6 +242,7 @@ pub fn machine_check(marco: &mut MarcoInterrupcion) {
     let mcg_cap = registros::leer_msr(MSR_MCG_CAP);
     let mcg_status = registros::leer_msr(MSR_MCG_STATUS);
     let smca = tiene_smca();
+    let intel = crate::cpu::caracteristicas().es_intel();
     let cantidad = ((mcg_cap & 0xFF) as usize).min(MAX_BANCOS);
 
     let mut guardados = [BancoMc::VACIO; BANCOS_GUARDADOS];
@@ -166,10 +262,22 @@ pub fn machine_check(marco: &mut MarcoInterrupcion) {
         } else {
             (0, 0)
         };
+        let leido = BancoMc { banco: banco as u8, status, addr, misc, ipid, synd };
+        if intel {
+            let (fatal, limpiar) = atender_intel(&leido, mcg_cap, mcg_status, marco);
+            if !fatal.is_empty() {
+                motivo = fatal;
+            } else if !limpiar {
+                continue;
+            }
+        }
         if total_validos < BANCOS_GUARDADOS {
-            guardados[total_validos] = BancoMc { banco: banco as u8, status, addr, misc, ipid, synd };
+            guardados[total_validos] = leido;
         }
         total_validos += 1;
+        if intel {
+            continue;
+        }
         if status & ST_PCC != 0 {
             motivo = "PCC: el contexto del procesador está dañado y no se puede seguir";
         } else if status & ST_UC != 0 && status & ST_EN != 0 && motivo.is_empty() {
@@ -211,8 +319,10 @@ pub fn machine_check(marco: &mut MarcoInterrupcion) {
         ULTIMO_ADDR.store(primero.addr, Ordering::Relaxed);
         ULTIMO_IPID.store(primero.ipid, Ordering::Relaxed);
     }
-    CORREGIDOS.fetch_add(total_validos.max(1) as u64, Ordering::Relaxed);
-    super::contaminar(super::contaminacion::MACHINE_CHECK_ANTERIOR);
+    if !intel || total_validos > 0 {
+        CORREGIDOS.fetch_add(total_validos.max(1) as u64, Ordering::Relaxed);
+        super::contaminar(super::contaminacion::MACHINE_CHECK_ANTERIOR);
+    }
     // SEGURIDAD: poner MCG_STATUS en 0 limpia MCIP y deja al procesador listo
     // para otro machine check; es lo que exige el manejador al terminar.
     unsafe { registros::escribir_msr(MSR_MCG_STATUS, 0) };
@@ -226,7 +336,7 @@ pub(super) fn informar_pendientes() {
     let anterior = INFORMADOS.swap(total, Ordering::Relaxed);
     if total > anterior {
         crate::aviso!(
-            "fallos: {} errores de hardware corregidos en un machine check (en total {}); último: banco {}, STATUS {:#018x}, ADDR {:#x}, IPID {:#x}",
+            "fallos: {} errores de hardware corregidos o recuperados en un machine check (en total {}); último: banco {}, STATUS {:#018x}, ADDR {:#x}, IPID {:#x}",
             total - anterior,
             total,
             ULTIMO_BANCO.load(Ordering::Relaxed),
@@ -314,6 +424,7 @@ pub(crate) fn escribir_codigo_error(w: &mut dyn Write, codigo: u16) -> fmt::Resu
 pub(super) fn escribir_detalle(w: &mut dyn Write) -> fmt::Result {
     // SEGURIDAD: la CPU dueña del fallo es la que escribió `INFO` y nadie más lo toca.
     let info = unsafe { INFO.leer() };
+    let intel = crate::cpu::caracteristicas().es_intel();
     writeln!(w, "  motivo de fatalidad: {}", info.motivo)?;
     writeln!(
         w,
@@ -329,7 +440,9 @@ pub(super) fn escribir_detalle(w: &mut dyn Write) -> fmt::Result {
     writeln!(w, "  bancos con error: {} (se muestran {})", info.total_validos, info.n)?;
     for banco in &info.bancos[..info.n] {
         write!(w, "  banco {}", banco.banco)?;
-        if info.smca {
+        if !info.smca {
+            write!(w, ": {}", bancos::nombre_banco(banco.banco, 0))?;
+        } else {
             write!(
                 w,
                 ": {} (IPID {:#018x}: HardwareID {:#x}, McaType {:#x}, instancia {:#x})",
@@ -343,11 +456,11 @@ pub(super) fn escribir_detalle(w: &mut dyn Write) -> fmt::Result {
         w.write_str("\n")?;
         w.write_str("    STATUS ")?;
         write!(w, "{:#018x} [", banco.status)?;
-        texto::escribir_bits(w, banco.status, &BITS_STATUS)?;
+        texto::escribir_bits(w, banco.status, if intel { &BITS_STATUS_INTEL } else { &BITS_STATUS })?;
         w.write_str("]\n    error: ")?;
-        escribir_codigo_error(w, (banco.status & 0xFFFF) as u16)?;
-        write!(w, " (código {:#06x}, extendido {:#x}", banco.status & 0xFFFF, (banco.status >> 16) & 0x3F)?;
-        if banco.status & ST_ERRCOREIDVAL != 0 {
+        bancos::escribir_codigo(w, (banco.status & 0xFFFF) as u16)?;
+        write!(w, " (código {:#06x}, extendido {:#x}", banco.status & 0xFFFF, (banco.status >> 16) & if intel { 0xFFFF } else { 0x3F })?;
+        if !intel && banco.status & ST_ERRCOREIDVAL != 0 {
             write!(w, ", núcleo {}", (banco.status >> 32) & 0x3F)?;
         }
         w.write_str(")\n")?;
@@ -357,7 +470,7 @@ pub(super) fn escribir_detalle(w: &mut dyn Write) -> fmt::Result {
         if banco.status & ST_MISCV != 0 {
             writeln!(w, "    MISC {:#018x}", banco.misc)?;
         }
-        if banco.status & ST_SYNDV != 0 {
+        if info.smca && banco.status & ST_SYNDV != 0 {
             writeln!(w, "    SYND {:#018x} (síndrome: qué bits fallaron)", banco.synd)?;
         }
     }

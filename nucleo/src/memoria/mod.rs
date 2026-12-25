@@ -645,6 +645,17 @@ pub fn retener_rango(inicio: DirFisica, largo: u64) -> Result<(), Error> {
     fisica::retener_rango(inicio, largo)
 }
 
+/// La página física `pagina` tiene memoria dañada: si es de un objeto de memoria
+/// no se vuelve a entregar cuando se suelte. Las demás se registran y siguen en
+/// uso (ver «Lo que falta» de la declaración de los errores).
+pub fn apartar_danada(pagina: u64) {
+    match fisica::apartar(DirFisica(pagina & !(PAGINA - 1))) {
+        Ok(true) => crate::aviso!("memoria: la página {:#x} está dañada y no se vuelve a entregar", pagina),
+        Ok(false) => {}
+        Err(estado) => crate::error!("memoria: la página {:#x} está dañada y no se puede apartar ({})", pagina, estado),
+    }
+}
+
 /// Devuelve al asignador un rango antes retenido con `retener_rango`.
 pub fn liberar_rango_retenido(inicio: DirFisica, largo: u64) -> Result<(), Error> {
     fisica::liberar_rango_retenido(inicio, largo)

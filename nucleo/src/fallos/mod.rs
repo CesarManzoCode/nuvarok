@@ -58,7 +58,7 @@ use crate::cpu::{ipi, registros};
 
 use buffer::Buf;
 
-pub use machine_check::machine_check;
+pub use machine_check::{hay_paginas_por_apartar, machine_check, memoria_danada, sacar_paginas_por_apartar};
 pub(crate) use machine_check::{escribir_codigo_error, nombre_bloque};
 pub use programa::fallo_de_programa;
 

@@ -1159,6 +1159,27 @@ pub fn liberar_contiguas(dir: DirFisica, paginas: usize) {
     insertar_rango_libre(pfn, fin);
 }
 
+/// Bandera (de las del dueño) de una página de objeto con memoria dañada.
+const DANADA: u16 = 1 << 14;
+
+/// Retiene para siempre la página de objeto `dir` con una referencia de más: al
+/// soltarla su dueño, nunca llega a cero ni vuelve al asignador. `Ok(false)` si
+/// ya lo estaba; `Err` con lo que es, si no es de un objeto.
+pub fn apartar(dir: DirFisica) -> Result<bool, &'static str> {
+    let Some(m) = marco_pfn(dir.0 / PAGINA) else { return Err("no es memoria administrada") };
+    if m.estado() != EstadoMarco::ObjetoMemoria {
+        return Err(m.estado().nombre());
+    }
+    if m.banderas.fetch_or(DANADA, Ordering::AcqRel) & DANADA != 0 {
+        return Ok(false);
+    }
+    // Con cuenta 0 alguien la está liberando: ya no se puede retener.
+    m.referencias
+        .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| (n != 0).then(|| n.saturating_add(1)))
+        .map(|_| true)
+        .map_err(|_| "se estaba liberando")
+}
+
 /// Cambia el estado de `paginas` páginas entregadas a partir de `dir` (por
 /// ejemplo `Nucleo` → `TablasPaginas`, `ObjetoMemoria` → `Fijada`).
 pub fn cambiar_estado(dir: DirFisica, paginas: u64, nuevo: EstadoMarco) {

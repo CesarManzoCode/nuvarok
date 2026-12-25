@@ -161,6 +161,10 @@ pub(super) extern "C" fn despachar_interrupcion(marco: &mut MarcoInterrupcion) {
             atender_interrupcion(marco, vector as u8, datos);
             crate::medicion::muestreo::contar(comun::medicion::cuenta::VECTORES + vector as usize, desde);
             datos.anidamiento.fetch_sub(1, Ordering::Relaxed);
+            if vector == u64::from(VECTOR_REVISAR) && marco.es_usuario() {
+                // Lo que un machine check dejó para este hilo: necesita dormir.
+                crate::fallos::memoria_danada(marco);
+            }
         }
     }
     if marco.es_usuario() {

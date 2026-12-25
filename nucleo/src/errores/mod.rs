@@ -9,6 +9,8 @@
 //!   controlador de memoria, canal, selector de chip, DIMM, síndrome y
 //!   dirección), cuenta, registra el error completo y avisa a los suscritos
 //!   con `paquete::ERROR_MEMORIA`.
+//! - `bancos`: lo que cambia entre fabricantes (gravedad, nombres y códigos).
+//! - `apei`: errores que atiende primero el firmware (HEST y BERT).
 //! - `memoria`: ECC de cada canal y traducción de direcciones.
 //!
 //! Los errores no corregidos que disparan #MC los sigue atendiendo
@@ -18,6 +20,8 @@
 //! `SUSCRIPCIONES` → candados internos de cada puerto. `mca::COLA` no se toma
 //! con ningún otro.
 
+mod apei;
+pub(crate) mod bancos;
 mod mca;
 mod memoria;
 
@@ -109,6 +113,7 @@ pub fn iniciar() -> Result<(), Error> {
     if INICIADO.swap(true, Ordering::AcqRel) {
         return Err(Error::EstadoIncorrecto);
     }
+    apei::leer_hest();
     crate::cpu::ipi::llamar_en_todas(mca::configurar_esta_cpu, 0, true);
     if let Err(e) = crate::energia::registrar_participante(&PARTICIPANTE) {
         crate::aviso!("errores: no se registró para S3 ({:?}); tras despertar se reconfigura en el primer sondeo", e);
@@ -118,13 +123,15 @@ pub fn iniciar() -> Result<(), Error> {
     crate::tareas::hilo_del_nucleo("errores", hilo, 0)?;
     // Lo que quedó de antes del arranque ya está en la cola.
     despertar();
+    apei::informar_bert();
+    apei::vigilar();
     Ok(())
 }
 
 fn informar_configuracion() {
     let bancos = mca::BANCOS.load(Ordering::Relaxed);
     if bancos == 0 {
-        crate::aviso!("errores: el procesador no tiene machine check de AMD utilizable; solo se vigilan los errores de PCIe");
+        crate::aviso!("errores: el procesador no tiene machine check; solo se vigilan los errores de PCIe");
         return;
     }
     let cpus = crate::cpu::percpu::cantidad();
@@ -143,6 +150,12 @@ fn informar_configuracion() {
     );
     if fallos & mca::fallo_config::SIN_SMCA != 0 {
         crate::aviso!("errores: sin SMCA: solo sondeo, sin umbral ni interrupción");
+    }
+    if fallos & mca::fallo_config::SIN_CMCI != 0 {
+        crate::aviso!("errores: sin interrupción de errores corregidos (CMCI): solo se ven por sondeo");
+    }
+    if fallos & mca::fallo_config::PRIMERO_FIRMWARE != 0 {
+        crate::info!("errores: los corregidos del procesador los cuenta el firmware (HEST); los demás, el núcleo");
     }
     if fallos & mca::fallo_config::SIN_LVT != 0 {
         crate::aviso!("errores: sin SUCCOR o sin LVT extendidas del APIC: los errores corregidos y diferidos solo se ven por sondeo");
@@ -235,6 +248,7 @@ fn detectar_canales() {
 
 fn hilo(_dato: usize) {
     let mut lote: Vec<Registro> = Vec::new();
+    let mut paginas: Vec<u64> = Vec::new();
     loop {
         let _ = TRABAJO.esperar_mientras(|| !PENDIENTE.load(Ordering::Acquire), PLAZO_INFINITO, Interrumpible::No);
         PENDIENTE.store(false, Ordering::Release);
@@ -251,6 +265,11 @@ fn hilo(_dato: usize) {
             for r in &lote {
                 procesar(r);
             }
+        }
+        apei::mirar(&mut paginas);
+        crate::fallos::sacar_paginas_por_apartar(&mut paginas);
+        for pagina in paginas.drain(..) {
+            crate::memoria::apartar_danada(pagina);
         }
         let perdidos = mca::PERDIDOS.swap(0, Ordering::Relaxed);
         if perdidos > 0 {
@@ -279,7 +298,14 @@ struct Decodificado {
 
 fn decodificar(r: &Registro) -> Decodificado {
     let status = r.status;
-    let clase = if r.de_destat || status & mca::ST_DIFERIDO != 0 {
+    let intel = crate::cpu::caracteristicas().es_intel();
+    // En Intel el bit 44 es parte de la cuenta de corregidos.
+    let sin_usar = if intel {
+        matches!(bancos::gravedad_intel(status, true), bancos::Gravedad::SinUsar | bancos::Gravedad::Seguible)
+    } else {
+        status & mca::ST_DIFERIDO != 0
+    };
+    let clase = if r.de_destat || sin_usar {
         error_memoria::DIFERIDO
     } else if status & mca::ST_UC != 0 {
         error_memoria::NO_CORREGIDO
@@ -291,6 +317,11 @@ fn decodificar(r: &Registro) -> Decodificado {
     let umc = hardware == HARDWARE_UMC && tipo <= 1;
     // MCA_ADDR: bits 55:0 la dirección y bits 61:56 su bit menos significativo válido.
     let direccion = (status & mca::ST_ADDRV != 0).then(|| {
+        if r.ipid == 0 {
+            // Sin SMCA la dirección viene sola; en Intel, sus bits válidos en MISC.
+            let lsb = if intel && status & mca::ST_MISCV != 0 { r.misc & 0x3F } else { 0 };
+            return r.addr & !((1u64 << lsb) - 1);
+        }
         let lsb = ((r.addr >> 56) & 0x3F) as u32;
         let mascara = if lsb >= 56 { 0 } else { ((1u64 << 56) - 1) & !((1u64 << lsb) - 1) };
         r.addr & mascara
@@ -326,6 +357,12 @@ fn decodificar(r: &Registro) -> Decodificado {
 
 fn procesar(r: &Registro) {
     let d = decodificar(r);
+    if d.clase == error_memoria::DIFERIDO
+        && crate::cpu::caracteristicas().es_intel()
+        && let Some(pagina) = bancos::pagina_intel(r.status, r.addr, r.misc)
+    {
+        crate::memoria::apartar_danada(pagina);
+    }
     contar(&d);
     registrar(r, &d);
     avisar(r, &d);
@@ -392,13 +429,13 @@ fn registrar(r: &Registro, d: &Decodificado) {
             let _ = write!(texto, ", síndrome {:#x}", s);
         }
     } else {
-        let _ = write!(texto, "error {} en {}", clase, crate::fallos::nombre_bloque(r.ipid));
+        let _ = write!(texto, "error {} en {}", clase, bancos::nombre_banco(r.banco, r.ipid));
         if let Ok(a) = &d.sistema {
             let _ = write!(texto, ", dirección {:#x}", a);
         }
     }
     texto.push_str(": ");
-    let _ = crate::fallos::escribir_codigo_error(&mut texto, (r.status & 0xFFFF) as u16);
+    let _ = bancos::escribir_codigo(&mut texto, (r.status & 0xFFFF) as u16);
     let _ = write!(
         texto,
         " (código {:#06x}, extendido {:#x}); CPU {}, banco {}{}, {}; STATUS {:#018x} ADDR {:#x} MISC {:#x} SYND {:#x} IPID {:#018x}",

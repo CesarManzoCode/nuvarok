@@ -5,8 +5,9 @@
 //! registros vectoriales (se compila sin SSE), así que el estado de la CPU es
 //! siempre el del hilo de usuario actual.
 //!
-//! XCR0 = x87 | SSE | AVX (si hay AVX) | PKRU (si hay PKU), recortado a lo que
-//! la CPU admite. El tamaño del área sale de CPUID 0xD con ese XCR0 activo.
+//! XCR0 = x87 | SSE | AVX | AVX-512 (también el de AVX10) | PKRU | APX, cada uno
+//! si la CPU lo tiene. AMX queda apagado: su estado son 8 KiB más por hilo, y los
+//! programas ven en XCR0 que no lo tienen. El tamaño del área sale de CPUID 0xD con ese XCR0 activo.
 //! Formato estándar (no compacto): `XSAVEOPT` si existe, si no `XSAVE`; sin
 //! XSAVE se cae a `FXSAVE` (512 bytes, solo x87 y SSE).
 
@@ -23,12 +24,17 @@ use comun::llamadas::Error;
 pub const XCR0_X87: u64 = 1 << 0;
 pub const XCR0_SSE: u64 = 1 << 1;
 pub const XCR0_AVX: u64 = 1 << 2;
+/// Máscaras, mitad alta de ZMM0-15 y ZMM16-31: van las tres o ninguna.
+pub const XCR0_AVX512: u64 = 0b111 << 5;
 pub const XCR0_PKRU: u64 = 1 << 9;
+/// Los 16 registros generales nuevos de APX. En el formato estándar ocupan el
+/// lugar que dejó MPX.
+pub const XCR0_APX: u64 = 1 << 19;
 
 /// Alineación del área (exigida por XSAVE).
 pub const ALINEACION_AREA: usize = 64;
 
-/// Tope del área inicial estática; x87+SSE+AVX+PKRU ocupa 2696 bytes.
+/// Tope del área inicial estática; con todo lo que se activa ocupa 2696 bytes.
 const MAXIMO_AREA: usize = 4096;
 
 const DESPL_FCW: usize = 0;
@@ -73,7 +79,11 @@ fn xcr0_deseado() -> u64 {
     let mut xcr0 = XCR0_X87 | XCR0_SSE;
     if c.avx {
         xcr0 |= XCR0_AVX;
+        if c.xcr0_admitido & XCR0_AVX512 == XCR0_AVX512 {
+            xcr0 |= XCR0_AVX512;
+        }
     }
+    xcr0 |= XCR0_APX;
     if c.pku {
         xcr0 |= XCR0_PKRU;
     }
