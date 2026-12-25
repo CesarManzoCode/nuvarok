@@ -17,6 +17,11 @@
 //! | `SUSCRIBIR` | una manija de canal (copia) | — ; el servicio escribe un `EventoAparato` por mensaje en ese canal |
 //! | `OBTENER` | `nombre` (nombre o ruta) | la manija del aparato (se mueve) |
 //! | `CONECTAR` | una manija de canal (copia) | — ; ese canal queda como otra conexión con el servicio |
+//! | `PUBLICAR`, `RETIRAR`, `IDENTIDAD`, `PLANTILLA`, `OBTENER_DE_BUS` | ver `publicado` | |
+//!
+//! En la misma lista van los aparatos que no son PCI: los que describe ACPI,
+//! que lee el propio servicio, y los que publica el servicio de su bus (ver
+//! `publicado`). `EntradaAparato::es_pci` los distingue.
 //!
 //! # Nombres
 //! - **Ruta**: `pci<segmento>/<dispositivo>.<función>/…` desde el puente del
@@ -36,11 +41,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
+pub mod publicado;
+
 use biblioteca as nv;
 use nv::canal::Adjunto;
 use nv::interfaz::{Instante, InfoAparato, SIN_PADRE};
 use nv::{Aparato, Canal, Error};
 use paquete_controladores::regla::Identidad;
+pub use publicado::{AparatoPublicado, Apertura, BusAparato, Obtenido, Testigo};
 
 /// Nombre del canal del servicio en el mensaje inicial (`papel::CANAL`).
 pub const NOMBRE_CANAL: &str = "aparatos";
@@ -55,6 +63,18 @@ pub mod operacion {
     /// la que la pidió para la regla del grupo de aislamiento (la usa el
     /// `anfitrion`, que corre varios manejadores en un proceso).
     pub const CONECTAR_MISMO_DUENO: u32 = 5;
+    /// `nombre` = ruta; detrás, `CabeceraPublicar` y la identidad. Una manija:
+    /// el canal del proveedor. `cantidad` de la respuesta = identificador.
+    pub const PUBLICAR: u32 = 6;
+    /// `desde` = identificador que dio `PUBLICAR`.
+    pub const RETIRAR: u32 = 7;
+    /// `desde` = dirección. Detrás de la respuesta, los bytes de la `Identidad`.
+    pub const IDENTIDAD: u32 = 8;
+    /// `desde` = dirección de un aparato ACPI. Detrás de la respuesta, su `_CRS`.
+    pub const PLANTILLA: u32 = 9;
+    /// Como `OBTENER`, para el servicio de los buses: entrega un aparato ACPI
+    /// que cuelga de uno (`estado::EN_BUS`).
+    pub const OBTENER_DE_BUS: u32 = 10;
 }
 
 /// Bits de `EntradaAparato::estado`.
@@ -65,6 +85,9 @@ pub mod estado {
     pub const RETIRADO: u8 = 1 << 1;
     /// Responde pero no está en el registro del núcleo: no se puede obtener.
     pub const DESCONOCIDO: u8 = 1 << 2;
+    /// Aparato ACPI que cuelga de un bus (I²C, SPI, serie): lo usa el servicio
+    /// de los buses, que lo publica aparte unido a su bus.
+    pub const EN_BUS: u8 = 1 << 3;
 }
 
 /// Entradas de `LISTAR` como mucho por respuesta.
@@ -110,7 +133,8 @@ pub struct Respuesta {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EntradaAparato {
-    /// Como `InfoAparato::direccion`.
+    /// Como `InfoAparato::direccion`; en los que no son PCI, su identificador
+    /// (con el bit 31), que no se repite mientras corre el servicio.
     pub direccion: u32,
     /// Como `InfoAparato::padre`.
     pub padre: u32,
@@ -125,7 +149,9 @@ pub struct EntradaAparato {
     pub subsistema_fabricante: u16,
     pub subsistema: u16,
     pub revision: u8,
-    pub _relleno: [u8; 7],
+    /// `BusAparato::codigo` (0 y 1 = PCI).
+    pub bus: u8,
+    pub _relleno: [u8; 6],
     /// Proceso que lo tiene (0 si ninguno o no se sabe).
     pub proceso: u64,
     pub nombre: [u8; LARGO_NOMBRE],
@@ -147,7 +173,8 @@ impl Default for EntradaAparato {
             subsistema_fabricante: 0,
             subsistema: 0,
             revision: 0,
-            _relleno: [0; 7],
+            bus: 0,
+            _relleno: [0; 6],
             proceso: 0,
             nombre: [0; LARGO_NOMBRE],
             ruta: [0; LARGO_RUTA],
@@ -176,8 +203,22 @@ impl EntradaAparato {
         self.estado & estado::DESCONOCIDO != 0
     }
 
-    /// Con qué se le busca controlador en el catálogo.
+    /// `true` si es una función PCI del núcleo. Los demás no tienen fabricante,
+    /// clase ni grupo aquí.
+    pub fn es_pci(&self) -> bool {
+        self.bus <= publicado::codigo_bus::PCI
+    }
+
+    pub fn en_bus(&self) -> bool {
+        self.estado & estado::EN_BUS != 0
+    }
+
+    /// Con qué se le busca controlador en el catálogo a uno PCI. La de los
+    /// demás la da `Cliente::identidad`; aquí es una que no elige a nadie.
     pub fn identidad(&self) -> Identidad {
+        if !self.es_pci() {
+            return Identidad::otro("", &[]);
+        }
         let clase = u32::from(self.clase) << 16 | u32::from(self.subclase) << 8 | u32::from(self.interfaz);
         Identidad::pci(self.fabricante, self.aparato, (self.subsistema_fabricante, self.subsistema), clase, self.revision)
     }
@@ -202,6 +243,10 @@ pub struct EventoAparato {
 /// Evento propio del servicio: se perdieron avisos del núcleo y la lista se
 /// volvió a leer entera; quien lleve una copia debe volver a `LISTAR`.
 pub const RESINCRONIZADO: u32 = 100;
+/// Evento propio del servicio: apareció un aparato que no es PCI. Estos avisos,
+/// y los `RETIRADO`, `ENTREGADO` y `SOLTADO` de esos aparatos, llevan la
+/// generación del último aviso del núcleo.
+pub const PUBLICADO: u32 = 101;
 
 const _: () = {
     assert!(size_of::<Peticion>() == 72);
@@ -455,6 +500,63 @@ impl Cliente {
             return Err(Error::TipoIncorrecto);
         }
         Ok(Aparato::desde_manija(recibida.manija))
+    }
+
+    /// Publica un aparato que cuelga de un bus que no es PCI. Entra a la misma
+    /// lista que los demás; cuando alguien lo pide, llega una `Apertura` por el
+    /// otro extremo de `proveedor` con el canal del cliente. Si ese extremo se
+    /// cierra, el aparato se retira. Devuelve su identificador, que es también
+    /// la `direccion` de su entrada.
+    pub fn publicar(&self, que: &AparatoPublicado, proveedor: Canal) -> Result<u32, Error> {
+        let mut peticion = Peticion { operacion: operacion::PUBLICAR, ..Peticion::default() };
+        fijar_texto(&mut peticion.nombre, &publicado::ruta_corta(&que.ruta));
+        let mut bytes = bytes_de(&peticion).to_vec();
+        bytes.extend_from_slice(&que.cuerpo()?);
+        let mensaje = self.canal.llamar_con_manijas(&bytes, &[Adjunto::igual(&proveedor)], nv::tiempo::plazo_en(self.espera))?;
+        let respuesta = leer::<Respuesta>(&mensaje.datos)?;
+        estado_a_resultado(respuesta.estado)?;
+        Ok(respuesta.cantidad)
+    }
+
+    /// Retira un aparato publicado por esta conexión (o por una del mismo dueño).
+    pub fn retirar(&self, id: u32) -> Result<(), Error> {
+        self.llamar(&Peticion { operacion: operacion::RETIRAR, desde: id, ..Peticion::default() }, None)?;
+        Ok(())
+    }
+
+    /// Con qué se le busca controlador en el catálogo, sea del bus que sea.
+    pub fn identidad(&self, e: &EntradaAparato) -> Result<Identidad, Error> {
+        if e.es_pci() {
+            return Ok(e.identidad());
+        }
+        let peticion = Peticion { operacion: operacion::IDENTIDAD, desde: e.direccion, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, None)?;
+        mensaje.datos.get(size_of::<Respuesta>()..).and_then(Identidad::leer).ok_or(Error::FormatoInvalido)
+    }
+
+    /// El `_CRS` de un aparato ACPI, sin tomarlo (`biblioteca::acpi::recursos`).
+    pub fn plantilla(&self, e: &EntradaAparato) -> Result<Vec<u8>, Error> {
+        let peticion = Peticion { operacion: operacion::PLANTILLA, desde: e.direccion, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, None)?;
+        Ok(mensaje.datos.get(size_of::<Respuesta>()..).unwrap_or_default().to_vec())
+    }
+
+    /// Toma un aparato de cualquier bus. `DebeEsperar`: es un aparato ACPI que
+    /// cuelga de un bus y todavía no lo publica el servicio de los buses.
+    pub fn tomar(&self, nombre: &str) -> Result<Obtenido, Error> {
+        self.tomar_con(operacion::OBTENER, nombre)
+    }
+
+    /// Como `tomar`, también los que cuelgan de un bus: es para quien lo maneja.
+    pub fn tomar_de_bus(&self, nombre: &str) -> Result<Obtenido, Error> {
+        self.tomar_con(operacion::OBTENER_DE_BUS, nombre)
+    }
+
+    fn tomar_con(&self, operacion: u32, nombre: &str) -> Result<Obtenido, Error> {
+        let mut peticion = Peticion { operacion, ..Peticion::default() };
+        fijar_texto(&mut peticion.nombre, nombre);
+        let (_, mensaje) = self.llamar(&peticion, None)?;
+        Obtenido::leer(mensaje)
     }
 
     /// Abre otra conexión con el servicio y devuelve su otro extremo, para

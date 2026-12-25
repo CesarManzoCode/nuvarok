@@ -16,6 +16,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use controlador::Identidad;
 use administrador::{Cliente, EntradaAparato, EventoAparato, NOMBRE_CANAL, Suscripcion, nombres, rutas};
 use biblioteca as nv;
 use nv::entrada::ProgramaInicial;
@@ -63,6 +64,11 @@ impl Prueba {
     /// La lista de aparatos del servicio tal como está ahora y su generación.
     pub fn listar_actual(&self) -> Result<(Vec<EntradaAparato>, u64), Falla> {
         self.cliente.listar().en("administrador: LISTAR")
+    }
+
+    /// Con qué se le busca controlador a un aparato de la lista.
+    pub fn identidad(&self, e: &EntradaAparato) -> Result<Identidad, Falla> {
+        self.cliente.identidad(e).en("administrador: IDENTIDAD")
     }
 
     /// Abre otra conexión con el servicio y devuelve su canal, para dárselo
@@ -137,6 +143,7 @@ fn lanzar_servicio(ctx: &Ctx, programas: &[ProgramaInicial], salida: &mut Option
         .ok_or_else(|| Falla::con_error(format!("el paquete de arranque no trae «{}»", ARCHIVO), Error::NoEncontrado))?;
     let largo = programa.memoria.tamano().en("MemoriaTamano")?;
     let recurso = ctx.raiz()?.derivar(TipoRecurso::Aparatos).en("RecursoDerivar(Aparatos)")?;
+    let acpi = ctx.raiz()?.derivar(TipoRecurso::Acpi).en("RecursoDerivar(Acpi)")?;
     let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
     let entregas = vec![
         Entrega {
@@ -145,6 +152,7 @@ fn lanzar_servicio(ctx: &Ctx, programas: &[ProgramaInicial], salida: &mut Option
             indice: TipoRecurso::Aparatos as u32,
             nombre: String::from("aparatos"),
         },
+        Entrega { manija: acpi.en_manija(), papel: papel::RECURSO, indice: TipoRecurso::Acpi as u32, nombre: String::from("acpi") },
         Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(NOMBRE_CANAL) },
     ];
     let inicio = Instante::ahora();
@@ -162,7 +170,7 @@ fn lanzar_servicio(ctx: &Ctx, programas: &[ProgramaInicial], salida: &mut Option
         largo / 1024
     );
     *salida = Some((lanzado, Cliente::nuevo(nuestro)));
-    Ok(dice("cargó administrador.elf con su mensaje inicial (recurso de aparatos y canal del servicio) y lo arrancó", medido))
+    Ok(dice("cargó administrador.elf con su mensaje inicial (recursos de aparatos y de ACPI y canal del servicio) y lo arrancó", medido))
 }
 
 fn suscribir_nucleo(ctx: &Ctx, prueba: &mut Prueba) -> R {
@@ -202,7 +210,7 @@ fn listar(ctx: &Ctx, prueba: &mut Prueba, detalle: &mut Vec<String>) -> R {
     let (lista, generacion) = prueba.cliente.listar().en("administrador: LISTAR")?;
     let tardo = inicio.transcurrido();
     let nucleo = enumerar_nucleo(ctx)?;
-    let registrados = lista.iter().filter(|e| !e.desconocido()).count();
+    let registrados = lista.iter().filter(|e| e.es_pci() && !e.desconocido()).count();
     exigir(registrados == nucleo.len(), || {
         format!("el administrador lista {} aparatos y el núcleo enumera {}", registrados, nucleo.len())
     })?;
@@ -234,6 +242,10 @@ fn listar(ctx: &Ctx, prueba: &mut Prueba, detalle: &mut Vec<String>) -> R {
         if e.desconocido() {
             marcas.push_str(" desconocido");
         }
+        if !e.es_pci() {
+            detalle.push(format!("{:<16} {}{}", e.nombre(), e.ruta(), marcas));
+            continue;
+        }
         detalle.push(format!(
             "{:<16} {:<28} {} {:04x}:{:04x} grupo {}{}",
             e.nombre(),
@@ -249,7 +261,14 @@ fn listar(ctx: &Ctx, prueba: &mut Prueba, detalle: &mut Vec<String>) -> R {
     prueba.lista = lista;
     Ok(dice(
         "pidió la lista al servicio y la comparó con AparatoEnumerar",
-        format!("{} aparatos con nombre y ruta únicos en {} (generación {})", cantidad, tardo, generacion),
+        format!(
+            "{} aparatos con nombre y ruta únicos ({} PCI y {} de otros buses) en {} (generación {})",
+            cantidad,
+            nucleo.len(),
+            prueba.lista.iter().filter(|e| !e.es_pci()).count(),
+            tardo,
+            generacion
+        ),
     ))
 }
 
@@ -336,6 +355,7 @@ fn evento_nombre(evento: u32) -> &'static str {
         evento_aparato::DESCONOCIDO => "DESCONOCIDO",
         evento_aparato::DESCONOCIDO_RETIRADO => "DESCONOCIDO_RETIRADO",
         administrador::RESINCRONIZADO => "RESINCRONIZADO",
+        administrador::PUBLICADO => "PUBLICADO",
         _ => "?",
     }
 }
