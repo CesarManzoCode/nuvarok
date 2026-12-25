@@ -47,6 +47,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use administrador::EntradaAparato;
 use biblioteca as nv;
@@ -90,12 +91,14 @@ pub struct Asignador {
     catalogo: Option<Arc<Catalogo>>,
     /// La familia que dijo el catálogo para cada identidad.
     vistos: Mutex<Vec<(Identidad, Option<String>)>>,
+    /// Ya se dijo que el catálogo no contesta.
+    avisado: AtomicBool,
 }
 
 impl Asignador {
     /// Sin catálogo, solo cuenta lo que cada manejador conoce por sí mismo.
     pub fn nuevo(catalogo: Option<Arc<Catalogo>>) -> Asignador {
-        Asignador { catalogo, vistos: Mutex::new(Vec::new()) }
+        Asignador { catalogo, ..Asignador::default() }
     }
 
     /// La familia del módulo que el catálogo le da a un aparato.
@@ -108,7 +111,9 @@ impl Asignador {
         let familia = match catalogo.candidatos(&id) {
             Ok(lista) => lista.into_iter().next().map(|c| c.familia),
             Err(f) => {
-                eprintln!("{}: no se sabe qué controlador le toca: {}", id.describir(), f);
+                if !self.avisado.swap(true, Ordering::Relaxed) {
+                    eprintln!("no se sabe a qué familia le toca «{}» ni los demás aparatos: {}", e.nombre(), f);
+                }
                 return None;
             }
         };

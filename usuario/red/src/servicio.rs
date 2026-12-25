@@ -347,6 +347,8 @@ pub struct Servicio {
     /// Qué módulo maneja a cada aparato, y de dónde salen.
     catalogo: Option<Arc<Catalogo>>,
     listos: Listos,
+    /// Cuándo volver a preguntarle al catálogo, si no contestó; 0 si contestó.
+    pub proxima_revision: i64,
     /// Entre `SUSPENDIENDO` y `REANUDADO`.
     durmiendo: bool,
     /// Qué funciones del grupo maneja este mismo proceso (`None`: ninguna).
@@ -441,6 +443,7 @@ impl Servicio {
             aparatos: None,
             catalogo,
             listos: Listos::default(),
+            proxima_revision: 0,
             durmiendo: false,
             vecino_propio,
             interfaces: Vec::new(),
@@ -623,14 +626,14 @@ impl Servicio {
             }
         }
         self.revisar_aparatos();
-        if !self.interfaces.iter().any(|i| i.tipo == tipo_interfaz::INTEGRADA) {
+        if self.proxima_revision == 0 && !self.interfaces.iter().any(|i| i.tipo == tipo_interfaz::INTEGRADA) {
             self.anotar(String::from("el catálogo de controladores no tiene ninguno de Ethernet para los aparatos de la lista del administrador"));
         }
     }
 
     /// Una interfaz por cada aparato de la lista del administrador al que el
     /// catálogo le da un módulo de esta familia y que todavía no la tiene.
-    fn revisar_aparatos(&mut self) {
+    pub fn revisar_aparatos(&mut self) {
         let lista = match self.administrador.as_ref().map(|a| a.listar()) {
             Some(Ok((l, _))) => l,
             Some(Err(e)) => {
@@ -645,28 +648,34 @@ impl Servicio {
             if self.interfaz_de(e.nombre()).is_some() {
                 continue;
             }
-            if let Some(candidato) = self.candidato_para(e) {
-                self.agregar_integrada(&lista, e, candidato);
+            let candidatos = match &self.catalogo {
+                Some(c) => c.candidatos(&e.identidad()),
+                None => return,
+            };
+            match candidatos {
+                Ok(c) => {
+                    if let Some(candidato) = c.into_iter().next().filter(|c| c.familia == Red::NOMBRE) {
+                        self.agregar_integrada(&lista, e, candidato);
+                    }
+                }
+                // Sin contestación no se sabe de ninguno: se vuelve a preguntar.
+                Err(f) => {
+                    if self.proxima_revision == 0 {
+                        let texto = format!("no se sabe qué controlador le toca a «{}» ni a los que siguen: {}; se vuelve a preguntar cada 5 s", e.nombre(), f);
+                        eprintln!("red: {}", texto);
+                        self.anotar(texto);
+                    }
+                    self.proxima_revision = monotonico() + 5 * SEGUNDO;
+                    return;
+                }
             }
         }
+        self.proxima_revision = 0;
     }
 
     /// La interfaz de un aparato, por su nombre en el administrador.
     fn interfaz_de(&self, aparato: &str) -> Option<usize> {
         self.interfaces.iter().position(|i| i.aparato.as_deref() == Some(aparato))
-    }
-
-    /// El módulo que maneja el aparato, si es de esta familia.
-    fn candidato_para(&mut self, e: &EntradaAparato) -> Option<Candidato> {
-        match self.catalogo.as_ref()?.candidatos(&e.identidad()) {
-            Ok(lista) => lista.into_iter().next().filter(|c| c.familia == Red::NOMBRE),
-            Err(f) => {
-                let texto = format!("no se sabe qué controlador le toca a «{}»: {}", e.nombre(), f);
-                eprintln!("red: {}", texto);
-                self.anotar(texto);
-                None
-            }
-        }
     }
 
     fn agregar_integrada(&mut self, lista: &[EntradaAparato], e: &EntradaAparato, candidato: Candidato) {

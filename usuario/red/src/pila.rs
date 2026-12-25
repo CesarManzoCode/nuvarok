@@ -1334,6 +1334,9 @@ impl Servicio {
         if self.interfaces.iter().any(|i| matches!(i.medio, Medio::Integrada(_))) {
             m = m.min(self.proximo_sondeo);
         }
+        if self.proxima_revision != 0 {
+            m = m.min(self.proxima_revision);
+        }
         if m == i64::MAX { PLAZO_INFINITO } else { m }
     }
 
@@ -1359,6 +1362,9 @@ impl Servicio {
         let vencidos: Vec<u32> = self.pings.iter().filter(|p| p.limite <= ahora).map(|p| p.id).collect();
         for id in vencidos {
             self.terminar_ping_ip(id, Err(motivo::SIN_RESPUESTA), None);
+        }
+        if self.proxima_revision != 0 && ahora >= self.proxima_revision {
+            self.revisar_aparatos();
         }
         if ahora >= self.proximo_sondeo {
             self.proximo_sondeo = ahora + PERIODO_SONDEO;

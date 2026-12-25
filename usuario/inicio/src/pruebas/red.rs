@@ -3,7 +3,7 @@
 //! de aislamiento con otros manejadores, dentro del `anfitrion`; ver
 //! `manejadores`) y lo ejercita por su canal.
 //!
-//! - **La Ethernet de la máquina** (Realtek RTL8111H): muestra las interfaces,
+//! - **La Ethernet de la máquina** (`con_la_ethernet`): muestra las interfaces,
 //!   la versión del chip, la MAC, el modo de interrupción y el estado del
 //!   enlace. Sin cable el manejador debe haber arrancado igual y decir «sin
 //!   enlace»; con cable pide dirección por DHCP y hace ping a la puerta de
@@ -134,7 +134,6 @@ pub fn ejecutar(
     let mut p = Prueba { proceso, cliente, par: None };
 
     informe.probar_con("Interfaces de red (INTERFACES)", |detalle| interfaces(&p, administrador, detalle));
-    informe.probar_con("Ethernet integrada: chip, MAC, interrupción y enlace", |detalle| integrada(&p, detalle));
     informe.probar_con("Energía: el servicio está suscrito a los eventos de energía", |detalle| energia(&p, detalle));
     informe.probar_con("Interfaz externa: registro, rechazos y sin enlace", |detalle| externa_registro(&mut p, detalle));
     informe.probar_con("DHCP simulado (DISCOVER, OFFER, REQUEST, ACK) y ARP gratuito", |detalle| dhcp_simulado(&p, detalle));
@@ -165,19 +164,20 @@ pub fn ejecutar(
     informe.probar_con("IPv4: fragmentar al enviar y reensamblar al recibir (desorden, duplicado, solapamiento)", |detalle| {
         tcp::fragmentos(&p, detalle)
     });
-    informe.probar_con("Red real: DNS por UDP y TCP al puerto 53 del servidor que dio el DHCP", |detalle| {
-        // Aquí sí debe salir por la red de verdad.
-        let par = prueba_par(&p)?.id;
-        r(p.cliente.metrica(par, 0), "red: METRICA")?;
-        let hecho = tcp::red_real(&p, detalle);
-        r(p.cliente.metrica(par, METRICA_SIMULADA), "red: METRICA")?;
-        hecho
-    });
     ipv6::ejecutar(informe, &p);
     informe.probar_con("Dirección fija, ping local y vuelta a DHCP", |detalle| direccion_fija(&p, detalle));
     informe.probar_con("Enlace que cae y vuelve (avisos, dirección, rutas)", |detalle| enlace_hotplug(&p, detalle));
     informe.probar("Retiro de la interfaz externa al cerrar su canal", || retiro(&mut p));
     Some(p)
+}
+
+/// Las pruebas por la Ethernet de la máquina. Van cuando ya hay discos y USB: su
+/// controlador es un módulo que puede venir de la memoria USB.
+pub fn con_la_ethernet(informe: &mut Informe, p: &Prueba) {
+    informe.seccion("red por la Ethernet de la máquina");
+    informe.probar_con("Ethernet integrada: chip, MAC, interrupción y enlace", |detalle| integrada(p, detalle));
+    informe.probar_con("Red real: DNS por UDP y TCP al puerto 53 del servidor que dio el DHCP", |detalle| tcp::red_real(p, detalle));
+    informe.probar_con("IPv6: red real (SLAAC y ping a la puerta de enlace IPv6 de la Ethernet integrada)", |detalle| ipv6::red_real6(p, detalle));
 }
 
 // --- Utilidades ----------------------------------------------------------------------------------
@@ -566,7 +566,14 @@ fn integrada(p: &Prueba, detalle: &mut Vec<String>) -> R {
     let Some(i) = lista.iter().find(|i| i.tipo == tipo_interfaz::INTEGRADA) else {
         return Ok(dice("no hay Ethernet integrada que probar", "ninguna interfaz integrada en esta máquina"));
     };
-    let texto = r(p.cliente.detalle(i.id), "red: DETALLE")?;
+    // Con el USB recién encendido el catálogo tarda en encontrar el módulo.
+    let limite = Instante::ahora().mas(Duracion::desde_s(40));
+    let mut texto = r(p.cliente.detalle(i.id), "red: DETALLE")?;
+    while !texto.contains("manejador arrancado") && !texto.contains("no arrancó") && !limite.vencido() {
+        hilo::dormir(Duracion::desde_ms(200));
+        texto = r(p.cliente.detalle(i.id), "red: DETALLE")?;
+    }
+    let i = r(p.cliente.interfaz(i.nombre()), "red: INTERFACES")?.ok_or_else(|| Falla::texto("la interfaz desapareció"))?;
     for l in texto.lines() {
         detalle.push(String::from(l));
     }

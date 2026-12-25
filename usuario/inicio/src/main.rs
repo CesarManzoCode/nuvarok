@@ -22,6 +22,7 @@ use nv::{Inicio, print, println};
 
 mod apoyo;
 mod ctx;
+mod en_caliente;
 mod encender;
 mod ensamblador;
 mod entrar;
@@ -114,10 +115,18 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     // corren juntos en un `anfitrión`; los demás, como programa propio. Cada
     // sección de un manejador le pide su canal de servicio a este reparto, que
     // lanza lo que haga falta en el lugar de esa sección.
-    let mut manejadores = pruebas::manejadores::Manejadores::planificar(&mut informe, administrador.as_ref());
+    // Qué aparatos son de quién lo completa el catálogo de controladores.
+    let catalogo = pruebas::catalogo::ejecutar(&mut informe, &ctx, &inicio, administrador.as_ref());
+    let mut manejadores =
+        pruebas::manejadores::Manejadores::planificar(&mut informe, administrador.as_ref(), catalogo.as_ref().map(|c| c.cliente()));
     // El servicio de disco toma los controladores SATA por el administrador y
     // en esta sección solo lee.
     let disco = pruebas::disco::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
+    if let Some(c) = &catalogo {
+        informe.probar("Los discos para el catálogo de controladores (ABRIR)", || {
+            c.con_disco(disco.as_ref()).map(|()| informe::dice("le dio al catálogo una conexión de solo lectura con los discos", "aceptada"))
+        });
+    }
     // El servicio de hibernación escribe por el de disco: va después de él y
     // queda corriendo. Su sección no hiberna ni escribe en ningún disco. Deja
     // sin congelar el proceso que de verdad corre el servicio de disco (el
@@ -146,6 +155,17 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     // las interfaces RNDIS del celular: la entrega el anfitrión si `usb` y `red`
     // corren en el mismo proceso, o `inicio` si `usb` corre como programa propio.
     let usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), red.as_ref(), &mut manejadores);
+    // Con el USB ya están todos los sitios donde puede estar CONTROLADORES.PAQ:
+    // el controlador de la Ethernet puede haber esperado hasta aquí.
+    if let Some(c) = &catalogo {
+        informe.probar("El USB para el catálogo de controladores (ABRIR, FIN)", || {
+            c.con_usb(usb.as_ref()).map(|()| informe::dice("le dio al catálogo una conexión con el USB y le dijo que no hay más", "aceptada"))
+        });
+        pruebas::catalogo::con_los_discos(&mut informe, c, administrador.as_ref());
+    }
+    if let Some(r) = &red {
+        pruebas::red::con_la_ethernet(&mut informe, r);
+    }
     // La red por el celular: la interfaz RNDIS que el servicio `usb` registró en `red`.
     pruebas::rndis::ejecutar(&mut informe, usb.as_ref(), red.as_ref());
 
@@ -183,6 +203,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         drop(superficie);
     }
     informe.terminar_avance();
+    let _manejadores = administrador.as_ref().map(|a| en_caliente::empezar(&ctx, inicio.programas_con_indice(), a, manejadores));
 
     // Lo que quedó corriendo es lo que recibirá `sistema`.
     let vivos = entrar::Vivos {

@@ -4,9 +4,9 @@
 //! demás corren como programa propio.
 //!
 //! El reparto sale de la lista del administrador (`anfitrion::planificar`):
-//! cada manejador dice qué aparatos maneja (por clase: AHCI, xHCI, Ethernet
-//! Realtek, HD Audio, gráfica AMD) y los que comparten algún grupo quedan en el mismo
-//! proceso. Cada sección de pruebas de un manejador pide aquí su canal de
+//! cada manejador dice qué aparatos maneja (por clase: AHCI, xHCI, HD Audio,
+//! gráfica AMD) o de qué familias de controladores del catálogo es (`red`), y los
+//! que comparten algún grupo quedan en el mismo proceso. Cada sección de pruebas de un manejador pide aquí su canal de
 //! servicio con `tomar`: si el manejador corre en un anfitrión que todavía no
 //! se lanzó, se lanza entonces con todos los de su conjunto (cada sección
 //! conserva el lugar que tenía en el orden de las pruebas); si ya corre, se le
@@ -15,11 +15,14 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use anfitrion::{MANEJADORES, aparatos_de, planificar};
+use administrador::{Cliente as ClienteAdministrador, EntradaAparato};
+use anfitrion::{Asignador, Cuando, MANEJADORES, aparatos_de, planificar};
 use biblioteca as nv;
+use controlador::catalogo::{self, Cliente as Catalogo};
 use nv::entrada::ProgramaInicial;
 use nv::interfaz::{TipoRecurso, papel};
 use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
@@ -45,6 +48,9 @@ pub struct Manejadores {
     /// Extremos de cliente de los canales de servicio de manejadores que
     /// ya corren (en un anfitrión) y cuya sección todavía no los pidió.
     canales: Vec<(usize, Canal)>,
+    /// El catálogo de controladores, para los que usan módulos.
+    catalogo: Option<Arc<Catalogo>>,
+    asignador: Asignador,
 }
 
 /// Lo que recibe una sección cuando pide su manejador.
@@ -68,6 +74,11 @@ fn nombres(plan_de: &[usize]) -> String {
     n.join(", ")
 }
 
+/// Una conexión con el administrador para el proceso que se lanza.
+fn conexion(administrador: Option<&Administrador>) -> Result<Option<Canal>, Falla> {
+    administrador.map(|a| a.conexion_para_otro()).transpose()
+}
+
 /// Agrega lo que el manejador pide además de sus canales: sus recursos y sus
 /// archivos del paquete de arranque.
 fn entregar_lo_suyo(ctx: &Ctx, programas: &[ProgramaInicial], indice: usize, entregas: &mut Vec<Entrega>) -> Result<(), Falla> {
@@ -85,22 +96,30 @@ fn entregar_lo_suyo(ctx: &Ctx, programas: &[ProgramaInicial], indice: usize, ent
 
 impl Manejadores {
     /// Cada manejador en su propio programa, sin mirar los grupos.
-    fn sueltos() -> Manejadores {
-        Manejadores { plan: (0..MANEJADORES.len()).map(|i| vec![i]).collect(), lanzados: Vec::new(), canales: Vec::new() }
+    fn sueltos(catalogo: Option<Arc<Catalogo>>) -> Manejadores {
+        Manejadores {
+            plan: (0..MANEJADORES.len()).map(|i| vec![i]).collect(),
+            lanzados: Vec::new(),
+            canales: Vec::new(),
+            asignador: Asignador::nuevo(catalogo.clone()),
+            catalogo,
+        }
     }
 
     /// El reparto, sin probarlo.
-    pub fn repartir(administrador: &Administrador) -> Result<Manejadores, Falla> {
+    pub fn repartir(administrador: &Administrador, catalogo: Option<Arc<Catalogo>>) -> Result<Manejadores, Falla> {
         let (lista, _) = administrador.listar_actual()?;
-        Ok(Manejadores { plan: planificar(&lista), ..Manejadores::sueltos() })
+        let mut m = Manejadores::sueltos(catalogo);
+        m.plan = planificar(&lista, &m.asignador);
+        Ok(m)
     }
 
     /// Pide la lista al administrador y reparte los manejadores en procesos.
     /// Sin administrador cada manejador queda solo (y su sección dirá que sin
     /// administrador no tiene de dónde tomar sus aparatos).
-    pub fn planificar(informe: &mut Informe, administrador: Option<&Administrador>) -> Manejadores {
+    pub fn planificar(informe: &mut Informe, administrador: Option<&Administrador>, catalogo: Option<Arc<Catalogo>>) -> Manejadores {
         informe.seccion("manejadores de aparatos: qué comparte grupo de aislamiento");
-        let mut m = Manejadores::sueltos();
+        let mut m = Manejadores::sueltos(catalogo);
         informe.probar_con("Reparto de los manejadores en procesos (grupos de aislamiento de sus aparatos)", |detalle| {
             let admin = administrador.ok_or_else(|| {
                 Falla::con_error(
@@ -110,7 +129,7 @@ impl Manejadores {
             })?;
             let (lista, _) = admin.listar_actual()?;
             for (i, manejador) in MANEJADORES.iter().enumerate() {
-                let suyos = aparatos_de(&lista, i);
+                let suyos = aparatos_de(&lista, i, &m.asignador);
                 if suyos.is_empty() {
                     detalle.push(format!("{}: ningún aparato en la lista del administrador", manejador.nombre));
                     continue;
@@ -121,7 +140,7 @@ impl Manejadores {
                     .collect();
                 detalle.push(format!("{}: {}", manejador.nombre, texto.join("; ")));
             }
-            m.plan = planificar(&lista);
+            m.plan = planificar(&lista, &m.asignador);
             let mut juntos = 0;
             for conjunto in &m.plan {
                 if conjunto.len() > 1 {
@@ -218,17 +237,64 @@ impl Manejadores {
             .cloned()
             .ok_or_else(|| Falla::texto(format!("«{}» no está en el reparto de manejadores", nombre)))?;
         if conjunto.len() == 1 {
-            self.lanzar_solo(ctx, programas, administrador, indice, conectar_servicio)
+            self.lanzar_solo(ctx, programas, conexion(administrador)?, indice, conectar_servicio)
         } else {
-            self.lanzar_anfitrion(ctx, programas, administrador, indice, conjunto)
+            self.lanzar_anfitrion(ctx, programas, conexion(administrador)?, indice, conjunto)
         }
+    }
+
+    /// Una conexión con el catálogo para el proceso, si alguno de los suyos usa
+    /// módulos.
+    fn entregar_catalogo(&self, conjunto: &[usize], entregas: &mut Vec<Entrega>) -> Result<(), Falla> {
+        if let Some(c) = &self.catalogo
+            && conjunto.iter().any(|&i| !MANEJADORES[i].familias.is_empty())
+        {
+            let canal = c.conectar_canal().map_err(|f| Falla::texto(format!("catálogo: CONECTAR: {}", f)))?;
+            entregas.push(Entrega { manija: canal.en_manija(), papel: papel::CANAL, indice: 0, nombre: String::from(catalogo::NOMBRE_CANAL) });
+        }
+        Ok(())
+    }
+
+    /// Lanza los manejadores `Cuando::ConAparato` que tienen algún aparato en
+    /// la lista y todavía no corren. Su canal queda para quien lo pida con
+    /// `tomar`. Devuelve lo que no se pudo.
+    pub fn lanzar_con_aparato(
+        &mut self,
+        ctx: &Ctx,
+        programas: &[ProgramaInicial],
+        administrador: &ClienteAdministrador,
+        lista: &[EntradaAparato],
+    ) -> Vec<Falla> {
+        let mut fallas = Vec::new();
+        for (i, m) in MANEJADORES.iter().enumerate() {
+            if m.cuando != Cuando::ConAparato
+                || self.lanzados.iter().any(|c| c.manejadores.contains(&i))
+                || aparatos_de(lista, i, &self.asignador).is_empty()
+            {
+                continue;
+            }
+            // El reparto es el del arranque: uno que entonces no tenía aparatos va solo.
+            let conjunto = self.plan.iter().find(|c| c.contains(&i)).cloned().unwrap_or_else(|| vec![i]);
+            let hecho = administrador.conectar_canal().en("administrador: CONECTAR").and_then(|canal| {
+                if conjunto.len() == 1 {
+                    self.lanzar_solo(ctx, programas, Some(canal), i, &mut || Ok(None))
+                } else {
+                    self.lanzar_anfitrion(ctx, programas, Some(canal), i, conjunto)
+                }
+            });
+            match hecho {
+                Ok(e) => self.canales.push((i, e.canal)),
+                Err(f) => fallas.push(Falla::texto(format!("lanzar «{}», que tiene un aparato: {}", m.nombre, f))),
+            }
+        }
+        fallas
     }
 
     fn lanzar_solo(
         &mut self,
         ctx: &Ctx,
         programas: &[ProgramaInicial],
-        administrador: Option<&Administrador>,
+        administrador: Option<Canal>,
         indice: usize,
         conectar_servicio: &mut dyn FnMut() -> Result<Option<Canal>, Falla>,
     ) -> Result<Entregado, Falla> {
@@ -250,14 +316,14 @@ impl Manejadores {
             nombre: String::from(nv::energia::NOMBRE_ENTREGA),
         });
         let con_admin = match administrador {
-            Some(a) => {
-                let canal = a.conexion_para_otro()?;
+            Some(canal) => {
                 entregas.push(Entrega { manija: canal.en_manija(), papel: papel::CANAL, indice: 1, nombre: String::from(m.canal_administrador) });
                 true
             }
             None => false,
         };
         entregar_lo_suyo(ctx, programas, indice, &mut entregas)?;
+        self.entregar_catalogo(&[indice], &mut entregas)?;
         // La conexión con el servicio del que es cliente (`usb` de `red`), si la hay.
         let con_servicio = match (m.cliente_de, conectar_servicio()?) {
             (Some(servicio), Some(canal)) => {
@@ -298,7 +364,7 @@ impl Manejadores {
         &mut self,
         ctx: &Ctx,
         programas: &[ProgramaInicial],
-        administrador: Option<&Administrador>,
+        administrador: Option<Canal>,
         indice: usize,
         conjunto: Vec<usize>,
     ) -> Result<Entregado, Falla> {
@@ -314,8 +380,7 @@ impl Manejadores {
             entregas.push(Entrega { manija: suyo.en_manija(), papel: papel::CANAL, indice: k as u32, nombre: String::from(MANEJADORES[i].nombre) });
             nuestros.push((i, nuestro));
         }
-        if let Some(a) = administrador {
-            let canal = a.conexion_para_otro()?;
+        if let Some(canal) = administrador {
             entregas.push(Entrega {
                 manija: canal.en_manija(),
                 papel: papel::CANAL,
@@ -335,6 +400,7 @@ impl Manejadores {
         for &i in &conjunto {
             entregar_lo_suyo(ctx, programas, i, &mut entregas)?;
         }
+        self.entregar_catalogo(&conjunto, &mut entregas)?;
         let inicio = Instante::ahora();
         let archivo = Archivo { nombre: anfitrion::ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
         let lanzado = lanzar(ctx.grupo()?, anfitrion::NOMBRE_PROCESO, &archivo, &[], entregas)
