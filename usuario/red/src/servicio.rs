@@ -741,6 +741,7 @@ impl Servicio {
             };
             self.interfaces[idx].anotar(format!("antes de dormir: {}", notas.join("; ")));
         }
+        self.gestor.dormidos();
     }
 
     /// Despertó (de S3 o de S4), o se canceló una suspensión o una hibernación.

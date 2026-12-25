@@ -185,6 +185,10 @@ impl Atendido {
 }
 
 impl Servidor for Atendido {
+    fn cuenta(&self) -> bool {
+        false
+    }
+
     fn atender(&mut self, orden: u32, p: &mut Lector<'_>, llega: &mut Llegada<'_>) -> Result<Salida, Fallo> {
         let mut e = Escritor::nuevo();
         if orden == PRESENTAR {

@@ -15,9 +15,9 @@
 //!    gestor. `Clave::Aviso` es para el controlador; `Clave::Propia` va a
 //!    `atender`. El plazo de la espera es como mucho `proximo_plazo`, y tras
 //!    cada vuelta se llama a `vencer`.
-//! 4. Al dormir, `dormir` y `Comun::suspender` de los que estén en marcha; al
-//!    despertar, `despertar` y `Comun::reanudar`. El que falle, o diga
-//!    `ausente`, se suelta como en `Soltar`.
+//! 4. Al dormir, `dormir`, `Comun::suspender` de los que estén en marcha y
+//!    `dormidos`; al despertar, `despertar` y `Comun::reanudar`. El que falle, o
+//!    diga `ausente`, se suelta como en `Soltar`.
 //!
 //! Los avisos usan las claves `base..base + ANCHO` del puerto.
 
@@ -36,7 +36,7 @@ use nv::acpi::recursos::{Recurso as RecursoAcpi, recursos};
 use nv::interfaz::{evento_aparato, modo_espera, senales};
 use nv::sinc::Mutex;
 use nv::tiempo::monotonico;
-use nv::{Error, Manija, Puerto, eprintln};
+use nv::{Canal, Error, Manija, Puerto, eprintln};
 
 use crate::avisos::{Avisos, POR_APARATO};
 use crate::cargador::{Cargado, Modulos, Pedido, arrancar_aparte_con};
@@ -139,6 +139,13 @@ pub enum Clave {
     Ajena,
 }
 
+/// Otra manija de lo entregado, para ver cuándo se retira.
+enum Vigia {
+    Aparato(Manija),
+    /// Lo que cuelga de un bus: el canal con quien lo maneja.
+    Canal(Canal),
+}
+
 struct Gestionado {
     id: u32,
     /// Su nombre en el administrador.
@@ -149,8 +156,7 @@ struct Gestionado {
     candidato: Candidato,
     /// `true` desde `adoptar`, si se puede tomar.
     adoptado: bool,
-    /// Otra manija de lo entregado y la señal que da al retirarse.
-    vigia: Option<(Manija, u32)>,
+    vigia: Option<Vigia>,
     en_marcha: bool,
     /// Desde cuándo está en marcha.
     desde: i64,
@@ -504,15 +510,17 @@ where
         }
     }
 
-    fn arrancar(&self, i: usize, catalogo: Arc<Catalogo>, obtenido: Obtenido) -> Result<Option<(Manija, u32)>, Fallo> {
+    fn arrancar(&self, i: usize, catalogo: Arc<Catalogo>, obtenido: Obtenido) -> Result<Option<Vigia>, Fallo> {
         let a = &self.aparatos[i];
         let administrador = self.administrador.as_ref().ok_or_else(|| Fallo::ausente("el administrador de aparatos"))?;
         let (lista, _) = administrador.listar().con("administrador: LISTAR")?;
         let entrada = *lista.iter().find(|e| e.nombre() == a.aparato).ok_or_else(|| Fallo::ausente(&a.aparato))?;
         let identidad = administrador.identidad(&entrada).con("administrador: IDENTIDAD")?;
         let vigia = match &obtenido {
-            Obtenido::Pci(x) => Some((x.duplicar_igual().con("ManijaDuplicar del aparato")?, senales::RETIRADO)),
-            Obtenido::Remoto(c) => Some((c.duplicar_igual().con("ManijaDuplicar del canal del aparato")?, senales::PAR_CERRADO)),
+            Obtenido::Pci(x) => Some(Vigia::Aparato(x.duplicar_igual().con("ManijaDuplicar del aparato")?)),
+            Obtenido::Remoto(c) => {
+                Some(Vigia::Canal(Canal::desde_manija(c.duplicar_igual().con("ManijaDuplicar del canal del aparato")?)))
+            }
             Obtenido::Acpi(..) => None,
         };
         let avisos = self.avisos(a.id)?;
@@ -571,9 +579,12 @@ where
             }
         }
         let clave = self.clave_retiro(id);
-        if let Some((v, senal)) = &self.aparatos[i].vigia
-            && let Err(e) = self.puerto.observar(v, clave, *senal, modo_espera::NIVEL)
-        {
+        let vigilado = match &self.aparatos[i].vigia {
+            Some(Vigia::Aparato(m)) => self.puerto.observar(m, clave, senales::RETIRADO, modo_espera::NIVEL),
+            Some(Vigia::Canal(c)) => self.puerto.observar(c, clave, senales::PAR_CERRADO, modo_espera::NIVEL),
+            None => Ok(()),
+        };
+        if let Err(e) = vigilado {
             eprintln!("{}: no se pudo vigilar el retiro del aparato: {} ({:?})", self.ajustes.servicio, e.nombre(), e);
         }
         let a = &mut self.aparatos[i];
@@ -762,6 +773,19 @@ where
         self.durmiendo = true;
         for a in self.aparatos.iter_mut().filter(|a| a.arrancando) {
             a.durmio_arrancando = true;
+        }
+    }
+
+    /// Los que estaban en marcha ya se suspendieron: se lo dice a quien maneja
+    /// el bus de cada uno, que espera eso para dormirlo.
+    pub fn dormidos(&self) {
+        for a in self.aparatos.iter().filter(|a| a.en_marcha) {
+            if let Some(Vigia::Canal(c)) = &a.vigia
+                && let Err(e) = remoto::avisar_quieto(c)
+                && e != Error::ParCerrado
+            {
+                eprintln!("{}: {}: no se pudo avisar a su bus que está quieto: {} ({:?})", self.ajustes.servicio, a.nombre, e.nombre(), e);
+            }
         }
     }
 

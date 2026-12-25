@@ -29,12 +29,6 @@
 //! a los 5 s (`PlazoVencido`), que es lo correcto si un manejador no pudo
 //! dejar su aparato quieto.
 //!
-//! # Quien da un bus a otros
-//! Un aparato que cuelga de un bus se detiene y vuelve a andar **por** ese bus.
-//! El manejador del bus oye con `oyente_de_bus`: la suspensión le llega cuando
-//! los demás ya confirmaron, y al reanudar es el primero; los demás esperan a
-//! que llame a `reanudado` (hasta 2 s).
-//!
 //! # De dónde sale el recurso
 //! Quien lanza el programa le da en su mensaje inicial un recurso de energía
 //! (`papel::RECURSO`, nombre `NOMBRE_ENTREGA`); `iniciar_desde` lo toma. Sin él
@@ -46,7 +40,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use comun::llamadas::{Instante, PLAZO_INFINITO, TipoObjeto, evento_energia, papel, senales};
+use comun::llamadas::{PLAZO_INFINITO, TipoObjeto, evento_energia, papel, senales};
 
 use crate::compartido::estaticos;
 use crate::eprintln;
@@ -67,8 +61,6 @@ const REPARTIDOS: u32 = SUSPENDIENDO | REANUDADO;
 
 /// Cuánto espera la central la conformidad de sus oyentes (el núcleo espera 5 s).
 const PLAZO_CONFORMIDAD: Duracion = Duracion::desde_ms(4_000);
-/// Cuánto esperan los demás a que vuelvan los buses.
-const PLAZO_BUSES: Duracion = Duracion::desde_ms(2_000);
 /// Pila del hilo de la central.
 const PILA_CENTRAL: usize = 64 * 1024;
 
@@ -126,10 +118,6 @@ impl InformeEnergia {
 /// Lo que la central le deja a un oyente.
 struct Buzon {
     nombre: &'static str,
-    /// Otros manejadores dependen de este.
-    de_bus: bool,
-    /// Reanudaciones que ya terminó de atender.
-    terminadas: AtomicU64,
     evento: Evento,
     pendientes: AtomicU32,
     /// Generación de suspensión avisada y confirmada (0 = ninguna).
@@ -217,23 +205,12 @@ pub fn hay_central() -> bool {
 /// Un oyente nuevo para el manejador `nombre`. `NoEncontrado` si el proceso no
 /// tiene central (no se le dio el recurso de energía) o ya no está viva.
 pub fn oyente(nombre: &'static str) -> Result<Oyente, Error> {
-    nuevo_oyente(nombre, false)
-}
-
-/// Como `oyente`, para el manejador de un bus del que cuelgan aparatos de otros.
-pub fn oyente_de_bus(nombre: &'static str) -> Result<Oyente, Error> {
-    nuevo_oyente(nombre, true)
-}
-
-fn nuevo_oyente(nombre: &'static str, de_bus: bool) -> Result<Oyente, Error> {
     let central = self::central().obtener().ok_or(Error::NoEncontrado)?;
     if !central.viva.load(Ordering::Acquire) {
         return Err(Error::NoEncontrado);
     }
     let buzon = Arc::new(Buzon {
         nombre,
-        de_bus,
-        terminadas: AtomicU64::new(0),
         evento: Evento::crear()?,
         pendientes: AtomicU32::new(0),
         avisada: AtomicU64::new(0),
@@ -278,15 +255,6 @@ impl Oyente {
         if let Some(c) = self::central().obtener() {
             // Se toma el mutex para no avisar entre la comprobación de la
             // central y su espera.
-            let _g = c.estado.tomar();
-            c.confirmacion.avisar_todos();
-        }
-    }
-
-    /// Terminó de atender `REANUDADO`. Solo hace falta en un `oyente_de_bus`.
-    pub fn reanudado(&self) {
-        self.buzon.terminadas.store(self.buzon.reanudaciones.load(Ordering::Acquire), Ordering::Release);
-        if let Some(c) = self::central().obtener() {
             let _g = c.estado.tomar();
             c.confirmacion.avisar_todos();
         }
@@ -343,7 +311,8 @@ fn ciclo(recurso: &Recurso, evento: &Evento) -> i64 {
             Err(e) => return terminar(central, "EnergiaEventos", e),
         };
         while mascara != 0 {
-            if !entregar(central, mascara) {
+            let suspension = repartir(central, mascara);
+            if suspension != 0 && !esperar_conformidad(central, suspension) {
                 // Sin la conformidad de todos no se lee otra vez: esa lectura
                 // sería la conformidad del proceso. El núcleo cancela la
                 // suspensión y entrega `REANUDADO`, que despierta a la central.
@@ -375,71 +344,13 @@ fn terminar(central: &Central, que: &str, e: Error) -> i64 {
     -(e as i64)
 }
 
-/// A qué oyentes se les entrega algo.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Quienes {
-    Todos,
-    Buses,
-    Demas,
-}
-
-impl Quienes {
-    fn incluye(self, b: &Buzon) -> bool {
-        self == Quienes::Todos || b.de_bus == (self == Quienes::Buses)
-    }
-}
-
-/// Entrega lo que interesa de `mascara`, con los buses al final al dormir y al
-/// principio al despertar. `false` si a una suspensión le faltó una conformidad.
-fn entregar(central: &Central, mascara: u32) -> bool {
+/// Entrega `mascara` (lo que interesa) a todos los oyentes. Devuelve la
+/// generación de suspensión avisada, o 0 si no hubo `SUSPENDIENDO`.
+fn repartir(central: &Central, mascara: u32) -> u64 {
     let propios = mascara & REPARTIDOS;
     if propios == 0 {
-        return true;
+        return 0;
     }
-    let plazo = plazo_en(PLAZO_CONFORMIDAD);
-    if !central.estado.tomar().oyentes.iter().any(|b| b.de_bus) {
-        let suspension = repartir(central, propios, Quienes::Todos);
-        return suspension == 0 || esperar_conformidad(central, suspension, Quienes::Todos, plazo);
-    }
-    let mut conformes = true;
-    if propios & SUSPENDIENDO != 0 {
-        for quienes in [Quienes::Demas, Quienes::Buses] {
-            let suspension = repartir(central, SUSPENDIENDO, quienes);
-            if !esperar_conformidad(central, suspension, quienes, plazo) {
-                conformes = false;
-                break;
-            }
-        }
-    }
-    if propios & REANUDADO != 0 {
-        repartir(central, REANUDADO, Quienes::Buses);
-        esperar_buses(central);
-        repartir(central, REANUDADO, Quienes::Demas);
-    }
-    conformes
-}
-
-/// Espera a que los buses vuelvan. Si uno no lo hace, los demás siguen: los
-/// aparatos que cuelgan de él fallarán y lo dirán.
-fn esperar_buses(central: &Central) {
-    let plazo = plazo_en(PLAZO_BUSES);
-    let falta = |b: &Buzon| b.de_bus && b.terminadas.load(Ordering::Acquire) < b.reanudaciones.load(Ordering::Acquire);
-    let mut estado = central.estado.tomar();
-    while estado.oyentes.iter().any(|b| falta(b)) {
-        let (e, vencido) = central.confirmacion.esperar_hasta(estado, plazo);
-        estado = e;
-        if vencido {
-            for b in estado.oyentes.iter().filter(|b| falta(b)) {
-                eprintln!("energia: {} no terminó de reanudar sus buses en {}; los demás siguen sin esperarlo", b.nombre, PLAZO_BUSES);
-            }
-            return;
-        }
-    }
-}
-
-/// Entrega `propios` a esos oyentes. Devuelve la generación de suspensión
-/// avisada, o 0 si no hubo `SUSPENDIENDO`.
-fn repartir(central: &Central, propios: u32, quienes: Quienes) -> u64 {
     let mut estado = central.estado.tomar();
     let generacion = if propios & SUSPENDIENDO != 0 {
         estado.generacion += 1;
@@ -447,7 +358,7 @@ fn repartir(central: &Central, propios: u32, quienes: Quienes) -> u64 {
     } else {
         0
     };
-    for b in estado.oyentes.iter().filter(|b| quienes.incluye(b)) {
+    for b in &estado.oyentes {
         if generacion != 0 {
             b.avisada.store(generacion, Ordering::Release);
             b.suspensiones.fetch_add(1, Ordering::Relaxed);
@@ -461,16 +372,17 @@ fn repartir(central: &Central, propios: u32, quienes: Quienes) -> u64 {
     generacion
 }
 
-/// Espera a que esos oyentes confirmen la suspensión `generacion`, hasta
-/// `plazo`. Los que no lo hicieron se nombran en la consola y se
+/// Espera a que todos los oyentes confirmen la suspensión `generacion`, hasta
+/// `PLAZO_CONFORMIDAD`. Los que no lo hicieron se nombran en la consola y se
 /// devuelve `false`.
-fn esperar_conformidad(central: &Central, generacion: u64, quienes: Quienes, plazo: Instante) -> bool {
+fn esperar_conformidad(central: &Central, generacion: u64) -> bool {
+    let plazo = plazo_en(PLAZO_CONFORMIDAD);
     let mut estado = central.estado.tomar();
     loop {
         let faltan: Vec<&'static str> = estado
             .oyentes
             .iter()
-            .filter(|b| quienes.incluye(b) && b.confirmada.load(Ordering::Acquire) < generacion)
+            .filter(|b| b.confirmada.load(Ordering::Acquire) < generacion)
             .map(|b| b.nombre)
             .collect();
         if faltan.is_empty() {
@@ -482,7 +394,7 @@ fn esperar_conformidad(central: &Central, generacion: u64, quienes: Quienes, pla
             let faltan: Vec<&'static str> = estado
                 .oyentes
                 .iter()
-                .filter(|b| quienes.incluye(b) && b.confirmada.load(Ordering::Acquire) < generacion)
+                .filter(|b| b.confirmada.load(Ordering::Acquire) < generacion)
                 .map(|b| b.nombre)
                 .collect();
             if !faltan.is_empty() {

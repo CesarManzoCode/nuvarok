@@ -18,6 +18,13 @@
 //!   espera no detiene a los demás. Al cerrarse el canal, el hilo termina y el
 //!   aparato vuelve a quedar libre.
 //!
+//! # Dormir
+//! Lo que cuelga de un bus se detiene por ese bus: el bus duerme el último y
+//! despierta el primero, aunque estén en procesos distintos. Cada cliente dice
+//! que ya está quieto (`avisar_quieto`, lo hace su `gestor`), y quien maneja el
+//! bus los espera en la `Compuerta` antes de detenerlo. Mientras duerme, las
+//! operaciones esperan en ella a que despierte.
+//!
 //! Lo que llega del otro lado se valida siempre: es otro proceso.
 
 use alloc::boxed::Box;
@@ -30,7 +37,7 @@ use administrador::{Apertura, Testigo};
 use biblioteca as nv;
 use nv::canal::{Adjunto, ManijaRecibida};
 use nv::interfaz::{PLAZO_INFINITO, TipoObjeto, derechos, mapeo};
-use nv::sinc::{GuardaMutex, Mutex};
+use nv::sinc::{Condvar, GuardaMutex, Mutex};
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error, Manija, Memoria, Puerto, eprintln};
 
@@ -60,6 +67,8 @@ const PILA: usize = 128 * 1024;
 
 /// Orden reservada de todos los protocolos: la memoria compartida (una manija).
 const ORDEN_ZONA: u32 = 0;
+/// Otra: el cliente no va a usar el aparato hasta despertar. Sin respuesta.
+const ORDEN_QUIETO: u32 = 2;
 /// La primera que usa cada bus.
 pub const PRIMERA_ORDEN: u32 = 16;
 /// La primera llamada de cada cliente: qué aparato es y, si tiene, su ACPI.
@@ -392,7 +401,133 @@ impl Enlace {
     }
 }
 
+/// Le dice a quien maneja el bus que el aparato de este canal ya está quieto. El
+/// canal es otra manija del que usa el controlador.
+pub fn avisar_quieto(canal: &Canal) -> Result<(), Error> {
+    let mut bytes = [0u8; 8];
+    bytes[4..].copy_from_slice(&ORDEN_QUIETO.to_le_bytes());
+    canal.escribir(&bytes)
+}
+
 // --- El lado del bus ----------------------------------------------------------------------
+
+#[derive(Default)]
+struct EstadoCompuerta {
+    durmiendo: bool,
+    /// Clientes que usan un aparato del bus, y cuántos dijeron que está quieto.
+    clientes: u32,
+    quietos: u32,
+    /// Cambia al despertar: lo que se dijo antes ya no vale.
+    vuelta: u64,
+}
+
+/// Lo que ordena la suspensión entre un bus y sus clientes.
+#[derive(Default)]
+pub struct Compuerta {
+    estado: Mutex<EstadoCompuerta>,
+    cambio: Condvar,
+}
+
+/// Lo que espera una operación a que el bus despierte.
+const ESPERA_DESPERTAR_MS: u64 = 3_000;
+
+impl Compuerta {
+    /// El sistema va a dormir: espera a que los clientes digan que están quietos
+    /// y cierra. Devuelve los que no lo dijeron a tiempo.
+    pub fn cerrar(&self, plazo_ms: u32) -> u32 {
+        let plazo = plazo_en(Duracion::desde_ms(u64::from(plazo_ms)));
+        let mut e = self.estado.tomar();
+        while e.quietos < e.clientes {
+            let (nuevo, vencido) = self.cambio.esperar_hasta(e, plazo);
+            e = nuevo;
+            if vencido {
+                break;
+            }
+        }
+        e.durmiendo = true;
+        e.clientes.saturating_sub(e.quietos)
+    }
+
+    /// El bus ya anda otra vez.
+    pub fn abrir(&self) {
+        let mut e = self.estado.tomar();
+        e.durmiendo = false;
+        e.quietos = 0;
+        e.vuelta = e.vuelta.wrapping_add(1);
+        self.cambio.avisar_todos();
+    }
+
+    /// Espera a que el bus no duerma.
+    fn pasar(&self) -> Result<(), Fallo> {
+        let mut e = self.estado.tomar();
+        if !e.durmiendo {
+            return Ok(());
+        }
+        let plazo = plazo_en(Duracion::desde_ms(ESPERA_DESPERTAR_MS));
+        while e.durmiendo {
+            let (nuevo, vencido) = self.cambio.esperar_hasta(e, plazo);
+            e = nuevo;
+            if vencido && e.durmiendo {
+                return Err(Fallo::nuevo(Causa::Suspendido, "el bus está suspendido"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Un cliente en la compuerta, mientras dura su canal.
+struct Paso {
+    compuerta: Arc<Compuerta>,
+    /// Si cuenta entre los que hay que esperar.
+    cuenta: bool,
+    /// La vuelta en que dijo estar quieto.
+    quieto: Option<u64>,
+}
+
+impl Paso {
+    fn nuevo(compuerta: Arc<Compuerta>, cuenta: bool) -> Paso {
+        if cuenta {
+            let mut e = compuerta.estado.tomar();
+            e.clientes = e.clientes.saturating_add(1);
+        }
+        Paso { compuerta, cuenta, quieto: None }
+    }
+
+    fn quieto(&mut self) {
+        let mut e = self.compuerta.estado.tomar();
+        if self.cuenta && self.quieto != Some(e.vuelta) {
+            self.quieto = Some(e.vuelta);
+            e.quietos = e.quietos.saturating_add(1);
+            self.compuerta.cambio.avisar_todos();
+        }
+    }
+
+    /// Antes de cada operación. El que había dicho que estaba quieto ya no lo está.
+    fn pasar(&mut self) -> Result<(), Fallo> {
+        self.compuerta.pasar()?;
+        if let Some(vuelta) = self.quieto.take() {
+            let mut e = self.compuerta.estado.tomar();
+            if vuelta == e.vuelta {
+                e.quietos = e.quietos.saturating_sub(1);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Paso {
+    fn drop(&mut self) {
+        if !self.cuenta {
+            return;
+        }
+        let mut e = self.compuerta.estado.tomar();
+        e.clientes = e.clientes.saturating_sub(1);
+        if self.quieto == Some(e.vuelta) {
+            e.quietos = e.quietos.saturating_sub(1);
+        }
+        self.compuerta.cambio.avisar_todos();
+    }
+}
 
 /// Lo que contesta un servidor.
 #[derive(Default)]
@@ -473,6 +608,12 @@ impl Llegada<'_> {
 /// Atiende las operaciones de un cliente con una implementación local.
 pub trait Servidor: Send {
     fn atender(&mut self, orden: u32, p: &mut Lector<'_>, llega: &mut Llegada<'_>) -> Result<Salida, Fallo>;
+
+    /// Si el bus espera a este cliente antes de dormir. Quien solo toma líneas
+    /// sueltas no tiene un aparato del bus que dejar quieto.
+    fn cuenta(&self) -> bool {
+        true
+    }
 }
 
 fn orden_desconocida(orden: u32) -> Fallo {
@@ -491,7 +632,8 @@ fn recibir_zona(p: &mut Lector<'_>, llega: &mut Llegada<'_>) -> Result<Zona, Fal
 }
 
 /// Atiende un canal hasta que el cliente lo cierra.
-pub fn servir(canal: &Canal, servidor: &mut dyn Servidor) {
+pub fn servir(canal: &Canal, servidor: &mut dyn Servidor, compuerta: &Arc<Compuerta>) {
+    let mut paso = Paso::nuevo(Arc::clone(compuerta), servidor.cuenta());
     let mut zona: Option<Zona> = None;
     loop {
         let peticion = match canal.esperar_peticion(PLAZO_INFINITO) {
@@ -510,9 +652,13 @@ pub fn servir(canal: &Canal, servidor: &mut dyn Servidor) {
                 zona = Some(z);
                 Salida::nada()
             }),
+            Ok(ORDEN_QUIETO) => {
+                paso.quieto();
+                Ok(Salida::nada())
+            }
             Ok(orden) => {
                 llega.zona = zona.as_ref();
-                servidor.atender(orden, &mut p, &mut llega)
+                paso.pasar().and_then(|()| servidor.atender(orden, &mut p, &mut llega))
             }
             Err(f) => Err(f),
         };
@@ -541,11 +687,17 @@ pub fn servir(canal: &Canal, servidor: &mut dyn Servidor) {
 /// Atiende a un cliente en un hilo propio, hasta que cierre. El servidor se
 /// suelta antes que el testigo: cuando el administrador da el aparato a otro,
 /// ya está libre de verdad.
-pub fn servir_aparte(nombre: &str, apertura: Apertura, servidor: Box<dyn Servidor>) -> Result<(), Fallo> {
+pub fn servir_aparte(
+    nombre: &str,
+    apertura: Apertura,
+    servidor: Box<dyn Servidor>,
+    compuerta: &Arc<Compuerta>,
+) -> Result<(), Fallo> {
+    let compuerta = Arc::clone(compuerta);
     let Apertura { canal, testigo, .. } = apertura;
     let cuerpo = move || -> i64 {
         let mut servidor = servidor;
-        servir(&canal, &mut *servidor);
+        servir(&canal, &mut *servidor, &compuerta);
         drop(servidor);
         drop(canal);
         soltar(testigo);
