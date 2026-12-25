@@ -257,6 +257,10 @@ impl<P: Pines> Comun for ModuloGpio<P> {
         let Interior { pines, tomadas } = &mut *interior;
         for (linea, toma) in tomadas.iter() {
             pines.restaurar(*linea, toma.guardado);
+            if toma.aviso.is_some() {
+                pines.reconocer(*linea);
+                pines.habilitar(*linea, true);
+            }
         }
         self.banco.estado.suspender(false);
         Ok(Reanudacion { retomado: false, perdidas: 0, notas: alloc::vec![format!("{} líneas restauradas", tomadas.len())] })
