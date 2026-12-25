@@ -13,6 +13,7 @@
 //! llamarlo (creó algún hilo, dejó un destructor de hilo o un manejador): en ese
 //! caso se queda mapeado para siempre, que cuesta memoria y no rompe nada.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
@@ -30,9 +31,13 @@ use nv::{Memoria, memoria};
 use paquete_controladores::ficha::{Leida, SECCION};
 use paquete_controladores::texto_huella;
 
-use crate::HUELLA;
+use crate::avisos::Avisos;
+use crate::catalogo;
 use crate::fallo::{Causa, Con, Fallo};
-use crate::modulo::{Acta, Contexto, Entrada, Familia, Iniciar};
+use crate::firmware::Firmware;
+use crate::modulo::{Acta, AparatoModulo, Contexto, Diario, Entrada, Familia, Iniciar};
+use crate::reglas::Identidad;
+use crate::{Candidato, HUELLA};
 
 const PAGINA: u64 = 4096;
 /// Veces que se busca otro lugar si un hilo ocupó el elegido.
@@ -345,4 +350,49 @@ impl Modulos {
         cargados.push((String::from(nombre), Arc::downgrade(&nuevo)));
         Ok(nuevo)
     }
+}
+
+/// Pila del hilo que arranca un controlador: la de un programa.
+const PILA_ARRANQUE: usize = 1 << 20;
+
+/// Lo que hace falta para arrancar el controlador de un aparato.
+pub struct Pedido {
+    /// Con qué nombre conoce el servicio al aparato.
+    pub nombre: String,
+    pub candidato: Candidato,
+    pub identidad: Identidad,
+    pub aparato: AparatoModulo,
+    pub avisos: Avisos,
+}
+
+/// Pide el módulo de un aparato, lo carga y lo arranca en un hilo aparte, y al
+/// terminar llama ahí mismo a `listo` con el resultado.
+///
+/// El hilo del servicio no debe esperar al catálogo: el módulo o su firmware
+/// pueden estar en un disco que todavía no arranca, y quizá sea ese servicio el
+/// que lo hace andar. `listo` suele poner el resultado en una cola y avisar al
+/// puerto. Si el hilo no se pudo crear, `listo` no se llama y el pedido se
+/// pierde con el error.
+pub fn arrancar_aparte<F: Familia>(
+    catalogo: Arc<catalogo::Cliente>,
+    modulos: &'static Modulos,
+    pedido: Pedido,
+    listo: impl FnOnce(Result<Cargado<F>, Fallo>) + Send + 'static,
+) -> Result<(), Fallo> {
+    let hilo = format!("carga {}", pedido.nombre);
+    let cuerpo = move || {
+        listo(arrancar(catalogo, modulos, pedido));
+        0
+    };
+    // Al soltarlo queda desprendido y su pila se libera cuando termina.
+    nv::hilo::crear(&hilo, PILA_ARRANQUE, Box::new(cuerpo)).map(drop).con("crear el hilo que arranca el controlador")
+}
+
+/// Como `arrancar_aparte`, en el hilo que llama.
+pub fn arrancar<F: Familia>(catalogo: Arc<catalogo::Cliente>, modulos: &Modulos, pedido: Pedido) -> Result<Cargado<F>, Fallo> {
+    let Pedido { nombre, candidato, identidad, aparato, avisos } = pedido;
+    let modulo = modulos.tomar(&candidato.modulo, || catalogo.modulo(&candidato.modulo, true))?;
+    let diario = Diario::nuevo(&nombre);
+    let contexto = Contexto { nombre, aparato, identidad, dato: candidato.dato, avisos, firmware: Firmware::de(catalogo), diario };
+    modulo.iniciar::<F>(contexto).map_err(|f| f.en(&candidato.modulo))
 }

@@ -19,7 +19,8 @@
 //!
 //! # Para el servicio que los usa
 //! - `cargador`: comprueba, mapea y arranca un módulo, y lo quita.
-//! - `reglas` y `Identidad`: con qué se le pregunta al catálogo.
+//! - `catalogo`: el cliente del servicio que los elige y los entrega.
+//! - `Identidad`: con qué se le pregunta al catálogo.
 
 #![no_std]
 
@@ -28,6 +29,7 @@ extern crate alloc;
 pub mod avisos;
 pub mod buses;
 pub mod cargador;
+pub mod catalogo;
 pub mod espera;
 pub mod fallo;
 pub mod familias;
@@ -40,6 +42,7 @@ pub use fallo::{Causa, Con, Fallo};
 pub use firmware::{Firmware, FuenteFirmware};
 pub use modulo::{AparatoModulo, Contexto};
 pub use paquete_controladores::regla::{self as reglas, Bus, Identidad, Regla};
+pub use paquete_controladores::indice::{self, Candidato};
 pub use paquete_controladores::{Huella, ficha, texto_huella};
 
 /// La huella de esta construcción (`build.rs`): un módulo y el servicio que lo

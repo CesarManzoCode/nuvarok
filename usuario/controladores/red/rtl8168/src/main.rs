@@ -1,0 +1,111 @@
+//! Módulo del Ethernet Realtek RTL8168/8111 Gigabit. El chip lo maneja
+//! `rtl8168.rs`; aquí está lo que lo une con la familia `red`.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+mod rtl8168;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca::interfaz::Paquete;
+use controlador::familias::Comun;
+use controlador::familias::red::{
+    Contadores, ControladorRed, Envio, ErrorTx, EstadoEnlace, Novedades, Reanudacion, Red, Trama,
+};
+use controlador::{Avisos, Contexto, Fallo, Regla};
+
+use rtl8168::Rtl8168;
+
+controlador::modulo! {
+    nombre: "ctl-red-rtl8168",
+    familia: Red,
+    reglas: &[Regla::pci(rtl8168::FABRICANTE, rtl8168::DISPOSITIVO)],
+    firmware: &[],
+    iniciar: iniciar,
+}
+
+/// El aviso de la interrupción, el único que usa.
+const AVISO_IRQ: u32 = 0;
+
+struct Modulo {
+    chip: Rtl8168,
+    avisos: Avisos,
+}
+
+fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
+    let Contexto { aparato, avisos, .. } = contexto;
+    let chip = Rtl8168::iniciar(aparato.pci()?, avisos.puerto(), avisos.clave(AVISO_IRQ)?)?;
+    Ok(Box::new(Modulo { chip, avisos }))
+}
+
+impl Comun for Modulo {
+    fn describir(&self) -> String {
+        self.chip.describir()
+    }
+
+    fn diario(&self) -> Vec<String> {
+        self.chip.diario.clone()
+    }
+
+    fn ausente(&self) -> bool {
+        self.chip.ausente
+    }
+
+    fn suspender(&mut self) -> Vec<String> {
+        self.chip.suspender()
+    }
+
+    fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        Ok(self.chip.reanudar(self.avisos.puerto())?)
+    }
+}
+
+impl ControladorRed for Modulo {
+    fn mac(&self) -> [u8; 6] {
+        self.chip.mac
+    }
+
+    fn chip(&self) -> String {
+        String::from(self.chip.version.nombre)
+    }
+
+    fn enlace(&self) -> EstadoEnlace {
+        self.chip.enlace
+    }
+
+    fn revisar_enlace(&mut self) -> Option<EstadoEnlace> {
+        self.chip.revisar_enlace()
+    }
+
+    fn atender(&mut self, _numero: u32, _paquete: &Paquete) -> Novedades {
+        let (tramas, enlace) = self.chip.atender_interrupcion();
+        Novedades { tramas: tramas.into_iter().map(Trama::from).collect(), enlace }
+    }
+
+    fn enviar(&mut self, envio: &Envio<'_>) -> Result<(), ErrorTx> {
+        if !envio.es_simple() {
+            return Err(ErrorTx::NoSoportado);
+        }
+        self.chip.enviar(envio.datos)
+    }
+
+    fn contadores(&self) -> Contadores {
+        let c = &self.chip.contadores;
+        Contadores {
+            rx_tramas: c.rx_tramas,
+            rx_bytes: c.rx_bytes,
+            rx_errores: u64::from(c.rx_errores),
+            rx_perdidas: u64::from(c.rx_fifo),
+            tx_tramas: c.tx_tramas,
+            tx_bytes: c.tx_bytes,
+            tx_errores: 0,
+            interrupciones: c.interrupciones,
+            otros: Vec::new(),
+        }
+    }
+}
