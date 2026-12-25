@@ -429,10 +429,14 @@ por el código de salida del hijo.
   lista, libre y sin negarse; puente del anfitrión: negado por el núcleo;
   nombre inexistente: `NoEncontrado`). El servicio queda corriendo para las
   secciones siguientes.
-- `manejadores` (después de `administrador`): pide la lista al administrador
+- `catalogo` (después de `administrador`): lanza el [catálogo](catalogo.md) con
+  `ARRANQUE.PAQ` y le pregunta por cada aparato. Después de `disco` y de `usb` le da una
+  conexión con cada uno, y entonces pide el módulo de cada aparato y corre «red por la
+  Ethernet de la máquina».
+- `manejadores` (después de `catalogo`): pide la lista al administrador
   y, con `anfitrion::planificar`, reparte los manejadores (`disco`, `usb`,
   `red`, `sonido`) en procesos: los que manejan aparatos de un mismo grupo de
-  aislamiento (AHCI, xHCI, Ethernet Realtek, HD Audio, según la tabla del
+  aislamiento (AHCI, xHCI, Ethernet, HD Audio, según la tabla y el catálogo; ver
   [anfitrion](anfitrion.md)) corren juntos en un `anfitrion.elf`; los demás,
   como programa propio. Muestra por manejador sus aparatos con grupo y el
   reparto resultante. No lanza nada todavía: cada sección de un manejador le
@@ -488,11 +492,8 @@ por el código de salida del hijo.
   cambiar su `ESTADO_SUSPENSION` (sigue en 3). El servicio queda corriendo.
   Detalle en la declaración [hibernar](hibernar.md).
 - `red`: pide su canal a `manejadores` (programa propio `red.elf` o dentro del
-  anfitrión, con la conexión al administrador de aparatos que `inicio` pide al
-  administrador con `conectar_canal`), muestra las interfaces, el chip, la
-  MAC y el estado del enlace de la Ethernet integrada (sin cable dice «sin
-  enlace»; con cable espera la dirección por DHCP y hace ping a la puerta de
-  enlace) y después registra una interfaz externa simulada y hace de la red
+  anfitrión, con una conexión al administrador de aparatos y otra al catálogo),
+  muestra las interfaces y después registra una interfaz externa simulada y hace de la red
   de enfrente por su canal de tramas: DHCP completo, ARP, ping en los dos
   sentidos, sockets UDP, dirección fija, caída y regreso del enlace, retiro
   (detalle en la declaración [red](red.md)); prueba el **bucle local** (UDP,
@@ -758,6 +759,14 @@ discos en memoria, cada operación con su contenido comprobado, cortes en cada
 escritura, físico faltante y metadatos dañados; en la zona `Volumenes` de la
 partición de pruebas de la USB borra el principio de sus dos partes y arma un
 grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
+
+### Manejadores que solo corren con un aparato
+`en_caliente`: un hilo lanza los de `Cuando::ConAparato` que tengan un aparato, al
+encender y cuando aparezca uno. Hoy ninguno es así y el hilo no se crea. **Falta** darle a
+`sistema` el canal de uno lanzado después de él: se queda en `Manejadores`.
+
+`sistema` no recibe los archivos de controladores ni los de las pruebas: un mensaje lleva
+64 manijas.
 
 ## Se toca libremente
 

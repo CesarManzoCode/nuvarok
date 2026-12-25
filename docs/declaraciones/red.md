@@ -3,8 +3,8 @@ id: red
 tipo: declaracion
 capa: pieza
 codigo: usuario/red
-depende_de: [comun, biblioteca, administrador, aparatos, programas, llamadas]
-decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212, E-288]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
@@ -13,9 +13,6 @@ zonas_protegidas:
   - ruta: usuario/red/src/servicio.rs#grupo_seguro
     huella: ""
     motivo: "Decide si el servicio se atreve a pedir la Ethernet integrada: la rechaza si alguna función de su grupo de aislamiento es de almacenamiento, pantalla o USB que no maneja este mismo proceso (el anfitrión le dice cuáles maneja, `VecinoPropio`: un grupo con un solo dueño no cruza DMA entre dueños). El núcleo ve al servicio como dueño de todo lo que obtiene, así que esa regla solo la cumple este servicio; aflojarla pone en riesgo los discos y lo demás del grupo."
-  - ruta: usuario/red/src/rtl8168.rs#anillos
-    huella: ""
-    motivo: "El orden de las escrituras en los descriptores (dirección y largo antes que el bit de dueño `OWN`, barreras antes de avisar al chip) y la dirección de bus de cada búfer, que sale de `DominioFijar`. Un orden distinto hace que el chip lea un descriptor a medias o escriba por DMA donde la IOMMU no lo permite."
   - ruta: usuario/red/src/tcp/entrada.rs#validacion
     huella: ""
     motivo: "Decide qué segmento se acepta y cuál se ignora: la regla del RST exacto, el ACK de desafío, el SYN dentro de la ventana, el rango del ACK, PAWS y la ventana de recepción (RFC 5961, 7323). Aflojarla deja que quien adivine una secuencia reinicie o inyecte datos en una conexión; apretarla de más corta conexiones legítimas con pérdidas o reordenamiento."
@@ -38,13 +35,15 @@ zonas_protegidas:
 Red en modo usuario (`usuario/red`, crate `red`, programa `red.elf` del
 paquete de arranque). Hecha en modo usuario y sin código de Linux
 ([D-011](../decisiones/D-011.md), [D-021](../decisiones/D-021.md)): el núcleo
-solo reparte procesador, memoria y aparatos; el manejador de la Ethernet, la
+solo reparte procesador, memoria y aparatos; los controladores de Ethernet, la
 pila IPv4 y el servicio viven en este programa. Investigación:
 [I-028](../investigacion/externa/I-028.md).
 
-Tiene seis partes:
-- el **manejador del Ethernet Realtek RTL8168/8111** (`rtl8168.rs`), el de la
-  máquina de César (RTL8111H, `10ec:8168`);
+Las Ethernet las manejan módulos de la familia `red`
+([controlador](controlador.md)); el de la máquina de César (RTL8111H,
+`10ec:8168`) es `ctl-red-rtl8168`.
+
+Tiene cinco partes:
 - la **pila IPv4** (`trama.rs` para los formatos, `pila.rs` para el
   comportamiento, `fragmentos.rs` para el reensamblado): ARP, IPv4 con
   fragmentos y descubrimiento del MTU, ICMP, UDP, DHCP, rutas, la interfaz de
@@ -71,7 +70,7 @@ y lo que TCP había dejado fuera).
 
 ### Arranque
 Todo el servicio es la función de biblioteca `red::servir(canal,
-administrador: Option<Canal>) -> i64` (`manejador.rs`): no vuelve mientras el
+administrador: Option<Canal>, catalogo: Option<Arc<catalogo::Cliente>>) -> i64` (`manejador.rs`): no vuelve mientras el
 servicio viva y devuelve `-(Error)` si no puede arrancar. La llama `main.rs`
 (el programa `red.elf`) o el [anfitrion](anfitrion.md), que la corre en un hilo
 con `red::servir_en_anfitrion` cuando los aparatos de otro manejador comparten
@@ -80,23 +79,27 @@ grupo de aislamiento con la Ethernet ([E-045](../errores/E-045.md),
 que dice qué funciones del grupo maneja el mismo proceso (ver
 `servicio.rs#grupo_seguro`), y `conexiones_propias`: extremos de canal que el
 anfitrión le da de otros manejadores de su proceso (`usb`), que atiende como
-una conexión más (`servir` las deja vacías). `red::usa` dice qué aparatos maneja
-(`10ec:8168`). Como programa propio, su mensaje inicial trae dos
-manijas, las dos `papel::CANAL`; el anfitrión le da lo mismo con otros medios:
+una conexión más (`servir` las deja vacías). Como programa propio, su mensaje inicial trae tres
+manijas, todas `papel::CANAL`; el anfitrión le da lo mismo con otros medios:
 - con nombre `red`: la primera conexión con el servicio (obligatoria; si
   falta, escribe qué faltó y termina con `-(NoEncontrado)`);
 - con nombre `administrador`: una conexión con el
   [administrador de aparatos](administrador.md), por donde pide la Ethernet.
   Es opcional: sin ella el servicio corre sin Ethernet integrada (solo con
-  interfaces externas).
+  interfaces externas);
+- con nombre `catalogo`: una conexión con el [catálogo](catalogo.md), que dice qué
+  módulo maneja cada aparato. Opcional, igual que la anterior.
 
-Al arrancar pide la lista de aparatos al administrador y por cada función
-`10ec:8168` crea una interfaz integrada (`ethernet0`, `ethernet1`…, en el
-orden de las rutas del administrador). Cada una pide su aparato por nombre, lo
-mapea y arranca el manejador. Si algo falla, la interfaz queda creada, sin
-enlace, con el motivo completo en su diario (`DETALLE`) y en la pantalla
-(D-035). Un aparato que el administrador no entrega o que desaparece se
-reintenta cada 2 segundos, hasta 30 veces.
+Al arrancar se suscribe a los avisos del administrador, pide su lista y por cada
+aparato al que el catálogo le da un módulo de la familia `red` crea una interfaz
+integrada (`ethernet0`, `ethernet1`…, en el orden de la lista; todas las que haya, con
+módulos iguales o distintos). La interfaz existe desde ese momento, sin enlace; el
+módulo se carga y arranca en otro hilo, porque puede estar en una USB que todavía no
+se lee, y al terminar toma la interfaz. Si algo falla queda creada, con el motivo
+completo en su diario (`DETALLE`) y en la pantalla (D-035). Un aparato que aparece
+después se agrega igual. Uno que desaparece se reintenta cada 2 segundos, hasta 30
+veces, y de nuevo si el administrador avisa que volvió. Si el catálogo no contesta, se
+le vuelve a preguntar cada 5 segundos.
 
 ### Interfaces
 Cada interfaz tiene `id` (número que no se reutiliza), nombre, tipo, MAC, MTU,
@@ -104,7 +107,7 @@ estado del enlace (hay, velocidad, dúplex), configuración IP, estado DHCP,
 contadores y un diario. Tres tipos (`protocolo::tipo_interfaz`):
 - **Bucle local** (3): `lo`, siempre presente, la crea el servicio al arrancar
   (ver «Bucle local»).
-- **Integrada** (1): la Ethernet de la máquina, con el manejador `rtl8168`.
+- **Integrada** (1): una Ethernet de la máquina, con su módulo; `InfoInterfaz` dice cuál, sin `ctl-red-`.
 - **Externa** (2): la entrega otro programa por un canal de tramas
   (`REGISTRAR`). Nombre pedido por quien la registra (`externa` si viene
   vacío; si el nombre ya existe se le agrega un número). Es el mecanismo del
@@ -649,7 +652,7 @@ mientras queden más, hasta que una conecta.
   usan con un tipo de registro; `resolver` y `resolver_en*` preguntan el nombre tal cual.
 - No hace EDNS0 ni DNSSEC.
 
-### Manejador del Ethernet (`rtl8168.rs`)
+### Módulo del RTL8168 (`usuario/controladores/red/rtl8168`)
 Detalles de lo que hace al arrancar y de lo que no hace: el comentario del
 módulo y [I-028](../investigacion/externa/I-028.md). En resumen: mapea el BAR de
 registros, identifica el chip por `TxConfig`, reinicia, lee la MAC, pide
@@ -669,7 +672,7 @@ demás manejadores). Recibe el recurso de energía en su mensaje inicial (nombre
 `energia`, `papel::RECURSO`) y lo observa en su puerto con la clave
 `BASE_ENERGIA`. Sin ese recurso corre igual y lo dice: no sabrá cuándo
 reanudar.
-- `SUSPENDIENDO`: cada Ethernet integrada queda quieta (`Rtl8168::suspender`):
+- `SUSPENDIENDO`: cada Ethernet integrada queda quieta (`Comun::suspender`; lo que sigue es lo que hace el del RTL8168):
   avisos fuera, la cola de envío terminada (hasta 50 ms; lo que siga en ella
   se anota) y bus maestro apagado, así que no hay DMA. Mientras duerme, el
   manejador no toca ningún registro: no sondea el enlace, no atiende
@@ -677,7 +680,7 @@ reanudar.
   conformidad. Las interfaces externas (RNDIS de `usb`) no tienen aparato
   propio y no se tocan.
 - `REANUDADO` (despertó de S3 o de S4, o se canceló una suspensión o una
-  hibernación, así que el chip puede estar intacto o reiniciado): `Rtl8168::reanudar`
+  hibernación, así que el chip puede estar intacto o reiniciado): `Comun::reanudar`
   vuelve a encender el bus maestro y compara con lo programado el `ChipCmd`
   (transmisor y receptor), las direcciones de los dos anillos, la MAC, el modo
   C+ y la versión (`TxConfig`). Si el chip lo conserva, solo pide de nuevo la
@@ -734,7 +737,6 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
 ## No tocar sin revisar
 - `protocolo.rs` (formas, operaciones, motivos): ver la zona protegida.
 - `servicio.rs#grupo_seguro`: ver la zona protegida.
-- `rtl8168.rs#anillos`: ver la zona protegida.
 - `pila.rs#dhcp` y `nd6.rs#dad`: ver las zonas protegidas.
 - `tcp/entrada.rs#validacion`, `tcp_servicio.rs#cookies` y `protocolo.rs#tcp`:
   ver las zonas protegidas.
@@ -747,7 +749,7 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
   ([E-055](../errores/E-055.md)).
 
 ## Dónde tener más cuidado
-- **El manejador solo se ha probado sin cable.** Se escribió
+- **El módulo del RTL8168 solo se ha probado sin cable**, cuando era parte del servicio. Se escribió
   con la hoja pública y el comportamiento conocido del chip. La máquina de César
   no tiene cable en la Ethernet: en la máquina real se vio que arranca y se
   atiende; el envío y la recepción por el chip, la autonegociación y el
@@ -817,12 +819,17 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
 - **Una interfaz externa sin su proveedor atento.** Mientras el proveedor no
   lea su canal, las tramas que `red` le escribe se acumulan hasta llenar la
   cola y entonces se descartan y se cuentan; ninguna espera por ella.
+- **Lo que falta.** La pila no usa lo que un módulo anuncie en sus `Capacidades`
+  (sumas, segmentación, VLAN, varias colas, filtros, MTU mayor, despertar por red):
+  toda trama sale simple y con 1500 bytes.
 - **Suscriptor lento.** Si su canal se llena, deja de estar suscrito sin
   aviso; tiene que volver a suscribirse y leer las interfaces.
 
 ## Pruebas
 Sección «red en modo usuario» de `inicio` (declaración [inicio](inicio.md)).
 Lanza el servicio con la conexión al administrador, y:
+- (la Ethernet de la máquina va en su propia sección, «red por la Ethernet de la
+  máquina», después de `usb`: su módulo puede venir de la USB)
 - muestra las interfaces y comprueba que, si el administrador lista la
   Ethernet Realtek, el servicio creó su interfaz con nombre e id únicos;
 - muestra el `DETALLE` de la Ethernet integrada (chip, versión, MAC, modo de

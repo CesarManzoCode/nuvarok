@@ -3,8 +3,8 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, disco, usb, red, sonido, video, aparatos, programas, llamadas]
-decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, aparatos, programas, llamadas]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
   - ruta: usuario/anfitrion/src/lib.rs#planificar
@@ -12,7 +12,7 @@ zonas_protegidas:
     motivo: "Reparte los manejadores en procesos: los que comparten algún grupo de aislamiento (directamente o por medio de otro) van al mismo conjunto. Un manejador que comparte grupo y corre en otro proceso deja el grupo con dos dueños: el administrador le da `Ocupado` o, si no, la IOMMU no ve el DMA de igual a igual entre sus funciones (I-012, sección 7). `inicio` lanza lo que esta función dice."
   - ruta: usuario/anfitrion/src/lib.rs#servir_red
     huella: ""
-    motivo: "Le dice al servicio de red qué funciones de su grupo maneja este mismo proceso (la unión de los `usa` de los manejadores que corren juntos). Con eso la Ethernet se toma aunque su grupo tenga almacenamiento o USB. Si se le dijera más de lo que el proceso maneja, la regla de `red.md` (`servicio.rs#grupo_seguro`) dejaría de proteger los discos del grupo."
+    motivo: "Le dice al servicio de red qué funciones de su grupo maneja este mismo proceso (los de los manejadores que corren juntos, por `Asignador`). Con eso la Ethernet se toma aunque su grupo tenga almacenamiento o USB. Si se le dijera más de lo que el proceso maneja, la regla de `red.md` (`servicio.rs#grupo_seguro`) dejaría de proteger los discos del grupo."
 ---
 
 # anfitrion
@@ -46,7 +46,9 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   `sonido`, `video`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-  constantes: `disco::usa`, `usb::usa`, `red::usa`, `sonido::usa`, `video::usa`),
+  constantes: `disco::usa`, `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
+  módulos es: maneja además los aparatos que el catálogo les asigna; hoy, `red`), `cuando`
+  (si se lanza siempre o solo con un aparato suyo; hoy, todos siempre),
   los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:
@@ -54,7 +56,9 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   además de su canal, su conexión con el administrador y los aparatos del
   proceso recibe sus `Enlaces`.
   Un manejador nuevo se agrega aquí y queda cubierto por el reparto.
-- `planificar(lista)`: reparte los manejadores en conjuntos. Dos manejadores
+- `Asignador`: a qué manejador le toca un aparato, según `usa` y, si ninguno lo conoce
+  por sí mismo, la familia que diga el [catálogo](catalogo.md). Sin catálogo solo cuenta `usa`.
+- `planificar(lista, asignador)`: reparte los manejadores en conjuntos. Dos manejadores
   quedan juntos si algún aparato de uno y alguno del otro son el mismo o
   tienen el mismo grupo distinto de 0; la relación es transitiva. Devuelve
   conjuntos de índices de `MANEJADORES`, cada uno en orden y en el orden de su
@@ -76,6 +80,7 @@ Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae un
 - `administrador`: una conexión con el administrador. Opcional: sin ella los
   manejadores que necesitan al administrador (todos menos `red`) no arrancan y
   lo dicen completo.
+- `catalogo`: una conexión con el catálogo, si alguno tiene `familias`; la comparten.
 - una por manejador, con el nombre de su canal de servicio: el extremo donde
   atiende a sus clientes. Solo corren los manejadores cuyo canal llega. Un
   canal con otro nombre se cierra y se avisa.

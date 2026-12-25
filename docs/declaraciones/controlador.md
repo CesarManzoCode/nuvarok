@@ -1,0 +1,260 @@
+---
+id: controlador
+tipo: declaracion
+capa: pieza
+codigo: usuario/controlador
+depende_de: [comun, biblioteca, cargador-dinamico, catalogo, aparatos]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
+errores: [E-045, E-056, E-314]
+zonas_protegidas:
+  - ruta: usuario/controlador/src/cargador.rs#cargar
+    huella: ""
+    motivo: "Mapea código ajeno en el proceso: la comparación de la huella antes de usar nada del módulo, el W^X por segmento y la comprobación de cada reubicación. Sin la huella, un módulo de otra construcción lee los tipos con otra forma y corrompe el proceso sin avisar."
+  - ruta: usuario/controlador/build.rs#huella
+    huella: ""
+    motivo: "Todo código cuya forma cruza entre servicio y módulo tiene que entrar en la suma. Dejar fuera una pieza hace que se acepten módulos incompatibles."
+  - ruta: usuario/controladores/red/rtl8168/src/rtl8168.rs#anillos
+    huella: ""
+    motivo: "El orden de las escrituras en los descriptores (dirección y largo antes que el bit de dueño `OWN`, barreras antes de avisar al chip) y la dirección de bus de cada búfer, que sale de `DominioFijar`. Un orden distinto hace que el chip lea un descriptor a medias o escriba por DMA donde la IOMMU no lo permite."
+---
+
+# controlador
+
+La interfaz de los controladores de aparatos (`usuario/controlador`), la forma de
+sus paquetes (`usuario/paquete-controladores`) y los módulos
+(`usuario/controladores/<familia>/<nombre>`). Investigación:
+[I-057](../investigacion/externa/I-057.md).
+
+Un **módulo** es un controlador en un objeto compartido propio. El
+[catálogo](catalogo.md) lo elige por los identificadores del aparato; el servicio
+de su **familia** (`red`, `sonido`…) lo mapea en su proceso, lo arranca y lo usa
+por el trait de la familia. Corre dentro del servicio, no en un proceso propio: un
+grupo de aislamiento de la IOMMU sigue con un solo dueño
+([E-045](../errores/E-045.md)) y no hay un mensaje por cada trama.
+
+## Qué hace y qué promete
+
+### Partes
+| Parte | Para qué |
+|---|---|
+| `modulo` | `modulo!`, `Contexto`, `AparatoModulo`, `Diario`, `Familia` |
+| `familias` | un archivo por familia, con su trait; `Comun`, lo que hace todo controlador |
+| `avisos` | `Avisos`: 256 avisos numerados por aparato en el puerto del servicio |
+| `firmware` | `Firmware::leer` (espera al paquete), `leer_ya` (no espera), `primero` |
+| `pci` | `Registros`, `Dma`, `Coherente`, `Tramos`, `Anillo`, `Vectores`, `Capacidades` |
+| `buses` | los traits de lo que no es PCI: USB, I²C, SPI, GPIO, SDIO, serie, ACPI, HDA, virtio, VMBus |
+| `espera` | esperar al hardware, siempre con plazo |
+| `fallo` | `Fallo`: causa y texto completo; `.con("qué se hacía")` |
+| `reglas`, `ficha`, `indice` | con qué aparatos trabaja un módulo y cómo va en los paquetes |
+| `cargador` | `Modulo`, `Modulos`, `Cargado`, `arrancar_aparte`: para el servicio |
+| `catalogo` | el cliente del catálogo: para el servicio |
+
+### Cómo se elige
+Cada regla nombra un bus y los campos que compara. Gana la que compara cosas más
+específicas; a igualdad, la de mayor `preferencia`; después, el nombre. `dato` es
+un número de la regla que el módulo recibe en `Contexto::dato`.
+
+### Cómo se carga
+- La **huella** (compilador, sus opciones y el código de `comun`, `biblioteca`,
+  `paquete-controladores` y `controlador`) tiene que ser la del servicio: la forma de
+  los tipos de Rust puede cambiar entre compilaciones. Con otra, se rechaza.
+- Una memoria por segmento, nunca escribible y ejecutable a la vez; se aplican las
+  reubicaciones y se cierra lo que ya no se escribe.
+- Los estáticos de [biblioteca](biblioteca.md) (asignador, central de energía,
+  consola…) son los del servicio, no una copia: el módulo recibe su dirección al
+  arrancar.
+- Varios aparatos con el mismo módulo comparten su código. Al soltar el último se
+  desmapea, salvo que haya creado hilos o dejado destructores: entonces se queda.
+- `arrancar_aparte` lo hace en otro hilo: el módulo o su firmware pueden estar en
+  un disco que todavía no arranca.
+
+### Cómo se escribe un módulo
+1. **Carpeta** `usuario/controladores/<familia>/<nombre>/`. No hay que anotarla en
+   ningún otro lugar: la construcción arma todas las que hay. Una carpeta ahí sin
+   `Cargo.toml` rompe la construcción.
+2. **`Cargo.toml`**, igual en todos salvo el nombre, que es siempre
+   `ctl-<familia>-<nombre>` (48 bytes como mucho). No lleva `build.rs` propio: usa el
+   compartido.
+
+```toml
+[package]
+name = "ctl-red-ejemplo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-red-ejemplo"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+```
+
+3. **`src/main.rs`**. Sin función `main`: la entrada la pone `modulo!`. Este está
+   completo; los identificadores y los registros son inventados.
+
+```rust
+//! Módulo del Ethernet de ejemplo.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca::Aparato;
+use biblioteca::interfaz::Paquete;
+use controlador::familias::Comun;
+use controlador::familias::red::{ControladorRed, Envio, ErrorTx, EstadoEnlace, Novedades, Reanudacion, Red};
+use controlador::modulo::Diario;
+use controlador::pci::{Registros, Vectores};
+use controlador::{Con, Contexto, Fallo, Regla, espera};
+
+controlador::modulo! {
+    nombre: "ctl-red-ejemplo",
+    familia: Red,
+    reglas: &[Regla::pci(0x1234, 0x0001), Regla::pci(0x1234, 0x0002).dato(1)],
+    // Relativos a la carpeta de firmware, sin .zst ni .xz; admiten * y ?.
+    firmware: &["ejemplo/chip-a.fw"],
+    iniciar: iniciar,
+}
+
+const AVISO_IRQ: u32 = 0;
+const CONTROL: usize = 0x00;
+const REINICIAR: u32 = 1 << 0;
+const ESTADO: usize = 0x04;
+
+/// Los campos se sueltan en este orden, después de `drop`.
+struct Ejemplo {
+    regs: Registros,
+    vectores: Vectores,
+    aparato: Aparato,
+    diario: Diario,
+    mac: [u8; 6],
+    enlace: EstadoEnlace,
+    ausente: bool,
+}
+
+fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
+    let Contexto { aparato, avisos, firmware, mut diario, .. } = contexto;
+    let aparato = aparato.pci()?;
+    let regs = Registros::bar(&aparato, 0, 0x100)?;
+    regs.escribir32(CONTROL, REINICIAR);
+    espera::exigir("que el chip se reinicie", 100_000, || regs.leer32(CONTROL) & REINICIAR == 0)?;
+    let fw = firmware.leer("ejemplo/chip-a.fw")?;
+    diario.anotar(format!("reiniciado; firmware de {} bytes", fw.len()));
+    let vectores = Vectores::pedir(&aparato, &avisos, AVISO_IRQ, 1, 1)?;
+    // Aquí: cargar el firmware, reservar los anillos con `pci::Dma` y programarlos.
+    aparato.bus_maestro(true).con("encender el bus maestro")?;
+    let mac = [0x02, 0, 0, 0, 0, 1];
+    Ok(Box::new(Ejemplo { regs, vectores, aparato, diario, mac, enlace: EstadoEnlace::default(), ausente: false }))
+}
+
+impl Drop for Ejemplo {
+    fn drop(&mut self) {
+        if !self.ausente {
+            self.regs.escribir32(CONTROL, REINICIAR);
+        }
+        let _ = self.aparato.bus_maestro(false);
+    }
+}
+
+impl Comun for Ejemplo {
+    fn describir(&self) -> String {
+        format!("estado {:#x}, interrupción {}\n", self.regs.leer32(ESTADO), self.vectores.nombre())
+    }
+    fn diario(&self) -> Vec<String> {
+        self.diario.lineas().to_vec()
+    }
+    fn ausente(&self) -> bool {
+        self.ausente
+    }
+    fn suspender(&mut self) -> Vec<String> {
+        let _ = self.aparato.bus_maestro(false);
+        alloc::vec![String::from("bus maestro apagado")]
+    }
+    fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        // El servicio suelta el controlador y lo vuelve a tomar.
+        Err(Fallo::no_soportado("reanudar sin volver a tomar el chip"))
+    }
+}
+
+impl ControladorRed for Ejemplo {
+    fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+    fn chip(&self) -> String {
+        String::from("Ejemplo A")
+    }
+    fn enlace(&self) -> EstadoEnlace {
+        self.enlace
+    }
+    fn revisar_enlace(&mut self) -> Option<EstadoEnlace> {
+        // Un aparato que salió del bus se lee como todo unos.
+        self.ausente = self.regs.leer32(ESTADO) == u32::MAX;
+        None
+    }
+    fn atender(&mut self, _numero: u32, _paquete: &Paquete) -> Novedades {
+        let _ = self.vectores.confirmar(0);
+        Novedades::default()
+    }
+    fn enviar(&mut self, envio: &Envio<'_>) -> Result<(), ErrorTx> {
+        if !envio.es_simple() {
+            return Err(ErrorTx::NoSoportado);
+        }
+        Err(ErrorTx::ColaLlena)
+    }
+}
+```
+
+4. **Reglas de todo módulo**
+   - Al soltarlo (`Drop`) el aparato queda quieto antes de que se suelte su memoria.
+   - Nada de `&'static` hacia el servicio: al quitar el módulo, su memoria se va.
+   - Toda espera con plazo; lo que da el aparato se comprueba antes de usarlo como
+     índice o largo; `wrapping_*`, `saturating_*` o `checked_*` en sus cuentas
+     ([E-056](../errores/E-056.md)). Un pánico termina el servicio entero.
+   - Un módulo cubre una familia de chips, no un modelo: las variantes van por `dato`
+     o por lo que el chip diga de sí.
+   - En la familia `almacenamiento`, y en los anfitriones USB, el firmware se pide con
+     `leer_ya`: esperar al paquete sería esperar algo que depende de ellos.
+   - Lo que no sabe hacer contesta `no_soportado` y se anota en «Lo que falta».
+5. **Una familia nueva**, o su trait si todavía no lo tiene, se escribe en su archivo
+   de `usuario/controlador/src/familias/`. Cambiarla cambia la huella: se reconstruye
+   todo.
+
+### Módulos que hay
+- `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
+  César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
+
+## Se toca libremente
+Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
+
+## No tocar sin revisar
+Las tres zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
+`usuario/controladores/enlace.rs`: el cargador cuenta con ellas.
+
+## Dónde tener más cuidado
+- **Un módulo no está aislado de su servicio**: un puntero malo rompe a los dos.
+- `modulo!` guarda la función de inicio como un puntero sin tipo; quien la llama
+  comprueba antes que la familia de la ficha sea la suya.
+
+### Lo que falta
+- Solo la familia `red` tiene trait. Las demás son un archivo con su propósito: un
+  módulo suyo no se puede escribir hasta ponerlo.
+- Ningún servicio entrega todavía aparatos que no sean PCI: los traits de `buses`
+  están y nadie los implementa.
+- `disco`, `usb`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
+
+## Pruebas
+Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de
+[inicio](inicio.md): el módulo del RTL8168 se elige, se carga y arranca. Sin probar
+en la máquina real.

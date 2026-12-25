@@ -41,9 +41,10 @@ zonas_protegidas:
 - No instala sobre una instalación en uso.
 - **Arranque** (`arranque.rs`, `uefi.rs`): el disco elegido arranca solo. Copia,
   del disco desde el que corre, el cargador a `\EFI\NUVAROK\BOOTX64.EFI` y el
-  núcleo y los programas a `\NUVAROK`, en la partición de arranque (EFI) que el
+  núcleo, los programas y los paquetes de [controladores](catalogo.md) a `\NUVAROK`, en la partición de arranque (EFI) que el
   disco ya tenga, si hay sitio para dos versiones; si no, agrega
-  NUVAROK-ARRANQUE (512 MiB, FAT32). Lo de otros sistemas no se toca:
+  NUVAROK-ARRANQUE (FAT32; dos versiones y una cuarta parte más, 512 MiB como mínimo).
+  Los paquetes de controladores se copian y se releen por trozos, sin tenerlos en memoria. Lo de otros sistemas no se toca:
   `\EFI\BOOT\BOOTX64.EFI` solo se escribe si no existe o ya es el de Nuvarok. No
   copia `\NUVAROK\PRUEBAS`.
 - **Elegir al encender:** si en esa partición hay un menú de arranque que lee
@@ -54,7 +55,9 @@ zonas_protegidas:
 - **Actualizar** (orden `actualizar [imagen]` del intérprete): pide el super sudo
   y pone en el disco de la instalación la versión de esa `nuvarok.img` o, sin
   imagen, la que corre desde otro disco. No toca NUVAROK-SISTEMA ni
-  `OPCIONES.TXT`. La versión nueva se escribe y se relee en `\NUVAROK.NUE`; después
+  `OPCIONES.TXT`. Si la partición de arranque no tiene sitio para la nueva junto a la que
+  hay, agrega otra en espacio sin particionar o, si no lo hay, lo dice y no cambia nada; la
+  vieja se queda donde estaba. La versión nueva se escribe y se relee en `\NUVAROK.NUE`; después
   la vieja pasa a `\NUVAROK.ANT`, la nueva a `\NUVAROK` y la vieja se borra. Si se
   corta entre los dos cambios, el [cargador](arranque.md) usa `\NUVAROK.ANT`.
 
