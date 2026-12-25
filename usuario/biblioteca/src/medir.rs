@@ -12,13 +12,44 @@ use core::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 pub use comun::medicion::nota;
 use comun::medicion::{BYTES_FILA, MAX_NOTA, OPERACIONES, SERVICIOS};
 
+use crate::compartido::estaticos;
 use crate::{hilo, llamada};
 use crate::tiempo::monotonico;
 
 const SIN_PREGUNTAR: u8 = 0;
 const NO: u8 = 1;
 const SI: u8 = 2;
-static ESTADO: AtomicU8 = AtomicU8::new(SIN_PREGUNTAR);
+
+/// Lo que guarda este archivo (`compartido`).
+pub(crate) struct Propios {
+    /// Si se está grabando (`SIN_PREGUNTAR`, `NO` o `SI`).
+    estado: AtomicU8,
+    /// Las peticiones sin contestar. Si dos caen en el mismo lugar, la primera
+    /// se queda sin medir.
+    abiertas: [Abierta; 256],
+    atendidas: Tabla<{ OPERACIONES * SERVICIOS }>,
+    /// Los hilos que dijeron qué servicio son; el lugar 0 es de los demás.
+    hilos: [AtomicU64; SERVICIOS],
+    /// Cuándo toca anotar otra vez los contadores de cada servicio.
+    proximos: [AtomicI64; SERVICIOS],
+}
+
+impl Propios {
+    pub(crate) const fn nuevos() -> Propios {
+        Propios {
+            estado: AtomicU8::new(SIN_PREGUNTAR),
+            abiertas: [const { Abierta { cual: AtomicU64::new(0), desde: AtomicI64::new(0), operacion: AtomicU32::new(0) } }; 256],
+            atendidas: Tabla::nueva(nota::SERVICIO),
+            hilos: [const { AtomicU64::new(0) }; SERVICIOS],
+            proximos: [const { AtomicI64::new(0) }; SERVICIOS],
+        }
+    }
+}
+
+#[inline(always)]
+fn propios() -> &'static Propios {
+    &estaticos().medir
+}
 
 /// Cada cuánto manda una tabla lo que junta, como mucho.
 const CADA_NS: i64 = 100_000_000;
@@ -26,7 +57,7 @@ const CADA_NS: i64 = 100_000_000;
 /// Si se está grabando.
 #[inline]
 pub fn activa() -> bool {
-    match ESTADO.load(Ordering::Relaxed) {
+    match propios().estado.load(Ordering::Relaxed) {
         SIN_PREGUNTAR => preguntar(),
         estado => estado == SI,
     }
@@ -35,7 +66,7 @@ pub fn activa() -> bool {
 #[cold]
 fn preguntar() -> bool {
     let si = llamada::medicion_anotar(0, 0, &[]).unwrap_or(false);
-    ESTADO.store(if si { SI } else { NO }, Ordering::Relaxed);
+    propios().estado.store(if si { SI } else { NO }, Ordering::Relaxed);
     si
 }
 
@@ -150,14 +181,6 @@ struct Abierta {
     operacion: AtomicU32,
 }
 
-/// Si dos caen en el mismo lugar, la primera se queda sin medir.
-static ABIERTAS: [Abierta; 256] =
-    [const { Abierta { cual: AtomicU64::new(0), desde: AtomicI64::new(0), operacion: AtomicU32::new(0) } }; 256];
-static ATENDIDAS: Tabla<{ OPERACIONES * SERVICIOS }> = Tabla::nueva(nota::SERVICIO);
-
-/// Los hilos que dijeron qué servicio son; el lugar 0 es de los demás.
-static HILOS: [AtomicU64; SERVICIOS] = [const { AtomicU64::new(0) }; SERVICIOS];
-
 /// Este hilo atiende el servicio `nombre`, junto con otros en el mismo proceso:
 /// lo suyo se cuenta aparte.
 pub fn servicio(nombre: &str) {
@@ -165,7 +188,7 @@ pub fn servicio(nombre: &str) {
         return;
     }
     let Ok(id) = hilo::id() else { return };
-    for (n, h) in HILOS.iter().enumerate().skip(1) {
+    for (n, h) in propios().hilos.iter().enumerate().skip(1) {
         if h.compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             anotar(nota::SERVICIO_NOMBRE, n as u64, nombre.as_bytes());
             return;
@@ -174,17 +197,17 @@ pub fn servicio(nombre: &str) {
 }
 
 fn servicio_de_este_hilo() -> usize {
-    if HILOS[1].load(Ordering::Relaxed) == 0 {
+    if propios().hilos[1].load(Ordering::Relaxed) == 0 {
         return 0;
     }
     let id = hilo::id().unwrap_or(0);
-    HILOS.iter().skip(1).position(|h| id != 0 && h.load(Ordering::Relaxed) == id).map_or(0, |n| n + 1)
+    propios().hilos.iter().skip(1).position(|h| id != 0 && h.load(Ordering::Relaxed) == id).map_or(0, |n| n + 1)
 }
 
 fn lugar(canal: u32, id: u32) -> (u64, &'static Abierta) {
     let cual = u64::from(canal) << 32 | u64::from(id);
     let mezcla = cual.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
-    (cual, &ABIERTAS[mezcla as usize])
+    (cual, &propios().abiertas[mezcla as usize])
 }
 
 /// Se leyó una petición.
@@ -207,13 +230,12 @@ pub(crate) fn respuesta(canal: u32, id: u32) {
     let (inicio, operacion) = (a.desde.load(Ordering::Relaxed), a.operacion.load(Ordering::Relaxed));
     if a.cual.compare_exchange(cual, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
         let lugar = servicio_de_este_hilo() * OPERACIONES + (operacion as usize).min(OPERACIONES - 1);
-        ATENDIDAS.sumar(lugar, u64::try_from(monotonico() - inicio).unwrap_or(0));
+        propios().atendidas.sumar(lugar, u64::try_from(monotonico() - inicio).unwrap_or(0));
     }
 }
 
 /// Cada cuánto anota un servicio sus contadores.
 const CADA_CONTADORES_NS: i64 = 5_000_000_000;
-static PROXIMOS: [AtomicI64; SERVICIOS] = [const { AtomicI64::new(0) }; SERVICIOS];
 
 /// Si ya toca anotar los contadores del servicio (cada 5 s, y solo grabando).
 pub fn toca_contar() -> bool {
@@ -221,7 +243,7 @@ pub fn toca_contar() -> bool {
         return false;
     }
     let ahora = monotonico();
-    let proximo = &PROXIMOS[servicio_de_este_hilo()];
+    let proximo = &propios().proximos[servicio_de_este_hilo()];
     let toca = ahora >= proximo.load(Ordering::Relaxed);
     if toca {
         proximo.store(ahora + CADA_CONTADORES_NS, Ordering::Relaxed);

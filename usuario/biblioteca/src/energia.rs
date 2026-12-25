@@ -42,6 +42,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use comun::llamadas::{PLAZO_INFINITO, TipoObjeto, evento_energia, papel, senales};
 
+use crate::compartido::estaticos;
 use crate::eprintln;
 use crate::entrada::Inicio;
 use crate::hilo;
@@ -141,7 +142,21 @@ struct Central {
     viva: AtomicBool,
 }
 
-static CENTRAL: Una<Central> = Una::new();
+/// Lo que guarda este archivo (`compartido`).
+pub(crate) struct Propios {
+    central: Una<Central>,
+}
+
+impl Propios {
+    pub(crate) const fn nuevos() -> Propios {
+        Propios { central: Una::new() }
+    }
+}
+
+/// La central del proceso, si se inició.
+fn central() -> &'static Una<Central> {
+    &estaticos().energia.central
+}
 
 /// Toma del mensaje inicial el recurso de energía (`papel::RECURSO`, nombre
 /// `NOMBRE_ENTREGA`) y pone en marcha la central. `true` si quedó en marcha; si
@@ -174,7 +189,7 @@ pub fn iniciar(recurso: Recurso) -> Result<(), Error> {
         confirmacion: Condvar::new(),
         viva: AtomicBool::new(true),
     };
-    if CENTRAL.iniciar(central).is_err() {
+    if self::central().iniciar(central).is_err() {
         return Err(Error::EstadoIncorrecto);
     }
     let hilo = hilo::crear("energia", PILA_CENTRAL, Box::new(move || ciclo(&recurso, &evento)))?;
@@ -184,13 +199,13 @@ pub fn iniciar(recurso: Recurso) -> Result<(), Error> {
 
 /// `true` si hay una central en marcha en este proceso.
 pub fn hay_central() -> bool {
-    CENTRAL.obtener().is_some_and(|c| c.viva.load(Ordering::Acquire))
+    self::central().obtener().is_some_and(|c| c.viva.load(Ordering::Acquire))
 }
 
 /// Un oyente nuevo para el manejador `nombre`. `NoEncontrado` si el proceso no
 /// tiene central (no se le dio el recurso de energía) o ya no está viva.
 pub fn oyente(nombre: &'static str) -> Result<Oyente, Error> {
-    let central = CENTRAL.obtener().ok_or(Error::NoEncontrado)?;
+    let central = self::central().obtener().ok_or(Error::NoEncontrado)?;
     if !central.viva.load(Ordering::Acquire) {
         return Err(Error::NoEncontrado);
     }
@@ -237,7 +252,7 @@ impl Oyente {
     pub fn confirmar(&self) {
         let avisada = self.buzon.avisada.load(Ordering::Acquire);
         self.buzon.confirmada.store(avisada, Ordering::Release);
-        if let Some(c) = CENTRAL.obtener() {
+        if let Some(c) = self::central().obtener() {
             // Se toma el mutex para no avisar entre la comprobación de la
             // central y su espera.
             let _g = c.estado.tomar();
@@ -275,7 +290,7 @@ impl Oyente {
 
 impl Drop for Oyente {
     fn drop(&mut self) {
-        if let Some(c) = CENTRAL.obtener() {
+        if let Some(c) = self::central().obtener() {
             let mut estado = c.estado.tomar();
             estado.oyentes.retain(|b| !Arc::ptr_eq(b, &self.buzon));
             c.confirmacion.avisar_todos();
@@ -286,7 +301,7 @@ impl Drop for Oyente {
 /// El hilo de la central: lee la máscara del núcleo, la entrega y da la
 /// conformidad cuando todos los oyentes la dieron.
 fn ciclo(recurso: &Recurso, evento: &Evento) -> i64 {
-    let central = match CENTRAL.obtener() {
+    let central = match self::central().obtener() {
         Some(c) => c,
         None => return -(Error::Interno as i64),
     };

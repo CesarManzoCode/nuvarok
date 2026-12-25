@@ -27,6 +27,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use comun::llamadas::{Error, Llamada, MarcoAviso, mapeo};
 
+use crate::compartido::estaticos;
 use crate::hilo;
 use crate::llamada;
 use crate::manija::{Hilo, Proceso};
@@ -47,8 +48,27 @@ pub const TODOS: u64 = !1;
 /// Número de la llamada que restaura el marco.
 const NUM_AVISO_VOLVER: u32 = Llamada::AvisoVolver as u32;
 
-/// Dirección de la función Rust registrada (0 = ninguna).
-static MANEJADOR: AtomicUsize = AtomicUsize::new(0);
+/// Lo que guarda este archivo (`compartido`).
+pub(crate) struct Propios {
+    /// Dirección de la función Rust registrada (0 = ninguna).
+    manejador: AtomicUsize,
+}
+
+impl Propios {
+    pub(crate) const fn nuevos() -> Propios {
+        Propios { manejador: AtomicUsize::new(0) }
+    }
+}
+
+/// Dirección de la función registrada.
+fn manejador() -> &'static AtomicUsize {
+    &estaticos().avisos.manejador
+}
+
+/// `true` si la función registrada está en el rango de direcciones dado.
+pub(crate) fn registrado_en(inicio: usize, fin: usize) -> bool {
+    (inicio..fin).contains(&manejador().load(Ordering::Acquire))
+}
 
 // Entrada que el núcleo ejecuta al entregar un aviso. No guarda nada: el marco
 // que dejó el núcleo ya tiene todo el estado del hilo interrumpido, y esta
@@ -81,11 +101,11 @@ unsafe extern "C" {
 /// Llama a la función registrada con el marco; si no hay ninguna, no hace nada
 /// (la entrada vuelve igual).
 extern "C" fn despachar_aviso(marco: *mut MarcoAviso) {
-    let direccion = MANEJADOR.load(Ordering::Acquire);
+    let direccion = self::manejador().load(Ordering::Acquire);
     if direccion == 0 || marco.is_null() {
         return;
     }
-    // SEGURIDAD: `MANEJADOR` solo guarda direcciones de `Manejador` que
+    // SEGURIDAD: `Propios::manejador` solo guarda direcciones de `Manejador` que
     // `registrar` convirtió con `as usize`.
     let manejador = unsafe { mem::transmute::<usize, Manejador>(direccion) };
     // SEGURIDAD: el núcleo entrega en `rdi` la dirección de un `MarcoAviso`
@@ -95,14 +115,14 @@ extern "C" fn despachar_aviso(marco: *mut MarcoAviso) {
 
 /// Registra la función que atenderá los avisos de todos los hilos del proceso.
 pub fn registrar(manejador: Manejador) {
-    MANEJADOR.store(manejador as usize, Ordering::Release);
+    self::manejador().store(manejador as usize, Ordering::Release);
 }
 
 /// Activa el manejador registrado en el hilo actual. Con `pila_bytes > 0`
 /// mapea una pila alterna (con un mínimo de `PILA_MINIMA`) que se libera con
 /// `quitar` o al terminar el hilo; con 0 los avisos usan la pila del hilo.
 pub fn activar(pila_bytes: usize) -> Result<(), Error> {
-    if MANEJADOR.load(Ordering::Acquire) == 0 {
+    if manejador().load(Ordering::Acquire) == 0 {
         return Err(Error::EstadoIncorrecto);
     }
     // Si ya tenía una pila alterna se reemplaza.

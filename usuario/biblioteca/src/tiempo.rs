@@ -14,20 +14,36 @@ use core::sync::atomic::{AtomicUsize, Ordering, fence};
 
 use comun::llamadas::{self as interfaz, PaginaTiempo};
 
+use crate::compartido::estaticos;
 use crate::llamada;
 
-/// Valor de `PAGINA` mientras no se ha intentado obtener la página.
+/// Valor de `Propios::pagina` mientras no se ha intentado obtener la página.
 const SIN_INTENTAR: usize = 0;
-/// Valor de `PAGINA` si el núcleo no dio la página.
+/// Valor de `Propios::pagina` si el núcleo no dio la página.
 const NO_DISPONIBLE: usize = usize::MAX;
 
-/// Dirección de la página de tiempo (o uno de los dos valores especiales).
-static PAGINA: AtomicUsize = AtomicUsize::new(SIN_INTENTAR);
+/// Lo que guarda este archivo (`compartido`).
+pub(crate) struct Propios {
+    /// Dirección de la página de tiempo (o uno de los dos valores especiales).
+    pagina: AtomicUsize,
+}
+
+impl Propios {
+    pub(crate) const fn nuevos() -> Propios {
+        Propios { pagina: AtomicUsize::new(SIN_INTENTAR) }
+    }
+}
+
+/// Dirección guardada de la página.
+#[inline(always)]
+fn guardada() -> &'static AtomicUsize {
+    &estaticos().tiempo.pagina
+}
 
 /// Registra la dirección de la página de tiempo que trae el mensaje inicial.
 pub(crate) fn fijar_pagina(direccion: usize) {
     if direccion != 0 {
-        PAGINA.store(direccion, Ordering::Release);
+        guardada().store(direccion, Ordering::Release);
     }
 }
 
@@ -35,7 +51,7 @@ pub(crate) fn fijar_pagina(direccion: usize) {
 /// conoce su dirección, la pide al núcleo (y cierra la manija sobrante).
 #[inline]
 pub fn pagina() -> Option<&'static PaginaTiempo> {
-    let direccion = match PAGINA.load(Ordering::Acquire) {
+    let direccion = match guardada().load(Ordering::Acquire) {
         SIN_INTENTAR => pedir_pagina(),
         conocida => conocida,
     };
@@ -48,7 +64,7 @@ pub fn pagina() -> Option<&'static PaginaTiempo> {
     Some(unsafe { &*(direccion as *const PaginaTiempo) })
 }
 
-/// Pide la página al núcleo la primera vez; devuelve el nuevo valor de `PAGINA`.
+/// Pide la página al núcleo la primera vez; devuelve el valor que quedó guardado.
 #[cold]
 fn pedir_pagina() -> usize {
     let direccion = match llamada::pagina_tiempo() {
@@ -59,7 +75,7 @@ fn pedir_pagina() -> usize {
         }
         Err(_) => NO_DISPONIBLE,
     };
-    PAGINA.store(direccion, Ordering::Release);
+    guardada().store(direccion, Ordering::Release);
     direccion
 }
 

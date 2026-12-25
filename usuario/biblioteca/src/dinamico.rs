@@ -18,13 +18,36 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use comun::llamadas::{EntornoDinamico, RESERVA_BLOQUE_HILO, VERSION_ENTORNO_DINAMICO};
 
-static PRESENTE: AtomicBool = AtomicBool::new(false);
-static FINALIZAR: AtomicU64 = AtomicU64::new(0);
-static FINALIZADO: AtomicBool = AtomicBool::new(false);
-static TLS_TAMANO: AtomicU64 = AtomicU64::new(0);
-static TLS_ALINEACION: AtomicU64 = AtomicU64::new(64);
-static TLS_INICIAR: AtomicU64 = AtomicU64::new(0);
-static TP_PRINCIPAL: AtomicU64 = AtomicU64::new(0);
+use crate::compartido::estaticos;
+
+/// Lo que guarda este archivo (`compartido`).
+pub(crate) struct Propios {
+    presente: AtomicBool,
+    finalizar: AtomicU64,
+    finalizado: AtomicBool,
+    tls_tamano: AtomicU64,
+    tls_alineacion: AtomicU64,
+    tls_iniciar: AtomicU64,
+    tp_principal: AtomicU64,
+}
+
+impl Propios {
+    pub(crate) const fn nuevos() -> Propios {
+        Propios {
+            presente: AtomicBool::new(false),
+            finalizar: AtomicU64::new(0),
+            finalizado: AtomicBool::new(false),
+            tls_tamano: AtomicU64::new(0),
+            tls_alineacion: AtomicU64::new(64),
+            tls_iniciar: AtomicU64::new(0),
+            tp_principal: AtomicU64::new(0),
+        }
+    }
+}
+
+fn propios() -> &'static Propios {
+    &estaticos().dinamico
+}
 
 /// Guarda el entorno que llegó en `rdx`. `direccion = 0`: programa
 /// static-pie, no hay nada que guardar. Un entorno incoherente termina el
@@ -59,17 +82,17 @@ pub(crate) fn fijar(direccion: u64) {
             entorno.tls_tamano, alineacion, entorno.tls_iniciar, entorno.tp_principal
         );
     }
-    FINALIZAR.store(entorno.finalizar, Ordering::Relaxed);
-    TLS_TAMANO.store(entorno.tls_tamano, Ordering::Relaxed);
-    TLS_ALINEACION.store(alineacion, Ordering::Relaxed);
-    TLS_INICIAR.store(entorno.tls_iniciar, Ordering::Relaxed);
-    TP_PRINCIPAL.store(entorno.tp_principal, Ordering::Relaxed);
-    PRESENTE.store(true, Ordering::Release);
+    propios().finalizar.store(entorno.finalizar, Ordering::Relaxed);
+    propios().tls_tamano.store(entorno.tls_tamano, Ordering::Relaxed);
+    propios().tls_alineacion.store(alineacion, Ordering::Relaxed);
+    propios().tls_iniciar.store(entorno.tls_iniciar, Ordering::Relaxed);
+    propios().tp_principal.store(entorno.tp_principal, Ordering::Relaxed);
+    propios().presente.store(true, Ordering::Release);
 }
 
 /// `true` si el programa lo arrancó el cargador dinámico.
 pub fn presente() -> bool {
-    PRESENTE.load(Ordering::Acquire)
+    propios().presente.load(Ordering::Acquire)
 }
 
 /// Puntero de hilo del hilo principal que preparó el cargador (con
@@ -78,7 +101,7 @@ pub(crate) fn tp_principal() -> Option<usize> {
     if !presente() {
         return None;
     }
-    Some(TP_PRINCIPAL.load(Ordering::Relaxed) as usize)
+    Some(propios().tp_principal.load(Ordering::Relaxed) as usize)
 }
 
 /// Bytes de TLS bajo el puntero de hilo y alineación que pide el puntero de
@@ -88,8 +111,8 @@ pub fn tls() -> (usize, usize) {
         return (0, 64);
     }
     (
-        TLS_TAMANO.load(Ordering::Relaxed) as usize,
-        TLS_ALINEACION.load(Ordering::Relaxed) as usize,
+        propios().tls_tamano.load(Ordering::Relaxed) as usize,
+        propios().tls_alineacion.load(Ordering::Relaxed) as usize,
     )
 }
 
@@ -100,7 +123,7 @@ pub fn tls() -> (usize, usize) {
 /// `[tp - tls().0, tp + 8)` debe ser memoria escribible, en cero y de uso
 /// exclusivo de quien llama, y `tp` estar alineado a `tls().1`.
 pub(crate) unsafe fn tls_iniciar(tp: usize) {
-    let funcion = TLS_INICIAR.load(Ordering::Relaxed);
+    let funcion = propios().tls_iniciar.load(Ordering::Relaxed);
     if !presente() || funcion == 0 {
         return;
     }
@@ -116,8 +139,8 @@ pub(crate) unsafe fn tls_iniciar(tp: usize) {
 /// por otro camino (`Proceso::salir`) puede llamarla antes. Sin cargador
 /// dinámico no hace nada.
 pub fn finalizar() {
-    let funcion = FINALIZAR.load(Ordering::Relaxed);
-    if !presente() || funcion == 0 || FINALIZADO.swap(true, Ordering::AcqRel) {
+    let funcion = propios().finalizar.load(Ordering::Relaxed);
+    if !presente() || funcion == 0 || propios().finalizado.swap(true, Ordering::AcqRel) {
         return;
     }
     // SEGURIDAD: el cargador dinámico entregó en `finalizar` una

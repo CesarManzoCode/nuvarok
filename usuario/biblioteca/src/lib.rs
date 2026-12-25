@@ -26,6 +26,8 @@
 //! - `estadisticas`: recorrer y leer el árbol de estadísticas del núcleo.
 //! - `consola`: `escribir`, `print!`, `println!`, `eprint!`, `eprintln!`, colores.
 //! - `canal`, `puerto`: mensajes con manijas, llamadas con respuesta y paquetes.
+//! - `compartido`: los estáticos de la biblioteca, uno solo por proceso aunque
+//!   haya módulos de controlador con su copia.
 //! - `lanzar`: arranca otro programa desde su ELF en memoria, con mensaje
 //!   inicial (también uno que pide el cargador dinámico como intérprete).
 //!
@@ -44,6 +46,7 @@ pub use comun::volcado;
 
 pub mod avisos;
 pub mod canal;
+pub mod compartido;
 pub mod consola;
 pub mod dinamico;
 pub mod energia;

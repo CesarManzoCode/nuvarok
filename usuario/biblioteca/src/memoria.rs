@@ -39,6 +39,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use comun::llamadas::{Error, mapeo};
 
+use crate::compartido::estaticos;
 use crate::llamada::{self, Bruta};
 use crate::manija::{Espacio, Memoria};
 use crate::sinc::Mutex;
@@ -46,13 +47,39 @@ use crate::sinc::Mutex;
 /// Tamaño de página.
 pub const TAMANO_PAGINA: usize = 4096;
 
-/// Manija en bruto del espacio de direcciones propio (0 = todavía no se
-/// conoce). No cambia ni se cierra nunca: ver «Espacio propio».
-static ESPACIO: AtomicU32 = AtomicU32::new(0);
+/// Lo que guarda este archivo (`compartido`).
+pub(crate) struct Propios {
+    /// Manija en bruto del espacio de direcciones propio (0 = todavía no se
+    /// conoce). No cambia ni se cierra nunca: ver «Espacio propio».
+    espacio: AtomicU32,
+    clases: [EnSuLinea; CLASES],
+    /// Se toma con el candado de una clase tomado, nunca al revés.
+    region: Mutex<Reparto>,
+    guardados: Mutex<Guardados>,
+    /// Para avisar una sola vez que se pidió memoria sin espacio propio.
+    avisado_sin_espacio: AtomicBool,
+}
+
+impl Propios {
+    pub(crate) const fn nuevos() -> Propios {
+        Propios {
+            espacio: AtomicU32::new(0),
+            clases: [const { EnSuLinea(Mutex::new(Clase { libre: 0, actual: 0, fin: 0 })) }; CLASES],
+            region: Mutex::new(Reparto { actual: 0, fin: 0 }),
+            guardados: Mutex::new(Guardados { libres: [0; GRANDES], bytes: 0 }),
+            avisado_sin_espacio: AtomicBool::new(false),
+        }
+    }
+}
+
+#[inline(always)]
+fn propios() -> &'static Propios {
+    &estaticos().memoria
+}
 
 /// Registra la manija del espacio propio (la usa la entrada del programa).
 pub(crate) fn iniciar(espacio: Bruta) {
-    ESPACIO.store(espacio, Ordering::Release);
+    propios().espacio.store(espacio, Ordering::Release);
 }
 
 /// Entrega a la biblioteca el espacio de direcciones propio. La biblioteca se
@@ -64,7 +91,7 @@ pub fn fijar_espacio(espacio: Espacio) {
 
 /// Manija en bruto del espacio propio, 0 si no se conoce.
 pub fn espacio_bruto() -> Bruta {
-    ESPACIO.load(Ordering::Acquire)
+    propios().espacio.load(Ordering::Acquire)
 }
 
 /// Redondea hacia arriba a páginas; `None` si desborda.
@@ -293,7 +320,7 @@ impl Clase {
         // Los tramos miden un múltiplo del bloque: o cabe entero o no queda nada.
         if self.actual == self.fin {
             let tramo = TRAMO_MENOR.max(tamano * 4);
-            let Some(inicio) = REGION.tomar().tramo(tramo) else {
+            let Some(inicio) = propios().region.tomar().tramo(tramo) else {
                 return 0;
             };
             self.actual = inicio;
@@ -384,15 +411,6 @@ impl Guardados {
 #[repr(align(64))]
 struct EnSuLinea(Mutex<Clase>);
 
-static CLASES_LIBRES: [EnSuLinea; CLASES] =
-    [const { EnSuLinea(Mutex::new(Clase { libre: 0, actual: 0, fin: 0 })) }; CLASES];
-/// Se toma con el candado de una clase tomado, nunca al revés.
-static REGION: Mutex<Reparto> = Mutex::new(Reparto { actual: 0, fin: 0 });
-static GUARDADOS: Mutex<Guardados> = Mutex::new(Guardados { libres: [0; GRANDES], bytes: 0 });
-
-/// Para avisar una sola vez que se pidió memoria sin espacio propio.
-static AVISADO_SIN_ESPACIO: AtomicBool = AtomicBool::new(false);
-
 /// Clase de tamaño de una reserva; `None` si va por mapeo propio.
 fn clase_de(tamano: usize, alineacion: usize) -> Option<usize> {
     if alineacion > TAMANO_PAGINA {
@@ -442,7 +460,7 @@ impl Asignador {
             return (ptr::null_mut(), false);
         }
         if let Some(n) = grande_de(tamano) {
-            let bloque = GUARDADOS.tomar().sacar(n);
+            let bloque = propios().guardados.tomar().sacar(n);
             if bloque != 0 {
                 return (bloque as *mut u8, false);
             }
@@ -459,10 +477,10 @@ impl Asignador {
             }
             return;
         };
-        GUARDADOS.tomar().guardar(n, puntero as usize);
+        propios().guardados.tomar().guardar(n, puntero as usize);
         loop {
             // En su propia línea para desmapear sin el candado.
-            let sobrante = GUARDADOS.tomar().sobrante(n);
+            let sobrante = propios().guardados.tomar().sobrante(n);
             let Some((bloque, largo)) = sobrante else {
                 return;
             };
@@ -487,7 +505,7 @@ impl Asignador {
         }
         match clase_de(layout.size(), layout.align()) {
             Some(clase) => {
-                let bloque = CLASES_LIBRES[clase].0.tomar().reservar(CLASE_MENOR << clase);
+                let bloque = propios().clases[clase].0.tomar().reservar(CLASE_MENOR << clase);
                 (bloque as *mut u8, false)
             }
             None => self.reservar_grande(layout.size(), layout.align()),
@@ -497,7 +515,7 @@ impl Asignador {
 
 #[cold]
 fn avisar_sin_espacio() {
-    if !AVISADO_SIN_ESPACIO.swap(true, Ordering::Relaxed) {
+    if !propios().avisado_sin_espacio.swap(true, Ordering::Relaxed) {
         let _ = llamada::consola_escribir(
             "asignador: el programa no tiene espacio de direcciones propio \
              (falta papel::ESPACIO_PROPIO o memoria::fijar_espacio)\n",
@@ -515,7 +533,7 @@ unsafe impl GlobalAlloc for Asignador {
 
     unsafe fn dealloc(&self, puntero: *mut u8, layout: Layout) {
         match clase_de(layout.size(), layout.align()) {
-            Some(clase) => CLASES_LIBRES[clase].0.tomar().liberar(puntero as usize),
+            Some(clase) => propios().clases[clase].0.tomar().liberar(puntero as usize),
             None => self.liberar_grande(puntero, layout.size()),
         }
     }
