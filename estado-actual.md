@@ -469,7 +469,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
 - [ ] 30. Base para cualquier máquina
   - [ ] Elección automática por identificador, clase o ACPI, y carga bajo demanda con firmware comprimido
   - [ ] Conexión en caliente: ranuras PCIe, expulsión y funciones nuevas que se entregan
-  - [ ] IOMMU Intel VT-d con remapeo de interrupciones
+  - [~] IOMMU Intel VT-d con remapeo de interrupciones ([iommu](docs/declaraciones/iommu.md))
   - [ ] Virtualización Intel VT-x con EPT
   - [ ] Procesadores Intel y AMD de todas las generaciones: detección, mitigaciones, microcódigo, machine check
   - [ ] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA
