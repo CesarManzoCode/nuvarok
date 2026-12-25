@@ -438,7 +438,7 @@ impl Maquina {
     }
 
     /// Entradas de la tabla anidada que cubren `gpa`, de la raíz a la hoja
-    /// (para mostrarlas cuando el procesador las rechaza). No duerme.
+    /// (para mostrarlas cuando el procesador las rechaza). Puede dormir.
     pub fn entradas_anidadas(&self, gpa: u64) -> [u64; 5] {
         self.memoria.lock().tabla.entradas(gpa)
     }

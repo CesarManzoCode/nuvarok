@@ -174,7 +174,6 @@ struct Anfitrion {
 pub struct Salida {
     pub motivo: u32,
     pub calificacion: u64,
-    pub lineal: u64,
     pub fisica: u64,
     pub evento: u32,
     pub codigo_evento: u32,
@@ -191,6 +190,8 @@ pub enum Pendiente {
     Nada,
     /// Escritura del invitado a una trampa de MMIO.
     Escritura { gpa: u64 },
+    /// El procesador rechazó la tabla extendida en `gpa`: hay que mostrarla.
+    TablaMala { gpa: u64 },
     /// Escritura de CR0 o CR4 que el usuario no pidió ver.
     Cr { numero: u8, valor: u64, largo: u32 },
 }
@@ -588,7 +589,6 @@ unsafe fn leer_salida() -> Salida {
         Salida {
             motivo: vmx::leer(campo::MOTIVO) as u32,
             calificacion: vmx::leer(campo::CALIFICACION),
-            lineal: vmx::leer(campo::DIRECCION_LINEAL),
             fisica: vmx::leer(campo::DIRECCION_FISICA),
             evento: vmx::leer(campo::EVENTO_SALIDA) as u32,
             codigo_evento: vmx::leer(campo::CODIGO_SALIDA) as u32,

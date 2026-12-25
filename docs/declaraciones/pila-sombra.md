@@ -63,7 +63,7 @@ hilos de usuario. Investigación base:
   tomar el testigo antes de saltar a la salida común.
 - `sin_pila_sombra(f)`: con interrupciones apagadas, escribe un testigo de
   restauración, apaga S_CET, corre `f` y la reanuda en el mismo punto. La
-  usan los servicios de UEFI (`efi`), `VMRUN` (`virtualizacion`) y la
+  usan los servicios de UEFI (`efi`), la entrada al invitado (`virtualizacion`) y la
   suspensión a S3 (`energia`).
 
 ### Usuario

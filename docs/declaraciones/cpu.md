@@ -3,7 +3,7 @@ id: cpu
 tipo: declaracion
 capa: base
 codigo: nucleo/src/cpu/
-depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas, aparatos, errores, pila-sombra, seguridad]
+depende_de: [nucleo, comun, sinc, memoria, acpi, reloj, registro, fallos, tareas, llamadas, aparatos, errores, pila-sombra, seguridad, virtualizacion]
 decisiones: [D-011, D-029, D-035, D-045]
 errores: [E-008, E-281, E-292]
 zonas_protegidas:
@@ -302,6 +302,9 @@ declaración `nucleo`.
   escribe las bases del hilo, no duerme y no cambia de hilo ni de marco. Lo que
   necesite algo de eso va por la entrada común; por eso `#DB` desde usuario pasa
   a ella (E-281).
+- `detener_esta_cpu` y `parar_las_demas` sacan a su CPU de la operación VMX
+  de Intel (`virtualizacion::apagar_cpu`) antes que nada: dentro de ella no
+  atendería el INIT de un reinicio.
 - `fallos::nmi` debe llamar a `ipi::detener_esta_cpu()` si
   `ipi::parada_solicitada()`.
 - `tareas::al_volver_a_usuario` se llama con interrupciones apagadas y debe
@@ -320,7 +323,7 @@ declaración `nucleo`.
 - Con la pila sombra del núcleo encendida, nada puede cambiar el `rip` de un
   marco de interrupción del núcleo con una asignación directa: se usa
   `pila_sombra::cambiar_rip_de_marco`. Ni `call` sin `ret` (llenado del RSB),
-  ni código ajeno (UEFI, `VMRUN`, S3) corren sin `sin_pila_sombra`.
+  ni código ajeno (UEFI, un invitado, S3) corren sin `sin_pila_sombra`.
 - CR4.CET exige CR0.WP; con CR4.CET puesto, CR0.WP ya no se puede quitar.
 
 ## Pruebas

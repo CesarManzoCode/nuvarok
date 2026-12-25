@@ -193,14 +193,10 @@ impl RespaldoVmx {
             }
             causa::VIOLACION_EPT => self.atender_violacion(comun, vuelta),
             causa::MALA_CONFIGURACION_EPT => {
-                crate::error!(
-                    "virtualizacion: el procesador rechazó la tabla extendida de la máquina {} en {:#x}; entradas de la raíz a la hoja: {:#x?}",
-                    vuelta.maquina.id(),
-                    s.fisica,
-                    vuelta.maquina.entradas_anidadas(s.fisica)
-                );
+                // Leer la tabla toma un cerrojo durmiente: va fuera del ciclo.
                 self.fallo_anidado(comun, npf::PRESENTE | npf::RESERVADO, s.fisica);
-                Some(Motivo::Usuario)
+                self.pendiente = Pendiente::TablaMala { gpa: s.fisica };
+                Some(Motivo::Revisar)
             }
             causa::WBINVD => self.al_usuario(comun, salida::WBINVD, 0, 0, siguiente),
             causa::XSETBV => {
@@ -658,6 +654,8 @@ impl RespaldoVmx {
                 Ok(pdpte) => self.e.pdpte = pdpte,
                 Err(gpa) => {
                     self.fallo_anidado(comun, npf::RECORRIDO, gpa);
+                    // La última salida es vieja: no hay evento interrumpido.
+                    comun.detalle.info_interrupcion = 0;
                     return Ok(Some(Motivo::Usuario));
                 }
             }
@@ -666,6 +664,15 @@ impl RespaldoVmx {
         }
         match replace(&mut self.pendiente, Pendiente::Nada) {
             Pendiente::Nada => Ok(None),
+            Pendiente::TablaMala { gpa } => {
+                crate::error!(
+                    "virtualizacion: el procesador rechazó la tabla extendida de la máquina {} en {:#x}; entradas de la raíz a la hoja: {:#x?}",
+                    maquina.id(),
+                    gpa,
+                    maquina.entradas_anidadas(gpa)
+                );
+                Ok(Some(Motivo::Usuario))
+            }
             Pendiente::Escritura { gpa } => self.completar_escritura(comun, maquina, procesador, gpa),
             Pendiente::Cr { numero, valor, largo } => self.completar_cr(comun, maquina, numero, valor, largo),
         }

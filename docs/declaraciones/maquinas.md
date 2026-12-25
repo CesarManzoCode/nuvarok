@@ -37,7 +37,7 @@ de otro monitor ([D-011](../decisiones/D-011.md)).
 - `Maquina::nueva(Configuracion { recurso, memoria, procesadores, arranque,
   reiniciar_ante_triple_fallo })`: recurso con `TipoRecurso::Virtualizacion`,
   memoria múltiplo de 4 KiB de al menos 2 MiB, de 1 a 254 procesadores. Sin
-  SVM el error lleva `NoSoportado`.
+  SVM ni VT-x el error lleva `NoSoportado`.
 - `bus()` (agregar aparatos `AparatoVirtual` antes de `correr`), `memoria()`,
   `mensajes()` (MSI y MSI-X), `linea(gsi)` (una fuente por llamada; las del
   mismo GSI se suman; 2 es la IRQ 0), `serie()`, `ps2()`,
@@ -95,7 +95,7 @@ de disco) no arranca.
   pide `control::VENTANA`; con algo tapado por el TPR se interceptan las
   escrituras de CR8.
 - CPUID (`monitor/cpuid.rs`): el del anfitrión sin MONITOR, VMX/SVM,
-  rendimiento, XSAVES ni estado térmico o de energía, con la topología de la
+  los MSR de microcódigo de Intel, AMX, Key Locker, UINTR, PKS, rendimiento, XSAVES ni estado térmico o de energía, con la topología de la
   máquina (un hilo por núcleo) y la firma «NuvarokVMM».
 - MSR (`monitor/msr.rs`): APIC, x2APIC, TSC, plazo de TSC, EFER, PAT, MTRR,
   TSC_AUX y la configuración de AMD que un núcleo consulta; lo demás, #GP y
