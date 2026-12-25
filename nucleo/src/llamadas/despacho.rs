@@ -241,6 +241,8 @@ tabla_de_llamadas! {
     MedicionAnotar => medicion::medicion_anotar,
     MedicionLeer => medicion::medicion_leer,
     MedicionLlamadas => medicion::medicion_llamadas,
+    EnergiaMediciones => energia::energia_mediciones,
+    MemoriaPolitica => memoria::memoria_politica,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

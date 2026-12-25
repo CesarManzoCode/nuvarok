@@ -1,9 +1,9 @@
-//! Contadores de rendimiento del procesador (PMU extendida de AMD Zen).
+//! Contadores de rendimiento del procesador (PMU).
 //!
-//! Zen 3 tiene seis contadores de 48 bits por núcleo lógico: `PERF_CTL[n]` en
-//! el MSR `0xC0010200 + 2n` y `PERF_CTR[n]` en `0xC0010201 + 2n`. El núcleo no
-//! usa la PMU para nada propio (no hay muestreo por interrupción), así que se
-//! la presta entera a los programas con permiso `Mediciones`.
+//! Qué contadores hay y dónde va cada evento lo sabe `hardware`; aquí están los
+//! conjuntos y sus reglas. El núcleo no usa la PMU para nada propio (no hay
+//! muestreo por interrupción), así que se la presta entera a los programas con
+//! permiso `Mediciones`.
 //!
 //! # Qué se mide
 //! Un `Contadores` es un objeto del núcleo (`TipoObjeto::Contadores`) con hasta
@@ -15,16 +15,19 @@
 //!   donde ese hilo corre, si corre en alguna; si no, cuando entre a una.
 //!
 //! # Reglas
-//! - Un evento es el campo `PERF_CTL` sin sus bits de control: solo se admiten
-//!   evento (bits 0..=15 y 32..=35), `USR`, `OS`, `EDGE`, `INV`, `CNTMASK` y
-//!   `HG_ONLY`. El núcleo agrega `EN`, deja `INT` en 0 (nunca hay interrupción
-//!   por desborde) y si no se pidió ni `USR` ni `OS` cuenta ambos.
+//! - Un evento es el registro de control del procesador sin sus bits de
+//!   control: en AMD, evento (bits 0..=15 y 32..=35), `USR`, `OS`, `EDGE`,
+//!   `INV`, `CNTMASK` y `HG_ONLY`; en Intel, lo mismo sin los bits altos. Con
+//!   `evento_generico::MARCA` es un evento por su nombre y el núcleo pone el
+//!   código de cada procesador. El núcleo agrega `EN`, deja `INT` en 0 (nunca
+//!   hay interrupción por desborde) y si no se pidió ni `USR` ni `OS` cuenta
+//!   ambos.
 //! - Exclusividad: dos conjuntos sobre la misma CPU, uno de CPU y uno de hilo,
 //!   o dos sobre el mismo hilo, no pueden coexistir (`Ocupado`): comparten los
 //!   mismos registros. Dos conjuntos de hilos distintos sí, porque cada uno
 //!   está cargado solo mientras corre su hilo.
-//! - Los contadores son de 48 bits: cada lectura suma la diferencia módulo
-//!   2⁴⁸ con la lectura anterior, y el muestreador de `tiempos` pliega los
+//! - Los contadores son de 32 a 48 bits: cada lectura suma la diferencia módulo
+//!   su ancho con la lectura anterior, y el muestreador de `tiempos` pliega los
 //!   conjuntos cargados una vez por segundo para que ninguno dé la vuelta sin
 //!   que se note.
 //!
@@ -34,80 +37,88 @@
 //! que corren en otra CPU toman `estado`, así que `estado` se suelta antes de
 //! pedirlas.
 
+mod hardware;
+
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use comun::llamadas::{Error, TipoObjeto, derechos};
+use comun::llamadas::{Error, TipoObjeto, derechos, evento_generico};
 
-use crate::cpu::percpu::{self, MascaraCpus};
-use crate::cpu::registros::{self, cpuid, leer_msr};
+use crate::cpu::percpu::{self, MAX_CPUS, MascaraCpus, PorCpu};
 use crate::cpu::ipi;
 use crate::objetos::{Objeto, Senales, nuevo_id};
-use crate::sinc::Candado;
+use crate::sinc::{Candado, Una};
+use hardware::{Hardware, Puesto};
 
-/// Contadores por núcleo lógico.
+/// Eventos que caben en un conjunto.
 pub const CONTADORES: usize = 6;
-const MSR_CTL: u32 = 0xC001_0200;
-const MSR_CTR: u32 = 0xC001_0201;
-const BIT_USR: u64 = 1 << 16;
-const BIT_OS: u64 = 1 << 17;
-const BIT_EN: u64 = 1 << 22;
-/// Bits de un evento que los programas pueden fijar.
-const MASCARA_EVENTO: u64 = ((1 << 19) - 1) | (0x1FFF << 23) | (3 << 40);
-/// Los contadores son de 48 bits.
-const MASCARA_CONTADOR: u64 = (1 << 48) - 1;
 /// Valor de `cargado_en` cuando el conjunto no está en ninguna CPU.
 const SIN_CPU: usize = usize::MAX;
 
-/// La CPU tiene la PMU extendida (CPUID 0x80000001 ECX bit 23).
+/// Los contadores de cada CPU.
+static HARDWARE: PorCpu<Una<Hardware>> = PorCpu([const { Una::new() }; MAX_CPUS]);
+/// Hay contadores.
 static DISPONIBLE: AtomicBool = AtomicBool::new(false);
 /// Conjuntos de hilo registrados (para salir pronto de `al_cambiar_hilo`).
 static CONJUNTOS_DE_HILO: AtomicUsize = AtomicUsize::new(0);
 /// Todos los conjuntos vivos.
 static LIGADOS: Candado<Vec<Arc<Contadores>>> = Candado::new(Vec::new());
 
-/// Comprueba si hay PMU extendida y lo recuerda.
+/// Comprueba si hay contadores y lo recuerda.
 pub fn iniciar() {
-    let maximo = cpuid(0x8000_0000, 0).eax;
-    let hay = maximo >= 0x8000_0001 && cpuid(0x8000_0001, 0).ecx & (1 << 23) != 0;
-    DISPONIBLE.store(hay, Ordering::Release);
+    DISPONIBLE.store(Hardware::detectar().is_some(), Ordering::Release);
 }
 
-/// Eventos de `muestreo`, en el orden de `comun::medicion::Procesador`: ciclos sin
-/// dormir, instrucciones, fallos de la L2 (instrucciones y datos), recorridos de
-/// tablas por el TLB de datos y saltos mal adivinados.
+/// Los contadores de la CPU que ejecuta.
+fn aqui() -> Option<&'static Hardware> {
+    HARDWARE.actual().intentar_obtener()
+}
+
+/// `(generales, fijos, porcentajes)` de la CPU de arranque.
+pub fn cantidades() -> Option<(u32, u32, bool)> {
+    Hardware::detectar().map(|h| h.cantidades())
+}
+
+/// Eventos de `muestreo` en Zen, en el orden de `comun::medicion::Procesador`:
+/// ciclos sin dormir, instrucciones, fallos de la L2 (instrucciones y datos),
+/// recorridos de tablas por el TLB de datos y saltos mal adivinados.
 const EVENTOS_MUESTREO: [u64; 5] = [0x0076, 0x00C0, 0x0964, 0xF045, 0x00C3];
+/// Los mismos por su nombre; en el tercero, los fallos de la última caché. El
+/// recorrido de tablas no tiene evento común y queda en 0.
+const EVENTOS_MUESTREO_GENERICOS: [u64; 5] = [
+    evento_generico::MARCA | evento_generico::CICLOS as u64,
+    evento_generico::MARCA | evento_generico::INSTRUCCIONES as u64,
+    evento_generico::MARCA | evento_generico::FALLOS_CACHE as u64,
+    evento_generico::MARCA | evento_generico::NINGUNO as u64,
+    evento_generico::MARCA | evento_generico::SALTOS_FALLADOS as u64,
+];
 /// `muestreo` usa los contadores: no se prestan.
 static TOMADA: AtomicBool = AtomicBool::new(false);
+/// Dónde cuenta cada evento de `muestreo` en cada CPU.
+static PUESTOS_MUESTREO: PorCpu<Una<[Puesto; CONTADORES]>> = PorCpu([const { Una::new() }; MAX_CPUS]);
 
 /// Pone los contadores de esta CPU a contar para `muestreo`, hasta el apagado.
 pub fn tomar_cpu() {
-    if !disponible() {
-        return;
-    }
+    let Some(hardware) = aqui() else { return };
     TOMADA.store(true, Ordering::Relaxed);
-    for (n, evento) in EVENTOS_MUESTREO.iter().enumerate() {
-        let desplazamiento = 2 * n as u32;
-        // SEGURIDAD: la PMU extendida existe; se detiene el contador antes de
-        // ponerlo en 0 y el control solo lleva evento, `USR`, `OS` y `EN`.
-        unsafe {
-            registros::escribir_msr(MSR_CTL + desplazamiento, 0);
-            registros::escribir_msr(MSR_CTR + desplazamiento, 0);
-            registros::escribir_msr(MSR_CTL + desplazamiento, evento | BIT_USR | BIT_OS | BIT_EN);
-        }
-    }
+    let c = crate::cpu::caracteristicas::caracteristicas();
+    let eventos = if c.es_amd() && c.familia >= 0x17 { EVENTOS_MUESTREO } else { EVENTOS_MUESTREO_GENERICOS };
+    let mut puestos = [Puesto::Nada; CONTADORES];
+    hardware.repartir(&eventos, &mut puestos);
+    hardware.cargar(&puestos, &mut [0; CONTADORES]);
+    let _ = PUESTOS_MUESTREO.actual().iniciar(puestos);
 }
 
 /// Los contadores de `tomar_cpu` en esta CPU, o ceros si no hay PMU.
 pub fn leer_cpu() -> [u64; 5] {
-    if !disponible() {
-        return [0; 5];
+    match (aqui(), PUESTOS_MUESTREO.actual().intentar_obtener()) {
+        (Some(hardware), Some(puestos)) => core::array::from_fn(|n| hardware.valor(puestos[n])),
+        _ => [0; 5],
     }
-    core::array::from_fn(|n| leer_msr(MSR_CTR + 2 * n as u32) & MASCARA_CONTADOR)
 }
 
-/// `true` si esta máquina tiene los seis contadores extendidos.
+/// `true` si esta máquina tiene contadores que se pueden prestar.
 pub fn disponible() -> bool {
     DISPONIBLE.load(Ordering::Acquire)
 }
@@ -124,8 +135,10 @@ struct Estado {
     /// CPU donde los contadores están cargados ahora.
     cargado_en: usize,
     acumulado: [u64; CONTADORES],
-    /// Valor de cada `PERF_CTR` al cargar o al plegar por última vez.
+    /// Valor de cada contador al cargar o al plegar por última vez.
     base: [u64; CONTADORES],
+    /// Dónde cuenta cada evento en la CPU en que está cargado.
+    puestos: [Puesto; CONTADORES],
 }
 
 /// Conjunto de contadores de rendimiento (objeto del núcleo).
@@ -134,8 +147,7 @@ pub struct Contadores {
     id: u64,
     objetivo: Objetivo,
     cantidad: usize,
-    /// `PERF_CTL` de cada contador, ya con `EN` y sin `INT`.
-    controles: [u64; CONTADORES],
+    eventos: [u64; CONTADORES],
     estado: Candado<Estado>,
 }
 
@@ -152,17 +164,6 @@ impl Contadores {
         if eventos.is_empty() || eventos.len() > CONTADORES {
             return Err(Error::ArgumentoInvalido);
         }
-        let mut controles = [0u64; CONTADORES];
-        for (control, &evento) in controles.iter_mut().zip(eventos) {
-            if evento & !MASCARA_EVENTO != 0 {
-                return Err(Error::ArgumentoInvalido);
-            }
-            let mut valor = evento | BIT_EN;
-            if valor & (BIT_USR | BIT_OS) == 0 {
-                valor |= BIT_USR | BIT_OS;
-            }
-            *control = valor;
-        }
         let objetivo = match hilo_id {
             Some(id) => Objetivo::Hilo(id),
             None => {
@@ -172,17 +173,39 @@ impl Contadores {
                 Objetivo::Cpu(cpu)
             }
         };
+        // Un conjunto de CPU tiene que caber entero en la suya; uno de hilo, en
+        // algún tipo de núcleo.
+        let mut admitidos = false;
+        let mut mejor = 0;
+        for datos in percpu::todas() {
+            let indice = datos.indice();
+            if matches!(objetivo, Objetivo::Cpu(suya) if suya != indice) {
+                continue;
+            }
+            let Some(hardware) = HARDWARE.de(indice).and_then(Una::intentar_obtener) else { continue };
+            admitidos |= eventos.iter().all(|&e| hardware.admite(e));
+            mejor = mejor.max(hardware.repartir(eventos, &mut [Puesto::Nada; CONTADORES]));
+        }
+        if !admitidos {
+            return Err(Error::ArgumentoInvalido);
+        }
+        if mejor < eventos.len() {
+            return Err(Error::NoSoportado);
+        }
+        let mut propios = [0u64; CONTADORES];
+        propios[..eventos.len()].copy_from_slice(eventos);
         let conjunto = Arc::new(Contadores {
             senales: Senales::new(0),
             id: nuevo_id(),
             objetivo,
             cantidad: eventos.len(),
-            controles,
+            eventos: propios,
             estado: Candado::new(Estado {
                 habilitado: false,
                 cargado_en: SIN_CPU,
                 acumulado: [0; CONTADORES],
                 base: [0; CONTADORES],
+                puestos: [Puesto::Nada; CONTADORES],
             }),
         });
 
@@ -258,36 +281,24 @@ impl Contadores {
 
     /// Programa los contadores y empieza a contar aquí.
     fn cargar_aqui(&self, estado: &mut Estado) {
-        for indice in 0..self.cantidad {
-            let desplazamiento = 2 * indice as u32;
-            // SEGURIDAD: la PMU extendida existe (`disponible`); se detiene el
-            // contador antes de leer su valor base y de programarlo, y el valor
-            // de control solo lleva bits permitidos (`MASCARA_EVENTO`, `EN`).
-            unsafe {
-                registros::escribir_msr(MSR_CTL + desplazamiento, 0);
-                estado.base[indice] = leer_msr(MSR_CTR + desplazamiento) & MASCARA_CONTADOR;
-                registros::escribir_msr(MSR_CTL + desplazamiento, self.controles[indice]);
-            }
-        }
+        let Some(hardware) = aqui() else { return };
+        hardware.repartir(&self.eventos[..self.cantidad], &mut estado.puestos);
+        hardware.cargar(&estado.puestos[..self.cantidad], &mut estado.base);
         estado.cargado_en = percpu::indice();
     }
 
     /// Suma lo contado desde la última lectura.
     fn plegar_aqui(&self, estado: &mut Estado) {
-        for indice in 0..self.cantidad {
-            let actual = leer_msr(MSR_CTR + 2 * indice as u32) & MASCARA_CONTADOR;
-            let diferencia = actual.wrapping_sub(estado.base[indice]) & MASCARA_CONTADOR;
-            estado.acumulado[indice] = estado.acumulado[indice].wrapping_add(diferencia);
-            estado.base[indice] = actual;
+        if let Some(hardware) = aqui() {
+            hardware.plegar(&estado.puestos[..self.cantidad], &mut estado.base, &mut estado.acumulado);
         }
     }
 
     /// Pliega y detiene los contadores de esta CPU.
     fn descargar_aqui(&self, estado: &mut Estado) {
         self.plegar_aqui(estado);
-        for indice in 0..self.cantidad {
-            // SEGURIDAD: poner a 0 el control detiene el contador; 0 es válido.
-            unsafe { registros::escribir_msr(MSR_CTL + 2 * indice as u32, 0) };
+        if let Some(hardware) = aqui() {
+            hardware.descargar(&estado.puestos[..self.cantidad]);
         }
         estado.cargado_en = SIN_CPU;
     }
@@ -401,8 +412,8 @@ pub fn al_cambiar_hilo(saliente: u64, entrante: u64) {
     }
 }
 
-/// Pliega los conjuntos cargados en esta CPU (para que ninguno dé la vuelta de
-/// 48 bits sin que se note). Lo llama el muestreador una vez por segundo.
+/// Pliega los conjuntos cargados en esta CPU (para que ninguno dé la vuelta sin
+/// que se note). Lo llama el muestreador una vez por segundo.
 pub fn plegar_periodico() {
     let yo = percpu::indice();
     let Some(registro) = LIGADOS.try_lock() else {
@@ -417,14 +428,14 @@ pub fn plegar_periodico() {
     }
 }
 
-/// Deja detenidos los seis contadores de la CPU que ejecuta (el firmware pudo
-/// dejarlos corriendo). Se llama una vez por CPU al arrancar.
+/// Reconoce los contadores de la CPU que ejecuta y los deja detenidos (el
+/// firmware pudo dejarlos corriendo). Se llama una vez por CPU al arrancar.
 pub fn reiniciar_cpu() {
     if !disponible() {
         return;
     }
-    for indice in 0..CONTADORES as u32 {
-        // SEGURIDAD: la PMU extendida existe; escribir 0 en un control la detiene.
-        unsafe { registros::escribir_msr(MSR_CTL + 2 * indice, 0) };
+    if let Some(hardware) = Hardware::detectar() {
+        hardware.detener_todo();
+        let _ = HARDWARE.actual().iniciar(hardware);
     }
 }

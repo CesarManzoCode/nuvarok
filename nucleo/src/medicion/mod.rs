@@ -77,7 +77,11 @@ pub fn iniciar(info: &InfoArranque) {
         "medicion: barra {}, trazas {:#x}, PMU {}",
         if barra::activa() { "encendida" } else { "apagada" },
         traza::activas(),
-        if pmu::disponible() { "6 contadores" } else { "no disponible" }
+        match pmu::cantidades() {
+            Some((generales, 0, _)) => alloc::format!("{generales} contadores"),
+            Some((generales, fijos, _)) => alloc::format!("{generales} contadores y {fijos} fijos"),
+            None => alloc::string::String::from("no disponible"),
+        }
     );
 }
 

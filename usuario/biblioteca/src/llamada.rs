@@ -1863,6 +1863,52 @@ pub fn energia_info(recurso: Bruta) -> Result<InfoEnergia, Error> {
     Ok(info)
 }
 
+/// Energía, límites, temperatura y frecuencia del paquete de la CPU `cpu`.
+pub fn energia_medir(recurso: Bruta, cpu: u32) -> Result<interfaz::MedicionEnergia, Error> {
+    let mut m = interfaz::MedicionEnergia::default();
+    sys!(
+        Llamada::EnergiaMediciones,
+        recurso as u64,
+        interfaz::operacion_energia::LEER,
+        u64::from(cpu),
+        dir_mut(&mut m)
+    )
+    .nada()?;
+    Ok(m)
+}
+
+/// Fija un límite de potencia del paquete de la CPU `cpu`.
+pub fn energia_limitar(recurso: Bruta, cpu: u32, limite: &interfaz::LimitePotencia) -> Result<(), Error> {
+    sys!(
+        Llamada::EnergiaMediciones,
+        recurso as u64,
+        interfaz::operacion_energia::LIMITAR,
+        u64::from(cpu),
+        dir(limite)
+    )
+    .nada()
+}
+
+/// Tiempo que el procesador contó en cada estado de reposo de la CPU `cpu`.
+pub fn energia_residencias(recurso: Bruta, cpu: u32) -> Result<interfaz::ResidenciasEnergia, Error> {
+    let mut r = interfaz::ResidenciasEnergia::default();
+    sys!(
+        Llamada::EnergiaMediciones,
+        recurso as u64,
+        interfaz::operacion_energia::RESIDENCIAS,
+        u64::from(cpu),
+        dir_mut(&mut r)
+    )
+    .nada()?;
+    Ok(r)
+}
+
+/// De qué nodos sale la memoria de un hilo (0: el actual) o de un objeto de
+/// memoria. `modo` es de `politica_nodos`.
+pub fn memoria_politica(manija: Bruta, modo: u64, nodos: u64) -> Result<(), Error> {
+    sys!(Llamada::MemoriaPolitica, manija as u64, modo, nodos).nada()
+}
+
 /// `EnergiaAspm`: aplica `politica` (`politica_aspm::*`; `CONSULTAR` solo
 /// lee) y escribe el estado de cada enlace en `destino`. Devuelve cuántos
 /// enlaces hay (pueden ser más que `destino.len()`). `Hardware` si algún

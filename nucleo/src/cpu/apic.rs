@@ -133,13 +133,6 @@ fn programar_lvt(desplazamiento: u32, ultima: u32, vector: u8) -> bool {
     true
 }
 
-/// Entrega en `vector` el desborde de los contadores de rendimiento de esta
-/// CPU. El APIC enmascara la entrada al entregarla: el manejador la vuelve a
-/// programar. `false` si este APIC no la tiene.
-pub fn programar_lvt_rendimiento(vector: u8) -> bool {
-    programar_lvt(DESPL_LVT_RENDIMIENTO, 4, vector)
-}
-
 /// Entrega en `vector` los avisos térmicos de esta CPU. `false` si este APIC
 /// no tiene esa entrada.
 pub fn programar_lvt_termico(vector: u8) -> bool {

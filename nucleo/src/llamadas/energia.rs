@@ -6,13 +6,15 @@
 use alloc::vec::Vec;
 
 use comun::llamadas::{
-    EnlaceAspm, Error, InfoEnergia, InfoHibernacion, MAX_PROCESOS_HIBERNACION, PeticionHibernacion, PoliticaFrecuencia,
-    Suspension, TipoRecurso, derechos,
+    EnlaceAspm, Error, InfoEnergia, InfoHibernacion, MAX_PROCESOS_HIBERNACION, PeticionHibernacion, LimitePotencia,
+    MedicionEnergia, PoliticaFrecuencia, ResidenciaEnergia, ResidenciasEnergia, Suspension, TipoRecurso, derechos,
+    operacion_energia,
 };
 
 use super::objetos::{agregar_manija, con_manijas};
 use super::{Resultado, Salida, a_u32, argumentos, usuario};
 use crate::cpu::MarcoInterrupcion;
+use crate::cpu::percpu;
 use crate::energia;
 use crate::objetos::recurso;
 
@@ -61,6 +63,43 @@ pub fn energia_info(marco: &mut MarcoInterrupcion) -> Resultado {
     exigir_energia(manija)?;
     let info: InfoEnergia = energia::info();
     usuario::escribir(destino, &info)?;
+    Ok(Salida::NADA)
+}
+
+/// `EnergiaMediciones(recurso, operación, cpu, *dato) -> 0`.
+pub fn energia_mediciones(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [manija, operacion, cpu, dato, ..] = argumentos(marco);
+    exigir_energia(manija)?;
+    let cpu = a_u32(cpu)? as usize;
+    if percpu::de(cpu).is_none_or(|datos| !datos.en_linea()) {
+        return Err(Error::FueraDeRango);
+    }
+    match operacion {
+        operacion_energia::LEER => {
+            let mut medida = energia::medir(cpu)?;
+            if let Some(m) = crate::medicion::mediciones_cpu(cpu) {
+                medida.frecuencia_mhz = m.frecuencia_mhz;
+            }
+            usuario::escribir::<MedicionEnergia>(dato, &medida)?;
+        }
+        operacion_energia::LIMITAR => {
+            let limite: LimitePotencia = usuario::leer(dato)?;
+            energia::limitar_potencia(cpu, &limite)?;
+        }
+        operacion_energia::RESIDENCIAS => {
+            let mut todas = ResidenciasEnergia::default();
+            for (destino, (nombre, ns)) in todas.estados.iter_mut().zip(energia::residencias(cpu)) {
+                let mut r = ResidenciaEnergia { nombre: [0; 16], ns };
+                for (a, b) in r.nombre.iter_mut().zip(nombre.bytes()) {
+                    *a = b;
+                }
+                *destino = r;
+                todas.cantidad += 1;
+            }
+            usuario::escribir(dato, &todas)?;
+        }
+        _ => return Err(Error::ArgumentoInvalido),
+    }
     Ok(Salida::NADA)
 }
 
