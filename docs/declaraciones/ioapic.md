@@ -34,8 +34,8 @@ completo ([D-035](../decisiones/D-035.md)).
   entrega fija, destino físico. **La línea queda enmascarada**; se abre con
   `desenmascarar`. `Defecto` significa ISA (flanco, activo alto) para los GSI 0
   a 15 y PCI (nivel, activo bajo) para los demás. Vector menor que 0x10:
-  `ArgumentoInvalido`. Destino de 0xFF o más (no cabe en el IOAPIC sin remapeo
-  de interrupciones): `FueraDeRango`. GSI que ningún IOAPIC atiende:
+  `ArgumentoInvalido`. Destino de 0xFF o más sin remapeo de interrupciones (no
+  cabe en el IOAPIC): `FueraDeRango`. GSI que ningún IOAPIC atiende:
   `NoEncontrado`.
 - `enmascarar(gsi)`, `desenmascarar(gsi)`.
 - `eoi_nivel(gsi, vector)`: versión 0x20 o posterior, escribe el EOI directo;
@@ -44,7 +44,11 @@ completo ([D-035](../decisiones/D-035.md)).
 - `gsi_de_irq_isa(irq: u8) -> (u32, Disparo, Polaridad)`: aplica las
   sobrescrituras de la MADT (bus 0). Sin sobrescritura: el mismo número, flanco
   y activo alto. Nunca devuelve `Defecto`.
-- `cantidad() -> usize`: IOAPIC iniciados.
+- `cantidad() -> usize`: IOAPIC iniciados. `entradas_de(id) -> u32`: líneas de uno.
+- `fijar_remapeo(remapeo)`: la usa la IOMMU de Intel. Desde ahí `enrutar` pide a
+  `remapeo` la entrada de la línea y la escribe en formato remapeado (índice en
+  63:49 y 11, bit 48 en 1). Con una línea ya enrutada: `EstadoIncorrecto`. Con
+  AMD no se llama: su remapeo usa el formato de siempre.
 
 El par índice/dato de cada IOAPIC se protege con un candado único; el orden con
 otros candados: este es siempre el último que se toma.
@@ -63,8 +67,7 @@ Los cuerpos, mientras se cumplan estos contratos y los de [nucleo](nucleo.md).
 - El SCI de ACPI (`SCI_INT` de la FADT) es un GSI y suele tener sobrescritura
   a nivel y activo bajo; quien lo enruta debe usar la sobrescritura de la MADT
   y no suponer ISA.
-- Con APIC ID de 255 o más haría falta el remapeo de interrupciones de la
-  IOMMU; esta pieza no lo hace.
+- Con APIC ID de 255 o más hace falta el remapeo de Intel (`fijar_remapeo`).
 
 ## Pruebas
 - En la máquina real, tras `iniciar`, el registro muestra cada IOAPIC con su

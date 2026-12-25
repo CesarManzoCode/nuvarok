@@ -86,7 +86,7 @@ dan `NoSoportado`.
 - `hpet() -> Option<HpetAcpi>`: dirección, espacio, comparadores, contador de
   64 bits, fabricante, número y tic mínimo.
 - `regiones_ecam()` (MCFG) → `RegionEcam { base, segmento, bus_inicio, bus_fin }`.
-- `ivrs()`, `srat()`, `slit()`, `hest()`: la tabla completa; la interpreta
+- `ivrs()`, `dmar()`, `srat()`, `slit()`, `hest()`: la tabla completa; la interpreta
   otra pieza (`hest` la lee `aparatos` para saber qué errores de PCIe
   atiende primero el firmware).
 - `facs() -> Option<FacsRef>`: vectores de reactivación de 32 y 64 bits

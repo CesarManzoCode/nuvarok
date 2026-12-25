@@ -73,7 +73,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `llamadas/` | `llamadas` | tabla de llamadas, copia segura usuario↔núcleo |
 | `avisos/` | `avisos` | avisos asíncronos y modo huésped |
 | `aparatos/` | `aparatos` | PCI, MSI/MSI-X, interrupciones a usuario, DMA; ahorro de los enlaces PCIe en `aparatos/aspm.rs` (pieza `aspm`) |
-| `iommu/` | `iommu` | IOMMU AMD (AMD-Vi) |
+| `aparatos/iommu/` | `iommu` | IOMMU: AMD-Vi e Intel VT-d |
 | `energia/` | `energia` | reposo de CPU, frecuencia, suspensión, apagado, reinicio; hibernación en `energia/hibernacion.rs` (pieza `hibernacion`) |
 | `estadisticas/` | `estadisticas` | árbol de nodos con nombre con lo que el núcleo mide, listar y leer, sin candados con espera |
 | `efi.rs` | `efi` | servicios de ejecución de UEFI: `ResetSystem` como respaldo del reinicio y del apagado, y variables del firmware (NVRAM) |

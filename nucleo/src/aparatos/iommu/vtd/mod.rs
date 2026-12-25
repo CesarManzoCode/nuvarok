@@ -288,6 +288,7 @@ pub(super) fn preparar(tabla: &'static [u8], funciones: &mut [Funcion]) -> Optio
     }
     anotar_compartidos(funciones);
 
+    let funciones: &[Funcion] = funciones;
     let mut de_paso = Vec::new();
     let oculta_vaciado = rarezas::oculta_vaciado();
     for u in &mut unidades {

@@ -135,8 +135,8 @@ grandes y sin su código ([D-011](../decisiones/D-011.md),
   `ENTRAR` apaga por S5 (la imagen igual está en el disco).
 - Al restaurar: el cargador salta a `nuvarok_energia_reanudar_64` con el
   contexto de la CPU de arranque; la secuencia sigue por el camino de
-  despertar de S3 (IOAPIC, reloj desde el RTC, IOMMU vuelta a encender con
-  `iommu::reencender`, participantes, modo ACPI, secundarias con
+  despertar de S3 (IOMMU de Intel, IOAPIC, reloj desde el RTC, IOMMU de AMD
+  vuelta a encender con `iommu::reencender`, participantes, modo ACPI, secundarias con
   INIT-SIPI-SIPI) y `preparar` vuelve con `RESTAURADA` después de
   `despues_de_restaurar`: lee el buzón (sin servicios de ejecución si el
   cargador avisó que se perdieron: `efi::olvidar_servicios`), `_WAK(4)`,
@@ -262,8 +262,9 @@ restaura ni se arranca normal.
 - Servicios de ejecución de UEFI: valen solo si `SetVirtualAddressMap`
   acepta el mismo mapa; si no, el núcleo deja de llamarlos y el apagado y
   reinicio de respaldo se pierden hasta el próximo arranque normal.
-- La IOMMU se vuelve a encender solo al restaurar; tras una suspensión a RAM
-  (S3) sigue sin hacerse (falta en `energia`).
+- La IOMMU de AMD se vuelve a encender solo al restaurar; tras una suspensión a
+  RAM (S3) sigue sin hacerse ([iommu](iommu.md)). La de Intel se apaga antes de
+  entrar a S4.
 - Cancelación automática: la hacen `revisar_dueno` y su hilo. Toda vía nueva
   por la que un proceso deje de existir sin pasar por `Proceso::finalizar`, o
   todo tipo de recurso que no avise al cerrarse, deja una imagen sin dueño y

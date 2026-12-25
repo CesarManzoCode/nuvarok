@@ -50,8 +50,8 @@ pub(super) unsafe fn escribir_128(p: *mut u64, bajo: u64, alto: u64) {
     // SEGURIDAD: `cmpxchg16b` escribe solo los 16 bytes de `p` (lo garantiza el
     // que llama) y toda CPU con VT-d lo tiene. LLVM no deja usar rbx como
     // operando: se guarda en rsi y se devuelve (con registros fijos, para que
-    // ningún otro operando caiga en rbx). Si la comparación
-    // falla, rdx:rax quedan con lo que hay y se repite.
+    // ningún otro operando caiga en rbx). Si la comparación falla, rdx:rax
+    // quedan con lo que hay y se repite.
     unsafe {
         core::arch::asm!(
             "xchg rsi, rbx",
