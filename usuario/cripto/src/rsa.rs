@@ -1,5 +1,5 @@
-//! Verificación de firmas RSA (RFC 8017): PKCS#1 v1.5 y PSS, con módulos de
-//! 1024 a 8192 bits. Solo la parte pública.
+//! RSA (RFC 8017) con módulos de 1024 a 8192 bits: verificar y firmar, con
+//! PKCS#1 v1.5 y PSS.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -153,5 +153,92 @@ impl Publica {
             return false;
         }
         h.resumir(&[&[0u8; 8], resumen, &claro[ps + 1..]]) == esperado
+    }
+}
+
+/// Una clave privada RSA. Trabaja con el exponente privado entero (sin los
+/// primos sueltos): más lento, pero sin el fallo que delata un primo cuando una
+/// de las dos mitades sale mal.
+pub struct Privada {
+    publica: Publica,
+    d: Vec<u64>,
+}
+
+impl Privada {
+    /// Del módulo y los dos exponentes en orden de red.
+    pub fn nueva(n: &[u8], e: &[u8], d: &[u8]) -> Option<Privada> {
+        let publica = Publica::nueva(n, e)?;
+        let mut limbos = vec![0u64; publica.n.len()];
+        if !entero::de_bytes(d, &mut limbos) || entero::es_cero(&limbos) || !entero::menor(&limbos, &publica.n) {
+            return None;
+        }
+        Some(Privada { publica, d: limbos })
+    }
+
+    pub fn publica(&self) -> &Publica {
+        &self.publica
+    }
+
+    /// `em^d mod n`; comprueba el resultado con la clave pública antes de
+    /// soltarlo.
+    fn elevar(&self, em: &[u8]) -> Option<Vec<u8>> {
+        let mut m = vec![0u64; self.d.len()];
+        if !entero::de_bytes(em, &mut m) || !entero::menor(&m, &self.publica.n) {
+            return None;
+        }
+        let r = entero::potencia_secreta(&m, &self.d, &self.publica.n);
+        let mut firma = vec![0u8; self.publica.bits.div_ceil(8)];
+        entero::a_bytes(&r, &mut firma);
+        let vuelta = self.publica.elevar(&firma)?;
+        let sobra = vuelta.len().checked_sub(em.len())?;
+        (vuelta[..sobra].iter().all(|&b| b == 0) && &vuelta[sobra..] == em).then_some(firma)
+    }
+
+    pub fn firmar_pkcs1(&self, h: Hash, resumen: &[u8]) -> Option<Vec<u8>> {
+        let k = self.publica.bits.div_ceil(8);
+        let p = prefijo(h);
+        let relleno = k.checked_sub(p.len() + resumen.len() + 3)?;
+        if resumen.len() != h.largo() || relleno < 8 {
+            return None;
+        }
+        let mut em = vec![0xffu8; k];
+        em[0] = 0;
+        em[1] = 1;
+        em[2 + relleno] = 0;
+        em[3 + relleno..3 + relleno + p.len()].copy_from_slice(p);
+        em[3 + relleno + p.len()..].copy_from_slice(resumen);
+        self.elevar(&em)
+    }
+
+    /// PSS con MGF1 del mismo resumen; `sal` es azar nuevo, casi siempre del
+    /// largo del resumen.
+    pub fn firmar_pss(&self, h: Hash, resumen: &[u8], sal: &[u8]) -> Option<Vec<u8>> {
+        let l = h.largo();
+        let bits = self.publica.bits - 1;
+        let largo = bits.div_ceil(8);
+        if resumen.len() != l || largo < l + sal.len() + 2 {
+            return None;
+        }
+        let marca = h.resumir(&[&[0u8; 8], resumen, sal]);
+        let largo_db = largo - l - 1;
+        let mut em = vec![0u8; largo_db];
+        em[largo_db - sal.len() - 1] = 1;
+        em[largo_db - sal.len()..].copy_from_slice(sal);
+        for (i, parte) in em.chunks_mut(l).enumerate() {
+            let mascara = h.resumir(&[&marca, &(i as u32).to_be_bytes()]);
+            for (c, m) in parte.iter_mut().zip(mascara) {
+                *c ^= m;
+            }
+        }
+        em[0] &= 0xffu8 >> (8 * largo - bits);
+        em.extend_from_slice(&marca);
+        em.push(0xbc);
+        self.elevar(&em)
+    }
+}
+
+impl Drop for Privada {
+    fn drop(&mut self) {
+        crate::borrar_todo(&mut self.d);
     }
 }
