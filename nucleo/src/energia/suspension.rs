@@ -491,6 +491,7 @@ extern "C" fn reanudar_en_rust(contexto: *const ContextoCpu) {
     }
     super::reposo::preparar_esta_cpu();
     frecuencia::reaplicar_en_esta_cpu();
+    super::termico::iniciar_en_esta_cpu();
 }
 
 // --- Fases en cada CPU ----------------------------------------------------------------------

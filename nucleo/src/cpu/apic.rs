@@ -121,6 +121,31 @@ fn escribir(desplazamiento: u32, valor: u32) {
     }
 }
 
+// --- Avisos del propio procesador -------------------------------------------------------
+
+/// Pone la entrada `desplazamiento`, que existe si la última LVT es al menos
+/// `ultima`, a entregar en `vector`.
+fn programar_lvt(desplazamiento: u32, ultima: u32, vector: u8) -> bool {
+    if (leer(DESPL_VERSION) >> 16) & 0xFF < ultima {
+        return false;
+    }
+    escribir(desplazamiento, u32::from(vector));
+    true
+}
+
+/// Entrega en `vector` el desborde de los contadores de rendimiento de esta
+/// CPU. El APIC enmascara la entrada al entregarla: el manejador la vuelve a
+/// programar. `false` si este APIC no la tiene.
+pub fn programar_lvt_rendimiento(vector: u8) -> bool {
+    programar_lvt(DESPL_LVT_RENDIMIENTO, 4, vector)
+}
+
+/// Entrega en `vector` los avisos térmicos de esta CPU. `false` si este APIC
+/// no tiene esa entrada.
+pub fn programar_lvt_termico(vector: u8) -> bool {
+    programar_lvt(DESPL_LVT_TERMICO, 5, vector)
+}
+
 // --- Espacio extendido del APIC (AMD) -------------------------------------------------
 
 /// Registro de características extendidas (offset 0x400): bits 23:16 dicen

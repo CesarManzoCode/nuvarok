@@ -15,6 +15,7 @@
 mod apagado;
 mod eventos;
 mod frecuencia;
+mod hfi;
 pub mod hibernacion;
 mod plataforma;
 mod registros_acpi;
@@ -22,6 +23,7 @@ mod reposo;
 mod reposo_intel;
 mod suspension;
 mod temperatura;
+mod termico;
 
 use comun::llamadas::{Error, InfoEnergia};
 
@@ -37,6 +39,7 @@ pub use frecuencia::{
 pub use plataforma::{Participante, registrar_participante};
 pub use reposo::{EstadisticaEstadoC, MAX_ESTADOS_C, estadisticas as estadisticas_reposo, reposo, residencias};
 pub use suspension::suspender;
+pub use termico::frenadas;
 pub use temperatura::{leer_smn, temperatura_mc, ultima_lectura_mc};
 
 /// Estadísticas de energía de una CPU.
@@ -99,6 +102,7 @@ pub fn sci_atendidas() -> u64 {
 fn iniciar_cpu_remota(_dato: usize) {
     reposo::preparar_esta_cpu();
     frecuencia::iniciar_en_esta_cpu();
+    termico::iniciar_en_esta_cpu();
 }
 
 /// Inicia la parte de energía de esta CPU (frecuencia). `iniciar` la corre
@@ -129,7 +133,9 @@ pub fn iniciar() -> Result<(), Error> {
     if registros_acpi::listos() {
         anotar("eventos de ACPI", eventos::iniciar());
     }
+    anotar("avisos de calor", termico::iniciar());
     crate::cpu::ipi::llamar_en_todas(iniciar_cpu_remota, 0, true);
+    frecuencia::publicar_capacidades();
 
     match primero {
         Some(e) => Err(e),
