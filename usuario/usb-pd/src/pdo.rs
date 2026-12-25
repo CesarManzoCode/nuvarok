@@ -94,12 +94,24 @@ pub struct Perfil {
     /// Admite fuentes programables (PPS y AVS).
     pub programable: bool,
     pub comunica_usb: bool,
+    /// Lo declarado por escalón: (mV, mA), en cualquier orden; (0, 0) libre.
+    pub escalones: [(u32, u32); 11],
 }
 
 impl Perfil {
     /// Sin nada declarado: 5 V y la corriente por omisión.
     pub const fn seguro() -> Perfil {
-        Perfil { mv_max: 5_000, ma_max: SEGURO_MA, mw_max: 2_500, mw_necesarios: 0, programable: false, comunica_usb: true }
+        let mut escalones = [(0, 0); 11];
+        escalones[0] = (5_000, SEGURO_MA);
+        Perfil { mv_max: 5_000, ma_max: SEGURO_MA, mw_max: 2_500, mw_necesarios: 0, programable: false, comunica_usb: true, escalones }
+    }
+
+    /// La corriente que se admite a `mv`: la declarada en el escalón de esa
+    /// tensión o en el primero de más tensión, sin pasar de `ma_max`. Por
+    /// encima de todo escalón, nada.
+    pub fn ma_a(&self, mv: u32) -> u32 {
+        let escalon = self.escalones.iter().filter(|e| e.0 >= mv).min_by_key(|e| e.0);
+        escalon.map_or(0, |e| e.1.min(self.ma_max))
     }
 
     /// Admite más de lo que da SPR: se entra en EPR.
@@ -127,7 +139,7 @@ impl Perfil {
         if self.mv_max > 5_000 {
             banderas |= bandera::SUSPENSION_O_MAS;
         }
-        let corriente = |mv: u32| self.ma_max.min(self.mw_max.saturating_mul(1000) / mv).min(5_000);
+        let corriente = |mv: u32| self.ma_a(mv).min(self.mw_max.saturating_mul(1000) / mv).min(5_000);
         let mut lista = alloc::vec![Pdo::fija(5_000, corriente(5_000), banderas)];
         let alta = self.mv_max.min(SPR_MV);
         if alta >= 9_000 {
@@ -170,7 +182,6 @@ pub struct Contexto {
 pub fn elegir(pdos: &[u32], perfil: &Perfil, ctx: Contexto) -> Option<Peticion> {
     let mv_tope = if ctx.mv_usuario != 0 { perfil.mv_max.min(ctx.mv_usuario) } else { perfil.mv_max }.max(5_000);
     let ma_cable = if ctx.ma_cable == 0 { 3_000 } else { ctx.ma_cable };
-    let ma_tope = perfil.ma_max.min(ma_cable).min(5_000);
     let mut mejor: Option<(u32, bool, u32, usize, u32)> = None; // (mw, fijo, mv, índice, ma)
     for (i, &crudo) in pdos.iter().enumerate().take(11) {
         let pdo = Pdo::leer(crudo);
@@ -201,7 +212,7 @@ pub fn elegir(pdos: &[u32], perfil: &Perfil, ctx: Contexto) -> Option<Peticion> 
             _ => ma,
         };
         let paso_ma = if programable { 50 } else { 10 };
-        let toma = ma_pdo.min(ma_tope).min(perfil.mw_max.saturating_mul(1000) / mv.max(1)) / paso_ma * paso_ma;
+        let toma = ma_pdo.min(perfil.ma_a(mv)).min(ma_cable).min(5_000).min(perfil.mw_max.saturating_mul(1000) / mv.max(1)) / paso_ma * paso_ma;
         let potencia = (mv.saturating_mul(toma) / 1000).min(mw);
         let candidato = (potencia, !programable, mv, i, toma);
         let gana = match mejor {

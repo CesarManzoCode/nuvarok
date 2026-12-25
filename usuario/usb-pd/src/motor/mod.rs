@@ -61,6 +61,8 @@ pub struct Config {
     pub doble_datos: bool,
     /// Asignaciones de pines de DisplayPort que la placa conecta (0 = sin DP).
     pub dp_pines: u8,
+    /// Entrar en DisplayPort en cuanto el otro lado lo ofrezca.
+    pub dp_automatico: bool,
     pub tbt: bool,
     pub usb4: bool,
 }
@@ -296,6 +298,14 @@ impl Motor {
     pub fn conectado(&self) -> bool {
         self.fase != Fase::Desconectado
     }
+    /// En medio de un canje o de un reinicio duro: VBUS y CC pueden
+    /// desaparecer sin que se haya desconectado nada.
+    pub fn en_transicion(&self) -> bool {
+        self.fase == Fase::Recuperando
+            || matches!(self.espera, Some(Espera::AceptaEnergia | Espera::FuenteApagada | Espera::FuenteEncendida))
+            || matches!(self.paso, Paso::QuitarVbusParaCanje | Paso::AvisarApagada | Paso::AvisarEncendida)
+    }
+
     pub fn en_epr(&self) -> bool {
         self.epr
     }

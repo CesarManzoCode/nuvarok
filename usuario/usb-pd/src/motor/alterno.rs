@@ -202,7 +202,7 @@ impl Motor {
                 self.conocido.modos.push((c.svid, vdos.to_vec()));
                 self.suceso(Suceso::Modos);
                 // Como cualquier sistema, la pantalla se enciende sola.
-                if c.svid == SVID_DP && self.conf.dp_pines != 0 && !self.conocido.usb4 {
+                if c.svid == SVID_DP && self.conf.dp_automatico && self.conf.dp_pines != 0 && !self.conocido.usb4 {
                     let pos = vdos.iter().position(|&v| vdm::dp_pines_del_receptor(v) & self.conf.dp_pines != 0);
                     if let Some(p) = pos {
                         self.intenciones.push_back(Intencion::Entrar(SVID_DP, (p + 1).min(7) as u8));
