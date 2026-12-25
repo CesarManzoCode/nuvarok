@@ -413,7 +413,7 @@ fn revisar_dueno() {
 /// Congela los hilos de todos los procesos salvo los de `quedan` y los del
 /// núcleo. Devuelve las suspensiones (soltarlas descongela) y cuántos
 /// procesos tocó.
-fn congelar(quedan: &[u64]) -> Result<(Vec<Arc<Suspension>>, u32), Error> {
+pub(super) fn congelar(quedan: &[u64]) -> Result<(Vec<Arc<Suspension>>, u32), Error> {
     let procesos: Vec<Arc<Proceso>> = tareas::grupo_raiz().procesos_de_todo()?;
     let mut suspensiones = Vec::new();
     let mut congelados = 0u32;

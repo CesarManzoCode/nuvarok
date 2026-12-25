@@ -94,6 +94,11 @@ pub fn mapear_identidad(d: &Dominio, r: &RangoFirmware) -> Result<(), Error> {
     }
 }
 
+/// `true` si `[base, fin)` toca los registros de alguna unidad encendida.
+pub fn toca_registros(base: u64, fin: u64) -> bool {
+    amd::toca_registros(base, fin) || vtd::toca_registros(base, fin)
+}
+
 /// Pone a la función en `dominio`, o la vuelve a lo de arranque (`None`), e
 /// invalida lo que la unidad tenía guardado de ella.
 pub fn poner_dominio(f: &Funcion, dominio: Option<&Dominio>) -> Result<(), Error> {

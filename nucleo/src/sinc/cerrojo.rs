@@ -77,6 +77,27 @@ impl<T: ?Sized> Cerrojo<T> {
             .map(|_| GuardaCerrojo { cerrojo: self, marca })
     }
 
+    /// Suelta el cerrojo que el hilo actual tiene por una guarda viva, para
+    /// que lo use otro mientras este espera algo.
+    ///
+    /// # Seguridad
+    /// El hilo actual tiene el cerrojo, y ni él ni nadie que use su guarda
+    /// toca el valor hasta que `retomar_prestado` vuelva; el valor queda
+    /// coherente para otro dueño.
+    pub(crate) unsafe fn soltar_prestado(&self) {
+        let yo = tareas::hilo_actual_crudo();
+        self.soltar(if yo.is_null() { ARRANQUE } else { yo as usize });
+    }
+
+    /// Vuelve a tomar el cerrojo soltado con `soltar_prestado`: la guarda de
+    /// antes vuelve a valer y lo suelta al salir.
+    ///
+    /// # Seguridad
+    /// Solo después de `soltar_prestado`, en el mismo hilo, una vez.
+    pub(crate) unsafe fn retomar_prestado(&self) {
+        core::mem::forget(self.lock());
+    }
+
     /// Indica si alguien lo tiene (solo informativo).
     pub fn esta_tomado(&self) -> bool {
         self.palabra.load(Ordering::Relaxed) != 0

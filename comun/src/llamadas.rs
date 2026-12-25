@@ -219,6 +219,9 @@ pub enum TipoObjeto {
     /// gdb o del monitor. Se ve `LEGIBLE` cuando el núcleo tiene bytes para
     /// entregar.
     TransporteDepuracion = 23,
+    /// Aparato que solo describe ACPI, entregado en exclusiva
+    /// (`AcpiAparatoAbrir`, ver `aparatos_acpi`).
+    AparatoAcpi = 25,
 }
 
 /// Derechos de una manija (bits).
@@ -951,10 +954,29 @@ pub enum Llamada {
     /// `medicion::cuenta`, las veces y los ns en total, desde el arranque y entre
     /// todas las CPU.
     MedicionLlamadas = 277,
+
+    // --- Aparatos que solo describe ACPI (formatos en `crate::aparatos_acpi`) ----------
+    /// (recurso, indice, *InfoAparatoAcpi) -> 0; rdx = cantidad. El índice 0
+    /// vuelve a leer la lista; fuera de rango es `NoEncontrado`.
+    AcpiAparatoInfo = 278,
+    /// (recurso, *ruta, largo) -> manija del aparato. Un solo dueño a la vez.
+    AcpiAparatoAbrir = 279,
+    /// (aparato, *PedidoEvaluar) -> bytes del resultado. `BuferChico` con el
+    /// tamaño en rdx: el método ya se ejecutó.
+    AcpiAparatoEvaluar = 280,
+    /// (aparato, clase, indice, *buf, largo) -> según `clase_recurso`.
+    AcpiAparatoRecurso = 281,
+    /// (aparato, orden, a, b, c) -> según `orden`.
+    AcpiAparatoOperar = 282,
+    /// (aparato, espacio) -> manija de un canal por donde llegan los accesos
+    /// del AML a ese espacio que son de este aparato. Cerrarlo deja de atender.
+    AcpiEspacioAtender = 283,
+    /// (recurso, *InfoReposoActivo) -> 0.
+    AcpiReposoInfo = 284,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 278;
+pub const CANTIDAD_LLAMADAS: usize = 294;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -1460,6 +1482,9 @@ pub mod paquete {
     /// Un respaldo de memoria tiene pedidos por tomar (`RespaldoTomar`);
     /// `datos[0]` = pedidos en ese momento.
     pub const RESPALDO: u32 = 12;
+    /// El controlador de unos pines tiene cambios por hacer
+    /// (`aparatos_acpi::orden::GPIO_CAMBIO`). Sin datos.
+    pub const GPIO: u32 = 25;
 }
 
 /// Qué pide el núcleo a un respaldo de memoria (`PedidoRespaldo::tipo`).
@@ -1952,7 +1977,8 @@ pub mod valor_acpi {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Suspension {
-    /// Estado de reposo de ACPI (3 = S3).
+    /// Estado de reposo de ACPI (3 = S3), o `aparatos_acpi::suspension::*`
+    /// (0 = reposo activo, 0xFF = el que prefiere la máquina).
     pub estado: u32,
     /// Segundos hasta despertar por la alarma del reloj (0 = solo por evento).
     pub despertar_segundos: u32,

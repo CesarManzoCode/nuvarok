@@ -158,6 +158,14 @@ su código ([D-035](../decisiones/D-035.md)).
   filas de la región de texto, sin la barra. `ConsolaEscribir` deja en el
   registro el texto sin sus secuencias.
 
+- `acpi.rs`: `AcpiAparatoInfo` (278; `rdx` = cantidad), `AcpiAparatoAbrir`
+  (279), con el recurso `Acpi`; `AcpiAparatoEvaluar` (280, `ESCRIBIR`; con
+  `BuferChico` el método ya corrió), `AcpiAparatoRecurso` (281, `MAPEAR`; la
+  plantilla, `LEER`), `AcpiAparatoOperar` (282, `ESCRIBIR`) y
+  `AcpiEspacioAtender` (283, `ADMINISTRAR`) sobre la manija `AparatoAcpi`
+  (tipo 25); `AcpiReposoInfo` (284) con el recurso `Energia`. 279 y 283 están
+  en `PRIVILEGIADAS`. Detalle en [aparatos](aparatos.md) y [energia](energia.md).
+
 - `respaldo.rs`: respaldo de la memoria anónima (declaración
   [memoria](memoria.md)). `RespaldoCrear` (260; recurso, puerto con `ESCRIBIR`,
   clave, ranuras, prioridad → manija), que además deja al proceso crítico para

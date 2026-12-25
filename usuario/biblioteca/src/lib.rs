@@ -11,6 +11,8 @@
 //! `nv::interfaz::senales`, `nv::interfaz::derechos`…).
 //!
 //! # Módulos
+//! - `acpi`: aparatos que solo describe ACPI: valores, recursos, métodos,
+//!   energía, pines y espacios que atiende un controlador.
 //! - `llamada`: `syscall0` … `syscall6` y una función tipada por cada llamada.
 //! - `manija`: `Manija` con dueño y un tipo envoltorio por tipo de objeto.
 //! - `entrada`: `programa!`, `Inicio` y el arranque del programa.
@@ -44,6 +46,7 @@ pub use comun::llamadas as interfaz;
 /// Formato del volcado de memoria de un fallo del núcleo (`comun::volcado`).
 pub use comun::volcado;
 
+pub mod acpi;
 pub mod avisos;
 pub mod canal;
 pub mod compartido;
@@ -63,10 +66,11 @@ pub mod puerto;
 pub mod sinc;
 pub mod tiempo;
 
+pub use acpi::AparatoAcpi;
 pub use comun::llamadas::Error;
 pub use entrada::Inicio;
 pub use manija::{
-    Aparato, Canal, Contadores, DominioDma, Espacio, Evento, Excepcion, Fijacion, Grupo, Hilo,
+    Aparato, Canal, Contadores, DominioDma, EntregaAcpi, Espacio, Evento, Excepcion, Fijacion, Grupo, Hilo,
     Manija, MaquinaVirtual, Memoria, Paginador, ParEventos, ProcesadorVirtual, Proceso, Puerto,
     Recurso, Respaldo, Suspension, Temporizador, TransporteDepuracion, VariableEfi,
 };

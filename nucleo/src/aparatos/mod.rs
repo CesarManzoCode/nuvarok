@@ -5,8 +5,9 @@
 //! con la IOMMU (todo bloqueado hasta que se entregue), y entrega a quien
 //! tenga el recurso `Aparatos` cada función con su configuración, sus BAR
 //! como memoria física, sus interrupciones como objetos y un dominio de DMA
-//! propio. Ver `docs/declaraciones/aparatos.md`.
+//! propio. Los aparatos que solo describe ACPI se entregan en `acpi`. Ver `docs/declaraciones/aparatos.md`.
 
+pub mod acpi;
 pub mod aparato;
 pub mod aspm;
 pub mod clases;
@@ -28,6 +29,7 @@ use alloc::vec::Vec;
 
 use comun::llamadas::{Error, InfoAparato, InfoBar, SIN_PADRE};
 
+pub use acpi::AparatoAcpi;
 pub use aparato::Aparato;
 pub use dma::{DominioDma, FijacionDma};
 pub use interrupcion::InterrupcionUsuario;

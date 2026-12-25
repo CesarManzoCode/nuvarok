@@ -4,14 +4,17 @@
 //! IDT; cada uno tiene una ranura por CPU, así que el mismo vector sirve a
 //! interrupciones distintas en CPU distintas. Una ranura apunta a lo que la
 //! recibe: una interrupción de mensaje (MSI o MSI-X) o una línea del IOAPIC,
-//! que puede tener varios INTx (compartida) o una sola interrupción de la
-//! plataforma (exclusiva).
+//! que puede tener varios INTx y líneas de aparatos ACPI (compartida) o una
+//! sola interrupción de la plataforma (exclusiva). La de un pin GPIO no tiene
+//! ranura: la dispara el controlador de los pines desde modo usuario.
 //!
 //! Al dispararse, la interrupción anota el instante, activa `LEGIBLE` y, si
 //! está vinculada a un puerto, encola su paquete reservado: nada pide memoria
 //! dentro de la interrupción. Lo que es por nivel queda apagado en su origen
 //! (INTx con el bit del comando, línea de la plataforma con la máscara del
-//! IOAPIC, GPE con su habilitación) hasta que el dueño confirma.
+//! IOAPIC, GPE con su habilitación, pin con lo que le pide a su controlador)
+//! hasta que el dueño confirma. Una línea compartida con aparatos ACPI, que
+//! no tienen cómo decir cuál la pidió, se abre cuando confirmaron todos.
 //!
 //! Orden de candados: estado de la función → estado de la interrupción →
 //! líneas → asignación de ranuras → ranura → candado de acceso de la función
@@ -218,6 +221,8 @@ pub enum Fuente {
     Intx { funcion: usize },
     Gsi { gsi: u32 },
     Gpe { numero: u32 },
+    /// Un pin de un controlador GPIO de modo usuario (`aparatos::acpi`).
+    Gpio { controlador: u64, pin: u32 },
 }
 
 struct EstadoInterrupcion {
@@ -240,6 +245,8 @@ pub struct InterrupcionUsuario {
     fuente: Fuente,
     /// Hay que confirmar cada disparo (por nivel).
     nivel: bool,
+    /// Saca al sistema del reposo activo.
+    despierta: AtomicBool,
     estado: Candado<EstadoInterrupcion>,
 }
 
@@ -250,6 +257,7 @@ impl InterrupcionUsuario {
             senales: Senales::new(0),
             fuente,
             nivel,
+            despierta: AtomicBool::new(false),
             estado: Candado::new(EstadoInterrupcion {
                 disparos: 0,
                 instante: 0,
@@ -266,21 +274,41 @@ impl InterrupcionUsuario {
         self.fuente
     }
 
+    /// La interrupción de un pin GPIO; su controlador la arma y la dispara.
+    pub(super) fn de_pin(controlador: u64, pin: u32, nivel: bool) -> Arc<InterrupcionUsuario> {
+        InterrupcionUsuario::nueva(Fuente::Gpio { controlador, pin }, nivel)
+    }
+
+    /// Desde ahora sus disparos sacan (o no) al sistema del reposo activo.
+    pub(super) fn fijar_despertar(&self, activo: bool) {
+        self.despierta.store(activo, Ordering::Relaxed);
+    }
+
     /// Registra un disparo. Corre dentro de la interrupción.
-    fn disparar(&self) {
+    pub(super) fn disparar(&self) {
+        self.disparar_con(|| {});
+    }
+
+    /// Igual que `disparar`; llama a `queda_esperando` (con el estado tomado)
+    /// si desde ahora falta una confirmación que antes no faltaba.
+    fn disparar_con(&self, queda_esperando: impl FnOnce()) {
         if let Fuente::Msi { funcion: indice, .. } | Fuente::MsiX { funcion: indice, .. } | Fuente::Intx { funcion: indice } =
             self.fuente
             && let Some(f) = funcion(indice)
         {
             f.interrupciones.fetch_add(1, Ordering::Relaxed);
         }
+        if self.despierta.load(Ordering::Relaxed) {
+            crate::energia::reposo_activo::despertar(crate::energia::reposo_activo::Causa::Aparato);
+        }
         let ahora = crate::reloj::monotonico();
         let mut e = self.estado.lock();
         if e.revocada {
             return;
         }
-        if self.nivel {
+        if self.nivel && !e.esperando_confirmacion {
             e.esperando_confirmacion = true;
+            queda_esperando();
         }
         e.instante = ahora;
         match &e.vinculo {
@@ -339,8 +367,12 @@ impl InterrupcionUsuario {
                 }
                 Ok(())
             }
-            Fuente::Gsi { gsi } => ioapic::desenmascarar(gsi),
+            Fuente::Gsi { gsi } => match &e.linea {
+                Some(l) => l.confirmada(),
+                None => ioapic::desenmascarar(gsi),
+            },
             Fuente::Gpe { numero } => gpe::rearmar(numero),
+            Fuente::Gpio { controlador, pin } => super::acpi::gpio::abrir(controlador, pin),
             Fuente::Msi { .. } | Fuente::MsiX { .. } => Ok(()),
         }
     }
@@ -379,7 +411,7 @@ impl InterrupcionUsuario {
                 self.mover_mensaje(f, &mut est, indice, permitidas)
             }
             Fuente::Intx { .. } | Fuente::Gsi { .. } => self.mover_linea(permitidas),
-            Fuente::Gpe { .. } => Err(Error::NoSoportado),
+            Fuente::Gpe { .. } | Fuente::Gpio { .. } => Err(Error::NoSoportado),
         }
     }
 
@@ -461,14 +493,14 @@ impl InterrupcionUsuario {
     /// vínculo, y despierta a quien espera (`PAR_CERRADO`). Si es de una
     /// función, `est` es el estado de esa función ya tomado.
     pub(super) fn revocar_con(&self, est: Option<&mut EstadoFuncion>) {
-        let (destino, vinculo, linea) = {
+        let (destino, vinculo, linea, esperaba) = {
             let mut e = self.estado.lock();
             if e.revocada {
                 return;
             }
             e.revocada = true;
-            e.esperando_confirmacion = false;
-            (e.destino.take(), e.vinculo.take(), e.linea.take())
+            let esperaba = core::mem::take(&mut e.esperando_confirmacion);
+            (e.destino.take(), e.vinculo.take(), e.linea.take(), esperaba)
         };
         self.senales.activar(senales::PAR_CERRADO);
         match (self.fuente, est) {
@@ -495,10 +527,15 @@ impl InterrupcionUsuario {
                 }
             }
             (Fuente::Gpe { numero }, _) => gpe::soltar(numero),
+            (Fuente::Gpio { controlador, pin }, _) => super::acpi::gpio::desarmar(controlador, pin, self.id),
             _ => {}
         }
         if let Some(l) = linea {
             l.quitar(self);
+            if esperaba && !l.exclusiva && matches!(self.fuente, Fuente::Gsi { .. }) {
+                // Los demás de la línea no esperan a quien ya no está.
+                let _ = l.confirmada();
+            }
         }
         if let Some(d) = destino {
             liberar(d);
@@ -521,7 +558,7 @@ impl InterrupcionUsuario {
                     None => self.revocar_con(None),
                 }
             }
-            Fuente::Gsi { .. } | Fuente::Gpe { .. } => self.revocar_con(None),
+            Fuente::Gsi { .. } | Fuente::Gpe { .. } | Fuente::Gpio { .. } => self.revocar_con(None),
         }
     }
 }
@@ -828,6 +865,12 @@ pub struct LineaGsi {
     sin_reclamar: AtomicU32,
     /// Se enmascaró por interrupciones que nadie reclamó.
     cortada: AtomicBool,
+    /// Confirmaciones que faltan para volver a abrir una línea compartida.
+    por_confirmar: AtomicU32,
+    /// Tiene algún miembro que no puede decir si la interrupción es suya.
+    con_aparatos: AtomicBool,
+    /// Quedó sin miembros y salió de la lista: no se vuelve a abrir.
+    miembros_cerrados: AtomicBool,
 }
 
 static LINEAS: Candado<Vec<Arc<LineaGsi>>> = Candado::new(Vec::new());
@@ -846,14 +889,38 @@ impl LineaGsi {
     /// Abre la línea salvo que su única interrupción espere confirmación.
     fn abrir_si_corresponde(&self, esperando: bool) {
         let exclusiva_esperando = self.exclusiva && self.nivel && esperando;
-        if !exclusiva_esperando && !self.cortada.load(Ordering::Acquire) {
+        if !exclusiva_esperando && self.por_confirmar.load(Ordering::Acquire) == 0 && !self.cortada.load(Ordering::Acquire) {
             let _ = ioapic::desenmascarar(self.gsi);
         }
+    }
+
+    /// Uno de sus miembros por nivel confirmó: se abre con el último.
+    fn confirmada(&self) -> Result<(), Error> {
+        if !self.exclusiva {
+            let antes = self
+                .por_confirmar
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)))
+                .unwrap_or(0);
+            if antes > 1 {
+                return Ok(());
+            }
+        }
+        if self.miembros_cerrados.load(Ordering::Acquire) || self.cortada.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        ioapic::desenmascarar(self.gsi)
     }
 
     /// Dentro de la interrupción: ve qué miembro la pidió.
     fn atender(&self) {
         let mut reclamada = false;
+        let contar = self.nivel && !self.exclusiva && self.con_aparatos.load(Ordering::Acquire);
+        if contar {
+            // Se cierra antes de avisar y se cuenta uno propio: nadie la abre
+            // hasta que se avisó a todos.
+            let _ = ioapic::enmascarar(self.gsi);
+            self.por_confirmar.fetch_add(1, Ordering::AcqRel);
+        }
         {
             let miembros = self.miembros.lock();
             for m in miembros.iter() {
@@ -865,15 +932,24 @@ impl LineaGsi {
                         }
                     }
                     Fuente::Gsi { .. } => {
-                        if self.nivel {
-                            let _ = ioapic::enmascarar(self.gsi);
+                        if contar {
+                            m.disparar_con(|| {
+                                self.por_confirmar.fetch_add(1, Ordering::AcqRel);
+                            });
+                        } else {
+                            if self.nivel {
+                                let _ = ioapic::enmascarar(self.gsi);
+                            }
+                            m.disparar();
                         }
-                        m.disparar();
                         reclamada = true;
                     }
                     _ => {}
                 }
             }
+        }
+        if contar {
+            let _ = self.confirmada();
         }
         if reclamada || !self.nivel {
             self.sin_reclamar.store(0, Ordering::Relaxed);
@@ -905,6 +981,7 @@ impl LineaGsi {
         if !self.miembros.lock().is_empty() {
             return;
         }
+        self.miembros_cerrados.store(true, Ordering::Release);
         let _ = ioapic::enmascarar(self.gsi);
         let destino = *self.destino.lock();
         lineas.retain(|l| !core::ptr::eq(Arc::as_ptr(l), self));
@@ -942,6 +1019,9 @@ fn unir_a_linea(i: &Arc<InterrupcionUsuario>, gsi: u32, nivel: bool, baja: bool,
                 miembros: Candado::new(Vec::new()),
                 sin_reclamar: AtomicU32::new(0),
                 cortada: AtomicBool::new(false),
+                por_confirmar: AtomicU32::new(0),
+                con_aparatos: AtomicBool::new(false),
+                miembros_cerrados: AtomicBool::new(false),
             });
             let d = ocupar(Receptor::Linea(l.clone()), None)?;
             *l.destino.lock() = d;
@@ -957,11 +1037,16 @@ fn unir_a_linea(i: &Arc<InterrupcionUsuario>, gsi: u32, nivel: bool, baja: bool,
         let mut miembros = linea.miembros.lock();
         miembros.try_reserve(1).map_err(|_| Error::SinMemoria)?;
         miembros.push(i.clone());
+        if matches!(i.fuente, Fuente::Gsi { .. }) {
+            linea.con_aparatos.store(true, Ordering::Release);
+        }
     }
     linea.cortada.store(false, Ordering::Release);
     linea.sin_reclamar.store(0, Ordering::Relaxed);
     drop(lineas);
-    let _ = ioapic::desenmascarar(gsi);
+    if linea.por_confirmar.load(Ordering::Acquire) == 0 {
+        let _ = ioapic::desenmascarar(gsi);
+    }
     Ok(linea)
 }
 
@@ -969,8 +1054,25 @@ fn unir_a_linea(i: &Arc<InterrupcionUsuario>, gsi: u32, nivel: bool, baja: bool,
 
 /// GSI de la SCI (la usa el núcleo).
 fn gsi_sci() -> Option<u32> {
-    let sci = crate::acpi::fadt::fadt()?.sci_int;
+    let f = crate::acpi::fadt::fadt()?;
+    if f.hw_reducido() {
+        // Sin SCI: el campo no vale.
+        return None;
+    }
+    let sci = f.sci_int;
     Some(if sci < 16 { ioapic::gsi_de_irq_isa(sci as u8).0 } else { u32::from(sci) })
+}
+
+/// Una línea que declara un aparato ACPI en su `_CRS` (o la de un GED). Si es
+/// compartida se suma a las demás de la línea, que deben tener el mismo disparo.
+pub(crate) fn linea_declarada(gsi: u32, nivel: bool, baja: bool, exclusiva: bool) -> Result<Arc<InterrupcionUsuario>, Error> {
+    if gsi_sci() == Some(gsi) {
+        return Err(Error::Ocupado);
+    }
+    let i = InterrupcionUsuario::nueva(Fuente::Gsi { gsi }, nivel);
+    let linea = unir_a_linea(&i, gsi, nivel, baja, exclusiva)?;
+    i.estado.lock().linea = Some(linea);
+    Ok(i)
 }
 
 /// `InterrupcionPlataforma`: una línea del IOAPIC (exclusiva) o un GPE.

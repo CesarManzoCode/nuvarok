@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/acpi/
 depende_de: [nucleo, memoria, sinc, registro, cpu, reloj]
-decisiones: [D-011, D-029, D-035, D-045]
+decisiones: [D-011, D-021, D-029, D-035, D-045, D-061]
 errores: [E-003]
 zonas_protegidas:
   - ruta: nucleo/src/acpi/fadt.rs#direccion-generica
@@ -13,6 +13,12 @@ zonas_protegidas:
   - ruta: nucleo/src/acpi/otras.rs#facs
     huella: ""
     motivo: "Escribe el vector de reactivación y el candado global que comparte con el firmware; un error aquí impide despertar de la suspensión."
+  - ruta: nucleo/src/acpi/aml/interprete.rs#ceder
+    huella: ""
+    motivo: "Una evaluación que espera a un controlador de modo usuario suelta el intérprete y lo vuelve a tomar. Mientras está suelto corren otras evaluaciones: los métodos serializados, los mutex y el candado global que tiene la cedida siguen siendo suyos, y nada prestado de un `RefCell` puede cruzar la cesión. Romperlo mezcla dos ejecuciones del firmware o deja la máquina en abrazo mortal."
+  - ruta: nucleo/src/acpi/embebido.rs#transacciones
+    huella: ""
+    motivo: "Toda transacción con el controlador embebido va con el intérprete tomado (y el candado global si `_GLK` lo pide). Dos a la vez mezclan sus bytes: el EC responde a una con el dato de la otra y puede escribir donde no era."
 ---
 
 # acpi
@@ -21,7 +27,8 @@ Tablas estáticas de ACPI: se leen, se validan y se exponen; y el intérprete
 AML (`acpi::aml`), que ejecuta el código del firmware (DSDT y SSDT).
 Investigación de base: [I-006](../investigacion/externa/I-006.md) (parte 6),
 [I-008](../investigacion/externa/I-008.md) (partes 8, 9 y 12) e
-[I-013](../investigacion/externa/I-013.md) (estados de reposo, `_CST`, GPE).
+[I-013](../investigacion/externa/I-013.md) (estados de reposo, `_CST`, GPE) e
+[I-063](../investigacion/externa/I-063.md) (aparatos, espacios, EC y reposo activo).
 
 ## Qué hace y qué promete
 
@@ -104,7 +111,7 @@ nadie: ni ACPICA, ni el crate `aml`, ni Linux ([D-011](../decisiones/D-011.md)).
 término se decodifica y se ejecuta en el mismo paso; los cuerpos de `If`,
 `While` y de los métodos se saltan con su largo de paquete, y los nombres se
 buscan al ejecutar (así se resuelven las referencias hacia adelante). Un solo
-hilo ejecuta AML a la vez: todo el estado vive detrás de un `Cerrojo` y por eso
+hilo ejecuta AML en cada momento (ver «Cesión»): todo el estado vive detrás de un `Cerrojo` y por eso
 usa `Rc`/`RefCell` por dentro; hacia afuera solo sale un `Valor` copiado. El
 intérprete corre en una pila propia de 256 KiB (las de los hilos del núcleo
 son de 16 KiB) y comprueba en cada nivel de anidamiento que queden 32 KiB.
@@ -122,6 +129,27 @@ registra y no detiene el resto; dentro de una tabla, el error de un bloque
 (`Scope`, `Device`…) se registra y la carga sigue después del bloque. Falla
 solo si no hay DSDT o no hay memoria para la pila.
 
+**Cesión.** `Sleep` de 1 ms o más, `Wait`, un mutex ocupado y el acceso a un
+espacio que atiende un controlador de modo usuario sueltan el intérprete
+mientras esperan, con hasta 8 evaluaciones cedidas a la vez (cada una con su
+pila). Lo que la cedida tiene (métodos serializados, mutex, candado global)
+sigue siendo suyo: otra evaluación que lo necesite espera hasta 5 s y después
+falla con error claro. Cada evaluación lleva un plazo que se mira en `While`,
+en las esperas y al volver de cada cesión.
+
+**Evaluar en un aparato** (`evaluar_en`, `evaluar_valor_en`, `existe_en`): el
+nombre es relativo al aparato, no se busca hacia arriba, con plazo.
+`aparatos()`, `aparatos_con_id`, `ruta_aparato`, `resolver_desde`, `dsm`,
+`funciones_dsm`, `lpi`, `recurso_energia` y `usuarios_de_recurso` son lo que
+usan `aparatos::acpi` y `energia`.
+
+**Espacios atendidos desde modo usuario** (`agregar_servidor`,
+`conectar_servidor`, `quitar_servidor`, trait `ServidorEspacio`): SMBus, IPMI,
+GeneralPurposeIO, GenericSerialBus y los de fabricante (0x80 a 0xFF). Una
+región es de un servidor si su conexión nombra el aparato de él; sin conexión,
+si cuelga de él. Agregar no evalúa nada; `conectar` corre `_REG(espacio, 1)` y
+`quitar`, `_REG(espacio, 0)`.
+
 **Interfaz.**
 - `evaluar(ruta: &str, argumentos: &[Valor]) -> Result<Valor, ErrorAml>`: ruta
   absoluta (`\` opcional; cada segmento de 1 a 4 letras se completa con `_`).
@@ -136,7 +164,7 @@ solo si no hay DSDT o no hay memoria para la pila.
 - `notificaciones() -> Vec<Notificacion { ruta, valor }>`: saca los `Notify`
   del firmware (cola de 256; al llenarse se descarta el más viejo con aviso).
 - `instalar_manejador(espacio: u8, Box<dyn ManejadorRegion>)`: atiende un
-  espacio que el núcleo no atiende (EmbeddedControl, SMBus, CMOS, GPIO…) y
+  espacio que el núcleo atiende por su cuenta (EmbeddedControl, CMOS, PCC) y
   ejecuta los `_REG` de ese espacio. `ManejadorRegion` tiene `leer`,
   `escribir` (accesos de 8 a 64 bits con `AccesoRegion { espacio, direccion,
   ancho_bits, atributo, largo_acceso, conexion, dueno }`) y `transferir` (los
@@ -179,7 +207,7 @@ UpdateRule, `AccessAs`, `Connection`), `CreateXField`, `Mutex`, `Event`,
 Arg0–6 y Local0–7, todas las expresiones y el control de flujo, conversiones
 implícitas de `Store` y de los operandos (ACPI 19.3.5), `Load`, `LoadTable`,
 `Unload`, `DataTableRegion`, `Notify` (a la cola y al registro), `Fatal`
-(error registrado), `Sleep`/`Stall` con `reloj::esperar_ns`. Búsqueda de
+(error registrado), `Stall` con `reloj::esperar_ns` y `Sleep` cediendo. Búsqueda de
 nombres: hacia arriba para un segmento solo, `\`, `^`, nombres dobles y
 múltiples. `\_OS` = "Microsoft Windows NT", `\_REV` = 2, `\_GL`, y `\_OSI`
 responde que sí a Windows 2000 a Windows 2022 y a "Module Device",
@@ -217,6 +245,33 @@ global cuando el AML pide esperar para siempre.
 se convierte en `comun::llamadas::Error`. Nunca hay pánico por culpa del
 firmware.
 
+### Espacios del núcleo (`acpi::espacios`)
+`iniciar()`, desde `energia::iniciar`. SystemCMOS: índices 0x0E en adelante
+(la hora y la alarma son de `reloj::rtc`: `SinDerechos`). PCC: subespacios
+tipos 0 a 3 de la PCCT, con su doorbell, el bit de orden completa, la latencia
+nominal y el tiempo mínimo entre órdenes.
+
+### Controlador embebido (`acpi::embebido`)
+- Con ECDT funciona antes de los `_INI`; sin ella, desde `iniciar()`, con el
+  `_CRS` del aparato PNP0C09 (datos y después órdenes).
+- Lectura, escritura, ráfaga para accesos de varios bytes, tres intentos y
+  500 ms por paso.
+- Eventos: el GPE de `_GPE` despierta al hilo «embebido», que pregunta el
+  código y evalúa `_Qxx`. Sin GPE utilizable, o con 2 000 activaciones vacías
+  en un segundo, queda apagado y se pregunta cada 250 ms.
+- `suspender()` después de `_PTS` y `reanudar()` después de `_WAK`: no se
+  empieza ningún evento en medio. En el reposo activo sigue funcionando.
+- Sus puertos son del núcleo (`usa_puerto`) y su aparato no se entrega.
+
+### Lo que falta
+- `OperationRegion` FFixedHW: sin definición pública para x86; `SinManejador`.
+- PRM (plataforma por UEFI) y PCC tipos 4 y 5: `SinManejador` o error de
+  subespacio que nombra el tipo.
+- SMBus por el controlador embebido (ACPI0001): lo tiene que atender un
+  controlador de modo usuario; el núcleo no trae uno.
+- EC de hardware reducido que interrumpe por GpioInt: se le pregunta cada 250 ms.
+- Ejecutado en máquina: nada de lo de esta parte se ha probado.
+
 ## Se toca libremente
 Los cuerpos de las funciones, mientras se cumplan los contratos de esta hoja y
 los de [nucleo](nucleo.md). Agregar campos de la FADT o entradas de la MADT.
@@ -251,9 +306,11 @@ los de [nucleo](nucleo.md). Agregar campos de la FADT o entradas de la MADT.
 - AML: el candado global del firmware se toma con el protocolo del FACS; al
   soltarlo, si el firmware esperaba, el intérprete activa GBL_RLS (bit 2) en
   PM1a/PM1b_CNT con leer-modificar-escribir que deja SLP_EN (bit 13) en 0.
+- AML: `conectar_servidor` y `quitar_servidor` nunca van en el hilo del
+  controlador: su `_REG` puede usar ya el bus que él mismo atiende.
 - AML: los mutex los tiene la evaluación en curso; si al terminar quedan
   tomados (o el candado global), se sueltan con aviso. Los niveles de
-  sincronización no se hacen cumplir (hay un solo hilo de AML).
+  sincronización no se hacen cumplir.
 - AML: los objetos que crea un método se borran al salir; los nodos llevan
   generación, así que un `IdNodo` viejo nunca apunta a otro objeto.
 - AML: ningún `Rc` ni `RefCell` sale del intérprete; todo préstamo pasa por

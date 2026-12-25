@@ -64,6 +64,8 @@ pub struct Unidad {
     pub indice: usize,
     pub segmento: u16,
     pub base_fisica: u64,
+    /// Bytes de su ventana de registros.
+    pub largo: u64,
     base: u64,
     pub version: u32,
     pub cap: u64,
@@ -141,6 +143,7 @@ impl Unidad {
             indice,
             segmento: d.segmento,
             base_fisica: d.base,
+            largo,
             base: base.0,
             version: 0,
             cap: c,

@@ -200,6 +200,9 @@ pub(super) struct Campo {
     pub(super) largo_acceso: u8,
     /// Descriptor de conexión (`Connection`), para GPIO y GenericSerialBus.
     pub(super) conexion: Option<Rc<Vec<u8>>>,
+    /// Primer pin del campo dentro de los de su conexión (GPIO): los bits de
+    /// los campos con nombre desde la última `Connection`.
+    pub(super) pin_conexion: u64,
 }
 
 /// Un campo de un búfer (`CreateField` y sus variantes).
@@ -210,10 +213,11 @@ pub(super) struct CampoBufer {
     pub(super) bits: u64,
 }
 
-/// Un mutex de AML. El nivel de sincronización no se guarda: con un solo
-/// hilo de AML a la vez no hay orden entre mutex que proteger.
+/// Un mutex de AML. El nivel de sincronización no se guarda: esperar un mutex
+/// de otra evaluación tiene plazo, así que un orden malo no congela nada.
 pub(super) struct MutexAml {
-    /// Veces que la evaluación en curso lo tomó.
+    /// Veces que su dueña lo tomó. La dueña es la evaluación que lo tiene en
+    /// su lista de tomados (`Interprete::mutex_tomados`).
     pub(super) cuenta: u32,
     /// `\_GL`: además del mutex se toma el candado global del firmware.
     pub(super) global: bool,
@@ -229,7 +233,9 @@ pub(super) enum Objeto {
     Dispositivo,
     /// `Processor` (obsoleto, lo sigue usando el firmware de AMD) con su ProcessorID.
     Procesador { id: u8 },
-    RecursoEnergia,
+    /// `PowerResource`: SystemLevel (el estado S más hondo en que debe seguir
+    /// encendido) y ResourceOrder (se encienden en orden creciente).
+    RecursoEnergia { nivel: u8, orden: u16 },
     ZonaTermica,
     Region(Region),
     Campo(Campo),
@@ -256,7 +262,7 @@ impl Objeto {
             Objeto::Metodo(_) | Objeto::Nativo(_) => TipoObjeto::Metodo,
             Objeto::Dispositivo => TipoObjeto::Dispositivo,
             Objeto::Procesador { .. } => TipoObjeto::Procesador,
-            Objeto::RecursoEnergia => TipoObjeto::RecursoEnergia,
+            Objeto::RecursoEnergia { .. } => TipoObjeto::RecursoEnergia,
             Objeto::ZonaTermica => TipoObjeto::ZonaTermica,
             Objeto::Region(_) => TipoObjeto::Region,
             Objeto::Campo(_) => TipoObjeto::CampoUnidad,

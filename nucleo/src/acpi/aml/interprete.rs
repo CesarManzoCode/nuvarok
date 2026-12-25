@@ -12,9 +12,9 @@ use super::nombres::{NombreAml, Segmento};
 use super::objetos::{Dato, MutexAml, Nativo, Objeto, Referencia, prestar, prestar_mut};
 use super::operaciones;
 use super::pila::{self, PilaAml};
-use super::regiones::ManejadorRegion;
+use super::regiones::{ManejadorRegion, Servidor};
 use super::valor::Valor;
-use super::{ErrorAml, MARGEN_PILA, MAX_ANIDAMIENTO, MAX_ESPERA_CANDADO_GLOBAL_MS, MAX_PROFUNDIDAD_LLAMADAS, TAMANO_PILA, TipoObjeto, Ubicacion};
+use super::{ErrorAml, MARGEN_PILA, MAX_CEDIDOS, PASO_CESION_NS, PLAZO_OTRA_EVALUACION_NS, MAX_ANIDAMIENTO, MAX_ESPERA_CANDADO_GLOBAL_MS, MAX_PROFUNDIDAD_LLAMADAS, TAMANO_PILA, TipoObjeto, Ubicacion};
 
 /// Cadenas de `\_OSI` que se responden con verdadero: las de cada versión de
 /// Windows, como hacen los sistemas grandes, porque el firmware moderno solo
@@ -82,6 +82,17 @@ pub(super) enum Destino {
     Referencia(Referencia),
 }
 
+/// Lo propio de una evaluación, guardado mientras otra usa el intérprete.
+struct Contexto {
+    pila: PilaAml,
+    limite_pila: usize,
+    profundidad: usize,
+    mutex_tomados: Vec<IdNodo>,
+    global_cuenta: u32,
+    en_curso: Vec<IdNodo>,
+    vence: i64,
+}
+
 pub(super) struct Interprete {
     pub(super) espacio: EspacioNombres,
     pub(super) tablas: Vec<TablaAml>,
@@ -101,6 +112,21 @@ pub(super) struct Interprete {
     global_cuenta: u32,
     /// Cadenas de `\_OSI` ya registradas (para registrar cada una una sola vez).
     osi_vistas: BTreeSet<Vec<u8>>,
+    /// Métodos en curso de esta evaluación, del de afuera al de adentro.
+    en_curso: Vec<IdNodo>,
+    /// Instante en que vence esta evaluación (0 = sin plazo propio).
+    vence: i64,
+    /// Ya está en `INTERPRETE`: se puede ceder.
+    pub(super) publicado: bool,
+    /// Evaluaciones que esperan algo de afuera con el intérprete suelto.
+    cedidos: usize,
+    /// Métodos en curso de esas evaluaciones: nadie más entra a ellos.
+    metodos_cedidos: Vec<IdNodo>,
+    /// Cuántas de ellas tienen el candado global del firmware.
+    globales_cedidos: usize,
+    pilas_libres: Vec<PilaAml>,
+    /// Controladores de modo usuario que atienden espacios de regiones.
+    pub(super) servidores: Vec<Servidor>,
 }
 
 // SEGURIDAD: el intérprete tiene grafos de `Rc` y `RefCell` que no son
@@ -127,6 +153,14 @@ impl Interprete {
             mutex_tomados: Vec::new(),
             global_cuenta: 0,
             osi_vistas: BTreeSet::new(),
+            en_curso: Vec::new(),
+            vence: 0,
+            publicado: false,
+            cedidos: 0,
+            metodos_cedidos: Vec::new(),
+            globales_cedidos: 0,
+            pilas_libres: Vec::new(),
+            servidores: Vec::new(),
         };
         interprete.crear_predefinidos()?;
         Ok(interprete)
@@ -204,6 +238,120 @@ impl Interprete {
             self.liberar_global();
         }
         self.profundidad = 0;
+        self.en_curso.clear();
+        self.vence = 0;
+    }
+
+    // --- Ceder el intérprete ------------------------------------------------------------
+
+    /// `true` si esta evaluación puede dormir y dejarle el intérprete a otra:
+    /// hay hilos, las interrupciones están habilitadas y no hay demasiadas
+    /// evaluaciones a medias.
+    pub(super) fn puede_ceder(&self) -> bool {
+        self.publicado
+            && self.cedidos < MAX_CEDIDOS
+            && !crate::tareas::hilo_actual_crudo().is_null()
+            && crate::cpu::registros::interrupciones_habilitadas()
+    }
+
+    /// Corre `espera` con el intérprete suelto: otra evaluación puede correr
+    /// mientras tanto, con otra pila. Lo propio de esta (pila, profundidad,
+    /// mutex, candado global, plazo) se guarda aparte y vuelve al terminar.
+    ///
+    /// Quien llama no tiene prestado ningún `RefCell` ni guarda referencias a
+    /// nodos: después de ceder, cualquier objeto pudo cambiar o desaparecer.
+    #[inline(never)]
+    pub(super) fn ceder<R>(&mut self, espera: impl FnOnce() -> R) -> Result<R, ErrorAml> {
+        if !self.puede_ceder() {
+            return Err(fallo!(
+                Limite,
+                "el AML necesita esperar y no puede: {} evaluaciones a medias, o no hay hilos todavía",
+                self.cedidos
+            ));
+        }
+        let otra = match self.pilas_libres.pop() {
+            Some(p) => p,
+            None => PilaAml::nueva(TAMANO_PILA)?,
+        };
+        let mio = Contexto {
+            pila: core::mem::replace(&mut self.pila, otra),
+            limite_pila: core::mem::replace(&mut self.limite_pila, 0),
+            profundidad: core::mem::replace(&mut self.profundidad, 0),
+            mutex_tomados: core::mem::take(&mut self.mutex_tomados),
+            global_cuenta: core::mem::replace(&mut self.global_cuenta, 0),
+            en_curso: core::mem::take(&mut self.en_curso),
+            vence: core::mem::replace(&mut self.vence, 0),
+        };
+        self.cedidos += 1;
+        self.metodos_cedidos.extend_from_slice(&mio.en_curso);
+        if mio.global_cuenta > 0 {
+            self.globales_cedidos += 1;
+        }
+
+        // El compilador debe dar por leído y cambiado todo el intérprete aquí.
+        let propio: *mut Interprete = self;
+        let _ = core::hint::black_box(propio);
+        // SEGURIDAD: este hilo tiene `INTERPRETE` por la guarda de
+        // `con_interprete` (`publicado` lo asegura) y no toca `self` hasta
+        // retomarlo; el estado queda como el de un intérprete sin evaluación.
+        unsafe { super::INTERPRETE.soltar_prestado() };
+        let resultado = espera();
+        // SEGURIDAD: es el mismo hilo que lo soltó en la línea de arriba.
+        unsafe { super::INTERPRETE.retomar_prestado() };
+        let _ = core::hint::black_box(propio);
+
+        if mio.global_cuenta > 0 {
+            self.globales_cedidos = self.globales_cedidos.saturating_sub(1);
+        }
+        for id in &mio.en_curso {
+            if let Some(i) = self.metodos_cedidos.iter().position(|m| m == id) {
+                self.metodos_cedidos.swap_remove(i);
+            }
+        }
+        self.cedidos = self.cedidos.saturating_sub(1);
+        let prestada = core::mem::replace(&mut self.pila, mio.pila);
+        if self.pilas_libres.is_empty() && self.pilas_libres.try_reserve(1).is_ok() {
+            // Una de repuesto; las demás se devuelven a la memoria.
+            self.pilas_libres.push(prestada);
+        }
+        self.limite_pila = mio.limite_pila;
+        self.profundidad = mio.profundidad;
+        self.mutex_tomados = mio.mutex_tomados;
+        self.global_cuenta = mio.global_cuenta;
+        self.en_curso = mio.en_curso;
+        self.vence = mio.vence;
+        Ok(resultado)
+    }
+
+    /// Cede en pasos cortos hasta que `listo` o hasta `plazo_ns`. `false` si venció.
+    fn ceder_hasta(&mut self, plazo_ns: u64, listo: impl Fn(&Interprete) -> bool) -> Result<bool, ErrorAml> {
+        let limite = crate::reloj::monotonico().saturating_add(i64::try_from(plazo_ns).unwrap_or(i64::MAX));
+        loop {
+            if listo(self) {
+                return Ok(true);
+            }
+            if crate::reloj::monotonico() >= limite {
+                return Ok(false);
+            }
+            self.comprobar_plazo()?;
+            self.ceder(|| crate::tareas::espera::dormir_ns(PASO_CESION_NS))?;
+        }
+    }
+
+    /// Pone el plazo de la evaluación que empieza (0 = ninguno).
+    pub(super) fn fijar_plazo(&mut self, plazo_ns: u64) {
+        self.vence = match plazo_ns {
+            0 => 0,
+            p => crate::reloj::monotonico().saturating_add(i64::try_from(p).unwrap_or(i64::MAX)).max(1),
+        };
+    }
+
+    /// Error si venció el plazo de la evaluación.
+    pub(super) fn comprobar_plazo(&self) -> Result<(), ErrorAml> {
+        if self.vence != 0 && crate::reloj::monotonico() >= self.vence {
+            return Err(fallo!(TiempoAgotado, "venció el plazo de la evaluación"));
+        }
+        Ok(())
     }
 
     /// Completa la ubicación de un error que todavía no la tiene.
@@ -385,6 +533,38 @@ impl Interprete {
         self.profundidad == 0
     }
 
+    /// El objeto `nombre` de adentro de `base`, sin buscar hacia arriba ni
+    /// salir de ella.
+    pub(super) fn relativo(&self, base: IdNodo, nombre: &str) -> Result<IdNodo, ErrorAml> {
+        let n = NombreAml::desde_texto(nombre)?;
+        if n.absoluto || n.subir != 0 || n.segmentos.is_empty() {
+            return Err(fallo!(ArgumentoInvalido, "el nombre \"{}\" debe ser relativo al aparato", nombre));
+        }
+        n.segmentos
+            .iter()
+            .try_fold(base, |id, s| self.hijo(id, s))
+            .ok_or_else(|| fallo!(NoEncontrado, "{} no tiene {}", self.espacio.ruta(base), nombre))
+    }
+
+    /// Evalúa `nombre` dentro del aparato `ruta`, con plazo.
+    pub(super) fn evaluar_relativo(&mut self, ruta: &str, nombre: &str, argumentos: &[Valor], plazo_ns: u64) -> Result<Valor, ErrorAml> {
+        let base = self.buscar_texto(ruta)?;
+        let id = self.relativo(base, nombre)?;
+        self.fijar_plazo(plazo_ns);
+        let resultado = (|| {
+            let mut datos = Vec::new();
+            for a in argumentos {
+                datos.push(self.de_valor(a, 0)?);
+            }
+            let dato = self.evaluar_nodo(id, datos)?;
+            self.a_valor(&dato, 0)
+        })();
+        if let Err(e) = &resultado {
+            crate::error!("AML: falló la evaluación de {}: {}", self.espacio.ruta(id), e);
+        }
+        resultado
+    }
+
     // --- Llamadas ------------------------------------------------------------------
 
     /// Ejecuta un método con sus argumentos ya evaluados.
@@ -417,6 +597,23 @@ impl Interprete {
         if argumentos.len() > 7 {
             return Err(fallo!(ArgumentoInvalido, "un método de AML recibe como mucho 7 argumentos"));
         }
+        self.comprobar_plazo()?;
+        if self.metodos_cedidos.contains(&id) {
+            // Otra evaluación está a medias dentro de este método: los nombres
+            // que crea y sus datos son suyos hasta que termine.
+            if !self.ceder_hasta(PLAZO_OTRA_EVALUACION_NS, |i| !i.metodos_cedidos.contains(&id))? {
+                return Err(fallo!(
+                    TiempoAgotado,
+                    "otra evaluación sigue dentro de {} después de {} s",
+                    self.espacio.ruta(id),
+                    PLAZO_OTRA_EVALUACION_NS / 1_000_000_000
+                ));
+            }
+            if !matches!(self.espacio.objeto(id), Some(Objeto::Metodo(_))) {
+                return Err(fallo!(NoEncontrado, "el método ya no existe"));
+            }
+        }
+        self.en_curso.push(id);
         self.profundidad += 1;
         let mut marco = Marco::metodo(metodo.codigo.clone(), metodo.tabla, metodo.inicio, id, argumentos);
         let resultado = self.ejecutar_lista(&mut marco, metodo.fin);
@@ -424,7 +621,8 @@ impl Interprete {
         for creado in marco.creados.iter().rev() {
             self.espacio.quitar(*creado);
         }
-        self.profundidad -= 1;
+        self.profundidad = self.profundidad.saturating_sub(1);
+        self.en_curso.pop();
         match resultado? {
             Flujo::Retornar(dato) => Ok(dato),
             Flujo::Seguir => Ok(Dato::Ninguno),
@@ -831,6 +1029,25 @@ impl Interprete {
             }
             None => return Err(fallo!(NoEncontrado, "el mutex ya no existe")),
         };
+        let mut cuenta = cuenta;
+        if cuenta > 0 && !self.mutex_tomados.contains(&id) {
+            // Lo tiene una evaluación que espera algo de afuera.
+            let sin_plazo = plazo_ms == 0xFFFF;
+            let plazo_ns = if sin_plazo { PLAZO_OTRA_EVALUACION_NS } else { u64::from(plazo_ms) * 1_000_000 };
+            let libre = |i: &Interprete| !matches!(i.espacio.objeto(id), Some(Objeto::Mutex(m)) if m.cuenta > 0);
+            if !self.ceder_hasta(plazo_ns, libre)? {
+                if sin_plazo {
+                    return Err(fallo!(
+                        TiempoAgotado,
+                        "otra evaluación no soltó el mutex {} en {} s",
+                        self.espacio.ruta(id),
+                        PLAZO_OTRA_EVALUACION_NS / 1_000_000_000
+                    ));
+                }
+                return Ok(false);
+            }
+            cuenta = 0;
+        }
         if cuenta == 0 && global && !self.adquirir_global(plazo_ms)? {
             return Ok(false);
         }
@@ -857,9 +1074,9 @@ impl Interprete {
             }
             None => return Err(fallo!(NoEncontrado, "el mutex ya no existe")),
         };
-        if cuenta == 0 {
+        if cuenta == 0 || !self.mutex_tomados.contains(&id) {
             crate::aviso!(
-                "AML: Release de {}, que no estaba tomado; se ignora",
+                "AML: Release de {}, que esta evaluación no tenía tomado; se ignora",
                 self.espacio.ruta(id)
             );
             return Ok(());
@@ -898,25 +1115,37 @@ impl Interprete {
         }
     }
 
-    /// `Wait`: `true` si el evento estaba señalado. Como solo el AML señala
-    /// eventos y hay un solo hilo de AML, si no lo está nadie lo va a señalar
-    /// mientras se espera: se espera el plazo pedido y se informa que venció.
-    pub(super) fn esperar_evento(&mut self, id: IdNodo, plazo_ms: u64) -> Result<bool, ErrorAml> {
-        let senalado = match self.espacio.nodo_mut(id).map(|n| &mut n.objeto) {
+    /// Toma una señal pendiente del evento, si hay.
+    fn tomar_senal(&mut self, id: IdNodo) -> Result<bool, ErrorAml> {
+        match self.espacio.nodo_mut(id).map(|n| &mut n.objeto) {
             Some(Objeto::Evento(cuenta)) => {
-                if *cuenta > 0 {
-                    *cuenta -= 1;
-                    true
-                } else {
-                    false
-                }
+                let habia = *cuenta > 0;
+                *cuenta = cuenta.saturating_sub(1);
+                Ok(habia)
             }
-            _ => return Err(fallo!(TipoInvalido, "Wait sobre algo que no es un evento")),
-        };
-        if senalado {
+            _ => Err(fallo!(TipoInvalido, "Wait sobre algo que no es un evento")),
+        }
+    }
+
+    /// `Wait`: `true` si el evento estaba señalado o lo señaló otra evaluación
+    /// (de un GPE, de un controlador) mientras esta espera con el intérprete
+    /// suelto. Antes de que haya hilos nadie más puede señalarlo.
+    pub(super) fn esperar_evento(&mut self, id: IdNodo, plazo_ms: u64) -> Result<bool, ErrorAml> {
+        if self.tomar_senal(id)? {
             return Ok(true);
         }
-        if plazo_ms >= 0xFFFF {
+        let sin_plazo = plazo_ms >= 0xFFFF;
+        if self.puede_ceder() {
+            let plazo_ns = if sin_plazo { PLAZO_OTRA_EVALUACION_NS } else { plazo_ms.saturating_mul(1_000_000) };
+            let senalado = |i: &Interprete| !matches!(i.espacio.objeto(id), Some(Objeto::Evento(0)));
+            if self.ceder_hasta(plazo_ns, senalado)? {
+                return self.tomar_senal(id);
+            }
+            if !sin_plazo {
+                return Ok(false);
+            }
+        }
+        if sin_plazo {
             return Err(fallo!(
                 TiempoAgotado,
                 "Wait sin plazo sobre {}, que nadie puede señalar",
@@ -933,6 +1162,17 @@ impl Interprete {
         if self.global_cuenta > 0 {
             self.global_cuenta += 1;
             return Ok(true);
+        }
+        if self.globales_cedidos > 0 {
+            // Lo tiene otra evaluación del sistema, no el firmware.
+            let sin_plazo = plazo_ms == 0xFFFF;
+            let plazo_ns = if sin_plazo { PLAZO_OTRA_EVALUACION_NS } else { u64::from(plazo_ms) * 1_000_000 };
+            if !self.ceder_hasta(plazo_ns, |i| i.globales_cedidos == 0)? {
+                if sin_plazo {
+                    return Err(fallo!(TiempoAgotado, "otra evaluación no soltó el candado global del firmware"));
+                }
+                return Ok(false);
+            }
         }
         let Some(facs) = crate::acpi::otras::facs() else {
             // Sin FACS (o con hardware reducido) no hay nadie con quien compartirlo.

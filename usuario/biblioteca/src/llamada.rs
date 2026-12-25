@@ -16,6 +16,7 @@ use core::arch::asm;
 use core::mem::MaybeUninit;
 use core::sync::atomic::AtomicU32;
 
+use comun::aparatos_acpi::{CambioGpio, InfoAparatoAcpi, InfoReposoActivo, PedidoEvaluar, clase_recurso, orden as orden_acpi};
 pub use comun::llamadas::Error;
 use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores, ContadoresErrores, EstadoAer,
@@ -1854,6 +1855,104 @@ pub fn energia_suspender(recurso: Bruta, peticion: &Suspension) -> Result<(), Er
 /// Fija la política de frecuencia.
 pub fn energia_frecuencia(recurso: Bruta, politica: &PoliticaFrecuencia) -> Result<(), Error> {
     sys!(Llamada::EnergiaFrecuencia, recurso as u64, dir(politica)).nada()
+}
+
+/// Aparato ACPI número `indice` y cuántos hay (el índice 0 vuelve a leer la lista).
+pub fn acpi_aparato_info(recurso: Bruta, indice: u32, info: &mut InfoAparatoAcpi) -> Result<u32, Error> {
+    let (_, cantidad) = sys!(Llamada::AcpiAparatoInfo, recurso as u64, indice as u64, dir_mut(info)).par()?;
+    u32::try_from(cantidad).map_err(|_| Error::Interno)
+}
+
+/// Toma en exclusiva el aparato ACPI de esa ruta.
+pub fn acpi_aparato_abrir(recurso: Bruta, ruta: &str) -> Result<Bruta, Error> {
+    sys!(Llamada::AcpiAparatoAbrir, recurso as u64, ruta.as_ptr() as u64, ruta.len() as u64).manija()
+}
+
+/// Evalúa un nombre del aparato. `argumentos` y el resultado van en el formato
+/// de `interfaz::valor_acpi`. Con `BuferChico` el método ya corrió.
+pub fn acpi_aparato_evaluar(
+    aparato: Bruta,
+    nombre: &str,
+    argumentos: Option<&[u8]>,
+    resultado: &mut [u8],
+    plazo_ns: u64,
+) -> Result<usize, ErrorBufer> {
+    let pedido = PedidoEvaluar {
+        nombre: nombre.as_ptr() as u64,
+        largo_nombre: nombre.len() as u64,
+        argumentos: argumentos.map_or(0, dir_s),
+        resultado: dir_s_mut(resultado),
+        largo_resultado: resultado.len() as u64,
+        plazo_ns,
+    };
+    let r = sys!(Llamada::AcpiAparatoEvaluar, aparato as u64, dir(&pedido));
+    match r.tamano() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Bytes del `_CRS` del aparato.
+pub fn acpi_aparato_plantilla(aparato: Bruta, bufer: &mut [u8]) -> Result<usize, ErrorBufer> {
+    let r = sys!(
+        Llamada::AcpiAparatoRecurso,
+        aparato as u64,
+        clase_recurso::PLANTILLA as u64,
+        0,
+        dir_s_mut(bufer),
+        bufer.len() as u64
+    );
+    match r.tamano() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Toma el recurso `indice` de esa clase (`clase_recurso`, salvo `PLANTILLA`).
+/// Los dos valores dependen de la clase.
+pub fn acpi_aparato_recurso(aparato: Bruta, clase: u32, indice: u32) -> Result<(u64, u64), Error> {
+    sys!(Llamada::AcpiAparatoRecurso, aparato as u64, clase as u64, indice as u64).par()
+}
+
+/// Una orden de `aparatos_acpi::orden` sin punteros.
+pub fn acpi_aparato_operar(aparato: Bruta, orden: u32, a: u64, b: u64, c: u64) -> Result<u64, Error> {
+    if matches!(orden, orden_acpi::ASIGNAR | orden_acpi::GPIO_CAMBIO) {
+        // Esas llevan direcciones: tienen su propia función.
+        return Err(Error::ArgumentoInvalido);
+    }
+    sys!(Llamada::AcpiAparatoOperar, aparato as u64, orden as u64, a, b, c).valor()
+}
+
+/// `_SRS` con esa plantilla.
+pub fn acpi_aparato_asignar(aparato: Bruta, plantilla: &[u8]) -> Result<(), Error> {
+    sys!(
+        Llamada::AcpiAparatoOperar,
+        aparato as u64,
+        orden_acpi::ASIGNAR as u64,
+        dir_s(plantilla),
+        plantilla.len() as u64
+    )
+    .nada()
+}
+
+/// Saca el siguiente cambio de pines por hacer.
+pub fn acpi_gpio_cambio(aparato: Bruta) -> Result<Option<CambioGpio>, Error> {
+    let mut cambio = CambioGpio::default();
+    let hubo =
+        sys!(Llamada::AcpiAparatoOperar, aparato as u64, orden_acpi::GPIO_CAMBIO as u64, dir_mut(&mut cambio)).valor()?;
+    Ok((hubo != 0).then_some(cambio))
+}
+
+/// Canal por donde llegan los accesos del AML a ese espacio.
+pub fn acpi_espacio_atender(aparato: Bruta, espacio: u8) -> Result<Bruta, Error> {
+    sys!(Llamada::AcpiEspacioAtender, aparato as u64, espacio as u64).manija()
+}
+
+/// El reposo activo de la máquina.
+pub fn acpi_reposo_info(recurso: Bruta) -> Result<InfoReposoActivo, Error> {
+    let mut info = InfoReposoActivo::default();
+    sys!(Llamada::AcpiReposoInfo, recurso as u64, dir_mut(&mut info)).nada()?;
+    Ok(info)
 }
 
 /// Información de energía.

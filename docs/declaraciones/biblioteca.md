@@ -94,6 +94,17 @@ y lleva su comentario `// SEGURIDAD:`.
   `respaldo_expulsar_grupo`, `respaldo_expulsar_todos` y `respaldo_excluir`; en
   `llamada`, una función `respaldo_*` por cada llamada 260 a 267.
 
+### `acpi`
+`AparatoAcpi` (`enumerar`, `abrir`, `desde`, `en_entrega`, `info`, `ruta`,
+`hid`, `uid`): `evaluar`, `evaluar_con` (plazo y capacidad; no repite el
+método si el resultado no cabe), `dsm`, `funciones_dsm`; `recursos`, `mapear`
+→ `RegistrosAcpi` (accesos comprobados), `puertos`, `interrupcion`,
+`interrupcion_pin`, `asignar`, `desactivar`; `energia`, `despertar`,
+`notificaciones`; `atender_espacio` → `Atencion` (`siguiente`, `esperar`,
+`responder`); `registrar_pines`, `siguiente_cambio`, `disparar_pin`. `Valor`
+es un valor de ACPI, `uuid` lo pasa del texto al orden de `ToUUID` y
+`reposo_activo` lee `InfoReposoActivo`. La manija es `manija::EntregaAcpi`.
+
 ### `entrada`
 - `programa!(principal)` define `_start(canal, base, entorno) -> !`. Primero
   fija el `EntornoDinamico` si `rdx` no es 0 (ver `dinamico`). Si `rdi` y `rsi`

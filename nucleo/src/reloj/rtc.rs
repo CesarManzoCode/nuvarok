@@ -149,6 +149,31 @@ fn escribir_registro(registro: u8, valor: u8) {
     }
 }
 
+/// Lee un byte del CMOS para el AML del firmware (`SystemCMOS`).
+pub fn cmos_leer(registro: u8) -> Result<u8, Error> {
+    if registro > 0x7F {
+        return Err(Error::FueraDeRango);
+    }
+    comprobar_presente()?;
+    let _guarda = CMOS.lock();
+    Ok(leer_registro(registro))
+}
+
+/// Escribe un byte del CMOS para el AML del firmware. La hora, la alarma y el
+/// control (por debajo de 0x0E) son del núcleo.
+pub fn cmos_escribir(registro: u8, valor: u8) -> Result<(), Error> {
+    if registro > 0x7F {
+        return Err(Error::FueraDeRango);
+    }
+    if registro < PRIMER_REGISTRO_LIBRE {
+        return Err(Error::SinDerechos);
+    }
+    comprobar_presente()?;
+    let _guarda = CMOS.lock();
+    escribir_registro(registro, valor);
+    Ok(())
+}
+
 fn comprobar_presente() -> Result<(), Error> {
     match acpi::fadt::fadt() {
         Some(f) if f.sin_cmos_rtc() => Err(Error::NoSoportado),

@@ -42,10 +42,11 @@ use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use comun::aparatos_acpi::suspension as estado_suspension;
 use comun::llamadas::{Error, PLAZO_INFINITO, Suspension, evento_energia};
 
 use super::eventos::{self, SinConformidad};
-use super::{frecuencia, plataforma, registros_acpi};
+use super::{frecuencia, plataforma, registros_acpi, reposo_activo};
 use crate::acpi::aml;
 use crate::cpu::fpu::AreaVectorial;
 use crate::cpu::percpu::{self, DatosCpu, MascaraCpus};
@@ -800,6 +801,7 @@ fn deshacer(con_pts: bool, con_alarma: bool, bits: u32) {
     if con_pts && let Err(e) = aml::al_despertar(ESTADO_S3) {
         crate::error!("energía: _WAK(3) falló: {}", e);
     }
+    crate::acpi::embebido::reanudar();
     eventos::armar_despertadores(ESTADO_S3, false);
     if con_alarma && let Err(e) = crate::reloj::rtc::cancelar_alarma() {
         crate::aviso!("energía: no se pudo cancelar la alarma del reloj: {:?}", e);
@@ -812,6 +814,16 @@ fn deshacer(con_pts: bool, con_alarma: bool, bits: u32) {
 /// Suspende la máquina (`estado` 3 = S3) y vuelve después de despertar.
 /// `despertar_segundos` > 0 programa la alarma del reloj para despertar.
 pub fn suspender(peticion: Suspension) -> Result<(), Error> {
+    if peticion.estado == estado_suspension::REPOSO_ACTIVO
+        || peticion.estado == estado_suspension::AUTOMATICA && reposo_activo::preferido()
+    {
+        return reposo_activo::suspender(peticion.despertar_segundos);
+    }
+    let peticion = if peticion.estado == estado_suspension::AUTOMATICA {
+        Suspension { estado: u32::from(ESTADO_S3), ..peticion }
+    } else {
+        peticion
+    };
     if peticion.estado != u32::from(ESTADO_S3) {
         return Err(Error::NoSoportado);
     }
@@ -869,6 +881,7 @@ pub fn suspender(peticion: Suspension) -> Result<(), Error> {
         deshacer(false, alarma, evento_energia::REANUDADO);
         return Err(e.into());
     }
+    crate::acpi::embebido::suspender();
 
     TIPOS_S3.store(u32::from(tipo_a) | (u32::from(tipo_b) << 8), Ordering::Relaxed);
     CON_ALARMA.store(alarma, Ordering::Relaxed);

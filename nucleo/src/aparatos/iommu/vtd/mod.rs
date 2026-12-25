@@ -82,6 +82,11 @@ pub fn activa() -> bool {
     !unidades().is_empty()
 }
 
+/// `true` si `[base, fin)` toca los registros de alguna unidad.
+pub fn toca_registros(base: u64, fin: u64) -> bool {
+    unidades().iter().any(|u| u.base_fisica < fin && base < u.base_fisica.saturating_add(u.largo))
+}
+
 pub fn unidad(indice: usize) -> Option<&'static Unidad> {
     unidades().get(indice)
 }

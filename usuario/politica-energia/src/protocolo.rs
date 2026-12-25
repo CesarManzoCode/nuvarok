@@ -115,8 +115,7 @@ pub mod accion {
     pub const NINGUNA: u64 = 0;
     pub const APAGAR: u64 = 1;
     pub const REINICIAR: u64 = 2;
-    /// Suspender en el estado de `clave::ESTADO_SUSPENSION`: a RAM (S3) por el
-    /// núcleo, o hibernar (4) por el servicio `hibernar` si se le dio la
+    /// Suspender como diga `clave::ESTADO_SUSPENSION`: por el núcleo, o hibernar (4) por el servicio `hibernar` si se le dio la
     /// conexión (`orden::HIBERNADOR`).
     pub const SUSPENDER: u64 = 3;
     /// Avisar a los suscritos que bloqueen la sesión (no duerme nada).
@@ -223,8 +222,8 @@ pub mod clave {
     pub const ACCION_INACTIVIDAD: u32 = 7;
     /// Milisegundos sin actividad antes de la acción por inactividad (≥ 1).
     pub const PLAZO_INACTIVIDAD_MS: u32 = 8;
-    /// Estado de ACPI con que se suspende (1..=4; el núcleo hace S3; 4 se
-    /// pide al servicio `hibernar`).
+    /// Con qué se suspende: `SUSPENSION_AUTOMATICA`, 0 reposo activo, 3 S3, 4
+    /// se pide al servicio `hibernar` (1 y 2 el núcleo no los hace).
     pub const ESTADO_SUSPENSION: u32 = 9;
     /// Segundos hasta despertar por la alarma del reloj al suspender (0 = no).
     pub const DESPERTAR_SEGUNDOS: u32 = 10;
@@ -259,6 +258,10 @@ pub mod clave {
 
 /// Valor de `clave::PREFERENCIA` que usa la preferencia del perfil.
 pub const PREFERENCIA_DEL_PERFIL: u64 = 256;
+
+/// Valor de `clave::ESTADO_SUSPENSION` que deja elegir a la máquina: reposo
+/// activo si el firmware anuncia que ahorra tanto como S3, S3 si no.
+pub const SUSPENSION_AUTOMATICA: u64 = comun::aparatos_acpi::suspension::AUTOMATICA as u64;
 
 /// Bytes de una petición.
 pub const BYTES_PETICION: usize = 16;
@@ -339,7 +342,8 @@ impl Config {
     /// Lo que rige mientras el usuario no elija otra cosa: lo de una máquina
     /// Linux normal (D-009), sin nada de su interfaz (D-031). Equilibrado con
     /// preferencia 128; botón de encendido → apagar; botón de reposo y tapa →
-    /// suspender a RAM (S3); sin acción por inactividad, con 30 min de plazo
+    /// suspender como prefiera la máquina (S3, o reposo activo si el firmware
+    /// lo anuncia); sin acción por inactividad, con 30 min de plazo
     /// si se elige una; la tapa actúa aunque haya inhibiciones y los botones
     /// las respetan; los enlaces PCIe como los dejó el firmware. De dónde
     /// sale cada valor: investigaciones I-018 e I-024.
@@ -352,7 +356,7 @@ impl Config {
         accion_tapa: accion::SUSPENDER,
         accion_inactividad: accion::NINGUNA,
         plazo_inactividad_ms: 30 * 60 * 1000,
-        estado_suspension: 3,
+        estado_suspension: SUSPENSION_AUTOMATICA,
         despertar_segundos: 0,
         tapa_ignora_inhibiciones: 1,
         botones_ignoran_inhibiciones: 0,
@@ -391,7 +395,7 @@ impl Config {
             | clave::ACCION_TAPA
             | clave::ACCION_INACTIVIDAD => valor <= accion::ULTIMA,
             clave::PLAZO_INACTIVIDAD_MS => valor >= 1 && valor <= i64::MAX as u64 / 1_000_000,
-            clave::ESTADO_SUSPENSION => (1..=4).contains(&valor),
+            clave::ESTADO_SUSPENSION => valor <= 4 || valor == SUSPENSION_AUTOMATICA,
             clave::DESPERTAR_SEGUNDOS => valor <= u64::from(u32::MAX),
             clave::TAPA_IGNORA_INHIBICIONES | clave::BOTONES_IGNORAN_INHIBICIONES => valor <= 1,
             clave::ASPM => valor <= aspm::ULTIMA,

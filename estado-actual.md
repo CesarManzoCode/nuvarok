@@ -473,7 +473,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Virtualización Intel VT-x con EPT
   - [ ] Procesadores Intel y AMD de todas las generaciones: detección, mitigaciones, microcódigo, machine check
   - [ ] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA
-  - [ ] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)
+  - [~] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)
 - [ ] 31. Buses
   - [ ] USB: EHCI
   - [ ] USB: OHCI

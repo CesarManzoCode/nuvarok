@@ -392,7 +392,7 @@ fn claves(ctx: &Ctx, estado: &Estado, detalle: &mut Vec<String>) -> R {
         (clave::ACCION_TAPA, 7, Error::FueraDeRango),
         (clave::PLAZO_INACTIVIDAD_MS, 0, Error::FueraDeRango),
         (clave::PREFERENCIA, 300, Error::FueraDeRango),
-        (clave::ESTADO_SUSPENSION, 0, Error::FueraDeRango),
+        (clave::ESTADO_SUSPENSION, 5, Error::FueraDeRango),
         (clave::ASPM, 4, Error::FueraDeRango),
     ];
     for (c, valor, esperado) in rechazos {

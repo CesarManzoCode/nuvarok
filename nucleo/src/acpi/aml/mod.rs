@@ -10,10 +10,13 @@
 //!   término se decodifica y se ejecuta en el mismo paso. Los cuerpos de `If`,
 //!   `While` y de los métodos se saltan con su largo de paquete.
 //! - Un solo hilo ejecuta AML a la vez: todo el estado vive detrás de un
-//!   `Cerrojo` y nadie más lo toca. Por eso los objetos internos usan `Rc` y
+//!   `Cerrojo` y nadie más lo toca. Una evaluación que espera a un
+//!   controlador de modo usuario (o a otra evaluación) suelta el cerrojo
+//!   mientras tanto y sigue después en su propia pila
+//!   (`Interprete::ceder`); toda espera así tiene plazo. Por eso los objetos internos usan `Rc` y
 //!   `RefCell`; lo que sale del intérprete es siempre un `Valor` propio, sin
 //!   nada compartido.
-//! - El intérprete corre en una pila propia de 256 KiB, no en la del hilo que
+//! - Cada evaluación corre en una pila propia de 256 KiB, no en la del hilo que
 //!   llama (16 KiB): el AML anida llamadas y expresiones, y cada nivel se
 //!   comprueba contra el espacio que queda en esa pila.
 //! - Todo error vuelve como `ErrorAml` con la ruta del método y el
@@ -33,6 +36,7 @@ macro_rules! fallo {
 }
 
 mod analisis;
+mod aparatos;
 mod ayudantes;
 mod carga;
 mod errores;
@@ -50,15 +54,19 @@ mod valor;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+pub use aparatos::{
+    aparatos, aparatos_con_id, dsm, funciones_dsm, lpi, recurso_energia, resolver_desde, ruta_aparato, usuarios_de_recurso,
+};
 pub use ayudantes::{
     ControlOsc, Cpc, EntradaCpc, EstadoC, PuenteRaiz, RutaPci, al_despertar, cppc, estado_reposo, estados_c,
     modo_interrupciones_apic, osc_pcie, preparar_reposo, puentes_raiz, rutas_pci,
 };
 pub use errores::{ClaseErrorAml, ErrorAml, Ubicacion};
 pub use objetos::TipoObjeto;
-pub use regiones::{AccesoRegion, ManejadorRegion, espacios};
+pub use regiones::{AccesoRegion, AccesoServido, ManejadorRegion, RespuestaServida, ServidorEspacio, espacios};
 pub use valor::{Valor, deserializar_argumentos};
 
 use crate::sinc::{Candado, Cerrojo};
@@ -89,6 +97,13 @@ pub const TAMANO_PILA: usize = 256 * 1024;
 /// hoja (registro, acceso a regiones): por debajo de esto el intérprete
 /// devuelve error en vez de seguir anidando.
 pub const MARGEN_PILA: usize = 32 * 1024;
+/// Evaluaciones que pueden esperar algo de afuera a la vez, cada una con su pila.
+pub const MAX_CEDIDOS: usize = 8;
+/// Cada cuánto mira una evaluación que espera a otra.
+const PASO_CESION_NS: u64 = 1_000_000;
+/// Cuánto espera una evaluación un método, un mutex o el candado global que
+/// tiene otra. Más que eso es un abrazo mortal: falla la que espera.
+pub const PLAZO_OTRA_EVALUACION_NS: u64 = 5_000_000_000;
 /// Notificaciones guardadas sin leer; las más viejas se descartan.
 pub const MAX_NOTIFICACIONES: usize = 256;
 
@@ -159,6 +174,7 @@ pub fn iniciar() -> Result<(), ErrorAml> {
     });
     match resultado {
         Ok(()) => {
+            interprete.publicado = true;
             *guarda = Some(interprete);
             Ok(())
         }
@@ -194,6 +210,48 @@ pub fn evaluar_serializado(ruta: &str, argumentos: &[u8]) -> Result<Vec<u8>, Err
     Ok(salida)
 }
 
+/// Evalúa `nombre` dentro del aparato `ruta` (sin salir de él ni buscar hacia
+/// arriba), con los argumentos y el resultado serializados y un plazo.
+pub fn evaluar_en(ruta: &str, nombre: &str, argumentos: &[u8], plazo_ns: u64) -> Result<Vec<u8>, ErrorAml> {
+    let (argumentos, _) = deserializar_argumentos(argumentos)?;
+    let resultado = evaluar_valor_en(ruta, nombre, &argumentos, plazo_ns)?;
+    let mut salida = Vec::new();
+    salida
+        .try_reserve(resultado.largo_serializado())
+        .map_err(|_| fallo!(SinMemoria, "no hay memoria para serializar el resultado de {}.{}", ruta, nombre))?;
+    resultado.serializar(&mut salida);
+    Ok(salida)
+}
+
+/// Igual que `evaluar_en`, con valores.
+pub fn evaluar_valor_en(ruta: &str, nombre: &str, argumentos: &[Valor], plazo_ns: u64) -> Result<Valor, ErrorAml> {
+    con_interprete(|i| i.evaluar_relativo(ruta, nombre, argumentos, plazo_ns))
+}
+
+/// `true` si el aparato `ruta` tiene `nombre`.
+pub fn existe_en(ruta: &str, nombre: &str) -> bool {
+    con_interprete(|i| {
+        let base = i.buscar_texto(ruta)?;
+        Ok(i.relativo(base, nombre).is_ok())
+    })
+    .unwrap_or(false)
+}
+
+/// Corre `f` sin ninguna evaluación de AML en curso y, si se pide, con el
+/// candado global del firmware (transacciones de aparatos que también usa el AML).
+pub fn en_exclusiva<R>(con_candado_global: bool, f: impl FnOnce() -> R) -> Result<R, ErrorAml> {
+    con_interprete(|i| {
+        if con_candado_global && !i.adquirir_global(0xFFFF)? {
+            return Err(fallo!(TiempoAgotado, "el firmware no soltó el candado global"));
+        }
+        let resultado = f();
+        if con_candado_global {
+            i.liberar_global();
+        }
+        Ok(resultado)
+    })
+}
+
 /// `true` si el objeto existe en el espacio de nombres.
 pub fn existe(ruta: &str) -> bool {
     con_interprete(|i| Ok(i.buscar_texto(ruta).is_ok())).unwrap_or(false)
@@ -223,4 +281,33 @@ pub fn notificaciones() -> Vec<Notificacion> {
 /// en cada aparato que tenga regiones de ese espacio.
 pub fn instalar_manejador(espacio: u8, manejador: Box<dyn ManejadorRegion>) -> Result<(), ErrorAml> {
     con_interprete(|i| i.instalar_manejador(espacio, manejador))
+}
+
+/// `true` si el núcleo ya atiende ese espacio.
+pub fn tiene_manejador(espacio: u8) -> bool {
+    con_interprete(|i| Ok(espacios::propio_del_nucleo(espacio) || i.manejadores.contains_key(&espacio))).unwrap_or(false)
+}
+
+/// Anota que `servidor` atiende `espacio` por el aparato `ruta`: le llegan
+/// los accesos de los campos conectados a ese aparato y los de las regiones
+/// declaradas dentro de él. Falta `conectar_servidor`.
+pub fn agregar_servidor(id: u64, espacio: u8, ruta: &str, servidor: Arc<dyn ServidorEspacio>) -> Result<(), ErrorAml> {
+    con_interprete(|i| i.agregar_servidor(id, espacio, ruta, servidor))
+}
+
+/// Ejecuta `_REG(espacio, 1)` en los aparatos que usan ese servidor. Fuera
+/// del hilo del controlador: su `_REG` puede usar ya el bus.
+pub fn conectar_servidor(id: u64) -> Result<(), ErrorAml> {
+    con_interprete(|i| {
+        i.conectar_servidor(id);
+        Ok(())
+    })
+}
+
+/// Quita un servidor y ejecuta `_REG(espacio, 0)` en quienes lo usaban.
+pub fn quitar_servidor(id: u64) -> Result<(), ErrorAml> {
+    con_interprete(|i| {
+        i.quitar_servidor(id);
+        Ok(())
+    })
 }

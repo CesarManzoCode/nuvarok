@@ -123,6 +123,13 @@ pub fn activa() -> bool {
     !unidades().is_empty()
 }
 
+/// `true` si `[base, fin)` toca los registros de alguna unidad.
+pub fn toca_registros(base: u64, fin: u64) -> bool {
+    unidades()
+        .iter()
+        .any(|u| u.fisica_registros < fin && base < u.fisica_registros.saturating_add(unidad::VENTANA))
+}
+
 /// Las interrupciones de los aparatos se remapean.
 pub fn remapeo() -> bool {
     ESTADO.intentar_obtener().is_some_and(|e| e.remapeo)

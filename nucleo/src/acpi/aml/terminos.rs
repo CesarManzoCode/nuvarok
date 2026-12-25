@@ -312,6 +312,7 @@ impl Interprete {
                     vueltas
                 ));
             }
+            self.comprobar_plazo()?;
             match self.ejecutar_lista(m, fin)? {
                 Flujo::Seguir | Flujo::Continuar => {}
                 Flujo::Romper => break,
@@ -632,11 +633,9 @@ impl Interprete {
             ext::POWER_RES => {
                 let fin = m.largo_paquete()?;
                 let nombre = m.nombre()?;
-                // SystemLevel y ResourceOrder: el orden de encendido de los
-                // recursos de energía lo decide quien los maneje.
-                let _nivel = m.byte()?;
-                let _orden = m.palabra()?;
-                self.def_contenedor(m, &nombre, Objeto::RecursoEnergia, fin)
+                let nivel = m.byte()?;
+                let orden = m.palabra()?;
+                self.def_contenedor(m, &nombre, Objeto::RecursoEnergia { nivel, orden }, fin)
             }
             ext::THERMAL_ZONE => {
                 let fin = m.largo_paquete()?;
@@ -1040,7 +1039,8 @@ impl Interprete {
         Ok(Dato::Ninguno)
     }
 
-    /// `Sleep` y `Stall`: espera activa, acotada a `MAX_ESPERA_MS`.
+    /// `Sleep` y `Stall`, acotados a `MAX_ESPERA_MS`. Desde 1 ms, si hay
+    /// hilos, duerme en vez de girar (sin soltar el intérprete).
     fn esperar(&mut self, ns: u64, nombre: &str) {
         let maximo = MAX_ESPERA_MS * 1_000_000;
         let ns = if ns > maximo {
@@ -1054,7 +1054,11 @@ impl Interprete {
         } else {
             ns
         };
-        crate::reloj::esperar_ns(ns);
+        if ns >= 1_000_000 && self.puede_ceder() {
+            crate::tareas::espera::dormir_ns(ns);
+        } else {
+            crate::reloj::esperar_ns(ns);
+        }
     }
 
     // --- Datos ----------------------------------------------------------------------------
@@ -1215,8 +1219,8 @@ impl Interprete {
     fn def_metodo(&mut self, m: &mut Marco) -> Result<Dato, ErrorAml> {
         let fin = m.largo_paquete()?;
         let nombre = m.nombre()?;
-        // Bits 2:0: cantidad de argumentos. El bit 3 (Serialized) y el nivel
-        // de sincronización (bits 7:4) no cambian nada con un solo hilo de AML.
+        // Bits 2:0: cantidad de argumentos. El bit 3 (Serialized) no cambia
+        // nada: ninguna evaluación entra a un método donde otra está a medias.
         let banderas = m.byte()?;
         if m.pc > fin {
             return Err(fallo!(Formato, "el encabezado del método {} se pasa de su paquete", nombre.texto()));
@@ -1336,6 +1340,7 @@ impl Interprete {
         let mut atributo = 0u8;
         let mut largo_acceso = 0u8;
         let mut conexion: Option<alloc::rc::Rc<Vec<u8>>> = None;
+        let mut pin_conexion = 0u64;
         while m.pc < fin {
             match m.mirar()? {
                 0x00 => {
@@ -1354,6 +1359,7 @@ impl Interprete {
                 0x02 => {
                     m.pc += 1;
                     conexion = self.conexion_campo(m)?;
+                    pin_conexion = 0;
                 }
                 0x03 => {
                     m.pc += 1;
@@ -1374,7 +1380,9 @@ impl Interprete {
                         atributo,
                         largo_acceso,
                         conexion: conexion.clone(),
+                        pin_conexion,
                     };
+                    pin_conexion = pin_conexion.saturating_add(bits);
                     if bits == 0 {
                         crate::aviso!("AML: el campo {} tiene 0 bits", texto_segmento(&segmento));
                     }
