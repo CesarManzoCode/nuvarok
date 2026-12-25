@@ -5,7 +5,7 @@ capa: base
 codigo: nucleo/src/tareas/
 depende_de: [nucleo, comun, cpu, sinc, reloj, memoria, objetos, avisos, energia, hibernacion, fallos, medicion, llamadas, pila-sombra, seguridad]
 decisiones: [D-029, D-035, D-045]
-errores: [E-004, E-008, E-024, E-239, E-240, E-241, E-291]
+errores: [E-004, E-008, E-024, E-239, E-240, E-241, E-291, E-331]
 zonas_protegidas:
   - ruta: nucleo/src/tareas/planificador.rs#cambiar
     huella: ""
@@ -113,6 +113,11 @@ bloqueo y todo invariante roto se muestran completos con su mensaje
 - Equilibrio: al despertar se elige CPU por afinidad, caché y núcleo libre
   (SMT); las CPU que se quedan sin trabajo roban, y cada 4..64 ms la más
   cargada empuja a la menos cargada.
+- **Topología** (`topologia.rs`, [I-062](../investigacion/externa/I-062.md), sección 4): núcleo, módulo, caché de
+  último nivel, dado, paquete, nodo y tipo de cada CPU. Con todas las CPU iguales y juntas (`plana()`) el reparto es el de
+  arriba. Si no, `equilibrio.rs` elige por capacidad (`fijar_capacidad`, 1 a 1024), preferencia, nodo de la memoria del hilo y
+  cercanía; una CPU libre que rinde más se lleva el trabajo de una más lenta aunque esté corriendo.
+- Cada hilo tiene una política de memoria (`Hilo::fijar_politica`; llamada `MemoriaPolitica`, en [memoria](memoria.md)).
 - Contabilidad con el TSC en cada transición (usuario, huésped, núcleo,
   inactivo): por hilo, por proceso y por grupo, y a `medicion::contabilizar`
   por CPU. Utilización y carga como promedios que decaen (32 ms de media
@@ -314,3 +319,9 @@ de un hilo (`HiloPilaSombra`), el #CP de un hijo y los canarios al pie que
 comprueba cada cambio de hilo.
 
 Fecha de esta declaración: 2026-12-20.
+
+## Lo que falta
+Topología y reparto entre CPU desiguales: escrito el 2026-12-25, sin compilar ni probar.
+- Un hilo nuevo no hereda la política de memoria de quien lo crea: empieza en `Cercana`.
+- Procesadores que aparecen o se van con la máquina en marcha.
+- Más de 256 CPU.

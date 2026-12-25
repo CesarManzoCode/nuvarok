@@ -4,8 +4,8 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/energia/
 depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi, aparatos, azar, pila-sombra]
-decisiones: [D-011, D-029, D-035, D-045]
-errores: []
+decisiones: [D-011, D-029, D-035, D-045, D-061]
+errores: [E-332]
 zonas_protegidas:
   - ruta: nucleo/src/energia/suspension.rs#ensamblador
     huella: ""
@@ -24,7 +24,7 @@ Reposo de las CPU (estados C), frecuencia del procesador (CPPC o estados P),
 apagado (S5), reinicio, suspensión a RAM (S3), hibernación (S4, con su
 propia declaración: [hibernacion](hibernacion.md)), eventos de ACPI (SCI,
 eventos fijos, GPE, notificaciones) y temperatura. Investigación de base:
-[I-013](../investigacion/externa/I-013.md).
+[I-013](../investigacion/externa/I-013.md) y, para los demás procesadores, [I-062](../investigacion/externa/I-062.md).
 
 Son los mecanismos. La política (qué perfil de frecuencia, qué hacer con los
 botones, la tapa y la inactividad) vive en modo usuario, en el servicio
@@ -56,10 +56,18 @@ después de despertar de S3 se muestran con la pantalla de fallo.
   temporizador PM, registros de hardware reducido, paso a modo ACPI y
   escritura del estado de reposo. Las direcciones derivadas se arman una vez
   y se leen al iniciar (quedan mapeadas antes de usarlas en una interrupción).
-- `reposo.rs`: estados C desde `_CST`; elección por tiempo esperado e
-  historial de despertares; entrada sin perder interrupciones; cuentas por CPU.
-- `frecuencia.rs`: CPPC por MSR o estados P de AMD; política del usuario;
-  gobernador por CPU con temporizador de 1 ms; impulso por `HWCR.CpbDis`.
+- `reposo.rs`: estados C de la tabla propia del modelo, de `_CST` o de `_LPI`;
+  elección por tiempo esperado e historial de despertares; entrada sin perder
+  interrupciones; cuentas por CPU.
+- `reposo_intel.rs`: tabla de estados MWAIT de cada modelo de Intel, y los
+  registros donde el procesador cuenta sus residencias.
+- `frecuencia.rs`: política del usuario, gobernador por CPU con temporizador de
+  1 ms, impulso, tope por calor, y CPPC por MSR o estados P de AMD.
+- `frecuencia/intel.rs`: HWP y SpeedStep. `frecuencia/acpi.rs`: `_CPC` (con
+  canales PCC) y `_PSS`.
+- `termico.rs`: avisos térmicos de Intel, zonas térmicas de ACPI y freno.
+- `hfi.rs`: tabla con lo que rinde cada núcleo de los Intel híbridos.
+- `rapl.rs`: energía gastada y límites de potencia.
 - `apagado.rs`: S5 y reinicio (con `efi` de respaldo).
 - `suspension.rs`: S3 completo, y la misma secuencia en modo S4 para la
   instantánea de la hibernación (`tomar_turno`, `nueva_generacion`,
@@ -67,7 +75,8 @@ después de despertar de S3 se muestran con la pantalla de fallo.
 - `hibernacion.rs`: S4 (declaración [hibernacion](hibernacion.md)).
 - `plataforma.rs`: copia de los IOAPIC y participantes de la suspensión.
 - `eventos.rs`: SCI, eventos fijos, GPE, notificaciones del AML, suscripciones.
-- `temperatura.rs`: Tctl por SMN y el único acceso del núcleo al par
+- `temperatura.rs`: temperatura del procesador en AMD (desde la familia 10h) e
+  Intel, y el único acceso del núcleo al par
   índice/dato SMN de la raíz (`leer_smn`).
 
 ### Interfaz con el resto del núcleo
@@ -98,7 +107,9 @@ después de despertar de S3 se muestran con la pantalla de fallo.
 ### Llamadas
 `llamadas/energia.rs` atiende `EnergiaApagar`, `EnergiaReiniciar`,
 `EnergiaSuspender`, `EnergiaFrecuencia`, `EnergiaInfo`,
-`EnergiaEventosObtener`, `EnergiaEventos` y `EnergiaAspm` (252, ahorro de
+`EnergiaEventosObtener`, `EnergiaEventos`, `EnergiaMediciones` (290: energía,
+límites de potencia, temperatura, frecuencia real, frenadas y residencias;
+cambia el límite sostenido o el de ráfaga) y `EnergiaAspm` (252, ahorro de
 los enlaces PCIe: declaración [aspm](aspm.md)); todas exigen un recurso con
 la parte `Energia`. `HibernacionPreparar`, `HibernacionLeer` y
 `HibernacionTerminar` (253 a 255) exigen la parte `Hibernacion` (declaración
@@ -120,7 +131,21 @@ elige el de la mediana. Antes de C3, en AMD 17h en adelante se mira BM_STS
 `_CST` hay un solo C1 (MWAIT 0 o HLT). Monitor de MWAIT: la marca de
 reprogramar de la CPU.
 
+Los estados salen, por orden: de la tabla propia del modelo (Intel), de `_CST` y de `_LPI`. Si el
+estado detiene el temporizador del APIC (sin ARAT, de C3 en adelante), el HPET despierta a la CPU
+(`reloj::relevo`); sin HPET que sirva, ese estado no se usa ([E-332](../errores/E-332.md)).
+
 ### Frecuencia
+Con qué se pide, por orden: CPPC por MSR (AMD), HWP, SpeedStep por razones, CPPC por `_CPC` (no en Intel), estados P de
+AMD desde la familia 17h, `_PSS`, y estados P de las 10h a 16h. Hacia afuera hay dos formas: escala de rendimiento
+(`control_frecuencia` 1) o índice de estado P (2). Con HWP el gobernador pone el piso y el procesador elige por encima. En PCC
+los pedidos los manda el hilo «frecuencia», juntos y como mucho cada 10 ms. Si el TSC cambia de ritmo con la frecuencia, la
+frecuencia no se toca.
+
+En los híbridos cada CPU publica al planificador su capacidad (`topologia::fijar_capacidad`), que después actualiza la tabla de HFI.
+Con núcleos iguales que llegan más alto unos que otros se publica la preferencia: en Intel si lo anuncia, en AMD solo con varias
+cachés de último nivel.
+
 Política (`PoliticaFrecuencia.modo`): 0 equilibrado (gobernador con margen
 5/4 entre el «más bajo no lineal» y el más alto, con impulso), 1 rendimiento
 (todo en el más alto, con impulso), 2 ahorro (gobernador sin margen, tope en
@@ -132,6 +157,15 @@ octavo. Si al vencer su temporizador la CPU está ociosa, no se rearma y queda l
 cuando la CPU deja su hilo inactivo por otro (2026-12-23: está escrito, sin probar
 en la máquina real). Una interrupción que no da trabajo a nadie no lo arma. Al despertar de S3 cada CPU vuelve a activar CPPC y escribe
 lo último pedido.
+
+### Calor
+El hilo «calor» existe si el firmware declara una zona con temperatura crítica o pasiva, y duerme hasta que avisa. Sobre la pasiva baja el tope
+de frecuencia de a 10 puntos por periodo hasta el 20 %, y después detiene el reloj por ratos (`_TSS`). Dos lecturas seguidas sobre la
+crítica apagan la máquina. `_PPC` y `_TPC` se releen cuando el firmware avisa.
+
+### Energía gastada
+Se cuenta desde la primera vez que alguien la pide: ahí nace el hilo «consumo», que pliega los contadores cada 60 s. Lo que
+el procesador no tiene no aparece en `dominios`. Un límite cerrado por el firmware da `EstadoIncorrecto`; en AMD, `NoSoportado`.
 
 ### Eventos
 La SCI va a la CPU de arranque (línea de la FADT, nivel y activa en bajo
@@ -289,3 +323,15 @@ real, arrancando desde USB:
   reloj sigue, las interrupciones de aparatos llegan y los programas reciben
   `REANUDADO`.
 - Temperatura coherente con la de la placa.
+
+## Lo que falta
+Todo lo de [I-062](../investigacion/externa/I-062.md) está escrito el 2026-12-25, sin compilar ni probar.
+- Estados P de K8: el TSC cambia de ritmo con ellos y el reloj sale del TSC. La frecuencia queda como la dejó el firmware, y se avisa.
+- Silvermont y Airmont solo por `_PSS`; sin él, `control_frecuencia` es 0.
+- Pedido de HWP para el paquete entero y ventana de actividad: cada CPU hace el suyo.
+- C2 y C3 por los registros de la FADT cuando no hay `_CST`: queda C1.
+- Una CPU en reposo hondo sigue recibiendo los vaciados de TLB de los demás.
+- Un aviso de que cambió `_CST`: se registra y siguen los estados del arranque.
+- Freno por los bits de `P_CNT` sin `_TSS`, ventiladores (`_ACx`) y dispositivos de `_PSL`: se frenan todas las CPU.
+- Límites de potencia de los núcleos, los gráficos y la memoria, y todos los de los Atom de Silvermont y Airmont: `NoSoportado`.
+- Clases de hilo de Thread Director: solo se usa lo que rinde cada núcleo.

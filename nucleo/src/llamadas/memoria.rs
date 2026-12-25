@@ -465,7 +465,7 @@ pub fn memoria_politica(marco: &mut MarcoInterrupcion) -> Resultado {
     let [m, modo, nodos, ..] = argumentos(marco);
     let politica = Politica::nueva(a_u32(modo)?, nodos)?;
     if m == 0 {
-        tareas::hilo_actual().ok_or(Error::Interno)?.fijar_politica(politica);
+        tareas::hilo_actual().fijar_politica(politica);
         return Ok(Salida::NADA);
     }
     let actual = proceso()?;

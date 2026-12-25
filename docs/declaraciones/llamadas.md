@@ -152,6 +152,8 @@ su código ([D-035](../decisiones/D-035.md)).
 - `ancla.rs`: `AnclaInfo` (270), `AnclaLevantar` (271), `MsrLeer` (272) y
   `MsrEscribir` (273), con el recurso `Ancla` o el raíz; `AnclaLevantar` y
   `MsrEscribir` están en `PRIVILEGIADAS`. Ver [nucleo-ancla](nucleo-ancla.md).
+- `EnergiaMediciones` (290, en `energia.rs`; no está en `PRIVILEGIADAS` porque también lee: el cambio de un límite lo
+  registra energía) y `MemoriaPolitica` (291, en `memoria.rs`).
 - `MedicionAnotar` (275, sin recurso), `MedicionLeer` (276) y `MedicionLlamadas` (277), en `medicion.rs`: la
   grabación de la opción `medir` ([medicion](medicion.md)). `despachar` cuenta ahí cada llamada.
 - `ConsolaInfo` (274, en `objetos.rs`, sin recurso): `rax` = columnas y `rdx` =
@@ -198,7 +200,7 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 278 (la última es `MedicionLlamadas`, 277). Una llamada nueva que cambie algo con un
+- `CANTIDAD_LLAMADAS` = 294. Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
 ## Pruebas

@@ -108,6 +108,13 @@ en bytes).
   tramo con más páginas, donde están casi todos, y solo si no es ese hace la
   búsqueda binaria.
 
+### Nodos (`nodos.rs`)
+[I-062](../investigacion/externa/I-062.md), sección 5. SRAT, SLIT, HMAT y MSCT dan los nodos (hasta 56), su memoria, sus CPU y la distancia
+entre ellos; sin SRAT hay uno, y todo sigue como sin esta parte. Con varios, cada nodo tiene sus zonas y su parte del montón, se
+reserva del nodo de la CPU que pide y después del más cercano, y lo que se libera vuelve a su nodo.
+`Politica` dice otra cosa para un hilo o un objeto: `Preferir`, `Atar` (falla con `SinMemoria` si sus nodos se acaban) o `Intercalar`
+página a página. La del objeto manda sobre la del hilo. La fija `MemoriaPolitica` (291); vale para las páginas nuevas.
+
 ### Tablas de páginas (`paginas.rs`)
 - `TablaPaginas`: `TablaPaginas::nucleo(|maestra| ...)` (la maestra con su
   candado), `nueva_usuario()`, `raiz()`, `mapear`, `mapear_grande` (2 MiB y
@@ -599,3 +606,10 @@ cargado al destruirse) se detiene con su estado completo. La sección «modo
 huésped» de `inicio` clona en cadena 5000 veces, hace 300 procesos hijos con su
 copia, clona con cuatro escritores a la vez en tres procesos y pone 40000
 regiones en un espacio.
+
+## Lo que falta
+Los nodos están escritos el 2026-12-25, sin compilar ni probar.
+- Mover las páginas que ya existen al cambiar la política o al mudarse el hilo.
+- Presión y recuperación por nodo: `Atar` no recupera memoria antes de fallar.
+- Memoria que aparece o se va con la máquina en marcha.
+- El nodo de cada aparato (`_PXM`) para la memoria de sus DMA.

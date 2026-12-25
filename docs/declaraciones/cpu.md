@@ -212,6 +212,9 @@ LVT extendidas de AMD (registro 0x400, LVT `n` en 0x500 + 0x10·n):
 y `programar_lvt_extendida(n, vector)`, que se niega (`false`) si la LVT ya
 está desenmascarada con otro vector; las usa `errores` en cada CPU.
 
+`programar_lvt_termico(vector)` entrega los avisos térmicos de esta CPU en ese vector; `false` si el APIC no tiene esa entrada. La usa
+[energia](energia.md).
+
 ### `ipi`
 `llamar_en(&MascaraCpus, fn(usize), dato, esperar)` con casilla por CPU (sin
 memoria dinámica; en la CPU actual se llama directo; mientras espera atiende
@@ -230,6 +233,9 @@ devuelve cuántas no llegaron), `reanudar_las_demas()`, `pausa_activa()`,
 `leer(cpu, msr)` y `escribir(cpu, msr, valor)` para los MSR que pide un
 programa, con el #GP reparado; `reparo(rip)` lo usa `fallos::excepcion`. Ver
 [nucleo-ancla](nucleo-ancla.md).
+
+`leer_aqui` y `escribir_aqui` hacen lo mismo en la CPU que ejecuta, desde cualquier contexto y sin esperar; un #GP se repara y da
+`None` o `false`.
 
 ### `usuario`
 `unsafe copiar_desde_usuario`, `unsafe copiar_a_usuario`, `leer_u32_usuario`,

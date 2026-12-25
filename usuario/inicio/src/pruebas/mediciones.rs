@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::arch::asm;
 
 use biblioteca as nv;
-use nv::interfaz::ConfigContadores;
+use nv::interfaz::{ConfigContadores, evento_generico};
 use nv::llamada;
 use nv::tiempo::{Duracion, Instante};
 use nv::Hilo;
@@ -125,12 +125,14 @@ fn contadores(ctx: &Ctx) -> R {
     let mut configuracion = ConfigContadores::default();
     configuracion.hilo = yo.en_bruto();
     configuracion.cantidad = 3;
-    // Ciclos sin detener (evento 0x76) e instrucciones retiradas (evento 0xC0).
+    // Ciclos sin detener e instrucciones retiradas, por su nombre: el código
+    // cambia de un procesador a otro.
     // Las del programa van aparte (bit 16, `USR`): si una interrupción del
     // núcleo cae en medio del bucle, la cuenta de ambos modos la incluye (E-211).
-    configuracion.eventos[0] = 0x76;
-    configuracion.eventos[1] = 0xC0 | 1 << 16;
-    configuracion.eventos[2] = 0xC0;
+    let instrucciones_retiradas = evento_generico::MARCA | evento_generico::INSTRUCCIONES as u64;
+    configuracion.eventos[0] = evento_generico::MARCA | evento_generico::CICLOS as u64;
+    configuracion.eventos[1] = instrucciones_retiradas | 1 << 16;
+    configuracion.eventos[2] = instrucciones_retiradas;
     let contadores = raiz.crear_contadores(&configuracion).en("ContadoresCrear")?;
     let mut valores = [0u64; 3];
     contadores.controlar(true).en("ContadoresControlar(habilitar)")?;
