@@ -236,6 +236,6 @@ USB, `inicio` ejercita el servicio en su sección «política de energía» (ver
 cada perfil leído de vuelta en `EnergiaInfo`, cada clave, inactividad con
 `bloquear`, inhibiciones, avisos, acciones inválidas y un segundo cliente. No
 suspende, apaga, reinicia ni hiberna. La sección de [hibernar](hibernar.md)
-le da su conexión `HIBERNADOR` y comprueba que `ESTADO_SUSPENSION` sigue en 3. Lo que queda por ver a mano: el botón de
+le da su conexión `HIBERNADOR` y comprueba que `ESTADO_SUSPENSION` sigue en la automática. Lo que queda por ver a mano: el botón de
 encendido apaga en orden (con el servicio corriendo) y el de reposo y la
 tapa, en una máquina que los tenga, suspenden.

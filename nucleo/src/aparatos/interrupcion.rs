@@ -532,7 +532,7 @@ impl InterrupcionUsuario {
         }
         if let Some(l) = linea {
             l.quitar(self);
-            if esperaba && !l.exclusiva {
+            if esperaba && !l.exclusiva && matches!(self.fuente, Fuente::Gsi { .. }) {
                 // Los demás de la línea no esperan a quien ya no está.
                 let _ = l.confirmada();
             }
@@ -905,7 +905,7 @@ impl LineaGsi {
                 return Ok(());
             }
         }
-        if self.miembros_cerrados.load(Ordering::Acquire) {
+        if self.miembros_cerrados.load(Ordering::Acquire) || self.cortada.load(Ordering::Acquire) {
             return Ok(());
         }
         ioapic::desenmascarar(self.gsi)
@@ -1054,7 +1054,12 @@ fn unir_a_linea(i: &Arc<InterrupcionUsuario>, gsi: u32, nivel: bool, baja: bool,
 
 /// GSI de la SCI (la usa el núcleo).
 fn gsi_sci() -> Option<u32> {
-    let sci = crate::acpi::fadt::fadt()?.sci_int;
+    let f = crate::acpi::fadt::fadt()?;
+    if f.hw_reducido() {
+        // Sin SCI: el campo no vale.
+        return None;
+    }
+    let sci = f.sci_int;
     Some(if sci < 16 { ioapic::gsi_de_irq_isa(sci as u8).0 } else { u32::from(sci) })
 }
 
