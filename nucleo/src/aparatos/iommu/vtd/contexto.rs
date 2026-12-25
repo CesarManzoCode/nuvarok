@@ -49,16 +49,17 @@ const DOMINIO_PASO: u16 = 1;
 pub(super) unsafe fn escribir_128(p: *mut u64, bajo: u64, alto: u64) {
     // SEGURIDAD: `cmpxchg16b` escribe solo los 16 bytes de `p` (lo garantiza el
     // que llama) y toda CPU con VT-d lo tiene. LLVM no deja usar rbx como
-    // operando: se guarda en otro registro y se devuelve. Si la comparación
+    // operando: se guarda en rsi y se devuelve (con registros fijos, para que
+    // ningún otro operando caiga en rbx). Si la comparación
     // falla, rdx:rax quedan con lo que hay y se repite.
     unsafe {
         core::arch::asm!(
-            "xchg {bajo}, rbx",
-            "2: lock cmpxchg16b [{p}]",
+            "xchg rsi, rbx",
+            "2: lock cmpxchg16b [rdi]",
             "jnz 2b",
-            "mov rbx, {bajo}",
-            p = in(reg) p,
-            bajo = inout(reg) bajo => _,
+            "mov rbx, rsi",
+            in("rdi") p,
+            inout("rsi") bajo => _,
             in("rcx") alto,
             inout("rax") 0u64 => _,
             inout("rdx") 0u64 => _,

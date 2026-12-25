@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::AtomicU8;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use comun::llamadas::{Cache, Error};
 
@@ -35,6 +35,16 @@ pub enum Modo {
     EscalableSegundo,
     /// Modo escalable, con tablas de primer nivel (las de x86-64).
     EscalablePrimero,
+}
+
+impl Modo {
+    pub fn nombre(self) -> &'static str {
+        match self {
+            Modo::Heredado => "modo heredado",
+            Modo::EscalableSegundo => "modo escalable con segundo nivel",
+            Modo::EscalablePrimero => "modo escalable con primer nivel",
+        }
+    }
 }
 
 /// Gira hasta que `listo` o hasta que venza el plazo.
@@ -68,6 +78,10 @@ pub struct Unidad {
     pub solo_graficas: bool,
     /// Hay que pedirle que vacíe sus búferes de escritura.
     pub vaciar_escrituras: bool,
+    /// El núcleo la tiene tomada, con su cola y su raíz puestas.
+    lista: AtomicBool,
+    /// Tiene la traducción encendida.
+    traduce: AtomicBool,
     /// Serializa el registro de mando: un pedido a la vez.
     mando: Candado<()>,
     pub(super) cola: Candado<Cola>,
@@ -136,6 +150,8 @@ impl Unidad {
             bits_bus: 0,
             solo_graficas: false,
             vaciar_escrituras: c & cap::VACIAR_ESCRITURAS != 0,
+            lista: AtomicBool::new(false),
+            traduce: AtomicBool::new(false),
             mando: Candado::new(()),
             cola: Candado::new(Cola::nueva(e & ecap::COLA != 0)?),
             contextos: Candado::new(Contextos::nuevos()?),
@@ -189,6 +205,22 @@ impl Unidad {
 
     pub fn escalable(&self) -> bool {
         matches!(self.modo, Some(Modo::EscalableSegundo | Modo::EscalablePrimero))
+    }
+
+    pub fn lista(&self) -> bool {
+        self.lista.load(Ordering::Acquire)
+    }
+
+    pub(super) fn marcar_lista(&self, lista: bool) {
+        self.lista.store(lista, Ordering::Release);
+    }
+
+    pub fn traduce(&self) -> bool {
+        self.traduce.load(Ordering::Acquire)
+    }
+
+    pub(super) fn marcar_traduce(&self, traduce: bool) {
+        self.traduce.store(traduce, Ordering::Release);
     }
 
     pub fn tiene(&self, bit: u64) -> bool {
@@ -327,6 +359,9 @@ impl Unidad {
         let estado = self.leer32(r::ESTADO);
         if estado & mando::TRADUCIR != 0 {
             if self.solo_graficas {
+                if estado & mando::REMAPEAR != 0 {
+                    self.mandar_sin_candado(mando::REMAPEAR, false);
+                }
                 return;
             }
             self.mandar_sin_candado(mando::TRADUCIR, false);

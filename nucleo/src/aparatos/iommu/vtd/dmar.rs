@@ -130,9 +130,9 @@ pub fn leer(tabla: &[u8]) -> Result<Dmar, Error> {
                 let segmento = u16_en(b, 6)?;
                 let unidad = Drhd {
                     segmento,
-                    todo: b[4] & 1 != 0,
+                    todo: b.get(4).is_some_and(|x| x & 1 != 0),
                     base: u64_en(b, 8)?,
-                    largo: 4096 << (b[5] & 0xF),
+                    largo: 4096 << (b.get(5).copied().unwrap_or(0) & 0xF),
                     alcances: alcances(b, 16, segmento)?,
                 };
                 poner(&mut d.unidades, unidad)?;
@@ -147,7 +147,7 @@ pub fn leer(tabla: &[u8]) -> Result<Dmar, Error> {
             }
             2 => {
                 let segmento = u16_en(b, 6)?;
-                let a = Atsr { segmento, todos: b[4] & 1 != 0, alcances: alcances(b, 8, segmento)? };
+                let a = Atsr { segmento, todos: b.get(4).is_some_and(|x| x & 1 != 0), alcances: alcances(b, 8, segmento)? };
                 poner(&mut d.puertos_ats, a)?;
             }
             3 => poner(&mut d.nodos, (u64_en(b, 8)?, u32_en(b, 16)?))?,
@@ -155,7 +155,7 @@ pub fn leer(tabla: &[u8]) -> Result<Dmar, Error> {
                 let nombre: String = b.get(8..).unwrap_or(&[]).iter().take_while(|&&c| c != 0).map(|&c| char::from(c)).collect();
                 poner(&mut d.nombres, (*b.get(7).ok_or(Error::FormatoInvalido)?, nombre))?;
             }
-            5 if b[4..].first().is_some_and(|x| x & 1 != 0) => {
+            5 if b.get(4).is_some_and(|x| x & 1 != 0) => {
                 for a in alcances(b, 8, u16_en(b, 6)?)? {
                     poner(&mut satc, a.direccion)?;
                 }
