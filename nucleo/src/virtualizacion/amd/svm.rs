@@ -1,6 +1,6 @@
-//! SVM (AMD-V) en bruto: MSR, CPUID, disposición de la VMCB, códigos de
-//! salida, formato de eventos y la entrada y salida del invitado en
-//! ensamblador. Todo sale del manual AMD64, volumen 2, capítulo 15 y apéndice
+//! SVM (AMD-V) en bruto: MSR, CPUID, disposición de la VMCB y la entrada y
+//! salida del invitado en ensamblador (los códigos de salida y el formato de
+//! los eventos están en `formatos`). Todo sale del manual AMD64, volumen 2, capítulo 15 y apéndice
 //! B (I-015).
 
 use core::arch::{asm, global_asm};
@@ -165,67 +165,6 @@ pub mod tlb {
     pub const ASID: u8 = 0x03;
 }
 
-/// Códigos de salida (EXITCODE).
-pub mod salida {
-    pub const EXCEPCION_0: u64 = 0x40;
-    pub const EXCEPCION_DB: u64 = 0x41;
-    pub const EXCEPCION_AC: u64 = 0x51;
-    pub const EXCEPCION_MC: u64 = 0x52;
-    pub const INTR: u64 = 0x60;
-    pub const NMI: u64 = 0x61;
-    pub const SMI: u64 = 0x62;
-    pub const INIT: u64 = 0x63;
-    pub const VINTR: u64 = 0x64;
-    pub const IRET: u64 = 0x74;
-    pub const IOIO: u64 = 0x7B;
-    pub const XSETBV: u64 = 0x8D;
-    /// Fallo de la tabla de páginas anidada.
-    pub const NPF: u64 = 0x400;
-    /// Estado del invitado inválido: VMRUN no entró.
-    pub const INVALIDO: u64 = u64::MAX;
-}
-
-/// Formato de EVENTINJ y EXITINTINFO.
-pub mod evento {
-    pub const VECTOR: u64 = 0xFF;
-    pub const TIPO: u64 = 0x7 << 8;
-    pub const TIPO_INTR: u64 = 0 << 8;
-    pub const TIPO_NMI: u64 = 2 << 8;
-    pub const TIPO_EXCEPCION: u64 = 3 << 8;
-    pub const TIPO_SOFTWARE: u64 = 4 << 8;
-    /// Lleva código de error.
-    pub const EV: u64 = 1 << 11;
-    /// Reservados, deben ser cero.
-    pub const RESERVADOS: u64 = 0x7FFF_F000;
-    pub const VALIDO: u64 = 1 << 31;
-    pub const DESPLAZAMIENTO_CODIGO: u32 = 32;
-}
-
-/// EXITINFO1 de una salida IOIO.
-pub mod ioio {
-    pub const ENTRADA: u64 = 1 << 0;
-    pub const CADENA: u64 = 1 << 2;
-    pub const REPETIDA: u64 = 1 << 3;
-    pub const TAMANO_8: u64 = 1 << 4;
-    pub const TAMANO_16: u64 = 1 << 5;
-    pub const TAMANO_32: u64 = 1 << 6;
-    pub const DESPLAZAMIENTO_PUERTO: u32 = 16;
-}
-
-/// Código de error de un fallo de la tabla anidada (EXITINFO1).
-pub mod npf {
-    pub const PRESENTE: u64 = 1 << 0;
-    pub const ESCRITURA: u64 = 1 << 1;
-    pub const RESERVADO: u64 = 1 << 3;
-    pub const EJECUCION: u64 = 1 << 4;
-}
-
-/// Atributos de segmento en formato VMCB (12 bits).
-pub mod atributos {
-    pub const L: u16 = 1 << 9;
-    pub const D: u16 = 1 << 10;
-}
-
 // --- VMCB ----------------------------------------------------------------------
 
 /// Página de VMCB (4 KiB, alineada, RAM con caché normal). Se accede por el
@@ -339,44 +278,6 @@ pub unsafe fn clgi() {
 pub unsafe fn stgi() {
     // SEGURIDAD: STGI (0F 01 DC) solo cambia GIF; SVME activo por contrato.
     unsafe { asm!(".byte 0x0f, 0x01, 0xdc", options(nomem, nostack, preserves_flags)) };
-}
-
-/// Lee DR6 y DR7 del anfitrión.
-#[inline]
-pub fn leer_depuracion() -> (u64, u64) {
-    let dr6: u64;
-    let dr7: u64;
-    // SEGURIDAD: leer registros de depuración en anillo 0 no tiene efectos.
-    unsafe {
-        asm!("mov {}, dr6", out(reg) dr6, options(nomem, nostack, preserves_flags));
-        asm!("mov {}, dr7", out(reg) dr7, options(nomem, nostack, preserves_flags));
-    }
-    (dr6, dr7)
-}
-
-/// Restaura DR6 y DR7 del anfitrión (#VMEXIT apaga los puntos de DR7).
-///
-/// # Seguridad
-/// Los valores son los que tenía esta CPU antes de VMRUN.
-#[inline]
-pub unsafe fn restaurar_depuracion(dr6: u64, dr7: u64) {
-    // SEGURIDAD: valores válidos leídos de esta misma CPU.
-    unsafe {
-        asm!("mov dr6, {}", in(reg) dr6, options(nomem, nostack, preserves_flags));
-        asm!("mov dr7, {}", in(reg) dr7, options(nomem, nostack, preserves_flags));
-    }
-}
-
-/// Entrega al manejador de machine check del anfitrión una #MC que ocurrió en
-/// el invitado (la salida la intercepta y no se vuelve a entregar sola).
-///
-/// # Seguridad
-/// Estado del anfitrión completo (GS, TR, IDT) y GIF encendido.
-#[inline]
-pub unsafe fn entregar_machine_check() {
-    // SEGURIDAD: `int 18` entra por la puerta del vector 18 (pila IST3), igual
-    // que una #MC del hardware desde el núcleo, sin código de error.
-    unsafe { asm!("int 18") };
 }
 
 // --- Entrada y salida del invitado (zona protegida) -------------------------------
