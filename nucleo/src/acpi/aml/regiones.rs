@@ -1,22 +1,31 @@
 //! Regiones de operación y campos (ACPI 6.x, 5.5.2.4 y 19.6.48).
 //!
 //! El núcleo atiende por sí mismo SystemMemory, SystemIO, PCI_Config y las
-//! regiones de tabla (`DataTableRegion`). Los demás espacios (EmbeddedControl,
-//! SMBus, CMOS, GPIO…) necesitan un manejador instalado con
-//! `aml::instalar_manejador`; sin él, el acceso es un error que se registra.
+//! regiones de tabla (`DataTableRegion`). Los demás los atiende un manejador
+//! del núcleo (`aml::instalar_manejador`: EmbeddedControl, SystemCMOS, PCC) o
+//! un controlador de modo usuario (`aml::agregar_servidor`: SMBus, IPMI,
+//! GeneralPurposeIO, GenericSerialBus y los del fabricante). Sin nadie, el
+//! acceso es un error que se registra.
+//!
+//! Al controlador de usuario se le pide con el intérprete suelto
+//! (`Interprete::ceder`): puede evaluar AML mientras atiende.
 //!
 //! Un campo se lee y se escribe en accesos del ancho que pide su AccessType,
 //! alineados a ese ancho desde el inicio de la región, con la regla de
 //! actualización para los bits que no son del campo.
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 
+use comun::aparatos_acpi::operacion_espacio;
 use comun::llamadas::Cache;
+use comun::recursos_acpi;
 
 use super::espacio::IdNodo;
 use super::interprete::Interprete;
+use super::nombres::NombreAml;
 use super::objetos::{Campo, CampoBufer, ClaseCampo, Dato, DirPci, EstadoPci, Objeto, prestar, prestar_mut};
 use super::operaciones::{self, extraer_bits, insertar_bits, mascara_bits};
 use super::ErrorAml;
@@ -73,7 +82,7 @@ pub mod espacios {
 
     /// `true` si los campos de este espacio son transacciones de búfer.
     pub const fn por_bufer(espacio: u8) -> bool {
-        matches!(espacio, SMBUS | IPMI | BUS_SERIE_GENERICO | PCC | PRM)
+        matches!(espacio, SMBUS | IPMI | BUS_SERIE_GENERICO | PRM)
     }
 }
 
@@ -82,6 +91,8 @@ pub struct AccesoRegion<'a> {
     pub espacio: u8,
     /// Base de la región más el desplazamiento del acceso, en bytes.
     pub direccion: u64,
+    /// Base de la región (en PCC, el número de subespacio).
+    pub base: u64,
     /// Ancho del acceso en bits (8, 16, 32 o 64); 0 en las transacciones de búfer.
     pub ancho_bits: u8,
     /// AccessAttrib del campo (protocolo de SMBus o de GenericSerialBus).
@@ -100,9 +111,52 @@ pub trait ManejadorRegion: Send {
     fn leer(&mut self, acceso: &AccesoRegion<'_>) -> Result<u64, ErrorAml>;
     /// Escribe `acceso.ancho_bits` bits.
     fn escribir(&mut self, acceso: &AccesoRegion<'_>, valor: u64) -> Result<(), ErrorAml>;
-    /// Transacción de búfer (SMBus, IPMI, GenericSerialBus, PCC, PRM): `datos`
+    /// Transacción de búfer (SMBus, IPMI, GenericSerialBus, PRM): `datos`
     /// lleva lo que se escribe (vacío al leer) y vuelve con la respuesta.
     fn transferir(&mut self, acceso: &AccesoRegion<'_>, datos: &mut Vec<u8>, escritura: bool) -> Result<(), ErrorAml>;
+}
+
+/// Un acceso que se le pide a un controlador de modo usuario
+/// (`comun::aparatos_acpi::PedidoEspacio`).
+pub struct AccesoServido<'a> {
+    pub espacio: u8,
+    /// `operacion_espacio::*`.
+    pub operacion: u32,
+    pub atributo: u8,
+    pub largo_acceso: u8,
+    pub bits: u32,
+    pub direccion: u64,
+    pub valor: u64,
+    pub conexion: &'a [u8],
+    /// Ruta del objeto donde se declaró la región.
+    pub dueno: &'a str,
+    pub datos: &'a [u8],
+}
+
+/// Lo que responde.
+pub struct RespuestaServida {
+    pub valor: u64,
+    pub datos: Vec<u8>,
+}
+
+/// Lleva los accesos a un controlador de modo usuario y espera su respuesta,
+/// con plazo. Corre sin el intérprete tomado.
+pub trait ServidorEspacio: Send + Sync {
+    fn pedir(&self, acceso: &AccesoServido<'_>) -> Result<RespuestaServida, ErrorAml>;
+}
+
+/// Un controlador que atiende un espacio por un aparato.
+pub(super) struct Servidor {
+    pub(super) id: u64,
+    pub(super) espacio: u8,
+    /// Ruta del aparato (el controlador del bus o de los pines).
+    pub(super) ruta: String,
+    pub(super) atiende: Arc<dyn ServidorEspacio>,
+}
+
+/// `true` si `ruta` es `base` o está dentro de ella.
+fn esta_dentro(ruta: &str, base: &str) -> bool {
+    ruta.strip_prefix(base).is_some_and(|resto| resto.is_empty() || resto.starts_with('.'))
 }
 
 /// Datos de una región que hacen falta para accederla.
@@ -179,8 +233,13 @@ impl Interprete {
         self.comprobar_pila()?;
         let campo = self.campo(id)?;
         if let ClaseCampo::Region(region) = campo.clase {
-            if super::espacios::por_bufer(self.datos_region(region)?.espacio) {
+            let espacio = self.datos_region(region)?.espacio;
+            if super::espacios::por_bufer(espacio) {
                 return self.transferir_campo(&campo, region, None);
+            }
+            if espacio == super::espacios::GPIO {
+                let valor = self.acceder_pines(id, &campo, region, None)?;
+                return Ok(Dato::Entero(valor));
             }
         }
         if campo.bits == 0 {
@@ -202,8 +261,13 @@ impl Interprete {
         self.comprobar_pila()?;
         let campo = self.campo(id)?;
         if let ClaseCampo::Region(region) = campo.clase {
-            if super::espacios::por_bufer(self.datos_region(region)?.espacio) {
+            let espacio = self.datos_region(region)?.espacio;
+            if super::espacios::por_bufer(espacio) {
                 return self.transferir_campo(&campo, region, Some(valor)).map(|_| ());
+            }
+            if espacio == super::espacios::GPIO {
+                let valor = self.a_entero(valor)?;
+                return self.acceder_pines(id, &campo, region, Some(valor)).map(|_| ());
             }
         }
         if campo.bits == 0 {
@@ -388,6 +452,28 @@ impl Interprete {
             .checked_add(campo.bit_inicio / 8)
             .ok_or_else(|| fallo!(FueraDeRango, "dirección de campo imposible"))?;
         let dueno = self.ruta_dueno(region);
+        let conexion = campo.conexion.clone();
+        let conexion = conexion.as_deref().map(|v| v.as_slice());
+        if let Some(servidor) = self.servidor_para(region, datos_region.espacio, conexion) {
+            let acceso = AccesoServido {
+                espacio: datos_region.espacio,
+                operacion: if escritura { operacion_espacio::TRANSFERIR } else { operacion_espacio::RECIBIR },
+                atributo: campo.atributo,
+                largo_acceso: campo.largo_acceso,
+                bits: 0,
+                direccion,
+                valor: 0,
+                conexion: conexion.unwrap_or(&[]),
+                dueno: &dueno,
+                datos: &datos,
+            };
+            let respuesta = self.pedir_a_servidor(campo.bloqueo, &servidor, &acceso)?;
+            self.comprobar_largo_respuesta(respuesta.datos.len())?;
+            if let Some(b) = origen {
+                *prestar_mut(&b)? = respuesta.datos.clone();
+            }
+            return Ok(Dato::bufer(respuesta.datos));
+        }
         if !self.manejadores.contains_key(&datos_region.espacio) {
             return Err(self.sin_manejador(region, datos_region.espacio));
         }
@@ -397,6 +483,7 @@ impl Interprete {
         let acceso = AccesoRegion {
             espacio: datos_region.espacio,
             direccion,
+            base: datos_region.base,
             ancho_bits: 0,
             atributo: campo.atributo,
             largo_acceso: campo.largo_acceso,
@@ -409,6 +496,93 @@ impl Interprete {
             *prestar_mut(&b)? = datos.clone();
         }
         Ok(Dato::bufer(datos))
+    }
+
+    /// Lee (`escribir` = `None`) o escribe un campo de GeneralPurposeIO: cada
+    /// bit es un pin de la conexión.
+    fn acceder_pines(&mut self, id: IdNodo, campo: &Campo, region: IdNodo, escribir: Option<u64>) -> Result<u64, ErrorAml> {
+        if campo.bits == 0 {
+            return Ok(0);
+        }
+        if campo.bits > 64 {
+            return Err(fallo!(FueraDeRango, "el campo {} tiene {} pines; se admiten 64", self.espacio.ruta(id), campo.bits));
+        }
+        let dueno = self.ruta_dueno(region);
+        let conexion = campo.conexion.clone();
+        let Some(bytes) = conexion.as_deref().map(|v| v.as_slice()) else {
+            return Err(fallo!(Formato, "el campo {} no tiene Connection a unos pines", self.espacio.ruta(id)));
+        };
+        let Some(servidor) = self.servidor_para(region, super::espacios::GPIO, Some(bytes)) else {
+            return Err(self.sin_manejador(region, super::espacios::GPIO));
+        };
+        let mascara = mascara_bits(campo.bits);
+        let acceso = AccesoServido {
+            espacio: super::espacios::GPIO,
+            operacion: if escribir.is_some() { operacion_espacio::ESCRIBIR } else { operacion_espacio::LEER },
+            atributo: campo.atributo,
+            largo_acceso: campo.largo_acceso,
+            bits: campo.bits as u32,
+            direccion: campo.pin_conexion,
+            valor: escribir.unwrap_or(0) & mascara,
+            conexion: bytes,
+            dueno: &dueno,
+            datos: &[],
+        };
+        let respuesta = self.pedir_a_servidor(campo.bloqueo, &servidor, &acceso).map_err(|e| self.con_ruta(e, id))?;
+        Ok(respuesta.valor & mascara)
+    }
+
+    /// Quién atiende los accesos de un campo: con `Connection`, el
+    /// controlador que nombra su ResourceSource (buscado desde donde se
+    /// declaró la región); sin ella, el aparato que contiene la región. Un
+    /// IPMI único atiende también las regiones declaradas fuera de él.
+    pub(super) fn servidor_para(&self, region: IdNodo, espacio: u8, conexion: Option<&[u8]>) -> Option<Arc<dyn ServidorEspacio>> {
+        self.indice_servidor(region, espacio, conexion).map(|i| self.servidores[i].atiende.clone())
+    }
+
+    pub(super) fn indice_servidor(&self, region: IdNodo, espacio: u8, conexion: Option<&[u8]>) -> Option<usize> {
+        if !self.servidores.iter().any(|s| s.espacio == espacio) {
+            return None;
+        }
+        let ambito = self.espacio.padre(region)?;
+        let origen = conexion
+            .and_then(|c| recursos_acpi::recursos(c).next())
+            .and_then(Result::ok)
+            .and_then(|r| r.origen().map(|o| String::from(o.ruta)));
+        if let Some(origen) = origen {
+            let nombre = NombreAml::desde_texto(&origen).ok()?;
+            let ruta = self.espacio.ruta(self.buscar(ambito, &nombre)?);
+            return self.servidores.iter().position(|s| s.espacio == espacio && s.ruta == ruta);
+        }
+        let dueno = self.espacio.ruta(ambito);
+        let mut del_espacio = self.servidores.iter().enumerate().filter(|(_, s)| s.espacio == espacio);
+        if let Some((i, _)) = del_espacio.clone().find(|(_, s)| esta_dentro(&dueno, &s.ruta)) {
+            return Some(i);
+        }
+        if espacio == super::espacios::IPMI
+            && let (Some((i, _)), None) = (del_espacio.next(), del_espacio.next())
+        {
+            return Some(i);
+        }
+        None
+    }
+
+    /// Le pide un acceso al controlador, con el intérprete suelto.
+    fn pedir_a_servidor(
+        &mut self,
+        con_candado_global: bool,
+        servidor: &Arc<dyn ServidorEspacio>,
+        acceso: &AccesoServido<'_>,
+    ) -> Result<RespuestaServida, ErrorAml> {
+        self.comprobar_plazo()?;
+        if con_candado_global && !self.adquirir_global(0xFFFF)? {
+            return Err(fallo!(TiempoAgotado, "no se pudo tomar el candado global para el campo"));
+        }
+        let respuesta = self.ceder(|| servidor.pedir(acceso));
+        if con_candado_global {
+            self.liberar_global();
+        }
+        respuesta?
     }
 
     fn comprobar_largo_respuesta(&self, largo: usize) -> Result<(), ErrorAml> {
@@ -535,6 +709,23 @@ impl Interprete {
             }
             espacio => {
                 let dueno = self.ruta_dueno(region);
+                let conexion = campo.conexion.as_deref().map(|v| v.as_slice());
+                if let Some(servidor) = self.servidor_para(region, espacio, conexion) {
+                    let acceso = AccesoServido {
+                        espacio,
+                        operacion: operacion_espacio::LEER,
+                        atributo: campo.atributo,
+                        largo_acceso: campo.largo_acceso,
+                        bits: u32::from(ancho) * 8,
+                        direccion,
+                        valor: 0,
+                        conexion: conexion.unwrap_or(&[]),
+                        dueno: &dueno,
+                        datos: &[],
+                    };
+                    // El candado global ya lo tomó `leer_campo` o `escribir_campo`.
+                    return self.pedir_a_servidor(false, &servidor, &acceso).map(|r| r.valor & mascara_bits(u64::from(ancho) * 8));
+                }
                 if !self.manejadores.contains_key(&espacio) {
                     return Err(self.sin_manejador(region, espacio));
                 }
@@ -544,6 +735,7 @@ impl Interprete {
                 let acceso = AccesoRegion {
                     espacio,
                     direccion,
+                    base: datos.base,
                     ancho_bits: ancho * 8,
                     atributo: campo.atributo,
                     largo_acceso: campo.largo_acceso,
@@ -576,6 +768,23 @@ impl Interprete {
             )),
             espacio => {
                 let dueno = self.ruta_dueno(region);
+                let conexion = campo.conexion.as_deref().map(|v| v.as_slice());
+                if let Some(servidor) = self.servidor_para(region, espacio, conexion) {
+                    let acceso = AccesoServido {
+                        espacio,
+                        operacion: operacion_espacio::ESCRIBIR,
+                        atributo: campo.atributo,
+                        largo_acceso: campo.largo_acceso,
+                        bits: u32::from(ancho) * 8,
+                        direccion,
+                        valor: valor,
+                        conexion: conexion.unwrap_or(&[]),
+                        dueno: &dueno,
+                        datos: &[],
+                    };
+                    // El candado global ya lo tomó `leer_campo` o `escribir_campo`.
+                    return self.pedir_a_servidor(false, &servidor, &acceso).map(|_| ());
+                }
                 if !self.manejadores.contains_key(&espacio) {
                     return Err(self.sin_manejador(region, espacio));
                 }
@@ -585,6 +794,7 @@ impl Interprete {
                 let acceso = AccesoRegion {
                     espacio,
                     direccion,
+                    base: datos.base,
                     ancho_bits: ancho * 8,
                     atributo: campo.atributo,
                     largo_acceso: campo.largo_acceso,

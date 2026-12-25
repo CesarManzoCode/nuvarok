@@ -3,10 +3,11 @@
 //! Cada proceso tiene su mapa de puertos (lo aplica `tareas` en el TSS al
 //! volver a usuario). Esta pieza decide qué se puede habilitar:
 //! - nunca los puertos que usa el núcleo (bloques de ACPI de la FADT, puerto
-//!   de SMI, registro de reinicio, RTC, PIC, PIT, COM1 y configuración PCI por
-//!   puertos), salvo al proceso que tenga levantada la protección `PUERTOS`
+//!   de SMI, registro de reinicio, RTC, PIC, PIT, COM1, configuración PCI por
+//!   puertos y el controlador embebido), salvo al proceso que tenga levantada la protección `PUERTOS`
 //!   (`AnclaLevantar`);
 //! - un rango a un solo proceso a la vez (uno que ya no existe no cuenta);
+//! - los que declara el `_CRS` de un aparato ACPI, al dueño de ese aparato;
 //! - los puertos de un BAR de E/S solo con `AparatoBar`, al dueño del aparato.
 
 use alloc::sync::{Arc, Weak};
@@ -93,7 +94,17 @@ fn es_del_nucleo(inicio: u32, fin: u32) -> bool {
     let Some(mapa) = DEL_NUCLEO.intentar_obtener() else {
         return false;
     };
-    (inicio..fin).any(|p| mapa[(p / 64) as usize] & (1 << (p % 64)) != 0)
+    (inicio..fin).any(|p| mapa[(p / 64) as usize] & (1 << (p % 64)) != 0 || crate::acpi::embebido::usa_puerto(p))
+}
+
+/// Anota puertos que el `_CRS` de un aparato ACPI declara, para su dueño.
+/// Los del núcleo y los de un BAR no se entregan por ahí.
+pub(super) fn tomar_de_acpi(proceso: &Arc<Proceso>, inicio: u16, cantidad: u32) -> Result<(), Error> {
+    let (inicio, fin) = rango(u64::from(inicio), u64::from(cantidad))?;
+    if es_del_nucleo(inicio, fin) || es_de_aparato(inicio, fin) {
+        return Err(Error::Ocupado);
+    }
+    tomar(proceso, inicio, fin)
 }
 
 /// `true` si algún BAR de E/S de un aparato toca `[inicio, fin)`.

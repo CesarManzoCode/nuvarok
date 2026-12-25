@@ -10,6 +10,8 @@
 //! `aml::iniciar()` va después, cuando ya andan el reloj y los hilos.
 
 pub mod aml;
+pub mod embebido;
+pub mod espacios;
 pub mod fadt;
 pub mod madt;
 pub mod otras;

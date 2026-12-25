@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::analisis::{Codigo, Flujo, Marco};
@@ -13,8 +14,8 @@ use super::espacio::IdNodo;
 use super::espacios;
 use super::interprete::{Interprete, TablaAml};
 use super::nombres::NombreAml;
-use super::objetos::{Dato, EstadoPci, Objeto, Region, prestar};
-use super::regiones::ManejadorRegion;
+use super::objetos::{ClaseCampo, Dato, EstadoPci, Objeto, Region, prestar};
+use super::regiones::{ManejadorRegion, Servidor, ServidorEspacio};
 use super::{ErrorAml, MAX_BUFER};
 use crate::acpi::tablas::{LARGO_CABECERA, firma_texto, suma};
 
@@ -162,6 +163,11 @@ impl Interprete {
         for espacio in [espacios::MEMORIA, espacios::ES, espacios::CONFIG_PCI] {
             self.ejecutar_reg(espacio);
         }
+        if let Some(manejador) = crate::acpi::embebido::desde_ecdt()
+            && let Err(e) = self.instalar_manejador(espacios::CONTROLADOR_EMBEBIDO, manejador)
+        {
+            crate::error!("AML: no se pudo atender el controlador embebido de la ECDT: {}", e);
+        }
         let raiz = self.espacio.raiz();
         let mut ejecutados = 0usize;
         let mut presentes = 0usize;
@@ -277,6 +283,100 @@ impl Interprete {
         atendidos.extend(self.manejadores.keys().copied());
         for espacio in atendidos {
             self.ejecutar_reg(espacio);
+        }
+        let servidores: Vec<u64> = self.servidores.iter().map(|s| s.id).collect();
+        for id in servidores {
+            self.conectar_servidor(id);
+        }
+    }
+
+    // --- Espacios atendidos desde modo usuario ------------------------------------------------
+
+    /// Anota un controlador (ver `aml::agregar_servidor`).
+    pub(super) fn agregar_servidor(&mut self, id: u64, espacio: u8, ruta: &str, atiende: Arc<dyn ServidorEspacio>) -> Result<(), ErrorAml> {
+        if espacios::propio_del_nucleo(espacio) || self.manejadores.contains_key(&espacio) {
+            return Err(fallo!(YaExiste, "el núcleo ya atiende el espacio {}", espacios::nombre(espacio)));
+        }
+        let nodo = self.buscar_texto(ruta)?;
+        let ruta = self.espacio.ruta(nodo);
+        if self.servidores.iter().any(|s| s.espacio == espacio && s.ruta == ruta) {
+            return Err(fallo!(YaExiste, "{} ya atiende el espacio {}", ruta, espacios::nombre(espacio)));
+        }
+        self.servidores
+            .try_reserve(1)
+            .map_err(|_| fallo!(SinMemoria, "no hay memoria para el controlador de {}", ruta))?;
+        crate::info!("AML: {} atiende el espacio {} ({:#04x})", ruta, espacios::nombre(espacio), espacio);
+        self.servidores.push(Servidor { id, espacio, ruta, atiende });
+        Ok(())
+    }
+
+    /// Los aparatos con regiones que atiende ese controlador.
+    fn aparatos_de_servidor(&self, id: u64) -> (u8, Vec<IdNodo>) {
+        let Some(indice) = self.servidores.iter().position(|s| s.id == id) else {
+            return (0, Vec::new());
+        };
+        let espacio = self.servidores[indice].espacio;
+        let mut aparatos = Vec::new();
+        for nodo in self.espacio.preorden() {
+            let Some(Objeto::Campo(campo)) = self.espacio.objeto(nodo) else {
+                continue;
+            };
+            let (ClaseCampo::Region(region) | ClaseCampo::Banco { region, .. }) = campo.clase else {
+                continue;
+            };
+            if !matches!(self.espacio.objeto(region), Some(Objeto::Region(r)) if r.espacio == espacio) {
+                continue;
+            }
+            let conexion = campo.conexion.as_deref().map(|v| v.as_slice());
+            if self.indice_servidor(region, espacio, conexion) != Some(indice) {
+                continue;
+            }
+            if let Some(padre) = self.espacio.padre(region)
+                && !aparatos.contains(&padre)
+            {
+                aparatos.push(padre);
+            }
+        }
+        (espacio, aparatos)
+    }
+
+    /// `_REG(espacio, 1)` en los aparatos del controlador que falten.
+    pub(super) fn conectar_servidor(&mut self, id: u64) {
+        let (espacio, aparatos) = self.aparatos_de_servidor(id);
+        for aparato in aparatos {
+            if self.reg_conectados.insert((aparato, espacio)) {
+                self.correr_reg(aparato, espacio, true);
+            }
+        }
+    }
+
+    /// Quita el controlador y avisa con `_REG(espacio, 0)`.
+    pub(super) fn quitar_servidor(&mut self, id: u64) {
+        let (espacio, aparatos) = self.aparatos_de_servidor(id);
+        if let Some(i) = self.servidores.iter().position(|s| s.id == id) {
+            let quitado = self.servidores.remove(i);
+            crate::info!("AML: {} deja de atender el espacio {}", quitado.ruta, espacios::nombre(espacio));
+        }
+        for aparato in aparatos {
+            if self.reg_conectados.remove(&(aparato, espacio)) {
+                self.correr_reg(aparato, espacio, false);
+            }
+        }
+    }
+
+    fn correr_reg(&mut self, aparato: IdNodo, espacio: u8, conectar: bool) {
+        let Some(reg) = self.hijo(aparato, b"_REG") else {
+            return;
+        };
+        let argumentos = alloc::vec![Dato::Entero(u64::from(espacio)), Dato::Entero(u64::from(conectar))];
+        if let Err(e) = self.ejecutar_metodo(reg, argumentos) {
+            crate::error!(
+                "AML: {}({}, {}) falló: {}",
+                self.espacio.ruta(reg),
+                espacios::nombre(espacio),
+                u8::from(conectar),
+                e
+            );
         }
     }
 

@@ -284,7 +284,7 @@ fn texto_eisa(valor: u64) -> String {
 }
 
 /// Texto de un `_HID` o de un elemento de `_CID`.
-fn texto_id(valor: &Valor) -> Option<String> {
+pub(super) fn texto_id(valor: &Valor) -> Option<String> {
     match valor {
         Valor::Entero(v) => Some(texto_eisa(*v)),
         Valor::Cadena(s) => Some(s.clone()),
@@ -392,7 +392,7 @@ impl Interprete {
     }
 
     /// Valor del hijo `nombre` de `id`, evaluado, si existe.
-    fn valor_hijo(&mut self, id: IdNodo, nombre: &[u8; 4]) -> Result<Option<Valor>, ErrorAml> {
+    pub(super) fn valor_hijo(&mut self, id: IdNodo, nombre: &[u8; 4]) -> Result<Option<Valor>, ErrorAml> {
         match self.evaluar_hijo(id, nombre)? {
             Some(dato) => Ok(Some(self.a_valor(&dato, 0)?)),
             None => Ok(None),
@@ -400,7 +400,7 @@ impl Interprete {
     }
 
     /// `true` si `_HID` o algún `_CID` del aparato es uno de `buscados`.
-    fn tiene_id(&mut self, id: IdNodo, buscados: &[&str]) -> Result<bool, ErrorAml> {
+    pub(super) fn tiene_id(&mut self, id: IdNodo, buscados: &[&str]) -> Result<bool, ErrorAml> {
         let coincide = |valor: &Valor| texto_id(valor).is_some_and(|t| buscados.contains(&t.as_str()));
         if self.valor_hijo(id, b"_HID")?.is_some_and(|v| coincide(&v)) {
             return Ok(true);
@@ -444,7 +444,7 @@ impl Interprete {
     }
 
     /// Primer bus de un puente raíz: `_BBN`, o el inicio del rango de buses de su `_CRS`, o 0.
-    fn bus_base(&mut self, puente: IdNodo) -> Result<u8, ErrorAml> {
+    pub(super) fn bus_base(&mut self, puente: IdNodo) -> Result<u8, ErrorAml> {
         if let Some(bbn) = self.entero_hijo(puente, b"_BBN")? {
             return Ok((bbn & 0xFF) as u8);
         }
@@ -629,7 +629,7 @@ impl Interprete {
 
     /// El objeto del procesador con UID `uid`: un `Device` ACPI0007 con ese
     /// `_UID`, o un `Processor` con ese ProcessorID o ese `_UID`.
-    fn procesador(&mut self, uid: u32) -> Option<IdNodo> {
+    pub(super) fn procesador(&mut self, uid: u32) -> Option<IdNodo> {
         for id in self.espacio.preorden() {
             let id_procesador = match self.espacio.objeto(id) {
                 Some(Objeto::Dispositivo) => None,
