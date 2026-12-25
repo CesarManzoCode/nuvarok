@@ -1,12 +1,12 @@
 [package]
-name = "ctl-buses-smbus-amd"
+name = "ctl-buses-smbus-piix4"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 build = "../../enlace.rs"
 
 [[bin]]
-name = "ctl-buses-smbus-amd"
+name = "ctl-buses-smbus-piix4"
 path = "src/main.rs"
 test = false
 bench = false

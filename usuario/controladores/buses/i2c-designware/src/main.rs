@@ -33,7 +33,7 @@ use dw::{Dw, Perfil, Tablas};
 controlador::modulo! {
     nombre: "ctl-buses-i2c-designware",
     familia: Buses,
-    reglas: &REGLAS,
+    reglas: &TODAS,
     firmware: &[],
     iniciar: iniciar,
 }
@@ -46,7 +46,7 @@ const POR_ACPI: &[Regla] = &[
 
 const CUANTAS: usize = ids::REGLAS_PCI.len() + POR_ACPI.len();
 
-const REGLAS: [Regla; CUANTAS] = {
+const TODAS: [Regla; CUANTAS] = {
     let mut todas = [Regla::VACIA; CUANTAS];
     let mut n = 0;
     while n < CUANTAS {

@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod acpi;
 pub mod espera;
+pub mod fijo;
 pub mod gpio;
 pub mod puertos;
 pub mod smbus;
