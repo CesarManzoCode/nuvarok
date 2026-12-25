@@ -221,9 +221,12 @@ fn instalacion() -> R {
     exigir(elegidos == [Some(0), Some(1), None, None, None, None], || format!("disco elegido: {:?}", elegidos))?;
     exigir(instalador::comprobar_clave(b"corta", 8, 1024).is_err() && instalador::comprobar_clave(b"bastante", 8, 1024).is_ok(), || String::from("largo de la clave"))?;
     exigir(instalador::PLAN.last() == Some(&instalador::Paso::Terminar), || String::from("el plan no termina entrando"))?;
-    let (arranque, resto) = instalador::separar((2048, 2048 * mib), 512).map_err(Falla::texto)?;
+    let (arranque, resto) = instalador::separar((2048, 2048 * mib), 512, instalador::MINIMO_ARRANQUE).map_err(Falla::texto)?;
     exigir(arranque.1 == 512 * mib && resto.0 == arranque.0 + arranque.1, || format!("separar: {:?} {:?}", arranque, resto))?;
-    exigir(instalador::separar(libres[1], 512).is_err(), || String::from("600 MiB alcanzaron para las dos particiones"))?;
+    exigir(instalador::separar(libres[1], 512, instalador::MINIMO_ARRANQUE).is_err(), || String::from("600 MiB alcanzaron para las dos particiones"))?;
+
+    let tamanos = [100u64 << 20, 1000 << 20].map(|n| instalador::tamano_arranque(n) >> 20);
+    exigir(tamanos == [512, 1250], || format!("tamaño de la partición de arranque: {:?} MiB", tamanos))?;
 
     use instalador::uefi;
     let ruta = "\\EFI\\NUVAROK\\BOOTX64.EFI";

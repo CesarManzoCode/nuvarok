@@ -56,7 +56,15 @@ pub const MINIMO: u64 = 512 << 20;
 pub const NOMBRE_PARTICION: &str = "NUVAROK-SISTEMA";
 /// La partición de arranque que se agrega si el disco no tiene una con sitio.
 pub const NOMBRE_ARRANQUE: &str = "NUVAROK-ARRANQUE";
-pub const TAMANO_ARRANQUE: u64 = 512 << 20;
+/// Lo menos que mide.
+pub const MINIMO_ARRANQUE: u64 = 512 << 20;
+
+/// Lo que mide la partición de arranque que se agrega: lo que hace falta hoy y
+/// una cuarta parte más, para que quepan versiones que pesen más.
+pub fn tamano_arranque(hace_falta: u64) -> u64 {
+    let con_margen = hace_falta.saturating_add(hace_falta / 4);
+    con_margen.div_ceil(1 << 20).saturating_mul(1 << 20).max(MINIMO_ARRANQUE)
+}
 
 /// Nuvarok en un menú de arranque que sigue la «Boot Loader Specification».
 pub const MENU: &str = "title Nuvarok\nefi /EFI/NUVAROK/BOOTX64.EFI\n";
@@ -81,14 +89,14 @@ pub fn elegir(libres: &[(u64, u64)], tamano_bloque: u32) -> Result<(u64, u64), S
     }
 }
 
-/// Parte un espacio libre en la partición de arranque y lo que queda para
+/// Parte un espacio libre en la partición de arranque, de `arranque` bytes, y lo que queda para
 /// NUVAROK-SISTEMA.
-pub fn separar(libre: (u64, u64), tamano_bloque: u32) -> Result<((u64, u64), (u64, u64)), String> {
-    let bloques = TAMANO_ARRANQUE / u64::from(tamano_bloque.max(1));
+pub fn separar(libre: (u64, u64), tamano_bloque: u32, arranque: u64) -> Result<((u64, u64), (u64, u64)), String> {
+    let bloques = arranque / u64::from(tamano_bloque.max(1));
     let resto = (libre.0 + bloques, libre.1.saturating_sub(bloques));
     elegir(&[resto], tamano_bloque)
         .map(|resto| ((libre.0, bloques), resto))
-        .map_err(|e| format!("{}, además de {} para arrancar", e, TAMANO_ARRANQUE >> 20))
+        .map_err(|e| format!("{}, además de {} para arrancar", e, arranque >> 20))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

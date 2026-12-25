@@ -25,7 +25,7 @@ use entorno::linux::Linux;
 use entorno::sistema::{ACTUALIZAR, Basico, PUNTO_DISCO, TIPO_SISTEMA};
 use entorno::terminal::Entrada;
 use entorno::{Sesion, Terminal, sesion};
-use instalador::{NOMBRE_ARRANQUE, NOMBRE_PARTICION, PLAN, Paso, TAMANO_ARRANQUE};
+use instalador::{NOMBRE_ARRANQUE, NOMBRE_PARTICION, PLAN, Paso, tamano_arranque};
 use usuarios::modelo::{MAX_CONTRASENA, NOMBRE_SERVICIO, Politica, nombre_valido};
 
 nv::programa!(principal);
@@ -452,11 +452,11 @@ impl Instalador<'_> {
         let mut sitio = instalador::elegir(&tabla.libres(), disco.tamano_bloque)?;
         let mut de_arranque = None;
         if let Some(paquete) = &self.paquete {
-            let hay = arranque::destino(&self.s.ancla, disco, &tabla, paquete.hace_falta());
+            let hay = arranque::destino(&self.s.ancla, disco, &tabla, paquete);
             de_arranque = Some(match hay {
                 Some(p) => (p, false),
                 None => {
-                    let (suyo, resto) = instalador::separar(sitio, disco.tamano_bloque)?;
+                    let (suyo, resto) = instalador::separar(sitio, disco.tamano_bloque, tamano_arranque(paquete.hace_falta()))?;
                     sitio = resto;
                     (agregar_arranque(&mut tabla, suyo)?, true)
                 }
@@ -531,7 +531,7 @@ impl Instalador<'_> {
 
     fn arranque(&self, disco: &Disco) -> Result<(), String> {
         let (Some(paquete), Some((p, _))) = (&self.paquete, &self.arranque) else { return Ok(()) };
-        let puesto = arranque::poner(&self.s.ancla, disco, p, paquete)?;
+        let puesto = arranque::poner(&self.s.ancla, &self.del_dueno()?, disco, p, paquete)?;
         // Un disco USB va de máquina en máquina: arranca por su cargador general.
         if !disco.interno && puesto.solo {
             return Ok(());
@@ -605,13 +605,17 @@ impl Instalador<'_> {
             }
             None => arranque::del_disco_de_arranque(ancla, &discos)?,
         };
-        let p = match arranque::destino(ancla, disco, &tabla, paquete.hace_falta()) {
+        let p = match arranque::destino(ancla, disco, &tabla, &paquete) {
             Some(p) => p,
             None => {
-                let pide = TAMANO_ARRANQUE / u64::from(disco.tamano_bloque.max(1));
+                let pide = tamano_arranque(paquete.hace_falta()) / u64::from(disco.tamano_bloque.max(1));
                 let libre = tabla.libres().into_iter().find(|l| l.1 >= pide);
                 let libre = libre.ok_or_else(|| {
-                    format!("la partición de arranque de «{}» no tiene {} MiB libres ni hay dónde poner otra", disco.nombre, paquete.hace_falta() >> 20)
+                    format!(
+                        "la versión nueva no cabe en la partición de arranque de «{}» junto a la que tiene, y para poner otra hacen falta {} MiB sin particionar",
+                        disco.nombre,
+                        tamano_arranque(paquete.hace_falta()) >> 20
+                    )
                 })?;
                 let p = agregar_arranque(&mut tabla, (libre.0, pide))?;
                 let mut b = ancla.bloques(disco, 0, disco.bloques);

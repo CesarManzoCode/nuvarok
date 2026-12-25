@@ -1,5 +1,6 @@
 //! Lo que hace que el disco arranque Nuvarok por sí solo: en su partición de
-//! arranque (EFI) van el cargador, el núcleo y los programas, y el firmware
+//! arranque (EFI) van el cargador, el núcleo, los programas y los paquetes de
+//! controladores, y el firmware
 //! queda sabiendo dónde está el cargador. Lo que otro sistema tenga ahí no se
 //! toca. Lo usan la instalación y la actualización.
 
@@ -29,6 +30,12 @@ const ANTERIOR: &str = "/NUVAROK.ANT";
 const PROGRAMAS: &str = "PROGRAMAS";
 const NUCLEO: &str = "NUCLEO.ELF";
 const OPCIONES: &str = "OPCIONES.TXT";
+/// Con qué empiezan los nombres de las partes de `CONTROLADORES.PAQ`.
+const CONTROLADORES: &str = "CONTROLADORES.";
+/// Bytes de cada trozo al copiar un paquete de controladores.
+const TROZO: usize = 1 << 20;
+/// Lo que se deja de más para directorios y clústeres a medias.
+const HOLGURA: u64 = 8 << 20;
 
 const CARGADOR: &str = "/EFI/NUVAROK/BOOTX64.EFI";
 const CARGADOR_NUEVO: &str = "/EFI/NUVAROK/BOOTX64.NUE";
@@ -46,14 +53,30 @@ pub struct Paquete {
     cargador: Vec<u8>,
     /// Con su ruta dentro de `\NUVAROK`.
     archivos: Vec<(String, Vec<u8>)>,
+    /// Los paquetes de controladores y lo que mide cada uno. Pesan cientos de
+    /// MiB: no se guardan en memoria, se copian por trozos desde `origen`.
+    controladores: Vec<(String, u64)>,
+    origen: Origen,
+}
+
+/// De dónde salió una versión.
+enum Origen {
+    Disco(Disco, InfoParticion),
+    Imagen(String),
 }
 
 impl Paquete {
-    /// Lo que tiene que haber libre en la partición de arranque: la versión
-    /// nueva se escribe entera antes de quitar la que haya.
-    pub fn hace_falta(&self) -> u64 {
+    /// Lo que ocupa una copia, con su holgura.
+    fn una_copia(&self) -> u64 {
         let bytes: usize = self.archivos.iter().map(|a| a.1.len()).sum::<usize>() + self.cargador.len();
-        2 * bytes as u64 + (8 << 20)
+        let controladores: u64 = self.controladores.iter().map(|c| c.1).sum();
+        bytes as u64 + controladores + HOLGURA
+    }
+
+    /// Lo que tiene que haber libre en una partición de arranque para usarla: la
+    /// versión siguiente se escribe entera antes de quitar esta.
+    pub fn hace_falta(&self) -> u64 {
+        2 * self.una_copia()
     }
 }
 
@@ -92,7 +115,7 @@ pub fn tipo_efi() -> Result<[u8; 16], String> {
 
 // --- De dónde sale la versión -------------------------------------------------------
 
-fn leer_paquete<A: AparatoBloques>(f: &mut Fat<A>) -> Result<Paquete, String> {
+fn leer_paquete<A: AparatoBloques>(f: &mut Fat<A>, origen: Origen) -> Result<Paquete, String> {
     let propio = en(CARGADOR, f.existe(CARGADOR))?;
     let ruta = if propio { CARGADOR } else { CARGADOR_GENERAL };
     let cargador = en(ruta, f.leer_todo(ruta))?;
@@ -107,7 +130,17 @@ fn leer_paquete<A: AparatoBloques>(f: &mut Fat<A>) -> Result<Paquete, String> {
             archivos.push((format!("{}/{}", PROGRAMAS, e.nombre), datos));
         }
     }
-    Ok(Paquete { cargador, archivos })
+    // Una versión de antes de que los hubiera no los trae.
+    let controladores = en(ACTUAL, f.listar(ACTUAL))?
+        .into_iter()
+        .filter(|e| !e.es_directorio() && es_de_controladores(&e.nombre))
+        .map(|e| (e.nombre, u64::from(e.tamano)))
+        .collect();
+    Ok(Paquete { cargador, archivos, controladores, origen })
+}
+
+fn es_de_controladores(nombre: &str) -> bool {
+    nombre.get(..CONTROLADORES.len()).is_some_and(|n| n.eq_ignore_ascii_case(CONTROLADORES))
 }
 
 /// Si el volumen tiene una versión de Nuvarok.
@@ -123,7 +156,7 @@ pub fn del_disco_de_arranque(ancla: &Ancla, discos: &[Disco]) -> Result<Paquete,
     for p in de_arranque(&tabla) {
         let Ok(mut f) = Fat::montar(ancla.bloques(disco, p.primer_lba, p.sectores())) else { continue };
         if f.existe(&format!("{}/{}", ACTUAL, NUCLEO)).unwrap_or(false) {
-            return leer_paquete(&mut f).map_err(|e| crate::completo(e, f.aparato().ultimo_fallo()));
+            return leer_paquete(&mut f, Origen::Disco(disco.clone(), *p)).map_err(|e| crate::completo(e, f.aparato().ultimo_fallo()));
         }
     }
     Err(format!("el disco «{}», desde el que corre Nuvarok, no tiene una partición de arranque con él", disco.nombre))
@@ -168,6 +201,11 @@ impl AparatoBloques for Imagen<'_> {
 
 /// La versión que trae una imagen de Nuvarok (`nuvarok.img`).
 pub fn de_imagen(fs: &Archivos, ruta: &str) -> Result<Paquete, String> {
+    en_la_imagen(fs, ruta, |f| leer_paquete(f, Origen::Imagen(String::from(ruta))))
+}
+
+/// Abre la partición de una imagen que tiene a Nuvarok y hace algo con ella.
+fn en_la_imagen<T>(fs: &Archivos, ruta: &str, hacer: impl FnOnce(&mut Fat<Imagen<'_>>) -> Result<T, String>) -> Result<T, String> {
     let archivo = fs.abrir_lectura(ruta).map_err(|e| format!("{}: {}", ruta, e))?;
     let bytes = archivo.atributos().map_err(|e| format!("{}: {}", ruta, e))?.tamano;
     let cantidad = bytes / TAMANO_SECTOR as u64;
@@ -175,7 +213,7 @@ pub fn de_imagen(fs: &Archivos, ruta: &str) -> Result<Paquete, String> {
     for p in de_arranque(&tabla) {
         let Ok(mut f) = Fat::montar(Imagen { archivo: &archivo, primero: p.primer_lba, cantidad: p.sectores() }) else { continue };
         if tiene_nuvarok(&mut f) {
-            return leer_paquete(&mut f).map_err(|e| format!("{}: {}", ruta, e));
+            return hacer(&mut f).map_err(|e| format!("{}: {}", ruta, e));
         }
     }
     Err(format!("{} no es una imagen de Nuvarok", ruta))
@@ -183,16 +221,33 @@ pub fn de_imagen(fs: &Archivos, ruta: &str) -> Result<Paquete, String> {
 
 // --- A dónde va ---------------------------------------------------------------------
 
-/// La partición de arranque del disco donde va Nuvarok: la que ya lo tiene o,
-/// si ninguna, la primera con sitio.
-pub fn destino(ancla: &Ancla, disco: &Disco, tabla: &TablaGpt, hace_falta: u64) -> Option<InfoParticion> {
+/// Lo que ocupa una carpeta; 0 si no está.
+fn ocupa<A: AparatoBloques>(f: &mut Fat<A>, ruta: &str) -> u64 {
+    let Ok(lista) = f.listar(ruta) else { return 0 };
+    let mut total = 0u64;
+    for e in lista {
+        total += if e.es_directorio() { ocupa(f, &format!("{}/{}", ruta, e.nombre)) } else { u64::from(e.tamano) };
+    }
+    total
+}
+
+/// La partición de arranque del disco donde va Nuvarok: la que ya lo tiene, si
+/// cabe además la versión nueva, o la primera con sitio.
+pub fn destino(ancla: &Ancla, disco: &Disco, tabla: &TablaGpt, paquete: &Paquete) -> Option<InfoParticion> {
     let mut con_sitio = None;
     for p in de_arranque(tabla) {
         let Ok(mut f) = Fat::montar(ancla.bloques(disco, p.primer_lba, p.sectores())) else { continue };
+        let Ok(libres) = f.bytes_libres() else { continue };
         if tiene_nuvarok(&mut f) {
-            return Some(*p);
-        }
-        if con_sitio.is_none() && f.bytes_libres().is_ok_and(|n| n >= hace_falta) {
+            // `escribir` quita primero lo que dejó una actualización cortada.
+            let mut sobra = ocupa(&mut f, NUEVA);
+            if f.existe(ACTUAL).unwrap_or(false) {
+                sobra += ocupa(&mut f, ANTERIOR);
+            }
+            if libres + sobra >= paquete.una_copia() {
+                return Some(*p);
+            }
+        } else if con_sitio.is_none() && libres >= paquete.hace_falta() {
             con_sitio = Some(*p);
         }
     }
@@ -201,16 +256,16 @@ pub fn destino(ancla: &Ancla, disco: &Disco, tabla: &TablaGpt, hace_falta: u64) 
 
 /// Pone la versión en esa partición. La que hubiera sigue entera hasta que la
 /// nueva está completa y comprobada en el disco.
-pub fn poner(ancla: &Ancla, disco: &Disco, p: &InfoParticion, paquete: &Paquete) -> Result<Puesto, String> {
+pub fn poner(ancla: &Ancla, fs: &Archivos, disco: &Disco, p: &InfoParticion, paquete: &Paquete) -> Result<Puesto, String> {
     let b = ancla.bloques(disco, p.primer_lba, p.sectores());
     let mut f = Fat::montar(b).map_err(|e| format!("abrir la partición de arranque: {}", e))?;
     f.poner_reloj(reloj);
-    let hecho = en("abrir para escribir", f.abrir_escritura()).and_then(|_| escribir(&mut f, paquete));
+    let hecho = en("abrir para escribir", f.abrir_escritura()).and_then(|_| escribir(ancla, fs, &mut f, paquete));
     let cerrado = en("cerrar la partición de arranque", f.cerrar());
     hecho.and_then(|h| cerrado.map(|()| h)).map_err(|e| crate::completo(e, f.aparato().ultimo_fallo()))
 }
 
-fn escribir<A: AparatoBloques>(f: &mut Fat<A>, paquete: &Paquete) -> Result<Puesto, String> {
+fn escribir<A: AparatoBloques>(ancla: &Ancla, fs: &Archivos, f: &mut Fat<A>, paquete: &Paquete) -> Result<Puesto, String> {
     quitar(f, NUEVA)?;
     let habia = en(ACTUAL, f.existe(ACTUAL))?;
     // Sin `ACTUAL`, la anterior es la única que arranca: se queda hasta el final.
@@ -231,6 +286,7 @@ fn escribir<A: AparatoBloques>(f: &mut Fat<A>, paquete: &Paquete) -> Result<Pues
     for (ruta, datos) in &paquete.archivos {
         archivo(f, &format!("{}/{}", NUEVA, ruta), datos)?;
     }
+    poner_controladores(ancla, fs, f, paquete)?;
 
     // El cargador general solo es de Nuvarok si es el mismo que el suyo.
     let general = if en(CARGADOR_GENERAL, f.existe(CARGADOR_GENERAL))? {
@@ -268,6 +324,63 @@ fn escribir<A: AparatoBloques>(f: &mut Fat<A>, paquete: &Paquete) -> Result<Pues
     }
     en("vaciar", f.sincronizar())?;
     Ok(Puesto { menu, solo: general })
+}
+
+/// Copia los paquetes de controladores desde donde salió la versión.
+fn poner_controladores<A: AparatoBloques>(ancla: &Ancla, fs: &Archivos, f: &mut Fat<A>, paquete: &Paquete) -> Result<(), String> {
+    if paquete.controladores.is_empty() {
+        return Ok(());
+    }
+    match &paquete.origen {
+        Origen::Disco(disco, p) => {
+            let b = ancla.bloques(disco, p.primer_lba, p.sectores());
+            let mut de = Fat::montar(b).map_err(|e| format!("volver a abrir la partición de «{}»: {}", disco.nombre, e))?;
+            copiar(&mut de, f, &paquete.controladores).map_err(|e| crate::completo(e, de.aparato().ultimo_fallo()))
+        }
+        Origen::Imagen(ruta) => en_la_imagen(fs, ruta, |de| copiar(de, f, &paquete.controladores)),
+    }
+}
+
+/// Copia archivos por trozos y después los relee para compararlos.
+fn copiar<A: AparatoBloques, B: AparatoBloques>(de: &mut Fat<A>, a: &mut Fat<B>, lista: &[(String, u64)]) -> Result<(), String> {
+    for (nombre, largo) in lista {
+        let (origen, destino) = (format!("{}/{}", ACTUAL, nombre), format!("{}/{}", NUEVA, nombre));
+        en(&destino, a.escribir_todo(&destino, &[]))?;
+        por_trozos(de, &origen, *largo, |desde, datos| en(&destino, a.escribir(&destino, desde, datos)))?;
+        en("vaciar", a.sincronizar())?;
+        let mut releido = Vec::new();
+        por_trozos(de, &origen, *largo, |desde, datos| {
+            releido.resize(datos.len(), 0);
+            leer_justo(a, &destino, desde, &mut releido)?;
+            if releido == datos { Ok(()) } else { Err(format!("{}: lo releído desde el byte {} no es lo escrito", destino, desde)) }
+        })?;
+    }
+    Ok(())
+}
+
+fn por_trozos<A: AparatoBloques>(
+    f: &mut Fat<A>,
+    ruta: &str,
+    largo: u64,
+    mut hacer: impl FnMut(u64, &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut trozo = alloc::vec![0u8; TROZO];
+    let mut desde = 0;
+    while desde < largo {
+        let n = (largo - desde).min(TROZO as u64) as usize;
+        leer_justo(f, ruta, desde, &mut trozo[..n])?;
+        hacer(desde, &trozo[..n])?;
+        desde += n as u64;
+    }
+    Ok(())
+}
+
+/// Llena `destino` o dice en qué byte se acabó el archivo.
+fn leer_justo<A: AparatoBloques>(f: &mut Fat<A>, ruta: &str, desde: u64, destino: &mut [u8]) -> Result<(), String> {
+    match en(ruta, f.leer(ruta, desde, destino))? {
+        n if n == destino.len() => Ok(()),
+        n => Err(format!("{}: se acabó en el byte {} y tenía que llegar al {}", ruta, desde + n as u64, desde + destino.len() as u64)),
+    }
 }
 
 fn carpeta<A: AparatoBloques>(f: &mut Fat<A>, ruta: &str) -> Result<(), String> {
