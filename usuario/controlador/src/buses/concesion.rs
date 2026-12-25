@@ -1,0 +1,28 @@
+//! Lo que un controlador antiguo necesita fuera de sus BAR: puertos o registros
+//! en direcciones fijas del chipset. Los concede quien tiene el recurso (el
+//! servicio `buses`); un módulo no puede pedirlos por su cuenta.
+//!
+//! El servicio entrega el aparato como `AparatoModulo::Otro { bus: "pci-puertos",
+//! conexion }`, con `conexion` un `Box<PciConcedido>`, y lo elige por
+//! `Regla::otro("pci-puertos", "vvvv:dddd")`.
+
+use alloc::boxed::Box;
+
+use biblioteca::{Aparato, Memoria};
+
+use crate::buses::acpi::PuertosEs;
+use crate::fallo::Fallo;
+
+/// Quien puede conceder puertos y memoria fija a un controlador.
+pub trait Concesion: Send {
+    /// Los puertos `base..base + cuantos`, con desplazamientos desde 0.
+    fn puertos(&self, base: u16, cantidad: u16) -> Result<Box<dyn PuertosEs>, Fallo>;
+    /// Los registros que están en la dirección física `base`.
+    fn memoria(&self, base: u64, largo: u64) -> Result<Memoria, Fallo>;
+}
+
+/// La función PCI junto con lo que se le puede conceder.
+pub struct PciConcedido {
+    pub aparato: Aparato,
+    pub concesion: Box<dyn Concesion>,
+}
