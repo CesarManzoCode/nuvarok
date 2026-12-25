@@ -144,7 +144,15 @@ fn misma(a: &DirSocket, b: &DirSocket) -> bool {
 }
 
 impl Nucleo {
-    fn encolar(&self, d: Datagrama) -> bool {
+    fn encolar(&self, mut d: Datagrama) -> bool {
+        // El filtro ve también la cabecera de UDP; los ecos ya traen la suya.
+        let mut cabecera = [0; 8];
+        cabecera[..2].copy_from_slice(&d.remoto.puerto.to_be_bytes());
+        cabecera[2..4].copy_from_slice(&d.local.puerto.to_be_bytes());
+        cabecera[4..6].copy_from_slice(&(d.datos.len() as u16).saturating_add(8).to_be_bytes());
+        if !self.comun.filtrar(if self.ping { &[] } else { &cabecera }, &mut d.datos) {
+            return false;
+        }
         let limite = self.comun.op.tomar().recepcion;
         let mut m = self.m.tomar();
         if m.sin_leer || m.conectado.is_some_and(|c| !self.ping && !misma(&c, &d.remoto)) {

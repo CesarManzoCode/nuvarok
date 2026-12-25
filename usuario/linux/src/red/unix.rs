@@ -931,6 +931,10 @@ impl Protocolo for SocketUnix {
                 Err(x) => return Err(x),
             }
             let n = datos.len();
+            // Lo que el filtro del otro descarta cuenta como mandado.
+            if !flujo && !destino_de.comun.filtrar(&[], &mut datos) {
+                return Ok(n);
+            }
             let mut paquete = Some(Paquete { datos, desde: 0, adjuntos: adjuntos.take().unwrap_or_default(), cred, origen: nombre.clone() });
             let r = bloquear(h, &destino_de.comun.cola, ev::ESCRITURA | ev::COLGADO, espera, plazo, || {
                 if self.b.d.tomar().sin_escribir {
