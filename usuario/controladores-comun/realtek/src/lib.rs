@@ -18,6 +18,7 @@ mod energia;
 pub mod firmware;
 pub mod hw;
 pub mod phy;
+pub mod tramas;
 pub mod version;
 
 pub use driver::{Realtek, iniciar};
