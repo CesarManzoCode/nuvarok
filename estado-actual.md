@@ -4,7 +4,7 @@ Archivo de estado del trabajo del kernel completo ([D-049](docs/decisiones/D-049
 La lista completa sale de [I-006](docs/investigacion/externa/I-006.md); la
 arquitectura y los contratos, de la declaración [nucleo](docs/declaraciones/nucleo.md).
 
-Última actualización: 2026-12-23.
+Última actualización: 2026-12-25.
 
 ## Dónde va
 
@@ -461,6 +461,188 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 **Para usarlo como su sistema**
 - [ ] 26. Correr dentro de Nuvarok lo necesario para construirlo desde adentro (I-004).
 - [ ] 27. Reemplazar a Arch por completo en su máquina ([D-013](docs/decisiones/D-013.md)).
+
+**Controladores para cualquier hardware x86-64 ([D-061](docs/decisiones/D-061.md))**
+
+César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por separado; se marca al cerrar cada parte.
+
+- [ ] 30. Base para cualquier máquina
+  - [ ] Elección automática por identificador, clase o ACPI, y carga bajo demanda con firmware comprimido
+  - [ ] Conexión en caliente: ranuras PCIe, expulsión y funciones nuevas que se entregan
+  - [ ] IOMMU Intel VT-d con remapeo de interrupciones
+  - [ ] Virtualización Intel VT-x con EPT
+  - [ ] Procesadores Intel y AMD de todas las generaciones: detección, mitigaciones, microcódigo, machine check
+  - [ ] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA
+  - [ ] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)
+- [ ] 31. Buses
+  - [ ] USB: EHCI
+  - [ ] USB: OHCI
+  - [ ] USB: UHCI
+  - [ ] USB: particularidades de xHCI por fabricante
+  - [ ] USB-C: UCSI y Power Delivery
+  - [ ] USB4 y Thunderbolt 3, 4 y 5 con túneles
+  - [ ] I2C y SMBus de Intel y AMD
+  - [ ] SPI de Intel y AMD
+  - [ ] GPIO de Intel y AMD
+  - [ ] I3C
+- [ ] 32. Almacenamiento
+  - [ ] Interfaz común y AHCI de cualquier fabricante
+  - [ ] NVMe
+  - [ ] IDE/PATA
+  - [ ] SDHCI: SD, SDIO y eMMC
+  - [ ] Lectores Realtek
+  - [ ] UFS
+  - [ ] USB con UAS
+  - [ ] Broadcom/LSI MPT
+  - [ ] Broadcom/LSI MegaRAID
+  - [ ] Microchip/Adaptec
+  - [ ] HPE Smart Array
+  - [ ] Intel VMD y RST
+  - [ ] Unidades ópticas
+  - [ ] Cintas
+- [ ] 33. Red por cable
+  - [ ] Interfaz común y Realtek 8168
+  - [ ] Intel e1000, e1000e, I219
+  - [ ] Intel igb, igc (I210, I225, I226)
+  - [ ] Intel ixgbe
+  - [ ] Intel i40e e ice (E810)
+  - [ ] Realtek 8139
+  - [ ] Realtek 8125, 8126 y 8127
+  - [ ] Broadcom tg3
+  - [ ] Broadcom bnx2
+  - [ ] Broadcom bnxt
+  - [ ] Qualcomm Atheros
+  - [ ] Marvell y Aquantia
+  - [ ] NVIDIA Mellanox ConnectX
+  - [ ] Amazon ENA
+  - [ ] Google gVNIC
+  - [ ] USB: Realtek RTL815x
+  - [ ] USB: ASIX
+  - [ ] USB: CDC-ECM, CDC-NCM y MBIM
+  - [ ] Anclaje de Android y de iPhone
+  - [ ] Módems 4G y 5G
+- [ ] 34. Wifi
+  - [ ] Pila 802.11
+  - [ ] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X
+  - [ ] Punto de acceso y monitor
+  - [ ] Intel
+  - [ ] Realtek PCIe
+  - [ ] Realtek USB
+  - [ ] Realtek SDIO
+  - [ ] Qualcomm Atheros
+  - [ ] MediaTek
+  - [ ] Ralink
+  - [ ] Broadcom
+  - [ ] Conectar, guardar y olvidar desde configuración, consola y escritorio
+- [ ] 35. Bluetooth
+  - [ ] Transportes USB, UART y PCIe
+  - [ ] Firmware Intel
+  - [ ] Firmware Realtek
+  - [ ] Firmware MediaTek
+  - [ ] Firmware Qualcomm
+  - [ ] Firmware Broadcom
+  - [ ] L2CAP, SDP y SMP
+  - [ ] GATT
+  - [ ] HID
+  - [ ] A2DP
+  - [ ] HFP
+  - [ ] LE Audio
+  - [ ] Transferencia de archivos
+  - [ ] Red
+- [ ] 36. Video
+  - [ ] Interfaz común y Cezanne
+  - [ ] AMD GCN
+  - [ ] AMD Vega
+  - [ ] AMD RDNA
+  - [ ] Intel generaciones 4 a 8
+  - [ ] Intel generaciones 9 a 12
+  - [ ] Intel Xe, Arc y Xe2
+  - [ ] NVIDIA Kepler, Maxwell y Pascal
+  - [ ] NVIDIA Volta y Turing en adelante con GSP
+  - [ ] DisplayPort MST, eDP, brillo, frecuencia variable y HDR
+  - [ ] Decodificación y codificación AMD
+  - [ ] Decodificación y codificación Intel
+  - [ ] Decodificación y codificación NVIDIA
+  - [ ] Equipos con dos gráficas
+  - [ ] DisplayLink
+  - [ ] virtio-gpu, QXL, Bochs y VMware
+- [ ] 37. Sonido
+  - [ ] Interfaz común y HD Audio genérico
+  - [ ] Realtek
+  - [ ] Conexant
+  - [ ] Cirrus Logic
+  - [ ] IDT
+  - [ ] VIA
+  - [ ] Analog Devices
+  - [ ] Arreglos por modelo de equipo
+  - [ ] DSP de Intel (SOF)
+  - [ ] DSP de AMD (ACP)
+  - [ ] SoundWire, micrófonos digitales y amplificadores
+  - [ ] USB Audio 1, 2 y 3
+  - [ ] MIDI
+  - [ ] HDMI y DisplayPort de Intel y NVIDIA
+- [ ] 38. Entrada
+  - [ ] Interfaz común, PS/2 y HID
+  - [ ] HID por I2C y Bluetooth
+  - [ ] Touchpads de precisión con gestos
+  - [ ] Synaptics
+  - [ ] Elan
+  - [ ] ALPS
+  - [ ] Pantallas táctiles y lápices
+  - [ ] Wacom
+  - [ ] Mandos de Xbox
+  - [ ] Mandos de PlayStation
+  - [ ] Mandos de Nintendo y genéricos
+  - [ ] Volantes
+  - [ ] Receptores Logitech
+  - [ ] Distribuciones de teclado de todos los idiomas
+  - [ ] Teclas especiales de portátiles
+- [ ] 39. Cámaras, impresión y periféricos
+  - [ ] UVC
+  - [ ] MIPI Intel
+  - [ ] MIPI AMD
+  - [ ] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS)
+  - [ ] Escáneres eSCL y WSD
+  - [ ] FTDI
+  - [ ] CP210x
+  - [ ] CH34x
+  - [ ] PL2303
+  - [ ] CDC-ACM
+  - [ ] Puerto paralelo
+  - [ ] Tarjetas inteligentes
+  - [ ] NFC
+  - [ ] FIDO2
+  - [ ] Sintonizadores de TV
+- [ ] 40. Portátiles, sensores y aceleradores
+  - [ ] Batería, cargador, tapa, brillo, retroiluminación, temperatura, ventiladores y perfiles
+  - [ ] ASUS
+  - [ ] Lenovo
+  - [ ] Dell
+  - [ ] HP
+  - [ ] Acer
+  - [ ] MSI
+  - [ ] Samsung
+  - [ ] Toshiba
+  - [ ] Huawei
+  - [ ] Framework
+  - [ ] Microsoft Surface
+  - [ ] Sensores Nuvoton
+  - [ ] Sensores ITE
+  - [ ] Sensores Fintek
+  - [ ] Sensores de movimiento y de luz
+  - [ ] Lectores de huella
+  - [ ] TPM 1.2 y 2.0
+  - [ ] Vigilantes de hardware
+  - [ ] IPMI
+  - [ ] Iluminación RGB
+  - [ ] NPU de Intel
+  - [ ] NPU de AMD
+- [ ] 41. Máquinas virtuales como anfitrión de Nuvarok
+  - [ ] virtio
+  - [ ] Hyper-V
+  - [ ] VMware
+  - [ ] VirtualBox
+  - [ ] Xen
 
 ## Imagen
 
