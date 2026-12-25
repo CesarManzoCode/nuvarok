@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314, E-319]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -101,7 +101,7 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 ### Montajes (`montajes.rs`)
 - Una distribución: su carpeta como raíz, `/home` (las personas de Nuvarok),
   `/nuvarok` (la raíz de Nuvarok), `/proc`, `/sys`, `/dev`, `/dev/pts`, y en
-  memoria `/dev/shm`, `/run`, `/run/user/<uid>` y `/tmp`.
+  memoria `/dev/shm`, `/run`, `/run/user/<uid>` y `/tmp`. `/run/dbus` es de la persona, para el socket del bus ([E-319](../errores/E-319.md)).
 - La raíz de un montaje del disco es una ruta física: los enlaces de Nuvarok que
   llevan a ella (`/linux`, `/personas`) se siguen al montar
   ([E-277](../errores/E-277.md)).

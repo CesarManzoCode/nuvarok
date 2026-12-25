@@ -476,6 +476,12 @@ fn atender_trabajo(p: Pedido) {
                 Err(e) => voz.decir(&format!("linux: no habrá ventanas, no se preparó la pantalla: {}", e.nombre())),
             }
         }
+        // El bus de la sesión es de la persona: root, como con `sudo`, no lo usa.
+        if p.credenciales.euid != 0
+            && let Some(v) = crate::buses::preparar(&p.mundo, &entorno)
+        {
+            poner(&mut entorno, &v);
+        }
         p.trabajo.entorno.iter().for_each(|v| poner(&mut entorno, v));
         let argumentos = p.trabajo.argumentos.iter().map(|a| a.clone().into_bytes()).collect();
         match arranque.correr(&p.programa, &cwd, argumentos, &entorno, &vigia) {

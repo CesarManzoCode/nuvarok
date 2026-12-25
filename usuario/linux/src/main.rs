@@ -20,6 +20,7 @@ extern crate alloc;
 mod aplicaciones;
 mod archivo;
 mod archivos;
+mod buses;
 mod contexto;
 mod descriptores;
 mod despacho;
