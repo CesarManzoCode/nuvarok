@@ -185,6 +185,8 @@ pub enum Orden {
     Reiniciar { duro: bool },
     /// Vuelve a pedir energía sin pasar de `mv_maximo` (0 = sin tope propio).
     Renegociar { mv_maximo: u32 },
+    /// Vuelve a negociar sin pasar de `mw_maximo` (0 = sin tope propio).
+    Potencia { mw_maximo: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

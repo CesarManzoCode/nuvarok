@@ -35,6 +35,7 @@ use controlador::catalogo;
 use controlador::familias::usbc::{
     Aviso, CapacidadPuerto, EstadoPuerto, Novedad, Orden, PapelDatos, PapelEnergia, Usbc,
 };
+use controlador::familias::Comun;
 use controlador::modulo::Familia;
 use controlador::{AparatoModulo, Avisos, Candidato, Causa, Con, Fallo, Identidad};
 
@@ -354,7 +355,7 @@ impl ServicioUsbc {
                 Ok(texto_detalle(&foto, solo))
             }
             "describir" => Ok(self.describir(argumento(&resto, 0, "aparato")?)?.join("\n")),
-            "datos" | "energia" | "vconn" | "modo" | "reiniciar" | "renegociar" => {
+            "datos" | "energia" | "vconn" | "modo" | "reiniciar" | "renegociar" | "potencia" => {
                 let nombre = argumento(&resto, 0, "aparato")?;
                 let puerto = u8::try_from(numero(argumento(&resto, 1, "puerto")?)?)
                     .map_err(|_| mal("el puerto pasa de 255"))?;
@@ -418,6 +419,13 @@ impl ServicioUsbc {
                 };
                 Ok(Orden::Renegociar { mv_maximo })
             }
+            "potencia" => {
+                let mw_maximo = match args.first() {
+                    Some(t) => numero(t)?,
+                    None => 0,
+                };
+                Ok(Orden::Potencia { mw_maximo })
+            }
             otro => Err(mal(&format!("«{}» no es una orden de puerto", otro))),
         }
     }
@@ -452,6 +460,7 @@ usbc modo <aparato> <puerto> entrar <svid en hexadecimal> [posición]
 usbc modo <aparato> <puerto> salir <svid en hexadecimal>
 usbc reiniciar <aparato> <puerto> [duro]
 usbc renegociar <aparato> <puerto> [milivoltios como mucho]
+usbc potencia <aparato> <puerto> [milivatios como mucho]
 Los puertos se cuentan desde 0.";
 
 fn mal(texto: &str) -> Fallo {

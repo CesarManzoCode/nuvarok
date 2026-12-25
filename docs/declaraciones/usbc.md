@@ -45,6 +45,7 @@ Puertos USB-C: UCSI, controladores de puerto (TCPC) y USB Power Delivery. Fuente
 - Como sumidero no se pide más de lo que el equipo declara en ACPI, ni por tensión ni
   en total. Sin declaración: 5 V y 500 mA.
 - Como fuente, los TCPC solo entregan 5 V.
+- El FUSB302 es fuente solo si la placa declara `vbus-gpios` y `source-pdos`.
 - Cambiar papeles, modos o renegociar es pedido del usuario y no pasa de esos límites.
 - DisplayPort por un TCPC se entra solo cuando el usuario lo pide.
 
@@ -70,17 +71,18 @@ pide; la segunda lee del ACPI los topes de esa elección.
 Nada de esto se compiló ni se probó con aparatos.
 - ANX74xx: sin documentación pública de registros; si cumple TCPCI y se lo declara así,
   lo toma `tcpci`.
-- FUSB302 solo como sumidero: sin mando de VBUS ni VCONN, pedir ser fuente contesta un
-  error.
+- FUSB302: sin `vbus-gpios` es solo sumidero y sin VCONN. Alternando, no ve un
+  accesorio de audio (solo detiene la alternancia una `Rd`).
 - TCPC: no entran en Thunderbolt ni USB4 (la pila sabe `Enter_USB` y el modo TBT), no
   preguntan los modos del cable (`SOP'`), y nada conmuta el video ni avisa a la parte
   gráfica: la pantalla solo se informa.
 - Pila PD: sin `FR_Swap`, EPR como fuente, `Data_Reset` ni las capacidades extendidas
   (contesta `Not_Supported`); las capacidades de sumidero en EPR llevan solo los PDO SPR.
 - Los límites del ACPI se leen del `_DSD` del aparato, no del nodo hijo `connector`.
-- UCSI: sin `SET_CCOM`, `SET_SINK_PATH`, `SET_USB`, `SET_PDOS`, VDO de Attention,
-  actualización de firmware, lecturas de potencia de 2.1, cambio de VCONN ni
-  renegociación; contestan error. Cable y modos dependen de lo que ofrezca el PPM.
+- UCSI: la especificación no tiene orden para canjear VCONN, y su renegociación
+  (`SET_POWER_LEVEL`) acota potencia, no tensión: ambas cosas contestan error. Sin
+  `SET_CCOM`, `SET_SINK_PATH`, `SET_USB`, `SET_PDOS`, VDO de Attention, actualización de
+  firmware ni lecturas de potencia de 2.1. Cable y modos dependen de lo que ofrezca el PPM.
 - CCGx: sin actualizar firmware (en cargador de arranque da error); sin interrupción no
   consulta periódicamente y solo ve cambios al ocurrir otros avisos.
 - TPS6598x: sin cargar parches (en `BOOT` o `PTCH` da error), de los modos solo ve DP y

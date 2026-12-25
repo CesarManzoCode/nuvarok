@@ -385,7 +385,7 @@ impl ControladorUsbc for Tps {
             }
             Orden::Reiniciar { duro: true } => self.orden(b"HRST", &[])?,
             Orden::Reiniciar { duro: false } => return Err(Fallo::no_soportado("reinicio suave en el TPS6598x")),
-            Orden::Renegociar { .. } => return Err(Fallo::no_soportado("la energía la negocia el TPS6598x con su configuración")),
+            Orden::Renegociar { .. } | Orden::Potencia { .. } => return Err(Fallo::no_soportado("la energía la negocia el TPS6598x con su configuración")),
             Orden::Datos(PapelDatos::Ninguno) | Orden::Energia(PapelEnergia::Ninguno) => {
                 return Err(Fallo::nuevo(Causa::Argumento, "papel vacío"));
             }

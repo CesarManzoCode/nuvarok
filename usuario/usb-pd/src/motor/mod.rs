@@ -252,6 +252,7 @@ pub struct Motor {
     repeticiones: u32,
     epr: bool,
     mv_usuario: u32,
+    mw_usuario: u32,
     vio_sin_vbus: bool,
 }
 
@@ -282,6 +283,7 @@ impl Motor {
             repeticiones: 0,
             epr: false,
             mv_usuario: 0,
+            mw_usuario: 0,
             vio_sin_vbus: false,
         }
     }
@@ -347,9 +349,10 @@ impl Motor {
     /// cable. `rp`: lo que anuncia la fuente si se es sumidero.
     pub fn conectar(&mut self, energia: Energia, datos: Datos, vconn: bool, rp: Rp, ahora: u64) {
         let conf = self.conf.clone();
-        let mv_usuario = self.mv_usuario;
+        let (mv_usuario, mw_usuario) = (self.mv_usuario, self.mw_usuario);
         *self = Motor::nuevo(conf);
         self.mv_usuario = mv_usuario;
+        self.mw_usuario = mw_usuario;
         self.energia = energia;
         self.datos = datos;
         self.vconn = vconn;
@@ -1088,6 +1091,15 @@ impl Motor {
             return Err("solo se renegocia como sumidero");
         }
         self.mv_usuario = mv_maximo;
+        self.querer(Intencion::Renovar, ahora)
+    }
+
+    /// Vuelve a pedir energía sin pasar de `mw_maximo` (0 = sin tope propio).
+    pub fn limitar_potencia(&mut self, mw_maximo: u32, ahora: u64) -> Result<(), &'static str> {
+        if self.energia != Energia::Sumidero {
+            return Err("solo se renegocia como sumidero");
+        }
+        self.mw_usuario = mw_maximo;
         self.querer(Intencion::Renovar, ahora)
     }
 

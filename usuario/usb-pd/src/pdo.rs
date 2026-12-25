@@ -169,6 +169,8 @@ pub struct Peticion {
 pub struct Contexto {
     /// Tope que puso el usuario, en mV (0 = sin tope).
     pub mv_usuario: u32,
+    /// Tope de potencia que puso el usuario, en mW (0 = sin tope).
+    pub mw_usuario: u32,
     /// Lo que el cable aguanta, en mA (0 = 3 A, el de cualquier cable).
     pub ma_cable: u32,
     /// Se habla PD 3.x (hay APDO).
@@ -181,6 +183,7 @@ pub struct Contexto {
 /// dan más que todos los fijos.
 pub fn elegir(pdos: &[u32], perfil: &Perfil, ctx: Contexto) -> Option<Peticion> {
     let mv_tope = if ctx.mv_usuario != 0 { perfil.mv_max.min(ctx.mv_usuario) } else { perfil.mv_max }.max(5_000);
+    let mw_tope = if ctx.mw_usuario != 0 { perfil.mw_max.min(ctx.mw_usuario) } else { perfil.mw_max };
     let ma_cable = if ctx.ma_cable == 0 { 3_000 } else { ctx.ma_cable };
     let mut mejor: Option<(u32, bool, u32, usize, u32)> = None; // (mw, fijo, mv, índice, ma)
     for (i, &crudo) in pdos.iter().enumerate().take(11) {
@@ -212,7 +215,7 @@ pub fn elegir(pdos: &[u32], perfil: &Perfil, ctx: Contexto) -> Option<Peticion> 
             _ => ma,
         };
         let paso_ma = if programable { 50 } else { 10 };
-        let toma = ma_pdo.min(perfil.ma_a(mv)).min(ma_cable).min(5_000).min(perfil.mw_max.saturating_mul(1000) / mv.max(1)) / paso_ma * paso_ma;
+        let toma = ma_pdo.min(perfil.ma_a(mv)).min(ma_cable).min(5_000).min(mw_tope.saturating_mul(1000) / mv.max(1)) / paso_ma * paso_ma;
         let potencia = (mv.saturating_mul(toma) / 1000).min(mw);
         let candidato = (potencia, !programable, mv, i, toma);
         let gana = match mejor {

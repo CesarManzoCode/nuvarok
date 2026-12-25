@@ -41,6 +41,7 @@ pub mod orden {
     pub const GET_CABLE_PROPERTY: u8 = 0x11;
     pub const GET_CONNECTOR_STATUS: u8 = 0x12;
     pub const GET_ERROR_STATUS: u8 = 0x13;
+    pub const SET_POWER_LEVEL: u8 = 0x14;
 }
 
 pub mod cci {
@@ -111,6 +112,7 @@ pub struct Capacidad {
 /// Opciones (`bmOptionalFeatures`).
 pub mod opcion {
     pub const DETALLE_DE_MODOS: u32 = 1 << 2;
+    pub const CAMBIO_DE_MODO: u32 = 1 << 3;
     pub const DETALLE_DE_PDO: u32 = 1 << 4;
     pub const DETALLE_DE_CABLE: u32 = 1 << 5;
     pub const AVISO_DE_FUENTE_EXTERNA: u32 = 1 << 6;
@@ -158,6 +160,7 @@ impl CapacidadConector {
             ufp: v.bit(1),
             drp,
             usb3: v.bit(6),
+            // 17 y 18 son Gen 3 y Gen 4 hasta 3.0; 3.2 los da por retirados.
             usb4: version >= V2_0 && (v.bit(14) || v.bit(17) || v.bit(18)),
             modos_alternos: v.bit(7),
             proveedor: v.bit(8),
@@ -172,6 +175,7 @@ impl CapacidadConector {
 
 /// Cambios de `GET_CONNECTOR_STATUS`.
 pub mod cambio {
+    pub const MODO_DE_ENERGIA: u32 = 1 << 2;
     pub const CAPACIDADES_DE_FUENTE: u32 = 1 << 5;
     pub const NIVEL_DE_ENERGIA: u32 = 1 << 6;
     pub const MODO_ALTERNO: u32 = 1 << 8;

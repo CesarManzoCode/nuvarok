@@ -250,19 +250,38 @@ impl<T: Transporte> Ucsi<T> {
         texto
     }
 
+    /// `SET_POWER_LEVEL` para el contrato de ahora, en el sentido en que va.
+    fn nivel_de_energia(&self, puerto: u8, mw_maximo: u32) -> Result<u64, Fallo> {
+        let estado = &self
+            .conectores
+            .get(usize::from(puerto))
+            .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no existe el puerto {}", puerto)))?
+            .estado;
+        if !estado.conectado {
+            return Err(Fallo::nuevo(Causa::Argumento, "no hay nada conectado en el puerto"));
+        }
+        let fuente = u64::from(estado.energia == PapelEnergia::Fuente);
+        Ok(u64::from(orden::SET_POWER_LEVEL)
+            | de_conector(puerto.saturating_add(1))
+            | fuente << 23
+            | campo_de_potencia(mw_maximo)?)
+    }
+
     fn pdos(&mut self, conector: u8, del_socio: bool) -> Result<Vec<Ofrecida>, Fallo> {
         let mut lista = Vec::new();
         let mut desde = 0u64;
-        while desde < 8 {
+        // En SPR hay siete: desplazamiento más cantidad no puede pasar de ahí.
+        while desde < 7 {
             // Cuatro por vez: es lo que cabe en el mensaje de 1.x.
+            let cuantos = (7 - desde).min(4);
             let o = u64::from(orden::GET_PDOS)
                 | de_conector(conector)
                 | u64::from(del_socio) << 23
                 | desde << 24
-                | 3 << 32
+                | (cuantos - 1) << 32
                 | 1 << 34;
             let r = self.ejecutar(o)?;
-            let mut hubo = 0;
+            let mut hubo = 0u64;
             for c in r.chunks_exact(4).take(4) {
                 let v = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
                 if let Some(o) = ofrecida(v) {
@@ -270,10 +289,10 @@ impl<T: Transporte> Ucsi<T> {
                     hubo += 1;
                 }
             }
-            if hubo < 4 {
+            if hubo < cuantos {
                 break;
             }
-            desde += 4;
+            desde += cuantos;
         }
         Ok(lista)
     }
@@ -436,7 +455,10 @@ impl<T: Transporte> Ucsi<T> {
             let avisos = [
                 (antes != ahora && ahora, Aviso::Conectado),
                 (antes != ahora && !ahora, Aviso::Desconectado),
-                (cambios & (cambio::NIVEL_DE_ENERGIA | cambio::CAPACIDADES_DE_FUENTE) != 0, Aviso::Contrato),
+                (
+                    cambios & (cambio::MODO_DE_ENERGIA | cambio::NIVEL_DE_ENERGIA | cambio::CAPACIDADES_DE_FUENTE) != 0,
+                    Aviso::Contrato,
+                ),
                 (cambios & (cambio::DIRECCION | cambio::SOCIO) != 0, Aviso::Papeles),
                 (cambios & cambio::MODO_ALTERNO != 0, Aviso::Modos),
             ];
@@ -454,6 +476,21 @@ impl<T: Transporte> Ucsi<T> {
         }
         novedades
     }
+}
+
+/// El campo de potencia de `SET_POWER_LEVEL`, redondeado hacia abajo: en pasos
+/// de 0,5 W, o de 1 W con su bit (35) puesto. Cero deja que decida el PPM.
+fn campo_de_potencia(mw: u32) -> Result<u64, Fallo> {
+    if mw == 0 {
+        return Ok(0);
+    }
+    if mw < 500 {
+        return Err(Fallo::nuevo(Causa::Argumento, "el tope de potencia es de 500 mW como mínimo"));
+    }
+    if mw / 500 <= 0xff {
+        return Ok(u64::from(mw / 500) << 24);
+    }
+    Ok(u64::from((mw / 1000).min(0xff)) << 24 | 1 << 35)
 }
 
 fn socio_de(somos_fuente: bool) -> Socio {
@@ -542,9 +579,11 @@ impl<T: Transporte> ControladorUsbc for Ucsi<T> {
             cambiar_datos: c.a_dfp || c.a_ufp,
             cambiar_energia: c.a_fuente || c.a_sumidero,
             cambiar_vconn: false,
-            entrar_modos: c.modos_alternos && self.capacidad.opciones & opcion::DETALLE_DE_MODOS != 0,
+            entrar_modos: c.modos_alternos
+                && self.capacidad.opciones & opcion::DETALLE_DE_MODOS != 0
+                && self.capacidad.opciones & opcion::CAMBIO_DE_MODO != 0,
             reiniciar: true,
-            renegociar: false,
+            renegociar: true,
         })
     }
 
@@ -622,7 +661,12 @@ impl<T: Transporte> ControladorUsbc for Ucsi<T> {
                 u64::from(orden::CONNECTOR_RESET) | base | bit
             }
             Orden::Vconn(_) => return Err(Fallo::no_soportado("UCSI no deja canjear VCONN")),
-            Orden::Renegociar { .. } => return Err(Fallo::no_soportado("la energía la negocia el PPM")),
+            // SET_POWER_LEVEL acota la potencia, no la tensión.
+            Orden::Renegociar { mv_maximo: 0 } => self.nivel_de_energia(puerto, 0)?,
+            Orden::Renegociar { .. } => {
+                return Err(Fallo::no_soportado("UCSI no pone tope de tensión: pida un tope de potencia"));
+            }
+            Orden::Potencia { mw_maximo } => self.nivel_de_energia(puerto, mw_maximo)?,
         };
         self.ejecutar(comando)?;
         self.cambiados.push(n);

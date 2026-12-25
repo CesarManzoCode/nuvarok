@@ -573,6 +573,7 @@ impl<F: Fisico> ControladorUsbc for Puerto<F> {
             Orden::SalirModo { svid } => m.salir_modo(svid, ahora),
             Orden::Reiniciar { duro } => m.reiniciar(duro, ahora).map_err(String::from),
             Orden::Renegociar { mv_maximo } => m.renegociar(mv_maximo, ahora).map_err(String::from),
+            Orden::Potencia { mw_maximo } => m.limitar_potencia(mw_maximo, ahora).map_err(String::from),
         };
         r.map_err(|t| Fallo::nuevo(Causa::Rechazado, t))?;
         let mut novedades = Vec::new();

@@ -43,6 +43,7 @@ impl Motor {
         let cable = self.conocido.cable.as_ref().and_then(|c| c.cable());
         let ctx = Contexto {
             mv_usuario: self.mv_usuario,
+            mw_usuario: self.mw_usuario,
             ma_cable: cable.map_or(0, |c| c.ma),
             revision3: self.revision >= 2,
             epr: self.epr,
