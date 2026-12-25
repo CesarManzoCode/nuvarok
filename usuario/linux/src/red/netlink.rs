@@ -95,7 +95,10 @@ pub(crate) fn crear(comun: Arc<Comun>) -> Res<Box<dyn Protocolo>> {
 }
 
 impl Nucleo {
-    fn poner(&self, datos: Vec<u8>, grupos: u32) {
+    fn poner(&self, mut datos: Vec<u8>, grupos: u32) {
+        if !self.comun.filtrar(&[], &mut datos) {
+            return;
+        }
         {
             let mut m = self.m.tomar();
             if m.bytes + datos.len() > MAX_COLA {

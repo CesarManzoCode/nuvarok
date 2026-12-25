@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/red.rs y usuario/linux/src/red/
 depende_de: [linux, linux-procesos, red, biblioteca]
 decisiones: [D-011, D-016, D-017, D-022, D-029, D-031, D-035, D-054]
-errores: [E-308, E-314]
+errores: [E-308, E-314, E-316]
 zonas_protegidas:
   - ruta: usuario/linux/src/red/unix.rs#recolectar
     huella: ""
@@ -44,12 +44,18 @@ y `resolv.conf`. Los errores son los que da Linux.
   el enchufe al que se le habla (`Comun::dominio_creador`)
   ([E-308](../errores/E-308.md); 2026-12-23, escrito, sin probar en la máquina
   real).
+- **Filtros** (`filtro.rs`, [E-316](../errores/E-316.md); 2026-12-24, escrito, sin probar en la máquina real): `SO_ATTACH_FILTER`,
+  `SO_DETACH_FILTER` y `SO_LOCK_FILTER` con BPF clásico, en netlink, locales de datagramas o paquetes, UDP (con su cabecera
+  delante) y ecos. En los locales de flujo se guarda sin efecto, como en Linux.
 - **Interfaces** (`interfaces.rs`): `lo` es la 1 y las demás su id más 1; los
   ioctl `SIOCGIF*`.
 - **Para la personalidad misma**: `escuchar_interno(mundo, ruta)` da una
   `Escucha` cuyas `ConexionInterna` leen y escriben con descriptores sin ser un
   proceso de Linux, con una `Cola` que despierta. Conectar funciona por la ruta
   aunque no haya nodo; `crear_nodos_internos(hilo)` pone los nodos.
+
+Lo que falta de los filtros: en TCP dan `ENOPROTOOPT` (los segmentos los ve el servicio); leerlo con `getsockopt`,
+`ENOPROTOOPT`; los que miran cabeceras de red o de enlace o atributos de netlink, `EINVAL`; `SO_ATTACH_BPF`, `ENOPROTOOPT`.
 
 No hay: datos urgentes (`MSG_OOB`), cola de errores (`MSG_ERRQUEUE`, `IP_RECVERR`),
 segmentación UDP, TLS en el transporte ni otro control de congestión que el del

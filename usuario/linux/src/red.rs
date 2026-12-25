@@ -5,6 +5,7 @@
 //! Declaración: `docs/declaraciones/linux-red.md`.
 
 mod aislado;
+mod filtro;
 mod inet;
 mod interfaces;
 mod mensajes;
@@ -102,6 +103,7 @@ mod so {
     pub const PROTOCOL: i32 = 38;
     pub const DOMAIN: i32 = 39;
     pub const RXQ_OVFL: i32 = 40;
+    pub const LOCK_FILTER: i32 = 44;
     pub const BUSY_POLL: i32 = 46;
     pub const INCOMING_CPU: i32 = 49;
     pub const PEERGROUPS: i32 = 59;
@@ -165,6 +167,8 @@ pub(crate) struct Comun {
     pub op: Mutex<Opciones>,
     /// Donde estaba el hilo que lo creó, si es local (`procesos::landlock`).
     pub dominio_creador: Mutex<Option<Arc<landlock::Dominio>>>,
+    /// `SO_ATTACH_FILTER`, y si `SO_LOCK_FILTER` ya no deja cambiarlo.
+    pub filtro: Mutex<(Option<Arc<filtro::Filtro>>, bool)>,
 }
 
 static INODOS: AtomicU64 = AtomicU64::new(1000);
@@ -196,6 +200,7 @@ impl Comun {
                 otras: BTreeMap::new(),
             }),
             dominio_creador: Mutex::new(None),
+            filtro: Mutex::new((None, false)),
         })
     }
 
@@ -216,6 +221,23 @@ impl Comun {
             n.otras = otras;
         }
         nuevo
+    }
+
+    /// Pasa un mensaje que llega por el filtro. `cabecera` va delante para el
+    /// filtro y no se entrega. `false` = se descarta.
+    pub fn filtrar(&self, cabecera: &[u8], datos: &mut Vec<u8>) -> bool {
+        let Some(f) = self.filtro.tomar().0.clone() else { return true };
+        let n = if cabecera.is_empty() {
+            f.correr(datos)
+        } else {
+            let mut todo = cabecera.to_vec();
+            todo.extend_from_slice(datos);
+            f.correr(&todo)
+        };
+        if n != 0 {
+            datos.truncate(n.saturating_sub(cabecera.len()));
+        }
+        n != 0
     }
 
     /// Una opción guardada que es un entero (o un byte).
@@ -880,8 +902,33 @@ fn fijar_opcion(h: &Hilo, s: &Socket, nivel: i32, nombre: i32, valor: &[u8]) -> 
             // Linux guarda el doble de lo pedido.
             so::SNDBUF | so::SNDBUFFORCE => c.op.tomar().envio = (entero()?.max(0) as usize).saturating_mul(2).clamp(4608, BUFER_MAXIMO),
             so::RCVBUF | so::RCVBUFFORCE => c.op.tomar().recepcion = (entero()?.max(0) as usize).saturating_mul(2).clamp(2304, BUFER_MAXIMO),
-            // No hay filtros de paquetes en los sockets.
-            so::ATTACH_FILTER | so::DETACH_FILTER => return Err(Errno::ENOPROTOOPT),
+            // Los segmentos de TCP los ve el servicio, no la personalidad.
+            so::ATTACH_FILTER | so::DETACH_FILTER if matches!(c.dominio, af::INET | af::INET6) && c.tipo == tipo::FLUJO => {
+                return Err(Errno::ENOPROTOOPT);
+            }
+            so::ATTACH_FILTER => {
+                let nuevo = filtro::Filtro::leer(valor)?;
+                let mut f = c.filtro.tomar();
+                if f.1 {
+                    return Err(Errno::EPERM);
+                }
+                f.0 = Some(nuevo);
+            }
+            so::DETACH_FILTER => {
+                let mut f = c.filtro.tomar();
+                if f.1 {
+                    return Err(Errno::EPERM);
+                }
+                f.0.take().ok_or(Errno::ENOENT)?;
+            }
+            so::LOCK_FILTER => {
+                let v = entero()? != 0;
+                let mut f = c.filtro.tomar();
+                if f.1 && !v {
+                    return Err(Errno::EPERM);
+                }
+                f.1 = v;
+            }
             _ => return guardar(c, nivel, nombre, valor),
         }
         return Ok(());
@@ -930,6 +977,7 @@ fn opcion(h: &Hilo, s: &Socket, nivel: i32, nombre: i32) -> Res<Vec<u8>> {
                 v.extend_from_slice(&d.unwrap_or(0).to_le_bytes());
                 return Ok(v);
             }
+            so::LOCK_FILTER => return entero(i32::from(c.filtro.tomar().1)),
             so::PEERNAME => return s.p.nombre_par(),
             // Sin módulo de seguridad ni credenciales del otro lado.
             so::PEERCRED => {
