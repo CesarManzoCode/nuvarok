@@ -70,6 +70,10 @@ y lleva su comentario `// SEGURIDAD:`.
   `suscribir_errores(puerto, clave)` (`ErroresSuscribir`) y
   `estado_aer(direccion)` (`ErroresAer`); en `llamada`: `errores_contadores`,
   `errores_suscribir`, `errores_aer` y `aparato_errores`.
+  Ranuras, BAR redimensionables y SR-IOV: `aparato_ranura`,
+  `aparato_bar_tamano`, `aparato_virtuales`, y en `Aparato` `enumerar_ranura`,
+  `mandar_ranura`, `tamanos_bar`, `cambiar_tamano_bar`, `virtuales`,
+  `fijar_virtuales`.
 - Un tipo por cada `TipoObjeto` (`Proceso`, `Hilo`, `Espacio`, `Memoria`,
   `Canal`, `Puerto`, `Evento`, `ParEventos`, `Temporizador`, `Interrupcion`,
   `Aparato`, `DominioDma`, `Fijacion`, `Grupo`, `Paginador`, `Recurso`,
