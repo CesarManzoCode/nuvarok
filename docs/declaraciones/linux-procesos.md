@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/procesos.rs, usuario/linux/src/procesos/, usuario/linux/src/memoria.rs, usuario/linux/src/memoria/, usuario/linux/src/hilo.rs, usuario/linux/src/proceso.rs
 depende_de: [biblioteca, comun, llamadas, memoria, linux-sistema, linux-archivos, linux-red]
 decisiones: [D-011, D-021, D-029, D-031, D-035, D-059]
-errores: [E-308, E-309, E-313, E-314, E-315]
+errores: [E-308, E-309, E-313, E-314, E-315, E-317]
 zonas_protegidas:
   - ruta: usuario/linux/src/procesos/copia.rs#copiar
     huella: ""
@@ -40,6 +40,7 @@ zonas_protegidas:
   - Red: ligar y salir por puerto, TCP y UDP (`EACCES`). Enchufes abstractos y señales hacia fuera del dominio, `EPERM`.
   - Mirar dentro de otro proceso (`ptrace`, su memoria, `pidfd_getfd`, lo privado de `/proc`) solo hacia el mismo dominio o uno de más adentro.
   - Las banderas de registro se aceptan sin efecto: no hay auditoría.
+- Yama (`yama.rs`, [E-317](../errores/E-317.md); 2026-12-24, escrito, sin probar en la máquina real): `kernel/yama/ptrace_scope` empieza en 1 y lo cambia root. En 1 solo se entra a los descendientes, a quien lo permitió con `PR_SET_PTRACER` o con `CAP_SYS_PTRACE`; vale para `ptrace`, `process_vm_*` y `pidfd_getfd`. Mirar sin tocar no pasa por aquí.
 - El setuid y setgid de un archivo valen para quien ya es root o abre el sudo al ejecutar `sudo` o `su` (`linux-sistema`, [E-309](../errores/E-309.md)); a los demás se les ignora.
 - Espacios de nombres (`espacios.rs`), los ocho, con `clone`, `clone3`, `unshare` y `setns` ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real): de usuario, montajes ([linux-archivos](linux-archivos.md)), procesos, red, comunicación, nombre de la máquina, grupos de control y tiempo. Cada uno tiene dueño, el espacio de usuario en que se creó: manda sobre él quien tenga la capacidad ahí (`espacios::puede_sobre`).
 - Espacio de usuario: da todas las capacidades sobre él y ninguna sobre la distribución. Sus mapas admiten hasta 340 renglones; `setuid` y `setgid` de un archivo no valen dentro. Con él, `chroot` sin ser root.

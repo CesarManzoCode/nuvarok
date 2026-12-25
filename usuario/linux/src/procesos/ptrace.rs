@@ -700,7 +700,7 @@ pub fn atender(h: &Hilo, _n: u64, a: &Args) -> Res {
 
 fn seguirme(h: &Hilo) -> Res {
     let padre = TABLA.proceso(h.proceso.padre.load(Ordering::SeqCst)).and_then(|p| p.hilo_principal()).ok_or(Errno::EPERM)?;
-    if !super::landlock::alcanza(&padre, h) {
+    if !super::landlock::alcanza(&padre, h) || !super::yama::deja_seguirse(&padre, h) {
         return Err(Errno::EPERM);
     }
     let mut d = h.depuracion.tomar();
@@ -725,7 +725,7 @@ fn atar(h: &Hilo, pid: i32, dir: u64, opciones: u64, con_seize: bool) -> Res {
         && t.proceso.volcable.load(Ordering::SeqCst) != 0;
     // CAP_SYS_PTRACE.
     let puede = igual && super::espacios::alcanza(&c, &o) || super::espacios::puede_sobre(&c, o.espacio.as_ref(), 19);
-    if !puede || !super::landlock::alcanza(h, &t) {
+    if !puede || !super::landlock::alcanza(h, &t) || !super::yama::deja(h, &t) {
         return Err(Errno::EPERM);
     }
     {

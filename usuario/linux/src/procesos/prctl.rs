@@ -216,6 +216,8 @@ pub fn atender(h: &Hilo, a: &Args) -> Res {
             Ok(0)
         }
         66 => sin_mas(&[a2, a3, a4, a5]).map(|()| i64::from(h.memoria().sin_ganar_ejecucion.load(Ordering::Relaxed))),
+        // PR_SET_PTRACER.
+        0x5961_6d61 => super::yama::permitir(h, a2),
         // PR_SET_VMA con PR_SET_VMA_ANON_NAME.
         0x5356_4d41 if a2 == 0 => {
             let nombre = if a5 == 0 { None } else { Some(usuario::leer_cadena(a5, 79, Errno::EINVAL)?) };

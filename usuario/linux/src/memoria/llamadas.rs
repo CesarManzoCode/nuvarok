@@ -1411,7 +1411,7 @@ fn entre_procesos(h: &Hilo, a: &Args, escribir: bool) -> Res {
     }
     let ajenos = usuario::leer_lista::<[u64; 2]>(remotos, cuantos_remotos as usize)?;
     let otro = TABLA.hilo(h.global(pid as i32)?).ok_or(Errno::ESRCH)?;
-    if !puede_ver(h, &otro.proceso) {
+    if !puede_ver(h, &otro.proceso) || !crate::procesos::yama::deja(h, &otro) {
         return Err(Errno::EPERM);
     }
     let memoria = otro.memoria();

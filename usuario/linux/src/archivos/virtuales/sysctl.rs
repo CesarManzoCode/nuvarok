@@ -13,7 +13,7 @@ use super::maquina;
 use super::motor::{Arbol, NodoV};
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
-use crate::procesos::espacios;
+use crate::procesos::{espacios, yama};
 
 const FIJOS: &[(&str, &str)] = &[
     ("abi/vsyscall32", "0"),
@@ -72,7 +72,6 @@ const FIJOS: &[(&str, &str)] = &[
     ("kernel/unprivileged_bpf_disabled", "2"),
     ("kernel/unprivileged_userns_clone", "1"),
     ("kernel/version", "#1 SMP PREEMPT_DYNAMIC"),
-    ("kernel/yama/ptrace_scope", "1"),
     ("net/core/netdev_max_backlog", "1000"),
     ("net/core/optmem_max", "131072"),
     ("net/core/rmem_default", "212992"),
@@ -144,6 +143,10 @@ pub fn poner(a: &mut Arbol) {
     a.poner("sys/kernel/hostname", NodoV::escribible(0o644, |h| renglon(espacios::nombres(h).0), |h, d| fijar_nombre(h, d, false)));
     let dominio = |h: &Hilo| renglon(String::from_utf8_lossy(&espacios::nombres(h).1).into_owned());
     a.poner("sys/kernel/domainname", NodoV::escribible(0o644, dominio, |h, d| fijar_nombre(h, d, true)));
+    a.poner(
+        "sys/kernel/yama/ptrace_scope",
+        NodoV::escribible(0o644, |_| renglon(format!("{}", yama::alcance())), yama::fijar_alcance),
+    );
     a.poner("sys/kernel/random/uuid", NodoV::texto(0o444, |_| renglon(uuid()?)));
     a.poner(
         "sys/kernel/random/boot_id",
