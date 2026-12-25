@@ -10,7 +10,7 @@
 //!   ninguna instantánea en el núcleo y el servicio sin haberlo intentado;
 //!   si hay partición, no pide hibernar (la máquina se apagaría);
 //! - le da al servicio `politica-energia` su conexión con `hibernar`
-//!   (`orden::HIBERNADOR`) sin cambiar `ESTADO_SUSPENSION` (sigue en 3).
+//!   (`orden::HIBERNADOR`) sin cambiar `ESTADO_SUSPENSION` (sigue en la automática).
 
 use alloc::format;
 use alloc::string::String;
@@ -240,11 +240,11 @@ fn hibernador(p: &Prueba, politica: Option<&politica_energia::Cliente>) -> R {
     let estado_suspension = politica
         .leer(politica_energia::protocolo::clave::ESTADO_SUSPENSION)
         .en("politica-energia: LEER(ESTADO_SUSPENSION)")?;
-    exigir(estado_suspension == 3, || {
-        format!("ESTADO_SUSPENSION quedó en {} y debía seguir en 3", estado_suspension)
+    exigir(estado_suspension == politica_energia::protocolo::SUSPENSION_AUTOMATICA, || {
+        format!("ESTADO_SUSPENSION quedó en {} y debía seguir en la automática", estado_suspension)
     })?;
     Ok(dice(
         "abrió otra conexión con hibernar y se la dio a politica-energia",
-        "con ESTADO_SUSPENSION = 4 suspender hibernaría; queda en 3 (S3, lo de siempre)",
+        "con ESTADO_SUSPENSION = 4 suspender hibernaría; queda en la automática (S3 o reposo activo, según la máquina)",
     ))
 }

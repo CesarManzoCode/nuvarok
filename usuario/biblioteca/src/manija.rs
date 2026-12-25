@@ -54,6 +54,7 @@ pub const fn tipo_desde_u32(valor: u32) -> Option<TipoObjeto> {
         21 => TipoObjeto::Contadores,
         23 => TipoObjeto::TransporteDepuracion,
         24 => TipoObjeto::Respaldo,
+        25 => TipoObjeto::AparatoAcpi,
         _ => return None,
     })
 }
@@ -302,6 +303,12 @@ objeto!(
     /// Temporizador.
     Temporizador,
     TipoObjeto::Temporizador
+);
+objeto!(
+    /// Aparato que solo describe ACPI, entregado en exclusiva. Se usa con
+    /// `acpi::AparatoAcpi`.
+    EntregaAcpi,
+    TipoObjeto::AparatoAcpi
 );
 objeto!(
     /// Interrupción de un aparato o de la plataforma, entregada a modo usuario.
