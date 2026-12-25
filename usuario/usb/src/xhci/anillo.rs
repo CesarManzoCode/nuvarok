@@ -86,6 +86,8 @@ pub struct Anillo {
     pub enq: usize,
     /// Ciclo con el que se escribe (0 o 1).
     pub ciclo: u32,
+    /// Bits de más del TRB de enlace.
+    enlace: u32,
 }
 
 impl Anillo {
@@ -99,7 +101,12 @@ impl Anillo {
             control: trb::tipo(trb::ENLACE) | trb::ALTERNAR,
         };
         escribir_trb(bloque.virt, n - 1, &enlace);
-        Ok(Anillo { bloque, n, enq: 0, ciclo: 1 })
+        Ok(Anillo { bloque, n, enq: 0, ciclo: 1, enlace: 0 })
+    }
+
+    /// El enlace lleva el bit de encadenar (`Rareza::EnlaceEncadenado`).
+    pub fn encadenar_enlace(&mut self) {
+        self.enlace = trb::ENCADENAR;
     }
 
     /// Dirección de bus de la posición `indice`.
@@ -127,7 +134,7 @@ impl Anillo {
         let enlace = Trb {
             parametro: self.bloque.bus,
             estado: 0,
-            control: trb::tipo(trb::ENLACE) | trb::ALTERNAR | self.ciclo,
+            control: trb::tipo(trb::ENLACE) | trb::ALTERNAR | self.enlace | self.ciclo,
         };
         escribir_trb(self.bloque.virt, self.n - 1, &enlace);
         self.enq = 0;

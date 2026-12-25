@@ -7,7 +7,6 @@ pub const CAP_LONGITUD: usize = 0x00;
 pub const CAP_VERSION: usize = 0x02;
 pub const CAP_HCS1: usize = 0x04;
 pub const CAP_HCS2: usize = 0x08;
-pub const CAP_HCS3: usize = 0x0c;
 pub const CAP_HCC1: usize = 0x10;
 pub const CAP_DBOFF: usize = 0x14;
 pub const CAP_RTSOFF: usize = 0x18;
@@ -291,6 +290,7 @@ pub mod codigo {
     pub const DETENIDO: u8 = 26;
     pub const DETENIDO_LARGO_INVALIDO: u8 = 27;
     pub const DETENIDO_PAQUETE_CORTO: u8 = 28;
+    pub const DESBORDE_ISOCRONO: u8 = 31;
     pub const ANCHO_BANDA_SECUNDARIO: u8 = 35;
     pub const TRANSACCION_PARTIDA: u8 = 36;
 }
