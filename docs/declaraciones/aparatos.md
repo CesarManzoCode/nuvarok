@@ -3,7 +3,7 @@ id: aparatos
 tipo: declaracion
 capa: base
 codigo: nucleo/src/aparatos/ y nucleo/src/llamadas/aparatos.rs
-depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas, nucleo-ancla]
+depende_de: [nucleo, comun, acpi, cpu, ioapic, iommu, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas, nucleo-ancla]
 decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-003, E-009, E-023]
 zonas_protegidas:
