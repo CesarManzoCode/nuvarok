@@ -245,6 +245,10 @@ global cuando el AML pide esperar para siempre.
 se convierte en `comun::llamadas::Error`. Nunca hay pánico por culpa del
 firmware.
 
+### Procesador y calor (`aml::procesador`)
+`estados_lpi`, `rendimiento` (`_PCT`, `_PSS`, `_PPC`), `dominio_de_rendimiento` (`_PSD`), `estrangulamiento` (`_PTC`, `_TSS`, `_TPC`),
+`declarar_capacidades` (`_PDC`), `zonas_termicas` y `temperatura_de_zona`. Lo que el firmware da mal se registra y se omite. Los
+usa [energia](energia.md). Escrito el 2026-12-25, sin compilar ni probar.
 ### Espacios del núcleo (`acpi::espacios`)
 `iniciar()`, desde `energia::iniciar`. SystemCMOS: índices 0x0E en adelante
 (la hora y la alarma son de `reloj::rtc`: `SinDerechos`). PCC: subespacios

@@ -632,6 +632,11 @@ impl Hilo {
         llamada::hilo_afinidad(self.en_bruto(), mascara)
     }
 
+    /// De qué nodos sale la memoria que pide (`politica_nodos`).
+    pub fn politica_de_memoria(&self, modo: u64, nodos: u64) -> Result<(), Error> {
+        llamada::memoria_politica(self.en_bruto(), modo, nodos)
+    }
+
     /// Registros generales del hilo (debe estar suspendido o detenido).
     pub fn leer_registros(&self) -> Result<RegistrosGenerales, Error> {
         let mut registros = RegistrosGenerales::default();
@@ -781,6 +786,11 @@ impl Grupo {
 // ---------------------------------------------------------------------------
 
 impl Memoria {
+    /// De qué nodos salen sus páginas nuevas (`politica_nodos`).
+    pub fn politica(&self, modo: u64, nodos: u64) -> Result<(), Error> {
+        llamada::memoria_politica(self.en_bruto(), modo, nodos)
+    }
+
     /// Crea un objeto de memoria anónima de `tamano` bytes.
     pub fn crear(tamano: u64) -> Result<Memoria, Error> {
         Ok(Memoria(envolver(llamada::memoria_crear(tamano, 0)?)))
@@ -1495,6 +1505,21 @@ impl Recurso {
     /// Información de energía.
     pub fn info_energia(&self) -> Result<InfoEnergia, Error> {
         llamada::energia_info(self.en_bruto())
+    }
+
+    /// Energía, límites, temperatura y frecuencia del paquete de la CPU `cpu`.
+    pub fn medir_energia(&self, cpu: u32) -> Result<interfaz::MedicionEnergia, Error> {
+        llamada::energia_medir(self.en_bruto(), cpu)
+    }
+
+    /// Fija un límite de potencia del paquete de la CPU `cpu`.
+    pub fn limitar_potencia(&self, cpu: u32, limite: &interfaz::LimitePotencia) -> Result<(), Error> {
+        llamada::energia_limitar(self.en_bruto(), cpu, limite)
+    }
+
+    /// Tiempo que el procesador contó en cada estado de reposo de la CPU `cpu`.
+    pub fn residencias_energia(&self, cpu: u32) -> Result<interfaz::ResidenciasEnergia, Error> {
+        llamada::energia_residencias(self.en_bruto(), cpu)
     }
 
     /// Ahorro de energía de los enlaces PCIe: aplica `politica`

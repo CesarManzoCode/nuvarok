@@ -973,6 +973,15 @@ pub enum Llamada {
     AcpiEspacioAtender = 283,
     /// (recurso, *InfoReposoActivo) -> 0.
     AcpiReposoInfo = 284,
+    // --- Energía medida y memoria por nodo ---------------------------------------------
+    /// (recurso, operación, cpu, *dato) -> 0. `operacion_energia::LEER` escribe un
+    /// `MedicionEnergia`; `LIMITAR` lee un `LimitePotencia` y lo aplica al paquete
+    /// de esa CPU; `RESIDENCIAS` escribe un `ResidenciasEnergia`.
+    EnergiaMediciones = 290,
+    /// (manija, modo, nodos) -> 0. De qué nodos de memoria sale lo que pide un hilo
+    /// (derecho `ESCRIBIR_PROPIEDADES`; manija 0: el hilo que llama) o las páginas
+    /// nuevas de un objeto de memoria (derecho `ESCRIBIR`). `modo` es de `politica_nodos`; `nodos`, una máscara.
+    MemoriaPolitica = 291,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
@@ -2012,6 +2021,90 @@ pub struct InfoEnergia {
     pub politica: PoliticaFrecuencia,
 }
 
+/// Operaciones de `EnergiaMediciones`.
+pub mod operacion_energia {
+    pub const LEER: u64 = 0;
+    pub const LIMITAR: u64 = 1;
+    pub const RESIDENCIAS: u64 = 2;
+}
+
+/// Partes del procesador cuya energía se mide por separado (índices de
+/// `MedicionEnergia::energia_uj`).
+pub mod dominio_energia {
+    pub const PAQUETE: usize = 0;
+    pub const NUCLEOS: usize = 1;
+    pub const GRAFICOS: usize = 2;
+    pub const MEMORIA: usize = 3;
+    /// Toda la máquina, donde el procesador lo sabe.
+    pub const PLATAFORMA: usize = 4;
+    pub const CANTIDAD: usize = 5;
+}
+
+/// Límite de potencia de un paquete.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LimitePotencia {
+    /// 0 = el sostenido, 1 = el de ráfaga.
+    pub cual: u32,
+    pub activo: u32,
+    pub milivatios: u32,
+    /// Tiempo sobre el que se promedia, en µs (0 al fijarlo: dejar el que está).
+    pub ventana_us: u32,
+}
+
+/// Lo que consume y cómo está un paquete, y a qué frecuencia va una de sus CPU.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MedicionEnergia {
+    /// Energía de cada `dominio_energia` en µJ, desde la primera vez que alguien la
+    /// pidió. La potencia es la diferencia entre dos lecturas.
+    pub energia_uj: [u64; dominio_energia::CANTIDAD],
+    /// Bit n: el dominio n existe en este procesador.
+    pub dominios: u32,
+    /// 1 si los límites se pueden cambiar; 0 si el procesador no los tiene o el
+    /// firmware los cerró.
+    pub limites_modificables: u32,
+    pub limites: [LimitePotencia; 2],
+    /// Potencia de diseño del paquete (0 si no se sabe).
+    pub potencia_diseno_mw: u32,
+    /// Frecuencia real de la CPU en el último segundo.
+    pub frecuencia_mhz: u32,
+    /// Temperatura en milésimas de °C (`i32::MIN` si no se sabe).
+    pub temperatura_mc: i32,
+    pub _relleno: u32,
+    /// Veces que la CPU se frenó por calor desde el arranque.
+    pub frenadas: u64,
+}
+
+/// Tiempo que el propio procesador contó en un estado de reposo.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ResidenciaEnergia {
+    /// Nombre en ASCII, terminado en 0 o lleno.
+    pub nombre: [u8; 16],
+    pub ns: u64,
+}
+
+/// Residencias de una CPU y su paquete (`operacion_energia::RESIDENCIAS`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ResidenciasEnergia {
+    pub cantidad: u64,
+    pub estados: [ResidenciaEnergia; 16],
+}
+
+/// Modos de `MemoriaPolitica`.
+pub mod politica_nodos {
+    /// Del nodo más cercano a quien la pide (lo que se hace si nadie elige).
+    pub const CERCANA: u64 = 0;
+    /// De esos nodos, y de otros si se acaban.
+    pub const PREFERIR: u64 = 1;
+    /// Solo de esos nodos: `SinMemoria` si se acaban.
+    pub const ATAR: u64 = 2;
+    /// Repartida página a página entre esos nodos.
+    pub const INTERCALAR: u64 = 3;
+}
+
 /// Eventos de energía (bits de `EnergiaEventos`).
 pub mod evento_energia {
     pub const BOTON_ENCENDIDO: u32 = 1 << 0;
@@ -2267,6 +2360,33 @@ pub struct PruebaDepurador {
     pub _relleno: u32,
 }
 
+/// Eventos por su nombre para `ConfigContadores::eventos`: `MARCA | número`, con
+/// `USR` (bit 16) y `OS` (bit 17) como en los demás. El núcleo pone el código de
+/// cada procesador; `NoSoportado` si el de esta máquina no lo cuenta.
+pub mod evento_generico {
+    pub const MARCA: u64 = 1 << 63;
+    /// No cuenta nada.
+    pub const NINGUNO: usize = 0;
+    pub const CICLOS: usize = 1;
+    pub const INSTRUCCIONES: usize = 2;
+    pub const REFERENCIAS_CACHE: usize = 3;
+    pub const FALLOS_CACHE: usize = 4;
+    pub const SALTOS: usize = 5;
+    pub const SALTOS_FALLADOS: usize = 6;
+    /// Ciclos a la frecuencia nominal, sin dormir.
+    pub const CICLOS_REFERENCIA: usize = 7;
+    /// Ciclos sin nada que ejecutar, y sin lugar donde ejecutarlo.
+    pub const ESPERA_FRENTE: usize = 8;
+    pub const ESPERA_FONDO: usize = 9;
+    /// Ranuras de emisión: todas, y las cuatro partes en que se dividen.
+    pub const RANURAS: usize = 10;
+    pub const RANURAS_RETIRADAS: usize = 11;
+    pub const RANURAS_MAL_ADIVINADAS: usize = 12;
+    pub const RANURAS_ESPERA_FRENTE: usize = 13;
+    pub const RANURAS_ESPERA_FONDO: usize = 14;
+    pub const CANTIDAD: usize = 15;
+}
+
 /// Configuración de contadores de rendimiento (PMU).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -2276,7 +2396,8 @@ pub struct ConfigContadores {
     pub cpu: u32,
     pub cantidad: u32,
     pub _relleno: u32,
-    /// Selector de evento de cada contador (formato PERF_CTL de AMD sin los bits de habilitación).
+    /// Selector de evento de cada contador (el registro de
+    /// control del procesador sin los bits de habilitación, o un `evento_generico`).
     pub eventos: [u64; 6],
 }
 

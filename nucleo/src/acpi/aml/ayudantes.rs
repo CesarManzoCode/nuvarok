@@ -171,6 +171,11 @@ pub fn estados_c(cpu_uid: u32) -> Vec<EstadoC> {
     }
 }
 
+/// Ruta del objeto del procesador con UID `cpu_uid`.
+pub fn ruta_de_procesador(cpu_uid: u32) -> Option<String> {
+    con_interprete(|i| Ok(i.procesador(cpu_uid).map(|id| i.espacio.ruta(id)))).ok().flatten()
+}
+
 /// CPPC del procesador con UID `cpu_uid`, de su `_CPC`.
 pub fn cppc(cpu_uid: u32) -> Option<Cpc> {
     match con_interprete(|i| i.cppc(cpu_uid)) {
@@ -311,7 +316,7 @@ fn numero_uid(valor: &Valor) -> Option<u64> {
 
 /// El primer Generic Register de una plantilla de recursos; `None` si no hay
 /// o si es el registro nulo (todo en cero).
-fn registro_de(plantilla: &[u8]) -> Result<Option<DireccionGenerica>, ErrorAml> {
+pub(super) fn registro_de(plantilla: &[u8]) -> Result<Option<DireccionGenerica>, ErrorAml> {
     for recurso in recursos::decodificar(plantilla)? {
         if let Recurso::RegistroGenerico {
             espacio,

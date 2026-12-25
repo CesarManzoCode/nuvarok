@@ -54,6 +54,7 @@ use comun::llamadas::{Cache, Error, PLAZO_INFINITO, Paquete, TipoObjeto, derecho
 use super::arbol::{ArbolPaginas, MAX_PAGINAS};
 use super::espacio::{AccionTablas, Zona};
 use super::fisica::{self, EstadoMarco};
+use super::nodos::{self, Politica, PoliticaAtomica};
 use super::paginador::Paginador;
 use super::presion::Entrada;
 use super::respaldo::{Lugar, Paciencia, SinCarga};
@@ -141,6 +142,28 @@ fn marco_de(dir: DirFisica) -> &'static fisica::Marco {
 /// Reserva un marco para un objeto (sin contenido definido), en estado `ObjetoMemoria`.
 fn reservar_marco(emergencia: bool) -> Result<DirFisica, Error> {
     let dir = if emergencia { fisica::reservar_pagina_emergencia() } else { fisica::reservar_pagina() };
+    marcar_de_objeto(dir)
+}
+
+/// Como `reservar_marco`, del nodo que digan la política del objeto o, si no
+/// tiene, la del hilo que la pide. `turno`: qué página es, para repartir las
+/// intercaladas.
+fn reservar_marco_con(politica: &PoliticaAtomica, turno: u64, emergencia: bool) -> Result<DirFisica, Error> {
+    if !nodos::varios() {
+        return reservar_marco(emergencia);
+    }
+    let mut elegida = politica.leer();
+    if elegida == Politica::Cercana {
+        elegida = crate::tareas::politica_de_memoria();
+    }
+    match fisica::reservar_pagina_con(elegida, turno) {
+        // La reserva de emergencia no mira nodos: es para poder avanzar.
+        Err(_) if emergencia => reservar_marco(true),
+        dir => marcar_de_objeto(dir),
+    }
+}
+
+fn marcar_de_objeto(dir: Result<DirFisica, Error>) -> Result<DirFisica, Error> {
     let dir = dir.inspect_err(|_| presion::despertar())?;
     fisica::cambiar_estado(dir, 1, EstadoMarco::ObjetoMemoria);
     Ok(dir)
@@ -496,6 +519,8 @@ pub struct ObjetoMemoria {
     /// Lo que el núcleo corre cuando el objeto desaparece (sin manijas,
     /// mapeos ni referencias del núcleo). Lo fija quien lo creó.
     al_desaparecer: Una<fn()>,
+    /// De qué nodos de memoria salen sus páginas.
+    politica: PoliticaAtomica,
 }
 
 fn cache_a_u32(cache: Cache) -> u32 {
@@ -565,6 +590,7 @@ impl ObjetoMemoria {
             exclusion,
             registrado: AtomicBool::new(false),
             al_desaparecer: Una::new(),
+            politica: PoliticaAtomica::nueva(),
         })
     }
 
@@ -777,6 +803,23 @@ impl ObjetoMemoria {
             Clase::Rebanada { raiz, .. } => raiz.cache(),
             _ => cache_de_u32(self.cache.load(Ordering::Acquire)),
         }
+    }
+
+    /// De qué nodos de memoria salen sus páginas nuevas (la de una rebanada es
+    /// la de su raíz).
+    pub fn politica(&self) -> Politica {
+        self.raiz_y_base().0.politica.leer()
+    }
+
+    /// Cambia de dónde salen las páginas nuevas. Las que ya tiene no se mueven.
+    /// Solo para memoria que reserva sus páginas por demanda.
+    pub fn fijar_politica(&self, politica: Politica) -> Result<(), Error> {
+        let (raiz, _) = self.raiz_y_base();
+        if !matches!(raiz.clase, Clase::Anonima | Clase::Paginada(_)) {
+            return Err(Error::NoSoportado);
+        }
+        raiz.politica.poner(politica);
+        Ok(())
     }
 
     /// Objeto que tiene las páginas y la página donde empieza este (las
@@ -1132,7 +1175,7 @@ impl ObjetoMemoria {
         } else {
             self.cargar(est, PAGINA).map_err(Falta::Memoria)?;
         }
-        let marco = match reservar_marco(emergencia) {
+        let marco = match reservar_marco_con(&self.politica, pagina, emergencia) {
             Ok(m) => m,
             Err(error) => {
                 self.descargar(est, PAGINA);
@@ -1469,7 +1512,7 @@ impl ObjetoMemoria {
         emergencia: bool,
     ) -> Result<DirFisica, Error> {
         self.cargar(est, PAGINA)?;
-        let dir = match reservar_marco(emergencia) {
+        let dir = match reservar_marco_con(&self.politica, pagina, emergencia) {
             Ok(d) => d,
             Err(e) => {
                 self.descargar(est, PAGINA);
@@ -1516,7 +1559,7 @@ impl ObjetoMemoria {
             self.listar(viejo, Entrada::Activa);
             return Ok(nueva);
         }
-        let dir = reservar_marco(emergencia)?;
+        let dir = reservar_marco_con(&self.politica, pagina, emergencia)?;
         copiar_marco(dir, viejo);
         marco_de(dir).obtener_referencia();
         self.adoptar(dir, pagina);
@@ -2179,6 +2222,7 @@ impl ObjetoMemoria {
             respaldo::registrar(&clon.yo)?;
             clon.registrado.store(true, Ordering::Release);
         }
+        clon.politica.poner(self.politica.leer());
         Ok(clon)
     }
 

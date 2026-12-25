@@ -917,6 +917,8 @@ pub(super) struct ColaCpu {
     pub listos: AtomicU32,
     /// Prioridad codificada del hilo en curso (0 si está inactiva).
     pub prioridad_actual: AtomicU64,
+    /// Un núcleo más rápido está libre: soltar al hilo en curso si le conviene.
+    pub soltar_actual: AtomicBool,
 }
 
 // SEGURIDAD: `cola` va con su candado; `local` solo lo toca su propia CPU con
@@ -956,6 +958,7 @@ impl ColaCpu {
             latencias: Histograma::nuevo(),
             listos: AtomicU32::new(0),
             prioridad_actual: AtomicU64::new(0),
+            soltar_actual: AtomicBool::new(false),
         }
     }
 

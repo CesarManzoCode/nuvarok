@@ -28,9 +28,10 @@ use comun::llamadas::{
 use super::usuario::{self, MAX_BLOQUE};
 use super::{Resultado, Salida, a_u32, argumentos};
 use crate::cpu::MarcoInterrupcion;
+use crate::memoria::nodos::Politica;
 use crate::memoria::{DirFisica, Espacio, ObjetoMemoria, Paginador};
 use crate::objetos::{Objeto, Puerto, como};
-use crate::tareas::{self, Proceso};
+use crate::tareas::{self, Hilo, Proceso};
 
 /// Bytes por tramo al copiar entre memoria de usuario y un objeto.
 const TRAMO: usize = 64 * 1024;
@@ -457,4 +458,23 @@ fn espacio_de_proceso(p: u64) -> Result<Arc<Espacio>, Error> {
     let actual = proceso()?;
     let objetivo = actual.manijas().obtener_como::<Proceso>(manija(p)?, derechos::DEPURAR)?;
     Ok(objetivo.espacio().clone())
+}
+
+/// `MemoriaPolitica(manija, modo, nodos) -> 0`. Las páginas que ya existen no se mueven.
+pub fn memoria_politica(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [m, modo, nodos, ..] = argumentos(marco);
+    let politica = Politica::nueva(a_u32(modo)?, nodos)?;
+    if m == 0 {
+        tareas::hilo_actual().fijar_politica(politica);
+        return Ok(Salida::NADA);
+    }
+    let actual = proceso()?;
+    let (objeto, _) = actual.manijas().obtener(manija(m)?)?;
+    if objeto.tipo() == TipoObjeto::Hilo {
+        let hilo = actual.manijas().obtener_como::<Hilo>(manija(m)?, derechos::ESCRIBIR_PROPIEDADES)?;
+        hilo.fijar_politica(politica);
+    } else {
+        memoria_con(&actual, m, derechos::ESCRIBIR)?.fijar_politica(politica)?;
+    }
+    Ok(Salida::NADA)
 }

@@ -712,6 +712,38 @@ const NOTIFICACION_REVISAR_BUS: u8 = 0x00;
 const NOTIFICACION_REVISAR_APARATO: u8 = 0x01;
 const NOTIFICACION_EXPULSION: u8 = 0x03;
 
+/// Límites que cambian en un procesador o en una zona térmica. La notificación
+/// sigue después su camino al receptor.
+fn atender_del_procesador(ruta: &str, valor: u8) {
+    const RENDIMIENTO: u8 = 0x80;
+    const ESTADOS_C: u8 = 0x81;
+    const ESTRANGULAMIENTO: u8 = 0x82;
+    if !matches!(valor, RENDIMIENTO | ESTADOS_C | ESTRANGULAMIENTO) {
+        return;
+    }
+    let mut tipo = None;
+    aml::recorrer(|otra, suyo| {
+        if otra == ruta {
+            tipo = Some(suyo);
+        }
+    });
+    match tipo {
+        // 0x80: cambió la temperatura; 0x81: cambiaron los puntos de la zona.
+        Some(TipoObjeto::ZonaTermica) => super::termico::al_notificar_zona(valor == ESTADOS_C),
+        Some(TipoObjeto::Procesador | TipoObjeto::Dispositivo)
+            if crate::cpu::percpu::todas()
+                .any(|d| aml::ruta_de_procesador(d.uid_acpi()).is_some_and(|r| r == ruta)) =>
+        {
+            match valor {
+                RENDIMIENTO => super::frecuencia::al_cambiar_limite(),
+                ESTRANGULAMIENTO => super::termico::al_cambiar_limite(),
+                _ => crate::aviso!("energía: el firmware cambió los estados C de {ruta}; se siguen usando los del arranque"),
+            }
+        }
+        _ => {}
+    }
+}
+
 fn atender_notificaciones() {
     for n in aml::notificaciones() {
         if matches!(n.valor, NOTIFICACION_REVISAR_BUS | NOTIFICACION_REVISAR_APARATO | NOTIFICACION_EXPULSION) {
@@ -728,6 +760,7 @@ fn atender_notificaciones() {
 /// general.
 fn entregar_notificacion(ruta: &str, valor: u8) {
     crate::aparatos::acpi::notificar(ruta, valor);
+    atender_del_procesador(ruta, valor);
     if reposo_activo::en_reposo() && ARMADOS.lock().iter().any(|d| d.ruta == ruta) {
         reposo_activo::despertar(Causa::Aparato);
     }

@@ -490,7 +490,9 @@ extern "C" fn reanudar_en_rust(contexto: *const ContextoCpu) {
         ctx.fallo.store(e as i64 as u64, Ordering::Release);
         crate::cpu::ipi::detener_esta_cpu();
     }
+    super::reposo::preparar_esta_cpu();
     frecuencia::reaplicar_en_esta_cpu();
+    super::termico::iniciar_en_esta_cpu();
 }
 
 // --- Fases en cada CPU ----------------------------------------------------------------------

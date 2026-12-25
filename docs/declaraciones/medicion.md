@@ -4,12 +4,12 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/medicion/
 depende_de: [comun, sinc, cpu, memoria, reloj, consola, opciones, tareas, objetos, llamadas, fallos]
-decisiones: [D-029, D-035, D-045, D-059]
-errores: [E-011, E-211]
+decisiones: [D-029, D-035, D-045, D-059, D-061]
+errores: [E-011, E-211, E-331]
 zonas_protegidas:
-  - ruta: nucleo/src/medicion/pmu.rs#cargar_aqui
+  - ruta: nucleo/src/medicion/pmu/hardware.rs#cargar
     huella: ""
-    motivo: "Programa los MSR de la PMU de Zen (PERF_CTL y PERF_CTR): un valor fuera de la máscara permitida puede generar interrupciones por desborde que el núcleo no atiende, o #GP."
+    motivo: "Programa los MSR de la PMU: un valor fuera de la máscara permitida puede generar interrupciones por desborde que el núcleo no atiende, o #GP."
   - ruta: nucleo/src/medicion/traza.rs#registrar
     huella: ""
     motivo: "Camino caliente de las trazas: apagadas deben costar una lectura atómica; el protocolo de secuencia del evento es lo que permite leerlos sin candado."
@@ -37,11 +37,15 @@ trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
 - **Barra** (`barra`): las dos filas de arriba, dibujadas por la CPU 0 al
   final de su muestreo (ver el texto de cada fila en el módulo). Mide y muestra su
   propio costo. No dibuja si hay un fallo en curso ni con `barra=no`.
-- **PMU** (`pmu`): hasta seis contadores de Zen 3 como objeto `Contadores`
-  (`TipoObjeto::Contadores`) de una CPU o de un hilo. El núcleo agrega `EN`,
+- **PMU** (`pmu`): hasta seis eventos a la vez como objeto `Contadores`
+  (`TipoObjeto::Contadores`) de una CPU o de un hilo, en AMD desde la familia 0Fh y en los
+  Intel con PMU arquitectural ([I-062](../investigacion/externa/I-062.md), sección 6). `pmu/hardware.rs` sabe
+  qué contadores tiene cada CPU y reparte los eventos: en Intel los fijos primero, y un conjunto de hilo se
+  reparte de nuevo en cada tipo de núcleo. Un evento se pide con el código del procesador o por su nombre
+  (`comun::llamadas::evento_generico`); si ninguna CPU puede con todos, `NoSoportado`. El núcleo agrega `EN`,
   deja `INT` en 0 y, si no se pidió ni `USR` ni `OS`, cuenta ambos. Exclusividad:
   `Ocupado` si dos conjuntos comparten los mismos registros. Se pliegan las
-  lecturas módulo 2⁴⁸ en cada lectura, cambio de hilo y segundo.
+  lecturas módulo el ancho del contador en cada lectura, cambio de hilo y segundo.
 - **Trazas** (`traza`): un anillo de 2048 eventos de 32 bytes por CPU, solo
   escrito por su CPU, que se lee sin candados. Nueve categorías con una máscara
   global (opción de arranque `traza=N`, llamada `TrazaControlar`); apagadas, un
@@ -102,7 +106,7 @@ Los textos y el formato de la barra, los tipos de evento de traza, el periodo
 del muestreador, mientras se cumplan las promesas de arriba.
 
 ## No tocar sin revisar
-- `medicion/pmu.rs` (`cargar_aqui`) y `medicion/traza.rs` (`registrar`): ver los
+- `medicion/pmu/hardware.rs` (`cargar`) y `medicion/traza.rs` (`registrar`): ver los
   motivos arriba.
 
 ## Dónde tener más cuidado
@@ -132,3 +136,11 @@ actualiza cada segundo y su costo es de decenas de µs; un programa lee
 crea un conjunto de contadores de ciclos e instrucciones sobre su propio hilo y
 la razón instrucciones/ciclo es verosímil; activa las trazas del planificador y
 lee los eventos de cada CPU.
+
+## Lo que falta
+Lo que no es de Zen está escrito el 2026-12-25, sin compilar ni probar.
+- Muestras por desborde, PEBS, IBS y registros de saltos (LBR): la interfaz entrega cuentas, no muestras. Los contadores no
+  interrumpen; el plegado de cada segundo alcanza para que ninguno dé la vuelta.
+- Qué contador admite cada evento en cada modelo: un evento que solo cuenta en uno puede quedar en 0.
+- Contadores generales de Intel del noveno en adelante.
+- `muestreo` da 0 en los recorridos de tablas fuera de Zen.

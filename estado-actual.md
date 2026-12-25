@@ -472,7 +472,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] IOMMU Intel VT-d con remapeo de interrupciones ([iommu](docs/declaraciones/iommu.md))
   - [ ] Virtualización Intel VT-x con EPT
   - [ ] Procesadores Intel y AMD de todas las generaciones: detección, mitigaciones, microcódigo, machine check
-  - [ ] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA
+  - [~] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA; falta PEBS, IBS, LBR y desborde de contadores, estados P de K8, y procesadores y memoria en caliente ([energia](docs/declaraciones/energia.md), [medicion](docs/declaraciones/medicion.md))
   - [~] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)
 - [ ] 31. Buses
   - [ ] USB: EHCI

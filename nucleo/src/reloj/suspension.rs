@@ -147,6 +147,7 @@ pub fn reanudar() -> Result<(), Error> {
 
     // 5. Página de tiempo y temporizadores de esta CPU.
     republicar();
+    super::relevo::reanudar();
     temporizadores::iniciar_cpu()?;
     ANOTADO.store(false, Ordering::Release);
 

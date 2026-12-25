@@ -17,15 +17,19 @@ mod apagado;
 mod eventos;
 mod frecuencia;
 mod generador;
+mod hfi;
 pub mod hibernacion;
 mod plataforma;
+mod rapl;
 mod registros_acpi;
 mod reposo;
 pub mod reposo_activo;
+mod reposo_intel;
 mod suspension;
 mod temperatura;
+mod termico;
 
-use comun::llamadas::{Error, InfoEnergia};
+use comun::llamadas::{Error, InfoEnergia, MedicionEnergia};
 
 pub use apagado::{apagar, reiniciar};
 pub use eventos::{
@@ -39,8 +43,10 @@ pub use frecuencia::{
 };
 pub use generador::es_generador_de_eventos;
 pub use plataforma::{Participante, registrar_participante};
-pub use reposo::{EstadisticaEstadoC, MAX_ESTADOS_C, estadisticas as estadisticas_reposo, reposo};
+pub use reposo::{EstadisticaEstadoC, MAX_ESTADOS_C, estadisticas as estadisticas_reposo, reposo, residencias};
 pub use suspension::suspender;
+pub use rapl::limitar as limitar_potencia;
+pub use termico::frenadas;
 pub use temperatura::{leer_smn, temperatura_mc, ultima_lectura_mc};
 
 /// Estadísticas de energía de una CPU.
@@ -95,13 +101,28 @@ pub fn info() -> InfoEnergia {
     }
 }
 
+/// Lo que gasta el paquete de la CPU `cpu`, su temperatura y sus frenadas. Lo
+/// que este procesador no sabe medir queda en 0 (`dominios` lo dice). Desde un hilo.
+pub fn medir(cpu: usize) -> Result<MedicionEnergia, Error> {
+    let mut m = MedicionEnergia { temperatura_mc: i32::MIN, frenadas: termico::frenadas(cpu), ..Default::default() };
+    if let Ok(mc) = temperatura::temperatura_mc() {
+        m.temperatura_mc = mc;
+    }
+    match rapl::medir(cpu, &mut m) {
+        Ok(()) | Err(Error::NoSoportado) => Ok(m),
+        Err(e) => Err(e),
+    }
+}
+
 /// Interrupciones SCI atendidas desde el arranque.
 pub fn sci_atendidas() -> u64 {
     eventos::sci_atendidas()
 }
 
 fn iniciar_cpu_remota(_dato: usize) {
+    reposo::preparar_esta_cpu();
     frecuencia::iniciar_en_esta_cpu();
+    termico::iniciar_en_esta_cpu();
 }
 
 /// Inicia la parte de energía de esta CPU (frecuencia). `iniciar` la corre
@@ -137,7 +158,9 @@ pub fn iniciar() -> Result<(), Error> {
     crate::acpi::embebido::iniciar();
     generador::iniciar();
     reposo_activo::iniciar();
+    anotar("avisos de calor", termico::iniciar());
     crate::cpu::ipi::llamar_en_todas(iniciar_cpu_remota, 0, true);
+    frecuencia::publicar_capacidades();
 
     match primero {
         Some(e) => Err(e),

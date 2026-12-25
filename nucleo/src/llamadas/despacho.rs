@@ -248,6 +248,8 @@ tabla_de_llamadas! {
     AcpiAparatoOperar => acpi::acpi_aparato_operar,
     AcpiEspacioAtender => acpi::acpi_espacio_atender,
     AcpiReposoInfo => acpi::acpi_reposo_info,
+    EnergiaMediciones => energia::energia_mediciones,
+    MemoriaPolitica => memoria::memoria_politica,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con

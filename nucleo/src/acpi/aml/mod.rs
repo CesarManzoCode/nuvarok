@@ -46,6 +46,7 @@ mod nombres;
 mod objetos;
 mod operaciones;
 mod pila;
+pub mod procesador;
 pub mod recursos;
 mod regiones;
 mod terminos;
@@ -62,7 +63,7 @@ pub use aparatos::{
 };
 pub use ayudantes::{
     ControlOsc, Cpc, EntradaCpc, EstadoC, PuenteRaiz, RutaPci, al_despertar, cppc, estado_reposo, estados_c,
-    modo_interrupciones_apic, osc_pcie, preparar_reposo, puentes_raiz, rutas_pci,
+    modo_interrupciones_apic, osc_pcie, preparar_reposo, puentes_raiz, ruta_de_procesador, rutas_pci,
 };
 pub use errores::{ClaseErrorAml, ErrorAml, Ubicacion};
 pub use objetos::TipoObjeto;

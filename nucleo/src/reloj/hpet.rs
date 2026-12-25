@@ -1,8 +1,9 @@
 //! HPET: contador de alta frecuencia que sirve de referencia para calibrar el
 //! TSC y como respaldo del reloj monotónico.
 //!
-//! Solo se usa el contador principal: los comparadores quedan con sus
-//! interrupciones apagadas y el modo de reemplazo heredado (IRQ 0 y 8) apagado.
+//! Los comparadores quedan con sus interrupciones apagadas y el modo de
+//! reemplazo heredado (IRQ 0 y 8) apagado, salvo donde el temporizador del
+//! APIC se detiene en reposo hondo: ahí `relevo` usa el comparador 0.
 //! Una lectura cuesta cientos de nanosegundos (registro sin caché), así que no
 //! es el reloj de lectura frecuente.
 
@@ -28,6 +29,16 @@ const CAPACIDAD_CONTADOR_64: u64 = 1 << 13;
 /// En el registro de configuración de un comparador: interrupción habilitada y modo periódico.
 const COMPARADOR_INT_HABILITADA: u64 = 1 << 2;
 const COMPARADOR_PERIODICO: u64 = 1 << 3;
+/// Interrupción por nivel (0: por flanco) y comparar solo 32 bits.
+const COMPARADOR_NIVEL: u64 = 1 << 1;
+const COMPARADOR_32_BITS: u64 = 1 << 8;
+/// El registro del valor de un comparador, dentro de los suyos.
+const VALOR_COMPARADOR: usize = 0x08;
+/// El HPET puede tomar las IRQ 0 y 8.
+const CAPACIDAD_REEMPLAZO: u64 = 1 << 15;
+/// Lo menos que se pone por delante en un comparador: escribirlo tarda y uno
+/// que quede atrás del contador no dispara hasta dar toda la vuelta.
+const ADELANTO_MINIMO_NS: u64 = 5_000;
 /// El periodo máximo permitido por la especificación: 100 ns.
 const PERIODO_MAXIMO_FS: u64 = 0x05F5_E100;
 /// Intentos de lectura antes de decidir que el contador no avanza.
@@ -231,4 +242,63 @@ pub fn nanosegundos() -> u64 {
     let ticks = u128::from(leer_contador());
     let ns = ticks * u128::from(periodo_fs()) / 1_000_000;
     u64::try_from(ns).unwrap_or(u64::MAX)
+}
+
+// --- Comparador 0 (lo usa `relevo`) ------------------------------------------------------
+
+/// El HPET corre y su comparador 0 puede ocupar la IRQ 0.
+pub(super) fn admite_reemplazo() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    base != 0 && leer_registro(base, REG_CAPACIDADES) & CAPACIDAD_REEMPLAZO != 0
+}
+
+/// Da la IRQ 0 al comparador 0, por flanco y de un solo disparo, detenido.
+pub(super) fn encender_reemplazo() {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    detener_comparador();
+    let configuracion = leer_registro(base, REG_CONFIGURACION);
+    escribir_registro(base, REG_CONFIGURACION, configuracion | CONFIG_REEMPLAZO_HEREDADO);
+}
+
+pub(super) fn detener_comparador() {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let configuracion = leer_registro(base, REG_COMPARADORES);
+    escribir_registro(base, REG_COMPARADORES, configuracion & !COMPARADOR_INT_HABILITADA);
+}
+
+/// Hace que el comparador 0 interrumpa dentro de `ns` (a lo más tarde, en la
+/// mitad de la vuelta de un contador de 32 bits; el disparo reprograma).
+pub(super) fn programar_comparador(ns: u64) {
+    /// Vueltas de escribir y comprobar que el valor quedó por delante.
+    const INTENTOS: u32 = 8;
+    let base = BASE.load(Ordering::Acquire);
+    let periodo = periodo_fs();
+    if base == 0 || periodo == 0 {
+        return;
+    }
+    let previa = leer_registro(base, REG_COMPARADORES);
+    let configuracion =
+        (previa & !(COMPARADOR_PERIODICO | COMPARADOR_NIVEL)) | COMPARADOR_INT_HABILITADA | COMPARADOR_32_BITS;
+    escribir_registro(base, REG_COMPARADORES, configuracion);
+    let mut adelanto_ns = ns.max(ADELANTO_MINIMO_NS);
+    for _ in 0..INTENTOS {
+        let ticks = (u128::from(adelanto_ns) * 1_000_000).div_ceil(u128::from(periodo));
+        let ticks = u64::try_from(ticks).unwrap_or(u64::MAX).clamp(1, u64::from(u32::MAX / 2));
+        let inicio = leer_contador();
+        let valor = inicio.wrapping_add(ticks) & 0xFFFF_FFFF;
+        escribir_registro(base, REG_COMPARADORES + VALOR_COMPARADOR, valor);
+        // Releerlo termina la escritura: algunos lo aplican un ciclo después.
+        let _ = leer_registro(base, REG_COMPARADORES + VALOR_COMPARADOR);
+        if (leer_contador().wrapping_sub(inicio) & 0xFFFF_FFFF) < ticks {
+            return;
+        }
+        adelanto_ns = adelanto_ns.saturating_mul(2);
+    }
+    crate::error!("HPET: el comparador 0 no quedó por delante del contador en {INTENTOS} intentos");
 }

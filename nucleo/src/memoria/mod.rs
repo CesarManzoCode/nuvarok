@@ -25,6 +25,7 @@ pub mod espacio;
 pub mod fallo;
 pub mod fisica;
 pub mod monton;
+pub mod nodos;
 pub mod objeto;
 pub mod paginador;
 pub mod paginas;
@@ -635,6 +636,7 @@ pub fn iniciar(info: &InfoArranque) -> Result<(), Error> {
 /// Se llama con la tabla maestra ya cargada en CR3.
 pub fn iniciar_cpu() {
     asegurar_nxe();
+    nodos::registrar_esta_cpu();
     pcid::iniciar_cpu();
 }
 

@@ -1,8 +1,11 @@
 //! Reposo de las CPU: elección y entrada a los estados C.
 //!
-//! Los estados salen del `_CST` de cada procesador (intérprete AML): C1 por
+//! En los Intel que `reposo_intel` conoce, los estados y sus tiempos son los
+//! nativos del modelo ([I-062](../../../docs/investigacion/externa/I-062.md),
+//! sección 1). En los demás salen del `_CST` de cada procesador (intérprete
+//! AML) y, si no lo hay, de su `_LPI`: C1 por
 //! MWAIT con su pista (registro de hardware fijo, clase 2) o por HLT (clase
-//! 1), y los más hondos por lectura del puerto que da `_CST`. Sin `_CST`
+//! 1), y los más hondos por lectura del puerto que da `_CST`. Sin nada de eso
 //! queda un solo C1 (MWAIT 0 si la CPU tiene MONITOR/MWAIT, si no HLT).
 //! [I-013](../../../docs/investigacion/externa/I-013.md), sección 2.
 //!
@@ -34,19 +37,28 @@
 //! # C3
 //! En AMD de la familia 17h en adelante las cachés se comparten y C3 no pide
 //! vaciarlas ni ARB_DIS; sí se mira BM_STS: si un aparato usó el bus desde la
-//! última vez, se baja al estado más hondo que no sea C3. En otros
-//! procesadores se vacía la caché (`wbinvd`) antes de C3.
+//! última vez, se baja al estado más hondo que no sea C3. En Intel desde Core,
+//! igual, pero en los estados por MWAIT solo si `_CST` lo pide (bit 1 del
+//! tamaño de acceso). En otros procesadores se vacía la caché (`wbinvd`) antes
+//! de C3 por puerto.
+//!
+//! # El temporizador que se detiene
+//! Sin ARAT (CPUID 6 EAX bit 2) el temporizador del APIC se para en C2 y más
+//! hondo: su plazo lo cuida el HPET (`reloj::relevo`) y, si no puede, no se
+//! pasa de C1. En AMD anteriores a Zen, además, el C1E que entra solo al
+//! detenerse todos los núcleos también lo para: se apaga.
 
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use super::registros_acpi;
+use super::{registros_acpi, reposo_intel};
 use crate::acpi::aml;
-use crate::acpi::fadt::{DireccionGenerica, ESPACIO_PUERTOS};
+use crate::acpi::fadt::ESPACIO_PUERTOS;
 use crate::cpu::caracteristicas::{self, Caracteristicas};
 use crate::cpu::percpu::{self, MAX_CPUS, PorCpu};
-use crate::cpu::registros;
+use crate::cpu::{msr, registros};
+use crate::reloj::relevo;
 use crate::sinc::Una;
 
 /// Estados C que se guardan por CPU.
@@ -67,6 +79,14 @@ const DECAIMIENTO: u32 = 3;
 const MWAIT_ROMPER_CON_INTERRUPCION: u32 = 1;
 /// Latencia de C1 cuando no hay `_CST` (µs).
 const LATENCIA_C1_SIN_CST_US: u64 = 1;
+/// Lo que se declara por `_PDC` en Intel: C1 a C3 y estados P y T por
+/// instrucción o MSR, en varios procesadores, coordinados por software o por
+/// hardware.
+const CAPACIDADES_PDC: u32 = 0x0BFF;
+/// AMD K8 y 10h: con cualquiera de estos bits, el conjunto entra a C1E cuando
+/// todos sus núcleos se detienen.
+const INTERRUPCION_PENDIENTE: u32 = 0xC001_0055;
+const C1E_AL_DETENERSE: u64 = 0b11 << 27;
 
 /// Cómo se entra a un estado.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,19 +107,29 @@ pub struct EstadoC {
     pub latencia_ns: u64,
     pub residencia_ns: u64,
     pub potencia_mw: u32,
+    /// No entrar si un aparato usó el bus hace poco (BM_STS).
+    mirar_bus: bool,
+    /// Detiene el temporizador del APIC: lo cuida `reloj::relevo`.
+    detiene_apic: bool,
 }
 
 impl EstadoC {
-    const VACIO: EstadoC = EstadoC { tipo: 0, entrada: Entrada::Hlt, latencia_ns: 0, residencia_ns: 0, potencia_mw: 0 };
+    const VACIO: EstadoC = EstadoC {
+        tipo: 0,
+        entrada: Entrada::Hlt,
+        latencia_ns: 0,
+        residencia_ns: 0,
+        potencia_mw: 0,
+        mirar_bus: false,
+        detiene_apic: false,
+    };
 }
 
 /// Estados de una CPU, del más somero al más hondo.
 struct Tabla {
     estados: [EstadoC; MAX_ESTADOS_C],
     cantidad: usize,
-    /// Mirar BM_STS antes de C3 (AMD Zen).
-    revisar_bus: bool,
-    /// Vaciar la caché antes de C3 (los demás).
+    /// Vaciar la caché antes de C3 por puerto.
     vaciar_cache_c3: bool,
     /// MWAIT sale con IF = 0.
     mwait_con_if_apagado: bool,
@@ -175,67 +205,90 @@ fn convertir(e: &aml::EstadoC, c: &Caracteristicas, uid: u32) -> Option<EstadoC>
         return None;
     }
     let latencia_ns = u64::from(e.latencia_us).max(1) * 1000;
+    let pide_mirar = es_zen(c) || matches!(entrada, Entrada::Puerto(_)) || e.registro.acceso & 0b10 != 0;
     Some(EstadoC {
         tipo: e.tipo,
         entrada,
         latencia_ns,
         residencia_ns: latencia_ns * FACTOR_RESIDENCIA,
         potencia_mw: e.potencia_mw,
+        mirar_bus: e.tipo >= 3 && cache_coherente_en_c3(c) && pide_mirar,
+        detiene_apic: e.tipo > 1 && !c.arat,
     })
 }
 
-/// Los estados propios del procesador en su `_LPI` (ACPI 6.5, 8.4.3), para
-/// firmware sin `_CST`. Los de los conjuntos que lo contienen los coordina la
-/// plataforma sola.
-fn estados_lpi(uid: u32) -> Vec<aml::EstadoC> {
-    let Some(valor) = aml::lpi(uid) else { return Vec::new() };
-    let Some(paquete) = valor.como_paquete() else { return Vec::new() };
-    let mut estados = Vec::new();
-    // Revisión, nivel y cantidad van antes de los estados.
-    for estado in paquete.iter().skip(3).filter_map(|v| v.como_paquete()) {
-        let entero = |i: usize| estado.get(i).and_then(|v| v.como_entero());
-        if entero(2).is_none_or(|banderas| banderas & 1 == 0) {
-            continue;
-        }
-        let Some(registro) = estado.get(6).and_then(|v| v.como_bufer()).and_then(registro_de) else {
-            crate::aviso!("energía: _LPI del procesador {}: un estado no se entra con un registro; se omite", uid);
-            continue;
-        };
-        estados.push(aml::EstadoC {
-            registro,
-            tipo: if estados.is_empty() { 1 } else { 2 },
-            latencia_us: entero(1).and_then(|v| u32::try_from(v).ok()).unwrap_or(u32::MAX / 1000),
-            potencia_mw: 0,
-        });
+fn es_zen(c: &Caracteristicas) -> bool {
+    c.es_amd() && c.familia >= 0x17
+}
+
+/// La caché sigue atendiendo a los aparatos en C3, así que basta mirar BM_STS.
+fn cache_coherente_en_c3(c: &Caracteristicas) -> bool {
+    let intel = &c.fabricante == b"GenuineIntel";
+    es_zen(c) || intel && (c.familia > 0xF || c.familia == 6 && c.modelo >= 0x0F)
+}
+
+/// Un estado por MWAIT cuyos tiempos se conocen.
+fn por_mwait(pista: u32, latencia_us: u32, residencia_us: u32, c: &Caracteristicas) -> EstadoC {
+    // La clase de la pista es el estado C del procesador menos uno; de C3 en
+    // adelante todos son «C3» para ACPI.
+    let tipo = ((pista >> 4) & 0xF).min(2) as u8 + 1;
+    EstadoC {
+        tipo,
+        entrada: Entrada::Mwait(pista),
+        latencia_ns: u64::from(latencia_us).max(1) * 1000,
+        residencia_ns: u64::from(residencia_us) * 1000,
+        detiene_apic: tipo > 1 && !c.arat,
+        ..EstadoC::VACIO
     }
-    estados
 }
 
-/// El descriptor de registro de una plantilla de recursos.
-fn registro_de(plantilla: &[u8]) -> Option<DireccionGenerica> {
-    comun::recursos_acpi::recursos(plantilla).filter_map(Result::ok).find_map(|r| match r {
-        comun::recursos_acpi::Recurso::RegistroGenerico { espacio, ancho_bits, desplazamiento_bits, acceso, direccion } => {
-            Some(DireccionGenerica::nueva(espacio, ancho_bits, desplazamiento_bits, acceso, direccion))
+/// Estados de `_LPI` que se entran por MWAIT.
+fn de_lpi(uid: u32, c: &Caracteristicas) -> impl Iterator<Item = EstadoC> {
+    aml::procesador::estados_lpi(uid).into_iter().filter_map(move |e| {
+        let por_instruccion = e.registro.espacio == ESPACIO_FFH && e.registro.desplazamiento_bits == CLASE_FFH_MWAIT;
+        if !por_instruccion || !c.mwait {
+            crate::aviso!(
+                "energía: _LPI del procesador {uid}: entrada por espacio {:#x}, clase {}, no soportada; se omite",
+                e.registro.espacio,
+                e.registro.desplazamiento_bits
+            );
+            return None;
         }
-        _ => None,
+        Some(por_mwait(e.registro.direccion as u32, e.latencia_us, e.residencia_us.max(e.latencia_us), c))
     })
 }
 
-/// Arma la tabla de estados de un procesador desde su `_CST`.
+/// Arma la tabla de estados de un procesador: nativa, de `_CST` o de `_LPI`.
 fn construir(uid: u32, c: &Caracteristicas) -> Tabla {
     let mut tabla = Tabla {
         estados: [EstadoC::VACIO; MAX_ESTADOS_C],
         cantidad: 0,
-        revisar_bus: c.es_amd() && c.familia >= 0x17,
-        vaciar_cache_c3: !(c.es_amd() && c.familia >= 0x17),
+        vaciar_cache_c3: !cache_coherente_en_c3(c),
         mwait_con_if_apagado: c.mwait_interrupcion_despierta,
     };
-    let mut declarados = aml::estados_c(uid);
-    if declarados.is_empty() {
-        declarados = estados_lpi(uid);
+    let del_firmware = aml::estados_c(uid);
+    let mut nativos = [(0u8, 0u32, 0u32); reposo_intel::MAX_NATIVOS];
+    let publica = |pista: u32, solo_clase: bool| {
+        let mascara = if solo_clase { 0xF0 } else { 0xFF };
+        del_firmware.iter().any(|e| {
+            e.registro.espacio == ESPACIO_FFH
+                && e.registro.desplazamiento_bits == CLASE_FFH_MWAIT
+                && e.registro.direccion as u32 & mascara == pista & mascara
+        })
+    };
+    let cuantos = reposo_intel::estados(c, crate::tareas::topologia::paquetes(), publica, &mut nativos);
+    let mut estados: Vec<EstadoC> = if cuantos != 0 {
+        nativos[..cuantos].iter().map(|&(pista, l, r)| por_mwait(u32::from(pista), l, r, c)).collect()
+    } else {
+        del_firmware.iter().filter_map(|e| convertir(e, c, uid)).collect()
+    };
+    if estados.is_empty() {
+        estados.extend(de_lpi(uid, c));
     }
-    for e in declarados {
-        let Some(estado) = convertir(&e, c, uid) else { continue };
+    for estado in estados {
+        if estado.detiene_apic && !relevo::disponible() {
+            continue;
+        }
         if tabla.cantidad == MAX_ESTADOS_C {
             crate::aviso!("energía: el procesador {} declara más de {} estados C; se ignoran los demás", uid, MAX_ESTADOS_C);
             break;
@@ -253,7 +306,7 @@ fn construir(uid: u32, c: &Caracteristicas) -> Tabla {
             entrada: if c.mwait { Entrada::Mwait(0) } else { Entrada::Hlt },
             latencia_ns,
             residencia_ns: latencia_ns * FACTOR_RESIDENCIA,
-            potencia_mw: 0,
+            ..EstadoC::VACIO
         };
         let fin = tabla.cantidad.min(MAX_ESTADOS_C - 1);
         tabla.estados.copy_within(0..fin, 1);
@@ -271,15 +324,21 @@ fn nombre_entrada(entrada: Entrada) -> (&'static str, u32) {
     }
 }
 
-/// Lee el `_CST` de cada CPU en línea y arma sus tablas. En la CPU de
-/// arranque, con el intérprete AML listo (lo llama `energia::iniciar`).
+/// Arma las tablas de cada CPU en línea. En la CPU de arranque, con el
+/// intérprete AML listo (lo llama `energia::iniciar`).
 pub fn iniciar() {
     let c = caracteristicas::caracteristicas();
+    if !c.arat && let Err(e) = relevo::iniciar() {
+        crate::aviso!("energía: el temporizador del APIC se detiene en reposo hondo y el HPET no lo releva ({e:?}); solo C1");
+    }
     for datos in percpu::todas() {
         let indice = datos.indice();
         let Some(una) = TABLAS.de(indice) else { continue };
         if una.esta_iniciada() {
             continue;
+        }
+        if &c.fabricante == b"GenuineIntel" {
+            aml::procesador::declarar_capacidades(datos.uid_acpi(), CAPACIDADES_PDC);
         }
         let tabla = construir(datos.uid_acpi(), c);
         if indice == 0 {
@@ -298,6 +357,36 @@ pub fn iniciar() {
         }
         let _ = una.iniciar(tabla);
     }
+}
+
+/// Ajusta los registros de reposo de esta CPU: que el procesador no cambie por
+/// su cuenta el estado que se le pide. Al iniciar y tras S3, con las
+/// interrupciones apagadas.
+pub(super) fn preparar_esta_cpu() {
+    let c = caracteristicas::caracteristicas();
+    reposo_intel::preparar_esta_cpu(c);
+    if c.es_amd() && !c.arat && matches!(c.familia, 0x0F..=0x11)
+        && let Some(actual) = msr::leer_aqui(INTERRUPCION_PENDIENTE)
+        && actual & C1E_AL_DETENERSE != 0
+    {
+        // SEGURIDAD: solo apaga la entrada automática a C1E, que en estas
+        // familias define este registro; un #GP se repara.
+        if !unsafe { msr::escribir_aqui(INTERRUPCION_PENDIENTE, actual & !C1E_AL_DETENERSE) } {
+            crate::aviso!("energía: no se pudo apagar C1E (MSR {INTERRUPCION_PENDIENTE:#x} = {actual:#x})");
+        }
+    }
+}
+
+/// Residencias que cuenta el propio procesador `cpu`, en ns: (nombre, tiempo).
+/// Solo Intel; lee los MSR en esa CPU, así que espera: no se llama con candados.
+pub fn residencias(cpu: usize) -> Vec<(&'static str, u64)> {
+    if &caracteristicas::caracteristicas().fabricante != b"GenuineIntel" {
+        return Vec::new();
+    }
+    reposo_intel::RESIDENCIAS
+        .iter()
+        .filter_map(|&(nombre, registro)| Some((nombre, crate::reloj::tsc_a_ns(msr::leer(cpu, registro).ok()?))))
+        .collect()
 }
 
 /// Cantidad de estados C de la CPU `cpu` (0 si todavía no hay tabla).
@@ -431,7 +520,7 @@ pub fn reposo(esperado_ns: u64) {
     let cuentas = &CUENTAS.0[cpu];
     let mut elegido =
         if HONDO.load(Ordering::Relaxed) { cubo(tabla, esperado_ns) } else { elegir(tabla, cuentas, esperado_ns) };
-    if tabla.estados[elegido].tipo >= 3 && tabla.revisar_bus && registros_acpi::actividad_bus_maestro() {
+    if tabla.estados[elegido].mirar_bus && registros_acpi::actividad_bus_maestro() {
         while elegido > 0 && tabla.estados[elegido].tipo >= 3 {
             elegido -= 1;
         }
@@ -439,8 +528,14 @@ pub fn reposo(esperado_ns: u64) {
     let estado = &tabla.estados[elegido];
     cuentas.actual.store(u32::from(estado.tipo), Ordering::Relaxed);
     crate::medicion::traza::registrar(crate::medicion::traza::categoria::ENERGIA, crate::medicion::traza::tipo::CAMBIO_DE_ESTADO, u64::from(estado.tipo), 0);
+    if estado.detiene_apic {
+        relevo::entrar();
+    }
     let inicio = registros::leer_tsc();
     let habilitadas = entrar(tabla, estado);
+    if estado.detiene_apic {
+        registros::sin_interrupciones(relevo::salir);
+    }
     let fin = registros::leer_tsc();
     cuentas.actual.store(0, Ordering::Relaxed);
     anotar(tabla, cuentas, elegido, crate::reloj::tsc_a_ns(fin.wrapping_sub(inicio)));
