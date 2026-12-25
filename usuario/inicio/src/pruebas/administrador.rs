@@ -269,7 +269,7 @@ fn estables(ctx: &Ctx, prueba: &Prueba) -> R {
     // El mismo cálculo hecho aquí, desde el árbol del núcleo.
     let nucleo = enumerar_nucleo(ctx)?;
     let propias = rutas(&nucleo);
-    let propios = nombres(&nucleo, &propias, &[]);
+    let propios = nombres(&nucleo, &propias);
     for (k, info) in nucleo.iter().enumerate() {
         let e = prueba.lista.iter().find(|e| e.direccion == info.direccion && !e.desconocido());
         exigir(e.is_some_and(|e| e.nombre() == propios[k] && e.ruta() == propias[k]), || {

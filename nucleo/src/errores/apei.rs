@@ -246,7 +246,7 @@ fn describir(bloque: &[u8], texto: &mut String, paginas: &mut Vec<u64>) -> bool 
         let e = &bloque[o..fin];
         let propia = leer_u32(e, 16);
         // Desde la revisión 3 hay una fecha de 8 bytes antes de los datos.
-        let cabecera = if leer_u16(e, 20) >= 0x300 { 80 } else { 72 };
+        let cabecera: usize = if leer_u16(e, 20) >= 0x300 { 80 } else { 72 };
         let largo = leer_u32(e, 24) as usize;
         let Some(datos) = cabecera.checked_add(largo).and_then(|hasta| e.get(cabecera..hasta)) else {
             texto.push_str("; una entrada se sale del bloque");

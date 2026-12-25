@@ -53,6 +53,7 @@ use super::{
     presencia, registrar,
 };
 use crate::acpi::aml;
+use crate::objetos::Objeto;
 use crate::sinc::{Candado, Cerrojo, GuardaCerrojo};
 use crate::tareas::espera::{ColaEspera, Interrumpible, dormir_ns};
 

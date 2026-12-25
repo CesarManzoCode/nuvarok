@@ -498,7 +498,7 @@ for salida, patron, alineacion in (
 PY
 for f in ucode-amd ucode-intel; do
     if [ -f "$ucode_dir/$f.bin" ]; then
-        mcopy -i "$part" "$ucode_dir/$f.bin" "::/NUVAROK/PROGRAMAS/${f^^}.BIN"
+        poner "$ucode_dir/$f.bin" "/NUVAROK/PROGRAMAS/${f^^}.BIN"
     fi
 done
 # La prueba de huésped de `inicio` lanza esta copia suya en un proceso con huésped.

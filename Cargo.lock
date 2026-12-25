@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+ "paquete-controladores",
 ]
 
 [[package]]
@@ -31,6 +32,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
  "disco",
  "red",
  "sonido",
@@ -109,6 +111,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalogo"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "controlador",
+ "disco",
+ "fat",
+ "paquetes",
+ "usb",
+]
+
+[[package]]
 name = "cifrado"
 version = "0.1.0"
 dependencies = [
@@ -137,11 +152,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "controlador"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "cargador-dinamico",
+ "comun",
+ "paquete-controladores",
+]
+
+[[package]]
 name = "cripto"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "ctl-red-rtl8168"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -251,6 +284,7 @@ dependencies = [
  "cifrado",
  "comun",
  "configuracion",
+ "controlador",
  "cripto",
  "depuracion-red",
  "disco",
@@ -344,6 +378,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "paquete-controladores"
+version = "0.1.0"
+
+[[package]]
 name = "paquetes"
 version = "0.1.0"
 dependencies = [
@@ -391,6 +429,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
 ]
 
 [[package]]

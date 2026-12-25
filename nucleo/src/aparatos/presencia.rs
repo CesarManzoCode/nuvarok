@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use comun::llamadas::{Error, Paquete, paquete};
 
 use super::pci::Direccion;
-use crate::objetos::{Objeto, Puerto};
+use crate::objetos::Puerto;
 use crate::sinc::Candado;
 
 /// Suscripciones como mucho.

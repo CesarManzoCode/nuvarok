@@ -328,32 +328,25 @@ pub fn rutas(aparatos: &[InfoAparato]) -> Vec<String> {
 }
 
 /// Nombre de cada aparato (mismo orden que `aparatos`): prefijo de su clase y
-/// un número por clase en el orden de las rutas. `puestos` tiene el nombre de
-/// los que ya lo tenían, que no cambia: uno nuevo toma el primer número libre.
-pub fn nombres(aparatos: &[InfoAparato], rutas: &[String], puestos: &[Option<String>]) -> Vec<String> {
+/// un número por clase en el orden de las rutas.
+pub fn nombres(aparatos: &[InfoAparato], rutas: &[String]) -> Vec<String> {
     let mut orden: Vec<usize> = (0..aparatos.len()).collect();
     orden.sort_by(|&i, &j| rutas[i].cmp(&rutas[j]).then(aparatos[i].direccion.cmp(&aparatos[j].direccion)));
-    let mut salida: Vec<String> = (0..aparatos.len()).map(|i| puestos.get(i).cloned().flatten().unwrap_or_default()).collect();
-    // El próximo número por probar de cada clase.
+    let mut salida: Vec<String> = alloc::vec![String::new(); aparatos.len()];
     let mut cuentas: Vec<(&'static str, u32)> = Vec::new();
     for i in orden {
-        if !salida[i].is_empty() {
-            continue;
-        }
         let prefijo = prefijo_clase(aparatos[i].clase, aparatos[i].subclase);
-        let mut numero = cuentas.iter().find(|(p, _)| *p == prefijo).map_or(0, |(_, n)| *n);
-        let nombre = loop {
-            let nombre = format!("{}{}", prefijo, numero);
-            numero += 1;
-            if !salida.contains(&nombre) {
-                break nombre;
+        let numero = match cuentas.iter_mut().find(|(p, _)| *p == prefijo) {
+            Some((_, n)) => {
+                *n += 1;
+                *n - 1
+            }
+            None => {
+                cuentas.push((prefijo, 1));
+                0
             }
         };
-        match cuentas.iter_mut().find(|(p, _)| *p == prefijo) {
-            Some((_, n)) => *n = numero,
-            None => cuentas.push((prefijo, numero)),
-        }
-        salida[i] = nombre;
+        salida[i] = format!("{}{}", prefijo, numero);
     }
     salida
 }
