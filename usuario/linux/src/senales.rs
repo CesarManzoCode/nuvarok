@@ -646,10 +646,10 @@ pub fn forzar(h: &Hilo, i: Info) {
 pub fn al_ejecutar(h: &Hilo) {
     let vieja = h.proceso.acciones.tomar().clone();
     let mut nuevas = vieja.tomar().clone();
+    // Lo ignorado sigue ignorado; banderas y máscara se borran siempre, también
+    // las de una acción que ya era la predeterminada.
     for a in nuevas.0.iter_mut() {
-        if a.manejador > 1 {
-            *a = Accion::default();
-        }
+        *a = Accion { manejador: u64::from(a.manejador == 1), ..Accion::default() };
     }
     // Deja de compartirlas con quien las tenía (`CLONE_SIGHAND`).
     *h.proceso.acciones.tomar() = Arc::new(Mutex::new(nuevas));

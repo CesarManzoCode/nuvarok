@@ -185,8 +185,8 @@ fn proceso_hijo(h: &Hilo, q: &Pedido, pid: i32, espacio: Option<Arc<espacios::Es
     } else {
         let mut copia: Acciones = acciones.tomar().clone();
         if q.banderas & clon::SENALES_LIMPIAS != 0 {
-            for a in copia.0.iter_mut().filter(|a| a.manejador > 1) {
-                *a = Accion::default();
+            for a in copia.0.iter_mut() {
+                *a = Accion { manejador: u64::from(a.manejador == 1), ..Accion::default() };
             }
         }
         Arc::new(Mutex::new(copia))
