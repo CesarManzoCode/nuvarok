@@ -41,7 +41,8 @@ Arranca desde el disco en el que está, USB o interno, y deja al núcleo corrien
    la restaura y no vuelve; si no, sigue con el arranque normal.
 3. Lee del volumen de arranque `\NUVAROK\NUCLEO.ELF`, todos los archivos de
    `\NUVAROK\PROGRAMAS\` (`inicio.elf` primero, el resto alfabético, nombres en
-   minúsculas con extensión) y `\NUVAROK\OPCIONES.TXT` si existe (solo su
+   minúsculas con extensión; entre ellos `ARRANQUE.PAQ`, el paquete del
+   [catálogo](catalogo.md)) y `\NUVAROK\OPCIONES.TXT` si existe (solo su
    primera línea, UTF-8, hasta 255 bytes). Con la opción `pruebas`
    ([registro](registro.md)) lee además `\NUVAROK\PRUEBAS\`, lo que solo usan las
    pruebas ([D-056](../decisiones/D-056.md)). Anota el GUID de la partición de la
