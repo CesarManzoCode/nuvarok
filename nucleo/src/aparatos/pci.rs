@@ -444,7 +444,8 @@ impl Funcion {
         self.ida() || self.estado.try_lock().is_some_and(|e| e.retirado)
     }
 
-    /// Igual a `otra` en todo lo que no cambia después de publicar.
+    /// Igual a `otra` en todo lo que no cambia después de publicar, sin mirar
+    /// el grupo.
     pub(super) fn mismo_molde(&self, otra: &Funcion) -> bool {
         let tipos = |f: &Funcion| f.bars().map(|b| (b.tipo, b.precargable));
         self.identidad == otra.identidad
@@ -455,7 +456,6 @@ impl Funcion {
             && self.caps == otra.caps
             && self.pin == otra.pin
             && self.intx == otra.intx
-            && self.grupo == otra.grupo
             && self.unidad_iommu == otra.unidad_iommu
             && self.id_solicitante == otra.id_solicitante
             && self.del_sistema == otra.del_sistema
@@ -537,6 +537,11 @@ impl Funcion {
             }
             None => false,
         }
+    }
+
+    /// Las ventanas del puente son las de su configuración guardada.
+    pub(super) fn misma_ventana(&self) -> bool {
+        self.guardada.lock().as_ref().is_none_or(|c| c.misma_ventana(self))
     }
 
     /// Interrupciones que disparó desde el arranque. No toma candados.

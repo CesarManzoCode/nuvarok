@@ -283,7 +283,7 @@ impl Enumerador {
 
 /// Con reenvío ARI en el puente, las funciones del aparato 0 usan también los
 /// números de aparato.
-fn reenvia_ari(puente: &Funcion) -> bool {
+pub(super) fn reenvia_ari(puente: &Funcion) -> bool {
     puente.caps.pcie.is_some_and(|o| puente.leer16(o + pcie::CONTROL_APARATO_2) & REENVIO_ARI != 0)
 }
 

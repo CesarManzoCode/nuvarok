@@ -618,9 +618,9 @@ const NOTIFICACION_EXPULSION: u8 = 0x03;
 fn atender_notificaciones() {
     for n in aml::notificaciones() {
         if matches!(n.valor, NOTIFICACION_REVISAR_BUS | NOTIFICACION_REVISAR_APARATO | NOTIFICACION_EXPULSION) {
-            // Los aparatos revisan su presencia; la notificación sigue su
-            // camino al receptor de notificaciones.
-            crate::aparatos::presencia::pedir_revision();
+            // Los aparatos revisan su presencia y sus ranuras; la notificación
+            // sigue su camino al receptor de notificaciones.
+            crate::aparatos::caliente::notificacion(&n.ruta, n.valor);
         }
         match (clase_de(&n.ruta), n.valor) {
             (Clase::BotonEncendido, NOTIFICACION_ESTADO) => boton_encendido(),

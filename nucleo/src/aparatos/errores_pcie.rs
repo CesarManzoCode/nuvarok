@@ -23,8 +23,13 @@
 //! Un error fatal reinicia el enlace: el puente de arriba (o el propio puerto
 //! si el error es de él) hace reinicio del bus secundario; a las funciones
 //! de debajo se les revocan las interrupciones y se apaga su bus maestro
-//! antes, y después se les escribe la configuración del arranque (la de
-//! `presencia`). Cada una avisa `RECUPERACION` (1 volvió, 0 se perdió).
+//! antes, y después se les escribe su configuración guardada (la del arranque
+//! o la del reparto). Cada una avisa `RECUPERACION` (1 volvió, 0 se perdió).
+//! Si el enlace cayó porque se sacó la tarjeta, o lo cortó la contención del
+//! puerto (DPC), no hay nada que reiniciar: lo atiende `caliente`.
+//!
+//! Lo que se conecta después del arranque debajo de un puerto atendido se
+//! prepara igual (`agregar_tardia`).
 //!
 //! Registros (PCI Express Base 5.0, 7.8.4 y 7.5.3): AER +0x04 estado no
 //! corregible, +0x08 máscara, +0x0C severidad (1 = fatal), +0x10 estado
@@ -36,7 +41,8 @@
 //!
 //! # Orden de candados
 //! `SUSCRIPCIONES_DUENO` nunca con el estado de una función tomado. El hilo
-//! no tiene candados tomados al dormir ni al avisar.
+//! no tiene candados giratorios tomados al dormir ni al avisar; al reiniciar un
+//! enlace tiene la topología (`caliente::tomar`).
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -48,7 +54,8 @@ use super::aparato::{Aparato, desciende_de};
 use super::iommu::{self, TablaInterrupciones};
 use super::msi::{self, Mensaje, TablaMsix};
 use super::pci::{Direccion, Funcion, comando, control_puente, reg};
-use super::{funcion, funciones, interrupcion, presencia};
+use super::registro::{self, ListaEterna};
+use super::{caliente, funcion, funciones, interrupcion, presencia};
 use crate::objetos::{Objeto, Puerto};
 use crate::sinc::{Candado, Una};
 use crate::tareas::espera::{ColaEspera, Interrumpible, dormir_ns};
@@ -202,7 +209,9 @@ struct SuscripcionDueno {
     secuencia: u64,
 }
 
-static CUENTAS: Una<Vec<Cuentas>> = Una::new();
+static CUENTAS: ListaEterna<Cuentas> = ListaEterna::nueva();
+/// Control que cedió cada puente del anfitrión: (segmento, bus, bits de `_OSC`).
+static CONCEDIDO: Candado<Vec<(u16, u8, u32)>> = Candado::new(Vec::new());
 static PUERTOS: Una<Vec<PuertoRaiz>> = Una::new();
 static NATIVO: AtomicBool = AtomicBool::new(false);
 static INTERRUPCIONES: AtomicU64 = AtomicU64::new(0);
@@ -245,27 +254,27 @@ pub fn totales() -> Totales {
         recuperados: 0,
         perdidos: 0,
     };
-    if let Some(cuentas) = CUENTAS.intentar_obtener() {
-        for c in cuentas {
-            t.corregibles += c.corregibles.load(Ordering::Relaxed);
-            t.no_fatales += c.no_fatales.load(Ordering::Relaxed);
-            t.fatales += c.fatales.load(Ordering::Relaxed);
-            t.recuperados += c.recuperaciones.load(Ordering::Relaxed);
-            t.perdidos += c.perdidas.load(Ordering::Relaxed);
-        }
+    for c in (0..CUENTAS.cantidad()).filter_map(cuentas) {
+        t.corregibles += c.corregibles.load(Ordering::Relaxed);
+        t.no_fatales += c.no_fatales.load(Ordering::Relaxed);
+        t.fatales += c.fatales.load(Ordering::Relaxed);
+        t.recuperados += c.recuperaciones.load(Ordering::Relaxed);
+        t.perdidos += c.perdidas.load(Ordering::Relaxed);
     }
     t
 }
 
-/// Interrupción del vector `VECTOR_ERRORES_PCIE`: solo despierta al hilo.
+/// Interrupción del vector `VECTOR_ERRORES_PCIE`: solo despierta al hilo, y
+/// al de las ranuras si alguna la usa (un puerto manda todo al mismo vector).
 pub fn interrupcion() {
     INTERRUPCIONES.fetch_add(1, Ordering::Relaxed);
     PENDIENTE.store(true, Ordering::Release);
     TRABAJO.despertar_todos();
+    caliente::interrupcion();
 }
 
 fn cuentas(i: usize) -> Option<&'static Cuentas> {
-    CUENTAS.intentar_obtener()?.get(i)
+    CUENTAS.obtener(i)
 }
 
 // --- Inicio ----------------------------------------------------------------------------
@@ -275,14 +284,50 @@ fn cuentas(i: usize) -> Option<&'static Cuentas> {
 /// AML. Sin control (o sin puertos con AER) no toca nada y solo deja leer el
 /// estado con `ErroresAer`.
 pub fn iniciar() -> Result<(), Error> {
-    let lista = funciones();
-    let mut c = Vec::new();
-    c.try_reserve_exact(lista.len()).map_err(|_| Error::SinMemoria)?;
-    for _ in lista {
-        c.push(Cuentas::nueva());
+    let resultado = preparar();
+    // Pase lo que pase aquí: el control de las ranuras se pide después.
+    caliente::control_listo();
+    resultado
+}
+
+/// Bits del control de `_OSC` que cedió el puente del anfitrión de ese bus raíz.
+pub(super) fn control_concedido(segmento: u16, bus: u8) -> u32 {
+    CONCEDIDO.lock().iter().find(|c| (c.0, c.1) == (segmento, bus)).map_or(0, |c| c.2)
+}
+
+/// El puerto `i` manda sus interrupciones a `VECTOR_ERRORES_PCIE`.
+pub(super) fn con_mensajes(i: usize) -> bool {
+    PUERTOS
+        .intentar_obtener()
+        .is_some_and(|l| l.iter().any(|p| p.indice == i && !matches!(p.mensajes, Mensajes::Ninguno)))
+}
+
+/// Una función que se publicó después del arranque: le da sus cuentas y, si
+/// cuelga de un puerto atendido, la prepara como a las demás.
+pub(super) fn agregar_tardia(i: usize) {
+    while CUENTAS.cantidad() <= i {
+        if let Err(e) = CUENTAS.agregar(Cuentas::nueva()) {
+            crate::error!("aparatos: sin lugar para las cuentas de errores de la función {} ({:?})", i, e);
+            return;
+        }
     }
-    if CUENTAS.iniciar(c).is_err() {
+    let Some(g) = funcion(i) else { return };
+    let atendida = PUERTOS.intentar_obtener().is_some_and(|l| l.iter().any(|p| desciende_de(i, p.indice)));
+    if let Some(c) = cuentas(i) {
+        c.nativo.store(atendida, Ordering::Relaxed);
+    }
+    if atendida {
+        preparar_funcion(g);
+        limpiar_estados(g);
+    }
+}
+
+fn preparar() -> Result<(), Error> {
+    if CUENTAS.cantidad() != 0 {
         return Err(Error::EstadoIncorrecto);
+    }
+    for _ in 0..registro::publicadas() {
+        CUENTAS.agregar(Cuentas::nueva())?;
     }
 
     // Puentes raíz con control de AER concedido: (segmento, bus).
@@ -298,6 +343,7 @@ pub fn iniciar() -> Result<(), Error> {
                     c
                 );
                 concedidos.push((puente.segmento, puente.bus));
+                CONCEDIDO.lock().push((puente.segmento, puente.bus, c));
             }
             Ok(crate::acpi::aml::ControlOsc::Concedido(c)) => crate::aviso!(
                 "aparatos: {} no cedió el control de AER por _OSC (concedido {:#x} de {:#x}): sus errores de PCIe los atiende el firmware",
@@ -319,7 +365,8 @@ pub fn iniciar() -> Result<(), Error> {
     }
 
     let mut puertos = Vec::new();
-    for (i, f) in lista.iter().enumerate() {
+    for f in funciones() {
+        let i = f.indice;
         if f.caps.tipo_puerto != PUERTO_RAIZ || f.padre.is_some() {
             continue;
         }
@@ -367,7 +414,7 @@ pub fn iniciar() -> Result<(), Error> {
 }
 
 fn marcar_nativo(raiz: usize) {
-    for i in 0..funciones().len() {
+    for i in 0..registro::publicadas() {
         if i == raiz || desciende_de(i, raiz) {
             if let Some(c) = cuentas(i) {
                 c.nativo.store(true, Ordering::Relaxed);
@@ -433,7 +480,7 @@ fn preparar_mensajes(f: &Funcion) -> (Mensajes, Option<TablaInterrupciones>) {
     let vector = crate::cpu::idt::VECTOR_ERRORES_PCIE;
     let apic = destino();
     let remapea = iommu::remapea(f);
-    if remapea && f.comparte_solicitante {
+    if remapea && f.comparte_solicitante() {
         crate::aviso!("aparatos: {} comparte su identificador ante la IOMMU; sus errores se revisan sin interrupción", f.direccion);
         return (Mensajes::Ninguno, None);
     }
@@ -467,11 +514,9 @@ fn preparar_mensajes(f: &Funcion) -> (Mensajes, Option<TablaInterrupciones>) {
     if f.caps.msi.is_some() {
         return (Mensajes::Msi { mensaje: mensaje(0) }, tabla);
     }
-    if f.tabla_msix.intentar_obtener().is_none() {
+    if f.tabla_msix().is_none() {
         match TablaMsix::mapear(f) {
-            Ok(t) => {
-                let _ = f.tabla_msix.iniciar(t);
-            }
+            Ok(t) => f.fijar_tabla_msix(t),
             Err(e) => {
                 crate::error!("aparatos: no se pudo mapear la tabla MSI-X de {} ({:?}); sin interrupción", f.direccion, e);
                 return (Mensajes::Ninguno, tabla);
@@ -495,7 +540,8 @@ fn preparar_hardware(p: &PuertoRaiz) {
     let Some(f) = funcion(p.indice) else { return };
     f.escribir32(p.aer + aer::RAIZ_COMANDO, 0);
     f.modificar16(p.pcie + pcie::CONTROL_RAIZ, pcie::SERR_POR_MENSAJES, 0);
-    for (i, g) in funciones().iter().enumerate() {
+    for g in funciones() {
+        let i = g.indice;
         if i == p.indice || desciende_de(i, p.indice) {
             preparar_funcion(g);
             limpiar_estados(g);
@@ -517,7 +563,7 @@ fn preparar_hardware(p: &PuertoRaiz) {
             }
         }
         Mensajes::MsiX { mensajes } => {
-            if let Some(t) = f.tabla_msix.intentar_obtener() {
+            if let Some(t) = f.tabla_msix() {
                 if f.leer16(reg::COMANDO) & comando::BUS_MAESTRO == 0 {
                     f.modificar16(reg::COMANDO, 0, comando::BUS_MAESTRO);
                 }
@@ -537,6 +583,10 @@ fn preparar_hardware(p: &PuertoRaiz) {
 
 /// Informe de errores en el control de aparato y aviso no fatal tapado.
 fn preparar_funcion(g: &Funcion) {
+    if g.virtual_de.is_some() {
+        // El informe de errores de una función virtual lo manda la física.
+        return;
+    }
     if let Some(o) = g.caps.pcie {
         g.modificar16(o + pcie::CONTROL_APARATO, 0, pcie::INFORME_ERRORES);
     }
@@ -592,7 +642,8 @@ fn revisar() {
         let fuente = f.leer32(p.aer + aer::FUENTE);
         let mut fatales: Vec<usize> = Vec::new();
         let mut vistos = 0usize;
-        for (i, g) in funciones().iter().enumerate() {
+        for g in funciones() {
+            let i = g.indice;
             if i != p.indice && !desciende_de(i, p.indice) {
                 continue;
             }
@@ -857,10 +908,16 @@ pub fn suscribir_dueno(a: &Aparato, puerto: Arc<Puerto>, clave: u64) -> Result<u
 
 /// Reinicia el bus secundario del puente `b` tras un error fatal de `fuente`:
 /// marca y aquieta lo de debajo, reinicia, espera a que cada función vuelva
-/// con los mismos identificadores y le escribe la configuración del arranque.
+/// con los mismos identificadores y le escribe su configuración guardada.
 fn recuperar(b: usize, fuente: usize) {
     let Some(p) = funcion(b) else { return };
-    let debajo: Vec<usize> = (0..funciones().len()).filter(|&k| desciende_de(k, b)).collect();
+    let _topologia = caliente::tomar();
+    if p.ausente() || caliente::enlace_cortado(p) {
+        crate::aviso!("aparatos: el enlace de {} está cortado; lo que había debajo lo revisa la vigilancia de ranuras", p.direccion);
+        caliente::pedir_revision();
+        return;
+    }
+    let debajo: Vec<usize> = funciones().map(|g| g.indice).filter(|&k| desciende_de(k, b)).collect();
     let mut marcadas: Vec<usize> = Vec::new();
     for &k in &debajo {
         let Some(g) = funcion(k) else { continue };
@@ -902,14 +959,15 @@ fn recuperar(b: usize, fuente: usize) {
     let mut esperado_total = 0u64;
     for &k in &debajo {
         let Some(g) = funcion(k) else { continue };
-        let ids = presencia::ids_arranque(k).unwrap_or(ids_de(g));
-        while g.leer32(reg::FABRICANTE) != ids && esperado_total < PLAZO_VUELTA_NS {
+        // Una función virtual lee todo unos en su fabricante por especificación.
+        let volvio = || if g.virtual_de.is_some() { super::aparato::responde(g) } else { g.leer32(reg::FABRICANTE) == g.identidad.ids };
+        while !volvio() && esperado_total < PLAZO_VUELTA_NS {
             dormir_ns(10_000_000);
             esperado_total += 10_000_000;
         }
-        let vuelve = g.leer32(reg::FABRICANTE) == ids;
+        let vuelve = volvio();
         if vuelve {
-            presencia::restaurar_arranque(k, g);
+            g.reponer_config();
             let entregado = g.estado.lock().entregado;
             if entregado {
                 // Como al entregarlo: decodifica, sin bus maestro ni INTx.
@@ -952,7 +1010,7 @@ fn recuperar(b: usize, fuente: usize) {
         terminar_recuperacion(b, p, !perdidas);
     }
     if perdidas {
-        presencia::pedir_revision();
+        caliente::pedir_revision();
     }
 }
 
@@ -965,7 +1023,7 @@ fn terminar_recuperacion(i: usize, g: &Funcion, vuelve: bool) {
         }
     }
     if vuelve {
-        crate::info!("aparatos: {} volvió tras el reinicio del enlace, con la configuración del arranque", g.direccion);
+        crate::info!("aparatos: {} volvió tras el reinicio del enlace, con su configuración guardada", g.direccion);
     } else {
         crate::error!("aparatos: {} no volvió tras el reinicio del enlace: se perdió", g.direccion);
     }

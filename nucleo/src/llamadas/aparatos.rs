@@ -80,7 +80,7 @@ pub fn aparato_eventos(marco: &mut MarcoInterrupcion) -> Resultado {
 pub fn aparato_enumerar(marco: &mut MarcoInterrupcion) -> Resultado {
     let [r, indice, destino, ..] = argumentos(marco);
     recurso::exigir(manija(r)?, TipoRecurso::Aparatos)?;
-    let total = aparatos::funciones().len() as u64;
+    let total = aparatos::funciones().count() as u64;
     let info: InfoAparato = match a_largo(indice).ok().and_then(aparatos::info) {
         Some(i) => i,
         None => {

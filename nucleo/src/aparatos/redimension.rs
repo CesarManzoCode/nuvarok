@@ -206,10 +206,7 @@ fn acomodar(f: &'static Funcion, bar: usize, viejo: Bar, tamano: u64, apartadas:
     let vista = Vista { base: registro::publicadas(), nuevas: &[] };
     let clase = Clase::de(&viejo);
     let alta = viejo.tipo == super::pci::TipoBar::Memoria64;
-    let mut r = Reparto::nuevo(vista, f.padre, true);
-    if f.padre.is_none() {
-        r = r.en_raiz(f.direccion.segmento, f.direccion.bus);
-    }
+    let mut r = Reparto::nuevo(vista, f.padre, true).en_raiz(f.direccion.segmento, f.direccion.bus);
     let mismo = viejo.asignado()
         && viejo.direccion % tamano == 0
         && r.disponible(f.padre, clase, (viejo.direccion, viejo.direccion.saturating_add(tamano - 1)));

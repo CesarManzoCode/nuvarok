@@ -4,8 +4,8 @@
 //! hueco en la ventana del puente del que cuelga; si no hay, la ventana se
 //! agranda: hacia arriba o hacia abajo sin mover lo que tiene dentro, o, si
 //! no tiene nada, se busca entera en otro lugar, subiendo por los puentes
-//! hasta la ventana del puente del anfitrión (`_CRS`). Un puente con ranura de
-//! conexión en caliente y sin nada debajo recibe ventanas de reserva.
+//! hasta la ventana del puente del anfitrión (`_CRS`). Un puente nuevo con
+//! ranura de conexión en caliente y sin nada debajo recibe ventanas de reserva.
 //!
 //! De la ventana del anfitrión se descarta todo lo que algo más usa: el mapa
 //! de memoria del firmware, el ECAM, la zona de los APIC y los recursos de los
@@ -440,8 +440,8 @@ pub(super) struct Reparto<'a> {
 }
 
 impl<'a> Reparto<'a> {
-    /// Para repartir debajo de `p` (o, con `None`, en cualquier bus raíz: hay
-    /// que decir cuál con `en_raiz`).
+    /// Para repartir debajo de `p`; con `None`, en un bus raíz, que se dice con
+    /// `en_raiz`.
     pub fn nuevo(v: Vista<'a>, p: Option<usize>, marcadas: bool) -> Reparto<'a> {
         let mut raiz = None;
         let mut actual = p;
@@ -453,7 +453,7 @@ impl<'a> Reparto<'a> {
     }
 
     pub fn en_raiz(mut self, segmento: u16, bus: u8) -> Reparto<'a> {
-        self.raiz = Some((segmento, bus));
+        self.raiz.get_or_insert((segmento, bus));
         self
     }
 
@@ -681,6 +681,8 @@ impl<'a> Reparto<'a> {
         if total == 0
             && clase != Clase::Es
             && let Some(f) = p.and_then(|i| self.v.obtener(i))
+            // Solo a una ranura que llegó ahora: las del arranque no se tocan.
+            && f.indice >= self.v.base
             && es_ranura(f)
             && self.v.hijas(p).next().is_none()
         {
@@ -689,9 +691,60 @@ impl<'a> Reparto<'a> {
         (alinear_arriba(total, clase.grano()).unwrap_or(0), mayor)
     }
 
+    /// Quita las direcciones que `f`, recién llegada, trae y no sirven donde
+    /// está: fuera de la ventana de su puente o encima de algo. Antes que las
+    /// de lo que cuelga de ella.
+    pub fn revisar_nueva(&mut self, f: &Funcion) {
+        for (k, b) in f.bars().iter().enumerate().take(f.cantidad_bars()) {
+            if !b.asignado() {
+                continue;
+            }
+            f.fijar_direccion_bar(k, 0);
+            let rango = (b.direccion, b.direccion.saturating_add(b.tamano - 1));
+            if self.cabe_ya(f.padre, Clase::de(b), rango) {
+                f.fijar_direccion_bar(k, b.direccion);
+            } else {
+                pci::escribir_bar(f.direccion, k, &Bar { direccion: 0, ..*b });
+            }
+        }
+        if !f.es_puente() {
+            return;
+        }
+        for c in CLASES {
+            let Some(w) = Ventanas::de(f).clase(c) else { continue };
+            poner_ventana(f, c, None);
+            if self.cabe_ya(f.padre, c, w) {
+                poner_ventana(f, c, Some(w));
+            }
+        }
+    }
+
+    /// `r` está libre debajo de `p` y pasa por sus ventanas como están.
+    fn cabe_ya(&self, p: Option<usize>, clase: Clase, r: Rango) -> bool {
+        let es = clase == Clase::Es;
+        if self.ocupado(p, es).iter().any(|&o| solapan(o, r)) {
+            return false;
+        }
+        match p {
+            Some(i) => clase.donde().iter().any(|&c| self.ventana(i, c).is_some_and(|w| contiene(w, r))),
+            None => self.del_anfitrion(es).iter().any(|&w| contiene(w, r)),
+        }
+    }
+
     /// Reparte todo lo que falta debajo de `p`. Devuelve cuántos BAR de
     /// memoria quedaron sin lugar.
     pub fn repartir(&mut self, p: Option<usize>) -> usize {
+        let mut faltan = self.repartir_bus(p);
+        for h in self.hijas(p) {
+            if h.es_puente() && !h.ausente() {
+                faltan += self.repartir(Some(h.indice));
+            }
+        }
+        faltan
+    }
+
+    /// Lo mismo, solo para lo que está en el bus de debajo de `p`.
+    pub fn repartir_bus(&mut self, p: Option<usize>) -> usize {
         let mut faltan = 0;
         for clase in CLASES {
             if let Some(i) = p {
@@ -741,11 +794,6 @@ impl<'a> Reparto<'a> {
                         Tamano(tam)
                     ),
                 }
-            }
-        }
-        for h in self.hijas(p) {
-            if h.es_puente() && !h.ausente() {
-                faltan += self.repartir(Some(h.indice));
             }
         }
         faltan

@@ -344,6 +344,10 @@ impl Aparato {
         }
         let resultado = reiniciar_funcion(f);
         f.estado.lock().reiniciando = false;
+        if f.caps.sriov.is_some() {
+            // El reinicio de una función física deshace sus virtuales.
+            super::caliente::pedir_revision();
+        }
         resultado
     }
 }
@@ -525,6 +529,10 @@ pub(crate) fn entregar(indice: usize, proceso: &Arc<Proceso>) -> Result<Arc<Apar
     };
     if reiniciar {
         let resultado = reiniciar_funcion(f);
+        if f.caps.sriov.is_some() {
+            // El reinicio de una función física deshace sus virtuales.
+            super::caliente::pedir_revision();
+        }
         let mut est = f.estado.lock();
         est.reiniciando = false;
         match resultado {
@@ -676,6 +684,16 @@ impl ConfigGuardada {
             control_aparato_2,
             tamanos: super::redimension::leer_tamanos(f),
         }
+    }
+
+    pub(super) fn control_aparato_2(&self) -> u16 {
+        self.control_aparato_2
+    }
+
+    /// Las ventanas de un puente (registros 0x1C, 0x20 a 0x30) son las guardadas.
+    pub(super) fn misma_ventana(&self, f: &Funcion) -> bool {
+        // La mitad alta de 0x1C es el estado secundario.
+        (f.leer32(0x1C) ^ self.cabecera[7]) & 0xFFFF == 0 && (8..=12).all(|i| f.leer32(4 * i as u16) == self.cabecera[i])
     }
 
     /// Vuelve a escribir BAR, ROM, línea de caché, latencia, línea de

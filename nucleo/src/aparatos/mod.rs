@@ -160,6 +160,8 @@ pub fn quitar_controladores_del_firmware() {
 /// núcleo en el registro de comando): sin ella el programa que maneja el
 /// aparato lee todo unos en su BAR aunque la dirección sea la de siempre.
 pub fn revisar_tras_restaurar() -> (usize, usize) {
+    // Lo que repartió el núcleo no lo conoce el firmware: antes que nada.
+    caliente::reponer_tardias();
     let mut reescritos = 0;
     let mut puentes = 0;
     for f in funciones() {

@@ -25,8 +25,15 @@
 //!   mismo valor.
 //! - La política `FIRMWARE` repone exactamente lo que había al arrancar (se
 //!   guarda en `iniciar`, antes de que nadie toque nada).
+//! - De lo que se conecta después se guarda como lo dejó el núcleo al
+//!   repartirle recursos (`agregar_tardias`), y su enlace recibe la última
+//!   política pedida.
 //!
-//! No se cambia el reloj común ni se reentrena ningún enlace.
+//! Aquí no se cambia el reloj común ni se reentrena ningún enlace (de los
+//! enlaces nuevos se encarga `caliente`).
+//!
+//! Las listas de funciones traen también las idas: el lugar de cada una es su
+//! índice en el registro.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -34,7 +41,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use comun::llamadas::{EnlaceAspm, Error, estado_aspm, motivo_aspm, politica_aspm};
 
 use super::pci::{Funcion, pcie};
-use crate::sinc::{Candado, Una};
+use super::registro;
+use crate::sinc::Candado;
 
 /// Tipos de puerto (PCI Express Capabilities, bits 7:4).
 const PUNTO_FINAL: u8 = 0x0;
@@ -69,7 +77,8 @@ struct Guardado {
     l1ss: Option<(u32, u32)>,
 }
 
-static FIRMWARE: Una<Vec<Guardado>> = Una::new();
+/// Hoja en el orden de candados.
+static FIRMWARE: Candado<Vec<Guardado>> = Candado::new(Vec::new());
 static CANDADO: Candado<()> = Candado::new(());
 /// Última política aplicada (`CONSULTAR` si ninguna).
 static ULTIMA: AtomicU32 = AtomicU32::new(politica_aspm::CONSULTAR);
@@ -99,13 +108,18 @@ fn es_puerto_de_bajada(f: &Funcion) -> bool {
     f.caps.pcie.is_some() && matches!(f.caps.tipo_puerto, PUERTO_RAIZ | PUERTO_BAJADA | PUENTE_PCI_A_PCIE)
 }
 
-fn enlaces(lista: &[Funcion]) -> Vec<Enlace> {
+fn enlaces(lista: &[&Funcion]) -> Vec<Enlace> {
     let mut resultado = Vec::new();
     for (i, f) in lista.iter().enumerate() {
-        if !es_puerto_de_bajada(f) {
+        if !es_puerto_de_bajada(f) || f.ausente() {
             continue;
         }
-        let mut abajo: Vec<usize> = lista.iter().enumerate().filter(|(_, h)| h.padre == Some(i)).map(|(k, _)| k).collect();
+        let mut abajo: Vec<usize> = lista
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.padre == Some(i) && !h.ausente() && h.virtual_de.is_none())
+            .map(|(k, _)| k)
+            .collect();
         if abajo.is_empty() {
             continue;
         }
@@ -117,20 +131,49 @@ fn enlaces(lista: &[Funcion]) -> Vec<Enlace> {
 
 /// Guarda lo que dejó el firmware en todos los extremos de enlaces. Se llama
 /// una vez, con la lista recién enumerada y antes de que nadie la toque.
-pub(super) fn iniciar(lista: &[Funcion]) {
+pub(super) fn iniciar(lista: &[&Funcion]) {
     let mut guardados = Vec::new();
     let mut cuenta = 0usize;
     for e in enlaces(lista) {
         cuenta += 1;
         for &k in core::iter::once(&e.puerto).chain(e.abajo.iter()) {
-            let f = &lista[k];
-            let Some(o) = offset_pcie(f) else { continue };
-            let l1ss = offset_l1ss(f).map(|s| (f.leer32(s + L1SS_CONTROL_1), f.leer32(s + L1SS_CONTROL_2)));
-            guardados.push(Guardado { indice: k, control_enlace: f.leer16(o + pcie::CONTROL_ENLACE), l1ss });
+            guardados.extend(leer_guardado(k, lista[k]));
         }
     }
-    let _ = FIRMWARE.iniciar(guardados);
+    *FIRMWARE.lock() = guardados;
     crate::info!("aspm: {} enlaces PCIe; se guardó lo que dejó el firmware", cuenta);
+}
+
+fn leer_guardado(indice: usize, f: &Funcion) -> Option<Guardado> {
+    let o = offset_pcie(f)?;
+    let l1ss = offset_l1ss(f).map(|s| (f.leer32(s + L1SS_CONTROL_1), f.leer32(s + L1SS_CONTROL_2)));
+    Some(Guardado { indice, control_enlace: f.leer16(o + pcie::CONTROL_ENLACE), l1ss })
+}
+
+/// Funciones publicadas después del arranque: guarda cómo están (y su puerto,
+/// si no se había guardado) y aplica a sus enlaces la última política.
+pub(super) fn agregar_tardias(indices: &[usize]) {
+    let lista: Vec<&Funcion> = registro::todas().collect();
+    let _candado = CANDADO.lock();
+    let todos = enlaces(&lista);
+    let nuevos: Vec<&Enlace> = todos.iter().filter(|e| e.abajo.iter().any(|k| indices.contains(k))).collect();
+    {
+        let mut guardados = FIRMWARE.lock();
+        guardados.retain(|g| !indices.contains(&g.indice));
+        for e in &nuevos {
+            for &k in core::iter::once(&e.puerto).chain(e.abajo.iter()) {
+                if !guardados.iter().any(|g| g.indice == k) {
+                    guardados.extend(leer_guardado(k, lista[k]));
+                }
+            }
+        }
+    }
+    let politica = ULTIMA.load(Ordering::Relaxed);
+    if politica != politica_aspm::CONSULTAR {
+        for e in nuevos {
+            aplicar_uno(&lista, &todos, e, politica);
+        }
+    }
 }
 
 /// Latencia de salida de L0s codificada (Link Capabilities 14:12), en ns.
@@ -242,7 +285,7 @@ fn bits_de_control(control: u16, l1ss: Option<(u32, u32)>) -> u32 {
 }
 
 fn guardado(indice: usize) -> Option<Guardado> {
-    FIRMWARE.intentar_obtener()?.iter().find(|g| g.indice == indice).copied()
+    FIRMWARE.lock().iter().find(|g| g.indice == indice).copied()
 }
 
 /// Cálculo de un enlace: lo admitido, lo permitido y por qué no.
@@ -255,7 +298,7 @@ struct Calculo {
     tocable: bool,
 }
 
-fn calcular(lista: &[Funcion], e: &Enlace, todos: &[Enlace]) -> Calculo {
+fn calcular(lista: &[&Funcion], e: &Enlace, todos: &[Enlace]) -> Calculo {
     let puerto = &lista[e.puerto];
     let mut info = EnlaceAspm {
         puerto: puerto.direccion.empacada(),
@@ -300,7 +343,7 @@ fn calcular(lista: &[Funcion], e: &Enlace, todos: &[Enlace]) -> Calculo {
     // conmutadores que hay entre el enlace y él.
     let mut peor_l1: u32 = salida_l1;
     for (k, f) in lista.iter().enumerate() {
-        if f.caps.pcie.is_none() || !matches!(f.caps.tipo_puerto, PUNTO_FINAL | PUNTO_FINAL_ANTIGUO) {
+        if f.ausente() || f.caps.pcie.is_none() || !matches!(f.caps.tipo_puerto, PUNTO_FINAL | PUNTO_FINAL_ANTIGUO) {
             continue;
         }
         // Subir desde el punto final hasta el puerto del enlace, contando
@@ -420,7 +463,7 @@ fn limpiar_l1ss(f: &Funcion, s: u16) {
 }
 
 /// Aplica `deseado` a un enlace ya calculado (con `CANDADO` tomado).
-fn aplicar_enlace(lista: &[Funcion], e: &Enlace, c: &Calculo, deseado: u32) {
+fn aplicar_enlace(lista: &[&Funcion], e: &Enlace, c: &Calculo, deseado: u32) {
     let puerto = &lista[e.puerto];
     let abajo0 = &lista[e.abajo[0]];
     // 1. ASPM apagado: primero abajo, después arriba.
@@ -479,7 +522,7 @@ fn aplicar_enlace(lista: &[Funcion], e: &Enlace, c: &Calculo, deseado: u32) {
 }
 
 /// Repone lo que dejó el firmware en un enlace (con `CANDADO` tomado).
-fn reponer_firmware(lista: &[Funcion], e: &Enlace) {
+fn reponer_firmware(lista: &[&Funcion], e: &Enlace) {
     let puerto = &lista[e.puerto];
     for &k in &e.abajo {
         escribir_aspm(&lista[k], 0);
@@ -513,6 +556,49 @@ fn reponer_firmware(lista: &[Funcion], e: &Enlace) {
     }
 }
 
+/// Un enlace: aplica la política (con `CANDADO` tomado) y devuelve cómo quedó
+/// y si es distinto de lo pedido.
+fn aplicar_uno(lista: &[&Funcion], todos: &[Enlace], e: &Enlace, politica: u32) -> (EnlaceAspm, bool) {
+    let mut distinto = false;
+    let c = calcular(lista, e, todos);
+    let esperado = match politica {
+        politica_aspm::CONSULTAR => None,
+        _ if !c.tocable => None,
+        politica_aspm::FIRMWARE => {
+            reponer_firmware(lista, e);
+            Some(c.info.firmware)
+        }
+        politica_aspm::RENDIMIENTO => {
+            aplicar_enlace(lista, e, &c, 0);
+            Some(0)
+        }
+        politica_aspm::AHORRO => {
+            let d = c.info.permitidos & (estado_aspm::L0S | estado_aspm::L1);
+            aplicar_enlace(lista, e, &c, d);
+            Some(d)
+        }
+        _ => {
+            let d = c.info.permitidos;
+            aplicar_enlace(lista, e, &c, d);
+            Some(d)
+        }
+    };
+    let info = if esperado.is_some() { calcular(lista, e, todos).info } else { c.info };
+    if let Some(d) = esperado
+        && info.activos != d
+    {
+        distinto = true;
+        crate::aviso!(
+            "aspm: el enlace {} → {} quedó con {:#x} y se pidió {:#x}",
+            lista[e.puerto].direccion,
+            lista[e.abajo[0]].direccion,
+            info.activos,
+            d
+        );
+    }
+    (info, distinto)
+}
+
 /// Aplica `politica` (o solo lee con `politica_aspm::CONSULTAR`) y escribe en
 /// `salida` el estado de cada enlace. Devuelve la cantidad de enlaces y si
 /// alguno quedó distinto de lo pedido.
@@ -523,47 +609,13 @@ pub fn aplicar(politica: u32, salida: &mut Vec<EnlaceAspm>) -> Result<(usize, bo
     ) {
         return Err(Error::ArgumentoInvalido);
     }
-    let lista = super::funciones();
+    let lista: Vec<&Funcion> = registro::todas().collect();
     let _candado = CANDADO.lock();
-    let todos = enlaces(lista);
+    let todos = enlaces(&lista);
     let mut distinto = false;
     for e in &todos {
-        let c = calcular(lista, e, &todos);
-        let esperado = match politica {
-            politica_aspm::CONSULTAR => None,
-            _ if !c.tocable => None,
-            politica_aspm::FIRMWARE => {
-                reponer_firmware(lista, e);
-                Some(c.info.firmware)
-            }
-            politica_aspm::RENDIMIENTO => {
-                aplicar_enlace(lista, e, &c, 0);
-                Some(0)
-            }
-            politica_aspm::AHORRO => {
-                let d = c.info.permitidos & (estado_aspm::L0S | estado_aspm::L1);
-                aplicar_enlace(lista, e, &c, d);
-                Some(d)
-            }
-            _ => {
-                let d = c.info.permitidos;
-                aplicar_enlace(lista, e, &c, d);
-                Some(d)
-            }
-        };
-        let info = if esperado.is_some() { calcular(lista, e, &todos).info } else { c.info };
-        if let Some(d) = esperado
-            && info.activos != d
-        {
-            distinto = true;
-            crate::aviso!(
-                "aspm: el enlace {} → {} quedó con {:#x} y se pidió {:#x}",
-                lista[e.puerto].direccion,
-                lista[e.abajo[0]].direccion,
-                info.activos,
-                d
-            );
-        }
+        let (info, mal) = aplicar_uno(&lista, &todos, e, politica);
+        distinto |= mal;
         salida.push(info);
     }
     if politica != politica_aspm::CONSULTAR {
