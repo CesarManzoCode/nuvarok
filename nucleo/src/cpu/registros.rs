@@ -49,6 +49,9 @@ pub mod msr {
     /// MPERF de AMD (frecuencia P0) y APERF (frecuencia real), solo lectura.
     pub const MPERF: u32 = 0xC000_00E7;
     pub const APERF: u32 = 0xC000_00E8;
+    /// Los mismos contadores en su lugar arquitectónico (Intel y AMD anteriores).
+    pub const IA32_MPERF: u32 = 0xE7;
+    pub const IA32_APERF: u32 = 0xE8;
     /// Configuración de decodificación de AMD; bit 1 = LFENCE serializante.
     pub const DE_CFG: u32 = 0xC001_1029;
     /// Registros del APIC en modo x2APIC: `X2APIC_BASE + (desplazamiento >> 4)`.

@@ -3,7 +3,8 @@
 //! - El tiempo **monotónico** (ns desde que arrancó el reloj, nunca retrocede)
 //!   sale del TSC: `ns = ns_base + ((tsc − tsc_base) × multiplicador) >> desplazamiento`.
 //!   La escala se publica con un contador de secuencia para leerla sin candado.
-//!   Si el TSC no es invariante y hay un HPET de 64 bits, el monotónico sale del HPET.
+//!   Si el TSC no es invariante, el monotónico sale del HPET de 64 bits o, si no
+//!   lo hay, del contador de referencia extendido (`respaldo`).
 //! - La hora de **pared** es el monotónico más un desplazamiento tomado del RTC
 //!   al iniciar (en UTC), con una corrección fina de velocidad opcional.
 //! - Los **temporizadores** (`temporizadores`) no usan tic periódico.
@@ -18,6 +19,7 @@
 pub mod hpet;
 pub mod pagina_tiempo;
 pub mod rtc;
+mod respaldo;
 mod suspension;
 pub mod temporizadores;
 pub mod tsc;
@@ -54,7 +56,7 @@ pub struct Escala {
 }
 
 static LISTO: AtomicBool = AtomicBool::new(false);
-/// `true` si el monotónico sale del TSC; `false` si sale del HPET.
+/// `true` si el monotónico sale del TSC; `false` si sale del HPET o del respaldo.
 static USAR_TSC: AtomicBool = AtomicBool::new(true);
 /// CPU secundarias cuyo TSC ya se verificó.
 static CPUS_VERIFICADAS: AtomicUsize = AtomicUsize::new(0);
@@ -125,7 +127,7 @@ pub fn monotonico() -> Instante {
         return 0;
     }
     if !USAR_TSC.load(Ordering::Relaxed) {
-        return i64::try_from(hpet::nanosegundos()).unwrap_or(i64::MAX);
+        return sin_tsc();
     }
     let tsc = tsc::leer_corregido();
     let ns = convertir(&escala_actual(), tsc);
@@ -156,6 +158,24 @@ pub fn tsc_a_ns(ciclos: u64) -> u64 {
 /// invariante y todas las CPU verificadas quedaron bajo el umbral de desfase).
 pub fn tsc_confiable() -> bool {
     CONFIABLE.load(Ordering::Relaxed)
+}
+
+/// El monotónico cuando no sale del TSC.
+fn sin_tsc() -> Instante {
+    if respaldo::activo() {
+        respaldo::nanosegundos()
+    } else {
+        i64::try_from(hpet::nanosegundos()).unwrap_or(i64::MAX)
+    }
+}
+
+/// Decide de dónde sale el monotónico, que ahora vale `ns`. Con una sola CPU en
+/// marcha. Devuelve `true` si sale del TSC.
+fn elegir_fuente(ns: Instante) -> bool {
+    let usar_tsc =
+        tsc::invariante() || (!(hpet::disponible() && hpet::contador_64()) && !respaldo::iniciar(ns));
+    USAR_TSC.store(usar_tsc, Ordering::Relaxed);
+    usar_tsc
 }
 
 fn recalcular_confianza() -> bool {
@@ -330,14 +350,14 @@ pub fn iniciar() -> Result<(), Error> {
         desplazamiento,
     });
 
-    // El monotónico sale del TSC salvo que no sea invariante y haya un HPET de
-    // 64 bits en el que confiar.
-    let usar_tsc = invariante || !(hpet::disponible() && hpet::contador_64());
-    USAR_TSC.store(usar_tsc, Ordering::Relaxed);
+    let usar_tsc = elegir_fuente(ns_base);
     if !invariante {
         crate::aviso!(
-            "reloj: el TSC no es invariante; el monotónico sale {}",
-            if usar_tsc { "del TSC de todos modos (no hay HPET de 64 bits)" } else { "del HPET" }
+            "reloj: el TSC no es invariante; el monotónico sale del {}",
+            match tsc::Fuente::actual() {
+                Some(fuente) if !usar_tsc => fuente.nombre(),
+                _ => "TSC de todos modos (no hay otro contador)",
+            }
         );
     }
     LISTO.store(true, Ordering::Release);
@@ -398,6 +418,9 @@ pub fn iniciar_cpu() -> Result<(), Error> {
         CPUS_MEDIDAS.fetch_add(1, Ordering::Release);
     }
     let resultado = temporizadores::iniciar_cpu();
+    if resultado.is_ok() {
+        respaldo::vigilar();
+    }
     recalcular_confianza();
     republicar();
     resultado

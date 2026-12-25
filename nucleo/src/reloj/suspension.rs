@@ -51,7 +51,7 @@ pub fn suspender() {
     let ahora: Instante = if USAR_TSC.load(Ordering::Relaxed) {
         convertir(&escala_actual(), tsc_ahora)
     } else {
-        i64::try_from(hpet::nanosegundos()).unwrap_or(i64::MAX)
+        super::sin_tsc()
     };
     let ultimo = ahora.max(ULTIMO_GLOBAL.load(Ordering::Acquire));
     TSC_ANOTADO.store(tsc_ahora, Ordering::Relaxed);
@@ -117,13 +117,10 @@ pub fn reanudar() -> Result<(), Error> {
         ns_base: monotonico_anotado,
         ..escala_actual()
     });
-    // La misma regla que en `iniciar`: el TSC, salvo que no sea invariante y
-    // haya un HPET de 64 bits en el que confiar.
-    let usar_tsc = tsc::invariante() || !(hpet::disponible() && hpet::contador_64());
-    if usar_tsc && !USAR_TSC.load(Ordering::Relaxed) {
-        crate::aviso!("reloj: sin HPET al volver de S3, el monotónico sale del TSC, que no es invariante");
+    let salia_del_tsc = USAR_TSC.load(Ordering::Relaxed);
+    if super::elegir_fuente(monotonico_anotado) && !salia_del_tsc {
+        crate::aviso!("reloj: sin otro contador al volver de S3, el monotónico sale del TSC, que no es invariante");
     }
-    USAR_TSC.store(usar_tsc, Ordering::Relaxed);
 
     // 3. Confianza: cada secundaria vuelve a contar en `reanudar_cpu`.
     CPUS_VERIFICADAS.store(0, Ordering::Relaxed);
@@ -148,6 +145,7 @@ pub fn reanudar() -> Result<(), Error> {
     // 5. Página de tiempo y temporizadores de esta CPU.
     republicar();
     temporizadores::iniciar_cpu()?;
+    super::respaldo::vigilar();
     ANOTADO.store(false, Ordering::Release);
 
     let ahora = rtc::desde_segundos(super::pared().div_euclid(NS_POR_SEGUNDO));

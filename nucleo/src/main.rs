@@ -172,7 +172,13 @@ extern "C" fn arrancar_nucleo(info: &'static InfoArranque) -> ! {
     fallos::vigilante::iniciar_cpu();
     // Depurador del núcleo, solo si la opción `depurador` lo pide.
     depurador::iniciar(info);
-    exigir("ioapic", cpu::ioapic::iniciar());
+    match cpu::ioapic::iniciar() {
+        // Los aparatos con MSI funcionan igual; los de línea fallan uno por uno.
+        Err(comun::llamadas::Error::NoEncontrado) => {
+            error!("ioapic: la máquina no tiene ninguno que responda; quedan sin interrupción los aparatos que no usan MSI")
+        }
+        resultado => exigir("ioapic", resultado),
+    }
 
     // Intérprete AML: apagado, suspensión, rutas de interrupción PCI y estados
     // del procesador. Las tablas ACPI quedan mapeadas donde las dejó el
