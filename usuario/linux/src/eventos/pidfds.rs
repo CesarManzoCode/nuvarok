@@ -72,6 +72,9 @@ pub fn getfd(h: &Hilo, pidfd: i32, fd: i32, banderas: u32) -> Res {
     if !mismo && !puede_sobre(&yo, el.espacio.as_ref(), CAP_SYS_PTRACE) || !crate::procesos::landlock::alcanza(h, &otro) {
         return Err(Errno::EPERM);
     }
+    if !crate::procesos::yama::deja(h, &otro) {
+        return Err(Errno::EPERM);
+    }
     let abierto = otro.descriptores().obtener(fd)?;
     h.descriptores().poner(abierto, true, 0, base::limite_descriptores(h)).map(i64::from)
 }

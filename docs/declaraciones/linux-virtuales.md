@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos/virtuales.rs, usuario/linux/src/archivos/virtuales/
 depende_de: [biblioteca, estadisticas, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
 decisiones: [D-031, D-035, D-044]
-errores: [E-313, E-314]
+errores: [E-313, E-314, E-317]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/virtuales/procesos.rs#Quien
     huella: ""
@@ -27,7 +27,7 @@ muestran depende del hilo que pregunta.
   sus hilos ([E-313](../errores/E-313.md)).
 - Solo se puede escribir lo que tiene efecto (`comm`, `oom_score_adj`,
   `loginuid`, `uid_map`, `gid_map`, `setgroups`, `timens_offsets`,
-  `kernel/hostname`, `kernel/domainname`); lo demás es de solo lectura.
+  `kernel/hostname`, `kernel/domainname`, `kernel/yama/ptrace_scope`); lo demás es de solo lectura.
 - `maquina.rs`: las cifras de la máquina salen del recurso `Estadisticas`, que
   llega en el mensaje inicial (`papel::RECURSO`, nombre `estadisticas`) y se
   toma con `tomar_recursos`. Sin él, los archivos que lo necesitan dan `EIO` y

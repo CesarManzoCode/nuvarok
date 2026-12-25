@@ -24,6 +24,7 @@ pub mod prctl;
 pub mod ptrace;
 pub mod rseq;
 pub mod seccomp;
+pub mod yama;
 
 pub use llamadas::atender;
 
@@ -64,4 +65,6 @@ pub struct DatosProceso {
     /// `PR_SET_THP_DISABLE` y `PR_MCE_KILL`, que se guardan y se devuelven.
     pub sin_paginas_grandes: AtomicBool,
     pub fallo_memoria: AtomicU32,
+    /// `PR_SET_PTRACER`.
+    pub rastreador: Mutex<yama::Permitido>,
 }
