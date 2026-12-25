@@ -499,7 +499,7 @@ impl<V: Variante> Motor<V> {
             } else {
                 // En el 82575 los bits son de causas; en los demás, de vectores.
                 let (colas, m) = if self.rasgos.msix == Msix::E82575 {
-                    let colas = (0..self.tx.len()).fold(0, |m, q| m | (1u32 << q) | (0x100 << q));
+                    let colas = (0..self.tx.len()).fold(0u32, |m, q| m | (1 << q) | (0x100 << q));
                     (colas, colas | (1 << 31))
                 } else {
                     ((1u32 << self.tx.len()) - 1, self.mascara_vectores())
