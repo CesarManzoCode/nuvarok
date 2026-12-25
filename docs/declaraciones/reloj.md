@@ -102,7 +102,7 @@ detenido y sin usar (`disponible()` da `false`).
 
 ### Relevo (`reloj::relevo`)
 Despierta con el HPET a las CPU cuyo temporizador del APIC se detiene en el reposo hondo ([E-332](../errores/E-332.md),
-[I-062](../investigacion/externa/I-062.md)). `disponible()`, `iniciar()`, `entrar(plazo)` antes de reposar, `salir()` después y `reanudar()`
+[I-062](../investigacion/externa/I-062.md)). `disponible()`, `iniciar()`, `entrar()` antes de reposar, `salir()` después y `reanudar()`
 tras S3. Usa el comparador 0 en reemplazo de las IRQ 0 y 8; con ARAT no se enciende. Falta el relevo por una entrada propia del IOAPIC
 o por mensaje: donde el HPET no admite el reemplazo, los estados que detienen el APIC no se usan. Escrito el 2026-12-25, sin
 compilar ni probar.

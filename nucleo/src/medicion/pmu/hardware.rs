@@ -290,7 +290,7 @@ impl Hardware {
         };
         if !self.amd && codigo & MODIFICADORES == 0 {
             let fijo = fijo_de(codigo & 0xFFFF);
-            if let Some(n) = fijo.filter(|n| self.fijos & (1 << n) != 0 && *fijos_usados & (1 << n) == 0) {
+            if let Some(n) = fijo.filter(|&n| self.fijos & (1 << n) != 0 && *fijos_usados & (1 << n) == 0) {
                 *fijos_usados |= 1 << n;
                 return Puesto::Fijo(n, u8::from(modos & BIT_OS != 0) | u8::from(modos & BIT_USR != 0) << 1);
             }
