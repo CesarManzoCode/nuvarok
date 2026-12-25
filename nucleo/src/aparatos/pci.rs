@@ -2,22 +2,26 @@
 //!
 //! Una `Funcion` es lo que la enumeración encontró de una función PCI: sus
 //! identificadores, BAR, capacidades, ruta de INTx, grupo de aislamiento y
-//! la IOMMU que la traduce. Lo estático no cambia después de la enumeración;
-//! lo que cambia al entregarla vive en `estado` (ver `aparato`).
+//! la IOMMU que la traduce. Lo estático no cambia después de publicarla; lo
+//! que cambia (buses de un puente, BAR, si se fue) se lee sin esperar, y lo de
+//! la entrega vive en `estado` (ver `aparato`).
 //!
 //! Las escrituras de leer-modificar-escribir sobre registros que comparten el
 //! núcleo y el dueño (comando, controles de MSI y MSI-X, la tabla MSI-X) pasan
 //! por el candado `acceso`, que también se toma desde las interrupciones.
 
 use core::fmt;
-use core::sync::atomic::AtomicU64;
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+
+use alloc::boxed::Box;
 
 use comun::llamadas::Error;
 
-use super::aparato::EstadoFuncion;
+use super::aparato::{ConfigGuardada, EstadoFuncion};
 use super::ecam;
 use super::msi::TablaMsix;
-use crate::sinc::{Candado, Una};
+use crate::sinc::Candado;
 
 /// Registros de la cabecera de configuración.
 pub mod reg {
@@ -93,6 +97,8 @@ pub mod cap {
 /// Identificadores de capacidades extendidas.
 pub mod cap_ext {
     pub const AER: u16 = 0x0001;
+    /// Número de serie del aparato.
+    pub const SERIE: u16 = 0x0003;
     pub const ACS: u16 = 0x000D;
     pub const ARI: u16 = 0x000E;
     pub const ATS: u16 = 0x000F;
@@ -100,6 +106,8 @@ pub mod cap_ext {
     pub const PRI: u16 = 0x0013;
     pub const BAR_REDIMENSIONABLE: u16 = 0x0015;
     pub const PASID: u16 = 0x001B;
+    /// Contención en el puerto de bajada (DPC).
+    pub const DPC: u16 = 0x001D;
 }
 
 /// Bits de ACS (capacidad +4, control +6).
@@ -124,6 +132,9 @@ pub mod pcie {
     pub const ESTADO_APARATO: u16 = 0x0A;
     pub const CONTROL_ENLACE: u16 = 0x10;
     pub const CONTROL_APARATO_2: u16 = 0x28;
+    pub const CAP_ENLACE: u16 = 0x0C;
+    pub const ESTADO_ENLACE: u16 = 0x12;
+    pub const CAP_APARATO_2: u16 = 0x24;
     /// Capacidades del aparato: admite reinicio de función.
     pub const ADMITE_FLR: u32 = 1 << 28;
     /// Control del aparato: inicia el reinicio de función.
@@ -200,7 +211,7 @@ pub enum TipoBar {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Bar {
     pub tipo: TipoBar,
-    /// 0 si el firmware no lo asignó y no hubo lugar en la ventana del puente.
+    /// 0 si el firmware no lo asignó y no hubo lugar.
     pub direccion: u64,
     pub tamano: u64,
     pub precargable: bool,
@@ -236,7 +247,7 @@ pub struct LineaIntx {
 }
 
 /// Capacidades que le importan al núcleo (desplazamientos en la configuración).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Capacidades {
     pub msi: Option<u16>,
     pub msi_vectores: u16,
@@ -263,11 +274,47 @@ pub struct Capacidades {
     pub pri: Option<u16>,
     pub pasid: Option<u16>,
     pub bar_redimensionable: Option<u16>,
+    pub dpc: Option<u16>,
+}
+
+/// Lo que distingue a un aparato de otro en el mismo lugar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Identidad {
+    /// Fabricante | aparato << 16.
+    pub ids: u32,
+    /// Revisión y clase (el registro 0x08 entero).
+    pub clase: u32,
+    /// Subsistema (0 en un puente).
+    pub subsistema: u32,
+    /// Número de serie, si tiene la capacidad.
+    pub serie: Option<u64>,
+}
+
+impl Identidad {
+    pub(super) fn leer(d: Direccion) -> Identidad {
+        let mut serie = None;
+        if buscar_capacidad(d, cap::PCIE).is_some() {
+            recorrer_extendidas(d, |id, o| {
+                if id == cap_ext::SERIE && serie.is_none() {
+                    serie = Some(u64::from(ecam::leer32(d, o + 4)) | (u64::from(ecam::leer32(d, o + 8)) << 32));
+                }
+            });
+        }
+        let subsistema = if ecam::leer8(d, reg::TIPO_CABECERA) & 0x7F == 0 { ecam::leer32(d, reg::SUBSISTEMA_FABRICANTE) } else { 0 };
+        Identidad { ids: ecam::leer32(d, reg::FABRICANTE), clase: ecam::leer32(d, reg::REVISION), subsistema, serie }
+    }
 }
 
 /// Una función PCI enumerada.
 pub struct Funcion {
     pub direccion: Direccion,
+    /// Su índice en el registro.
+    pub indice: usize,
+    /// Otra función de la misma cubeta (ver `registro`).
+    pub(super) siguiente: AtomicPtr<Funcion>,
+    /// Otro aparato ocupó su lugar, o se deshizo: no vuelve.
+    ida: AtomicBool,
+    pub identidad: Identidad,
     pub fabricante: u16,
     pub aparato: u16,
     pub clase: u8,
@@ -281,9 +328,13 @@ pub struct Funcion {
     pub multifuncion: bool,
     /// Índice (en la lista de funciones) del puente del que cuelga.
     pub padre: Option<usize>,
-    /// Bus secundario y subordinado de un puente recorrido.
-    pub buses_puente: Option<(u8, u8)>,
-    pub bars: [Bar; 6],
+    /// Función física de la que esta es una función virtual (SR-IOV).
+    pub virtual_de: Option<usize>,
+    /// Bus secundario y subordinado de un puente recorrido:
+    /// `secundario << 8 | subordinado` (0 = sin números).
+    buses: AtomicU32,
+    /// Hoja en el orden de candados: no se toma otro con este tomado.
+    medidos: Candado<[Bar; 6]>,
     pub caps: Capacidades,
     /// Pin INTx (1 = INTA … 4 = INTD; 0 = no usa).
     pub pin: u8,
@@ -296,12 +347,17 @@ pub struct Funcion {
     /// DeviceID con el que la IOMMU ve sus pedidos (alias de la IVRS).
     pub id_solicitante: u16,
     /// Otra función usa el mismo DeviceID ante la IOMMU.
-    pub comparte_solicitante: bool,
+    comparte: AtomicBool,
     /// Infraestructura que nunca se entrega (puentes del anfitrión, IOMMU,
     /// puentes ISA).
     pub del_sistema: bool,
-    /// Puente con funciones debajo.
-    pub con_hijos: bool,
+    /// El núcleo le repartió recursos (o buses) después del arranque: el
+    /// firmware no la repone al despertar de S3.
+    pub(super) tardia: AtomicBool,
+    /// Su tamaño de lectura no puede subir: el camino carga más que ella.
+    pub(super) lectura_limitada: AtomicBool,
+    /// Configuración con la que se repone (la del arranque o la del reparto).
+    pub(super) guardada: Candado<Option<ConfigGuardada>>,
     /// Fallos de DMA del segundo en curso: `segundo << 32 | cantidad`.
     pub(super) fallos_dma: AtomicU64,
     /// Interrupciones que esta función disparó desde el arranque (MSI, MSI-X
@@ -310,8 +366,9 @@ pub struct Funcion {
     /// Fallos de DMA que la IOMMU le atribuyó desde el arranque, cuente o no
     /// el registro del núcleo cada uno. Los lee `estadisticas`.
     pub(super) fallos_dma_total: AtomicU64,
-    /// Tabla MSI-X mapeada (se mapea al primer uso y queda: el BAR no se mueve).
-    pub(super) tabla_msix: Una<TablaMsix>,
+    /// Tabla MSI-X mapeada (se mapea al primer uso y queda hasta que se mueva
+    /// su BAR).
+    tabla_msix: AtomicPtr<TablaMsix>,
     /// Candado de leer-modificar-escribir de registros compartidos.
     pub(super) acceso: Candado<()>,
     /// Estado de entrega.
@@ -323,6 +380,10 @@ impl Funcion {
     pub(super) fn nueva(direccion: Direccion) -> Funcion {
         Funcion {
             direccion,
+            indice: 0,
+            siguiente: AtomicPtr::new(ptr::null_mut()),
+            ida: AtomicBool::new(false),
+            identidad: Identidad::default(),
             fabricante: 0,
             aparato: 0,
             clase: 0,
@@ -334,21 +395,24 @@ impl Funcion {
             tipo_cabecera: 0,
             multifuncion: false,
             padre: None,
-            buses_puente: None,
-            bars: [Bar::default(); 6],
+            virtual_de: None,
+            buses: AtomicU32::new(0),
+            medidos: Candado::new([Bar::default(); 6]),
             caps: Capacidades::default(),
             pin: 0,
             intx: None,
             grupo: 0,
             unidad_iommu: None,
             id_solicitante: direccion.id_aparato(),
-            comparte_solicitante: false,
+            comparte: AtomicBool::new(false),
             del_sistema: false,
-            con_hijos: false,
+            tardia: AtomicBool::new(false),
+            lectura_limitada: AtomicBool::new(false),
+            guardada: Candado::new(None),
             fallos_dma: AtomicU64::new(0),
             interrupciones: AtomicU64::new(0),
             fallos_dma_total: AtomicU64::new(0),
-            tabla_msix: Una::new(),
+            tabla_msix: AtomicPtr::new(ptr::null_mut()),
             acceso: Candado::new(()),
             estado: Candado::new(EstadoFuncion::nuevo()),
         }
@@ -358,9 +422,126 @@ impl Funcion {
         self.tipo_cabecera == 1
     }
 
+    /// Otro aparato ocupó su lugar: sus accesos ya no llegan al bus.
+    pub fn ida(&self) -> bool {
+        self.ida.load(Ordering::Acquire)
+    }
+
+    pub(super) fn marcar_ida(&self, ida: bool) {
+        // Con el candado de acceso: ninguna escritura de dos pasos queda a medias.
+        let _acceso = self.acceso.lock();
+        self.ida.store(ida, Ordering::Release);
+    }
+
+    /// Entregada, en reinicio o con algún BAR todavía mapeado por alguien.
+    pub(super) fn en_uso(&self) -> bool {
+        let est = self.estado.lock();
+        est.entregado || est.reiniciando || est.bar_viva()
+    }
+
+    /// Dejó de responder o se fue.
+    pub fn ausente(&self) -> bool {
+        self.ida() || self.estado.try_lock().is_some_and(|e| e.retirado)
+    }
+
+    /// Igual a `otra` en todo lo que no cambia después de publicar.
+    pub(super) fn mismo_molde(&self, otra: &Funcion) -> bool {
+        let tipos = |f: &Funcion| f.bars().map(|b| (b.tipo, b.precargable));
+        self.identidad == otra.identidad
+            && self.padre == otra.padre
+            && self.virtual_de == otra.virtual_de
+            && self.tipo_cabecera == otra.tipo_cabecera
+            && self.multifuncion == otra.multifuncion
+            && self.caps == otra.caps
+            && self.pin == otra.pin
+            && self.intx == otra.intx
+            && self.grupo == otra.grupo
+            && self.unidad_iommu == otra.unidad_iommu
+            && self.id_solicitante == otra.id_solicitante
+            && self.del_sistema == otra.del_sistema
+            && tipos(self) == tipos(otra)
+    }
+
+    /// Bus secundario y subordinado de un puente recorrido.
+    pub fn buses_puente(&self) -> Option<(u8, u8)> {
+        match self.buses.load(Ordering::Acquire) {
+            0 => None,
+            b => Some(((b >> 8) as u8, b as u8)),
+        }
+    }
+
+    pub(super) fn fijar_buses(&self, buses: Option<(u8, u8)>) {
+        self.buses.store(buses.map_or(0, |(s, u)| (u32::from(s) << 8) | u32::from(u)), Ordering::Release);
+    }
+
+    /// Los BAR como están ahora (sin asignar los que su cabecera no tiene).
+    pub fn bars(&self) -> [Bar; 6] {
+        *self.medidos.lock()
+    }
+
+    pub(super) fn fijar_bars(&self, bars: [Bar; 6]) {
+        *self.medidos.lock() = bars;
+    }
+
+    pub(super) fn fijar_direccion_bar(&self, k: usize, direccion: u64) {
+        if let Some(b) = self.medidos.lock().get_mut(k) {
+            b.direccion = direccion;
+        }
+    }
+
+    /// Otra función usa el mismo DeviceID ante la IOMMU.
+    pub fn comparte_solicitante(&self) -> bool {
+        self.comparte.load(Ordering::Acquire)
+    }
+
+    pub(super) fn fijar_comparte(&self, comparte: bool) {
+        self.comparte.store(comparte, Ordering::Release);
+    }
+
+    /// Tabla MSI-X mapeada, si ya se usó.
+    pub(super) fn tabla_msix(&self) -> Option<&'static TablaMsix> {
+        // SEGURIDAD: nula o de `fijar_tabla_msix`, que la deja para siempre.
+        unsafe { self.tabla_msix.load(Ordering::Acquire).as_ref() }
+    }
+
+    /// Guarda la tabla recién mapeada (si otra CPU ganó, vale la de esa).
+    pub(super) fn fijar_tabla_msix(&self, tabla: TablaMsix) {
+        let p = Box::into_raw(Box::new(tabla));
+        if self.tabla_msix.compare_exchange(ptr::null_mut(), p, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            // SEGURIDAD: `p` salió de `Box::into_raw` arriba y no se publicó.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
+
+    /// Su BAR se movió: la próxima vez se mapea de nuevo. Solo con la función
+    /// sin entregar (nadie usa sus interrupciones).
+    pub(super) fn olvidar_tabla_msix(&self) {
+        self.tabla_msix.store(ptr::null_mut(), Ordering::Release);
+    }
+
+    /// Toma nota de la configuración actual como la que se repone.
+    pub(super) fn guardar_config(&self) {
+        let copia = ConfigGuardada::de(self);
+        *self.guardada.lock() = Some(copia);
+    }
+
+    /// Escribe la configuración guardada con el bus maestro apagado.
+    /// `false` si no hay copia.
+    pub(super) fn reponer_config(&self) -> bool {
+        let guardada = self.guardada.lock();
+        match guardada.as_ref() {
+            Some(c) => {
+                self.apagar_bus_maestro();
+                c.restaurar(self);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Interrupciones que disparó desde el arranque. No toma candados.
     pub fn interrupciones_disparadas(&self) -> u64 {
-        self.interrupciones.load(core::sync::atomic::Ordering::Relaxed)
+        self.interrupciones.load(Ordering::Relaxed)
     }
 
     /// `(entregado, retirado)` de la función, sin esperar: `None` si el
@@ -372,7 +553,7 @@ impl Funcion {
 
     /// Fallos de DMA que la IOMMU le atribuyó desde el arranque. No toma candados.
     pub fn fallos_dma_contados(&self) -> u64 {
-        self.fallos_dma_total.load(core::sync::atomic::Ordering::Relaxed)
+        self.fallos_dma_total.load(Ordering::Relaxed)
     }
 
     /// Cuántos BAR tiene su cabecera.
@@ -385,27 +566,33 @@ impl Funcion {
     }
 
     pub fn leer8(&self, registro: u16) -> u8 {
-        ecam::leer8(self.direccion, registro)
+        if self.ida() { u8::MAX } else { ecam::leer8(self.direccion, registro) }
     }
 
     pub fn leer16(&self, registro: u16) -> u16 {
-        ecam::leer16(self.direccion, registro)
+        if self.ida() { u16::MAX } else { ecam::leer16(self.direccion, registro) }
     }
 
     pub fn leer32(&self, registro: u16) -> u32 {
-        ecam::leer32(self.direccion, registro)
+        if self.ida() { u32::MAX } else { ecam::leer32(self.direccion, registro) }
     }
 
     pub fn escribir8(&self, registro: u16, valor: u8) {
-        ecam::escribir8(self.direccion, registro, valor)
+        if !self.ida() {
+            ecam::escribir8(self.direccion, registro, valor);
+        }
     }
 
     pub fn escribir16(&self, registro: u16, valor: u16) {
-        ecam::escribir16(self.direccion, registro, valor)
+        if !self.ida() {
+            ecam::escribir16(self.direccion, registro, valor);
+        }
     }
 
     pub fn escribir32(&self, registro: u16, valor: u32) {
-        ecam::escribir32(self.direccion, registro, valor)
+        if !self.ida() {
+            ecam::escribir32(self.direccion, registro, valor);
+        }
     }
 
     /// Limpia y pone bits de un registro de 16 bits con el candado de acceso.
@@ -444,7 +631,7 @@ impl Funcion {
     /// Bits de decodificación que corresponden a sus BAR asignados.
     pub fn decodificacion_necesaria(&self) -> u16 {
         let mut bits = 0;
-        for bar in &self.bars[..self.cantidad_bars()] {
+        for bar in &self.bars()[..self.cantidad_bars()] {
             if bar.asignado() {
                 bits |= if bar.tipo == TipoBar::Es { comando::ES } else { comando::MEMORIA };
             }
@@ -553,6 +740,7 @@ pub(super) fn leer_capacidades(d: Direccion) -> Capacidades {
                 cap_ext::PRI => &mut c.pri,
                 cap_ext::PASID => &mut c.pasid,
                 cap_ext::BAR_REDIMENSIONABLE => &mut c.bar_redimensionable,
+                cap_ext::DPC => &mut c.dpc,
                 _ => return,
             };
             if ranura.is_none() {

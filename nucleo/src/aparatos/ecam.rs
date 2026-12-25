@@ -6,9 +6,9 @@
 //! bus 0 del segmento aunque el rango empiece en otro bus (E-003).
 //!
 //! No se mapean los 256 MiB de un segmento: cada bus se mapea (1 MiB, sin
-//! caché) la primera vez que la enumeración lo visita, y queda mapeado para
-//! siempre. Después de la enumeración el conjunto de buses mapeados no cambia,
-//! así que leer y escribir no toma candados: cada acceso es una sola
+//! caché) la primera vez que una enumeración lo visita (al arrancar o al
+//! conectarse algo), y queda mapeado para siempre: el conjunto solo crece y
+//! cada bus se publica de una vez, así que leer y escribir no toma candados: cada acceso es una sola
 //! instrucción del ancho pedido sobre memoria sin caché, y se puede hacer
 //! desde una interrupción.
 //!
@@ -44,7 +44,7 @@ struct Region {
 }
 
 static REGIONES: Una<Vec<Region>> = Una::new();
-/// Serializa los mapeos nuevos (solo durante la enumeración).
+/// Serializa los mapeos nuevos.
 static MAPEANDO: Candado<()> = Candado::new(());
 
 /// Lee las regiones de la MCFG. Devuelve cuántas sirven. Una entrada con base

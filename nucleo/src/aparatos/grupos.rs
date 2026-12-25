@@ -26,6 +26,7 @@
 use alloc::vec::Vec;
 
 use super::pci::{Funcion, acs};
+use super::registro::Vista;
 use crate::sinc::Candado;
 
 /// Puerto raíz PCIe.
@@ -37,10 +38,14 @@ const PUERTO_BAJADA: u8 = 0x6;
 pub struct Grupo {
     /// Número visible (`InfoAparato::grupo`), desde 1.
     pub numero: u32,
-    /// Índices de sus funciones.
-    pub miembros: Vec<usize>,
     /// Proceso al que está entregado.
     pub(super) dueno: Candado<Dueno>,
+}
+
+impl Grupo {
+    pub(super) fn nuevo(numero: u32) -> Grupo {
+        Grupo { numero, dueno: Candado::new(Dueno::default()) }
+    }
 }
 
 /// Dueño de un grupo: el proceso y cuántas funciones tiene entregadas.
@@ -51,7 +56,7 @@ pub(super) struct Dueno {
 }
 
 /// Habilita en cada función los bits de aislamiento de ACS que admite.
-pub(super) fn habilitar_acs(funciones: &[Funcion]) {
+pub(super) fn habilitar_acs<'a>(funciones: impl IntoIterator<Item = &'a Funcion>) {
     for f in funciones {
         let Some(o) = f.caps.acs else {
             continue;
@@ -118,9 +123,9 @@ fn desciende(funciones: &[Funcion], mut i: usize, ancestro: usize) -> bool {
     }
 }
 
-/// Calcula los grupos, deja el número en cada función y devuelve los grupos.
-/// Si no hay memoria para la tabla de grupos, devuelve un error.
-pub(super) fn calcular(funciones: &mut [Funcion]) -> Result<Vec<Grupo>, comun::llamadas::Error> {
+/// Calcula los grupos del arranque y deja el número en cada función. Devuelve
+/// cuántos grupos hay (numerados desde 1).
+pub(super) fn calcular(funciones: &mut [Funcion]) -> Result<u32, comun::llamadas::Error> {
     let n = funciones.len();
     let mut padre = Vec::new();
     padre.try_reserve_exact(n).map_err(|_| comun::llamadas::Error::SinMemoria)?;
@@ -182,20 +187,61 @@ pub(super) fn calcular(funciones: &mut [Funcion]) -> Result<Vec<Grupo>, comun::l
     let mut numero_de_raiz: Vec<u32> = Vec::new();
     numero_de_raiz.try_reserve_exact(n).map_err(|_| comun::llamadas::Error::SinMemoria)?;
     numero_de_raiz.resize(n, 0);
-    let mut grupos: Vec<Grupo> = Vec::new();
+    let mut grupos = 0u32;
     for i in 0..n {
         let r = u.raiz(i);
         if numero_de_raiz[r] == 0 {
-            grupos.try_reserve(1).map_err(|_| comun::llamadas::Error::SinMemoria)?;
-            let numero = grupos.len() as u32 + 1;
-            numero_de_raiz[r] = numero;
-            grupos.push(Grupo { numero, miembros: Vec::new(), dueno: Candado::new(Dueno::default()) });
+            grupos += 1;
+            numero_de_raiz[r] = grupos;
         }
-        let numero = numero_de_raiz[r];
-        let grupo = &mut grupos[numero as usize - 1];
-        grupo.miembros.try_reserve(1).map_err(|_| comun::llamadas::Error::SinMemoria)?;
-        grupo.miembros.push(i);
-        funciones[i].grupo = numero;
+        funciones[i].grupo = numero_de_raiz[r];
     }
     Ok(grupos)
+}
+
+/// Grupo de la función `i`, que llegó después del arranque, con las mismas
+/// reglas; `None` si le toca uno propio. Los ancestros y las anteriores de la
+/// vista ya tienen el suyo.
+pub(super) fn grupo_tardio(v: Vista<'_>, i: usize) -> Option<u32> {
+    let f = v.obtener(i)?;
+    // Puentes que no aíslan, del más cercano a la raíz.
+    let mut actual = f.padre;
+    while let Some(p) = actual {
+        let puente = v.obtener(p)?;
+        let de_bajada = |b: &Funcion| b.caps.pcie.is_some() && b.caps.tipo_puerto == PUERTO_BAJADA && b.padre.is_some();
+        let abre = puente.es_puente() && !aisla(puente);
+        if (abre && !de_bajada(puente)) || v.hijas(Some(p)).any(|h| h.es_puente() && de_bajada(h) && !aisla(h)) {
+            return Some(puente.grupo);
+        }
+        actual = puente.padre;
+    }
+    // Funciones del mismo aparato (y la física de una virtual).
+    let bits = acs::RR | acs::CR;
+    let propia = acs_habilitado(f, bits);
+    let d = f.direccion;
+    let hermana = v.todas().find(|h| {
+        if h.indice == i || h.ida() || h.grupo == 0 {
+            return false;
+        }
+        let e = h.direccion;
+        let mismo = (e.segmento, e.bus, e.dispositivo) == (d.segmento, d.bus, d.dispositivo)
+            || f.virtual_de == Some(h.indice)
+            || (f.virtual_de.is_some() && f.virtual_de == h.virtual_de);
+        mismo && !(propia && acs_habilitado(h, bits))
+    });
+    if let Some(h) = hermana {
+        return Some(h.grupo);
+    }
+    // Alias ante la IOMMU.
+    v.todas()
+        .find(|h| {
+            h.indice != i
+                && !h.ida()
+                && h.grupo != 0
+                && h.direccion.segmento == d.segmento
+                && (h.id_solicitante == f.id_solicitante
+                    || h.direccion.id_aparato() == f.id_solicitante
+                    || h.id_solicitante == d.id_aparato())
+        })
+        .map(|h| h.grupo)
 }

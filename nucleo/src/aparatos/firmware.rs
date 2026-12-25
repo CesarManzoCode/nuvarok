@@ -26,7 +26,7 @@ const PASO_NS: u64 = 100_000;
 
 /// Quita al firmware cada controlador USB, lo detiene y le apaga el bus
 /// maestro. Va después de la enumeración y antes de encender la IOMMU.
-pub(super) fn quitar_controladores(funciones: &[Funcion]) {
+pub(super) fn quitar_controladores<'a>(funciones: impl IntoIterator<Item = &'a Funcion>) {
     for f in funciones {
         if f.del_sistema || f.clase != 0x0C || f.subclase != 0x03 {
             continue;
@@ -50,7 +50,7 @@ struct Registros {
 
 impl Registros {
     fn mapear(f: &Funcion, nombre: &str) -> Option<Registros> {
-        let bar = &f.bars[0];
+        let bar = &f.bars()[0];
         if !matches!(bar.tipo, TipoBar::Memoria32 | TipoBar::Memoria64) || bar.direccion == 0 || bar.tamano == 0 {
             crate::aviso!("aparatos: {} {}: sin BAR0 de memoria; no se pudo quitar al firmware", f.direccion, nombre);
             return None;
@@ -259,7 +259,7 @@ fn uhci(f: &Funcion) {
     // SMI y emulación apagadas, estados borrados.
     f.escribir16(LEGSUP, 0x8F00);
     let traspaso = if legsup & 0x00BF != 0 { "el firmware lo tenía; se le quitó" } else { "el firmware no lo tenía" };
-    let bar = &f.bars[4];
+    let bar = &f.bars()[4];
     if bar.tipo != TipoBar::Es || bar.direccion == 0 || bar.direccion > 0xFFE0 {
         crate::aviso!("aparatos: {} {}: {}; sin BAR4 de E/S, no se pudo detener", f.direccion, NOMBRE, traspaso);
         return;

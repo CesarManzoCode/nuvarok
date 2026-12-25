@@ -420,6 +420,7 @@ pub(super) fn preparar(funciones: &mut [Funcion]) -> Option<Preparacion> {
         }
     }
     anotar_funciones(funciones, &ivrs, &unidades, &origen, &segmentos);
+    recordar_alias(&ivrs);
     Some(Preparacion { ivrs, unidades, origen, segmentos })
 }
 
@@ -476,11 +477,12 @@ fn anotar_funciones(funciones: &mut [Funcion], ivrs: &Ivrs, unidades: &[Unidad],
     for i in 0..funciones.len() {
         let d = funciones[i].direccion;
         let solicitante = funciones[i].id_solicitante;
-        funciones[i].comparte_solicitante = funciones.iter().enumerate().any(|(j, g)| {
+        let comparte = funciones.iter().enumerate().any(|(j, g)| {
             j != i
                 && g.direccion.segmento == d.segmento
                 && (g.id_solicitante == solicitante || g.direccion.id_aparato() == solicitante)
         });
+        funciones[i].fijar_comparte(comparte);
     }
 }
 
@@ -494,7 +496,7 @@ fn alias_por_topologia(funciones: &[Funcion], i: usize) -> Option<u16> {
     while let Some(p) = actual {
         let puente = &funciones[p];
         if puente.caps.pcie.is_some() && puente.caps.tipo_puerto == PCIE_A_PCI {
-            if let Some((secundario, _)) = puente.buses_puente {
+            if let Some((secundario, _)) = puente.buses_puente() {
                 alias = Some(u16::from(secundario) << 8);
             }
         } else if puente.caps.pcie.is_none() {
@@ -809,4 +811,49 @@ fn sondear(indice: usize) {
 /// Unidad por índice (`InfoAparato::iommu` - 1).
 pub fn unidad(indice: usize) -> Option<&'static Unidad> {
     unidades().get(indice)
+}
+
+// --- Funciones que llegan después del arranque -----------------------------------------------
+
+/// Alias de la IVRS: (segmento, desde, hasta, alias).
+static ALIAS: Una<Vec<(u16, u16, u16, u16)>> = Una::new();
+
+fn recordar_alias(ivrs: &Ivrs) {
+    let lista = ivrs
+        .unidades
+        .iter()
+        .flat_map(|u| u.rangos.iter().filter_map(move |r| r.alias.map(|a| (u.segmento, r.desde, r.hasta, a))))
+        .collect();
+    let _ = ALIAS.iniciar(lista);
+    let _ = REGISTROS.iniciar(ivrs.unidades.iter().map(|u| (u.base, u.base.saturating_add(LARGO_REGISTROS - 1))).collect());
+}
+
+/// Lo más que ocupan los registros de una unidad (con contadores: 512 KiB).
+const LARGO_REGISTROS: u64 = 512 * 1024;
+static REGISTROS: Una<Vec<(u64, u64)>> = Una::new();
+
+/// Direcciones físicas de los registros de las unidades (inicio, último
+/// byte): ahí no va ningún BAR.
+pub(super) fn registros_fisicos() -> &'static [(u64, u64)] {
+    REGISTROS.intentar_obtener().map_or(&[], |v| v.as_slice())
+}
+
+/// Unidad y DeviceID ante la IOMMU de una función que apareció después del
+/// arranque (`topologia`: el que le impone un puente a PCI convencional). Su
+/// entrada en la tabla ya existe y está bloqueada desde el arranque.
+pub(super) fn anotar_tardia(d: Direccion, topologia: Option<u16>) -> (Option<usize>, u16) {
+    let id = d.id_aparato();
+    let Some(s) = segmento(d.segmento) else {
+        return (None, id);
+    };
+    let alias = ALIAS
+        .intentar_obtener()
+        .and_then(|l| l.iter().find(|a| a.0 == d.segmento && a.1 <= id && id <= a.2))
+        .map(|a| a.3);
+    let solicitante = alias.or(topologia).unwrap_or(id);
+    let unidad = match s.unidad_de[usize::from(solicitante)] {
+        0 => unidades().iter().position(|u| u.segmento == d.segmento),
+        n => Some(usize::from(n) - 1),
+    };
+    (unidad, solicitante)
 }

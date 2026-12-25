@@ -61,8 +61,10 @@ pub(super) struct EstadoFuncion {
     pub bars: [Option<Weak<ObjetoMemoria>>; 6],
     /// Puertos de BAR de E/S habilitados (a quien los pidió con el aparato).
     pub puertos: Vec<PuertosEntregados>,
-    /// Dejó de responder (ver `presencia`): no se entrega hasta que vuelva.
+    /// Dejó de responder (ver `caliente`): no se entrega hasta que vuelva.
     pub retirado: bool,
+    /// Se va a expulsar o a quitar: no se entrega.
+    pub saliendo: bool,
     /// El objeto `Aparato` de la entrega en curso (para su señal `RETIRADO`).
     pub objeto: Option<Weak<Aparato>>,
 }
@@ -80,19 +82,25 @@ impl EstadoFuncion {
             bars: [const { None }; 6],
             puertos: Vec::new(),
             retirado: false,
+            saliendo: false,
             objeto: None,
         }
     }
 
-    /// La entrega `aparato` sigue en curso y no se está reiniciando.
+    /// La entrega `aparato` sigue en curso, el aparato responde y no se está
+    /// reiniciando. `NoEncontrado` si se fue: en su dirección puede haber otro.
     pub(super) fn vigente(&self, aparato: u64) -> Result<(), Error> {
+        if self.entregado && self.aparato == aparato && self.retirado {
+            return Err(Error::NoEncontrado);
+        }
         if !self.entregado || self.aparato != aparato || self.reiniciando {
             return Err(Error::EstadoIncorrecto);
         }
         Ok(())
     }
 
-    fn bar_viva(&self) -> bool {
+    /// Alguien tiene todavía la memoria de alguno de sus BAR.
+    pub(super) fn bar_viva(&self) -> bool {
         self.bars.iter().any(|b| b.as_ref().is_some_and(|w| w.strong_count() > 0))
     }
 }
@@ -111,7 +119,7 @@ impl Aparato {
     }
 
     pub fn funcion(&self) -> &'static Funcion {
-        // El objeto solo existe para funciones del registro, que no cambia.
+        // El objeto solo existe para funciones publicadas, que no se liberan.
         funcion(self.indice).expect("aparatos: un Aparato apunta a una función que no existe")
     }
 
@@ -182,7 +190,7 @@ impl Aparato {
         if n >= f.cantidad_bars() {
             return Err(Error::FueraDeRango);
         }
-        let bar = f.bars[n];
+        let bar = f.bars()[n];
         if matches!(bar.tipo, TipoBar::Ninguno | TipoBar::Superior) {
             return Err(Error::NoEncontrado);
         }
@@ -215,6 +223,10 @@ impl Aparato {
         memoria.fijar_cache(cache)?;
         let mut est = f.estado.lock();
         est.vigente(self.id)?;
+        if f.bars()[n].direccion != bar.direccion {
+            // Se movió mientras tanto (fue de una entrega que ya terminó).
+            return Err(Error::EstadoIncorrecto);
+        }
         if let Some(m) = est.bars[n].as_ref().and_then(Weak::upgrade) {
             return Ok((Some(m), bar.tamano));
         }
@@ -284,7 +296,7 @@ impl Aparato {
         }
         // Una función que la IOMMU ve con el DeviceID de otra comparte su
         // dominio (si esa ya tiene uno).
-        let compartido = if f.comparte_solicitante { dominio_de_alias(f) } else { None };
+        let compartido = if f.comparte_solicitante() { dominio_de_alias(f) } else { None };
         let dominio = match compartido {
             Some(d) => d,
             None => DominioDma::para(f)?,
@@ -420,8 +432,11 @@ fn bits_del_nucleo(f: &Funcion, registro: u16) -> u8 {
                 if registro == control {
                     return 0b1110_0000;
                 }
+                // El tamaño de lectura (bits 14:12) es del dueño, salvo que el
+                // camino cargue más de lo que la función admite: entonces lo
+                // limita el núcleo para que no le llegue una terminación mayor.
                 if registro == control + 1 {
-                    return 0b1000_0000;
+                    return if f.lectura_limitada.load(core::sync::atomic::Ordering::Relaxed) { 0b1111_0000 } else { 0b1000_0000 };
                 }
             }
             // AER: estados, máscaras y severidad (0x04..0x18) y, en un puerto
@@ -452,9 +467,9 @@ fn bits_del_nucleo(f: &Funcion, registro: u16) -> u8 {
 /// `true` si otra función que no es de este aparato tiene un BAR en
 /// `[base, fin)`.
 fn comparte_pagina(f: &Funcion, base: u64, fin: u64) -> bool {
-    funciones().iter().any(|g| {
+    funciones().any(|g| {
         !core::ptr::eq(g, f)
-            && g.bars[..g.cantidad_bars()].iter().any(|b| {
+            && g.bars()[..g.cantidad_bars()].iter().any(|b| {
                 b.es_memoria() && b.asignado() && b.direccion < fin && base < b.direccion + b.tamano
             })
     })
@@ -462,8 +477,7 @@ fn comparte_pagina(f: &Funcion, base: u64, fin: u64) -> bool {
 
 /// Dominio de otra función entregada con la que `f` comparte DeviceID.
 fn dominio_de_alias(f: &Funcion) -> Option<Arc<DominioDma>> {
-    let g = grupo(f.grupo)?;
-    g.miembros.iter().filter_map(|&i| funcion(i)).find_map(|otra| {
+    funciones().filter(|g| g.grupo == f.grupo).find_map(|otra| {
         if core::ptr::eq(otra, f) {
             return None;
         }
@@ -491,10 +505,10 @@ pub(crate) fn entregar(indice: usize, proceso: &Arc<Proceso>) -> Result<Arc<Apar
             return Err(Error::Ocupado);
         }
         let mut est = f.estado.lock();
-        if est.retirado {
+        if est.retirado || f.ida() {
             return Err(Error::NoEncontrado);
         }
-        if est.entregado || est.reiniciando {
+        if est.entregado || est.reiniciando || est.saliendo {
             return Err(Error::Ocupado);
         }
         if est.bar_viva() {
@@ -572,8 +586,9 @@ fn soltar(f: &'static Funcion, aparato: u64) {
     // función entregada que la IOMMU ve con el mismo DeviceID. Mientras tanto
     // el dominio viejo sigue vivo (se tiene su referencia) y el bus maestro
     // está apagado.
-    if dominio.as_ref().is_some_and(|d| d.traduccion().is_some()) {
-        let otro = if f.comparte_solicitante { dominio_de_alias(f) } else { None };
+    // De una función ida ya se encargó `caliente`: su DeviceID es de otra.
+    if !f.ida() && dominio.as_ref().is_some_and(|d| d.traduccion().is_some()) {
+        let otro = if f.comparte_solicitante() { dominio_de_alias(f) } else { None };
         if let Err(e) = iommu::poner_dominio(f, otro.as_ref().and_then(|d| d.traduccion()).map(|t| &**t)) {
             crate::error!(
                 "aparatos: no se confirmó el cambio de {} en la IOMMU al soltarlo ({:?}); su bus maestro queda apagado",
@@ -596,18 +611,48 @@ fn soltar(f: &'static Funcion, aparato: u64) {
         dueno.entregadas = dueno.entregadas.saturating_sub(1);
     }
     crate::info!("aparatos: {} soltado por el proceso {}", f.direccion, proceso);
-    presencia::avisar(evento_aparato::SOLTADO, f.direccion, ids(f), 0, proceso);
+    if !f.ida() {
+        presencia::avisar(evento_aparato::SOLTADO, f.direccion, ids(f), 0, proceso);
+    }
+    super::caliente::soltada(f);
+}
+
+/// Otro aparato va a ocupar el lugar de `f` (o su función virtual se deshizo):
+/// corta todo lo que la unía al hardware. Quien la tenga conserva su manija,
+/// que ya solo da errores, y su BAR mapeado, que nadie más recibe mientras lo
+/// tenga. No duerme.
+pub(super) fn desligar(f: &'static Funcion) {
+    let (dominio, objeto) = {
+        let mut est = f.estado.lock();
+        est.retirado = true;
+        // Desde aquí ningún acceso suyo llega al bus: en su dirección puede
+        // responder ya el aparato nuevo.
+        f.marcar_ida(true);
+        interrupcion::revocar_todas(f, &mut est);
+        (est.dominio.take(), est.objeto.as_ref().and_then(Weak::upgrade))
+    };
+    if dominio.as_ref().is_some_and(|d| d.traduccion().is_some())
+        && let Err(e) = iommu::poner_dominio(f, None)
+    {
+        crate::error!("aparatos: no se confirmó en la IOMMU el retiro de {} ({:?})", f.direccion, e);
+    }
+    drop(dominio);
+    if let Some(a) = objeto {
+        a.senales().activar(comun::llamadas::senales::RETIRADO);
+    }
 }
 
 // --- Reinicio ----------------------------------------------------------------------------
 
-/// Configuración que un reinicio borra (también la que `presencia` guarda
-/// al arrancar para una función que vuelve).
+/// Configuración que un reinicio borra (también la que se guarda al arrancar
+/// o al repartirle recursos, para una función que vuelve).
 pub(super) struct ConfigGuardada {
     cabecera: [u32; 16],
     control_aparato: u16,
     control_enlace: u16,
     control_aparato_2: u16,
+    /// Control de cada BAR redimensionable (en el orden de la capacidad).
+    tamanos: [u32; 6],
 }
 
 impl ConfigGuardada {
@@ -624,12 +669,20 @@ impl ConfigGuardada {
             ),
             None => (0, 0, 0),
         };
-        ConfigGuardada { cabecera, control_aparato, control_enlace, control_aparato_2 }
+        ConfigGuardada {
+            cabecera,
+            control_aparato,
+            control_enlace,
+            control_aparato_2,
+            tamanos: super::redimension::leer_tamanos(f),
+        }
     }
 
     /// Vuelve a escribir BAR, ROM, línea de caché, latencia, línea de
     /// interrupción y controles PCIe; el comando al final.
     pub(super) fn restaurar(&self, f: &Funcion) {
+        // El tamaño de los BAR redimensionables va antes que su dirección.
+        super::redimension::reponer_tamanos(f, &self.tamanos);
         for i in 4..16usize {
             f.escribir32(4 * i as u16, self.cabecera[i]);
         }
@@ -648,10 +701,16 @@ impl ConfigGuardada {
     }
 }
 
+/// La función contesta a la configuración. Una función virtual lee todo unos
+/// en su fabricante por especificación: se mira su clase, que copia de la física.
+pub(super) fn responde(f: &Funcion) -> bool {
+    if f.virtual_de.is_some() { f.leer32(reg::REVISION) != u32::MAX } else { !matches!(f.leer16(reg::FABRICANTE), 0xFFFF | 0x0001) }
+}
+
 /// Espera a que la función vuelva a responder a la configuración.
 fn esperar_lista(f: &Funcion) -> Result<(), Error> {
     let mut esperado = 0;
-    while f.leer16(reg::FABRICANTE) == 0xFFFF {
+    while !responde(f) {
         if esperado >= PLAZO_LISTO_NS {
             crate::error!("aparatos: {} no volvió a responder después del reinicio", f.direccion);
             return Err(Error::Hardware);
@@ -708,8 +767,8 @@ fn reiniciar_bus(f: &'static Funcion) -> Result<(), Error> {
     let p = funcion(padre).ok_or(Error::NoSoportado)?;
     let dueno = f.estado.lock().proceso;
     let mut debajo: Vec<&'static Funcion> = Vec::new();
-    for (i, g) in funciones().iter().enumerate() {
-        if desciende_de(i, padre) {
+    for g in funciones() {
+        if desciende_de(g.indice, padre) {
             debajo.try_reserve(1).map_err(|_| Error::SinMemoria)?;
             debajo.push(g);
         }
