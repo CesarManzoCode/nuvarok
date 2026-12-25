@@ -8,11 +8,13 @@ pub use crate::edid::eld;
 use crate::edid::Edid;
 use crate::interfaz::Modo;
 use crate::tiempos::{self, Forma};
+use controlador::familias::video::{Codificacion, Colorimetria, MetadatosHdr, Transferencia};
 
 pub const TIPO_FABRICANTE: u8 = 0x81;
 pub const TIPO_AVI: u8 = 0x82;
 pub const TIPO_SPD: u8 = 0x83;
 pub const TIPO_AUDIO: u8 = 0x84;
+pub const TIPO_HDR: u8 = 0x87;
 
 /// Arma la cabecera y la suma: todos los bytes usados suman cero.
 fn cerrar(tipo: u8, version: u8, datos: &[u8]) -> [u8; 32] {
@@ -91,4 +93,79 @@ pub fn spd(fabricante: &str, producto: &str) -> [u8; 32] {
     // La fuente es una computadora.
     d[24] = 0x09;
     cerrar(TIPO_SPD, 1, &d)
+}
+
+/// AVI con la codificación y la colorimetría que se eligieron; lo demás, como
+/// `avi`. En `Automatica` y `Rgb` los valores van en RGB.
+pub fn avi_con(modo: &Modo, edid: Option<&Edid>, codificacion: Codificacion, colorimetria: Colorimetria) -> [u8; 32] {
+    let base = avi(modo, edid);
+    let mut d = [0u8; 14];
+    d[..13].copy_from_slice(&base[4..17]);
+    let ycc = match codificacion {
+        Codificacion::Automatica | Codificacion::Rgb => 0,
+        Codificacion::Ycc422 => 1,
+        Codificacion::Ycc444 => 2,
+        Codificacion::Ycc420 => 3,
+    };
+    d[0] |= ycc << 5;
+    if ycc != 0 {
+        // El rango de RGB no se aplica; el de YCbCr limitado es 0.
+        d[2] &= !(3 << 2);
+    }
+    let mut largo = 13;
+    let mut version = base[1];
+    let (norma, extendida) = match colorimetria {
+        Colorimetria::Normal => (0, 0),
+        Colorimetria::Bt601 => (1, 0),
+        Colorimetria::Bt709 => (2, 0),
+        Colorimetria::Bt2020 => (3, 6),
+        // La extendida 7 manda a la adicional, que es el byte 14 de la versión 4:
+        // P3 con blanco D65.
+        Colorimetria::DciP3 => {
+            d[13] = 0;
+            largo = 14;
+            version = 4;
+            (3, 7)
+        }
+    };
+    d[1] |= norma << 6;
+    d[2] |= extendida << 4;
+    cerrar(TIPO_AVI, version, &d[..largo])
+}
+
+/// Los metadatos estáticos de HDR (CTA-861.3); `None` dice que se volvió a SDR.
+pub fn hdr(m: Option<&MetadatosHdr>) -> [u8; 32] {
+    let mut d = [0u8; 26];
+    if let Some(m) = m {
+        d[0] = match m.transferencia {
+            Transferencia::Pq => 2,
+            Transferencia::Hlg => 3,
+        };
+        let puntos = m.primarios.iter().chain([&m.blanco]).flat_map(|&(x, y)| [x, y]);
+        let resto = [m.luminancia_maxima, m.luminancia_minima, m.maximo_contenido, m.maximo_promedio];
+        for (lugar, v) in d[2..].chunks_exact_mut(2).zip(puntos.chain(resto)) {
+            lugar.copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    cerrar(TIPO_HDR, 1, &d)
+}
+
+/// Los mismos metadatos como paquete secundario de DisplayPort.
+pub fn hdr_dp(m: Option<&MetadatosHdr>) -> ([u8; 4], [u8; 32]) {
+    let p = hdr(m);
+    let mut datos = [0u8; 32];
+    // La versión, el largo y los datos, sin la suma.
+    datos[0] = p[1];
+    datos[1] = p[2];
+    datos[2..28].copy_from_slice(&p[4..30]);
+    ([0, TIPO_HDR, 0x1d, 0x13 << 2], datos)
+}
+
+/// Un paquete de audio como paquete secundario de DisplayPort: su cabecera y
+/// sus datos, que son los mismos sin la suma. `revision` es la del monitor (0x12).
+pub fn audio_dp(canales: u8, asignacion: u8, revision: u8) -> ([u8; 4], [u8; 28]) {
+    let p = audio(canales, asignacion);
+    let mut datos = [0u8; 28];
+    datos.copy_from_slice(&p[4..]);
+    ([0, TIPO_AUDIO, 0x1b, (revision & 0x3f) << 2], datos)
 }
