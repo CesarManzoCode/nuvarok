@@ -138,6 +138,19 @@ impl Ventanas {
         }
     }
 
+    /// Vuelve a poner las que se movieron a otro lugar. Una que solo creció se
+    /// deja: por ella puede estar pasando algo en uso.
+    pub fn reponer_movidas(&self, p: &Funcion) {
+        let actuales = Ventanas::de(p);
+        for c in CLASES {
+            if let Some(v) = self.clase(c)
+                && !actuales.clase(c).is_some_and(|a| contiene(a, v))
+            {
+                poner_ventana(p, c, Some(v));
+            }
+        }
+    }
+
     /// Vuelve a escribir las tres ventanas.
     pub fn reponer(&self, p: &Funcion) {
         for c in CLASES {

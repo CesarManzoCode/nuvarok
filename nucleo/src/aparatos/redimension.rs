@@ -156,6 +156,13 @@ pub fn cambiar(d: Direccion, bar: usize, tamano: u64) -> Result<(), Error> {
     if viejo.tamano == tamano {
         return Ok(());
     }
+    // Los puentes de arriba, del más cercano a la raíz para abajo.
+    let mut arriba: Vec<(&'static Funcion, Ventanas)> = Vec::new();
+    let mut actual = f.padre.and_then(registro::funcion);
+    while let Some(p) = actual {
+        arriba.insert(0, (p, Ventanas::de(p)));
+        actual = p.padre.and_then(registro::funcion);
+    }
     let mut apartadas = Vec::new();
     let resultado = apartar(f, &mut apartadas).and_then(|()| {
         let control = f.leer32(registro + 4);
@@ -168,6 +175,9 @@ pub fn cambiar(d: Direccion, bar: usize, tamano: u64) -> Result<(), Error> {
         let hecho = acomodar(f, bar, viejo, tamano, &mut apartadas);
         if hecho.is_err() {
             f.escribir32(registro + 4, control);
+            for (p, ventanas) in &arriba {
+                ventanas.reponer_movidas(p);
+            }
             for a in &apartadas {
                 a.f.fijar_bars(a.bars);
                 a.ventanas.reponer(a.f);

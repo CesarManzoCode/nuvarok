@@ -33,7 +33,7 @@ use core::mem::size_of;
 
 use administrador::{
     EntradaAparato, EventoAparato, LARGO_RUTA, MAX_ENTRADAS_RESPUESTA, NOMBRE_CANAL, Peticion, RESINCRONIZADO,
-    Respuesta, bytes_de, estado, fijar_texto, leer, nombres, operacion, rutas, texto,
+    Respuesta, bytes_de, estado, fijar_texto, leer, nombres_al_dia, operacion, rutas, texto,
 };
 use biblioteca as nv;
 use nv::canal::Peticion as PeticionCanal;
@@ -76,6 +76,9 @@ struct Servicio {
     generacion: u64,
     siguiente_clave: u64,
     desconocidos: u32,
+    /// (ruta, nombre) de todo lo que hubo desde el arranque: un nombre no cambia
+    /// ni pasa a otro aparato, y quien vuelve a su lugar recupera el suyo.
+    conocidos: Vec<(String, String)>,
 }
 
 fn principal(mut inicio: Inicio) -> i64 {
@@ -118,14 +121,15 @@ impl Servicio {
             generacion,
             siguiente_clave: PRIMERA_CLAVE_CONEXION,
             desconocidos: 0,
+            conocidos: Vec::new(),
         };
         servicio.leer_lista().map_err(|e| ("AparatoEnumerar", e))?;
         servicio.agregar_conexion(canal, None).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         Ok(servicio)
     }
 
-    /// Lee la lista del núcleo y le pone rutas y nombres. Conserva los dueños
-    /// por dirección y los aparatos desconocidos.
+    /// Lee la lista del núcleo y le pone rutas y nombres. Conserva los nombres
+    /// ya dados, los dueños por dirección y los aparatos desconocidos.
     fn leer_lista(&mut self) -> Result<(), Error> {
         let mut infos: Vec<InfoAparato> = Vec::new();
         let mut indice = 0u32;
@@ -138,7 +142,12 @@ impl Servicio {
             indice += 1;
         }
         let rutas = rutas(&infos);
-        let nombres = nombres(&infos, &rutas);
+        let nombres = nombres_al_dia(&infos, &rutas, &self.conocidos);
+        for par in rutas.iter().cloned().zip(nombres.iter().cloned()) {
+            if !self.conocidos.contains(&par) {
+                self.conocidos.push(par);
+            }
+        }
         let mut lista = Vec::with_capacity(infos.len());
         let mut duenos = Vec::with_capacity(infos.len());
         for (k, info) in infos.iter().enumerate() {
@@ -152,6 +161,9 @@ impl Servicio {
                 interfaz: info.interfaz,
                 estado: 0,
                 grupo: info.grupo,
+                subsistema_fabricante: info.subsistema_fabricante,
+                subsistema: info.subsistema,
+                revision: info.revision,
                 ..EntradaAparato::default()
             };
             if info.entregado != 0 {
@@ -174,7 +186,8 @@ impl Servicio {
             duenos.push(dueno);
         }
         for (i, e) in self.lista.iter().enumerate() {
-            if e.desconocido() {
+            // Uno desconocido que el núcleo pudo registrar ya está arriba.
+            if e.desconocido() && !infos.iter().any(|x| x.direccion == e.direccion) {
                 lista.push(*e);
                 duenos.push(self.duenos.get(i).copied().unwrap_or(0));
             }
@@ -242,7 +255,7 @@ impl Servicio {
             self.repartir(&resumen);
         }
         self.generacion = generacion;
-        let indice = self.aplicar(evento, direccion, ids, proceso);
+        let indice = self.aplicar(evento, direccion, ids, detalle, proceso);
         let aparato = match indice.and_then(|i| self.lista.get(i)) {
             Some(e) => *e,
             None => {
@@ -251,9 +264,9 @@ impl Servicio {
                 e
             }
         };
-        if evento == evento_aparato::DESCONOCIDO_RETIRADO
-            && let Some(i) = indice
-        {
+        // Lo que salió del registro del núcleo ya no vuelve: sale de la lista.
+        let sale = evento == evento_aparato::DESCONOCIDO_RETIRADO || (evento == evento_aparato::RETIRADO && detalle & 1 != 0);
+        if sale && let Some(i) = indice {
             self.lista.remove(i);
             self.duenos.remove(i);
         }
@@ -262,10 +275,15 @@ impl Servicio {
     }
 
     /// Aplica un aviso a la lista; devuelve el índice del aparato afectado.
-    fn aplicar(&mut self, evento: u32, direccion: u32, ids: u32, proceso: u64) -> Option<usize> {
+    fn aplicar(&mut self, evento: u32, direccion: u32, ids: u32, detalle: u32, proceso: u64) -> Option<usize> {
         match evento {
             evento_aparato::RETIRADO => {
                 let i = self.buscar_direccion(direccion, false)?;
+                let e = &self.lista[i];
+                if detalle & 1 != 0 && u32::from(e.fabricante) | (u32::from(e.aparato) << 16) != ids {
+                    // La lista ya se leyó con el aparato que ocupó su lugar.
+                    return None;
+                }
                 self.lista[i].estado |= estado::RETIRADO;
                 Some(i)
             }
@@ -287,7 +305,25 @@ impl Servicio {
                 self.duenos[i] = 0;
                 Some(i)
             }
-            evento_aparato::RANURA => self.buscar_direccion(direccion, false),
+            evento_aparato::RANURA | evento_aparato::PEDIDO_EXPULSION | evento_aparato::EXPULSION_CANCELADA => {
+                self.buscar_direccion(direccion, false)
+            }
+            evento_aparato::NUEVO => {
+                let esta = |s: &Servicio| {
+                    s.buscar_direccion(direccion, false).filter(|&i| {
+                        let e = &s.lista[i];
+                        !e.retirado() && u32::from(e.fabricante) | (u32::from(e.aparato) << 16) == ids
+                    })
+                };
+                // Una tarjeta avisa cada una de sus funciones: la primera
+                // lectura ya las trae todas.
+                if esta(self).is_none()
+                    && let Err(e) = self.leer_lista()
+                {
+                    eprintln!("administrador: no se pudo leer la lista con el aparato nuevo {:#x}: {} ({:?})", direccion, e.nombre(), e);
+                }
+                esta(self)
+            }
             evento_aparato::DESCONOCIDO => {
                 if let Some(i) = self.buscar_direccion(direccion, true) {
                     self.lista[i].fabricante = ids as u16;

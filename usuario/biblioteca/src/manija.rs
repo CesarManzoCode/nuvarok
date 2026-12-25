@@ -19,7 +19,7 @@ use core::slice;
 
 use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores, InfoAparato,
-    InfoEnergia, InfoGrupo, InfoHilo, InfoManija, InfoPantalla, InfoProceso, InfoRegion, Instante,
+    InfoBarRedimensionable, InfoFuncionesVirtuales, InfoRanura, InfoEnergia, InfoGrupo, InfoHilo, InfoManija, InfoPantalla, InfoProceso, InfoRegion, Instante,
     MedicionesCpu, MedicionesSistema, ModoInterrupcion, PruebaDepurador, OperacionMemoria, OperacionPaginador,
     PlataformaInterrupcion, PoliticaFrecuencia, RegistrosDepuracion, RegistrosGenerales,
     SalidaInvitado, TipoObjeto, TipoRecurso, derechos, propiedad, GuidEfi, InfoVariablesEfi, ContadoresErrores, EstadoAer,
@@ -1068,6 +1068,42 @@ impl Aparato {
     /// Información del aparato PCI número `indice` (desde 0); `NoEncontrado` al terminar.
     pub fn enumerar(recurso: &Recurso, indice: u32) -> Result<InfoAparato, Error> {
         llamada::aparato_enumerar(recurso.en_bruto(), indice)
+    }
+
+    /// La ranura número `indice` (desde 0); `NoEncontrado` al terminar.
+    pub fn enumerar_ranura(recurso: &Recurso, indice: u32) -> Result<InfoRanura, Error> {
+        llamada::aparato_ranura(recurso.en_bruto(), interfaz::operacion_ranura::ENUMERAR, indice, 0, 0)
+    }
+
+    /// Manda la ranura `direccion` (`operacion_ranura::*`). Apagar y expulsar
+    /// avisan a los dueños y los esperan hasta `plazo`; con `forzar` se hace
+    /// aunque no suelten.
+    pub fn mandar_ranura(recurso: &Recurso, direccion: u32, operacion: u32, plazo: Instante, forzar: bool) -> Result<InfoRanura, Error> {
+        let opciones = if forzar { interfaz::RANURA_FORZAR } else { 0 };
+        llamada::aparato_ranura(recurso.en_bruto(), operacion, direccion, plazo, opciones)
+    }
+
+    /// Tamaños que admite un BAR redimensionable de la función `direccion`.
+    pub fn tamanos_bar(recurso: &Recurso, direccion: u32, bar: u32) -> Result<InfoBarRedimensionable, Error> {
+        llamada::aparato_bar_tamano(recurso.en_bruto(), direccion, bar, 0)
+    }
+
+    /// Cambia el tamaño de un BAR de una función que nadie tiene.
+    pub fn cambiar_tamano_bar(recurso: &Recurso, direccion: u32, bar: u32, tamano: u64) -> Result<InfoBarRedimensionable, Error> {
+        if tamano == 0 {
+            return Err(Error::ArgumentoInvalido);
+        }
+        llamada::aparato_bar_tamano(recurso.en_bruto(), direccion, bar, tamano)
+    }
+
+    /// Funciones virtuales (SR-IOV) de la función física `direccion`.
+    pub fn virtuales(recurso: &Recurso, direccion: u32) -> Result<InfoFuncionesVirtuales, Error> {
+        llamada::aparato_virtuales(recurso.en_bruto(), direccion, interfaz::CONSULTAR_VIRTUALES)
+    }
+
+    /// Deja `cantidad` funciones virtuales en la función física `direccion`.
+    pub fn fijar_virtuales(recurso: &Recurso, direccion: u32, cantidad: u16) -> Result<InfoFuncionesVirtuales, Error> {
+        llamada::aparato_virtuales(recurso.en_bruto(), direccion, u64::from(cantidad))
     }
 
     /// Suscribe el puerto a los avisos de aparatos (`paquete::APARATO`) con

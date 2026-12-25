@@ -241,6 +241,9 @@ tabla_de_llamadas! {
     MedicionAnotar => medicion::medicion_anotar,
     MedicionLeer => medicion::medicion_leer,
     MedicionLlamadas => medicion::medicion_llamadas,
+    AparatoRanura => aparatos::aparato_ranura,
+    AparatoBarTamano => aparatos::aparato_bar_tamano,
+    AparatoVirtuales => aparatos::aparato_virtuales,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -281,6 +284,9 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::AparatoDominioDma,
     Llamada::AparatoBusMaestro,
     Llamada::AparatoReiniciar,
+    Llamada::AparatoRanura,
+    Llamada::AparatoBarTamano,
+    Llamada::AparatoVirtuales,
     Llamada::DominioFijar,
     Llamada::InterrupcionPlataforma,
     Llamada::PuertosEs,

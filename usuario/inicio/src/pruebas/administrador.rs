@@ -335,6 +335,9 @@ fn evento_nombre(evento: u32) -> &'static str {
         evento_aparato::RANURA => "RANURA",
         evento_aparato::DESCONOCIDO => "DESCONOCIDO",
         evento_aparato::DESCONOCIDO_RETIRADO => "DESCONOCIDO_RETIRADO",
+        evento_aparato::NUEVO => "NUEVO",
+        evento_aparato::PEDIDO_EXPULSION => "PEDIDO_EXPULSION",
+        evento_aparato::EXPULSION_CANCELADA => "EXPULSION_CANCELADA",
         administrador::RESINCRONIZADO => "RESINCRONIZADO",
         _ => "?",
     }

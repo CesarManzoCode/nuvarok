@@ -19,7 +19,7 @@ use core::sync::atomic::AtomicU32;
 pub use comun::llamadas::Error;
 use comun::llamadas::{
     self as interfaz, ArgumentosProceso, Cache, ClasePlanificacion, ConfigContadores, ContadoresErrores, EstadoAer,
-    ElementoEspera, EstadoHuesped, GuidEfi, InfoAparato, InfoEnergia, InfoGrupo, InfoHilo,
+    ElementoEspera, EstadoHuesped, GuidEfi, InfoAparato, InfoBarRedimensionable, InfoEnergia, InfoFuncionesVirtuales, InfoRanura, InfoGrupo, InfoHilo,
     EventoSeguridad, InfoPilaSombra, InfoRespaldo, InfoSeguridad, PedidoRespaldo, PoliticaRespaldo, ResultadoRespaldo,
     InfoManija, InfoPantalla, InfoProceso, InfoRegion, InfoVariablesEfi, Instante, Llamada,
     LlamadaCanal, ManijaEnMensaje, MarcoAviso, MedicionesCpu, MedicionesSistema, ModoInterrupcion,
@@ -1572,6 +1572,38 @@ pub fn aparato_enumerar(recurso: Bruta, indice: u32) -> Result<InfoAparato, Erro
         dir_mut(&mut info)
     )
     .nada()?;
+    Ok(info)
+}
+
+/// Consulta o manda una ranura (`operacion_ranura::*`). `clave` es el índice en
+/// `ENUMERAR` y `InfoRanura::direccion` en las demás.
+pub fn aparato_ranura(recurso: Bruta, operacion: u32, clave: u32, plazo: Instante, opciones: u64) -> Result<InfoRanura, Error> {
+    let mut info = InfoRanura::default();
+    sys!(
+        Llamada::AparatoRanura,
+        recurso as u64,
+        operacion as u64,
+        clave as u64,
+        dir_mut(&mut info),
+        plazo as u64,
+        opciones
+    )
+    .nada()?;
+    Ok(info)
+}
+
+/// Consulta (`tamano` = 0) o cambia el tamaño de un BAR redimensionable.
+pub fn aparato_bar_tamano(recurso: Bruta, direccion: u32, bar: u32, tamano: u64) -> Result<InfoBarRedimensionable, Error> {
+    let mut info = InfoBarRedimensionable::default();
+    sys!(Llamada::AparatoBarTamano, recurso as u64, direccion as u64, bar as u64, tamano, dir_mut(&mut info)).nada()?;
+    Ok(info)
+}
+
+/// Consulta (`CONSULTAR_VIRTUALES`) o cambia cuántas funciones virtuales tiene
+/// una función física.
+pub fn aparato_virtuales(recurso: Bruta, direccion: u32, cantidad: u64) -> Result<InfoFuncionesVirtuales, Error> {
+    let mut info = InfoFuncionesVirtuales::default();
+    sys!(Llamada::AparatoVirtuales, recurso as u64, direccion as u64, cantidad, dir_mut(&mut info)).nada()?;
     Ok(info)
 }
 

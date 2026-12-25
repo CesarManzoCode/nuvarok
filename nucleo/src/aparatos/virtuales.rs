@@ -128,7 +128,7 @@ fn quitar(f: &Funcion, o: u16, hay: &[&'static Funcion]) -> Result<(), Error> {
         v.apagar_bus_maestro();
     }
     apagar(f, o);
-    for v in hay {
+    for &v in hay {
         caliente::sacar(v);
     }
     Ok(())
@@ -205,6 +205,10 @@ fn crear(f: &'static Funcion, o: u16, n: u16) -> Result<Vec<Funcion>, Error> {
         if b.tamano == 0 {
             k += 1;
             continue;
+        }
+        if !b.tamano.is_power_of_two() {
+            crate::error!("aparatos: el BAR{} de las virtuales de {} mide {:#x}, que no es potencia de 2", k, d, b.tamano);
+            return Err(Error::Hardware);
         }
         b.tamano = b.tamano.max(PAGINA);
         let todas = b.tamano.checked_mul(u64::from(n)).ok_or(Error::SinRecursos)?;

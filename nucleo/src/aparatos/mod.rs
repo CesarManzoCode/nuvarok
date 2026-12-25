@@ -26,7 +26,7 @@ pub mod pci;
 pub mod presencia;
 pub mod puertos;
 mod ranuras;
-mod redimension;
+pub mod redimension;
 mod registro;
 mod reparto;
 pub mod virtuales;
