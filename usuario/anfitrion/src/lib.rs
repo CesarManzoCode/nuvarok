@@ -14,6 +14,11 @@
 //! propio de cada uno (`main.rs`) y este anfitrión solo cambian quién los
 //! llama.
 //!
+//! Un manejador maneja los aparatos que conoce él mismo (`Manejador::usa`) y los
+//! que el catálogo de controladores asigna a una de sus familias
+//! (`Manejador::familias`): `Asignador` junta las dos cosas. Un aparato que
+//! algún manejador conoce por sí mismo no va a ningún otro.
+//!
 //! Esta biblioteca tiene la tabla de manejadores (`MANEJADORES`), con qué
 //! aparatos maneja cada uno, y `planificar`, que dice cuáles deben ir juntos;
 //! la usan `inicio` (para decidir qué lanza) y el programa `anfitrion`
@@ -28,6 +33,8 @@
 //! - Un `papel::CANAL` por manejador, con el nombre del canal de servicio de
 //!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`): por ahí
 //!   atiende a sus clientes. Solo corren los manejadores cuyo canal llega.
+//! - `papel::CANAL` de nombre `catalogo`: una conexión con el catálogo de
+//!   controladores, si alguno usa módulos (`Manejador::familias`).
 //! - Lo que cada uno pide además (`Manejador::recursos` como `papel::RECURSO`
 //!   y `Manejador::archivos` como `papel::PROGRAMA`): el anfitrión se lo da al
 //!   suyo.
@@ -38,11 +45,17 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use administrador::EntradaAparato;
 use biblioteca as nv;
+use controlador::Identidad;
+use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::red::Red;
+use controlador::modulo::Familia;
 use nv::interfaz::TipoRecurso;
+use nv::sinc::Mutex;
 use nv::{Canal, Memoria, Recurso, eprintln};
 
 /// Nombre del canal con el administrador de aparatos en el mensaje inicial.
@@ -52,8 +65,72 @@ pub const NOMBRE_PROCESO: &str = "anfitrion";
 /// Nombre del archivo del anfitrión en el paquete de arranque.
 pub const ARCHIVO: &str = "anfitrion.elf";
 
-/// Dice si un manejador maneja un aparato de la lista del administrador.
+/// Dice si un manejador conoce por sí mismo un aparato de la lista del
+/// administrador, sin módulo.
 pub type Usa = fn(&EntradaAparato) -> bool;
+
+/// Dice si un aparato lo maneja este mismo proceso.
+pub type Propios = Arc<dyn Fn(&EntradaAparato) -> bool + Send + Sync>;
+
+/// Cuándo se lanza un manejador.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cuando {
+    /// En todo arranque: hay quien lo usa aunque no tenga ningún aparato.
+    Siempre,
+    /// Solo si hay un aparato para él, al arrancar o cuando aparezca.
+    ConAparato,
+}
+
+/// Cuántas respuestas del catálogo se recuerdan.
+const MAX_VISTOS: usize = 512;
+
+/// A qué manejador le toca cada aparato: la tabla y el catálogo.
+#[derive(Default)]
+pub struct Asignador {
+    catalogo: Option<Arc<Catalogo>>,
+    /// La familia que dijo el catálogo para cada identidad.
+    vistos: Mutex<Vec<(Identidad, Option<String>)>>,
+}
+
+impl Asignador {
+    /// Sin catálogo, solo cuenta lo que cada manejador conoce por sí mismo.
+    pub fn nuevo(catalogo: Option<Arc<Catalogo>>) -> Asignador {
+        Asignador { catalogo, vistos: Mutex::new(Vec::new()) }
+    }
+
+    /// La familia del módulo que el catálogo le da a un aparato.
+    fn familia(&self, e: &EntradaAparato) -> Option<String> {
+        let catalogo = self.catalogo.as_ref()?;
+        let id = e.identidad();
+        if let Some((_, f)) = self.vistos.tomar().iter().find(|(i, _)| *i == id) {
+            return f.clone();
+        }
+        let familia = match catalogo.candidatos(&id) {
+            Ok(lista) => lista.into_iter().next().map(|c| c.familia),
+            Err(f) => {
+                eprintln!("{}: no se sabe qué controlador le toca: {}", id.describir(), f);
+                return None;
+            }
+        };
+        let mut vistos = self.vistos.tomar();
+        if vistos.len() < MAX_VISTOS {
+            vistos.push((id, familia.clone()));
+        }
+        familia
+    }
+
+    /// Si el manejador `indice` de la tabla maneja este aparato.
+    pub fn maneja(&self, indice: usize, e: &EntradaAparato) -> bool {
+        let m = &MANEJADORES[indice];
+        if (m.usa)(e) {
+            return true;
+        }
+        if m.familias.is_empty() || e.desconocido() || MANEJADORES.iter().any(|otro| (otro.usa)(e)) {
+            return false;
+        }
+        self.familia(e).is_some_and(|f| m.familias.contains(&f.as_str()))
+    }
+}
 
 /// Lo que el anfitrión da a un manejador además de su canal y su conexión con
 /// el administrador: lo que lo une con otro manejador de su mismo proceso y lo
@@ -66,6 +143,8 @@ pub struct Enlaces {
     /// Para un manejador que es servidor de otros: los extremos de las
     /// conexiones que sus clientes del mismo proceso usan con él.
     pub clientes: Vec<Canal>,
+    /// La conexión con el catálogo, para un manejador con `familias`.
+    pub catalogo: Option<Arc<Catalogo>>,
     /// Los recursos de `Manejador::recursos` que llegaron, por su nombre.
     pub recursos: Vec<(String, Recurso)>,
     /// Los archivos del paquete de arranque de `Manejador::archivos`.
@@ -83,8 +162,12 @@ pub struct Manejador {
     /// Con qué nombre de canal pide su programa propio la conexión con el
     /// administrador (`papel::CANAL`).
     pub canal_administrador: &'static str,
-    /// Qué aparatos de la lista maneja.
+    /// Qué aparatos de la lista conoce por sí mismo.
     pub usa: Usa,
+    /// De qué familias de módulos es (`controlador::familias`): maneja además
+    /// los aparatos que el catálogo asigna a ellas, y recibe una conexión con él.
+    pub familias: &'static [&'static str],
+    pub cuando: Cuando,
     /// Nombre del canal de servicio de otro manejador del que este es cliente
     /// (`usb` lo es de `red`, para registrar las interfaces RNDIS). Si ese
     /// otro corre en el mismo proceso, el anfitrión los une con un par de
@@ -98,20 +181,21 @@ pub struct Manejador {
     pub archivos: fn(&str) -> bool,
     /// Lo corre en el hilo que lo llama: canal de servicio, conexión con el
     /// administrador (si la hay), qué aparatos maneja el proceso entero
-    /// (la unión de los `usa` de todos los manejadores que corren juntos) y
-    /// sus enlaces con otros manejadores del proceso. Solo vuelve si el
-    /// servicio termina.
-    pub servir: fn(Canal, Option<Canal>, Vec<Usa>, Enlaces) -> i64,
+    /// (los de todos los manejadores que corren juntos) y sus enlaces con otros
+    /// manejadores del proceso. Solo vuelve si el servicio termina.
+    pub servir: fn(Canal, Option<Canal>, Propios, Enlaces) -> i64,
 }
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
-/// con los demás, se agrega aquí, con su `usa`.
+/// con los demás, se agrega aquí, con su `usa` y sus `familias`.
 pub static MANEJADORES: [Manejador; 5] = [
     Manejador {
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
         canal_administrador: disco::NOMBRE_CANAL_ADMINISTRADOR,
         usa: disco::usa,
+        familias: &[],
+        cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
         archivos: ningun_archivo,
@@ -122,6 +206,8 @@ pub static MANEJADORES: [Manejador; 5] = [
         archivo: "usb.elf",
         canal_administrador: usb::NOMBRE_CANAL_ADMINISTRADOR,
         usa: usb::usa,
+        familias: &[],
+        cuando: Cuando::Siempre,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &[],
         archivos: ningun_archivo,
@@ -131,7 +217,9 @@ pub static MANEJADORES: [Manejador; 5] = [
         nombre: red::NOMBRE_CANAL,
         archivo: "red.elf",
         canal_administrador: red::NOMBRE_CANAL_ADMINISTRADOR,
-        usa: red::usa,
+        usa: ninguno,
+        familias: &[Red::NOMBRE],
+        cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
         archivos: ningun_archivo,
@@ -142,6 +230,8 @@ pub static MANEJADORES: [Manejador; 5] = [
         archivo: "sonido.elf",
         canal_administrador: sonido::NOMBRE_CANAL_APARATOS,
         usa: sonido::usa,
+        familias: &[],
+        cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
         archivos: ningun_archivo,
@@ -152,6 +242,8 @@ pub static MANEJADORES: [Manejador; 5] = [
         archivo: "video.elf",
         canal_administrador: video::NOMBRE_CANAL_APARATOS,
         usa: video::usa,
+        familias: &[],
+        cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &video::RECURSOS,
         archivos: video::usa_archivo,
@@ -162,6 +254,11 @@ pub static MANEJADORES: [Manejador; 5] = [
 /// El índice en `MANEJADORES` del manejador con ese nombre de canal.
 pub fn indice_de(nombre: &str) -> Option<usize> {
     MANEJADORES.iter().position(|m| m.nombre == nombre)
+}
+
+/// Para un manejador que solo maneja lo que el catálogo asigna a sus familias.
+fn ninguno(_: &EntradaAparato) -> bool {
+    false
 }
 
 fn ningun_archivo(_nombre: &str) -> bool {
@@ -176,28 +273,28 @@ fn sin_administrador(nombre: &str) -> i64 {
     -(nv::Error::NoEncontrado as i64)
 }
 
-fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, _enlaces: Enlaces) -> i64 {
+fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, _enlaces: Enlaces) -> i64 {
     match administrador {
         Some(a) => disco::servir(canal, a),
         None => sin_administrador("disco"),
     }
 }
 
-fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, enlaces: Enlaces) -> i64 {
+fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
         Some(a) => usb::servir(canal, a, enlaces.servicio),
         None => sin_administrador("usb"),
     }
 }
 
-fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, _enlaces: Enlaces) -> i64 {
+fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Propios, _enlaces: Enlaces) -> i64 {
     match administrador {
         Some(a) => sonido::servir(canal, a),
         None => sin_administrador("sonido"),
     }
 }
 
-fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, enlaces: Enlaces) -> i64 {
+fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
         Some(a) => {
             let entregas = video::Entregas { recursos: enlaces.recursos, archivos: enlaces.archivos };
@@ -209,21 +306,21 @@ fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Vec<Usa>, 
 
 /// La Ethernet no se toca si su grupo tiene almacenamiento, pantalla o USB que
 /// maneja otro dueño; lo que maneja este proceso no cuenta.
-fn servir_red(canal: Canal, administrador: Option<Canal>, propios: Vec<Usa>, enlaces: Enlaces) -> i64 {
-    let vecino: red::VecinoPropio = Box::new(move |e: &EntradaAparato| propios.iter().any(|usa| usa(e)));
-    red::servir_en_anfitrion(canal, administrador, Some(vecino), enlaces.clientes)
+fn servir_red(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
+    let vecino: red::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
+    red::servir_en_anfitrion(canal, administrador, enlaces.catalogo, Some(vecino), enlaces.clientes)
 }
 
-/// Los aparatos de la lista que maneja el manejador `indice` (por la tabla).
-pub fn aparatos_de(lista: &[EntradaAparato], indice: usize) -> Vec<&EntradaAparato> {
-    lista.iter().filter(|e| (MANEJADORES[indice].usa)(e)).collect()
+/// Los aparatos de la lista que maneja el manejador `indice`.
+pub fn aparatos_de<'a>(lista: &'a [EntradaAparato], indice: usize, asignador: &Asignador) -> Vec<&'a EntradaAparato> {
+    lista.iter().filter(|e| asignador.maneja(indice, e)).collect()
 }
 
 /// `true` si algún aparato del manejador `i` y alguno del manejador `j` son el
 /// mismo o están en un mismo grupo de aislamiento (el grupo 0 es «sin grupo»).
-fn comparten_grupo(lista: &[EntradaAparato], i: usize, j: usize) -> bool {
-    let de_j = aparatos_de(lista, j);
-    aparatos_de(lista, i)
+fn comparten_grupo(suyos: &[Vec<&EntradaAparato>], i: usize, j: usize) -> bool {
+    let de_j = &suyos[j];
+    suyos[i]
         .iter()
         .any(|a| de_j.iter().any(|b| a.direccion == b.direccion || (a.grupo != 0 && a.grupo == b.grupo)))
 }
@@ -241,12 +338,13 @@ fn raiz(padre: &[usize], mut x: usize) -> usize {
 /// `MANEJADORES`, cada uno en orden y los conjuntos en el orden de su primer
 /// índice. Un conjunto de uno corre como programa propio; uno de varios, en un
 /// anfitrión. Un manejador sin aparatos en la lista queda solo.
-pub fn planificar(lista: &[EntradaAparato]) -> Vec<Vec<usize>> {
+pub fn planificar(lista: &[EntradaAparato], asignador: &Asignador) -> Vec<Vec<usize>> {
     let n = MANEJADORES.len();
+    let suyos: Vec<Vec<&EntradaAparato>> = (0..n).map(|i| aparatos_de(lista, i, asignador)).collect();
     let mut padre: Vec<usize> = (0..n).collect();
     for i in 0..n {
         for j in (i + 1)..n {
-            if comparten_grupo(lista, i, j) {
+            if comparten_grupo(&suyos, i, j) {
                 let (a, b) = (raiz(&padre, i), raiz(&padre, j));
                 if a != b {
                     padre[a.max(b)] = a.min(b);

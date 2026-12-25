@@ -274,7 +274,8 @@ pub trait ControladorRed: Comun {
     /// la interrupción no llega: también es el lugar para notar que el aparato
     /// se colgó o ya no está.
     fn revisar_enlace(&mut self) -> Option<EstadoEnlace>;
-    /// Llegó el aviso `numero` de los suyos: recoge lo recibido y lo enviado y
+    /// Llegó el aviso `numero` de los suyos (también el 0, sin nada, después de
+    /// `reanudar`; puede llegar alguno de más): recoge lo recibido y lo enviado y
     /// vuelve a habilitar la interrupción. Si queda más de lo que conviene
     /// entregar de una vez (unas 256 tramas), se avisa a sí mismo y sigue luego.
     fn atender(&mut self, numero: u32, paquete: &Paquete) -> Novedades;

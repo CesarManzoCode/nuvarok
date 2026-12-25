@@ -1,9 +1,10 @@
-//! Red de modo usuario: el protocolo del servicio `red`, su cliente, los
-//! formatos de la red y el manejador del Ethernet Realtek RTL8168/8111.
+//! Red de modo usuario: el protocolo del servicio `red`, su cliente y los
+//! formatos de la red.
 //!
 //! El servicio (`manejador::servir`, que corre `main.rs` o el `anfitrion`;
-//! `servicio.rs` y `pila.rs`) maneja el Ethernet
-//! integrado, acepta interfaces que le entregue otro programa por un canal de
+//! `servicio.rs` y `pila.rs`) maneja las Ethernet
+//! de la máquina con los módulos de controlador que el catálogo les asigna
+//! (`controlador::familias::red`), acepta interfaces que le entregue otro programa por un canal de
 //! tramas (el celular por RNDIS, en `usuario/usb`), corre una pila IPv4 mínima
 //! (ARP, IPv4 con fragmentos, ICMP, UDP, TCP y cliente DHCP, con tabla de rutas,
 //! bucle local y DNS recibido por DHCP) y su pila IPv6 (enlace local, SLAAC con
@@ -23,7 +24,6 @@
 //!   sobre bytes.
 //! - `trama6`: IPv6 con sus cabeceras de extensión, ICMPv6, opciones de NDP,
 //!   MLDv2 y DHCPv6, también como funciones puras.
-//! - `rtl8168`: el manejador del Ethernet (lo usa el servicio).
 
 #![no_std]
 
@@ -36,7 +36,6 @@ extern crate self as red;
 pub mod cliente;
 pub mod dns;
 pub mod protocolo;
-pub mod rtl8168;
 pub mod trama;
 pub mod trama6;
 
@@ -53,7 +52,7 @@ mod tcp;
 mod tcp_servicio;
 
 pub use manejador::{servir, servir_en_anfitrion};
-pub use servicio::{VecinoPropio, usa};
+pub use servicio::VecinoPropio;
 
 pub use cliente::{
     Candidata, Cliente, ConexionTcp, ConfigFija, Contestada, Datagrama, Diferidas, DatagramaIp, DirSocket, ErrorRed, EscuchaTcp, InterfazExterna, OpcionesPing,

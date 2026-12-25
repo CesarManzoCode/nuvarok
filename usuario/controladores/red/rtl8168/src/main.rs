@@ -99,11 +99,11 @@ impl ControladorRed for Modulo {
         Contadores {
             rx_tramas: c.rx_tramas,
             rx_bytes: c.rx_bytes,
-            rx_errores: u64::from(c.rx_errores),
+            rx_errores: u64::from(c.rx_errores) + u64::from(c.rx_fragmentadas),
             rx_perdidas: u64::from(c.rx_fifo),
             tx_tramas: c.tx_tramas,
             tx_bytes: c.tx_bytes,
-            tx_errores: 0,
+            tx_errores: u64::from(c.tx_llenos),
             interrupciones: c.interrupciones,
             otros: Vec::new(),
         }

@@ -60,7 +60,7 @@ use red::protocolo::{
     CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP_FRAGMENTADA, configuracion, estado_dhcp, evento, motivo, tipo_interfaz,
     tipo_trama,
 };
-use red::rtl8168::{ErrorTx, EstadoEnlace};
+use controlador::familias::red::{Envio, ErrorTx, EstadoEnlace};
 use red::trama::{
     Arp, DirIp, IP_DIFUSION, Ip4, Ipv4, MAC_DIFUSION, Mac, MensajeDhcp, Udp, codigo_inalcanzable, construir_arp, construir_dhcp,
     construir_ethernet, construir_icmp, construir_ipv4, construir_ipv4_fragmento, construir_udp, dhcp, es_de_grupo, leer_arp,
@@ -360,7 +360,7 @@ impl Servicio {
             return Err(motivo::SIN_ENLACE);
         }
         let resultado = match &mut i.medio {
-            Medio::Integrada(r) => r.enviar(&trama).map_err(|e| if e == ErrorTx::ColaLlena { motivo::COLA_LLENA } else { motivo::FALLO_DE_ENVIO }),
+            Medio::Integrada(r) => r.enviar(&Envio::simple(&trama)).map_err(|e| if e == ErrorTx::ColaLlena { motivo::COLA_LLENA } else { motivo::FALLO_DE_ENVIO }),
             Medio::Externa(canal) => {
                 let cab = CabeceraTrama { tipo: tipo_trama::TRAMA, ..CabeceraTrama::default() };
                 let mut bytes = Vec::with_capacity(size_of::<CabeceraTrama>() + trama.len());
@@ -1377,6 +1377,11 @@ impl Servicio {
 
     fn reintentar_integrada(&mut self, idx: usize, ahora: i64) {
         let i = &mut self.interfaces[idx];
+        if i.arrancando {
+            // El módulo o su firmware todavía no se pueden leer: no es un intento fallido.
+            i.proximo_reintento = ahora + 2 * SEGUNDO;
+            return;
+        }
         i.intentos += 1;
         if i.intentos > 30 {
             i.reintentar = false;

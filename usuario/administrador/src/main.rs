@@ -138,7 +138,15 @@ impl Servicio {
             indice += 1;
         }
         let rutas = rutas(&infos);
-        let nombres = nombres(&infos, &rutas);
+        // El que ya tenía nombre lo conserva mientras sea el mismo aparato.
+        let puestos: Vec<Option<String>> = infos
+            .iter()
+            .map(|info| {
+                let e = &self.lista[self.buscar_direccion(info.direccion, false)?];
+                ((e.fabricante, e.aparato) == (info.fabricante, info.aparato)).then(|| String::from(e.nombre()))
+            })
+            .collect();
+        let nombres = nombres(&infos, &rutas, &puestos);
         let mut lista = Vec::with_capacity(infos.len());
         let mut duenos = Vec::with_capacity(infos.len());
         for (k, info) in infos.iter().enumerate() {
@@ -152,6 +160,9 @@ impl Servicio {
                 interfaz: info.interfaz,
                 estado: 0,
                 grupo: info.grupo,
+                subsistema_fabricante: info.subsistema_fabricante,
+                subsistema: info.subsistema,
+                revision: info.revision,
                 ..EntradaAparato::default()
             };
             if info.entregado != 0 {
@@ -315,7 +326,24 @@ impl Servicio {
                 Some(self.lista.len() - 1)
             }
             evento_aparato::DESCONOCIDO_RETIRADO => self.buscar_direccion(direccion, true),
-            _ => None,
+            // Cualquier otro aviso de una función que no está en la lista es de
+            // una que el núcleo acaba de registrar: la lista se vuelve a leer y
+            // los suscriptores reciben el aviso con el aparato ya completo.
+            _ => {
+                if self.buscar_direccion(direccion, false).is_none() {
+                    if let Err(e) = self.leer_lista() {
+                        eprintln!("administrador: no se pudo leer la lista tras el aviso {} de {:#x}: {} ({:?})", evento, direccion, e.nombre(), e);
+                    }
+                    // Si estaba como desconocida, dejó de serlo.
+                    if self.buscar_direccion(direccion, false).is_some()
+                        && let Some(i) = self.buscar_direccion(direccion, true)
+                    {
+                        self.lista.remove(i);
+                        self.duenos.remove(i);
+                    }
+                }
+                self.buscar_direccion(direccion, false)
+            }
         }
     }
 
