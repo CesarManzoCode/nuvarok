@@ -1,5 +1,7 @@
 //! Lo que comparten el cargador, el núcleo y los programas de Nuvarok.
 //!
+//! - `aparatos_acpi`: la interfaz de los aparatos que solo describe ACPI.
+//! - `recursos_acpi`: lectura de las plantillas de recursos de ACPI.
 //! - `arranque`: la información que el cargador entrega al núcleo.
 //! - `llamadas`: la interfaz estable entre los programas y el núcleo.
 //! - `fuente` y `texto`: la tipografía propia y el dibujo de texto sobre un
@@ -16,6 +18,7 @@
 
 #![no_std]
 
+pub mod aparatos_acpi;
 pub mod archivos;
 pub mod arranque;
 pub mod bloques;
@@ -28,5 +31,6 @@ pub mod medicion;
 pub mod nombres;
 pub mod opciones;
 pub mod paridad;
+pub mod recursos_acpi;
 pub mod texto;
 pub mod volcado;
