@@ -3,7 +3,7 @@ id: administrador
 tipo: declaracion
 capa: pieza
 codigo: usuario/administrador
-depende_de: [comun, biblioteca, aparatos, programas, llamadas, disco]
+depende_de: [comun, biblioteca, controlador, aparatos, programas, llamadas, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-035, D-045, D-009]
 errores: [E-023, E-045, E-288]
 zonas_protegidas:
@@ -56,11 +56,15 @@ Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion`
 | `CONECTAR` (4) | una manija de canal | vacía; ese canal queda como otra conexión, con dueño propio |
 | `CONECTAR_MISMO_DUENO` (5) | una manija de canal | vacía; ese canal queda como otra conexión que cuenta como la misma dueña que la que la pidió |
 
-`EntradaAparato` (112 bytes): dirección, padre (`SIN_PADRE`), ids, clase,
+`EntradaAparato` (120 bytes): dirección, padre (`SIN_PADRE`), ids, subsistema y
+revisión (`identidad()` los junta para el [catálogo](catalogo.md)), clase,
 grupo, `estado` (`ENTREGADO`, `RETIRADO`, `DESCONOCIDO`), proceso al que el
-núcleo lo entregó, nombre y ruta. `EventoAparato` (136 bytes): generación,
+núcleo lo entregó, nombre y ruta. `EventoAparato` (144 bytes): generación,
 evento (`comun::llamadas::evento_aparato`, o `RESINCRONIZADO` = 100), detalle
 y la entrada del aparato tal como quedó.
+
+Un aviso del núcleo sobre una función que no está en la lista hace que la vuelva a leer;
+los que ya tenían nombre lo conservan.
 
 El cliente (`administrador::Cliente`) envuelve las cuatro operaciones:
 `listar` (pide por páginas hasta tener `total`), `suscribir` → `Suscripcion`

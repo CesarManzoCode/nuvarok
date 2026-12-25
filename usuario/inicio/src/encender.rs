@@ -3,23 +3,27 @@
 //! opción de arranque `pruebas` (D-038), y encienden los mismos servicios con
 //! las mismas funciones (`encender` de cada sección).
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
 use nv::consola::color;
+use nv::sinc::Mutex;
 use nv::{Inicio, println};
 
 use crate::ctx::Ctx;
+use crate::en_caliente;
 use crate::entrar::Vivos;
 use crate::informe::Falla;
-use crate::pruebas::{self, administrador, depuracion_red, disco, hibernar, manejadores, politica_energia, red, sonido, usb, video};
+use crate::pruebas::{self, administrador, catalogo, depuracion_red, disco, hibernar, manejadores, politica_energia, red, sonido, usb, video};
 
 /// Los servicios encendidos. Los que no se usan después se guardan para que
 /// sigan vivos.
 pub struct Encendidos {
     politica: Option<::politica_energia::Cliente>,
     _administrador: Option<administrador::Prueba>,
-    _manejadores: Option<manejadores::Manejadores>,
+    _catalogo: Option<catalogo::Prueba>,
+    _manejadores: Option<Arc<Mutex<manejadores::Manejadores>>>,
     disco: Option<disco::Servicio>,
     _hibernar: Option<hibernar::Prueba>,
     red: Option<red::Prueba>,
@@ -68,7 +72,8 @@ fn contar_volcado(inicio: &Inicio) {
 }
 
 /// Enciende todo en el orden que piden las dependencias: el administrador
-/// reparte los aparatos, `hibernar` escribe por el disco y `usb` registra en
+/// reparte los aparatos, el catálogo dice qué controlador le toca a cada uno (y
+/// lee de los discos y del USB en cuanto los hay), `hibernar` escribe por el disco y `usb` registra en
 /// `red` las interfaces que lleguen por él.
 pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
     contar_volcado(inicio);
@@ -76,6 +81,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
     let mut e = Encendidos {
         politica: dado("política de energía", politica_energia::encender(ctx, programas)),
         _administrador: None,
+        _catalogo: None,
         _manejadores: None,
         disco: None,
         _hibernar: None,
@@ -86,8 +92,12 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         sonido: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
-    if let Some(mut m) = dado("reparto de los manejadores", manejadores::Manejadores::repartir(&admin)) {
+    let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
+    if let Some(mut m) = dado("reparto de los manejadores", manejadores::Manejadores::repartir(&admin, cat.as_ref().map(|c| c.cliente()))) {
         e.disco = dado("disco", disco::encender(ctx, programas, &admin, &mut m));
+        if let Some(c) = &cat {
+            dado("los discos para el catálogo", c.con_disco(e.disco.as_ref()));
+        }
         if let Some(d) = &e.disco {
             e._hibernar = dado("hibernar", hibernar::encender(ctx, programas, d, &m, e.politica.as_ref()));
         }
@@ -96,10 +106,14 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
             e._depuracion_red = dado("depuración por red", depuracion_red::encender(ctx, programas, r));
         }
         e.usb = dado("usb", usb::encender(ctx, programas, Some(&admin), e.red.as_ref(), &mut m));
+        if let Some(c) = &cat {
+            dado("el USB para el catálogo", c.con_usb(e.usb.as_ref()));
+        }
         e.video = dado("video", video::encender(ctx, programas, &admin, &mut m));
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
-        e._manejadores = Some(m);
+        e._manejadores = Some(en_caliente::empezar(ctx, programas, &admin, m));
     }
+    e._catalogo = cat;
     e._administrador = Some(admin);
     e
 }

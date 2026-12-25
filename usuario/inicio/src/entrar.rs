@@ -43,6 +43,17 @@ fn copia(m: &Manija) -> Result<Manija, String> {
     m.duplicar_igual().map_err(|e| format!("duplicar la manija: {} ({:?})", e.nombre(), e))
 }
 
+/// Los archivos del paquete de arranque que `sistema` no usa: los controladores,
+/// que los reparte el catálogo, y lo que solo usan las pruebas.
+fn ajeno_a_sistema(nombre: &str) -> bool {
+    let n = nombre.to_ascii_lowercase();
+    n == ::controlador::catalogo::ARCHIVO
+        || n.eq_ignore_ascii_case(::controlador::indice::ARRANQUE)
+        || n.starts_with("prueba-")
+        || n.starts_with("libprueba.")
+        || n.ends_with(".img")
+}
+
 /// Todo lo que `sistema` recibe menos el grupo. Lo que falte se anota en
 /// `faltan` y no impide lo demás.
 pub fn conexiones(
@@ -80,7 +91,8 @@ pub fn conexiones(
         Ok(manija) => entregas.push(Entrega { manija, papel: papel::RECURSO_RAIZ, indice: 0, nombre: String::new() }),
         Err(t) => faltan.push(format!("recurso raíz: {}", t)),
     }
-    for p in inicio.programas_con_indice() {
+    // Un mensaje lleva 64 manijas: lo que `sistema` no usa no va.
+    for p in inicio.programas_con_indice().iter().filter(|p| !ajeno_a_sistema(&p.nombre)) {
         match copia(&p.memoria) {
             Ok(manija) => entregas.push(Entrega { manija, papel: papel::PROGRAMA, indice: p.indice, nombre: p.nombre.clone() }),
             Err(t) => faltan.push(format!("{}: {}", p.nombre, t)),

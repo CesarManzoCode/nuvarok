@@ -63,6 +63,8 @@ use nv::tiempo;
 use nv::manija::Interrupcion;
 use nv::{Aparato, DominioDma, Fijacion, Memoria, Puerto};
 
+use controlador::familias::red::{ErrorTx, EstadoEnlace, Reanudacion};
+
 /// Fabricante y dispositivo que maneja.
 pub const FABRICANTE: u16 = 0x10ec;
 pub const DISPOSITIVO: u16 = 0x8168;
@@ -188,41 +190,6 @@ const ANAR_TODO: u16 = 0x01e1 | 0x0400;
 /// 1000 completo y medio.
 const GBCR_TODO: u16 = 0x0300;
 
-/// Por qué no se pudo poner una trama en la cola de envío.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErrorTx {
-    /// Mide menos que una cabecera Ethernet o más de `MAX_TRAMA_TX`.
-    Medida,
-    /// El chip dejó de responder.
-    Ausente,
-    /// La cola de envío del chip está llena.
-    ColaLlena,
-    /// El sistema está durmiendo o acaba de despertar y el chip no se ha
-    /// vuelto a tomar.
-    Suspendido,
-}
-
-impl ErrorTx {
-    pub fn texto(&self) -> &'static str {
-        match self {
-            ErrorTx::Medida => "la trama mide menos que una cabecera Ethernet o más de 1514 bytes",
-            ErrorTx::Ausente => "el chip no responde",
-            ErrorTx::ColaLlena => "la cola de envío del chip está llena",
-            ErrorTx::Suspendido => "el chip está quieto por una suspensión",
-        }
-    }
-}
-
-/// Cómo está el enlace.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EstadoEnlace {
-    pub arriba: bool,
-    /// Mbit/s (0 si no hay enlace).
-    pub velocidad: u16,
-    /// 0 no se sabe, 1 medio, 2 completo.
-    pub duplex: u8,
-}
-
 /// Cómo llegan las interrupciones del chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModoIrq {
@@ -239,17 +206,6 @@ impl ModoIrq {
             ModoIrq::Linea => "línea (INTx)",
         }
     }
-}
-
-/// Lo que pasó al reanudar el chip.
-#[derive(Clone, Debug)]
-pub struct Reanudacion {
-    /// Hubo que volver a tomarlo (reinicio, anillos y PHY otra vez).
-    pub retomado: bool,
-    /// Envíos que estaban en la cola y se perdieron al volver a tomarlo.
-    pub perdidas: usize,
-    /// Lo que se comprobó y lo que se hizo.
-    pub notas: Vec<String>,
 }
 
 /// Lo que se sabe de la versión del chip.
@@ -1005,7 +961,7 @@ impl Rtl8168 {
     }
 
     pub fn texto_enlace(&self) -> String {
-        texto_enlace(&self.enlace)
+        self.enlace.texto()
     }
 
     /// Vuelve a leer el enlace. Devuelve el nuevo estado si cambió.
@@ -1233,22 +1189,6 @@ impl Rtl8168 {
         ));
         t
     }
-}
-
-/// Un estado de enlace en una frase.
-pub fn texto_enlace(e: &EstadoEnlace) -> String {
-    if !e.arriba {
-        return String::from("sin enlace");
-    }
-    format!(
-        "con enlace a {} Mbit/s, {}",
-        e.velocidad,
-        match e.duplex {
-            2 => "dúplex completo",
-            1 => "dúplex medio",
-            _ => "dúplex desconocido",
-        }
-    )
 }
 
 impl Drop for Rtl8168 {

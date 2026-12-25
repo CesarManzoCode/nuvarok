@@ -16,6 +16,7 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+use crate::compartido::estaticos;
 use crate::consola::{self, Linea, color};
 use crate::hilo;
 use crate::llamada;
@@ -23,23 +24,40 @@ use crate::llamada;
 /// Código de salida de un proceso que terminó por un pánico.
 pub const CODIGO_PANICO: i64 = -1;
 
-/// 1 mientras algún hilo está imprimiendo su pánico.
-static IMPRIMIENDO: AtomicU32 = AtomicU32::new(0);
+/// Lo que guarda este archivo (`compartido`).
+pub(crate) struct Propios {
+    /// 1 mientras algún hilo está imprimiendo su pánico.
+    imprimiendo: AtomicU32,
+    /// Función de `al_morir` (0 = ninguna).
+    al_morir: AtomicUsize,
+}
 
-/// Función de `al_morir` (0 = ninguna).
-static AL_MORIR: AtomicUsize = AtomicUsize::new(0);
+impl Propios {
+    pub(crate) const fn nuevos() -> Propios {
+        Propios { imprimiendo: AtomicU32::new(0), al_morir: AtomicUsize::new(0) }
+    }
+}
+
+fn propios() -> &'static Propios {
+    &estaticos().panico
+}
+
+/// `true` si la función de `al_morir` está en el rango de direcciones dado.
+pub(crate) fn registrado_en(inicio: usize, fin: usize) -> bool {
+    (inicio..fin).contains(&propios().al_morir.load(Ordering::Acquire))
+}
 
 /// Registra lo que corre después de imprimir un pánico y antes de terminar,
 /// para que un programa de varios procesos termine los demás. Corre en el hilo
 /// del pánico, que puede tener tomado cualquier `Mutex`: no debe tomar ninguno
 /// ni reservar memoria.
 pub fn al_morir(funcion: fn()) {
-    AL_MORIR.store(funcion as usize, Ordering::Release);
+    propios().al_morir.store(funcion as usize, Ordering::Release);
 }
 
 /// Final de un pánico ya impreso: termina el programa.
 fn terminar_programa() -> ! {
-    let funcion = AL_MORIR.swap(0, Ordering::AcqRel);
+    let funcion = propios().al_morir.swap(0, Ordering::AcqRel);
     if funcion != 0 {
         // SEGURIDAD: el único valor distinto de 0 que se guarda es un `fn()`.
         let funcion: fn() = unsafe { core::mem::transmute::<usize, fn()>(funcion) };
@@ -51,7 +69,7 @@ fn terminar_programa() -> ! {
     }
     // Es otro proceso del programa: los que queden pueden tener su propio
     // pánico que imprimir.
-    IMPRIMIENDO.store(0, Ordering::Release);
+    propios().imprimiendo.store(0, Ordering::Release);
     llamada::proceso_salir(CODIGO_PANICO)
 }
 
@@ -65,7 +83,8 @@ fn manejador_de_panico(info: &PanicInfo<'_>) -> ! {
         );
         terminar_programa();
     }
-    while IMPRIMIENDO
+    while propios()
+        .imprimiendo
         .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {

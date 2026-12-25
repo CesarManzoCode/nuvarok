@@ -11,6 +11,7 @@ pub mod arranque;
 pub mod avisos;
 pub mod btrfs;
 pub mod capas;
+pub mod catalogo;
 pub mod cifrado;
 pub mod comunicacion;
 pub mod configuracion;

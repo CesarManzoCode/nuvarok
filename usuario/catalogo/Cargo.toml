@@ -1,0 +1,22 @@
+[package]
+name = "catalogo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# El protocolo y el cliente están en `controlador::catalogo`: este programa es
+# cliente de `usb`, que lo es de `red`, que lo es de este.
+[[bin]]
+name = "catalogo"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../biblioteca" }
+comun = { path = "../../comun" }
+controlador = { path = "../controlador" }
+disco = { path = "../disco" }
+usb = { path = "../usb" }
+fat = { path = "../fat" }
+paquetes = { path = "../paquetes" }

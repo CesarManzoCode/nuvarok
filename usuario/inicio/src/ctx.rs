@@ -5,7 +5,7 @@ use alloc::string::String;
 use biblioteca as nv;
 use nv::{Error, Grupo, Recurso};
 
-use crate::informe::Falla;
+use crate::informe::{Con, Falla};
 
 pub struct Ctx {
     grupo: Option<Grupo>,
@@ -21,6 +21,15 @@ impl Ctx {
             None => 1,
         };
         Ctx { grupo, raiz, cpus }
+    }
+
+    /// Otra copia, para un hilo aparte.
+    pub fn duplicar(&self) -> Result<Ctx, Falla> {
+        Ok(Ctx {
+            grupo: Some(Grupo::desde_manija(self.grupo()?.duplicar_igual().en("ManijaDuplicar del grupo")?)),
+            raiz: Some(Recurso::desde_manija(self.raiz()?.duplicar_igual().en("ManijaDuplicar del recurso raíz")?)),
+            cpus: self.cpus,
+        })
     }
 
     pub fn grupo(&self) -> Result<&Grupo, Falla> {

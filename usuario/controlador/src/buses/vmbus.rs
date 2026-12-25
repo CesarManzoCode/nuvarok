@@ -1,0 +1,50 @@
+//! Un canal del VMBus de Hyper-V.
+
+use alloc::vec::Vec;
+
+use biblioteca::Memoria;
+
+use crate::avisos::Avisos;
+use crate::fallo::Fallo;
+
+/// Un paquete recibido.
+#[derive(Clone, Debug)]
+pub struct PaqueteVmbus {
+    pub tipo: u16,
+    /// Con la que se contesta (`completar`), si el otro lado lo pide.
+    pub transaccion: u64,
+    pub pide_respuesta: bool,
+    pub datos: Vec<u8>,
+    /// En los de páginas de transferencia: el conjunto y sus rangos
+    /// (desplazamiento, largo).
+    pub conjunto: u16,
+    pub rangos: Vec<(u32, u32)>,
+}
+
+/// Un rango de memoria que va con un paquete: páginas del huésped.
+#[derive(Clone, Debug)]
+pub struct RangoVmbus {
+    pub desplazamiento: u32,
+    pub largo: u32,
+    pub paginas: Vec<u64>,
+}
+
+pub trait CanalVmbus: Send {
+    /// GUID del tipo de aparato y de esta instancia, en orden de memoria.
+    fn tipo(&self) -> [u8; 16];
+    fn instancia(&self) -> [u8; 16];
+    /// Abre el canal con anillos de estos bytes. Lo que llegue avisa con `aviso`.
+    fn abrir(&mut self, envio: usize, recepcion: usize, datos: &[u8], avisos: &Avisos, aviso: u32) -> Result<(), Fallo>;
+    fn cerrar(&mut self) -> Result<(), Fallo>;
+    /// Manda un paquete; `Causa::Lleno` si no hay lugar en el anillo.
+    fn enviar(&self, transaccion: u64, datos: &[u8], pide_respuesta: bool) -> Result<(), Fallo>;
+    fn enviar_con_paginas(&self, transaccion: u64, datos: &[u8], rangos: &[RangoVmbus]) -> Result<(), Fallo>;
+    fn completar(&self, transaccion: u64, datos: &[u8]) -> Result<(), Fallo>;
+    /// El próximo recibido; `None` si no hay.
+    fn recibir(&self) -> Result<Option<PaqueteVmbus>, Fallo>;
+    /// Comparte memoria con el anfitrión y devuelve su GPADL.
+    fn compartir(&mut self, memoria: &Memoria, largo: usize) -> Result<u32, Fallo>;
+    fn dejar_de_compartir(&mut self, gpadl: u32) -> Result<(), Fallo>;
+    /// `true` si el anfitrión retiró el aparato.
+    fn retirado(&self) -> bool;
+}

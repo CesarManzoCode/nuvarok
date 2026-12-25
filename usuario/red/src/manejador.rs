@@ -8,21 +8,24 @@
 //! pantalla o USB que maneja otro dueño; el `anfitrion` le dice, con
 //! `servir_en_anfitrion`, cuáles de esas funciones maneja él mismo.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use controlador::catalogo::Cliente as Catalogo;
 use nv::{Canal, eprintln};
 
 use crate::servicio::{Servicio, VecinoPropio};
 
 /// Corre el servicio de red en el hilo que lo llama: atiende a los clientes
 /// por `canal` (su primer cliente) y, si hay `administrador` (una conexión con
-/// el administrador de aparatos), le pide el Ethernet; sin él sigue sin
-/// Ethernet integrada (solo interfaces externas). No vuelve mientras el
+/// el administrador de aparatos) y `catalogo` (una con el de controladores),
+/// maneja las Ethernet de la máquina; sin alguno de los dos sigue sin ninguna
+/// integrada (solo interfaces externas). No vuelve mientras el
 /// servicio viva. Si no puede arrancar, lo escribe completo en pantalla y
 /// devuelve `-(Error)`.
-pub fn servir(canal: Canal, administrador: Option<Canal>) -> i64 {
-    servir_en_anfitrion(canal, administrador, None, Vec::new())
+pub fn servir(canal: Canal, administrador: Option<Canal>, catalogo: Option<Arc<Catalogo>>) -> i64 {
+    servir_en_anfitrion(canal, administrador, catalogo, None, Vec::new())
 }
 
 /// Como `servir`, para quien corre varios manejadores en un proceso:
@@ -35,10 +38,11 @@ pub fn servir(canal: Canal, administrador: Option<Canal>) -> i64 {
 pub fn servir_en_anfitrion(
     canal: Canal,
     administrador: Option<Canal>,
+    catalogo: Option<Arc<Catalogo>>,
     vecino_propio: Option<VecinoPropio>,
     conexiones_propias: Vec<Canal>,
 ) -> i64 {
-    match Servicio::nuevo(canal, administrador, vecino_propio, conexiones_propias) {
+    match Servicio::nuevo(canal, administrador, catalogo, vecino_propio, conexiones_propias) {
         Ok(mut servicio) => servicio.atender(),
         Err((que, e)) => {
             eprintln!("red: {}: {} ({:?})", que, e.nombre(), e);

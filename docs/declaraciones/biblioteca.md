@@ -365,6 +365,10 @@ Para mandar sin perder datos: `Canal::escribir_esperando` en quien puede esperar
   dinámico, cada una con su asignador y sus candados. Las funciones del
   `EntornoDinamico` son código del cargador que corre con el bloque de hilo
   del programa: no pueden reservar memoria ni tomar candados.
+- **Los estáticos que son uno por proceso están en `compartido.rs`.** Un módulo de
+  [controlador](controlador.md) lleva su copia de esta biblioteca y usa los del programa que
+  lo cargó. Un estático nuevo con estado del proceso va ahí; suelto, cada módulo
+  tendría el suyo.
 - `tiempo::por_pagina()` dice si los relojes se leen de la página de tiempo o
   por llamada al núcleo (la usa `inicio` para explicar la contabilidad, E-020).
 - La lectura de la página de tiempo y el cálculo de nanosegundos deben cambiar

@@ -1,0 +1,22 @@
+# Herramienta del lado de Arch: junta los módulos de controlador y el firmware
+# que piden en CONTROLADORES.PAQ y ARRANQUE.PAQ, que `construir.sh` pone en la
+# imagen. Usa las mismas piezas con que los lee el sistema. Es su propio espacio
+# de trabajo: se compila para el anfitrión, con std.
+[package]
+name = "empaquetar-controladores"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "empaquetar-controladores"
+path = "src/main.rs"
+
+[dependencies]
+comun = { path = "../../comun" }
+paquete-controladores = { path = "../../usuario/paquete-controladores" }
+
+[profile.release]
+overflow-checks = true
+
+[workspace]

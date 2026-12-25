@@ -40,6 +40,7 @@ use biblioteca as nv;
 use nv::canal::Adjunto;
 use nv::interfaz::{Instante, InfoAparato, SIN_PADRE};
 use nv::{Aparato, Canal, Error};
+use paquete_controladores::regla::Identidad;
 
 /// Nombre del canal del servicio en el mensaje inicial (`papel::CANAL`).
 pub const NOMBRE_CANAL: &str = "aparatos";
@@ -121,7 +122,10 @@ pub struct EntradaAparato {
     /// `estado::*`.
     pub estado: u8,
     pub grupo: u32,
-    pub _relleno: u32,
+    pub subsistema_fabricante: u16,
+    pub subsistema: u16,
+    pub revision: u8,
+    pub _relleno: [u8; 7],
     /// Proceso que lo tiene (0 si ninguno o no se sabe).
     pub proceso: u64,
     pub nombre: [u8; LARGO_NOMBRE],
@@ -140,7 +144,10 @@ impl Default for EntradaAparato {
             interfaz: 0,
             estado: 0,
             grupo: 0,
-            _relleno: 0,
+            subsistema_fabricante: 0,
+            subsistema: 0,
+            revision: 0,
+            _relleno: [0; 7],
             proceso: 0,
             nombre: [0; LARGO_NOMBRE],
             ruta: [0; LARGO_RUTA],
@@ -168,6 +175,12 @@ impl EntradaAparato {
     pub fn desconocido(&self) -> bool {
         self.estado & estado::DESCONOCIDO != 0
     }
+
+    /// Con qué se le busca controlador en el catálogo.
+    pub fn identidad(&self) -> Identidad {
+        let clase = u32::from(self.clase) << 16 | u32::from(self.subclase) << 8 | u32::from(self.interfaz);
+        Identidad::pci(self.fabricante, self.aparato, (self.subsistema_fabricante, self.subsistema), clase, self.revision)
+    }
 }
 
 /// Un aviso a los suscriptores: un mensaje por aviso.
@@ -193,8 +206,8 @@ pub const RESINCRONIZADO: u32 = 100;
 const _: () = {
     assert!(size_of::<Peticion>() == 72);
     assert!(size_of::<Respuesta>() == 24);
-    assert!(size_of::<EntradaAparato>() == 112);
-    assert!(size_of::<EventoAparato>() == 24 + 112);
+    assert!(size_of::<EntradaAparato>() == 120);
+    assert!(size_of::<EventoAparato>() == 24 + 120);
 };
 
 /// Texto de un campo de largo fijo: hasta el primer 0 (o todo).
@@ -312,25 +325,32 @@ pub fn rutas(aparatos: &[InfoAparato]) -> Vec<String> {
 }
 
 /// Nombre de cada aparato (mismo orden que `aparatos`): prefijo de su clase y
-/// un número por clase en el orden de las rutas.
-pub fn nombres(aparatos: &[InfoAparato], rutas: &[String]) -> Vec<String> {
+/// un número por clase en el orden de las rutas. `puestos` tiene el nombre de
+/// los que ya lo tenían, que no cambia: uno nuevo toma el primer número libre.
+pub fn nombres(aparatos: &[InfoAparato], rutas: &[String], puestos: &[Option<String>]) -> Vec<String> {
     let mut orden: Vec<usize> = (0..aparatos.len()).collect();
     orden.sort_by(|&i, &j| rutas[i].cmp(&rutas[j]).then(aparatos[i].direccion.cmp(&aparatos[j].direccion)));
-    let mut salida = alloc::vec![String::new(); aparatos.len()];
+    let mut salida: Vec<String> = (0..aparatos.len()).map(|i| puestos.get(i).cloned().flatten().unwrap_or_default()).collect();
+    // El próximo número por probar de cada clase.
     let mut cuentas: Vec<(&'static str, u32)> = Vec::new();
     for i in orden {
+        if !salida[i].is_empty() {
+            continue;
+        }
         let prefijo = prefijo_clase(aparatos[i].clase, aparatos[i].subclase);
-        let numero = match cuentas.iter_mut().find(|(p, _)| *p == prefijo) {
-            Some((_, n)) => {
-                *n += 1;
-                *n - 1
-            }
-            None => {
-                cuentas.push((prefijo, 1));
-                0
+        let mut numero = cuentas.iter().find(|(p, _)| *p == prefijo).map_or(0, |(_, n)| *n);
+        let nombre = loop {
+            let nombre = format!("{}{}", prefijo, numero);
+            numero += 1;
+            if !salida.contains(&nombre) {
+                break nombre;
             }
         };
-        salida[i] = format!("{}{}", prefijo, numero);
+        match cuentas.iter_mut().find(|(p, _)| *p == prefijo) {
+            Some((_, n)) => *n = numero,
+            None => cuentas.push((prefijo, numero)),
+        }
+        salida[i] = nombre;
     }
     salida
 }

@@ -18,3 +18,4 @@ bench = false
 [dependencies]
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
+paquete-controladores = { path = "../paquete-controladores" }

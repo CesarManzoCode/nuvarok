@@ -20,6 +20,7 @@ btrfs = { path = "../btrfs" }
 politica-energia = { path = "../politica-energia" }
 administrador = { path = "../administrador" }
 anfitrion = { path = "../anfitrion" }
+controlador = { path = "../controlador" }
 disco = { path = "../disco" }
 hibernar = { path = "../hibernar" }
 sonido = { path = "../sonido" }

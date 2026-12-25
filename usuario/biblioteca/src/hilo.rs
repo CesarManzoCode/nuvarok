@@ -52,10 +52,12 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsiz
 use comun::llamadas::{Error, Llamada, PLAZO_INFINITO, mapeo, propiedad, senales};
 
 use crate::avisos;
+use crate::compartido::estaticos;
 use crate::dinamico;
 use crate::llamada::{self, Bruta};
 use crate::manija::{Hilo, Proceso};
 use crate::memoria::{self, TAMANO_PAGINA};
+use crate::panico;
 use crate::sinc::Mutex;
 use crate::tiempo::{Duracion, Instante};
 
@@ -101,21 +103,65 @@ impl Bloque {
     }
 }
 
-/// Bloque del hilo principal (sin cargador dinámico).
-static BLOQUE_PRINCIPAL: Bloque = Bloque::nuevo();
+/// Lo que guarda este archivo (`compartido`).
+pub(crate) struct Propios {
+    /// Bloque del hilo principal (sin cargador dinámico).
+    bloque_principal: Bloque,
+    /// `true` cuando el hilo principal ya instaló su bloque (y, por tanto,
+    /// todos los hilos de la biblioteca tienen el suyo).
+    bloque_listo: AtomicBool,
+    /// Manija del proceso propio (0 = todavía no se pidió).
+    proceso: AtomicU32,
+    /// Próxima ranura libre de `Local`.
+    proxima_ranura: Mutex<usize>,
+    /// Destructor (dirección de una `unsafe fn(usize)`) de cada ranura, 0 si no tiene.
+    destructores: [AtomicUsize; RANURAS],
+}
+
+impl Propios {
+    pub(crate) const fn nuevos() -> Propios {
+        Propios {
+            bloque_principal: Bloque::nuevo(),
+            bloque_listo: AtomicBool::new(false),
+            proceso: AtomicU32::new(0),
+            proxima_ranura: Mutex::new(0),
+            destructores: [const { AtomicUsize::new(0) }; RANURAS],
+        }
+    }
+}
+
+#[inline(always)]
+fn propios() -> &'static Propios {
+    &estaticos().hilo
+}
+
+/// Hilos que creó esta copia de la biblioteca: su código corre en ellos hasta
+/// su última instrucción. Es de cada copia, no de `compartido`: así un módulo
+/// sabe si alguna vez corrió un hilo suyo.
+static HILOS_CREADOS: AtomicUsize = AtomicUsize::new(0);
+
+/// Cuántos hilos creó esta copia de la biblioteca desde que arrancó.
+pub fn creados() -> &'static AtomicUsize {
+    &HILOS_CREADOS
+}
+
+/// `true` si algo del proceso puede volver a llamar a código que esté en el
+/// rango de direcciones dado: un destructor de `Local`, el manejador de avisos
+/// o la función de `panico::al_morir`.
+pub fn hay_llamadas_a(inicio: usize, fin: usize) -> bool {
+    propios().destructores.iter().any(|d| (inicio..fin).contains(&d.load(Ordering::Acquire)))
+        || avisos::registrado_en(inicio, fin)
+        || panico::registrado_en(inicio, fin)
+}
 
 // El bloque cabe en lo que el cargador dinámico deja sobre el puntero de hilo.
 const _: () = assert!(mem::size_of::<Bloque>() <= dinamico::RESERVA);
-
-/// `true` cuando el hilo principal ya instaló su bloque (y, por tanto, todos
-/// los hilos de la biblioteca tienen el suyo).
-static BLOQUE_LISTO: AtomicBool = AtomicBool::new(false);
 
 /// Instala el bloque del hilo principal: calcula su dirección, fija la base de
 /// FS con la propiedad `BASE_FS` y deja el bloque listo para `fs:[0]`. Lo llama
 /// la entrada del programa antes de que nada use `Mutex` o `Local`.
 pub(crate) fn iniciar_principal() -> Result<(), Error> {
-    if BLOQUE_LISTO.load(Ordering::Acquire) {
+    if propios().bloque_listo.load(Ordering::Acquire) {
         return Ok(());
     }
     let manija = llamada::hilo_actual()?;
@@ -134,7 +180,7 @@ pub(crate) fn iniciar_principal() -> Result<(), Error> {
                 &*(tp as *const Bloque)
             }
         }
-        None => &BLOQUE_PRINCIPAL,
+        None => &propios().bloque_principal,
     };
     let direccion = bloque as *const Bloque as usize;
     bloque.propio.store(direccion, Ordering::Relaxed);
@@ -145,7 +191,7 @@ pub(crate) fn iniciar_principal() -> Result<(), Error> {
         let _ = llamada::manija_cerrar(manija);
         return Err(e);
     }
-    BLOQUE_LISTO.store(true, Ordering::Release);
+    propios().bloque_listo.store(true, Ordering::Release);
     // Se pide ya, desde el hilo principal: si el programa llega a tener varios
     // procesos, el propio es el primero y no el que antes cree un hilo. Si
     // falla, `crear` lo vuelve a pedir y devuelve el error.
@@ -155,11 +201,11 @@ pub(crate) fn iniciar_principal() -> Result<(), Error> {
 
 /// Llama a `f` con el bloque del hilo actual; `None` si todavía no hay bloques.
 pub(crate) fn con_bloque<R>(f: impl FnOnce(&Bloque) -> R) -> Option<R> {
-    if !BLOQUE_LISTO.load(Ordering::Acquire) {
+    if !propios().bloque_listo.load(Ordering::Acquire) {
         return None;
     }
     let direccion: usize;
-    // SEGURIDAD: con `BLOQUE_LISTO` encendido, la base de FS de todo hilo de la
+    // SEGURIDAD: con `bloque_listo` encendido, la base de FS de todo hilo de la
     // biblioteca apunta a su `Bloque` y `fs:[0]` lo contiene a sí mismo; la
     // lectura solo toca memoria.
     unsafe {
@@ -283,13 +329,13 @@ struct Lanzamiento {
 /// Manija del proceso propio (se pide una vez y se conserva); en un programa
 /// de varios procesos, la del primero.
 pub(crate) fn proceso_propio() -> Result<Bruta, Error> {
-    static PROCESO: AtomicU32 = AtomicU32::new(0);
-    let conocida = PROCESO.load(Ordering::Acquire);
+    let guardada = &propios().proceso;
+    let conocida = guardada.load(Ordering::Acquire);
     if conocida != 0 {
         return Ok(conocida);
     }
     let nueva = llamada::proceso_actual()?;
-    match PROCESO.compare_exchange(0, nueva, Ordering::AcqRel, Ordering::Acquire) {
+    match guardada.compare_exchange(0, nueva, Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => Ok(nueva),
         Err(otra) => {
             // Otro hilo se adelantó: la manija sobrante se cierra.
@@ -418,6 +464,7 @@ fn crear_con(
         drop(unsafe { Box::from_raw(lanzamiento) });
         return Err(e);
     }
+    HILOS_CREADOS.fetch_add(1, Ordering::Release);
     // El hilo corre: su región pasa a ser suya y la liberan quien lo una o él mismo.
     let _ = region.into_raw();
     Ok(HiloUnido {
@@ -552,12 +599,6 @@ fn salir_liberando_pila(espacio: Bruta, base: usize, largo: usize) -> ! {
 // Almacenamiento local de hilo
 // ---------------------------------------------------------------------------
 
-/// Próxima ranura libre.
-static PROXIMA_RANURA: Mutex<usize> = Mutex::new(0);
-
-/// Destructor (dirección de una `unsafe fn(usize)`) de cada ranura, 0 si no tiene.
-static DESTRUCTORES: [AtomicUsize; RANURAS] = [const { AtomicUsize::new(0) }; RANURAS];
-
 /// Destruye el valor de tipo `T` cuya caja está en `puntero`.
 ///
 /// # Seguridad
@@ -575,7 +616,7 @@ fn destruir_locales() {
         if puntero == 0 {
             continue;
         }
-        let destructor = DESTRUCTORES[indice].load(Ordering::Acquire);
+        let destructor = propios().destructores[indice].load(Ordering::Acquire);
         if destructor == 0 {
             continue;
         }
@@ -616,7 +657,7 @@ impl<T: 'static> Local<T> {
         if asignada != 0 {
             return asignada - 1;
         }
-        let mut proxima = PROXIMA_RANURA.tomar();
+        let mut proxima = propios().proxima_ranura.tomar();
         let asignada = self.ranura.load(Ordering::Acquire);
         if asignada != 0 {
             return asignada - 1;
@@ -629,7 +670,7 @@ impl<T: 'static> Local<T> {
             );
         }
         *proxima += 1;
-        DESTRUCTORES[indice].store(
+        propios().destructores[indice].store(
             destruir::<T> as unsafe fn(usize) as usize,
             Ordering::Release,
         );

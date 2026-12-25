@@ -1772,7 +1772,6 @@ pub fn ejecutar(informe: &mut Informe, p: &Prueba) {
     informe.probar_con("Reenvío de IPv6 entre dos interfaces (apagado por omisión, límite de saltos, ICMPv6, MTU)", |d| reenvio::reenvio6(p, &mut esc, d));
     informe.probar_con("IPv6: DHCPv6 simulado (SOLICIT a REPLY, RELEASE y DECLINE)", |d| dhcp6_simulado(p, d));
     informe.probar_con("DHCPv6: confirmación rápida, prefijo delegado, dominios y RELEASE con reintentos", |d| dhcp6_mas::rapid_commit_y_prefijo(p, d));
-    informe.probar_con("IPv6: red real (SLAAC y ping a la puerta de enlace IPv6 de la Ethernet integrada)", |d| red_real6(p, d));
     informe.probar_con("IPv6: secreto de RFC 7217 entregado por quien arranca el servicio (misma dirección con el mismo secreto)", |d| reenvio::secreto(p, d));
     drop(esc);
     // Se deja que el servicio note el retiro de las interfaces simuladas antes de seguir.

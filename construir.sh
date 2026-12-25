@@ -15,14 +15,15 @@
 # (256 MiB, tipo 4E555641-524F-4B00-8000-505255454241), es donde escriben las
 # pruebas de `inicio` que necesitan un disco de verdad; no tiene contenido
 # conocido y cada prueba prepara su zona (usuario/inicio/src/zona_usb.rs).
-# La primera es la partición de sistema EFI (FAT32):
+# La primera es la partición de sistema EFI (FAT32), del tamaño que pida lo que
+# lleva:
 #   \EFI\BOOT\BOOTX64.EFI     cargador UEFI (arranque)
 #   \NUVAROK\NUCLEO.ELF       núcleo
 #   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
 #                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, RED.ELF, ARCHIVOS.ELF, USUARIOS.ELF, USB.ELF,
-#                             ANFITRION.ELF, DEPURACION-RED.ELF, CAPAS.ELF,
+#                             ANFITRION.ELF, CATALOGO.ELF, DEPURACION-RED.ELF, CAPAS.ELF,
 #                             RESPALDO.ELF, HORA.ELF y VIDEO.ELF, lo propio
 #                             del sistema: CONFIGURACION.ELF, ANCLA.ELF,
 #                             SISTEMA.ELF, INTERPRETE.ELF, INSTALADOR.ELF,
@@ -30,6 +31,11 @@
 #                             personalidad de Linux (LINUX.ELF) y quien
 #                             trae las distribuciones (DISTRIBUCIONES.ELF),
 #                             y el cargador dinámico)
+#   \NUVAROK\PROGRAMAS\ARRANQUE.PAQ los controladores con que se llega al medio
+#                             de arranque y el índice de todos
+#   \NUVAROK\CONTROLADORES.PAQ todos los controladores y su firmware (y
+#                             CONTROLADORES.P01… si no cabe en un archivo): los
+#                             lee CATALOGO.ELF cuando hacen falta
 #   \NUVAROK\PRUEBAS\*        lo que solo usan las pruebas; el cargador lo lee
 #                             si están encendidas: PRUEBA-HUESPED.ELF, la prueba
 #                             del cargador dinámico y los programas de Linux
@@ -52,7 +58,12 @@
 #                             (Cezanne), descomprimido de linux-firmware de la
 #                             máquina que construye; no vive en el proyecto
 #
-# Solo usa herramientas del sistema anfitrión: cargo, llvm, sfdisk, mtools, e2fsprogs
+# Cada carpeta usuario/controladores/<familia>/<nombre> es un módulo de
+# controlador, el paquete ctl-<familia>-<nombre>: se construyen todas, sin
+# listarlas aquí. El firmware que piden sale de linux-firmware de la máquina que
+# construye; el que falte se avisa y no detiene nada.
+#
+# Solo usa herramientas del sistema anfitrión: cargo, llvm, sfdisk, mtools, zstd, e2fsprogs
 # y, para las imágenes Btrfs, mkfs.btrfs (btrfs-progs), setfattr y python3.
 set -euo pipefail
 
@@ -87,10 +98,20 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
+
+echo "== módulos de controlador"
+modulos=()
+for m in usuario/controladores/*/*/Cargo.toml; do
+    carpeta="$(dirname "$m")"
+    modulos+=("ctl-$(basename "$(dirname "$carpeta")")-$(basename "$carpeta")")
+done
+RUSTFLAGS="$banderas_comunes" \
+    cargo build --profile "$perfil" "${modulos[@]/#/--package=}" --target x86_64-unknown-none \
+    --target-dir target/usuario
 
 echo "== prueba del cargador dinámico"
 # Primero la biblioteca compartida: el programa se enlaza contra ella.
@@ -121,6 +142,10 @@ paquete="target/paquete"
 rm -rf "$paquete" imagen/simbolos
 mkdir -p "$paquete" imagen/simbolos
 for p in "$usuario"/*; do
+    # De un módulo que ya no está puede quedar lo construido.
+    case "$(basename "$p")" in
+        ctl-*) [[ " ${modulos[*]} " == *" $(basename "$p") "* ]] || continue ;;
+    esac
     if [ -f "$p" ] && [ -x "$p" ] && [ "${p%.so}" = "$p" ]; then
         llvm-objcopy --strip-debug "$p" "$paquete/$(basename "$p")"
     fi
@@ -133,17 +158,6 @@ efi="target/arranque/x86_64-unknown-uefi/$perfil/arranque.efi"
 nucleo="$paquete/nucleo"
 usuario="$paquete"
 inicio="$usuario/inicio"
-politica_energia="$usuario/politica-energia"
-administrador="$usuario/administrador"
-disco="$usuario/disco"
-hibernar="$usuario/hibernar"
-sonido="$usuario/sonido"
-red="$usuario/red"
-archivos="$usuario/archivos"
-usuarios="$usuario/usuarios"
-usb="$usuario/usb"
-anfitrion="$usuario/anfitrion"
-depuracion_red="$usuario/depuracion-red"
 
 echo "== imágenes FAT de prueba"
 # Volúmenes pequeños con archivos conocidos para la prueba de usuario/fat en
@@ -411,15 +425,84 @@ journal_close
 EX
 echo "   EXT4F: a.txt en el bloque $bloque_f; EXT4X: a.txt en el bloque $bloque_x"
 
+echo "== paquetes de controladores"
+cargo build --release --manifest-path herramientas/empaquetar-controladores/Cargo.toml \
+    --target-dir target/herramientas
+controladores="target/controladores"
+# En ARRANQUE.PAQ, que se carga entero en memoria, solo lo que hace falta para
+# llegar al disco o a la memoria USB de la que se arranca.
+target/herramientas/release/empaquetar-controladores --modulos "$paquete" \
+    --firmware /usr/lib/firmware --salida "$controladores" --arranque almacenamiento,buses
+
+# Microcódigo de la gráfica: lo carga la propia gráfica (viene firmado por AMD).
+gpu_dir="target/microcodigo-gpu"
+mkdir -p "$gpu_dir"
+for m in asd ce dmcub me mec pfp rlc sdma ta; do
+    zstd -q -d -f "/usr/lib/firmware/amdgpu/green_sardine_$m.bin.zst" -o "$gpu_dir/gpu-$m.bin"
+done
+
 echo "== imagen"
+# Lo que va en la partición EFI: primero se junta la lista, porque lo que pese
+# decide cuánto mide la partición.
+origenes=()
+destinos=()
+poner() {
+    origenes+=("$1")
+    destinos+=("$2")
+}
+poner "$efi" /EFI/BOOT/BOOTX64.EFI
+poner "$nucleo" /NUVAROK/NUCLEO.ELF
+poner "$inicio" /NUVAROK/PROGRAMAS/INICIO.ELF
+for f in fat12 fat16 fat32; do
+    poner "$fat_dir/$f.img" "/NUVAROK/PRUEBAS/${f^^}.IMG"
+done
+poner target/ntfs-prueba/ntfs.img /NUVAROK/PRUEBAS/NTFS.IMG
+for f in ext4 ext3 ext4j ext4l ext4f ext4x diario; do
+    poner "$ext_dir/$f.img" "/NUVAROK/PRUEBAS/${f^^}.IMG"
+done
+poner "$btrfs_dir/btrfs.img" /NUVAROK/PRUEBAS/BTRFS.IMG
+for p in politica-energia administrador disco hibernar sonido red archivos usuarios usb anfitrion \
+    catalogo depuracion-red capas respaldo configuracion ancla sistema interprete instalador \
+    escritorio aplicaciones linux distribuciones hora video; do
+    poner "$usuario/$p" "/NUVAROK/PROGRAMAS/${p^^}.ELF"
+done
+for m in asd ce dmcub me mec pfp rlc sdma ta; do
+    poner "$gpu_dir/gpu-$m.bin" "/NUVAROK/PROGRAMAS/GPU-${m^^}.BIN"
+done
+# La prueba de huésped de `inicio` lanza esta copia suya en un proceso con huésped.
+poner "$inicio" /NUVAROK/PRUEBAS/prueba-huesped.elf
+# Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
+poner "$usuario/cargador-dinamico" /NUVAROK/PROGRAMAS/cargador-dinamico.elf
+poner "$usuario/libprueba" /NUVAROK/PRUEBAS/libprueba.so
+poner "$usuario/prueba-dinamica" /NUVAROK/PRUEBAS/prueba-dinamica.elf
+# Los de la sección «linux» de `inicio`, que los pone en su distribución de prueba.
+for p in prueba-linux prueba-linux-pie; do
+    poner "target/$p/x86_64-unknown-none/$perfil/prueba-linux" "/NUVAROK/PRUEBAS/$p.elf"
+done
+poner "$controladores/ARRANQUE.PAQ" /NUVAROK/PROGRAMAS/ARRANQUE.PAQ
+for p in "$controladores"/CONTROLADORES.P*; do
+    poner "$p" "/NUVAROK/$(basename "$p")"
+done
+
 mkdir -p imagen
 img="imagen/nuvarok.img"
 rm -f "$img"
-# 1 MiB de cabecera GPT + 192 MiB de la partición EFI + 256 MiB de la de
-# pruebas + 1 MiB para la GPT de respaldo.
-truncate -s 450M "$img"
-sectores_particion=$((192 * 1024 * 1024 / 512))
+# Un décimo y 64 MiB de más: los clústeres a medias, los directorios y lo que
+# escribe `inicio` (el informe y lo medido). Nunca menos de 192 MiB.
+bytes=$(stat -L -c %s "${origenes[@]}" | awk '{s += $1} END {printf "%d", s}')
+mib=$(((bytes + bytes / 10) / 1048576 + 64))
+if [ "$mib" -lt 192 ]; then mib=192; fi
+sectores_particion=$((mib * 1024 * 1024 / 512))
 sectores_pruebas=$((256 * 1024 * 1024 / 512))
+# 1 MiB de cabecera GPT + la partición EFI + 256 MiB de la de pruebas + 1 MiB
+# para la GPT de respaldo.
+total_mib=$((1 + mib + 256 + 1))
+# Tiene que caber en una memoria USB de 8 GB.
+if [ $((total_mib * 1048576)) -gt 7300000000 ]; then
+    echo "la imagen mediría $total_mib MiB y no cabe en una memoria USB de 8 GB" >&2
+    exit 1
+fi
+truncate -s "${total_mib}M" "$img"
 sfdisk --quiet "$img" <<GPT
 label: gpt
 start=2048, size=$sectores_particion, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="NUVAROK"
@@ -427,54 +510,17 @@ start=$((2048 + sectores_particion)), size=$sectores_pruebas, type=4E555641-524F
 GPT
 
 part="$img@@1M"
-mformat -i "$part" -F -T "$sectores_particion" -h 64 -s 32 -v NUVAROK ::
+# El clúster más grande con que sigue siendo FAT32 (65525 clústeres o más): con
+# archivos de cientos de MiB, la cadena que hay que recorrer es más corta.
+cluster=64
+while [ "$cluster" -gt 1 ] && [ $((sectores_particion / cluster)) -lt 70000 ]; do
+    cluster=$((cluster / 2))
+done
+mformat -i "$part" -F -T "$sectores_particion" -h 64 -s 32 -c "$cluster" -v NUVAROK ::
 mmd -i "$part" ::/EFI ::/EFI/BOOT ::/NUVAROK ::/NUVAROK/PROGRAMAS ::/NUVAROK/PRUEBAS
 printf '%s\n' "$opciones" | mcopy -i "$part" - ::/NUVAROK/OPCIONES.TXT
-mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i "$part" "$nucleo" ::/NUVAROK/NUCLEO.ELF
-mcopy -i "$part" "$inicio" ::/NUVAROK/PROGRAMAS/INICIO.ELF
-for f in fat12 fat16 fat32; do
-    mcopy -i "$part" "$fat_dir/$f.img" "::/NUVAROK/PRUEBAS/${f^^}.IMG"
-done
-mcopy -i "$part" target/ntfs-prueba/ntfs.img ::/NUVAROK/PRUEBAS/NTFS.IMG
-for f in ext4 ext3 ext4j ext4l ext4f ext4x diario; do
-    mcopy -i "$part" "$ext_dir/$f.img" "::/NUVAROK/PRUEBAS/${f^^}.IMG"
-done
-mcopy -i "$part" "$btrfs_dir/btrfs.img" ::/NUVAROK/PRUEBAS/BTRFS.IMG
-mcopy -i "$part" "$politica_energia" ::/NUVAROK/PROGRAMAS/POLITICA-ENERGIA.ELF
-mcopy -i "$part" "$administrador" ::/NUVAROK/PROGRAMAS/ADMINISTRADOR.ELF
-mcopy -i "$part" "$disco" ::/NUVAROK/PROGRAMAS/DISCO.ELF
-mcopy -i "$part" "$hibernar" ::/NUVAROK/PROGRAMAS/HIBERNAR.ELF
-mcopy -i "$part" "$sonido" ::/NUVAROK/PROGRAMAS/SONIDO.ELF
-mcopy -i "$part" "$red" ::/NUVAROK/PROGRAMAS/RED.ELF
-mcopy -i "$part" "$archivos" ::/NUVAROK/PROGRAMAS/ARCHIVOS.ELF
-mcopy -i "$part" "$usuarios" ::/NUVAROK/PROGRAMAS/USUARIOS.ELF
-mcopy -i "$part" "$usb" ::/NUVAROK/PROGRAMAS/USB.ELF
-mcopy -i "$part" "$anfitrion" ::/NUVAROK/PROGRAMAS/ANFITRION.ELF
-mcopy -i "$part" "$depuracion_red" ::/NUVAROK/PROGRAMAS/DEPURACION-RED.ELF
-mcopy -i "$part" "$usuario/capas" ::/NUVAROK/PROGRAMAS/CAPAS.ELF
-mcopy -i "$part" "$usuario/respaldo" ::/NUVAROK/PROGRAMAS/RESPALDO.ELF
-for p in configuracion ancla sistema interprete instalador escritorio aplicaciones linux distribuciones; do
-    mcopy -i "$part" "$usuario/$p" "::/NUVAROK/PROGRAMAS/${p^^}.ELF"
-done
-mcopy -i "$part" "$usuario/hora" ::/NUVAROK/PROGRAMAS/HORA.ELF
-mcopy -i "$part" "$usuario/video" ::/NUVAROK/PROGRAMAS/VIDEO.ELF
-# Microcódigo de la gráfica: lo carga la propia gráfica (viene firmado por AMD).
-gpu_dir="target/microcodigo-gpu"
-mkdir -p "$gpu_dir"
-for m in asd ce dmcub me mec pfp rlc sdma ta; do
-    zstd -q -d -f "/usr/lib/firmware/amdgpu/green_sardine_$m.bin.zst" -o "$gpu_dir/gpu-$m.bin"
-    mcopy -i "$part" "$gpu_dir/gpu-$m.bin" "::/NUVAROK/PROGRAMAS/GPU-${m^^}.BIN"
-done
-# La prueba de huésped de `inicio` lanza esta copia suya en un proceso con huésped.
-mcopy -i "$part" "$inicio" ::/NUVAROK/PRUEBAS/prueba-huesped.elf
-# Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
-mcopy -i "$part" "$usuario/cargador-dinamico" ::/NUVAROK/PROGRAMAS/cargador-dinamico.elf
-mcopy -i "$part" "$usuario/libprueba" ::/NUVAROK/PRUEBAS/libprueba.so
-mcopy -i "$part" "$usuario/prueba-dinamica" ::/NUVAROK/PRUEBAS/prueba-dinamica.elf
-# Los de la sección «linux» de `inicio`, que los pone en su distribución de prueba.
-for p in prueba-linux prueba-linux-pie; do
-    mcopy -i "$part" "target/$p/x86_64-unknown-none/$perfil/prueba-linux" "::/NUVAROK/PRUEBAS/$p.elf"
+for i in "${!origenes[@]}"; do
+    mcopy -i "$part" "${origenes[$i]}" "::${destinos[$i]}"
 done
 
 echo "== herramienta del lado de Arch: puente-depuracion"
@@ -492,6 +538,6 @@ if [ "$hay" -gt "$tope" ]; then
     exit 1
 fi
 
-echo "== listo: $raiz/$img"
+echo "== listo: $raiz/$img ($total_mib MiB)"
 echo "   lector de mediciones: $raiz/target/herramientas/release/leer-mediciones"
 echo "   puente de depuración: $raiz/target/herramientas/release/puente-depuracion"

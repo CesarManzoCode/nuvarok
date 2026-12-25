@@ -21,11 +21,13 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use administrador::Cliente as ClienteAdministrador;
-use anfitrion::{Enlaces, MANEJADORES, NOMBRE_CANAL_ADMINISTRADOR, Usa, indice_de};
+use administrador::{Cliente as ClienteAdministrador, EntradaAparato};
+use anfitrion::{Asignador, Enlaces, MANEJADORES, NOMBRE_CANAL_ADMINISTRADOR, Propios, indice_de};
 use biblioteca as nv;
+use controlador::catalogo::{self, Cliente as Catalogo};
 use nv::hilo::{self, HiloUnido};
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, Recurso, eprintln};
@@ -45,6 +47,7 @@ fn principal(mut inicio: Inicio) -> i64 {
         );
     }
     let mut administrador: Option<ClienteAdministrador> = None;
+    let mut catalogo: Option<Arc<Catalogo>> = None;
     // (índice en la tabla, canal de servicio)
     let mut servicios: Vec<(usize, Canal)> = Vec::new();
     let mut recursos = Vec::new();
@@ -62,6 +65,8 @@ fn principal(mut inicio: Inicio) -> i64 {
         }
         if m.nombre == NOMBRE_CANAL_ADMINISTRADOR {
             administrador = Some(ClienteAdministrador::nuevo(Canal::desde_manija(m.manija)));
+        } else if m.nombre == catalogo::NOMBRE_CANAL {
+            catalogo = Some(Arc::new(Catalogo::nuevo(Canal::desde_manija(m.manija))));
         } else if let Some(i) = indice_de(&m.nombre) {
             servicios.push((i, Canal::desde_manija(m.manija)));
         } else {
@@ -79,7 +84,9 @@ fn principal(mut inicio: Inicio) -> i64 {
         );
     }
     // Qué aparatos maneja el proceso entero: se lo dicen a cada manejador.
-    let propios: Vec<Usa> = servicios.iter().map(|(i, _)| MANEJADORES[*i].usa).collect();
+    let indices: Vec<usize> = servicios.iter().map(|(i, _)| *i).collect();
+    let asignador = Asignador::nuevo(catalogo.clone());
+    let propios: Propios = Arc::new(move |e: &EntradaAparato| indices.iter().any(|&i| asignador.maneja(i, e)));
 
     // Los manejadores que son clientes de otro que corre aquí mismo (`usb` de
     // `red`) reciben una conexión con él: un par de canales, un extremo para
@@ -102,6 +109,12 @@ fn principal(mut inicio: Inicio) -> i64 {
                 e.nombre(),
                 e
             ),
+        }
+    }
+
+    for (k, (i, _)) in servicios.iter().enumerate() {
+        if !MANEJADORES[*i].familias.is_empty() {
+            enlaces[k].catalogo = catalogo.clone();
         }
     }
 
@@ -137,7 +150,7 @@ fn principal(mut inicio: Inicio) -> i64 {
             }
             None => None,
         };
-        let propios = propios.clone();
+        let propios = Arc::clone(&propios);
         let (servir, nombre) = (m.servir, m.nombre);
         let correr = move || {
             nv::medir::servicio(nombre);

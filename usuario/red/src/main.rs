@@ -1,11 +1,12 @@
 //! Servicio de red (modo usuario).
 //!
-//! Lo arranca `inicio` con `biblioteca::lanzar`, con dos canales en su
+//! Lo arranca `inicio` con `biblioteca::lanzar`, con tres canales en su
 //! mensaje inicial (`papel::CANAL`): el del servicio, de nombre `red` (su
-//! primer cliente), y una conexión con el administrador de aparatos, de
-//! nombre `administrador`, por donde pide el Ethernet. Sin la segunda sigue
-//! sin Ethernet integrada (solo interfaces externas). Sin la primera termina
-//! con `-(NoEncontrado)`.
+//! primer cliente), una conexión con el administrador de aparatos, de
+//! nombre `administrador`, por donde pide las Ethernet, y una con el catálogo de
+//! controladores, de nombre `catalogo`, que dice qué módulo maneja a cada una.
+//! Sin alguna de las dos últimas sigue sin Ethernet integrada (solo interfaces
+//! externas). Sin la primera termina con `-(NoEncontrado)`.
 //!
 //! Todo el servicio es `red::servir` (la biblioteca del crate); este programa
 //! solo lee su mensaje inicial y lo llama. Si un grupo de aislamiento lo
@@ -19,7 +20,10 @@
 
 extern crate alloc;
 
+use alloc::sync::Arc;
+
 use biblioteca as nv;
+use controlador::catalogo;
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
 
@@ -49,5 +53,15 @@ fn principal(mut inicio: Inicio) -> i64 {
             None
         }
     };
-    servir(canal, administrador)
+    let catalogo = match inicio.tomar_papel(papel::CANAL, Some(catalogo::NOMBRE_CANAL)) {
+        Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Arc::new(catalogo::Cliente::nuevo(Canal::desde_manija(m.manija)))),
+        _ => {
+            eprintln!(
+                "red: el mensaje inicial no trae la conexión con el catálogo de controladores «{}» (papel::CANAL): sin Ethernet integrada",
+                catalogo::NOMBRE_CANAL
+            );
+            None
+        }
+    };
+    servir(canal, administrador, catalogo)
 }

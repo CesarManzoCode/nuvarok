@@ -1,0 +1,13 @@
+[package]
+name = "paquete-controladores"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Las reglas, la ficha de un módulo y la forma de los paquetes de controladores.
+# No depende de `biblioteca`: también la usa la herramienta que arma los
+# paquetes, que se compila para el anfitrión.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
