@@ -27,6 +27,10 @@ pub mod orden {
     pub const ESCRIBIR_FPDMA: u8 = 0x61;
     /// FLUSH CACHE EXT: lleva la caché de escritura del disco al medio.
     pub const VACIAR_CACHE_EXT: u8 = 0xEA;
+    /// Las de un disco sin direcciones de 48 bits: READ DMA, WRITE DMA y FLUSH CACHE.
+    pub const LEER_DMA: u8 = 0xC8;
+    pub const ESCRIBIR_DMA: u8 = 0xCA;
+    pub const VACIAR_CACHE: u8 = 0xE7;
 }
 
 /// Largo del FIS de registro de anfitrión a dispositivo, en bytes.
@@ -121,6 +125,8 @@ pub struct Identificacion {
     pub recorte_da_ceros: bool,
     /// Los datos recortados son determinados (palabra 69, bit 14).
     pub recorte_determinado: bool,
+    /// Admite direcciones de 48 bits; si no, solo las órdenes de 28.
+    pub lba48: bool,
     /// FLUSH CACHE EXT (palabra 83, bit 13).
     pub vaciar_ext: bool,
     /// Caché de escritura admitida y activa (palabras 82 y 85, bit 5).
@@ -141,13 +147,14 @@ pub struct Identificacion {
     pub suma_comprobada: bool,
 }
 
-fn palabra(datos: &[u8], n: usize) -> u16 {
+/// La palabra `n` de una respuesta de 512 bytes.
+pub fn palabra(datos: &[u8], n: usize) -> u16 {
     u16::from_le_bytes([datos[2 * n], datos[2 * n + 1]])
 }
 
 /// Texto ATA de las palabras `[desde, hasta)`: dos caracteres por palabra, el
 /// primero en el byte alto; sin espacios ni ceros a los lados.
-fn texto_ata(datos: &[u8], desde: usize, hasta: usize) -> String {
+pub fn texto_ata(datos: &[u8], desde: usize, hasta: usize) -> String {
     let mut s = String::new();
     for n in desde..hasta {
         for b in palabra(datos, n).to_be_bytes() {
@@ -157,8 +164,17 @@ fn texto_ata(datos: &[u8], desde: usize, hasta: usize) -> String {
     String::from(s.trim())
 }
 
-/// Interpreta los 512 bytes de IDENTIFY DEVICE.
+/// Interpreta los 512 bytes de IDENTIFY DEVICE de un disco con direcciones de 48 bits.
 pub fn interpretar(datos: &[u8]) -> Result<Identificacion, ErrorIdentificacion> {
+    interpretar_con(datos, false)
+}
+
+/// Como `interpretar`, también para uno que solo tiene direcciones de 28 bits.
+pub fn interpretar_cualquiera(datos: &[u8]) -> Result<Identificacion, ErrorIdentificacion> {
+    interpretar_con(datos, true)
+}
+
+fn interpretar_con(datos: &[u8], sin_lba48: bool) -> Result<Identificacion, ErrorIdentificacion> {
     if datos.len() < LARGO_IDENTIFICAR {
         return Err(ErrorIdentificacion::Corto);
     }
@@ -179,13 +195,21 @@ pub fn interpretar(datos: &[u8]) -> Result<Identificacion, ErrorIdentificacion> 
     }
     let p83 = palabra(datos, 83);
     let valida_83 = p83 & 0xC000 == 0x4000;
-    if !valida_83 || p83 & (1 << 10) == 0 {
+    let lba48 = valida_83 && p83 & (1 << 10) != 0;
+    if !lba48 && !sin_lba48 {
         return Err(ErrorIdentificacion::SinLba48);
     }
-    let sectores = u64::from(palabra(datos, 100))
-        | u64::from(palabra(datos, 101)) << 16
-        | u64::from(palabra(datos, 102)) << 32
-        | u64::from(palabra(datos, 103)) << 48;
+    let sectores = if lba48 {
+        u64::from(palabra(datos, 100))
+            | u64::from(palabra(datos, 101)) << 16
+            | u64::from(palabra(datos, 102)) << 32
+            | u64::from(palabra(datos, 103)) << 48
+    } else {
+        u64::from(palabra(datos, 60)) | u64::from(palabra(datos, 61)) << 16
+    };
+    if sectores == 0 && !lba48 {
+        return Err(ErrorIdentificacion::Incoherente("no tiene direcciones LBA (palabras 60 y 61 en cero)"));
+    }
     if sectores == 0 {
         return Err(ErrorIdentificacion::Incoherente("la capacidad (palabras 100 a 103) es cero"));
     }
@@ -250,6 +274,7 @@ pub fn interpretar(datos: &[u8]) -> Result<Identificacion, ErrorIdentificacion> 
         trim: p169 & 1 != 0,
         recorte_da_ceros: p69 & (1 << 5) != 0,
         recorte_determinado: p69 & (1 << 14) != 0,
+        lba48,
         vaciar_ext: p83 & (1 << 13) != 0,
         cache_escritura: p82 & (1 << 5) != 0 && p85 & (1 << 5) != 0,
         cache_lectura: p82 & (1 << 6) != 0 && p85 & (1 << 6) != 0,

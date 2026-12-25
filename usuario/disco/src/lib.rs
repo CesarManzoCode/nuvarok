@@ -48,7 +48,7 @@ extern crate alloc;
 // `main.rs`, que es otro crate).
 extern crate self as disco;
 
-pub mod ata;
+pub use ::ata;
 pub mod gpt;
 
 mod ahci;
