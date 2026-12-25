@@ -81,6 +81,18 @@ struct Modulo {
     avisos: Avisos,
 }
 
+/// El 8116AF, con fibra, se presenta como un 8168fp y usa un serdes que este
+/// módulo no maneja.
+fn es_8116_de_fibra(aparato: &biblioteca::Aparato) -> bool {
+    let Ok((_, r)) = Registros::primero(aparato, 0x100) else { return false };
+    let v = r.leer32(realtek::hw::TX_CONFIG);
+    if v == u32::MAX || !matches!(realtek::version::xid(v) & 0x7cf, 0x54a | 0x54b) {
+        return false;
+    }
+    let hw = realtek::Hw::nuevo(r, versiones::FP, 0);
+    hw.mac_leer(0xdc00) & 0x78 == 0x30 && hw.mac_leer(0xd006) & 0xff == 0
+}
+
 /// Los bits de versión, leyendo `TxConfig` sin tocar nada.
 fn leer_xid(aparato: &biblioteca::Aparato) -> Option<u32> {
     let (_, r) = Registros::primero(aparato, 0x100).ok()?;
@@ -102,6 +114,9 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
     if probado {
         let chip = Rtl8168::iniciar(aparato, avisos.puerto(), avisos.clave(AVISO_IRQ)?)?;
         return Ok(Box::new(Modulo { chip, avisos }));
+    }
+    if es_8116_de_fibra(&aparato) {
+        return Err(Fallo::no_soportado("el RTL8116AF (con fibra SFP): su serdes no está manejado"));
     }
     let tabla = if dispositivo == 0x8136 { versiones::CIEN_MEGAS } else { versiones::GIGABIT };
     let contexto = Contexto { nombre, aparato: AparatoModulo::Pci(aparato), identidad, dato, avisos, firmware, diario };

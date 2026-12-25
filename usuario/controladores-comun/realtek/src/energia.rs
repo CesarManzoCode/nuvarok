@@ -13,7 +13,7 @@ use controlador::familias::Reanudacion;
 use controlador::pci::Capacidades;
 use controlador::pci::capacidades::id;
 
-use crate::driver::Realtek;
+use crate::driver::{Realtek, modos};
 use crate::hw::{self, Hw};
 use crate::version::{Gen, Gestion};
 
@@ -321,7 +321,7 @@ impl Realtek {
         // Los vectores se piden de nuevo: el aparato pudo perder su tabla.
         let (n, modos): (u32, &[ModoInterrupcion]) = match self.hw.version.rss {
             Some(r) if self.multicola() => (r.bit_enlace + 1, &[ModoInterrupcion::MsiX]),
-            _ => (1, &[ModoInterrupcion::MsiX, ModoInterrupcion::Msi, ModoInterrupcion::Linea]),
+            _ => (1, modos(self.hw.version)),
         };
         self.pedir_irq(n, modos)?;
         self.aparato.bus_maestro(false).con("apagar el bus maestro")?;

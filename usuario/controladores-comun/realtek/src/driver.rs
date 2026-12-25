@@ -138,7 +138,16 @@ fn pedir_vectores(aparato: &Aparato, avisos: &Avisos, version: &Version, diario:
             Err(e) => diario.anotar(format!("sin varias colas: {}", e)),
         }
     }
-    Ok((Vectores::pedir(aparato, avisos, 0, 1, 1)?, 1))
+    Ok((Vectores::pedir_de(aparato, avisos, 0, 1, 1, modos(version))?, 1))
+}
+
+/// Los modos de interrupción de una sola cola: hasta el 8168b, MSI no funciona.
+pub(crate) fn modos(version: &Version) -> &'static [ModoInterrupcion] {
+    if version.orden <= 17 {
+        &[ModoInterrupcion::Linea]
+    } else {
+        &[ModoInterrupcion::MsiX, ModoInterrupcion::Msi, ModoInterrupcion::Linea]
+    }
 }
 
 /// Arranca el chip que describa la tabla. `extendidas`: ver `identificar`.

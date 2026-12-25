@@ -504,3 +504,6 @@ pub static CIEN_MEGAS: &[Entrada] = &[
     Entrada { mascara: 0x7c8, valor: 0x248, version: &V09 },
     Entrada { mascara: 0x7c8, valor: 0x340, version: &V10 },
 ];
+
+/// Para mirar un registro de un 8168fp antes de tomarlo.
+pub const FP: &Version = &V52;
