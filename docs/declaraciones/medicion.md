@@ -32,7 +32,7 @@ trazas del núcleo y la barra de arriba de la pantalla. Investigación base:
 - **Muestreador**: cada CPU tiene un temporizador de 1 s con holgura de 500 ms.
   Compara sus acumuladores con la vez anterior y publica ocupación y reparto en
   milésimas, frecuencia efectiva (`APERF`/`MPERF` por la frecuencia del TSC; solo
-  si CPUID 6 ECX bit 0) y tasas por segundo. Si nadie contabiliza tiempo,
+  si CPUID 6 ECX bit 0; en AMD, por sus copias de solo lectura si las anuncia) y tasas por segundo. Si nadie contabiliza tiempo,
   la ocupación sale de `planificador::utilizacion`.
 - **Barra** (`barra`): las dos filas de arriba, dibujadas por la CPU 0 al
   final de su muestreo (ver el texto de cada fila en el módulo). Mide y muestra su

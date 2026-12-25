@@ -17,7 +17,8 @@
 //! el montón por `smp` antes de arrancarlas. Además, `TSC_AUX` de cada CPU
 //! vale su índice: las entradas que no pueden confiar en GS (NMI, machine
 //! check, doble fallo, depuración) lo leen con `rdtscp` y buscan su
-//! `DatosCpu` en la tabla `TODAS`.
+//! `DatosCpu` en la tabla `TODAS`. Sin `rdtscp`, las blindadas toman el
+//! índice de la GDT.
 
 use core::arch::asm;
 use core::mem::offset_of;
@@ -36,7 +37,10 @@ pub const CANTIDAD_IST: usize = 4;
 /// Datos propios de una CPU. Todos los campos aceptan el valor 0 (todo en
 /// ceros es un `DatosCpu` válido y vacío), lo que permite reservarlo con
 /// `alloc_zeroed`.
-#[repr(C, align(64))]
+///
+/// Ocupa páginas enteras: con las tablas separadas (`entradas_blindadas`) se
+/// ve desde la tabla de usuario, y ahí no debe asomar nada ajeno.
+#[repr(C, align(4096))]
 pub struct DatosCpu {
     /// 0: dirección de este mismo `DatosCpu`.
     pub(super) propio: AtomicU64,
@@ -75,9 +79,23 @@ pub struct DatosCpu {
     /// Tabla de pilas sombra de las IST (`IA32_INTERRUPT_SSP_TABLE_ADDR`):
     /// la entrada n es el testigo del supervisor de la pila sombra de ISTn.
     pub(super) isst: TablaIsst,
+    /// Lo que se escribe en CR3 al entrar al núcleo desde usuario y al volver,
+    /// con las tablas separadas (`memoria::pcid` los pone en cada carga).
+    pub(super) cr3_nucleo: AtomicU64,
+    pub(super) cr3_usuario: AtomicU64,
+    /// Pila donde caen las interrupciones de usuario con las tablas separadas,
+    /// antes de pasar a la del hilo.
+    pub(super) pila_entrada: PilaEntrada,
     /// GDT y TSS propios.
     pub(super) tablas: TablasCpu,
 }
+
+/// Palabras de la pila de entrada: caben de sobra el marco del procesador, el
+/// código, el vector y dos registros.
+const PALABRAS_ENTRADA: usize = 32;
+
+#[repr(C, align(16))]
+pub(super) struct PilaEntrada([AtomicU64; PALABRAS_ENTRADA]);
 
 /// Tabla de pilas sombra de las IST: 8 entradas de 8 bytes (la 0 sin uso).
 #[repr(C, align(64))]
@@ -101,6 +119,13 @@ const _: () = {
 pub(super) const DESPL_PILA_SOMBRA: usize = offset_of!(DatosCpu, pila_sombra_encendida);
 /// Desplazamiento de la tabla de pilas sombra de las IST.
 pub(super) const DESPL_ISST: usize = offset_of!(DatosCpu, isst);
+
+/// Desplazamientos que usan `entradas_blindadas`.
+pub(super) const DESPL_SPEC_CTRL: usize = offset_of!(DatosCpu, spec_ctrl);
+pub(super) const DESPL_CR3_NUCLEO: usize = offset_of!(DatosCpu, cr3_nucleo);
+pub(super) const DESPL_CR3_USUARIO: usize = offset_of!(DatosCpu, cr3_usuario);
+pub(super) const DESPL_TOPE_ENTRADA: usize = offset_of!(DatosCpu, pila_entrada) + size_of::<PilaEntrada>();
+const _: () = assert!(DESPL_TOPE_ENTRADA % 16 == 0);
 
 /// Desplazamiento del TSS dentro de `DatosCpu` (para la entrada de NMI).
 pub(super) const DESPL_TSS: usize = offset_of!(DatosCpu, tablas) + TablasCpu::DESPL_TSS;
@@ -130,6 +155,9 @@ impl DatosCpu {
         pilas_ist: [const { AtomicU64::new(0) }; CANTIDAD_IST],
         pila_sombra_encendida: AtomicBool::new(false),
         isst: TablaIsst([const { AtomicU64::new(0) }; 8]),
+        cr3_nucleo: AtomicU64::new(0),
+        cr3_usuario: AtomicU64::new(0),
+        pila_entrada: PilaEntrada([const { AtomicU64::new(0) }; PALABRAS_ENTRADA]),
         tablas: TablasCpu::VACIAS,
     };
 
@@ -289,7 +317,7 @@ pub(super) unsafe fn preparar(datos: &'static DatosCpu, indice: usize, id_apic: 
     }
     super::pila_sombra::preparar_isst(datos, &topes_ist, super::smp::PAGINAS_IST);
     // SEGURIDAD: nadie usa todavía estas tablas (lo exige esta función).
-    unsafe { datos.tablas.preparar(topes_ist) };
+    unsafe { datos.tablas.preparar(topes_ist, indice) };
 }
 
 /// Publica el `DatosCpu` de una CPU secundaria en `TODAS` antes de arrancarla
@@ -329,7 +357,11 @@ pub(super) unsafe fn cargar_en_esta_cpu(datos: &'static DatosCpu) {
     unsafe {
         super::registros::escribir_msr(super::registros::msr::GS_BASE, direccion);
         super::registros::escribir_msr(super::registros::msr::KERNEL_GS_BASE, 0);
-        super::registros::escribir_msr(super::registros::msr::TSC_AUX, datos.indice() as u64);
+        // Sin RDTSCP ni RDPID (antes de 2006) TSC_AUX no existe: las entradas
+        // toman el índice del límite de un segmento (`entradas_blindadas`).
+        if super::caracteristicas::caracteristicas().tiene_tsc_aux() {
+            super::registros::escribir_msr(super::registros::msr::TSC_AUX, datos.indice() as u64);
+        }
     }
     GS_LISTO.store(true, Ordering::Relaxed);
 }
@@ -340,7 +372,22 @@ pub(super) unsafe fn cargar_en_esta_cpu(datos: &'static DatosCpu) {
 pub fn fijar_pila_nucleo(tope: u64) {
     let datos = actual();
     datos.pila_nucleo.store(tope, Ordering::Relaxed);
-    datos.tablas.fijar_rsp0(tope);
+    // Con las tablas separadas la pila del hilo no se ve al entrar.
+    let rsp0 = if super::mitigaciones::plan().aislar { ptr::from_ref(datos) as u64 + DESPL_TOPE_ENTRADA as u64 } else { tope };
+    datos.tablas.fijar_rsp0(rsp0);
+}
+
+/// Anota los CR3 del espacio recién cargado en esta CPU (`memoria::pcid`, con
+/// las interrupciones apagadas). Devuelve el de usuario que había.
+pub(crate) fn fijar_cr3(nucleo: u64, usuario: u64) -> u64 {
+    let datos = actual();
+    datos.cr3_nucleo.store(nucleo, Ordering::Relaxed);
+    datos.cr3_usuario.swap(usuario, Ordering::Relaxed)
+}
+
+/// La próxima vuelta a usuario en esta CPU vacía el PCID de usuario.
+pub(crate) fn vaciar_usuario_al_volver() {
+    actual().cr3_usuario.fetch_and(!(1 << 63), Ordering::Relaxed);
 }
 
 /// Datos de cada CPU de tipo `T`, indexados por índice de CPU. Se construye

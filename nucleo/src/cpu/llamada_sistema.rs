@@ -57,7 +57,11 @@ unsafe extern "C" {
 /// Interrupciones apagadas; GDT, GS y TSS propios ya cargados (la entrada usa
 /// `gs:[8]` y los selectores de la GDT).
 pub(super) unsafe fn activar_en_esta_cpu() {
-    let entrada = (&raw const nuvarok_cpu_entrada_syscall) as u64;
+    let entrada = if super::mitigaciones::plan().entradas_blindadas() {
+        (&raw const super::entradas_blindadas::nuvarok_blindada_syscall) as u64
+    } else {
+        (&raw const nuvarok_cpu_entrada_syscall) as u64
+    };
     let star = (u64::from(BASE_SYSRET) << 48) | (u64::from(SELECTOR_CODIGO_NUCLEO) << 32);
     // SEGURIDAD: los selectores respetan el orden que exige SYSRET (ver
     // `gdt`), la entrada es código del núcleo y SFMASK apaga IF.
@@ -71,7 +75,7 @@ pub(super) unsafe fn activar_en_esta_cpu() {
 
 /// Destino de la entrada de `syscall`. Devuelve 1 si se puede volver con
 /// SYSRET (y deja rcx = rip y r11 = rflags), 0 si hay que volver con IRETQ.
-extern "C" fn atender_llamada(marco: &mut MarcoInterrupcion) -> u8 {
+pub(super) extern "C" fn atender_llamada(marco: &mut MarcoInterrupcion) -> u8 {
     // SEGURIDAD: se entra desde usuario sin candados tomados y con la pila del
     // núcleo del hilo; el núcleo atiende llamadas con interrupciones habilitadas.
     crate::tareas::entrada_desde_usuario();
@@ -194,6 +198,11 @@ pub unsafe fn entrar_usuario(regs: &RegistrosGenerales) -> ! {
         registros::escribir_msr(msr::FS_BASE, fs_base);
         registros::escribir_msr(msr::KERNEL_GS_BASE, gs_base);
     }
+    let salida = if super::mitigaciones::plan().entradas_blindadas() {
+        super::entradas_blindadas::nuvarok_blindada_volver_a_usuario as *const () as u64
+    } else {
+        entradas::nuvarok_cpu_volver_a_usuario as *const () as u64
+    };
     // SEGURIDAD: `marco` es un `MarcoInterrupcion` completo de usuario en la
     // pila actual; la salida común lo saca con POP/IRETQ desde `rsp`, con
     // interrupciones apagadas y GS del núcleo, que es lo que espera.
@@ -215,11 +224,11 @@ pub unsafe fn entrar_usuario(regs: &RegistrosGenerales) -> ! {
             "setssbsy",
             "2:",
             "mov rsp, rdi",
-            "jmp {salida}",
+            "jmp rsi",
             sombra = const percpu::DESPL_PILA_SOMBRA,
             pl0 = const msr::PL0_SSP,
             in("rdi") &raw const marco,
-            salida = sym entradas::nuvarok_cpu_volver_a_usuario,
+            in("rsi") salida,
             options(noreturn)
         );
     }

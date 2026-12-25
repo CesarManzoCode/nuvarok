@@ -292,6 +292,8 @@ fn xcr0_valido(valor: u64) -> bool {
     valor & fpu::XCR0_X87 != 0
         && valor & !fpu::xcr0() == 0
         && (valor & fpu::XCR0_AVX == 0 || valor & fpu::XCR0_SSE != 0)
+        && (valor & fpu::XCR0_AVX512 == 0
+            || valor & fpu::XCR0_AVX512 == fpu::XCR0_AVX512 && valor & fpu::XCR0_AVX != 0)
 }
 
 /// Comprueba un evento con el formato de EVENTINJ.

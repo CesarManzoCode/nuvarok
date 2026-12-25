@@ -69,7 +69,8 @@ pub type ManejadorInterrupcion = fn(&mut MarcoInterrupcion, usize);
 
 // --- La tabla ----------------------------------------------------------------------
 
-#[repr(C, align(16))]
+/// En su propia página: con las tablas separadas se ve desde la de usuario.
+#[repr(C, align(4096))]
 struct Idt(UnsafeCell<[[u64; 2]; 256]>);
 
 // SEGURIDAD: la CPU de arranque escribe la IDT una sola vez (`construir`)
@@ -77,6 +78,14 @@ struct Idt(UnsafeCell<[[u64; 2]; 256]>);
 unsafe impl Sync for Idt {}
 
 static IDT: Idt = Idt(UnsafeCell::new([[0; 2]; 256]));
+
+/// Bytes de la IDT.
+pub(super) const TAMANO: u64 = size_of::<Idt>() as u64;
+
+/// Dirección virtual de la IDT.
+pub(super) fn direccion() -> u64 {
+    IDT.0.get() as u64
+}
 
 #[repr(C, packed)]
 struct DescriptorTabla {
@@ -100,7 +109,12 @@ const fn ist_de(vector: usize) -> u64 {
 /// # Seguridad
 /// Una sola vez, en la CPU de arranque, antes de cualquier `cargar`.
 pub(super) unsafe fn construir() {
-    let base = (&raw const entradas::nuvarok_cpu_vectores) as u64;
+    let base = if super::mitigaciones::plan().entradas_blindadas() {
+        super::entradas_blindadas::preparar();
+        (&raw const super::entradas_blindadas::nuvarok_blindada_vectores) as u64
+    } else {
+        (&raw const entradas::nuvarok_cpu_vectores) as u64
+    };
     // SEGURIDAD: por contrato nadie lee la IDT todavía.
     let tabla = unsafe { &mut *IDT.0.get() };
     for (vector, puerta) in tabla.iter_mut().enumerate() {
@@ -147,6 +161,10 @@ pub(super) extern "C" fn despachar_interrupcion(marco: &mut MarcoInterrupcion) {
             atender_interrupcion(marco, vector as u8, datos);
             crate::medicion::muestreo::contar(comun::medicion::cuenta::VECTORES + vector as usize, desde);
             datos.anidamiento.fetch_sub(1, Ordering::Relaxed);
+            if vector == u64::from(VECTOR_REVISAR) && marco.es_usuario() {
+                // Lo que un machine check dejó para este hilo: necesita dormir.
+                crate::fallos::memoria_danada(marco);
+            }
         }
     }
     if marco.es_usuario() {

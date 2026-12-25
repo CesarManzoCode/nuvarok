@@ -138,6 +138,8 @@ extern "C" fn arrancar_nucleo(info: &'static InfoArranque) -> ! {
     registro::iniciar(info);
     crate::info!("nuvarok: núcleo en {:#x}, comenzando el arranque", info.nucleo_virtual);
 
+    // Microcódigo antes de leer CPUID: puede cambiar lo que el procesador anuncia.
+    cpu::microcodigo::iniciar(info);
     // Procesador: tablas propias, excepciones, protecciones y `syscall`.
     exigir("cpu (temprano)", cpu::iniciar_bsp_temprano());
     azar::iniciar(&info.semilla);
@@ -151,6 +153,7 @@ extern "C" fn arrancar_nucleo(info: &'static InfoArranque) -> ! {
         "memoria (retener el ELF del núcleo)",
         memoria::retener_rango(DirFisica(info.nucleo_elf_fisica), info.nucleo_elf_tamano),
     );
+    cpu::microcodigo::retener();
     // Sin símbolos la pantalla de fallos muestra direcciones; `fallos` ya lo registró.
     let _ = fallos::iniciar(info);
     // Servicios de ejecución de UEFI (respaldo del reinicio y del apagado):
@@ -171,7 +174,13 @@ extern "C" fn arrancar_nucleo(info: &'static InfoArranque) -> ! {
     fallos::vigilante::iniciar_cpu();
     // Depurador del núcleo, solo si la opción `depurador` lo pide.
     depurador::iniciar(info);
-    exigir("ioapic", cpu::ioapic::iniciar());
+    match cpu::ioapic::iniciar() {
+        // Los aparatos con MSI funcionan igual; los de línea fallan uno por uno.
+        Err(comun::llamadas::Error::NoEncontrado) => {
+            error!("ioapic: la máquina no tiene ninguno que responda; quedan sin interrupción los aparatos que no usan MSI")
+        }
+        resultado => exigir("ioapic", resultado),
+    }
 
     // Intérprete AML: apagado, suspensión, rutas de interrupción PCI y estados
     // del procesador. Las tablas ACPI quedan mapeadas donde las dejó el
@@ -234,6 +243,9 @@ fn arranque_final(dato: usize) {
     // y AER de PCIe (pide control por `_OSC`); antes del primer programa.
     tolerar("errores de memoria y machine check", errores::iniciar());
     tolerar("errores de PCIe (AER)", aparatos::errores_pcie::iniciar());
+
+    // Meltdown: la tabla de páginas reducida, antes del primer espacio de usuario.
+    exigir("cpu (tablas separadas)", cpu::entradas_blindadas::aislar_ya());
 
     // El primer programa: lee el paquete de arranque, así que va antes de
     // liberar los datos del cargador.

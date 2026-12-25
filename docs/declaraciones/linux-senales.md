@@ -35,7 +35,7 @@ Lo que las demás partes tienen que llamar:
 - `nacer`: `ptrace::preparar_hijo` (para todo hilo nuevo, antes de arrancar), `hijo_nacido`, `vfork_hecho`.
 - `carga`: `senales::al_ejecutar`, `ptrace::al_ejecutar`, `senales::tamano_marco` (auxv).
 - `fin`: `ptrace::evento_salida`, `ptrace::al_morir_hilo`, y en `wait4`/`waitid` `ptrace::recoger` y `hay_trazados` antes de mirar a los hijos.
-- `memoria`: un fallo que sea `SIGBUS` llega a `excepcion` con `motivo_fallo::PAGINADOR`.
+- `memoria`: un fallo que sea `SIGBUS` llega a `excepcion` con `motivo_fallo::PAGINADOR`. La excepción 18 (memoria dañada) es `SIGBUS` con `BUS_OBJERR`.
 - `seccomp`: `ptrace::seccomp` y `senales::forzar`.
 
 ## Se toca libremente

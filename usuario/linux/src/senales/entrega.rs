@@ -668,6 +668,7 @@ pub fn excepcion(h: &Arc<Hilo>) {
             (num::FPE, codigo_coma_flotante(fsw & !fcw & 0x3f), rip)
         }
         17 => (num::BUS, 1, 0), // BUS_ADRALN
+        18 => (num::BUS, 3, 0), // BUS_OBJERR: memoria física dañada
         19 => {
             let v = Vectorial::guardar();
             let b = v.bytes();

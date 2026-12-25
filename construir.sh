@@ -469,6 +469,38 @@ done
 for m in asd ce dmcub me mec pfp rlc sdma ta; do
     poner "$gpu_dir/gpu-$m.bin" "/NUVAROK/PROGRAMAS/GPU-${m^^}.BIN"
 done
+# Microcódigo de los procesadores, un archivo por fabricante (cpu.md): los de AMD
+# seguidos; los de Intel, cada actualización alineada a 16 bytes. Si esta máquina
+# no los tiene, la construcción sigue y el núcleo usa el del firmware.
+ucode_dir="target/microcodigo-cpu"
+rm -rf "$ucode_dir"
+mkdir -p "$ucode_dir"
+python3 -I - "$ucode_dir" <<'PY'
+import glob, os, subprocess, sys
+def leer(ruta):
+    if ruta.endswith((".zst", ".xz")):
+        orden = ["zstd", "-dcq", ruta] if ruta.endswith(".zst") else ["xz", "-dc", ruta]
+        return subprocess.run(orden, check=True, stdout=subprocess.PIPE).stdout
+    return open(ruta, "rb").read()
+base = "/usr/lib/firmware"
+for salida, patron, alineacion in (
+    ("ucode-amd.bin", "amd-ucode/microcode_amd*.bin*", 1),
+    ("ucode-intel.bin", "intel-ucode/*", 16),
+):
+    rutas = [r for r in sorted(glob.glob(os.path.join(base, patron))) if not r.endswith(".asc")]
+    if not rutas:
+        print(f"   falta el microcódigo {base}/{patron}: se sigue sin él")
+        continue
+    with open(os.path.join(sys.argv[1], salida), "wb") as f:
+        for r in rutas:
+            datos = leer(r)
+            f.write(datos + bytes(-len(datos) % alineacion))
+PY
+for f in ucode-amd ucode-intel; do
+    if [ -f "$ucode_dir/$f.bin" ]; then
+        mcopy -i "$part" "$ucode_dir/$f.bin" "::/NUVAROK/PROGRAMAS/${f^^}.BIN"
+    fi
+done
 # La prueba de huésped de `inicio` lanza esta copia suya en un proceso con huésped.
 poner "$inicio" /NUVAROK/PRUEBAS/prueba-huesped.elf
 # Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.

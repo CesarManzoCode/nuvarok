@@ -29,7 +29,9 @@ completo ([D-035](../decisiones/D-035.md)).
   0x20..0x2F y enmascara todas sus líneas. Mapea cada IOAPIC de la MADT con
   `mapear_mmio(.., Cache::SinCache)`, lee versión y número de entradas, y
   **deja todas las líneas enmascaradas**. Un IOAPIC que no responde o con
-  dirección 0 se avisa y se omite. Sin ningún IOAPIC devuelve `NoEncontrado`.
+  dirección 0 se avisa y se omite. Sin ningún IOAPIC devuelve `NoEncontrado`:
+  el arranque sigue con un error visible, y quedan sin interrupción los aparatos
+  que no usan MSI.
 - `enrutar(gsi, vector, apic_destino, disparo, polaridad) -> Result<(), Error>`:
   entrega fija, destino físico. **La línea queda enmascarada**; se abre con
   `desenmascarar`. `Defecto` significa ISA (flanco, activo alto) para los GSI 0

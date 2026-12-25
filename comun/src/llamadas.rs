@@ -955,6 +955,15 @@ pub enum Llamada {
     /// todas las CPU.
     MedicionLlamadas = 277,
 
+    // --- El procesador -------------------------------------------------------------
+    /// (cpu, *InfoProcesador) -> 0. Qué es la CPU `cpu`: fabricante, modelo,
+    /// microarquitectura, cachés, TLB, topología y microcódigo. `FueraDeRango`
+    /// si no hay tantas en línea.
+    ProcesadorInfo = 288,
+    /// (índice, *AtaqueProcesador) -> cantidad de ataques. Cómo queda esta
+    /// máquina ante cada ataque de ejecución especulativa y qué opción de
+    /// arranque lo apaga. `FueraDeRango` pasado el último.
+    ProcesadorAtaques = 289,
     // --- Aparatos que solo describe ACPI (formatos en `crate::aparatos_acpi`) ----------
     /// (recurso, indice, *InfoAparatoAcpi) -> 0; rdx = cantidad. El índice 0
     /// vuelve a leer la lista; fuera de rango es `NoEncontrado`.
@@ -1557,6 +1566,123 @@ pub struct PoliticaRespaldo {
     /// Páginas vecinas que se piden de vuelta junto con la que se tocó.
     pub lectura_adelantada: u32,
     pub _relleno: u32,
+}
+
+/// Tipos de `InfoProcesador::tipo_nucleo`.
+pub struct TipoNucleo;
+
+impl TipoNucleo {
+    /// Todos los núcleos son iguales.
+    pub const UNICO: u8 = 0;
+    pub const RENDIMIENTO: u8 = 1;
+    pub const EFICIENTE: u8 = 2;
+}
+
+/// Una caché de un procesador.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CacheProcesador {
+    pub nivel: u8,
+    /// 1 datos, 2 instrucciones, 3 las dos.
+    pub tipo: u8,
+    /// Bytes por línea.
+    pub linea: u16,
+    /// Vías (65535 = asociativa entera; 0 = no se sabe).
+    pub vias: u16,
+    /// Hilos que la comparten como mucho.
+    pub hilos: u16,
+    /// Tamaño (0 = la fila está vacía).
+    pub kib: u32,
+}
+
+/// Lo que es una CPU (`ProcesadorInfo`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct InfoProcesador {
+    pub fabricante: [u8; 12],
+    /// CPUID 1 EAX.
+    pub firma: u32,
+    /// Nombre de marca y de microarquitectura, terminados en 0 o llenos.
+    pub marca: [u8; 48],
+    pub microarquitectura: [u8; 32],
+    pub familia: u16,
+    pub modelo: u8,
+    pub paso: u8,
+    pub microcodigo: u32,
+    /// ID del APIC y lugar en la topología. `complejo` numera los grupos que
+    /// comparten la última caché.
+    pub apic: u32,
+    pub hilo: u32,
+    pub nucleo: u32,
+    pub complejo: u32,
+    pub paquete: u32,
+    pub nodo: u32,
+    /// Entradas de TLB para páginas de 4 KiB y de 2 MiB.
+    pub tlb_instrucciones: u16,
+    pub tlb_datos: u16,
+    pub tlb_instrucciones_2m: u16,
+    pub tlb_datos_2m: u16,
+    pub tlb_segundo_nivel: u16,
+    pub tipo_nucleo: u8,
+    pub bits_fisicos: u8,
+    pub bits_virtuales: u8,
+    pub _relleno: [u8; 3],
+    /// Componentes de XSAVE que usan los programas.
+    pub xcr0: u64,
+    pub caches: [CacheProcesador; 8],
+}
+
+impl InfoProcesador {
+    pub const VACIA: InfoProcesador = InfoProcesador {
+        fabricante: [0; 12],
+        firma: 0,
+        marca: [0; 48],
+        microarquitectura: [0; 32],
+        familia: 0,
+        modelo: 0,
+        paso: 0,
+        microcodigo: 0,
+        apic: 0,
+        hilo: 0,
+        nucleo: 0,
+        complejo: 0,
+        paquete: 0,
+        nodo: 0,
+        tlb_instrucciones: 0,
+        tlb_datos: 0,
+        tlb_instrucciones_2m: 0,
+        tlb_datos_2m: 0,
+        tlb_segundo_nivel: 0,
+        tipo_nucleo: 0,
+        bits_fisicos: 0,
+        bits_virtuales: 0,
+        _relleno: [0; 3],
+        xcr0: 0,
+        caches: [CacheProcesador { nivel: 0, tipo: 0, linea: 0, vias: 0, hilos: 0, kib: 0 }; 8],
+    };
+}
+
+/// Estados de `AtaqueProcesador::estado`.
+pub mod estado_ataque {
+    pub const NO_AFECTA: u32 = 0;
+    pub const MITIGADO: u32 = 1;
+    /// Mitigado salvo lo que dice el detalle.
+    pub const PARCIAL: u32 = 2;
+    pub const VULNERABLE: u32 = 3;
+    pub const APAGADO_POR_OPCION: u32 = 4;
+}
+
+/// Un ataque de ejecución especulativa (`ProcesadorAtaques`). Los textos son
+/// UTF-8 terminados en 0 o llenos.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct AtaqueProcesador {
+    pub estado: u32,
+    pub _relleno: u32,
+    pub nombre: [u8; 24],
+    /// Opción de arranque que lo apaga con `=no` (vacía si no hay).
+    pub opcion: [u8; 16],
+    pub detalle: [u8; 144],
 }
 
 /// Errores de memoria y de machine check (`paquete::ERROR_MEMORIA`, `ContadoresErrores`).

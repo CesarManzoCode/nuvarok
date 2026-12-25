@@ -17,11 +17,21 @@
 //! - `MCA_MISC0`: bit 63 válido, 62 hay contador, 61 bloqueado (del firmware),
 //!   51 contador habilitado, 50:49 tipo de interrupción (01 = APIC), 48
 //!   desborde, 43:32 contador (interrumpe al pasar de 0xFFF).
+//! - Banco `b` sin SMCA: `0x400 + 4·b` + 0 `CTL`, 1 `STATUS`, 2 `ADDR`, 3 `MISC`.
+//!   En las familias 10h a 16h de AMD ese `MISC` tiene el mismo contador de
+//!   umbral, con la LVT extendida en los bits 55:52.
+//! - Intel (I-061): `MCi_CTL2` (`0x280 + b`) bit 30 pide la interrupción de
+//!   corregidos (CMCI) y bits 14:0 su umbral. Un banco que comparten varias CPU
+//!   es de la primera que pone el bit: las demás lo leen ya puesto.
+//! - `MCG_EXT_CTL` (0x4D0) bit 0: los machine check de una sola CPU le llegan
+//!   solo a ella (LMCE), si el firmware lo permite en `FEAT_CTL` (0x3A).
 //! - `MCA_INTR_CFG` (0xC000_0410), solo se lee: bits 15:12 la LVT extendida del
 //!   APIC del umbral, bits 7:4 la de los errores diferidos (las elige el firmware).
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use super::{apei, bancos};
+use crate::cpu::msr as msr_reparado;
 use crate::cpu::percpu::{self, MAX_CPUS, PorCpu};
 use crate::cpu::registros::{self, cpuid, cr4};
 use crate::reloj::temporizadores::Temporizador;
@@ -30,6 +40,18 @@ use crate::sinc::Candado;
 const MSR_MCG_CAP: u32 = 0x179;
 const MSR_MCG_CTL: u32 = 0x17B;
 const MSR_MCA_INTR_CFG: u32 = 0xC000_0410;
+const MSR_MCG_EXT_CTL: u32 = 0x4D0;
+const MSR_FEAT_CTL: u32 = 0x3A;
+/// `MCi_CTL2` del banco 0.
+const MSR_CTL2: u32 = 0x280;
+
+/// `MCG_CAP`: hay CMCI, hay LMCE.
+const CAP_CMCI: u64 = 1 << 10;
+const CAP_LMCE: u64 = 1 << 27;
+/// `FEAT_CTL`: cerrado por el firmware, con LMCE permitido.
+const FEAT_LMCE: u64 = 1 << 0 | 1 << 20;
+const CTL2_CMCI: u64 = 1 << 30;
+const CTL2_UMBRAL: u64 = 0x7FFF;
 
 const CTL: u32 = 0;
 const STATUS: u32 = 1;
@@ -162,13 +184,15 @@ static CONFIGURADA: PorCpu<AtomicU64> = PorCpu([const { AtomicU64::new(0) }; MAX
 pub(super) static FALLO_CONFIG: PorCpu<AtomicU32> = PorCpu([const { AtomicU32::new(0) }; MAX_CPUS]);
 static TORMENTA: PorCpu<AtomicBool> = PorCpu([const { AtomicBool::new(false) }; MAX_CPUS]);
 static VENTANA: PorCpu<AtomicU64> = PorCpu([const { AtomicU64::new(0) }; MAX_CPUS]);
+/// Bancos cuya CMCI es de esta CPU (solo Intel).
+static PROPIOS: PorCpu<AtomicU32> = PorCpu([const { AtomicU32::new(0) }; MAX_CPUS]);
 static TEMPORIZADOR: PorCpu<Temporizador> = PorCpu([const { Temporizador::new() }; MAX_CPUS]);
 
 /// Lo que no se pudo configurar en una CPU (para el registro).
 pub(super) mod fallo_config {
-    /// No es AMD o no tiene MCA.
+    /// No tiene MCA.
     pub const SIN_MCA: u32 = 1 << 0;
-    /// Sin SMCA: solo se sondea, sin interrupciones ni umbral.
+    /// AMD sin SMCA ni contador de umbral: solo se sondea.
     pub const SIN_SMCA: u32 = 1 << 1;
     /// Sin SUCCOR o sin espacio extendido del APIC: no hay interrupción.
     pub const SIN_LVT: u32 = 1 << 2;
@@ -176,6 +200,10 @@ pub(super) mod fallo_config {
     pub const LVT_UMBRAL_OCUPADA: u32 = 1 << 3;
     /// La LVT extendida de los diferidos está en uso por otra fuente.
     pub const LVT_DIFERIDOS_OCUPADA: u32 = 1 << 4;
+    /// Intel sin CMCI: solo se sondea.
+    pub const SIN_CMCI: u32 = 1 << 5;
+    /// La HEST deja los corregidos al firmware: ni CMCI ni sondeo de ellos.
+    pub const PRIMERO_FIRMWARE: u32 = 1 << 6;
 }
 
 fn msr(banco: usize, registro: u32, smca: bool) -> u32 {
@@ -189,12 +217,71 @@ fn msr(banco: usize, registro: u32, smca: bool) -> u32 {
 }
 
 fn es_amd() -> bool {
-    &crate::cpu::caracteristicas().fabricante == b"AuthenticAMD"
+    crate::cpu::caracteristicas().sigue_a_amd()
 }
 
-/// CPUID 0x80000007 EBX: bit 1 SUCCOR, bit 3 SMCA.
+/// `MCG_CAP` anuncia los bits S y AR de los Intel.
+fn con_ser() -> bool {
+    crate::cpu::caracteristicas().es_intel() && registros::leer_msr(MSR_MCG_CAP) & bancos::CAP_SER != 0
+}
+
+/// Lo que se habilita en `MCi_CTL`; `None` si no se debe escribir.
+fn control_de(banco: usize, smca: bool) -> Option<u64> {
+    let c = crate::cpu::caracteristicas();
+    if c.es_intel() && c.familia == 6 && c.modelo < 0x1A && banco == 0 {
+        // Es un registro del firmware con otro nombre (SDM vol. 3B, 16.3.2.1).
+        return None;
+    }
+    if !smca && es_amd() && c.familia == 0xF && banco == 4 {
+        // K8: el bit 10 informa los fallos normales de la tabla de la GART.
+        return Some(!(1 << 10));
+    }
+    Some(u64::MAX)
+}
+
+/// Toma la interrupción de corregidos de los bancos de un Intel que ninguna
+/// otra CPU tomó. Devuelve los `fallo_config`.
+fn tomar_cmci(cantidad: usize, umbral: u64) -> u32 {
+    if registros::leer_msr(MSR_MCG_CAP) & CAP_CMCI == 0
+        || !crate::cpu::apic::programar_cmci(crate::cpu::idt::VECTOR_ERRORES_MCA)
+    {
+        return fallo_config::SIN_CMCI;
+    }
+    for b in 0..cantidad {
+        let registro = MSR_CTL2 + b as u32;
+        let mio = PROPIOS.actual().load(Ordering::Relaxed) & (1 << b) != 0;
+        let Some(ctl2) = msr_reparado::leer_aqui(registro) else { continue };
+        if ctl2 & CTL2_CMCI != 0 && !mio {
+            continue;
+        }
+        let nuevo = (ctl2 & !CTL2_UMBRAL) | CTL2_CMCI | umbral.clamp(1, CTL2_UMBRAL);
+        // SEGURIDAD: solo cambia el umbral y la interrupción del banco, que ya
+        // tiene su LVT; un banco sin CMCI lee el bit 30 en 0.
+        let escrito = unsafe { msr_reparado::escribir_aqui(registro, nuevo) };
+        if escrito && msr_reparado::leer_aqui(registro).is_some_and(|v| v & CTL2_CMCI != 0) {
+            PROPIOS.actual().fetch_or(1 << b, Ordering::Relaxed);
+        }
+    }
+    0
+}
+
+/// Pide que los machine check de una sola CPU no paren a las demás.
+fn activar_lmce() {
+    if registros::leer_msr(MSR_MCG_CAP) & CAP_LMCE == 0
+        || msr_reparado::leer_aqui(MSR_FEAT_CTL).is_none_or(|v| v & FEAT_LMCE != FEAT_LMCE)
+    {
+        return;
+    }
+    if let Some(valor) = msr_reparado::leer_aqui(MSR_MCG_EXT_CTL) {
+        // SEGURIDAD: LMCE anunciado y permitido por el firmware; el bit 0 solo
+        // cambia a quién se entrega el #MC.
+        unsafe { msr_reparado::escribir_aqui(MSR_MCG_EXT_CTL, valor | 1) };
+    }
+}
+
+/// CPUID 0x80000007 EBX: bit 1 SUCCOR, bit 3 SMCA. Solo AMD y los que lo siguen.
 fn ras() -> (bool, bool) {
-    if cpuid(0x8000_0000, 0).eax < 0x8000_0007 {
+    if !es_amd() || cpuid(0x8000_0000, 0).eax < 0x8000_0007 {
         return (false, false);
     }
     let ebx = cpuid(0x8000_0007, 0).ebx;
@@ -202,7 +289,7 @@ fn ras() -> (bool, bool) {
 }
 
 /// Cantidad de bancos de esta CPU (0 si no hay MCA).
-fn bancos() -> usize {
+fn cuantos() -> usize {
     let c = crate::cpu::caracteristicas();
     // CPUID 1 EDX bit 7 (MCE) y bit 14 (MCA).
     let edx = cpuid(1, 0).edx;
@@ -219,13 +306,19 @@ fn bancos() -> usize {
 pub(super) fn configurar_esta_cpu(_dato: usize) {
     let cpu = percpu::indice();
     let mut fallos = 0u32;
-    let n = if es_amd() { bancos() } else { 0 };
+    let amd = es_amd();
+    let intel = crate::cpu::caracteristicas().es_intel();
+    let n = cuantos();
     if n == 0 {
         FALLO_CONFIG.actual().store(fallo_config::SIN_MCA, Ordering::Relaxed);
         CONFIGURADA.actual().store(GENERACION.load(Ordering::Acquire), Ordering::Release);
         return;
     }
     let (succor, smca) = ras();
+    // Tras S3 los registros vuelven a cero y los bancos se reparten otra vez.
+    if CONFIGURADA.actual().load(Ordering::Relaxed) != GENERACION.load(Ordering::Acquire) {
+        PROPIOS.actual().store(0, Ordering::Relaxed);
+    }
     if cpu == 0 {
         BANCOS.store(n as u32, Ordering::Relaxed);
         SMCA.store(smca, Ordering::Relaxed);
@@ -250,9 +343,6 @@ pub(super) fn configurar_esta_cpu(_dato: usize) {
     } else if smca {
         fallos |= fallo_config::SIN_LVT;
     }
-    if !smca {
-        fallos |= fallo_config::SIN_SMCA;
-    }
 
     let tormenta = TORMENTA.actual().load(Ordering::Relaxed);
     if registros::leer_msr(MSR_MCG_CAP) & (1 << 8) != 0 {
@@ -265,11 +355,16 @@ pub(super) fn configurar_esta_cpu(_dato: usize) {
             // Banco sin bloque detrás: no se toca.
             continue;
         }
-        // SEGURIDAD: el banco existe (b < MCG_CAP.Count); MCA_CTL en 1 habilita
-        // el informe de todos sus tipos de error (los que el firmware no quiera
-        // los tapa en MCA_CTL_MASK, que no se toca).
-        unsafe { registros::escribir_msr(msr(b, CTL, smca), u64::MAX) };
+        if let Some(control) = control_de(b, smca) {
+            // SEGURIDAD: el banco existe (b < MCG_CAP.Count); MCA_CTL en 1 habilita
+            // el informe de todos sus tipos de error (los que el firmware no quiera
+            // los tapa en MCA_CTL_MASK, que no se toca).
+            unsafe { registros::escribir_msr(msr(b, CTL, smca), control) };
+        }
         if !smca {
+            if amd && armar_umbral_heredado(b) {
+                umbral_lvt = true;
+            }
             continue;
         }
         let config = registros::leer_msr(msr(b, CONFIG, true));
@@ -286,7 +381,15 @@ pub(super) fn configurar_esta_cpu(_dato: usize) {
             // habilitación del umbral (si el banco lo tiene); el resto queda.
             unsafe { registros::escribir_msr(msr(b, CONFIG, true), nueva) };
         }
-        armar_umbral(b, umbral_lvt, if tormenta { UMBRAL_TORMENTA } else { UMBRAL });
+        armar_umbral(b, umbral_lvt, if tormenta { UMBRAL_TORMENTA } else { UMBRAL }, true);
+    }
+    if amd && !smca && !umbral_lvt {
+        fallos |= fallo_config::SIN_SMCA;
+    }
+    if intel {
+        fallos |= if apei::corregidos_del_firmware() { fallo_config::PRIMERO_FIRMWARE } else { tomar_cmci(n, 1) };
+        umbral_lvt = fallos & (fallo_config::SIN_CMCI | fallo_config::PRIMERO_FIRMWARE) == 0;
+        activar_lmce();
     }
     // SEGURIDAD: CR4.MCE solo habilita la excepción #MC, que ya atiende
     // `fallos::machine_check` en su pila IST; sin él un error no corregido
@@ -307,8 +410,18 @@ pub(super) fn configurar_esta_cpu(_dato: usize) {
 /// Prepara el contador de umbral de `MCA_MISC0` del banco (si existe, tiene
 /// contador y el firmware no lo bloqueó): cuenta en `0xFFF - umbral`, sin
 /// desborde, interrupción por APIC si `interrupcion`, contador habilitado.
-fn armar_umbral(banco: usize, interrupcion: bool, umbral: u64) {
-    let registro = msr(banco, MISC0, true);
+fn armar_umbral(banco: usize, interrupcion: bool, umbral: u64, smca: bool) {
+    let c = crate::cpu::caracteristicas();
+    // Zen y Zen+ (modelos 10h a 2Fh): el contador de este bloque sube con
+    // errores que no son (ver `bancos::es_falso`).
+    if smca
+        && c.familia == 0x17
+        && matches!(c.modelo, 0x10..=0x2F)
+        && bancos::es_busqueda_de_instrucciones(registros::leer_msr(msr(banco, IPID, true)))
+    {
+        return;
+    }
+    let registro = msr(banco, MISC0, smca);
     let misc = registros::leer_msr(registro);
     if misc & MISC_VALIDO == 0 || misc & MISC_CONTADOR == 0 || misc & MISC_BLOQUEADO != 0 {
         return;
@@ -324,6 +437,23 @@ fn armar_umbral(banco: usize, interrupcion: bool, umbral: u64) {
     unsafe { registros::escribir_msr(registro, nuevo) };
 }
 
+/// Umbral de un banco de las familias 10h a 16h: `MISC` trae el mismo contador
+/// y la LVT extendida que eligió el firmware. En la 15h no se usa: el del banco
+/// 4 no sirve. Devuelve si va a interrumpir.
+fn armar_umbral_heredado(banco: usize) -> bool {
+    if !matches!(crate::cpu::caracteristicas().familia, 0x10 | 0x12 | 0x14 | 0x16) {
+        return false;
+    }
+    let misc = registros::leer_msr(msr(banco, MISC0, false));
+    if misc & MISC_VALIDO == 0 || misc & MISC_CONTADOR == 0 || misc & MISC_BLOQUEADO != 0 {
+        return false;
+    }
+    let lvt = ((misc >> 52) & 0xF) as u32;
+    let interrumpe = crate::cpu::apic::programar_lvt_extendida(lvt, crate::cpu::idt::VECTOR_ERRORES_MCA);
+    armar_umbral(banco, interrumpe, UMBRAL, false);
+    interrumpe
+}
+
 /// Pone un registro en la cola (con la cola tomada).
 fn poner(cola: &mut Cola, r: Registro) {
     if cola.largo == LARGO_COLA {
@@ -336,14 +466,17 @@ fn poner(cola: &mut Cola, r: Registro) {
 }
 
 /// Lee los bancos de esta CPU, guarda en la cola los errores y los limpia.
-/// Un error no corregido con `EN` no se toca (lo atiende el #MC) salvo en el
-/// arranque, cuando ya es viejo. Devuelve cuántos guardó.
+/// Un error que atiende el #MC no se toca salvo en el arranque, cuando ya es
+/// viejo; tampoco uno corregido que la HEST deja al firmware. Devuelve cuántos guardó.
 pub(super) fn escanear(origen: Origen) -> usize {
-    let n = bancos();
+    let n = cuantos();
     if n == 0 {
         return 0;
     }
     let smca = ras().1;
+    let intel = crate::cpu::caracteristicas().es_intel();
+    let ser = con_ser();
+    let del_firmware = intel && apei::corregidos_del_firmware();
     let cpu = percpu::indice() as u16;
     let mut guardados = 0;
     for b in 0..n {
@@ -351,15 +484,25 @@ pub(super) fn escanear(origen: Origen) -> usize {
         let status = registros::leer_msr(msr(b, STATUS, smca));
         let mut diferido_en_status = false;
         if status & ST_VAL != 0 {
-            let lo_atiende_mc = status & ST_UC != 0 && status & ST_EN != 0 && status & ST_DIFERIDO == 0;
-            if !lo_atiende_mc || origen == Origen::Arranque {
+            let ajeno = if intel {
+                match bancos::gravedad_intel(status, ser) {
+                    bancos::Gravedad::Corregido => del_firmware,
+                    bancos::Gravedad::SinUsar => false,
+                    _ => status & ST_EN != 0,
+                }
+            } else {
+                status & ST_UC != 0 && status & ST_EN != 0 && status & ST_DIFERIDO == 0
+            };
+            if !ajeno || origen == Origen::Arranque {
                 let addr = if status & ST_ADDRV != 0 { registros::leer_msr(msr(b, ADDR, smca)) } else { 0 };
                 let misc = if status & ST_MISCV != 0 { registros::leer_msr(msr(b, MISC0, smca)) } else { 0 };
                 let ipid = if smca { registros::leer_msr(msr(b, IPID, true)) } else { 0 };
                 let synd = if smca && status & ST_SYNDV != 0 { registros::leer_msr(msr(b, SYND, true)) } else { 0 };
-                poner(&mut cola, Registro { cpu, banco: b as u8, origen, de_destat: false, status, addr, misc, ipid, synd });
-                guardados += 1;
-                diferido_en_status = status & ST_DIFERIDO != 0;
+                if !bancos::es_falso(b, status, ipid) {
+                    poner(&mut cola, Registro { cpu, banco: b as u8, origen, de_destat: false, status, addr, misc, ipid, synd });
+                    guardados += 1;
+                }
+                diferido_en_status = smca && status & ST_DIFERIDO != 0;
                 // Solo se limpia si sigue el mismo error (otro pudo llegar mientras).
                 if registros::leer_msr(msr(b, STATUS, smca)) == status {
                     // SEGURIDAD: escribir 0 en STATUS es reconocer el error
@@ -408,7 +551,7 @@ fn sondear(_dato: usize) {
         configurar_esta_cpu(0);
     }
     SONDEOS.fetch_add(1, Ordering::Relaxed);
-    if escanear(Origen::Sondeo) > 0 {
+    if escanear(Origen::Sondeo) > 0 || crate::fallos::hay_paginas_por_apartar() {
         super::despertar();
     }
     // Cada CPU tiene su lugar en el periodo: todas a la vez se esperarían en el
@@ -435,15 +578,29 @@ pub(super) fn interrupcion() {
         TORMENTA.actual().store(true, Ordering::Relaxed);
     }
     escanear(Origen::Interrupcion);
+    if crate::cpu::caracteristicas().es_intel() {
+        if tormenta {
+            // Los bancos propios esperan al umbral mayor; el sondeo los sigue leyendo.
+            tomar_cmci(cuantos(), CTL2_UMBRAL);
+        }
+    } else if !ras().1 {
+        for b in 0..cuantos() {
+            let misc = registros::leer_msr(msr(b, MISC0, false));
+            if misc & (MISC_VALIDO | MISC_CONTADOR | MISC_DESBORDE) == MISC_VALIDO | MISC_CONTADOR | MISC_DESBORDE {
+                let umbral = if tormenta { UMBRAL_TORMENTA } else { UMBRAL };
+                armar_umbral(b, misc & MISC_TIPO_INTERRUPCION == MISC_INTERRUPCION_APIC, umbral, false);
+            }
+        }
+    }
     if ras().1 {
         let umbral = if TORMENTA.actual().load(Ordering::Relaxed) { UMBRAL_TORMENTA } else { UMBRAL };
-        for b in 0..bancos() {
+        for b in 0..cuantos() {
             if registros::leer_msr(msr(b, IPID, true)) == 0 {
                 continue;
             }
             let misc = registros::leer_msr(msr(b, MISC0, true));
             if misc & MISC_DESBORDE != 0 || tormenta {
-                armar_umbral(b, misc & MISC_TIPO_INTERRUPCION == MISC_INTERRUPCION_APIC, umbral);
+                armar_umbral(b, misc & MISC_TIPO_INTERRUPCION == MISC_INTERRUPCION_APIC, umbral, true);
             }
         }
     }
@@ -467,7 +624,7 @@ pub(super) fn ipids(destino: &mut [u64; MAX_BANCOS]) -> usize {
     if !ras().1 || !es_amd() {
         return 0;
     }
-    let n = bancos();
+    let n = cuantos();
     for (b, d) in destino.iter_mut().enumerate().take(n) {
         *d = registros::leer_msr(msr(b, IPID, true));
     }

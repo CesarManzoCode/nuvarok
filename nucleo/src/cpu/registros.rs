@@ -15,6 +15,15 @@ pub mod msr {
     pub const SPEC_CTRL: u32 = 0x48;
     pub const PRED_CMD: u32 = 0x49;
     pub const PAT: u32 = 0x277;
+    /// AMD: opciones de la unidad de carga y escritura.
+    pub const LS_CFG: u32 = 0xC001_1020;
+    /// Intel: de qué ataques está libre el procesador y qué controles tiene.
+    pub const ARCH_CAPABILITIES: u32 = 0x10A;
+    /// Intel: apagar la memoria transaccional (bit 0) y esconderla (bit 1).
+    pub const TSX_CTRL: u32 = 0x122;
+    /// Intel: opciones que agregó el microcódigo (SRBDS y GDS).
+    pub const MCU_OPT_CTRL: u32 = 0x123;
+    pub const MISC_ENABLE: u32 = 0x1A0;
     pub const XSS: u32 = 0xDA0;
     /// Control de CET de usuario (bit 0 = pila sombra, bit 1 = WRSS).
     pub const U_CET: u32 = 0x6A0;
@@ -56,6 +65,8 @@ pub mod efer {
     pub const LMA: u64 = 1 << 10;
     pub const NXE: u64 = 1 << 11;
     pub const SVME: u64 = 1 << 12;
+    /// IBRS automático de AMD (Zen 4 en adelante).
+    pub const AIBRSE: u64 = 1 << 21;
 }
 
 /// Bits de CR0.
@@ -359,13 +370,13 @@ pub fn leer_tsc_sin_orden() -> u64 {
 /// Lee el TSC con `rdtscp`, que espera a las instrucciones anteriores, y
 /// devuelve también `TSC_AUX` (el núcleo guarda ahí el índice de la CPU).
 /// `lfence` después impide que lo siguiente se adelante.
+/// Solo si `Caracteristicas::rdtscp`: sin él la instrucción da #UD.
 #[inline]
 pub fn leer_tscp() -> (u64, u32) {
     let bajo: u32;
     let alto: u32;
     let auxiliar: u32;
-    // SEGURIDAD: `rdtscp` y `lfence` no tienen efectos; RDTSCP es requisito del
-    // núcleo (se comprueba en `caracteristicas::comprobar_requisitos`).
+    // SEGURIDAD: `rdtscp` y `lfence` no tienen efectos.
     unsafe {
         asm!(
             "rdtscp",

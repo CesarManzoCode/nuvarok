@@ -284,7 +284,7 @@ fn msr_presente(numero: u32) -> bool {
     match numero {
         msr::SPEC_CTRL => c.ibrs || c.stibp || c.ssbd,
         msr::XSS => c.xsaves,
-        msr::TSC_AUX => c.rdtscp || c.rdpid,
+        msr::TSC_AUX => c.tiene_tsc_aux(),
         MSR_VM_HSAVE_PA => c.svm,
         msr::U_CET | msr::PL3_SSP => crate::cpu::pila_sombra::usuario_activa(),
         msr::PL0_SSP | msr::ISST_ADDR => crate::cpu::pila_sombra::nucleo_elegida(),

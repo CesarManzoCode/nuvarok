@@ -2,7 +2,9 @@
 //!
 //! La frecuencia se mide contra el HPET (o, si no hay, contra el temporizador
 //! PM de ACPI a 3.579545 MHz) en varias ventanas de unos 10 ms con las
-//! interrupciones apagadas, y se toma la mediana. El desfase de cada CPU contra
+//! interrupciones apagadas, y se toma la mediana. Los Intel que anuncian la
+//! frecuencia (CPUID 0x15 y 0x16, o MSR en los Atom que no traen HPET) sirven
+//! para comprobar esa medida, y para reemplazarla si no hay con qué medir. El desfase de cada CPU contra
 //! la de arranque se mide con un protocolo de ida y vuelta entre las dos CPU: la
 //! de destino anota su TSC (t1), avisa, la de origen anota el suyo (t2) y
 //! responde, y el destino anota otra vez (t3); el desfase es `(t1 + t3)/2 − t2`
@@ -25,6 +27,7 @@ use comun::llamadas::Error;
 
 use super::hpet;
 use crate::acpi::fadt::{DireccionGenerica, fadt};
+use crate::cpu::caracteristicas::caracteristicas;
 use crate::cpu::percpu::{MAX_CPUS, PorCpu, indice};
 use crate::cpu::registros::{self, escribir_msr, leer_msr, sin_interrupciones};
 
@@ -45,6 +48,9 @@ const VENTANA_NS: u64 = 10_000_000;
 const LIMITE_CICLOS_VENTANA: u64 = 10_000_000_000;
 /// Dispersión (en milésimas) a partir de la cual se avisa de una calibración ruidosa.
 const DISPERSION_AVISO_MILESIMAS: u128 = 1;
+/// Diferencia (en milésimas) entre lo anunciado y lo medido que se avisa.
+/// CPUID 0x16 viene redondeado a MHz.
+const DIFERENCIA_AVISO_MILESIMAS: u128 = 10;
 
 /// Desfase (en ciclos) por debajo del cual no se corrige ni se desconfía.
 pub const UMBRAL_DESFASE: i64 = 256;
@@ -216,7 +222,7 @@ impl Fuente {
     }
 
     /// Duración de `ticks` en femtosegundos.
-    fn ticks_a_fs(&self, ticks: u64) -> u128 {
+    pub(super) fn ticks_a_fs(&self, ticks: u64) -> u128 {
         match self {
             Fuente::Hpet => u128::from(ticks) * u128::from(hpet::periodo_fs()),
             Fuente::TemporizadorPm { .. } => {
@@ -279,10 +285,79 @@ fn medir_ventana(fuente: &Fuente) -> Result<u64, Error> {
 
 /// Calibra la frecuencia del TSC y la guarda. Devuelve los Hz.
 ///
-/// Usa el HPET si está iniciado y, si no, el temporizador PM. Falla con
-/// `NoSoportado` si no hay ninguno y con `Hardware` si no salen al menos tres
-/// ventanas válidas.
+/// Usa el HPET si está iniciado y, si no, el temporizador PM. Si no se pudo
+/// medir (no hay ninguno, o no salen tres ventanas válidas) toma la frecuencia
+/// que anuncia el procesador; si tampoco la hay, devuelve el error.
 pub fn calibrar() -> Result<u64, Error> {
+    let anunciada = frecuencia_anunciada();
+    match (medir(), anunciada) {
+        (Ok(hz), Some((anunciados, origen))) => {
+            let diferencia = u128::from(hz.abs_diff(anunciados));
+            if diferencia * 1000 > u128::from(hz) * DIFERENCIA_AVISO_MILESIMAS {
+                crate::aviso!("TSC: el procesador anuncia {} Hz ({}) y se midieron {}; se usa lo medido", anunciados, origen, hz);
+            }
+            Ok(hz)
+        }
+        (Ok(hz), None) => Ok(hz),
+        (Err(e), Some((hz, origen))) => {
+            crate::aviso!("TSC: no se pudo medir ({:?}); se toman los {} Hz que anuncia el procesador ({})", e, hz, origen);
+            FRECUENCIA.store(hz, Ordering::Release);
+            Ok(hz)
+        }
+        (Err(e), None) => Err(e),
+    }
+}
+
+/// La frecuencia del TSC que anuncia un Intel, en Hz, y de dónde sale.
+fn frecuencia_anunciada() -> Option<(u64, &'static str)> {
+    let c = caracteristicas();
+    if !c.es_intel() || c.hipervisor {
+        return None;
+    }
+    if c.hoja_maxima >= 0x15 {
+        // TSC = cristal × EBX / EAX; ECX = cristal en Hz (0 si no lo dice).
+        let hoja = registros::cpuid(0x15, 0);
+        if hoja.eax != 0 && hoja.ebx != 0 {
+            let cristal = match (hoja.ecx, c.familia, c.modelo) {
+                (0, 6, 0x4E | 0x5E | 0x8E | 0x9E) => 24_000_000,
+                (0, 6, 0x5F) => 25_000_000,
+                (0, 6, 0x5C) => 19_200_000,
+                (hz, _, _) => hz,
+            };
+            if cristal != 0 {
+                return Some((u64::from(cristal) * u64::from(hoja.ebx) / u64::from(hoja.eax), "CPUID 0x15"));
+            }
+        }
+        if c.hoja_maxima >= 0x16 {
+            let mhz = registros::cpuid(0x16, 0).eax & 0xFFFF;
+            if mhz != 0 {
+                return Some((u64::from(mhz) * 1_000_000, "CPUID 0x16"));
+            }
+        }
+    }
+    frecuencia_por_msr(c.familia, c.modelo).map(|hz| (hz, "MSR_FSB_FREQ"))
+}
+
+/// Los Atom sin CPUID 0x15: bus (MSR_FSB_FREQ, 0xCD) por el multiplicador
+/// máximo (MSR_PLATFORM_INFO, 0xCE, bits 15:8). El bus va en fracciones de
+/// 100 MHz.
+fn frecuencia_por_msr(familia: u32, modelo: u32) -> Option<u64> {
+    const SILVERMONT: [(u64, u64); 5] = [(5, 6), (1, 1), (4, 3), (7, 6), (4, 5)];
+    const AIRMONT: [(u64, u64); 9] =
+        [(5, 6), (1, 1), (4, 3), (7, 6), (4, 5), (14, 15), (9, 10), (8, 9), (7, 8)];
+    let (tabla, mascara): (&[(u64, u64)], u64) = match (familia, modelo) {
+        (6, 0x37) => (&SILVERMONT, 0x7),
+        (6, 0x4C) => (&AIRMONT, 0xF),
+        _ => return None,
+    };
+    let bus = crate::cpu::msr::leer_aqui(0xCD)? & mascara;
+    let multiplicador = (crate::cpu::msr::leer_aqui(0xCE)? >> 8) & 0xFF;
+    let &(por, entre) = tabla.get(bus as usize)?;
+    (multiplicador != 0).then(|| 100_000_000 * por * multiplicador / entre)
+}
+
+/// Mide la frecuencia contra el contador de referencia y la guarda.
+fn medir() -> Result<u64, Error> {
     let fuente = Fuente::actual().ok_or(Error::NoSoportado)?;
     fuente.verificar_avance()?;
     let mut medidas = [0u64; VENTANAS];
@@ -330,12 +405,15 @@ pub fn calibrar() -> Result<u64, Error> {
 ///
 /// Con el TSC calibrado usa el TSC; antes usa el contador de referencia (HPET
 /// o temporizador PM). Sin ninguna fuente espera de más, nunca de menos:
-/// supone un TSC de como máximo 10 GHz.
+/// supone un TSC de como máximo 10 GHz. Con un TSC que cambia de velocidad
+/// también se usa el contador de referencia.
 pub fn esperar_ns(ns: u64) {
     if ns == 0 {
         return;
     }
-    if frecuencia_tsc() != 0 {
+    let calibrado = frecuencia_tsc() != 0;
+    let fuente = if calibrado && invariante() { None } else { Fuente::actual() };
+    if calibrado && fuente.is_none() {
         let ciclos = ns_a_tsc(ns).max(1);
         let inicio = leer();
         while leer().wrapping_sub(inicio) < ciclos {
@@ -343,12 +421,18 @@ pub fn esperar_ns(ns: u64) {
         }
         return;
     }
-    if let Some(fuente) = Fuente::actual() {
-        let ticks = fuente.ns_a_ticks(ns).max(1);
+    if let Some(fuente) = fuente {
+        // Uno más: el primer tick puede estar por acabar. Se acumula lo
+        // avanzado porque la espera puede ser más larga que una vuelta.
+        let ticks = fuente.ns_a_ticks(ns).saturating_add(1);
         let mascara = fuente.mascara();
-        let inicio = fuente.leer();
-        while (fuente.leer().wrapping_sub(inicio) & mascara) < ticks {
+        let mut previo = fuente.leer();
+        let mut pasados = 0u64;
+        while pasados < ticks {
             spin_loop();
+            let ahora = fuente.leer();
+            pasados = pasados.saturating_add(ahora.wrapping_sub(previo) & mascara);
+            previo = ahora;
         }
         return;
     }

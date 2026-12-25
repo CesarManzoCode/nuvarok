@@ -73,6 +73,25 @@ pub fn reparo(rip: u64) -> Option<u64> {
     (en(&raw const nuvarok_cpu_rdmsr) || en(&raw const nuvarok_cpu_wrmsr)).then_some(&raw const nuvarok_cpu_msr_reparo as u64)
 }
 
+/// Lee `msr` en esta CPU; `None` si no existe. Con la IDT ya cargada.
+pub fn leer_aqui(msr: u32) -> Option<u64> {
+    let mut leido = 0u64;
+    // SEGURIDAD: la salida es una variable local y un #GP se repara; leer un
+    // MSR no rompe nada.
+    let mal = unsafe { nuvarok_cpu_leer_msr(msr, &raw mut leido) };
+    (mal == 0).then_some(leido)
+}
+
+/// Escribe `msr` en esta CPU; `false` si no existe o no admite el valor.
+///
+/// # Seguridad
+/// La IDT ya cargada, y el valor no rompe ninguna invariante del núcleo si el
+/// procesador lo acepta.
+pub unsafe fn escribir_aqui(msr: u32, valor: u64) -> bool {
+    // SEGURIDAD: lo exige esta función; un #GP se repara.
+    unsafe { nuvarok_cpu_escribir_msr(msr, valor) == 0 }
+}
+
 /// Lo que la CPU pedida hace y deja.
 struct Pedido {
     msr: u32,
@@ -134,22 +153,4 @@ pub fn leer(cpu: usize, msr: u32) -> Result<u64, Error> {
 /// Escribe `msr` en `cpu`. `Hardware` si no existe o no admite el valor.
 pub fn escribir(cpu: usize, msr: u32, valor: u64) -> Result<(), Error> {
     en_cpu(cpu, msr, Some(valor)).map(drop)
-}
-
-/// Lee `msr` en la CPU que ejecuta; `None` si no existe. Sirve en cualquier
-/// contexto. Para registros que CPUID no anuncia: los demás, por `registros`.
-pub fn leer_aqui(msr: u32) -> Option<u64> {
-    let mut valor = 0u64;
-    // SEGURIDAD: la salida es una variable local y un #GP se repara.
-    let mal = unsafe { nuvarok_cpu_leer_msr(msr, &raw mut valor) };
-    (mal == 0).then_some(valor)
-}
-
-/// Escribe `msr` en la CPU que ejecuta; `false` si no existe o no admite el valor.
-///
-/// # Seguridad
-/// Quien llama responde por lo que haga el registro con ese valor.
-pub unsafe fn escribir_aqui(msr: u32, valor: u64) -> bool {
-    // SEGURIDAD: un #GP se repara; lo demás lo garantiza quien llama.
-    unsafe { nuvarok_cpu_escribir_msr(msr, valor) == 0 }
 }

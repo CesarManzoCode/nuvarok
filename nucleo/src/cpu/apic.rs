@@ -1,4 +1,5 @@
-//! APIC local: x2APIC por MSR si la CPU lo tiene, si no xAPIC por MMIO.
+//! APIC local: x2APIC por MSR si la CPU lo tiene, si no xAPIC por MMIO (los
+//! Intel siguen en el modo en que los dejó el firmware; ver `conviene_xapic`).
 //!
 //! Datos de I-008, sección 8. El modo se decide una vez en la CPU de arranque
 //! y las demás lo copian. En x2APIC el registro del desplazamiento `d` es el
@@ -27,6 +28,8 @@ const DESPL_EOI: u32 = 0x0B0;
 const DESPL_SVR: u32 = 0x0F0;
 const DESPL_ISR: u32 = 0x100;
 const DESPL_ESR: u32 = 0x280;
+/// Errores corregidos (CMCI), solo en los Intel con 7 entradas o más.
+const DESPL_LVT_CMCI: u32 = 0x2F0;
 const DESPL_ICR_BAJO: u32 = 0x300;
 const DESPL_ICR_ALTO: u32 = 0x310;
 const DESPL_LVT_TEMPORIZADOR: u32 = 0x320;
@@ -51,6 +54,8 @@ const LVT_MASCARA: u32 = 1 << 16;
 const LVT_POLARIDAD_BAJA: u32 = 1 << 13;
 
 const ICR_FIJA: u32 = 0b000 << 8;
+const ICR_ENTREGA: u32 = 0b111 << 8;
+const ICR_SMI: u32 = 0b010 << 8;
 const ICR_NMI: u32 = 0b100 << 8;
 const ICR_INIT: u32 = 0b101 << 8;
 const ICR_INICIO: u32 = 0b110 << 8;
@@ -232,7 +237,7 @@ pub fn iniciar_local() -> Result<(), Error> {
     let base = registros::leer_msr(msr::APIC_BASE);
 
     if modo() == Modo::SinIniciar {
-        if c.x2apic {
+        if c.x2apic && !conviene_xapic(base) {
             MODO.store(Modo::X2apic as u8, Ordering::Relaxed);
         } else {
             let fisica = base & BASE_DIRECCION;
@@ -275,8 +280,13 @@ pub fn iniciar_local() -> Result<(), Error> {
     if ultima_lvt >= 4 {
         escribir(DESPL_LVT_RENDIMIENTO, LVT_MASCARA);
     }
-    if ultima_lvt >= 5 {
+    // En Intel, si el firmware atiende la térmica por SMI (entrega 010) es él
+    // quien protege del calor: no se le quita.
+    if ultima_lvt >= 5 && !(c.es_intel() && leer(DESPL_LVT_TERMICO) & ICR_ENTREGA == ICR_SMI) {
         escribir(DESPL_LVT_TERMICO, LVT_MASCARA);
+    }
+    if ultima_lvt >= 6 && c.es_intel() {
+        escribir(DESPL_LVT_CMCI, LVT_MASCARA);
     }
     let (lint0, lint1) = lints_de(datos.uid_acpi());
     escribir(DESPL_LVT_LINT0, lint0);
@@ -289,6 +299,27 @@ pub fn iniciar_local() -> Result<(), Error> {
     // Termina cualquier interrupción que el firmware haya dejado en servicio.
     escribir(DESPL_EOI, 0);
     Ok(())
+}
+
+/// En un Intel que el firmware dejó en xAPIC se sigue en xAPIC si alcanza a
+/// todas las CPU: Intel pide encender el remapeo de interrupciones junto con
+/// x2APIC, y el firmware que lo quiere (o que ya no admite xAPIC) lo deja puesto.
+fn conviene_xapic(base: u64) -> bool {
+    let c = caracteristicas();
+    c.es_intel()
+        && !c.hipervisor
+        && base & BASE_EXTD == 0
+        && !crate::acpi::madt::cpus().any(|cpu| cpu.habilitada && cpu.apic_id >= 0xFF)
+}
+
+/// Interrupción de errores corregidos de los Intel (CMCI). `false` si el APIC de
+/// esta CPU no tiene esa entrada.
+pub fn programar_cmci(vector: u8) -> bool {
+    if (leer(DESPL_VERSION) >> 16) & 0xFF < 6 {
+        return false;
+    }
+    escribir(DESPL_LVT_CMCI, u32::from(vector));
+    true
 }
 
 /// Valores de LVT LINT0 y LINT1 para la CPU con ese UID, según la MADT. Si

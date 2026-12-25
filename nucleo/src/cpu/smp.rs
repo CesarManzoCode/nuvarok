@@ -107,7 +107,19 @@ pub fn arrancar_secundarias(trampolin_fisica: u64) -> Result<ResumenSmp, Error> 
     let mut resumen = ResumenSmp::default();
 
     for cpu in crate::acpi::madt::cpus() {
-        if cpu.apic_id == propia {
+        // Hay firmware que lista la misma CPU dos veces (entradas de APIC y de
+        // x2APIC): un INIT a una que ya corre la mataría.
+        if cpu.apic_id == propia || percpu::todas().any(|d| d.id_apic() == cpu.apic_id) {
+            continue;
+        }
+        // 0xFF en una entrada de 8 bits y 0xFFFF_FFFF son «ninguna» o «todas».
+        if cpu.apic_id == 0xFF && !apic::es_x2apic() || cpu.apic_id == u32::MAX {
+            resumen.omitidas += 1;
+            continue;
+        }
+        if cpu.apic_id > 0xFF && !apic::es_x2apic() {
+            crate::aviso!("smp: el APIC {} no se alcanza sin x2APIC; no se arranca", cpu.apic_id);
+            resumen.omitidas += 1;
             continue;
         }
         if !cpu.habilitada {

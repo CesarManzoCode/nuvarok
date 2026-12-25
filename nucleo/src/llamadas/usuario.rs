@@ -53,6 +53,8 @@ macro_rules! plano {
 
 plano!(
     comun::llamadas::RegistrosGenerales,
+    comun::llamadas::InfoProcesador,
+    comun::llamadas::AtaqueProcesador,
     comun::llamadas::RegistrosDepuracion,
     comun::llamadas::ElementoEspera,
     comun::llamadas::Paquete,

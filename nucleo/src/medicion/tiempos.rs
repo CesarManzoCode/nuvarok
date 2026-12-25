@@ -146,16 +146,18 @@ static MUESTREADORES: PorCpu<Temporizador> = PorCpu([const { Temporizador::new()
 
 /// La CPU informa APERF y MPERF (CPUID 6, ECX bit 0).
 static HAY_APERF: AtomicBool = AtomicBool::new(false);
-/// Están en los registros de solo lectura de AMD.
-static APERF_DE_AMD: AtomicBool = AtomicBool::new(false);
+
+/// La CPU tiene las copias de solo lectura de AMD (CPUID 0x80000007, EDX bit
+/// 10); si no, se leen los MSR arquitectónicos.
+static SOLO_LECTURA: AtomicBool = AtomicBool::new(false);
 
 /// Prepara lo que no depende de cada CPU.
 pub fn iniciar() {
     let hay = cpuid(0, 0).eax >= 6 && cpuid(6, 0).ecx & 1 != 0;
-    // CPUID 0x80000007 EDX bit 10: AMD tiene la copia de solo lectura.
-    let copia = cpuid(0x8000_0000, 0).eax >= 0x8000_0007 && cpuid(0x8000_0007, 0).edx & (1 << 10) != 0;
-    let amd = crate::cpu::caracteristicas::caracteristicas().es_amd();
-    APERF_DE_AMD.store(amd && copia, Ordering::Relaxed);
+    let copias = crate::cpu::caracteristicas().sigue_a_amd()
+        && cpuid(0x8000_0000, 0).eax >= 0x8000_0007
+        && cpuid(0x8000_0007, 0).edx & (1 << 10) != 0;
+    SOLO_LECTURA.store(copias, Ordering::Relaxed);
     HAY_APERF.store(hay, Ordering::Relaxed);
 }
 
@@ -251,9 +253,8 @@ fn tic(cpu: usize) {
 
 fn leer_aperf_mperf() -> (u64, u64) {
     if !HAY_APERF.load(Ordering::Relaxed) {
-        return (0, 0);
-    }
-    if APERF_DE_AMD.load(Ordering::Relaxed) {
+        (0, 0)
+    } else if SOLO_LECTURA.load(Ordering::Relaxed) {
         (registros::leer_msr(msr::APERF), registros::leer_msr(msr::MPERF))
     } else {
         (registros::leer_msr(msr::APERF_ARQUITECTURAL), registros::leer_msr(msr::MPERF_ARQUITECTURAL))

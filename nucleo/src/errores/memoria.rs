@@ -19,11 +19,7 @@
 
 use crate::aparatos::ecam;
 use crate::aparatos::pci::Direccion;
-use crate::sinc::Candado;
-
 const AMD: u16 = 0x1022;
-const SMN_INDICE: u16 = 0x60;
-const SMN_DATO: u16 = 0x64;
 const UMC_CFG: u32 = 0x100;
 const UMC_SDP_CTRL: u32 = 0x104;
 const UMC_CAP_HI: u32 = 0xDF4;
@@ -31,26 +27,14 @@ const SDP_INICIADO: u32 = 1 << 31;
 const CAP_ECC: u32 = 1 << 30;
 const CFG_DIMM_ECC: u32 = 1 << 12;
 
-/// La ventana SMN es un par índice/dato: una lectura a la vez.
-static SMN: Candado<()> = Candado::new(());
-
-const fn complejo_raiz() -> Direccion {
-    Direccion::nueva(0, 0, 0, 0)
-}
-
 const fn tejido(funcion: u8) -> Direccion {
     Direccion::nueva(0, 0, 0x18, funcion)
 }
 
-/// Lee un registro de 32 bits por SMN. `None` si 00:00.0 no es de AMD.
+/// Lee un registro de 32 bits por SMN. La ventana es un par índice/dato que
+/// también usa la temperatura: la reparte `energia`, con un solo candado (E-329).
 fn leer_smn(direccion: u32) -> Option<u32> {
-    let raiz = complejo_raiz();
-    if ecam::leer16(raiz, 0) != AMD {
-        return None;
-    }
-    let _ventana = SMN.lock();
-    ecam::escribir32(raiz, SMN_INDICE, direccion);
-    Some(ecam::leer32(raiz, SMN_DATO))
+    crate::energia::leer_smn(direccion).ok()
 }
 
 /// Estado de un canal: (en uso, ECC habilitado, DIMM con ECC). `None` si no

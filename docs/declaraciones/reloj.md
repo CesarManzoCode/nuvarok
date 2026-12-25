@@ -47,7 +47,9 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
 ### Monotónico y pared (`reloj`)
 - `monotonico() -> Instante`: ns desde que arrancó el reloj; nunca retrocede.
   Sale del TSC (`ns_base + ((tsc − tsc_base) × multiplicador) >> desplazamiento`).
-  Si el TSC no es invariante y hay HPET de 64 bits, sale del HPET. Con el TSC
+  Si el TSC no es invariante sale del HPET de 64 bits; sin él, de `respaldo`, que
+  extiende a 64 bits el HPET de 32 o el temporizador PM y se lee solo antes de
+  cada vuelta (2026-12-25: está escrito, sin probar en la máquina real). Con el TSC
   confiable no recuerda nada: en cada CPU solo avanza, y contra la de arranque se
   comprobó que ninguna ve la hora de la otra por delante de la suya; si no lo es,
   un máximo global lo garantiza entre CPU.
@@ -67,7 +69,11 @@ completo ([D-035](../decisiones/D-035.md)). Sin coma flotante: solo enteros, con
 - Calibración contra el HPET o, si no hay, contra el temporizador PM de ACPI a
   3.579545 MHz: siete ventanas de unos 10 ms con interrupciones apagadas, cada
   una con el TSC leído antes y después de la lectura de referencia, y se toma la
-  mediana. Una dispersión mayor de una milésima se avisa.
+  mediana. Una dispersión mayor de una milésima se avisa. Lo medido se compara con
+  lo que anuncia el procesador (CPUID 0x15 y 0x16, o los MSR de Silvermont y
+  Airmont); si no hay con qué medir, vale lo anunciado
+  ([I-061](../investigacion/externa/I-061.md)).
+- Sin TSC invariante, `esperar_ns` cuenta con el contador de referencia.
 - Escala: se elige el mayor desplazamiento (hasta 63) con multiplicador menor
   que 2⁶³; el producto cabe en 128 bits y el resultado en 64 durante décadas.
 - Sincronía entre CPU: protocolo de ida y vuelta con atómicos entre la CPU que
@@ -174,7 +180,8 @@ Ninguna de las tres funciones hace llamadas remotas ni duerme.
      TSC actual: el monotónico sigue igual, pero lo que el núcleo midió con
      el TSC crudo a través de la suspensión no vale.
   3. La fuente del monotónico se vuelve a decidir con la regla de `iniciar`:
-     sin HPET, sale del TSC aunque no sea invariante (se avisa).
+     sin TSC invariante ni HPET de 64 bits, `respaldo`; sin nada de eso, el TSC
+     (se avisa).
   4. Las CPU verificadas vuelven a 0: los programas no leen el TSC directo
      hasta que cada secundaria se alinee de nuevo.
   5. La hora de pared se vuelve a leer del RTC, pero nunca queda antes de la
@@ -244,6 +251,9 @@ Los cuerpos de las funciones, mientras cumplan estos contratos y los de
   CPU de arranque (y la secundaria que se está reponiendo); el TSC no es
   confiable para los programas en ese tramo.
 
+## Lo que falta
+- El temporizador por TSC-deadline se detecta y no se usa: se usa el modo «una vez».
+
 ## Pruebas
 - `inicio` muestra en pantalla la frecuencia del TSC, el HPET, la hora UTC, el
   desfase máximo medido y, tras armar temporizadores con y sin holgura, cuántas
@@ -259,5 +269,5 @@ Los cuerpos de las funciones, mientras cumplan estos contratos y los de
   disparan y ninguna espera vigilada da un bloqueo falso.
 
 Fecha de esta declaración: 2026-12-19; actualizada el 2026-12-23 (atención de cada
-CPU al arrancar, retroceso entre CPU y registro del resultado: está escrito, sin
-probar en la máquina real).
+CPU al arrancar, retroceso entre CPU y registro del resultado) y el
+2026-12-25 (`respaldo` y frecuencia anunciada): está escrito, sin probar en la máquina real.
