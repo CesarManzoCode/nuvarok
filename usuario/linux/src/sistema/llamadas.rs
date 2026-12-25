@@ -1,26 +1,24 @@
 //! Llamadas de tiempo, límites, identidad y máquina.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use biblioteca as nv;
 use entorno::configuracion::Configuracion;
 use entorno::sistema::{Estado, Sistema};
 use nv::Canal;
-use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
 
 use super::identidad::{self, cap};
-use super::{VERSION, limite, nombre_equipo};
+use super::{VERSION, limite};
 use crate::contexto::CONTEXTO;
 use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::espera::esperar;
 use crate::hilo::Hilo;
 use crate::proceso::{Proceso, TABLA, Tiempos};
+use crate::procesos::espacios;
 use crate::usuario;
 
 const SEGUNDO: i64 = 1_000_000_000;
@@ -43,9 +41,6 @@ mod reloj {
     pub const ALARMA_ARRANQUE: i32 = 9;
     pub const TAI: i32 = 11;
 }
-
-/// Dominio NIS de cada distribución (`setdomainname`).
-static DOMINIOS: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
 
 /// Una manija propia del canal de la sesión que elija `cual`: se pide sin
 /// tener tomado el candado mientras el servicio contesta.
@@ -123,16 +118,16 @@ fn leer_de_otro(h: &Hilo, id: i32) -> Res<i64> {
         return Err(Errno::EINVAL);
     }
     let t = if de_hilo {
-        if quien == 0 || quien == h.tid {
+        if quien == 0 || quien == h.tid_visto {
             tiempos_hilo(h)
         } else {
-            let otro = TABLA.hilo(quien).filter(|o| o.proceso.pid == h.proceso.pid).ok_or(Errno::EINVAL)?;
+            let otro = TABLA.hilo(h.proceso.global(quien).ok_or(Errno::EINVAL)?).filter(|o| o.proceso.pid == h.proceso.pid).ok_or(Errno::EINVAL)?;
             tiempos_hilo(&otro)
         }
-    } else if quien == 0 || quien == h.proceso.pid {
+    } else if quien == 0 || quien == h.proceso.pid_visto {
         tiempos_proceso(&h.proceso)
     } else {
-        let otro = TABLA.proceso(quien).ok_or(Errno::EINVAL)?;
+        let otro = TABLA.proceso(h.proceso.global(quien).ok_or(Errno::EINVAL)?).ok_or(Errno::EINVAL)?;
         tiempos_proceso(&otro)
     };
     let ns = if que == 1 { t.usuario } else { t.usuario.saturating_add(t.sistema) };
@@ -143,8 +138,11 @@ fn leer_de_otro(h: &Hilo, id: i32) -> Res<i64> {
 pub fn leer_reloj(h: &Hilo, id: i32) -> Res<i64> {
     match id {
         reloj::REAL | reloj::REAL_GRUESO | reloj::ALARMA_REAL | reloj::TAI => Ok(nv::tiempo::pared()),
-        reloj::MONOTONICO | reloj::CRUDO | reloj::MONOTONICO_GRUESO | reloj::DESDE_ARRANQUE | reloj::ALARMA_ARRANQUE => {
-            Ok(nv::tiempo::monotonico())
+        reloj::MONOTONICO | reloj::CRUDO | reloj::MONOTONICO_GRUESO => {
+            Ok(nv::tiempo::monotonico().saturating_add(espacios::desfase(h, false)))
+        }
+        reloj::DESDE_ARRANQUE | reloj::ALARMA_ARRANQUE => {
+            Ok(nv::tiempo::monotonico().saturating_add(espacios::desfase(h, true)))
         }
         reloj::PROCESADOR_PROCESO => leer_de_otro(h, -6),
         reloj::PROCESADOR_HILO => leer_de_otro(h, -2),
@@ -265,12 +263,7 @@ fn ajuste(dir: u64) -> Res {
 }
 
 fn uname(h: &Hilo, dir: u64) -> Res {
-    let mundo = &h.proceso.mundo;
-    let mut equipo = mundo.equipo.tomar().clone();
-    if equipo.is_empty() {
-        equipo = nombre_equipo();
-    }
-    let dominio = DOMINIOS.tomar().get(&mundo.nombre).cloned().unwrap_or_else(|| b"(none)".to_vec());
+    let (equipo, dominio) = espacios::nombres(h);
     let campos: [&[u8]; 6] =
         [b"Linux", equipo.as_bytes(), VERSION.as_bytes(), b"#1 SMP PREEMPT_DYNAMIC Nuvarok", b"x86_64", &dominio];
     let mut v = [0u8; 6 * 65];
@@ -284,24 +277,15 @@ fn uname(h: &Hilo, dir: u64) -> Res {
 
 /// `sethostname` y `setdomainname`.
 fn nombrar(h: &Hilo, dir: u64, largo: u64, dominio: bool) -> Res {
-    if !h.credenciales().puede(cap::SYS_ADMIN) {
-        return Err(Errno::EPERM);
-    }
     let mut v = [0u8; 64];
     let destino = usize::try_from(largo).ok().and_then(|n| v.get_mut(..n)).ok_or(Errno::EINVAL)?;
     usuario::leer_bytes(dir, destino)?;
-    let mundo = &h.proceso.mundo;
-    if dominio {
-        DOMINIOS.tomar().insert(mundo.nombre.clone(), destino.to_vec());
-    } else {
-        *mundo.equipo.tomar() = String::from_utf8_lossy(destino).into_owned();
-    }
-    Ok(0)
+    espacios::nombrar(h, destino, dominio).map(|()| 0)
 }
 
-fn sysinfo(dir: u64) -> Res {
+fn sysinfo(h: &Hilo, dir: u64) -> Res {
     let e = estado_maquina().unwrap_or_default();
-    let segundos = (nv::tiempo::monotonico() / SEGUNDO) as u64;
+    let segundos = (nv::tiempo::monotonico().saturating_add(espacios::desfase(h, true)) / SEGUNDO) as u64;
     // La carga, en 1/65536: los procesadores ocupados.
     let carga = u64::from(e.uso_milesimas) * u64::from(e.cpus) * 65536 / 1000;
     let hilos: usize = TABLA.todos().iter().map(|p| p.hilos.tomar().len()).sum();
@@ -366,9 +350,10 @@ fn limites(h: &Hilo, pid: i32, cual: u64, nuevo: u64, viejo: u64) -> Res {
         }
     }
     let c = h.credenciales();
-    let proceso = if pid == 0 || pid == h.proceso.pid {
+    let proceso = if pid == 0 || pid == h.proceso.pid_visto {
         h.proceso.clone()
     } else {
+        let pid = h.global(pid)?;
         let p = TABLA.proceso(pid).or_else(|| TABLA.hilo(pid).map(|o| o.proceso.clone())).ok_or(Errno::ESRCH)?;
         let suyo = p.hilo_principal().is_some_and(|o| {
             let o = o.credenciales();
@@ -480,7 +465,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         63 => uname(h, a[0]),
         170 => nombrar(h, a[0], a[1], false),
         171 => nombrar(h, a[0], a[1], true),
-        99 => sysinfo(a[0]),
+        99 => sysinfo(h, a[0]),
         98 => getrusage(h, a[0] as i32, a[1]),
         100 => times(h, a[0]),
         97 => limites(h, 0, a[0], 0, if a[1] == 0 { return Err(Errno::EFAULT) } else { a[1] }),
@@ -495,8 +480,6 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         },
         169 => super::energia::reboot(h, a[0], a[1], a[2]),
         153 => Err(Errno::EPERM),
-        // pivot_root: la raíz de una distribución no se cambia.
-        155 => Err(if h.credenciales().puede(cap::SYS_ADMIN) { Errno::EINVAL } else { Errno::EPERM }),
         163 => sin_soporte(h, cap::SYS_PACCT),
         167 | 168 => sin_soporte(h, cap::SYS_ADMIN),
         // iopl y ioperm: solo dejar los puertos como están.

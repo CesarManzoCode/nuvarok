@@ -100,16 +100,16 @@ fn objetivo(h: &Hilo, tid: i32) -> Res<Option<Arc<Hilo>>> {
     if tid < 0 {
         return Err(Errno::EINVAL);
     }
-    if tid == 0 || tid == h.tid {
+    if tid == 0 || tid == h.tid_visto {
         return Ok(None);
     }
-    TABLA.hilo(tid).map(Some).ok_or(Errno::ESRCH)
+    TABLA.hilo(h.global(tid)?).map(Some).ok_or(Errno::ESRCH)
 }
 
 /// Puede cambiar a `o`: es suyo o tiene `CAP_SYS_NICE`.
 fn puede_tocar(h: &Hilo, o: &Hilo) -> bool {
     let (yo, otro) = (h.credenciales(), o.credenciales());
-    yo.euid == otro.euid || yo.euid == otro.uid || yo.puede(cap::SYS_NICE)
+    yo.euid == otro.euid || yo.euid == otro.uid || super::espacios::puede_sobre(&yo, otro.espacio.as_ref(), cap::SYS_NICE)
 }
 
 fn rlimite(o: &Hilo, cual: usize) -> u64 {
@@ -124,15 +124,18 @@ fn nombrados(h: &Hilo, clase: u32, quien: i32) -> Res<Vec<Arc<Hilo>>> {
     };
     let v = match clase {
         0 => {
-            let tid = if quien == 0 { h.tid } else { quien };
+            let tid = if quien == 0 { h.tid } else { h.global(quien)? };
             TABLA.hilo(tid).into_iter().collect()
         }
         1 => {
-            let grupo = if quien == 0 { h.proceso.grupo.load(Ordering::Relaxed) } else { quien };
+            let grupo = if quien == 0 { h.proceso.grupo.load(Ordering::Relaxed) } else { h.global(quien)? };
             todos(&|p| p.grupo.load(Ordering::Relaxed) == grupo)
         }
         2 => {
-            let uid = if quien == 0 { h.credenciales().uid } else { quien as u32 };
+            let uid = match quien {
+                0 => h.credenciales().uid,
+                n => super::espacios::uid_global(h, n as u32).map_err(|_| Errno::ESRCH)?,
+            };
             let mut v = todos(&|_| true);
             v.retain(|o| o.credenciales().uid == uid);
             v

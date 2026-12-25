@@ -11,6 +11,7 @@ use biblioteca::sinc::Mutex;
 pub mod bucle;
 pub mod carga;
 pub mod copia;
+pub mod entrar;
 pub mod espacios;
 pub mod fin;
 pub mod futex;

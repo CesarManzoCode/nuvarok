@@ -408,10 +408,10 @@ impl NodoTemporal {
         if bits & pide == pide {
             return true;
         }
-        if c.puede(CAP_DAC) && (directorio || pide & 1 == 0 || m.permisos & 0o111 != 0) {
+        if c.puede_con(CAP_DAC, m.dueno, m.grupo) && (directorio || pide & 1 == 0 || m.permisos & 0o111 != 0) {
             return true;
         }
-        c.puede(CAP_LEER_BUSCAR) && pide & 2 == 0 && (directorio || pide == 4)
+        c.puede_con(CAP_LEER_BUSCAR, m.dueno, m.grupo) && pide & 2 == 0 && (directorio || pide == 4)
     }
 
     fn exigir(&self, h: &Hilo, pide: u32) -> Res<()> {
@@ -420,7 +420,11 @@ impl NodoTemporal {
 
     fn es_dueno(&self, h: &Hilo) -> bool {
         let c = h.credenciales();
-        c.fsuid == self.meta.tomar().dueno || c.puede(CAP_DUENO)
+        let (dueno, grupo) = {
+            let m = self.meta.tomar();
+            (m.dueno, m.grupo)
+        };
+        c.fsuid == dueno || c.puede_con(CAP_DUENO, dueno, grupo)
     }
 
     /// Dueño, grupo y permisos de algo creado aquí.
@@ -542,7 +546,7 @@ impl NodoTemporal {
         let mut m = self.meta.tomar();
         let cambia_uid = c.dueno.is_some_and(|d| d != m.dueno);
         let cambia_gid = c.grupo.is_some_and(|g| g != m.grupo);
-        if (c.dueno.is_some() || c.grupo.is_some()) && !credencial.puede(CAP_CHOWN) {
+        if (c.dueno.is_some() || c.grupo.is_some()) && !credencial.puede_con(CAP_CHOWN, m.dueno, m.grupo) {
             let mio = credencial.fsuid == m.dueno;
             if cambia_uid || !mio || c.grupo.is_some_and(|g| cambia_gid && !credencial.es_del_grupo(g)) {
                 return Err(Errno::EPERM);
@@ -562,7 +566,7 @@ impl NodoTemporal {
         }
         if let Some(p) = c.permisos {
             let mut p = p & 0o7777;
-            if !credencial.es_del_grupo(m.grupo) && !credencial.puede(CAP_DUENO) {
+            if !credencial.es_del_grupo(m.grupo) && !credencial.puede_con(CAP_DUENO, m.dueno, m.grupo) {
                 p &= !0o2000;
             }
             m.permisos = p;

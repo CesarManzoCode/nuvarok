@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-use super::{futex, ptrace};
+use super::{espacios, futex, ptrace};
 use crate::archivo::o;
 use crate::descriptores::Tabla;
 use crate::despacho::Args;
@@ -100,6 +100,9 @@ pub fn salir_hilo(h: &Arc<Hilo>) {
     };
     guardar_tiempos(h);
     TABLA.quitar_hilo(h.tid);
+    if let Some(e) = p.espacio.as_ref().filter(|_| h.tid != p.pid && !ptrace::espera_final(h.tid)) {
+        e.olvidar(h.tid);
+    }
     if ultimo {
         salir_proceso(h);
     } else {
@@ -132,6 +135,7 @@ fn salir_proceso(h: &Hilo) {
     if padre_de_otro_grupo {
         grupos.push(grupo);
     }
+    espacios::al_morir(p);
     *p.situacion.tomar() = Situacion::Zombi(estado);
     dejar_huerfanos(p, grupo, sesion, &mut grupos);
     for g in grupos {
@@ -147,7 +151,8 @@ fn salir_proceso(h: &Hilo) {
     p.cambio.despertar(ev::TODOS);
 }
 
-/// Los hijos pasan al cosechador más cercano.
+/// Los hijos pasan al cosechador más cercano de su espacio de procesos o, sin
+/// ninguno, al primero de él.
 fn dejar_huerfanos(p: &Proceso, grupo: i32, sesion: i32, grupos: &mut Vec<i32>) {
     let hijos = TABLA.hijos_de(p.pid);
     if hijos.is_empty() {
@@ -157,7 +162,7 @@ fn dejar_huerfanos(p: &Proceso, grupo: i32, sesion: i32, grupos: &mut Vec<i32>) 
     let mut arriba = p.padre.load(Ordering::SeqCst);
     // Los padres no hacen círculos, pero cambian mientras se sube.
     for _ in 0..1024 {
-        let Some(x) = TABLA.proceso(arriba) else {
+        let Some(x) = TABLA.proceso(arriba).filter(|x| mismo_espacio(x, p)) else {
             break;
         };
         if x.cosechador.load(Ordering::SeqCst) && !x.es_zombi() && x.saliendo.tomar().is_none() {
@@ -166,6 +171,10 @@ fn dejar_huerfanos(p: &Proceso, grupo: i32, sesion: i32, grupos: &mut Vec<i32>) 
         }
         arriba = x.padre.load(Ordering::SeqCst);
     }
+    let cosechador = cosechador.or_else(|| {
+        let primero = p.espacio.as_ref()?.primero();
+        TABLA.proceso(primero).filter(|x| primero != p.pid && !x.es_zombi() && x.saliendo.tomar().is_none())
+    });
     let nuevo = cosechador.as_ref().map_or(NADIE, |c| c.pid);
     for x in &hijos {
         x.padre.store(nuevo, Ordering::SeqCst);
@@ -184,6 +193,14 @@ fn dejar_huerfanos(p: &Proceso, grupo: i32, sesion: i32, grupos: &mut Vec<i32>) 
         if let Situacion::Zombi(estado) = situacion {
             avisar_fin(x, estado);
         }
+    }
+}
+
+fn mismo_espacio(a: &Proceso, b: &Proceso) -> bool {
+    match (&a.espacio, &b.espacio) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
     }
 }
 
@@ -276,6 +293,7 @@ impl Quien {
 /// Lo que pasó con un hijo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Suceso {
+    /// Como lo ve quien espera: recogido, el número ya no nombra a nadie.
     pid: i32,
     uid: u32,
     /// Como lo da `wait4`.
@@ -300,7 +318,7 @@ fn mirar(h: &Hilo, quien: &Quien, opciones: u32) -> Res<Option<Suceso>> {
     let consumir = opciones & w::SIN_RECOGER == 0;
     let es = |pid: i32, grupo: i32| quien.es(pid, grupo);
     if let Some(r) = ptrace::recoger(h, &es, consumir) {
-        return Ok(Some(Suceso { pid: r.tid, uid: r.uid, estado: r.estado, tiempos: (0, 0) }));
+        return Ok(Some(Suceso { pid: r.visto, uid: espacios::uid_visto(h, r.uid), estado: r.estado, tiempos: (0, 0) }));
     }
     let mut hay = ptrace::hay_trazados(h, &es);
     for x in TABLA.hijos_de(h.proceso.pid) {
@@ -308,9 +326,11 @@ fn mirar(h: &Hilo, quien: &Quien, opciones: u32) -> Res<Option<Suceso>> {
         if !es(x.pid, x.grupo.load(Ordering::SeqCst)) || opciones & w::TODOS == 0 && clon != (opciones & w::CLONES != 0) {
             continue;
         }
+        let visto = h.visto(x.pid);
         let situacion = *x.situacion.tomar();
         let uid = x.hilo_principal().map_or_else(|| x.datos.uid.load(Ordering::SeqCst), |t| t.credenciales().uid);
-        let suceso = |estado| Suceso { pid: x.pid, uid, estado, tiempos: (0, 0) };
+        let uid = espacios::uid_visto(h, uid);
+        let suceso = |estado| Suceso { pid: visto, uid, estado, tiempos: (0, 0) };
         if let Situacion::Zombi(estado) = situacion {
             if opciones & w::TERMINADOS == 0 {
                 hay = true;
@@ -365,6 +385,11 @@ fn escribir_uso(dir: u64, tiempos: (u64, u64)) -> Res<()> {
     usuario::escribir(dir, &v)
 }
 
+/// El número que da el programa; uno que no ve no es de ningún hijo suyo.
+fn nombrado(h: &Hilo, visto: i32) -> Res<i32> {
+    h.global(visto).map_err(|_| Errno::ECHILD)
+}
+
 /// `wait4(pid, estado, opciones, uso)`.
 pub fn wait4(h: &Hilo, a: &Args) -> Res {
     let (pid, opciones) = (a[0] as i32, a[2] as u32);
@@ -376,8 +401,8 @@ pub fn wait4(h: &Hilo, a: &Args) -> Res {
         -1 => Quien::Todos,
         0 => Quien::Grupo(h.proceso.grupo.load(Ordering::SeqCst)),
         i32::MIN => return Err(Errno::ESRCH),
-        p if p < 0 => Quien::Grupo(-p),
-        p => Quien::Pid(p),
+        p if p < 0 => Quien::Grupo(nombrado(h, -p)?),
+        p => Quien::Pid(nombrado(h, p)?),
     };
     let Some(s) = esperar(h, &quien, opciones | w::TERMINADOS)? else {
         return Ok(0);
@@ -400,9 +425,9 @@ pub fn waitid(h: &Hilo, a: &Args) -> Res {
     let mut por_descriptor = false;
     let quien = match a[0] {
         0 => Quien::Todos,
-        1 if id > 0 => Quien::Pid(id),
+        1 if id > 0 => Quien::Pid(nombrado(h, id)?),
         2 if id == 0 => Quien::Grupo(h.proceso.grupo.load(Ordering::SeqCst)),
-        2 if id > 0 => Quien::Grupo(id),
+        2 if id > 0 => Quien::Grupo(nombrado(h, id)?),
         3 if id >= 0 => {
             let abierto = h.descriptores().obtener(id)?;
             let p = crate::eventos::proceso_de(&*abierto.archivo).ok_or(Errno::EBADF)?;

@@ -6,11 +6,12 @@ use alloc::vec::Vec;
 use crate::archivo::Abierto;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
+use crate::procesos::espacios;
 use crate::usuario;
 
 use super::msg;
 
-/// Quién manda algo por un socket local.
+/// Quién manda algo por un socket local, con su número de la distribución.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Credencial {
     pub pid: i32,
@@ -172,11 +173,13 @@ pub(crate) fn leer_control(h: &Hilo, dir: u64, largo: u64) -> Res<Vec<Control>> 
                     return Err(Errno::EINVAL);
                 };
                 let c = h.credenciales();
-                let (uid, gid) = (uid as u32, gid as u32);
+                let (uid, gid) = (espacios::uid_global(h, uid as u32)?, espacios::gid_global(h, gid as u32)?);
                 // Mentir sobre quién se es pide `CAP_SYS_ADMIN`, `CAP_SETUID` o `CAP_SETGID`.
-                if pid != h.proceso.pid && !c.puede(21)
-                    || ![c.uid, c.euid, c.suid].contains(&uid) && !c.puede(7)
-                    || ![c.gid, c.egid, c.sgid].contains(&gid) && !c.puede(6)
+                let pid = h.global(pid)?;
+                let de_procesos = h.proceso.espacio.as_ref().and_then(|e| e.dueno.clone());
+                if pid != h.proceso.pid && !espacios::puede_sobre(&c, de_procesos.as_ref(), 21)
+                    || ![c.uid, c.euid, c.suid].contains(&uid) && !c.puede_en_su_espacio(7)
+                    || ![c.gid, c.egid, c.sgid].contains(&gid) && !c.puede_en_su_espacio(6)
                 {
                     return Err(Errno::EPERM);
                 }
@@ -223,9 +226,9 @@ pub(crate) fn escribir_control(h: &Hilo, dir: u64, cabe: u64, lista: Vec<Control
                 (1, 1, fds)
             }
             Control::Credencial(c) => {
-                let mut v = c.pid.to_le_bytes().to_vec();
-                v.extend_from_slice(&c.uid.to_le_bytes());
-                v.extend_from_slice(&c.gid.to_le_bytes());
+                let mut v = h.visto(c.pid).to_le_bytes().to_vec();
+                v.extend_from_slice(&espacios::uid_visto(h, c.uid).to_le_bytes());
+                v.extend_from_slice(&espacios::gid_visto(h, c.gid).to_le_bytes());
                 (1, 2, v)
             }
             Control::Pidfd(pid) => {

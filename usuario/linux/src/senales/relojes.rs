@@ -64,6 +64,9 @@ struct Marcha {
 pub struct Reloj {
     id: i32,
     declarada: Base,
+    /// Es de los que cuentan desde el arranque: se corre aparte en un espacio de
+    /// tiempo.
+    de_arranque: bool,
     aviso: Aviso,
     valor: u64,
     marcha: Mutex<Marcha>,
@@ -437,7 +440,7 @@ fn base_de_reloj(h: &Hilo, reloj: i32) -> Res<Base> {
             let id = match id {
                 0 if de_hilo => h.tid,
                 0 => h.proceso.pid,
-                id => id,
+                id => h.global(id).map_err(|_| Errno::EINVAL)?,
             };
             let existe = if de_hilo {
                 TABLA.hilo(id).is_some_and(|t| t.proceso.pid == h.proceso.pid)
@@ -459,7 +462,7 @@ fn crear(h: &Hilo, reloj: i32, evento: u64, salida: u64) -> Res {
     let (aviso, valor) = match dado {
         None => (Aviso::Proceso(num::ALRM), None),
         Some(e) => {
-            let (senal, modo, tid) = (e[1] as i32, (e[1] >> 32) as i32, e[2] as i32);
+            let (senal, modo, tid) = (e[1] as i32, (e[1] >> 32) as i32, h.proceso.global(e[2] as i32).unwrap_or(0));
             let valida = (1..=num::MAXIMA).contains(&senal);
             let aviso = match modo {
                 // SIGEV_NONE.
@@ -487,6 +490,7 @@ fn crear(h: &Hilo, reloj: i32, evento: u64, salida: u64) -> Res {
     r.propios[id] = Some(Arc::new(Reloj {
         id: id as i32,
         declarada,
+        de_arranque: matches!(reloj, 7 | 9),
         aviso,
         // Sin `sigevent`, el valor es el propio número.
         valor: valor.unwrap_or(id as u64),
@@ -532,6 +536,14 @@ fn armar(h: &Hilo, id: u64, banderas: u64, nuevo: u64, viejo: u64) -> Res {
     let base = match r.declarada {
         Base::Pared if !absoluto => Base::Monotono,
         b => b,
+    };
+    // La hora que dio es la de su espacio de tiempo.
+    let valor = match base {
+        Base::Monotono if absoluto && valor != 0 => {
+            let suyo = i128::from(valor) - i128::from(crate::procesos::espacios::desfase(h, r.de_arranque));
+            suyo.clamp(1, i128::from(u64::MAX)) as u64
+        }
+        _ => valor,
     };
     let t = ahora(base).ok_or(Errno::ESRCH)?;
     let sin_aviso = matches!(r.aviso, Aviso::Ninguno);

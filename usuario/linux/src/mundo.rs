@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::any::Any;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use biblioteca as nv;
 use biblioteca::sinc::{Condvar, Mutex, Una};
@@ -48,6 +48,8 @@ pub struct Mundo {
     /// `/run`, `/tmp`, `/dev/shm`…
     pub montajes: Arc<Montajes>,
     pub equipo: Mutex<String>,
+    /// El dominio NIS (`setdomainname`).
+    pub dominio: Mutex<Vec<u8>>,
     /// Ya se preparó (`mundo::preparar`): persona en `/etc/passwd`, `resolv.conf`…
     pub listo: Mutex<bool>,
     /// `LANG` de sus programas.
@@ -183,12 +185,6 @@ pub fn obtener(nombre: &str) -> Res<Arc<Mundo>> {
     Ok(mundo)
 }
 
-/// La distribución en la que está montado `m`; `None` si ya se desmontó.
-pub fn de_montaje(m: &Arc<crate::archivos::montajes::Montaje>) -> Option<Arc<Mundo>> {
-    let mundos = contexto().mundos.tomar().clone();
-    mundos.into_iter().find(|x| x.montajes.lista.tomar().iter().any(|y| y.id == m.id))
-}
-
 /// Las instaladas, la predeterminada primero.
 pub fn instaladas() -> Vec<String> {
     let entradas = contexto().archivos.directorio(DISTRIBUCIONES).unwrap_or_default();
@@ -221,8 +217,9 @@ fn preparar(nombre: &str) -> Res<Arc<Mundo>> {
     let mundo = Mundo {
         nombre: String::from(nombre),
         raiz,
-        montajes: Arc::new(Montajes::default()),
+        montajes: Montajes::nuevo(0, None),
         equipo: Mutex::new(equipo.clone()),
+        dominio: Mutex::new(b"(none)".to_vec()),
         listo: Mutex::new(false),
         idioma,
         de_cuentas: Mutex::new(Vec::new()),
@@ -642,22 +639,14 @@ pub fn superponer_texto(mundo: &Mundo, punto: &str, texto: String) {
     superponer(mundo, punto.as_bytes(), Contenido::Fijo(texto));
 }
 
+/// Número de nodo de cada superpuesto.
+static NODOS: AtomicU64 = AtomicU64::new(1 << 40);
+
 /// Tapa `punto` con lo que diga `contenido`; devuelve el número del montaje.
 fn superponer(mundo: &Mundo, punto: &[u8], contenido: Contenido) -> u32 {
     let debajo = format!("{}{}", mundo.raiz, String::from_utf8_lossy(punto));
-    let id = crate::archivos::montajes::numero_nuevo();
-    mundo.montajes.agregar(Montaje {
-        id,
-        padre: id,
-        punto: punto.to_vec(),
-        sistema: id,
-        dentro: b"/".to_vec(),
-        conjunto: Arc::downgrade(&mundo.montajes),
-        raiz: Arc::new(Superpuesto { debajo, nodo: u64::from(id), contenido }),
-        fuente: String::from("nuvarok"),
-        tipo: String::from("nuvarok"),
-        opciones: String::from("ro"),
-        solo_lectura: true,
-    });
-    id
+    let nodo = NODOS.fetch_add(1, Ordering::Relaxed);
+    let raiz = Arc::new(Superpuesto { debajo, nodo, contenido });
+    let m = Montaje { punto: punto.to_vec(), ..Montaje::nuevo(raiz, "nuvarok", "nuvarok", "ro", true) };
+    mundo.montajes.agregar(m).id
 }

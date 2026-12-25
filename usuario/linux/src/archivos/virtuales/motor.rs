@@ -18,6 +18,7 @@ use crate::archivos::rutas::Lugar;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::proceso::Proceso;
+use crate::procesos::espacios;
 use crate::usuario::{Destino, Origen};
 
 /// Capacidades que se miran aquí.
@@ -25,7 +26,6 @@ pub mod cap {
     pub const SALTAR_PERMISOS: u32 = 1;
     pub const LEER_TODO: u32 = 2;
     pub const PTRACE: u32 = 19;
-    pub const ADMINISTRAR: u32 = 21;
     pub const REGISTRO: u32 = 34;
 }
 
@@ -46,6 +46,10 @@ pub type Abrir = Arc<dyn Fn(&Hilo, u32) -> Res<Arc<dyn Archivo>> + Send + Sync>;
 pub trait Carpeta: Send + Sync {
     fn listar(&self, h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>>;
     fn buscar(&self, h: &Hilo, nombre: &[u8]) -> Res<NodoV>;
+    /// Cuántas carpetas tiene dentro: con ellas se cuentan sus enlaces.
+    fn carpetas(&self) -> usize {
+        0
+    }
 }
 
 #[derive(Clone)]
@@ -189,7 +193,7 @@ impl NodoV {
             aparato,
             nodo: self.ino,
             modo: self.modo,
-            enlaces: if self.modo & modo::TIPO == modo::DIRECTORIO { 2 } else { 1 },
+            enlaces: if let Clase::Carpeta(c) = &self.clase { 2 + c.carpetas() as u32 } else { 1 },
             dueno: self.dueno,
             grupo: self.grupo,
             aparato_propio: numero_aparato(mayor, menor),
@@ -246,8 +250,10 @@ pub fn puede_mirar(h: &Hilo, pid: i32) -> Res<()> {
     if principal.as_ref().is_some_and(|o| !crate::procesos::landlock::alcanza(h, o)) {
         return Err(Errno::EACCES);
     }
-    let alcanza = principal.is_none_or(|o| crate::procesos::espacios::alcanza(&c, &o.credenciales()));
-    if c.puede(cap::PTRACE) || alcanza && c.fsuid == uid && c.fsgid == gid {
+    let otro = principal.map(|o| o.credenciales());
+    let alcanza = otro.as_ref().is_none_or(|o| espacios::alcanza(&c, o));
+    let puede = espacios::puede_sobre(&c, otro.as_ref().and_then(|o| o.espacio.as_ref()), cap::PTRACE);
+    if puede || alcanza && c.fsuid == uid && c.fsgid == gid {
         Ok(())
     } else {
         Err(Errno::EACCES)
@@ -453,6 +459,10 @@ impl Carpeta for BTreeMap<Vec<u8>, NodoV> {
 
     fn buscar(&self, _h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
         self.get(nombre).cloned().ok_or(Errno::ENOENT)
+    }
+
+    fn carpetas(&self) -> usize {
+        self.values().filter(|n| n.tipo() == TipoNodo::Directorio).count()
     }
 }
 

@@ -20,6 +20,7 @@ use crate::errno::{Errno, Res};
 use crate::espera::{Cola, ev};
 use crate::hilo::Hilo;
 use crate::mundo::Mundo;
+use crate::procesos::espacios;
 use crate::procesos::landlock;
 use crate::usuario::{Destino, Origen};
 
@@ -491,7 +492,7 @@ fn clave_abstracta(m: &Mundo, nombre: &[u8]) -> Clave {
 
 /// Como la ve `h`: un espacio de red aparte tiene los suyos.
 fn clave_abstracta_de(h: &Hilo, nombre: &[u8]) -> Clave {
-    match crate::procesos::espacios::red(h) {
+    match espacios::red(h) {
         Some(r) => Clave::Abstracto(r.numero as usize, nombre.to_vec()),
         None => clave_abstracta(&h.proceso.mundo, nombre),
     }
@@ -511,29 +512,37 @@ fn registrar(clave: Clave, b: &Arc<Buzon>) -> bool {
     true
 }
 
-/// La ruta absoluta dentro de la distribución, sin enlaces en el camino; `None`
-/// si `h` no llega hasta ahí.
-fn ruta_entera(h: &Hilo, ruta: &[u8]) -> Option<Vec<u8>> {
-    match crate::archivos::rutas::resolver_padre(h, ACTUAL, ruta) {
-        Ok((padre, nombre)) => {
-            let mut v = padre.ruta;
-            if v.last() != Some(&b'/') {
-                v.push(b'/');
-            }
-            v.extend_from_slice(&nombre);
-            Some(v)
-        }
-        // Con la raíz cambiada, lo que no se ve no existe.
-        Err(_) => (h.rutas().raiz().ruta == b"/").then(|| ruta.to_vec()),
+/// El socket de la personalidad que `h` ve en `ruta`. Se conocen por su lugar,
+/// lo muestre el montaje que lo muestre, y tengan nodo o no.
+fn interno_en(h: &Hilo, ruta: &[u8]) -> Option<Arc<Buzon>> {
+    use crate::archivos::montajes::montaje_de;
+    use crate::archivos::rutas::{hijo, resolver, resolver_padre};
+    let mundo = &h.proceso.mundo;
+    let de = distribucion(mundo);
+    let lugar = resolver(h, ACTUAL, ruta, OpcionesRuta::default()).ok().map(|l| (l.montaje, l.ruta)).or_else(|| {
+        let (padre, nombre) = resolver_padre(h, ACTUAL, ruta).ok()?;
+        Some((padre.montaje, hijo(&padre.ruta, &nombre)))
+    });
+    let Some((montaje, entera)) = lugar else {
+        // Falta su carpeta. Con la raíz o los montajes cambiados, no existe.
+        let r = h.rutas();
+        let sin_cambiar = r.montajes.espacio == 0 && r.raiz().ruta == b"/";
+        return sin_cambiar.then(|| buscar(&Clave::Interno(de, ruta.to_vec())))?;
+    };
+    let clave = montaje?.clave(&entera)?;
+    let suyas: Vec<Vec<u8>> =
+        INTERNAS.tomar().iter().filter(|x| x.1 == de && x.0.strong_count() != 0).map(|x| x.2.clone()).collect();
+    if suyas.is_empty() {
+        return None;
     }
+    let lista = mundo.montajes.foto().0;
+    let es = |r: &Vec<u8>| montaje_de(&lista, r).and_then(|m| m.clave(r)).is_some_and(|c| c == clave);
+    buscar(&Clave::Interno(de, suyas.into_iter().find(es)?))
 }
 
 /// El socket que hay en `ruta`.
 fn en_ruta(h: &Hilo, ruta: &[u8]) -> Res<Arc<Buzon>> {
-    // Los de la personalidad se conocen por su ruta, tengan nodo o no.
-    if let Some(entera) = ruta_entera(h, ruta)
-        && let Some(b) = buscar(&Clave::Interno(distribucion(&h.proceso.mundo), entera))
-    {
+    if let Some(b) = interno_en(h, ruta) {
         if landlock::de_archivos(h).is_some() {
             let (padre, nombre) = crate::archivos::rutas::resolver_padre(h, ACTUAL, ruta)?;
             let estado = padre.nodo.buscar(h, &nombre).and_then(|n| n.estado(h)).ok();
@@ -559,7 +568,7 @@ fn en_ruta(h: &Hilo, ruta: &[u8]) -> Res<Arc<Buzon>> {
     } else {
         0o002
     };
-    if e.modo & bit == 0 && !c.puede(1) {
+    if e.modo & bit == 0 && !c.puede_con(1, e.dueno, e.grupo) {
         return Err(Errno::EACCES);
     }
     let b = buscar(&Clave::Nodo(e.aparato, e.nodo)).ok_or(Errno::ECONNREFUSED)?;
@@ -1022,12 +1031,14 @@ impl Protocolo for SocketUnix {
         Some(match nombre {
             so::PEERCRED => {
                 let c = otro.map_or(Credencial { pid: 0, uid: u32::MAX, gid: u32::MAX }, |o| o.cred);
-                let mut v = c.pid.to_le_bytes().to_vec();
-                v.extend_from_slice(&c.uid.to_le_bytes());
-                v.extend_from_slice(&c.gid.to_le_bytes());
+                let mut v = h.visto(c.pid).to_le_bytes().to_vec();
+                v.extend_from_slice(&espacios::uid_visto(h, c.uid).to_le_bytes());
+                v.extend_from_slice(&espacios::gid_visto(h, c.gid).to_le_bytes());
                 Ok(v)
             }
-            so::PEERGROUPS => otro.ok_or(Errno::ENODATA).map(|o| o.grupos.iter().flat_map(|g| g.to_le_bytes()).collect()),
+            so::PEERGROUPS => otro.ok_or(Errno::ENODATA).map(|o| {
+                o.grupos.iter().flat_map(|g| espacios::gid_visto(h, *g).to_le_bytes()).collect()
+            }),
             _ => otro.ok_or(Errno::ENODATA).and_then(|o| {
                 let p = crate::proceso::TABLA.proceso(o.cred.pid).ok_or(Errno::ESRCH)?;
                 let limite = h.proceso.limites.tomar().0[crate::sistema::limite::DESCRIPTORES].0;

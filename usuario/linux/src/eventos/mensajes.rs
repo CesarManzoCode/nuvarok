@@ -63,17 +63,17 @@ impl Buzon {
     }
 
     /// `msqid64_ds` (120 bytes).
-    fn crudo(&self, id: i32) -> [u64; 15] {
+    fn crudo(&self, h: &Hilo, id: i32) -> [u64; 15] {
         let d = self.datos.tomar();
         let mut r = [0u64; 15];
-        r[..6].copy_from_slice(&d.permisos.crudo(id));
+        r[..6].copy_from_slice(&d.permisos.crudo(h, id));
         r[6] = d.enviado;
         r[7] = d.recibido;
         r[8] = d.cambio;
         r[9] = d.bytes;
         r[10] = d.mensajes.len() as u64;
         r[11] = d.maximo;
-        r[12] = u64::from(d.remitente as u32) | u64::from(d.destinatario as u32) << 32;
+        r[12] = u64::from(h.visto(d.remitente) as u32) | u64::from(h.visto(d.destinatario) as u32) << 32;
         r
     }
 }
@@ -202,13 +202,13 @@ pub fn msgctl(h: &Hilo, id: i32, orden: i32, dir: u64) -> Res {
             if orden == STAT_INDICE {
                 b.permisos().comprobar(h, ipc::LEER)?;
             }
-            usuario::escribir(dir, &b.crudo(real))?;
+            usuario::escribir(dir, &b.crudo(h, real))?;
             Ok(i64::from(real))
         }
         ipc::LEER_ESTADO => {
             let b = tabla.buscar(id)?;
             b.permisos().comprobar(h, ipc::LEER)?;
-            usuario::escribir(dir, &b.crudo(id))?;
+            usuario::escribir(dir, &b.crudo(h, id))?;
             Ok(0)
         }
         ipc::FIJAR => {
@@ -221,7 +221,7 @@ pub fn msgctl(h: &Hilo, id: i32, orden: i32, dir: u64) -> Res {
             }
             {
                 let mut d = b.datos.tomar();
-                d.permisos.fijar(&crudo[..6]);
+                d.permisos.fijar(h, &crudo[..6])?;
                 d.maximo = maximo;
                 d.cambio = ipc::ahora();
             }

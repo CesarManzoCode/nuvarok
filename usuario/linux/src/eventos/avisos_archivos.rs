@@ -1,6 +1,6 @@
 //! `inotify`: avisar de lo que cambia en los archivos. Las vigilancias son por
-//! la ruta real en los archivos de Nuvarok, así que lo compartido entre
-//! distribuciones avisa a todas; al renombrarse lo vigilado (o algo por
+//! lo que son por dentro de su sistema de archivos (`Montaje::clave`), así que lo
+//! compartido entre distribuciones o entre montajes avisa a todos; al renombrarse lo vigilado (o algo por
 //! encima) se mueven con ello.
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -14,11 +14,11 @@ use biblioteca::sinc::Mutex;
 
 use super::base;
 use crate::archivo::{Archivo, Estado, modo, o};
-use crate::archivos::rutas::{self, Opciones};
+use crate::archivos::montajes::Montaje;
+use crate::archivos::rutas::{self, Lugar, Opciones};
 use crate::errno::{Errno, Res};
 use crate::espera::{Cola, esperar, ev};
 use crate::hilo::Hilo;
-use crate::mundo::Mundo;
 use crate::usuario::{self, Destino};
 
 /// `IN_*`.
@@ -216,40 +216,30 @@ fn mudar(desde: &[u8], hacia: &[u8]) {
     }
 }
 
-/// La ruta de una distribución como está en los archivos de Nuvarok: las
-/// personas y `/nuvarok` son los mismos para todas; lo demás cuelga de su raíz
-/// (también lo que vive en memoria, que así queda separado).
-fn real(mundo: &Mundo, ruta: &[u8]) -> Vec<u8> {
-    let dentro = |prefijo: &[u8]| ruta.strip_prefix(prefijo).filter(|r| r.first().is_none_or(|c| *c == b'/'));
-    let mut v = if let Some(resto) = dentro(b"/home") {
-        [b"/personas".as_slice(), resto].concat()
-    } else if let Some(resto) = dentro(b"/nuvarok") {
-        resto.to_vec()
-    } else {
-        [mundo.raiz.as_bytes(), ruta].concat()
-    };
-    while v.len() > 1 && v.last() == Some(&b'/') {
-        v.pop();
-    }
-    if v.is_empty() {
-        v.push(b'/');
-    }
-    v
-}
-
 /// Alguien vigila algo: si no, no hay nada que averiguar para `avisar`.
 pub fn vigilan() -> bool {
     CUANTAS.load(Ordering::SeqCst) != 0
 }
 
-/// Pasó `que` en `nombre` dentro de la carpeta `carpeta` (ruta absoluta de la
-/// distribución `mundo`; `nombre` vacío = la propia carpeta). `galleta` une las
-/// dos mitades de un cambio de nombre. Lo llama `archivos` tras cada cambio.
-pub fn avisar(mundo: &Mundo, carpeta: &[u8], nombre: &[u8], que: u32, galleta: u32) {
+/// Pasó `que` en lo que hay en `l`: lo sabe también su carpeta, salvo que sea la
+/// raíz de un montaje.
+pub fn avisar_de(l: &Lugar, que: u32) {
+    let Some(m) = l.montaje.as_ref().filter(|_| vigilan()) else { return };
+    if m.punto == l.ruta {
+        return avisar(l.montaje.as_ref(), &l.ruta, b"", que, 0);
+    }
+    let carpeta = rutas::padre(&l.ruta);
+    avisar(l.montaje.as_ref(), carpeta, rutas::debajo_de(&l.ruta, carpeta).unwrap_or_default(), que, 0);
+}
+
+/// Pasó `que` en `nombre` dentro de la carpeta `carpeta` (su ruta en el montaje
+/// `m`; `nombre` vacío = la propia carpeta). `galleta` une las dos mitades de un
+/// cambio de nombre. Lo llama `archivos` tras cada cambio.
+pub fn avisar(m: Option<&Arc<Montaje>>, carpeta: &[u8], nombre: &[u8], que: u32, galleta: u32) {
     if CUANTAS.load(Ordering::SeqCst) == 0 {
         return;
     }
-    let carpeta = real(mundo, carpeta);
+    let Some(carpeta) = m.and_then(|m| m.clave(carpeta)) else { return };
     let carpeta = carpeta.as_slice();
     let dir = que & en::ES_DIRECTORIO;
     if nombre.is_empty() {
@@ -405,7 +395,8 @@ pub fn vigilar(h: &Hilo, fd: i32, ruta: u64, mascara: u32) -> Res {
         return Err(Errno::EACCES);
     }
     let mascara = mascara & (TODOS | UNA_VEZ | SIN_DESENLAZADOS | SUMAR | SOLO_NUEVA);
-    let ruta = real(&h.proceso.mundo, &lugar.ruta);
+    // Sin montaje (una tubería por `/proc/self/fd`) no hay ruta que vigilar.
+    let ruta = lugar.montaje.as_ref().and_then(|m| m.clave(&lugar.ruta)).ok_or(Errno::EINVAL)?;
     let (wd, nueva) = {
         let mut g = i.interior.tomar();
         match g.por_ruta.get(&ruta).copied() {

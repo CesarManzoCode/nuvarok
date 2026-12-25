@@ -398,7 +398,7 @@ pub fn filtrar(h: &Hilo, banderas: u32, dir: u64) -> Res {
             f = x.anterior.as_ref();
         }
         if !va_detras {
-            return if banderas & EN_TODOS_ESRCH != 0 { Err(Errno::ESRCH) } else { Ok(i64::from(o.tid)) };
+            return if banderas & EN_TODOS_ESRCH != 0 { Err(Errno::ESRCH) } else { Ok(i64::from(o.tid_visto)) };
         }
     }
     let poner = |o: &Hilo| {

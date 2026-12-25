@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/eventos.rs
 depende_de: [biblioteca]
 decisiones: [D-016, D-017, D-021, D-031, D-035, D-044, D-054]
-errores: [E-263]
+errores: [E-263, E-314]
 zonas_protegidas:
   - ruta: usuario/linux/src/eventos/epoll.rs#cosechar
     huella: ""
@@ -29,9 +29,12 @@ Las demás partes tienen que llamar: `abrir_fifo` y `reabrir_tubo` (archivos),
 `exec`), `al_copiar_espacio` (`fork`), `al_desmapear` (`munmap`) y
 `proc_sysvipc` (`/proc/sysvipc`).
 
-`avisar` recibe el `Mundo`: las vigilancias de `inotify` son por la ruta real en
-los archivos de Nuvarok, así que un cambio en lo compartido (`/home`,
-`/nuvarok`) avisa a todas las distribuciones (E-263).
+`avisar` recibe el montaje: las vigilancias de `inotify` son por lo que hay
+dentro del sistema de archivos (`Montaje::clave`), así que un cambio en lo
+compartido (`/home`, `/nuvarok`) avisa a todas las distribuciones (E-263) y a
+todos los montajes que lo muestran ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
+Los usuarios de System V y de las colas POSIX se traducen con el mapa del espacio
+de usuario.
 
 Límites conocidos:
 - `mq_notify` con `SIGEV_THREAD` da `ENOSYS` (pide netlink).

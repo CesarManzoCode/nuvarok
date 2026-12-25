@@ -408,6 +408,8 @@ fn procesar(h: &Hilo, i: Info) -> bool {
     let a = accion(&h.proceso, s);
     match a.manejador {
         1 => true,
+        // Llegó tapada al primero de un espacio de procesos; un fallo suyo sí lo mata.
+        0 if i.codigo <= 0 && s != num::STOP && crate::procesos::espacios::protege(&h.proceso, s, i.emisor) => true,
         0 => predeterminada(h, s),
         _ => {
             manejar(h, &a, &i);

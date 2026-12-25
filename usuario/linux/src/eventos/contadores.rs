@@ -309,8 +309,12 @@ pub fn timerfd_settime(h: &Hilo, fd: i32, banderas: u32, nuevo: u64, viejo: u64)
         m.actualizar();
         let anterior = lo_que_falta(&m);
         let de_pared = banderas & ABSOLUTO != 0 && matches!(r.base, RELOJ_REAL | RELOJ_REAL_ALARMA);
+        let corrido = match r.base {
+            RELOJ_REAL | RELOJ_REAL_ALARMA => 0,
+            reloj => crate::procesos::espacios::desfase(h, reloj != RELOJ_MONOTONO),
+        };
         let proximo = (valor != 0).then(|| {
-            if banderas & ABSOLUTO != 0 { valor } else { nv::tiempo::monotonico().saturating_add(valor) }
+            if banderas & ABSOLUTO != 0 { valor.saturating_sub(corrido).max(1) } else { nv::tiempo::monotonico().saturating_add(valor) }
         });
         *m = Marcha {
             proximo,

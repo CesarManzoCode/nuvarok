@@ -78,6 +78,8 @@ pub struct EstadoPropio {
 
 pub struct Hilo {
     pub tid: i32,
+    /// Su número en el espacio de su proceso: el que conoce el programa.
+    pub tid_visto: i32,
     pub proceso: Arc<Proceso>,
     propio: UnsafeCell<EstadoPropio>,
     /// El hilo del núcleo que lo corre ahora.
@@ -136,6 +138,7 @@ impl Hilo {
     pub fn nuevo(p: Partes) -> Arc<Hilo> {
         Arc::new(Hilo {
             tid: p.tid,
+            tid_visto: p.proceso.visto(p.tid),
             proceso: p.proceso,
             propio: UnsafeCell::new(EstadoPropio { huesped: p.estado, llamada: -1, mascara_guardada: None }),
             nucleo: Mutex::new(None),
@@ -195,6 +198,16 @@ impl Hilo {
             // consume la próxima entrada; si terminó, no hay a quién expulsar.
             let _ = n.expulsar_huesped();
         }
+    }
+
+    /// El número `global` como lo ve su programa (0 = no lo ve).
+    pub fn visto(&self, global: i32) -> i32 {
+        self.proceso.visto(global)
+    }
+
+    /// El número que dio su programa; `ESRCH` si no nombra a nadie.
+    pub fn global(&self, visto: i32) -> crate::errno::Res<i32> {
+        self.proceso.global(visto).ok_or(crate::errno::Errno::ESRCH)
     }
 
     pub fn memoria(&self) -> Arc<EspacioLinux> {

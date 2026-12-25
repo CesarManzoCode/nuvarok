@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos/virtuales.rs, usuario/linux/src/archivos/virtuales/
 depende_de: [biblioteca, estadisticas, comun, linux-pantalla, linux-eventos, linux-terminal, linux-red]
 decisiones: [D-031, D-035, D-044]
-errores: []
+errores: [E-313, E-314]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/virtuales/procesos.rs#Quien
     huella: ""
@@ -15,15 +15,19 @@ zonas_protegidas:
 # linux-virtuales
 
 ## Qué hace y qué promete
-`/proc`, `/sys`, `/dev` y `/run/udev` de la personalidad: `raiz_proc()`,
-`raiz_sys()`, `raiz_dev()` y `raiz_udev()`. Los árboles son los mismos para todas las distribuciones; lo que
+`/proc`, `/sys`, `/dev`, `/run/udev` y `cgroup2` de la personalidad:
+`raiz_proc(vista)` (el espacio de procesos cuyos números muestra), `raiz_sys()`,
+`raiz_dev()`, `raiz_udev()` y `raiz_cgroup()`. Los árboles son los mismos para todas las distribuciones; lo que
 muestran depende del hilo que pregunta.
 
 - `motor.rs`: el único tipo de nodo. El texto se genera al leer desde la
   posición 0 (y se conserva para las lecturas siguientes). Permisos por dueño;
   lo privado de un proceso pide ser él, su usuario o `CAP_SYS_PTRACE`.
+  Los enlaces de una carpeta son 2 más las carpetas que tiene (`Carpeta::carpetas`): con los de `task` los programas cuentan
+  sus hilos ([E-313](../errores/E-313.md)).
 - Solo se puede escribir lo que tiene efecto (`comm`, `oom_score_adj`,
-  `loginuid`, `uid_map`, `gid_map`, `setgroups`, `kernel/hostname`); lo demás es de solo lectura.
+  `loginuid`, `uid_map`, `gid_map`, `setgroups`, `timens_offsets`,
+  `kernel/hostname`, `kernel/domainname`); lo demás es de solo lectura.
 - `maquina.rs`: las cifras de la máquina salen del recurso `Estadisticas`, que
   llega en el mensaje inicial (`papel::RECURSO`, nombre `estadisticas`) y se
   toma con `tomar_recursos`. Sin él, los archivos que lo necesitan dan `EIO` y
@@ -32,6 +36,11 @@ muestran depende del hilo que pregunta.
   los tres plazos; `interrupts` da totales por CPU y por aparato sin repartir;
   no hay intercambio, aparatos de bloques ni fuentes de energía que listar;
   `power/state` va vacío; `read_bytes` y `write_bytes` de `io` son 0.
+- `/proc/<pid>/ns` tiene los ocho espacios, que se abren, se preguntan con sus
+  `ioctl` y sirven para `setns` ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
+  `unprivileged_userns_clone` dice 1 y `max_user_namespaces`, 63459.
+- Falta: `/proc/<pid>/net` es la red de quien lee, no la de `<pid>`; `cgroup2`
+  solo tiene la raíz.
 - `/proc/sysvipc` sale de `eventos::proc_sysvipc`, según la distribución.
 - Abrir `/proc/<pid>/fd/N` de algo sin ruta: una tubería da otro extremo, una
   terminal se vuelve a abrir, un socket y los descriptores anónimos dan `ENXIO`.

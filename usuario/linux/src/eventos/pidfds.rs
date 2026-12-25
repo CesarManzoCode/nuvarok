@@ -11,6 +11,7 @@ use crate::errno::{Errno, Res};
 use crate::espera::{Cola, ev};
 use crate::hilo::Hilo;
 use crate::proceso::{Proceso, TABLA};
+use crate::procesos::espacios::puede_sobre;
 
 const CAP_SYS_PTRACE: u32 = 19;
 
@@ -54,6 +55,7 @@ pub fn abrir(h: &Hilo, pid: i32, banderas: u32) -> Res {
     if banderas & !o::SIN_ESPERAR != 0 || pid <= 0 {
         return Err(Errno::EINVAL);
     }
+    let pid = h.global(pid)?;
     let p = TABLA.proceso(pid).ok_or_else(|| if TABLA.hilo(pid).is_some() { Errno::EINVAL } else { Errno::ESRCH })?;
     base::poner(h, pidfd(&p), o::LEER_ESCRIBIR, banderas | o::CERRAR_AL_EJECUTAR)
 }
@@ -67,7 +69,7 @@ pub fn getfd(h: &Hilo, pidfd: i32, fd: i32, banderas: u32) -> Res {
     let otro = p.hilo_principal().filter(|_| !p.es_zombi()).ok_or(Errno::ESRCH)?;
     let (yo, el) = (h.credenciales(), otro.credenciales());
     let mismo = yo.euid == el.uid && yo.euid == el.euid && yo.euid == el.suid;
-    if !mismo && !yo.puede(CAP_SYS_PTRACE) || !crate::procesos::landlock::alcanza(h, &otro) {
+    if !mismo && !puede_sobre(&yo, el.espacio.as_ref(), CAP_SYS_PTRACE) || !crate::procesos::landlock::alcanza(h, &otro) {
         return Err(Errno::EPERM);
     }
     let abierto = otro.descriptores().obtener(fd)?;

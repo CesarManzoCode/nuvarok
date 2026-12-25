@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/sistema.rs, usuario/linux/src/sistema/, usuario/linux/src/procesos/planificacion.rs
 depende_de: [biblioteca, comun, archivos, entorno, configuracion, sistema, ancla]
 decisiones: [D-016, D-021, D-031, D-044, D-058]
-errores: [E-309, E-312]
+errores: [E-309, E-312, E-314]
 zonas_protegidas:
   - ruta: usuario/linux/src/sistema/sudo.rs#elevar
     huella: ""
@@ -31,6 +31,8 @@ zonas_protegidas:
   systemd; escriben en `/dev/nuvarok-energia` y `sistema` comprueba el derecho de la persona. `reboot(2)` hace lo mismo con
   `CAP_SYS_BOOT`. Desde un espacio de usuario no se puede ([E-312](../errores/E-312.md); 2026-12-24, escrito, sin probar en la
   máquina real).
+- El nombre de la máquina y el del dominio son del espacio de nombres del hilo; en uno propio se cambian con `sethostname` y
+  `setdomainname`. Los usuarios y grupos que se dan o se reciben se traducen con el mapa del espacio de usuario ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
 - Tiempo, esperas, límites, uso de recursos, nombre de la máquina y azar. Lo administrativo que Nuvarok no da a Linux contesta el error de un Linux sin permiso (`EPERM`) o sin esa parte (`ENOSYS`, `EOPNOTSUPP`). La hora de la máquina y el registro del núcleo no se tocan desde Linux.
 - vDSO propio (`__vdso_*`, `LINUX_2.6`) con la página de tiempo del núcleo; sin TSC confiable hace la llamada.
 - Prioridades, políticas y afinidad puestas en el hilo del núcleo. `SCHED_DEADLINE` corre como FIFO 99; `ioprio` se guarda y se devuelve, el núcleo no ordena la entrada y salida.

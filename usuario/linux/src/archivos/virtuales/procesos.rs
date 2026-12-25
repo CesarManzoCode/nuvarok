@@ -23,6 +23,7 @@ use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::memoria::EspacioLinux;
 use crate::proceso::{Proceso, Situacion, TABLA};
+use crate::procesos::entrar;
 use crate::procesos::espacios::{self, Mapa};
 use crate::sistema::limite;
 use crate::terminal::Terminal;
@@ -36,9 +37,20 @@ struct Quien {
     tid: i32,
     /// `task/<tid>`: cuenta solo lo del hilo.
     de_hilo: bool,
+    /// El espacio de procesos del `/proc` donde se mira (0 = la distribución).
+    vista: u64,
+}
+
+/// El número `global` en el espacio de procesos `vista`; 0 si ahí no se ve.
+fn visto_en(vista: u64, global: i32) -> i32 {
+    if vista == 0 { global } else { espacios::de_procesos(vista).map_or(0, |e| e.visto(global)) }
 }
 
 impl Quien {
+    fn visto(self, global: i32) -> i32 {
+        visto_en(self.vista, global)
+    }
+
     fn proceso(self) -> Res<Arc<Proceso>> {
         TABLA.proceso(self.pid).ok_or(Errno::ESRCH)
     }
@@ -60,6 +72,11 @@ impl Quien {
 /// Un texto del proceso, que se arma al leerlo.
 fn texto(q: Quien, permisos: u32, f: fn(Quien, &Arc<Proceso>) -> Res<String>) -> NodoV {
     NodoV::texto(permisos, move |_| f(q, &q.proceso()?).map(String::into_bytes))
+}
+
+/// Como `texto`, con lo que depende de quién lee.
+fn texto_para(q: Quien, permisos: u32, f: fn(Quien, &Arc<Proceso>, &Hilo) -> Res<String>) -> NodoV {
+    NodoV::texto(permisos, move |h| f(q, &q.proceso()?, h).map(String::into_bytes))
 }
 
 /// Como `texto`, solo para quien podría depurar al proceso.
@@ -182,7 +199,7 @@ fn terminal_de(p: &Proceso) -> (u64, i32) {
 
 // --- Textos de cada proceso --------------------------------------------------
 
-fn stat(q: Quien, p: &Arc<Proceso>) -> Res<String> {
+fn stat(q: Quien, p: &Arc<Proceso>, lector: &Hilo) -> Res<String> {
     let c = cuentas(q, p);
     let hijos = *p.tiempos_hijos.tomar();
     let [mapeado, residente, ..] = memoria_de(q, p);
@@ -190,6 +207,8 @@ fn stat(q: Quien, p: &Arc<Proceso>) -> Res<String> {
     let nice = q.en(p).map_or(0, |h| h.nice.load(Relaxed));
     let [propias, _, tapadas, ignoradas, atrapadas] = senales(q, p);
     let (tty, frente) = terminal_de(p);
+    let frente = if frente > 0 { q.visto(frente) } else { frente };
+    let corrido = espacios::desfase(lector, true);
     let salida = match *p.situacion.tomar() {
         Situacion::Zombi(e) => e,
         _ => 0,
@@ -198,19 +217,19 @@ fn stat(q: Quien, p: &Arc<Proceso>) -> Res<String> {
     Ok(format!(
         "{} ({}) {} {} {} {} {tty} {frente} 4194304 {fallos} 0 0 0 {} {} {} {} {} {nice} {} 0 {} {mapeado} {} {limite_residente} \
          0 0 0 0 0 {propias} {tapadas} {ignoradas} {atrapadas} 0 0 0 {} {} 0 0 0 0 0 0 0 0 0 0 0 {salida}\n",
-        if q.de_hilo { q.tid } else { q.pid },
+        q.visto(if q.de_hilo { q.tid } else { q.pid }),
         nombre_de(q, p),
         letra_estado(q, p).0,
-        p.padre.load(Relaxed),
-        p.grupo.load(Relaxed),
-        p.sesion.load(Relaxed),
+        q.visto(p.padre.load(Relaxed)),
+        q.visto(p.grupo.load(Relaxed)),
+        q.visto(p.sesion.load(Relaxed)),
         c.usuario / TIC,
         c.sistema / TIC,
         hijos.usuario / TIC,
         hijos.sistema / TIC,
         20 + nice,
         p.hilos.tomar().len().max(1),
-        p.inicio.como_ns().max(0) as u64 / TIC,
+        p.inicio.como_ns().saturating_add(corrido).max(0) as u64 / TIC,
         residente / 4096,
         p.senal_salida.load(Relaxed),
         c.cpu,
@@ -222,7 +241,7 @@ fn statm(q: Quien, p: &Arc<Proceso>) -> Res<String> {
     Ok(format!("{mapeado} {residente} 0 {codigo} 0 {datos} 0\n"))
 }
 
-fn status(q: Quien, p: &Arc<Proceso>) -> Res<String> {
+fn status(q: Quien, p: &Arc<Proceso>, lector: &Hilo) -> Res<String> {
     let h = q.en(p);
     let (letra, estado) = letra_estado(q, p);
     let c = h.as_ref().map(|h| h.credenciales());
@@ -230,31 +249,36 @@ fn status(q: Quien, p: &Arc<Proceso>) -> Res<String> {
     let ids = |v: Option<[u32; 4]>, o: u32| v.unwrap_or([o; 4]);
     let u = ids(c.as_ref().map(|c| [c.uid, c.euid, c.suid, c.fsuid]), uid);
     let g = ids(c.as_ref().map(|c| [c.gid, c.egid, c.sgid, c.fsgid]), gid);
+    let (u, g) = (u.map(|n| espacios::uid_visto(lector, n)), g.map(|n| espacios::gid_visto(lector, n)));
     let mascara = h.as_ref().map_or(0, |h| h.rutas().mascara.load(Relaxed));
     let tid = if q.de_hilo { q.tid } else { q.pid };
-    let trazador = h.as_ref().and_then(|h| h.depuracion.tomar().trazador).unwrap_or(0);
+    let trazador = h.as_ref().and_then(|h| h.depuracion.tomar().trazador).map_or(0, |t| q.visto(t));
     let descriptores = h.as_ref().map_or(0, |h| h.descriptores().todos().last().map_or(0, |d| d.0 + 1));
     let mut s = String::new();
     let _ = write!(
         s,
-        "Name:\t{}\nUmask:\t{mascara:04o}\nState:\t{letra} ({estado})\nTgid:\t{}\nNgid:\t0\nPid:\t{tid}\nPPid:\t{}\n\
+        "Name:\t{}\nUmask:\t{mascara:04o}\nState:\t{letra} ({estado})\nTgid:\t{}\nNgid:\t0\nPid:\t{}\nPPid:\t{}\n\
          TracerPid:\t{trazador}\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nFDSize:\t{}\nGroups:\t",
         nombre_de(q, p),
-        q.pid,
-        p.padre.load(Relaxed),
+        q.visto(q.pid),
+        q.visto(tid),
+        q.visto(p.padre.load(Relaxed)),
         u[0], u[1], u[2], u[3],
         g[0], g[1], g[2], g[3],
         (descriptores.max(1) as u32).next_multiple_of(64),
     );
     for grupo in c.iter().flat_map(|c| c.grupos.iter()) {
-        let _ = write!(s, "{grupo} ");
+        let _ = write!(s, "{} ", espacios::gid_visto(lector, *grupo));
     }
+    let vista = espacios::de_procesos(q.vista);
+    let numeros = |n: i32| espacios::numeros(p, n, vista.as_deref());
     let _ = write!(
         s,
-        "\nNStgid:\t{}\nNSpid:\t{tid}\nNSpgid:\t{}\nNSsid:\t{}\n",
-        q.pid,
-        p.grupo.load(Relaxed),
-        p.sesion.load(Relaxed)
+        "\nNStgid:\t{}\nNSpid:\t{}\nNSpgid:\t{}\nNSsid:\t{}\n",
+        numeros(q.pid),
+        numeros(tid),
+        numeros(p.grupo.load(Relaxed)),
+        numeros(p.sesion.load(Relaxed)),
     );
     if !p.es_zombi() {
         let [mapeado, residente, datos, codigo] = memoria_de(q, p).map(|b| b / 1024);
@@ -373,17 +397,15 @@ fn smaps_rollup(q: Quien, p: &Arc<Proceso>) -> Res<String> {
     Ok(s)
 }
 
-/// La raíz de quien se mira: con `chroot` ve solo los montajes de debajo.
-fn raiz_de(q: Quien) -> Res<Vec<u8>> {
-    Ok(q.hilo()?.rutas().raiz().ruta)
+/// Los montajes de su espacio, y con otra raíz solo los de debajo.
+fn mounts(q: Quien, _p: &Arc<Proceso>) -> Res<String> {
+    let r = q.hilo()?.rutas();
+    Ok(String::from_utf8_lossy(&r.montajes.texto_mounts(Some(&r.raiz()))).into_owned())
 }
 
-fn mounts(q: Quien, p: &Arc<Proceso>) -> Res<String> {
-    Ok(String::from_utf8_lossy(&p.mundo.montajes.texto_mounts(&raiz_de(q)?)).into_owned())
-}
-
-fn mountinfo(q: Quien, p: &Arc<Proceso>) -> Res<String> {
-    Ok(String::from_utf8_lossy(&p.mundo.montajes.texto_mountinfo(&raiz_de(q)?)).into_owned())
+fn mountinfo(q: Quien, _p: &Arc<Proceso>) -> Res<String> {
+    let r = q.hilo()?.rutas();
+    Ok(String::from_utf8_lossy(&r.montajes.texto_mountinfo(&r.raiz())).into_owned())
 }
 
 /// Puntos de `oom`: la parte de la memoria que ocupa, en milésimas, y el ajuste.
@@ -490,7 +512,7 @@ fn loginuid_escribible(q: Quien) -> NodoV {
 fn mapa_de_ids(q: Quien, cual: Mapa) -> NodoV {
     NodoV::escribible(
         0o644,
-        move |_| Ok(espacios::leer_mapa(&*q.hilo()?, cual).into_bytes()),
+        move |h| Ok(espacios::leer_mapa(h, &*q.hilo()?, cual).into_bytes()),
         move |h, datos| espacios::escribir_mapa(h, &*q.hilo()?, cual, datos),
     )
 }
@@ -729,35 +751,18 @@ fn mem(q: Quien) -> NodoV {
     NodoV::especial(modo::REGULAR | 0o600, 0, 0, move |_, _| Ok(Arc::new(Memoria { q }))).privado(q.pid)
 }
 
-/// Los espacios de nombres, con los números que Linux da a los iniciales.
-const ESPACIOS: [(&str, u64); 10] = [
-    ("cgroup", 4_026_531_835),
-    ("ipc", 4_026_531_839),
-    ("mnt", 4_026_531_841),
-    ("net", 4_026_531_840),
-    ("pid", 4_026_531_836),
-    ("pid_for_children", 4_026_531_836),
-    ("time", 4_026_531_834),
-    ("time_for_children", 4_026_531_834),
-    ("user", 4_026_531_837),
-    ("uts", 4_026_531_838),
-];
+fn espacio_de_nombres(q: Quien, nombre: &'static str) -> NodoV {
+    let nodo = move || entrar::nodo_de(&*q.hilo()?, nombre);
+    NodoV::magico(0o777, move |_| Ok(nodo()?.texto().into_bytes()), move |_| Ok(nodo()?.lugar())).privado(q.pid)
+}
 
-fn espacio_de_nombres(q: Quien, nombre: &'static str, numero: u64) -> NodoV {
-    let real = nombre.strip_suffix("_for_children").unwrap_or(nombre);
-    let cual = move || q.hilo().ok().and_then(|h| espacios::numero(&h, real)).unwrap_or(numero);
-    NodoV::magico(
-        0o777,
-        move |_| Ok(format!("{real}:[{}]", cual()).into_bytes()),
-        move |_| {
-            let numero = cual();
-            let mut nodo = NodoV::fijo(0o444, Vec::new()).en_volumen(magia::PROC);
-            nodo.ino = numero;
-            let ruta = format!("{real}:[{numero}]").into_bytes();
-            Ok(Lugar { nodo: Arc::new(nodo), montaje: None, ruta, al_dia: 0 })
-        },
+/// `timens_offsets`.
+fn desfases(q: Quien) -> NodoV {
+    NodoV::escribible(
+        0o644,
+        move |_| Ok(espacios::leer_desfases(&*q.hilo()?).into_bytes()),
+        move |h, datos| espacios::escribir_desfases(h, &*q.hilo()?, datos),
     )
-    .privado(q.pid)
 }
 
 // --- Las carpetas ------------------------------------------------------------
@@ -797,7 +802,7 @@ fn contenido(q: Quien) -> Res<BTreeMap<Vec<u8>, NodoV>> {
     let p = q.proceso()?;
     let (uid, gid) = duenos(&p);
     let mut a = Arbol::default();
-    let lista: [(&str, NodoV); 36] = [
+    let lista: [(&str, NodoV); 37] = [
         ("attr/current", atributo()),
         ("auxv", bytes(q, 0o400, |p| p.auxv.tomar().clone()).privado(q.pid)),
         ("cgroup", NodoV::fijo(0o444, "0::/\n")),
@@ -826,20 +831,21 @@ fn contenido(q: Quien) -> Res<BTreeMap<Vec<u8>, NodoV>> {
         ("setgroups", mapa_de_ids(q, Mapa::Grupos)),
         ("smaps", texto(q, 0o444, smaps).privado(q.pid)),
         ("smaps_rollup", texto(q, 0o444, smaps_rollup).privado(q.pid)),
-        ("stat", texto(q, 0o444, stat)),
+        ("stat", texto_para(q, 0o444, stat)),
         ("statm", texto(q, 0o444, statm)),
-        ("status", texto(q, 0o444, status)),
+        ("status", texto_para(q, 0o444, status)),
         ("uid_map", mapa_de_ids(q, Mapa::Uid)),
         ("wchan", NodoV::fijo(0o444, "0")),
         ("schedstat", texto(q, 0o444, |q, p| Ok(format!("{} 0 {}\n", cuentas(q, p).usuario, cuentas(q, p).cambios)))),
+        ("timens_offsets", desfases(q)),
         ("timerslack_ns", NodoV::fijo(0o444, "50000\n")),
         ("coredump_filter", NodoV::fijo(0o444, "00000033\n")),
     ];
     for (nombre, nodo) in lista {
         a.poner(nombre, nodo.de(uid, gid));
     }
-    for (nombre, numero) in ESPACIOS {
-        a.poner(&format!("ns/{nombre}"), espacio_de_nombres(q, nombre, numero).de(uid, gid));
+    for nombre in entrar::NOMBRES {
+        a.poner(&format!("ns/{nombre}"), espacio_de_nombres(q, nombre).de(uid, gid));
     }
     Ok(a.entradas())
 }
@@ -861,9 +867,14 @@ impl Carpeta for DeProceso {
     fn buscar(&self, h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
         if nombre == b"task" && !self.q.de_hilo {
             let (uid, gid) = duenos(&*self.q.proceso()?);
-            return Ok(NodoV::carpeta(Hilos { pid: self.q.pid }, 0o555).de(uid, gid));
+            return Ok(NodoV::carpeta(Hilos { pid: self.q.pid, vista: self.q.vista }, 0o555).de(uid, gid));
         }
         contenido(self.q)?.buscar(h, nombre)
+    }
+
+    fn carpetas(&self) -> usize {
+        // `attr`, `fd`, `fdinfo`, `net` y `ns`, y `task` en la del proceso.
+        5 + usize::from(!self.q.de_hilo)
     }
 }
 
@@ -874,6 +885,7 @@ fn carpeta_de(q: Quien) -> Res<NodoV> {
 
 struct Hilos {
     pid: i32,
+    vista: u64,
 }
 
 /// Un nombre de carpeta que es un número escrito como lo escribimos.
@@ -882,30 +894,41 @@ fn como_numero(nombre: &[u8]) -> Res<i32> {
     if n > 0 && format!("{n}").as_bytes() == nombre { Ok(n) } else { Err(Errno::ENOENT) }
 }
 
+/// De quién es el número `n` en el espacio de procesos `vista`.
+fn global_en(vista: u64, n: i32) -> Res<i32> {
+    if vista == 0 { Ok(n) } else { espacios::de_procesos(vista).and_then(|e| e.global(n)).ok_or(Errno::ENOENT) }
+}
+
 impl Carpeta for Hilos {
     fn listar(&self, _h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
         let p = TABLA.proceso(self.pid).ok_or(Errno::ESRCH)?;
-        let mut tids: Vec<i32> = p.hilos().iter().map(|h| h.tid).collect();
+        let mut tids: Vec<i32> = p.hilos().iter().map(|h| visto_en(self.vista, h.tid)).filter(|t| *t != 0).collect();
         tids.sort_unstable();
         Ok(tids.into_iter().map(|t| (format!("{t}").into_bytes(), TipoNodo::Directorio)).collect())
     }
 
     fn buscar(&self, _h: &Hilo, nombre: &[u8]) -> Res<NodoV> {
-        let tid = como_numero(nombre)?;
+        let tid = global_en(self.vista, como_numero(nombre)?)?;
         TABLA.hilo(tid).filter(|h| h.proceso.pid == self.pid).ok_or(Errno::ENOENT)?;
-        carpeta_de(Quien { pid: self.pid, tid, de_hilo: true })
+        carpeta_de(Quien { pid: self.pid, tid, de_hilo: true, vista: self.vista })
+    }
+
+    fn carpetas(&self) -> usize {
+        TABLA.proceso(self.pid).map_or(0, |p| p.hilos().len())
     }
 }
 
 /// `/proc`: lo de la máquina y una carpeta por proceso.
 struct Raiz {
+    vista: u64,
     fijas: BTreeMap<Vec<u8>, NodoV>,
 }
 
 impl Carpeta for Raiz {
     fn listar(&self, h: &Hilo) -> Res<Vec<(Vec<u8>, TipoNodo)>> {
         let mut v = self.fijas.listar(h)?;
-        v.extend(TABLA.todos().iter().map(|p| (format!("{}", p.pid).into_bytes(), TipoNodo::Directorio)));
+        let numeros = TABLA.todos().into_iter().map(|p| visto_en(self.vista, p.pid)).filter(|n| *n != 0);
+        v.extend(numeros.map(|n| (format!("{n}").into_bytes(), TipoNodo::Directorio)));
         Ok(v)
     }
 
@@ -913,12 +936,17 @@ impl Carpeta for Raiz {
         let Ok(n) = como_numero(nombre) else {
             return self.fijas.buscar(h, nombre);
         };
+        let n = global_en(self.vista, n)?;
         // Como Linux, también vale el número de un hilo aunque no se liste.
         let pid = match TABLA.proceso(n) {
             Some(p) => p.pid,
             None => TABLA.hilo(n).ok_or(Errno::ENOENT)?.proceso.pid,
         };
-        carpeta_de(Quien { pid, tid: n, de_hilo: false })
+        carpeta_de(Quien { pid, tid: n, de_hilo: false, vista: self.vista })
+    }
+
+    fn carpetas(&self) -> usize {
+        self.fijas.carpetas() + TABLA.todos().len()
     }
 }
 
@@ -959,12 +987,20 @@ fn sistemas_de_archivos() -> Res<Vec<u8>> {
     Ok(s.into_bytes())
 }
 
-pub fn raiz() -> NodoV {
+/// El número de `h` en `vista`, para `self`; desde donde no se le ve, no existe.
+fn propio(vista: u64, global: i32) -> Res<i32> {
+    match visto_en(vista, global) {
+        0 => Err(Errno::ENOENT),
+        n => Ok(n),
+    }
+}
+
+pub fn raiz(vista: u64) -> NodoV {
     let mut a = Arbol::default();
     de_maquina(&mut a, "cpuinfo", maquina::cpuinfo);
     de_maquina(&mut a, "meminfo", maquina::meminfo);
     de_maquina(&mut a, "stat", maquina::stat);
-    de_maquina(&mut a, "uptime", maquina::uptime);
+    a.poner("uptime", NodoV::texto(0o444, |h| maquina::uptime(espacios::desfase(h, true))));
     de_maquina(&mut a, "loadavg", maquina::loadavg);
     de_maquina(&mut a, "vmstat", maquina::vmstat);
     de_maquina(&mut a, "interrupts", maquina::interrupts);
@@ -984,8 +1020,11 @@ pub fn raiz() -> NodoV {
     ] {
         a.poner(nombre, NodoV::fijo(0o444, contenido));
     }
-    a.poner("self", NodoV::enlace_vivo(|h| Ok(format!("{}", h.proceso.pid).into_bytes())));
-    a.poner("thread-self", NodoV::enlace_vivo(|h| Ok(format!("{}/task/{}", h.proceso.pid, h.tid).into_bytes())));
+    a.poner("self", NodoV::enlace_vivo(move |h| Ok(format!("{}", propio(vista, h.proceso.pid)?).into_bytes())));
+    let de_hilo = move |h: &Hilo| {
+        Ok(format!("{}/task/{}", propio(vista, h.proceso.pid)?, propio(vista, h.tid)?).into_bytes())
+    };
+    a.poner("thread-self", NodoV::enlace_vivo(de_hilo));
     a.poner("mounts", NodoV::enlace("self/mounts"));
     a.poner("net", NodoV::enlace("self/net"));
     sysctl::poner(&mut a);
@@ -999,5 +1038,5 @@ pub fn raiz() -> NodoV {
     if crate::sonido::hay() {
         asound::poner(&mut a);
     }
-    NodoV::carpeta(Raiz { fijas: a.entradas() }, 0o555).en_volumen(magia::PROC)
+    NodoV::carpeta(Raiz { vista, fijas: a.entradas() }, 0o555).en_volumen(magia::PROC)
 }

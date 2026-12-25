@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/red.rs y usuario/linux/src/red/
 depende_de: [linux, linux-procesos, red, biblioteca]
 decisiones: [D-011, D-016, D-017, D-022, D-029, D-031, D-035, D-054]
-errores: [E-308]
+errores: [E-308, E-314]
 zonas_protegidas:
   - ruta: usuario/linux/src/red/unix.rs#recolectar
     huella: ""
@@ -37,7 +37,8 @@ y `resolv.conf`. Los errores son los que da Linux.
 - **Espacio de red aparte** (`CLONE_NEWNET`, `aislado.rs`): sin interfaces. Los
   sockets de Internet se crean y conectar da `ENETUNREACH`; netlink da
   `EPROTONOSUPPORT`; `/proc/net` va vacío; los nombres abstractos son propios.
-  Un socket sigue siendo del espacio donde se creó.
+  Un socket sigue siendo del espacio donde se creó. Tiene dueño y se entra en él
+  con `setns` ([linux-procesos](linux-procesos.md), [E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real).
 - **Landlock** ([linux-procesos](linux-procesos.md)): se comprueba el puerto al
   ligar, conectar y mandar datagramas con destino, y de los locales, quién creó
   el enchufe al que se le habla (`Comun::dominio_creador`)
@@ -69,8 +70,10 @@ servicio.
   esperar al servicio.
 - **Puertos y nombres son de la sesión**: el choque de puertos TCP se mira aquí
   antes de ligar; el definitivo lo decide el servicio al escuchar o conectar.
-- Los sockets de la personalidad se conocen por su ruta: con la raíz cambiada,
-  una ruta que no se resuelve no llega a ellos (`ruta_entera`).
+- Los sockets de la personalidad se conocen por el lugar de su ruta
+  (`interno_en`), así que se llega a ellos por un enlazado de su carpeta en otro
+  espacio de montajes. Con la raíz o los montajes cambiados, una ruta que no se
+  resuelve no llega.
 - En la máquina real, Firefox en Debian hizo una búsqueda (dicho por César el
   2026-12-23). Lo demás no se ha comprobado por separado.
 

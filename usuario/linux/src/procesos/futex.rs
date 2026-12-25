@@ -47,11 +47,13 @@ enum Clase {
 
 struct Esperador {
     tid: i32,
+    /// Como lo escribe su programa en la palabra de un candado.
+    visto: i32,
     timbre: Arc<Timbre>,
     hecho: AtomicU32,
     /// Cubo donde está. Cambia con el viejo y el nuevo tomados.
     cubo: AtomicUsize,
-    /// Quién tiene el candado que espera.
+    /// Quién tiene el candado que espera, con su número de la distribución.
     dueno: AtomicU32,
 }
 
@@ -83,6 +85,7 @@ impl Esperador {
     fn nuevo(h: &Hilo) -> Arc<Esperador> {
         Arc::new(Esperador {
             tid: h.tid,
+            visto: h.tid_visto,
             timbre: h.timbre.clone(),
             hecho: AtomicU32::new(0),
             cubo: AtomicUsize::new(0),
@@ -166,8 +169,12 @@ impl Plazo {
     }
 
     /// El absoluto en `dir`; 0 = sin plazo.
-    fn absoluto(dir: u64, pared: bool) -> Res<Option<Plazo>> {
-        if dir == 0 { Ok(None) } else { Ok(Some(Plazo { ns: Plazo::leer(dir)?, pared })) }
+    fn absoluto(h: &Hilo, dir: u64, pared: bool) -> Res<Option<Plazo>> {
+        if dir == 0 {
+            return Ok(None);
+        }
+        let corrido = if pared { 0 } else { super::espacios::desfase(h, false) };
+        Ok(Some(Plazo { ns: Plazo::leer(dir)?.saturating_sub(corrido), pared }))
     }
 
     fn relativo(dir: u64) -> Res<Option<Plazo>> {
@@ -432,8 +439,9 @@ fn cambiar_dueno(cubo: &Cubo, clave: &ClaveFutex, tid: i32) {
 }
 
 /// Con el cubo tomado: lo toma para `tid` si está libre (`Ok(None)`), o deja
-/// puesto que alguien espera y dice quién lo tiene.
-fn intentar(cubo: &Cubo, clave: &ClaveFutex, dir: u64, tid: i32) -> Res<Option<u32>> {
+/// puesto que alguien espera y dice quién lo tiene, con su número de la
+/// distribución. `h` llama y ve los números como `tid`.
+fn intentar(h: &Hilo, cubo: &Cubo, clave: &ClaveFutex, dir: u64, tid: i32) -> Res<Option<u32>> {
     let esperan = esperan_candado(cubo, clave);
     loop {
         let v = leer32(dir)?;
@@ -448,7 +456,8 @@ fn intentar(cubo: &Cubo, clave: &ClaveFutex, dir: u64, tid: i32) -> Res<Option<u
             }
             continue;
         }
-        if dueno != 0 && !esperan && TABLA.hilo(dueno as i32).is_none() {
+        let quien = h.proceso.global(dueno as i32).filter(|_| dueno != 0);
+        if dueno != 0 && !esperan && quien.and_then(|n| TABLA.hilo(n)).is_none() {
             // El dueño terminó: si era robusto, acaba de dejarlo dicho en la
             // palabra; si no cambió, nadie lo va a soltar.
             if leer32(dir)? == v {
@@ -457,7 +466,7 @@ fn intentar(cubo: &Cubo, clave: &ClaveFutex, dir: u64, tid: i32) -> Res<Option<u
             continue;
         }
         if v & HAY_ESPERANDO != 0 || cambiar32(dir, v, v | HAY_ESPERANDO)? == v {
-            return Ok(Some(dueno));
+            return Ok(Some(quien.unwrap_or(0) as u32));
         }
     }
 }
@@ -467,7 +476,7 @@ fn intentar(cubo: &Cubo, clave: &ClaveFutex, dir: u64, tid: i32) -> Res<Option<u
 fn heredar(e: &Esperador, clave: &ClaveFutex, dir: u64) -> Res<()> {
     let cubo = TABLA_CUBOS[cubo_de(clave)].tomar();
     let quedan = esperan_candado(&cubo, clave);
-    actualizar32(dir, |_| Some(palabra_de(e.tid, quedan, true)))?;
+    actualizar32(dir, |_| Some(palabra_de(e.visto, quedan, true)))?;
     cambiar_dueno(&cubo, clave, e.tid);
     Ok(())
 }
@@ -489,11 +498,11 @@ fn tomar_candado(h: &Hilo, dir: u64, privada: bool, plazo: Option<Plazo>, solo_i
         let mut cubo = TABLA_CUBOS[i].tomar();
         if solo_intentar {
             let v = leer32(dir)?;
-            if v & DUENO != 0 && v & DUENO != h.tid as u32 || esperan_candado(&cubo, &clave) {
+            if v & DUENO != 0 && v & DUENO != h.tid_visto as u32 || esperan_candado(&cubo, &clave) {
                 return Err(Errno::EAGAIN);
             }
         }
-        let Some(dueno) = intentar(&cubo, &clave, dir, h.tid)? else {
+        let Some(dueno) = intentar(h, &cubo, &clave, dir, h.tid_visto)? else {
             return Ok(0);
         };
         let e = Esperador::nuevo(h);
@@ -511,22 +520,22 @@ fn tomar_candado(h: &Hilo, dir: u64, privada: bool, plazo: Option<Plazo>, solo_i
 
 /// Lo suelta y, si alguien espera, se lo entrega al primero.
 fn soltar_candado(h: &Hilo, dir: u64, privada: bool) -> Res {
-    if leer32(dir)? & DUENO != h.tid as u32 {
+    if leer32(dir)? & DUENO != h.tid_visto as u32 {
         return Err(Errno::EPERM);
     }
     let clave = h.memoria().clave_futex(dir, privada)?;
     let mut cubo = TABLA_CUBOS[cubo_de(&clave)].tomar();
     let primero = cubo.iter().position(|e| e.clase == Clase::Candado && e.clave == clave);
-    let siguiente = primero.map(|i| cubo[i].quien.tid);
+    let siguiente = primero.map(|i| cubo[i].quien.clone());
     let quedan = cubo.iter().filter(|e| e.clase == Clase::Candado && e.clave == clave).count() > 1;
-    let nueva = siguiente.map_or(0, |tid| palabra_de(tid, quedan, false));
-    let habia = actualizar32(dir, |v| (v & DUENO == h.tid as u32).then_some(nueva))?;
-    if habia & DUENO != h.tid as u32 {
+    let nueva = siguiente.as_ref().map_or(0, |q| palabra_de(q.visto, quedan, false));
+    let habia = actualizar32(dir, |v| (v & DUENO == h.tid_visto as u32).then_some(nueva))?;
+    if habia & DUENO != h.tid_visto as u32 {
         return Err(Errno::EPERM);
     }
-    if let (Some(i), Some(tid)) = (primero, siguiente) {
+    if let (Some(i), Some(q)) = (primero, siguiente) {
         let e = sacar(&mut cubo, i);
-        cambiar_dueno(&cubo, &clave, tid);
+        cambiar_dueno(&cubo, &clave, q.tid);
         e.quien.avisar(1);
     }
     Ok(0)
@@ -588,8 +597,8 @@ fn mover_a_candado(h: &Hilo, dir: u64, candado: u64, privada: bool, despertar: u
             if !matches!(uno[i].clase, Clase::Pasara(c, _) if c == c2) {
                 return Err(Errno::EINVAL);
             }
-            let tid = uno[i].quien.tid;
-            let dueno = intentar(dos.as_deref().unwrap_or(uno), &c2, candado, tid)?;
+            let tid = uno[i].quien.visto;
+            let dueno = intentar(h, dos.as_deref().unwrap_or(uno), &c2, candado, tid)?;
             let mut e = sacar(uno, i);
             n += 1;
             let Some(dueno) = dueno else {
@@ -649,11 +658,11 @@ fn banderas_nuevas(b: u32) -> Res<bool> {
 }
 
 /// `CLOCK_REALTIME` o `CLOCK_MONOTONIC`, si hay plazo.
-fn plazo_nuevo(dir: u64, reloj: u64) -> Res<Option<Plazo>> {
+fn plazo_nuevo(h: &Hilo, dir: u64, reloj: u64) -> Res<Option<Plazo>> {
     if dir != 0 && reloj as u32 > 1 {
         return Err(Errno::EINVAL);
     }
-    Plazo::absoluto(dir, reloj as u32 == 0)
+    Plazo::absoluto(h, dir, reloj as u32 == 0)
 }
 
 fn leer_varias(dir: u64, n: usize) -> Res<Vec<(u32, Palabra)>> {
@@ -672,7 +681,7 @@ fn esperar_varias(h: &Hilo, a: &Args) -> Res {
     if banderas != 0 || n == 0 || n > 128 || dir == 0 {
         return Err(Errno::EINVAL);
     }
-    let plazo = plazo_nuevo(plazo, reloj)?;
+    let plazo = plazo_nuevo(h, plazo, reloj)?;
     let palabras = leer_varias(dir, n as usize)?;
     let m = h.memoria();
     // Una espera por palabra: cada una está en su cubo.
@@ -729,7 +738,7 @@ pub fn atender_nuevas(h: &Hilo, n: u64, a: &Args) -> Res {
             let privada = banderas_nuevas(a[3] as u32)?;
             let m = mascara(a[2])?;
             let valor = u32::try_from(a[1]).map_err(|_| Errno::EINVAL)?;
-            let plazo = plazo_nuevo(a[4], a[5])?;
+            let plazo = plazo_nuevo(h, a[4], a[5])?;
             esperar(h, a[0], privada, valor, m, plazo).map(|()| 0).map_err(|e| sin_manejador(e, plazo))
         }
         456 => {
@@ -764,7 +773,7 @@ pub fn atender(h: &Hilo, a: &Args) -> Res {
     match orden {
         0 => esperar_relativo(h, dir, privada, valor, Plazo::relativo(cuarto)?),
         9 => {
-            let plazo = Plazo::absoluto(cuarto, pared)?;
+            let plazo = Plazo::absoluto(h, cuarto, pared)?;
             esperar(h, dir, privada, valor, valor3, plazo).map(|()| 0).map_err(|e| sin_manejador(e, plazo))
         }
         1 | 10 => {
@@ -779,11 +788,11 @@ pub fn atender(h: &Hilo, a: &Args) -> Res {
         4 => mover(h, palabra(dir), palabra(dir2), valor, cuarto as u32, Some(valor3)),
         5 => despertar_y_operar(h, a, privada),
         // El plazo de LOCK_PI es siempre de pared.
-        6 => tomar_candado(h, dir, privada, Plazo::absoluto(cuarto, true)?, false),
-        13 => tomar_candado(h, dir, privada, Plazo::absoluto(cuarto, pared)?, false),
+        6 => tomar_candado(h, dir, privada, Plazo::absoluto(h, cuarto, true)?, false),
+        13 => tomar_candado(h, dir, privada, Plazo::absoluto(h, cuarto, pared)?, false),
         8 => tomar_candado(h, dir, privada, None, true),
         7 => soltar_candado(h, dir, privada),
-        11 => esperar_y_tomar(h, dir, dir2, privada, valor, Plazo::absoluto(cuarto, pared)?),
+        11 => esperar_y_tomar(h, dir, dir2, privada, valor, Plazo::absoluto(h, cuarto, pared)?),
         12 => mover_a_candado(h, dir, dir2, privada, valor, cuarto as u32, valor3),
         _ => Err(Errno::ENOSYS),
     }
@@ -803,7 +812,7 @@ fn abandonar(h: &Hilo, dir: u64, con_dueno: bool, pendiente: bool) -> Res<()> {
         // Lo soltó y murió antes de despertar a nadie.
         return despertar(h, dir, 1).map(|_| ());
     }
-    let mio = |v: u32| v & DUENO == h.tid as u32;
+    let mio = |v: u32| v & DUENO == h.tid_visto as u32;
     let habia = actualizar32(dir, |v| mio(v).then_some(v & HAY_ESPERANDO | DUENO_MURIO))?;
     if mio(habia) && !con_dueno && habia & HAY_ESPERANDO != 0 {
         despertar(h, dir, 1)?;

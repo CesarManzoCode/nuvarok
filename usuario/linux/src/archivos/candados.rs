@@ -396,7 +396,7 @@ pub fn fcntl(h: &Hilo, a: &Arc<Abierto>, orden: u32, argumento: u64) -> Res {
     let id = identidad(h, a)?;
     let c = candados_de(id);
     let r = match orden {
-        VER | VER_DEL_ABIERTO => ver(&c, a, n, argumento),
+        VER | VER_DEL_ABIERTO => ver(h, &c, a, n, argumento),
         PONER | PONER_ESPERANDO | PONER_DEL_ABIERTO | PONER_DEL_ABIERTO_ESPERANDO => {
             if p.tipo == LEER && !a.puede_leer() || p.tipo == ESCRIBIR && !a.puede_escribir() {
                 return Err(Errno::EBADF);
@@ -431,14 +431,14 @@ pub fn fcntl(h: &Hilo, a: &Arc<Abierto>, orden: u32, argumento: u64) -> Res {
 }
 
 /// `F_GETLK`: el primer candado que impediría el pedido.
-fn ver(c: &Candados, a: &Abierto, n: Tramo, dir: u64) -> Res<()> {
+fn ver(h: &Hilo, c: &Candados, a: &Abierto, n: Tramo, dir: u64) -> Res<()> {
     let g = c.estado.tomar();
     let local = g.tramos.iter().find(|x| x.choca(&n)).copied();
     if let Some(x) = local {
         drop(g);
         let tipo = if x.exclusivo { ESCRIBIR } else { LEER };
         let pid = match x.dueno {
-            Dueno::Proceso(p) => p,
+            Dueno::Proceso(p) => h.visto(p),
             Dueno::Abierto(_) => -1,
         };
         return escribir_pedido(dir, tipo, x.desde, x.hasta, pid);

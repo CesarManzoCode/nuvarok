@@ -50,10 +50,15 @@ pub fn registrar(a: Aparato) {
     APARATOS.tomar().push(Arc::new(a));
 }
 
-/// Raíz de `/proc`: la misma para todas las distribuciones; lo que muestra
-/// depende de quien pregunta.
-pub fn raiz_proc() -> Arc<dyn Nodo> {
-    Arc::new(procesos::raiz())
+/// Raíz de un `/proc` que muestra los procesos del espacio número `vista` (0 =
+/// los de la distribución), con los números de ahí.
+pub fn raiz_proc(vista: u64) -> Arc<dyn Nodo> {
+    Arc::new(procesos::raiz(vista))
+}
+
+/// Raíz de un `cgroup2`.
+pub fn raiz_cgroup() -> Arc<dyn Nodo> {
+    Arc::new(sys::raiz_cgroup())
 }
 
 /// Raíz de `/sys`.
