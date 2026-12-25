@@ -18,7 +18,8 @@
 //! Cada entrega lleva un `Testigo`. Lo guarda el proveedor junto al canal (en
 //! ACPI, el cliente junto a la manija); al soltarlo, el aparato vuelve a estar
 //! libre. Un proveedor lo suelta cuando el cliente cerró su canal y el aparato
-//! ya se puede dar a otro.
+//! ya se puede dar a otro. La excepción es un controlador de GPIO: lo toman
+//! varios a la vez, porque lo que tiene un dueño es cada línea.
 
 use alloc::format;
 use alloc::string::String;

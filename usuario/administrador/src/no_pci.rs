@@ -307,6 +307,13 @@ impl Servicio {
     /// Entrega uno que no es PCI.
     pub(crate) fn obtener_otro(&mut self, posicion: usize, id: u32, cabecera: &Peticion) -> Result<(), Error> {
         let i = self.otros.buscar(texto(&cabecera.nombre)).ok_or(Error::NoEncontrado)?;
+        if self.otros.lista[i].entrada.bus == codigo_bus::GPIO {
+            // Compartido: cada línea tiene su dueño, no el controlador.
+            let (_, testigo) = ParEventos::crear()?;
+            let (_, manijas) = self.entrega_de(i, testigo, false)?;
+            let bytes = bytes_de(&self.respuesta()).to_vec();
+            return self.conexiones[posicion].canal.responder_con_manijas(id, &bytes, manijas).map_err(|e| e.error);
+        }
         if self.otros.lista[i].entregado.is_some() {
             return Err(Error::Ocupado);
         }
