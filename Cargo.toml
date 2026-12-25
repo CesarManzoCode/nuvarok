@@ -25,6 +25,8 @@ members = [
     "usuario/catalogo",
     # Los módulos de controlador: usuario/controladores/<familia>/<nombre>.
     "usuario/controladores/*/*",
+    # Bibliotecas que comparten varios módulos de una familia.
+    "usuario/controladores-comun/bluetooth-transporte",
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",
