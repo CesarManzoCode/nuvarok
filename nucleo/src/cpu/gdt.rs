@@ -10,6 +10,7 @@
 //! | 0x18 | datos de usuario (SYSRET carga SS = STAR[63:48] + 8 = 0x18, RPL 3) |
 //! | 0x20 | código de usuario, 64 bits (SYSRET carga CS = STAR[63:48] + 16 = 0x20, RPL 3) |
 //! | 0x28 | TSS (16 bytes, ocupa dos entradas) |
+//! | 0x38 | datos cuyo límite es el índice de la CPU (se lee con LSL) |
 //!
 //! STAR[63:48] vale 0x10: la entrada que estaría en 0x10 + 0 para SYSRET de 32
 //! bits es la de datos del núcleo, que nunca se usa como código porque Nuvarok
@@ -37,6 +38,9 @@ pub const SELECTOR_DATOS_NUCLEO: u16 = 0x10;
 pub const SELECTOR_DATOS_USUARIO: u16 = 0x18 | 3;
 pub const SELECTOR_CODIGO_USUARIO: u16 = 0x20 | 3;
 pub const SELECTOR_TSS: u16 = 0x28;
+/// Su límite es el índice de la CPU: las entradas paranoicas de
+/// `entradas_blindadas` lo leen con LSL, que no depende de GS ni de RDTSCP.
+pub const SELECTOR_INDICE: u16 = 0x38;
 
 /// Base de los selectores de SYSRET en STAR[63:48].
 pub const BASE_SYSRET: u16 = 0x10;
@@ -50,11 +54,13 @@ const CODIGO_NUCLEO_64: u64 = 0x00AF_9B00_0000_FFFF;
 const DATOS_NUCLEO: u64 = 0x00CF_9300_0000_FFFF;
 const DATOS_USUARIO: u64 = 0x00CF_F300_0000_FFFF;
 const CODIGO_USUARIO_64: u64 = 0x00AF_FB00_0000_FFFF;
+/// Datos de solo lectura, presente, accedido, DPL 0, límite en bytes.
+const DATOS_INDICE: u64 = 0x0040_9100_0000_0000;
 /// Presente, DPL 0, tipo 0x9 (TSS de 64 bits disponible).
 const TIPO_TSS_DISPONIBLE: u64 = 0x89;
 
 /// Entradas de 8 bytes de la GDT.
-const ENTRADAS_GDT: usize = 7;
+const ENTRADAS_GDT: usize = 8;
 
 /// Parte fija del TSS de 64 bits.
 const TSS_BASICO: usize = 104;
@@ -123,7 +129,7 @@ impl TablasCpu {
     /// El `DatosCpu` que contiene estas tablas todavía no está cargado en
     /// ninguna CPU, o lo está solo en la que llama y con interrupciones
     /// apagadas.
-    pub(super) unsafe fn preparar(&self, topes_ist: [u64; CANTIDAD_IST]) {
+    pub(super) unsafe fn preparar(&self, topes_ist: [u64; CANTIDAD_IST], indice: usize) {
         // SEGURIDAD: todos los desplazamientos están dentro del TSS, y lo exige
         // la función sobre los demás accesos.
         unsafe {
@@ -139,6 +145,8 @@ impl TablasCpu {
             gdt[2] = DATOS_NUCLEO;
             gdt[3] = DATOS_USUARIO;
             gdt[4] = CODIGO_USUARIO_64;
+            // El índice es menor que `MAX_CPUS`: cabe en los 16 bits bajos.
+            gdt[7] = DATOS_INDICE | (indice as u64 & 0xFFFF);
         }
         // SEGURIDAD: igual que arriba.
         unsafe { self.escribir_descriptor_tss() };

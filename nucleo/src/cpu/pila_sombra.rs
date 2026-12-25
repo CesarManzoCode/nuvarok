@@ -94,6 +94,9 @@ pub(super) fn decidir() {
         }
     };
     APAGADA_POR_OPCION.store(!(nucleo && usuario), Ordering::Relaxed);
+    // Con las tablas separadas el procesador no vería la pila sombra del hilo
+    // al entrar. Ningún procesador vulnerable a Meltdown trae CET.
+    let nucleo = nucleo && !super::mitigaciones::plan().aislar;
     NUCLEO_ELEGIDA.store(nucleo, Ordering::Relaxed);
     USUARIO.store(usuario, Ordering::Relaxed);
     crate::info!(

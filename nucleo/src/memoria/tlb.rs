@@ -94,9 +94,29 @@ fn vaciar_espacio_actual_local() {
     let cr3 = registros::leer_cr3();
     // SEGURIDAD: se recarga la misma tabla y el mismo PCID.
     unsafe { registros::escribir_cr3(cr3) };
+    if con_tablas_separadas() {
+        crate::cpu::percpu::vaciar_usuario_al_volver();
+    }
+}
+
+/// Las tablas de usuario y núcleo van separadas (Meltdown). Entonces no hay
+/// páginas GLOBAL: cada PCID puede tener su copia de la mitad alta, y el
+/// espacio cargado tiene además un PCID de usuario.
+fn con_tablas_separadas() -> bool {
+    crate::cpu::mitigaciones::plan().aislar
 }
 
 fn invalidar_paginas(inicio: u64, fin: u64) {
+    if con_tablas_separadas() {
+        if fin > disposicion::MITAD_ALTA {
+            if pcid::activo() {
+                // INVLPG solo alcanza al PCID cargado.
+                return vaciar_todo_con_globales_local();
+            }
+        } else {
+            crate::cpu::percpu::vaciar_usuario_al_volver();
+        }
+    }
     let mut v = inicio;
     while v < fin {
         registros::invlpg(v);

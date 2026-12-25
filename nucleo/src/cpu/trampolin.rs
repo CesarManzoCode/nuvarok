@@ -76,6 +76,21 @@ nuvarok_trampolin_modo32:
     movl %eax, %cr4
     movl (.Ltr_cr3_bajo - .Ltr_inicio)(%ebx), %eax
     movl %eax, %cr3
+    /* Intel: si el BIOS escondió NX, encender EFER.NXE daría #GP. Se quitan
+       ese bit (34) y el que recorta las hojas de CPUID (22). */
+    cmpl $0, (.Ltr_mostrar_nx - .Ltr_inicio)(%ebx)
+    je 2f
+    movl $0x1A0, %ecx
+    rdmsr
+    testl $4, %edx
+    jnz 3f
+    testl $0x400000, %eax
+    jz 2f
+3:
+    andl $0xFFFFFFFB, %edx
+    andl $0xFFBFFFFF, %eax
+    wrmsr
+2:
     movl $0xC0000080, %ecx
     rdmsr
     orl $0x901, %eax
@@ -131,6 +146,10 @@ nuvarok_trampolin_entrada:
 nuvarok_trampolin_cr3_bajo:
 .Ltr_cr3_bajo:
     .long 0
+    .globl nuvarok_trampolin_mostrar_nx
+nuvarok_trampolin_mostrar_nx:
+.Ltr_mostrar_nx:
+    .long 0
     .globl nuvarok_trampolin_etapa
 nuvarok_trampolin_etapa:
 .Ltr_etapa:
@@ -156,6 +175,7 @@ unsafe extern "C" {
     safe static nuvarok_trampolin_datos: u8;
     safe static nuvarok_trampolin_entrada: u8;
     safe static nuvarok_trampolin_cr3_bajo: u8;
+    safe static nuvarok_trampolin_mostrar_nx: u8;
     safe static nuvarok_trampolin_etapa: u8;
 }
 
@@ -302,6 +322,9 @@ pub fn instalar_trampolin(entrada_64: u64, cr3: u64, pila: u64, datos_cpu: u64) 
     escribir_u64(&raw const nuvarok_trampolin_pila, pila);
     escribir_u64(&raw const nuvarok_trampolin_datos, datos_cpu);
     escribir_u64(&raw const nuvarok_trampolin_entrada, entrada_64);
+    // IA32_MISC_ENABLE existe en toda CPU de Intel de 64 bits.
+    let mostrar_nx = super::caracteristicas::caracteristicas().es_intel();
+    escribir_u32(&raw const nuvarok_trampolin_mostrar_nx, u32::from(mostrar_nx));
     escribir_u32(&raw const nuvarok_trampolin_etapa, ETAPA_NINGUNA);
     registros::mfence();
     Ok(())

@@ -22,12 +22,17 @@ pub mod apic;
 pub mod caracteristicas;
 pub mod contexto;
 pub mod entradas;
+pub mod entradas_blindadas;
+pub mod erratas;
 pub mod fpu;
 pub mod gdt;
+pub mod identidad;
 pub mod idt;
 pub mod ioapic;
 pub mod ipi;
 pub mod llamada_sistema;
+pub mod microcodigo;
+pub mod mitigaciones;
 pub mod msr;
 pub mod percpu;
 pub mod pila_sombra;
@@ -96,6 +101,8 @@ pub fn iniciar_bsp_temprano() -> Result<(), Error> {
         return Err(Error::NoSoportado);
     }
 
+    // Qué ataques afectan a este procesador y qué entradas hacen falta.
+    mitigaciones::decidir();
     // Qué partes de la pila sombra se usan: antes de `activar_en_esta_cpu`
     // (CR4.CET) y de reservar cualquier pila del núcleo.
     pila_sombra::decidir();
@@ -114,6 +121,7 @@ pub fn iniciar_bsp_temprano() -> Result<(), Error> {
         caracteristicas::activar_en_esta_cpu();
         llamada_sistema::activar_en_esta_cpu();
     }
+    identidad::anotar_esta_cpu();
 
     crate::info!(
         "cpu: {} ({}), familia {:#x} modelo {:#x} paso {}",
@@ -137,13 +145,8 @@ pub fn iniciar_bsp_temprano() -> Result<(), Error> {
         c.avx2,
         c.tsc_invariante
     );
-    crate::info!(
-        "cpu: mitigaciones: IBPB {}, STIBP {}, SSBD por hilo {}, VERW al volver a usuario {}; sin retpolines ni Safe RET (requieren el compilador)",
-        c.ibpb,
-        c.stibp && c.hilos_por_nucleo > 1,
-        c.ssbd,
-        c.necesita_verw()
-    );
+    identidad::informar();
+    mitigaciones::informar();
     Ok(())
 }
 
@@ -193,9 +196,11 @@ pub unsafe fn reanudar_esta_cpu(datos: &'static DatosCpu) -> Result<(), Error> {
     unsafe {
         percpu::cargar_en_esta_cpu(datos);
         idt::cargar();
+        microcodigo::aplicar_en_esta_cpu();
         caracteristicas::activar_en_esta_cpu();
         llamada_sistema::activar_en_esta_cpu();
         pila_sombra::activar_en_esta_cpu(datos);
     }
+    identidad::anotar_esta_cpu();
     apic::iniciar_local()
 }

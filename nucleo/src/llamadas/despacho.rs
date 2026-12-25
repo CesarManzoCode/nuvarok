@@ -15,7 +15,7 @@ use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
 use super::{
-    ancla, aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, respaldo, seguridad,
+    ancla, aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, procesador, respaldo, seguridad,
     tareas, tiempo, virtualizacion,
 };
 use crate::cpu::{LineaPropia, MAX_CPUS, MarcoInterrupcion, PorCpu};
@@ -217,6 +217,8 @@ tabla_de_llamadas! {
     ErroresSuscribir => errores::errores_suscribir,
     ErroresAer => errores::errores_aer,
     AparatoErrores => errores::aparato_errores,
+    ProcesadorInfo => procesador::procesador_info,
+    ProcesadorAtaques => procesador::procesador_ataques,
     EnergiaAspm => energia::energia_aspm,
     HibernacionPreparar => energia::hibernacion_preparar,
     HibernacionLeer => energia::hibernacion_leer,

@@ -301,6 +301,45 @@ fn nueva_tabla() -> Result<DirFisica, Error> {
     Ok(dir)
 }
 
+/// Con las tablas separadas (Meltdown), toda raíz son dos páginas seguidas: la
+/// del núcleo y la de usuario (`cpu::entradas_blindadas`).
+fn aislar() -> bool {
+    crate::cpu::mitigaciones::plan().aislar
+}
+
+const fn orden_raiz(aislar: bool) -> u32 {
+    if aislar { 1 } else { 0 }
+}
+
+/// Reserva una raíz a cero, con su pareja si las tablas van separadas.
+fn nueva_raiz() -> Result<DirFisica, Error> {
+    if !aislar() {
+        return nueva_tabla();
+    }
+    let dir = fisica::reservar(orden_raiz(true), fisica::Zona::Normal)?;
+    for pagina in [dir, raiz_usuario(dir)] {
+        for celda in tabla(pagina) {
+            celda.store(0, Ordering::Relaxed);
+        }
+    }
+    fisica::cambiar_estado(dir, 2, EstadoMarco::TablasPaginas);
+    Ok(dir)
+}
+
+/// La raíz de usuario, pareja de `raiz`.
+const fn raiz_usuario(raiz: DirFisica) -> DirFisica {
+    DirFisica(raiz.0 + PAGINA)
+}
+
+/// Escribe la entrada `indice` de la mitad baja de una raíz, y la misma en su
+/// pareja si las tablas van separadas.
+fn escribir_raiz(raiz: DirFisica, indice: usize, valor: u64) {
+    tabla(raiz)[indice].store(valor, Ordering::Release);
+    if aislar() {
+        tabla(raiz_usuario(raiz))[indice].store(valor, Ordering::Release);
+    }
+}
+
 /// Suma los bits altos a una dirección de la mitad alta.
 const fn canonica(v: u64) -> u64 {
     if v & (1 << 47) != 0 { v | 0xffff_0000_0000_0000 } else { v }
@@ -460,7 +499,18 @@ impl TablaPaginas {
     pub fn nueva_usuario() -> Result<TablaPaginas, Error> {
         let maestra = raiz_nucleo();
         assert!(maestra.0 != 0, "memoria: se creó una tabla de usuario antes de la maestra");
-        let raiz = nueva_tabla()?;
+        let expuesto = DirFisica(EXPUESTO.load(Ordering::Acquire));
+        if aislar() && expuesto.0 == 0 {
+            crate::error!("memoria: se pidió una tabla de usuario antes de separar las del núcleo");
+            return Err(Error::EstadoIncorrecto);
+        }
+        let raiz = nueva_raiz()?;
+        if aislar() {
+            let (origen, destino) = (tabla(expuesto), tabla(raiz_usuario(raiz)));
+            for i in ENTRADAS / 2..ENTRADAS {
+                destino[i].store(origen[i].load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+        }
         let (origen, destino) = (tabla(maestra), tabla(raiz));
         for i in ENTRADAS / 2..ENTRADAS {
             destino[i].store(origen[i].load(Ordering::Relaxed), Ordering::Relaxed);
@@ -524,7 +574,12 @@ impl TablaPaginas {
                     DirVirtual(virt).indice(3)
                 );
                 let nueva = nueva_tabla()?;
-                ranura.store(nueva.0 | bits_intermedios(usuario), Ordering::Release);
+                let valor = nueva.0 | bits_intermedios(usuario);
+                if nivel == 3 {
+                    escribir_raiz(actual, DirVirtual(virt).indice(3), valor);
+                } else {
+                    ranura.store(valor, Ordering::Release);
+                }
                 nueva
             } else if e & GRANDE != 0 {
                 return Err(Error::YaExiste);
@@ -711,7 +766,7 @@ impl TablaPaginas {
         }
         let nueva = nueva_tabla()?;
         let e = nueva.0 | bits_intermedios(true);
-        ranura.store(e, Ordering::Release);
+        escribir_raiz(self.raiz, indice, e);
         Ok(e)
     }
 
@@ -740,7 +795,7 @@ impl TablaPaginas {
             previa == 0 || previa == entrada,
             "memoria: la ranura {indice} del PML4 ya apuntaba a otra tabla ({previa:#x})"
         );
-        ranura.store(entrada, Ordering::Release);
+        escribir_raiz(self.raiz, indice, entrada);
     }
 
     /// Quita la ranura `indice` (mitad baja) del PML4 sin liberar la tabla de
@@ -750,7 +805,9 @@ impl TablaPaginas {
             !self.nucleo && indice < ENTRADAS / 2,
             "memoria: soltar la ranura {indice} del PML4 solo vale en la mitad baja de una tabla de usuario"
         );
-        tabla(self.raiz)[indice].swap(0, Ordering::AcqRel)
+        let previa = tabla(self.raiz)[indice].load(Ordering::Acquire);
+        escribir_raiz(self.raiz, indice, 0);
+        previa
     }
 
     /// Libera las tablas intermedias de la mitad baja y el PML4. Las hojas no
@@ -772,7 +829,7 @@ impl TablaPaginas {
                 liberar_subarbol(DirFisica(e & DIRECCION), 2, &mut hojas);
             }
         }
-        fisica::liberar_pagina(self.raiz);
+        fisica::liberar(self.raiz, orden_raiz(aislar()));
         if hojas != 0 {
             crate::aviso!(
                 "memoria: se destruyó la tabla {:?} con {hojas} hojas presentes (sus marcos quedan a cargo de su dueño)",
@@ -848,7 +905,11 @@ fn podar(actual: DirFisica, nivel: u32, base: u64, inicio: u64, fin: u64, lote: 
             }
             let hija = DirFisica(e & DIRECCION);
             if podar(hija, nivel - 1, desde, inicio, fin, lote) {
-                celda.store(0, Ordering::Release);
+                if nivel == 3 {
+                    escribir_raiz(actual, i, 0);
+                } else {
+                    celda.store(0, Ordering::Release);
+                }
                 lote.agregar_rango(DirVirtual(desde), DirVirtual(desde + largo));
                 lote.liberar_despues(hija, 0);
             }
@@ -899,7 +960,8 @@ fn copiar_entrada(e: u64, nivel: u32) -> Result<u64, Error> {
 /// presentes, y la carga en CR3. La mitad baja (lo que el cargador haya dejado
 /// con identidad) se conserva hasta `limpiar_mitad_baja_maestra`.
 pub(super) fn iniciar(raiz_cargador: DirFisica) -> Result<(), Error> {
-    let raiz = nueva_tabla()?;
+    // La maestra también va en pareja: el bit 12 de CR3 distingue las dos.
+    let raiz = nueva_raiz()?;
     let (vieja, nueva) = (tabla(raiz_cargador), tabla(raiz));
     for i in 0..ENTRADAS {
         let e = vieja[i].load(Ordering::Relaxed);
@@ -917,6 +979,43 @@ pub(super) fn iniciar(raiz_cargador: DirFisica) -> Result<(), Error> {
     unsafe { crate::cpu::registros::escribir_cr3(raiz.0) };
     RAIZ_NUCLEO.store(raiz.0, Ordering::Release);
     MAESTRA.lock().raiz = raiz;
+    Ok(())
+}
+
+/// Raíz modelo de la mitad alta que ven las tablas de usuario separadas (0 =
+/// todavía nada expuesto).
+static EXPUESTO: AtomicU64 = AtomicU64::new(0);
+
+/// Hace visible en las tablas de usuario (sin permiso para usuario) el rango
+/// de la mitad alta `[inicio, inicio + paginas)`, tal como lo tiene la maestra
+/// pero en hojas de 4 KiB y nunca GLOBAL. Todo antes de crear la primera tabla
+/// de usuario: las ranuras de la raíz se copian al crearla.
+pub(crate) fn exponer_a_usuario(inicio: DirVirtual, paginas: u64) -> Result<(), Error> {
+    if !inicio.esta_alineada(PAGINA) || !inicio.es_del_nucleo() {
+        crate::error!("memoria: {:#x} no se puede exponer a las tablas de usuario", inicio.0);
+        return Err(Error::ArgumentoInvalido);
+    }
+    if EXPUESTO.load(Ordering::Acquire) == 0 {
+        EXPUESTO.store(nueva_tabla()?.0, Ordering::Release);
+    }
+    for n in 0..paginas {
+        let virt = DirVirtual(inicio.0 + n * PAGINA);
+        let (fisica, permisos, cache) = traducir_en(raiz_nucleo(), virt).ok_or(Error::NoEncontrado)?;
+        let mut actual = DirFisica(EXPUESTO.load(Ordering::Acquire));
+        for nivel in (1..4u32).rev() {
+            let ranura = &tabla(actual)[virt.indice(nivel)];
+            let e = ranura.load(Ordering::Acquire);
+            actual = if e & PRESENTE != 0 {
+                DirFisica(e & DIRECCION)
+            } else {
+                let nueva = nueva_tabla()?;
+                ranura.store(nueva.0 | bits_intermedios(false), Ordering::Release);
+                nueva
+            };
+        }
+        let hoja = bits_hoja(fisica.0, permisos, cache, Tamano::Pagina4K) & !(GLOBAL | USUARIO);
+        tabla(actual)[virt.indice(0)].store(hoja, Ordering::Release);
+    }
     Ok(())
 }
 

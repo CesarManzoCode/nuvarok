@@ -106,12 +106,11 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
     }
 
     paso!("Comprobando la CPU");
-    let tiene_pat = cpu::cpuid(1, 0).edx & (1 << 16) != 0;
-    if !tiene_pat {
-        return Err(Fallo::mensaje("Comprobar la CPU", "la CPU no tiene tabla de atributos de página (PAT)"));
+    if let Some(falta) = cpu::falta_indispensable() {
+        return Err(Fallo::mensaje("Comprobar la CPU", falta));
     }
     let usa_gib = cpu::tiene_paginas_de_1_gib();
-    hecho!("PAT disponible, páginas de 1 GiB: {}", si_no(usa_gib));
+    hecho!("PAT y NX disponibles, páginas de 1 GiB: {}", si_no(usa_gib));
 
     // Una imagen de hibernación válida se restaura aquí y no se vuelve; sin
     // imagen (o si no se puede restaurar) se sigue con el arranque normal.
@@ -373,6 +372,7 @@ unsafe fn arrancar(imagen: Manija, sistema: *mut TablaSistema, tsc_inicio: u64) 
         let efer = cpu::leer_msr(cpu::MSR_EFER);
         cpu::escribir_msr(cpu::MSR_EFER, efer | cpu::EFER_NXE);
         cpu::escribir_cr0(cpu::leer_cr0() | cpu::CR0_WP);
+        cpu::soltar_paginas_globales();
         cpu::vaciar_caches();
         cpu::escribir_msr(cpu::MSR_PAT, pat::VALOR_MSR);
         cpu::vaciar_caches();

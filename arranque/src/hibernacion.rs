@@ -1172,6 +1172,7 @@ fn restaurar(
         let efer = cpu::leer_msr(cpu::MSR_EFER);
         cpu::escribir_msr(cpu::MSR_EFER, efer | cpu::EFER_NXE);
         cpu::escribir_cr0(cpu::leer_cr0() | cpu::CR0_WP);
+        cpu::soltar_paginas_globales();
         cpu::vaciar_caches();
         cpu::escribir_msr(cpu::MSR_PAT, pat::VALOR_MSR);
         cpu::vaciar_caches();

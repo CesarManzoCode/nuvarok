@@ -37,6 +37,11 @@ pub const ID_NUCLEO: u64 = 0;
 const RANURAS: usize = 16;
 /// Mayor PCID (12 bits; el 0 es del núcleo).
 const MAX_PCID: u16 = 4095;
+/// Con las tablas separadas, el bit 11 distingue el PCID de usuario del de
+/// núcleo de un mismo espacio.
+const PCID_USUARIO: u16 = 0x800;
+/// La raíz de usuario va en la página siguiente a la del núcleo.
+const RAIZ_USUARIO: u64 = 4096;
 /// Bit 63 de CR3: no vaciar las entradas del PCID que se carga.
 const CR3_NO_VACIAR: u64 = 1 << 63;
 const CR3_DIRECCION: u64 = 0x000f_ffff_ffff_f000;
@@ -87,7 +92,8 @@ impl EstadoCpu {
     /// los contextos de esta CPU. Devuelve el PCID y si hubo vaciado.
     fn pcid_nuevo(&mut self) -> (u16, bool) {
         let mut vacio = false;
-        if self.siguiente_pcid > MAX_PCID {
+        let ultimo = if aislar() { PCID_USUARIO - 1 } else { MAX_PCID };
+        if self.siguiente_pcid > ultimo {
             self.generacion += 1;
             self.siguiente_pcid = 1;
             super::tlb::vaciar_todos_los_contextos_local();
@@ -149,6 +155,11 @@ static ESTADOS: PorCpu<Candado<EstadoCpu>> = PorCpu([const { Candado::new(Estado
 static ACTIVO: AtomicBool = AtomicBool::new(false);
 static DECIDIDO: AtomicBool = AtomicBool::new(false);
 
+/// Las tablas del núcleo y de usuario van separadas (Meltdown).
+fn aislar() -> bool {
+    crate::cpu::mitigaciones::plan().aislar
+}
+
 /// Indica si se usan PCID.
 pub fn activo() -> bool {
     ACTIVO.load(Ordering::Acquire)
@@ -180,6 +191,14 @@ pub(super) fn iniciar_cpu() {
 /// devuelve si hubo que vaciar el TLB (sin PCID, siempre).
 pub fn cargar_espacio(raiz: DirFisica, id_espacio: u64) -> bool {
     let mut e = ESTADOS.0[cpu_actual()].lock();
+    let id_anterior = e.actual_id;
+    if aislar() && activo() && id_anterior != ID_NUCLEO && id_anterior != id_espacio {
+        // El espacio que sale tenía pendiente vaciar su PCID de usuario, que
+        // se hace al volver a usuario: ya no va a volver, así que se retira.
+        if crate::cpu::percpu::fijar_cr3(0, CR3_NO_VACIAR) & CR3_NO_VACIAR == 0 {
+            e.marcar_viejo(id_anterior);
+        }
+    }
     let (pcid, no_vaciar, vacio) = if activo() { e.elegir(id_espacio) } else { (0, false, true) };
     e.actual_id = id_espacio;
     e.actual_raiz = raiz.0;
@@ -188,6 +207,17 @@ pub fn cargar_espacio(raiz: DirFisica, id_espacio: u64) -> bool {
     // núcleo (lo garantiza su dueño), así que el núcleo sigue mapeado; el PCID
     // y el bit 63 siguen las reglas de arriba.
     unsafe { crate::cpu::registros::escribir_cr3(valor) };
+    if aislar() {
+        // El bit 63 solo existe con PCID. Al recargar el mismo espacio no se
+        // pierde un vaciado de usuario pendiente.
+        let conservar = if activo() { CR3_NO_VACIAR } else { 0 };
+        let usuario = (raiz.0 + RAIZ_USUARIO) | if activo() { u64::from(pcid | PCID_USUARIO) } else { 0 };
+        let nucleo = raiz.0 | u64::from(pcid) | conservar;
+        let previo = crate::cpu::percpu::fijar_cr3(nucleo, usuario | conservar);
+        if previo & !CR3_NO_VACIAR == usuario && previo & CR3_NO_VACIAR == 0 {
+            crate::cpu::percpu::vaciar_usuario_al_volver();
+        }
+    }
     vacio || !no_vaciar
 }
 

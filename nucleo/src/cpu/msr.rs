@@ -73,6 +73,25 @@ pub fn reparo(rip: u64) -> Option<u64> {
     (en(&raw const nuvarok_cpu_rdmsr) || en(&raw const nuvarok_cpu_wrmsr)).then_some(&raw const nuvarok_cpu_msr_reparo as u64)
 }
 
+/// Lee `msr` en esta CPU; `None` si no existe. Con la IDT ya cargada.
+pub(crate) fn leer_aqui(msr: u32) -> Option<u64> {
+    let mut leido = 0u64;
+    // SEGURIDAD: la salida es una variable local y un #GP se repara; leer un
+    // MSR no rompe nada.
+    let mal = unsafe { nuvarok_cpu_leer_msr(msr, &raw mut leido) };
+    (mal == 0).then_some(leido)
+}
+
+/// Escribe `msr` en esta CPU; `false` si no existe o no admite el valor.
+///
+/// # Seguridad
+/// La IDT ya cargada, y el valor no rompe ninguna invariante del núcleo si el
+/// procesador lo acepta.
+pub(crate) unsafe fn escribir_aqui(msr: u32, valor: u64) -> bool {
+    // SEGURIDAD: lo exige esta función; un #GP se repara.
+    unsafe { nuvarok_cpu_escribir_msr(msr, valor) == 0 }
+}
+
 /// Lo que la CPU pedida hace y deja.
 struct Pedido {
     msr: u32,
