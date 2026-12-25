@@ -317,7 +317,7 @@ contestan, mientras se cumplan las promesas de arriba y el protocolo de
   - En la sesión que sigue a una caída (`tras_caida`) el marco es una copia
     y la máquina no sigue: solo se cambia la copia, sin tocar la pila
     sombra.
-  - Una parada dentro de `sin_pila_sombra` (UEFI, `VMRUN`, S3) no toca la
+  - Una parada dentro de `sin_pila_sombra` (UEFI, un invitado, S3) no toca la
     pila sombra: `cambiar_rip_de_marco` mira si está encendida en esta CPU.
 - Pila sombra y paradas: la CPU detenida (en parada clásica o parcial)
   espera dentro de su #BP (pila del hilo) o su #DB (IST 4, con su testigo de

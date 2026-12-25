@@ -3,7 +3,7 @@ id: energia
 tipo: declaracion
 capa: base
 codigo: nucleo/src/energia/
-depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi, aparatos, azar, pila-sombra]
+depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi, aparatos, azar, pila-sombra, virtualizacion]
 decisiones: [D-011, D-029, D-035, D-045, D-061]
 errores: [E-332]
 zonas_protegidas:
@@ -346,6 +346,9 @@ energía; al despertar, en orden inverso.
   vuelve a encender tras S3, solo al restaurar una imagen de hibernación:
   queda como la deje el firmware.
 
+- `fase` saca a cada CPU de la operación VMX de Intel
+  (`virtualizacion::suspender_cpu`) antes de guardar su estado y la devuelve
+  al despertar (`reanudar_cpu`); en AMD no hace nada.
 - La suspensión a S3 corre dentro de `pila_sombra::sin_pila_sombra` (al
   despertar la CPU viene con S_CET en 0). Los MSR de CET (`U_CET`,
   `PL0_SSP`, `PL3_SSP`, `ISST_ADDR`) se guardan y reponen con los demás, solo

@@ -266,7 +266,7 @@ por el código de salida del hijo.
   con su formato y mostrando las últimas,
   `AzarObtener` y `AzarAgregar`.
 - `virtualizacion`: máquina virtual y procesador virtual que ejecuta `hlt`,
-  esperando el código de salida de SVM de la intercepción de `hlt`; si la
+  esperando el código de salida de `hlt` (0x78, igual en AMD y en Intel); si la
   plataforma responde `NoSoportado`, se muestra como tal.
 - `fat`: el sistema de archivos [fat](fat.md) sobre un disco en memoria. Las
   imágenes `fat12.img`, `fat16.img` y `fat32.img` que `construir.sh` genera
@@ -718,7 +718,7 @@ el servicio), no escribe la configuración de ningún
   cada aparato (serie, PIC, IOAPIC, APIC, PIT, HPET, RTC, 8042, ACPI), cada
   forma de instrucción sobre MMIO, dos procesadores, pausa, reinicio y triple
   fallo, cada una en un hilo con plazo y con el volcado de la máquina si no
-  termina; sin SVM se muestran como no soportadas.
+  termina; sin SVM ni VT-x se muestran como no soportadas.
 - Después del resumen, solo con la opción de arranque
   `probar_fallo=canario` o `probar_fallo=pila_sombra`, espera 10 s y pide al
   núcleo que se detenga a propósito (`fallo_a_proposito`), para ver la
@@ -959,7 +959,7 @@ encender y cuando aparezca uno. Hoy ninguno es así y el hilo no se crea. **Falt
   escritura sobre una página limpia de un paginador no bloquea al escritor;
   `ConsultarSucias` produce paquetes de sucias; los límites de hilos de un
   grupo se cuentan al crear el hilo; `RangoReparo` deja `rax = -DireccionInvalida`;
-  la intercepción de `hlt` sale con el código 0x78 de SVM; `PuertosEs`
+  la intercepción de `hlt` sale con el código 0x78; `PuertosEs`
   habilita de verdad `in` y `out`; `procesador_virtual_crear` recibe la
   dirección de invitado en la que empieza a correr.
 

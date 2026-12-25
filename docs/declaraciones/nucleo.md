@@ -83,7 +83,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `depurador/` | `depurador` | paradas con monitor mínimo o gdb remoto por el serie o por un transporte de modo usuario (paradas parciales), puntos de parada de software y de hardware, paso a paso |
 | `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de un static-pie en otro proceso (`ProcesoCargar`) |
 | `azar.rs` | `azar` | generador aleatorio criptográfico |
-| `virtualizacion/` | `virtualizacion` | AMD-V con tablas anidadas |
+| `virtualizacion/` | `virtualizacion` | AMD-V e Intel VT-x con tablas anidadas |
 | `seguridad/` | `seguridad` | registro de eventos de seguridad, canarios de pila, pruebas de protección |
 | `cpu/pila_sombra.rs`, `tareas/pila_sombra.rs` | `pila-sombra` | pila sombra del procesador (CET) del núcleo y de usuario |
 | `fallos/volcado.rs` | `volcado` | volcado de memoria de un fallo del núcleo |

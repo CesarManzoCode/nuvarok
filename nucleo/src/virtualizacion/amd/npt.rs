@@ -14,7 +14,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use comun::arranque::pat;
 use comun::llamadas::{Cache, Error, mapeo};
 
-use crate::memoria::fisica::{self, EstadoMarco};
+use super::super::tabla::reservar_tabla;
+use crate::memoria::fisica;
 use crate::memoria::{DirFisica, PAGINA, fisica_a_virtual};
 use crate::tareas::Grupo;
 
@@ -193,19 +194,5 @@ impl Drop for TablaAnidada {
         let raiz = self.raiz;
         self.liberar_nivel(raiz, 3);
         assert!(self.paginas == 0, "virtualizacion: la tabla anidada perdió la cuenta de sus páginas");
-    }
-}
-
-fn reservar_tabla(grupo: &Arc<Grupo>) -> Result<DirFisica, Error> {
-    grupo.cargar_memoria(PAGINA)?;
-    match fisica::reservar_pagina_cero() {
-        Ok(dir) => {
-            fisica::cambiar_estado(dir, 1, EstadoMarco::TablasPaginas);
-            Ok(dir)
-        }
-        Err(error) => {
-            grupo.descargar_memoria(PAGINA);
-            Err(error)
-        }
     }
 }

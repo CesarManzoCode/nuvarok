@@ -470,7 +470,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Elección automática por identificador, clase o ACPI, y carga bajo demanda con firmware comprimido ([controlador](docs/declaraciones/controlador.md), [catalogo](docs/declaraciones/catalogo.md)); el RTL8168 ya es módulo
   - [ ] Conexión en caliente: ranuras PCIe, expulsión y funciones nuevas que se entregan
   - [~] IOMMU Intel VT-d con remapeo de interrupciones ([iommu](docs/declaraciones/iommu.md))
-  - [ ] Virtualización Intel VT-x con EPT
+  - [~] Virtualización Intel VT-x con EPT; falta APICv ([virtualizacion](docs/declaraciones/virtualizacion.md))
   - [~] Procesadores Intel y AMD de todas las generaciones: detección, mitigaciones, microcódigo, machine check; falta retpoline, Safe RET e ITS, AMX, ERST y EINJ, y más de 256 procesadores ([cpu](docs/declaraciones/cpu.md))
   - [~] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA; falta PEBS, IBS, LBR y desborde de contadores, estados P de K8, y procesadores y memoria en caliente ([energia](docs/declaraciones/energia.md), [medicion](docs/declaraciones/medicion.md))
   - [~] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)

@@ -30,10 +30,10 @@ use comun::llamadas::{Cache, Error, Paquete, TipoObjeto, derechos, mapeo, paquet
 
 use super::activacion;
 use super::interfaz::{DESPLAZAMIENTO_TIPO_PAQUETE, trampa};
-use super::npt::{self, LIMITE_INVITADO, TablaAnidada};
+use super::tabla::TablaAnidada;
 use crate::cpu::{MascaraCpus, ipi};
 use crate::memoria::objeto::{Fijacion, ObjetoMemoria};
-use crate::memoria::{DirFisica, PAGINA};
+use crate::memoria::PAGINA;
 use crate::objetos::{Objeto, Puerto, Senales, nuevo_id};
 use crate::sinc::{CandadoLectura, Cerrojo};
 use crate::tareas::Grupo;
@@ -102,11 +102,7 @@ impl MemoriaInvitado {
         for (t, trozo) in m.trozos.iter().enumerate() {
             if trozo.is_some() {
                 let (desde, hasta) = m.rango_trozo(t);
-                let mut gpa = desde;
-                while gpa < hasta {
-                    tabla.quitar(gpa);
-                    gpa += PAGINA;
-                }
+                tabla.quitar(desde, hasta);
             }
         }
     }
@@ -135,7 +131,9 @@ pub enum Fallo {
 pub struct Maquina {
     id: u64,
     senales: Senales,
-    raiz: DirFisica,
+    raiz: u64,
+    /// Primera dirección física del invitado que la tabla anidada no cubre.
+    limite: u64,
     memoria: Cerrojo<MemoriaInvitado>,
     trampas: CandadoLectura<Vec<Trampa>>,
     /// Sube cada vez que se quitan traducciones de la tabla anidada.
@@ -151,15 +149,17 @@ fn nada(_: usize) {}
 impl Maquina {
     /// Máquina vacía, cargada al grupo del proceso actual.
     pub fn crear() -> Result<Arc<Maquina>, Error> {
-        activacion::soporte()?;
+        let soporte = activacion::soporte()?;
         let proceso = crate::tareas::proceso_actual().ok_or(Error::EstadoIncorrecto)?;
         let grupo: Arc<Grupo> = proceso.grupo().clone();
-        let tabla = TablaAnidada::nueva(grupo)?;
+        let tabla = TablaAnidada::nueva(soporte, grupo)?;
         let raiz = tabla.raiz();
+        let limite = tabla.limite();
         Ok(Arc::new(Maquina {
             id: nuevo_id(),
             senales: Senales::new(0),
             raiz,
+            limite,
             memoria: Cerrojo::new(MemoriaInvitado { mapeos: Vec::new(), tabla }),
             trampas: CandadoLectura::new(Vec::new()),
             generacion_anidada: AtomicU64::new(1),
@@ -173,8 +173,8 @@ impl Maquina {
         self.id
     }
 
-    /// Raíz de la tabla anidada (N_CR3); no cambia en la vida de la máquina.
-    pub fn raiz(&self) -> DirFisica {
+    /// Raíz de la tabla anidada (N_CR3 o EPTP); no cambia en la vida de la máquina.
+    pub fn raiz(&self) -> u64 {
         self.raiz
     }
 
@@ -218,7 +218,7 @@ impl Maquina {
             return Err(Error::ArgumentoInvalido);
         }
         let fin = gpa.checked_add(largo).ok_or(Error::FueraDeRango)?;
-        if fin > LIMITE_INVITADO {
+        if fin > self.limite {
             return Err(Error::FueraDeRango);
         }
         let fin_objeto = desplazamiento.checked_add(largo).ok_or(Error::FueraDeRango)?;
@@ -373,20 +373,7 @@ impl Maquina {
         if m.trozos[trozo].is_some() {
             return Ok(true);
         }
-        let mut instaladas = 0u64;
-        let mut resultado = Ok(());
-        for (k, &pagina) in fijacion.paginas().iter().enumerate() {
-            let gpa = desde + k as u64 * PAGINA;
-            if let Err(error) = tabla.instalar(gpa, npt::hoja(pagina, m.permisos, m.cache)) {
-                resultado = Err(error);
-                break;
-            }
-            instaladas += 1;
-        }
-        if let Err(error) = resultado {
-            for k in 0..instaladas {
-                tabla.quitar(desde + k * PAGINA);
-            }
+        if let Err(error) = tabla.instalar(desde, fijacion.paginas(), m.permisos, m.cache) {
             drop(memoria);
             // Otra CPU pudo usar las entradas recién puestas.
             self.vaciar_invitados();
@@ -414,8 +401,8 @@ impl Maquina {
             if m.trozos[trozo].is_some() {
                 // Otro procesador virtual lo instaló, o la traducción vieja
                 // del TLB ya se vació: si la hoja permite el acceso, se reintenta.
-                let hoja = memoria.tabla.consultar(pagina);
-                return Ok(if npt::hoja_permite(hoja, escritura, ejecucion) { Fallo::Resuelto } else { Fallo::AlUsuario });
+                let permite = memoria.tabla.permite(pagina, escritura, ejecucion);
+                return Ok(if permite { Fallo::Resuelto } else { Fallo::AlUsuario });
             }
             (m.inicio, m.id, trozo)
         };
@@ -434,21 +421,48 @@ impl Maquina {
         }
     }
 
+    /// Lee `destino.len()` bytes de la memoria del invitado desde `gpa`, sin
+    /// pasar de una ranura. `NoEncontrado` si no hay memoria ahí. Puede dormir.
+    pub fn leer_memoria(&self, gpa: u64, destino: &mut [u8]) -> Result<(), Error> {
+        let fin = gpa.checked_add(destino.len() as u64).ok_or(Error::FueraDeRango)?;
+        let (objeto, desplazamiento) = {
+            let memoria = self.memoria.lock();
+            let indice = memoria.buscar(gpa).ok_or(Error::NoEncontrado)?;
+            let m = &memoria.mapeos[indice];
+            if fin > m.fin {
+                return Err(Error::NoEncontrado);
+            }
+            (m.objeto.clone(), m.desplazamiento + (gpa - m.inicio))
+        };
+        objeto.leer(desplazamiento, destino)
+    }
+
+    /// Entradas de la tabla anidada que cubren `gpa`, de la raíz a la hoja
+    /// (para mostrarlas cuando el procesador las rechaza). Puede dormir.
+    pub fn entradas_anidadas(&self, gpa: u64) -> [u64; 5] {
+        self.memoria.lock().tabla.entradas(gpa)
+    }
+
     // --- Trampas ---------------------------------------------------------------
 
     fn trampa_traslapa(&self, tipo: u32, inicio: u64, fin: u64) -> bool {
         self.trampas.leer().iter().any(|t| t.tipo == tipo && t.inicio < fin && inicio < t.fin)
     }
 
+    /// Indica si `direccion` cae en una trampa de `tipo`. No duerme.
+    pub fn hay_trampa(&self, tipo: u32, direccion: u64) -> bool {
+        self.trampa_traslapa(tipo, direccion, direccion.saturating_add(1))
+    }
+
     /// Valida y devuelve el fin exclusivo de un rango de trampa.
-    fn rango_trampa(tipo: u32, inicio: u64, largo: u64) -> Result<u64, Error> {
+    fn rango_trampa(&self, tipo: u32, inicio: u64, largo: u64) -> Result<u64, Error> {
         let fin = inicio.checked_add(largo).ok_or(Error::FueraDeRango)?;
         match tipo {
             trampa::MMIO => {
                 if largo == 0 || inicio % PAGINA != 0 || largo % PAGINA != 0 {
                     return Err(Error::ArgumentoInvalido);
                 }
-                if fin > LIMITE_INVITADO {
+                if fin > self.limite {
                     return Err(Error::FueraDeRango);
                 }
             }
@@ -465,7 +479,7 @@ impl Maquina {
     /// `MaquinaTrampa` con puerto: las escrituras del invitado en el rango se
     /// encolan en `puerto` con `clave`.
     pub fn poner_trampa(&self, tipo: u32, inicio: u64, largo: u64, puerto: Arc<Puerto>, clave: u64) -> Result<(), Error> {
-        let fin = Self::rango_trampa(tipo, inicio, largo)?;
+        let fin = self.rango_trampa(tipo, inicio, largo)?;
         // Orden de candados: memoria antes que trampas (una trampa de MMIO no
         // se puede traslapar con memoria mapeada).
         let memoria = self.memoria.lock();
@@ -490,7 +504,7 @@ impl Maquina {
     /// `MaquinaTrampa` con `puerto = 0`: quita las trampas de `tipo`
     /// contenidas en el rango.
     pub fn quitar_trampas(&self, tipo: u32, inicio: u64, largo: u64) -> Result<(), Error> {
-        let fin = Self::rango_trampa(tipo, inicio, largo)?;
+        let fin = self.rango_trampa(tipo, inicio, largo)?;
         let quitadas: Vec<Trampa> = {
             let mut trampas = self.trampas.escribir();
             if trampas.iter().any(|t| t.tipo == tipo && t.inicio < fin && inicio < t.fin && (t.inicio < inicio || t.fin > fin)) {

@@ -249,6 +249,25 @@ impl TablasCpu {
     }
 }
 
+/// Base del TSS de esta CPU, para el estado del anfitrión de VT-x.
+pub fn base_tss() -> u64 {
+    percpu::actual().tablas.tss() as u64
+}
+
+/// Vuelve a cargar TR de esta CPU: una salida de VT-x lo deja con límite 0x67,
+/// sin el mapa de puertos.
+///
+/// # Seguridad
+/// Interrupciones apagadas y la GDT de esta CPU cargada.
+pub unsafe fn recargar_tr() {
+    // SEGURIDAD: por contrato; el descriptor se marca disponible, como exige
+    // `ltr`, y apunta al TSS de esta CPU, que vive para siempre.
+    unsafe {
+        percpu::actual().tablas.escribir_descriptor_tss();
+        asm!("ltr {tss:x}", tss = in(reg) u64::from(SELECTOR_TSS), options(nostack, preserves_flags));
+    }
+}
+
 /// Da al proceso que va a correr en esta CPU los puertos marcados con 0 en
 /// `mapa` (bit en 1 = puerto prohibido, como lo lee el procesador). `tareas`
 /// lo llama al cambiar a un proceso con permiso de puertos.

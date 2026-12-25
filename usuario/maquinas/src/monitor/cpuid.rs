@@ -93,8 +93,9 @@ pub fn invitado(hoja: u32, sub: u32, v: &Vista) -> [u32; 4] {
         1 => {
             let [a, b, mut c, mut d] = real(1, 0);
             let b = (b & 0xFFFF) | (n.min(255) << 16) | (v.apic_id << 24);
-            // MONITOR, DS-CPL, VMX, SMX, EIST, TM2, xTPR, PDCM, DCA, OSXSAVE.
-            c &= !bits(&[3, 4, 5, 6, 7, 8, 14, 15, 18, 27]);
+            // DTES64, MONITOR, DS-CPL, VMX, SMX, EIST, TM2, SDBG, xTPR, PDCM,
+            // DCA, OSXSAVE.
+            c &= !bits(&[2, 3, 4, 5, 6, 7, 8, 11, 14, 15, 18, 27]);
             c |= bit(21) | bit(31);
             c = (c & !bit(24)) | if v.plazo_tsc { bit(24) } else { 0 };
             c |= if v.cr4 & (1 << 18) != 0 { bit(27) } else { 0 };
@@ -115,15 +116,18 @@ pub fn invitado(hoja: u32, sub: u32, v: &Vista) -> [u32; 4] {
             let [_, mut b, mut c, mut d] = real(7, 0);
             // TSC_ADJUST, SGX, PQM, MPX, PQE, Intel PT.
             b &= !bits(&[1, 2, 12, 14, 15, 25]);
-            // WAITPKG, CET_SS, TME, LA57, ENQCMD.
-            c &= !bits(&[4, 5, 7, 13, 16, 29]);
+            // OSPKE, WAITPKG, CET_SS, TME, LA57, Key Locker, aviso de bloqueo
+            // del bus, ENQCMD, SGX_LC, PKS.
+            c &= !bits(&[4, 5, 7, 13, 16, 23, 24, 29, 30, 31]);
             if v.xcr0_anfitrion & (1 << 9) == 0 {
                 c &= !bit(3);
             } else if v.cr4 & (1 << 22) != 0 {
                 c |= bit(4);
             }
-            // CET_IBT, PCONFIG, LBR.
-            d &= !bits(&[18, 19, 20]);
+            // UINTR, los MSR de microcódigo de Intel (SRBDS_CTRL, TSX_FORCE_ABORT),
+            // procesador híbrido, PCONFIG, LBR, CET_IBT, AMX, FLUSH_CMD,
+            // ARCH_CAPABILITIES y CORE_CAPABILITIES.
+            d &= !bits(&[5, 9, 13, 15, 18, 19, 20, 22, 24, 25, 28, 29, 30]);
             [0, b, c, d]
         }
         0xB => {
@@ -149,7 +153,17 @@ pub fn invitado(hoja: u32, sub: u32, v: &Vista) -> [u32; 4] {
             }
         }
         // Lo que no se ofrece: DCA, rendimiento, RDT, SGX, PT...
-        3 | 4 => real(hoja, sub),
+        3 => real(3, sub),
+        4 => {
+            // Cachés de Intel (en AMD es cero): cuántos comparten cada una y
+            // cuántos núcleos hay.
+            let [mut a, b, c, d] = real(4, sub);
+            if a & 0x1F != 0 {
+                let comparten = if (a >> 5) & 7 >= 3 { n - 1 } else { 0 };
+                a = (a & 0x3FFF) | (comparten.min(0xFFF) << 14) | ((n - 1).min(0x3F) << 26);
+            }
+            [a, b, c, d]
+        }
         8..=0xC => [0; 4],
         0x8000_0000 => {
             let mut r = real(hoja, 0);

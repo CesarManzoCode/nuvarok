@@ -1,4 +1,4 @@
-//! Virtualización (AMD-V): una máquina virtual con un procesador virtual que
+//! Virtualización (AMD-V o Intel VT-x): una máquina virtual con un procesador virtual que
 //! ejecuta `hlt`. Si la plataforma no la soporta se muestra como tal.
 
 use alloc::format;
@@ -12,7 +12,7 @@ use crate::apoyo::en_hilo;
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, R, dice, exigir};
 
-/// Código de salida de SVM para la intercepción de `hlt`.
+/// Código de salida de `hlt` (el de SVM; en Intel el núcleo lo traduce).
 const SALIDA_HLT: u64 = 0x78;
 
 pub fn ejecutar(informe: &mut Informe, ctx: &Ctx) {
@@ -48,13 +48,13 @@ fn ejecutar_invitado(recurso: &Recurso) -> Result<String, Falla> {
     let salida = procesador.correr().en("ProcesadorVirtualCorrer")?;
     exigir(salida.codigo == SALIDA_HLT, || {
         format!(
-            "el invitado salió con el código SVM {:#x} (info1 {:#x}, info2 {:#x}) y debía salir con {:#x} (HLT)",
+            "el invitado salió con el código {:#x} (info1 {:#x}, info2 {:#x}) y debía salir con {:#x} (HLT)",
             salida.codigo, salida.info1, salida.info2, SALIDA_HLT
         )
     })?;
     maquina.desmapear(0x1000, 4096).en("MaquinaDesmapear")?;
     Ok(format!(
-        "salió con el código SVM {:#x} (HLT), rip siguiente {:#x}",
+        "salió con el código {:#x} (HLT), rip siguiente {:#x}",
         salida.codigo, salida.rip_siguiente
     ))
 }

@@ -119,4 +119,4 @@ comprueban causa, disco intacto y que tras reiniciar vuelve a trabajar.
 Además, dos invitados propios de 32 bits (en `global_asm!`) sobre una máquina
 virtual completa: uno encuentra virtio-blk por PCI, escribe y lee un sector y
 recibe las interrupciones MSI-X; otro manda una trama por virtio-net y recibe
-la respuesta. Sin SVM salen como no soportados. No toca ningún disco.
+la respuesta. Sin SVM ni VT-x salen como no soportados. No toca ningún disco.

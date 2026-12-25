@@ -207,6 +207,8 @@ pub fn parada_solicitada() -> bool {
 /// Detiene esta CPU para siempre, con interrupciones apagadas.
 pub fn detener_esta_cpu() -> ! {
     registros::deshabilitar_interrupciones();
+    // En operación VMX la CPU no atendería el INIT de un reinicio.
+    crate::virtualizacion::apagar_cpu();
     percpu::actual().en_linea.store(false, Ordering::Release);
     loop {
         registros::detener();
@@ -217,6 +219,7 @@ pub fn detener_esta_cpu() -> ! {
 /// en 100 ms, NMI. Devuelve cuántas siguen en línea después de otros 100 ms.
 pub fn parar_las_demas() -> usize {
     PARADA_SOLICITADA.store(true, Ordering::Release);
+    crate::virtualizacion::apagar_cpu();
     if !apic::esta_listo() {
         return 0;
     }
