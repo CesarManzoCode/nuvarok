@@ -190,6 +190,22 @@ impl FormatoRx for Cuarenta16 {
     }
 }
 
+/// El mismo descriptor en su tamaño de 32 bytes, el que la función física
+/// programa en las colas de una función virtual.
+pub struct Cuarenta32;
+
+impl FormatoRx for Cuarenta32 {
+    const BYTES: usize = 32;
+
+    fn vacio(bus: u64) -> [u64; 2] {
+        [bus, 0]
+    }
+
+    fn leer(q: [u64; 4]) -> Option<Leido> {
+        Cuarenta16::leer(q)
+    }
+}
+
 /// El descriptor flexible de 32 bytes de la serie 800 (perfil NIC, RXDID 2).
 pub struct Flexible;
 
