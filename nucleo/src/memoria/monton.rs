@@ -11,6 +11,11 @@
 //!   objetos por clase y entrega y recibe sin tocar el candado de la clase;
 //!   se rellena y se vacía de a `LOTE`. Los cargadores de una CPU viven en una
 //!   página que se reserva la primera vez que esa CPU pide memoria.
+//! - **Nodos** (`nodos`): cada nodo de memoria tiene sus clases; una losa es
+//!   para siempre del nodo de la CPU que la pidió (lo lleva en
+//!   `desplazamiento`, sobre la clase). Un objeto de otro nodo vuelve a su losa
+//!   al liberarlo, sin pasar por el cargador de la CPU que lo suelta. Con un
+//!   solo nodo todo es del 0.
 //! - Las losas vacías se devuelven a la memoria física cuando una clase junta
 //!   más de `MAX_VACIAS`.
 //! - **Bloques grandes** (más de 4096 bytes, o alineación mayor que 4096):
@@ -30,7 +35,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicI64, Ordering};
 
 use super::fisica::{self, EstadoMarco, ListaMarcos, MAX_ORDEN, Marco, Zona};
-use super::{DirFisica, NumeroMarco, PAGINA, PAGINA_USIZE, cpu_actual, fisica_a_virtual, virtual_a_fisica_directa};
+use super::{DirFisica, NumeroMarco, PAGINA, PAGINA_USIZE, cpu_actual, fisica_a_virtual, nodos, virtual_a_fisica_directa};
 use crate::cpu::percpu::{MAX_CPUS, PorCpu};
 use crate::sinc::Candado;
 
@@ -46,6 +51,9 @@ const LOTE: usize = 16;
 const MAX_VACIAS: u64 = 2;
 /// `desplazamiento` del marco cabeza de un bloque grande.
 const CLASE_GRANDE: u32 = u32::MAX;
+/// En el `desplazamiento` de una losa, la clase va en los bits de abajo y el
+/// nodo desde aquí.
+const BIT_NODO: u32 = 8;
 
 fn clase_de(layout: &Layout) -> Option<usize> {
     let tamano = layout.size().max(layout.align()).max(TAMANOS[0]);
@@ -74,18 +82,19 @@ impl Clase {
     }
 }
 
-static CLASES_GLOBALES: [Candado<Clase>; CLASES] = [const { Candado::new(Clase::nueva()) }; CLASES];
+static CLASES_GLOBALES: [[Candado<Clase>; CLASES]; nodos::MAX_NODOS] =
+    [const { [const { Candado::new(Clase::nueva()) }; CLASES] }; nodos::MAX_NODOS];
 
 fn marco_de_losa(numero: NumeroMarco) -> &'static Marco {
     fisica::marco(numero.direccion()).expect("memoria: losa del montón sin metadatos")
 }
 
 /// Losa nueva de la clase, con todos sus objetos enlazados como libres.
-fn nueva_losa(clase: usize) -> Option<NumeroMarco> {
+fn nueva_losa(clase: usize, nodo: usize) -> Option<NumeroMarco> {
     let dir = fisica::reservar_pagina().ok()?;
     fisica::cambiar_estado(dir, 1, EstadoMarco::Monton);
     let marco = marco_de_losa(dir.marco());
-    marco.desplazamiento().store(clase as u32, Ordering::Relaxed);
+    marco.desplazamiento().store(clase as u32 | (nodo as u32) << BIT_NODO, Ordering::Relaxed);
     marco.referencias().store(0, Ordering::Relaxed);
     let tamano = TAMANOS[clase];
     let base = fisica_a_virtual(dir) as usize;
@@ -102,7 +111,8 @@ fn nueva_losa(clase: usize) -> Option<NumeroMarco> {
 
 /// Saca hasta `destino.len()` objetos de la clase; devuelve cuántos.
 fn tomar_objetos(clase: usize, destino: &mut [usize]) -> usize {
-    let mut c = CLASES_GLOBALES[clase].lock();
+    let nodo = nodos::de_cpu(cpu_actual());
+    let mut c = CLASES_GLOBALES[nodo][clase].lock();
     let mut n = 0;
     while n < destino.len() {
         let numero = match c.parciales.frente() {
@@ -110,7 +120,7 @@ fn tomar_objetos(clase: usize, destino: &mut [usize]) -> usize {
             None => {
                 let numero = match c.vacias.sacar_frente() {
                     Some(numero) => numero,
-                    None => match nueva_losa(clase) {
+                    None => match nueva_losa(clase, nodo) {
                         Some(numero) => {
                             c.losas += 1;
                             numero
@@ -143,12 +153,14 @@ fn tomar_objetos(clase: usize, destino: &mut [usize]) -> usize {
     n
 }
 
-/// Comprueba que `objeto` sea de una losa de `clase` y devuelve su marco.
-fn losa_de(objeto: usize, clase: usize) -> (NumeroMarco, &'static Marco) {
+/// Comprueba que `objeto` sea de una losa de `clase` y devuelve su marco y el
+/// nodo de la losa.
+fn losa_de(objeto: usize, clase: usize) -> (NumeroMarco, &'static Marco, usize) {
     let numero = virtual_a_fisica_directa(objeto as *const u8).marco();
     let marco = fisica::marco(numero.direccion())
         .unwrap_or_else(|| panic!("memoria: se liberó en el montón {objeto:#x}, que no es memoria del montón"));
-    let clase_losa = marco.desplazamiento().load(Ordering::Relaxed);
+    let lleva = marco.desplazamiento().load(Ordering::Relaxed);
+    let clase_losa = lleva & ((1 << BIT_NODO) - 1);
     assert!(
         marco.estado() == EstadoMarco::Monton && clase_losa == clase as u32,
         "memoria: se liberó {objeto:#x} como objeto de {} bytes, pero su página está «{}» (clase {clase_losa})",
@@ -157,14 +169,22 @@ fn losa_de(objeto: usize, clase: usize) -> (NumeroMarco, &'static Marco) {
     );
     // Los tamaños son potencias de dos: con máscara no hace falta dividir.
     assert!(objeto & (TAMANOS[clase] - 1) == 0, "memoria: se liberó {objeto:#x}, que no es el inicio de un objeto");
-    (numero, marco)
+    (numero, marco, (lleva >> BIT_NODO) as usize)
 }
 
 /// Devuelve objetos a sus losas.
 fn devolver_objetos(clase: usize, objetos: &[usize]) {
-    let mut c = CLASES_GLOBALES[clase].lock();
+    let Some(&primero) = objetos.first() else { return };
+    let mut nodo = losa_de(primero, clase).2;
+    let mut c = CLASES_GLOBALES[nodo][clase].lock();
     for &objeto in objetos {
-        let (numero, marco) = losa_de(objeto, clase);
+        let (numero, marco, suyo) = losa_de(objeto, clase);
+        if suyo != nodo {
+            // Nunca dos clases a la vez: se suelta una antes de tomar la otra.
+            drop(c);
+            nodo = suyo;
+            c = CLASES_GLOBALES[nodo][clase].lock();
+        }
         let en_uso = marco.referencias().load(Ordering::Relaxed);
         assert!(en_uso > 0, "memoria: doble liberación de {objeto:#x} en el montón");
         let cabeza = marco.dueno().load(Ordering::Relaxed);
@@ -262,8 +282,9 @@ fn reservar_chico(clase: usize) -> *mut u8 {
 }
 
 fn liberar_chico(objeto: usize, clase: usize) {
-    losa_de(objeto, clase);
-    let mut guarda = POR_CPU.0[cpu_actual()].lock();
+    let (_, _, nodo) = losa_de(objeto, clase);
+    let cpu = cpu_actual();
+    let mut guarda = POR_CPU.0[cpu].lock();
     if guarda.0.is_null() {
         drop(guarda);
         devolver_objetos(clase, &[objeto]);
@@ -272,6 +293,12 @@ fn liberar_chico(objeto: usize, clase: usize) {
     }
     // SEGURIDAD: como en `reservar_chico`.
     let cargadores = unsafe { &mut *guarda.0 };
+    if nodos::varios() && nodo != nodos::de_cpu(cpu) {
+        cargadores.bytes[clase] -= TAMANOS[clase] as i64;
+        drop(guarda);
+        devolver_objetos(clase, &[objeto]);
+        return;
+    }
     let cargador = &mut cargadores.cargadores[clase];
     if cargador.cuenta == CAPACIDAD {
         devolver_objetos(clase, &cargador.objetos[CAPACIDAD - LOTE..]);
@@ -411,7 +438,7 @@ pub fn estadisticas() -> EstadisticasMonton {
     };
     for clase in 0..CLASES {
         e.bytes_por_clase[clase] = por_clase[clase].max(0) as u64;
-        e.losas_por_clase[clase] = CLASES_GLOBALES[clase].lock().losas;
+        e.losas_por_clase[clase] = (0..nodos::cantidad()).map(|n| CLASES_GLOBALES[n][clase].lock().losas).sum();
     }
     e.bytes_en_uso = e.bytes_por_clase.iter().sum::<u64>() + e.bytes_grandes;
     e

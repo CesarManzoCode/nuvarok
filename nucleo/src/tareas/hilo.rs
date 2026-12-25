@@ -52,6 +52,7 @@ use crate::cpu::contexto::ContextoNucleo;
 use crate::cpu::fpu::AreaVectorial;
 use crate::cpu::interrupciones::VECTOR_REVISAR;
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion, percpu};
+use crate::memoria::nodos::{Politica, PoliticaAtomica};
 use crate::memoria::zona_nucleo::{self, PilaNucleo};
 use crate::objetos::{self, Objeto, Senales};
 use crate::reloj::temporizadores::Temporizador;
@@ -143,6 +144,8 @@ pub struct Hilo {
     pub(super) planif: Candado<Planif>,
     entidad: UnsafeCell<Entidad>,
     prioridad: AtomicU64,
+    /// De qué nodos sale la memoria que pide este hilo.
+    politica: PoliticaAtomica,
     afinidad: [AtomicU64; MAX_CPUS / 64],
     contexto: UnsafeCell<ContextoNucleo>,
     pila: PilaNucleo,
@@ -229,6 +232,7 @@ impl Hilo {
             planif: Candado::new(Planif { base, donada: None }),
             entidad: UnsafeCell::new(Entidad::nueva(efectivos)),
             prioridad: AtomicU64::new(efectivos.prioridad.codificar()),
+            politica: PoliticaAtomica::nueva(),
             afinidad: todas.instantanea().map(AtomicU64::new),
             contexto: UnsafeCell::new(ContextoNucleo::default()),
             pila,
@@ -374,6 +378,15 @@ impl Hilo {
     /// CPU en las que puede correr.
     pub fn afinidad(&self) -> Afinidad<'_> {
         Afinidad(&self.afinidad)
+    }
+
+    /// De qué nodos de memoria sale lo que pide este hilo.
+    pub fn politica(&self) -> Politica {
+        self.politica.leer()
+    }
+
+    pub fn fijar_politica(&self, politica: Politica) {
+        self.politica.poner(politica);
     }
 
     /// Reemplaza la afinidad (con `planif` tomado).

@@ -31,6 +31,7 @@ use comun::llamadas::{Error, PLAZO_INFINITO, RegistrosGenerales};
 use super::cola::{self, ColaCpu, Donde, LIMITE_TIEMPO_REAL_NS, PERIODO_TIEMPO_REAL_NS};
 use super::contabilidad::{self, Modo};
 use super::equilibrio;
+use super::topologia;
 use super::espera::ColaEspera;
 use super::herencia;
 use super::hilo::{self, Hilo};
@@ -185,10 +186,7 @@ pub fn fijar_limite_tiempo_real(limite_ns: Option<u64>) -> Result<(), Error> {
 /// Crea la cola y el hilo inactivo de esta CPU.
 pub(super) fn iniciar_cpu() -> Result<(), Error> {
     let indice = percpu::indice();
-    let c = caracteristicas::caracteristicas();
-    let hilos = u32::from(c.hilos_por_nucleo.max(1));
-    let bits = 32 - (hilos - 1).leading_zeros();
-    let nucleo = percpu::actual().id_apic() >> bits;
+    let nucleo = topologia::registrar_esta_cpu().nucleo;
     let cc = Box::new(ColaCpu::nueva(indice, nucleo));
     let cc: &'static ColaCpu = Box::leak(cc);
     let inactivo = Hilo::construir(super::proceso_nucleo(), "inactivo", true)?;
@@ -537,7 +535,11 @@ fn planificar(salida: Salida) {
                 p.fijar_estado(hilo::estado::MUERTO);
             }
             Salida::Volver | Salida::Ceder => {
-                if p.afinidad().contiene(cc.indice) {
+                // Un núcleo más rápido quedó libre (solo con núcleos desiguales).
+                let soltar = topologia::desigual()
+                    && cc.soltar_actual.swap(false, Ordering::AcqRel)
+                    && equilibrio::conviene_soltar(cc, p);
+                if p.afinidad().contiene(cc.indice) && !soltar {
                     cola.devolver_actual(previo, ahora, salida == Salida::Ceder);
                 } else {
                     // Ya no puede correr aquí: se reubica al terminar el cambio.

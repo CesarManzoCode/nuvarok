@@ -18,6 +18,10 @@
 //!   tamaño) ni el borde de un segmento.
 //! - **Zonas.** `Dma32` (bajo 4 GiB) y `Normal`. Una petición `Normal` cae a
 //!   `Dma32` solo si `Normal` se agotó. Cada zona tiene su candado.
+//! - **Nodos.** Con varios nodos de memoria (`nodos`), cada uno tiene sus dos
+//!   zonas y un bloque nunca es de dos. Una petición sin política sale del nodo
+//!   de la CPU y, agotado, del más cercano; la memoria bajo 4 GiB, al final.
+//!   Las listas por CPU solo reciben páginas del nodo de su CPU.
 //! - **Listas por CPU.** Páginas de orden 0 que cada CPU entrega y recibe sin el
 //!   candado de la zona; se reponen y devuelven de a `LOTE_CPU`.
 //! - **Reserva de emergencia.** `RESERVA_EMERGENCIA` páginas apartadas que solo
@@ -39,10 +43,11 @@ use comun::llamadas::Error;
 
 use super::{
     DirFisica, EscrituraUnica, LIMITE_DMA32, MEMORIA_BAJA, MapaFisico, NumeroMarco, PAGINA, PAGINA_USIZE, cpu_actual,
-    fisica_a_virtual, virtual_a_fisica_directa,
+    fisica_a_virtual, nodos, virtual_a_fisica_directa,
 };
 use crate::cpu::percpu::{MAX_CPUS, PorCpu};
 use crate::sinc::Candado;
+use nodos::{MAX_NODOS, Politica};
 
 /// Mayor orden del asignador por compañeros (bloques de 4 MiB).
 pub const MAX_ORDEN: u32 = 10;
@@ -607,14 +612,32 @@ impl ListasZona {
     }
 }
 
-static ZONAS: [Candado<ListasZona>; 2] = [const { Candado::new(ListasZona::nueva()) }; 2];
+/// Zonas de cada nodo. Con un solo nodo se usan las del 0.
+static ZONAS: [[Candado<ListasZona>; 2]; MAX_NODOS] =
+    [const { [const { Candado::new(ListasZona::nueva()) }; 2] }; MAX_NODOS];
 /// Reflejo sin candado de `ListasZona::libres`, para estadísticas.
-static LIBRES_ZONA: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static LIBRES_ZONA: [[AtomicU64; 2]; MAX_NODOS] = [const { [const { AtomicU64::new(0) }; 2] }; MAX_NODOS];
 /// Páginas administradas por zona (crece al liberar datos del arranque).
 static TOTAL_ZONA: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-fn reflejar(zona: Zona, l: &ListasZona) {
-    LIBRES_ZONA[zona.indice()].store(l.libres, Ordering::Relaxed);
+fn reflejar(nodo: usize, zona: Zona, l: &ListasZona) {
+    LIBRES_ZONA[nodo][zona.indice()].store(l.libres, Ordering::Relaxed);
+}
+
+/// Páginas libres de una zona, en todos los nodos.
+fn libres_en_zona(zona: Zona) -> u64 {
+    (0..nodos::cantidad()).map(|n| LIBRES_ZONA[n][zona.indice()].load(Ordering::Relaxed)).sum()
+}
+
+/// Dónde buscar, en orden, para una petición de `zona` hecha desde `nodo`.
+fn lugares(zona: Zona, nodo: usize) -> impl Iterator<Item = (usize, Zona)> {
+    zona.caida().iter().flat_map(move |&z| nodos::por_cercania(nodo).iter().map(move |&n| (usize::from(n), z)))
+}
+
+/// Nodo de la CPU que ejecuta.
+#[inline]
+fn nodo_actual() -> usize {
+    if nodos::varios() { nodos::de_cpu(cpu_actual()) } else { 0 }
 }
 
 /// Saca un bloque de `orden` de la zona, partiendo uno mayor si hace falta.
@@ -645,8 +668,13 @@ fn tomar(l: &mut ListasZona, orden: u32) -> Option<u32> {
 fn devolver_bloque(l: &mut ListasZona, pfn: u64, orden: u32) {
     let mut cabeza = pfn;
     let mut o = orden;
+    let nodo = nodos::de_pfn(pfn);
     while o < MAX_ORDEN {
         let companero = cabeza ^ (1u64 << o);
+        // El de otro nodo está en otras listas, con otro candado.
+        if nodos::de_pfn(companero) != nodo {
+            break;
+        }
         let Some(indice_c) = indice_de_pfn(companero) else {
             break;
         };
@@ -693,15 +721,20 @@ fn marcar_libres(a: u64, b: u64) {
     }
 }
 
-/// Entrega `[a, b)` (ya marcado libre) al asignador, partiéndolo por zonas.
+/// Entrega `[a, b)` (ya marcado libre) al asignador, partiéndolo por zonas y
+/// por nodos.
 fn insertar_rango_libre(a: u64, b: u64) {
     for zona in [Zona::Dma32, Zona::Normal] {
         let (desde, hasta) = zona.rango_pfn();
         let (x, y) = (a.max(desde), b.min(hasta));
-        if x < y {
-            let mut l = ZONAS[zona.indice()].lock();
-            devolver_rango(&mut l, x, y);
-            reflejar(zona, &l);
+        let mut p = x;
+        while p < y {
+            let fin = nodos::fin_de_tramo(p).min(y);
+            let nodo = nodos::de_pfn(p);
+            let mut l = ZONAS[nodo][zona.indice()].lock();
+            devolver_rango(&mut l, p, fin);
+            reflejar(nodo, zona, &l);
+            p = fin;
         }
     }
 }
@@ -761,10 +794,16 @@ static FALTAN_EMERGENCIA: AtomicU64 = AtomicU64::new(0);
 
 static INICIADA: AtomicBool = AtomicBool::new(false);
 
-/// Llena una lista por CPU vacía desde las zonas (`Normal` y, si se agotó, `Dma32`).
+/// Llena una lista por CPU vacía desde las zonas (`Normal` y, si se agotó,
+/// `Dma32`), empezando por el nodo de esta CPU.
 fn reponer(lista: &mut ListaMarcos) {
-    for zona in Zona::Normal.caida() {
-        let mut l = ZONAS[zona.indice()].lock();
+    for (nodo, zona) in lugares(Zona::Normal, nodo_actual()) {
+        // De otro nodo, solo si no hay ninguna: las que se traigan de más las
+        // usaría esta CPU aunque su nodo vuelva a tener.
+        if nodo != nodo_actual() && !lista.esta_vacia() {
+            break;
+        }
+        let mut l = ZONAS[nodo][zona.indice()].lock();
         while lista.cuenta() < LOTE_CPU {
             let Some(indice) = tomar(&mut l, 0) else {
                 break;
@@ -772,7 +811,7 @@ fn reponer(lista: &mut ListaMarcos) {
             marco_de_indice(indice).reiniciar(EstadoMarco::CacheCpu, 0);
             lista.poner_frente_indice(indice);
         }
-        reflejar(*zona, &l);
+        reflejar(nodo, zona, &l);
         if lista.cuenta() >= LOTE_CPU {
             break;
         }
@@ -793,19 +832,21 @@ fn devolver_lote(lista: &mut ListaMarcos, cantidad: u64) {
         lote[n] = i;
         n += 1;
     }
-    for zona in [Zona::Dma32, Zona::Normal] {
-        let mut guarda = None;
-        for &indice in &lote[..n] {
-            let pfn = pfn_de_indice(indice);
-            if zona_de_pfn(pfn) != zona {
-                continue;
+    for nodo in 0..nodos::cantidad() {
+        for zona in [Zona::Dma32, Zona::Normal] {
+            let mut guarda = None;
+            for &indice in &lote[..n] {
+                let pfn = pfn_de_indice(indice);
+                if zona_de_pfn(pfn) != zona || nodos::de_pfn(pfn) != nodo {
+                    continue;
+                }
+                let l = guarda.get_or_insert_with(|| ZONAS[nodo][zona.indice()].lock());
+                marco_de_indice(indice).reiniciar(EstadoMarco::Libre, ORDEN_INTERIOR);
+                devolver_bloque(l, pfn, 0);
             }
-            let l = guarda.get_or_insert_with(|| ZONAS[zona.indice()].lock());
-            marco_de_indice(indice).reiniciar(EstadoMarco::Libre, ORDEN_INTERIOR);
-            devolver_bloque(l, pfn, 0);
-        }
-        if let Some(l) = guarda {
-            reflejar(zona, &l);
+            if let Some(l) = guarda {
+                reflejar(nodo, zona, &l);
+            }
         }
     }
 }
@@ -831,15 +872,61 @@ fn direccion_de_indice(indice: u32) -> DirFisica {
 }
 
 fn tomar_de_zonas(orden: u32, zona: Zona) -> Option<u32> {
-    for z in zona.caida() {
-        let mut l = ZONAS[z.indice()].lock();
+    tomar_de_nodos(orden, zona, nodo_actual(), u64::MAX)
+}
+
+/// Un bloque de alguno de los nodos `permitidos`, del más cercano a `nodo` al
+/// más lejano.
+fn tomar_de_nodos(orden: u32, zona: Zona, nodo: usize, permitidos: u64) -> Option<u32> {
+    for (n, z) in lugares(zona, nodo) {
+        if permitidos & (1 << n) == 0 {
+            continue;
+        }
+        let mut l = ZONAS[n][z.indice()].lock();
         let tomado = tomar(&mut l, orden);
-        reflejar(*z, &l);
+        reflejar(n, z, &l);
         if tomado.is_some() {
             return tomado;
         }
     }
     None
+}
+
+/// Reserva una página de donde diga `politica`. `turno` reparte las páginas de
+/// una memoria intercalada (su número dentro del objeto). `Atar` falla con
+/// `SinMemoria` si sus nodos se agotaron, aunque otros tengan.
+pub fn reservar_pagina_con(politica: Politica, turno: u64) -> Result<DirFisica, Error> {
+    if !nodos::varios() {
+        return reservar_pagina();
+    }
+    let propio = nodo_actual();
+    let (primero, pedidos, solo) = match politica {
+        Politica::Cercana => return reservar_pagina(),
+        Politica::Preferir(m) if m & (1 << propio) != 0 => return reservar_pagina(),
+        Politica::Preferir(m) => (propio, m, false),
+        Politica::Atar(m) => (propio, m, true),
+        Politica::Intercalar(m) => {
+            let n = nodos::turno_de(m, turno);
+            (n, 1 << n, false)
+        }
+    };
+    if !INICIADA.load(Ordering::Acquire) {
+        return Err(Error::SinMemoria);
+    }
+    let buscar = || {
+        tomar_de_nodos(0, Zona::Normal, primero, pedidos)
+            .or_else(|| if solo { None } else { tomar_de_nodos(0, Zona::Normal, primero, u64::MAX) })
+    };
+    let indice = match buscar() {
+        Some(i) => i,
+        None => {
+            drenar_listas_cpu();
+            buscar().ok_or(Error::SinMemoria)?
+        }
+    };
+    marcar_entregado(indice, 0, EstadoMarco::Nucleo);
+    crate::medicion::traza::registrar(crate::medicion::traza::categoria::MEMORIA, crate::medicion::traza::tipo::RESERVA_PAGINAS, 1, 0);
+    Ok(direccion_de_indice(indice))
 }
 
 /// Reserva un bloque de 2^`orden` páginas contiguas, alineado a su tamaño, en
@@ -974,8 +1061,8 @@ fn marcar_contiguas(pfn: u64, paginas: u64) {
 }
 
 fn contiguas_por_orden(paginas: u64, orden: u32, zona: Zona) -> Option<u64> {
-    for z in zona.caida() {
-        let mut l = ZONAS[z.indice()].lock();
+    for (nodo, z) in lugares(zona, nodo_actual()) {
+        let mut l = ZONAS[nodo][z.indice()].lock();
         if let Some(indice) = tomar(&mut l, orden) {
             let pfn = pfn_de_indice(indice);
             let fin_bloque = pfn + (1u64 << orden);
@@ -983,7 +1070,7 @@ fn contiguas_por_orden(paginas: u64, orden: u32, zona: Zona) -> Option<u64> {
                 marcar_libres(pfn + paginas, fin_bloque);
                 devolver_rango(&mut l, pfn + paginas, fin_bloque);
             }
-            reflejar(*z, &l);
+            reflejar(nodo, z, &l);
             return Some(pfn);
         }
     }
@@ -1000,27 +1087,37 @@ fn bloque_libre_que_contiene(pfn: u64) -> Option<(u64, u32)> {
 }
 
 fn contiguas_por_busqueda(paginas: u64, alineacion: u64, zona: Zona) -> Option<u64> {
-    for z in zona.caida() {
+    for (nodo, z) in lugares(zona, nodo_actual()) {
         let (desde, hasta) = z.rango_pfn();
-        let mut l = ZONAS[z.indice()].lock();
+        let mut l = ZONAS[nodo][z.indice()].lock();
         for g in segmentos().lista() {
-            let (a, b) = (g.pfn_inicio.max(desde), g.fin().min(hasta));
-            let Some(mut inicio) = super::alinear_arriba(a, alineacion) else {
-                continue;
-            };
-            while inicio.checked_add(paginas).is_some_and(|fin| fin <= b) {
-                match rango_libre(inicio, inicio + paginas) {
-                    Ok(()) => {
-                        tomar_rango(&mut l, inicio, inicio + paginas);
-                        reflejar(*z, &l);
-                        return Some(inicio);
-                    }
-                    Err(ocupada) => match super::alinear_arriba(ocupada + 1, alineacion) {
-                        Some(siguiente) => inicio = siguiente,
-                        None => break,
-                    },
+            let (mut a, b) = (g.pfn_inicio.max(desde), g.fin().min(hasta));
+            // Solo lo de este nodo: lo demás está bajo otro candado.
+            while a < b {
+                let fin = nodos::fin_de_tramo(a).min(b);
+                if nodos::de_pfn(a) == nodo
+                    && let Some(inicio) = tomar_en_tramo(&mut l, a, fin, paginas, alineacion)
+                {
+                    reflejar(nodo, z, &l);
+                    return Some(inicio);
                 }
+                a = fin;
             }
+        }
+    }
+    None
+}
+
+/// Busca y saca `paginas` libres seguidas dentro de `[a, b)`.
+fn tomar_en_tramo(l: &mut ListasZona, a: u64, b: u64, paginas: u64, alineacion: u64) -> Option<u64> {
+    let mut inicio = super::alinear_arriba(a, alineacion)?;
+    while inicio.checked_add(paginas).is_some_and(|fin| fin <= b) {
+        match rango_libre(inicio, inicio + paginas) {
+            Ok(()) => {
+                tomar_rango(l, inicio, inicio + paginas);
+                return Some(inicio);
+            }
+            Err(ocupada) => inicio = super::alinear_arriba(ocupada + 1, alineacion)?,
         }
     }
     None
@@ -1114,6 +1211,18 @@ pub fn liberar_pagina(dir: DirFisica) {
     }
 
     let cpu = cpu_actual();
+    if nodos::varios() {
+        let pfn = dir.0 / PAGINA;
+        let nodo = nodos::de_pfn(pfn);
+        if nodo != nodos::de_cpu(cpu) {
+            let zona = zona_de_pfn(pfn);
+            m.reiniciar(EstadoMarco::Libre, ORDEN_INTERIOR);
+            let mut l = ZONAS[nodo][zona.indice()].lock();
+            devolver_bloque(&mut l, pfn, 0);
+            reflejar(nodo, zona, &l);
+            return;
+        }
+    }
     let mut lista = LISTAS_CPU.0[cpu].lock();
     m.reiniciar(EstadoMarco::CacheCpu, 0);
     lista.poner_frente_indice(indice);
@@ -1135,10 +1244,10 @@ pub fn liberar(dir: DirFisica, orden: u32) {
     crate::medicion::traza::registrar(crate::medicion::traza::categoria::MEMORIA, crate::medicion::traza::tipo::LIBERACION_PAGINAS, 1 << orden, orden);
     let pfn = dir.0 / PAGINA;
     marcar_libres(pfn, pfn + (1u64 << orden));
-    let zona = zona_de_pfn(pfn);
-    let mut l = ZONAS[zona.indice()].lock();
+    let (nodo, zona) = (nodos::de_pfn(pfn), zona_de_pfn(pfn));
+    let mut l = ZONAS[nodo][zona.indice()].lock();
     devolver_bloque(&mut l, pfn, orden);
-    reflejar(zona, &l);
+    reflejar(nodo, zona, &l);
 }
 
 /// Libera un rango reservado con `reservar_contiguas`.
@@ -1480,7 +1589,7 @@ pub(super) fn iniciar(mapa: &MapaFisico, info: &InfoArranque) -> Result<(), Erro
     }
 
     // 4. Reserva de emergencia.
-    let libres: u64 = LIBRES_ZONA.iter().map(|l| l.load(Ordering::Relaxed)).sum();
+    let libres = libres_en_zona(Zona::Dma32) + libres_en_zona(Zona::Normal);
     let objetivo = RESERVA_EMERGENCIA.min(libres / 64);
     {
         let mut reserva = EMERGENCIA.lock();
@@ -1505,6 +1614,71 @@ pub(super) fn iniciar(mapa: &MapaFisico, info: &InfoArranque) -> Result<(), Erro
         objetivo
     );
     Ok(())
+}
+
+/// Pasa la memoria libre de las zonas del nodo 0 a las del nodo de cada marco.
+/// Solo en la CPU de arranque, antes de arrancar otra. `encender` hace que
+/// `nodos` empiece a contestar; corre con todas las listas vacías.
+pub(super) fn repartir_en_nodos(encender: impl FnOnce()) {
+    drenar_listas_cpu();
+    let mut viejas = [ListasZona::nueva(), ListasZona::nueva()];
+    for zona in [Zona::Dma32, Zona::Normal] {
+        let mut l = ZONAS[0][zona.indice()].lock();
+        core::mem::swap(&mut *l, &mut viejas[zona.indice()]);
+        reflejar(0, zona, &l);
+    }
+    // Ninguna cabeza se puede tomar por compañera mientras siga en las viejas.
+    for lista in viejas.iter().flat_map(|v| v.listas.iter()) {
+        let mut i = lista.cabeza;
+        while i != NINGUNO {
+            let m = marco_de_indice(i);
+            m.orden.store(ORDEN_INTERIOR, Ordering::Relaxed);
+            i = m.siguiente.load(Ordering::Relaxed);
+        }
+    }
+    encender();
+    for v in &mut viejas {
+        for (orden, lista) in v.listas.iter_mut().enumerate() {
+            while let Some(indice) = lista.sacar_frente_indice() {
+                let pfn = pfn_de_indice(indice);
+                insertar_rango_libre(pfn, pfn + (1u64 << orden));
+            }
+        }
+    }
+}
+
+/// Bytes de RAM administrada de un nodo: total y libre en sus zonas.
+pub fn memoria_de_nodo(nodo: usize) -> (u64, u64) {
+    let libre = LIBRES_ZONA.get(nodo).map_or(0, |z| z.iter().map(|l| l.load(Ordering::Relaxed)).sum());
+    let mut total = 0u64;
+    recorrer_tramos(|inicio, paginas| {
+        let (mut p, fin) = (inicio, inicio + paginas);
+        while p < fin {
+            let siguiente = nodos::fin_de_tramo(p).min(fin);
+            if nodos::de_pfn(p) == nodo {
+                total += siguiente - p;
+            }
+            p = siguiente;
+        }
+    });
+    (total * PAGINA, libre * PAGINA)
+}
+
+/// Páginas de RAM administrada que no cumplen `cubierta`. `fin(p)` da hasta
+/// dónde vale la respuesta de `p`.
+pub(super) fn paginas_fuera_de(cubierta: impl Fn(u64) -> bool, fin: impl Fn(u64) -> u64) -> u64 {
+    let mut fuera = 0u64;
+    recorrer_tramos(|inicio, paginas| {
+        let (mut p, tope) = (inicio, inicio + paginas);
+        while p < tope {
+            let siguiente = fin(p).min(tope);
+            if !cubierta(p) {
+                fuera += siguiente - p;
+            }
+            p = siguiente;
+        }
+    });
+    fuera
 }
 
 // ---------------------------------------------------------------------------
@@ -1536,15 +1710,15 @@ pub fn memoria_total() -> u64 {
 
 /// Bytes libres (zonas y listas por CPU).
 pub fn memoria_libre() -> u64 {
-    let zonas: u64 = LIBRES_ZONA.iter().map(|l| l.load(Ordering::Relaxed)).sum();
+    let zonas = libres_en_zona(Zona::Dma32) + libres_en_zona(Zona::Normal);
     let cpus: u64 = (0..MAX_CPUS).map(|c| CUENTA_CPU.0[c].load(Ordering::Relaxed)).sum();
     (zonas + cpus) * PAGINA
 }
 
 pub fn estadisticas() -> EstadisticasFisica {
     let cpus: u64 = (0..MAX_CPUS).map(|c| CUENTA_CPU.0[c].load(Ordering::Relaxed)).sum();
-    let dma32 = LIBRES_ZONA[Zona::Dma32.indice()].load(Ordering::Relaxed);
-    let normal = LIBRES_ZONA[Zona::Normal.indice()].load(Ordering::Relaxed);
+    let dma32 = libres_en_zona(Zona::Dma32);
+    let normal = libres_en_zona(Zona::Normal);
     let mut por_estado = [0u64; CANTIDAD_ESTADOS];
     for (i, cuenta) in por_estado.iter_mut().enumerate() {
         *cuenta = paginas_en_estado(EstadoMarco::desde(i as u8));

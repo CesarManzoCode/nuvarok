@@ -8,6 +8,8 @@
 //!   aumentado y sus promedios e histogramas.
 //! - `planificador`, `equilibrio`, `contabilidad`: elegir, cambiar de hilo,
 //!   repartir entre CPU y contar el tiempo con el TSC.
+//! - `topologia`: qué CPU comparten núcleo, caché, paquete y nodo, y cuánto
+//!   rinde cada una.
 //! - `espera`, `herencia`, `futex`: dormir y despertar, herencia de
 //!   prioridad y esperas sobre palabras de usuario.
 //! - `depuracion`: registros de depuración de los hilos.
@@ -36,6 +38,7 @@ pub mod pila_sombra;
 pub mod planificador;
 pub mod prioridad;
 mod proceso;
+pub mod topologia;
 
 pub use depuracion::{leer_dr6, validar as validar_depuracion};
 pub use grupo::{Grupo, PERIODO_CUOTA_NS, PROFUNDIDAD_MAXIMA};
@@ -184,6 +187,17 @@ pub fn procesos_sin_esperar() -> Result<Vec<Arc<Proceso>>, Error> {
 
 pub(crate) fn hilo_actual_crudo() -> *const Hilo {
     planificador::actual_crudo()
+}
+
+/// Política de memoria del hilo que corre (`Cercana` si no hay).
+pub(crate) fn politica_de_memoria() -> crate::memoria::nodos::Politica {
+    let crudo = hilo_actual_crudo();
+    if crudo.is_null() {
+        return crate::memoria::nodos::Politica::Cercana;
+    }
+    // SEGURIDAD: el hilo actual vive por su referencia de planificación
+    // mientras corre.
+    unsafe { &*crudo }.politica()
 }
 
 /// El hilo que corre. Pánico si no hay (antes de `comenzar`).
