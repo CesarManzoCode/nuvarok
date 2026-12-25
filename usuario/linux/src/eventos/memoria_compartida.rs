@@ -65,15 +65,15 @@ impl Segmento {
     }
 
     /// `shmid64_ds` (112 bytes).
-    fn crudo(&self, id: i32) -> [u64; 14] {
+    fn crudo(&self, h: &Hilo, id: i32) -> [u64; 14] {
         let d = self.datos.tomar();
         let mut r = [0u64; 14];
-        r[..6].copy_from_slice(&d.permisos.crudo(id));
+        r[..6].copy_from_slice(&d.permisos.crudo(h, id));
         r[6] = self.tamano;
         r[7] = d.acceso;
         r[8] = d.soltado;
         r[9] = d.cambio;
-        r[10] = u64::from(d.creador as u32) | u64::from(d.ultimo as u32) << 32;
+        r[10] = u64::from(h.visto(d.creador) as u32) | u64::from(h.visto(d.ultimo) as u32) << 32;
         r[11] = d.enganches;
         r
     }
@@ -221,7 +221,7 @@ pub fn shmctl(h: &Hilo, id: i32, orden: i32, dir: u64) -> Res {
         ipc::LEER_ESTADO => {
             let s = tabla.buscar(id)?;
             s.permisos().comprobar(h, ipc::LEER)?;
-            usuario::escribir(dir, &s.crudo(id))?;
+            usuario::escribir(dir, &s.crudo(h, id))?;
             Ok(0)
         }
         STAT_INDICE | STAT_CUALQUIERA => {
@@ -229,7 +229,7 @@ pub fn shmctl(h: &Hilo, id: i32, orden: i32, dir: u64) -> Res {
             if orden & !0x100 == STAT_INDICE {
                 s.permisos().comprobar(h, ipc::LEER)?;
             }
-            usuario::escribir(dir, &s.crudo(real))?;
+            usuario::escribir(dir, &s.crudo(h, real))?;
             Ok(i64::from(real))
         }
         ipc::DATOS => {
@@ -248,7 +248,7 @@ pub fn shmctl(h: &Hilo, id: i32, orden: i32, dir: u64) -> Res {
             s.permisos().duenio(h)?;
             let crudo = usuario::leer::<[u64; 6]>(dir)?;
             let mut d = s.datos.tomar();
-            d.permisos.fijar(&crudo);
+            d.permisos.fijar(h, &crudo)?;
             d.cambio = ipc::ahora();
             Ok(0)
         }

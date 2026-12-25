@@ -15,7 +15,7 @@ use crate::errno::{Errno, Res};
 use crate::espera::{Cola, ev};
 use crate::hilo::Hilo;
 use crate::proceso::{Proceso, Situacion, TABLA};
-use crate::procesos::ptrace;
+use crate::procesos::{espacios, ptrace};
 use crate::sistema::limite;
 use crate::usuario;
 
@@ -117,12 +117,15 @@ pub struct Info {
     pub codigo: i32,
     /// Bytes 16..128 de `siginfo_t`, de 8 en 8.
     pub datos: [u64; 14],
+    /// Quién la manda, con su número de la distribución (0 = ninguno que
+    /// traducir): en `datos` va como lo ve quien la recibe.
+    pub emisor: i32,
 }
 
 impl Info {
     /// De un proceso a otro (`kill`, `tgkill`).
     pub fn de_proceso(senal: i32, codigo: i32, pid: i32, uid: u32) -> Info {
-        let mut i = Info { senal, codigo, ..Info::default() };
+        let mut i = Info { senal, codigo, emisor: pid, ..Info::default() };
         i.datos[0] = pid as u32 as u64 | (uid as u64) << 32;
         i
     }
@@ -156,7 +159,7 @@ impl Info {
     }
 
     pub fn de_siginfo(v: &[u64; 16]) -> Info {
-        let mut i = Info { senal: v[0] as i32, errno: (v[0] >> 32) as i32, codigo: v[1] as i32, datos: [0; 14] };
+        let mut i = Info { senal: v[0] as i32, errno: (v[0] >> 32) as i32, codigo: v[1] as i32, datos: [0; 14], emisor: 0 };
         i.datos.copy_from_slice(&v[2..]);
         i
     }
@@ -286,6 +289,9 @@ pub fn enviar(p: &Arc<Proceso>, t: Option<&Arc<Hilo>>, i: Info) -> Res<bool> {
     if p.es_zombi() {
         return Ok(false);
     }
+    if matches!(s, num::KILL | num::STOP) && espacios::protege(p, s, i.emisor) {
+        return Ok(false);
+    }
     if s == num::KILL {
         matar(p);
         return Ok(true);
@@ -300,7 +306,7 @@ pub fn enviar(p: &Arc<Proceso>, t: Option<&Arc<Hilo>>, i: Info) -> Res<bool> {
         let tapada = tapa(&d, s) || d.senales_internas.tomar().mascara_real.tiene(s);
         (tapada, d.depuracion.tomar().trazador.is_some())
     });
-    if !tapada && !seguido && ignorada(&accion(p, s), s) {
+    if !tapada && !seguido && (ignorada(&accion(p, s), s) || s != num::STOP && espacios::protege(p, s, i.emisor)) {
         return Ok(false);
     }
     if !encolar(p, t, i)? {
@@ -331,7 +337,17 @@ fn cuantas_esperan(p: &Proceso) -> usize {
 /// Aunque el límite sea infinito, una cola no crece sin fin.
 const MAXIMO_EN_COLA: u64 = 1 << 16;
 
-fn encolar(p: &Arc<Proceso>, t: Option<&Arc<Hilo>>, i: Info) -> Res<bool> {
+fn encolar(p: &Arc<Proceso>, t: Option<&Arc<Hilo>>, mut i: Info) -> Res<bool> {
+    // Quién la manda, como lo ve quien la recibe: el proceso y su usuario.
+    if i.emisor != 0 && p.espacio.is_some() {
+        i.datos[0] = i.datos[0] & !0xffff_ffff | u64::from(p.visto(i.emisor) as u32);
+    }
+    if i.emisor != 0
+        && let Some(e) = p.hilo_principal().and_then(|d| d.credenciales().espacio.clone())
+    {
+        let uid = espacios::id_visto(Some(&e), espacios::Id::Uid, (i.datos[0] >> 32) as u32);
+        i.datos[0] = i.datos[0] & 0xffff_ffff | u64::from(uid) << 32;
+    }
     let tope = p.limites.tomar().0[limite::SENALES].0.min(MAXIMO_EN_COLA);
     let lleno = i.senal >= num::RTMIN && cuantas_esperan(p) as u64 >= tope;
     let meter = |cola: &mut Pendientes| -> Res<bool> {

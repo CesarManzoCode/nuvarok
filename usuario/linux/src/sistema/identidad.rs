@@ -18,7 +18,7 @@ use crate::despacho::Args;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::proceso::TABLA;
-use crate::procesos::espacios::{EspacioUsuario, SIN_MAPA};
+use crate::procesos::espacios::{EspacioUsuario, Id, id_global, id_visto};
 use crate::usuario;
 
 /// `CAP_*`.
@@ -128,6 +128,11 @@ pub fn de_raiz(dueno: &Cliente) -> Res<Arc<Credenciales>> {
     }))
 }
 
+/// `uid` es root en el espacio de usuario de `c`.
+fn es_root(c: &Credenciales, uid: u32) -> bool {
+    c.espacio.as_ref().map_or(uid == 0, |e| e.visto(Id::Uid, uid) == Some(0))
+}
+
 /// Las credenciales con que queda un programa tras `exec`: con `euid` o `egid`
 /// si el archivo es setuid o setgid (quien llama decide si se respetan).
 pub fn con_ids(c: &Credenciales, euid: Option<u32>, egid: Option<u32>) -> Res<Arc<Credenciales>> {
@@ -143,9 +148,9 @@ pub fn con_ids(c: &Credenciales, euid: Option<u32>, egid: Option<u32>) -> Res<Ar
         n.capacidades[AMBIENTE] = 0;
     }
     let ambiente = n.capacidades[AMBIENTE];
-    if n.uid == 0 || n.euid == 0 {
+    if es_root(&n, n.uid) || es_root(&n, n.euid) {
         n.capacidades[PERMITIDAS] = n.capacidades[HEREDABLES] | n.capacidades[LIMITE] | ambiente;
-        n.capacidades[EFECTIVAS] = if n.euid == 0 { n.capacidades[PERMITIDAS] } else { ambiente };
+        n.capacidades[EFECTIVAS] = if es_root(&n, n.euid) { n.capacidades[PERMITIDAS] } else { ambiente };
     } else {
         n.capacidades[PERMITIDAS] = ambiente;
         n.capacidades[EFECTIVAS] = ambiente;
@@ -224,8 +229,9 @@ fn conectar(c: &mut Credenciales) -> Res<()> {
 
 /// Lo que un cambio de identidad le hace a las capacidades.
 fn ajustar_capacidades(antes: &Credenciales, c: &mut Credenciales) {
-    let habia_root = antes.uid == 0 || antes.euid == 0 || antes.suid == 0;
-    let hay_root = c.uid == 0 || c.euid == 0 || c.suid == 0;
+    let root = |uid: u32| es_root(antes, uid);
+    let habia_root = root(antes.uid) || root(antes.euid) || root(antes.suid);
+    let hay_root = root(c.uid) || root(c.euid) || root(c.suid);
     if habia_root && !hay_root {
         if !c.conserva_capacidades {
             c.capacidades[PERMITIDAS] = 0;
@@ -233,16 +239,16 @@ fn ajustar_capacidades(antes: &Credenciales, c: &mut Credenciales) {
         }
         c.capacidades[AMBIENTE] = 0;
     }
-    if antes.euid == 0 && c.euid != 0 {
+    if root(antes.euid) && !root(c.euid) {
         c.capacidades[EFECTIVAS] = 0;
     }
-    if antes.euid != 0 && c.euid == 0 {
+    if !root(antes.euid) && root(c.euid) {
         c.capacidades[EFECTIVAS] = c.capacidades[PERMITIDAS];
     }
-    if antes.fsuid == 0 && c.fsuid != 0 {
+    if root(antes.fsuid) && !root(c.fsuid) {
         c.capacidades[EFECTIVAS] &= !DE_ARCHIVOS;
     }
-    if antes.fsuid != 0 && c.fsuid == 0 {
+    if !root(antes.fsuid) && root(c.fsuid) {
         c.capacidades[EFECTIVAS] |= c.capacidades[PERMITIDAS] & DE_ARCHIVOS;
     }
 }
@@ -252,6 +258,8 @@ fn cambiar(h: &Hilo, f: impl FnOnce(&mut Credenciales) -> Res<()>) -> Res<()> {
     let antes = h.credenciales();
     let mut c = (*antes).clone();
     f(&mut c)?;
+    // Sin la conexión del dueño no se llega a los archivos como otro.
+    permitido(c.raiz.is_some() || c.fsuid == antes.fsuid && c.fsgid == antes.fsgid && c.grupos == antes.grupos)?;
     ajustar_capacidades(&antes, &mut c);
     conectar(&mut c)?;
     *h.credenciales.tomar() = Arc::new(c);
@@ -266,7 +274,7 @@ fn set_uid(c: &mut Credenciales, uid: u32) -> Res<()> {
     if uid == SIN_CAMBIO {
         return Err(Errno::EINVAL);
     }
-    if c.puede(cap::SETUID) {
+    if c.puede_en_su_espacio(cap::SETUID) {
         c.uid = uid;
         c.suid = uid;
     } else {
@@ -281,7 +289,7 @@ fn set_gid(c: &mut Credenciales, gid: u32) -> Res<()> {
     if gid == SIN_CAMBIO {
         return Err(Errno::EINVAL);
     }
-    if c.puede(cap::SETGID) {
+    if c.puede_en_su_espacio(cap::SETGID) {
         c.gid = gid;
         c.sgid = gid;
     } else {
@@ -332,10 +340,22 @@ fn poner_tres(dirs: [u64; 3], v: [u32; 3]) -> Res {
 
 pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
     let c = h.credenciales();
-    let [x, y, z] = [a[0] as u32, a[1] as u32, a[2] as u32];
     // Sin mapa todavía, en su espacio no es nadie.
-    let uid = |n: u32| if c.espacio.as_ref().is_none_or(|e| e.con_uid()) { n } else { SIN_MAPA };
-    let gid = |n: u32| if c.espacio.as_ref().is_none_or(|e| e.con_gid()) { n } else { SIN_MAPA };
+    let uid = |n: u32| id_visto(c.espacio.as_ref(), Id::Uid, n);
+    let gid = |n: u32| id_visto(c.espacio.as_ref(), Id::Gid, n);
+    let global = |cual: Id, n: u64| match n as u32 {
+        SIN_CAMBIO => Ok(SIN_CAMBIO),
+        n => id_global(c.espacio.as_ref(), cual, n).ok_or(Errno::EINVAL),
+    };
+    let cual = if matches!(n, 105 | 113 | 117) { Id::Uid } else { Id::Gid };
+    let [x, y, z] = match n {
+        105 | 106 => [global(cual, a[0])?, 0, 0],
+        113 | 114 => [global(cual, a[0])?, global(cual, a[1])?, 0],
+        117 | 119 => [global(cual, a[0])?, global(cual, a[1])?, global(cual, a[2])?],
+        122 => [global(Id::Uid, a[0]).unwrap_or(SIN_CAMBIO), 0, 0],
+        123 => [global(Id::Gid, a[0]).unwrap_or(SIN_CAMBIO), 0, 0],
+        _ => [0; 3],
+    };
     match n {
         102 => Ok(i64::from(uid(c.uid))),
         104 => Ok(i64::from(gid(c.gid))),
@@ -344,28 +364,28 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         105 => cambiar(h, |c| set_uid(c, x)).map(|()| 0),
         106 => cambiar(h, |c| set_gid(c, x)).map(|()| 0),
         113 => cambiar(h, |c| {
-            let libre = c.puede(cap::SETUID);
+            let libre = c.puede_en_su_espacio(cap::SETUID);
             set_re((&mut c.uid, &mut c.euid, &mut c.suid), x, y, libre)?;
             c.fsuid = c.euid;
             Ok(())
         })
         .map(|()| 0),
         114 => cambiar(h, |c| {
-            let libre = c.puede(cap::SETGID);
+            let libre = c.puede_en_su_espacio(cap::SETGID);
             set_re((&mut c.gid, &mut c.egid, &mut c.sgid), x, y, libre)?;
             c.fsgid = c.egid;
             Ok(())
         })
         .map(|()| 0),
         117 => cambiar(h, |c| {
-            let libre = c.puede(cap::SETUID);
+            let libre = c.puede_en_su_espacio(cap::SETUID);
             set_res((&mut c.uid, &mut c.euid, &mut c.suid), [x, y, z], libre)?;
             c.fsuid = c.euid;
             Ok(())
         })
         .map(|()| 0),
         119 => cambiar(h, |c| {
-            let libre = c.puede(cap::SETGID);
+            let libre = c.puede_en_su_espacio(cap::SETGID);
             set_res((&mut c.gid, &mut c.egid, &mut c.sgid), [x, y, z], libre)?;
             c.fsgid = c.egid;
             Ok(())
@@ -375,24 +395,24 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         120 => poner_tres([a[0], a[1], a[2]], [c.gid, c.egid, c.sgid].map(gid)),
         // setfsuid y setfsgid devuelven el anterior, cambien o no.
         122 => {
-            if x != SIN_CAMBIO && (c.puede(cap::SETUID) || [c.uid, c.euid, c.suid, c.fsuid].contains(&x)) {
+            if x != SIN_CAMBIO && (c.puede_en_su_espacio(cap::SETUID) || [c.uid, c.euid, c.suid, c.fsuid].contains(&x)) {
                 // Sin error posible que contar: si no se pudo, queda el anterior.
                 let _ = cambiar(h, |c| {
                     c.fsuid = x;
                     Ok(())
                 });
             }
-            Ok(i64::from(c.fsuid))
+            Ok(i64::from(uid(c.fsuid)))
         }
         123 => {
-            if x != SIN_CAMBIO && (c.puede(cap::SETGID) || [c.gid, c.egid, c.sgid, c.fsgid].contains(&x)) {
+            if x != SIN_CAMBIO && (c.puede_en_su_espacio(cap::SETGID) || [c.gid, c.egid, c.sgid, c.fsgid].contains(&x)) {
                 // Igual que `setfsuid`.
                 let _ = cambiar(h, |c| {
                     c.fsgid = x;
                     Ok(())
                 });
             }
-            Ok(i64::from(c.fsgid))
+            Ok(i64::from(gid(c.fsgid)))
         }
         115 => {
             let cabe = usize::try_from(a[0] as i32).map_err(|_| Errno::EINVAL)?;
@@ -401,15 +421,18 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
                     return Err(Errno::EINVAL);
                 }
                 for (i, g) in c.grupos.iter().enumerate() {
-                    usuario::escribir(a[1].checked_add(4 * i as u64).ok_or(Errno::EFAULT)?, g)?;
+                    usuario::escribir(a[1].checked_add(4 * i as u64).ok_or(Errno::EFAULT)?, &gid(*g))?;
                 }
             }
             Ok(c.grupos.len() as i64)
         }
         116 => {
-            permitido(c.puede(cap::SETGID))?;
+            permitido(c.puede_en_su_espacio(cap::SETGID) && c.espacio.as_ref().is_none_or(|e| e.con_grupos()))?;
             let cuantos = usize::try_from(a[0]).ok().filter(|n| *n <= MAXIMO_GRUPOS).ok_or(Errno::EINVAL)?;
             let mut grupos = usuario::leer_lista::<u32>(a[1], cuantos)?;
+            for g in &mut grupos {
+                *g = id_global(c.espacio.as_ref(), Id::Gid, *g).ok_or(Errno::EINVAL)?;
+            }
             grupos.sort_unstable();
             cambiar(h, |c| {
                 c.grupos = grupos;
@@ -451,7 +474,7 @@ fn capget(h: &Hilo, cabecera: u64, datos: u64) -> Res {
         return Ok(0);
     }
     let pid = pid_de_cabecera(cabecera)?;
-    let c = if pid == 0 || pid == h.tid { h.credenciales() } else { TABLA.hilo(pid).ok_or(Errno::ESRCH)?.credenciales() };
+    let c = if pid == 0 || pid == h.tid_visto { h.credenciales() } else { TABLA.hilo(h.global(pid)?).ok_or(Errno::ESRCH)?.credenciales() };
     let mut v = [0u32; 6];
     for i in 0..n {
         let de = |x: u64| (x >> (32 * i)) as u32;
@@ -468,7 +491,7 @@ fn capget(h: &Hilo, cabecera: u64, datos: u64) -> Res {
 fn capset(h: &Hilo, cabecera: u64, datos: u64) -> Res {
     let n = palabras(cabecera)?;
     let pid = pid_de_cabecera(cabecera)?;
-    permitido(pid == 0 || pid == h.tid)?;
+    permitido(pid == 0 || pid == h.tid_visto)?;
     let v = usuario::leer_lista::<u32>(datos, 3 * n)?;
     let juntar = |j: usize| {
         v.chunks_exact(3).enumerate().fold(0u64, |t, (i, par)| t | u64::from(par.get(j).copied().unwrap_or(0)) << (32 * i)) & cap::TODAS

@@ -92,7 +92,7 @@ fn preparar(h: &Arc<Hilo>, comienzo: Comienzo) -> Result<(), nv::Error> {
     planificacion::aplicar(h);
     if comienzo.poner_tid != 0 {
         // Como Linux: una dirección mala no impide que corra.
-        let _ = usuario::escribir(comienzo.poner_tid, &h.tid);
+        let _ = usuario::escribir(comienzo.poner_tid, &h.tid_visto);
     }
     if let Some(mut v) = comienzo.vectorial {
         v.cargar();

@@ -21,7 +21,7 @@ use crate::archivos::montajes::Montaje;
 use crate::archivos::rutas::{Lugar, al_corriente};
 use crate::errno::{Errno, Res};
 use crate::espera::{Cola, ev};
-use crate::eventos::avisos_archivos::{avisar, en};
+use crate::eventos::avisos_archivos::{avisar_de, en};
 use crate::hilo::Hilo;
 use crate::usuario::{Destino, Origen};
 
@@ -295,14 +295,11 @@ impl Drop for Abierto {
             return;
         }
         let Some(lugar) = self.lugar() else { return };
-        let Some(mundo) = lugar.montaje.as_ref().and_then(crate::mundo::de_montaje) else { return };
-        let carpeta = crate::archivos::rutas::padre(&lugar.ruta);
-        let nombre = crate::archivos::rutas::debajo_de(&lugar.ruta, carpeta).unwrap_or_default();
         let mut que = if banderas & o::MODO == o::SOLO_LEER { en::CERRADO_SIN_ESCRIBIR } else { en::CERRADO_ESCRITO };
         if banderas & o::DIRECTORIO != 0 {
             que |= en::ES_DIRECTORIO;
         }
-        avisar(&mundo, carpeta, nombre, que, 0);
+        avisar_de(&lugar, que);
     }
 }
 

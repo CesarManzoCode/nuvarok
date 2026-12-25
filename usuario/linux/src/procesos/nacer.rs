@@ -22,7 +22,7 @@ use crate::mundo::Mundo;
 use crate::proceso::{self, Proceso, TABLA};
 use crate::senales::entrega::Vectorial;
 use crate::senales::{Accion, Acciones, PilaAlterna, SenalesHilo, num};
-use crate::sistema::{Credenciales, Limites, limite};
+use crate::sistema::{Credenciales, Limites, limite, vdso};
 use crate::terminal::Terminal;
 use crate::usuario;
 
@@ -154,6 +154,8 @@ fn comprobar(h: &Hilo, q: &Pedido) -> Res<()> {
         || con(clon::SENALES) && !con(clon::VM)
         || con(clon::HILO) && con(clon::USUARIOS | clon::PROCESOS)
         || con(clon::COMUNICACION) && con(clon::SEMAFOROS)
+        // El primero de un espacio de procesos no tiene hermanos.
+        || con(clon::PADRE) && h.proceso.espacio.as_ref().is_some_and(|e| e.primero() == h.proceso.pid)
         // Un `pidfd` nombra procesos, no hilos.
         || con(clon::PIDFD) && con(clon::HILO)
         || q.senal_salida > num::MAXIMA
@@ -175,7 +177,7 @@ fn comprobar(h: &Hilo, q: &Pedido) -> Res<()> {
 }
 
 /// El proceso de un hijo que no es un hilo más.
-fn proceso_hijo(h: &Hilo, q: &Pedido, pid: i32) -> Arc<Proceso> {
+fn proceso_hijo(h: &Hilo, q: &Pedido, pid: i32, espacio: Option<Arc<espacios::EspacioPid>>) -> Arc<Proceso> {
     let p = &h.proceso;
     let acciones = p.acciones.tomar().clone();
     let acciones = if q.banderas & clon::SENALES != 0 {
@@ -201,6 +203,7 @@ fn proceso_hijo(h: &Hilo, q: &Pedido, pid: i32) -> Arc<Proceso> {
     let entorno = p.entorno.tomar().clone();
     let nuevo = Proceso::nuevo(proceso::Partes {
         pid,
+        espacio,
         mundo: p.mundo.clone(),
         padre,
         grupo: p.grupo.load(Ordering::SeqCst),
@@ -241,10 +244,13 @@ fn poner_pidfd(h: &Hilo, p: &Arc<Proceso>, donde: u64) -> Res<i32> {
 
 fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
     comprobar(h, q)?;
-    let (credenciales, espacios) = espacios::pedir(h, q.banderas, false)?;
-    if espacios.sin_hijos && q.banderas & clon::HILO == 0 {
-        return Err(Errno::ENOMEM);
+    let (credenciales, mut espacios) = espacios::pedir(h, q.banderas)?;
+    if espacios.hijos.is_some() && q.banderas & clon::HILO != 0 {
+        return Err(Errno::EINVAL);
     }
+    let espacio = espacios::de_los_hijos(h, &espacios);
+    // Los del hijo nacen con él.
+    espacios.hijos = None;
     if h.senal_por_atender() {
         // Que una señal al grupo no se le escape al que está por nacer.
         return Err(Errno::REINICIAR_SIEMPRE);
@@ -252,6 +258,7 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
     let b = q.banderas;
     let con = |x: u64| b & x != 0;
     let tid = TABLA.numero_nuevo();
+    let apunte = espacios::Apunte::nuevo(espacio.clone(), tid)?;
 
     let mut estado = EstadoHuesped::default();
     // SEGURIDAD: en el propio hilo; la referencia no sale de aquí.
@@ -273,10 +280,19 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
         let vieja = h.memoria();
         let nueva = Arc::new(vieja.copiar(&format!("linux {tid}"))?);
         crate::eventos::al_copiar_espacio(&vieja, &nueva);
+        if espacios.entrar_en_tiempo() {
+            vdso::preguntar(&nueva)?;
+        }
         nueva
     };
     let descriptores = if con(clon::ARCHIVOS) { h.descriptores() } else { h.descriptores().copiar() };
-    let rutas = if con(clon::FS) { h.rutas() } else { h.rutas().copiar() };
+    let rutas = if con(clon::MONTAJES) {
+        espacios::rutas_aparte(h, &credenciales)
+    } else if con(clon::FS) {
+        h.rutas()
+    } else {
+        h.rutas().copiar()
+    };
     let senales = {
         let s = h.senales.tomar();
         // Dos hilos en la misma memoria no pueden compartir la pila alterna;
@@ -284,7 +300,7 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
         let pila = if b & (clon::VM | clon::VFORK) == clon::VM { PilaAlterna::default() } else { s.pila };
         SenalesHilo { mascara: s.mascara, pila, ..SenalesHilo::default() }
     };
-    let proceso = if con(clon::HILO) { h.proceso.clone() } else { proceso_hijo(h, q, tid) };
+    let proceso = if con(clon::HILO) { h.proceso.clone() } else { proceso_hijo(h, q, tid, espacio.clone()) };
     let nombre = h.nombre.tomar().clone();
     let nuevo = Hilo::nuevo(hilo::Partes {
         tid,
@@ -329,9 +345,14 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
         // Quien los cuenta pudo no verlo.
         nuevo.morir.store(true, Ordering::SeqCst);
     }
+    if espacio.is_some_and(|e| e.cerrado()) {
+        // Igual, con el primero de su espacio muriendo.
+        nuevo.morir.store(true, Ordering::SeqCst);
+    }
+    let visto = h.visto(tid);
     if con(clon::TID_AL_PADRE) {
         // Como Linux: una dirección mala no impide que nazca.
-        let _ = usuario::escribir(q.tid_padre, &tid);
+        let _ = usuario::escribir(q.tid_padre, &visto);
     }
     ptrace::preparar_hijo(h, &nuevo, b, q.senal_salida);
     let poner_tid = if con(clon::TID_AL_HIJO) { q.tid_hijo } else { 0 };
@@ -350,6 +371,7 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
         }
         return Err(e);
     }
+    apunte.nacido();
     ptrace::hijo_nacido(h, tid, b, q.senal_salida);
     if con(clon::VFORK) {
         let suelta = || nuevo.datos.solto_memoria.load(Ordering::SeqCst).then_some(Ok(()));
@@ -357,7 +379,7 @@ fn crear(h: &Arc<Hilo>, q: &Pedido) -> Res {
         let _ = espera::esperar_con(h, &[(&proceso.cambio, ev::TODOS)], None, false, suelta);
         ptrace::vfork_hecho(h, tid);
     }
-    Ok(i64::from(tid))
+    Ok(i64::from(visto))
 }
 
 /// Un proceso que no nace de otro: el primero de un trabajo.
@@ -382,6 +404,7 @@ pub fn primero(p: Primero) -> Result<Arc<Proceso>, (Errno, String)> {
     let memoria = Arc::new(EspacioLinux::nuevo(&format!("linux {pid}")).map_err(|e| explicar("crear el proceso de", e))?);
     let proceso = Proceso::nuevo(proceso::Partes {
         pid,
+        espacio: None,
         mundo: p.mundo,
         // Nadie lo recoge: al terminar se va solo.
         padre: 1,

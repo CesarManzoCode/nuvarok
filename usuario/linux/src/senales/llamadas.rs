@@ -29,7 +29,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         128 => sigtimedwait(h, a[0], a[1], a[2], a[3]),
         129 => {
             let (pid, s) = (a[0] as i32, a[1] as i32);
-            let p = proceso_de_numero(pid)?;
+            let p = proceso_de_numero(h, pid)?;
             encolar_del_programa(h, &p, None, s, a[2])
         }
         130 => {
@@ -47,7 +47,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         }
         234 => tgkill(h, Some(a[0] as i32), a[1] as i32, a[2] as i32),
         297 => {
-            let t = del_grupo_de_hilos(a[0] as i32, a[1] as i32)?;
+            let t = del_grupo_de_hilos(h, a[0] as i32, a[1] as i32)?;
             encolar_del_programa(h, &t.proceso, Some(&t), a[2] as i32, a[3])
         }
         424 => pidfd_send_signal(h, a[0] as i32, a[1] as i32, a[2], a[3]),
@@ -204,13 +204,14 @@ fn permitido(h: &Hilo, p: &Proceso, t: Option<&Hilo>, s: i32) -> bool {
     let destino = principal.credenciales();
     let c = h.credenciales();
     // CAP_KILL.
-    c.puede(5)
+    crate::procesos::espacios::puede_sobre(&c, destino.espacio.as_ref(), 5)
         || [c.euid, c.uid].iter().any(|u| *u == destino.uid || *u == destino.suid)
         || s == num::CONT && p.sesion.load(Ordering::SeqCst) == h.proceso.sesion.load(Ordering::SeqCst)
 }
 
 /// El número de un hilo también nombra a su proceso.
-fn proceso_de_numero(pid: i32) -> Res<Arc<Proceso>> {
+fn proceso_de_numero(h: &Hilo, pid: i32) -> Res<Arc<Proceso>> {
+    let pid = h.global(pid)?;
     TABLA.proceso(pid).or_else(|| TABLA.hilo(pid).map(|t| t.proceso.clone())).ok_or(Errno::ESRCH)
 }
 
@@ -218,7 +219,7 @@ fn kill(h: &Hilo, pid: i32, s: i32) -> Res {
     comprobar_numero(s)?;
     let i = info_de(h, s, codigo::USUARIO);
     if pid > 0 {
-        let p = proceso_de_numero(pid)?;
+        let p = proceso_de_numero(h, pid)?;
         if !permitido(h, &p, None, s) {
             return Err(Errno::EPERM);
         }
@@ -227,10 +228,10 @@ fn kill(h: &Hilo, pid: i32, s: i32) -> Res {
     }
     let destinos = if pid == -1 {
         let mut todos = TABLA.todos();
-        todos.retain(|p| p.pid > 1 && p.pid != h.proceso.pid);
+        todos.retain(|p| h.visto(p.pid) > 1 && p.pid != h.proceso.pid);
         todos
     } else {
-        let grupo = if pid == 0 { h.proceso.grupo.load(Ordering::SeqCst) } else { pid.checked_neg().ok_or(Errno::ESRCH)? };
+        let grupo = if pid == 0 { h.proceso.grupo.load(Ordering::SeqCst) } else { h.global(pid.checked_neg().ok_or(Errno::ESRCH)?)? };
         TABLA.del_grupo(grupo)
     };
     if destinos.is_empty() {
@@ -250,18 +251,19 @@ fn kill(h: &Hilo, pid: i32, s: i32) -> Res {
 }
 
 /// El hilo `tid`, si es del proceso `tgid`.
-fn del_grupo_de_hilos(tgid: i32, tid: i32) -> Res<Arc<Hilo>> {
+fn del_grupo_de_hilos(h: &Hilo, tgid: i32, tid: i32) -> Res<Arc<Hilo>> {
     if tgid <= 0 || tid <= 0 {
         return Err(Errno::EINVAL);
     }
+    let (tgid, tid) = (h.global(tgid)?, h.global(tid)?);
     TABLA.hilo(tid).filter(|t| t.proceso.pid == tgid).ok_or(Errno::ESRCH)
 }
 
 fn tgkill(h: &Hilo, tgid: Option<i32>, tid: i32, s: i32) -> Res {
     let t = match tgid {
-        Some(g) => del_grupo_de_hilos(g, tid)?,
+        Some(g) => del_grupo_de_hilos(h, g, tid)?,
         None if tid <= 0 => return Err(Errno::EINVAL),
-        None => TABLA.hilo(tid).ok_or(Errno::ESRCH)?,
+        None => TABLA.hilo(h.global(tid)?).ok_or(Errno::ESRCH)?,
     };
     comprobar_numero(s)?;
     if !permitido(h, &t.proceso, Some(&t), s) {
@@ -282,6 +284,9 @@ fn encolar_del_programa(h: &Hilo, p: &Arc<Proceso>, t: Option<&Arc<Hilo>>, s: i3
     }
     if !permitido(h, p, t.map(|t| &**t), s) {
         return Err(Errno::EPERM);
+    }
+    if crate::procesos::espacios::protege(p, s, h.proceso.pid) && t.is_none_or(|t| !super::mascara(t).tiene(s)) {
+        return Ok(0);
     }
     match t {
         Some(t) => a_hilo(t, i)?,

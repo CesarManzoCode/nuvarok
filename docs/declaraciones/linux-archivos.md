@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/archivos
 depende_de: [archivos, comun, biblioteca]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-054]
-errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311]
+errores: [E-243, E-244, E-277, E-279, E-289, E-302, E-303, E-304, E-305, E-308, E-310, E-311, E-314]
 zonas_protegidas:
   - ruta: usuario/linux/src/archivos/rutas.rs#resolver
     huella: ""
@@ -29,10 +29,10 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 
 ### Rutas (`rutas.rs`)
 - Se resuelven aquí, contra la raíz y el directorio actual del proceso, con los
-  montajes de la distribución. Un enlace absoluto es relativo a **la raíz del
-  proceso**; `..` desde dentro de ella no sale, y desde fuera (un directorio
-  abierto antes del `chroot`) sube hasta la de la distribución, que nunca se
-  pasa. A lo más 40 enlaces.
+  montajes del espacio donde está cada lugar: lo abierto sigue en el suyo. Un
+  enlace absoluto es relativo a **la raíz del proceso**; `..` desde dentro de
+  ella no sale, y desde fuera (un directorio abierto antes del `chroot`) sube
+  hasta la del espacio, que nunca se pasa. A lo más 40 enlaces.
 - En el disco se pregunta la ruta entera de una vez (`RESOLVER` del servicio):
   `stat` y `open` cuestan una vuelta. Solo se parte donde hay un montaje o un
   enlace. No hay caché de atributos: lo que cambian otros se ve enseguida.
@@ -41,7 +41,7 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - El directorio actual, la raíz y los `dirfd` se sostienen con una apertura en
   el servicio: siguen siendo el mismo aunque se renombren.
 - Renombrar un directorio, mover un montaje o remontarlo se anota con un número
-  en los `Montajes` de cada distribución que lo muestra (`Cambio`). Cada `Lugar`
+  en los `Montajes` de cada espacio que lo muestra (`Cambio`). Cada `Lugar`
   guarda hasta cuál está al día y, al leerse (`Abierto::lugar`,
   `ContextoRutas::raiz` y `actual`), aplica los que le falten, en orden y una
   sola vez; si no hay ninguno, solo compara un número. Da igual dónde estuviera
@@ -105,17 +105,32 @@ candados y las llamadas al sistema de archivos. `/proc`, `/sys` y `/dev` son de
 - La raíz de un montaje del disco es una ruta física: los enlaces de Nuvarok que
   llevan a ella (`/linux`, `/personas`) se siguen al montar
   ([E-277](../errores/E-277.md)).
-- `mount` (con `CAP_SYS_ADMIN`): enlazados, mover, remontar, tmpfs, proc, sysfs,
-  devtmpfs y devpts; los demás tipos, `ENODEV`. La propagación se acepta sin
-  efecto. `pivot_root` responde `EINVAL`; la interfaz nueva de montajes,
-  `ENOSYS`.
-- La lista de montajes es una por mundo: `unshare` no la separa.
-- El número de un montaje no se repite entre distribuciones, tampoco el de sus
+- `mount` (con `CAP_SYS_ADMIN` sobre el espacio de montajes): enlazados, mover,
+  remontar, tmpfs, proc, sysfs, cgroup2, devtmpfs y devpts; los demás tipos,
+  `ENODEV`.
+- Espacio de montajes ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real): un
+  `Montajes` es un espacio, y `ContextoRutas::montajes` dice en cuál está cada
+  hilo; `montajes::todos()` los da todos. `CLONE_NEWNS` copia el de quien lo pide.
+  - Son un árbol por `padre`. Lo que se monta donde ya hay algo queda encima.
+  - Compartido, esclavo, privado y sin enlazar: lo que se monta o desmonta en uno
+    compartido se repite en sus pares y esclavos (`Montajes::repartir`).
+  - En la copia de otro usuario lo heredado no se puede quitar suelto (`atado`)
+    ni perder sus restricciones (`fijas`), y lo que se monte en ella no sale.
+  - `/proc` y `/sys` solo se montan ahí si ya se ven enteros.
+  - `pivot_root` vale en una copia; en el espacio de la distribución, `EINVAL`.
+  - `nodev` se cumple al abrir un aparato.
+- Lo que falta:
+  - La interfaz nueva de montajes (`fsopen`, `move_mount`…) responde `ENOSYS`.
+  - Al desmontar no se mira si están ocupadas las copias repartidas.
+  - Borrar un directorio no quita lo que otro espacio tenga montado en él.
+  - Si `/etc/mtab` es un archivo, muestra siempre los montajes de la
+    distribución.
+- El número de un montaje no se repite entre espacios, tampoco el de sus
   raíces, y lo conserva al remontarse, moverse o cambiar de sitio: es lo que lo
-  identifica (`mundo::de_montaje`). Lo ya abierto ve las opciones nuevas.
+  identifica. Lo ya abierto ve las opciones nuevas.
 - Cada uno sabe qué sistema de archivos muestra y desde dónde (`sistema` y
   `dentro`): un directorio renombrado se corrige por todos los montajes que lo
-  muestran, en todas las distribuciones, con lo que tengan montado debajo.
+  muestran, en todos los espacios, con lo que tengan montado debajo.
 - Un enlazado sostiene abierto su origen: sigue siendo ese directorio aunque se
   renombre.
 
@@ -183,6 +198,8 @@ Las zonas de arriba, por su motivo.
   esos candados tomado: ponerlos al día puede hablarle al servicio.
 - Quien mapea guarda el `Arc` de la memoria mientras exista la zona: de eso
   depende cuándo se desmapea.
+- Todo cambio de la lista de montajes se hace con el turno de
+  `rutas::RENOMBRANDO`, y los lugares se corrigen después de tomarlo.
 - `sync` solo vacía lo del servicio; los sistemas en memoria no tienen qué.
 
 ## Pruebas

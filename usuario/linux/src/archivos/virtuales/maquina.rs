@@ -380,8 +380,9 @@ pub fn stat() -> Res<Vec<u8>> {
     Ok(s.into_bytes())
 }
 
-pub fn uptime() -> Res<Vec<u8>> {
-    let ns = Instante::ahora().como_ns().max(0) as u64;
+/// `corrido`: el desfase del espacio de tiempo de quien pregunta.
+pub fn uptime(corrido: i64) -> Res<Vec<u8>> {
+    let ns = Instante::ahora().como_ns().saturating_add(corrido).max(0) as u64;
     let inactivo: u64 = (0..cpus()).map(|c| o_cero(&format!("cpu/{c}/tiempo_inactivo_ns"))).fold(0, u64::saturating_add);
     let par = |ns: u64| (ns / 1_000_000_000, ns / 10_000_000 % 100);
     let ((a, b), (c, d)) = (par(ns), par(inactivo));

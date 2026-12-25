@@ -26,14 +26,14 @@ use archivos::protocolo::{abrir as abrir_s, resolver as resolver_s};
 use biblioteca::sinc::Mutex;
 use comun::archivos::TipoNodo;
 
-use super::montajes::{Montaje, Montajes};
+use super::montajes::{self, Montaje, Montajes, montado_en, montaje_de};
 use super::reales::{self, Manija, Real};
 use crate::archivo::{Abierto, Archivo, CambioEstado, Estado, Nodo, modo, o};
 use crate::descriptores::Tabla;
 use crate::errno::{Errno, Res};
-use crate::eventos::avisos_archivos::{avisar, en};
+use crate::eventos::avisos_archivos::{avisar_de, en};
 use crate::hilo::Hilo;
-use crate::mundo::Mundo;
+use crate::procesos::espacios::EspacioUsuario;
 use crate::procesos::landlock::{self, Dominio};
 use crate::sistema::Credenciales;
 
@@ -195,11 +195,13 @@ pub fn trasladar(ruta: &[u8], pares: &[Par]) -> Option<Vec<u8>> {
     suyos.max_by_key(|x| x.0).map(|(_, nuevo, resto)| reales::unir(nuevo, resto))
 }
 
-/// Raíz, directorio actual y `umask` (compartidos con `CLONE_FS`).
+/// Espacio de montajes, raíz, directorio actual y `umask`. Se comparten con
+/// `CLONE_FS`; quien cambia de espacio de montajes deja de compartirlos.
 ///
 /// Un lugar con [`Nada`] por nodo se busca por su ruta: así se arma el primer
 /// contexto de un proceso.
 pub struct ContextoRutas {
+    pub montajes: Arc<Montajes>,
     raiz: Mutex<Lugar>,
     actual: Mutex<Lugar>,
     pub mascara: AtomicU32,
@@ -208,13 +210,14 @@ pub struct ContextoRutas {
 impl ContextoRutas {
     /// El de un proceso nuevo: la raíz de su distribución y `actual` como
     /// directorio.
-    pub fn inicial(montajes: &Montajes, actual: &[u8]) -> Arc<ContextoRutas> {
+    pub fn inicial(montajes: &Arc<Montajes>, actual: &[u8]) -> Arc<ContextoRutas> {
         let (lista, al_dia) = montajes.foto();
         let lugar = |ruta: &[u8]| {
             let montaje = montaje_de(&lista, ruta).cloned();
             Lugar { nodo: Arc::new(Nada), montaje, ruta: ruta.to_vec(), al_dia }
         };
         Arc::new(ContextoRutas {
+            montajes: montajes.clone(),
             raiz: Mutex::new(lugar(b"/")),
             actual: Mutex::new(lugar(actual)),
             mascara: AtomicU32::new(0o022),
@@ -254,11 +257,69 @@ impl ContextoRutas {
 
     pub fn copiar(&self) -> Arc<ContextoRutas> {
         Arc::new(ContextoRutas {
+            montajes: self.montajes.clone(),
             raiz: Mutex::new(self.raiz.tomar().clone()),
             actual: Mutex::new(self.actual.tomar().clone()),
             mascara: AtomicU32::new(self.mascara.load(Ordering::Relaxed)),
         })
     }
+}
+
+impl ContextoRutas {
+    /// Una copia con su propio espacio de montajes (`CLONE_NEWNS`), en los mismos
+    /// lugares.
+    pub fn aparte(&self, espacio: u64, dueno: Option<Arc<EspacioUsuario>>) -> Arc<ContextoRutas> {
+        let turno = RENOMBRANDO.tomar();
+        let (raiz, actual) = (self.raiz(), self.actual());
+        let (montajes, copias) = self.montajes.copiar(espacio, dueno);
+        drop(turno);
+        let alla = |mut l: Lugar| {
+            if let Some(m) = l.montaje.as_ref().and_then(|m| copias.get(&m.id)) {
+                l.montaje = Some(m.clone());
+                l.al_dia = 0;
+            }
+            Mutex::new(l)
+        };
+        let mascara = AtomicU32::new(self.mascara.load(Ordering::Relaxed));
+        Arc::new(ContextoRutas { montajes, raiz: alla(raiz), actual: alla(actual), mascara })
+    }
+
+    /// El de quien entra en un espacio de montajes que ya existe (`setns`).
+    pub fn en(&self, montajes: &Arc<Montajes>) -> Arc<ContextoRutas> {
+        let nuevo = ContextoRutas::inicial(montajes, b"/");
+        nuevo.mascara.store(self.mascara.load(Ordering::Relaxed), Ordering::Relaxed);
+        nuevo
+    }
+
+    /// Tras `pivot_root`: si la raíz o el directorio actual eran la raíz `vieja`
+    /// (montaje y ruta), pasan a la nueva.
+    fn mudar_raiz(&self, vieja: (u32, &[u8]), nueva: &Lugar) {
+        for m in [&self.raiz, &self.actual] {
+            let l = al_corriente(m);
+            if l.montaje.as_ref().is_some_and(|x| x.id == vieja.0) && l.ruta == vieja.1 {
+                let viejo = core::mem::replace(&mut *m.tomar(), nueva.clone());
+                drop(viejo);
+            }
+        }
+    }
+}
+
+/// Los contextos de rutas de todos los hilos, una vez cada uno.
+fn contextos() -> Vec<Arc<ContextoRutas>> {
+    let mut v: Vec<Arc<ContextoRutas>> = Vec::new();
+    for h in crate::proceso::TABLA.todos().iter().flat_map(|p| p.hilos()) {
+        let c = h.rutas();
+        if !v.iter().any(|x| Arc::ptr_eq(x, &c)) {
+            v.push(c);
+        }
+    }
+    v
+}
+
+/// Lleva a la raíz nueva a los procesos que estaban en la vieja. Con el turno de
+/// `RENOMBRANDO`.
+pub fn mudar_raices(vieja: (u32, &[u8]), nueva: &Lugar) {
+    contextos().iter().for_each(|c| c.mudar_raiz(vieja, nueva));
 }
 
 /// Cómo resolver.
@@ -349,25 +410,16 @@ pub fn debajo_de<'a>(ruta: &'a [u8], base: &[u8]) -> Option<&'a [u8]> {
     }
 }
 
-/// Los montajes de la distribución tal como están.
-fn montajes(h: &Hilo) -> Vec<Arc<Montaje>> {
-    h.proceso.mundo.montajes.lista.tomar().clone()
-}
-
-/// El montaje que se ve en `ruta`.
-fn montaje_de<'a>(lista: &'a [Arc<Montaje>], ruta: &[u8]) -> Option<&'a Arc<Montaje>> {
-    // El más largo, y de los apilados el último.
-    lista.iter().filter(|m| debajo_de(ruta, &m.punto).is_some()).max_by_key(|m| m.punto.len())
-}
-
-/// El montaje que se hizo justo en `ruta`.
-fn montado_en<'a>(lista: &'a [Arc<Montaje>], ruta: &[u8]) -> Option<&'a Arc<Montaje>> {
-    lista.iter().rev().find(|m| m.punto == ruta)
-}
-
-/// Si algo está montado en esa ruta (no se puede quitar ni renombrar).
-pub fn es_montaje(h: &Hilo, ruta: &[u8]) -> bool {
-    montado_en(&montajes(h), ruta).is_some()
+/// Si algo está montado en `ruta`, que es del montaje de `dir`, visto por
+/// cualquiera de los que muestran ese sistema de archivos (no se puede quitar ni
+/// renombrar).
+pub fn es_montaje(dir: &Lugar, ruta: &[u8]) -> bool {
+    let (Some(m), Some(conjunto)) = (&dir.montaje, dir.conjunto()) else { return false };
+    let Some(dentro) = m.por_dentro(ruta) else { return false };
+    let lista = conjunto.foto().0;
+    lista.iter().filter(|x| x.id != x.padre).any(|x| {
+        lista.iter().any(|p| p.id == x.padre && p.sistema == m.sistema && p.por_dentro(&x.punto).is_some_and(|r| r == dentro))
+    })
 }
 
 fn es_real(nodo: &Arc<dyn Nodo>) -> Option<&Real> {
@@ -381,7 +433,11 @@ fn es_nada(nodo: &Arc<dyn Nodo>) -> bool {
 /// El lugar de una ruta física (sin enlaces), con los montajes de una `foto`.
 fn lugar_de(h: &Hilo, lista: &[Arc<Montaje>], al_dia: u64, ruta: &[u8]) -> Res<Lugar> {
     let ruta = if ruta.is_empty() { &b"/"[..] } else { ruta };
-    let montaje = montaje_de(lista, ruta).ok_or(Errno::ENOENT)?.clone();
+    lugar_en(h, montaje_de(lista, ruta).ok_or(Errno::ENOENT)?, al_dia, ruta)
+}
+
+/// Lo que hay en una ruta física de ese montaje, sin mirar qué hay montado ahí.
+fn lugar_en(h: &Hilo, montaje: &Arc<Montaje>, al_dia: u64, ruta: &[u8]) -> Res<Lugar> {
     let resto = debajo_de(ruta, &montaje.punto).unwrap_or_default();
     let nodo = if resto.is_empty() {
         montaje.raiz.clone()
@@ -394,7 +450,12 @@ fn lugar_de(h: &Hilo, lista: &[Arc<Montaje>], al_dia: u64, ruta: &[u8]) -> Res<L
         }
         nodo
     };
-    Ok(Lugar { nodo, montaje: Some(montaje), ruta: ruta.to_vec(), al_dia })
+    Ok(Lugar { nodo, montaje: Some(montaje.clone()), ruta: ruta.to_vec(), al_dia })
+}
+
+/// El mismo montaje y la misma ruta.
+fn mismo_sitio(a: &Lugar, b: &Lugar) -> bool {
+    a.ruta == b.ruta && a.montaje.as_ref().map(|m| m.id) == b.montaje.as_ref().map(|m| m.id)
 }
 
 /// Un directorio abierto del que se subió por su ruta, y dónde debe estar para
@@ -413,8 +474,11 @@ struct Paseo<'a> {
     h: &'a Hilo,
     /// La ruta pedida.
     texto: &'a [u8],
+    /// Los montajes del espacio donde está `actual`, que puede no ser el de `h`:
+    /// lo abierto sigue en el suyo.
+    conjunto: Option<Arc<Montajes>>,
     lista: Vec<Arc<Montaje>>,
-    /// El último cambio que tienen `lista`, `raiz` y `partida`.
+    /// El último cambio que tiene `lista`.
     numero: u64,
     credenciales: Arc<Credenciales>,
     raiz: Lugar,
@@ -461,39 +525,30 @@ impl<'a> Paseo<'a> {
             return Err(Errno::EXDEV);
         }
         let contexto = h.rutas();
-        let montajes = &h.proceso.mundo.montajes;
-        // Los montajes, la raíz y el punto de partida, todos con los mismos
-        // cambios: si hay uno entre medias, se vuelven a mirar.
-        let (lista, numero, mut raiz, partida) = loop {
-            let (lista, numero) = montajes.foto();
-            let raiz = contexto.raiz();
-            let partida = if absoluta && !desde_base {
-                None
-            } else if dirfd == ACTUAL {
-                Some(contexto.actual())
-            } else {
-                Some(directorio_de(h, dirfd)?)
-            };
-            if montajes.numero() == numero {
-                break (lista, numero, raiz, partida);
+        let de_ruta = |l: Lugar| {
+            if !es_nada(&l.nodo) {
+                return Ok(l);
             }
+            let (lista, numero) = contexto.montajes.foto();
+            lugar_de(h, &lista, numero, &l.ruta)
         };
-        if es_nada(&raiz.nodo) {
-            raiz = lugar_de(h, &lista, numero, &raiz.ruta)?;
-        }
-        let actual = match partida {
-            None => raiz.clone(),
-            Some(a) if es_nada(&a.nodo) => lugar_de(h, &lista, numero, &a.ruta)?,
-            Some(a) => a,
+        let mut raiz = de_ruta(contexto.raiz())?;
+        let actual = if absoluta && !desde_base {
+            raiz.clone()
+        } else if dirfd == ACTUAL {
+            de_ruta(contexto.actual())?
+        } else {
+            directorio_de(h, dirfd)?
         };
         if o.resolver & restringir::COMO_RAIZ != 0 {
             raiz = actual.clone();
         }
-        Ok(Paseo {
+        let mut paseo = Paseo {
             h,
             texto: ruta,
-            lista,
-            numero,
+            conjunto: None,
+            lista: Vec::new(),
+            numero: 0,
             credenciales: h.credenciales(),
             raiz,
             partida: actual.clone(),
@@ -510,18 +565,52 @@ impl<'a> Paseo<'a> {
             subida: None,
             corregidas: Vec::new(),
             repetidas: 0,
-        })
+        };
+        paseo.sincronizar();
+        paseo.inicio = paseo.actual.ruta.clone();
+        Ok(paseo)
+    }
+
+    /// Toma los montajes del espacio donde está `actual`, y pone los lugares al
+    /// día con ellos: si hay un cambio entre medias, se vuelven a mirar. Lo que ya
+    /// se desmontó solo tiene su propio montaje.
+    fn sincronizar(&mut self) {
+        self.conjunto = self.actual.conjunto();
+        loop {
+            (self.lista, self.numero) = match &self.conjunto {
+                Some(c) => c.foto(),
+                None => (Vec::new(), 0),
+            };
+            self.actual.corregir();
+            self.raiz.corregir();
+            self.partida.corregir();
+            if self.conjunto.as_ref().is_none_or(|c| c.numero() == self.numero) {
+                break;
+            }
+        }
+        if let Some(m) = &self.actual.montaje
+            && !self.lista.iter().any(|x| x.id == m.id)
+        {
+            self.lista = alloc::vec![m.clone()];
+        }
+    }
+
+    /// `actual` pasa a ser un lugar guardado, que puede ser de otro espacio o de
+    /// después de la última `foto`.
+    fn saltar(&mut self, l: Lugar) {
+        let otro = l.montaje.as_ref().map(|m| m.conjunto.as_ptr()) != self.conjunto.as_ref().map(Arc::as_ptr);
+        let viejo = l.al_dia != self.numero;
+        let falta = l.montaje.as_ref().is_some_and(|m| !self.lista.iter().any(|x| x.id == m.id));
+        self.actual = l;
+        if otro || viejo || falta {
+            self.sincronizar();
+        }
     }
 
     /// Vuelve al punto de partida, con lo que ya se sabe de lo que se movió.
     fn empezar(&mut self) {
-        let montajes = &self.h.proceso.mundo.montajes;
-        while montajes.numero() != self.numero {
-            (self.lista, self.numero) = montajes.foto();
-            self.raiz.corregir();
-            self.partida.corregir();
-        }
         self.actual = self.partida.clone();
+        self.sincronizar();
         self.inicio = self.partida.ruta.clone();
         self.pendientes.clear();
         self.cola = partes(self.texto).map(<[u8]>::to_vec).collect();
@@ -549,8 +638,10 @@ impl<'a> Paseo<'a> {
     fn anotar_sitio(&mut self, lugar: Lugar, raiz: bool) {
         let Some(real) = es_real(&lugar.nodo) else { return };
         let Some(manija) = real.abierto().cloned() else { return };
-        // Tapado por un montaje que no es del disco no hay con qué comparar.
-        let Ok(esperado) = lugar_de(self.h, &self.lista, self.numero, &lugar.ruta) else { return };
+        // Se sube por su montaje, aunque otro lo tape.
+        let Some(m) = &lugar.montaje else { return };
+        let m = self.lista.iter().find(|x| x.id == m.id).unwrap_or(m);
+        let Ok(esperado) = lugar_en(self.h, m, self.numero, &lugar.ruta) else { return };
         let Some(donde) = es_real(&esperado.nodo) else { return };
         if donde.abierto().is_some_and(|m| Arc::ptr_eq(m, &manija)) {
             return;
@@ -631,20 +722,16 @@ impl<'a> Paseo<'a> {
         Ok(())
     }
 
-    /// La ruta de un directorio abierto en la distribución, ahora. `ENOENT` si
+    /// La ruta de un directorio abierto en su espacio, ahora. `ENOENT` si
     /// ya no está en su montaje.
     fn sitio_actual(&self, s: &Sitio) -> Res<Vec<u8>> {
-        let id = s.lugar.montaje.as_ref().map(|m| m.id).ok_or(Errno::ENOENT)?;
-        let m = self.lista.iter().find(|m| m.id == id).ok_or(Errno::ENOENT)?;
+        let suyo = s.lugar.montaje.as_ref().ok_or(Errno::ENOENT)?;
+        // La raíz del proceso puede ser de otro espacio que el de `actual`.
+        let m = self.lista.iter().find(|m| m.id == suyo.id).unwrap_or(suyo);
         let raiz = es_real(&m.raiz).ok_or(Errno::ENOENT)?;
         let (base, ruta) = raiz.base(&self.credenciales);
         let resto = self.credenciales.archivos.ubicar(s.abierto, base, ruta).map_err(reales::errno)?;
-        let ruta = if resto.is_empty() { m.punto.clone() } else { hijo(&m.punto, &resto) };
-        // Otro montaje lo tapa: por esa ruta se ve otra cosa.
-        if montaje_de(&self.lista, &ruta).is_none_or(|x| x.id != id) {
-            return Err(Errno::ENOENT);
-        }
-        Ok(ruta)
+        Ok(if resto.is_empty() { m.punto.clone() } else { hijo(&m.punto, &resto) })
     }
 
     fn seguir_ultimo(&self) -> bool {
@@ -682,7 +769,7 @@ impl<'a> Paseo<'a> {
                 return Err(Errno::EXDEV);
             }
             self.comprobar_cruce(self.raiz.montaje.as_ref())?;
-            self.actual = self.raiz.clone();
+            self.saltar(self.raiz.clone());
         }
         if self.cola.is_empty() && destino.last() == Some(&b'/') {
             self.exigir_directorio = true;
@@ -831,22 +918,37 @@ impl<'a> Paseo<'a> {
         })
     }
 
+    /// El montaje y la ruta de lo que contiene a `actual`, sin contar lo que haya
+    /// montado ahí; `None` en la raíz del espacio.
+    fn donde_arriba(&self) -> Option<(Arc<Montaje>, Vec<u8>)> {
+        let mut m = self.actual.montaje.as_ref()?;
+        // De la raíz de un montaje se sale por donde está puesto.
+        while m.punto == self.actual.ruta {
+            let id = self.lista.iter().find(|x| x.id == m.id)?.padre;
+            m = self.lista.iter().find(|x| x.id == id && x.id != m.id)?;
+        }
+        Some((m.clone(), padre(&self.actual.ruta).to_vec()))
+    }
+
     /// El directorio que contiene a `actual`: por la apertura de la que se
     /// bajó, o por su ruta si no se bajó de ninguna o ahí empieza un montaje.
     fn arriba(&self) -> Res<Lugar> {
-        let ruta = padre(&self.actual.ruta);
-        if montado_en(&self.lista, &self.actual.ruta).is_none()
+        let Some((m, ruta)) = self.donde_arriba() else { return Ok(self.actual.clone()) };
+        if let Some(tapa) = montado_en(&self.lista, m.id, &ruta) {
+            return lugar_en(self.h, tapa, self.numero, &ruta);
+        }
+        if self.actual.montaje.as_ref().is_some_and(|x| x.id == m.id)
             && let Some(nodo) = es_real(&self.actual.nodo).and_then(Real::subir)
         {
-            return Ok(Lugar { nodo, ruta: ruta.to_vec(), ..self.actual.clone() });
+            return Ok(Lugar { nodo, ruta, ..self.actual.clone() });
         }
-        lugar_de(self.h, &self.lista, self.numero, ruta)
+        lugar_en(self.h, &m, self.numero, &ruta)
     }
 
     /// Lo que será `subida` al pasar de `actual` a `arriba`.
     fn subida_a(&self, arriba: &Lugar) -> Option<(Arc<Manija>, usize)> {
         // Encima de la raíz de la distribución está ella misma.
-        if arriba.ruta == self.actual.ruta {
+        if mismo_sitio(arriba, &self.actual) {
             return self.subida.clone();
         }
         let id = |l: &Lugar| l.montaje.as_ref().map(|m| m.id);
@@ -882,7 +984,7 @@ impl<'a> Paseo<'a> {
                 if self.restricciones & (restringir::DEBAJO | restringir::COMO_RAIZ) != 0 {
                     return Err(Errno::EXDEV);
                 }
-                self.actual = lugar;
+                self.saltar(lugar);
                 self.directorio_sabido = false;
                 return Ok(None);
             }
@@ -913,16 +1015,18 @@ impl<'a> Paseo<'a> {
                         return Err(Errno::EXDEV);
                     }
                     // Con `RESOLVE_IN_ROOT` la raíz es el propio directorio.
-                    if self.restricciones & restringir::COMO_RAIZ == 0 || self.actual.ruta != self.raiz.ruta {
+                    if self.restricciones & restringir::COMO_RAIZ == 0 || !mismo_sitio(&self.actual, &self.raiz) {
                         self.situar();
                     }
                     // La raíz del proceso detiene a quien llega a ella; desde
                     // fuera se sube hasta la de la distribución, que es su
                     // propio directorio de arriba.
-                    if self.actual.ruta != self.raiz.ruta {
+                    if !mismo_sitio(&self.actual, &self.raiz) {
                         // Lo que se decide sin preguntarle al servicio se decide
                         // ya comprobado.
-                        let en_disco = montaje_de(&self.lista, padre(&self.actual.ruta)).is_some_and(|m| es_real(&m.raiz).is_some());
+                        let en_disco = self.donde_arriba().is_some_and(|(m, ruta)| {
+                            es_real(&montado_en(&self.lista, m.id, &ruta).unwrap_or(&m).raiz).is_some()
+                        });
                         if (!en_disco || self.restricciones & restringir::SIN_CRUZAR != 0) && !self.asegurar_sitio()? {
                             continue;
                         }
@@ -942,7 +1046,8 @@ impl<'a> Paseo<'a> {
                     return Err(Errno::ENAMETOOLONG);
                 }
                 let ruta = hijo(&self.ruta_total(), &c);
-                if let Some(m) = montado_en(&self.lista, &ruta).cloned() {
+                let aqui = self.actual.montaje.as_ref().map(|m| m.id);
+                if let Some(m) = aqui.and_then(|id| montado_en(&self.lista, id, &ruta)).cloned() {
                     if self.vaciar_antes_de(c)?.is_none() {
                         continue;
                     }
@@ -1043,7 +1148,7 @@ pub fn lugar_de_descriptor(h: &Hilo, fd: i32) -> Res<Lugar> {
     if fd == ACTUAL {
         let mut a = h.rutas().actual();
         if es_nada(&a.nodo) {
-            let (lista, numero) = h.proceso.mundo.montajes.foto();
+            let (lista, numero) = h.rutas().montajes.foto();
             a = lugar_de(h, &lista, numero, &a.ruta)?;
         }
         return Ok(a);
@@ -1190,6 +1295,9 @@ fn abrir_comprobado(h: &Hilo, d: &Dominio, mut lugar: Lugar, estado: &Estado, ba
     let pedidas = if regular { banderas } else { banderas & !o::TRUNCAR };
     landlock::exigir(h, d, &lugar, Some(estado), landlock::para_abrir(pedidas, directorio))?;
     let banderas_nodo = banderas & !(o::CREAR | o::EXCLUSIVO);
+    if estado.es(modo::CARACTERES) || estado.es(modo::BLOQUES) {
+        con_aparatos(&lugar)?;
+    }
     let sostenido = lugar.nodo.clone();
     let archivo = if let Some(real) = es_real(&sostenido) {
         let c = h.credenciales();
@@ -1207,10 +1315,10 @@ fn abrir_comprobado(h: &Hilo, d: &Dominio, mut lugar: Lugar, estado: &Estado, ba
         lugar.nodo = nodo;
         archivo
     } else {
-        abrir_nodo(h, &sostenido, banderas_nodo)?
+        abrir_nodo(h, &lugar, banderas_nodo)?
     };
     let (sitio, estado) = (lugar.clone(), *estado);
-    let a = terminar_apertura(h, archivo, banderas, lugar, false);
+    let a = terminar_apertura(archivo, banderas, lugar, false);
     landlock::anotar(h, d, &a, &sitio, Some(&estado));
     Ok(Some(a))
 }
@@ -1260,7 +1368,7 @@ fn crear_comprobado(
         (nodo.clone().abrir(h, banderas_nodo)?, nodo)
     };
     let lugar = Lugar { nodo, ruta: hijo(&dir.ruta, &nombre), ..dir.clone() };
-    let a = terminar_apertura(h, archivo, banderas, lugar, true);
+    let a = terminar_apertura(archivo, banderas, lugar, true);
     landlock::anotar(h, d, &a, &dir, None);
     Ok(Some(a))
 }
@@ -1343,6 +1451,9 @@ fn abrir_libre(
                 }
                 return Err(Errno::EISDIR);
             }
+            if !solo_ruta && matches!(r.atributos.tipo, TipoNodo::AparatoCaracteres | TipoNodo::AparatoBloques) {
+                con_aparatos(&lugar)?;
+            }
             let encontrado = lugar.nodo.clone();
             let real = es_real(&encontrado).ok_or(Errno::ENOENT)?;
             let (archivo, nodo) = reales::abrir_resuelto(h, &cliente, &r, real, banderas)?;
@@ -1359,31 +1470,30 @@ fn abrir_libre(
             {
                 solo_lectura(&lugar)?;
             }
-            (abrir_nodo(h, &lugar.nodo, banderas)?, lugar)
+            (abrir_nodo(h, &lugar, banderas)?, lugar)
         }
     };
-    Ok(terminar_apertura(h, archivo, banderas, lugar, creado))
+    Ok(terminar_apertura(archivo, banderas, lugar, creado))
 }
 
 /// Lo avisa y lo deja listo para un descriptor.
-fn terminar_apertura(h: &Hilo, archivo: Arc<dyn Archivo>, banderas: u32, lugar: Lugar, creado: bool) -> Arc<Abierto> {
+fn terminar_apertura(archivo: Arc<dyn Archivo>, banderas: u32, lugar: Lugar, creado: bool) -> Arc<Abierto> {
     let solo_ruta = banderas & o::RUTA != 0;
-    let carpeta = padre(&lugar.ruta);
-    let nombre = debajo_de(&lugar.ruta, carpeta).unwrap_or_default();
     if creado {
-        avisar(&h.proceso.mundo, carpeta, nombre, en::CREADO, 0);
+        avisar_de(&lugar, en::CREADO);
     }
     if !solo_ruta {
-        avisar(&h.proceso.mundo, carpeta, nombre, en::ABIERTO, 0);
+        avisar_de(&lugar, en::ABIERTO);
         if banderas & o::TRUNCAR != 0 && !creado {
-            avisar(&h.proceso.mundo, carpeta, nombre, en::MODIFICADO, 0);
+            avisar_de(&lugar, en::MODIFICADO);
         }
     }
     Abierto::nuevo(archivo, banderas, Some(lugar))
 }
 
 /// Abre un nodo ya encontrado.
-fn abrir_nodo(h: &Hilo, nodo: &Arc<dyn Nodo>, banderas: u32) -> Res<Arc<dyn Archivo>> {
+fn abrir_nodo(h: &Hilo, lugar: &Lugar, banderas: u32) -> Res<Arc<dyn Archivo>> {
+    let nodo = &lugar.nodo;
     let estado = nodo.estado(h)?;
     let solo_ruta = banderas & o::RUTA != 0;
     if banderas & o::DIRECTORIO != 0 && !estado.es(modo::DIRECTORIO) {
@@ -1398,7 +1508,16 @@ fn abrir_nodo(h: &Hilo, nodo: &Arc<dyn Nodo>, banderas: u32) -> Res<Arc<dyn Arch
     if estado.es(modo::DIRECTORIO) && (escribe(banderas) || banderas & o::CREAR != 0) {
         return Err(Errno::EISDIR);
     }
+    if estado.es(modo::CARACTERES) || estado.es(modo::BLOQUES) {
+        con_aparatos(lugar)?;
+    }
     nodo.clone().abrir(h, banderas & !(o::CREAR | o::EXCLUSIVO))
+}
+
+/// `EACCES` si los aparatos no se abren por ese montaje (`nodev`).
+fn con_aparatos(lugar: &Lugar) -> Res<()> {
+    let sin = lugar.montaje.as_ref().is_some_and(|m| m.banderas() & montajes::fija::SIN_APARATOS != 0);
+    if sin { Err(Errno::EACCES) } else { Ok(()) }
 }
 
 /// `EROFS` si el lugar está en un montaje de solo lectura.
@@ -1445,21 +1564,11 @@ fn abrir_sin_nombre(h: &Hilo, dir: Lugar, banderas: u32, permisos: u32) -> Res<A
 /// orden en que se anotan es el que tuvieron en el disco.
 pub static RENOMBRANDO: Mutex<()> = Mutex::new(());
 
-/// Las distribuciones en uso; la de `h`, aunque ya no se ofrezca.
-fn mundos(h: &Hilo) -> Vec<Arc<Mundo>> {
-    let mut todos = crate::contexto::contexto().mundos.tomar().clone();
-    if !todos.iter().any(|m| Arc::ptr_eq(m, &h.proceso.mundo)) {
-        todos.push(h.proceso.mundo.clone());
-    }
-    todos
-}
-
 /// Hace un cambio de nombre (`hacer`) en el que `uno`, `otro` (al intercambiar) o
-/// los dos son directorios (directorio, nombre y si lo es), y lo anota en todas
-/// las distribuciones que lo muestren. Lo que ya se tenía debajo se corrige al
-/// usarse (`Lugar::corregir`).
+/// los dos son directorios (directorio, nombre y si lo es), y lo anota en
+/// todos los espacios de montajes que lo muestren. Lo que ya se tenía debajo se
+/// corrige al usarse (`Lugar::corregir`).
 pub fn renombrar_directorio(
-    h: &Hilo,
     uno: (&Lugar, &[u8], bool),
     otro: (&Lugar, &[u8], bool),
     hacer: impl FnOnce() -> Res<()>,
@@ -1483,33 +1592,30 @@ pub fn renombrar_directorio(
         if uno.2 {
             pares.push((de, a));
         }
-        for mundo in mundos(h) {
-            mundo.montajes.renombrado(sistema, &pares);
+        for m in montajes::todos() {
+            m.renombrado(sistema, &pares);
         }
     }
     drop(turno);
-    recortar_cambios(h);
+    recortar_cambios();
     Ok(())
 }
 
 /// Si se juntaron muchos cambios, corrige ya los directorios actuales, las raíces
 /// y lo abierto de todos los procesos, y olvida los viejos.
-pub fn recortar_cambios(h: &Hilo) {
-    let llenos: Vec<(Arc<Mundo>, u64)> =
-        mundos(h).into_iter().filter(|m| m.montajes.por_recortar()).map(|m| (m.clone(), m.montajes.numero())).collect();
+pub fn recortar_cambios() {
+    let llenos: Vec<(Arc<Montajes>, u64)> =
+        montajes::todos().into_iter().filter(|m| m.por_recortar()).map(|m| (m.clone(), m.numero())).collect();
     if llenos.is_empty() {
         return;
     }
+    for contexto in contextos() {
+        contexto.raiz();
+        contexto.actual();
+    }
     // Se guardan, y no solo su dirección, para que otra no la reutilice.
-    let mut contextos: Vec<Arc<ContextoRutas>> = Vec::new();
     let mut tablas: Vec<Arc<Tabla>> = Vec::new();
     for hilo in crate::proceso::TABLA.todos().iter().flat_map(|p| p.hilos()) {
-        let contexto = hilo.rutas();
-        if !contextos.iter().any(|c| Arc::ptr_eq(c, &contexto)) {
-            contexto.raiz();
-            contexto.actual();
-            contextos.push(contexto);
-        }
         let tabla = hilo.descriptores();
         if !tablas.iter().any(|t| Arc::ptr_eq(t, &tabla)) {
             for (_, d) in tabla.todos() {
@@ -1518,8 +1624,8 @@ pub fn recortar_cambios(h: &Hilo) {
             tablas.push(tabla);
         }
     }
-    for (mundo, numero) in llenos {
-        mundo.montajes.recortar(numero);
+    for (montajes, numero) in llenos {
+        montajes.recortar(numero);
     }
 }
 

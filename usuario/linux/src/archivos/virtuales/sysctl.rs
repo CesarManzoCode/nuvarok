@@ -10,9 +10,10 @@ use biblioteca as nv;
 use nv::sinc::Una;
 
 use super::maquina;
-use super::motor::{Arbol, NodoV, cap};
+use super::motor::{Arbol, NodoV};
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
+use crate::procesos::espacios;
 
 const FIJOS: &[(&str, &str)] = &[
     ("abi/vsyscall32", "0"),
@@ -69,8 +70,7 @@ const FIJOS: &[(&str, &str)] = &[
     ("kernel/sysrq", "0"),
     ("kernel/tainted", "0"),
     ("kernel/unprivileged_bpf_disabled", "2"),
-    // Aquí no hay espacios de nombres de usuario.
-    ("kernel/unprivileged_userns_clone", "0"),
+    ("kernel/unprivileged_userns_clone", "1"),
     ("kernel/version", "#1 SMP PREEMPT_DYNAMIC"),
     ("kernel/yama/ptrace_scope", "1"),
     ("net/core/netdev_max_backlog", "1000"),
@@ -91,7 +91,7 @@ const FIJOS: &[(&str, &str)] = &[
     ("net/ipv4/tcp_rmem", "4096\t131072\t6291456"),
     ("net/ipv4/tcp_wmem", "4096\t16384\t4194304"),
     ("net/ipv6/bindv6only", "0"),
-    ("user/max_user_namespaces", "0"),
+    ("user/max_user_namespaces", "63459"),
     ("vm/dirty_background_ratio", "10"),
     ("vm/dirty_ratio", "20"),
     ("vm/max_map_count", "1048576"),
@@ -122,22 +122,12 @@ fn uuid() -> Res<String> {
 /// El mismo durante toda la sesión.
 static ARRANQUE: Una<String> = Una::new();
 
-fn equipo(h: &Hilo) -> String {
-    let n = h.proceso.mundo.equipo.tomar().clone();
-    if n.is_empty() { crate::sistema::nombre_equipo() } else { n }
-}
-
-fn fijar_equipo(h: &Hilo, datos: &[u8]) -> Res<()> {
-    if !h.credenciales().puede(cap::ADMINISTRAR) {
-        return Err(Errno::EPERM);
-    }
-    let texto = core::str::from_utf8(datos).map_err(|_| Errno::EINVAL)?;
-    let nombre = texto.lines().next().unwrap_or("");
+fn fijar_nombre(h: &Hilo, datos: &[u8], dominio: bool) -> Res<()> {
+    let nombre = datos.split(|b| *b == b'\n').next().unwrap_or_default();
     if nombre.len() > 64 {
         return Err(Errno::EINVAL);
     }
-    *h.proceso.mundo.equipo.tomar() = String::from(nombre);
-    Ok(())
+    espacios::nombrar(h, nombre, dominio)
 }
 
 fn renglon(t: String) -> Res<Vec<u8>> {
@@ -151,8 +141,9 @@ pub fn poner(a: &mut Arbol) {
     a.poner("sys/kernel/osrelease", NodoV::fijo(0o444, format!("{}\n", crate::sistema::VERSION)));
     let maximo = format!("{}\n", crate::proceso::PID_MAXIMO);
     a.poner("sys/kernel/pid_max", NodoV::fijo(0o444, maximo));
-    a.poner("sys/kernel/hostname", NodoV::escribible(0o644, |h| renglon(equipo(h)), fijar_equipo));
-    a.poner("sys/kernel/domainname", NodoV::fijo(0o444, "(none)\n"));
+    a.poner("sys/kernel/hostname", NodoV::escribible(0o644, |h| renglon(espacios::nombres(h).0), |h, d| fijar_nombre(h, d, false)));
+    let dominio = |h: &Hilo| renglon(String::from_utf8_lossy(&espacios::nombres(h).1).into_owned());
+    a.poner("sys/kernel/domainname", NodoV::escribible(0o644, dominio, |h, d| fijar_nombre(h, d, true)));
     a.poner("sys/kernel/random/uuid", NodoV::texto(0o444, |_| renglon(uuid()?)));
     a.poner(
         "sys/kernel/random/boot_id",

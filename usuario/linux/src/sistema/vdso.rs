@@ -204,6 +204,8 @@ struct Imagen {
     codigo: Arc<Memoria>,
     largo: u64,
     tiempo: Arc<Memoria>,
+    /// Una página de tiempo que dice que el TSC no sirve: todo se pregunta.
+    sin_tiempo: Arc<Memoria>,
 }
 
 static IMAGEN: Una<Imagen> = Una::new();
@@ -381,6 +383,8 @@ fn crear() -> Res<Imagen> {
     memoria.escribir(PAGINA as u64, &elf)?;
     // Lo comparten todos los programas: la manija que se mapea no deja escribir.
     let solo_leer: Manija = memoria.duplicar(memoria.info()?.derechos & !derechos::ESCRIBIR)?;
+    let ceros = Memoria::crear(PAGINA as u64)?;
+    let ceros: Manija = ceros.duplicar(ceros.info()?.derechos & !derechos::ESCRIBIR)?;
     let (_, tiempo) = nv::llamada::pagina_tiempo()?;
     // SEGURIDAD: la manija es nueva, de esta llamada, y nadie más la cierra.
     let tiempo = unsafe { Manija::desde_bruto(tiempo) };
@@ -388,6 +392,7 @@ fn crear() -> Res<Imagen> {
         codigo: Arc::new(Memoria::desde_manija(solo_leer)),
         largo,
         tiempo: Arc::new(Memoria::desde_manija(tiempo)),
+        sin_tiempo: Arc::new(Memoria::desde_manija(ceros)),
     })
 }
 
@@ -402,15 +407,27 @@ fn imagen() -> Res<&'static Imagen> {
 }
 
 /// Mapea el vDSO y la página de tiempo en un espacio nuevo y devuelve dónde
-/// quedó su ELF (`AT_SYSINFO_EHDR`).
-pub fn mapear(e: &EspacioLinux) -> Res<u64> {
+/// quedó su ELF (`AT_SYSINFO_EHDR`). `con_desfase`: sus relojes están corridos
+/// (`CLONE_NEWTIME`), y los sabe la llamada.
+pub fn mapear(e: &EspacioLinux, con_desfase: bool) -> Res<u64> {
     let i = imagen()?;
     // Primero todo junto, para reservar el sitio; luego la primera página se
     // cambia por la del tiempo.
     let base = e.mapear_memoria(0, &i.codigo, i.largo, LEER | EJECUTAR, "[vdso]")?;
     e.desmapear(base, PAGINA as u64)?;
-    e.mapear_memoria(base, &i.tiempo, PAGINA as u64, LEER, "[vvar]")?;
+    let tiempo = if con_desfase { &i.sin_tiempo } else { &i.tiempo };
+    e.mapear_memoria(base, tiempo, PAGINA as u64, LEER, "[vvar]")?;
     let elf = base + PAGINA as u64;
     e.vdso.store(elf, Ordering::Release);
     Ok(elf)
+}
+
+/// El vDSO de `e` pregunta la hora desde ahora: entró en otro espacio de tiempo.
+pub fn preguntar(e: &EspacioLinux) -> Res<()> {
+    let elf = e.vdso.load(Ordering::Acquire);
+    let Some(base) = elf.checked_sub(PAGINA as u64) else { return Ok(()) };
+    let i = imagen()?;
+    e.desmapear(base, PAGINA as u64)?;
+    e.mapear_memoria(base, &i.sin_tiempo, PAGINA as u64, LEER, "[vvar]")?;
+    Ok(())
 }

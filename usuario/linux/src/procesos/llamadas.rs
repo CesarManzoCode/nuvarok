@@ -21,7 +21,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
     let p = &h.proceso;
     match n {
         24 | 140..=148 | 203 | 204 | 251 | 252 | 309 | 314 | 315 => planificacion::atender(h, n, a),
-        39 => Ok(i64::from(p.pid)),
+        39 => Ok(i64::from(p.pid_visto)),
         56 => nacer::clone(&propio(h)?, a),
         57 => nacer::fork(&propio(h)?),
         58 => nacer::vfork(&propio(h)?),
@@ -33,11 +33,11 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         61 => fin::wait4(h, a),
         101 => ptrace::atender(h, n, a),
         109 => poner_grupo(h, a[0] as i32, a[1] as i32),
-        110 => Ok(i64::from(p.padre.load(Ordering::SeqCst))),
-        111 => Ok(i64::from(p.grupo.load(Ordering::SeqCst))),
+        110 => Ok(i64::from(h.visto(p.padre.load(Ordering::SeqCst)))),
+        111 => Ok(i64::from(h.visto(p.grupo.load(Ordering::SeqCst)))),
         112 => nueva_sesion(h),
-        121 => Ok(i64::from(cual(h, a[0] as i32)?.grupo.load(Ordering::SeqCst))),
-        124 => Ok(i64::from(cual(h, a[0] as i32)?.sesion.load(Ordering::SeqCst))),
+        121 => Ok(i64::from(h.visto(cual(h, a[0] as i32)?.grupo.load(Ordering::SeqCst)))),
+        124 => Ok(i64::from(h.visto(cual(h, a[0] as i32)?.sesion.load(Ordering::SeqCst)))),
         135 => {
             let nueva = a[0] as u32;
             // Todo unos solo pregunta.
@@ -50,12 +50,12 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
         }
         157 => prctl::atender(h, a),
         158 => prctl::arquitectura(h, a[0], a[1]),
-        186 => Ok(i64::from(h.tid)),
+        186 => Ok(i64::from(h.tid_visto)),
         202 => futex::atender(h, a),
         449 | 454..=456 => futex::atender_nuevas(h, n, a),
         218 => {
             h.limpiar_tid.store(a[0], Ordering::Relaxed);
-            Ok(i64::from(h.tid))
+            Ok(i64::from(h.tid_visto))
         }
         231 => {
             fin::terminar_proceso(h, codigo(a[0]));
@@ -71,7 +71,7 @@ pub fn atender(h: &Hilo, n: u64, a: &Args) -> Res {
             Ok(0)
         }
         274 => lista_robusta(h, a[0] as i32, a[1], a[2]),
-        308 => entrar_en(h, a[0] as i32, a[1]),
+        308 => super::entrar::setns(h, a[0] as i32, a[1]),
         312 => comparar(h, a),
         317 => seccomp::atender(h, a[0] as u32, a[1] as u32, a[2]),
         322 => carga::execveat(&propio(h)?, a),
@@ -98,16 +98,17 @@ fn cual(h: &Hilo, pid: i32) -> Res<Arc<Proceso>> {
     if pid == 0 {
         return Ok(h.proceso.clone());
     }
+    let pid = h.global(pid)?;
     TABLA.proceso(pid).or_else(|| TABLA.hilo(pid).map(|o| o.proceso.clone())).ok_or(Errno::ESRCH)
 }
 
 fn poner_grupo(h: &Hilo, pid: i32, grupo: i32) -> Res {
     let yo = &h.proceso;
-    let pid = if pid == 0 { yo.pid } else { pid };
-    let grupo = if grupo == 0 { pid } else { grupo };
     if grupo < 0 {
         return Err(Errno::EINVAL);
     }
+    let pid = if pid == 0 { yo.pid } else { h.global(pid)? };
+    let grupo = if grupo == 0 { pid } else { h.global(grupo).map_err(|_| Errno::EPERM)? };
     let p = TABLA.proceso(pid).ok_or(if TABLA.hilo(pid).is_some() { Errno::EINVAL } else { Errno::ESRCH })?;
     let sesion = yo.sesion.load(Ordering::SeqCst);
     if p.padre.load(Ordering::SeqCst) == yo.pid {
@@ -140,7 +141,7 @@ fn nueva_sesion(h: &Hilo) -> Res {
     // Se suelta sin el candado.
     let terminal = p.terminal.tomar().take();
     drop(terminal);
-    Ok(i64::from(p.pid))
+    Ok(i64::from(p.pid_visto))
 }
 
 /// `unshare`: deja de compartir lo que `clone` compartió.
@@ -164,14 +165,19 @@ fn separar(h: &Hilo, banderas: u64) -> Res {
             return Err(Errno::EINVAL);
         }
     }
-    let (credenciales, nuevos) = espacios::pedir(h, banderas, true)?;
+    let (credenciales, nuevos) = espacios::pedir(h, banderas)?;
+    let rutas = if banderas & clon::MONTAJES != 0 {
+        Some(espacios::rutas_aparte(h, &credenciales))
+    } else {
+        (banderas & clon::FS != 0).then(|| h.rutas().copiar())
+    };
     *h.credenciales.tomar() = credenciales;
     // Lo que tenía se suelta sin el candado.
     let viejos = core::mem::replace(&mut *h.datos.espacios.tomar(), nuevos);
     drop(viejos);
-    if banderas & clon::FS != 0 {
-        let copia = h.rutas().copiar();
-        *h.rutas.tomar() = copia;
+    if let Some(r) = rutas {
+        let viejas = core::mem::replace(&mut *h.rutas.tomar(), r);
+        drop(viejas);
     }
     if banderas & clon::ARCHIVOS != 0 {
         fin::separar_descriptores(h);
@@ -179,19 +185,11 @@ fn separar(h: &Hilo, banderas: u64) -> Res {
     Ok(0)
 }
 
-/// `setns`: no se entra en los espacios de otro.
-fn entrar_en(h: &Hilo, fd: i32, clase: u64) -> Res {
-    let abierto = h.descriptores().obtener(fd)?;
-    let es_proceso = crate::eventos::proceso_de(&*abierto.archivo).is_some();
-    let espacios = clon::ESPACIOS | clon::TIEMPO;
-    Err(if es_proceso && clase != 0 && clase & !espacios == 0 { Errno::EPERM } else { Errno::EINVAL })
-}
-
 fn lista_robusta(h: &Hilo, tid: i32, donde: u64, largo: u64) -> Res {
     let lista = if tid == 0 {
         h.lista_robusta.load(Ordering::Relaxed)
     } else {
-        let otro = TABLA.hilo(tid).ok_or(Errno::ESRCH)?;
+        let otro = TABLA.hilo(h.global(tid)?).ok_or(Errno::ESRCH)?;
         if !puede_ver(h, &otro.proceso) {
             return Err(Errno::EPERM);
         }
@@ -206,7 +204,7 @@ fn lista_robusta(h: &Hilo, tid: i32, donde: u64, largo: u64) -> Res {
 /// dan un orden para acomodarlos.
 fn comparar(h: &Hilo, a: &Args) -> Res {
     let hilo = |pid: u64| {
-        let pid = pid as i32;
+        let pid = h.global(pid as i32)?;
         TABLA.hilo(pid).or_else(|| TABLA.proceso(pid).and_then(|p| p.hilo_principal())).ok_or(Errno::ESRCH)
     };
     let (uno, dos) = (hilo(a[0])?, hilo(a[1])?);

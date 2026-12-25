@@ -72,10 +72,10 @@ impl Grupo {
     }
 
     /// `semid64_ds` (104 bytes).
-    fn crudo(&self, id: i32) -> [u64; 13] {
+    fn crudo(&self, h: &Hilo, id: i32) -> [u64; 13] {
         let d = self.datos.tomar();
         let mut r = [0u64; 13];
-        r[..6].copy_from_slice(&d.permisos.crudo(id));
+        r[..6].copy_from_slice(&d.permisos.crudo(h, id));
         r[6] = d.operado;
         r[8] = d.cambio;
         r[10] = d.semaforos.len() as u64;
@@ -257,7 +257,7 @@ pub fn semctl(h: &Hilo, id: i32, numero: i32, orden: i32, argumento: u64) -> Res
             if orden == STAT_INDICE {
                 g.permisos().comprobar(h, ipc::LEER)?;
             }
-            usuario::escribir(argumento, &g.crudo(real))?;
+            usuario::escribir(argumento, &g.crudo(h, real))?;
             return Ok(i64::from(real));
         }
         _ => {}
@@ -268,14 +268,14 @@ pub fn semctl(h: &Hilo, id: i32, numero: i32, orden: i32, argumento: u64) -> Res
     match orden {
         ipc::LEER_ESTADO => {
             g.permisos().comprobar(h, ipc::LEER)?;
-            usuario::escribir(argumento, &g.crudo(id))?;
+            usuario::escribir(argumento, &g.crudo(h, id))?;
             Ok(0)
         }
         ipc::FIJAR => {
             g.permisos().duenio(h)?;
             let crudo = usuario::leer::<[u64; 6]>(argumento)?;
             let mut d = g.datos.tomar();
-            d.permisos.fijar(&crudo);
+            d.permisos.fijar(h, &crudo)?;
             d.cambio = ipc::ahora();
             Ok(0)
         }
@@ -291,7 +291,7 @@ pub fn semctl(h: &Hilo, id: i32, numero: i32, orden: i32, argumento: u64) -> Res
             let s = uno(&g.datos.tomar())?;
             Ok(match orden {
                 VALOR => i64::from(s.valor),
-                PID => i64::from(s.pid),
+                PID => i64::from(h.visto(s.pid)),
                 ESPERAN_SUBIR => i64::from(s.esperan_subir),
                 _ => i64::from(s.esperan_cero),
             })

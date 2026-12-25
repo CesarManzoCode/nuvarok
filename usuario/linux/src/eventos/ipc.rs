@@ -16,6 +16,7 @@ use super::semaforos::Grupo;
 use crate::errno::{Errno, Res};
 use crate::hilo::Hilo;
 use crate::mundo::Mundo;
+use crate::procesos::espacios::{self, Dueno};
 
 pub const CREAR: u32 = 0o1000;
 pub const EXCLUSIVO: u32 = 0o2000;
@@ -59,22 +60,26 @@ impl Permisos {
         } else {
             self.modo
         };
-        if quiere & !bits & 7 == 0 || c.puede(CAP_IPC_OWNER) { Ok(()) } else { Err(Errno::EACCES) }
+        let puede = quiere & !bits & 7 == 0 || espacios::puede_sobre(&c, de_hilo(h).dueno.as_ref(), CAP_IPC_OWNER);
+        if puede { Ok(()) } else { Err(Errno::EACCES) }
     }
 
     /// Para cambiarlo o borrarlo.
     pub fn duenio(&self, h: &Hilo) -> Res<()> {
         let c = h.credenciales();
-        if c.euid == self.uid || c.euid == self.cuid || c.puede(CAP_SYS_ADMIN) { Ok(()) } else { Err(Errno::EPERM) }
+        let suyo = c.euid == self.uid || c.euid == self.cuid;
+        let puede = suyo || espacios::puede_sobre(&c, de_hilo(h).dueno.as_ref(), CAP_SYS_ADMIN);
+        if puede { Ok(()) } else { Err(Errno::EPERM) }
     }
 
     /// `ipc64_perm` (48 bytes).
-    pub fn crudo(&self, id: i32) -> [u64; 6] {
+    pub fn crudo(&self, h: &Hilo, id: i32) -> [u64; 6] {
+        let (uid, gid) = (|n| espacios::uid_visto(h, n), |n| espacios::gid_visto(h, n));
         let par = |a: u32, b: u32| u64::from(a) | u64::from(b) << 32;
         [
-            par(self.clave as u32, self.uid),
-            par(self.gid, self.cuid),
-            par(self.cgid, self.modo),
+            par(self.clave as u32, uid(self.uid)),
+            par(gid(self.gid), uid(self.cuid)),
+            par(gid(self.cgid), self.modo),
             u64::from(id as u32 & 0xffff),
             0,
             0,
@@ -82,10 +87,12 @@ impl Permisos {
     }
 
     /// `IPC_SET`: toma dueño, grupo y permisos de un `ipc64_perm`.
-    pub fn fijar(&mut self, crudo: &[u64]) {
-        self.uid = (crudo[0] >> 32) as u32;
-        self.gid = crudo[1] as u32;
+    pub fn fijar(&mut self, h: &Hilo, crudo: &[u64]) -> Res<()> {
+        let uid = espacios::uid_global(h, (crudo[0] >> 32) as u32)?;
+        let gid = espacios::gid_global(h, crudo[1] as u32)?;
+        (self.uid, self.gid) = (uid, gid);
         self.modo = self.modo & !0o777 | (crudo[2] >> 32) as u32 & 0o777;
+        Ok(())
     }
 }
 
@@ -159,6 +166,7 @@ impl<T: Objeto> Tabla<T> {
 pub struct Espacio {
     /// El de `/proc/<pid>/ns/ipc`; 0 = el de una distribución.
     pub numero: u64,
+    pub dueno: Dueno,
     pub memorias: Tabla<Segmento>,
     pub semaforos: Tabla<Grupo>,
     pub mensajes: Tabla<Buzon>,
@@ -168,12 +176,12 @@ pub struct Espacio {
 static AISLADOS: Mutex<Vec<Weak<Espacio>>> = Mutex::new(Vec::new());
 
 impl Espacio {
-    fn nuevo(numero: u64) -> Arc<Espacio> {
-        Arc::new(Espacio { numero, memorias: Tabla::nueva(), semaforos: Tabla::nueva(), mensajes: Tabla::nueva() })
+    fn nuevo(numero: u64, dueno: Dueno) -> Arc<Espacio> {
+        Arc::new(Espacio { numero, dueno, memorias: Tabla::nueva(), semaforos: Tabla::nueva(), mensajes: Tabla::nueva() })
     }
 
-    pub fn aislado(numero: u64) -> Arc<Espacio> {
-        let e = Espacio::nuevo(numero);
+    pub fn aislado(numero: u64, dueno: Dueno) -> Arc<Espacio> {
+        let e = Espacio::nuevo(numero, dueno);
         let mut v = AISLADOS.tomar();
         v.retain(|x| x.strong_count() != 0);
         v.push(Arc::downgrade(&e));
@@ -209,7 +217,7 @@ pub fn de(mundo: &Arc<Mundo>) -> Arc<Espacio> {
     ESPACIOS
         .tomar()
         .entry(Arc::as_ptr(mundo) as usize)
-        .or_insert_with(|| Espacio::nuevo(0))
+        .or_insert_with(|| Espacio::nuevo(0, None))
         .clone()
 }
 

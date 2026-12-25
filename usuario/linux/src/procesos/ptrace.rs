@@ -155,6 +155,8 @@ struct Ido {
     grupo: i32,
     estado: i32,
     uid: u32,
+    /// Donde sigue teniendo número hasta que lo recojan, si era un hilo suelto.
+    espacio: Option<Arc<super::espacios::EspacioPid>>,
 }
 
 static IDOS: Mutex<Vec<Ido>> = Mutex::new(Vec::new());
@@ -251,6 +253,11 @@ fn detener(h: &Hilo, clase: Clase, estado: i32, info: Info) -> i32 {
         }
     }
     senal
+}
+
+/// El número `tid` como lo ve quien sigue a `h`.
+fn visto_por_el_trazador(h: &Hilo, tid: i32) -> u64 {
+    proceso_del_trazador(h).map_or(tid, |p| p.visto(tid)) as u64
 }
 
 fn avisar_suceso(h: &Hilo, cual: u32, mensaje: u64) {
@@ -512,7 +519,7 @@ pub fn hijo_nacido(padre: &Hilo, tid_hijo: i32, banderas: u64, senal_salida: i32
         d.trazador.is_some() && d.opciones & 1 << cual != 0 && banderas & CLONE_UNTRACED == 0
     };
     if toca {
-        avisar_suceso(padre, cual, tid_hijo as u64);
+        avisar_suceso(padre, cual, visto_por_el_trazador(padre, tid_hijo));
     }
 }
 
@@ -523,7 +530,7 @@ pub fn vfork_hecho(padre: &Hilo, tid_hijo: i32) {
         d.trazador.is_some() && d.opciones & opcion::VFORK_DONE != 0
     };
     if toca {
-        avisar_suceso(padre, suceso::VFORK_DONE, tid_hijo as u64);
+        avisar_suceso(padre, suceso::VFORK_DONE, visto_por_el_trazador(padre, tid_hijo));
     }
 }
 
@@ -559,7 +566,8 @@ pub fn al_morir_hilo(h: &Hilo, estado: i32) {
         // El líder seguido por su padre lo recoge el `wait` de siempre.
         if h.tid != h.proceso.pid || h.proceso.padre.load(Ordering::SeqCst) != t.pid {
             let grupo = h.proceso.grupo.load(Ordering::SeqCst);
-            IDOS.tomar().push(Ido { trazador: t.pid, tid: h.tid, grupo, estado, uid });
+            let espacio = h.proceso.espacio.clone().filter(|_| h.tid != h.proceso.pid);
+            IDOS.tomar().push(Ido { trazador: t.pid, tid: h.tid, grupo, estado, uid, espacio });
             let (cod, valor) = if estado & 0x7f == 0 { (hijo::SALIO, estado >> 8) } else { (hijo::MATADO, estado & 0x7f) };
             avisar_proceso(&t, h.tid, uid, cod, valor);
         }
@@ -591,9 +599,15 @@ pub fn al_morir_hilo(h: &Hilo, estado: i32) {
     senales::al_morir_hilo(h);
 }
 
+/// El final del hilo `tid` espera a quien lo seguía.
+pub fn espera_final(tid: i32) -> bool {
+    IDOS.tomar().iter().any(|i| i.tid == tid)
+}
+
 /// Lo que `wait4` y `waitid` recogen de un seguido.
 pub struct Recogido {
-    pub tid: i32,
+    /// Su número como lo ve quien lo recoge.
+    pub visto: i32,
     pub estado: i32,
     pub uid: u32,
 }
@@ -606,9 +620,12 @@ pub fn recoger(h: &Hilo, quien: &dyn Fn(i32, i32) -> bool, consumir: bool) -> Op
     {
         let mut idos = IDOS.tomar();
         if let Some(n) = idos.iter().position(|i| i.trazador == mio && quien(i.tid, i.grupo)) {
-            let r = Recogido { tid: idos[n].tid, estado: idos[n].estado, uid: idos[n].uid };
+            let r = Recogido { visto: h.visto(idos[n].tid), estado: idos[n].estado, uid: idos[n].uid };
             if consumir {
-                idos.remove(n);
+                let ido = idos.remove(n);
+                if let Some(e) = &ido.espacio {
+                    e.olvidar(ido.tid);
+                }
             }
             return Some(r);
         }
@@ -629,7 +646,7 @@ pub fn recoger(h: &Hilo, quien: &dyn Fn(i32, i32) -> bool, consumir: bool) -> Op
                 }
             };
             if let Some(estado) = estado {
-                return Some(Recogido { tid: t.tid, estado, uid: t.credenciales().uid });
+                return Some(Recogido { visto: h.visto(t.tid), estado, uid: t.credenciales().uid });
             }
         }
     }
@@ -672,7 +689,7 @@ pub fn atender(h: &Hilo, _n: u64, a: &Args) -> Res {
         pedir::TRACEME => seguirme(h),
         pedir::ATTACH | pedir::SEIZE => atar(h, pid, dir, dato, pedido == pedir::SEIZE),
         _ => {
-            let t = TABLA.hilo(pid).ok_or(Errno::ESRCH)?;
+            let t = TABLA.hilo(h.global(pid)?).ok_or(Errno::ESRCH)?;
             if !proceso_del_trazador(&t).is_some_and(|p| p.pid == h.proceso.pid) {
                 return Err(Errno::ESRCH);
             }
@@ -698,7 +715,7 @@ fn atar(h: &Hilo, pid: i32, dir: u64, opciones: u64, con_seize: bool) -> Res {
     if con_seize && (dir != 0 || opciones & !(opcion::TODAS as u64) != 0) {
         return Err(Errno::EIO);
     }
-    let t = TABLA.hilo(pid).ok_or(Errno::ESRCH)?;
+    let t = TABLA.hilo(h.global(pid)?).ok_or(Errno::ESRCH)?;
     if t.proceso.pid == h.proceso.pid || t.proceso.es_zombi() {
         return Err(Errno::EPERM);
     }
@@ -707,7 +724,8 @@ fn atar(h: &Hilo, pid: i32, dir: u64, opciones: u64, con_seize: bool) -> Res {
         && [o.gid, o.egid, o.sgid].iter().all(|g| *g == c.gid)
         && t.proceso.volcable.load(Ordering::SeqCst) != 0;
     // CAP_SYS_PTRACE.
-    if !(igual && super::espacios::alcanza(&c, &o)) && !c.puede(19) || !super::landlock::alcanza(h, &t) {
+    let puede = igual && super::espacios::alcanza(&c, &o) || super::espacios::puede_sobre(&c, o.espacio.as_ref(), 19);
+    if !puede || !super::landlock::alcanza(h, &t) {
         return Err(Errno::EPERM);
     }
     {

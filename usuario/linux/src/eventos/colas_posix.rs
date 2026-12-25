@@ -63,10 +63,10 @@ struct Abierta {
 }
 
 impl Archivo for Abierta {
-    fn leer(&self, _h: &Hilo, posicion: u64, d: &mut Destino<'_>, _espera: bool) -> Res<usize> {
+    fn leer(&self, h: &Hilo, posicion: u64, d: &mut Destino<'_>, _espera: bool) -> Res<usize> {
         let texto = {
             let g = self.mq.datos.tomar();
-            let (senal, pid) = g.aviso.as_ref().map_or((0, 0), |a| (a.senal, a.pid));
+            let (senal, pid) = g.aviso.as_ref().map_or((0, 0), |a| (a.senal, h.visto(a.pid)));
             alloc::format!("QSIZE:{:<10} NOTIFY:{:<5} SIGNO:{:<5} NOTIFY_PID:{:<6}\n", g.bytes, 0, senal, pid)
         };
         let desde = usize::try_from(posicion).unwrap_or(usize::MAX).min(texto.len());

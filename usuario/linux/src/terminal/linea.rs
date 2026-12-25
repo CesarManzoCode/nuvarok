@@ -1207,7 +1207,7 @@ impl Terminal {
             }
             io::TIOCGPGRP => {
                 de_control()?;
-                usuario::escribir(arg, &self.grupo_frente())?;
+                usuario::escribir(arg, &p.visto(self.grupo_frente()))?;
             }
             io::TIOCSPGRP => {
                 if !self.controla(p) {
@@ -1218,6 +1218,7 @@ impl Terminal {
                 if grupo < 0 {
                     return Err(Errno::EINVAL);
                 }
+                let grupo = p.global(grupo).ok_or(Errno::ESRCH)?;
                 let miembros = TABLA.del_grupo(grupo);
                 let Some(uno) = miembros.first() else { return Err(Errno::ESRCH) };
                 if uno.sesion.load(Ordering::Relaxed) != p.sesion.load(Ordering::Relaxed) {
@@ -1232,7 +1233,7 @@ impl Terminal {
                 if sesion == 0 {
                     return Err(Errno::ENOTTY);
                 }
-                usuario::escribir(arg, &sesion)?;
+                usuario::escribir(arg, &p.visto(sesion))?;
             }
             io::TIOCSTI => {
                 // Como un Linux con `dev.tty.legacy_tiocsti` apagado.

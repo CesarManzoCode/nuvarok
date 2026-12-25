@@ -191,7 +191,7 @@ struct Tramo {
     raiz: Vec<u8>,
 }
 
-/// Lo que se comprueba: su camino hasta la raíz de la distribución, atravesando
+/// Lo que se comprueba: su camino hasta la raíz de su espacio, atravesando
 /// los montajes, y quién es si no es un directorio.
 struct Camino {
     tramos: Vec<Tramo>,
@@ -200,11 +200,12 @@ struct Camino {
 
 impl Camino {
     /// `None` si no está en el árbol (tuberías, `memfd`): eso no se restringe.
-    fn nuevo(h: &Hilo, lugar: &Lugar, estado: Option<&Estado>) -> Option<Camino> {
+    fn nuevo(lugar: &Lugar, estado: Option<&Estado>) -> Option<Camino> {
         let mut lugar = lugar.clone();
         lugar.corregir();
         let mut m = lugar.montaje?;
-        let lista = h.proceso.mundo.montajes.foto().0;
+        // Los del espacio donde está; lo que ya se desmontó solo tiene el suyo.
+        let lista = m.conjunto.upgrade().map(|c| c.foto().0).unwrap_or_default();
         let mut ruta = lugar.ruta;
         let mut tramos = Vec::new();
         for _ in 0..=lista.len() {
@@ -285,7 +286,7 @@ impl Dominio {
 /// `EACCES` si el dominio no permite todo lo pedido en `lugar`. `estado` es el
 /// suyo; sin él, se trata como un directorio o algo que todavía no existe.
 pub fn exigir(h: &Hilo, d: &Dominio, lugar: &Lugar, estado: Option<&Estado>, pedidos: u64) -> Res<()> {
-    let Some(c) = Camino::nuevo(h, lugar, estado) else { return Ok(()) };
+    let Some(c) = Camino::nuevo(lugar, estado) else { return Ok(()) };
     if d.permitidos(h, &c, pedidos) == pedidos { Ok(()) } else { Err(Errno::EACCES) }
 }
 
@@ -313,7 +314,7 @@ pub fn para_abrir(banderas: u32, directorio: bool) -> u64 {
 /// tenga.
 pub fn anotar(h: &Hilo, d: &Dominio, a: &Abierto, lugar: &Lugar, estado: Option<&Estado>) {
     const DESPUES: u64 = en_archivo::TRUNCAR | en_archivo::CONTROLAR;
-    let Some(c) = Camino::nuevo(h, lugar, estado) else { return };
+    let Some(c) = Camino::nuevo(lugar, estado) else { return };
     a.negar(DESPUES & !d.permitidos(h, &c, DESPUES));
 }
 
@@ -383,7 +384,7 @@ impl Traslado<'_> {
     /// En su directorio nuevo no puede ganar ningún permiso, en ninguna capa.
     fn gana(&self, h: &Hilo, d: &Dominio) -> bool {
         let cuales = if self.estado.es(modo::DIRECTORIO) { en_archivo::TODOS } else { en_archivo::DE_ARCHIVO };
-        let (Some(aqui), Some(alla)) = (Camino::nuevo(h, &self.de, Some(self.estado)), Camino::nuevo(h, self.a, None)) else {
+        let (Some(aqui), Some(alla)) = (Camino::nuevo(&self.de, Some(self.estado)), Camino::nuevo(self.a, None)) else {
             return false;
         };
         d.capas.iter().filter(|c| c.manejados.archivos != 0).any(|c| {
@@ -514,7 +515,7 @@ pub fn al_enchufe_abstracto(h: &Hilo, otro: Option<&Dominio>) -> Res<()> {
 pub fn al_enchufe_en(h: &Hilo, lugar: &Lugar, estado: Option<&Estado>, otro: Option<&Dominio>) -> Res<()> {
     let Some(d) = de_archivos(h) else { return Ok(()) };
     let que = en_archivo::CONECTAR_ENCHUFE;
-    let Some(c) = Camino::nuevo(h, lugar, estado) else { return Ok(()) };
+    let Some(c) = Camino::nuevo(lugar, estado) else { return Ok(()) };
     let negado = |(i, capa): (usize, &Arc<Capa>)| {
         capa.manejados.archivos & que != 0 && !d.dentro_de(i, otro) && capa.permitidos(h, &c, que) == 0
     };

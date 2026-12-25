@@ -141,9 +141,7 @@ fn procesadores(a: &mut Arbol) {
     }
 }
 
-fn cgroup(a: &mut Arbol) {
-    let c = a.rama("fs/cgroup");
-    c.fijar_volumen(magia::CGROUP2);
+fn cgroup(c: &mut Arbol) {
     for (nombre, texto) in [
         ("cgroup.controllers", ""),
         ("cgroup.subtree_control", ""),
@@ -156,14 +154,21 @@ fn cgroup(a: &mut Arbol) {
     }
     c.poner(
         "cgroup.procs",
-        NodoV::texto(0o444, |_| {
+        NodoV::texto(0o444, |h| {
             let mut s = String::new();
-            for p in crate::proceso::TABLA.todos() {
-                let _ = writeln!(s, "{}", p.pid);
+            for n in crate::proceso::TABLA.todos().iter().map(|p| h.visto(p.pid)).filter(|n| *n != 0) {
+                let _ = writeln!(s, "{n}");
             }
             Ok(s.into_bytes())
         }),
     );
+}
+
+/// La raíz de un `cgroup2` montado aparte.
+pub fn raiz_cgroup() -> NodoV {
+    let mut a = Arbol::default();
+    cgroup(&mut a);
+    NodoV::carpeta(a.entradas(), 0o555).en_volumen(magia::CGROUP2)
 }
 
 pub fn raiz() -> NodoV {
@@ -183,7 +188,9 @@ pub fn raiz() -> NodoV {
     fijo(&mut a, &format!("{gigantes}/use_zero_page"), 0);
     // Desde aquí no se suspende: la lista de estados va vacía.
     fijo(&mut a, "power/state", "");
-    cgroup(&mut a);
+    let grupos = a.rama("fs/cgroup");
+    grupos.fijar_volumen(magia::CGROUP2);
+    cgroup(grupos);
     let entradas: BTreeMap<Vec<u8>, NodoV> = a.entradas();
     NodoV::carpeta(entradas, 0o555).en_volumen(magia::SYS)
 }

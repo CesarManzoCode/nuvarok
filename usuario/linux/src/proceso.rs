@@ -13,6 +13,7 @@ use biblioteca::tiempo::Instante;
 use crate::espera::Cola;
 use crate::hilo::Hilo;
 use crate::mundo::Mundo;
+use crate::procesos::espacios::EspacioPid;
 use crate::senales::{Acciones, Pendientes};
 use crate::sistema::{Limites, RelojesProceso};
 use crate::terminal::Terminal;
@@ -46,6 +47,9 @@ pub struct ContadoresEs {
 
 pub struct Proceso {
     pub pid: i32,
+    /// Su espacio de procesos (`None` = el de la distribución) y su número en él.
+    pub espacio: Option<Arc<EspacioPid>>,
+    pub pid_visto: i32,
     pub mundo: Arc<Mundo>,
     pub padre: AtomicI32,
     pub grupo: AtomicI32,
@@ -99,7 +103,9 @@ pub struct Proceso {
 
 /// Lo que cambia de un proceso nuevo a otro.
 pub struct Partes {
+    /// Con número ya en `espacio`.
     pub pid: i32,
+    pub espacio: Option<Arc<EspacioPid>>,
     pub mundo: Arc<Mundo>,
     pub padre: i32,
     pub grupo: i32,
@@ -117,6 +123,8 @@ impl Proceso {
     pub fn nuevo(p: Partes) -> Arc<Proceso> {
         Arc::new(Proceso {
             pid: p.pid,
+            pid_visto: p.espacio.as_ref().map_or(p.pid, |e| e.visto(p.pid)),
+            espacio: p.espacio,
             mundo: p.mundo,
             padre: AtomicI32::new(p.padre),
             grupo: AtomicI32::new(p.grupo),
@@ -153,6 +161,16 @@ impl Proceso {
             uid_inicio: AtomicU32::new(u32::MAX),
             es: ContadoresEs::default(),
         })
+    }
+
+    /// Cómo ve este proceso el número `global`; 0 si no lo ve.
+    pub fn visto(&self, global: i32) -> i32 {
+        self.espacio.as_ref().map_or(global, |e| e.visto(global))
+    }
+
+    /// Qué número es el que este proceso llama `visto`; `None` si ninguno.
+    pub fn global(&self, visto: i32) -> Option<i32> {
+        self.espacio.as_ref().map_or(Some(visto), |e| e.global(visto))
     }
 
     pub fn es_zombi(&self) -> bool {
@@ -208,8 +226,11 @@ impl TablaProcesos {
     }
 
     pub fn quitar(&self, pid: i32) {
-        self.procesos.tomar().remove(&pid);
+        let p = self.procesos.tomar().remove(&pid);
         crate::procesos::informe::olvidar(pid);
+        if let Some(p) = p {
+            self.soltar_numeros(&p);
+        }
     }
 
     /// Lo saca quien lo recoge. `false`: otro lo recogió antes.
@@ -220,7 +241,24 @@ impl TablaProcesos {
             procesos.remove(&p.pid);
             crate::procesos::informe::olvidar(p.pid);
         }
+        drop(procesos);
+        if esta {
+            self.soltar_numeros(p);
+        }
         esta
+    }
+
+    /// `p` salió de la tabla: los números que ya nadie usa dejan su espacio.
+    fn soltar_numeros(&self, p: &Proceso) {
+        let Some(e) = &p.espacio else { return };
+        for n in [p.pid, p.grupo.load(Ordering::Relaxed), p.sesion.load(Ordering::Relaxed)] {
+            let usado = self.procesos.tomar().values().any(|q| {
+                q.pid == n || q.grupo.load(Ordering::Relaxed) == n || q.sesion.load(Ordering::Relaxed) == n
+            });
+            if !usado {
+                e.olvidar(n);
+            }
+        }
     }
 
     pub fn agregar_hilo(&self, h: &Arc<Hilo>) {

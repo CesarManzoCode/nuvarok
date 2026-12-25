@@ -1390,12 +1390,12 @@ pub fn puede_ver(h: &Hilo, p: &Proceso) -> bool {
     if principal.as_ref().is_some_and(|o| !crate::procesos::landlock::alcanza(h, o)) {
         return false;
     }
-    if yo.puede(RASTREAR) {
+    let Some(otro) = principal.map(|o| o.credenciales()) else {
+        return yo.puede(RASTREAR);
+    };
+    if crate::procesos::espacios::puede_sobre(&yo, otro.espacio.as_ref(), RASTREAR) {
         return true;
     }
-    let Some(otro) = principal.map(|o| o.credenciales()) else {
-        return false;
-    };
     let mismo = [otro.uid, otro.euid, otro.suid].iter().all(|u| *u == yo.uid) && [otro.gid, otro.egid, otro.sgid].iter().all(|g| *g == yo.gid);
     mismo && crate::procesos::espacios::alcanza(&yo, &otro) && p.volcable.load(Ordering::Relaxed) == 1
 }
@@ -1410,7 +1410,7 @@ fn entre_procesos(h: &Hilo, a: &Args, escribir: bool) -> Res {
         return Err(Errno::EINVAL);
     }
     let ajenos = usuario::leer_lista::<[u64; 2]>(remotos, cuantos_remotos as usize)?;
-    let otro = TABLA.hilo(pid as i32).ok_or(Errno::ESRCH)?;
+    let otro = TABLA.hilo(h.global(pid as i32)?).ok_or(Errno::ESRCH)?;
     if !puede_ver(h, &otro.proceso) {
         return Err(Errno::EPERM);
     }

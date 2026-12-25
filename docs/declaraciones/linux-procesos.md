@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/procesos.rs, usuario/linux/src/procesos/, usuario/linux/src/memoria.rs, usuario/linux/src/memoria/, usuario/linux/src/hilo.rs, usuario/linux/src/proceso.rs
 depende_de: [biblioteca, comun, llamadas, memoria, linux-sistema, linux-archivos, linux-red]
 decisiones: [D-011, D-021, D-029, D-031, D-035, D-059]
-errores: [E-308, E-309]
+errores: [E-308, E-309, E-313, E-314]
 zonas_protegidas:
   - ruta: usuario/linux/src/procesos/copia.rs#copiar
     huella: ""
@@ -41,8 +41,19 @@ zonas_protegidas:
   - Mirar dentro de otro proceso (`ptrace`, su memoria, `pidfd_getfd`, lo privado de `/proc`) solo hacia el mismo dominio o uno de más adentro.
   - Las banderas de registro se aceptan sin efecto: no hay auditoría.
 - El setuid y setgid de un archivo valen para quien ya es root o abre el sudo al ejecutar `sudo` o `su` (`linux-sistema`, [E-309](../errores/E-309.md)); a los demás se les ignora.
-- Espacios de nombres (`espacios.rs`), con `clone`, `clone3` y `unshare`: de usuario, de red y de comunicación. El de usuario da todas las capacidades sobre él y ninguna sobre la distribución; su mapa admite un solo renglón, el de quien lo creó con su mismo número (los identificadores no se traducen), y `setuid` y `setgid` de un archivo no valen dentro. Con él, `chroot` sin ser root.
-- Los demás espacios dan `EPERM`. `unshare(CLONE_NEWPID)` se acepta, pero después crear un proceso da `ENOMEM`, como en uno cuyo primer proceso ya murió. `setns` no entra en ninguno.
+- Espacios de nombres (`espacios.rs`), los ocho, con `clone`, `clone3`, `unshare` y `setns` ([E-314](../errores/E-314.md); 2026-12-24, escrito, sin probar en la máquina real): de usuario, montajes ([linux-archivos](linux-archivos.md)), procesos, red, comunicación, nombre de la máquina, grupos de control y tiempo. Cada uno tiene dueño, el espacio de usuario en que se creó: manda sobre él quien tenga la capacidad ahí (`espacios::puede_sobre`).
+- Espacio de usuario: da todas las capacidades sobre él y ninguna sobre la distribución. Sus mapas admiten hasta 340 renglones; `setuid` y `setgid` de un archivo no valen dentro. Con él, `chroot` sin ser root.
+  - Por dentro cada usuario y grupo tiene un solo número, el de la distribución; se traduce al darlo al programa o recibirlo (`uid_visto`, `uid_global` y los de grupo).
+- `setns` (`entrar.rs`) entra por un descriptor de `/proc/<pid>/ns` o por un `pidfd` con varios a la vez, todo o nada. A los de otra distribución, `EPERM`. Un espacio se sostiene abierto o enlazándolo con `mount`.
+- Tiempo: los desfases de `CLOCK_MONOTONIC` y `CLOCK_BOOTTIME` se fijan en `timens_offsets` antes de que entre nadie; valen también en el vDSO.
+- Lo que falta:
+  - Con `CAP_DAC_OVERRIDE` de un espacio de usuario no se pasan los permisos de los archivos del disco: decide `archivos` con la identidad de fuera.
+  - Dentro de un espacio de usuario, pasar a otro usuario de su mapa da `EPERM` si quien lo pide no tenía la conexión de root.
+  - Los grupos de control son solo la raíz (`0::/`), sin límites ni subgrupos.
+- Espacio de procesos ([E-313](../errores/E-313.md); 2026-12-24, escrito, sin probar en la máquina real): cuenta propia desde el 1, uno dentro de otro hasta 32. Con `clone` nace en él el hijo; con `unshare`, los hijos que siguen.
+  - Dentro de la personalidad cada proceso, hilo, grupo y sesión tiene un solo número, el de la distribución (`pid`, `tid`). `Proceso::visto` y `Proceso::global` lo traducen al darlo al programa o recibirlo de él: llamadas, señales, credenciales de enchufes, candados, terminales y la palabra de los futex con dueño.
+  - El primero no recibe desde dentro lo que no atiende, ni `SIGKILL`; recoge a los huérfanos, y al morir mueren todos los demás y ya no nace nadie (`ENOMEM`). El padre lo ve terminado sin esperar a que los demás acaben.
+  - Un `/proc` muestra los números del espacio de quien lo montó; el de la distribución, los de fuera. `NSpid` da los de cada espacio.
 - `Ctrl+T` en una terminal en modo canónico escribe en ella qué hace cada proceso de su sesión (`informe.rs`): la llamada en que está su hilo principal, desde cuándo y sobre qué descriptores, cuántos hilos hay en cada llamada, qué tiene en la pantalla y qué llamadas pidió que no existen.
 - Lo que no existe contesta como un Linux sin eso: `CLONE_INTO_CGROUP` `EOPNOTSUPP`, `MAP_HUGETLB` `ENOMEM`, elegir el número de un proceso `EPERM`, `kcmp` de epoll `EOPNOTSUPP`.
 - `rseq` se registra con `cpu_id` sin iniciar: el núcleo no dice cuándo cambia de procesador a un hilo, y así las bibliotecas toman su camino normal. Una sección marcada se aborta si la corta una señal o una expulsión.
@@ -69,6 +80,8 @@ Los topes y el azar de `carga` y `zonas`, lo que `prctl` solo guarda y devuelve,
 - La tabla de descriptores compartida se separa sin cerrar nada (`separar_descriptores`): cerrar soltaría los candados de archivo del proceso.
 
 - `Credenciales::puede` es siempre sobre la distribución y dentro de un espacio de usuario da falso; solo lo que es del propio espacio pregunta `puede_en_su_espacio`. Cambiar una por otra deja que un programa aislado mande fuera.
+- Un número que llega de un programa pasa por `global` antes de buscarse en `TABLA`, y uno que se le da, por `visto`; el de un hijo se traduce antes de recogerlo, porque después ya no nombra a nadie.
+- Lo mismo con usuarios y grupos: por `uid_global` o `gid_global` al entrar y `uid_visto` o `gid_visto` al salir.
 - Quien mira dentro de otro proceso (`ptrace`, su memoria, lo privado de `/proc`) pasa también por `espacios::alcanza` y `landlock::alcanza`.
 
 ## Pruebas

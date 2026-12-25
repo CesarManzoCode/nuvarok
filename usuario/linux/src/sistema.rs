@@ -12,6 +12,8 @@ pub mod vdso;
 
 pub use llamadas::atender;
 
+use crate::procesos::espacios::Id;
+
 /// Credenciales de un hilo. Se cambian poniendo unas nuevas, nunca editándolas.
 #[derive(Clone)]
 pub struct Credenciales {
@@ -49,6 +51,14 @@ impl Credenciales {
     /// un espacio de usuario aparte no cuentan.
     pub fn puede(&self, n: u32) -> bool {
         self.espacio.is_none() && self.puede_en_su_espacio(n)
+    }
+
+    /// Como `puede`, sobre un archivo de ese dueño y grupo: en un espacio de
+    /// usuario aparte cuentan las suyas si los dos están en su mapa. Vale para los
+    /// sistemas en memoria; los permisos del disco los decide `archivos`.
+    pub fn puede_con(&self, n: u32, dueno: u32, grupo: u32) -> bool {
+        self.puede_en_su_espacio(n)
+            && self.espacio.as_ref().is_none_or(|e| e.visto(Id::Uid, dueno).is_some() && e.visto(Id::Gid, grupo).is_some())
     }
 
     /// Tiene efectiva la capacidad `n` sobre lo que es de su espacio de usuario.

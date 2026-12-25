@@ -26,6 +26,7 @@ use crate::memoria::EspacioLinux;
 use crate::memoria::llamadas::{Pedido, mapa};
 use crate::memoria::zonas::{GUARDA_PILA, MINIMA, PAGINA, TOPE, prot};
 use crate::proceso::TABLA;
+use crate::procesos::espacios::{Id, id_visto};
 use crate::senales::{self, SenalesHilo, num};
 use crate::sistema::{Credenciales, identidad, limite, sudo, vdso};
 use crate::usuario::{self, Destino, FIN};
@@ -563,8 +564,10 @@ pub fn preparar(
         let mut zonas = m.zonas.tomar();
         (zonas.monticulo_inicio, zonas.monticulo_fin) = (monticulo, monticulo);
     }
-    let sysinfo = vdso::mapear(&m).ok();
+    let con_desfase = h.datos.espacios.tomar().tiempo_hijos.is_some();
+    let sysinfo = vdso::mapear(&m, con_desfase).ok();
 
+    let visto = |cual, id| u64::from(id_visto(nuevas.espacio.as_ref(), cual, id));
     let mut auxiliar: Vec<(u64, u64)> = Vec::with_capacity(24);
     if let Some(v) = sysinfo {
         auxiliar.push((33, v));
@@ -580,10 +583,10 @@ pub fn preparar(
         (7, base_interprete),
         (8, 0),
         (9, entrada_programa),
-        (11, u64::from(nuevas.uid)),
-        (12, u64::from(nuevas.euid)),
-        (13, u64::from(nuevas.gid)),
-        (14, u64::from(nuevas.egid)),
+        (11, visto(Id::Uid, nuevas.uid)),
+        (12, visto(Id::Uid, nuevas.euid)),
+        (13, visto(Id::Gid, nuevas.gid)),
+        (14, visto(Id::Gid, nuevas.egid)),
         (23, u64::from(seguro)),
         // Nada que un programa pueda usar sin CPUID (`FSGSBASE` está apagado).
         (26, 0),
@@ -730,6 +733,8 @@ pub fn vestir(h: &Arc<Hilo>, i: Imagen) {
     }
     *h.memoria.tomar() = i.memoria;
     *h.credenciales.tomar() = i.credenciales;
+    // Su memoria ya se armó para esa hora (`preparar`).
+    let _ = h.datos.espacios.tomar().entrar_en_tiempo();
     *h.nombre.tomar() = i.nombre;
     *h.rseq.tomar() = None;
     *h.reinicio.tomar() = None;
@@ -782,6 +787,9 @@ fn volverse_principal(h: &Arc<Hilo>) -> Arc<Hilo> {
     nuevo.datos.holgura.store(h.datos.holgura.load(Ordering::Relaxed), Ordering::Relaxed);
     *p.hilos.tomar() = alloc::vec![nuevo.clone()];
     TABLA.quitar_hilo(h.tid);
+    if let Some(e) = &p.espacio {
+        e.olvidar(h.tid);
+    }
     TABLA.agregar_hilo(&nuevo);
     if h.debe_morir() || p.saliendo.tomar().is_some() {
         // Lo mandaron terminar mientras cambiaba de nombre.
