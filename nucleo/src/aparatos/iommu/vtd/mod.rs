@@ -82,6 +82,11 @@ pub fn activa() -> bool {
     !unidades().is_empty()
 }
 
+/// Registros de cada unidad (inicio, último byte).
+pub(super) fn registros_fisicos() -> Vec<(u64, u64)> {
+    unidades().iter().map(|u| (u.base_fisica, u.base_fisica.saturating_add(u.largo - 1))).collect()
+}
+
 /// `true` si `[base, fin)` toca los registros de alguna unidad.
 pub fn toca_registros(base: u64, fin: u64) -> bool {
     unidades().iter().any(|u| u.base_fisica < fin && base < u.base_fisica.saturating_add(u.largo))
@@ -567,7 +572,7 @@ pub fn apagar() {
     }
     // Sin traducción, un aparato que siguiera escribiría en direcciones de bus
     // como si fueran físicas.
-    for f in super::super::funciones().iter().filter(|f| f.tipo_cabecera == 0 && cubre(f)) {
+    for f in super::super::funciones().filter(|f| f.tipo_cabecera == 0 && cubre(f)) {
         let c = ecam::leer16(f.direccion, reg::COMANDO);
         if c != 0xFFFF && c & comando::BUS_MAESTRO != 0 {
             ecam::escribir16(f.direccion, reg::COMANDO, c & !comando::BUS_MAESTRO);

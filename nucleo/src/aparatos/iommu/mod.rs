@@ -298,7 +298,7 @@ pub fn mismo_solicitante(f: &Funcion, g: &Funcion) -> bool {
 fn anotar_compartidos(funciones: &mut [Funcion]) {
     for i in 0..funciones.len() {
         let comparte = funciones.iter().enumerate().any(|(j, g)| j != i && mismo_solicitante(&funciones[i], g));
-        funciones[i].comparte_solicitante = comparte;
+        funciones[i].fijar_comparte(comparte);
     }
 }
 
@@ -315,7 +315,7 @@ fn alias_por_topologia<'a>(ancestros: impl Iterator<Item = &'a Funcion>) -> Opti
     let mut alias = None;
     for puente in ancestros {
         if puente.caps.pcie.is_some() && puente.caps.tipo_puerto == PCIE_A_PCI {
-            if let Some((secundario, _)) = puente.buses_puente {
+            if let Some((secundario, _)) = puente.buses_puente() {
                 alias = Some(u16::from(secundario) << 8);
             }
         } else if puente.caps.pcie.is_none() {
@@ -399,4 +399,14 @@ fn vaciar_cache(virtual_: u64, largo: u64) {
     }
     // SEGURIDAD: barrera de memoria sin efectos sobre el estado del programa.
     unsafe { core::arch::asm!("mfence", options(nostack, preserves_flags)) };
+}
+
+// --- Funciones que llegan después del arranque -----------------------------------------------
+
+/// Direcciones físicas de los registros de las unidades (inicio, último
+/// byte): ahí no va ningún BAR.
+pub(super) fn registros_fisicos() -> Vec<(u64, u64)> {
+    let mut v = amd::registros_fisicos();
+    v.extend(vtd::registros_fisicos());
+    v
 }

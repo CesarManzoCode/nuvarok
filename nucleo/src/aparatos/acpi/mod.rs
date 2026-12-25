@@ -550,7 +550,7 @@ fn del_sistema(base: u64, fin: u64) -> Option<&'static str> {
         return Some("una IOMMU");
     }
     let en_bar = funciones().iter().any(|f| {
-        f.bars[..f.cantidad_bars()]
+        f.bars()[..f.cantidad_bars()]
             .iter()
             .any(|b| b.es_memoria() && b.asignado() && toca(b.direccion, b.tamano))
     });

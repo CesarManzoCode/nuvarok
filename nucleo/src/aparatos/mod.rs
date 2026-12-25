@@ -5,11 +5,14 @@
 //! con la IOMMU (todo bloqueado hasta que se entregue), y entrega a quien
 //! tenga el recurso `Aparatos` cada función con su configuración, sus BAR
 //! como memoria física, sus interrupciones como objetos y un dominio de DMA
-//! propio. Los aparatos que solo describe ACPI se entregan en `acpi`. Ver `docs/declaraciones/aparatos.md`.
+//! propio. Los aparatos que solo describe ACPI se entregan en `acpi`. Lo que se
+//! conecta después del arranque entra al registro igual que
+//! lo demás (`caliente`). Ver `docs/declaraciones/aparatos.md`.
 
 pub mod acpi;
 pub mod aparato;
 pub mod aspm;
+pub mod caliente;
 pub mod clases;
 pub mod dma;
 pub mod ecam;
@@ -24,6 +27,11 @@ pub mod pantalla;
 pub mod pci;
 pub mod presencia;
 pub mod puertos;
+mod ranuras;
+pub mod redimension;
+mod registro;
+mod reparto;
+pub mod virtuales;
 
 use alloc::vec::Vec;
 
@@ -38,46 +46,34 @@ use grupos::Grupo;
 use pci::{Direccion, Funcion, Tamano, TipoBar};
 use crate::sinc::Una;
 
-/// Lo que dejó la enumeración. No cambia después del arranque (lo que
-/// aparece o desaparece después lo observa y lo avisa `presencia`).
-struct Registro {
-    funciones: Vec<Funcion>,
-    /// `(dirección, índice)` ordenado por dirección.
-    orden: Vec<(Direccion, usize)>,
-    grupos: Vec<Grupo>,
+/// Se puso cuando la enumeración del arranque quedó publicada.
+static INICIADO: Una<()> = Una::new();
+
+/// Las funciones presentes o retiradas, en orden de índice (cada puente antes
+/// de lo que cuelga de él). Sin las idas (ver `registro`). No toma candados.
+pub fn funciones() -> impl Iterator<Item = &'static Funcion> + Clone {
+    registro::todas().filter(|f| !f.ida())
 }
 
-static REGISTRO: Una<Registro> = Una::new();
-
-/// Todas las funciones enumeradas.
-pub fn funciones() -> &'static [Funcion] {
-    match REGISTRO.intentar_obtener() {
-        Some(r) => &r.funciones,
-        None => &[],
-    }
-}
-
-/// La función `indice`.
+/// La función de índice `indice`, que es suyo para siempre (aunque se vaya).
 pub fn funcion(indice: usize) -> Option<&'static Funcion> {
-    funciones().get(indice)
+    registro::funcion(indice)
 }
 
 /// Índice de la función con esa dirección.
 pub fn buscar(d: Direccion) -> Option<usize> {
-    let r = REGISTRO.intentar_obtener()?;
-    r.orden.binary_search_by_key(&d, |&(x, _)| x).ok().map(|p| r.orden[p].1)
+    registro::en(d).map(|f| f.indice)
 }
 
 /// La función con DeviceID `id` del segmento. Se puede llamar desde una
 /// interrupción (no toma candados).
 pub fn funcion_por_id(segmento: u16, id: u16) -> Option<&'static Funcion> {
-    buscar(Direccion::desde_id(segmento, id)).and_then(funcion)
+    registro::en(Direccion::desde_id(segmento, id))
 }
 
 /// El grupo de aislamiento `numero`.
 pub fn grupo(numero: u32) -> Option<&'static Grupo> {
-    let indice = usize::try_from(numero).ok()?.checked_sub(1)?;
-    REGISTRO.intentar_obtener()?.grupos.get(indice)
+    registro::grupo(numero)
 }
 
 /// Inicia la pieza. Va después de ACPI (tablas, AML y `\_PIC(1)`), la
@@ -87,7 +83,7 @@ pub fn grupo(numero: u32) -> Option<&'static Grupo> {
 /// PCI; sin IVRS ni DMAR, los aparatos hacen DMA sin aislamiento. Solo falla si ya
 /// se había iniciado.
 pub fn iniciar() -> Result<(), Error> {
-    if REGISTRO.intentar_obtener().is_some() {
+    if INICIADO.esta_iniciada() {
         return Err(Error::EstadoIncorrecto);
     }
     let regiones = ecam::iniciar();
@@ -97,7 +93,7 @@ pub fn iniciar() -> Result<(), Error> {
     } else {
         enumeracion::enumerar()
     };
-    aspm::iniciar(&lista);
+    aspm::iniciar(&lista.iter().collect::<Vec<_>>());
     grupos::habilitar_acs(&lista);
     for f in lista.iter_mut() {
         f.del_sistema = es_del_sistema(f);
@@ -105,23 +101,25 @@ pub fn iniciar() -> Result<(), Error> {
     firmware::quitar_controladores(&lista);
     let preparacion = iommu::preparar(&mut lista);
     let calculados = match grupos::calcular(&mut lista) {
-        Ok(g) => g,
+        Ok(cantidad) => cantidad,
         Err(e) => {
             crate::error!("aparatos: no se pudieron calcular los grupos de aislamiento ({:?}); no se entrega ningún aparato", e);
             for f in lista.iter_mut() {
                 f.del_sistema = true;
             }
-            Vec::new()
+            0
         }
     };
-    let mut orden: Vec<(Direccion, usize)> = lista.iter().enumerate().map(|(i, f)| (f.direccion, i)).collect();
-    orden.sort_unstable();
-    for par in orden.windows(2) {
-        if par[0].0 == par[1].0 {
-            crate::error!("aparatos: la función {} apareció dos veces en la enumeración", par[0].0);
-        }
+    for _ in 0..calculados {
+        registro::grupo_nuevo()?;
     }
-    if REGISTRO.iniciar(Registro { funciones: lista, orden, grupos: calculados }).is_err() {
+    for f in lista {
+        if registro::en(f.direccion).is_some() {
+            crate::error!("aparatos: la función {} apareció dos veces en la enumeración", f.direccion);
+        }
+        registro::publicar(f)?;
+    }
+    if INICIADO.iniciar(()).is_err() {
         return Err(Error::EstadoIncorrecto);
     }
     if let Some(p) = preparacion {
@@ -129,14 +127,18 @@ pub fn iniciar() -> Result<(), Error> {
     }
     let vectores = interrupcion::iniciar();
     puertos::iniciar();
-    registrar();
-    if let Err(e) = presencia::iniciar() {
-        crate::error!("aparatos: sin vigilancia de presencia ({:?}): no se avisará lo que aparezca o desaparezca", e);
+    for f in funciones() {
+        registrar(f);
+        // La configuración con la que vuelve si se va y regresa.
+        f.guardar_config();
+    }
+    if let Err(e) = caliente::iniciar() {
+        crate::error!("aparatos: sin vigilancia de presencia ({:?}): no se verá lo que aparezca o desaparezca", e);
     }
     crate::info!(
         "aparatos: {} funciones PCI en {} grupos; {} vectores para interrupciones de programas",
-        funciones().len(),
-        REGISTRO.intentar_obtener().map_or(0, |r| r.grupos.len()),
+        funciones().count(),
+        registro::cantidad_grupos(),
         vectores
     );
     Ok(())
@@ -161,14 +163,19 @@ pub fn quitar_controladores_del_firmware() {
 /// núcleo en el registro de comando): sin ella el programa que maneja el
 /// aparato lee todo unos en su BAR aunque la dirección sea la de siempre.
 pub fn revisar_tras_restaurar() -> (usize, usize) {
+    // Lo que repartió el núcleo no lo conoce el firmware: antes que nada.
+    caliente::reponer_tardias();
     let mut reescritos = 0;
     let mut puentes = 0;
     for f in funciones() {
+        if f.ausente() || f.virtual_de.is_some() {
+            continue;
+        }
         if f.leer16(pci::reg::FABRICANTE) == 0xFFFF {
             crate::error!("aparatos: {} no responde después de restaurar la imagen", f.direccion);
             continue;
         }
-        if let Some((secundario, subordinado)) = f.buses_puente {
+        if let Some((secundario, subordinado)) = f.buses_puente() {
             let s = f.leer8(pci::reg::BUS_SECUNDARIO);
             let u = f.leer8(pci::reg::BUS_SUBORDINADO);
             if (s, u) != (secundario, subordinado) {
@@ -183,7 +190,7 @@ pub fn revisar_tras_restaurar() -> (usize, usize) {
                 puentes += 1;
             }
         }
-        for (k, b) in f.bars[..f.cantidad_bars()].iter().enumerate() {
+        for (k, b) in f.bars()[..f.cantidad_bars()].iter().enumerate() {
             if !b.asignado() {
                 continue;
             }
@@ -233,83 +240,81 @@ fn es_del_sistema(f: &Funcion) -> bool {
         || f.caps.iommu
 }
 
-/// Escribe en el registro cada función con lo que se sabe de ella.
-fn registrar() {
-    for f in funciones() {
+/// Escribe en el registro del núcleo lo que se sabe de una función.
+fn registrar(f: &Funcion) {
+    crate::info!(
+        "pci {} {:04x}:{:04x} {} ({:02x}:{:02x}:{:02x}) rev {:02x}, grupo {}{}{}",
+        f.direccion,
+        f.fabricante,
+        f.aparato,
+        f.nombre_clase(),
+        f.clase,
+        f.subclase,
+        f.interfaz,
+        f.revision,
+        f.grupo,
+        match f.unidad_iommu.and_then(iommu::unidad) {
+            Some(u) => alloc::format!(", IOMMU {}", u + 1),
+            None => alloc::string::String::from(", sin IOMMU"),
+        },
+        if f.del_sistema { ", del sistema" } else { "" }
+    );
+    for (k, b) in f.bars()[..f.cantidad_bars()].iter().enumerate() {
+        let tipo = match b.tipo {
+            TipoBar::Memoria32 => "memoria 32",
+            TipoBar::Memoria64 => "memoria 64",
+            TipoBar::Es => "E/S",
+            TipoBar::Ninguno | TipoBar::Superior => continue,
+        };
         crate::info!(
-            "pci {} {:04x}:{:04x} {} ({:02x}:{:02x}:{:02x}) rev {:02x}, grupo {}{}{}",
-            f.direccion,
-            f.fabricante,
-            f.aparato,
-            f.nombre_clase(),
-            f.clase,
-            f.subclase,
-            f.interfaz,
-            f.revision,
-            f.grupo,
-            match f.unidad_iommu.and_then(iommu::unidad) {
-                Some(u) => alloc::format!(", IOMMU {}", u + 1),
-                None => alloc::string::String::from(", sin IOMMU"),
-            },
-            if f.del_sistema { ", del sistema" } else { "" }
+            "    BAR{} {}{} en {:#x} ({}){}",
+            k,
+            tipo,
+            if b.precargable { " precargable" } else { "" },
+            b.direccion,
+            Tamano(b.tamano),
+            if b.direccion == 0 { ", sin asignar" } else { "" }
         );
-        for (k, b) in f.bars[..f.cantidad_bars()].iter().enumerate() {
-            let tipo = match b.tipo {
-                TipoBar::Memoria32 => "memoria 32",
-                TipoBar::Memoria64 => "memoria 64",
-                TipoBar::Es => "E/S",
-                TipoBar::Ninguno | TipoBar::Superior => continue,
-            };
-            crate::info!(
-                "    BAR{} {}{} en {:#x} ({}){}",
-                k,
-                tipo,
-                if b.precargable { " precargable" } else { "" },
-                b.direccion,
-                Tamano(b.tamano),
-                if b.direccion == 0 { ", sin asignar" } else { "" }
-            );
+    }
+    let mut interrupciones = alloc::string::String::new();
+    if f.pin != 0 {
+        let pin = match f.pin {
+            1..=4 => char::from(b'A' + f.pin - 1),
+            _ => '?',
+        };
+        match f.intx {
+            Some(l) => interrupciones.push_str(&alloc::format!(
+                " INT{} → GSI {} ({}, activa {})",
+                pin,
+                l.gsi,
+                if l.nivel { "nivel" } else { "flanco" },
+                if l.baja { "baja" } else { "alta" }
+            )),
+            None => interrupciones.push_str(&alloc::format!(" INT{} sin ruta", pin)),
         }
-        let mut interrupciones = alloc::string::String::new();
-        if f.pin != 0 {
-            let pin = match f.pin {
-                1..=4 => char::from(b'A' + f.pin - 1),
-                _ => '?',
-            };
-            match f.intx {
-                Some(l) => interrupciones.push_str(&alloc::format!(
-                    " INT{} → GSI {} ({}, activa {})",
-                    pin,
-                    l.gsi,
-                    if l.nivel { "nivel" } else { "flanco" },
-                    if l.baja { "baja" } else { "alta" }
-                )),
-                None => interrupciones.push_str(&alloc::format!(" INT{} sin ruta", pin)),
-            }
-        }
-        if f.caps.msi.is_some() {
-            interrupciones.push_str(&alloc::format!(" MSI ×{}", f.caps.msi_vectores));
-        }
-        if f.caps.msix.is_some() {
-            interrupciones.push_str(&alloc::format!(" MSI-X ×{}", f.caps.msix_vectores));
-        }
-        if !interrupciones.is_empty() {
-            crate::info!("    interrupciones:{}", interrupciones);
-        }
-        if f.id_solicitante != f.direccion.id_aparato() {
-            crate::info!(
-                "    la IOMMU lo ve como {}",
-                Direccion::desde_id(f.direccion.segmento, f.id_solicitante)
-            );
-        }
+    }
+    if f.caps.msi.is_some() {
+        interrupciones.push_str(&alloc::format!(" MSI ×{}", f.caps.msi_vectores));
+    }
+    if f.caps.msix.is_some() {
+        interrupciones.push_str(&alloc::format!(" MSI-X ×{}", f.caps.msix_vectores));
+    }
+    if !interrupciones.is_empty() {
+        crate::info!("    interrupciones:{}", interrupciones);
+    }
+    if f.id_solicitante != f.direccion.id_aparato() {
+        crate::info!(
+            "    la IOMMU lo ve como {}",
+            Direccion::desde_id(f.direccion.segmento, f.id_solicitante)
+        );
     }
 }
 
-/// `InfoAparato` de la función `indice`.
-pub fn info(indice: usize) -> Option<InfoAparato> {
-    let f = funcion(indice)?;
+/// `InfoAparato` de la función que está en el lugar `posicion` de `funciones`.
+pub fn info(posicion: usize) -> Option<InfoAparato> {
+    let f = funciones().nth(posicion)?;
     let mut bars = [InfoBar::default(); 6];
-    for (k, b) in f.bars[..f.cantidad_bars()].iter().enumerate() {
+    for (k, b) in f.bars()[..f.cantidad_bars()].iter().enumerate() {
         bars[k] = InfoBar {
             direccion: b.direccion,
             tamano: b.tamano,

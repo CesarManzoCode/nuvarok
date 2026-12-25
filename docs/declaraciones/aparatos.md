@@ -22,18 +22,21 @@ zonas_protegidas:
   - ruta: nucleo/src/aparatos/aparato.rs#soltar
     huella: ""
     motivo: "Al soltar un aparato: bus maestro apagado, interrupciones revocadas, entrada de la IOMMU devuelta y recién después se suelta el dominio. Cambiar el orden deja una ventana en la que el aparato hace DMA a páginas que ya no son suyas."
-  - ruta: nucleo/src/aparatos/presencia.rs#revisar
+  - ruta: nucleo/src/aparatos/caliente.rs#revisar
     huella: ""
-    motivo: "La vigilancia de presencia solo lee: el núcleo nunca escribe los registros de ranura (no enciende, no apaga, no reinicia el enlace) ni toca una función que no es del registro. Al regresar una función restaura la configuración de arranque; si estaba entregada, revoca antes sus interrupciones. Orden de candados: vigilancia → estado de la función → acceso; `avisar` nunca se llama con alguno tomado."
+    motivo: "Una vuelta del hilo «aparatos», con la topología tomada: notificaciones, ranuras, funciones (puentes antes que lo de abajo) y recién después lo nuevo. Los registros de ranura solo se escriben si el firmware cedió su control por `_OSC`; lo que repartió el firmware no se mueve; nunca se espera a un programa con la topología tomada; un aviso nunca sale con un candado giratorio tomado. Romper cualquiera de estas congela la máquina o le quita la ranura al firmware."
+  - ruta: nucleo/src/aparatos/aparato.rs#desligar
+    huella: ""
+    motivo: "Una función sale del registro marcándola ida con su estado tomado, antes de revocar y de bloquear su entrada en la IOMMU, y nunca se libera: una manija vieja da errores en vez de tocar al aparato que ocupó su dirección."
   - ruta: nucleo/src/aparatos/aparato.rs#bits_del_nucleo
     huella: ""
-    motivo: "Lo que el dueño de un aparato no puede escribir en su configuración: decodificación, bus maestro e INTx del comando, BAR y ROM, MSI y MSI-X, inicio de FLR, ACS, ATS, PRI, PASID, SR-IOV, BAR redimensionables y los registros de AER (estados, máscaras, severidad y, en un puerto raíz, comando, estado y origen de errores de raíz). Abrir cualquiera de estos deja al aparato saltarse la IOMMU, tomar interrupciones ajenas o esconder sus errores al núcleo."
+    motivo: "Lo que el dueño de un aparato no puede escribir en su configuración: decodificación, bus maestro e INTx del comando, BAR y ROM, MSI y MSI-X, inicio de FLR, ACS, ATS, PRI, PASID, SR-IOV, BAR redimensionables, el tamaño de lectura cuando el camino carga más de lo que ella admite y los registros de AER (estados, máscaras, severidad y, en un puerto raíz, comando, estado y origen de errores de raíz). Abrir cualquiera de estos deja al aparato saltarse la IOMMU, tomar interrupciones ajenas o esconder sus errores al núcleo."
   - ruta: nucleo/src/aparatos/errores_pcie.rs#preparar_hardware
     huella: ""
     motivo: "Orden al preparar un puerto raíz: comando de raíz en 0, SERR por mensajes apagado, estados limpios e informe habilitado debajo, MSI o MSI-X programado (por la tabla de remapeo propia si hay IOMMU) y recién al final el comando de raíz. Habilitarlo antes del mensaje deja una interrupción sin destino; dejar SERR encendido hace que el firmware o un NMI atiendan lo mismo."
   - ruta: nucleo/src/aparatos/errores_pcie.rs#recuperar
     huella: ""
-    motivo: "Recuperación de un error fatal: marcar `reiniciando` y revocar interrupciones y bus maestro de todo lo de debajo antes del reinicio del bus secundario; después de que vuelve cada función, configuración del arranque y decodificación de lo entregado sin bus maestro, limpiar los errores que deja el propio reinicio y recién entonces desmarcar y avisar. Cambiar el orden deja DMA o interrupciones sueltas durante el reinicio, o un aviso de error falso por la caída del enlace."
+    motivo: "Recuperación de un error fatal: marcar `reiniciando` y revocar interrupciones y bus maestro de todo lo de debajo antes del reinicio del bus secundario; después de que vuelve cada función, su configuración guardada y decodificación de lo entregado sin bus maestro, limpiar los errores que deja el propio reinicio y recién entonces desmarcar y avisar. Se hace con la topología tomada, y no se reinicia un enlace que cortó DPC o cuya ranura está vacía: eso lo atiende `caliente`. Cambiar el orden deja DMA o interrupciones sueltas durante el reinicio, o un aviso de error falso por la caída del enlace."
 ---
 
 # aparatos
@@ -41,7 +44,8 @@ zonas_protegidas:
 PCI Express, IOMMU AMD-Vi, interrupciones, DMA, puertos de E/S, pantalla del
 firmware y acceso a ACPI, para que los manejadores de aparatos vivan en modo
 usuario. Investigación de base:
-[I-012](../investigacion/externa/I-012.md).
+[I-012](../investigacion/externa/I-012.md). Conexión en caliente:
+[I-058](../investigacion/externa/I-058.md).
 
 ## Qué hace y qué promete
 
@@ -75,10 +79,12 @@ del hardware se registra completo y el arranque sigue con lo que haya
    programas, puertos del núcleo y una línea en el registro por función
    (dirección, identificadores, clase legible, BAR, INTx y su GSI, MSI y
    MSI-X, grupo, IOMMU).
-4. Después del registro, `presencia::iniciar()`: guarda la configuración y
-   los ids de arranque de cada función, busca las ranuras con hot-plug y
-   arranca el hilo del núcleo «aparatos» (ver «Presencia»). Si falla, se
-   registra y se sigue sin avisos de presencia.
+4. Después del registro guarda la configuración de cada función y arranca el
+   hilo del núcleo «aparatos» (`caliente::iniciar`). El hilo espera a que
+   `errores_pcie::iniciar` pida su parte de `_OSC` (`control_listo`), pide el
+   control de las ranuras (solo si hay alguna con conexión en caliente) y
+   reparte los BAR que el arranque dejó sin asignar. Si falla, se registra y
+   se sigue sin ver lo que aparezca o se vaya.
 
 ### Controladores del firmware (E-009)
 `aparatos/firmware.rs#quitar_controladores`, antes de encender la IOMMU: cada
@@ -93,7 +99,9 @@ restaurar una imagen de hibernación (el firmware de ese arranque volvió a
 tomarlos; declaración [hibernacion](hibernacion.md)).
 
 ### Después de restaurar una imagen de hibernación
-- `aparatos::revisar_tras_restaurar() -> (bar, puentes)`: cada función del
+- `aparatos::revisar_tras_restaurar() -> (bar, puentes)`: primero
+  `caliente::reponer_tardias` (buses, ventanas y BAR que repartió el núcleo y
+  el firmware no conoce); después, cada función del
   registro debe seguir respondiendo (si no, error en el registro); los
   puentes deben tener los mismos buses (si no, error: no se renumera); cada BAR
   que el firmware de ese arranque dejó en otra dirección vuelve a la del
@@ -109,14 +117,19 @@ tomarlos; declaración [hibernacion](hibernacion.md)).
 
 ### PCI
 - Dirección ECAM: ver «Dónde tener más cuidado».
-- `aparatos::funciones()`, `funcion(i)`, `buscar(Direccion)`,
-  `funcion_por_id(segmento, id)` (sin candados, sirve en una interrupción),
-  `grupo(numero)`, `info(i) -> InfoAparato`.
+- `aparatos::funciones()` (iterador, sin las idas), `funcion(indice)` (también
+  las idas), `buscar(Direccion)`, `funcion_por_id(segmento, id)`,
+  `grupo(numero)`: sin candados, sirven en una interrupción.
+  `info(posicion) -> InfoAparato`: `posicion` es el lugar en `funciones()`, no
+  el índice. `f.bars()` y `f.buses_puente()` dan una copia de ahora.
 - `InfoAparato.padre`: dirección empacada del puente del que cuelga la
   función, o `SIN_PADRE` si está en un bus raíz. `InfoAparato.retirado`: 1 si
-  la función dejó de responder (ver «Presencia»).
-- El registro de funciones no cambia después del arranque: una función
-  retirada sigue en él (marcada) y una nueva no entra.
+  la función dejó de responder (ver «Conexión en caliente»).
+- **Registro** (`registro.rs`): lista que solo crece (hasta 65536 entradas).
+  Una función publicada no se mueve ni se libera, y su índice es suyo. Si
+  otro aparato ocupa su lugar queda **ida**: no aparece en `funciones` ni en
+  `buscar`, lee todo unos y sus escrituras se descartan. Si la misma tarjeta
+  vuelve al mismo lugar y nadie usa la entrada, se aprovecha.
 
 ### IOMMU
 Declaración [iommu](iommu.md): AMD-Vi e Intel VT-d detrás de una interfaz común.
@@ -129,31 +142,60 @@ ACS que la función no admite en su capacidad cuenta como habilitado (la
 especificación PCIe lo exige a quien hace ese tráfico entre pares); sin
 capacidad ACS no cuenta nada (E-010).
 
-### Presencia (`aparatos/presencia.rs`)
-Mecanismo general para saber que un aparato apareció o desapareció; la
-política (nombres, a quién avisar, qué hacer) vive en modo usuario
-([administrador](administrador.md)).
-- **Qué vigila.** Hilo del núcleo «aparatos». Si hay ranuras con hot-plug
-  (puerto raíz o de bajada con ranura implementada y HPC en la capacidad de
-  ranura), revisa cada 1 s; si no, solo cuando se le pide
-  (`pedir_revision()`, que llama `energia` ante las notificaciones ACPI 0x00
-  comprobar bus, 0x01 comprobar aparato y 0x03 expulsión).
-- **Qué revisa** (solo lecturas de configuración):
-  1. Cada ranura: tarjeta presente (estado de ranura, PDS) y enlace activo
-     (estado de enlace, DLLLA, si la capacidad lo informa). Un cambio avisa
-     `RANURA` (detalle: bit 0 tarjeta, bit 1 enlace).
-  2. Cada función del registro: los ids en 0x00. Todo unos → la función se
-     marca retirada, se activa `senales::RETIRADO` en su `Aparato` entregado
-     (si hay) y se avisa `RETIRADO`. Otra vez los mismos ids → se restaura su
-     configuración de arranque (si estaba entregada: interrupciones
-     revocadas y decodificación encendida), se limpia la señal y se avisa
-     `REGRESO`. Ids distintos → `DESCONOCIDO` una vez (no se toca).
-  3. Bajo cada ranura con enlace: el dispositivo 0 del bus secundario. Una
-     función que responde y no está en el registro → `DESCONOCIDO`; cuando
-     deja de responder → `DESCONOCIDO_RETIRADO`.
-- **Mientras está retirada**: `AparatoObtener` da `NoEncontrado`; el dueño
-  sigue con su manija y la cierra cuando quiera (la devolución es la de
-  siempre).
+### Conexión en caliente (`caliente.rs`, `ranuras.rs`, `reparto.rs`, `enumeracion.rs`)
+El núcleo sabe qué apareció o se fue y lo deja listo para entregar; la
+política (nombres, qué manejador) vive en modo usuario
+([administrador](administrador.md)). Escrito el 2026-12-25, sin compilar ni
+probar.
+- **Cuándo se revisa.** Hilo «aparatos»: cada 1 s si hay ranuras PCIe con
+  conexión en caliente (y con la interrupción del puerto, que comparte el
+  vector 0xF5), ante notificaciones ACPI, al despertar de S3 y a pedido
+  (`pedir_revision()`). Sin ranuras no sondea.
+- **Ranuras nativas.** Puertos raíz o de bajada con ranura y conexión en
+  caliente. Con el control cedido por `_OSC`: eventos limpios, avisos por
+  interrupción, energía, indicadores, interbloqueo, seguro (MRL) y DPC para
+  errores fatales. Cada comando espera su confirmación (1 s como mucho; si no
+  llega se avisa y no se vuelve a esperar). Sin control solo se observan.
+- **Ranuras de ACPI.** Objetos con `_EJ0` que cuelgan de un puente raíz y no van
+  en una ranura nativa del núcleo: `_STA`, `_EJ0`, `_OST`, `_SUN`. ExpressCard
+  y los túneles PCIe de Thunderbolt entran por su puente, como cualquiera.
+- **Lo que llega.** Espera a que responda (5 s como mucho), recorre también los
+  puentes nuevos, les da números de bus (hasta 8 por ranura, ensanchando los
+  puentes de arriba sin renumerar), ventanas y BAR, reloj común, MPS, MRRS,
+  LTR, ACS, INTx por `_PRT`, unidad y DeviceID de IOMMU, grupo, AER y la
+  última política de ASPM. Entra al registro y se avisa `NUEVO`, cada
+  puente antes de lo que cuelga de él.
+- **Reparto.** Nada del firmware se mueve. Un BAR busca hueco en la ventana de
+  su puente; si no hay, la ventana crece por un extremo o, vacía, se busca
+  entera más arriba, hasta el `_CRS` del puente del anfitrión menos lo que
+  usan otros. Un puente nuevo con ranura vacía recibe 2 MiB de reserva por
+  clase. Lo que no cabe queda sin asignar, se dice y se reintenta al soltarse
+  algo. También los BAR que el firmware dejó sin dirección.
+- **Lo que se va.** Retirada: señal y `RETIRADO`; `AparatoObtener` da
+  `NoEncontrado`. Vuelve la misma (identificadores, revisión, clase,
+  subsistema y número de serie): se le repone su configuración, sin bus
+  maestro y con sus interrupciones revocadas, y avisa `REGRESO`. Otra en su
+  lugar: la vieja sale (`RETIRADO` con detalle 1) y la nueva es `NUEVO`.
+- **Expulsión.** Por botón (5 s para arrepentirse), firmware o
+  `AparatoRanura`: `senales::EXPULSION` y `PEDIDO_EXPULSION` a los dueños, no
+  se entrega nada más de la ranura, y se espera a que suelten (30 s; por
+  llamada, su plazo, 60 s como mucho). Si no sueltan se cancela
+  (`EXPULSION_CANCELADA`, `Ocupado`), salvo `RANURA_FORZAR`. Después se corta
+  la energía y, al expulsar, se suelta el interbloqueo o se ejecuta `_EJ0`.
+- **S3 e hibernación.** Al despertar se repone lo que repartió el núcleo
+  (el firmware no lo conoce), se vuelve a pedir `_OSC`, se reprograman las
+  ranuras y se revisa si la tarjeta es la misma.
+- **`AparatoRanura`** (285): `operacion_ranura::*`; devuelve `InfoRanura`.
+- **`AparatoBarTamano`** (286, `redimension.rs`): consulta o cambia un BAR
+  redimensionable de una función que nadie tiene. Si no cabe donde está,
+  reparte de nuevo solo la rama de puentes que nadie usa; si tampoco, todo
+  vuelve a como estaba (`SinRecursos`). No mueve la pantalla del firmware.
+- **`AparatoVirtuales`** (287, `virtuales.rs`): crea o quita funciones virtuales
+  de SR-IOV; cada una llega como `NUEVO`, con su DeviceID, grupo, BAR y MSI-X,
+  y se entrega como cualquiera. Quitarlas con alguna en uso: `Ocupado`. Un
+  reinicio de la física las deshace.
+
+### Avisos (`presencia.rs`)
 - **Avisos** (`AparatoEventos(recurso, puerto, clave)`, recurso `Aparatos`,
   puerto con `ESCRIBIR`; devuelve la generación actual): hasta 64
   suscripciones; las de puertos cerrados se quitan al suscribir otra o al
@@ -164,18 +206,21 @@ política (nombres, a quién avisar, qué hacer) vive en modo usuario
   detalle << 32, `datos[3]` = proceso (en `ENTREGADO`). Se encola con
   `encolar_usuario` (crece); un salto de generación dice que se perdió algo
   (E-023).
-- **Eventos** (`comun::llamadas::evento_aparato`): `RETIRADO` 1, `REGRESO` 2,
-  `ENTREGADO` 3 (por `AparatoObtener`), `SOLTADO` 4 (al cerrar la última
-  manija), `RANURA` 5, `DESCONOCIDO` 6, `DESCONOCIDO_RETIRADO` 7.
-- **Lo que no hace.** No enciende ni apaga ranuras, no reinicia enlaces, no
-  evalúa `_EJ0` ni `_OST`, no agrega funciones nuevas al registro (no se
-  pueden entregar), no asigna buses ni ventanas a lo que llega.
+- **Eventos** (`comun::llamadas::evento_aparato`): `RETIRADO` 1 (detalle 1:
+  además salió del registro), `REGRESO` 2, `ENTREGADO` 3 (por
+  `AparatoObtener`), `SOLTADO` 4 (al cerrar la última manija), `RANURA` 5
+  (detalle: `estado_ranura`, bits 0 a 2), `DESCONOCIDO` 6 (responde y no se
+  pudo registrar; el registro del núcleo dice por qué),
+  `DESCONOCIDO_RETIRADO` 7, `ERROR_CORREGIBLE` 8, `ERROR_NO_CORREGIBLE` 9,
+  `RECUPERACION` 10, `NUEVO` 11, `PEDIDO_EXPULSION` 12 (`datos[3]` = dueño),
+  `EXPULSION_CANCELADA` 13.
 
 ### Errores de PCIe (`aparatos/errores_pcie.rs`, AER)
 Investigación: [I-023](../investigacion/externa/I-023.md).
 - `iniciar()` (desde `arranque_final`, después del intérprete AML): pide a
   cada puente raíz por `_OSC` (`acpi::aml::osc_pcie`) el control de AER y de
-  la capacidad PCIe (sin pedir hot-plug), con consulta primero. Un puerto
+  la capacidad PCIe, con consulta primero (las ranuras las pide después
+  `caliente`, sumadas a lo concedido). Un puerto
   raíz se atiende solo si su puente concedió, tiene capacidad AER y la HEST
   no lo marca como «primero el firmware». Sin eso no se toca nada y
   `ErroresAer` solo lee.
@@ -206,10 +251,11 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
   (2 ms, 100 ms de espera, hasta 1 s para que vuelva cada función con sus
   mismos identificadores). Antes: lo de debajo queda `reiniciando`, con
   interrupciones revocadas y bus maestro apagado. Después: configuración
-  del arranque (`presencia::restaurar_arranque`), decodificación de lo
+  guardada (`Funcion::reponer_config`), decodificación de lo
   entregado sin bus maestro, informe de errores otra vez, errores del propio
   reinicio limpiados. Cada función avisa `RECUPERACION` (10; detalle 1
-  volvió, 0 se perdió); si alguna se perdió, `presencia::pedir_revision`.
+  volvió, 0 se perdió); si alguna se perdió, `caliente::pedir_revision`. Un
+  enlace cortado por DPC o de una ranura vacía no se reinicia.
   El dueño vuelve a encender su bus maestro con `AparatoBusMaestro`.
 - `AparatoErrores` (251): el dueño suscribe un puerto a los errores de su
   aparato; `datos[1]` es una secuencia propia desde 1; la suscripción
@@ -234,7 +280,9 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
   Cada disparo anota el instante y activa `LEGIBLE`, o encola un paquete
   `INTERRUPCION` si está vinculada a un puerto. Lo que es por nivel queda
   cerrado en su origen hasta `InterrupcionConfirmar`. Revocada: `PAR_CERRADO`.
-- El `Aparato` activa `senales::RETIRADO` mientras su función está retirada.
+- El `Aparato` activa `senales::RETIRADO` mientras su función está retirada y
+  `senales::EXPULSION` desde que se pide expulsarla hasta que se cancela. Con
+  la función retirada sus llamadas dan `NoEncontrado`.
 
 ### Entrega y devolución de un aparato
 - `AparatoObtener` niega lo del sistema (`SinDerechos`), un grupo de otro
@@ -320,7 +368,8 @@ objeto del espacio de nombres con argumentos y resultado serializados
 (`comun::llamadas::valor_acpi`).
 
 ### Recursos que exige cada llamada
-`Aparatos`: `AparatoEnumerar`, `AparatoObtener`, `AparatoEventos`. `Interrupciones`:
+`Aparatos`: `AparatoEnumerar`, `AparatoObtener`, `AparatoEventos`,
+`AparatoRanura`, `AparatoBarTamano`, `AparatoVirtuales`. `Interrupciones`:
 `InterrupcionPlataforma`. `PuertosEs`, `Pantalla`, `Acpi`: las suyas. Las
 demás obran sobre objetos que solo se consiguen con esos recursos y piden los
 derechos de la manija.
@@ -335,12 +384,12 @@ derechos de la manija.
 - `cpu::idt::{reservar_vector, registrar}`, `cpu::ioapic::{enrutar,
   enmascarar, desenmascarar}`, `memoria::ObjetoMemoria::nueva_fisica`,
   `tareas::Proceso::fijar_puertos`, `acpi::aml::evaluar_serializado`.
-- `tareas::hilo_del_nucleo` y `sinc::ColaEspera` para el hilo de presencia;
+- `tareas::hilo_del_nucleo` y `sinc::ColaEspera` para el hilo «aparatos»;
   `objetos::Puerto::{encolar_usuario, esta_cerrado}` para los avisos.
-- De `energia`: que llame `presencia::pedir_revision()` ante las
-  notificaciones ACPI 0x00, 0x01 y 0x03.
+- De `energia`: que llame `caliente::notificacion(ruta, valor)` ante las
+  notificaciones ACPI 0x00, 0x01 y 0x03, y `registrar_participante` para S3.
 - De `acpi`: `aml::puentes_raiz`, `aml::osc_pcie` y `otras::hest` para
-  AER; de `cpu`: el vector `VECTOR_ERRORES_PCIE` despachado a
+  AER y las ranuras; `aml::{evaluar, existe, recorrer, recursos}`; de `cpu`: el vector `VECTOR_ERRORES_PCIE` despachado a
   `errores_pcie::interrupcion`.
 
 ### Contadores por función para estadísticas
@@ -362,8 +411,8 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
   candados.
 - `aparato.rs#soltar`: el orden de la devolución.
 - `aparato.rs#bits_del_nucleo`: lo que el dueño no puede escribir.
-- `presencia.rs#revisar`: solo lecturas; restaurar al regresar; orden de
-  candados.
+- `caliente.rs#revisar`: qué se escribe y cuándo; orden de candados.
+- `aparato.rs#desligar`: ida antes de revocar; nunca liberar.
 - `errores_pcie.rs#preparar_hardware`: el comando de raíz va al final.
 - `errores_pcie.rs#recuperar`: aquietar, reiniciar, restaurar, limpiar,
   desmarcar y avisar, en ese orden.
@@ -387,20 +436,40 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
   asignación → ranura → acceso de la función → IOAPIC. La interrupción nunca
   toma el estado de la función. El dueño de un grupo se toma antes que el
   estado de la función.
-- **Presencia.** Candados: vigilancia → estado de la función → acceso. Los
-  avisos se juntan y se mandan después de soltar todo. `entregar` y
-  `soltar` avisan sin candados de la función tomados. Una función que no
-  está en el registro solo se lee en 0x00, nunca se escribe.
-- **Hot-plug real.** Lo que se agrega después del arranque no se puede
-  entregar (registro fijo); lo que se retira y vuelve al mismo lugar sí.
+- **Topología.** `caliente::TOPOLOGIA` es un cerrojo (duerme): se toma sin
+  ningún candado giratorio, antes que el dueño del grupo y el estado de una
+  función. La toman el hilo «aparatos», `AparatoRanura`, `AparatoBarTamano`,
+  `AparatoVirtuales` y `errores_pcie::recuperar`. Con ella no se espera a un
+  programa. `avisar` va sin candados giratorios tomados.
+- **Aparato que se fue.** Lee todo unos: ningún valor leído de la
+  configuración se usa sin comprobarlo, y toda espera tiene plazo.
 - **AER.** Solo con el control concedido por `_OSC`; si el firmware no lo
   cede (o la HEST dice «primero el firmware»), el núcleo no escribe ningún
   registro de AER. La interrupción 0xF5 no toma candados de funciones. El
-  hilo nunca duerme con candados tomados; `avisar` va sin el estado de la
+  hilo nunca duerme con candados giratorios tomados (al reiniciar un enlace
+  tiene la topología); `avisar` va sin el estado de la
   función tomado.
 - **Reinicios.** Duermen; nunca con un candado tomado. Mientras dura, la
   función (y las del mismo bus, si es reinicio de bus) queda marcada y nadie
   la toma ni la usa.
+
+## Lo que falta
+- DPC compartido con el firmware (EDR: `Notify` 0xF): esa notificación solo
+  llega al receptor de notificaciones; el puerto no se libera.
+- Si el camino carga más de lo que admite una función nueva, no se baja la
+  carga del camino: se limita su tamaño de lectura. Una escritura del
+  procesador nunca pasa de lo admitido; el tráfico entre pares sí podría.
+- Las latencias de LTR salen de las que el firmware puso más arriba, no de la
+  `_DSM` del puerto; si no hay, quedan en 0.
+- No se renumeran buses ni se mueven ventanas del arranque para hacer lugar:
+  lo que no cabe queda sin asignar o `DESCONOCIDO`.
+- Una ranura sin control de energía no se apaga: solo se retira lo que tiene.
+  Sin control de `_OSC`, `APAGAR` y `EXPULSAR` dan `NoSoportado`.
+- Thunderbolt y USB4 solo con los túneles PCIe que ya creó el firmware: el
+  núcleo no crea ni autoriza túneles.
+- Funciones CardBus (cabecera 2): se registran, sin recorrer su bus.
+- Nada de esto se probó: la máquina de César no tiene ranuras con conexión en
+  caliente conocidas.
 
 ## Pruebas
 Todavía no hay pruebas propias de esta pieza; se prueba arrancando en la

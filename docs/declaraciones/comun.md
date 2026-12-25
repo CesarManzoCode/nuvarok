@@ -205,6 +205,13 @@ Agregado el 2026-12-22: 270 a 273 (`AnclaInfo`, `AnclaLevantar`, `MsrLeer`,
 `MsrEscribir`) con `proteccion_base::*` ([nucleo-ancla](nucleo-ancla.md)), 274
 `ConsolaInfo`, `CANTIDAD_LLAMADAS` = 278 y `evento_seguridad::ANCLA` (11).
 
+Agregado el 2026-12-25: 285 a 287 (`AparatoRanura`, `AparatoBarTamano`,
+`AparatoVirtuales`) con `InfoRanura` (24 bytes), `InfoBarRedimensionable` (32),
+`InfoFuncionesVirtuales` (16), `operacion_ranura`, `clase_ranura`,
+`capacidad_ranura`, `estado_ranura`, `RANURA_FORZAR`, `CONSULTAR_VIRTUALES`,
+`senales::EXPULSION` (bit 12), `evento_aparato` 11 a 13 y `CANTIDAD_LLAMADAS` =
+294 ([aparatos](aparatos.md)).
+
 **`medicion`**: el formato de la grabación de mediciones (registros del núcleo, notas de los programas, trozos en la USB), que comparten el núcleo, la biblioteca, `inicio` y [leer-mediciones](leer-mediciones.md).
 
 ## Se toca libremente

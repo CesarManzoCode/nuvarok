@@ -747,9 +747,9 @@ fn atender_del_procesador(ruta: &str, valor: u8) {
 fn atender_notificaciones() {
     for n in aml::notificaciones() {
         if matches!(n.valor, NOTIFICACION_REVISAR_BUS | NOTIFICACION_REVISAR_APARATO | NOTIFICACION_EXPULSION) {
-            // Los aparatos revisan su presencia; la notificación sigue su
-            // camino al receptor de notificaciones.
-            crate::aparatos::presencia::pedir_revision();
+            // Los aparatos revisan su presencia y sus ranuras; la notificación
+            // sigue su camino al receptor de notificaciones.
+            crate::aparatos::caliente::notificacion(&n.ruta, n.valor);
         }
         entregar_notificacion(&n.ruta, n.valor);
     }

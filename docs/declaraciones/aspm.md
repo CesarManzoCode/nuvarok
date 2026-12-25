@@ -87,8 +87,9 @@ Los mensajes del registro.
   `activos` lo muestra.
 - Tras una suspensión a RAM el firmware puede reponer sus valores: hoy
   `reaplicar` solo se llama tras restaurar una imagen de hibernación.
-- Los aparatos que aparecen después del arranque (presencia) no tienen copia
-  del firmware: `FIRMWARE` deja lo que tengan.
+- De lo que aparece después del arranque se guarda cómo lo dejó el núcleo al
+  repartirle recursos (`agregar_tardias`, con ASPM apagado): a eso lo vuelve
+  `FIRMWARE`. Su enlace recibe la última política pedida.
 
 ## Pruebas
 `inicio`, sección «energía: enlaces PCIe (ASPM) e hibernación (sin

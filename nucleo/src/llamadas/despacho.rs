@@ -252,6 +252,9 @@ tabla_de_llamadas! {
     AcpiReposoInfo => acpi::acpi_reposo_info,
     EnergiaMediciones => energia::energia_mediciones,
     MemoriaPolitica => memoria::memoria_politica,
+    AparatoRanura => aparatos::aparato_ranura,
+    AparatoBarTamano => aparatos::aparato_bar_tamano,
+    AparatoVirtuales => aparatos::aparato_virtuales,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -292,6 +295,9 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::AparatoDominioDma,
     Llamada::AparatoBusMaestro,
     Llamada::AparatoReiniciar,
+    Llamada::AparatoRanura,
+    Llamada::AparatoBarTamano,
+    Llamada::AparatoVirtuales,
     Llamada::DominioFijar,
     Llamada::InterrupcionPlataforma,
     Llamada::PuertosEs,

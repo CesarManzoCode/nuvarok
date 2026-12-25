@@ -506,7 +506,7 @@ impl InterrupcionUsuario {
         match (self.fuente, est) {
             (Fuente::MsiX { funcion: i, indice }, Some(est)) => {
                 if let Some(f) = funcion(i) {
-                    if let Some(t) = f.tabla_msix.intentar_obtener() {
+                    if let Some(t) = f.tabla_msix() {
                         let _ = t.enmascarar(indice, true);
                     }
                     cerrar_remapeo(f, est, indice);
@@ -626,7 +626,7 @@ pub fn capacidad(f: &Funcion, modo: ModoInterrupcion) -> u16 {
 /// La función usa tabla de remapeo propia. Una función cuyo DeviceID
 /// comparte otra no puede: las dos usarían la misma tabla.
 fn remapea(f: &Funcion) -> bool {
-    iommu::remapea(f) && !f.comparte_solicitante
+    iommu::remapea(f) && !f.comparte_solicitante()
 }
 
 fn quitar_activa(f: &Funcion, est: &mut EstadoFuncion, indice: u16) {
@@ -649,7 +649,7 @@ fn cerrar_remapeo(f: &Funcion, est: &mut EstadoFuncion, indice: u16) {
 pub(super) fn desactivar_modo(f: &Funcion, est: &mut EstadoFuncion) {
     match est.interrupciones.modo.take() {
         Some(ModoInterrupcion::MsiX) => {
-            if let Some(t) = f.tabla_msix.intentar_obtener() {
+            if let Some(t) = f.tabla_msix() {
                 t.enmascarar_todas();
             }
             msi::msix_habilitar(f, false);
@@ -702,7 +702,7 @@ fn programar_mensaje(f: &Funcion, est: &mut EstadoFuncion, fuente: Fuente, d: De
         None => Mensaje::directo(d.apic, d.vector),
     };
     if es_msix {
-        let t = f.tabla_msix.intentar_obtener().ok_or(Error::Interno)?;
+        let t = f.tabla_msix().ok_or(Error::Interno)?;
         t.escribir(indice, mensaje)?;
         t.enmascarar(indice, false)?;
     } else {
@@ -751,7 +751,7 @@ pub(super) fn crear(
     if indice >= capacidad(f, modo) {
         return Err(if capacidad(f, modo) == 0 { Error::NoSoportado } else { Error::FueraDeRango });
     }
-    if modo != ModoInterrupcion::Linea && iommu::remapea(f) && f.comparte_solicitante {
+    if modo != ModoInterrupcion::Linea && iommu::remapea(f) && f.comparte_solicitante() {
         crate::aviso!(
             "aparatos: {} comparte su DeviceID ante la IOMMU con otra función; sus mensajes no se pueden remapear",
             f.direccion
@@ -759,9 +759,9 @@ pub(super) fn crear(
         return Err(Error::NoSoportado);
     }
     // La tabla MSI-X se mapea antes de tomar el estado (mapear puede tardar).
-    if modo == ModoInterrupcion::MsiX && f.tabla_msix.intentar_obtener().is_none() {
+    if modo == ModoInterrupcion::MsiX && f.tabla_msix().is_none() {
         let t = TablaMsix::mapear(f)?;
-        let _ = f.tabla_msix.iniciar(t);
+        f.fijar_tabla_msix(t);
     }
     let mut est = f.estado.lock();
     est.vigente(aparato)?;
@@ -821,7 +821,7 @@ fn activar_modo(f: &Funcion, est: &mut EstadoFuncion, modo: ModoInterrupcion) ->
             est.interrupciones.remapeo = Some(t);
         }
         if modo == ModoInterrupcion::MsiX {
-            let t = f.tabla_msix.intentar_obtener().ok_or(Error::Interno)?;
+            let t = f.tabla_msix().ok_or(Error::Interno)?;
             t.enmascarar_todas();
             msi::msix_habilitar(f, true);
             msi::msix_mascara_funcion(f, false);

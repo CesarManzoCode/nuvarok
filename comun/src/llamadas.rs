@@ -276,6 +276,9 @@ pub mod senales {
     /// El aparato dejó de responder (se quitó de su ranura o perdió el enlace).
     /// Se limpia si vuelve el mismo aparato.
     pub const RETIRADO: u32 = 1 << 11;
+    /// Se va a expulsar el aparato: su dueño debe dejarlo quieto y soltarlo.
+    /// Se limpia si la expulsión se cancela.
+    pub const EXPULSION: u32 = 1 << 12;
     /// Bits libres para que los programas los usen en eventos y canales.
     pub const USUARIO_0: u32 = 1 << 24;
     pub const USUARIO_1: u32 = 1 << 25;
@@ -991,6 +994,27 @@ pub enum Llamada {
     /// (derecho `ESCRIBIR_PROPIEDADES`; manija 0: el hilo que llama) o las páginas
     /// nuevas de un objeto de memoria (derecho `ESCRIBIR`). `modo` es de `politica_nodos`; `nodos`, una máscara.
     MemoriaPolitica = 291,
+    // --- Conexión en caliente y recursos de los aparatos ------------------------------
+    /// (recurso, `operacion_ranura::*`, índice o dirección, *InfoRanura, plazo,
+    /// opciones `RANURA_*`) -> 0. `ENUMERAR` recibe el índice y escribe la ranura
+    /// (`NoEncontrado` al terminar); las demás reciben `InfoRanura::direccion` y
+    /// escriben cómo quedó (el puntero puede ser 0). `APAGAR` y `EXPULSAR` avisan
+    /// antes a los dueños (`senales::EXPULSION` y `PEDIDO_EXPULSION`) y esperan
+    /// hasta `plazo` (60 s como mucho) a que suelten: si no, `Ocupado` y todo
+    /// sigue como estaba, salvo con `RANURA_FORZAR`. Pide un recurso `Aparatos`.
+    AparatoRanura = 285,
+    /// (recurso, dirección, bar, tamaño, *InfoBarRedimensionable) -> 0. Con tamaño
+    /// 0 solo consulta. Con otro, cambia el tamaño del BAR (Resizable BAR) de una
+    /// función sin entregar y le vuelve a repartir lugar; `Ocupado` si alguien
+    /// usa la función o algo que habría que mover, `SinRecursos` si no cabe (queda
+    /// como estaba). Pide un recurso `Aparatos`.
+    AparatoBarTamano = 286,
+    /// (recurso, dirección, cantidad, *InfoFuncionesVirtuales) -> 0. Deja en
+    /// `cantidad` las funciones virtuales (SR-IOV) de una función física:
+    /// las nuevas llegan como `NUEVO` y se entregan como cualquiera; 0 las quita
+    /// (`Ocupado` si alguna está en uso). `CONSULTAR_VIRTUALES` solo lee. Pide un
+    /// recurso `Aparatos`.
+    AparatoVirtuales = 287,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
@@ -1820,6 +1844,8 @@ pub struct EstadoAer {
 /// Avisos de aparatos (`paquete::APARATO`).
 pub mod evento_aparato {
     /// Una función del registro dejó de responder: se quitó o perdió el enlace.
+    /// Detalle 1 = además salió del registro (otro aparato ocupa su lugar, o era
+    /// una función virtual que se deshizo): no vuelve.
     pub const RETIRADO: u32 = 1;
     /// Volvió a responder la misma función (mismos identificadores); el núcleo
     /// le restauró la configuración del arranque.
@@ -1831,9 +1857,9 @@ pub mod evento_aparato {
     /// Cambió una ranura con conexión en caliente (la dirección es la del puerto):
     /// detalle bit 0 = hay tarjeta, bit 1 = enlace activo.
     pub const RANURA: u32 = 5;
-    /// Responde una función que no está en el registro (o otra distinta donde
-    /// estaba una retirada), con sus identificadores. El núcleo no la entrega:
-    /// el registro de funciones se arma al arrancar.
+    /// Responde una función que el núcleo no pudo sumar al registro (sin memoria o
+    /// sin números de bus; el registro del núcleo dice por qué), con sus
+    /// identificadores. No se entrega.
     pub const DESCONOCIDO: u32 = 6;
     /// Dejó de responder una función desconocida avisada antes.
     pub const DESCONOCIDO_RETIRADO: u32 = 7;
@@ -1848,7 +1874,131 @@ pub mod evento_aparato {
     /// función volvió (con la configuración del arranque; si estaba entregada,
     /// sus interrupciones se revocaron), 0 = se perdió (no responde).
     pub const RECUPERACION: u32 = 10;
+    /// Una función nueva entró al registro (se conectó algo, o se creó una
+    /// función virtual): ya aparece en `AparatoEnumerar` y se puede obtener.
+    /// Cada puente se avisa antes de lo que cuelga de él.
+    pub const NUEVO: u32 = 11;
+    /// Se pidió expulsar la función (botón de la ranura, firmware o
+    /// `AparatoRanura`): quien la tenga debe soltarla. `datos[3]` = su dueño o 0.
+    pub const PEDIDO_EXPULSION: u32 = 12;
+    /// La expulsión no se hizo: la función sigue como estaba.
+    pub const EXPULSION_CANCELADA: u32 = 13;
 }
+
+/// Operaciones de `AparatoRanura`.
+pub mod operacion_ranura {
+    pub const ENUMERAR: u32 = 0;
+    /// Le da energía, espera el enlace y suma al registro lo que tenga.
+    pub const ENCENDER: u32 = 1;
+    /// Quita del uso lo que tiene y le corta la energía (si la controla).
+    pub const APAGAR: u32 = 2;
+    /// Como `APAGAR`, y además suelta el interbloqueo o ejecuta `_EJ0`.
+    pub const EXPULSAR: u32 = 3;
+    /// Enciende o apaga su indicador de atención, para ubicarla.
+    pub const SENALAR: u32 = 4;
+    pub const NO_SENALAR: u32 = 5;
+}
+
+/// Opción de `AparatoRanura`: quitar aunque los dueños no suelten.
+pub const RANURA_FORZAR: u64 = 1 << 0;
+
+/// Clase de una ranura (`InfoRanura::clase`).
+pub mod clase_ranura {
+    /// PCIe con el control concedido por el firmware.
+    pub const NATIVA: u32 = 1;
+    /// La maneja el firmware con métodos de ACPI (`_EJ0`).
+    pub const ACPI: u32 = 2;
+    /// PCIe sin control concedido: solo se observa.
+    pub const OBSERVADA: u32 = 3;
+}
+
+/// Lo que tiene una ranura (`InfoRanura::capacidades`).
+pub mod capacidad_ranura {
+    pub const BOTON: u32 = 1 << 0;
+    pub const CONTROL_ENERGIA: u32 = 1 << 1;
+    /// Sensor del seguro de retención (MRL).
+    pub const SENSOR_SEGURO: u32 = 1 << 2;
+    pub const INDICADOR_ATENCION: u32 = 1 << 3;
+    pub const INDICADOR_ENERGIA: u32 = 1 << 4;
+    /// Admite que se saque la tarjeta sin avisar.
+    pub const SORPRESA: u32 = 1 << 5;
+    pub const INTERBLOQUEO: u32 = 1 << 6;
+    /// Contención de errores en el puerto (DPC) encendida.
+    pub const CONTENCION: u32 = 1 << 7;
+}
+
+/// Cómo está una ranura (`InfoRanura::estado`; los bits 0 y 1, como el detalle
+/// de `evento_aparato::RANURA`).
+pub mod estado_ranura {
+    pub const TARJETA: u32 = 1 << 0;
+    pub const ENLACE: u32 = 1 << 1;
+    /// Falla de energía: no se enciende sola hasta cambiar la tarjeta.
+    pub const FALLA: u32 = 1 << 2;
+    pub const ENCENDIDA: u32 = 1 << 3;
+    pub const SEGURO_ABIERTO: u32 = 1 << 4;
+    pub const INTERBLOQUEADA: u32 = 1 << 5;
+    /// Hay una expulsión en curso.
+    pub const EXPULSANDO: u32 = 1 << 6;
+    /// Se expulsó o se apagó por pedido: no se vuelve a usar sin `ENCENDER` o
+    /// sin cambiar la tarjeta.
+    pub const RETENIDA: u32 = 1 << 7;
+}
+
+/// Una ranura (`AparatoRanura`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoRanura {
+    /// La del puerto PCIe o, si es de ACPI, la del aparato que va en ella.
+    pub direccion: u32,
+    /// Número físico (el del gabinete), 0 si no se sabe.
+    pub numero: u32,
+    /// `clase_ranura::*`.
+    pub clase: u32,
+    /// `capacidad_ranura::*`.
+    pub capacidades: u32,
+    /// `estado_ranura::*`.
+    pub estado: u32,
+    /// Funciones del registro que cuelgan de ella.
+    pub funciones: u32,
+}
+
+/// Un BAR redimensionable (`AparatoBarTamano`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoBarRedimensionable {
+    pub direccion: u32,
+    pub bar: u32,
+    /// Bytes que ocupa ahora y dónde está (0 = sin asignar).
+    pub tamano: u64,
+    pub fisica: u64,
+    /// Bit n encendido: admite 2^(20 + n) bytes.
+    pub admitidos: u64,
+}
+
+/// `cantidad` de `AparatoVirtuales` para leer sin cambiar nada.
+pub const CONSULTAR_VIRTUALES: u64 = u64::MAX;
+
+/// Funciones virtuales de una función física (`AparatoVirtuales`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InfoFuncionesVirtuales {
+    pub direccion: u32,
+    /// Las que admite y las que hay.
+    pub total: u16,
+    pub activas: u16,
+    /// Identificador de aparato con el que aparecen.
+    pub aparato: u16,
+    /// Distancia de la física a la primera, y entre una y otra.
+    pub desplazamiento: u16,
+    pub paso: u16,
+    pub _relleno: u16,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<InfoRanura>() == 24);
+    assert!(core::mem::size_of::<InfoBarRedimensionable>() == 32);
+    assert!(core::mem::size_of::<InfoFuncionesVirtuales>() == 16);
+};
 
 /// Paquete de un puerto.
 #[repr(C)]

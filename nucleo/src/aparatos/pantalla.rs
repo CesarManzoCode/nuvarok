@@ -94,9 +94,8 @@ pub fn obtener() -> Result<(Arc<ObjetoMemoria>, InfoPantalla), Error> {
 fn bar_de_pantalla(fisica: u64, largo: u64) -> Option<(u64, u64)> {
     let fin = fisica.checked_add(largo)?;
     crate::aparatos::funciones()
-        .iter()
         .filter(|f| f.clase == CLASE_PANTALLA)
-        .flat_map(|f| f.bars.iter())
+        .flat_map(|f| f.bars())
         .find(|b| {
             b.es_memoria()
                 && b.precargable

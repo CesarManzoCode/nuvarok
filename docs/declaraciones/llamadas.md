@@ -167,6 +167,11 @@ su código ([D-035](../decisiones/D-035.md)).
   `AcpiEspacioAtender` (283, `ADMINISTRAR`) sobre la manija `AparatoAcpi`
   (tipo 25); `AcpiReposoInfo` (284) con el recurso `Energia`. 279 y 283 están
   en `PRIVILEGIADAS`. Detalle en [aparatos](aparatos.md) y [energia](energia.md).
+- `aparatos.rs`: `AparatoRanura` (285; el plazo es un instante; el puntero
+  puede ser 0), `AparatoBarTamano` (286; tamaño 0 consulta) y
+  `AparatoVirtuales` (287; `CONSULTAR_VIRTUALES` consulta). Exigen el recurso
+  `Aparatos` o el raíz antes de leer nada más, duermen con la topología de
+  [aparatos](aparatos.md) y están en `PRIVILEGIADAS`.
 
 - `respaldo.rs`: respaldo de la memoria anónima (declaración
   [memoria](memoria.md)). `RespaldoCrear` (260; recurso, puerto con `ESCRIBIR`,

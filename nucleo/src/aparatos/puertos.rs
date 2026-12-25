@@ -109,8 +109,8 @@ pub(super) fn tomar_de_acpi(proceso: &Arc<Proceso>, inicio: u16, cantidad: u32) 
 
 /// `true` si algún BAR de E/S de un aparato toca `[inicio, fin)`.
 fn es_de_aparato(inicio: u32, fin: u32) -> bool {
-    funciones().iter().any(|f| {
-        f.bars[..f.cantidad_bars()].iter().any(|b| {
+    funciones().any(|f| {
+        f.bars()[..f.cantidad_bars()].iter().any(|b| {
             b.tipo == TipoBar::Es && b.asignado() && b.direccion < u64::from(fin) && u64::from(inicio) < b.direccion + b.tamano
         })
     })

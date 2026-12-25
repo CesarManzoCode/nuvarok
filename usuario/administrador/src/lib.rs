@@ -26,6 +26,8 @@
 //! - **Nombre**: clase y número (`red0`, `usb1`, `almacenamiento0`…). Los
 //!   números se reparten por clase en el orden de las rutas: con el mismo
 //!   equipo, el mismo aparato tiene el mismo nombre en cada arranque.
+//!   Lo que se conecta después toma el primer número libre de su clase, sin
+//!   cambiarle el nombre a nadie; lo que vuelve a la misma ruta recupera el suyo.
 
 #![no_std]
 
@@ -122,14 +124,15 @@ pub struct EntradaAparato {
     /// `estado::*`.
     pub estado: u8,
     pub grupo: u32,
+    /// Como en `InfoAparato`: el catálogo de controladores también elige por ellos.
     pub subsistema_fabricante: u16,
     pub subsistema: u16,
-    pub revision: u8,
-    pub _relleno: [u8; 7],
     /// Proceso que lo tiene (0 si ninguno o no se sabe).
     pub proceso: u64,
     pub nombre: [u8; LARGO_NOMBRE],
     pub ruta: [u8; LARGO_RUTA],
+    pub revision: u8,
+    pub _relleno: [u8; 7],
 }
 
 impl Default for EntradaAparato {
@@ -146,11 +149,11 @@ impl Default for EntradaAparato {
             grupo: 0,
             subsistema_fabricante: 0,
             subsistema: 0,
-            revision: 0,
-            _relleno: [0; 7],
             proceso: 0,
             nombre: [0; LARGO_NOMBRE],
             ruta: [0; LARGO_RUTA],
+            revision: 0,
+            _relleno: [0; 7],
         }
     }
 }
@@ -351,6 +354,33 @@ pub fn nombres(aparatos: &[InfoAparato], rutas: &[String], puestos: &[Option<Str
             None => cuentas.push((prefijo, numero)),
         }
         salida[i] = nombre;
+    }
+    salida
+}
+
+/// Nombres cuando ya se repartieron algunos: cada ruta conserva el suyo (si es
+/// de la misma clase) y una ruta nueva toma el primer número que nadie usó.
+/// `conocidos` son los pares (ruta, nombre) de todo lo visto desde el arranque.
+pub fn nombres_al_dia(aparatos: &[InfoAparato], rutas: &[String], conocidos: &[(String, String)]) -> Vec<String> {
+    if conocidos.is_empty() {
+        return nombres(aparatos, rutas);
+    }
+    let mut salida: Vec<String> = Vec::with_capacity(aparatos.len());
+    for (a, ruta) in aparatos.iter().zip(rutas) {
+        let prefijo = prefijo_clase(a.clase, a.subclase);
+        let numero = |nombre: &str| nombre.strip_prefix(prefijo).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let suyo = conocidos.iter().rev().find(|(r, n)| r == ruta && numero(n)).map(|(_, n)| n.clone());
+        let nombre = suyo.unwrap_or_else(|| {
+            let mut n = 0u32;
+            loop {
+                let candidato = format!("{}{}", prefijo, n);
+                if !conocidos.iter().any(|(_, x)| *x == candidato) && !salida.contains(&candidato) {
+                    break candidato;
+                }
+                n += 1;
+            }
+        });
+        salida.push(nombre);
     }
     salida
 }

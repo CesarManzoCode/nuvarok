@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use comun::llamadas::{
-    Error, FIJAR_CONTIGUO, InfoAparato, InfoPantalla, ModoInterrupcion, PlataformaInterrupcion, TipoRecurso, derechos,
+    CONSULTAR_VIRTUALES, Error, FIJAR_CONTIGUO, InfoAparato, InfoPantalla, ModoInterrupcion, PlataformaInterrupcion, TipoRecurso, derechos,
     mapeo, proteccion_base, valor_acpi,
 };
 
@@ -80,7 +80,7 @@ pub fn aparato_eventos(marco: &mut MarcoInterrupcion) -> Resultado {
 pub fn aparato_enumerar(marco: &mut MarcoInterrupcion) -> Resultado {
     let [r, indice, destino, ..] = argumentos(marco);
     recurso::exigir(manija(r)?, TipoRecurso::Aparatos)?;
-    let total = aparatos::funciones().len() as u64;
+    let total = aparatos::funciones().count() as u64;
     let info: InfoAparato = match a_largo(indice).ok().and_then(aparatos::info) {
         Some(i) => i,
         None => {
@@ -90,6 +90,47 @@ pub fn aparato_enumerar(marco: &mut MarcoInterrupcion) -> Resultado {
     };
     usuario::escribir(destino, &info)?;
     Ok(Salida::dos(0, total))
+}
+
+/// `AparatoRanura(recurso, operacion, indice o direccion, *InfoRanura, plazo,
+/// opciones) -> 0`.
+pub fn aparato_ranura(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [r, operacion, clave, destino, plazo, opciones] = argumentos(marco);
+    recurso::exigir(manija(r)?, TipoRecurso::Aparatos)?;
+    let info = aparatos::caliente::ranura(a_u32(operacion)?, clave, plazo as i64, opciones)?;
+    if destino != 0 {
+        usuario::escribir(destino, &info)?;
+    }
+    Ok(Salida::NADA)
+}
+
+/// `AparatoBarTamano(recurso, direccion, bar, tamano, *InfoBarRedimensionable) -> 0`.
+pub fn aparato_bar_tamano(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [r, direccion, bar, tamano, destino, ..] = argumentos(marco);
+    recurso::exigir(manija(r)?, TipoRecurso::Aparatos)?;
+    let d = Direccion::desde_empacada(direccion)?;
+    let bar = a_largo(bar)?;
+    if tamano != 0 {
+        aparatos::redimension::cambiar(d, bar, tamano)?;
+    }
+    if destino != 0 {
+        usuario::escribir(destino, &aparatos::redimension::consultar(d, bar)?)?;
+    }
+    Ok(Salida::NADA)
+}
+
+/// `AparatoVirtuales(recurso, direccion, cantidad, *InfoFuncionesVirtuales) -> 0`.
+pub fn aparato_virtuales(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [r, direccion, cantidad, destino, ..] = argumentos(marco);
+    recurso::exigir(manija(r)?, TipoRecurso::Aparatos)?;
+    let d = Direccion::desde_empacada(direccion)?;
+    if cantidad != CONSULTAR_VIRTUALES {
+        aparatos::virtuales::cambiar(d, cantidad)?;
+    }
+    if destino != 0 {
+        usuario::escribir(destino, &aparatos::virtuales::consultar(d)?)?;
+    }
+    Ok(Salida::NADA)
 }
 
 /// `AparatoObtener(recurso, segmento_bus_disp_func) -> manija aparato`.

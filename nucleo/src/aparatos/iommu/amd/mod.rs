@@ -123,6 +123,12 @@ pub fn activa() -> bool {
     !unidades().is_empty()
 }
 
+/// Registros de cada unidad (inicio, último byte), con lo más que ocupan (con
+/// contadores, 512 KiB).
+pub(super) fn registros_fisicos() -> Vec<(u64, u64)> {
+    unidades().iter().map(|u| (u.fisica_registros, u.fisica_registros.saturating_add(512 * 1024 - 1))).collect()
+}
+
 /// `true` si `[base, fin)` toca los registros de alguna unidad.
 pub fn toca_registros(base: u64, fin: u64) -> bool {
     unidades()

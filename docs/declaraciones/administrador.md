@@ -26,7 +26,8 @@ desaparece, avisa a quien se suscriba y entrega la manija de un aparato al
 manejador que la pide. La política vive aquí y no en la base
 ([D-021](../decisiones/D-021.md)); el mecanismo (avisos de presencia,
 `AparatoEventos`) está en la declaración [aparatos](aparatos.md).
-Investigación: [I-020](../investigacion/externa/I-020.md).
+Investigación: [I-020](../investigacion/externa/I-020.md),
+[I-058](../investigacion/externa/I-058.md).
 
 ## Qué hace y qué promete
 
@@ -91,15 +92,21 @@ programa la envuelve con `Cliente::nuevo`.
   `inalambrico`, `cifrado`, `adquisicion`, `acelerador`, `aparato`) y un
   número por clase, repartido en el orden de las rutas. Con el mismo equipo,
   el mismo aparato tiene el mismo nombre en cada arranque.
-- Un aparato que no está en el registro del núcleo (llegó por hot-plug) se
-  llama `desconocido<n>`, con la ruta de la función del registro que estaba
+- Lo que se conecta después (`nombres_al_dia`) toma el primer número de su
+  clase que nadie usó desde el arranque; ningún nombre dado cambia ni pasa a
+  otro aparato, y lo que vuelve a la misma ruta recupera el suyo.
+- Un aparato que responde y el núcleo no pudo registrar se llama `desconocido<n>`, con la ruta de la función del registro que estaba
   en ese lugar o, si no, `pci<seg>/bus<bb>/<dd>.<f>`.
 
 ### Lista al día
 Cada aviso del núcleo trae su generación. Si es la siguiente a la última
 aplicada, se aplica: `RETIRADO`/`REGRESO` cambian el estado, `ENTREGADO`
 anota el proceso, `SOLTADO` lo borra y libera al dueño, `DESCONOCIDO` agrega
-(o actualiza) una entrada desconocida y `DESCONOCIDO_RETIRADO` la quita. Si
+(o actualiza) una entrada desconocida y `DESCONOCIDO_RETIRADO` la quita.
+`NUEVO` relee la lista del núcleo si la función no estaba ya: desde ahí se
+obtiene como cualquiera. `RETIRADO` con detalle 1 (salió del registro) marca la
+entrada, la manda en el aviso, la quita con su dueño y relee la lista.
+`PEDIDO_EXPULSION` y `EXPULSION_CANCELADA` se reenvían con la entrada. Si
 falta alguna generación, vuelve a leer la lista entera y manda
 `RESINCRONIZADO` a los suscriptores antes del aviso. Un aviso de generación
 ya reflejada se descarta. Cada aviso aplicado se reenvía a cada suscriptor;
@@ -143,10 +150,12 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
   servicio y sus clientes.
 
 ## Dónde tener más cuidado
-- **Lo que llega por hot-plug no se entrega.** El registro del núcleo es fijo
-  desde el arranque: una función que no estaba sale como `DESCONOCIDO` y no
-  se puede obtener. El núcleo tampoco enciende ranuras ni atiende `_EJ0`
-  (ver [aparatos](aparatos.md)).
+- **Los índices de `AparatoEnumerar` se corren** cuando algo sale del registro
+  del núcleo: por eso la lista se relee después de cada salida. Lo leído puede
+  ir por delante de los avisos pendientes; aplicarlos de nuevo no la cambia, y
+  un `RETIRADO` con otros identificadores que los de la entrada se ignora.
+- **Un `PEDIDO_EXPULSION` lo tiene que atender quien tiene la manija**: el
+  servicio solo lo reenvía. Si no la suelta, la expulsión se cancela.
 - **El dueño para el núcleo es el servicio.** `ENTREGADO` dice el proceso del
   servicio, no el del cliente que recibió la manija; el cliente se anota en
   `duenos` del servicio.

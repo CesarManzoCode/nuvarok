@@ -113,7 +113,8 @@ impl TablaMsix {
             return Err(Error::NoSoportado);
         }
         let (bir, desplazamiento) = f.caps.msix_tabla;
-        let bar = f.bars.get(usize::from(bir)).ok_or(Error::FormatoInvalido)?;
+        let bars = f.bars();
+        let bar = bars.get(usize::from(bir)).ok_or(Error::FormatoInvalido)?;
         if !bar.es_memoria() || !bar.asignado() || !matches!(bar.tipo, TipoBar::Memoria32 | TipoBar::Memoria64) {
             crate::error!("pci: {}: la tabla MSI-X está en el BAR{}, que no es de memoria o no tiene dirección", f.direccion, bir);
             return Err(Error::EstadoIncorrecto);

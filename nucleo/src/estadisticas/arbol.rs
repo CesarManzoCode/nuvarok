@@ -244,7 +244,7 @@ pub static RAIZ: Nodo = rama!("", [
     ]),
     dinamica!("procesos", Some(natural!(|_c| u64::from(tareas::cantidad_procesos()))), &PROCESOS),
     dinamica!("grupos", Some(natural!(|_c| tareas::grupos_sin_esperar()?.len() as u64)), &GRUPOS),
-    dinamica!("aparatos", Some(natural!(|_c| aparatos::funciones().len() as u64)), &APARATOS),
+    dinamica!("aparatos", Some(natural!(|_c| aparatos::funciones().count() as u64)), &APARATOS),
     rama!("interrupciones", [
         hoja!("atendidas", natural!(|_c| suma_cpus(percpu::interrupciones_atendidas))),
         hoja!("vectores_usuario", natural!(|_c| aparatos::interrupcion::vectores_reservados() as u64)),
