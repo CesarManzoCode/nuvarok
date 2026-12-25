@@ -5,7 +5,7 @@ capa: personalidad
 codigo: usuario/linux/src/{pantalla,sonido}
 depende_de: [linux, escritorio, entorno, sonido]
 decisiones: [D-015, D-021, D-031, D-035]
-errores: [E-252]
+errores: [E-252, E-318]
 zonas_protegidas:
   - ruta: usuario/linux/src/pantalla/superficie.rs#aplicar
     huella: ""
@@ -40,6 +40,10 @@ cada menú una ventana hija; el marco lo pone el escritorio.
 - Los búferes compartidos se copian al `commit` leyendo la memoria (no se
   mapean) y se sueltan al momento. ARGB8888 y XRGB8888 se leen directamente a lo que guarda la superficie (de una
   sola vez si los renglones van seguidos).
+- Los refrescos salen de una cuenta fija y cada cuadro se da en el primero después de su `commit`, con la hora de ese refresco
+  ([E-318](../errores/E-318.md); 2026-12-24, escrito, sin probar en la máquina real).
+- Lo que falta: aceleración para los programas de Linux. No hay `/dev/dri`, así que `drmGetDevices2` no encuentra nada, Mesa
+  dibuja por programa y Chromium niega WebGL.
 - Componer (2026-12-23; escrito, sin probar en la máquina real): solo la zona que cambió. Sin giro ni escalado real
   (también con escala o `wp_viewport` si cada punto del búfer es uno de la superficie) se copia por filas, el daño
   que sube es el copiado, la superficie de más atrás que tapa la zona se copia sin mezclar y los tramos opacos de 16

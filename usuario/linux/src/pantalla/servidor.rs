@@ -235,6 +235,8 @@ struct Cuadro {
     superficie: u32,
     objeto: u32,
     presentacion: bool,
+    /// El refresco en que se da: el primero después de su `commit`.
+    turno: Instante,
 }
 
 struct Campana(Arc<Timbre>);
@@ -259,7 +261,9 @@ pub struct Servidor {
     /// Los sockets de X11, cuando `preparar` los abre.
     pub llegada_x11: Arc<Mutex<Option<super::x11::Escuchas>>>,
     cuadros: Vec<Cuadro>,
-    proximo_cuadro: Instante,
+    /// De aquí salen los refrescos, uno cada `periodo`: los programas ajustan
+    /// su paso a estas horas y tienen que caer siempre parejas.
+    primer_refresco: Instante,
     siguiente_cliente: u64,
     serie: u32,
 }
@@ -286,7 +290,7 @@ impl Servidor {
             x11: None,
             llegada_x11,
             cuadros: Vec::new(),
-            proximo_cuadro: Instante::ahora(),
+            primer_refresco: Instante::ahora(),
             siguiente_cliente: 1,
             serie: 1,
         }
@@ -305,6 +309,13 @@ impl Servidor {
     /// Cuánto dura un cuadro del monitor.
     fn periodo(&self) -> Duracion {
         Duracion::desde_ns(1_000_000_000_000 / u64::from(self.monitor.refresco_mhz.clamp(24_000, 500_000)))
+    }
+
+    /// El primer refresco después de ahora.
+    fn proximo_refresco(&self) -> Instante {
+        let periodo = self.periodo().como_ns().max(1);
+        let van = Instante::ahora().duracion_desde(self.primer_refresco).como_ns() / periodo;
+        self.primer_refresco.mas(Duracion::desde_ns((van + 1).saturating_mul(periodo)))
     }
 
     /// Atiende hasta que se vaya el escritorio.
@@ -332,14 +343,13 @@ impl Servidor {
             self.atender_datos();
             queda |= self.atender_x11();
             self.componer();
-            if !self.cuadros.is_empty() && self.proximo_cuadro.vencido() {
+            if self.cuadros.iter().any(|x| x.turno.vencido()) {
                 self.dar_cuadros();
-                self.proximo_cuadro = Instante::ahora().mas(self.periodo());
             }
             self.soltar_muertos();
             self.publicar();
             if !queda {
-                let plazo = (!self.cuadros.is_empty()).then_some(self.proximo_cuadro);
+                let plazo = self.cuadros.iter().map(|x| x.turno).min();
                 self.timbre.dormir(plazo);
             }
         }
@@ -1192,11 +1202,12 @@ impl Servidor {
                 c.enviar(Mensaje::nuevo(id, 3).u32(0));
             }
         }
+        let turno = self.proximo_refresco();
         for objeto in marcos {
-            self.cuadros.push(Cuadro { cliente: c.id, superficie: id, objeto, presentacion: false });
+            self.cuadros.push(Cuadro { cliente: c.id, superficie: id, objeto, presentacion: false, turno });
         }
         for objeto in presentaciones {
-            self.cuadros.push(Cuadro { cliente: c.id, superficie: id, objeto, presentacion: true });
+            self.cuadros.push(Cuadro { cliente: c.id, superficie: id, objeto, presentacion: true, turno });
         }
         // Lo que sus hijas esperaban de este `commit`.
         let hijas: Vec<u32> = c.superficies.get(&id).map(|s| s.orden.iter().copied().filter(|h| *h != 0).collect()).unwrap_or_default();
@@ -1229,16 +1240,22 @@ impl Servidor {
 
     /// Avisa que ya se puede dibujar el cuadro siguiente.
     fn dar_cuadros(&mut self) {
-        let ahora = Instante::ahora().como_ns().max(0) as u64;
+        let proximo = self.proximo_refresco();
         let periodo = self.periodo().como_ns() as u64;
         let mut siguen = Vec::new();
-        for x in core::mem::take(&mut self.cuadros) {
+        for mut x in core::mem::take(&mut self.cuadros) {
+            if !x.turno.vencido() {
+                siguen.push(x);
+                continue;
+            }
+            let hora = x.turno.como_ns().max(0) as u64;
             // Lo de una ventana minimizada espera a que vuelva a verse.
             let minimizada = self.clientes.get(&x.cliente).is_some_and(|c| {
                 let raiz = superficie::raiz_de(&c.superficies, x.superficie).0;
                 self.ventanas.iter().any(|v| v.cliente == x.cliente && v.superficie == raiz && v.minimizada())
             });
             if minimizada && !x.presentacion {
+                x.turno = proximo;
                 siguen.push(x);
                 continue;
             }
@@ -1247,16 +1264,16 @@ impl Servidor {
                 continue;
             }
             if !x.presentacion {
-                c.enviar(Mensaje::nuevo(x.objeto, 0).u32((ahora / 1_000_000) as u32));
+                c.enviar(Mensaje::nuevo(x.objeto, 0).u32((hora / 1_000_000) as u32));
             } else if minimizada {
                 c.enviar(Mensaje::nuevo(x.objeto, 2));
             } else {
-                let segundos = ahora / 1_000_000_000;
+                let segundos = hora / 1_000_000_000;
                 c.enviar(
                     Mensaje::nuevo(x.objeto, 1)
                         .u32((segundos >> 32) as u32)
                         .u32(segundos as u32)
-                        .u32((ahora % 1_000_000_000) as u32)
+                        .u32((hora % 1_000_000_000) as u32)
                         .u32(periodo.min(u64::from(u32::MAX)) as u32)
                         .u32(0)
                         .u32(0)
