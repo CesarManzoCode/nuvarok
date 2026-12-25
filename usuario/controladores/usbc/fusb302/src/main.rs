@@ -21,7 +21,7 @@ use usb_pd::{Cabecera, Datos, Energia, Mensaje, Rp, Sop};
 controlador::modulo! {
     nombre: "ctl-usbc-fusb302",
     familia: Usbc,
-    reglas: &[Regla::acpi("fcs,fusb302"), Regla::acpi("FUSB0302"), Regla::otro("i2c", "fusb302")],
+    reglas: &[Regla::acpi("fcs,fusb302"), Regla::otro("i2c", "fusb302")],
     firmware: &[],
     iniciar: iniciar,
 }
