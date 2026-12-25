@@ -972,6 +972,11 @@ pub fn armar(mundo: &Mundo) -> Res<()> {
         m.lista.tomar().iter().find(|x| x.punto == b"/run").map(|x| x.raiz.clone()).ok_or(Errno::EINVAL)?,
         &[(b"udev", 0o755, 0, 0)],
     )?;
+    // El socket del bus de la máquina lo pone la personalidad como la persona.
+    memoria_temporal::crear_directorios(
+        m.lista.tomar().iter().find(|x| x.punto == b"/run").map(|x| x.raiz.clone()).ok_or(Errno::EINVAL)?,
+        &[(b"dbus", 0o755, persona.uid, persona.gid)],
+    )?;
     m.montar(b"/run/udev", virtuales::raiz_udev(), "tmpfs", "tmpfs", "ro,nosuid,nodev", true);
     m.montar(format!("/run/user/{}", persona.uid).as_bytes(), propio, "tmpfs", "tmpfs", "nosuid,nodev", false);
     Ok(())
