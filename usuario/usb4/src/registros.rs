@@ -184,8 +184,11 @@ pub mod puerto {
 /// Adaptadores DisplayPort.
 pub mod dp {
     pub const CS_0: u32 = 0;
+    pub const CS_0_SALTO_VIDEO: u32 = 0x7FF << 16;
     pub const CS_0_AUX: u32 = 1 << 30;
     pub const CS_0_VIDEO: u32 = 1 << 31;
+    pub const CS_1_SALTO_ENVIO: u32 = 0x7FF;
+    pub const CS_1_SALTO_RECEPCION: u32 = 0x7FF << 11;
     pub const CS_2: u32 = 2;
     pub const CS_2_CARRILES: u32 = 0b111;
     pub const CS_2_HPD: u32 = 1 << 6;
@@ -232,12 +235,35 @@ pub mod usb3 {
     pub const CS_0_VALIDO: u32 = 1 << 30;
     pub const CS_0_ENCENDIDO: u32 = 1 << 31;
     pub const CS_1: u32 = 1;
+    /// Ancho usado (palabra 1) y asignado (palabra 2), de subida y de bajada.
+    pub const ANCHO_SUBIDA: u32 = 0xFFF;
+    pub const ANCHO_BAJADA: u32 = 0xFFF << 12;
     pub const CS_1_ENTERADO: u32 = 1 << 31;
     pub const CS_2: u32 = 2;
     pub const CS_2_PEDIR: u32 = 1 << 31;
     pub const CS_3: u32 = 3;
     pub const CS_3_ESCALA: u32 = 0x3F;
     pub const CS_4: u32 = 4;
+    /// La mayor velocidad que admite: 1 es 20 Gbit/s.
+    pub const CS_4_VELOCIDAD: u32 = 0x7F << 12;
+}
+
+/// Una entrada de la tabla de saltos: dos palabras.
+pub mod salto {
+    pub const SIGUIENTE: u32 = 0x7FF;
+    pub const SALIDA: u32 = 0x3F << 11;
+    pub const CREDITOS: u32 = 0x7F << 17;
+    pub const AHORRO: u32 = 1 << 24;
+    pub const ENCENDIDO: u32 = 1 << 31;
+
+    pub const PESO: u32 = 0xF;
+    pub const PRIORIDAD: u32 = 0b111 << 8;
+    pub const FRENAR_ENTRADA: u32 = 1 << 24;
+    pub const FRENAR_SALIDA: u32 = 1 << 25;
+    pub const COMPARTIR_ENTRADA: u32 = 1 << 26;
+    pub const COMPARTIR_SALIDA: u32 = 1 << 27;
+    /// Quedan paquetes por salir.
+    pub const PENDIENTE: u32 = 1 << 28;
 }
 
 /// Controlador de enlace de los Thunderbolt 2 y 3, desde su capacidad.

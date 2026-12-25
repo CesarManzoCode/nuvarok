@@ -82,6 +82,8 @@ pub struct Dominio {
     pub(crate) andando: bool,
     pub(crate) dormido: bool,
     pub(crate) diario: Vec<String>,
+    /// Con qué número se presenta a las tarjetas gráficas.
+    pub(crate) numero: u8,
 }
 
 impl Dominio {
@@ -109,9 +111,15 @@ impl Dominio {
             andando: false,
             dormido: false,
             diario: Vec::new(),
+            numero: 0,
         };
         d.anotar(format!("{}, túneles permitidos: {}", d.info.chip, d.permitidos));
         d
+    }
+
+    /// Le da un número distinto del de los demás dominios. Antes de `arrancar`.
+    pub fn numerar(&mut self, numero: u8) {
+        self.numero = numero & 0xF;
     }
 
     pub fn informacion(&self) -> &InformacionNhi {

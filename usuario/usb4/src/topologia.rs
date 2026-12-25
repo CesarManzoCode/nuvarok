@@ -54,6 +54,8 @@ pub struct Adaptador {
     pub cs4: u32,
     pub creditos: u16,
     pub creditos_control: u16,
+    /// Búferes que ya tomaron los túneles entre equipos.
+    pub creditos_equipos: u16,
     pub cap_carril: u32,
     pub cap_usb4: u32,
     pub cap_protocolo: u32,
