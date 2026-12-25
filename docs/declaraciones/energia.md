@@ -4,7 +4,7 @@ tipo: declaracion
 capa: base
 codigo: nucleo/src/energia/
 depende_de: [nucleo, comun, acpi, cpu, reloj, memoria, sinc, tareas, objetos, llamadas, registro, efi, aparatos, azar, pila-sombra]
-decisiones: [D-011, D-029, D-035, D-045]
+decisiones: [D-011, D-029, D-035, D-045, D-061]
 errores: []
 zonas_protegidas:
   - ruta: nucleo/src/energia/suspension.rs#ensamblador
@@ -12,7 +12,7 @@ zonas_protegidas:
     motivo: "`nuvarok_energia_guardar_y_llamar` y `nuvarok_energia_reanudar_64` dependen de la disposición de `ContextoCpu` (registros en los desplazamientos 0 a 48, primer campo) y del contrato de entrada del trampolín de `cpu`; un desplazamiento mal puesto despierta con la pila de otro."
   - ruta: nucleo/src/energia/suspension.rs#secuencia
     huella: ""
-    motivo: "El orden de `suspender`, `coordinar`, `entrar_s3`, `reanudar_en_rust` y `reanudar_secundarias` es el que exige ACPI y la arquitectura: `_PTS` antes de estacionar, caché vaciada antes de SLP_EN, `cpu::reanudar_esta_cpu` antes de tocar GS, XCR0 después de CR4, la CR3 con PCID al final, `_WAK` después de despertar las secundarias. Cualquier cambio de orden se prueba con una suspensión real. Revisada el 2026-12-20 al agregar el modo S4 (`secuencia_instantanea`): en S4 la misma secuencia llama a `hibernacion::tomar_instantanea` en vez de `entrar_s3`, no arma la alarma y, al volver por la imagen restaurada, marca `RESTAURADA` y vuelve a encender la IOMMU después de `reloj::reanudar`; el orden de S3 no cambió."
+    motivo: "El orden de `suspender`, `coordinar`, `entrar_s3`, `reanudar_en_rust` y `reanudar_secundarias` es el que exige ACPI y la arquitectura: `_PTS` antes de estacionar, caché vaciada antes de SLP_EN, `cpu::reanudar_esta_cpu` antes de tocar GS, XCR0 después de CR4, la CR3 con PCID al final, `_WAK` después de despertar las secundarias. Cualquier cambio de orden se prueba con una suspensión real. Revisada el 2026-12-20 al agregar el modo S4 (`secuencia_instantanea`): en S4 la misma secuencia llama a `hibernacion::tomar_instantanea` en vez de `entrar_s3`, no arma la alarma y, al volver por la imagen restaurada, marca `RESTAURADA` y vuelve a encender la IOMMU después de `reloj::reanudar`; el orden de S3 no cambió. Revisada el 2026-12-25: en el hilo, el controlador embebido deja de atender eventos después de `_PTS` y sigue después de `_WAK`; sin controlador embebido no hace nada."
   - ruta: nucleo/src/energia/reposo.rs#entrar
     huella: ""
     motivo: "Entrar a un estado C sin perder la interrupción que despierta: `sti` justo antes de `hlt`/`mwait`, MWAIT con ECX = 1 solo si la CPU lo anuncia, y la lectura del puerto con IF = 0 seguida de la del temporizador PM."
@@ -67,6 +67,8 @@ después de despertar de S3 se muestran con la pantalla de fallo.
 - `hibernacion.rs`: S4 (declaración [hibernacion](hibernacion.md)).
 - `plataforma.rs`: copia de los IOAPIC y participantes de la suspensión.
 - `eventos.rs`: SCI, eventos fijos, GPE, notificaciones del AML, suscripciones.
+- `generador.rs`: aparatos generadores de eventos (ACPI0013).
+- `reposo_activo.rs`: suspensión en S0 de baja energía.
 - `temperatura.rs`: Tctl por SMN y el único acceso del núcleo al par
   índice/dato SMN de la raíz (`leer_smn`).
 
@@ -146,6 +148,19 @@ Desde que `inicio` arranca `politica-energia`, el que escucha es ese
 servicio y el apagado lo decide él (por omisión, apagar).
 Botón de reposo y tapa se entregan; la alarma del reloj también.
 
+Un GPE sin método que nombra un `_PRW` es implícito: notifica 2 a sus
+aparatos. Uno atendido 1 000 veces en un segundo queda apagado un segundo, con
+aviso. Los aparatos cuyo controlador armó el despertar (`armar_despertador`,
+`desarmar_despertador`) se suman a los botones y la tapa al suspender, y sus
+GPE con método se habilitan en marcha. Sin nadie que arme nada, los GPE que
+despiertan son los de siempre.
+
+Toda notificación va además a quien tenga abierto el aparato
+(`aparatos::acpi::notificar`).
+
+Generadores de eventos (ACPI0013): un hilo por línea de su `_CRS` evalúa `_EVT`
+(o `_Exx`/`_Lxx`) y confirma. Con hardware reducido no hay SCI, PM1 ni GPE.
+
 Cada proceso suscrito tiene un evento con `senales::ENERGIA` y una máscara de
 pendientes. `EnergiaEventos` limpia la señal y después toma la máscara.
 `evento_energia::SUSPENDIENDO` (bit 5, en `comun::llamadas`) avisa que se va a suspender; la siguiente
@@ -178,7 +193,8 @@ llegar a las formas del hardware. Las llamadas a UEFI pierden el estado
 vectorial del hilo de usuario de esa CPU, que ya no vuelve a correr.
 
 ### Suspensión a RAM (S3)
-`EnergiaSuspender` solo hace S3; otro estado devuelve `NoSoportado` (S4 va
+`EnergiaSuspender` con estado 3 hace S3; con 0, el reposo activo; con 0xFF, el
+que prefiere la máquina; otro devuelve `NoSoportado` (S4 va
 por las llamadas de hibernación). Una suspensión y una hibernación no corren
 a la vez: las dos toman el mismo turno. Secuencia:
 0. Memoria en un respaldo ([memoria](memoria.md)): se pausa (nada más se
@@ -215,6 +231,32 @@ Si falla antes de dormir: se deshace en orden inverso, `_WAK(3)` y la llamada
 devuelve el error (`PlazoVencido` si una CPU no se estacionó, el del
 participante, `Hardware` si la máquina no durmió…) con el detalle en el
 registro. Si falla después de despertar: pantalla de fallo.
+
+### Reposo activo (`reposo_activo.rs`)
+La suspensión moderna: el sistema sigue en S0 con todo congelado y los
+procesadores en su reposo más hondo. `preferido()`: la FADT tiene
+LOW_POWER_S0_IDLE, o no hay S3. Secuencia: respaldo en pausa, aviso y
+conformidad como en S3, `_DSM` de pantalla apagada, congelar todos los hilos
+de usuario, alarma, solo los eventos que despiertan, `_DSM` de sueño y de baja
+energía; al despertar, en orden inverso.
+- Despiertan: botones (fijos o por aparato), la tapa al abrirse, la alarma (la
+  del reloj de tiempo real y además el plazo), un aparato con el despertar
+  armado y cualquier interrupción suya. Otro evento se atiende y se vuelve a dormir.
+- Coordinador: el PNP0D80 cuyo `_DSM` contesta al UUID de AMD, de Intel o al
+  general de Microsoft; cada función, solo si su máscara la anuncia.
+- `info()` (`AcpiReposoInfo`): entradas, tiempo y cuánto avanzó el contador
+  más hondo de la LPIT. Un contador quieto se avisa: algo no dejó dormir.
+- Los procesadores sin `_CST` usan los estados propios de su `_LPI`.
+
+### Lo que falta
+- GPE de un bloque propio (ACPI0006): sus `_PRW` se avisan y no se atienden.
+- AMD: el aviso al controlador de energía del procesador (AMDI000x) que
+  permite el estado más hondo es de un controlador que no existe; sin él se
+  llega al reposo hondo de los núcleos.
+- Quien pone en D3 cada función PCI al suspender es su controlador; el núcleo
+  no comprueba las restricciones que da la función 1 del `_DSM`.
+- Los estados `_LPI` de los conjuntos de procesadores no se piden.
+- Nada de esta parte se ha probado en una máquina.
 
 ### Lectura para estadísticas
 `energia::ultima_lectura_mc()` da la última temperatura que el núcleo ya leyó

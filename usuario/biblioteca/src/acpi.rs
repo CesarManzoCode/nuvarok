@@ -611,7 +611,7 @@ impl Atencion {
     fn enviar(&self, id: u32, resultado: Result<(u64, &[u8]), Error>) -> Result<(), Error> {
         let (estado, valor, datos) = match resultado {
             Ok((valor, datos)) => (0i32, valor, datos),
-            Err(e) => (e as i32, 0, &[][..]),
+            Err(e) => (-(e as i64) as i32, 0, &[][..]),
         };
         if datos.len() > MAX_DATOS_ESPACIO {
             return Err(Error::FueraDeRango);

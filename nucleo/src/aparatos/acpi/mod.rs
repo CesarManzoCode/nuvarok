@@ -637,7 +637,7 @@ impl ServidorCanal {
             reservado: 0,
         });
         let partes: [&[u8]; 4] = [&encabezado, acceso.conexion, acceso.dueno.as_bytes(), acceso.datos];
-        let largo = partes.iter().map(|p| p.len()).sum();
+        let largo: usize = partes.iter().map(|p| p.len()).sum();
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(largo).map_err(|_| Error::SinMemoria)?;
         for p in partes {

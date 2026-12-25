@@ -64,7 +64,7 @@ y sin código ajeno ([D-011](../decisiones/D-011.md),
 | `ACCION_TAPA` | ídem | suspender |
 | `ACCION_INACTIVIDAD` | ídem | ninguna |
 | `PLAZO_INACTIVIDAD_MS` | ≥ 1 | 1 800 000 (30 min) |
-| `ESTADO_SUSPENSION` | 1..=4 (el núcleo hace 3; 4 hiberna por el servicio `hibernar`) | 3 |
+| `ESTADO_SUSPENSION` | 0 reposo activo, 3 S3, 4 hiberna por el servicio `hibernar`, 255 automática: lo que prefiere la máquina según su FADT ([energia](energia.md)); 1 y 2 el núcleo no los hace | 255 |
 | `DESPERTAR_SEGUNDOS` | 0..=u32 (0 = sin alarma) | 0 |
 | `TAPA_IGNORA_INHIBICIONES` | 0 o 1 | 1 |
 | `BOTONES_IGNORAN_INHIBICIONES` | 0 o 1 | 0 |

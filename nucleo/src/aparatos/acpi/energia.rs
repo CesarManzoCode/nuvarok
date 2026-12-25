@@ -233,7 +233,7 @@ pub fn cambiar(ruta: &str, nuevo: u32) -> Result<(), Error> {
         Ok((primera, d.estado, d.recursos.clone()))
     })??;
     let mut paso = (actual, tiene);
-    let resultado = (|| {
+    let resultado = (|| -> Result<(), Error> {
         if nuevo_en_lista {
             // Lo que ya usaba pasa a estar contado.
             let lista = necesarios(ruta, paso.0)?;
@@ -248,10 +248,16 @@ pub fn cambiar(ruta: &str, nuevo: u32) -> Result<(), Error> {
         }
         Ok(())
     })();
-    if let Some(d) = ENERGIA.lock().dispositivos.get_mut(ruta) {
-        d.estado = paso.0;
-        d.recursos = paso.1;
-        d.cambiando = false;
+    {
+        let mut e = ENERGIA.lock();
+        if resultado.is_err() && nuevo_en_lista && paso.1.is_empty() {
+            // No quedó nada contado: la próxima vez se empieza de nuevo.
+            e.dispositivos.remove(ruta);
+        } else if let Some(d) = e.dispositivos.get_mut(ruta) {
+            d.estado = paso.0;
+            d.recursos = paso.1;
+            d.cambiando = false;
+        }
     }
     CAMBIO.despertar_todos();
     resultado

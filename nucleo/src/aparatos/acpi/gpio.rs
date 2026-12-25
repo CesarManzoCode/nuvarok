@@ -244,7 +244,10 @@ pub(super) fn armar_eventos(id: u64, ruta: &str) {
             crate::error!("aparatos: {}._AEI no es una plantilla de recursos: {}", ruta, otro);
             return;
         }
-        Err(_) => return,
+        Err(e) => {
+            crate::error!("aparatos: no se pudo evaluar {}._AEI: {}", ruta, e);
+            return;
+        }
     };
     let con_evt = aml::existe_en(ruta, "_EVT");
     let mut armados = 0usize;

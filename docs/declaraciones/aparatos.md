@@ -2,9 +2,9 @@
 id: aparatos
 tipo: declaracion
 capa: base
-codigo: nucleo/src/aparatos/ y nucleo/src/llamadas/aparatos.rs
+codigo: nucleo/src/aparatos/, nucleo/src/llamadas/aparatos.rs y nucleo/src/llamadas/acpi.rs
 depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas, nucleo-ancla]
-decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045]
+decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045, D-061]
 errores: [E-003, E-009, E-023]
 zonas_protegidas:
   - ruta: nucleo/src/aparatos/ecam.rs#mapear_bus
@@ -25,6 +25,12 @@ zonas_protegidas:
   - ruta: nucleo/src/aparatos/interrupcion.rs#liberar
     huella: ""
     motivo: "Una ranura se libera quitando su receptor y esperando a que `en_curso` llegue a cero: la última referencia al receptor nunca se suelta dentro de la interrupción. El orden de candados de la cabecera del archivo evita el abrazo mortal con la interrupción."
+  - ruta: nucleo/src/aparatos/interrupcion.rs#confirmada
+    huella: ""
+    motivo: "Una línea compartida con aparatos ACPI se cierra al llegar y se abre cuando confirmaron todos sus miembros por nivel; quien se va sin confirmar resta su parte. Abrirla antes repite la interrupción sin fin; no restarla la deja cerrada para siempre. Las líneas solo de PCI y las exclusivas no pasan por la cuenta."
+  - ruta: nucleo/src/aparatos/acpi/mod.rs#soltar
+    huella: ""
+    motivo: "Cerrar la última manija no evalúa AML ni duerme: lo que lo necesita (`_REG`, `_DSW`) va al hilo «aparatos-acpi», y la entrega se borra al final para que el dueño siguiente no se cruce con el anterior."
   - ruta: nucleo/src/aparatos/aparato.rs#soltar
     huella: ""
     motivo: "Al soltar un aparato: bus maestro apagado, interrupciones revocadas, entrada de la IOMMU devuelta y recién después se suelta el dominio. Cambiar el orden deja una ventana en la que el aparato hace DMA a páginas que ya no son suyas."
@@ -250,7 +256,8 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
   ya lo es). Cerrar la fijación la desmapea; la memoria se suelta cuando la
   IOMMU confirmó.
 - `InterrupcionUsuario` (`TipoObjeto::Interrupcion`): MSI, MSI-X, INTx
-  (línea compartida), GSI de la plataforma (exclusiva) o GPE de ACPI.
+  (línea compartida), GSI de la plataforma (exclusiva) o de un aparato ACPI,
+  GPE de ACPI o pin GPIO.
   Cada disparo anota el instante y activa `LEGIBLE`, o encola un paquete
   `INTERRUPCION` si está vinculada a un puerto. Lo que es por nivel queda
   cerrado en su origen hasta `InterrupcionConfirmar`. Revocada: `PAR_CERRADO`.
@@ -278,6 +285,38 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
   escrituras si es precargable, sin caché si no); uno menor que una página
   solo si nadie más tiene registros en esa página. Un BAR de E/S habilita
   sus puertos al proceso que lo pide.
+
+### Aparatos que solo describe ACPI (`aparatos/acpi/`)
+Formatos: `comun::aparatos_acpi` y `comun::recursos_acpi`. Investigación:
+[I-063](../investigacion/externa/I-063.md).
+- `AcpiAparatoInfo` lista cada `Device` con `_HID`, `_CID`, `_UID`, `_STA`,
+  `_ADR`, padre, función PCI y qué métodos tiene. `AcpiAparatoAbrir` lo
+  entrega a un solo dueño (`Ocupado` si ya lo tiene o si lo atiende el
+  núcleo: el controlador embebido y los generadores de eventos).
+- `AcpiAparatoEvaluar`: un nombre relativo (sin `\` ni `^`: `SinDerechos`), con
+  plazo (10 s; máximo 60) y resultado de hasta 1 MiB. `_DEP`, `_DSD`, `_DSM`,
+  `_PRS` y WMI (`_WDG`, `WMxx`, `WQxx`, `_WED`) se piden así.
+- `AcpiAparatoRecurso`: solo lo que declara su `_CRS`. La memoria va en
+  páginas enteras, sin caché, y se niega si toca el APIC, un IOAPIC, el HPET,
+  la ECAM, una IOMMU, un BAR, RAM administrada o el mismo registro de otro
+  aparato entregado. Los puertos, como en `PuertosEs`. Las líneas compartidas
+  se suman a las demás de su GSI.
+- `AcpiAparatoOperar`: energía D0 a D3 frío (`acpi/energia.rs`: `_PRx`,
+  `_PSx` y recursos de energía con cuenta de usos; no se apaga uno que
+  nombra un aparato sin dueño), `_SRS`, `_DIS`, `Notify` a un puerto y
+  despertar por `_PRW` o, en el reposo activo, por sus interrupciones.
+- `AcpiEspacioAtender` da un canal por el que llegan los accesos del AML
+  (`PedidoEspacio` → `RespuestaEspacio`, 3 s). Cerrarlo deja de atender.
+- Pines (`acpi/gpio.rs`): el controlador se registra con sus pines y un
+  puerto; quien toma un `GpioInt` recibe una `InterrupcionUsuario` y el
+  controlador, los cambios por hacer (armar, desarmar, abrir). Los de `_AEI`
+  los atiende el núcleo con `_Exx`, `_Lxx` o `_EVT`.
+
+Lo que falta: los recursos con conexión (`GpioIo`, I2C, SPI, UART, DMA fija)
+no se entregan: se leen de la plantilla y los da el controlador de su bus;
+despertar por un bloque GPE propio devuelve `NoSoportado`; una línea que
+sale de otro aparato (`ResourceSource`) se toma como GSI. Nada se ha probado
+en una máquina.
 
 ### Puertos de E/S
 `PuertosEs` niega los del núcleo (bloques ACPI de la FADT, SMI, registro de
