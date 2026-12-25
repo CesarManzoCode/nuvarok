@@ -198,7 +198,8 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 278 (la última es `MedicionLlamadas`, 277). Una llamada nueva que cambie algo con un
+- `CANTIDAD_LLAMADAS` (en `comun`) es una más que la última. `ProcesadorInfo` (288) y `ProcesadorAtaques`
+  (289) describen el procesador, son de solo lectura y no piden recurso ([cpu](cpu.md)). Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
 ## Pruebas

@@ -17,7 +17,8 @@
 //! el montón por `smp` antes de arrancarlas. Además, `TSC_AUX` de cada CPU
 //! vale su índice: las entradas que no pueden confiar en GS (NMI, machine
 //! check, doble fallo, depuración) lo leen con `rdtscp` y buscan su
-//! `DatosCpu` en la tabla `TODAS`.
+//! `DatosCpu` en la tabla `TODAS`. Sin `rdtscp`, las blindadas toman el
+//! índice de la GDT.
 
 use core::arch::asm;
 use core::mem::offset_of;

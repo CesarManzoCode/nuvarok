@@ -32,6 +32,8 @@ hilos de usuario. Investigación base:
 - La opción de arranque `pila_sombra=no|nucleo|usuario` apaga las dos partes
   o deja solo una; sin opción (o `si`) se usan las dos. Una opción
   desconocida se avisa y se usan las dos.
+- Si las mitigaciones separan las tablas de páginas ([cpu](cpu.md)), la del núcleo
+  no se usa.
 - **CR4.CET** se pone en `caracteristicas::activar_en_esta_cpu` si alguna
   parte está elegida (CR0.WP ya está puesto). Con S_CET y U_CET en 0 no
   cambia nada todavía.

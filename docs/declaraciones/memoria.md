@@ -149,6 +149,17 @@ en bytes).
 - A quién se avisa lo dice el estado de PCID de cada CPU, leído con su candado,
   y no la máscara del espacio (que solo comprueba que nadie lo tenga cargado al
   destruirlo).
+- **Tablas separadas** (solo si el procesador sufre Meltdown; las decide
+  [cpu](cpu.md)): cada raíz ocupa 8 KiB alineados, la del núcleo y después la de
+  usuario, que comparte la mitad baja y del núcleo solo tiene lo que
+  `paginas::exponer_a_usuario` le puso. El bit 11 del PCID separa las dos, y vaciar
+  una página vacía también el PCID de usuario. 2026-12-25: está escrito, sin probar en
+  la máquina real.
+
+### Memoria dañada
+`apartar_danada(pagina)`: si la página es de un objeto de memoria la retiene para
+siempre con una referencia de más y la bandera `DANADA`. Las demás solo se
+registran (ver [errores](errores.md)).
 
 ### Montón (`monton.rs`)
 - Asignador global: clases de 16 a 4096 bytes con losas de una página (los

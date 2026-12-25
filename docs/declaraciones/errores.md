@@ -3,9 +3,9 @@ id: errores
 tipo: declaracion
 capa: base
 codigo: nucleo/src/errores/ y nucleo/src/llamadas/errores.rs
-depende_de: [nucleo, comun, cpu, aparatos, reloj, tareas, sinc, objetos, energia, registro, fallos, llamadas]
+depende_de: [nucleo, comun, cpu, aparatos, reloj, tareas, sinc, objetos, energia, registro, fallos, llamadas, acpi, memoria]
 decisiones: [D-011, D-021, D-029, D-031, D-035]
-errores: []
+errores: [E-329]
 zonas_protegidas:
   - ruta: nucleo/src/errores/mca.rs#configurar_esta_cpu
     huella: ""
@@ -15,7 +15,7 @@ zonas_protegidas:
     motivo: "STATUS solo se limpia escribiendo 0 (escribir otra cosa da #GP sin McStatusWrEn) y solo si no cambió desde la lectura; los no corregidos con EN los atiende #MC y no se tocan fuera del arranque. La cola se toma durante leer y limpiar cada banco para que dos CPU que comparten banco no lo cuenten dos veces."
   - ruta: nucleo/src/errores/memoria.rs#leer_smn
     huella: ""
-    motivo: "El índice SMN (0x60/0x64 del 00:00.0 de AMD) es un par compartido: se usa con su candado y solo para leer. Escribir por SMN puede cambiar la configuración del controlador de memoria."
+    motivo: "El índice SMN (0x60/0x64 del 00:00.0 de AMD) es un par compartido: se lee por `energia::leer_smn`, que tiene el único candado (E-329), y solo para leer. Escribir por SMN puede cambiar la configuración del controlador de memoria."
 ---
 
 # errores
@@ -25,11 +25,13 @@ Atiende los errores de hardware de la memoria y del procesador que no son
 la excepción #MC (esa la sigue atendiendo [fallos](fallos.md)): los que el
 hardware corrigió o difirió. Los de PCIe (AER) son parte de
 [aparatos](aparatos.md) (`aparatos/errores_pcie.rs`); esta pieza solo suma
-sus totales. Investigación: [I-023](../investigacion/externa/I-023.md).
+sus totales. Investigación: [I-023](../investigacion/externa/I-023.md) y, para los
+demás procesadores, [I-061](../investigacion/externa/I-061.md).
 
 ### Machine check (`errores/mca.rs`)
 - `iniciar()` llama `configurar_esta_cpu` en todas las CPU
-  (`ipi::llamar_en_todas`). Solo en AMD con MCE y MCA. En cada CPU: primero
+  (`ipi::llamar_en_todas`), en cualquier procesador con MCE y MCA. En los AMD con
+  SMCA, en cada CPU: primero
   guarda lo que haya quedado del firmware o del arranque anterior; si hay
   SMCA y SUCCOR y LVT extendidas, programa las LVT del umbral y de los
   diferidos (desplazamientos leídos de `MCA_INTR_CFG`) al vector
@@ -51,6 +53,26 @@ sus totales. Investigación: [I-023](../investigacion/externa/I-023.md).
   umbral máximo (0xFFF) y queda contado.
 - Al despertar de S3 sube la generación y reconfigura la CPU de arranque;
   las demás se reconfiguran en su próximo sondeo.
+
+- **AMD sin SMCA:** bancos en 0x400 + 4·b. Las familias 10h, 12h, 14h y 16h tienen
+  umbral con interrupción; K8 y la 15h, solo sondeo.
+- **Intel:** CMCI por banco (cada banco es de la primera CPU que lo toma), LMCE si
+  el firmware lo permite, y el mismo sondeo. Si la HEST dice que los corregidos son
+  del firmware, no se tocan (`PRIMERO_FIRMWARE`).
+- `bancos.rs`: gravedad en Intel (`gravedad_intel`), página dañada
+  (`pagina_intel`), errores falsos por errata (`es_falso`), nombre de cada banco
+  y su código en palabras. `fallos` lo usa también.
+- Todo esto y lo de APEI es del 2026-12-25: está escrito, sin probar en la máquina real.
+
+### Errores del firmware (`errores/apei.rs`)
+- `leer_hest`: fuentes genéricas (tipos 9 y 10). El hilo «errores» las mira cada
+  cierto periodo, registra cada entrada (la de memoria, interpretada; las demás,
+  en crudo) y la reconoce.
+- `informar_bert`: al arrancar, lo que quedó de un fallo que acabó en reinicio.
+
+### Memoria dañada
+Una página que el hardware da por perdida pasa a `memoria::apartar_danada`: si es
+de un objeto de memoria, no se vuelve a entregar.
 
 ### Memoria (`errores/memoria.rs`)
 - ECC por canal leyendo por SMN los registros del UMC (canal en uso,
@@ -101,7 +123,7 @@ el raíz; otro da `SinDerechos`.
   las LVT extendidas solo si están libres.
 - `mca.rs#escanear`: STATUS se limpia escribiendo 0 y solo si no cambió;
   los no corregidos con EN son del #MC; cola tomada durante leer y limpiar.
-- `memoria.rs#leer_smn`: solo lectura, con su candado.
+- `memoria.rs#leer_smn`: solo lectura, por `energia::leer_smn`.
 
 ## Dónde tener más cuidado
 - **Interrupción 0xF6 y EOI.** El EOI lo pone `idt` después del manejador;
@@ -116,6 +138,15 @@ el raíz; otro da `SinDerechos`.
 - **S3.** Los participantes corren solo en la CPU de arranque sin
   interrupciones; las demás CPU se reconfiguran desde su sondeo comparando
   la generación.
+
+## Lo que falta
+- ERST (guardar errores en el firmware) y EINJ (provocarlos): no se leen.
+- `_OSC` de APEI: no se negocia; se atiende lo que el firmware ya describe.
+- Las fuentes que avisan por NMI o SCI se ven en el sondeo, con ese retraso. Si
+  una fuente mueve su bloque de estado, no se sigue.
+- AMD: un dato dañado que leyó un programa sigue siendo fatal para la máquina.
+- Páginas dañadas libres, del núcleo o de tablas: solo se registran.
+- Más de 32 bancos por CPU: los demás no se miran.
 
 ## Pruebas
 La sección «errores de hardware» de [inicio](inicio.md) deriva un recurso

@@ -3,7 +3,7 @@ id: fallos
 tipo: declaracion
 capa: base
 codigo: nucleo/src/fallos/
-depende_de: [comun, sinc, cpu, memoria, reloj, consola, registro, opciones, tareas, avisos, medicion, depurador, seguridad, volcado, pila-sombra]
+depende_de: [comun, sinc, cpu, memoria, reloj, consola, registro, opciones, tareas, avisos, errores, medicion, depurador, seguridad, volcado, pila-sombra]
 decisiones: [D-029, D-035, D-045]
 errores: [E-022]
 zonas_protegidas:
@@ -80,6 +80,12 @@ ciegas. Investigación base: [I-014](../investigacion/externa/I-014.md).
   tipo de error por el código de `STATUS`. Es fatal si algún banco tiene `UC` con
   `EN`, o `PCC`, o `MCG_STATUS.RIPV` es 0; si no, limpia los bancos, lo cuenta
   y lo informa por el registro desde el temporizador del vigilante.
+  En los AMD sin SMCA lee los bancos heredados con la misma regla. En Intel
+  ([I-061](../investigacion/externa/I-061.md)) el #MC llega a todas las CPU: la que no
+  tiene error propio vuelve. Con recuperación (SER), un dato dañado que nadie usó
+  solo aparta su página; el que leyó un programa le llega como excepción 18
+  (`memoria_danada`, por `VECTOR_REVISAR`), y el que leyó el núcleo es fatal.
+  Lo de Intel y lo de AMD sin SMCA: 2026-12-25, está escrito, sin probar en la máquina real.
 - **NMI**: una parada pedida por otra CPU guarda su instantánea y detiene la CPU;
   una pedida por el vigilante muestra el fallo; las demás se cuentan e informan
   después. Reconoce los errores de paridad o de canal del puerto 0x61.
@@ -165,6 +171,10 @@ arriba.
 
 - El bloque «volcado» corre con las demás CPU detenidas y sin memoria
   dinámica; si falla, la regla del nivel 2 lo salta como a cualquier bloque.
+
+## Lo que falta
+- La excepción 18 no lleva la dirección virtual del dato dañado, solo el `rip`.
+- En AMD un dato dañado leído por un programa sigue siendo fatal.
 
 ## Pruebas
 Prueba real en la máquina de César (arranque desde USB), con el programa

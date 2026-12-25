@@ -10,6 +10,9 @@ zonas_protegidas:
   - ruta: nucleo/src/cpu/entradas.rs#ensamblador-de-entradas
     huella: ""
     motivo: "Trozos por vector, entrada común, entrada paranoica y salida a usuario: un error en SWAPGS, en las pilas IST o en el formato del marco entrega el núcleo a un programa o lo cuelga sin dejar rastro."
+  - ruta: nucleo/src/cpu/entradas_blindadas.rs
+    huella: ""
+    motivo: "Las mismas entradas con cambio de CR3, IBRS, IBPB y borrado del historial. Entre cargar la CR3 de usuario y salir solo se puede tocar lo expuesto; un acceso de más es un fallo triple. Los procesadores que las usan no son el de César: nadie las ha corrido."
   - ruta: nucleo/src/cpu/llamada_sistema.rs#entrada-syscall
     huella: ""
     motivo: "Entrada de syscall y vuelta por SYSRET: corre con la pila del usuario hasta cambiarla y SYSRET con RIP no canónica es una escalada de privilegios conocida."
@@ -35,7 +38,9 @@ IDT y entradas en ensamblador, `syscall`, cambio de contexto, estado
 vectorial, APIC local, IPI, copias seguras de memoria de usuario y arranque
 de las demás CPU. El IOAPIC tiene su propia declaración (`ioapic`).
 Investigación de base: [I-008](../investigacion/externa/I-008.md) (todo) e
-[I-006](../investigacion/externa/I-006.md) (partes 2, 11 y 12).
+[I-006](../investigacion/externa/I-006.md) (partes 2, 11 y 12). Los demás
+procesadores de Intel, AMD, Hygon, Zhaoxin y VIA:
+[I-061](../investigacion/externa/I-061.md).
 
 ## Qué hace y qué promete
 
@@ -49,11 +54,13 @@ arranca (con la etapa del trampolín a la que llegó), errores del APIC,
 interrupciones sin manejador, RIP no canónica al volver a usuario.
 
 ### Orden de arranque (en `cpu/mod.rs`)
+0. `microcodigo::iniciar(info)`: antes de leer CPUID, que puede cambiar con él.
 1. `iniciar_bsp_temprano() -> Result<(), Error>`: lo primero del núcleo, antes
-   de la memoria. CPUID, requisitos (APIC, PAT, PGE, FXSR, SYSCALL, RDTSCP, NX;
-   si falta alguno, registra cuál y devuelve `NoSoportado`), `DatosCpu`
+   de la memoria. CPUID, requisitos (APIC, PAT, PGE, FXSR, SYSCALL, NX;
+   si falta alguno, registra cuál y devuelve `NoSoportado`),
+   `mitigaciones::decidir`, `DatosCpu`
    estático con pilas IST estáticas en `.bss`, GDT, segmentos, TSS, GS_BASE,
-   TSC_AUX, IDT, CR0/CR4/EFER/PAT/XCR0, mitigaciones y SYSCALL. Deja las
+   TSC_AUX (si existe), IDT, CR0/CR4/EFER/PAT/XCR0, mitigaciones y SYSCALL. Deja las
    interrupciones apagadas.
 2. `iniciar_bsp() -> Result<(), Error>`: con memoria y ACPI. PIC 8259
    reubicado a 0x20..0x2F y enmascarado, APIC local, y pilas IST con página de
@@ -61,7 +68,43 @@ interrupciones sin manejador, RIP no canónica al volver a usuario.
 3. `reloj` calibra el TSC y el temporizador del APIC.
 4. `smp::arrancar_secundarias(trampolin_fisica) -> Result<ResumenSmp, Error>`.
 5. `unsafe reanudar_esta_cpu(&'static DatosCpu) -> Result<(), Error>`: lo que
-   hace cada CPU secundaria y cualquier CPU al volver de S3.
+   hace cada CPU secundaria y cualquier CPU al volver de S3, microcódigo incluido.
+6. `entradas_blindadas::aislar_ya()`: arma la tabla de usuario reducida, antes del
+   primer espacio de usuario. Sin Meltdown no hace nada.
+
+### `microcodigo`
+Carga `UCODE-AMD.BIN` o `UCODE-INTEL.BIN` del paquete de arranque (el archivo del
+fabricante, o varios seguidos) en cada CPU al encenderla y al volver de S3. Comprueba
+firma, plataforma, largos y sumas; solo aplica una revisión más nueva. Si no hay
+archivo sigue con la del BIOS. `microcodigo=no` lo apaga. `revision_actual()`,
+`retener()` (conserva el archivo al liberar los datos del cargador).
+
+### `identidad`
+Microarquitectura, tipo de núcleo, cachés, TLB y topología de cada CPU, que cada una
+anota de sí misma. `de(cpu)` da `InfoProcesador`; un programa la pide con
+`ProcesadorInfo` (288). Es información: ninguna decisión depende del nombre.
+
+### `erratas`
+Por modelo: quita de `caracteristicas` lo que se anuncia y no funciona (`corregir`) y
+escribe los arreglos por MSR (`aplicar_en_esta_cpu`), con el #GP reparado.
+
+### `mitigaciones` y `entradas_blindadas`
+- `decidir()` cruza la tabla de modelos, lo que declara el procesador y las opciones de
+  arranque, y deja un `Plan` que el resto obedece. `informe()`: 20 ataques, cada uno
+  no afecta, mitigado, en parte, VULNERABLE o apagado por opción, con su porqué. Sale
+  en el registro y por `ProcesadorAtaques` (289).
+- Se apagan todas con `mitigaciones=no` o una por una con `meltdown`, `spectre_v2`,
+  `bhi`, `retbleed`, `srso`, `ssb`, `mds`, `taa`, `mmio`, `rfds`, `srbds`, `gds`, `tsa`,
+  `zenbleed` o `div0` en `no`. `srso=ibpb` cierra SRSO con IBPB en cada entrada;
+  `tsx=si` deja la memoria transaccional encendida.
+- `entradas_blindadas` reemplaza la IDT, LSTAR y la salida a usuario solo si el plan
+  pide algo que las normales no hacen: tablas separadas, IBRS o IBPB por entrada,
+  borrado del historial, división propia o índice de CPU sin RDTSCP.
+- En el Ryzen 5 5600G el plan es el de siempre (STIBP, IBPB, `verw` por TSA) con las
+  entradas normales.
+
+Lo de estas cuatro partes y lo demás de I-061 es del 2026-12-25: está escrito, sin
+compilar ni probar.
 
 ### `registros`
 MSR (`leer_msr` seguro, `escribir_msr` `unsafe`), CR0/2/3/4/8, XCR0, `cpuid`
@@ -87,23 +130,15 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
 - `activar_en_esta_cpu()`: CR0 (WP, NE, MP; sin EM, TS, AM), EFER (SCE, NXE),
   PAT = `comun::arranque::pat::VALOR_MSR`, CR4 (PGE, OSFXSR, OSXMMEXCPT,
   OSXSAVE, FSGSBASE, SMEP, SMAP, UMIP, PKE, cada uno si existe; PCIDE si hay
-  PCID, limpiando antes CR3[11:0]), XCR0, LFENCE serializante y STIBP.
-- Mitigaciones de Zen 3:
-  - Se mitiga: Spectre v2 entre procesos con `barrera_prediccion()` (IBPB, la
-    llama `tareas` al cambiar de espacio); entre hermanos SMT con STIBP activo
-    en todas las CPU; Spectre v1 sobre SWAPGS y en copias de usuario con
-    `lfence`; Speculative Store Bypass por hilo con `fijar_ssbd(bool)` (lo
-    aplica `tareas`); TSA con `verw` al volver a usuario si la CPU lo pide
-    (familia 19h, `VERW_CLEAR` y sin `TSA_SQ_NO`/`TSA_L1_NO` en CPUID
-    0x80000021); LFENCE serializante forzado por DE_CFG si CPUID no lo anuncia.
-  - No se mitiga aquí: retpolines (Spectre v2 dentro del núcleo) y Safe RET
-    (SRSO), porque exigen que el compilador reescriba saltos indirectos y
-    retornos y Rust estable no lo ofrece; el nivel de mitigación queda a
-    decisión de César (I-008). Zen 3 no está afectado por Meltdown, L1TF, MDS,
-    TAA ni Retbleed, y no tiene IBRS automático.
+  PCID, limpiando antes CR3[11:0]), XCR0, LFENCE serializante, erratas y mitigaciones. Con tablas
+  separadas, sin PGE.
+- `barrera_prediccion()` (IBPB, la llama `tareas` al cambiar de espacio) y
+  `fijar_ssbd(bool)` (Speculative Store Bypass por hilo) obedecen el plan de
+  `mitigaciones`. LFENCE serializante se fuerza por DE_CFG si CPUID no lo anuncia.
 
 ### `percpu`
-- `MAX_CPUS = 256`. `DatosCpu` (`repr(C)`, alineado a 64): 0 = puntero a sí
+- `MAX_CPUS = 256`. `DatosCpu` (`repr(C)`, alineado a 4096 porque las tablas separadas lo
+  exponen): 0 = puntero a sí
   mismo, 8 = tope de la pila del núcleo del hilo actual, 16 = rsp de usuario de
   `syscall`, 24 = hilo actual (`AtomicPtr<()>`, opaco, de `tareas`), 32 =
   índice; después ID de APIC, UID ACPI, anidamiento de interrupciones,
@@ -125,11 +160,12 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
 - `MascaraCpus` (256 bits atómicos): `vacia`, `en_linea`, `solo`, `poner`,
   `quitar`, `quitar_si_estaba`, `contiene`, `esta_vacia`, `cantidad`,
   `vaciar`, `instantanea`, `iterar`.
-- TSC_AUX de cada CPU = su índice; `TODAS[índice]` = su `DatosCpu`.
+- TSC_AUX de cada CPU (si existe) = su índice; `TODAS[índice]` = su `DatosCpu`.
 
 ### `gdt`
 - Orden fijo: 0x00 nulo, 0x08 código núcleo 64, 0x10 datos núcleo, 0x18 datos
-  usuario, 0x20 código usuario 64, 0x28 TSS (16 bytes). STAR[63:48] = 0x10.
+  usuario, 0x20 código usuario 64, 0x28 TSS (16 bytes), 0x38 datos cuyo límite es
+  el índice de la CPU (se lee con LSL). STAR[63:48] = 0x10.
 - TSS por CPU: IST1 doble fallo, IST2 NMI, IST3 machine check, IST4
   depuración (16 KiB con guarda; la CPU de arranque usa pilas estáticas hasta
   `iniciar_bsp`), mapa de puertos de 8 KiB y byte final 0xFF.
@@ -156,7 +192,8 @@ RFLAGS, `apagar_interrupciones() -> EstadoInterrupciones` /
   0xE0 → `reloj::temporizadores::interrupcion`; 0xF0 solo marca
   `reprogramar_pendiente`; 0xF1 lo registra `memoria`; 0xF2 llamada remota;
   0xF3 parada; 0xF4 no hace nada (fuerza el paso por
-  `tareas::al_volver_a_usuario`); 0xF5 (`VECTOR_ERRORES_PCIE`) →
+  `tareas::al_volver_a_usuario`; si venía de usuario, además
+  `fallos::memoria_danada`); 0xF5 (`VECTOR_ERRORES_PCIE`) →
   `aparatos::errores_pcie::interrupcion`; 0xF6 (`VECTOR_ERRORES_MCA`) →
   `errores::interrupcion`; 0xFE registra el error del APIC; 0xFF sin
   EOI; 0x30..0xDF manejadores registrados. EOI después del manejador.
@@ -191,7 +228,7 @@ encendida, la pila sombra) y `unsafe extern "C" fn cambiar_primero(a) -> !`
 núcleo está elegida). Ver [pila-sombra](pila-sombra.md).
 
 ### `fpu`
-Ansioso con XSAVE: XCR0 = x87 | SSE | AVX (+ PKRU si hay PKU), tamaño de
+Ansioso con XSAVE: XCR0 = x87 | SSE | AVX, más AVX-512, APX y PKRU si existen, tamaño de
 CPUID 0xD; `XSAVEOPT` si existe, si no `XSAVE`, y `FXSAVE` sin XSAVE.
 `tamano_area()`, `xcr0()`, `area_inicial()` (FCW 0x37F, MXCSR 0x1F80),
 `unsafe guardar(*mut u8)`, `unsafe restaurar(*const u8)`, `validar(&[u8])`
@@ -199,7 +236,10 @@ para estados que vienen de programas, y `AreaVectorial` (`nueva`, `guardar`,
 `restaurar`, `reiniciar`, `bytes`, `cargar`), memoria del montón alineada a 64.
 
 ### `apic`
-x2APIC por MSR si existe, si no xAPIC por MMIO sin caché. `iniciar_local()`
+x2APIC por MSR si existe, si no xAPIC por MMIO sin caché. Un Intel que el firmware
+dejó en xAPIC sigue ahí si alcanza a todas las CPU (`conviene_xapic`): x2APIC le pide
+remapeo de interrupciones. Si el firmware atiende la LVT térmica por SMI, no se toca.
+`programar_cmci(vector)` es de `errores`. `iniciar_local()`
 (SVR 0xFF, LVT de error 0xFE, temporizador enmascarado con 0xE0, LINT0/LINT1
 según las NMI locales de la MADT, TPR 0), `enmascarar_pic()`, `eoi()`,
 `id_local()`, `en_servicio(v)`, `leer_y_limpiar_error()`, `describir_error()`,
@@ -228,7 +268,8 @@ devuelve cuántas no llegaron), `reanudar_las_demas()`, `pausa_activa()`,
 
 ### `msr`
 `leer(cpu, msr)` y `escribir(cpu, msr, valor)` para los MSR que pide un
-programa, con el #GP reparado; `reparo(rip)` lo usa `fallos::excepcion`. Ver
+programa, con el #GP reparado (`leer_aqui` y `escribir_aqui`, en esta CPU, para el
+núcleo); `reparo(rip)` lo usa `fallos::excepcion`. Ver
 [nucleo-ancla](nucleo-ancla.md).
 
 ### `usuario`
@@ -239,6 +280,8 @@ programa, con el #GP reparado; `reparo(rip)` lo usa `fallos::excepcion`. Ver
 `.tabla_recuperacion` (pares relativos de 32 bits).
 
 ### `smp` y `trampolin`
+- Se omiten las CPU repetidas en la MADT, los ID que significan «todas» y, sin x2APIC,
+  los mayores de 0xFF (con aviso).
 - `arrancar_secundarias`: de a una, INIT, 10 ms, SIPI, 200 µs, SIPI, hasta 1 s
   de espera; registra cada CPU que arrancó (y cuánto tardó) y cada una que no,
   con la etapa del trampolín a la que llegó; a la que falla se le envía INIT.
@@ -323,6 +366,15 @@ declaración `nucleo`.
   ni código ajeno (UEFI, `VMRUN`, S3) corren sin `sin_pila_sombra`.
 - CR4.CET exige CR0.WP; con CR4.CET puesto, CR0.WP ya no se puede quitar.
 
+## Lo que falta
+- Retpolines, retornos seguros (SRSO) y separar los saltos (ITS): el compilador no los
+  hace. El informe los da por abiertos.
+- AMX: no se enciende en XCR0; los programas ven que no está.
+- Más de 256 CPU: las demás se avisan y no arrancan.
+- Sin IBPB entre un huésped y el programa que lo maneja (VMSCAPE).
+- Las tablas de modelos se contrastaron con lo publicado, no con las máquinas.
+- SGX, TDX, LAM, LASS e interrupciones de usuario no se encienden: nada los usa.
+
 ## Pruebas
 No hay pruebas automáticas ([D-038](../decisiones/D-038.md)). La prueba real es
 el arranque en la máquina de César: el registro muestra la CPU detectada, sus
@@ -334,6 +386,7 @@ de usuario con direcciones inválidas y llamadas remotas.
 Las de la pila sombra están en la declaración [pila-sombra](pila-sombra.md)
 y en la sección «seguridad» de `inicio`.
 
-Fecha de esta declaración: 2026-12-20; actualizada el 2026-12-23 (`LineaPropia`,
+Fecha de esta declaración: 2026-12-20; actualizada el 2026-12-25 (demás procesadores) y el
+2026-12-23 (`LineaPropia`,
 base de FS y medición del TSC al arrancar cada CPU: está escrito, sin probar en la
 máquina real).

@@ -35,13 +35,16 @@ Arranca desde el disco en el que está, USB o interno, y deja al núcleo corrien
    resolución con framebuffer lineal; si no se puede cambiar, se queda con el
    actual. Enciende la consola de `comun::texto` y muestra cada paso con su
    resultado desde ese instante.
-   Comprueba la CPU (PAT, páginas de 1 GiB) y busca una imagen de
+   Comprueba la CPU (`cpu::falta_indispensable`: PAT, PGE, APIC, FXSR, SYSCALL,
+   NX, y que el firmware no dejara LA57 encendida; en Intel vuelve a mostrar NX si
+   el BIOS lo escondió) y dice qué falta. Las páginas de 1 GiB son opcionales. Busca una imagen de
    hibernación (`hibernacion::intentar`, declaración
    [hibernacion](hibernacion.md)): si hay una válida y la máquina es la misma,
    la restaura y no vuelve; si no, sigue con el arranque normal.
 3. Lee del volumen de arranque `\NUVAROK\NUCLEO.ELF`, todos los archivos de
    `\NUVAROK\PROGRAMAS\` (`inicio.elf` primero, el resto alfabético, nombres en
-   minúsculas con extensión) y `\NUVAROK\OPCIONES.TXT` si existe (solo su
+   minúsculas con extensión; ahí van también `UCODE-AMD.BIN` y `UCODE-INTEL.BIN`,
+   el microcódigo que usa [cpu](cpu.md)) y `\NUVAROK\OPCIONES.TXT` si existe (solo su
    primera línea, UTF-8, hasta 255 bytes). Con la opción `pruebas`
    ([registro](registro.md)) lee además `\NUVAROK\PRUEBAS\`, lo que solo usan las
    pruebas ([D-056](../decisiones/D-056.md)). Anota el GUID de la partición de la
@@ -71,7 +74,8 @@ Arranca desde el disco en el que está, USB o interno, y deja al núcleo corrien
    la identidad del firmware) llama a `SetVirtualAddressMap`. Si algo de ese
    paso falla, lo dice en pantalla en amarillo y sigue sin servicios de
    ejecución (`tabla_sistema_efi` = 0).
-9. Llena `InfoArranque`, reprograma el PAT, y salta al núcleo con la
+9. Llena `InfoArranque`, reprograma el PAT, apaga las páginas globales del
+   firmware (`soltar_paginas_globales`; el núcleo las vuelve a encender), y salta al núcleo con la
    dirección virtual de `InfoArranque` en RDI.
 
 Si algo falla, muestra el error completo en rojo (qué paso, causa, código de

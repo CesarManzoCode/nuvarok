@@ -64,7 +64,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `sinc/` | `sinc` | `Candado<T>`, `Una<T>`, `Cerrojo<T>`, `Rcu` |
 | `registro.rs` | `registro` | registro del núcleo en memoria, persistente entre arranques; macros `info!`, `aviso!`, `error!`, `depurar!` |
 | `consola/` | `consola` | texto sobre el framebuffer y puerto serie |
-| `cpu/` | `cpu` | registros, GDT/TSS, IDT, entradas en ensamblador, excepciones, llamadas, cambio de contexto, FPU, por CPU, SMP, APIC, IOAPIC, vectores |
+| `cpu/` | `cpu` | registros, GDT/TSS, IDT, entradas en ensamblador, excepciones, llamadas, cambio de contexto, FPU, por CPU, SMP, APIC, IOAPIC, vectores, microcódigo, identidad, erratas, mitigaciones |
 | `reloj/` | `reloj` | TSC, HPET, RTC, reloj monotónico y de pared, temporizadores por CPU, página de tiempo |
 | `acpi/` | `acpi` | tablas e intérprete AML |
 | `memoria/` | `memoria` | memoria física, tablas de páginas, montón, zona del núcleo, objetos de memoria, espacios, fallos de página, TLB, paginadores, presión |
@@ -78,7 +78,7 @@ el estado de cada parte está en `estado-actual.md`.
 | `estadisticas/` | `estadisticas` | árbol de nodos con nombre con lo que el núcleo mide, listar y leer, sin candados con espera |
 | `efi.rs` | `efi` | servicios de ejecución de UEFI: `ResetSystem` como respaldo del reinicio y del apagado, y variables del firmware (NVRAM) |
 | `medicion/` | `medicion` | contadores, latencias, barra en pantalla, PMU, trazas |
-| `errores/` | `errores` | errores de hardware fuera de #MC: bancos de machine check (SMCA), memoria (UMC, ECC), contadores y avisos |
+| `errores/` | `errores` | errores de hardware fuera de #MC: bancos de machine check, errores del firmware (APEI), memoria (UMC, ECC), contadores y avisos |
 | `fallos/` | `fallos` | pantalla de fallos, cadena de llamadas, símbolos, vigilancia |
 | `depurador/` | `depurador` | paradas con monitor mínimo o gdb remoto por el serie o por un transporte de modo usuario (paradas parciales), puntos de parada de software y de hardware, paso a paso |
 | `programas/` | `programas` | carga del primer programa y paquete de arranque; carga de un static-pie en otro proceso (`ProcesoCargar`) |

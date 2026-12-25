@@ -133,7 +133,7 @@ pub fn aislar_ya() -> Result<(), comun::llamadas::Error> {
 }
 
 /// Barreras al entrar desde usuario, con los registros ya guardados y antes de
-/// cualquier llamada. Usa rax, rcx y rdx. `$ibrs` dice si también pone IBRS.
+/// cualquier llamada. Usa rax, rcx y rdx.
 macro_rules! barrera_ibrs {
     () => {
         r#"
