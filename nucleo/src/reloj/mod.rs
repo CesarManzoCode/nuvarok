@@ -17,6 +17,7 @@
 
 pub mod hpet;
 pub mod pagina_tiempo;
+pub mod relevo;
 pub mod rtc;
 mod suspension;
 pub mod temporizadores;

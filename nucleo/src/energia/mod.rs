@@ -19,6 +19,7 @@ pub mod hibernacion;
 mod plataforma;
 mod registros_acpi;
 mod reposo;
+mod reposo_intel;
 mod suspension;
 mod temperatura;
 
@@ -34,7 +35,7 @@ pub use frecuencia::{
     al_empezar_trabajo, fijar_politica, pedido as rendimiento_pedido, politica, resumen as resumen_frecuencia,
 };
 pub use plataforma::{Participante, registrar_participante};
-pub use reposo::{EstadisticaEstadoC, MAX_ESTADOS_C, estadisticas as estadisticas_reposo, reposo};
+pub use reposo::{EstadisticaEstadoC, MAX_ESTADOS_C, estadisticas as estadisticas_reposo, reposo, residencias};
 pub use suspension::suspender;
 pub use temperatura::{leer_smn, temperatura_mc, ultima_lectura_mc};
 
@@ -96,6 +97,7 @@ pub fn sci_atendidas() -> u64 {
 }
 
 fn iniciar_cpu_remota(_dato: usize) {
+    reposo::preparar_esta_cpu();
     frecuencia::iniciar_en_esta_cpu();
 }
 

@@ -135,3 +135,21 @@ pub fn leer(cpu: usize, msr: u32) -> Result<u64, Error> {
 pub fn escribir(cpu: usize, msr: u32, valor: u64) -> Result<(), Error> {
     en_cpu(cpu, msr, Some(valor)).map(drop)
 }
+
+/// Lee `msr` en la CPU que ejecuta; `None` si no existe. Sirve en cualquier
+/// contexto. Para registros que CPUID no anuncia: los demás, por `registros`.
+pub fn leer_aqui(msr: u32) -> Option<u64> {
+    let mut valor = 0u64;
+    // SEGURIDAD: la salida es una variable local y un #GP se repara.
+    let mal = unsafe { nuvarok_cpu_leer_msr(msr, &raw mut valor) };
+    (mal == 0).then_some(valor)
+}
+
+/// Escribe `msr` en la CPU que ejecuta; `false` si no existe o no admite el valor.
+///
+/// # Seguridad
+/// Quien llama responde por lo que haga el registro con ese valor.
+pub unsafe fn escribir_aqui(msr: u32, valor: u64) -> bool {
+    // SEGURIDAD: un #GP se repara; lo demás lo garantiza quien llama.
+    unsafe { nuvarok_cpu_escribir_msr(msr, valor) == 0 }
+}

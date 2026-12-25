@@ -432,6 +432,14 @@ pub fn proximo_limite() -> Option<Instante> {
     }
 }
 
+/// El temporizador del APIC de esta CPU estuvo detenido (reposo hondo sin ARAT):
+/// se programa de nuevo aunque ya se creyera puesto. Con interrupciones apagadas.
+pub(super) fn reprogramar_tras_detenerse() {
+    let mut cola = COLAS.actual().lock();
+    cola.programado_para = PLAZO_INFINITO;
+    reprogramar(&mut cola);
+}
+
 /// Cuántas interrupciones del temporizador atendió la CPU `cpu`.
 pub fn interrupciones_atendidas(cpu: usize) -> u64 {
     INTERRUPCIONES.de(cpu).map_or(0, |cuenta| cuenta.load(Ordering::Relaxed))
