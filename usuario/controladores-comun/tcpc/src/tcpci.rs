@@ -172,6 +172,9 @@ impl<P: Propio> Fisico for Tcpci<P> {
     fn nombre(&self) -> String {
         format!("{} {:04x}:{:04x}", self.propio.nombre(), self.fabricante, self.producto)
     }
+    fn aparato(&self) -> &dyn AparatoI2c {
+        self.regs.i2c.as_ref()
+    }
     fn puede_ser_fuente(&self) -> bool {
         true
     }

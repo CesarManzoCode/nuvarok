@@ -1,0 +1,18 @@
+[package]
+name = "ctl-usbc-fusb302"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-usbc-fusb302"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+tcpc = { path = "../../../controladores-comun/tcpc" }
+usb-pd = { path = "../../../usb-pd" }

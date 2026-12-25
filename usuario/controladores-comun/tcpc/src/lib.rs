@@ -16,7 +16,6 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use biblioteca::tiempo::monotonico;
-use controlador::buses::i2c::AparatoI2c;
 use controlador::familias::Comun;
 use controlador::familias::Reanudacion;
 use controlador::familias::usbc::{
@@ -73,7 +72,6 @@ fn interpretar(cc1: Cc, cc2: Cc) -> Vista {
 
 pub struct Puerto<F: Fisico> {
     chip: F,
-    aparato: alloc::boxed::Box<dyn AparatoI2c>,
     motor: Motor,
     diario: Diario,
     con_interrupcion: bool,
@@ -90,13 +88,12 @@ pub struct Puerto<F: Fisico> {
 }
 
 impl<F: Fisico> Puerto<F> {
-    /// `chip` ya identificado; `aparato` es el mismo de I²C por el que habla,
-    /// para su interrupción y su ACPI.
-    pub fn iniciar(mut chip: F, aparato: alloc::boxed::Box<dyn AparatoI2c>, avisos: &Avisos, mut diario: Diario) -> Result<Puerto<F>, Fallo> {
-        let (conf, resumen) = limites::configuracion(aparato.acpi(), chip.puede_ser_fuente());
+    /// `chip` ya identificado.
+    pub fn iniciar(mut chip: F, avisos: &Avisos, mut diario: Diario) -> Result<Puerto<F>, Fallo> {
+        let (conf, resumen) = limites::configuracion(chip.aparato().acpi(), chip.puede_ser_fuente());
         diario.anotar(resumen);
         chip.iniciar().map_err(|f| f.en("iniciar el chip"))?;
-        let con_interrupcion = match aparato.vincular_interrupcion(avisos, AVISO_IRQ) {
+        let con_interrupcion = match chip.aparato().vincular_interrupcion(avisos, AVISO_IRQ) {
             Ok(()) => true,
             Err(f) => {
                 diario.avisar(format!("sin interrupción, se sondea: {}", f));
@@ -105,7 +102,6 @@ impl<F: Fisico> Puerto<F> {
         };
         let mut puerto = Puerto {
             chip,
-            aparato,
             motor: Motor::nuevo(conf),
             diario,
             con_interrupcion,
@@ -527,7 +523,7 @@ impl<F: Fisico> ControladorUsbc for Puerto<F> {
             return Vec::new();
         }
         let novedades = self.procesar();
-        if let Err(f) = self.aparato.confirmar_interrupcion() {
+        if let Err(f) = self.chip.aparato().confirmar_interrupcion() {
             self.diario.avisar(format!("confirmar la interrupción: {}", f));
         }
         novedades

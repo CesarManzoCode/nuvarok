@@ -106,7 +106,7 @@ pub fn configuracion(acpi: Option<&dyn AparatoAcpi>, puede_fuente: bool) -> (Con
         conf.perfil.ma_max,
         conf.perfil.mw_max,
         if sumidero.is_empty() { " (sin sink-pdos: lo seguro)" } else { "" },
-        if conf.fuente.is_empty() { "no".into() } else { alloc::format!("5 V y {} mA", ma) },
+        if conf.fuente.is_empty() { String::from("no") } else { alloc::format!("5 V y {} mA", ma) },
         if conf.doble_energia { "sí" } else { "no" },
     );
     (conf, resumen)

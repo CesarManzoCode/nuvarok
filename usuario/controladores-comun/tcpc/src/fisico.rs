@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::Fallo;
+use controlador::buses::i2c::AparatoI2c;
 use usb_pd::{Datos, Energia, Mensaje, Rp};
 
 /// Lo que se ve en una patilla CC.
@@ -42,6 +43,8 @@ pub enum Evento {
 
 pub trait Fisico: Send {
     fn nombre(&self) -> String;
+    /// El aparato de I²C por el que se habla: su interrupción y su ACPI.
+    fn aparato(&self) -> &dyn AparatoI2c;
     /// Puede encender VBUS.
     fn puede_ser_fuente(&self) -> bool;
     /// Puede encender VCONN.
