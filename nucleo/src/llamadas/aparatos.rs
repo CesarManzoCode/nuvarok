@@ -15,7 +15,7 @@ use comun::llamadas::{
 use super::objetos::{agregar_manija, proceso_actual};
 use super::usuario::{self, MAX_BLOQUE, MAX_TEXTO};
 use super::{Resultado, Salida, a_largo, a_u32, argumentos};
-use crate::aparatos::iommu::tablas;
+use crate::aparatos::iommu;
 use crate::aparatos::pci::Direccion;
 use crate::aparatos::{self, Aparato, DominioDma, InterrupcionUsuario, pantalla, puertos};
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion};
@@ -216,10 +216,10 @@ pub fn dominio_fijar(marco: &mut MarcoInterrupcion) -> Resultado {
     }
     let mut iommu_permisos = 0;
     if permisos & mapeo::LEER != 0 {
-        iommu_permisos |= tablas::LEER;
+        iommu_permisos |= iommu::LEER;
     }
     if permisos & mapeo::ESCRIBIR != 0 {
-        iommu_permisos |= tablas::ESCRIBIR;
+        iommu_permisos |= iommu::ESCRIBIR;
     }
     let (fijacion, direcciones) = dominio.fijar(&memoria, desplazamiento, largo, iommu_permisos, contiguo)?;
     // Si algo falla de aquí en más, soltar `fijacion` desmapea y suelta.

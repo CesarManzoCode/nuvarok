@@ -82,7 +82,7 @@ pub fn grupo(numero: u32) -> Option<&'static Grupo> {
 /// memoria, la IDT, el APIC, los IOAPIC, el reloj, las tareas y las CPU
 /// secundarias, y antes del primer programa. No duerme. Lo que falla en el
 /// hardware se registra y se sigue con lo que haya: sin MCFG no hay aparatos
-/// PCI; sin IVRS, los aparatos hacen DMA sin aislamiento. Solo falla si ya
+/// PCI; sin IVRS ni DMAR, los aparatos hacen DMA sin aislamiento. Solo falla si ya
 /// se había iniciado.
 pub fn iniciar() -> Result<(), Error> {
     if REGISTRO.intentar_obtener().is_some() {
@@ -246,7 +246,7 @@ fn registrar() {
             f.revision,
             f.grupo,
             match f.unidad_iommu.and_then(iommu::unidad) {
-                Some(u) => alloc::format!(", IOMMU {}", u.indice + 1),
+                Some(u) => alloc::format!(", IOMMU {}", u + 1),
                 None => alloc::string::String::from(", sin IOMMU"),
             },
             if f.del_sistema { ", del sistema" } else { "" }
@@ -337,7 +337,7 @@ pub fn info(indice: usize) -> Option<InfoAparato> {
         pin_interrupcion: f.pin,
         retirado: u8::from(retirado),
         _relleno: 0,
-        iommu: f.unidad_iommu.and_then(iommu::unidad).map_or(0, |u| u.indice as u32 + 1),
+        iommu: f.unidad_iommu.and_then(iommu::unidad).map_or(0, |u| u as u32 + 1),
         grupo: f.grupo,
         padre: f.padre.and_then(funcion).map_or(SIN_PADRE, |p| p.direccion.empacada()),
     })

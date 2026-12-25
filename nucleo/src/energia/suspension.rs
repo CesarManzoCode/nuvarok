@@ -606,6 +606,12 @@ fn coordinar(ctx: &ContextoCpu, generacion: u64) {
         RESTAURADA.store(true, Ordering::Release);
     }
     apic::enmascarar_pic();
+    // Intel VT-d: las entradas de los IOAPIC nombran su tabla de remapeo, así
+    // que la IOMMU vuelve antes que ellos (de S3 y de S4). En AMD, `None`.
+    let intel = crate::aparatos::iommu::reponer_antes_de_ioapics();
+    if !s4 && let Some(Err(e)) = intel {
+        panic!("energía: la IOMMU Intel no se pudo reponer al despertar de S3: {:?}", e);
+    }
     plataforma::restaurar_ioapics();
     if let Err(e) = crate::reloj::reanudar() {
         panic!("energía: el reloj no se pudo reponer al despertar de S{}: {:?}", estado, e);
@@ -614,7 +620,7 @@ fn coordinar(ctx: &ContextoCpu, generacion: u64) {
         // El firmware del arranque que restauró la imagen reinició la IOMMU:
         // se vuelve a encender antes de habilitar interrupciones (las
         // entradas del IOAPIC ya están en el formato remapeado).
-        *IOMMU_RESTAURADA.lock() = Some(crate::aparatos::iommu::reencender());
+        *IOMMU_RESTAURADA.lock() = Some(intel.unwrap_or_else(crate::aparatos::iommu::reencender));
     }
     plataforma::participantes_al_despertar();
     if let Err(e) = registros_acpi::activar_modo_acpi() {

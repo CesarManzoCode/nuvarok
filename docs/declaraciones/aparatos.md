@@ -3,25 +3,13 @@ id: aparatos
 tipo: declaracion
 capa: base
 codigo: nucleo/src/aparatos/ y nucleo/src/llamadas/aparatos.rs
-depende_de: [nucleo, comun, acpi, cpu, ioapic, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas, nucleo-ancla]
+depende_de: [nucleo, comun, acpi, cpu, ioapic, iommu, memoria, objetos, tareas, reloj, sinc, registro, consola, energia, llamadas, nucleo-ancla]
 decisiones: [D-011, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-003, E-009, E-023]
 zonas_protegidas:
   - ruta: nucleo/src/aparatos/ecam.rs#mapear_bus
     huella: ""
     motivo: "La dirección de configuración usa el bus absoluto: `base + (bus << 20) + (dispositivo << 15) + (función << 12) + registro`; la base de la MCFG es la del bus 0 del segmento, no la del primer bus del rango (E-003)."
-  - ruta: nucleo/src/aparatos/iommu/mod.rs#iniciar
-    huella: ""
-    motivo: "Orden de encendido de la IOMMU: todas las entradas de la tabla de aparatos escritas (bloqueadas salvo lo que pide el firmware) antes de encender la unidad, y después invalidar todo. Encender antes deja pasar DMA sin traducir o con entradas viejas del firmware."
-  - ruta: nucleo/src/aparatos/iommu/mod.rs#poner_dominio
-    huella: ""
-    motivo: "Cambiar el dominio de un aparato es escribir la entrada y después invalidar la entrada y las páginas del dominio anterior, esperando COMPLETION_WAIT. Si se suelta el dominio viejo antes de esa espera, la IOMMU puede seguir usando tablas ya liberadas."
-  - ruta: nucleo/src/aparatos/iommu/tablas.rs#drop
-    huella: ""
-    motivo: "Un dominio se invalida entero antes de liberar sus tablas y su número; si la invalidación falla, se pierden a propósito (es preferible a que la IOMMU lea memoria reutilizada)."
-  - ruta: nucleo/src/aparatos/iommu/unidad.rs#ejecutar
-    huella: ""
-    motivo: "Cada lote de comandos termina con COMPLETION_WAIT y su semáforo en memoria; sin esa espera, una invalidación no garantiza nada."
   - ruta: nucleo/src/aparatos/interrupcion.rs#liberar
     huella: ""
     motivo: "Una ranura se libera quitando su receptor y esperando a que `en_curso` llegue a cero: la última referencia al receptor nunca se suelta dentro de la interrupción. El orden de candados de la cabecera del archivo evita el abrazo mortal con la interrupción."
@@ -65,7 +53,7 @@ del hardware se registra completo y el arranque sigue con lo que haya
    CPU secundarias en línea.
 2. `aparatos::iniciar() -> Result<(), Error>` en la CPU de arranque, antes del
    primer programa. No duerme. Solo falla si ya se había iniciado; lo demás
-   se registra y se sigue: sin MCFG no hay aparatos PCI; sin IVRS, los
+   se registra y se sigue: sin MCFG no hay aparatos PCI; sin IVRS ni DMAR, los
    aparatos hacen DMA sin aislamiento (se avisa).
 3. Hace, en este orden: mapa ECAM por bus, enumeración recursiva (puentes
    sin número reciben un bus libre de la ventana de su padre; BAR del
@@ -76,7 +64,7 @@ del hardware se registra completo y el arranque sigue con lo que haya
    firmware y detenidos (ver «Controladores del firmware»), copia del ASPM
    que dejó el firmware en cada enlace (`aspm::iniciar`, declaración
    [aspm](aspm.md)), ACS de aislamiento, lectura
-   de la IVRS y DeviceID de cada función, grupos de aislamiento, registro
+   de la IVRS o la DMAR e identificador de cada función, grupos de aislamiento, registro
    fijo de funciones, IOMMU encendida, vectores de interrupción para
    programas, puertos del núcleo y una línea en el registro por función
    (dirección, identificadores, clase legible, BAR, INTx y su GSI, MSI y
@@ -111,11 +99,7 @@ tomarlos; declaración [hibernacion](hibernacion.md)).
   enciende el núcleo: lo pide de nuevo cada manejador al reanudar
   ([E-048](../errores/E-048.md)). Devuelve cuántos BAR reescribió y cuántos
   puentes no coinciden.
-- `iommu::reencender() -> Result<usize, Error>`: cada unidad que el firmware
-  apagó vuelve a recibir su tabla de aparatos y su anillo de comandos, se
-  enciende, se invalida todo y se reprograma su MSI de eventos con el mismo
-  vector (`Unidad::volver_a_encender`, `Unidad::encendida`). Corre en el
-  camino de despertar, con interrupciones apagadas.
+- La IOMMU vuelve a encenderse (declaración [iommu](iommu.md)).
 
 ### PCI
 - Dirección ECAM: ver «Dónde tener más cuidado».
@@ -128,19 +112,8 @@ tomarlos; declaración [hibernacion](hibernacion.md)).
 - El registro de funciones no cambia después del arranque: una función
   retirada sigue en él (marcada) y una nueva no entra.
 
-### IOMMU AMD-Vi
-- Todo aparato arranca bloqueado (entrada válida sin traducción ni
-  permisos) salvo lo que el firmware necesita: los rangos IVMD se mapean en
-  identidad en un dominio propio, y solo lo que la IVRS marca como no
-  traducible pasa directo. La IOMMU misma se ve con identidad.
-- Cada aparato entregado que pide `AparatoDominioDma` tiene su dominio
-  (tablas de 4 niveles, 48 bits). Las funciones que la IOMMU ve con el mismo
-  DeviceID (alias de puentes PCIe a PCI) comparten dominio.
-- Remapeo de interrupciones solo si cada IOAPIC de la MADT figura en la IVRS;
-  si no, se avisa y los mensajes van directos.
-- Eventos de fallo al registro del núcleo, por interrupción MSI de la IOMMU
-  o, si no tiene, sondeo cada 250 ms. Un aparato con más de 256 fallos por
-  segundo queda con el bus maestro apagado.
+### IOMMU
+Declaración [iommu](iommu.md): AMD-Vi e Intel VT-d detrás de una interfaz común.
 
 ### Grupos de aislamiento
 Las funciones de un grupo pueden hacer DMA entre sí sin pasar por la IOMMU
@@ -334,25 +307,17 @@ derechos de la manija.
 ### Contadores por función para estadísticas
 Cada `Funcion` cuenta las interrupciones que se le dispararon (`disparar` suma
 según sea MSI, MSI-X o INTx) y los fallos de DMA que informó la IOMMU
-(`iommu::eventos::informar`); `entrega_sin_esperar()` dice si está entregada o
+(`iommu::anotar_fallo`); `entrega_sin_esperar()` dice si está entregada o
 retirada sin esperar. `interrupcion::vectores_reservados()` y
 `ranuras_ocupadas(cpu)` cuentan lo asignado. Los usa [estadisticas](estadisticas.md).
 
 ## Se toca libremente
 - `clases.rs` (nombres legibles de clases).
 - Los textos del registro.
-- El límite de fallos de DMA por segundo (`iommu/eventos.rs`) y el periodo de
-  sondeo.
 - La cantidad de vectores por CPU para programas (`VECTORES_POR_CPU`).
 
 ## No tocar sin revisar
 - `ecam.rs#mapear_bus`: bus absoluto (E-003); `puntero` suma solo dispositivo, función y registro a lo ya mapeado.
-- `iommu/mod.rs#iniciar`: entradas antes de encender, invalidar todo
-  después.
-- `iommu/mod.rs#poner_dominio`: escribir, invalidar, esperar, y recién
-  entonces soltar lo viejo.
-- `iommu/tablas.rs#drop`: invalidar antes de liberar; si falla, perder.
-- `iommu/unidad.rs#ejecutar`: cada lote termina con COMPLETION_WAIT.
 - `aspm.rs#aplicar_enlace`: ver la declaración [aspm](aspm.md).
 - `interrupcion.rs#liberar`: quitar receptor y esperar `en_curso`; orden de
   candados.
@@ -375,7 +340,7 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
   cualquier mensaje MSI (es una escritura de DMA a 0xFEE0_0000) y el dueño
   puede reescribir la tabla MSI-X mapeando su BAR. Con remapeo, solo llega a
   las entradas de su propia tabla.
-- **Sin IVRS** no hay aislamiento de DMA: se avisa al arrancar y
+- **Sin IVRS ni DMAR** no hay aislamiento de DMA: se avisa al arrancar y
   `InfoAparato.iommu` es 0.
 - **Al soltar no se duerme** (`al_cerrar_ultima_manija`): el reinicio de la
   función queda para la próxima entrega.
@@ -394,9 +359,6 @@ retirada sin esperar. `interrupcion::vectores_reservados()` y
   registro de AER. La interrupción 0xF5 no toma candados de funciones. El
   hilo nunca duerme con candados tomados; `avisar` va sin el estado de la
   función tomado.
-- **IOMMU tras S3.** Solo se vuelve a encender al restaurar una imagen de
-  hibernación; tras una suspensión a RAM no (no hay participante de
-  suspensión de la IOMMU).
 - **Reinicios.** Duermen; nunca con un candado tomado. Mientras dura, la
   función (y las del mismo bus, si es reinicio de bus) queda marcada y nadie
   la toma ni la usa.

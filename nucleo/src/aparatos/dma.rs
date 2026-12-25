@@ -3,7 +3,7 @@
 //! Un `DominioDma` es el espacio de direcciones de bus de un aparato
 //! entregado. Con IOMMU, es un dominio de traducción propio: el aparato solo
 //! alcanza lo que su dueño fijó en él (más la memoria que el firmware le
-//! reserva en la IVRS, mapeada uno a uno). Sin IOMMU que lo cubra, las
+//! reserva en la IVRS o la DMAR, mapeada uno a uno). Sin IOMMU que lo cubra, las
 //! direcciones de bus son las físicas y el aparato alcanza toda la memoria:
 //! el dominio solo sirve para fijar páginas y conocer sus direcciones.
 //!
@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use comun::llamadas::{Error, TipoObjeto, derechos};
 
-use super::iommu::{self, tablas};
+use super::iommu;
 use super::pci::Funcion;
 use crate::memoria::{DirFisica, Fijacion, ObjetoMemoria, PAGINA, alinear_arriba};
 use crate::objetos::{Objeto, Senales, nuevo_id};
@@ -39,6 +39,8 @@ const ALINEACION_MAXIMA: u64 = 2 << 20;
 /// solaparse, `fin` exclusivo.
 struct Asignador {
     usados: Vec<(u64, u64)>,
+    /// Primera dirección que el dominio ya no traduce.
+    fin: u64,
 }
 
 impl Asignador {
@@ -66,8 +68,8 @@ impl Asignador {
 
     fn reservar(&mut self, largo: u64, alineacion: u64) -> Result<u64, Error> {
         let inicio = self
-            .buscar(largo, alineacion, 0, LIMITE_32)
-            .or_else(|| self.buscar(largo, alineacion, LIMITE_32, 1 << tablas::BITS_BUS))
+            .buscar(largo, alineacion, 0, LIMITE_32.min(self.fin))
+            .or_else(|| self.buscar(largo, alineacion, LIMITE_32, self.fin))
             .ok_or(Error::SinRecursos)?;
         self.insertar(inicio, inicio + largo)?;
         Ok(inicio)
@@ -85,7 +87,7 @@ pub struct DominioDma {
     id: u64,
     senales: Senales,
     /// `None`: ninguna IOMMU traduce (bus = físico).
-    traduccion: Option<Arc<iommu::Dominio>>,
+    traduccion: Option<iommu::Dominio>,
     asignador: Candado<Asignador>,
 }
 
@@ -93,12 +95,13 @@ impl DominioDma {
     /// Dominio nuevo para la función `f`: traducido si la IOMMU la cubre,
     /// con la memoria del firmware ya mapeada; directo si no.
     pub(super) fn para(f: &Funcion) -> Result<Arc<DominioDma>, Error> {
-        let mut asignador = Asignador { usados: Vec::new() };
+        let mut asignador = Asignador { usados: Vec::new(), fin: LIMITE_32 };
         for &(i, fin) in &RESERVADOS {
             asignador.insertar(i, fin)?;
         }
         let traduccion = if iommu::cubre(f) {
-            let d = iommu::Dominio::nuevo()?;
+            let d = iommu::Dominio::para(f)?;
+            asignador.fin = 1 << d.bits_bus();
             for r in iommu::rangos_firmware(f) {
                 iommu::mapear_identidad(&d, &r)?;
                 let inicio = r.inicio & !(PAGINA - 1);
@@ -119,13 +122,13 @@ impl DominioDma {
         }))
     }
 
-    /// Dominio de la IOMMU (para la DTE).
-    pub(super) fn traduccion(&self) -> Option<&Arc<iommu::Dominio>> {
+    /// Dominio de la IOMMU.
+    pub(super) fn traduccion(&self) -> Option<&iommu::Dominio> {
         self.traduccion.as_ref()
     }
 
     /// `DominioFijar`: fija `[desplazamiento, desplazamiento + largo)` de
-    /// `memoria` y la mapea con `permisos` (`tablas::LEER | tablas::ESCRIBIR`).
+    /// `memoria` y la mapea con `permisos` (`iommu::LEER | iommu::ESCRIBIR`).
     /// Devuelve la fijación y las direcciones de bus: una por página, o una
     /// sola si `contiguo`.
     pub fn fijar(
@@ -136,7 +139,7 @@ impl DominioDma {
         permisos: u64,
         contiguo: bool,
     ) -> Result<(Arc<FijacionDma>, Vec<u64>), Error> {
-        if largo == 0 || desplazamiento % PAGINA != 0 || permisos & (tablas::LEER | tablas::ESCRIBIR) == 0 {
+        if largo == 0 || desplazamiento % PAGINA != 0 || permisos & (iommu::LEER | iommu::ESCRIBIR) == 0 {
             return Err(Error::ArgumentoInvalido);
         }
         let largo = alinear_arriba(largo, PAGINA).ok_or(Error::FueraDeRango)?;
@@ -154,7 +157,7 @@ impl DominioDma {
                         // alcanzable. Las páginas y la zona quedan retenidas.
                         crate::error!(
                             "aparatos: la IOMMU no confirmó el mapeo en el dominio {}; {:#x}..{:#x} queda retenido",
-                            d.numero,
+                            d.numero(),
                             inicio,
                             inicio + largo
                         );
@@ -249,7 +252,7 @@ impl FijacionDma {
                     "aparatos: la IOMMU no confirmó el desmapeo de {:#x}..{:#x} del dominio {} ({:?}); esas páginas quedan retenidas",
                     inicio,
                     inicio + largo,
-                    d.numero,
+                    d.numero(),
                     e
                 );
             }

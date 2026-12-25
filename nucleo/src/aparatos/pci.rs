@@ -293,7 +293,7 @@ pub struct Funcion {
     pub grupo: u32,
     /// IOMMU que la traduce (índice en `iommu`).
     pub unidad_iommu: Option<usize>,
-    /// DeviceID con el que la IOMMU ve sus pedidos (alias de la IVRS).
+    /// Identificador con el que la IOMMU ve sus pedidos (el propio o un alias).
     pub id_solicitante: u16,
     /// Otra función usa el mismo DeviceID ante la IOMMU.
     pub comparte_solicitante: bool,

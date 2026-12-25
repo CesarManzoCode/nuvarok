@@ -118,9 +118,8 @@ fn desciende(funciones: &[Funcion], mut i: usize, ancestro: usize) -> bool {
     }
 }
 
-/// Calcula los grupos, deja el número en cada función y devuelve los grupos.
-/// Si no hay memoria para la tabla de grupos, devuelve un error.
-pub(super) fn calcular(funciones: &mut [Funcion]) -> Result<Vec<Grupo>, comun::llamadas::Error> {
+/// Une las funciones según las reglas de aislamiento.
+fn unir_todas(funciones: &[Funcion]) -> Result<Union, comun::llamadas::Error> {
     let n = funciones.len();
     let mut padre = Vec::new();
     padre.try_reserve_exact(n).map_err(|_| comun::llamadas::Error::SinMemoria)?;
@@ -179,6 +178,28 @@ pub(super) fn calcular(funciones: &mut [Funcion]) -> Result<Vec<Grupo>, comun::l
         }
     }
 
+    Ok(u)
+}
+
+/// Funciones que no están aisladas de `i`, ella incluida: para saber en qué
+/// grupo entra una que apareció en marcha (los números ya dados no cambian).
+pub(super) fn companeras(funciones: &[Funcion], i: usize) -> Result<Vec<usize>, comun::llamadas::Error> {
+    if i >= funciones.len() {
+        return Err(comun::llamadas::Error::FueraDeRango);
+    }
+    let mut u = unir_todas(funciones)?;
+    let raiz = u.raiz(i);
+    let mut v = Vec::new();
+    v.try_reserve_exact(funciones.len()).map_err(|_| comun::llamadas::Error::SinMemoria)?;
+    v.extend((0..funciones.len()).filter(|&j| u.raiz(j) == raiz));
+    Ok(v)
+}
+
+/// Calcula los grupos, deja el número en cada función y devuelve los grupos.
+/// Si no hay memoria para la tabla de grupos, devuelve un error.
+pub(super) fn calcular(funciones: &mut [Funcion]) -> Result<Vec<Grupo>, comun::llamadas::Error> {
+    let n = funciones.len();
+    let mut u = unir_todas(funciones)?;
     let mut numero_de_raiz: Vec<u32> = Vec::new();
     numero_de_raiz.try_reserve_exact(n).map_err(|_| comun::llamadas::Error::SinMemoria)?;
     numero_de_raiz.resize(n, 0);

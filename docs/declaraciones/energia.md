@@ -264,8 +264,10 @@ registro. Si falla después de despertar: pantalla de fallo.
   definidos en energía y no en `comun`; no hay llamada para registrar el
   puerto de notificaciones ni campo de impulso en `PoliticaFrecuencia`.
 - Los participantes corren con el candado de la lista tomado.
-- La IOMMU no se vuelve a encender al despertar de S3: solo al restaurar una
-  imagen de hibernación (`aparatos::iommu::reencender`). Tras S3 la unidad
+- La IOMMU de Intel vuelve de S3 antes que los IOAPIC
+  (`iommu::reponer_antes_de_ioapics`; si falla, pantalla de fallo) y se apaga
+  antes de apagar o reiniciar (`iommu::apagar_para_salir`). La de AMD no se
+  vuelve a encender tras S3, solo al restaurar una imagen de hibernación:
   queda como la deje el firmware.
 
 - La suspensión a S3 corre dentro de `pila_sombra::sin_pila_sombra` (al

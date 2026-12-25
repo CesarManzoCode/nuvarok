@@ -5,6 +5,9 @@
 //! entradas y deja todas las líneas enmascaradas. Después `enrutar` programa
 //! una línea (siempre la deja enmascarada) y `desenmascarar` la abre.
 //!
+//! Con remapeo de interrupciones (`fijar_remapeo`) la entrada de una línea no
+//! lleva el destino: nombra una entrada de la tabla de la IOMMU, que lo tiene.
+//!
 //! Las líneas ISA (IRQ 0 a 15) pasan primero por las sobrescrituras de la
 //! MADT con `gsi_de_irq_isa`; las de PCI vienen ya como GSI.
 
@@ -101,6 +104,20 @@ struct Tabla {
 }
 
 static TABLA: Una<Tabla> = Una::new();
+/// Lo que identifica en su entrada a una línea remapeada; el vector, el
+/// disparo, la polaridad y la máscara siguen donde siempre.
+#[derive(Clone, Copy, Debug)]
+pub struct LineaRemapeada {
+    pub bajo: u32,
+    pub alto: u32,
+}
+
+/// Apunta en la IOMMU una línea: `(ID del IOAPIC, pin, vector, APIC de
+/// destino, por nivel)`.
+pub type Remapeo = fn(u8, u32, u8, u32, bool) -> Result<LineaRemapeada, Error>;
+
+/// Quién remapea las líneas (`None`: nadie, el destino va en la entrada).
+static REMAPEO: Una<Remapeo> = Una::new();
 /// Protege los pares (índice, dato) de todos los IOAPIC.
 static ACCESO: Candado<()> = Candado::new(());
 
@@ -248,6 +265,27 @@ pub fn cantidad() -> usize {
     TABLA.intentar_obtener().map_or(0, |t| t.cantidad)
 }
 
+/// Líneas del IOAPIC con ese ID (0 si no está o no respondió).
+pub fn entradas_de(id: u8) -> u32 {
+    let ioapics = TABLA.intentar_obtener().map_or(&[][..], |t| &t.ioapics[..t.cantidad]);
+    ioapics.iter().find(|io| io.id == id).map_or(0, |io| io.entradas)
+}
+
+/// Desde ahora las líneas se programan con lo que diga `remapeo`. Se llama una
+/// vez, con el remapeo ya encendido y antes de enrutar ninguna: una línea
+/// programada sin él no podría entregar nada (`EstadoIncorrecto`).
+pub fn fijar_remapeo(remapeo: Remapeo) -> Result<(), Error> {
+    let tabla = TABLA.intentar_obtener().ok_or(Error::EstadoIncorrecto)?;
+    let _acceso = ACCESO.lock();
+    for io in &tabla.ioapics[..tabla.cantidad] {
+        if let Some(pin) = (0..io.entradas).find(|&pin| io.leer_entrada(pin).0 & 0xFF != 0) {
+            crate::error!("IOAPIC {}: la línea {} ya estaba enrutada al encender el remapeo", io.id, pin);
+            return Err(Error::EstadoIncorrecto);
+        }
+    }
+    REMAPEO.iniciar(remapeo).map_err(|_| Error::YaExiste)
+}
+
 /// Busca el IOAPIC que atiende `gsi` y el pin dentro de él.
 fn buscar(gsi: u32) -> Result<(IoApic, u32), Error> {
     let tabla = TABLA.intentar_obtener().ok_or(Error::EstadoIncorrecto)?;
@@ -282,7 +320,7 @@ fn resolver(gsi: u32, disparo: Disparo, polaridad: Polaridad) -> (bool, bool) {
 ///
 /// `Disparo::Defecto` y `Polaridad::Defecto` significan la convención de ISA
 /// para los GSI 0 a 15 y la de PCI (nivel, activo bajo) para los demás.
-/// El destino debe ser un APIC ID de 8 bits menor que 0xFF.
+/// Sin remapeo, el destino debe ser un APIC ID de 8 bits menor que 0xFF.
 pub fn enrutar(
     gsi: u32,
     vector: u8,
@@ -293,7 +331,8 @@ pub fn enrutar(
     if vector < 0x10 {
         return Err(Error::ArgumentoInvalido);
     }
-    if apic_destino >= 0xFF {
+    let remapeo = REMAPEO.intentar_obtener();
+    if remapeo.is_none() && apic_destino >= 0xFF {
         return Err(Error::FueraDeRango);
     }
     let (io, pin) = buscar(gsi)?;
@@ -305,7 +344,16 @@ pub fn enrutar(
     if baja {
         bajo |= BIT_POLARIDAD_BAJA;
     }
-    let alto = apic_destino << 24;
+    let alto = match remapeo {
+        None => apic_destino << 24,
+        Some(remapear) => {
+            // La línea se cierra antes de cambiar a dónde va.
+            enmascarar(gsi)?;
+            let linea = remapear(io.id, pin, vector, apic_destino, nivel)?;
+            bajo |= linea.bajo;
+            linea.alto
+        }
+    };
     let _acceso = ACCESO.lock();
     io.escribir_entrada(pin, bajo, alto);
     Ok(())

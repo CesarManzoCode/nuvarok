@@ -5,7 +5,8 @@
 //! Los dos detienen primero las demás CPU (`cpu::ipi::parar_las_demas`).
 //! Desde ahí ya no se escribe en el registro: su candado pudo quedar tomado
 //! por una CPU detenida. Lo que falle después se muestra con la pantalla de
-//! fallo (D-035), que no depende de candados.
+//! fallo (D-035), que no depende de candados. Después se apagan las unidades
+//! de la IOMMU Intel, para que el firmware no las encuentre traduciendo.
 //!
 //! # Apagado
 //! `_PTS(5)`; con las interrupciones apagadas, todos los GPE deshabilitados y
@@ -75,6 +76,7 @@ pub fn apagar() -> Result<Infallible, Error> {
     let gpe_limpios = registros_acpi::gpe_limpiar_todas();
     let pm1_habilitado = registros_acpi::pm1_fijar_habilitacion(registros_acpi::pm1::BOTON_ENCENDIDO);
     let pm1_limpio = registros_acpi::pm1_limpiar(registros_acpi::pm1::ESTADOS);
+    crate::aparatos::iommu::apagar_para_salir();
     registros::wbinvd();
     let escrito = registros_acpi::escribir_reposo(tipo_a, tipo_b);
     if escrito.is_ok() {
@@ -123,6 +125,7 @@ pub fn reiniciar() -> ! {
     );
     crate::cpu::ipi::parar_las_demas();
     registros::deshabilitar_interrupciones();
+    crate::aparatos::iommu::apagar_para_salir();
     // El registro del núcleo vive en memoria que sobrevive al reinicio en caliente.
     registros::wbinvd();
 
