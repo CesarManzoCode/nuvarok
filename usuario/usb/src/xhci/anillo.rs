@@ -89,7 +89,7 @@ pub struct Anillo {
 }
 
 impl Anillo {
-    /// Un anillo de `n` TRB (potencia de dos, de 16 a 256).
+    /// Un anillo de `n` TRB (potencia de dos, de 16 a 1024).
     pub fn nuevo(pool: &mut PoolDma, n: usize) -> R<Anillo> {
         let bytes = n * TRB_BYTES;
         let bloque = pool.reservar(bytes, bytes.max(64))?;
@@ -165,6 +165,24 @@ impl Anillo {
             self.dar_vuelta();
         }
         primero
+    }
+
+    /// Si caben `k` TRB seguidos (con el relleno que haga falta) sin pisar los
+    /// que hay desde `primero`, el trabajo más viejo sin terminar.
+    pub fn caben(&self, k: usize, primero: Option<usize>) -> bool {
+        let largo = self.n - 1;
+        if k > largo - 1 {
+            return false;
+        }
+        let usados = match primero {
+            Some(p) => match (self.enq + largo - p) % largo {
+                0 => largo,
+                u => u,
+            },
+            None => 0,
+        };
+        let relleno = if self.enq + k > largo { largo - self.enq } else { 0 };
+        usados + relleno + k < largo
     }
 
     /// Cuántos TRB de la posición `desde` (inclusive) a la `hasta` (inclusive)
