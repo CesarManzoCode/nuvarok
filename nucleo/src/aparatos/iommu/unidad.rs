@@ -57,7 +57,7 @@ pub mod estado {
 pub const EFR_INVALIDAR_TODO: u64 = 1 << 6;
 
 /// Bytes de la ventana de registros que se mapean.
-const VENTANA: u64 = 0x4000;
+pub(super) const VENTANA: u64 = 0x4000;
 /// Entradas de los anillos (2^8 = 256 de 16 bytes: una página).
 const LARGO_ANILLO_CODIGO: u64 = 8;
 const ENTRADAS_ANILLO: u64 = 1 << LARGO_ANILLO_CODIGO;
@@ -103,6 +103,8 @@ pub struct Unidad {
     pub efr: u64,
     pub banderas: u8,
     base: u64,
+    /// Dirección física de sus registros.
+    pub(super) fisica_registros: u64,
     comandos: Candado<Comandos>,
     pub(super) eventos: Candado<Eventos>,
     pub(super) fisica_comandos: DirFisica,
@@ -144,6 +146,7 @@ impl Unidad {
         };
         let unidad = Unidad {
             indice,
+            fisica_registros: ivhd.base,
             segmento: ivhd.segmento,
             id_aparato: ivhd.id_aparato,
             capacidad: ivhd.capacidad,

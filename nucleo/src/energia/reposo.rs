@@ -37,12 +37,13 @@
 //! última vez, se baja al estado más hondo que no sea C3. En otros
 //! procesadores se vacía la caché (`wbinvd`) antes de C3.
 
+use alloc::vec::Vec;
 use core::arch::asm;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::registros_acpi;
 use crate::acpi::aml;
-use crate::acpi::fadt::ESPACIO_PUERTOS;
+use crate::acpi::fadt::{DireccionGenerica, ESPACIO_PUERTOS};
 use crate::cpu::caracteristicas::{self, Caracteristicas};
 use crate::cpu::percpu::{self, MAX_CPUS, PorCpu};
 use crate::cpu::registros;
@@ -183,6 +184,43 @@ fn convertir(e: &aml::EstadoC, c: &Caracteristicas, uid: u32) -> Option<EstadoC>
     })
 }
 
+/// Los estados propios del procesador en su `_LPI` (ACPI 6.5, 8.4.3), para
+/// firmware sin `_CST`. Los de los conjuntos que lo contienen los coordina la
+/// plataforma sola.
+fn estados_lpi(uid: u32) -> Vec<aml::EstadoC> {
+    let Some(valor) = aml::lpi(uid) else { return Vec::new() };
+    let Some(paquete) = valor.como_paquete() else { return Vec::new() };
+    let mut estados = Vec::new();
+    // Revisión, nivel y cantidad van antes de los estados.
+    for estado in paquete.iter().skip(3).filter_map(|v| v.como_paquete()) {
+        let entero = |i: usize| estado.get(i).and_then(|v| v.como_entero());
+        if entero(2).is_none_or(|banderas| banderas & 1 == 0) {
+            continue;
+        }
+        let Some(registro) = estado.get(6).and_then(|v| v.como_bufer()).and_then(registro_de) else {
+            crate::aviso!("energía: _LPI del procesador {}: un estado no se entra con un registro; se omite", uid);
+            continue;
+        };
+        estados.push(aml::EstadoC {
+            registro,
+            tipo: if estados.is_empty() { 1 } else { 2 },
+            latencia_us: entero(1).and_then(|v| u32::try_from(v).ok()).unwrap_or(u32::MAX / 1000),
+            potencia_mw: 0,
+        });
+    }
+    estados
+}
+
+/// El descriptor de registro de una plantilla de recursos.
+fn registro_de(plantilla: &[u8]) -> Option<DireccionGenerica> {
+    comun::recursos_acpi::recursos(plantilla).filter_map(Result::ok).find_map(|r| match r {
+        comun::recursos_acpi::Recurso::RegistroGenerico { espacio, ancho_bits, desplazamiento_bits, acceso, direccion } => {
+            Some(DireccionGenerica::nueva(espacio, ancho_bits, desplazamiento_bits, acceso, direccion))
+        }
+        _ => None,
+    })
+}
+
 /// Arma la tabla de estados de un procesador desde su `_CST`.
 fn construir(uid: u32, c: &Caracteristicas) -> Tabla {
     let mut tabla = Tabla {
@@ -192,7 +230,11 @@ fn construir(uid: u32, c: &Caracteristicas) -> Tabla {
         vaciar_cache_c3: !(c.es_amd() && c.familia >= 0x17),
         mwait_con_if_apagado: c.mwait_interrupcion_despierta,
     };
-    for e in aml::estados_c(uid) {
+    let mut declarados = aml::estados_c(uid);
+    if declarados.is_empty() {
+        declarados = estados_lpi(uid);
+    }
+    for e in declarados {
         let Some(estado) = convertir(&e, c, uid) else { continue };
         if tabla.cantidad == MAX_ESTADOS_C {
             crate::aviso!("energía: el procesador {} declara más de {} estados C; se ignoran los demás", uid, MAX_ESTADOS_C);
@@ -261,6 +303,15 @@ pub fn iniciar() {
 /// Cantidad de estados C de la CPU `cpu` (0 si todavía no hay tabla).
 pub fn cantidad_estados(cpu: usize) -> usize {
     TABLAS.de(cpu).and_then(Una::intentar_obtener).map_or(0, |t| t.cantidad)
+}
+
+/// En el reposo activo se va siempre al estado más hondo que quepa: el
+/// historial es de cuando la máquina trabajaba.
+static HONDO: AtomicBool = AtomicBool::new(false);
+
+/// Entra o sale del modo del reposo activo.
+pub fn fijar_hondo(activo: bool) {
+    HONDO.store(activo, Ordering::Relaxed);
 }
 
 /// Índice del estado más hondo cuya residencia cabe en `ns`.
@@ -378,7 +429,8 @@ pub fn reposo(esperado_ns: u64) {
         return;
     };
     let cuentas = &CUENTAS.0[cpu];
-    let mut elegido = elegir(tabla, cuentas, esperado_ns);
+    let mut elegido =
+        if HONDO.load(Ordering::Relaxed) { cubo(tabla, esperado_ns) } else { elegir(tabla, cuentas, esperado_ns) };
     if tabla.estados[elegido].tipo >= 3 && tabla.revisar_bus && registros_acpi::actividad_bus_maestro() {
         while elegido > 0 && tabla.estados[elegido].tipo >= 3 {
             elegido -= 1;

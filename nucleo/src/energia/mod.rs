@@ -1,5 +1,6 @@
 //! Energía: reposo de las CPU (estados C), frecuencia (CPPC o estados P),
-//! apagado, reinicio, suspensión a RAM (S3), eventos de ACPI y temperatura.
+//! apagado, reinicio, suspensión a RAM (S3), reposo activo (S0 de baja
+//! energía), eventos de ACPI y temperatura.
 //!
 //! La declaración de la pieza es `docs/declaraciones/energia.md`; los datos
 //! de la máquina de referencia y los principios, [I-013](../../../docs/investigacion/externa/I-013.md).
@@ -15,10 +16,12 @@
 mod apagado;
 mod eventos;
 mod frecuencia;
+mod generador;
 pub mod hibernacion;
 mod plataforma;
 mod registros_acpi;
 mod reposo;
+pub mod reposo_activo;
 mod suspension;
 mod temperatura;
 
@@ -26,13 +29,15 @@ use comun::llamadas::{Error, InfoEnergia};
 
 pub use apagado::{apagar, reiniciar};
 pub use eventos::{
-    EVENTO_SUSPENDIENDO, PAQUETE_NOTIFICACION_ACPI, PLAZO_CONFORMIDAD_NS, leer_eventos, rearmar_gpe, reclamar_gpe,
+    EVENTO_SUSPENDIENDO, PAQUETE_NOTIFICACION_ACPI, PLAZO_CONFORMIDAD_NS, armar_despertador, desarmar_despertador,
+    leer_eventos, paquete_de_notificacion, rearmar_gpe, reclamar_gpe,
     registrar_puerto_notificaciones, revisar_notificaciones, soltar_gpe, suscribir,
 };
 pub use frecuencia::{
     CONTROL_CPPC, CONTROL_ESTADOS_P, CONTROL_NINGUNO, MODO_AHORRO, MODO_EQUILIBRADO, MODO_FIJA, MODO_RENDIMIENTO,
     al_empezar_trabajo, fijar_politica, pedido as rendimiento_pedido, politica, resumen as resumen_frecuencia,
 };
+pub use generador::es_generador_de_eventos;
 pub use plataforma::{Participante, registrar_participante};
 pub use reposo::{EstadisticaEstadoC, MAX_ESTADOS_C, estadisticas as estadisticas_reposo, reposo};
 pub use suspension::suspender;
@@ -127,6 +132,11 @@ pub fn iniciar() -> Result<(), Error> {
     if registros_acpi::listos() {
         anotar("eventos de ACPI", eventos::iniciar());
     }
+    // Todo esto espera a los GPE y al hilo de eventos.
+    crate::acpi::espacios::iniciar();
+    crate::acpi::embebido::iniciar();
+    generador::iniciar();
+    reposo_activo::iniciar();
     crate::cpu::ipi::llamar_en_todas(iniciar_cpu_remota, 0, true);
 
     match primero {

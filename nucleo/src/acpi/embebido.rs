@@ -233,7 +233,7 @@ impl ManejadorRegion for Region {
     fn leer(&mut self, acceso: &AccesoRegion<'_>) -> Result<u64, ErrorAml> {
         let (direccion, bytes) = Region::rango(acceso)?;
         let r = registros().map_err(|e| Region::fallo("leer", direccion, e))?;
-        let todos = || {
+        let todos = || -> Result<u64, Error> {
             let mut valor = 0u64;
             for i in 0..bytes {
                 let byte = con_intentos(|| leer_una(r, direccion + i))?;
@@ -249,7 +249,7 @@ impl ManejadorRegion for Region {
     fn escribir(&mut self, acceso: &AccesoRegion<'_>, valor: u64) -> Result<(), ErrorAml> {
         let (direccion, bytes) = Region::rango(acceso)?;
         let r = registros().map_err(|e| Region::fallo("escribir", direccion, e))?;
-        let todos = || {
+        let todos = || -> Result<(), Error> {
             for i in 0..bytes {
                 let byte = (valor >> (8 * u32::from(i))) as u8;
                 con_intentos(|| escribir_una(r, direccion + i, byte))?;
@@ -280,7 +280,7 @@ fn gpe_activo(_numero: u32, _dato: usize) {
 /// Saca los códigos de los eventos pendientes.
 fn sacar_eventos(codigos: &mut Vec<u8>) -> Result<(), Error> {
     let r = registros()?;
-    aml::en_exclusiva(CON_CANDADO.load(Ordering::Relaxed), || {
+    aml::en_exclusiva(CON_CANDADO.load(Ordering::Relaxed), || -> Result<(), Error> {
         while codigos.len() < MAX_EVENTOS && estado(r)? & SCI_EVT != 0 {
             let codigo = con_intentos(|| {
                 mandar_orden(r, QR_EC)?;

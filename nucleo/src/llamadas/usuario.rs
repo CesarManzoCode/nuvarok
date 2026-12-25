@@ -95,6 +95,10 @@ plano!(
     comun::llamadas::ResultadoRespaldo,
     comun::llamadas::InfoRespaldo,
     comun::llamadas::PoliticaRespaldo,
+    comun::aparatos_acpi::InfoAparatoAcpi,
+    comun::aparatos_acpi::PedidoEvaluar,
+    comun::aparatos_acpi::CambioGpio,
+    comun::aparatos_acpi::InfoReposoActivo,
 );
 
 /// Largo máximo de un texto que se acepta de usuario (nombres, rutas ACPI…).

@@ -28,7 +28,7 @@ const MAX_ARGUMENTOS_ACPI: u32 = 7;
 /// Anidamiento máximo de paquetes en los argumentos de ACPI.
 const MAX_ANIDAMIENTO_ACPI: u32 = 16;
 
-fn manija(valor: u64) -> Result<u32, Error> {
+pub(super) fn manija(valor: u64) -> Result<u32, Error> {
     a_u32(valor).map_err(|_| Error::ManijaInvalida)
 }
 
@@ -51,7 +51,7 @@ fn interrupcion(valor: u64, derechos_pedidos: u32) -> Result<Arc<InterrupcionUsu
 
 /// Agrega la manija de una interrupción recién creada; si no se puede, la
 /// revoca (sin manija nadie la cerraría).
-fn entregar_interrupcion(i: Arc<InterrupcionUsuario>) -> Resultado {
+pub(super) fn entregar_interrupcion(i: Arc<InterrupcionUsuario>) -> Resultado {
     let objeto: Arc<dyn Objeto> = i.clone();
     match agregar_manija(objeto) {
         Ok(m) => Ok(Salida::uno(u64::from(m))),
@@ -362,7 +362,7 @@ pub fn acpi_evaluar(marco: &mut MarcoInterrupcion) -> Resultado {
 
 /// Lee de usuario los argumentos serializados de `AcpiEvaluar`, recorriendo
 /// el formato para saber dónde terminan.
-fn leer_argumentos(direccion: u64) -> Result<Vec<u8>, Error> {
+pub(super) fn leer_argumentos(direccion: u64) -> Result<Vec<u8>, Error> {
     let mut l = LectorUsuario { direccion, bytes: Vec::new() };
     let cantidad = l.u32()?;
     if cantidad > MAX_ARGUMENTOS_ACPI {

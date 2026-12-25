@@ -15,7 +15,7 @@ use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
 use super::{
-    ancla, aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, respaldo, seguridad,
+    acpi, ancla, aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, respaldo, seguridad,
     tareas, tiempo, virtualizacion,
 };
 use crate::cpu::{LineaPropia, MAX_CPUS, MarcoInterrupcion, PorCpu};
@@ -241,6 +241,13 @@ tabla_de_llamadas! {
     MedicionAnotar => medicion::medicion_anotar,
     MedicionLeer => medicion::medicion_leer,
     MedicionLlamadas => medicion::medicion_llamadas,
+    AcpiAparatoInfo => acpi::acpi_aparato_info,
+    AcpiAparatoAbrir => acpi::acpi_aparato_abrir,
+    AcpiAparatoEvaluar => acpi::acpi_aparato_evaluar,
+    AcpiAparatoRecurso => acpi::acpi_aparato_recurso,
+    AcpiAparatoOperar => acpi::acpi_aparato_operar,
+    AcpiEspacioAtender => acpi::acpi_espacio_atender,
+    AcpiReposoInfo => acpi::acpi_reposo_info,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -307,6 +314,8 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::RelojParedGuardar,
     Llamada::AnclaLevantar,
     Llamada::MsrEscribir,
+    Llamada::AcpiAparatoAbrir,
+    Llamada::AcpiEspacioAtender,
 ];
 
 /// Un bit por número de llamada, encendido en las de `PRIVILEGIADAS`: se mira

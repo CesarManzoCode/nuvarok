@@ -142,6 +142,13 @@ pub fn unidades() -> &'static [Unidad] {
     }
 }
 
+/// `true` si `[base, fin)` toca los registros de alguna unidad encendida.
+pub fn toca_registros(base: u64, fin: u64) -> bool {
+    unidades()
+        .iter()
+        .any(|u| u.fisica_registros < fin && base < u.fisica_registros.saturating_add(unidad::VENTANA))
+}
+
 /// Hay al menos una IOMMU encendida.
 pub fn activa() -> bool {
     !unidades().is_empty()

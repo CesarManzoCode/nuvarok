@@ -28,17 +28,31 @@
 //! marcha, salvo los de botones y tapa (PNP0C0C, PNP0C0E, PNP0C0D), que
 //! también avisan en marcha. Para S3 se habilitan solo los de esos aparatos
 //! cuyo `_PRW` permite despertar desde S3, más el botón de encendido fijo y,
-//! si se pidió, la alarma del reloj.
+//! si se pidió, la alarma del reloj. A esos se suman los que arme el
+//! controlador de cada aparato (`armar_despertador`), que además se habilitan
+//! en marcha si tienen método.
+//!
+//! Un GPE sin método que un `_PRW` nombra es implícito: su atención es
+//! `Notify(aparato, 2)`.
+//!
+//! # Tormentas
+//! Un GPE que se atiende `TORMENTA_GPE` veces en un segundo queda apagado
+//! hasta que pase `PAUSA_TORMENTA_NS`: no acapara el hilo.
+//!
+//! # Hardware reducido
+//! Sin PM1, GPE ni SCI: los eventos llegan por los aparatos ACPI0013
+//! (`generador`) y por los pines de `_AEI` (`aparatos::acpi::gpio`).
 
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use comun::llamadas::{Error, PLAZO_INFINITO, Paquete, evento_energia, senales};
 
 use super::registros_acpi::{self, pm1};
+use super::reposo_activo::{self, Causa};
 use crate::acpi::aml::{self, TipoObjeto, Valor};
 use crate::acpi::fadt::{self, BANDERA_SIN_BOTON_ENCENDIDO, BANDERA_SIN_BOTON_SUSPENSION};
 use crate::acpi::{Disparo, Polaridad};
@@ -86,6 +100,19 @@ static REVISAR_NOTIFICACIONES: AtomicBool = AtomicBool::new(false);
 static PM1_EN_MARCHA: AtomicU32 = AtomicU32::new(0);
 /// Interrupciones SCI atendidas.
 static SCI_ATENDIDAS: AtomicU64 = AtomicU64::new(0);
+
+/// Atenciones de un GPE en un segundo que son una tormenta.
+const TORMENTA_GPE: u32 = 1_000;
+const VENTANA_TORMENTA_NS: i64 = 1_000_000_000;
+const PAUSA_TORMENTA_NS: i64 = 1_000_000_000;
+/// Por GPE: inicio de la ventana y atenciones en ella. Solo del hilo «energia».
+static ATENCIONES: Candado<[(i64, u32); MAX_GPE]> = Candado::new([(0, 0); MAX_GPE]);
+/// GPE apagados por tormenta, y cuándo se vuelven a habilitar.
+static APLAZADOS: [AtomicU64; PALABRAS_GPE] = [const { AtomicU64::new(0) }; PALABRAS_GPE];
+static FIN_APLAZADOS: AtomicI64 = AtomicI64::new(0);
+
+/// Notificación de «el aparato pide que lo despierten».
+const NOTIFICACION_DESPERTAR: u8 = 0x02;
 
 /// Cola donde duerme el hilo «energia».
 static TRABAJO: ColaEspera = ColaEspera::nueva();
@@ -246,8 +273,55 @@ struct Despertador {
 }
 
 static DESPERTADORES: Una<Vec<Despertador>> = Una::new();
+/// Los que armó el controlador de su aparato (`armar_despertador`).
+static ARMADOS: Candado<Vec<Despertador>> = Candado::new(Vec::new());
 /// Habilitación de los GPE en marcha, guardada al suspender (sin pedir memoria).
 static GUARDADO_GPE: Candado<Vec<u8>> = Candado::new(Vec::new());
+
+/// El aparato `ruta` puede despertar al sistema con el GPE `gpe` desde
+/// `mas_hondo`. Su `_DSW` y sus recursos ya los preparó quien llama.
+pub fn armar_despertador(ruta: &str, gpe: u32, mas_hondo: u8) -> Result<(), Error> {
+    if gpe as usize >= MAX_GPE || !registros_acpi::gpe_numeros().any(|n| n == gpe) {
+        return Err(Error::NoEncontrado);
+    }
+    let nuevo = Despertador { ruta: String::from(ruta), gpe, mas_hondo, boton: false };
+    {
+        let mut armados = ARMADOS.lock();
+        if armados.iter().any(|d| d.ruta == ruta) {
+            return Ok(());
+        }
+        armados.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+        armados.push(nuevo);
+    }
+    if CLASE_GPE[gpe as usize].load(Ordering::Relaxed) != u32::from(GPE_SIN_METODO) && !bit(&EN_MARCHA, gpe) {
+        poner(&EN_MARCHA, gpe, true);
+        registros_acpi::gpe_limpiar(gpe)?;
+        registros_acpi::gpe_habilitar(gpe, true)?;
+    }
+    Ok(())
+}
+
+/// Deshace `armar_despertador`.
+pub fn desarmar_despertador(ruta: &str) {
+    let (quitado, otro) = {
+        let mut armados = ARMADOS.lock();
+        let Some(i) = armados.iter().position(|d| d.ruta == ruta) else { return };
+        let quitado = armados.swap_remove(i);
+        let otro = armados.iter().any(|d| d.gpe == quitado.gpe);
+        (quitado, otro)
+    };
+    let n = quitado.gpe;
+    let lista = DESPERTADORES.intentar_obtener();
+    let solo_de_despertar = lista.is_some_and(|l| {
+        l.iter().any(|d| d.gpe == n && !d.boton) && !l.iter().any(|d| d.gpe == n && d.boton)
+    });
+    if !otro && solo_de_despertar && DUENOS.lock()[n as usize].is_none() {
+        poner(&EN_MARCHA, n, false);
+        if let Err(e) = registros_acpi::gpe_habilitar(n, false) {
+            crate::error!("energía: no se pudo deshabilitar el GPE {}: {:?}", n, e);
+        }
+    }
+}
 
 /// Qué es el aparato de `ruta`, por su `_HID`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -354,6 +428,31 @@ pub fn armar_despertadores(estado: u8, activo: bool) {
     }
 }
 
+/// `true` si el GPE `n` despierta desde `estado`.
+fn despierta(n: u32, estado: u8) -> bool {
+    let sirve = |d: &Despertador| d.gpe == n && d.mas_hondo >= estado;
+    DESPERTADORES.intentar_obtener().is_some_and(|l| l.iter().any(|d| d.boton && sirve(d))) || ARMADOS.lock().iter().any(sirve)
+}
+
+/// Para el reposo activo (S0 de baja energía): quedan habilitados los GPE
+/// que despiertan, los que atiende una pieza del núcleo (el controlador
+/// embebido sigue dando sus eventos), los dos botones fijos y, con `alarma`,
+/// el reloj. Se sale con `volver_a_marcha`.
+pub fn habilitar_reposo_activo(alarma: bool) -> Result<(), Error> {
+    crate::cpu::registros::sin_interrupciones(|| {
+        {
+            let mut guardado = GUARDADO_GPE.lock();
+            registros_acpi::gpe_guardar_habilitacion(&mut guardado)?;
+        }
+        registros_acpi::gpe_fijar_todas(|n| {
+            (n as usize) < MAX_GPE && (despierta(n, 0) || DUENOS.lock()[n as usize].is_some() && bit(&EN_MARCHA, n))
+        })?;
+        let fijos = PM1_EN_MARCHA.load(Ordering::Relaxed) as u16 | if alarma { pm1::RTC } else { 0 };
+        registros_acpi::pm1_limpiar(pm1::RTC)?;
+        registros_acpi::pm1_fijar_habilitacion(fijos)
+    })
+}
+
 /// Deja habilitado solo lo que despierta de `estado` (GPE de botones y
 /// tapa, botón de encendido fijo y, con `alarma`, el reloj) y limpia todos
 /// los estados. Guarda la habilitación en marcha. Interrupciones apagadas.
@@ -362,9 +461,7 @@ pub fn habilitar_solo_despertar(estado: u8, alarma: bool) -> Result<(), Error> {
         let mut guardado = GUARDADO_GPE.lock();
         registros_acpi::gpe_guardar_habilitacion(&mut guardado)?;
     }
-    let lista = DESPERTADORES.intentar_obtener();
-    let despierta = |n: u32| lista.is_some_and(|l| l.iter().any(|d| d.gpe == n && d.boton && d.mas_hondo >= estado));
-    registros_acpi::gpe_fijar_todas(despierta)?;
+    registros_acpi::gpe_fijar_todas(|n| despierta(n, estado))?;
     registros_acpi::gpe_limpiar_todas()?;
     let mut pm1_despertar = 0u16;
     if let Some(f) = fadt::fadt()
@@ -582,7 +679,7 @@ pub fn revisar_notificaciones() {
 }
 
 /// Arma el paquete de una notificación (ver `PAQUETE_NOTIFICACION_ACPI`).
-fn paquete_de(ruta: &str, valor: u8, clave: u64) -> Paquete {
+pub fn paquete_de_notificacion(ruta: &str, valor: u8, clave: u64) -> Paquete {
     let segmentos: Vec<&str> = ruta.trim_start_matches('\\').split('.').filter(|s| !s.is_empty()).collect();
     let maximo = 6;
     let desde = segmentos.len().saturating_sub(maximo);
@@ -622,22 +719,42 @@ fn atender_notificaciones() {
             // camino al receptor de notificaciones.
             crate::aparatos::presencia::pedir_revision();
         }
-        match (clase_de(&n.ruta), n.valor) {
+        entregar_notificacion(&n.ruta, n.valor);
+    }
+}
+
+/// Lleva una notificación a quien corresponde: el controlador que tenga
+/// abierto el aparato y, según qué sea, los botones, la tapa o el receptor
+/// general.
+fn entregar_notificacion(ruta: &str, valor: u8) {
+    crate::aparatos::acpi::notificar(ruta, valor);
+    if reposo_activo::en_reposo() && ARMADOS.lock().iter().any(|d| d.ruta == ruta) {
+        reposo_activo::despertar(Causa::Aparato);
+    }
+    {
+        match (clase_de(ruta), valor) {
             (Clase::BotonEncendido, NOTIFICACION_ESTADO) => boton_encendido(),
-            (Clase::BotonReposo, NOTIFICACION_ESTADO) => entregar(evento_energia::BOTON_REPOSO),
-            (Clase::Tapa, NOTIFICACION_ESTADO) => entregar(evento_energia::TAPA),
+            (Clase::BotonReposo, NOTIFICACION_ESTADO) => boton_reposo(),
+            (Clase::Tapa, NOTIFICACION_ESTADO) => {
+                // Cerrarla no despierta; abrirla sí.
+                let abierta = || matches!(aml::evaluar(&format!("{}._LID", ruta), &[]), Ok(Valor::Entero(v)) if v != 0);
+                if reposo_activo::en_reposo() && abierta() {
+                    reposo_activo::despertar(Causa::Tapa);
+                }
+                entregar(evento_energia::TAPA);
+            }
             _ => {
                 let mut receptor = RECEPTOR_NOTIFICACIONES.lock();
                 match receptor.as_ref() {
-                    Some(r) => match r.puerto.encolar(paquete_de(&n.ruta, n.valor, r.clave)) {
+                    Some(r) => match r.puerto.encolar(paquete_de_notificacion(ruta, valor, r.clave)) {
                         Ok(()) => {}
                         Err(Error::EstadoIncorrecto) => {
                             *receptor = None;
                             crate::depurar!("energía: el puerto de notificaciones se cerró");
                         }
-                        Err(e) => crate::aviso!("energía: notificación {:#x} de {} perdida: {:?}", n.valor, n.ruta, e),
+                        Err(e) => crate::aviso!("energía: notificación {:#x} de {} perdida: {:?}", valor, ruta, e),
                     },
-                    None => crate::depurar!("energía: notificación {:#x} de {} sin receptor", n.valor, n.ruta),
+                    None => crate::depurar!("energía: notificación {:#x} de {} sin receptor", valor, ruta),
                 }
             }
         }
@@ -647,6 +764,11 @@ fn atender_notificaciones() {
 // --- Hilo «energia» -------------------------------------------------------------------------
 
 fn boton_encendido() {
+    if reposo_activo::en_reposo() {
+        // Como en S3: el botón que despierta no es además un pedido de apagar.
+        reposo_activo::despertar(Causa::BotonEncendido);
+        return;
+    }
     if hay_receptores() {
         entregar(evento_energia::BOTON_ENCENDIDO);
         return;
@@ -656,6 +778,69 @@ fn boton_encendido() {
     crate::error!("energía: no se pudo apagar: {:?}", e);
 }
 
+fn boton_reposo() {
+    if reposo_activo::en_reposo() {
+        reposo_activo::despertar(Causa::BotonReposo);
+        return;
+    }
+    entregar(evento_energia::BOTON_REPOSO);
+}
+
+/// Aparatos cuyo `_PRW` nombra el GPE.
+fn aparatos_del_gpe(numero: u32) -> Vec<String> {
+    DESPERTADORES
+        .intentar_obtener()
+        .map(|l| l.iter().filter(|d| d.gpe == numero).map(|d| d.ruta.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// Cuenta una atención del GPE. `true` si va en tormenta: se deja apagado un rato.
+fn en_tormenta(numero: u32) -> bool {
+    let ahora = crate::reloj::monotonico();
+    {
+        let mut atenciones = ATENCIONES.lock();
+        let a = &mut atenciones[numero as usize];
+        if ahora.saturating_sub(a.0) > VENTANA_TORMENTA_NS {
+            *a = (ahora, 0);
+        }
+        a.1 = a.1.saturating_add(1);
+        if a.1 < TORMENTA_GPE {
+            return false;
+        }
+        *a = (0, 0);
+    }
+    crate::aviso!(
+        "energía: el GPE {} se activó {} veces en un segundo; se deja apagado {} ms",
+        numero,
+        TORMENTA_GPE,
+        PAUSA_TORMENTA_NS / 1_000_000
+    );
+    poner(&APLAZADOS, numero, true);
+    FIN_APLAZADOS.store(ahora.saturating_add(PAUSA_TORMENTA_NS), Ordering::Release);
+    true
+}
+
+fn hay_aplazados() -> bool {
+    APLAZADOS.iter().any(|p| p.load(Ordering::Acquire) != 0)
+}
+
+/// Vuelve a habilitar los GPE cuya pausa terminó.
+fn soltar_aplazados() {
+    if !hay_aplazados() || crate::reloj::monotonico() < FIN_APLAZADOS.load(Ordering::Acquire) {
+        return;
+    }
+    for n in 0..MAX_GPE as u32 {
+        if bit(&APLAZADOS, n) {
+            poner(&APLAZADOS, n, false);
+            if bit(&EN_MARCHA, n)
+                && let Err(e) = registros_acpi::gpe_habilitar(n, true)
+            {
+                crate::error!("energía: no se pudo volver a habilitar el GPE {}: {:?}", n, e);
+            }
+        }
+    }
+}
+
 /// Ruta del método de un GPE: `\_GPE._Lxx` o `\_GPE._Exx`.
 fn ruta_metodo(numero: u32, clase: u8) -> String {
     format!("\\_GPE._{}{:02X}", if clase == GPE_NIVEL { 'L' } else { 'E' }, numero)
@@ -663,6 +848,25 @@ fn ruta_metodo(numero: u32, clase: u8) -> String {
 
 fn atender_gpe(numero: u32) {
     let clase = CLASE_GPE[numero as usize].load(Ordering::Relaxed) as u8;
+    if reposo_activo::en_reposo() && ARMADOS.lock().iter().any(|d| d.gpe == numero) {
+        reposo_activo::despertar(Causa::Aparato);
+    }
+    let implicitos = if clase == GPE_SIN_METODO { aparatos_del_gpe(numero) } else { Vec::new() };
+    if !implicitos.is_empty() {
+        for ruta in &implicitos {
+            entregar_notificacion(ruta, NOTIFICACION_DESPERTAR);
+        }
+        if let Err(e) = registros_acpi::gpe_limpiar(numero) {
+            crate::error!("energía: no se pudo limpiar el GPE {}: {:?}", numero, e);
+        }
+        if bit(&EN_MARCHA, numero)
+            && !en_tormenta(numero)
+            && let Err(e) = registros_acpi::gpe_habilitar(numero, true)
+        {
+            crate::error!("energía: no se pudo volver a habilitar el GPE {}: {:?}", numero, e);
+        }
+        return;
+    }
     if clase == GPE_SIN_METODO {
         crate::aviso!("energía: el GPE {} se activó y no tiene método; queda deshabilitado", numero);
         let _ = registros_acpi::gpe_limpiar(numero);
@@ -679,6 +883,7 @@ fn atender_gpe(numero: u32) {
         crate::error!("energía: no se pudo limpiar el GPE {}: {:?}", numero, e);
     }
     if bit(&EN_MARCHA, numero)
+        && !en_tormenta(numero)
         && let Err(e) = registros_acpi::gpe_habilitar(numero, true)
     {
         crate::error!("energía: no se pudo volver a habilitar el GPE {}: {:?}", numero, e);
@@ -693,17 +898,23 @@ fn hay_trabajo() -> bool {
 
 fn hilo_eventos(_dato: usize) {
     loop {
-        // Sin plazo y sin interrupción: solo la despierta la SCI o `revisar_notificaciones`.
-        let _ = TRABAJO.esperar_mientras(|| !hay_trabajo(), PLAZO_INFINITO, Interrumpible::No);
+        // Sin interrupción, y con plazo solo si hay GPE en pausa: la despierta
+        // la SCI o `revisar_notificaciones`.
+        let plazo = if hay_aplazados() { FIN_APLAZADOS.load(Ordering::Acquire) } else { PLAZO_INFINITO };
+        let _ = TRABAJO.esperar_mientras(|| !hay_trabajo(), plazo, Interrumpible::No);
+        soltar_aplazados();
 
         let fijos = PENDIENTES_FIJOS.swap(0, Ordering::AcqRel) as u16;
         if fijos & pm1::BOTON_ENCENDIDO != 0 {
             boton_encendido();
         }
         if fijos & pm1::BOTON_REPOSO != 0 {
-            entregar(evento_energia::BOTON_REPOSO);
+            boton_reposo();
         }
         if fijos & pm1::RTC != 0 {
+            if reposo_activo::en_reposo() {
+                reposo_activo::despertar(Causa::Alarma);
+            }
             entregar(evento_energia::ALARMA_RELOJ);
         }
 
@@ -769,6 +980,10 @@ pub fn iniciar() -> Result<(), Error> {
     PM1_EN_MARCHA.store(u32::from(fijos), Ordering::Relaxed);
 
     crate::tareas::hilo_del_nucleo("energia", hilo_eventos, 0)?;
+    if f.hw_reducido() {
+        crate::info!("energía: hardware reducido: sin SCI, los eventos llegan por ACPI0013 y por pines");
+        return Ok(());
+    }
     instalar_sci()?;
     registros_acpi::gpe_fijar_todas(|n| (n as usize) < MAX_GPE && bit(&EN_MARCHA, n))?;
     registros_acpi::pm1_fijar_habilitacion(fijos)?;
