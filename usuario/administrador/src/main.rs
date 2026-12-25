@@ -255,7 +255,7 @@ impl Servicio {
             self.repartir(&resumen);
         }
         self.generacion = generacion;
-        let indice = self.aplicar(evento, direccion, ids, detalle, proceso);
+        let indice = self.aplicar(evento, direccion, ids, proceso);
         let aparato = match indice.and_then(|i| self.lista.get(i)) {
             Some(e) => *e,
             None => {
@@ -270,17 +270,25 @@ impl Servicio {
             self.lista.remove(i);
             self.duenos.remove(i);
         }
+        // Una salida corre los índices del núcleo: si otra lectura estaba a la
+        // mitad, pudo saltarse un aparato. Leer después de cada salida lo repone.
+        if sale
+            && evento == evento_aparato::RETIRADO
+            && let Err(e) = self.leer_lista()
+        {
+            eprintln!("administrador: no se pudo leer la lista tras retirarse {:#x}: {} ({:?})", direccion, e.nombre(), e);
+        }
         let aviso = EventoAparato { generacion, evento, detalle, aparato, ..EventoAparato::default() };
         self.repartir(&aviso);
     }
 
     /// Aplica un aviso a la lista; devuelve el índice del aparato afectado.
-    fn aplicar(&mut self, evento: u32, direccion: u32, ids: u32, detalle: u32, proceso: u64) -> Option<usize> {
+    fn aplicar(&mut self, evento: u32, direccion: u32, ids: u32, proceso: u64) -> Option<usize> {
         match evento {
             evento_aparato::RETIRADO => {
                 let i = self.buscar_direccion(direccion, false)?;
                 let e = &self.lista[i];
-                if detalle & 1 != 0 && u32::from(e.fabricante) | (u32::from(e.aparato) << 16) != ids {
+                if u32::from(e.fabricante) | (u32::from(e.aparato) << 16) != ids {
                     // La lista ya se leyó con el aparato que ocupó su lugar.
                     return None;
                 }

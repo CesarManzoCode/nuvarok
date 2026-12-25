@@ -158,6 +158,12 @@ su código ([D-035](../decisiones/D-035.md)).
   filas de la región de texto, sin la barra. `ConsolaEscribir` deja en el
   registro el texto sin sus secuencias.
 
+- `aparatos.rs`: `AparatoRanura` (285; el plazo es un instante; el puntero
+  puede ser 0), `AparatoBarTamano` (286; tamaño 0 consulta) y
+  `AparatoVirtuales` (287; `CONSULTAR_VIRTUALES` consulta). Exigen el recurso
+  `Aparatos` o el raíz antes de leer nada más, duermen con la topología de
+  [aparatos](aparatos.md) y están en `PRIVILEGIADAS`.
+
 - `respaldo.rs`: respaldo de la memoria anónima (declaración
   [memoria](memoria.md)). `RespaldoCrear` (260; recurso, puerto con `ESCRIBIR`,
   clave, ranuras, prioridad → manija), que además deja al proceso crítico para
@@ -198,7 +204,8 @@ contratos.
 - Un manejador que reemplaza el marco entero devuelve `MarcoCambiado`; la
   vuelta por SYSRET solo ocurre con `rcx == rip` y `r11 == rflags`.
 
-- `CANTIDAD_LLAMADAS` = 278 (la última es `MedicionLlamadas`, 277). Una llamada nueva que cambie algo con un
+- `CANTIDAD_LLAMADAS` = 294 (278 a 284 y 288 a 293 son de otras piezas; un número
+  sin manejador da `NoSoportado`). Una llamada nueva que cambie algo con un
   recurso privilegiado se agrega a `PRIVILEGIADAS` en `despacho.rs`.
 
 ## Pruebas

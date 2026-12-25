@@ -835,7 +835,7 @@ static REGISTROS: Una<Vec<(u64, u64)>> = Una::new();
 /// Direcciones físicas de los registros de las unidades (inicio, último
 /// byte): ahí no va ningún BAR.
 pub(super) fn registros_fisicos() -> &'static [(u64, u64)] {
-    REGISTROS.intentar_obtener().map_or(&[], |v| v.as_slice())
+    REGISTROS.intentar_obtener().map(|v| v.as_slice()).unwrap_or_default()
 }
 
 /// Unidad y DeviceID ante la IOMMU de una función que apareció después del

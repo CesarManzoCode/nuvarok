@@ -470,14 +470,6 @@ impl Tipo {
         }
     }
 
-    /// Puente del que cuelga lo que se conecta.
-    pub fn puente(&self) -> Option<usize> {
-        match self {
-            Tipo::Nativa(n) => Some(n.puerto.indice),
-            Tipo::Acpi(a) => a.padre,
-        }
-    }
-
     /// `f` va directamente en esta ranura.
     pub fn contiene(&self, f: &Funcion) -> bool {
         match self {

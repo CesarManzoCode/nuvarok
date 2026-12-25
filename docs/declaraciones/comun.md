@@ -203,7 +203,7 @@ describe ahora la región persistente entera (registro y volcado).
 
 Agregado el 2026-12-22: 270 a 273 (`AnclaInfo`, `AnclaLevantar`, `MsrLeer`,
 `MsrEscribir`) con `proteccion_base::*` ([nucleo-ancla](nucleo-ancla.md)), 274
-`ConsolaInfo`, `CANTIDAD_LLAMADAS` = 278 y `evento_seguridad::ANCLA` (11).
+`ConsolaInfo`, `CANTIDAD_LLAMADAS` = 294 y `evento_seguridad::ANCLA` (11).
 
 **`medicion`**: el formato de la grabación de mediciones (registros del núcleo, notas de los programas, trozos en la USB), que comparten el núcleo, la biblioteca, `inicio` y [leer-mediciones](leer-mediciones.md).
 
