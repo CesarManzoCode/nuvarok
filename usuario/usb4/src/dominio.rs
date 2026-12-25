@@ -55,8 +55,8 @@ pub enum Tarea {
     SoltarReserva { grupo: u8 },
     /// Repetir un pedido de ancho que llegó antes de tiempo.
     PedidoAncho { ad: Ad, quedan: u8 },
-    /// Volver a mirar un puerto.
-    Mirar { ad: Ad },
+    /// Quedaron avisos sin atender.
+    Seguir,
     /// Quitar lo que el firmware no volvió a anunciar al despertar.
     BarrerFirmware,
 }
@@ -97,7 +97,7 @@ impl Dominio {
             topo: Topologia::default(),
             tuneles: BTreeMap::new(),
             siguiente_tunel: 0,
-            grupos: Vec::new(),
+            grupos: alloc::vec![Grupo::default(); crate::ancho_banda::GRUPOS],
             recursos_dp: Vec::new(),
             equipos: BTreeMap::new(),
             siguiente_equipo: 0,

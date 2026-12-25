@@ -69,7 +69,7 @@ impl Dominio {
         Ok((self.ad1(a, r)? >> 20 & 0x3F) as u8)
     }
 
-    fn admite_ancho(&mut self, a: Ad, cual: u8) -> bool {
+    pub(crate) fn admite_ancho(&mut self, a: Ad, cual: u8) -> bool {
         if cual & (ancho::ASIMETRICO_TX | ancho::ASIMETRICO_RX) != 0 {
             let asimetrico = self
                 .de_puerto(a, puerto::CS_18)

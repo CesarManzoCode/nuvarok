@@ -382,10 +382,6 @@ impl Dominio {
 
     fn aplicar_rarezas(&mut self, e: u32) {
         let Ok(x) = self.topo.enr_mut(e) else { return };
-        // El muelle WD19TB de Dell se reprograma al quitarlo y necesita seguir con energía.
-        if x.drom_marca == 0x00D4 && matches!(x.drom_modelo, 0xB070 | 0xB071) {
-            x.rarezas.forzar_energia = true;
-        }
         match (x.fabricante, x.dispositivo) {
             // Goshen Ridge hasta la NVM 27 cuenta mal sus búferes de vídeo.
             (0x8087, 0x0B26) if x.creditos.dp_video == 56 => x.creditos.dp_video = 18,
@@ -394,7 +390,6 @@ impl Dominio {
                 for a in x.adaptadores.iter_mut().filter(|a| a.es(tipo::USB3_ABAJO)) {
                     a.banda_maxima = 16_376;
                 }
-                x.rarezas.despierto_con_monitor = matches!(x.dispositivo, 0x5781 | 0x5784);
             }
             (0x0438, 0x0208..=0x020B) => x.rarezas.sin_clx = true,
             _ => {}

@@ -135,12 +135,6 @@ impl Dominio {
         Ok(())
     }
 
-    /// Mantiene la energía de los controladores de enlace (los que la pierden
-    /// con un monitor directo).
-    pub(crate) fn lc_forzar_energia(&mut self, e: u32) -> Result<(), Fallo> {
-        self.escribir_enr(e, lc::ENERGIA, &[0xFFFF])
-    }
-
     // --- Sumideros DisplayPort: dos, y cada uno es de quien lo tomó ---
 
     fn lc_sumidero(&self, entrada: Ad) -> u32 {

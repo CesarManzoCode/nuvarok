@@ -271,7 +271,6 @@ pub mod lc {
     pub const DESCRIPTOR: u32 = 0x02;
     pub const IDENTIFICADOR: u32 = 0x03;
     pub const SUMIDEROS: u32 = 0x10;
-    pub const ENERGIA: u32 = 0x740;
 
     // Por puerto físico.
     pub const MODO: u32 = 0x26;

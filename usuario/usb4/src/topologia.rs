@@ -72,8 +72,6 @@ pub struct Adaptador {
     pub banda_maxima: u32,
     /// Grupo de reparto de ancho de banda DisplayPort.
     pub grupo: Option<u8>,
-    /// El monitor va directo por el chip, sin túnel.
-    pub redirigido: bool,
 }
 
 impl Adaptador {
@@ -126,9 +124,6 @@ pub enum Modelo {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Rarezas {
     pub sin_clx: bool,
-    pub forzar_energia: bool,
-    /// No dejarlo dormir mientras un monitor va directo.
-    pub despierto_con_monitor: bool,
 }
 
 /// Cuántos búferes quiere el enrutador para cada protocolo.
