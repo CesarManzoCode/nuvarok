@@ -22,7 +22,7 @@ use controlador::{Avisos, Causa, Fallo};
 use rednube::{Cabeceras, Red, Reinicios, TRAMAS_POR_VUELTA, Vigia};
 
 use crate::arranque::{self, Prestada};
-use crate::colas::{Contexto, Cq, Descargas, Envios, Eq, MAXIMA_CABECERA, Mesa, Recepciones};
+use crate::colas::{Contexto, Descargas, Envios, Eq, MAXIMA_CABECERA, Mesa, Recepciones};
 use crate::direccion::{Caso, Grupos};
 use crate::hcr::{Ordenes, op};
 use crate::puerto;
@@ -80,8 +80,9 @@ fn nombre_chip(id: u16) -> &'static str {
         0x1002 => "ConnectX-2 (función virtual)",
         0x1003 => "ConnectX-3",
         0x1004 => "ConnectX-3 (función virtual)",
-        0x1005..=0x1010 => "ConnectX-3 Pro",
-        _ => "ConnectX-2 o anterior",
+        0x1007 => "ConnectX-3 Pro",
+        0x1005..=0x1010 => "ConnectX-3 (variante)",
+        _ => "ConnectX o ConnectX-2",
     }
 }
 
@@ -109,7 +110,9 @@ struct Activo {
     prestada: Prestada,
     bar0: Option<Registros>,
     bar2: Registros,
-    /// El búfer de fallos del firmware: su BAR y dónde empieza.
+    /// El búfer de fallos del firmware: dónde dijo que está `(BAR, desde,
+    /// palabras)` y, ya mapeado, `(registros, desde, palabras)`.
+    fallos_en: Option<(u32, u64, u32)>,
     fallos: Option<(Registros, usize, usize)>,
     puerto: Puerto,
     /// Dónde está dentro del BAR 2 la página de timbres.
@@ -134,6 +137,17 @@ impl Activo {
             reparto: &mut self.reparto,
             prestada: self.bar0.is_some().then_some(&self.prestada),
         }
+    }
+
+    /// Lo que dejó el firmware en su búfer de fallos; `None` si está limpio.
+    fn volcar_fallos(&self) -> Option<String> {
+        let (r, desde, palabras) = self.fallos.as_ref()?;
+        if r.leer32(*desde) == 0 {
+            return None;
+        }
+        let v: Vec<String> =
+            (0..*palabras).map(|i| format!("{:08x}", u32::from_be(r.leer32(*desde + i * 4)))).collect();
+        Some(v.join(" "))
     }
 }
 
@@ -210,27 +224,23 @@ fn numero_de(m: &[u8; 6]) -> u64 {
 
 /// El puerto que se maneja: el primero con enlace, o el primero de Ethernet.
 fn elegir(o: &mut Ordenes, equipo: &Equipo) -> Result<Puerto, Fallo> {
-    let hay = || equipo.puertos.iter().copied().filter(|p| p.numero != 0);
-    for p in hay() {
+    let hay: Vec<Puerto> = equipo.puertos.iter().copied().filter(|p| p.numero != 0).collect();
+    for p in &hay {
         if puerto::enlace(o, p.numero)?.arriba {
-            return Ok(p);
+            return Ok(*p);
         }
     }
-    hay().next().ok_or_else(|| {
+    hay.first().copied().ok_or_else(|| {
         Fallo::no_soportado("un aparato sin puertos en Ethernet (se cambia con la herramienta del fabricante)")
     })
 }
 
-/// Crea todo lo que va sobre el HCA ya iniciado.
-struct Pedido {
-    mtu: u16,
-    canales: u32,
-}
-
-fn crear_colas(a: &mut Activo, p: &Pedido) -> Result<(), Fallo> {
+/// Las colas de los canales y la QP que reparte entre ellos, sobre el HCA ya
+/// iniciado.
+fn crear_colas(a: &mut Activo, mtu: u16, canales: u32) -> Result<(), Fallo> {
     let Puerto { numero: puerto, .. } = a.puerto;
     let contador = a.contador;
-    let tam = bufer(p.mtu);
+    let tam = bufer(mtu);
     let log_rx = if tam > 4096 { 9 } else { 10 };
     let llave = {
         let mut mesa = a.mesa();
@@ -239,9 +249,9 @@ fn crear_colas(a: &mut Activo, p: &Pedido) -> Result<(), Fallo> {
     a.llave = Some(llave);
     let base = {
         let mesa = a.mesa();
-        mesa.reparto.qps(mesa.o, p.canales)?
+        mesa.reparto.qps(mesa.o, canales)?
     };
-    for i in 0..p.canales {
+    for i in 0..canales {
         let numero_eq = a.eq_primera + 1 + i;
         let mut mesa = a.mesa();
         let eq = Eq::crear(&mut mesa, numero_eq, LOG_EQ, (i + 1) as u8)?;
@@ -259,7 +269,7 @@ fn crear_colas(a: &mut Activo, p: &Pedido) -> Result<(), Fallo> {
     let qpn = mesa.reparto.qps(mesa.o, 1)?;
     let mtt = mesa.mtt(&pila)?;
     let mut c = Contexto::nuevo(mesa.equipo, puerto, qpn, cq, contador);
-    c.reparto(base, p.canales, udp, toeplitz, &rednube::CLAVE_RSS);
+    c.reparto(base, canales, udp, toeplitz, &rednube::CLAVE_RSS);
     c.levantar(mesa.o, qpn, mtt)?;
     a.rss = Some(Rss { qpn, _pila: pila, _registro: registro });
     Ok(())
@@ -352,6 +362,7 @@ impl Mlx4 {
             prestada,
             bar0,
             bar2,
+            fallos_en: a.fallos,
             fallos: None,
             puerto: Puerto::default(),
             uar_en: 0,
@@ -364,15 +375,21 @@ impl Mlx4 {
             eq_primera: a.eq_primera,
             eq_cuantas: a.eq_cuantas,
         }
-        .con_fallos(a.fallos)
     }
 
     fn levantar(&mut self) -> Result<(), Fallo> {
         let mut a = self.encender()?;
-        if let Some((bar, desde, palabras)) = a.fallos_pedidos() {
-            match Registros::bar(&self.aparato, bar, desde.saturating_add(palabras * 4)) {
-                Ok(r) => a.fallos = Some((r, desde, palabras)),
-                Err(f) => self.diario.anotar(format!("sin el búfer de fallos del firmware: {}", f)),
+        if let Some((bar, desde, palabras)) = a.fallos_en {
+            // Basta con las primeras palabras; lo demás lo dice el firmware.
+            let palabras = palabras.min(64) as usize;
+            match usize::try_from(desde) {
+                Ok(desde) if palabras != 0 && desde % 4 == 0 && bar < 6 => {
+                    match Registros::bar(&self.aparato, bar, desde.saturating_add(palabras * 4)) {
+                        Ok(r) => a.fallos = Some((r, desde, palabras)),
+                        Err(f) => self.diario.anotar(format!("sin el búfer de fallos del firmware: {}", f)),
+                    }
+                }
+                _ => self.diario.anotar("el firmware no dio un búfer de fallos usable"),
             }
         }
         match self.montar(&mut a) {
@@ -446,7 +463,7 @@ impl Mlx4 {
             self.diario.anotar(format!("filtro de multidifusión del puerto: {}", f));
         }
 
-        crear_colas(a, &Pedido { mtu: self.mtu, canales })?;
+        crear_colas(a, self.mtu, canales)?;
         puerto::iniciar(&mut a.o, self.puerto)?;
 
         let qpn = a.rss.as_ref().map_or(0, |r| r.qpn);
