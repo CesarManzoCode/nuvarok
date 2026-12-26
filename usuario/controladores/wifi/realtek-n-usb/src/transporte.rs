@@ -322,6 +322,14 @@ impl Bus for Usb {
         }
     }
 
+    fn en_vuelo(&mut self) -> bool {
+        let envios: Vec<u64> = self.salidas.iter().flat_map(|s| s.pendientes.iter().copied()).collect();
+        for id in envios {
+            self.recoger_tx(id);
+        }
+        self.salidas.iter().any(|s| !s.pendientes.is_empty())
+    }
+
     fn hay_lugar(&mut self) -> bool {
         core::mem::take(&mut self.libre)
     }

@@ -82,6 +82,11 @@ pub trait Bus {
     /// Atiende el aviso o interrupción `numero` y deja en `rx` lo llegado.
     fn atender(&mut self, numero: u32, paquete: &Paquete, rx: &mut Vec<Recibido>);
     /// Si tras un `ColaLlena` volvió a haber lugar (se pregunta una vez).
+    /// Si quedan envíos entregados al aparato y sin terminar (recoge los que
+    /// ya terminaron).
+    fn en_vuelo(&mut self) -> bool {
+        false
+    }
     fn hay_lugar(&mut self) -> bool {
         false
     }

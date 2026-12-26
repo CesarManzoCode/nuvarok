@@ -88,6 +88,24 @@ pub(crate) fn antena(bus: &dyn Bus, v: &Variante) {
     m32(bus, r::PWR_DATA, 0, r::PWR_DATA_EEPRPAD_RFE_CTRL_EN);
 }
 
+/// Conmutador de antena y amplificadores, ya con la radio programada.
+pub(crate) fn tras_la_radio(bus: &dyn Bus, v: &Variante) {
+    if matches!(v.chip, Chip::R8192E | Chip::R8188E) {
+        return;
+    }
+    if v.chip != Chip::R8723B {
+        bus.escribir32(r::FPGA0_TX_INFO, 3);
+        let mut conmutador = r::FPGA0_RF_TRSW | r::FPGA0_RF_TRSWB | r::FPGA0_RF_ANTSW | r::FPGA0_RF_ANTSWB;
+        conmutador |= (r::FPGA0_RF_ANTSW | r::FPGA0_RF_ANTSWB) << r::FPGA0_RF_BD_CTRL_SHIFT;
+        // El 8188RU no conmuta su amplificador.
+        if !v.alta_potencia {
+            conmutador |= r::FPGA0_RF_PAPE | (r::FPGA0_RF_PAPE << r::FPGA0_RF_BD_CTRL_SHIFT);
+        }
+        bus.escribir32(r::FPGA0_XAB_RF_SW_CTRL, conmutador);
+    }
+    bus.escribir32(r::FPGA0_XA_RF_INT_OE, 0x66f6_0210);
+}
+
 fn llt_escribir(bus: &dyn Bus, pagina: u8, sigue: u8) -> Result<(), Fallo> {
     bus.escribir32(r::LLT_INIT, r::LLT_OP_WRITE | (u32::from(pagina) << 8) | u32::from(sigue));
     esperar("la tabla de páginas del MAC no acepta escrituras (LLT)", 100, 2, || {
