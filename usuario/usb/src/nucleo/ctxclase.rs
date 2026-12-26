@@ -313,6 +313,29 @@ impl Controlador {
         texto
     }
 
+    /// Fija las luces de los teclados (`aparato` 0, todos). Devuelve cuántos
+    /// manejadores las tienen y el primer fallo.
+    pub fn luces(&mut self, aparato: u32, luces: u8) -> (u32, Option<crate::error::ErrorUsb>) {
+        let mut destinos = Vec::new();
+        for d in self.ranuras.iter().flatten() {
+            if aparato == 0 || d.info.id == aparato {
+                destinos.extend((0..d.manejadores.len()).map(|i| (d.ranura, i)));
+            }
+        }
+        let (mut cuantos, mut fallo) = (0u32, None);
+        for (ranura, indice) in destinos {
+            self.llamar_manejador(ranura, indice, |m, ctx| match m.luces(ctx, luces) {
+                Some(Ok(())) => cuantos = cuantos.saturating_add(1),
+                Some(Err(e)) => {
+                    crate::error!("las luces de un teclado: {}", e);
+                    fallo.get_or_insert(e);
+                }
+                None => {}
+            });
+        }
+        (cuantos, fallo)
+    }
+
     /// Los aparatos de almacenamiento masivo que hay: ranura, fabricante,
     /// producto y lo que se sabe de cada uno.
     pub fn almacenes(&mut self) -> Vec<(u8, u16, u16, InfoMasa)> {
