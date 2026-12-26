@@ -234,7 +234,7 @@ impl Bnxt {
         Ok(())
     }
 
-    fn reiniciar_funcion(&mut self) -> Result<(), Fallo> {
+    pub fn reiniciar_funcion(&mut self) -> Result<(), Fallo> {
         self.hwrm.enviar(Peticion::nueva(FUNC_RESET, 24))?;
         Ok(())
     }

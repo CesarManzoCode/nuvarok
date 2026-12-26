@@ -351,6 +351,12 @@ impl Bnxt {
             self.bajar();
             self.desregistrar();
         }
+        // Que el firmware olvide la memoria de contexto antes de devolverla.
+        if !self.ausente
+            && let Err(f) = self.reiniciar_funcion()
+        {
+            self.diario.avisar(format!("al soltar la función: {}", f));
+        }
         let _ = self.aparato.bus_maestro(false);
     }
 }
