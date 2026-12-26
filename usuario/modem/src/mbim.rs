@@ -889,7 +889,7 @@ impl<C: Canal + Send> Protocolo for Mbim<C> {
                 self.orden("desbloqueo de radio (Quectel)", &QUECTEL, 1, true, &info, 30_000)?;
                 Ok(())
             }
-            Metodo::Intel { fabricante } => {
+            Metodo::Intel { hash } => {
                 // Pedir el reto (un `set` sin respuesta) y contestarlo.
                 let pedir = Armador::new().u32(0).u32(0).terminar();
                 let r = self.orden("reto FCC", &INTEL_AUTENTICACION, 1, true, &pedir, PLAZO_MS)?;
@@ -897,13 +897,17 @@ impl<C: Canal + Send> Protocolo for Mbim<C> {
                 if i.u32(0)? == 0 {
                     return Ok(());
                 }
-                let respuesta = crate::fcc::respuesta_intel(i.u32(4)?, fabricante);
+                let respuesta = crate::fcc::respuesta_intel(i.u32(4)?, *hash);
                 let info = Armador::new().u32(1).u32(respuesta).terminar();
-                self.orden("respuesta FCC", &INTEL_AUTENTICACION, 1, true, &info, PLAZO_MS)?;
+                let r = self.orden("respuesta FCC", &INTEL_AUTENTICACION, 1, true, &info, PLAZO_MS)?;
+                // Si sigue pidiendo reto, no la aceptó.
+                if Info(&r).u32(0)? != 0 {
+                    return Err(ErrorModem::rechazado("el módem no aceptó la respuesta FCC"));
+                }
                 Ok(())
             }
             Metodo::Dms | Metodo::Foxconn => crate::qmi::desbloquear_por_mbim(self, metodo),
-            Metodo::Fibocom { .. } => Err(ErrorModem::no_soportado("el desbloqueo por órdenes AT desde el canal MBIM")),
+            Metodo::At(_) => Err(ErrorModem::no_soportado("el desbloqueo por órdenes AT desde el canal MBIM")),
         }
     }
 
