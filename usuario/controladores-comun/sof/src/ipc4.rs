@@ -211,20 +211,4 @@ impl Formato {
             .u32(self.intercalado)
             .u32(self.fmt)
     }
-
-    /// El formato entrelazado más común para esos parámetros, por si la
-    /// topología no trae uno.
-    pub fn entero(frecuencia: u32, contenedor: u32, validos: u32, canales: u32) -> Formato {
-        // Mono: centro; estéreo: izquierda y derecha; el resto, en orden.
-        let (mapa, configuracion) = match canales {
-            1 => (0xffff_fff0, 0),
-            2 => (0xffff_ff10, 1),
-            4 => (0xffff_3210, 5),
-            6 => (0xfff5_4210 | 0x3000, 8),
-            8 => (0x7654_3210, 12),
-            _ => (0xffff_ff10, 1),
-        };
-        let tipo = if contenedor == 32 && validos == 24 { 1 } else { 0 };
-        Formato { frecuencia, contenedor, mapa, configuracion, intercalado: 0, fmt: canales | (validos << 8) | (tipo << 16) }
-    }
 }

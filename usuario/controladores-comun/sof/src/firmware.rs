@@ -113,6 +113,12 @@ pub struct Imagen4<'a> {
     pub cuerpo: &'a [u8],
     pub nombre: String,
     pub version: (u16, u16, u16, u16),
+    pub tabla: Tabla4,
+}
+
+/// La tabla de módulos del firmware, que sigue haciendo falta con él ya cargado.
+#[derive(Default)]
+pub struct Tabla4 {
     pub modulos: Vec<Modulo4>,
     configs: Vec<Config4>,
 }
@@ -164,9 +170,12 @@ impl<'a> Imagen4<'a> {
             configs.push(Config4 { ibs: u32_en(e, 24), obs: u32_en(e, 28), cpc: u32_en(e, 36) });
         }
         let nombre = String::from_utf8_lossy(nombre).trim_end_matches('\0').into();
-        Ok(Imagen4 { cuerpo, nombre, version, modulos, configs })
+        Ok(Imagen4 { cuerpo, nombre, version, tabla: Tabla4 { modulos, configs } })
     }
 
+}
+
+impl Tabla4 {
     pub fn modulo(&self, uuid: &[u8; 16]) -> Option<&Modulo4> {
         self.modulos.iter().find(|m| &m.uuid == uuid)
     }

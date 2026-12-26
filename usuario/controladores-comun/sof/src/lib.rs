@@ -14,3 +14,4 @@ pub mod tplg;
 pub mod buzon;
 pub mod ipc3;
 pub mod ipc4;
+pub mod motor;
