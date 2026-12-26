@@ -135,6 +135,7 @@ dependencies = [
  "controlador",
  "red",
  "usb4",
+ "wmi",
 ]
 
 [[package]]
@@ -196,6 +197,14 @@ version = "0.1.0"
 [[package]]
 name = "comun"
 version = "0.1.0"
+
+[[package]]
+name = "comun-broadcom"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
 
 [[package]]
 name = "comun-buses"
@@ -417,6 +426,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-bateria-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-brillo-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-tapa-botones"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-termica-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-tpm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-wmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "wmi",
+]
+
+[[package]]
 name = "ctl-red-alx"
 version = "0.1.0"
 dependencies = [
@@ -450,6 +508,34 @@ dependencies = [
  "biblioteca",
  "controlador",
  "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-bnx2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-bnx2x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "compresion",
+ "comun-broadcom",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-bnxt"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
 ]
 
 [[package]]
@@ -576,6 +662,15 @@ dependencies = [
  "biblioteca",
  "controlador",
  "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-tg3"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
 ]
 
 [[package]]
@@ -1156,4 +1251,12 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "wmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
