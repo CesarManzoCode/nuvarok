@@ -15,6 +15,7 @@ mod ventana_archivos;
 mod ventana_distribuciones;
 mod ventana_editor;
 mod ventana_monitor;
+mod ventana_pantallas;
 mod ventana_terminal;
 
 use alloc::format;
@@ -38,9 +39,10 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
             "archivos" => ventana_archivos::correr(&s, esc),
             "editor" => ventana_editor::correr(&s, esc),
             "monitor" => ventana_monitor::correr(&s, esc),
+            "pantallas" => ventana_pantallas::correr(&s, esc),
             "distribuciones" => ventana_distribuciones::correr(&s, esc),
             "linux" => linux::correr_aparte(&s, &esc, s.argumentos.get(1..).unwrap_or_default()).map(|c| codigo = c),
-            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, distribuciones o linux", cual)),
+            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, pantallas, distribuciones o linux", cual)),
         },
     };
     match resultado {

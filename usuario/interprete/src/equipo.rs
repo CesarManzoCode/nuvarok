@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use entorno::ancla::proteccion;
 use entorno::configuracion::RUTA;
+use entorno::pantallas::{Equipo, ModoVisto, grafica, monitor};
 use entorno::sistema::energia;
 
 use crate::archivos_ordenes::{nv_fecha, tamano};
@@ -146,6 +147,49 @@ impl Shell {
         Ok(())
     }
 
+    /// Las gráficas y los monitores; con `cual`, los modos de ese.
+    fn pantallas(&mut self, e: &Equipo, cual: Option<&str>, es: &mut Es) -> Hecho {
+        let modo = |m: &ModoVisto| format!("{}x{}@{}", m.0, m.1, (m.2 + 500) / 1000);
+        if let Some(cual) = cual {
+            let m = e.monitores.iter().find(|m| entorno::pantallas::nombra(cual, &m.aparato, &m.nombre));
+            let m = m.ok_or_else(|| format!("no hay un monitor «{}» (ver «pantallas»)", cual))?;
+            if m.modos.is_empty() {
+                return Err(format!("«{}» no tiene monitor o no se pudieron leer sus modos", cual));
+            }
+            m.modos.iter().for_each(|x| self.linea(es, &modo(x)));
+            return Ok(());
+        }
+        for g in &e.graficas {
+            let estado = match g.es {
+                x if x & grafica::PRINCIPAL != 0 => "principal",
+                x if x & grafica::EN_MARCHA != 0 => "en marcha",
+                x if x & grafica::APAGADA != 0 => "con el consumo al mínimo",
+                _ => "sin controlador",
+            };
+            let mut s = format!("gráfica {}: {}, {}", g.aparato, g.nombre, estado);
+            if let Some(t) = g.temperatura {
+                s.push_str(&format!(", {} °C", t / 1000));
+            }
+            if let Some(p) = g.potencia_mw {
+                s.push_str(&format!(", {}.{} W", p / 1000, p % 1000 / 100));
+            }
+            if g.codecs != (0, 0) {
+                s.push_str(&format!(", lee {} formatos de video y escribe {}", g.codecs.0, g.codecs.1));
+            }
+            self.linea(es, &s);
+        }
+        for m in &e.monitores {
+            let como = match m.es {
+                x if x & monitor::ENCENDIDO != 0 => modo(&m.modo),
+                x if x & monitor::CONECTADO != 0 => String::from("apagado"),
+                _ => String::from("sin monitor"),
+            };
+            let principal = if m.es & monitor::PRINCIPAL != 0 { ", principal" } else { "" };
+            self.linea(es, &format!("{}: {}{} ({})", e.nombre_para_configurar(m), como, principal, m.aparato));
+        }
+        Ok(())
+    }
+
     pub fn equipo(&mut self, orden: &str, args: &[String], es: &mut Es) -> Hecho {
         match orden {
             "programas" => {
@@ -199,6 +243,10 @@ impl Shell {
                 self.linea(es, &format!("procesadores: {} al {}.{} %", e.cpus, e.uso_milesimas / 10, e.uso_milesimas % 10));
                 self.linea(es, &format!("procesos: {}, hilos: {}", e.procesos, e.hilos));
                 self.linea(es, &format!("video: {}", if e.hay_video { "sí" } else { "no" }));
+            }
+            "pantallas" => {
+                let e = self.sistema.pantallas().map_err(|f| f.to_string())?;
+                self.pantallas(&e, args.first().map(String::as_str), es)?;
             }
             "fecha" => {
                 let ahora = nv::tiempo::pared() / 1_000_000_000;
