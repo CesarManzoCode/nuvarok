@@ -11,6 +11,7 @@ use nv::{Canal, Error, Proceso};
 
 use crate::codec::{Escritor, Lector};
 use crate::llamar::{Conexion, Fallo, Pendiente, R};
+use crate::pantallas::Equipo;
 
 pub const NOMBRE_ARCHIVO: &str = "sistema.elf";
 /// Tipo GPT de la partición que crea «lo básico».
@@ -74,6 +75,9 @@ pub mod orden {
     /// hecho `INSTALADO`, `sesion::ANCLA` y `sesion::DISTRIBUCIONES` de la
     /// sesión recién creada; desde que las pide se espera a que termine.
     pub const CANAL: u32 = 10;
+    /// → `pantallas::Equipo`: las gráficas y los monitores que hay. Lee cada
+    /// monitor: tarda decenas de milisegundos.
+    pub const PANTALLAS: u32 = 11;
 }
 
 pub mod energia {
@@ -199,6 +203,10 @@ impl Sistema {
     /// Lo pedido con `pedir_estado`; `None` si todavía no llegó.
     pub fn mirar_estado(&self, p: &Pendiente) -> Option<R<Estado>> {
         Some(self.0.mirar(p)?.and_then(|v| Ok(Estado::leer(&mut v.lector())?)))
+    }
+
+    pub fn pantallas(&self) -> R<Equipo> {
+        Ok(Equipo::leer(&mut self.0.orden(orden::PANTALLAS)?.lector())?)
     }
 
     pub fn energia(&self, que: u32) -> R<()> {
