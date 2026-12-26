@@ -1,0 +1,71 @@
+//! Lo que pone cada módulo: los PLL, los PHY y los niveles eléctricos de sus
+//! puertos. Lo que una plataforma no sabe cambiar lo dice, y el resto del
+//! controlador no toca el reloj de ese puerto.
+
+use alloc::format;
+
+use controlador::fallo::Fallo;
+use pantalla::enlace::{Ajuste, Limites};
+
+use crate::mmio::Mmio;
+
+pub trait Plataforma: Send {
+    /// Si en `puerto` se sabe programar un reloj y los niveles de la señal:
+    /// sin eso, un puerto solo puede seguir con el reloj que ya tiene.
+    fn cambia_reloj(&self, puerto: u8) -> bool;
+
+    /// Deja andando y conectado a `puerto` el reloj de una señal TMDS de `khz`.
+    fn reloj_tmds(&mut self, m: &Mmio, puerto: u8, khz: u32) -> Result<(), Fallo> {
+        let _ = (m, khz);
+        Err(sin_reloj(puerto))
+    }
+
+    /// Los niveles eléctricos para TMDS de `khz`.
+    fn niveles_tmds(&mut self, m: &Mmio, puerto: u8, khz: u32) -> Result<(), Fallo> {
+        let _ = (m, khz);
+        Err(sin_reloj(puerto))
+    }
+
+    /// El reloj de un enlace DisplayPort de `simbolo_khz` por carril.
+    fn reloj_dp(&mut self, m: &Mmio, puerto: u8, simbolo_khz: u32) -> Result<(), Fallo> {
+        let _ = (m, simbolo_khz);
+        Err(sin_reloj(puerto))
+    }
+
+    /// Voltaje y preénfasis pedidos por el monitor, un ajuste por carril.
+    fn niveles_dp(&mut self, m: &Mmio, puerto: u8, simbolo_khz: u32, ajustes: &[Ajuste]) -> Result<(), Fallo> {
+        let _ = (m, simbolo_khz, ajustes);
+        Err(sin_reloj(puerto))
+    }
+
+    /// Hasta dónde llega la gráfica en DisplayPort.
+    fn limites_dp(&self, puerto: u8) -> Limites {
+        let _ = puerto;
+        Limites { carriles: 4, simbolo_khz: 270_000, voltaje: 2, preenfasis: 2, patron3: false, patron4: false }
+    }
+
+    /// Los carriles que se usan quedan alimentados.
+    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) {
+        let _ = (m, puerto, carriles, girados);
+    }
+
+    /// Suelta el reloj del puerto, ya apagado.
+    fn soltar_reloj(&mut self, m: &Mmio, puerto: u8) {
+        let _ = (m, puerto);
+    }
+}
+
+pub fn sin_reloj(puerto: u8) -> Fallo {
+    Fallo::no_soportado(&format!(
+        "cambiar el reloj del puerto {} (su PLL y su PHY no se saben programar: queda el que dejó el firmware)",
+        (b'A' + puerto.min(25)) as char
+    ))
+}
+
+/// El lugar en las tablas de niveles de un par (voltaje, preénfasis) de
+/// DisplayPort: (0,0..3), (1,0..2), (2,0..1), (3,0).
+pub fn indice_nivel(a: Ajuste) -> usize {
+    let (v, p) = (usize::from(a.voltaje.min(3)), usize::from(a.preenfasis));
+    let base = [0usize, 4, 7, 9][v];
+    base + p.min(3 - v)
+}

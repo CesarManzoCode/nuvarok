@@ -1,0 +1,366 @@
+//! La memoria de la gráfica: la tabla global (GGTT), por la que la pantalla y
+//! los motores ven los búferes, y la memoria donde viven: la del sistema en las
+//! integradas y la propia (LMEM, por el BAR 2) en las tarjetas.
+//!
+//! La GGTT ya trae lo que el firmware puso (la imagen que se ve): no se toca.
+//! Sus sitios se reservan antes de repartir el resto.
+
+use alloc::format;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use controlador::fallo::{Causa, Con, Fallo};
+use controlador::pci::{Dma, Fijada};
+use nv::interfaz::{CLON_REBANADA, Cache, mapeo};
+use nv::{Aparato, Error, Memoria};
+
+use crate::chip::Chip;
+use crate::mmio::Mmio;
+
+pub const PAGINA: u64 = 4096;
+/// Lo que la pantalla exige a una superficie lineal.
+pub const ALINEA_SUPERFICIE: u64 = 256 << 10;
+/// Páginas de más que la pantalla puede leer pasado el final de una superficie.
+const PAGINAS_DE_GUARDA: u64 = 136;
+
+const PTE_PRESENTE: u64 = 1;
+const PTE_LMEM: u64 = 2;
+/// Índices PAT de la entrada de la GGTT desde Meteor Lake.
+const PTE_PAT0: u64 = 1 << 52;
+const PTE_PAT1: u64 = 1 << 53;
+const PTE_DIRECCION: u64 = 0x0000_3fff_ffff_f000;
+
+const GFX_FLSH_CNTL: u32 = 0x101008;
+/// GMCH_CTL en la configuración PCI: cuánto mide la tabla.
+const CONFIG_GMCH: u32 = 0x50;
+/// Dónde empieza la memoria que el firmware se guardó, dentro de la LMEM.
+const DSMBASE: u32 = 0x1080c0;
+
+/// Rangos libres de un espacio, en unidades de página. Primer sitio que entre.
+pub struct Rangos {
+    /// (inicio, largo), ordenados y sin tocarse.
+    libres: Vec<(u64, u64)>,
+}
+
+impl Rangos {
+    pub fn nuevo(inicio: u64, fin: u64) -> Rangos {
+        let mut libres = Vec::new();
+        if fin > inicio {
+            libres.push((inicio, fin - inicio));
+        }
+        Rangos { libres }
+    }
+
+    /// Saca `[inicio, inicio+largo)` de lo libre, esté o no.
+    pub fn reservar(&mut self, inicio: u64, largo: u64) {
+        let fin = inicio.saturating_add(largo);
+        let mut quedan = Vec::with_capacity(self.libres.len() + 1);
+        for &(a, l) in &self.libres {
+            let b = a.saturating_add(l);
+            if fin <= a || inicio >= b {
+                quedan.push((a, l));
+                continue;
+            }
+            if a < inicio {
+                quedan.push((a, inicio - a));
+            }
+            if fin < b {
+                quedan.push((fin, b - fin));
+            }
+        }
+        self.libres = quedan;
+    }
+
+    pub fn pedir(&mut self, largo: u64, alineacion: u64) -> Option<u64> {
+        let alineacion = alineacion.max(1);
+        let inicio = self.libres.iter().find_map(|&(a, l)| {
+            let ini = a.checked_next_multiple_of(alineacion)?;
+            (ini.checked_add(largo)? <= a.saturating_add(l)).then_some(ini)
+        })?;
+        self.reservar(inicio, largo);
+        Some(inicio)
+    }
+
+    pub fn soltar(&mut self, inicio: u64, largo: u64) {
+        let donde = self.libres.partition_point(|&(a, _)| a < inicio);
+        self.libres.insert(donde, (inicio, largo));
+        let mut unidos: Vec<(u64, u64)> = Vec::with_capacity(self.libres.len());
+        for &(a, l) in &self.libres {
+            match unidos.last_mut() {
+                Some(u) if u.0.saturating_add(u.1) >= a => u.1 = a.saturating_add(l).saturating_sub(u.0).max(u.1),
+                _ => unidos.push((a, l)),
+            }
+        }
+        self.libres = unidos;
+    }
+
+    pub fn libre(&self) -> u64 {
+        self.libres.iter().map(|&(_, l)| l).sum()
+    }
+}
+
+enum Origen {
+    Sistema {
+        _fijada: Fijada,
+    },
+    Video {
+        desde: u64,
+        paginas: u64,
+    },
+}
+
+/// Un búfer puesto en la GGTT.
+pub struct Bufer {
+    /// Dirección en la GGTT.
+    pub ggtt: u64,
+    pub bytes: u64,
+    /// La entrada de la GGTT/PPGTT de cada página: dirección física (o dentro
+    /// de la LMEM), sin los bits de permisos.
+    pub paginas: Vec<u64>,
+    pub en_lmem: bool,
+    pub memoria: Memoria,
+    origen: Origen,
+}
+
+pub struct Gestor {
+    pte_extra: u64,
+    discreta: bool,
+    pub dma: Dma,
+    /// Páginas de la GGTT.
+    ggtt: Rangos,
+    ggtt_paginas: u64,
+    /// El BAR 2: la apertura (integradas) o la LMEM (tarjetas).
+    bar2: Option<Memoria>,
+    bar2_bytes: u64,
+    lmem: Rangos,
+    /// Lo que rellena las páginas de guarda.
+    relleno: Vec<u64>,
+    _relleno_memoria: Vec<(Memoria, Option<Fijada>)>,
+    video_bytes: u64,
+    pub sistema_bytes: u64,
+}
+
+impl Gestor {
+    pub fn nuevo(aparato: &Aparato, mmio: &Mmio, chip: &Chip) -> Result<Gestor, Fallo> {
+        let gmch = aparato.config_leer(CONFIG_GMCH, 2).con("leer GMCH_CTL de la configuración PCI")?;
+        let ggms = (gmch >> 6) & 3;
+        if ggms == 0 {
+            return Err(Fallo::protocolo(format!("GMCH_CTL ({gmch:#x}) dice que no hay GGTT")));
+        }
+        // La tabla mide 2^GGMS MiB; cada entrada de 8 bytes cubre una página.
+        let entradas = ((1u64 << ggms) << 20) / 8;
+        let entradas = entradas.min(mmio.entradas_ggtt() as u64);
+        if entradas == 0 {
+            return Err(Fallo::protocolo("el BAR 0 no alcanza la tabla de la GGTT"));
+        }
+        let pte_extra = if chip.discreta {
+            PTE_LMEM
+        } else if chip.graficos >= 2000 {
+            PTE_PAT0 | PTE_PAT1
+        } else if chip.graficos >= 1270 {
+            PTE_PAT1
+        } else {
+            0
+        };
+        let dma = Dma::nuevo(aparato, if chip.graficos >= 1200 { 46 } else { 39 })?;
+
+        let (bar2, bar2_bytes) = aparato.bar(2).con("AparatoBar(2)")?;
+        if chip.discreta && bar2.is_none() {
+            return Err(Fallo::protocolo("la tarjeta no muestra su memoria en el BAR 2"));
+        }
+
+        // Los primeros 16 MiB de la GGTT se dejan al firmware, y los últimos
+        // 16 MiB a lo que el chip aparta arriba (GuC).
+        let margen = (16u64 << 20) / PAGINA;
+        let ggtt = Rangos::nuevo(margen, entradas.saturating_sub(margen));
+
+        let mut lmem = Rangos::nuevo(0, 0);
+        let mut video_bytes = 0;
+        if chip.discreta {
+            let dsm = mmio.leer64(DSMBASE) & !0xf_ffff;
+            let fin = if dsm > 0 { bar2_bytes.min(dsm) } else { bar2_bytes.saturating_sub(256 << 20) };
+            let inicio = 16u64 << 20;
+            if fin <= inicio {
+                return Err(Fallo::protocolo(format!("LMEM visible de {bar2_bytes:#x} bytes con la reserva en {dsm:#x}")));
+            }
+            video_bytes = fin - inicio;
+            lmem = Rangos::nuevo(inicio / PAGINA, fin / PAGINA);
+        }
+
+        let mut gestor = Gestor {
+            pte_extra,
+            discreta: chip.discreta,
+            dma,
+            ggtt,
+            ggtt_paginas: entradas,
+            bar2,
+            bar2_bytes,
+            lmem,
+            relleno: Vec::new(),
+            _relleno_memoria: Vec::new(),
+            video_bytes,
+            sistema_bytes: 0,
+        };
+        let relleno = gestor.paginas_nuevas(PAGINA, gestor.discreta)?;
+        gestor.relleno = relleno.1.clone();
+        let fijada = match relleno.2 {
+            Origen::Sistema { _fijada } => Some(_fijada),
+            Origen::Video { .. } => None,
+        };
+        gestor._relleno_memoria.push((relleno.0, fijada));
+        Ok(gestor)
+    }
+
+    /// Memoria en cero con la lista de sus páginas.
+    fn paginas_nuevas(&mut self, bytes: u64, en_lmem: bool) -> Result<(Memoria, Vec<u64>, Origen), Fallo> {
+        let largo = usize::try_from(bytes).map_err(|_| Fallo::nuevo(Causa::Argumento, format!("un búfer de {bytes} bytes")))?;
+        if en_lmem {
+            let paginas = bytes / PAGINA;
+            let desde = self.lmem.pedir(paginas, 16).ok_or_else(|| Fallo::sistema("memoria de video", Error::SinMemoria))?;
+            let bar2 = self.bar2.as_ref().ok_or_else(|| Fallo::protocolo("no hay BAR 2"))?;
+            let memoria = match bar2.clonar(CLON_REBANADA, desde * PAGINA, bytes) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.lmem.soltar(desde, paginas);
+                    return Err(Fallo::sistema("MemoriaClonar de la LMEM", e));
+                }
+            };
+            let ceros = poner_ceros(&memoria, largo);
+            if let Err(e) = ceros {
+                self.lmem.soltar(desde, paginas);
+                return Err(e);
+            }
+            let lista = (0..paginas).map(|n| (desde + n) * PAGINA).collect();
+            Ok((memoria, lista, Origen::Video { desde, paginas }))
+        } else {
+            let memoria = Memoria::crear(bytes).con(&format!("MemoriaCrear({bytes} bytes)"))?;
+            // La pantalla no mira la caché del procesador.
+            memoria.cache(Cache::CombinarEscrituras).con("MemoriaCache")?;
+            let fijada = self.dma.fijar(&memoria, 0, largo, mapeo::LEER | mapeo::ESCRIBIR)?;
+            let mut lista = Vec::new();
+            lista.try_reserve_exact(largo / PAGINA as usize).map_err(|_| Fallo::sistema("la lista de páginas", Error::SinMemoria))?;
+            for t in fijada.tramos() {
+                for n in 0..(t.largo as u64 / PAGINA) {
+                    lista.push(t.bus + n * PAGINA);
+                }
+            }
+            Ok((memoria, lista, Origen::Sistema { _fijada: fijada }))
+        }
+    }
+
+    /// Un búfer nuevo en la GGTT. `video`: en la memoria propia si la hay.
+    pub fn crear(&mut self, mmio: &Mmio, bytes: u64, video: bool) -> Result<Bufer, Fallo> {
+        let bytes = bytes.checked_next_multiple_of(PAGINA).filter(|&b| b > 0 && b <= 1 << 31).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("un búfer de {bytes} bytes")))?;
+        let en_lmem = video && self.discreta;
+        let n = bytes / PAGINA;
+        let inicio = self
+            .ggtt
+            .pedir(n + PAGINAS_DE_GUARDA, ALINEA_SUPERFICIE / PAGINA)
+            .ok_or_else(|| Fallo::sistema("sitio en la GGTT", Error::SinMemoria))?;
+        let (memoria, paginas, origen) = match self.paginas_nuevas(bytes, en_lmem) {
+            Ok(x) => x,
+            Err(e) => {
+                self.ggtt.soltar(inicio, n + PAGINAS_DE_GUARDA);
+                return Err(e);
+            }
+        };
+        let extra = self.extra_pte(en_lmem);
+        for (i, &fis) in paginas.iter().enumerate() {
+            mmio.escribir_pte((inicio + i as u64) as usize, (fis & PTE_DIRECCION) | PTE_PRESENTE | extra);
+        }
+        let guarda = self.relleno.first().copied().unwrap_or(0);
+        for i in 0..PAGINAS_DE_GUARDA {
+            mmio.escribir_pte((inicio + n + i) as usize, (guarda & PTE_DIRECCION) | PTE_PRESENTE | self.extra_pte(self.discreta));
+        }
+        self.invalidar(mmio);
+        if !en_lmem {
+            self.sistema_bytes = self.sistema_bytes.saturating_add(bytes);
+        }
+        Ok(Bufer { ggtt: inicio * PAGINA, bytes, paginas, en_lmem, memoria, origen })
+    }
+
+    fn extra_pte(&self, en_lmem: bool) -> u64 {
+        // En una tarjeta, lo que está en la memoria del sistema va sin el bit
+        // de LMEM.
+        if self.discreta && !en_lmem { 0 } else { self.pte_extra }
+    }
+
+    /// Quita el búfer de la GGTT y suelta su memoria. Nada puede estar leyéndolo.
+    pub fn soltar(&mut self, mmio: &Mmio, b: Bufer) {
+        let inicio = b.ggtt / PAGINA;
+        let n = b.bytes / PAGINA;
+        for i in 0..n + PAGINAS_DE_GUARDA {
+            mmio.escribir_pte((inicio + i) as usize, 0);
+        }
+        self.invalidar(mmio);
+        self.ggtt.soltar(inicio, n + PAGINAS_DE_GUARDA);
+        match b.origen {
+            Origen::Video { desde, paginas } => self.lmem.soltar(desde, paginas),
+            Origen::Sistema { .. } => self.sistema_bytes = self.sistema_bytes.saturating_sub(b.bytes),
+        }
+    }
+
+    /// Lo que se puso en la GGTT vuelve a escribirse tras dormir: la tabla vive
+    /// en memoria que no se conserva.
+    pub fn reponer(&mut self, mmio: &Mmio, b: &Bufer) {
+        let inicio = b.ggtt / PAGINA;
+        let extra = self.extra_pte(b.en_lmem);
+        for (i, &fis) in b.paginas.iter().enumerate() {
+            mmio.escribir_pte((inicio + i as u64) as usize, (fis & PTE_DIRECCION) | PTE_PRESENTE | extra);
+        }
+        let guarda = self.relleno.first().copied().unwrap_or(0);
+        for i in 0..PAGINAS_DE_GUARDA {
+            mmio.escribir_pte((inicio + b.bytes / PAGINA + i) as usize, (guarda & PTE_DIRECCION) | PTE_PRESENTE | self.extra_pte(self.discreta));
+        }
+        self.invalidar(mmio);
+    }
+
+    pub fn invalidar(&self, mmio: &Mmio) {
+        mmio.escribir(GFX_FLSH_CNTL, 1);
+        mmio.asentar(GFX_FLSH_CNTL);
+    }
+
+    /// Saca del reparto lo que usa una superficie que ya se está mostrando, y la
+    /// memoria de video que hay detrás.
+    pub fn reservar_encendida(&mut self, mmio: &Mmio, ggtt: u64, bytes: u64) {
+        let inicio = ggtt / PAGINA;
+        let n = bytes.div_ceil(PAGINA).saturating_add(PAGINAS_DE_GUARDA).min(self.ggtt_paginas.saturating_sub(inicio));
+        self.ggtt.reservar(inicio, n);
+        if self.discreta {
+            for i in 0..bytes.div_ceil(PAGINA).min(n) {
+                let pte = mmio.leer_pte((inicio + i) as usize);
+                if pte & (PTE_PRESENTE | PTE_LMEM) == PTE_PRESENTE | PTE_LMEM {
+                    self.lmem.reservar((pte & PTE_DIRECCION) / PAGINA, 1);
+                }
+            }
+        }
+    }
+
+    /// Dónde ve el núcleo un búfer, por el BAR 2, si cae dentro.
+    pub fn en_apertura<'a>(&'a self, b: &Bufer) -> Option<(&'a Memoria, u64)> {
+        let bar2 = self.bar2.as_ref()?;
+        let desde = if self.discreta {
+            if !b.en_lmem {
+                return None;
+            }
+            *b.paginas.first()?
+        } else {
+            b.ggtt
+        };
+        (desde.saturating_add(b.bytes) <= self.bar2_bytes).then_some((bar2, desde))
+    }
+
+    /// (memoria de video total, visible, libre).
+    pub fn video(&self) -> (u64, u64, u64) {
+        (self.video_bytes, self.video_bytes, self.lmem.libre().saturating_mul(PAGINA))
+    }
+}
+
+/// Deja `largo` bytes de `memoria` en cero.
+fn poner_ceros(memoria: &Memoria, largo: usize) -> Result<(), Fallo> {
+    let dir = nv::memoria::mapear(memoria, 0, largo, mapeo::LEER | mapeo::ESCRIBIR).con("EspacioMapear para limpiar la LMEM")?;
+    // SEGURIDAD: el mapeo de `largo` bytes es propio y no lo usa nadie más.
+    unsafe { core::ptr::write_bytes(dir as *mut u8, 0, largo) };
+    // SEGURIDAD: se deshace el mapeo recién hecho.
+    unsafe { nv::memoria::desmapear(dir, largo) }.con("EspacioDesmapear")
+}

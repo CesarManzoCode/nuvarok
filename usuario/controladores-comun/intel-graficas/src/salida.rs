@@ -1,0 +1,285 @@
+//! Los puertos digitales (DDI) y lo que sale por ellos: a qué transcodificador
+//! escuchan, TMDS (HDMI y DVI) y el lado de la gráfica de un enlace
+//! DisplayPort.
+
+use alloc::format;
+
+use controlador::espera;
+use controlador::fallo::Fallo;
+use pantalla::enlace::{Ajuste, Enlace, Limites, Patron, Transmisor};
+
+use crate::chip::Chip;
+use crate::mmio::Mmio;
+use crate::plataforma::Plataforma;
+
+const DDI_BUF_CTL: u32 = 0x64000;
+const BUF_ENCENDIDO: u32 = 1 << 31;
+const BUF_QUIETO: u32 = 1 << 7;
+const BUF_GIRADO: u32 = 1 << 16;
+const BUF_A_4_CARRILES: u32 = 1 << 4;
+const FUNC: u32 = 0x400;
+const FUNC2: u32 = 0x404;
+pub const FUNC_ENCENDIDA: u32 = 1 << 31;
+const FUNC_V_POSITIVO: u32 = 1 << 17;
+const FUNC_H_POSITIVO: u32 = 1 << 16;
+const FUNC_TMDS_ALTO: u32 = 1 << 4;
+const FUNC_SCRAMBLER_CTS: u32 = 1 << 7;
+const FUNC_SCRAMBLER_REINICIO: u32 = 1 << 6;
+const FUNC_SCRAMBLING: u32 = 1 << 0;
+const CLK_SEL: u32 = 0x46140;
+const MSA: u32 = 0x410;
+const MSA_SINCRONO_8BPC: u32 = 1 | 1 << 5;
+const DATOS_M: u32 = 0x30;
+const DATOS_N: u32 = 0x34;
+const ENLACE_M: u32 = 0x40;
+const ENLACE_N: u32 = 0x44;
+const TP_ENCENDIDO: u32 = 1 << 31;
+const TP_MEJORADO: u32 = 1 << 18;
+const TP_SIN_SCRAMBLING: u32 = 1 << 7;
+const TP_PARADO: u32 = 1 << 25;
+
+/// Qué va por un transcodificador.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Senalizacion {
+    Hdmi,
+    Dvi,
+    DisplayPort,
+    DisplayPortMst,
+}
+
+/// Lo que dice `TRANS_DDI_FUNC_CTL` de un transcodificador encendido.
+#[derive(Clone, Copy, Debug)]
+pub struct Funcion {
+    pub puerto: u8,
+    pub senal: Senalizacion,
+    pub h_positivo: bool,
+    pub v_positivo: bool,
+    pub carriles: u8,
+    /// Bits por color: 6, 8, 10 o 12.
+    pub bits: u8,
+    /// Para el de eDP, la tubería de la que se alimenta.
+    pub tuberia_edp: u8,
+}
+
+pub fn leer_funcion(m: &Mmio, chip: &Chip, trans: u32) -> Option<Funcion> {
+    let v = m.leer(trans + FUNC);
+    if v & FUNC_ENCENDIDA == 0 {
+        return None;
+    }
+    let puerto = if chip.transcodificador_nuevo() { ((v >> 27) & 0xf).checked_sub(1)? as u8 } else { ((v >> 28) & 7) as u8 };
+    let senal = match (v >> 24) & 7 {
+        0 => Senalizacion::Hdmi,
+        1 => Senalizacion::Dvi,
+        2 => Senalizacion::DisplayPort,
+        3 => Senalizacion::DisplayPortMst,
+        _ => return None,
+    };
+    let bits = match (v >> 20) & 7 {
+        1 => 10,
+        2 => 6,
+        3 => 12,
+        _ => 8,
+    };
+    let tuberia_edp = match (v >> 12) & 7 {
+        5 => 1,
+        6 => 2,
+        7 => 3,
+        _ => 0,
+    };
+    Some(Funcion {
+        puerto,
+        senal,
+        h_positivo: v & FUNC_H_POSITIVO != 0,
+        v_positivo: v & FUNC_V_POSITIVO != 0,
+        carriles: (((v >> 1) & 7) + 1) as u8,
+        bits,
+        tuberia_edp,
+    })
+}
+
+/// El transcodificador escucha al reloj del puerto (no vale para el de eDP).
+pub fn elegir_reloj(m: &Mmio, chip: &Chip, transcodificador: u8, puerto: Option<u8>) {
+    let desplazo = if chip.transcodificador_nuevo() { 28 } else { 29 };
+    let v = puerto.map_or(0, |p| (u32::from(p) + 1) << desplazo);
+    m.escribir(CLK_SEL + u32::from(transcodificador) * 4, v);
+}
+
+/// Lo que se programa en `TRANS_DDI_FUNC_CTL`.
+#[derive(Clone, Copy)]
+pub struct PedidoFuncion {
+    pub puerto: u8,
+    pub senal: Senalizacion,
+    pub h_positivo: bool,
+    pub v_positivo: bool,
+    pub carriles: u8,
+    pub reloj_khz: u32,
+    /// Tubería, cuando el transcodificador es el de eDP.
+    pub tuberia_edp: Option<u8>,
+}
+
+pub fn encender_funcion(m: &Mmio, chip: &Chip, trans: u32, p: &PedidoFuncion) {
+    let puerto = if chip.transcodificador_nuevo() { (u32::from(p.puerto) + 1) << 27 } else { u32::from(p.puerto) << 28 };
+    let modo = match p.senal {
+        Senalizacion::Hdmi => 0,
+        Senalizacion::Dvi => 1,
+        Senalizacion::DisplayPort => 2,
+        Senalizacion::DisplayPortMst => 3,
+    };
+    let mut v = FUNC_ENCENDIDA | puerto | modo << 24 | u32::from(p.carriles.saturating_sub(1)) << 1;
+    v |= if p.h_positivo { FUNC_H_POSITIVO } else { 0 } | if p.v_positivo { FUNC_V_POSITIVO } else { 0 };
+    if let Some(t) = p.tuberia_edp {
+        v |= match t {
+            0 => 0,
+            n => (4 + u32::from(n)) << 12,
+        };
+    }
+    // Sobre 340 MHz, HDMI 2.0 va con scrambling y el reloj a la cuarta parte.
+    if p.senal == Senalizacion::Hdmi && p.reloj_khz > 340_000 {
+        v |= FUNC_TMDS_ALTO | FUNC_SCRAMBLING | FUNC_SCRAMBLER_CTS | FUNC_SCRAMBLER_REINICIO;
+    }
+    if chip.pantalla >= 11 {
+        m.escribir(trans + FUNC2, 0);
+    }
+    m.escribir(trans + FUNC, v);
+}
+
+pub fn apagar_funcion(m: &Mmio, trans: u32) {
+    m.cambiar(trans + FUNC, FUNC_ENCENDIDA | 0xf << 27 | 7 << 24, 0);
+}
+
+/// Los dos M/N de un flujo DisplayPort de 24 bits por píxel.
+pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32) -> Result<(), Fallo> {
+    let capacidad = u64::from(enlace.velocidad.simbolo_khz) * u64::from(enlace.carriles) * 8;
+    if capacidad == 0 {
+        return Err(Fallo::protocolo("un enlace sin velocidad"));
+    }
+    const N_DATOS: u64 = 0x80_0000;
+    let datos_m = (N_DATOS * u64::from(pixel_khz) * 24) / capacidad;
+    if datos_m >= N_DATOS {
+        return Err(Fallo::no_soportado(&format!("{} kHz en un enlace de {} carriles a {} kHz", pixel_khz, enlace.carriles, enlace.velocidad.simbolo_khz)));
+    }
+    let (m_enlace, n_enlace) = enlace.mn(pixel_khz);
+    // TU de 64 símbolos.
+    m.escribir(trans + DATOS_M, 63 << 25 | datos_m as u32);
+    m.escribir(trans + DATOS_N, N_DATOS as u32);
+    m.escribir(trans + ENLACE_M, m_enlace);
+    m.escribir(trans + ENLACE_N, n_enlace);
+    m.escribir(trans + MSA, MSA_SINCRONO_8BPC);
+    Ok(())
+}
+
+fn buf(puerto: u8) -> u32 {
+    DDI_BUF_CTL + u32::from(puerto) * 0x100
+}
+
+pub fn puerto_girado(m: &Mmio, puerto: u8) -> bool {
+    m.leer(buf(puerto)) & BUF_GIRADO != 0
+}
+
+/// Enciende el buffer del puerto con `nivel` (la entrada de la tabla en los de
+/// Skylake) y los carriles dados.
+pub fn encender_buffer(m: &Mmio, chip: &Chip, puerto: u8, nivel: u32, carriles: u8) -> Result<(), Fallo> {
+    let r = buf(puerto);
+    // Lo que el firmware sabe del cableado (carriles al revés, A de 4) se conserva.
+    let fijos = m.leer(r) & (BUF_GIRADO | BUF_A_4_CARRILES);
+    m.escribir(r, BUF_ENCENDIDO | fijos | nivel << 24 | u32::from(carriles.saturating_sub(1)) << 1);
+    m.asentar(r);
+    if chip.pantalla >= 10 {
+        m.esperar("el puerto no salió del reposo", r, BUF_QUIETO, 0, 10_000)?;
+    } else {
+        espera::pausa_us(600);
+    }
+    Ok(())
+}
+
+pub fn apagar_buffer(m: &Mmio, chip: &Chip, puerto: u8) -> Result<(), Fallo> {
+    let r = buf(puerto);
+    if m.leer(r) & BUF_ENCENDIDO == 0 {
+        return Ok(());
+    }
+    m.cambiar(r, BUF_ENCENDIDO, 0);
+    if chip.es_atom9() {
+        espera::pausa_us(20);
+        return Ok(());
+    }
+    m.esperar("el puerto no quedó en reposo", r, BUF_QUIETO, BUF_QUIETO, 10_000).map(|_| ())
+}
+
+fn tp_ctl(chip: &Chip, puerto: u8, trans: u32) -> u32 {
+    if chip.transcodificador_nuevo() { trans + 0x540 } else { 0x64040 + u32::from(puerto) * 0x100 }
+}
+
+pub fn apagar_tp(m: &Mmio, chip: &Chip, puerto: u8, trans: u32) {
+    m.cambiar(tp_ctl(chip, puerto, trans), TP_ENCENDIDO, 0);
+}
+
+/// El lado de la gráfica de un enlace DisplayPort SST por un puerto.
+pub struct Enlazador<'a> {
+    pub mmio: &'a Mmio,
+    pub chip: &'a Chip,
+    pub plataforma: &'a mut dyn Plataforma,
+    pub puerto: u8,
+    pub trans: u32,
+    pub mejorado: bool,
+    /// Nivel de la entrada de tabla que lleva `DDI_BUF_CTL` (solo Skylake).
+    pub nivel: u32,
+}
+
+impl Transmisor for Enlazador<'_> {
+    fn limites(&self) -> Limites {
+        self.plataforma.limites_dp(self.puerto)
+    }
+
+    fn encender(&mut self, enlace: &Enlace) -> Result<(), Fallo> {
+        apagar_buffer(self.mmio, self.chip, self.puerto)?;
+        self.plataforma.reloj_dp(self.mmio, self.puerto, enlace.velocidad.simbolo_khz)?;
+        let girado = puerto_girado(self.mmio, self.puerto);
+        self.plataforma.alimentar_carriles(self.mmio, self.puerto, enlace.carriles, girado);
+        let cero = [Ajuste { voltaje: 0, preenfasis: 0 }; 4];
+        let n = usize::from(enlace.carriles.clamp(1, 4));
+        self.plataforma.niveles_dp(self.mmio, self.puerto, enlace.velocidad.simbolo_khz, &cero[..n])?;
+        self.patron(enlace, Patron::Entrenar(1))?;
+        encender_buffer(self.mmio, self.chip, self.puerto, self.nivel, enlace.carriles)
+    }
+
+    fn patron(&mut self, _enlace: &Enlace, patron: Patron) -> Result<(), Fallo> {
+        let (codigo, scrambling) = match patron {
+            Patron::Entrenar(1) => (0, false),
+            Patron::Entrenar(2) => (1, false),
+            Patron::Entrenar(3) => (4, false),
+            Patron::Entrenar(4) => (5, true),
+            Patron::Entrenar(n) => return Err(Fallo::no_soportado(&format!("el patrón de entrenamiento {n}"))),
+            Patron::Normal { .. } => (3, true),
+        };
+        if let Patron::Normal { mejorado } = patron {
+            self.mejorado = mejorado;
+        }
+        let r = tp_ctl(self.chip, self.puerto, self.trans);
+        let v = TP_ENCENDIDO
+            | codigo << 8
+            | if self.mejorado { TP_MEJORADO } else { 0 }
+            | if scrambling { 0 } else { TP_SIN_SCRAMBLING };
+        // Antes de los datos, el puerto manda un tramo de reposo.
+        if matches!(patron, Patron::Normal { .. }) {
+            self.mmio.escribir(r, (v & !(7 << 8)) | 2 << 8);
+            let estado = r + 4;
+            if self.puerto != 0 || self.chip.transcodificador_nuevo() {
+                let _ = espera::hasta(2_000, || self.mmio.leer(estado) & TP_PARADO != 0);
+            }
+        }
+        self.mmio.escribir(r, v);
+        self.mmio.asentar(r);
+        Ok(())
+    }
+
+    fn ajustar(&mut self, enlace: &Enlace, ajustes: &[Ajuste]) -> Result<(), Fallo> {
+        self.plataforma.niveles_dp(self.mmio, self.puerto, enlace.velocidad.simbolo_khz, ajustes)
+    }
+
+    fn apagar(&mut self) -> Result<(), Fallo> {
+        apagar_buffer(self.mmio, self.chip, self.puerto)?;
+        apagar_tp(self.mmio, self.chip, self.puerto, self.trans);
+        self.plataforma.soltar_reloj(self.mmio, self.puerto);
+        Ok(())
+    }
+}
