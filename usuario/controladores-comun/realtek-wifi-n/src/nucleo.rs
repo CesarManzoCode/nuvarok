@@ -746,35 +746,36 @@ impl<B: Bus> Realtek<B> {
         }
     }
 
-    /// El recuento periódico de envíos del 8188E.
+    /// El recuento periódico de envíos del 8188E: una entrada de 8 bytes por
+    /// identificador de estación.
     fn informe(&mut self, d: &[u8], validos: u64, n: &mut Novedades) {
-        // Solo la primera entrada: los envíos usan el identificador 0.
-        let Some(e) = d.get(..8) else { return };
-        if validos & 1 == 0 {
-            return;
+        for (macid, e) in (0u8..64).zip(d.chunks_exact(8)) {
+            if validos & (1u64 << macid) == 0 {
+                continue;
+            }
+            let sin = u64::from(u16::from_le_bytes([e[0], e[1]]));
+            let con: u64 = e[2..6].iter().map(|&b| u64::from(b)).sum();
+            let perdidas = u64::from(e[6]);
+            let total = sin + con + perdidas;
+            if total == 0 {
+                continue;
+            }
+            let reintentos: u64 = (1u64..).zip(e[2..6].iter()).map(|(i, &b)| i * u64::from(b)).sum();
+            self.contadores.tx_errores = self.contadores.tx_errores.saturating_add(perdidas);
+            let Some(p) = self.peers.iter_mut().find(|p| p.macid == macid) else { continue };
+            p.reintentos = p.reintentos.saturating_add(reintentos);
+            p.fallidas = p.fallidas.saturating_add(perdidas);
+            n.enviadas.push(Enviada {
+                marca: 0,
+                estacion: Some(p.id),
+                acusada: total > perdidas,
+                dormia: false,
+                tasa: p.tasa_tx,
+                intentos: (1 + reintentos / total).min(255) as u8,
+                tramas: total.min(u64::from(u16::MAX)) as u16,
+                acusadas: (total - perdidas).min(u64::from(u16::MAX)) as u16,
+            });
         }
-        let sin = u64::from(u16::from_le_bytes([e[0], e[1]]));
-        let con: u64 = e[2..6].iter().map(|&b| u64::from(b)).sum();
-        let perdidas = u64::from(e[6]);
-        let total = sin + con + perdidas;
-        if total == 0 {
-            return;
-        }
-        let reintentos: u64 = (1u64..).zip(e[2..6].iter()).map(|(i, &b)| i * u64::from(b)).sum();
-        self.contadores.tx_errores = self.contadores.tx_errores.saturating_add(perdidas);
-        let Some(p) = self.peers.iter_mut().find(|p| p.macid == 0) else { return };
-        p.reintentos = p.reintentos.saturating_add(reintentos);
-        p.fallidas = p.fallidas.saturating_add(perdidas);
-        n.enviadas.push(Enviada {
-            marca: 0,
-            estacion: Some(p.id),
-            acusada: total > perdidas,
-            dormia: false,
-            tasa: p.tasa_tx,
-            intentos: (1 + reintentos / total).min(255) as u8,
-            tramas: total.min(u64::from(u16::MAX)) as u16,
-            acusadas: (total - perdidas).min(u64::from(u16::MAX)) as u16,
-        });
     }
 
     fn registro_edca(acceso: usize) -> (u16, u32) {

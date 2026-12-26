@@ -115,6 +115,8 @@ pub(crate) fn descriptor(chip: Chip, p: &Pedido, largo: u16) -> ([u32; 10], usiz
             d[3] |= 1 << 11;
         }
     } else {
+        // La estación, para que el informe de reintentos diga de quién es.
+        d[1] |= u32::from(macid & 0x1f);
         d[5] = u32::from(p.tasa.unwrap_or(0));
         // Con el 8188E la tasa la pone siempre el controlador.
         let fija = p.tasa.is_some() || chip == Chip::R8188E;
