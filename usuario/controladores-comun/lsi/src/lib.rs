@@ -6,6 +6,7 @@
 //!   tareas, listar destinos, reiniciar).
 //! - `hba::Hba`: el `ControladorAlmacenamiento` entero sobre un `Adaptador`.
 //! - `memoria`: tramos partidos y lectura de respuestas del aparato.
+//! - `mpi`: listas de tramos y respuestas SCSI con el formato MPI.
 //! - `timbre`: el saludo por el registro de timbre, común a todas las MPT.
 
 #![no_std]
@@ -14,6 +15,7 @@ extern crate alloc;
 
 pub mod hba;
 pub mod memoria;
+pub mod mpi;
 pub mod timbre;
 
 use alloc::string::String;
