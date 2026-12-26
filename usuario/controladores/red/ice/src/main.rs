@@ -11,6 +11,7 @@ extern crate alloc;
 mod admin;
 mod chip;
 mod ddp;
+mod reparto;
 
 use alloc::boxed::Box;
 use alloc::format;

@@ -41,6 +41,8 @@ pub fn u32_de(b: &[u8], d: usize) -> u32 {
 pub struct Recursos {
     pub vectores: u32,
     pub trama_maxima: u32,
+    /// Entradas de la tabla de reparto de la función.
+    pub tabla_de_reparto: u32,
 }
 
 /// El puerto físico y su conmutador.
@@ -119,6 +121,7 @@ impl Admin {
         let mut c = Recursos::default();
         for e in b.chunks_exact(32).take(cuantos) {
             match u16_de(e, 0) {
+                0x40 => c.tabla_de_reparto = u32_de(e, 4),
                 0x43 => c.vectores = u32_de(e, 4),
                 0x47 => c.trama_maxima = u32_de(e, 4),
                 _ => {}
@@ -259,6 +262,66 @@ impl Admin {
             capa += 1;
         }
         Ok(padre)
+    }
+
+    /// Pide al firmware un recurso libre del tipo (con banderas) `tipo`.
+    pub fn pedir_recurso(&mut self, r: &Registros, tipo: u16) -> Result<u16, Fallo> {
+        let mut b = [0u8; 6];
+        b[0..2].copy_from_slice(&tipo.to_le_bytes());
+        b[2] = 1;
+        self.dar(r, 0x0208, [1, 0, 0, 0], &mut b)?;
+        Ok(u16_de(&b, 4))
+    }
+
+    pub fn soltar_recurso(&mut self, r: &Registros, tipo: u16, cual: u16) -> Result<(), Fallo> {
+        let mut b = [0u8; 6];
+        b[0..2].copy_from_slice(&tipo.to_le_bytes());
+        b[2] = 1;
+        b[4..6].copy_from_slice(&cual.to_le_bytes());
+        self.dar(r, 0x0209, [1, 0, 0, 0], &mut b)?;
+        Ok(())
+    }
+
+    /// Cambia tablas del paquete ya cargado, con el cerrojo de cambios.
+    pub fn actualizar_paquete(&mut self, r: &Registros, bufer: &mut [u8]) -> Result<(), Fallo> {
+        let mut libre = false;
+        for _ in 0..100 {
+            // El cerrojo de cambios, para escribir, 1 s.
+            let (_, resultado) = self.cola.mandar_crudo(r, Orden::nueva(0x0008).con([3 | 2 << 16, 1000, 0, 0]), None)?;
+            if resultado == 0 {
+                libre = true;
+                break;
+            }
+            espera::pausa_ms(10);
+        }
+        if !libre {
+            return Err(Fallo::plazo("el cerrojo de cambios del paquete"));
+        }
+        // Último búfer; se manda hasta el fin que declara.
+        let fin = usize::from(u16_de(bufer, 2)).min(bufer.len());
+        let hecho = self.dar(r, 0x0c42, [1, 0, 0, 0], &mut bufer[..fin]).map(|_| ());
+        let _ = self.orden(r, 0x0009, [3, 0, 0, 0]);
+        hecho
+    }
+
+    /// La clave Toeplitz y la tabla de colas de la función.
+    pub fn repartir(&mut self, r: &Registros, vsi: u16, colas: u16, entradas: u32) -> Result<(), Fallo> {
+        let cual = u32::from(vsi | 0x8000);
+        // 40 bytes de clave y 12 de extensión.
+        let mut clave = [0u8; 52];
+        for (i, b) in clave.iter_mut().enumerate() {
+            *b = if i % 2 == 0 { 0x6d } else { 0x5a };
+        }
+        self.dar(r, 0x0b02, [cual, 0, 0, 0], &mut clave)?;
+        let (entradas, codigo) = match entradas {
+            2048 => (2048usize, 2u32),
+            512 => (512, 1),
+            _ => (128, 0),
+        };
+        let mut tabla: Vec<u8> = (0..entradas).map(|i| (i % usize::from(colas.max(1))) as u8).collect();
+        // Tabla de la función (tipo 1) y el código de su tamaño.
+        self.dar(r, 0x0b03, [cual | (1 | codigo << 2) << 16, 0, 0, 0], &mut tabla)?;
+        Ok(())
     }
 
     fn quitar_nodo(&mut self, r: &Registros, padre: u32, nodo: u32) -> Result<(), Fallo> {

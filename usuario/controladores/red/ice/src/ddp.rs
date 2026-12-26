@@ -105,3 +105,29 @@ pub fn pasos(p: &[u8], tipo: u32, firma: u32) -> Result<Vec<Paso<'_>>, Fallo> {
     }
     Ok(pasos)
 }
+
+/// Las secciones de tipo `id` del segmento de configuración `tipo`.
+pub fn secciones(p: &[u8], tipo: u32, id: u32) -> Result<Vec<&[u8]>, Fallo> {
+    let mut hallan = Vec::new();
+    for i in 0..(u32_de(p, 4)? as usize).min(64) {
+        let seg = segmento(p, i)?;
+        if u32_de(seg, 0)? != tipo {
+            continue;
+        }
+        for b in configuracion(seg)? {
+            // Cuántas secciones; cada entrada: tipo, dónde y cuánto.
+            let cuantas = (u32_de(b, 0)? & 0xffff) as usize;
+            for k in 0..cuantas.min(511) {
+                if u32_de(b, 4 + k * 8)? != id {
+                    continue;
+                }
+                let donde = u32_de(b, 8 + k * 8)?;
+                let (desde, largo) = ((donde & 0xffff) as usize, (donde >> 16) as usize);
+                if let Some(s) = b.get(desde..desde + largo) {
+                    hallan.push(s);
+                }
+            }
+        }
+    }
+    Ok(hallan)
+}

@@ -17,6 +17,7 @@ use intel_ethernet::tarjeta::{Anillos, Chip, Config, MTU_MAXIMO, Nivel, Sucesos}
 
 use crate::admin::{AVISO_ENLACE, Admin, Enlace, Puerto, Recursos, leer_enlace, u32_de};
 use crate::ddp;
+use crate::reparto::{self, Reparto};
 
 const PFGEN_CTRL: usize = 0x91000;
 const GLGEN_RSTCTL: usize = 0xb8180;
@@ -123,6 +124,9 @@ pub struct Serie800 {
     /// El nodo del planificador del que cuelga la cola de envío.
     rama: u32,
     colas: u16,
+    /// Pares de colas de la interfaz virtual.
+    colas_vsi: u16,
+    reparto: Reparto,
     vectores: u32,
     enlace: Enlace,
     reglas: Vec<(Regla, u16)>,
@@ -152,6 +156,8 @@ impl Serie800 {
             vsi: 0,
             rama: 0,
             colas: 0,
+            colas_vsi: 1,
+            reparto: Reparto::default(),
             vectores: 1,
             enlace: Enlace::default(),
             reglas: Vec::new(),
@@ -204,6 +210,7 @@ impl Serie800 {
         self.reglas.clear();
         self.enlace = Enlace::default();
         self.colas = 0;
+        self.reparto = Reparto::default();
         self.admin.encender(&self.regs)?;
         self.version = self.admin.version(&self.regs)?;
         self.admin.salir_de_pxe(&self.regs);
@@ -213,12 +220,13 @@ impl Serie800 {
     }
 
     /// Carga el paquete DDP (queda en el chip hasta un reinicio global).
+    fn segmento_y_firma(&self) -> (u32, u32) {
+        if self.e830() { (0x17, 3) } else { (0x10, 1) }
+    }
+
     fn cargar_paquete(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
         // Segmento de configuración y firma de cada familia.
-        let (tipo, firma) = match self.id {
-            _ if self.e830() => (0x17, 3),
-            _ => (0x10, 1),
-        };
+        let (tipo, firma) = self.segmento_y_firma();
         let pasos = ddp::pasos(&self.paquete, tipo, firma)?;
         if self.admin.cargar(&self.regs, &pasos)? {
             diario.anotar(format!("paquete DDP cargado, {} búferes", pasos.len()));
@@ -294,8 +302,11 @@ impl Serie800 {
         for d in [16, 20, 84] {
             b[d..d + 4].copy_from_slice(&0x00fa_c688u32.to_le_bytes());
         }
-        // Colas contiguas: la 0 y una sola.
-        b[32..34].copy_from_slice(&1u16.to_le_bytes());
+        // Colas contiguas desde la 0: en la única clase van la primera y el
+        // exponente de la cuenta, redondeada a potencia de dos.
+        b[32..34].copy_from_slice(&self.colas_vsi.to_le_bytes());
+        let exponente = self.colas_vsi.next_power_of_two().trailing_zeros() as u16;
+        b[62..64].copy_from_slice(&(exponente << 11).to_le_bytes());
         // Tabla de reparto de la función física.
         b[78] = 0x02;
         b
@@ -431,6 +442,12 @@ impl Serie800 {
         self.admin.anadir_cola_tx(&self.regs, self.rama, q, &c)
     }
 
+    fn repartir(&mut self) -> Result<(), Fallo> {
+        self.admin.repartir(&self.regs, self.vsi, self.colas, self.recursos.tabla_de_reparto)?;
+        let (segmento, _) = self.segmento_y_firma();
+        reparto::programar(&mut self.admin, &self.regs, &self.paquete, segmento, self.pf, self.vsi, &mut self.reparto)
+    }
+
     fn avisos_del_firmware(&mut self, diario: &mut Diario) -> bool {
         let mut enlace = false;
         for _ in 0..64 {
@@ -484,8 +501,7 @@ impl Chip for Serie800 {
     }
 
     fn colas_maximas(&self) -> u16 {
-        // Sin las tablas de reparto del chip programadas, todo llega a una.
-        1
+        4
     }
 
     fn arrancar(&mut self, anillos: &Anillos, config: &Config, nivel: Nivel, diario: &mut Diario) -> Result<(), Fallo> {
@@ -500,24 +516,32 @@ impl Chip for Serie800 {
             diario.avisar(format!("no se fijó el modo de una VLAN: {}", f.texto));
         }
         self.mac = config.mac;
+        self.colas_vsi = anillos.colas().max(1);
         let mut p = self.propiedades();
         self.vsi = self.admin.crear_vsi(&self.regs, &mut p).map_err(|f| f.en("al crear la interfaz virtual"))?;
         self.poner_reglas(config, diario)?;
         self.rama = self.admin.rama_de_envio(&self.regs, self.puerto.lport).map_err(|f| f.en("al armar el planificador de envío"))?;
-        for (q, (&tx, &rx)) in anillos.tx.iter().zip(&anillos.rx).enumerate().take(1) {
+        for (q, (&tx, &rx)) in anillos.tx.iter().zip(&anillos.rx).enumerate() {
             let q = q as u16;
             self.cola_de_envio(q, tx, anillos.entradas())?;
             self.cola_de_recepcion(q, rx, anillos.entradas(), config.trama_maxima())?;
             self.colas = q + 1;
         }
+        if self.colas > 1
+            && let Err(f) = self.repartir()
+        {
+            diario.avisar(format!("sin reparto entre colas, todo llega a la primera: {}", f.texto));
+        }
         let r = &self.regs;
-        let vector = anillos.vector(0);
         for q in 0..self.colas {
+            let vector = anillos.vector(q);
             r.escribir32(0x150000 + usize::from(q) * 4, vector | CAUSA_ACTIVA);
             r.escribir32(0x140000 + usize::from(q) * 4, vector | CAUSA_ACTIVA);
         }
         let paso = if r.leer32(GL_PWR_MODE_CTL) >> 30 == ANCHO_25G { 4 } else { 2 };
-        r.escribir32(0x154000 + vector as usize * 4, MODERACION_US / paso);
+        for q in 0..self.colas {
+            r.escribir32(0x154000 + anillos.vector(q) as usize * 4, MODERACION_US / paso);
+        }
         r.escribir32(OICR_ENA, 0);
         let _ = r.leer32(OICR);
         r.escribir32(OICR_ENA, CAUSA_MALICIOSO | CAUSA_GLOBAL | CAUSA_PCI | CAUSA_HMC);
@@ -552,6 +576,9 @@ impl Chip for Serie800 {
         for q in 0..self.colas {
             r.escribir32(0x150000 + usize::from(q) * 4, 0);
             r.escribir32(0x140000 + usize::from(q) * 4, 0);
+        }
+        if let Err(f) = reparto::deshacer(&mut self.admin, &self.regs, &mut self.reparto) {
+            diario.avisar(format!("no se deshizo el reparto entre colas: {}", f.texto));
         }
         for q in 0..self.colas {
             if let Err(f) = self.admin.quitar_cola_tx(&self.regs, self.rama, q) {
