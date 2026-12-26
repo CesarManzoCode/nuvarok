@@ -657,6 +657,8 @@ pub struct InfoSensor {
     pub rotacion: u16,
     /// Frecuencia del reloj que hay que darle, en Hz.
     pub reloj_hz: u32,
+    /// Su `_HID`: quien le da energía puede necesitar saber a quién alimenta.
+    pub hid: String,
     pub clase: ClaseSensor,
     pub modos: Vec<ModoSensor>,
 }
@@ -693,8 +695,8 @@ pub trait Receptor: Send {
 pub trait EnergiaSensor: Send {
     /// Su ruta en el ACPI: la que un sensor nombra en `_DEP`.
     fn ruta(&self) -> String;
-    /// Enciende reloj, alimentaciones y suelta el reinicio del sensor, en orden.
-    fn encender(&mut self, reloj_hz: u32) -> Result<(), Fallo>;
+    /// Enciende reloj, alimentaciones y suelta el reinicio del sensor `hid`, en orden.
+    fn encender(&mut self, hid: &str, reloj_hz: u32) -> Result<(), Fallo>;
     fn apagar(&mut self);
     /// La luz indicadora de cámara en uso, si la tiene.
     fn luz(&mut self, si: bool);

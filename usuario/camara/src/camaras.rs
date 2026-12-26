@@ -89,6 +89,8 @@ struct Logica {
     /// En las compuestas, el modo del sensor de cada uno de `propios`.
     sensor: Vec<(usize, ModoSensor, Abierto)>,
     reloj_hz: u32,
+    /// El `_HID` del sensor de una compuesta.
+    hid: String,
 }
 
 struct Revelado {
@@ -250,7 +252,7 @@ impl Camaras {
                 let origen = Origen::Directa { equipo: e.id, local: local as u8 };
                 let propios = info.modos.clone();
                 let info = InfoCamara { modos: con_conversiones(&propios), ..info };
-                nuevas.push(Logica { numero: 0, origen, info, propios, sensor: Vec::new(), reloj_hz: 0 });
+                nuevas.push(Logica { numero: 0, origen, info, propios, sensor: Vec::new(), reloj_hz: 0, hid: String::new() });
             }
         }
         // Los sensores, cada uno con el receptor de su puerto y quien lo alimenta.
@@ -298,7 +300,7 @@ impl Camaras {
                 rotacion: datos.rotacion,
             };
             let origen = Origen::Compuesta { sensor, receptor, energia, puerto: datos.puerto };
-            nuevas.push(Logica { numero: 0, origen, info, propios: modos, sensor: del_sensor, reloj_hz: datos.reloj_hz });
+            nuevas.push(Logica { numero: 0, origen, info, propios: modos, sensor: del_sensor, reloj_hz: datos.reloj_hz, hid: datos.hid.clone() });
         }
         for n in &mut nuevas {
             match self.lista.iter().find(|v| v.origen == n.origen) {
@@ -573,7 +575,7 @@ impl Camaras {
             }
             Origen::Compuesta { sensor, receptor, energia, puerto } => {
                 let (indice, modo, _) = c.sensor.get(k.modo).copied().ok_or_else(|| no_hay("el modo del sensor"))?;
-                if let Err(f) = encender(equipos, sensor, receptor, energia, puerto, indice, &modo, c.reloj_hz, k.buferes.clone()) {
+                if let Err(f) = encender(equipos, sensor, receptor, energia, puerto, indice, &modo, (&c.hid, c.reloj_hz), k.buferes.clone()) {
                     apagar(equipos, sensor, receptor, energia, puerto);
                     return Err(f.into());
                 }
@@ -1018,12 +1020,12 @@ fn encender(
     puerto: u8,
     modo: usize,
     datos: &ModoSensor,
-    reloj_hz: u32,
+    (hid, reloj_hz): (&str, u32),
     buferes: Vec<Arc<Bufer>>,
 ) -> Result<(), Fallo> {
     let ido = |que: &str| Fallo::ausente(que);
     if let Some(e) = energia {
-        equipo(equipos, e).and_then(|c| c.como_energia()).ok_or_else(|| ido("quien alimenta el sensor"))?.encender(reloj_hz)?;
+        equipo(equipos, e).and_then(|c| c.como_energia()).ok_or_else(|| ido("quien alimenta el sensor"))?.encender(hid, reloj_hz)?;
     }
     let s = equipo(equipos, sensor).and_then(|c| c.como_sensor()).ok_or_else(|| ido("el sensor"))?;
     s.encender()?;
