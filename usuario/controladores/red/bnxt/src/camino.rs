@@ -11,6 +11,7 @@ use crate::regs::*;
 
 /// Lo más que parte el chip: 28 búferes de 2 KiB.
 pub const MAX_SEGMENTAR: u32 = 0xe000;
+const MINIMA: usize = 52;
 
 impl Bnxt {
     /// Timbre de la fase 4: un registro de 32 bits por vector.
@@ -115,7 +116,15 @@ impl Bnxt {
         }
         let i = usize::from(envio.cola) % self.colas.len();
         let Some(c) = self.colas.get_mut(i) else { return Err(ErrorTx::Suspendido) };
-        if !c.envios.poner(envio.datos, pedido) {
+        // El chip no rellena: por debajo de 52 bytes hay que hacerlo aquí.
+        let mut relleno = [0u8; MINIMA];
+        let datos = if largo < MINIMA {
+            relleno[..largo].copy_from_slice(envio.datos);
+            &relleno[..]
+        } else {
+            envio.datos
+        };
+        if !c.envios.poner(datos, pedido) {
             return Err(ErrorTx::ColaLlena);
         }
         self.timbre_envio(i);
