@@ -51,6 +51,14 @@ pub trait CanalVmbus: Send {
     fn enviar(&self, transaccion: u64, datos: &[u8], pide_respuesta: bool) -> Result<(), Fallo>;
     fn enviar_con_paginas(&self, transaccion: u64, datos: &[u8], rangos: &[RangoVmbus]) -> Result<(), Fallo>;
     fn completar(&self, transaccion: u64, datos: &[u8]) -> Result<(), Fallo>;
+    /// Manda `datos` con `carga` aparte, en páginas propias del canal, para lo que
+    /// el aparato lee por direcciones físicas. Siempre pide respuesta: las páginas
+    /// se sueltan al llegar el completado con esa `transaccion`, que no puede
+    /// repetir la de otra carga pendiente.
+    fn enviar_con_datos(&self, transaccion: u64, datos: &[u8], carga: &[u8]) -> Result<(), Fallo> {
+        let _ = (transaccion, datos, carga);
+        Err(Fallo::no_soportado("este canal de VMBus no lleva carga aparte"))
+    }
     /// El próximo recibido; `None` si no hay.
     fn recibir(&self) -> Result<Option<PaqueteVmbus>, Fallo>;
     /// Comparte memoria con el anfitrión y devuelve su GPADL.

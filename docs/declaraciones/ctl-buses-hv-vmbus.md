@@ -17,7 +17,8 @@ Investigación: [I-084](../investigacion/externa/I-084.md).
 ## Qué hace y qué promete
 - Conecta por el SynIC (versiones 4.0, 3.0, 2.4, 1.1 y 0.13), recibe las ofertas y las
   retiradas y publica cada canal de aparato como `Ofrecido::Vmbus`, con la instancia como lugar.
-- Cada canal: anillos con GPADL, paquetes con y sin páginas, memoria compartida, subcanales y un
+- Cada canal: anillos con GPADL, paquetes con y sin páginas, cargas aparte que copia a páginas
+  suyas hasta el completado, memoria compartida, subcanales y un
   tramo libre de los rangos MMIO del `_CRS` (alineado a 1 MiB, para la memoria de video).
 - Servicios de integración, que atiende él: latido, apagado y reinicio (los pide a quien decide
   la energía), hora (ajusta la de pared), intercambio de datos (cuenta nombre, versión y

@@ -36,6 +36,7 @@ const DEJAR: u32 = PRIMERA_ORDEN + 8;
 const RETIRADO: u32 = PRIMERA_ORDEN + 9;
 const TRAMO_MMIO: u32 = PRIMERA_ORDEN + 10;
 const SUBCANAL: u32 = PRIMERA_ORDEN + 11;
+const ENVIAR_CARGA: u32 = PRIMERA_ORDEN + 12;
 /// La pila del hilo que atiende un subcanal.
 const PILA: usize = 128 * 1024;
 
@@ -123,6 +124,12 @@ impl CanalVmbus for Cliente {
             }
         }
         self.enlace.escribir(ENVIAR_PAGINAS, &mut p, datos, PLAZO_CORTO_MS).map(drop)
+    }
+
+    fn enviar_con_datos(&self, transaccion: u64, datos: &[u8], carga: &[u8]) -> Result<(), Fallo> {
+        let mut p = Escritor::nuevo();
+        p.u64(transaccion).bytes(datos);
+        self.enlace.escribir(ENVIAR_CARGA, &mut p, carga, PLAZO_CORTO_MS).map(drop)
     }
 
     fn completar(&self, transaccion: u64, datos: &[u8]) -> Result<(), Fallo> {
@@ -335,6 +342,11 @@ impl Servidor for Atendido {
                 let transaccion = p.u64()?;
                 let rangos = leer_rangos(p)?;
                 self.canal.tomar().enviar_con_paginas(transaccion, &llega.datos(p)?, &rangos)?;
+            }
+            ENVIAR_CARGA => {
+                let transaccion = p.u64()?;
+                let datos = p.bytes()?.to_vec();
+                self.canal.tomar().enviar_con_datos(transaccion, &datos, &llega.datos(p)?)?;
             }
             COMPLETAR => {
                 let transaccion = p.u64()?;

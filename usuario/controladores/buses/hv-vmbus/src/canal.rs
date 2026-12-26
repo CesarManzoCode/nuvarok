@@ -26,6 +26,11 @@ pub const COMPLETADO: u16 = 0xB;
 const PIDE_RESPUESTA: u16 = 1;
 /// El mayor anillo que se abre, de datos.
 const MAX_ANILLO: usize = 4 * 1024 * 1024;
+/// Cargas aparte sin completar a la vez, y su mayor tamaño.
+const MAX_PENDIENTES: usize = 256;
+const MAX_CARGA: usize = 128 * 1024;
+/// Páginas que se guardan para la próxima carga.
+const MAX_LIBRES: usize = 32;
 
 struct Abierto {
     envio: Anillo,
@@ -36,6 +41,9 @@ struct Abierto {
     relid: u32,
     generacion: u32,
     paquete: Vec<u8>,
+    /// Cargas que el anfitrión está leyendo, por transacción.
+    cargas: Vec<(u64, Tramos)>,
+    libres: Vec<Tramos>,
 }
 
 // SEGURIDAD: los anillos apuntan a `memoria`, que va con ellos, y todo acceso
@@ -216,8 +224,17 @@ impl CanalVmbus for Canal {
             }
             return Err(f);
         }
-        *self.abierto.get_mut() =
-            Some(Abierto { envio: de_envio, recepcion: de_recepcion, memoria, gpadl, relid, generacion, paquete: Vec::new() });
+        *self.abierto.get_mut() = Some(Abierto {
+            envio: de_envio,
+            recepcion: de_recepcion,
+            memoria,
+            gpadl,
+            relid,
+            generacion,
+            paquete: Vec::new(),
+            cargas: Vec::new(),
+            libres: Vec::new(),
+        });
         // Lo que haya llegado antes de anotar el canal.
         avisos.avisar(aviso, [0; 4])
     }
@@ -251,6 +268,36 @@ impl CanalVmbus for Canal {
         self.poner(&[&c, &lista, datos, relleno(datos.len())])
     }
 
+    fn enviar_con_datos(&self, transaccion: u64, datos: &[u8], carga: &[u8]) -> Result<(), Fallo> {
+        if carga.is_empty() || carga.len() > MAX_CARGA {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("una carga de {} bytes en un paquete de VMBus", carga.len())));
+        }
+        let mut abierto = self.abierto.tomar();
+        let a = abierto.as_mut().ok_or_else(|| Fallo::nuevo(Causa::Argumento, "el canal de VMBus no está abierto"))?;
+        if a.cargas.len() >= MAX_PENDIENTES || a.cargas.iter().any(|c| c.0 == transaccion) {
+            return Err(Fallo::nuevo(Causa::Lleno, "demasiadas cargas de VMBus sin completar"));
+        }
+        let paginas = match a.libres.iter().position(|t| t.largo() >= carga.len()) {
+            Some(i) => a.libres.swap_remove(i),
+            None => self.bus.tomar().dma.tramos(carga.len())?,
+        };
+        paginas.copiar_a(0, carga);
+        let mut lista = Vec::new();
+        for v in [0u32, 1, carga.len() as u32, 0] {
+            lista.extend_from_slice(&v.to_le_bytes());
+        }
+        for p in marcos(paginas.tramos()).iter().take(carga.len().div_ceil(PAGINA)) {
+            lista.extend_from_slice(&p.to_le_bytes());
+        }
+        let c = cabecera(CON_PAGINAS, 16 + lista.len(), datos.len(), PIDE_RESPUESTA, transaccion)?;
+        let senalar = a.envio.escribir(&[&c, &lista, datos, relleno(datos.len())])?;
+        a.cargas.push((transaccion, paginas));
+        if senalar {
+            self.bus.tomar().senalar(self.instancia, self.subindice)?;
+        }
+        Ok(())
+    }
+
     fn completar(&self, transaccion: u64, datos: &[u8]) -> Result<(), Fallo> {
         let c = cabecera(COMPLETADO, 16, datos.len(), 0, transaccion)?;
         self.poner(&[&c, datos, relleno(datos.len())])
@@ -268,6 +315,14 @@ impl CanalVmbus for Canal {
         let (tipo, corta, banderas) = (en(0), usize::from(en(2)) * 8, en(6));
         let transaccion = p.get(8..16).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes);
         let datos = p.get(corta..).map(Vec::from).unwrap_or_default();
+        if tipo == COMPLETADO
+            && let Some(i) = a.cargas.iter().position(|c| c.0 == transaccion)
+        {
+            let (_, paginas) = a.cargas.swap_remove(i);
+            if a.libres.len() < MAX_LIBRES {
+                a.libres.push(paginas);
+            }
+        }
         let mut conjunto = 0;
         let mut rangos = Vec::new();
         if tipo == RANGOS_DE_TRANSFERENCIA {
