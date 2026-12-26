@@ -1,6 +1,10 @@
 //! La pantalla tomada al servicio `video`: dos superficies que se muestran en
 //! vsync, a las que se copia solo lo dañado (nunca se leen), el cursor de la
 //! gráfica y la vuelta a la consola, siempre (`Drop`).
+//!
+//! Eso es la principal. Las demás están en `extras`, y con ellas la principal
+//! también se muestra sin esperar el vsync si la gráfica avisa cuándo entró: una
+//! pantalla lenta no frena a las otras.
 
 use alloc::format;
 use alloc::string::String;
@@ -10,28 +14,42 @@ use biblioteca as nv;
 use dibujo::Rect;
 use entorno::codec::Escritor;
 use entorno::llamar::{Conexion, Pendiente};
+use entorno::pantallas::{Preferencia, nombra};
 use nv::Canal;
 use nv::tiempo::{Duracion, Instante, plazo_en};
 use video::cliente::{Cliente, ErrorVideo, Superficie, Suscripcion};
-use video::interfaz::Modo;
-use video::protocolo::{CuerpoCopia, ENTRADAS_GAMA, Rectangulo, evento, formato, operacion};
+use video::interfaz::{CambioPantalla, CambioPlano, Modo, Senal};
+use video::protocolo::varias::{GraficaRed, HEREDADA, PantallaRed, cuando, es, estado_grafica, puede};
+use video::protocolo::{CuerpoCopia, ENTRADAS_GAMA, EstadoRed, Rectangulo, evento, formato, operacion};
 
 use crate::cursor::LADO;
 use crate::dano::Danos;
+use crate::estilo::Estilo;
+use crate::extras::{Color, Extra, PLAZO_ENTRO, color, tono};
+use crate::gestor::ClaveVista;
+use crate::plano;
+use crate::tono::Paso;
 
 /// Cuánto se espera una copia de la gráfica antes de seguir sin ella.
 const PLAZO_COPIA: Duracion = Duracion::desde_ms(500);
 /// Cuánto se espera que una superficie quede a la vista (lo que `Cliente`).
 const PLAZO_MOSTRAR: Duracion = Duracion::desde_s(20);
+/// Los sucesos que se piden al servicio.
+const OIDOS: u32 = evento::CONEXION
+    | evento::RECUPERADO
+    | evento::ENTRO
+    | evento::PANTALLAS
+    | evento::GRAFICAS
+    | evento::RECUPERADA;
 /// Puntos por lado que se leen para comprobar una copia de la gráfica.
 const MUESTRAS: usize = 32;
 
-fn dice(que: &str, e: ErrorVideo) -> String {
+pub(crate) fn dice(que: &str, e: ErrorVideo) -> String {
     format!("video: {}: {}", que, e)
 }
 
 /// Los píxeles como bytes, para escribirlos en una superficie.
-fn bytes(p: &[u32]) -> &[u8] {
+pub(crate) fn bytes(p: &[u32]) -> &[u8] {
     // SEGURIDAD: cualquier patrón de `u32` son cuatro bytes válidos, contiguos
     // y menos alineados; el préstamo dura lo que el de `p`.
     unsafe { core::slice::from_raw_parts(p.as_ptr().cast(), core::mem::size_of_val(p)) }
@@ -45,15 +63,78 @@ pub fn modo_pedido(texto: &str) -> Option<(u32, u32, u64)> {
     Some((ancho.trim().parse().ok()?, alto.trim().parse().ok()?, ritmo))
 }
 
-/// El conector y el modo que tocan, y un aviso si no es lo que se pidió.
-fn elegir(video: &Cliente, pedido: &str) -> Result<(u32, Modo, Option<String>), String> {
+/// Un monitor con el aparato de su gráfica.
+struct Nombrado {
+    red: PantallaRed,
+    aparato: String,
+    de_la_principal: bool,
+}
+
+impl Nombrado {
+    fn conectado(&self) -> bool {
+        self.red.es(es::CONECTADA)
+    }
+
+    fn se_llama(&self, nombre: &str) -> bool {
+        nombra(nombre, &self.aparato, self.red.nombre())
+    }
+}
+
+fn nombrados(video: &Cliente) -> Result<Vec<Nombrado>, String> {
+    let graficas = video.graficas().map_err(|e| dice("GRAFICAS", e))?;
+    let pantallas = video.pantallas().map_err(|e| dice("PANTALLAS", e))?;
+    let una = |red: PantallaRed| {
+        let g = graficas.iter().find(|g| g.id == red.grafica);
+        Nombrado {
+            red,
+            aparato: g.map_or("", |g| g.aparato()).into(),
+            de_la_principal: g.is_some_and(|g| g.principal != 0),
+        }
+    };
+    Ok(pantallas.into_iter().map(una).collect())
+}
+
+/// Lo que toca en la pantalla principal.
+struct Eleccion {
+    conector: u32,
+    modo: Modo,
+    /// Si no es lo que se pidió, qué falta.
+    aviso: Option<String>,
+    /// Lo que la persona dijo de ese monitor, sin su lugar: es el origen del plano.
+    preferencia: Option<Preferencia>,
+}
+
+fn elegir(video: &Cliente, estilo: &Estilo) -> Result<Eleccion, String> {
+    let quiere = &estilo.pantallas;
+    let hay = if quiere.principal.is_some() || !quiere.monitores.is_empty() { nombrados(video)? } else { Vec::new() };
+    let pedido_por_nombre = quiere.principal.as_ref().and_then(|n| {
+        hay.iter().find(|h| h.de_la_principal && h.conectado() && h.se_llama(n)).map(|h| h.red.conector)
+    });
     let estado = video.estado().map_err(|e| dice("ESTADO", e))?;
     let conectores = video.conectores().map_err(|e| dice("CONECTORES", e))?;
     let conectado = |c: &u32| conectores.iter().any(|k| k.datos.id == *c && k.datos.conectado != 0);
-    let conector = Some(estado.conector)
+    let conector = pedido_por_nombre
+        .or(Some(estado.conector))
         .filter(conectado)
         .or_else(|| conectores.iter().find(|k| k.datos.conectado != 0).map(|k| k.datos.id))
         .ok_or_else(|| String::from("video: no hay ningún monitor conectado"))?;
+    let preferencia = hay
+        .iter()
+        .find(|h| h.de_la_principal && h.red.conector == conector)
+        .and_then(|h| quiere.monitores.iter().find(|p| h.se_llama(&p.nombre)))
+        .map(|p| Preferencia { lugar: Default::default(), ..p.clone() });
+    let (modo, aviso) = elegir_modo(video, estado, conector, &estilo.modo, preferencia.as_ref())?;
+    Ok(Eleccion { conector, modo, aviso, preferencia })
+}
+
+/// El modo que toca en un conector, y un aviso si no es lo que se pidió.
+fn elegir_modo(
+    video: &Cliente,
+    estado: EstadoRed,
+    conector: u32,
+    pedido: &str,
+    preferencia: Option<&Preferencia>,
+) -> Result<(Modo, Option<String>), String> {
     let modos = video.modos(conector);
     let puesto = Modo::from(&estado.modo);
     let automatico = |modos: &Result<Vec<Modo>, ErrorVideo>| -> Result<Modo, String> {
@@ -68,10 +149,12 @@ fn elegir(video: &Cliente, pedido: &str) -> Result<(u32, Modo, Option<String>), 
             .copied()
             .ok_or_else(|| String::from("video: el monitor no declara ningún modo"))
     };
-    let Some((ancho, alto, ritmo)) = modo_pedido(pedido) else {
+    // Lo que se dijo de ese monitor va antes que lo dicho de cualquiera.
+    let suyo = preferencia.and_then(|p| p.modo).map(|(ancho, alto, ritmo)| (ancho, alto, u64::from(ritmo)));
+    let Some((ancho, alto, ritmo)) = suyo.or_else(|| modo_pedido(pedido)) else {
         let aviso = (pedido.trim() != "automatico")
             .then(|| format!("pantalla.modo = «{}» no se entiende: queda el modo puesto", pedido));
-        return Ok((conector, automatico(&modos)?, aviso));
+        return Ok((automatico(&modos)?, aviso));
     };
     let distancia = |m: &Modo| u64::from(m.milihertz()).abs_diff(ritmo.saturating_mul(1000));
     let hallado = modos.as_ref().ok().and_then(|ms| {
@@ -81,18 +164,40 @@ fn elegir(video: &Cliente, pedido: &str) -> Result<(u32, Modo, Option<String>), 
             .copied()
     });
     match hallado {
-        Some(m) => Ok((conector, m, None)),
+        Some(m) => Ok((m, None)),
         None => {
             let aviso = format!("el monitor no tiene {}×{} a {} Hz: queda el modo puesto", ancho, alto, ritmo);
-            Ok((conector, automatico(&modos)?, Some(aviso)))
+            Ok((automatico(&modos)?, Some(aviso)))
         }
     }
+}
+
+/// Lo que hace distinta a la principal cuando la persona pidió algo de ella.
+#[derive(Default)]
+struct Vestido {
+    preferencia: Option<Preferencia>,
+    /// Escala, giro o color; `None`: los puntos van tal cual.
+    paso: Option<Paso>,
+    /// Señal de 10 bits o HDR.
+    color: Option<Color>,
+    variable: bool,
 }
 
 struct Anterior {
     conector: u32,
     modo: Modo,
     superficies: Vec<Superficie>,
+    vestido: Vestido,
+}
+
+/// Lo que avisó el servicio desde la última vez.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sucesos {
+    /// Cambió un monitor de la gráfica principal.
+    pub conexion: bool,
+    pub recuperado: bool,
+    /// Cambió algo que decide qué otras pantallas hay.
+    pub otras: bool,
 }
 
 pub struct Pantalla {
@@ -125,6 +230,25 @@ pub struct Pantalla {
     anterior: Option<Anterior>,
     brillo_gama: (u32, u32),
     soltada: bool,
+    vestido: Vestido,
+    /// La gráfica principal y todas las que hay.
+    grafica: u32,
+    graficas: Vec<GraficaRed>,
+    /// Las demás pantallas encendidas.
+    pub extras: Vec<Extra>,
+    /// Las que no se pudieron usar: no se insiste hasta que algo cambie.
+    fallidas: Vec<ClaveVista>,
+    /// Gráficas a las que ya se les pidió volver a tener corriente.
+    despertadas: Vec<u32>,
+    /// El último cuadro pedido con aviso: su marca y hasta cuándo se espera.
+    aviso: Option<(u64, Instante)>,
+    marca: u64,
+    con_aviso: bool,
+    /// El panel tiene brillo propio.
+    con_brillo: bool,
+    /// El puntero está en otra pantalla.
+    oculto: bool,
+    visto: Sucesos,
     /// Lo que conviene contar (modo no encontrado, vuelta al procesador…).
     pub avisos: Vec<String>,
 }
@@ -132,14 +256,21 @@ pub struct Pantalla {
 impl Pantalla {
     /// Toma la pantalla con el modo pedido. El modo se fija al mostrar el
     /// primer cuadro, así no se ve una superficie vacía.
-    pub fn tomar(video: Canal, pedido: &str) -> Result<Pantalla, String> {
+    pub fn tomar(video: Canal, estilo: &Estilo) -> Result<Pantalla, String> {
         let directo = video.duplicar_igual().ok().map(|m| {
             let mut c = Conexion::nueva(Canal::desde_manija(m));
             c.espera = PLAZO_MOSTRAR;
             c
         });
         let video = Cliente::nuevo(video);
-        let (conector, modo, aviso) = elegir(&video, pedido)?;
+        let mut avisos = Vec::new();
+        if let Some(g) = grafica_pedida(&video, estilo)
+            && let Err(e) = video.elegir_principal(Some(g))
+        {
+            avisos.push(dice("PRINCIPAL", e));
+        }
+        let Eleccion { conector, modo, aviso, preferencia } = elegir(&video, estilo)?;
+        avisos.extend(aviso);
         video.tomar().map_err(|e| dice("TOMAR", e))?;
         // Desde aquí soltar al fallar lo hace `Drop`.
         let mut p = Pantalla {
@@ -163,28 +294,93 @@ impl Pantalla {
             anterior: None,
             brillo_gama: (100, 100),
             soltada: false,
-            avisos: aviso.into_iter().collect(),
+            vestido: Vestido::default(),
+            grafica: HEREDADA,
+            graficas: Vec::new(),
+            extras: Vec::new(),
+            fallidas: Vec::new(),
+            despertadas: Vec::new(),
+            aviso: None,
+            marca: 0,
+            con_aviso: false,
+            con_brillo: false,
+            oculto: false,
+            visto: Sucesos::default(),
+            avisos,
         };
+        p.mirar_graficas();
+        p.vestir(preferencia);
         p.superficies = p.crear(modo)?;
         p.repintar();
-        match p.video.suscribir(evento::CONEXION | evento::RECUPERADO) {
+        match p.video.suscribir(OIDOS) {
             Ok(s) => p.sucesos = Some(s),
             Err(e) => p.avisos.push(dice("no se oirán los cambios de monitor (SUSCRIBIR)", e)),
         }
         Ok(p)
     }
 
+    fn mirar_graficas(&mut self) {
+        match self.video.graficas() {
+            Ok(l) => self.graficas = l,
+            Err(e) => nv::eprintln!("escritorio: {}", dice("GRAFICAS", e)),
+        }
+        if let Some(g) = self.graficas.iter().find(|g| g.principal != 0) {
+            (self.grafica, self.con_aviso) = (g.id, g.puede(puede::CON_AVISO));
+        }
+    }
+
+    /// Prepara lo que la persona pidió del monitor principal. Va antes de crear sus
+    /// superficies.
+    fn vestir(&mut self, preferencia: Option<Preferencia>) {
+        let mut v = Vestido { preferencia, ..Vestido::default() };
+        if let Some(p) = &v.preferencia
+            && let Some(g) = self.graficas.iter().find(|g| g.id == self.grafica)
+        {
+            if p.apagado {
+                self.avisos.push(format!("{} es la pantalla principal: no se apaga", p.nombre));
+            }
+            if p.hdr || p.bits >= 10 {
+                let (c, avisos) = color(&self.video, g, self.conector, self.modo, p);
+                self.avisos.extend(avisos);
+                v.color = Some(c).filter(|c| c.formato != formato::XRGB8888);
+            }
+            v.variable = p.variable && g.puede(puede::VARIABLE);
+            if p.variable && !v.variable {
+                self.avisos.push(format!("{}: la gráfica no tiene frecuencia variable", p.nombre));
+            }
+            if p.escala != 100 || p.giro != 0 || v.color.is_some() {
+                let (formato, hdr) = v.color.as_ref().map_or((formato::XRGB8888, false), |c| (c.formato, c.hdr));
+                let medida = (self.modo.ancho as i32, self.modo.alto as i32);
+                // El brillo y la gama los pone la gráfica, salvo en HDR.
+                v.paso = Some(Paso::nuevo(medida, p.escala, p.giro, tono(formato, hdr, 1, 100, 100)));
+            }
+        }
+        self.vestido = v;
+        // Medir es para elegir quién copia los puntos tal cual.
+        self.medido = self.vestido.paso.is_some();
+    }
+
+    /// Los puntos que se componen son los de la superficie.
+    pub fn puntero_de_la_grafica(&self) -> bool {
+        self.cursor_hw && self.vestido.paso.is_none()
+    }
+
     fn crear(&self, modo: Modo) -> Result<Vec<Superficie>, String> {
+        let formato = self.vestido.color.as_ref().map_or(formato::XRGB8888, |c| c.formato);
         (0..2)
             .map(|_| {
                 self.video
-                    .crear_superficie(modo.ancho, modo.alto, formato::XRGB8888, false)
+                    .crear_superficie(modo.ancho, modo.alto, formato, false)
                     .map_err(|e| dice("CREAR_SUPERFICIE", e))
             })
             .collect()
     }
 
+    /// Lo que se compone para ella.
     pub fn tamano(&self) -> (i32, i32) {
+        if let Some(p) = &self.vestido.paso {
+            return p.tamano();
+        }
         (self.modo.ancho as i32, self.modo.alto as i32)
     }
 
@@ -305,20 +501,58 @@ impl Pantalla {
         }
     }
 
-    /// Si hay un `MOSTRAR` sin contestar.
+    /// Si hay un cuadro que todavía no está a la vista.
     pub fn mostrando(&self) -> bool {
+        self.en_vuelo.is_some() || self.aviso.is_some()
+    }
+
+    /// Si el servicio está esperando el vsync y no atendería nada más.
+    pub fn ocupado(&self) -> bool {
         self.en_vuelo.is_some()
     }
 
-    /// El canal por el que llega la respuesta de `MOSTRAR`.
+    /// Si ya se vio el primer cuadro del modo.
+    pub fn fijado(&self) -> bool {
+        self.fijado
+    }
+
+    /// El canal por el que llega la respuesta de `MOSTRAR`, si se espera una.
     pub fn respuestas(&self) -> Option<&Canal> {
-        self.directo.as_ref().map(Conexion::canal)
+        self.directo.as_ref().filter(|_| self.en_vuelo.is_some()).map(Conexion::canal)
+    }
+
+    /// El canal por el que llegan los sucesos.
+    pub fn avisa_por(&self) -> Option<&Canal> {
+        self.sucesos.as_ref().map(Suscripcion::canal)
+    }
+
+    /// Hasta cuándo se espera el aviso de la principal, si se espera.
+    pub fn hasta(&self) -> Option<Instante> {
+        self.aviso.map(|a| a.1)
+    }
+
+    /// El cuadro pedido con aviso; `None` si no hay o si todavía no entra.
+    fn entro(&mut self, esperar: bool) -> Option<Result<(), String>> {
+        let (_, hasta) = self.aviso?;
+        loop {
+            self.leer_sucesos(if esperar { hasta.plazo() } else { plazo_en(Duracion::CERO) });
+            if self.aviso.is_none() || hasta.vencido() || self.sucesos.is_none() {
+                self.aviso = None;
+                return Some(Ok(()));
+            }
+            if !esperar {
+                return None;
+            }
+        }
     }
 
     /// Recoge la respuesta del `MOSTRAR` pedido; `None` si no hay ninguno o,
     /// sin `esperar`, si todavía no llegó. Si falló, la superficie pedida
     /// sigue siendo la oculta.
     pub fn mostrado(&mut self, esperar: bool) -> Option<Result<(), String>> {
+        if self.aviso.is_some() {
+            return self.entro(esperar);
+        }
         let (directo, p) = (self.directo.as_ref()?, self.en_vuelo?);
         let hecho = match directo.mirar_mensaje(&p, esperar)? {
             Ok(m) => contestado(&m.datos),
@@ -335,6 +569,13 @@ impl Pantalla {
     /// Pide que `id` quede a la vista en el vsync, sin esperarlo si se puede.
     /// `true` si ya está a la vista.
     fn pedir_mostrar(&mut self, id: u32) -> Result<bool, ErrorVideo> {
+        if !self.extras.is_empty() && self.con_aviso && self.sucesos.is_some() {
+            let marca = self.otra_marca();
+            let cambio = CambioPantalla::mostrar(self.conector, id);
+            self.video.cambiar(&[(self.grafica, cambio)], cuando::CON_AVISO, marca)?;
+            self.aviso = Some((marca, Instante::ahora().mas(PLAZO_ENTRO)));
+            return Ok(false);
+        }
         let Some(directo) = &self.directo else { return self.video.mostrar(id, true).map(|_| true) };
         // El cuerpo de `Peticion`: identificador, `a` = en vsync y `b`.
         let mut cuerpo = Escritor::default();
@@ -344,12 +585,33 @@ impl Pantalla {
         Ok(false)
     }
 
+    fn otra_marca(&mut self) -> u64 {
+        self.marca = self.marca.wrapping_add(1);
+        self.marca
+    }
+
+    /// Enciende el monitor con su modo y esa superficie.
+    fn fijar(&self, id: u32) -> Result<(), String> {
+        let Some(c) = &self.vestido.color else {
+            return self.video.fijar_modo(self.conector, &self.modo, Some(id)).map(|_| ()).map_err(|e| dice("FIJAR_MODO", e));
+        };
+        let cambio = CambioPantalla {
+            senal: Some(Senal::Encender(alloc::boxed::Box::new(c.senal.clone()))),
+            planos: alloc::vec![CambioPlano::imagen(id)],
+            ..CambioPantalla::de(self.conector)
+        };
+        self.video.cambiar(&[(self.grafica, cambio)], cuando::AHORA, 0).map_err(|e| dice("CAMBIAR", e))
+    }
+
     /// Lleva a la superficie oculta lo que le falta y la muestra en vsync.
     /// `false` si eso último queda por contestar (`mostrado`).
     pub fn presentar(&mut self, lienzo: &[u32], danos: &Danos) -> Result<bool, String> {
         // La oculta era la que se veía: hasta el vsync no se toca.
         if let Some(hecho) = self.mostrado(true) {
             hecho?;
+        }
+        if self.superficies.len() != self.pendientes.len() {
+            return Err(String::from("la pantalla se quedó sin superficies al cambiar de gráfica"));
         }
         let (ancho, alto) = self.tamano();
         if lienzo.len() < (ancho * alto) as usize {
@@ -379,7 +641,9 @@ impl Pantalla {
                 }
             }
         }
-        if !hecho {
+        if let Some(paso) = &self.vestido.paso {
+            paso.pasar(s, lienzo, zonas);
+        } else if !hecho {
             for &r in zonas {
                 Self::escribir(s, lienzo, ancho as usize, r);
             }
@@ -388,8 +652,8 @@ impl Pantalla {
         let mut a_la_vista = true;
         if self.fijado {
             a_la_vista = self.pedir_mostrar(id).map_err(|e| dice("MOSTRAR", e))?;
-        } else if let Err(e) = self.video.fijar_modo(self.conector, &self.modo, Some(id)) {
-            return Err(self.volver(dice("FIJAR_MODO", e)));
+        } else if let Err(e) = self.fijar(id) {
+            return Err(self.volver(e));
         } else {
             self.fijado = true;
             // Las del modo anterior ya no se ven.
@@ -399,33 +663,223 @@ impl Pantalla {
             // Un modo nuevo trae la gama de fábrica y sin puntero puesto.
             self.brillo_gama = (100, 100);
             self.poner_cursor();
+            if self.vestido.variable {
+                let cambio = CambioPantalla { variable: Some(true), ..CambioPantalla::de(self.conector) };
+                if let Err(e) = self.video.cambiar(&[(self.grafica, cambio)], cuando::AHORA, 0) {
+                    self.avisos.push(dice("CAMBIAR a frecuencia variable", e));
+                }
+            }
         }
         self.pendientes[i].limpiar();
         self.oculta = 1 - i;
         Ok(a_la_vista)
     }
 
-    /// Cambia de modo o de monitor según `pedido`. `true` si cambia: entonces
-    /// hay que componer a `tamano()` y presentar, que es cuando se fija.
-    pub fn cambiar_modo(&mut self, pedido: &str) -> Result<bool, String> {
-        let (conector, modo, aviso) = elegir(&self.video, pedido)?;
+    /// Cambia de gráfica, de monitor o de modo según `estilo`. `true` si cambia:
+    /// entonces hay que componer a `tamano()` y presentar, que es cuando se fija.
+    /// Después siempre va `revisar_otras`.
+    pub fn cambiar_modo(&mut self, estilo: &Estilo) -> Result<bool, String> {
+        if let Some(g) = grafica_pedida(&self.video, estilo) {
+            return self.mudar(g, estilo).map(|()| true);
+        }
+        let nueva = match elegir(&self.video, estilo) {
+            Ok(n) => n,
+            // Se fue el último monitor de esta gráfica: se sigue en el de otra.
+            Err(e) => match self.otra_con_monitor() {
+                Some(g) => return self.mudar(g, estilo).map(|()| true),
+                None => return Err(e),
+            },
+        };
+        let Eleccion { conector, modo, aviso, preferencia } = nueva;
         self.avisos.extend(aviso);
-        if conector == self.conector && modo == self.modo {
+        if conector == self.conector && modo == self.modo && preferencia == self.vestido.preferencia {
             return Ok(false);
         }
         if let Some(Err(e)) = self.mostrado(true) {
             self.avisos.push(e);
         }
-        let superficies = self.crear(modo)?;
-        let anterior = Anterior { conector: self.conector, modo: self.modo, superficies: core::mem::replace(&mut self.superficies, superficies) };
-        self.anterior = Some(anterior);
+        // Si era una de las otras, deja de serlo.
+        if let Some(i) = self.extras.iter().position(|e| e.clave == (self.grafica, conector)) {
+            self.extras.remove(i).apagar(&self.video);
+        }
+        let (antes, modo_antes) = (self.conector, self.modo);
         (self.conector, self.modo) = (conector, modo);
+        let vestido = core::mem::take(&mut self.vestido);
+        self.vestir(preferencia);
+        let superficies = match self.crear(modo) {
+            Ok(s) => s,
+            Err(e) => {
+                (self.conector, self.modo, self.vestido, self.medido) = (antes, modo_antes, vestido, true);
+                return Err(e);
+            }
+        };
+        let superficies = core::mem::replace(&mut self.superficies, superficies);
+        self.anterior = Some(Anterior { conector: antes, modo: modo_antes, superficies, vestido });
         if let Some(p) = self.puente.take() {
             let _ = self.video.destruir(p);
         }
-        (self.medido, self.fijado, self.oculta) = (false, false, 0);
+        (self.fijado, self.oculta) = (false, 0);
         self.repintar();
         Ok(true)
+    }
+
+    /// Otra gráfica con un monitor, si la principal no tiene ninguno.
+    fn otra_con_monitor(&self) -> Option<u32> {
+        let hay = nombrados(&self.video).ok()?;
+        if hay.iter().any(|h| h.de_la_principal && h.conectado()) {
+            return None;
+        }
+        hay.iter().find(|h| h.conectado()).map(|h| h.red.grafica)
+    }
+
+    /// Otra gráfica pasa a ser la principal: se suelta todo y se vuelve a tomar.
+    fn mudar(&mut self, a: u32, estilo: &Estilo) -> Result<(), String> {
+        if let Some(Err(e)) = self.mostrado(true) {
+            self.avisos.push(e);
+        }
+        for e in core::mem::take(&mut self.extras) {
+            e.apagar(&self.video);
+        }
+        self.video.soltar().map_err(|e| dice("SOLTAR", e))?;
+        let viejas = core::mem::take(&mut self.superficies);
+        let anteriores = self.anterior.take().into_iter().flat_map(|a| a.superficies);
+        for s in viejas.into_iter().chain(anteriores).chain(self.puente.take()).chain(self.cursor.take()) {
+            let _ = self.video.destruir(s);
+        }
+        if let Err(e) = self.video.elegir_principal(Some(a)) {
+            self.avisos.push(dice("PRINCIPAL", e));
+        }
+        let Eleccion { conector, modo, aviso, preferencia } = elegir(&self.video, estilo)?;
+        self.avisos.extend(aviso);
+        self.video.tomar().map_err(|e| dice("TOMAR", e))?;
+        self.mirar_graficas();
+        (self.conector, self.modo) = (conector, modo);
+        self.vestir(preferencia);
+        self.superficies = self.crear(modo)?;
+        (self.fijado, self.oculta, self.cursor_hw) = (false, 0, true);
+        self.repintar();
+        Ok(())
+    }
+
+    // --- Las demás pantallas ---------------------------------------------------------------
+
+    /// Enciende, cambia y apaga las demás pantallas para que estén las que la persona
+    /// quiere, y dice dónde va cada una de `extras`, en su orden. `de_nuevo`: algo
+    /// cambió, se prueban otra vez las que habían fallado.
+    pub fn revisar_otras(&mut self, estilo: &Estilo, de_nuevo: bool) -> Vec<(ClaveVista, Rect)> {
+        if de_nuevo {
+            self.fallidas.clear();
+        }
+        self.mirar_graficas();
+        let hay = match nombrados(&self.video) {
+            Ok(h) => h,
+            Err(e) => {
+                self.avisos.push(e);
+                Vec::new()
+            }
+        };
+        let quiere = &estilo.pantallas;
+        let mut deben: Vec<(PantallaRed, Preferencia, GraficaRed)> = Vec::new();
+        for h in &hay {
+            let clave = (h.red.grafica, h.red.conector);
+            if clave == (self.grafica, self.conector) {
+                let con_brillo = h.red.es(es::CON_BRILLO);
+                if con_brillo != self.con_brillo {
+                    self.con_brillo = con_brillo;
+                    // Ninguna que se pida: la siguiente `gama` la vuelve a poner.
+                    self.brillo_gama = (0, 0);
+                }
+                continue;
+            }
+            let Some(g) = self.graficas.iter().find(|g| g.id == clave.0 && g.id != HEREDADA) else { continue };
+            if !h.conectado() || g.estado != estado_grafica::EN_MARCHA || self.fallidas.contains(&clave) {
+                continue;
+            }
+            let pref = quiere.monitores.iter().find(|p| h.se_llama(&p.nombre)).cloned();
+            let pref = pref.unwrap_or_else(|| Preferencia::nueva(h.red.nombre()));
+            if pref.apagado {
+                // Pudo dejarla encendida el firmware.
+                if h.red.es(es::ENCENDIDA) && !self.extras.iter().any(|e| e.clave == clave) {
+                    let cambio = CambioPantalla { senal: Some(Senal::Apagar), ..CambioPantalla::de(clave.1) };
+                    if let Err(e) = self.video.cambiar(&[(clave.0, cambio)], cuando::AHORA, 0) {
+                        nv::eprintln!("escritorio: {}: {}", h.red.nombre(), dice("CAMBIAR para apagarla", e));
+                    }
+                }
+                continue;
+            }
+            let usadas = deben.iter().filter(|d| d.0.grafica == g.id).count() + usize::from(g.principal != 0);
+            if usadas >= g.pantallas as usize {
+                self.avisos.push(format!("{} no se enciende: su gráfica muestra {} pantallas a la vez", h.red.nombre(), g.pantallas));
+                continue;
+            }
+            deben.push((h.red, pref, *g));
+        }
+        let lugar = |clave: ClaveVista| deben.iter().position(|d| (d.0.grafica, d.0.conector) == clave);
+        let (siguen, sobran): (Vec<Extra>, Vec<Extra>) =
+            core::mem::take(&mut self.extras).into_iter().partition(|e| lugar(e.clave).is_some_and(|i| e.sirve(&deben[i].1)));
+        for e in sobran {
+            e.apagar(&self.video);
+        }
+        self.extras = siguen;
+        for (red, pref, g) in &deben {
+            let clave = (red.grafica, red.conector);
+            if self.extras.iter().any(|e| e.clave == clave) {
+                continue;
+            }
+            match Extra::nueva(&self.video, g, red, pref, estilo) {
+                Ok((e, avisos)) => {
+                    self.avisos.extend(avisos);
+                    self.extras.push(e);
+                }
+                Err(e) => {
+                    self.avisos.push(e);
+                    self.fallidas.push(clave);
+                }
+            }
+        }
+        self.extras.sort_by_key(|e| lugar(e.clave));
+        self.dar_corriente(quiere.sin_dedicada);
+        let (ancho, alto) = self.tamano();
+        let pedidos: Vec<_> = self
+            .extras
+            .iter()
+            .map(|e| (lugar(e.clave).map(|i| deben[i].1.lugar).unwrap_or_default(), e.tamano()))
+            .collect();
+        let lugares = plano::colocar(Rect::nuevo(0, 0, ancho, alto), &pedidos);
+        self.extras.iter().map(|e| e.clave).zip(lugares).collect()
+    }
+
+    /// Le quita la corriente a las gráficas que no muestran nada, o se la devuelve.
+    fn dar_corriente(&mut self, sin_dedicada: bool) {
+        for g in self.graficas.iter().filter(|g| g.principal == 0 && g.id != HEREDADA) {
+            let usada = self.extras.iter().any(|e| e.clave.0 == g.id);
+            let hecho = if sin_dedicada && !usada && g.estado == estado_grafica::EN_MARCHA {
+                self.despertadas.retain(|d| *d != g.id);
+                self.video.corriente(g.id, false)
+            } else if !sin_dedicada && g.estado == estado_grafica::APAGADA && !self.despertadas.contains(&g.id) {
+                self.despertadas.push(g.id);
+                self.video.corriente(g.id, true)
+            } else {
+                continue;
+            };
+            if let Err(e) = hecho {
+                nv::eprintln!("escritorio: {}: {}", g.aparato(), dice("CORRIENTE", e));
+            }
+        }
+    }
+
+    /// Muestra lo compuesto en una de las demás. `Err` con `true`: falló demasiado y ya
+    /// no está; va `revisar_otras`.
+    pub fn presentar_en(&mut self, i: usize, danos: &Danos) -> Result<(), (String, bool)> {
+        let (marca, oye) = (self.otra_marca(), self.sucesos.is_some());
+        let Some(e) = self.extras.get_mut(i) else { return Ok(()) };
+        let hecho = e.presentar(&self.video, danos, marca, oye);
+        if let Err((_, true)) = &hecho {
+            let e = self.extras.remove(i);
+            self.fallidas.push(e.clave);
+            e.apagar(&self.video);
+        }
+        hecho
     }
 
     /// El modo nuevo no entró: el servicio ya volvió al anterior.
@@ -435,7 +889,7 @@ impl Pantalla {
             for s in nuevas {
                 let _ = self.video.destruir(s);
             }
-            (self.conector, self.modo) = (a.conector, a.modo);
+            (self.conector, self.modo, self.vestido) = (a.conector, a.modo, a.vestido);
             (self.fijado, self.medido, self.oculta) = (true, true, 0);
             self.repintar();
         }
@@ -444,7 +898,7 @@ impl Pantalla {
 
     /// Pone esa imagen en el cursor de la gráfica.
     pub fn forma(&mut self, imagen: &[u32], punta: (u32, u32)) {
-        if !self.cursor_hw || !self.fijado {
+        if !self.puntero_de_la_grafica() || !self.fijado {
             return;
         }
         if self.cursor.is_none() {
@@ -463,7 +917,10 @@ impl Pantalla {
 
     fn poner_cursor(&mut self) {
         let Some(s) = &self.cursor else { return };
-        if self.cursor_hw && let Err(e) = self.video.cursor(s.id(), self.punta.0, self.punta.1) {
+        if self.oculto || !self.puntero_de_la_grafica() {
+            return;
+        }
+        if let Err(e) = self.video.cursor(s.id(), self.punta.0, self.punta.1) {
             self.sin_cursor(dice("CURSOR", e));
         }
         self.puesto = None;
@@ -471,12 +928,29 @@ impl Pantalla {
 
     pub fn mover_cursor(&mut self, x: i32, y: i32) {
         // El servicio no lo atendería hasta el vsync: se mueve al contestar.
-        if self.mostrando() || !self.cursor_hw || !self.fijado || self.cursor.is_none() || self.puesto == Some((x, y)) {
+        if self.ocupado() || !self.puntero_de_la_grafica() || !self.fijado || self.cursor.is_none() {
+            return;
+        }
+        if core::mem::take(&mut self.oculto) {
+            self.poner_cursor();
+        }
+        if self.puesto == Some((x, y)) {
             return;
         }
         self.puesto = Some((x, y));
         if let Err(e) = self.video.mover_cursor(x, y) {
             self.sin_cursor(dice("MOVER_CURSOR", e));
+        }
+    }
+
+    /// El puntero pasó a otra pantalla.
+    pub fn esconder_cursor(&mut self) {
+        if self.oculto || self.ocupado() {
+            return;
+        }
+        self.oculto = true;
+        if self.cursor.is_some() && self.fijado && self.puntero_de_la_grafica() {
+            let _ = self.video.cursor(0, 0, 0);
         }
     }
 
@@ -486,42 +960,81 @@ impl Pantalla {
         self.avisos.push(format!("{}; el puntero lo dibuja el escritorio", causa));
     }
 
-    /// Brillo (5 a 100) y gama (30 a 300), en centésimas.
-    pub fn gama(&mut self, brillo: u32, gama: u32) {
+    /// Brillo (5 a 100) y gama (30 a 300), en centésimas. `true` si hay que volver a
+    /// dibujar.
+    pub fn gama(&mut self, brillo: u32, gama: u32) -> bool {
         if !self.fijado || self.brillo_gama == (brillo, gama) {
-            return;
+            return false;
         }
-        let hecho = if (brillo, gama) == (100, 100) {
+        self.brillo_gama = (brillo, gama);
+        let mut aqui = brillo;
+        if self.con_brillo {
+            // La luz del panel; la tabla queda solo para la gama.
+            match self.video.fijar_brillo(self.grafica, self.conector, (brillo.min(100) * 65535 / 100) as u16) {
+                Ok(_) => aqui = 100,
+                Err(e) => self.avisos.push(dice("BRILLO", e)),
+            }
+        }
+        if let (Some(c), Some(paso)) = (&self.vestido.color, &mut self.vestido.paso)
+            && c.hdr
+        {
+            paso.tono = tono(c.formato, true, 1, aqui, gama);
+            self.repintar();
+            return true;
+        }
+        let hecho = if (aqui, gama) == (100, 100) {
             self.video.gama(None)
         } else {
-            self.video.gama(Some(&tabla_gama(brillo, gama)))
+            self.video.gama(Some(&tabla_gama(aqui, gama)))
         };
-        self.brillo_gama = (brillo, gama);
         if let Err(e) = hecho {
             self.avisos.push(dice("GAMA", e));
         }
+        false
     }
 
     /// Tras `RECUPERADO`: se vuelve a poner todo.
     pub fn recuperar(&mut self) {
         self.repintar();
         self.brillo_gama = (100, 100);
+        self.extras.iter_mut().for_each(Extra::repintar);
     }
 
-    /// Sin esperar: (cambió un monitor, se recuperó la gráfica).
-    pub fn sucesos(&mut self) -> (bool, bool) {
-        let (mut conexion, mut recuperado) = (false, false);
+    /// Lo que se avisó desde la última vez, sin esperar.
+    pub fn sucesos(&mut self) -> Sucesos {
+        self.leer_sucesos(plazo_en(Duracion::CERO));
+        core::mem::take(&mut self.visto)
+    }
+
+    /// Lee lo que haya llegado; espera el primero hasta `plazo`.
+    fn leer_sucesos(&mut self, mut plazo: nv::interfaz::Instante) {
         while let Some(s) = &self.sucesos {
-            match s.esperar(plazo_en(Duracion::CERO)) {
-                Ok(e) => {
-                    conexion |= e.tipo == evento::CONEXION;
-                    recuperado |= e.tipo == evento::RECUPERADO;
-                }
+            let e = match s.esperar_todo(plazo) {
+                Ok(e) => e,
                 Err(nv::Error::PlazoVencido | nv::Error::DebeEsperar) => break,
-                Err(_) => self.sucesos = None,
+                Err(_) => {
+                    self.sucesos = None;
+                    break;
+                }
+            };
+            plazo = plazo_en(Duracion::CERO);
+            match e.tipo {
+                evento::CONEXION => self.visto.conexion = true,
+                evento::RECUPERADO => self.visto.recuperado = true,
+                evento::ENTRO => {
+                    if self.aviso.is_some_and(|a| a.0 == e.dato) {
+                        self.aviso = None;
+                    }
+                    self.extras.iter_mut().for_each(|x| x.entro(e.dato));
+                }
+                evento::RECUPERADA => {
+                    self.extras.iter_mut().filter(|x| x.clave.0 == e.grafica).for_each(Extra::repintar);
+                    self.visto.otras = true;
+                }
+                evento::PANTALLAS | evento::GRAFICAS => self.visto.otras = true,
+                _ => {}
             }
         }
-        (conexion, recuperado)
     }
 
     /// Devuelve la pantalla a la consola del núcleo.
@@ -535,6 +1048,20 @@ impl Pantalla {
         }
         self.video.soltar().map_err(|e| dice("SOLTAR", e))
     }
+}
+
+/// La gráfica que la persona eligió, si no es la principal y tiene un monitor: la del
+/// monitor principal que nombró o la que nombró ella misma.
+fn grafica_pedida(video: &Cliente, estilo: &Estilo) -> Option<u32> {
+    let quiere = &estilo.pantallas;
+    if quiere.principal.is_none() && quiere.grafica.is_none() {
+        return None;
+    }
+    let hay = nombrados(video).ok()?;
+    let conectados = || hay.iter().filter(|h| h.conectado());
+    let por_monitor = quiere.principal.as_ref().and_then(|n| conectados().find(|h| h.se_llama(n)));
+    let por_aparato = || quiere.grafica.as_ref().and_then(|a| conectados().find(|h| h.aparato == *a));
+    por_monitor.or_else(por_aparato).filter(|h| !h.de_la_principal).map(|h| h.red.grafica)
 }
 
 impl Drop for Pantalla {
@@ -560,7 +1087,7 @@ fn contestado(r: &[u8]) -> Result<(), ErrorVideo> {
 }
 
 /// Logaritmo natural de un número positivo (sin biblioteca matemática).
-fn logaritmo(mut x: f64) -> f64 {
+pub(crate) fn logaritmo(mut x: f64) -> f64 {
     let mut potencias = 0i32;
     while x > 1.5 {
         x /= 2.0;
@@ -580,7 +1107,7 @@ fn logaritmo(mut x: f64) -> f64 {
     2.0 * suma + f64::from(potencias) * core::f64::consts::LN_2
 }
 
-fn exponencial(x: f64) -> f64 {
+pub(crate) fn exponencial(x: f64) -> f64 {
     let n = (x / core::f64::consts::LN_2) as i32 - i32::from(x < 0.0);
     let r = x - f64::from(n) * core::f64::consts::LN_2;
     let (mut termino, mut suma) = (1.0, 1.0);
@@ -595,13 +1122,26 @@ fn exponencial(x: f64) -> f64 {
     suma * factor
 }
 
-pub fn tabla_gama(brillo: u32, gama: u32) -> [[u16; 3]; ENTRADAS_GAMA] {
+/// Una curva de `entradas` valores de 0 a 65535 con ese brillo y gama, en centésimas.
+pub(crate) fn curva_de_gama(brillo: u32, gama: u32, entradas: usize) -> Vec<u16> {
     let exponente = 100.0 / f64::from(gama.clamp(30, 300));
     let tope = 65535.0 * f64::from(brillo.min(100)) / 100.0;
+    let ultima = entradas.max(2) - 1;
+    (0..entradas)
+        .map(|i| {
+            if i == 0 {
+                return 0;
+            }
+            let v = exponencial(exponente * logaritmo(i as f64 / ultima as f64));
+            (v * tope + 0.5).min(65535.0) as u16
+        })
+        .collect()
+}
+
+pub fn tabla_gama(brillo: u32, gama: u32) -> [[u16; 3]; ENTRADAS_GAMA] {
     let mut tabla = [[0u16; 3]; ENTRADAS_GAMA];
-    for (i, e) in tabla.iter_mut().enumerate().skip(1) {
-        let v = exponencial(exponente * logaritmo(i as f64 / (ENTRADAS_GAMA - 1) as f64));
-        *e = [(v * tope + 0.5).min(65535.0) as u16; 3];
+    for (e, v) in tabla.iter_mut().zip(curva_de_gama(brillo, gama, ENTRADAS_GAMA)) {
+        *e = [v; 3];
     }
     tabla
 }

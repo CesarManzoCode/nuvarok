@@ -50,6 +50,7 @@ pub mod i2c;
 pub mod sdio;
 pub mod serie;
 pub mod spi;
+pub mod usb;
 pub mod virtio;
 pub mod vmbus;
 // `usb` lo pone el servicio `usb`: `remoto/usb.rs`.

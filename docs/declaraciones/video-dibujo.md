@@ -2,24 +2,24 @@
 id: video-dibujo
 tipo: declaracion
 capa: pieza
-codigo: usuario/video/src/dibujo
-depende_de: [video, video-gpu]
+codigo: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo
+depende_de: [controlador, ctl-video-amdgpu, video-gpu]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052]
 errores: [E-205, E-206]
 zonas_protegidas:
-  - ruta: usuario/video/src/dibujo/revisor.rs#revisar
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo/revisor.rs#revisar
     huella: ""
     motivo: "Listas de paquetes y registros que un cliente puede mandar. Todo lo que no está se rechaza. Agregar uno que escriba registros, llame a otro IB, espere sin fin, toque la GDS o encienda el modo privilegiado de un sombreador le da a un programa la gráfica entera."
-  - ruta: usuario/video/src/dibujo/trabajos.rs#ordenar
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo/trabajos.rs#ordenar
     huella: ""
     motivo: "Las órdenes se revisan y se copian a memoria que el cliente solo puede leer. Si se mandara la memoria del cliente, podría cambiarla después de la revisión."
-  - ruta: usuario/video/src/dibujo/trabajos.rs#tropezar
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo/trabajos.rs#tropezar
     huella: ""
     motivo: "Decide quién paga un cuelgue. Un trabajo se condena al segundo tropiezo o si su espacio dio un fallo de memoria; condenar al primero castigaría a quien esperaba detrás de otro."
-  - ruta: usuario/video/src/dibujo/estado.rs#limpiar_graficos
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo/estado.rs#limpiar_graficos
     huella: ""
     motivo: "Estado completo de la tubería. Un registro que falte hereda lo que dejó otro cliente, y algunos valores incoherentes (etapas, grupos de primitivas, entradas de píxel) cuelgan el motor."
-  - ruta: usuario/video/src/dibujo/sombreadores.rs#VERTICES
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo/sombreadores.rs#VERTICES
     huella: ""
     motivo: "Código de máquina junto a su fuente: se cambian los dos a la vez, ensamblando de nuevo con llvm-mc para gfx90c."
 ---

@@ -2,18 +2,18 @@
 id: video-aceleracion
 tipo: declaracion
 capa: pieza
-codigo: usuario/video/src/aceleracion
-depende_de: [biblioteca, video, video-gpu]
+codigo: usuario/controladores/video/amdgpu/src/gfx/v9/aceleracion
+depende_de: [biblioteca, ctl-video-amdgpu, video-gpu]
 decisiones: [D-011, D-017, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
-  - ruta: usuario/video/src/aceleracion/sombreadores.rs#Sombreador
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/aceleracion/sombreadores.rs#Sombreador
     huella: ""
     motivo: "Palabras de máquina de GCN 5 y la disposición de sus datos de usuario. Una palabra o un registro cambiado no falla al compilar: cuelga el motor de cómputo o escribe otra cosa."
-  - ruta: usuario/video/src/aceleracion/cpu.rs#componer
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/aceleracion/cpu.rs#componer
     huella: ""
     motivo: "Hace las mismas cuentas enteras que los sombreadores. Si cambia un redondeo aquí y no allá (o al revés), los dos caminos dejan de dar los mismos píxeles."
-  - ruta: usuario/video/src/aceleracion/mod.rs#lote
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/aceleracion/mod.rs#lote
     huella: ""
     motivo: "El orden entre lotes: se espera antes de cambiar de motor o de pasar al procesador, y antes de cambiar el búfer intermedio. Quitarlo deja que un lote lea lo que otro aún no escribió."
 ---

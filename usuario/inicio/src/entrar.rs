@@ -28,11 +28,14 @@ const VECES: u32 = 4;
 /// Las conexiones de las secciones cuyos servicios quedaron corriendo.
 pub struct Vivos<'a> {
     pub usb: Option<&'a pruebas::usb::Prueba>,
+    pub wifi: Option<&'a pruebas::wifi::Prueba>,
     pub video: Option<&'a pruebas::video::Prueba>,
     pub red: Option<&'a pruebas::red::Prueba>,
     pub energia: Option<&'a politica_energia::Cliente>,
     pub disco: Option<&'a pruebas::disco::Servicio>,
     pub sonido: Option<&'a sonido::Cliente>,
+    pub bluetooth: Option<&'a bluetooth::Cliente>,
+    pub entrada: Option<&'a ::entrada::Cliente>,
 }
 
 fn canal(c: Canal, nombre: &str) -> Entrega {
@@ -71,10 +74,13 @@ pub fn conexiones(
     };
     let error = |e: Error| format!("{} ({:?})", e.nombre(), e);
     dar(recibe::USB, vivos.usb.map(|p| p.cliente().conectar_canal().map_err(error)));
+    dar(recibe::ENTRADA, vivos.entrada.map(|c| c.conectar_canal().map_err(error)));
     dar(recibe::VIDEO, vivos.video.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::RED, vivos.red.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
+    dar(recibe::WIFI, vivos.wifi.map(|p| p.cliente().conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::HORA, hora.map(|c| c.conectar_canal().map_err(error)));
     dar(recibe::SONIDO, vivos.sonido.map(|c| c.conectar().map(|c| c.en_canal()).map_err(|e| e.texto)));
+    dar(recibe::BLUETOOTH, vivos.bluetooth.map(|c| c.conectar_otro().map(|c| c.en_canal()).map_err(|f| f.texto)));
     dar(recibe::ENERGIA, vivos.energia.map(|c| {
         c.conectar().and_then(|otra| otra.canal().duplicar_igual()).map(Canal::desde_manija).map_err(error)
     }));

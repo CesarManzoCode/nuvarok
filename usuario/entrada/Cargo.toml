@@ -1,0 +1,23 @@
+[package]
+name = "entrada"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "entrada"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+administrador = { path = "../administrador" }
+controlador = { path = "../controlador" }
+usb = { path = "../usb" }

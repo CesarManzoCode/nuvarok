@@ -17,7 +17,7 @@ imagen. Arma los paquetes que lee el [catálogo](catalogo.md).
 ## Qué hace y qué promete
 ```
 empaquetar-controladores --modulos <carpeta> --firmware <carpeta> --salida <carpeta>
-    [--arranque <familia>,…] [--tope <bytes>]
+    [--arranque <familia>,…] [--modulos-arranque <módulo>,…] [--tope <bytes>]
 ```
 - Toma todos los archivos `ctl-*`, lee su ficha y los comprime con `zstd`.
 - Del firmware solo entra lo que algún módulo declara (con comodines `*` y `?`). El que
@@ -27,7 +27,9 @@ empaquetar-controladores --modulos <carpeta> --firmware <carpeta> --salida <carp
   archivo, no tiene reglas o es de otra construcción que los demás.
 - `CONTROLADORES.PAQ` lleva todo; lo que pase de lo que admite un archivo de FAT32 sigue
   en `.P01`, `.P02`… `ARRANQUE.PAQ` lleva las familias de `--arranque` y el índice
-  completo: hoy `almacenamiento` y `buses`.
+  completo: hoy `almacenamiento` y `buses`. `--modulos-arranque` agrega ahí módulos
+  sueltos sin su firmware (la gráfica recibe el suyo por el mensaje inicial de
+  [video](video.md)); nombrar uno que no existe detiene la construcción.
 - La forma de los paquetes: `usuario/paquete-controladores/src/indice.rs`.
 
 ## Se toca libremente
