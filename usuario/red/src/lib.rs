@@ -41,6 +41,7 @@ pub mod protocolo;
 pub mod trama;
 pub mod trama6;
 
+mod compartir;
 mod dhcp6_cliente;
 mod fragmentos;
 mod manejador;

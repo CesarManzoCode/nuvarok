@@ -42,6 +42,7 @@ use red::protocolo::{
 };
 use red::trama::{DirIp, IP_DIFUSION, Ip4, Mac, MensajeDhcp};
 
+use crate::compartir::Compartidos;
 use crate::fragmentos::Reensamblador;
 use crate::pila6::{EntradaMtu6, Estado6};
 use crate::tcp_servicio::{Cubeta, TablaTcp};
@@ -214,6 +215,10 @@ pub struct Interfaz {
     gestion: u32,
     /// La métrica pedida con `METRICA`; sin ella, la de su tipo.
     pub metrica: Option<u32>,
+    /// Los servidores DNS pedidos con `FIJAR_DNS`; vacío: los de la red.
+    pub dns_propios: Vec<Ip4>,
+    /// La conexión que la ofreció (0 si no es ofrecida).
+    pub ofrecida_por: u64,
 }
 
 impl Interfaz {
@@ -370,6 +375,8 @@ pub struct Servicio {
     /// Todo lo de TCP: conexiones, puertos que escuchan, secretos y límites.
     pub tcp: TablaTcp,
     pub proximo_sondeo: i64,
+    /// Las interfaces compartidas, sus arrendamientos y la traducción de direcciones.
+    pub compartidos: Compartidos,
     /// Lo que pasó al buscar las Ethernet integradas.
     pub diario: Vec<String>,
 }
@@ -451,6 +458,7 @@ impl Servicio {
             cache_dns: Vec::new(),
             tcp: TablaTcp::nueva(ahora),
             proximo_sondeo: ahora + PERIODO_SONDEO,
+            compartidos: Compartidos::default(),
             diario: Vec::new(),
         };
         s.secreto6 = s.tcp.azar.clave();
@@ -531,6 +539,8 @@ impl Servicio {
             v6: Estado6::nuevo(self.secreto6),
             gestion: 0,
             metrica: None,
+            dns_propios: Vec::new(),
+            ofrecida_por: 0,
         });
         self.interfaces.len() - 1
     }
@@ -917,6 +927,7 @@ impl Servicio {
     }
 
     fn quitar_interfaz(&mut self, idx: usize) {
+        self.compartidos.quitar(self.interfaces[idx].id);
         let id = self.interfaces[idx].id;
         // Cae su enlace primero, para que se vayan su dirección y sus esperas.
         self.cambio_enlace(idx, EstadoEnlace::default());
@@ -1162,7 +1173,9 @@ impl Servicio {
             operacion::ABRIR_UDP_EN => self.op_abrir_udp_en(clave, cabecera.interfaz, &p),
             operacion::GRUPO_UDP => self.op_grupo_udp(clave, cabecera.socket, cabecera.interfaz, cabecera.valor != 0, &p),
             operacion::VECINOS => self.op_vecinos(),
-            operacion::OFRECER => self.op_ofrecer(&p),
+            operacion::OFRECER => self.op_ofrecer(clave, &p),
+            operacion::COMPARTIR => self.op_compartir(clave, cabecera.interfaz, cabecera.valor != 0),
+            operacion::FIJAR_DNS => self.op_fijar_dns(cabecera.interfaz, &p),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         };
         match resultado {
@@ -1235,7 +1248,7 @@ impl Servicio {
         Ok(Some(Salida { respuesta: Respuesta { a: u64::from(id), ..Respuesta::default() }, ..Salida::default() }))
     }
 
-    fn op_ofrecer(&mut self, p: &PeticionCanal) -> Resultado {
+    fn op_ofrecer(&mut self, clave: u64, p: &PeticionCanal) -> Resultado {
         let cuerpo: CuerpoOfrecer = cuerpo_de(p)?;
         if self.interfaces.len() >= MAX_INTERFACES {
             return Err(Fallo::Motivo(motivo::LIMITE));
@@ -1257,6 +1270,7 @@ impl Servicio {
         }
         let i = &mut self.interfaces[idx];
         i.medio = Medio::Ofrecida(extremo);
+        i.ofrecida_por = clave;
         i.controlador = String::from(administrador::texto(&cuerpo.controlador));
         i.chip = String::from(administrador::texto(&cuerpo.chip));
         i.metrica = (cuerpo.metrica != 0).then_some(cuerpo.metrica);
@@ -1530,6 +1544,10 @@ impl Servicio {
         if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
             return Err(Fallo::Sistema(Error::NoSoportado));
         }
+        // La dirección de una compartida solo se quita dejando de compartirla.
+        if self.es_compartida(idx) {
+            return Err(Fallo::Sistema(Error::EstadoIncorrecto));
+        }
         self.descartar_direccion(idx);
         self.interfaces[idx].configuracion = configuracion::NINGUNA;
         self.dhcp_iniciar(idx);
@@ -1549,6 +1567,9 @@ impl Servicio {
         let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
         if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
             return Err(Fallo::Sistema(Error::NoSoportado));
+        }
+        if self.es_compartida(idx) {
+            return Err(Fallo::Sistema(Error::EstadoIncorrecto));
         }
         let c: CuerpoFijar = cuerpo_de(p)?;
         if c.direccion == [0; 4] && c.mascara == [0; 4] && c.puerta == [0; 4] && c.dns == [[0; 4]; 3] {
@@ -1571,6 +1592,13 @@ impl Servicio {
         let config = ConfigIp { direccion: c.direccion, mascara: c.mascara, puerta: c.puerta, dns, dominios: Vec::new(), ntp: Vec::new(), servidor: [0; 4], hasta: 0 };
         self.poner_direccion(idx, config, configuracion::FIJA);
         self.interfaces[idx].dhcp = Dhcp::nuevo(estado_dhcp::NINGUNO);
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_fijar_dns(&mut self, interfaz: u32, p: &PeticionCanal) -> Resultado {
+        let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
+        let c: CuerpoFijar = cuerpo_de(p)?;
+        self.interfaces[idx].dns_propios = c.dns.iter().copied().filter(|d| *d != [0; 4]).collect();
         Ok(Some(Salida::default()))
     }
 
@@ -1711,6 +1739,7 @@ impl Servicio {
                 }
                 None => t.push_str("energía: sin suscripción (el proceso no recibió el recurso de energía)\n"),
             }
+            t.push_str(&self.detalle_compartidos());
             for l in &self.diario {
                 t.push_str(l);
                 t.push('\n');

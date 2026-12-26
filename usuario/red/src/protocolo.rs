@@ -240,6 +240,15 @@ pub mod operacion {
     /// la interfaz, `b` = casillas de cada anillo; dos manijas (movidas): la memoria
     /// y el extremo del proveedor del par de eventos.
     pub const OFRECER: u32 = 40;
+    /// `interfaz` y `valor` = 1 la comparte y 0 deja de hacerlo: le pone una dirección
+    /// privada, reparte direcciones con DHCP y traduce (NAT de IPv4) lo que sus
+    /// vecinos mandan hacia afuera. Respuesta: `a` = su dirección (u32 en orden de
+    /// red). Solo para una interfaz ofrecida, y solo quien la ofreció o quien arrancó
+    /// el servicio.
+    pub const COMPARTIR: u32 = 41;
+    /// `interfaz` y cuerpo `CuerpoFijar`, del que solo cuenta `dns`: los servidores de
+    /// esa interfaz en lugar de los que diga la red. Todos en 0: los de la red.
+    pub const FIJAR_DNS: u32 = 42;
 }
 
 /// En `CabeceraDatagramaIp::valor` al enviar: los 8 bits bajos son el límite de

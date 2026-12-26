@@ -52,6 +52,7 @@ dependencies = [
  "comun",
  "dibujo",
  "entorno",
+ "wifi",
 ]
 
 [[package]]
@@ -1037,6 +1038,7 @@ dependencies = [
  "teclado",
  "usb",
  "video",
+ "wifi",
 ]
 
 [[package]]
@@ -1175,6 +1177,7 @@ dependencies = [
  "fat",
  "ntfs",
  "usuarios",
+ "wifi",
 ]
 
 [[package]]

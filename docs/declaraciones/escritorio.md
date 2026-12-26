@@ -3,7 +3,7 @@ id: escritorio
 tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
-depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux]
+depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux, wifi]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
 errores: [E-235, E-236, E-272, E-288, E-307]
 zonas_protegidas:
@@ -90,6 +90,10 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - El desenfoque sobre ventanas se rehace solo si la imagen reducida cambió.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar, hasta que queda a la vista), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
+
+**Wi-Fi** (`indicador_wifi.rs`): la barra muestra las barras de señal, apagado, sin tarjeta
+o que algo falla, preguntando a [wifi](wifi.md) cada 2 s sin esperar; al pulsarlo abre la
+ventana de redes, y un aviso dice cuando se conecta o falla.
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el

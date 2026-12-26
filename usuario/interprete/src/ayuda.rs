@@ -64,6 +64,14 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
     ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
     ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),
+    ficha!(
+        "wifi",
+        [],
+        "equipo",
+        "redes Wi-Fi: verlas, conectarse, guardarlas y compartir la conexión",
+        "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo",
+        ["wifi buscar", "wifi conectar casa", "wifi conectar oficina --usuario ana --huella …", "wifi punto iniciar mired"]
+    ),
     ficha!("limpiar", ["clear"], "equipo", "limpia la pantalla", "limpiar", ["limpiar"]),
     ficha!("ayuda", ["help"], "equipo", "esta ayuda", "ayuda [orden]", ["ayuda", "ayuda buscar"]),
 ];

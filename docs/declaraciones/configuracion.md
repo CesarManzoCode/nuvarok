@@ -45,6 +45,9 @@ El servicio solo decide lo que rige: aplicar cada valor es de quien se suscribe.
 
 Los avisos de cambios a un suscriptor lento se guardan en su buzón y salen cuando hay lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+La sección `wifi` manda sobre la radio solo cuando una clave deja de valer `como_quedo` o
+de estar vacía; las redes y contraseñas no van en el archivo, que lo lee cualquiera.
+
 ## Se toca libremente
 Las explicaciones, recetas y claves del esquema.
 

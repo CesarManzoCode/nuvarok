@@ -12,7 +12,7 @@ use controlador::familias::wifi::Mac;
 use entorno::codec::{Escritor, Lector};
 use wifi_seguridad::azar;
 
-use crate::protocolo::{Clase, Guardada, Perfil, leer_lista, poner_lista};
+use crate::protocolo::{AjustesRed, Clase, Guardada, Perfil, Viaja, leer_lista, poner_lista};
 
 const DIRECTORIO: &str = "/sistema/wifi";
 const REDES: &str = "/sistema/wifi/redes";
@@ -32,6 +32,8 @@ pub struct Guardadas {
     pub ahorro: u32,
     /// Tarjetas que se dejaron apagadas, por su dirección.
     pub apagadas: Vec<Mac>,
+    /// La dirección, el DNS y el uso medido de las que lo tienen, por su id.
+    pub ajustes: Vec<(u32, AjustesRed)>,
     /// De aquí salen las direcciones propias de cada red.
     semilla: [u8; 32],
     siguiente: u32,
@@ -71,6 +73,7 @@ impl Guardadas {
             pais: String::new(),
             ahorro: 1,
             apagadas: Vec::new(),
+            ajustes: Vec::new(),
             semilla: azar().unwrap_or_default(),
             siguiente: 1,
             almacen: None,
@@ -105,18 +108,23 @@ impl Guardadas {
             Err(e) => return Err(format!("leer {}: {}", REDES, e)),
         };
         let antes = core::mem::take(&mut self.redes);
+        let ajustes_antes = core::mem::take(&mut self.ajustes);
         if let Some(mut b) = leido {
             let r = self.leer(&mut Lector(&b));
             entorno::llamar::borrar(&mut b);
             if r.is_err() {
                 self.redes = antes;
+                self.ajustes = ajustes_antes;
                 return Err(format!("{} no se entiende: no se toca", REDES));
             }
         }
         self.almacen = Some((a, llave));
         let habia = !antes.is_empty();
         for g in antes {
-            self.guardar(g.perfil);
+            let id = self.guardar(g.perfil);
+            if let Some((_, a)) = ajustes_antes.iter().find(|a| a.0 == g.id) {
+                self.fijar_ajustes(id, a.clone());
+            }
         }
         if habia { self.escribir() } else { Ok(()) }
     }
@@ -128,6 +136,14 @@ impl Guardadas {
         self.ahorro = l.u32()?.min(2);
         self.semilla = l.trozo()?.try_into().map_err(|_| biblioteca::Error::FormatoInvalido)?;
         self.apagadas = l.trozo()?.chunks_exact(6).filter_map(|m| m.try_into().ok()).collect();
+        // Van al final: lo escrito sin ellos se sigue leyendo.
+        self.ajustes = Vec::new();
+        if !l.0.is_empty() {
+            for _ in 0..l.u32()?.min(MAX as u32) {
+                let id = l.u32()?;
+                self.ajustes.push((id, AjustesRed::leer(l)?));
+            }
+        }
         Ok(())
     }
 
@@ -138,6 +154,11 @@ impl Guardadas {
         e.u32(self.siguiente);
         poner_lista(&mut e, &self.redes);
         e.texto(&self.pais).u32(self.ahorro).trozo(&self.semilla).trozo(&self.apagadas.concat());
+        e.u32(self.ajustes.len() as u32);
+        for (id, a) in &self.ajustes {
+            e.u32(*id);
+            a.escribir(&mut e);
+        }
         let nonce: [u8; 12] = azar().ok_or("el sistema no da azar: no se guardó")?;
         let mut datos = e.0;
         let etiqueta = cripto::chacha::cifrar(llave, &nonce, MAGIA, &mut datos);
@@ -184,7 +205,8 @@ impl Guardadas {
             && let Some(n) = (0..self.redes.len()).min_by_key(|n| self.redes[*n].ultima)
         {
             limpiar(&mut self.redes[n].perfil);
-            self.redes.remove(n);
+            let fuera = self.redes.remove(n).id;
+            self.ajustes.retain(|a| a.0 != fuera);
         }
         let id = self.siguiente;
         self.siguiente = self.siguiente.wrapping_add(1).max(1);
@@ -195,8 +217,21 @@ impl Guardadas {
     pub fn olvidar(&mut self, id: u32) -> Option<Guardada> {
         let n = self.redes.iter().position(|g| g.id == id)?;
         let mut g = self.redes.remove(n);
+        self.ajustes.retain(|a| a.0 != id);
         limpiar(&mut g.perfil);
         Some(g)
+    }
+
+    pub fn ajustes_de(&self, id: u32) -> AjustesRed {
+        self.ajustes.iter().find(|a| a.0 == id).map(|a| a.1.clone()).unwrap_or_default()
+    }
+
+    /// No escribe.
+    pub fn fijar_ajustes(&mut self, id: u32, a: AjustesRed) {
+        self.ajustes.retain(|x| x.0 != id);
+        if a != AjustesRed::default() {
+            self.ajustes.push((id, a));
+        }
     }
 
     /// La dirección propia de una red: siempre la misma en este equipo, y no dice

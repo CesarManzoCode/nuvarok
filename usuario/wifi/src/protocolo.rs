@@ -67,6 +67,12 @@ pub mod operacion {
     pub const ALMACEN: u32 = 21;
     /// Tarjeta → texto con todo lo que se sabe de ella.
     pub const DETALLE: u32 = 22;
+    /// `u32` id de una guardada → `AjustesRed`.
+    pub const AJUSTES: u32 = 23;
+    /// `u32` id y `AjustesRed`. Si la red está en uso, rige al momento.
+    pub const FIJAR_AJUSTES: u32 = 24;
+    /// → `Panel`: lo que cabe en un indicador, en una sola pregunta.
+    pub const PANEL: u32 = 25;
 }
 
 /// Lo que dice un `Aviso`.
@@ -275,6 +281,73 @@ pub struct Estado {
     pub fallo: String,
     /// El punto propio, si está puesto.
     pub punto: Option<EstadoPunto>,
+    /// Lo que dice `red` de la interfaz de la conexión: dirección (todo en 0 si
+    /// no tiene), bits de la máscara, puerta y servidores DNS en uso.
+    pub direccion: [u8; 4],
+    pub prefijo: u32,
+    pub puerta: [u8; 4],
+    pub dns: Vec<[u8; 4]>,
+    /// La red está marcada como de datos medidos.
+    pub medida: bool,
+}
+
+/// La parte de una red guardada que no es de la radio: cómo se le pone dirección y
+/// cómo se trata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AjustesRed {
+    /// `false`: la dirección la da la red (DHCP).
+    pub fija: bool,
+    pub direccion: [u8; 4],
+    /// Bits de la máscara, de 1 a 32.
+    pub prefijo: u32,
+    pub puerta: [u8; 4],
+    /// Hasta tres. Vacío con DHCP: los de la red.
+    pub dns: Vec<[u8; 4]>,
+    /// Se paga por lo que se usa: se prefiere cualquier otra conexión.
+    pub medida: bool,
+}
+
+impl AjustesRed {
+    /// Lo que no puede ser, dicho.
+    pub fn revisar(&self) -> Result<(), &'static str> {
+        let unica = |d: &[u8; 4]| *d != [0; 4] && d[0] != 127 && d[0] < 224;
+        if self.dns.len() > 3 || !self.dns.iter().all(unica) {
+            return Err("los servidores DNS son hasta tres direcciones de una sola máquina");
+        }
+        if !self.fija {
+            return Ok(());
+        }
+        if !unica(&self.direccion) {
+            return Err("la dirección fija no es la de una máquina");
+        }
+        if !(1..=32).contains(&self.prefijo) {
+            return Err("la máscara va de 1 a 32 bits");
+        }
+        if self.puerta != [0; 4] && !unica(&self.puerta) {
+            return Err("la puerta de enlace no es la dirección de una máquina");
+        }
+        Ok(())
+    }
+}
+
+/// Lo que se ve en un indicador: de la tarjeta conectada o, sin ninguna, de la primera.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Panel {
+    /// Cuántas tarjetas hay (0: no hay ninguna).
+    pub tarjetas: u32,
+    /// La primera arrancó.
+    pub lista: bool,
+    pub encendida: bool,
+    pub fase: Fase,
+    pub ssid: Vec<u8>,
+    /// De 0 a 100.
+    pub calidad: u32,
+    /// Conectada pero sin dirección desde hace rato.
+    pub sin_direccion: bool,
+    /// Hay un punto de acceso propio.
+    pub punto: bool,
+    /// El último fallo, completo.
+    pub fallo: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -359,6 +432,14 @@ pub(crate) fn poner_mac(e: &mut Escritor, m: &Mac) {
 
 pub(crate) fn leer_mac(l: &mut Lector<'_>) -> Result<Mac, Error> {
     l.trozo()?.try_into().map_err(|_| Error::FormatoInvalido)
+}
+
+fn leer_ip(l: &mut Lector<'_>) -> Result<[u8; 4], Error> {
+    l.trozo()?.try_into().map_err(|_| Error::FormatoInvalido)
+}
+
+fn leer_ips(l: &mut Lector<'_>) -> Result<Vec<[u8; 4]>, Error> {
+    Ok(l.trozo()?.chunks_exact(4).filter_map(|d| d.try_into().ok()).collect())
 }
 
 /// Una lista: cuántos y cada uno.
@@ -539,6 +620,8 @@ impl Viaja for Estado {
         if let Some(p) = &self.punto {
             p.escribir(e);
         }
+        e.trozo(&self.direccion).u32(self.prefijo).trozo(&self.puerta).trozo(&self.dns.concat());
+        si(e, self.medida);
     }
 
     fn leer(l: &mut Lector<'_>) -> Result<Estado, Error> {
@@ -560,6 +643,11 @@ impl Viaja for Estado {
             desde_s: l.u64()?,
             fallo: l.texto()?,
             punto: if es(l)? { Some(EstadoPunto::leer(l)?) } else { None },
+            direccion: leer_ip(l)?,
+            prefijo: l.u32()?,
+            puerta: leer_ip(l)?,
+            dns: leer_ips(l)?,
+            medida: es(l)?,
         })
     }
 }
@@ -604,6 +692,44 @@ impl Viaja for EstacionUnida {
             bytes_tx: l.u64()?,
             autorizada: es(l)?,
             duerme: es(l)?,
+        })
+    }
+}
+
+impl Viaja for AjustesRed {
+    fn escribir(&self, e: &mut Escritor) {
+        si(e, self.fija);
+        e.trozo(&self.direccion).u32(self.prefijo).trozo(&self.puerta).trozo(&self.dns.concat());
+        si(e, self.medida);
+    }
+
+    fn leer(l: &mut Lector<'_>) -> Result<AjustesRed, Error> {
+        Ok(AjustesRed { fija: es(l)?, direccion: leer_ip(l)?, prefijo: l.u32()?, puerta: leer_ip(l)?, dns: leer_ips(l)?, medida: es(l)? })
+    }
+}
+
+impl Viaja for Panel {
+    fn escribir(&self, e: &mut Escritor) {
+        e.u32(self.tarjetas);
+        si(e, self.lista);
+        si(e, self.encendida);
+        e.u32(self.fase as u32).trozo(&self.ssid).u32(self.calidad);
+        si(e, self.sin_direccion);
+        si(e, self.punto);
+        e.texto(&self.fallo);
+    }
+
+    fn leer(l: &mut Lector<'_>) -> Result<Panel, Error> {
+        Ok(Panel {
+            tarjetas: l.u32()?,
+            lista: es(l)?,
+            encendida: es(l)?,
+            fase: Fase::de(l.u32()?)?,
+            ssid: l.trozo()?.to_vec(),
+            calidad: l.u32()?,
+            sin_direccion: es(l)?,
+            punto: es(l)?,
+            fallo: l.texto()?,
         })
     }
 }
