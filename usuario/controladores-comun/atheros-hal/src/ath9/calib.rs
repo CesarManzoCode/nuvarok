@@ -781,6 +781,7 @@ impl Ath9 {
                 self.compensar_temperatura();
             }
         }
+        self.ani_vigilar(ahora);
         // Cada 20 minutos las medidas dejan de valer.
         if self.calibracion.hechas && ahora.saturating_sub(self.calibracion.validas_ms) >= DE_NUEVO_MS {
             self.calibracion.validas_ms = ahora;
