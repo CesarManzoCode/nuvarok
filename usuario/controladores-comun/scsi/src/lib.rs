@@ -19,6 +19,7 @@
 extern crate alloc;
 
 pub mod cdb;
+pub mod crudo;
 pub mod datos;
 pub mod mmc;
 pub mod sentido;
