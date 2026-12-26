@@ -77,6 +77,11 @@ pub trait Chip: Send + Sync {
     fn alternos(&self) -> (Option<u8>, Option<u8>) {
         (None, None)
     }
+    /// Cuántos bytes caben ahora en el chip, en los que hay que preguntarlo
+    /// antes de mandar; `None` si basta con mandar.
+    fn sitio(&self, _usb: &Usb) -> Result<Option<usize>, Fallo> {
+        Ok(None)
+    }
     /// Bytes por transferencia de salida como mucho.
     fn largo_de_escritura(&self) -> usize {
         TROZO
@@ -262,14 +267,28 @@ impl PuertoSerial for Puerto {
         if datos.is_empty() {
             return Ok(());
         }
+        let plazo_ms = plazo_ms.max(PLAZO_ESCRITURA_MINIMO_MS);
         let marco = self.chip.enmarcar(datos);
-        self.salida.escribir(
-            &self.usb,
-            &self.avisos,
-            marco.as_deref().unwrap_or(datos),
-            self.chip.cierra_con_vacio(),
-            plazo_ms.max(PLAZO_ESCRITURA_MINIMO_MS),
-        )
+        let mut resto = marco.as_deref().unwrap_or(datos);
+        let mut esperado_ms = 0;
+        while !resto.is_empty() {
+            let cabe = match self.chip.sitio(&self.usb)? {
+                None => resto.len(),
+                Some(0) => {
+                    if esperado_ms >= plazo_ms {
+                        return Err(Fallo::plazo("que el chip haga sitio para escribir"));
+                    }
+                    espera::pausa_ms(2);
+                    esperado_ms += 2;
+                    continue;
+                }
+                Some(n) => n.min(resto.len()),
+            };
+            let (ahora, despues) = resto.split_at(cabe);
+            self.salida.escribir(&self.usb, &self.avisos, ahora, self.chip.cierra_con_vacio(), plazo_ms)?;
+            resto = despues;
+        }
+        Ok(())
     }
 
     fn leer(&self, destino: &mut [u8], plazo_ms: u32) -> Result<usize, Fallo> {
