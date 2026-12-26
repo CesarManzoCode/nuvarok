@@ -363,7 +363,7 @@ impl Chip for Pl2303 {
         recibido.lineas = Some(LineasSerie { cts: s & CTS != 0, dsr: s & DSR != 0, ri: s & RI != 0, cd: s & DCD != 0 });
         // Los errores son transitorios: cada paquete que los trae es uno.
         let e = &mut recibido.errores;
-        e.cortes = e.cortes.saturating_add(u64::from(s & CORTE_RECIBIDO != 0 && nuevos & CORTE_RECIBIDO != 0));
+        e.cortes = e.cortes.saturating_add(u64::from(nuevos & CORTE_RECIBIDO != 0));
         e.trama = e.trama.saturating_add(u64::from(s & ERROR_TRAMA != 0));
         e.paridad = e.paridad.saturating_add(u64::from(s & ERROR_PARIDAD != 0));
         e.desborde = e.desborde.saturating_add(u64::from(s & DESBORDE != 0));
