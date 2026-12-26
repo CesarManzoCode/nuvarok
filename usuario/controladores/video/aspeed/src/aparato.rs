@@ -14,7 +14,7 @@ use controlador::pci::Registros;
 use controlador::{Causa, Con, Fallo, espera};
 use pantalla::ddc::leer_edid;
 use video_marco::i2c::{Lineas, Manual};
-use video_marco::{Bloque, Chip, Imagen, Mapeada, Vram, modos_virtuales};
+use video_marco::{Bloque, Chip, Imagen, Mapeada, Vram};
 
 use crate::tablas::{self, MODOS, Modo as Fila};
 
@@ -481,11 +481,10 @@ impl Chip for Ast {
     fn modos(&mut self, conector: u32) -> Result<Option<Vec<Modo>>, Fallo> {
         Ast::exigir(conector)?;
         // Solo valen los de la tabla, haya monitor o no.
-        let tope = modos_virtuales((1920, 1200), self.vram.total(), None);
         let lista = MODOS
             .iter()
             .map(|f| self.modo_de(f))
-            .filter(|m| self.fila(m).is_ok() && tope.first().is_some() && u64::from(m.ancho) * u64::from(m.alto) * 4 <= self.vram.total())
+            .filter(|m| self.fila(m).is_ok() && u64::from(m.ancho) * u64::from(m.alto) * 4 <= self.vram.total())
             .collect();
         Ok(Some(lista))
     }
@@ -592,12 +591,13 @@ impl Chip for Ast {
 
     fn mover_cursor(&mut self, conector: u32, x: i32, y: i32) -> Result<(), Fallo> {
         Ast::exigir(conector)?;
-        let Some(((w, h), _)) = self.forma else { return Ok(()) };
-        // `x` e `y` son la esquina de la forma; lo que se sale por arriba o
-        // por la izquierda se salta corriendo el comienzo del cuadro.
+        let Some(((w, h), punta)) = self.forma else { return Ok(()) };
+        // (`x`, `y`) es la punta; lo que de la forma se sale por arriba o por
+        // la izquierda se salta corriendo el comienzo del cuadro.
         let mut salto_x = CURSOR_LADO - w;
         let mut salto_y = CURSOR_LADO - h;
-        let (mut px, mut py) = (x, y);
+        let mut px = x.saturating_sub_unsigned(punta.0);
+        let mut py = y.saturating_sub_unsigned(punta.1);
         if px < 0 {
             salto_x = salto_x.saturating_add(px.unsigned_abs()).min(CURSOR_LADO - 1);
             px = 0;
