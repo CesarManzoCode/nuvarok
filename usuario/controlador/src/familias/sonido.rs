@@ -31,7 +31,8 @@
 //! `suspender`: los códecs y después la tarjeta, que detiene sus flujos. Al
 //! despertar: `reanudar` de la tarjeta (se vuelve a tomar y reprograma sus
 //! flujos, sin arrancarlos), `reanudar` de cada códec (los de su bus solo si la
-//! tarjeta dijo `retomado`) y `continuar` de la tarjeta, que arranca lo que corría.
+//! tarjeta dijo `retomado`), `conectar` otra vez cada flujo abierto y
+//! `continuar` de la tarjeta, que arranca lo que corría.
 //!
 //! Un solo hilo llama a cada módulo. Lo que tarde se hace con avisos.
 
@@ -449,6 +450,12 @@ pub trait TarjetaSonido: Comun {
         Ok(Vec::new())
     }
 
+    /// Lo que no salió bien desde la última vez que se preguntó, para
+    /// mostrarlo como fallo.
+    fn tomar_fallos(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Enciende la ruta de un punto propio con ese volumen. Devuelve las décimas
     /// de decibelio que quedaron, si tiene volumen por hardware.
     fn preparar(&mut self, punto: u32, volumen: u32, silencio: bool) -> Result<Option<i32>, Fallo> {
@@ -550,7 +557,8 @@ pub trait TarjetaSonido: Comun {
 /// Un códec: los conectores de una tarjeta.
 ///
 /// Al armarse ya sabe qué puntos tiene y qué hay conectado. Recuerda lo que se
-/// le pidió (rutas, volúmenes, enlaces) para reponerlo en `reanudar`.
+/// le pidió (rutas, volúmenes) para reponerlo en `reanudar`; los flujos
+/// abiertos los vuelve a conectar el servicio con `conectar`.
 ///
 /// **Lo mínimo**: `enlace`, `puntos`, `preparar`, `conectar`, `desconectar`,
 /// `fijar_volumen` y `atender`.
@@ -568,6 +576,11 @@ pub trait CodecSonido: Comun {
     /// Vuelve a preguntar qué hay conectado y qué apareció.
     fn revisar(&mut self) -> Result<Vec<Novedad>, Fallo> {
         Ok(Vec::new())
+    }
+
+    /// Lo que no salió bien desde la última vez que se preguntó.
+    fn tomar_fallos(&mut self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Enciende la ruta analógica de un punto, antes de abrir su flujo. Devuelve

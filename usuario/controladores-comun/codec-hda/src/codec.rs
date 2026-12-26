@@ -8,9 +8,10 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::tiempo::Duracion;
 
-use crate::controlador::Controlador;
-use crate::fallo::Fallo;
-use crate::registros::*;
+use controlador::fallo::Fallo;
+
+use crate::bus::{Bus, hardware};
+use crate::verbos::*;
 
 /// Un amplificador: capacidades según `P_CAP_AMP_*`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -169,13 +170,13 @@ impl Codec {
     /// comprueba que sigue siendo el mismo (vendedor) y vuelve a dejar en D0 el
     /// grupo de audio y cada widget con control de potencia, como al
     /// recorrerlo. Devuelve lo que no salió bien.
-    pub fn reponer(&self, ctl: &mut Controlador) -> Result<Vec<String>, Fallo> {
+    pub fn reponer(&self, bus: &Bus) -> Result<Vec<String>, Fallo> {
         let d = self.direccion;
         let mut avisos: Vec<String> = Vec::new();
         let mut vendedor = 0;
         let mut ultimo = String::new();
         for _ in 0..INTENTOS * 2 {
-            match ctl.parametro(d, 0, P_VENDEDOR) {
+            match bus.parametro(0, P_VENDEDOR) {
                 Ok(v) if v != 0 && v != 0xffff_ffff => {
                     vendedor = v;
                     break;
@@ -186,21 +187,21 @@ impl Codec {
             nv::hilo::dormir(Duracion::desde_ms(10));
         }
         if vendedor == 0 {
-            return Err(Fallo::hardware(format!("el códec {} no dice su vendedor al reanudar: {}", d, ultimo)));
+            return Err(hardware(format!("el códec {} no dice su vendedor al reanudar: {}", d, ultimo)));
         }
         if vendedor != self.vendedor {
-            return Err(Fallo::hardware(format!(
+            return Err(hardware(format!(
                 "el códec {} dice ahora el vendedor {:#010x} y era {:#010x}: no es el mismo, no se usa",
                 d, vendedor, self.vendedor
             )));
         }
         if let Some(fg) = self.grupo_audio {
-            if let Err(f) = ctl.v12(d, fg, V_FIJAR_POTENCIA, 0) {
+            if let Err(f) = bus.v12(fg, V_FIJAR_POTENCIA, 0) {
                 avisos.push(format!("no se pudo poner el grupo {:#04x} en D0: {}", fg, f.texto));
             }
             let fin = nv::tiempo::Instante::ahora().mas(Duracion::desde_ms(200));
             loop {
-                match ctl.v12(d, fg, V_LEER_POTENCIA, 0) {
+                match bus.v12(fg, V_LEER_POTENCIA, 0) {
                     Ok(e) if (e >> 4) & 0xf == 0 => break,
                     Ok(_) => {}
                     Err(f) => {
@@ -216,7 +217,7 @@ impl Codec {
             }
         }
         for w in self.widgets.iter().filter(|w| w.caps & caps_widget::POTENCIA != 0) {
-            if let Err(f) = ctl.v12(d, w.nid, V_FIJAR_POTENCIA, 0) {
+            if let Err(f) = bus.v12(w.nid, V_FIJAR_POTENCIA, 0) {
                 avisos.push(format!("widget {:#04x}: no se pudo poner en D0: {}", w.nid, f.texto));
             }
         }
@@ -225,13 +226,14 @@ impl Codec {
 
     /// Recorre el códec `direccion`. Los verbos sin respuesta no detienen el
     /// recorrido: se anotan en `avisos` y se sigue, salvo que fallen seguidos.
-    pub fn recorrer(ctl: &mut Controlador, direccion: u8) -> Result<Codec, Fallo> {
+    pub fn recorrer(bus: &Bus) -> Result<Codec, Fallo> {
+        let direccion = bus.direccion();
         let mut avisos: Vec<String> = Vec::new();
         // Tras el reinicio el primer verbo a veces llega antes de que el códec esté listo.
         let mut vendedor = 0;
         let mut ultimo = None;
         for _ in 0..INTENTOS * 2 {
-            match ctl.parametro(direccion, 0, P_VENDEDOR) {
+            match bus.parametro(0, P_VENDEDOR) {
                 Ok(v) if v != 0 && v != 0xffff_ffff => {
                     vendedor = v;
                     break;
@@ -242,19 +244,19 @@ impl Codec {
             nv::hilo::dormir(Duracion::desde_ms(10));
         }
         if vendedor == 0 {
-            return Err(Fallo::hardware(format!(
+            return Err(hardware(format!(
                 "el códec {} no dice su vendedor (nodo 0, parámetro 0): {}",
                 direccion,
                 ultimo.unwrap_or_default()
             )));
         }
-        let revision = ctl.parametro(direccion, 0, P_REVISION).unwrap_or(0);
-        let nodos = ctl.parametro(direccion, 0, P_NODOS).map_err(|f| f.en("nodos raíz"))?;
+        let revision = bus.parametro(0, P_REVISION).unwrap_or(0);
+        let nodos = bus.parametro(0, P_NODOS).map_err(|f| f.en("nodos raíz"))?;
         let (primero, cantidad) = (((nodos >> 16) & 0xff) as u16, (nodos & 0xff) as u16);
         let mut c = Codec { direccion, vendedor, revision, grupos: Vec::new(), grupo_audio: None, widgets: Vec::new(), avisos: Vec::new() };
         let mut seguidos = 0;
         for fg in primero..primero.saturating_add(cantidad) {
-            let tipo = match ctl.parametro(direccion, fg, P_TIPO_GRUPO) {
+            let tipo = match bus.parametro(fg, P_TIPO_GRUPO) {
                 Ok(t) => (t & 0xff) as u8,
                 Err(f) => {
                     avisos.push(f.texto);
@@ -267,7 +269,7 @@ impl Codec {
             }
             if c.grupo_audio.is_none() {
                 c.grupo_audio = Some(fg);
-                c.recorrer_audio(ctl, fg, &mut avisos, &mut seguidos)?;
+                c.recorrer_audio(bus, fg, &mut avisos, &mut seguidos)?;
             }
         }
         c.avisos = avisos;
@@ -276,19 +278,19 @@ impl Codec {
 
     fn recorrer_audio(
         &mut self,
-        ctl: &mut Controlador,
+        bus: &Bus,
         fg: u16,
         avisos: &mut Vec<String>,
         seguidos: &mut usize,
     ) -> Result<(), Fallo> {
         let d = self.direccion;
         // Despertar el grupo: D0 y esperar a que el estado real llegue.
-        if let Err(f) = ctl.v12(d, fg, V_FIJAR_POTENCIA, 0) {
+        if let Err(f) = bus.v12(fg, V_FIJAR_POTENCIA, 0) {
             avisos.push(format!("no se pudo poner el grupo {:#04x} en D0: {}", fg, f.texto));
         }
         let fin = nv::tiempo::Instante::ahora().mas(Duracion::desde_ms(200));
         loop {
-            match ctl.v12(d, fg, V_LEER_POTENCIA, 0) {
+            match bus.v12(fg, V_LEER_POTENCIA, 0) {
                 Ok(e) if (e >> 4) & 0xf == 0 => break,
                 Ok(_) => {}
                 Err(f) => {
@@ -303,20 +305,20 @@ impl Codec {
             nv::hilo::dormir(Duracion::desde_ms(5));
         }
         // Valores por defecto del grupo: amplificadores y formatos.
-        let amp_ent_def = ctl.parametro(d, fg, P_CAP_AMP_ENTRADA).unwrap_or(0);
-        let amp_sal_def = ctl.parametro(d, fg, P_CAP_AMP_SALIDA).unwrap_or(0);
-        let pcm_def = ctl.parametro(d, fg, P_PCM).unwrap_or(0);
-        let formatos_def = ctl.parametro(d, fg, P_FORMATOS).unwrap_or(0);
-        let nodos = ctl.parametro(d, fg, P_NODOS).map_err(|f| f.en("widgets del grupo de audio"))?;
+        let amp_ent_def = bus.parametro(fg, P_CAP_AMP_ENTRADA).unwrap_or(0);
+        let amp_sal_def = bus.parametro(fg, P_CAP_AMP_SALIDA).unwrap_or(0);
+        let pcm_def = bus.parametro(fg, P_PCM).unwrap_or(0);
+        let formatos_def = bus.parametro(fg, P_FORMATOS).unwrap_or(0);
+        let nodos = bus.parametro(fg, P_NODOS).map_err(|f| f.en("widgets del grupo de audio"))?;
         let (primero, cantidad) = (((nodos >> 16) & 0xff) as u16, (nodos & 0xff) as u16);
         for nid in primero..primero.saturating_add(cantidad) {
             if *seguidos >= 8 {
-                return Err(Fallo::hardware(format!(
+                return Err(hardware(format!(
                     "ocho verbos seguidos sin respuesta al recorrer el códec {}: se deja en el widget {:#04x}",
                     d, nid
                 )));
             }
-            let caps = match ctl.parametro(d, nid, P_CAPS_WIDGET) {
+            let caps = match bus.parametro(nid, P_CAPS_WIDGET) {
                 Ok(v) => {
                     *seguidos = 0;
                     v
@@ -328,21 +330,21 @@ impl Codec {
                 }
             };
             let tipo = ((caps >> 20) & 0xf) as u8;
-            let amp = |ctl: &mut Controlador, presente: bool, parametro: u32, por_defecto: u32| -> Amp {
+            let amp = |presente: bool, parametro: u32, por_defecto: u32| -> Amp {
                 if !presente {
                     return Amp::default();
                 }
                 let caps_amp = if caps & caps_widget::AMP_PROPIO != 0 {
-                    ctl.parametro(d, nid, parametro).unwrap_or(0)
+                    bus.parametro(nid, parametro).unwrap_or(0)
                 } else {
                     por_defecto
                 };
                 Amp { presente: true, caps: caps_amp }
             };
-            let amp_entrada = amp(ctl, caps & caps_widget::AMP_ENTRADA != 0, P_CAP_AMP_ENTRADA, amp_ent_def);
-            let amp_salida = amp(ctl, caps & caps_widget::AMP_SALIDA != 0, P_CAP_AMP_SALIDA, amp_sal_def);
+            let amp_entrada = amp(caps & caps_widget::AMP_ENTRADA != 0, P_CAP_AMP_ENTRADA, amp_ent_def);
+            let amp_salida = amp(caps & caps_widget::AMP_SALIDA != 0, P_CAP_AMP_SALIDA, amp_sal_def);
             let conexiones = if caps & caps_widget::LISTA_CONEXION != 0 {
-                match leer_conexiones(ctl, d, nid) {
+                match leer_conexiones(bus, nid) {
                     Ok(l) => l,
                     Err(f) => {
                         avisos.push(format!("widget {:#04x}: lista de conexiones: {}", nid, f.texto));
@@ -356,13 +358,13 @@ impl Codec {
             let mut conversor = None;
             match tipo {
                 tipo_widget::PIN => {
-                    let caps_p = ctl.parametro(d, nid, P_CAPS_PIN).unwrap_or(0);
-                    let config = ctl.v12(d, nid, V_LEER_CONFIG_PREDETERMINADA, 0).unwrap_or(0);
+                    let caps_p = bus.parametro(nid, P_CAPS_PIN).unwrap_or(0);
+                    let config = bus.v12(nid, V_LEER_CONFIG_PREDETERMINADA, 0).unwrap_or(0);
                     pin = Some(InfoPin { caps: caps_p, config });
                 }
                 tipo_widget::CONVERSOR_SALIDA | tipo_widget::CONVERSOR_ENTRADA => {
                     let (pcm, formatos) = if caps & caps_widget::FORMATO_PROPIO != 0 {
-                        (ctl.parametro(d, nid, P_PCM).unwrap_or(0), ctl.parametro(d, nid, P_FORMATOS).unwrap_or(0))
+                        (bus.parametro(nid, P_PCM).unwrap_or(0), bus.parametro(nid, P_FORMATOS).unwrap_or(0))
                     } else {
                         (pcm_def, formatos_def)
                     };
@@ -371,7 +373,7 @@ impl Codec {
                 _ => {}
             }
             if caps & caps_widget::POTENCIA != 0 {
-                let _ = ctl.v12(d, nid, V_FIJAR_POTENCIA, 0);
+                let _ = bus.v12(nid, V_FIJAR_POTENCIA, 0);
             }
             self.widgets.push(Widget { nid, tipo, caps, conexiones, amp_entrada, amp_salida, pin, conversor });
         }
@@ -380,8 +382,8 @@ impl Codec {
 }
 
 /// Lista de conexiones de un widget, con los rangos abiertos.
-fn leer_conexiones(ctl: &mut Controlador, codec: u8, nid: u16) -> Result<Vec<u16>, Fallo> {
-    let largo = ctl.parametro(codec, nid, P_LARGO_CONEXION)?;
+fn leer_conexiones(bus: &Bus, nid: u16) -> Result<Vec<u16>, Fallo> {
+    let largo = bus.parametro(nid, P_LARGO_CONEXION)?;
     let larga = largo & 0x80 != 0;
     let n = (largo & 0x7f) as usize;
     let (por_respuesta, bits) = if larga { (2usize, 16u32) } else { (4usize, 8u32) };
@@ -389,7 +391,7 @@ fn leer_conexiones(ctl: &mut Controlador, codec: u8, nid: u16) -> Result<Vec<u16
     let mut previa: Option<u16> = None;
     let mut i = 0;
     while i < n && lista.len() < 128 {
-        let r = ctl.v12(codec, nid, V_LEER_CONEXION, i as u32)?;
+        let r = bus.v12(nid, V_LEER_CONEXION, i as u32)?;
         for k in 0..por_respuesta {
             if i + k >= n {
                 break;

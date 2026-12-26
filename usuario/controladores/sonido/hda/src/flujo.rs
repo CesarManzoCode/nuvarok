@@ -31,37 +31,6 @@ const GUARDA: u64 = 256;
 /// Si la posición no se mueve este tiempo con el flujo corriendo, el flujo está atascado.
 const ATASCO_MS: u64 = 150;
 
-/// El campo SDnFMT / formato del conversor para frecuencia, bits y canales.
-pub fn formato_hda(frecuencia: u32, bits: u32, canales: u32) -> Option<u16> {
-    // (base 44,1 kHz, multiplicador - 1, divisor - 1)
-    let (base, mult, div) = match frecuencia {
-        8000 => (0, 0, 5),
-        11025 => (1, 0, 3),
-        16000 => (0, 0, 2),
-        22050 => (1, 0, 1),
-        32000 => (0, 1, 2),
-        44100 => (1, 0, 0),
-        48000 => (0, 0, 0),
-        88200 => (1, 1, 0),
-        96000 => (0, 1, 0),
-        176400 => (1, 3, 0),
-        192000 => (0, 3, 0),
-        _ => return None,
-    };
-    let b = match bits {
-        8 => 0,
-        16 => 1,
-        20 => 2,
-        24 => 3,
-        32 => 4,
-        _ => return None,
-    };
-    if !(1..=16).contains(&canales) {
-        return None;
-    }
-    Some((base << 14) | (mult << 11) | (div << 8) | (b << 4) | (canales as u16 - 1))
-}
-
 pub struct FlujoHw {
     /// Índice global del descriptor de flujo.
     pub sd: usize,

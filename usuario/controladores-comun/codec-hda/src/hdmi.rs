@@ -7,9 +7,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::controlador::Controlador;
-use crate::fallo::Fallo;
-use crate::registros::*;
+use controlador::fallo::{Causa, Fallo};
+
+use crate::bus::Bus;
+use crate::verbos::*;
 
 /// Un descriptor de audio corto del monitor (SAD, CEA-861).
 #[derive(Clone, Copy, Debug, Default)]
@@ -121,12 +122,12 @@ impl Eld {
 }
 
 /// Lee el ELD del pin. `Ok(None)` si el pin no tiene ELD válido.
-pub fn leer_eld(ctl: &mut Controlador, codec: u8, pin: u16) -> Result<Option<Eld>, Fallo> {
-    let tamano = (ctl.v12(codec, pin, V_HDMI_TAMANO_DIP, 0x08)? & 0x1ff) as usize;
+pub fn leer_eld(bus: &Bus, pin: u16) -> Result<Option<Eld>, Fallo> {
+    let tamano = (bus.v12(pin, V_HDMI_TAMANO_DIP, 0x08)? & 0x1ff) as usize;
     let tope = if tamano == 0 { 256 } else { tamano.min(256) };
     let mut bytes = Vec::with_capacity(tope);
     for i in 0..tope {
-        let r = ctl.v12(codec, pin, V_HDMI_LEER_ELD, i as u32)?;
+        let r = bus.v12(pin, V_HDMI_LEER_ELD, i as u32)?;
         if r & ELD_VALIDO == 0 {
             break;
         }
@@ -176,8 +177,8 @@ pub fn asignacion(canales: u32) -> Option<u8> {
 
 /// Manda el infoframe de audio por el pin, fija la cantidad de canales en el
 /// conversor y las ranuras en el pin.
-pub fn configurar_audio(ctl: &mut Controlador, codec: u8, pin: u16, conversor: u16, canales: u32, displayport: bool) -> Result<(), Fallo> {
-    let ca = asignacion(canales).ok_or_else(|| Fallo::nuevo(biblioteca::Error::NoSoportado, format!("HDMI/DP: {} canales no tienen asignación de canales definida (se manejan 1, 2, 6 y 8)", canales)))?;
+pub fn configurar_audio(bus: &Bus, pin: u16, conversor: u16, canales: u32, displayport: bool) -> Result<(), Fallo> {
+    let ca = asignacion(canales).ok_or_else(|| Fallo::nuevo(Causa::NoSoportado, format!("HDMI/DP: {} canales no tienen asignación de canales definida (se manejan 1, 2, 6 y 8)", canales)))?;
     let enviados = if canales == 1 { 2 } else { canales };
     let mut b = [0u8; 14];
     b[0] = 0x84;
@@ -196,21 +197,21 @@ pub fn configurar_audio(ctl: &mut Controlador, codec: u8, pin: u16, conversor: u
         let suma: u32 = b.iter().map(|&x| u32::from(x)).sum();
         b[3] = ((256 - (suma % 256)) % 256) as u8;
     }
-    ctl.v12(codec, conversor, V_HDMI_FIJAR_CUENTA_CANALES, enviados - 1)?;
+    bus.v12(conversor, V_HDMI_FIJAR_CUENTA_CANALES, enviados - 1)?;
     for i in 0..enviados {
-        ctl.v12(codec, pin, V_HDMI_FIJAR_CANAL_RANURA, (i << 4) | i)?;
+        bus.v12(pin, V_HDMI_FIJAR_CANAL_RANURA, (i << 4) | i)?;
     }
-    ctl.v12(codec, pin, V_HDMI_FIJAR_ENVIO_DIP, 0x00)?;
-    ctl.v12(codec, pin, V_HDMI_FIJAR_INDICE_DIP, 0x00)?;
+    bus.v12(pin, V_HDMI_FIJAR_ENVIO_DIP, 0x00)?;
+    bus.v12(pin, V_HDMI_FIJAR_INDICE_DIP, 0x00)?;
     for &x in &b {
-        ctl.v12(codec, pin, V_HDMI_FIJAR_DATO_DIP, u32::from(x))?;
+        bus.v12(pin, V_HDMI_FIJAR_DATO_DIP, u32::from(x))?;
     }
-    ctl.v12(codec, pin, V_HDMI_FIJAR_ENVIO_DIP, 0xc0)?;
+    bus.v12(pin, V_HDMI_FIJAR_ENVIO_DIP, 0xc0)?;
     Ok(())
 }
 
 /// Deja de mandar el infoframe de audio por el pin.
-pub fn apagar_audio(ctl: &mut Controlador, codec: u8, pin: u16) -> Result<(), Fallo> {
-    ctl.v12(codec, pin, V_HDMI_FIJAR_ENVIO_DIP, 0)?;
+pub fn apagar_audio(bus: &Bus, pin: u16) -> Result<(), Fallo> {
+    bus.v12(pin, V_HDMI_FIJAR_ENVIO_DIP, 0)?;
     Ok(())
 }
