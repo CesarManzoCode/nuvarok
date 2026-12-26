@@ -124,6 +124,11 @@ impl Escritor {
     pub fn texto(&mut self, t: &str) -> &mut Escritor {
         self.bytes(t.as_bytes())
     }
+
+    /// Lo armado, para quien habla por un canal con su propio protocolo.
+    pub fn terminar(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.0)
+    }
 }
 
 /// Lee lo que armó un `Escritor` del otro lado.
