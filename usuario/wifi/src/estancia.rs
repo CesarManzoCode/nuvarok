@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use controlador::Causa;
-use controlador::familias::wifi::{Ahorro, Canal, Despertar, Mac, Trama, cambio, descarga, sabe};
+use controlador::familias::wifi::{Ahorro, Canal, Mac, Trama, cambio, descarga, sabe};
 use wifi_80211::accion::{self, Accion, transicion};
 use wifi_80211::ahorro::{acuerdo, leer_tim, orden_twt, pide_twt, poner_twt, responde_twt};
 use wifi_80211::asociar::{motivo, motivo_de, texto_motivo};
@@ -117,22 +117,6 @@ impl Radio {
         }
     }
 
-    /// Deja al chip listo para despertar al equipo, si sabe.
-    pub fn preparar_despertar(&mut self) -> bool {
-        if !self.sabe(sabe::DESPERTAR) {
-            return false;
-        }
-        let Some(u) = self.union.as_ref().filter(|u| u.conectada()) else { return false };
-        let que = Despertar { magico: true, desconexion: true, cuatro_vias: true, patrones: Vec::new(), grupo: u.sup.as_ref().and_then(|s| s.para_dormir()) };
-        match self.chip.despertar_con(&que) {
-            Ok(()) => true,
-            Err(f) => {
-                self.quejarse("preparar el despertar por la red", f);
-                false
-            }
-        }
-    }
-
     // --- El tiempo ------------------------------------------------------------------------------------------
 
     pub fn revisar_estancia(&mut self, ahora: i64) {
@@ -140,8 +124,9 @@ impl Radio {
         let vigila = self.hace(descarga::VIGILA_BALIZAS);
         let buscando = self.busqueda.is_some();
         let Some(u) = &mut self.union else { return };
-        if ahorra && !buscando && ahora >= u.proxima_siesta {
-            let que = u.siesta.revisar(ahora);
+        if ahorra && ahora >= u.proxima_siesta {
+            // Buscando, los avisos de dormir los da la búsqueda.
+            let que = if buscando { None } else { u.siesta.revisar(ahora) };
             // Dormida no hay nada que mirar: la despierta el tráfico o una baliza.
             u.proxima_siesta = ahora + if u.siesta.duerme() { SEGUNDO } else { 100 * MS };
             self.hacer_siesta(que);
@@ -204,7 +189,13 @@ impl Radio {
 
     /// Avisa los cambios de señal y busca otro punto si se oye mal.
     fn vigilar_senal(&mut self, ahora: i64) {
-        let Some(k) = self.union.as_ref().and_then(|u| self.indice_de(u.estacion)) else { return };
+        let Some(u) = &mut self.union else { return };
+        if ahora < u.proxima_medida {
+            return;
+        }
+        u.proxima_medida = ahora + SEGUNDO;
+        let id = u.estacion;
+        let Some(k) = self.indice_de(id) else { return };
         let senal = self.otras[k].senal;
         let c = u32::from(calidad(senal));
         if senal != 0 && c.abs_diff(self.calidad_avisada) >= 5 {
@@ -246,7 +237,9 @@ impl Radio {
             .candidatos(&u.perfil, ahora)
             .into_iter()
             .map(|c| c.1)
-            .filter(|b| *b != actual && !u.enlaces.iter().any(|e| e.red.bssid == *b))
+            // La gemela abierta de la red en uso no es otro punto.
+            .filter(|b| self.tabla.de(b).is_some_and(|r| self.verdadera(&u.perfil, r).0.bssid != actual))
+            .filter(|b| !u.enlaces.iter().any(|e| e.red.bssid == *b))
             .find(|b| self.tabla.de(b).is_some_and(|r| r.senal >= senal.saturating_add(MEJORA)));
         if let Some(b) = mejor {
             self.mudarse(b, "se oye mejor", ahora);

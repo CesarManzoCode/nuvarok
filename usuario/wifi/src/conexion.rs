@@ -137,6 +137,7 @@ pub struct Union {
     /// Una consulta de asociación (SA Query) en marcha: su número y las mandadas.
     pub consulta: Option<([u8; 2], u8)>,
     pub proxima_mudanza: i64,
+    pub proxima_medida: i64,
     /// Los canales de los vecinos que dijo el punto (802.11k).
     pub vecinos: Vec<u16>,
     /// Un cambio de canal anunciado y cuándo toca.
@@ -360,7 +361,7 @@ impl Radio {
 
     /// El nombre y el punto a los que de verdad hay que ir para entrar a `r`: con OWE
     /// de transición, la gemela cifrada.
-    fn verdadera<'a>(&'a self, p: &Perfil, r: &'a Red) -> (&'a Red, Vec<u8>) {
+    pub fn verdadera<'a>(&'a self, p: &Perfil, r: &'a Red) -> (&'a Red, Vec<u8>) {
         if p.clase == Clase::Abierta
             && let Some((bssid, ssid)) = &r.seguridad.owe_gemela
             && let Some(g) = self.tabla.de(bssid)
@@ -393,6 +394,7 @@ impl Radio {
 
     /// Sin conexión: a dónde ir ahora.
     fn decidir(&mut self, ahora: i64) {
+        self.proximo_intento = ahora + SEGUNDO;
         if !self.encendida || self.busqueda.is_some() || self.monitor.as_ref().is_some_and(|m| m.solo) {
             return;
         }
@@ -555,6 +557,7 @@ impl Radio {
             desde: 0,
             consulta: None,
             proxima_mudanza: 0,
+            proxima_medida: 0,
             vecinos: Vec::new(),
             corte: None,
             itinerancias,
@@ -1501,6 +1504,9 @@ impl Radio {
                 // No llegó ni a empezar.
                 self.fallo = String::from(texto);
                 self.proximo_intento = ahora + 5 * SEGUNDO;
+                if self.bocas[0].enlace.0 {
+                    self.bocas[0].poner_enlace(false, 0);
+                }
                 self.anotar(format!("no se pudo conectar: {}", texto));
                 return self.avisar(aviso::ESTADO, 0);
             }
