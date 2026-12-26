@@ -11,6 +11,7 @@ pub mod ce_srng;
 pub mod htc;
 pub mod le;
 pub mod tlv;
+pub mod wlfw;
 pub mod mac;
 pub mod mhi;
 pub mod qmi;
