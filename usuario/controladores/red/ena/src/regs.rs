@@ -119,6 +119,8 @@ impl Regs {
     /// Reinicia el aparato y devuelve el plazo de una orden de administración en
     /// microsegundos. `extendidos`: el aparato admite motivos de más de 4 bits.
     pub fn reiniciar(&self, causa: u32, extendidos: bool) -> Result<u64, Fallo> {
+        // Tras dormir o un reinicio ajeno el aparato no recuerda dónde contestar.
+        self.dar_respuesta();
         let estado = self.leer(DEV_STS);
         let caps = self.leer(CAPS);
         if estado == u32::MAX || caps == u32::MAX {

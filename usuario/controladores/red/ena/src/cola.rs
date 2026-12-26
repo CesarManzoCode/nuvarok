@@ -69,8 +69,6 @@ pub struct Llq {
     pub por_linea: usize,
     /// Cada envío lleva su descriptor de datos previos.
     pub sin_cache_meta: bool,
-    /// Líneas que se pueden dar entre dos timbres; 0 sin tope.
-    pub rafaga: u16,
 }
 
 impl Llq {
@@ -213,12 +211,8 @@ impl ColaTx {
                     if puestos == caben || i + 1 == descs.len() {
                         let destino = self.desde_llq + usize::from(self.cola & mascara) * llq.linea;
                         dma::barrera();
-                        for (k, trozo) in linea.iter().take(llq.linea).collect::<Vec<_>>().chunks_exact(8).enumerate() {
-                            let mut b = [0u8; 8];
-                            for (x, y) in b.iter_mut().zip(trozo) {
-                                *x = **y;
-                            }
-                            bar.escribir64(destino + k * 8, u64::from_le_bytes(b));
+                        for (k, trozo) in linea.get(..llq.linea).unwrap_or(&linea).chunks_exact(8).enumerate() {
+                            bar.escribir64(destino + k * 8, u64::from_le_bytes(<[u8; 8]>::try_from(trozo).unwrap_or_default()));
                         }
                         self.avanzar();
                         linea = [0; MAX_LINEA];
