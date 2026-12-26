@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use controlador::{Con, Fallo};
 use nv::canal::Adjunto;
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error};
@@ -17,8 +18,15 @@ pub mod operacion {
     pub const ESTADO: u32 = 1;
     /// Una orden: `<familia> <orden…>`; `<familia> ayuda` las lista.
     pub const ORDEN: u32 = 2;
-    /// Otra conexión: el canal va adjunto.
+    /// Otra conexión: el canal va adjunto. Con clases de periférico en el texto
+    /// (`serie fido`), la nueva queda limitada a ellas.
     pub const CONECTAR: u32 = 3;
+    /// Los periféricos que hay, uno por línea (`periferico::Entrada`).
+    pub const PERIFERICOS: u32 = 4;
+    /// Abrir el periférico que dice el texto; el canal va adjunto.
+    pub const ABRIR: u32 = 5;
+    /// Avisar por el canal adjunto cada periférico que aparece o se va.
+    pub const SUSCRIBIR: u32 = 6;
 }
 
 /// Bytes de texto de una respuesta como mucho.
@@ -60,6 +68,19 @@ impl Cliente {
         let (estado, texto) = m.datos.split_first_chunk::<4>().ok_or(Error::FormatoInvalido)?;
         nv::interfaz::resultado(i64::from(i32::from_le_bytes(*estado)))?;
         Ok(String::from(String::from_utf8_lossy(texto)))
+    }
+
+    /// Como `llamar`, con el texto del error del servicio.
+    pub(crate) fn pedir(&self, operacion: u32, texto: &str, adjunto: &[Adjunto<'_>]) -> Result<String, Fallo> {
+        let mut b = operacion.to_le_bytes().to_vec();
+        b.extend_from_slice(texto.as_bytes());
+        let m = self.canal.llamar_con_manijas(&b, adjunto, plazo_en(PLAZO)).con("llamar a buses")?;
+        let (estado, texto) = m.datos.split_first_chunk::<4>().ok_or_else(|| Fallo::protocolo("buses contestó menos de 4 bytes"))?;
+        let texto = String::from(String::from_utf8_lossy(texto));
+        match nv::interfaz::resultado(i64::from(i32::from_le_bytes(*estado))) {
+            Ok(_) => Ok(texto),
+            Err(e) => Err(Fallo::sistema(&texto, e)),
+        }
     }
 
     pub fn estado(&self) -> Result<String, Error> {

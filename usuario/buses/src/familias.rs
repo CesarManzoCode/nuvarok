@@ -9,10 +9,11 @@ use alloc::vec::Vec;
 use administrador::Cliente as Administrador;
 use biblioteca as nv;
 use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::periferico::Clase;
 use controlador::gestor::VecinoPropio;
 use controlador::{Con, Fallo};
 use nv::interfaz::Paquete;
-use nv::{Canal, Puerto, Recurso, eprintln};
+use nv::{Canal, Error, Puerto, Recurso, eprintln};
 
 use crate::lineas::Lineas;
 use crate::protocolo::armar;
@@ -61,6 +62,10 @@ impl Responder {
         // Quien preguntó se pudo haber ido.
         let _ = self.canal.responder(self.id, &armar(0, texto));
     }
+
+    pub fn fallar(self, e: Error, texto: &str) {
+        let _ = self.canal.responder(self.id, &armar(-(e as i64) as i32, texto));
+    }
 }
 
 /// Cuántos aparatos se tuvieron que retomar o fallaron al despertar.
@@ -91,6 +96,19 @@ pub trait Hospedada {
     fn orden(&mut self, _linea: &str, responder: Responder) {
         responder.dar("esta familia no tiene órdenes");
     }
+    /// Una operación del protocolo que es de una familia (abrir un periférico).
+    /// `limite`: las clases que la conexión puede tocar, si está limitada. Con
+    /// `None` la atendió; si no es suya, devuelve lo que recibió.
+    fn pedido(
+        &mut self,
+        _operacion: u32,
+        _texto: &str,
+        canal: Option<Canal>,
+        _limite: Option<&[Clase]>,
+        responder: Responder,
+    ) -> Option<(Option<Canal>, Responder)> {
+        Some((canal, responder))
+    }
 }
 
 pub struct Alojada {
@@ -103,6 +121,8 @@ pub static FAMILIAS: &[Alojada] = &[
     Alojada { nombre: "buses", crear: crate::equipo::crear },
     Alojada { nombre: "usbc", crear: crate::enlace_usbc::crear },
     Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
+    // Detrás de `buses`: lo que cuelga de un bus duerme antes que él.
+    Alojada { nombre: "periferico", crear: crate::periferico::crear },
 ];
 
 /// Crea las que se puedan: una que falla no detiene a las otras.
