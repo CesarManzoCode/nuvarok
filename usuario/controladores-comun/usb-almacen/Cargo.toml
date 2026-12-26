@@ -1,0 +1,18 @@
+[package]
+name = "usb-almacen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Lo común de los dos módulos de almacenamiento USB (usb-masa y usb-uas):
+# Bulk-Only, las unidades sobre un transporte, los puentes ATA y sus rarezas.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../biblioteca" }
+controlador = { path = "../../controlador" }
+ata = { path = "../ata" }
+scsi = { path = "../scsi" }
