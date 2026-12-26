@@ -33,3 +33,27 @@ pub use descriptor::{Campo, Coleccion, Descriptor, TipoInforme};
 pub use dispositivo::{Dispositivo, Previo, Protocolo};
 pub use interprete::Datos;
 pub use rarezas::Validez;
+
+/// El transporte y la identidad de un aparato que llega por USB o publicado por
+/// Bluetooth, para los módulos con protocolo propio.
+pub fn abrir(
+    aparato: controlador::AparatoModulo,
+    avisos: controlador::Avisos,
+) -> Result<(alloc::boxed::Box<dyn Transporte>, Datos), controlador::Fallo> {
+    use alloc::boxed::Box;
+    match aparato {
+        controlador::AparatoModulo::Otro { bus, conexion } if bus == "bluetooth" => {
+            let canal = conexion
+                .downcast::<biblioteca::Canal>()
+                .map_err(|_| controlador::Fallo::protocolo("el aparato Bluetooth no llegó con su canal"))?;
+            let b = bluetooth::Bluetooth::abrir(*canal, avisos)?;
+            let datos = b.datos();
+            Ok((Box::new(b), datos))
+        }
+        otro => {
+            let u = usb::Usb::abrir(otro.usb()?, avisos)?;
+            let datos = u.datos();
+            Ok((Box::new(u), datos))
+        }
+    }
+}

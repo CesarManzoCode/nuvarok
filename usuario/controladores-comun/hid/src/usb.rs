@@ -133,6 +133,11 @@ impl Usb {
         })
     }
 
+    /// Las salidas van por `SET_REPORT` aunque haya punto de salida.
+    pub fn solo_por_control(&mut self) {
+        self.salida = None;
+    }
+
     /// El aparato de debajo, para lo que no es un informe.
     pub fn aparato(&self) -> &dyn AparatoUsb {
         &*self.aparato
