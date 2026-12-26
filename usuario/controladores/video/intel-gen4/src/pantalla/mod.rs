@@ -1,5 +1,6 @@
 //! La pantalla entera: qué conectores hay, qué está encendido y cómo se cambia.
 
+pub mod audio;
 pub mod conectores;
 pub mod dp;
 pub mod estado;
@@ -20,7 +21,8 @@ use controlador::familias::video::tipos::{
 };
 use controlador::{Causa, Fallo};
 use intel_pantalla::vbt::Vbt;
-use pantalla::canal_aux::Aux;
+use pantalla::canal_aux::{Aux, DdcPorAux};
+use pantalla::ddc;
 use pantalla::edid::Edid;
 use pantalla::enlace::{self, Capacidades, Enlace, Limites};
 
@@ -789,6 +791,42 @@ impl Pantalla {
         let i = self.conector(id)?;
         let p = self.conectores[i].panel.as_mut().ok_or_else(|| Fallo::no_soportado("el brillo de este conector"))?;
         p.fijar_brillo(&self.chip, regs, brillo)
+    }
+
+    /// Habla con el monitor por su I²C: por AUX en DisplayPort, por los pines
+    /// de DDC en lo demás.
+    pub fn i2c(&self, regs: &Mmio, id: u32, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
+        let c = &self.conectores[self.conector(id)?];
+        if c.salida.dp
+            && let Some(canal) = c.salida.aux
+        {
+            let mut aux = self.cables.aux(regs, canal);
+            return ddc::hablar(&mut DdcPorAux(&mut aux), direccion, escribir, leer);
+        }
+        let par = c.salida.par.ok_or_else(|| Fallo::no_soportado("hablar por I²C con este conector: el VBT no dice sus pines"))?;
+        ddc::hablar(&mut self.cables.gmbus(regs, par), direccion, escribir, leer)
+    }
+
+    /// Prepara el sonido por el cable de una pantalla encendida.
+    pub fn encender_audio(&self, regs: &Mmio, id: u32, eld: &[u8]) -> Result<(), Fallo> {
+        let i = self.conector(id)?;
+        let p = self.puesta(i)?;
+        audio::encender(&self.chip, regs, &self.conectores[i].salida, p.tuberia, p.trans, p.modo.reloj_khz, eld)
+    }
+
+    pub fn apagar_audio(&self, regs: &Mmio, id: u32) {
+        let Ok(i) = self.conector(id) else { return };
+        if let Some(p) = &self.puestas[i] {
+            audio::apagar(&self.chip, regs, &self.conectores[i].salida, p.tuberia, p.trans);
+        }
+    }
+
+    /// Manda el paquete AVI por una salida HDMI encendida; en las demás no hace nada.
+    pub fn enviar_avi(&self, regs: &Mmio, id: u32, paquete: &[u8; 32]) {
+        let Ok(i) = self.conector(id) else { return };
+        if let Some(p) = &self.puestas[i] {
+            audio::avi(&self.chip, regs, &self.conectores[i].salida, p.tuberia, p.trans, paquete);
+        }
     }
 
     /// El primer panel, para los pedidos de brillo del firmware.

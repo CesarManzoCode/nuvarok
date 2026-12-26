@@ -186,8 +186,8 @@ impl Ggtt {
 
     /// Busca de arriba hacia abajo un hueco de `largo` bytes. La última página
     /// queda libre: la gráfica puede leer de más.
-    fn buscar(&self, largo: u64) -> Option<u64> {
-        let mut techo = self.bytes() - PAGINA;
+    fn buscar(&self, largo: u64, tope: u64) -> Option<u64> {
+        let mut techo = (self.bytes() - PAGINA).min(tope);
         for (&inicio, &n) in self.ocupado.iter().rev() {
             let fin = inicio.saturating_add(n);
             let base = techo.checked_sub(largo)? & !(ALINEACION - 1);
@@ -205,11 +205,25 @@ impl Ggtt {
     pub fn mapear(&mut self, regs: &Mmio, paginas: &[u64]) -> Result<u64, Fallo> {
         let largo = paginas.len() as u64 * PAGINA;
         let base = self
-            .buscar(largo)
+            .buscar(largo, u64::MAX)
             .ok_or_else(|| Fallo::sistema("no queda lugar en la GGTT", nv::Error::SinMemoria))?;
         self.ocupado.insert(base, largo);
         self.escribir_paginas(regs, base, paginas);
         Ok(base)
+    }
+
+    /// Como `mapear`, pero entera por debajo de `tope` si cabe: lo que cae en
+    /// la apertura del BAR 2 lo puede dibujar el procesador (y el núcleo).
+    pub fn mapear_bajo(&mut self, regs: &Mmio, paginas: &[u64], tope: u64) -> Result<u64, Fallo> {
+        let largo = paginas.len() as u64 * PAGINA;
+        match self.buscar(largo, tope) {
+            Some(base) => {
+                self.ocupado.insert(base, largo);
+                self.escribir_paginas(regs, base, paginas);
+                Ok(base)
+            }
+            None => self.mapear(regs, paginas),
+        }
     }
 
     pub fn escribir_paginas(&self, regs: &Mmio, base: u64, paginas: &[u64]) {
@@ -278,6 +292,8 @@ impl Drop for Bufer {
 
 pub struct Bufers {
     pub ggtt: Ggtt,
+    /// Cuánto de la GGTT ve el procesador por el BAR 2.
+    apertura: u64,
     dma: Dma,
     mapa: BTreeMap<u32, Bufer>,
     siguiente: u32,
@@ -288,8 +304,8 @@ fn argumento(que: alloc::string::String) -> Fallo {
 }
 
 impl Bufers {
-    pub fn nuevos(ggtt: Ggtt, dma: Dma) -> Bufers {
-        Bufers { ggtt, dma, mapa: BTreeMap::new(), siguiente: 1 }
+    pub fn nuevos(ggtt: Ggtt, dma: Dma, apertura: u64) -> Bufers {
+        Bufers { ggtt, apertura, dma, mapa: BTreeMap::new(), siguiente: 1 }
     }
 
     pub fn dar(&self, id: u32) -> Result<&Bufer, Fallo> {
@@ -362,7 +378,11 @@ impl Bufers {
             }
         }
         dma::publicar();
-        let direccion = self.ggtt.mapear(regs, &paginas)?;
+        // Las imágenes, a la vista del procesador; lo del módulo, arriba.
+        let direccion = match forma {
+            Some(_) => self.ggtt.mapear_bajo(regs, &paginas, self.apertura)?,
+            None => self.ggtt.mapear(regs, &paginas)?,
+        };
         self.siguiente = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
         let bufer =
             Bufer { direccion, bytes, paso, forma, paginas, memoria, _fijada: fijada, propio, mapa: None };
