@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
 use mediatek_wifi::registros::Bus;
+use mediatek_wifi::tablas::MEDIATEK;
 use mediatek_wifi::{tasas, trama};
 
 use crate::chip::{Chip, ESTACIONES, FILTRO, Par, Recorrido, Vif, ahora};
@@ -560,18 +561,15 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         self.listo()?;
         let tid = usize::from(tid & 7);
         let p = self.pares.iter_mut().find(|p| p.datos.id == estacion).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "la estación no está puesta"))?;
-        // El bit de «agregación al recibir» de ese TID en la fila.
-        let registro = r::WCID_ADDR_BASE + u32::from(p.fila) * 8 + 4;
-        let bit = 1u32 << (16 + tid);
         let siguiente = (p.secuencia[tid] + 1) & 0xfff;
         Ok(match accion {
             AccionBa::PrepararEnvio => siguiente,
             AccionBa::RecibirDesde { ventana, .. } => {
-                self.m.poner(registro, bit);
+                MEDIATEK.agregar_al_recibir(&mut self.m, p.fila, tid as u8, true);
                 ventana.min(64)
             }
             AccionBa::DejarDeRecibir => {
-                self.m.quitar(registro, bit);
+                MEDIATEK.agregar_al_recibir(&mut self.m, p.fila, tid as u8, false);
                 0
             }
             AccionBa::Enviar { ventana, .. } => {

@@ -21,6 +21,7 @@ pub mod connac;
 pub mod mcu;
 pub mod pcie;
 pub mod registros;
+pub mod tablas;
 pub mod tasas;
 pub mod trama;
 pub mod usb;

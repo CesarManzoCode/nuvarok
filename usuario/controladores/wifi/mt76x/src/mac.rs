@@ -3,27 +3,38 @@
 
 use alloc::vec::Vec;
 
-use controlador::familias::wifi::{Ancho, Banda, Cifrado, Mac, TASAS_LEGADAS, Tasa, Trama, recibida};
+use controlador::familias::wifi::{Ancho, Banda, TASAS_LEGADAS, Tasa, Trama, recibida};
 use mediatek_wifi::bytes;
 use mediatek_wifi::registros::Bus;
+use mediatek_wifi::tablas::MEDIATEK;
 use mediatek_wifi::trama::Cabecera;
 
 use crate::eeprom::Recepcion;
 use crate::regs as r;
 
-/// Filas de la tabla de estaciones.
-pub const FILAS: u16 = 128;
-/// La fila de «ninguna».
-pub const SIN_FILA: u8 = 0xff;
 pub const TXWI: usize = 20;
 pub const RXWI: usize = 32;
+/// Las tablas del chip.
+pub use mediatek_wifi::tablas::{ClaveChip, SIN_FILA, codigo_de_cifrado, fila_de_grupo};
+
+pub fn poner_fila(bus: &mut dyn Bus, fila: u8, bss: u8, mac: &[u8; 6]) {
+    MEDIATEK.poner_fila(bus, fila, bss, mac);
+}
+
+pub fn retener_fila(bus: &mut dyn Bus, fila: u8, si: bool) {
+    MEDIATEK.retener_fila(bus, fila, si);
+}
+
+pub fn clave_de_fila(bus: &mut dyn Bus, fila: u8, clave: Option<&ClaveChip<'_>>) {
+    MEDIATEK.clave_de_fila(bus, fila, clave);
+}
+
+pub fn clave_compartida(bus: &mut dyn Bus, bss: u8, indice: u8, codigo: u32, material: &[u8; 32]) {
+    MEDIATEK.clave_compartida(bus, bss, indice, codigo, material);
+}
+
 /// Donde empieza la memoria de balizas.
 pub const BALIZAS: u32 = 0xc000;
-
-/// La fila de grupo de la interfaz de índice `n`.
-pub fn fila_de_grupo(n: u8) -> u8 {
-    254 - (n & 7)
-}
 
 /// Protección por defecto: (registro, valor).
 const PROTECCION: [(u32, u32); 6] = [
@@ -99,97 +110,6 @@ pub fn valores_iniciales(bus: &mut dyn Bus) {
     for (registro, valor) in INICIALES.into_iter().chain(PROTECCION) {
         bus.escribir(registro, valor);
     }
-}
-
-fn escribir_bytes(bus: &mut dyn Bus, registro: u32, datos: &[u8]) {
-    for (i, c) in datos.chunks(4).enumerate() {
-        let mut p = [0u8; 4];
-        p[..c.len()].copy_from_slice(c);
-        bus.escribir(registro + (i * 4) as u32, u32::from_le_bytes(p));
-    }
-}
-
-/// Prepara una fila: a qué interfaz pertenece y la MAC (ceros: libre).
-pub fn poner_fila(bus: &mut dyn Bus, fila: u8, bss: u8, mac: &Mac) {
-    let atributo = u32::from(bss & 7) << 4 | u32::from(bss & 8 != 0) << 11;
-    bus.escribir(r::WCID_ATTR_BASE + u32::from(fila) * 4, atributo);
-    if u16::from(fila) >= FILAS {
-        return;
-    }
-    let mut d = [0u8; 8];
-    d[..6].copy_from_slice(mac);
-    escribir_bytes(bus, r::WCID_ADDR_BASE + u32::from(fila) * 8, &d);
-}
-
-/// Retiene (o suelta) lo que va a una estación que duerme.
-pub fn retener_fila(bus: &mut dyn Bus, fila: u8, si: bool) {
-    let registro = r::WCID_DROP_BASE + u32::from(fila >> 5) * 4;
-    let bit = 1u32 << (fila % 32);
-    if si {
-        bus.poner(registro, bit);
-    } else {
-        bus.quitar(registro, bit);
-    }
-}
-
-/// El número del chip de cada cifrado que hace solo.
-pub fn codigo_de_cifrado(c: Cifrado) -> Option<u32> {
-    match c {
-        Cifrado::Wep40 => Some(1),
-        Cifrado::Wep104 => Some(2),
-        Cifrado::Tkip => Some(3),
-        Cifrado::Ccmp128 => Some(4),
-        _ => None,
-    }
-}
-
-/// Lo que el chip necesita para una clave.
-pub struct ClaveChip<'a> {
-    pub codigo: u32,
-    pub indice: u8,
-    pub de_pareja: bool,
-    pub material: &'a [u8; 32],
-    /// El número de paquete con que empieza.
-    pub pn: u64,
-}
-
-/// La clave y su IV en la fila de una estación (o quitarlas).
-pub fn clave_de_fila(bus: &mut dyn Bus, fila: u8, clave: Option<&ClaveChip<'_>>) {
-    let fila = u32::from(fila);
-    let atributo = r::WCID_ATTR_BASE + fila * 4;
-    let mut iv = [0u8; 8];
-    let material = clave.map(|c| *c.material).unwrap_or([0; 32]);
-    escribir_bytes(bus, r::WCID_KEY_BASE + fila * 32, &material);
-    let codigo = clave.map(|c| c.codigo).unwrap_or(0);
-    bus.cambiar(atributo, 0xe, codigo << 1);
-    if let Some(c) = clave {
-        bus.cambiar(atributo, 1, u32::from(c.de_pareja));
-        iv[3] = c.indice << 6;
-        if c.codigo >= 3 {
-            iv[3] |= 0x20;
-            iv[4..8].copy_from_slice(&((c.pn >> 16) as u32).to_le_bytes());
-        }
-        if c.codigo == 3 {
-            iv[0] = (c.pn >> 8) as u8;
-            iv[1] = (iv[0] | 0x20) & 0x7f;
-            iv[2] = c.pn as u8;
-        } else if c.codigo >= 4 {
-            iv[..2].copy_from_slice(&(c.pn as u16).to_le_bytes());
-        }
-    }
-    escribir_bytes(bus, r::WCID_IV_BASE + fila * 8, &iv);
-}
-
-/// La clave de grupo compartida de una interfaz.
-pub fn clave_compartida(bus: &mut dyn Bus, bss: u8, indice: u8, codigo: u32, material: &[u8; 32]) {
-    let banco = u32::from(bss >> 3);
-    let modo = r::SKEY_MODE_BASE_0 + u32::from(bss / 2) * 4;
-    let modo = if banco != 0 { r::SKEY_MODE_BASE_1 + u32::from((bss & 7) / 2) * 4 } else { modo };
-    let corrimiento = 4 * (u32::from(indice) + 4 * u32::from(bss & 1));
-    bus.cambiar(modo, 0xf << corrimiento, codigo << corrimiento);
-    let base = if banco != 0 { r::SKEY_BASE_1 } else { r::SKEY_BASE_0 };
-    let base = base + (4 * u32::from(bss & 7) + u32::from(indice)) * 32;
-    escribir_bytes(bus, base, material);
 }
 
 /// El valor de tasa del TXWI.
