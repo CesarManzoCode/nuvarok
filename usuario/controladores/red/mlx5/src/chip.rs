@@ -76,6 +76,7 @@ fn nombre_chip(id: u16) -> &'static str {
         0xa2d3 => "BlueField (función virtual)",
         0xa2d6 => "BlueField-2 (ConnectX-6 Dx)",
         0xa2dc => "BlueField-3 (ConnectX-7)",
+        0xa2df => "BlueField-4 (ConnectX-8)",
         _ => "ConnectX",
     }
 }
@@ -160,6 +161,8 @@ pub struct Mlx5 {
     sin_buffer: u64,
     vida: u32,
     sin_cambiar: u32,
+    /// Ya se contó el aviso de salud que está puesto.
+    salud_avisada: bool,
     reinicios: Reinicios,
     vueltas: u32,
     pub ausente: bool,
@@ -231,6 +234,7 @@ impl Mlx5 {
             sin_buffer: 0,
             vida: 0,
             sin_cambiar: 0,
+            salud_avisada: false,
             reinicios: Reinicios::default(),
             vueltas: 0,
             ausente: false,
@@ -824,8 +828,16 @@ impl Mlx5 {
             if arranque::interfaz_apagada(&a.fw.regs) {
                 falla = Some(String::from("el aparato apagó la interfaz del NIC"));
             }
-            if let Some(s) = arranque::salud(&a.fw.regs) {
-                falla = Some(format!("el firmware declaró un fallo: {}", s));
+            match arranque::salud(&a.fw.regs) {
+                Some(s) if arranque::pide_reinicio(&a.fw.regs) => {
+                    falla = Some(format!("el firmware declaró un fallo: {}", s));
+                }
+                Some(s) if !self.salud_avisada => {
+                    self.salud_avisada = true;
+                    self.diario.avisar(format!("aviso de salud del firmware: {}", s));
+                }
+                Some(_) => {}
+                None => self.salud_avisada = false,
             }
             if a.fw.cola.rota {
                 falla = Some(String::from("una orden quedó sin respuesta"));
@@ -1002,8 +1014,13 @@ impl Mlx5 {
             return Err(Fallo::no_soportado("tantas VLAN a la vez"));
         }
         let anterior = core::mem::replace(&mut self.vlan, lista);
+        self.aplicar_vlan(anterior.is_some()).inspect_err(|_| self.vlan = anterior)
+    }
+
+    /// Con `self.vlan` ya puesta: el quitado de la etiqueta y las tablas.
+    fn aplicar_vlan(&mut self, filtraba: bool) -> Result<(), Fallo> {
         let quitar = self.vlan.is_some();
-        if quitar != anterior.is_some() {
+        if quitar != filtraba {
             let Some(a) = &mut self.activo else { return Err(Fallo::ausente("cambiar las VLAN")) };
             for c in &a.canales {
                 objetos::quitar_vlan_rq(&mut a.fw, c.rq.numero, quitar)?;

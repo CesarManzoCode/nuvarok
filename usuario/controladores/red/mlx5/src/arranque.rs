@@ -46,7 +46,8 @@ pub fn version(regs: &Registros) -> (u32, u32, u32) {
 /// `true` si el aparato dice que la interfaz del NIC está apagada: pasó algo
 /// grave.
 pub fn interfaz_apagada(regs: &Registros) -> bool {
-    leer(regs, COLA_BAJA) >> 8 & 3 == 1
+    // Bits 10:8: 0 entera, 1 apagada, 2 sin memoria propia, 7 reinicio.
+    matches!(leer(regs, COLA_BAJA) >> 8 & 7, 1 | 7)
 }
 
 /// El motivo que dejó el firmware en su búfer de salud, si pide reinicio o hay
@@ -71,6 +72,13 @@ pub fn salud(regs: &Registros) -> Option<alloc::string::String> {
         leer(regs, SALUD + 0x30),
         leer(regs, SALUD + 0x34)
     ))
+}
+
+/// El firmware pide que se reinicie la función: deja un síndrome y el bit de
+/// pedido. Un síndrome sin ese bit es solo un aviso.
+pub fn pide_reinicio(regs: &Registros) -> bool {
+    let indices = leer(regs, SALUD + 0x3c);
+    indices != u32::MAX && indices >> 16 & 0xff != 0 && leer(regs, SALUD + 0x38) >> 31 != 0
 }
 
 fn esperar_firmware(regs: &Registros, plazo: u64) -> Result<(), Fallo> {

@@ -56,6 +56,7 @@ controlador::modulo! {
         Regla::pci(0x15b3, 0xa2d3),
         Regla::pci(0x15b3, 0xa2d6),
         Regla::pci(0x15b3, 0xa2dc),
+        Regla::pci(0x15b3, 0xa2df),
     ],
     firmware: &[],
     iniciar: iniciar,

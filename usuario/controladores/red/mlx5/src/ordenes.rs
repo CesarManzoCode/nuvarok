@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use controlador::pci::{Coherente, Dma, Registros, dma};
 use controlador::{Causa, Fallo};
 
-use crate::campos::be32;
+use crate::campos::{be32, bytes as poner_bytes};
 
 pub const RANURA_ORDENES: usize = 0;
 pub const RANURA_PAGINAS: usize = 1;
@@ -96,7 +96,8 @@ fn texto_estado(e: u8) -> &'static str {
         0x0a => "índice inválido",
         0x0f => "sin recursos",
         0x10 => "estado del recurso inválido",
-        0x40 => "tamaño inválido",
+        0x30 => "paquete inválido",
+        0x40 => "quedan terminaciones sin recoger",
         0x50 => "largo de entrada inválido",
         0x51 => "largo de salida inválido",
         _ => "estado desconocido",
@@ -208,14 +209,20 @@ impl ColaOrdenes {
         }
         let salida_bus = Self::encadenar(&r.salida, r.largo - EN_LINEA, testigo);
 
-        self.pagina.poner_cero(en, ENTRADA);
-        self.pagina.escribir(en, TRANSPORTE_PCI);
-        self.pagina.escribir(en + 0x04, (entrada.len() as u32).to_be());
-        self.pagina.escribir(en + 0x08, entrada_bus.to_be());
-        self.pagina.copiar_a(en + 0x10, &entrada[..entrada.len().min(EN_LINEA)]);
-        self.pagina.escribir(en + 0x30, salida_bus.to_be());
-        self.pagina.escribir(en + 0x38, (r.largo as u32).to_be());
-        self.pagina.escribir(en + 0x3c, testigo);
+        let mut e = [0u8; ENTRADA];
+        poner_bytes(&mut e, 0x00, &[TRANSPORTE_PCI]);
+        poner_bytes(&mut e, 0x04, &(entrada.len() as u32).to_be_bytes());
+        poner_bytes(&mut e, 0x08, &entrada_bus.to_be_bytes());
+        poner_bytes(&mut e, 0x10, &entrada[..entrada.len().min(EN_LINEA)]);
+        poner_bytes(&mut e, 0x30, &salida_bus.to_be_bytes());
+        poner_bytes(&mut e, 0x38, &(r.largo as u32).to_be_bytes());
+        poner_bytes(&mut e, 0x3c, &[testigo]);
+        // La firma: el XOR de la entrada entera, ya con el bit del hardware, da
+        // 0xff.
+        poner_bytes(&mut e, 0x3f, &[1]);
+        let firma = !e.iter().fold(0u8, |a, b| a ^ b);
+        poner_bytes(&mut e, 0x3d, &[firma]);
+        self.pagina.copiar_a(en, &e[..ENTRADA - 1]);
         dma::publicar();
         // Del hardware: el bit 0 del último byte.
         self.pagina.escribir(en + 0x3f, 1u8);
