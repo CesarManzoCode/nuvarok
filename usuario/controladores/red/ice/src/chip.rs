@@ -42,8 +42,12 @@ const CAUSA_HMC: u32 = 1 << 26;
 /// Activar, limpiar la pendiente y no tocar la moderación.
 const HABILITAR: u32 = 1 | 1 << 1 | 3 << 3;
 const CAUSA_ACTIVA: u32 = 1 << 30;
-/// Moderación, en pasos de 2 µs.
-const ITR: u32 = 25;
+/// Espera entre interrupciones de un vector, en µs.
+const MODERACION_US: u32 = 50;
+/// Los bits 30 y 31 dicen el ancho de banda con que arrancó el chip; con 25G el
+/// ITR cuenta en pasos de 4 µs, y con 50G o más, de 2 µs.
+const GL_PWR_MODE_CTL: usize = 0xb820c;
+const ANCHO_25G: u32 = 3;
 
 fn dyn_ctl(vector: u32) -> usize {
     0x160000 + vector as usize * 4
@@ -430,7 +434,8 @@ impl Chip for Serie800 {
             r.escribir32(0x150000 + usize::from(q) * 4, vector | CAUSA_ACTIVA);
             r.escribir32(0x140000 + usize::from(q) * 4, vector | CAUSA_ACTIVA);
         }
-        r.escribir32(0x154000 + vector as usize * 4, ITR);
+        let paso = if r.leer32(GL_PWR_MODE_CTL) >> 30 == ANCHO_25G { 4 } else { 2 };
+            r.escribir32(0x154000 + vector as usize * 4, MODERACION_US / paso);
         r.escribir32(OICR_ENA, 0);
         let _ = r.leer32(OICR);
         r.escribir32(OICR_ENA, CAUSA_MALICIOSO | CAUSA_GLOBAL | CAUSA_PCI | CAUSA_HMC);
@@ -526,7 +531,7 @@ impl Chip for Serie800 {
         if !self.enlace.arriba {
             return EstadoEnlace::default();
         }
-        let velocidad = (0..VELOCIDADES.len()).find(|&i| self.enlace.velocidad & 1 << i != 0).map_or(0, |i| VELOCIDADES[i]);
+        let velocidad = (0..VELOCIDADES.len()).find(|&i| self.enlace.velocidad >> i & 1 != 0).map_or(0, |i| VELOCIDADES[i]);
         EstadoEnlace { arriba: true, velocidad, duplex: 2 }
     }
 

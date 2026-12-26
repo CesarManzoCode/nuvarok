@@ -339,7 +339,7 @@ impl Virtual {
                         [2500, 100, 1000, 10_000, 40_000, 20_000, 25_000, 5000]
                             .iter()
                             .enumerate()
-                            .find(|(i, _)| velocidad & 1 << *i != 0)
+                            .find(|(i, _)| velocidad >> *i & 1 != 0)
                             .map_or(0, |(_, &v)| v)
                     };
                     self.enlace = EstadoEnlace {

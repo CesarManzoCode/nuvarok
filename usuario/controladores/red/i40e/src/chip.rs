@@ -379,8 +379,10 @@ impl Chip for Serie700 {
 
     fn nombre(&self) -> String {
         let n = match self.id {
-            0x1572 | 0x1581 | 0x1585 | 0x1586 | 0x1589 | 0x15ff | 0x104e | 0x104f | 0x101f | 0x0dd2 => "X710",
-            0x1580 | 0x1583 | 0x1584 | 0x1587 | 0x1588 => "XL710",
+            0x1586 | 0x1589 | 0x15ff | 0x101f | 0x0dd2 => "X710 de cobre",
+            0x1572 | 0x1580 | 0x1581 | 0x104e | 0x104f => "X710/XL710 10G",
+            0x1583..=0x1585 => "XL710 40G",
+            0x1587 | 0x1588 => "XL710 20G",
             0x158a | 0x158b | 0x0d58 => "XXV710",
             0x0cf8 => "X710 N3000",
             _ => "X722",
@@ -389,7 +391,7 @@ impl Chip for Serie700 {
     }
 
     fn capacidades(&self) -> Capacidades {
-        let v = VELOCIDADES.iter().filter(|(b, _, _)| self.velocidades & b != 0).fold(0, |a, (_, f, _)| a | f);
+        let v = VELOCIDADES.iter().filter(|(b, _, _)| self.velocidades & b != 0).fold(0u32, |a, (_, f, _)| a | *f);
         Capacidades {
             mtu_maximo: MTU_MAXIMO,
             suma_envio: true,
@@ -549,7 +551,7 @@ impl Chip for Serie700 {
     fn negociar(&mut self, como: Negociar, _diario: &mut Diario) -> Result<(), Fallo> {
         let bits = match como {
             Negociar::Todo => 0xff,
-            Negociar::Solo(v) => VELOCIDADES.iter().filter(|(_, f, _)| v & f != 0).fold(0, |a, (b, _, _)| a | b),
+            Negociar::Solo(v) => VELOCIDADES.iter().filter(|(_, f, _)| v & f != 0).fold(0u8, |a, (b, _, _)| a | *b),
             Negociar::Fijo(..) => return Err(Fallo::no_soportado("fijar la velocidad sin autonegociar")),
         };
         self.admin.negociar(&self.regs, bits)
