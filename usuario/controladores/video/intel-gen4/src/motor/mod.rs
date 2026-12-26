@@ -22,7 +22,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::tiempo::{Duracion, Instante};
-use controlador::familias::video::tipos::{EstadoTrabajo, Motor, Perfil};
+use controlador::familias::video::tipos::{EstadoTrabajo, FIN_CLIENTE, INICIO_CLIENTE, Motor, Perfil};
 use controlador::{Causa, Fallo, espera};
 
 use crate::chip::{Chip, Plataforma};
@@ -35,7 +35,7 @@ use ordenes::{Clase, FIN_DE_LOTE, NADA};
 use ppgtt::Ppgtt;
 
 /// Plazo para un trabajo que se espera y para que haya sitio en el anillo.
-const PLAZO_US: u64 = 5_000_000;
+pub const PLAZO_US: u64 = 5_000_000;
 /// Sin moverse este tiempo, el motor está colgado.
 const SIN_AVANZAR: Duracion = Duracion::desde_ms(3_000);
 /// Ni moviéndose puede tardar más que esto.
@@ -134,6 +134,8 @@ pub struct Motores {
     /// Búfer de paso para copias que se solapan.
     paso: Option<(u32, u64, u64)>,
     notas: Vec<String>,
+    /// Qué búfer hay en cada dirección de cada cliente.
+    mapas: BTreeMap<(u32, u64), u32>,
     /// En G45 el reinicio va por la configuración PCI: lo hace el controlador.
     falta_reinicio_pci: bool,
 }
@@ -187,6 +189,7 @@ impl Motores {
             fallidos: BTreeMap::new(),
             paso: None,
             notas,
+            mapas: BTreeMap::new(),
             falta_reinicio_pci: false,
         };
         m.preparar(regs)?;
@@ -606,6 +609,7 @@ impl Motores {
         if let Some(c) = self.contextos.remove(&id) {
             c.soltar(regs, bufers);
         }
+        self.mapas.retain(|&(cliente, _), _| cliente != id);
         Ok(())
     }
 
@@ -624,7 +628,18 @@ impl Motores {
     ) -> Result<(), Fallo> {
         let b = bufers.dar(bufer)?;
         let paginas = &b.paginas;
-        self.espacio(cliente)?.mapear(regs, bufers, direccion, paginas, escribir)
+        let largo = paginas.len() as u64 * PAGINA;
+        if direccion < INICIO_CLIENTE || direccion.checked_add(largo).is_none_or(|f| f > FIN_CLIENTE) {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("{:#x} está fuera de lo que puede usar un programa", direccion)));
+        }
+        self.espacio(cliente)?.mapear(regs, bufers, direccion, paginas, escribir)?;
+        self.mapas.insert((cliente, direccion), bufer);
+        Ok(())
+    }
+
+    /// Si algún cliente tiene mapeado el búfer: su memoria no se puede soltar.
+    pub fn usa(&self, bufer: u32) -> bool {
+        self.mapas.values().any(|&b| b == bufer)
     }
 
     pub fn desmapear(&mut self, regs: &Mmio, bufers: &Bufers, cliente: u32, direccion: u64) -> Result<(), Fallo> {
@@ -637,7 +652,9 @@ impl Motores {
         for t in suyos {
             let _ = self.esperar(regs, t, PLAZO_US);
         }
-        self.espacio(cliente)?.desmapear(regs, bufers, direccion)
+        self.espacio(cliente)?.desmapear(regs, bufers, direccion)?;
+        self.mapas.remove(&(cliente, direccion));
+        Ok(())
     }
 
     /// Órdenes de un cliente: van en un lote suyo sin privilegios, que no
@@ -675,6 +692,34 @@ impl Motores {
         if let Err(f) = self.terminar(regs) {
             notas.push(format!("FALLO al suspender los motores: {}", f));
         }
+        self.energia.desactivar(regs);
+        notas
+    }
+
+    /// Antes de soltar la memoria: deja terminar, para los anillos y, desde
+    /// gen 6, reinicia cada motor para que no guarde nada después.
+    pub fn detener(&mut self, regs: &Mmio) -> Vec<String> {
+        let mut notas = Vec::new();
+        if let Err(f) = self.terminar(regs) {
+            notas.push(format!("FALLO al detener los motores: {}", f));
+        }
+        if let Err(f) = self.energia.tomar(regs) {
+            notas.push(format!("FALLO al detener los motores: {}", f));
+            return notas;
+        }
+        for i in 0..self.motores.len() {
+            let Some((clase, base)) = self.motores.get(i).map(|m| (m.clase, m.base)) else { continue };
+            if self.chip.generacion() < 8 {
+                self.energia.escribir(regs, base + RING_MI_MODE, poner(PARAR_ANILLO));
+                self.energia.escribir(regs, base + RING_CONTROL, 0);
+            }
+            if self.chip.generacion() >= 6
+                && let Err(f) = self.reiniciar_hardware(regs, clase, base)
+            {
+                notas.push(format!("FALLO al detener un motor: {}", f));
+            }
+        }
+        self.energia.dejar(regs);
         self.energia.desactivar(regs);
         notas
     }

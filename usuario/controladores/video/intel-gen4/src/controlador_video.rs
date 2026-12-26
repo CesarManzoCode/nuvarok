@@ -24,6 +24,7 @@ use pantalla::infoframe;
 use crate::chip::{self, Chip};
 use crate::memoria::{Bufers, FORMATOS, Ggtt, LADO_MAXIMO};
 use crate::mmio::Mmio;
+use crate::motor::{Motores, PLAZO_US};
 use crate::pantalla::{Pantalla, planos};
 
 /// Registros de configuración PCI.
@@ -44,6 +45,10 @@ struct Intel {
     origen_vbt: String,
     /// Conectores con el sonido puesto.
     con_sonido: Vec<u32>,
+    /// Sin motores la pantalla funciona igual.
+    motores: Result<Motores, Fallo>,
+    /// Búferes ya destruidos que algún cliente todavía tiene mapeados.
+    retenidos: Vec<u32>,
 }
 
 fn abrir(aparato: Aparato, recursos: &[(String, nv::Recurso)], mut diario: Diario) -> Result<Intel, Fallo> {
@@ -104,6 +109,14 @@ fn abrir(aparato: Aparato, recursos: &[(String, nv::Recurso)], mut diario: Diari
     for (direccion, largo) in pantalla.superficies_del_firmware() {
         bufers.ggtt.apartar(direccion, largo);
     }
+    let mut notas_motores = Vec::new();
+    let motores = Motores::abrir(chip, &regs, &mut bufers, &mut notas_motores);
+    for n in &notas_motores {
+        diario.anotar(format!("motores: {}", n));
+    }
+    if let Err(f) = &motores {
+        diario.avisar(format!("FALLO motores (sigue la pantalla sola): {}", f));
+    }
     if let Some(o) = &opregion {
         o.listo();
     }
@@ -120,6 +133,8 @@ fn abrir(aparato: Aparato, recursos: &[(String, nv::Recurso)], mut diario: Diari
         notas,
         origen_vbt,
         con_sonido: Vec::new(),
+        motores,
+        retenidos: Vec::new(),
     })
 }
 
@@ -129,6 +144,33 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
 }
 
 impl Intel {
+    /// Los motores, con lo que necesitan para trabajar.
+    fn motores(&mut self) -> Result<(&mut Motores, &Mmio, &mut Bufers), Fallo> {
+        match &mut self.motores {
+            Ok(m) => Ok((m, &self.regs, &mut self.bufers)),
+            Err(f) => Err(f.clone()),
+        }
+    }
+
+    /// El reinicio de G45 necesita la configuración PCI.
+    fn reinicio_pendiente(&mut self) -> Result<(), Fallo> {
+        match &mut self.motores {
+            Ok(m) => m.reiniciar_por_pci(&self.regs, &self.aparato),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Suelta los búferes retenidos que ya nadie tiene mapeados.
+    fn soltar_retenidos(&mut self) -> Result<(), Fallo> {
+        let Ok(m) = &self.motores else { return Ok(()) };
+        let (usados, libres): (Vec<u32>, Vec<u32>) = core::mem::take(&mut self.retenidos).into_iter().partition(|&b| m.usa(b));
+        self.retenidos = usados;
+        for b in libres {
+            self.bufers.destruir(&self.regs, b)?;
+        }
+        Ok(())
+    }
+
     /// El paquete AVI de cada HDMI que se acaba de encender.
     fn paquetes(&self, cambios: &[CambioPantalla]) {
         for c in cambios {
@@ -176,6 +218,11 @@ fn comprobacion(parte: &str, nombre: &str, resultado: Result<String, Fallo>) -> 
 impl Drop for Intel {
     /// Vuelve a la imagen del firmware antes de soltar sus búferes.
     fn drop(&mut self) {
+        if let Ok(m) = &mut self.motores {
+            for n in m.detener(&self.regs) {
+                nv::eprintln!("video: {}", n);
+            }
+        }
         for f in self.pantalla.restaurar(&self.regs) {
             nv::eprintln!("video: al soltar la gráfica: {}", f);
         }
@@ -208,6 +255,13 @@ impl Comun for Intel {
             self.apertura.as_ref().map_or(0, |a| a.1 >> 20)
         ));
         s.push_str(&self.pantalla.informe(&self.regs));
+        match &self.motores {
+            Ok(m) => {
+                s.push('\n');
+                s.push_str(&m.describir());
+            }
+            Err(f) => s.push_str(&format!("\nmotores: {}", f)),
+        }
         for n in &self.notas {
             s.push_str(&format!("\nfirmware: {}", n));
         }
@@ -227,17 +281,26 @@ impl Comun for Intel {
         for id in core::mem::take(&mut self.con_sonido) {
             self.pantalla.apagar_audio(&self.regs, id);
         }
+        let notas = match &mut self.motores {
+            Ok(m) => m.suspender(&self.regs),
+            Err(_) => Vec::new(),
+        };
         if let Some(o) = &self.opregion {
             o.no_listo();
         }
-        Vec::new()
+        notas
     }
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         self.aparato.bus_maestro(true).map_err(|e| Fallo::sistema("AparatoBusMaestro", e))?;
         self.bufers.reanudar(&self.chip, &self.regs);
-        let notas =
+        let mut notas: Vec<String> =
             self.pantalla.reanudar(&self.regs).into_iter().map(|f| format!("FALLO al reanudar la pantalla: {}", f)).collect();
+        if let Ok(m) = &mut self.motores
+            && let Err(f) = m.reanudar(&self.regs, &self.bufers)
+        {
+            notas.push(format!("FALLO al reanudar los motores: {}", f));
+        }
         if let Some(o) = &self.opregion {
             o.listo();
         }
@@ -253,7 +316,7 @@ impl ControladorVideo for Intel {
 
     fn capacidades(&self) -> Capacidades {
         let lado = planos::lado_cursor(&self.chip);
-        Capacidades {
+        let mut c = Capacidades {
             pantallas: self.pantalla.salidas_maximas(),
             superpuestos: 0,
             cursor: Some((lado, lado)),
@@ -266,7 +329,20 @@ impl ControladorVideo for Intel {
             muestra_sistema: true,
             importa: true,
             ..Capacidades::default()
+        };
+        if let Ok(m) = &self.motores {
+            c.operaciones = operaciones::LLENAR | operaciones::COPIAR | operaciones::CONVERTIR;
+            if m.admite_clientes() {
+                c.motores = alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias];
+                c.arquitectura = String::from(match self.chip.plataforma {
+                    chip::Plataforma::SandyBridge => "intel-gen6",
+                    chip::Plataforma::IvyBridge | chip::Plataforma::Valleyview => "intel-gen7",
+                    chip::Plataforma::Haswell => "intel-gen75",
+                    _ => "intel-gen8",
+                });
+            }
         }
+        c
     }
 
     // --- Monitores ------------------------------------------------------------------------
@@ -299,6 +375,10 @@ impl ControladorVideo for Intel {
 
     fn destruir_bufer(&mut self, bufer: u32) -> Result<(), Fallo> {
         self.pantalla.olvidar(bufer);
+        if self.motores.as_ref().is_ok_and(|m| m.usa(bufer)) {
+            self.retenidos.push(bufer);
+            return Ok(());
+        }
         self.bufers.destruir(&self.regs, bufer)
     }
 
@@ -389,6 +469,68 @@ impl ControladorVideo for Intel {
         self.pantalla.fijar_brillo(&self.regs, conector, brillo)
     }
 
+    // --- Operaciones 2D del servicio ------------------------------------------------------
+
+    fn operar(&mut self, operacion: &Operacion2d) -> Result<u64, Fallo> {
+        self.reinicio_pendiente()?;
+        let (m, regs, bufers) = self.motores()?;
+        m.operar(regs, bufers, operacion)
+    }
+
+    fn esperar_valla(&mut self, _motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
+        let (m, regs, _) = self.motores()?;
+        let r = m.esperar(regs, valla, plazo_us);
+        self.reinicio_pendiente()?;
+        r
+    }
+
+    fn terminar(&mut self) -> Result<(), Fallo> {
+        match &mut self.motores {
+            Ok(m) => m.terminar(&self.regs),
+            Err(_) => Ok(()),
+        }
+    }
+
+    // --- Espacios y trabajos de los programas ---------------------------------------------
+
+    fn abrir_cliente(&mut self) -> Result<u32, Fallo> {
+        let (m, regs, bufers) = self.motores()?;
+        m.abrir_cliente(regs, bufers)
+    }
+
+    fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
+        let (m, regs, bufers) = self.motores()?;
+        m.cerrar_cliente(regs, bufers, cliente)?;
+        self.soltar_retenidos()
+    }
+
+    /// Estas generaciones no distinguen en sus páginas lo que se puede ejecutar.
+    fn mapear(&mut self, cliente: u32, bufer: u32, direccion: u64, escribir: bool, _ejecutar: bool) -> Result<(), Fallo> {
+        let (m, regs, bufers) = self.motores()?;
+        m.mapear(regs, bufers, cliente, bufer, direccion, escribir)
+    }
+
+    fn desmapear(&mut self, cliente: u32, direccion: u64) -> Result<(), Fallo> {
+        let (m, regs, bufers) = self.motores()?;
+        m.desmapear(regs, bufers, cliente, direccion)?;
+        self.soltar_retenidos()
+    }
+
+    fn ordenar(&mut self, cliente: u32, motor: Motor, palabras: &[u32]) -> Result<u64, Fallo> {
+        self.reinicio_pendiente()?;
+        let (m, regs, bufers) = self.motores()?;
+        m.ordenar(regs, bufers, cliente, motor, palabras)
+    }
+
+    fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
+        let (m, ..) = self.motores()?;
+        m.estado(trabajo)
+    }
+
+    fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
+        self.esperar_valla(None, trabajo, PLAZO_US)
+    }
+
     // --- Vida de la gráfica ---------------------------------------------------------------
 
     /// No se usan interrupciones: la presencia y el blanqueo se sondean.
@@ -398,6 +540,16 @@ impl ControladorVideo for Intel {
 
     fn vigilar(&mut self) -> Vec<Suceso> {
         let mut sucesos = Vec::new();
+        if let Ok(m) = &mut self.motores {
+            let colgados = m.vigilar_motores(&self.regs);
+            let hubo = !colgados.is_empty();
+            sucesos.extend(colgados.into_iter().map(Suceso::Aviso));
+            if let Err(f) = m.reiniciar_por_pci(&self.regs, &self.aparato) {
+                sucesos.push(Suceso::Aviso(format!("no se pudo reiniciar la gráfica: {}", f)));
+            } else if hubo {
+                sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+            }
+        }
         // El firmware pide cambios de brillo por el OpRegion (teclas del portátil).
         if let Some(pedido) = self.opregion.as_ref().and_then(OpRegion::pedido) {
             let puesto = match (pedido.brillo, self.pantalla.panel_interno()) {
@@ -417,11 +569,48 @@ impl ControladorVideo for Intel {
         sucesos
     }
 
+    fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
+        let (m, regs, _) = self.motores()?;
+        let hechos = m.reiniciar(regs)?;
+        self.reinicio_pendiente()?;
+        let mut sucesos: Vec<Suceso> = hechos.into_iter().map(Suceso::Aviso).collect();
+        sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+        Ok(sucesos)
+    }
+
+    fn medidas(&mut self) -> Medidas {
+        let mut medidas = Medidas::default();
+        if let Ok(m) = &mut self.motores {
+            if let Some(khz) = m.energia.reloj_khz() {
+                medidas.relojes.push((String::from("gráficos (pedido)"), khz));
+            }
+            medidas.uso = m.uso();
+        }
+        medidas
+    }
+
+    fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        let (m, regs, _) = self.motores()?;
+        m.fijar_perfil(regs, perfil)
+    }
+
     fn probar(&mut self, parte: Parte) -> Vec<Comprobacion> {
         match parte {
             Parte::Bios => self.comprobaciones_bios(),
             Parte::Pantalla => self.comprobaciones_pantalla(),
-            _ => alloc::vec![comprobacion("módulo", "sin prueba propia", Err(Fallo::no_soportado("esta comprobación")))],
+            Parte::Motores => match self.motores() {
+                Ok((m, regs, bufers)) => {
+                    m.probar(regs, bufers).into_iter().map(|(n, r)| comprobacion("motores", &n, r)).collect()
+                }
+                Err(f) => alloc::vec![comprobacion("motores", "arranque", Err(f))],
+            },
+            Parte::Aceleracion => {
+                let r = self.motores().and_then(|(m, regs, bufers)| m.probar_copia(regs, bufers));
+                alloc::vec![comprobacion("aceleración", "llenar y copiar", r)]
+            }
+            Parte::Dibujo => {
+                alloc::vec![comprobacion("módulo", "dibujo", Err(Fallo::no_soportado("el dibujo con sombreadores")))]
+            }
         }
     }
 }

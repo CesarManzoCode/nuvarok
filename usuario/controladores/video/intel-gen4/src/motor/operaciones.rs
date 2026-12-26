@@ -3,6 +3,7 @@
 //! con sombreadores, que este módulo no tiene.
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::video::tipos::{Formato, Operacion2d, Que2d, Zona2d};
@@ -15,7 +16,7 @@ use crate::mmio::Mmio;
 
 const TODO: u32 = ESCRIBIR_RGB | ESCRIBIR_ALFA;
 
-fn argumento(texto: alloc::string::String) -> Fallo {
+fn argumento(texto: String) -> Fallo {
     Fallo::nuevo(Causa::Argumento, texto)
 }
 
@@ -53,6 +54,56 @@ impl Motores {
         let (id, direccion) = bufers.interno(regs, bytes)?;
         self.paso = Some((id, direccion, bytes));
         Ok(direccion)
+    }
+
+    /// Llena un búfer con el motor de copia, lo copia a otro y mira con el
+    /// procesador que haya llegado.
+    pub fn probar_copia(&mut self, regs: &Mmio, bufers: &mut Bufers) -> Result<String, Fallo> {
+        let (uno, direccion_uno) = bufers.interno(regs, 4096)?;
+        let (otro, direccion_otro) = match bufers.interno(regs, 4096) {
+            Ok(v) => v,
+            Err(f) => {
+                bufers.destruir(regs, uno)?;
+                return Err(f);
+            }
+        };
+        let r = self.copiar_de_prueba(regs, bufers, direccion_uno, direccion_otro, otro);
+        let a = bufers.destruir(regs, uno);
+        let b = bufers.destruir(regs, otro);
+        let texto = r?;
+        a.and(b)?;
+        Ok(texto)
+    }
+
+    fn copiar_de_prueba(
+        &mut self,
+        regs: &Mmio,
+        bufers: &mut Bufers,
+        uno: u64,
+        otro: u64,
+        bufer_otro: u32,
+    ) -> Result<String, Fallo> {
+        const COLOR: u32 = 0x1234_5678;
+        let gen8 = self.chip.generacion() >= 8;
+        let a = Plana { direccion: uno, paso: 256, bytes: 4 };
+        let b = Plana { direccion: otro, paso: 256, bytes: 4 };
+        let mut c = Vec::new();
+        ordenes::llenar(&mut c, gen8, &a, (0, 0, 16, 16), COLOR, TODO)?;
+        ordenes::copiar(&mut c, gen8, &b, (0, 0), &a, (0, 0), (16, 16), TODO)?;
+        let i = self.indice_copias()?;
+        let t = self.enviar(regs, bufers, i, DEL_MODULO, &c)?;
+        self.esperar(regs, t, super::PLAZO_US)?;
+        let cpu = bufers.dar_mut(bufer_otro)?.cpu()?;
+        for y in 0..16usize {
+            for x in 0..16usize {
+                // SEGURIDAD: 16 filas de 256 bytes caben en los 4096 del búfer.
+                let v = unsafe { core::ptr::read_volatile((cpu + y * 256 + x * 4) as *const u32) };
+                if v != COLOR {
+                    return Err(Fallo::protocolo(format!("en ({}, {}) quedó {:#010x} en vez de {:#010x}", x, y, v, COLOR)));
+                }
+            }
+        }
+        Ok(String::from("llenar y copiar dejan lo que deben"))
     }
 
     /// Manda una operación 2D y da su valla (el número del trabajo).

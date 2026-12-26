@@ -62,7 +62,7 @@ impl Motores {
         )
     }
 
-    fn reiniciar_hardware(&self, regs: &Mmio, clase: Clase, base: usize) -> Result<(), Fallo> {
+    pub(super) fn reiniciar_hardware(&self, regs: &Mmio, clase: Clase, base: usize) -> Result<(), Fallo> {
         match self.chip.plataforma {
             Plataforma::I965 => Err(Fallo::no_soportado("reiniciar los motores del i965: se llevaría la pantalla")),
             Plataforma::G4x => Err(Fallo::no_soportado("reiniciar aquí: el G45 se reinicia por su configuración PCI")),
