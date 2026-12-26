@@ -16,9 +16,12 @@ zonas_protegidas:
   - ruta: usuario/paquetes/src/x509.rs#verificar_cadena
     huella: ""
     motivo: "Lo único que impide que cualquiera se haga pasar por el servidor."
-  - ruta: usuario/paquetes/src/tls.rs#conectar
+  - ruta: usuario/paquetes/src/tls.rs#conectar_con
     huella: ""
     motivo: "El orden del saludo y qué se comprueba antes de dar la conexión por buena."
+  - ruta: usuario/paquetes/src/tls.rs#clave_del_servidor
+    huella: ""
+    motivo: "Solo el certificado fijado por quien llama se salta la cadena de raíces."
   - ruta: usuario/paquetes/src/rutas.rs#resolver
     huella: ""
     motivo: "Que un archivo desempaquetado no escriba fuera de su raíz."
@@ -49,6 +52,9 @@ Todo en flujo sobre el rasgo `Leer` (`Ok(0)` es el fin); TLS sobre `Transporte`
   AES-GCM y ChaCha20-Poly1305); `recibir`, `mandar`, `cerrar`; también es `Leer` y
   `Transporte`. `Config::semilla` son 32 bytes de `azar_obtener`, nuevos cada vez.
   Ofrece `http/1.1` por ALPN. Un corte sin `close_notify` es `Cortado`.
+- `tls::Conexion::conectar_con_hoja(…, &mut HojaFijada)` (2026-12-26, escrito, sin probar): además de las
+  raíces, admite el certificado cuyo SHA-256 sea `esperada` (sin mirar su nombre ni fecha) y siempre deja en
+  `vista` el del servidor. Lo usa [impresion](impresion.md) para impresoras con certificado propio.
 - `x509::Raices`: `agregar_der`, `agregar_pem`. La cadena se comprueba contra ellas:
   firmas, fechas, nombre (también direcciones IP), usos, largo de ruta y restricciones
   de nombres. No consulta revocación (CRL ni OCSP).

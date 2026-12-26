@@ -60,6 +60,18 @@ pub struct Config<'a> {
     pub semilla: [u8; 32],
 }
 
+/// La confianza en un certificado concreto, aunque no lo firme ninguna raíz: la de
+/// los equipos de la red local (impresoras) que traen uno propio. El nombre y la
+/// fecha no cuentan para él; que el servidor tiene su clave se comprueba igual.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HojaFijada {
+    /// El SHA-256 del certificado en que se confía.
+    pub esperada: Option<[u8; 32]>,
+    /// El del que mandó el servidor; queda puesto aunque se rechace, para poder
+    /// mostrarlo y que alguien decida confiar en él.
+    pub vista: Option<[u8; 32]>,
+}
+
 #[derive(Clone, Copy)]
 struct Suite {
     id: u16,
@@ -328,7 +340,7 @@ fn firma_tls(id: usize, tls13: bool, clave: &ClavePublica) -> Option<Esquema> {
 }
 
 /// La lista de certificados; en 1.3 cada uno trae sus extensiones.
-fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<Vec<Certificado>, ErrorTls> {
+fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<(Vec<Certificado>, [u8; 32]), ErrorTls> {
     let mut l = Lector(cuerpo);
     if tls13 && !l.vector(1)?.is_empty() {
         return Err(MAL);
@@ -337,6 +349,7 @@ fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<Vec<Certificado>, ErrorTls>
     l.final_()?;
     let mut cadena = Vec::new();
     let mut cuantos = 0;
+    let mut huella = [0; 32];
     while !lista.0.is_empty() {
         let der = lista.vector(3)?;
         if tls13 {
@@ -346,6 +359,9 @@ fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<Vec<Certificado>, ErrorTls>
         if cuantos > 16 {
             return Err(ErrorTls::Protocolo("cadena de certificados demasiado larga"));
         }
+        if cuantos == 1 {
+            huella = cripto::sha256(der);
+        }
         match Certificado::leer(der) {
             Ok(c) => cadena.push(c),
             // Un intermedio que no se entiende puede sobrar; el del servidor no.
@@ -353,7 +369,25 @@ fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<Vec<Certificado>, ErrorTls>
             Err(_) => {}
         }
     }
-    Ok(cadena)
+    Ok((cadena, huella))
+}
+
+/// La clave del servidor, si su certificado es el fijado o su cadena es buena.
+fn clave_del_servidor(
+    cadena: &[Certificado],
+    huella: [u8; 32],
+    config: &Config<'_>,
+    hoja: Option<&mut HojaFijada>,
+) -> Result<ClavePublica, ErrorTls> {
+    if let Some(h) = hoja {
+        h.vista = Some(huella);
+        if h.esperada == Some(huella)
+            && let Some(c) = cadena.first()
+        {
+            return Ok(c.publica.clone());
+        }
+    }
+    x509::verificar_cadena(cadena, config.raices, config.nombre, config.ahora).map_err(ErrorTls::Certificado)
 }
 
 /// El saludo: el canal y lo que se lleva dicho.
@@ -437,6 +471,15 @@ pub struct Conexion<T: Transporte> {
 impl<T: Transporte> Conexion<T> {
     /// Hace el saludo y comprueba el certificado para `config.nombre`.
     pub fn conectar(transporte: T, config: &Config<'_>) -> Result<Conexion<T>, ErrorTls> {
+        Conexion::conectar_con(transporte, config, None)
+    }
+
+    /// Como `conectar`, admitiendo además el certificado de `hoja`.
+    pub fn conectar_con_hoja(transporte: T, config: &Config<'_>, hoja: &mut HojaFijada) -> Result<Conexion<T>, ErrorTls> {
+        Conexion::conectar_con(transporte, config, Some(hoja))
+    }
+
+    fn conectar_con(transporte: T, config: &Config<'_>, hoja: Option<&mut HojaFijada>) -> Result<Conexion<T>, ErrorTls> {
         let clave = hkdf::extraer(Hash::Sha256, b"paquetes tls", &config.semilla);
         let sacar = |para: &[u8]| {
             hkdf::expandir(Hash::Sha256, &clave, para, 32).map_err(|_| ErrorTls::Protocolo("derivación de claves"))
@@ -498,7 +541,7 @@ impl<T: Transporte> Conexion<T> {
                     return Err(ErrorTls::Protocolo("el servidor contestó con otro grupo"));
                 }
                 let compartido = efimeras.acordar(grupo, hola.clave)?;
-                Conexion::seguir_13(a, config, suite, &compartido, repetido.is_some())
+                Conexion::seguir_13(a, config, suite, &compartido, repetido.is_some(), hoja)
             }
             None if !suite.tls13 && repetido.is_none() => {
                 // La marca de que alguien bajó la versión por el camino.
@@ -508,7 +551,7 @@ impl<T: Transporte> Conexion<T> {
                 let mut azares = azar.clone();
                 azares.extend_from_slice(hola.azar);
                 let extendido = hola.secreto_extendido;
-                Conexion::seguir_12(a, config, suite, &efimeras, &azares, extendido)
+                Conexion::seguir_12(a, config, suite, &efimeras, &azares, extendido, hoja)
             }
             _ => Err(ErrorTls::Protocolo("versión y cifrado que no casan")),
         }
@@ -520,6 +563,7 @@ impl<T: Transporte> Conexion<T> {
         suite: Suite,
         compartido: &[u8],
         cambio_enviado: bool,
+        hoja: Option<&mut HojaFijada>,
     ) -> Result<Conexion<T>, ErrorTls> {
         let h = suite.hash;
         let ceros = vec![0u8; h.largo()];
@@ -545,9 +589,8 @@ impl<T: Transporte> Conexion<T> {
             return Err(ErrorTls::Protocolo("el servidor no mandó su certificado"));
         }
         a.anotar(11, &cuerpo);
-        let cadena = leer_cadena(&cuerpo, true)?;
-        let publica = x509::verificar_cadena(&cadena, config.raices, config.nombre, config.ahora)
-            .map_err(ErrorTls::Certificado)?;
+        let (cadena, huella) = leer_cadena(&cuerpo, true)?;
+        let publica = clave_del_servidor(&cadena, huella, config, hoja)?;
 
         let prueba = a.oir_tipo(15)?;
         let mut l = Lector(&prueba);
@@ -597,13 +640,13 @@ impl<T: Transporte> Conexion<T> {
         efimeras: &Efimeras,
         azares: &[u8],
         extendido: bool,
+        hoja: Option<&mut HojaFijada>,
     ) -> Result<Conexion<T>, ErrorTls> {
         let h = suite.hash;
         let cuerpo = a.oir_tipo(11)?;
         a.anotar(11, &cuerpo);
-        let cadena = leer_cadena(&cuerpo, false)?;
-        let publica = x509::verificar_cadena(&cadena, config.raices, config.nombre, config.ahora)
-            .map_err(ErrorTls::Certificado)?;
+        let (cadena, huella) = leer_cadena(&cuerpo, false)?;
+        let publica = clave_del_servidor(&cadena, huella, config, hoja)?;
         let es_rsa = matches!(publica, ClavePublica::Rsa(_));
         if suite.ecdsa == es_rsa {
             return Err(ErrorTls::Protocolo("el certificado no es del tipo del cifrado elegido"));
