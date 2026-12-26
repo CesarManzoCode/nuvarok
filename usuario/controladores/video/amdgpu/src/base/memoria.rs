@@ -66,6 +66,25 @@ impl Vram {
         }))
     }
 
+    /// Igual que `nueva`, para los MMHUB que guardan la base en otro registro
+    /// (`registro`, segmento 0, con el mismo campo).
+    pub fn con_base_en(regs: &Mmio, registro: u32, bar0: Rc<Mapa>, total: u64) -> R<Rc<Vram>> {
+        let valor = regs.leer(Bloque::Mmhub, 0, registro);
+        // En una tarjeta la base puede ser 0: solo «todo unos» es un error.
+        if valor == u32::MAX {
+            return Err(Falla::nueva(format!("la base de la memoria de video ({:#x} del MMHUB) se lee {:#010x}", registro, valor)));
+        }
+        let visible = total.min(bar0.largo() as u64);
+        Ok(Rc::new(Vram {
+            base: u64::from(valor & 0x00ff_ffff) << 24,
+            total,
+            visible,
+            bar0,
+            libres: RefCell::new(alloc::vec![(0, visible)]),
+            reservas: RefCell::new(Vec::new()),
+        }))
+    }
+
     /// Saca `[inicio, inicio + largo)` de lo libre: no se entregará nunca. Lo
     /// que quede fuera de lo visible no hace falta sacarlo.
     pub fn apartar(&self, inicio: u64, largo: u64, motivo: &str) {
@@ -282,11 +301,18 @@ pub struct Memorias {
     pub vram: Rc<Vram>,
     regs: Rc<Mmio>,
     sistema: RefCell<Option<Sistema>>,
+    /// El HDP tiene invalidación por registro (desde la 5.2 solo se vacía).
+    invalida: bool,
 }
 
 impl Memorias {
     pub fn nueva(vram: Rc<Vram>, regs: Rc<Mmio>) -> Memorias {
-        Memorias { vram, regs, sistema: RefCell::new(None) }
+        Memorias { vram, regs, sistema: RefCell::new(None), invalida: true }
+    }
+
+    /// Para un HDP sin registro de invalidación.
+    pub fn sin_invalidar(self) -> Memorias {
+        Memorias { invalida: false, ..self }
     }
 
     /// Enciende la GART con su tabla en memoria de video: desde entonces hay
@@ -410,8 +436,10 @@ impl Memorias {
         sfence();
         self.regs.escribir(Bloque::Nbif, 2, HDP_VACIAR, 0);
         let _ = self.regs.leer(Bloque::Nbif, 2, HDP_MEMSIZE);
-        self.regs.escribir(Bloque::Hdp, 0, HDP_INVALIDAR, 1);
-        let _ = self.regs.leer(Bloque::Hdp, 0, HDP_INVALIDAR);
+        if self.invalida {
+            self.regs.escribir(Bloque::Hdp, 0, HDP_INVALIDAR, 1);
+            let _ = self.regs.leer(Bloque::Hdp, 0, HDP_INVALIDAR);
+        }
     }
 }
 

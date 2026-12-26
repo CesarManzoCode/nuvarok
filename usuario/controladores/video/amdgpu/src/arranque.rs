@@ -17,10 +17,11 @@ use crate::enlace::{Pantalla, SinMotores};
 use crate::gfx::v9::aceleracion::Aceleracion;
 use crate::atom::Atom;
 use crate::base::aparato;
+use crate::base::chips::Chip;
 use crate::base::descubrimiento::Tabla;
 use crate::base::memoria::{BuferVideo, Memorias, Vram};
 use crate::base::registros::{Mmio, TODOS};
-use crate::base::{Con, Mapa, bios};
+use crate::base::{Con, Mapa, bios, chips};
 use crate::gfx::v9::dibujo::Dibujo;
 use crate::gpu::Gpu;
 use crate::gmc::v9::gart::Gart;
@@ -35,7 +36,7 @@ const RESERVA_A_CIEGAS: u64 = 64 << 20;
 /// seguridad.
 const RESERVA_FINAL: u64 = 16 << 20;
 
-/// Los archivos de Cezanne: `amdgpu/green_sardine_<nombre>.bin`.
+/// Los archivos de Cezanne y Renoir: `amdgpu/<chip>_<nombre>.bin`.
 const MICROCODIGO: [&str; 9] = ["asd", "ce", "dmcub", "me", "mec", "pfp", "rlc", "sdma", "ta"];
 /// El único aviso que usa el módulo.
 const AVISO_INTERRUPCION: u32 = 0;
@@ -91,15 +92,16 @@ pub struct Equipo {
     /// Una página de memoria de video: al despertar dice si se conservó.
     pub testigo: Option<BuferVideo>,
     pub aparato: Aparato,
+    pub chip: Chip,
 }
 
 /// El microcódigo que haya, sin esperar a un paquete que todavía no se pueda
 /// leer: la imagen no depende de él. Lo que falte queda dicho.
-fn microcodigo(firmware: &Firmware) -> R<(Vec<Microcodigo>, String)> {
+fn microcodigo(firmware: &Firmware, chip: &str) -> R<(Vec<Microcodigo>, String)> {
     let mut lista = Vec::new();
     let mut faltan = String::new();
     for nombre in MICROCODIGO {
-        match firmware.leer_ya(&format!("amdgpu/green_sardine_{}.bin", nombre)) {
+        match firmware.leer_ya(&format!("amdgpu/{}_{}.bin", chip, nombre)) {
             Ok(datos) => lista.push(Microcodigo { nombre: String::from(nombre), datos }),
             Err(f) => faltan.push_str(&format!("; {}", f)),
         }
@@ -112,7 +114,7 @@ fn microcodigo(firmware: &Firmware) -> R<(Vec<Microcodigo>, String)> {
 }
 
 /// Aparta de la memoria de video lo que el firmware usa.
-fn apartar(vram: &Vram, atom: Option<&Atom>, pantalla: Option<&Pantalla>) -> String {
+pub fn apartar(vram: &Vram, atom: Option<&Atom>, pantalla: Option<&Pantalla>) -> String {
     let mut detalle = String::new();
     match pantalla.and_then(|p| p.estado_actual()) {
         Some((_, s)) => {
@@ -168,6 +170,7 @@ pub fn arrancar(
             (abierto, detalle)
         }),
     )?;
+    let chip = chips::prefijo_cezanne(tomado.identidad.aparato);
     let aparato::Abierto { aparato, bar0, registros, campanas, .. } = tomado;
     let mut regs = Mmio::nuevo(registros, campanas);
     let tabla = etapas.anotar(
@@ -243,7 +246,7 @@ pub fn arrancar(
             .and_then(|clave| aparato::interrupcion(&aparato, avisos.puerto(), clave))
             .map(|i| (i, format!("{:?}", ModoInterrupcion::Msi))),
     );
-    let microcodigo = etapas.anotar("microcódigo", microcodigo(firmware));
+    let microcodigo = etapas.anotar("microcódigo", microcodigo(firmware, chip));
     let microcodigo = microcodigo.unwrap_or_default();
     let motores = etapas.anotar(
         "motor gráfico",
@@ -291,6 +294,7 @@ pub fn arrancar(
         microcodigo,
         testigo,
         aparato,
+        chip: Chip { nombre: "", integrada: true },
     })
 }
 

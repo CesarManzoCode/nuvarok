@@ -1,5 +1,6 @@
-//! Módulo de las gráficas AMD Radeon. Hoy maneja la integrada Cezanne (GFX 9.3,
-//! DCN 2.1). Declaración: `docs/declaraciones/ctl-video-amdgpu.md`.
+//! Módulo de las gráficas AMD Radeon desde Vega. Las integradas Renoir y Cezanne
+//! (GFX 9.3, DCN 2.1) van enteras por `arranque`; las demás se reconocen por su
+//! tabla de descubrimiento y van por `arranque_general`, que da pantalla. Declaración: `docs/declaraciones/ctl-video-amdgpu.md`.
 //!
 //! Cada bloque del hardware tiene su carpeta y, dentro, un archivo o una carpeta
 //! por versión, porque AMD los combina de distinta forma en cada chip:
@@ -16,7 +17,7 @@
 //!
 //! Lo que no es de una versión: `base` (aparato, tabla de descubrimiento, BIOS,
 //! memoria), `atom` (el BIOS de video), `gpu` (junta los bloques de un chip:
-//! arranque, anillos, cuelgues), `arranque` (las etapas) y `controlador_video` (lo
+//! arranque, anillos, cuelgues), `arranque` y `arranque_general` (las etapas) y `controlador_video` (lo
 //! que ve el servicio).
 
 #![no_std]
@@ -27,6 +28,7 @@
 extern crate alloc;
 
 mod arranque;
+mod arranque_general;
 mod atom;
 mod base;
 mod controlador_video;
@@ -47,7 +49,17 @@ use controlador::familias::video::Video;
 controlador::modulo! {
     nombre: "ctl-video-amdgpu",
     familia: Video,
-    reglas: &[Regla::pci(base::aparato::AMD, base::aparato::CEZANNE)],
-    firmware: &["amdgpu/green_sardine_*.bin"],
+    reglas: &[
+        Regla::pci(base::aparato::AMD, base::aparato::CEZANNE),
+        Regla::pci(base::aparato::AMD, base::chips::BARCELO),
+        Regla::pci(base::aparato::AMD, base::chips::RENOIR),
+        Regla::pci(base::aparato::AMD, base::chips::LUCIENNE),
+        // Las demás se reconocen por sus bloques, no por una lista de números:
+        // toda gráfica AMD, con salida VGA o sin ella. Las anteriores a Vega y
+        // lo desconocido lo rechaza `arranque_general` sin tocar la imagen.
+        Regla::pci_fabricante(base::aparato::AMD).clase_pci(0x03, 0x00),
+        Regla::pci_fabricante(base::aparato::AMD).clase_pci(0x03, 0x80),
+    ],
+    firmware: &["amdgpu/green_sardine_*.bin", "amdgpu/renoir_*.bin"],
     iniciar: controlador_video::iniciar,
 }

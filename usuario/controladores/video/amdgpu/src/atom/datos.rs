@@ -226,6 +226,15 @@ impl Atom {
                 let reserva = (largo != 0).then_some(ReservaFirmware { inicio, largo });
                 (reserva, u64::from(u.u16(10)?) * 1024)
             }
+            // La 2.2 da aparte dónde va lo del manejador; lo del firmware es igual.
+            Ok(u) if u.formato == 2 && u.contenido == 2 && u.bytes.len() >= 20 => {
+                let u = Imagen(u.bytes);
+                let largo = u64::from(u.u16(8)?) * 1024;
+                (
+                    (largo != 0).then_some(ReservaFirmware { inicio: u64::from(u.u32(4)? & 0x3FFF_FFFF) * 1024, largo }),
+                    0,
+                )
+            }
             Ok(u) => {
                 return Err(Falla::nueva(alloc::format!(
                     "BIOS de video: la tabla de memoria usada es de la revisión {}.{}, desconocida",
@@ -265,9 +274,10 @@ impl Atom {
     pub fn conectores(&self) -> R<Vec<Conector>> {
         let t = self.tabla_datos(indice::CONECTORES)?;
         let i = tabla_minima(t, "de conectores", 1, 8)?;
-        if t.contenido != 4 {
+        // La 1.5 tiene las rutas iguales: solo deja en cero lo del codificador.
+        if !matches!(t.contenido, 4 | 5) {
             return Err(Falla::nueva(alloc::format!(
-                "BIOS de video: la tabla de conectores es de la revisión 1.{}; se conoce la 1.4",
+                "BIOS de video: la tabla de conectores es de la revisión 1.{}; se conocen la 1.4 y la 1.5",
                 t.contenido
             )));
         }

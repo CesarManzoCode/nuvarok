@@ -12,9 +12,11 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::{Aparato, Memoria, Recurso};
 
+use super::aparato::Identidad;
+use super::registros::Mmio;
 use super::{Con, Mapa};
 use crate::atom::Atom;
-use crate::interfaz::{Falla, R};
+use crate::interfaz::{Bloque, Falla, R, Registros};
 
 /// La sombra de la ROM de video: 128 KiB desde aquí.
 const SOMBRA: u64 = 0xc_0000;
@@ -67,6 +69,75 @@ fn de_rom(aparato: &Aparato, memoria_fisica: Option<&Recurso>) -> R<Vec<u8>> {
         )));
     }
     fisica(memoria_fisica, base & !0xfff, "ROM")
+}
+
+/// Que la copia sea de este aparato: la estructura PCIR de la ROM dice de qué
+/// fabricante y aparato es. La sombra de 0xC0000 es de la gráfica con que
+/// arrancó la máquina, que puede ser otra.
+fn es_de(datos: &[u8], identidad: &Identidad) -> R<()> {
+    let u16_en = |p: usize| datos.get(p..p + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let pcir = u16_en(0x18).map_or(usize::MAX, usize::from);
+    if pcir > datos.len() || datos.get(pcir..pcir + 4) != Some(&b"PCIR"[..]) {
+        return Err(Falla::nueva("no dice de qué aparato es (falta PCIR)"));
+    }
+    let (fabricante, aparato) = (u16_en(pcir + 4), u16_en(pcir + 6));
+    if (fabricante, aparato) != (Some(identidad.fabricante), Some(identidad.aparato)) {
+        return Err(Falla::nueva(format!("es de otra gráfica ({:04x?}:{:04x?})", fabricante, aparato)));
+    }
+    Ok(())
+}
+
+/// Lee la ROM de la tarjeta por el par índice/dato de SMUIO: el índice se pone
+/// en 0 y cada lectura del dato avanza una palabra.
+fn por_smuio(regs: &Mmio, indice: u32, dato: u32) -> R<Vec<u8>> {
+    regs.escribir(Bloque::Smuio, 0, indice, 0);
+    let primera = regs.leer(Bloque::Smuio, 0, dato).to_le_bytes();
+    if primera[..2] != [0x55, 0xaa] {
+        return Err(Falla::nueva(format!("la ROM empieza con {:02x?}", primera)));
+    }
+    let palabras = (usize::from(primera[2]) * 512 / 4).max(1);
+    let mut datos = Vec::with_capacity(palabras * 4);
+    datos.extend_from_slice(&primera);
+    for _ in 1..palabras {
+        datos.extend_from_slice(&regs.leer(Bloque::Smuio, 0, dato).to_le_bytes());
+    }
+    Ok(datos)
+}
+
+/// El BIOS de cualquier gráfica: una tarjeta lo tiene en su propia ROM (`rom`:
+/// índice y dato de SMUIO) y una integrada al principio de su memoria. La
+/// sombra es lo último y solo si dice ser de este aparato.
+pub fn leer_general(
+    aparato: &Aparato,
+    identidad: &Identidad,
+    regs: &Mmio,
+    rom: Option<(u32, u32)>,
+    bar0: &Mapa,
+    memoria_fisica: Option<&Recurso>,
+) -> R<Bios> {
+    let mut razones = String::new();
+    let intentos: [(&str, &dyn Fn() -> R<Vec<u8>>); 4] = [
+        ("ROM de la tarjeta por SMUIO", &|| match rom {
+            Some((indice, dato)) => por_smuio(regs, indice, dato),
+            None => Err(Falla::nueva("esta versión de SMUIO no tiene ROM propia conocida")),
+        }),
+        ("copia del principio de la memoria de video", &|| Ok(copiar(bar0, LARGO_SOMBRA))),
+        ("ROM de expansión del aparato", &|| de_rom(aparato, memoria_fisica)),
+        ("sombra de la ROM en 0xC0000", &|| {
+            let datos = fisica(memoria_fisica, SOMBRA, "0xC0000")?;
+            es_de(&datos, identidad).map(|()| datos)
+        }),
+    ];
+    for (origen, leer) in intentos {
+        match leer().and_then(validar) {
+            Ok((rom, atom)) => {
+                let origen = format!("{} ({} bytes){}", origen, rom.len(), razones);
+                return Ok(Bios { rom, atom, origen });
+            }
+            Err(e) => razones.push_str(&format!("; en la {}: {}", origen, e)),
+        }
+    }
+    Err(Falla::nueva(format!("no hay un BIOS de video que valga{}", razones)))
 }
 
 /// El BIOS de video; si ninguna copia vale, por qué cada una.
