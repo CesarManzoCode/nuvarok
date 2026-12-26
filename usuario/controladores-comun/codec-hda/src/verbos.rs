@@ -92,6 +92,13 @@ pub const P_CAPS_PIN: u32 = 0x0c;
 pub const P_CAP_AMP_ENTRADA: u32 = 0x0d;
 pub const P_LARGO_CONEXION: u32 = 0x0e;
 pub const P_POTENCIA: u32 = 0x0f;
+/// Bits de `P_POTENCIA`: admite D3, y el grupo declara estados extendidos
+/// (bajo consumo sin perder lo que detecta).
+pub const POTENCIA_D3: u32 = 1 << 3;
+pub const POTENCIA_EPSS: u32 = 1 << 31;
+/// Estados de `V_FIJAR_POTENCIA`.
+pub const D0: u32 = 0;
+pub const D3: u32 = 3;
 pub const P_CAPS_VOLUMEN: u32 = 0x13;
 pub const P_GPIO: u32 = 0x11;
 pub const P_CAP_AMP_SALIDA: u32 = 0x12;

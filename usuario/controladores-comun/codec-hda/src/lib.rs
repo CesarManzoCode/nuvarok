@@ -36,6 +36,7 @@ use controlador::familias::sonido::{
     TipoEnlace, TipoPunto, VOLUMEN_INICIAL,
 };
 use nv::interfaz::Paquete;
+use nv::tiempo::{Duracion, Instante};
 
 pub use arreglos::{Arreglo, Coeficiente, Equipo, Gpio};
 pub use bus::{Bus, hardware};
@@ -100,6 +101,10 @@ pub struct CodecGenerico {
     notas: Vec<String>,
     /// Lo que no salió bien y todavía no se entregó (`tomar_fallos`).
     fallos: Vec<String>,
+    /// Si su grupo de audio admite ahorrar; se pregunta la primera vez.
+    admite_ahorro: Option<bool>,
+    /// Los conversores que se mandaron a D3.
+    dormidos: Vec<u16>,
 }
 
 /// Lo que dijo un pin.
@@ -213,6 +218,8 @@ impl CodecGenerico {
             entradas: Vec::new(),
             siguiente: 0,
             notas: Vec::new(),
+            admite_ahorro: None,
+            dormidos: Vec::new(),
         };
         if let Err(f) = c.bus.hda.avisar_espontaneas(&avisos, AVISO_ESPONTANEA) {
             c.fallos.push(format!("no se atenderán los avisos de sus pines: {}", f));
@@ -473,6 +480,77 @@ impl CodecGenerico {
         }
     }
 
+    /// Solo si el grupo de audio declara estados extendidos y D3: sin eso,
+    /// apagar algo podría costar estado o detección, y no se toca nada.
+    fn puede_ahorrar(&mut self) -> Result<bool, Fallo> {
+        if let Some(admite) = self.admite_ahorro {
+            return Ok(admite);
+        }
+        let admite = match self.codec.grupo_audio {
+            Some(grupo) => {
+                let estados = self.bus.parametro(grupo, P_POTENCIA).map_err(|f| f.en("preguntar los estados de potencia"))?;
+                estados & POTENCIA_EPSS != 0 && estados & POTENCIA_D3 != 0
+            }
+            None => false,
+        };
+        self.admite_ahorro = Some(admite);
+        self.notas.push(String::from(if admite {
+            "ahorro de energía: el grupo de audio declara EPSS y D3; los conversores analógicos sin flujo van a D3"
+        } else {
+            "ahorro de energía: el grupo de audio no declara EPSS y D3; no se toca"
+        }));
+        Ok(admite)
+    }
+
+    /// Manda a D3 los conversores analógicos que no están en ningún flujo. Los
+    /// pines, sus amplificadores y el grupo siguen en D0, así que la detección
+    /// no cambia; los digitales (HDMI, S/PDIF) no se tocan.
+    fn dormir_conversores(&mut self) -> Result<(), Fallo> {
+        let en_uso: Vec<u16> = self
+            .salidas
+            .iter()
+            .filter(|s| s.conectada)
+            .map(|s| s.ruta.conversor)
+            .chain(self.entradas.iter().filter(|e| e.conectada).map(|e| e.ruta.conversor))
+            .collect();
+        let ociosos: Vec<u16> = self
+            .codec
+            .widgets
+            .iter()
+            .filter(|w| w.conversor.is_some() && !w.es_digital() && w.caps & caps_widget::POTENCIA != 0)
+            .map(|w| w.nid)
+            .filter(|nid| !en_uso.contains(nid) && !self.dormidos.contains(nid))
+            .collect();
+        for nid in ociosos {
+            if self.bus.parametro(nid, P_POTENCIA)? & POTENCIA_D3 == 0 {
+                continue;
+            }
+            // Antes de mandarlo: si la orden falla no se sabe cómo quedó.
+            self.dormidos.push(nid);
+            self.bus.v12(nid, V_FIJAR_POTENCIA, D3)?;
+        }
+        Ok(())
+    }
+
+    /// Devuelve a D0 lo que se durmió y espera a que llegue.
+    fn despertar_conversores(&mut self) -> Result<(), Fallo> {
+        let dormidos = core::mem::take(&mut self.dormidos);
+        for &nid in &dormidos {
+            self.bus.v12(nid, V_FIJAR_POTENCIA, D0)?;
+        }
+        let fin = Instante::ahora().mas(Duracion::desde_ms(100));
+        for &nid in &dormidos {
+            // El estado real está en los bits 7:4.
+            while (self.bus.v12(nid, V_LEER_POTENCIA, 0)? >> 4) & 0xf != D0 {
+                if fin.vencido() {
+                    return Err(hardware(format!("el conversor {:#04x} no volvió a D0 en 100 ms", nid)));
+                }
+                nv::hilo::dormir(Duracion::desde_ms(2));
+            }
+        }
+        Ok(())
+    }
+
     fn salida(&self, punto: u32) -> Option<usize> {
         self.salidas.iter().position(|s| s.id == punto)
     }
@@ -511,6 +589,8 @@ impl Comun for CodecGenerico {
     /// medir.
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         let mut notas = self.codec.reponer(&self.bus)?;
+        // `reponer` deja en D0 todo lo que tiene control de potencia.
+        self.dormidos.clear();
         for i in 0..self.salidas.len() {
             let s = &mut self.salidas[i];
             if let (Some(et), Some(w)) = (s.etiqueta_aviso, self.codec.widget(s.pin))
@@ -553,6 +633,16 @@ impl Comun for CodecGenerico {
 impl CodecSonido for CodecGenerico {
     fn enlace(&self) -> TipoEnlace {
         TipoEnlace::Hda
+    }
+
+    fn fijar_ahorro(&mut self, activo: bool) -> Result<(), Fallo> {
+        if !activo {
+            return self.despertar_conversores();
+        }
+        if !self.puede_ahorrar()? {
+            return Err(Fallo::no_soportado("el códec no declara un bajo consumo seguro"));
+        }
+        self.dormir_conversores()
     }
 
     fn puntos(&self) -> Vec<Punto> {
