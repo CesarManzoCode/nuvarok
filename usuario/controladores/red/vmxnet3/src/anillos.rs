@@ -44,7 +44,7 @@ pub struct Envios {
     pub completados: Coherente,
     ranuras: Coherente,
     productor: usize,
-    gen: u32,
+    fase: u32,
     consumidor: usize,
     siguiente_completado: usize,
     gen_completado: u32,
@@ -58,7 +58,7 @@ impl Envios {
             completados: dma.coherente(TX * DESCRIPTOR)?,
             ranuras: dma.coherente(TX * RANURA)?,
             productor: 0,
-            gen: GEN_INICIAL,
+            fase: GEN_INICIAL,
             consumidor: 0,
             siguiente_completado: 0,
             gen_completado: GEN_INICIAL,
@@ -71,7 +71,7 @@ impl Envios {
         self.descriptores.poner_cero(0, TX * DESCRIPTOR);
         self.completados.poner_cero(0, TX * DESCRIPTOR);
         self.productor = 0;
-        self.gen = GEN_INICIAL;
+        self.fase = GEN_INICIAL;
         self.consumidor = 0;
         self.siguiente_completado = 0;
         self.gen_completado = GEN_INICIAL;
@@ -113,14 +113,14 @@ impl Envios {
             return None;
         }
         let primero = self.productor;
-        let gen_primero = self.gen;
+        let gen_primero = self.fase;
         for (i, parte) in datos.chunks(RANURA).enumerate() {
             let pos = self.productor;
             self.ranuras.copiar_a(pos * RANURA, parte);
             let en = pos * DESCRIPTOR;
             // El primero queda con la generación contraria hasta el final.
-            let gen = if i == 0 { self.gen ^ 1 } else { self.gen };
-            let mut palabra2 = (parte.len() as u32 & 0x3FFF) | if gen == 1 { TX_GEN } else { 0 };
+            let fase = if i == 0 { self.fase ^ 1 } else { self.fase };
+            let mut palabra2 = (parte.len() as u32 & 0x3FFF) | if fase == 1 { TX_GEN } else { 0 };
             let mut palabra3 = if i + 1 == n { TX_FIN | TX_PIDE_AVISO } else { 0 };
             if i == 0 {
                 palabra2 |= (ayudas.posicion & 0x3FFF) << 18;
@@ -135,7 +135,7 @@ impl Envios {
             self.productor += 1;
             if self.productor == TX {
                 self.productor = 0;
-                self.gen ^= 1;
+                self.fase ^= 1;
             }
         }
         self.libres -= n;
@@ -156,7 +156,7 @@ pub struct Ordenes {
     tam: usize,
     cuerpo: bool,
     pub llenar: usize,
-    gen: u32,
+    fase: u32,
 }
 
 impl Ordenes {
@@ -167,7 +167,7 @@ impl Ordenes {
             tam,
             cuerpo,
             llenar: 0,
-            gen: GEN_INICIAL,
+            fase: GEN_INICIAL,
         })
     }
 
@@ -175,20 +175,20 @@ impl Ordenes {
         let i = self.llenar;
         let en = i * DESCRIPTOR;
         self.descriptores.escribir(en, self.bufer.bus_en(i * self.tam));
-        let palabra = (self.tam as u32 & 0x3FFF) | if self.cuerpo { RX_CUERPO } else { 0 } | if self.gen == 1 { RX_GEN } else { 0 };
+        let palabra = (self.tam as u32 & 0x3FFF) | if self.cuerpo { RX_CUERPO } else { 0 } | if self.fase == 1 { RX_GEN } else { 0 };
         publicar();
         self.descriptores.escribir(en + 8, palabra);
         self.llenar += 1;
         if self.llenar == RX {
             self.llenar = 0;
-            self.gen ^= 1;
+            self.fase ^= 1;
         }
     }
 
     fn reiniciar(&mut self) {
         self.descriptores.poner_cero(0, RX * DESCRIPTOR);
         self.llenar = 0;
-        self.gen = GEN_INICIAL;
+        self.fase = GEN_INICIAL;
         for _ in 0..RX {
             self.armar();
         }
@@ -218,7 +218,7 @@ pub struct Recepcion {
     pub ordenes: [Ordenes; 2],
     pub completados: Coherente,
     siguiente: usize,
-    gen: u32,
+    fase: u32,
 }
 
 impl Recepcion {
@@ -227,14 +227,14 @@ impl Recepcion {
             ordenes: [Ordenes::nuevas(dma, CABEZA, false)?, Ordenes::nuevas(dma, CUERPO, true)?],
             completados: dma.coherente(2 * RX * DESCRIPTOR)?,
             siguiente: 0,
-            gen: GEN_INICIAL,
+            fase: GEN_INICIAL,
         })
     }
 
     pub fn reiniciar(&mut self) {
         self.completados.poner_cero(0, 2 * RX * DESCRIPTOR);
         self.siguiente = 0;
-        self.gen = GEN_INICIAL;
+        self.fase = GEN_INICIAL;
         self.ordenes.iter_mut().for_each(Ordenes::reiniciar);
     }
 
@@ -243,7 +243,7 @@ impl Recepcion {
         let en = self.siguiente * DESCRIPTOR;
         // SEGURIDAD: dentro del anillo y alineado.
         let w3 = unsafe { self.completados.leer::<u32>(en + 12) };
-        if (w3 & COMP_GEN != 0) != (self.gen == 1) {
+        if (w3 & COMP_GEN != 0) != (self.fase == 1) {
             return None;
         }
         recoger();
@@ -251,7 +251,7 @@ impl Recepcion {
         let (w0, w2) = unsafe { (self.completados.leer::<u32>(en), self.completados.leer::<u32>(en + 8)) };
         self.siguiente = (self.siguiente + 1) % (2 * RX);
         if self.siguiente == 0 {
-            self.gen ^= 1;
+            self.fase ^= 1;
         }
         let indice = (w0 & 0xFFF) as usize;
         // Con una cola, los anillos de cabezas son la cola 0 y los de cuerpos la 1.
