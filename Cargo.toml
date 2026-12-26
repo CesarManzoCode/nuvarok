@@ -34,6 +34,7 @@ members = [
     "usuario/controladores-comun/intel-gbe",
     "usuario/controladores-comun/usb-anfitrion",
     "usuario/controladores-comun/hid",
+    "usuario/controladores-comun/ps2",
     "usuario/controladores-comun/realtek",
     "usuario/controladores-comun/tcpc",
     "usuario/controladores-comun/ucsi",
