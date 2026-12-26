@@ -29,6 +29,8 @@ macro_rules! reglas_intel {
 
 /// Sin lectura de bloque I²C (antes de ICH5).
 const SIN_I2C: [u16; 5] = [0x2413, 0x2423, 0x2443, 0x2483, 0x24c3];
+/// Sin PEC por hardware (antes de ICH4).
+const SIN_PEC: [u16; 4] = [0x2413, 0x2423, 0x2443, 0x2483];
 
 controlador::modulo! {
     nombre: "ctl-buses-smbus-intel",
@@ -77,6 +79,9 @@ const ARRANCAR: u8 = 1 << 6;
 /// En `AUXILIAR`: PEC por hardware y búfer de 32 bytes.
 const AUX_PEC: u8 = 1;
 const AUX_BUFER: u8 = 2;
+/// En `ESTADO_AUXILIAR`: el PEC recibido no cuadra.
+const ESTADO_AUXILIAR: u16 = 12;
+const PEC_MAL: u8 = 1;
 
 /// En el espacio de configuración.
 const CFG: u32 = 0x40;
@@ -90,6 +95,7 @@ struct I801 {
     aparato: Arc<Aparato>,
     senal: Senal,
     lee_i2c: bool,
+    tiene_pec: bool,
     cfg: u8,
 }
 
@@ -160,6 +166,14 @@ impl I801 {
         }
     }
 
+    fn pec_hardware(&self, si: bool) -> Result<(), Fallo> {
+        if !self.tiene_pec {
+            return Ok(());
+        }
+        let v = self.leer(AUXILIAR)?;
+        self.escribir(AUXILIAR, if si { v | AUX_PEC } else { v & !AUX_PEC })
+    }
+
     fn preparar(&self, direccion: u8, leer: bool, comando: u8) -> Result<(), Fallo> {
         self.escribir(DIRECCION, direccion << 1 | u8::from(leer))?;
         self.escribir(COMANDO, comando)
@@ -174,7 +188,8 @@ impl I801 {
     /// SMBus, cuya cuenta la dice el aparato.
     fn bloque(&self, orden: u8, datos: Option<&[u8]>, largo: Option<usize>, leido: &mut Vec<u8>, plazo: &Plazo) -> Result<(), Fallo> {
         let auxiliar = self.leer(AUXILIAR)?;
-        self.escribir(AUXILIAR, auxiliar & !(AUX_BUFER | AUX_PEC))?;
+        // El PEC lo puso o lo quitó quien pidió la operación.
+        self.escribir(AUXILIAR, auxiliar & !AUX_BUFER)?;
         let mut total = match datos {
             Some(d) => d.len(),
             None => largo.unwrap_or(0),
@@ -287,10 +302,34 @@ impl Anfitrion for I801 {
     fn ejecutar(&mut self, direccion: u8, operacion: &Operacion, leido: &mut Vec<u8>, plazo_ms: u32) -> Result<(), Fallo> {
         let plazo = Plazo::ms(plazo_ms);
         self.tomar()?;
-        let r = self.hacer(direccion, operacion, leido, &plazo);
+        let r = self.pec_hardware(false).and_then(|()| self.hacer(direccion, operacion, leido, &plazo));
         self.senal.confirmar();
         let soltado = self.soltar_semaforo();
         r.and(soltado)
+    }
+
+    fn ejecutar_con_pec(&mut self, direccion: u8, operacion: &Operacion, leido: &mut Vec<u8>, plazo_ms: u32) -> Result<(), Fallo> {
+        if !self.tiene_pec {
+            return Err(Fallo::no_soportado("PEC por hardware en este chipset (desde ICH4)"));
+        }
+        if matches!(operacion, Operacion::Rapida | Operacion::EscribirI2c(..) | Operacion::LeerI2c(..)) {
+            return Err(Fallo::no_soportado("PEC en esa operación de SMBus"));
+        }
+        let plazo = Plazo::ms(plazo_ms);
+        self.tomar()?;
+        let r = self.pec_hardware(true).and_then(|()| self.hacer(direccion, operacion, leido, &plazo));
+        self.senal.confirmar();
+        let comprobado = self.leer(ESTADO_AUXILIAR).and_then(|e| {
+            if e & PEC_MAL == 0 {
+                return Ok(());
+            }
+            self.escribir(ESTADO_AUXILIAR, PEC_MAL)?;
+            Err(Fallo::protocolo("el PEC de la transacción no cuadra"))
+        });
+        // El firmware no espera encontrarlo puesto.
+        let quitado = self.pec_hardware(false);
+        let soltado = self.soltar_semaforo();
+        comprobado.and(r).and(quitado).and(soltado)
     }
 
     fn recuperar(&mut self) -> Result<(), Fallo> {
@@ -361,7 +400,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
             }
         }
     };
-    let anfitrion = I801 { puertos, aparato, senal: Senal::nueva(irq), lee_i2c: !SIN_I2C.contains(&id), cfg };
+    let anfitrion = I801 { puertos, aparato, senal: Senal::nueva(irq), lee_i2c: !SIN_I2C.contains(&id), tiene_pec: !SIN_PEC.contains(&id), cfg };
     let bus = Arc::new(BusSmbus::nuevo(nombre, Proteccion::Memorias, anfitrion, estado.clone()));
     let buses = alloc::vec![(String::from("0"), Cosa::I2c(bus.clone()))];
     Ok(Box::new(ModuloFijo::nuevo(Modulo { bus }, buses, estado)))

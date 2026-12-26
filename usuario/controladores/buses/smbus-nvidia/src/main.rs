@@ -53,6 +53,7 @@ const BLOQUE_SMBUS: u8 = 0x0a;
 const HECHO: u8 = 0x80;
 const CODIGO: u8 = 0x1f;
 const ABORTAR: u8 = 0x20;
+const CON_PEC: u8 = 0x80;
 
 struct Nforce {
     puertos: Box<dyn PuertosEs>,
@@ -79,7 +80,7 @@ impl Nforce {
         loop {
             espera::pausa_us(100);
             let e = self.leer(ESTADO)?;
-            if e != 0 && self.leer(PROTOCOLO)? == 0 {
+            if e != 0 {
                 return match (e & HECHO != 0, e & CODIGO) {
                     (true, 0) => Ok(()),
                     // Códigos del SMBus del ACPI: 0x10 no contestó.
@@ -97,6 +98,26 @@ impl Nforce {
 
 impl Anfitrion for Nforce {
     fn ejecutar(&mut self, direccion: u8, operacion: &Operacion, leido: &mut Vec<u8>, plazo_ms: u32) -> Result<(), Fallo> {
+        self.hacer(direccion, operacion, 0, leido, plazo_ms)
+    }
+
+    /// El controlador pone el PEC solo en palabras y bloques.
+    fn ejecutar_con_pec(&mut self, direccion: u8, operacion: &Operacion, leido: &mut Vec<u8>, plazo_ms: u32) -> Result<(), Fallo> {
+        match operacion {
+            Operacion::EscribirPalabra(..) | Operacion::LeerPalabra(_) | Operacion::EscribirBloque(..) | Operacion::LeerBloque(_) => {
+                self.hacer(direccion, operacion, CON_PEC, leido, plazo_ms)
+            }
+            _ => Err(Fallo::no_soportado("PEC fuera de palabras y bloques en nForce")),
+        }
+    }
+
+    fn recuperar(&mut self) -> Result<(), Fallo> {
+        self.abortar()
+    }
+}
+
+impl Nforce {
+    fn hacer(&self, direccion: u8, operacion: &Operacion, pec: u8, leido: &mut Vec<u8>, plazo_ms: u32) -> Result<(), Fallo> {
         let plazo = Plazo::ms(plazo_ms);
         let leer = if operacion.modifica() { 0 } else { LEER };
         self.escribir(DIRECCION, direccion << 1)?;
@@ -141,7 +162,7 @@ impl Anfitrion for Nforce {
             }
             Operacion::EscribirI2c(..) | Operacion::LeerI2c(..) => return Err(Fallo::no_soportado("bloque I²C en nForce")),
         };
-        self.transaccion(protocolo | leer, &plazo)?;
+        self.transaccion(protocolo | leer | pec, &plazo)?;
         let cuantos = match operacion {
             Operacion::RecibirByte | Operacion::LeerByte(_) => 1,
             Operacion::LeerPalabra(_) => 2,
@@ -158,10 +179,6 @@ impl Anfitrion for Nforce {
             leido.push(self.leer(DATOS + n as u16)?);
         }
         Ok(())
-    }
-
-    fn recuperar(&mut self) -> Result<(), Fallo> {
-        self.abortar()
     }
 }
 

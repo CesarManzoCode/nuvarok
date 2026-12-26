@@ -84,6 +84,10 @@ pub trait Anfitrion: Send {
     /// Hace la operación; en las lecturas deja los datos en `leido` (en un
     /// bloque, sin la cuenta).
     fn ejecutar(&mut self, direccion: u8, operacion: &Operacion, leido: &mut Vec<u8>, plazo_ms: u32) -> Result<(), Fallo>;
+    /// Como `ejecutar`, con el PEC que pone y comprueba el hardware.
+    fn ejecutar_con_pec(&mut self, _direccion: u8, _operacion: &Operacion, _leido: &mut Vec<u8>, _plazo_ms: u32) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("PEC en este controlador SMBus"))
+    }
     /// Aborta lo que haya y limpia el estado.
     fn recuperar(&mut self) -> Result<(), Fallo>;
     /// Si sabe hacer lecturas y escrituras de I²C sin cuenta.
@@ -134,33 +138,24 @@ impl<A: Anfitrion> BusSmbus<A> {
             _ => Err(no("esa combinación de tramos no es una operación del protocolo")),
         }
     }
-}
 
-impl<A: Anfitrion> BusI2c for BusSmbus<A> {
-    fn nombre(&self) -> String {
-        self.nombre.clone()
-    }
-
-    fn velocidad_maxima(&self) -> u32 {
-        100_000
-    }
-
-    fn tramo_maximo(&self) -> usize {
-        BLOQUE
-    }
-
-    fn transferir(&self, direccion: u16, diez_bits: bool, _velocidad: u32, tramos: &mut [Tramo<'_>], plazo_ms: u32) -> Result<(), Fallo> {
+    fn hacer(&self, direccion: u16, tramos: &mut [Tramo<'_>], con_pec: bool, plazo_ms: u32) -> Result<(), Fallo> {
         self.estado.usable(&self.nombre)?;
-        if diez_bits || direccion > 0x7f {
+        if direccion > 0x7f {
             return Err(Fallo::nuevo(Causa::NoSoportado, "SMBus no tiene direcciones de 10 bits"));
         }
         let operacion = self.traducir(tramos)?;
         self.proteccion.permite(direccion, &operacion)?;
         let mut leido = Vec::new();
-        self.anfitrion
-            .tomar()
-            .ejecutar(direccion as u8, &operacion, &mut leido, plazo_ms)
-            .map_err(|f| f.en(&format!("{}: dirección {:#04x}", self.nombre, direccion)))?;
+        let hecho = {
+            let mut anfitrion = self.anfitrion.tomar();
+            if con_pec {
+                anfitrion.ejecutar_con_pec(direccion as u8, &operacion, &mut leido, plazo_ms)
+            } else {
+                anfitrion.ejecutar(direccion as u8, &operacion, &mut leido, plazo_ms)
+            }
+        };
+        hecho.map_err(|f| f.en(&format!("{}: dirección {:#04x}", self.nombre, direccion)))?;
         for tramo in tramos {
             let Tramo::Leer(destino) = tramo else { continue };
             if let Operacion::LeerBloque(_) = operacion {
@@ -181,6 +176,31 @@ impl<A: Anfitrion> BusI2c for BusSmbus<A> {
             }
         }
         Ok(())
+    }
+}
+
+impl<A: Anfitrion> BusI2c for BusSmbus<A> {
+    fn nombre(&self) -> String {
+        self.nombre.clone()
+    }
+
+    fn velocidad_maxima(&self) -> u32 {
+        100_000
+    }
+
+    fn tramo_maximo(&self) -> usize {
+        BLOQUE
+    }
+
+    fn transferir(&self, direccion: u16, diez_bits: bool, _velocidad: u32, tramos: &mut [Tramo<'_>], plazo_ms: u32) -> Result<(), Fallo> {
+        if diez_bits {
+            return Err(Fallo::nuevo(Causa::NoSoportado, "SMBus no tiene direcciones de 10 bits"));
+        }
+        self.hacer(direccion, tramos, false, plazo_ms)
+    }
+
+    fn transferir_con_pec(&self, direccion: u16, _velocidad: u32, tramos: &mut [Tramo<'_>], plazo_ms: u32) -> Result<(), Fallo> {
+        self.hacer(direccion, tramos, true, plazo_ms)
     }
 
     fn recuperar(&self) -> Result<(), Fallo> {

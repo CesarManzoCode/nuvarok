@@ -18,7 +18,7 @@ use biblioteca::sinc::Mutex;
 use comun_buses::Estado;
 use comun_buses::espera::Plazo;
 use comun_buses::fijo::{Chip, Cosa, ModuloFijo};
-use controlador::buses::i2c::{BusI2c, Tramo};
+use controlador::buses::i2c::{BusI2c, Tramo, pec};
 use controlador::espera;
 use controlador::familias::buses::{Buses, ControladorBuses};
 use controlador::pci::dma::{publicar, recoger};
@@ -193,6 +193,20 @@ impl BusI2c for Bus {
                 .map_err(|f| f.en(&format!("{}: dirección {:#04x}", self.nombre, direccion)))?;
         }
         Ok(())
+    }
+
+    fn transferir_con_pec(&self, direccion: u16, velocidad: u32, tramos: &mut [Tramo<'_>], plazo_ms: u32) -> Result<(), Fallo> {
+        // Cada tramo sale como un mensaje con su parada: el PEC de una lectura
+        // tras escribir no cuadraría.
+        let [Tramo::Escribir(datos)] = tramos else {
+            return Err(Fallo::no_soportado("PEC en lecturas del I²C del MP2"));
+        };
+        if direccion > 0x7f || datos.is_empty() {
+            return Err(Fallo::nuevo(Causa::Argumento, "escritura con PEC sin datos o a una dirección de más de 7 bits"));
+        }
+        let mut mensaje = datos.to_vec();
+        mensaje.push(pec(pec(0, &[(direccion as u8) << 1]), datos));
+        self.transferir(direccion, false, velocidad, &mut [Tramo::Escribir(&mensaje)], plazo_ms)
     }
 
     /// Apagar y encender el bus en el MP2.
