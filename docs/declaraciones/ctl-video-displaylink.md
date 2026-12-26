@@ -24,7 +24,7 @@ Lo que se manda no se puede releer: si un envío falla, la siguiente copia va en
 
 ### Lo que falta
 - DL-3xxx y posteriores (otra interfaz): cifrados y sin documentación; error claro.
-- El servicio `video` solo entrega aparatos PCI: hoy no le llega ningún adaptador USB.
+- El servicio `video` no toma aparatos USB (el servicio `usb` no le publica los suyos a este módulo).
 - Envíos en serie, sin cola de transferencias; solo 16 bits de color; sin sonido.
 - Enchufar o quitar el monitor se nota al preguntar, sin aviso.
 

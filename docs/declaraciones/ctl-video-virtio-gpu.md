@@ -27,7 +27,6 @@ Las páginas que el anfitrión aún puede leer no se sueltan: si soltar un recur
 ### Lo que falta
 - Sin 3D (virgl, venus): no se negocian esas características y no se ofrece aceleración.
 - Sin recursos compartidos entre aparatos (UUID) ni blobs del anfitrión mapeables.
-- El servicio `video` solo entrega aparatos PCI: hoy no le llega el aparato virtio.
 - Las respuestas se esperan mirando la cola, sin interrupción ni barreras.
 
 ## Se toca libremente

@@ -132,7 +132,8 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
 - El protocolo usa una pantalla de una gráfica a la vez. El trait ya admite varias
   pantallas, otra gráfica que dibuje (`importar`), HDR, frecuencia variable, brillo,
   códecs y medidas; ningún cliente puede pedirlos todavía.
-- Solo se entregan gráficas PCI: nadie publica aún las de USB (DisplayLink).
+- Se toman gráficas PCI y las publicadas por un bus (virtio, VMBus); las de USB (DisplayLink)
+  todavía no llegan.
 - Con la pantalla del firmware, escribir en la superficie a la vista no se ve hasta el
   siguiente `MOSTRAR`.
 
