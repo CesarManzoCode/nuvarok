@@ -65,6 +65,8 @@ pub struct Salida {
     /// Enlaces del macro de pads cableados: bit 0 el A, bit 1 el B.
     pub enlaces: u8,
     pub hdmi: bool,
+    /// Los guiones hablan por el puerto secundario de la CCB, no por el primario.
+    pub puerto_secundario: bool,
     /// Velocidad máxima de DP en unidades de 0,27 Gbit/s (0x06, 0x0a, 0x14, 0x1e).
     pub dp_velocidad: u8,
     pub dp_carriles: u8,
@@ -133,6 +135,9 @@ pub struct Dcb {
     pub conectores: Vec<Conector>,
     pub gpios: Vec<Gpio>,
     pub puertos: Vec<Puerto>,
+    /// Los puertos primario y secundario que la CCB nombra para los guiones.
+    pub primario: u8,
+    pub secundario: u8,
 }
 
 impl Dcb {
@@ -182,6 +187,7 @@ impl Dcb {
                 salidas_or: ((camino >> 24) & 0xf) as u8,
                 enlaces: if digital { ((conf >> 4) & 3) as u8 } else { 0 },
                 hdmi: digital && conf & (1 << 17) != 0,
+                puerto_secundario: digital && conf & (1 << 20) != 0,
                 dp_velocidad: match (conf >> 21) & 7 {
                     0 => 0x06,
                     1 => 0x0a,
@@ -197,7 +203,11 @@ impl Dcb {
             });
         }
 
+        let ccb = usize::from(bios.r16(base + 4));
+        let preferidos = if ccb != 0 { bios.r8(ccb + 4) } else { 0x10 };
         Ok(Dcb {
+            primario: preferidos & 0x0f,
+            secundario: preferidos >> 4,
             version,
             salidas,
             conectores: conectores(bios, base, cabecera),
