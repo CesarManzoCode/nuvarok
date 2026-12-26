@@ -652,6 +652,8 @@ impl<T: Transporte> Chip<T> {
 
     fn rearrancar_firmware(&mut self, motivo: String) {
         self.diario.avisar(format!("{}; {}. Se reinicia el chip.", motivo, self.t.resumen()));
+        // El servicio no vuelve a encender tras un rearranque: se hace aquí.
+        let encendida = self.encendida;
         self.olvidar();
         self.eventos.clear();
         self.rearranques = self.rearranques.saturating_add(1);
@@ -661,7 +663,7 @@ impl<T: Transporte> Chip<T> {
             self.diario.avisar("se deja el chip apagado: sigue cayéndose");
             return;
         }
-        match self.arrancar() {
+        match self.arrancar().and_then(|()| if encendida { self.encender_radio() } else { Ok(()) }) {
             Ok(()) => self.eventos.push(Evento::Rearrancado { motivo }),
             Err(f) => {
                 self.diario.avisar(format!("no volvió a arrancar: {}", f));

@@ -118,6 +118,17 @@ impl Envios {
         true
     }
 
+    /// Como `poner_datos`, con la palabra `info` del descriptor (la cabecera
+    /// de envío en los chips WPDMA).
+    pub fn poner_con(&mut self, info: u32, datos: &[u8]) -> bool {
+        let i = self.cabeza;
+        if !self.poner_datos(datos) {
+            return false;
+        }
+        self.m.descriptores.escribir::<u32>(i * 16 + 12, info);
+        true
+    }
+
     /// Copia `datos` a una entrada.
     pub fn poner_datos(&mut self, datos: &[u8]) -> bool {
         if datos.len() > self.m.tam {
@@ -156,6 +167,8 @@ pub struct Recepciones {
     parcial: Vec<u8>,
     /// Se descarta hasta el último trozo de una demasiado larga.
     tirando: bool,
+    /// La palabra `info` del último descriptor leído.
+    info: u32,
 }
 
 /// Lo más que se junta de una sola trama.
@@ -163,7 +176,7 @@ const TRAMA_MAXIMA: usize = 24 * 1024;
 
 impl Recepciones {
     pub fn nuevo(dma: &Dma, n: usize, tam: usize, registros: u32) -> Result<Recepciones, Fallo> {
-        Ok(Recepciones { m: Memorias::nuevas(dma, n, tam, registros)?, cabeza: 0, cola: 0, parcial: Vec::new(), tirando: false })
+        Ok(Recepciones { m: Memorias::nuevas(dma, n, tam, registros)?, cabeza: 0, cola: 0, parcial: Vec::new(), tirando: false, info: 0 })
     }
 
     fn entregar(&mut self) {
@@ -186,6 +199,12 @@ impl Recepciones {
         }
         publicar();
         bus.escribir(self.m.registros + CPU, self.cabeza as u32);
+    }
+
+    /// La siguiente trama con la palabra `info` de su último descriptor.
+    pub fn siguiente_con(&mut self) -> Option<(Vec<u8>, u32)> {
+        let d = self.siguiente()?;
+        Some((d, self.info))
     }
 
     /// La siguiente trama entera que dejó el aparato. Tras una tanda hay que
@@ -213,6 +232,7 @@ impl Recepciones {
                     self.m.bufers.copiar_de(o, &mut self.parcial[desde..]);
                 }
             }
+            self.info = self.m.descriptores.leer32(self.cola * 16 + 12);
             self.cola = (self.cola + 1) % self.m.n;
             self.entregar();
             if !entero {
