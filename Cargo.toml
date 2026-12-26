@@ -29,6 +29,7 @@ members = [
     # Lo que comparten varios módulos de una familia.
     "usuario/usb-pd",
     "usuario/usb4",
+    "usuario/controladores-comun/impresion-usb",
     "usuario/controladores-comun/nhi",
     "usuario/controladores-comun/buses",
     "usuario/controladores-comun/intel-gbe",
