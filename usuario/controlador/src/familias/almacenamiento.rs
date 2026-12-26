@@ -46,7 +46,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use biblioteca::interfaz::Paquete;
+use biblioteca::interfaz::{ModoInterrupcion, Paquete};
 
 use crate::fallo::{Causa, Fallo};
 use crate::familias::Comun;
@@ -123,6 +123,27 @@ impl Transporte {
             Transporte::Raid => "RAID",
             Transporte::Disquete => "disquete",
             Transporte::Virtual => "virtual",
+        }
+    }
+}
+
+/// Cómo avisa el controlador que algo terminó.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Aviso {
+    /// No avisa: se miran sus registros.
+    #[default]
+    Sondeo,
+    Linea,
+    Msi,
+    MsiX,
+}
+
+impl From<ModoInterrupcion> for Aviso {
+    fn from(modo: ModoInterrupcion) -> Aviso {
+        match modo {
+            ModoInterrupcion::Linea => Aviso::Linea,
+            ModoInterrupcion::Msi => Aviso::Msi,
+            ModoInterrupcion::MsiX => Aviso::MsiX,
         }
     }
 }
@@ -257,6 +278,7 @@ pub struct InfoUnidad {
     pub rotacion: u32,
     /// Velocidad del enlace en Mbit/s; 0 si no se sabe.
     pub velocidad: u32,
+    pub aviso: Aviso,
     /// Lo que contestó al identificarse, tal cual: 512 bytes de IDENTIFY en ATA,
     /// el INQUIRY en SCSI, el IDENTIFY del espacio de nombres en NVMe.
     pub identificacion: Vec<u8>,

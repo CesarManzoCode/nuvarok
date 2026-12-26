@@ -446,6 +446,18 @@ impl UnidadScsi {
         }
     }
 
+    /// Una sola orden para saber si hace falta `revisar_medio`: hay o no hay
+    /// medio al revés de lo que se sabía, o la unidad avisa que algo cambió.
+    pub fn medio_cambio(&self, ej: &mut dyn Ejecutor) -> Result<bool, FalloOrden> {
+        let r = ej.ejecutar(&cdb::prueba_lista(), Traslado::Ninguno, PLAZO_CORTO_MS)?;
+        if r.estado == estado::BIEN {
+            return Ok(self.info.sectores == 0);
+        }
+        let sin_medio = fallo_de("TEST UNIT READY", &r).clase == ClaseFallo::SinMedio;
+        let atencion = Sentido::leer(&r.sentido).is_some_and(|s| s.clave == clave::ATENCION);
+        Ok(atencion || (sin_medio && !self.info.esta(en::SIN_MEDIO)))
+    }
+
     /// Vuelve a mirar el medio. `true` si cambió algo de `info`.
     pub fn revisar_medio(&mut self, ej: &mut dyn Ejecutor) -> Result<bool, FalloOrden> {
         let resumen = |i: &InfoUnidad| (i.sectores, i.tamano_sector, i.estado, i.notas.clone());
