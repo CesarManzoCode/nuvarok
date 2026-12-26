@@ -157,7 +157,12 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     gmc.encender(true)?;
     diario.anotar(format!("memoria de video: {} MiB, {} a la vista", gmc.video >> 20, gmc.visible >> 20));
 
-    let relojes = if chip.dce().is_some() { tablas::relojes(ordenes.atom())? } else { Relojes::default() };
+    let relojes: Relojes = match tablas::relojes(ordenes.atom()) {
+        Ok(r) => r,
+        // Sin pantalla solo sirven para las medidas.
+        Err(_) if chip.dce().is_none() => Relojes::default(),
+        Err(f) => return Err(f),
+    };
     let lineas = match tablas::lineas_i2c(ordenes.atom()) {
         Ok(l) => l,
         Err(f) => {
