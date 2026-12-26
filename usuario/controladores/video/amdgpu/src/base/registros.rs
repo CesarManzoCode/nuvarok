@@ -28,7 +28,7 @@ const INDICE_MM_ALTO: u32 = 0x06;
 const MM_EN_VIDEO: u32 = 1 << 31;
 
 /// Cantidad de bloques de `Bloque`.
-pub const BLOQUES: usize = 16;
+pub const BLOQUES: usize = 17;
 /// Todos los bloques, en el orden de su discriminante.
 pub const TODOS: [Bloque; BLOQUES] = [
     Bloque::Gc,
@@ -47,6 +47,7 @@ pub const TODOS: [Bloque; BLOQUES] = [
     Bloque::Smuio,
     Bloque::Df,
     Bloque::Fuse,
+    Bloque::Vcn,
 ];
 
 /// Cuántos accesos a bloques que no existen se guardan para el informe.

@@ -14,9 +14,9 @@ use biblioteca as nv;
 use controlador::familias::Comun;
 use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::{
-    AudioMonitor, BuferCreado, CambioPantalla, Capacidades, ClasePlano, Codificacion, Colorimetria, Comprobacion, ControladorVideo, Cuando,
-    Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
-    Medidas, MezclaPlano, Operacion2d, Parte, PedidoBufer, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
+    AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Colorimetria, Comprobacion, ControladorVideo, Cuando,
+    Decodificar, Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
+    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
 };
 use controlador::modulo::Diario;
 use controlador::{Causa, Contexto, Fallo};
@@ -35,7 +35,8 @@ use crate::enlace::{Pantalla, SinMotores, Vigilada, falta};
 use crate::gfx::v9::aceleracion::{self, Anillos, Equipo as EquipoAcel, Filtro, Imagen, Rect};
 use crate::gfx::v9::dibujo::{self, Dibujo, Estado};
 use crate::gpu::{self, Evento};
-use crate::interfaz::{Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
+use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
+use crate::vcn::jpeg_v2::{self, Como, Destino, Jpeg};
 
 /// Lado máximo de una superficie.
 const LADO_MAXIMO: u32 = 16384;
@@ -69,6 +70,22 @@ impl Almacen {
 struct Reservado {
     superficie: Superficie,
     almacen: Almacen,
+    /// Si es un cuadro de video, su forma: no se muestra ni se dibuja en él.
+    nv12: Option<Nv12>,
+}
+
+/// Luz y, después de `paso` por el alto redondeado a 16, el color.
+#[derive(Clone, Copy)]
+struct Nv12 {
+    ancho: u32,
+    alto: u32,
+    paso: u32,
+}
+
+impl Nv12 {
+    fn croma(&self) -> u32 {
+        self.paso * self.alto.next_multiple_of(16)
+    }
 }
 
 /// Lo que se puso en una pantalla, para volver a ponerlo si un cambio no entra.
@@ -107,6 +124,8 @@ struct Radeon {
     vallas_perdidas: u64,
     /// La tabla de la GART guardada al dormir.
     tabla_gart: Option<Vec<u8>>,
+    /// Con el primer códec que se abre.
+    jpeg: Option<Jpeg>,
 }
 
 // SEGURIDAD: lo que no es `Send` son los `Rc` y las celdas que comparten las
@@ -143,6 +162,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         ultima_valla: 0,
         vallas_perdidas: 0,
         tabla_gart: None,
+        jpeg: None,
     }))
 }
 
@@ -259,9 +279,18 @@ impl Radeon {
         self.bufers.get(&bufer).ok_or_else(|| argumento(format!("no existe el búfer {}", bufer)))
     }
 
+    /// Si tiene el decodificador JPEG que se sabe manejar: el de los chips de
+    /// `arranque`, con el motor gráfico en marcha (de él sale la GART).
+    fn hay_jpeg(&self) -> bool {
+        self.e.motores.is_some() && self.e.memorias.hay_sistema() && self.e.regs.bases(Bloque::Vcn).len() > 1
+    }
+
     /// Un búfer que la pantalla puede leer.
     fn para_mostrar(&self, bufer: u32) -> Result<Superficie, Fallo> {
         let r = self.superficie(bufer)?;
+        if r.nv12.is_some() {
+            return Err(Fallo::no_soportado("mostrar un cuadro NV12 sin convertirlo"));
+        }
         match r.almacen {
             Almacen::Video(_) => Ok(r.superficie),
             Almacen::Sistema(_) => {
@@ -592,6 +621,11 @@ impl Drop for Radeon {
     /// antes de que esa memoria se devuelva. La imagen sigue: sale de la de video.
     fn drop(&mut self) {
         self.apagar_audio(0);
+        // Su memoria se devuelve al final, ya sin bus.
+        let mut jpeg = self.jpeg.take();
+        if let Some(f) = jpeg.as_mut().and_then(|j| j.apagar(&*self.e.regs, "se cerró la gráfica").err()) {
+            nv::eprintln!("video: {}", f);
+        }
         self.e.dibujo = None;
         self.e.aceleracion = None;
         self.e.motores = None;
@@ -636,6 +670,10 @@ impl Comun for Radeon {
     fn suspender(&mut self) -> Vec<String> {
         let mut notas = Vec::new();
         let e = &self.e;
+        // El próximo cuadro lo enciende otra vez.
+        if let Some(f) = self.jpeg.as_mut().and_then(|j| j.apagar(&*e.regs, "la máquina se durmió").err()) {
+            notas.push(format!("FALLO al apagar el JPEG: {}", f));
+        }
         if let Some(f) = e.motores.as_ref().and_then(|m| m.suspender().err()) {
             notas.push(format!("FALLO al suspender el motor gráfico: {}", f));
         }
@@ -698,6 +736,12 @@ impl ControladorVideo for Radeon {
             motores: if con_dibujo { alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias] } else { Vec::new() },
             dibuja: con_dibujo,
             arquitectura: String::from(if con_dibujo { "gfx90c" } else { "" }),
+            codecs: if self.hay_jpeg() {
+                let lado = jpeg_v2::LADO_MAXIMO;
+                alloc::vec![CapacidadCodec { norma: Norma::Jpeg, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits: 8 }]
+            } else {
+                Vec::new()
+            },
             ..Capacidades::default()
         }
     }
@@ -740,7 +784,18 @@ impl ControladorVideo for Radeon {
     // --- Memoria --------------------------------------------------------------------------
 
     fn crear_bufer(&mut self, pedido: &PedidoBufer) -> Result<BuferCreado, Fallo> {
+        let mut nv12 = None;
         let (ancho, alto, paso, formato, bytes) = match &pedido.forma {
+            Some(f) if f.formato == Formato::Nv12 => {
+                let lado = jpeg_v2::LADO_MAXIMO;
+                if f.ancho == 0 || f.alto == 0 || f.ancho > lado || f.alto > lado {
+                    return Err(argumento(format!("cuadro de {}×{}: cada lado va de 1 a {}", f.ancho, f.alto, lado)));
+                }
+                let forma = Nv12 { ancho: f.ancho, alto: f.alto, paso: f.ancho.next_multiple_of(PASO) };
+                let bytes = forma.croma() / 2 * 3;
+                nv12 = Some(forma);
+                (bytes.div_ceil(4), 1, forma.paso, FormatoPixel::Xrgb8888, u64::from(bytes))
+            }
             Some(f) => {
                 let formato = f.formato.pixel().ok_or_else(|| Fallo::no_soportado(&format!("una superficie {:?}", f.formato)))?;
                 if f.ancho == 0 || f.alto == 0 || f.ancho > LADO_MAXIMO || f.alto > LADO_MAXIMO {
@@ -778,7 +833,7 @@ impl ControladorVideo for Radeon {
         };
         let id = self.siguiente_bufer;
         self.siguiente_bufer = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
-        self.bufers.insert(id, Reservado { superficie: Superficie { direccion, ancho, alto, paso, formato }, almacen });
+        self.bufers.insert(id, Reservado { superficie: Superficie { direccion, ancho, alto, paso, formato }, almacen, nv12 });
         Ok(BuferCreado { id, paso: if pedido.forma.is_some() { paso } else { 0 }, bytes: largo as u64, direccion, memoria: rebanada })
     }
 
@@ -961,6 +1016,9 @@ impl ControladorVideo for Radeon {
     fn operar(&mut self, o: &Operacion2d) -> Result<u64, Fallo> {
         let buscar = |id: u32| {
             let r = self.bufers.get(&id).ok_or_else(|| argumento(format!("no existe el búfer {}", id)))?;
+            if r.nv12.is_some() {
+                return Err(Fallo::no_soportado("las operaciones 2D con un cuadro NV12"));
+            }
             Ok::<_, Fallo>((r.almacen.bufer(), r.superficie))
         };
         let (destino_bufer, destino_superficie) = buscar(o.destino)?;
@@ -1015,10 +1073,14 @@ impl ControladorVideo for Radeon {
     }
 
     fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
-        if self.e.dibujo.is_none() {
-            return Ok(());
+        let codecs = match self.jpeg.as_mut() {
+            Some(j) => j.cerrar_cliente(&*self.e.regs, &self.e.memorias, cliente),
+            None => Ok(()),
+        };
+        if self.e.dibujo.is_some() {
+            self.con_dibujo(|d, g, _| d.cerrar(g, cliente))?;
         }
-        self.con_dibujo(|d, g, _| d.cerrar(g, cliente))
+        Ok(codecs?)
     }
 
     fn mapear(&mut self, cliente: u32, bufer: u32, direccion: u64, escribir: bool, ejecutar: bool) -> Result<(), Fallo> {
@@ -1039,6 +1101,14 @@ impl ControladorVideo for Radeon {
     }
 
     fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
+        if jpeg_v2::es_trabajo(trabajo) {
+            let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no se conoce el trabajo {:#x}", trabajo)))?;
+            return Ok(match j.como(&*self.e.regs, &self.e.memorias, trabajo)? {
+                Como::EnCurso => EstadoTrabajo::EnCurso,
+                Como::Terminado => EstadoTrabajo::Terminado,
+                Como::Fallido(f) => EstadoTrabajo::Fallido(f.into()),
+            });
+        }
         Ok(match self.con_dibujo(|d, g, _| d.estado(g, trabajo))? {
             Estado::EnCurso => EstadoTrabajo::EnCurso,
             Estado::Terminado => EstadoTrabajo::Terminado,
@@ -1047,7 +1117,48 @@ impl ControladorVideo for Radeon {
     }
 
     fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
+        if jpeg_v2::es_trabajo(trabajo) {
+            let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no se conoce el trabajo {:#x}", trabajo)))?;
+            return Ok(j.esperar(&*self.e.regs, &self.e.memorias, trabajo)?);
+        }
         self.con_dibujo(|d, g, _| d.esperar(g, trabajo))
+    }
+
+    // --- Video ----------------------------------------------------------------------------
+
+    fn abrir_codec(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        if !self.hay_jpeg() {
+            return Err(Fallo::no_soportado("el video comprimido en esta gráfica"));
+        }
+        if pedido.norma != Norma::Jpeg || pedido.codifica {
+            let que = if pedido.codifica { "codificar" } else { "decodificar" };
+            return Err(Fallo::no_soportado(&format!("{} {:?}", que, pedido.norma)));
+        }
+        if pedido.formato != Formato::Nv12 {
+            return Err(Fallo::no_soportado(&format!("decodificar JPEG a {:?}", pedido.formato)));
+        }
+        let lado = jpeg_v2::LADO_MAXIMO;
+        if pedido.ancho == 0 || pedido.alto == 0 || pedido.ancho > lado || pedido.alto > lado {
+            return Err(argumento(format!("códec de {}×{}: cada lado va de 1 a {}", pedido.ancho, pedido.alto, lado)));
+        }
+        let j = match &mut self.jpeg {
+            Some(j) => j,
+            vacio => vacio.insert(Jpeg::nuevo(&self.e.memorias).map_err(memoria)?),
+        };
+        Ok(j.abrir(&*self.e.regs, cliente, pedido.ancho, pedido.alto)?)
+    }
+
+    fn cerrar_codec(&mut self, codec: u32) -> Result<(), Fallo> {
+        let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
+        Ok(j.cerrar(&*self.e.regs, &self.e.memorias, codec)?)
+    }
+
+    fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
+        let r = self.superficie(cuadro.destino)?;
+        let forma = r.nv12.ok_or_else(|| argumento(format!("el búfer {} no es un cuadro NV12", cuadro.destino)))?;
+        let destino = Destino { bufer: r.almacen.bufer(), ancho: forma.ancho, alto: forma.alto, paso: forma.paso, croma: forma.croma() };
+        let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
+        Ok(j.decodificar(&*self.e.regs, &self.e.memorias, codec, cuadro.datos, &destino)?)
     }
 
     // --- Vida de la gráfica ---------------------------------------------------------------
@@ -1088,6 +1199,10 @@ impl ControladorVideo for Radeon {
     }
 
     fn vigilar(&mut self) -> Vec<Suceso> {
+        if let Some(j) = self.jpeg.as_mut() {
+            // Uno que pasó su plazo se corta aunque nadie lo espere.
+            j.recoger(&*self.e.regs, &self.e.memorias);
+        }
         let Some(m) = &self.e.motores else { return Vec::new() };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;
         let Some(hecho) = m.vigilar(ahora) else { return Vec::new() };

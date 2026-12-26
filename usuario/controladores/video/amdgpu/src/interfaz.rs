@@ -35,6 +35,8 @@ pub enum Bloque {
     Smuio,
     Df,
     Fuse,
+    /// Video comprimido (VCN), con el JPEG.
+    Vcn,
 }
 
 /// Registros de la gráfica. `segmento` es el índice de base del registro

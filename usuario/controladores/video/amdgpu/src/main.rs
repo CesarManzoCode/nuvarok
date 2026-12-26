@@ -14,6 +14,7 @@
 //! | `psp` | seguridad: carga el microcódigo |
 //! | `smu` | energía, relojes y temperatura |
 //! | `ih` | interrupciones |
+//! | `vcn` | video comprimido: el decodificador JPEG |
 //!
 //! Lo que no es de una versión: `base` (aparato, tabla de descubrimiento, BIOS,
 //! memoria), `atom` (el BIOS de video), `gpu` (junta los bloques de un chip:
@@ -42,6 +43,7 @@ mod interfaz;
 mod psp;
 mod sdma;
 mod smu;
+mod vcn;
 
 use controlador::Regla;
 use controlador::familias::video::Video;

@@ -56,6 +56,7 @@ const IDENTIFICADORES: [(u16, Bloque); BLOQUES] = [
     (4, Bloque::Smuio),
     (46, Bloque::Df),
     (5, Bloque::Fuse),
+    (12, Bloque::Vcn),
 ];
 
 /// Un bloque de la gráfica según la tabla.

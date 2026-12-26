@@ -26,6 +26,8 @@ pub enum Mensaje {
     RelojMemoria = 0x2b,
     RelojGraficoMinimo = 0x2c,
     RelojGraficoMaximo = 0x2d,
+    ApagarJpeg = 0x3b,
+    EncenderJpeg = 0x3c,
 }
 
 /// Relojes de la pantalla que pone la SMU.
