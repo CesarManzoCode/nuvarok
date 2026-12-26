@@ -19,7 +19,8 @@ use modem::{Canal, ConfigIp, ErrorModem, R};
 use nv::interfaz::{Paquete, modo_espera, senales};
 use nv::tiempo::monotonico;
 use nv::{Error, Puerto, eprintln};
-use red::{Cliente as Red, InterfazOfrecida, Oferta};
+use red::Cliente as Red;
+use red::cliente::{InterfazOfrecida, Oferta};
 
 /// Claves del puerto del hilo; las del gestor empiezan en 0.
 pub const CLAVE_COLA: u64 = ANCHO;
