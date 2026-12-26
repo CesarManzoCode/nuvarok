@@ -1005,7 +1005,7 @@ fn cargar(
         }
     }
     if fallos.is_empty() {
-        return Err(Fallo::no_soportado(&format!("{}: ningún módulo lo conoce", identidad)));
+        return Err(Fallo::no_soportado(&format!("{}: ningún módulo lo conoce", identidad.describir())));
     }
     Err(Fallo::protocolo(fallos.join("; ")))
 }
