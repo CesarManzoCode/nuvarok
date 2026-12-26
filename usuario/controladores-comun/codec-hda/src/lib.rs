@@ -17,6 +17,8 @@ pub mod bus;
 pub mod codec;
 pub mod hdmi;
 pub mod informe;
+pub mod modelos;
+pub mod perfil;
 pub mod ruta;
 pub mod verbos;
 
@@ -38,7 +40,9 @@ use controlador::familias::sonido::{
 use nv::interfaz::Paquete;
 use nv::tiempo::{Duracion, Instante};
 
-pub use arreglos::{Arreglo, Coeficiente, Equipo, Gpio};
+pub use arreglos::{Arreglo, Coeficiente, Equipo, Gpio, co};
+pub use modelos::{Led, Modelo, PorPines, Rasgos, m};
+pub use perfil::{CodecFabricante, Perfil, Salidas};
 pub use bus::{Bus, hardware};
 
 use crate::codec::{Codec, InfoPin, Widget};
@@ -233,6 +237,11 @@ impl CodecGenerico {
         &self.codec
     }
 
+    /// Para quien lo envuelve: los verbos que el genérico no sabe.
+    pub fn bus(&self) -> &Bus {
+        &self.bus
+    }
+
     fn etiqueta_libre(&self) -> u8 {
         let usadas = self.salidas.iter().filter_map(|s| s.etiqueta_aviso).chain(self.entradas.iter().filter_map(|e| e.etiqueta_aviso));
         (usadas.max().unwrap_or(0) % 0x3f) + 1
@@ -254,7 +263,8 @@ impl CodecGenerico {
 
     /// Arma las salidas y entradas que todavía no estén.
     fn armar_rutas(&mut self) {
-        let rutas_salida = ruta::rutas_de_salida(&self.codec);
+        let preferidos = arreglos::conversores_preferidos(self.arreglos, &*self.bus.hda);
+        let rutas_salida = ruta::rutas_de_salida(&self.codec, &preferidos);
         let rutas_entrada = ruta::rutas_de_entrada(&self.codec);
         for r in rutas_salida {
             if self.salidas.iter().any(|s| s.pin == r.pin) {
