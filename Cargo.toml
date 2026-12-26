@@ -21,6 +21,7 @@ members = [
     "usuario/usb",
     "usuario/anfitrion",
     "usuario/buses",
+    "usuario/modem",
     "usuario/paquete-controladores",
     "usuario/controlador",
     "usuario/catalogo",
