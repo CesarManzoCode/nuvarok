@@ -412,6 +412,10 @@ pub(crate) fn propios_sdio(bus: &dyn Bus, v: &Variante) {
     if v.bus != TipoBus::Sdio {
         return;
     }
+    // El control de envío del propio SDIO, a cero.
+    for r in 0..4 {
+        bus.escribir_local8(r, 0);
+    }
     // Agregación única, sin cortar ráfagas.
     m8(bus, 0x04c7, 0, 1 << 7);
     bus.escribir8(r::RX_PKT_LIMIT, 0x18);
