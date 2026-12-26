@@ -63,7 +63,7 @@ pub fn base_crtc(dce: Dce, n: u8) -> u32 {
 }
 
 /// Lo que hay que sumar a un registro del codificador digital `n`.
-fn base_dig(dce: Dce, n: u8) -> u32 {
+pub fn base_dig(dce: Dce, n: u8) -> u32 {
     let lista: &[u32] = if dce < Dce::V10 {
         &[0, 0x300, 0x2600, 0x2900, 0x2c00, 0x2f00, 0x3200]
     } else {
