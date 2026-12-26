@@ -141,7 +141,7 @@ fn preparar_rome(e: &mut Vigilado<Usb>, diario: &mut Diario, firmware: &Firmware
     diario.anotar(format!("ROM {:#x}, parche {}", v.rom, v.parche));
     match medidas(v.rom) {
         Some((cabecera_parche, cabecera_ajustes, donde)) => {
-            let [estado] = preguntar(aparato, ESTADO).map_err(|f| f.en("leer el estado"))?;
+            let [estado]: [u8; 1] = preguntar(aparato, ESTADO).map_err(|f| f.en("leer el estado"))?;
             if estado & CON_PARCHE == 0 {
                 let nombre = parche(aparato, firmware, &v, cabecera_parche, donde)?;
                 diario.anotar(nombre);
@@ -231,7 +231,7 @@ pub fn ar3012(
         return controlador(Usb::abrir(aparato, avisos)?, diario, firmware, false);
     }
     let a = aparato.as_ref();
-    let [estado] = preguntar(a, ESTADO).map_err(|f| f.en("leer el estado"))?;
+    let [estado]: [u8; 1] = preguntar(a, ESTADO).map_err(|f| f.en("leer el estado"))?;
     let (rom, version, reloj) = version_ar3012(a)?;
     if estado & CON_PARCHE == 0 {
         let nombre = format!("ar3k/AthrBT_0x{rom:08x}.dfu");
@@ -252,7 +252,7 @@ pub fn ar3012(
     let nombre = format!("ar3k/ramps_0x{rom:08x}_{megahercios}.dfu");
     let datos = firmware.leer(&nombre)?;
     archivo_ar3k(a, &datos, &nombre)?;
-    let [estado] = preguntar(a, ESTADO)?;
+    let [estado]: [u8; 1] = preguntar(a, ESTADO)?;
     if estado & 0x3f != 0x0e {
         a.control_salida(pedido(MODO_NORMAL), &[], PLAZO_MS).map_err(|f| f.en("pasar a modo normal"))?;
     }
