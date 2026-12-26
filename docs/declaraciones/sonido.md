@@ -43,8 +43,9 @@ sonido es un módulo de la familia `sonido` ([controlador](controlador.md),
 Máquina de César: AMD Ryzen HD Audio (`1022:15e3`, códec analógico Realtek de
 la ASUS PRIME A320M-K) y audio HDMI/DP de la gráfica integrada (`1002:1637`).
 Toma todo aparato de clase 0x04, subclase 0x03 que el administrador liste, y
-además los que el catálogo asigne a la familia `sonido`; no toca nada fuera de
-lo que el administrador le entrega.
+además los que el catálogo asigne a la familia `sonido`, PCI o publicados por el
+que maneja su bus (USB, I²C, SoundWire, Bluetooth); no toca nada fuera de lo que
+el administrador le entrega.
 
 ## Qué hace y qué promete
 
@@ -57,12 +58,15 @@ HDMI o DisplayPort y que llama el servicio de [video](video.md)
 
 ### Arranque
 Todo el servicio es la función de biblioteca `sonido::servir(canal, aparatos,
-catalogo) -> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve
+catalogo, vecino_propio) -> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve
 mientras el servicio viva y devuelve `-(Error)` si no puede arrancar. La llama
-`main.rs` (el programa `sonido.elf`) o, si los controladores de audio comparten
+`main.rs` (el programa `sonido.elf`, sin `vecino_propio`) o, si los controladores de audio comparten
 grupo de aislamiento con los aparatos de otro manejador, el
 [anfitrion](anfitrion.md), que la corre en un hilo
-([E-045](../errores/E-045.md), [E-046](../errores/E-046.md)). `sonido::usa`
+([E-045](../errores/E-045.md), [E-046](../errores/E-046.md)); el anfitrión pasa
+`vecino_propio`, que dice qué aparatos del mismo grupo maneja ese proceso (sin
+él, un aparato de audio que comparte grupo con otro sin controlador aquí no se
+toma). `sonido::usa`
 dice qué aparatos conoce por sí mismo (clase 0x04, subclase 0x03). En la
 máquina de César sus dos funciones están en grupos propios y corre como
 programa propio.
@@ -77,20 +81,32 @@ ningún controlador y lo anota.
 El contrato está en `usuario/controlador/src/familias/sonido.rs`: un módulo es
 una **tarjeta** (mueve el audio: `TarjetaSonido`) o un **códec** (pone los
 conectores: `CodecSonido`). Solo el servicio llama a los dos; un módulo no llama
-a otro. Por cada aparato PCI de sonido el servicio pide los candidatos al
-catálogo, carga el primero en un hilo aparte y, si falla, prueba el siguiente
-(hasta 32 tarjetas). Después pide sus **hijos** (los códecs de su bus): a cada
-uno el catálogo le busca módulo por su identidad y, si no hay o falla, se le
-pide a la tarjeta el que trae (`codec_incluido`). Al arrancar espera hasta 60 s
-a que terminen las cargas antes de atender a los clientes; lo que llegue después
-se une entonces. Los avisos de un componente que todavía se carga se guardan y
-se le entregan al quedar puesto. Los códecs se sueltan siempre antes que su
-tarjeta.
+a otro. Los aparatos los toma el gestor común (`controlador::gestor`,
+[controlador](controlador.md)): pide los candidatos al catálogo, carga el primero
+en un hilo aparte y, si falla, prueba el siguiente (hasta 32 tarjetas, numeradas
+los PCI en el orden en que los lista el administrador).
 
-Lo que aparece y se va: el servicio oye los avisos del administrador y la señal
-de retiro de cada aparato. Al retirarse una tarjeta, o si deja de responder, sus
+**Atiende desde el principio**: no espera a las cargas. Cada tarjeta aparece
+cuando termina de cargar, con el aviso a los suscriptores si cambia la
+predeterminada. `REVISAR` contesta cuando acaban las cargas en curso (como
+mucho a los 4 s), sin frenar a las demás conexiones.
+
+Puesta una tarjeta, el servicio pide sus **hijos** (los códecs de su bus): a
+cada uno el catálogo le busca módulo por su identidad y, si no hay o falla, se
+le pide a la tarjeta el que trae (`codec_incluido`). Con los códecs recorridos
+llama a `unidos` (ahí entran las interrupciones). Un **códec suelto** (tomado por
+el gestor, no hijo de una tarjeta) se une a la primera tarjeta cuyo `puerto_para`
+diga tenerlo cableado, y espera mientras ninguna lo diga. Los avisos de un
+componente que todavía se carga se guardan y se le entregan al quedar puesto. Los
+códecs se sueltan siempre antes que su tarjeta; los sueltos sobreviven a ella y
+vuelven a esperar.
+
+Lo que aparece y se va: el gestor oye los avisos del administrador y la señal de
+retiro de cada aparato. Al retirarse una tarjeta, o si deja de responder, sus
 flujos quedan con la causa, sus puntos y puertos MIDI desaparecen (los números
-no se reutilizan) y los que seguían a la predeterminada pasan a otra.
+no se reutilizan) y los que seguían a la predeterminada pasan a otra. Un aparato
+que sigue presente después de soltarse o de una carga fallida se vuelve a pedir
+cada 2 s, hasta 30 veces.
 
 ### Puntos, predeterminada y volumen (`servicio.rs`)
 - Cada componente dice sus **puntos** (conector, altavoz, micrófono): tipo,
@@ -130,8 +146,9 @@ no se reutilizan) y los que seguían a la predeterminada pasan a otra.
 - `VACIAR` marca el fin: `TERMINADO` cuando lo último ya salió del anillo (más la
   latencia del punto y del flujo). `POSICION` da bytes del cliente que ya
   sonaron, aceptados y vacíos. Tras 500 ms sin nada que sonar el flujo de la
-  tarjeta se detiene; al cerrarse el último flujo se suelta y se le pide a la
-  tarjeta que ahorre energía.
+  tarjeta se detiene; al cerrarse el último flujo se suelta y se les pide a la
+  tarjeta y a sus códecs que ahorren energía (antes de abrir otro, que dejen de
+  hacerlo).
 - El servicio mezcla y captura cada 5 ms y en cada petición; las tarjetas sin
   interrupción se sondean cada 100 ms.
 
@@ -175,8 +192,9 @@ de energía corre igual y lo dice en su informe y en la consola.
   sus flujos), deja de tocar el hardware (las peticiones que lo usarían reciben
   `Ocupado`; los avisos de componentes se ignoran) y da su conformidad.
 - **`REANUDADO`**: `reanudar` de cada tarjeta; si dice que se volvió a tomar,
-  `reanudar` de sus códecs y `conectar` otra vez cada flujo abierto; después
-  `continuar`, que arranca lo que corría. Lo que no se pudo reponer deja el
+  `reanudar` de sus códecs, `reprogramar` de la tarjeta (descriptores de sus
+  flujos) y `conectar` otra vez cada flujo abierto; después `continuar`, que
+  arranca lo que corría. Lo que no se pudo reponer deja el
   flujo con su avería completa. Una tarjeta que no vuelve se suelta y se pide de
   nuevo ([D-035](../decisiones/D-035.md)).
 - El registro de energía (hasta 64 renglones) sale en el informe como líneas
@@ -262,7 +280,9 @@ declaración `ctl-sonido-<nombre>.md`.
 - **Aparato que mueve audio** (tarjeta PCI, DSP, USB Audio, Bluetooth):
   implementa `TarjetaSonido`; lo mínimo lo dice el trait. Sus conectores son sus
   `puntos` o sus `hijos`; si el códec cuelga de I²C o SPI, `puerto_para` y
-  `modos_enlace`.
+  `modos_enlace`. Si no es PCI, basta con que quien maneja su bus lo publique en
+  el [administrador](administrador.md): el servicio lo toma por las reglas del
+  módulo (el canal de uno de Bluetooth llega como `AparatoModulo::Otro`).
 - **Códec en I²C, SPI o SoundWire**: implementa `CodecSonido`; recibe su bus en
   el `AparatoModulo` (SoundWire: `familias::sonido::soundwire`).
 - Lo que el aparato no sepa hacer contesta `no_soportado` y se anota en «Lo que
@@ -290,11 +310,16 @@ declaración `ctl-sonido-<nombre>.md`.
 
 ## Dónde tener más cuidado
 - **La mezcla, la captura, la conversión de frecuencia, el audio de HDMI/DP, la
-  reanudación y la carga por módulos no están probados en la máquina real.** En
+  reanudación, la carga por módulos, el arranque sin espera y el ahorro de
+  energía no están probados en la máquina real.** En
   especial: que el audio que enciende el video llegue al códec `1002:aa01`
   (presencia, aviso y descriptores) y que suene.
-- **El sonido depende ahora del catálogo**: sin `CONTROLADORES.PAQ` (o sin la
-  conexión con el catálogo) no hay módulos y no hay sonido.
+- **El sonido depende del catálogo**: sin la conexión con él, o sin el módulo en
+  `ARRANQUE.PAQ` o `CONTROLADORES.PAQ`, no hay sonido. `ctl-sonido-hda` va en
+  `ARRANQUE.PAQ`.
+- **Ajustes al arrancar**: quien aplica `sonido.volumen` y `sonido.silencio`
+  ([sistema](sistema.md)) pide `REVISAR` si todavía no hay salidas; una tarjeta
+  que cargue después de los 4 s queda con su volumen inicial.
 - **HDMI depende del video.** Si el servicio de video no deja el audio
   encendido en la salida, la HDMI figura sin presencia.
 - **Volumen.** Un tono de prueba es de −18 dBFS con el volumen a la mitad del
@@ -304,28 +329,27 @@ declaración `ctl-sonido-<nombre>.md`.
 - **Un cliente lento de HDMI con más canales que el primero** se mezcla a los
   canales con que se abrió la salida.
 - **Las claves del puerto** (`servicio.rs`): energía 0, conexiones desde 16,
-  cargas, aparatos y retiros en sus bits altos, avisos de componentes desde
-  2^40; no pueden pisarse.
+  avisos de componentes desde 2^40 y las del gestor desde 2^50; no pueden
+  pisarse.
 - **El administrador reparte por grupo de aislamiento.** Las dos funciones de
   audio de la gráfica pueden estar en el mismo grupo que ella; el servicio las
   pide por una sola conexión. Si el grupo lo comparte con aparatos de otro
   manejador, el servicio corre en el [anfitrion](anfitrion.md) con él.
 
 ### Lo que falta
-- **Aparatos que no son PCI**: nadie los publica en el administrador, así que no
-  hay USB Audio, códecs por I²C, SPI o SoundWire ni Bluetooth. El día que los
-  publique se convierten en `tarjetas.rs#pedir_aparato`.
-- **Códecs sueltos de una tarjeta** (I²C, SPI): el servicio todavía no llama a
-  `puerto_para`; un módulo de códec elegido para un aparato PCI se rechaza con
-  «un códec como controlador de un aparato PCI: no está soportado».
-- **DSP de Intel (SOF) y AMD (ACP), USB Audio, Bluetooth**: sin módulo; el
-  aparato queda como «el catálogo no tiene controlador de sonido para él» o no
-  se ve.
+- **DSP de Intel (SOF) y AMD (ACP), códecs por I²C, SPI o SoundWire, USB Audio y
+  Bluetooth**: el servicio los toma y los une, sin ningún módulo escrito. Sin
+  módulo, un aparato PCI de clase 0x0403 queda como «el catálogo no tiene
+  controlador de sonido para él»; los demás no se ven.
+- **SoundWire**: los periféricos llegan como hijos de su tarjeta; no hay cliente
+  para uno publicado en el administrador.
+- **Aparato con dos candidatos de familias distintas**: el gestor solo toma el
+  que tiene `sonido` como primero.
 - **MIDI**: protocolo y trait, sin ninguna tarjeta que declare puertos.
 - **Códecs de fabricante y arreglos por modelo**: ninguno todavía; todos usan el
   genérico sin arreglos.
-- **Ahorro de energía**: el servicio lo pide, `ctl-sonido-hda` y `codec-hda`
-  contestan que no está soportado.
+- **Ahorro de energía del controlador**: contesta que no está soportado; apagar
+  algo suyo (su enlace o sus anillos) perdería los avisos de conexión.
 - **Cambiar de formato una salida abierta** (un monitor que cambia sus
   capacidades mientras suena): la mezcla sigue en el formato con que se abrió.
 

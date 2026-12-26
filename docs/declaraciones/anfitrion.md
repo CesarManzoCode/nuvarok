@@ -115,7 +115,9 @@ escribe cuál terminó y con qué código.
 - Todos: cada uno se registra como oyente de energía en su `servir` (el mismo
   código que como programa propio, que también recibe el recurso de energía
   de `inicio`); el anfitrión no sabe de qué trata cada reanudación.
-- `disco`, `sonido`: nada más. Es el mismo `servir`.
+- `disco`: nada más. Es el mismo `servir`.
+- `sonido`: es el mismo `servir`, con `VecinoPropio`, que dice si un aparato del
+  mismo grupo lo maneja este proceso (las funciones de audio de una gráfica).
 - `usb`: recibe, si `red` corre en el mismo anfitrión, su conexión con `red`
   (`usb::servir(canal, administrador, Some(red), catalogo)`); con ella registra las
   interfaces RNDIS del celular. Sin `red` en el proceso, recibe `None`. Con el catálogo

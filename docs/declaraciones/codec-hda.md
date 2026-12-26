@@ -54,6 +54,11 @@ Investigación: [I-029](../investigacion/externa/I-029.md),
   verbos, coeficientes y GPIO. Se aplican al armar y al reanudar.
 - **Reanudar**: vuelve a D0, exige el mismo vendedor, repite avisos, rutas
   preparadas y arreglos, y vuelve a medir.
+- **Ahorro de energía**: solo si el grupo de audio declara EPSS y D3 (parámetro
+  0x0f): los conversores analógicos sin flujo que admiten D3 van a D3 y vuelven a
+  D0 (esperando el estado real, hasta 100 ms) antes de abrir uno. Los pines, sus
+  amplificadores, el grupo y los conversores digitales no se tocan. Sin EPSS
+  contesta que no está soportado y no escribe nada.
 
 ## Se toca libremente
 Los nombres de los pines, los textos, los plazos y las tablas de arreglos (cada
@@ -65,10 +70,13 @@ dato con su fuente).
 ## Dónde tener más cuidado
 - Un verbo lento frena al servicio entero (un solo hilo).
 - Separado como biblioteca no está probado en la máquina real.
+- El ahorro de energía no está probado: falta saber si el Realtek de la máquina
+  de César declara EPSS y si al volver de D3 suena sin chasquido.
 
 ### Lo que falta
 - Ninguna tabla de arreglos tiene entradas todavía.
-- Ahorro de energía (D3 de widgets y grupo).
+- Ahorro de energía del grupo de función, de los pines y de los conversores
+  digitales: siguen en D0.
 - Audio de alta velocidad (HBR) y formatos comprimidos por HDMI o S/PDIF.
 - Modos de micrófono combinado, cambio de función de un conector y detección de
   impedancia.

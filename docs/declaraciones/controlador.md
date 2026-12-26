@@ -323,7 +323,8 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
 ### Lo que falta
 - Tienen trait `red`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
   familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
-- `remoto` no tiene HDA ni Bluetooth; `remoto::usb` no deja elegir en qué trama empieza una isócrona.
+- `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
+  `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.
 - `disco` no carga módulos: usa sus controladores de siempre.
 - Nada de la familia `usb` ni de `remoto::usb` se ha compilado ni probado.
 

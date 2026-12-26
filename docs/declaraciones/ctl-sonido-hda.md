@@ -51,7 +51,8 @@ propios. Investigación: [I-029](../investigacion/externa/I-029.md),
   e `INTCTL.GIE`; si lo conserva, solo pide otra interrupción; si no, reinicia,
   exige los mismos códecs en `STATESTS`, reprograma cada flujo y deja al
   comienzo del anillo lo que faltaba por sonar. `continuar` arranca lo que
-  corría. Un verbo en vuelo cuando se pierde la configuración falla con la
+  corría. Las interrupciones entran cuando el servicio ya tiene los códecs
+  (`unidos`, o `reprogramar` al reanudar). Un verbo en vuelo cuando se pierde la configuración falla con la
   causa; un flujo que corría y ya no tiene `RUN` se marca interrumpido y espera
   a `REANUDADO`, si el servicio dijo que los oye.
 - **Al soltarlo** deja el aparato sin DMA ni interrupciones y con el bus maestro
