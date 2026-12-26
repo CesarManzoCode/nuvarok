@@ -260,6 +260,7 @@ fn info_de(p: &PuertoSata) -> InfoUnidad {
         i.velocidad = id.velocidad;
     }
     let cola = p.cola();
+    i.cola = cola as u32;
     let (sectores, rangos) = p.limites_descarte();
     if rangos != 0 {
         i.descarte = LimitesDescarte { rangos, sectores, granularidad: id.tamano_fisico / id.tamano_logico.max(1), alineacion: 0, ceros: 0 };
@@ -280,9 +281,6 @@ fn info_de(p: &PuertoSata) -> InfoUnidad {
         (id.seguridad & 1 << 2 != 0, estado::BLOQUEADA),
     ];
     i.estado |= estados.iter().filter(|m| m.0).fold(0, |n, m| n | m.1);
-    if cola > 1 {
-        i.notas.push(format!("cola NCQ de {} órdenes", cola));
-    }
     i
 }
 

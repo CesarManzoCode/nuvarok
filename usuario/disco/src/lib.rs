@@ -1,11 +1,10 @@
-//! Disco: el protocolo del servicio `disco` (manejador AHCI de modo usuario)
-//! y el cliente que lo habla.
+//! Disco: el protocolo del servicio `disco` y el cliente que lo habla.
 //!
-//! El servicio (`manejador::servir`, que corre `main.rs` o el `anfitrion`) toma del `administrador` los controladores SATA
-//! (clase 0x01, subclase 0x06), los pone en marcha, identifica cada disco,
-//! lee la tabla GPT y atiende por un canal: listar discos, identificar,
-//! particiones, leer, escribir y vaciar. Esta parte la comparten el servicio
-//! y sus clientes. Declaración: `docs/declaraciones/disco.md`.
+//! El servicio (`manejador::servir`, que corre `main.rs` o el `anfitrion`) toma
+//! del `administrador` los aparatos a los que el catálogo les da un módulo de la
+//! familia `almacenamiento`, los pone en marcha, lee la tabla GPT de cada disco y
+//! atiende por un canal. Esta parte la comparten el servicio y sus clientes.
+//! Declaración: `docs/declaraciones/disco.md`.
 //!
 //! # Protocolo
 //! Por un canal con el servicio, con `CanalLlamar` (la biblioteca pone el
@@ -15,15 +14,26 @@
 //! | Operación | Petición | Respuesta |
 //! |---|---|---|
 //! | `LISTAR` | — | `cantidad` × `InfoDisco` |
-//! | `IDENTIFICAR` | `disco` | `InfoDisco` y los 512 bytes de IDENTIFY DEVICE |
+//! | `IDENTIFICAR` | `disco` | `InfoDisco` y los 512 bytes de IDENTIFY DEVICE (en ceros si no es ATA) |
 //! | `PARTICIONES` | `disco` | `InfoGpt` y `cantidad` × `InfoParticion` (se vuelve a leer la tabla) |
 //! | `LEER` | `disco`, `particion`, `lba`, `largo` | los `largo` bytes |
 //! | `ESCRIBIR` | `disco`, `particion`, `lba`, los bytes tras la cabecera; `opciones::FUA` | `valor` = bytes escritos |
-//! | `VACIAR` | `disco` | — (FLUSH CACHE EXT) |
+//! | `VACIAR` | `disco` | — |
 //! | `CONECTAR` | una manija de canal; `opciones::SOLO_LECTURA` | — ; ese canal queda como otra conexión |
 //! | `LEER_MEMORIA` | `disco`, `particion`, `lba`, `largo`, `desplazamiento` y una manija de memoria | `valor` = bytes leídos |
 //! | `ESCRIBIR_MEMORIA` | ídem; `opciones::FUA` | `valor` = bytes escritos |
 //! | `ERRORES` | `disco` | texto con los últimos errores del disco |
+//! | `ENERGIA` | — | `InformeEnergia` |
+//! | `DETALLE` | `disco` | la `InfoUnidad` (`mensajes::poner_unidad`) |
+//! | `SALUD` | `disco` | la `Salud` (`mensajes::poner_salud`) |
+//! | `DESCARTAR` | `disco`, `particion` y rangos `RangoSectores` | — |
+//! | `CEROS` | `disco`, `particion` y un `RangoSectores` | — |
+//! | `CRUDA` | `disco`, `largo` = plazo en ms o 0; la `Cruda`, y los bytes que van al aparato o tantos ceros como se quieran recibir | `valor` = bytes movidos; la `RespuestaCruda` y los bytes recibidos |
+//! | `MEDIO` | `disco`; `particion` = `medio::*` | — |
+//! | `AHORRAR` | `disco`; `particion` = `ahorro::*` | — |
+//! | `REINICIAR` | `disco` | — ; reinicia la unidad |
+//! | `BUSCAR` | — | — ; cada controlador busca unidades nuevas |
+//! | `SUSCRIBIR` | una manija de canal | — ; por ese canal llega un `EventoDisco` por cambio |
 //!
 //! `lba` cuenta sectores lógicos del disco, o de la partición si `particion`
 //! no es `SIN_PARTICION` (el servicio comprueba que el pedido cabe en ella).
@@ -34,8 +44,11 @@
 //!
 //! Una conexión `SOLO_LECTURA` (la que derivan `Cliente::conectar` con ese
 //! indicador) rechaza con `SinDerechos`, sin tocar el disco, `ESCRIBIR`,
-//! `ESCRIBIR_MEMORIA` y `VACIAR`; y solo puede derivar conexiones de solo
-//! lectura.
+//! `ESCRIBIR_MEMORIA`, `VACIAR`, `DESCARTAR`, `CEROS`, `CRUDA`, `MEDIO`,
+//! `AHORRAR` y `REINICIAR`; y solo puede derivar conexiones de solo lectura.
+//!
+//! El número de un disco no cambia ni se vuelve a usar mientras viva el
+//! servicio: el mismo disco desenchufado y vuelto a poner es otro.
 //!
 //! `Cliente::bloques` da un `AparatoBloques` (`comun::bloques`) sobre un disco
 //! o una partición, para montar un sistema de archivos encima.
@@ -51,13 +64,18 @@ extern crate self as disco;
 pub use ::ata;
 pub mod gpt;
 
-mod ahci;
 mod fijacion;
 mod manejador;
+mod mensajes;
+mod motor;
 mod servicio;
 
+/// Los tipos de la familia que cruzan tal cual por el protocolo.
+pub use controlador::familias::almacenamiento::{
+    Ahorro, Cruda, InfoUnidad, Medio, ProtocoloAta, RegistrosAta, RespuestaCruda, Salud, Sentido, TipoUnidad, Transporte, estado as estado_unidad,
+    sabe,
+};
 pub use manejador::servir;
-pub use servicio::usa;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -76,6 +94,8 @@ pub const NOMBRE_CANAL: &str = "disco";
 /// Nombre del canal por el que el servicio le habla al `administrador`
 /// (`papel::CANAL` de su mensaje inicial).
 pub const NOMBRE_CANAL_ADMINISTRADOR: &str = "administrador";
+/// Nombre del canal con el catálogo de controladores.
+pub const NOMBRE_CANAL_CATALOGO: &str = "catalogo";
 
 /// Operaciones.
 pub mod operacion {
@@ -92,6 +112,41 @@ pub mod operacion {
     /// Si el servicio oye los eventos de energía y lo que ha hecho con ellos
     /// (`biblioteca::energia::InformeEnergia`, 40 bytes tras la `Respuesta`).
     pub const ENERGIA: u32 = 11;
+    pub const DETALLE: u32 = 12;
+    pub const SALUD: u32 = 13;
+    pub const DESCARTAR: u32 = 14;
+    pub const CEROS: u32 = 15;
+    pub const CRUDA: u32 = 16;
+    pub const MEDIO: u32 = 17;
+    pub const AHORRAR: u32 = 18;
+    pub const SUSCRIBIR: u32 = 19;
+    pub const REINICIAR: u32 = 20;
+    pub const BUSCAR: u32 = 21;
+}
+
+/// `MEDIO`: qué hacer.
+pub mod medio {
+    pub const EXPULSAR: u32 = 1;
+    pub const CARGAR: u32 = 2;
+    pub const BLOQUEAR: u32 = 3;
+    pub const PERMITIR: u32 = 4;
+}
+
+/// `AHORRAR`: cuánto (`Ahorro`).
+pub mod ahorro {
+    pub const COMO_ESTABA: u32 = 0;
+    pub const NINGUNO: u32 = 1;
+    pub const MEDIO: u32 = 2;
+    pub const MAXIMO: u32 = 3;
+    pub const DORMIR_YA: u32 = 4;
+}
+
+/// `EventoDisco::evento`.
+pub mod evento_disco {
+    pub const NUEVO: u32 = 1;
+    /// Pudo cambiar su medio, su tamaño o su estado.
+    pub const CAMBIO: u32 = 2;
+    pub const RETIRADO: u32 = 3;
 }
 
 /// Bits de `Peticion::opciones`.
@@ -112,11 +167,12 @@ pub const MAX_BYTES_DATOS: usize = 32 * 1024;
 
 /// Tipos de aparato (`InfoDisco::tipo`).
 pub mod tipo_disco {
-    /// Disco ATA (SATA): se maneja.
+    /// Un disco de sectores, sea ATA, NVMe, SCSI o USB (`Cliente::detalle` dice
+    /// cuál).
     pub const ATA: u32 = 1;
-    /// ATAPI (lector óptico, cinta): solo se lista.
+    /// Lectora óptica: se leen sus sectores.
     pub const ATAPI: u32 = 2;
-    /// Multiplicador de puerto, bahía de gabinete u otra firma: solo se lista.
+    /// Cinta, caja de discos u otra cosa: solo órdenes crudas.
     pub const OTRO: u32 = 3;
 }
 
@@ -132,11 +188,15 @@ pub mod bandera {
     pub const SEGURIDAD_BLOQUEADA: u32 = 1 << 7;
     pub const RECORTE_DA_CEROS: u32 = 1 << 8;
     pub const RECORTE_DETERMINADO: u32 = 1 << 9;
-    /// El puerto no está en condiciones de recibir órdenes (falló su
-    /// recuperación); se vuelve a intentar con el próximo pedido.
+    /// No está en condiciones de recibir órdenes (falló su recuperación); se
+    /// vuelve a intentar con el próximo pedido.
     pub const CAIDO: u32 = 1 << 10;
     /// Las órdenes van con cola NCQ (si no, DMA EXT de a una).
     pub const USA_NCQ: u32 = 1 << 11;
+    /// Protegido contra escritura.
+    pub const SOLO_LECTURA: u32 = 1 << 12;
+    /// Removible sin medio puesto.
+    pub const SIN_MEDIO: u32 = 1 << 13;
 }
 
 /// Cómo llegan las interrupciones del controlador (`InfoDisco::interrupcion`).
@@ -224,7 +284,7 @@ pub struct InfoDisco {
     pub tamano_fisico: u32,
     /// Sectores lógicos de desfase del primer sector físico alineado.
     pub alineacion: u32,
-    /// Órdenes que puede tener en vuelo (profundidad de la cola NCQ, o 1).
+    /// Órdenes que puede tener en vuelo.
     pub profundidad: u32,
     /// `bandera::*`.
     pub banderas: u32,
@@ -318,6 +378,23 @@ impl InfoParticion {
     }
 }
 
+/// Sectores lógicos del disco o de la partición (`DESCARTAR`, `CEROS`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangoSectores {
+    pub lba: u64,
+    pub sectores: u64,
+}
+
+/// Un aviso a quien se suscribió.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EventoDisco {
+    /// `evento_disco::*`.
+    pub evento: u32,
+    pub disco: u32,
+}
+
 macro_rules! en_ceros {
     ($($t:ty),*) => {$(
         impl Default for $t {
@@ -333,7 +410,7 @@ macro_rules! en_ceros {
     )*};
 }
 
-en_ceros!(Peticion, Respuesta, InfoDisco, InfoGpt, InfoParticion);
+en_ceros!(Peticion, Respuesta, InfoDisco, InfoGpt, InfoParticion, RangoSectores, EventoDisco);
 
 const _: () = {
     assert!(size_of::<Peticion>() == 40);
@@ -341,6 +418,8 @@ const _: () = {
     assert!(size_of::<InfoDisco>() == 168);
     assert!(size_of::<InfoGpt>() == 72);
     assert!(size_of::<InfoParticion>() == 136);
+    assert!(size_of::<RangoSectores>() == 16);
+    assert!(size_of::<EventoDisco>() == 8);
 };
 
 // --- Cliente ----------------------------------------------------------------------------
@@ -433,10 +512,21 @@ impl Cliente {
         adjunta: Option<&nv::Manija>,
         capacidad: usize,
     ) -> Result<(Respuesta, nv::canal::Mensaje), Error> {
+        self.llamar_en(self.espera, peticion, datos, adjunta, capacidad)
+    }
+
+    fn llamar_en(
+        &self,
+        espera: nv::tiempo::Duracion,
+        peticion: &Peticion,
+        datos: &[u8],
+        adjunta: Option<&nv::Manija>,
+        capacidad: usize,
+    ) -> Result<(Respuesta, nv::canal::Mensaje), Error> {
         let mut bytes = Vec::with_capacity(size_of::<Peticion>() + datos.len());
         bytes.extend_from_slice(bytes_de(peticion));
         bytes.extend_from_slice(datos);
-        let plazo = nv::tiempo::plazo_en(self.espera);
+        let plazo = nv::tiempo::plazo_en(espera);
         let mensaje = match adjunta {
             Some(m) => self.canal.llamar_con_capacidad(&bytes, &[Adjunto::igual(m)], capacidad, 4, plazo)?,
             None => self.canal.llamar_con_capacidad(&bytes, &[], capacidad, 4, plazo)?,
@@ -462,7 +552,8 @@ impl Cliente {
         Ok(lista)
     }
 
-    /// Un disco con todo lo que dice y los 512 bytes de su IDENTIFY DEVICE.
+    /// Un disco con todo lo que dice y los 512 bytes de su IDENTIFY DEVICE (en
+    /// ceros si no habla ATA).
     pub fn identificar(&self, disco: u32) -> Result<(InfoDisco, [u8; ata::LARGO_IDENTIFICAR]), Error> {
         let peticion = Peticion { operacion: operacion::IDENTIFICAR, disco, ..Peticion::default() };
         let (_, mensaje) = self.llamar(&peticion, &[], None, 16 * 1024)?;
@@ -555,8 +646,7 @@ impl Cliente {
         Ok(())
     }
 
-    /// Lleva a su medio permanente todo lo escrito en el disco (FLUSH CACHE
-    /// EXT).
+    /// Lleva a su medio permanente todo lo escrito en el disco.
     pub fn vaciar(&self, disco: u32) -> Result<(), Error> {
         let peticion = Peticion { operacion: operacion::VACIAR, disco, ..Peticion::default() };
         self.llamar(&peticion, &[], None, 1024)?;
@@ -626,6 +716,106 @@ impl Cliente {
         let (_, mensaje) = self.llamar(&peticion, &[], None, 40 * 1024)?;
         let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
         Ok(String::from_utf8_lossy(cuerpo).into_owned())
+    }
+
+    /// Todo lo que se sabe de la unidad, de la clase que sea (sin `limites`).
+    pub fn detalle(&self, disco: u32) -> Result<InfoUnidad, Error> {
+        let peticion = Peticion { operacion: operacion::DETALLE, disco, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, &[], None, 40 * 1024)?;
+        let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
+        mensajes::sacar_unidad(&mut mensajes::Lector(cuerpo)).ok_or(Error::FormatoInvalido)
+    }
+
+    /// Le pregunta al disco cómo está: veredicto, temperatura, desgaste, horas.
+    pub fn salud(&self, disco: u32) -> Result<Salud, Error> {
+        let peticion = Peticion { operacion: operacion::SALUD, disco, ..Peticion::default() };
+        let (_, mensaje) = self.llamar(&peticion, &[], None, 40 * 1024)?;
+        let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
+        mensajes::sacar_salud(&mut mensajes::Lector(cuerpo)).ok_or(Error::FormatoInvalido)
+    }
+
+    fn con_rangos(&self, objetivo: Objetivo, operacion: u32, rangos: &[RangoSectores]) -> Result<(), Error> {
+        let mut datos = Vec::with_capacity(size_of_val(rangos));
+        for r in rangos {
+            datos.extend_from_slice(bytes_de(r));
+        }
+        self.llamar(&objetivo.peticion(operacion), &datos, None, 1024).map(|_| ())
+    }
+
+    /// Le dice al disco que esos sectores ya no se usan. Lo que se lea de ellos
+    /// después solo es cero si `detalle` anuncia `sabe::DESCARTE_EN_CEROS`.
+    pub fn descartar(&self, objetivo: Objetivo, rangos: &[RangoSectores]) -> Result<(), Error> {
+        for tanda in rangos.chunks(MAX_BYTES_DATOS / size_of::<RangoSectores>()) {
+            self.con_rangos(objetivo, operacion::DESCARTAR, tanda)?;
+        }
+        Ok(())
+    }
+
+    /// Escribe ceros sin mandarlos (`NoSoportado` si la unidad no sabe).
+    pub fn ceros(&self, objetivo: Objetivo, rango: RangoSectores) -> Result<(), Error> {
+        self.con_rangos(objetivo, operacion::CEROS, &[rango])
+    }
+
+    /// Una orden con el formato del aparato. `datos` lleva los bytes que van o,
+    /// si vienen, el tamaño del lugar; como mucho `MAX_BYTES_DATOS`. Puede
+    /// borrar el disco: pide una conexión que escriba. Devuelve lo que contestó,
+    /// los bytes recibidos y cuántos dice el controlador que se movieron.
+    pub fn cruda(&self, disco: u32, orden: &Cruda, datos: &[u8], plazo_ms: u32) -> Result<(RespuestaCruda, Vec<u8>, u64), Error> {
+        let mut cuerpo = mensajes::Escritor::default();
+        mensajes::poner_cruda(&mut cuerpo, orden);
+        cuerpo.bytes(datos);
+        let peticion = Peticion { operacion: operacion::CRUDA, disco, largo: plazo_ms, ..Peticion::default() };
+        let espera = self.espera.suma_saturada(nv::tiempo::Duracion::desde_ms(u64::from(plazo_ms)));
+        let (respuesta, mensaje) = self.llamar_en(espera, &peticion, &cuerpo.0, None, 40 * 1024)?;
+        let mut l = mensajes::Lector(mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?);
+        let contesto = mensajes::sacar_respuesta(&mut l).ok_or(Error::FormatoInvalido)?;
+        let bytes = l.bytes().ok_or(Error::FormatoInvalido)?.to_vec();
+        Ok((contesto, bytes, respuesta.valor))
+    }
+
+    /// Expulsa, carga, bloquea o suelta el medio de una unidad removible.
+    pub fn medio(&self, disco: u32, que: Medio) -> Result<(), Error> {
+        let cual = match que {
+            Medio::Expulsar => medio::EXPULSAR,
+            Medio::Cargar => medio::CARGAR,
+            Medio::Bloquear(true) => medio::BLOQUEAR,
+            Medio::Bloquear(false) => medio::PERMITIR,
+        };
+        let peticion = Peticion { operacion: operacion::MEDIO, disco, particion: cual, ..Peticion::default() };
+        self.llamar(&peticion, &[], None, 1024).map(|_| ())
+    }
+
+    /// Cuánta energía ahorra el disco mientras no se usa.
+    pub fn ahorrar(&self, disco: u32, cuanto: Ahorro) -> Result<(), Error> {
+        let cual = match cuanto {
+            Ahorro::ComoEstaba => ahorro::COMO_ESTABA,
+            Ahorro::Ninguno => ahorro::NINGUNO,
+            Ahorro::Medio => ahorro::MEDIO,
+            Ahorro::Maximo => ahorro::MAXIMO,
+            Ahorro::DormirYa => ahorro::DORMIR_YA,
+        };
+        let peticion = Peticion { operacion: operacion::AHORRAR, disco, particion: cual, ..Peticion::default() };
+        self.llamar(&peticion, &[], None, 1024).map(|_| ())
+    }
+
+    /// Reinicia una unidad que no responde.
+    pub fn reiniciar(&self, disco: u32) -> Result<(), Error> {
+        self.llamar(&Peticion { operacion: operacion::REINICIAR, disco, ..Peticion::default() }, &[], None, 1024).map(|_| ())
+    }
+
+    /// Hace que los controladores busquen unidades en los buses que no avisan.
+    /// Vuelve enseguida: lo que aparezca llega a quien se suscribió.
+    pub fn buscar(&self) -> Result<(), Error> {
+        self.llamar(&Peticion { operacion: operacion::BUSCAR, ..Peticion::default() }, &[], None, 1024).map(|_| ())
+    }
+
+    /// Un canal por el que llega un `EventoDisco` cada vez que un disco aparece,
+    /// cambia o se va.
+    pub fn suscribir(&self) -> Result<Canal, Error> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let peticion = Peticion { operacion: operacion::SUSCRIBIR, ..Peticion::default() };
+        self.llamar(&peticion, &[], Some(&suyo), 1024)?;
+        Ok(nuestro)
     }
 
     /// Abre otra conexión con el servicio y devuelve su otro extremo ya

@@ -280,6 +280,9 @@ pub struct InfoUnidad {
     /// Velocidad del enlace en Mbit/s; 0 si no se sabe.
     pub velocidad: u32,
     pub aviso: Aviso,
+    /// Órdenes que encola el aparato mismo; 0 o 1 si va de a una. Puede ser más
+    /// que `limites.profundidad` si el controlador llena la cola con cada orden.
+    pub cola: u32,
     /// Lo que contestó al identificarse, tal cual: 512 bytes de IDENTIFY en ATA,
     /// el INQUIRY en SCSI, el IDENTIFY del espacio de nombres en NVMe.
     pub identificacion: Vec<u8>,

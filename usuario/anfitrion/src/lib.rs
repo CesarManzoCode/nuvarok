@@ -53,6 +53,7 @@ use administrador::EntradaAparato;
 use biblioteca as nv;
 use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::almacenamiento::Almacenamiento;
 use controlador::familias::red::Red;
 use controlador::modulo::Familia;
 use nv::interfaz::TipoRecurso;
@@ -198,8 +199,8 @@ pub static MANEJADORES: [Manejador; 5] = [
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
         canal_administrador: disco::NOMBRE_CANAL_ADMINISTRADOR,
-        usa: disco::usa,
-        familias: &[],
+        usa: ninguno,
+        familias: &[Almacenamiento::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
@@ -278,9 +279,9 @@ fn sin_administrador(nombre: &str) -> i64 {
     -(nv::Error::NoEncontrado as i64)
 }
 
-fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, _enlaces: Enlaces) -> i64 {
+fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => disco::servir(canal, a),
+        Some(a) => disco::servir(canal, a, enlaces.catalogo),
         None => sin_administrador("disco"),
     }
 }
