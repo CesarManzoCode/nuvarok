@@ -457,8 +457,8 @@ impl Ordenes {
     pub fn dac(&mut self, regs: &Mmio, pixel_khz: u32, encender: bool) -> Result<(), Fallo> {
         let mut p = [0u8; 32];
         poner16(&mut p, 0, pixel_khz / 10);
-        p[2] = u8::from(encender);
-        p[3] = 1; // niveles de un monitor VGA
+        p[2] = 1; // niveles de un monitor VGA (`ATOM_DAC1_PS2`)
+        p[3] = u8::from(encender);
         self.ejecutar(regs, DAC1_CODIFICADOR, &mut p)?;
         let mut p = [0u8; 32];
         p[0] = u8::from(encender);
