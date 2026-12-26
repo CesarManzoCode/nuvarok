@@ -149,9 +149,8 @@ pub struct Pedido {
     pub cursor: Option<Marca>,
 }
 
-/// Reparte `parte` entre los planos encendidos y escribe sus repartos y marcas.
-/// Entran con la dirección del plano, que se escribe después.
-pub fn programar(m: &Mmio, tuberia: u8, parte: Trozo, pedido: &Pedido) -> Result<(), Fallo> {
+/// Cómo queda `parte` entre el primario, el superpuesto y el puntero.
+pub fn repartir(parte: Trozo, pedido: &Pedido) -> Result<[Trozo; 3], Fallo> {
     let minimo = |w: Option<Marca>| w.map_or(0, |w| w.bloques + w.bloques.div_ceil(10) + 1);
     let cursor = minimo(pedido.cursor).max(32);
     let (a, b) = (minimo(pedido.primario), minimo(pedido.superpuesto));
@@ -168,6 +167,13 @@ pub fn programar(m: &Mmio, tuberia: u8, parte: Trozo, pedido: &Pedido) -> Result
     let primero = Trozo { desde: parte.desde, hasta: parte.desde + (libre - del_b) };
     let segundo = Trozo { desde: primero.hasta, hasta: primero.hasta + del_b };
     let puntero = Trozo { desde: parte.hasta.saturating_sub(cursor), hasta: parte.hasta };
+    Ok([primero, segundo, puntero])
+}
+
+/// Escribe los repartos y marcas de los planos encendidos. Entran con la
+/// dirección de cada plano, que se escribe después.
+pub fn programar(m: &Mmio, tuberia: u8, parte: Trozo, pedido: &Pedido) -> Result<(), Fallo> {
+    let [primero, segundo, puntero] = repartir(parte, pedido)?;
     let t = tub(tuberia);
     for (plano, trozo, marca) in [(0u32, primero, pedido.primario), (1, segundo, pedido.superpuesto)] {
         let b = t + plano * 0x100;

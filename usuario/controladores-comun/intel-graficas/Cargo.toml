@@ -12,4 +12,5 @@ bench = false
 [dependencies]
 biblioteca = { path = "../../biblioteca" }
 controlador = { path = "../../controlador" }
+intel-pantalla = { path = "../intel-pantalla" }
 pantalla = { path = "../pantalla" }

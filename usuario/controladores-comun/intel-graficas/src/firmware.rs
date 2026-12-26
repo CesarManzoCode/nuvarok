@@ -1,0 +1,140 @@
+//! Lo que dejó encendido el firmware, leído de los registros sin tocar nada.
+
+use alloc::format;
+use alloc::vec::Vec;
+
+use controlador::familias::video::{MezclaPlano, Modo, TipoConector, TipoSenal};
+use controlador::modulo::Diario;
+use pantalla::enlace::{Enlace, Velocidad};
+
+use crate::enchufe::Enchufe;
+use crate::estado::{Pantalla, PlanoPuesto};
+use crate::marcas;
+use crate::memoria::Gestor;
+use crate::planos::{self, Plano};
+use crate::salida::{self, Senalizacion};
+use crate::salidas::Hw;
+use crate::tiempos;
+
+const CUR_CTL: u32 = 0x70080;
+const CUR_BASE: u32 = 0x70084;
+const ENLACE_M: u32 = 0x40;
+const ENLACE_N: u32 = 0x44;
+
+/// El reloj de enlace que explica el M/N programado, entre los que existen.
+fn enlace_de(hw: &Hw, trans: u32, carriles: u8, pixel_khz: u32) -> Option<Enlace> {
+    let (m, n) = (hw.mmio.leer(trans + ENLACE_M), hw.mmio.leer(trans + ENLACE_N));
+    if m == 0 {
+        return None;
+    }
+    let medido = u64::from(pixel_khz) * u64::from(n & 0xff_ffff) / u64::from(m & 0xff_ffff).max(1);
+    let normas = [162_000u64, 216_000, 243_000, 270_000, 324_000, 432_000, 540_000, 675_000, 810_000];
+    let cerca = normas.iter().copied().min_by_key(|v| v.abs_diff(medido))?;
+    (cerca.abs_diff(medido) <= cerca / 100)
+        .then_some(Enlace { carriles, velocidad: Velocidad { simbolo_khz: cerca as u32, indice: None }, fec: false })
+}
+
+/// Las pantallas encendidas. Aparta de la GGTT lo que están mostrando y agrega
+/// a `enchufes` el puerto que no figurara.
+pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diario: &mut Diario) -> Vec<Pantalla> {
+    let chip = hw.chip;
+    let mut candidatos: Vec<u32> = (0..chip.tuberias).map(tiempos::trans).collect();
+    if !chip.transcodificador_nuevo() {
+        candidatos.push(tiempos::TRANS_EDP);
+    }
+    let mut lista: Vec<Pantalla> = Vec::new();
+    for trans in candidatos {
+        let m = &hw.mmio;
+        if !tiempos::encendido(m, trans) {
+            continue;
+        }
+        let Some(f) = salida::leer_funcion(m, &chip, trans) else { continue };
+        let tuberia = match crate::salidas::numero(trans) {
+            Some(n) => n,
+            None => f.tuberia_edp,
+        };
+        let mut modo: Modo = tiempos::leer(m, trans);
+        modo.h_positivo = f.h_positivo;
+        modo.v_positivo = f.v_positivo;
+        match tiempos::medir_milihertz(m, tuberia) {
+            Ok(mhz) => {
+                modo.reloj_khz = (u64::from(mhz) * u64::from(modo.h_total) * u64::from(modo.v_total) / 1_000_000) as u32;
+            }
+            Err(e) => {
+                diario.avisar(format!("FALLO al medir la tubería {tuberia}: {e}"));
+                continue;
+            }
+        }
+        let conector = match enchufes.iter().position(|e| e.puerto == f.puerto) {
+            Some(i) => i,
+            None => {
+                let tipo = match f.senal {
+                    Senalizacion::Hdmi => TipoConector::Hdmi,
+                    Senalizacion::Dvi => TipoConector::Dvi,
+                    _ if f.puerto == 0 && !chip.discreta => TipoConector::Edp,
+                    _ => TipoConector::DisplayPort,
+                };
+                let aux = matches!(f.senal, Senalizacion::DisplayPort | Senalizacion::DisplayPortMst).then_some(f.puerto);
+                enchufes.push(Enchufe { puerto: f.puerto, tipo, canal_aux: aux, par_gmbus: None });
+                enchufes.len() - 1
+            }
+        };
+        let senal = match f.senal {
+            Senalizacion::Hdmi => TipoSenal::Hdmi,
+            Senalizacion::Dvi => TipoSenal::Dvi,
+            _ if enchufes[conector].tipo == TipoConector::Edp => TipoSenal::Panel,
+            _ => TipoSenal::DisplayPort,
+        };
+        // El tipo del conector es el de lo que está saliendo por él.
+        enchufes[conector].tipo = match senal {
+            TipoSenal::Panel => TipoConector::Edp,
+            TipoSenal::DisplayPort => TipoConector::DisplayPort,
+            TipoSenal::Dvi if enchufes[conector].tipo == TipoConector::Dvi => TipoConector::Dvi,
+            _ => TipoConector::Hdmi,
+        };
+        let enlace = matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel).then(|| enlace_de(hw, trans, f.carriles, modo.reloj_khz)).flatten();
+
+        let m = &hw.mmio;
+        let mut primario = None;
+        for n in 0..2 {
+            let Some((direccion, paso, ancho, alto, formato)) = planos::leer(m, tuberia, n) else { continue };
+            gestor.reservar_encendida(m, direccion, u64::from(paso) * u64::from(alto));
+            match formato {
+                Some(formato) if n == 0 && paso != 0 => {
+                    let plano = Plano { direccion, paso, formato, desde_x: 0, desde_y: 0, x: 0, y: 0, ancho, alto, alfa: 255, mezcla: MezclaPlano::Ignorar, girado: false };
+                    primario = Some(PlanoPuesto { bufer: None, plano });
+                }
+                _ => diario.avisar(format!("la tubería {tuberia} muestra un plano {n} del firmware que no se sabe describir (con mosaico o de otro formato)")),
+            }
+        }
+        if m.leer(CUR_CTL + tiempos::tub(tuberia)) & 0x3f != 0 {
+            gestor.reservar_encendida(m, u64::from(m.leer(CUR_BASE + tiempos::tub(tuberia)) & 0xffff_f000), 256 * 256 * 4);
+        }
+        let origen = tiempos::leer_origen(m, tuberia);
+        let parte = marcas::parte_de(m, tuberia);
+        diario.anotar(format!(
+            "encendido por el firmware: tubería {tuberia}, puerto {}, {:?}, {}×{} a {} kHz, origen {}×{}",
+            f.puerto, senal, modo.ancho, modo.alto, modo.reloj_khz, origen.0, origen.1
+        ));
+        lista.push(Pantalla {
+            conector: conector as u32 + 1,
+            puerto: f.puerto,
+            tuberia,
+            trans,
+            senal,
+            modo,
+            origen,
+            primario,
+            superpuesto: None,
+            puntero: None,
+            puntero_en: (0, 0),
+            gama: None,
+            parte,
+            enlace,
+            en_negro: false,
+        });
+    }
+    // La principal primero: el panel si está.
+    lista.sort_by_key(|p| (p.senal != TipoSenal::Panel, p.tuberia));
+    lista
+}

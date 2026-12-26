@@ -38,6 +38,13 @@ pub trait Plataforma: Send {
         Err(sin_reloj(puerto))
     }
 
+    /// La entrada de la tabla de niveles que elige `DDI_BUF_CTL` para esos
+    /// ajustes. Solo la usan los chips con tabla (Skylake a Comet Lake).
+    fn entrada_ddi(&self, ajustes: &[Ajuste]) -> u32 {
+        let _ = ajustes;
+        0
+    }
+
     /// Hasta dónde llega la gráfica en DisplayPort.
     fn limites_dp(&self, puerto: u8) -> Limites {
         let _ = puerto;

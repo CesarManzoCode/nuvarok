@@ -48,6 +48,12 @@ impl Mmio {
         Mmio { r, ack_gt, despiertos: Cell::new(0) }
     }
 
+    /// Para lo que se maneja con sus propios accesos (GMBUS, AUX). Los de la
+    /// pantalla no necesitan despertar al motor.
+    pub fn registros(&self) -> &Registros {
+        &self.r
+    }
+
     pub fn leer(&self, d: u32) -> u32 {
         self.r.leer32(d as usize)
     }

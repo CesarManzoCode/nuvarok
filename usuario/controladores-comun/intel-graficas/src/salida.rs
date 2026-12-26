@@ -221,8 +221,6 @@ pub struct Enlazador<'a> {
     pub puerto: u8,
     pub trans: u32,
     pub mejorado: bool,
-    /// Nivel de la entrada de tabla que lleva `DDI_BUF_CTL` (solo Skylake).
-    pub nivel: u32,
 }
 
 impl Transmisor for Enlazador<'_> {
@@ -239,7 +237,8 @@ impl Transmisor for Enlazador<'_> {
         let n = usize::from(enlace.carriles.clamp(1, 4));
         self.plataforma.niveles_dp(self.mmio, self.puerto, enlace.velocidad.simbolo_khz, &cero[..n])?;
         self.patron(enlace, Patron::Entrenar(1))?;
-        encender_buffer(self.mmio, self.chip, self.puerto, self.nivel, enlace.carriles)
+        let nivel = self.plataforma.entrada_ddi(&cero[..n]);
+        encender_buffer(self.mmio, self.chip, self.puerto, nivel, enlace.carriles)
     }
 
     fn patron(&mut self, _enlace: &Enlace, patron: Patron) -> Result<(), Fallo> {
@@ -273,7 +272,10 @@ impl Transmisor for Enlazador<'_> {
     }
 
     fn ajustar(&mut self, enlace: &Enlace, ajustes: &[Ajuste]) -> Result<(), Fallo> {
-        self.plataforma.niveles_dp(self.mmio, self.puerto, enlace.velocidad.simbolo_khz, ajustes)
+        self.plataforma.niveles_dp(self.mmio, self.puerto, enlace.velocidad.simbolo_khz, ajustes)?;
+        let nivel = self.plataforma.entrada_ddi(ajustes);
+        self.mmio.cambiar(buf(self.puerto), 0xf << 24, nivel << 24);
+        Ok(())
     }
 
     fn apagar(&mut self) -> Result<(), Fallo> {
