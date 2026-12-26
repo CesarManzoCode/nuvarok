@@ -247,18 +247,164 @@ fn encender_8723bu(bus: &dyn Bus) -> Result<(), Fallo> {
 }
 
 fn encender_tabulado(bus: &dyn Bus, v: &Variante) -> Result<(), Fallo> {
-    let Some(tabla) = tablas::secuencia(v.chip, v.bus, true) else {
-        return Err(Fallo::no_soportado("el encendido de este chip por este transporte"));
-    };
-    // Sin esto el chip no deja escribir sus registros de alimentación.
-    bus.escribir8(r::RSV_CTRL, 0);
-    secuencia(bus, tabla)?;
-    bus.escribir16(r::CR, 0);
-    m16(bus, r::CR, 0, CR_BASE | CR_MAC | CR_EXTRA);
+    let pci = v.bus == TipoBus::Pci;
+    if pci && v.chip == Chip::R8192C {
+        encender_8192ce(bus)?;
+    } else {
+        let Some(tabla) = tablas::secuencia(v.chip, v.bus, true) else {
+            return Err(Fallo::no_soportado("el encendido de este chip por este transporte"));
+        };
+        if pci && v.chip == Chip::R8188E {
+            // Reloj de salida del cristal.
+            m8(bus, 0x007c, 1 << 0, 0);
+        }
+        if pci && v.chip == Chip::R8192E {
+            ajustar_analogico_8192ee(bus);
+        }
+        // Sin esto el chip no deja escribir sus registros de alimentación.
+        bus.escribir8(r::RSV_CTRL, 0);
+        if pci && matches!(v.chip, Chip::R8188E | Chip::R8723B) {
+            m8(bus, r::APS_FSMCO + 1, 1 << 7, 0);
+        }
+        secuencia(bus, tabla)?;
+        if pci {
+            despues_de_la_secuencia(bus, v.chip)?;
+        }
+    }
+    if pci {
+        // DMA, protocolo, planificador, MAC y cifrado.
+        if v.chip != Chip::R8192C {
+            m8(bus, r::SYS_CLKR, 0, 1 << 3);
+            m8(bus, r::GPIO_MUXCFG + 1, 1 << 4, 0);
+        }
+        if v.chip == Chip::R8188E {
+            bus.escribir8(0x0367, 0x80);
+        }
+        bus.escribir16(r::CR, 0x02ff);
+        if matches!(v.chip, Chip::R8188E | Chip::R8723A) {
+            bus.escribir8(r::CR + 1, 0x06);
+        }
+    } else {
+        bus.escribir16(r::CR, 0);
+        m16(bus, r::CR, 0, CR_BASE | CR_MAC | CR_EXTRA);
+    }
     match bus.tomar_error() {
         Some(f) => Err(f.en("encender el chip")),
         None => Ok(()),
     }
+}
+
+/// Lo que cada placa PCI Express pide tras su secuencia.
+fn despues_de_la_secuencia(bus: &dyn Bus, chip: Chip) -> Result<(), Fallo> {
+    match chip {
+        Chip::R8188E => {
+            m8(bus, r::APS_FSMCO, 0, 1 << 4);
+            m8(bus, 0x0302, 0, 1 << 2);
+            m8(bus, 0x0369, 0, 1 << 7);
+            m8(bus, 0x0079, 0, 1 << 1);
+        }
+        Chip::R8723B => {
+            m8(bus, r::MULTI_FUNC_CTRL, 0, 1 << 3);
+            m8(bus, r::APS_FSMCO, 0, 1 << 4);
+            bus.escribir8(r::CR, 0xff);
+            pausa_ms(2);
+            m8(bus, r::HWSEQ_CTRL, 0, 0x7f);
+            pausa_ms(2);
+            if bus.leer8(r::SYS_CFG + 3) & 1 != 0 {
+                m8(bus, 0x007c, 0, 1 << 6);
+            }
+        }
+        Chip::R8192E => {
+            bus.escribir8(r::CR, 0xff);
+            pausa_ms(2);
+            bus.escribir8(r::HWSEQ_CTRL, 0x7f);
+            pausa_ms(2);
+        }
+        Chip::R8723A => {
+            m8(bus, 0x0302, 0, 1 << 4);
+            m8(bus, 0x0369, 0, 1 << 7);
+            // La capa física de PCI Express se programa por un puerto aparte,
+            // que se comprueba leyendo lo escrito.
+            let mut leido = 0;
+            for _ in 0..100 {
+                bus.escribir16(0x0358, 0x005e);
+                pausa_us(100);
+                bus.escribir16(0x0356, 0xc280);
+                bus.escribir16(0x0354, 0xc290);
+                bus.escribir16(0x0358, 0x003e);
+                pausa_us(100);
+                bus.escribir16(0x0358, 0x005e);
+                pausa_us(100);
+                leido = bus.leer16(0x0356);
+                if leido == 0xc290 {
+                    break;
+                }
+            }
+            if leido != 0xc290 {
+                return Err(Fallo::nuevo(
+                    Causa::PlazoVencido,
+                    format!("la capa física de PCI Express no quedó programada ({:#06x})", leido),
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// El 8192EE ajusta reguladores y cristal antes de encenderse.
+fn ajustar_analogico_8192ee(bus: &dyn Bus) {
+    bus.escribir8(r::RSV_CTRL, 0);
+    if bus.leer32(r::SYS_CFG) & (1 << 24) != 0 {
+        bus.escribir8(0x007c, 0xc3);
+    } else {
+        m8(bus, 0x0016, 0, (1 << 4) | (1 << 6));
+        bus.escribir8(0x007c, 0x83);
+    }
+    m8(bus, 0x0028, 0x04, 0);
+    m32(bus, 0x0078, 0x0000_0380, 0);
+    m8(bus, 0x0028, 0x40, 0);
+    m32(bus, 0x0078, 0x0020_0000, 0);
+}
+
+/// El 8192CE no usa secuencias tabuladas.
+fn encender_8192ce(bus: &dyn Bus) -> Result<(), Fallo> {
+    bus.escribir8(r::RSV_CTRL, 0);
+    bus.escribir8(r::SPS0_CTRL, 0x2b);
+    bus.escribir8(r::AFE_XTAL_CTRL, 0x0f);
+    m8(bus, r::APS_FSMCO + 1, 0, 1 << 0);
+    pausa_us(2);
+    esperar("el MAC no se encendió", 1000, 50, || bus.leer8(r::APS_FSMCO + 1) & 1 == 0)?;
+    bus.escribir16(r::APS_FSMCO, 0x1012);
+    bus.escribir8(r::SYS_ISO_CTRL + 1, 0x82);
+    pausa_us(2);
+    Ok(())
+}
+
+fn apagar_8192ce(bus: &dyn Bus, v: &Variante) {
+    bus.escribir8(r::TXPAUSE, 0xff);
+    rf::escribir(bus, v.chip, rf::Camino::A, 0, 0);
+    bus.escribir8(r::RF_CTRL, 0);
+    bus.escribir8(r::APSD_CTRL, 0x40);
+    bus.escribir8(r::SYS_FUNC, 0xe2);
+    bus.escribir8(r::SYS_FUNC, 0xe0);
+    if u32::from(bus.leer8(r::MCU_FW_DL)) & r::MCU_FW_RAM_SEL != 0 {
+        firmware::detener(bus);
+    }
+    bus.escribir8(r::SYS_FUNC + 1, 0x51);
+    bus.escribir8(r::MCU_FW_DL, 0);
+    bus.escribir32(r::GPIO_PIN_CTRL, 0);
+    let p = u32::from(bus.leer8(r::GPIO_PIN_CTRL));
+    bus.escribir32(r::GPIO_PIN_CTRL, 0x00ff_0000 | (p << 8));
+    bus.escribir16(r::GPIO_PIN_CTRL + 2, 0x0790);
+    bus.escribir16(r::LEDCFG0, 0x8080);
+    bus.escribir8(r::AFE_PLL_CTRL, 0x80);
+    if !(v.umc && v.corte == 1) {
+        bus.escribir8(r::SPS0_CTRL, 0x23);
+    }
+    bus.escribir32(r::AFE_XTAL_CTRL, 0x0e);
+    bus.escribir8(r::RSV_CTRL, 0x0e);
+    bus.escribir8(r::APS_FSMCO + 1, 0x10);
 }
 
 /// Vacía las colas y detiene el DMA antes de apagar.
@@ -317,12 +463,20 @@ fn apagar_mac(bus: &dyn Bus) {
 
 /// Apaga el chip. Si falla a medias queda lo más apagado que se pudo.
 pub(crate) fn apagar(bus: &dyn Bus, v: &Variante) {
+    if v.bus == TipoBus::Pci && v.chip == Chip::R8192C {
+        apagar_8192ce(bus, v);
+        return;
+    }
     if v.bus != TipoBus::Usb {
         vaciar_fifo(bus);
         bus.escribir8(r::RF_CTRL, 0);
         detener_microcontrolador(bus);
         if let Some(tabla) = tablas::secuencia(v.chip, v.bus, false) {
             let _ = secuencia(bus, tabla);
+        }
+        if v.bus == TipoBus::Pci {
+            // Vuelve a proteger los registros de alimentación.
+            bus.escribir8(r::RSV_CTRL, 0x0e);
         }
         return;
     }

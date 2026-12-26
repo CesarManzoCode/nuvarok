@@ -71,6 +71,9 @@ pub trait Bus {
     fn preparar_mac(&mut self) -> Result<(), Fallo> {
         Ok(())
     }
+    /// PCI: escribe en el chip dónde están los anillos de envío y de recepción,
+    /// con las páginas del MAC ya repartidas.
+    fn anunciar_anillos(&mut self) {}
     /// Deja el transporte recibiendo y con sus avisos o interrupciones.
     fn arrancar(&mut self) -> Result<(), Fallo>;
     fn parar(&mut self);
