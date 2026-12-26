@@ -133,7 +133,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
         return Err(Fallo::no_soportado("el GEnesis (XMAC) de las SK-98xx antiguas, sin controlador"));
     }
     if !(CHIP_ID_YUKON..=CHIP_ID_YUKON_LP).contains(&modelo) {
-        return Err(Fallo::no_soportado(format!("el chip Yukon {:#x}", modelo)));
+        return Err(Fallo::no_soportado(&format!("el chip Yukon {:#x}", modelo)));
     }
     let tipo_phy = regs.leer8(B2_E_1) & 0xf;
     let pmd = regs.leer8(B2_PMD_TYP);
