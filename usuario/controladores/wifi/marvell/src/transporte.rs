@@ -48,6 +48,29 @@ pub struct Recogido {
     pub hay_lugar: bool,
 }
 
+impl Recogido {
+    pub fn vacio(&self) -> bool {
+        self.respuestas.is_empty()
+            && self.avisos.is_empty()
+            && self.datos.is_empty()
+            && self.enviadas.is_empty()
+            && self.notas.is_empty()
+            && self.caido.is_none()
+            && !self.hay_lugar
+    }
+
+    /// Añade al final lo de `otro`.
+    pub fn juntar(&mut self, mut otro: Recogido) {
+        self.respuestas.append(&mut otro.respuestas);
+        self.avisos.append(&mut otro.avisos);
+        self.datos.append(&mut otro.datos);
+        self.enviadas.append(&mut otro.enviadas);
+        self.notas.append(&mut otro.notas);
+        self.caido = self.caido.take().or(otro.caido);
+        self.hay_lugar |= otro.hay_lugar;
+    }
+}
+
 pub trait Transporte: Send {
     /// Manda una orden sin esperar la respuesta. Va una a la vez.
     fn mandar(&mut self, orden: &[u8]) -> Result<(), Fallo>;
