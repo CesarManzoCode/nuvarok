@@ -108,11 +108,13 @@ pub struct Cola {
 
 impl Cola {
     pub fn nuevo(&mut self, impresora: &str, titulo: &str, formato: Formato, opciones: Opciones, de: u64) -> Result<u32, String> {
-        while self.trabajos.len() >= MAX_TRABAJOS.min(RECORDADOS * 2) {
-            let Some(i) = self.trabajos.iter().position(|t| t.situacion.acabado()) else {
-                return Err(String::from("la cola está llena"));
-            };
+        // Los acabados más viejos se olvidan.
+        while self.trabajos.iter().filter(|t| t.situacion.acabado()).count() > RECORDADOS {
+            let Some(i) = self.trabajos.iter().position(|t| t.situacion.acabado()) else { break };
             self.trabajos.remove(i);
+        }
+        if self.trabajos.len() >= MAX_TRABAJOS {
+            return Err(String::from("la cola está llena"));
         }
         self.siguiente = self.siguiente.wrapping_add(1).max(1);
         self.trabajos.push(Trabajo {
