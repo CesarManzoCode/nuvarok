@@ -70,13 +70,16 @@ pub struct Control {
     /// Multiplexor activo: versión, o 0 si no lo hay.
     pub mux: u8,
     pendientes: VecDeque<(Origen, u8)>,
+    /// Teclas que llegaron mientras se le mandaba algo al teclado: no son
+    /// respuestas y no se pierden.
+    aplazados: VecDeque<(Origen, u8)>,
     /// Lo que se hizo y lo que falló.
     pub notas: Vec<String>,
 }
 
 impl Control {
     pub fn nuevo(datos: Box<dyn PuertosEs>, mando: Box<dyn PuertosEs>) -> Control {
-        Control { datos, mando, config: 0, hay_aux: false, mux: 0, pendientes: VecDeque::new(), notas: Vec::new() }
+        Control { datos, mando, config: 0, hay_aux: false, mux: 0, pendientes: VecDeque::new(), aplazados: VecDeque::new(), notas: Vec::new() }
     }
 
     fn estado(&self) -> u8 {
@@ -127,9 +130,14 @@ impl Control {
         }
     }
 
+    /// Quedan bytes ya leídos sin repartir.
+    pub fn hay_guardados(&self) -> bool {
+        !self.aplazados.is_empty() || !self.pendientes.is_empty()
+    }
+
     /// Lo siguiente que haya que repartir.
     pub fn siguiente(&mut self) -> Option<(Origen, u8)> {
-        self.pendientes.pop_front().or_else(|| self.tomar_byte())
+        self.aplazados.pop_front().or_else(|| self.pendientes.pop_front()).or_else(|| self.tomar_byte())
     }
 
     /// Espera un byte de `origen`; los de otros se guardan.
@@ -169,6 +177,7 @@ impl Control {
             espera::pausa_us(50);
         }
         self.pendientes.clear();
+        self.aplazados.clear();
     }
 
     fn pedir(&mut self, orden: u8) -> Result<u8, Fallo> {
@@ -274,7 +283,21 @@ impl Control {
         if interrupciones {
             config |= INT_TECLADO | if self.hay_aux { INT_AUX } else { 0 };
         }
-        self.escribir_config(config)
+        self.escribir_config(config)?;
+        // Hay controladores que no dejan quitar la traducción: se lee lo que quedó.
+        self.config = self.pedir_config().unwrap_or(config);
+        Ok(())
+    }
+
+    /// Releer la configuración con los puertos ya abiertos.
+    fn pedir_config(&mut self) -> Result<u8, Fallo> {
+        self.mandar(LEER_CONFIG)?;
+        self.esperar(Origen::Teclado, PLAZO_US)
+    }
+
+    /// El controlador pasa el juego 2 del teclado al juego 1.
+    pub fn traduce(&self) -> bool {
+        self.config & TRADUCIR != 0
     }
 
     /// Puertos apagados y sin interrupciones.
@@ -305,7 +328,12 @@ impl Control {
                     CONFIRMADO => return Ok(()),
                     REPETIR => break,
                     0xfc => return Err(Fallo::nuevo(Causa::Rechazado, format!("{:?} rechazó {:#04x}", origen, byte))),
-                    _ => {}
+                    otro => {
+                        // De un puntero, restos de un paquete: se tiran.
+                        if origen == Origen::Teclado && self.aplazados.len() < MAX_PENDIENTES {
+                            self.aplazados.push_back((origen, otro));
+                        }
+                    }
                 }
             }
         }
