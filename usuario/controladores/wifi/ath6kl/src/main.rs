@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod chip;
+mod hw;
 mod sdio;
 mod usb;
 mod wmi;

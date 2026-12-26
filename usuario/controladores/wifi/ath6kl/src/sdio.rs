@@ -21,6 +21,8 @@ const ESTADO_INT: u32 = 0x400;
 const ESTADO_INT_CPU: u32 = 0x401;
 const ESTADO_INT_ERROR: u32 = 0x402;
 const ANTICIPO_VALIDO: u32 = 0x405;
+const VENTANA_DATO: u32 = 0x474;
+const VENTANA_ESCRIBIR: u32 = 0x478;
 const HABILITAR_INT: u32 = 0x418;
 const CUENTA_DECREMENTA: u32 = 0x440;
 /// Créditos del BMI: contador 4 + punto 0.
@@ -158,6 +160,15 @@ impl Transporte for Sdio {
             Ok(v) if v.is_empty() => Err(Fallo::plazo("un mensaje del AR600x por SDIO")),
             r => r,
         }
+    }
+
+    fn escribir_diag(&mut self, direccion: u32, valor: u32) -> Result<(), Fallo> {
+        self.sdio.escribir(VENTANA_DATO, &valor.to_le_bytes(), false)?;
+        // Los bytes altos de la dirección primero; el bajo es el que dispara.
+        for (i, &b) in direccion.to_le_bytes().iter().enumerate().skip(1) {
+            self.sdio.escribir(VENTANA_ESCRIBIR + i as u32, &[b; 4], true)?;
+        }
+        self.sdio.escribir(VENTANA_ESCRIBIR, &direccion.to_le_bytes(), false)
     }
 
     fn detener(&mut self) {

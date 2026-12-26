@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
 
+use qualcomm_wifi::le::Armado;
 use controlador::buses::usb::{AparatoUsb, Pedido, TipoPunto, Transferencia, tipo};
 use controlador::fallo::Causa;
 use controlador::{Avisos, Fallo};
@@ -14,6 +15,8 @@ use qualcomm_wifi::htc;
 use crate::chip::{AVISO_RETIRO, AVISO_USB_BASE, Transporte};
 
 const PEDIDO_BMI_ENVIAR: u8 = 1;
+const PEDIDO_DIAG: u8 = 3;
+const DIAG_ESCRIBIR: u32 = 1;
 const PEDIDO_BMI_RECIBIR: u8 = 2;
 
 const SALIDA_CONTROL: u8 = 0x01;
@@ -139,6 +142,13 @@ impl Transporte for Usb {
             return Err(Fallo::plazo("un mensaje del AR600x por USB"));
         }
         Ok(mensajes)
+    }
+
+    fn escribir_diag(&mut self, direccion: u32, valor: u32) -> Result<(), Fallo> {
+        let mut m = Armado::nuevo();
+        m.u32(DIAG_ESCRIBIR).u32(direccion).u32(valor).u32(0);
+        let pedido = Pedido { tipo: tipo::FABRICANTE | tipo::APARATO, pedido: PEDIDO_DIAG, valor: 0, indice: 0 };
+        self.usb.control_salida(pedido, &m.0, 1000)
     }
 
     fn detener(&mut self) {
