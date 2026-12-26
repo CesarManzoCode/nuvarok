@@ -73,6 +73,8 @@ pub struct Bnxt {
     pub suspendido: bool,
     /// El firmware avisó que se reinicia o la cola quedó trabada.
     pub reinicio_pedido: bool,
+    /// Llegó un aviso de cambio de enlace.
+    pub enlace_cambio: bool,
     pub reinicios: u64,
     pub interrupciones: u64,
     pub errores_rx: u64,
@@ -136,6 +138,7 @@ impl Bnxt {
             ausente: false,
             suspendido: false,
             reinicio_pedido: false,
+            enlace_cambio: false,
             reinicios: 0,
             interrupciones: 0,
             errores_rx: 0,

@@ -29,7 +29,7 @@ use controlador::{Con, Contexto, Fallo, Regla};
 
 use crate::bnx2::Bnx2;
 
-const REGLAS: &[Regla] = &[
+const IDENTIFICADORES: &[Regla] = &[
     Regla::pci(0x14e4, 0x164a),
     Regla::pci(0x14e4, 0x164c),
     Regla::pci(0x14e4, 0x16aa),
@@ -43,7 +43,7 @@ const REGLAS: &[Regla] = &[
 controlador::modulo! {
     nombre: "ctl-red-bnx2",
     familia: Red,
-    reglas: REGLAS,
+    reglas: IDENTIFICADORES,
     firmware: &[
         "bnx2/bnx2-mips-06-6.2.3.fw",
         "bnx2/bnx2-rv2p-06-6.0.15.fw",
