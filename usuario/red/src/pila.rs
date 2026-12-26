@@ -56,6 +56,7 @@ use biblioteca as nv;
 use nv::interfaz::PLAZO_INFINITO;
 use nv::tiempo::monotonico;
 
+use red::ofrecida::FalloAnillo;
 use red::protocolo::{
     CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP_FRAGMENTADA, configuracion, estado_dhcp, evento, motivo, tipo_interfaz,
     tipo_trama,
@@ -368,6 +369,7 @@ impl Servicio {
                 bytes.extend_from_slice(&trama);
                 canal.escribir(&bytes).map_err(|e| if e == nv::Error::ParCerrado { motivo::FALLO_DE_ENVIO } else { motivo::COLA_LLENA })
             }
+            Medio::Ofrecida(e) => e.poner(&trama).map_err(|f| if f == FalloAnillo::Lleno { motivo::COLA_LLENA } else { motivo::FALLO_DE_ENVIO }),
             Medio::Ausente => Err(motivo::SIN_ENLACE),
             Medio::Bucle => Err(motivo::FALLO_DE_ENVIO),
         };

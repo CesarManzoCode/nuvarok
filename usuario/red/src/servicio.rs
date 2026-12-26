@@ -36,8 +36,9 @@ use nv::sinc::Mutex;
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Manija, Puerto, eprintln};
 
+use red::ofrecida::{self, AVISO, EstadoMedio, Extremo};
 use red::protocolo::{
-    CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTrama, CuerpoCacheDns, CuerpoLigarUdp, EntradaVecino, UDP_REUSAR, envio_udp, estado_vecino_red, CuerpoEnviar, CuerpoFijar, CuerpoPing, CuerpoRegistrar,
+    CabeceraDatagrama, CabeceraDatagramaIp, CabeceraTrama, CuerpoCacheDns, CuerpoLigarUdp, EntradaVecino, UDP_REUSAR, envio_udp, estado_vecino_red, CuerpoEnviar, CuerpoFijar, CuerpoOfrecer, CuerpoPing, CuerpoRegistrar,
     DireccionSocket, EntradaDns, EntradaRuta, EventoRed, InfoInterfaz, MAX_ENTRADAS_RESPUESTA, MAX_INTERFACES, Peticion,
     Respuesta, configuracion, error_de_motivo, estado_dhcp, evento, familia, motivo, operacion, tipo_datagrama, tipo_interfaz, tipo_trama,
 };
@@ -66,6 +67,8 @@ pub const BASE_ESCUCHA: u64 = 8 << 16;
 const CLAVE_SALIDA: u64 = 9 << 16;
 /// Los avisos del administrador de aparatos.
 const BASE_APARATOS: u64 = 10 << 16;
+/// El par de eventos de una interfaz que ofrece otro servicio.
+const BASE_OFRECIDA: u64 = 11 << 16;
 /// Los avisos de los controladores: `POR_APARATO` claves por interfaz, por
 /// encima de todas las demás.
 const BASE_CONTROLADOR: u64 = 1 << 40;
@@ -102,6 +105,8 @@ pub enum Medio {
     Integrada(Cargado<Red>),
     /// Otro programa maneja el medio y habla por este canal de tramas.
     Externa(Canal),
+    /// Otro servicio maneja el medio y pasa las tramas por anillos compartidos.
+    Ofrecida(Extremo),
     /// La Ethernet integrada que no está (está arrancando, no arrancó o se retiró).
     Ausente,
 }
@@ -945,6 +950,7 @@ impl Servicio {
             7 => self.tcp_escribible(id),
             8 => self.atender_escucha(id),
             10 => self.atender_aparatos(),
+            11 => self.atender_ofrecida(id),
             _ => {}
         }
     }
@@ -1171,6 +1177,79 @@ impl Servicio {
         self.emitir(evento::INTERFAZ_QUITADA, id, 0);
     }
 
+    fn atender_ofrecida(&mut self, id: u32) {
+        self.tcp_juntar();
+        self.leer_ofrecida(id);
+        self.tcp_entregar_juntado();
+    }
+
+    /// Lo que haya en el anillo de una interfaz ofrecida, hasta `TRAMAS_POR_TANDA`, y
+    /// su estado si cambió.
+    fn leer_ofrecida(&mut self, id: u32) {
+        let mut quedan = TRAMAS_POR_TANDA;
+        let mut avisado = false;
+        loop {
+            let Some(idx) = self.indice_de(id) else { return };
+            let Medio::Ofrecida(e) = &mut self.interfaces[idx].medio else { return };
+            if !avisado {
+                e.despertar();
+                avisado = true;
+            }
+            if quedan == 0 {
+                e.seguir();
+                return;
+            }
+            if let Some(nuevo) = e.estado() {
+                quedan -= 1;
+                self.cambio_ofrecida(idx, nuevo);
+                continue;
+            }
+            match e.sacar() {
+                Ok(Some(t)) => {
+                    quedan -= 1;
+                    if t.len() >= 14 {
+                        self.recibir_trama(idx, &t);
+                    } else {
+                        self.interfaces[idx].est.descartadas += 1;
+                    }
+                }
+                Ok(None) if e.dormir() => {
+                    if e.cerrado() {
+                        self.quitar_ofrecida(id);
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(f) => {
+                    eprintln!("red: la interfaz {} dejó su anillo inservible ({:?}); se quita", id, f);
+                    self.quitar_ofrecida(id);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn cambio_ofrecida(&mut self, idx: usize, e: EstadoMedio) {
+        if e.mac != self.interfaces[idx].mac && e.mac != [0; 6] && e.mac[0] & 1 == 0 {
+            // Con otra dirección, lo que se sabía de la red ya no vale.
+            self.cambio_enlace(idx, EstadoEnlace::default());
+            self.interfaces[idx].mac = e.mac;
+        }
+        let nuevo = EstadoEnlace {
+            arriba: e.arriba,
+            velocidad: if e.arriba { e.velocidad } else { 0 },
+            duplex: if e.arriba { e.duplex } else { 0 },
+        };
+        if nuevo != self.interfaces[idx].enlace {
+            self.cambio_enlace(idx, nuevo);
+        }
+    }
+
+    fn quitar_ofrecida(&mut self, id: u32) {
+        let _ = self.puerto.cancelar_espera(BASE_OFRECIDA + u64::from(id));
+        self.quitar_externa(id);
+    }
+
     fn atender_socket(&mut self, id: u32) {
         loop {
             let Some(pos) = self.sockets.iter().position(|s| s.id == id) else { return };
@@ -1329,6 +1408,7 @@ impl Servicio {
             operacion::ABRIR_UDP_EN => self.op_abrir_udp_en(clave, cabecera.interfaz, &p),
             operacion::GRUPO_UDP => self.op_grupo_udp(clave, cabecera.socket, cabecera.interfaz, cabecera.valor != 0, &p),
             operacion::VECINOS => self.op_vecinos(),
+            operacion::OFRECER => self.op_ofrecer(&p),
             _ => Err(Fallo::Sistema(Error::NoSoportado)),
         };
         match resultado {
@@ -1388,14 +1468,7 @@ impl Servicio {
             return Err(Fallo::Sistema(Error::ArgumentoInvalido));
         }
         let canal = canal_recibido(manijas)?;
-        let base = administrador::texto(&cuerpo.nombre);
-        let base = if base.is_empty() { "externa" } else { base };
-        let mut nombre = String::from(base);
-        let mut n = 0;
-        while self.interfaces.iter().any(|i| i.nombre == nombre) {
-            nombre = format!("{}{}", base, n);
-            n += 1;
-        }
+        let nombre = self.nombre_libre(administrador::texto(&cuerpo.nombre));
         let idx = self.nueva_interfaz(nombre, tipo_interfaz::EXTERNA, cuerpo.mac, mtu, Medio::Ausente);
         let id = self.interfaces[idx].id;
         if let Err(e) = self.puerto.observar(&canal, BASE_EXTERNA + u64::from(id), senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL) {
@@ -1406,6 +1479,52 @@ impl Servicio {
         self.interfaces[idx].anotar(String::from("interfaz externa registrada; sin enlace hasta que su proveedor lo informe"));
         self.emitir(evento::INTERFAZ_NUEVA, id, u64::from(tipo_interfaz::EXTERNA));
         Ok(Some(Salida { respuesta: Respuesta { a: u64::from(id), ..Respuesta::default() }, ..Salida::default() }))
+    }
+
+    fn op_ofrecer(&mut self, p: &PeticionCanal) -> Resultado {
+        let cuerpo: CuerpoOfrecer = cuerpo_de(p)?;
+        if self.interfaces.len() >= MAX_INTERFACES {
+            return Err(Fallo::Motivo(motivo::LIMITE));
+        }
+        let casillas = if cuerpo.casillas == 0 { ofrecida::CASILLAS } else { cuerpo.casillas };
+        if cuerpo.mac == [0; 6] || cuerpo.mac[0] & 1 != 0 || !ofrecida::valido(cuerpo.mtu, casillas) {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        if self.interfaces.iter().any(|i| i.mac == cuerpo.mac) {
+            return Err(Fallo::Sistema(Error::YaExiste));
+        }
+        let (extremo, memoria, suyo) = Extremo::crear(cuerpo.mtu, casillas)?;
+        let nombre = self.nombre_libre(administrador::texto(&cuerpo.nombre));
+        let idx = self.nueva_interfaz(nombre, tipo_interfaz::OFRECIDA, cuerpo.mac, cuerpo.mtu, Medio::Ausente);
+        let id = self.interfaces[idx].id;
+        if let Err(e) = self.puerto.observar(extremo.eventos(), BASE_OFRECIDA + u64::from(id), AVISO | senales::PAR_CERRADO, modo_espera::NIVEL) {
+            self.interfaces.remove(idx);
+            return Err(Fallo::Sistema(e));
+        }
+        let i = &mut self.interfaces[idx];
+        i.medio = Medio::Ofrecida(extremo);
+        i.controlador = String::from(administrador::texto(&cuerpo.controlador));
+        i.chip = String::from(administrador::texto(&cuerpo.chip));
+        i.metrica = (cuerpo.metrica != 0).then_some(cuerpo.metrica);
+        i.anotar(String::from("la ofrece otro servicio; sin enlace hasta que lo informe"));
+        self.emitir(evento::INTERFAZ_NUEVA, id, u64::from(tipo_interfaz::OFRECIDA));
+        Ok(Some(Salida {
+            respuesta: Respuesta { a: u64::from(id), b: u64::from(casillas), ..Respuesta::default() },
+            cuerpo: Vec::new(),
+            manijas: alloc::vec![memoria.en_manija(), suyo.en_manija()],
+        }))
+    }
+
+    /// El nombre pedido, con un número si ya hay otra igual.
+    fn nombre_libre(&self, pedido: &str) -> String {
+        let base = if pedido.is_empty() { "externa" } else { pedido };
+        let mut nombre = String::from(base);
+        let mut n = 0;
+        while self.interfaces.iter().any(|i| i.nombre == nombre) {
+            nombre = format!("{}{}", base, n);
+            n += 1;
+        }
+        nombre
     }
 
     fn op_abrir_udp(&mut self, conexion: u64, interfaz: u32, puerto: u32) -> Resultado {
@@ -1933,6 +2052,11 @@ pub fn info_de(i: &Interfaz, ahora: i64) -> InfoInterfaz {
         info.errores_rx = u32::try_from(c.rx_errores).unwrap_or(u32::MAX);
         info.errores_tx = info.errores_tx.max(u32::try_from(c.tx_errores).unwrap_or(u32::MAX));
     }
+    if let Medio::Ofrecida(e) = &i.medio {
+        let c = e.contadores();
+        info.errores_rx = u32::try_from(c.errores_rx.saturating_add(c.perdidas_rx)).unwrap_or(u32::MAX);
+        info.errores_tx = info.errores_tx.max(u32::try_from(c.errores_tx.saturating_add(c.perdidas_tx)).unwrap_or(u32::MAX));
+    }
     if let Some(c) = &i.config {
         info.direccion = c.direccion;
         info.mascara = c.mascara;
@@ -1959,6 +2083,7 @@ fn detalle_de(i: &Interfaz, ahora: i64) -> String {
         match i.tipo {
             tipo_interfaz::INTEGRADA => "Ethernet integrada",
             tipo_interfaz::BUCLE => "bucle local",
+            tipo_interfaz::OFRECIDA => "de otro servicio",
             _ => "externa",
         },
         texto_mac(&i.mac),
@@ -1995,6 +2120,9 @@ fn detalle_de(i: &Interfaz, ahora: i64) -> String {
     t.push('\n');
     if let Medio::Integrada(r) = &i.medio {
         t.push_str(&r.describir());
+    }
+    if let Medio::Ofrecida(e) = &i.medio {
+        t.push_str(&e.describir());
     }
     if !i.diario.is_empty() {
         t.push_str("diario:\n");
