@@ -90,6 +90,7 @@ members = [
     "usuario/iso9660",
     "usuario/udf",
     "usuario/cinta",
+    "usuario/controladores-comun/lsi",
 ]
 
 [workspace.package]
