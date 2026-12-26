@@ -1,6 +1,5 @@
-//! Lo que ve la capa de clases del controlador (`ContextoClase`), la vista
-//! del árbol (`EntradaUsb`) y el reparto de lo que terminó a cada manejador
-//! (`servir`).
+//! Lo que ven las clases de dentro (`ContextoClase`), la vista del árbol
+//! (`EntradaUsb`) y el reparto de lo que terminó a cada manejador.
 
 use alloc::format;
 use alloc::string::String;
@@ -11,7 +10,7 @@ use biblioteca::tiempo::Instante;
 use biblioteca::Canal;
 use usb::{EntradaUsb, EventoUsb, estado_entrada, fijar_texto, tipo_entrada, tipo_evento};
 
-use super::{Controlador, Dispositivo};
+use super::{Controlador, Dispositivo, MAX_ERRORES_PERIODICA};
 use crate::clases::masa::{InfoMasa, Orden, Resultado};
 use crate::clases::{Completada, ContextoClase, InfoDispositivo};
 use crate::descriptores::SolicitudControl;
@@ -106,17 +105,17 @@ impl Controlador {
             controlador: self.indice as u8,
             tipo: tipo_entrada::CONTROLADOR,
             nivel: 0,
-            fabricante: self.pci_fabricante,
-            producto: self.pci_aparato,
-            bcd_usb: self.version,
-            puertos: self.max_puertos,
-            estado: if self.en_marcha && !self.muerto { estado_entrada::EN_MARCHA } else { 0 }
-                | if self.interrupcion.is_some() { estado_entrada::CON_INTERRUPCION } else { 0 },
+            fabricante: self.pci.0,
+            producto: self.pci.1,
+            bcd_usb: self.capacidades.version,
+            puertos: self.puertos.len().min(255) as u8,
+            estado: if self.muerto.is_none() { estado_entrada::EN_MARCHA } else { 0 }
+                | if self.necesita_sondeo() { 0 } else { estado_entrada::CON_INTERRUPCION },
             ..EntradaUsb::default()
         };
         fijar_texto(&mut e.aparato, &self.nombre);
-        fijar_texto(&mut e.cadena_producto, &format!("xHCI {:x}.{:02x}", self.version >> 8, self.version & 0xff));
-        fijar_texto(&mut e.manejador, self.modo_interrupcion);
+        fijar_texto(&mut e.cadena_producto, &self.capacidades.nombre);
+        fijar_texto(&mut e.manejador, if self.necesita_sondeo() { "sondeo" } else { "interrupción" });
         e
     }
 
@@ -137,7 +136,7 @@ impl Controlador {
             puerto: d.puerto_padre,
             estado: if d.direccionado { estado_entrada::DIRECCIONADO } else { 0 }
                 | if d.configurado { estado_entrada::CONFIGURADO } else { 0 }
-                | if !d.manejadores.is_empty() || d.hub.is_some() { estado_entrada::ATENDIDO } else { 0 },
+                | if !d.manejadores.is_empty() || d.hub.is_some() || d.funciones.iter().any(|f| f.tomada()) { estado_entrada::ATENDIDO } else { 0 },
             ruta: d.ruta,
             fabricante: d.info.fabricante,
             producto: d.info.producto,
@@ -156,7 +155,10 @@ impl Controlador {
                     e.resumen[contadas].clase = i.clase;
                     e.resumen[contadas].subclase = i.subclase;
                     e.resumen[contadas].protocolo = i.protocolo;
-                    e.resumen[contadas].atendida = u8::from(d.manejadores.iter().any(|m| m.interfaces.contains(&i.numero)));
+                    e.resumen[contadas].atendida = u8::from(
+                        d.manejadores.iter().any(|m| m.interfaces.contains(&i.numero))
+                            || d.funciones.iter().any(|f| f.tomada() && f.interfaces.contains(&i.numero)),
+                    );
                 }
                 contadas += 1;
             }
@@ -168,6 +170,9 @@ impl Controlador {
         let mut nombres: Vec<&str> = d.manejadores.iter().map(|m| m.nombre.as_str()).collect();
         if d.hub.is_some() {
             nombres.push("concentrador");
+        }
+        if d.funciones.iter().any(|f| f.tomada()) {
+            nombres.push("otro servicio");
         }
         fijar_texto(&mut e.manejador, &nombres.join(" "));
         e
@@ -206,66 +211,17 @@ impl Controlador {
         lista
     }
 
-    // --- Servicio ------------------------------------------------------------------------
-
-    /// Atiende todo lo pendiente: eventos, recuperaciones, cambios de puerto y
-    /// lo que terminó, hasta que no quede nada.
-    pub fn servir(&mut self) {
-        if !self.en_marcha || self.muerto {
-            return;
-        }
-        // Confirmar solo reabre una INTx, que se cierra con cada disparo. Se
-        // hace con cada interrupción que llegó y, por si su aviso se perdió, con
-        // cada revisión de los registros.
-        let confirmar = self.interrupcion_pendiente || self.revisar_en.vencido();
-        self.procesar_eventos();
-        if confirmar && let Some(i) = &self.interrupcion {
-            let _ = i.confirmar();
-        }
-        self.interrupcion_pendiente = false;
-        for _ in 0..10_000 {
-            self.procesar_eventos();
-            if self.muerto {
-                return;
-            }
-            if let Some((ranura, dci)) = self.recuperar.pop() {
-                self.recuperar_y_rearmar(ranura, dci);
-            } else if let Some(puerto) = self.cambios_puertos.pop_front() {
-                self.atender_puerto_raiz(puerto);
-            } else if let Some(c) = self.completadas.pop_front() {
-                self.entregar(c);
-            } else {
-                break;
-            }
-        }
-        self.tics();
-    }
+    // --- Reparto -----------------------------------------------------------------------
 
     /// Entrega una transferencia terminada a quien la armó.
-    fn entregar(&mut self, c: super::CompletadaRanura) {
-        let ranura = c.ranura;
-        if c.dci == 1 {
+    pub(super) fn entregar(&mut self, ranura: u8, c: Completada) {
+        let Ok(d) = self.en_ranura(ranura) else { return };
+        if d.hub.as_ref().is_some_and(|h| h.ep_direccion == c.endpoint) {
+            self.hub_cambio(ranura, &c);
             return;
         }
-        let es_hub = self
-            .ranuras
-            .get(usize::from(ranura))
-            .and_then(|d| d.as_ref())
-            .and_then(|d| d.hub.as_ref())
-            .is_some_and(|h| h.ep_dci == c.dci);
-        if es_hub {
-            self.hub_cambio(ranura, &c.completada);
-            return;
-        }
-        let Some(indice) = self
-            .ranuras
-            .get(usize::from(ranura))
-            .and_then(|d| d.as_ref())
-            .and_then(|d| d.manejadores.iter().position(|m| m.endpoints.contains(&c.dci)))
-        else {
-            return;
-        };
-        self.llamar_manejador(ranura, indice, |obj, ctx| obj.completada(ctx, c.completada));
+        let Some(indice) = d.manejadores.iter().position(|m| m.endpoints.contains(&c.endpoint)) else { return };
+        self.llamar_manejador(ranura, indice, |obj, ctx| obj.completada(ctx, c));
     }
 
     /// Llama a un manejador con el contexto de su aparato. El manejador sale
@@ -300,18 +256,27 @@ impl Controlador {
         }
     }
 
-    /// Llama a los manejadores cuyo plazo venció.
-    fn tics(&mut self) {
+    /// Lo que va por tiempo: los manejadores cuyo plazo venció y las lecturas
+    /// permanentes que no se pudieron armar.
+    pub(super) fn tics(&mut self) {
         let ahora = Instante::ahora();
         let mut vencidos: Vec<(u8, usize)> = Vec::new();
-        for (r, d) in self.ranuras.iter().enumerate() {
-            if let Some(d) = d {
-                for (i, m) in d.manejadores.iter().enumerate() {
-                    if m.objeto.as_ref().and_then(|o| o.plazo()).is_some_and(|p| p <= ahora) {
-                        vencidos.push((r as u8, i));
-                    }
+        let mut incompletas: Vec<(u8, u8)> = Vec::new();
+        for d in self.ranuras.iter().flatten() {
+            for (i, m) in d.manejadores.iter().enumerate() {
+                if m.objeto.as_ref().and_then(|o| o.plazo()).is_some_and(|p| p <= ahora) {
+                    vencidos.push((d.ranura, i));
                 }
             }
+            for (&punto, p) in &d.puntos {
+                if p.errores < MAX_ERRORES_PERIODICA && p.periodica.as_ref().is_some_and(|q| q.armadas < q.cuantas) {
+                    incompletas.push((d.ranura, punto));
+                }
+            }
+        }
+        for (r, punto) in incompletas {
+            // Un punto detenido espera a que lo recuperen: tampoco ahora se puede.
+            let _ = self.completar_periodica(r, punto);
         }
         for (r, i) in vencidos {
             self.llamar_manejador(r, i, |obj, ctx| obj.tic(ctx, ahora));
@@ -320,7 +285,7 @@ impl Controlador {
 
     /// El controlador no tiene interrupciones: hay que revisarlo seguido.
     pub fn necesita_sondeo(&self) -> bool {
-        self.interrupcion.is_none()
+        self.anfitrion.sin_interrupciones()
     }
 
     /// El plazo más próximo de los manejadores de este controlador.
@@ -331,14 +296,6 @@ impl Controlador {
             .flat_map(|d| d.manejadores.iter())
             .filter_map(|m| m.objeto.as_ref().and_then(|o| o.plazo()))
             .min()
-    }
-
-    /// Error si el aparato de la ranura ya no está.
-    pub fn exigir_ranura(&self, ranura: u8) -> R<&Dispositivo> {
-        self.ranuras
-            .get(usize::from(ranura))
-            .and_then(|d| d.as_ref())
-            .ok_or_else(|| ErrorUsb::nuevo(format!("la ranura {}", ranura), Causa::Desconectado))
     }
 }
 
@@ -413,6 +370,3 @@ impl Controlador {
         d.manejadores.get_mut(i)?.objeto.as_mut()?.masa()?.tomar_resultado()
     }
 }
-
-#[allow(dead_code)]
-fn _completada_usada(_: Completada) {}

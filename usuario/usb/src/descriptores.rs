@@ -4,6 +4,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use controlador::buses::usb::{Punto, TipoPunto, Velocidad};
+use controlador::familias::usb::PuntoNuevo;
+
 /// Tipos de descriptor.
 pub mod tipo {
     pub const DISPOSITIVO: u8 = 1;
@@ -11,11 +14,16 @@ pub mod tipo {
     pub const CADENA: u8 = 3;
     pub const INTERFAZ: u8 = 4;
     pub const ENDPOINT: u8 = 5;
+    /// Asociación de interfaces: las que forman una sola función.
+    pub const ASOCIACION: u8 = 0x0b;
+    pub const BOS: u8 = 0x0f;
+    pub const CAPACIDAD: u8 = 0x10;
     pub const HID: u8 = 0x21;
     pub const REPORTE_HID: u8 = 0x22;
     pub const CONCENTRADOR: u8 = 0x29;
     pub const CONCENTRADOR_SUPER: u8 = 0x2a;
     pub const COMPANERO_SUPER: u8 = 0x30;
+    pub const COMPANERO_ISO_PLUS: u8 = 0x31;
 }
 
 /// Solicitudes estándar (`bRequest`).
@@ -23,9 +31,12 @@ pub mod solicitud {
     pub const OBTENER_ESTADO: u8 = 0;
     pub const BORRAR_CARACTERISTICA: u8 = 1;
     pub const FIJAR_CARACTERISTICA: u8 = 3;
+    pub const FIJAR_DIRECCION: u8 = 5;
     pub const OBTENER_DESCRIPTOR: u8 = 6;
     pub const FIJAR_CONFIGURACION: u8 = 9;
     pub const FIJAR_INTERFAZ: u8 = 11;
+    /// USB 3: cuánto tarda el camino en salir de U1 y U2.
+    pub const FIJAR_LATENCIAS: u8 = 48;
     /// Concentradores: fijar la profundidad (USB 3).
     pub const FIJAR_PROFUNDIDAD: u8 = 12;
     /// HID.
@@ -45,6 +56,16 @@ pub mod tipo_solicitud {
     pub const OTRO: u8 = 0x03;
 }
 
+/// Características de `SET_FEATURE` y `CLEAR_FEATURE`.
+pub mod caracteristica {
+    pub const PUNTO_DETENIDO: u16 = 0;
+    pub const DESPERTAR: u16 = 1;
+    pub const U1: u16 = 48;
+    pub const U2: u16 = 49;
+    /// USB 3: suspender una función (destinatario, la interfaz).
+    pub const SUSPENDER_FUNCION: u16 = 0;
+}
+
 /// Una solicitud de control: los 8 bytes de la etapa de configuración.
 #[derive(Clone, Copy, Debug)]
 pub struct SolicitudControl {
@@ -61,15 +82,6 @@ impl SolicitudControl {
 
     pub fn es_entrada(&self) -> bool {
         self.tipo & 0x80 != 0
-    }
-
-    /// Los 8 bytes como el parámetro del TRB (little endian), con `largo`.
-    pub fn a_u64(&self, largo: u16) -> u64 {
-        u64::from(self.tipo)
-            | (u64::from(self.solicitud) << 8)
-            | (u64::from(self.valor) << 16)
-            | (u64::from(self.indice) << 32)
-            | (u64::from(largo) << 48)
     }
 
     /// `GET_DESCRIPTOR` estándar del dispositivo.
@@ -138,6 +150,8 @@ pub struct Companero {
     pub rafaga: u8,
     pub atributos: u8,
     pub bytes_por_intervalo: u16,
+    /// `dwBytesPerInterval` del complemento de SuperSpeedPlus; 0 si no viene.
+    pub bytes_plus: u32,
 }
 
 /// Un endpoint de una interfaz.
@@ -180,9 +194,49 @@ impl EndpointUsb {
         ((self.max_paquete_bruto >> 11) & 3) as u8
     }
 
-    /// Índice de contexto del endpoint (DCI): 2 × número + 1 si es de entrada.
-    pub fn dci(&self) -> u8 {
-        self.numero() * 2 + u8::from(self.es_entrada())
+    /// Como lo abre un anfitrión, sin pasar de lo que permite la velocidad `v`.
+    pub fn punto(&self, v: Velocidad) -> PuntoNuevo {
+        let tipo = match self.tipo() {
+            TipoTransferencia::Control => TipoPunto::Control,
+            TipoTransferencia::Isocrono => TipoPunto::Isocrono,
+            TipoTransferencia::Bulk => TipoPunto::Bulk,
+            TipoTransferencia::Interrupcion => TipoPunto::Interrupcion,
+        };
+        let tope = match (v, tipo) {
+            (Velocidad::Baja, _) => 8,
+            (Velocidad::Completa, TipoPunto::Isocrono) => 1023,
+            (Velocidad::Completa, _) => 64,
+            (Velocidad::Alta, TipoPunto::Bulk) => 512,
+            _ => 1024,
+        };
+        let periodico = matches!(tipo, TipoPunto::Isocrono | TipoPunto::Interrupcion);
+        let companero = self.companero.filter(|_| v >= Velocidad::Super);
+        let por_intervalo = match (v, companero) {
+            (Velocidad::Alta, _) if periodico => (self.rafagas_extra() + 1).min(3),
+            (_, Some(c)) if tipo == TipoPunto::Isocrono => (c.atributos & 3) + 1,
+            _ => 1,
+        };
+        let corrientes = match companero {
+            Some(c) if tipo == TipoPunto::Bulk && c.atributos & 0x1f != 0 => 1u32 << (c.atributos & 0x1f).min(16),
+            _ => 0,
+        };
+        PuntoNuevo {
+            punto: Punto {
+                direccion: self.direccion,
+                tipo,
+                atributos: self.atributos,
+                paquete_maximo: self.tamano_paquete().clamp(1, tope),
+                por_intervalo,
+                intervalo: self.intervalo,
+                rafaga: companero.map_or(1, |c| c.rafaga.min(15) + 1),
+                corrientes,
+            },
+            bytes_por_intervalo: match companero {
+                Some(c) if periodico && c.bytes_plus != 0 => c.bytes_plus,
+                Some(c) if periodico => u32::from(c.bytes_por_intervalo),
+                _ => 0,
+            },
+        }
     }
 }
 
@@ -221,6 +275,10 @@ pub struct ConfiguracionUsb {
     pub potencia: u8,
     pub i_configuracion: u8,
     pub interfaces: Vec<InterfazUsb>,
+    /// Asociaciones de interfaces: la primera y cuántas.
+    pub asociaciones: Vec<(u8, u8)>,
+    /// Tal como la dio el aparato.
+    pub crudo: Vec<u8>,
 }
 
 impl ConfiguracionUsb {
@@ -244,10 +302,14 @@ impl ConfiguracionUsb {
             potencia: b[8],
             i_configuracion: b[6],
             interfaces: Vec::new(),
+            asociaciones: Vec::new(),
+            crudo: b.to_vec(),
         };
         let total = (usize::from(u16::from_le_bytes([b[2], b[3]]))).min(b.len());
         let mut pos = usize::from(b[0]).max(2);
         let mut ultimo_endpoint = false;
+        // La alternativa que se lee es otra copia de una que ya vino: se ignora.
+        let mut repetida = false;
         while pos + 2 <= total {
             let largo = usize::from(b[pos]);
             if largo < 2 || pos + largo > total {
@@ -255,7 +317,17 @@ impl ConfiguracionUsb {
             }
             let d = &b[pos..pos + largo];
             match d[1] {
+                tipo::ASOCIACION if largo >= 4 => {
+                    c.asociaciones.push((d[2], d[3]));
+                    ultimo_endpoint = false;
+                }
                 tipo::INTERFAZ if largo >= 9 => {
+                    ultimo_endpoint = false;
+                    repetida = c.interfaz(d[2], d[3]).is_some();
+                    if repetida {
+                        pos += largo;
+                        continue;
+                    }
                     c.interfaces.push(InterfazUsb {
                         numero: d[2],
                         alterna: d[3],
@@ -266,12 +338,17 @@ impl ConfiguracionUsb {
                         endpoints: Vec::new(),
                         extras: Vec::new(),
                     });
-                    ultimo_endpoint = false;
                 }
+                _ if repetida => {}
                 tipo::ENDPOINT if largo >= 7 => {
-                    if let Some(i) = c.interfaces.last_mut() {
+                    ultimo_endpoint = false;
+                    // Ni el 0 ni uno que ya vino en esta alternativa.
+                    if let Some(i) = c.interfaces.last_mut()
+                        && d[2] & 0x0f != 0
+                        && !i.endpoints.iter().any(|e| e.direccion == d[2] & 0x8f)
+                    {
                         i.endpoints.push(EndpointUsb {
-                            direccion: d[2],
+                            direccion: d[2] & 0x8f,
                             atributos: d[3],
                             max_paquete_bruto: u16::from_le_bytes([d[4], d[5]]),
                             intervalo: d[6],
@@ -286,7 +363,13 @@ impl ConfiguracionUsb {
                             rafaga: d[2],
                             atributos: d[3],
                             bytes_por_intervalo: u16::from_le_bytes([d[4], d[5]]),
+                            bytes_plus: 0,
                         });
+                    }
+                }
+                tipo::COMPANERO_ISO_PLUS if largo >= 8 && ultimo_endpoint => {
+                    if let Some(x) = c.interfaces.last_mut().and_then(|i| i.endpoints.last_mut()).and_then(|e| e.companero.as_mut()) {
+                        x.bytes_plus = u32::from_le_bytes([d[4], d[5], d[6], d[7]]);
                     }
                 }
                 _ => {
@@ -298,6 +381,61 @@ impl ConfiguracionUsb {
             pos += largo;
         }
         Some(c)
+    }
+}
+
+/// Lo que se usa del BOS (USB 3.2, 9.6.2).
+#[derive(Clone, Debug, Default)]
+pub struct Bos {
+    /// LPM de USB 2, con el `BESL` recomendado si lo dice.
+    pub l1: Option<Option<u8>>,
+    /// Microsegundos que el aparato tarda en salir de U1 y de U2.
+    pub salida_u1: u8,
+    pub salida_u2: u16,
+    /// Velocidades de SuperSpeedPlus: identificador y Mbit/s por carril.
+    pub velocidades: Vec<(u8, u32)>,
+}
+
+impl Bos {
+    pub fn leer(b: &[u8]) -> Bos {
+        let mut bos = Bos::default();
+        let mut resto = b.get(usize::from(*b.first().unwrap_or(&0)).max(5)..).unwrap_or_default();
+        while let Some(&largo) = resto.first() {
+            let largo = usize::from(largo);
+            let Some((d, sigue)) = resto.split_at_checked(largo).filter(|_| largo >= 3) else { break };
+            resto = sigue;
+            if d[1] != tipo::CAPACIDAD {
+                continue;
+            }
+            match d[2] {
+                // Extensión de USB 2.0: LPM en el bit 1, BESL en el 2, y con el 3 vale el de los bits 8..=11.
+                2 if largo >= 7 => {
+                    let a = u32::from_le_bytes([d[3], d[4], d[5], d[6]]);
+                    if a & 2 != 0 {
+                        bos.l1 = Some((a & 0xc == 0xc).then_some(((a >> 8) & 0xf) as u8));
+                    }
+                }
+                3 if largo >= 10 => {
+                    bos.salida_u1 = d[7];
+                    bos.salida_u2 = u16::from_le_bytes([d[8], d[9]]);
+                }
+                // SuperSpeedPlus: un atributo de 4 bytes por velocidad, desde el 12.
+                0x0a if largo >= 12 => {
+                    let cuantos = usize::from(d[4] & 0x1f) + 1;
+                    for a in d[12..].chunks_exact(4).take(cuantos) {
+                        let v = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
+                        // Bits por segundo por 1000 elevado al exponente.
+                        let bps = u64::from(v >> 16) * 1000u64.pow((v >> 4) & 3);
+                        let id = (v & 0xf) as u8;
+                        if !bos.velocidades.iter().any(|x| x.0 == id) {
+                            bos.velocidades.push((id, (bps / 1_000_000) as u32));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        bos
     }
 }
 

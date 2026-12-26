@@ -534,6 +534,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-video-amdgpu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
+]
+
+[[package]]
 name = "depuracion-red"
 version = "0.1.0"
 dependencies = [
@@ -750,6 +759,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pantalla"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "paquete-controladores"
 version = "0.1.0"
 
@@ -929,6 +946,8 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
+ "pantalla",
 ]
 
 [[package]]

@@ -114,7 +114,9 @@ pub struct PoolDma {
 
 impl PoolDma {
     /// Reserva el bloque, lo mapea en este proceso y lo fija en el dominio.
-    pub fn nuevo(dominio: DominioDma) -> R<PoolDma> {
+    /// `bits`: los de dirección que usa el aparato; un bloque que quede más
+    /// arriba se rechaza.
+    pub fn nuevo(dominio: DominioDma, bits: u32) -> R<PoolDma> {
         let mut ultimo = ErrorUsb::nuevo("MemoriaContigua", Causa::Recursos);
         for &tamano in TAMANOS.iter() {
             let memoria = match Memoria::contigua(&dominio, tamano as u64, 0) {
@@ -128,6 +130,12 @@ impl PoolDma {
             let fijacion = dominio
                 .fijar(&memoria, 0, tamano as u64, mapeo::LEER | mapeo::ESCRIBIR, FIJAR_CONTIGUO, &mut direcciones)
                 .map_err(|e| ErrorUsb::nucleo(format!("DominioFijar({} KiB)", tamano / 1024), e))?;
+            if bits < 64 && (direcciones[0] + tamano as u64 - 1) >> bits != 0 {
+                return Err(ErrorUsb::nuevo(
+                    format!("la memoria DMA quedó en {:#x} y el controlador solo llega a {} bits", direcciones[0], bits),
+                    Causa::NoSoportado,
+                ));
+            }
             let virt = nv::memoria::mapear(&memoria, 0, tamano, mapeo::LEER | mapeo::ESCRIBIR)
                 .map_err(|e| ErrorUsb::nucleo(format!("EspacioMapear({} KiB de DMA)", tamano / 1024), e))?;
             let mut pool = PoolDma {
@@ -148,6 +156,18 @@ impl PoolDma {
             return Ok(pool);
         }
         Err(ultimo)
+    }
+
+    /// Aparta para siempre la última página, por un controlador que lee más allá
+    /// del final de un anillo: así nunca se sale de lo que la IOMMU le deja ver.
+    pub fn apartar_final(&mut self) {
+        let unidades = self.largo / UNIDAD;
+        for u in unidades - PAGINA / UNIDAD..unidades {
+            if !self.ocupada(u) {
+                self.mapa[u / 64] |= 1 << (u % 64);
+                self.en_uso += 1;
+            }
+        }
     }
 
     /// El dominio DMA del aparato.

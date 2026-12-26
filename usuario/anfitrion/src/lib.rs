@@ -56,6 +56,7 @@ use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::buses::Buses;
 use controlador::familias::red::Red;
 use controlador::familias::sonido::Sonido;
+use controlador::familias::usb::Usb;
 use controlador::familias::video::Video;
 use controlador::modulo::Familia;
 use nv::interfaz::TipoRecurso;
@@ -240,7 +241,7 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivo: "usb.elf",
         canal_administrador: usb::NOMBRE_CANAL_ADMINISTRADOR,
         usa: usb::usa,
-        familias: &[],
+        familias: &[Usb::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &[],
@@ -328,7 +329,7 @@ fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, _
 
 fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => usb::servir(canal, a, enlaces.servicio),
+        Some(a) => usb::servir(canal, a, enlaces.servicio, enlaces.catalogo),
         None => sin_administrador("usb"),
     }
 }
