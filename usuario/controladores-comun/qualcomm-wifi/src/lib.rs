@@ -7,7 +7,12 @@ extern crate alloc;
 
 pub mod archivos;
 pub mod bmi;
+pub mod ce_srng;
 pub mod htc;
 pub mod le;
 pub mod tlv;
 pub mod mac;
+pub mod mhi;
+pub mod qmi;
+pub mod qrtr;
+pub mod srng;
