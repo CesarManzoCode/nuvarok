@@ -237,8 +237,8 @@ impl Admin {
         Ok(self.capacidades_phy(r)?[4])
     }
 
-    /// Autonegocia anunciando `velocidades` (bits del firmware).
-    pub fn negociar(&mut self, r: &Registros, velocidades: u8) -> Result<(), Fallo> {
+    /// Anuncia `velocidades` (bits del firmware), con o sin autonegociación.
+    pub fn negociar(&mut self, r: &Registros, velocidades: u8, autonegociar: bool) -> Result<(), Fallo> {
         let c = self.capacidades_phy(r)?;
         let v = velocidades & c[4];
         if v == 0 {
@@ -249,12 +249,21 @@ impl Admin {
         p[4] = v;
         // Pausas y bajo consumo como venían; enlace, autonegociación y cambio
         // en el acto.
-        p[5] = (c[5] & 0x07) | 0x38;
+        p[5] = (c[5] & 0x07) | 0x28 | if autonegociar { 0x10 } else { 0 };
         p[6..12].copy_from_slice(&c[6..12]);
         p[12] = c[12];
         p[13] = c[13];
         p[14] = c[14] & 0x1f;
         self.orden(r, 0x0601, parametros(&p))?;
+        Ok(())
+    }
+
+    /// La dirección que reconoce el paquete mágico, también tras un reinicio de
+    /// la función.
+    pub fn mac_de_despertar(&mut self, r: &Registros, mac: [u8; 6]) -> Result<(), Fallo> {
+        // Escribir la dirección local y la de despertar; conservarla.
+        let p0 = 0x4200 | u32::from(u16::from_be_bytes([mac[0], mac[1]])) << 16;
+        self.orden(r, 0x0108, [p0, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]), 0, 0])?;
         Ok(())
     }
 

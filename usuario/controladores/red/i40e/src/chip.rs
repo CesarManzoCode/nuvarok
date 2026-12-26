@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::familias::red::{Capacidades, Contadores, EstadoEnlace, Negociar, velocidades};
+use controlador::familias::red::{Capacidades, Contadores, Despertar, EstadoEnlace, Negociar, velocidades};
 use controlador::modulo::Diario;
 use controlador::pci::{Dma, Registros};
 use controlador::{Fallo, espera};
@@ -20,6 +20,9 @@ use intel_ethernet::tarjeta::{Anillos, Chip, Config, MAX_COLAS, MTU_MAXIMO, Nive
 use crate::admin::{AVISO_ENLACE, Admin, Enlace, Recursos, Vsi, leer_enlace};
 use crate::hmc::{CTX_RX, CTX_TX, Hmc, poner_bits};
 
+// Despertar, por función.
+const PFPM_APM: usize = 0xb8080;
+const PFPM_WUFC: usize = 0x6b400;
 const PFGEN_CTRL: usize = 0x92400;
 const GLGEN_RSTCTL: usize = 0xb8180;
 const GLGEN_RSTAT: usize = 0xb8188;
@@ -67,6 +70,7 @@ pub struct Serie700 {
     admin: Admin,
     hmc: Hmc,
     pf: u32,
+    mac: [u8; 6],
     puerto: usize,
     recursos: Recursos,
     vsi: Vsi,
@@ -96,6 +100,7 @@ impl Serie700 {
             admin: Admin::nueva(dma)?,
             hmc: Hmc::nueva(dma)?,
             pf: 0,
+            mac: [0; 6],
             puerto: 0,
             recursos: Recursos::default(),
             vsi: Vsi::default(),
@@ -401,6 +406,8 @@ impl Chip for Serie700 {
             filtro: true,
             promiscuo: true,
             velocidades: v,
+            despierta_magico: true,
+            despierta_enlace: true,
             ..Capacidades::default()
         }
     }
@@ -416,6 +423,7 @@ impl Chip for Serie700 {
         self.colas = anillos.colas();
         self.vectores = anillos.vectores;
         self.quita_vlan = config.vlans.is_some();
+        self.mac = config.mac;
         self.hmc.programar(&self.regs, self.pf, self.colas).map_err(|f| f.en("al dar la memoria de contextos"))?;
         let seid = self.admin.vsi(&self.regs)?;
         let exponente = self.colas.max(1).next_power_of_two().ilog2();
@@ -548,13 +556,33 @@ impl Chip for Serie700 {
         self.poner_filtros(config, diario)
     }
 
+    fn preparar_despertar(&mut self, que: Despertar) -> Result<(), Fallo> {
+        // `parar` apagó la cola de administración: se enciende para esto.
+        if que.magico {
+            self.admin.encender(&self.regs)?;
+            let hecho = self.admin.mac_de_despertar(&self.regs, self.mac);
+            self.admin.apagar(&self.regs);
+            hecho?;
+        }
+        let r = &self.regs;
+        let pf = self.pf as usize * 4;
+        r.cambiar32(PFPM_APM + pf, 1, u32::from(que.magico));
+        r.escribir32(PFPM_WUFC + pf, u32::from(que.enlace) | u32::from(que.magico) << 1);
+        Ok(())
+    }
+
     fn negociar(&mut self, como: Negociar, _diario: &mut Diario) -> Result<(), Fallo> {
+        let mut autonegociar = true;
         let bits = match como {
             Negociar::Todo => 0xff,
             Negociar::Solo(v) => VELOCIDADES.iter().filter(|(_, f, _)| v & f != 0).fold(0u8, |a, (b, _, _)| a | *b),
-            Negociar::Fijo(..) => return Err(Fallo::no_soportado("fijar la velocidad sin autonegociar")),
+            Negociar::Fijo(mbps, true) => {
+                autonegociar = false;
+                VELOCIDADES.iter().find(|v| v.2 == mbps).map_or(0, |v| v.0)
+            }
+            Negociar::Fijo(_, false) => return Err(Fallo::no_soportado("medio dúplex")),
         };
-        self.admin.negociar(&self.regs, bits)
+        self.admin.negociar(&self.regs, bits, autonegociar)
     }
 
     fn contar(&mut self, c: &mut Contadores) {
