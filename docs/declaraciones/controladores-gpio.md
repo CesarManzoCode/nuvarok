@@ -17,6 +17,7 @@ zonas_protegidas:
 ## Qué hace y qué promete
 `Gpio` con dueño por línea, tiro, rebote e interrupciones (`comun-buses::gpio`).
 - `gpio-intel`: chipsets con comunidades (`INT344B` a Meteor/Arrow Lake, Broxton, Gemini Lake, Jasper, Elkhart, Lakefield y los de servidor), Bay Trail, Cherry Trail y Lynx Point. Respeta propietario del pad y modo ACPI; comprueba cada escritura y dice si el pad está bloqueado.
+- `INTC105F` (Lunar Lake, Panther Lake): su disposición se lee de `_DSD` (`gpio-intel/src/plataforma.rs`).
 - `gpio-amd`: `AMDI0030`, `AMDI0031`, `AMDI0033`, `AMD0030`.
 
 ## Se toca libremente
@@ -29,7 +30,6 @@ Las tablas de pines.
 Las líneas por nivel quedan cerradas hasta `confirmar`; una interrupción que nadie pidió se cierra.
 
 ## Lo que falta
-- Lunar Lake y Panther Lake (`INTC105F`): su disposición va en nodos `_DSD` que `AparatoAcpi` no deja recorrer; ninguna regla los toma.
 - AMD: el banco remoto (líneas 256 en adelante) no se maneja.
 - Sin rebote en Bay Trail, Cherry Trail ni Lynx Point (`NoSoportado`); Lynx Point no interrumpe en los dos flancos.
 - Entregar al núcleo las `GpioInt` de `_CRS` es del servicio de buses.
