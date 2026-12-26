@@ -88,6 +88,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "bluetooth"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "archivos",
+ "biblioteca",
+ "bluetooth-pila",
+ "comun",
+ "controlador",
+ "cripto",
+]
+
+[[package]]
+name = "bluetooth-pila"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+ "cripto",
+]
+
+[[package]]
+name = "bluetooth-transporte"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "btrfs"
 version = "0.1.0"
 dependencies = [
@@ -106,6 +135,7 @@ dependencies = [
  "controlador",
  "red",
  "usb4",
+ "wmi",
 ]
 
 [[package]]
@@ -169,6 +199,14 @@ name = "comun"
 version = "0.1.0"
 
 [[package]]
+name = "comun-broadcom"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "comun-buses"
 version = "0.1.0"
 dependencies = [
@@ -223,6 +261,15 @@ dependencies = [
  "biblioteca",
  "controlador",
  "nvme",
+]
+
+[[package]]
+name = "ctl-bluetooth-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "bluetooth-transporte",
+ "controlador",
 ]
 
 [[package]]
@@ -379,6 +426,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-bateria-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-brillo-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-tapa-botones"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-termica-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-tpm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-wmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "wmi",
+]
+
+[[package]]
 name = "ctl-red-alx"
 version = "0.1.0"
 dependencies = [
@@ -412,6 +508,34 @@ dependencies = [
  "biblioteca",
  "controlador",
  "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-bnx2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-bnx2x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "compresion",
+ "comun-broadcom",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-bnxt"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
 ]
 
 [[package]]
@@ -538,6 +662,15 @@ dependencies = [
  "biblioteca",
  "controlador",
  "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-tg3"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
 ]
 
 [[package]]
@@ -779,6 +912,7 @@ dependencies = [
  "aplicaciones",
  "archivos",
  "biblioteca",
+ "bluetooth",
  "btrfs",
  "capas",
  "cifrado",
@@ -1005,6 +1139,7 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
  "comun",
  "dibujo",
  "disco",
@@ -1116,4 +1251,12 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "wmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]

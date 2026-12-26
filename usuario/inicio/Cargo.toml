@@ -24,6 +24,7 @@ controlador = { path = "../controlador" }
 disco = { path = "../disco" }
 hibernar = { path = "../hibernar" }
 sonido = { path = "../sonido" }
+bluetooth = { path = "../bluetooth" }
 archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 entorno = { path = "../entorno" }

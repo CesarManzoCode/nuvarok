@@ -206,6 +206,12 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     informe.terminar_avance();
     let _manejadores = administrador.as_ref().map(|a| en_caliente::empezar(&ctx, inicio.programas_con_indice(), a, manejadores));
 
+    let bluetooth = administrador.as_ref().and_then(|a| {
+        pruebas::bluetooth::encender(&ctx, inicio.programas_con_indice(), a, catalogo.as_ref())
+            .map_err(|f| println!("{}bluetooth: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
     // Lo que quedó corriendo es lo que recibirá `sistema`.
     let vivos = entrar::Vivos {
         usb: usb.as_ref(),
@@ -214,6 +220,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         energia: politica.as_ref(),
         disco: disco.as_ref(),
         sonido: sonido.as_ref(),
+        bluetooth: bluetooth.as_ref(),
         entrada: entrada.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);

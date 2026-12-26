@@ -35,15 +35,17 @@ pub const INSTALADOR: &str = "instalador.elf";
 pub const INTERPRETE: &str = "interprete.elf";
 pub const ESCRITORIO: &str = "escritorio.elf";
 /// Los programas del paquete que no se lanzan en una sesión.
-const SERVICIOS: [&str; 24] = [
+const SERVICIOS: [&str; 26] = [
     "administrador.elf",
     "anfitrion.elf",
     "ancla.elf",
     "archivos.elf",
+    "bluetooth.elf",
     "capas.elf",
     "configuracion.elf",
     "depuracion-red.elf",
     "disco.elf",
+    "entrada.elf",
     "hibernar.elf",
     "hora.elf",
     "inicio.elf",

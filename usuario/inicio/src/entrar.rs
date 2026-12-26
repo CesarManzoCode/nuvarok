@@ -33,6 +33,7 @@ pub struct Vivos<'a> {
     pub energia: Option<&'a politica_energia::Cliente>,
     pub disco: Option<&'a pruebas::disco::Servicio>,
     pub sonido: Option<&'a sonido::Cliente>,
+    pub bluetooth: Option<&'a bluetooth::Cliente>,
     pub entrada: Option<&'a ::entrada::Cliente>,
 }
 
@@ -77,6 +78,7 @@ pub fn conexiones(
     dar(recibe::RED, vivos.red.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::HORA, hora.map(|c| c.conectar_canal().map_err(error)));
     dar(recibe::SONIDO, vivos.sonido.map(|c| c.conectar().map(|c| c.en_canal()).map_err(|e| e.texto)));
+    dar(recibe::BLUETOOTH, vivos.bluetooth.map(|c| c.conectar_otro().map(|c| c.en_canal()).map_err(|f| f.texto)));
     dar(recibe::ENERGIA, vivos.energia.map(|c| {
         c.conectar().and_then(|otra| otra.canal().duplicar_igual()).map(Canal::desde_manija).map_err(error)
     }));

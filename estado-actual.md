@@ -508,9 +508,10 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Intel i40e e ice (E810) y sus funciones virtuales; falta elegir FEC y pausas ([ctl-red-i40e](docs/declaraciones/ctl-red-i40e.md), [ctl-red-ice](docs/declaraciones/ctl-red-ice.md), [ctl-red-iavf](docs/declaraciones/ctl-red-iavf.md))
   - [~] Realtek 8139 ([ctl-red-rtl8139](docs/declaraciones/ctl-red-rtl8139.md))
   - [~] Realtek 8125, 8126 y 8127; faltan las de fibra ([ctl-red-rtl8125](docs/declaraciones/ctl-red-rtl8125.md))
-  - [ ] Broadcom tg3
-  - [ ] Broadcom bnx2
-  - [ ] Broadcom bnxt
+  - [~] Broadcom tg3; faltan varias colas y TSO en los chips antiguos ([ctl-red-tg3](docs/declaraciones/ctl-red-tg3.md))
+  - [~] Broadcom bnx2 ([ctl-red-bnx2](docs/declaraciones/ctl-red-bnx2.md))
+  - [ ] Broadcom bnx2x
+  - [~] Broadcom bnxt; faltan LRO y las funciones virtuales desde la física ([ctl-red-bnxt](docs/declaraciones/ctl-red-bnxt.md))
   - [~] Qualcomm Atheros; falta leer la MAC de la flash en L1, L2 y L1E, y VLAN y RSS en alx ([ctl-red-atl1](docs/declaraciones/ctl-red-atl1.md), [ctl-red-atl1c](docs/declaraciones/ctl-red-atl1c.md), [ctl-red-alx](docs/declaraciones/ctl-red-alx.md))
   - [~] Marvell y Aquantia; faltan las Genesis, el segundo puerto de las dobles y el despertar por red con firmware 1.x ([ctl-red-skge](docs/declaraciones/ctl-red-skge.md), [ctl-red-sky2](docs/declaraciones/ctl-red-sky2.md), [ctl-red-atlantic](docs/declaraciones/ctl-red-atlantic.md))
   - [ ] NVIDIA Mellanox ConnectX
@@ -535,14 +536,14 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Broadcom
   - [ ] Conectar, guardar y olvidar desde configuración, consola y escritorio
 - [ ] 35. Bluetooth
-  - [ ] Transportes USB, UART y PCIe
+  - [~] Transportes USB, UART y SDIO; falta PCIe ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))
   - [ ] Firmware Intel
   - [ ] Firmware Realtek
   - [ ] Firmware MediaTek
   - [ ] Firmware Qualcomm
   - [ ] Firmware Broadcom
-  - [ ] L2CAP, SDP y SMP
-  - [ ] GATT
+  - [~] L2CAP, SDP y SMP, con RFCOMM; faltan EATT y OOB ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md), [bluetooth](docs/declaraciones/bluetooth.md))
+  - [~] GATT; falta la caché ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md))
   - [ ] HID
   - [ ] A2DP
   - [ ] HFP
@@ -614,7 +615,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] FIDO2
   - [ ] Sintonizadores de TV
 - [ ] 40. Portátiles, sensores y aceleradores
-  - [ ] Batería, cargador, tapa, brillo, retroiluminación, temperatura, ventiladores y perfiles
+  - [~] Interfaz común, batería, cargador, tapa, brillo, temperatura y ventiladores por ACPI; faltan retroiluminación y perfiles ([plataforma](docs/declaraciones/plataforma.md), [wmi](docs/declaraciones/wmi.md))
   - [ ] ASUS
   - [ ] Lenovo
   - [ ] Dell
@@ -631,7 +632,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Sensores Fintek
   - [ ] Sensores de movimiento y de luz
   - [ ] Lectores de huella
-  - [ ] TPM 1.2 y 2.0
+  - [~] TPM 1.2 y 2.0; falta repartirlo entre clientes ([ctl-plataforma-tpm](docs/declaraciones/ctl-plataforma-tpm.md))
   - [ ] Vigilantes de hardware
   - [ ] IPMI
   - [ ] Iluminación RGB

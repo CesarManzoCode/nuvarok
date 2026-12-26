@@ -12,6 +12,8 @@
 //! - `gcm` (AES-GCM) y `chacha` (ChaCha20-Poly1305, RFC 8439).
 //! - Claves públicas: `rsa` (solo verificar), `ed25519` (solo verificar),
 //!   `ec` (P-256 y P-384: ECDSA y ECDH) y `x25519`.
+//! - `cmac` (AES-CMAC, RFC 4493) y `bluetooth` (las funciones del
+//!   emparejamiento Bluetooth, con ECDH P-256 en el orden del aire).
 //! - `igual_constante` y `borrar`: comparar sin delatar y borrar secretos.
 
 #![no_std]
@@ -22,7 +24,9 @@ pub mod aes;
 mod aes_x86;
 pub mod argon2;
 pub mod blake2b;
+pub mod bluetooth;
 pub mod chacha;
+pub mod cmac;
 mod curva25519;
 pub mod ec;
 pub mod ed25519;

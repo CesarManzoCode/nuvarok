@@ -3,7 +3,7 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
 errores: [E-270, E-275, E-282, E-288]
 zonas_protegidas:
@@ -28,7 +28,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 - **Servicios** (`levantar.rs`): su propio `archivos` (raíz en memoria, una sola
   vez), la partición de sistema del disco de la instalación en `/disco` con
   `/sistema` y `/personas` enlazados a ella, y `usuarios`, `ancla` y
-  `configuracion`. Sin partición, todo queda en memoria. Al volver a levantar
+  `configuracion`. Sin partición, todo queda en memoria. Con la partición
+  montada entrega a `bluetooth` su conexión con los archivos, donde guarda los
+  vínculos (no en las pruebas). Al volver a levantar
   lleva lo sucio al medio, termina todos los servicios a la vez ([E-275](../errores/E-275.md)) y desmonta
   todo lo que haya sobre el aparato USB, también lo montado por `ancla`.
 - **Disco que no sirve**: partición dañada, sin terminar de instalar o que no
@@ -80,7 +82,7 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   su `linux.elf`, que estrena la distribución) y se espera a
   que termine antes de entrar.
 - **Configuración** (`aplicar.rs`): en su propio hilo aplica al arrancar y en
-  cada cambio `energia.*`, `hora.*`, `red.*`, `sonido.*`, `memoria.respaldo`
+  cada cambio `energia.*`, `hora.*`, `red.*`, `sonido.*`, `bluetooth.*`, `memoria.respaldo`
   (solo memoria comprimida, sin disco), `cuentas.*`, `sistema.nombre` y
   `teclado.distribucion`; lo que no se puede aplicar se dice completo.
   Si el [sonido](sonido.md) todavía no tiene ninguna salida que se pueda usar,
