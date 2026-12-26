@@ -9,8 +9,9 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 
-use controlador::familias::almacenamiento::{ControladorAlmacenamiento, Contexto};
-use controlador::{AparatoModulo, Con, Diario, Fallo};
+use controlador::familias::almacenamiento::{Almacenamiento, ControladorAlmacenamiento};
+use controlador::modulo::Diario;
+use controlador::{AparatoModulo, Con, Contexto, Fallo, Regla};
 use disco_ata::{Chip, Servidor};
 
 mod marvell;
@@ -24,42 +25,42 @@ controlador::modulo! {
     familia: Almacenamiento,
     reglas: &[
         // Silicon Image (y sus copias en ATI).
-        controlador::Regla::pci(0x1095, 0x3112), controlador::Regla::pci(0x1095, 0x0240),
-        controlador::Regla::pci(0x1095, 0x3512), controlador::Regla::pci(0x1095, 0x3114),
-        controlador::Regla::pci(0x1002, 0x436e), controlador::Regla::pci(0x1002, 0x4379),
-        controlador::Regla::pci(0x1002, 0x437a),
-        controlador::Regla::pci(0x1095, 0x3124), controlador::Regla::pci(0x8086, 0x3124),
-        controlador::Regla::pci(0x1095, 0x3132), controlador::Regla::pci(0x1095, 0x0242),
-        controlador::Regla::pci(0x1095, 0x0244), controlador::Regla::pci(0x1095, 0x3131),
-        controlador::Regla::pci(0x1095, 0x3531),
+        Regla::pci(0x1095, 0x3112), Regla::pci(0x1095, 0x0240),
+        Regla::pci(0x1095, 0x3512), Regla::pci(0x1095, 0x3114),
+        Regla::pci(0x1002, 0x436e), Regla::pci(0x1002, 0x4379),
+        Regla::pci(0x1002, 0x437a),
+        Regla::pci(0x1095, 0x3124), Regla::pci(0x8086, 0x3124),
+        Regla::pci(0x1095, 0x3132), Regla::pci(0x1095, 0x0242),
+        Regla::pci(0x1095, 0x0244), Regla::pci(0x1095, 0x3131),
+        Regla::pci(0x1095, 0x3531),
         // NVIDIA nForce en modo SATA.
-        controlador::Regla::pci(0x10de, 0x008e), controlador::Regla::pci(0x10de, 0x00e3),
-        controlador::Regla::pci(0x10de, 0x00ee), controlador::Regla::pci(0x10de, 0x0054),
-        controlador::Regla::pci(0x10de, 0x0055), controlador::Regla::pci(0x10de, 0x0036),
-        controlador::Regla::pci(0x10de, 0x003e), controlador::Regla::pci(0x10de, 0x0266),
-        controlador::Regla::pci(0x10de, 0x0267), controlador::Regla::pci(0x10de, 0x037e),
-        controlador::Regla::pci(0x10de, 0x037f), controlador::Regla::pci(0x10de, 0x03e7),
-        controlador::Regla::pci(0x10de, 0x03f6), controlador::Regla::pci(0x10de, 0x03f7),
+        Regla::pci(0x10de, 0x008e), Regla::pci(0x10de, 0x00e3),
+        Regla::pci(0x10de, 0x00ee), Regla::pci(0x10de, 0x0054),
+        Regla::pci(0x10de, 0x0055), Regla::pci(0x10de, 0x0036),
+        Regla::pci(0x10de, 0x003e), Regla::pci(0x10de, 0x0266),
+        Regla::pci(0x10de, 0x0267), Regla::pci(0x10de, 0x037e),
+        Regla::pci(0x10de, 0x037f), Regla::pci(0x10de, 0x03e7),
+        Regla::pci(0x10de, 0x03f6), Regla::pci(0x10de, 0x03f7),
         // Promise.
-        controlador::Regla::pci(0x105a, 0x3371), controlador::Regla::pci(0x105a, 0x3373),
-        controlador::Regla::pci(0x105a, 0x3375), controlador::Regla::pci(0x105a, 0x3376),
-        controlador::Regla::pci(0x105a, 0x3570), controlador::Regla::pci(0x105a, 0x3571),
-        controlador::Regla::pci(0x105a, 0x3574), controlador::Regla::pci(0x105a, 0x3577),
-        controlador::Regla::pci(0x105a, 0x3d73), controlador::Regla::pci(0x105a, 0x3d75),
-        controlador::Regla::pci(0x105a, 0x3318), controlador::Regla::pci(0x105a, 0x3319),
-        controlador::Regla::pci(0x105a, 0x3515), controlador::Regla::pci(0x105a, 0x3519),
-        controlador::Regla::pci(0x105a, 0x3d17), controlador::Regla::pci(0x105a, 0x3d18),
-        controlador::Regla::pci(0x105a, 0x6629),
+        Regla::pci(0x105a, 0x3371), Regla::pci(0x105a, 0x3373),
+        Regla::pci(0x105a, 0x3375), Regla::pci(0x105a, 0x3376),
+        Regla::pci(0x105a, 0x3570), Regla::pci(0x105a, 0x3571),
+        Regla::pci(0x105a, 0x3574), Regla::pci(0x105a, 0x3577),
+        Regla::pci(0x105a, 0x3d73), Regla::pci(0x105a, 0x3d75),
+        Regla::pci(0x105a, 0x3318), Regla::pci(0x105a, 0x3319),
+        Regla::pci(0x105a, 0x3515), Regla::pci(0x105a, 0x3519),
+        Regla::pci(0x105a, 0x3d17), Regla::pci(0x105a, 0x3d18),
+        Regla::pci(0x105a, 0x6629),
         // Marvell, HighPoint (TTI) y Adaptec.
-        controlador::Regla::pci(0x11ab, 0x5040), controlador::Regla::pci(0x11ab, 0x5041),
-        controlador::Regla::pci(0x11ab, 0x5080), controlador::Regla::pci(0x11ab, 0x5081),
-        controlador::Regla::pci(0x11ab, 0x6040), controlador::Regla::pci(0x11ab, 0x6041),
-        controlador::Regla::pci(0x11ab, 0x6042), controlador::Regla::pci(0x11ab, 0x6080),
-        controlador::Regla::pci(0x11ab, 0x6081), controlador::Regla::pci(0x11ab, 0x7042),
-        controlador::Regla::pci(0x1103, 0x1720), controlador::Regla::pci(0x1103, 0x1740),
-        controlador::Regla::pci(0x1103, 0x1742), controlador::Regla::pci(0x1103, 0x2300),
-        controlador::Regla::pci(0x1103, 0x2310), controlador::Regla::pci(0x9005, 0x0241),
-        controlador::Regla::pci(0x9005, 0x0243),
+        Regla::pci(0x11ab, 0x5040), Regla::pci(0x11ab, 0x5041),
+        Regla::pci(0x11ab, 0x5080), Regla::pci(0x11ab, 0x5081),
+        Regla::pci(0x11ab, 0x6040), Regla::pci(0x11ab, 0x6041),
+        Regla::pci(0x11ab, 0x6042), Regla::pci(0x11ab, 0x6080),
+        Regla::pci(0x11ab, 0x6081), Regla::pci(0x11ab, 0x7042),
+        Regla::pci(0x1103, 0x1720), Regla::pci(0x1103, 0x1740),
+        Regla::pci(0x1103, 0x1742), Regla::pci(0x1103, 0x2300),
+        Regla::pci(0x1103, 0x2310), Regla::pci(0x9005, 0x0241),
+        Regla::pci(0x9005, 0x0243),
     ],
     firmware: &[],
     iniciar: iniciar,
