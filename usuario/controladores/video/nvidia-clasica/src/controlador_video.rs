@@ -288,8 +288,8 @@ impl Nvidia {
             let corrido = if solapa && desde_el_final { largo - hecho - n } else { hecho };
             let parte = |z: &Zona2d| match (solapa, vertical) {
                 (false, _) => *z,
-                (true, true) => Zona2d { y: z.y + corrido, alto: n, ..*z },
-                (true, false) => Zona2d { x: z.x + corrido, ancho: n, ..*z },
+                (true, true) => Zona2d { y: z.y.saturating_add(corrido), alto: n, ..*z },
+                (true, false) => Zona2d { x: z.x.saturating_add(corrido), ancho: n, ..*z },
             };
             let (de, a) = (parte(&o.desde), parte(&hasta));
             let (fuente, bytes_fuente) = self.extremo(origen, &de)?;
@@ -741,9 +741,16 @@ impl ControladorVideo for Nvidia {
     }
 
     fn probar(&mut self, parte: Parte) -> Vec<Comprobacion> {
+        let de_que = match parte {
+            Parte::Bios => "vbios",
+            Parte::Pantalla => "pantalla",
+            Parte::Motores => "motores",
+            Parte::Aceleracion => "aceleración",
+            Parte::Dibujo => "dibujo",
+        };
         let mut lista = Vec::new();
         let mut anotar = |nombre: String, resultado: Result<String, Fallo>| {
-            lista.push(Comprobacion { parte, nombre, resultado });
+            lista.push(Comprobacion { parte: String::from(de_que), nombre, resultado });
         };
         if let Err(f) = self.comprobar_presente() {
             anotar(String::from("la gráfica"), Err(f));
