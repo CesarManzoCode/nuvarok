@@ -8,4 +8,5 @@
 extern crate alloc;
 
 pub mod serie;
+pub mod uart;
 pub mod usb;
