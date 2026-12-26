@@ -31,6 +31,8 @@ const SEGUIMIENTO: Duracion = Duracion::desde_s(3600);
 /// En qué viene el documento.
 #[derive(Clone)]
 pub enum Formato {
+    /// Se reconoce por el principio del documento al completarlo.
+    Auto,
     /// Ya en un formato de la impresora, por su tipo MIME.
     Tipo(String),
     Texto,
@@ -64,6 +66,29 @@ impl Situacion {
             Situacion::Cancelado => String::from("cancelado"),
             Situacion::Fallado(m) => format!("fallado: {}", m),
         }
+    }
+}
+
+/// El formato de un documento por sus primeros bytes.
+fn reconocer(d: &Documento) -> Formato {
+    let p = d.principio();
+    let tipo = |t: &str| Formato::Tipo(String::from(t));
+    if p.starts_with(b"%PDF-") {
+        tipo("application/pdf")
+    } else if p.starts_with(b"%!") {
+        tipo("application/postscript")
+    } else if p.starts_with(b"RaS2") {
+        tipo("image/pwg-raster")
+    } else if p.starts_with(b"UNIRAST") {
+        tipo("image/urf")
+    } else if p.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        tipo("image/jpeg")
+    } else if p.starts_with(b"\x89PNG") {
+        tipo("image/png")
+    } else if p.iter().all(|&b| b >= 0x20 || matches!(b, b'\n' | b'\r' | b'\t' | 0x0C)) {
+        Formato::Texto
+    } else {
+        Formato::Crudo
     }
 }
 
@@ -163,6 +188,9 @@ impl Cola {
         if t.documento.largo() == 0 {
             t.situacion = Situacion::Fallado(String::from("el documento llegó vacío"));
             return Err(String::from("el documento llegó vacío"));
+        }
+        if matches!(t.formato, Formato::Auto) {
+            t.formato = reconocer(&t.documento);
         }
         t.situacion = Situacion::EnCola;
         Ok(t.impresora.clone())
@@ -315,7 +343,8 @@ fn plan_ipp(i: &Impresora, c: &Capacidades, e: &Encargo) -> Result<(Conversion, 
     let mut o = e.opciones;
     o.color &= c.color;
     match &e.formato {
-        Formato::Crudo => Ok((Conversion::Ninguna, String::from("application/octet-stream"), o)),
+        // Ya se reconoció al completar el documento.
+        Formato::Auto | Formato::Crudo => Ok((Conversion::Ninguna, String::from("application/octet-stream"), o)),
         Formato::Tipo(t) => {
             if c.admite(t) || t == "application/octet-stream" {
                 Ok((Conversion::Ninguna, t.clone(), o))
@@ -376,7 +405,7 @@ fn plan_directo(i: &Impresora, e: &Encargo) -> Result<Conversion, String> {
     };
     let desconocido = || format!("no se sabe qué lenguaje habla «{}»: fíjelo con «ajustar {} lenguaje=…»", i.nombre, i.nombre);
     match &e.formato {
-        Formato::Crudo => Ok(Conversion::Ninguna),
+        Formato::Auto | Formato::Crudo => Ok(Conversion::Ninguna),
         Formato::Tipo(t) => {
             if suyos.is_empty() || suyos.iter().any(|l| l.mime().is_some_and(|m| m.eq_ignore_ascii_case(t))) {
                 Ok(Conversion::Ninguna)
