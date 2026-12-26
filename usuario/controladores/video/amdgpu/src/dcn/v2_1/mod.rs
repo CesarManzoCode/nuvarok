@@ -7,6 +7,7 @@ mod calculo;
 mod conector;
 mod cursor;
 mod dp;
+pub mod firmware;
 mod foto;
 mod gama;
 mod pruebas;
@@ -14,6 +15,7 @@ mod registros;
 mod relojes;
 mod salida;
 mod tuberia;
+pub mod vista;
 
 use alloc::string::String;
 use alloc::vec::Vec;

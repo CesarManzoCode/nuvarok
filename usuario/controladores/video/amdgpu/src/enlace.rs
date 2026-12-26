@@ -32,11 +32,33 @@ fn tipo(t: TipoAtom) -> TipoConector {
     }
 }
 
-pub struct Pantalla(MotorPantalla);
+/// El motor de pantalla y si solo se usa la señal que dejó el firmware (todas
+/// las generaciones menos la DCN 2.1, que se maneja entera).
+pub struct Pantalla(MotorPantalla, bool);
 
 impl Pantalla {
     pub fn tomar(regs: &dyn Registros, atom: &mut Atom) -> R<Pantalla> {
-        Ok(Pantalla(MotorPantalla::tomar(regs, atom)?))
+        Ok(Pantalla(MotorPantalla::tomar(regs, atom)?, false))
+    }
+
+    /// Para las generaciones que se ven por `dcn::vista`.
+    pub fn tomar_del_firmware(regs: &dyn Registros, atom: &mut Atom) -> R<Pantalla> {
+        Ok(Pantalla(MotorPantalla::tomar_del_firmware(regs, atom)?, true))
+    }
+
+    /// Solo se usa la señal del firmware: sin otros modos, planos, cursor,
+    /// curva de color ni sonido.
+    pub fn solo_firmware(&self) -> bool {
+        self.1
+    }
+
+    /// El modo de un conector que solo admite el que ya tiene.
+    pub fn modo_unico(&self, conector: usize) -> Option<Modo> {
+        self.0.modo_de_conector(conector).filter(|_| self.1)
+    }
+
+    fn entera(&self, que: &str) -> R<()> {
+        if self.1 { Err(Falla::nueva(alloc::format!("no soportado en esta generación: {}", que))) } else { Ok(()) }
     }
 
     pub fn conectores(&self, regs: &dyn Registros) -> Vec<EstadoConector> {
@@ -61,6 +83,10 @@ impl Pantalla {
 
     /// Enciende de nuevo la salida si no se ve nada en ella; dice qué hizo.
     pub fn asegurar_imagen(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<Option<String>> {
+        if self.1 {
+            // Encender de nuevo pide manejar la señal entera: solo se comprueba.
+            return self.0.comprobar_firmware(regs).map(|_| None);
+        }
         self.0.asegurar_imagen(regs, atom)
     }
 
@@ -90,6 +116,11 @@ impl Pantalla {
         superficie: &Superficie,
         monitor: Option<&Edid>,
     ) -> R<SalidaActiva> {
+        if self.1 {
+            let salida = self.0.salida_con_modo(conector, modo)?;
+            self.cambiar_superficie(regs, &salida, superficie, true)?;
+            return Ok(salida);
+        }
         self.0.fijar_modo(regs, atom, conector, modo, superficie, monitor)
     }
 
@@ -107,7 +138,11 @@ impl Pantalla {
 
     /// Cambia la superficie; con `en_vsync` vuelve cuando ya está en pantalla.
     pub fn cambiar_superficie(&mut self, regs: &dyn Registros, salida: &SalidaActiva, s: &Superficie, en_vsync: bool) -> R<()> {
-        self.0.cambiar_superficie(regs, salida, s, en_vsync)?;
+        if self.1 {
+            self.0.mostrar(regs, salida, s, en_vsync)?;
+        } else {
+            self.0.cambiar_superficie(regs, salida, s, en_vsync)?;
+        }
         if en_vsync {
             self.esperar_vsync(regs, salida)?;
             self.terminar_cambio(regs, salida)?;
@@ -117,6 +152,10 @@ impl Pantalla {
 
     /// Pone una superficie encima de la imagen, o quita el segundo plano.
     pub fn plano(&mut self, regs: &dyn Registros, salida: &SalidaActiva, plano: Option<(&Superficie, Zona2d, EnPantalla, u8)>) -> R<()> {
+        if plano.is_none() && self.1 {
+            return Ok(());
+        }
+        self.entera("un plano superpuesto")?;
         let plano = plano.map(|(s, z, d, alfa)| Plano {
             superficie: *s,
             origen: Recorte { x: z.x, y: z.y, ancho: z.ancho, alto: z.alto },
@@ -132,6 +171,10 @@ impl Pantalla {
     /// La imagen del cursor (ARGB, de 64, 128 o 256 puntos de paso) y el punto
     /// que señala; `None` lo quita.
     pub fn cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, forma: Option<(&Superficie, &FormaCursor)>) -> R<()> {
+        if forma.is_none() && self.1 {
+            return Ok(());
+        }
+        self.entera("el puntero por hardware")?;
         let imagen = forma
             .map(|(s, f)| ImagenCursor { direccion: s.direccion, ancho: s.ancho, alto: s.alto, paso: s.paso / 4, punta: f.punta });
         self.0.cursor(regs, salida, imagen.as_ref())
@@ -142,6 +185,10 @@ impl Pantalla {
     }
 
     pub fn gama(&mut self, regs: &dyn Registros, salida: &SalidaActiva, curva: Option<&Curva>) -> R<()> {
+        if curva.is_none() && self.1 {
+            return Ok(());
+        }
+        self.entera("la curva de color")?;
         self.0.gama(regs, salida, curva)
     }
 
@@ -151,6 +198,9 @@ impl Pantalla {
 
     /// Pide o deja de pedir una interrupción por cuadro.
     pub fn avisar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva, si: bool) -> R<()> {
+        if self.1 {
+            return if si { self.entera("el aviso de cada cuadro") } else { Ok(()) };
+        }
         self.0.avisar_vsync(regs, salida, si)
     }
 
@@ -161,10 +211,14 @@ impl Pantalla {
     }
 
     pub fn apagar(&mut self, regs: &dyn Registros, atom: &mut Atom, salida: &SalidaActiva) -> R<()> {
+        self.entera("apagar una pantalla")?;
         self.0.apagar(regs, atom, salida)
     }
 
     pub fn restaurar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<()> {
+        if self.1 {
+            return self.0.devolver(regs);
+        }
         self.0.restaurar(regs, atom)
     }
 
@@ -173,6 +227,9 @@ impl Pantalla {
     }
 
     pub fn probar(&mut self, regs: &dyn Registros, atom: &mut Atom, mem: &dyn MemoriaVideo) -> Vec<(String, R<String>)> {
+        if self.1 {
+            return alloc::vec![(String::from("salidas del firmware"), self.0.comprobar_firmware(regs))];
+        }
         crate::dcn::v2_1::probar(regs, atom, &mut self.0, mem)
     }
 }

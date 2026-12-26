@@ -12,6 +12,7 @@ use biblioteca as nv;
 use nv::tiempo::{Duracion, Instante};
 
 use super::{Mapa, sfence};
+use crate::dcn::vista::Vista;
 use crate::interfaz::{Bloque, Registros};
 
 /// Palabra absoluta del índice indirecto de NBIF (recibe una dirección en
@@ -60,16 +61,38 @@ pub struct Mmio {
     /// está en la tabla de descubrimiento.
     bases: [Vec<u32>; BLOQUES],
     faltas: RefCell<Vec<String>>,
+    /// En las gráficas que no son DCN 2.1, dónde está cada registro de pantalla.
+    vista: Option<Vista>,
 }
 
 impl Mmio {
     pub fn nuevo(registros: Mapa, campanas: Mapa) -> Mmio {
-        Mmio { registros, campanas, bases: Default::default(), faltas: RefCell::new(Vec::new()) }
+        Mmio { registros, campanas, bases: Default::default(), faltas: RefCell::new(Vec::new()), vista: None }
     }
 
     /// Fija las bases de cada bloque (después de leer la tabla de descubrimiento).
     pub fn fijar_bases(&mut self, bases: [Vec<u32>; BLOQUES]) {
         self.bases = bases;
+    }
+
+    /// Desde aquí la pantalla se ve como una DCN 2.1. Lo anterior (la ROM del
+    /// BIOS por SMUIO) ya debe estar leído.
+    pub fn poner_vista(&mut self, vista: Vista) {
+        self.vista = Some(vista);
+    }
+
+    /// Lee un registro del aparato sin pasar por la vista.
+    pub fn leer_directo(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
+        match self.palabra(bloque, segmento, registro) {
+            Some(p) => self.leer_absoluto(p),
+            None => u32::MAX,
+        }
+    }
+
+    pub fn escribir_directo(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
+        if let Some(p) = self.palabra(bloque, segmento, registro) {
+            self.escribir_absoluto(p, valor);
+        }
     }
 
     pub fn bases(&self, bloque: Bloque) -> &[u32] {
@@ -110,15 +133,16 @@ impl Mmio {
 
 impl Registros for Mmio {
     fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
-        match self.palabra(bloque, segmento, registro) {
-            Some(p) => self.leer_absoluto(p),
-            None => u32::MAX,
+        match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
+            Some(v) => v.leer(self, bloque, segmento, registro),
+            None => self.leer_directo(bloque, segmento, registro),
         }
     }
 
     fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
-        if let Some(p) = self.palabra(bloque, segmento, registro) {
-            self.escribir_absoluto(p, valor);
+        match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
+            Some(v) => v.escribir(self, bloque, segmento, registro, valor),
+            None => self.escribir_directo(bloque, segmento, registro, valor),
         }
     }
 
