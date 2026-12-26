@@ -7,12 +7,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use biblioteca::{Aparato, Memoria};
-use biblioteca::interfaz::{CLON_REBANADA, InfoPantalla, Paquete};
+use biblioteca::{Aparato, DominioDma, Fijacion, Memoria};
+use biblioteca::interfaz::{CLON_REBANADA, FIJAR_CONTIGUO, InfoPantalla, Paquete, mapeo};
 use controlador::familias::Comun;
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, Comprobacion, ControladorVideo, Cuando, Donde, Encendida,
-    EstadoConector, EstadoMemoria, Formato, Parte, PedidoBufer, Reanudacion, Suceso,
+    EstadoConector, EstadoMemoria, Formato, Motor, Operacion2d, Parte, PedidoBufer, Que2d, Reanudacion, Suceso,
+    Zona2d, operaciones,
 };
 use controlador::modulo::Diario;
 use controlador::pci::mmio::Registros;
@@ -24,7 +25,8 @@ use crate::bios::dcb::Dcb;
 use crate::bios::guiones;
 use crate::canal::Generacion;
 use crate::chip::{Chip, Familia};
-use crate::mem::Vram;
+use crate::copias::{Copias, Extremo, Rectangulo};
+use crate::mem::{self, Vram};
 use crate::modo::{Canales, PUNTERO_MAXIMO};
 use crate::motor::Recursos;
 use crate::soporte::Soporte;
@@ -54,11 +56,20 @@ struct Reservado {
     bytes: u64,
     /// En la memoria del sistema (entonces `bufer.direccion` es 0).
     sistema: bool,
+    /// Su dirección de bus, si quedó fijada: el motor de copia la alcanza.
+    bus: Option<u64>,
+    /// La fijación y la memoria del sistema que se entregó.
+    _fijacion: Option<Fijacion>,
+    _memoria: Option<Memoria>,
 }
 
 struct Nvidia {
     /// Se conserva: el bus maestro es suyo.
     _aparato: Aparato,
+    /// Para fijar memoria del sistema.
+    dominio: Option<DominioDma>,
+    /// `None` si el chip no dio un motor de copia.
+    copias: Option<Copias>,
     regs: Registros,
     chip: Chip,
     bios: Bios,
@@ -140,6 +151,20 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     diario.anotar(format!("VRAM: {} MiB, BAR1 de {} MiB", vram.total >> 20, largo >> 20));
     let generacion = Generacion::de(&chip);
     let recursos = Recursos::leer(&regs, generacion);
+    let dominio = match pci.dominio_dma() {
+        Ok(d) => Some(d),
+        Err(e) => {
+            diario.avisar(format!("sin dominio DMA: las superficies del sistema no se copian ({})", e.nombre()));
+            None
+        }
+    };
+    let copias = match Copias::nuevas(&regs, &chip, &mut vram) {
+        Ok(c) => Some(c),
+        Err(f) => {
+            diario.avisar(format!("sin motor de copia: {}", f.texto));
+            None
+        }
+    };
     let canales = Canales::nuevo(&regs, &mut vram, generacion, recursos)?;
     let total = vram.total;
     let vista = {
@@ -157,6 +182,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     }
     Ok(Box::new(Nvidia {
         _aparato: pci,
+        dominio,
+        copias,
         regs,
         chip,
         bios,
@@ -207,6 +234,130 @@ impl Nvidia {
         Ok(())
     }
 
+    /// Memoria del sistema para un búfer: contigua y fijada si se puede.
+    fn reservar_sistema(&self, bytes: u64) -> Result<(Option<u64>, Option<Fijacion>, Option<Memoria>, Memoria), Fallo> {
+        let crear = |e| Fallo::sistema("MemoriaCrear", e);
+        if let Some(d) = &self.dominio
+            && let Ok(m) = Memoria::contigua(d, bytes, 0)
+        {
+            let mut bus = [0u64];
+            let permisos = mapeo::LEER | mapeo::ESCRIBIR;
+            // Los CE de Kepler llegan a 40 bits de bus.
+            if let Ok(f) = d.fijar(&m, 0, bytes, permisos, FIJAR_CONTIGUO, &mut bus)
+                && bus[0].checked_add(bytes).is_some_and(|fin| fin < 1 << 40)
+            {
+                let parte = m.clonar(CLON_REBANADA, 0, bytes).map_err(|e| Fallo::sistema("MemoriaClonar", e))?;
+                return Ok((Some(bus[0]), Some(f), Some(m), parte));
+            }
+        }
+        Ok((None, None, None, Memoria::crear(bytes).map_err(crear)?))
+    }
+
+    /// El rectángulo `zona` del búfer `id`: su extremo y los bytes por píxel.
+    fn extremo(&self, id: u32, zona: &Zona2d) -> Result<(Extremo, u32), Fallo> {
+        let argumento = |t: String| Fallo::nuevo(Causa::Argumento, t);
+        let r = self.bufers.get(&id).ok_or_else(|| argumento(format!("no hay búfer {id}")))?;
+        let formato = r.bufer.formato.ok_or_else(|| argumento(format!("el búfer {id} no es una imagen")))?;
+        let bytes = formato.bytes();
+        let dentro = zona.ancho > 0
+            && zona.alto > 0
+            && zona.x.checked_add(zona.ancho).is_some_and(|x| x <= r.bufer.ancho)
+            && zona.y.checked_add(zona.alto).is_some_and(|y| y <= r.bufer.alto);
+        if !dentro {
+            return Err(argumento(format!("el rectángulo {zona:?} se sale del búfer {id}")));
+        }
+        let base = match (r.sistema, r.bus) {
+            (false, _) => r.bufer.direccion,
+            (true, Some(b)) => b,
+            (true, None) => {
+                return Err(Fallo::no_soportado(&format!("el motor no alcanza el búfer {id} (memoria sin fijar)")));
+            }
+        };
+        let direccion = base + u64::from(zona.y) * u64::from(r.bufer.paso) + u64::from(zona.x) * u64::from(bytes);
+        Ok((Extremo { direccion, paso: r.bufer.paso, sistema: r.sistema }, bytes))
+    }
+
+    /// Las transferencias de una operación, en el orden en que hay que hacerlas.
+    fn rectangulos(&self, o: &Operacion2d) -> Result<Vec<Rectangulo>, Fallo> {
+        let (color, origen) = match o.que {
+            Que2d::Llenar { color } => (color, None),
+            Que2d::Copiar => (0, Some(o.origen)),
+            Que2d::Mezclar { .. } => return Err(Fallo::no_soportado("mezclar con el motor de copia")),
+            Que2d::Escalar { .. } => return Err(Fallo::no_soportado("escalar con el motor de copia")),
+            Que2d::Convertir => return Err(Fallo::no_soportado("convertir formatos con el motor de copia")),
+        };
+        let Some(origen) = origen else {
+            let (destino, bytes) = self.extremo(o.destino, &o.hasta)?;
+            let (ancho, alto) = (o.hasta.ancho, o.hasta.alto);
+            return Ok(alloc::vec![Rectangulo { destino, origen: None, color, bytes, ancho, alto }]);
+        };
+        let (ancho, alto) = (o.desde.ancho, o.desde.alto);
+        let hasta = Zona2d { x: o.hasta.x, y: o.hasta.y, ancho, alto };
+        // Con solapamiento dentro del mismo búfer se copia por tiras que no se
+        // pisan, empezando por el lado hacia el que se mueve.
+        let (dx, dy) = (hasta.x.abs_diff(o.desde.x), hasta.y.abs_diff(o.desde.y));
+        let solapa = origen == o.destino && dx < ancho && dy < alto;
+        if solapa && dx == 0 && dy == 0 {
+            return Ok(Vec::new());
+        }
+        let vertical = dy > 0;
+        let (largo, tira) = match (solapa, vertical) {
+            (false, _) => (alto, alto),
+            (true, true) => (alto, dy),
+            (true, false) => (ancho, dx),
+        };
+        let desde_el_final = if vertical { hasta.y > o.desde.y } else { hasta.x > o.desde.x };
+        let mut lista = Vec::new();
+        let mut hecho = 0;
+        while hecho < largo {
+            let n = tira.min(largo - hecho);
+            let corrido = if solapa && desde_el_final { largo - hecho - n } else { hecho };
+            let parte = |z: &Zona2d| match (solapa, vertical) {
+                (false, _) => *z,
+                (true, true) => Zona2d { y: z.y + corrido, alto: n, ..*z },
+                (true, false) => Zona2d { x: z.x + corrido, ancho: n, ..*z },
+            };
+            let (de, a) = (parte(&o.desde), parte(&hasta));
+            let (fuente, bytes_fuente) = self.extremo(origen, &de)?;
+            let (destino, bytes) = self.extremo(o.destino, &a)?;
+            if bytes != bytes_fuente {
+                return Err(Fallo::no_soportado("copiar entre formatos de distinto tamaño"));
+            }
+            lista.push(Rectangulo { destino, origen: Some(fuente), color: 0, bytes, ancho: a.ancho, alto: a.alto });
+            hecho += n;
+        }
+        Ok(lista)
+    }
+
+    /// Llena un trozo y lo copia a otro, y comprueba lo que llegó.
+    fn probar_copias(&mut self) -> Result<String, Fallo> {
+        const LADO: u32 = 64;
+        let largo = u64::from(LADO) * 4 * u64::from(LADO) * 2;
+        let copias = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("el motor de copia"))?;
+        let direccion = self.vram.reservar(largo, 0x1000)?;
+        let extremo = |d| Extremo { direccion: d, paso: LADO * 4, sistema: false };
+        let segundo = direccion + largo / 2;
+        let base = Rectangulo { destino: extremo(direccion), origen: None, color: 0x1234_5678, bytes: 4, ancho: LADO, alto: LADO };
+        let copia = Rectangulo { destino: extremo(segundo), origen: Some(extremo(direccion)), ..base };
+        mem::rellenar(&self.regs, segundo, largo / 2, 0);
+        let (bar1, _) = self.vram.bar1();
+        let resultado = mem::asentar(&self.regs)
+            .and_then(|()| copias.transferir(&self.regs, bar1, &base))
+            .and_then(|_| copias.transferir(&self.regs, bar1, &copia))
+            .and_then(|v| copias.esperar(&self.regs, v, 2_000_000))
+            .and_then(|()| {
+                for d in [0, largo / 4, largo / 2 - 4] {
+                    let v = mem::leer32(&self.regs, segundo + d);
+                    if v != base.color {
+                        return Err(Fallo::protocolo(format!("en {d:#x} quedó {v:#010x}")));
+                    }
+                }
+                Ok(String::from("relleno y copia correctos"))
+            });
+        self.vram.liberar(direccion, largo);
+        resultado
+    }
+
     fn reservar_video(&mut self, bytes: u64) -> Result<(u64, Memoria), Fallo> {
         let direccion = self.vram.reservar(bytes, 0x1000)?;
         let (bar1, _) = self.vram.bar1();
@@ -232,6 +383,7 @@ impl Comun for Nvidia {
         lineas.push(format!("VRAM {} MiB, libres para búferes {} MiB", self.vram.total >> 20, self.vram.libre() >> 20));
         lineas.push(format!("búferes: {}", self.bufers.len()));
         lineas.extend(self.vista.describir_estado(&self.regs));
+        lineas.extend(self.copias.as_ref().map(|c| c.describir(&self.regs)));
         lineas.extend(self.avisos.iter().map(|a| format!("aviso: {a}")));
         lineas.join("\n")
     }
@@ -245,8 +397,16 @@ impl Comun for Nvidia {
     }
 
     fn suspender(&mut self) -> Vec<String> {
+        let mut extra = Vec::new();
+        if let Some(c) = self.copias.as_mut() {
+            if let Err(f) = c.terminar(&self.regs) {
+                extra.push(format!("FALLO al terminar las copias: {}", f.texto));
+            }
+            c.perder(&self.regs);
+        }
         let mut s = soporte!(self);
-        let notas = self.vista.suspender(&mut s);
+        let mut notas = self.vista.suspender(&mut s);
+        notas.extend(extra);
         self.dormido = true;
         notas
     }
@@ -291,7 +451,7 @@ impl ControladorVideo for Nvidia {
             bits: 10,
             sonido: true,
             mst: false,
-            arquitectura: String::from(if generacion == Generacion::NvDisplay { "gv100" } else { "" }),
+            operaciones: if self.copias.is_some() { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
             ..Capacidades::default()
         }
     }
@@ -346,20 +506,29 @@ impl ControladorVideo for Nvidia {
         };
         let bytes = bytes.next_multiple_of(0x1000);
         let sistema = pedido.donde == Donde::Sistema;
-        let (direccion, memoria) = if sistema {
-            (0, Memoria::crear(bytes).map_err(|e| Fallo::sistema("MemoriaCrear", e))?)
+        let (direccion, bus, fijacion, propia, memoria) = if sistema {
+            let (bus, fijacion, propia, memoria) = self.reservar_sistema(bytes)?;
+            (0, bus, fijacion, propia, memoria)
         } else {
-            self.reservar_video(bytes)?
+            let (direccion, memoria) = self.reservar_video(bytes)?;
+            (direccion, None, None, None, memoria)
         };
         let id = self.siguiente_bufer;
         let siguiente = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
         self.siguiente_bufer = siguiente;
         let bufer = Bufer { direccion, ancho, alto, paso, formato };
-        self.bufers.insert(id, Reservado { bufer, bytes, sistema });
+        self.bufers.insert(id, Reservado { bufer, bytes, sistema, bus, _fijacion: fijacion, _memoria: propia });
         Ok(BuferCreado { id, paso, bytes, direccion, memoria })
     }
 
     fn destruir_bufer(&mut self, bufer: u32) -> Result<(), Fallo> {
+        // Nada en vuelo puede quedar usando lo que se suelta.
+        if let Some(c) = self.copias.as_mut()
+            && !self.dormido
+            && let Err(f) = c.terminar(&self.regs)
+        {
+            self.avisos.push(f.texto);
+        }
         let r = self
             .bufers
             .remove(&bufer)
@@ -379,6 +548,41 @@ impl ControladorVideo for Nvidia {
         let visible = self.vram.bar1().1.min(self.vram.total);
         let sistema = self.bufers.values().filter(|r| r.sistema).map(|r| r.bytes).sum();
         EstadoMemoria { video: self.vram.total, visible, video_libre: self.vram.libre(), sistema }
+    }
+
+    // --- Operaciones 2D -------------------------------------------------------------------
+
+    fn operar(&mut self, operacion: &Operacion2d) -> Result<u64, Fallo> {
+        self.comprobar_presente()?;
+        let lista = self.rectangulos(operacion)?;
+        let copias = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("el motor de copia"))?;
+        let (bar1, _) = self.vram.bar1();
+        // Lo que el procesador escribió por el BAR1 tiene que estar en la VRAM.
+        mem::asentar(&self.regs)?;
+        let mut valla = copias.ultima();
+        for r in &lista {
+            valla = copias.transferir(&self.regs, bar1, r)?;
+        }
+        Ok(valla)
+    }
+
+    fn esperar_valla(&mut self, motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
+        self.comprobar_presente()?;
+        if motor.is_some() {
+            return Err(Fallo::no_soportado("las vallas de motores de programas"));
+        }
+        if valla == 0 {
+            return Ok(());
+        }
+        let copias = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("el motor de copia"))?;
+        copias.esperar(&self.regs, valla, plazo_us)
+    }
+
+    fn terminar(&mut self) -> Result<(), Fallo> {
+        match self.copias.as_mut() {
+            Some(c) if !self.dormido => c.terminar(&self.regs),
+            _ => Ok(()),
+        }
     }
 
     // --- Pantalla -------------------------------------------------------------------------
@@ -504,6 +708,9 @@ impl ControladorVideo for Nvidia {
 
     fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
         self.comprobar_presente()?;
+        if let Some(c) = self.copias.as_mut() {
+            c.perder(&self.regs);
+        }
         let mut s = soporte!(self);
         let notas = self.vista.suspender(&mut s);
         self.vista.reanudar(&mut s);
@@ -539,8 +746,12 @@ impl ControladorVideo for Nvidia {
                     anotar(format!("monitor del conector {}", e.id), r);
                 }
             }
-            Parte::Motores | Parte::Aceleracion | Parte::Dibujo => {
-                anotar(String::from("motores"), Err(Fallo::no_soportado("los motores de esta gráfica")));
+            Parte::Motores | Parte::Aceleracion => {
+                let r = self.probar_copias();
+                anotar(String::from("motor de copia"), r);
+            }
+            Parte::Dibujo => {
+                anotar(String::from("dibujo"), Err(Fallo::no_soportado("dibujar con esta gráfica")));
             }
         }
         lista

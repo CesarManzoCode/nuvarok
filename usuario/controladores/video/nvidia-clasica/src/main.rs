@@ -7,6 +7,7 @@
 //! | `chip`, `bus`, `mem` | familia, GPIO/I²C/AUX y VRAM |
 //! | `canal`, `motor`, `modo`, `supervisor` | los canales EVO y NVDisplay |
 //! | `sor`, `dp`, `conectores` | los codificadores, DisplayPort y los conectores |
+//! | `copias` | el canal de PFIFO y el motor de copia |
 //! | `vista` | lo que se ve: cambios de modo, puntero, color, sonido, brillo |
 //! | `controlador_video` | lo que ve el servicio |
 
@@ -23,6 +24,7 @@ mod canal;
 mod chip;
 mod conectores;
 mod controlador_video;
+mod copias;
 mod dp;
 mod mem;
 mod modo;
