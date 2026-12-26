@@ -73,7 +73,7 @@ const ARM_PARADO: u32 = 0x0020;
 const RADIO_FASE: u32 = 0x0004;
 const RADIO_RESET: u32 = 0x0008;
 
-// Núcleos SB (solo el BCM4329 entre los FullMAC).
+// Núcleos SB: el BCM4329 y las tarjetas antiguas con la radio en el equipo.
 const SB_IMSTATE: u32 = 0xF90;
 const SB_TMSLOW: u32 = 0xF98;
 const SB_TMSHIGH: u32 = 0xF9C;
@@ -137,13 +137,11 @@ impl Chip {
             retenida: 0,
         };
         if chip.sb {
-            if chip.id != 0x4329 {
-                return Err(Fallo::no_soportado(&format!(
-                    "{} usa el plano de fondo antiguo; de esos solo se conocen los núcleos del BCM4329",
-                    chip.nombre()
-                )));
+            if chip.id == 0x4329 {
+                chip.fijos_4329(placa)?;
+            } else {
+                chip.recorrer_sb(placa, identidad)?;
             }
-            chip.fijos_4329(placa)?;
         } else {
             let tabla = placa.leer32(COMUN + comun::ENUMERACION)?;
             chip.enumerar(placa, tabla)?;
@@ -191,6 +189,33 @@ impl Chip {
             let alta = placa.leer32(base + SB_IDHIGH)?;
             let rev = ((alta & 0x7000) >> 8 | alta & 0xF) as u8;
             self.nucleos.push(Nucleo { id, rev, base, envoltura: 0 });
+        }
+        Ok(())
+    }
+
+    /// En el plano de fondo antiguo (SB) los núcleos van seguidos cada 4 KiB
+    /// y cada uno dice quién es en su registro más alto.
+    fn recorrer_sb(&mut self, placa: &dyn Placa, identidad: u32) -> Result<(), Fallo> {
+        let nucleo_en = |i: u32| -> Result<Nucleo, Fallo> {
+            let base = COMUN + i * 0x1000;
+            let alta = placa.leer32(base + SB_IDHIGH)?;
+            let id = ((alta & 0x8FF0) >> 4) as u16;
+            let rev = ((alta & 0x7000) >> 8 | alta & 0xF) as u8;
+            Ok(Nucleo { id, rev, base, envoltura: 0 })
+        };
+        let primero = nucleo_en(0)?;
+        if primero.id != nucleo::COMUN {
+            return Err(Fallo::no_soportado("un chip sin ChipCommon como primer núcleo"));
+        }
+        // Desde la revisión 4 ChipCommon dice cuántos hay; antes, por chip.
+        let cuantos = match (primero.rev >= 4, (identidad >> 24) & 0xF, self.id) {
+            (true, n, _) if n != 0 => n,
+            (_, _, 0x4306) => 6,
+            (_, _, 0x4301 | 0x4307) => 5,
+            _ => return Err(Fallo::no_soportado(&format!("{}: no dice cuántos núcleos tiene", self.nombre()))),
+        };
+        for i in 0..cuantos {
+            self.nucleos.push(nucleo_en(i)?);
         }
         Ok(())
     }
