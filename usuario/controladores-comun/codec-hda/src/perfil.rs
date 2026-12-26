@@ -71,6 +71,26 @@ pub trait Perfil: Send {
         Ok(())
     }
 
+    /// Lo que no llega por los pines del códec (un códec acompañante, una línea
+    /// GPIO): se mira al revisar y con cada aviso. `true` si algo cambió.
+    fn vigilar(&mut self, bus: &Bus, codec: &Codec) -> Result<bool, Fallo> {
+        let _ = (bus, codec);
+        Ok(false)
+    }
+
+    /// Corrige un punto con lo que solo el fabricante sabe de él (presencia,
+    /// modos).
+    fn ajustar(&self, punto: &mut Punto) {
+        let _ = punto;
+    }
+
+    /// El volumen de un punto cuando no lo lleva un amplificador del códec.
+    /// `None` si de ese punto se encarga el genérico.
+    fn volumen(&mut self, bus: &Bus, codec: &Codec, punto: &Punto, volumen: u32, silencio: bool) -> Option<Result<Option<i32>, Fallo>> {
+        let _ = (bus, codec, punto, volumen, silencio);
+        None
+    }
+
     /// Una línea para el informe.
     fn describir(&self) -> String {
         String::new()
@@ -148,11 +168,39 @@ impl<P: Perfil> CodecFabricante<P> {
         }
     }
 
+    fn puntos_ajustados(&self) -> Vec<Punto> {
+        let mut puntos = self.generico.puntos();
+        for p in &mut puntos {
+            self.perfil.ajustar(p);
+        }
+        puntos
+    }
+
+    /// `true` si lo que solo el fabricante ve cambió.
+    fn mirar_propio(&mut self) -> bool {
+        match self.perfil.vigilar(self.generico.bus(), self.generico.codec()) {
+            Ok(cambio) => cambio,
+            Err(f) => {
+                self.anotar("lo propio del códec", Err(f));
+                false
+            }
+        }
+    }
+
+    fn volumen_propio(&mut self, punto: u32, volumen: u32, silencio: bool) -> Option<Result<Option<i32>, Fallo>> {
+        let puntos = self.puntos_ajustados();
+        let p = puntos.iter().find(|p| p.id == punto)?;
+        self.perfil.volumen(self.generico.bus(), self.generico.codec(), p, volumen, silencio)
+    }
+
     fn arrancar(&mut self) {
-        let puntos = self.generico.puntos();
+        let puntos = self.puntos_ajustados();
         let s = Salidas { puntos: &puntos };
         let r = self.perfil.iniciar(self.generico.bus(), self.generico.codec(), &s);
         self.anotar("arranque propio del códec", r);
+        self.mirar_propio();
+        let puntos = self.puntos_ajustados();
+        let s = Salidas { puntos: &puntos };
         let r = self.perfil.conexion(self.generico.bus(), self.generico.codec(), &s);
         self.anotar("lo conectado", r);
         self.presencias = puntos.iter().map(|p| (p.id, p.presencia)).collect();
@@ -160,7 +208,7 @@ impl<P: Perfil> CodecFabricante<P> {
     }
 
     fn revisar_presencias(&mut self) {
-        let puntos = self.generico.puntos();
+        let puntos = self.puntos_ajustados();
         let ahora: Vec<(u32, Presencia)> = puntos.iter().map(|p| (p.id, p.presencia)).collect();
         if ahora != self.presencias {
             self.presencias = ahora;
@@ -217,7 +265,7 @@ impl<P: Perfil> CodecFabricante<P> {
     }
 
     fn flujo_de(&mut self, punto: u32, activo: bool) {
-        let puntos = self.generico.puntos();
+        let puntos = self.puntos_ajustados();
         if let Some(p) = puntos.iter().find(|p| p.id == punto) {
             let r = self.perfil.flujo(self.generico.bus(), self.generico.codec(), p, activo);
             self.anotar("al empezar o terminar un flujo", r);
@@ -269,11 +317,12 @@ impl<P: Perfil> CodecSonido for CodecFabricante<P> {
     }
 
     fn puntos(&self) -> Vec<Punto> {
-        self.generico.puntos()
+        self.puntos_ajustados()
     }
 
     fn revisar(&mut self) -> Result<Vec<Novedad>, Fallo> {
         let r = self.generico.revisar()?;
+        self.mirar_propio();
         self.revisar_presencias();
         Ok(r)
     }
@@ -285,7 +334,10 @@ impl<P: Perfil> CodecSonido for CodecFabricante<P> {
     }
 
     fn preparar(&mut self, punto: u32, volumen: u32, silencio: bool) -> Result<Option<i32>, Fallo> {
-        let r = self.generico.preparar(punto, volumen, silencio)?;
+        let mut r = self.generico.preparar(punto, volumen, silencio)?;
+        if let Some(propio) = self.volumen_propio(punto, volumen, silencio) {
+            r = propio?;
+        }
         self.silencio_de(punto, silencio);
         Ok(r)
     }
@@ -302,7 +354,10 @@ impl<P: Perfil> CodecSonido for CodecFabricante<P> {
     }
 
     fn fijar_volumen(&mut self, punto: u32, volumen: u32, silencio: bool) -> Result<Option<i32>, Fallo> {
-        let r = self.generico.fijar_volumen(punto, volumen, silencio)?;
+        let mut r = self.generico.fijar_volumen(punto, volumen, silencio)?;
+        if let Some(propio) = self.volumen_propio(punto, volumen, silencio) {
+            r = propio?;
+        }
         self.silencio_de(punto, silencio);
         Ok(r)
     }
@@ -312,7 +367,10 @@ impl<P: Perfil> CodecSonido for CodecFabricante<P> {
     }
 
     fn atender(&mut self, numero: u32, paquete: &Paquete) -> Vec<Novedad> {
-        let r = self.generico.atender(numero, paquete);
+        let mut r = self.generico.atender(numero, paquete);
+        if self.mirar_propio() && r.is_empty() {
+            r.push(Novedad::Puntos);
+        }
         if !r.is_empty() {
             self.revisar_presencias();
         }
