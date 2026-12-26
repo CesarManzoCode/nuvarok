@@ -1,0 +1,1314 @@
+//! Lo que se ve: qué cabeza alimenta cada conector, los cambios de modo, la
+//! imagen, el puntero, el color, el brillo y el sonido por el cable; y lo que
+//! dejó el firmware, para volver a ello.
+//!
+//! Un cambio de modo va en dos tandas, cada una con su supervisor: primero se
+//! sueltan las cabezas que cambian y después se encienden con lo nuevo. Si la
+//! segunda falla, se vuelve a lo que había.
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca::Memoria;
+use biblioteca::interfaz::InfoPantalla;
+use controlador::familias::video::{
+    AudioMonitor, CambioPantalla, ClasePlano, Codificacion, Cuando, Encendida, EstadoConector, EstadoPlano, FormaCursor,
+    Formato, FormatoPixel, Gama, Giro, Modo, Senal, Superficie, TipoSenal,
+};
+use controlador::{Causa, Fallo, espera};
+use pantalla::canal_aux::{self, Aux};
+use pantalla::ddc;
+use pantalla::edid::{self, Edid};
+use pantalla::enlace::{self, Capacidades, Enlace, Limites};
+use pantalla::infoframe;
+use pantalla::panel::Brillo;
+
+use crate::bios::dcb::{Salida, TipoSalida, funcion};
+use crate::bus;
+use crate::canal::Generacion;
+use crate::chip::Familia;
+use crate::conectores::{self, Conector};
+use crate::dp;
+use crate::mem;
+use crate::modo::{Canales, Imagen, PUNTERO_MAXIMO, Tiempos, formato};
+use crate::motor;
+use crate::sor::{self, Sor};
+use crate::soporte::Soporte;
+use crate::supervisor::{self, Cambio, Conexion, Plan};
+
+/// Un búfer del módulo visto como imagen.
+#[derive(Clone, Copy)]
+pub struct Bufer {
+    pub direccion: u64,
+    pub ancho: u32,
+    pub alto: u32,
+    pub paso: u32,
+    /// `None`: bytes sin forma.
+    pub formato: Option<Formato>,
+}
+
+pub type Bufers<'a> = &'a dyn Fn(u32) -> Result<Bufer, Fallo>;
+
+/// Una cabeza que el módulo encendió.
+#[derive(Clone)]
+struct Activa {
+    conector: u32,
+    conexion: Conexion,
+    modo: Modo,
+    tiempos: Tiempos,
+    senal: TipoSenal,
+    bits: u8,
+    dp: Option<(Enlace, bool)>,
+    /// El búfer (0 si es la del firmware) y su imagen.
+    imagen: Option<(u32, Imagen)>,
+    cursor: Option<FormaCursor>,
+    posicion: (i32, i32),
+    gama: Option<Gama>,
+    /// El EDID del monitor, si se leyó.
+    monitor: Option<Vec<u8>>,
+    sonido: bool,
+}
+
+/// Una cabeza como la dejó el firmware.
+#[derive(Clone, Copy)]
+struct Heredada {
+    conector: u32,
+    conexion: Conexion,
+    modo: Modo,
+    tiempos: Tiempos,
+    imagen: Option<Imagen>,
+}
+
+/// Lo que hay que hacer para un conjunto de cambios.
+struct Obra {
+    nuevas: [Option<Activa>; 4],
+    /// Cabezas que hay que soltar antes.
+    soltar: u8,
+    /// Cabezas que hay que encender.
+    encender: u8,
+    /// Cabezas cuya imagen, puntero o color cambian sin cambiar de modo.
+    imagen: u8,
+    cursor: u8,
+    color: u8,
+}
+
+pub struct Vista {
+    pub conectores: Vec<Conector>,
+    pub canales: Canales,
+    activas: [Option<Activa>; 4],
+    heredadas: [Option<Heredada>; 4],
+    /// Cabezas heredadas que ya no muestran lo del firmware.
+    tocadas: u8,
+    brillos: BTreeMap<u32, Brillo>,
+    vram_total: u64,
+    /// La imagen del firmware en la VRAM, si se halló.
+    firmware: Option<Imagen>,
+}
+
+fn argumento(texto: impl Into<String>) -> Fallo {
+    Fallo::nuevo(Causa::Argumento, texto)
+}
+
+/// El código de formato de la pantalla.
+fn codigo(f: Formato) -> Result<u32, Fallo> {
+    match f {
+        Formato::Xrgb8888 | Formato::Argb8888 => Ok(formato::A8R8G8B8),
+        Formato::Xbgr8888 | Formato::Abgr8888 => Ok(formato::A8B8G8R8),
+        Formato::Rgb565 => Ok(formato::R5G6B5),
+        Formato::Xrgb2101010 | Formato::Argb2101010 => Ok(formato::A2R10G10B10),
+        Formato::Xbgr2101010 | Formato::Abgr2101010 => Ok(formato::A2B10G10R10),
+        f => Err(Fallo::no_soportado(&format!("mostrar una superficie {f:?}"))),
+    }
+}
+
+fn pixel_de(codigo: u32) -> Option<FormatoPixel> {
+    match codigo {
+        formato::A8R8G8B8 => Some(FormatoPixel::Xrgb8888),
+        formato::A2R10G10B10 => Some(FormatoPixel::Xrgb2101010),
+        _ => None,
+    }
+}
+
+/// La curva de color de 1024 puntos que pide la tabla, a partir de `g`.
+fn curva(g: Option<&Gama>, i: usize) -> [u16; 3] {
+    let Some(g) = g else {
+        let v = (i.min(1023) * 65_535 / 1023) as u16;
+        return [v; 3];
+    };
+    [&g.rojo, &g.verde, &g.azul].map(|c| {
+        if c.len() < 2 {
+            return (i.min(1023) * 65_535 / 1023) as u16;
+        }
+        // Lineal entre las dos entradas más cercanas.
+        let donde = i.min(1023) as u64 * (c.len() as u64 - 1);
+        let (n, resto) = ((donde / 1023) as usize, donde % 1023);
+        let a = u64::from(c.get(n).copied().unwrap_or(u16::MAX));
+        let b = u64::from(c.get(n + 1).copied().unwrap_or(a as u16));
+        ((a * (1023 - resto) + b * resto) / 1023) as u16
+    })
+}
+
+/// El raster que la cabeza `h` tiene armado, leído de vuelta.
+fn armado(s: &Soporte<'_>, generacion: Generacion, h: u8) -> Option<(Modo, Option<Imagen>)> {
+    let (base, total, hz, salida, h_negativo, v_negativo) = match generacion {
+        Generacion::NvDisplay => {
+            let base = 0x68_8000 + usize::from(h) * 0x400;
+            (base, base + 0x2064, base + 0x200c, base + 0x2004, 1u32 << 2, 1u32 << 3)
+        }
+        _ => {
+            let base = 0x64_0000 + usize::from(h) * 0x300;
+            (base, base + 0x414, base + 0x450, base + 0x404, 1u32 << 3, 1u32 << 4)
+        }
+    };
+    let par = |d: usize| {
+        let v = s.regs.leer32(d);
+        (v & 0x7fff, (v >> 16) & 0x7fff)
+    };
+    let (h_total, v_total) = par(total);
+    let (h_sinc, v_sinc) = par(total + 4);
+    let (h_fin, v_fin) = par(total + 8);
+    let (h_inicio, v_inicio) = par(total + 12);
+    let ancho = h_inicio.checked_sub(h_fin)?;
+    let alto = v_inicio.checked_sub(v_fin)?;
+    let h_sinc_inicio = h_total.checked_sub(h_fin + 1)?;
+    let v_sinc_inicio = v_total.checked_sub(v_fin + 1)?;
+    let resultado = s.regs.leer32(salida);
+    let modo = Modo {
+        ancho,
+        alto,
+        reloj_khz: s.regs.leer32(hz) / 1000,
+        h_total,
+        h_sinc_inicio,
+        h_sinc_fin: h_sinc_inicio + h_sinc + 1,
+        v_total,
+        v_sinc_inicio,
+        v_sinc_fin: v_sinc_inicio + v_sinc + 1,
+        h_positivo: resultado & h_negativo == 0,
+        v_positivo: resultado & v_negativo == 0,
+        ..Modo::default()
+    };
+    Tiempos::de(&modo).ok()?;
+    // La imagen solo se sabe describir en EVO, donde la pone el núcleo.
+    let imagen = (generacion != Generacion::NvDisplay)
+        .then(|| {
+            let desplazamiento = s.regs.leer32(base + 0x460);
+            let (ancho, alto) = par(base + 0x468);
+            let forma = s.regs.leer32(base + 0x46c);
+            let parametros = s.regs.leer32(base + 0x470);
+            let asa = s.regs.leer32(base + 0x474);
+            (asa != 0 && forma & 1 << 24 != 0 && ancho != 0 && alto != 0).then(|| Imagen {
+                direccion: u64::from(desplazamiento) << 8,
+                ancho,
+                alto,
+                paso: ((forma >> 8) & 0x1fff) << 8,
+                formato: (parametros >> 8) & 0xff,
+            })
+        })
+        .flatten();
+    Some((modo, imagen))
+}
+
+impl Vista {
+    /// Lee los conectores y lo que está encendido; no toca la pantalla.
+    pub fn nueva(s: &mut Soporte<'_>, canales: Canales, vram_total: u64) -> Vista {
+        let conectores = conectores::leer(s.dcb, s.avisos);
+        let mut heredadas: [Option<Heredada>; 4] = [None; 4];
+        let generacion = canales.generacion;
+        for h in canales.recursos.cabezas().filter(|&h| h < 4) {
+            let Some((analogica, n, protocolo)) = supervisor::armado(s, generacion, h) else { continue };
+            let Some(conexion) = supervisor::salida_de(s, analogica, n, protocolo) else { continue };
+            let Some(conector) = conectores.iter().find(|c| c.salidas.iter().any(|o| o.indice == conexion.salida.indice))
+            else {
+                continue;
+            };
+            let Some((modo, imagen)) = armado(s, generacion, h) else { continue };
+            let Ok(tiempos) = Tiempos::de(&modo) else { continue };
+            heredadas[usize::from(h)] = Some(Heredada { conector: conector.id, conexion, modo, tiempos, imagen });
+        }
+        Vista {
+            conectores,
+            canales,
+            activas: [const { None }; 4],
+            heredadas,
+            tocadas: 0,
+            brillos: BTreeMap::new(),
+            vram_total,
+            firmware: None,
+        }
+    }
+
+    fn conector(&self, id: u32) -> Result<&Conector, Fallo> {
+        self.conectores.iter().find(|c| c.id == id).ok_or_else(|| argumento(format!("no hay conector {id}")))
+    }
+
+    /// La cabeza que hoy alimenta al conector.
+    fn cabeza_de(&self, id: u32) -> Option<u8> {
+        (0..4u8).find(|&h| {
+            let i = usize::from(h);
+            match &self.activas[i] {
+                Some(a) => a.conector == id,
+                None => self.tocadas & (1 << h) == 0 && self.heredadas[i].is_some_and(|x| x.conector == id),
+            }
+        })
+    }
+
+    pub fn estados(&mut self, s: &mut Soporte<'_>) -> Vec<EstadoConector> {
+        self.conectores
+            .iter()
+            .map(|c| EstadoConector {
+                id: c.id,
+                tipo: c.tipo,
+                conectado: c.conectado(s.regs, s.chip),
+                rama: None,
+                brillo: c.panel(),
+            })
+            .collect()
+    }
+
+    pub fn edid(&mut self, s: &mut Soporte<'_>, id: u32) -> Result<Vec<u8>, Fallo> {
+        let c = self.conector(id)?;
+        if !c.panel() {
+            return c.edid(s.regs, s.chip);
+        }
+        self.encender_panel(s, id)?;
+        self.conector(id)?.edid(s.regs, s.chip)
+    }
+
+    pub fn i2c_monitor(
+        &mut self,
+        s: &mut Soporte<'_>,
+        id: u32,
+        direccion: u8,
+        escribir: &[u8],
+        leer: &mut [u8],
+    ) -> Result<(), Fallo> {
+        let c = self.conector(id)?;
+        if c.es_displayport(s.regs, s.chip)
+            && let Some(mut aux) = c.aux(s.regs, s.chip)
+        {
+            return ddc::hablar(&mut canal_aux::DdcPorAux(&mut aux), direccion, escribir, leer);
+        }
+        let mut i2c = c.i2c(s.regs, s.chip).ok_or_else(|| Fallo::no_soportado("este conector no tiene I²C"))?;
+        ddc::hablar(&mut i2c, direccion, escribir, leer)
+    }
+
+    pub fn encendidas(&self) -> Vec<Encendida> {
+        let mut lista = Vec::new();
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            if let Some(a) = &self.activas[i] {
+                let superficie = a.imagen.and_then(|(_, im)| {
+                    Some(Superficie {
+                        direccion: im.direccion,
+                        ancho: im.ancho,
+                        alto: im.alto,
+                        paso: im.paso,
+                        formato: pixel_de(im.formato)?,
+                    })
+                });
+                lista.push(Encendida {
+                    conector: a.conector,
+                    modo: a.modo,
+                    senal: a.senal,
+                    reloj_khz: a.modo.reloj_khz,
+                    superficie,
+                });
+            } else if self.tocadas & (1 << h) == 0
+                && let Some(x) = &self.heredadas[i]
+            {
+                lista.push(Encendida {
+                    conector: x.conector,
+                    modo: x.modo,
+                    senal: self.senal_de(&x.conexion.salida, None),
+                    reloj_khz: x.modo.reloj_khz,
+                    superficie: None,
+                });
+            }
+        }
+        lista
+    }
+
+    fn senal_de(&self, salida: &Salida, monitor: Option<&Edid>) -> TipoSenal {
+        match salida.tipo {
+            TipoSalida::Dp if self.conectores.iter().any(|c| c.panel() && c.salidas.iter().any(|o| o.indice == salida.indice)) => {
+                TipoSenal::Panel
+            }
+            TipoSalida::Dp => TipoSenal::DisplayPort,
+            TipoSalida::Lvds => TipoSenal::Panel,
+            TipoSalida::Analogica => TipoSenal::Analogica,
+            _ if salida.hdmi && monitor.is_some_and(Edid::es_hdmi) => TipoSenal::Hdmi,
+            _ => TipoSenal::Dvi,
+        }
+    }
+
+    // --- Armar un cambio ------------------------------------------------------------------
+
+    /// La salida de la DCB con la que se llega al monitor del conector.
+    fn elegir_salida(&self, s: &Soporte<'_>, c: &Conector) -> Result<Salida, Fallo> {
+        let salida = if c.panel() {
+            c.salida(TipoSalida::Lvds).or_else(|| c.salida(TipoSalida::Dp))
+        } else if c.es_displayport(s.regs, s.chip) {
+            c.salida(TipoSalida::Dp)
+        } else {
+            c.salida(TipoSalida::Tmds).or_else(|| c.salida(TipoSalida::Analogica))
+        };
+        salida.copied().ok_or_else(|| Fallo::no_soportado(&format!("el conector {}: ninguna salida sirve", c.id)))
+    }
+
+    /// El SOR (o DAC) para la salida en la cabeza `h`, sin quitarle el suyo a
+    /// las demás de `nuevas`.
+    fn elegir_sor(
+        &self,
+        s: &Soporte<'_>,
+        salida: &Salida,
+        h: u8,
+        nuevas: &[Option<Activa>; 4],
+    ) -> Result<Sor, Fallo> {
+        let ocupados = nuevas.iter().enumerate().filter(|&(i, _)| i != usize::from(h)).filter_map(|(_, a)| a.as_ref());
+        let analogica = salida.tipo == TipoSalida::Analogica;
+        let ocupados: Vec<u8> = ocupados
+            .filter(|a| (a.conexion.salida.tipo == TipoSalida::Analogica) == analogica)
+            .map(|a| a.conexion.codificador.id)
+            .chain(
+                (0..4u8)
+                    .filter(|&o| o != h && self.tocadas & (1 << o) == 0 && nuevas[usize::from(o)].is_none())
+                    .filter_map(|o| self.heredadas[usize::from(o)])
+                    .filter(|x| (x.conexion.salida.tipo == TipoSalida::Analogica) == analogica)
+                    .map(|x| x.conexion.codificador.id),
+            )
+            .collect();
+        if salida.salidas_or == 0 {
+            return Err(Fallo::protocolo("VBIOS: una salida sin codificador"));
+        }
+        let fijo = salida.salidas_or.trailing_zeros() as u8;
+        let id = if analogica || s.chip.familia < Familia::Maxwell2 {
+            (!ocupados.contains(&fijo)).then_some(fijo)
+        } else {
+            sor::ruta(s.regs, s.chip, salida.salidas_or, salida.enlaces)
+                .map(|r| r.id)
+                .filter(|id| !ocupados.contains(id))
+                .or_else(|| self.canales.recursos.sores().find(|id| !ocupados.contains(id)))
+        };
+        let id = id.ok_or_else(|| argumento("no queda un codificador libre para esa pantalla"))?;
+        let enlace = match salida.enlaces {
+            2 => 2,
+            _ => 1,
+        };
+        Ok(Sor { id, enlace: if analogica { 0 } else { enlace } })
+    }
+
+    /// Lo que la salida no puede con ese modo.
+    fn limitar(
+        &self,
+        s: &Soporte<'_>,
+        c: &Conector,
+        salida: &Salida,
+        modo: &Modo,
+        senal: TipoSenal,
+        monitor: Option<&Edid>,
+    ) -> Result<(), Fallo> {
+        let khz = modo.reloj_khz;
+        let mal = |tope: u32| {
+            argumento(format!("{}×{} a {khz} kHz: por el conector {} no pasan más de {tope} kHz", modo.ancho, modo.alto, c.id))
+        };
+        let tope = match salida.tipo {
+            TipoSalida::Analogica => 400_000,
+            TipoSalida::Lvds => 224_000,
+            TipoSalida::Tmds if senal == TipoSenal::Hdmi => {
+                let mut tope = if s.chip.familia >= Familia::Maxwell2 { 600_000 } else { 340_000 };
+                if let Some(m) = monitor.map(Edid::reloj_tmds_maximo_khz)
+                    && m != 0
+                {
+                    tope = tope.min(m);
+                }
+                tope
+            }
+            TipoSalida::Tmds if salida.enlaces == 3 => 330_000,
+            TipoSalida::Tmds => 165_000,
+            TipoSalida::Dp => {
+                let mut aux = c.aux(s.regs, s.chip).ok_or_else(|| Fallo::no_soportado("el conector no tiene AUX"))?;
+                let caps = Capacidades::leer(&mut aux, c.panel())?;
+                let limites = Limites {
+                    carriles: salida.dp_carriles.clamp(1, 4),
+                    simbolo_khz: u32::from(salida.dp_velocidad.max(0x06)) * 27_000,
+                    voltaje: 3,
+                    preenfasis: 3,
+                    patron3: true,
+                    patron4: true,
+                };
+                if enlace::candidatos(&caps, &limites, khz, 6 * 3 * 16, false).is_empty() {
+                    return Err(argumento(format!("{khz} kHz no caben en el enlace: {}", caps.describir())));
+                }
+                return Ok(());
+            }
+            _ => return Err(Fallo::no_soportado("ese tipo de salida")),
+        };
+        if khz > tope { Err(mal(tope)) } else { Ok(()) }
+    }
+
+    /// Bits por color que van por el cable.
+    fn bits_para(&self, c: &Conector, salida: &Salida, pedidos: u8, monitor: Option<&Edid>, khz: u32) -> u8 {
+        let del_monitor = monitor.map_or(8, |m| if m.digital && m.bits_por_color != 0 { m.bits_por_color } else { 8 });
+        match salida.tipo {
+            TipoSalida::Dp => {
+                let quiere = if pedidos == 0 { del_monitor.min(8) } else { pedidos.min(del_monitor.max(8)) };
+                let quiere = match quiere {
+                    0..=6 => 6,
+                    7..=9 => 8,
+                    _ => 10,
+                };
+                // Un panel de 6 bits no gana nada con más.
+                if c.panel() && del_monitor == 6 && khz != 0 { 6 } else { quiere }
+            }
+            // Los paneles LVDS van como los dejó la placa; por TMDS, 8.
+            TipoSalida::Lvds => del_monitor.clamp(6, 8),
+            _ => 8,
+        }
+    }
+
+    /// La imagen principal de un cambio, comprobada contra el modo.
+    fn imagen_de(&self, e: &EstadoPlano, modo: &Modo, bufers: Bufers<'_>) -> Result<(u32, Imagen), Fallo> {
+        if e.alfa != 255 || e.giro != Giro::Ninguno {
+            return Err(Fallo::no_soportado("opacidad o giro del plano principal"));
+        }
+        let b = bufers(e.bufer)?;
+        let f = b.formato.ok_or_else(|| argumento(format!("el búfer {} no es una imagen", e.bufer)))?;
+        if let Some(o) = e.origen
+            && (o.x != 0 || o.y != 0 || o.ancho != modo.ancho || o.alto != modo.alto)
+        {
+            return Err(Fallo::no_soportado("recortar o desplazar el plano principal"));
+        }
+        if let Some(d) = e.destino
+            && (d.x != 0 || d.y != 0 || d.ancho != modo.ancho || d.alto != modo.alto)
+        {
+            return Err(Fallo::no_soportado("mover o escalar el plano principal"));
+        }
+        if b.ancho < modo.ancho || b.alto < modo.alto {
+            return Err(argumento(format!(
+                "una imagen de {}×{} no cubre el modo {}×{}",
+                b.ancho, b.alto, modo.ancho, modo.alto
+            )));
+        }
+        if b.paso % 256 != 0 || b.direccion % 256 != 0 {
+            return Err(argumento("la imagen tiene que estar alineada a 256 bytes"));
+        }
+        let imagen =
+            Imagen { direccion: b.direccion, ancho: modo.ancho, alto: modo.alto, paso: b.paso, formato: codigo(f)? };
+        Ok((e.bufer, imagen))
+    }
+
+    /// Enciende (en `nuevas`) el conector `id` con `modo`.
+    #[allow(clippy::too_many_arguments)]
+    fn planear(
+        &self,
+        s: &mut Soporte<'_>,
+        obra: &mut Obra,
+        id: u32,
+        modo: Modo,
+        pedidos: u8,
+        monitor: Option<Vec<u8>>,
+    ) -> Result<u8, Fallo> {
+        let c = self.conector(id)?;
+        if !c.conectado(s.regs, s.chip) {
+            return Err(argumento(format!("el conector {id} no tiene nada enchufado")));
+        }
+        let h = match self.cabeza_de(id) {
+            Some(h) => h,
+            None => {
+                let salida = self.elegir_salida(s, c)?;
+                self.canales
+                    .recursos
+                    .cabezas()
+                    .find(|&h| {
+                        h < 4
+                            && salida.cabezas & (1 << h) != 0
+                            && obra.nuevas[usize::from(h)].is_none()
+                            && (self.tocadas & (1 << h) != 0 || self.heredadas[usize::from(h)].is_none())
+                    })
+                    .ok_or_else(|| argumento("no queda una cabeza libre para otra pantalla"))?
+            }
+        };
+        let salida = self.elegir_salida(s, c)?;
+        if salida.cabezas & (1 << h) == 0 {
+            return Err(argumento(format!("la cabeza {h} no sirve para el conector {id}")));
+        }
+        let i = usize::from(h);
+        let tiempos = Tiempos::de(&modo)?;
+        let monitor = monitor.or_else(|| c.edid(s.regs, s.chip).ok());
+        let leido = monitor.as_deref().and_then(|b| Edid::leer(b).ok());
+        let senal = self.senal_de(&salida, leido.as_ref());
+        self.limitar(s, c, &salida, &modo, senal, leido.as_ref())?;
+        let mut codificador = self.elegir_sor(s, &salida, h, &obra.nuevas)?;
+        let protocolo = match salida.tipo {
+            TipoSalida::Tmds if salida.enlaces == 3 && senal != TipoSenal::Hdmi && modo.reloj_khz > 165_000 => {
+                codificador.enlace = 3;
+                5
+            }
+            TipoSalida::Tmds => {
+                if codificador.enlace == 2 { 2 } else { 1 }
+            }
+            TipoSalida::Dp => {
+                if codificador.enlace == 2 { 9 } else { 8 }
+            }
+            _ => 0,
+        };
+        for (j, otra) in obra.nuevas.iter().enumerate() {
+            if let Some(o) = otra
+                && j != i
+                && o.conexion.salida.bus == salida.bus
+                && o.conexion.salida.indice != salida.indice
+            {
+                return Err(argumento("esas dos salidas comparten cables: no pueden ir a la vez"));
+            }
+        }
+        let previa = obra.nuevas[i].take().filter(|a| a.conector == id);
+        obra.nuevas[i] = Some(Activa {
+            conector: id,
+            conexion: Conexion { salida, codificador, protocolo },
+            modo,
+            tiempos,
+            senal,
+            bits: self.bits_para(c, &salida, pedidos, leido.as_ref(), modo.reloj_khz),
+            dp: None,
+            imagen: previa.as_ref().and_then(|a| a.imagen),
+            cursor: previa.as_ref().and_then(|a| a.cursor),
+            posicion: previa.as_ref().map_or((0, 0), |a| a.posicion),
+            gama: previa.and_then(|a| a.gama),
+            monitor,
+            sonido: false,
+        });
+        obra.encender |= 1 << h;
+        if self.activas[i].is_some() || (self.tocadas & (1 << h) == 0 && self.heredadas[i].is_some()) {
+            obra.soltar |= 1 << h;
+        }
+        Ok(h)
+    }
+
+    /// Lo que habría que hacer, comprobado, sin tocar la pantalla.
+    fn armar(&self, s: &mut Soporte<'_>, cambios: &[CambioPantalla], bufers: Bufers<'_>) -> Result<Obra, Fallo> {
+        let mut obra = Obra {
+            nuevas: self.activas.clone(),
+            soltar: 0,
+            encender: 0,
+            imagen: 0,
+            cursor: 0,
+            color: 0,
+        };
+        for cambio in cambios {
+            let id = cambio.conector;
+            self.conector(id)?;
+            if matches!(cambio.matriz, Some(Some(_))) {
+                return Err(Fallo::no_soportado("una matriz de color"));
+            }
+            if cambio.variable == Some(true) {
+                return Err(Fallo::no_soportado("la frecuencia variable"));
+            }
+            let h = match &cambio.senal {
+                Some(Senal::Apagar) => {
+                    if let Some(h) = self.cabeza_de(id) {
+                        obra.nuevas[usize::from(h)] = None;
+                        obra.soltar |= 1 << h;
+                    }
+                    continue;
+                }
+                Some(Senal::Encender(e)) => {
+                    if e.hdr.is_some() {
+                        return Err(Fallo::no_soportado("HDR"));
+                    }
+                    if !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb) {
+                        return Err(Fallo::no_soportado("mandar YCbCr"));
+                    }
+                    self.planear(s, &mut obra, id, e.modo, e.bits, e.monitor.clone())?
+                }
+                None => {
+                    let h = self
+                        .cabeza_de(id)
+                        .ok_or_else(|| argumento(format!("el conector {id} no está encendido")))?;
+                    // Lo del firmware se toma con su mismo modo.
+                    if self.activas[usize::from(h)].is_none() {
+                        let modo = self.heredadas[usize::from(h)].map(|x| x.modo);
+                        let modo = modo.ok_or_else(|| argumento("la cabeza no tiene modo"))?;
+                        self.planear(s, &mut obra, id, modo, 0, None)?
+                    } else {
+                        h
+                    }
+                }
+            };
+            let i = usize::from(h);
+            let Some(activa) = obra.nuevas[i].as_mut() else { continue };
+            for plano in &cambio.planos {
+                match (plano.plano, &plano.estado) {
+                    (ClasePlano::Primario, Some(e)) => {
+                        activa.imagen = Some(self.imagen_de(e, &activa.modo, bufers)?);
+                        obra.imagen |= 1 << h;
+                    }
+                    (ClasePlano::Primario, None) => {
+                        activa.imagen = None;
+                        obra.imagen |= 1 << h;
+                    }
+                    (ClasePlano::Superpuesto(_), Some(_)) => {
+                        return Err(Fallo::no_soportado("planos superpuestos"));
+                    }
+                    (ClasePlano::Superpuesto(_), None) => {}
+                }
+            }
+            if let Some(cursor) = &cambio.cursor {
+                if let Some(f) = cursor {
+                    let b = bufers(f.bufer)?;
+                    if b.ancho > PUNTERO_MAXIMO || b.alto > PUNTERO_MAXIMO || b.formato.is_none() {
+                        return Err(argumento(format!("el puntero va de 1 a {PUNTERO_MAXIMO} de lado")));
+                    }
+                }
+                activa.cursor = *cursor;
+                obra.cursor |= 1 << h;
+            }
+            if let Some(gama) = &cambio.gama {
+                activa.gama = gama.clone();
+                obra.color |= 1 << h;
+            }
+            if obra.encender & (1 << h) != 0 && activa.imagen.is_none() {
+                return Err(argumento("para encender una pantalla hace falta su imagen"));
+            }
+        }
+        Ok(obra)
+    }
+
+    pub fn comprobar(&mut self, s: &mut Soporte<'_>, cambios: &[CambioPantalla], bufers: Bufers<'_>) -> Result<(), Fallo> {
+        self.armar(s, cambios, bufers).map(|_| ())
+    }
+
+    // --- Hacerlo --------------------------------------------------------------------------
+
+    /// Abre los canales la primera vez.
+    fn abrir(&mut self, s: &mut Soporte<'_>) -> Result<(), Fallo> {
+        self.canales.abrir(s.regs, self.vram_total)
+    }
+
+    /// El panel con energía antes de hablarle.
+    fn encender_panel(&mut self, s: &mut Soporte<'_>, id: u32) -> Result<(), Fallo> {
+        if !self.conector(id)?.panel() {
+            return Ok(());
+        }
+        if let Some(g) = s.dcb.gpio(funcion::ENCENDIDO_PANEL)
+            && !bus::gpio_activo(s.regs, g)
+        {
+            bus::gpio_poner(s.regs, g, true);
+            espera::pausa_ms(300);
+        }
+        Ok(())
+    }
+
+    fn luz(&self, s: &Soporte<'_>, si: bool) {
+        if let Some(g) = s.dcb.gpio(funcion::LUZ) {
+            bus::gpio_poner(s.regs, g, si);
+        }
+    }
+
+    /// Suelta las cabezas `soltar`: la primera tanda de un cambio.
+    fn soltar(&mut self, s: &mut Soporte<'_>, soltar: u8) -> Result<(), Fallo> {
+        let generacion = self.canales.generacion;
+        let mut cambio = Cambio::default();
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            if soltar & (1 << h) == 0 {
+                continue;
+            }
+            let conexion = self.activas[i]
+                .as_ref()
+                .map(|a| a.conexion)
+                .or_else(|| self.heredadas[i].map(|x| x.conexion));
+            cambio.antes[i] = conexion;
+            let Some(c) = conexion else { continue };
+            if self.activas[i].as_ref().is_some_and(|a| a.sonido) {
+                sor::hda_pantalla(s.regs, generacion == Generacion::NvDisplay, c.codificador.id, h, None);
+            }
+            if self.conectores.iter().any(|x| x.panel() && x.salidas.iter().any(|o| o.indice == c.salida.indice)) {
+                self.luz(s, false);
+            }
+            self.canales.imagen(s.regs, h, None)?;
+            self.canales.puntero(s.regs, h, None)?;
+            if c.salida.tipo == TipoSalida::Analogica {
+                self.canales.salida_analogica(s.regs, c.codificador.id, 0)?;
+            } else {
+                self.canales.salida(s.regs, c.codificador.id, 0, 0)?;
+            }
+        }
+        let recursos = self.canales.recursos;
+        self.canales.aplicar(s.regs, soltar, &mut |p| supervisor::paso(s, generacion, &recursos, &cambio, p))?;
+        // Ya sin cabeza, se apaga lo del lado del cable.
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            if soltar & (1 << h) == 0 {
+                continue;
+            }
+            let Some(c) = cambio.antes[i] else { continue };
+            match c.salida.tipo {
+                TipoSalida::Dp => {
+                    let conector = self.conectores.iter().find(|x| x.salidas.iter().any(|o| o.indice == c.salida.indice));
+                    if let Some(x) = conector {
+                        let avisos = dp::apagar(s, x, &c.salida, c.codificador, h);
+                        s.avisos.extend(avisos);
+                    }
+                }
+                TipoSalida::Tmds => {
+                    sor::hdmi(s.regs, generacion == Generacion::NvDisplay, h, None);
+                    c.codificador.scdc(s.regs, s.chip, false, false, false);
+                }
+                _ => {}
+            }
+            if c.salida.tipo != TipoSalida::Analogica {
+                sor::rutear(s.regs, s.chip, c.salida.salidas_or, c.salida.enlaces, None);
+            }
+            self.activas[i] = None;
+            self.tocadas |= 1 << h;
+        }
+        Ok(())
+    }
+
+    /// Deja la salida lista: cruce, energía y, en DisplayPort, el enlace entrenado.
+    fn preparar_salida(&mut self, s: &mut Soporte<'_>, h: u8, a: &mut Activa) -> Result<(), Fallo> {
+        let c = a.conexion;
+        if c.salida.tipo == TipoSalida::Analogica {
+            return Ok(());
+        }
+        sor::rutear(s.regs, s.chip, c.salida.salidas_or, c.salida.enlaces, Some(c.codificador));
+        c.codificador.encender(s.regs)?;
+        if c.salida.tipo != TipoSalida::Dp {
+            return Ok(());
+        }
+        self.encender_panel(s, a.conector)?;
+        let conector = self
+            .conectores
+            .iter()
+            .find(|x| x.id == a.conector)
+            .ok_or_else(|| argumento("el conector se fue"))?;
+        // Con menos bits por color si el enlace no alcanza.
+        let mut ultimo = None;
+        for bits in [a.bits, 8, 6] {
+            if bits > a.bits {
+                continue;
+            }
+            match dp::encender(s, conector, &c.salida, c.codificador, h, a.modo.reloj_khz, bits) {
+                Ok(e) => {
+                    a.bits = bits;
+                    a.dp = Some(e);
+                    return Ok(());
+                }
+                Err(f) => ultimo = Some(f),
+            }
+        }
+        Err(ultimo.unwrap_or_else(|| Fallo::protocolo("el enlace DisplayPort no entrenó")))
+    }
+
+    /// Lo que va por el cable después de que la cabeza ya barre.
+    fn completar(&mut self, s: &mut Soporte<'_>, h: u8, a: &Activa) -> Result<(), Fallo> {
+        let volta = self.canales.generacion == Generacion::NvDisplay;
+        let c = a.conexion;
+        if c.salida.tipo == TipoSalida::Tmds {
+            let khz = a.modo.reloj_khz;
+            let hdmi = a.senal == TipoSenal::Hdmi;
+            let rapido = khz > 340_000;
+            c.codificador.scdc(s.regs, s.chip, rapido, hdmi && rapido, false);
+            if hdmi {
+                let hueco = a.modo.h_total.saturating_sub(a.modo.ancho + 56 + 18) / 32;
+                sor::hdmi(s.regs, volta, h, Some((hueco.min(0x1f) as u8, 56)));
+                let leido = a.monitor.as_deref().and_then(|b| Edid::leer(b).ok());
+                let avi = infoframe::avi(&a.modo, leido.as_ref());
+                sor::infoframe_avi(s.regs, volta, h, Some(&avi[..4 + usize::from(avi[2]).min(13)]));
+                let fabricante = (infoframe::vic_hdmi(&a.modo) != 0).then(|| infoframe::vendor_hdmi(&a.modo));
+                let fabricante = fabricante.as_ref().map(|v| &v[..4 + usize::from(v[2]).min(13)]);
+                sor::infoframe_fabricante(s.regs, volta, h, fabricante);
+            } else {
+                sor::hdmi(s.regs, volta, h, None);
+            }
+            if hdmi && rapido {
+                let conector = self.conector(a.conector)?;
+                if let Some(mut i2c) = conector.i2c(s.regs, s.chip) {
+                    ddc::aleatorizar(&mut i2c, true, true)?;
+                    ddc::esperar_aleatorio(&mut i2c)?;
+                }
+            }
+        }
+        if self.conector(a.conector)?.panel() {
+            self.luz(s, true);
+        }
+        Ok(())
+    }
+
+    /// Enciende las cabezas de `obra.encender`: la segunda tanda.
+    fn encender(&mut self, s: &mut Soporte<'_>, obra: &mut Obra) -> Result<(), Fallo> {
+        let generacion = self.canales.generacion;
+        let mut cambio = Cambio::default();
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            if obra.encender & (1 << h) == 0 {
+                continue;
+            }
+            let Some(mut a) = obra.nuevas[i].clone() else { continue };
+            self.preparar_salida(s, h, &mut a)?;
+            self.canales.tabla(s.regs, h, &|n| curva(a.gama.as_ref(), n))?;
+            self.canales.modo(s.regs, h, &a.tiempos, a.bits)?;
+            self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1))?;
+            let c = a.conexion;
+            if c.salida.tipo == TipoSalida::Analogica {
+                self.canales.salida_analogica(s.regs, c.codificador.id, 1 << h)?;
+            } else {
+                self.canales.salida(s.regs, c.codificador.id, 1 << h, u32::from(c.protocolo))?;
+            }
+            cambio.despues[i] = Some(Plan { conexion: c, tiempos: a.tiempos, bits: a.bits, dp: a.dp });
+            obra.nuevas[i] = Some(a);
+        }
+        let recursos = self.canales.recursos;
+        self.canales.aplicar(s.regs, obra.encender, &mut |p| supervisor::paso(s, generacion, &recursos, &cambio, p))?;
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            if obra.encender & (1 << h) == 0 {
+                continue;
+            }
+            let Some(a) = obra.nuevas[i].clone() else { continue };
+            self.activas[i] = Some(a.clone());
+            self.tocadas |= 1 << h;
+            self.completar(s, h, &a)?;
+        }
+        Ok(())
+    }
+
+    /// Carga la imagen del puntero de la cabeza `h` desde su búfer.
+    fn cargar_puntero(&mut self, s: &mut Soporte<'_>, h: u8, forma: Option<FormaCursor>, bufers: Bufers<'_>) -> Result<(), Fallo> {
+        let Some(f) = forma else { return self.canales.puntero(s.regs, h, None) };
+        let b = bufers(f.bufer)?;
+        let lado = [32, 64, 128, 256]
+            .into_iter()
+            .find(|&l| l >= b.ancho.max(b.alto))
+            .ok_or_else(|| argumento("el puntero es demasiado grande"))?;
+        let regs = s.regs;
+        let pixel = |x: u32, y: u32| {
+            if x >= b.ancho || y >= b.alto {
+                return 0;
+            }
+            mem::leer32(regs, b.direccion + u64::from(y) * u64::from(b.paso) + u64::from(x) * 4)
+        };
+        // El color 0 es transparente.
+        self.canales.puntero(regs, h, Some((lado, &pixel)))
+    }
+
+    fn colocar_puntero(&self, s: &Soporte<'_>, h: u8) {
+        let Some(a) = &self.activas[usize::from(h)] else { return };
+        let Some(f) = a.cursor else { return };
+        if let Some(c) = self.canales.cursores.get(usize::from(h)) {
+            let x = a.posicion.0.saturating_sub(f.punta.0 as i32);
+            let y = a.posicion.1.saturating_sub(f.punta.1 as i32);
+            c.mover(s.regs, x, y);
+        }
+    }
+
+    fn hacer(&mut self, s: &mut Soporte<'_>, mut obra: Obra, bufers: Bufers<'_>, en_vsync: bool) -> Result<(), Fallo> {
+        self.abrir(s)?;
+        if obra.soltar != 0 {
+            self.soltar(s, obra.soltar)?;
+        }
+        if obra.encender != 0 {
+            self.encender(s, &mut obra)?;
+        }
+        // Lo que cambia sin cambiar de modo.
+        let mut tocadas = 0u8;
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            let bit = 1 << h;
+            let Some(a) = obra.nuevas[i].clone() else { continue };
+            let encendida = obra.encender & bit != 0;
+            if obra.color & bit != 0 && !encendida {
+                self.canales.tabla(s.regs, h, &|n| curva(a.gama.as_ref(), n))?;
+                tocadas |= bit;
+            }
+            if obra.imagen & bit != 0 && !encendida {
+                self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1))?;
+                tocadas |= bit;
+            }
+            if obra.cursor & bit != 0 || (encendida && a.cursor.is_some()) {
+                self.cargar_puntero(s, h, a.cursor, bufers)?;
+                tocadas |= bit;
+            }
+            if let Some(vieja) = self.activas[i].as_mut() {
+                vieja.imagen = a.imagen;
+                vieja.gama = a.gama;
+                vieja.cursor = a.cursor;
+            }
+            self.colocar_puntero(s, h);
+        }
+        if tocadas != 0 {
+            if en_vsync {
+                let generacion = self.canales.generacion;
+                let recursos = self.canales.recursos;
+                let cambio = Cambio::default();
+                self.canales
+                    .aplicar(s.regs, tocadas, &mut |p| supervisor::paso(s, generacion, &recursos, &cambio, p))?;
+                for h in (0..4u8).filter(|h| tocadas & (1 << h) != 0) {
+                    self.esperar_vsync(s, h)?;
+                }
+            } else {
+                self.canales.lanzar(s.regs, tocadas)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn aplicar(
+        &mut self,
+        s: &mut Soporte<'_>,
+        cambios: &[CambioPantalla],
+        cuando: Cuando,
+        bufers: Bufers<'_>,
+    ) -> Result<(), Fallo> {
+        let en_vsync = match cuando {
+            Cuando::Ahora => false,
+            Cuando::EnVsync => true,
+            Cuando::ConAviso(_) => return Err(Fallo::no_soportado("avisar cuándo entra un cambio")),
+            Cuando::Inmediato => return Err(Fallo::no_soportado("cambiar en medio de un cuadro")),
+        };
+        let obra = self.armar(s, cambios, bufers)?;
+        let (soltar, encender) = (obra.soltar, obra.encender);
+        let antes = self.activas.clone();
+        let Err(mut fallo) = self.hacer(s, obra, bufers, en_vsync) else { return Ok(()) };
+        if soltar | encender != 0 {
+            let volver = Obra {
+                nuevas: antes,
+                soltar: (0..4u8).filter(|&h| self.activas[usize::from(h)].is_some()).fold(0, |m, h| m | 1 << h)
+                    & (soltar | encender),
+                encender: 0,
+                imagen: 0,
+                cursor: 0,
+                color: 0,
+            };
+            let encender = (0..4u8)
+                .filter(|&h| volver.nuevas[usize::from(h)].is_some())
+                .fold(0, |m, h| m | 1 << h)
+                & (soltar | encender);
+            let volver = Obra { encender, ..volver };
+            if let Err(f) = self.hacer(s, volver, bufers, false) {
+                fallo.texto.push_str(&format!("; y al volver a lo anterior: {}", f.texto));
+            }
+        }
+        Err(fallo)
+    }
+
+    /// Vuelve cuando la pantalla ya no lee la imagen quitada.
+    pub fn terminar_cambio(&mut self, s: &mut Soporte<'_>, id: u32) -> Result<(), Fallo> {
+        let Some(h) = self.cabeza_de(id) else { return Ok(()) };
+        self.esperar_vsync(s, h)?;
+        self.esperar_vsync(s, h)
+    }
+
+    pub fn mover_cursor(&mut self, s: &mut Soporte<'_>, id: u32, x: i32, y: i32) -> Result<(), Fallo> {
+        let h = self.cabeza_de(id).ok_or_else(|| argumento(format!("el conector {id} no está encendido")))?;
+        if let Some(a) = self.activas[usize::from(h)].as_mut() {
+            a.posicion = (x, y);
+        }
+        self.colocar_puntero(s, h);
+        Ok(())
+    }
+
+    /// Espera a que la cabeza entre en el próximo blanqueo.
+    fn esperar_vsync(&self, s: &Soporte<'_>, h: u8) -> Result<(), Fallo> {
+        let i = usize::from(h);
+        let t = self.activas[i]
+            .as_ref()
+            .map(|a| a.tiempos)
+            .or_else(|| self.heredadas[i].map(|x| x.tiempos))
+            .ok_or_else(|| argumento(format!("la cabeza {h} está apagada")))?;
+        let generacion = self.canales.generacion;
+        let visible = || {
+            let linea = motor::linea(s.regs, generacion, h);
+            linea > t.v_blanco_fin && linea <= t.v_blanco_inicio
+        };
+        if !espera::hasta(100_000, visible) || !espera::hasta(100_000, || !visible()) {
+            return Err(Fallo::plazo(&format!(
+                "la cabeza {h} no barre (línea {})",
+                motor::linea(s.regs, generacion, h)
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn vsync(&mut self, s: &mut Soporte<'_>, id: u32) -> Result<(), Fallo> {
+        let h = self.cabeza_de(id).ok_or_else(|| argumento(format!("el conector {id} no está encendido")))?;
+        self.esperar_vsync(s, h)
+    }
+
+    // --- Lo que dejó el firmware ----------------------------------------------------------
+
+    /// Halla en la VRAM la imagen del firmware dejando una marca en ella.
+    pub fn buscar_firmware(&mut self, s: &mut Soporte<'_>, memoria: &Memoria, info: &InfoPantalla) -> Result<(), Fallo> {
+        let formato = match info.formato {
+            0 => formato::A8B8G8R8,
+            1 => formato::A8R8G8B8,
+            _ => return Err(Fallo::no_soportado("volver a una imagen del firmware con máscaras de color propias")),
+        };
+        let paso = info.pixeles_por_linea.checked_mul(4).ok_or_else(|| argumento("imagen del firmware imposible"))?;
+        if info.ancho == 0 || info.alto == 0 || paso % 256 != 0 {
+            return Err(Fallo::no_soportado(&format!("volver a una imagen del firmware de {paso} bytes por línea")));
+        }
+        let ultimo = u64::from(info.alto - 1) * u64::from(paso) + u64::from(info.ancho - 1) * 4;
+        let mut viejo = [0u8; 4];
+        memoria.leer(ultimo, &mut viejo).map_err(|e| Fallo::sistema("MemoriaLeer", e))?;
+        let marcar = |v: u32| memoria.escribir(ultimo, &v.to_le_bytes()).map_err(|e| Fallo::sistema("MemoriaEscribir", e));
+        let marcas = [0x5a3c_91e7u32, 0x1e86_c35a];
+        let mut hallada = None;
+        marcar(marcas[0])?;
+        for base in (0..64u64 << 20).step_by(0x1000) {
+            if mem::leer32(s.regs, base + ultimo) != marcas[0] {
+                continue;
+            }
+            marcar(marcas[1])?;
+            let es = mem::leer32(s.regs, base + ultimo) == marcas[1];
+            marcar(marcas[0])?;
+            if es {
+                hallada = Some(base);
+                break;
+            }
+        }
+        marcar(u32::from_le_bytes(viejo))?;
+        let direccion = hallada.ok_or_else(|| {
+            Fallo::no_soportado("volver a la imagen del firmware: no está en los primeros 64 MiB de la VRAM")
+        })?;
+        self.firmware = Some(Imagen { direccion, ancho: info.ancho, alto: info.alto, paso, formato });
+        Ok(())
+    }
+
+    /// Alguna cabeza muestra la imagen del firmware.
+    pub fn muestra_firmware(&self) -> bool {
+        (0..4u8).any(|h| {
+            let i = usize::from(h);
+            match &self.activas[i] {
+                Some(a) => a.imagen.is_some_and(|(id, _)| id == 0),
+                None => self.tocadas & (1 << h) == 0 && self.heredadas[i].is_some(),
+            }
+        })
+    }
+
+    /// Quita punteros y color propio y vuelve a lo que dejó el firmware.
+    pub fn restaurar(&mut self, s: &mut Soporte<'_>) -> Vec<Fallo> {
+        let mut fallos = Vec::new();
+        let tocadas = self.tocadas;
+        if tocadas == 0 {
+            return fallos;
+        }
+        let mut obra = Obra { nuevas: self.activas.clone(), soltar: 0, encender: 0, imagen: 0, cursor: 0, color: 0 };
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            let bit = 1u8 << h;
+            if tocadas & bit == 0 {
+                continue;
+            }
+            if self.activas[i].is_some() {
+                obra.soltar |= bit;
+            }
+            obra.nuevas[i] = None;
+        }
+        // Las pantallas del firmware, con su modo y su imagen.
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            let bit = 1u8 << h;
+            let Some(x) = self.heredadas[i].filter(|_| tocadas & bit != 0) else { continue };
+            let Some(imagen) = self.firmware.or(x.imagen) else {
+                fallos.push(Fallo::no_soportado("volver a la pantalla del firmware: no se sabe dónde está su imagen"));
+                continue;
+            };
+            let monitor = self.conector(x.conector).ok().and_then(|c| c.edid(s.regs, s.chip).ok());
+            let leido = monitor.as_deref().and_then(|b| Edid::leer(b).ok());
+            let senal = self.senal_de(&x.conexion.salida, leido.as_ref());
+            let bits = match self.conector(x.conector) {
+                Ok(c) => self.bits_para(c, &x.conexion.salida, 0, leido.as_ref(), x.modo.reloj_khz),
+                Err(_) => 8,
+            };
+            obra.nuevas[i] = Some(Activa {
+                conector: x.conector,
+                conexion: x.conexion,
+                modo: x.modo,
+                tiempos: x.tiempos,
+                senal,
+                bits,
+                dp: None,
+                imagen: Some((0, imagen)),
+                cursor: None,
+                posicion: (0, 0),
+                gama: None,
+                monitor,
+                sonido: false,
+            });
+            obra.encender |= bit;
+        }
+        let sin_bufers = |_: u32| Err(argumento("al restaurar no hay búferes"));
+        if let Err(f) = self.hacer(s, obra, &sin_bufers, false) {
+            fallos.push(f.en("restaurar la pantalla"));
+        }
+        fallos
+    }
+
+    // --- Sonido y brillo ------------------------------------------------------------------
+
+    pub fn encender_audio(&mut self, s: &mut Soporte<'_>, id: u32, monitor: &AudioMonitor) -> Result<(), Fallo> {
+        let h = self.cabeza_de(id).ok_or_else(|| argumento(format!("el conector {id} no está encendido")))?;
+        let volta = self.canales.generacion == Generacion::NvDisplay;
+        let a = self.activas[usize::from(h)]
+            .as_mut()
+            .ok_or_else(|| argumento("el sonido va por una pantalla que encienda el módulo"))?;
+        if !a.senal.lleva_sonido() {
+            return Err(Fallo::no_soportado("el sonido por un cable sin audio"));
+        }
+        let datos = edid::eld(monitor, a.senal == TipoSenal::Hdmi);
+        let c = a.conexion;
+        if a.senal == TipoSenal::DisplayPort {
+            sor::dp_sonido(s.regs, volta, h, true)?;
+        }
+        sor::hda_pantalla(s.regs, volta, c.codificador.id, h, Some(&datos));
+        a.sonido = true;
+        Ok(())
+    }
+
+    pub fn apagar_audio(&mut self, s: &mut Soporte<'_>, id: u32) {
+        let Some(h) = self.cabeza_de(id) else { return };
+        let volta = self.canales.generacion == Generacion::NvDisplay;
+        let Some(a) = self.activas[usize::from(h)].as_mut() else { return };
+        if !a.sonido {
+            return;
+        }
+        a.sonido = false;
+        sor::hda_pantalla(s.regs, volta, a.conexion.codificador.id, h, None);
+        if a.senal == TipoSenal::DisplayPort
+            && let Err(f) = sor::dp_sonido(s.regs, volta, h, false)
+        {
+            s.avisos.push(f.texto);
+        }
+    }
+
+    /// Los registros del PWM de la luz del SOR que alimenta al panel.
+    fn pwm(&self, s: &Soporte<'_>, id: u32) -> Option<(usize, u32)> {
+        let h = self.cabeza_de(id)?;
+        let i = usize::from(h);
+        let conexion = self.activas[i]
+            .as_ref()
+            .map(|a| a.conexion)
+            .or_else(|| self.heredadas[i].map(|x| x.conexion))?;
+        let base = 0x61_c080 + usize::from(conexion.codificador.id) * 0x800;
+        let divisor = s.regs.leer32(base) & 0x00ff_ffff;
+        (divisor != 0).then_some((base + 4, divisor))
+    }
+
+    /// El brillo por AUX del panel, si lo admite.
+    fn brillo_aux(&mut self, s: &mut Soporte<'_>, id: u32) -> Option<Brillo> {
+        if let Some(b) = self.brillos.get(&id) {
+            return Some(*b);
+        }
+        let c = self.conector(id).ok()?;
+        let mut aux = c.aux(s.regs, s.chip)?;
+        let caps = Capacidades::leer(&mut aux, true).ok()?;
+        let b = Brillo::tomar(&mut aux, caps.edp).ok().flatten()?;
+        self.brillos.insert(id, b);
+        Some(b)
+    }
+
+    pub fn brillo(&mut self, s: &mut Soporte<'_>, id: u32) -> Result<u16, Fallo> {
+        if !self.conector(id)?.panel() {
+            return Err(Fallo::no_soportado("el brillo de un monitor externo"));
+        }
+        if let Some(b) = self.brillo_aux(s, id) {
+            let c = self.conector(id)?;
+            let mut aux = c.aux(s.regs, s.chip).ok_or_else(|| Fallo::no_soportado("el panel no tiene AUX"))?;
+            return b.leer(&mut aux);
+        }
+        let (registro, divisor) = self.pwm(s, id).ok_or_else(|| Fallo::no_soportado("el brillo de este panel"))?;
+        let ciclo = (s.regs.leer32(registro) & 0x00ff_ffff).min(divisor);
+        Ok((u64::from(ciclo) * 65_535 / u64::from(divisor)) as u16)
+    }
+
+    pub fn fijar_brillo(&mut self, s: &mut Soporte<'_>, id: u32, brillo: u16) -> Result<(), Fallo> {
+        if !self.conector(id)?.panel() {
+            return Err(Fallo::no_soportado("el brillo de un monitor externo"));
+        }
+        if let Some(b) = self.brillo_aux(s, id) {
+            let c = self.conector(id)?;
+            let mut aux = c.aux(s.regs, s.chip).ok_or_else(|| Fallo::no_soportado("el panel no tiene AUX"))?;
+            let aux: &mut dyn Aux = &mut aux;
+            return b.encender(aux, brillo);
+        }
+        let (registro, divisor) = self.pwm(s, id).ok_or_else(|| Fallo::no_soportado("el brillo de este panel"))?;
+        let ciclo = (u64::from(brillo) * u64::from(divisor) / 65_535) as u32;
+        s.regs.escribir32(registro, 0xc000_0000 | ciclo);
+        Ok(())
+    }
+
+    // --- Vida -----------------------------------------------------------------------------
+
+    /// Los enlaces DisplayPort caídos, vueltos a entrenar.
+    pub fn vigilar(&mut self, s: &mut Soporte<'_>) -> Vec<String> {
+        let mut avisos = Vec::new();
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            let Some(mut a) = self.activas[i].clone() else { continue };
+            let Some((e, _)) = a.dp else { continue };
+            let Ok(c) = self.conector(a.conector) else { continue };
+            if !c.conectado(s.regs, s.chip) || dp::sano(s, c, &e) {
+                continue;
+            }
+            match self.preparar_salida(s, h, &mut a) {
+                Ok(()) => avisos.push(format!("el enlace DisplayPort de la cabeza {h} se había caído: vuelto a entrenar")),
+                Err(f) => avisos.push(format!("el enlace DisplayPort de la cabeza {h} se cayó y no vuelve: {}", f.texto)),
+            }
+            self.activas[i] = Some(a);
+        }
+        avisos
+    }
+
+    /// Antes de dormir: apaga todo.
+    pub fn suspender(&mut self, s: &mut Soporte<'_>) -> Vec<String> {
+        let mut avisos = Vec::new();
+        let encendidas = (0..4u8)
+            .filter(|&h| {
+                let i = usize::from(h);
+                self.activas[i].is_some() || (self.tocadas & (1 << h) == 0 && self.heredadas[i].is_some())
+            })
+            .fold(0u8, |m, h| m | 1 << h);
+        if encendidas != 0 {
+            let r = self.abrir(s).and_then(|()| self.soltar(s, encendidas));
+            match r {
+                Ok(()) => avisos.push(String::from("pantallas apagadas")),
+                Err(f) => avisos.push(format!("FALLO al apagar las pantallas: {}", f.texto)),
+            }
+        }
+        for f in self.canales.cerrar(s.regs) {
+            avisos.push(format!("FALLO al cerrar los canales de la pantalla: {}", f.texto));
+        }
+        // Lo del firmware no sobrevive al sueño.
+        self.heredadas = [None; 4];
+        self.activas = [const { None }; 4];
+        avisos
+    }
+
+    pub fn describir(&self, s: &Soporte<'_>) -> Vec<String> {
+        let mut lineas: Vec<String> = self.conectores.iter().map(Conector::describir).collect();
+        for h in 0..4u8 {
+            let i = usize::from(h);
+            if let Some(a) = &self.activas[i] {
+                let dp = a.dp.map_or(String::new(), |(e, _)| {
+                    format!(", DP {} carriles a {} kHz", e.carriles, e.velocidad.simbolo_khz)
+                });
+                lineas.push(format!(
+                    "cabeza {h}: conector {}, {}×{} a {} kHz, {:?} {} bits, SOR {}{dp}",
+                    a.conector, a.modo.ancho, a.modo.alto, a.modo.reloj_khz, a.senal, a.bits, a.conexion.codificador.id
+                ));
+            } else if let Some(x) = &self.heredadas[i] {
+                lineas.push(format!(
+                    "cabeza {h}: como la dejó el firmware, conector {}, {}×{}",
+                    x.conector, x.modo.ancho, x.modo.alto
+                ));
+            }
+        }
+        if self.canales.abiertos() {
+            lineas.push(self.canales.describir(s.regs));
+        }
+        lineas
+    }
+}
