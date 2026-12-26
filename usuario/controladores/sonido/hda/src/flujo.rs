@@ -11,10 +11,11 @@ use alloc::format;
 use alloc::string::String;
 
 use biblioteca as nv;
+use codec_hda::hardware;
+use controlador::Fallo;
 use nv::tiempo::{Duracion, Instante};
 
-use crate::controlador::Controlador;
-use crate::fallo::Fallo;
+use crate::controlador_hda::Controlador;
 use crate::memoria_dma::Dma;
 use crate::registros::*;
 
@@ -30,37 +31,6 @@ const ANILLO: usize = 4096;
 const GUARDA: u64 = 256;
 /// Si la posición no se mueve este tiempo con el flujo corriendo, el flujo está atascado.
 const ATASCO_MS: u64 = 150;
-
-/// El campo SDnFMT / formato del conversor para frecuencia, bits y canales.
-pub fn formato_hda(frecuencia: u32, bits: u32, canales: u32) -> Option<u16> {
-    // (base 44,1 kHz, multiplicador - 1, divisor - 1)
-    let (base, mult, div) = match frecuencia {
-        8000 => (0, 0, 5),
-        11025 => (1, 0, 3),
-        16000 => (0, 0, 2),
-        22050 => (1, 0, 1),
-        32000 => (0, 1, 2),
-        44100 => (1, 0, 0),
-        48000 => (0, 0, 0),
-        88200 => (1, 1, 0),
-        96000 => (0, 1, 0),
-        176400 => (1, 3, 0),
-        192000 => (0, 3, 0),
-        _ => return None,
-    };
-    let b = match bits {
-        8 => 0,
-        16 => 1,
-        20 => 2,
-        24 => 3,
-        32 => 4,
-        _ => return None,
-    };
-    if !(1..=16).contains(&canales) {
-        return None;
-    }
-    Some((base << 14) | (mult << 11) | (div << 8) | (b << 4) | (canales as u16 - 1))
-}
 
 pub struct FlujoHw {
     /// Índice global del descriptor de flujo.
@@ -116,7 +86,7 @@ impl FlujoHw {
             sd - ctl.oss + 1
         } as u8;
         if etiqueta > 15 {
-            return Err(Fallo::hardware(format!("el descriptor de flujo {} pide la etiqueta {} y solo hay 15", sd, etiqueta)));
+            return Err(hardware(format!("el descriptor de flujo {} pide la etiqueta {} y solo hay 15", sd, etiqueta)));
         }
         // Fragmentos que son múltiplos de 128 bytes y de un cuadro entero.
         let unidad = lcm(bytes_cuadro.max(1), 128);
@@ -124,7 +94,7 @@ impl FlujoHw {
         let bufer = fragmento * FRAGMENTOS;
         let dma = Dma::nueva(&ctl.dominio, ANILLO + bufer, "flujo de audio")?;
         if !ctl.dma64 && (dma.bus() + (ANILLO + bufer) as u64) >> 32 != 0 {
-            return Err(Fallo::hardware(format!(
+            return Err(hardware(format!(
                 "GCAP dice que el controlador no hace DMA de 64 bits y la memoria del flujo quedó en la dirección de bus {:#x}",
                 dma.bus()
             )));
@@ -142,11 +112,11 @@ impl FlujoHw {
         // Reinicio del flujo.
         ctl.w8(r + SD_CTL, sdctl::SRST);
         if !ctl.esperar(2_000, |c| c.r8(r + SD_CTL) & sdctl::SRST != 0) {
-            return Err(Fallo::hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 1; no entra en reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
+            return Err(hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 1; no entra en reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
         }
         ctl.w8(r + SD_CTL, 0);
         if !ctl.esperar(2_000, |c| c.r8(r + SD_CTL) & sdctl::SRST == 0) {
-            return Err(Fallo::hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 0; no sale del reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
+            return Err(hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 0; no sale del reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
         }
         ctl.w8(r + SD_CTL_FLUJO, etiqueta << 4);
         ctl.w8(r + SD_STS, sdsts::BCIS | sdsts::FIFOE | sdsts::DESE);
@@ -190,11 +160,11 @@ impl FlujoHw {
         let r = ctl.sd(sd);
         ctl.w8(r + SD_CTL, sdctl::SRST);
         if !ctl.esperar(2_000, |c| c.r8(r + SD_CTL) & sdctl::SRST != 0) {
-            return Err(Fallo::hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 1 al reanudar; no entra en reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
+            return Err(hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 1 al reanudar; no entra en reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
         }
         ctl.w8(r + SD_CTL, 0);
         if !ctl.esperar(2_000, |c| c.r8(r + SD_CTL) & sdctl::SRST == 0) {
-            return Err(Fallo::hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 0 al reanudar; no sale del reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
+            return Err(hardware(format!("flujo {}: SDCTL = {:#04x} tras SRST = 0 al reanudar; no sale del reinicio en 2 ms", sd, ctl.r8(r + SD_CTL))));
         }
         ctl.w8(r + SD_CTL_FLUJO, self.etiqueta << 4);
         ctl.w8(r + SD_STS, sdsts::BCIS | sdsts::FIFOE | sdsts::DESE);
@@ -348,7 +318,7 @@ impl FlujoHw {
             let estado = ctl.r8(r + SD_STS);
             let control = ctl.r8(r + SD_CTL);
             let fifos = ctl.r16(r + SD_FIFOS);
-            self.averia = Some(Fallo::hardware(format!(
+            self.averia = Some(hardware(format!(
                 "el DMA del flujo {} no avanza desde hace {} ms: SDLPIB = {}, SDCTL = {:#04x}, SDSTS = {:#04x}, SDFIFOS = {}, SDFMT = {:#06x}, SDCBL = {}, transferidos = {} bytes, escritos = {} bytes",
                 self.sd, ATASCO_MS, lpib, control, estado, fifos, ctl.r16(r + SD_FMT), ctl.r32(r + SD_CBL), self.reproducidos, self.escritos
             )));

@@ -276,7 +276,14 @@ impl Aplicador {
         let s = self.sonido.as_ref().ok_or_else(|| String::from("sonido.*: el servicio de sonido no corre"))?;
         let volumen = self.entero("sonido.volumen")?.min(100) as u32;
         let silencio = self.leer("sonido.silencio")? == "si";
-        let salidas = s.salidas().map_err(|e| format!("sonido: listar las salidas: {}", e.texto))?;
+        let listar = || s.salidas().map_err(|e| format!("sonido: listar las salidas: {}", e.texto));
+        let mut salidas = listar()?;
+        if !salidas.iter().any(|s| s.utilizable != 0) {
+            // Las tarjetas pueden estar todavía cargando: `REVISAR` contesta
+            // cuando terminan.
+            s.revisar().map_err(|e| format!("sonido: revisar: {}", e.texto))?;
+            salidas = listar()?;
+        }
         let mut fallos = String::new();
         for salida in salidas.iter().filter(|s| s.utilizable != 0) {
             if let Err(e) = s.volumen(salida.id, volumen) {

@@ -24,6 +24,7 @@ members = [
     "usuario/paquete-controladores",
     "usuario/controlador",
     "usuario/catalogo",
+    "usuario/controladores-comun/codec-hda",
     # Los módulos de controlador: usuario/controladores/<familia>/<nombre>.
     "usuario/controladores/*/*",
     # Lo que comparten varios módulos de una familia.

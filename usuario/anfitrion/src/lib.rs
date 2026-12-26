@@ -55,6 +55,7 @@ use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::buses::Buses;
 use controlador::familias::red::Red;
+use controlador::familias::sonido::Sonido;
 use controlador::familias::usb::Usb;
 use controlador::familias::video::Video;
 use controlador::modulo::Familia;
@@ -264,7 +265,7 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivo: "sonido.elf",
         canal_administrador: sonido::NOMBRE_CANAL_APARATOS,
         usa: sonido::usa,
-        familias: &[],
+        familias: &[Sonido::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
@@ -333,9 +334,12 @@ fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enl
     }
 }
 
-fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Propios, _enlaces: Enlaces) -> i64 {
+/// Como la Ethernet: una función de sonido comparte grupo de aislamiento con la
+/// gráfica (su HDMI), que maneja este mismo proceso.
+fn servir_sonido(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
+    let vecino: sonido::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
     match administrador {
-        Some(a) => sonido::servir(canal, a),
+        Some(a) => sonido::servir(canal, a, enlaces.catalogo, Some(vecino)),
         None => sin_administrador("sonido"),
     }
 }

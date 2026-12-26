@@ -7,11 +7,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use controlador::fallo::Fallo;
+
+use crate::bus::Bus;
 use crate::codec::Codec;
-use crate::controlador::Controlador;
-use crate::fallo::Fallo;
 use crate::hdmi::{Eld, Sad};
-use crate::registros::{V_HDMI_FIJAR_CUENTA_CANALES, amd};
+use crate::verbos::{V_HDMI_FIJAR_CUENTA_CANALES, amd};
 
 const FABRICANTE: u32 = 0x1002;
 /// Bits de la respuesta de altavoces.
@@ -55,9 +56,8 @@ fn letras(valor: u16) -> String {
 
 /// Lo que el monitor acepta, armado con los verbos de AMD. `Ok(None)` si el
 /// pin no lo tiene (la gráfica no lo programó).
-pub fn leer_eld(ctl: &mut Controlador, codec: &Codec, pin: u16) -> Result<Option<Eld>, Fallo> {
-    let d = codec.direccion;
-    let altavoces = ctl.v12(d, pin, amd::LEER_ALTAVOCES, 0)?;
+pub fn leer_eld(bus: &Bus, codec: &Codec, pin: u16) -> Result<Option<Eld>, Fallo> {
+    let altavoces = bus.v12(pin, amd::LEER_ALTAVOCES, 0)?;
     if altavoces == 0 || altavoces == u32::MAX {
         return Ok(None);
     }
@@ -71,8 +71,8 @@ pub fn leer_eld(ctl: &mut Controlador, codec: &Codec, pin: u16) -> Result<Option
     };
     if rev3(codec) {
         let mut info = |i: u32| -> Result<u32, Fallo> {
-            ctl.v12(d, pin, amd::FIJAR_INDICE_MONITOR, i)?;
-            ctl.v12(d, pin, amd::LEER_DATO_MONITOR, 0)
+            bus.v12(pin, amd::FIJAR_INDICE_MONITOR, i)?;
+            bus.v12(pin, amd::LEER_DATO_MONITOR, 0)
         };
         eld.fabricante = letras(info(INFO_FABRICANTE)? as u16);
         eld.producto = info(INFO_PRODUCTO)? as u16;
@@ -93,8 +93,8 @@ pub fn leer_eld(ctl: &mut Controlador, codec: &Codec, pin: u16) -> Result<Option
         if tipo == 9 || tipo == 13 {
             continue;
         }
-        ctl.v12(d, pin, amd::FIJAR_DESCRIPTOR, u32::from(tipo) << 3)?;
-        let r = ctl.v12(d, pin, amd::LEER_DESCRIPTOR, 0)?;
+        bus.v12(pin, amd::FIJAR_DESCRIPTOR, u32::from(tipo) << 3)?;
+        let r = bus.v12(pin, amd::LEER_DESCRIPTOR, 0)?;
         if r == u32::MAX {
             continue;
         }
@@ -110,7 +110,7 @@ pub fn leer_eld(ctl: &mut Controlador, codec: &Codec, pin: u16) -> Result<Option
     if eld.sads.is_empty() {
         return Ok(None);
     }
-    let retraso = ctl.v12(d, pin, amd::LEER_RETRASO, 0)?;
+    let retraso = bus.v12(pin, amd::LEER_RETRASO, 0)?;
     let (video, audio) = (retraso & 0xff, (retraso >> 8) & 0xff);
     // Formato de HDMI: 0 desconocido, n = (n - 1) * 2 ms, hasta 251.
     if video != 0 && audio != 0 && video <= 0xfb && audio <= 0xfb && video > audio {
@@ -121,15 +121,14 @@ pub fn leer_eld(ctl: &mut Controlador, codec: &Codec, pin: u16) -> Result<Option
 
 /// Canales en el conversor, asignación y ranuras en el pin, sin mezcla hacia
 /// abajo ni HBR (solo se manda PCM). `ca`: asignación de canales de CEA-861.
-pub fn configurar_audio(ctl: &mut Controlador, codec: &Codec, pin: u16, conversor: u16, canales: u32, ca: u8) -> Result<(), Fallo> {
-    let d = codec.direccion;
+pub fn configurar_audio(bus: &Bus, codec: &Codec, pin: u16, conversor: u16, canales: u32, ca: u8) -> Result<(), Fallo> {
     let enviados = canales.max(2);
-    ctl.v12(d, conversor, V_HDMI_FIJAR_CUENTA_CANALES, enviados - 1)?;
-    ctl.v12(d, pin, amd::FIJAR_MEZCLA_ABAJO, 0)?;
+    bus.v12(conversor, V_HDMI_FIJAR_CUENTA_CANALES, enviados - 1)?;
+    bus.v12(pin, amd::FIJAR_MEZCLA_ABAJO, 0)?;
     let de_a_una = rev3(codec);
     if de_a_una {
-        ctl.v12(d, pin, amd::FIJAR_MODO_RANURAS, 1)?;
-        ctl.v12(d, conversor, amd::FIJAR_RAMPA, RAMPA_PCM)?;
+        bus.v12(pin, amd::FIJAR_MODO_RANURAS, 1)?;
+        bus.v12(conversor, amd::FIJAR_RAMPA, RAMPA_PCM)?;
     }
     // La ranura i lleva el canal i del flujo (la mezcla ya los ordena como
     // CEA-861); sin las ranuras de a una, se fijan de a pares.
@@ -137,12 +136,12 @@ pub fn configurar_audio(ctl: &mut Controlador, codec: &Codec, pin: u16, converso
     for ranura in (0..8u32).step_by(paso) {
         let verbo = amd::FIJAR_RANURA_PAR + ranura / 2 + (ranura % 2) * amd::SALTO_RANURA_IMPAR;
         let dato = if ranura < enviados { (ranura << 4) | 1 } else { 0 };
-        ctl.v12(d, pin, verbo, dato)?;
+        bus.v12(pin, verbo, dato)?;
     }
-    ctl.v12(d, pin, amd::FIJAR_ASIGNACION, u32::from(ca))?;
-    let hbr = ctl.v12(d, pin, amd::LEER_HBR, 0)?;
+    bus.v12(pin, amd::FIJAR_ASIGNACION, u32::from(ca))?;
+    let hbr = bus.v12(pin, amd::LEER_HBR, 0)?;
     if hbr != u32::MAX && hbr & HBR_CAPAZ != 0 && hbr & HBR_ENCENDIDO != 0 {
-        ctl.v12(d, pin, amd::FIJAR_HBR, hbr & !HBR_ENCENDIDO)?;
+        bus.v12(pin, amd::FIJAR_HBR, hbr & !HBR_ENCENDIDO)?;
     }
     Ok(())
 }

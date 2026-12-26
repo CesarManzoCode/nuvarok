@@ -9,12 +9,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca::tiempo::Duracion;
-use sonido::{conexion, tipo_salida};
+use controlador::fallo::Fallo;
+use controlador::familias::sonido::{Presencia, TipoPunto};
 
+use crate::bus::{Bus, hardware};
 use crate::codec::{Amp, Codec, InfoPin, Widget};
-use crate::controlador::Controlador;
-use crate::fallo::Fallo;
-use crate::registros::*;
+use crate::verbos::*;
 
 /// Profundidad máxima de una ruta (pin, mezcladores y selectores, conversor).
 const PROFUNDIDAD_MAXIMA: usize = 8;
@@ -219,16 +219,19 @@ pub fn nombre_pin(nid: u16, pin: &InfoPin) -> String {
     format!("{} ({})", base, detalle.join(", "))
 }
 
-pub fn tipo_de_pin(pin: &InfoPin) -> u8 {
+pub fn tipo_de_pin(pin: &InfoPin) -> TipoPunto {
     if pin.es_hdmi_dp() {
-        return if pin.caps & caps_pin::HDMI != 0 { tipo_salida::HDMI } else { tipo_salida::DISPLAYPORT };
+        return if pin.caps & caps_pin::HDMI != 0 { TipoPunto::Hdmi } else { TipoPunto::DisplayPort };
     }
     match pin.dispositivo() {
-        0 => tipo_salida::LINEA,
-        1 => tipo_salida::ALTAVOZ,
-        2 => tipo_salida::AUDIFONOS,
-        4 | 5 => tipo_salida::SPDIF,
-        _ => tipo_salida::OTRA,
+        0 => TipoPunto::Linea,
+        1 => TipoPunto::Altavoz,
+        2 => TipoPunto::Auriculares,
+        4 | 5 => TipoPunto::Spdif,
+        0xa => TipoPunto::Microfono,
+        3 | 8 | 9 => TipoPunto::EntradaLinea,
+        0xc | 0xd => TipoPunto::Digital,
+        _ => TipoPunto::Otro,
     }
 }
 
@@ -242,13 +245,13 @@ pub struct Sensor {
     pub eld_valido: bool,
 }
 
-pub fn leer_sensor(ctl: &mut Controlador, codec: u8, w: &Widget) -> Result<Sensor, Fallo> {
-    let p = w.pin.as_ref().ok_or_else(|| Fallo::hardware(format!("el widget {:#04x} no es un pin", w.nid)))?;
+pub fn leer_sensor(bus: &Bus, w: &Widget) -> Result<Sensor, Fallo> {
+    let p = w.pin.as_ref().ok_or_else(|| hardware(format!("el widget {:#04x} no es un pin", w.nid)))?;
     if p.caps & caps_pin::DISPARO_NECESARIO != 0 {
-        ctl.v12(codec, w.nid, V_DISPARAR_SENSOR_PIN, 0)?;
+        bus.v12(w.nid, V_DISPARAR_SENSOR_PIN, 0)?;
         biblioteca::hilo::dormir(Duracion::desde_ms(2));
     }
-    let crudo = ctl.v12(codec, w.nid, V_LEER_SENSOR_PIN, 0)?;
+    let crudo = bus.v12(w.nid, V_LEER_SENSOR_PIN, 0)?;
     Ok(Sensor { crudo, presente: crudo & sensor_pin::PRESENCIA != 0, eld_valido: crudo & sensor_pin::ELD_VALIDO != 0 })
 }
 
@@ -256,30 +259,30 @@ pub fn leer_sensor(ctl: &mut Controlador, codec: u8, w: &Widget) -> Result<Senso
 /// `eld_propio`: el códec da el ELD por sus propios verbos (AMD); en él el bit
 /// de ELD válido no significa nada (sin audio en la gráfica el sensor entero es
 /// 0x7fffffff, «sin medida», con la presencia apagada).
-pub fn conexion_de(pin: &InfoPin, sensor: Option<&Sensor>, eld_propio: bool) -> u8 {
+pub fn presencia_de(pin: &InfoPin, sensor: Option<&Sensor>, eld_propio: bool) -> Presencia {
     if pin.conectividad() == 2 {
-        return conexion::FIJA;
+        return Presencia::Fijo;
     }
     match sensor {
         Some(s) if pin.detecta_presencia() => {
             // En HDMI y DisplayPort hay monitor útil cuando hay presencia y ELD.
             if s.presente && (!pin.es_hdmi_dp() || eld_propio || s.eld_valido) {
-                conexion::CONECTADA
+                Presencia::Conectado
             } else {
-                conexion::DESCONECTADA
+                Presencia::Desconectado
             }
         }
-        _ => conexion::NO_DETECTABLE,
+        _ => Presencia::NoDetectable,
     }
 }
 
 /// Pide al pin que avise por respuesta no solicitada cuando cambie su presencia.
-pub fn armar_aviso(ctl: &mut Controlador, codec: u8, w: &Widget, etiqueta: u8) -> Result<bool, Fallo> {
+pub fn armar_aviso(bus: &Bus, w: &Widget, etiqueta: u8) -> Result<bool, Fallo> {
     let Some(p) = &w.pin else { return Ok(false) };
     if !p.detecta_presencia() || !w.admite_no_solicitada() {
         return Ok(false);
     }
-    ctl.v12(codec, w.nid, V_FIJAR_NO_SOLICITADA, 0x80 | u32::from(etiqueta & 0x3f))?;
+    bus.v12(w.nid, V_FIJAR_NO_SOLICITADA, 0x80 | u32::from(etiqueta & 0x3f))?;
     Ok(true)
 }
 
@@ -326,17 +329,17 @@ pub fn indice_de_volumen(amps: &[AmpRuta]) -> Option<usize> {
     mejor
 }
 
-fn fijar_amp(ctl: &mut Controlador, codec: u8, a: &AmpRuta, crudo: u32, silencio: bool) -> Result<(), Fallo> {
+fn fijar_amp(bus: &Bus, a: &AmpRuta, crudo: u32, silencio: bool) -> Result<(), Fallo> {
     let direccion = if a.entrada { 0x7000 | (u32::from(a.indice) << 8) } else { 0xb000 };
     let dato = direccion | (u32::from(silencio) << 7) | (crudo & 0x7f);
-    ctl.v4(codec, a.nid, V4_FIJAR_AMP, dato)?;
+    bus.v4(a.nid, V4_FIJAR_AMP, dato)?;
     Ok(())
 }
 
 /// Aplica volumen (0..=100) y silencio a toda la ruta. Devuelve el volumen
 /// efectivo en décimas de decibelio (si hay un amplificador ajustable).
 pub fn aplicar_volumen(
-    ctl: &mut Controlador,
+    bus: &Bus,
     codec: &Codec,
     ruta: &Ruta,
     volumen: u32,
@@ -360,65 +363,63 @@ pub fn aplicar_volumen(
         };
         // El silencio va en el pin si su amplificador puede; si no, en el del volumen.
         let silenciar = silencio && (if hay_pin_silenciable { a.es_pin && a.amp.puede_silenciar() } else { es_el_del_volumen });
-        fijar_amp(ctl, codec.direccion, a, crudo, silenciar)?;
+        fijar_amp(bus, a, crudo, silenciar)?;
     }
     Ok(decimas)
 }
 
 /// Deja encendida la ruta de salida: energía, selección de conexiones, pin y
 /// amplificadores. El conversor, su flujo y su formato se arman al abrir un flujo.
-pub fn preparar_salida(ctl: &mut Controlador, codec: &Codec, ruta: &Ruta, volumen: u32, silencio: bool) -> Result<Option<i32>, Fallo> {
-    let d = codec.direccion;
+pub fn preparar_salida(bus: &Bus, codec: &Codec, ruta: &Ruta, volumen: u32, silencio: bool) -> Result<Option<i32>, Fallo> {
     for (nid, idx) in &ruta.nodos {
         let Some(w) = codec.widget(*nid) else { continue };
         if w.tiene_control_potencia() {
-            ctl.v12(d, *nid, V_FIJAR_POTENCIA, 0)?;
+            bus.v12(*nid, V_FIJAR_POTENCIA, 0)?;
         }
         if w.conexiones.len() > 1 && w.tipo != tipo_widget::MEZCLADOR && w.tipo != tipo_widget::CONVERSOR_SALIDA {
-            ctl.v12(d, *nid, V_FIJAR_SELECCION, u32::from(*idx))?;
+            bus.v12(*nid, V_FIJAR_SELECCION, u32::from(*idx))?;
         }
     }
-    let pin = codec.widget(ruta.pin).ok_or_else(|| Fallo::hardware(format!("el pin {:#04x} no está en el códec", ruta.pin)))?;
-    let info = pin.pin.as_ref().ok_or_else(|| Fallo::hardware(format!("el widget {:#04x} no es un pin", ruta.pin)))?;
+    let pin = codec.widget(ruta.pin).ok_or_else(|| hardware(format!("el pin {:#04x} no está en el códec", ruta.pin)))?;
+    let info = pin.pin.as_ref().ok_or_else(|| hardware(format!("el widget {:#04x} no es un pin", ruta.pin)))?;
     let mut control = control_pin::SALIDA;
     if info.dispositivo() == 2 && info.caps & caps_pin::AUDIFONOS != 0 {
         control |= control_pin::AUDIFONOS;
     }
-    ctl.v12(d, ruta.pin, V_FIJAR_CONTROL_PIN, u32::from(control))?;
+    bus.v12(ruta.pin, V_FIJAR_CONTROL_PIN, u32::from(control))?;
     if info.caps & caps_pin::EAPD != 0 {
-        ctl.v12(d, ruta.pin, V_FIJAR_EAPD, 0x02)?;
+        bus.v12(ruta.pin, V_FIJAR_EAPD, 0x02)?;
     }
-    aplicar_volumen(ctl, codec, ruta, volumen, silencio)
+    aplicar_volumen(bus, codec, ruta, volumen, silencio)
 }
 
 /// Deja encendida la ruta de entrada (pin, selección, amplificadores sin silencio).
-pub fn preparar_entrada(ctl: &mut Controlador, codec: &Codec, ruta: &Ruta) -> Result<(), Fallo> {
-    let d = codec.direccion;
+pub fn preparar_entrada(bus: &Bus, codec: &Codec, ruta: &Ruta) -> Result<(), Fallo> {
     for (nid, idx) in &ruta.nodos {
         let Some(w) = codec.widget(*nid) else { continue };
         if w.tiene_control_potencia() {
-            ctl.v12(d, *nid, V_FIJAR_POTENCIA, 0)?;
+            bus.v12(*nid, V_FIJAR_POTENCIA, 0)?;
         }
         if w.conexiones.len() > 1 && w.tipo != tipo_widget::MEZCLADOR && w.tipo != tipo_widget::PIN {
-            ctl.v12(d, *nid, V_FIJAR_SELECCION, u32::from(*idx))?;
+            bus.v12(*nid, V_FIJAR_SELECCION, u32::from(*idx))?;
         }
         // Un mezclador suma todas sus entradas: las que no son de esta ruta se
         // silencian.
         if w.tipo == tipo_widget::MEZCLADOR && w.amp_entrada.presente && w.amp_entrada.puede_silenciar() {
             for otra in (0..w.conexiones.len().min(16) as u8).filter(|i| i != idx) {
                 let a = AmpRuta { nid: *nid, entrada: true, indice: otra, amp: w.amp_entrada, es_pin: false };
-                fijar_amp(ctl, d, &a, 0, true)?;
+                fijar_amp(bus, &a, 0, true)?;
             }
         }
         // Amplificador de entrada de ese widget en la conexión elegida, a 0 dB y sin silencio.
         if w.amp_entrada.presente && w.tipo != tipo_widget::PIN {
             let a = AmpRuta { nid: *nid, entrada: true, indice: *idx, amp: w.amp_entrada, es_pin: false };
             let crudo = if a.amp.pasos() > 0 { a.amp.desplazamiento().min(a.amp.pasos()) } else { 0 };
-            fijar_amp(ctl, d, &a, crudo, false)?;
+            fijar_amp(bus, &a, crudo, false)?;
         }
     }
-    let pin = codec.widget(ruta.pin).ok_or_else(|| Fallo::hardware(format!("el pin {:#04x} no está en el códec", ruta.pin)))?;
-    let info = pin.pin.as_ref().ok_or_else(|| Fallo::hardware(format!("el widget {:#04x} no es un pin", ruta.pin)))?;
+    let pin = codec.widget(ruta.pin).ok_or_else(|| hardware(format!("el pin {:#04x} no está en el códec", ruta.pin)))?;
+    let info = pin.pin.as_ref().ok_or_else(|| hardware(format!("el widget {:#04x} no es un pin", ruta.pin)))?;
     let mut control = control_pin::ENTRADA;
     if info.dispositivo() == 0xa {
         // Micrófono: polarización al 80 % si el pin la ofrece (bit 12), si no al 50 % (bit 9).
@@ -429,12 +430,12 @@ pub fn preparar_entrada(ctl: &mut Controlador, codec: &Codec, ruta: &Ruta) -> Re
             control |= 1;
         }
     }
-    ctl.v12(d, ruta.pin, V_FIJAR_CONTROL_PIN, u32::from(control))?;
+    bus.v12(ruta.pin, V_FIJAR_CONTROL_PIN, u32::from(control))?;
     // El amplificador de salida del pin de entrada lleva la señal al resto de la ruta.
     if pin.amp_salida.presente {
         let a = AmpRuta { nid: ruta.pin, entrada: false, indice: 0, amp: pin.amp_salida, es_pin: true };
         let crudo = if a.amp.pasos() > 0 { a.amp.desplazamiento().min(a.amp.pasos()) } else { 0 };
-        fijar_amp(ctl, d, &a, crudo, false)?;
+        fijar_amp(bus, &a, crudo, false)?;
     }
     Ok(())
 }
@@ -457,9 +458,9 @@ pub fn volumen_de_captura_inicial(codec: &Codec, ruta: &Ruta) -> u32 {
 /// Fija el volumen de captura sobre todo el recorrido del amplificador (la
 /// ganancia positiva en una entrada no suena en ningún altavoz). Devuelve las
 /// décimas de decibelio, si la ruta tiene amplificador ajustable.
-pub fn aplicar_volumen_captura(ctl: &mut Controlador, codec: &Codec, ruta: &Ruta, volumen: u32) -> Result<Option<i32>, Fallo> {
+pub fn aplicar_volumen_captura(bus: &Bus, codec: &Codec, ruta: &Ruta, volumen: u32) -> Result<Option<i32>, Fallo> {
     let Some(a) = amp_de_captura(codec, ruta) else { return Ok(None) };
     let crudo = (volumen.min(100) * a.amp.pasos() + 50) / 100;
-    fijar_amp(ctl, codec.direccion, &a, crudo, false)?;
+    fijar_amp(bus, &a, crudo, false)?;
     Ok(Some(a.amp.decimas_db(crudo)))
 }

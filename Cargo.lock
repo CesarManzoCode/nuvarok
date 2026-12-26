@@ -146,6 +146,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "codec-hda"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "compresion"
 version = "0.1.0"
 
@@ -616,6 +624,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-hda"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-video-amdgpu"
 version = "0.1.0"
 dependencies = [
@@ -966,6 +983,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
 ]
 
 [[package]]

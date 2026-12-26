@@ -9,7 +9,7 @@ use biblioteca as nv;
 use nv::interfaz::{FIJAR_CONTIGUO, mapeo};
 use nv::{DominioDma, Error, Fijacion, Memoria};
 
-use crate::fallo::{Con, Fallo};
+use controlador::{Con, Fallo};
 
 /// Mapeo de un objeto de memoria en este proceso; se desmapea al soltarlo.
 pub struct Mapa {

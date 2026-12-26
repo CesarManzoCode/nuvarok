@@ -1,111 +1,7 @@
-//! Registros del controlador Intel HD Audio y verbos de los códecs
-//! (especificación High Definition Audio 1.0a). Los desplazamientos son
-//! desde el comienzo del BAR 0. Es la tabla de la especificación: no todo se usa.
+//! Verbos, parámetros y campos de los códecs de HD Audio (especificación High
+//! Definition Audio 1.0a). Es la tabla de la especificación: no todo se usa.
 
 #![allow(dead_code)]
-
-// --- Controlador ------------------------------------------------------------------------------
-
-pub const GCAP: usize = 0x00;
-pub const VMIN: usize = 0x02;
-pub const VMAJ: usize = 0x03;
-pub const GCTL: usize = 0x08;
-pub const WAKEEN: usize = 0x0c;
-pub const STATESTS: usize = 0x0e;
-pub const GSTS: usize = 0x10;
-pub const INTCTL: usize = 0x20;
-pub const INTSTS: usize = 0x24;
-pub const CORBLBASE: usize = 0x40;
-pub const CORBUBASE: usize = 0x44;
-pub const CORBWP: usize = 0x48;
-pub const CORBRP: usize = 0x4a;
-pub const CORBCTL: usize = 0x4c;
-pub const CORBSTS: usize = 0x4d;
-pub const CORBSIZE: usize = 0x4e;
-pub const RIRBLBASE: usize = 0x50;
-pub const RIRBUBASE: usize = 0x54;
-pub const RIRBWP: usize = 0x58;
-pub const RINTCNT: usize = 0x5a;
-pub const RIRBCTL: usize = 0x5c;
-pub const RIRBSTS: usize = 0x5d;
-pub const RIRBSIZE: usize = 0x5e;
-pub const ICOI: usize = 0x60;
-pub const ICII: usize = 0x64;
-pub const ICIS: usize = 0x68;
-pub const DPLBASE: usize = 0x70;
-pub const DPUBASE: usize = 0x74;
-
-/// Tamaño del BAR 0 que se mapea (16 KiB: 30 descriptores de flujo caben).
-pub const LARGO_REGISTROS: usize = 0x4000;
-
-pub mod gctl {
-    /// 0 = controlador en reinicio.
-    pub const CRST: u32 = 1 << 0;
-    pub const FCNTRL: u32 = 1 << 1;
-    /// Aceptar respuestas no solicitadas.
-    pub const UNSOL: u32 = 1 << 8;
-}
-
-pub mod intctl {
-    pub const GIE: u32 = 1 << 31;
-    pub const CIE: u32 = 1 << 30;
-}
-
-pub mod intsts {
-    pub const GIS: u32 = 1 << 31;
-    pub const CIS: u32 = 1 << 30;
-    pub const FLUJOS: u32 = 0x3fff_ffff;
-}
-
-pub mod corbctl {
-    pub const CMEIE: u8 = 1 << 0;
-    pub const RUN: u8 = 1 << 1;
-}
-
-pub mod rirbctl {
-    pub const RINTCTL: u8 = 1 << 0;
-    pub const DMA: u8 = 1 << 1;
-    pub const OIC: u8 = 1 << 2;
-}
-
-pub mod rirbsts {
-    pub const RINTFL: u8 = 1 << 0;
-    pub const OIS: u8 = 1 << 2;
-}
-
-pub const CORBRP_RESET: u16 = 1 << 15;
-pub const RIRBWP_RESET: u16 = 1 << 15;
-
-// --- Descriptores de flujo (a partir de 0x80, 0x20 bytes cada uno) ---------------------------
-
-pub const SD_BASE: usize = 0x80;
-pub const SD_TAMANO: usize = 0x20;
-pub const SD_CTL: usize = 0x00;
-/// Byte alto de SDCTL: bits 7:4 = número (etiqueta) de flujo.
-pub const SD_CTL_FLUJO: usize = 0x02;
-pub const SD_STS: usize = 0x03;
-pub const SD_LPIB: usize = 0x04;
-pub const SD_CBL: usize = 0x08;
-pub const SD_LVI: usize = 0x0c;
-pub const SD_FIFOS: usize = 0x10;
-pub const SD_FMT: usize = 0x12;
-pub const SD_BDPL: usize = 0x18;
-pub const SD_BDPU: usize = 0x1c;
-
-pub mod sdctl {
-    pub const SRST: u8 = 1 << 0;
-    pub const RUN: u8 = 1 << 1;
-    pub const IOCE: u8 = 1 << 2;
-    pub const FEIE: u8 = 1 << 3;
-    pub const DEIE: u8 = 1 << 4;
-}
-
-pub mod sdsts {
-    pub const BCIS: u8 = 1 << 2;
-    pub const FIFOE: u8 = 1 << 3;
-    pub const DESE: u8 = 1 << 4;
-    pub const FIFORDY: u8 = 1 << 5;
-}
 
 // --- Verbos ----------------------------------------------------------------------------------
 // Los de 12 bits llevan un dato de 8 bits; los de 4 bits, uno de 16.
@@ -167,6 +63,21 @@ pub mod amd {
     pub const FIJAR_RAMPA: u32 = 0x770;
 }
 
+/// `V_PARAMETRO`: el nodo raíz y el grupo de función de audio.
+pub const NODO_RAIZ: u16 = 0;
+pub const GRUPO_AUDIO: u8 = 0x01;
+/// Identificación del equipo, en el grupo de función.
+pub const V_LEER_SUBSISTEMA: u32 = 0xf20;
+/// GPIO, en el grupo de función.
+pub const V_FIJAR_GPIO_DATO: u32 = 0x715;
+pub const V_FIJAR_GPIO_MASCARA: u32 = 0x716;
+pub const V_FIJAR_GPIO_DIRECCION: u32 = 0x717;
+/// Coeficientes de procesamiento (verbos de 4 bits): elegir el índice, leer y
+/// escribir el coeficiente.
+pub const V4_FIJAR_INDICE_COEFICIENTE: u32 = 0x5;
+pub const V4_FIJAR_COEFICIENTE: u32 = 0x4;
+pub const V4_LEER_COEFICIENTE: u32 = 0xc;
+
 // --- Parámetros (V_PARAMETRO) ----------------------------------------------------------------
 
 pub const P_VENDEDOR: u32 = 0x00;
@@ -181,6 +92,13 @@ pub const P_CAPS_PIN: u32 = 0x0c;
 pub const P_CAP_AMP_ENTRADA: u32 = 0x0d;
 pub const P_LARGO_CONEXION: u32 = 0x0e;
 pub const P_POTENCIA: u32 = 0x0f;
+/// Bits de `P_POTENCIA`: admite D3, y el grupo declara estados extendidos
+/// (bajo consumo sin perder lo que detecta).
+pub const POTENCIA_D3: u32 = 1 << 3;
+pub const POTENCIA_EPSS: u32 = 1 << 31;
+/// Estados de `V_FIJAR_POTENCIA`.
+pub const D0: u32 = 0;
+pub const D3: u32 = 3;
 pub const P_CAPS_VOLUMEN: u32 = 0x13;
 pub const P_GPIO: u32 = 0x11;
 pub const P_CAP_AMP_SALIDA: u32 = 0x12;
@@ -257,3 +175,37 @@ pub const ELD_VALIDO: u32 = 1 << 31;
 
 /// Cuántas veces se prueba cada orden antes de rendirse.
 pub const INTENTOS: usize = 3;
+
+// --- Formato de un flujo ----------------------------------------------------------------------
+
+/// El formato de un flujo de HD Audio, el mismo para el descriptor del
+/// controlador (SDnFMT) y para el conversor del códec.
+pub fn formato_hda(frecuencia: u32, bits: u32, canales: u32) -> Option<u16> {
+    // (base 44,1 kHz, multiplicador - 1, divisor - 1)
+    let (base, mult, div) = match frecuencia {
+        8000 => (0, 0, 5),
+        11025 => (1, 0, 3),
+        16000 => (0, 0, 2),
+        22050 => (1, 0, 1),
+        32000 => (0, 1, 2),
+        44100 => (1, 0, 0),
+        48000 => (0, 0, 0),
+        88200 => (1, 1, 0),
+        96000 => (0, 1, 0),
+        176400 => (1, 3, 0),
+        192000 => (0, 3, 0),
+        _ => return None,
+    };
+    let b = match bits {
+        8 => 0,
+        16 => 1,
+        20 => 2,
+        24 => 3,
+        32 => 4,
+        _ => return None,
+    };
+    if !(1..=16).contains(&canales) {
+        return None;
+    }
+    Some((base << 14) | (mult << 11) | (div << 8) | (b << 4) | (canales as u16 - 1))
+}

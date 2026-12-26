@@ -433,7 +433,7 @@ controladores="target/controladores"
 # llegar al disco o a la memoria USB de la que se arranca.
 target/herramientas/release/empaquetar-controladores --modulos "$paquete" \
     --firmware /usr/lib/firmware --salida "$controladores" --arranque almacenamiento,buses,usb \
-    --modulos-arranque ctl-video-amdgpu
+    --modulos-arranque ctl-video-amdgpu,ctl-sonido-hda
 
 # Microcódigo de la gráfica: lo carga la propia gráfica (viene firmado por AMD).
 gpu_dir="target/microcodigo-gpu"
