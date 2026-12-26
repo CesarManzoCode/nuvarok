@@ -836,6 +836,7 @@ pub struct UsoClave {
     /// En TKIP, el MIC de Michael lo pone el servicio.
     pub michael_equipo: bool,
     /// Con esta clave el servicio cifra las tramas de gestión: el chip no sabe.
+    /// Exige `CabeceraClave::Equipo`, para que las dos partes no repitan números.
     pub gestion_equipo: bool,
 }
 
@@ -960,7 +961,8 @@ pub mod recibida {
     pub const FCS_MAL: u32 = 1 << 5;
     /// Ya va en orden: no pasa por el reordenamiento.
     pub const ORDENADA: u32 = 1 << 6;
-    /// Es una parte de un A-MSDU que el chip separó, y no es la última.
+    /// Es una parte de un A-MSDU que el chip separó, y no es la última: las demás
+    /// llegan seguidas y todas con su cabecera 802.11.
     pub const PARTE_AMSDU: u32 = 1 << 7;
     /// Iba en un A-MPDU.
     pub const EN_AMPDU: u32 = 1 << 8;

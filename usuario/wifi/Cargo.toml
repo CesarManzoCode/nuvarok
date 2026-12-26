@@ -16,6 +16,7 @@ test = false
 bench = false
 
 [dependencies]
+comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 administrador = { path = "../administrador" }
 archivos = { path = "../archivos" }
