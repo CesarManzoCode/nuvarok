@@ -42,6 +42,7 @@ members = [
     "usuario/controladores-comun/ethernet",
     "usuario/controladores-comun/broadcom",
     "usuario/controladores-comun/intel-ethernet",
+    "usuario/controladores-comun/red-usb",
     "usuario/controladores-comun/tcpc",
     "usuario/controladores-comun/ucsi",
     "usuario/controladores-comun/ata",
