@@ -146,6 +146,10 @@ pub struct Capacidades {
     pub express: bool,
     /// Tiene motor de cola de órdenes (CQHCI).
     pub cola: bool,
+    /// El motor de cola usa direcciones de 64 bits.
+    pub cola_larga: bool,
+    /// Sus descriptores de datos miden 12 bytes y no 16.
+    pub cola_corta: bool,
     /// `tipos` que admite la ranura.
     pub tipos: u8,
 }
@@ -177,6 +181,8 @@ impl Default for Capacidades {
             extraible: true,
             express: false,
             cola: false,
+            cola_larga: false,
+            cola_corta: false,
             tipos: tipos::SD | tipos::MMC | tipos::SDIO,
         }
     }
