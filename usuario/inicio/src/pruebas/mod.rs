@@ -19,6 +19,7 @@ pub mod depuracion_red;
 pub mod dinamico;
 pub mod disco;
 pub mod efi;
+pub mod entrada;
 pub mod estadisticas;
 pub mod errores;
 pub mod escritorio;

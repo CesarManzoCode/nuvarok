@@ -33,6 +33,7 @@ pub struct Vivos<'a> {
     pub energia: Option<&'a politica_energia::Cliente>,
     pub disco: Option<&'a pruebas::disco::Servicio>,
     pub sonido: Option<&'a sonido::Cliente>,
+    pub entrada: Option<&'a ::entrada::Cliente>,
 }
 
 fn canal(c: Canal, nombre: &str) -> Entrega {
@@ -71,6 +72,7 @@ pub fn conexiones(
     };
     let error = |e: Error| format!("{} ({:?})", e.nombre(), e);
     dar(recibe::USB, vivos.usb.map(|p| p.cliente().conectar_canal().map_err(error)));
+    dar(recibe::ENTRADA, vivos.entrada.map(|c| c.conectar_canal().map_err(error)));
     dar(recibe::VIDEO, vivos.video.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::RED, vivos.red.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::HORA, hora.map(|c| c.conectar_canal().map_err(error)));

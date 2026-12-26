@@ -155,6 +155,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     // las interfaces RNDIS del celular: la entrega el anfitrión si `usb` y `red`
     // corren en el mismo proceso, o `inicio` si `usb` corre como programa propio.
     let usb = pruebas::usb::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), red.as_ref(), &mut manejadores);
+    let entrada = pruebas::entrada::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), usb.as_ref(), &mut manejadores);
     // Con el USB ya están todos los sitios donde puede estar CONTROLADORES.PAQ:
     // el controlador de la Ethernet puede haber esperado hasta aquí.
     if let Some(c) = &catalogo {
@@ -213,6 +214,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         energia: politica.as_ref(),
         disco: disco.as_ref(),
         sonido: sonido.as_ref(),
+        entrada: entrada.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 

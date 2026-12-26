@@ -15,7 +15,7 @@ use crate::ctx::Ctx;
 use crate::en_caliente;
 use crate::entrar::Vivos;
 use crate::informe::Falla;
-use crate::pruebas::{self, administrador, catalogo, depuracion_red, disco, hibernar, manejadores, politica_energia, red, sonido, usb, video};
+use crate::pruebas::{self, administrador, catalogo, depuracion_red, disco, entrada, hibernar, manejadores, politica_energia, red, sonido, usb, video};
 
 /// Los servicios encendidos. Los que no se usan después se guardan para que
 /// sigan vivos.
@@ -31,6 +31,7 @@ pub struct Encendidos {
     usb: Option<usb::Prueba>,
     video: Option<video::Prueba>,
     sonido: Option<::sonido::Cliente>,
+    entrada: Option<::entrada::Cliente>,
 }
 
 impl Encendidos {
@@ -42,6 +43,7 @@ impl Encendidos {
             energia: self.politica.as_ref(),
             disco: self.disco.as_ref(),
             sonido: self.sonido.as_ref(),
+            entrada: self.entrada.as_ref(),
         }
     }
 }
@@ -73,8 +75,8 @@ fn contar_volcado(inicio: &Inicio) {
 
 /// Enciende todo en el orden que piden las dependencias: el administrador
 /// reparte los aparatos, el catálogo dice qué controlador le toca a cada uno (y
-/// lee de los discos y del USB en cuanto los hay), `hibernar` escribe por el disco y `usb` registra en
-/// `red` las interfaces que lleguen por él.
+/// lee de los discos y del USB en cuanto los hay), `hibernar` escribe por el disco, `usb` registra en
+/// `red` las interfaces que lleguen por él y `entrada` recibe de `usb` teclas y ratón.
 pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
     contar_volcado(inicio);
     let programas = inicio.programas_con_indice();
@@ -90,6 +92,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         usb: None,
         video: None,
         sonido: None,
+        entrada: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
     let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
@@ -109,6 +112,8 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         if let Some(c) = &cat {
             dado("el USB para el catálogo", c.con_usb(e.usb.as_ref()));
         }
+        // Después de `usb`, de quien es cliente: junta todo teclado y puntero.
+        e.entrada = dado("entrada", entrada::encender(ctx, programas, Some(&admin), e.usb.as_ref(), &mut m));
         e.video = dado("video", video::encender(ctx, programas, &admin, &mut m));
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
         e._manejadores = Some(en_caliente::empezar(ctx, programas, &admin, m));

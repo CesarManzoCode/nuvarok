@@ -26,6 +26,8 @@ pub const ACTUALIZAR: &str = "actualizar";
 /// Nombres de canal que `inicio` le da (los que no estén corriendo faltan).
 pub mod recibe {
     pub const USB: &str = "usb";
+    /// El flujo único de teclado y puntero; sin él se usa `USB`.
+    pub const ENTRADA: &str = "entrada";
     pub const VIDEO: &str = "video";
     pub const RED: &str = "red";
     pub const HORA: &str = "hora";

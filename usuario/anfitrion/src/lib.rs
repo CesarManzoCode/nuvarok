@@ -10,7 +10,7 @@
 //! `usb`, `red`) corren aquí, en el mismo proceso, que es el único dueño del
 //! grupo. Cada manejador sigue siendo el mismo código (`disco::servir`,
 //! `usb::servir`, `red::servir_en_anfitrion`, `sonido::servir`,
-//! `video::servir`, `buses::servir`); el programa
+//! `video::servir`, `buses::servir`, `entrada::servir`); el programa
 //! propio de cada uno (`main.rs`) y este anfitrión solo cambian quién los
 //! llama.
 //!
@@ -31,7 +31,7 @@
 //!   con `CONECTAR_MISMO_DUENO`, una conexión para cada manejador: todas
 //!   cuentan como un solo dueño para la regla del grupo del administrador.
 //! - Un `papel::CANAL` por manejador, con el nombre del canal de servicio de
-//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`): por ahí
+//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `entrada`): por ahí
 //!   atiende a sus clientes. Solo corren los manejadores cuyo canal llega.
 //! - `papel::CANAL` de nombre `catalogo`: una conexión con el catálogo de
 //!   controladores, si alguno usa módulos (`Manejador::familias`).
@@ -55,6 +55,7 @@ use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::almacenamiento::Almacenamiento;
 use controlador::familias::buses::Buses;
+use controlador::familias::entrada::Entrada;
 use controlador::familias::red::Red;
 use controlador::familias::sonido::Sonido;
 use controlador::familias::usb::Usb;
@@ -224,7 +225,7 @@ pub struct Manejador {
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
 /// con los demás, se agrega aquí, con su `usa` y sus `familias`.
-pub static MANEJADORES: [Manejador; 6] = [
+pub static MANEJADORES: [Manejador; 7] = [
     Manejador {
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
@@ -297,6 +298,18 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivos: ningun_archivo,
         servir: servir_buses,
     },
+    Manejador {
+        nombre: entrada::NOMBRE_CANAL,
+        archivo: "entrada.elf",
+        canal_administrador: entrada::NOMBRE_CANAL_ADMINISTRADOR,
+        usa: ninguno,
+        familias: &[Entrada::NOMBRE],
+        cuando: Cuando::Siempre,
+        cliente_de: Some(usb::NOMBRE_CANAL),
+        recursos: &[],
+        archivos: ningun_archivo,
+        servir: servir_entrada,
+    },
 ];
 
 /// El índice en `MANEJADORES` del manejador con ese nombre de canal.
@@ -342,6 +355,15 @@ fn servir_sonido(canal: Canal, administrador: Option<Canal>, propios: Propios, e
     match administrador {
         Some(a) => sonido::servir(canal, a, enlaces.catalogo, Some(vecino)),
         None => sin_administrador("sonido"),
+    }
+}
+
+/// Sin la conexión con `usb` corre con sus propios aparatos: sus clientes
+/// siguen con `usb` para los de USB.
+fn servir_entrada(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
+    match administrador {
+        Some(a) => entrada::servir(canal, a, enlaces.servicio, enlaces.catalogo),
+        None => sin_administrador("entrada"),
     }
 }
 

@@ -30,6 +30,7 @@ entorno = { path = "../entorno" }
 configuracion = { path = "../configuracion" }
 red = { path = "../red" }
 usb = { path = "../usb" }
+entrada = { path = "../entrada" }
 escritorio = { path = "../escritorio" }
 cripto = { path = "../cripto" }
 paquetes = { path = "../paquetes" }
