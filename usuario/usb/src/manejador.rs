@@ -333,7 +333,7 @@ impl Servicio {
             .map_err(|e| format!("el administrador no entregó el aparato: {} ({:?})", e.nombre(), e))?;
         nota!("{}: entregado por el administrador ({:04x}:{:04x}, ruta {})", nombre, entrada.fabricante, entrada.aparato, entrada.ruta());
         let firmware = match catalogo {
-            Some(c) => Firmware::de(Arc::clone(c) as Arc<dyn controlador::FuenteFirmware>),
+            Some(c) => Firmware::de(c.clone()),
             None => Firmware::ninguno(),
         };
         let suyos = self.avisos(avisos).map_err(|f| format!("{}", f))?;
