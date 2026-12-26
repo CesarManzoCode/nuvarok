@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 
 use biblioteca::Aparato;
-use controlador::familias::red::{EstadoEnlace, Negociar, velocidades};
+use controlador::familias::red::{Despertar, EstadoEnlace, Negociar, velocidades};
 use controlador::modulo::Diario;
 use controlador::pci::Registros;
 use controlador::{Causa, Fallo, espera};
@@ -15,7 +15,9 @@ use intel_gbe::nvm::{self, Eerd, Flash};
 use intel_gbe::phy::Phy;
 use intel_gbe::regs::{self as r, Regs};
 use intel_gbe::semaforo::{self, Cerrojo};
-use intel_gbe::{Msix, Rasgos, Variante, reiniciar_mac};
+use intel_gbe::{Msix, Rasgos, Trocear, Variante, reiniciar_mac};
+
+use crate::{pch, viejos};
 
 /// En orden de antigüedad: las comparaciones `>=` cuentan con él.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,14 +92,13 @@ const H2ME_IMPONER: u32 = 1 << 12;
 /// `FEXTNVM3`: cuánto espera el chip tras alimentar el PHY (50 ms).
 const PHY_CFG: u32 = 3 << 26;
 const PHY_CFG_50MS: u32 = 2 << 26;
-/// `FEXTNVM11`: apaga las lecturas múltiples que cuelgan el envío del I219.
-const SIN_MULR: u32 = 1 << 13;
+/// `FEXTNVM7` (en 0xE4): no reiniciar SMBus con PERST.
+const FEXTNVM7: usize = 0x00e4;
+const SIN_PERST_SMBUS: u32 = 1 << 5;
 
 // Registros del PHY de los PCH: (página, registro).
 const CV_SMB_CTRL: (u16, u8) = (769, 23);
-const HV_PM_CTRL: (u16, u8) = (770, 17);
 const ULP_CONFIG1: (u16, u8) = (779, 16);
-const PAGINA: u8 = 31;
 const HV_PM_K1: u16 = 1 << 14;
 const ULP_EMPEZAR: u16 = 1 << 0;
 /// IND, STICKY, INBAND_EXIT, WOL_HOST, RESET_TO_SMBUS, EN_ULP_LANPHYPC,
@@ -106,6 +107,12 @@ const ULP_TODO: u16 = 0x1d74;
 
 pub struct Chip {
     modelo: Modelo,
+    /// Los I217 e I218 LM2/V2 no tienen ULP.
+    sin_ulp: bool,
+    /// Identificador del PHY sin la revisión.
+    tipo_phy: u32,
+    /// Está puesta la errata de tramas grandes.
+    grandes: bool,
     /// SerDes (8257x de placa o cuchilla): sin PHY de cobre.
     serdes: bool,
     funcion: u32,
@@ -114,14 +121,17 @@ pub struct Chip {
 }
 
 impl Chip {
-    pub fn nuevo(modelo: Modelo, regs: &Regs) -> Chip {
+    pub fn nuevo(modelo: Modelo, id: u16, regs: &Regs) -> Chip {
         let serdes = !modelo.ich() && regs.leer(r::CTRL_EXT) & r::CTRL_EXT_MODO_ENLACE != 0;
         let funcion = (regs.leer(r::STATUS) >> 2) & 3;
         let dos_colas = matches!(modelo, Modelo::E82571 | Modelo::E82572 | Modelo::E82574 | Modelo::E80003);
-        let grande = matches!(
-            modelo,
-            Modelo::E82571 | Modelo::E82572 | Modelo::E82574 | Modelo::E80003 | Modelo::Ich9 | Modelo::Ich10
-        );
+        // 82573 e ICH8 no admiten tramas grandes; el PCH llega a 4096 en el
+        // cable y del 82579 en adelante a 9022.
+        let mtu_maximo = match modelo {
+            Modelo::E82573 | Modelo::Ich8 => 1500,
+            Modelo::Pch => 4074,
+            _ => 9000,
+        };
         let rasgos = Rasgos {
             nombre: modelo.nombre(),
             pcie: true,
@@ -129,7 +139,7 @@ impl Chip {
             tx_avanzado: false,
             colas: if dos_colas { 2 } else { 1 },
             msix: if modelo == Modelo::E82574 { Msix::E82574 } else { Msix::Ninguno },
-            mtu_maximo: if grande { 9000 } else { 1500 },
+            mtu_maximo,
             // En los PCH nuevos las demás entradas las guarda el firmware.
             rar: match modelo {
                 Modelo::Pch2 | Modelo::Lpt | Modelo::Spt => 1,
@@ -141,13 +151,22 @@ impl Chip {
             tso: true,
             suma: true,
             vlan: true,
-            // Desde el 82577 quien despierta es el PHY, que no se programa.
-            despierta: modelo < Modelo::Pch,
+            despierta: true,
             tipg: Some(0x0070_2008),
             mrqc: 1,
             reta_bit: 7,
+            colas_c000: false,
+            // Erratas de ASPM: L1 en 82571/2; L0s y L1 en 82573/4 y 82583.
+            sin_aspm: match modelo {
+                Modelo::E82571 | Modelo::E82572 => 2,
+                Modelo::E82573 | Modelo::E82574 | Modelo::E82583 => 3,
+                _ => 0,
+            },
+            vaciar_anillos: modelo == Modelo::Spt,
+            trocear: Trocear::default(),
         };
-        Chip { modelo, serdes, funcion, phy: None, rasgos }
+        let sin_ulp = matches!(id, 0x153a | 0x153b | 0x15a0 | 0x15a1);
+        Chip { modelo, sin_ulp, tipo_phy: 0, grandes: false, serdes, funcion, phy: None, rasgos }
     }
 
     fn cerrojo(&self) -> Cerrojo {
@@ -158,16 +177,8 @@ impl Chip {
         }
     }
 
-    /// Un registro paginado del PHY de los PCH (páginas desde la 768, en la
-    /// dirección 1). Deja la página 0.
-    fn paginado(&self, regs: &Regs, (pagina, registro): (u16, u8), quitar: u16, poner: u16) -> Result<(), Fallo> {
-        let phy = Phy::nuevo(1, self.cerrojo());
-        let _c = semaforo::tomar(regs, phy.cerrojo)?;
-        phy.transaccion(regs, PAGINA, Some(pagina << 5))?;
-        let v = phy.transaccion(regs, registro, None);
-        let hecho = v.and_then(|v| phy.transaccion(regs, registro, Some(v & !quitar | poner)));
-        phy.transaccion(regs, PAGINA, Some(0))?;
-        hecho.map(|_| ())
+    fn paginado(&self, regs: &Regs, donde: (u16, u8), quitar: u16, poner: u16) -> Result<(), Fallo> {
+        pch::paginado(regs, self.cerrojo(), donde, quitar, poner).map(drop)
     }
 
     fn buscar_phy(&self, regs: &Regs) -> Result<(Phy, u32), Fallo> {
@@ -193,7 +204,7 @@ impl Chip {
         }
     }
 
-    /// Saca al PHY de I217 en adelante de ULP (bajo consumo sin enlace) y de SMBus.
+    /// Saca al PHY de I218 en adelante de ULP (bajo consumo sin enlace).
     fn salir_de_ulp(&self, regs: &Regs, diario: &mut Diario) {
         if regs.leer(r::FWSM) & FWSM_FIRMWARE != 0 {
             // Con Management Engine se le pide a él.
@@ -202,35 +213,69 @@ impl Chip {
                 diario.avisar(format!("el firmware no sacó al PHY de ULP (FWSM {:#010x})", regs.leer(r::FWSM)));
             }
             regs.cambiar(r::H2ME, H2ME_IMPONER, 0);
-        } else {
-            self.reiniciar_alimentacion_phy(regs);
+            return;
         }
+        self.reiniciar_alimentacion_phy(regs);
+        // El PHY pudo quedar hablando por SMBus: se le lee así si por PCIe no.
+        if self.paginado(regs, CV_SMB_CTRL, 0, 0).is_err() {
+            regs.cambiar(r::CTRL_EXT, 0, r::CTRL_EXT_FORZAR_SMBUS);
+            espera::pausa_ms(50);
+        }
+        let primero = self.paginado(regs, CV_SMB_CTRL, 1, 0);
         regs.cambiar(r::CTRL_EXT, r::CTRL_EXT_FORZAR_SMBUS, 0);
-        let pasos = self
-            .paginado(regs, CV_SMB_CTRL, 1, 0)
+        let pasos = primero
+            // K1 lo apagó el hardware al entrar en ULP.
+            .and_then(|_| self.paginado(regs, pch::HV_PM_CTRL, 0, 1 << 14))
             .and_then(|_| self.paginado(regs, ULP_CONFIG1, ULP_TODO, 0))
             .and_then(|_| self.paginado(regs, ULP_CONFIG1, 0, ULP_EMPEZAR));
+        regs.cambiar(FEXTNVM7, SIN_PERST_SMBUS, 0);
         if let Err(f) = pasos {
             diario.anotar(format!("salida de ULP: {}", f));
         }
+        self.reiniciar_phy(regs);
+    }
+
+    /// Reinicio del PHY desde el MAC, salvo que el firmware lo prohíba
+    /// (`FWSM.RSPCIPHY`, bit 6, a cero).
+    fn reiniciar_phy(&self, regs: &Regs) {
+        if self.modelo >= Modelo::Ich8 && regs.leer(r::FWSM) & (1 << 6) == 0 {
+            return;
+        }
+        let _c = semaforo::tomar(regs, self.cerrojo()).ok();
+        regs.cambiar(r::CTRL, 0, 1 << 31);
+        regs.asentar();
+        espera::pausa_us(150);
+        regs.cambiar(r::CTRL, 1 << 31, 0);
+        regs.asentar();
+        espera::pausa_ms(20);
     }
 
     fn preparar_phy(&mut self, regs: &Regs, como: Negociar, diario: &mut Diario) -> Result<(), Fallo> {
         if self.modelo >= Modelo::Pch && self.buscar_phy(regs).is_err() {
             diario.anotar("el PHY no contesta: se reinicia su alimentación");
             self.reiniciar_alimentacion_phy(regs);
+            self.reiniciar_phy(regs);
         }
-        if self.modelo >= Modelo::Lpt {
+        if self.modelo >= Modelo::Lpt && !self.sin_ulp {
             self.salir_de_ulp(regs, diario);
         }
         let (phy, id) = self.buscar_phy(regs)?;
         diario.anotar(format!("PHY {:#010x} en la dirección {}", id, phy.direccion));
+        self.tipo_phy = id & !0xf;
+        let ajuste = match self.tipo_phy {
+            // GG82563 e IFE.
+            0x0141_0ca0 => viejos::preparar_gg82563(regs, phy),
+            0x02a8_0330 | 0x02a8_0320 | 0x02a8_0310 => viejos::preparar_ife(regs, phy),
+            _ => Ok(()),
+        };
+        if let Err(f) = ajuste {
+            diario.anotar(format!("ajustes del PHY: {}", f));
+        }
         phy.negociar(regs, como, self.rasgos.velocidades)?;
-        if self.modelo >= Modelo::Lpt {
-            // K1 ahorra en el enlace MAC-PHY pero pierde tramas: apagado.
-            if let Err(f) = self.paginado(regs, HV_PM_CTRL, HV_PM_K1, 0) {
-                diario.anotar(format!("apagar K1: {}", f));
-            }
+        if self.modelo >= Modelo::Pch
+            && let Err(f) = pch::apagar_k1(regs, self.cerrojo(), self.modelo == Modelo::Pch)
+        {
+            diario.anotar(format!("apagar K1: {}", f));
         }
         self.phy = Some(phy);
         Ok(())
@@ -254,8 +299,12 @@ impl Variante for Chip {
     }
 
     fn preparar(&mut self, _aparato: &Aparato, regs: &Regs, como: Negociar, diario: &mut Diario) -> Result<(), Fallo> {
-        if self.modelo == Modelo::Spt {
-            regs.cambiar(r::FEXTNVM11, 0, SIN_MULR);
+        viejos::erratas_del_mac(regs, self.modelo);
+        // Un reinicio del chip deshace la errata de tramas grandes.
+        self.grandes = false;
+        if self.modelo == Modelo::E82574 {
+            // Errata de MSI-X del 82574: sin avisos por los ACK (RFCTL bit 12).
+            regs.cambiar(r::RFCTL, 0, 1 << 12);
         }
         if self.serdes {
             // El PCS del MAC negocia solo (TXCW: autonegociar, dúplex y pausas).
@@ -267,9 +316,77 @@ impl Variante for Chip {
         self.preparar_phy(regs, como, diario)
     }
 
-    fn cambio(&mut self, regs: &Regs, enlace: EstadoEnlace, _diario: &mut Diario) {
-        let atender = enlace.arriba && self.phy.is_some_and(|p| p.atender_pausas(regs));
-        regs.cambiar(r::CTRL, r::CTRL_RFCE, if atender { r::CTRL_RFCE } else { 0 });
+    fn cambio(&mut self, regs: &Regs, enlace: EstadoEnlace, diario: &mut Diario) {
+        let Some(phy) = self.phy else { return };
+        if !enlace.arriba {
+            return;
+        }
+        let hecho = match self.modelo {
+            Modelo::E80003 => viejos::enlace_80003(regs, phy, enlace.velocidad, enlace.duplex == 2),
+            // IGP3 sobre ICH8.
+            Modelo::Ich8 if self.tipo_phy == 0x02a8_0390 => viejos::perdida_de_sincronismo(regs, self.cerrojo()),
+            // EEE en 82579 (PHY 0x0154009x) e I217 en adelante (0x015400ax).
+            Modelo::Pch2 | Modelo::Lpt | Modelo::Spt => match self.tipo_phy {
+                0x0154_0090 => pch::eee(regs, phy, self.cerrojo(), false),
+                0x0154_00a0 => pch::eee(regs, phy, self.cerrojo(), true),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        };
+        if let Err(f) = hecho {
+            diario.anotar(format!("ajustes al subir el enlace: {}", f));
+        }
+    }
+
+    fn pausas(&mut self, regs: &Regs) -> (bool, bool) {
+        self.phy.map_or((false, false), |p| p.pausas(regs))
+    }
+
+    /// En los PCH las marcas son fijas (salvo con tramas grandes, que salen de
+    /// `PBA`) y además hay que dar el refresco al MAC y la pausa al PHY.
+    fn umbrales(&mut self, regs: &Regs, marco: u32) -> (u32, u32, u16) {
+        let grande = marco > 1522;
+        let (alto, bajo, pausa) = match self.modelo {
+            Modelo::Pch if grande => (0x3500, 0x1500, 0x0680),
+            Modelo::Pch => (0x5000, 0x3000, 0x0680),
+            Modelo::Pch2 | Modelo::Lpt | Modelo::Spt if !grande => (0x5c20, 0x5048, 0xffff),
+            _ => {
+                let bufer = (regs.leer(r::PBA) & 0xffff) * 1024;
+                let alto = (bufer / 10 * 9).min(bufer.saturating_sub(marco)) & !7;
+                let pausa = if self.modelo >= Modelo::Pch2 || self.modelo == Modelo::E80003 { 0xffff } else { 0x0680 };
+                (alto, alto.saturating_sub(8), pausa)
+            }
+        };
+        if self.modelo >= Modelo::Pch {
+            // FCRTV_PCH y el registro 27 de la página 769 del PHY.
+            regs.escribir(0x5f40, if self.modelo == Modelo::Pch { 0x1000 } else { 0xffff });
+            let _ = self.paginado(regs, (769, 27), u16::MAX, pausa);
+        }
+        (alto, bajo, pausa)
+    }
+
+    fn marco(&mut self, regs: &Regs, mtu: u16) -> Result<(), Fallo> {
+        let grande = mtu > 1500;
+        if self.modelo >= Modelo::Pch2 && grande != self.grandes {
+            pch::tramas_grandes(regs, self.cerrojo(), grande)?;
+            self.grandes = grande;
+        }
+        if grande
+            && self.modelo == Modelo::Pch
+            && self.tipo_phy == 0x0154_0050
+            && let Some(phy) = self.phy
+        {
+            pch::tramas_grandes_82577(regs, self.cerrojo(), phy)?;
+        }
+        Ok(())
+    }
+
+    fn dormir(&mut self, regs: &Regs, despertar: Despertar) -> Result<(), Fallo> {
+        if self.modelo < Modelo::Pch || !(despertar.magico || despertar.enlace) {
+            return Ok(());
+        }
+        let wufc = regs.leer(r::WUFC);
+        pch::armar_despertar(regs, self.cerrojo(), self.rasgos.rar, self.rasgos.mta, wufc)
     }
 
     fn negociar(&mut self, regs: &Regs, como: Negociar) -> Result<(), Fallo> {
