@@ -59,7 +59,8 @@ pub mod error {
     pub const CONTROL_DE_FLUJO: u8 = 13;
     pub const CERRADO: u8 = 15;
     pub const DP_ANCHO: u8 = 32;
-    pub const DPTX: u8 = 39;
+    /// Del 32 a este son avisos, no respuestas.
+    pub const ULTIMO_AVISO: u8 = 39;
 
     pub const fn nombre(e: u8) -> &'static str {
         match e {
@@ -207,7 +208,7 @@ impl Control {
             clase::ERROR => {
                 let (codigo, puerto) = (dato as u8, (dato >> 8 & 0x3F) as u8);
                 match codigo {
-                    error::ENLACE | error::HEC | error::CONTROL_DE_FLUJO | error::DP_ANCHO..=error::DPTX => {
+                    error::ENLACE | error::HEC | error::CONTROL_DE_FLUJO | error::DP_ANCHO..=error::ULTIMO_AVISO => {
                         let _ = self.enviar(clase::ENTERADO, &cabecera(ruta));
                         if codigo == error::DP_ANCHO {
                             Suceso::AnchoDp { ruta, puerto }
@@ -299,7 +300,7 @@ impl Control {
                 if p.clase == self::clase::ERROR {
                     let codigo = p.palabra(2) as u8;
                     return match codigo {
-                        error::ENLACE | error::HEC | error::CONTROL_DE_FLUJO | error::DP_ANCHO..=error::DPTX => None,
+                        error::ENLACE | error::HEC | error::CONTROL_DE_FLUJO | error::DP_ANCHO..=error::ULTIMO_AVISO => None,
                         _ => Some(Err(codigo)),
                     };
                 }

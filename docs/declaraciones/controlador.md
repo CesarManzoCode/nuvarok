@@ -234,6 +234,9 @@ impl ControladorRed for Ejemplo {
 ### Módulos que hay
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
+- `ctl-thunderbolt-intel-discreto`, `ctl-thunderbolt-intel-integrado` y
+  `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
+  `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -248,7 +251,7 @@ Las tres zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Solo la familia `red` tiene trait. Las demás son un archivo con su propósito: un
+- Solo las familias `red` y `thunderbolt` tienen trait. Las demás son un archivo con su propósito: un
   módulo suyo no se puede escribir hasta ponerlo.
 - Ningún servicio entrega todavía aparatos que no sean PCI: los traits de `buses`
   están y nadie los implementa.
