@@ -1,0 +1,17 @@
+# Lo que comparten los módulos del wifi Intel (`intel` e `intel-dvm`):
+# registros, transporte PCIe de sus dos generaciones, lector del firmware
+# `.ucode`, volcado de sus errores y control de tasas por programa.
+[package]
+name = "intel-wifi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../biblioteca" }
+controlador = { path = "../../controlador" }
