@@ -10,14 +10,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use administrador::Cliente as Administrador;
 use biblioteca as nv;
-use controlador::avisos::Avisos;
-use controlador::buses::gpio::{FuenteGpio, SinGpio};
 use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::Comun;
 use controlador::familias::impresion::{ControladorImpresion, Impresion};
 use controlador::gestor::{Ajustes as AjustesGestor, Cambio, Clave, Gestor, Politica};
-use controlador::{Causa, modulo};
+use controlador::remoto::acpi::{FuenteGpio, SinGpio};
+use controlador::Causa;
 use impresion_formatos::{Calidad, Duplex, Lenguaje, Opciones, Pagina, Papel, Pixel};
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{Paquete, TipoObjeto, modo_espera, senales};
@@ -70,7 +69,8 @@ detener <número de escaneo>
 descartar <número de escaneo>
 ";
 
-struct Pagina1 {
+/// Una página ya escaneada.
+struct Hoja {
     tipo: String,
     datos: Documento,
 }
@@ -80,7 +80,7 @@ struct Escaneo {
     escaner: String,
     /// `None` mientras escanea.
     resultado: Option<Result<(), String>>,
-    paginas: Vec<Pagina1>,
+    paginas: Vec<Hoja>,
     cancelado: Arc<AtomicBool>,
 }
 
@@ -310,7 +310,7 @@ fn escanear(c: &Compartido, id: u32, lector: Lector, huella: Option<[u8; 32]>, a
             return Err(String::from("las páginas guardadas ya ocupan demasiado: descarte algún escaneo"));
         }
         let x = e.escaneos.iter_mut().find(|x| x.id == id).ok_or_else(|| String::from("el escaneo se descartó"))?;
-        x.paginas.push(Pagina1 { tipo: String::from(tipo), datos });
+        x.paginas.push(Hoja { tipo: String::from(tipo), datos });
         Ok(())
     };
     let resultado = match &lector {
