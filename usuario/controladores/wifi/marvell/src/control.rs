@@ -1232,7 +1232,8 @@ impl ControladorWifi for Mwifiex {
             interfaz: que.interfaz,
             lotes: canales.chunks(lote).map(<[hc::CanalBuscado]>::to_vec).collect(),
             nombres: que.nombres.iter().take(4).cloned().collect(),
-            bssid: que.bssid,
+            // El firmware pide por cualquiera con ceros, no con la difusión.
+            bssid: if que.bssid == DIFUSION { [0; 6] } else { que.bssid },
             activa_ms: que.activa_ms,
             pasiva_ms: que.pasiva_ms,
             plazo: ahora().saturating_add(PLAZO_BUSQUEDA_NS),
