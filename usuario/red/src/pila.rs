@@ -151,8 +151,9 @@ impl Servicio {
         let mut lista: Vec<EntradaDns> = Vec::new();
         for id in orden {
             let Some(idx) = self.indice_de(id) else { continue };
-            if let Some(c) = &self.interfaces[idx].config {
-                for d in &c.dns {
+            let i = &self.interfaces[idx];
+            if let Some(c) = &i.config {
+                for d in if i.dns_propios.is_empty() { &c.dns } else { &i.dns_propios } {
                     if !lista.iter().any(|e| e.direccion == *d) {
                         lista.push(EntradaDns { direccion: *d, interfaz: id });
                     }
@@ -745,7 +746,9 @@ impl Servicio {
             }
         };
         if !mio {
-            if self.reenvio4 {
+            if self.es_compartida(idx) {
+                self.traducir_salida(idx, carga, &ip);
+            } else if self.reenvio4 {
                 self.reenviar4(idx, carga, &ip);
             } else {
                 self.interfaces[idx].est.descartadas += 1;
@@ -774,7 +777,11 @@ impl Servicio {
     }
 
     /// Entrega un paquete IPv4 completo al protocolo que lleva.
-    fn despachar_ip(&mut self, idx: usize, mac_origen: Mac, ip: &Ipv4<'_>) {
+    pub(crate) fn despachar_ip(&mut self, idx: usize, mac_origen: Mac, ip: &Ipv4<'_>) {
+        // Lo que vuelve de una conexión traducida es de un vecino de una interfaz compartida.
+        if self.traducir_entrada(idx, ip) {
+            return;
+        }
         match ip.protocolo {
             protocolo_ip::ICMP => self.icmp_recibido(idx, mac_origen, ip),
             protocolo_ip::UDP => self.udp_recibido(idx, ip),
@@ -969,6 +976,10 @@ impl Servicio {
             let i = &self.interfaces[idx];
             i.configuracion != configuracion::FIJA && i.dhcp.estado >= estado_dhcp::BUSCANDO
         };
+        if u.puerto_destino == dhcp::PUERTO_SERVIDOR && self.es_compartida(idx) {
+            self.servir_dhcp(idx, &u);
+            return;
+        }
         if u.puerto_destino == dhcp::PUERTO_CLIENTE && cliente_dhcp {
             self.dhcp_recibido(idx, ip, &u);
             return;
@@ -1329,6 +1340,9 @@ impl Servicio {
         if let Some(t) = self.tcp_proximo_plazo() {
             m = m.min(t);
         }
+        if let Some(t) = self.compartidos.proximo_plazo() {
+            m = m.min(t);
+        }
         m = m.min(self.proximo_plazo6());
         if self.interfaces.iter().any(|i| matches!(i.medio, Medio::Integrada(_))) {
             m = m.min(self.proximo_sondeo);
@@ -1343,6 +1357,7 @@ impl Servicio {
         self.procesar_bucle();
         let ahora = monotonico();
         self.reensamblador.vencer(ahora);
+        self.compartidos.vencer(ahora);
         self.tcp_tareas(ahora);
         self.tareas6(ahora);
         for idx in 0..self.interfaces.len() {

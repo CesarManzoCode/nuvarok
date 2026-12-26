@@ -447,6 +447,26 @@ impl Cliente {
         Ok(())
     }
 
+    /// Comparte la conexión con los vecinos de una interfaz ofrecida (o deja de
+    /// hacerlo). Devuelve la dirección que le quedó.
+    pub fn compartir(&self, interfaz: u32, si: bool) -> Result<Ip4, ErrorRed> {
+        let p = Peticion { operacion: operacion::COMPARTIR, interfaz, valor: u32::from(si), ..Peticion::default() };
+        let (r, _) = self.llamar(&p, &[], None, Duracion::CERO)?;
+        Ok((r.a as u32).to_be_bytes())
+    }
+
+    /// Los servidores DNS de una interfaz en lugar de los de su red; vacío: los de
+    /// la red.
+    pub fn fijar_dns(&self, interfaz: u32, dns: &[Ip4]) -> Result<(), ErrorRed> {
+        let mut cuerpo = CuerpoFijar::default();
+        for (lugar, d) in cuerpo.dns.iter_mut().zip(dns) {
+            *lugar = *d;
+        }
+        let p = Peticion { operacion: operacion::FIJAR_DNS, interfaz, ..Peticion::default() };
+        self.llamar(&p, bytes_de(&cuerpo), None, Duracion::CERO)?;
+        Ok(())
+    }
+
     /// Quita la dirección fija y vuelve a pedirla por DHCP.
     pub fn quitar_fija(&self, interfaz: u32) -> Result<(), ErrorRed> {
         self.fijar(interfaz, &ConfigFija::default())
