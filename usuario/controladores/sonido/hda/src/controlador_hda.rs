@@ -10,13 +10,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use codec_hda::hardware;
+use codec_hda::verbos::{P_VENDEDOR, V_PARAMETRO};
+use controlador::{Avisos, Con, Fallo};
 use nv::interfaz::{ModoInterrupcion, mapeo};
-use nv::tiempo::{Duracion, Instante};
 use nv::manija::Interrupcion;
-use nv::{Aparato, DominioDma, Puerto};
+use nv::tiempo::{Duracion, Instante};
+use nv::{Aparato, DominioDma};
 
-use crate::fallo::{Con, Fallo};
 use crate::memoria_dma::{Dma, Mapa};
+use crate::rarezas::{self, Rarezas};
 use crate::registros::*;
 
 /// Desplazamientos de CORB y RIRB en la página general.
@@ -26,6 +29,9 @@ const RIRB_EN_PAGINA: usize = 1024;
 const PLAZO_VERBO_US: u64 = 5_000;
 /// Cuánto se espera a que aparezca algún códec tras el reinicio.
 const PLAZO_CODECS_MS: u64 = 150;
+
+/// El aviso de su interrupción.
+pub const AVISO_IRQ: u32 = 0;
 
 /// La interrupción de un controlador y cómo se consiguió.
 pub struct Irq {
@@ -48,14 +54,12 @@ pub struct Atencion {
 }
 
 pub struct Controlador {
-    pub indice: u8,
     /// Nombre estable del administrador (`multimedia0`…).
     pub nombre: String,
-    /// Ruta estable del administrador.
-    pub ruta: String,
     pub fabricante: u16,
     pub dispositivo: u16,
-    pub direccion: u32,
+    rarezas: Rarezas,
+    avisos: Avisos,
     pub aparato: Aparato,
     pub(crate) regs: Mapa,
     pub(crate) dominio: DominioDma,
@@ -74,8 +78,9 @@ pub struct Controlador {
     pub inmediato: bool,
     /// Códecs presentes tras el reinicio (STATESTS).
     pub codecs: u16,
-    /// Respuestas no solicitadas (códec, valor) todavía sin atender.
-    pub no_solicitadas: Vec<(u8, u32)>,
+    /// A quién se le entregan las respuestas no solicitadas de cada códec:
+    /// (dirección, avisos, número del aviso).
+    oyentes: Vec<(u8, Avisos, u32)>,
     pub irq: Option<Irq>,
     /// Qué se intentó con la interrupción y qué dijo cada intento.
     pub notas: Vec<String>,
@@ -92,20 +97,11 @@ pub struct Controlador {
 impl Controlador {
     /// Toma el controlador: registros, dominio DMA, reinicio, CORB y RIRB, y
     /// la mejor interrupción que haya (MSI, línea o, si ninguna, sondeo).
-    pub fn abrir(
-        aparato: Aparato,
-        indice: u8,
-        nombre: &str,
-        ruta: &str,
-        direccion: u32,
-        ids: (u16, u16),
-        puerto: &Puerto,
-        clave: u64,
-    ) -> Result<Controlador, Fallo> {
+    pub fn abrir(aparato: Aparato, nombre: &str, ids: (u16, u16), avisos: Avisos) -> Result<Controlador, Fallo> {
         let (memoria, tamano) = aparato.bar(0).con("AparatoBar(0)")?;
-        let memoria = memoria.ok_or_else(|| Fallo::hardware("el BAR 0 del controlador es de puertos de E/S, no de memoria"))?;
+        let memoria = memoria.ok_or_else(|| hardware("el BAR 0 del controlador es de puertos de E/S, no de memoria"))?;
         if tamano < 0x440 {
-            return Err(Fallo::hardware(format!("el BAR 0 mide {:#x} bytes y los descriptores de flujo llegan a 0x440", tamano)));
+            return Err(hardware(format!("el BAR 0 mide {:#x} bytes y los descriptores de flujo llegan a 0x440", tamano)));
         }
         let largo = (tamano as usize).min(LARGO_REGISTROS);
         let regs = Mapa::nuevo(memoria, largo, mapeo::LEER | mapeo::ESCRIBIR).con("EspacioMapear(BAR 0)")?;
@@ -114,13 +110,13 @@ impl Controlador {
         aparato.bus_maestro(true).con("AparatoBusMaestro(true)")?;
 
         let gcap = regs.leer16(GCAP);
+        let rarezas = rarezas::de(ids.0, ids.1);
         let mut c = Controlador {
-            indice,
             nombre: String::from(nombre),
-            ruta: String::from(ruta),
             fabricante: ids.0,
             dispositivo: ids.1,
-            direccion,
+            rarezas,
+            avisos,
             aparato,
             regs,
             dominio,
@@ -130,14 +126,14 @@ impl Controlador {
             iss: ((gcap >> 8) & 0xf) as usize,
             oss: ((gcap >> 12) & 0xf) as usize,
             bss: ((gcap >> 3) & 0x1f) as usize,
-            dma64: gcap & 1 != 0,
+            dma64: gcap & 1 != 0 && !rarezas.sin_dma64,
             bytes_registros: tamano,
             corb_entradas: 0,
             rirb_entradas: 0,
             rirb_ultimo: 0,
             inmediato: false,
             codecs: 0,
-            no_solicitadas: Vec::new(),
+            oyentes: Vec::new(),
             irq: None,
             notas: Vec::new(),
             mascara_flujos: 0,
@@ -147,13 +143,32 @@ impl Controlador {
             oye_energia: false,
         };
         if c.oss == 0 && c.bss == 0 {
-            return Err(Fallo::hardware(format!("GCAP = {:#06x}: el controlador no tiene flujos de salida ni bidireccionales", gcap)));
+            return Err(hardware(format!("GCAP = {:#06x}: el controlador no tiene flujos de salida ni bidireccionales", gcap)));
         }
+        if rarezas.sin_dma64 {
+            c.notas.push(String::from("rareza de este controlador: no hace DMA de 64 bits aunque GCAP lo diga"));
+        }
+        c.clase_de_trafico();
         c.reiniciar().map_err(|f| f.en("reinicio (CRST)"))?;
         c.version = (c.regs.leer8(VMAJ), c.regs.leer8(VMIN));
         c.armar_corb_rirb().map_err(|f| f.en("CORB y RIRB"))?;
-        c.armar_interrupcion(puerto, clave);
+        c.armar_interrupcion();
         Ok(c)
+    }
+
+    /// En Intel el audio va por la clase de tráfico 0. Es configuración PCI: se
+    /// repite al volver a tomarlo.
+    fn clase_de_trafico(&mut self) {
+        if !self.rarezas.tc0 {
+            return;
+        }
+        let r = self
+            .aparato
+            .config_leer(PCI_TCSEL, 1)
+            .and_then(|v| if v & 0x07 == 0 { Ok(()) } else { self.aparato.config_escribir(PCI_TCSEL, 1, v & 0xf8) });
+        if let Err(e) = r {
+            self.notas.push(format!("no se pudo dejar TCSEL en la clase de tráfico 0: {:?} ({})", e, e.nombre()));
+        }
     }
 
     // --- Registros ----------------------------------------------------------------------------
@@ -204,12 +219,12 @@ impl Controlador {
         self.w32(INTCTL, 0);
         self.w32(GCTL, 0);
         if !self.esperar(20_000, |c| c.r32(GCTL) & gctl::CRST == 0) {
-            return Err(Fallo::hardware(format!("GCTL = {:#x} después de escribir CRST = 0: no entra en reinicio en 20 ms", self.r32(GCTL))));
+            return Err(hardware(format!("GCTL = {:#x} después de escribir CRST = 0: no entra en reinicio en 20 ms", self.r32(GCTL))));
         }
         nv::hilo::dormir(Duracion::desde_us(300));
         self.w32(GCTL, gctl::CRST);
         if !self.esperar(20_000, |c| c.r32(GCTL) & gctl::CRST != 0) {
-            return Err(Fallo::hardware(format!("GCTL = {:#x} después de escribir CRST = 1: no sale del reinicio en 20 ms", self.r32(GCTL))));
+            return Err(hardware(format!("GCTL = {:#x} después de escribir CRST = 1: no sale del reinicio en 20 ms", self.r32(GCTL))));
         }
         // Los códecs avisan en STATESTS pasados 521 µs; algunos tardan mucho más.
         nv::hilo::dormir(Duracion::desde_us(1000));
@@ -245,7 +260,7 @@ impl Controlador {
         let base_corb = self.general.bus() + CORB_EN_PAGINA as u64;
         let base_rirb = self.general.bus() + RIRB_EN_PAGINA as u64;
         if !self.dma64 && (base_corb >> 32 != 0 || base_rirb >> 32 != 0) {
-            return Err(Fallo::hardware(format!(
+            return Err(hardware(format!(
                 "GCAP dice que el controlador no hace DMA de 64 bits y la memoria quedó en la dirección de bus {:#x}",
                 base_corb
             )));
@@ -254,7 +269,7 @@ impl Controlador {
         self.w8(CORBCTL, 0);
         self.esperar(10_000, |c| c.r8(CORBCTL) & corbctl::RUN == 0);
         let (codigo, entradas) = Self::elegir_tamano(self.r8(CORBSIZE))
-            .ok_or_else(|| Fallo::hardware(format!("CORBSIZE = {:#04x}: no declara ningún tamaño", self.r8(CORBSIZE))))?;
+            .ok_or_else(|| hardware(format!("CORBSIZE = {:#04x}: no declara ningún tamaño", self.r8(CORBSIZE))))?;
         self.w8(CORBSIZE, (self.r8(CORBSIZE) & 0xfc) | codigo);
         self.corb_entradas = entradas;
         self.w32(CORBLBASE, base_corb as u32);
@@ -265,13 +280,13 @@ impl Controlador {
         }
         self.w16(CORBRP, 0);
         if !self.esperar(10_000, |c| c.r16(CORBRP) & CORBRP_RESET == 0) {
-            return Err(Fallo::hardware(format!("CORBRP = {:#06x}: el bit de reinicio no se apaga en 10 ms", self.r16(CORBRP))));
+            return Err(hardware(format!("CORBRP = {:#06x}: el bit de reinicio no se apaga en 10 ms", self.r16(CORBRP))));
         }
         self.w16(CORBWP, 0);
         self.general.poner_cero(CORB_EN_PAGINA, entradas * 4);
         // RIRB
         let (codigo, entradas) = Self::elegir_tamano(self.r8(RIRBSIZE))
-            .ok_or_else(|| Fallo::hardware(format!("RIRBSIZE = {:#04x}: no declara ningún tamaño", self.r8(RIRBSIZE))))?;
+            .ok_or_else(|| hardware(format!("RIRBSIZE = {:#04x}: no declara ningún tamaño", self.r8(RIRBSIZE))))?;
         self.w8(RIRBSIZE, (self.r8(RIRBSIZE) & 0xfc) | codigo);
         self.rirb_entradas = entradas;
         self.general.poner_cero(RIRB_EN_PAGINA, entradas * 8);
@@ -285,7 +300,7 @@ impl Controlador {
         self.w8(RIRBCTL, rirbctl::DMA | rirbctl::OIC);
         self.w8(CORBCTL, corbctl::RUN);
         if !self.esperar(10_000, |c| c.r8(CORBCTL) & corbctl::RUN != 0) {
-            return Err(Fallo::hardware(format!("CORBCTL = {:#04x}: CORBRUN no queda encendido", self.r8(CORBCTL))));
+            return Err(hardware(format!("CORBCTL = {:#04x}: CORBRUN no queda encendido", self.r8(CORBCTL))));
         }
         Ok(())
     }
@@ -356,19 +371,19 @@ impl Controlador {
     /// había deben volver a responder. No enciende las interrupciones del
     /// controlador (`habilitar_interrupciones`): quien lo llama lo hace
     /// cuando repuso lo demás.
-    pub fn retomar(&mut self, puerto: &Puerto, clave: u64) -> Result<(), Fallo> {
+    pub fn retomar(&mut self) -> Result<(), Fallo> {
         self.acotar_notas();
         self.aparato.bus_maestro(true).con("AparatoBusMaestro(true)")?;
         self.irq = None;
         let antes = self.codecs;
+        self.clase_de_trafico();
         self.reiniciar().map_err(|f| f.en("reinicio (CRST)"))?;
         self.mascara_flujos = 0;
         self.armar_corb_rirb().map_err(|f| f.en("CORB y RIRB"))?;
-        self.no_solicitadas.clear();
-        self.armar_interrupcion(puerto, clave);
+        self.armar_interrupcion();
         let perdidos = antes & !self.codecs;
         if perdidos != 0 {
-            return Err(Fallo::hardware(format!(
+            return Err(hardware(format!(
                 "tras reiniciar, los códecs {:#06x} ya no aparecen en STATESTS ({:#06x}; antes {:#06x})",
                 perdidos, self.codecs, antes
             )));
@@ -379,10 +394,10 @@ impl Controlador {
 
     /// Pide otra interrupción (la del aparato se perdió con el reinicio de su
     /// configuración PCI) sin tocar lo demás.
-    pub fn renovar_interrupcion(&mut self, puerto: &Puerto, clave: u64) {
+    pub fn renovar_interrupcion(&mut self) {
         self.acotar_notas();
         self.irq = None;
-        self.armar_interrupcion(puerto, clave);
+        self.armar_interrupcion();
     }
 
     /// Las notas de arranque no crecen sin límite con cada reanudación.
@@ -395,8 +410,12 @@ impl Controlador {
 
     // --- Interrupción -----------------------------------------------------------------------------
 
-    fn armar_interrupcion(&mut self, puerto: &Puerto, clave: u64) {
+    fn armar_interrupcion(&mut self) {
         for (modo, nombre) in [(ModoInterrupcion::Msi, "MSI"), (ModoInterrupcion::Linea, "INTx")] {
+            if modo == ModoInterrupcion::Msi && self.rarezas.sin_msi {
+                self.notas.push(String::from("MSI: este controlador no las entrega; no se pide"));
+                continue;
+            }
             let capacidad = match self.aparato.capacidad_interrupciones(modo) {
                 Ok(n) => n,
                 Err(e) => {
@@ -409,18 +428,25 @@ impl Controlador {
                 continue;
             }
             match self.aparato.interrupcion(modo, 0) {
-                Ok(i) => match i.vincular(puerto, clave) {
+                Ok(i) => match self.avisos.vincular(AVISO_IRQ, &i) {
                     Ok(()) => {
                         self.notas.push(format!("{}: vector 0 de {} vinculado al puerto del servicio", nombre, capacidad));
                         self.irq = Some(Irq { interrupcion: i, modo, disparos: 0 });
                         return;
                     }
-                    Err(e) => self.notas.push(format!("{}: InterrupcionVincular falló: {:?} ({})", nombre, e, e.nombre())),
+                    Err(f) => self.notas.push(format!("{}: {}", nombre, f)),
                 },
                 Err(e) => self.notas.push(format!("{}: AparatoInterrupcion falló: {:?} ({})", nombre, e, e.nombre())),
             }
         }
         self.notas.push(String::from("sin interrupción: el servicio sondea INTSTS cada 100 ms mientras haya algo que atender"));
+    }
+
+    /// Apaga el bus maestro: el aparato ya no puede escribir en memoria.
+    pub fn apagar_bus(&mut self) {
+        if let Err(e) = self.aparato.bus_maestro(false) {
+            nv::eprintln!("{}: AparatoBusMaestro(false): {:?} ({})", self.nombre, e, e.nombre());
+        }
     }
 
     pub fn nombre_irq(&self) -> &'static str {
@@ -508,14 +534,32 @@ impl Controlador {
             let respuesta = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             let extendida = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
             if extendida & 0x10 != 0 {
-                if self.no_solicitadas.len() < 256 {
-                    self.no_solicitadas.push(((extendida & 0xf) as u8, respuesta));
-                }
+                self.entregar((extendida & 0xf) as u8, respuesta);
             } else {
                 solicitada = Some(respuesta);
             }
         }
         solicitada
+    }
+
+    /// Una respuesta no solicitada va a quien oye a ese códec.
+    fn entregar(&mut self, codec: u8, respuesta: u32) {
+        for (d, avisos, numero) in &self.oyentes {
+            if *d == codec
+                && let Err(f) = avisos.avisar(*numero, [u64::from(respuesta), 0, 0, 0])
+            {
+                if self.notas.len() < 64 {
+                    self.notas.push(format!("no se pudo entregar el aviso del códec {}: {}", codec, f));
+                }
+            }
+        }
+    }
+
+    /// Las respuestas no solicitadas del códec `codec` llegan como el aviso
+    /// `numero` de `avisos`, en `datos[0]`.
+    pub fn oir(&mut self, codec: u8, avisos: Avisos, numero: u32) {
+        self.oyentes.retain(|(d, _, _)| *d != codec);
+        self.oyentes.push((codec, avisos, numero));
     }
 
     /// Envía un verbo (con su dato, 20 bits) al nodo `nid` del códec y espera la respuesta.
@@ -546,7 +590,7 @@ impl Controlador {
 
     fn verbo_corb(&mut self, orden: u32) -> Result<u32, Fallo> {
         if let Some(p) = self.config_perdida() {
-            return Err(Fallo::hardware(format!("el controlador perdió su configuración antes del verbo ({}); falta que se vuelva a tomar al reanudar", p)));
+            return Err(hardware(format!("el controlador perdió su configuración antes del verbo ({}); falta que se vuelva a tomar al reanudar", p)));
         }
         let escritura = ((self.r16(CORBWP) as usize & 0xff) + 1) % self.corb_entradas;
         self.general.escribir(CORB_EN_PAGINA + escritura * 4, &orden.to_le_bytes());
@@ -556,7 +600,7 @@ impl Controlador {
             // Un controlador reiniciado deja `RIRBWP` en 0: lo que hubiera en el
             // RIRB no es una respuesta a este verbo.
             if self.r32(GCTL) & gctl::CRST == 0 || self.r32(CORBLBASE) != self.general.bus() as u32 + CORB_EN_PAGINA as u32 {
-                return Err(Fallo::hardware(format!(
+                return Err(hardware(format!(
                     "el controlador perdió su configuración con el verbo en curso (GCTL = {:#010x}, CORBLBASE = {:#010x}): no se da por respondido",
                     self.r32(GCTL),
                     self.r32(CORBLBASE)
@@ -566,7 +610,7 @@ impl Controlador {
                 return Ok(r);
             }
             if fin.vencido() {
-                return Err(Fallo::hardware(format!(
+                return Err(hardware(format!(
                     "sin respuesta en {} µs (CORBWP {:#06x}, CORBRP {:#06x}, RIRBWP {:#06x}, CORBCTL {:#04x}, RIRBCTL {:#04x}, RIRBSTS {:#04x}, INTSTS {:#010x})",
                     PLAZO_VERBO_US,
                     self.r16(CORBWP),
@@ -584,13 +628,13 @@ impl Controlador {
 
     fn verbo_inmediato(&mut self, orden: u32) -> Result<u32, Fallo> {
         if !self.esperar(2_000, |c| c.r16(ICIS) & 1 == 0) {
-            return Err(Fallo::hardware(format!("ICIS = {:#06x}: el comando anterior no terminó", self.r16(ICIS))));
+            return Err(hardware(format!("ICIS = {:#06x}: el comando anterior no terminó", self.r16(ICIS))));
         }
         self.w16(ICIS, 0x2);
         self.w32(ICOI, orden);
         self.w16(ICIS, 0x1);
         if !self.esperar(PLAZO_VERBO_US, |c| c.r16(ICIS) & 0x3 == 0x2) {
-            return Err(Fallo::hardware(format!("ICIS = {:#06x} tras enviar el comando inmediato {:#010x}", self.r16(ICIS), orden)));
+            return Err(hardware(format!("ICIS = {:#06x} tras enviar el comando inmediato {:#010x}", self.r16(ICIS), orden)));
         }
         Ok(self.r32(ICII))
     }

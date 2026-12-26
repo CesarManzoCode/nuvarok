@@ -469,6 +469,13 @@ pub trait TarjetaSonido: Comun {
         Ok(None)
     }
 
+    /// El servicio dice si recibe `SUSPENDIENDO` y `REANUDADO`: quien pueda
+    /// notar que perdió su configuración sabe así si lo van a despertar o si
+    /// tiene que darlo por avería.
+    fn oir_energia(&mut self, oye: bool) {
+        let _ = oye;
+    }
+
     /// Arma un flujo detenido: su anillo, su formato y su enlace.
     fn abrir_flujo(&mut self, pedido: &PedidoFlujo) -> Result<FlujoAbierto, Fallo>;
 

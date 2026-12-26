@@ -106,3 +106,8 @@ pub mod sdsts {
     pub const DESE: u8 = 1 << 4;
     pub const FIFORDY: u8 = 1 << 5;
 }
+
+// --- Espacio de configuración PCI -------------------------------------------------------------
+
+/// Intel: selección de clase de tráfico (`TCSEL`); los 3 bits bajos en 0 = TC0.
+pub const PCI_TCSEL: u32 = 0x44;
