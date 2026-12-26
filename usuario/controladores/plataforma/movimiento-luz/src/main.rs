@@ -23,7 +23,8 @@ use controlador::familias::plataforma::{
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::{AparatoModulo, Diario};
-use controlador::{Causa, Contexto, Fallo, Paquete, Regla, espera};
+use biblioteca::interfaz::Paquete;
+use controlador::{Causa, Contexto, Fallo, Regla, espera};
 
 const KXCJK: u64 = 1;
 const BMI160: u64 = 2;
