@@ -466,6 +466,13 @@ impl Pci {
     }
 }
 
+impl Drop for Pci {
+    fn drop(&mut self) {
+        // Antes de soltar la memoria, el chip deja de escribir en ella.
+        let _ = self.detener();
+    }
+}
+
 impl CanalBmi for Pci {
     fn intercambiar(&mut self, pedido: &[u8], respuesta: &mut [u8]) -> Result<usize, Fallo> {
         if !respuesta.is_empty() {
