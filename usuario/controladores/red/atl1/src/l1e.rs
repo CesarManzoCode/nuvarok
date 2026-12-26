@@ -181,7 +181,8 @@ impl Motor for L1e {
     }
 
     fn errores(&self) -> u32 {
-        ISR_DMA_TO | ISR_PHY_LINKDOWN
+        // El aviso manual es el que se levanta al perder la secuencia de páginas.
+        ISR_DMA_TO | ISR_PHY_LINKDOWN | ISR_MANUAL
     }
 
     fn modo_reinicio(&self) -> u32 {
