@@ -39,7 +39,6 @@ controlador::modulo! {
         Regla::otro("wmi", OTRO_MODO),
         Regla::otro("wmi", SUCESO_PERFIL),
         Regla::otro("wmi", SUCESO_POSTURA),
-        Regla::otro("wmi", POSTURA),
         Regla::otro("wmi", TECLAS_FN),
         Regla::otro("wmi", ESC_YOGA_3),
         Regla::otro("wmi", ESC_YOGA_700),
