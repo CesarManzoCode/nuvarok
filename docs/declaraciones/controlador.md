@@ -227,11 +227,16 @@ impl ControladorRed for Ejemplo {
    - En la familia `almacenamiento`, y en los anfitriones USB, el firmware se pide con
      `leer_ya`: esperar al paquete sería esperar algo que depende de ellos.
    - Lo que no sabe hacer contesta `no_soportado` y se anota en «Lo que falta».
+   - Lo que comparten varios módulos va en una biblioteca de
+     `usuario/controladores-comun/<nombre>`, que se agrega a `members` del `Cargo.toml`
+     raíz: [scsi](scsi.md), [ata](ata.md), [nvme](nvme.md).
 5. **Una familia nueva**, o su trait si todavía no lo tiene, se escribe en su archivo
    de `usuario/controlador/src/familias/`. Cambiarla cambia la huella: se reconstruye
    todo.
 
 ### Módulos que hay
+- `ctl-almacenamiento-ahci`: [SATA con AHCI](ctl-almacenamiento-ahci.md).
+- `ctl-almacenamiento-nvme`: [NVMe](ctl-almacenamiento-nvme.md).
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
 
@@ -248,11 +253,11 @@ Las tres zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Solo la familia `red` tiene trait. Las demás son un archivo con su propósito: un
+- Solo las familias `red` y `almacenamiento` tienen trait. Las demás son un archivo con su propósito: un
   módulo suyo no se puede escribir hasta ponerlo.
 - Ningún servicio entrega todavía aparatos que no sean PCI: los traits de `buses`
   están y nadie los implementa.
-- `disco`, `usb`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
+- `usb`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

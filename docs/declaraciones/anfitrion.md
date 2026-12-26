@@ -46,8 +46,8 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   `sonido`, `video`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-  constantes: `disco::usa`, `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; hoy, `red`), `cuando`
+  constantes: `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
+  módulos es: maneja además los aparatos que el catálogo les asigna; hoy, `red` y `disco`), `cuando`
   (si se lanza siempre o solo con un aparato suyo; hoy, todos siempre),
   los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
@@ -111,7 +111,8 @@ escribe cuál terminó y con qué código.
 - Todos: cada uno se registra como oyente de energía en su `servir` (el mismo
   código que como programa propio, que también recibe el recurso de energía
   de `inicio`); el anfitrión no sabe de qué trata cada reanudación.
-- `disco`, `sonido`: nada más. Es el mismo `servir`.
+- `disco`: recibe la conexión con el catálogo, de donde salen sus módulos.
+- `sonido`: nada más. Es el mismo `servir`.
 - `usb`: recibe, si `red` corre en el mismo anfitrión, su conexión con `red`
   (`usb::servir(canal, administrador, Some(red))`); con ella registra las
   interfaces RNDIS del celular. Sin `red` en el proceso, `servir(.., None)`.
