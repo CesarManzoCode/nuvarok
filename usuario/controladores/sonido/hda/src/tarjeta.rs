@@ -31,7 +31,7 @@ use controlador::familias::sonido::{
     Sentido, TarjetaSonido,
 };
 use controlador::reglas::Identidad;
-use controlador::{AparatoModulo, Avisos, Causa, Contexto, Fallo};
+use controlador::{AparatoModulo, Avisos, Bus, Causa, Contexto, Fallo};
 use nv::Error;
 use nv::interfaz::Paquete;
 use nv::sinc::Mutex;
@@ -62,6 +62,9 @@ pub struct Tarjeta {
     retomado: bool,
     fallos: Vec<String>,
 }
+
+/// `_HID` de los amplificadores sueltos que acompañan a un códec de HD Audio.
+const AMPLIFICADORES: [&str; 3] = ["CSC3551", "CLSA0100", "CLSA0101"];
 
 /// Vendedor, revisión y subsistema del códec en `direccion`; 0 lo que no diga
 /// (quien lo recorra da la causa).
@@ -246,6 +249,20 @@ impl TarjetaSonido for Tarjeta {
         }
         self.publicados = presentes;
         hijos
+    }
+
+    /// Los amplificadores de altavoces por I²C o SPI van cableados al I²S del
+    /// códec analógico de la placa; las tarjetas solo de HDMI no tienen.
+    fn puerto_para(&self, identidad: &Identidad) -> Option<u32> {
+        if identidad.bus != Bus::Acpi || !identidad.textos.first().is_some_and(|h| AMPLIFICADORES.contains(&h.as_str())) {
+            return None;
+        }
+        let mut ctl = self.ctl.tomar();
+        let presentes = ctl.codecs;
+        (0..DIRECCIONES)
+            .filter(|d| presentes & (1 << d) != 0)
+            .find(|d| !matches!(identificar(&mut ctl, *d).0 >> 16, 0 | 0x1002 | 0x10de | 0x8086))
+            .map(u32::from)
     }
 
     fn codec_incluido(&mut self, hijo: Hijo, avisos: Avisos) -> Result<Box<dyn CodecSonido>, Fallo> {
