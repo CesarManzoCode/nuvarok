@@ -61,8 +61,6 @@ pub struct Chip {
     copia: Coherente,
     /// El motor DMAE ya está iniciado y se puede usar.
     pub dmae_lista: bool,
-    /// El primer fallo de una copia, que el intérprete no puede devolver.
-    pub fallo: Option<Fallo>,
 }
 
 impl Chip {
@@ -89,7 +87,6 @@ impl Chip {
             secuencia: 0,
             copia,
             dmae_lista: false,
-            fallo: None,
         };
         // La ventana indirecta queda apuntando a un sitio inofensivo.
         c.configurar(r::PCICFG_GRC_ADDRESS, r::PCICFG_VENDOR_ID_OFFSET)?;
@@ -139,6 +136,29 @@ impl Chip {
         matches!(self.generacion, Generacion::E1 | Generacion::E1h)
     }
 
+    pub fn e1(&self) -> bool {
+        self.generacion == Generacion::E1
+    }
+
+    pub fn e3(&self) -> bool {
+        self.generacion == Generacion::E3
+    }
+
+    /// La segunda revisión de los 578xx, con colas y créditos propios.
+    pub fn e3b0(&self) -> bool {
+        self.e3() && (self.id >> 12) & 0xf == 1
+    }
+
+    pub fn e3a0(&self) -> bool {
+        self.e3() && (self.id >> 12) & 0xf == 0
+    }
+
+    /// La tarjeta sacó un solo puerto al exterior.
+    pub fn un_puerto(&self) -> bool {
+        let modo = self.leer(0x2874) & 0x55;
+        self.id & 1 != 0 || (self.e1() && modo != 0) || (self.generacion == Generacion::E1h && modo == 0x55)
+    }
+
     pub fn camino(&self) -> u32 {
         if self.e1x() { 0 } else { self.pf & 1 }
     }
@@ -171,6 +191,43 @@ impl Chip {
 
     pub fn escribir(&self, registro: u32, valor: u32) {
         self.regs.escribir32(registro as usize, valor);
+    }
+
+    pub fn leer8(&self, registro: u32) -> u8 {
+        self.regs.leer8(registro as usize)
+    }
+
+    pub fn escribir8(&self, registro: u32, valor: u8) {
+        self.regs.escribir8(registro as usize, valor);
+    }
+
+    pub fn escribir16(&self, registro: u32, valor: u16) {
+        self.regs.escribir16(registro as usize, valor);
+    }
+
+    /// Escribe palabras seguidas una a una, en la memoria de los procesadores.
+    pub fn escribir_palabras(&self, registro: u32, datos: &[u32]) {
+        for (i, v) in datos.iter().enumerate() {
+            self.escribir(registro + 4 * i as u32, *v);
+        }
+    }
+
+    /// Un registro de 64 bits, que solo se deja escribir entero.
+    pub fn escribir64(&mut self, registro: u32, bajo: u32, alto: u32) -> Result<(), Fallo> {
+        self.escribir_ancho(registro, &[bajo, alto])
+    }
+
+    /// Hace que los registros se vean como los ve otra función.
+    pub fn fingir(&self, funcion: u32) {
+        let paso = r::PXP2_REG_PGL_PRETEND_FUNC_F1 - r::PXP2_REG_PGL_PRETEND_FUNC_F0;
+        let registro = r::PXP2_REG_PGL_PRETEND_FUNC_F0 + self.pf * paso;
+        self.escribir(registro, funcion);
+        self.leer(registro);
+    }
+
+    /// La tarjeta ya no contesta en el bus.
+    pub fn ausente(&self) -> bool {
+        self.leer(r::MISC_REG_CHIP_NUM) == u32::MAX
     }
 
     /// Pone los bits de `bits` en el registro.
@@ -254,7 +311,7 @@ impl Chip {
     }
 
     /// El buzón de esta función en la memoria compartida.
-    fn buzon(&self) -> u32 {
+    pub fn buzon(&self) -> u32 {
         let por_vn = if self.e1x() || self.cuatro_puertos { 2 } else { 1 };
         let n = self.puerto() + self.vn() * por_vn;
         self.shmem.wrapping_add(h::shmem_region__func_mb as u32 + n * h::MEDIDA_drv_func_mb as u32)
