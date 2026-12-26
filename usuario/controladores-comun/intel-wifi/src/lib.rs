@@ -16,6 +16,7 @@ extern crate alloc;
 pub mod chip;
 pub mod datos;
 pub mod reg;
+pub mod tasas;
 pub mod transporte;
 pub mod ucode;
 pub mod volcado;
@@ -29,12 +30,13 @@ mod ordenes;
 mod recibir;
 
 pub use chip::{Familia, Mac};
-pub use colas::{Ficha, Rasguno};
+pub use colas::{EnTramite, Ficha, Pedida, Rasguno, Reparto, Salida};
 pub use datos::{Arma, en8, en16, en32, en64, rebanada};
 pub use interrupcion::Causas;
 pub use recibir::Paq;
 pub use transporte::Transporte;
 pub use ucode::{Clase, Seccion, Ucode};
+pub use volcado::Tablas;
 
 /// El fabricante PCI de Intel.
 pub const INTEL: u16 = 0x8086;
