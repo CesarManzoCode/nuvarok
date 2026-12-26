@@ -42,6 +42,7 @@ members = [
     "usuario/cripto",
     "usuario/compresion",
     "usuario/impresion-formatos",
+    "usuario/impresion",
     "usuario/paquetes",
     "usuario/cifrado",
     "usuario/raid",
