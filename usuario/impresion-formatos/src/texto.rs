@@ -78,7 +78,7 @@ pub fn paginar(texto: &str, columnas: usize, filas: usize) -> Vec<Vec<String>> {
         for linea in hoja.lines() {
             let mut actual = String::new();
             let mut largo = 0;
-            let mut poner = |c: char, actual: &mut String, largo: &mut usize, pagina: &mut Vec<String>, paginas: &mut Vec<Vec<String>>| {
+            let poner = |c: char, actual: &mut String, largo: &mut usize, pagina: &mut Vec<String>, paginas: &mut Vec<Vec<String>>| {
                 if *largo >= columnas {
                     pagina.push(core::mem::take(actual));
                     *largo = 0;
