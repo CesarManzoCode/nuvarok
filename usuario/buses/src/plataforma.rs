@@ -307,6 +307,9 @@ struct Estado {
     control: Control,
     clientes: Vec<(u64, Canal)>,
     siguiente_cliente: u64,
+    /// Los contextos de acelerador abiertos: la conexión que lo creó, la parte
+    /// y el contexto. Solo ella lo usa, y se destruye cuando se va.
+    contextos: Vec<(u64, u32, u32)>,
     suscriptores: Vec<Buzon>,
     /// El último brillo visto de cada parte.
     brillos: Vec<(u32, u32)>,
@@ -388,6 +391,7 @@ impl Estado {
             control: Control::default(),
             clientes: Vec::new(),
             siguiente_cliente: CLAVE_CLIENTES,
+            contextos: Vec::new(),
             suscriptores: Vec::new(),
             brillos: Vec::new(),
             baterias: Vec::new(),
@@ -682,6 +686,7 @@ impl Estado {
         let numero = equipo.numero;
         rescate::quitar(numero);
         self.control.quitar(|id| id >> 16 == numero);
+        self.contextos.retain(|c| c.1 >> 16 != numero);
         self.brillos.retain(|b| b.0 >> 16 != numero);
         self.baterias.retain(|b| b.0 >> 16 != numero);
         self.cuidados.retain(|c| c.0 >> 16 != numero);
@@ -1017,6 +1022,7 @@ impl Estado {
                 Err(_) => {
                     let _ = self.puerto.cancelar_espera(clave);
                     self.clientes.remove(i);
+                    self.soltar_contextos(clave);
                     return;
                 }
             };
@@ -1029,7 +1035,7 @@ impl Estado {
             };
             let (id, datos, mut manijas) = (p.id, p.datos, p.manijas);
             let mut l = Lector::nuevo(&datos);
-            let resultado = self.peticion(&mut l, manijas.pop().filter(|m| m.tipo == Some(TipoObjeto::Canal)).map(|m| m.manija), &canal, id);
+            let resultado = self.peticion(clave, &mut l, manijas.pop().filter(|m| m.tipo == Some(TipoObjeto::Canal)).map(|m| m.manija), &canal, id);
             if let Some(r) = resultado {
                 contestar(&canal, id, r);
             }
@@ -1037,7 +1043,7 @@ impl Estado {
     }
 
     /// `None`: la contesta otro hilo.
-    fn peticion(&mut self, l: &mut Lector<'_>, adjunto: Option<Manija>, canal: &Canal, id: u32) -> Option<Result<Contenido, Fallo>> {
+    fn peticion(&mut self, clave: u64, l: &mut Lector<'_>, adjunto: Option<Manija>, canal: &Canal, id: u32) -> Option<Result<Contenido, Fallo>> {
         Some(match l.u32() {
             Ok(protocolo::operacion::LISTAR) => {
                 let mut e = Escritor::nuevo();
@@ -1054,6 +1060,7 @@ impl Estado {
                 let pedido = l.u32().and_then(|parte| Ok((parte, protocolo::leer_orden(l)?)));
                 match pedido {
                     Ok((parte, orden @ (Orden::Tpm(_) | Orden::Ipmi { .. }))) => return self.orden_larga(parte, orden, canal, id).err().map(Err),
+                    Ok((parte, Orden::Acelerador(o))) => self.acelerador(clave, parte, o).map(respuesta),
                     Ok((parte, orden)) => self.ordenar(parte, orden).map(respuesta),
                     Err(f) => Err(f),
                 }
@@ -1069,6 +1076,49 @@ impl Estado {
             Ok(n) => Err(Fallo::no_soportado(&format!("la operación {}", n))),
             Err(f) => Err(f),
         })
+    }
+
+    /// Una orden de acelerador de una conexión: solo sobre sus contextos.
+    fn acelerador(&mut self, clave: u64, parte: u32, orden: OrdenAcelerador) -> Result<Respuesta, Fallo> {
+        let contexto = match orden {
+            OrdenAcelerador::CrearContexto | OrdenAcelerador::CrearContextoColumnas { .. } => None,
+            OrdenAcelerador::DestruirContexto { contexto }
+            | OrdenAcelerador::Reservar { contexto, .. }
+            | OrdenAcelerador::ReservarEn { contexto, .. }
+            | OrdenAcelerador::Liberar { contexto, .. }
+            | OrdenAcelerador::CrearCola { contexto, .. }
+            | OrdenAcelerador::DestruirCola { contexto, .. }
+            | OrdenAcelerador::Enviar { contexto, .. }
+            | OrdenAcelerador::Cancelar { contexto, .. }
+            | OrdenAcelerador::ConfigurarUnidad { contexto, .. }
+            | OrdenAcelerador::Ejecutar { contexto, .. } => Some(contexto),
+        };
+        if let Some(c) = contexto
+            && !self.contextos.contains(&(clave, parte, c))
+        {
+            return Err(Fallo::nuevo(Causa::Rechazado, "ese contexto no es de esta conexión"));
+        }
+        let r = self.ordenar(parte, Orden::Acelerador(orden))?;
+        match (orden, &r) {
+            (OrdenAcelerador::CrearContexto | OrdenAcelerador::CrearContextoColumnas { .. }, Respuesta::Id(c)) => {
+                self.contextos.push((clave, parte, *c));
+            }
+            (OrdenAcelerador::DestruirContexto { contexto }, _) => self.contextos.retain(|x| *x != (clave, parte, contexto)),
+            _ => {}
+        }
+        Ok(r)
+    }
+
+    /// Destruye los contextos de una conexión que se fue.
+    fn soltar_contextos(&mut self, clave: u64) {
+        let suyos: Vec<(u32, u32)> = self.contextos.iter().filter(|c| c.0 == clave).map(|c| (c.1, c.2)).collect();
+        self.contextos.retain(|c| c.0 != clave);
+        for (parte, contexto) in suyos {
+            let orden = Orden::Acelerador(OrdenAcelerador::DestruirContexto { contexto });
+            if let Err(f) = self.ordenar(parte, orden) {
+                self.avisar_fallo(format!("al irse un cliente, su contexto {} no se destruyó: {}", contexto, f));
+            }
+        }
     }
 
     fn leer_curva(&mut self, l: &mut Lector<'_>) -> Result<(), Fallo> {
