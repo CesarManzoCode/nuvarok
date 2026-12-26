@@ -141,6 +141,14 @@ name = "comun"
 version = "0.1.0"
 
 [[package]]
+name = "comun-buses"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "configuracion"
 version = "0.1.0"
 dependencies = [
@@ -167,6 +175,159 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "ctl-buses-gpio-amd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-gpio-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-i2c-amd-mp2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-i2c-designware"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-i3c-dw"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-i3c-hci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-amd756"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-amd8111"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-asf"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-nvidia"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-piix4"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-sis"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-spi-amd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-spi-dw"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-spi-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-spi-intel-flash"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
 ]
 
 [[package]]
