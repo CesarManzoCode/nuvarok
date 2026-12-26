@@ -31,6 +31,7 @@ version = "0.1.0"
 dependencies = [
  "administrador",
  "biblioteca",
+ "buses",
  "comun",
  "controlador",
  "disco",
@@ -86,6 +87,18 @@ dependencies = [
  "compresion",
  "comun",
  "cripto",
+]
+
+[[package]]
+name = "buses"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "comun",
+ "controlador",
+ "red",
+ "usb4",
 ]
 
 [[package]]
@@ -163,6 +176,7 @@ dependencies = [
 name = "controlador"
 version = "0.1.0"
 dependencies = [
+ "administrador",
  "biblioteca",
  "cargador-dinamico",
  "comun",
@@ -367,11 +381,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-rtl8125"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek",
+]
+
+[[package]]
+name = "ctl-red-rtl8139"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek",
+]
+
+[[package]]
 name = "ctl-red-rtl8168"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+ "realtek",
+]
+
+[[package]]
+name = "ctl-thunderbolt-generico"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nhi",
+]
+
+[[package]]
+name = "ctl-thunderbolt-intel-discreto"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nhi",
+]
+
+[[package]]
+name = "ctl-thunderbolt-intel-integrado"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nhi",
 ]
 
 [[package]]
@@ -651,6 +711,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nhi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ntfs"
 version = "0.1.0"
 dependencies = [
@@ -707,6 +775,14 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -808,6 +884,15 @@ dependencies = [
 [[package]]
 name = "usb-pd"
 version = "0.1.0"
+
+[[package]]
+name = "usb4"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+]
 
 [[package]]
 name = "usuarios"

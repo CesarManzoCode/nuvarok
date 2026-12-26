@@ -273,6 +273,7 @@ impl ControladorRed for Ejemplo {
 - `ctl-thunderbolt-intel-discreto`, `ctl-thunderbolt-intel-integrado` y
   `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
   `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
+- `ctl-video-amdgpu`: la Radeon Cezanne (`1002:1638`): [ctl-video-amdgpu](ctl-video-amdgpu.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -287,10 +288,10 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `red`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás familias son un archivo con su
+- Tienen trait `red`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás familias son un archivo con su
   propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth; el de USB es de su servicio.
-- `disco`, `usb`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
+- `disco`, `usb` y `sonido` no cargan módulos: usan sus controladores de siempre.
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

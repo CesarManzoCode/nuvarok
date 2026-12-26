@@ -1,37 +1,42 @@
-//! Manejador de video de modo usuario para la gráfica Radeon integrada.
+//! El servicio `video`: las gráficas, por un módulo de `usuario/controladores/video`
+//! cada una; sin ninguno, la pantalla que dejó el firmware.
 //! Declaración: `docs/declaraciones/video.md`.
 //!
 //! # Mensaje inicial
 //! - `papel::CANAL` «video»: el canal de servicio (`protocolo`).
 //! - `papel::CANAL` «aparatos»: una conexión con el administrador de aparatos.
+//! - `papel::CANAL` «catalogo»: una conexión con el catálogo de controladores.
 //! - `papel::RECURSO` «pantalla» (`PantallaObtener`, `PantallaCambiar`) y
 //!   «memoria-fisica» (la sombra del BIOS de video).
-//! - `papel::PROGRAMA` `gpu-*.bin`: el microcódigo de la gráfica.
+//! - `papel::PROGRAMA` `gpu-*.bin`: el microcódigo de la gráfica Cezanne, para
+//!   arrancarla sin esperar al paquete con todo el firmware.
 //! - El recurso de energía (`biblioteca::energia`).
 
 #![no_std]
 
 extern crate alloc;
 
-pub mod base;
 pub mod cliente;
-pub mod dibujo;
-pub mod edid;
-pub mod infoframe;
-pub mod atom;
-pub mod aceleracion;
-pub mod gpu;
-pub mod audio;
-pub mod interfaz;
-pub mod pantalla;
 pub mod protocolo;
 mod servicio;
-pub mod tiempos;
+
+/// Lo que se le manda a dibujar a una gráfica.
+pub mod dibujo {
+    pub use controlador::familias::video::cuadro::*;
+    pub use controlador::familias::video::{FIN_CLIENTE, INICIO_CLIENTE};
+}
+
+/// Los tipos que comparten el servicio, sus módulos y sus clientes.
+pub mod interfaz {
+    pub use controlador::familias::video::{AudioMonitor, FormatoPixel, Modo, Motor, Superficie};
+    pub use pantalla::{Falla, R};
+}
+
+pub use pantalla::{edid, infoframe, tiempos};
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use administrador::EntradaAparato;
 use biblioteca as nv;
 use nv::interfaz::{TipoRecurso, papel};
 use nv::{Inicio, Memoria, Recurso};
@@ -49,13 +54,8 @@ pub const RECURSO_MEMORIA_FISICA: &str = "memoria-fisica";
 pub const RECURSOS: [(TipoRecurso, &str); 2] =
     [(TipoRecurso::Pantalla, RECURSO_PANTALLA), (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA_FISICA)];
 /// Nombre del microcódigo en el paquete de arranque: `gpu-<nombre>.bin`.
-const PREFIJO_MICROCODIGO: &str = "gpu-";
-const SUFIJO_MICROCODIGO: &str = ".bin";
-
-/// Qué aparatos maneja: la gráfica de AMD.
-pub fn usa(e: &EntradaAparato) -> bool {
-    e.clase == 0x03 && e.fabricante == base::aparato::AMD && !e.desconocido()
-}
+pub(crate) const PREFIJO_MICROCODIGO: &str = "gpu-";
+pub(crate) const SUFIJO_MICROCODIGO: &str = ".bin";
 
 /// Qué archivos del paquete de arranque necesita.
 pub fn usa_archivo(nombre: &str) -> bool {

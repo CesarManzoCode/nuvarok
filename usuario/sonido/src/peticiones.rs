@@ -368,7 +368,7 @@ impl Servicio {
         let ff = ctl.v4(d, conv, V4_LEER_FORMATO, 0).map(|v| format!("{:#x}", v)).unwrap_or_else(|f| format!("sin respuesta ({})", f.texto));
         texto.push_str(&format!(". Conversor {:#04x}: flujo y canal {} (se pidió etiqueta {}), formato {}", conv, lf, etiqueta, ff));
         if hdmi {
-            texto.push_str(". El reloj de muestras de un puerto HDMI/DP lo da el bloque de audio de la gráfica y lo programa el servicio de video (video::audio)");
+            texto.push_str(". El reloj de muestras de un puerto HDMI/DP lo da el bloque de audio de la gráfica y lo programa el servicio de video con el módulo de esa gráfica");
             if !presente {
                 texto.push_str(". ");
                 texto.push_str(crate::servicio::SIN_PRESENCIA);

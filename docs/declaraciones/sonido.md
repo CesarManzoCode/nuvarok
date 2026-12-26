@@ -16,7 +16,7 @@ zonas_protegidas:
   - ruta: usuario/sonido/src/mezcla.rs#mezclar
     huella: ""
     motivo: "La posición que ve cada cliente sale de las marcas (hasta dónde del anillo llega lo ya tomado de cada flujo) y la mezcla solo espera a un cliente atrasado mientras quedan más de 20 ms por sonar. Cambiarlo da posiciones que adelantan al altavoz, vacíos falsos o silencio en todos por uno."
-  - ruta: usuario/video/src/audio.rs#encender
+  - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs#encender
     huella: ""
     motivo: "Las muestras van silenciadas hasta que el reloj, el formateador y el extremo están programados, y la presencia del extremo se apaga antes de escribirlo y se enciende al final: es lo que hace que el códec avise con los datos completos."
   - ruta: usuario/sonido/src/ruta.rs#aplicar_volumen
@@ -50,7 +50,7 @@ no toca nada fuera de lo que el administrador le entrega.
 Reproduce y captura sonido: varios clientes a la vez, cada uno en su formato y
 con su volumen, por la salida que pidan o por la preferida del momento. Son dos
 partes: el servicio `sonido` (los controladores HD Audio y sus códecs) y
-`usuario/video/src/audio.rs`, que enciende en la gráfica el audio de la salida
+`usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs`, que enciende en la gráfica el audio de la salida
 HDMI o DisplayPort y que llama el servicio de [video](video.md)
 ([D-052](../decisiones/D-052.md)).
 
@@ -184,7 +184,7 @@ hacia abajo ni HBR, y el infoframe lo arma la gráfica. Con presencia y sin
 descriptores se supone el audio básico (PCM estéreo, 32, 44,1 y 48 kHz, 16
 bits) y el aviso lo dice.
 
-**En la gráfica** (`usuario/video/src/audio.rs`, DCN 2.1):
+**En la gráfica** (`usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs`, DCN 2.1):
 `audio::encender(regs, salida, monitor)` para una salida que ya muestra su
 modo: reloj de muestras sacado del reloj de píxel (HDMI) o de la referencia de
 DisplayPort; formateador de audio del codificador, con N y CTS de la tabla de
@@ -317,7 +317,7 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
 - `mezcla.rs#mezclar`: las marcas de posición y cuándo se deja de esperar.
 - `ruta.rs#aplicar_volumen`: el tope de 0 dB.
 - `memoria_dma.rs#vaciar_cache`: la coherencia de la caché con el DMA.
-- `video/src/audio.rs#encender`: silenciar, programar, presencia y sonar, en ese
+- `dcn/v2_1/audio.rs#encender` del módulo: silenciar, programar, presencia y sonar, en ese
   orden; lo que se escribe a un registro compartido conserva los bits ajenos.
 - Las disposiciones de `Peticion`, `Respuesta`, `Salida`, `Entrada` y
   `EventoSalida` (tamaños comprobados al compilar): las comparten el servicio y

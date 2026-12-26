@@ -55,6 +55,7 @@ use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::buses::Buses;
 use controlador::familias::red::Red;
+use controlador::familias::video::Video;
 use controlador::modulo::Familia;
 use nv::interfaz::TipoRecurso;
 use nv::sinc::Mutex;
@@ -273,8 +274,8 @@ pub static MANEJADORES: [Manejador; 6] = [
         nombre: video::NOMBRE_CANAL,
         archivo: "video.elf",
         canal_administrador: video::NOMBRE_CANAL_APARATOS,
-        usa: video::usa,
-        familias: &[],
+        usa: ninguno,
+        familias: &[Video::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &video::RECURSOS,
@@ -342,7 +343,7 @@ fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Propios, e
     match administrador {
         Some(a) => {
             let entregas = video::Entregas { recursos: enlaces.recursos, archivos: enlaces.archivos };
-            video::servir(canal, a, entregas)
+            video::servir(canal, a, enlaces.catalogo, entregas)
         }
         None => sin_administrador("video"),
     }
