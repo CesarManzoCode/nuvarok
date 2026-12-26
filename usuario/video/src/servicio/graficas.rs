@@ -28,7 +28,7 @@ use super::heredada::Heredada;
 use super::{BASE_CONTROLADOR, BASE_RETIRO, CLAVE_APARATOS, CLAVE_LISTOS, POR_APARATO, Servicio};
 use crate::protocolo::evento;
 use crate::protocolo::varias::{HEREDADA, estado_grafica};
-use crate::{PREFIJO_MICROCODIGO, RECURSO_MEMORIA_FISICA, SUFIJO_MICROCODIGO};
+use crate::{PREFIJO_MICROCODIGO, PUERTOS_DEL_MODULO, RECURSO_MEMORIA_FISICA, SUFIJO_MICROCODIGO};
 
 /// Los módulos cargados en este proceso.
 pub static MODULOS: Modulos = Modulos::nuevos();
@@ -93,6 +93,11 @@ fn fijar_nivel(a: &Aparato, nivel: u64) -> Result<(), Fallo> {
         return Err(Fallo::protocolo(format!("se pidió el estado de energía D{} y quedó en D{}", nivel, quedo)));
     }
     Ok(())
+}
+
+/// Una función PCI compatible con VGA (clase 03, subclase 00).
+fn es_vga(e: &EntradaAparato) -> bool {
+    e.es_pci() && (e.clase, e.subclase) == (0x03, 0x00)
 }
 
 /// El firmware: primero lo que vino con el mensaje inicial, que no espera a
@@ -467,7 +472,7 @@ impl Servicio {
                         intentos: 0,
                         proximo: None,
                     });
-                    self.tomar_grafica(self.graficas.len() - 1, e.identidad());
+                    self.tomar_grafica(self.graficas.len() - 1, e.identidad(), es_vga(e));
                 }
                 // Sin contestación no se sabe de ninguna: se vuelve a preguntar.
                 Err(f) => {
@@ -482,7 +487,7 @@ impl Servicio {
     }
 
     /// Pide el aparato y arranca su módulo en otro hilo.
-    fn tomar_grafica(&mut self, i: usize, identidad: Identidad) {
+    fn tomar_grafica(&mut self, i: usize, identidad: Identidad, vga: bool) {
         let Some(catalogo) = self.catalogo.clone() else { return };
         let g = &self.graficas[i];
         let (id, nombre, candidato) = (g.id, g.aparato.clone(), g.candidato.clone());
@@ -495,6 +500,11 @@ impl Servicio {
             if let Some(r) = &self.memoria_fisica {
                 let copia = r.duplicar_igual().con("ManijaDuplicar de la memoria física")?;
                 recursos.push((String::from(RECURSO_MEMORIA_FISICA), Recurso::desde_manija(copia)));
+            }
+            // Los puertos fijos son de las compatibles con VGA: solo ellas los atienden.
+            if let Some(r) = self.puertos.as_ref().filter(|_| vga) {
+                let copia = r.duplicar_igual().con("ManijaDuplicar de los puertos de E/S")?;
+                recursos.push((String::from(PUERTOS_DEL_MODULO), Recurso::desde_manija(copia)));
             }
             let fuente = Fuente { archivos: self.archivos.clone(), catalogo: catalogo.clone() };
             let listos = Arc::clone(&self.listos);
@@ -886,7 +896,7 @@ impl Servicio {
             };
             // Si no está, `REGRESO` dirá cuándo vuelve.
             if let Some(e) = entrada {
-                self.tomar_grafica(i, e.identidad());
+                self.tomar_grafica(i, e.identidad(), es_vga(&e));
             }
         }
     }

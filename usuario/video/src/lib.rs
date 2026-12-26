@@ -57,9 +57,17 @@ pub const NOMBRE_CANAL_APARATOS: &str = "aparatos";
 /// Nombres de los recursos en el mensaje inicial.
 pub const RECURSO_PANTALLA: &str = "pantalla";
 pub const RECURSO_MEMORIA_FISICA: &str = "memoria-fisica";
+/// Los puertos de E/S. No se llama como el de `buses`: en un `anfitrion` los
+/// recursos se reparten por su nombre.
+pub const RECURSO_PUERTOS: &str = "puertos-video";
+/// Cómo le llegan a un módulo en `Contexto::recursos`.
+pub const PUERTOS_DEL_MODULO: &str = "puertos";
 /// Los recursos que pide el manejador además del de energía.
-pub const RECURSOS: [(TipoRecurso, &str); 2] =
-    [(TipoRecurso::Pantalla, RECURSO_PANTALLA), (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA_FISICA)];
+pub const RECURSOS: [(TipoRecurso, &str); 3] = [
+    (TipoRecurso::Pantalla, RECURSO_PANTALLA),
+    (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA_FISICA),
+    (TipoRecurso::PuertosEs, RECURSO_PUERTOS),
+];
 /// Nombre del microcódigo en el paquete de arranque: `gpu-<nombre>.bin`.
 pub(crate) const PREFIJO_MICROCODIGO: &str = "gpu-";
 pub(crate) const SUFIJO_MICROCODIGO: &str = ".bin";

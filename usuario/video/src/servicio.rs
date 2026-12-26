@@ -40,7 +40,7 @@ use self::salida::{Salida, Superficie};
 use self::varias::Puesta;
 use crate::protocolo::varias::{EventoPantalla, HEREDADA};
 use crate::protocolo::{EventoVideo, evento};
-use crate::{Entregas, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA};
+use crate::{Entregas, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA, RECURSO_PUERTOS};
 
 const CLAVE_ENERGIA: u64 = 0;
 /// Una gráfica terminó de arrancar.
@@ -98,6 +98,8 @@ pub(crate) struct Servicio {
     avisos_aparatos: Option<Suscripcion>,
     catalogo: Option<Arc<Catalogo>>,
     memoria_fisica: Option<Recurso>,
+    /// Los puertos de E/S, para las VGA.
+    puertos: Option<Recurso>,
     archivos: Arc<Vec<(String, Memoria)>>,
     principal: Option<Activo>,
     graficas: Vec<Grafica>,
@@ -152,10 +154,12 @@ impl Servicio {
         let puerto = Puerto::crear()?;
         let mut recurso_pantalla = None;
         let mut memoria_fisica = None;
+        let mut puertos = None;
         for (nombre, recurso) in entregas.recursos {
             match nombre.as_str() {
                 RECURSO_PANTALLA => recurso_pantalla = Some(recurso),
                 RECURSO_MEMORIA_FISICA => memoria_fisica = Some(recurso),
+                RECURSO_PUERTOS => puertos = Some(recurso),
                 _ => eprintln!("video: recurso inicial desconocido «{}»", nombre),
             }
         }
@@ -167,6 +171,7 @@ impl Servicio {
             avisos_aparatos: None,
             catalogo,
             memoria_fisica,
+            puertos,
             archivos: Arc::new(entregas.archivos),
             principal: None,
             graficas: Vec::new(),
