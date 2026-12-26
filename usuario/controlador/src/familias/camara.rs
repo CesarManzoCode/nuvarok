@@ -49,6 +49,8 @@ pub enum OrdenBayer {
     Grbg,
     Gbrg,
     Bggr,
+    /// Un sensor sin filtro de color (infrarrojo).
+    Mono,
 }
 
 /// Cómo van en memoria las muestras de un sensor.

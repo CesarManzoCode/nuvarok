@@ -119,6 +119,7 @@ pub fn escribir_formato(e: &mut Escritor, f: Formato) {
                 OrdenBayer::Grbg => 1,
                 OrdenBayer::Gbrg => 2,
                 OrdenBayer::Bggr => 3,
+                OrdenBayer::Mono => 4,
             };
             let p = match empaquetado {
                 Empaquetado::Suelto => 0,
@@ -155,6 +156,7 @@ pub fn leer_formato(l: &mut Lector<'_>) -> Result<Formato, Fallo> {
                 0 => OrdenBayer::Rggb,
                 1 => OrdenBayer::Grbg,
                 2 => OrdenBayer::Gbrg,
+                4 => OrdenBayer::Mono,
                 _ => OrdenBayer::Bggr,
             },
             bits: (extra >> 8) as u8,

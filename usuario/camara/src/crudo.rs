@@ -139,6 +139,8 @@ fn colores(orden: OrdenBayer) -> [usize; 4] {
         OrdenBayer::Grbg => [1, 0, 2, 1],
         OrdenBayer::Gbrg => [1, 2, 0, 1],
         OrdenBayer::Bggr => [2, 1, 1, 0],
+        // Sin color: no se usa.
+        OrdenBayer::Mono => [1, 1, 1, 1],
     }
 }
 
@@ -169,6 +171,7 @@ pub fn revelar(
     let escala = |v: u16| ((i32::from(v) - negro).clamp(0, tope) as u32) * 4095 / tope as u32;
     let en = |x: usize, y: usize| escala(m[y * ancho + x]);
     let color = colores(orden);
+    let mono = orden == OrdenBayer::Mono;
     let salida = |c: usize, v: u32| ajustes.curva[((v.saturating_mul(ajustes.ganancias[c])) >> 8).min(4095) as usize];
 
     let mut suma = [0u64; 3];
@@ -182,9 +185,14 @@ pub fn revelar(
             for (i, &v) in cuadro.iter().enumerate() {
                 c[color[i]] += v;
             }
-            suma[0] += u64::from(c[0]);
-            suma[1] += u64::from(c[1] / 2);
-            suma[2] += u64::from(c[2]);
+            if mono {
+                let v = u64::from(cuadro.iter().sum::<u32>() / 4);
+                suma = [suma[0] + v, suma[1] + v, suma[2] + v];
+            } else {
+                suma[0] += u64::from(c[0]);
+                suma[1] += u64::from(c[1] / 2);
+                suma[2] += u64::from(c[2]);
+            }
             cuenta += 1;
         }
     }
@@ -210,6 +218,11 @@ pub fn revelar(
                     c[color[i]] += v;
                 }
                 c[1] /= 2;
+                if mono {
+                    c = [cuadro.iter().sum::<u32>() / 4; 3];
+                }
+            } else if mono {
+                c = [en(x, y); 3];
             } else {
                 // Bilineal: el color propio y el promedio de los vecinos de los otros dos.
                 let (xm, xp) = (if x == 0 { 1 } else { x - 1 }, if x + 1 >= w { x - 1 } else { x + 1 });
