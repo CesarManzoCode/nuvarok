@@ -53,6 +53,13 @@ pub trait Perfil: Send {
         Ok(())
     }
 
+    /// Lo que el códec exige antes de que se le devuelva la energía al
+    /// reanudar.
+    fn antes_de_reanudar(&mut self, bus: &Bus) -> Result<(), Fallo> {
+        let _ = bus;
+        Ok(())
+    }
+
     /// Antes de dormir: apagar amplificadores sin chasquido.
     fn apagar(&mut self, bus: &Bus, codec: &Codec, puntos: &Salidas) -> Result<(), Fallo> {
         let _ = (bus, codec, puntos);
@@ -305,6 +312,8 @@ impl<P: Perfil> Comun for CodecFabricante<P> {
     }
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        let previo = self.perfil.antes_de_reanudar(self.generico.bus());
+        self.anotar("antes de reanudar", previo);
         let r = self.generico.reanudar()?;
         self.arrancar();
         Ok(r)
