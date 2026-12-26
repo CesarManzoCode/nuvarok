@@ -168,7 +168,7 @@ impl Anillo {
                 let ancho = if self.formato.bits == 16 { TDM_ANCHO_16 } else { TDM_ANCHO_32 };
                 r.cambiar32(i.marcha(self.sentido), TDM_ANCHO | TDM_MODO, ancho);
                 if acp.chip.acp_amo() {
-                    let reloj = enlace::reloj(&acp.chip, self.formato.frecuencia, self.formato.bits.min(32)).ok_or_else(|| {
+                    let reloj = enlace::reloj(&acp.chip, self.formato.frecuencia, if self.formato.bits == 16 { 16 } else { 32 }).ok_or_else(|| {
                         Fallo::nuevo(Causa::NoSoportado, format!("no hay divisor para {} Hz de {} bits", self.formato.frecuencia, self.formato.bits))
                     })?;
                     r.escribir32(i.mstrclkgen(), reloj);
