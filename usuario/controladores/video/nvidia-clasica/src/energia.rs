@@ -75,19 +75,20 @@ impl Ventilador {
         }
     }
 
-    /// Divisor y ciclo en uso.
+    /// Divisor y ciclo en uso; (0, 0) si la línea no está sacando el PWM.
     fn leer(self, regs: &Registros) -> (u32, u32) {
         let (d, c) = self.registros();
-        (regs.leer32(d) & 0x1fff_ffff, regs.leer32(c) & 0x1fff_ffff)
+        let mascara = match self.generador {
+            2 => 0x1fff,
+            _ if regs.leer32(0x00_d610 + usize::from(self.linea) * 4) & 0x40 == 0 => return (0, 0),
+            _ => 0x1fff_ffff,
+        };
+        (regs.leer32(d) & mascara, regs.leer32(c) & mascara)
     }
 
     /// El porcentaje de ciclo, de 0 a 100.
     pub fn ciclo(self, regs: &Registros) -> Option<u32> {
         let (divisor, ciclo) = self.leer(regs);
-        let (divisor, ciclo) = match self.generador {
-            2 => (divisor & 0x1fff, ciclo & 0x1fff),
-            _ => (divisor, ciclo),
-        };
         if divisor == 0 {
             return None;
         }
