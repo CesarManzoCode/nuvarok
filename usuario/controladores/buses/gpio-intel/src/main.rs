@@ -10,6 +10,7 @@ mod byt;
 mod chv;
 mod lpt;
 mod pch;
+mod plataforma;
 mod tablas;
 
 use alloc::boxed::Box;
@@ -34,6 +35,7 @@ controlador::modulo! {
         Regla::acpi("INTC1057"), Regla::acpi("INTC1085"), Regla::acpi("INTC105E"), Regla::acpi("INTC1083"),
         Regla::acpi("INTC1082"), Regla::acpi("INTC1084"), Regla::acpi("INTC1020"), Regla::acpi("INT34C4"),
         Regla::acpi("INT3536"), Regla::acpi("INTC1071"), Regla::acpi("INTC3001"), Regla::acpi("INTC3000"),
+        Regla::acpi("INTC105F"),
     ],
     firmware: &[],
     iniciar: iniciar,
@@ -66,6 +68,10 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
         }
         "INT33C7" | "INT3437" => {
             let pines = lpt::LynxPoint::iniciar(&*acpi)?;
+            armar(nombre, pines, acpi, &avisos, estado)
+        }
+        "INTC105F" => {
+            let pines = plataforma::iniciar(&*acpi, &estado)?;
             armar(nombre, pines, acpi, &avisos, estado)
         }
         _ => {

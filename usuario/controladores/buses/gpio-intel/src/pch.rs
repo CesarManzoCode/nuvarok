@@ -121,9 +121,14 @@ impl Pch {
                 Fallo::nuevo(Causa::NoSoportado, format!("GPIO {}: no se conoce la comunidad con _UID «{}»", hid, uid))
             })?,
         };
+        Pch::montar(acpi, estado, juego.nombre, juego.comunidades)
+    }
+
+    /// Mapea las comunidades descritas en `mapas`.
+    pub fn montar(acpi: &dyn AparatoAcpi, estado: &Estado, nombre: &'static str, mapas: &'static [Comunidad]) -> Result<Pch, Fallo> {
         let mut comunidades = Vec::new();
         let mut cantidad = 0u32;
-        for mapa in juego.comunidades {
+        for mapa in mapas {
             let regs = comun_buses::acpi::registros(acpi, usize::from(mapa.barra), 0x400)?;
             let revision = regs.leer32(REVID);
             if revision == u32::MAX {
@@ -144,7 +149,7 @@ impl Pch {
             estado.anotar(format!("comunidad en el recurso {}: revisión {:#x}, PADBAR {:#x}", mapa.barra, revision, pads));
             comunidades.push(Instancia { mapa, regs, pads, anchura, propietario_por_pad: revision >= 0x110 });
         }
-        Ok(Pch { nombre: juego.nombre, comunidades, cantidad })
+        Ok(Pch { nombre, comunidades, cantidad })
     }
 
     fn lugar(&self, linea: u32) -> Result<Lugar, Fallo> {
