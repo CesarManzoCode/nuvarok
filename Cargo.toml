@@ -92,6 +92,7 @@ members = [
     "usuario/udf",
     "usuario/cinta",
     "usuario/controladores-comun/lsi",
+    "usuario/controladores-comun/rednube",
 ]
 
 [workspace.package]
