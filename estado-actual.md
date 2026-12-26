@@ -479,7 +479,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] USB: OHCI
   - [ ] USB: UHCI
   - [ ] USB: particularidades de xHCI por fabricante
-  - [ ] USB-C: UCSI y Power Delivery
+  - [~] USB-C: UCSI, Power Delivery y controladores de puerto; falta ANX74xx (sin documentación de sus registros) ([usbc](docs/declaraciones/usbc.md))
   - [ ] USB4 y Thunderbolt 3, 4 y 5 con túneles
   - [ ] I2C y SMBus de Intel y AMD
   - [ ] SPI de Intel y AMD

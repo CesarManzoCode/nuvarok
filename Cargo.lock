@@ -178,6 +178,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-usbc-ccgx"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ucsi",
+]
+
+[[package]]
+name = "ctl-usbc-fusb302"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tcpc",
+ "usb-pd",
+]
+
+[[package]]
+name = "ctl-usbc-rt1711h"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tcpc",
+]
+
+[[package]]
+name = "ctl-usbc-tcpci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tcpc",
+]
+
+[[package]]
+name = "ctl-usbc-tps6598x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-pd",
+]
+
+[[package]]
+name = "ctl-usbc-ucsi-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ucsi",
+]
+
+[[package]]
 name = "depuracion-red"
 version = "0.1.0"
 dependencies = [
@@ -474,6 +529,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tcpc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-pd",
+]
+
+[[package]]
 name = "teclado"
 version = "0.1.0"
 dependencies = [
@@ -481,6 +545,14 @@ dependencies = [
  "comun",
  "entorno",
  "usb",
+]
+
+[[package]]
+name = "ucsi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -492,6 +564,10 @@ dependencies = [
  "comun",
  "red",
 ]
+
+[[package]]
+name = "usb-pd"
+version = "0.1.0"
 
 [[package]]
 name = "usuarios"

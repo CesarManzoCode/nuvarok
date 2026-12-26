@@ -25,6 +25,10 @@ members = [
     "usuario/catalogo",
     # Los módulos de controlador: usuario/controladores/<familia>/<nombre>.
     "usuario/controladores/*/*",
+    # Lo que comparten varios módulos de una familia.
+    "usuario/usb-pd",
+    "usuario/controladores-comun/tcpc",
+    "usuario/controladores-comun/ucsi",
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",
