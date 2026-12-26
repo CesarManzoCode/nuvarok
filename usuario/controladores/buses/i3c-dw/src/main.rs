@@ -13,6 +13,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::manija::Interrupcion;
 use comun_buses::Estado;
 use comun_buses::espera::Plazo;
 use comun_buses::i3c::{self, Aparato, BusI3c, Destino, Maestro};
@@ -37,6 +38,7 @@ const DIRECCION_PROPIA: usize = 0x04;
 const ORDENES: usize = 0x0c;
 const RESPUESTAS: usize = 0x10;
 const DATOS: usize = 0x14;
+const PUERTO_IBI: usize = 0x18;
 const UMBRAL_COLAS: usize = 0x1c;
 const RECHAZAR_MAESTRO: usize = 0x2c;
 const RECHAZAR_IBI: usize = 0x30;
@@ -66,7 +68,11 @@ const PARADA: u32 = 1 << 30;
 const LEER: u32 = 1 << 28;
 const CON_RESPUESTA: u32 = 1 << 26;
 const CON_CCC: u32 = 1 << 15;
+const DAT_IBI_CON_DATOS: u32 = 1 << 12;
 const DAT_SIN_IBI: u32 = 1 << 13;
+const HAY_IBI: u32 = 1 << 2;
+/// El aviso de la interrupción del controlador.
+const AVISO_IRQ: u32 = 1;
 const DAT_I2C: u32 = 1 << 31;
 
 /// Reloj que entra al bloque en AMD.
@@ -82,6 +88,11 @@ struct Dw {
     ordenes: usize,
     /// Palabras de la FIFO de datos.
     fifo: usize,
+    /// Si la cola de interrupciones en banda trae datos (`IC_HAS_IBI_DATA`).
+    cola_con_datos: bool,
+    con_irq: bool,
+    /// Las direcciones que se rechazan, un bit por cubo de direcciones.
+    rechazadas: u32,
 }
 
 impl Dw {
@@ -100,7 +111,7 @@ impl Dw {
         if dat == 0 || dat % 4 != 0 || dat + entradas * 4 > regs.largo() || entradas < 2 || ordenes == 0 || fifo == 0 {
             return Err(Fallo::protocolo(format!("I3C DesignWare: DAT {:#x} x {}, colas {}/{}", dat, entradas, ordenes, fifo)));
         }
-        Ok(Dw { regs, dat, entradas, ordenes, fifo })
+        Ok(Dw { regs, dat, entradas, ordenes, fifo, cola_con_datos: false, con_irq: false, rechazadas: u32::MAX })
     }
 
     fn poner_dat(&self, n: usize, valor: u32) {
@@ -209,7 +220,12 @@ impl Maestro for Dw {
         self.regs.escribir32(AVISOS_HABILITAR, 0xffff_ffff);
         // Una respuesta basta para avisar.
         self.regs.cambiar32(UMBRAL_COLAS, 0xff << 8, 0);
-        self.regs.escribir32(RECHAZAR_IBI, 0xffff_ffff);
+        self.regs.cambiar32(UMBRAL_COLAS, 0x1f << 16, 2 << 16);
+        self.cola_con_datos = self.regs.leer32(UMBRAL_COLAS) & 0x1f << 16 != 0;
+        // Cada interrupción en banda avisa, con trozos de hasta 31 palabras.
+        self.regs.cambiar32(UMBRAL_COLAS, 0xff << 24 | 0x1f << 16, 31 << 16);
+        self.rechazadas = u32::MAX;
+        self.regs.escribir32(RECHAZAR_IBI, self.rechazadas);
         self.regs.escribir32(RECHAZAR_MAESTRO, 0xffff_ffff);
         for n in 0..self.entradas {
             self.poner_dat(n, 0);
@@ -290,6 +306,64 @@ impl Maestro for Dw {
         Ok(())
     }
 
+    fn ibi(&mut self, indice: usize, direccion: u8, si: bool, con_datos: bool, plazo: &Plazo) -> Result<(), Fallo> {
+        if si && !self.con_irq {
+            return Err(Fallo::no_soportado("interrupciones en banda sin la interrupción del controlador"));
+        }
+        let base = (u32::from(direccion) | u32::from(i3c::paridad(direccion)) << 7) << 16;
+        // El rechazo va por cubos: la suma de los 5 bits bajos y los 2 altos.
+        let cubo = 1u32 << ((u32::from(direccion & 0x1f) + u32::from(direccion >> 5 & 3)) % 32);
+        if si {
+            let datos = if con_datos { DAT_IBI_CON_DATOS } else { 0 };
+            self.poner_dat(indice, base | datos);
+            self.rechazadas &= !cubo;
+            self.regs.escribir32(RECHAZAR_IBI, self.rechazadas);
+            self.regs.cambiar32(AVISOS_SENAL, 0, HAY_IBI);
+        }
+        let ccc = if si { i3c::CCC_ENEC_A_UNO } else { i3c::CCC_DISEC_A_UNO };
+        self.regs.escribir32(DATOS, u32::from(i3c::EVENTO_IBI));
+        self.regs.escribir32(ORDENES, ARGUMENTO | 1 << 16);
+        self.regs
+            .escribir32(ORDENES, u32::from(ccc) << 7 | CON_CCC | (indice as u32) << 16 | CON_RESPUESTA | PARADA);
+        let r = match self.respuesta(plazo) {
+            Ok((0, _)) => Ok(()),
+            Ok((error, _)) => {
+                self.recomponer();
+                Err(Fallo::protocolo(format!("la orden común {:#04x} falló con el error {}", ccc, error)))
+            }
+            Err(f) => {
+                self.recomponer();
+                Err(f)
+            }
+        };
+        if !si || r.is_err() {
+            self.poner_dat(indice, base | DAT_SIN_IBI);
+            self.rechazadas |= cubo;
+            self.regs.escribir32(RECHAZAR_IBI, self.rechazadas);
+        }
+        r
+    }
+
+    fn recoger_ibi(&mut self, llegadas: &mut Vec<(u8, Vec<u8>)>) {
+        let niveles = self.regs.leer32(NIVEL_COLAS);
+        let cuantas = if self.cola_con_datos { niveles >> 24 & 0x1f } else { niveles >> 16 & 0xff };
+        for _ in 0..cuantas {
+            let estado = self.regs.leer32(PUERTO_IBI);
+            let id = (estado >> 8 & 0xff) as u8;
+            let largo = (estado & 0xff) as usize;
+            let mut datos = Vec::with_capacity(largo);
+            for _ in 0..largo.div_ceil(4) {
+                datos.extend_from_slice(&self.regs.leer32(PUERTO_IBI).to_le_bytes());
+            }
+            datos.truncate(largo);
+            // De un aparato: con el bit de lectura y fuera de la dirección de
+            // conexión en caliente.
+            if id & 1 != 0 && id >> 1 != 0x02 {
+                llegadas.push((id >> 1, datos));
+            }
+        }
+    }
+
     fn apagar(&mut self) {
         self.regs.cambiar32(CONTROL, ENCENDIDO, 0);
         let _ = espera::hasta(100_000, || self.regs.leer32(CONTROL) & ENCENDIDO == 0);
@@ -300,18 +374,28 @@ struct Modulo {
     bus: Arc<BusI3c<Dw>>,
     acpi: Box<dyn AparatoAcpi>,
     estado: Arc<Estado>,
+    irq: Option<Interrupcion>,
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
-    let Contexto { aparato, nombre, .. } = contexto;
+    let Contexto { aparato, nombre, avisos, .. } = contexto;
     let acpi = aparato.acpi()?;
     let estado = Arc::new(Estado::default());
     if let Err(f) = acpi.fijar_energia(0) {
         estado.anotar(format!("_PS0: {}", f));
     }
     let regs = comun_buses::acpi::registros(&*acpi, 0, BUS_LIBRE + 4)?;
-    let bus = Arc::new(BusI3c::nuevo(nombre, Dw::nuevo(regs)?, estado.clone())?);
-    Ok(Box::new(Modulo { bus, acpi, estado }))
+    let irq = match acpi.interrupcion(0).and_then(|irq| avisos.vincular(AVISO_IRQ, &irq).map(|()| irq)) {
+        Ok(irq) => Some(irq),
+        Err(f) => {
+            estado.anotar(format!("sin interrupción (y sin las que van en banda): {}", f));
+            None
+        }
+    };
+    let mut dw = Dw::nuevo(regs)?;
+    dw.con_irq = irq.is_some();
+    let bus = Arc::new(BusI3c::nuevo(nombre, dw, estado.clone())?);
+    Ok(Box::new(Modulo { bus, acpi, estado, irq }))
 }
 
 impl Drop for Modulo {
@@ -359,7 +443,13 @@ impl ControladorBuses for Modulo {
         alloc::vec![(String::from("0"), Ofrecido::I2c(self.bus.clone()))]
     }
 
-    fn atender(&mut self, _numero: u32, _paquete: &Paquete) -> Vec<CambioBus> {
+    fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<CambioBus> {
+        if numero == AVISO_IRQ {
+            self.bus.atender();
+            if let Some(Err(e)) = self.irq.as_ref().map(Interrupcion::confirmar) {
+                self.estado.anotar(format!("InterrupcionConfirmar: {}", e.nombre()));
+            }
+        }
         Vec::new()
     }
 

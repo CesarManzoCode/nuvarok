@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use crate::avisos::Avisos;
 use crate::buses::acpi::AparatoAcpi;
+use crate::buses::i3c::BusI3c;
 use crate::fallo::{Causa, Fallo};
 
 /// Un tramo de una transacción: entre uno y otro hay un inicio repetido, y la
@@ -16,6 +17,10 @@ pub enum Tramo<'a> {
 
 /// Lo que implementa un controlador de I²C o de SMBus.
 pub trait BusI2c: Send + Sync {
+    /// Lo de I3C, si este bus lo es.
+    fn como_i3c(&self) -> Option<&dyn BusI3c> {
+        None
+    }
     fn nombre(&self) -> String;
     /// La velocidad más alta que admite, en Hz.
     fn velocidad_maxima(&self) -> u32;

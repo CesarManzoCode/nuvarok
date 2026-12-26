@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 
 use biblioteca::Aparato as Pci;
 use biblioteca::interfaz::Paquete;
+use biblioteca::manija::Interrupcion;
 use comun_buses::Estado;
 use comun_buses::espera::Plazo;
 use comun_buses::i3c::{self, Aparato, BusI3c, Destino, Maestro};
@@ -23,9 +24,10 @@ use controlador::buses::i2c::Tramo;
 use controlador::espera;
 use controlador::familias::buses::{Buses, CambioBus, ControladorBuses, Ofrecido};
 use controlador::familias::{Comun, Reanudacion};
+use controlador::pci::Vectores;
 use controlador::modulo::AparatoModulo;
 use controlador::pci::{Capacidades, Registros};
-use controlador::{Causa, Con, Contexto, Fallo, Regla};
+use controlador::{Avisos, Causa, Con, Contexto, Fallo, Regla};
 
 controlador::modulo! {
     nombre: "ctl-buses-i3c-hci",
@@ -65,6 +67,16 @@ const COLAS: u32 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 5;
 const ORDENES: usize = 0x00;
 const RESPUESTAS: usize = 0x04;
 const DATOS: usize = 0x08;
+const PUERTO_IBI: usize = 0x0c;
+const UMBRALES: usize = 0x10;
+const COLA_ALTERNA: usize = 0x1c;
+const HAY_IBI: u32 = 1 << 2;
+const IBI_ERROR: u32 = 1 << 30;
+const IBI_ULTIMO: u32 = 1 << 24;
+/// El aviso de la interrupción del controlador.
+const AVISO_IRQ: u32 = 1;
+/// Lo más que se junta de una interrupción en banda.
+const IBI_MAXIMO: usize = 4096;
 const TAMANOS: usize = 0x18;
 const PIO_ESTADO: usize = 0x20;
 const PIO_HABILITAR: usize = 0x24;
@@ -80,8 +92,10 @@ const ORDEN_DIRECCIONES: u32 = 2;
 const CON_RESPUESTA: u32 = 1 << 30;
 const CON_PARADA: u32 = 1 << 31;
 const LEER: u32 = 1 << 29;
+const MODO_HDR_DDR: u32 = 6;
 const CON_CCC: u32 = 1 << 15;
 
+const DAT_IBI_CON_DATOS: u32 = 1 << 12;
 const DAT_SIN_IBI: u32 = 1 << 13;
 const DAT_SIN_MAESTRO: u32 = 1 << 14;
 const DAT_I2C: u32 = 1 << 31;
@@ -101,6 +115,12 @@ struct Hci {
     /// Palabras de las FIFO de datos.
     fifo: usize,
     version: u32,
+    con_hdr_ddr: bool,
+    /// Si hay una interrupción por la que enterarse de las que van en banda.
+    con_irq: bool,
+    /// Una interrupción en banda a medio recibir.
+    parcial: Option<(u8, Vec<u8>)>,
+    ibi_pedidas: bool,
 }
 
 impl Hci {
@@ -132,7 +152,8 @@ impl Hci {
         if ordenes == 0 {
             return Err(Fallo::protocolo("la cola de órdenes dice tener 0 entradas"));
         }
-        Ok(Hci { regs, pio, dat, entradas, dct, ordenes, fifo, version })
+        let con_hdr_ddr = regs.leer32(CAPACIDADES) & 1 << 6 != 0;
+        Ok(Hci { regs, pio, dat, entradas, dct, ordenes, fifo, version, con_hdr_ddr, con_irq: false, parcial: None, ibi_pedidas: false })
     }
 
     fn poner_dat(&self, n: usize, valor: u32) {
@@ -224,55 +245,9 @@ impl Hci {
         }
         Ok(aparatos)
     }
-}
 
-impl Maestro for Hci {
-    fn tramo_maximo(&self) -> usize {
-        (self.fifo * 4).min(0xffff)
-    }
-
-    fn tramos_maximos(&self) -> usize {
-        self.ordenes.min(8)
-    }
-
-    fn iniciar(&mut self) -> Result<Vec<Aparato>, Fallo> {
-        let plazo = Plazo::ms(500);
-        let quieto = espera::hasta(10_000, || self.regs.leer32(REINICIO) & 1 == 0);
-        self.regs.escribir32(REINICIO, 1);
-        if !quieto || !espera::hasta(10_000, || self.regs.leer32(REINICIO) & 1 == 0) {
-            return Err(Fallo::plazo("el reinicio del I3C HCI"));
-        }
-        self.regs.escribir32(AVISOS_SENAL, 0);
-        self.regs.escribir32(AVISOS_ESTADO, 0xffff_fc00);
-        self.regs.cambiar32(CONTROL, DATOS_AL_REVES, POR_PIO);
-        if self.version >= 0x110 && self.regs.leer32(CONTROL) & POR_PIO == 0 {
-            return Err(Fallo::protocolo("el HCI no pasa a modo PIO"));
-        }
-        self.regs.escribir32(self.pio + PIO_SENAL, 0);
-        self.regs.escribir32(self.pio + PIO_HABILITAR, 0xffff_ffff);
-        if self.version >= 0x120 {
-            self.regs.cambiar32(self.pio + PIO_CONTROL, 0, PIO_ENCENDIDO | PIO_MARCHA);
-        }
-        for n in 0..self.entradas {
-            self.poner_dat(n, 0);
-        }
-        self.regs.escribir32(DIRECCION_PROPIA, 1 << 31 | u32::from(i3c::DIRECCION_MAESTRO) << 16);
-        self.regs.cambiar32(CONTROL, 0, BUS_ENCENDIDO | RECHAZAR_CONEXION | HAY_I2C | CON_DIFUSION);
-        self.difundir(i3c::CCC_RSTDAA, None, &plazo)?;
-        self.difundir(i3c::CCC_DISEC, Some(i3c::DISEC_TODO), &plazo)?;
-        self.repartir(&plazo)
-    }
-
-    fn transferir(&mut self, destino: Destino, velocidad: u32, tramos: &mut [Tramo<'_>], plazo: &Plazo) -> Result<(), Fallo> {
-        // Modo: 0 es SDR0 en I3C y Fm en I²C; 1 es Fm+ en I²C.
-        let (indice, modo) = match destino {
-            Destino::I3c(n) => (n, 0),
-            Destino::I2c(direccion) => {
-                let n = self.entradas - 1;
-                self.poner_dat(n, DAT_I2C | DAT_SIN_IBI | DAT_SIN_MAESTRO | u32::from(direccion));
-                (n, u32::from(velocidad > 400_000))
-            }
-        };
+    /// Manda los tramos a la entrada `indice`; `hdr` son los bits de la orden HDR.
+    fn mover(&mut self, indice: usize, modo: u32, hdr: u32, tramos: &mut [Tramo<'_>], plazo: &Plazo) -> Result<(), Fallo> {
         let (mut a_enviar, mut a_recibir) = (0usize, 0usize);
         for t in tramos.iter() {
             match t {
@@ -299,7 +274,7 @@ impl Maestro for Hci {
         let cuantos = tramos.len();
         for (i, t) in tramos.iter().enumerate() {
             let parada = if i + 1 == cuantos { CON_PARADA } else { 0 };
-            let comun = (i as u32) << 3 | (indice as u32) << 16 | modo << 26 | CON_RESPUESTA | parada;
+            let comun = (i as u32) << 3 | (indice as u32) << 16 | modo << 26 | hdr | CON_RESPUESTA | parada;
             let (orden, argumento) = match t {
                 Tramo::Escribir(d) if d.len() <= 4 => {
                     let mut p = [0u8; 4];
@@ -337,6 +312,151 @@ impl Maestro for Hci {
         }
         Ok(())
     }
+}
+
+impl Maestro for Hci {
+    fn tramo_maximo(&self) -> usize {
+        (self.fifo * 4).min(0xffff)
+    }
+
+    fn tramos_maximos(&self) -> usize {
+        self.ordenes.min(8)
+    }
+
+    fn iniciar(&mut self) -> Result<Vec<Aparato>, Fallo> {
+        let plazo = Plazo::ms(500);
+        let quieto = espera::hasta(10_000, || self.regs.leer32(REINICIO) & 1 == 0);
+        self.regs.escribir32(REINICIO, 1);
+        if !quieto || !espera::hasta(10_000, || self.regs.leer32(REINICIO) & 1 == 0) {
+            return Err(Fallo::plazo("el reinicio del I3C HCI"));
+        }
+        self.regs.escribir32(AVISOS_SENAL, 0);
+        self.regs.escribir32(AVISOS_ESTADO, 0xffff_fc00);
+        self.regs.cambiar32(CONTROL, DATOS_AL_REVES, POR_PIO);
+        if self.version >= 0x110 && self.regs.leer32(CONTROL) & POR_PIO == 0 {
+            return Err(Fallo::protocolo("el HCI no pasa a modo PIO"));
+        }
+        self.regs.escribir32(self.pio + PIO_SENAL, 0);
+        self.regs.escribir32(self.pio + PIO_HABILITAR, 0xffff_ffff);
+        if self.version >= 0x120 {
+            self.regs.cambiar32(self.pio + PIO_CONTROL, 0, PIO_ENCENDIDO | PIO_MARCHA);
+        }
+        for n in 0..self.entradas {
+            self.poner_dat(n, 0);
+        }
+        self.regs.escribir32(DIRECCION_PROPIA, 1 << 31 | u32::from(i3c::DIRECCION_MAESTRO) << 16);
+        // Cada palabra de la cola de interrupciones en banda se anuncia.
+        let mut ibi = self.regs.leer32(self.pio + TAMANOS) >> 8 & 0xff;
+        if self.version >= 0x120 && self.regs.leer32(self.pio + COLA_ALTERNA) & 1 << 28 != 0 {
+            ibi *= 8;
+        }
+        let segmento = (ibi / 2).clamp(1, 63);
+        self.regs.cambiar32(self.pio + UMBRALES, 0xffff << 16, 1 << 24 | segmento << 16);
+        self.parcial = None;
+        self.regs.cambiar32(CONTROL, 0, BUS_ENCENDIDO | RECHAZAR_CONEXION | HAY_I2C | CON_DIFUSION);
+        self.difundir(i3c::CCC_RSTDAA, None, &plazo)?;
+        self.difundir(i3c::CCC_DISEC, Some(i3c::DISEC_TODO), &plazo)?;
+        self.repartir(&plazo)
+    }
+
+    fn transferir(&mut self, destino: Destino, velocidad: u32, tramos: &mut [Tramo<'_>], plazo: &Plazo) -> Result<(), Fallo> {
+        // Modo: 0 es SDR0 en I3C y Fm en I²C; 1 es Fm+ en I²C.
+        let (indice, modo) = match destino {
+            Destino::I3c(n) => (n, 0),
+            Destino::I2c(direccion) => {
+                let n = self.entradas - 1;
+                self.poner_dat(n, DAT_I2C | DAT_SIN_IBI | DAT_SIN_MAESTRO | u32::from(direccion));
+                (n, u32::from(velocidad > 400_000))
+            }
+        };
+        self.mover(indice, modo, 0, tramos, plazo)
+    }
+
+    fn transferir_hdr_ddr(&mut self, indice: usize, orden: u8, tramo: Tramo<'_>, plazo: &Plazo) -> Result<(), Fallo> {
+        if !self.con_hdr_ddr {
+            return Err(Fallo::no_soportado("HDR-DDR en este I3C HCI"));
+        }
+        // La orden viaja donde iría el código de una orden común.
+        let bits = CON_CCC | u32::from(orden & 0x7f) << 7;
+        self.mover(indice, MODO_HDR_DDR, bits, &mut [tramo], plazo)
+    }
+
+    fn ibi(&mut self, indice: usize, direccion: u8, si: bool, con_datos: bool, plazo: &Plazo) -> Result<(), Fallo> {
+        if si && !self.con_irq {
+            return Err(Fallo::no_soportado("interrupciones en banda sin la interrupción del controlador"));
+        }
+        let base = DAT_SIN_MAESTRO | u32::from(direccion) << 16 | u32::from(i3c::paridad(direccion)) << 23;
+        if si {
+            let datos = if con_datos { DAT_IBI_CON_DATOS } else { 0 };
+            self.poner_dat(indice, base | datos);
+            self.ibi_pedidas = true;
+            self.regs.cambiar32(self.pio + PIO_SENAL, 0, HAY_IBI);
+        }
+        let ccc = if si { i3c::CCC_ENEC_A_UNO } else { i3c::CCC_DISEC_A_UNO };
+        let orden = ORDEN_INMEDIATA
+            | u32::from(ccc) << 7
+            | CON_CCC
+            | (indice as u32) << 16
+            | 1 << 23
+            | CON_RESPUESTA
+            | CON_PARADA;
+        let r = self.ordenar(orden, u32::from(i3c::EVENTO_IBI), plazo).and_then(|()| self.respuesta(plazo));
+        let r = match r {
+            Ok((0, _)) => Ok(()),
+            Ok((error, _)) => {
+                self.recomponer(false);
+                Err(Fallo::protocolo(format!("la orden común {:#04x} falló con el error {}", ccc, error)))
+            }
+            Err(f) => {
+                self.recomponer(true);
+                Err(f)
+            }
+        };
+        if !si || r.is_err() {
+            self.poner_dat(indice, base | DAT_SIN_IBI);
+        }
+        r
+    }
+
+    fn recoger_ibi(&mut self, llegadas: &mut Vec<(u8, Vec<u8>)>) {
+        // El umbral está en 1: la bandera dice que queda al menos una palabra.
+        let hay = |h: &Hci| h.regs.leer32(h.pio + PIO_ESTADO) & HAY_IBI != 0;
+        for _ in 0..64 {
+            if !hay(self) {
+                break;
+            }
+            let estado = self.regs.leer32(self.pio + PUERTO_IBI);
+            if estado == u32::MAX {
+                break;
+            }
+            if estado & IBI_ERROR != 0 {
+                self.parcial = None;
+                continue;
+            }
+            let direccion = (estado >> 9 & 0x7f) as u8;
+            let mut datos = match self.parcial.take() {
+                Some((d, datos)) if d == direccion => datos,
+                _ => Vec::new(),
+            };
+            let mut faltan = (estado & 0xff) as usize;
+            while faltan > 0 {
+                if !espera::hasta(1_000, || hay(self)) {
+                    return;
+                }
+                let palabra = self.regs.leer32(self.pio + PUERTO_IBI).to_le_bytes();
+                let toma = faltan.min(4);
+                if datos.len() + toma <= IBI_MAXIMO {
+                    datos.extend(palabra.iter().take(toma));
+                }
+                faltan -= toma;
+            }
+            if estado & IBI_ULTIMO != 0 {
+                llegadas.push((direccion, datos));
+            } else {
+                self.parcial = Some((direccion, datos));
+            }
+        }
+    }
 
     fn apagar(&mut self) {
         self.regs.cambiar32(CONTROL, BUS_ENCENDIDO, 0);
@@ -356,6 +476,27 @@ struct Modulo {
     intel: bool,
     origen: Origen,
     estado: Arc<Estado>,
+    irq: Irq,
+}
+
+enum Irq {
+    Ninguna,
+    Pci(Vectores),
+    Acpi(Interrupcion),
+}
+
+fn pedir_irq(origen: &Origen, avisos: &Avisos) -> Result<Irq, Fallo> {
+    match origen {
+        Origen::Pci(pci) => {
+            pci.bus_maestro(true).con("AparatoBusMaestro")?;
+            Ok(Irq::Pci(Vectores::pedir(pci, avisos, AVISO_IRQ, 1, 1)?))
+        }
+        Origen::Acpi(acpi) => {
+            let irq = acpi.interrupcion(0)?;
+            avisos.vincular(AVISO_IRQ, &irq)?;
+            Ok(Irq::Acpi(irq))
+        }
+    }
 }
 
 fn reiniciar_intel(todo: &Registros) {
@@ -366,7 +507,7 @@ fn reiniciar_intel(todo: &Registros) {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
-    let Contexto { aparato, nombre, .. } = contexto;
+    let Contexto { aparato, nombre, avisos, .. } = contexto;
     let estado = Arc::new(Estado::default());
     let (todo, intel, instancias, origen) = match aparato {
         AparatoModulo::Pci(pci) => {
@@ -391,6 +532,13 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
     if intel {
         reiniciar_intel(&todo);
     }
+    let irq = match pedir_irq(&origen, &avisos) {
+        Ok(irq) => irq,
+        Err(f) => {
+            estado.anotar(format!("sin interrupción (y sin las que van en banda): {}", f));
+            Irq::Ninguna
+        }
+    };
     let mut buses = Vec::new();
     for n in 0..instancias {
         let desde = n * 0x400;
@@ -401,7 +549,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
         // SEGURIDAD: las ventanas viven lo que `todo`, que se guarda junto a ellas.
         let regs = unsafe { todo.parte(desde, largo) };
         let lugar = format!("{}-{}", nombre, n);
-        match Hci::nuevo(regs).and_then(|h| BusI3c::nuevo(lugar.clone(), h, estado.clone())) {
+        let hci = Hci::nuevo(regs).map(|mut h| {
+            h.con_irq = !matches!(irq, Irq::Ninguna);
+            h
+        });
+        match hci.and_then(|h| BusI3c::nuevo(lugar.clone(), h, estado.clone())) {
             Ok(bus) => buses.push(Arc::new(bus)),
             Err(f) => estado.avisar(&lugar, format!("{}", f)),
         }
@@ -409,7 +561,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
     if buses.is_empty() {
         return Err(Fallo::nuevo(Causa::Protocolo, format!("ningún bus I3C arrancó: {}", estado.diario().join("; "))));
     }
-    Ok(Box::new(Modulo { buses, todo, intel, origen, estado }))
+    Ok(Box::new(Modulo { buses, todo, intel, origen, estado, irq }))
 }
 
 impl Drop for Modulo {
@@ -478,7 +630,21 @@ impl ControladorBuses for Modulo {
             .collect()
     }
 
-    fn atender(&mut self, _numero: u32, _paquete: &Paquete) -> Vec<CambioBus> {
+    fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<CambioBus> {
+        if numero == AVISO_IRQ {
+            for bus in &self.buses {
+                bus.atender();
+            }
+            // Vaciada la cola, la causa queda apagada.
+            let r = match &self.irq {
+                Irq::Pci(v) => v.confirmar(0),
+                Irq::Acpi(i) => i.confirmar().con("InterrupcionConfirmar"),
+                Irq::Ninguna => Ok(()),
+            };
+            if let Err(f) = r {
+                self.estado.anotar(format!("interrupción: {}", f));
+            }
+        }
         Vec::new()
     }
 
