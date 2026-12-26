@@ -511,8 +511,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Broadcom tg3
   - [ ] Broadcom bnx2
   - [ ] Broadcom bnxt
-  - [ ] Qualcomm Atheros
-  - [ ] Marvell y Aquantia
+  - [~] Qualcomm Atheros; falta leer la MAC de la flash en L1, L2 y L1E, y VLAN y RSS en alx ([ctl-red-atl1](docs/declaraciones/ctl-red-atl1.md), [ctl-red-atl1c](docs/declaraciones/ctl-red-atl1c.md), [ctl-red-alx](docs/declaraciones/ctl-red-alx.md))
+  - [~] Marvell y Aquantia; faltan las Genesis, el segundo puerto de las dobles y el despertar por red con firmware 1.x ([ctl-red-skge](docs/declaraciones/ctl-red-skge.md), [ctl-red-sky2](docs/declaraciones/ctl-red-sky2.md), [ctl-red-atlantic](docs/declaraciones/ctl-red-atlantic.md))
   - [ ] NVIDIA Mellanox ConnectX
   - [ ] Amazon ENA
   - [ ] Google gVNIC

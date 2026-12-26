@@ -345,6 +345,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-alx"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-atl1"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-atl1c"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-atlantic"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
 name = "ctl-red-e1000"
 version = "0.1.0"
 dependencies = [
@@ -405,6 +441,24 @@ dependencies = [
  "biblioteca",
  "controlador",
  "realtek",
+]
+
+[[package]]
+name = "ctl-red-skge"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-sky2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
 ]
 
 [[package]]
@@ -584,6 +638,14 @@ dependencies = [
  "teclado",
  "usb",
  "video",
+]
+
+[[package]]
+name = "ethernet-comun"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
