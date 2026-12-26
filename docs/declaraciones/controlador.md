@@ -331,6 +331,9 @@ administrador. El módulo no nota la diferencia.
 - `ctl-sonido-usb-audio`, `-usb-midi` y `-midi-serie`: [USB Audio](ctl-sonido-usb-audio.md) y
   [MIDI](ctl-sonido-usb-midi.md).
 - `ctl-impresion-usb` y `-ipp-usb`: impresoras y escáneres por USB: [impresion](impresion.md).
+- `ctl-almacenamiento-hpsa`, `-aacraid`, `-smartpqi` y `-pm80xx`: RAID y SAS de HPE y Adaptec, sobre [hba](hba.md).
+- `ctl-wifi-broadcom-fmac`, `-broadcom-smac` y `-marvell`: [broadcom-bus](broadcom-bus.md) y
+  [ctl-wifi-marvell](ctl-wifi-marvell.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

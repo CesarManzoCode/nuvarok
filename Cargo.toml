@@ -96,6 +96,8 @@ members = [
     "usuario/cinta",
     "usuario/controladores-comun/lsi",
     "usuario/controladores-comun/rednube",
+    "usuario/controladores-comun/hba",
+    "usuario/controladores-comun/broadcom-bus",
 ]
 
 [workspace.package]

@@ -495,8 +495,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md)); falta que `disco` tome los aparatos USB publicados
   - [~] Broadcom/LSI MPT y MPI3 ([lsi](docs/declaraciones/lsi.md))
   - [~] Broadcom/LSI MegaRAID; falta la vía rápida y administrar volúmenes ([ctl-almacenamiento-megaraid](docs/declaraciones/ctl-almacenamiento-megaraid.md))
-  - [ ] Microchip/Adaptec
-  - [ ] HPE Smart Array
+  - [~] Microchip/Adaptec ([aacraid](docs/declaraciones/ctl-almacenamiento-aacraid.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md), [pm80xx](docs/declaraciones/ctl-almacenamiento-pm80xx.md))
+  - [~] HPE Smart Array ([hpsa](docs/declaraciones/ctl-almacenamiento-hpsa.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md))
   - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)); faltan los NVMe de RST en AHCI y los volúmenes RST
   - [~] Unidades ópticas con ISO 9660 y UDF ([optica](docs/declaraciones/optica.md)); falta el servicio que las use
   - [~] Cintas y cambiadores ([cinta](docs/declaraciones/cinta.md)); falta el servicio que las use
@@ -533,7 +533,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Qualcomm Atheros
   - [ ] MediaTek
   - [ ] Ralink
-  - [ ] Broadcom
+  - [~] Broadcom FullMAC y Marvell; en curso las SoftMAC y SDIO ([fmac](docs/declaraciones/ctl-wifi-broadcom-fmac.md), [marvell](docs/declaraciones/ctl-wifi-marvell.md))
   - [~] Conectar, guardar y olvidar desde configuración, consola y escritorio ([wifi](docs/declaraciones/wifi.md))
 - [ ] 35. Bluetooth
   - [~] Transportes USB, UART, SDIO y PCIe de Intel ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))

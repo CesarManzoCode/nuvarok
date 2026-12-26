@@ -121,6 +121,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "broadcom-bus"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "btrfs"
 version = "0.1.0"
 dependencies = [
@@ -257,12 +265,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-almacenamiento-aacraid"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hba",
+ "scsi",
+]
+
+[[package]]
 name = "ctl-almacenamiento-ahci"
 version = "0.1.0"
 dependencies = [
  "ata",
  "biblioteca",
  "controlador",
+ "scsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-hpsa"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hba",
  "scsi",
 ]
 
@@ -333,6 +361,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-almacenamiento-pm80xx"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "controlador",
+ "hba",
+ "scsi",
+]
+
+[[package]]
 name = "ctl-almacenamiento-sata-propia"
 version = "0.1.0"
 dependencies = [
@@ -341,6 +380,16 @@ dependencies = [
  "comun-buses",
  "controlador",
  "disco-ata",
+]
+
+[[package]]
+name = "ctl-almacenamiento-smartpqi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hba",
+ "scsi",
 ]
 
 [[package]]
@@ -1225,6 +1274,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-broadcom-fmac"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "broadcom-bus",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-broadcom-smac"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "broadcom-bus",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-marvell"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "depuracion-red"
 version = "0.1.0"
 dependencies = [
@@ -1330,6 +1405,15 @@ name = "fat"
 version = "0.1.0"
 dependencies = [
  "comun",
+]
+
+[[package]]
+name = "hba"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "scsi",
 ]
 
 [[package]]

@@ -262,7 +262,7 @@ impl Pcie {
             dar: false,
         };
         let chip = Chip::reconocer(&chapa)?;
-        let base = firmware::base(firmware::PCIE, chip.id, chip.rev)?;
+        let base = firmware::base(firmware::PCIE, chip.id, u32::from(chip.rev))?;
         let mut p = Pcie {
             chapa,
             chip,

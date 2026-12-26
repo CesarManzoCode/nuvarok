@@ -97,7 +97,7 @@ pub struct Pm80xx {
     respuesta: Option<(u32, Mensaje)>,
     por_recuperar: Vec<u64>,
     cambiaron: bool,
-    pub ultimo_suceso: u64,
+    pub ultimo_suceso: i64,
     roto: Option<String>,
     apagado: bool,
     ausente: bool,
