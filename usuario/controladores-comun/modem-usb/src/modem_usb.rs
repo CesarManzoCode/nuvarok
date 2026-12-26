@@ -13,7 +13,8 @@ use controlador::familias::Comun;
 use controlador::familias::modem::{ControladorModem, Habla, Novedades, OfertaDatos, PuertoControl, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo, espera};
-use modem::{ncm, qmap};
+use modem::marco::Marco;
+use modem::ncm;
 
 use crate::Tubo;
 
@@ -132,14 +133,6 @@ impl Encapsulado {
     }
 }
 
-/// Cómo van los paquetes en el bulk.
-pub enum Marco {
-    /// MBIM: bloques NTB de NCM.
-    Ntb { parametros: ncm::Parametros, corto: bool, secuencia: u16 },
-    /// QMI: IP desnuda (versión 0) o QMAP.
-    Qmi { version: u8 },
-}
-
 pub struct ModemUsb {
     aparato: Box<dyn AparatoUsb>,
     avisos: Avisos,
@@ -248,28 +241,6 @@ impl ModemUsb {
         self.control.soltar(self.aparato.as_ref());
         self.tubo.soltar(self.aparato.as_ref())
     }
-
-    fn separar(&mut self, d: &[u8]) {
-        match &self.marco {
-            Marco::Ntb { .. } => {
-                for (sesion, p) in ncm::leer(d) {
-                    self.llegados.push_back((sesion, p.to_vec()));
-                }
-            }
-            Marco::Qmi { version: 0 } => {
-                if d.first().is_some_and(|b| matches!(b >> 4, 4 | 6)) {
-                    self.llegados.push_back((0, d.to_vec()));
-                }
-            }
-            Marco::Qmi { version } => {
-                for (mux, p) in qmap::separar(d, *version >= 5) {
-                    if let Some(sesion) = mux.checked_sub(1) {
-                        self.llegados.push_back((sesion, p.to_vec()));
-                    }
-                }
-            }
-        }
-    }
 }
 
 impl Comun for ModemUsb {
@@ -279,11 +250,7 @@ impl Comun for ModemUsb {
             if self.habla == Habla::Mbim { "MBIM" } else { "QMI" },
             self.control.interfaz,
             self.datos_en.0,
-            match &self.marco {
-                Marco::Ntb { corto, .. } => if *corto { "NTB de 16 bits" } else { "NTB de 32 bits" },
-                Marco::Qmi { version: 0 } => "IP desnuda",
-                Marco::Qmi { .. } => "QMAP",
-            },
+            self.marco.nombre(),
             self.enviados,
             self.recibidos,
             if self.tubo.averiado() { "; el bulk de datos falla" } else { "" },
@@ -358,7 +325,7 @@ impl ControladorModem for ModemUsb {
             },
             AVISO_DATOS => {
                 if let Some(d) = self.tubo.recibido(self.aparato.as_ref(), &self.avisos, AVISO_DATOS, id) {
-                    self.separar(&d);
+                    self.llegados.extend(self.marco.separar(&d));
                     n.datos = !self.llegados.is_empty();
                 }
             }
@@ -399,26 +366,14 @@ impl ControladorModem for ModemUsb {
         if !self.activos || !self.tubo.hay_lugar() || paquetes.is_empty() {
             return Ok(0);
         }
-        let (bloque, cuantos, corto) = match &mut self.marco {
-            Marco::Ntb { parametros, corto, secuencia } => {
-                let (b, n) = ncm::armar(parametros, *corto, sesion, *secuencia, paquetes);
-                *secuencia = secuencia.wrapping_add(1);
-                let zlp = b.len() < parametros.max_salida as usize;
-                (b, n, zlp)
-            }
-            Marco::Qmi { version: 0 } => (paquetes[0].to_vec(), 1, true),
-            Marco::Qmi { .. } => {
-                let mut b = Vec::new();
-                let cabe = qmap::agregar(&mut b, sesion.saturating_add(1), paquetes[0], MAX_DESCARGA as usize);
-                (b, usize::from(cabe), true)
-            }
-        };
-        if cuantos == 0 {
+        let b = self.marco.armar(sesion, paquetes, MAX_DESCARGA as usize);
+        if b.paquetes == 0 {
             // Uno que no cabe en el formato se da por enviado para que no trabe.
             self.diario.anotar(format!("paquete de {} bytes descartado: no cabe", paquetes[0].len()));
             return Ok(1);
         }
-        if !self.tubo.escribir(self.aparato.as_ref(), &self.avisos, AVISO_ENVIADO, bloque, corto)? {
+        let cuantos = b.paquetes;
+        if !self.tubo.escribir(self.aparato.as_ref(), &self.avisos, AVISO_ENVIADO, b.datos, b.corto)? {
             return Ok(0);
         }
         self.enviados = self.enviados.saturating_add(cuantos as u64);

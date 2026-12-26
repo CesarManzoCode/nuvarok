@@ -23,6 +23,7 @@ pub mod esim;
 pub mod ethernet;
 pub mod fcc;
 pub mod mbim;
+pub mod marco;
 pub mod md5;
 pub mod ncm;
 pub mod ppp;

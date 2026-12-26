@@ -14,5 +14,6 @@ extern crate alloc;
 pub mod modem_usb;
 pub mod tubo;
 
-pub use modem_usb::{Encapsulado, Marco, ModemUsb};
+pub use modem::marco::Marco;
+pub use modem_usb::{Encapsulado, ModemUsb};
 pub use tubo::Tubo;
