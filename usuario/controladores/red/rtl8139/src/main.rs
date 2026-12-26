@@ -41,6 +41,7 @@ controlador::modulo! {
         Regla::pci(0x1743, 0x8139),
         Regla::pci(0x021b, 0x8139),
         Regla::pci(0x16ec, 0xab06),
+        Regla::pci(0x0357, 0x000a),
     ],
     firmware: &[],
     iniciar: iniciar,

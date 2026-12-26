@@ -16,6 +16,7 @@ use controlador::fallo::{Causa, Con, Fallo};
 use controlador::familias::Comun;
 use controlador::familias::Reanudacion;
 use controlador::familias::red::{
+    velocidades,
     Capacidades, Contadores, ControladorRed, Despertar, Envio, ErrorTx, EstadoEnlace, Filtro, Negociar, Novedades, SumaEnvio,
 };
 use controlador::modulo::{Contexto, Diario};
@@ -519,6 +520,12 @@ impl Realtek {
         r.escribir32(0x4500, 0x3f | 0x7 << 11 | 7 << 8 | colas << 16);
     }
 
+    /// Las tramas grandes son de la MAC gigabit: las de solo 10/100 no las pasan.
+    fn mtu_tope(&self) -> u16 {
+        let version = self.hw.version;
+        if version.admite & velocidades::G1 == 0 { 1500 } else { version.mtu_maximo.max(1500) }
+    }
+
     fn configurar_jumbo(&mut self) {
         let v = self.v();
         let grande = self.mtu > 1500;
@@ -715,9 +722,13 @@ impl Realtek {
         if let Some(e) = envio.vlan {
             o.dos |= 1 << 17 | u32::from(e.swap_bytes());
         }
-        if copia.as_deref().unwrap_or(datos).len() < 60 {
+        let mut largo = 60;
+        if (61..=63).contains(&self.v()) {
+            largo = largo.max(relleno_ptp(datos));
+        }
+        if copia.as_deref().unwrap_or(datos).len() < largo {
             let mut c = copia.unwrap_or_else(|| datos.to_vec());
-            c.resize(60, 0);
+            c.resize(largo, 0);
             copia = Some(c);
         }
         if !self.envio.poner(copia.as_deref().unwrap_or(datos), o) {
@@ -739,6 +750,26 @@ impl Realtek {
         r.escribir32(hw::CONTADORES_BAJO, bus as u32);
         r.escribir32(hw::CONTADORES_BAJO, bus as u32 | 0x8);
         self.hw.esperar("volcado de contadores", 10_000, || r.leer32(hw::CONTADORES_BAJO) & 0x9 == 0)
+    }
+}
+
+/// Los 8125A y 8125B se atoran con un PTP (UDP a 319 o 320) de menos de 47
+/// bytes desde la cabecera UDP: hay que alargarlo hasta ahí. 0 si no es uno.
+fn relleno_ptp(datos: &[u8]) -> usize {
+    const MINIMO: usize = 47;
+    let udp = || -> Option<usize> {
+        let l3 = if datos.get(12..14)? == [0x81, 0x00] { 18 } else { 14 };
+        let l4 = match datos.get(l3 - 2..l3)? {
+            [0x08, 0x00] if *datos.get(l3 + 9)? == 17 => l3 + usize::from(*datos.get(l3)? & 0x0f) * 4,
+            [0x86, 0xdd] if *datos.get(l3 + 6)? == 17 => l3 + 40,
+            _ => return None,
+        };
+        let destino = datos.get(l4 + 2..l4 + 4)?;
+        matches!(u16::from_be_bytes([destino[0], destino[1]]), 319 | 320).then_some(l4)
+    };
+    match udp() {
+        Some(l4) if datos.len().saturating_sub(l4) < MINIMO => l4 + MINIMO,
+        _ => 0,
     }
 }
 
@@ -910,7 +941,7 @@ impl ControladorRed for Realtek {
 
     fn capacidades(&self) -> Capacidades {
         Capacidades {
-            mtu_maximo: self.hw.version.mtu_maximo.max(1500),
+            mtu_maximo: self.mtu_tope(),
             colas_envio: 1,
             colas_recepcion: self.rx.len() as u16,
             suma_envio: true,
@@ -980,7 +1011,7 @@ impl ControladorRed for Realtek {
     }
 
     fn fijar_mtu(&mut self, mtu: u16) -> Result<(), Fallo> {
-        let tope = self.hw.version.mtu_maximo.max(1500);
+        let tope = self.mtu_tope();
         if mtu < 68 || mtu > tope {
             return Err(Fallo::nuevo(Causa::Argumento, format!("el MTU {} no cabe entre 68 y {}", mtu, tope)));
         }

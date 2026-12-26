@@ -44,6 +44,7 @@ controlador::modulo! {
         Regla::pci(0x10ec, 0x2502),
         Regla::pci(0x10ec, 0x2600),
         Regla::pci(0x0001, 0x8168),
+        Regla::pci(0x10ff, 0x8168),
         Regla::pci(0x1186, 0x4300),
         Regla::pci(0x1186, 0x4302),
         Regla::pci(0x1259, 0xc107),

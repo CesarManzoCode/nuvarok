@@ -54,9 +54,16 @@ impl Realtek {
         if let Some((a, b)) = par {
             h.eri_escribir(0x1bc, 0xf, a);
             h.eri_escribir(0x1dc, 0xf, b);
-            // Vaciar el filtro de paquetes tras el cambio.
-            h.eri_cambiar(0xdc, 1, 0);
-            h.eri_cambiar(0xdc, 0, 1);
+            if matches!(h.version.orden, 34 | 38) {
+                // Vaciar el filtro de paquetes tras el cambio.
+                h.eri_cambiar(0xdc, 1, 0);
+                h.eri_cambiar(0xdc, 0, 1);
+            }
+        }
+        // El 8168h no debe entrar en reposo de baja potencia al transmitir.
+        if h.version.orden == 46 {
+            h.bits8(0x1b, 0x07, 0);
+            h.eri_cambiar(0x1b0, 0x3, 0);
         }
     }
 

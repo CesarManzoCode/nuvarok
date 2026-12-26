@@ -349,6 +349,8 @@ pub fn a_8117(a: &Arranque<'_>) {
     h.eri_escribir(0xc0, 0x3, 0);
     h.eri_escribir(0xb8, 0x3, 0);
     sin_pfm(h);
+    // Sin ahorro de la transmisión a 10 Mb/s.
+    h.bits8(hw::DLLPR, 0x80, 0);
     h.eri_cambiar(0x1b0, 1 << 12, 0);
     sin_l2l3(h);
     reloj_de_ahorro(h);

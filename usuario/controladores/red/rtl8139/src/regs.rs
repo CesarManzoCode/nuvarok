@@ -14,7 +14,6 @@ pub const RX_CONFIG: usize = 0x44;
 pub const RX_PERDIDAS: usize = 0x4c;
 pub const CFG9346: usize = 0x50;
 pub const CONFIG1: usize = 0x52;
-pub const MEDIA_STATUS: usize = 0x58;
 pub const CONFIG3: usize = 0x59;
 pub const CONFIG4: usize = 0x5a;
 pub const HLT_CLK: usize = 0x5b;

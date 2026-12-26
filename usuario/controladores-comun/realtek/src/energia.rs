@@ -54,20 +54,23 @@ fn avisar_gestion(h: &Hw, toma: bool) {
     let orden = if toma { 0x05 } else { 0x06 };
     match h.version.gestion {
         Gestion::No => {}
+        // Se avisa siempre; la respuesta solo llega si está encendida.
         Gestion::Dp => {
-            if !gestion_encendida(h) {
-                return;
-            }
             h.eri_escribir(0xe8, 0x1, orden);
             h.dp_ocp_escribir(0x1, 0x30, 1);
-            let reg = if h.version.orden == 31 { 0xb8 } else { 0x10 };
-            h.esperar("la gestión remota", 100_000, || (h.dp_ocp_leer(reg) & 0x0800 != 0) == toma);
+            if gestion_encendida(h) {
+                let reg = if h.version.orden == 31 { 0xb8 } else { 0x10 };
+                h.esperar("la gestión remota", 100_000, || (h.dp_ocp_leer(reg) & 0x0800 != 0) == toma);
+            }
         }
         Gestion::Ep => {
+            if !toma {
+                parar_cmac(h);
+            }
             h.gestion_escribir(0x1, 0x180, orden);
             h.gestion_escribir(0x1, 0x30, h.gestion_leer(0x30) | 1);
-            if toma {
-                h.esperar("la gestión remota", 100_000, || h.gestion_leer(0x124) & 1 != 0);
+            if gestion_encendida(h) {
+                h.esperar("la gestión remota", 100_000, || (h.gestion_leer(0x124) & 1 != 0) == toma);
             }
         }
         Gestion::Bp => {
@@ -76,6 +79,14 @@ fn avisar_gestion(h: &Hw, toma: bool) {
             h.gestion_escribir(0x1, 0x10, 1);
         }
     }
+}
+
+/// Para el MAC del procesador de gestión de los 8168ep y 8117.
+fn parar_cmac(h: &Hw) {
+    h.bits8(0xf9, 1, 0);
+    h.esperar("parar el MAC de gestión", 100_000, || h.r.leer8(0xfb) & 0x20 != 0);
+    h.bits8(0xfb, 0, 0x20);
+    h.bits8(0xf8, 1, 0);
 }
 
 impl Realtek {
@@ -102,7 +113,7 @@ impl Realtek {
         let v = self.hw.version.orden;
         avisar_gestion(&self.hw, true);
         if v == 51 || v == 52 {
-            self.parar_cmac();
+            parar_cmac(&self.hw);
         }
         if !((40..=52).contains(&v) || v >= 61) {
             return;
@@ -127,14 +138,6 @@ impl Realtek {
         h.esperar("la lista de enlaces del MAC", 100_000, lista);
     }
 
-    fn parar_cmac(&self) {
-        let h = &self.hw;
-        h.bits8(0xf9, 1, 0);
-        h.esperar("parar el MAC de gestión", 100_000, || h.r.leer8(0xfb) & 0x20 != 0);
-        h.bits8(0xfb, 0, 0x20);
-        h.bits8(0xf8, 1, 0);
-    }
-
     /// `true` si el enlace PCIe tiene ASPM encendido (Link Control).
     pub(crate) fn enlace_pcie_con_aspm(&self) -> bool {
         let caps = Capacidades::de(&self.aparato);
@@ -146,8 +149,8 @@ impl Realtek {
     pub(crate) fn aspm(&self, encender: bool) {
         let h = &self.hw;
         let v = h.version.orden;
-        // En los 8168gu el ASPM falla: no se toca.
-        if v < 32 || v == 42 || v == 43 {
+        // En los 8168gu el ASPM falla: no se enciende.
+        if v < 32 || (encender && matches!(v, 42 | 43)) {
             return;
         }
         // Desde el 8168h el propio MAC dice si es seguro.
@@ -192,14 +195,18 @@ impl Realtek {
             _ => return,
         };
         h.mac_cambiar(0xe034, 0, 0xc000);
-        h.mac_cambiar(0xe0a2, 0, 1);
+        if v != 51 {
+            h.mac_cambiar(0xe0a2, 0, 1);
+        }
         if v == 46 || v == 48 {
             h.bits8(0xb6, 0, 1);
         }
         for &(reg, valor) in tabla {
             h.mac_escribir(reg, valor);
         }
-        h.mac_cambiar(0xe032, 0, 1 << 14);
+        if v >= 52 {
+            h.mac_cambiar(0xe032, 0, 1 << 14);
+        }
         h.mac_cambiar(0xe032, 0x3, 0x1);
         h.mac_cambiar(0xe038, 0, 1);
     }
@@ -259,7 +266,8 @@ impl Realtek {
         if v == 80 {
             self.hw.bits8(hw::PMCH, 0, 0xc0);
         } else {
-            self.hw.bits8(hw::PMCH, 0x80, 0x40 | if apagar { 0x80 } else { 0 });
+            // El bit 7 deja el PLL encendido en D3 frío.
+            self.hw.bits8(hw::PMCH, 0x80, 0x40 | if apagar { 0 } else { 0x80 });
         }
     }
 

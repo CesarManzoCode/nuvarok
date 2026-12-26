@@ -18,7 +18,8 @@ const BASE: Version = Version {
     sin_irq_al_apagar_phy: false,
     firmware: None,
     admite: HASTA_2G,
-    mtu_maximo: 16383 - 18,
+    // Con sus 22 bytes de envoltura cabe en el búfer mayor (0x3ff8).
+    mtu_maximo: 16 * 1024 - 30,
     rss: None,
     gestion: Gestion::No,
     arranque: mac::comun,

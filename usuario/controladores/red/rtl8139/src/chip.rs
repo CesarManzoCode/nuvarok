@@ -123,8 +123,14 @@ impl Chip {
         if tx_config == u32::MAX {
             return Err(Fallo::ausente("el 8139 (TxConfig se lee todo en unos)"));
         }
-        let revision = ConfigPci::de(&aparato).leer8(0x08)?;
-        let plus = revision >= 0x20;
+        let config = ConfigPci::de(&aparato);
+        let revision = config.leer8(0x08)?;
+        // El C+ se delata por la revisión en el 10ec:8139; el de TTTech siempre lo es.
+        let plus = match (config.leer16(0)?, config.leer16(2)?) {
+            (0x10ec, 0x8139) => revision >= 0x20,
+            (0x0357, 0x000a) => true,
+            _ => false,
+        };
         let (nombre, reloj, lwake) = if plus {
             ("RTL8139C+", false, true)
         } else {
@@ -211,11 +217,12 @@ impl Chip {
         if self.lwake {
             self.si(CONFIG1, 0x10, false);
             self.si(CONFIG4, 0x04, false);
+            // Desde el 8139B el bit 0 habilita la gestión de energía.
+            self.si(CONFIG1, 0x01, true);
         } else {
-            // Los primeros: sin SLEEP ni PWRDN.
+            // En los primeros los bits 0 y 1 son PWRDN y SLEEP: apagados.
             self.si(CONFIG1, 0x03, false);
         }
-        self.si(CONFIG1, 0x01, true);
         self.cerrar_config();
     }
 
@@ -266,7 +273,10 @@ impl Chip {
             Modo::Plus(p) => p.arrancar(&self.r, self.vlans.is_some()),
         }
         // Manejador cargado y PME habilitado; sin paquete mágico hasta que se pida.
-        self.si(CONFIG1, 0x20 | 0x01, true);
+        self.si(CONFIG1, 0x20, true);
+        if self.lwake {
+            self.si(CONFIG1, 0x01, true);
+        }
         self.si(CONFIG3, 0x20, false);
         self.cerrar_config();
         self.parado = (0, self.cuenta.tx_tramas);
@@ -328,19 +338,20 @@ impl Chip {
         self.cerrar_config();
     }
 
+    /// Por los registros MII del PHY interno.
     fn enlace_actual(&self) -> EstadoEnlace {
-        let m = self.r.leer8(MEDIA_STATUS);
-        // El bit 2 dice que no hay enlace.
-        if m == 0xff || m & 0x04 != 0 {
+        // El bit de enlace se queda caído hasta leerlo: se lee dos veces.
+        let _ = self.r.leer16(BMSR);
+        let estado = self.r.leer16(BMSR);
+        if estado == u16::MAX || estado & (1 << 2) == 0 {
             return EstadoEnlace::default();
         }
-        let velocidad = if m & 0x08 != 0 { 10 } else { 100 };
         let bmcr = self.r.leer16(BMCR);
-        let completo = if bmcr & (1 << 12) != 0 {
+        let (velocidad, completo) = if bmcr & (1 << 12) != 0 {
             let comun = self.r.leer16(ANAR) & self.r.leer16(ANLPAR);
-            comun & if velocidad == 100 { 0x0100 } else { 0x0040 } != 0
+            if comun & 0x0180 != 0 { (100, comun & 0x0100 != 0) } else { (10, comun & 0x0040 != 0) }
         } else {
-            bmcr & (1 << 8) != 0
+            (if bmcr & (1 << 13) != 0 { 100 } else { 10 }, bmcr & (1 << 8) != 0)
         };
         EstadoEnlace { arriba: true, velocidad, duplex: if completo { 2 } else { 1 } }
     }
@@ -459,7 +470,9 @@ impl Chip {
         self.si(CONFIG3, 0x20, magico);
         self.si(CONFIG3, 0x10, enlace);
         self.si(CONFIG3, 0x40, true);
-        self.si(CONFIG1, 0x01, true);
+        if self.lwake {
+            self.si(CONFIG1, 0x01, true);
+        }
         self.si(CONFIG5, 0x02, magico || enlace);
         for bit in [0x10, 0x20, 0x40] {
             self.si(CONFIG5, bit, false);
