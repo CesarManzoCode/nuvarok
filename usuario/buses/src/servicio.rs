@@ -51,6 +51,10 @@ pub fn servir(
             return -(e as i64);
         }
     };
+    // El del anfitrión es del proceso entero, también de los módulos que carga.
+    if let Some(i) = recursos.iter().position(|(n, _)| n == crate::RECURSO_ANFITRION) {
+        biblioteca::anfitrion::guardar(recursos.swap_remove(i).1);
+    }
     let administrador = Administrador::nuevo(administrador);
     let energia = oyente(&puerto);
     let mut entorno = Entorno {

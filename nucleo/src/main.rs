@@ -18,6 +18,7 @@
 extern crate alloc;
 
 pub mod acpi;
+pub mod anfitriones;
 pub mod aparatos;
 pub mod avisos;
 pub mod azar;

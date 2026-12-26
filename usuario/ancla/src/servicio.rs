@@ -112,7 +112,7 @@ fn nombres(p: u32) -> String {
 
 fn tipo_recurso(n: u32) -> R<TipoRecurso> {
     use TipoRecurso as T;
-    const TIPOS: [T; 20] = [
+    const TIPOS: [T; 21] = [
         T::Raiz,
         T::Aparatos,
         T::PuertosEs,
@@ -133,6 +133,7 @@ fn tipo_recurso(n: u32) -> R<TipoRecurso> {
         T::Depuracion,
         T::RespaldoMemoria,
         T::Ancla,
+        T::Anfitrion,
     ];
     TIPOS
         .iter()
