@@ -158,7 +158,7 @@ pub mod formato {
 }
 
 /// Las direcciones que una conexión puede usar en su espacio de la gráfica.
-pub use crate::dibujo::{FIN_CLIENTE, INICIO_CLIENTE};
+pub use controlador::familias::video::{FIN_CLIENTE, INICIO_CLIENTE};
 
 /// Bytes de texto por respuesta.
 pub const MAX_TEXTO: usize = 12 * 1024;

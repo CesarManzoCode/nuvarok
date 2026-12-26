@@ -1,12 +1,13 @@
-//! El servicio: el arranque por pasos, el bucle de conexiones, la
-//! interrupción de la gráfica, la energía y los eventos. Las peticiones se
-//! atienden en `peticiones`, la pantalla en `salida` y lo demás en `trabajos`.
+//! El servicio: el bucle de conexiones, los avisos de las gráficas, la energía
+//! y los eventos. Las gráficas y sus módulos se llevan en `graficas`; las
+//! peticiones se atienden en `peticiones`, la pantalla en `salida` y lo demás en
+//! `trabajos`. `heredada` es la pantalla del firmware, para cuando no hay
+//! ninguna gráfica.
 //!
-//! Todo corre en un hilo: los registros compartidos (índices indirectos,
-//! vaciados) no necesitan candados.
+//! Todo corre en un hilo, salvo el arranque de cada gráfica, que tiene el suyo.
 
-mod arranque;
-mod enlace;
+mod graficas;
+mod heredada;
 mod peticiones;
 mod salida;
 mod trabajos;
@@ -14,32 +15,38 @@ mod trabajos;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::cell::Cell;
 
-use administrador::{Cliente as ClienteAparatos, bytes_de};
+use administrador::{Cliente as ClienteAparatos, Suscripcion, bytes_de};
 use biblioteca as nv;
+use controlador::avisos::POR_APARATO;
+use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::video::Suceso;
 use nv::energia::{InformeEnergia, Oyente};
-use nv::interfaz::{PLAZO_INFINITO, modo_espera, paquete, senales};
+use nv::interfaz::{PLAZO_INFINITO, Paquete, modo_espera, senales};
+use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error, Puerto, Recurso, eprintln};
+use nv::{Canal, Error, Memoria, Puerto, Recurso, eprintln};
 
-use self::arranque::{Equipo, Etapas};
-use self::enlace::Vigilada;
+use self::graficas::{Activo, Grafica, Listos};
 use self::salida::{Salida, Superficie};
-use crate::dibujo::Dibujo;
-use crate::gpu::Evento;
-use crate::interfaz::{Bufer, MemoriaVideo};
-use crate::pantalla::SalidaActiva;
 use crate::protocolo::{EventoVideo, evento};
 use crate::{Entregas, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA};
 
 const CLAVE_ENERGIA: u64 = 0;
-const CLAVE_INTERRUPCION: u64 = 1;
+/// Una gráfica terminó de arrancar.
+const CLAVE_LISTOS: u64 = 1;
+/// Avisos del administrador de aparatos.
+const CLAVE_APARATOS: u64 = 2;
 /// Las conexiones usan claves desde aquí.
 const PRIMERA_CLAVE: u64 = 16;
 /// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
 const CLAVE_SALIDA: u64 = 1 << 30;
+/// Más el número de la gráfica: su aparato se retiró.
+const BASE_RETIRO: u64 = 1 << 32;
+/// Los avisos de cada gráfica: `POR_APARATO` claves por su número.
+const BASE_CONTROLADOR: u64 = 1 << 40;
 const NOMBRE_ENERGIA: &str = "video";
 /// Cada cuánto se mira si se conectó o desconectó un monitor.
 const PERIODO_CONEXION: Duracion = Duracion::desde_ms(500);
@@ -47,8 +54,6 @@ const PERIODO_CONEXION: Duracion = Duracion::desde_ms(500);
 /// pasar a sondear.
 const PLAZO_AVISO_VSYNC: Duracion = Duracion::desde_ms(200);
 const PERIODO_VIGILIA_VSYNC: Duracion = Duracion::desde_ms(50);
-/// «NUVAROK» en la memoria de video antes de dormir.
-const TESTIGO: u64 = 0x004b_4f52_4156_554e;
 /// Cuántas líneas de avisos se guardan para el informe.
 const MAX_DIARIO: usize = 64;
 
@@ -57,7 +62,7 @@ const MAX_DIARIO: usize = 64;
 enum Vsync {
     Quieto,
     /// Por la interrupción de pantalla; `ultimo` es cuándo llegó la anterior.
-    Aviso { salida: SalidaActiva, ultimo: Instante },
+    Aviso { conector: u32, ultimo: Instante },
     /// Sin interrupción: se espera cada cuadro mirando el contador.
     Sondeo,
 }
@@ -65,7 +70,7 @@ enum Vsync {
 struct Conexion {
     clave: u64,
     canal: Canal,
-    /// Su cliente en `dibujo` (su espacio en la gráfica), si ya lo abrió.
+    /// Su espacio en la gráfica, si ya lo abrió.
     dibujo: Option<u32>,
     /// Los trabajos que mandó.
     trabajos: Vec<u64>,
@@ -77,8 +82,21 @@ pub(crate) struct Servicio {
     puerto: Puerto,
     conexiones: Vec<Conexion>,
     siguiente_clave: u64,
-    etapas: Etapas,
-    equipo: Option<Equipo>,
+    aparatos: ClienteAparatos,
+    avisos_aparatos: Option<Suscripcion>,
+    catalogo: Option<Arc<Catalogo>>,
+    memoria_fisica: Option<Recurso>,
+    archivos: Arc<Vec<(String, Memoria)>>,
+    principal: Option<Activo>,
+    graficas: Vec<Grafica>,
+    siguiente_grafica: u32,
+    listos: Arc<Mutex<Listos>>,
+    /// Avisos de gráficas que todavía arrancan: gráfica, número y paquete.
+    avisos_guardados: Vec<(u32, u32, Paquete)>,
+    /// Ya se eligió la primera gráfica.
+    arrancado: bool,
+    /// Cuándo volver a preguntarle al catálogo, si no contestó.
+    revisar_lista: Option<Instante>,
     recurso_pantalla: Option<Recurso>,
     salida: Salida,
     superficies: BTreeMap<u32, Superficie>,
@@ -87,13 +105,6 @@ pub(crate) struct Servicio {
     cuenta_energia: InformeEnergia,
     dormido: bool,
     vsync: Vsync,
-    /// Se recuperó un motor y la aceleración todavía no se volvió a preparar.
-    motor_recuperado: Cell<bool>,
-    /// La última valla de aceleración entregada y hasta cuál pudo perderse.
-    ultima_valla: u64,
-    vallas_perdidas: u64,
-    /// La tabla de la GART guardada al dormir.
-    tabla_gart: Option<Vec<u8>>,
     diario: Vec<String>,
     /// El informe y las pruebas que se están entregando a trozos.
     informe: String,
@@ -101,12 +112,13 @@ pub(crate) struct Servicio {
     proxima_revision: Instante,
 }
 
-/// Corre el manejador de video en el hilo que lo llama: toma la gráfica con
-/// `aparatos` (conexión con el administrador), arranca lo que se pueda y
-/// atiende por `canal`. Solo vuelve si el puerto del servicio falla. Lo que no
-/// arranque queda dicho en el informe; cada petición que lo necesite lo dice.
-pub fn servir(canal: Canal, aparatos: Canal, entregas: Entregas) -> i64 {
-    match Servicio::iniciar(canal, aparatos, entregas) {
+/// Corre el manejador de video en el hilo que lo llama: arranca las gráficas
+/// que le dé `aparatos` (conexión con el administrador) con los módulos del
+/// catálogo y atiende por `canal`. Solo vuelve si el puerto del servicio falla.
+/// Lo que no arranque queda dicho en el informe; cada petición que lo necesite
+/// lo dice.
+pub fn servir(canal: Canal, aparatos: Canal, catalogo: Option<Arc<Catalogo>>, entregas: Entregas) -> i64 {
+    match Servicio::iniciar(canal, aparatos, catalogo, entregas) {
         Ok(mut s) => s.atender(),
         Err(e) => {
             eprintln!("video: no se pudo crear el puerto del servicio: {} ({:?})", e.nombre(), e);
@@ -116,7 +128,7 @@ pub fn servir(canal: Canal, aparatos: Canal, entregas: Entregas) -> i64 {
 }
 
 impl Servicio {
-    fn iniciar(canal: Canal, aparatos: Canal, entregas: Entregas) -> Result<Servicio, Error> {
+    fn iniciar(canal: Canal, aparatos: Canal, catalogo: Option<Arc<Catalogo>>, entregas: Entregas) -> Result<Servicio, Error> {
         let puerto = Puerto::crear()?;
         let mut recurso_pantalla = None;
         let mut memoria_fisica = None;
@@ -127,22 +139,22 @@ impl Servicio {
                 _ => eprintln!("video: recurso inicial desconocido «{}»", nombre),
             }
         }
-        let mut etapas = Etapas::default();
-        let aparatos = ClienteAparatos::nuevo(aparatos);
-        let equipo = arranque::arrancar(
-            &mut etapas,
-            &aparatos,
-            memoria_fisica.as_ref(),
-            &entregas.archivos,
-            &puerto,
-            CLAVE_INTERRUPCION,
-        );
         let mut s = Servicio {
             puerto,
             conexiones: Vec::new(),
             siguiente_clave: PRIMERA_CLAVE,
-            etapas,
-            equipo,
+            aparatos: ClienteAparatos::nuevo(aparatos),
+            avisos_aparatos: None,
+            catalogo,
+            memoria_fisica,
+            archivos: Arc::new(entregas.archivos),
+            principal: None,
+            graficas: Vec::new(),
+            siguiente_grafica: 0,
+            listos: Arc::new(Mutex::new(Vec::new())),
+            avisos_guardados: Vec::new(),
+            arrancado: false,
+            revisar_lista: None,
             recurso_pantalla,
             salida: Salida::default(),
             superficies: BTreeMap::new(),
@@ -151,15 +163,12 @@ impl Servicio {
             cuenta_energia: InformeEnergia::default(),
             dormido: false,
             vsync: Vsync::Quieto,
-            motor_recuperado: Cell::new(false),
-            ultima_valla: 0,
-            vallas_perdidas: 0,
-            tabla_gart: None,
             diario: Vec::new(),
             informe: String::new(),
             pruebas: String::new(),
             proxima_revision: Instante::ahora(),
         };
+        s.arrancar_graficas();
         s.oir_energia();
         s.mirar_conectores();
         // El firmware deja la imagen sin audio: se enciende en la salida que
@@ -171,10 +180,20 @@ impl Servicio {
 
     fn anotar(&mut self, linea: String) {
         eprintln!("video: {}", linea);
+        self.guardar(linea);
+    }
+
+    /// Queda en el informe sin salir por la consola.
+    fn guardar(&mut self, linea: String) {
         if self.diario.len() >= MAX_DIARIO {
             self.diario.remove(0);
         }
         self.diario.push(linea);
+    }
+
+    /// Lo que contó un controlador: solo un fallo sale por la consola.
+    fn anotar_nota(&mut self, nota: String) {
+        if nota.starts_with("FALLO") { self.anotar(nota) } else { self.guardar(nota) }
     }
 
     fn oir_energia(&mut self) {
@@ -212,9 +231,17 @@ impl Servicio {
         self.terminar_aceleracion();
         // La memoria que la pantalla todavía lea no se devuelve.
         match self.terminar_cambio() {
-            Ok(()) => self.superficies.retain(|_, s| s.duena != clave),
+            Ok(()) => {
+                let suyas: Vec<u32> = self.superficies.iter().filter(|(_, s)| s.duena == clave).map(|(id, _)| *id).collect();
+                for id in suyas {
+                    if let Err(f) = self.quitar_superficie(id) {
+                        self.anotar(format!("FALLO al soltar la superficie {}: {}", id, f.texto));
+                    }
+                }
+            }
             Err(f) => self.anotar(format!("FALLO al cerrar una conexión, sus superficies se conservan: {}", f.texto)),
         }
+        self.adoptar();
     }
 
     fn atender(&mut self) -> i64 {
@@ -229,17 +256,17 @@ impl Servicio {
             } else {
                 PLAZO_INFINITO
             };
+            let pendientes = self.graficas.iter().filter_map(|g| g.proximo).chain(self.revisar_lista).map(Instante::plazo).min();
+            let plazo = match pendientes {
+                Some(p) if !self.dormido => plazo.min(p),
+                _ => plazo,
+            };
             let buzones = self.conexiones.iter_mut().filter_map(|c| c.suscripcion.as_mut().map(|s| &mut s.0));
             nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, buzones);
             match self.puerto.esperar_varios(64, plazo) {
                 Ok(paquetes) => {
-                    for p in paquetes {
-                        match p.tipo {
-                            paquete::INTERRUPCION if p.clave == CLAVE_INTERRUPCION => self.atender_interrupcion(),
-                            paquete::SENAL if p.clave == CLAVE_ENERGIA => self.atender_energia(),
-                            paquete::SENAL => self.atender_conexion(p.clave),
-                            _ => {}
-                        }
+                    for p in &paquetes {
+                        self.atender_paquete(p);
                     }
                 }
                 Err(Error::PlazoVencido) | Err(Error::Interrumpido) => {}
@@ -251,6 +278,7 @@ impl Servicio {
             if matches!(self.vsync, Vsync::Sondeo) {
                 self.sondear_vsync();
             }
+            self.reintentar_graficas();
             if Instante::ahora() >= self.proxima_revision {
                 self.proxima_revision = Instante::ahora().mas(PERIODO_CONEXION);
                 if !self.dormido {
@@ -261,52 +289,60 @@ impl Servicio {
         }
     }
 
-    fn atender_interrupcion(&mut self) {
-        let Some(e) = self.equipo.as_mut() else { return };
-        let mut avisos = Vec::new();
-        let mut de_pantalla = false;
-        if let Some(m) = &e.motores {
-            for suceso in m.interrupcion() {
-                match suceso {
-                    Evento::FalloMemoria(f) => avisos.push(f.texto()),
-                    Evento::OrdenRechazada(t) => avisos.push(t),
-                    Evento::Pantalla(_) => de_pantalla = true,
-                    Evento::Valla(_) | Evento::Otro(_) => {}
-                }
+    fn atender_paquete(&mut self, p: &Paquete) {
+        match p.clave {
+            CLAVE_ENERGIA => self.atender_energia(),
+            CLAVE_LISTOS => self.atender_listos(),
+            CLAVE_APARATOS => self.atender_aparatos(),
+            BASE_CONTROLADOR.. => {
+                let desde = p.clave - BASE_CONTROLADOR;
+                let por = u64::from(POR_APARATO);
+                self.atender_controlador((desde / por) as u32, (desde % por) as u32, p);
             }
-            if let Some(d) = e.dibujo.as_mut() {
-                d.atender(&Vigilada { gpu: m, recuperado: &self.motor_recuperado });
-            }
-        }
-        if let Some(i) = &e.interrupcion {
-            if let Err(error) = i.confirmar() {
-                let texto = format!("FALLO interrupción: InterrupcionConfirmar: {:?} ({})", error, error.nombre());
-                self.anotar(texto);
-            }
-        }
-        for a in avisos {
-            self.anotar(format!("aviso de la gráfica: {}", a));
-        }
-        self.tras_recuperar();
-        if de_pantalla {
-            self.interrupcion_de_pantalla();
+            BASE_RETIRO.. => self.atender_retiro((p.clave - BASE_RETIRO) as u32),
+            // Hay lugar en el canal de un suscriptor: lo usa `vaciar_buzones`.
+            CLAVE_SALIDA.. => {}
+            clave => self.atender_conexion(clave),
         }
     }
 
-    /// Un suceso del motor de pantalla: un blanqueo o, si no lo es, algo de los
-    /// conectores.
-    fn interrupcion_de_pantalla(&mut self) {
-        let Some(e) = &self.equipo else { return };
-        let Some(p) = &e.pantalla else { return };
-        let llegaron = p.atender_vsync(&*e.regs);
-        if llegaron.is_empty() {
-            self.revisar_conectores();
-        } else if let Vsync::Aviso { salida, .. } = self.vsync {
-            if llegaron.contains(&salida) {
-                let ahora = Instante::ahora();
-                self.vsync = Vsync::Aviso { salida, ultimo: ahora };
-                self.avisar(evento::VSYNC, 0, ahora.como_ns() as u64);
+    /// Lo que pasó en la gráfica principal.
+    fn atender_sucesos(&mut self, sucesos: Vec<Suceso>) {
+        for suceso in sucesos {
+            match suceso {
+                Suceso::Conectores => self.revisar_conectores(),
+                Suceso::Vsync { conector, instante } => {
+                    if matches!(self.vsync, Vsync::Aviso { conector: c, .. } if c == conector) {
+                        self.vsync = Vsync::Aviso { conector, ultimo: Instante::desde_ns(instante) };
+                        self.avisar(evento::VSYNC, 0, instante as u64);
+                    }
+                }
+                Suceso::Recuperado { perdio_memoria: true } => {
+                    self.olvidar_espacios();
+                    self.reponer_pantalla();
+                    self.avisar(evento::RECUPERADO, 1, 0);
+                }
+                // Los cambios no se piden con aviso.
+                Suceso::Recuperado { .. } | Suceso::Entro { .. } => {}
+                Suceso::Aviso(texto) => self.anotar(texto),
             }
+        }
+    }
+
+    /// De una gráfica que no se usa solo importa lo que cuenta.
+    fn contar_avisos(&mut self, sucesos: Vec<Suceso>) {
+        for suceso in sucesos {
+            if let Suceso::Aviso(texto) = suceso {
+                self.anotar(texto);
+            }
+        }
+    }
+
+    /// Los espacios de los clientes en la gráfica ya no están.
+    fn olvidar_espacios(&mut self) {
+        for c in &mut self.conexiones {
+            c.dibujo = None;
+            c.trabajos.clear();
         }
     }
 
@@ -314,21 +350,20 @@ impl Servicio {
     /// llega, se pasa a sondear.
     fn ajustar_vsync(&mut self) {
         let quiere = self.suscritos(evento::VSYNC) && !self.dormido && !self.salida_apagada();
-        let salida = if quiere { self.salida_actual() } else { None };
-        let Some(e) = &self.equipo else { return };
-        let Some(p) = &e.pantalla else { return };
-        let regs = &*e.regs;
+        let conector = if quiere { self.salida_actual().map(|e| e.conector) } else { None };
+        let antes = self.vsync;
+        let Ok(c) = self.controlador() else { return };
         let mut fallo = None;
-        let nuevo = match (salida, self.vsync) {
-            (None, Vsync::Aviso { salida, .. }) => {
+        let nuevo = match (conector, antes) {
+            (None, Vsync::Aviso { conector, .. }) => {
                 // Si la salida ya no está, no queda nada que quitar.
-                let _ = p.avisar_vsync(regs, &salida, false);
+                let _ = c.avisar_vsync(conector, false);
                 Vsync::Quieto
             }
             (None, _) => Vsync::Quieto,
-            (Some(s), Vsync::Aviso { salida, ultimo }) if s == salida => {
+            (Some(n), Vsync::Aviso { conector, ultimo }) if n == conector => {
                 if ultimo.transcurrido() > PLAZO_AVISO_VSYNC {
-                    let _ = p.avisar_vsync(regs, &salida, false);
+                    let _ = c.avisar_vsync(conector, false);
                     fallo = Some(String::from("la interrupción de vsync no llega: se sondea cada cuadro"));
                     Vsync::Sondeo
                 } else {
@@ -336,17 +371,14 @@ impl Servicio {
                 }
             }
             (Some(_), Vsync::Sondeo) => return,
-            (Some(salida), _) => {
-                let con_interrupcion = e.motores.is_some() && e.interrupcion.is_some();
-                match p.avisar_vsync(regs, &salida, con_interrupcion) {
-                    Ok(()) if con_interrupcion => Vsync::Aviso { salida, ultimo: Instante::ahora() },
-                    Ok(()) => Vsync::Sondeo,
-                    Err(f) => {
-                        fallo = Some(format!("al pedir la interrupción de vsync: {}", f));
-                        Vsync::Sondeo
-                    }
+            (Some(conector), _) => match c.avisar_vsync(conector, true) {
+                Ok(true) => Vsync::Aviso { conector, ultimo: Instante::ahora() },
+                Ok(false) => Vsync::Sondeo,
+                Err(f) => {
+                    fallo = Some(format!("al pedir la interrupción de vsync: {}", f));
+                    Vsync::Sondeo
                 }
-            }
+            },
         };
         self.vsync = nuevo;
         if let Some(f) = fallo {
@@ -359,21 +391,12 @@ impl Servicio {
         self.vsync = Vsync::Quieto;
     }
 
-    /// Recupera los motores que dejaron de avanzar.
+    /// Que la gráfica recupere los motores que dejaron de avanzar.
     fn vigilar_motores(&mut self) {
-        let Some(e) = self.equipo.as_mut() else { return };
-        let Some(m) = &e.motores else { return };
-        let ahora = Instante::ahora().como_ns() as u64 / 1000;
-        let Some(hecho) = m.vigilar(ahora) else { return };
-        self.motor_recuperado.set(true);
-        if let Some(d) = e.dibujo.as_mut() {
-            // Primero recoge lo que se perdió y después vuelve a contar con
-            // los motores.
-            d.atender(&Vigilada { gpu: m, recuperado: &self.motor_recuperado });
-            d.motores_repuestos();
-        }
-        self.anotar(format!("aviso de la gráfica: {}", hecho));
-        self.tras_recuperar();
+        let Ok(c) = self.controlador() else { return };
+        let sucesos = c.vigilar();
+        self.atender_sucesos(sucesos);
+        self.revisar_ausencia();
     }
 
     fn suscritos(&self, tipo: u32) -> bool {
@@ -437,45 +460,35 @@ impl Servicio {
         self.rearmar_vsync();
         self.terminar_aceleracion();
         self.apagar_audio();
-        let Some(e) = &self.equipo else { return };
-        let fallo = e.motores.as_ref().and_then(|m| m.suspender().err());
-        if let Some(t) = &e.testigo {
-            // SEGURIDAD: la página del testigo es solo de este servicio.
-            unsafe { t.puntero().cast::<u64>().write_volatile(TESTIGO) };
+        if let Ok(c) = self.controlador() {
+            let notas = c.suspender();
+            notas.into_iter().for_each(|n| self.anotar_nota(n));
         }
-        e.memorias.vaciar_hdp();
-        self.tabla_gart = e.memorias.copiar_gart();
-        if let Some(f) = fallo {
-            self.anotar(format!("FALLO al suspender el motor gráfico: {}", f));
-        }
+        self.suspender_otras();
     }
 
-    /// Si la memoria de video conserva lo de antes de dormir.
-    fn video_conservado(&self) -> bool {
-        let Some(e) = &self.equipo else { return true };
-        let Some(t) = &e.testigo else { return true };
-        e.memorias.vaciar_hdp();
-        // SEGURIDAD: la página del testigo es solo de este servicio.
-        unsafe { t.puntero().cast::<u64>().read_volatile() == TESTIGO }
-    }
-
-    /// Al volver de dormir la memoria de video se conserva y el motor se
-    /// reanuda; tras hibernar se perdió y todo lo que había en ella se arma de
-    /// nuevo.
+    /// Al volver de dormir la memoria de video se conserva; tras hibernar se
+    /// perdió, y con ella los espacios de los clientes y lo que hubiera en las
+    /// superficies.
     fn reanudar(&mut self) {
         self.dormido = false;
-        let conservado = self.video_conservado();
-        let mut fallos = if conservado { self.reanudar_motores() } else { self.rehacer_grafica() };
-        if let Some(e) = self.equipo.as_mut() {
-            if let Some(a) = e.aceleracion.as_mut() {
-                if let Err(f) = a.reanudar(&e.memorias) {
-                    fallos.push(format!("la aceleración: {}", f));
-                }
+        self.reanudar_otras();
+        let hecho = match self.controlador() {
+            Ok(c) => c.reanudar(),
+            Err(_) => return,
+        };
+        let r = match hecho {
+            Ok(r) => r,
+            Err(f) => {
+                self.cuenta_energia.fallidos += 1;
+                self.perder_principal(&format!("al reanudar: {}", f));
+                return;
             }
-        }
-        let mut bien = fallos.is_empty();
-        for f in fallos {
-            self.anotar(format!("FALLO al reanudar {}", f));
+        };
+        let mut bien = !r.notas.iter().any(|n| n.starts_with("FALLO"));
+        r.notas.into_iter().for_each(|n| self.anotar_nota(n));
+        if r.retomado {
+            self.olvidar_espacios();
         }
         bien &= self.reponer_pantalla();
         if bien {
@@ -483,65 +496,8 @@ impl Servicio {
         } else {
             self.cuenta_energia.fallidos += 1;
         }
-        self.avisar(evento::RECUPERADO, u32::from(!conservado), 0);
-    }
-
-    fn reanudar_motores(&mut self) -> Vec<String> {
-        let mut fallos = Vec::new();
-        let Some(e) = self.equipo.as_mut() else { return fallos };
-        if let Some(m) = &e.motores {
-            if let Err(f) = m.reanudar() {
-                fallos.push(format!("el motor gráfico: {}", f));
-            }
-        }
-        if let Some(d) = e.dibujo.as_mut() {
-            d.motores_repuestos();
-        }
-        fallos
-    }
-
-    /// Sin la memoria de video: la tabla de la GART se repone, la pantalla se
-    /// vuelve a leer y el motor y el dibujo se crean otra vez. Los espacios de
-    /// los clientes se pierden.
-    fn rehacer_grafica(&mut self) -> Vec<String> {
-        let mut fallos = Vec::new();
-        for c in &mut self.conexiones {
-            c.dibujo = None;
-            c.trabajos.clear();
-        }
-        let Some(e) = self.equipo.as_mut() else { return fallos };
-        // Antes de armar lo nuevo se suelta lo viejo: al soltarse, el motor
-        // viejo apaga los anillos de interrupciones.
-        e.dibujo = None;
-        if let Some(copia) = &self.tabla_gart {
-            if let Err(f) = e.memorias.reponer_gart(copia) {
-                fallos.push(format!("la GART: {}", f));
-            }
-        }
-        let habia_motor = e.motores.take().is_some();
-        if let (Some(_), Some(atom)) = (&e.pantalla, e.atom.as_mut()) {
-            match enlace::Pantalla::tomar(&*e.regs, atom) {
-                Ok(p) => e.pantalla = Some(p),
-                Err(f) => fallos.push(format!("la pantalla: {}", f)),
-            }
-        }
-        let Some(gart) = e.memorias.gart().filter(|_| habia_motor) else { return fallos };
-        match arranque::motor_grafico(&e.regs, gart, &e.memorias, &e.microcodigo) {
-            Ok(m) => {
-                for (nombre, r) in m.etapas() {
-                    if let Err(f) = r {
-                        fallos.push(format!("el motor gráfico, {}: {}", nombre, f));
-                    }
-                }
-                match Dibujo::nuevo(&m, &e.memorias) {
-                    Ok(d) => e.dibujo = Some(d),
-                    Err(f) => fallos.push(format!("el dibujo: {}", f)),
-                }
-                e.motores = Some(m);
-            }
-            Err(f) => fallos.push(format!("el motor gráfico: {}", f)),
-        }
-        fallos
+        self.avisar(evento::RECUPERADO, u32::from(r.retomado), 0);
+        self.adoptar();
     }
 
     fn atender_conexion(&mut self, clave: u64) {
