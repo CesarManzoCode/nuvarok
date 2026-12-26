@@ -38,9 +38,18 @@
 extern crate alloc;
 
 mod cliente;
+mod config;
+mod gestos;
+mod manejador;
+mod peticiones;
+mod puntero;
 pub mod red;
+mod servicio;
+mod teclado;
+mod traducir;
 
 pub use cliente::{Cliente, Sucesos};
+pub use manejador::servir;
 pub use usb::{EventoUsb, Respuesta};
 
 /// Aparatos de `LISTAR` como mucho por respuesta, y bytes de un texto.
