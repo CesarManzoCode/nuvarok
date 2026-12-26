@@ -441,6 +441,14 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
                 OrdenAcelerador::Reservar { contexto, bytes } => {
                     e.u8(3).u32(contexto).u64(bytes);
                 }
+                OrdenAcelerador::ReservarEn { contexto, bytes, zona } => {
+                    e.u8(9).u32(contexto).u64(bytes).u8(match zona {
+                        ZonaAcelerador::General => 0,
+                        ZonaAcelerador::Baja => 1,
+                        ZonaAcelerador::Alta => 2,
+                        ZonaAcelerador::Programa => 3,
+                    });
+                }
                 OrdenAcelerador::Liberar { contexto, bufer } => {
                     e.u8(4).u32(contexto).u32(bufer);
                 }
@@ -505,6 +513,17 @@ pub(crate) fn leer_orden(l: &mut Lector<'_>) -> Result<Orden, Fallo> {
                 largo: l.u64()?,
             },
             8 => OrdenAcelerador::Cancelar { contexto: l.u32()?, cola: l.u32()? },
+            9 => OrdenAcelerador::ReservarEn {
+                contexto: l.u32()?,
+                bytes: l.u64()?,
+                zona: match l.u8()? {
+                    0 => ZonaAcelerador::General,
+                    1 => ZonaAcelerador::Baja,
+                    2 => ZonaAcelerador::Alta,
+                    3 => ZonaAcelerador::Programa,
+                    n => return Err(desconocido("zona de memoria", u32::from(n))),
+                },
+            },
             n => return Err(desconocido("orden del acelerador", u32::from(n))),
         }),
         n => return Err(desconocido("orden", u32::from(n))),

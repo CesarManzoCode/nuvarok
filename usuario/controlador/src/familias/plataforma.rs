@@ -419,6 +419,20 @@ pub struct InfoAcelerador {
     pub colas_por_contexto: u32,
 }
 
+/// Dónde tiene que quedar, en las direcciones del acelerador, un búfer. Quien
+/// compiló el programa sabe cuál pide cada cosa; la que un acelerador no
+/// distingue vale como `General`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZonaAcelerador {
+    General,
+    /// La que alcanzan también los núcleos de direcciones cortas (SHAVE).
+    Baja,
+    /// La del motor de copia (DMA).
+    Alta,
+    /// La de instrucciones y configuración que lee el propio acelerador.
+    Programa,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrdenAcelerador {
     /// Contesta `Id`.
@@ -427,6 +441,8 @@ pub enum OrdenAcelerador {
     DestruirContexto { contexto: u32 },
     /// Contesta `Memoria`.
     Reservar { contexto: u32, bytes: u64 },
+    /// Como `Reservar`, en la zona de direcciones que el programa necesite.
+    ReservarEn { contexto: u32, bytes: u64, zona: ZonaAcelerador },
     Liberar { contexto: u32, bufer: u32 },
     /// Contesta `Id`. Mayor `prioridad`, antes.
     CrearCola { contexto: u32, prioridad: u8 },

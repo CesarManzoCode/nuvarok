@@ -150,8 +150,11 @@ const VEC_37: usize = 0x601_0040;
 const PERF_37: usize = 0x602_9000;
 const PERF_40: usize = 0x102_9008;
 
-/// Bytes que se le piden a cada BAR: hasta el último registro que se toca.
-pub const MINIMO_IP: usize = 0x640_0000;
+/// Bytes que se le piden a cada BAR: hasta el último registro que se toca (los
+/// timbres, que en la 37xx están más arriba).
+pub fn minimo_ip(gen: Gen) -> usize {
+    if gen == Gen::V37 { 0x640_0000 } else { 0x140_0000 }
+}
 pub const MINIMO_BUTTRESS: usize = 0x180;
 
 /// Perro guardián del procesador de la NPU: (seguro, cuenta, activar, general).
