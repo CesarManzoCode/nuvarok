@@ -208,8 +208,18 @@ impl CodecGenerico {
     /// Recorre el códec, aplica los arreglos que le tocan, arma sus rutas y mide
     /// cada pin. Sus avisos van por `avisos`.
     pub fn nuevo(hda: Box<dyn CodecHda>, avisos: Avisos, arreglos: &'static [Arreglo]) -> Result<CodecGenerico, Fallo> {
+        CodecGenerico::eligiendo(hda, avisos, |_, _| arreglos)
+    }
+
+    /// Como `nuevo`, con los arreglos elegidos a la vista de lo recorrido.
+    pub fn eligiendo(
+        hda: Box<dyn CodecHda>,
+        avisos: Avisos,
+        elegir: impl FnOnce(&dyn CodecHda, &Codec) -> &'static [Arreglo],
+    ) -> Result<CodecGenerico, Fallo> {
         let bus = Bus { hda };
         let mut codec = Codec::recorrer(&bus)?;
+        let arreglos = elegir(&*bus.hda, &codec);
         arreglos::aplicar_pines(arreglos, &*bus.hda, &mut codec);
         let subsistema = bus.hda.subsistema();
         let mut c = CodecGenerico {
