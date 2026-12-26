@@ -159,6 +159,68 @@ pub fn firmware_5701_a0(a: &Acceso, imagen: &[u8]) -> Result<(), Fallo> {
     Ok(())
 }
 
+/// El programa de segmentación y su cabecera (`versión, dirección, largo`).
+/// El largo incluye las variables sin valor inicial, que no vienen.
+pub fn programa_tso(imagen: &[u8]) -> Option<(u32, u32)> {
+    let palabra = |n: usize| imagen.get(4 * n..4 * n + 4).and_then(|t| t.try_into().ok()).map(u32::from_be_bytes);
+    let (base, largo) = (palabra(1)?, palabra(2)?);
+    let datos = u32::try_from(imagen.len().checked_sub(12)?).ok()?;
+    let fin = (base & 0xffff).checked_add(largo)?;
+    (datos % 4 == 0 && datos <= largo && fin <= CPU_SCRATCH_LARGO).then_some((base, largo))
+}
+
+/// Carga la segmentación por firmware: en el 5705 la ejecuta el procesador de
+/// recepción; en el 5703 y el 5704, el de envío.
+pub fn firmware_tso(a: &Acceso, imagen: &[u8]) -> Result<(), Fallo> {
+    let Some((base, largo)) = programa_tso(imagen) else {
+        return Err(Fallo::protocolo("el firmware de segmentación no cuadra con su cabecera"));
+    };
+    let en_bufers = a.chip.asic == Asic::A5705;
+    let (cpu, memoria, borrar) = if en_bufers {
+        (RX_CPU, SRAM_MBUF_5705, largo)
+    } else {
+        (TX_CPU, TX_CPU_SCRATCH, CPU_SCRATCH_LARGO)
+    };
+    let escribir = |d: u32, v: u32| {
+        if en_bufers {
+            a.sram_escribir(d, v)
+        } else {
+            a.indirecto_escribir(d, v)
+        }
+    };
+    detener_cpu(a, cpu)?;
+    for d in (0..borrar).step_by(4) {
+        escribir(memoria + d, 0);
+    }
+    a.escribir(cpu + CPU_STATE, u32::MAX);
+    a.poner(cpu + CPU_MODE, CPU_HALT);
+    for (n, t) in imagen.get(12..).unwrap_or(&[]).chunks_exact(4).enumerate() {
+        let v = t.try_into().map(u32::from_be_bytes).unwrap_or(0);
+        escribir(memoria + (base & 0xffff) + 4 * n as u32, v);
+    }
+    a.escribir(cpu + CPU_STATE, u32::MAX);
+    a.fijar(cpu + CPU_PC, base, 40);
+    let puesto = espera::hasta(5000, || {
+        if a.leer(cpu + CPU_PC) == base {
+            return true;
+        }
+        a.escribir(cpu + CPU_STATE, u32::MAX);
+        a.escribir(cpu + CPU_MODE, CPU_HALT);
+        a.fijar(cpu + CPU_PC, base, 1000);
+        false
+    });
+    if !puesto {
+        return Err(Fallo::protocolo(format!(
+            "el procesador del chip no toma el firmware de segmentación: PC {:#x}, se esperaba {:#x}",
+            a.leer(cpu + CPU_PC),
+            base
+        )));
+    }
+    a.escribir(cpu + CPU_STATE, u32::MAX);
+    a.fijar(cpu + CPU_MODE, 0, 40);
+    Ok(())
+}
+
 fn detener_cpu(a: &Acceso, cpu: usize) -> Result<(), Fallo> {
     let bien = espera::hasta(10_000, || {
         a.escribir(cpu + CPU_STATE, u32::MAX);
@@ -280,7 +342,7 @@ pub fn preparar_bus(a: &Acceso) {
 
 /// Modos generales, reparto de memoria interna y marcas. `grande`: MTU mayor
 /// que 1500.
-pub fn preparar_memoria(a: &Acceso, grande: bool) -> Result<(), Fallo> {
+pub fn preparar_memoria(a: &Acceso, grande: bool, programa: Option<u32>) -> Result<(), Fallo> {
     let c = a.chip;
     if c.g57765() {
         let mut v = a.leer(PCI_DMA_RW_CTRL) & !1;
@@ -306,6 +368,12 @@ pub fn preparar_memoria(a: &Acceso, grande: bool) -> Result<(), Fallo> {
         a.escribir(BUFMGR_MB_POOL_SIZE, if c.asic == Asic::A5704 { 0x10000 } else { 0x18000 });
         a.escribir(BUFMGR_DESC_POOL_ADDR, 0x2000);
         a.escribir(BUFMGR_DESC_POOL_SIZE, 0x2000);
+    } else if c.asic == Asic::A5705
+        && let Some(n) = programa
+    {
+        let n = n.min(SRAM_MBUF_5705_LARGO / 2).next_multiple_of(0x80);
+        a.escribir(BUFMGR_MB_POOL_ADDR, SRAM_MBUF_5705 + n);
+        a.escribir(BUFMGR_MB_POOL_SIZE, SRAM_MBUF_5705_LARGO - n - 0xa00);
     }
     let (rdma, macrx, alta) = marcas(a, grande);
     a.escribir(BUFMGR_MB_RDMA_LOW, rdma);
@@ -330,7 +398,7 @@ pub fn preparar_memoria(a: &Acceso, grande: bool) -> Result<(), Fallo> {
 }
 
 /// El modo del motor de lectura según el chip.
-fn modo_rdma(a: &Acceso, grande: bool) -> u32 {
+fn modo_rdma(a: &Acceso, grande: bool, tso: Option<Tso>) -> u32 {
     let c = a.chip;
     let mut v = 0x03fe;
     if c.asic == Asic::A5717 {
@@ -339,8 +407,12 @@ fn modo_rdma(a: &Acceso, grande: bool) -> u32 {
     if matches!(c.asic, Asic::A5784 | Asic::A5785 | Asic::A57780) {
         v |= 0x3800;
     }
-    if c.asic == Asic::A5705 && c.rev != 0x3000 && a.leer(PCI_PCISTATE) & 0x08 == 0 {
-        v |= 0x0003_0000;
+    if c.asic == Asic::A5705 && c.rev != 0x3000 {
+        if tso == Some(Tso::Firmware) {
+            v |= 0x0002_0000;
+        } else if a.leer(PCI_PCISTATE) & 0x08 == 0 {
+            v |= 0x0003_0000;
+        }
     }
     if a.pcie {
         v |= 0x0003_0000;
@@ -348,7 +420,7 @@ fn modo_rdma(a: &Acceso, grande: bool) -> u32 {
     if c.asic == Asic::A57766 && !grande {
         v |= 0x0080_0000;
     }
-    if c.tso().is_some() {
+    if matches!(tso, Some(Tso::Uno | Tso::Dos | Tso::Tres)) {
         v |= 0x0800_0000;
     }
     if c.g57765() || matches!(c.asic, Asic::A5785 | Asic::A57780) {
@@ -361,9 +433,9 @@ fn modo_rdma(a: &Acceso, grande: bool) -> u32 {
 }
 
 /// Enciende el motor de interrupciones, el DMA y las colas internas.
-pub fn encender_bloques(a: &Acceso, grande: bool, anillo_largo: bool) {
+pub fn encender_bloques(a: &Acceso, grande: bool, anillo_largo: bool, tso: Option<Tso>, varias_de_envio: bool) {
     let c = a.chip;
-    let rdma = modo_rdma(a, grande);
+    let rdma = modo_rdma(a, grande, tso);
     if matches!(c.asic, Asic::A5761 | Asic::A5784 | Asic::A5785 | Asic::A57780) || c.g57765() {
         let r = if c.asic == Asic::A5762 { RDMA_RSRVCTRL_2 } else { RDMA_RSRVCTRL };
         let mut v = a.leer(r);
@@ -423,8 +495,8 @@ pub fn encender_bloques(a: &Acceso, grande: bool, anillo_largo: bool) {
         v |= 0x0001_0000;
     }
     a.escribir(RCVDBDI_MODE, v);
-    let tso = matches!(c.tso(), Some(Tso::Dos | Tso::Tres));
-    a.escribir(SNDDATAI_MODE, if tso { 2 | 8 } else { 2 });
-    a.escribir(SNDBDI_MODE, 2 | 4);
+    let por_hardware = matches!(tso, Some(Tso::Uno | Tso::Dos | Tso::Tres));
+    a.escribir(SNDDATAI_MODE, if por_hardware { 2 | 8 } else { 2 });
+    a.escribir(SNDBDI_MODE, if varias_de_envio { 2 | 4 | 0x20 } else { 2 | 4 });
     a.escribir(SNDBDS_MODE, 2 | 4);
 }

@@ -114,6 +114,49 @@ pub struct Recogido {
     pub grandes: bool,
 }
 
+/// Un anillo de envío con sus búferes.
+pub struct ColaEnvio {
+    pub anillo: Coherente,
+    pub indices: Anillo,
+    bufers: Bufers,
+    /// El vector en cuyo bloque de estado avisa el chip lo enviado.
+    vector: usize,
+}
+
+impl ColaEnvio {
+    fn nueva(dma: &Dma, vector: usize) -> Result<ColaEnvio, Fallo> {
+        Ok(ColaEnvio {
+            anillo: dma.coherente(ENVIO_N * 16)?,
+            indices: Anillo::nuevo(ENVIO_N),
+            bufers: Bufers::nuevos(dma, ENVIO_N, TROZO)?,
+            vector,
+        })
+    }
+
+    /// Copia la trama y la reparte en descriptores; ya se comprobó que caben.
+    pub fn poner(&mut self, datos: &[u8], d: &Descriptor) {
+        let mut resto = datos;
+        while !resto.is_empty() {
+            let mut n = resto.len().min(TROZO);
+            if resto.len() > TROZO && resto.len() - TROZO <= 8 {
+                n = TROZO - 8;
+            }
+            let (trozo, sigue) = resto.split_at(n);
+            resto = sigue;
+            let Some(i) = self.indices.tomar() else { return };
+            let (bloque, desde) = self.bufers.en(i);
+            bloque.copiar_a(desde, trozo);
+            let bus = self.bufers.bus(i);
+            let fin = if resto.is_empty() { 0x0004 } else { 0 };
+            let base = 16 * i;
+            self.anillo.escribir(base, (bus >> 32) as u32);
+            self.anillo.escribir(base + 4, bus as u32);
+            self.anillo.escribir(base + 8, (n as u32) << 16 | d.banderas | fin);
+            self.anillo.escribir(base + 12, u32::from(d.mss) << 16 | u32::from(d.vlan));
+        }
+    }
+}
+
 pub struct Anillos {
     pub estado: Coherente,
     pub estadisticas: Coherente,
@@ -122,9 +165,7 @@ pub struct Anillos {
     pub retorno: Vec<Coherente>,
     pub consumidor: [usize; 4],
     pub retorno_n: usize,
-    pub envio: Coherente,
-    pub envio_indices: Anillo,
-    bufers_envio: Bufers,
+    pub envios: Vec<ColaEnvio>,
 }
 
 pub struct Medidas {
@@ -132,6 +173,7 @@ pub struct Medidas {
     pub grandes_posiciones: usize,
     pub retorno_n: usize,
     pub colas: usize,
+    pub colas_envio: usize,
     pub tam_normal: usize,
     pub anillo_grande: bool,
 }
@@ -155,6 +197,11 @@ impl Anillos {
         for _ in 0..m.colas {
             retorno.push(dma.coherente(m.retorno_n * 32)?);
         }
+        // Con varias colas de envío, la primera avisa en el vector 1.
+        let mut envios = Vec::new();
+        for i in 0..m.colas_envio {
+            envios.push(ColaEnvio::nueva(dma, if m.colas_envio > 1 { i + 1 } else { 0 })?);
+        }
         Ok(Anillos {
             estado: dma.coherente(5 * ESTADO_PASO)?,
             estadisticas: dma.coherente(4096)?,
@@ -163,9 +210,7 @@ impl Anillos {
             retorno,
             consumidor: [0; 4],
             retorno_n: m.retorno_n,
-            envio: dma.coherente(ENVIO_N * 16)?,
-            envio_indices: Anillo::nuevo(ENVIO_N),
-            bufers_envio: Bufers::nuevos(dma, ENVIO_N, TROZO)?,
+            envios,
         })
     }
 
@@ -195,52 +240,31 @@ impl Anillos {
         usize::from(v)
     }
 
-    /// Cuántos descriptores de envío libres quedan.
-    pub fn envio_libres(&self) -> usize {
-        self.envio_indices.libres()
-    }
-
     /// Los descriptores que hacen falta para `largo` bytes.
     pub fn descriptores(largo: usize) -> usize {
         // Ningún tramo de 8 bytes o menos: los motores viejos fallan con ellos.
         largo.div_ceil(TROZO - 8).max(1)
     }
 
-    /// Copia la trama y la reparte en descriptores; ya se comprobó que caben.
-    pub fn poner(&mut self, datos: &[u8], d: &Descriptor) {
-        let mut resto = datos;
-        while !resto.is_empty() {
-            let mut n = resto.len().min(TROZO);
-            if resto.len() > TROZO && resto.len() - TROZO <= 8 {
-                n = TROZO - 8;
-            }
-            let (trozo, sigue) = resto.split_at(n);
-            resto = sigue;
-            let Some(i) = self.envio_indices.tomar() else { return };
-            let (bloque, desde) = self.bufers_envio.en(i);
-            bloque.copiar_a(desde, trozo);
-            let bus = self.bufers_envio.bus(i);
-            let fin = if resto.is_empty() { 0x0004 } else { 0 };
-            let base = 16 * i;
-            self.envio.escribir(base, (bus >> 32) as u32);
-            self.envio.escribir(base + 4, bus as u32);
-            self.envio.escribir(base + 8, (n as u32) << 16 | d.banderas | fin);
-            self.envio.escribir(base + 12, u32::from(d.mss) << 16 | u32::from(d.vlan));
-        }
-    }
-
-    /// Lo que el chip ya envió, según el bloque de estado del vector 0.
-    pub fn enviado(&mut self) -> usize {
+    /// Lo que el chip ya envió de la cola `cola`, según el bloque de estado de
+    /// su vector.
+    pub fn enviado(&mut self, cola: usize) -> usize {
+        let Some(c) = self.envios.get_mut(cola) else { return 0 };
         // SEGURIDAD: cualquier contenido es un `u16`.
-        let hasta: u16 = unsafe { self.estado.leer(18) };
+        let hasta: u16 = unsafe { self.estado.leer(c.vector * ESTADO_PASO + 18) };
         dma::recoger();
         let hasta = usize::from(hasta) % ENVIO_N;
         let mut n = 0;
-        while self.envio_indices.cola().is_some_and(|c| c != hasta) {
-            self.envio_indices.soltar();
+        while c.indices.cola().is_some_and(|c| c != hasta) {
+            c.indices.soltar();
             n += 1;
         }
         n
+    }
+
+    /// Los descriptores de envío que el chip aún no devolvió, entre todas las colas.
+    pub fn en_vuelo(&self) -> usize {
+        self.envios.iter().map(|c| c.indices.en_uso()).sum()
     }
 
     /// `true` si queda algo por recoger en el vector.

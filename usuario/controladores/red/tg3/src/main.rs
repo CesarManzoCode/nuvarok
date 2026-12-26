@@ -35,7 +35,7 @@ controlador::modulo! {
     nombre: "ctl-red-tg3",
     familia: Red,
     reglas: ident::IDENTIFICADORES,
-    firmware: &["tigon/tg3.bin"],
+    firmware: &["tigon/tg3.bin", "tigon/tg3_tso.bin", "tigon/tg3_tso5.bin"],
     iniciar: iniciar,
 }
 
@@ -143,11 +143,11 @@ impl ControladorRed for Modulo {
         let c = self.0.a.chip;
         Capacidades {
             mtu_maximo: if c.grandes() { tg3::MTU_GRANDE } else { 1500 },
-            colas_envio: 1,
+            colas_envio: self.0.colas_envio(),
             colas_recepcion: if c.g57765() { 4 } else { 1 },
             suma_envio: c.asic != ident::Asic::A5700,
             suma_recepcion: true,
-            segmentacion: if c.tso().is_some() { 0xffff } else { 0 },
+            segmentacion: if self.0.tso().is_some() { 0xffff } else { 0 },
             vlan: true,
             filtro: true,
             promiscuo: true,

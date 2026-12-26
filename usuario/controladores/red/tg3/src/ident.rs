@@ -154,8 +154,8 @@ impl Chip {
         self.g5717() || self.asic == Asic::A5762
     }
 
-    /// La segmentación por hardware que se usa: la de los 5755 en adelante. El
-    /// 5719 A0 la tiene rota.
+    /// La segmentación que admite el chip; el 5719 A0 la tiene rota. La de
+    /// firmware no convive con la gestión ASF: eso lo mira el controlador.
     pub fn tso(&self) -> Option<Tso> {
         if self.rev == 0x0571_9000 {
             None
@@ -163,6 +163,10 @@ impl Chip {
             Some(Tso::Tres)
         } else if self.g5755() || self.asic == Asic::A5906 {
             Some(Tso::Dos)
+        } else if self.g5750() {
+            Some(Tso::Uno)
+        } else if !matches!(self.asic, Asic::A5700 | Asic::A5701) && self.rev != 0x3000 {
+            Some(Tso::Firmware)
         } else {
             None
         }
@@ -203,6 +207,10 @@ impl Chip {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tso {
+    /// La hace un programa en un procesador del chip (5703, 5704 y 5705).
+    Firmware,
+    /// Las opciones se cuentan en el MSS (5750, 5752 y 5714).
+    Uno,
     /// Largo de cabeceras en los bits altos del MSS.
     Dos,
     /// Repartido entre el MSS y las banderas.

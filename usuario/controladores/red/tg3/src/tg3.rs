@@ -14,7 +14,7 @@ use controlador::pci::{Capacidades, Dma, Vectores, dma};
 use controlador::{Avisos, Con, Fallo, Firmware, espera};
 
 use crate::acceso::Acceso;
-use crate::anillos::{Anillos, BUFER_GRANDE, BUFER_NORMAL, Descriptor, ENVIO_N, Medidas};
+use crate::anillos::{Anillos, BUFER_GRANDE, BUFER_NORMAL, ColaEnvio, Descriptor, ENVIO_N, Medidas};
 use crate::chip::{self, Gestion};
 use crate::ident::{Asic, Tso};
 use crate::phy::{self, Enlace, Medio};
@@ -28,6 +28,10 @@ pub struct Tg3 {
     dma: Dma,
     avisos: Avisos,
     firmware: Firmware,
+    /// El programa de segmentación de los chips que la hacen por firmware.
+    programa_tso: Option<Vec<u8>>,
+    /// Los anillos de envío en marcha.
+    envios: usize,
     pub diario: Diario,
     pub gestion: Gestion,
     pub medio: Medio,
@@ -75,6 +79,8 @@ impl Tg3 {
             dma,
             avisos,
             firmware,
+            programa_tso: None,
+            envios: 1,
             diario,
             gestion: Gestion::default(),
             medio: Medio::Cobre,
@@ -255,6 +261,12 @@ impl Tg3 {
         let vectores = Vectores::pedir_de(&self.a.aparato, &self.avisos, 0, 5, 1, modos)?;
         let nv = vectores.cantidad().min(5) as usize;
         let colas = if nv > 1 { nv - 1 } else { 1 };
+        // Solo el 5719 y el 5720 reparten el envío en varios anillos.
+        let envios = if nv > 1 && matches!(c.asic, Asic::A5719 | Asic::A5720) { colas } else { 1 };
+        self.envios = envios;
+        self.leer_programa_tso();
+        let tso = self.tso();
+        let programa = self.programa_tso.as_deref().filter(|_| tso == Some(Tso::Firmware)).and_then(chip::programa_tso);
 
         let grande = self.anillo_grande();
         let medidas = Medidas {
@@ -268,14 +280,15 @@ impl Tg3 {
                 512
             },
             colas,
+            colas_envio: envios,
             tam_normal: if c.clase_5780() && self.mtu > 1500 { BUFER_GRANDE } else { BUFER_NORMAL },
             anillo_grande: grande,
         };
         let anillos = Anillos::nuevos(&self.dma, &medidas)?;
-        chip::preparar_memoria(&self.a, self.mtu > 1500)?;
+        chip::preparar_memoria(&self.a, self.mtu > 1500, programa.map(|(_, largo)| largo))?;
         self.programar_anillos(&anillos, nv);
         self.programar_mac();
-        chip::encender_bloques(&self.a, self.mtu > 1500, c.anillo_largo());
+        chip::encender_bloques(&self.a, self.mtu > 1500, c.anillo_largo(), tso, envios > 1);
         self.anillos = Some(anillos);
 
         if c.rev == 0x0000 {
@@ -283,6 +296,11 @@ impl Tg3 {
             let imagen = self.firmware.leer("tigon/tg3.bin")?;
             chip::firmware_5701_a0(&self.a, &imagen)?;
             self.diario.anotar("firmware del 5701 A0 cargado");
+        }
+        if tso == Some(Tso::Firmware)
+            && let Some(imagen) = &self.programa_tso
+        {
+            chip::firmware_tso(&self.a, imagen)?;
         }
         self.encender_mac(colas);
         self.a.aparato.bus_maestro(true).con("encender el bus maestro")?;
@@ -406,7 +424,7 @@ impl Tg3 {
         } else {
             1
         };
-        for i in 1..envios {
+        for i in an.envios.len() as u32..envios {
             self.a.sram_escribir(SRAM_SEND_RCB + 16 * i + 8, 2);
         }
         let retornos = if c.g5717() {
@@ -425,7 +443,9 @@ impl Tg3 {
             self.a.buzon(MBOX_INT + 8 * v, 1);
             self.a.buzon(MBOX_RET_CONS + 8 * v, 0);
         }
-        self.a.buzon(MBOX_TX_PROD, 0);
+        for i in 0..an.envios.len() {
+            self.a.buzon(buzon_de_envio(an.envios.len(), i), 0);
+        }
         if !c.g5705() {
             for i in 0..16 {
                 self.a.buzon(MBOX_TX_NIC + 8 * i, 0);
@@ -435,7 +455,9 @@ impl Tg3 {
         for v in 1..nv {
             self.direccion(HOSTCC_STATUS_RING1 + 8 * (v - 1), an.estado_bus(v));
         }
-        self.rcb(SRAM_SEND_RCB, an.envio.bus(), (ENVIO_N as u32) << 16, SRAM_TX_DESC);
+        for (i, q) in an.envios.iter().enumerate() {
+            self.rcb(SRAM_SEND_RCB + 16 * i as u32, q.anillo.bus(), (ENVIO_N as u32) << 16, SRAM_TX_DESC);
+        }
         // Con varias colas, los retornos son de los vectores 1 en adelante.
         for (i, r) in an.retorno.iter().enumerate() {
             self.rcb(SRAM_RET_RCB + 16 * i as u32, r.bus(), (an.retorno_n as u32) << 16, 0);
@@ -446,9 +468,11 @@ impl Tg3 {
         espera::hasta(20_000, || self.a.leer(HOSTCC_MODE) & HOSTCC_ENABLE == 0);
         let varias = nv > 1;
         let (rt, rf, tt, tf) = (0x32, 5, 0x96, 0x35);
-        self.a.escribir(HOSTCC_TXCOL_TICKS, tt);
-        self.a.escribir(HOSTCC_TXMAX_FRAMES, tf);
-        self.a.escribir(HOSTCC_TXCOL_MAXF_INT, 5);
+        // Con varios anillos de envío cada vector agrupa el suyo.
+        let reparte = an.envios.len() > 1;
+        self.a.escribir(HOSTCC_TXCOL_TICKS, if reparte { 0 } else { tt });
+        self.a.escribir(HOSTCC_TXMAX_FRAMES, if reparte { 0 } else { tf });
+        self.a.escribir(HOSTCC_TXCOL_MAXF_INT, if reparte { 0 } else { 5 });
         self.a.escribir(HOSTCC_RXCOL_TICKS, if varias { 0 } else { rt });
         self.a.escribir(HOSTCC_RXMAX_FRAMES, if varias { 0 } else { rf });
         self.a.escribir(HOSTCC_RXCOL_MAXF_INT, if varias { 0 } else { 5 });
@@ -456,8 +480,12 @@ impl Tg3 {
             for i in 0..4 {
                 let r = HOSTCC_RXCOL_VEC1 + i * 0x18;
                 let usa = i + 1 < nv;
-                for (d, v) in [(0, rt), (4, 0), (8, rf), (0xc, 0), (0x10, 5), (0x14, 0)] {
+                let envia = i < an.envios.len() && reparte;
+                for (d, v) in [(0, rt), (8, rf), (0x10, 5)] {
                     self.a.escribir(r + d, if usa { v } else { 0 });
+                }
+                for (d, v) in [(4, tt), (0xc, tf), (0x14, 5)] {
+                    self.a.escribir(r + d, if envia { v } else { 0 });
                 }
             }
         }
@@ -665,6 +693,34 @@ impl Tg3 {
         }
     }
 
+    /// La segmentación que de verdad se puede usar: la de firmware pide su
+    /// programa y el procesador que la gestión ASF tiene ocupado.
+    pub fn tso(&self) -> Option<Tso> {
+        match self.a.chip.tso() {
+            Some(Tso::Firmware) if self.gestion.asf || self.programa_tso.is_none() => None,
+            t => t,
+        }
+    }
+
+    pub fn colas_envio(&self) -> u16 {
+        self.envios as u16
+    }
+
+    /// Lee el programa de segmentación si el chip lo necesita. Sin él se sigue
+    /// sin segmentación, y queda dicho.
+    fn leer_programa_tso(&mut self) {
+        let c = self.a.chip;
+        if c.tso() != Some(Tso::Firmware) || self.gestion.asf || self.programa_tso.is_some() {
+            return;
+        }
+        let nombre = if c.asic == Asic::A5705 { "tigon/tg3_tso5.bin" } else { "tigon/tg3_tso.bin" };
+        match self.firmware.leer(nombre) {
+            Ok(i) if chip::programa_tso(&i).is_some() => self.programa_tso = Some(i),
+            Ok(i) => self.diario.avisar(format!("{}: {} bytes que no cuadran con su cabecera", nombre, i.len())),
+            Err(f) => self.diario.avisar(format!("sin segmentación: {}", f)),
+        }
+    }
+
     pub fn revisar_enlace(&mut self) -> Option<EstadoEnlace> {
         if self.ausente || self.suspendido {
             return None;
@@ -683,8 +739,8 @@ impl Tg3 {
         // Envíos parados: con enlace, cinco segundos sin avanzar es un cuelgue.
         let (pendientes, avanzo) = match &mut self.anillos {
             Some(an) => {
-                let n = an.enviado();
-                (an.envio_indices.en_uso(), n != 0)
+                let n: usize = (0..an.envios.len()).map(|q| an.enviado(q)).sum();
+                (an.en_vuelo(), n != 0)
             }
             None => (0, false),
         };
@@ -743,8 +799,12 @@ impl Tg3 {
         an.visto(v);
         dma::barrera();
         let mut mas = false;
-        if v == 0 {
-            an.enviado();
+        if an.envios.len() == 1 {
+            if v == 0 {
+                an.enviado(0);
+            }
+        } else if let Some(q) = v.checked_sub(1) {
+            an.enviado(q);
         }
         let cola = if varias { v.checked_sub(1) } else { Some(0) };
         if let Some(cola) = cola {
@@ -795,9 +855,11 @@ impl Tg3 {
         let largo = envio.datos.len();
         let etiqueta = envio.vlan.is_none() && envio.datos.get(12..14) == Some(&[0x81, 0]);
         let tope = usize::from(self.mtu) + 14 + if etiqueta { 4 } else { 0 };
-        if envio.cola != 0 {
+        let cola = usize::from(envio.cola);
+        if cola >= self.envios {
             return Err(ErrorTx::NoSoportado);
         }
+        let tso = self.tso();
         if largo < 14 || (envio.segmentar.is_none() && largo > tope) || largo > 0xffff {
             return Err(ErrorTx::Medida);
         }
@@ -808,19 +870,49 @@ impl Tg3 {
         }
         let mut copia: Option<Vec<u8>> = None;
         if let Some(mss) = envio.segmentar {
-            let (Some(tso), Some(suma)) = (c.tso(), envio.suma) else { return Err(ErrorTx::NoSoportado) };
+            let (Some(tso), Some(suma)) = (tso, envio.suma) else { return Err(ErrorTx::NoSoportado) };
             let t = comun::Tcp::leer(envio.datos, &suma).ok_or(ErrorTx::NoSoportado)?;
             let cab = t.cabeceras();
+            if mss == 0 || mss > 0x3fff || cab % 4 != 0 {
+                return Err(ErrorTx::NoSoportado);
+            }
             // El campo del largo de cabeceras llega hasta aquí en cada formato.
-            if mss == 0 || mss > 0x3fff || cab > if tso == Tso::Dos { 124 } else { 0x3fc } || cab % 4 != 0 {
+            // Los que cuentan opciones solo hacen IPv4, y salvo el 5750 desde
+            // el C2 se cuelgan con cabeceras de más de 80 bytes.
+            let cabe = match tso {
+                Tso::Dos => cab <= 124,
+                Tso::Tres => cab <= 0x3fc,
+                Tso::Uno | Tso::Firmware => {
+                    let sin_fallo = c.asic == Asic::A5750 && c.rev >= 0x4202;
+                    !suma.ipv6
+                        && (40..=100).contains(&cab)
+                        && (sin_fallo || comun::Tcp::ETHERNET + cab <= 80)
+                        && (c.asic != Asic::A5705 && tso == Tso::Firmware || mss <= 0x7ff)
+                }
+            };
+            if !cabe {
                 return Err(ErrorTx::NoSoportado);
             }
             let mut trama = envio.datos.to_vec();
-            t.preparar(&mut trama, mss, 0);
+            // El firmware parte de la suma de la seudocabecera sin el largo.
+            let sin_largo = if tso == Tso::Firmware { seudocabecera(&trama) } else { 0 };
+            t.preparar(&mut trama, mss, sin_largo);
             copia = Some(trama);
             d.banderas |= 0x0100 | 0x0200;
             let cab = cab as u32;
+            // Las palabras de opciones de IPv4 y TCP sobre las cabeceras fijas.
+            let opciones = (cab.saturating_sub(40) / 4) as u16;
             d.mss = match tso {
+                Tso::Firmware => {
+                    d.banderas |= 0x0001;
+                    if c.asic == Asic::A5705 {
+                        mss | opciones << 11
+                    } else {
+                        d.banderas |= u32::from(opciones) << 12;
+                        mss
+                    }
+                }
+                Tso::Uno => mss | opciones << 11,
                 Tso::Dos => mss | (cab << 9) as u16,
                 Tso::Tres => {
                     d.banderas |= cab & 0x10 | (cab & 0x3e0) << 5;
@@ -841,15 +933,17 @@ impl Tg3 {
         let datos = copia.as_deref().unwrap_or(envio.datos);
         let Some(an) = &mut self.anillos else { return Err(ErrorTx::Suspendido) };
         let hacen_falta = Anillos::descriptores(datos.len());
-        if an.envio_libres() < hacen_falta {
-            an.enviado();
-            if an.envio_libres() < hacen_falta {
-                return Err(ErrorTx::ColaLlena);
-            }
+        if an.envios.get(cola).is_none_or(|q| q.indices.libres() < hacen_falta) {
+            an.enviado(cola);
         }
-        an.poner(datos, &d);
+        let varias = an.envios.len();
+        let Some(q) = an.envios.get_mut(cola) else { return Err(ErrorTx::NoSoportado) };
+        if q.indices.libres() < hacen_falta {
+            return Err(ErrorTx::ColaLlena);
+        }
+        ColaEnvio::poner(q, datos, &d);
         dma::publicar();
-        self.a.buzon(MBOX_TX_PROD, an.envio_indices.cabeza() as u32);
+        self.a.buzon(buzon_de_envio(varias, cola), q.indices.cabeza() as u32);
         self.cuentas.tx_tramas += 1;
         self.cuentas.tx_bytes += datos.len() as u64;
         Ok(())
@@ -920,7 +1014,7 @@ impl Tg3 {
             return Err(Fallo::ausente("reanudar"));
         }
         Capacidades::de(&self.a.aparato).despertar()?;
-        let perdidas = self.anillos.as_ref().map_or(0, |a| a.envio_indices.en_uso());
+        let perdidas = self.anillos.as_ref().map_or(0, |a| a.en_vuelo());
         self.suspendido = false;
         self.arrancar()?;
         Ok(perdidas)
@@ -979,4 +1073,22 @@ impl Tg3 {
         }
         s
     }
+}
+
+/// El buzón del productor de cada anillo de envío. Con varios, el chip los
+/// intercala en las dos mitades de cada par de 64 bits.
+fn buzon_de_envio(anillos: usize, cola: usize) -> usize {
+    if anillos > 1 { [MBOX_TX_PROD, 0x2fc, 0x308, 0x304].get(cola).copied().unwrap_or(MBOX_TX_PROD) } else { MBOX_TX_PROD }
+}
+
+/// La suma en complemento a uno de direcciones y protocolo TCP de una trama
+/// IPv4 sin etiqueta.
+fn seudocabecera(trama: &[u8]) -> u16 {
+    let desde = comun::Tcp::ETHERNET + 12;
+    let mut s: u32 = 6;
+    for p in trama.get(desde..desde + 8).unwrap_or(&[]).chunks_exact(2) {
+        s += u32::from(u16::from_be_bytes([p[0], p[1]]));
+    }
+    s = (s & 0xffff) + (s >> 16);
+    ((s & 0xffff) + (s >> 16)) as u16
 }

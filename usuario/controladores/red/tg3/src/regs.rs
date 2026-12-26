@@ -186,6 +186,9 @@ pub const CPU_HALT: u32 = 0x400;
 pub const RX_CPU_SCRATCH: u32 = 0x30000;
 pub const TX_CPU_SCRATCH: u32 = 0x34000;
 pub const CPU_SCRATCH_LARGO: u32 = 0x4000;
+/// En el 5705 el programa de segmentación ocupa el principio de los búferes.
+pub const SRAM_MBUF_5705: u32 = 0x10000;
+pub const SRAM_MBUF_5705_LARGO: u32 = 0xe000;
 pub const VCPU_STATUS: usize = 0x5100;
 pub const VCPU_INIT_DONE: u32 = 0x0400_0000;
 pub const VCPU_DRV_RESET: u32 = 0x0800_0000;
