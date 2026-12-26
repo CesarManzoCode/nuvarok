@@ -7,8 +7,15 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::Fallo;
+use biblioteca::{Memoria, Recurso};
+use controlador::{Con, Fallo};
 use pantalla::interfaz::Modo;
+
+use crate::opregion::OpRegion;
+
+/// La sombra de la ROM de video en la memoria baja.
+const SOMBRA: u64 = 0xc0000;
+const SOMBRA_LARGO: usize = 128 * 1024;
 
 mod bloque {
     pub const GENERALES: u8 = 1;
@@ -679,6 +686,26 @@ impl Vbt {
         }
         t
     }
+}
+
+/// El VBT de la máquina: el del OpRegion y, si no hay o no vale, el que esté en
+/// la sombra de la ROM de video. Con de dónde salió.
+pub fn obtener(memoria_fisica: Option<&Recurso>, opregion: Option<&OpRegion>) -> Result<(Vbt, &'static str), Fallo> {
+    let mut motivo = String::new();
+    if let Some(o) = opregion {
+        match o.vbt(memoria_fisica).and_then(|(d, de)| Ok((Vbt::leer(&d)?, de))) {
+            Ok(v) => return Ok(v),
+            Err(f) => motivo = format!("OpRegion: {}; ", f.texto),
+        }
+    }
+    let Some(recurso) = memoria_fisica else {
+        return Err(Fallo::protocolo(format!("{}sin memoria física para leer la ROM de video", motivo)));
+    };
+    let memoria = Memoria::fisica(recurso, SOMBRA, SOMBRA_LARGO as u64).con("MemoriaFisica(0xC0000)")?;
+    let mut rom = alloc::vec![0u8; SOMBRA_LARGO];
+    memoria.leer(0, &mut rom).con("leer la sombra de la ROM de video")?;
+    let datos = encontrar(&rom).ok_or_else(|| Fallo::protocolo(format!("{}no hay VBT en la sombra de la ROM", motivo)))?;
+    Ok((Vbt::leer(datos)?, "sombra de la ROM (0xC0000)"))
 }
 
 /// Una entrada de la tabla de tiempos genérica (BDB 229+).
