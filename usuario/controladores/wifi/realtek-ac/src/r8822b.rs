@@ -95,7 +95,7 @@ fn conmutadores(e: &mut Equipo, r: &Radio, g5: bool) {
 }
 
 /// Qué cadenas transmiten y reciben.
-fn antenas(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
+pub fn antenas(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
     let (tx, rx) = (u32::from(r.antena_tx), u32::from(r.antena_rx));
     campo(e, 0x0c08, 0xffff, if (tx | rx) & 1 != 0 { 0x3231 } else { 0x1111 });
     campo(e, 0x0e08, 0xffff, if (tx | rx) & 2 != 0 { 0x3231 } else { 0x1111 });

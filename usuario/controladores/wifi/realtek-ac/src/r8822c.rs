@@ -26,7 +26,7 @@ fn reiniciar_banda_base(e: &mut Equipo) {
 }
 
 /// Qué cadenas transmiten y reciben.
-fn antenas(e: &mut Equipo, r: &Radio) {
+pub fn antenas(e: &mut Equipo, r: &Radio) {
     let (tx, rx) = (r.antena_tx, r.antena_rx);
     campo(e, 0x1800, 0xf_ffff, if (tx | rx) & 1 != 0 { 0x3_3312 } else { 0x1_1111 });
     campo(e, 0x4100, 0xf_ffff, if (tx | rx) & 2 != 0 { 0x3_3312 } else { 0x1_1111 });
