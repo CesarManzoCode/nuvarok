@@ -54,6 +54,7 @@ use biblioteca as nv;
 use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::red::Red;
+use controlador::familias::sonido::Sonido;
 use controlador::modulo::Familia;
 use nv::interfaz::TipoRecurso;
 use nv::sinc::Mutex;
@@ -235,7 +236,7 @@ pub static MANEJADORES: [Manejador; 5] = [
         archivo: "sonido.elf",
         canal_administrador: sonido::NOMBRE_CANAL_APARATOS,
         usa: sonido::usa,
-        familias: &[],
+        familias: &[Sonido::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
@@ -292,9 +293,9 @@ fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enl
     }
 }
 
-fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Propios, _enlaces: Enlaces) -> i64 {
+fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => sonido::servir(canal, a),
+        Some(a) => sonido::servir(canal, a, enlaces.catalogo),
         None => sin_administrador("sonido"),
     }
 }

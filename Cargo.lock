@@ -133,6 +133,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "codec-hda"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "compresion"
 version = "0.1.0"
 
@@ -174,6 +182,15 @@ name = "ctl-red-rtl8168"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-hda"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
  "controlador",
 ]
 
@@ -471,6 +488,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
 ]
 
 [[package]]
