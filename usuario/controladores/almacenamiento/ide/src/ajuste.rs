@@ -91,21 +91,18 @@ pub trait Ajuste: Send {
     }
 }
 
-/// Un chip del que no se saben los tiempos (o un SATA que no los usa).
-pub struct DelFirmware {
-    pub sata: bool,
-}
+/// Un chip del que no se saben los tiempos.
+pub struct DelFirmware;
 
 impl Ajuste for DelFirmware {
     fn nombre(&self) -> String {
-        if self.sata { String::from("SATA presentado como IDE") } else { String::from("IDE genérico: tiempos del firmware") }
+        String::from("IDE sin ajuste propio: tiempos del firmware")
     }
     fn programa(&self) -> bool {
-        // En SATA solo se le dice el modo al disco: el chip no tiene tiempos.
-        self.sata
+        false
     }
     fn ultra_max(&self, _c: &Cfg, _canal: usize, _aparato: usize, _puesto: &Puesto) -> Result<Option<u8>, Fallo> {
-        Ok(Some(6))
+        Ok(None)
     }
     fn programar(&mut self, _c: &Cfg, _p: &Pedido) -> Result<(), Fallo> {
         Ok(())
@@ -115,7 +112,7 @@ impl Ajuste for DelFirmware {
 /// El que corresponde al chip. `concesion` sirve para mirar el puente vecino.
 pub fn para(c: &Cfg, fabricante: u16, aparato: u16, concesion: Option<&dyn Concesion>) -> Result<alloc::boxed::Box<dyn Ajuste>, Fallo> {
     use alloc::boxed::Box;
-    let generico = || -> Box<dyn Ajuste> { Box::new(DelFirmware { sata: false }) };
+    let generico = || -> Box<dyn Ajuste> { Box::new(DelFirmware) };
     let a: Box<dyn Ajuste> = match fabricante {
         0x8086 if crate::intel::es_sata(aparato) => Box::new(crate::intel::Sata::de(aparato)),
         0x8086 => match crate::intel::Intel::de(c, aparato)? {
