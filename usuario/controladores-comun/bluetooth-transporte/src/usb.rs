@@ -10,6 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::tiempo::monotonico;
 use controlador::buses::usb::{AparatoUsb, Interfaz, Pedido, Punto, TipoPunto, Transferencia, tipo};
 use controlador::familias::bluetooth::{Capacidades, ErrorEnvio, FormatoVoz, Novedades, PaqueteHci, TipoHci, Transporte};
 use controlador::{Avisos, Causa, Fallo, espera};
@@ -69,6 +70,8 @@ pub struct Usb {
     llegados: VecDeque<PaqueteHci>,
     errores: u32,
     averia: Option<String>,
+    /// En el cargador de arranque: la orden que va por bulk.
+    cargador: Option<u16>,
 }
 
 fn con_puntos(i: &Interfaz) -> Option<(Punto, u8, u8)> {
@@ -121,7 +124,53 @@ impl Usb {
             llegados: VecDeque::new(),
             errores: 0,
             averia: None,
+            cargador: None,
         })
+    }
+
+    /// Para los chips cuyo cargador de arranque recibe el firmware con una
+    /// orden que va por bulk y puede contestar también por bulk (Intel). Con
+    /// `Some(orden)` se entra; con `None` se vuelve a la clase estándar.
+    pub fn modo_cargador(&mut self, orden: Option<u16>) {
+        if !self.arrancado {
+            let eventos = core::mem::take(&mut self.lecturas_eventos);
+            let acl = core::mem::take(&mut self.lecturas_acl);
+            self.soltar(self.eventos.direccion, eventos);
+            self.soltar(self.acl_entrada, acl);
+        }
+        self.cargador = orden;
+        self.de_eventos.vaciar();
+        self.de_acl = Reensamblador::nuevo(if orden.is_some() { TipoHci::Evento } else { TipoHci::Acl });
+    }
+
+    /// Parado y en el cargador: se leen a la vez los dos puntos.
+    fn esperar_cargador(&mut self, plazo_ms: u32) -> Result<Option<PaqueteHci>, Fallo> {
+        let fin = monotonico().saturating_add(i64::from(plazo_ms).saturating_mul(1_000_000));
+        loop {
+            if let Some(p) = self.llegados.pop_front() {
+                return Ok(Some(p));
+            }
+            self.leer_eventos()?;
+            self.leer_acl()?;
+            for numero in [AVISO_EVENTO, AVISO_ACL] {
+                let lista =
+                    if numero == AVISO_EVENTO { &mut self.lecturas_eventos } else { &mut self.lecturas_acl };
+                // Se terminan en el orden en que se encolaron.
+                let Some(&id) = lista.first() else { continue };
+                let resultado = self.aparato.recoger(id);
+                if matches!(&resultado, Err(e) if e.causa == Causa::Lleno) {
+                    continue;
+                }
+                lista.remove(0);
+                let t = resultado.map_err(|e| e.en("leer del cargador"))?;
+                let de = if numero == AVISO_EVENTO { &mut self.de_eventos } else { &mut self.de_acl };
+                de.agregar(t.datos.get(..t.largo).unwrap_or_default(), &mut self.llegados);
+            }
+            if monotonico() >= fin {
+                return Ok(self.llegados.pop_front());
+            }
+            espera::pausa_ms(1);
+        }
     }
 
     /// El aparato, para lo de fabricante de la preparación (control, bulk).
@@ -306,6 +355,9 @@ impl Enlace for Usb {
         };
         match clase {
             TipoHci::Orden => {
+                if self.cargador.is_some_and(|o| datos.starts_with(&o.to_le_bytes())) {
+                    return self.aparato.escribir(self.acl_salida, datos, PLAZO_MS).map_err(error);
+                }
                 let pedido = Pedido { tipo: tipo::CLASE | tipo::APARATO, pedido: 0, valor: 0, indice: 0 };
                 self.aparato.control_salida(pedido, datos, PLAZO_MS).map_err(error)
             }
@@ -333,6 +385,9 @@ impl Enlace for Usb {
     fn esperar(&mut self, plazo_ms: u32) -> Result<Option<PaqueteHci>, Fallo> {
         if let Some(p) = self.llegados.pop_front() {
             return Ok(Some(p));
+        }
+        if self.cargador.is_some() {
+            return self.esperar_cargador(plazo_ms);
         }
         let mut bufer = vec![0u8; usize::from(self.eventos.paquete_maximo.max(16))];
         match self.aparato.leer(self.eventos.direccion, &mut bufer, plazo_ms) {
