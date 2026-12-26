@@ -19,6 +19,11 @@ pub trait Concesion: Send {
     fn puertos(&self, base: u16, cantidad: u16) -> Result<Box<dyn PuertosEs>, Fallo>;
     /// Los registros que están en la dirección física `base`.
     fn memoria(&self, base: u64, largo: u64) -> Result<Memoria, Fallo>;
+    /// Si el equipo tiene la función PCI `fabricante:aparato`, para los que se
+    /// configuran según el puente que tengan al lado.
+    fn hay_pci(&self, _fabricante: u16, _aparato: u16) -> Result<bool, Fallo> {
+        Err(Fallo::no_soportado("saber qué otras funciones PCI hay"))
+    }
 }
 
 /// La función PCI junto con lo que se le puede conceder.
