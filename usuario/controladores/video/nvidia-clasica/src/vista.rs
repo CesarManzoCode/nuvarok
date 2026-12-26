@@ -1289,10 +1289,16 @@ impl Vista {
         for f in self.canales.cerrar(s.regs) {
             avisos.push(format!("FALLO al cerrar los canales de la pantalla: {}", f.texto));
         }
-        // Lo del firmware no sobrevive al sueño.
-        self.heredadas = [None; 4];
+        // Lo que el firmware dejó encendido no vuelve solo al despertar.
+        self.tocadas = 0x0f;
         self.activas = [const { None }; 4];
         avisos
+    }
+
+    /// Despertó: la VRAM y los registros de la pantalla se perdieron.
+    pub fn reanudar(&mut self, s: &mut Soporte<'_>) {
+        self.canales.rehacer(s.regs);
+        self.brillos.clear();
     }
 
     pub fn describir(&self, s: &Soporte<'_>) -> Vec<String> {

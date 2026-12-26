@@ -108,6 +108,15 @@ impl Instancia {
         Ok(Instancia { direccion, generacion, bits, libre })
     }
 
+    /// La vacía: después de perder la VRAM.
+    pub fn reiniciar(&mut self, regs: &Registros) {
+        mem::rellenar(regs, self.direccion, INSTANCIA, 0);
+        self.libre = match self.generacion {
+            Generacion::NvDisplay => 0x2000,
+            _ => 0x1000,
+        };
+    }
+
     /// Un objeto DMA sobre la VRAM `inicio..=fin`, y su desplazamiento. Las
     /// imágenes van con `grandes`; lo demás, con páginas chicas.
     pub fn objeto(&mut self, regs: &Registros, inicio: u64, fin: u64, grandes: bool) -> Result<u64, Fallo> {
@@ -192,6 +201,14 @@ impl Anillo {
         let base = vram.reservar(u64::from(PALABRAS) * 4, 0x1000)?;
         mem::rellenar(regs, base, u64::from(PALABRAS) * 4, 0);
         Ok(Anillo { clase, generacion, base, actual: 0, avisado: 0, abierto: false })
+    }
+
+    /// Lo deja como recién creado: después de que la gráfica perdió su estado.
+    pub fn reiniciar(&mut self, regs: &Registros) {
+        mem::rellenar(regs, self.base, u64::from(PALABRAS) * 4, 0);
+        self.actual = 0;
+        self.avisado = 0;
+        self.abierto = false;
     }
 
     fn control(&self) -> usize {

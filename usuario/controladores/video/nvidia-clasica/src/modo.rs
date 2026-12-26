@@ -153,6 +153,18 @@ impl Canales {
         Ok(Canales { generacion, recursos, instancia, nucleo, ventanas, cursores, cabezas, aviso, abiertos: false })
     }
 
+    /// Después de que la VRAM perdió su contenido (suspender): vuelve a armar
+    /// lo que la pantalla lee de ella. Los canales se abren de nuevo al usarlos.
+    pub fn rehacer(&mut self, regs: &Registros) {
+        self.instancia.reiniciar(regs);
+        self.nucleo.reiniciar(regs);
+        for v in &mut self.ventanas {
+            v.reiniciar(regs);
+        }
+        mem::rellenar(regs, self.aviso, 0x1000, 0);
+        self.abiertos = false;
+    }
+
     pub fn abiertos(&self) -> bool {
         self.abiertos
     }
