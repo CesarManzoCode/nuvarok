@@ -170,6 +170,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-e1000"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-e1000e"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-igb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-igc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-gbe",
+]
+
+[[package]]
 name = "ctl-red-rtl8168"
 version = "0.1.0"
 dependencies = [
@@ -379,6 +415,14 @@ dependencies = [
  "ext4",
  "fat",
  "usuarios",
+]
+
+[[package]]
+name = "intel-gbe"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]

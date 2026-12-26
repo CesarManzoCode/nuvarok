@@ -501,9 +501,9 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Unidades ópticas
   - [ ] Cintas
 - [ ] 33. Red por cable
-  - [ ] Interfaz común y Realtek 8168
-  - [ ] Intel e1000, e1000e, I219
-  - [ ] Intel igb, igc (I210, I225, I226)
+  - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
+  - [~] Intel e1000, e1000e, I219; falta CE4100 y el ahorro ULP al suspender ([intel-gbe](docs/declaraciones/intel-gbe.md))
+  - [~] Intel igb, igc (I210, I225, I226); falta PTP y SR-IOV ([intel-gbe](docs/declaraciones/intel-gbe.md))
   - [ ] Intel ixgbe
   - [ ] Intel i40e e ice (E810)
   - [ ] Realtek 8139

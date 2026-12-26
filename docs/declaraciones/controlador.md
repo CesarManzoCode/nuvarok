@@ -234,6 +234,8 @@ impl ControladorRed for Ejemplo {
 ### Módulos que hay
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
+- `ctl-red-e1000`, `-e1000e`, `-igb` e `-igc`: Ethernet Intel de 1 y 2.5 Gbit/s, sobre
+  [intel-gbe](intel-gbe.md).
 - `ctl-usbc-ucsi-acpi`, `-ccgx`, `-tcpci`, `-rt1711h`, `-fusb302` y `-tps6598x`: los
   puertos USB-C. Lo que hacen: [usbc](usbc.md).
 
