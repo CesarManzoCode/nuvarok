@@ -1007,6 +1007,11 @@ impl ControladorPlataforma for Npu {
             OrdenAcelerador::Cancelar { contexto, cola } => {
                 self.cancelar(contexto, cola, "cancelado").map(|()| Respuesta::Hecho)
             }
+            OrdenAcelerador::CrearContextoColumnas { .. }
+            | OrdenAcelerador::ConfigurarUnidad { .. }
+            | OrdenAcelerador::Ejecutar { .. } => {
+                Err(Fallo::no_soportado("columnas y unidades de cómputo: la NPU de Intel se manda con Enviar"))
+            }
         }
     }
 

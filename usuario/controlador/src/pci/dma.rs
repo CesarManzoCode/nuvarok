@@ -199,6 +199,11 @@ impl Coherente {
         self.bus
     }
 
+    /// La memoria, para compartirla con otro proceso.
+    pub fn memoria(&self) -> &Memoria {
+        &self._memoria
+    }
+
     /// Dirección de bus del byte `d`.
     #[track_caller]
     pub fn bus_en(&self, d: usize) -> u64 {

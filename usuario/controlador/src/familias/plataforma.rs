@@ -451,6 +451,17 @@ pub enum OrdenAcelerador {
     Enviar { contexto: u32, cola: u32, bufer: u32, desplazamiento: u64, largo: u64 },
     /// Aborta lo que la cola tiene en curso.
     Cancelar { contexto: u32, cola: u32 },
+    /// Como `CrearContexto`, con ese número de columnas de cómputo en los
+    /// aceleradores que se reparten por columnas. Contesta `Id`.
+    CrearContextoColumnas { columnas: u32 },
+    /// Declara una unidad de cómputo del contexto: dónde está su configuración
+    /// (dirección que dio `Memoria`, en la zona `Programa`) y qué función hace.
+    /// Todas antes del primer `Ejecutar`.
+    ConfigurarUnidad { contexto: u32, unidad: u32, configuracion: u64, funcion: u8 },
+    /// Ejecuta en una unidad el programa de `instrucciones` (dirección en la
+    /// zona `Programa`) con `palabras` de argumentos tomadas del principio del
+    /// búfer `argumentos` (ninguno si `palabras` es 0). Contesta `Secuencia`.
+    Ejecutar { contexto: u32, cola: u32, unidad: u32, instrucciones: u64, bytes: u32, argumentos: u32, palabras: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
