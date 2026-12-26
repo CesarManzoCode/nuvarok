@@ -1,9 +1,11 @@
-//! Las tarjetas de sonido y sus códecs: qué aparatos son de este servicio, la
-//! carga de sus módulos (en hilos aparte: el catálogo puede tardar), los códecs
-//! que cuelgan de cada una, sus avisos y lo que aparece y se va.
+//! Las tarjetas de sonido y sus códecs. Los aparatos (PCI, del ACPI o que
+//! publica su bus: USB, I²C…) los toma el gestor común (`controlador::gestor`),
+//! que arranca cada módulo en otro hilo sin detener al servicio; aquí se unen
+//! las tarjetas con sus códecs (los de su bus y los sueltos que digan
+//! `puerto_para`), se atienden sus avisos y lo que aparece y se va.
 //!
 //! El servicio es el único que llama a una tarjeta y a sus códecs; los une él.
-//! Los códecs se sueltan siempre antes que su tarjeta.
+//! Los códecs del bus de una tarjeta se sueltan siempre antes que ella.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -11,35 +13,49 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use administrador::{EntradaAparato, EventoAparato, RESINCRONIZADO, leer};
 use biblioteca as nv;
 use controlador::avisos::POR_APARATO;
 use controlador::cargador::{Cargado, Modulos, Pedido, arrancar_aparte};
 use controlador::fallo::Fallo as FalloControlador;
 use controlador::familias::sonido::{CodecSonido, Componente, Hijo, Novedad, Sonido, TarjetaSonido};
+use controlador::gestor::{Cambio, Nuevo, Politica};
 use controlador::modulo::Familia;
 use controlador::reglas::Identidad;
 use controlador::{AparatoModulo, Avisos, Candidato};
-use nv::interfaz::{Paquete, evento_aparato, modo_espera, senales};
+use nv::interfaz::Paquete;
 use nv::sinc::Mutex;
-use nv::tiempo::{Duracion, Instante};
-use nv::{Error, Manija, eprintln};
+use nv::{Error, eprintln};
 
 use crate::fallo::Fallo;
-use crate::servicio::{
-    CLASE_MULTIMEDIA, CLAVE_APARATOS, CLAVE_COMPONENTES, CLAVE_LISTO, CLAVE_RETIRO, SUBCLASE_HDA, Servicio, usa,
-};
+use crate::servicio::{CLASE_MULTIMEDIA, CLAVE_COMPONENTES, CLAVE_LISTO, SUBCLASE_HDA, Servicio, usa};
 
 /// Los módulos de controlador cargados en este proceso.
-static MODULOS: Modulos = Modulos::nuevos();
+pub static MODULOS: Modulos = Modulos::nuevos();
 
-/// Los que terminaron de arrancar (o no pudieron), con su número de componente.
+/// Las claves del gestor en el puerto, por encima de todas las demás.
+pub const BASE_GESTOR: u64 = 1 << 50;
+/// Una tarjeta que se retira se vuelve a pedir cada 2 s, 30 veces.
+pub const REINTENTOS: Politica = Politica { primera_ms: 2_000, maxima_ms: 2_000, intentos: 30, desde_el_inicio: false };
+
+/// Los códecs del bus de una tarjeta que terminaron de arrancar con su módulo (o
+/// no pudieron), con su número de componente.
 pub type Listos = Arc<Mutex<Vec<(u32, Result<Cargado<Sonido>, FalloControlador>)>>>;
 
 /// Tarjetas como mucho (el número viaja en un byte del protocolo).
 const MAX_TARJETAS: usize = 32;
 /// Avisos que se guardan de componentes que todavía se cargan.
 const MAX_DIFERIDOS: usize = 64;
+/// Renglones del diario de aparatos (los del arranque se conservan).
+const MAX_DIARIO: usize = 128;
+
+/// Con qué se reconocen los avisos de un componente.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quien {
+    /// Un códec del bus de una tarjeta, que arrancó el servicio.
+    Hijo(u32),
+    /// Lo que tomó el gestor: su identificador en él.
+    Gestionado(u32),
+}
 
 /// De dónde salió un códec: del módulo de la tarjeta o de uno propio.
 pub enum Vivo {
@@ -50,7 +66,7 @@ pub enum Vivo {
 pub struct CodecSrv {
     /// En qué puerto de la tarjeta está.
     pub puerto: u32,
-    pub componente: u32,
+    pub componente: Quien,
     pub amplificador: bool,
     vivo: Vivo,
 }
@@ -78,27 +94,43 @@ impl CodecSrv {
 }
 
 pub struct TarjetaSrv {
-    /// Nombre, ruta, dirección e identificadores que da el administrador.
+    /// Nombre, ruta, dirección e identificadores PCI (0 en otros buses) que da
+    /// el administrador.
     pub nombre: String,
     pub ruta: String,
     pub direccion: u32,
     pub ids: (u16, u16),
-    pub identidad: Identidad,
     // El orden importa: los códecs se sueltan antes que su tarjeta.
     pub codecs: Vec<Option<CodecSrv>>,
     driver: Option<Cargado<Sonido>>,
-    vigia: Option<Manija>,
-    /// Número de componente de la carga en curso o del controlador puesto.
-    pub componente: u32,
+    /// Su aparato en el gestor, mientras lo tiene.
+    pub gestion: Option<u32>,
+    /// Número de esta puesta: la carga de un códec pedida a una anterior no se usa.
+    turno: u32,
     pub modulo: String,
-    /// Los módulos que quedan por probar.
-    candidatos: Vec<Candidato>,
-    pub cargando: bool,
     /// Sin flujos: se le pidió que ahorre energía.
     pub ahorrando: bool,
+    /// Llegó mientras el sistema dormía: se arma al despertar.
+    pub por_armar: bool,
 }
 
 impl TarjetaSrv {
+    fn vacia(c: &Conocido) -> TarjetaSrv {
+        TarjetaSrv {
+            nombre: c.nombre.clone(),
+            ruta: c.ruta.clone(),
+            direccion: c.direccion,
+            ids: c.ids,
+            codecs: Vec::new(),
+            driver: None,
+            gestion: None,
+            turno: 0,
+            modulo: c.modulo.clone(),
+            ahorrando: false,
+            por_armar: false,
+        }
+    }
+
     pub fn puesta(&self) -> bool {
         self.driver.is_some()
     }
@@ -126,16 +158,38 @@ impl TarjetaSrv {
     }
 }
 
-/// Qué se está cargando.
-pub enum Destino {
-    Tarjeta(usize),
-    /// El códec de un puerto; `tarjeta` es el componente de la suya al pedirlo.
-    Codec { ci: usize, tarjeta: u32, puerto: u32 },
+/// Un aparato de la familia que el gestor dio por nuevo.
+pub struct Conocido {
+    pub gid: u32,
+    pub nombre: String,
+    ruta: String,
+    direccion: u32,
+    ids: (u16, u16),
+    identidad: Identidad,
+    modulo: String,
+    /// Lo último que dijo el gestor de él.
+    pub ultimo: String,
 }
 
+/// Un códec del gestor que ninguna tarjeta tiene todavía.
+pub struct Suelto {
+    gid: u32,
+    controlador: Cargado<Sonido>,
+}
+
+impl Suelto {
+    pub fn mando(&mut self) -> &mut dyn controlador::familias::Comun {
+        &mut *self.controlador
+    }
+}
+
+/// El módulo de un códec del bus de una tarjeta que se está cargando.
 pub struct Carga {
-    pub componente: u32,
-    pub destino: Destino,
+    componente: u32,
+    ci: usize,
+    /// El turno de su tarjeta al pedirlo.
+    turno: u32,
+    puerto: u32,
 }
 
 impl Servicio {
@@ -149,100 +203,53 @@ impl Servicio {
         Avisos::nuevos(&self.puerto, CLAVE_COMPONENTES + u64::from(componente) * u64::from(POR_APARATO))
     }
 
-    // --- Aparatos -----------------------------------------------------------------------------
-
-    pub fn tomar_controladores(&mut self) {
-        if self.catalogo.is_none() {
-            self.anotar_fallo(String::from("el mensaje inicial no trajo la conexión con el catálogo de controladores: no hay módulos de sonido que cargar"));
-            return;
+    fn diario_de_aparatos(&mut self, texto: String) {
+        if self.candidatos.len() >= MAX_DIARIO {
+            self.candidatos.remove(MAX_DIARIO / 2);
         }
-        // Primero la suscripción: lo que aparezca mientras se lee la lista llega como aviso.
-        let suscrito = self.admin.suscribir().and_then(|s| {
-            self.puerto.observar(s.canal(), CLAVE_APARATOS, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
-            Ok(s)
-        });
-        match suscrito {
-            Ok(s) => self.avisos_de_aparatos = Some(s),
-            Err(e) => self.anotar_fallo(format!("no se pudo suscribir a los avisos de aparatos: {} ({:?}); no se verán los que aparezcan", e.nombre(), e)),
-        }
-        self.revisar_aparatos();
+        self.candidatos.push(texto);
     }
 
-    /// Carga el módulo de cada aparato de sonido de la lista del administrador
-    /// que todavía no lo tenga.
-    pub fn revisar_aparatos(&mut self) {
-        let Some(catalogo) = self.catalogo.clone() else { return };
-        let lista: Vec<EntradaAparato> = match self.admin.listar() {
+    // --- Aparatos -----------------------------------------------------------------------------
+
+    /// Mira la lista del administrador y empieza a cargar lo que sea de sonido,
+    /// sin esperar a que termine.
+    pub fn descubrir(&mut self) {
+        if self.catalogo.is_none() {
+            self.anotar_fallo(String::from("el mensaje inicial no trajo la conexión con el catálogo de controladores: no hay módulos de sonido que cargar"));
+        }
+        let cambios = self.gestor.descubrir();
+        self.aplicar(cambios);
+        self.decir_lo_que_falta();
+    }
+
+    /// Lo que hay en la lista y se queda sin controlador porque el catálogo no
+    /// lo tiene (si el catálogo no contestó, el gestor vuelve a preguntar).
+    fn decir_lo_que_falta(&mut self) {
+        if self.catalogo.is_none() || self.gestor.proximo_plazo() != i64::MAX {
+            return;
+        }
+        let Some(admin) = self.gestor.administrador() else { return };
+        let lista = match admin.listar() {
             Ok((l, _)) => l,
             Err(e) => {
                 self.anotar_fallo(format!("el administrador de aparatos no dio su lista: {:?} ({})", e, e.nombre()));
                 return;
             }
         };
-        self.proxima_revision = None;
-        let mut alguno = false;
-        for e in lista.iter().filter(|e| !e.desconocido()) {
-            let nombre = String::from(e.nombre());
-            let lugar = self.tarjetas.iter().position(|t| t.nombre == nombre);
-            if lugar.is_some_and(|i| self.tarjetas[i].puesta() || self.tarjetas[i].cargando) {
-                alguno = true;
-                continue;
-            }
-            let candidatos = match catalogo.candidatos(&e.identidad()) {
-                Ok(c) => c,
-                Err(f) => {
-                    if usa(e) {
-                        self.anotar_fallo(format!("no se sabe qué controlador le toca a «{}»: {}; se vuelve a preguntar en 5 s", nombre, f));
-                        self.proxima_revision = Some(Instante::ahora().mas(Duracion::desde_s(5)));
-                    }
-                    continue;
+        let faltan: Vec<String> = lista
+            .iter()
+            .filter(|e| usa(e) && !self.conocidos.iter().any(|c| c.nombre == e.nombre()))
+            .map(|e| {
+                let quien = format!("{} ({:04x}:{:04x}, {})", e.nombre(), e.fabricante, e.aparato, e.ruta());
+                if e.retirado() {
+                    format!("{}: retirado, no se toma", quien)
+                } else {
+                    format!("{}: el catálogo no tiene controlador de sonido para él", quien)
                 }
-            };
-            if !usa(e) && candidatos.first().is_none_or(|c| c.familia != Sonido::NOMBRE) {
-                continue;
-            }
-            alguno = true;
-            let ids = (e.fabricante, e.aparato);
-            let quien = format!("{} ({:04x}:{:04x}, {})", nombre, ids.0, ids.1, e.ruta());
-            if e.retirado() {
-                self.candidatos.push(format!("{}: retirado, no se toma", quien));
-                continue;
-            }
-            let candidatos: Vec<Candidato> = candidatos.into_iter().filter(|c| c.familia == Sonido::NOMBRE).collect();
-            if candidatos.is_empty() {
-                self.candidatos.push(format!("{}: el catálogo no tiene controlador de sonido para él", quien));
-                self.anotar_fallo(format!("{}: el catálogo no tiene controlador de sonido para él", quien));
-                continue;
-            }
-            let ci = match lugar {
-                Some(i) => i,
-                None if self.tarjetas.len() >= MAX_TARJETAS => {
-                    self.anotar_fallo(format!("{}: ya hay {} controladores; este no se toma", quien, MAX_TARJETAS));
-                    continue;
-                }
-                None => {
-                    self.tarjetas.push(TarjetaSrv {
-                        nombre,
-                        ruta: String::from(e.ruta()),
-                        direccion: e.direccion,
-                        ids,
-                        identidad: e.identidad(),
-                        codecs: Vec::new(),
-                        driver: None,
-                        vigia: None,
-                        componente: u32::MAX,
-                        modulo: String::new(),
-                        candidatos: Vec::new(),
-                        cargando: false,
-                        ahorrando: false,
-                    });
-                    self.tarjetas.len() - 1
-                }
-            };
-            self.tarjetas[ci].candidatos = candidatos;
-            self.cargar_tarjeta(ci);
-        }
-        if !alguno && self.tarjetas.is_empty() {
+            })
+            .collect();
+        if faltan.is_empty() && self.conocidos.is_empty() {
             self.anotar_fallo(format!(
                 "el administrador no lista ningún controlador de audio (clase {:#04x}, subclase {:#04x}) entre sus {} aparatos",
                 CLASE_MULTIMEDIA,
@@ -250,71 +257,197 @@ impl Servicio {
                 lista.len()
             ));
         }
-    }
-
-    /// Lo que necesita el módulo de un aparato. El día que el administrador
-    /// entregue aparatos que no son PCI (I²C, SoundWire, USB, Bluetooth), es
-    /// aquí donde se convierten en `AparatoModulo`.
-    fn pedir_aparato(&mut self, ci: usize) -> Result<AparatoModulo, String> {
-        let nombre = &self.tarjetas[ci].nombre;
-        let aparato = self
-            .admin
-            .obtener(nombre)
-            .map_err(|e| format!("el administrador no lo entregó: {:?} ({})", e, e.nombre()))?;
-        let vigia = aparato
-            .duplicar_igual()
-            .and_then(|v| {
-                self.puerto.observar(&v, CLAVE_RETIRO + ci as u64, senales::RETIRADO, modo_espera::NIVEL)?;
-                Ok(v)
-            });
-        match vigia {
-            Ok(v) => self.tarjetas[ci].vigia = Some(v),
-            Err(e) => eprintln!("sonido: no se pudo vigilar el retiro del aparato: {} ({:?})", e.nombre(), e),
+        for texto in faltan {
+            self.diario_de_aparatos(texto.clone());
+            self.anotar_fallo(texto);
         }
-        Ok(AparatoModulo::Pci(aparato))
     }
 
-    /// Prueba el siguiente módulo de la tarjeta `ci`.
-    fn cargar_tarjeta(&mut self, ci: usize) {
-        if self.tarjetas[ci].candidatos.is_empty() {
-            self.dejar_de_vigilar(ci);
+    /// Los aparatos tomados que no tienen controlador en marcha ni cargándose,
+    /// con lo último que se supo de ellos.
+    pub fn sin_controlador(&self) -> Vec<String> {
+        self.conocidos
+            .iter()
+            .filter(|c| {
+                let tarjeta = self.tarjetas.iter().any(|t| {
+                    (t.gestion == Some(c.gid) && t.puesta())
+                        || t.codecs.iter().flatten().any(|k| k.componente == Quien::Gestionado(c.gid))
+                });
+                !tarjeta && !self.sueltos.iter().any(|s| s.gid == c.gid) && !self.gestor.arrancando(c.gid)
+            })
+            .map(|c| format!("«{}»: sin controlador en marcha: {}", c.nombre, c.ultimo))
+            .collect()
+    }
+
+    /// `true` mientras algún módulo de sonido se esté cargando.
+    pub fn hay_cargas(&self) -> bool {
+        !self.cargas.is_empty() || self.conocidos.iter().any(|c| self.gestor.arrancando(c.gid))
+    }
+
+    /// Lo que dice el gestor que cambió.
+    pub fn aplicar(&mut self, cambios: Vec<Cambio<Sonido>>) {
+        for c in cambios {
+            match c {
+                Cambio::Nuevo(n) => self.adoptar(&n),
+                Cambio::Arrancado { id, controlador, notas } => self.arrancado(id, controlador, notas),
+                Cambio::Soltar { id } => self.soltar_gestionado(id, "se retiró"),
+                Cambio::Quitado { id } => {
+                    self.soltar_gestionado(id, "se quitó");
+                    self.conocidos.retain(|c| c.gid != id);
+                }
+                Cambio::Nota { id, texto } => self.nota(id, texto),
+            }
+        }
+    }
+
+    fn nota(&mut self, id: Option<u32>, texto: String) {
+        match id.and_then(|id| self.conocidos.iter_mut().find(|c| c.gid == id)) {
+            Some(c) => {
+                c.ultimo = texto.clone();
+                let texto = format!("{}: {}", c.nombre, texto);
+                self.diario_de_aparatos(texto);
+            }
+            None => self.diario_de_aparatos(texto),
+        }
+    }
+
+    fn adoptar(&mut self, n: &Nuevo) {
+        let e = &n.entrada;
+        let conocido = Conocido {
+            gid: n.id,
+            nombre: String::from(e.nombre()),
+            ruta: String::from(e.ruta()),
+            direccion: e.direccion,
+            ids: (e.fabricante, e.aparato),
+            identidad: n.identidad.clone(),
+            modulo: n.candidato.modulo.clone(),
+            ultimo: String::new(),
+        };
+        self.conocidos.retain(|c| c.nombre != conocido.nombre);
+        // A una función PCI (siempre una tarjeta) se le aparta su número en el
+        // orden de la lista, no en el que terminen de cargar.
+        if e.es_pci() {
+            let libre = self.tarjetas.iter().position(|t| t.nombre == conocido.nombre && !t.puesta());
+            if let Some(i) = libre {
+                self.tarjetas[i].gestion = Some(n.id);
+            } else if self.tarjetas.len() < MAX_TARJETAS {
+                let mut t = TarjetaSrv::vacia(&conocido);
+                t.gestion = Some(n.id);
+                self.tarjetas.push(t);
+            }
+        }
+        let nombre = conocido.nombre.clone();
+        self.conocidos.push(conocido);
+        let cambios = self.gestor.adoptar(n, &nombre);
+        self.aplicar(cambios);
+    }
+
+    /// Un módulo que arrancó el gestor terminó de cargarse.
+    fn arrancado(&mut self, id: u32, controlador: Cargado<Sonido>, notas: Vec<String>) {
+        for n in notas {
+            self.nota(Some(id), n);
+        }
+        if !self.conocidos.iter().any(|c| c.gid == id) {
             return;
         }
-        let candidato = self.tarjetas[ci].candidatos.remove(0);
-        let t = &self.tarjetas[ci];
-        let quien = format!("{} ({:04x}:{:04x}, {})", t.nombre, t.ids.0, t.ids.1, t.ruta);
-        let aparato = match self.pedir_aparato(ci) {
-            Ok(a) => a,
-            Err(texto) => {
-                let texto = format!("{}: {}", quien, texto);
-                self.candidatos.push(texto.clone());
+        match &*controlador {
+            Componente::Tarjeta(_) => self.poner_tarjeta(id, controlador),
+            Componente::Codec(_) => self.unir_suelto(Suelto { gid: id, controlador }),
+        }
+    }
+
+    fn poner_tarjeta(&mut self, id: u32, controlador: Cargado<Sonido>) {
+        let Some(c) = self.conocidos.iter().find(|c| c.gid == id) else { return };
+        let quien = format!("{} ({:04x}:{:04x}, {})", c.nombre, c.ids.0, c.ids.1, c.ruta);
+        let lugar = self
+            .tarjetas
+            .iter()
+            .position(|t| t.gestion == Some(id))
+            .or_else(|| self.tarjetas.iter().position(|t| t.nombre == c.nombre && !t.puesta()));
+        let ci = match lugar {
+            Some(i) => i,
+            None if self.tarjetas.len() < MAX_TARJETAS => {
+                self.tarjetas.push(TarjetaSrv::vacia(c));
+                self.tarjetas.len() - 1
+            }
+            None => {
+                let texto = format!("{}: ya hay {} controladores; este no se toma", quien, MAX_TARJETAS);
+                self.gestor.descartar(id);
+                self.diario_de_aparatos(texto.clone());
                 self.anotar_fallo(texto);
                 return;
             }
         };
-        let n = self.nuevo_componente();
+        let (modulo, direccion, ids, ruta) = (c.modulo.clone(), c.direccion, c.ids, c.ruta.clone());
+        let turno = self.nuevo_componente();
+        let en_reposo = self.en_reposo;
         let t = &mut self.tarjetas[ci];
-        t.componente = n;
-        t.modulo = candidato.modulo.clone();
-        let (nombre, identidad) = (t.nombre.clone(), t.identidad.clone());
-        match self.arrancar(n, nombre, candidato, identidad, aparato) {
-            Ok(()) => {
-                self.tarjetas[ci].cargando = true;
-                self.cargas.push(Carga { componente: n, destino: Destino::Tarjeta(ci) });
-            }
-            Err(f) => {
-                let texto = format!("{}: no se pudo empezar a arrancar su controlador: {}", quien, f);
-                self.candidatos.push(texto.clone());
-                self.anotar_fallo(texto);
-                self.dejar_de_vigilar(ci);
-            }
+        // El mismo nombre puede volver como otro aparato.
+        t.direccion = direccion;
+        t.ids = ids;
+        t.ruta = ruta;
+        t.modulo = modulo.clone();
+        t.turno = turno;
+        t.gestion = Some(id);
+        t.driver = Some(controlador);
+        t.por_armar = en_reposo;
+        self.diario_de_aparatos(format!("{}: tomado como controlador {} con el módulo «{}»", quien, ci, modulo));
+        if !en_reposo {
+            self.arrancar_tarjeta(ci);
+            self.entregar_diferidos(Quien::Gestionado(id));
         }
     }
 
-    fn dejar_de_vigilar(&mut self, ci: usize) {
-        if self.tarjetas[ci].vigia.take().is_some() {
-            let _ = self.puerto.cancelar_espera(CLAVE_RETIRO + ci as u64);
+    /// Une a la tarjeta recién puesta sus códecs y muestra sus puntos.
+    pub fn arrancar_tarjeta(&mut self, ci: usize) {
+        let oye = self.energia.is_some();
+        if let Some(m) = self.tarjetas[ci].mando_mut() {
+            m.oir_energia(oye);
         }
+        self.recoger_fallos(ci);
+        self.tomar_hijos(ci);
+        if let Some(m) = self.tarjetas[ci].mando_mut() {
+            m.unidos();
+        }
+        self.recoger_fallos(ci);
+        self.tomar_puertos_midi(ci);
+        self.unir_sueltos(ci);
+        self.refrescar(ci);
+    }
+
+    // --- Códecs -------------------------------------------------------------------------------
+
+    /// Une cada códec del bus de la tarjeta que todavía no lo esté: con su
+    /// módulo si el catálogo tiene uno y, si no, con el que trae la tarjeta.
+    pub fn tomar_hijos(&mut self, ci: usize) {
+        let Some(m) = self.tarjetas[ci].mando_mut() else { return };
+        let hijos = m.hijos();
+        let turno = self.tarjetas[ci].turno;
+        for h in hijos {
+            let puerto = h.puerto;
+            let ya = self.tarjetas[ci].codecs.iter().flatten().any(|c| c.puerto == puerto && matches!(c.componente, Quien::Hijo(_)))
+                || self.cargas.iter().any(|c| c.ci == ci && c.turno == turno && c.puerto == puerto);
+            if ya {
+                continue;
+            }
+            let candidato = self
+                .catalogo
+                .as_ref()
+                .and_then(|c| c.candidatos(&h.identidad).ok())
+                .and_then(|c| c.into_iter().find(|c| c.familia == Sonido::NOMBRE));
+            match candidato {
+                Some(candidato) => {
+                    let n = self.nuevo_componente();
+                    let nombre = format!("{} códec {}", self.tarjetas[ci].nombre, puerto);
+                    match self.arrancar(n, nombre.clone(), candidato, h.identidad, h.aparato) {
+                        Ok(()) => self.cargas.push(Carga { componente: n, ci, turno, puerto }),
+                        Err(f) => self.anotar_fallo(format!("{}: no se pudo empezar a arrancar su controlador: {}", nombre, f)),
+                    }
+                }
+                None => self.incluir(ci, h),
+            }
+        }
+        self.recoger_fallos(ci);
     }
 
     fn arrancar(
@@ -340,101 +473,6 @@ impl Servicio {
         })
     }
 
-    /// Los módulos que terminaron de arrancar, o por qué no pudieron.
-    pub fn atender_listos(&mut self) {
-        let listos = core::mem::take(&mut *self.listos.tomar());
-        for (n, resultado) in listos {
-            let Some(i) = self.cargas.iter().position(|c| c.componente == n) else { continue };
-            match self.cargas.remove(i).destino {
-                Destino::Tarjeta(ci) => self.tarjeta_lista(ci, n, resultado),
-                Destino::Codec { ci, tarjeta, puerto } => {
-                    if self.tarjetas.get(ci).is_some_and(|t| t.componente == tarjeta && t.puesta()) {
-                        self.codec_listo(ci, n, puerto, resultado);
-                    }
-                }
-            }
-        }
-    }
-
-    fn tarjeta_lista(&mut self, ci: usize, n: u32, resultado: Result<Cargado<Sonido>, FalloControlador>) {
-        let t = &mut self.tarjetas[ci];
-        // Se retiró mientras cargaba: se suelta.
-        if t.componente != n {
-            return;
-        }
-        t.cargando = false;
-        let quien = format!("{} ({:04x}:{:04x}, {})", t.nombre, t.ids.0, t.ids.1, t.ruta);
-        let resultado = resultado.and_then(|c| {
-            if matches!(&*c, Componente::Codec(_)) {
-                return Err(FalloControlador::no_soportado("un códec como controlador de un aparato PCI"));
-            }
-            Ok(c)
-        });
-        match resultado {
-            Ok(c) => {
-                t.driver = Some(c);
-                let texto = format!("{}: tomado como controlador {} con el módulo «{}»", quien, ci, t.modulo);
-                self.candidatos.push(texto);
-                self.arrancar_tarjeta(ci);
-                self.entregar_diferidos(n);
-            }
-            Err(f) => {
-                self.diferidos.retain(|d| d.0 != n);
-                let texto = format!("{}: no se pudo abrir: {}", quien, f);
-                self.candidatos.push(texto.clone());
-                self.anotar_fallo(texto);
-                self.dejar_de_vigilar(ci);
-                self.cargar_tarjeta(ci);
-            }
-        }
-    }
-
-    fn arrancar_tarjeta(&mut self, ci: usize) {
-        let oye = self.energia.is_some();
-        if let Some(m) = self.tarjetas[ci].mando_mut() {
-            m.oir_energia(oye);
-        }
-        self.recoger_fallos(ci);
-        self.tomar_hijos(ci);
-        self.tomar_puertos_midi(ci);
-        self.refrescar(ci);
-    }
-
-    // --- Códecs -------------------------------------------------------------------------------
-
-    /// Une cada códec del bus de la tarjeta que todavía no lo esté: con su
-    /// módulo si el catálogo tiene uno y, si no, con el que trae la tarjeta.
-    pub fn tomar_hijos(&mut self, ci: usize) {
-        let Some(m) = self.tarjetas[ci].mando_mut() else { return };
-        let hijos = m.hijos();
-        let tarjeta = self.tarjetas[ci].componente;
-        for h in hijos {
-            let puerto = h.puerto;
-            let ya = self.tarjetas[ci].codecs.iter().flatten().any(|c| c.puerto == puerto)
-                || self.cargas.iter().any(|c| matches!(c.destino, Destino::Codec { ci: i, puerto: p, .. } if i == ci && p == puerto));
-            if ya {
-                continue;
-            }
-            let candidato = self
-                .catalogo
-                .as_ref()
-                .and_then(|c| c.candidatos(&h.identidad).ok())
-                .and_then(|c| c.into_iter().find(|c| c.familia == Sonido::NOMBRE));
-            match candidato {
-                Some(candidato) => {
-                    let n = self.nuevo_componente();
-                    let nombre = format!("{} códec {}", self.tarjetas[ci].nombre, puerto);
-                    match self.arrancar(n, nombre.clone(), candidato, h.identidad, h.aparato) {
-                        Ok(()) => self.cargas.push(Carga { componente: n, destino: Destino::Codec { ci, tarjeta, puerto } }),
-                        Err(f) => self.anotar_fallo(format!("{}: no se pudo empezar a arrancar su controlador: {}", nombre, f)),
-                    }
-                }
-                None => self.incluir(ci, h),
-            }
-        }
-        self.recoger_fallos(ci);
-    }
-
     /// El códec que trae la tarjeta para ese hijo.
     fn incluir(&mut self, ci: usize, hijo: Hijo) {
         let n = self.nuevo_componente();
@@ -444,13 +482,26 @@ impl Servicio {
         match avisos.and_then(|a| m.codec_incluido(hijo, a)) {
             Ok(c) => {
                 let amplificador = c.es_amplificador();
-                self.tarjetas[ci].codecs.push(Some(CodecSrv { puerto, componente: n, amplificador, vivo: Vivo::Incluido(c) }));
-                self.entregar_diferidos(n);
+                let componente = Quien::Hijo(n);
+                self.tarjetas[ci].codecs.push(Some(CodecSrv { puerto, componente, amplificador, vivo: Vivo::Incluido(c) }));
+                self.entregar_diferidos(componente);
             }
             Err(f) => {
                 let nombre = &self.tarjetas[ci].nombre;
                 let texto = format!("{} códec {}: no se pudo recorrer: {}", nombre, puerto, f);
                 self.anotar_fallo(texto);
+            }
+        }
+    }
+
+    /// Los módulos de códecs que terminaron de arrancar, o por qué no pudieron.
+    pub fn atender_listos(&mut self) {
+        let listos = core::mem::take(&mut *self.listos.tomar());
+        for (n, resultado) in listos {
+            let Some(i) = self.cargas.iter().position(|c| c.componente == n) else { continue };
+            let Carga { ci, turno, puerto, .. } = self.cargas.remove(i);
+            if self.tarjetas.get(ci).is_some_and(|t| t.turno == turno && t.puesta()) {
+                self.codec_listo(ci, n, puerto, resultado);
             }
         }
     }
@@ -462,14 +513,15 @@ impl Servicio {
             }
             Ok(c)
         });
+        let componente = Quien::Hijo(n);
         match resultado {
             Ok(c) => {
                 let amplificador = matches!(&*c, Componente::Codec(x) if x.es_amplificador());
-                self.tarjetas[ci].codecs.push(Some(CodecSrv { puerto, componente: n, amplificador, vivo: Vivo::Modulo(c) }));
-                self.entregar_diferidos(n);
+                self.tarjetas[ci].codecs.push(Some(CodecSrv { puerto, componente, amplificador, vivo: Vivo::Modulo(c) }));
+                self.entregar_diferidos(componente);
             }
             Err(f) => {
-                self.diferidos.retain(|d| d.0 != n);
+                self.diferidos.retain(|d| d.0 != componente);
                 let texto = format!(
                     "{} códec {}: su controlador no arrancó (se usa el que trae la tarjeta): {}",
                     self.tarjetas[ci].nombre, puerto, f
@@ -484,6 +536,47 @@ impl Servicio {
         }
         self.recoger_fallos(ci);
         self.refrescar(ci);
+    }
+
+    /// El puerto en que la tarjeta `ci` tiene cableado ese códec suelto.
+    fn puerto_de_suelto(&self, ci: usize, gid: u32) -> Option<u32> {
+        let identidad = &self.conocidos.iter().find(|c| c.gid == gid)?.identidad;
+        self.tarjetas.get(ci)?.mando()?.puerto_para(identidad)
+    }
+
+    fn poner_suelto(&mut self, ci: usize, puerto: u32, s: Suelto) {
+        let componente = Quien::Gestionado(s.gid);
+        let amplificador = matches!(&*s.controlador, Componente::Codec(x) if x.es_amplificador());
+        self.tarjetas[ci].codecs.push(Some(CodecSrv { puerto, componente, amplificador, vivo: Vivo::Modulo(s.controlador) }));
+        self.entregar_diferidos(componente);
+        self.recoger_fallos(ci);
+    }
+
+    /// Un códec del gestor: a la tarjeta que diga tenerlo cableado; si ninguna,
+    /// espera a que llegue.
+    fn unir_suelto(&mut self, s: Suelto) {
+        let gid = s.gid;
+        let lugar = (0..self.tarjetas.len()).find_map(|ci| Some((ci, self.puerto_de_suelto(ci, gid)?)));
+        match lugar {
+            Some((ci, puerto)) => {
+                self.poner_suelto(ci, puerto, s);
+                self.refrescar(ci);
+            }
+            None => {
+                self.nota(Some(gid), String::from("códec en marcha: ninguna tarjeta lo tiene cableado todavía"));
+                self.sueltos.push(s);
+            }
+        }
+    }
+
+    /// Los códecs sueltos que la tarjeta `ci` tiene cableados.
+    fn unir_sueltos(&mut self, ci: usize) {
+        for s in core::mem::take(&mut self.sueltos) {
+            match self.puerto_de_suelto(ci, s.gid) {
+                Some(puerto) => self.poner_suelto(ci, puerto, s),
+                None => self.sueltos.push(s),
+            }
+        }
     }
 
     /// Anota lo que la tarjeta y sus códecs dicen que no salió bien.
@@ -507,29 +600,48 @@ impl Servicio {
 
     // --- Avisos -------------------------------------------------------------------------------
 
-    fn componente(&self, n: u32) -> Option<(usize, Option<usize>)> {
+    /// Dónde está ese componente: la tarjeta y, si es un códec, cuál.
+    fn componente(&self, quien: Quien) -> Option<(usize, Option<usize>)> {
         self.tarjetas.iter().enumerate().find_map(|(ci, t)| {
-            if t.componente == n && t.puesta() {
+            if t.puesta() && t.gestion.map(Quien::Gestionado) == Some(quien) {
                 return Some((ci, None));
             }
-            t.codecs.iter().position(|c| c.as_ref().is_some_and(|c| c.componente == n)).map(|k| (ci, Some(k)))
+            t.codecs.iter().position(|c| c.as_ref().is_some_and(|c| c.componente == quien)).map(|k| (ci, Some(k)))
         })
     }
 
-    fn entregar_diferidos(&mut self, n: u32) {
-        let (suyos, demas): (Vec<_>, Vec<_>) = core::mem::take(&mut self.diferidos).into_iter().partition(|d| d.0 == n);
+    fn entregar_diferidos(&mut self, quien: Quien) {
+        let (suyos, demas): (Vec<_>, Vec<_>) = core::mem::take(&mut self.diferidos).into_iter().partition(|d| d.0 == quien);
         self.diferidos = demas;
-        for (n, numero, p) in suyos {
-            self.atender_componente(n, numero, &p);
+        for (quien, numero, p) in suyos {
+            self.atender_componente(quien, numero, &p);
+        }
+    }
+
+    fn cargandose(&self, quien: Quien) -> bool {
+        match quien {
+            Quien::Hijo(n) => self.cargas.iter().any(|c| c.componente == n),
+            Quien::Gestionado(id) => self.gestor.pendiente(id),
         }
     }
 
     /// Un aviso de un componente (su interrupción, una respuesta de su códec).
-    pub fn atender_componente(&mut self, n: u32, numero: u32, p: &Paquete) {
-        let Some((ci, codec)) = self.componente(n) else {
+    pub fn atender_componente(&mut self, quien: Quien, numero: u32, p: &Paquete) {
+        let Some((ci, codec)) = self.componente(quien) else {
+            // Un códec que espera tarjeta atiende lo suyo sin ella.
+            if let Quien::Gestionado(id) = quien
+                && let Some(s) = self.sueltos.iter_mut().find(|s| s.gid == id)
+            {
+                if !self.en_reposo
+                    && let Componente::Codec(c) = &mut *s.controlador
+                {
+                    c.atender(numero, p);
+                }
+                return;
+            }
             // Todavía se está cargando: se entrega cuando esté puesto.
-            if self.cargas.iter().any(|c| c.componente == n) && self.diferidos.len() < MAX_DIFERIDOS {
-                self.diferidos.push((n, numero, *p));
+            if self.cargandose(quien) && self.diferidos.len() < MAX_DIFERIDOS {
+                self.diferidos.push((quien, numero, *p));
             }
             return;
         };
@@ -602,16 +714,16 @@ impl Servicio {
         }
     }
 
-    // --- Retiro y aparición -------------------------------------------------------------------
+    // --- Retiro -------------------------------------------------------------------------------
 
-    /// Suelta la tarjeta `ci`: sus flujos quedan con la causa, sus puntos se van
-    /// y se sueltan sus códecs y después ella.
+    /// Suelta la tarjeta `ci`: sus flujos quedan con la causa, sus puntos se van,
+    /// se sueltan los códecs de su bus y después ella, y el gestor la vuelve a
+    /// pedir.
     pub fn retirar_tarjeta(&mut self, ci: usize, motivo: &str) {
-        let Some(t) = self.tarjetas.get(ci) else { return };
-        if !t.puesta() && !t.cargando {
+        if !self.tarjetas.get(ci).is_some_and(|t| t.puesta()) {
             return;
         }
-        let nombre = t.nombre.clone();
+        let nombre = self.tarjetas[ci].nombre.clone();
         for mi in (0..self.mezclas.len()).rev() {
             if self.mezclas[mi].tarjeta == ci {
                 let f = Fallo::nuevo(Error::NoEncontrado, format!("el controlador {} {}", nombre, motivo));
@@ -626,59 +738,50 @@ impl Servicio {
         }
         self.retirar_midi(ci);
         let t = &mut self.tarjetas[ci];
-        t.codecs.clear();
+        // Los códecs sueltos no hablan por ella: siguen y esperan tarjeta.
+        let mut sueltos = Vec::new();
+        for c in core::mem::take(&mut t.codecs).into_iter().flatten() {
+            if let (Quien::Gestionado(gid), Vivo::Modulo(controlador)) = (c.componente, c.vivo) {
+                sueltos.push(Suelto { gid, controlador });
+            }
+        }
         t.driver = None;
-        t.componente = u32::MAX;
-        t.cargando = false;
+        t.turno = u32::MAX;
         t.ahorrando = false;
-        self.dejar_de_vigilar(ci);
-        self.candidatos.push(format!("{}: se soltó: {}", nombre, motivo));
+        t.por_armar = false;
+        let gestion = t.gestion.take();
+        self.sueltos.append(&mut sueltos);
+        self.diario_de_aparatos(format!("{}: se soltó: {}", nombre, motivo));
         eprintln!("sonido: {}: se soltó: {}", nombre, motivo);
         self.refrescar(ci);
-    }
-
-    /// La señal de retiro del aparato de la tarjeta `ci`.
-    pub fn atender_retiro(&mut self, ci: usize) {
-        self.retirar_tarjeta(ci, "se retiró");
-        // Si ya no está en la lista o sigue retirado no hay nada que vigilar.
-        if ci < self.tarjetas.len() {
-            self.dejar_de_vigilar(ci);
+        if let Some(id) = gestion
+            && let Some(nota) = self.gestor.soltado(id)
+        {
+            self.aplicar(alloc::vec![nota]);
         }
     }
 
-    /// Lo que avisó el administrador: aparatos nuevos y los que volvieron.
-    pub fn atender_aparatos(&mut self) {
-        let mut revisar = false;
-        loop {
-            let leido = match &self.avisos_de_aparatos {
-                Some(s) => s.canal().leer(),
-                None => return,
-            };
-            let e = match leido {
-                Ok(m) => match leer::<EventoAparato>(&m.datos) {
-                    Ok(e) => e,
-                    Err(_) => continue,
-                },
-                Err(Error::DebeEsperar) => break,
-                Err(e) => {
-                    self.anotar_fallo(format!("se perdieron los avisos de aparatos: {} ({:?}); no se verán los que aparezcan", e.nombre(), e));
-                    let _ = self.puerto.cancelar_espera(CLAVE_APARATOS);
-                    self.avisos_de_aparatos = None;
-                    break;
-                }
-            };
-            if e.evento == RESINCRONIZADO {
-                revisar = true;
-                continue;
-            }
-            if e.aparato.retirado() || e.aparato.desconocido() || e.aparato.nombre().is_empty() {
-                continue;
-            }
-            let conocido = self.tarjetas.iter().any(|t| t.nombre == e.aparato.nombre());
-            revisar |= !conocido || e.evento == evento_aparato::REGRESO;
+    /// El gestor dice que se suelte lo de su aparato `id`.
+    fn soltar_gestionado(&mut self, id: u32, motivo: &str) {
+        if let Some(ci) = self.tarjetas.iter().position(|t| t.gestion == Some(id) && t.puesta()) {
+            self.retirar_tarjeta(ci, motivo);
+            return;
         }
-        if revisar {
-            self.revisar_aparatos();
+        self.diferidos.retain(|d| d.0 != Quien::Gestionado(id));
+        self.sueltos.retain(|s| s.gid != id);
+        for ci in 0..self.tarjetas.len() {
+            let t = &mut self.tarjetas[ci];
+            if t.gestion == Some(id) {
+                t.gestion = None;
+            }
+            let quien = Quien::Gestionado(id);
+            let Some(k) = t.codecs.iter().position(|c| c.as_ref().is_some_and(|c| c.componente == quien)) else { continue };
+            // El lugar queda vacío: los puntos de los demás guardan el suyo.
+            t.codecs[k] = None;
+            self.refrescar(ci);
+        }
+        if let Some(nota) = self.gestor.soltado(id) {
+            self.aplicar(alloc::vec![nota]);
         }
     }
 }

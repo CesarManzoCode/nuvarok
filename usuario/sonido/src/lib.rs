@@ -67,6 +67,7 @@ mod reposo;
 mod servicio;
 mod tarjetas;
 
+pub use controlador::gestor::VecinoPropio;
 pub use manejador::servir;
 pub use servicio::usa;
 

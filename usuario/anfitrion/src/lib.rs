@@ -334,9 +334,12 @@ fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enl
     }
 }
 
-fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
+/// Como la Ethernet: una función de sonido comparte grupo de aislamiento con la
+/// gráfica (su HDMI), que maneja este mismo proceso.
+fn servir_sonido(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
+    let vecino: sonido::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
     match administrador {
-        Some(a) => sonido::servir(canal, a, enlaces.catalogo),
+        Some(a) => sonido::servir(canal, a, enlaces.catalogo, Some(vecino)),
         None => sin_administrador("sonido"),
     }
 }

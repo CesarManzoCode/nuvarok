@@ -10,11 +10,18 @@ use administrador::{bytes_de, leer};
 use biblioteca as nv;
 use nv::canal::{ManijaRecibida, Peticion as PeticionCanal};
 use nv::interfaz::TipoObjeto;
+use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, eprintln};
 use sonido::{FormatoPcm, MAX_BYTES_ESCRITURA, MAX_TEXTO_RESPUESTA, Peticion, Respuesta, flujo_estado, operacion};
 
 use crate::fallo::Fallo;
-use crate::servicio::Servicio;
+use crate::servicio::{Revision, Servicio};
+
+/// Lo que un `REVISAR` espera como mucho a las cargas en curso: menos de lo que
+/// espera su cliente.
+const PLAZO_REVISION_MS: u64 = 4_000;
+/// `REVISAR` esperando a la vez; los que pasen se contestan enseguida.
+const MAX_REVISIONES: usize = 32;
 
 impl Servicio {
     // --- Conexiones -----------------------------------------------------------------------------
@@ -193,7 +200,36 @@ impl Servicio {
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
+    /// Con módulos cargándose, contesta cuando terminen, sin detener a los demás.
     fn op_revisar(&mut self, posicion: usize, id: u32) -> Result<(), Fallo> {
+        if self.hay_cargas() && self.revisiones.len() < MAX_REVISIONES {
+            let clave = self.conexiones[posicion].clave;
+            let hasta = Instante::ahora().mas(Duracion::desde_ms(PLAZO_REVISION_MS));
+            self.revisiones.push(Revision { clave, id, hasta });
+            return Ok(());
+        }
+        self.revisar_y_contestar(posicion, id)
+    }
+
+    /// Los `REVISAR` que ya no tienen que esperar.
+    pub fn contestar_revisiones(&mut self) {
+        if self.revisiones.is_empty() {
+            return;
+        }
+        let cargando = self.hay_cargas();
+        let (listas, faltan): (Vec<_>, Vec<_>) =
+            core::mem::take(&mut self.revisiones).into_iter().partition(|r| !cargando || r.hasta.vencido());
+        self.revisiones = faltan;
+        for r in listas {
+            let Some(posicion) = self.conexiones.iter().position(|c| c.clave == r.clave) else { continue };
+            let resultado = if self.en_reposo { Err(self.error_en_reposo()) } else { self.revisar_y_contestar(posicion, r.id) };
+            if let Err(f) = resultado {
+                self.responder_fallo(posicion, r.id, &f);
+            }
+        }
+    }
+
+    fn revisar_y_contestar(&mut self, posicion: usize, id: u32) -> Result<(), Fallo> {
         let cambios = self.revisar()?;
         let r = Respuesta { cantidad: cambios, ..Respuesta::default() };
         self.responder(posicion, id, r, "", &[])

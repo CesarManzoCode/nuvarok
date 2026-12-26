@@ -18,8 +18,10 @@
 //!    le pide a la tarjeta el que trae (`codec_incluido`).
 //! 2. Un códec que no cuelga de la tarjeta (I²C, SPI) llega del administrador;
 //!    la tarjeta dice en qué puerto está cableado (`puerto_para`).
-//! 3. Los códecs se sueltan **antes** que su tarjeta: lo que reciben para hablar
-//!    con el aparato es código de ella.
+//! 3. Unidos los de su bus (o empezados a cargar sus módulos), el servicio llama
+//!    a `unidos`.
+//! 4. Los códecs de su bus se sueltan **antes** que su tarjeta: lo que reciben
+//!    para hablar con el aparato es código de ella.
 //!
 //! # Un flujo
 //! `preparar` (la ruta del punto) → `abrir_flujo` (el anillo de la tarjeta, sin
@@ -29,10 +31,10 @@
 //!
 //! # Dormir y despertar
 //! `suspender`: los códecs y después la tarjeta, que detiene sus flujos. Al
-//! despertar: `reanudar` de la tarjeta (se vuelve a tomar y reprograma sus
-//! flujos, sin arrancarlos), `reanudar` de cada códec (los de su bus solo si la
-//! tarjeta dijo `retomado`), `conectar` otra vez cada flujo abierto y
-//! `continuar` de la tarjeta, que arranca lo que corría.
+//! despertar, `reanudar` de la tarjeta; si dice `retomado`: `reanudar` de cada
+//! códec, `reprogramar` de la tarjeta (sus flujos, sin arrancarlos) y
+//! `conectar` otra vez cada flujo abierto. Al final, `continuar` de la tarjeta,
+//! que arranca lo que corría.
 //!
 //! Un solo hilo llama a cada módulo. Lo que tarde se hace con avisos.
 
@@ -77,6 +79,29 @@ impl Componente {
             Componente::Tarjeta(t) => &mut **t,
             Componente::Codec(c) => &mut **c,
         }
+    }
+}
+
+/// Lo que el gestor común hace con un controlador, sea cual sea de los dos.
+impl Comun for Componente {
+    fn describir(&self) -> String {
+        self.comun().describir()
+    }
+
+    fn diario(&self) -> Vec<String> {
+        self.comun().diario()
+    }
+
+    fn ausente(&self) -> bool {
+        self.comun().ausente()
+    }
+
+    fn suspender(&mut self) -> Vec<String> {
+        self.comun_mut().suspender()
+    }
+
+    fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        self.comun_mut().reanudar()
     }
 }
 
@@ -428,6 +453,10 @@ pub trait TarjetaSonido: Comun {
         Err(Fallo::no_soportado("esta tarjeta no trae un códec para lo que cuelga de su bus"))
     }
 
+    /// El servicio ya tiene los códecs de su bus (o carga sus módulos): puede
+    /// dejar entrar sus interrupciones.
+    fn unidos(&mut self) {}
+
     /// En qué puerto está cableado un códec que no cuelga de su bus (I²C, SPI).
     fn puerto_para(&self, identidad: &Identidad) -> Option<u32> {
         let _ = identidad;
@@ -523,8 +552,16 @@ pub trait TarjetaSonido: Comun {
         Vec::new()
     }
 
-    /// Tras `reanudar` (y el de sus códecs): arranca lo que corría al dormir.
-    /// Devuelve lo que hizo.
+    /// Solo si `reanudar` dijo `retomado`, después de sus códecs y antes de
+    /// conectarlos: vuelve a programar sus flujos, sin arrancarlos, y deja
+    /// entrar sus interrupciones. Devuelve lo que no se pudo; el flujo que
+    /// falla queda averiado.
+    fn reprogramar(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Al final del despertar: arranca lo que corría al dormir. Devuelve lo que
+    /// hizo.
     fn continuar(&mut self) -> Vec<String>;
 
     /// Ahorrar energía mientras no hay flujos, o dejar de hacerlo antes de
@@ -614,6 +651,9 @@ pub trait CodecSonido: Comun {
     /// Un aviso suyo (`Avisos`).
     fn atender(&mut self, numero: u32, paquete: &Paquete) -> Vec<Novedad>;
 
+    /// Ahorrar energía en lo que no está conectado a ningún flujo, o dejar de
+    /// hacerlo antes de usarlo. Solo si el aparato declara que puede; que no
+    /// sepa o no pueda (`no_soportado`) no es un fallo para el servicio.
     fn fijar_ahorro(&mut self, activo: bool) -> Result<(), Fallo> {
         let _ = activo;
         Err(Fallo::no_soportado("ahorro de energía"))

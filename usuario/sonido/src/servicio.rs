@@ -7,11 +7,14 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use administrador::{Cliente as ClienteAparatos, EntradaAparato, Suscripcion, bytes_de};
+use administrador::{Cliente as ClienteAparatos, EntradaAparato, bytes_de};
 use biblioteca as nv;
 use controlador::catalogo;
 use controlador::fallo::{Causa, Fallo as FalloControlador};
-use controlador::familias::sonido::{Presencia, Punto, Sentido, TipoPunto, VOLUMEN_INICIAL};
+use controlador::familias::sonido::{Presencia, Punto, Sentido, Sonido, TipoPunto, VOLUMEN_INICIAL};
+use controlador::gestor::{Ajustes, Gestor, VecinoPropio};
+use controlador::remoto::acpi::{FuenteGpio, SinGpio};
+use controlador::remoto::gpio::PorAdministrador;
 use nv::energia::Oyente;
 use nv::interfaz::Paquete;
 use nv::{Canal, Error, Puerto, eprintln};
@@ -21,7 +24,7 @@ use crate::captura::{LectorSrv, MotorCaptura};
 use crate::fallo::Fallo;
 use crate::mezcla::{FlujoSrv, Mezcla};
 use crate::midi::{AbiertoMidi, PuertoSrv};
-use crate::tarjetas::{Carga, Listos, TarjetaSrv};
+use crate::tarjetas::{BASE_GESTOR, Carga, Conocido, Listos, MODULOS, Quien, REINTENTOS, Suelto, TarjetaSrv};
 
 /// Clase y subclase PCI de un controlador de audio (multimedia, HD Audio).
 pub const CLASE_MULTIMEDIA: u8 = 0x04;
@@ -36,13 +39,10 @@ pub fn usa(e: &EntradaAparato) -> bool {
 pub const PRIMERA_CLAVE_CONEXION: u64 = 16;
 /// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
 pub const CLAVE_SALIDA: u64 = 1 << 30;
-/// Un módulo terminó de cargarse.
+/// Terminó de cargarse el módulo de un códec del bus de una tarjeta.
 pub const CLAVE_LISTO: u64 = 1 << 31;
-/// Los avisos de aparatos del administrador.
-pub const CLAVE_APARATOS: u64 = (1 << 31) + 1;
-/// Retiro del aparato de una tarjeta: base + su lugar.
-pub const CLAVE_RETIRO: u64 = 1 << 32;
-/// Los avisos de cada componente: base + su número × `POR_APARATO`.
+/// Los avisos de cada uno de esos códecs: base + su número × `POR_APARATO`.
+/// Las del gestor van aparte, desde `tarjetas::BASE_GESTOR`.
 pub const CLAVE_COMPONENTES: u64 = 1 << 40;
 /// La clave del evento de energía en el puerto (la 0 no la usa nada más).
 pub const CLAVE_ENERGIA: u64 = 0;
@@ -82,10 +82,19 @@ pub struct Conexion {
     pub canal: Canal,
 }
 
+/// Un `REVISAR` que espera a que terminen las cargas en curso.
+pub struct Revision {
+    /// La conexión y la petición a las que se contesta.
+    pub clave: u64,
+    pub id: u32,
+    /// A más tardar.
+    pub hasta: nv::tiempo::Instante,
+}
+
 pub struct Servicio {
     pub puerto: Puerto,
-    pub admin: ClienteAparatos,
-    pub avisos_de_aparatos: Option<Suscripcion>,
+    /// Toma los aparatos y arranca sus módulos.
+    pub gestor: Gestor<Sonido>,
     pub catalogo: Option<Arc<catalogo::Cliente>>,
     pub tarjetas: Vec<TarjetaSrv>,
     pub salidas: Vec<SalidaSrv>,
@@ -108,13 +117,16 @@ pub struct Servicio {
     pub siguiente_clave: u64,
     /// El número del próximo componente (no se reutilizan).
     pub siguiente_componente: u32,
-    /// Los módulos que se están cargando.
+    /// Los aparatos que el gestor dio por nuevos.
+    pub conocidos: Vec<Conocido>,
+    /// Los códecs que ninguna tarjeta tiene todavía.
+    pub sueltos: Vec<Suelto>,
+    /// Los módulos de códecs que se están cargando.
     pub cargas: Vec<Carga>,
     pub listos: Listos,
     /// Avisos de componentes que todavía se están cargando.
-    pub diferidos: Vec<(u32, u32, Paquete)>,
-    /// Cuándo volver a preguntarle al catálogo, si no contestó.
-    pub proxima_revision: Option<nv::tiempo::Instante>,
+    pub diferidos: Vec<(Quien, u32, Paquete)>,
+    pub revisiones: Vec<Revision>,
     /// Todo lo que no salió bien, completo.
     pub fallos: Vec<String>,
     /// Controladores que el administrador listó y qué pasó con cada uno.
@@ -176,18 +188,35 @@ impl EntradaSrv {
 }
 
 impl Servicio {
-    /// Arranca: pide al administrador cada controlador de audio, carga su módulo
-    /// y arma todo lo que se pueda.
+    /// Arranca: atiende a su primer cliente desde ya y empieza a cargar lo que
+    /// haya; cada tarjeta aparece cuando su módulo termina de cargar.
+    /// `vecino_propio` dice qué aparatos de la lista maneja este proceso.
     pub fn iniciar(
         admin: ClienteAparatos,
         catalogo: Option<Arc<catalogo::Cliente>>,
         canal: Canal,
+        vecino_propio: Option<VecinoPropio>,
     ) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
+        // Las líneas GPIO que use un códec son de quien maneja los pines.
+        let gpio: Arc<dyn FuenteGpio> = match admin.conectar() {
+            Ok(a) => Arc::new(PorAdministrador::nuevo(a)),
+            Err(_) => Arc::new(SinGpio),
+        };
+        let ajustes = Ajustes {
+            servicio: "sonido",
+            que: "sonido",
+            base: BASE_GESTOR,
+            politica: REINTENTOS,
+            gpio,
+            vecino_propio,
+            entregar: None,
+        };
+        let gestor = Gestor::nuevo(ajustes, &puerto, Some(admin), catalogo.clone(), &MODULOS)
+            .map_err(|e| ("ManijaDuplicar del puerto", e))?;
         let mut s = Servicio {
             puerto,
-            admin,
-            avisos_de_aparatos: None,
+            gestor,
             catalogo,
             tarjetas: Vec::new(),
             salidas: Vec::new(),
@@ -204,10 +233,12 @@ impl Servicio {
             siguiente_flujo: 1,
             siguiente_clave: PRIMERA_CLAVE_CONEXION,
             siguiente_componente: 0,
+            conocidos: Vec::new(),
+            sueltos: Vec::new(),
             cargas: Vec::new(),
             listos: Listos::default(),
             diferidos: Vec::new(),
-            proxima_revision: None,
+            revisiones: Vec::new(),
             fallos: Vec::new(),
             candidatos: Vec::new(),
             energia: None,
@@ -215,11 +246,8 @@ impl Servicio {
             registro_energia: Vec::new(),
         };
         s.energia = s.oyente_de_energia();
-        s.tomar_controladores();
-        // Primero terminan de arrancar los que hay; los clientes se atienden
-        // después, para que vean ya sus salidas.
-        crate::manejador::esperar_cargas(&mut s);
         s.agregar_conexion(canal).map_err(|e| ("PuertoObservar", e))?;
+        s.descubrir();
         Ok(s)
     }
 
@@ -448,7 +476,10 @@ impl Servicio {
     /// `REVISAR`: cada componente vuelve a preguntar qué hay. Devuelve cuántos
     /// cambios se vieron.
     pub fn revisar(&mut self) -> Result<u32, Fallo> {
-        self.revisar_aparatos();
+        // Lo que esperaba para reintentarse, ahora.
+        self.gestor.apurar();
+        let tocados = self.gestor.vencer();
+        self.aplicar(tocados);
         let mut cambios = 0;
         for ci in 0..self.tarjetas.len() {
             let mut hijos = false;

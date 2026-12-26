@@ -6,9 +6,12 @@
 //! - **Al despertar**, si conserva lo que se le programó (`GCTL.CRST`, CORB y
 //!   RIRB en la memoria de DMA propia y encendidos, interrupciones) solo pide
 //!   otra interrupción. Si el firmware lo reinició, se vuelve a tomar (bus
-//!   maestro, CRST, CORB y RIRB, interrupción, prueba de verbos) y se vuelve a
-//!   programar cada flujo. `continuar` arranca los que corrían, cuando los
-//!   códecs ya repusieron lo suyo.
+//!   maestro, CRST, CORB y RIRB, interrupción, prueba de verbos); cuando los
+//!   códecs ya repusieron lo suyo, `reprogramar` deja entrar las interrupciones
+//!   y vuelve a programar cada flujo. `continuar` arranca los que corrían.
+//!
+//! Al arrancar, las interrupciones entran cuando el servicio ya recorrió los
+//! códecs (`unidos`).
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -95,7 +98,6 @@ impl Tarjeta {
         let v = identidad.valores;
         let mut ctl = Controlador::abrir(aparato.pci()?, &nombre, (v[0] as u16, v[1] as u16), avisos)?;
         ctl.probar_comandos();
-        ctl.habilitar_interrupciones();
         let mut fallos = Vec::new();
         if ctl.codecs == 0 {
             fallos.push(String::from("STATESTS = 0: ningún códec respondió al reinicio en 150 ms"));
@@ -218,15 +220,6 @@ impl Comun for Tarjeta {
         ctl.retomar().map_err(|f| f.en("volver a tomar el controlador"))?;
         notas.push(format!("reiniciado; CORB y RIRB otra vez; interrupción {}", ctl.nombre_irq()));
         self.retomado = true;
-        for f in &mut self.flujos {
-            f.hw.pausado = false;
-            f.hw.interrumpido = false;
-            if let Err(e) = f.hw.reprogramar(&mut ctl) {
-                notas.push(format!("descriptor de flujo {}: no se pudo volver a programar: {}", f.hw.sd, e));
-                f.hw.corriendo = false;
-                f.hw.averia = Some(e.en("al reanudar"));
-            }
-        }
         Ok(Reanudacion { retomado: true, perdidas: 0, notas })
     }
 }
@@ -370,9 +363,32 @@ impl TarjetaSonido for Tarjeta {
         self.atender_controlador(false)
     }
 
-    fn continuar(&mut self) -> Vec<String> {
+    fn unidos(&mut self) {
+        self.ctl.tomar().habilitar_interrupciones();
+    }
+
+    fn reprogramar(&mut self) -> Vec<String> {
         let mut ctl = self.ctl.tomar();
         ctl.habilitar_interrupciones();
+        let mut notas = Vec::new();
+        for f in &mut self.flujos {
+            f.hw.pausado = false;
+            f.hw.interrumpido = false;
+            if let Err(e) = f.hw.reprogramar(&mut ctl) {
+                notas.push(format!("descriptor de flujo {}: no se pudo volver a programar: {}", f.hw.sd, e));
+                f.hw.corriendo = false;
+                f.hw.averia = Some(e.en("al reanudar"));
+            }
+        }
+        notas
+    }
+
+    fn continuar(&mut self) -> Vec<String> {
+        let mut ctl = self.ctl.tomar();
+        // Si se volvió a tomar, ya las dejó entrar `reprogramar`.
+        if !self.retomado {
+            ctl.habilitar_interrupciones();
+        }
         let mut notas = Vec::new();
         let mut arrancados = 0;
         for f in &mut self.flujos {

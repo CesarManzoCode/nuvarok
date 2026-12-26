@@ -8,6 +8,9 @@ use core::fmt::Write;
 use crate::servicio::{Servicio, conexion_de};
 use sonido::conexion;
 
+/// El bit de las direcciones de lo que no es PCI (`EntradaAparato::direccion`).
+const NO_PCI: u32 = 1 << 31;
+
 /// Las líneas de `texto` con `sangria` delante.
 fn sangrar(t: &mut String, sangria: &str, texto: &str) {
     for l in texto.lines() {
@@ -32,7 +35,12 @@ pub fn generar(s: &Servicio) -> String {
     }
     for (i, c) in s.tarjetas.iter().enumerate() {
         let Some(m) = c.mando() else { continue };
-        let _ = writeln!(t, "controlador {} «{}» {} {:04x}:{:04x} ({}):", i, c.nombre, c.ruta, c.ids.0, c.ids.1, direccion(c.direccion));
+        // Fuera de PCI no hay identificadores ni dirección que mostrar.
+        if c.direccion & NO_PCI == 0 {
+            let _ = writeln!(t, "controlador {} «{}» {} {:04x}:{:04x} ({}):", i, c.nombre, c.ruta, c.ids.0, c.ids.1, direccion(c.direccion));
+        } else {
+            let _ = writeln!(t, "controlador {} «{}» {}:", i, c.nombre, c.ruta);
+        }
         let _ = writeln!(t, "  módulo «{}»", c.modulo);
         sangrar(&mut t, "  ", &m.describir());
         for l in m.diario() {
@@ -149,6 +157,9 @@ pub fn generar(s: &Servicio) -> String {
         let _ = writeln!(t, "energía: {}", r);
     }
     for f in &s.fallos {
+        let _ = writeln!(t, "FALLO: {}", f);
+    }
+    for f in s.sin_controlador() {
         let _ = writeln!(t, "FALLO: {}", f);
     }
     t

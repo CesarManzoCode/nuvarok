@@ -3,9 +3,10 @@
 //! Lo arranca `inicio` con `biblioteca::lanzar`, con tres canales en su
 //! mensaje inicial (`papel::CANAL`): `aparatos`, una conexión con el
 //! administrador de aparatos; `catalogo`, de donde salen los módulos de los
-//! controladores, y `sonido`, su primera conexión con un cliente. Carga el
-//! módulo de cada controlador de audio y de cada códec, arma sus salidas y
-//! entradas con detección de conexión, mezcla y reproduce PCM y captura.
+//! controladores, y `sonido`, su primera conexión con un cliente. Atiende desde
+//! el principio; carga el módulo de cada controlador de audio y de cada códec,
+//! arma sus salidas y entradas con detección de conexión, mezcla y reproduce
+//! PCM y captura.
 //!
 //! # Lo que decide este servicio
 //! - No toca nada que no sea un controlador de audio que el administrador le
@@ -62,5 +63,5 @@ fn principal(mut inicio: Inicio) -> i64 {
         Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Arc::new(catalogo::Cliente::nuevo(Canal::desde_manija(m.manija)))),
         _ => None,
     };
-    servir(canal, aparatos, catalogo)
+    servir(canal, aparatos, catalogo, None)
 }

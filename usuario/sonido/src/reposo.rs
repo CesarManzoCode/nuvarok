@@ -8,12 +8,13 @@
 //!   hardware: las peticiones que lo usarían reciben `Ocupado` con la causa.
 //!   Con eso se da la conformidad de este manejador.
 //! - **Al despertar**, por cada tarjeta: su `reanudar` (conserva lo que tenía o
-//!   se vuelve a tomar y reprograma sus flujos, sin arrancarlos); si se volvió
-//!   a tomar, el de cada códec (que repone avisos, rutas y arreglos y vuelve a
-//!   medir) y `conectar` otra vez cada flujo abierto; y `continuar`, que
-//!   arranca lo que corría. Un flujo que no se pudo reponer queda con su
-//!   avería completa, que el cliente recibe en su próxima petición. Una tarjeta
-//!   que no vuelve se suelta y se pide otra vez.
+//!   se vuelve a tomar); si se volvió a tomar, el de cada códec (que repone
+//!   avisos, rutas y arreglos y vuelve a medir), `reprogramar` sus flujos y
+//!   `conectar` otra vez cada flujo abierto; y `continuar`, que arranca lo que
+//!   corría. Un flujo que no se pudo reponer queda con su avería completa, que
+//!   el cliente recibe en su próxima petición. Una tarjeta que no vuelve se
+//!   suelta y el gestor la pide otra vez. La que terminó de cargar mientras se
+//!   dormía se arma al final.
 //!
 //! Lo que pasa queda en el registro de energía (el informe lo muestra) y, si
 //! se tuvo que volver a tomar un controlador o algo falló, completo en la
@@ -69,7 +70,12 @@ impl Servicio {
     /// Antes de dormir: suspende códecs y tarjetas y deja de usar el hardware.
     fn preparar_suspension(&mut self) {
         self.en_reposo = true;
+        // Lo que esté cargando lo suspende el gestor cuando termine.
+        self.gestor.dormir();
         let mut notas = Vec::new();
+        for s in self.sueltos.iter_mut() {
+            notas.extend(s.mando().suspender());
+        }
         for t in self.tarjetas.iter_mut() {
             let nombre = t.nombre.clone();
             for c in t.codecs.iter_mut().flatten() {
@@ -82,6 +88,7 @@ impl Servicio {
                 notas.extend(m.suspender().into_iter().map(|n| format!("{}: {}", nombre, n)));
             }
         }
+        self.gestor.dormidos();
         for n in notas {
             self.anotar_energia(format!("SUSPENDIENDO: {}", n));
         }
@@ -91,7 +98,18 @@ impl Servicio {
     /// Despertó o se canceló.
     fn reanudar(&mut self) {
         self.en_reposo = false;
+        self.gestor.despertar();
         let (mut retomados, mut fallidos) = (0u32, 0u32);
+        let mut fallo_suelto = Vec::new();
+        for s in self.sueltos.iter_mut() {
+            if let Err(f) = s.mando().reanudar() {
+                fallo_suelto.push(format!("un códec que espera tarjeta no se reanudó: {}", f));
+            }
+        }
+        for f in fallo_suelto {
+            fallidos += 1;
+            self.anotar_fallo(f);
+        }
         for ci in 0..self.tarjetas.len() {
             let nombre = self.tarjetas[ci].nombre.clone();
             let Some(resultado) = self.tarjetas[ci].mando_mut().map(|m| m.reanudar()) else { continue };
@@ -120,10 +138,16 @@ impl Servicio {
                     fallidos += 1;
                     self.anotar_energia(format!("REANUDADO: {}: FALLÓ: {}", nombre, f));
                     self.anotar_fallo(format!("{}: no se pudo reanudar: {}", nombre, f));
-                    // Se suelta (sus flujos reciben la causa) y se pide de nuevo.
+                    // Se suelta (sus flujos reciben la causa) y el gestor la
+                    // pide de nuevo.
                     self.retirar_tarjeta(ci, &format!("no volvió al reanudar: {}", f));
-                    self.revisar_aparatos();
                 }
+            }
+        }
+        for ci in 0..self.tarjetas.len() {
+            if self.tarjetas[ci].por_armar && self.tarjetas[ci].puesta() {
+                self.tarjetas[ci].por_armar = false;
+                self.arrancar_tarjeta(ci);
             }
         }
         // Los de clientes que se fueron mientras se dormía.
@@ -144,6 +168,9 @@ impl Servicio {
                 Ok(r) => notas.extend(r.notas.into_iter().map(|n| format!("códec {}: {}", puerto, n))),
                 Err(f) => notas.push(format!("códec {}: {}", puerto, f)),
             }
+        }
+        if let Some(m) = self.tarjetas[ci].mando_mut() {
+            notas.extend(m.reprogramar());
         }
         // Las capturas primero preparan su ruta; las salidas la repuso el códec.
         for k in (0..self.capturas.len()).rev() {
