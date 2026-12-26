@@ -14,7 +14,7 @@ zonas_protegidas: []
 ## Qué hace y qué promete
 X710, XL710, XXV710 y X722. Reinicio de la función y global, cola de administración y versión de la interfaz (1.x),
 memoria de contextos (HMC) paginada, VSI, filtros de MAC y VLAN, promiscuo, RSS (registros; por órdenes en X722), sumas, TSO,
-tramas grandes, hasta 4 pares de colas, contadores de puerto, avisos de enlace y módulo, elegir velocidades anunciadas.
+tramas grandes, hasta 4 pares de colas, contadores de puerto, avisos de enlace y módulo, elegir velocidades anunciadas o fija, despertar.
 
 ## Se toca libremente
 Moderación de interrupciones, máximo de filtros de grupo (64).
@@ -29,8 +29,7 @@ Ninguna zona marcada todavía.
 Ninguna: no se ha compilado ni probado en un chip. Los datos de hardware están cotejados según I-077.
 
 ## Lo que falta
-- Despertar al equipo: `despertar_con` responde NoSoportado.
-- Velocidad fija sin autonegociar: NoSoportado.
+- Velocidad fija a medio dúplex: NoSoportado.
 - El agente LLDP del firmware sigue activo y se queda con las tramas LLDP.
 - DCB, SR-IOV como función física, FEC a elección, actualizar la NVM, diagnóstico del módulo: nada.
 - Firmware con interfaz distinta de 1.x: el módulo falla al identificar y lo dice.

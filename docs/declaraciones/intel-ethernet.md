@@ -31,5 +31,5 @@ Ninguna zona marcada todavía.
 Ninguna: no se ha compilado ni probado en un chip. Los datos de hardware están cotejados según I-077.
 
 ## Lo que falta
-- Ahorro de energía del chip y pausas de flujo (control de flujo): no se configuran.
+- Ahorro de energía del chip: no se configura. El control de flujo es de cada módulo, no de esta pieza.
 - VXLAN/GENEVE y sumas de encapsulados: la familia no las pide.
