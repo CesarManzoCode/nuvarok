@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use controlador::avisos::Avisos;
 use controlador::buses::usb::{AparatoUsb, Interfaz, Pedido, Punto, TipoPunto, Transferencia, tipo};
-use controlador::{Causa, Fallo};
+use controlador::{Causa, Fallo, Regla};
 use nv::sinc::{Condvar, GuardaMutex, Mutex};
 use nv::tiempo::{Duracion, plazo_en};
 
@@ -24,6 +24,17 @@ pub const PLAZO_CONTROL_MS: u32 = 1000;
 const MAX_GUARDADOS: usize = 256 * 1024;
 /// Terminadas de salida que nadie espera ya.
 const MAX_HUERFANAS: usize = 32;
+
+/// Una regla de módulo por cada par de fabricante y producto de la lista.
+pub const fn reglas_de<const N: usize>(ids: &[(u16, u16); N]) -> [Regla; N] {
+    let mut reglas = [Regla::VACIA; N];
+    let mut i = 0;
+    while i < N {
+        reglas[i] = Regla::usb(ids[i].0, ids[i].1);
+        i += 1;
+    }
+    reglas
+}
 
 /// Los puntos bulk de entrada y de salida de una interfaz.
 pub fn bulk(i: &Interfaz) -> Result<(Punto, Punto), Fallo> {
