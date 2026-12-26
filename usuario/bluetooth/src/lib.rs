@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod cliente;
+pub mod gattcache;
 pub mod perfil;
 pub mod perfiles;
 pub mod protocolo;

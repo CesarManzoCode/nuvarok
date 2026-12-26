@@ -8,11 +8,16 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use administrador::{Apertura, Cliente as Administrador, Testigo};
 use biblioteca as nv;
-use bluetooth::perfil::{Contexto, Perfil};
+use bluetooth::gattcache::{self, Cache};
+use bluetooth::perfil::{Accion, Contexto, Guardado, Perfil, Puentes, SucesoPuente};
 use bluetooth::perfiles;
 use bluetooth::protocolo::{self, APARATOS_POR_RESPUESTA, Aparato, Aviso, Escritor, Estado, operacion};
+use bluetooth_pila::att::{Pedido, Resultado};
 use bluetooth_pila::datos::{Direccion, Lector};
+use bluetooth_pila::gatt::ServicioRemoto;
+use bluetooth_pila::l2cap::Nivel;
 use bluetooth_pila::seguridad::{Capacidad, Pregunta, Respuesta};
 use bluetooth_pila::{Pila, Suceso};
 use controlador::catalogo::Cliente as Catalogo;
@@ -30,6 +35,9 @@ use crate::almacen::Almacen;
 
 const CLAVE_ENERGIA: u64 = 5 << 16;
 const CLAVE_SALIDA: u64 = 9 << 16;
+/// Dos claves por aparato publicado: la del proveedor y la del cliente.
+const BASE_PUENTES: u64 = 1 << 56;
+const UUID_L2CAP: bluetooth_pila::datos::Uuid = bluetooth_pila::sdp::UUID_L2CAP;
 
 const NOMBRE: &str = "Nuvarok";
 /// Clase de aparato: computadora de escritorio.
@@ -61,6 +69,28 @@ struct Suscriptor {
     capacidad: Capacidad,
 }
 
+struct Publicado {
+    ficha: u32,
+    perfil: &'static str,
+    /// El número en el administrador.
+    id: u32,
+    proveedor: Canal,
+    cliente: Option<(Buzon, Testigo)>,
+}
+
+/// Lo que se averigua de cada conexión, una sola vez.
+#[derive(Default)]
+struct Averiguado {
+    sdp: bool,
+    /// Ya se descubrió GATT; `true` si fue con el enlace cifrado.
+    gatt: Option<bool>,
+    /// El pedido de descubrimiento en curso.
+    pedido: Option<u32>,
+    /// La lectura del «Database Hash» en curso.
+    huella: Option<u32>,
+    cambiado: u16,
+}
+
 struct Visto {
     nombre: String,
     clase: u32,
@@ -87,6 +117,25 @@ struct Servicio {
     cambiado: bool,
     averias: u32,
     primera_averia: i64,
+    puentes: Puentes,
+    guardado: Guardado,
+    publicador: Option<Administrador>,
+    publicados: Vec<Publicado>,
+    gatt: Cache,
+    averiguado: BTreeMap<Direccion, Averiguado>,
+}
+
+/// El `Contexto` de los perfiles, con préstamos separados de cada campo.
+macro_rules! contexto {
+    ($s:expr, $ahora:expr) => {
+        Contexto {
+            pila: &mut $s.pila,
+            ahora: $ahora,
+            avisos: &mut $s.textos,
+            puentes: &mut $s.puentes,
+            guardado: &mut $s.guardado,
+        }
+    };
 }
 
 pub fn servir(primero: Canal, administrador: Option<Canal>, catalogo: Option<Arc<Catalogo>>) -> i64 {
@@ -98,7 +147,16 @@ pub fn servir(primero: Canal, administrador: Option<Canal>, catalogo: Option<Arc
         }
     };
     let energia = oyente_de_energia(&puerto);
-    let adaptador = Adaptador::nuevo(&puerto, administrador, catalogo);
+    let administrador = administrador.map(Administrador::nuevo);
+    let publicador = match administrador.as_ref().map(Administrador::conectar) {
+        Some(Ok(a)) => Some(a),
+        Some(Err(e)) => {
+            eprintln!("bluetooth: sin conexión propia con el administrador; no se publica nada: {} ({:?})", e.nombre(), e);
+            None
+        }
+        None => None,
+    };
+    let adaptador = Adaptador::nuevo(&puerto, administrador.map(Administrador::en_canal), catalogo);
     let mut s = Servicio {
         puerto,
         energia,
@@ -115,15 +173,22 @@ pub fn servir(primero: Canal, administrador: Option<Canal>, catalogo: Option<Arc
         cambiado: false,
         averias: 0,
         primera_averia: 0,
+        puentes: Puentes::default(),
+        guardado: Guardado::default(),
+        publicador,
+        publicados: Vec::new(),
+        gatt: Cache::default(),
+        averiguado: BTreeMap::new(),
     };
     if let Err(e) = s.agregar_conexion(primero) {
         eprintln!("bluetooth: no se puede atender al primer cliente: {} ({:?})", e.nombre(), e);
         return -(e as i64);
     }
-    let mut ctx = Contexto { pila: &mut s.pila, ahora: monotonico(), avisos: &mut s.textos };
+    let mut ctx = contexto!(s, monotonico());
     for p in &mut s.perfiles {
         p.instalar(&mut ctx);
     }
+    s.despachar();
     let paso = s.adaptador.empezar();
     s.paso(paso);
     s.atender()
@@ -178,9 +243,12 @@ impl Servicio {
     fn atender(&mut self) -> i64 {
         loop {
             self.sucesos();
+            self.despachar();
             self.mandar();
             self.persistir();
-            nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, self.suscriptores.iter_mut().map(|s| &mut s.buzon));
+            let clientes = self.publicados.iter_mut().filter_map(|p| p.cliente.as_mut().map(|c| &mut c.0));
+            let buzones = self.suscriptores.iter_mut().map(|s| &mut s.buzon).chain(clientes);
+            nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, buzones);
             let plazo = [
                 self.pila.plazo(),
                 self.adaptador.control.as_ref().and_then(|c| c.plazo()),
@@ -223,6 +291,7 @@ impl Servicio {
             Clave::Ajena => match p.clave {
                 CLAVE_ENERGIA => self.atender_energia(),
                 CLAVE_SALIDA => {}
+                clave if clave >= BASE_PUENTES => self.atender_puente(clave - BASE_PUENTES),
                 clave => self.atender_conexion(clave),
             },
         }
@@ -329,7 +398,7 @@ impl Servicio {
             self.novedades(n);
         }
         self.pila.tic(ahora);
-        let mut ctx = Contexto { pila: &mut self.pila, ahora, avisos: &mut self.textos };
+        let mut ctx = contexto!(self, ahora);
         for p in &mut self.perfiles {
             if p.plazo().is_some_and(|t| ahora >= t) {
                 p.tic(&mut ctx);
@@ -341,6 +410,14 @@ impl Servicio {
 
     fn persistir(&mut self) {
         let Some(a) = &self.almacen else { return };
+        // Los datos de los perfiles: si no se pueden guardar, se dice y se
+        // vuelve a intentar con el próximo cambio.
+        for nombre in core::mem::take(&mut self.guardado.sucios) {
+            let Some(datos) = self.guardado.datos.get(&nombre) else { continue };
+            if let Err(t) = a.guardar_de(&nombre, datos) {
+                eprintln!("bluetooth: no se guardó lo de «{nombre}»: {t}");
+            }
+        }
         if !core::mem::take(&mut self.cambiado) {
             return;
         }
@@ -408,6 +485,7 @@ impl Servicio {
             emparejado: v.is_some_and(|v| v.emparejado()),
             confiado: v.is_some_and(|v| v.confiado),
             conectado: self.pila.enlace_de(d).is_some(),
+            bateria: self.perfiles.iter().find_map(|p| p.bateria(d)).unwrap_or(protocolo::SIN_BATERIA),
         }
     }
 
@@ -437,12 +515,12 @@ impl Servicio {
     }
 
     fn a_perfiles(&mut self, s: &Suceso) -> bool {
-        let mut ctx = Contexto { pila: &mut self.pila, ahora: monotonico(), avisos: &mut self.textos };
+        let mut ctx = contexto!(self, monotonico());
         self.perfiles.iter_mut().any(|p| p.suceso(&mut ctx, s))
     }
 
     fn suceso(&mut self, s: Suceso) {
-        if self.a_perfiles(&s) {
+        if self.propio(&s) || self.a_perfiles(&s) {
             return;
         }
         match s {
@@ -473,18 +551,47 @@ impl Servicio {
                 self.decir_aparato(d);
             }
             Suceso::Conectado(d) => {
-                let mut ctx = Contexto { pila: &mut self.pila, ahora: monotonico(), avisos: &mut self.textos };
+                self.averiguado.insert(d, Averiguado::default());
+                let mut ctx = contexto!(self, monotonico());
                 for p in &mut self.perfiles {
                     p.conectado(&mut ctx, d);
+                }
+                let emparejado = self.emparejado(d);
+                if d.es_le() {
+                    // Con vínculo se espera al cifrado.
+                    if !emparejado {
+                        self.descubrir_gatt(d, false);
+                    }
+                } else if emparejado {
+                    self.consultar_sdp(d);
                 }
                 self.decir_aparato(d);
             }
             Suceso::Desconectado(d, _) => {
-                let mut ctx = Contexto { pila: &mut self.pila, ahora: monotonico(), avisos: &mut self.textos };
+                self.averiguado.remove(&d);
+                let mut ctx = contexto!(self, monotonico());
                 for p in &mut self.perfiles {
                     p.desconectado(&mut ctx, d);
                 }
                 self.decir_aparato(d);
+            }
+            Suceso::Seguridad(d, nivel) => {
+                if nivel >= Nivel::Cifrado && d.es_le() {
+                    self.descubrir_gatt(d, true);
+                }
+            }
+            Suceso::Servicios(d, Ok(registros)) => {
+                let mut ctx = contexto!(self, monotonico());
+                for p in &mut self.perfiles {
+                    p.servicios(&mut ctx, d, &registros);
+                }
+                self.decir_aparato(d);
+            }
+            Suceso::Servicios(d, Err(t)) => {
+                if let Some(a) = self.averiguado.get_mut(&d) {
+                    a.sdp = false;
+                }
+                eprintln!("bluetooth: {d}: no dio sus servicios: {t}");
             }
             Suceso::FalloConexion(d, t) => self.contar(&Aviso::Texto(format!("{d}: no se conectó: {t}"))),
             Suceso::Preguntar(d, p) => {
@@ -496,6 +603,13 @@ impl Servicio {
                 }
             }
             Suceso::Emparejado(d, r) => {
+                if r.is_ok() && self.pila.enlace_de(d).is_some() {
+                    if d.es_le() {
+                        self.descubrir_gatt(d, true);
+                    } else {
+                        self.consultar_sdp(d);
+                    }
+                }
                 self.contar(&Aviso::Emparejado(d, r.err().unwrap_or_default()));
                 self.decir_aparato(d);
             }
@@ -519,6 +633,272 @@ impl Servicio {
             Suceso::PideVoz(d) => self.pila.voz_rechazar(d),
             _ => {}
         }
+    }
+
+    // ----- Descubrimiento -----
+
+    fn emparejado(&self, d: Direccion) -> bool {
+        self.pila.vinculos().buscar(d).is_some_and(|v| v.emparejado())
+    }
+
+    fn consultar_sdp(&mut self, d: Direccion) {
+        let ahora = monotonico();
+        let Some(a) = self.averiguado.get_mut(&d) else { return };
+        if !core::mem::replace(&mut a.sdp, true)
+            && let Err(t) = self.pila.consultar(d, UUID_L2CAP, ahora)
+        {
+            a.sdp = false;
+            eprintln!("bluetooth: {d}: no se pudo preguntar por sus servicios: {t}");
+        }
+    }
+
+    /// Pide los servicios GATT, o los toma de la caché del aparato emparejado.
+    fn descubrir_gatt(&mut self, d: Direccion, cifrado: bool) {
+        let ahora = monotonico();
+        let emparejado = self.emparejado(d);
+        let Some(a) = self.averiguado.get_mut(&d) else { return };
+        if a.gatt == Some(true) || (a.gatt == Some(false) && !cifrado) || a.pedido.is_some() {
+            return;
+        }
+        a.gatt = Some(cifrado);
+        let tipo = d.tipo.le();
+        if emparejado && let Some(e) = self.gatt.buscar(d.bytes, tipo) {
+            let servicios = e.servicios.clone();
+            let huella = !e.huella.is_empty();
+            self.entregar_gatt(d, &servicios);
+            // Si la base cambió sin avisar, la huella lo dice.
+            if huella
+                && let Some(h) = manija_de(&servicios, gattcache::HUELLA_DE_BASE)
+                && let Some(a) = self.averiguado.get_mut(&d)
+            {
+                a.huella = self.pila.gatt_pedir(d, Pedido::Leer(h), ahora).ok();
+            }
+            return;
+        }
+        match self.pila.gatt_pedir(d, Pedido::Descubrir, ahora) {
+            Ok(id) => a.pedido = Some(id),
+            Err(t) => eprintln!("bluetooth: {d}: no se pudo descubrir sus servicios: {t}"),
+        }
+    }
+
+    fn entregar_gatt(&mut self, d: Direccion, servicios: &[ServicioRemoto]) {
+        let ahora = monotonico();
+        // Se pide que avise si su base cambia.
+        if let Some(c) = servicios
+            .iter()
+            .filter(|s| s.uuid == gattcache::SERVICIO_GATT)
+            .flat_map(|s| &s.caracteristicas)
+            .find(|c| c.uuid == gattcache::SERVICIO_CAMBIADO)
+            && let Some(cccd) = c.cccd
+            && let Some(a) = self.averiguado.get_mut(&d)
+        {
+            a.cambiado = c.valor;
+            let _ = self.pila.gatt_pedir(d, Pedido::Escribir(cccd, alloc::vec![2, 0]), ahora);
+        }
+        let mut ctx = contexto!(self, ahora);
+        for p in &mut self.perfiles {
+            p.atributos(&mut ctx, d, servicios);
+        }
+    }
+
+    fn guardar_cache(&mut self) {
+        self.guardado.poner("gatt", self.gatt.a_bytes());
+    }
+
+    /// Los sucesos que son del servicio y no de los perfiles.
+    fn propio(&mut self, s: &Suceso) -> bool {
+        match s {
+            Suceso::Gatt { de, id, resultado } => {
+                let de = *de;
+                let Some(a) = self.averiguado.get_mut(&de) else { return false };
+                if a.pedido == Some(*id) {
+                    a.pedido = None;
+                    match resultado {
+                        Resultado::Servicios(servicios) => {
+                            let tipo = de.tipo.le();
+                            if self.emparejado(de) {
+                                self.gatt.poner(gattcache::Entrada {
+                                    bytes: de.bytes,
+                                    tipo,
+                                    huella: Vec::new(),
+                                    servicios: servicios.clone(),
+                                });
+                                self.guardar_cache();
+                                if let Some(h) = manija_de(servicios, gattcache::HUELLA_DE_BASE) {
+                                    let ahora = monotonico();
+                                    if let Some(a) = self.averiguado.get_mut(&de) {
+                                        a.huella = self.pila.gatt_pedir(de, Pedido::Leer(h), ahora).ok();
+                                    }
+                                }
+                            }
+                            self.entregar_gatt(de, servicios);
+                        }
+                        Resultado::Fallo(t) => {
+                            eprintln!("bluetooth: {de}: no dio sus servicios GATT: {t}");
+                            if let Some(a) = self.averiguado.get_mut(&de) {
+                                a.gatt = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                    return true;
+                }
+                if a.huella == Some(*id) {
+                    a.huella = None;
+                    if let Resultado::Valor(v) = resultado {
+                        let tipo = de.tipo.le();
+                        match self.gatt.buscar(de.bytes, tipo) {
+                            Some(e) if e.huella.is_empty() => {
+                                let mut e = e.clone();
+                                e.huella = v.clone();
+                                self.gatt.poner(e);
+                                self.guardar_cache();
+                            }
+                            Some(e) if &e.huella != v => self.redescubrir(de),
+                            _ => {}
+                        }
+                    }
+                    return true;
+                }
+                false
+            }
+            Suceso::GattAviso { de, handle, .. }
+                if self.averiguado.get(de).is_some_and(|a| a.cambiado == *handle && *handle != 0) =>
+            {
+                self.redescubrir(*de);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn redescubrir(&mut self, d: Direccion) {
+        self.gatt.quitar(d.bytes, d.tipo.le());
+        self.guardar_cache();
+        if let Some(a) = self.averiguado.get_mut(&d) {
+            a.gatt = None;
+        }
+        self.descubrir_gatt(d, true);
+    }
+
+    // ----- Aparatos publicados -----
+
+    /// Lleva a cabo lo que los perfiles pidieron sobre sus aparatos.
+    fn despachar(&mut self) {
+        while !self.puentes.acciones.is_empty() {
+            for a in core::mem::take(&mut self.puentes.acciones) {
+                match a {
+                    Accion::Publicar { perfil, ficha, aparato } => self.publicar(perfil, ficha, aparato),
+                    Accion::Retirar(ficha) => self.retirar(ficha),
+                    Accion::Enviar(ficha, datos) => {
+                        if let Some((buzon, _)) =
+                            self.publicados.iter_mut().find(|p| p.ficha == ficha).and_then(|p| p.cliente.as_mut())
+                        {
+                            // Un aviso que no cabe se pierde; el cierre llega por su clave.
+                            let _ = buzon.enviar(&datos);
+                        }
+                    }
+                    Accion::Responder(ficha, id, datos) => {
+                        if let Some((buzon, _)) =
+                            self.publicados.iter().find(|p| p.ficha == ficha).and_then(|p| p.cliente.as_ref())
+                            && let Err(e) = buzon.canal.responder(id, &datos)
+                            && e != Error::ParCerrado
+                        {
+                            eprintln!("bluetooth: no se pudo responder a un módulo: {} ({:?})", e.nombre(), e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn publicar(&mut self, perfil: &'static str, ficha: u32, aparato: administrador::AparatoPublicado) {
+        let hecho = (|| -> Result<Publicado, String> {
+            let admin = self.publicador.as_ref().ok_or_else(|| String::from("sin administrador de aparatos"))?;
+            let (nuestro, suyo) = Canal::crear().map_err(|e| format!("CanalCrear: {}", e.nombre()))?;
+            let id = admin.publicar(&aparato, suyo).map_err(|e| format!("PUBLICAR {}: {}", aparato.ruta, e.nombre()))?;
+            self.puerto
+                .observar(&nuestro, BASE_PUENTES + u64::from(ficha) * 2, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)
+                .map_err(|e| format!("observar el proveedor: {}", e.nombre()))?;
+            Ok(Publicado { ficha, perfil, id, proveedor: nuestro, cliente: None })
+        })();
+        match hecho {
+            Ok(p) => self.publicados.push(p),
+            Err(t) => {
+                eprintln!("bluetooth: no se publicó «{}»: {t}", aparato.nombre);
+                self.a_perfil(perfil, ficha, SucesoPuente::Fallo(t));
+            }
+        }
+    }
+
+    fn retirar(&mut self, ficha: u32) {
+        let Some(i) = self.publicados.iter().position(|p| p.ficha == ficha) else { return };
+        let p = self.publicados.remove(i);
+        let _ = self.puerto.cancelar_espera(BASE_PUENTES + u64::from(ficha) * 2);
+        let _ = self.puerto.cancelar_espera(BASE_PUENTES + u64::from(ficha) * 2 + 1);
+        if let Some(a) = &self.publicador
+            && let Err(e) = a.retirar(p.id)
+            && e != Error::NoEncontrado
+        {
+            eprintln!("bluetooth: no se retiró un aparato publicado: {} ({:?})", e.nombre(), e);
+        }
+    }
+
+    fn a_perfil(&mut self, nombre: &str, ficha: u32, s: SucesoPuente) {
+        let mut ctx = contexto!(self, monotonico());
+        if let Some(p) = self.perfiles.iter_mut().find(|p| p.nombre() == nombre) {
+            p.puente(&mut ctx, ficha, s);
+        }
+    }
+
+    fn atender_puente(&mut self, resto: u64) {
+        let (ficha, es_cliente) = ((resto / 2) as u32, resto % 2 == 1);
+        let Some(i) = self.publicados.iter().position(|p| p.ficha == ficha) else { return };
+        let perfil = self.publicados[i].perfil;
+        if !es_cliente {
+            match Apertura::leer(&self.publicados[i].proveedor) {
+                Ok(a) => {
+                    let clave = BASE_PUENTES + u64::from(ficha) * 2 + 1;
+                    let _ = self.puerto.cancelar_espera(clave);
+                    if let Err(e) = self.puerto.observar(&a.canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL) {
+                        eprintln!("bluetooth: no se puede atender a un módulo: {} ({:?})", e.nombre(), e);
+                        return;
+                    }
+                    self.publicados[i].cliente = Some((Buzon::nuevo(a.canal), a.testigo));
+                    self.a_perfil(perfil, ficha, SucesoPuente::Abierto);
+                }
+                Err(Error::DebeEsperar) => {}
+                Err(e) => {
+                    // El administrador cerró: el aparato ya no existe.
+                    eprintln!("bluetooth: se perdió un aparato publicado: {} ({:?})", e.nombre(), e);
+                    self.retirar(ficha);
+                }
+            }
+        } else {
+            // Un tope por vuelta, para que un módulo no acapare el bucle.
+            for _ in 0..64 {
+                let Some((buzon, _)) =
+                    self.publicados.iter().find(|p| p.ficha == ficha).and_then(|p| p.cliente.as_ref())
+                else {
+                    break;
+                };
+                match buzon.canal.leer_peticion() {
+                    Ok(p) => self.a_perfil(perfil, ficha, SucesoPuente::Mensaje { id: p.id, datos: p.datos }),
+                    Err(Error::DebeEsperar) => break,
+                    Err(Error::FormatoInvalido) => continue,
+                    Err(_) => {
+                        let _ = self.puerto.cancelar_espera(BASE_PUENTES + u64::from(ficha) * 2 + 1);
+                        if let Some(p) = self.publicados.iter_mut().find(|p| p.ficha == ficha) {
+                            p.cliente = None;
+                        }
+                        self.a_perfil(perfil, ficha, SucesoPuente::Cerrado);
+                        break;
+                    }
+                }
+                self.despachar();
+            }
+        }
+        self.despachar();
     }
 
     // ----- Clientes -----
@@ -654,6 +1034,8 @@ impl Servicio {
             }
             operacion::OLVIDAR => {
                 let d = direccion(&mut l)?;
+                self.gatt.quitar(d.bytes, d.tipo.le());
+                self.guardar_cache();
                 self.pila.olvidar(d, ahora);
                 self.vistos.remove(&d);
             }
@@ -671,6 +1053,20 @@ impl Servicio {
                     return Ok(r.0);
                 }
                 let (almacen, guardado) = Almacen::abrir(canal)?;
+                let nombres: Vec<&'static str> =
+                    self.perfiles.iter().map(|p| p.nombre()).chain(["gatt"]).collect();
+                for n in nombres {
+                    match almacen.leer_de(n) {
+                        Ok(Some(d)) => {
+                            self.guardado.datos.entry(String::from(n)).or_insert(d);
+                        }
+                        Ok(None) => {}
+                        Err(t) => eprintln!("bluetooth: no se leyó lo de «{n}»: {t}"),
+                    }
+                }
+                if let Some(c) = self.guardado.leer("gatt").and_then(Cache::de_bytes) {
+                    self.gatt = c;
+                }
                 if let Some(g) = guardado
                     && !self.pila.cargar_vinculos(&g, ahora)
                 {
@@ -680,6 +1076,10 @@ impl Servicio {
                 self.almacen = Some(almacen);
                 self.almacen_falla = false;
                 self.cambiado = !self.pila.vinculos().0.is_empty();
+                let mut ctx = contexto!(self, ahora);
+                for p in &mut self.perfiles {
+                    p.cargado(&mut ctx);
+                }
             }
             operacion::DETALLE => {
                 let d = direccion(&mut l)?;
@@ -689,13 +1089,13 @@ impl Servicio {
                 let nombre = protocolo::texto(&mut l).ok_or_else(falta)?;
                 let d = direccion(&mut l)?;
                 let datos = protocolo::bytes(&mut l).ok_or_else(falta)?;
-                let mut ctx = Contexto { pila: &mut self.pila, ahora, avisos: &mut self.textos };
+                let mut ctx = contexto!(self, ahora);
                 let perfil = self
                     .perfiles
                     .iter_mut()
                     .find(|p| p.nombre() == nombre)
                     .ok_or_else(|| format!("no hay un perfil «{nombre}»"))?;
-                r.bytes(&perfil.pedir(&mut ctx, d, datos)?);
+                r.bytes(&perfil.pedir(&mut ctx, d, datos, manijas)?);
             }
             otra => return Err(format!("operación {otra} desconocida")),
         }
@@ -778,4 +1178,9 @@ impl Servicio {
             }
         }
     }
+}
+
+/// El handle del valor de la primera característica con ese UUID.
+fn manija_de(servicios: &[ServicioRemoto], uuid: bluetooth_pila::datos::Uuid) -> Option<u16> {
+    servicios.iter().flat_map(|s| &s.caracteristicas).find(|c| c.uuid == uuid).map(|c| c.valor)
 }

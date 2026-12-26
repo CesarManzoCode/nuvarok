@@ -27,6 +27,7 @@ members = [
     "usuario/controladores/*/*",
     # Bibliotecas que comparten varios módulos de una familia.
     "usuario/controladores-comun/bluetooth-transporte",
+    "usuario/controladores-comun/puente-bluetooth",
     "usuario/bluetooth-pila",
     "usuario/bluetooth",
     "usuario/depuracion-red",
