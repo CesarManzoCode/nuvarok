@@ -145,6 +145,11 @@ impl Servicio {
             }
             operacion::LUCES => {
                 let luces = orden.valor;
+                // Los teclados que maneja `usb` se encienden por ella.
+                if let Some(id) = self.aparato_de_usb(orden.aparato) {
+                    self.luces_de_usb(id, luces).map_err(|e| (e, String::from("usb no encendió las luces")))?;
+                    return Ok(Contesta::default());
+                }
                 self.al_controlador(orden.aparato, |c, local| c.fijar_luces(local, luces))
             }
             operacion::AJUSTAR => {

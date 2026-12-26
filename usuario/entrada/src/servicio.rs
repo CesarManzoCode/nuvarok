@@ -13,7 +13,7 @@ use controlador::avisos::POR_APARATO;
 use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo;
 use controlador::familias::Comun;
-use controlador::familias::entrada::{Capacidades, Conexion, Entrada, InfoAparato, Salida, clase};
+use controlador::familias::entrada::{Capacidades, Conexion, Entrada, InfoAparato, Salida, clase, luz};
 use controlador::gestor::{Ajustes, Cambio, Entrega, Gestor, Politica};
 use controlador::remoto::acpi::{FuenteGpio, SinGpio};
 use controlador::remoto::gpio::PorAdministrador;
@@ -124,6 +124,9 @@ fn capacidades_de_usb(clase_aparato: u32) -> Capacidades {
     let mut c = Capacidades::default();
     if clase_aparato & clase::RATON != 0 {
         c.botones = alloc::vec![1, 2, 3];
+    }
+    if clase_aparato & clase::TECLADO != 0 {
+        c.luces = luz::BLOQ_NUM | luz::BLOQ_MAYUS | luz::BLOQ_DESPL;
     }
     c
 }
@@ -527,6 +530,19 @@ impl Servicio {
     pub fn controlador_de(&mut self, id: u32) -> Option<(&mut Cargado<Entrada>, u16)> {
         let Origen::Modulo { gid, local } = self.aparatos.iter().find(|a| a.id == id)?.origen else { return None };
         self.modulos.iter_mut().find(|m| m.gid == gid).map(|m| (&mut m.controlador, local))
+    }
+
+    /// El identificador en `usb` de un aparato suyo.
+    pub fn aparato_de_usb(&self, id: u32) -> Option<u32> {
+        match self.aparatos.iter().find(|a| a.id == id)?.origen {
+            Origen::Usb(u) => Some(u),
+            Origen::Modulo { .. } => None,
+        }
+    }
+
+    pub fn luces_de_usb(&mut self, aparato: u32, luces: u32) -> Result<(), Error> {
+        let Some(u) = &self.usb else { return Err(Error::NoEncontrado) };
+        u.cliente.luces(aparato, luces).inspect_err(|e| eprintln!("entrada: usb: LUCES: {} ({:?})", e.nombre(), e))
     }
 
     /// Enciende en los teclados de los módulos los bloqueos vigentes.
