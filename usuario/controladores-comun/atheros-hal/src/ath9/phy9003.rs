@@ -21,7 +21,9 @@ impl Ath9 {
             (f * 0x8000 / 15 >> 1, 0)
         };
         self.r.escribir(p3::AR_PHY_SYNTH_CONTROL, modo_b << 29);
-        self.r.fijar_campo(p3::AR_PHY_65NM_CH0_SYNTH4, p3::AR_PHY_SYNTH4_LONG_SHIFT_SELECT, 1);
+        // AR9462 y AR9565 tienen este bit una posición más abajo.
+        let largo = if self.v.es_9462() || self.v.es_9565() { 0x1 } else { 0x2 };
+        self.r.fijar_campo(p3::AR_PHY_65NM_CH0_SYNTH4, largo, 1);
         // Se escribe dos veces: la segunda con la orden de cargar.
         let valor = sel << 2 | 1 << 30;
         self.r.escribir(p3::AR_PHY_65NM_CH0_SYNTH7, valor);
