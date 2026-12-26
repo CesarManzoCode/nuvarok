@@ -416,6 +416,15 @@ impl Ordenes {
                     | grupo << 6;
                 p[3] = accion;
                 p[4] = t.carriles;
+                // En estas revisiones el voltaje se pone carril por carril.
+                if accion == accion_tx::VOLTAJE {
+                    for carril in 0..t.carriles.min(4) {
+                        let mut q = p;
+                        q[0] = carril;
+                        self.ejecutar(regs, TRANSMISOR, &mut q)?;
+                    }
+                    return Ok(());
+                }
             }
             (1, 5) => {
                 poner16(&mut p, 0, t.reloj_khz / 10);
