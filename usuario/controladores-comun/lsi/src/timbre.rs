@@ -94,9 +94,9 @@ fn media_palabra(r: &Registros, que: &str) -> Result<u16, Fallo> {
     Ok(v)
 }
 
-/// Manda `pedido` (múltiplo de 4 bytes) y deja la respuesta en `respuesta`.
-/// Devuelve cuántos bytes dijo medir la controladora.
-pub fn saludar(r: &Registros, que: &str, pedido: &[u8], respuesta: &mut [u8]) -> Result<usize, Fallo> {
+/// Pasa `pedido` por el timbre sin recoger nada: lo que conteste saldrá por la
+/// cola de respuestas.
+pub fn mandar(r: &Registros, que: &str, pedido: &[u8]) -> Result<(), Fallo> {
     r.escribir32(AVISO_ESTADO, 0);
     let t = leer(r)?;
     if t & EN_USO != 0 {
@@ -116,6 +116,13 @@ pub fn saludar(r: &Registros, que: &str, pedido: &[u8], respuesta: &mut [u8]) ->
         r.escribir32(TIMBRE, u32::from_le_bytes(p));
         recogida(r, que)?;
     }
+    Ok(())
+}
+
+/// Manda `pedido` y deja la respuesta del propio timbre en `respuesta`.
+/// Devuelve cuántos bytes dijo medir la controladora.
+pub fn saludar(r: &Registros, que: &str, pedido: &[u8], respuesta: &mut [u8]) -> Result<usize, Fallo> {
+    mandar(r, que, pedido)?;
     // La respuesta llega de a 16 bits; su tercer byte dice cuántas de 32 son.
     respuesta.fill(0);
     let mut total = 2;
