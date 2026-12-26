@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::plataforma::{
-    Clase, ControladorPlataforma, EstadoZona, Lectura, LimiteCarga, Luces, Novedad, Orden, OrdenLuces, Perfil, Plataforma, Respuesta,
+    Clase, ControladorPlataforma, EstadoZona, Lectura, LimiteCarga, Luces, Magnitud, Novedad, Orden, OrdenLuces, Perfil, Plataforma, Respuesta,
     Suceso, Tecla,
 };
 use controlador::modulo::Diario;
@@ -102,8 +102,6 @@ enum Clave {
     Giro(u32),
     Perfil,
     Limite,
-    /// Modo tableta: la función y si su bit va al revés.
-    Tableta,
 }
 
 struct Asus {
@@ -280,6 +278,9 @@ impl Equipo for Asus {
 
     fn describir(&self) -> String {
         let mut t = format!("ASUS por WMI en {}\n", self.wmi.acpi().ruta());
+        if let Ok(si) = self.leer_tableta() {
+            t.push_str(&format!("modo tableta: {}\n", if si { "sí" } else { "no" }));
+        }
         for (funcion, nombre) in SOLO_SE_MUESTRAN {
             if let Ok(v) = self.estado(funcion)
                 && v & PRESENTE != 0
@@ -311,7 +312,7 @@ impl Equipo for Asus {
             // Décimas de kelvin.
             Clave::Temperatura => {
                 let v = i64::from(self.estado(TEMPERATURA)? & 0xffff);
-                sensor(controlador::familias::plataforma::Magnitud::Temperatura, v * 100 - 273_150)
+                sensor(Magnitud::Temperatura, v * 100 - 273_150)
             }
             // En centenas de revoluciones.
             Clave::Giro(funcion) => giro(u64::from(self.estado(funcion)? & 0xffff) * 100),
@@ -320,7 +321,6 @@ impl Equipo for Asus {
                 perfiles(tabla, self.perfil_actual)
             }
             Clave::Limite => Lectura::LimiteCarga(LimiteCarga { inicio: None, fin: self.limite, finales: Vec::new() }),
-            Clave::Tableta => sensor(controlador::familias::plataforma::Magnitud::Angulo, if self.leer_tableta()? { 360_000 } else { 0 }),
         })
     }
 
@@ -460,6 +460,8 @@ fn partes_de_gestion(a: &mut Asus, diario: &mut Diario) {
     let tableta = [(GIRADA, 0xfa, false), (GIRADA_ROG, 0xbd, false), (BASE_TECLADO, 0x75, true)].into_iter().find(|t| a.hay(t.0));
     if let Some(t) = tableta {
         a.tableta = Some(t);
-        a.partes.agregar(Clase::Sensor, "modo tableta (360° si lo está)", Clave::Tableta);
+        if a.partes.primera(Clase::Teclas).is_none() {
+            a.partes.agregar(Clase::Teclas, "teclas del fabricante", Clave::Teclas);
+        }
     }
 }
