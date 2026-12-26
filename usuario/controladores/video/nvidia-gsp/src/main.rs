@@ -28,6 +28,8 @@ mod falcon;
 mod fsp;
 mod fw;
 mod interrupciones;
+mod memoria;
+mod mmu;
 mod rm;
 mod rpc;
 mod vbios;
