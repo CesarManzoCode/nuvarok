@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use comun_superio::monitor::{Canal, Controlador, Indexado, Monitor, ciclo, lectura, ventilador};
-use comun_superio::{Config, DESPLAZAMIENTO_HWM, Marca, config};
+use comun_superio::{Config, DESPLAZAMIENTO_HWM, Marca};
 use controlador::familias::plataforma::{
     ControladorPlataforma, Lectura, Magnitud, Mando, OrdenVigilante, Plataforma, Rescate, Vigilante,
 };
