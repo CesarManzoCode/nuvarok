@@ -180,6 +180,7 @@ impl Modelo {
         self.ancho_max = match self.radio {
             Radio::Jf if angosto => 80,
             Radio::Hr if angosto || una => 80,
+            Radio::Gf if !self.banda6 => 80,
             Radio::Fm | Radio::Wh if angosto || matches!(sub, 0x1730 | 0x1731 | 0x1735 | 0x1736) => 160,
             Radio::Fm | Radio::Wh if self.eht => 320,
             _ => 160,
