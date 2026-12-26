@@ -23,6 +23,7 @@ pub mod semaforo;
 pub mod tramas;
 
 pub use motor::{Msix, Motor, Rasgos, Variante, estado_de_status, reiniciar_mac};
+pub use anillos::Trocear;
 pub use regs::Regs;
 
 /// El fabricante PCI de Intel.

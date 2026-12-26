@@ -20,7 +20,7 @@ use controlador::pci::dma::Dma;
 use controlador::pci::Vectores;
 use controlador::{Avisos, Causa, Con, Contexto, Fallo, espera};
 
-use crate::anillos::{ColaRx, ColaTx, DESCRIPTORES, Encargo, Formato, Recogido};
+use crate::anillos::{ColaRx, ColaTx, DESCRIPTORES, Encargo, Formato, Recogido, Trocear};
 use crate::regs::{self as r, Regs};
 use crate::tramas;
 
@@ -60,6 +60,14 @@ pub struct Rasgos {
     /// El valor de `MRQC` para RSS y el bit de `RETA` donde va la cola.
     pub mrqc: u32,
     pub reta_bit: u32,
+    /// Las colas están en 0xC000/0xE000 desde la primera (I225/I226). En los
+    /// demás las cuatro primeras van en 0x2800/0x3800.
+    pub colas_c000: bool,
+    /// Bits de `Link Control` de PCIe que se apagan por errata (1 L0s, 2 L1).
+    pub sin_aspm: u16,
+    /// I219: hay que vaciar los anillos antes de reiniciar o se cuelga.
+    pub vaciar_anillos: bool,
+    pub trocear: Trocear,
 }
 
 /// Lo que cada módulo escribe: el PHY, el enlace y la NVM de su chip.
@@ -81,13 +89,33 @@ pub trait Variante: Send + 'static {
     /// El enlace cambió: lo que el MAC tenga que ajustar.
     fn cambio(&mut self, _regs: &Regs, _enlace: EstadoEnlace, _diario: &mut Diario) {}
 
+    /// Qué pausas se acordaron: atender las que llegan y mandar las propias.
+    fn pausas(&mut self, _regs: &Regs) -> (bool, bool) {
+        (false, false)
+    }
+
+    /// Umbrales alto y bajo del búfer de recepción y duración de la pausa,
+    /// para una trama de `marco` bytes. El de fábrica sale de `PBA`.
+    fn umbrales(&mut self, regs: &Regs, marco: u32) -> (u32, u32, u16) {
+        let bufer = (regs.leer(r::PBA) & 0xffff) * 1024;
+        let alto = (bufer / 10 * 9).min(bufer.saturating_sub(marco)) & !7;
+        (alto, alto.saturating_sub(8), 0x0680)
+    }
+
+    /// Lo que el chip pide ajustar al cambiar el tamaño de trama.
+    fn marco(&mut self, _regs: &Regs, _mtu: u16) -> Result<(), Fallo> {
+        Ok(())
+    }
+
     fn negociar(&mut self, regs: &Regs, como: Negociar) -> Result<(), Fallo>;
 
     /// La MAC leída de la NVM, si el chip no la dejó en `RAL0`.
     fn mac_nvm(&mut self, aparato: &Aparato, regs: &Regs) -> Result<[u8; 6], Fallo>;
 
-    /// Antes de dormir, con lo que se pidió para despertar.
-    fn dormir(&mut self, _regs: &Regs, _despertar: Despertar) {}
+    /// Antes de dormir, con lo que se pidió para despertar (el MAC ya armado).
+    fn dormir(&mut self, _regs: &Regs, _despertar: Despertar) -> Result<(), Fallo> {
+        Ok(())
+    }
 
     /// Lo propio del chip, en líneas.
     fn describir(&self, regs: &Regs) -> String;
@@ -129,6 +157,45 @@ pub fn reiniciar_mac(regs: &Regs, pcie: bool, diario: &mut Diario) -> Result<(),
     regs.escribir(r::IMC, u32::MAX);
     let _ = regs.leer(r::ICR);
     Ok(())
+}
+
+/// I219: si el chip dice que tiene descriptores a medias, se le hace consumir
+/// uno de envío y se le vacía la recepción; sin esto el reinicio lo cuelga.
+/// `prestado`: el anillo programado no es `cola` y hay que ponerla.
+fn vaciar_i219(aparato: &Aparato, regs: &Regs, cola: &mut ColaTx, prestado: bool) {
+    const FEXTNVM11_SIN_MULR: u32 = 1 << 13;
+    // Palabra 0xE4 de la configuración PCI, bit 8: hace falta vaciar.
+    let hace_falta = || CapacidadesPci::de(aparato).leer16(0xe4).is_ok_and(|v| v != u16::MAX && v & 0x100 != 0);
+    regs.cambiar(r::FEXTNVM11, 0, FEXTNVM11_SIN_MULR);
+    if regs.leer(0x3808) == 0 || !hace_falta() {
+        return;
+    }
+    if prestado {
+        regs.cambiar(r::TCTL, r::TCTL_EN, 0);
+        let bus = cola.bus();
+        regs.escribir(0x3800, bus as u32);
+        regs.escribir(0x3804, (bus >> 32) as u32);
+        regs.escribir(0x3808, ColaRx::bytes_anillo());
+        regs.escribir(0x3810, 0);
+        regs.escribir(0x3818, 0);
+    }
+    regs.cambiar(r::TCTL, 0, r::TCTL_EN);
+    let punta = cola.falso(regs.leer(0x3818));
+    regs.escribir(0x3818, punta);
+    regs.asentar();
+    espera::pausa_us(250);
+    if !hace_falta() {
+        return;
+    }
+    regs.cambiar(r::RCTL, r::RCTL_EN, 0);
+    regs.asentar();
+    espera::pausa_us(150);
+    // PTHRESH 0x1F, HTHRESH 1 y granularidad en descriptores.
+    regs.cambiar(0x2828, 0x3fff, 0x1f | (1 << 8) | 0x0100_0000);
+    regs.cambiar(r::RCTL, 0, r::RCTL_EN);
+    regs.asentar();
+    espera::pausa_us(150);
+    regs.cambiar(r::RCTL, r::RCTL_EN, 0);
 }
 
 fn valida(mac: &[u8; 6]) -> bool {
@@ -213,6 +280,14 @@ impl<V: Variante> Motor<V> {
         let mut var = crear(&aparato, &regs, &mut diario)?;
         let rasgos = var.rasgos().clone();
         diario.anotar(format!("{}: STATUS {:#010x}, CTRL {:#010x}", rasgos.nombre, regs.leer(r::STATUS), regs.leer(r::CTRL)));
+        if rasgos.vaciar_anillos {
+            // Lo que haya dejado en marcha el firmware se vacía con un anillo propio.
+            let dma = Dma::nuevo(&aparato, 64)?;
+            let mut cola = ColaTx::nueva(&dma, 0)?;
+            aparato.bus_maestro(true).con("encender el bus maestro")?;
+            vaciar_i219(&aparato, &regs, &mut cola, true);
+            aparato.bus_maestro(false).con("apagar el bus maestro")?;
+        }
         var.reiniciar(&aparato, &regs, &mut diario)?;
         let mac = Self::leer_mac(&aparato, &regs, &mut var, &mut diario)?;
 
@@ -308,11 +383,49 @@ impl<V: Variante> Motor<V> {
     }
 
     fn base_rx(&self, n: usize) -> usize {
-        if self.rasgos.tx_avanzado { 0xc000 + 0x40 * n } else { 0x2800 + 0x100 * n }
+        if self.rasgos.colas_c000 { 0xc000 + 0x40 * n } else { 0x2800 + 0x100 * n }
     }
 
     fn base_tx(&self, n: usize) -> usize {
-        if self.rasgos.tx_avanzado { 0xe000 + 0x40 * n } else { 0x3800 + 0x100 * n }
+        if self.rasgos.colas_c000 { 0xe000 + 0x40 * n } else { 0x3800 + 0x100 * n }
+    }
+
+    /// Los bytes de la trama más larga en el cable.
+    fn en_cable(&self) -> u32 {
+        u32::from(self.mtu) + 14 + 4 + 4
+    }
+
+    /// Pone las pausas acordadas. Solo existen en dúplex completo.
+    fn ajustar_flujo(&mut self) {
+        let completo = self.enlace.arriba && self.enlace.duplex == 2;
+        let (atender, mandar) = if completo { self.var.pausas(&self.regs) } else { (false, false) };
+        let bits = (if atender { r::CTRL_RFCE } else { 0 }) | if mandar { r::CTRL_TFCE } else { 0 };
+        self.regs.cambiar(r::CTRL, r::CTRL_RFCE | r::CTRL_TFCE, bits);
+        let (alto, bajo) = if mandar {
+            let marco = self.en_cable();
+            let (alto, bajo, pausa) = self.var.umbrales(&self.regs, marco);
+            self.regs.escribir(r::FCTTV, u32::from(pausa));
+            (alto, bajo | r::FCRTL_XON)
+        } else {
+            (0, 0)
+        };
+        self.regs.escribir(r::FCRTL, bajo);
+        self.regs.escribir(r::FCRTH, alto);
+    }
+
+    /// Apaga los estados de ahorro del enlace PCIe que el chip no aguanta.
+    fn quitar_aspm(&mut self) {
+        if self.rasgos.sin_aspm == 0 {
+            return;
+        }
+        let c = CapacidadesPci::de(&self.aparato);
+        let hecho = c.buscar(id::PCIE).and_then(|p| match p {
+            Some(p) => c.leer16(p + 0x10).and_then(|v| c.escribir16(p + 0x10, v & !self.rasgos.sin_aspm)),
+            None => Ok(()),
+        });
+        if let Err(f) = hecho {
+            self.diario.avisar(format!("no se pudo apagar ASPM (errata del chip): {}", f));
+        }
     }
 
     fn escribir_rar(&self, n: usize, mac: Option<[u8; 6]>) {
@@ -338,6 +451,7 @@ impl<V: Variante> Motor<V> {
     /// Escribe todo lo que un reinicio borra y echa a andar.
     fn programar(&mut self) -> Result<(), Fallo> {
         let ra = self.rasgos.clone();
+        self.quitar_aspm();
         self.regs.cambiar(r::CTRL_EXT, 0, r::CTRL_EXT_DRV_LOAD);
         self.escribir_rar(0, Some(self.mac_propia.unwrap_or(self.mac)));
         for n in 0..128 {
@@ -407,11 +521,15 @@ impl<V: Variante> Motor<V> {
         let Motor { var, aparato, regs, como, diario, .. } = self;
         var.preparar(aparato, regs, *como, diario)?;
         self.programar_interrupciones();
+        if let Err(f) = self.var.marco(&self.regs, self.mtu) {
+            self.diario.avisar(format!("ajustar el chip a MTU {}: {}", self.mtu, f));
+        }
         self.enlace = EstadoEnlace::default();
         let enlace = self.var.enlace(&self.regs);
         if enlace.arriba {
             self.var.cambio(&self.regs, enlace, &mut self.diario);
             self.enlace = enlace;
+            self.ajustar_flujo();
         }
         self.quietos = 0;
         Ok(())
@@ -613,6 +731,7 @@ impl<V: Variante> Motor<V> {
         }
         self.enlace = ahora;
         self.var.cambio(&self.regs, ahora, &mut self.diario);
+        self.ajustar_flujo();
         self.diario.anotar(ahora.texto());
         Some(ahora)
     }
@@ -625,6 +744,9 @@ impl<V: Variante> Motor<V> {
     fn retomar(&mut self) -> Result<usize, Fallo> {
         let perdidas = self.pendientes();
         self.inhabilitar();
+        if self.rasgos.vaciar_anillos && let Some(c) = self.tx.first_mut() {
+            vaciar_i219(&self.aparato, &self.regs, c, false);
+        }
         let Motor { var, aparato, regs, diario, .. } = self;
         var.reiniciar(aparato, regs, diario)?;
         self.aparato.bus_maestro(true).con("encender el bus maestro")?;
@@ -652,6 +774,9 @@ impl<V: Variante> Drop for Motor<V> {
     fn drop(&mut self) {
         if !self.ausente && !self.regs.ausente() {
             self.inhabilitar();
+            if self.rasgos.vaciar_anillos && let Some(c) = self.tx.first_mut() {
+                vaciar_i219(&self.aparato, &self.regs, c, false);
+            }
             self.regs.escribir(r::RCTL, 0);
             self.regs.escribir(r::TCTL, r::TCTL_PSP);
             if self.rasgos.pcie {
@@ -732,6 +857,10 @@ impl<V: Variante> Comun for Motor<V> {
         self.regs.cambiar(r::TCTL, r::TCTL_EN, 0);
         self.regs.asentar();
         espera::pausa_ms(2);
+        if self.rasgos.vaciar_anillos && let Some(c) = self.tx.first_mut() {
+            vaciar_i219(&self.aparato, &self.regs, c, false);
+            self.regs.cambiar(r::TCTL, r::TCTL_EN, 0);
+        }
         if let Err(e) = self.aparato.bus_maestro(false) {
             notas.push(format!("no se pudo apagar el bus maestro: {:?}", e));
         }
@@ -763,7 +892,9 @@ impl<V: Variante> Comun for Motor<V> {
             self.regs.escribir(r::WUFC, 0);
             self.regs.escribir(r::WUC, 0);
         }
-        self.var.dormir(&self.regs, d);
+        if let Err(f) = self.var.dormir(&self.regs, d) {
+            notas.push(format!("el PHY no quedó armado: {}", f));
+        }
         notas
     }
 
@@ -947,12 +1078,13 @@ impl<V: Variante> ControladorRed for Motor<V> {
         }
         let q = usize::from(envio.cola) % self.tx.len().max(1);
         let base = self.base_tx(q);
+        let troceo = self.rasgos.trocear;
         let cola = &mut self.tx[q];
-        let punta = match cola.poner(self.rasgos.tx_avanzado, datos, &e) {
+        let punta = match cola.poner(self.rasgos.tx_avanzado, datos, &e, troceo) {
             Some(p) => p,
             None => {
                 cola.reclamar();
-                cola.poner(self.rasgos.tx_avanzado, datos, &e).ok_or(ErrorTx::ColaLlena)?
+                cola.poner(self.rasgos.tx_avanzado, datos, &e, troceo).ok_or(ErrorTx::ColaLlena)?
             }
         };
         self.regs.escribir(base + 0x18, punta);
@@ -1012,6 +1144,8 @@ impl<V: Variante> ControladorRed for Motor<V> {
         self.mtu = mtu;
         if !self.suspendido {
             self.aplicar_filtro();
+            self.var.marco(&self.regs, mtu)?;
+            self.ajustar_flujo();
         }
         Ok(())
     }

@@ -96,7 +96,7 @@ pub const STATUS_2500: u32 = 1 << 22;
 
 pub const EECD_AUTO_RD: u32 = 1 << 9;
 
-pub const CTRL_EXT_LPCD: u32 = 1 << 14;
+pub const CTRL_EXT_LPCD: u32 = 1 << 2;
 pub const CTRL_EXT_FORZAR_SMBUS: u32 = 1 << 11;
 pub const CTRL_EXT_MODO_ENLACE: u32 = 3 << 22;
 pub const CTRL_EXT_MODO_SGMII: u32 = 2 << 22;
@@ -219,3 +219,11 @@ impl Regs {
         espera::bits(que, plazo_us, mascara, esperado, || self.leer(d))
     }
 }
+
+// Control de flujo y búfer de paquetes.
+pub const FCTTV: usize = 0x0170;
+pub const FCRTL: usize = 0x2160;
+pub const FCRTH: usize = 0x2168;
+pub const PBA: usize = 0x1000;
+pub const RXPBS: usize = 0x2404;
+pub const FCRTL_XON: u32 = 1 << 31;

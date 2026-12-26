@@ -35,6 +35,15 @@ pub fn leer_eerd(regs: &Regs, forma: Eerd, palabra: u16) -> Result<u16, Fallo> {
     Ok((v >> 16) as u16)
 }
 
+/// I225/I226: `EERD` está en 0x12014 (bit 0 empezar, bit 1 listo, dirección
+/// desde el 2).
+pub fn leer_eerd_i225(regs: &Regs, palabra: u16) -> Result<u16, Fallo> {
+    const EERD_I225: usize = 0x12014;
+    regs.escribir(EERD_I225, (u32::from(palabra) << 2) | 1);
+    let v = regs.esperar("leer una palabra de la NVM (EERD)", 100_000, EERD_I225, 2, 2)?;
+    Ok((v >> 16) as u16)
+}
+
 const SK: u32 = 1 << 0;
 const CS: u32 = 1 << 1;
 const DI: u32 = 1 << 2;

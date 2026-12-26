@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 
 use biblioteca::Aparato;
-use controlador::familias::red::{Despertar, EstadoEnlace, Negociar, velocidades};
+use controlador::familias::red::{EstadoEnlace, Negociar, velocidades};
 use controlador::modulo::Diario;
 use controlador::{Causa, Fallo, espera};
 use intel_gbe::anillos::Formato;
@@ -13,7 +13,7 @@ use intel_gbe::nvm::{self, Eerd};
 use intel_gbe::phy::Phy;
 use intel_gbe::regs::{self as r, Regs};
 use intel_gbe::semaforo::Cerrojo;
-use intel_gbe::{Msix, Rasgos, Variante};
+use intel_gbe::{Msix, Rasgos, Trocear, Variante};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modelo {
@@ -64,8 +64,16 @@ const TXCW_AN: u32 = 1 << 31;
 /// Dúplex completo y las dos pausas.
 const TXCW_ANUNCIO: u32 = (1 << 5) | (1 << 7) | (1 << 8);
 
+/// Los 82541/82547 llevan un PHY IGP que pide un guion de arranque; los de
+/// la primera revisión, otro distinto.
+fn primera_revision(id: u16) -> bool {
+    matches!(id, 0x1013 | 0x1018 | 0x1014 | 0x1019 | 0x101a)
+}
+
 pub struct Chip {
     modelo: Modelo,
+    /// Identificador PCI: separa las revisiones de 82541/82547.
+    id: u16,
     /// Fibra o SerDes: el enlace lo lleva el MAC.
     fibra: bool,
     phy: Option<Phy>,
@@ -73,7 +81,9 @@ pub struct Chip {
 }
 
 impl Chip {
-    pub fn nuevo(modelo: Modelo, regs: &Regs) -> Chip {
+    pub fn nuevo(modelo: Modelo, id: u16, regs: &Regs) -> Chip {
+        // STATUS bit 13: el chip está en un bus PCI-X.
+        let pcix = regs.leer(r::STATUS) & (1 << 13) != 0;
         let fibra = modelo == Modelo::E82542 || regs.leer(r::STATUS) & r::STATUS_TBIMODE != 0;
         let antiguo = matches!(modelo, Modelo::E82542 | Modelo::E82543);
         let rasgos = Rasgos {
@@ -100,8 +110,71 @@ impl Chip {
             }),
             mrqc: 0,
             reta_bit: 0,
+            colas_c000: false,
+            sin_aspm: 0,
+            vaciar_anillos: false,
+            trocear: Trocear { centinela: !antiguo, primero_corto: pcix, fin_de_palabra: pcix && modelo == Modelo::E82544 },
         };
-        Chip { modelo, fibra, phy: None, rasgos }
+        Chip { modelo, id, fibra, phy: None, rasgos }
+    }
+
+    /// El PHY IGP01 tiene páginas: la dirección entera va en el registro 31.
+    fn igp(phy: &Phy, regs: &Regs, donde: u16, escribir: Option<u16>) -> Result<u16, Fallo> {
+        if donde > 0xf {
+            phy.escribir(regs, 31, donde)?;
+        }
+        let registro = (donde & 0x1f) as u8;
+        match escribir {
+            Some(v) => phy.escribir(regs, registro, v).map(|_| v),
+            None => phy.leer(regs, registro),
+        }
+    }
+
+    /// Guion de arranque del PHY IGP de los 82541/82547.
+    fn guion_igp(&self, phy: &Phy, regs: &Regs) -> Result<(), Fallo> {
+        let poner = |donde, v| Self::igp(phy, regs, donde, Some(v)).map(drop);
+        espera::pausa_ms(20);
+        let guardado = Self::igp(phy, regs, 0x2f5b, None)?;
+        poner(0x2f5b, 0x0003)?;
+        espera::pausa_ms(20);
+        poner(0x0000, 0x0140)?;
+        espera::pausa_ms(5);
+        if primera_revision(self.id) {
+            for (donde, v) in [
+                (0x1f95, 0x0001),
+                (0x1f71, 0xbd21),
+                (0x1f79, 0x0018),
+                (0x1f30, 0x1600),
+                (0x1f31, 0x0014),
+                (0x1f32, 0x161c),
+                (0x1f94, 0x0003),
+                (0x1f96, 0x003f),
+                (0x2010, 0x0008),
+            ] {
+                poner(donde, v)?;
+            }
+        } else {
+            poner(0x1f73, 0x0099)?;
+        }
+        poner(0x0000, 0x3300)?;
+        espera::pausa_ms(20);
+        poner(0x2f5b, guardado)?;
+        // 82547 de primera revisión sin ajuste de fábrica: se corrige el
+        // fusible analógico.
+        if self.modelo == Modelo::E82547 && primera_revision(self.id) && Self::igp(phy, regs, 0x20d1, None)? & 0x0100 == 0 {
+            let fusible = Self::igp(phy, regs, 0x20d0, None)?;
+            let mut fino = fusible & 0x0f80;
+            let mut grueso = fusible & 0x0070;
+            if grueso > 0x0040 {
+                grueso = grueso.wrapping_sub(0x0010);
+                fino = fino.wrapping_sub(0x0080);
+            } else if grueso == 0x0040 {
+                fino = fino.wrapping_sub(0x0500);
+            }
+            poner(0x20dc, (fusible & 0xf000) | (fino & 0x0f80) | (grueso & 0x0070))?;
+            poner(0x20de, 0x0002)?;
+        }
+        Ok(())
     }
 
     fn preparar_fibra(&self, regs: &Regs, como: Negociar) -> Result<(), Fallo> {
@@ -130,16 +203,25 @@ impl Variante for Chip {
         // El MAC toma velocidad y dúplex de lo que le dice el PHY.
         regs.cambiar(r::CTRL, r::CTRL_FRCSPD | r::CTRL_FRCDPLX | r::CTRL_ILOS | CTRL_LRST, r::CTRL_SLU | r::CTRL_ASDE);
         match self.modelo {
-            // Su MDIO se maneja a mano por patillas: se usa lo que el PHY negocia solo.
-            Modelo::E82543 => {
-                diario.anotar("82543: el PHY queda con su autonegociación de fábrica");
-                Ok(())
-            }
             Modelo::Ce4100 => Err(Fallo::no_soportado("el PHY del CE4100 (su MDIO está en otro bloque de registros)")),
             _ => {
                 let mut phy = Phy::nuevo(1, Cerrojo::Ninguno);
+                if self.modelo == Modelo::E82543 {
+                    // Su PHY se reinicia por SDP4 y se le habla por patillas.
+                    phy.patillas = true;
+                    regs.cambiar(r::CTRL_EXT, 1 << 4, 1 << 8);
+                    regs.asentar();
+                    espera::pausa_ms(10);
+                    regs.cambiar(r::CTRL_EXT, 0, 1 << 4);
+                    regs.asentar();
+                    espera::pausa_ms(20);
+                }
+                phy.solo_completo = self.modelo == Modelo::E82547;
                 let id = phy.buscar(regs, &[1, 2, 3, 0])?;
                 diario.anotar(format!("PHY {:#010x} en la dirección {}", id, phy.direccion));
+                if matches!(self.modelo, Modelo::E82541 | Modelo::E82547) {
+                    self.guion_igp(&phy, regs)?;
+                }
                 phy.negociar(regs, como, self.rasgos.velocidades)?;
                 self.phy = Some(phy);
                 Ok(())
@@ -147,9 +229,25 @@ impl Variante for Chip {
         }
     }
 
-    fn cambio(&mut self, regs: &Regs, enlace: EstadoEnlace, _diario: &mut Diario) {
-        let atender = enlace.arriba && self.phy.is_some_and(|p| p.atender_pausas(regs));
-        regs.cambiar(r::CTRL, r::CTRL_RFCE, if atender { r::CTRL_RFCE } else { 0 });
+    fn cambio(&mut self, regs: &Regs, enlace: EstadoEnlace, diario: &mut Diario) {
+        // El 82543 no toma velocidad y dúplex del PHY: se le fuerzan.
+        if self.modelo != Modelo::E82543 || !enlace.arriba {
+            return;
+        }
+        let Some(phy) = self.phy else { return };
+        // M88: registro 17, bits 15:14 la velocidad y 13 el dúplex.
+        match phy.leer(regs, 17) {
+            Ok(s) => {
+                let velocidad = u32::from(s >> 14).min(2);
+                let duplex = if s & 0x2000 != 0 { r::CTRL_FD } else { 0 };
+                regs.cambiar(r::CTRL, r::CTRL_ASDE | r::CTRL_VELOCIDAD | r::CTRL_FD, (velocidad << 8) | duplex | r::CTRL_FRCSPD | r::CTRL_FRCDPLX);
+            }
+            Err(f) => diario.anotar(format!("leer del PHY la velocidad acordada: {}", f)),
+        }
+    }
+
+    fn pausas(&mut self, regs: &Regs) -> (bool, bool) {
+        self.phy.map_or((false, false), |p| p.pausas(regs))
     }
 
     fn negociar(&mut self, regs: &Regs, como: Negociar) -> Result<(), Fallo> {
@@ -179,8 +277,6 @@ impl Variante for Chip {
         }
         Ok(mac)
     }
-
-    fn dormir(&mut self, _regs: &Regs, _despertar: Despertar) {}
 
     fn describir(&self, regs: &Regs) -> String {
         match self.phy {

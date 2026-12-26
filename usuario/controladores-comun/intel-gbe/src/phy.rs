@@ -58,15 +58,22 @@ pub struct Phy {
     pub direccion: u8,
     pub cerrojo: Cerrojo,
     pub i2c: bool,
+    /// 82547: no anunciar semidúplex (su FIFO de envío se cuelga).
+    pub solo_completo: bool,
+    /// 82543 de cobre: MDIO a mano por las patillas de `CTRL`.
+    pub patillas: bool,
 }
 
 impl Phy {
     pub fn nuevo(direccion: u8, cerrojo: Cerrojo) -> Phy {
-        Phy { direccion, cerrojo, i2c: false }
+        Phy { direccion, cerrojo, i2c: false, solo_completo: false, patillas: false }
     }
 
     /// Una transacción sin cerrojo: para quien ya lo tiene tomado.
     pub fn transaccion(&self, regs: &Regs, registro: u8, escribir: Option<u16>) -> Result<u16, Fallo> {
+        if self.patillas {
+            return Ok(self.a_mano(regs, registro, escribir));
+        }
         let base = (u32::from(registro) << 16) | (u32::from(self.direccion) << if self.i2c { 24 } else { 21 });
         let (d, orden, listo, error) = if self.i2c {
             // En I²C los dos bytes del registro van al revés.
@@ -95,6 +102,53 @@ impl Phy {
             ));
         }
         Ok(if self.i2c { (v as u16).swap_bytes() } else { v as u16 })
+    }
+
+    /// Una transacción de la cláusula 22 bit a bit. No hay forma de saber si
+    /// falló: sin PHY se lee todo unos.
+    fn a_mano(&self, regs: &Regs, registro: u8, escribir: Option<u16>) -> u16 {
+        // SWDPIN2 es MDIO y SWDPIN3 MDC; SWDPIO2/3 los ponen de salida.
+        const MDIO: u32 = 1 << 20;
+        const MDC: u32 = 1 << 21;
+        const MDIO_SALE: u32 = 1 << 24;
+        const MDC_SALE: u32 = 1 << 25;
+        let poner = |v: u32| {
+            regs.escribir(regs::CTRL, v);
+            regs.asentar();
+            espera::pausa_us(10);
+        };
+        let pulso = |v: u32| {
+            poner(v | MDC);
+            poner(v & !MDC);
+        };
+        let mut ctrl = regs.leer(regs::CTRL) | MDIO_SALE | MDC_SALE;
+        let sacar = |ctrl: &mut u32, valor: u32, bits: u32| {
+            for n in (0..bits).rev() {
+                *ctrl = if valor & (1 << n) != 0 { *ctrl | MDIO } else { *ctrl & !MDIO };
+                poner(*ctrl);
+                pulso(*ctrl);
+            }
+        };
+        sacar(&mut ctrl, u32::MAX, 32);
+        let (registro, phy) = (u32::from(registro), u32::from(self.direccion));
+        if let Some(v) = escribir {
+            // Inicio 01, escribir 01, PHY, registro, giro 10 y el dato.
+            let orden = (1 << 30) | (1 << 28) | (phy << 23) | (registro << 18) | (2 << 16) | u32::from(v);
+            sacar(&mut ctrl, orden, 32);
+            return v;
+        }
+        sacar(&mut ctrl, (1 << 12) | (2 << 10) | (phy << 5) | registro, 14);
+        ctrl &= !(MDIO_SALE | MDIO);
+        poner(ctrl);
+        pulso(ctrl);
+        let mut v = 0u16;
+        for _ in 0..16 {
+            poner(ctrl | MDC);
+            v = (v << 1) | u16::from(regs.leer(regs::CTRL) & MDIO != 0);
+            poner(ctrl & !MDC);
+        }
+        pulso(ctrl);
+        v
     }
 
     pub fn leer(&self, regs: &Regs, registro: u8) -> Result<u16, Fallo> {
@@ -152,6 +206,9 @@ impl Phy {
             Negociar::Todo => maximas,
             Negociar::Solo(v) => v & maximas,
             Negociar::Fijo(mbit, completo) => {
+                if self.solo_completo && !completo {
+                    return Err(Fallo::no_soportado("el semidúplex en este chip (errata de su FIFO)"));
+                }
                 // 1000BASE-T no existe sin autonegociar (802.3, 40.5).
                 let bits = match mbit {
                     10 => 0,
@@ -171,6 +228,9 @@ impl Phy {
         if pedidas & velocidades::M100 != 0 {
             anar |= ANAR_100H | ANAR_100F;
         }
+        if self.solo_completo {
+            anar &= !(ANAR_10H | ANAR_100H);
+        }
         self.escribir(regs, ANAR, anar)?;
         if maximas & velocidades::G1 != 0 {
             let g = if pedidas & velocidades::G1 != 0 { GTCR_1000F } else { 0 };
@@ -184,11 +244,12 @@ impl Phy {
         self.cambiar(regs, BMCR, BMCR_APAGADO, BMCR_AN | BMCR_REINICIAR_AN)
     }
 
-    /// `true` si conviene atender las pausas del otro extremo (802.3, anexo 28B).
-    pub fn atender_pausas(&self, regs: &Regs) -> bool {
+    /// Atender las pausas del otro extremo y mandar las propias, anunciando
+    /// aquí las dos (802.3, anexo 28B).
+    pub fn pausas(&self, regs: &Regs) -> (bool, bool) {
         match self.leer(regs, ANLPAR) {
-            Ok(p) => p & (ANAR_PAUSA | ANAR_PAUSA_ASIM) != 0,
-            Err(_) => false,
+            Ok(p) => (p & (ANAR_PAUSA | ANAR_PAUSA_ASIM) != 0, p & ANAR_PAUSA != 0),
+            Err(_) => (false, false),
         }
     }
 

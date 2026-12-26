@@ -181,6 +181,41 @@ pub struct Encargo {
     pub segmentar: Option<(u16, u8, u16, u8, bool)>,
 }
 
+/// Erratas que obligan a cortar distinto los descriptores de envío.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Trocear {
+    /// 8254x: al partir en TCP, los últimos 4 bytes van en su propio
+    /// descriptor, y también en el paquete que sigue a uno partido.
+    pub centinela: bool,
+    /// 8254x en PCI-X: el primer descriptor no pasa de 2015 bytes.
+    pub primero_corto: bool,
+    /// 82544 en PCI-X: un búfer no termina en los 4 bytes bajos de una
+    /// palabra de 8.
+    pub fin_de_palabra: bool,
+}
+
+impl Trocear {
+    /// Los largos de cada descriptor de datos. Cada uno va en su búfer, que
+    /// empieza alineado.
+    fn largos(self, total: usize, centinela: bool) -> Vec<usize> {
+        let mut v = Vec::new();
+        let mut queda = total;
+        while queda > 0 {
+            let tope = if v.is_empty() && self.primero_corto { 2015 } else { BUFER };
+            let mut largo = queda.min(tope);
+            if self.fin_de_palabra && largo > 4 && (largo - 1) & 4 == 0 {
+                largo -= 4;
+            }
+            if centinela && largo == queda && largo > 8 {
+                largo -= 4;
+            }
+            v.push(largo);
+            queda -= largo;
+        }
+        v
+    }
+}
+
 pub struct ColaTx {
     desc: Coherente,
     buferes: Buferes,
@@ -189,6 +224,8 @@ pub struct ColaTx {
     fin: [u16; DESCRIPTORES],
     /// 82575: el contexto se numera por cola.
     indice_contexto: u32,
+    /// El paquete anterior se partió (errata del centinela).
+    partido: bool,
 }
 
 impl ColaTx {
@@ -199,6 +236,7 @@ impl ColaTx {
             indices: Anillo::nuevo(DESCRIPTORES),
             fin: [0; DESCRIPTORES],
             indice_contexto,
+            partido: false,
         })
     }
 
@@ -241,15 +279,27 @@ impl ColaTx {
         self.desc.escribir(base + 12, d);
     }
 
+    /// Escribe en `punta` un descriptor de 512 bytes del propio anillo (para
+    /// vaciar el I219) y devuelve el `TDT` siguiente.
+    pub fn falso(&self, punta: u32) -> u32 {
+        let n = punta as usize % DESCRIPTORES;
+        // Descriptor clásico con IFCS.
+        self.escribir(n, self.desc.bus(), 512 | (0x02 << 24), 0);
+        publicar();
+        ((n + 1) % DESCRIPTORES) as u32
+    }
+
     /// Pone la trama en el anillo. Devuelve el valor para `TDT`, o `None` si no
     /// cabe. `datos` va sin vacío y de menos de 128 KiB.
-    pub fn poner(&mut self, avanzado: bool, datos: &[u8], e: &Encargo) -> Option<u32> {
+    pub fn poner(&mut self, avanzado: bool, datos: &[u8], e: &Encargo, trocear: Trocear) -> Option<u32> {
         // La suma del descriptor clásico solo sirve con una trama de un descriptor
         // y posiciones de un byte; si no, va con contexto.
+        let centinela = trocear.centinela && (e.segmentar.is_some() || self.partido);
+        let largos = trocear.largos(datos.len(), centinela);
         let con_contexto = e.segmentar.is_some()
             || (avanzado && (e.suma.is_some() || e.vlan.is_some()))
-            || (!avanzado && e.suma.is_some_and(|(d, l, _)| d > 255 || l > 255 || datos.len() > BUFER));
-        let trozos = datos.len().div_ceil(BUFER);
+            || (!avanzado && e.suma.is_some_and(|(d, l, _)| d > 255 || l > 255 || largos.len() > 1));
+        let trozos = largos.len();
         let hacen_falta = trozos + usize::from(con_contexto);
         if trozos == 0 || hacen_falta > self.indices.libres() {
             return None;
@@ -260,7 +310,10 @@ impl ColaTx {
             self.contexto(n, avanzado, e, datos.len() as u32);
         }
         let mut ultimo = primero;
-        for (i, trozo) in datos.chunks(BUFER).enumerate() {
+        let mut inicio = 0;
+        for (i, &cuanto) in largos.iter().enumerate() {
+            let trozo = &datos[inicio..inicio + cuanto];
+            inicio += cuanto;
             let n = self.indices.tomar()?;
             ultimo = n;
             let fin = i + 1 == trozos;
@@ -326,6 +379,7 @@ impl ColaTx {
             self.escribir(n, self.buferes.bus[n], c, d);
         }
         self.fin[primero] = ultimo as u16;
+        self.partido = e.segmentar.is_some();
         publicar();
         Some(self.indices.cabeza() as u32)
     }
