@@ -99,7 +99,6 @@ const SIN_PERST_SMBUS: u32 = 1 << 5;
 // Registros del PHY de los PCH: (página, registro).
 const CV_SMB_CTRL: (u16, u8) = (769, 23);
 const ULP_CONFIG1: (u16, u8) = (779, 16);
-const HV_PM_K1: u16 = 1 << 14;
 const ULP_EMPEZAR: u16 = 1 << 0;
 /// IND, STICKY, INBAND_EXIT, WOL_HOST, RESET_TO_SMBUS, EN_ULP_LANPHYPC,
 /// DIS_CLR_STICKY y DISABLE_SMB_PERST.

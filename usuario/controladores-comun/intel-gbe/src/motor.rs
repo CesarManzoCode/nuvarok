@@ -520,6 +520,8 @@ impl<V: Variante> Motor<V> {
 
         let Motor { var, aparato, regs, como, diario, .. } = self;
         var.preparar(aparato, regs, *como, diario)?;
+        // El módulo SFP puede haber cambiado las velocidades posibles.
+        self.rasgos.velocidades = self.var.rasgos().velocidades;
         self.programar_interrupciones();
         if let Err(f) = self.var.marco(&self.regs, self.mtu) {
             self.diario.avisar(format!("ajustar el chip a MTU {}: {}", self.mtu, f));
