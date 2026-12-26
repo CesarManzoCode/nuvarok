@@ -57,6 +57,10 @@ impl ErrorSae {
     }
 }
 
+fn lista_de(grupos: &[u16]) -> Vec<u8> {
+    grupos.iter().flat_map(|g| g.to_le_bytes()).collect()
+}
+
 fn curva_de(grupo: u16) -> Option<Curva> {
     match grupo {
         19 => Some(Curva::P256),
@@ -160,6 +164,8 @@ pub struct Sae {
     akm: Akm,
     identificador: Option<Vec<u8>>,
     rechazados: Vec<u16>,
+    /// Si la dirección propia es la mayor: ordena las dos listas de rechazados.
+    mayor: bool,
     ficha: Vec<u8>,
     pwe: Vec<u8>,
     azar: Vec<u8>,
@@ -198,6 +204,7 @@ impl Sae {
             akm: d.akm,
             identificador: d.identificador.filter(|_| d.h2e).map(<[u8]>::to_vec),
             rechazados: d.rechazados.clone(),
+            mayor: d.propia > d.otra,
             ficha: Vec::new(),
             pwe,
             azar,
@@ -267,16 +274,12 @@ impl Sae {
             crate::poner_extendido(&mut c, ext::IDENTIFICADOR, id);
         }
         if self.h2e && !self.rechazados.is_empty() {
-            crate::poner_extendido(&mut c, ext::RECHAZADOS, &self.lista_rechazados());
+            crate::poner_extendido(&mut c, ext::RECHAZADOS, &lista_de(&self.rechazados));
         }
         if self.h2e && !self.ficha.is_empty() {
             crate::poner_extendido(&mut c, ext::FICHA, &self.ficha);
         }
         c
-    }
-
-    fn lista_rechazados(&self) -> Vec<u8> {
-        self.rechazados.iter().flat_map(|g| g.to_le_bytes()).collect()
     }
 
     /// Atiende el primer mensaje del otro, ya sin la ficha si la traía.
@@ -289,9 +292,8 @@ impl Sae {
         if !self.g.es_escalar(p.escalar) || !self.g.es_punto(p.elemento) || (p.escalar == self.escalar && p.elemento == self.elemento) {
             return Err(ErrorSae::Invalido);
         }
-        if self.rechazados.is_empty() {
-            self.rechazados = p.rechazados.clone();
-        }
+        let (mios, suyos) = (lista_de(&self.rechazados), lista_de(&p.rechazados));
+        let rechazados = if self.mayor { [mios, suyos].concat() } else { [suyos, mios].concat() };
         let (g, l) = (&self.g, self.g.largo());
         // K = azar · (escalar_otro · PWE + elemento_otro)
         let mut k = g
@@ -300,7 +302,7 @@ impl Sae {
             .and_then(|q| g.multiplicar(&self.azar, &q))
             .ok_or(ErrorSae::Invalido)?;
         let h = if self.h2e { hash_de(self.grupo) } else { Hash::Sha256 };
-        let sal = if self.h2e && !self.rechazados.is_empty() { self.lista_rechazados() } else { vec![0; h.largo()] };
+        let sal = if self.h2e && !rechazados.is_empty() { rechazados } else { vec![0; h.largo()] };
         let mut semilla = h.hmac(&sal, &[&k[..l]]);
         let suma = g.sumar_escalares(&self.escalar, p.escalar).ok_or(ErrorSae::Invalido)?;
         let largo_pmk = if matches!(self.akm, Akm::SaeExt | Akm::FtSaeExt) { h.largo() } else { 32 };
