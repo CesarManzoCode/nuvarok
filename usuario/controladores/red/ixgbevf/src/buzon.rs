@@ -37,6 +37,12 @@ impl Buzon {
         x | self.vistos
     }
 
+    /// Escribe el control sin perder los avisos que la lectura borra.
+    fn escribir(&mut self, r: &Registros, quitar: u32, poner: u32) {
+        let x = self.leer(r);
+        r.escribir32(BUZON, x & !BORRAN_AL_LEER & !quitar | poner);
+    }
+
     /// `true` si desde la última vez llegó alguno de `bits`, y lo olvida.
     pub fn visto(&mut self, r: &Registros, bits: u32) -> bool {
         let hay = self.leer(r) & bits != 0;
@@ -50,8 +56,8 @@ impl Buzon {
         let n = orden.len().min(16);
         let tipo = orden.first().copied().unwrap_or(0) & 0xffff;
         if !espera::hasta(1_000_000, || {
-            r.cambiar32(BUZON, 0, PROPIO);
-            r.leer32(BUZON) & PROPIO != 0
+            self.escribir(r, 0, PROPIO);
+            self.leer(r) & PROPIO != 0
         }) {
             return Err(Fallo::plazo("tomar el buzón de la función física"));
         }
@@ -60,9 +66,9 @@ impl Buzon {
         for (i, x) in orden.iter().take(n).enumerate() {
             r.escribir32(MEMORIA + i * 4, *x);
         }
-        r.cambiar32(BUZON, BORRAN_AL_LEER, PEDIR);
+        self.escribir(r, 0, PEDIR);
         let acusado = espera::hasta(1_000_000, || self.visto(r, ACUSE));
-        r.cambiar32(BUZON, PROPIO, 0);
+        self.escribir(r, PROPIO, 0);
         if !acusado {
             return Err(Fallo::plazo(&format!("que la función física acuse la orden {tipo:#x}")));
         }
@@ -74,7 +80,7 @@ impl Buzon {
             for (i, x) in resp.iter_mut().take(n).enumerate() {
                 *x = r.leer32(MEMORIA + i * 4);
             }
-            r.cambiar32(BUZON, BORRAN_AL_LEER, ACUSAR);
+            self.escribir(r, 0, ACUSAR);
             // Puede llegar antes un aviso suelto de la función física.
             if resp[0] & 0xffff == tipo {
                 orden[..n].copy_from_slice(&resp[..n]);

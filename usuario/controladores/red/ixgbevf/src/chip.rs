@@ -261,7 +261,7 @@ impl Chip for Funcion {
             r.escribir32(tx(q, 0x08), a.entradas() * 16);
             r.escribir32(tx(q, 0x10), 0);
             r.escribir32(tx(q, 0x18), 0);
-            r.escribir32(tx(q, 0x28), ENCENDIDA | 32 | 1 << 8);
+            r.escribir32(tx(q, 0x28), ENCENDIDA | 32);
             if !espera::hasta(10_000, || r.leer32(tx(q, 0x28)) & ENCENDIDA != 0) {
                 return Err(Fallo::plazo(&format!("habilitar la cola de envío {q}")));
             }
@@ -304,7 +304,8 @@ impl Chip for Funcion {
             r.cambiar32(registro, 0xff << base | 0xff << (base + 8), v << base | v << (base + 8));
         }
         for v in 0..a.vectores.min(3) {
-            r.escribir32(0x820 + v as usize * 4, 31 << 3);
+            // Pasos de 2,048 µs en los bits 3 a 11; el bit 31 no toca el contador.
+            r.escribir32(0x820 + v as usize * 4, 31 << 3 | 0x8000_0000);
         }
         r.escribir32(EICR, 7);
         r.escribir32(EIMS, (1u32 << a.vectores.min(3)) - 1);

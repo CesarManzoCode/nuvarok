@@ -655,7 +655,7 @@ impl Enlace {
                 2 => 1_000,
                 1 if rara && self.gen_ == Generacion::X550 => 5_000,
                 1 => 100,
-                _ if self.gen_ == Generacion::X550emA => 10,
+                _ if matches!(self.id, 0x15e4 | 0x15e5) => 10,
                 _ => 0,
             }
         };

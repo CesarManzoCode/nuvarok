@@ -67,6 +67,12 @@ const VLNCTRL_VFE: u32 = 0x4000_0000;
 const VLNCTRL_VME: u32 = 0x8000_0000;
 const EICR_LSC: u32 = 0x0010_0000;
 const EICR_ECC: u32 = 0x1000_0000;
+/// EEC del X553; los demás lo tienen en [`EEC`].
+const EEC_X550EM_A: usize = 0x15ff8;
+/// MSI-X, soportar la PBA, que leer las causas no borre las demás y EIAM.
+const GPIE_MSIX: u32 = 0x10 | 0x20 | 0x4000_0000 | 0x8000_0000;
+/// EITR: no tocar el contador al escribir el intervalo.
+const EITR_CNT_WDIS: u32 = 0x8000_0000;
 
 /// La generación del MAC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -197,8 +203,9 @@ impl Ixgbe {
             espera::pausa_ms(50);
         }
         r.escribir32(EIMC, u32::MAX);
-        if !espera::hasta(1_000_000, || r.leer32(EEC) & EEC_ARD != 0) {
-            diario.avisar(format!("la lectura automática de la NVM no termina (EEC {:#010x})", r.leer32(EEC)));
+        let eec = if self.gen_ == Generacion::X550emA { EEC_X550EM_A } else { EEC };
+        if !espera::hasta(1_000_000, || r.leer32(eec) & EEC_ARD != 0) {
+            diario.avisar(format!("la lectura automática de la NVM no termina (EEC {:#010x})", r.leer32(eec)));
         }
         if self.gen_ != Generacion::E82598 && !espera::hasta(1_000_000, || r.leer32(RDRXCTL) & RDRXCTL_DMAIDONE != 0) {
             diario.avisar(format!("el DMA no terminó de iniciarse (RDRXCTL {:#010x})", r.leer32(RDRXCTL)));
@@ -303,8 +310,9 @@ impl Ixgbe {
             r.escribir32(tx(q, 0x08), a.entradas() * 16);
             r.escribir32(tx(q, 0x10), 0);
             r.escribir32(tx(q, 0x18), 0);
-            // PTHRESH 32, HTHRESH 1: escribe el estado en cuanto se pide.
-            r.escribir32(tx(q, 0x28), QDCTL_ENABLE | 32 | 1 << 8);
+            // PTHRESH 32 y HTHRESH y WTHRESH en cero: escribe el estado en
+            // cuanto se pide.
+            r.escribir32(tx(q, 0x28), QDCTL_ENABLE | 32);
             if !espera::hasta(10_000, || r.leer32(tx(q, 0x28)) & QDCTL_ENABLE != 0) {
                 return Err(Fallo::plazo(&format!("habilitar la cola de envío {q} (TXDCTL {:#010x})", r.leer32(tx(q, 0x28)))));
             }
@@ -412,7 +420,7 @@ impl Ixgbe {
         let msix = a.vectores > 1;
         let r = &self.regs;
         // MSI-X: modo MSI-X y PBA; sin él, todo al registro de causas.
-        r.escribir32(GPIE, if msix { 0x10 | 0x8000_0000 | 0x4000_0000 } else { 0 });
+        r.escribir32(GPIE, if msix { GPIE_MSIX } else { 0 });
         for q in 0..a.colas() {
             let v = a.vector(q);
             self.ivar(q, false, v);
@@ -420,8 +428,10 @@ impl Ixgbe {
         }
         self.ivar_otros();
         for v in 0..a.vectores.min(8) {
-            // Unos 64 µs entre interrupciones de un mismo vector.
-            r.escribir32(0x0820 + v as usize * 4, 31 << 3);
+            // EITR cuenta en pasos de 2,048 µs en los bits 3 a 11: unos
+            // 64 µs entre interrupciones de un mismo vector.
+            let wdis = if self.gen_ == Generacion::E82598 { 0 } else { EITR_CNT_WDIS };
+            r.escribir32(0x0820 + v as usize * 4, 31 << 3 | wdis);
         }
         let colas = if msix { ((1u32 << a.vectores.min(16)) - 1) & !1 } else { 1 };
         r.escribir32(EIAC, if msix { colas } else { 0 });
