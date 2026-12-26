@@ -125,7 +125,7 @@ impl Transporte {
                     let id = d.get(1).copied().unwrap_or(0);
                     let detalle: Vec<String> = campos.iter().zip(&d).map(|(c, n)| format!("{} {:#x}", c, n)).collect();
                     v.push(format!("{}: {:#010x}, {}; {}", quien, id, nombre_error(id), detalle.join(", ")));
-                    if id & 0x0fff_ffff == 0x0100_70ed {
+                    if id & 0x0fff_ffff == 0x0010_070d {
                         v.push(String::from("faltan los datos de la plataforma: el archivo .pnvm de este chip"));
                     }
                 }
