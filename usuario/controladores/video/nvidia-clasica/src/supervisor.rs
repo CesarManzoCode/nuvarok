@@ -89,7 +89,8 @@ pub fn paso(
     for h in recursos.cabezas().filter(|&h| h < 4) {
         pedidos[usize::from(h)] = motor::pedido(s.regs, generacion, h);
     }
-    let cabezas = || (0..4u8).filter(|&h| recursos.cabezas & (1 << h) != 0);
+    let presentes = recursos.cabezas;
+    let cabezas = move || (0..4u8).filter(move |&h| presentes & (1 << h) != 0);
     if pendiente & 1 != 0 {
         for h in cabezas() {
             let i = usize::from(h);
