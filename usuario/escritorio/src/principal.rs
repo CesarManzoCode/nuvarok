@@ -31,7 +31,8 @@ use crate::cursor::{self, Forma, LADO};
 use crate::dano::Danos;
 use crate::estilo::{Estilo, Parte};
 use crate::gestor::{Boton, Contenido, Gestor, Item, Medidas, Zona, lado};
-use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu};
+use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu, Senal};
+use crate::indicador_wifi::{Indicador, Novedad};
 use crate::pantalla::Pantalla;
 
 const CLAVE_USB: u64 = 1;
@@ -43,6 +44,7 @@ const CLAVE_ANCLA: u64 = 5;
 /// Lugar en el canal de una ventana con sucesos pendientes: solo despierta.
 const CLAVE_SUCESOS: u64 = 6;
 const CLAVE_LINUX: u64 = 7;
+const CLAVE_WIFI: u64 = 8;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 /// Lugar en una terminal con algo pendiente: solo despierta.
 const CLAVE_ESCRIBIR: u64 = 0x80_0000;
@@ -167,7 +169,8 @@ struct Escritorio {
     items: Vec<Item>,
     barra: Barra,
     /// Con qué se armó la barra, para no rehacerla en cada cuadro.
-    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool)>,
+    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool, Option<Senal>)>,
+    wifi: Indicador,
     menu: Option<(CualMenu, Menu)>,
     avisos: Avisos,
     puntero: (i32, i32),
@@ -721,7 +724,7 @@ impl Escritorio {
         let entrada = |texto: &str, accion| Entrada { texto: String::from(texto), accion };
         let (titulo, entradas, filtrable) = match cual {
             CualMenu::Lanzador => {
-                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor")]
+                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor"), ("Redes Wi-Fi", "wifi")]
                     .iter()
                     .map(|(t, n)| entrada(t, Accion::Abrir(String::from(*n))))
                     .collect();
@@ -1111,6 +1114,7 @@ impl Escritorio {
                 Some(Clic::Espacio(n)) => self.ejecutar(s, Accion::Espacio(n)),
                 Some(Clic::Lanzador) => self.abrir_menu(CualMenu::Lanzador),
                 Some(Clic::Menu) => self.abrir_menu(CualMenu::Salida),
+                Some(Clic::Wifi) => self.abrir(s, "wifi"),
                 None => {}
             }
             return;
@@ -1310,12 +1314,15 @@ impl Escritorio {
         if self
             .barra_de
             .as_ref()
-            .is_some_and(|b| b.0 == actual && b.1 == ocupados && b.2 == titulo && b.3 == uso && b.4 == hora && b.5 == rect && b.6 == self.levantado)
+            .is_some_and(|b| {
+                (b.0, b.1, b.3, b.4, b.5, b.6, b.7) == (actual, ocupados, uso, hora, rect, self.levantado, self.wifi.senal()) && b.2 == titulo
+            })
         {
             return;
         }
-        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado });
-        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado));
+        let wifi = self.wifi.senal();
+        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado, wifi });
+        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado, wifi));
         if nueva != self.barra {
             self.danos.agregar(self.barra.rect);
             self.danos.agregar(nueva.rect);
@@ -1393,6 +1400,21 @@ impl Escritorio {
                 self.uso = None;
                 self.proximo_estado = u64::MAX;
             }
+        }
+    }
+
+    fn mirar_wifi(&mut self, s: &mut Servidor, momento: u64) {
+        if self.barra.rect.vacio() {
+            return;
+        }
+        match self.wifi.mirar(&self.sesion, momento) {
+            Novedad::Nada => {}
+            Novedad::Esperar => {
+                if let Some(c) = self.wifi.canal() {
+                    despertar_con(s, c, CLAVE_WIFI);
+                }
+            }
+            Novedad::Avisar(texto) => self.aviso("Wi-Fi", &texto),
         }
     }
 
@@ -1929,6 +1951,7 @@ impl Atender for Escritorio {
         self.contar_cambios();
         self.pedir_estado(s, momento);
         self.mirar_ancla(s, momento);
+        self.mirar_wifi(s, momento);
         self.recibir_aplicaciones(s);
         self.rehacer_barra();
         self.mover_puntero();
@@ -1995,6 +2018,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         items: Vec::with_capacity(MAXIMO_VENTANAS),
         barra: Barra::default(),
         barra_de: None,
+        wifi: Indicador::default(),
         menu: None,
         avisos: Avisos::default(),
         puntero: (ancho / 2, alto / 2),

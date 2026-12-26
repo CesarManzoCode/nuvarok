@@ -18,6 +18,7 @@ pub mod mosaico;
 pub mod paneles;
 pub mod pantalla;
 pub mod principal;
+pub mod indicador_wifi;
 
 pub use dibujo;
 pub use entorno;
