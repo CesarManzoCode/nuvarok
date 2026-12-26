@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use controlador::avisos::Avisos;
-use controlador::buses::usb::{AparatoUsb, Pedido, Transferencia, tipo};
+use controlador::buses::usb::{AparatoUsb, Interfaz, Pedido, Punto, TipoPunto, Transferencia, tipo};
 use controlador::{Causa, Fallo};
 use nv::sinc::{Condvar, GuardaMutex, Mutex};
 use nv::tiempo::{Duracion, plazo_en};
@@ -24,6 +24,26 @@ pub const PLAZO_CONTROL_MS: u32 = 1000;
 const MAX_GUARDADOS: usize = 256 * 1024;
 /// Terminadas de salida que nadie espera ya.
 const MAX_HUERFANAS: usize = 32;
+
+/// Los puntos bulk de entrada y de salida de una interfaz.
+pub fn bulk(i: &Interfaz) -> Result<(Punto, Punto), Fallo> {
+    match (i.punto(TipoPunto::Bulk, true), i.punto(TipoPunto::Bulk, false)) {
+        (Some(e), Some(s)) => Ok((*e, *s)),
+        _ => Err(Fallo::protocolo(format!("la interfaz {} no tiene un punto bulk de cada sentido", i.numero))),
+    }
+}
+
+/// La interfaz que eligió la regla, con su número comprobado.
+pub fn primera(aparato: &dyn AparatoUsb) -> Result<Interfaz, Fallo> {
+    aparato.interfaces().into_iter().next().ok_or_else(|| Fallo::protocolo("el aparato USB llegó sin interfaces"))
+}
+
+/// Cuántos bytes pedir por transferencia: el mayor múltiplo del paquete del
+/// punto que no pasa de `tope`.
+pub fn largo_de_lectura(p: &Punto, tope: usize) -> usize {
+    let paquete = usize::from(p.paquete_maximo).max(8);
+    (tope / paquete).max(1) * paquete
+}
 
 /// El aparato USB de un controlador, compartido entre sus hilos.
 pub struct Usb {
