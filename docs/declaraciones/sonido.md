@@ -35,10 +35,12 @@ programa `sonido.elf` del paquete de arranque). Es la pieza de sonido de
 da el núcleo ([D-021](../decisiones/D-021.md), [D-029](../decisiones/D-029.md)) y
 el [administrador](administrador.md). No conoce ningún aparato: cada fuente de
 sonido es un módulo de la familia `sonido` ([controlador](controlador.md),
-[D-061](../decisiones/D-061.md)). Hoy hay uno,
+[D-061](../decisiones/D-061.md)). Hay los de
 [ctl-sonido-hda](ctl-sonido-hda.md) (HD Audio), con el códec genérico de
-[codec-hda](codec-hda.md). No usa llamadas nuevas. Investigación:
-[I-029](../investigacion/externa/I-029.md), [I-074](../investigacion/externa/I-074.md).
+[codec-hda](codec-hda.md), el de [USB Audio](ctl-sonido-usb-audio.md) y los de
+MIDI ([USB](ctl-sonido-usb-midi.md) y [serie](ctl-sonido-midi-serie.md)). No usa llamadas nuevas. Investigación:
+[I-029](../investigacion/externa/I-029.md), [I-074](../investigacion/externa/I-074.md),
+[I-113](../investigacion/externa/I-113.md).
 
 Máquina de César: AMD Ryzen HD Audio (`1022:15e3`, códec analógico Realtek de
 la ASUS PRIME A320M-K) y audio HDMI/DP de la gráfica integrada (`1002:1637`).
@@ -162,8 +164,12 @@ cada 2 s, hasta 30 veces.
 ### MIDI (`midi.rs`)
 Los puertos que declare cada tarjeta; los bytes pasan tal cual. Varias
 conexiones pueden abrir el mismo puerto; cada una recibe todo lo que llegue
-(hasta 4 KiB sin leer; lo más viejo se pierde). Ninguna tarjeta escrita declara
-puertos todavía.
+(hasta 4 KiB sin leer; lo más viejo se pierde). Los declaran
+[ctl-sonido-usb-midi](ctl-sonido-usb-midi.md),
+[ctl-sonido-usb-audio](ctl-sonido-usb-audio.md) y
+[ctl-sonido-midi-serie](ctl-sonido-midi-serie.md). Un puerto con `ump` en
+`PuertoMidiInfo` no pasa bytes MIDI 1.0 sino paquetes UMP (MIDI 2.0): palabras de
+32 bits, el byte bajo primero.
 
 ### Audio HDMI/DP
 Lo del códec está en [codec-hda](codec-hda.md).
@@ -255,7 +261,8 @@ puertos MIDI, el registro de energía y cada `FALLO`.
 `volumen_entrada`, `abrir` → `Flujo` (con `escribir`, `escribir_todo`,
 `volumen`, `posicion`, `pedir_vaciado`, `vaciar`, `cerrar`), `abrir_captura` →
 `Captura` (con `leer`, `cerrar`); los dos se cierran al soltarlos;
-`puertos_midi`, `abrir_midi`, `escribir_midi`, `leer_midi`, `cerrar_midi`;
+`puertos_midi`, `abrir_midi`, `escribir_midi`, `escribir_midi_todo` (insiste
+hasta 2 s), `leer_midi`, `cerrar_midi`;
 `suscribir` →
 `Suscripcion`, `conectar`, `energia`, `en_canal`; `tono` genera un tono
 senoidal en el formato pedido.
@@ -337,7 +344,7 @@ declaración `ctl-sonido-<nombre>.md`.
   manejador, el servicio corre en el [anfitrion](anfitrion.md) con él.
 
 ### Lo que falta
-- **DSP de Intel (SOF) y AMD (ACP), códecs por I²C, SPI o SoundWire, USB Audio y
+- **DSP de Intel (SOF) y AMD (ACP), códecs por I²C, SPI o SoundWire y
   Bluetooth**: el servicio los toma y los une, sin ningún módulo escrito. Sin
   módulo, un aparato PCI de clase 0x0403 queda como «el catálogo no tiene
   controlador de sonido para él»; los demás no se ven.
@@ -345,7 +352,7 @@ declaración `ctl-sonido-<nombre>.md`.
   para uno publicado en el administrador.
 - **Aparato con dos candidatos de familias distintas**: el gestor solo toma el
   que tiene `sonido` como primero.
-- **MIDI**: protocolo y trait, sin ninguna tarjeta que declare puertos.
+- **USB Audio y MIDI**: escritos, sin probar con aparatos reales.
 - **Códecs de fabricante y arreglos por modelo**: ninguno todavía; todos usan el
   genérico sin arreglos.
 - **Ahorro de energía del controlador**: contesta que no está soportado; apagar

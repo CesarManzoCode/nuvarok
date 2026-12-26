@@ -252,7 +252,7 @@ impl Tarjeta {
     }
 
     /// La fuente de reloj de una alternativa (2.0 y 3.0).
-    fn reloj(&self, alt: &Alt) -> Option<(u8, u32, u32)> {
+    fn reloj(&self, alt: &Alt) -> Option<(u16, u32, u32)> {
         if self.version == Version::V1 {
             return None;
         }
