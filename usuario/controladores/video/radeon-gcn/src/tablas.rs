@@ -11,6 +11,7 @@ use controlador::fallo::Fallo;
 
 const FIRMWARE_INFO: usize = 4;
 const LCD_INFO: usize = 6;
+const GPIO_I2C: usize = 10;
 const GPIO_PIN_LUT: usize = 12;
 const OBJECT_HEADER: usize = 22;
 
@@ -19,6 +20,9 @@ const OBJETO_CODIFICADOR: u16 = 2;
 /// Registros que cuelgan de un conector.
 const REGISTRO_I2C: u8 = 1;
 const REGISTRO_HPD: u8 = 2;
+/// De los codificadores: lo que admite su enlace.
+const REGISTRO_CAPACIDAD: u8 = 20;
+const CAPACIDAD_HBR2: u16 = 0x0002;
 const REGISTRO_ULTIMO: u8 = 22;
 
 /// El panel fijo se maneja por `UNIPHY`; el control del brillo es de la gráfica.
@@ -59,8 +63,8 @@ pub struct Camino {
     pub linea_i2c: Option<u8>,
     /// La pata de enchufe, de 0 a 5.
     pub hpd: Option<u8>,
-    /// Con qué nivel de la pata hay algo enchufado.
-    pub hpd_activo_alto: bool,
+    /// La placa admite DisplayPort a 5,4 Gb/s por carril en este codificador.
+    pub hbr2: bool,
 }
 
 /// Los codificadores de la gráfica que se saben manejar.
@@ -143,6 +147,77 @@ fn tipo_de_conector(id: u8) -> Option<(TipoConector, bool)> {
     })
 }
 
+/// Un registro y el bit de una pata.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pata {
+    pub registro: u32,
+    pub bit: u32,
+}
+
+/// Las dos líneas de un bus I²C manejadas como patas sueltas: `mascara` las
+/// toma del hardware, `salida` las hace salidas (que tiran a cero), `entrada`
+/// las lee y `valor` es lo que ponen cuando salen.
+#[derive(Clone, Copy, Debug)]
+pub struct LineaI2c {
+    /// El identificador con el que la nombran los conectores.
+    pub id: u8,
+    /// La mueve también un motor de I²C, que hay que apartar.
+    pub con_motor: bool,
+    pub reloj: [Pata; 4],
+    pub datos: [Pata; 4],
+}
+
+/// Lugar de cada registro dentro de `LineaI2c::reloj` y `datos`.
+pub const MASCARA: usize = 0;
+pub const SALIDA: usize = 1;
+pub const ENTRADA: usize = 2;
+pub const VALOR: usize = 3;
+
+/// Las líneas I²C de la placa (`GPIO_I2C_Info`).
+pub fn lineas_i2c(atom: &Atom) -> Result<Vec<LineaI2c>, Fallo> {
+    let (bytes, ..) = tabla(atom, GPIO_I2C, "GPIO_I2C_Info")?;
+    let mut salida = Vec::new();
+    for e in bytes.get(4..).unwrap_or(&[]).chunks_exact(27) {
+        let registro = |n: usize| u32::from(u16::from_le_bytes([e[2 * n], e[2 * n + 1]]));
+        let bit = |n: usize| 1u32.checked_shl(u32::from(e[17 + n])).unwrap_or(0);
+        // En la tabla van, para reloj y datos: máscara, salida, entrada y valor.
+        let linea = LineaI2c {
+            id: e[16],
+            con_motor: e[16] & 0x80 != 0,
+            reloj: core::array::from_fn(|n| Pata { registro: registro(n), bit: bit(n) }),
+            datos: core::array::from_fn(|n| Pata { registro: registro(4 + n), bit: bit(4 + n) }),
+        };
+        if linea.reloj[MASCARA].registro != 0 {
+            salida.push(linea);
+        }
+    }
+    Ok(salida)
+}
+
+/// Los registros (tipo y posición) que cuelgan de `objeto` en la tabla de
+/// objetos que empieza en `en`. Van seguidos hasta uno de tamaño cero o de tipo
+/// desconocido.
+fn registros(t: &Imagen<'_>, en: usize, objeto: u16) -> Vec<(u8, usize)> {
+    let mut salida = Vec::new();
+    for n in 0..usize::from(t.u8(en).unwrap_or(0)) {
+        let entrada = en + 4 + 8 * n;
+        if t.u16(entrada).ok() != Some(objeto) {
+            continue;
+        }
+        let Ok(mut registro) = t.u16(entrada + 4).map(usize::from) else { break };
+        for _ in 0..32 {
+            let (Ok(clase), Ok(tam)) = (t.u8(registro), t.u8(registro + 1)) else { break };
+            if tam == 0 || clase == 0 || clase > REGISTRO_ULTIMO {
+                break;
+            }
+            salida.push((clase, registro));
+            registro += usize::from(tam);
+        }
+        break;
+    }
+    salida
+}
+
 /// Los conectores de la placa. `registro_hpd` es el número de `DC_GPIO_HPD_A`.
 pub fn caminos(atom: &Atom, registro_hpd: u32) -> Result<Vec<Camino>, Fallo> {
     let (bytes, formato, contenido) = tabla(atom, OBJECT_HEADER, "Object_Header")?;
@@ -154,6 +229,7 @@ pub fn caminos(atom: &Atom, registro_hpd: u32) -> Result<Vec<Camino>, Fallo> {
     let u16_en = |en: usize| t.u16(en).map_err(fallo);
     let soportados = u16_en(4)?;
     let conectores = usize::from(u16_en(6)?);
+    let codificadores = usize::from(u16_en(10)?);
     let caminos = usize::from(u16_en(14)?);
 
     let mut salida = Vec::new();
@@ -180,12 +256,13 @@ pub fn caminos(atom: &Atom, registro_hpd: u32) -> Result<Vec<Camino>, Fallo> {
         for n in 0..(largo - 8) / 2 {
             let id = u16_en(en + 8 + 2 * n)?;
             if id >> 12 & 7 == OBJETO_CODIFICADOR {
-                codificador = Some((id as u8, id >> 8 & 7 == 2));
+                codificador = Some(id);
                 break;
             }
         }
         en = siguiente;
-        let Some((codificador, enlace_b)) = codificador else { continue };
+        let Some(id_codificador) = codificador else { continue };
+        let (codificador, enlace_b) = (id_codificador as u8, id_codificador >> 8 & 7 == 2);
 
         let mut camino = Camino {
             objeto,
@@ -195,31 +272,19 @@ pub fn caminos(atom: &Atom, registro_hpd: u32) -> Result<Vec<Camino>, Fallo> {
             enlace_b,
             linea_i2c: None,
             hpd: None,
-            hpd_activo_alto: true,
+            hbr2: false,
         };
-        for n in 0..usize::from(u8_en(conectores)?) {
-            let entrada = conectores + 4 + 8 * n;
-            if u16_en(entrada)? != objeto {
-                continue;
+        for (clase, registro) in registros(&t, conectores, objeto) {
+            match clase {
+                REGISTRO_I2C => camino.linea_i2c = Some(u8_en(registro + 2)?),
+                REGISTRO_HPD => camino.hpd = pata_hpd(atom, u8_en(registro + 2)?, registro_hpd),
+                _ => {}
             }
-            let mut registro = usize::from(u16_en(entrada + 4)?);
-            // Los registros van seguidos hasta uno de tamaño cero o de tipo desconocido.
-            for _ in 0..32 {
-                let (Ok(clase), Ok(tam)) = (t.u8(registro), t.u8(registro + 1)) else { break };
-                if tam == 0 || clase == 0 || clase > REGISTRO_ULTIMO {
-                    break;
-                }
-                match clase {
-                    REGISTRO_I2C => camino.linea_i2c = Some(u8_en(registro + 2)?),
-                    REGISTRO_HPD => {
-                        camino.hpd = pata_hpd(atom, u8_en(registro + 2)?, registro_hpd);
-                        camino.hpd_activo_alto = u8_en(registro + 3)? != 0;
-                    }
-                    _ => {}
-                }
-                registro += usize::from(tam);
+        }
+        for (clase, registro) in registros(&t, codificadores, id_codificador) {
+            if clase == REGISTRO_CAPACIDAD {
+                camino.hbr2 = u16_en(registro + 2)? & CAPACIDAD_HBR2 != 0;
             }
-            break;
         }
         salida.push(camino);
     }
