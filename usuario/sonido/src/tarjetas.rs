@@ -350,9 +350,11 @@ impl Servicio {
         if !self.conocidos.iter().any(|c| c.gid == id) {
             return;
         }
-        match &*controlador {
-            Componente::Tarjeta(_) => self.poner_tarjeta(id, controlador),
-            Componente::Codec(_) => self.unir_suelto(Suelto { gid: id, controlador }),
+        let es_tarjeta = matches!(&*controlador, Componente::Tarjeta(_));
+        if es_tarjeta {
+            self.poner_tarjeta(id, controlador);
+        } else {
+            self.unir_suelto(Suelto { gid: id, controlador });
         }
     }
 
