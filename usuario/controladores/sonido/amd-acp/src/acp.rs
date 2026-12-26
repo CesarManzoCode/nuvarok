@@ -1,6 +1,7 @@
 //! El bloque entero: encendido, reinicio, apagado y los registros.
 
 use alloc::format;
+use alloc::sync::Arc;
 
 use biblioteca::Aparato;
 use controlador::pci::{Capacidades, Registros};
@@ -15,7 +16,7 @@ const PLAZO_US: u64 = 20_000;
 const BAR_MINIMO: usize = 0x1_1000;
 
 pub struct Acp {
-    pub regs: Registros,
+    pub regs: Arc<Registros>,
     aparato: Aparato,
     pub chip: Chip,
     pub encendido: bool,
@@ -31,7 +32,7 @@ impl Acp {
             })
         })?;
         Capacidades::de(&aparato).despertar().con("poner el ACP en D0")?;
-        let regs = Registros::bar(&aparato, 0, BAR_MINIMO)?;
+        let regs = Arc::new(Registros::bar(&aparato, 0, BAR_MINIMO)?);
         Ok(Acp { regs, aparato, chip, encendido: false })
     }
 

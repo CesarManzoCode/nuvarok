@@ -16,6 +16,7 @@ mod chip;
 mod codecs;
 mod enlace;
 mod registros;
+mod sdw;
 mod tarjeta;
 
 use alloc::boxed::Box;

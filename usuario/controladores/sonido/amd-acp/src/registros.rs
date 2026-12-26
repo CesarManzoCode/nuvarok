@@ -5,6 +5,12 @@
 pub const ATU_PAGINA_GRUPO_1: usize = 0x0c00;
 pub const ATU_BASE_GRUPO_1: usize = 0x0c04;
 pub const ATU_CTRL: usize = 0x0c40;
+/// El grupo de SoundWire: su tabla empieza `SDW_TABLA` bytes dentro de la de
+/// los demás y se ve en otra ventana.
+pub const ATU_PAGINA_GRUPO_2: usize = 0x0c0c;
+pub const ATU_BASE_GRUPO_2: usize = 0x0c08;
+pub const SDW_TABLA: usize = 0x400;
+pub const VENTANA_DMA_2: u32 = 0x0480_0000;
 /// Páginas de 4 KiB en `ATU_PAGINA_GRUPO_*`.
 pub const ATU_PAGINAS_4K: u32 = 0x2;
 /// La base de un grupo y la mitad alta de cada entrada llevan este bit.

@@ -17,6 +17,7 @@ use controlador::{Causa, Fallo, espera};
 use crate::acp::Acp;
 use crate::enlace::{self, Instancia};
 use crate::registros::*;
+use crate::sdw;
 
 /// Bytes junto a la posición del DMA que no se tocan (su FIFO).
 const GUARDA: u64 = 512;
@@ -30,14 +31,27 @@ const MARCA: u32 = 0x2000;
 const RAFAGA: u32 = 0x40;
 const FIFO: u32 = 0x100;
 const PLAZO_PDM_US: u64 = 100_000;
+const PLAZO_DMA_US: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Camino {
     Pdm,
     I2s(Instancia),
+    /// Un puerto de datos de un maestro SoundWire.
+    Sdw { instancia: u8, puerto: u8 },
 }
 
 impl Camino {
+    /// El bloque de registros de su DMA. Dos caminos con el mismo no pueden
+    /// andar a la vez.
+    pub fn bloque(self, chip: &crate::chip::Chip, sentido: Sentido) -> Option<usize> {
+        match self {
+            Camino::Pdm => None,
+            Camino::I2s(i) => Some(i.dma(chip, sentido)),
+            Camino::Sdw { instancia, puerto } => Some(sdw::dma(chip, instancia, puerto)),
+        }
+    }
+
     /// La tabla de cada uno, sin que se pisen entre sí ni con las FIFO.
     fn ranura(self, sentido: Sentido) -> usize {
         let entrada = usize::from(sentido == Sentido::Entrada);
@@ -46,6 +60,8 @@ impl Camino {
             Camino::I2s(Instancia::Sp) => 1 + entrada,
             Camino::I2s(Instancia::Bt) => 3 + entrada,
             Camino::I2s(Instancia::Hs) => 5 + entrada,
+            // SoundWire tiene su propio grupo (`sdw::tabla`).
+            Camino::Sdw { .. } => 0,
         }
     }
 }
@@ -108,15 +124,25 @@ impl Anillo {
                 let base = i.dma(&acp.chip, self.sentido);
                 acp.posicion(base + DMA_POS_ALTA, base + DMA_POS_BAJA)
             }
+            Camino::Sdw { instancia, puerto } => {
+                let base = sdw::dma(&acp.chip, instancia, puerto);
+                acp.posicion(base + DMA_POS_ALTA, base + DMA_POS_BAJA)
+            }
         }
     }
 
     /// La tabla de páginas, el anillo y el enlace. No echa a andar nada.
     fn programar(&self, acp: &Acp) -> Result<(), Fallo> {
         let r = &acp.regs;
-        let (tabla, ventana) = acp.chip.tabla(self.camino.ranura(self.sentido));
-        r.escribir32(ATU_BASE_GRUPO_1, acp.chip.sram | ATU_VALIDA);
-        r.escribir32(ATU_PAGINA_GRUPO_1, ATU_PAGINAS_4K);
+        let (tabla, ventana) = if let Camino::Sdw { instancia, puerto } = self.camino {
+            r.escribir32(ATU_BASE_GRUPO_2, (acp.chip.sram + SDW_TABLA as u32) | ATU_VALIDA);
+            r.escribir32(ATU_PAGINA_GRUPO_2, ATU_PAGINAS_4K);
+            sdw::tabla(instancia, puerto)
+        } else {
+            r.escribir32(ATU_BASE_GRUPO_1, acp.chip.sram | ATU_VALIDA);
+            r.escribir32(ATU_PAGINA_GRUPO_1, ATU_PAGINAS_4K);
+            acp.chip.tabla(self.camino.ranura(self.sentido))
+        };
         for pagina in 0..self.memoria.largo() / 4096 {
             let bus = self.memoria.bus_en(pagina * 4096);
             r.escribir32(tabla + pagina * 8, bus as u32);
@@ -148,6 +174,15 @@ impl Anillo {
                     r.escribir32(i.mstrclkgen(), reloj);
                 }
             }
+            Camino::Sdw { instancia, puerto } => {
+                let base = sdw::dma(&acp.chip, instancia, puerto);
+                r.escribir32(base + DMA_ANILLO_LARGO, self.largo as u32);
+                r.escribir32(base + DMA_ANILLO_DIR, ventana);
+                r.escribir32(base + DMA_FIFO_DIR, sdw::fifo(instancia, puerto));
+                r.escribir32(base + DMA_RAFAGA, RAFAGA);
+                r.escribir32(base + DMA_FIFO_LARGO, FIFO);
+                r.escribir32(base + DMA_MARCA, MARCA);
+            }
         }
         Ok(())
     }
@@ -176,6 +211,11 @@ impl Anillo {
             Camino::I2s(i) => {
                 r.cambiar32(i.marcha(self.sentido), 0, TDM_ANDA);
                 r.escribir32(i.ier(), 1);
+            }
+            Camino::Sdw { instancia, puerto } => {
+                let en = sdw::habilitar(&acp.chip, instancia, puerto);
+                r.escribir32(en, 1);
+                espera::bits("arrancar el DMA de SoundWire", PLAZO_DMA_US, u32::MAX, 1, || r.leer32(en + 4))?;
             }
         }
         self.corriendo = true;
@@ -209,6 +249,13 @@ impl Anillo {
                 let otro = if self.sentido == Sentido::Salida { Sentido::Entrada } else { Sentido::Salida };
                 if r.leer32(i.marcha(otro)) & TDM_ANDA == 0 {
                     r.escribir32(i.ier(), 0);
+                }
+            }
+            Camino::Sdw { instancia, puerto } => {
+                let en = sdw::habilitar(&acp.chip, instancia, puerto);
+                r.escribir32(en, 0);
+                if !espera::hasta(PLAZO_DMA_US, || r.leer32(en + 4) == 0) {
+                    self.averia = Some(Fallo::plazo(&format!("parar el DMA de SoundWire (estado {:#x})", r.leer32(en + 4))));
                 }
             }
         }
@@ -287,6 +334,20 @@ impl Anillo {
                     r.leer32(base + DMA_ANILLO_LARGO),
                     r.leer32(i.mstrclkgen()),
                     if acp.chip.acp_amo() { "" } else { " (los relojes los pone el códec)" }
+                )
+            }
+            Camino::Sdw { instancia, puerto } => {
+                let base = sdw::dma(&acp.chip, instancia, puerto);
+                let en = sdw::habilitar(&acp.chip, instancia, puerto);
+                format!(
+                    "SoundWire {} puerto {}: EN = {:#x}, estado {:#x}, anillo {:#x}+{:#x}, ATU_CTRL = {:#x}",
+                    instancia,
+                    puerto,
+                    r.leer32(en),
+                    r.leer32(en + 4),
+                    r.leer32(base + DMA_ANILLO_DIR),
+                    r.leer32(base + DMA_ANILLO_LARGO),
+                    r.leer32(ATU_CTRL)
                 )
             }
         }
@@ -383,6 +444,7 @@ impl Anillo {
         let camino = match self.camino {
             Camino::Pdm => String::from("micrófonos PDM"),
             Camino::I2s(i) => format!("I2S {}", i.nombre()),
+            Camino::Sdw { instancia, puerto } => format!("SoundWire {} puerto {}", instancia, puerto),
         };
         format!(
             "{} ({}): anillo de {} bytes en la dirección de bus {:#x}, {} vacíos",
