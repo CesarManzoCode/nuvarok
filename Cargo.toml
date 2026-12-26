@@ -28,6 +28,7 @@ members = [
     # Lo que comparten varios módulos.
     "usuario/controladores-comun/ata",
     "usuario/controladores-comun/scsi",
+    "usuario/controladores-comun/nvme",
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",
