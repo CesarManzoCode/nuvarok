@@ -231,6 +231,11 @@ pub struct InfoSerie {
 }
 
 pub trait PuertoSerial: Send + Sync {
+    /// Un programa lo tomó: se enciende, se le pone su modo y se levantan DTR y
+    /// RTS. Lo llama el servicio.
+    fn abrir(&self) -> Result<(), Fallo>;
+    /// Lo soltó: se bajan DTR y RTS y se deja de recibir.
+    fn cerrar(&self);
     fn info(&self) -> InfoSerie;
     fn modo(&self) -> ModoSerial;
     /// Cambia el modo tras mandar lo pendiente. Devuelve el que quedó: los
@@ -318,6 +323,12 @@ pub struct InfoParalelo {
 }
 
 pub trait PuertoParalelo: Send + Sync {
+    /// Un programa lo tomó. Lo llama el servicio.
+    fn abrir(&self) -> Result<(), Fallo> {
+        Ok(())
+    }
+    /// Lo soltó: el puerto queda en modo compatible y en reposo.
+    fn cerrar(&self) {}
     fn info(&self) -> InfoParalelo;
     fn estado(&self) -> Result<EstadoParalelo, Fallo>;
     fn modo(&self) -> ModoParalelo;
