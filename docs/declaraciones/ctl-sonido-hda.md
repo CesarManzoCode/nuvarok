@@ -36,6 +36,8 @@ propios. Investigación: [I-029](../investigacion/externa/I-029.md),
   identificador, subsistema y revisión del códec; lo que recibe el módulo del
   códec es `buses::hda::CodecHda`. Para los que no tienen módulo da el genérico.
   Las respuestas no solicitadas van a quien las pidió por esa dirección.
+- **Amplificadores sueltos** (`tarjeta.rs#puerto_para`): los CS35L del ACPI se
+  declaran cableados al primer códec analógico (no HDMI) de la tarjeta.
 - **Flujos** (`tarjeta.rs`, `flujo.rs`): descriptores de salida para salidas; los
   de entrada y, si no quedan, los bidireccionales para capturas. Una página de
   BDL y un anillo de ocho fragmentos de unos 20 ms cada uno sea cual sea el

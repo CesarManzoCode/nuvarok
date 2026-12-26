@@ -90,11 +90,17 @@ pub fn es_pin_de_entrada(w: &Widget) -> bool {
 
 /// Arma las rutas de salida del códec: cada pin de salida recibe el primer
 /// conversor que alcance, y primero se reparten los conversores sin usar.
-pub fn rutas_de_salida(codec: &Codec) -> Vec<Ruta> {
+/// `preferidos`: (pin, conversor) que se toma si se alcanza.
+pub fn rutas_de_salida(codec: &Codec, preferidos: &[(u16, u16)]) -> Vec<Ruta> {
     let mut rutas: Vec<Ruta> = Vec::new();
     for w in codec.widgets.iter().filter(|w| es_pin_de_salida(w)) {
         let usados: Vec<u16> = rutas.iter().map(|r| r.conversor).collect();
-        let nodos = buscar_conversor(codec, w.nid, &usados, &mut Vec::new(), 0, true)
+        let preferida = preferidos.iter().find(|p| p.0 == w.nid).and_then(|p| {
+            let otros: Vec<u16> = codec.widgets.iter().filter(|c| c.tipo == tipo_widget::CONVERSOR_SALIDA && c.nid != p.1).map(|c| c.nid).collect();
+            buscar_conversor(codec, w.nid, &otros, &mut Vec::new(), 0, true)
+        });
+        let nodos = preferida
+            .or_else(|| buscar_conversor(codec, w.nid, &usados, &mut Vec::new(), 0, true))
             .or_else(|| buscar_conversor(codec, w.nid, &[], &mut Vec::new(), 0, true));
         if let Some(nodos) = nodos {
             let conversor = nodos.last().map(|n| n.0).unwrap_or(0);

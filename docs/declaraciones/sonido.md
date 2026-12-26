@@ -37,11 +37,14 @@ el [administrador](administrador.md). No conoce ningún aparato: cada fuente de
 sonido es un módulo de la familia `sonido` ([controlador](controlador.md),
 [D-061](../decisiones/D-061.md)). Hoy hay uno,
 [ctl-sonido-hda](ctl-sonido-hda.md) (HD Audio), con el códec genérico de
-[codec-hda](codec-hda.md). No usa llamadas nuevas. Investigación:
+[codec-hda](codec-hda.md) y módulos de códec por fabricante
+(`ctl-sonido-{realtek,conexant,cirrus,idt,via,analog,creative,cmedia,senarytech,hdmi-intel,hdmi-nvidia}`)
+y del amplificador [ctl-sonido-cs35l](ctl-sonido-cs35l.md) ([I-110](../investigacion/externa/I-110.md)).
+No usa llamadas nuevas. Investigación:
 [I-029](../investigacion/externa/I-029.md), [I-074](../investigacion/externa/I-074.md).
 
-Máquina de César: AMD Ryzen HD Audio (`1022:15e3`, códec analógico Realtek de
-la ASUS PRIME A320M-K) y audio HDMI/DP de la gráfica integrada (`1002:1637`).
+Máquina de César: AMD Ryzen HD Audio (`1022:15e3`, códec analógico Realtek
+ALC897, subsistema `1043:87fb`, de la ASUS PRIME A320M-K) y audio HDMI/DP de la gráfica integrada (`1002:1637`).
 Toma todo aparato de clase 0x04, subclase 0x03 que el administrador liste, y
 además los que el catálogo asigne a la familia `sonido`, PCI o publicados por el
 que maneja su bus (USB, I²C, SoundWire, Bluetooth); no toca nada fuera de lo que
@@ -337,8 +340,9 @@ declaración `ctl-sonido-<nombre>.md`.
   manejador, el servicio corre en el [anfitrion](anfitrion.md) con él.
 
 ### Lo que falta
-- **DSP de Intel (SOF) y AMD (ACP), códecs por I²C, SPI o SoundWire, USB Audio y
-  Bluetooth**: el servicio los toma y los une, sin ningún módulo escrito. Sin
+- **DSP de Intel (SOF) y AMD (ACP), códecs I²S por I²C o SPI, SoundWire, USB
+  Audio y Bluetooth**: el servicio los toma y los une; de ellos solo hay el
+  amplificador CS35L por I²C. Sin
   módulo, un aparato PCI de clase 0x0403 queda como «el catálogo no tiene
   controlador de sonido para él»; los demás no se ven.
 - **SoundWire**: los periféricos llegan como hijos de su tarjeta; no hay cliente
@@ -346,8 +350,8 @@ declaración `ctl-sonido-<nombre>.md`.
 - **Aparato con dos candidatos de familias distintas**: el gestor solo toma el
   que tiene `sonido` como primero.
 - **MIDI**: protocolo y trait, sin ninguna tarjeta que declare puertos.
-- **Códecs de fabricante y arreglos por modelo**: ninguno todavía; todos usan el
-  genérico sin arreglos.
+- **Módulos de códec**: ninguno está compilado ni probado; la máquina de César
+  sigue en el genérico o, con su módulo cargado, por el mismo camino.
 - **Ahorro de energía del controlador**: contesta que no está soportado; apagar
   algo suyo (su enlace o sus anillos) perdería los avisos de conexión.
 - **Cambiar de formato una salida abierta** (un monitor que cambia sus
