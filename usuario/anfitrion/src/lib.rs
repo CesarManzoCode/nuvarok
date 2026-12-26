@@ -55,11 +55,8 @@ use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::buses::Buses;
 use controlador::familias::red::Red;
-<<<<<<< HEAD
-use controlador::familias::video::Video;
-=======
 use controlador::familias::usb::Usb;
->>>>>>> ctl-usbsvc
+use controlador::familias::video::Video;
 use controlador::modulo::Familia;
 use nv::interfaz::TipoRecurso;
 use nv::sinc::Mutex;

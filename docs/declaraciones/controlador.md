@@ -319,19 +319,10 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-<<<<<<< HEAD
 - Tienen trait `red`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás familias son un archivo con su
   propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth; `remoto::usb` no deja elegir en qué trama empieza una isócrona.
 - `disco` y `sonido` no cargan módulos: usan sus controladores de siempre.
-=======
-- Solo las familias `red` y `usb` tienen trait. Las demás son un archivo con su propósito: un
-  módulo suyo no se puede escribir hasta ponerlo.
-- De los aparatos que no son PCI, solo los USB los entrega un servicio.
-- `disco`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
-- `remoto::usb` no deja elegir en qué trama empieza una isócrona. Nada de la familia `usb`
-  ni de `remoto::usb` se ha compilado ni probado.
->>>>>>> ctl-usbsvc
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

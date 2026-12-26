@@ -46,19 +46,12 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   `sonido`, `video`, `buses`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-<<<<<<< HEAD
   constantes: `disco::usa`, `usb::usa`, `sonido::usa`), `familias` (de qué familias de
   módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `usb`, `video`, y `buses` y
   `usbc` del servicio [buses](buses.md)), `cuando` (si se lanza siempre o solo con un
   aparato suyo; `buses`, solo con uno),
   los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`; `buses`: `puertos` y
   `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
-=======
-  constantes: `disco::usa`, `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; hoy, `red` y `usb`), `cuando`
-  (si se lanza siempre o solo con un aparato suyo; hoy, todos siempre),
-  los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`), qué
->>>>>>> ctl-usbsvc
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:
   `usb` lo es de `red`, para registrar las interfaces RNDIS) y `servir`, que

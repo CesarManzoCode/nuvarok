@@ -474,11 +474,11 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Procesadores Intel y AMD de todas las generaciones: detección, mitigaciones, microcódigo, machine check; falta retpoline, Safe RET e ITS, AMX, ERST y EINJ, y más de 256 procesadores ([cpu](docs/declaraciones/cpu.md))
   - [~] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA; falta PEBS, IBS, LBR y desborde de contadores, estados P de K8, y procesadores y memoria en caliente ([energia](docs/declaraciones/energia.md), [medicion](docs/declaraciones/medicion.md))
   - [~] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)
-- [ ] 31. Buses
+- [~] 31. Buses
   - [~] USB: EHCI; falta el arreglo del PLL de AMD y el de SB700 ([ctl-usb-ehci](docs/declaraciones/ctl-usb-ehci.md))
   - [~] USB: OHCI; faltan los arreglos de SB700/SB800, NSC, OPTi ([ctl-usb-ohci](docs/declaraciones/ctl-usb-ohci.md))
   - [~] USB: UHCI ([ctl-usb-uhci](docs/declaraciones/ctl-usb-uhci.md))
-  - [ ] USB: particularidades de xHCI por fabricante
+  - [~] USB: particularidades de xHCI por fabricante; faltan algunas de Intel, AMD y Renesas ([usb](docs/declaraciones/usb.md))
   - [~] USB-C: UCSI, Power Delivery y controladores de puerto; falta ANX74xx (sin documentación de sus registros) ([usbc](docs/declaraciones/usbc.md))
   - [~] USB4 y Thunderbolt 3, 4 y 5 con túneles; falta guardar los permisos al apagar ([usb4](docs/declaraciones/usb4.md))
   - [~] I2C y SMBus de Intel y AMD, y SMBus de NVIDIA, SiS y VIA; falta AMD ASF ([controladores-i2c](docs/declaraciones/controladores-i2c.md))
