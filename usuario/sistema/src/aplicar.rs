@@ -37,7 +37,7 @@ enum Grupos {
     Wifi,
 }
 
-const TODOS: [Grupos; 9] = [
+const TODOS: [Grupos; 10] = [
     Grupos::Nombre,
     Grupos::Teclado,
     Grupos::Energia,

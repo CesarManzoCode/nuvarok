@@ -15,6 +15,7 @@ mod ventana_archivos;
 mod ventana_distribuciones;
 mod ventana_editor;
 mod ventana_monitor;
+mod ventana_pantallas;
 mod ventana_terminal;
 mod ventana_wifi;
 
@@ -40,9 +41,10 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
             "editor" => ventana_editor::correr(&s, esc),
             "monitor" => ventana_monitor::correr(&s, esc),
             "wifi" => ventana_wifi::correr(&s, esc),
+            "pantallas" => ventana_pantallas::correr(&s, esc),
             "distribuciones" => ventana_distribuciones::correr(&s, esc),
             "linux" => linux::correr_aparte(&s, &esc, s.argumentos.get(1..).unwrap_or_default()).map(|c| codigo = c),
-            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, distribuciones o linux", cual)),
+            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, pantallas, distribuciones o linux", cual)),
         },
     };
     match resultado {

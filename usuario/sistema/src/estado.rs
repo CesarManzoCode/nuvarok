@@ -1219,6 +1219,10 @@ impl Atender for Estado {
                 return Ok(entorno::servidor::Contestacion { cuerpo: e, manijas: vec![copia] });
             }
             orden::ESTADO => self.estado(sesion).escribir(&mut e),
+            orden::PANTALLAS => {
+                let video = self.base.video.as_ref().ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "no hay servicio de video"))?;
+                crate::monitores::equipo(video)?.escribir(&mut e);
+            }
             orden::ENERGIA => {
                 let que = cuerpo.u32()?;
                 if !self.sesiones.iter().any(|x| x.id == sesion && x.puede_apagar()) {

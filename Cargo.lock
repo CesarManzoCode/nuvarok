@@ -287,6 +287,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-almacenamiento-megaraid"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-mpi3"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-mpt"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-mpt-sas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lsi",
+]
+
+[[package]]
 name = "ctl-almacenamiento-nvme"
 version = "0.1.0"
 dependencies = [
@@ -829,7 +865,114 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-analog"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-cirrus"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-cmedia"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-conexant"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-creative"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-cs35l"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-sonido-hda"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-hdmi-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-hdmi-nvidia"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-idt"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-senarytech"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-via"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
@@ -1198,6 +1341,15 @@ dependencies = [
  "red",
  "sonido",
  "usuarios",
+]
+
+[[package]]
+name = "lsi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "scsi",
 ]
 
 [[package]]

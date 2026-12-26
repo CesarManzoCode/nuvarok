@@ -45,6 +45,8 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
 - `editar`: pantalla completa; no abre lo que no es texto.
 - Las claves se borran de la memoria tras usarse.
 - `formatear` ofrece ext4 y ntfs.
+- `pantallas` lista gráficas y monitores con los nombres que usa `pantalla.*`; `pantallas <monitor>`,
+  sus modos (2026-12-26, escrito, sin compilar ni probar).
 - `actualizar [imagen]` lanza el [instalador](instalador.md) para poner otra versión de Nuvarok en el disco donde está instalado.
 
 - Cada renglón va a la terminal en un solo mensaje; `ver` y `contar` leen de a 32 KiB; el tabulador solo pregunta

@@ -493,8 +493,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Lectores Realtek
   - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)); falta el que llega por ACPI
   - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md)); falta que `disco` tome los aparatos USB publicados
-  - [ ] Broadcom/LSI MPT
-  - [ ] Broadcom/LSI MegaRAID
+  - [~] Broadcom/LSI MPT y MPI3 ([lsi](docs/declaraciones/lsi.md))
+  - [~] Broadcom/LSI MegaRAID; falta la vía rápida y administrar volúmenes ([ctl-almacenamiento-megaraid](docs/declaraciones/ctl-almacenamiento-megaraid.md))
   - [ ] Microchip/Adaptec
   - [ ] HPE Smart Array
   - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)); faltan los NVMe de RST en AHCI y los volúmenes RST
@@ -525,7 +525,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
 - [ ] 34. Wifi
   - [~] Pila 802.11 y servicio; faltan WPS, Wi-Fi Direct y Passpoint ([wifi](docs/declaraciones/wifi.md), [wifi-80211](docs/declaraciones/wifi-80211.md))
   - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
-  - [~] Punto de acceso y monitor; falta DHCP y NAT del punto ([wifi](docs/declaraciones/wifi.md))
+  - [~] Punto de acceso con DHCP y NAT IPv4, y monitor ([wifi](docs/declaraciones/wifi.md))
   - [ ] Intel
   - [ ] Realtek PCIe
   - [ ] Realtek USB
@@ -534,7 +534,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] MediaTek
   - [ ] Ralink
   - [ ] Broadcom
-  - [ ] Conectar, guardar y olvidar desde configuración, consola y escritorio
+  - [~] Conectar, guardar y olvidar desde configuración, consola y escritorio ([wifi](docs/declaraciones/wifi.md))
 - [ ] 35. Bluetooth
   - [~] Transportes USB, UART y SDIO; falta PCIe ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))
   - [ ] Firmware Intel
@@ -564,24 +564,24 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Decodificación y codificación AMD
   - [ ] Decodificación y codificación Intel
   - [ ] Decodificación y codificación NVIDIA
-  - [ ] Equipos con dos gráficas
+  - [~] Varias pantallas y equipos con dos gráficas; falta encender y apagar la dedicada por ACPI ([video](docs/declaraciones/video.md))
   - [ ] DisplayLink
   - [ ] virtio-gpu, QXL, Bochs y VMware
 - [ ] 37. Sonido
   - [~] Interfaz común y HD Audio genérico ([sonido](docs/declaraciones/sonido.md), [codec-hda](docs/declaraciones/codec-hda.md), [ctl-sonido-hda](docs/declaraciones/ctl-sonido-hda.md))
-  - [ ] Realtek
-  - [ ] Conexant
-  - [ ] Cirrus Logic
-  - [ ] IDT
-  - [ ] VIA
-  - [ ] Analog Devices
-  - [ ] Arreglos por modelo de equipo
+  - [~] Realtek ([ctl-sonido-realtek](docs/declaraciones/ctl-sonido-realtek.md))
+  - [~] Conexant ([ctl-sonido-conexant](docs/declaraciones/ctl-sonido-conexant.md))
+  - [~] Cirrus Logic ([ctl-sonido-cirrus](docs/declaraciones/ctl-sonido-cirrus.md))
+  - [~] IDT ([ctl-sonido-idt](docs/declaraciones/ctl-sonido-idt.md))
+  - [~] VIA ([ctl-sonido-via](docs/declaraciones/ctl-sonido-via.md))
+  - [~] Analog Devices ([ctl-sonido-analog](docs/declaraciones/ctl-sonido-analog.md))
+  - [~] Arreglos por modelo de equipo ([codec-hda](docs/declaraciones/codec-hda.md))
   - [ ] DSP de Intel (SOF)
   - [ ] DSP de AMD (ACP)
   - [ ] SoundWire, micrófonos digitales y amplificadores
   - [ ] USB Audio 1, 2 y 3
   - [ ] MIDI
-  - [ ] HDMI y DisplayPort de Intel y NVIDIA
+  - [~] HDMI y DisplayPort de Intel y NVIDIA; falta el aviso entre gráfica y sonido ([hdmi-intel](docs/declaraciones/ctl-sonido-hdmi-intel.md), [hdmi-nvidia](docs/declaraciones/ctl-sonido-hdmi-nvidia.md))
 - [ ] 38. Entrada
   - [~] Interfaz común, PS/2, HID, gestos y servicio ([entrada](docs/declaraciones/entrada.md))
   - [ ] HID por I2C y Bluetooth
