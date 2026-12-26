@@ -14,6 +14,7 @@ use controlador::familias::camara::{
     Abierto, Bufer, Camara, ClaseSensor, Consulta, Control, ControladorCamara, Empaquetado, Extension, Formato, InfoCamara,
     InfoControl, Intervalos, Modo, ModoSensor, OrdenBayer, Pedido, TipoControl,
 };
+use controlador::remoto::acpi::normal;
 use nv::canal::Buzon;
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Memoria};
@@ -265,7 +266,7 @@ impl Camaras {
             let Some(receptor) = receptor else { continue };
             let energia = equipos.iter_mut().find_map(|e| {
                 let id = e.id;
-                e.controlador.como_energia().filter(|p| datos.depende.contains(&p.ruta())).map(|_| id)
+                e.controlador.como_energia().filter(|p| datos.depende.contains(&normal(&p.ruta()))).map(|_| id)
             });
             let mut modos = Vec::new();
             let mut del_sensor = Vec::new();
