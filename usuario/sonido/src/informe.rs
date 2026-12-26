@@ -35,9 +35,15 @@ pub fn generar(s: &Servicio) -> String {
         let _ = writeln!(t, "controlador {} «{}» {} {:04x}:{:04x} ({}):", i, c.nombre, c.ruta, c.ids.0, c.ids.1, direccion(c.direccion));
         let _ = writeln!(t, "  módulo «{}»", c.modulo);
         sangrar(&mut t, "  ", &m.describir());
+        for l in m.diario() {
+            sangrar(&mut t, "  arranque: ", &l);
+        }
         for k in c.codecs.iter().flatten() {
             if let Some(k) = k.ver() {
                 sangrar(&mut t, "  ", &k.describir());
+                for l in k.diario() {
+                    sangrar(&mut t, "    arranque: ", &l);
+                }
             }
         }
     }
