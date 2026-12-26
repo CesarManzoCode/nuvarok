@@ -13,11 +13,21 @@
 
 extern crate alloc;
 
+pub mod alps;
+pub mod cypress;
+pub mod elantech;
+pub mod focaltech;
+pub mod lifebook;
+pub mod panel;
 pub mod raton;
+pub mod sentelic;
+pub mod synaptics;
 mod tablas;
 pub mod teclado;
 
 use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use controlador::Fallo;
 use controlador::familias::entrada::{Ajuste, InfoAparato, Salida};
@@ -44,6 +54,18 @@ pub trait Puerto {
     /// Manda `orden` y sus argumentos (cada byte espera su confirmación) y lee
     /// la respuesta, que llena `respuesta`.
     fn orden(&mut self, orden: u8, argumentos: &[u8], respuesta: &mut [u8]) -> Result<(), Fallo>;
+
+    /// Manda un byte suelto y devuelve lo que el aparato conteste, sea o no una
+    /// confirmación: algunos paneles usan el rechazo como parte de su órden.
+    fn crudo(&mut self, _byte: u8) -> Result<u8, Fallo> {
+        Err(Fallo::no_soportado("mandar un byte sin esperar confirmación"))
+    }
+
+    /// Los `_HID` y `_CID` con que el firmware describe el puntero; vacío si no
+    /// se conocen. Algunos paneles solo se reconocen así.
+    fn identificadores(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Manda un byte en cuatro trozos de dos bits con la orden de resolución: así
@@ -60,7 +82,7 @@ pub fn en_rodajas(puerto: &mut dyn Puerto, byte: u8) -> Result<(), Fallo> {
 pub trait Protocolo: Send {
     /// Nombre, clase y capacidades; el número y la ruta los pone el controlador.
     fn aparato(&self) -> InfoAparato;
-    /// Llegó un byte de sus informes.
+    /// Llegó un byte de sus informes. Los cambios van con el número `aparato`.
     fn byte(&mut self, byte: u8, aparato: u16, salida: &mut Salida);
     /// No está a medias de un paquete.
     fn al_principio(&self) -> bool;
