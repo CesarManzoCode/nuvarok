@@ -156,6 +156,20 @@ impl Sor {
     }
 }
 
+// --- La salida analógica ----------------------------------------------------------------------
+
+/// Enciende el DAC `dac` (datos y sincronismos) o lo apaga.
+pub fn dac_energia(regs: &Registros, dac: u8, si: bool) -> Result<(), Fallo> {
+    let registro = 0x61_a004 + usize::from(dac) * 0x800;
+    let quieto = || {
+        espera::bits("el DAC no termina de cambiar de energía", 2_000_000, 0x8000_0000, 0, || regs.leer32(registro))
+    };
+    quieto()?;
+    regs.cambiar32(registro, 0xc000_0055, if si { 0x8000_0000 } else { 0x8000_0055 });
+    quieto()?;
+    Ok(())
+}
+
 // --- Por cabeza -------------------------------------------------------------------------------
 
 /// Los registros de la cabeza que cambian entre NVDisplay y EVO.

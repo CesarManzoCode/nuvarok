@@ -758,7 +758,9 @@ impl Vista {
                 }
                 _ => {}
             }
-            if c.salida.tipo != TipoSalida::Analogica {
+            if c.salida.tipo == TipoSalida::Analogica {
+                sor::dac_energia(s.regs, c.codificador.id, false)?;
+            } else {
                 sor::rutear(s.regs, s.chip, c.salida.salidas_or, c.salida.enlaces, None);
             }
             self.activas[i] = None;
@@ -771,7 +773,7 @@ impl Vista {
     fn preparar_salida(&mut self, s: &mut Soporte<'_>, h: u8, a: &mut Activa) -> Result<(), Fallo> {
         let c = a.conexion;
         if c.salida.tipo == TipoSalida::Analogica {
-            return Ok(());
+            return sor::dac_energia(s.regs, c.codificador.id, true);
         }
         sor::rutear(s.regs, s.chip, c.salida.salidas_or, c.salida.enlaces, Some(c.codificador));
         c.codificador.encender(s.regs)?;
@@ -971,8 +973,14 @@ impl Vista {
         let obra = self.armar(s, cambios, bufers)?;
         let (soltar, encender) = (obra.soltar, obra.encender);
         let antes = self.activas.clone();
+        // Si nada era del módulo, volver es volver a lo del firmware.
+        let primera = antes.iter().all(Option::is_none);
         let Err(mut fallo) = self.hacer(s, obra, bufers, en_vsync) else { return Ok(()) };
-        if soltar | encender != 0 {
+        if primera {
+            for f in self.restaurar(s) {
+                fallo.texto.push_str(&format!("; y al volver a lo del firmware: {}", f.texto));
+            }
+        } else if soltar | encender != 0 {
             let volver = Obra {
                 nuevas: antes,
                 soltar: (0..4u8).filter(|&h| self.activas[usize::from(h)].is_some()).fold(0, |m, h| m | 1 << h)
@@ -1140,7 +1148,7 @@ impl Vista {
             });
             obra.encender |= bit;
         }
-        let sin_bufers = |_: u32| Err(argumento("al restaurar no hay búferes"));
+        let sin_bufers = |_: u32| -> Result<Bufer, Fallo> { Err(argumento("al restaurar no hay búferes")) };
         if let Err(f) = self.hacer(s, obra, &sin_bufers, false) {
             fallos.push(f.en("restaurar la pantalla"));
         }

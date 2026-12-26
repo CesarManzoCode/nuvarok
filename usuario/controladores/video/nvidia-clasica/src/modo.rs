@@ -433,7 +433,29 @@ impl Canales {
         self.nucleo.metodo(regs, base + u32::from(sor) * cada, &[control])
     }
 
+    /// Qué cabezas alimentan el DAC `dac` (señal RGB). NVDisplay no tiene DAC.
+    pub fn salida_analogica(&mut self, regs: &Registros, dac: u8, cabezas: u8) -> Result<(), Fallo> {
+        if self.generacion == Generacion::NvDisplay {
+            return Err(Fallo::no_soportado("una salida analógica en este chip"));
+        }
+        self.nucleo.metodo(regs, 0x180 + u32::from(dac) * 0x20, &[u32::from(cabezas)])
+    }
+
     // --- Aplicar --------------------------------------------------------------------------
+
+    /// Aplica imagen, puntero y color sin esperar: entran en el blanqueo que
+    /// viene. No sirve para cambios de modo.
+    pub fn lanzar(&mut self, regs: &Registros, cabezas: u8) -> Result<(), Fallo> {
+        if self.generacion == Generacion::NvDisplay {
+            self.aplicar_ventanas(regs, cabezas, true)?;
+            let mascara = (0..4u8).filter(|h| cabezas & (1 << h) != 0).fold(0u32, |m, h| m | 1 << (h * 2));
+            self.nucleo.metodo(regs, 0x218, &[0, mascara])?;
+            self.nucleo.metodo(regs, 0x200, &[1])?;
+        } else {
+            self.nucleo.metodo(regs, 0x80, &[0])?;
+        }
+        self.nucleo.lanzar(regs)
+    }
 
     /// Aplica lo de las ventanas de `cabezas` en su blanqueo, sin esperar.
     pub fn aplicar_ventanas(&mut self, regs: &Registros, cabezas: u8, con_nucleo: bool) -> Result<(), Fallo> {
