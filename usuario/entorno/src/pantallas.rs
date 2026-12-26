@@ -18,6 +18,8 @@ use crate::codec::{Escritor, Lector};
 
 /// Clave con la lista.
 pub const CLAVE_MONITORES: &str = "pantalla.monitores";
+/// Clave con el monitor principal: `automatico` o su nombre, como en la lista.
+pub const CLAVE_PRINCIPAL: &str = "pantalla.principal";
 /// Clave con la gráfica principal: `automatica` o el nombre de su aparato.
 pub const CLAVE_GRAFICA: &str = "pantalla.grafica";
 /// Clave de las gráficas que no son la principal: `encendida` o `apagada`.
@@ -88,10 +90,15 @@ impl Preferencia {
 
     /// Si habla de ese monitor.
     pub fn es_de(&self, aparato: &str, monitor: &str) -> bool {
-        match self.nombre.rsplit_once('/') {
-            Some((a, m)) => a == aparato && m == monitor,
-            None => self.nombre == monitor,
-        }
+        nombra(&self.nombre, aparato, monitor)
+    }
+}
+
+/// Si `nombre` (`HDMI-1` o `aparato/HDMI-1`) es el de ese monitor.
+pub fn nombra(nombre: &str, aparato: &str, monitor: &str) -> bool {
+    match nombre.rsplit_once('/') {
+        Some((a, m)) => a == aparato && m == monitor,
+        None => nombre == monitor,
     }
 }
 
