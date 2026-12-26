@@ -171,30 +171,29 @@ impl Marvell {
         let c = Capacidades::de(&self.aparato);
         let orden = c.leer16(0x04)?;
         c.escribir16(0x04, orden | 0x400)?;
-        let r = &self.r;
         if self.generacion == Generacion::I {
             for i in 0..self.puertos.len() {
                 self.reiniciar_canal(i)?;
                 let b = self.puertos[i].base;
-                r.escribir32(b + preg::CFG, 0x11f);
+                self.r.escribir32(b + preg::CFG, 0x11f);
                 for d in [preg::CAUSA, preg::MASCARA, preg::PEDIDOS_ALTA, preg::PEDIDOS_ENTRA, preg::PEDIDOS_SALE, preg::RESPUESTAS_ALTA, preg::RESPUESTAS_SALE, preg::RESPUESTAS_ENTRA, 0x04] {
-                    r.escribir32(b + d, 0);
+                    self.r.escribir32(b + d, 0);
                 }
-                r.escribir32(b + preg::PLAZO_IORDY, 0xbc);
-                r.escribir32(b + preg::ORDEN, 0);
+                self.r.escribir32(b + preg::PLAZO_IORDY, 0xbc);
+                self.r.escribir32(b + preg::ORDEN, 0);
             }
         } else {
             // Parar el maestro PCI antes del reinicio general.
-            r.cambiar32(greg::PCI_ORDEN, 0, 4);
-            espera::bits("marvell: vaciar el maestro PCI", 1_000, 8, 8, || r.leer32(greg::PCI_ORDEN))?;
-            r.cambiar32(greg::PCI_ORDEN, 0, 0x10);
+            self.r.cambiar32(greg::PCI_ORDEN, 0, 4);
+            espera::bits("marvell: vaciar el maestro PCI", 1_000, 8, 8, || self.r.leer32(greg::PCI_ORDEN))?;
+            self.r.cambiar32(greg::PCI_ORDEN, 0, 0x10);
             espera::pausa_us(1_000);
-            r.cambiar32(greg::PCI_ORDEN, 0x10 | 4, 0);
-            let _ = r.leer32(greg::PCI_ORDEN);
+            self.r.cambiar32(greg::PCI_ORDEN, 0x10 | 4, 0);
+            let _ = self.r.leer32(greg::PCI_ORDEN);
             if self.generacion == Generacion::II {
-                r.escribir32(greg::GPIO, 0x60);
+                self.r.escribir32(greg::GPIO, 0x60);
             }
-            r.escribir32(greg::LUCES, 0x0fcf_ffff);
+            self.r.escribir32(greg::LUCES, 0x0fcf_ffff);
             for i in 0..self.puertos.len() {
                 self.reiniciar_canal(i)?;
             }
