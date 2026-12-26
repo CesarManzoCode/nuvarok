@@ -21,7 +21,7 @@ I225, I226 e I221-V: 10/100/1000/2500, 4 colas con MSI-X, EEE, MTU 9216, despert
 Las primeras revisiones del I225 tienen erratas de enlace a 2500 que no se compensan.
 
 ### Lo que falta
-- NVM propia: la MAC sale de `RAL0` (si no, una al azar, y lo dice).
+- La NVM solo se lee (la MAC, si el chip no la dejó en `RAL0`).
 - Sin PTP ni las colas con horario (TSN); no se actualiza el firmware del chip.
 - Fijar 1000 o 2500 sin autonegociar no existe: contesta error.
 

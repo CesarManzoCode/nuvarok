@@ -16,20 +16,21 @@ Investigación: [I-076](../investigacion/externa/I-076.md).
 
 ## Qué hace y qué promete
 82571 a 82583, 80003ES2LAN e integrados ICH8 a PCH (82577 a I219). Cobre, y SerDes en
-8257x. Reparte el MDIO con el firmware; en I217 en adelante saca al PHY de ULP y SMBus y
-apaga K1. Dos colas en 82571/2/4 y 80003 (MSI-X en 82574). NVM por `EERD` o flash.
-MTU 9000 en 82571/2/4, 80003, ICH9 e ICH10; 1500 en los demás.
+8257x. Reparte el MDIO con el firmware; en I218 en adelante saca al PHY de ULP y SMBus;
+apaga K1 en los PCH. Dos colas en 82571/2/4 y 80003 (MSI-X en 82574). NVM por `EERD` o
+flash. Despertar por red (desde el 82577, por el PHY). EEE en 82579 en adelante. MTU:
+1500 en 82573 e ICH8, 4074 en 82577/82578, 9000 en los demás (con la errata del 82579 en
+adelante). Vacía los anillos del I219 antes de reiniciarlo. Aplica las erratas del MAC y
+de ASPM, y las rarezas de GG82563, IFE e IGP3.
 
 ## Dónde tener más cuidado
 La secuencia de ULP y `LANPHYPC` habla con el Management Engine: es lo más sensible y lo
 que primero hay que probar en una máquina real.
 
 ### Lo que falta
-- Despertar desde 82577 en adelante (lo hace el PHY): `despertar_con` contesta `no_soportado`.
-- EEE apagado o como lo deje el firmware; sin ahorro D3 del PHY (`dormir` no lo apaga).
-- I219: sin el vaciado de anillos previo al reinicio.
-- Tramas grandes en 82573, 82583, ICH8 y 82577 en adelante.
-- Sin las rarezas de IGP3/IFE ni del PHY GG82563 (kumeran) del 80003.
+- Sin ahorro D3 del PHY ni entrada en ULP al suspender (el PHY queda despierto).
+- En ICH8/9/10 no se programa el ahorro D0/D3 (`LPLU`) ni la reducción de IGP3 al apagar.
+- Sin los ajustes al PHY de 82578 ni los tiempos de K1 por velocidad de I218 LP.
 - Las direcciones de unicast extra en 82579 en adelante van por promiscuo.
 
 ## Se toca libremente

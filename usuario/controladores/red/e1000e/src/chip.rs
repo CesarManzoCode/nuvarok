@@ -366,7 +366,8 @@ impl Variante for Chip {
 
     fn marco(&mut self, regs: &Regs, mtu: u16) -> Result<(), Fallo> {
         let grande = mtu > 1500;
-        if self.modelo >= Modelo::Pch2 && grande != self.grandes {
+        // Puesta, se vuelve a aplicar: la dirección propia pudo cambiar.
+        if self.modelo >= Modelo::Pch2 && (grande || self.grandes) {
             pch::tramas_grandes(regs, self.cerrojo(), grande)?;
             self.grandes = grande;
         }

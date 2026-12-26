@@ -1136,6 +1136,7 @@ impl<V: Variante> ControladorRed for Motor<V> {
         }
         self.mac_propia = Some(mac);
         self.escribir_rar(0, Some(mac));
+        self.var.marco(&self.regs, self.mtu)?;
         Ok(())
     }
 

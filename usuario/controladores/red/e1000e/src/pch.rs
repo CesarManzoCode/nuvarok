@@ -167,14 +167,12 @@ pub fn tramas_grandes(regs: &Regs, cerrojo: Cerrojo, activar: bool) -> Result<()
     const FFLT_DBG: usize = 0x5f04;
     paginado(regs, cerrojo, (769, 20), 0, 1 << 14)?;
     if activar {
-        // RAICC: el CRC de cada dirección válida.
-        for n in 0..1 {
-            let bajo = regs.leer(r::RAL0 + 8 * n).to_le_bytes();
-            let alto = regs.leer(r::RAH0 + 8 * n);
-            if alto & r::RAH_AV != 0 {
-                let a = alto.to_le_bytes();
-                regs.escribir(0x5f50 + 4 * n, crc32(&[bajo[0], bajo[1], bajo[2], bajo[3], a[0], a[1]]));
-            }
+        // RAICC: el CRC de la dirección propia (de las demás no se usa ninguna).
+        let bajo = regs.leer(r::RAL0).to_le_bytes();
+        let alto = regs.leer(r::RAH0);
+        if alto & r::RAH_AV != 0 {
+            let a = alto.to_le_bytes();
+            regs.escribir(0x5f50, crc32(&[bajo[0], bajo[1], bajo[2], bajo[3], a[0], a[1]]));
         }
         regs.cambiar(FFLT_DBG, 1 << 14, 7 << 15);
     } else {

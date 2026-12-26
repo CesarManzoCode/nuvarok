@@ -29,7 +29,7 @@ Investigación: [I-076](../investigacion/externa/I-076.md).
 El motor: MAC de `RAL0`, si no de la NVM, si no local al azar (lo dice); hasta 4 pares de
 colas con RSS (un vector MSI-X por par y uno para lo demás; si no, MSI o línea); sumas,
 TSO, VLAN, filtros, promiscuo, tramas grandes (juntando descriptores); pausas recibidas
-atendidas (no manda pausas); contadores; despertar por paquete mágico o enlace (`WUC/WUFC`
+y propias según lo acordado con el PHY (marcas y `FCTTV`); contadores; despertar por paquete mágico o enlace (`WUC/WUFC`
 y `PME_En`); envío colgado 5 s con enlace reinicia el chip; suspender deja sin DMA y
 reanudar reprograma si el chip lo perdió; un chip que se lee todo unos queda `ausente`.
 Lo que el chip no puede con una suma o una VLAN se hace por programa.
@@ -43,10 +43,11 @@ El orden en `anillos` (descriptor completo, `publicar`, y solo entonces `TDT/RDT
 
 ## Dónde tener más cuidado
 - Nada se compiló ni se probó en hardware.
+- Registros y secuencias cotejados con las fuentes de [I-076](../investigacion/externa/I-076.md).
 - El último descriptor de cada trama es el único que pide `RS`: `reclamar` cuenta con eso.
 
 ### Lo que falta
-- No apaga ASPM ni programa `PBA` ni marcas de control de flujo (no manda pausas).
+- No programa `PBA`: queda el reparto de fábrica entre envío y recepción.
 - Sin LED, sin PTP, sin SR-IOV, sin coalescencia adaptativa.
 - La clave RSS y el reparto no se pueden cambiar desde fuera.
 

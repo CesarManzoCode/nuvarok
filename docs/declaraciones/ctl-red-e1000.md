@@ -23,10 +23,10 @@ Una cola; MSI o línea; MTU hasta 9000; sin TSO en 82542/82543.
 El 82542 solo tiene MTU 1500 y no hace sumas.
 
 ### Lo que falta
-- 82543 en cobre: sin acceso al PHY (MDIO por patillas); `negociar` contesta `no_soportado`.
-- CE4100 (`8086:2e6e`): su PHY no se maneja; el arranque falla diciéndolo.
-- Sin los arreglos de erratas de 82544 (PCI-X), 82547 (FIFO en medio dúplex) ni ahorro
-  SmartSpeed/SmartPowerDown del 82541.
+- CE4100 (`8086:2e6e`): su MDIO está en otro bloque y su NVM es SPI aparte; el arranque
+  falla diciéndolo.
+- 82547: no anuncia ni admite semidúplex (en vez de la errata de su FIFO).
+- Sin SmartSpeed ni SmartPowerDown del 82541/82547.
 - Sin EEE (estos chips no lo tienen).
 
 ## Se toca libremente
