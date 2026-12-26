@@ -11,3 +11,6 @@ pub mod bytes;
 pub mod firmware;
 pub mod tokens;
 pub mod tplg;
+pub mod buzon;
+pub mod ipc3;
+pub mod ipc4;

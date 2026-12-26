@@ -92,6 +92,8 @@ pub struct Modulo4 {
     pub nombre: [u8; 8],
     /// Instancias que admite.
     pub instancias: u16,
+    /// Banderas del tipo (bajo retardo, configuración ampliada…).
+    pub tipo: u32,
     cfg_desde: u16,
     cfg_cuantas: u16,
 }
@@ -145,13 +147,14 @@ impl<'a> Imagen4<'a> {
             n.copy_from_slice(m.tomar(8)?);
             let mut uuid = [0u8; 16];
             uuid.copy_from_slice(m.tomar(16)?);
-            // Tipo, hash y punto de entrada.
-            m.saltar(4 + 32 + 4)?;
+            let tipo = m.u32()?;
+            // Hash y punto de entrada.
+            m.saltar(32 + 4)?;
             let cfg_desde = m.u16()?;
             let cfg_cuantas = m.u16()?;
             m.saltar(4)?;
             let instancias = m.u16()?;
-            modulos.push(Modulo4 { id: modulos.len() as u16, uuid, nombre: n, instancias, cfg_desde, cfg_cuantas });
+            modulos.push(Modulo4 { id: modulos.len() as u16, uuid, nombre: n, instancias, tipo, cfg_desde, cfg_cuantas });
         }
         let total: usize = modulos.iter().map(|m| usize::from(m.cfg_desde) + usize::from(m.cfg_cuantas)).max().unwrap_or(0);
         let mut configs = Vec::new();
