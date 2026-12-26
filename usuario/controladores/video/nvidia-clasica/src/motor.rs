@@ -45,7 +45,7 @@ impl Recursos {
         (0..8u8).filter(move |&i| m & (1 << i) != 0)
     }
 
-    fn sores_(&self) -> impl Iterator<Item = u8> + use<> {
+    pub fn sores(&self) -> impl Iterator<Item = u8> + use<> {
         let m = self.sores;
         (0..8u8).filter(move |&i| m & (1 << i) != 0)
     }
@@ -79,7 +79,7 @@ fn preparar_evo(regs: &Registros, recursos: &Recursos, instancia: &Instancia) ->
             regs.escribir32(0x61_01c0 + i * 0x800, regs.leer32(0x61_a000 + i * 0x800));
         }
     }
-    for s in recursos.sores_() {
+    for s in recursos.sores() {
         let d = usize::from(s) * 0x800;
         regs.escribir32(0x63_01c4 + d, regs.leer32(0x61_c000 + d));
     }
@@ -106,7 +106,7 @@ fn preparar_nvdisplay(regs: &Registros, recursos: &Recursos, instancia: &Instanc
         espera::bits("el firmware no suelta la pantalla", 2_000_000, 0x0000_0002, 0, || regs.leer32(0x62_54e8))?;
     }
     regs.escribir32(0x64_0008, regs.leer32(0x61_0068));
-    for s in recursos.sores_() {
+    for s in recursos.sores() {
         let i = usize::from(s);
         let cap = regs.leer32(0x61_c000 + i * 0x800);
         regs.cambiar32(0x64_0000, 0x0000_0100 << i, 0x0000_0100 << i);
