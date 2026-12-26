@@ -215,6 +215,13 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
             .ok()
     });
 
+    // `impresion` no se prueba: queda lista para lanzarse cuando haga falta.
+    let impresion = administrador.as_ref().zip(_manejadores.as_ref()).and_then(|(a, m)| {
+        en_caliente::a_pedido(&ctx, inicio.programas_con_indice(), a, m, entorno::sistema::recibe::IMPRESION)
+            .map_err(|f| println!("{}impresión: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
     // Lo que quedó corriendo es lo que recibirá `sistema`.
     let vivos = entrar::Vivos {
         usb: usb.as_ref(),
@@ -225,6 +232,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         disco: disco.as_ref(),
         sonido: sonido.as_ref(),
         bluetooth: bluetooth.as_ref(),
+        impresion: impresion.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 

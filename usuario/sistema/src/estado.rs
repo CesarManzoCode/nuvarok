@@ -47,6 +47,7 @@ const SERVICIOS: &[&str] = &[
     "disco.elf",
     "hibernar.elf",
     "hora.elf",
+    "impresion.elf",
     "inicio.elf",
     "politica-energia.elf",
     "red.elf",
@@ -448,6 +449,9 @@ impl Estado {
                 self.canal_linux(s, nueva.unwrap_or(sesion))
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
+            entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
+                base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
+            }),
             entorno::sesion::ANCLA if instalado => {
                 let ancla = self.tras_instalar.as_ref().and_then(|x| x.0.ancla.as_ref());
                 Some(ancla.ok_or_else(|| fallo("la sesión nueva quedó sin ancla"))?.conectar()?.0.en_canal())

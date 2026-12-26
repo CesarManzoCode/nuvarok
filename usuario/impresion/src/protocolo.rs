@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 pub mod operacion {
     /// Otra conexión: el canal va como manija. Es también lo que manda quien abre
     /// la sesión de un programa; el resto del mensaje no se mira.
-    pub const CONECTAR: u32 = 0;
+    pub const CONECTAR: u32 = 0xffff_0001;
     /// Una orden de texto; se contesta cuando termina.
     pub const ORDEN: u32 = 1;
     /// Más bytes del documento de un trabajo abierto: `[u32 trabajo][bytes]`.

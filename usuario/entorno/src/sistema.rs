@@ -32,6 +32,8 @@ pub mod recibe {
     pub const HORA: &str = "hora";
     pub const SONIDO: &str = "sonido";
     pub const BLUETOOTH: &str = "bluetooth";
+    /// El servicio de impresión y escaneo: arranca con el primer pedido.
+    pub const IMPRESION: &str = "impresion";
     pub const ENERGIA: &str = "politica-energia";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";
@@ -71,7 +73,8 @@ pub mod orden {
     pub const INSTALADO: u32 = 8;
     /// Entra al escritorio; contesta en cuanto lo lanza.
     pub const ESCRITORIO: u32 = 9;
-    /// Texto nombre (`sesion::LINUX` o `sesion::DISTRIBUCIONES`) → otra
+    /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES` o
+    /// `sesion::IMPRESION`) → otra
     /// conexión, levantando el servicio si murió. Al instalador, una vez
     /// hecho `INSTALADO`, `sesion::ANCLA` y `sesion::DISTRIBUCIONES` de la
     /// sesión recién creada; desde que las pide se espera a que termine.

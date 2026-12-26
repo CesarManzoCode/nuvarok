@@ -11,6 +11,9 @@ use nv::consola::color;
 use nv::sinc::Mutex;
 use nv::{Inicio, println};
 
+use entorno::sistema::recibe;
+use nv::Canal;
+
 use crate::ctx::Ctx;
 use crate::en_caliente;
 use crate::entrar::Vivos;
@@ -33,6 +36,8 @@ pub struct Encendidos {
     video: Option<video::Prueba>,
     sonido: Option<::sonido::Cliente>,
     bluetooth: Option<::bluetooth::Cliente>,
+    /// La conexión con `impresion`, que arranca cuando hace falta.
+    impresion: Option<Canal>,
 }
 
 impl Encendidos {
@@ -46,6 +51,7 @@ impl Encendidos {
             disco: self.disco.as_ref(),
             sonido: self.sonido.as_ref(),
             bluetooth: self.bluetooth.as_ref(),
+            impresion: self.impresion.as_ref(),
         }
     }
 }
@@ -96,6 +102,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         video: None,
         sonido: None,
         bluetooth: None,
+        impresion: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
     let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
@@ -120,7 +127,9 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         e.wifi = dado("wifi", wifi::encender(ctx, programas, Some(&admin), e.red.as_ref(), &mut m));
         e.video = dado("video", video::encender(ctx, programas, &admin, &mut m));
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
-        e._manejadores = Some(en_caliente::empezar(ctx, programas, &admin, m));
+        let m = en_caliente::empezar(ctx, programas, &admin, m);
+        e.impresion = dado("impresión", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::IMPRESION));
+        e._manejadores = Some(m);
     }
     e.bluetooth = dado("bluetooth", bluetooth::encender(ctx, programas, &admin, cat.as_ref()));
     e._catalogo = cat;

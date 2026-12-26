@@ -10,7 +10,8 @@
 //! `usb`, `red`) corren aquí, en el mismo proceso, que es el único dueño del
 //! grupo. Cada manejador sigue siendo el mismo código (`disco::servir`,
 //! `usb::servir`, `red::servir_en_anfitrion`, `sonido::servir`,
-//! `video::servir`, `buses::servir`, `wifi::servir_en_anfitrion`); el programa
+//! `video::servir`, `buses::servir`, `wifi::servir_en_anfitrion`,
+//! `impresion::servir`); el programa
 //! propio de cada uno (`main.rs`) y este anfitrión solo cambian quién los
 //! llama.
 //!
@@ -31,7 +32,8 @@
 //!   con `CONECTAR_MISMO_DUENO`, una conexión para cada manejador: todas
 //!   cuentan como un solo dueño para la regla del grupo del administrador.
 //! - Un `papel::CANAL` por manejador, con el nombre del canal de servicio de
-//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `wifi`): por ahí
+//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `wifi`,
+//!   `impresion`): por ahí
 //!   atiende a sus clientes. Solo corren los manejadores cuyo canal llega.
 //! - Un `papel::CANAL` llamado `cliente-` y el nombre de un manejador
 //!   (`enlace_de`): su conexión con el servicio del que es cliente
@@ -58,6 +60,7 @@ use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::almacenamiento::Almacenamiento;
 use controlador::familias::buses::Buses;
+use controlador::familias::impresion::Impresion;
 use controlador::familias::red::Red;
 use controlador::familias::sonido::Sonido;
 use controlador::familias::usb::Usb;
@@ -89,6 +92,9 @@ pub enum Cuando {
     Siempre,
     /// Solo si hay un aparato para él, al arrancar o cuando aparezca.
     ConAparato,
+    /// Si hay un aparato para él o cuando un cliente le habla: también sirve sin
+    /// aparatos propios (impresoras de la red).
+    ConAparatoOPedido,
 }
 
 /// Cuántas respuestas del catálogo se recuerdan.
@@ -228,7 +234,7 @@ pub struct Manejador {
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
 /// con los demás, se agrega aquí, con su `usa` y sus `familias`.
-pub static MANEJADORES: [Manejador; 7] = [
+pub static MANEJADORES: [Manejador; 8] = [
     Manejador {
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
@@ -312,6 +318,18 @@ pub static MANEJADORES: [Manejador; 7] = [
         recursos: &[],
         archivos: ningun_archivo,
         servir: servir_wifi,
+    },
+    Manejador {
+        nombre: impresion::NOMBRE_CANAL,
+        archivo: "impresion.elf",
+        canal_administrador: impresion::NOMBRE_CANAL_ADMINISTRADOR,
+        usa: ninguno,
+        familias: &[Impresion::NOMBRE],
+        cuando: Cuando::ConAparatoOPedido,
+        cliente_de: Some(red::NOMBRE_CANAL),
+        recursos: &[],
+        archivos: ningun_archivo,
+        servir: servir_impresion,
     },
 ];
 
@@ -405,6 +423,10 @@ fn servir_red(canal: Canal, administrador: Option<Canal>, propios: Propios, enla
 fn servir_wifi(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
     let vecino: wifi::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
     wifi::servir_en_anfitrion(canal, administrador, enlaces.catalogo, enlaces.servicio, vecino)
+}
+
+fn servir_impresion(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
+    impresion::servir(canal, administrador, enlaces.catalogo, enlaces.servicio)
 }
 
 /// Los aparatos de la lista que maneja el manejador `indice`.
