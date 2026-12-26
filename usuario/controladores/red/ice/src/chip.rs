@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::familias::red::{Capacidades, Contadores, EstadoEnlace, velocidades};
+use controlador::familias::red::{Capacidades, Contadores, EstadoEnlace};
 use controlador::modulo::Diario;
 use controlador::pci::{Dma, Registros};
 use controlador::{Fallo, espera};
@@ -399,11 +399,6 @@ impl Chip for Serie800 {
             vlan: true,
             filtro: true,
             promiscuo: true,
-            velocidades: if self.e830() || matches!(self.id, 0x1591 | 0x1592) {
-                velocidades::G10 | velocidades::G25 | velocidades::G50 | velocidades::G100
-            } else {
-                velocidades::G1 | velocidades::G10 | velocidades::G25
-            },
             ..Capacidades::default()
         }
     }
