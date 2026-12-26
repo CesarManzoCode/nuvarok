@@ -27,7 +27,7 @@ pub struct Acceso {
 
 impl Acceso {
     pub fn nuevo(regs: Registros, ape: Option<Registros>, aparato: Aparato, chip: Chip, pcie: bool) -> Acceso {
-        Acceso { regs, ape, aparato, chip, funcion: 0, phy_dir: 1, mi_modo: MI_MODE_BASE, pcie, latido: 0 }
+        Acceso { regs, ape, aparato, chip, funcion: 0, phy_dir: 1, mi_modo: if chip.cpmu() { MI_MODE_500KHZ } else { MI_MODE_BASE }, pcie, latido: 0 }
     }
 
     pub fn leer(&self, r: usize) -> u32 {

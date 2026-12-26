@@ -70,7 +70,7 @@ pub fn iniciar(a: &Acceso, medio: Medio, id: u32, grandes: bool) -> bool {
     }
     // Los BCM5401 de las primeras placas 5700 necesitan estos coeficientes.
     if id & 0xffff_fff0 == 0x0020_6050 {
-        a.phy_escribir(AUX_CTRL, 0x0c20);
+        a.phy_escribir(AUX_CTRL, 0x4c20);
         for (r, v) in [(0x12, 0x1804), (0x13, 0x1204), (0x8006, 0x0132), (0x8006, 0x0232), (0x201f, 0x0a20)] {
             a.dsp_escribir(r, v);
         }
@@ -78,6 +78,7 @@ pub fn iniciar(a: &Acceso, medio: Medio, id: u32, grandes: bool) -> bool {
     }
     // Errores de bit o fluctuación en los primeros PHY 575x.
     if matches!(a.chip.asic, Asic::A5750 | Asic::A5752) || a.chip.g5755() && !a.chip.g57765() {
+        // Abrir el acceso al procesador de señal (con 6 dB de envío).
         a.phy_escribir(AUX_CTRL, 0x0c00);
         if matches!(a.chip.asic, Asic::A5750 | Asic::A5752) {
             a.dsp_escribir(0x000a, 0x310b);
@@ -91,8 +92,11 @@ pub fn iniciar(a: &Acceso, medio: Medio, id: u32, grandes: bool) -> bool {
     // MDI-X automático forzable y el ajuste de cableado («wirespeed»).
     a.phy_escribir(AUX_CTRL, 0x7007);
     if let Some(v) = a.phy_leer(AUX_CTRL) {
-        let mut v = v | 0x8000 | 0x0200;
-        if a.chip.rev != 0x3000 && !matches!(a.chip.asic, Asic::A5700) {
+        let mut v = v | 0x8000;
+        if a.chip.g5705() {
+            v |= 0x0200;
+        }
+        if a.chip.g5705() && a.chip.rev != 0x3000 {
             v |= 0x0010;
         }
         a.phy_escribir(AUX_CTRL, v & !0x7 | 0x7);
@@ -170,10 +174,13 @@ fn fibra_negociar(a: &Acceso, como: Negociar) {
     if a.chip.asic == Asic::A5704 {
         // Preénfasis del SerDes y negociación del propio bloque.
         a.escribir(MAC_SERDES_CFG, a.leer(MAC_SERDES_CFG) & 0xffff_f000 | 0x880);
-        let comun = 0x0100_0000 | 0x0080_0000 | 0x0000_8000 | 0x0000_0800 | 0x0000_0010;
+        // CRC limpio, dúplex y enlace locales, velocidad 1000, fibra y GBIC.
+        let comun = 0x0100_0000 | 0x0020_0000 | 0x0010_0000 | 0x0008_0000 | 0x8000 | 0x0400;
         if automatico {
-            a.fijar(SG_DIG_CTRL, 0x8000_0000 | 0x4000_0000 | comun, 5);
-            a.fijar(SG_DIG_CTRL, 0x8000_0000 | comun, 40);
+            // Negociación por hardware anunciando pausa.
+            let auto = comun | 0x8000_0000 | 0x0800;
+            a.fijar(SG_DIG_CTRL, auto | 0x4000_0000, 5);
+            a.fijar(SG_DIG_CTRL, auto, 40);
         } else {
             a.fijar(SG_DIG_CTRL, comun, 40);
         }
