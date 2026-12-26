@@ -26,6 +26,7 @@ use crate::gfx::v9::dibujo::Dibujo;
 use crate::gpu::Gpu;
 use crate::gmc::v9::gart::Gart;
 use crate::interfaz::{Falla, Microcodigo, R, Registros};
+use crate::smu::energia::Energia;
 
 /// Lo que el firmware tiene al principio de la memoria de video aunque no
 /// quepa en la imagen encendida (la del VGA y sus datos).
@@ -93,6 +94,8 @@ pub struct Equipo {
     pub testigo: Option<BuferVideo>,
     pub aparato: Aparato,
     pub chip: Chip,
+    /// Lo que mide sin motor gráfico; con él, lo mide el motor.
+    pub energia: Option<Energia>,
 }
 
 /// El microcódigo que haya, sin esperar a un paquete que todavía no se pueda
@@ -295,6 +298,7 @@ pub fn arrancar(
         testigo,
         aparato,
         chip: Chip { nombre: "", integrada: true },
+        energia: None,
     })
 }
 

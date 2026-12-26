@@ -171,6 +171,11 @@ impl Tabla {
     }
 }
 
+/// El aparato sigue ahí: uno desconectado contesta todo unos.
+pub fn contesta(regs: &Mmio) -> bool {
+    regs.leer_absoluto(TAMANO_VIDEO) != u32::MAX
+}
+
 /// Memoria de video en bytes, según RCC_CONFIG_MEMSIZE.
 pub fn memoria_de_video(regs: &Mmio) -> R<u64> {
     let mib = regs.leer_absoluto(TAMANO_VIDEO);

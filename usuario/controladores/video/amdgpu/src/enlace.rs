@@ -181,6 +181,7 @@ impl Pantalla {
     }
 
     pub fn mover_cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, x: i32, y: i32) -> R<()> {
+        self.entera("el puntero por hardware")?;
         self.0.mover_cursor(regs, salida, x, y)
     }
 

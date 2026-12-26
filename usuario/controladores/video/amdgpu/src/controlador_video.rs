@@ -26,6 +26,9 @@ use nv::{Error, Memoria};
 use pantalla::edid::Edid;
 
 use crate::arranque::{self, Equipo, Etapas};
+use crate::arranque_general;
+use crate::base::chips;
+use crate::base::descubrimiento::contesta;
 use crate::base::memoria::{BuferSistema, BuferVideo, Memorias};
 use crate::dcn::v2_1::{Curva, SalidaActiva, audio};
 use crate::enlace::{Pantalla, SinMotores, Vigilada, falta};
@@ -116,7 +119,14 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let Contexto { aparato, avisos, firmware, diario, recursos, .. } = contexto;
     let memoria_fisica = recursos.iter().find(|(n, _)| n == "memoria-fisica").map(|(_, r)| r);
     let mut etapas = Etapas::default();
-    let Some(e) = arranque::arrancar(&mut etapas, aparato.pci()?, memoria_fisica, &firmware, &avisos) else {
+    let aparato = aparato.pci()?;
+    let numero = crate::base::aparato::identificador(&aparato)?;
+    let e = if chips::como_cezanne(numero) {
+        arranque::arrancar(&mut etapas, aparato, memoria_fisica, &firmware, &avisos)
+    } else {
+        arranque_general::arrancar(&mut etapas, aparato, memoria_fisica)
+    };
+    let Some(e) = e else {
         let mut texto = String::from("la gráfica no arrancó:\n");
         etapas.informe(&mut texto);
         return Err(hardware(texto));
@@ -183,6 +193,49 @@ impl Radeon {
         self.e.pantalla.as_ref().ok_or_else(|| falta("la pantalla").into())
     }
 
+    /// La pantalla solo tiene la señal que dejó el firmware.
+    fn solo_firmware(&self) -> bool {
+        self.e.pantalla.as_ref().is_some_and(Pantalla::solo_firmware)
+    }
+
+    /// Con la señal del firmware solo se cambia la superficie por otra igual:
+    /// lo demás se rechaza aquí, antes de tocar nada.
+    fn revisar_del_firmware(&self, c: &CambioPantalla) -> Result<(), Fallo> {
+        let sin = |que: &str| Err(Fallo::no_soportado(&format!("{} en esta generación", que)));
+        match &c.senal {
+            Some(Senal::Apagar) => return sin("apagar una pantalla"),
+            Some(Senal::Encender(e)) => {
+                let igual = |m: Modo| Modo { vic: 0, preferido: false, ..m };
+                match self.pantalla()?.modo_unico(c.conector as usize) {
+                    Some(m) if igual(m) == igual(e.modo) => {}
+                    Some(_) => return sin("poner otro modo que el que dejó el firmware"),
+                    None => return sin("encender un conector que el firmware dejó apagado"),
+                }
+            }
+            None => {}
+        }
+        if c.cursor.as_ref().is_some_and(Option::is_some) {
+            return sin("el puntero por hardware");
+        }
+        if c.gama.as_ref().is_some_and(Option::is_some) {
+            return sin("la curva de color");
+        }
+        for p in &c.planos {
+            let Some(estado) = &p.estado else { continue };
+            if p.plano != ClasePlano::Primario {
+                return sin("un plano superpuesto");
+            }
+            let nueva = self.para_mostrar(estado.bufer)?;
+            if let Some(ahora) = self.pantalla()?.imagen_de(&self.salida(c.conector)?) {
+                let diez = |s: &Superficie| s.formato == FormatoPixel::Xrgb2101010;
+                if (nueva.ancho, nueva.alto, diez(&nueva)) != (ahora.ancho, ahora.alto, diez(&ahora)) {
+                    return sin(&format!("una superficie distinta de {}×{} {:?}", ahora.ancho, ahora.alto, ahora.formato));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// La salida encendida de un conector.
     fn salida(&self, conector: u32) -> Result<SalidaActiva, Fallo> {
         let salidas = self.pantalla()?.salidas();
@@ -246,6 +299,9 @@ impl Radeon {
     }
 
     fn revisar_cambio(&self, c: &CambioPantalla) -> Result<(), Fallo> {
+        if self.solo_firmware() {
+            self.revisar_del_firmware(c)?;
+        }
         let enciende = match &c.senal {
             Some(Senal::Encender(e)) => {
                 self.revisar_senal(c, e)?;
@@ -481,7 +537,12 @@ impl Radeon {
         }
         let habia_motor = e.motores.take().is_some();
         if let (Some(_), Some(atom)) = (&e.pantalla, e.atom.as_mut()) {
-            match Pantalla::tomar(&*e.regs, atom) {
+            // Sin saber poner un modo, la imagen vuelve solo si la dejó el firmware.
+            let tomada = match &e.pantalla {
+                Some(p) if p.solo_firmware() => Pantalla::tomar_del_firmware(&*e.regs, atom),
+                _ => Pantalla::tomar(&*e.regs, atom),
+            };
+            match tomada {
                 Ok(p) => e.pantalla = Some(p),
                 Err(f) => fallos.push(format!("la pantalla: {}", f)),
             }
@@ -558,9 +619,9 @@ impl Comun for Radeon {
         self.diario.lineas().to_vec()
     }
 
-    /// Es parte del procesador: no se puede quitar.
+    /// Una integrada es parte del procesador: no se puede quitar.
     fn ausente(&self) -> bool {
-        false
+        !self.e.chip.integrada && !contesta(&self.e.regs)
     }
 
     fn suspender(&mut self) -> Vec<String> {
@@ -593,22 +654,33 @@ impl Comun for Radeon {
 
 impl ControladorVideo for Radeon {
     fn grafica(&self) -> String {
-        String::from("gráfica Radeon integrada")
+        match self.e.chip.nombre {
+            "" => String::from("gráfica Radeon integrada"),
+            n => format!("gráfica Radeon ({})", n),
+        }
     }
 
     fn capacidades(&self) -> Capacidades {
         let con_motor = self.e.motores.is_some();
         let con_dibujo = self.e.dibujo.is_some();
+        // Con la señal del firmware no hay más que un plano.
+        let entera = !self.solo_firmware();
+        let puesta = self.e.pantalla.as_ref().and_then(|p| p.estado_actual()).map(|(_, s)| s.formato);
+        let formatos = match puesta {
+            Some(FormatoPixel::Xrgb2101010) if !entera => alloc::vec![Formato::Xrgb2101010],
+            Some(_) if !entera => alloc::vec![Formato::Xrgb8888, Formato::Argb8888],
+            _ => alloc::vec![Formato::Xrgb8888, Formato::Argb8888, Formato::Xrgb2101010],
+        };
         Capacidades {
-            pantallas: self.e.pantalla.as_ref().map_or(0, |p| p.salidas_maximas() as u32),
-            superpuestos: 1,
-            cursor: Some((LADO_CURSOR, LADO_CURSOR)),
+            pantallas: self.e.pantalla.as_ref().map_or(0, |p| if entera { p.salidas_maximas() } else { p.salidas().len() } as u32),
+            superpuestos: u32::from(entera),
+            cursor: entera.then_some((LADO_CURSOR, LADO_CURSOR)),
             lado_maximo: LADO_MAXIMO,
-            formatos: alloc::vec![Formato::Xrgb8888, Formato::Argb8888, Formato::Xrgb2101010],
+            formatos,
             vsync: con_motor && self.e.interrupcion.is_some(),
-            gama: ENTRADAS_GAMA,
+            gama: if entera { ENTRADAS_GAMA } else { 0 },
             bits: 8,
-            sonido: true,
+            sonido: entera,
             operaciones: if self.e.aceleracion.is_some() {
                 operaciones::LLENAR | operaciones::COPIAR | operaciones::MEZCLAR | operaciones::ESCALAR | operaciones::CONVERTIR
             } else {
@@ -629,6 +701,15 @@ impl ControladorVideo for Radeon {
 
     fn edid(&mut self, conector: u32) -> Result<Vec<u8>, Fallo> {
         Ok(self.pantalla()?.leer_edid(&*self.e.regs, conector as usize)?)
+    }
+
+    /// Con la señal del firmware el único modo es el que ya está; los demás
+    /// los dice el monitor.
+    fn modos(&self, conector: u32) -> Result<Option<Vec<Modo>>, Fallo> {
+        if !self.solo_firmware() {
+            return Ok(None);
+        }
+        Ok(Some(self.pantalla()?.modo_unico(conector as usize).into_iter().collect()))
     }
 
     fn encendidas(&self) -> Vec<Encendida> {
@@ -851,6 +932,9 @@ impl ControladorVideo for Radeon {
         if !senal(&salida).lleva_sonido() {
             return Err(Fallo::no_soportado("el sonido por una señal DVI"));
         }
+        if self.solo_firmware() {
+            return Err(Fallo::no_soportado("el sonido por el cable en esta generación"));
+        }
         audio::encender(&*self.e.regs, &salida, monitor)?;
         self.audio = Some(salida);
         Ok(())
@@ -1010,7 +1094,13 @@ impl ControladorVideo for Radeon {
     }
 
     fn medidas(&mut self) -> Medidas {
-        let Some(m) = &self.e.motores else { return Medidas::default() };
+        let Some(m) = &self.e.motores else {
+            let Some(energia) = &self.e.energia else { return Medidas::default() };
+            return energia.medir(&*self.e.regs, &self.e.memorias).unwrap_or_else(|f| {
+                self.diario.anotar(format!("no se pudo medir la gráfica: {}", f));
+                Medidas::default()
+            });
+        };
         let v = match m.medir() {
             Ok(v) => v,
             Err(f) => {

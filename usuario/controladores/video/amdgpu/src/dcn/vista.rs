@@ -129,7 +129,7 @@ impl Vista {
             (3, 0, 0 | 2) => Motor::Dcn(&DCN_3_0),
             (3, 0, 1) => Motor::Dcn(&DCN_3_0_1),
             (3, 0, 3) => Motor::Dcn(&DCN_3_0_3),
-            (3, 1, 2 | 3 | 5 | 6) => Motor::Dcn(&DCN_3_1),
+            (3, 1, 2 | 5 | 6) => Motor::Dcn(&DCN_3_1),
             (3, 1, 4) => Motor::Dcn(&DCN_3_1_4),
             (3, 2, 0 | 1) => Motor::Dcn(&DCN_3_2),
             (3, 5, 0 | 1) | (3, 6, 0) => Motor::Dcn(&DCN_3_5),
@@ -381,6 +381,13 @@ fn leer_dce(regs: &Mmio, registro: u32) -> u32 {
     }
 }
 
+/// `GRPH_UPDATE_LOCK` de una tubería.
+fn cerrojo(regs: &Mmio, i: u32, puesto: bool) {
+    let r = dce::CAMBIO + dce::PASO * i;
+    let antes = regs.leer_directo(Bloque::Dmu, 2, r) & !(1 << 16);
+    regs.escribir_directo(Bloque::Dmu, 2, r, antes | u32::from(puesto) << 16);
+}
+
 fn escribir_dce(regs: &Mmio, registro: u32, valor: u32) {
     let e = |r, v| regs.escribir_directo(Bloque::Dmu, 2, r, v);
     match cual(registro, 4, 5) {
@@ -395,8 +402,16 @@ fn escribir_dce(regs: &Mmio, registro: u32, valor: u32) {
             let r = |r| r + dce::PASO * i;
             match k {
                 d21::PASO_LINEA => e(r(dce::PASO_LINEA), (valor & 0x3fff) + 1),
-                d21::DIR_BAJA => e(r(dce::DIR_BAJA), valor & !0xff),
-                d21::DIR_ALTA => e(r(dce::DIR_ALTA), valor & 0xff),
+                // Primero llega la parte alta: el cerrojo hace que las dos
+                // entren en el mismo cuadro.
+                d21::DIR_ALTA => {
+                    cerrojo(regs, i, true);
+                    e(r(dce::DIR_ALTA), valor & 0xff);
+                }
+                d21::DIR_BAJA => {
+                    e(r(dce::DIR_BAJA), valor & !0xff);
+                    cerrojo(regs, i, false);
+                }
                 // Bit 0: cambiar en el próximo borrado de línea y no esperar al cuadro.
                 d21::CAMBIO => {
                     let antes = regs.leer_directo(Bloque::Dmu, 2, r(dce::TIPO_CAMBIO));
