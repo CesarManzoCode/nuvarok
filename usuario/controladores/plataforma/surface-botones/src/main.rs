@@ -14,12 +14,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::manija::Interrupcion;
 use biblioteca::tiempo::monotonico;
 use controlador::buses::acpi::{AparatoAcpi, Recurso, Valor};
 use controlador::buses::gpio::LineaGpio;
 use controlador::familias::plataforma::{Boton, Clase, ControladorPlataforma, Lectura, Novedad, Plataforma, Suceso};
 use controlador::modulo::Diario;
-use controlador::{Contexto, Fallo, Interrupcion, Regla};
+use controlador::{Contexto, Fallo, Regla};
 use marcas::{AVISO, Equipo, Partes, aviso, suceso};
 
 controlador::modulo! {
