@@ -5,6 +5,7 @@
 //! - `h4`: UART de cuatro hilos.
 //! - `tres_hilos`: H5 y BCSP.
 //! - `sdio`: las funciones SDIO estándar Type-A y Type-B.
+//! - `energia`: las líneas GPIO que el ACPI le da a un chip por serie.
 //! - `vigilado`: cualquiera de ellos mirando lo que llega, para los sucesos de
 //!   fabricante y los volcados.
 //!
@@ -18,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod energia;
 pub mod h4;
 pub mod sdio;
 pub mod tres_hilos;

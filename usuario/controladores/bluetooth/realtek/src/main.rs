@@ -16,6 +16,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use bluetooth_transporte::energia::linea;
 use bluetooth_transporte::sdio::Sdio;
 use bluetooth_transporte::tres_hilos::{TresHilos, Variante};
 use bluetooth_transporte::usb::Usb;
@@ -66,8 +67,7 @@ struct Lineas {
 
 impl Lineas {
     fn de(puerto: &dyn PuertoSerie) -> Option<Lineas> {
-        let acpi = puerto.acpi()?;
-        Some(Lineas { despertar: acpi.gpio(0, 0).ok()?, encender: acpi.gpio(1, 0).ok()? })
+        Some(Lineas { despertar: linea(puerto, 0)?, encender: linea(puerto, 1)? })
     }
 
     /// Apaga y enciende: el chip vuelve a 115200 sin firmware.
