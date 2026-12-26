@@ -83,7 +83,7 @@ const TABLA: &[Fila] = &[
     fila(0x1022, &[0x15e5], &[PierdeAlDormir], "AMD 15e5: no conserva su estado al dormir"),
     // ASMedia.
     fila(0x1b21, &[0x1042], &[SinCorrientes], "ASM1042: sus corrientes no andan"),
-    fila(0x1b21, &[0x1142], &[FlujoAsmedia], "ASM1142: el control de flujo de fábrica pierde datos"),
+    fila(0x1b21, &[0x1142], &[FlujoAsmedia], "ASM1042A: el control de flujo de fábrica pierde datos"),
     fila(0x1b21, &[0x1142, 0x1242, 0x2142, 0x3242], &[BitsDma(32)], "ASMedia: anuncia 64 bits de dirección y falla con ellos"),
     fila(0x1b21, &[0x3042], &[PierdeAlDormir], "ASM3042: no conserva su estado al dormir"),
     // Renesas.

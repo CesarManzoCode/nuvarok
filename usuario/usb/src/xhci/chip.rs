@@ -89,7 +89,7 @@ pub fn reparto_intel(aparato: &Aparato) -> Result<String, Fallo> {
     Ok(format!("Intel: puertos del xHCI: USB 3 {:#x}, USB 2 {:#x}", c.leer32(USB3_ENCENDIDOS)?, c.leer32(USB2_A_XHCI)?))
 }
 
-/// Corrige el control de flujo del ASM1142 con dos escrituras a sus registros
+/// Corrige el control de flujo del ASM1042A (aparato 1142) con dos escrituras a sus registros
 /// internos.
 pub fn flujo_asmedia(aparato: &Aparato) -> Result<String, Fallo> {
     const CONTROL: u32 = 0xe0;
