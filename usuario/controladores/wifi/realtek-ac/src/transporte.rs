@@ -30,6 +30,10 @@ pub trait Transporte: Camino {
     fn salidas(&self) -> usize {
         0
     }
+    /// 1 para USB de 12 Mb/s, 2 para 480, 3 para 5 Gb/s o más.
+    fn velocidad_usb(&self) -> u8 {
+        0
+    }
     fn ausente(&mut self) -> bool;
     /// Lo que la vía tiene que contar.
     fn describir(&self) -> alloc::string::String;

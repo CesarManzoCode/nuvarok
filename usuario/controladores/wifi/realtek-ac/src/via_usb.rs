@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use controlador::buses::usb::Velocidad;
 use controlador::fallo::Fallo;
 use realtek_wifi::usb::Usb;
 use realtek_wifi::{Camino, Cola, Via};
@@ -64,6 +65,14 @@ impl Transporte for ViaUsb {
 
     fn salidas(&self) -> usize {
         self.usb.salidas.len()
+    }
+
+    fn velocidad_usb(&self) -> u8 {
+        match self.usb.aparato.velocidad() {
+            Velocidad::Baja | Velocidad::Completa => 1,
+            Velocidad::Alta => 2,
+            Velocidad::Super | Velocidad::SuperPlus => 3,
+        }
     }
 
     fn ausente(&mut self) -> bool {
