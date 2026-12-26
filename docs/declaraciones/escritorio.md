@@ -86,6 +86,10 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar, hasta que queda a la vista), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
 
+La barra muestra «BT» (y la menor batería de lo conectado) con Bluetooth
+encendido (`indicador_bluetooth.rs`); pulsarlo abre la ventana de Bluetooth, que
+también está en «Programas».
+
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el
 puntero.

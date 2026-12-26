@@ -190,6 +190,13 @@ impl Cliente {
         Ok(Avisos(nuestro))
     }
 
+    /// Los avisos sin contestar preguntas: para mostrar el estado.
+    pub fn observar(&self) -> R<Avisos> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(operacion::OBSERVAR, Escritor::default(), Some(&suyo))?;
+        Ok(Avisos(nuestro))
+    }
+
     /// Le da al servicio una conexión con `archivos` para sus vínculos.
     pub fn almacen(&self, archivos: &Canal) -> R<()> {
         self.llamar(operacion::ALMACEN, Escritor::default(), Some(archivos)).map(drop)

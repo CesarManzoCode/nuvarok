@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod archivos_ordenes;
 mod ayuda;
+mod orden_bluetooth;
 mod consola;
 mod editor;
 mod equipo;

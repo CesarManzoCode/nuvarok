@@ -25,7 +25,8 @@ avisos. Lo lanza `inicio` y corre aunque no haya adaptador.
 
 - **Partes**: el servicio (`servicio.rs`), la toma del chip (`adaptador.rs`), los
   vínculos (`almacen.rs`), el protocolo y su cliente (`protocolo.rs`,
-  `cliente.rs`) y los perfiles (`perfil.rs`, `perfiles/`). Los protocolos viven
+  `cliente.rs`, `presentacion.rs`, `objetos.rs`), la caché GATT (`gattcache.rs`)
+  y los perfiles (`perfil.rs`, `perfiles/`). Los protocolos viven
   en [bluetooth-pila](bluetooth-pila.md) y el transporte en el módulo del chip
   (familia `bluetooth`).
 - **Adaptador**: lo halla el `gestor` de controladores en USB, serie, SDIO o
@@ -43,6 +44,18 @@ avisos. Lo lanza `inicio` y corre aunque no haya adaptador.
   entrega `sistema` al montar el disco; los protege el cifrado del disco si lo
   hay. Sin disco duran lo que dure el arranque. Si lo guardado no se entiende,
   no se pisa.
+- **Avisos**: `SUSCRIBIR` es para quien contesta preguntas; `OBSERVAR`, para
+  quien solo muestra (la barra del escritorio): no cuenta como alguien a quien
+  preguntar ni fija la capacidad.
+- **Descubrimiento**: lo hace el servicio, no cada perfil: SDP del aparato
+  clásico y servicios GATT del LE, este con caché por aparato emparejado
+  (Database Hash y Service Changed).
+- **Aparatos para otros servicios**: un perfil los publica en el administrador
+  (`ctx.puentes`) y habla con su módulo por los mensajes de
+  [puente-bluetooth](puente-bluetooth.md).
+- **Interfaz**: la orden `bluetooth` de la consola, la ventana «Bluetooth» y el
+  rótulo de la barra del escritorio. Los programas de la sesión piden su
+  conexión a `sistema` (canal `bluetooth`).
 - **Configuración** (la aplica `sistema`): `bluetooth.encendido`,
   `bluetooth.nombre` (vacío usa `sistema.nombre`) y `bluetooth.visible`.
 
@@ -52,12 +65,16 @@ avisos. Lo lanza `inicio` y corre aunque no haya adaptador.
 2. Una línea en `perfiles::todos`.
 
 `instalar` publica lo que ofrece (registros SDP, servicios GATT, PSM, canales
-RFCOMM); la pila lo conserva aunque el chip se reinicie. `suceso` recibe lo que
-la pila cuenta y devuelve `true` si era suyo (también la voz pedida y los
-canales que abren). `pedir` atiende la operación `PERFIL` de un cliente y
-`detalle` agrega una línea a `DETALLE`. Lo que deba saber el usuario va en
-`Contexto::avisos`. `perfiles/bateria.rs` es el ejemplo: GATT cliente con
-suscripción.
+RFCOMM); la pila lo conserva aunque el chip se reinicie. `servicios` recibe los
+registros SDP del aparato y `atributos` sus servicios GATT (puede llamarse dos
+veces por conexión): ningún perfil descubre por su cuenta. `suceso` recibe lo
+que la pila cuenta y devuelve `true` si era suyo (también la voz pedida y los
+canales que abren). `pedir` atiende la operación `PERFIL` de un cliente,
+`detalle` agrega una línea a `DETALLE` y `bateria` la de la lista. Lo que deba
+saber el usuario va en `Contexto::avisos`; lo que deba durar, en
+`Contexto::guardado` (un archivo por nombre junto a los vínculos).
+`perfiles/bateria.rs` es el ejemplo corto y `perfiles/hid.rs` el que publica
+aparatos (`Perfil::puente`).
 
 ## Cómo se agrega un chip
 
@@ -91,7 +108,7 @@ y sus archivos de firmware en `modulo!`. No toca el servicio.
 | Falta | Lo que contesta el código |
 |---|---|
 | Varios adaptadores a la vez | usa el primero |
-| Orden para el usuario y aviso de emparejamiento en pantalla | solo `cliente.rs` y la configuración; sin suscritos se contesta que no |
+| Aviso en pantalla de un emparejamiento pedido por otro aparato con la ventana cerrada | se contesta que no; hay que abrir la ventana o «bluetooth esperar» |
 | Despertar el equipo desde un aparato (`despertar_con` sin clave que lo pida) | no despierta |
 | Perfiles HID, A2DP y AVRCP, HFP, LE Audio, OBEX y PAN | sus PSM no se escuchan: el otro recibe «PSM no soportado» |
 

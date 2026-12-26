@@ -51,6 +51,9 @@ muestra entero y el programa sigue.
 
 Todo se maneja con ratón y con teclado.
 
+«Bluetooth» (`ventana_bluetooth.rs`): encender, visible, buscar, emparejar (ella
+contesta los códigos), conectar, olvidar, batería, enviar y recibir archivos.
+
 ## Se toca libremente
 
 Los controles (`controles.rs`), la disposición de cada ventana y sus atajos.

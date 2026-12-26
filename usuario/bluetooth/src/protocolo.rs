@@ -47,6 +47,9 @@ pub mod operacion {
     pub const DETALLE: u32 = 16;
     /// Texto perfil, dirección y bytes → lo que conteste el perfil.
     pub const PERFIL: u32 = 17;
+    /// Un canal adjunto: avisos para quien solo mira (no contesta preguntas ni
+    /// cuenta como alguien a quien preguntar).
+    pub const OBSERVAR: u32 = 18;
 }
 
 #[derive(Default)]

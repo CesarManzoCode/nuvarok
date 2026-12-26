@@ -31,6 +31,7 @@ use crate::cursor::{self, Forma, LADO};
 use crate::dano::Danos;
 use crate::estilo::{Estilo, Parte};
 use crate::gestor::{Boton, Contenido, Gestor, Item, Medidas, Zona, lado};
+use crate::indicador_bluetooth::Indicador;
 use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu};
 use crate::pantalla::Pantalla;
 
@@ -43,6 +44,7 @@ const CLAVE_ANCLA: u64 = 5;
 /// Lugar en el canal de una ventana con sucesos pendientes: solo despierta.
 const CLAVE_SUCESOS: u64 = 6;
 const CLAVE_LINUX: u64 = 7;
+const CLAVE_BLUETOOTH: u64 = 8;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 /// Lugar en una terminal con algo pendiente: solo despierta.
 const CLAVE_ESCRIBIR: u64 = 0x80_0000;
@@ -169,6 +171,7 @@ struct Escritorio {
     /// Con qué se armó la barra, para no rehacerla en cada cuadro.
     barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool)>,
     menu: Option<(CualMenu, Menu)>,
+    bluetooth: Indicador,
     avisos: Avisos,
     puntero: (i32, i32),
     resto: (i32, i32),
@@ -296,7 +299,7 @@ impl Escritorio {
     }
 
     fn lanzar(&mut self, s: &mut Servidor, nombre: &str) -> R<()> {
-        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "distribuciones");
+        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "distribuciones" | "bluetooth");
         let con_punto = format!("{}.elf", nombre);
         let (archivo, argumentos): (&str, &[&str]) = if de_ventana {
             (NOMBRE_APLICACIONES, &[nombre])
@@ -721,7 +724,7 @@ impl Escritorio {
         let entrada = |texto: &str, accion| Entrada { texto: String::from(texto), accion };
         let (titulo, entradas, filtrable) = match cual {
             CualMenu::Lanzador => {
-                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor")]
+                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor"), ("Bluetooth", "bluetooth")]
                     .iter()
                     .map(|(t, n)| entrada(t, Accion::Abrir(String::from(*n))))
                     .collect();
@@ -1111,6 +1114,7 @@ impl Escritorio {
                 Some(Clic::Espacio(n)) => self.ejecutar(s, Accion::Espacio(n)),
                 Some(Clic::Lanzador) => self.abrir_menu(CualMenu::Lanzador),
                 Some(Clic::Menu) => self.abrir_menu(CualMenu::Salida),
+                Some(Clic::Bluetooth) => self.ejecutar(s, Accion::Abrir(String::from("bluetooth"))),
                 None => {}
             }
             return;
@@ -1314,7 +1318,9 @@ impl Escritorio {
         {
             return;
         }
-        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado });
+        let bluetooth = self.bluetooth.texto();
+        let datos = DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado, bluetooth: bluetooth.as_deref() };
+        let nueva = paneles::armar_barra(&self.estilo, rect, &datos);
         self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado));
         if nueva != self.barra {
             self.danos.agregar(self.barra.rect);
@@ -1930,6 +1936,14 @@ impl Atender for Escritorio {
         self.pedir_estado(s, momento);
         self.mirar_ancla(s, momento);
         self.recibir_aplicaciones(s);
+        let (cambio_bt, perdido_bt) = self.bluetooth.atender();
+        if perdido_bt {
+            let _ = s.puerto.cancelar_espera(CLAVE_BLUETOOTH);
+        }
+        if cambio_bt {
+            // La barra se vuelve a armar aunque lo demás no cambie.
+            self.barra_de = None;
+        }
         self.rehacer_barra();
         self.mover_puntero();
         if self.fin.is_none() {
@@ -1996,6 +2010,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         barra: Barra::default(),
         barra_de: None,
         menu: None,
+        bluetooth: Indicador::default(),
         avisos: Avisos::default(),
         puntero: (ancho / 2, alto / 2),
         resto: (0, 0),
@@ -2035,6 +2050,12 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
             Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f.nombre())),
         },
         Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f)),
+    }
+    e.bluetooth = Indicador::nuevo(&e.sesion.sistema);
+    if let Some(c) = e.bluetooth.canal()
+        && let Err(f) = s.observar(c, CLAVE_BLUETOOTH, senales::LEGIBLE | senales::PAR_CERRADO)
+    {
+        e.aviso("Bluetooth", &format!("la barra no seguirá sus cambios: {}", f.nombre()));
     }
     // El primer cuadro fija el modo; después ya se puede poner el cursor.
     e.rehacer_barra();

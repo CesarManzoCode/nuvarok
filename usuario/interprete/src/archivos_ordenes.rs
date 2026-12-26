@@ -108,6 +108,7 @@ impl Shell {
             "espacio" => self.espacio(es),
             "ayuda" => self.ayuda(args, es),
             "configuracion" => self.ordenes_configuracion(args, es),
+            "bluetooth" => self.orden_bluetooth(args, es),
             "super-sudo" => self.super_sudo(args, es),
             "sudo" => self.sudo(args, es),
             "linux" => self.orden_linux(args, es),

@@ -39,6 +39,8 @@ pub const DISTRIBUCIONES: &str = "distribuciones";
 /// `linux.elf`: conexión con `sonido`.
 pub const RED: &str = "red";
 pub const SONIDO: &str = "sonido";
+/// Se pide a `sistema` (`Sistema::canal`): conexión con `bluetooth`.
+pub const BLUETOOTH: &str = "bluetooth";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
 pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.

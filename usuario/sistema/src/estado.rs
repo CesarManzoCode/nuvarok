@@ -447,6 +447,9 @@ impl Estado {
                 self.canal_linux(s, nueva.unwrap_or(sesion))
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
+            entorno::sesion::BLUETOOTH => {
+                self.base.bluetooth.as_ref().and_then(|b| b.conectar_otro().ok()).map(|c| c.en_canal())
+            }
             entorno::sesion::ANCLA if instalado => {
                 let ancla = self.tras_instalar.as_ref().and_then(|x| x.0.ancla.as_ref());
                 Some(ancla.ok_or_else(|| fallo("la sesión nueva quedó sin ancla"))?.conectar()?.0.en_canal())

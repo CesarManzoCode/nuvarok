@@ -22,4 +22,6 @@ entorno = { path = "../entorno" }
 dibujo = { path = "../dibujo" }
 teclado = { path = "../teclado" }
 usb = { path = "../usb" }
+bluetooth = { path = "../bluetooth" }
+bluetooth-pila = { path = "../bluetooth-pila" }
 video = { path = "../video" }

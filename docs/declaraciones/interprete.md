@@ -50,6 +50,11 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
 - Cada renglón va a la terminal en un solo mensaje; `ver` y `contar` leen de a 32 KiB; el tabulador solo pregunta
   adónde apuntan los enlaces cuyo nombre cuadra con lo escrito (2026-12-23, escrito, sin probar en la máquina real).
 
+La orden `bluetooth` (`orden_bluetooth.rs`) usa el servicio con una conexión que
+pide a `sistema`; encender, visible y nombre los guarda en la configuración; los
+archivos van con una conexión propia con `archivos`, con la credencial de quien
+los pide.
+
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.
 

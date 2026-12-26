@@ -67,6 +67,8 @@ struct Conexion {
 struct Suscriptor {
     buzon: Buzon,
     capacidad: Capacidad,
+    /// Contesta preguntas; si no, solo mira.
+    contesta: bool,
 }
 
 struct Publicado {
@@ -444,7 +446,7 @@ impl Servicio {
 
     /// Pregunta el último que se suscribió; sin ninguno no hay cómo.
     fn fijar_capacidad(&mut self) {
-        let c = self.suscriptores.last().map_or(Capacidad::Nada, |s| s.capacidad);
+        let c = self.suscriptores.iter().rfind(|s| s.contesta).map_or(Capacidad::Nada, |s| s.capacidad);
         self.pila.fijar_capacidad(c);
     }
 
@@ -515,8 +517,20 @@ impl Servicio {
     }
 
     fn a_perfiles(&mut self, s: &Suceso) -> bool {
+        let de = match s {
+            Suceso::GattAviso { de, .. } => Some(*de),
+            _ => None,
+        };
+        let antes = de.map(|d| self.aparato(d).bateria);
         let mut ctx = contexto!(self, monotonico());
-        self.perfiles.iter_mut().any(|p| p.suceso(&mut ctx, s))
+        let tomado = self.perfiles.iter_mut().any(|p| p.suceso(&mut ctx, s));
+        // Quien mira tiene que enterarse de la batería.
+        if let (Some(d), Some(b)) = (de, antes)
+            && self.aparato(d).bateria != b
+        {
+            self.decir_aparato(d);
+        }
+        tomado
     }
 
     fn suceso(&mut self, s: Suceso) {
@@ -598,7 +612,7 @@ impl Servicio {
                 let solo_muestra = matches!(p, Pregunta::Mostrar(_));
                 self.contar(&Aviso::Pregunta(d, p));
                 // No hay a quién preguntar. Lo que solo se muestra se deja.
-                if self.suscriptores.is_empty() && !solo_muestra {
+                if !self.suscriptores.iter().any(|s| s.contesta) && !solo_muestra {
                     self.pila.responder(d, &Respuesta::No, monotonico());
                 }
             }
@@ -1042,7 +1056,20 @@ impl Servicio {
             operacion::SUSCRIBIR => {
                 let capacidad = Capacidad::de(l.u8().ok_or_else(falta)?);
                 let buzon = Buzon::nuevo(canal_recibido(manijas)?);
-                self.suscriptores.push(Suscriptor { buzon, capacidad });
+                self.suscriptores.push(Suscriptor { buzon, capacidad, contesta: true });
+                self.fijar_capacidad();
+            }
+            operacion::OBSERVAR => {
+                let mut buzon = Buzon::nuevo(canal_recibido(manijas)?);
+                // Lo que hay ahora, para no empezar en blanco.
+                let mut avisos = Vec::from([Aviso::Estado(self.estado())]);
+                avisos.extend(self.aparatos().into_iter().filter(|a| a.conectado).map(Aviso::Aparato));
+                for a in &avisos {
+                    let mut e = Escritor::default();
+                    a.escribir(&mut e);
+                    let _ = buzon.enviar(&e.0);
+                }
+                self.suscriptores.push(Suscriptor { buzon, capacidad: Capacidad::Nada, contesta: false });
                 self.fijar_capacidad();
             }
             operacion::ALMACEN => {
