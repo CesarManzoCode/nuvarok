@@ -27,10 +27,10 @@ use controlador::modulo::Diario;
 use controlador::pci::Dma;
 use controlador::{AparatoModulo, Con, Contexto, Fallo, Regla};
 use disco_ata::Servidor;
-use disco_ata::sff::Sff;
+use disco_ata::sff::{Puertos, Sff};
 
 use ajuste::Cfg;
-use chip::{Ide, Puertos};
+use chip::Ide;
 
 controlador::modulo! {
     nombre: "ctl-almacenamiento-ide",

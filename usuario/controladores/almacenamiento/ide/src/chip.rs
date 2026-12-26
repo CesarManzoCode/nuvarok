@@ -7,81 +7,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::Aparato;
-use controlador::buses::acpi::PuertosEs;
 use controlador::buses::concesion::Concesion;
 use controlador::familias::almacenamiento::{FalloOrden, Lugar, RegistrosAta, Sentido, Transporte};
 use controlador::{Con, Fallo};
-use disco_ata::sff::{Canal, Sff};
+use disco_ata::sff::{Canal, Puertos, Sff};
 use disco_ata::{Chip, Clase, Final, Protocolo, Tarea};
 
 use crate::ajuste::{Ajuste, Cfg, Pedido, Puesto, texto};
 use crate::tiempos::{Admite, ModoDma};
-
-/// Los puertos de un canal. El DMA de bus maestro ocupa 8 por canal.
-pub struct Puertos {
-    pub ordenes: Box<dyn PuertosEs>,
-    pub control: Box<dyn PuertosEs>,
-    pub desfase_control: u16,
-    pub motor: Option<Box<dyn PuertosEs>>,
-    pub desfase_motor: u16,
-}
-
-impl Puertos {
-    fn motor_leer(&self, d: u16) -> u8 {
-        self.motor.as_ref().and_then(|m| m.leer8(self.desfase_motor + d).ok()).unwrap_or(0)
-    }
-
-    fn motor_escribir(&self, d: u16, v: u8) {
-        if let Some(m) = self.motor.as_ref() {
-            // Fallar aquí es salirse del BAR, ya comprobado al abrirlo.
-            let _ = m.escribir8(self.desfase_motor + d, v);
-        }
-    }
-}
-
-impl Canal for Puertos {
-    fn leer(&self, registro: u8) -> u8 {
-        self.ordenes.leer8(u16::from(registro)).unwrap_or(0xff)
-    }
-    fn escribir(&self, registro: u8, valor: u8) {
-        let _ = self.ordenes.escribir8(u16::from(registro), valor);
-    }
-    fn leer_dato(&self) -> u16 {
-        self.ordenes.leer16(0).unwrap_or(0xffff)
-    }
-    fn escribir_dato(&self, valor: u16) {
-        let _ = self.ordenes.escribir16(0, valor);
-    }
-    fn estado_alterno(&self) -> u8 {
-        self.control.leer8(self.desfase_control).unwrap_or(0xff)
-    }
-    fn control(&self, valor: u8) {
-        let _ = self.control.escribir8(self.desfase_control, valor);
-    }
-    fn hay_dma(&self) -> bool {
-        self.motor.is_some()
-    }
-    fn dma_preparar(&self, tabla: u32, al_leer: bool) {
-        self.motor_escribir(0, 0);
-        if let Some(m) = self.motor.as_ref() {
-            let _ = m.escribir32(self.desfase_motor + 4, tabla);
-        }
-        // Error e interrupción se borran escribiendo un uno.
-        let e = self.motor_leer(2);
-        self.motor_escribir(2, e | 0x06);
-        self.motor_escribir(0, if al_leer { 0x08 } else { 0 });
-    }
-    fn dma_arrancar(&self, al_leer: bool) {
-        self.motor_escribir(0, if al_leer { 0x09 } else { 0x01 });
-    }
-    fn dma_parar(&self) {
-        let v = self.motor_leer(0);
-        self.motor_escribir(0, v & !0x01);
-    }
-    fn dma_estado(&self) -> u8 {
-        self.motor_leer(2)
-    }
-}
 
 #[derive(Default)]
 struct PuertoIde {
