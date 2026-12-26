@@ -1,6 +1,8 @@
 //! Lectura y escritura de estructuras del firmware en búferes de bytes. Todo
 //! acceso comprueba los límites: lo que venga corto se lee como cero.
 
+use alloc::vec::Vec;
+
 pub fn u8_en(b: &[u8], d: usize) -> u8 {
     b.get(d).copied().unwrap_or(0)
 }
@@ -73,4 +75,15 @@ pub fn lectura_escritura(cdb: &[u8]) -> Option<(bool, u64, u32)> {
         }
         _ => None,
     }
+}
+
+/// Datos de sentido en formato fijo.
+pub fn sentido_fijo(clave: u8, asc: u8, ascq: u8) -> Vec<u8> {
+    let mut s = alloc::vec![0u8; 18];
+    pon8(&mut s, 0, 0x70);
+    pon8(&mut s, 2, clave);
+    pon8(&mut s, 7, 10);
+    pon8(&mut s, 12, asc);
+    pon8(&mut s, 13, ascq);
+    s
 }

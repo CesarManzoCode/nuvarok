@@ -119,6 +119,27 @@ struct Espera1<'a, A: Adaptador> {
 
 impl<A: Adaptador> Ejecutor for Espera1<'_, A> {
     fn ejecutar(&mut self, orden: &[u8], datos: Traslado<'_>, plazo_ms: u32) -> Result<Resultado, FalloOrden> {
+        if let Some(contesta) = self.a.simular(self.destino, orden) {
+            return Ok(match contesta {
+                Ok(bytes) => {
+                    let mut resto = 0;
+                    if let Traslado::Leer(b) = datos {
+                        let n = bytes.len().min(b.len());
+                        b.fill(0);
+                        if let (Some(d), Some(o)) = (b.get_mut(..n), bytes.get(..n)) {
+                            d.copy_from_slice(o);
+                        }
+                        resto = (b.len() - n) as u32;
+                    }
+                    Resultado { estado: scsi::estado::BIEN, sentido: Vec::new(), resto }
+                }
+                Err((clave, asc, ascq)) => Resultado {
+                    estado: scsi::estado::REVISAR,
+                    sentido: crate::util::sentido_fijo(clave, asc, ascq),
+                    resto: 0,
+                },
+            });
+        }
         if !self.libre {
             return Err(FalloOrden::nuevo(ClaseFallo::NoLista, "una orden anterior sigue dentro del controlador"));
         }
@@ -253,6 +274,10 @@ impl<A: Adaptador> Controlador<A> {
                 // El firmware maneja la energía y los medios de sus volúmenes.
                 if scsi.info.transporte == Transporte::Raid {
                     scsi.info.sabe &= !(sabe::EXPULSAR | sabe::CRUDA_ATA);
+                }
+                // Lo que contesta el propio adaptador no admite órdenes crudas.
+                if self.a.simular(h.clave, &[0; 6]).is_some() {
+                    scsi.info.sabe &= !sabe::CRUDA_SCSI;
                 }
                 scsi.info.aviso = self.a.modo_interrupcion().into();
                 scsi.info.cola = self.ranuras.len() as u32 - 1;

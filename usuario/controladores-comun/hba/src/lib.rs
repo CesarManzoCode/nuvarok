@@ -75,6 +75,12 @@ pub trait Adaptador: Send {
     /// Órdenes a la vez que admite por `mandar` (al menos 2). Las propias del
     /// adaptador van aparte.
     fn ranuras(&self) -> u16;
+    /// Contesta una orden de reconocimiento de algo que no habla SCSI (un
+    /// volumen con protocolo propio). `None`: la orden va al aparato. El error
+    /// es el sentido como `(clave, asc, ascq)`.
+    fn simular(&mut self, _destino: u64, _cdb: &[u8]) -> Option<Result<Vec<u8>, (u8, u8, u8)>> {
+        None
+    }
     /// Deja la orden en el aparato. Con un `Err` no quedó nada en él.
     fn mandar(&mut self, pedido: &Pedido<'_>) -> Result<(), FalloOrden>;
     /// Toca los timbres pendientes.
