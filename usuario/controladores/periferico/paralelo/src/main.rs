@@ -217,6 +217,8 @@ controlador::modulo! {
 
 /// El aviso de la interrupción de los puertos serie de la tarjeta.
 const IRQ: u32 = 0;
+/// El aviso de que se abrió un puerto serie: solo despierta al servicio.
+const ABIERTO: u32 = 1;
 const MIRADA_NS: i64 = 1_000_000;
 const REPASO_NS: i64 = 100_000_000;
 /// La velocidad base de las UART de estas tarjetas.
@@ -442,6 +444,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
     for (_, p) in &serie.puertos.lista {
         p.usar_interrupcion(linea.hay());
     }
+    serie.avisar_al_abrir(&avisos, ABIERTO)?;
     diario.anotar(format!(
         "{}: {} puerto(s) paralelo y {} serie",
         nombre,

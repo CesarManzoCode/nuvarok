@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use biblioteca as nv;
+use controlador::avisos::Avisos;
 use controlador::buses::acpi::PuertosEs;
 use controlador::familias::periferico::{
     ErroresSerie, Flujo, InfoSerie, LineasSerie, ModoSerial, PuertoSerial, Rs485,
@@ -289,6 +290,8 @@ struct Estado {
     recibido: Recibido,
     /// `(IER, LCR, MCR, DLL, DLM)` de antes de abrir.
     guardado: Option<[u8; 5]>,
+    /// Con qué se despierta al servicio al abrir, para que arme su temporizador.
+    despertador: Option<(Avisos, u32)>,
 }
 
 /// Un puerto.
@@ -323,6 +326,7 @@ impl Uart {
             sordo: false,
             recibido: Recibido::default(),
             guardado: None,
+            despertador: None,
         };
         Uart {
             estado: Mutex::new(estado),
@@ -338,6 +342,12 @@ impl Uart {
     /// Que la interrupción del aparato está atada: los puertos la usan.
     pub fn usar_interrupcion(&self, si: bool) {
         self.con_interrupcion.store(si, Ordering::Release);
+    }
+
+    /// El puerto se abre en el hilo de un programa: con este aviso el del
+    /// servicio se entera y vuelve a calcular cuándo mirar.
+    pub fn avisar_al_abrir(&self, avisos: Avisos, numero: u32) {
+        self.estado.tomar().despertador = Some((avisos, numero));
     }
 
     pub fn tipo(&self) -> Tipo {
@@ -698,6 +708,9 @@ impl PuertoSerial for Uart {
         self.programar(&mut e, &modo)?;
         e.abierto = true;
         self.mover(&mut e);
+        if let Some((avisos, numero)) = &e.despertador {
+            let _ = avisos.avisar(*numero, [0; 4]);
+        }
         Ok(())
     }
 

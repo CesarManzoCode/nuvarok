@@ -55,6 +55,14 @@ const OXFORD_PRIMERO: usize = 0x1000;
 const OXFORD_PASO: usize = 0x200;
 
 impl Placa {
+    /// Para que cada puerto, al abrirse, despierte al servicio con el aviso `numero`.
+    pub fn avisar_al_abrir(&self, avisos: &Avisos, numero: u32) -> Result<(), Fallo> {
+        for (_, p) in &self.puertos.lista {
+            p.avisar_al_abrir(avisos.duplicar()?, numero);
+        }
+        Ok(())
+    }
+
     pub fn habilitar(&self, si: bool) {
         if let Some(b) = &self.habilitacion {
             b.escribir(CH384_XINT, if si { CH384_XINT_SI } else { 0 });

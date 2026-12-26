@@ -135,6 +135,8 @@ controlador::modulo! {
 
 /// El número del aviso de la interrupción.
 const IRQ: u32 = 0;
+/// El aviso de que se abrió un puerto: solo despierta al servicio.
+const ABIERTO: u32 = 1;
 /// Cada cuánto se miran los puertos abiertos, sin y con interrupción.
 const MIRADA_NS: i64 = 1_000_000;
 const REPASO_NS: i64 = 100_000_000;
@@ -285,6 +287,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
         }
         _ => return Err(Fallo::no_soportado("una UART en un bus que no es PCI ni ACPI")),
     };
+    placa.avisar_al_abrir(&avisos, ABIERTO)?;
     armar(nombre, placa, linea, pci, acpi, diario)
 }
 
