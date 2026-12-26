@@ -24,7 +24,7 @@ use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{Instante, Paquete, senales};
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, eprintln};
-use red::Oferta;
+use red::{ErrorRed, Oferta};
 use red::ofrecida::AVISO;
 
 use crate::buscar::Motivo;
@@ -69,8 +69,9 @@ struct Servicio {
     guardadas: Rc<RefCell<Guardadas>>,
     suscriptores: Vec<Buzon>,
     energia: Option<Oyente>,
-    /// La conexión con que arrancó: solo ella da el almacén.
-    primera: u64,
+    /// La conexión con que arrancó y las que se abrieron desde ella: solo esas dan
+    /// el almacén.
+    duenas: Vec<u64>,
 }
 
 fn mal(texto: impl Into<String>) -> Fallo {
@@ -130,7 +131,7 @@ pub fn correr(
         guardadas: Rc::new(RefCell::new(Guardadas::nuevas())),
         suscriptores: Vec::new(),
         energia: oyente(&s),
-        primera: 0,
+        duenas: Vec::new(),
     };
     s.atender(canal, &mut quien)
 }
@@ -248,6 +249,11 @@ impl Servicio {
                         r.bocas[n].ofrecida = Some(o);
                         r.bocas[n].poner_enlace(arriba, mbps);
                         r.avisar(aviso::ESTADO, 0);
+                    }
+                    Err(ErrorRed::Sistema(Error::ParCerrado)) => {
+                        r.quejarse("ofrecer la interfaz", "el servicio `red` no corre: esta tarjeta se conecta pero nadie recibe sus datos");
+                        self.red = None;
+                        return;
                     }
                     Err(e) => {
                         r.anotar(format!("`red` no aceptó la interfaz «{}»: {}; se vuelve a ofrecer", nombre, e));
@@ -409,9 +415,6 @@ impl Servicio {
 
     fn almacen(&mut self, manijas: Vec<ManijaRecibida>) -> R<()> {
         let canal = canal_adjunto(manijas)?;
-        if self.guardadas.borrow().con_almacen() {
-            return Err(no_puede(String::from("el servicio ya tiene dónde guardar")));
-        }
         let r = self.guardadas.borrow_mut().abrir(archivos::Cliente::nuevo(canal));
         // Lo que se dejó apagado se apaga, aunque ya hubiera encendido.
         let apagadas = self.guardadas.borrow().apagadas.clone();
@@ -423,6 +426,20 @@ impl Servicio {
             x.poner_ahorro(ahorro, monotonico());
             x.poner_region();
         }
+        // Las de antes quedaron guardadas ahí, quizá con otro número.
+        let g = self.guardadas.borrow();
+        let numero = |p: &Perfil| g.cual(&p.ssid, p.clase).map_or(0, |v| v.id);
+        for x in self.puestos.iter_mut().filter_map(|p| p.radio.as_mut()) {
+            if let Some(u) = x.union.as_mut().filter(|u| u.id != 0) {
+                u.id = numero(&u.perfil);
+            }
+            if let Meta::Una { perfil, id } = &mut x.meta
+                && *id != 0
+            {
+                *id = numero(perfil);
+            }
+        }
+        drop(g);
         self.apurar_solas();
         self.avisar(Aviso { tipo: aviso::GUARDADAS, ..Aviso::default() });
         r.map_err(|t| Fallo::nuevo(Error::Hardware, t))
@@ -600,8 +617,8 @@ impl Atender for Servicio {
                 self.escribir_guardadas()?;
             }
             operacion::ALMACEN => {
-                if conexion != self.primera {
-                    return Err(Fallo::nuevo(Error::SinDerechos, "el almacén solo lo da la conexión con que arrancó el servicio"));
+                if !self.duenas.contains(&conexion) {
+                    return Err(Fallo::nuevo(Error::SinDerechos, "el almacén solo lo da quien arrancó el servicio"));
                 }
                 self.almacen(manijas)?;
             }
@@ -614,11 +631,18 @@ impl Atender for Servicio {
     }
 
     fn abierta(&mut self, s: &mut Servidor, conexion: u64, de: Option<u64>) {
+        let primera = self.duenas.first().copied();
+        if de.is_none() || de == primera {
+            self.duenas.push(conexion);
+        }
         if de.is_none() {
-            self.primera = conexion;
             let cambios = self.gestor.descubrir();
             self.aplicar(s, cambios);
         }
+    }
+
+    fn cerrada(&mut self, _s: &mut Servidor, conexion: u64) {
+        self.duenas.retain(|c| *c != conexion);
     }
 
     fn paquete(&mut self, s: &mut Servidor, p: &Paquete) {

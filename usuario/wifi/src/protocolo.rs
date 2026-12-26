@@ -62,7 +62,8 @@ pub mod operacion {
     /// acuerda con el punto cuándo despertar: gasta menos y tarda más en contestar).
     pub const AHORRO: u32 = 20;
     /// Un canal con `archivos`, donde se guardan las redes. Solo la conexión con
-    /// que arrancó el servicio.
+    /// que arrancó el servicio y las que se abran desde ella. Se puede repetir si
+    /// cambia: lo que ya estaba guardado pasa al nuevo.
     pub const ALMACEN: u32 = 21;
     /// Tarjeta → texto con todo lo que se sabe de ella.
     pub const DETALLE: u32 = 22;

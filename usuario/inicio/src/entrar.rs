@@ -28,6 +28,7 @@ const VECES: u32 = 4;
 /// Las conexiones de las secciones cuyos servicios quedaron corriendo.
 pub struct Vivos<'a> {
     pub usb: Option<&'a pruebas::usb::Prueba>,
+    pub wifi: Option<&'a pruebas::wifi::Prueba>,
     pub video: Option<&'a pruebas::video::Prueba>,
     pub red: Option<&'a pruebas::red::Prueba>,
     pub energia: Option<&'a politica_energia::Cliente>,
@@ -73,6 +74,7 @@ pub fn conexiones(
     dar(recibe::USB, vivos.usb.map(|p| p.cliente().conectar_canal().map_err(error)));
     dar(recibe::VIDEO, vivos.video.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::RED, vivos.red.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
+    dar(recibe::WIFI, vivos.wifi.map(|p| p.cliente().conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::HORA, hora.map(|c| c.conectar_canal().map_err(error)));
     dar(recibe::SONIDO, vivos.sonido.map(|c| c.conectar().map(|c| c.en_canal()).map_err(|e| e.texto)));
     dar(recibe::ENERGIA, vivos.energia.map(|c| {

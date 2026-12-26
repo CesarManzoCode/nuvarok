@@ -1413,7 +1413,8 @@ pub trait ControladorWifi: Comun {
     // --- Canales ---
 
     /// Un canal en uso, numerado por el servicio desde 0; llamarla con uno que ya
-    /// está lo cambia (otro ancho).
+    /// está lo cambia (otro ancho). Dos pueden llevar el mismo canal (el del punto
+    /// propio es siempre el 15): con un chip de un solo canal valen si coinciden.
     fn poner_contexto(&mut self, _id: u8, _canal: &Canal) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("elegir el canal"))
     }

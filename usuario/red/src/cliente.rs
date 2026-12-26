@@ -866,9 +866,15 @@ impl Cliente {
     /// dárselo a otro programa (que lo envuelve con `Cliente::nuevo`).
     pub fn conectar_canal(&self) -> Result<Canal, ErrorRed> {
         let (nuestro, suyo) = Canal::crear()?;
-        let p = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
-        self.llamar(&p, &[], Some(&suyo), Duracion::CERO)?;
+        self.atender_canal(&suyo)?;
         Ok(nuestro)
+    }
+
+    /// Le da al servicio el extremo de una conexión que otro ya tiene en uso: lo
+    /// que haya pedido lo espera en el canal.
+    pub fn atender_canal(&self, suyo: &Canal) -> Result<(), ErrorRed> {
+        let p = Peticion { operacion: operacion::CONECTAR, ..Peticion::default() };
+        self.llamar(&p, &[], Some(suyo), Duracion::CERO).map(drop)
     }
 }
 

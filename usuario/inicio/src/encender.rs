@@ -15,7 +15,7 @@ use crate::ctx::Ctx;
 use crate::en_caliente;
 use crate::entrar::Vivos;
 use crate::informe::Falla;
-use crate::pruebas::{self, administrador, catalogo, depuracion_red, disco, hibernar, manejadores, politica_energia, red, sonido, usb, video};
+use crate::pruebas::{self, administrador, catalogo, depuracion_red, disco, hibernar, manejadores, politica_energia, red, sonido, usb, video, wifi};
 
 /// Los servicios encendidos. Los que no se usan después se guardan para que
 /// sigan vivos.
@@ -29,6 +29,7 @@ pub struct Encendidos {
     red: Option<red::Prueba>,
     _depuracion_red: Option<depuracion_red::Prueba>,
     usb: Option<usb::Prueba>,
+    wifi: Option<wifi::Prueba>,
     video: Option<video::Prueba>,
     sonido: Option<::sonido::Cliente>,
 }
@@ -37,6 +38,7 @@ impl Encendidos {
     pub fn vivos(&self) -> Vivos<'_> {
         Vivos {
             usb: self.usb.as_ref(),
+            wifi: self.wifi.as_ref(),
             video: self.video.as_ref(),
             red: self.red.as_ref(),
             energia: self.politica.as_ref(),
@@ -73,8 +75,8 @@ fn contar_volcado(inicio: &Inicio) {
 
 /// Enciende todo en el orden que piden las dependencias: el administrador
 /// reparte los aparatos, el catálogo dice qué controlador le toca a cada uno (y
-/// lee de los discos y del USB en cuanto los hay), `hibernar` escribe por el disco y `usb` registra en
-/// `red` las interfaces que lleguen por él.
+/// lee de los discos y del USB en cuanto los hay), `hibernar` escribe por el disco y `usb` y `wifi` ponen
+/// sus interfaces en `red`.
 pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
     contar_volcado(inicio);
     let programas = inicio.programas_con_indice();
@@ -88,6 +90,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         red: None,
         _depuracion_red: None,
         usb: None,
+        wifi: None,
         video: None,
         sonido: None,
     };
@@ -102,6 +105,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
             e._hibernar = dado("hibernar", hibernar::encender(ctx, programas, d, &m, e.politica.as_ref()));
         }
         e.red = dado("red", red::encender(ctx, programas, Some(&admin), &mut m));
+        dado("la red para los demás manejadores", red::para_los_demas(e.red.as_ref(), &mut m));
         if let Some(r) = e.red.as_ref().filter(|_| inicio.con_depuracion_red()) {
             e._depuracion_red = dado("depuración por red", depuracion_red::encender(ctx, programas, r));
         }
@@ -109,6 +113,8 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         if let Some(c) = &cat {
             dado("el USB para el catálogo", c.con_usb(e.usb.as_ref()));
         }
+        // Con el USB el catálogo ya tiene todos los sitios donde puede estar su módulo.
+        e.wifi = dado("wifi", wifi::encender(ctx, programas, Some(&admin), e.red.as_ref(), &mut m));
         e.video = dado("video", video::encender(ctx, programas, &admin, &mut m));
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
         e._manejadores = Some(en_caliente::empezar(ctx, programas, &admin, m));

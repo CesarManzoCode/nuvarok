@@ -77,10 +77,6 @@ impl Guardadas {
         }
     }
 
-    pub fn con_almacen(&self) -> bool {
-        self.almacen.is_some()
-    }
-
     /// Lee lo guardado y desde ahora escribe ahí. Lo que se haya guardado antes de
     /// tener dónde se conserva. Contesta lo que haya que decir.
     pub fn abrir(&mut self, a: Archivos) -> Result<(), String> {

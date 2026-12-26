@@ -28,6 +28,7 @@ pub mod recibe {
     pub const USB: &str = "usb";
     pub const VIDEO: &str = "video";
     pub const RED: &str = "red";
+    pub const WIFI: &str = "wifi";
     pub const HORA: &str = "hora";
     pub const SONIDO: &str = "sonido";
     pub const ENERGIA: &str = "politica-energia";
