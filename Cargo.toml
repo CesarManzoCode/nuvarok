@@ -36,6 +36,8 @@ members = [
     "usuario/controladores-comun/usb-anfitrion",
     "usuario/controladores-comun/pantalla",
     "usuario/controladores-comun/realtek",
+    "usuario/controladores-comun/ethernet",
+    "usuario/controladores-comun/intel-ethernet",
     "usuario/controladores-comun/tcpc",
     "usuario/controladores-comun/ucsi",
     "usuario/depuracion-red",
