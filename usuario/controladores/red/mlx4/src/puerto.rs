@@ -75,7 +75,7 @@ pub fn enlace(o: &mut Ordenes, puerto: u8) -> Result<EstadoEnlace, Fallo> {
         0x20 => 56_000,
         _ => 0,
     };
-    Ok(EstadoEnlace { arriba, velocidad: if arriba { velocidad } else { 0 }, duplex: arriba })
+    Ok(EstadoEnlace { arriba, velocidad: if arriba { velocidad } else { 0 }, duplex: if arriba { 2 } else { 0 } })
 }
 
 /// Los contadores del puerto (solo la función física).

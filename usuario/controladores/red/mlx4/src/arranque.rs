@@ -26,6 +26,8 @@ const LOG_RD_POR_QP: u32 = 2;
 /// falla a medias, no se puede soltar antes de reiniciar la función.
 #[derive(Default)]
 pub struct Prestada {
+    /// Se tomó el semáforo de propiedad: hay que soltarlo.
+    pub tomado: bool,
     firmware: Option<Coherente>,
     auxiliar: Option<Coherente>,
     /// Cada región con su dirección en la memoria de contexto.
@@ -55,6 +57,8 @@ pub struct Arrancado {
     pub reparto: Reparto,
     pub eq_primera: u32,
     pub eq_cuantas: u32,
+    /// `(BAR, desplazamiento, palabras)` donde el firmware deja sus fallos.
+    pub fallos: Option<(u32, u64, u32)>,
 }
 
 /// Le entrega al firmware las páginas de `m`; con `virt`, en esa dirección de
@@ -216,6 +220,7 @@ pub fn fisica(
     if bar0.leer32(DUENO) != 0 {
         return Err(Fallo::no_soportado("un HCA que ya tiene dueño (su semáforo de propiedad está tomado)"));
     }
+    prestada.tomado = true;
 
     let fw = o.con_salida(op::QUERY_FW, 0, 0, 0x100)?;
     let paginas_fw = usize::from(b16(&fw, 0x00));
@@ -417,7 +422,9 @@ pub fn fisica(
         mtt: c.reservadas_mtt.next_multiple_of(8),
         fin_mtt: mtts,
     };
-    Ok(Arrancado { equipo, reparto, eq_primera: reservadas_eq, eq_cuantas })
+    // El BAR viene en los dos bits altos, contando de a dos.
+    let fallos = Some((u32::from(b8(&fw, 0x3c) >> 6) * 2, b64(&fw, 0x30), b32(&fw, 0x38)));
+    Ok(Arrancado { equipo, reparto, eq_primera: reservadas_eq, eq_cuantas, fallos })
 }
 
 /// Cierra el HCA y recupera la memoria prestada. Si falla, hay que reiniciar
@@ -508,5 +515,5 @@ pub fn virtual_(o: &mut Ordenes, contador: &mut u8) -> Result<Arrancado, Fallo> 
         hash_mc: c.banderas & banderas::DIRECCION_MC != 0,
         mtt_entrada: c.mtt,
     };
-    Ok(Arrancado { equipo, reparto: Reparto::Virtual, eq_primera: reservadas_eq, eq_cuantas })
+    Ok(Arrancado { equipo, reparto: Reparto::Virtual, eq_primera: reservadas_eq, eq_cuantas, fallos: None })
 }
