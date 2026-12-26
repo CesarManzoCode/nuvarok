@@ -286,7 +286,7 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivo: "buses.elf",
         canal_administrador: buses::NOMBRE_CANAL_ADMINISTRADOR,
         usa: ninguno,
-        familias: &[Buses::NOMBRE, "usbc", "thunderbolt"],
+        familias: &[Buses::NOMBRE, "usbc", "plataforma", "thunderbolt"],
         cuando: Cuando::ConAparato,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &buses::RECURSOS,

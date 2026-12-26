@@ -179,6 +179,18 @@ impl Servicio {
                     }
                     _ => Err(Error::TipoIncorrecto),
                 },
+                Some((operacion::CONECTAR_FAMILIA, nombre)) => match p.manijas.pop() {
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
+                        match self.familias.iter_mut().find(|(n, _, _)| *n == nombre) {
+                            Some((_, _, f)) => {
+                                f.conectar(Canal::desde_manija(m.manija));
+                                Ok(Some(String::new()))
+                            }
+                            None => Err(Error::NoEncontrado),
+                        }
+                    }
+                    _ => Err(Error::TipoIncorrecto),
+                },
                 Some(_) => Err(Error::NoSoportado),
                 None => Err(Error::FormatoInvalido),
             };
