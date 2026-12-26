@@ -325,6 +325,12 @@ administrador. El módulo no nota la diferencia.
 - `ctl-almacenamiento-mpt`, `-mpt-sas`, `-mpi3` y `-megaraid`: SAS y RAID de Broadcom/LSI, sobre [lsi](lsi.md).
 - `ctl-sonido-realtek`, `-conexant`, `-cirrus`, `-idt`, `-via`, `-analog`, `-creative`, `-cmedia`,
   `-senarytech`, `-hdmi-intel`, `-hdmi-nvidia` y `-cs35l`: códecs y amplificadores, sobre [codec-hda](codec-hda.md).
+- `ctl-red-mlx4`, `-mlx5`, `-ena` y `-gve`: Mellanox, Amazon y Google, sobre [rednube](rednube.md).
+- `ctl-bluetooth-intel`, `-realtek`, `-mediatek`, `-qualcomm` y `-broadcom`: chips Bluetooth que piden
+  firmware, sobre [bluetooth-transporte](bluetooth-transporte.md).
+- `ctl-sonido-usb-audio`, `-usb-midi` y `-midi-serie`: [USB Audio](ctl-sonido-usb-audio.md) y
+  [MIDI](ctl-sonido-usb-midi.md).
+- `ctl-impresion-usb` y `-ipp-usb`: impresoras y escáneres por USB: [impresion](impresion.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -339,7 +345,7 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `impresion`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
   familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
   `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.

@@ -28,6 +28,8 @@ pub struct Base {
     pub hora: Option<hora::Cliente>,
     pub sonido: Option<sonido::Cliente>,
     pub bluetooth: Option<bluetooth::Cliente>,
+    /// La primera conexión con `impresion`, de la que salen las de los programas.
+    pub impresion: Option<Canal>,
     pub energia: Option<politica_energia::Cliente>,
     pub disco: Option<disco::Cliente>,
     /// El disco desde el que arrancó Nuvarok.
@@ -56,6 +58,7 @@ impl Base {
             hora: tomar_canal(inicio, recibe::HORA).map(hora::Cliente::nuevo),
             sonido: tomar_canal(inicio, recibe::SONIDO).map(sonido::Cliente::nuevo),
             bluetooth: tomar_canal(inicio, recibe::BLUETOOTH).map(bluetooth::Cliente::nuevo),
+            impresion: tomar_canal(inicio, recibe::IMPRESION),
             energia: tomar_canal(inicio, recibe::ENERGIA).map(politica_energia::Cliente::nuevo),
             disco: tomar_canal(inicio, recibe::DISCO).map(disco::Cliente::nuevo),
             prueba: tomar_canal(inicio, recibe::PRUEBA),

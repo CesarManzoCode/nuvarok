@@ -36,6 +36,7 @@ dependencies = [
  "controlador",
  "disco",
  "entrada",
+ "impresion",
  "red",
  "sonido",
  "usb",
@@ -372,6 +373,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-bluetooth-broadcom"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "bluetooth-transporte",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-bluetooth-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "bluetooth-transporte",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-bluetooth-mediatek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "bluetooth-transporte",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-bluetooth-qualcomm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "bluetooth-transporte",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-bluetooth-realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "bluetooth-transporte",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-bluetooth-usb"
 version = "0.1.0"
 dependencies = [
@@ -570,6 +616,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-impresion-ipp-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "impresion-usb",
+]
+
+[[package]]
+name = "ctl-impresion-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "impresion-usb",
+]
+
+[[package]]
 name = "ctl-plataforma-bateria-acpi"
 version = "0.1.0"
 dependencies = [
@@ -701,6 +765,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-ena"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "rednube",
+]
+
+[[package]]
+name = "ctl-red-gve"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "rednube",
+]
+
+[[package]]
 name = "ctl-red-i40e"
 version = "0.1.0"
 dependencies = [
@@ -761,6 +843,24 @@ dependencies = [
  "biblioteca",
  "controlador",
  "intel-ethernet",
+]
+
+[[package]]
+name = "ctl-red-mlx4"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "rednube",
+]
+
+[[package]]
+name = "ctl-red-mlx5"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "rednube",
 ]
 
 [[package]]
@@ -954,6 +1054,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-midi-serie"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-sonido-realtek"
 version = "0.1.0"
 dependencies = [
@@ -969,6 +1077,24 @@ dependencies = [
  "biblioteca",
  "codec-hda",
  "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-usb-audio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-midi",
+]
+
+[[package]]
+name = "ctl-sonido-usb-midi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-midi",
 ]
 
 [[package]]
@@ -1233,6 +1359,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "impresion"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "impresion-formatos",
+ "paquetes",
+ "red",
+]
+
+[[package]]
+name = "impresion-formatos"
+version = "0.1.0"
+
+[[package]]
+name = "impresion-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "inicio"
 version = "0.1.0"
 dependencies = [
@@ -1318,6 +1469,7 @@ dependencies = [
  "entorno",
  "ext4",
  "fat",
+ "impresion",
  "ntfs",
  "usuarios",
  "wifi",
@@ -1496,6 +1648,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rednube"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "respaldo"
 version = "0.1.0"
 dependencies = [
@@ -1604,6 +1764,14 @@ dependencies = [
 
 [[package]]
 name = "usb-anfitrion"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "usb-midi"
 version = "0.1.0"
 dependencies = [
  "biblioteca",

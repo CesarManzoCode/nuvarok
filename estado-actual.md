@@ -514,9 +514,9 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Broadcom bnxt; faltan LRO y las funciones virtuales desde la física ([ctl-red-bnxt](docs/declaraciones/ctl-red-bnxt.md))
   - [~] Qualcomm Atheros; falta leer la MAC de la flash en L1, L2 y L1E, y VLAN y RSS en alx ([ctl-red-atl1](docs/declaraciones/ctl-red-atl1.md), [ctl-red-atl1c](docs/declaraciones/ctl-red-atl1c.md), [ctl-red-alx](docs/declaraciones/ctl-red-alx.md))
   - [~] Marvell y Aquantia; faltan las Genesis, el segundo puerto de las dobles y el despertar por red con firmware 1.x ([ctl-red-skge](docs/declaraciones/ctl-red-skge.md), [ctl-red-sky2](docs/declaraciones/ctl-red-sky2.md), [ctl-red-atlantic](docs/declaraciones/ctl-red-atlantic.md))
-  - [ ] NVIDIA Mellanox ConnectX
-  - [ ] Amazon ENA
-  - [ ] Google gVNIC
+  - [~] NVIDIA Mellanox ConnectX-2 a 8 y BlueField; faltan los puertos InfiniBand ([mlx4](docs/declaraciones/ctl-red-mlx4.md), [mlx5](docs/declaraciones/ctl-red-mlx5.md))
+  - [~] Amazon ENA ([ctl-red-ena](docs/declaraciones/ctl-red-ena.md))
+  - [~] Google gVNIC; falta el formato DQO-QPL ([ctl-red-gve](docs/declaraciones/ctl-red-gve.md))
   - [~] USB: Realtek RTL815x ([usb-realtek](docs/declaraciones/ctl-red-usb-realtek.md))
   - [~] USB: ASIX, SMSC, Davicom, MosChip y Aquantia ([usb-asix](docs/declaraciones/ctl-red-usb-asix.md), [usb-otros](docs/declaraciones/ctl-red-usb-otros.md))
   - [~] USB: CDC-ECM, CDC-NCM, EEM y RNDIS ([usb-cdc](docs/declaraciones/ctl-red-usb-cdc.md)); MBIM va con los módems
@@ -536,12 +536,12 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Broadcom
   - [~] Conectar, guardar y olvidar desde configuración, consola y escritorio ([wifi](docs/declaraciones/wifi.md))
 - [ ] 35. Bluetooth
-  - [~] Transportes USB, UART y SDIO; falta PCIe ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))
-  - [ ] Firmware Intel
-  - [ ] Firmware Realtek
-  - [ ] Firmware MediaTek
-  - [ ] Firmware Qualcomm
-  - [ ] Firmware Broadcom
+  - [~] Transportes USB, UART, SDIO y PCIe de Intel ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))
+  - [~] Firmware Intel ([ctl-bluetooth-intel](docs/declaraciones/ctl-bluetooth-intel.md))
+  - [~] Firmware Realtek ([ctl-bluetooth-realtek](docs/declaraciones/ctl-bluetooth-realtek.md))
+  - [~] Firmware MediaTek ([ctl-bluetooth-mediatek](docs/declaraciones/ctl-bluetooth-mediatek.md))
+  - [~] Firmware Qualcomm ([ctl-bluetooth-qualcomm](docs/declaraciones/ctl-bluetooth-qualcomm.md))
+  - [~] Firmware Broadcom ([ctl-bluetooth-broadcom](docs/declaraciones/ctl-bluetooth-broadcom.md))
   - [~] L2CAP, SDP y SMP, con RFCOMM; faltan EATT y OOB ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md), [bluetooth](docs/declaraciones/bluetooth.md))
   - [~] GATT; falta la caché ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md))
   - [ ] HID
@@ -579,8 +579,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] DSP de Intel (SOF)
   - [ ] DSP de AMD (ACP)
   - [ ] SoundWire, micrófonos digitales y amplificadores
-  - [ ] USB Audio 1, 2 y 3
-  - [ ] MIDI
+  - [~] USB Audio 1, 2, 3 y 4 ([ctl-sonido-usb-audio](docs/declaraciones/ctl-sonido-usb-audio.md))
+  - [~] MIDI por USB y serie ([usb-midi](docs/declaraciones/ctl-sonido-usb-midi.md), [midi-serie](docs/declaraciones/ctl-sonido-midi-serie.md))
   - [~] HDMI y DisplayPort de Intel y NVIDIA; falta el aviso entre gráfica y sonido ([hdmi-intel](docs/declaraciones/ctl-sonido-hdmi-intel.md), [hdmi-nvidia](docs/declaraciones/ctl-sonido-hdmi-nvidia.md))
 - [ ] 38. Entrada
   - [~] Interfaz común, PS/2, HID, gestos y servicio ([entrada](docs/declaraciones/entrada.md))
@@ -602,8 +602,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] UVC
   - [ ] MIPI Intel
   - [ ] MIPI AMD
-  - [ ] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS)
-  - [ ] Escáneres eSCL y WSD
+  - [~] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS); faltan el puerto paralelo, guardar las agregadas y dibujar PDF ([impresion](docs/declaraciones/impresion.md))
+  - [~] Escáneres eSCL, WSD y SANE ([impresion](docs/declaraciones/impresion.md))
   - [ ] FTDI
   - [ ] CP210x
   - [ ] CH34x

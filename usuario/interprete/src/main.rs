@@ -13,6 +13,7 @@ mod consola;
 mod editor;
 mod equipo;
 mod gestion;
+mod impresora;
 mod linux;
 mod shell;
 mod wifi_ordenes;

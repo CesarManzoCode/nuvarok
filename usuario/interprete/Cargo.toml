@@ -19,6 +19,7 @@ bench = false
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }
+impresion = { path = "../impresion" }
 archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 wifi = { path = "../wifi" }
