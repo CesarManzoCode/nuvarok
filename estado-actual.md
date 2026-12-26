@@ -486,8 +486,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] GPIO de Intel y AMD ([controladores-gpio](docs/declaraciones/controladores-gpio.md))
   - [~] I3C ([controladores-i3c](docs/declaraciones/controladores-i3c.md))
 - [ ] 32. Almacenamiento
-  - [ ] Interfaz común y AHCI de cualquier fabricante
-  - [ ] NVMe
+  - [~] Interfaz común y AHCI de cualquier fabricante; falta FBS ([disco](docs/declaraciones/disco.md), [ctl-almacenamiento-ahci](docs/declaraciones/ctl-almacenamiento-ahci.md))
+  - [~] NVMe; faltan multipath, ZNS y CMB/PMR ([nvme](docs/declaraciones/nvme.md), [ctl-almacenamiento-nvme](docs/declaraciones/ctl-almacenamiento-nvme.md))
   - [ ] IDE/PATA
   - [ ] SDHCI: SD, SDIO y eMMC
   - [ ] Lectores Realtek

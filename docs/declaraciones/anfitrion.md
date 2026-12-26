@@ -46,8 +46,8 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   `sonido`, `video`, `buses`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-  constantes: `disco::usa`, `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `usb`, `sonido`, `video`,
+  constantes: `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
+  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `disco`, `usb`, `sonido`, `video`,
   y `buses`, `usbc` y `thunderbolt` del servicio [buses](buses.md)), `cuando` (si se lanza siempre
   o solo con un aparato suyo; `buses`, solo con uno),
   los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`; `buses`: `puertos` y
@@ -115,7 +115,7 @@ escribe cuál terminó y con qué código.
 - Todos: cada uno se registra como oyente de energía en su `servir` (el mismo
   código que como programa propio, que también recibe el recurso de energía
   de `inicio`); el anfitrión no sabe de qué trata cada reanudación.
-- `disco`: nada más. Es el mismo `servir`.
+- `disco`: recibe la conexión con el catálogo, de donde salen sus módulos.
 - `sonido`: es el mismo `servir`, con `VecinoPropio`, que dice si un aparato del
   mismo grupo lo maneja este proceso (las funciones de audio de una gráfica).
 - `usb`: recibe, si `red` corre en el mismo anfitrión, su conexión con `red`

@@ -258,6 +258,9 @@ impl ControladorRed for Ejemplo {
    - En la familia `almacenamiento`, y en los anfitriones USB, el firmware se pide con
      `leer_ya`: esperar al paquete sería esperar algo que depende de ellos.
    - Lo que no sabe hacer contesta `no_soportado` y se anota en «Lo que falta».
+   - Lo que comparten varios módulos va en una biblioteca de
+     `usuario/controladores-comun/<nombre>`, que se agrega a `members` del `Cargo.toml`
+     raíz: [scsi](scsi.md), [ata](ata.md), [nvme](nvme.md).
 5. **Una familia nueva**, o su trait si todavía no lo tiene, se escribe en su archivo
    de `usuario/controlador/src/familias/`. Cambiarla cambia la huella: se reconstruye
    todo.
@@ -293,6 +296,8 @@ administrador. El módulo no nota la diferencia.
 - Un `leer` o `escribir` que vence cancela todo lo encolado en ese punto.
 
 ### Módulos que hay
+- `ctl-almacenamiento-ahci`: [SATA con AHCI](ctl-almacenamiento-ahci.md).
+- `ctl-almacenamiento-nvme`: [NVMe](ctl-almacenamiento-nvme.md).
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
   También las demás versiones: [ctl-red-rtl8168](ctl-red-rtl8168.md).
@@ -321,12 +326,11 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `red`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+- Tienen trait `almacenamiento`, `red`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
   familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
   `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.
-- `disco` no carga módulos: usa sus controladores de siempre.
-- Nada de la familia `usb` ni de `remoto::usb` se ha compilado ni probado.
+- Nada de la familia `usb` ni de `remoto::usb` se ha probado.
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

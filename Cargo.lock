@@ -74,6 +74,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ata"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+]
+
+[[package]]
 name = "biblioteca"
 version = "0.1.0"
 dependencies = [
@@ -197,6 +204,25 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "ctl-almacenamiento-ahci"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "controlador",
+ "scsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-nvme"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nvme",
 ]
 
 [[package]]
@@ -664,8 +690,10 @@ name = "disco"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "ata",
  "biblioteca",
  "comun",
+ "controlador",
 ]
 
 [[package]]
@@ -874,6 +902,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvme"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "pantalla"
 version = "0.1.0"
 dependencies = [
@@ -953,6 +989,14 @@ dependencies = [
  "cripto",
  "disco",
  "usb",
+]
+
+[[package]]
+name = "scsi"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "controlador",
 ]
 
 [[package]]

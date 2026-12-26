@@ -1,7 +1,11 @@
 //! Controlador AHCI (Serial ATA AHCI 1.3.1) y sus puertos.
 //!
-//! Todo lo que toca registros o memoria de DMA está aquí. El servicio
-//! (`servicio.rs`) solo pide transferencias de sectores y vaciados.
+//! Todo lo que toca registros o memoria de DMA está aquí y en sus submódulos;
+//! `unidades.rs` lo presenta como `ControladorAlmacenamiento`.
+//! - `atapi`: las órdenes PACKET de una óptica o una cinta.
+//! - `multiplicador`: varios aparatos detrás de un puerto.
+//! - `sueltas`: descarte, SMART, órdenes crudas y ahorro del enlace.
+//! - `caliente`: aparatos que llegan y se van.
 //!
 //! # Orden de puesta en marcha (`Controlador::abrir`)
 //! 1. Dominio DMA del aparato y mapeo de ABAR (BAR 5), `GHC.AE` = 1.
@@ -58,12 +62,35 @@ use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
 use biblioteca as nv;
-use disco::ata::{self, orden};
-use disco::{InfoDisco, bandera, fijar_texto, interrupcion as modo_irq, tipo_disco};
+use ata::orden;
+use controlador::familias::almacenamiento::Ahorro;
 use nv::interfaz::{ModoInterrupcion, mapeo};
 use nv::manija::Interrupcion;
 use nv::tiempo::{Duracion, Instante};
 use nv::{Aparato, DominioDma, Error, Fijacion, Memoria, eprintln};
+
+use crate::rarezas::{self, Rarezas};
+
+pub mod atapi;
+pub mod caliente;
+pub mod multiplicador;
+pub mod sueltas;
+
+/// Lo que hay en un puerto.
+pub mod tipo_disco {
+    pub const ATA: u32 = 1;
+    pub const ATAPI: u32 = 2;
+    pub const OTRO: u32 = 3;
+    pub const MULTIPLICADOR: u32 = 4;
+}
+
+/// Cómo avisa el controlador.
+pub mod modo_irq {
+    pub const SONDEO: u32 = 0;
+    pub const LINEA: u32 = 1;
+    pub const MSI: u32 = 2;
+    pub const MSIX: u32 = 3;
+}
 
 // --- Registros -----------------------------------------------------------------------------
 
@@ -84,7 +111,9 @@ mod reg {
 mod cap {
     pub const NP_MASCARA: u32 = 0x1F;
     pub const NCS_DESPLAZAMIENTO: u32 = 8;
+    pub const SPM: u32 = 1 << 17;
     pub const SCLO: u32 = 1 << 24;
+    pub const SALP: u32 = 1 << 26;
     pub const SSS: u32 = 1 << 27;
     pub const SNCQ: u32 = 1 << 30;
     pub const S64A: u32 = 1 << 31;
@@ -94,6 +123,12 @@ mod ghc {
     pub const HR: u32 = 1 << 0;
     pub const IE: u32 = 1 << 1;
     pub const AE: u32 = 1 << 31;
+}
+
+mod cap2 {
+    /// Sabe usar DevSleep, y lo maneja solo.
+    pub const SDS: u32 = 1 << 3;
+    pub const SADM: u32 = 1 << 4;
 }
 
 mod bohc {
@@ -121,6 +156,7 @@ mod preg {
     pub const SERR: usize = 0x30;
     pub const SACT: usize = 0x34;
     pub const CI: usize = 0x38;
+    pub const DEVSLP: usize = 0x44;
 }
 
 mod cmd {
@@ -130,6 +166,17 @@ mod cmd {
     pub const FRE: u32 = 1 << 4;
     pub const FR: u32 = 1 << 14;
     pub const CR: u32 = 1 << 15;
+    /// Hay un multiplicador de puertos.
+    pub const PMA: u32 = 1 << 17;
+    /// El puerto admite conexión en caliente.
+    pub const HPCP: u32 = 1 << 18;
+    /// El puerto sale del equipo (eSATA).
+    pub const ESP: u32 = 1 << 21;
+    /// El aparato es ATAPI.
+    pub const ATAPI: u32 = 1 << 24;
+    /// Baja el enlace solo, y hasta «slumber».
+    pub const ALPE: u32 = 1 << 26;
+    pub const ASP: u32 = 1 << 27;
 }
 
 /// Bits de `PxIS`.
@@ -159,6 +206,7 @@ const TFD_BSY: u32 = 1 << 7;
 /// Firmas de `PxSIG`.
 const FIRMA_ATA: u32 = 0x0000_0101;
 const FIRMA_ATAPI: u32 = 0xEB14_0101;
+const FIRMA_MULTIPLICADOR: u32 = 0x9669_0101;
 
 /// `PxSCTL`: sin transiciones de ahorro de energía del enlace (IPM = 3), sin
 /// límite de velocidad.
@@ -287,8 +335,6 @@ fn esperar_hasta(limite: Duracion, paso: Duracion, mut listo: impl FnMut() -> bo
 
 /// Lo que comparten el controlador y sus puertos.
 pub struct Compartido {
-    /// Dirección PCI del controlador.
-    pub direccion: u32,
     pub nombre: String,
     mmio: Mmio,
     /// El aparato (se devuelve al núcleo al soltarlo).
@@ -300,6 +346,12 @@ pub struct Compartido {
     pub sncq: bool,
     pub ranuras: usize,
     sclo: bool,
+    /// `CAP` y `CAP2`, sin lo que las rarezas dicen que no anda.
+    cap: u32,
+    cap2: u32,
+    pub rarezas: Rarezas,
+    /// Los bits de `PxIS` que cuentan como error fatal.
+    fatales: u32,
     bus_maestro: Cell<bool>,
     /// Bits de `PxIS` ya leídos y limpiados de cada puerto, que su dueño aún
     /// no vio.
@@ -349,7 +401,7 @@ impl Compartido {
     /// MSI o línea, la primera que el aparato dé.
     fn renovar_interrupcion(&self, notas: &mut Vec<String>) {
         *self.interrupcion.borrow_mut() = None;
-        let (interrupcion, modo) = elegir_interrupcion(&self.aparato, notas);
+        let (interrupcion, modo) = elegir_interrupcion(&self.aparato, &self.rarezas, notas);
         *self.interrupcion.borrow_mut() = interrupcion;
         self.modo_interrupcion.set(modo);
     }
@@ -369,7 +421,7 @@ impl Compartido {
 /// La mejor interrupción que dé el aparato (MSI-X, MSI o línea) y su código
 /// (`interrupcion::*`); sin ninguna, `None` y sondeo. Lo que intentó y dijo cada
 /// intento va a `notas`.
-fn elegir_interrupcion(aparato: &Aparato, notas: &mut Vec<String>) -> (Option<Interrupcion>, u32) {
+fn elegir_interrupcion(aparato: &Aparato, rarezas: &Rarezas, notas: &mut Vec<String>) -> (Option<Interrupcion>, u32) {
     let mut interrupcion = None;
     let mut modo_interrupcion = modo_irq::SONDEO;
     for (modo, valor, nombre_modo) in [
@@ -377,6 +429,9 @@ fn elegir_interrupcion(aparato: &Aparato, notas: &mut Vec<String>) -> (Option<In
         (ModoInterrupcion::Msi, modo_irq::MSI, "MSI"),
         (ModoInterrupcion::Linea, modo_irq::LINEA, "línea"),
     ] {
+        if rarezas.sin_msi && modo != ModoInterrupcion::Linea {
+            continue;
+        }
         match aparato.capacidad_interrupciones(modo) {
             Ok(0) => {}
             Ok(_) => match aparato.interrupcion(modo, 0) {
@@ -412,6 +467,8 @@ struct Orden {
     prd: Vec<(u64, u32)>,
     lba: u64,
     sectores: u32,
+    /// El CDB de una orden PACKET.
+    cdb: Option<[u8; 16]>,
 }
 
 /// Memoria de DMA de un puerto y su mapeo en este proceso.
@@ -427,12 +484,22 @@ struct Motor {
 pub struct PuertoSata {
     comp: Rc<Compartido>,
     pub numero: u32,
+    /// Con qué número se lo anunció; 0 si todavía no.
+    pub unidad: u32,
     pub tipo: u32,
-    motor: Option<Motor>,
+    /// La comparten los aparatos detrás de un mismo multiplicador.
+    motor: Option<Rc<Motor>>,
     id: Option<ata::Identificacion>,
     crudo: Vec<u8>,
     /// Velocidad negociada en Mb/s (de `SSTS.SPD`).
     velocidad_enlace: u32,
+    /// Su lugar en el multiplicador, si está detrás de uno.
+    pub pmp: Option<u8>,
+    /// Lo que dijo IDENTIFY PACKET DEVICE.
+    atapi: Option<ata::mas::Atapi>,
+    /// Lo que no sabe hacer bien este modelo.
+    pub rareza: rarezas::Modelo,
+    ahorro: Ahorro,
     ncq: bool,
     profundidad: usize,
     pub caido: bool,
@@ -505,81 +572,19 @@ impl PuertoSata {
         self.tipo == tipo_disco::ATA && self.motor.is_some() && self.id.is_some()
     }
 
-    pub fn direccion_controlador(&self) -> u32 {
-        self.comp.direccion
+    /// Se puede sacar en marcha: eSATA (`ESP`) o con el puerto preparado para
+    /// eso (`HPCP`).
+    pub fn enchufable(&self) -> bool {
+        self.rd(preg::CMD) & (cmd::ESP | cmd::HPCP) != 0
     }
 
-    pub fn interrupcion(&self) -> u32 {
-        self.comp.modo_interrupcion.get()
+    pub fn velocidad(&self) -> u32 {
+        self.velocidad_enlace
     }
 
-    pub fn s64a(&self) -> bool {
-        self.comp.s64a
-    }
-
-    pub fn dominio(&self) -> &DominioDma {
-        &self.comp.dominio
-    }
-
-    pub fn resumen_controlador(&self) -> &str {
-        &self.comp.nombre
-    }
-
-    /// El `InfoDisco` de este puerto.
-    pub fn info(&self, indice: u32) -> InfoDisco {
-        let mut d = InfoDisco::default();
-        d.indice = indice;
-        d.controlador = self.comp.direccion;
-        d.puerto = self.numero;
-        d.tipo = self.tipo;
-        d.velocidad = self.velocidad_enlace;
-        d.interrupcion = self.comp.modo_interrupcion.get();
-        d.comandos = self.comandos;
-        d.errores = self.errores;
-        d.recuperaciones = self.recuperaciones;
-        d.sectores_leidos = self.sectores_leidos;
-        d.sectores_escritos = self.sectores_escritos;
-        d.profundidad = if self.ncq { self.profundidad as u32 } else { 1 };
-        d.tamano_sector = 512;
-        d.tamano_fisico = 512;
-        if self.caido {
-            d.banderas |= bandera::CAIDO;
-        }
-        if self.ncq {
-            d.banderas |= bandera::USA_NCQ;
-        }
-        if let Some(i) = &self.id {
-            d.sectores = i.sectores;
-            d.tamano_sector = i.tamano_logico;
-            d.tamano_fisico = i.tamano_fisico;
-            d.alineacion = i.alineacion;
-            d.rotacion = i.rotacion;
-            d.version_ata = i.version_ata;
-            if self.velocidad_enlace == 0 {
-                d.velocidad = i.velocidad;
-            }
-            let marcas = [
-                (i.ncq, bandera::NCQ),
-                (i.trim, bandera::TRIM),
-                (true, bandera::LBA48),
-                (i.rotacion == 1, bandera::NO_ROTATORIO),
-                (i.cache_escritura, bandera::CACHE_ESCRITURA),
-                (i.cache_lectura, bandera::CACHE_LECTURA),
-                (i.vaciar_ext, bandera::VACIAR_EXT),
-                (i.seguridad & (1 << 2) != 0, bandera::SEGURIDAD_BLOQUEADA),
-                (i.recorte_da_ceros, bandera::RECORTE_DA_CEROS),
-                (i.recorte_determinado, bandera::RECORTE_DETERMINADO),
-            ];
-            for (cierto, b) in marcas {
-                if cierto {
-                    d.banderas |= b;
-                }
-            }
-            fijar_texto(&mut d.modelo, &i.modelo);
-            fijar_texto(&mut d.serie, &i.serie);
-            fijar_texto(&mut d.firmware, &i.firmware);
-        }
-        d
+    /// Órdenes que se mandan a la vez; 1 sin NCQ.
+    pub fn cola(&self) -> usize {
+        if self.ncq { self.profundidad } else { 1 }
     }
 
     // --- Detener y arrancar -----------------------------------------------------------------
@@ -688,7 +693,7 @@ impl PuertoSata {
     // --- Órdenes ------------------------------------------------------------------------------
 
     fn motor(&self) -> Result<&Motor, Fallo> {
-        self.motor.as_ref().ok_or_else(|| Fallo::nuevo(format!("{}: el puerto no tiene memoria de DMA", self.nombre()), Error::EstadoIncorrecto))
+        self.motor.as_deref().ok_or_else(|| Fallo::nuevo(format!("{}: el puerto no tiene memoria de DMA", self.nombre()), Error::EstadoIncorrecto))
     }
 
     /// Escribe la orden en la ranura `ranura` (tabla de comandos, PRDT y
@@ -704,6 +709,12 @@ impl PuertoSata {
         unsafe {
             ptr::write_bytes((base + tabla) as *mut u8, 0, 0x80);
             ptr::copy_nonoverlapping(o.fis.as_ptr(), (base + tabla) as *mut u8, o.fis.len());
+            if let Some(pmp) = self.pmp {
+                ptr::write((base + tabla + 1) as *mut u8, o.fis[1] | pmp);
+            }
+            if let Some(cdb) = &o.cdb {
+                ptr::copy_nonoverlapping(cdb.as_ptr(), (base + tabla + 0x40) as *mut u8, cdb.len());
+            }
             for (k, &(bus, largo)) in o.prd.iter().enumerate() {
                 let e = (base + tabla + 0x80 + 16 * k) as *mut u32;
                 ptr::write_volatile(e, bus as u32);
@@ -713,7 +724,7 @@ impl PuertoSata {
             }
             let cabecera = (base + OFS_LISTA + ranura * 32) as *mut u32;
             let sentido: u32 = if o.escribir { 1 << 6 } else { 0 };
-            let dw0 = (ata::LARGO_FIS as u32 / 4) | sentido | ((o.prd.len() as u32) << 16);
+            let dw0 = (ata::LARGO_FIS as u32 / 4) | sentido | ((o.prd.len() as u32) << 16) | u32::from(self.pmp.unwrap_or(0)) << 12 | u32::from(o.cdb.is_some()) << 5;
             let tabla_bus = m.bus + tabla as u64;
             ptr::write_volatile(cabecera, dw0);
             ptr::write_volatile(cabecera.add(1), 0);
@@ -808,7 +819,7 @@ impl PuertoSata {
                     self.detalle_registros()
                 ));
             }
-            if vistos & is::FATALES != 0 || self.rd(preg::CMD) & cmd::ST == 0 {
+            if vistos & self.comp.fatales != 0 || self.rd(preg::CMD) & cmd::ST == 0 {
                 return Err(format!("error del puerto (IS {:#010x}) en {}: {}", vistos, descripcion, self.detalle_registros()));
             }
             let pendientes = self.rd(preg::CI) | if ncq { self.rd(preg::SACT) } else { 0 };
@@ -843,12 +854,13 @@ impl PuertoSata {
             esperar_hasta(Duracion::desde_ms(500), Duracion::desde_ms(1), || self.rd(preg::CMD) & cmd::CLO == 0);
         }
         self.limpiar_estados();
-        let resultado = self.reiniciar_enlace();
+        let resultado = if self.pmp.is_some() { self.reiniciar_tras_multiplicador() } else { self.reiniciar_enlace() };
         self.limpiar_estados();
         match resultado {
             Ok(()) => {
                 self.arrancar();
                 self.caido = false;
+                self.reponer_ahorro();
                 self.anotar(format!("recuperado con COMRESET tras: {}{}", motivo, notas));
                 Ok(())
             }
@@ -859,6 +871,12 @@ impl PuertoSata {
                 Err(Fallo::hardware(format!("{}: {}", self.nombre(), texto)))
             }
         }
+    }
+
+    /// Reinicia el aparato porque alguien lo pidió.
+    pub fn reiniciar(&mut self) -> Result<(), Fallo> {
+        self.motor()?;
+        self.recuperar("se pidió reiniciar la unidad")
     }
 
     /// Corre una orden simple (de a una, sin cola) y la repite una vez tras
@@ -951,7 +969,7 @@ impl PuertoSata {
             let mut en_tanda = 0u64;
             while tanda.len() < por_tanda && hecho + en_tanda < sectores {
                 let quedan = sectores - hecho - en_tanda;
-                let (prd, bytes) = Self::armar_prd(tramos, (hecho + en_tanda) * tam, quedan.min(MAX_SECTORES_ORDEN) * tam);
+                let (prd, bytes) = Self::armar_prd(tramos, (hecho + en_tanda) * tam, quedan.min(self.maximo_por_orden()) * tam);
                 let s = bytes / tam;
                 if s == 0 {
                     return Err(Fallo::nuevo(format!("{}: los tramos de DMA no cubren el pedido", self.nombre()), Error::Interno));
@@ -966,7 +984,7 @@ impl PuertoSata {
                 self.recuperar(&detalle)?;
                 // Se repite orden por orden, sin cola.
                 for o in &tanda {
-                    let sola = Orden { fis: self.fis_sin_cola(escribir, o.lba, o.sectores, forzar), escribir, prd: o.prd.clone(), lba: o.lba, sectores: o.sectores };
+                    let sola = Orden { fis: self.fis_sin_cola(escribir, o.lba, o.sectores, forzar), escribir, prd: o.prd.clone(), lba: o.lba, sectores: o.sectores, cdb: None };
                     if let Err(otra) = self.correr(core::slice::from_ref(&sola), false, LIMITE_ORDEN) {
                         self.errores += 1;
                         self.fallo_completo(format!("falló otra vez, sin cola: {}", otra));
@@ -989,7 +1007,24 @@ impl PuertoSata {
         Ok(())
     }
 
+    fn lba48(&self) -> bool {
+        self.id.as_ref().is_none_or(|i| i.lba48)
+    }
+
+    /// Sectores en una orden: los de siempre, salvo que el modelo, el
+    /// controlador o las direcciones de 28 bits pidan menos.
+    fn maximo_por_orden(&self) -> u64 {
+        let pide = |n: u32| if n == 0 { MAX_SECTORES_ORDEN } else { u64::from(n) };
+        let maximo = MAX_SECTORES_ORDEN.min(pide(self.rareza.maximo_sectores)).min(pide(self.comp.rarezas.maximo_sectores));
+        if self.lba48() { maximo } else { maximo.min(256) }
+    }
+
     fn fis_sin_cola(&self, escribir: bool, lba: u64, sectores: u32, forzar: bool) -> [u8; ata::LARGO_FIS] {
+        if !self.lba48() {
+            // `transferir` ya comprobó que cabe en el disco, que mide menos de 2^28.
+            let o = if escribir { orden::ESCRIBIR_DMA } else { orden::LEER_DMA };
+            return ata::mas::fis_registro28(o, lba as u32, sectores);
+        }
         let o = match (escribir, forzar) {
             (false, _) => orden::LEER_DMA_EXT,
             (true, false) => orden::ESCRIBIR_DMA_EXT,
@@ -1005,7 +1040,7 @@ impl PuertoSata {
         } else {
             self.fis_sin_cola(escribir, lba, sectores, forzar)
         };
-        Orden { fis, escribir, prd, lba, sectores }
+        Orden { fis, escribir, prd, lba, sectores, cdb: None }
     }
 
     /// Lleva la caché de escritura del disco al medio (FLUSH CACHE EXT).
@@ -1016,7 +1051,8 @@ impl PuertoSata {
         if self.caido {
             self.recuperar("el puerto estaba caído antes del vaciado")?;
         }
-        let o = Orden { fis: ata::fis_sin_datos(orden::VACIAR_CACHE_EXT), escribir: false, prd: Vec::new(), lba: 0, sectores: 0 };
+        let vaciar = if self.lba48() { orden::VACIAR_CACHE_EXT } else { orden::VACIAR_CACHE };
+        let o = Orden { fis: ata::fis_sin_datos(vaciar), escribir: false, prd: Vec::new(), lba: 0, sectores: 0, cdb: None };
         self.orden_simple(o, LIMITE_VACIAR)?;
         self.sucio = false;
         Ok(())
@@ -1035,37 +1071,6 @@ impl PuertoSata {
         Ok(self.motor()?.mapa.direccion + OFS_BUFER)
     }
 
-    /// Lee `sectores` sectores desde `lba` al búfer propio y los copia a un
-    /// vector. A lo más lo que cabe en el búfer.
-    pub fn leer_con_bufer(&mut self, lba: u64, sectores: u64) -> Result<Vec<u8>, Fallo> {
-        let bytes = sectores * u64::from(self.tamano_sector());
-        if bytes == 0 || bytes > BYTES_BUFER as u64 {
-            return Err(Fallo::nuevo(format!("{}: {} bytes no caben en el búfer de {}", self.nombre(), bytes, BYTES_BUFER), Error::ArgumentoInvalido));
-        }
-        let tramo = self.tramo_bufer(bytes as usize)?;
-        self.transferir(false, lba, sectores, &[tramo], false)?;
-        let origen = self.direccion_bufer()?;
-        let mut salida = vec![0u8; bytes as usize];
-        // SEGURIDAD: el búfer propio mide `BYTES_BUFER` bytes y `bytes` no
-        // los pasa; el DMA ya terminó (la orden volvió) y `salida` es nueva.
-        unsafe { ptr::copy_nonoverlapping(origen as *const u8, salida.as_mut_ptr(), bytes as usize) };
-        Ok(salida)
-    }
-
-    /// Copia `datos` al búfer propio y los escribe desde `lba`.
-    pub fn escribir_con_bufer(&mut self, lba: u64, datos: &[u8], forzar: bool) -> Result<(), Fallo> {
-        let tam = u64::from(self.tamano_sector());
-        if datos.is_empty() || datos.len() > BYTES_BUFER || datos.len() as u64 % tam != 0 {
-            return Err(Fallo::nuevo(format!("{}: {} bytes no sirven para el búfer", self.nombre(), datos.len()), Error::ArgumentoInvalido));
-        }
-        let destino = self.direccion_bufer()?;
-        // SEGURIDAD: ver `leer_con_bufer`; ninguna orden usa el búfer ahora.
-        unsafe { ptr::copy_nonoverlapping(datos.as_ptr(), destino as *mut u8, datos.len()) };
-        fence(Ordering::SeqCst);
-        let tramo = self.tramo_bufer(datos.len())?;
-        self.transferir(true, lba, datos.len() as u64 / tam, &[tramo], forzar)
-    }
-
     // --- Identificar ----------------------------------------------------------------------------
 
     fn identificar(&mut self) -> Result<(), Fallo> {
@@ -1076,16 +1081,18 @@ impl PuertoSata {
             prd: vec![(tramo.bus, ata::LARGO_IDENTIFICAR as u32)],
             lba: 0,
             sectores: 0,
+            cdb: None,
         };
         self.orden_simple(o, LIMITE_IDENTIFICAR)?;
         let origen = self.direccion_bufer()?;
         let mut crudo = vec![0u8; ata::LARGO_IDENTIFICAR];
         // SEGURIDAD: el búfer propio mide 64 KiB; el DMA terminó.
         unsafe { ptr::copy_nonoverlapping(origen as *const u8, crudo.as_mut_ptr(), crudo.len()) };
-        let id = ata::interpretar(&crudo).map_err(|e| {
+        let id = ata::interpretar_cualquiera(&crudo).map_err(|e| {
             Fallo::hardware(format!("{}: IDENTIFY DEVICE no sirve ({:?}); primeros bytes {:02x?}", self.nombre(), e, &crudo[..32]))
         })?;
-        self.ncq = self.comp.sncq && id.ncq;
+        self.rareza = rarezas::modelo(&id, &self.comp.rarezas);
+        self.ncq = self.comp.sncq && id.ncq && id.lba48 && !self.rareza.sin_ncq;
         self.profundidad = if self.ncq { (id.profundidad as usize).min(self.comp.ranuras).clamp(1, RANURAS) } else { 1 };
         self.crudo = crudo;
         self.id = Some(id);
@@ -1120,11 +1127,13 @@ pub struct Controlador {
     pub descripcion: String,
     /// Lo que pasó al abrirlo: traspaso, reinicio, puertos vacíos o fallidos.
     pub notas: Vec<String>,
+    /// Los puertos que hay que mirar por si llega o se va algo.
+    vigilados: Vec<caliente::Vigilado>,
 }
 
 impl Controlador {
     /// Pone en marcha el controlador `aparato` (ver el comienzo del archivo).
-    pub fn abrir(aparato: Aparato, direccion: u32, nombre: &str) -> Result<Controlador, Fallo> {
+    pub fn abrir(aparato: Aparato, nombre: &str, rarezas: Rarezas) -> Result<Controlador, Fallo> {
         let paso = |que: &str, e: Error| Fallo::nuevo(format!("{}: {}", nombre, que), e);
         let dominio = aparato.dominio_dma().map_err(|e| paso("AparatoDominioDma", e))?;
         let (bar, _) = aparato.bar(5).map_err(|e| paso("AparatoBar(5)", e))?;
@@ -1173,15 +1182,15 @@ impl Controlador {
         }
         mmio.modificar(reg::GHC, 0, ghc::AE);
         notas.push(String::from("controlador reiniciado (GHC.HR)"));
-        let cap = mmio.leer(reg::CAP);
-        let pi = if pi == 0 { mmio.leer(reg::PI) } else { pi };
+        let cap = rarezas.corregir_cap(mmio.leer(reg::CAP));
+        let pi = if pi == 0 { mmio.leer(reg::PI) } else { pi } & rarezas.puertos();
+        rarezas.habilitar_puertos(&aparato, pi, &mut notas);
 
         // 4. Interrupción.
-        let (interrupcion, modo_interrupcion) = elegir_interrupcion(&aparato, &mut notas);
+        let (interrupcion, modo_interrupcion) = elegir_interrupcion(&aparato, &rarezas, &mut notas);
 
         let ranuras = (((cap >> cap::NCS_DESPLAZAMIENTO) & 0x1F) + 1) as usize;
         let comp = Rc::new(Compartido {
-            direccion,
             nombre: String::from(nombre),
             mmio,
             aparato,
@@ -1192,18 +1201,18 @@ impl Controlador {
             sncq: cap & cap::SNCQ != 0,
             ranuras,
             sclo: cap & cap::SCLO != 0,
+            cap,
+            cap2,
+            fatales: if rarezas.ignorar_ifs { is::FATALES & !is::IFS } else { is::FATALES },
+            rarezas,
             bus_maestro: Cell::new(false),
             pendiente: [const { Cell::new(0) }; 32],
             _mapa: mapa,
             _bar: bar,
         });
         let descripcion = format!(
-            "{} ({:04x}:{:02x}:{:02x}.{}): AHCI {:x}.{:x}.{:x}, {} puertos declarados (PI={:#010x}), {} ranuras, {}{}{}, ABAR de {} bytes",
+            "{}: AHCI {:x}.{:x}.{:x}, {} puertos declarados (PI={:#010x}), {} ranuras, {}{}{}, ABAR de {} bytes",
             nombre,
-            direccion >> 16,
-            (direccion >> 8) & 0xFF,
-            (direccion >> 3) & 0x1F,
-            direccion & 7,
             version >> 16,
             (version >> 8) & 0xFF,
             version & 0xFF,
@@ -1237,14 +1246,15 @@ impl Controlador {
             let (p, inicio) = juntos.next().unwrap_or_else(|| Self::reiniciar_puerto(&comp, n as u32, escalonado));
             match Self::preparar_puerto(p, inicio) {
                 Hallazgo::Vacio => notas.push(format!("puerto {}: sin aparato", n)),
-                Hallazgo::Puerto(p) => puertos.push(p),
+                Hallazgo::Puerto(p) => multiplicador::abrir(p, &mut puertos, &mut notas),
             }
         }
 
         // 6. Interrupciones del controlador.
         comp.mmio.escribir(reg::IS, u32::MAX);
         comp.mmio.modificar(reg::GHC, 0, ghc::IE);
-        Ok(Controlador { comp, puertos, descripcion, notas })
+        let vigilados = (0..32u32).filter(|&n| pi & (1 << n) != 0 && cabe(n as usize)).map(caliente::Vigilado::nuevo).collect();
+        Ok(Controlador { comp, puertos, descripcion, notas, vigilados })
     }
 
     /// Después de dormir, de restaurar una hibernación o de cancelar una u otra:
@@ -1375,8 +1385,9 @@ impl Controlador {
         let escalonado = mmio.leer(reg::CAP) & cap::SSS != 0;
         let mut fallos: Vec<String> = Vec::new();
         for p in &mut self.puertos {
-            if p.motor.is_none() {
-                // Un puerto que nunca tuvo memoria (no era un disco ATA): no se toca.
+            if p.motor.is_none() || p.pmp.is_some() {
+                // Un puerto que nunca tuvo memoria (no era un disco ATA) no se
+                // toca; los de un multiplicador van juntos, abajo.
                 continue;
             }
             match Self::reanudar_puerto(p, escalonado) {
@@ -1389,6 +1400,7 @@ impl Controlador {
                 }
             }
         }
+        multiplicador::reanudar(&mut self.puertos, notas, &mut fallos);
         Ok(fallos)
     }
 
@@ -1422,8 +1434,9 @@ impl Controlador {
             return Err(Fallo::hardware(format!("{}: el aparato no sale de ocupado en 10 s al reanudar: {}", p.nombre(), p.detalle_registros())));
         }
         let firma = p.rd(preg::SIG);
-        if firma != FIRMA_ATA {
-            return Err(Fallo::hardware(format!("{}: la firma al reanudar es {:#010x} y era la de un disco ATA ({:#010x})", p.nombre(), firma, FIRMA_ATA)));
+        let esperada = if p.tipo == tipo_disco::ATAPI { FIRMA_ATAPI } else { FIRMA_ATA };
+        if firma != esperada {
+            return Err(Fallo::hardware(format!("{}: la firma al reanudar es {:#010x} y era {:#010x}", p.nombre(), firma, esperada)));
         }
         p.comp.bus_maestro.set(false);
         p.comp.encender_bus_maestro()?;
@@ -1441,7 +1454,11 @@ impl Controlador {
         if !corriendo {
             return Err(Fallo::hardware(format!("{}: el puerto no arrancó al reanudar (CMD={:#010x})", p.nombre(), p.rd(preg::CMD))));
         }
-        p.identificar()?;
+        if p.tipo == tipo_disco::ATAPI {
+            p.identificar_paquete()?;
+        } else {
+            p.identificar()?;
+        }
         let ahora = p.id.clone();
         if let (Some(a), Some(d)) = (&antes, &ahora) {
             if a.modelo != d.modelo || a.serie != d.serie || a.sectores != d.sectores {
@@ -1460,6 +1477,7 @@ impl Controlador {
             }
         }
         p.caido = false;
+        p.reponer_ahorro();
         p.recuperaciones += 1;
         let nota = String::from("vuelto a tomar al reanudar (COMRESET, lista de comandos y FIS recibidos, IDENTIFY igual)");
         p.anotar(nota.clone());
@@ -1472,11 +1490,16 @@ impl Controlador {
         let mut p = PuertoSata {
             comp: comp.clone(),
             numero,
+            unidad: 0,
             tipo: tipo_disco::OTRO,
             motor: None,
             id: None,
             crudo: Vec::new(),
             velocidad_enlace: 0,
+            pmp: None,
+            atapi: None,
+            rareza: rarezas::Modelo::default(),
+            ahorro: Ahorro::ComoEstaba,
             ncq: false,
             profundidad: 1,
             caido: false,
@@ -1545,9 +1568,10 @@ impl Controlador {
         p.tipo = match firma {
             FIRMA_ATA => tipo_disco::ATA,
             FIRMA_ATAPI => tipo_disco::ATAPI,
+            FIRMA_MULTIPLICADOR => tipo_disco::MULTIPLICADOR,
             _ => tipo_disco::OTRO,
         };
-        if p.tipo != tipo_disco::ATA {
+        if p.tipo == tipo_disco::OTRO {
             p.anotar(format!("firma {:#010x}: no es un disco ATA, solo se lista", firma));
             return Hallazgo::Puerto(p);
         }
@@ -1556,7 +1580,13 @@ impl Controlador {
             p.fallo_completo(format!("{}", f));
             return Hallazgo::Puerto(p);
         }
-        if let Err(f) = p.identificar() {
+        let identificado = match p.tipo {
+            tipo_disco::ATAPI => p.identificar_paquete(),
+            // Sus aparatos los busca `multiplicador::abrir`.
+            tipo_disco::MULTIPLICADOR => Ok(()),
+            _ => p.identificar(),
+        };
+        if let Err(f) = identificado {
             p.caido = true;
             p.fallo_completo(format!("{}", f));
         }
@@ -1583,7 +1613,7 @@ impl Controlador {
             ));
         }
         let mapa = Mapa::nuevo(&memoria, BYTES_MOTOR).map_err(|e| paso("EspacioMapear(DMA)", e))?;
-        p.motor = Some(Motor { mapa, _memoria: memoria, _fijacion: fijacion, bus });
+        p.motor = Some(Rc::new(Motor { mapa, _memoria: memoria, _fijacion: fijacion, bus }));
         comp.encender_bus_maestro()?;
         // Lista de comandos y FIS recibidos.
         let lista = bus + OFS_LISTA as u64;

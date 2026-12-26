@@ -1,14 +1,13 @@
-//! Servicio de discos AHCI (modo usuario).
+//! Servicio de discos (modo usuario).
 //!
-//! Lo arranca `inicio` con `biblioteca::lanzar`, con dos manijas de canal en
-//! su mensaje inicial (`papel::CANAL`): `disco`, su primera conexión (la que
-//! puede escribir), y `administrador`, una conexión con el administrador de
-//! aparatos, de donde toma los controladores SATA.
+//! Lo arranca `inicio` con `biblioteca::lanzar`, con tres manijas de canal en su
+//! mensaje inicial (`papel::CANAL`): `disco`, su primera conexión (la que puede
+//! escribir); `administrador`, una conexión con el administrador de aparatos, y
+//! `catalogo`, de donde salen los módulos que manejan cada controlador.
 //!
 //! # Lo que decide este servicio
-//! - Solo maneja controladores AHCI (clase 0x01, subclase 0x06, interfaz
-//!   0x01) y solo discos ATA; un lector óptico u otro aparato se lista y no se
-//!   toca.
+//! - Maneja todo aparato al que el catálogo le da un módulo de la familia
+//!   `almacenamiento`; no sabe nada de ninguno en particular.
 //! - No escribe nunca por su cuenta: solo cuando una conexión que puede
 //!   escribir lo pide. Una conexión de solo lectura no escribe ni vacía.
 //! - Cuando algo falla, lo escribe completo en la consola (D-035) y también lo
@@ -17,8 +16,7 @@
 //! Todo el servicio es `disco::servir` (la biblioteca del crate); este
 //! programa solo lee su mensaje inicial y lo llama. Si un grupo de aislamiento
 //! lo comparte con otro manejador, lo corre el `anfitrion` en su lugar. Los
-//! controladores y la memoria de DMA se explican en `ahci.rs`; el protocolo,
-//! en la biblioteca del crate.
+//! controladores están en sus módulos; el protocolo, en la biblioteca del crate.
 
 #![no_std]
 #![no_main]
@@ -26,7 +24,10 @@
 extern crate alloc;
 
 use biblioteca as nv;
-use disco::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, servir};
+use alloc::sync::Arc;
+
+use controlador::catalogo::Cliente as Catalogo;
+use disco::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, NOMBRE_CANAL_CATALOGO, servir};
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
 
@@ -52,5 +53,6 @@ fn principal(mut inicio: Inicio) -> i64 {
     let Some(administrador) = canal_inicial(&mut inicio, NOMBRE_CANAL_ADMINISTRADOR) else {
         return -(Error::NoEncontrado as i64);
     };
-    servir(canal, administrador)
+    let catalogo = canal_inicial(&mut inicio, NOMBRE_CANAL_CATALOGO).map(|c| Arc::new(Catalogo::nuevo(c)));
+    servir(canal, administrador, catalogo)
 }
