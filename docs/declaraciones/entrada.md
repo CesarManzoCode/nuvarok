@@ -22,6 +22,7 @@ Servicio de entrada (`usuario/entrada`, programa `entrada.elf`, canal
 volante en un solo flujo. Sus aparatos propios los manejan módulos de la familia
 `entrada` (`controlador::familias::entrada`, que define el trait); los de USB que
 maneja [usb](usb.md) por sí mismo le llegan como suscriptor de `usb`.
+Las luces de un teclado que maneja `usb` se encienden pidiéndoselo a `usb`.
 Lo corre [anfitrion](anfitrion.md) o su programa propio; lo lanza
 [inicio](inicio.md) después de `usb`. Investigación:
 [I-082](../investigacion/externa/I-082.md).
@@ -82,7 +83,9 @@ al diario, que sale entero en `INFORME` (D-035).
    gestos, aceleración ni repetición: eso es del servicio. No se toca el
    servicio. Un receptor con varios aparatos los da con números distintos y
    avisa en `Cambios::aparatos` cuando cambian.
-5. Si el aparato es HID sobre otro transporte: implementar `hid::Transporte` y
+5. Si es HID con formato propio: un `hid::Protocolo` corrido por `hid::Dispositivo`, sobre lo que
+   dé `hid::abrir` (USB o Bluetooth).
+6. Si el aparato es HID sobre otro transporte: implementar `hid::Transporte` y
    llamar a `ControladorHid::arrancar` ([hid](hid.md)).
 
 ## Se toca libremente
@@ -102,14 +105,13 @@ Los umbrales de gestos, la curva de aceleración, los textos y el informe.
   `entrada` solo toma aparatos que no comparten grupo con el USB.
 
 ## Lo que falta
-- `hid-usb` y `precision` no reciben nada mientras [usb](usb.md) tome toda
-  interfaz HID con punto de interrupción: mandos, volantes, paneles y pantallas
-  USB quedan hoy en `usb`, que solo entiende teclado y ratón.
-- Los LED de un teclado USB: `usb` no tiene operación para encenderlos; `LUCES`,
-  vibración y efectos sobre un aparato de `usb` contestan `NoSoportado`.
+- Vibración y efectos sobre un aparato que maneja `usb` (teclado y ratón de arranque) contestan
+  `NoSoportado`.
 - La configuración no se guarda: dura lo que el servicio.
-- Ningún módulo de Bluetooth, SPI ni SMBus; el canal de un aparato Bluetooth se
-  entrega como `AparatoModulo::Otro` con `bus` `bluetooth`.
+- Ningún perfil HID de Bluetooth publica aparatos todavía; los módulos los esperan como
+  `AparatoModulo::Otro` con `bus` `bluetooth` y el protocolo de `hid::bluetooth`.
+- Ningún módulo de SPI ni SMBus.
+- Ninguna operación de la familia pide emparejar en un receptor ni fija el giro de un volante.
 - Protocolos propios de Synaptics, Elan y ALPS: la lista `PROPIOS` está vacía y
   esos paneles funcionan como ratón PS/2.
 
