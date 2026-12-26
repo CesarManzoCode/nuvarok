@@ -585,7 +585,7 @@ impl Inicio<'_> {
 
         if self.ventilador {
             // La patilla 5 avisa que falló el ventilador.
-            crate::patillas::spio(c, r::MISC_SPIO_SPIO5, r::MISC_SPIO_INPUT_HI_Z)?;
+            crate::patillas::spio(c, r::MISC_SPIO_SPIO5, crate::patillas::Nivel::Suelta)?;
             c.poner(r::MISC_REG_SPIO_INT, r::MISC_SPIO_SPIO5 << r::MISC_SPIO_INT_OLD_SET_POS);
             c.poner(r::MISC_REG_SPIO_EVENT_EN, r::MISC_SPIO_SPIO5);
         }

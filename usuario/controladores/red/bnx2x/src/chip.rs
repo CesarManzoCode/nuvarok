@@ -126,10 +126,13 @@ impl Chip {
 
         c.iniciar_memoria_compartida()?;
         c.shmem2 = c.leer(if c.camino() == 0 { r::MISC_REG_GENERIC_CR_0 } else { r::MISC_REG_GENERIC_CR_1 });
-        if c.shmem != 0 {
-            c.secuencia = c.leer(c.buzon() + h::drv_func_mb__drv_mb_header as u32) & r::DRV_MSG_SEQ_NUMBER_MASK;
-        }
+        c.releer_secuencia();
         Ok(c)
+    }
+
+    /// Los mensajes al firmware de gestión siguen la cuenta que él conoce.
+    pub fn releer_secuencia(&mut self) {
+        self.secuencia = self.leer(self.buzon() + h::drv_func_mb__drv_mb_header as u32) & r::DRV_MSG_SEQ_NUMBER_MASK;
     }
 
     pub fn e1x(&self) -> bool {
