@@ -22,6 +22,7 @@ use nv::interfaz::{Instante, Paquete, TipoObjeto, modo_espera, senales};
 use nv::tiempo::{Duracion, FechaHora, plazo_en};
 use nv::{Canal, Error, Memoria, Proceso};
 use teclado::Teclado;
+use entrada::tipo_basico;
 use usb::{EventoUsb, boton, estado_tecla, mascara, modificador, pagina, tipo_evento};
 
 use crate::atajos::{Accion, Atajos};
@@ -31,7 +32,8 @@ use crate::cursor::{self, Forma, LADO};
 use crate::dano::Danos;
 use crate::estilo::{Estilo, Parte};
 use crate::gestor::{Boton, Contenido, Gestor, Item, Medidas, Zona, lado};
-use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu};
+use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu, Senal};
+use crate::indicador_wifi::{Indicador, Novedad};
 use crate::pantalla::Pantalla;
 
 const CLAVE_USB: u64 = 1;
@@ -43,6 +45,7 @@ const CLAVE_ANCLA: u64 = 5;
 /// Lugar en el canal de una ventana con sucesos pendientes: solo despierta.
 const CLAVE_SUCESOS: u64 = 6;
 const CLAVE_LINUX: u64 = 7;
+const CLAVE_WIFI: u64 = 8;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 /// Lugar en una terminal con algo pendiente: solo despierta.
 const CLAVE_ESCRIBIR: u64 = 0x80_0000;
@@ -140,7 +143,10 @@ enum CualMenu {
 
 struct Escritorio {
     sesion: Sesion,
+    /// El servicio que da los avisos: `entrada` o, sin él, `usb`.
     usb: usb::Cliente,
+    /// `usb`, por si los de `entrada` se cortan.
+    reserva: Option<usb::Cliente>,
     entrada: usb::Suscripcion,
     teclado: Teclado,
     pantalla: Pantalla,
@@ -167,7 +173,8 @@ struct Escritorio {
     items: Vec<Item>,
     barra: Barra,
     /// Con qué se armó la barra, para no rehacerla en cada cuadro.
-    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool)>,
+    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool, Option<Senal>)>,
+    wifi: Indicador,
     menu: Option<(CualMenu, Menu)>,
     avisos: Avisos,
     puntero: (i32, i32),
@@ -296,7 +303,7 @@ impl Escritorio {
     }
 
     fn lanzar(&mut self, s: &mut Servidor, nombre: &str) -> R<()> {
-        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "distribuciones");
+        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "distribuciones" | "wifi");
         let con_punto = format!("{}.elf", nombre);
         let (archivo, argumentos): (&str, &[&str]) = if de_ventana {
             (NOMBRE_APLICACIONES, &[nombre])
@@ -721,7 +728,7 @@ impl Escritorio {
         let entrada = |texto: &str, accion| Entrada { texto: String::from(texto), accion };
         let (titulo, entradas, filtrable) = match cual {
             CualMenu::Lanzador => {
-                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor")]
+                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor"), ("Redes Wi-Fi", "wifi")]
                     .iter()
                     .map(|(t, n)| entrada(t, Accion::Abrir(String::from(*n))))
                     .collect();
@@ -993,6 +1000,25 @@ impl Escritorio {
         }
     }
 
+    /// Un puntero absoluto (pantalla táctil, lápiz, ratón de máquina
+    /// virtual): el puntero va al punto y los botones siguen como en el ratón.
+    fn raton_absoluto(&mut self, s: &mut Servidor, e: &EventoUsb) {
+        let (ancho, alto) = self.pantalla.tamano();
+        let llevar = |v: i32, tope: i32| {
+            let v = i64::from(v.clamp(0, tipo_basico::MAXIMO_ABSOLUTO));
+            (v * i64::from(tope.max(1) - 1) / i64::from(tipo_basico::MAXIMO_ABSOLUTO)) as i32
+        };
+        let antes = self.puntero;
+        self.puntero = (llevar(e.dx, ancho), llevar(e.dy, alto));
+        self.resto = (0, 0);
+        if antes != self.puntero {
+            self.movido();
+        }
+        let mut botones = *e;
+        (botones.tipo, botones.dx, botones.dy, botones.rueda, botones.rueda_h) = (tipo_evento::RATON, 0, 0, 0, 0);
+        self.raton(s, &botones);
+    }
+
     fn movido(&mut self) {
         let (x, y) = self.puntero;
         let momento = ahora();
@@ -1111,6 +1137,7 @@ impl Escritorio {
                 Some(Clic::Espacio(n)) => self.ejecutar(s, Accion::Espacio(n)),
                 Some(Clic::Lanzador) => self.abrir_menu(CualMenu::Lanzador),
                 Some(Clic::Menu) => self.abrir_menu(CualMenu::Salida),
+                Some(Clic::Wifi) => self.abrir(s, "wifi"),
                 None => {}
             }
             return;
@@ -1248,6 +1275,7 @@ impl Escritorio {
                             }
                         }
                         tipo_evento::RATON => self.raton(s, &e),
+                        tipo_basico::ABSOLUTO => self.raton_absoluto(s, &e),
                         // Se perdieron avisos: el teclado olvida el acento a medias.
                         tipo_evento::RESINCRONIZADO => drop(self.teclado.traducir(&e)),
                         _ => {}
@@ -1257,10 +1285,19 @@ impl Escritorio {
                 Err(_) => {
                     // El servicio suelta al que se le llena el canal.
                     let _ = s.puerto.cancelar_espera(CLAVE_USB);
-                    let de_nuevo = self.usb.suscribir(mascara::ENTRADA).and_then(|e| {
-                        s.observar(e.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)?;
-                        Ok(e)
-                    });
+                    let pedir = |de: &usb::Cliente, s: &mut Servidor| {
+                        de.suscribir(mascara::ENTRADA).and_then(|e| {
+                            s.observar(e.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)?;
+                            Ok(e)
+                        })
+                    };
+                    let mut de_nuevo = pedir(&self.usb, s);
+                    if de_nuevo.is_err()
+                        && let Some(reserva) = self.reserva.take()
+                    {
+                        self.usb = reserva;
+                        de_nuevo = pedir(&self.usb, s);
+                    }
                     match de_nuevo {
                         Ok(e) => self.entrada = e,
                         Err(e) => self.fin = Some(Some(format!("se perdió el teclado y el ratón: usb: {}", e.nombre()))),
@@ -1310,12 +1347,15 @@ impl Escritorio {
         if self
             .barra_de
             .as_ref()
-            .is_some_and(|b| b.0 == actual && b.1 == ocupados && b.2 == titulo && b.3 == uso && b.4 == hora && b.5 == rect && b.6 == self.levantado)
+            .is_some_and(|b| {
+                (b.0, b.1, b.3, b.4, b.5, b.6, b.7) == (actual, ocupados, uso, hora, rect, self.levantado, self.wifi.senal()) && b.2 == titulo
+            })
         {
             return;
         }
-        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado });
-        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado));
+        let wifi = self.wifi.senal();
+        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado, wifi });
+        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado, wifi));
         if nueva != self.barra {
             self.danos.agregar(self.barra.rect);
             self.danos.agregar(nueva.rect);
@@ -1393,6 +1433,21 @@ impl Escritorio {
                 self.uso = None;
                 self.proximo_estado = u64::MAX;
             }
+        }
+    }
+
+    fn mirar_wifi(&mut self, s: &mut Servidor, momento: u64) {
+        if self.barra.rect.vacio() {
+            return;
+        }
+        match self.wifi.mirar(&self.sesion, momento) {
+            Novedad::Nada => {}
+            Novedad::Esperar => {
+                if let Some(c) = self.wifi.canal() {
+                    despertar_con(s, c, CLAVE_WIFI);
+                }
+            }
+            Novedad::Avisar(texto) => self.aviso("Wi-Fi", &texto),
         }
     }
 
@@ -1929,6 +1984,7 @@ impl Atender for Escritorio {
         self.contar_cambios();
         self.pedir_estado(s, momento);
         self.mirar_ancla(s, momento);
+        self.mirar_wifi(s, momento);
         self.recibir_aplicaciones(s);
         self.rehacer_barra();
         self.mover_puntero();
@@ -1953,11 +2009,26 @@ impl Atender for Escritorio {
 
 /// Toma la pantalla, atiende hasta que se pida salir y la devuelve. `Err` dice
 /// completo por qué no se pudo o por qué se cortó.
-pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
+pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) -> Result<(), String> {
     let (estilo, atajos, problemas, avisar_ancla) = Escritorio::leer_configuracion(&sesion);
     let mut s = Servidor::nuevo("escritorio").map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
-    let usb = usb::Cliente::nuevo(usb);
-    let entrada = usb.suscribir(mascara::ENTRADA).map_err(|e| format!("sin teclado ni ratón: usb: SUSCRIBIR: {}", e.nombre()))?;
+    let mut usb = usb::Cliente::nuevo(usb);
+    let mut reserva = None;
+    // Con `entrada`, todo teclado y puntero llega en un solo flujo.
+    let de_entrada = unida.map(usb::Cliente::nuevo).and_then(|c| match c.suscribir(mascara::ENTRADA) {
+        Ok(suscripcion) => Some((c, suscripcion)),
+        Err(e) => {
+            nv::eprintln!("escritorio: entrada no dio los avisos: {}; se usa usb", e.nombre());
+            None
+        }
+    });
+    let entrada = match de_entrada {
+        Some((c, suscripcion)) => {
+            reserva = Some(core::mem::replace(&mut usb, c));
+            suscripcion
+        }
+        None => usb.suscribir(mascara::ENTRADA).map_err(|e| format!("sin teclado ni ratón: usb: SUSCRIBIR: {}", e.nombre()))?,
+    };
     s.observar(entrada.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)
         .map_err(|e| format!("no se pudo observar la entrada: {}", e.nombre()))?;
 
@@ -1973,6 +2044,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
     let mut e = Escritorio {
         sesion,
         usb,
+        reserva,
         entrada,
         teclado: Teclado::nueva(&estilo.distribucion),
         pantalla,
@@ -1995,6 +2067,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         items: Vec::with_capacity(MAXIMO_VENTANAS),
         barra: Barra::default(),
         barra_de: None,
+        wifi: Indicador::default(),
         menu: None,
         avisos: Avisos::default(),
         puntero: (ancho / 2, alto / 2),

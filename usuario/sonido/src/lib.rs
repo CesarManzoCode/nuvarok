@@ -1,10 +1,10 @@
 //! Servicio de sonido: protocolo, cliente y generador de tonos.
 //!
-//! El servicio (`main.rs`) maneja los controladores Intel HD Audio de la
-//! máquina desde modo usuario: los pide al administrador de aparatos, arma
-//! sus rutas de salida y de entrada, mezcla y reproduce PCM por DMA con la
-//! IOMMU, captura de las entradas y lleva al día la detección de conexión de
-//! cada pin. Esta parte la comparten el servicio y sus clientes.
+//! El servicio (`main.rs`) usa la familia de controladores `sonido`: carga el
+//! módulo de cada controlador de audio y de cada códec, arma sus salidas y
+//! entradas, mezcla y reproduce PCM, captura, pasa MIDI y lleva al día la
+//! detección de conexión. No conoce el aparato. Esta parte la comparten el
+//! servicio y sus clientes.
 //!
 //! Varios flujos pueden sonar a la vez en una misma salida: el servicio
 //! convierte cada uno (bits, canales, frecuencia) al formato del aparato, le
@@ -38,10 +38,14 @@
 //! | `LEER` | `id` = flujo, `valor` = bytes como máximo | `valor` = bytes (tras el texto), `a` = bytes entregados en total, `b` = capturados, `c` = perdidos |
 //! | `VOLUMEN_FLUJO` | `id` = flujo, `valor` = 0..=100 | `valor` = volumen aplicado |
 //! | `VOLUMEN_ENTRADA` | `id` = entrada, `valor` = 0..=100 | `valor` = volumen aplicado; texto con los dB |
+//! | `MIDI_PUERTOS` | — | `cantidad` × `PuertoMidiInfo` después del texto |
+//! | `MIDI_ABRIR` | `id` = puerto | `valor` = puerto abierto |
+//! | `MIDI_ESCRIBIR` | `id` = puerto abierto, y los bytes tras la cabecera | `valor` = bytes aceptados |
+//! | `MIDI_LEER` | `id` = puerto abierto, `valor` = bytes como máximo | `valor` = bytes (tras el texto) |
 //!
 //! El flujo queda ligado a la conexión que lo abrió: al cerrarse la conexión,
 //! el servicio cierra sus flujos. `CERRAR` sirve para flujos de salida y de
-//! captura (comparten la numeración).
+//! captura y para puertos MIDI abiertos (comparten la numeración).
 
 #![no_std]
 
@@ -51,24 +55,19 @@ extern crate alloc;
 // usaba `main.rs`, que es otro crate).
 extern crate self as sonido;
 
-mod amd;
 mod captura;
-mod codec;
-mod controlador;
 mod conversion;
 mod fallo;
-mod flujo;
-mod hdmi;
 mod informe;
 mod manejador;
-mod memoria_dma;
 mod mezcla;
+mod midi;
 mod peticiones;
-mod registros;
 mod reposo;
-mod ruta;
 mod servicio;
+mod tarjetas;
 
+pub use controlador::gestor::VecinoPropio;
 pub use manejador::servir;
 pub use servicio::usa;
 
@@ -110,6 +109,10 @@ pub mod operacion {
     pub const LEER: u32 = 16;
     pub const VOLUMEN_FLUJO: u32 = 17;
     pub const VOLUMEN_ENTRADA: u32 = 18;
+    pub const MIDI_PUERTOS: u32 = 19;
+    pub const MIDI_ABRIR: u32 = 20;
+    pub const MIDI_ESCRIBIR: u32 = 21;
+    pub const MIDI_LEER: u32 = 22;
 }
 
 /// `Peticion::id` de `ABRIR` para seguir a la salida preferida.
@@ -185,11 +188,9 @@ pub mod flujo_estado {
     pub const TERMINADO: u32 = 1 << 1;
 }
 
-/// Máscaras de frecuencias de `Salida::frecuencias` (bit n = n-ésima de `FRECUENCIAS`).
-pub const FRECUENCIAS: [u32; 12] =
-    [8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 384000];
-/// Máscaras de profundidades de `Salida::profundidades` (bit n = n-ésima de `PROFUNDIDADES`).
-pub const PROFUNDIDADES: [u32; 5] = [8, 16, 20, 24, 32];
+/// Las máscaras de `Salida::frecuencias` y `Salida::profundidades`: el bit n es
+/// el n-ésimo valor.
+pub use controlador::familias::sonido::{FRECUENCIAS, PROFUNDIDADES};
 
 /// Bytes del campo de texto de una salida y de su aviso.
 pub const LARGO_NOMBRE: usize = 48;
@@ -390,7 +391,33 @@ impl EventoSalida {
     }
 }
 
+/// Un puerto MIDI de la máquina.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PuertoMidiInfo {
+    pub id: u32,
+    /// 1 si de él llegan bytes.
+    pub entrada: u8,
+    /// 1 si a él se le mandan.
+    pub salida: u8,
+    pub _relleno: u16,
+    pub nombre: [u8; LARGO_NOMBRE],
+}
+
+impl Default for PuertoMidiInfo {
+    fn default() -> PuertoMidiInfo {
+        PuertoMidiInfo { id: 0, entrada: 0, salida: 0, _relleno: 0, nombre: [0; LARGO_NOMBRE] }
+    }
+}
+
+impl PuertoMidiInfo {
+    pub fn nombre(&self) -> &str {
+        texto(&self.nombre)
+    }
+}
+
 const _: () = {
+    assert!(size_of::<PuertoMidiInfo>() == 8 + LARGO_NOMBRE);
     assert!(size_of::<Peticion>() == 32);
     assert!(size_of::<Respuesta>() == 48);
     assert!(size_of::<Salida>() == 24 + LARGO_NOMBRE + LARGO_AVISO);
@@ -405,6 +432,8 @@ unsafe impl Plano for Salida {}
 unsafe impl Plano for EventoSalida {}
 // SEGURIDAD: igual que las de arriba.
 unsafe impl Plano for Entrada {}
+// SEGURIDAD: igual que las de arriba.
+unsafe impl Plano for PuertoMidiInfo {}
 
 /// Un error del servicio: el error del núcleo o del aparato y la causa completa.
 #[derive(Debug)]
@@ -656,6 +685,44 @@ impl Cliente {
         let c = self.llamar(&Peticion { operacion: operacion::ENERGIA, ..Peticion::default() }, &[], None)?;
         nv::energia::InformeEnergia::desde_bytes(&c.resto)
             .ok_or_else(|| ErrorSonido { error: Error::FormatoInvalido, texto: String::from("la respuesta de ENERGIA es más corta que el informe") })
+    }
+
+    /// Los puertos MIDI de la máquina.
+    pub fn puertos_midi(&self) -> Result<Vec<PuertoMidiInfo>, ErrorSonido> {
+        let c = self.llamar(&Peticion { operacion: operacion::MIDI_PUERTOS, ..Peticion::default() }, &[], None)?;
+        let mut lista = Vec::new();
+        for k in 0..c.respuesta.cantidad as usize {
+            lista.push(leer::<PuertoMidiInfo>(&c.resto[(k * size_of::<PuertoMidiInfo>()).min(c.resto.len())..])?);
+        }
+        Ok(lista)
+    }
+
+    /// Abre un puerto MIDI; devuelve el número con que usarlo. Se cierra con
+    /// `cerrar_midi` o al cerrarse la conexión.
+    pub fn abrir_midi(&self, puerto: u32) -> Result<u32, ErrorSonido> {
+        let peticion = Peticion { operacion: operacion::MIDI_ABRIR, id: puerto, ..Peticion::default() };
+        Ok(self.llamar(&peticion, &[], None)?.respuesta.valor)
+    }
+
+    /// Devuelve cuántos bytes aceptó el aparato.
+    pub fn escribir_midi(&self, abierto: u32, datos: &[u8]) -> Result<usize, ErrorSonido> {
+        let peticion = Peticion { operacion: operacion::MIDI_ESCRIBIR, id: abierto, ..Peticion::default() };
+        let largo = datos.len().min(MAX_BYTES_ESCRITURA);
+        Ok(self.llamar(&peticion, &datos[..largo], None)?.respuesta.valor as usize)
+    }
+
+    /// Lo que haya llegado hasta ahora (puede venir vacío).
+    pub fn leer_midi(&self, abierto: u32) -> Result<Vec<u8>, ErrorSonido> {
+        let peticion = Peticion { operacion: operacion::MIDI_LEER, id: abierto, valor: MAX_BYTES_LECTURA as u32, ..Peticion::default() };
+        let c = self.llamar(&peticion, &[], None)?;
+        let largo = (c.respuesta.valor as usize).min(c.resto.len());
+        Ok(c.resto[..largo].to_vec())
+    }
+
+    pub fn cerrar_midi(&self, abierto: u32) -> Result<(), ErrorSonido> {
+        let peticion = Peticion { operacion: operacion::CERRAR, id: abierto, ..Peticion::default() };
+        self.llamar(&peticion, &[], None)?;
+        Ok(())
     }
 
     /// Abre otra conexión con el servicio.

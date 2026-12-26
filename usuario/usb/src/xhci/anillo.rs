@@ -86,10 +86,12 @@ pub struct Anillo {
     pub enq: usize,
     /// Ciclo con el que se escribe (0 o 1).
     pub ciclo: u32,
+    /// Bits de más del TRB de enlace.
+    enlace: u32,
 }
 
 impl Anillo {
-    /// Un anillo de `n` TRB (potencia de dos, de 16 a 256).
+    /// Un anillo de `n` TRB (potencia de dos, de 16 a 1024).
     pub fn nuevo(pool: &mut PoolDma, n: usize) -> R<Anillo> {
         let bytes = n * TRB_BYTES;
         let bloque = pool.reservar(bytes, bytes.max(64))?;
@@ -99,7 +101,12 @@ impl Anillo {
             control: trb::tipo(trb::ENLACE) | trb::ALTERNAR,
         };
         escribir_trb(bloque.virt, n - 1, &enlace);
-        Ok(Anillo { bloque, n, enq: 0, ciclo: 1 })
+        Ok(Anillo { bloque, n, enq: 0, ciclo: 1, enlace: 0 })
+    }
+
+    /// El enlace lleva el bit de encadenar (`Rareza::EnlaceEncadenado`).
+    pub fn encadenar_enlace(&mut self) {
+        self.enlace = trb::ENCADENAR;
     }
 
     /// Dirección de bus de la posición `indice`.
@@ -127,7 +134,7 @@ impl Anillo {
         let enlace = Trb {
             parametro: self.bloque.bus,
             estado: 0,
-            control: trb::tipo(trb::ENLACE) | trb::ALTERNAR | self.ciclo,
+            control: trb::tipo(trb::ENLACE) | trb::ALTERNAR | self.enlace | self.ciclo,
         };
         escribir_trb(self.bloque.virt, self.n - 1, &enlace);
         self.enq = 0;
@@ -165,6 +172,24 @@ impl Anillo {
             self.dar_vuelta();
         }
         primero
+    }
+
+    /// Si caben `k` TRB seguidos (con el relleno que haga falta) sin pisar los
+    /// que hay desde `primero`, el trabajo más viejo sin terminar.
+    pub fn caben(&self, k: usize, primero: Option<usize>) -> bool {
+        let largo = self.n - 1;
+        if k > largo - 1 {
+            return false;
+        }
+        let usados = match primero {
+            Some(p) => match (self.enq + largo - p) % largo {
+                0 => largo,
+                u => u,
+            },
+            None => 0,
+        };
+        let relleno = if self.enq + k > largo { largo - self.enq } else { 0 };
+        usados + relleno + k < largo
     }
 
     /// Cuántos TRB de la posición `desde` (inclusive) a la `hasta` (inclusive)

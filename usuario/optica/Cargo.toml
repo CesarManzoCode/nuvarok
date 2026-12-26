@@ -1,0 +1,16 @@
+[package]
+name = "optica"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Unidades ópticas (MMC): leer CD, DVD y Blu-ray, grabarlos y manejar la bandeja.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+controlador = { path = "../controlador" }
+scsi = { path = "../controladores-comun/scsi" }

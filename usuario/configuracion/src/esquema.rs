@@ -75,6 +75,7 @@ pub fn protegida(clave: &str) -> bool {
 pub const SECCIONES: &[(&str, &str)] = &[
     ("sistema", "La máquina y lo que pasa al entrar."),
     ("ancla", "Qué está protegido. Con `si`, hacer eso pide el super sudo (la llave del dueño, que se define al instalar)."),
+    ("wifi", "La radio Wi-Fi."),
     ("teclado", "El teclado."),
     ("raton", "El ratón y el panel táctil."),
     ("pantalla", "El monitor."),
@@ -82,6 +83,7 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("hora", "Zona horaria y sincronización del reloj."),
     ("red", "La conexión de red."),
     ("sonido", "El sonido."),
+    ("bluetooth", "Bluetooth."),
     ("memoria", "La memoria."),
     ("cuentas", "Las reglas de las contraseñas."),
     ("linux", "Los programas de Linux."),
@@ -211,12 +213,35 @@ claves! {
         "Con `si`, esta máquina pasa tráfico de una red a otra (hace de enrutador). Casi siempre `no`.",
         ["reenvio = si"];
 
+    "wifi.encendido" Opcion(&["como_quedo", "si", "no"]), "como_quedo", YA, "La radio Wi-Fi al arrancar.",
+        "`como_quedo` deja la radio como se haya dejado la última vez; `si` o `no` mandan al arrancar y al cambiarlo. Las redes y sus contraseñas no van en este archivo: se manejan con la orden `wifi` o la ventana de Wi-Fi.",
+        ["encendido = no", "encendido = como_quedo"];
+    "wifi.pais" Texto, "", YA, "País, que decide canales y potencia.",
+        "Dos letras, como MX. Vacío deja el que se haya puesto o lo deduce de los puntos de acceso cercanos.",
+        ["pais = MX", "pais ="];
+    "wifi.ahorro" Opcion(&["como_quedo", "apagado", "normal", "maximo"]), "como_quedo", YA, "Ahorro de energía de la radio.",
+        "`maximo` gasta menos y tarda más en contestar.",
+        ["ahorro = apagado"];
+    "wifi.mac_aleatoria" SiNo, "no", YA, "Dirección MAC al azar en las redes nuevas.",
+        "Con `si`, lo que se guarde desde ahora usa una dirección inventada, siempre la misma para cada red, en vez de la de fábrica. Cada red puede cambiarlo.",
+        ["mac_aleatoria = si"];
+
     "sonido.volumen" Entero(0, 100), "70", YA, "Volumen de salida, en porcentaje.",
         "El volumen general de todo lo que suena.",
         ["volumen = 40"];
     "sonido.silencio" SiNo, "no", YA, "Silenciar todo.",
         "Con `si` no suena nada; `volumen` se conserva para cuando se quite.",
         ["silencio = si"];
+
+    "bluetooth.encendido" SiNo, "si", YA, "Usar el adaptador Bluetooth.",
+        "Con `no`, el chip se suelta y queda apagado.",
+        ["encendido = no"];
+    "bluetooth.nombre" Texto, "", YA, "Nombre con que la máquina se presenta por Bluetooth.",
+        "Vacío usa el de `sistema.nombre`.",
+        ["nombre = Escritorio de casa"];
+    "bluetooth.visible" SiNo, "no", YA, "Que otros aparatos la encuentren y se emparejen.",
+        "Con `no` solo vuelven a conectarse los ya emparejados.",
+        ["visible = si"];
 
     "memoria.respaldo" SiNo, "no", YA, "Usar espacio de respaldo cuando falte memoria.",
         "Con `si`, lo que la memoria no alcance a guardar puede pasar a un respaldo, que es más lento. Con `no`, al llenarse la memoria las peticiones de más fallan.",

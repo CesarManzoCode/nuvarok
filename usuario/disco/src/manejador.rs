@@ -5,18 +5,21 @@
 //! otros manejadores que comparten con él un grupo de aislamiento de la
 //! IOMMU). Lo que hace no depende de quién lo llame.
 
+use alloc::sync::Arc;
+
 use biblioteca as nv;
+use controlador::catalogo::Cliente as Catalogo;
 use nv::{Canal, eprintln};
 
 use crate::servicio::Servicio;
 
 /// Corre el servicio de discos en el hilo que lo llama: toma del administrador
-/// los controladores SATA por la conexión `administrador`, atiende a los
-/// clientes por `canal` (su primera conexión, la que puede escribir) y no
-/// vuelve mientras el servicio viva. Si no puede arrancar o el puerto falla,
+/// los controladores de almacenamiento por la conexión `administrador`, sus
+/// módulos del `catalogo`, atiende a los clientes por `canal` (su primera
+/// conexión, la que puede escribir) y no vuelve mientras el servicio viva. Si no puede arrancar o el puerto falla,
 /// lo escribe completo en pantalla y devuelve `-(Error)`.
-pub fn servir(canal: Canal, administrador: Canal) -> i64 {
-    match Servicio::iniciar(canal, administrador) {
+pub fn servir(canal: Canal, administrador: Canal, catalogo: Option<Arc<Catalogo>>) -> i64 {
+    match Servicio::iniciar(canal, administrador, catalogo) {
         Ok(mut servicio) => servicio.atender(),
         Err((que, e)) => {
             eprintln!("disco: {}: {} ({:?})", que, e.nombre(), e);

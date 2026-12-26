@@ -111,6 +111,7 @@ impl Shell {
             "super-sudo" => self.super_sudo(args, es),
             "sudo" => self.sudo(args, es),
             "linux" => self.orden_linux(args, es),
+            "wifi" => self.orden_wifi(args, es),
             "distribuciones" => self.orden_distribuciones(args, es),
             "yo" | "contraseña" | "usuarios" | "grupos" | "derechos" => self.personas(ficha.nombre, args, es),
             "discos" | "particiones" | "formatear" | "montar" | "desmontar" => self.discos(ficha.nombre, args, es),

@@ -25,8 +25,10 @@ usuarios = { path = "../usuarios" }
 usb = { path = "../usb" }
 video = { path = "../video" }
 red = { path = "../red" }
+wifi = { path = "../wifi" }
 hora = { path = "../hora" }
 sonido = { path = "../sonido" }
+bluetooth = { path = "../bluetooth" }
 politica-energia = { path = "../politica-energia" }
 disco = { path = "../disco" }
 dibujo = { path = "../dibujo" }

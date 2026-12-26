@@ -7,6 +7,8 @@ use alloc::string::String;
 use core::fmt;
 
 use biblioteca::Error;
+use controlador::familias::usb::Fin;
+use controlador::{Causa as CausaFallo, Fallo};
 
 /// Por qué falló algo.
 #[derive(Clone, Debug)]
@@ -16,6 +18,10 @@ pub enum Causa {
     /// El controlador terminó una orden o una transferencia con este código
     /// de finalización (`xhci::regs::codigo`).
     Codigo(u8),
+    /// Una transferencia terminó mal; con el código del controlador.
+    Transferencia(Fin, u32),
+    /// Lo que contestó el anfitrión (`controlador::familias::usb`).
+    Anfitrion(Fallo),
     /// No terminó a tiempo.
     Plazo,
     /// Un descriptor o un reporte no tiene la forma esperada.
@@ -76,12 +82,19 @@ impl ErrorUsb {
         matches!(self.causa, Causa::Muerto)
     }
 
-    /// El código de finalización, si lo hay.
-    pub fn codigo_xhci(&self) -> Option<u8> {
-        match self.causa {
-            Causa::Codigo(c) => Some(c),
-            _ => None,
-        }
+    /// El aparato rechazó la transferencia (`STALL`).
+    pub fn es_rechazo(&self) -> bool {
+        matches!(self.causa, Causa::Transferencia(Fin::Rechazo, _))
+    }
+
+    /// Un fallo del anfitrión, con su causa si es de las que cambian lo que se hace.
+    pub fn de_fallo(donde: &str, f: Fallo) -> ErrorUsb {
+        let causa = match f.causa {
+            CausaFallo::Ausente => Causa::Desconectado,
+            CausaFallo::PlazoVencido => Causa::Plazo,
+            _ => return ErrorUsb::nuevo(donde, Causa::Anfitrion(f)),
+        };
+        ErrorUsb::nuevo(format!("{}: {}", donde, f), causa)
     }
 }
 
@@ -90,6 +103,8 @@ impl fmt::Display for Causa {
         match self {
             Causa::Nucleo(e) => write!(f, "el núcleo respondió {} ({:?})", e.nombre(), e),
             Causa::Codigo(c) => write!(f, "código de finalización {} ({})", c, crate::xhci::regs::nombre_codigo(*c)),
+            Causa::Transferencia(fin, c) => write!(f, "{} (código {})", fin.texto(), c),
+            Causa::Anfitrion(fallo) => write!(f, "{}", fallo),
             Causa::Plazo => f.write_str("no terminó a tiempo"),
             Causa::Descriptor => f.write_str("descriptor con forma inesperada"),
             Causa::Desconectado => f.write_str("el aparato se desconectó"),
@@ -118,3 +133,23 @@ impl<T> ConLugar<T> for Result<T, Error> {
 }
 
 pub type R<T> = Result<T, ErrorUsb>;
+
+impl From<ErrorUsb> for Fallo {
+    fn from(e: ErrorUsb) -> Fallo {
+        use crate::xhci::regs::codigo;
+        let causa = match &e.causa {
+            Causa::Nucleo(n) => CausaFallo::Sistema(*n),
+            // Sin recursos, sin ancho de banda o sin ranuras: con menos cosas abiertas cabría.
+            Causa::Codigo(codigo::SIN_RECURSOS | codigo::ANCHO_BANDA | codigo::SIN_RANURAS | codigo::ANCHO_BANDA_SECUNDARIO) => CausaFallo::Lleno,
+            Causa::Codigo(_) | Causa::Descriptor => CausaFallo::Protocolo,
+            Causa::Transferencia(Fin::Rechazo, _) => CausaFallo::Rechazado,
+            Causa::Transferencia(..) => CausaFallo::Protocolo,
+            Causa::Anfitrion(f) => f.causa,
+            Causa::Plazo => CausaFallo::PlazoVencido,
+            Causa::Desconectado | Causa::Muerto => CausaFallo::Ausente,
+            Causa::Recursos => CausaFallo::Lleno,
+            Causa::NoSoportado => CausaFallo::NoSoportado,
+        };
+        Fallo::nuevo(causa, format!("{}", e))
+    }
+}
