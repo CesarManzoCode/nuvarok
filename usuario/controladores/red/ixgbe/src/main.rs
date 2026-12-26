@@ -28,7 +28,7 @@ const fn r(id: u16, g: Generacion) -> Regla {
 
 use Generacion::{E82598, E82599, X540, X550, X550emA, X550emX};
 
-const REGLAS: &[Regla] = &[
+const REGLAS_IXGBE: &[Regla] = &[
     r(0x10b6, E82598),
     r(0x1508, E82598),
     r(0x10c6, E82598),
@@ -83,7 +83,7 @@ const REGLAS: &[Regla] = &[
 controlador::modulo! {
     nombre: "ctl-red-ixgbe",
     familia: Red,
-    reglas: REGLAS,
+    reglas: REGLAS_IXGBE,
     firmware: &[],
     iniciar: iniciar,
 }

@@ -504,8 +504,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
   - [~] Intel e1000, e1000e, I219; falta CE4100 y el ahorro ULP al suspender ([intel-gbe](docs/declaraciones/intel-gbe.md))
   - [~] Intel igb, igc (I210, I225, I226); falta PTP y SR-IOV ([intel-gbe](docs/declaraciones/intel-gbe.md))
-  - [ ] Intel ixgbe
-  - [ ] Intel i40e e ice (E810)
+  - [~] Intel ixgbe y sus funciones virtuales; faltan los QSFP y la fibra integrada del X553 y ajustar el PHY externo de X552/X553 ([ctl-red-ixgbe](docs/declaraciones/ctl-red-ixgbe.md), [ctl-red-ixgbevf](docs/declaraciones/ctl-red-ixgbevf.md))
+  - [~] Intel i40e e ice (E810) y sus funciones virtuales; falta elegir FEC y pausas ([ctl-red-i40e](docs/declaraciones/ctl-red-i40e.md), [ctl-red-ice](docs/declaraciones/ctl-red-ice.md), [ctl-red-iavf](docs/declaraciones/ctl-red-iavf.md))
   - [~] Realtek 8139 ([ctl-red-rtl8139](docs/declaraciones/ctl-red-rtl8139.md))
   - [~] Realtek 8125, 8126 y 8127; faltan las de fibra ([ctl-red-rtl8125](docs/declaraciones/ctl-red-rtl8125.md))
   - [ ] Broadcom tg3

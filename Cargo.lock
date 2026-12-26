@@ -399,6 +399,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-i40e"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
+]
+
+[[package]]
+name = "ctl-red-iavf"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
+]
+
+[[package]]
+name = "ctl-red-ice"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
+]
+
+[[package]]
 name = "ctl-red-igb"
 version = "0.1.0"
 dependencies = [
@@ -414,6 +441,24 @@ dependencies = [
  "biblioteca",
  "controlador",
  "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-ixgbe"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
+]
+
+[[package]]
+name = "ctl-red-ixgbevf"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
 ]
 
 [[package]]
@@ -734,6 +779,14 @@ dependencies = [
  "ext4",
  "fat",
  "usuarios",
+]
+
+[[package]]
+name = "intel-ethernet"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
