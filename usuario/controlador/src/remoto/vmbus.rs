@@ -18,7 +18,7 @@ use super::{
     ceros, orden_desconocida,
 };
 use crate::avisos::Avisos;
-use crate::buses::vmbus::{CanalVmbus, PaqueteVmbus, RangoVmbus};
+use crate::buses::vmbus::{CanalVmbus, PaqueteVmbus, RangoVmbus, TramoMmio};
 use crate::fallo::{Causa, Fallo};
 
 const ABRIR: u32 = PRIMERA_ORDEN;
@@ -31,6 +31,7 @@ const RECIBIR_GRANDE: u32 = PRIMERA_ORDEN + 6;
 const COMPARTIR: u32 = PRIMERA_ORDEN + 7;
 const DEJAR: u32 = PRIMERA_ORDEN + 8;
 const RETIRADO: u32 = PRIMERA_ORDEN + 9;
+const TRAMO_MMIO: u32 = PRIMERA_ORDEN + 10;
 
 const PLAZO_LARGO_MS: u32 = 10_000;
 /// Bytes de paquetes por respuesta; los que pasan de esto van por la zona.
@@ -167,6 +168,17 @@ impl CanalVmbus for Cliente {
     fn retirado(&self) -> bool {
         let r = self.enlace.pedir(RETIRADO, &Escritor::nuevo(), PLAZO_CORTO_MS);
         r.and_then(|r| r.lector().logico()).unwrap_or(true)
+    }
+
+    fn pedir_tramo_mmio(&mut self, bytes: usize) -> Result<TramoMmio, Fallo> {
+        let mut p = Escritor::nuevo();
+        p.u64(bytes as u64);
+        let mut r = self.enlace.pedir(TRAMO_MMIO, &p, PLAZO_LARGO_MS)?;
+        let memoria = core::mem::take(&mut r.manijas).into_iter().find(|m| m.tipo == Some(TipoObjeto::Memoria));
+        let mut l = r.lector();
+        let (fisica, largo) = (l.u64()?, a_usize(l.u64()?)?);
+        let memoria = memoria.ok_or_else(|| Fallo::protocolo("el tramo de VMBus llegó sin su memoria"))?;
+        Ok(TramoMmio { memoria: Memoria::desde_manija(memoria.manija), fisica, largo })
     }
 }
 
@@ -324,6 +336,12 @@ impl Servidor for Atendido {
             }
             RETIRADO => {
                 e.logico(self.canal.tomar().retirado());
+            }
+            TRAMO_MMIO => {
+                let bytes = a_usize(p.u64()?)?;
+                let tramo = self.canal.tomar().pedir_tramo_mmio(bytes)?;
+                e.u64(tramo.fisica).u64(tramo.largo as u64);
+                return Ok(Salida { datos: e, manijas: alloc::vec![tramo.memoria.en_manija()] });
             }
             _ => return Err(orden_desconocida(orden)),
         }

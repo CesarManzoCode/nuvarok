@@ -8,13 +8,15 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use administrador::{EntradaAparato, EventoAparato, RESINCRONIZADO, leer};
+use administrador::{EntradaAparato, EventoAparato, Obtenido, RESINCRONIZADO, leer};
 use biblioteca as nv;
 use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::video::{ControladorVideo, Video};
 use controlador::modulo::{Diario, Familia};
-use controlador::{AparatoModulo, Avisos, Candidato, Causa, Con, Contexto, Fallo, Firmware, FuenteFirmware, Identidad};
+use controlador::gestor::para_el_modulo;
+use controlador::remoto::acpi::SinGpio;
+use controlador::{Avisos, Candidato, Causa, Con, Contexto, Fallo, Firmware, FuenteFirmware};
 use nv::interfaz::{Paquete, evento_aparato, modo_espera, senales};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Error, Manija, Memoria, Recurso, eprintln};
@@ -101,8 +103,8 @@ pub struct Grafica {
     aparato: String,
     candidato: Candidato,
     lugar: Lugar,
-    /// Otra manija del aparato, para enterarse de que se fue.
-    vigia: Option<Manija>,
+    /// Otra manija del aparato (o de su canal) y la señal con que se va.
+    vigia: Option<(Manija, u32)>,
     /// El sistema se durmió mientras arrancaba.
     durmio: bool,
     intentos: u32,
@@ -182,7 +184,18 @@ impl Servicio {
             if conocida(self, e) {
                 continue;
             }
-            match catalogo.candidatos(&e.identidad()) {
+            // Los que no son PCI (la gráfica de una máquina virtual por su
+            // bus) solo se conocen preguntándole al administrador.
+            let identidad = match self.aparatos.identidad(e) {
+                Ok(i) => i,
+                Err(f) => {
+                    if primera {
+                        self.anotar(format!("IDENTIDAD de «{}»: {} ({:?})", e.nombre(), f.nombre(), f));
+                    }
+                    continue;
+                }
+            };
+            match catalogo.candidatos(&identidad) {
                 Ok(c) => {
                     let Some(candidato) = c.into_iter().next().filter(|c| c.familia == Video::NOMBRE) else { continue };
                     let id = self.siguiente_grafica;
@@ -197,7 +210,7 @@ impl Servicio {
                         intentos: 0,
                         proximo: None,
                     });
-                    self.tomar_grafica(self.graficas.len() - 1, e.identidad());
+                    self.tomar_grafica(self.graficas.len() - 1, *e);
                 }
                 // Sin contestación no se sabe de ninguna: se vuelve a preguntar.
                 Err(f) => {
@@ -212,13 +225,18 @@ impl Servicio {
     }
 
     /// Pide el aparato y arranca su módulo en otro hilo.
-    fn tomar_grafica(&mut self, i: usize, identidad: Identidad) {
+    fn tomar_grafica(&mut self, i: usize, entrada: EntradaAparato) {
         let Some(catalogo) = self.catalogo.clone() else { return };
         let g = &self.graficas[i];
         let (id, nombre, candidato) = (g.id, g.aparato.clone(), g.candidato.clone());
         let hecho = (|| {
-            let aparato = self.aparatos.obtener(&nombre).con(&format!("OBTENER «{}»", nombre))?;
-            let vigia = aparato.duplicar_igual().con("ManijaDuplicar del aparato")?;
+            let identidad = self.aparatos.identidad(&entrada).con(&format!("IDENTIDAD de «{}»", nombre))?;
+            let obtenido = self.aparatos.tomar(&nombre).con(&format!("OBTENER «{}»", nombre))?;
+            let vigia = match &obtenido {
+                Obtenido::Pci(a) => Some((a.duplicar_igual().con("ManijaDuplicar del aparato")?, senales::RETIRADO)),
+                Obtenido::Remoto(c) => Some((c.duplicar_igual().con("ManijaDuplicar del canal del aparato")?, senales::PAR_CERRADO)),
+                Obtenido::Acpi(..) => None,
+            };
             let avisos = Avisos::nuevos(&self.puerto, BASE_CONTROLADOR + u64::from(id) * u64::from(POR_APARATO))?;
             let listo = Avisos::nuevos(&self.puerto, CLAVE_LISTOS)?;
             let mut recursos = Vec::new();
@@ -233,9 +251,10 @@ impl Servicio {
                 let arrancar = || {
                     let modulo = MODULOS.tomar(&candidato.modulo, || catalogo.modulo(&candidato.modulo, true))?;
                     let diario = Diario::nuevo(&format!("video: {}", nombre));
+                    let aparato = para_el_modulo(&entrada, &identidad, obtenido, Arc::new(SinGpio))?;
                     let contexto = Contexto {
                         nombre,
-                        aparato: AparatoModulo::Pci(aparato),
+                        aparato,
                         identidad,
                         dato: candidato.dato,
                         avisos,
@@ -253,13 +272,13 @@ impl Servicio {
                 0
             };
             nv::hilo::crear(&hilo, PILA_ARRANQUE, Box::new(cuerpo)).map(drop).con("crear el hilo que arranca la gráfica")?;
-            Ok::<Manija, Fallo>(vigia)
+            Ok::<Option<(Manija, u32)>, Fallo>(vigia)
         })();
         let g = &mut self.graficas[i];
         g.proximo = None;
         match hecho {
             Ok(vigia) => {
-                g.vigia = Some(vigia);
+                g.vigia = vigia;
                 g.lugar = Lugar::Arrancando;
                 g.durmio = self.dormido;
             }
@@ -314,8 +333,8 @@ impl Servicio {
                 }
             }
         }
-        if let Some(v) = &g.vigia {
-            if let Err(e) = self.puerto.observar(v, BASE_RETIRO + u64::from(id), senales::RETIRADO, modo_espera::NIVEL) {
+        if let Some((v, senal)) = &g.vigia {
+            if let Err(e) = self.puerto.observar(v, BASE_RETIRO + u64::from(id), *senal, modo_espera::NIVEL) {
                 notas.push(format!("no se pudo vigilar el retiro de la gráfica: {} ({:?})", e.nombre(), e));
             }
         }
@@ -533,7 +552,7 @@ impl Servicio {
             };
             // Si no está, `REGRESO` dirá cuándo vuelve.
             if let Some(e) = entrada {
-                self.tomar_grafica(i, e.identidad());
+                self.tomar_grafica(i, e);
             }
         }
     }

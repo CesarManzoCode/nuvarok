@@ -1,12 +1,11 @@
-//! El canal y lo que se hace con él. La memoria de video la pone quien llama.
+//! El canal y lo que se hace con él.
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use biblioteca::{Memoria, Recurso};
-use controlador::buses::vmbus::CanalVmbus;
+use controlador::buses::vmbus::{CanalVmbus, TramoMmio};
 use controlador::familias::video::{Encendida, EstadoConector, Formato, Modo, Reanudacion, Suceso};
 use controlador::{Avisos, Causa, Fallo, espera};
 use video_marco::{Bloque, Chip, Imagen, Mapeada, Sombra, bytes_de, conector_virtual, de_sistema, modos_virtuales};
@@ -18,27 +17,13 @@ const AVISO_CANAL: u32 = 1;
 const ANILLO: usize = 256 * 1024;
 const PLAZO_US: u64 = 10_000_000;
 
-/// La memoria de video y dónde está para el anfitrión.
-pub struct MemoriaDeVideo {
-    pub memoria: Memoria,
-    /// Dirección física del huésped.
-    pub fisica: u64,
-    pub largo: usize,
-}
-
-/// Ningún recurso de los que entrega el servicio dice una dirección física en
-/// la que poner la memoria de video, y el canal no la puede dar.
-pub fn memoria_de_video(_recursos: &[(String, Recurso)]) -> Result<MemoriaDeVideo, Fallo> {
-    Err(Fallo::nuevo(
-        Causa::NoSoportado,
-        "Hyper-V: hay que decirle al anfitrión la dirección física de la memoria de video y la base no da ninguna (ni del canal VMBus ni de memoria del sistema); queda la imagen del firmware",
-    ))
-}
+/// Bytes de video que se piden: alcanzan para 2560×1600 en 32 bits.
+const MEMORIA_DE_VIDEO: usize = 16 * 1024 * 1024;
 
 pub struct Sintetico {
     canal: Box<dyn CanalVmbus>,
     avisos: Avisos,
-    video: MemoriaDeVideo,
+    video: TramoMmio,
     mapa: Mapeada,
     version: u32,
     resoluciones: Option<Resoluciones>,
@@ -50,8 +35,11 @@ pub struct Sintetico {
 }
 
 impl Sintetico {
-    pub fn nuevo(canal: Box<dyn CanalVmbus>, video: MemoriaDeVideo, avisos: &Avisos) -> Result<Sintetico, Fallo> {
+    pub fn nuevo(mut canal: Box<dyn CanalVmbus>, avisos: &Avisos) -> Result<Sintetico, Fallo> {
         let avisos = avisos.duplicar()?;
+        // La memoria de video va donde el `_CRS` del VMBus deja direcciones
+        // libres; antes de abrir el canal: sin ella no se toca nada.
+        let video = canal.pedir_tramo_mmio(MEMORIA_DE_VIDEO)?;
         let mapa = Mapeada::nueva(&video.memoria, 0, video.largo)?;
         let mut s = Sintetico {
             canal,

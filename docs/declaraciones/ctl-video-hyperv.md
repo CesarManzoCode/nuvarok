@@ -16,18 +16,18 @@ Investigación: [I-086](../investigacion/externa/I-086.md).
 
 ## Qué hace y qué promete
 El protocolo del video sintético (versión 3.5 o 3.2): resoluciones y EDID, lugar de la
-memoria de video, situación, rectángulos cambiados y puntero escondido.
+memoria de video, situación, rectángulos cambiados y puntero escondido. Se engancha solo al
+canal del VMBus, en las dos generaciones de máquina: la memoria de video (16 MiB) va en un
+tramo de direcciones que da el canal (`CanalVmbus::pedir_tramo_mmio`, ver
+[ctl-buses-hv-vmbus](ctl-buses-hv-vmbus.md)). El adaptador PCI 1414:5353 de la primera
+generación no se toma: sigue con la imagen del firmware hasta que el canal pone la suya.
 
 ## Dónde tener más cuidado
 Ninguna parte se ha podido ejecutar.
 
 ### Lo que falta
-- No muestra nada. El anfitrión necesita la dirección física de la memoria de video y ni
-  `CanalVmbus` ni el servicio dan una: se contesta antes de abrir el canal y queda la imagen del
-  firmware. Falta en la base una forma de pedir memoria de video con su dirección física; con
-  eso solo cambia `memoria_de_video`.
-- Primera generación (PCI 1414:5353): el BAR y el canal llegan como aparatos distintos; error claro.
-- El servicio `video` solo entrega aparatos PCI: el canal tampoco le llega.
+- Sin comprobar que en la primera generación el anfitrión acepte la memoria de video fuera del
+  BAR 0 del adaptador PCI: ahí contesta «no tomó la dirección» y queda la imagen del firmware.
 - Sin varias salidas y sin el puntero de la gráfica.
 
 ## Se toca libremente
