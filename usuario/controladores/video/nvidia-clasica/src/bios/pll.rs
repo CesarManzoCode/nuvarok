@@ -38,22 +38,31 @@ pub struct Coeficientes {
     pub p: u32,
 }
 
+/// La tabla de límites: dónde empieza, su versión, su cabecera, el largo de
+/// cada entrada y cuántas hay.
+fn tabla(bios: &Bios) -> Option<(usize, u8, usize, usize, usize)> {
+    let c = bios.bit(b'C')?;
+    let t = match c.version {
+        1 if c.largo >= 10 => usize::from(bios.r16(c.datos + 8)),
+        2 if c.largo >= 4 => bios.r32(c.datos) as usize,
+        _ => 0,
+    };
+    (t != 0).then(|| (t, bios.r8(t), usize::from(bios.r8(t + 1)), usize::from(bios.r8(t + 2)), usize::from(bios.r8(t + 3))))
+}
+
+/// El identificador del PLL cuyo registro base es `registro`.
+pub fn tipo_de_registro(bios: &Bios, registro: u32) -> Option<u8> {
+    let (t, version, cabecera, largo, cuantas) = tabla(bios)?;
+    if version != 0x30 && version != 0x40 {
+        return None;
+    }
+    (0..cuantas).map(|i| t + cabecera + i * largo).find(|&e| bios.r32(e + 3) == registro).map(|e| bios.r8(e))
+}
+
 impl Limites {
     pub fn leer(bios: &Bios, tipo: u8, cristal_khz: u32) -> Result<Limites, Fallo> {
         let mal = |que: &str| Fallo::protocolo(format!("VBIOS: PLL {tipo:#04x}: {que}"));
-        let c = bios.bit(b'C').ok_or_else(|| mal("sin tabla BIT «C»"))?;
-        let t = match c.version {
-            1 if c.largo >= 10 => usize::from(bios.r16(c.datos + 8)),
-            2 if c.largo >= 4 => bios.r32(c.datos) as usize,
-            _ => 0,
-        };
-        if t == 0 {
-            return Err(mal("sin tabla de límites"));
-        }
-        let version = bios.r8(t);
-        let cabecera = usize::from(bios.r8(t + 1));
-        let largo = usize::from(bios.r8(t + 2));
-        let cuantas = usize::from(bios.r8(t + 3));
+        let (t, version, cabecera, largo, cuantas) = tabla(bios).ok_or_else(|| mal("sin tabla de límites"))?;
         let e = (0..cuantas)
             .map(|i| t + cabecera + i * largo)
             .find(|&e| bios.r8(e) == tipo)
