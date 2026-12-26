@@ -169,6 +169,8 @@ struct Escritorio {
     danos: DanosDelPlano,
     /// El puerto despierta con lo que avisa el servicio de video.
     oye_pantallas: bool,
+    /// Hay que mirar las demás pantallas cuando la principal tenga su modo.
+    por_revisar: bool,
     items: Vec<Item>,
     barra: Barra,
     /// Con qué se armó la barra, para no rehacerla en cada cuadro.
@@ -300,7 +302,8 @@ impl Escritorio {
     /// de la principal.
     fn revisar_otras(&mut self, de_nuevo: bool) {
         // Hasta el primer cuadro no se sabe qué monitor queda para la principal.
-        if !self.pantalla.fijado() && self.pantalla.extras.is_empty() {
+        self.por_revisar = !self.pantalla.fijado();
+        if self.por_revisar {
             return;
         }
         let lugares = self.pantalla.revisar_otras(&self.estilo, de_nuevo);
@@ -1523,6 +1526,9 @@ impl Escritorio {
         self.otros_cuadros(momento);
         if !mostrando && !self.danos.principal.vacio() {
             self.cuadro_principal(momento);
+            if self.por_revisar && self.pantalla.fijado() {
+                self.revisar_otras(true);
+            }
         }
         for a in core::mem::take(&mut self.pantalla.avisos) {
             self.aviso("Pantalla", &a);
@@ -2174,6 +2180,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
         cambios: None,
         danos,
         oye_pantallas: false,
+        por_revisar: false,
         items: Vec::with_capacity(MAXIMO_VENTANAS),
         barra: Barra::default(),
         barra_de: None,
