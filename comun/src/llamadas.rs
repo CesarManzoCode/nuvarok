@@ -985,6 +985,15 @@ pub enum Llamada {
     AcpiEspacioAtender = 283,
     /// (recurso, *InfoReposoActivo) -> 0.
     AcpiReposoInfo = 284,
+    /// (recurso, `operacion_ec::*`, direccion, valor, mascara) -> el byte leído
+    /// (o el que había antes de escribir). El controlador embebido lo atiende el
+    /// núcleo: cada operación entra entera, con el mismo cerrojo que el AML.
+    /// `NoSoportado` si el equipo no tiene. Pide un recurso `Acpi`.
+    AcpiEc = 294,
+    /// (recurso, *buf, largo) -> bytes de las estructuras SMBIOS 3 del firmware
+    /// (o `BuferChico` con el tamaño en rdx). `NoEncontrado` sin tabla. Pide un
+    /// recurso `Acpi`.
+    EquipoSmbios = 295,
     // --- Energía medida y memoria por nodo ---------------------------------------------
     /// (recurso, operación, cpu, *dato) -> 0. `operacion_energia::LEER` escribe un
     /// `MedicionEnergia`; `LIMITAR` lee un `LimitePotencia` y lo aplica al paquete
@@ -1018,7 +1027,7 @@ pub enum Llamada {
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 294;
+pub const CANTIDAD_LLAMADAS: usize = 296;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
