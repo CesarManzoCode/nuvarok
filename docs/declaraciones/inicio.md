@@ -455,7 +455,7 @@ por el código de salida del hijo.
   proceso que de verdad corre un manejador y `con_quien_corre(nombre)` los
   manejadores que comparten ese proceso. `lanzar_con_aparato` lanza los que solo corren
   con un aparato suyo (`buses`), al arrancar y cuando aparece uno. Al que es cliente de otro
-  manejador (`usb` y `wifi`, de `red`) le da la conexión: directa si corre como programa
+  manejador (`usb`, `wifi` e `impresion`, de `red`) le da la conexión: directa si corre como programa
   propio, o `cliente-<nombre>` si va en un anfitrión sin el otro. Si aún no hay servidor
   y luego arranca, `ya_corre` se la une entonces.
 - `disco`: pide su canal a `manejadores` (programa propio `disco.elf` o dentro
@@ -774,10 +774,13 @@ escritura, físico faltante y metadatos dañados; en la zona `Volumenes` de la
 partición de pruebas de la USB borra el principio de sus dos partes y arma un
 grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
 
-### Manejadores que solo corren con un aparato
-`en_caliente`: un hilo lanza los de `Cuando::ConAparato` que tengan un aparato, al
-encender y cuando aparezca uno. Hoy ninguno es así y el hilo no se crea. **Falta** darle a
-`sistema` el canal de uno lanzado después de él: se queda en `Manejadores`.
+### Manejadores que no corren siempre
+`en_caliente`: un hilo lanza los de `Cuando` distinto de `Siempre` que tengan un aparato, al
+encender y cuando aparezca uno. Los `ConAparatoOPedido` (`impresion`) se lanzan además con
+el primer pedido: `a_pedido` entrega a `sistema` un extremo de canal antes de que el servicio
+exista, un hilo espera a que llegue algo y, al lanzarlo, le pasa el otro extremo con
+`CONECTAR`. Si no se puede lanzar, el que pidió ve la conexión cerrada. **Falta** darle a
+`sistema` el canal de `buses` lanzado después de él: se queda en `Manejadores`.
 
 `sistema` no recibe los archivos de controladores ni los de las pruebas: un mensaje lleva
 128 manijas.

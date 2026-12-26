@@ -3,7 +3,7 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, impresion]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
@@ -22,6 +22,9 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
   variables (`x=1`, `$x`, `$persona`, `$maquina`, `$dir`, `$inicio`,
   `$estado`), `~` y comodines `*` `?`. Una variable sin comillas no se parte
   en palabras. No hay `||`, `&` ni guiones.
+- `impresora <orden…>`, `imprimir` y `escanear` hablan con [impresion](impresion.md), con una
+  conexión nueva cada vez. `escanear` espera a que termine, guarda una página por archivo y con
+  ctrl+C descarta el escaneo (escrito, sin probar).
 - `ayuda` y `ayuda <orden>` salen de la tabla de `ayuda.rs`, que también
   alimenta el tabulador (órdenes y rutas).
 - Lo que no es una orden se lanza como programa, con la terminal por medio: su
