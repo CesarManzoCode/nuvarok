@@ -65,7 +65,7 @@ impl<E: Ejecutor> Cinta<E> {
             .into_iter()
             .filter(|(_, v)| v.first().is_some_and(|x| x & 1 != 0))
             .filter_map(|(n, _)| {
-                let texto = NOMBRES.get(usize::from(n).checked_sub(1)?)?;
+                let texto = *NOMBRES.get(usize::from(n).checked_sub(1)?)?;
                 // Error grave, fallos de lectura o escritura y medio dañado.
                 let critica = matches!(n, 3..=6 | 0x0c..=0x0f | 0x14 | 0x1e | 0x1f | 0x33..=0x3a);
                 Some(Alerta { numero: n as u8, texto, gravedad: if critica { Gravedad::Critica } else { Gravedad::Aviso } })
