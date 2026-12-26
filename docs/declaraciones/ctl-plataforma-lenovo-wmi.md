@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-plataforma-lenovo-wmi
 
 ## Qué hace y qué promete
-Legion, LOQ y Yoga por WMI: perfiles, giro de ventiladores, carga de larga vida y teclas. Fuentes en [I-116](../investigacion/externa/I-116.md).
+Legion, LOQ y Yoga por WMI: perfiles, giro de ventiladores, carga de larga vida, postura de las Yoga y teclas. Fuentes en [I-116](../investigacion/externa/I-116.md).
 
 ## Se toca libremente
 Textos.
@@ -29,4 +29,4 @@ Ninguna: sin compilar ni probar en hardware (2026-12-26).
 ## Lo que falta
 - Modo extremo y personalizado: no se fijan.
 - Datos de capacidades y curvas de ventilador: no se leen ni se fijan.
-- Postura de las Yoga (YMC): no se atiende.
+- La postura de una Yoga solo se sabe cuando llega su suceso; no se enlaza por el bloque de consulta (YMC) solo.
