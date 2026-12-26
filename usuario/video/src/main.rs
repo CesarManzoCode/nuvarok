@@ -5,7 +5,10 @@
 
 extern crate alloc;
 
+use alloc::sync::Arc;
+
 use biblioteca as nv;
+use controlador::catalogo;
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
 use video::{Entregas, NOMBRE_CANAL, NOMBRE_CANAL_APARATOS, servir};
@@ -26,9 +29,10 @@ fn principal(mut inicio: Inicio) -> i64 {
     nv::energia::iniciar_desde(&mut inicio);
     let servicio = canal(&mut inicio, NOMBRE_CANAL);
     let aparatos = canal(&mut inicio, NOMBRE_CANAL_APARATOS);
+    let catalogo = canal(&mut inicio, catalogo::NOMBRE_CANAL).map(|c| Arc::new(catalogo::Cliente::nuevo(c)));
     let entregas = Entregas::tomar(&mut inicio);
     match (servicio, aparatos) {
-        (Some(s), Some(a)) => servir(s, a, entregas),
+        (Some(s), Some(a)) => servir(s, a, catalogo, entregas),
         _ => -(Error::NoEncontrado as i64),
     }
 }

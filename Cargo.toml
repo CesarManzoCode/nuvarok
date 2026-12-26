@@ -25,6 +25,7 @@ members = [
     "usuario/paquete-controladores",
     "usuario/controlador",
     "usuario/catalogo",
+    "usuario/controladores-comun/codec-hda",
     # Los módulos de controlador: usuario/controladores/<familia>/<nombre>.
     "usuario/controladores/*/*",
     # Lo que comparten varios módulos de una familia.
@@ -36,9 +37,15 @@ members = [
     "usuario/controladores-comun/usb-anfitrion",
     "usuario/controladores-comun/hid",
     "usuario/controladores-comun/ps2",
+    "usuario/controladores-comun/pantalla",
     "usuario/controladores-comun/realtek",
+    "usuario/controladores-comun/ethernet",
+    "usuario/controladores-comun/intel-ethernet",
     "usuario/controladores-comun/tcpc",
     "usuario/controladores-comun/ucsi",
+    "usuario/controladores-comun/ata",
+    "usuario/controladores-comun/scsi",
+    "usuario/controladores-comun/nvme",
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",

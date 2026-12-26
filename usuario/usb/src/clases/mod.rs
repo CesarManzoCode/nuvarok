@@ -1,6 +1,6 @@
 //! Capa de clases USB: lo que sabe de una clase de aparato (HID, RNDIS del
 //! celular, y después lo que se agregue: almacenamiento…) vive aquí, separado
-//! del controlador. La capa del controlador (`xhci`) enumera, direcciona y
+//! del controlador. El núcleo (`nucleo`) enumera, direcciona y
 //! configura; esta capa decide qué interfaces atiende cada clase y qué hace
 //! con lo que llega por sus endpoints.
 //!
@@ -30,6 +30,7 @@
 //!   suscriptores del servicio.
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -37,6 +38,8 @@ use alloc::vec::Vec;
 use biblioteca::Canal;
 use biblioteca::tiempo::Instante;
 use usb::EventoUsb;
+
+use controlador::familias::usb::Fin;
 
 use crate::descriptores::{ConfiguracionUsb, SolicitudControl};
 use crate::error::R;
@@ -87,8 +90,9 @@ pub struct Completada {
     pub endpoint: u8,
     /// La que se dio al armarla (0 en las periódicas).
     pub id: u64,
-    /// Código de finalización del controlador (`xhci::regs::codigo`).
-    pub codigo: u8,
+    pub fin: Fin,
+    /// El código del controlador, para los mensajes.
+    pub codigo: u32,
     /// Entrada: los bytes recibidos. Salida: vacío.
     pub datos: Vec<u8>,
     /// Bytes que se transfirieron.
@@ -98,7 +102,12 @@ pub struct Completada {
 impl Completada {
     /// Terminó bien (con éxito o con un paquete corto).
     pub fn bien(&self) -> bool {
-        self.codigo == crate::xhci::regs::codigo::EXITO || self.codigo == crate::xhci::regs::codigo::PAQUETE_CORTO
+        self.fin.bien()
+    }
+
+    /// Cómo terminó, para los mensajes.
+    pub fn texto(&self) -> String {
+        format!("el código {} ({})", self.codigo, self.fin.texto())
     }
 }
 
@@ -146,6 +155,8 @@ pub trait ContextoClase {
 /// empiezan en esta; las de las conexiones con clientes y las de las
 /// interrupciones de los controladores son menores.
 pub const BASE_CLAVE_MANEJADOR: u64 = 1 << 32;
+/// Desde aquí son de los anfitriones y de los clientes de otros procesos.
+const FIN_CLAVE_MANEJADOR: u64 = 1 << 33;
 
 /// La clave de un manejador: controlador, ranura y posición en la ranura.
 pub fn clave_de_manejador(controlador: usize, ranura: u8, manejador: usize) -> u64 {
@@ -154,7 +165,7 @@ pub fn clave_de_manejador(controlador: usize, ranura: u8, manejador: usize) -> u
 
 /// Lo contrario de `clave_de_manejador`: `(controlador, ranura, manejador)`.
 pub fn manejador_de_clave(clave: u64) -> Option<(usize, u8, usize)> {
-    if clave < BASE_CLAVE_MANEJADOR {
+    if !(BASE_CLAVE_MANEJADOR..FIN_CLAVE_MANEJADOR).contains(&clave) {
         return None;
     }
     Some((((clave >> 24) & 0xff) as usize, ((clave >> 16) & 0xff) as u8, (clave & 0xffff) as usize))

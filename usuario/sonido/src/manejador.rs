@@ -5,22 +5,29 @@
 //! otros manejadores que comparten con él un grupo de aislamiento de la
 //! IOMMU). Lo que hace no depende de quién lo llame.
 
+use alloc::sync::Arc;
+
 use administrador::Cliente as ClienteAparatos;
 use biblioteca as nv;
-use nv::interfaz::{PLAZO_INFINITO, paquete};
-use crate::servicio::CLAVE_ENERGIA;
+use controlador::avisos::POR_APARATO;
+use controlador::catalogo;
+use controlador::gestor::{Clave, VecinoPropio};
+use nv::interfaz::{Paquete, paquete};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, eprintln};
 
-use crate::servicio::Servicio;
+use crate::servicio::{CLAVE_COMPONENTES, CLAVE_ENERGIA, CLAVE_LISTO, CLAVE_SALIDA, Servicio};
+use crate::tarjetas::Quien;
 
-/// Corre el servicio de sonido en el hilo que lo llama: pide a `aparatos` (una
-/// conexión con el administrador de aparatos) cada controlador de audio y
-/// atiende a los clientes por `canal` (su primera conexión). No vuelve
-/// mientras el servicio viva. Si no puede arrancar o el puerto falla, lo
-/// escribe completo en pantalla y devuelve `-(Error)`.
-pub fn servir(canal: Canal, aparatos: Canal) -> i64 {
-    match Servicio::iniciar(ClienteAparatos::nuevo(aparatos), canal) {
+/// Corre el servicio de sonido en el hilo que lo llama: atiende a sus clientes
+/// por `canal` (su primera conexión) desde el principio y, mientras, pide a
+/// `aparatos` (una conexión con el administrador de aparatos) cada aparato de
+/// sonido y carga sus módulos de `catalogo`. `vecino_propio` dice qué aparatos
+/// maneja este mismo proceso. No vuelve mientras el servicio viva. Si no puede
+/// arrancar o el puerto falla, lo escribe completo en pantalla y devuelve
+/// `-(Error)`.
+pub fn servir(canal: Canal, aparatos: Canal, catalogo: Option<Arc<catalogo::Cliente>>, vecino_propio: Option<VecinoPropio>) -> i64 {
+    match Servicio::iniciar(ClienteAparatos::nuevo(aparatos), catalogo, canal, vecino_propio) {
         Ok(mut s) => atender(&mut s),
         Err((que, e)) => {
             eprintln!("sonido: {}: {} ({:?})", que, e.nombre(), e);
@@ -29,28 +36,53 @@ pub fn servir(canal: Canal, aparatos: Canal) -> i64 {
     }
 }
 
+/// Un paquete del puerto a quien le toca.
+fn despachar(s: &mut Servicio, p: &Paquete) {
+    match s.gestor.clave(p.clave) {
+        Clave::Aviso { id, numero } => s.atender_componente(Quien::Gestionado(id), numero, p),
+        Clave::Propia => {
+            let cambios = s.gestor.atender(p.clave);
+            s.aplicar(cambios);
+        }
+        Clave::Ajena => {
+            let c = p.clave;
+            if c >= CLAVE_COMPONENTES {
+                let desde = c - CLAVE_COMPONENTES;
+                let por = u64::from(POR_APARATO);
+                s.atender_componente(Quien::Hijo((desde / por) as u32), (desde % por) as u32, p);
+            } else if c == CLAVE_LISTO {
+                s.atender_listos();
+            } else if p.tipo == paquete::SENAL && c == CLAVE_ENERGIA {
+                s.atender_energia();
+            } else if p.tipo == paquete::SENAL && c < CLAVE_SALIDA {
+                s.atender_conexion(c);
+            }
+        }
+    }
+}
+
 /// El bucle del servicio. No vuelve salvo que el puerto falle.
 fn atender(s: &mut Servicio) -> i64 {
     loop {
         // Con flujos corriendo se mezcla y se captura cada 5 ms; sin
-        // interrupción en algún controlador, se sondea cada 100 ms.
-        let plazo = if s.hay_flujos_corriendo() {
-            Instante::ahora().mas(Duracion::desde_ms(5)).plazo()
-        } else if s.hay_controlador_sin_interrupcion() {
-            Instante::ahora().mas(Duracion::desde_ms(100)).plazo()
+        // interrupción en alguna tarjeta, se sondea cada 100 ms. Además, lo que
+        // toque reintentar y los `REVISAR` que esperan.
+        let mut plazo = if s.hay_flujos_corriendo() {
+            Instante::ahora().mas(Duracion::desde_ms(5))
+        } else if s.hay_que_sondear() {
+            Instante::ahora().mas(Duracion::desde_ms(100))
         } else {
-            PLAZO_INFINITO
+            Instante::INFINITO
         };
-        nv::canal::vaciar_buzones(&s.puerto, crate::servicio::CLAVE_SALIDA, s.suscriptores.iter_mut());
-        match s.puerto.esperar_varios(64, plazo) {
+        plazo = plazo.min(Instante::desde_ns(s.gestor.proximo_plazo()));
+        for r in &s.revisiones {
+            plazo = plazo.min(r.hasta);
+        }
+        nv::canal::vaciar_buzones(&s.puerto, CLAVE_SALIDA, s.suscriptores.iter_mut());
+        match s.puerto.esperar_varios(64, plazo.plazo()) {
             Ok(paquetes) => {
                 for p in paquetes {
-                    match p.tipo {
-                        paquete::INTERRUPCION if (1..16).contains(&p.clave) => s.atender_controlador(p.clave as usize - 1, true),
-                        paquete::SENAL if p.clave == CLAVE_ENERGIA => s.atender_energia(),
-                        paquete::SENAL => s.atender_conexion(p.clave),
-                        _ => {}
-                    }
+                    despachar(s, &p);
                 }
             }
             Err(Error::PlazoVencido) | Err(Error::Interrumpido) => {}
@@ -59,11 +91,10 @@ fn atender(s: &mut Servicio) -> i64 {
                 return -(e as i64);
             }
         }
-        for i in 0..s.controladores.len() {
-            if s.controladores[i].irq.is_none() {
-                s.atender_controlador(i, false);
-            }
-        }
+        let cambios = s.gestor.vencer();
+        s.aplicar(cambios);
+        s.contestar_revisiones();
+        s.sondear();
         s.servir_flujos();
     }
 }

@@ -210,7 +210,7 @@ pub trait AparatoUsb: Send {
     /// El resultado de una terminada; `Causa::Lleno` si todavía no terminó.
     fn recoger(&self, id: u64) -> Result<Terminada, Fallo>;
     /// Cancela las encoladas de un punto. Cada una termina igual, con su aviso y
-    /// un fallo.
+    /// un fallo (`Causa::Suspendido`), o bien si alcanzó a terminar.
     fn cancelar(&self, punto: u8) -> Result<(), Fallo>;
     /// Quita el rechazo de un punto y vuelve a empezar su secuencia.
     fn despejar(&self, punto: u8) -> Result<(), Fallo>;

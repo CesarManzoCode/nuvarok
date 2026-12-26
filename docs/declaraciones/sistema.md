@@ -82,6 +82,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   cada cambio `energia.*`, `hora.*`, `red.*`, `sonido.*`, `memoria.respaldo`
   (solo memoria comprimida, sin disco), `cuentas.*`, `sistema.nombre` y
   `teclado.distribucion`; lo que no se puede aplicar se dice completo.
+  Si el [sonido](sonido.md) todavía no tiene ninguna salida que se pueda usar,
+  antes de aplicarle el volumen le pide `REVISAR`, que contesta cuando terminan
+  sus cargas.
   `energia.boton_encendido = hibernar` no se aplica. `hora.zona` la aplica quien
   muestra la hora; lo del escritorio, `escritorio.elf`.
 

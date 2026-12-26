@@ -53,8 +53,12 @@ use administrador::{Cliente as Administrador, EntradaAparato};
 use biblioteca as nv;
 use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::almacenamiento::Almacenamiento;
 use controlador::familias::buses::Buses;
 use controlador::familias::red::Red;
+use controlador::familias::sonido::Sonido;
+use controlador::familias::usb::Usb;
+use controlador::familias::video::Video;
 use controlador::modulo::Familia;
 use nv::interfaz::TipoRecurso;
 use nv::sinc::Mutex;
@@ -225,8 +229,8 @@ pub static MANEJADORES: [Manejador; 6] = [
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
         canal_administrador: disco::NOMBRE_CANAL_ADMINISTRADOR,
-        usa: disco::usa,
-        familias: &[],
+        usa: ninguno,
+        familias: &[Almacenamiento::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
@@ -238,7 +242,7 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivo: "usb.elf",
         canal_administrador: usb::NOMBRE_CANAL_ADMINISTRADOR,
         usa: usb::usa,
-        familias: &[],
+        familias: &[Usb::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &[],
@@ -262,7 +266,7 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivo: "sonido.elf",
         canal_administrador: sonido::NOMBRE_CANAL_APARATOS,
         usa: sonido::usa,
-        familias: &[],
+        familias: &[Sonido::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
@@ -273,8 +277,8 @@ pub static MANEJADORES: [Manejador; 6] = [
         nombre: video::NOMBRE_CANAL,
         archivo: "video.elf",
         canal_administrador: video::NOMBRE_CANAL_APARATOS,
-        usa: video::usa,
-        familias: &[],
+        usa: ninguno,
+        familias: &[Video::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &video::RECURSOS,
@@ -317,23 +321,26 @@ fn sin_administrador(nombre: &str) -> i64 {
     -(nv::Error::NoEncontrado as i64)
 }
 
-fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, _enlaces: Enlaces) -> i64 {
+fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => disco::servir(canal, a),
+        Some(a) => disco::servir(canal, a, enlaces.catalogo),
         None => sin_administrador("disco"),
     }
 }
 
 fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => usb::servir(canal, a, enlaces.servicio),
+        Some(a) => usb::servir(canal, a, enlaces.servicio, enlaces.catalogo),
         None => sin_administrador("usb"),
     }
 }
 
-fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Propios, _enlaces: Enlaces) -> i64 {
+/// Como la Ethernet: una función de sonido comparte grupo de aislamiento con la
+/// gráfica (su HDMI), que maneja este mismo proceso.
+fn servir_sonido(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
+    let vecino: sonido::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
     match administrador {
-        Some(a) => sonido::servir(canal, a),
+        Some(a) => sonido::servir(canal, a, enlaces.catalogo, Some(vecino)),
         None => sin_administrador("sonido"),
     }
 }
@@ -342,7 +349,7 @@ fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Propios, e
     match administrador {
         Some(a) => {
             let entregas = video::Entregas { recursos: enlaces.recursos, archivos: enlaces.archivos };
-            video::servir(canal, a, entregas)
+            video::servir(canal, a, enlaces.catalogo, entregas)
         }
         None => sin_administrador("video"),
     }

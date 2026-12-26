@@ -9,12 +9,12 @@ use core::mem::size_of;
 
 use administrador::{Plano, bytes_de, leer};
 use biblioteca as nv;
+use controlador::familias::video::TipoSenal;
 use nv::canal::Peticion as PeticionCanal;
 use nv::interfaz::TipoObjeto;
 use nv::{Canal, Error, Manija, eprintln};
 
 use super::Servicio;
-use super::enlace::falta;
 use crate::dibujo::Cuadro;
 use crate::interfaz::Falla;
 use crate::protocolo::*;
@@ -34,10 +34,6 @@ impl Fallo {
         Fallo::nuevo(Error::ArgumentoInvalido, texto)
     }
 
-    pub fn memoria(f: Falla) -> Fallo {
-        Fallo::nuevo(Error::SinMemoria, format!("{}", f))
-    }
-
     pub fn nucleo(que: &str, e: Error) -> Fallo {
         Fallo::nuevo(e, format!("{}: {:?} ({})", que, e, e.nombre()))
     }
@@ -46,6 +42,12 @@ impl Fallo {
 impl From<Falla> for Fallo {
     fn from(f: Falla) -> Fallo {
         Fallo::nuevo(Error::Hardware, format!("{}", f))
+    }
+}
+
+impl From<controlador::Fallo> for Fallo {
+    fn from(f: controlador::Fallo) -> Fallo {
+        Fallo::nuevo(f.error(), f.texto)
     }
 }
 
@@ -171,8 +173,8 @@ impl Servicio {
                 Contesta::trozo(&self.informe, p.a as usize)
             }
             operacion::CONECTORES => Contesta::datos(&self.conectores()?),
-            operacion::EDID => Contesta { datos: self.edid(p.id as usize)?, ..Contesta::default() },
-            operacion::MODOS => Contesta::datos(&self.modos(p.id as usize)?),
+            operacion::EDID => Contesta { datos: self.edid(p.id)?, ..Contesta::default() },
+            operacion::MODOS => Contesta::datos(&self.modos(p.id)?),
             operacion::ESTADO => Contesta::datos(&[self.estado(clave)?]),
             operacion::TOMAR => {
                 self.tomar(clave)?;
@@ -188,23 +190,16 @@ impl Servicio {
                 Contesta::default()
             }
             operacion::FIJAR_MODO => {
-                Contesta::valor(u64::from(self.fijar_modo(clave, p.id as usize, cuerpo(resto)?)?), 0)
+                Contesta::valor(u64::from(self.fijar_modo(clave, p.id, cuerpo(resto)?)?), 0)
             }
             operacion::CREAR_SUPERFICIE | operacion::CREAR_BUFER => {
-                let id = if p.operacion == operacion::CREAR_SUPERFICIE {
+                let (id, memoria) = if p.operacion == operacion::CREAR_SUPERFICIE {
                     self.crear_superficie(clave, cuerpo(resto)?)?
                 } else {
                     self.crear_bufer(clave, p.a, p.b != 0)?
                 };
-                let (red, manija) = match self.compartir(id) {
-                    Ok(c) => c,
-                    Err(f) => {
-                        self.superficies.remove(&id);
-                        return Err(f);
-                    }
-                };
-                let mut c = Contesta::datos(&[red]);
-                c.manija = Some(manija);
+                let mut c = Contesta::datos(&[self.superficie(clave, id)?.datos]);
+                c.manija = Some(memoria.en_manija());
                 c
             }
             operacion::DESTRUIR => {
@@ -244,7 +239,7 @@ impl Servicio {
                 Contesta::default()
             }
             operacion::COPIAR | operacion::LLENAR | operacion::MEZCLAR | operacion::ESCALAR | operacion::CONVERTIR => {
-                Contesta::valor(0, self.acelerar(clave, p.operacion, cuerpo(resto)?)?.0)
+                Contesta::valor(0, self.acelerar(clave, p.operacion, cuerpo(resto)?)?)
             }
             operacion::ESPERAR_VALLA => {
                 self.esperar_valla(p.id, p.a, p.b)?;
@@ -297,18 +292,17 @@ impl Servicio {
     }
 
     fn audio(&mut self) -> Result<Contesta, Fallo> {
-        if self.equipo.is_none() {
-            return Err(falta("la gráfica").into());
-        }
+        self.controlador()?;
         let mut red = AudioRed::default();
         let mut datos = Vec::new();
         if let Some((salida, monitor)) = self.salida_con_audio() {
             if let Some(a) = monitor.audio() {
-                let eld = crate::edid::eld(&a, salida.hdmi);
+                let hdmi = salida.senal == TipoSenal::Hdmi;
+                let eld = crate::edid::eld(&a, hdmi);
                 red = AudioRed {
                     hay: 1,
-                    conector: salida.conector as u32,
-                    tipo: if salida.hdmi { tipo_conector::HDMI } else { tipo_conector::DISPLAYPORT },
+                    conector: salida.conector,
+                    tipo: if hdmi { tipo_conector::HDMI } else { tipo_conector::DISPLAYPORT },
                     reloj_khz: salida.reloj_khz,
                     eld_largo: eld.len() as u32,
                     descriptores: a.descriptores.len() as u32,
@@ -332,30 +326,17 @@ impl Servicio {
     }
 
     fn armar_informe(&mut self) -> String {
-        let mut s = String::from("video: gráfica Radeon integrada\n");
-        self.etapas.informe(&mut s);
+        let mut s = match &self.principal {
+            Some(p) => format!("video: {}\n", p.ver().grafica()),
+            None => String::from("video: sin gráfica ni pantalla\n"),
+        };
         s.push_str(&self.informe_salida());
-        if let Some(e) = &self.equipo {
-            e.memorias.vram.informe(&mut s);
-            s.push_str(&format!("interrupción: {}\n", if e.interrupcion.is_some() { "MSI vinculada" } else { "sin interrupción" }));
-            if let Some(m) = &e.motores {
-                s.push_str(&m.informe());
+        s.push_str(&self.informe_graficas());
+        if let Some(p) = &self.principal {
+            s.push_str(&p.ver().describir());
+            for linea in p.ver().diario() {
+                s.push_str(&linea);
                 s.push('\n');
-            }
-            if let Some(p) = &e.pantalla {
-                s.push_str(&p.informe(&*e.regs));
-                s.push('\n');
-            }
-            if let Some(a) = &e.aceleracion {
-                s.push_str(&a.informe());
-                s.push('\n');
-            }
-            if let Some(d) = &e.dibujo {
-                s.push_str(&d.informe());
-                s.push('\n');
-            }
-            for f in e.regs.faltas() {
-                s.push_str(&format!("aviso registros: {}\n", f));
             }
         }
         for linea in &self.diario {

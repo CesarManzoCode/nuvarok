@@ -457,10 +457,12 @@ por el código de salida del hijo.
   con un aparato suyo (`buses`), al arrancar y cuando aparece uno.
 - `disco`: pide su canal a `manejadores` (programa propio `disco.elf` o dentro
   del anfitrión; la conexión con el administrador la abre `inicio` con
-  `conectar_canal`, de donde el servicio toma los controladores SATA) y abre
+  `conectar_canal`, de donde el servicio toma los controladores; la del
+  catálogo, de donde salen sus módulos) y abre
   por el servicio una conexión **de solo lectura**: todas las pruebas usan
-  esa. Comprueba que el administrador entregó los controladores AHCI; lista
-  los discos; muestra el IDENTIFY de cada uno (modelo, serie, firmware,
+  esa. Comprueba que el administrador entregó los controladores AHCI y NVMe;
+  lista los discos; muestra el IDENTIFY de cada uno (de uno que no es ATA, su
+  `DETALLE`) (modelo, serie, firmware,
   capacidad, sector lógico y físico, NCQ, TRIM, velocidad del enlace, modo de
   interrupción) y lo compara con su propia interpretación de los 512 bytes;
   muestra las particiones de la GPT con sus comprobaciones (en el área

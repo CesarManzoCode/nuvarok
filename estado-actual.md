@@ -466,7 +466,7 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 
 César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por separado; se marca al cerrar cada parte.
 
-- [ ] 30. Base para cualquier máquina
+- [~] 30. Base para cualquier máquina
   - [~] Elección automática por identificador, clase o ACPI, y carga bajo demanda con firmware comprimido ([controlador](docs/declaraciones/controlador.md), [catalogo](docs/declaraciones/catalogo.md)); el RTL8168 ya es módulo
   - [~] Conexión en caliente: ranuras PCIe, expulsión y funciones nuevas que se entregan; con Resizable BAR y SR-IOV; falta EDR ([aparatos](docs/declaraciones/aparatos.md))
   - [~] IOMMU Intel VT-d con remapeo de interrupciones ([iommu](docs/declaraciones/iommu.md))
@@ -474,20 +474,20 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Procesadores Intel y AMD de todas las generaciones: detección, mitigaciones, microcódigo, machine check; falta retpoline, Safe RET e ITS, AMX, ERST y EINJ, y más de 256 procesadores ([cpu](docs/declaraciones/cpu.md))
   - [~] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA; falta PEBS, IBS, LBR y desborde de contadores, estados P de K8, y procesadores y memoria en caliente ([energia](docs/declaraciones/energia.md), [medicion](docs/declaraciones/medicion.md))
   - [~] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)
-- [ ] 31. Buses
+- [~] 31. Buses
   - [~] USB: EHCI; falta el arreglo del PLL de AMD y el de SB700 ([ctl-usb-ehci](docs/declaraciones/ctl-usb-ehci.md))
   - [~] USB: OHCI; faltan los arreglos de SB700/SB800, NSC, OPTi ([ctl-usb-ohci](docs/declaraciones/ctl-usb-ohci.md))
   - [~] USB: UHCI ([ctl-usb-uhci](docs/declaraciones/ctl-usb-uhci.md))
-  - [ ] USB: particularidades de xHCI por fabricante
+  - [~] USB: particularidades de xHCI por fabricante; faltan algunas de Intel, AMD y Renesas ([usb](docs/declaraciones/usb.md))
   - [~] USB-C: UCSI, Power Delivery y controladores de puerto; falta ANX74xx (sin documentación de sus registros) ([usbc](docs/declaraciones/usbc.md))
-  - [ ] USB4 y Thunderbolt 3, 4 y 5 con túneles
-  - [ ] I2C y SMBus de Intel y AMD
-  - [ ] SPI de Intel y AMD
-  - [ ] GPIO de Intel y AMD
-  - [ ] I3C
+  - [~] USB4 y Thunderbolt 3, 4 y 5 con túneles; falta guardar los permisos al apagar ([usb4](docs/declaraciones/usb4.md))
+  - [~] I2C y SMBus de Intel y AMD, y SMBus de NVIDIA, SiS y VIA; falta AMD ASF ([controladores-i2c](docs/declaraciones/controladores-i2c.md))
+  - [~] SPI de Intel y AMD ([controladores-spi](docs/declaraciones/controladores-spi.md))
+  - [~] GPIO de Intel y AMD ([controladores-gpio](docs/declaraciones/controladores-gpio.md))
+  - [~] I3C ([controladores-i3c](docs/declaraciones/controladores-i3c.md))
 - [ ] 32. Almacenamiento
-  - [ ] Interfaz común y AHCI de cualquier fabricante
-  - [ ] NVMe
+  - [~] Interfaz común y AHCI de cualquier fabricante; falta FBS ([disco](docs/declaraciones/disco.md), [ctl-almacenamiento-ahci](docs/declaraciones/ctl-almacenamiento-ahci.md))
+  - [~] NVMe; faltan multipath, ZNS y CMB/PMR ([nvme](docs/declaraciones/nvme.md), [ctl-almacenamiento-nvme](docs/declaraciones/ctl-almacenamiento-nvme.md))
   - [ ] IDE/PATA
   - [ ] SDHCI: SD, SDIO y eMMC
   - [ ] Lectores Realtek
@@ -504,15 +504,15 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
   - [~] Intel e1000, e1000e, I219; falta CE4100 y el ahorro ULP al suspender ([intel-gbe](docs/declaraciones/intel-gbe.md))
   - [~] Intel igb, igc (I210, I225, I226); falta PTP y SR-IOV ([intel-gbe](docs/declaraciones/intel-gbe.md))
-  - [ ] Intel ixgbe
-  - [ ] Intel i40e e ice (E810)
-  - [ ] Realtek 8139
-  - [ ] Realtek 8125, 8126 y 8127
+  - [~] Intel ixgbe y sus funciones virtuales; faltan los QSFP y la fibra integrada del X553 y ajustar el PHY externo de X552/X553 ([ctl-red-ixgbe](docs/declaraciones/ctl-red-ixgbe.md), [ctl-red-ixgbevf](docs/declaraciones/ctl-red-ixgbevf.md))
+  - [~] Intel i40e e ice (E810) y sus funciones virtuales; falta elegir FEC y pausas ([ctl-red-i40e](docs/declaraciones/ctl-red-i40e.md), [ctl-red-ice](docs/declaraciones/ctl-red-ice.md), [ctl-red-iavf](docs/declaraciones/ctl-red-iavf.md))
+  - [~] Realtek 8139 ([ctl-red-rtl8139](docs/declaraciones/ctl-red-rtl8139.md))
+  - [~] Realtek 8125, 8126 y 8127; faltan las de fibra ([ctl-red-rtl8125](docs/declaraciones/ctl-red-rtl8125.md))
   - [ ] Broadcom tg3
   - [ ] Broadcom bnx2
   - [ ] Broadcom bnxt
-  - [ ] Qualcomm Atheros
-  - [ ] Marvell y Aquantia
+  - [~] Qualcomm Atheros; falta leer la MAC de la flash en L1, L2 y L1E, y VLAN y RSS en alx ([ctl-red-atl1](docs/declaraciones/ctl-red-atl1.md), [ctl-red-atl1c](docs/declaraciones/ctl-red-atl1c.md), [ctl-red-alx](docs/declaraciones/ctl-red-alx.md))
+  - [~] Marvell y Aquantia; faltan las Genesis, el segundo puerto de las dobles y el despertar por red con firmware 1.x ([ctl-red-skge](docs/declaraciones/ctl-red-skge.md), [ctl-red-sky2](docs/declaraciones/ctl-red-sky2.md), [ctl-red-atlantic](docs/declaraciones/ctl-red-atlantic.md))
   - [ ] NVIDIA Mellanox ConnectX
   - [ ] Amazon ENA
   - [ ] Google gVNIC
@@ -550,7 +550,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Transferencia de archivos
   - [ ] Red
 - [ ] 36. Video
-  - [ ] Interfaz común y Cezanne
+  - [~] Interfaz común y Cezanne ([video](docs/declaraciones/video.md), [ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [ ] AMD GCN
   - [ ] AMD Vega
   - [ ] AMD RDNA
@@ -567,7 +567,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] DisplayLink
   - [ ] virtio-gpu, QXL, Bochs y VMware
 - [ ] 37. Sonido
-  - [ ] Interfaz común y HD Audio genérico
+  - [~] Interfaz común y HD Audio genérico ([sonido](docs/declaraciones/sonido.md), [codec-hda](docs/declaraciones/codec-hda.md), [ctl-sonido-hda](docs/declaraciones/ctl-sonido-hda.md))
   - [ ] Realtek
   - [ ] Conexant
   - [ ] Cirrus Logic
