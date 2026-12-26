@@ -37,6 +37,9 @@ members = [
     "usuario/controladores-comun/realtek",
     "usuario/controladores-comun/tcpc",
     "usuario/controladores-comun/ucsi",
+    # Lo que comparten varios módulos.
+    "usuario/controladores-comun/ata",
+    "usuario/controladores-comun/scsi",
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",
