@@ -15,6 +15,9 @@ use crate::modelo::{Clase, Control, Version};
 /// Mandos de una unidad de funciones (A.10).
 const SILENCIO: u8 = 0x01;
 const VOLUMEN: u8 = 0x02;
+/// En 4.0 van corridos por el mando de puenteo (A.23.4).
+const SILENCIO_4: u8 = 0x02;
+const VOLUMEN_4: u8 = 0x03;
 /// El mando del conector de un terminal (2.0) y el de inserción (3.0).
 const CONECTOR: u8 = 0x02;
 const INSERCION: u8 = 0x01;
@@ -28,7 +31,7 @@ const TRAMO: i32 = 60 * 256;
 const MENOS_INFINITO: i16 = i16::MIN;
 
 struct Mando {
-    unidad: u8,
+    unidad: u16,
     canales: Vec<u8>,
 }
 
@@ -44,8 +47,16 @@ pub struct Mandos {
     silencio: Option<Mando>,
 }
 
+fn mando_silencio(v: Version) -> u8 {
+    if v == Version::V4 { SILENCIO_4 } else { SILENCIO }
+}
+
+fn mando_volumen(v: Version) -> u8 {
+    if v == Version::V4 { VOLUMEN_4 } else { VOLUMEN }
+}
+
 fn bits(v: Version, mandos: u32, mando: u8) -> (bool, bool) {
-    if v == Version::V1 {
+    if v == Version::V1 || v == Version::V4 {
         let si = mandos >> (mando - 1) & 1 != 0;
         (si, si)
     } else {
@@ -63,7 +74,7 @@ fn canales_con(v: Version, tabla: &[u32], mando: u8) -> Vec<u8> {
     (1..tabla.len().min(64)).filter(|&k| bits(v, tabla[k], mando).1).map(|k| k as u8).collect()
 }
 
-fn unidades<'a>(c: &'a Control, ruta: &'a Ruta) -> impl Iterator<Item = (u8, &'a Vec<u32>)> {
+fn unidades<'a>(c: &'a Control, ruta: &'a Ruta) -> impl Iterator<Item = (u16, &'a Vec<u32>)> {
     ruta.camino.iter().filter_map(move |&id| match c.entidad(id).map(|e| &e.clase) {
         Some(Clase::Funciones { mandos, .. }) => Some((id, mandos)),
         _ => None,
@@ -74,15 +85,16 @@ fn unidades<'a>(c: &'a Control, ruta: &'a Ruta) -> impl Iterator<Item = (u8, &'a
 /// conector; el de una entrada, el de la más cercana al micrófono.
 pub fn buscar(canal: &Canal<'_>, c: &Control, ruta: &Ruta, avisos: &mut Vec<String>) -> Mandos {
     let v = canal.version;
-    let mut lista: Vec<(u8, &Vec<u32>)> = unidades(c, ruta).collect();
+    let mut lista: Vec<(u16, &Vec<u32>)> = unidades(c, ruta).collect();
     if ruta.sentido == Sentido::Entrada {
         lista.reverse();
     }
     let mut volumen = None;
     for &(unidad, tabla) in &lista {
-        let canales = canales_con(v, tabla, VOLUMEN);
+        let mut canales = canales_con(v, tabla, mando_volumen(v));
+        canales.retain(|&k| canal.de_unidad().escribible(mando_volumen(v), k, unidad));
         let Some(&primero) = canales.first() else { continue };
-        match canal.rango(VOLUMEN, primero, unidad) {
+        match canal.de_unidad().rango(mando_volumen(v), primero, unidad) {
             // Un recorrido de menos de 1 dB no es un volumen.
             Ok(r) if i32::from(r.maximo) - i32::from(r.minimo) >= 256 => {
                 volumen = Some(Volumen { mando: Mando { unidad, canales }, rango: r });
@@ -93,7 +105,7 @@ pub fn buscar(canal: &Canal<'_>, c: &Control, ruta: &Ruta, avisos: &mut Vec<Stri
         }
     }
     let silencio = lista.iter().find_map(|&(unidad, tabla)| {
-        let canales = canales_con(v, tabla, SILENCIO);
+        let canales = canales_con(v, tabla, mando_silencio(v));
         (!canales.is_empty()).then_some(Mando { unidad, canales })
     });
     Mandos { sentido: ruta.sentido, volumen, silencio }
@@ -138,7 +150,7 @@ impl Mandos {
         let callar = silencio || (volumen == 0 && self.volumen.is_some());
         if let Some(m) = &self.silencio {
             for &k in &m.canales {
-                canal.fijar(SILENCIO, k, m.unidad, &[u8::from(callar)])?;
+                canal.de_unidad().fijar(mando_silencio(canal.version), k, m.unidad, &[u8::from(callar)])?;
             }
         }
         let Some(v) = &self.volumen else { return Ok(None) };
@@ -150,7 +162,7 @@ impl Mandos {
             ajustar(v.rango, abajo + (arriba - abajo) * volumen.min(100) as i32 / 100)
         };
         for &k in &v.mando.canales {
-            canal.fijar(VOLUMEN, k, v.mando.unidad, &db.to_le_bytes())?;
+            canal.de_unidad().fijar(mando_volumen(canal.version), k, v.mando.unidad, &db.to_le_bytes())?;
         }
         Ok(Some(i32::from(db) * 10 / 256))
     }
@@ -158,7 +170,7 @@ impl Mandos {
     pub fn leer_db(&self, canal: &Canal<'_>) -> Option<i32> {
         let v = self.volumen.as_ref()?;
         let k = *v.mando.canales.first()?;
-        canal.actual::<2>(VOLUMEN, k, v.mando.unidad).ok().map(|b| i32::from(i16::from_le_bytes(b)) * 10 / 256)
+        canal.de_unidad().actual::<2>(mando_volumen(canal.version), k, v.mando.unidad).ok().map(|b| i32::from(i16::from_le_bytes(b)) * 10 / 256)
     }
 
     pub fn describir(&self) -> String {
@@ -179,7 +191,7 @@ impl Mandos {
 }
 
 /// Los canales que salen de una entidad.
-fn canales_de(c: &Control, id: u8, hondo: u32) -> u8 {
+fn canales_de(c: &Control, id: u16, hondo: u32) -> u8 {
     if hondo > 16 {
         return 0;
     }
@@ -203,7 +215,7 @@ pub fn preparar(canal: &Canal<'_>, c: &Control, ruta: &Ruta, mandos: &Mandos) ->
             Some(Clase::Selector { fuentes }) if fuentes.len() > 1 => {
                 let Some(pin) = fuentes.iter().position(|&f| f == siguiente) else { continue };
                 let mando = if v == Version::V1 { 0 } else { SELECTOR };
-                if let Err(f) = canal.fijar(mando, 0, id, &[pin as u8 + 1]) {
+                if let Err(f) = canal.elegir(mando, id, pin as u8 + 1) {
                     avisos.push(format!("el selector {}: {}", id, f));
                 }
             }
@@ -233,15 +245,22 @@ pub fn preparar(canal: &Canal<'_>, c: &Control, ruta: &Ruta, mandos: &Mandos) ->
     let propios = [mandos.volumen.as_ref().map(|x| x.mando.unidad), mandos.silencio.as_ref().map(|x| x.unidad)];
     for (id, tabla) in unidades(c, ruta) {
         if Some(id) != propios[1] {
-            for k in canales_con(v, tabla, SILENCIO) {
-                if let Err(f) = canal.fijar(SILENCIO, k, id, &[0]) {
+            for k in canales_con(v, tabla, mando_silencio(v)) {
+                if !canal.de_unidad().escribible(mando_silencio(v), k, id) {
+                    continue;
+                }
+                if let Err(f) = canal.de_unidad().fijar(mando_silencio(v), k, id, &[0]) {
                     avisos.push(format!("quitar el silencio de la unidad {}: {}", id, f));
                 }
             }
         }
         if Some(id) != propios[0] {
-            for k in canales_con(v, tabla, VOLUMEN) {
-                let r = canal.rango(VOLUMEN, k, id).and_then(|r| canal.fijar(VOLUMEN, k, id, &ajustar(r, 0).to_le_bytes()));
+            for k in canales_con(v, tabla, mando_volumen(v)) {
+                let (u, mando) = (canal.de_unidad(), mando_volumen(v));
+                if !u.escribible(mando, k, id) {
+                    continue;
+                }
+                let r = u.rango(mando, k, id).and_then(|r| u.fijar(mando, k, id, &ajustar(r, 0).to_le_bytes()));
                 if let Err(f) = r {
                     avisos.push(format!("el volumen de la unidad {}: {}", id, f));
                 }
@@ -252,13 +271,23 @@ pub fn preparar(canal: &Canal<'_>, c: &Control, ruta: &Ruta, mandos: &Mandos) ->
 }
 
 /// Si el terminal tiene algo enchufado; `None` si no lo dice.
-pub fn enchufado(canal: &Canal<'_>, c: &Control, terminal: u8) -> Option<bool> {
+pub fn enchufado(canal: &Canal<'_>, c: &Control, terminal: u16) -> Option<bool> {
+    if canal.version == Version::V4 {
+        // El sensor está en los conectores del terminal.
+        let mut hay = None;
+        for &(_, conector) in c.conectores.iter().filter(|x| x.0 == terminal) {
+            if let Ok(b) = canal.actual::<1>(INSERCION, 0, conector) {
+                hay = Some(hay.unwrap_or(false) || b[0] != 0);
+            }
+        }
+        return hay;
+    }
     let controles = match c.entidad(terminal).map(|e| &e.clase) {
         Some(Clase::TerminalEntrada { controles, .. } | Clase::TerminalSalida { controles, .. }) => *controles,
         _ => return None,
     };
     match canal.version {
-        Version::V1 => None,
+        Version::V1 | Version::V4 => None,
         // El bloque es `bNrChannels`, la disposición y el nombre.
         Version::V2 => (controles >> 2 & 1 != 0).then(|| canal.actual::<6>(CONECTOR, 0, terminal).ok()).flatten().map(|b| b[0] != 0),
         // `bSize` y el mapa de conectores insertados.

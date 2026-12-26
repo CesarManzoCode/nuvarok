@@ -24,6 +24,7 @@ pub enum Version {
     V1,
     V2,
     V3,
+    V4,
 }
 
 /// `bInterfaceProtocol` de la interfaz AudioControl.
@@ -31,34 +32,35 @@ pub fn version(protocolo: u8) -> Version {
     match protocolo {
         0x20 => Version::V2,
         0x30 => Version::V3,
+        0x40 => Version::V4,
         _ => Version::V1,
     }
 }
 
 pub enum Clase {
-    TerminalEntrada { tipo: u16, reloj: u8, canales: u8, cluster: u16, controles: u32 },
-    TerminalSalida { tipo: u16, fuente: u8, reloj: u8, controles: u32 },
-    Mezclador { fuentes: Vec<u8>, salidas: u8, controles: Vec<u8> },
-    Selector { fuentes: Vec<u8> },
+    TerminalEntrada { tipo: u16, reloj: u16, canales: u8, cluster: u16, controles: u32 },
+    TerminalSalida { tipo: u16, fuente: u16, reloj: u16, controles: u32 },
+    Mezclador { fuentes: Vec<u16>, salidas: u8, controles: Vec<u8> },
+    Selector { fuentes: Vec<u16> },
     /// Unidad de funciones: los mandos del canal maestro y de cada canal. En
     /// 1.0 un bit por mando; desde 2.0, dos (1: se lee; 3: se escribe).
-    Funciones { fuente: u8, mandos: Vec<u32> },
+    Funciones { fuente: u16, mandos: Vec<u32> },
     /// Efectos, procesos, extensiones y conversores de frecuencia: se pasa a
     /// través.
-    Paso { fuentes: Vec<u8> },
+    Paso { fuentes: Vec<u16> },
     RelojFuente { atributos: u8, controles: u32 },
-    RelojSelector { fuentes: Vec<u8> },
-    RelojMultiplicador { fuente: u8 },
+    RelojSelector { fuentes: Vec<u16> },
+    RelojMultiplicador { fuente: u16 },
 }
 
 pub struct Entidad {
-    pub id: u8,
+    pub id: u16,
     pub clase: Clase,
 }
 
 impl Entidad {
     /// Las entidades de audio de las que recibe.
-    pub fn fuentes(&self) -> &[u8] {
+    pub fn fuentes(&self) -> &[u16] {
         match &self.clase {
             Clase::TerminalSalida { fuente, .. } | Clase::Funciones { fuente, .. } => core::slice::from_ref(fuente),
             Clase::Mezclador { fuentes, .. } | Clase::Selector { fuentes } | Clase::Paso { fuentes } => fuentes,
@@ -69,7 +71,7 @@ impl Entidad {
 
 /// Un dominio de alimentación (3.0) y lo que tarda en volver de D1.
 pub struct Dominio {
-    pub id: u8,
+    pub id: u16,
     pub recuperacion_us: u32,
 }
 
@@ -79,16 +81,23 @@ pub struct Control {
     pub dominios: Vec<Dominio>,
     /// Las interfaces de streaming que nombra la cabecera de 1.0.
     pub interfaces: Vec<u8>,
+    /// Los conectores de cada terminal (4.0): terminal y conector con sensor.
+    pub conectores: Vec<(u16, u16)>,
 }
 
 impl Control {
-    pub fn entidad(&self, id: u8) -> Option<&Entidad> {
+    pub fn entidad(&self, id: u16) -> Option<&Entidad> {
         self.entidades.iter().find(|e| e.id == id)
     }
 }
 
 fn de16(d: &[u8], en: usize) -> u16 {
     d.get(en..en + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+/// Un número de entidad de 8 bits.
+fn de16b(d: &[u8], en: usize) -> u16 {
+    u16::from(de8(d, en))
 }
 
 fn de32(d: &[u8], en: usize) -> u32 {
@@ -100,9 +109,9 @@ fn de8(d: &[u8], en: usize) -> u8 {
 }
 
 /// `bNrInPins` en `en` y las fuentes que lo siguen.
-fn pines(d: &[u8], en: usize) -> Vec<u8> {
+fn pines(d: &[u8], en: usize) -> Vec<u16> {
     let n = usize::from(de8(d, en));
-    d.get(en + 1..en + 1 + n).map(Vec::from).unwrap_or_default()
+    d.get(en + 1..en + 1 + n).map(|b| b.iter().map(|&x| u16::from(x)).collect()).unwrap_or_default()
 }
 
 /// Los mandos de una unidad de funciones: `ancho` bytes por canal desde `desde`.
@@ -115,10 +124,10 @@ fn mandos(d: &[u8], desde: usize, ancho: usize, fin: usize) -> Vec<u32> {
 }
 
 fn entidad_1(d: &[u8]) -> Option<Entidad> {
-    let id = de8(d, 3);
+    let id = u16::from(de8(d, 3));
     let clase = match (de8(d, 2), d.len()) {
         (0x02, 12..) => Clase::TerminalEntrada { tipo: de16(d, 4), reloj: 0, canales: de8(d, 7), cluster: 0, controles: 0 },
-        (0x03, 9..) => Clase::TerminalSalida { tipo: de16(d, 4), fuente: de8(d, 7), reloj: 0, controles: 0 },
+        (0x03, 9..) => Clase::TerminalSalida { tipo: de16(d, 4), fuente: de16b(d, 7), reloj: 0, controles: 0 },
         (0x04, 6..) => {
             let p = usize::from(de8(d, 4));
             let salidas = de8(d, 5 + p);
@@ -127,7 +136,7 @@ fn entidad_1(d: &[u8]) -> Option<Entidad> {
             Clase::Mezclador { fuentes: pines(d, 4), salidas, controles }
         }
         (0x05, 6..) => Clase::Selector { fuentes: pines(d, 4) },
-        (0x06, 7..) => Clase::Funciones { fuente: de8(d, 4), mandos: mandos(d, 6, usize::from(de8(d, 5)), 1) },
+        (0x06, 7..) => Clase::Funciones { fuente: de16b(d, 4), mandos: mandos(d, 6, usize::from(de8(d, 5)), 1) },
         (0x07 | 0x08, 8..) => Clase::Paso { fuentes: pines(d, 6) },
         _ => return None,
     };
@@ -135,16 +144,16 @@ fn entidad_1(d: &[u8]) -> Option<Entidad> {
 }
 
 fn entidad_2(d: &[u8]) -> Option<Entidad> {
-    let id = de8(d, 3);
+    let id = u16::from(de8(d, 3));
     let clase = match (de8(d, 2), d.len()) {
         (0x02, 17..) => Clase::TerminalEntrada {
             tipo: de16(d, 4),
-            reloj: de8(d, 7),
+            reloj: de16b(d, 7),
             canales: de8(d, 8),
             cluster: 0,
             controles: u32::from(de16(d, 14)),
         },
-        (0x03, 12..) => Clase::TerminalSalida { tipo: de16(d, 4), fuente: de8(d, 7), reloj: de8(d, 8), controles: u32::from(de16(d, 9)) },
+        (0x03, 12..) => Clase::TerminalSalida { tipo: de16(d, 4), fuente: de16b(d, 7), reloj: de16b(d, 8), controles: u32::from(de16(d, 9)) },
         (0x04, 13..) => {
             let p = usize::from(de8(d, 4));
             let salidas = de8(d, 5 + p);
@@ -152,39 +161,39 @@ fn entidad_2(d: &[u8]) -> Option<Entidad> {
             Clase::Mezclador { fuentes: pines(d, 4), salidas, controles }
         }
         (0x05, 7..) => Clase::Selector { fuentes: pines(d, 4) },
-        (0x06, 10..) => Clase::Funciones { fuente: de8(d, 4), mandos: mandos(d, 5, 4, 1) },
-        (0x07, 8..) => Clase::Paso { fuentes: Vec::from([de8(d, 6)]) },
+        (0x06, 10..) => Clase::Funciones { fuente: de16b(d, 4), mandos: mandos(d, 5, 4, 1) },
+        (0x07, 8..) => Clase::Paso { fuentes: Vec::from([de16b(d, 6)]) },
         (0x08 | 0x09, 8..) => Clase::Paso { fuentes: pines(d, 6) },
         (0x0a, 8..) => Clase::RelojFuente { atributos: de8(d, 4), controles: u32::from(de8(d, 5)) },
         (0x0b, 7..) => Clase::RelojSelector { fuentes: pines(d, 4) },
-        (0x0c, 7..) => Clase::RelojMultiplicador { fuente: de8(d, 4) },
-        (0x0d, 8..) => Clase::Paso { fuentes: Vec::from([de8(d, 4)]) },
+        (0x0c, 7..) => Clase::RelojMultiplicador { fuente: de16b(d, 4) },
+        (0x0d, 8..) => Clase::Paso { fuentes: Vec::from([de16b(d, 4)]) },
         _ => return None,
     };
     Some(Entidad { id, clase })
 }
 
 fn entidad_3(d: &[u8]) -> Option<Entidad> {
-    let id = de8(d, 3);
+    let id = u16::from(de8(d, 3));
     let clase = match (de8(d, 2), d.len()) {
         (0x02, 20..) => Clase::TerminalEntrada {
             tipo: de16(d, 4),
-            reloj: de8(d, 7),
+            reloj: de16b(d, 7),
             canales: 0,
             cluster: de16(d, 12),
             controles: de32(d, 8),
         },
-        (0x03, 19..) => Clase::TerminalSalida { tipo: de16(d, 4), fuente: de8(d, 7), reloj: de8(d, 8), controles: de32(d, 9) },
+        (0x03, 19..) => Clase::TerminalSalida { tipo: de16(d, 4), fuente: de16b(d, 7), reloj: de16b(d, 8), controles: de32(d, 9) },
         // De los mezcladores de 3.0 solo se usa por dónde pasa el audio.
         (0x05, 8..) => Clase::Paso { fuentes: pines(d, 4) },
         (0x06, 8..) => Clase::Selector { fuentes: pines(d, 4) },
-        (0x07, 11..) => Clase::Funciones { fuente: de8(d, 4), mandos: mandos(d, 5, 4, 2) },
-        (0x08, 8..) => Clase::Paso { fuentes: Vec::from([de8(d, 6)]) },
+        (0x07, 11..) => Clase::Funciones { fuente: de16b(d, 4), mandos: mandos(d, 5, 4, 2) },
+        (0x08, 8..) => Clase::Paso { fuentes: Vec::from([de16b(d, 6)]) },
         (0x09 | 0x0a, 8..) => Clase::Paso { fuentes: pines(d, 6) },
         (0x0b, 12..) => Clase::RelojFuente { atributos: de8(d, 4), controles: de32(d, 5) },
         (0x0c, 7..) => Clase::RelojSelector { fuentes: pines(d, 4) },
-        (0x0d, 7..) => Clase::RelojMultiplicador { fuente: de8(d, 4) },
-        (0x0e, 8..) => Clase::Paso { fuentes: Vec::from([de8(d, 4)]) },
+        (0x0d, 7..) => Clase::RelojMultiplicador { fuente: de16b(d, 4) },
+        (0x0e, 8..) => Clase::Paso { fuentes: Vec::from([de16b(d, 4)]) },
         _ => return None,
     };
     Some(Entidad { id, clase })
@@ -196,7 +205,7 @@ pub fn leer_control(v: Version, a: &Alterna) -> Control {
     for d in a.extra.iter().filter(|d| d.len() >= 4 && d[1] == CS_INTERFAZ) {
         if d[2] == 0x01 {
             if v == Version::V1 {
-                c.interfaces = pines(d, 7);
+                c.interfaces = pines(d, 7).iter().map(|&n| n as u8).collect();
             }
             continue;
         }
@@ -204,7 +213,7 @@ pub fn leer_control(v: Version, a: &Alterna) -> Control {
             let p = usize::from(de8(d, 8));
             if d.len() >= 9 + p {
                 // En pasos de 50 µs.
-                c.dominios.push(Dominio { id: d[3], recuperacion_us: u32::from(de16(d, 4)) * 50 });
+                c.dominios.push(Dominio { id: u16::from(d[3]), recuperacion_us: u32::from(de16(d, 4)) * 50 });
             }
             continue;
         }
@@ -212,6 +221,7 @@ pub fn leer_control(v: Version, a: &Alterna) -> Control {
             Version::V1 => entidad_1(d),
             Version::V2 => entidad_2(d),
             Version::V3 => entidad_3(d),
+            Version::V4 => None,
         };
         c.entidades.extend(e);
     }
@@ -253,12 +263,14 @@ pub struct Punto {
 pub struct Alt {
     pub interfaz: u8,
     pub alternativa: u8,
-    pub terminal: u8,
+    pub terminal: u16,
     pub muestra: Muestra,
     pub canales: u8,
     /// Para los canales de 3.0, que se piden aparte.
     pub cluster: u16,
     pub frecuencias: Frecuencias,
+    /// Tramos en los que la alternativa vale (4.0); vacío: en todos.
+    pub validas: Vec<(u32, u32)>,
     pub datos: Punto,
     pub retro: Option<Punto>,
     /// El punto admite que se le fije la frecuencia (1.0).
@@ -294,7 +306,7 @@ fn punto(velocidad: Velocidad, i: Option<&Interfaz>, p: &PuntoCrudo) -> Punto {
 }
 
 /// El punto de datos (y el de retroalimentación) de una alternativa isócrona.
-fn puntos(velocidad: Velocidad, i: Option<&Interfaz>, a: &Alterna) -> Option<(Punto, Option<Punto>)> {
+pub fn puntos(velocidad: Velocidad, i: Option<&Interfaz>, a: &Alterna) -> Option<(Punto, Option<Punto>)> {
     let isocronos = || a.puntos.iter().filter(|p| p.atributos & 3 == 1);
     // El de datos: uso "datos" o "retroalimentación implícita", y no el que otro
     // nombra como su punto de sincronía.
@@ -323,7 +335,7 @@ pub fn leer_alt(v: Version, velocidad: Velocidad, interfaces: &[Interfaz], a: &A
     let (datos, retro) = puntos(velocidad, i, a)?;
     let cs = |subtipo: u8| a.extra.iter().find(|d| d.len() >= 4 && d[1] == CS_INTERFAZ && d[2] == subtipo);
     let general = cs(0x01)?;
-    let terminal = general[3];
+    let terminal = u16::from(general[3]);
     let de_punto = a
         .puntos
         .iter()
@@ -332,7 +344,8 @@ pub fn leer_alt(v: Version, velocidad: Velocidad, interfaces: &[Interfaz], a: &A
     let pcm = |hueco: u8, bits: u8, codificacion| {
         let hueco = usize::from(hueco);
         let bits = u32::from(bits);
-        (1..=4).contains(&hueco).then_some(Muestra { codificacion, hueco, bits: if bits == 0 { hueco as u32 * 8 } else { bits } })
+        let vale = (1..=4).contains(&hueco) && (codificacion != Codificacion::Flotante || hueco == 4);
+        vale.then_some(Muestra { codificacion, hueco, bits: if bits == 0 { hueco as u32 * 8 } else { bits } })
     };
     let (muestra, canales, cluster, frecuencias) = match v {
         Version::V1 => {
@@ -374,6 +387,8 @@ pub fn leer_alt(v: Version, velocidad: Velocidad, interfaces: &[Interfaz], a: &A
             };
             (muestra, canales, 0, Frecuencias::DelReloj)
         }
+        // Las de 4.0 las lee `v4`.
+        Version::V4 => return None,
         Version::V3 => {
             if general.len() < 23 {
                 return None;
@@ -399,6 +414,7 @@ pub fn leer_alt(v: Version, velocidad: Velocidad, interfaces: &[Interfaz], a: &A
         canales,
         cluster,
         frecuencias,
+        validas: Vec::new(),
         datos,
         retro,
         fija_frecuencia,

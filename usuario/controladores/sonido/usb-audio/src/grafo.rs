@@ -12,23 +12,23 @@ use crate::modelo::{Clase, Control, TERMINAL_USB};
 pub struct Ruta {
     pub sentido: Sentido,
     /// El terminal por el que entra o sale por USB (el de las alternativas).
-    pub usb: u8,
+    pub usb: u16,
     /// El altavoz, conector o micrófono.
-    pub extremo: u8,
+    pub extremo: u16,
     pub tipo_terminal: u16,
     /// Del terminal de salida al de entrada, con los dos.
-    pub camino: Vec<u8>,
+    pub camino: Vec<u16>,
 }
 
 impl Ruta {
     /// El elemento que sigue a `id` hacia la fuente.
-    pub fn fuente_de(&self, id: u8) -> Option<u8> {
+    pub fn fuente_de(&self, id: u16) -> Option<u16> {
         let k = self.camino.iter().position(|&x| x == id)?;
         self.camino.get(k + 1).copied()
     }
 }
 
-fn buscar(c: &Control, desde: u8, hasta: u8, camino: &mut Vec<u8>) -> bool {
+fn buscar(c: &Control, desde: u16, hasta: u16, camino: &mut Vec<u16>) -> bool {
     if camino.len() >= 32 || camino.contains(&desde) {
         return false;
     }
@@ -49,7 +49,7 @@ fn buscar(c: &Control, desde: u8, hasta: u8, camino: &mut Vec<u8>) -> bool {
 
 /// Las rutas de los terminales USB que tienen alternativas (`usados`: terminal y
 /// sentido).
-pub fn rutas(c: &Control, usados: &[(u8, Sentido)]) -> Vec<Ruta> {
+pub fn rutas(c: &Control, usados: &[(u16, Sentido)]) -> Vec<Ruta> {
     let mut rutas = Vec::new();
     let salidas = c.entidades.iter().filter_map(|e| match e.clase {
         Clase::TerminalSalida { tipo, .. } => Some((e.id, tipo)),

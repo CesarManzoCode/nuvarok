@@ -103,13 +103,15 @@ pub fn frecuencias(canal: &Canal<'_>, control: &Control, a: &Alt) -> u32 {
         .iter()
         .enumerate()
         .filter(|&(_, &f)| {
-            admite.iter().any(|&(min, max, paso)| f >= min && f <= max && (paso <= 1 || (f - min) % paso == 0)) && cabe(a, f)
+            admite.iter().any(|&(min, max, paso)| f >= min && f <= max && (paso <= 1 || (f - min) % paso == 0))
+                && (a.validas.is_empty() || a.validas.iter().any(|&(min, max)| f >= min && f <= max))
+                && cabe(a, f)
         })
         .fold(0, |m, (k, _)| m | 1 << k)
 }
 
 /// La entidad de reloj de un terminal (2.0 y 3.0).
-pub fn reloj_de(control: &Control, terminal: u8) -> u8 {
+pub fn reloj_de(control: &Control, terminal: u16) -> u16 {
     match control.entidad(terminal).map(|e| &e.clase) {
         Some(modelo::Clase::TerminalEntrada { reloj, .. } | modelo::Clase::TerminalSalida { reloj, .. }) => *reloj,
         _ => 0,
@@ -143,14 +145,14 @@ pub fn puntos(
     diario: &mut Diario,
 ) -> Vec<PuntoPropio> {
     let sentido = |a: &Alt| if a.datos.direccion & 0x80 != 0 { Sentido::Entrada } else { Sentido::Salida };
-    let mut usados: Vec<(u8, Sentido)> = Vec::new();
+    let mut usados: Vec<(u16, Sentido)> = Vec::new();
     for (a, _) in alts.iter().zip(mascaras).filter(|(_, m)| **m != 0) {
         if !usados.contains(&(a.terminal, sentido(a))) {
             usados.push((a.terminal, sentido(a)));
         }
     }
     let mut rutas: Vec<Option<Ruta>> = Vec::new();
-    let mut claves: Vec<(u8, Sentido)> = Vec::new();
+    let mut claves: Vec<(u16, Sentido)> = Vec::new();
     let halladas = grafo::rutas(control, &usados);
     for &(usb, s) in &usados {
         if !halladas.iter().any(|r| r.usb == usb && r.sentido == s) {
@@ -209,7 +211,7 @@ pub fn puntos(
                 latencia_us: 1000,
                 volumen_inicial: mandos.as_ref().and_then(Mandos::inicial),
                 volumen_software: !comprimido && mandos.as_ref().is_none_or(Mandos::por_software),
-                nodo: ruta.map_or(0, |r| u16::from(r.extremo)),
+                nodo: ruta.map_or(0, |r| r.extremo),
                 ..Punto::default()
             };
             let ruta = ruta.cloned();

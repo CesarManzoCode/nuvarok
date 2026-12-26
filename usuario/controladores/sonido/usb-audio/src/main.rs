@@ -17,6 +17,7 @@ mod mezclador;
 mod modelo;
 mod rarezas;
 mod tarjeta;
+mod v4;
 
 use controlador::familias::sonido::{Componente, Sonido};
 use controlador::{Contexto, Fallo, Regla};

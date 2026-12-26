@@ -25,6 +25,7 @@ use crate::formato::{self as muestras, Codificacion};
 use crate::mezclador;
 use crate::modelo::{self, Alt, Control, Frecuencias, Sincronia, Version};
 use crate::rarezas::{self, Rarezas};
+use crate::v4;
 
 const AVISO_RETIRO: u32 = 0;
 const AVISO_ESTADO: u32 = 1;
@@ -33,8 +34,9 @@ const AVISO_AUDIO: u32 = 3;
 
 /// Cuánto conviene que la mezcla vaya por delante.
 const ADELANTO_US: u32 = 40_000;
-/// `AC_POWER_DOMAIN_CONTROL` (3.0).
+/// `AC_POWER_DOMAIN_CONTROL` (3.0) y `PD_POWER_STATE_CONTROL` (4.0).
 const DOMINIO: u8 = 0x02;
+const DOMINIO_4: u8 = 0x01;
 
 struct Activo {
     flujo: Flujo,
@@ -91,32 +93,40 @@ pub fn armar(mut aparato: Box<dyn AparatoUsb>, avisos: Avisos, mut diario: Diari
         .iter()
         .find(|a| a.interfaz == control_if && a.alternativa == ac.alternativa)
         .ok_or_else(|| Fallo::protocolo("la interfaz AudioControl no está en la configuración"))?;
-    let control = modelo::leer_control(version, propia);
+    // En 4.0 los descriptores no están en la configuración: se piden.
+    let mut control = if version == Version::V4 { Control::default() } else { modelo::leer_control(version, propia) };
     armado::tomar_interfaces(&mut *aparato, version, &control, control_if, &todas, &mut diario);
 
     let interfaces = aparato.interfaces();
     let velocidad = aparato.velocidad();
-    let mut alts = Vec::new();
-    for a in todas.iter().filter(|a| {
+    let de_streaming = todas.iter().filter(|a| {
         a.alternativa != 0
             && a.clase == modelo::CLASE_AUDIO
             && a.subclase == modelo::STREAMING
             && interfaces.iter().any(|i| i.numero == a.interfaz)
-    }) {
-        match modelo::leer_alt(version, velocidad, &interfaces, a) {
-            Some(mut alt) => {
-                if version == Version::V3 {
-                    let canal = Canal { aparato: &*aparato, version, interfaz: control_if, rarezas: &rarezas };
-                    match canal.canales_del_grupo(alt.cluster) {
-                        Ok(n) => alt.canales = n,
-                        Err(f) => diario.avisar(format!("interfaz {} alternativa {}: {}", a.interfaz, a.alternativa, f)),
+    });
+    let mut alts = Vec::new();
+    if version == Version::V4 {
+        let canal = Canal { aparato: &*aparato, version, interfaz: control_if, rarezas: &rarezas, pin: 0 };
+        let propias: Vec<_> = de_streaming.collect();
+        (control, alts) = v4::leer(&canal, velocidad, &interfaces, propia, &propias, &mut diario)?;
+    } else {
+        for a in de_streaming {
+            match modelo::leer_alt(version, velocidad, &interfaces, a) {
+                Some(mut alt) => {
+                    if version == Version::V3 {
+                        let canal = Canal { aparato: &*aparato, version, interfaz: control_if, rarezas: &rarezas, pin: 0 };
+                        match canal.canales_del_grupo(alt.cluster) {
+                            Ok(n) => alt.canales = n,
+                            Err(f) => diario.avisar(format!("interfaz {} alternativa {}: {}", a.interfaz, a.alternativa, f)),
+                        }
+                    }
+                    if alt.canales > 0 {
+                        alts.push(alt);
                     }
                 }
-                if alt.canales > 0 {
-                    alts.push(alt);
-                }
+                None => diario.anotar(format!("interfaz {} alternativa {}: formato que no se sabe usar", a.interfaz, a.alternativa)),
             }
-            None => diario.anotar(format!("interfaz {} alternativa {}: formato que no se sabe usar", a.interfaz, a.alternativa)),
         }
     }
 
@@ -154,7 +164,7 @@ pub fn armar(mut aparato: Box<dyn AparatoUsb>, avisos: Avisos, mut diario: Diari
         dormida: false,
     };
     t.encender_dominios();
-    let canal = Canal { aparato: &*t.aparato, version: t.version, interfaz: t.control_if, rarezas: &t.rarezas };
+    let canal = Canal { aparato: &*t.aparato, version: t.version, interfaz: t.control_if, rarezas: &t.rarezas, pin: 0 };
     t.mascaras = t.alts.iter().map(|a| armado::frecuencias(&canal, &t.control, a)).collect();
     t.puntos = armado::puntos(&canal, &t.control, &t.alts, &t.mascaras, &mut t.diario);
     // Una interfaz AudioControl sin audio propio (la de un aparato solo MIDI)
@@ -172,7 +182,7 @@ fn sin_flujo() -> Fallo {
 
 impl Tarjeta {
     fn canal(&self) -> Canal<'_> {
-        Canal { aparato: &*self.aparato, version: self.version, interfaz: self.control_if, rarezas: &self.rarezas }
+        Canal { aparato: &*self.aparato, version: self.version, interfaz: self.control_if, rarezas: &self.rarezas, pin: 0 }
     }
 
     fn encender_dominios(&mut self) {
@@ -180,7 +190,8 @@ impl Tarjeta {
         for k in 0..self.control.dominios.len() {
             let Some(d) = self.control.dominios.get(k) else { break };
             let (id, recuperacion) = (d.id, d.recuperacion_us);
-            let r = self.canal().fijar(DOMINIO, 0, id, &[0]);
+            let mando = if self.version == Version::V4 { DOMINIO_4 } else { DOMINIO };
+            let r = self.canal().fijar(mando, 0, id, &[0]);
             match r {
                 Ok(()) => espera_us = espera_us.max(recuperacion),
                 Err(f) => self.diario.avisar(format!("encender el dominio de alimentación {}: {}", id, f)),
@@ -214,7 +225,7 @@ impl Tarjeta {
 
     /// Algo cambió en el aparato (un conector, un mando): se vuelve a preguntar.
     fn releer(&mut self) -> bool {
-        let canal = Canal { aparato: &*self.aparato, version: self.version, interfaz: self.control_if, rarezas: &self.rarezas };
+        let canal = Canal { aparato: &*self.aparato, version: self.version, interfaz: self.control_if, rarezas: &self.rarezas, pin: 0 };
         let mut cambio = false;
         for p in &mut self.puntos {
             let extremo = p.ruta.as_ref().map(|r| r.extremo);
@@ -442,7 +453,7 @@ impl Tarjeta {
     }
 
     fn poner_volumen(&mut self, punto: u32, volumen: u32, silencio: bool, ruta: bool) -> Result<Option<i32>, Fallo> {
-        let canal = Canal { aparato: &*self.aparato, version: self.version, interfaz: self.control_if, rarezas: &self.rarezas };
+        let canal = Canal { aparato: &*self.aparato, version: self.version, interfaz: self.control_if, rarezas: &self.rarezas, pin: 0 };
         let p = self.puntos.iter_mut().find(|p| p.punto.id == punto).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "ese punto no existe"))?;
         (p.volumen, p.silencio) = (volumen, silencio);
         let (Some(r), Some(m)) = (&p.ruta, &p.mandos) else { return Ok(None) };
@@ -466,6 +477,7 @@ impl Comun for Tarjeta {
             Version::V1 => "1.0",
             Version::V2 => "2.0",
             Version::V3 => "3.0",
+            Version::V4 => "4.0",
         };
         let midi = if self.midi.vacio() { String::new() } else { format!("; {}", self.midi.describir()) };
         format!(
