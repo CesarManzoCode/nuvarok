@@ -77,7 +77,7 @@ const fn m(formato: Formato, x: (i32, i32), y: (i32, i32)) -> Modelo {
     Modelo { formato, x, y }
 }
 
-const MODELOS: [Modelo; 11] = [
+static MODELOS: [Modelo; 11] = [
     m(Formato::Tipo1, (-4824, 5342), (-172, 5820)),
     m(Formato::Tipo1, (-4824, 4824), (-172, 4290)),
     m(Formato::Tipo2, (-4460, 5166), (-75, 6700)),
@@ -336,6 +336,22 @@ impl Tactil for Apple {
     }
 }
 
+/// El número de la interfaz a la que pertenece un punto, según el descriptor de
+/// la configuración.
+fn interfaz_del_punto(mut d: &[u8], punto: u8) -> Option<u8> {
+    let mut interfaz = None;
+    while let Some(&largo) = d.first() {
+        let uno = d.get(..usize::from(largo)).filter(|u| u.len() >= 3)?;
+        match uno[1] {
+            4 => interfaz = Some(uno[2]),
+            5 if uno[2] == punto => return interfaz,
+            _ => {}
+        }
+        d = &d[uno.len()..];
+    }
+    None
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
     let Contexto { aparato, avisos, diario, dato, .. } = contexto;
     let mut aparato = match aparato {
@@ -351,13 +367,19 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
     };
     let interfaz = i.numero;
     aparato.tomar_interfaz(interfaz)?;
+    // Los de botón aparte lo dan por otro punto, a veces en otra interfaz.
+    let mut boton_aparte = false;
+    if modelo.formato == Formato::Tipo1
+        && let Some(n) = interfaz_del_punto(&aparato.descriptores().1, PUNTO_BOTON)
+    {
+        boton_aparte = n == interfaz || aparato.tomar_interfaz(n).is_ok();
+    }
     let apple = Apple {
         aparato,
         interfaz,
         modelo,
         punto,
-        // Los de botón aparte lo dan por otro punto de la misma interfaz.
-        boton_aparte: modelo.formato == Formato::Tipo1 && i.puntos.iter().any(|p| p.direccion == PUNTO_BOTON),
+        boton_aparte,
         avisos: Mutex::new(None),
         en_vuelo: [Mutex::new(None), Mutex::new(None)],
         apretado: false,
