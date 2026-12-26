@@ -867,7 +867,8 @@ pub struct Envio<'a> {
     pub datos: &'a [u8],
     pub formato: Formato,
     pub interfaz: u8,
-    /// Por cuál enlace; `None` deja elegir al chip (varios enlaces).
+    /// Por cuál enlace; `None` deja elegir al chip (varios enlaces): la trama lleva
+    /// las direcciones de los MLD y él las cambia por las del enlace.
     pub enlace: Option<u8>,
     /// A quién; `None` si es de grupo o de alguien que no es una estación puesta.
     pub estacion: Option<u16>,

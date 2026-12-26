@@ -247,10 +247,13 @@ pub fn texto_estado(e: u16) -> String {
         45 => "el punto no acepta las capacidades de RSN pedidas",
         46 => "el punto rechazó el cifrado por su política",
         53 => "el punto no reconoce la clave guardada",
-        72 => "la red exige capacidades VHT",
+        72 => "el punto no aceptó el elemento RSN",
         76 => "el punto pide una ficha contra saturación",
         77 => "el punto no admite el grupo de la clave",
+        104 => "la red exige capacidades VHT",
         123 => "el punto no conoce el identificador de la contraseña",
+        124 => "la red exige capacidades HE",
+        135 => "la red exige capacidades EHT",
         _ => return alloc::format!("el punto contestó con el estado {}", e),
     };
     alloc::format!("{} (estado {})", t, e)
