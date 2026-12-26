@@ -65,6 +65,10 @@ impl Radio {
             self.quejarse("guardar la fecha de la conexión", e);
         }
         self.calidad_avisada = u32::from(calidad(self.otras[k].senal));
+        if id != 0 {
+            // Es de las guardadas: si se pierde, vale cualquiera de ellas.
+            self.meta = Meta::Sola;
+        }
         self.avisar(aviso::ESTADO, 3);
     }
 

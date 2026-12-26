@@ -289,6 +289,8 @@ impl Radio {
             r.anotar(linea);
         }
         r.interruptor = r.chip.interruptor().apagada;
+        let mtu = r.caps.mtu_maximo.clamp(1280, 1500);
+        r.bocas[0].quiere = Some((r.nombre.clone(), mac, mtu));
         r.poner_region();
         r
     }

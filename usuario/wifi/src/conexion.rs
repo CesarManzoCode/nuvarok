@@ -447,6 +447,32 @@ impl Radio {
         }
     }
 
+    /// Alguien pidió esta red: se deja la que haya.
+    pub fn pedir_conexion(&mut self, perfil: Perfil, id: u32) -> Result<(), String> {
+        if !self.encendida {
+            return Err(String::from(if self.interruptor { "la radio está apagada con su interruptor o su tecla" } else { "la radio está apagada" }));
+        }
+        if self.monitor.as_ref().is_some_and(|m| m.solo) {
+            return Err(String::from("la tarjeta está en modo monitor"));
+        }
+        if self.punto.is_some() && self.combinacion(1, 1).is_none() {
+            return Err(String::from("esta tarjeta no puede conectarse mientras es punto de acceso"));
+        }
+        self.soltar_conexion(Some(motivo::SE_VA), "se pidió otra red");
+        self.meta = Meta::Una { perfil, id };
+        self.apurar();
+        Ok(())
+    }
+
+    /// Que se decida enseguida: cambió lo que hay para conectarse.
+    pub fn apurar(&mut self) {
+        self.vedados.clear();
+        self.fallo.clear();
+        self.proximo_intento = 0;
+        self.proxima_busqueda = 0;
+        self.espera_busqueda = 0;
+    }
+
     // --- Empezar ----------------------------------------------------------------------------------------
 
     /// El canal y las capacidades con que se usaría una red.

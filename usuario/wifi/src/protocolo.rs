@@ -30,8 +30,9 @@ pub mod operacion {
     pub const DESCONECTAR: u32 = 6;
     /// → lista de `Guardada`, sin sus secretos.
     pub const GUARDADAS: u32 = 7;
-    /// `Perfil`. Reemplaza a la que tenga el mismo nombre y clase; si el secreto
-    /// viene vacío conserva el que tenía.
+    /// `Perfil`. Reemplaza a la que tenga el mismo nombre y clase. Conserva el
+    /// secreto y las raíces que tenía si vienen vacíos (las raíces, además, sin
+    /// huella): `GUARDADAS` no los devuelve.
     pub const GUARDAR: u32 = 8;
     /// `u32` id.
     pub const OLVIDAR: u32 = 9;

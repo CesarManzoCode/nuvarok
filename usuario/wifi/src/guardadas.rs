@@ -42,10 +42,11 @@ fn misma_red(a: &Perfil, b: &Perfil) -> bool {
     a.ssid == b.ssid && a.clase == b.clase
 }
 
-/// El perfil sin nada que no se deba enseñar.
+/// El perfil sin nada que no se deba enseñar, y sin las raíces, que son largas.
 pub fn sin_secretos(p: &Perfil) -> Perfil {
     let mut p = p.clone();
     limpiar(&mut p);
+    p.empresa.raices = Vec::new();
     p
 }
 
@@ -173,6 +174,10 @@ impl Guardadas {
             }
             if p.empresa.certificado.is_empty() {
                 p.empresa.certificado = core::mem::take(&mut g.perfil.empresa.certificado);
+            }
+            // Con una huella se deja de confiar en las raíces de antes.
+            if p.empresa.raices.is_empty() && p.empresa.huella.is_empty() {
+                p.empresa.raices = core::mem::take(&mut g.perfil.empresa.raices);
             }
             limpiar(&mut g.perfil);
             g.perfil = p;
