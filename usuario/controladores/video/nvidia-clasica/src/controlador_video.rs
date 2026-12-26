@@ -13,7 +13,7 @@ use controlador::familias::Comun;
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, Comprobacion, ControladorVideo, Cuando, Donde, Encendida,
     EstadoConector, EstadoMemoria, Formato, Medidas, Motor, Operacion2d, Parte, PedidoBufer, Perfil, Que2d,
-    Reanudacion, Suceso, Zona2d, operaciones,
+    PedidoCodec, Reanudacion, Suceso, Zona2d, operaciones,
 };
 use controlador::modulo::Diario;
 use controlador::pci::mmio::Registros;
@@ -666,6 +666,21 @@ impl ControladorVideo for Nvidia {
         self.comprobar_presente()?;
         let mut s = soporte!(self);
         self.vista.fijar_brillo(&mut s, conector, brillo)
+    }
+
+    // --- Lo que esta gráfica no puede aquí ------------------------------------------------
+
+    fn abrir_cliente(&mut self) -> Result<u32, Fallo> {
+        Err(Fallo::no_soportado(
+            "los trabajos de los programas: el motor de gráficos necesita cargar y preparar su microcódigo y este \
+             módulo no lo hace",
+        ))
+    }
+
+    fn abrir_codec(&mut self, _cliente: u32, _pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        Err(Fallo::no_soportado(
+            "el video comprimido: NVDEC y NVENC de estos chips piden un firmware que no se distribuye",
+        ))
     }
 
     // --- Vida de la gráfica ---------------------------------------------------------------
