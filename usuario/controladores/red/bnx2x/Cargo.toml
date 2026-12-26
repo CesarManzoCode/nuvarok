@@ -15,3 +15,4 @@ bench = false
 biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
 comun-broadcom = { path = "../../../controladores-comun/broadcom" }
+compresion = { path = "../../../compresion" }
