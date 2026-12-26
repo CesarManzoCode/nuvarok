@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod sata;
 pub mod servidor;
 pub mod sff;
 mod unidad;
@@ -132,6 +133,10 @@ pub trait Chip: Send {
     fn usa_dma(&self, puerto: usize) -> bool;
     fn maximo_sectores(&self, _puerto: usize) -> u32 {
         256
+    }
+    /// Si el chip no deja pasar TRIM.
+    fn sin_trim(&self, _puerto: usize) -> bool {
+        false
     }
     /// Puertos en los que se enchufó o desenchufó algo desde la última vez.
     fn cambios(&mut self) -> Vec<usize> {

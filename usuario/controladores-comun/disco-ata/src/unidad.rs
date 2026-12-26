@@ -144,7 +144,7 @@ impl Unidad {
         if det.fua && ident.lba48 && dma {
             info.sabe |= sabe::FUA;
         }
-        if ident.trim && det.bloques_trim > 0 && ident.lba48 && dma {
+        if ident.trim && det.bloques_trim > 0 && ident.lba48 && dma && !chip.sin_trim(self.puerto) {
             info.sabe |= sabe::DESCARTAR;
             if ident.recorte_da_ceros && ident.recorte_determinado {
                 info.sabe |= sabe::DESCARTE_EN_CEROS;

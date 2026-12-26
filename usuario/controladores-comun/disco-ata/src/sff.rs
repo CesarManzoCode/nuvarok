@@ -50,6 +50,10 @@ pub trait Canal: Send {
     fn dma_arrancar(&self, al_leer: bool);
     fn dma_parar(&self);
     fn dma_estado(&self) -> u8;
+    /// Lo que va en la cuenta de una entrada de PRD. 0 quiere decir 64 KiB.
+    fn cuenta_prd(&self, largo: u32) -> u32 {
+        largo & 0xffff
+    }
 }
 
 pub struct Sff<C: Canal> {
@@ -205,8 +209,7 @@ impl<C: Canal> Sff<C> {
         for (i, t) in partes.iter().enumerate().take(512) {
             tabla.escribir::<u32>(i * 8, t.bus as u32);
             let fin = if i == ultima { 0x8000_0000 } else { 0 };
-            // 0 quiere decir 64 KiB.
-            tabla.escribir::<u32>(i * 8 + 4, t.largo as u32 & 0xffff | fin);
+            tabla.escribir::<u32>(i * 8 + 4, self.canal.cuenta_prd(t.largo as u32) | fin);
         }
         dma::publicar();
         Ok(tabla.bus() as u32)
