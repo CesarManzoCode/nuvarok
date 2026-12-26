@@ -49,6 +49,14 @@ pub trait Bus {
     fn escribir32(&self, r: u16, v: u32);
     /// Escribe un bloque de la página de firmware desde `r`.
     fn escribir_bloque(&self, r: u16, datos: &[u8]) -> Result<(), Fallo>;
+    /// Los registros propios de la interfaz SDIO (no los del MAC).
+    fn leer_local8(&self, r: u16) -> u8 {
+        let _ = r;
+        0
+    }
+    fn escribir_local8(&self, r: u16, v: u8) {
+        let _ = (r, v);
+    }
     /// El primer fallo del transporte desde la última llamada.
     fn tomar_error(&self) -> Option<Fallo>;
     fn ausente(&self) -> bool;

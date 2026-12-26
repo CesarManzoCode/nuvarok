@@ -14,7 +14,7 @@ pub(crate) const LARGO: usize = 512;
 /// La firma de los primeros dos bytes del mapa.
 const FIRMA: u16 = 0x8129;
 
-fn byte(bus: &dyn Bus, donde: u16) -> Result<u8, Fallo> {
+pub(crate) fn byte(bus: &dyn Bus, donde: u16) -> Result<u8, Fallo> {
     bus.escribir8(r::EFUSE_CTRL + 1, donde as u8);
     let v = bus.leer8(r::EFUSE_CTRL + 2);
     bus.escribir8(r::EFUSE_CTRL + 2, (v & 0xfc) | ((donde >> 8) as u8 & 0x03));
