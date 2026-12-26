@@ -100,6 +100,24 @@ impl Globo {
         Some(b)
     }
 
+    /// Devuelve al huésped los bloques que caen enteros en las `paginas` desde
+    /// `primero`, para el anfitrión que dice cuáles quiere de vuelta. Los que solo
+    /// caen en parte siguen prestados. Devuelve cuántas páginas volvieron.
+    pub fn sacar_en(&mut self, primero: u64, paginas: u64) -> usize {
+        let fin = primero.saturating_add(paginas);
+        let mut vueltas = 0;
+        self.bloques.retain(|b| {
+            let desde = b.direccion_fisica() / PAGINA;
+            let entero = desde >= primero && desde + b.paginas() as u64 <= fin;
+            if entero {
+                vueltas += b.paginas();
+            }
+            !entero
+        });
+        self.paginas = self.paginas.saturating_sub(vueltas);
+        vueltas
+    }
+
     /// Todo vuelve al huésped, sin avisar: solo cuando el anfitrión ya olvidó el
     /// globo (aparato reiniciado).
     pub fn vaciar(&mut self) {

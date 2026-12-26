@@ -1,5 +1,6 @@
 //! Un canal del VMBus de Hyper-V.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use biblioteca::Memoria;
@@ -62,5 +63,11 @@ pub trait CanalVmbus: Send {
     fn pedir_tramo_mmio(&mut self, bytes: usize) -> Result<TramoMmio, Fallo> {
         let _ = bytes;
         Err(Fallo::no_soportado("este canal de VMBus no reparte direcciones para aparatos"))
+    }
+    /// El subcanal `indice` (desde 1) de este canal, una vez que el aparato pidió
+    /// al anfitrión que los ofrezca. Se maneja como un canal más.
+    fn subcanal(&mut self, indice: u16) -> Result<Box<dyn CanalVmbus>, Fallo> {
+        let _ = indice;
+        Err(Fallo::no_soportado("este canal de VMBus no tiene subcanales"))
     }
 }

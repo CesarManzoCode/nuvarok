@@ -12,7 +12,7 @@ zonas_protegidas: []
 # comun-globo
 
 ## Qué hace y qué promete
-La memoria que un huésped presta a su anfitrión, común a los globos de cada uno. `Globo::{nuevo, paginas, disponibles, reservar, guardar, sacar, vaciar}` y `Bloque::{paginas, marcos, direccion_fisica}`.
+La memoria que un huésped presta a su anfitrión, común a los globos de cada uno. `Globo::{nuevo, paginas, disponibles, reservar, guardar, sacar, sacar_en, vaciar}` y `Bloque::{paginas, marcos, direccion_fisica}`.
 
 - Las páginas son del dominio sin traducción: la dirección de bus es la física.
 - Nunca deja libre menos de 256 MiB o 1/16 de la memoria (lo mayor).
