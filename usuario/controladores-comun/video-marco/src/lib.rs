@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod dispi;
+pub mod i2c;
 pub mod memoria;
 pub mod puertos;
 
