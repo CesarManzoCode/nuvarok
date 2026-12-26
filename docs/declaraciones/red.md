@@ -105,7 +105,7 @@ le vuelve a preguntar cada 5 segundos.
 ### Interfaces
 Cada interfaz tiene `id` (número que no se reutiliza), nombre, tipo, MAC, MTU,
 estado del enlace (hay, velocidad, dúplex), configuración IP, estado DHCP,
-contadores y un diario. Tres tipos (`protocolo::tipo_interfaz`):
+contadores y un diario. Cuatro tipos (`protocolo::tipo_interfaz`):
 - **Bucle local** (3): `lo`, siempre presente, la crea el servicio al arrancar
   (ver «Bucle local»).
 - **Integrada** (1): una Ethernet de la máquina, con su módulo; `InfoInterfaz` dice cuál, sin `ctl-red-`.
@@ -115,6 +115,10 @@ contadores y un diario. Tres tipos (`protocolo::tipo_interfaz`):
   manejador RNDIS del teléfono Samsung (04e8:6864), que vive en
   `usuario/usb` (clase `rndis`, declaración [usb](usb.md)) y registra su
   interfaz con el nombre `rndis`, y sirve para cualquier otro medio.
+- **Ofrecida** (4): la maneja otro servicio (el [wifi](wifi.md); sirve igual para
+  Bluetooth PAN, módems y máquinas virtuales) y sus tramas pasan por anillos en
+  memoria compartida (`OFRECER`, ver «Interfaz ofrecida por otro servicio»). `red` no
+  sabe de qué medio se trata.
 
 Hasta que el medio informa el enlace, la interfaz cuenta como sin enlace y no
 se envía nada por ella. La máquina de César no tiene cable en la Ethernet: el
@@ -157,6 +161,32 @@ interfaz como en cualquier proveedor. Si el celular se desconecta o se apaga la
 conexión compartida y vuelve, la interfaz es nueva (otro número) y el DHCP
 empieza solo al subir el enlace. Con la Ethernet sin enlace, la ruta por omisión
 es la de esta interfaz. `red` no sabe nada de RNDIS ni de USB.
+
+### Interfaz ofrecida por otro servicio (`ofrecida.rs`)
+Un solo mecanismo para cualquier medio que no maneje `red`. `OFRECER` lleva
+`CuerpoOfrecer` (MAC, MTU de 576 a 9000, métrica, casillas, nombre, controlador y chip)
+y devuelve dos manijas: la memoria de los anillos, que crea `red` (así el proveedor no
+puede entregarle una que se encoja o que no se pueda leer), y un extremo de un par de
+eventos. Un anillo en cada sentido, de 256 casillas si no se pide otra cantidad (potencia
+de dos, hasta 4096); cada casilla lleva una trama Ethernet completa sin CRC.
+- Solo se avisa (`USUARIO_0` en el extremo del otro) cuando el otro lado dijo que se iba
+  a dormir: con tráfico continuo no hay ninguna llamada al núcleo por trama.
+- Sin lugar, la trama no entra y quien la ponía lo sabe (`COLA_LLENA` en `red`,
+  `FalloAnillo::Lleno` en el proveedor).
+- El proveedor escribe en la misma memoria el enlace, la velocidad, el dúplex, la MAC y
+  sus contadores de errores y pérdidas; cambiar la MAC hace caer y volver el enlace en la
+  pila.
+- Se quita cuando el proveedor suelta su extremo (o su proceso termina); si termina `red`,
+  el proveedor ve `PAR_CERRADO` y la vuelve a ofrecer cuando pueda.
+- Lo que se lee de la memoria compartida se comprueba y se copia antes de mirarlo; con
+  índices o largos imposibles, `red` lo dice y quita la interfaz.
+
+El proveedor se escribe con `Cliente::ofrecer(&Oferta)` → `InterfazOfrecida`: `eventos`
+(para su puerto, por nivel, con `ofrecida::AVISO | PAR_CERRADO`), `entregar`, `sacar`,
+`informar_enlace`, `cambiar_mac`, `contar`, `cerrada`.
+
+`Cliente::atender_canal(&canal)` pide que `red` atienda como conexión un extremo que ya
+está en uso del otro lado: así se une con `red` un proveedor que arrancó antes que ella.
 
 ### Protocolo del servicio (`red::protocolo`)
 Por un canal, con `CanalLlamar` (la biblioteca pone el identificador de
@@ -214,6 +244,7 @@ como `ErrorRed`.
 | `ABRIR_UDP_EN` (37) | `interfaz` + `CuerpoLigarUdp` (dirección, puerto y familia; `UDP_REUSAR`) | como `ABRIR_UDP_IP`, ligado a esa dirección |
 | `GRUPO_UDP` (38) | `socket`, `interfaz`, `valor` 1 entra o 0 sale + `DireccionSocket` del grupo | vacía; entrar dos veces da `YaExiste`, salir sin estar `NoEncontrado` |
 | `VECINOS` (39) | — | `EntradaVecino` (32 bytes) por vecino ARP o NDP: dirección, MAC, interfaz y estado |
+| `OFRECER` (40) | `CuerpoOfrecer` (80 bytes) | `a` = id de la interfaz, `b` = casillas; la memoria de los anillos y un extremo del par de eventos (movidos) |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
@@ -822,7 +853,8 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
   cola y entonces se descartan y se cuentan; ninguna espera por ella.
 - **Lo que falta.** La pila no usa lo que un módulo anuncie en sus `Capacidades`
   (sumas, segmentación, VLAN, varias colas, filtros, MTU mayor, despertar por red):
-  toda trama sale simple y con 1500 bytes.
+  toda trama sale simple y con 1500 bytes. Las interfaces ofrecidas tampoco llevan sumas
+  ni segmentación: cada casilla es una trama terminada.
 - **Suscriptor lento.** Si su canal se llena, deja de estar suscrito sin
   aviso; tiene que volver a suscribirse y leer las interfaces.
 

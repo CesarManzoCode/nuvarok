@@ -330,7 +330,7 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `almacenamiento`, `bluetooth`, `plataforma`, `red`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+- Tienen trait `almacenamiento`, `bluetooth`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
   familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
   `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.

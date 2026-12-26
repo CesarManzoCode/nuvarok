@@ -22,7 +22,7 @@
 #   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
-#                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, BLUETOOTH.ELF, RED.ELF, ARCHIVOS.ELF, USUARIOS.ELF, USB.ELF,
+#                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, BLUETOOTH.ELF, RED.ELF, WIFI.ELF, ARCHIVOS.ELF, USUARIOS.ELF, USB.ELF,
 #                             ANFITRION.ELF, CATALOGO.ELF, DEPURACION-RED.ELF, CAPAS.ELF,
 #                             RESPALDO.ELF, HORA.ELF y VIDEO.ELF, lo propio
 #                             del sistema: CONFIGURACION.ELF, ANCLA.ELF,
@@ -98,7 +98,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p bluetooth -p red -p archivos -p usuarios -p usb -p anfitrion -p buses -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p bluetooth -p red -p wifi -p archivos -p usuarios -p usb -p anfitrion -p buses -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -462,7 +462,7 @@ for f in ext4 ext3 ext4j ext4l ext4f ext4x diario; do
     poner "$ext_dir/$f.img" "/NUVAROK/PRUEBAS/${f^^}.IMG"
 done
 poner "$btrfs_dir/btrfs.img" /NUVAROK/PRUEBAS/BTRFS.IMG
-for p in politica-energia administrador disco hibernar sonido bluetooth red archivos usuarios usb anfitrion \
+for p in politica-energia administrador disco hibernar sonido bluetooth red wifi archivos usuarios usb anfitrion \
     buses catalogo depuracion-red capas respaldo configuracion ancla sistema interprete instalador \
     escritorio aplicaciones linux distribuciones hora video; do
     poner "$usuario/$p" "/NUVAROK/PROGRAMAS/${p^^}.ELF"

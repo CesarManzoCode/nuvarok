@@ -39,6 +39,7 @@ dependencies = [
  "sonido",
  "usb",
  "video",
+ "wifi",
 ]
 
 [[package]]
@@ -943,6 +944,7 @@ dependencies = [
  "usuarios",
  "video",
  "volumenes",
+ "wifi",
 ]
 
 [[package]]
@@ -1153,6 +1155,7 @@ dependencies = [
  "usb",
  "usuarios",
  "video",
+ "wifi",
 ]
 
 [[package]]
@@ -1251,6 +1254,41 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "wifi"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "archivos",
+ "biblioteca",
+ "comun",
+ "controlador",
+ "cripto",
+ "entorno",
+ "paquetes",
+ "red",
+ "wifi-80211",
+ "wifi-seguridad",
+]
+
+[[package]]
+name = "wifi-80211"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+ "wifi-seguridad",
+]
+
+[[package]]
+name = "wifi-seguridad"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "paquetes",
 ]
 
 [[package]]

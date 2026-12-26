@@ -523,9 +523,9 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Anclaje de Android y de iPhone
   - [ ] Módems 4G y 5G
 - [ ] 34. Wifi
-  - [ ] Pila 802.11
-  - [ ] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X
-  - [ ] Punto de acceso y monitor
+  - [~] Pila 802.11 y servicio; faltan WPS, Wi-Fi Direct y Passpoint ([wifi](docs/declaraciones/wifi.md), [wifi-80211](docs/declaraciones/wifi-80211.md))
+  - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
+  - [~] Punto de acceso y monitor; falta DHCP y NAT del punto ([wifi](docs/declaraciones/wifi.md))
   - [ ] Intel
   - [ ] Realtek PCIe
   - [ ] Realtek USB

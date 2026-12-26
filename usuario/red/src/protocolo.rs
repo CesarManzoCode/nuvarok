@@ -235,6 +235,11 @@ pub mod operacion {
     pub const GRUPO_UDP: u32 = 38;
     /// Respuesta: `cantidad` × `EntradaVecino` (ARP y vecinos de IPv6).
     pub const VECINOS: u32 = 39;
+    /// Cuerpo `CuerpoOfrecer`: una interfaz que maneja quien llama, con sus tramas
+    /// por anillos en memoria compartida (módulo `ofrecida`). Respuesta: `a` = id de
+    /// la interfaz, `b` = casillas de cada anillo; dos manijas (movidas): la memoria
+    /// y el extremo del proveedor del par de eventos.
+    pub const OFRECER: u32 = 40;
 }
 
 /// En `CabeceraDatagramaIp::valor` al enviar: los 8 bits bajos son el límite de
@@ -363,6 +368,9 @@ pub mod tipo_interfaz {
     /// El bucle local (`lo`, 127.0.0.0/8): lo que se envía a una dirección
     /// propia vuelve a la pila sin pasar por ningún aparato.
     pub const BUCLE: u32 = 3;
+    /// La maneja otro servicio (wifi, Bluetooth, módem, máquina virtual), con sus
+    /// tramas por anillos en memoria compartida.
+    pub const OFRECIDA: u32 = 4;
 }
 
 /// Cómo tiene su dirección la interfaz (`InfoInterfaz::configuracion`).
@@ -591,6 +599,24 @@ pub struct CuerpoRegistrar {
     /// Nombre de la interfaz, terminado en 0 o lleno. Si ya existe uno igual,
     /// el servicio le agrega un número.
     pub nombre: [u8; LARGO_NOMBRE],
+}
+
+/// Cuerpo de `OFRECER`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CuerpoOfrecer {
+    pub mac: Mac,
+    /// De 576 a 9000.
+    pub mtu: u16,
+    /// La métrica de sus rutas mientras no se le fije otra (0 = 200).
+    pub metrica: u32,
+    /// Tramas que caben en cada anillo: potencia de dos de 16 a 4096 (0 = 256).
+    pub casillas: u32,
+    /// Como en `CuerpoRegistrar`.
+    pub nombre: [u8; LARGO_NOMBRE],
+    /// Lo que dirán `InfoInterfaz::controlador` y `chip`.
+    pub controlador: [u8; 16],
+    pub chip: [u8; 32],
 }
 
 /// Cuerpo de `ENVIAR_UDP`; sigue la carga.
@@ -1180,6 +1206,7 @@ const _: () = {
     assert!(size_of::<CuerpoSecreto6>() == 16);
     assert!(size_of::<CuerpoLigarUdp>() == 32);
     assert!(size_of::<EntradaVecino>() == 32);
+    assert!(size_of::<CuerpoOfrecer>() == 80);
 };
 
 // SEGURIDAD: todos son `repr(C)`, solo tienen enteros y arreglos de enteros,
@@ -1188,6 +1215,7 @@ const _: () = {
 unsafe impl Plano for Peticion {}
 unsafe impl Plano for Respuesta {}
 unsafe impl Plano for CuerpoRegistrar {}
+unsafe impl Plano for CuerpoOfrecer {}
 unsafe impl Plano for CuerpoEnviar {}
 unsafe impl Plano for CuerpoPing {}
 unsafe impl Plano for CuerpoFijar {}
