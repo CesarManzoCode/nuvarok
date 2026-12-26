@@ -185,6 +185,9 @@ El proveedor se escribe con `Cliente::ofrecer(&Oferta)` → `InterfazOfrecida`: 
 (para su puerto, por nivel, con `ofrecida::AVISO | PAR_CERRADO`), `entregar`, `sacar`,
 `informar_enlace`, `cambiar_mac`, `contar`, `cerrada`.
 
+`Cliente::atender_canal(&canal)` pide que `red` atienda como conexión un extremo que ya
+está en uso del otro lado: así se une con `red` un proveedor que arrancó antes que ella.
+
 ### Protocolo del servicio (`red::protocolo`)
 Por un canal, con `CanalLlamar` (la biblioteca pone el identificador de
 transacción). Cada petición empieza con `Peticion` (16 bytes: `operacion`,

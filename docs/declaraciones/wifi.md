@@ -1,0 +1,135 @@
+---
+id: wifi
+tipo: declaracion
+capa: pieza
+codigo: usuario/wifi, usuario/controlador/src/familias/wifi.rs
+depende_de: [comun, biblioteca, administrador, archivos, controlador, cripto, entorno, paquetes, red, wifi-80211, wifi-seguridad]
+decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-041, D-061]
+errores: [E-314]
+zonas_protegidas:
+  - ruta: usuario/wifi/src/conexion.rs
+    huella: ""
+    motivo: "Qué punto se acepta, con qué seguridad y en qué momento pasan los datos. Aflojar una comprobación deja entrar a una red falsa o manda en claro lo que debía ir cifrado."
+  - ruta: usuario/wifi/src/llavero.rs
+    huella: ""
+    motivo: "Qué se cifra, quién lo cifra y qué se descarta. Un número de paquete repetido con la misma clave rompe CCMP y GCMP."
+  - ruta: usuario/wifi/src/guardadas.rs
+    huella: ""
+    motivo: "Guarda las contraseñas de las redes. Cambiar el formato sin leer el anterior las pierde."
+  - ruta: usuario/wifi/src/propio.rs
+    huella: ""
+    motivo: "No emite en un canal con radares sin haberlo oído, y lo deja si aparece uno: es obligación legal en cada país."
+---
+
+# wifi
+
+Servicio (`wifi.elf`) que maneja las tarjetas Wi-Fi ([D-041](../decisiones/D-041.md)).
+Fuentes en [I-071](../investigacion/externa/I-071.md) (802.11) e
+[I-072](../investigacion/externa/I-072.md) (seguridad). Escrito el 2026-12-26; **sin
+compilar ni probar en la máquina real**, y aún sin ningún módulo de tarjeta.
+
+## Qué hace y qué promete
+
+### Partes
+| Parte | Qué es |
+|---|---|
+| `familias/wifi.rs` | Familia `wifi`: el trait `ControladorWifi` de los módulos. |
+| [wifi-80211](wifi-80211.md) | Tramas, canales, regiones, agregación, tasas, punto de acceso. Sin hardware. |
+| [wifi-seguridad](wifi-seguridad.md) | WPA, WPA2, WPA3, OWE, 802.1X, FT y cifrado por software. Sin hardware. |
+| `wifi/src/servicio.rs` | Tarjetas (`controlador::gestor`), clientes, interfaces en [red](red.md) y energía. Un solo hilo. |
+| `radio`, `buscar`, `conexion`, `estancia`, `propio`, `datos`, `llavero`, `vista` | Una tarjeta. |
+| `guardadas` | Las redes guardadas. |
+| `protocolo` y `cliente` | Lo que usan los demás programas. |
+
+### Promesas
+- Corre aunque no haya tarjeta, administrador, catálogo ni `red`: lo que no puede lo dice.
+- Cada tarjeta es una interfaz ofrecida a `red`; DHCP y rutas son de `red`. El punto
+  propio es otra interfaz.
+- Con una red guardada automática se conecta sola, y vuelve a intentarlo si se cae.
+  `DESCONECTAR` la detiene hasta que se pida o se reinicie.
+- Se muda a otro punto de la misma red si el actual se oye a menos de -70 dBm y el otro
+  gana por 8 dB, no más de una vez cada 30 s.
+- El fallo de una conexión queda completo en `Estado::fallo` y en la red guardada.
+- En una red de empresa sin raíces ni huella no se conecta: dice la huella que mostró el
+  servidor para que la persona decida.
+- Las contraseñas no salen: `guardadas()` no las devuelve.
+- Las redes se guardan en `/sistema/wifi`: `redes`, cifrado con ChaCha20-Poly1305, y su
+  clave aparte en `llave`, que solo lee el dueño. Sin almacén, quedan en memoria.
+
+### Cómo se arranca
+`inicio` le da los canales `wifi` (su primer cliente), `administrador`, `catalogo` y `red`.
+Corre dentro del [anfitrion](anfitrion.md) si la tarjeta comparte grupo de aislamiento con
+otro manejador. [sistema](sistema.md) recibe una conexión (`recibe::WIFI`) y le da el
+almacén cuando el disco está montado.
+
+### Cómo se usa desde el escritorio, la consola o la configuración
+La interfaz de usuario no está escrita. Quien la haga:
+1. Abre una conexión desde `sistema` con `base.wifi.conectar_canal()` y se la pasa al
+   programa, como `VIDEO` en `lanzar_escritorio` (`sistema/src/estado.rs`), con un nombre
+   nuevo en `entorno::sesion`. En el otro lado: `wifi::Cliente::nuevo(canal)`.
+2. Se suscribe (`suscribir()`) y espera en `Suscripcion::canal()`; cada `Aviso` dice qué
+   cambió (`TARJETA`, `REDES`, `ESTADO`, `SENAL`, `GUARDADAS`, `PUNTO`) y se vuelve a pedir.
+3. Lista: `tarjetas()`, `buscar(id)` y, al llegar `REDES`, `redes(id)` (una por nombre y
+   clase, la mejor primero).
+4. Conectar: `conectar(id, &perfil, guardar)` o `conectar_guardada(id, guardada)`. Contestan
+   al empezar; el resultado llega con `ESTADO` y se lee con `estado(id)` (`fase`, `fallo`).
+   Según `Clase`: nada, `contrasena` o `empresa`.
+5. Guardadas: `guardadas()`, `guardar()` (con el secreto vacío conserva el que había),
+   `olvidar()`, `prioridad()`.
+6. Lo demás: `encender`, `punto`/`quitar_punto`/`estaciones`/`expulsar`, `monitor`, `pais`,
+   `ahorro` y `detalle` (texto completo para diagnosticar).
+
+Toda conexión puede todo, salvo dar el almacén, que es solo de la de arranque y de las
+abiertas desde ella.
+
+### Cómo se escribe un módulo
+Familia `wifi`, `Box<dyn ControladorWifi>`, por PCIe, USB o SDIO. La cabecera de
+`familias/wifi.rs` dice lo mínimo de cada reparto y el orden de las llamadas.
+- **`Reparto::Equipo`**: el servicio arma las tramas 802.11. Lo que el firmware haga por su
+  cuenta se anuncia en `descarga` y el servicio deja de hacerlo; lo que el chip sabe, en
+  `Capacidades::sabe`. Anunciar algo que no hace deja la conexión muda.
+- **`Reparto::Firmware`**: el servicio dice a qué red conectarse y las tramas cruzan como
+  Ethernet.
+- Lo no implementado conserva la respuesta del trait (`NoSoportado`) y el servicio usa su
+  otro camino: busca cambiando de canal, cifra él, no agrega.
+- Ninguna función espera al aire: lo que tarda contesta con un `Evento` desde `atender`.
+- Los contextos de canal los numera el servicio. El 15 es el del punto propio y puede
+  llevar el mismo canal que otro: un chip de un solo canal lo acepta si coinciden.
+- Si el firmware se cae, el módulo lo rearranca y avisa `Evento::Rearrancado`; el servicio
+  vuelve a poner todo.
+- `poner_clave` contesta `UsoClave`: quién pone la cabecera, el MIC y la gestión.
+
+## Se toca libremente
+Textos, plazos de búsqueda y los umbrales de mudanza.
+
+## No tocar sin revisar
+Las zonas protegidas de arriba, por su motivo. El trait entra en la huella de los módulos:
+cambiarlo los reconstruye todos.
+
+## Dónde tener más cuidado
+- Un solo hilo atiende todas las tarjetas: nada puede bloquearlo. El túnel TLS de 802.1X
+  corre en un hilo aparte.
+- Todo lo que llega del aire es ajeno: se lee con largos comprobados.
+- `BASE_APARTE` (`entorno::servidor`) separa las claves del gestor de las del servidor.
+- Al volver a dar el almacén se renumeran las redes guardadas en uso.
+
+## Lo que falta
+- **Módulos**: ninguno todavía. Sin ellos la tarjeta no aparece en `tarjetas()` o aparece
+  con su `fallo`.
+- **Interfaz de usuario**: escritorio, consola y configuración.
+- **WPS, Wi-Fi Direct (P2P) y Passpoint**: no hay operación para pedirlos.
+- **FT**: solo por el aire, no a través del punto actual (sobre el DS).
+- **Punto propio**: sin DHCP ni traducción de direcciones (tampoco los tiene `red`), así que
+  las estaciones necesitan dirección a mano; sin OWE (sin contraseña queda abierto), sin
+  baliza protegida, sin TWT, sin 802.11k/v/r y con un solo enlace.
+- **Canales**: 80+80 MHz, solo como estación y si el chip lo anuncia; el punto propio no lo
+  ofrece y un chip que no lo tenga usa 80.
+- **Agregación**: ventana de 1024 de 802.11be (queda en 512) y A-MSDU de más de 1500 bytes de datos.
+- **Búsqueda por software**: usa la dirección de la tarjeta, no una al azar.
+- **Medidas 802.11k**: solo la de balizas, con lo ya oído, y la del enlace; las demás se niegan.
+- **Despertar al equipo por Wi-Fi**: está en el trait (`despertar_con`); nadie lo pide.
+
+## Pruebas
+La sección `wifi` de [inicio](inicio.md): lanza el servicio, lista las tarjetas, guarda y
+olvida una red, comprueba que se rechaza un perfil inválido y, si hay tarjeta, muestra las
+redes a la vista. No se conecta a ninguna.
