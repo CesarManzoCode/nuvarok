@@ -102,6 +102,7 @@ pub struct Ath9 {
     /// La potencia que quedó puesta, en medios dBm.
     pub potencia_puesta: u8,
     pub(crate) imr: u32,
+    pub(crate) colas: mac::Colas,
     pub(crate) calibracion: calib::Estado,
     pub ani: ani::Estado,
     pub notas: Vec<String>,
@@ -151,6 +152,7 @@ impl Ath9 {
             limite_potencia: 63,
             potencia_puesta: 0,
             imr: 0,
+            colas: mac::Colas::default(),
             calibracion: calib::Estado::default(),
             ani: ani::Estado::default(),
             notas: Vec::new(),
