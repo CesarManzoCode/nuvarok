@@ -284,6 +284,10 @@ impl Dominio {
             }
         };
         let x = self.topo.enr_mut(e)?;
+        if x.uuid != [0; 16] {
+            // Ya lo dijo el firmware del chip.
+            return Ok(());
+        }
         let palabras = palabras.unwrap_or([x.uid as u32, (x.uid >> 32) as u32, u32::MAX, u32::MAX]);
         for (b, p) in x.uuid.chunks_exact_mut(4).zip(palabras) {
             b.copy_from_slice(&p.to_le_bytes());

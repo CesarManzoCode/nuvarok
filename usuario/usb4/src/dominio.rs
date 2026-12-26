@@ -38,6 +38,11 @@ pub enum Novedad {
     /// Hay otro equipo conectado y se sabe quién es.
     EquipoConectado { uuid: [u8; 16], nombre: String },
     EquipoDesconectado { uuid: [u8; 16] },
+    /// Se puede hacer red con otro equipo: falta quien la use.
+    RedAparece { equipo: u32, mac: [u8; 6], nombre: String },
+    /// El enlace de esa red, en Mbit/s; 0 es sin enlace.
+    RedEnlace { equipo: u32, mbits: u32 },
+    RedDesaparece { equipo: u32 },
     /// Cambió el ancho de un enlace o lo que se repartió.
     Enlace { titulo: String, detalle: String },
     /// Hay una llave nueva que guardar.

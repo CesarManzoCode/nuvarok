@@ -137,10 +137,15 @@ pub mod ad {
 /// Capacidad de carril.
 pub mod carril {
     pub const CS_0: u32 = 0;
+    /// Velocidad y ancho que admite.
+    pub const CS_0_VELOCIDAD: u32 = 0xF << 16;
+    pub const CS_0_ANCHO: u32 = 0x3F << 20;
     pub const CS_0_CL0S: u32 = 1 << 26;
     pub const CS_0_CL1: u32 = 1 << 27;
     pub const CS_0_CL2: u32 = 1 << 28;
     pub const CS_1: u32 = 1;
+    /// Velocidad y ancho que se le piden.
+    pub const CS_1_VELOCIDAD: u32 = 0xF;
     pub const CS_1_ANCHO: u32 = 0b11 << 4;
     pub const CS_1_ANCHO_UNO: u32 = 0b01 << 4;
     pub const CS_1_ANCHO_DOS: u32 = 0b11 << 4;

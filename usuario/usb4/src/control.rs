@@ -106,7 +106,12 @@ impl Paquete {
 
     /// La ruta del encabezado, sin el bit que marca las respuestas.
     pub fn ruta(&self) -> u64 {
-        u64::from(self.palabra(0) & 0x003F_FFFF) << 32 | u64::from(self.palabra(1))
+        self.ruta_en(0)
+    }
+
+    /// Una ruta en medio de un paquete: palabra alta y palabra baja.
+    pub fn ruta_en(&self, n: usize) -> u64 {
+        u64::from(self.palabra(n) & 0x003F_FFFF) << 32 | u64::from(self.palabra(n + 1))
     }
 }
 
