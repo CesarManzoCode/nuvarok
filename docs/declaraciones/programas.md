@@ -172,7 +172,7 @@ Las memorias tienen el tamaño en páginas enteras; los bytes de más son cero.
 Los bytes se arman campo por campo en little endian; una comprobación al
 compilar detiene la construcción si cambian el tamaño o los desplazamientos
 de `MensajeInicial` o `ManijaInicial`, o si el mensaje más grande posible (8
-manijas fijas y 56 archivos) no cabe en un mensaje de canal.
+manijas fijas y 120 archivos) no cabe en un mensaje de canal.
 
 ### Arranque del hilo
 `Hilo::iniciar_primero(entrada, tope de la pila, rdi = manija del canal

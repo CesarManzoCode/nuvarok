@@ -88,6 +88,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "bluetooth"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "archivos",
+ "biblioteca",
+ "bluetooth-pila",
+ "comun",
+ "controlador",
+ "cripto",
+]
+
+[[package]]
+name = "bluetooth-pila"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+ "cripto",
+]
+
+[[package]]
+name = "bluetooth-transporte"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "btrfs"
 version = "0.1.0"
 dependencies = [
@@ -223,6 +252,15 @@ dependencies = [
  "biblioteca",
  "controlador",
  "nvme",
+]
+
+[[package]]
+name = "ctl-bluetooth-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "bluetooth-transporte",
+ "controlador",
 ]
 
 [[package]]
@@ -779,6 +817,7 @@ dependencies = [
  "aplicaciones",
  "archivos",
  "biblioteca",
+ "bluetooth",
  "btrfs",
  "capas",
  "cifrado",
@@ -1005,6 +1044,7 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
  "comun",
  "dibujo",
  "disco",

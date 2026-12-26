@@ -27,6 +27,7 @@ video = { path = "../video" }
 red = { path = "../red" }
 hora = { path = "../hora" }
 sonido = { path = "../sonido" }
+bluetooth = { path = "../bluetooth" }
 politica-energia = { path = "../politica-energia" }
 disco = { path = "../disco" }
 dibujo = { path = "../dibujo" }

@@ -535,14 +535,14 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Broadcom
   - [ ] Conectar, guardar y olvidar desde configuración, consola y escritorio
 - [ ] 35. Bluetooth
-  - [ ] Transportes USB, UART y PCIe
+  - [~] Transportes USB, UART y SDIO; falta PCIe ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))
   - [ ] Firmware Intel
   - [ ] Firmware Realtek
   - [ ] Firmware MediaTek
   - [ ] Firmware Qualcomm
   - [ ] Firmware Broadcom
-  - [ ] L2CAP, SDP y SMP
-  - [ ] GATT
+  - [~] L2CAP, SDP y SMP, con RFCOMM; faltan EATT y OOB ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md), [bluetooth](docs/declaraciones/bluetooth.md))
+  - [~] GATT; falta la caché ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md))
   - [ ] HID
   - [ ] A2DP
   - [ ] HFP

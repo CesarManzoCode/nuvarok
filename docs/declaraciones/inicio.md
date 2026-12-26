@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, controlador, catalogo, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
+depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, controlador, catalogo, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo, bluetooth]
 decisiones: [D-029, D-035, D-038, D-045, D-056, D-059]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237, E-269]
 zonas_protegidas:
@@ -67,7 +67,7 @@ cuenta total**: cuántas bien, con fallo y no soportadas).
 **Entrada a Nuvarok (`entrar.rs`).** Tras las pruebas espera 15 segundos con el
 resumen a la vista; sin ellas no espera. Lanza [sistema](sistema.md) en un grupo propio, con conexiones a los
 servicios que quedaron corriendo (usb, video, red, un `hora.elf` nuevo, sonido,
-política de energía y disco **de solo lectura**), el disco de arranque (USB o interno),
+bluetooth, política de energía y disco **de solo lectura**), el disco de arranque (USB o interno),
 el recurso raíz y los programas del paquete. Lo que falte se dice y no lo
 impide; un fallo en las pruebas tampoco. Mientras `sistema` vive, `inicio` no
 escribe en la consola y conserva vivos los servicios. Si `sistema` termina, dice
@@ -600,6 +600,10 @@ por el código de salida del hijo.
   tono de un segundo en cada salida conectada y en cada HDMI/DP, hace sonar dos
   flujos a la vez mezclados y captura 0,3 s de una entrada midiendo sus niveles
   sin guardar nada. Detalle en la declaración [sonido](sonido.md).
+- `bluetooth`: después de los manejadores, lanza `bluetooth.elf` con su canal,
+  una conexión con el administrador, otra con el catálogo y el recurso de
+  energía, y no le pide nada: arranca aunque no haya adaptador. Su conexión pasa
+  a `sistema`. Detalle en la declaración [bluetooth](bluetooth.md).
 - `usb`: pide su canal a `manejadores` (programa propio `usb.elf`, o dentro del
   anfitrión: en la máquina de César ya corre desde la sección `disco`, porque
   comparte grupo de aislamiento con el SATA y la Ethernet). Su conexión con el
@@ -769,7 +773,7 @@ encender y cuando aparezca uno. Hoy ninguno es así y el hilo no se crea. **Falt
 `sistema` el canal de uno lanzado después de él: se queda en `Manejadores`.
 
 `sistema` no recibe los archivos de controladores ni los de las pruebas: un mensaje lleva
-64 manijas.
+128 manijas.
 
 ## Se toca libremente
 
