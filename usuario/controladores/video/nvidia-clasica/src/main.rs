@@ -8,6 +8,7 @@
 //! | `canal`, `motor`, `modo`, `supervisor` | los canales EVO y NVDisplay |
 //! | `sor`, `dp`, `conectores` | los codificadores, DisplayPort y los conectores |
 //! | `copias` | el canal de PFIFO y el motor de copia |
+//! | `energia` | temperatura, ventilador, relojes y arranque de la placa |
 //! | `vista` | lo que se ve: cambios de modo, puntero, color, sonido, brillo |
 //! | `controlador_video` | lo que ve el servicio |
 
@@ -26,6 +27,7 @@ mod conectores;
 mod controlador_video;
 mod copias;
 mod dp;
+mod energia;
 mod mem;
 mod modo;
 mod motor;

@@ -12,8 +12,8 @@ use biblioteca::interfaz::{CLON_REBANADA, FIJAR_CONTIGUO, InfoPantalla, Paquete,
 use controlador::familias::Comun;
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, Comprobacion, ControladorVideo, Cuando, Donde, Encendida,
-    EstadoConector, EstadoMemoria, Formato, Motor, Operacion2d, Parte, PedidoBufer, Que2d, Reanudacion, Suceso,
-    Zona2d, operaciones,
+    EstadoConector, EstadoMemoria, Formato, Medidas, Motor, Operacion2d, Parte, PedidoBufer, Perfil, Que2d,
+    Reanudacion, Suceso, Zona2d, operaciones,
 };
 use controlador::modulo::Diario;
 use controlador::pci::mmio::Registros;
@@ -22,10 +22,10 @@ use pantalla::edid::Edid;
 
 use crate::bios::Bios;
 use crate::bios::dcb::Dcb;
-use crate::bios::guiones;
 use crate::canal::Generacion;
 use crate::chip::{Chip, Familia};
 use crate::copias::{Copias, Extremo, Rectangulo};
+use crate::energia::{self, Guardia, Ventilador};
 use crate::mem::{self, Vram};
 use crate::modo::{Canales, PUNTERO_MAXIMO};
 use crate::motor::Recursos;
@@ -70,6 +70,8 @@ struct Nvidia {
     dominio: Option<DominioDma>,
     /// `None` si el chip no dio un motor de copia.
     copias: Option<Copias>,
+    ventilador: Option<Ventilador>,
+    guardia: Guardia,
     regs: Registros,
     chip: Chip,
     bios: Bios,
@@ -96,37 +98,6 @@ macro_rules! soporte {
     };
 }
 
-/// Si la placa todavía no corrió los guiones de arranque del VBIOS (una
-/// secundaria, o tras despertar).
-fn sin_arrancar(s: &mut Soporte<'_>) -> bool {
-    use guiones::Soporte as _;
-    if s.regs.leer32(0x02_240c) & 2 != 0 {
-        return false;
-    }
-    // Algunos VBIOS no marcan el bit: el VGA también lo dice.
-    let mut vga = |indice: u8| {
-        s.vga_escribir(0, 0x3d4, indice);
-        s.vga_leer(0, 0x3d5)
-    };
-    vga(0x00) == 0 && vga(0x1a) == 0
-}
-
-/// Corre los guiones de arranque si hace falta. Dice si lo hizo.
-fn arrancar(s: &mut Soporte<'_>) -> Result<bool, Fallo> {
-    if !sin_arrancar(s) {
-        return Ok(false);
-    }
-    if s.chip.familia >= Familia::Maxwell2 {
-        return Err(Fallo::no_soportado(
-            "poner en marcha esta placa: desde Maxwell 2 sus guiones de arranque los corre el PMU con un programa \
-             del VBIOS, y este módulo no lo carga",
-        ));
-    }
-    let (bios, dcb) = (s.bios, s.dcb);
-    guiones::arranque(s, bios, dcb).map_err(|f| f.en("guiones de arranque del VBIOS"))?;
-    Ok(true)
-}
-
 pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let Contexto { aparato, avisos: _avisos, mut diario, .. } = contexto;
     let pci = aparato.pci()?;
@@ -141,7 +112,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let mut avisos = Vec::new();
     {
         let mut s = Soporte { regs: &regs, chip: &chip, bios: &bios, dcb: &dcb, avisos: &mut avisos };
-        if arrancar(&mut s)? {
+        if energia::arrancar(&mut s)? {
             diario.anotar("la placa no estaba en marcha: se corrieron los guiones del VBIOS");
         }
     }
@@ -180,10 +151,13 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     for a in &avisos {
         diario.avisar(a.clone());
     }
+    let ventilador = Ventilador::de(&regs, &dcb);
     Ok(Box::new(Nvidia {
         _aparato: pci,
         dominio,
         copias,
+        ventilador,
+        guardia: Guardia::default(),
         regs,
         chip,
         bios,
@@ -384,6 +358,12 @@ impl Comun for Nvidia {
         lineas.push(format!("búferes: {}", self.bufers.len()));
         lineas.extend(self.vista.describir_estado(&self.regs));
         lineas.extend(self.copias.as_ref().map(|c| c.describir(&self.regs)));
+        if let Some(t) = energia::temperatura(&self.regs, &self.chip) {
+            lineas.push(format!("temperatura {} °C", t / 1000));
+        }
+        if let Some(c) = self.ventilador.and_then(|v| v.ciclo(&self.regs)) {
+            lineas.push(format!("ventilador al {c} %"));
+        }
         lineas.extend(self.avisos.iter().map(|a| format!("aviso: {a}")));
         lineas.join("\n")
     }
@@ -418,15 +398,16 @@ impl Comun for Nvidia {
         }
         let mut notas = Vec::new();
         let mut s = soporte!(self);
-        match arrancar(&mut s) {
+        match energia::arrancar(&mut s) {
             Ok(si) => {
                 if si {
-                    notas.push(String::from("guiones de arranque del VBIOS corridos de nuevo"));
+                    notas.push(String::from("la placa se puso en marcha de nuevo"));
                 }
             }
             Err(f) => notas.push(format!("FALLO al poner en marcha la placa: {}", f.texto)),
         }
         self.vista.reanudar(&mut s);
+        self.guardia.olvidar();
         self.dormido = false;
         // La VRAM se perdió con la energía: los búferes siguen, sin contenido.
         Ok(Reanudacion { retomado: true, perdidas: 0, notas })
@@ -702,8 +683,33 @@ impl ControladorVideo for Nvidia {
             self.perdido = true;
             return Vec::new();
         }
+        let aviso = self.guardia.mirar(&self.regs, &self.chip, self.ventilador);
         let mut s = soporte!(self);
-        self.vista.vigilar(&mut s).into_iter().map(Suceso::Aviso).collect()
+        let mut sucesos: Vec<Suceso> = self.vista.vigilar(&mut s).into_iter().map(Suceso::Aviso).collect();
+        sucesos.extend(aviso.map(Suceso::Aviso));
+        sucesos
+    }
+
+    fn medidas(&mut self) -> Medidas {
+        if self.comprobar_presente().is_err() {
+            return Medidas::default();
+        }
+        let gpu = |t| (String::from("GPU"), t);
+        let ventilador = |r| (String::from("ventilador"), r);
+        Medidas {
+            temperaturas: energia::temperatura(&self.regs, &self.chip).map(gpu).into_iter().collect(),
+            relojes: energia::relojes(&self.regs, &self.chip),
+            ventiladores: energia::revoluciones(&self.regs).map(ventilador).into_iter().collect(),
+            ..Medidas::default()
+        }
+    }
+
+    fn fijar_perfil(&mut self, _perfil: Perfil) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado(if self.chip.familia >= Familia::Maxwell2 {
+            "cambiar los relojes: desde Maxwell 2 solo puede el firmware firmado, que no lo ofrece"
+        } else {
+            "cambiar los relojes: hace falta reentrenar la memoria y este módulo no lo hace"
+        }))
     }
 
     fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
