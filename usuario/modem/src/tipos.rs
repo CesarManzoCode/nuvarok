@@ -369,3 +369,16 @@ pub enum Evento {
     Configuracion(u8),
     SmsNuevo,
 }
+
+/// Cómo viajan los datos por el aparato, cuando el protocolo lo tiene que acordar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormatoDatos {
+    /// Versión de QMAP: 0 sin multiplexar, 1 o 5.
+    pub qmap: u8,
+    /// Lo más que puede juntar el módem en una transferencia hacia el equipo.
+    pub max_descarga: u32,
+    pub max_datagramas: u32,
+    /// Tipo de enlace de QMI (2 USB, 3 PCIe) y su número de interfaz.
+    pub enlace: u32,
+    pub interfaz: u32,
+}

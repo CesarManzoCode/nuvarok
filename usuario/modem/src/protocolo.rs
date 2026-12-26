@@ -43,6 +43,10 @@ pub trait Protocolo: Send {
     fn bandas(&mut self) -> R<String> {
         Err(ErrorModem::no_soportado("informar las bandas con este protocolo"))
     }
+    /// Acuerda cómo viajan los datos (QMAP o IP desnuda). Devuelve lo que aceptó.
+    fn preparar_datos(&mut self, f: &FormatoDatos) -> R<FormatoDatos> {
+        Ok(FormatoDatos { qmap: 0, ..*f })
+    }
     /// Adjunta el servicio de paquetes y activa el contexto en `sesion`.
     fn conectar(&mut self, sesion: u8, apn: &Apn) -> R<ConfigIp>;
     fn desconectar(&mut self, sesion: u8) -> R<()>;

@@ -619,6 +619,18 @@ impl<C: Canal + Send> Mbim<C> {
         self.orden("QMI dentro de MBIM", &QMI, 1, true, qmux, PLAZO_LARGO_MS)
     }
 
+    /// Toma lo que ya esté en el canal, sin esperar.
+    pub fn sondear(&mut self) {
+        for _ in 0..32 {
+            match self.canal.recibir(0) {
+                Ok(Some(m)) => {
+                    let _ = self.tomar(&m);
+                }
+                _ => break,
+            }
+        }
+    }
+
     /// Las indicaciones QMI que hayan llegado.
     pub fn indicaciones_qmi(&mut self) -> Vec<Vec<u8>> {
         let mut r = Vec::new();
@@ -878,9 +890,7 @@ impl<C: Canal + Send> Protocolo for Mbim<C> {
                 Ok(())
             }
             Metodo::Intel { fabricante } => {
-                // Consultar, pedir el reto y contestarlo.
-                let r = self.consulta("bloqueo FCC", &INTEL_AUTENTICACION, 1)?;
-                let _ = r;
+                // Pedir el reto (un `set` sin respuesta) y contestarlo.
                 let pedir = Armador::new().u32(0).u32(0).terminar();
                 let r = self.orden("reto FCC", &INTEL_AUTENTICACION, 1, true, &pedir, PLAZO_MS)?;
                 let i = Info(&r);
@@ -898,15 +908,7 @@ impl<C: Canal + Send> Protocolo for Mbim<C> {
     }
 
     fn eventos(&mut self) -> Vec<Evento> {
-        // Lo que ya esté en el canal.
-        for _ in 0..32 {
-            match self.canal.recibir(0) {
-                Ok(Some(m)) => {
-                    let _ = self.tomar(&m);
-                }
-                _ => break,
-            }
-        }
+        self.sondear();
         let mut r = Vec::new();
         while let Some(a) = self.avisos.pop_front() {
             if a.servicio == CONEXION_BASICA {
