@@ -51,8 +51,8 @@ impl Cabeceras {
     }
 
     /// Deja la trama como la espera un chip que parte TCP: en la suma de TCP la
-    /// de la seudocabecera sin el largo y, en IPv4, el largo y la suma de IP en
-    /// cero. `false` si no es TCP.
+    /// de la seudocabecera sin el largo; en IPv4 la suma de IP en cero y en
+    /// IPv6 el largo de la carga en cero. `false` si no es TCP.
     pub fn preparar_segmentacion(&self, trama: &mut [u8]) -> bool {
         if self.protocolo != 6 || self.total > trama.len() {
             return false;
@@ -69,12 +69,10 @@ impl Cabeceras {
         if let Some(c) = trama.get_mut(en..en + 2) {
             c.copy_from_slice(&(suma as u16).to_be_bytes());
         }
-        if !self.ipv6 {
-            for d in [self.ip + 2, self.ip + 10] {
-                if let Some(c) = trama.get_mut(d..d + 2) {
-                    c.fill(0);
-                }
-            }
+        // IPv4 pierde la suma (el largo se queda); IPv6, el largo de la carga.
+        let en = self.ip + if self.ipv6 { 4 } else { 10 };
+        if let Some(c) = trama.get_mut(en..en + 2) {
+            c.fill(0);
         }
         true
     }
