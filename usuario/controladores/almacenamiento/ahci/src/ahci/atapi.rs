@@ -54,6 +54,27 @@ impl PuertoSata {
         Ok(())
     }
 
+    /// La PRDT de los primeros `largo` bytes de `tramos`.
+    pub(super) fn prd_de(&self, tramos: &[Tramo], largo: u64) -> Result<Vec<(u64, u32)>, Fallo> {
+        if largo % 2 != 0 || largo > u64::from(u32::MAX) {
+            return Err(Fallo::nuevo(format!("{}: {} bytes no sirven para una orden", self.nombre(), largo), Error::ArgumentoInvalido));
+        }
+        if !self.comp.s64a && tramos.iter().any(|t| t.bus.saturating_add(t.largo) > 1 << 32) {
+            return Err(Fallo::nuevo(format!("{}: el controlador no admite direcciones de 64 bits y el búfer está sobre 4 GiB", self.nombre()), Error::NoSoportado));
+        }
+        let (prd, cubierto) = Self::armar_prd(tramos, 0, largo);
+        if cubierto != largo {
+            return Err(Fallo::nuevo(format!("{}: los tramos cubren {} bytes de {}", self.nombre(), cubierto, largo), Error::ArgumentoInvalido));
+        }
+        Ok(prd)
+    }
+
+    /// `paquete` sobre memoria del servicio.
+    pub fn paquete_en(&mut self, cdb: &[u8], tramos: &[Tramo], largo: u64, escribir: bool, plazo_ms: u32) -> Result<Resultado, FalloOrden> {
+        let prd = self.prd_de(tramos, largo)?;
+        self.paquete(cdb, prd, escribir, plazo_ms)
+    }
+
     /// Los bytes que movió la orden de la ranura 0 (`PRDBC`).
     fn movidos(&self) -> u32 {
         // SEGURIDAD: la cabecera de la ranura 0 está en el mapeo propio, alineada a 4.
@@ -74,7 +95,7 @@ impl PuertoSata {
     }
 
     /// Manda `cdb` con los datos en `prd`. `Err` es que la unidad no contestó.
-    pub fn paquete(&mut self, cdb: &[u8], prd: Vec<(u64, u32)>, escribir: bool, plazo_ms: u32) -> Result<Resultado, FalloOrden> {
+    fn paquete(&mut self, cdb: &[u8], prd: Vec<(u64, u32)>, escribir: bool, plazo_ms: u32) -> Result<Resultado, FalloOrden> {
         let id = self.atapi().ok_or_else(|| FalloOrden::nuevo(ClaseFallo::Ausente, "no hay una unidad ATAPI en condiciones"))?;
         let (con_dma, dmadir, cabe) = (id.dma, id.dmadir, id.largo_cdb);
         if cdb.len() > cabe {

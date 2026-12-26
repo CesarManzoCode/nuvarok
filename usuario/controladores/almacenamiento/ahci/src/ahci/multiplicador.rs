@@ -147,6 +147,7 @@ impl PuertoSata {
         PuertoSata {
             comp: self.comp.clone(),
             numero: self.numero,
+            unidad: 0,
             tipo: tipo_disco::OTRO,
             motor: self.motor.clone(),
             id: None,

@@ -12,7 +12,7 @@ const LIMITE_SUELTA: Duracion = Duracion::desde_s(10);
 impl PuertoSata {
     /// Una orden suelta, una sola vez: si el disco la rechaza no se repite ni se
     /// reinicia el enlace. Sin datos, contesta con los registros que dejó.
-    pub fn suelta(&mut self, r: &RegistrosAta, extendida: bool, escribir: bool, prd: Vec<(u64, u32)>, limite: Duracion) -> Result<RegistrosAta, FalloOrden> {
+    fn suelta(&mut self, r: &RegistrosAta, extendida: bool, escribir: bool, prd: Vec<(u64, u32)>, limite: Duracion) -> Result<RegistrosAta, FalloOrden> {
         if self.motor.is_none() {
             return Err(FalloOrden::nuevo(ClaseFallo::Ausente, "el puerto no tiene memoria de DMA"));
         }
@@ -40,7 +40,16 @@ impl PuertoSata {
         Err(FalloOrden::nuevo(ClaseFallo::Aparato, detalle))
     }
 
-    fn detalle_id(&self) -> ata::mas::Detalle {
+    /// Una orden cruda sobre memoria del servicio.
+    pub fn cruda(&mut self, r: &RegistrosAta, extendida: bool, escribir: bool, tramos: &[Tramo], largo: u64, plazo_ms: u32) -> Result<RegistrosAta, FalloOrden> {
+        let prd = self.prd_de(tramos, largo)?;
+        let limite = if plazo_ms == 0 { LIMITE_VACIAR } else { Duracion::desde_ms(u64::from(plazo_ms)) };
+        // Nadie sabe qué hizo: por si dejó algo en la caché.
+        self.sucio |= escribir;
+        self.suelta(r, extendida, escribir, prd, limite)
+    }
+
+    pub fn detalle_id(&self) -> ata::mas::Detalle {
         ata::mas::detalle(&self.crudo)
     }
 

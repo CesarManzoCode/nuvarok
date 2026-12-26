@@ -35,7 +35,8 @@
 //! # Dormir
 //! `suspender` deja en el medio lo que la unidad tenga en su caché. Al hibernar,
 //! el servicio sigue escribiendo la imagen después de eso: antes de encolar con
-//! el controlador suspendido llama a `reanudar`, y vuelve a suspender al final.
+//! el controlador suspendido llama a `reanudar`, y vuelve a suspender cuando no
+//! queda nada en curso. Al que dice `atiende_suspendido` le encola directamente.
 //!
 //! Los que hacen falta para llegar al medio de arranque no pueden depender de un
 //! firmware que esté en él: piden el suyo con `Firmware::leer_ya`.
@@ -715,6 +716,12 @@ pub trait ControladorAlmacenamiento: Comun {
 
     /// Lo que pasó desde la última vez. Se pide después de cada otra llamada.
     fn novedades(&mut self) -> Novedades;
+
+    /// Después de `suspender` igual atiende órdenes, porque solo vacía las cachés
+    /// y no apaga nada: el servicio no lo reanuda para escribir la hibernación.
+    fn atiende_suspendido(&self) -> bool {
+        false
+    }
 
     /// Intenta sacar una orden en curso. Igual termina, con `Cancelada` o con lo
     /// que haya alcanzado a pasar.

@@ -168,6 +168,8 @@ mod cmd {
     pub const CR: u32 = 1 << 15;
     /// Hay un multiplicador de puertos.
     pub const PMA: u32 = 1 << 17;
+    /// El puerto admite conexión en caliente.
+    pub const HPCP: u32 = 1 << 18;
     /// El puerto sale del equipo (eSATA).
     pub const ESP: u32 = 1 << 21;
     /// El aparato es ATAPI.
@@ -333,8 +335,6 @@ fn esperar_hasta(limite: Duracion, paso: Duracion, mut listo: impl FnMut() -> bo
 
 /// Lo que comparten el controlador y sus puertos.
 pub struct Compartido {
-    /// Dirección PCI del controlador.
-    pub direccion: u32,
     pub nombre: String,
     mmio: Mmio,
     /// El aparato (se devuelve al núcleo al soltarlo).
@@ -484,6 +484,8 @@ struct Motor {
 pub struct PuertoSata {
     comp: Rc<Compartido>,
     pub numero: u32,
+    /// Con qué número se lo anunció; 0 si todavía no.
+    pub unidad: u32,
     pub tipo: u32,
     /// La comparten los aparatos detrás de un mismo multiplicador.
     motor: Option<Rc<Motor>>,
@@ -570,24 +572,10 @@ impl PuertoSata {
         self.tipo == tipo_disco::ATA && self.motor.is_some() && self.id.is_some()
     }
 
-    pub fn direccion_controlador(&self) -> u32 {
-        self.comp.direccion
-    }
-
-    pub fn interrupcion(&self) -> u32 {
-        self.comp.modo_interrupcion.get()
-    }
-
-    pub fn s64a(&self) -> bool {
-        self.comp.s64a
-    }
-
-    pub fn dominio(&self) -> &DominioDma {
-        &self.comp.dominio
-    }
-
-    pub fn resumen_controlador(&self) -> &str {
-        &self.comp.nombre
+    /// Se puede sacar en marcha: eSATA (`ESP`) o con el puerto preparado para
+    /// eso (`HPCP`).
+    pub fn enchufable(&self) -> bool {
+        self.rd(preg::CMD) & (cmd::ESP | cmd::HPCP) != 0
     }
 
     pub fn velocidad(&self) -> u32 {
@@ -885,6 +873,12 @@ impl PuertoSata {
         }
     }
 
+    /// Reinicia el aparato porque alguien lo pidió.
+    pub fn reiniciar(&mut self) -> Result<(), Fallo> {
+        self.motor()?;
+        self.recuperar("se pidió reiniciar la unidad")
+    }
+
     /// Corre una orden simple (de a una, sin cola) y la repite una vez tras
     /// recuperar el puerto si falla.
     fn orden_simple(&mut self, o: Orden, limite: Duracion) -> Result<(), Fallo> {
@@ -1077,37 +1071,6 @@ impl PuertoSata {
         Ok(self.motor()?.mapa.direccion + OFS_BUFER)
     }
 
-    /// Lee `sectores` sectores desde `lba` al búfer propio y los copia a un
-    /// vector. A lo más lo que cabe en el búfer.
-    pub fn leer_con_bufer(&mut self, lba: u64, sectores: u64) -> Result<Vec<u8>, Fallo> {
-        let bytes = sectores * u64::from(self.tamano_sector());
-        if bytes == 0 || bytes > BYTES_BUFER as u64 {
-            return Err(Fallo::nuevo(format!("{}: {} bytes no caben en el búfer de {}", self.nombre(), bytes, BYTES_BUFER), Error::ArgumentoInvalido));
-        }
-        let tramo = self.tramo_bufer(bytes as usize)?;
-        self.transferir(false, lba, sectores, &[tramo], false)?;
-        let origen = self.direccion_bufer()?;
-        let mut salida = vec![0u8; bytes as usize];
-        // SEGURIDAD: el búfer propio mide `BYTES_BUFER` bytes y `bytes` no
-        // los pasa; el DMA ya terminó (la orden volvió) y `salida` es nueva.
-        unsafe { ptr::copy_nonoverlapping(origen as *const u8, salida.as_mut_ptr(), bytes as usize) };
-        Ok(salida)
-    }
-
-    /// Copia `datos` al búfer propio y los escribe desde `lba`.
-    pub fn escribir_con_bufer(&mut self, lba: u64, datos: &[u8], forzar: bool) -> Result<(), Fallo> {
-        let tam = u64::from(self.tamano_sector());
-        if datos.is_empty() || datos.len() > BYTES_BUFER || datos.len() as u64 % tam != 0 {
-            return Err(Fallo::nuevo(format!("{}: {} bytes no sirven para el búfer", self.nombre(), datos.len()), Error::ArgumentoInvalido));
-        }
-        let destino = self.direccion_bufer()?;
-        // SEGURIDAD: ver `leer_con_bufer`; ninguna orden usa el búfer ahora.
-        unsafe { ptr::copy_nonoverlapping(datos.as_ptr(), destino as *mut u8, datos.len()) };
-        fence(Ordering::SeqCst);
-        let tramo = self.tramo_bufer(datos.len())?;
-        self.transferir(true, lba, datos.len() as u64 / tam, &[tramo], forzar)
-    }
-
     // --- Identificar ----------------------------------------------------------------------------
 
     fn identificar(&mut self) -> Result<(), Fallo> {
@@ -1164,11 +1127,13 @@ pub struct Controlador {
     pub descripcion: String,
     /// Lo que pasó al abrirlo: traspaso, reinicio, puertos vacíos o fallidos.
     pub notas: Vec<String>,
+    /// Los puertos que hay que mirar por si llega o se va algo.
+    vigilados: Vec<caliente::Vigilado>,
 }
 
 impl Controlador {
     /// Pone en marcha el controlador `aparato` (ver el comienzo del archivo).
-    pub fn abrir(aparato: Aparato, direccion: u32, nombre: &str, rarezas: Rarezas) -> Result<Controlador, Fallo> {
+    pub fn abrir(aparato: Aparato, nombre: &str, rarezas: Rarezas) -> Result<Controlador, Fallo> {
         let paso = |que: &str, e: Error| Fallo::nuevo(format!("{}: {}", nombre, que), e);
         let dominio = aparato.dominio_dma().map_err(|e| paso("AparatoDominioDma", e))?;
         let (bar, _) = aparato.bar(5).map_err(|e| paso("AparatoBar(5)", e))?;
@@ -1226,7 +1191,6 @@ impl Controlador {
 
         let ranuras = (((cap >> cap::NCS_DESPLAZAMIENTO) & 0x1F) + 1) as usize;
         let comp = Rc::new(Compartido {
-            direccion,
             nombre: String::from(nombre),
             mmio,
             aparato,
@@ -1247,12 +1211,8 @@ impl Controlador {
             _bar: bar,
         });
         let descripcion = format!(
-            "{} ({:04x}:{:02x}:{:02x}.{}): AHCI {:x}.{:x}.{:x}, {} puertos declarados (PI={:#010x}), {} ranuras, {}{}{}, ABAR de {} bytes",
+            "{}: AHCI {:x}.{:x}.{:x}, {} puertos declarados (PI={:#010x}), {} ranuras, {}{}{}, ABAR de {} bytes",
             nombre,
-            direccion >> 16,
-            (direccion >> 8) & 0xFF,
-            (direccion >> 3) & 0x1F,
-            direccion & 7,
             version >> 16,
             (version >> 8) & 0xFF,
             version & 0xFF,
@@ -1293,7 +1253,8 @@ impl Controlador {
         // 6. Interrupciones del controlador.
         comp.mmio.escribir(reg::IS, u32::MAX);
         comp.mmio.modificar(reg::GHC, 0, ghc::IE);
-        Ok(Controlador { comp, puertos, descripcion, notas })
+        let vigilados = (0..32u32).filter(|&n| pi & (1 << n) != 0 && cabe(n as usize)).map(caliente::Vigilado::nuevo).collect();
+        Ok(Controlador { comp, puertos, descripcion, notas, vigilados })
     }
 
     /// Después de dormir, de restaurar una hibernación o de cancelar una u otra:
@@ -1529,6 +1490,7 @@ impl Controlador {
         let mut p = PuertoSata {
             comp: comp.clone(),
             numero,
+            unidad: 0,
             tipo: tipo_disco::OTRO,
             motor: None,
             id: None,
