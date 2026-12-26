@@ -41,6 +41,16 @@ pub struct Iro {
     pub largo: u32,
 }
 
+impl Iro {
+    pub fn en(&self, a: u32) -> u32 {
+        self.base.wrapping_add(a.wrapping_mul(self.m1))
+    }
+
+    pub fn en2(&self, a: u32, b: u32) -> u32 {
+        self.en(a).wrapping_add(b.wrapping_mul(self.m2))
+    }
+}
+
 pub struct Microcodigo {
     archivo: Vec<u8>,
     ordenes: Vec<Orden>,

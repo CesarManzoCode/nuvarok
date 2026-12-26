@@ -4,10 +4,10 @@
 //! PCI, las páginas de la memoria del controlador (ILT) y las colas del QM.
 
 use alloc::format;
-use alloc::vec::Vec;
 
 use controlador::pci::dma::{self, Coherente};
-use controlador::pci::{self, Capacidades, Dma};
+use controlador::pci::capacidades::id;
+use controlador::pci::{Capacidades, Dma};
 use controlador::{Fallo, espera};
 
 use crate::chip::{Chip, Generacion};
@@ -82,7 +82,6 @@ const LECTURA_GRANDE: Fila = [(8, 64, 25), (16, 64, 25), (32, 64, 25), (64, 64, 
 const LECTURA_64: Fila = [(8, 3, 6), (16, 3, 11), (32, 3, 21), (64, 3, 41)];
 const LECTURA_32: Fila = [(8, 3, 6), (16, 3, 11), (32, 3, 21), (32, 3, 21)];
 const LECTURA_17: Fila = [(8, 64, 6), (16, 64, 11), (32, 64, 21), (32, 64, 21)];
-const LECTURA_ULTIMA: (u32, u32, u32) = (0, 0, 0);
 /// La última cola de lectura, que va en un registro empaquetado.
 const LECTURA_FINAL: Fila = [(8, 64, 25), (16, 64, 41), (32, 64, 81), (64, 64, 120)];
 
@@ -348,14 +347,14 @@ impl Inicio<'_> {
     /// de petición que la máquina le puso a la tarjeta.
     fn repartir_bus(&self, c: &Chip) -> Result<(), Fallo> {
         let capacidades = Capacidades::de(&c.aparato);
-        let control = capacidades
-            .buscar(pci::capacidades::id::PCIE)
-            .and_then(|en| capacidades.leer16(en + 8).ok())
-            .unwrap_or(0);
+        let control = match capacidades.buscar(id::PCIE)? {
+            Some(en) => capacidades.leer16(en + 8)?,
+            None => 0,
+        };
         let lectura = usize::from(control >> 12 & 7).min(3);
         let escritura = usize::from(control >> 5 & 7).min(2);
         for (l, suma, tope, fila) in &LECTURA {
-            let (a, b, d) = fila.get(lectura).copied().unwrap_or(LECTURA_ULTIMA);
+            let (a, b, d) = fila[lectura];
             c.escribir(*l, a);
             c.escribir(*suma, b);
             c.escribir(*tope, d);
@@ -772,7 +771,7 @@ impl Inicio<'_> {
             c.esperar(registro, u32::MAX, 0, PLAZO).map_err(|f| f.en(que))?;
         }
         // La limpieza final la hacen los procesadores y la anuncian aquí.
-        let hecho = r::BAR_CSTRORM_INTMEM + self.mc.iro(163).en(c.pfid, 0);
+        let hecho = r::BAR_CSTRORM_INTMEM + self.mc.iro(163).en(c.pfid);
         if c.leer(hecho) != 0 {
             return Err(Fallo::protocolo("la limpieza final de la función ya estaba anunciada"));
         }
@@ -966,9 +965,3 @@ pub fn version_cargada(c: &Chip) -> u32 {
 
 /// La que carga este controlador, tal como la enseña el chip.
 pub const VERSION_PROPIA: u32 = 7 | 13 << 8 | 21 << 16;
-
-/// Los bloques con error de paridad, para el informe.
-pub fn paridades(c: &Chip) -> Vec<u32> {
-    let g = indice(c.generacion);
-    PARIDADES.iter().chain(&PARIDADES_X).filter(|p| p.existen[g] != 0).map(|p| c.leer(p.mascara)).collect()
-}
