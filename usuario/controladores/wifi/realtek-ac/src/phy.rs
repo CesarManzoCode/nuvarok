@@ -20,6 +20,8 @@ pub struct Radio {
     pub cond: Condicion,
     /// Tabla de ganancia aparte que piden algunas placas.
     agc_btg: Option<u8>,
+    /// Tablas de compensación por temperatura de la placa.
+    seguimiento: u8,
     pub potencias: Potencias,
     /// 1 la cadena A, 2 la B, 3 las dos.
     pub antena_tx: u8,
@@ -73,6 +75,7 @@ impl Radio {
             efuse,
             cond,
             agc_btg: (fila[4] != 0xff).then_some(fila[4]),
+            seguimiento: fila[3],
             potencias,
             antena_tx: antenas,
             antena_rx: antenas,
@@ -80,6 +83,10 @@ impl Radio {
             btg,
             filtro_cck: [0; 3],
         })
+    }
+
+    pub fn seguimiento_de(&self, e: &Equipo) -> Option<&'static [u8]> {
+        e.par.contenedor()?.bloque(0x400 + u16::from(self.seguimiento))
     }
 }
 
