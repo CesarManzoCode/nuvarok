@@ -100,21 +100,27 @@ impl Sdio {
 }
 
 impl CanalBmi for Sdio {
+    fn es_flujo(&self) -> bool {
+        true
+    }
+
     fn intercambiar(&mut self, pedido: &[u8], respuesta: &mut [u8]) -> Result<usize, Fallo> {
-        let mut creditos = 0u8;
-        let mut error = None;
-        espera::exigir("el crédito del BMI por SDIO", 1_000_000, || {
-            let mut c = [0u8; 4];
-            match self.sdio.leer(CREDITOS_BMI, &mut c, false) {
-                Ok(()) => creditos = c[0],
-                Err(e) => error = Some(e),
+        if !pedido.is_empty() {
+            let mut creditos = 0u8;
+            let mut error = None;
+            espera::exigir("el crédito del BMI por SDIO", 1_000_000, || {
+                let mut c = [0u8; 4];
+                match self.sdio.leer(CREDITOS_BMI, &mut c, false) {
+                    Ok(()) => creditos = c[0],
+                    Err(e) => error = Some(e),
+                }
+                creditos != 0 || error.is_some()
+            })?;
+            if let Some(e) = error {
+                return Err(e);
             }
-            creditos != 0 || error.is_some()
-        })?;
-        if let Some(e) = error {
-            return Err(e);
+            self.escribir_buzon(pedido)?;
         }
-        self.escribir_buzon(pedido)?;
         if respuesta.is_empty() {
             return Ok(0);
         }

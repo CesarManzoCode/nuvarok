@@ -22,8 +22,14 @@ const LZ_DATA: u32 = 14;
 const DATOS_MAX: usize = 256;
 
 /// Manda un pedido y, si `respuesta` no está vacía, recibe hasta llenarla;
-/// devuelve cuántos bytes llegaron. Cada bus lo hace a su manera.
+/// devuelve cuántos bytes llegaron. Con el pedido vacío solo recibe (lo que
+/// quede de la respuesta anterior). Cada bus lo hace a su manera.
 pub trait CanalBmi {
+    /// `true` si las respuestas son un flujo que se lee por pedazos (SDIO).
+    fn es_flujo(&self) -> bool {
+        false
+    }
+
     fn intercambiar(&mut self, pedido: &[u8], respuesta: &mut [u8]) -> Result<usize, Fallo>;
 }
 
@@ -44,15 +50,41 @@ fn pedir32(c: &mut dyn CanalBmi, m: &Armado, que: &str) -> Result<u32, Fallo> {
     u32_en(&r[..n.min(4)], 0).ok_or_else(|| Fallo::protocolo(format!("{}: la ROM contestó {} bytes", que, n)))
 }
 
+/// Las ROM que hablan por SDIO pueden anteponer esta palabra a la respuesta.
+const CENTINELA: u32 = 0xffff_ffff;
+
+fn palabra_de(c: &mut dyn CanalBmi, pedido: &[u8]) -> Result<u32, Fallo> {
+    let mut r = [0u8; 4];
+    let n = c.intercambiar(pedido, &mut r).map_err(|e| e.en("BMI_GET_TARGET_INFO"))?;
+    u32_en(&r[..n.min(4)], 0).ok_or_else(|| Fallo::protocolo(format!("BMI_GET_TARGET_INFO: la ROM contestó {} bytes", n)))
+}
+
+/// La respuesta es `{largo = 12, versión, tipo}`. Por un bus de flujo (SDIO)
+/// se lee por pedazos; por los demás, de una vez.
 pub fn info(c: &mut dyn CanalBmi) -> Result<InfoObjetivo, Fallo> {
     let mut m = Armado::nuevo();
     m.u32(TARGET_INFO);
-    let mut r = [0u8; 12];
-    let n = c.intercambiar(&m.0, &mut r).map_err(|e| e.en("BMI_GET_TARGET_INFO"))?;
-    let r = &r[..n.min(12)];
-    match (u32_en(r, 4), u32_en(r, 8)) {
+    if !c.es_flujo() {
+        let mut r = [0u8; 12];
+        let n = c.intercambiar(&m.0, &mut r).map_err(|e| e.en("BMI_GET_TARGET_INFO"))?;
+        let r = &r[..n.min(12)];
+        return match (u32_en(r, 4), u32_en(r, 8)) {
+            (Some(version), Some(tipo)) => Ok(InfoObjetivo { version, tipo }),
+            _ => Err(Fallo::protocolo(format!("BMI_GET_TARGET_INFO: la ROM contestó {} bytes", n))),
+        };
+    }
+    let mut largo = palabra_de(c, &m.0)?;
+    if largo == CENTINELA {
+        largo = palabra_de(c, &[])?;
+    }
+    if largo != 12 {
+        return Err(Fallo::protocolo(format!("BMI_GET_TARGET_INFO: la ROM anuncia {} bytes y se esperaban 12", largo)));
+    }
+    let mut r = [0u8; 8];
+    c.intercambiar(&[], &mut r).map_err(|e| e.en("BMI_GET_TARGET_INFO"))?;
+    match (u32_en(&r, 0), u32_en(&r, 4)) {
         (Some(version), Some(tipo)) => Ok(InfoObjetivo { version, tipo }),
-        _ => Err(Fallo::protocolo(format!("BMI_GET_TARGET_INFO: la ROM contestó {} bytes", n))),
+        _ => Err(Fallo::protocolo("BMI_GET_TARGET_INFO: respuesta incompleta")),
     }
 }
 
