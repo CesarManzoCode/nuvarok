@@ -153,6 +153,14 @@ pub trait Tactil: Send {
         self.iniciar(diario)
     }
     fn describir(&self) -> String;
+    /// `true` una vez si desde la última lectura apareció un aparato nuevo.
+    fn cambiaron(&mut self) -> bool {
+        false
+    }
+    /// Las luces del aparato (`luz::*`), si tiene.
+    fn luces(&mut self, _aparato: u16, _luces: u32) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("las luces de este aparato"))
+    }
 }
 
 /// Un [`Tactil`] en marcha, como controlador de la familia `entrada`.
@@ -195,7 +203,9 @@ impl<T: Tactil + 'static> Montado<T> {
     }
 
     fn leer(&mut self, salida: &mut Salida, cambios: &mut Cambios) {
-        match self.tactil.leer(salida) {
+        let leido = self.tactil.leer(salida);
+        cambios.aparatos |= self.tactil.cambiaron();
+        match leido {
             Ok(()) => {
                 self.errores = 0;
                 self.reinicios = 0;
@@ -318,6 +328,10 @@ impl<T: Tactil + 'static> ControladorEntrada for Montado<T> {
             self.plazo = Some(ahora.mas(Duracion::desde_ms(CONSULTA_MS)));
         }
         cambios
+    }
+
+    fn fijar_luces(&mut self, aparato: u16, luces: u32) -> Result<(), Fallo> {
+        self.tactil.luces(aparato, luces)
     }
 
     fn ajustar(&mut self, _aparato: u16, _ajuste: Ajuste) -> Result<(), Fallo> {

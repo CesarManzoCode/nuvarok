@@ -57,6 +57,7 @@ struct Goodix {
     teclas: u8,
     lapiz: Option<Lapiz>,
     hay_lapiz: bool,
+    nuevo: bool,
 }
 
 impl Goodix {
@@ -106,6 +107,7 @@ impl Goodix {
                 botones: (teclas >> 4) & 0x03,
                 ..Lapiz::default()
             };
+            self.nuevo |= !self.hay_lapiz;
             self.hay_lapiz = true;
             self.lapiz = Some(lapiz);
             self.dedos.informar(PANTALLA, Vec::new(), salida);
@@ -201,6 +203,10 @@ impl Tactil for Goodix {
         Err(Fallo::no_soportado("el reposo del Goodix sin manejar su línea de interrupción"))
     }
 
+    fn cambiaron(&mut self) -> bool {
+        core::mem::take(&mut self.nuevo)
+    }
+
     fn describir(&self) -> String {
         format!(
             "Goodix GT{} firmware {:#06x}, {}x{}, {} contactos",
@@ -227,6 +233,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
         teclas: 0,
         lapiz: None,
         hay_lapiz: false,
+        nuevo: false,
     };
     Montado::arrancar(chip, avisos, diario)
 }

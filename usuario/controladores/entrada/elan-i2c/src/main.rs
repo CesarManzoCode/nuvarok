@@ -106,6 +106,7 @@ struct Elan {
     botones: u8,
     palanca: u8,
     hay_palanca: bool,
+    nuevo: bool,
 }
 
 impl Elan {
@@ -244,6 +245,7 @@ impl Elan {
             }
             INFORME_PALANCA | INFORME_PALANCA_2 => {
                 let p = &informe[3..9];
+                self.nuevo |= !self.hay_palanca;
                 self.hay_palanca = true;
                 Self::botones(salida, PALANCA, &mut self.palanca, p[0] & 0x07);
                 if p[3] & 0x0f == 0x06 {
@@ -333,6 +335,10 @@ impl Tactil for Elan {
         }
     }
 
+    fn cambiaron(&mut self) -> bool {
+        core::mem::take(&mut self.nuevo)
+    }
+
     fn describir(&self) -> String {
         format!(
             "Elan producto {:#06x}, firmware {}, patrón {}, {}x{}",
@@ -363,6 +369,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
         botones: 0,
         palanca: 0,
         hay_palanca: false,
+        nuevo: false,
     };
     Montado::arrancar(elan, avisos, diario)
 }
