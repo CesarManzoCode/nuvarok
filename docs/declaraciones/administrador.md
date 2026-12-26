@@ -55,6 +55,12 @@ Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion`
 | `OBTENER` (3) | `nombre`: nombre o ruta | la manija del `Aparato` (movida) |
 | `CONECTAR` (4) | una manija de canal | vacía; ese canal queda como otra conexión, con dueño propio |
 | `CONECTAR_MISMO_DUENO` (5) | una manija de canal | vacía; ese canal queda como otra conexión que cuenta como la misma dueña que la que la pidió |
+| `PUBLICAR` (6) | lo publicado y el canal del proveedor | su identificador |
+| `RETIRAR` (7) | el identificador | vacía |
+| `IDENTIDAD` (8) | nombre o ruta | con qué se elige en el catálogo |
+| `PLANTILLA` (9) | nombre o ruta de uno del ACPI | los bytes de su `_CRS` |
+| `OBTENER_DE_BUS` (10) | nombre de uno del ACPI que cuelga de un bus | su manija |
+| `ACOMPANANTE` (11) | nombre de una función PCI ya tomada | la manija de su aparato del ACPI, si tiene |
 
 `EntradaAparato` (120 bytes): dirección, padre (`SIN_PADRE`), ids, subsistema y
 revisión (`identidad()` los junta para el [catálogo](catalogo.md)), clase,
@@ -78,6 +84,21 @@ una conexión propia sin que choquen entre sí), y `en_canal` entrega el canal
 de una conexión ya abierta, consumiendo al
 cliente (así la reciben [sonido](sonido.md) y [usb](usb.md)). El otro
 programa la envuelve con `Cliente::nuevo`.
+
+### Aparatos que no son PCI (`publicado.rs`, `no_pci.rs`)
+Entran en la misma lista, con los mismos avisos y el mismo `OBTENER`. `EntradaAparato::bus`
+dice de qué bus son y su `direccion` lleva el bit 31. Investigación:
+[I-064](../investigacion/externa/I-064.md).
+- **Del ACPI**: los enumera el administrador al arrancar, con ruta `acpi:<ruta>`. Se
+  entrega la manija del núcleo y un `Testigo`, que se suelta después de ella.
+- **Publicados**: `Cliente::publicar(&AparatoPublicado, proveedor: Canal) -> id` y
+  `retirar(id)`. Al pedir uno, el administrador manda al proveedor una `Apertura` con un
+  canal nuevo y un testigo; el cliente recibe el otro extremo (`Obtenido::Remoto`). Queda
+  libre cuando el proveedor suelta el testigo. Si el proveedor cierra su canal, se retiran
+  los suyos. Su ruta no puede empezar por `pci` ni `acpi:`.
+- Un solo dueño, como los demás. `Cliente::tomar` da cualquiera de los tres.
+- Uno del ACPI que cuelga de un bus lleva `EN_BUS`: solo lo toma quien maneja el bus
+  (`tomar_de_bus`), que lo publica con su conexión.
 
 ### Nombres estables
 - **Ruta** (`rutas`): `pci<segmento>/<dd>.<f>/<dd>.<f>/…`, desde el bus
@@ -143,6 +164,7 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
   servicio y sus clientes.
 
 ## Dónde tener más cuidado
+- **Los aparatos del ACPI se enumeran una vez**: uno que aparece después no sale en la lista.
 - **Lo que llega por hot-plug no se entrega.** El registro del núcleo es fijo
   desde el arranque: una función que no estaba sale como `DESCONOCIDO` y no
   se puede obtener. El núcleo tampoco enciende ranuras ni atiende `_EJ0`
