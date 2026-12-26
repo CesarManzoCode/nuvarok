@@ -106,7 +106,7 @@ pub fn nombra(nombre: &str, aparato: &str, monitor: &str) -> bool {
 pub fn modo(texto: &str) -> Option<ModoPedido> {
     let (medida, ritmo) = texto.split_once('@').unwrap_or((texto, "60"));
     let (ancho, alto) = medida.split_once('x')?;
-    let (ancho, alto, ritmo) = (ancho.parse().ok()?, alto.parse().ok()?, ritmo.parse().ok()?);
+    let (ancho, alto, ritmo): ModoPedido = (ancho.parse().ok()?, alto.parse().ok()?, ritmo.parse().ok()?);
     ((320..=16384).contains(&ancho) && (200..=16384).contains(&alto) && (1..=1000).contains(&ritmo)).then_some((ancho, alto, ritmo))
 }
 
@@ -143,7 +143,7 @@ fn una(texto: &str) -> Result<Preferencia, String> {
             "apagado" => p.apagado = si_o_no(valor).ok_or_else(mala)?,
             "modo" => p.modo = if valor == "automatico" { None } else { Some(modo(valor).ok_or_else(mala)?) },
             "lugar" => p.lugar = lugar(valor).ok_or_else(mala)?,
-            "escala" => p.escala = valor.parse().ok().filter(|n| (50..=400).contains(n)).ok_or_else(mala)?,
+            "escala" => p.escala = valor.parse::<u32>().ok().filter(|n| (50..=400).contains(n)).ok_or_else(mala)?,
             "giro" => p.giro = numero(&[0, 90, 180, 270])?,
             "bits" => p.bits = numero(&[0, 6, 8, 10, 12, 16])?,
             "hdr" => p.hdr = si_o_no(valor).ok_or_else(mala)?,
