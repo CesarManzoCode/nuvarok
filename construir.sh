@@ -22,7 +22,7 @@
 #   \NUVAROK\PROGRAMAS\*      programas del paquete de arranque (inicio primero;
 #                             después los servicios que inicio carga, como
 #                             POLITICA-ENERGIA.ELF, ADMINISTRADOR.ELF,
-#                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, BLUETOOTH.ELF, RED.ELF, WIFI.ELF, ARCHIVOS.ELF, USUARIOS.ELF, USB.ELF,
+#                             DISCO.ELF, HIBERNAR.ELF, SONIDO.ELF, BLUETOOTH.ELF, RED.ELF, WIFI.ELF, IMPRESION.ELF, ARCHIVOS.ELF, USUARIOS.ELF, USB.ELF,
 #                             ANFITRION.ELF, CATALOGO.ELF, DEPURACION-RED.ELF, CAPAS.ELF,
 #                             RESPALDO.ELF, HORA.ELF y VIDEO.ELF, lo propio
 #                             del sistema: CONFIGURACION.ELF, ANCLA.ELF,
